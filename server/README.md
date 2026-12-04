@@ -81,17 +81,18 @@ npm run deploy                     # = vite build（网页 + Worker）&& wrangle
 
 `.github/workflows/server.yml`：PR 和推送时跑类型检查、单元测试、两套端到端测试和构建；**推送到 master 且测试通过后自动 `npm run deploy`**。第一次使用前：
 
+0. 正式地址是 `wrangler.jsonc` 里 `routes` 配置的自定义域名 `agent.ardelva.ai`：`ardelva.ai` 要先添加到同一个 Cloudflare 账号（NS 指向 Cloudflare），部署时自动创建 DNS 记录和证书。API 令牌需要再加「区域 → Workers 路由 → 编辑」（区域资源选 ardelva.ai）。
 1. 在本机按上面的步骤 `wrangler login`、建 R2 桶、`wrangler secret put` 设置好运行时密钥（只需一次，之后部署不会覆盖）。
 2. Cloudflare 控制台 > 我的个人资料 > API 令牌，用模板「编辑 Cloudflare Workers」创建令牌，并加上 R2 存储编辑、Containers 编辑权限（用到 Python 沙箱时）。
 3. GitHub 仓库 Settings > Secrets and variables > Actions，添加 `CLOUDFLARE_API_TOKEN` 和 `CLOUDFLARE_ACCOUNT_ID`。
 4. 可以在 Settings > Environments > production 里加上「需要审批」，部署前先人工确认。
 
-部署后在 App 的 设置 > 云端 Agent 里填 Worker 地址（例如 `https://ardelva-agent.<账号>.workers.dev`），点「登录 / 注册」，再打开「云端模式」。第一次登录时，手机上已有的服务商、外部服务、自定义工具、MCP 和 API Key 会合并到账号里。
+部署后在 App 的 设置 > 云端 Agent 里填 `https://agent.ardelva.ai`，点「登录 / 注册」，再打开「云端模式」。第一次登录时，手机上已有的服务商、外部服务、自定义工具、MCP 和 API Key 会合并到账号里。
 
 ### 在 Logto 里创建应用
 
 1. Logto 控制台 > 应用 > 创建应用，类型选 **传统网页应用**（Traditional Web，有 client secret）。
-2. **重定向 URI** 填 `https://<Worker 域名>/auth/callback`（本地开发再加一条 `http://localhost:5173/auth/callback`）；**退出登录后重定向 URI** 可以不填（退出只清除 Ardelva 自己的会话）。
+2. **重定向 URI** 填 `https://agent.ardelva.ai/auth/callback`（本地开发再加一条 `http://localhost:5173/auth/callback`）；**退出登录后重定向 URI** 可以不填（退出只清除 Ardelva 自己的会话）。
 3. 把 App ID 填到 `wrangler.jsonc` 的 `vars.OIDC_CLIENT_ID`，App Secret 用 `wrangler secret put OIDC_CLIENT_SECRET` 保存。`OIDC_ISSUER` 是 `https://auth.asteraix.com/oidc`（Logto 的 issuer 带 `/oidc`）。
 4. 需要邮箱和昵称显示在账号信息里时，确认应用的 scope 里有 `email`、`profile`（Worker 默认请求 `openid profile email`）。
 
@@ -129,7 +130,7 @@ npm run deploy                     # = vite build（网页 + Worker）&& wrangle
 
 ## 网页版
 
-`web/` 是网页客户端，构建后作为 Workers 静态资源和 Agent 放在同一个 Worker 里：同一个域名、同一份 wrangler 配置、一次部署，没有跨域问题。部署后直接打开 `https://ardelva-agent.<账号>.workers.dev`，登录即可。
+`web/` 是网页客户端，构建后作为 Workers 静态资源和 Agent 放在同一个 Worker 里：同一个域名、同一份 wrangler 配置、一次部署，没有跨域问题。部署后直接打开 `https://agent.ardelva.ai`，登录即可。
 
 - **对话**：流式输出、思考过程、工具调用（点开看结果）、生成文件下载、任务进行中插话、停止；需要确认的操作在网页上直接允许 / 拒绝。
 - **附件**：图片（过大的缩到 2048）、PDF（pdf.js 提取文字，几乎没有文字的页渲染成图片）、Word / Excel / PowerPoint（浏览器里转成 Markdown）、各种文本和代码文件。支持拖放和粘贴。

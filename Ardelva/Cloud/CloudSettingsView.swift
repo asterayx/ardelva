@@ -22,7 +22,7 @@ struct CloudSettingsView: View {
     var body: some View {
         Form {
             Section {
-                TextField("https://ardelva.你的子域.workers.dev", text: $url)
+                TextField("https://agent.ardelva.ai", text: $url)
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()

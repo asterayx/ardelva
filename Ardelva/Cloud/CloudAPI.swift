@@ -21,7 +21,7 @@ enum CloudError: LocalizedError {
 
 /// 云端 Agent 的 REST 客户端。只保存地址和令牌，可以在任何线程使用。
 struct CloudAPI: Sendable {
-    /// 例如 https://ardelva.example.workers.dev（不带结尾的 / 和 /api）
+    /// 例如 https://agent.ardelva.ai（不带结尾的 / 和 /api）
     let base: String
     let token: String
 

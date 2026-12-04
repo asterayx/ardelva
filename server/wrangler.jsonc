@@ -10,6 +10,16 @@
 	"observability": {
 		"enabled": true
 	},
+	// 正式地址 https://agent.ardelva.ai（ardelva.ai 需要托管在这个 Cloudflare 账号下，部署时自动建 DNS 记录和证书）。
+	// 只用这一个地址：登录 cookie、Logto 回调、网页和 App 都对着它；关掉 *.workers.dev 和预览地址
+	"routes": [
+		{
+			"pattern": "agent.ardelva.ai",
+			"custom_domain": true
+		}
+	],
+	"workers_dev": false,
+	"preview_urls": false,
 	// 网页（web/，Vite 构建）作为静态资源由同一个 Worker 提供；/api/*、/auth/* 先交给 Worker，其余路径找不到时回退到 index.html
 	"assets": {
 		"not_found_handling": "single-page-application",
@@ -67,7 +77,7 @@
 	"dev": {
 		"enable_containers": false
 	},
-	// 登录用的 OIDC（Logto）：在 Logto 里新建「传统网页应用」，回调地址填 https://<worker 域名>/auth/callback，
+	// 登录用的 OIDC（Logto）：在 Logto 里新建「传统网页应用」，回调地址填 https://agent.ardelva.ai/auth/callback，
 	// 把应用 ID 填到 OIDC_CLIENT_ID，应用密钥用 wrangler secret put OIDC_CLIENT_SECRET 设置
 	"vars": {
 		"OIDC_ISSUER": "https://auth.asteraix.com/oidc",
@@ -77,10 +87,6 @@
 		{
 			"binding": "FILES",
 			"bucket_name": "ardelva-files"
-		},
-		{
-			"bucket_name": "ardelva-files",
-			"binding": "ardelva_files"
 		}
 	]
 	// 登录：vars 里的 OIDC_ISSUER、OIDC_CLIENT_ID，以及 wrangler secret put OIDC_CLIENT_SECRET。
