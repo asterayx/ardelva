@@ -3,6 +3,7 @@
 // 不引用 cloudflare:workers，方便在 Node 里做单元测试（测试时注入假的沙箱）。
 import { ToolError, argNumber, argString, Schema, truncate, type AgentToolDef, type ToolContext, type ToolOutput } from "../tool";
 import type { Attachment, Env, OutputFile } from "../types";
+import { currentSink } from "../apilog";
 
 export const WORKDIR = "/workspace";
 export const INPUT_DIR = `${WORKDIR}/input`;
@@ -33,8 +34,8 @@ export interface RunResult {
 
 /// 工具用到的沙箱操作。线上由 Sandbox Durable Object 通过 RPC 提供，测试时换成假的实现
 export interface SandboxHandle {
-  /// 启动容器（没在运行时），建好 input/、output/
-  prepare(): Promise<void>;
+  /// 启动容器（没在运行时），建好 input/、output/。返回这次是否冷启动（容器原本没在运行）
+  prepare(): Promise<boolean | void>;
   writeFile(path: string, data: Uint8Array): Promise<void>;
   /// 递归列出目录里的普通文件；目录不存在时返回空数组
   listFiles(dir: string): Promise<SandboxEntry[]>;
@@ -97,64 +98,91 @@ async function runPython(args: Record<string, unknown>, ctx: ToolContext, box: S
   const notes: string[] = [];
   ctx.signal.throwIfAborted();
 
+  // 统计：每次 run_python 记一条（外部 API 调用统计里的「Cloudflare 沙盒」）
+  const stat = { start: Date.now(), prepMs: 0, cold: undefined as boolean | undefined, bytesIn: 0, bytesOut: 0, status: 0, error: null as string | null };
   try {
-    await box.prepare();
+    return await runPythonInner();
   } catch (e) {
-    throw new ToolError(`代码沙箱启动失败：${errMsg(e)}`);
-  }
-
-  // 1. 复制附件到 input/（同名同大小的已经在里面就跳过）
-  const { picks, missing } = pickAttachments(ctx.attachments(), requested);
-  if (missing.length) notes.push(`未找到附件：${missing.join("、")}`);
-  const existing = new Map((await box.listFiles(INPUT_DIR)).map((e) => [e.path, e.size]));
-  const copied: string[] = [];
-  for (const p of picks) {
-    ctx.signal.throwIfAborted();
-    const bytes = await ctx.readBlob(p.key);
-    if (!bytes) { notes.push(`附件 ${p.attachment.filename} 的内容已不存在`); continue; }
-    if (existing.get(p.name) !== bytes.byteLength) await box.writeFile(`${INPUT_DIR}/${p.name}`, bytes);
-    copied.push(`input/${p.name}`);
-  }
-
-  // 2. 运行前记下 output/ 的状态，运行后对比找出新增、修改的文件
-  const before = new Map((await box.listFiles(OUTPUT_DIR)).map((e) => [e.path, e]));
-  const runId = crypto.randomUUID();
-  const onAbort = () => { box.abort(runId).catch(() => undefined); };
-  ctx.signal.addEventListener("abort", onAbort, { once: true });
-  let result: RunResult;
-  try {
-    result = await box.runPython(runId, code, timeout);
+    if (!stat.error) { stat.status = ctx.signal.aborted ? 499 : 0; stat.error = errMsg(e).slice(0, 300); }
+    throw e;
   } finally {
-    ctx.signal.removeEventListener("abort", onAbort);
-  }
-  ctx.signal.throwIfAborted();
-
-  // 3. 收集 output/ 里的新文件，存进 R2
-  const after = await box.listFiles(OUTPUT_DIR);
-  const changed = after
-    .filter((e) => { const b = before.get(e.path); return !b || b.size !== e.size || b.mtime !== e.mtime; })
-    .sort((a, b) => a.path.localeCompare(b.path));
-  const files: OutputFile[] = [];
-  const produced: string[] = [];
-  for (const e of changed) {
-    if (files.length >= MAX_OUTPUT_FILES) { notes.push(`output/ 里新文件超过 ${MAX_OUTPUT_FILES} 个，其余未发送：${changed.slice(changed.indexOf(e)).map((x) => x.path).join("、")}`); break; }
-    if (e.size > MAX_OUTPUT_BYTES) { notes.push(`output/${e.path} 有 ${formatSize(e.size)}，超过 20 MB，未发送`); continue; }
-    const bytes = await box.readFile(`${OUTPUT_DIR}/${e.path}`);
-    const filename = e.path.split("/").pop() || e.path;
-    files.push(await ctx.saveFile(bytes, filename, mimeType(filename)));
-    produced.push(`output/${e.path}（${formatSize(bytes.byteLength)}）`);
+    currentSink()?.record({
+      ts: stat.start, kind: "sandbox", service: "Cloudflare 沙盒", model: null, method: "RUN", host: "sandbox", path: "/run_python",
+      status: stat.status, ok: stat.status === 200, ttfbMs: stat.prepMs, durationMs: Date.now() - stat.start,
+      bytesIn: stat.bytesIn, bytesOut: stat.bytesOut, error: stat.error, inputTokens: null, outputTokens: null, cacheReadTokens: null,
+      note: stat.cold === undefined ? "run_python" : stat.cold ? "冷启动" : "热启动",
+    });
   }
 
-  // 4. 组织返回给模型的文字
-  const lines: string[] = [];
-  if (result.timedOut) lines.push(`运行超时（${timeout} 秒），进程已终止。退出码：${result.exitCode}`);
-  else lines.push(`退出码：${result.exitCode}${result.exitCode === 0 ? "（成功）" : "（出错）"}`);
-  if (copied.length) lines.push(`输入文件：${copied.join("、")}`);
-  lines.push("", "[stdout]", formatStdout(result) || "（无输出）");
-  if (result.stderr.trim() || result.stderrBytes > 0) lines.push("", "[stderr]", formatStderr(result));
-  lines.push("", produced.length ? `生成的文件（已发给用户）：\n${produced.map((p) => `- ${p}`).join("\n")}` : "没有生成新文件（要发给用户的文件请保存到 output/）");
-  if (notes.length) lines.push("", ...notes.map((n) => `注意：${n}`));
-  return { text: lines.join("\n"), files: files.length ? files : undefined, isError: result.exitCode !== 0 || result.timedOut };
+  async function runPythonInner(): Promise<ToolOutput> {
+    try {
+      stat.cold = (await box.prepare()) ?? undefined;
+      stat.prepMs = Date.now() - stat.start;
+    } catch (e) {
+      stat.error = `启动失败：${errMsg(e)}`.slice(0, 300);
+      throw new ToolError(`代码沙箱启动失败：${errMsg(e)}`);
+    }
+
+    // 1. 复制附件到 input/（同名同大小的已经在里面就跳过）
+    const { picks, missing } = pickAttachments(ctx.attachments(), requested);
+    if (missing.length) notes.push(`未找到附件：${missing.join("、")}`);
+    const existing = new Map((await box.listFiles(INPUT_DIR)).map((e) => [e.path, e.size]));
+    const copied: string[] = [];
+    for (const p of picks) {
+      ctx.signal.throwIfAborted();
+      const bytes = await ctx.readBlob(p.key);
+      if (!bytes) { notes.push(`附件 ${p.attachment.filename} 的内容已不存在`); continue; }
+      if (existing.get(p.name) !== bytes.byteLength) {
+        await box.writeFile(`${INPUT_DIR}/${p.name}`, bytes);
+        stat.bytesOut += bytes.byteLength;
+      }
+      copied.push(`input/${p.name}`);
+    }
+
+    // 2. 运行前记下 output/ 的状态，运行后对比找出新增、修改的文件
+    const before = new Map((await box.listFiles(OUTPUT_DIR)).map((e) => [e.path, e]));
+    const runId = crypto.randomUUID();
+    const onAbort = () => { box.abort(runId).catch(() => undefined); };
+    ctx.signal.addEventListener("abort", onAbort, { once: true });
+    let result: RunResult;
+    try {
+      result = await box.runPython(runId, code, timeout);
+    } finally {
+      ctx.signal.removeEventListener("abort", onAbort);
+    }
+    ctx.signal.throwIfAborted();
+
+    // 3. 收集 output/ 里的新文件，存进 R2
+    const after = await box.listFiles(OUTPUT_DIR);
+    const changed = after
+      .filter((e) => { const b = before.get(e.path); return !b || b.size !== e.size || b.mtime !== e.mtime; })
+      .sort((a, b) => a.path.localeCompare(b.path));
+    const files: OutputFile[] = [];
+    const produced: string[] = [];
+    for (const e of changed) {
+      if (files.length >= MAX_OUTPUT_FILES) { notes.push(`output/ 里新文件超过 ${MAX_OUTPUT_FILES} 个，其余未发送：${changed.slice(changed.indexOf(e)).map((x) => x.path).join("、")}`); break; }
+      if (e.size > MAX_OUTPUT_BYTES) { notes.push(`output/${e.path} 有 ${formatSize(e.size)}，超过 20 MB，未发送`); continue; }
+      const bytes = await box.readFile(`${OUTPUT_DIR}/${e.path}`);
+      stat.bytesIn += bytes.byteLength;
+      const filename = e.path.split("/").pop() || e.path;
+      files.push(await ctx.saveFile(bytes, filename, mimeType(filename)));
+      produced.push(`output/${e.path}（${formatSize(bytes.byteLength)}）`);
+    }
+
+    stat.status = result.timedOut ? 504 : result.exitCode === 0 ? 200 : 500;
+    if (stat.status !== 200) stat.error = result.timedOut ? `超时（${timeout} 秒）` : `退出码 ${result.exitCode}：${result.stderr.trim().split("\n").pop()?.slice(0, 200) ?? ""}`;
+
+    // 4. 组织返回给模型的文字
+    const lines: string[] = [];
+    if (result.timedOut) lines.push(`运行超时（${timeout} 秒），进程已终止。退出码：${result.exitCode}`);
+    else lines.push(`退出码：${result.exitCode}${result.exitCode === 0 ? "（成功）" : "（出错）"}`);
+    if (copied.length) lines.push(`输入文件：${copied.join("、")}`);
+    lines.push("", "[stdout]", formatStdout(result) || "（无输出）");
+    if (result.stderr.trim() || result.stderrBytes > 0) lines.push("", "[stderr]", formatStderr(result));
+    lines.push("", produced.length ? `生成的文件（已发给用户）：\n${produced.map((p) => `- ${p}`).join("\n")}` : "没有生成新文件（要发给用户的文件请保存到 output/）");
+    if (notes.length) lines.push("", ...notes.map((n) => `注意：${n}`));
+    return { text: lines.join("\n"), files: files.length ? files : undefined, isError: result.exitCode !== 0 || result.timedOut };
+  }
 }
 
 interface Pick { attachment: Attachment; key: string; name: string }

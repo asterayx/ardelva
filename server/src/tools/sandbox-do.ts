@@ -42,11 +42,13 @@ export class Sandbox extends DurableObject<Env> implements SandboxHandle {
     if (c?.running) void ctx.blockConcurrencyWhile(() => c.setInactivityTimeout(INACTIVITY_TIMEOUT_MS));
   }
 
-  async prepare(): Promise<void> {
+  async prepare(): Promise<boolean> {
+    const cold = !this.ctx.container?.running;
     const files = await this.files();
     await files.mkdir(INPUT_DIR, { recursive: true });
     await files.mkdir(OUTPUT_DIR, { recursive: true });
     await files.mkdir(RUNS_DIR, { recursive: true });
+    return cold;
   }
 
   async writeFile(path: string, data: Uint8Array): Promise<void> {

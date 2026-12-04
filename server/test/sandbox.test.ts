@@ -6,6 +6,8 @@ import type { ToolContext } from "../src/tool";
 import { emptyConfig, type Attachment, type Env, type OutputFile } from "../src/types";
 import { sandboxTool, sandboxName, pickAttachments, mimeType, type RunResult, type SandboxEntry, type SandboxHandle } from "../src/tools/sandbox";
 import { serverTools } from "../src/tools";
+import { withApiSink } from "../src/apilog";
+import type { ApiCall } from "../src/protocol";
 
 /// 假沙箱：文件存在 Map 里；runPython 交给测试提供的脚本模拟
 class FakeSandbox implements SandboxHandle {
@@ -215,4 +217,31 @@ test("mimeType", () => {
   assert.equal(mimeType("a.JPG"), "image/jpeg");
   assert.equal(mimeType("a.svg"), "image/svg+xml");
   assert.equal(mimeType("noext"), "application/octet-stream");
+});
+
+test("每次运行记一条沙盒调用统计：冷 / 热启动、状态、输入输出字节", async () => {
+  const calls: ApiCall[] = [];
+  const sink = { record: (c: ApiCall) => calls.push(c) };
+  let cold = true;
+  const box = new FakeSandbox((b) => { b.put("/workspace/output/a.svg", "<svg/>"); return {}; });
+  box.prepare = async () => { box.prepared++; const c = cold; cold = false; return c; };
+  const { ctx } = makeCtx();
+  await withApiSink(sink, () => tool(box).run!({ code: "print(1)" }, ctx));
+  const box2 = new FakeSandbox(() => ({ exitCode: 1, stderr: "Traceback\nNameError: x" }));
+  box2.prepare = async () => false;
+  await withApiSink(sink, () => tool(box2).run!({ code: "x" }, ctx));
+  const box3 = new FakeSandbox();
+  box3.prepare = async () => { throw new Error("no capacity"); };
+  await assert.rejects(withApiSink(sink, () => tool(box3).run!({ code: "x" }, ctx)));
+
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls.map((c) => [c.kind, c.service, c.note, c.status, c.ok]), [
+    ["sandbox", "Cloudflare 沙盒", "冷启动", 200, true],
+    ["sandbox", "Cloudflare 沙盒", "热启动", 500, false],
+    ["sandbox", "Cloudflare 沙盒", "run_python", 0, false],
+  ]);
+  assert.ok(calls[0].bytesOut > 0, "复制进去的附件字节");
+  assert.equal(calls[0].bytesIn, 6);
+  assert.match(calls[1].error!, /退出码 1：NameError: x/);
+  assert.match(calls[2].error!, /启动失败：no capacity/);
 });

@@ -323,6 +323,7 @@ struct CloudApiCall: Decodable, Hashable, Identifiable {
         case "http": return "HTTP 请求"
         case "push": return "推送"
         case "auth": return "登录"
+        case "sandbox": return "代码沙盒"
         default: return "其他"
         }
     }

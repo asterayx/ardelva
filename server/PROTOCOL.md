@@ -271,7 +271,9 @@ RunLog {
      "bytesIn": 8123, "bytesOut": 96, "error": null, "inputTokens": null, "outputTokens": null,
      "cacheReadTokens": null, "note": "search_web" }]
   ```
-  `kind`：`llm` `embedding` `rerank` `speech` `search` `extract` `maps` `mcp` `custom` `http` `push` `auth` `other`。`status` 为 0 表示网络错误或超时。`note` 是用途：模型调用为「对话」「辅助」（标题、记忆整理等），工具里发出的请求为工具名。路径不含查询参数，不记录请求头和请求体。
+  `kind`：`llm` `embedding` `rerank` `speech` `search` `extract` `maps` `mcp` `custom` `http` `push` `auth` `sandbox` `other`。
+
+`sandbox` 是每次 `run_python`：service 为「Cloudflare 沙盒」，note 为「冷启动」或「热启动」（容器原本是否在运行），`ttfbMs` 是容器准备好（含冷启动）的时间，`durationMs` 是整次调用（含复制附件、运行、取回文件），`bytesOut` 是复制进去的附件，`bytesIn` 是取回的生成文件；`status` 200 成功、500 Python 出错（`error` 里是退出码和最后一行 stderr）、504 超时、499 被取消、0 容器启动失败。`status` 为 0 表示网络错误或超时。`note` 是用途：模型调用为「对话」「辅助」（标题、记忆整理等），工具里发出的请求为工具名。路径不含查询参数，不记录请求头和请求体。
 
 ## 搜索结果格式
 

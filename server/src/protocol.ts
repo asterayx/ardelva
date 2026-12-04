@@ -285,7 +285,7 @@ export interface RunRecord {
 
 // MARK: 外部 API 调用统计（见 apilog.ts）
 
-export type ApiKind = "llm" | "embedding" | "rerank" | "speech" | "search" | "extract" | "maps" | "mcp" | "custom" | "http" | "push" | "auth" | "other";
+export type ApiKind = "llm" | "embedding" | "rerank" | "speech" | "search" | "extract" | "maps" | "mcp" | "custom" | "http" | "push" | "auth" | "sandbox" | "other";
 
 /// 一次外部 HTTP 请求
 export interface ApiCall {

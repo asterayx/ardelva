@@ -102,7 +102,7 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
                   ))}</tbody>
                 </table>
               </div>
-              <p className="hint">服务端发出的每个请求：模型、向量化、重排、搜索、网页提取、地图、MCP、自定义工具、推送等。首字节是拿到响应头的时间；手机上直接调用的服务（本机模式、语音识别、朗读）不在这里。保留 30 天。</p>
+              <p className="hint">服务端发出的每个请求：模型、向量化、重排、搜索、网页提取、地图、MCP、自定义工具、推送等，以及每次 run_python 的 Cloudflare 沙盒（按冷启动 / 热启动分开统计，首字节是容器准备好的时间，用量是生成文件的大小）。首字节是拿到响应头的时间；手机上直接调用的服务（本机模式、语音识别、朗读）不在这里。保留 30 天。</p>
             </div>
           )}
           <div className="section">
@@ -165,7 +165,7 @@ function RunDetail({ r, onClose }: { r: RunLog; onClose: () => void }) {
 
 const kindLabel: Record<string, string> = {
   llm: "模型", embedding: "向量化", rerank: "重排", speech: "语音识别", search: "搜索", extract: "网页提取", maps: "地图",
-  mcp: "MCP", custom: "自定义工具", http: "HTTP 请求", push: "推送", auth: "登录", other: "其他",
+  mcp: "MCP", custom: "自定义工具", http: "HTTP 请求", push: "推送", auth: "登录", sandbox: "代码沙盒", other: "其他",
 };
 const bytes = (n: number) => (n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
 
