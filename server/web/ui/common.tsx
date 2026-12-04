@@ -40,11 +40,18 @@ export function useConfirm() {
 const blobCache = new Map<string, Promise<string>>();
 
 /// 需要令牌才能下载的图片
+/// 存储里的类型不对（例如 application/octet-stream）时按扩展名补上，否则 <img> 不显示 SVG
+const IMAGE_TYPES: Record<string, string> = { svg: "image/svg+xml", png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", bmp: "image/bmp" };
+function withImageType(b: Blob, key: string): Blob {
+  const t = IMAGE_TYPES[key.split(".").pop()?.toLowerCase() ?? ""];
+  return t && b.type !== t ? new Blob([b], { type: t }) : b;
+}
+
 export function AuthImage({ k, className, alt, onClick }: { k: string; className?: string; alt?: string; onClick?: (url: string) => void }) {
   const [url, setUrl] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
-    if (!blobCache.has(k)) blobCache.set(k, API.blob(k).then((b) => URL.createObjectURL(b)));
+    if (!blobCache.has(k)) blobCache.set(k, API.blob(k).then((b) => URL.createObjectURL(withImageType(b, k))));
     blobCache.get(k)!.then((u) => live && setUrl(u)).catch(() => blobCache.delete(k));
     return () => { live = false; };
   }, [k]);

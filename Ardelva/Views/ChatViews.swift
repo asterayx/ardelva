@@ -1,4 +1,5 @@
 import SwiftUI
+import WebKit
 import PhotosUI
 import UniformTypeIdentifiers
 import QuickLook
@@ -789,6 +790,75 @@ private struct ToolResultView: View {
     }
 }
 
+/// 生成的图片在对话里直接显示：PNG、JPEG 等用 UIImage；SVG 用不执行脚本的 WKWebView 渲染
+struct FileImagePreview: View {
+    let file: OutputFile
+    let ready: Bool
+    let onTap: () -> Void
+
+    static let raster: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "heic"]
+    static func supports(_ ext: String) -> Bool { ext == "svg" || raster.contains(ext) }
+
+    var body: some View {
+        Group {
+            if !ready {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Theme.codeBackground)
+                    .frame(height: 160)
+                    .overlay(ProgressView())
+            } else if file.fileExtension == "svg" {
+                SVGView(url: file.url)
+                    .frame(height: 260)
+                    .background(Color.white)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
+                    .overlay { Color.clear.contentShape(Rectangle()).onTapGesture(perform: onTap) }
+            } else if let image = UIImage(contentsOfFile: file.url.path) {
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxHeight: 320)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .onTapGesture(perform: onTap)
+            }
+        }
+        .frame(maxWidth: 420, alignment: .leading)
+        .accessibilityLabel(file.filename)
+        .accessibilityAddTraits(.isImage)
+    }
+}
+
+/// 只读的 SVG 预览：关闭 JavaScript、不响应手势（点按交给外层打开大图）
+private struct SVGView: UIViewRepresentable {
+    let url: URL
+
+    func makeUIView(context: Context) -> WKWebView {
+        let cfg = WKWebViewConfiguration()
+        cfg.defaultWebpagePreferences.allowsContentJavaScript = false
+        let web = WKWebView(frame: .zero, configuration: cfg)
+        web.isOpaque = false
+        web.backgroundColor = .white
+        web.scrollView.isScrollEnabled = false
+        web.isUserInteractionEnabled = false
+        return web
+    }
+
+    func updateUIView(_ web: WKWebView, context: Context) {
+        guard context.coordinator.loaded != url, let data = try? Data(contentsOf: url) else { return }
+        context.coordinator.loaded = url
+        let html = """
+        <!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>html,body{margin:0;height:100%;background:#fff}body{display:flex;align-items:center;justify-content:center}
+        img{max-width:100%;max-height:100%;object-fit:contain}</style>
+        <img src="data:image/svg+xml;base64,\(data.base64EncodedString())">
+        """
+        web.loadHTMLString(html, baseURL: nil)
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    final class Coordinator { var loaded: URL? }
+}
+
 /// 生成的文件：点开预览，右边可以直接分享。
 /// 云端生成的文件（有 remoteKey）第一次点开时先下载到「导出/云端」
 struct FileCard: View {
@@ -829,11 +899,37 @@ struct FileCard: View {
         }
     }
 
+    private var isImage: Bool { FileImagePreview.supports(file.fileExtension) }
+
     var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if isImage {
+                FileImagePreview(file: file, ready: exists, onTap: tap)
+                    .task {
+                        // 图片（SVG、PNG 等）自动下载，直接显示在对话里
+                        if !exists && isRemote && !downloading && file.size <= 8_000_000 { await autoDownload() }
+                    }
+            }
+            card
+        }
+    }
+
+    private func autoDownload() async {
+        downloading = true
+        defer { downloading = false }
+        do {
+            _ = try await cloud.download(file)
+            downloaded = true
+        } catch {
+            downloadError = "下载失败：\(error.localizedDescription)"
+        }
+    }
+
+    private var card: some View {
         HStack(spacing: 12) {
             Button(action: tap) {
                 HStack(spacing: 12) {
-                    Image(systemName: format?.icon ?? "doc")
+                    Image(systemName: format?.icon ?? (isImage ? "photo" : "doc"))
                         .font(.system(size: 18, weight: .light))
                         .foregroundStyle(Theme.ink)
                         .frame(width: 40, height: 40)

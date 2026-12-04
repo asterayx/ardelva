@@ -256,20 +256,32 @@ function Linkified({ text }: { text: string }) {
   return <>{parts}</>;
 }
 
+const IMAGE_EXT = /\.(svg|png|jpe?g|gif|webp|bmp)$/i;
+
+/// 生成的文件：图片（SVG、PNG 等）直接显示在对话里，点开放大；下面仍然有下载卡片
 function FileCard({ f }: { f: OutputFile }) {
   const [busy, setBusy] = useState(false);
+  const [zoom, setZoom] = useState<string | null>(null);
   const download = async () => {
     if (!f.remoteKey) return;
     setBusy(true);
     try { saveBlob(await API.blob(f.remoteKey), f.filename); } catch (e) { alert(errorText(e)); } finally { setBusy(false); }
   };
-  return (
+  const card = (
     <button className="file-card" onClick={download} disabled={!f.remoteKey} title={f.remoteKey ? "下载" : "这个文件只在手机上"}>
       <FileText size={18} strokeWidth={1.6} />
       <span className="name">{f.filename}</span>
       <span className="size">{f.remoteKey ? formatSize(f.size) : "仅手机"}</span>
       {f.remoteKey && (busy ? <Loader2 size={14} className="spin" /> : <Download size={14} />)}
     </button>
+  );
+  if (!f.remoteKey || !IMAGE_EXT.test(f.filename)) return card;
+  return (
+    <div className="file-image">
+      <AuthImage k={f.remoteKey} className="file-preview" alt={f.filename} onClick={setZoom} />
+      {card}
+      {zoom && <Lightbox url={zoom} onClose={() => setZoom(null)} />}
+    </div>
   );
 }
 

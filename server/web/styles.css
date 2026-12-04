@@ -269,6 +269,12 @@ table.plain .num { text-align: right; }
 .tool-result a { color: var(--accent, inherit); text-decoration: underline; text-underline-offset: 2px; }
 
 .files { display: flex; flex-wrap: wrap; gap: 8px; }
+.file-image { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; flex-basis: 100%; }
+.file-preview {
+  display: block; max-width: min(100%, 640px); max-height: 480px; min-height: 40px; min-width: 80px; object-fit: contain;
+  background: #fff; border: 1px solid var(--hairline); border-radius: 10px; padding: 8px; cursor: zoom-in;
+}
+.lightbox img { background: #fff; }
 .file-card {
   display: inline-flex; align-items: center; gap: 10px; padding: 8px 12px; border: 1px solid var(--hairline); border-radius: 10px;
   background: var(--card); font-size: 13.5px; cursor: pointer; max-width: 320px; color: var(--ink);
