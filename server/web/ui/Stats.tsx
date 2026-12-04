@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "wouter";
-import { API, type RunLog, type Stats } from "../lib/api";
+import { API, type ApiCall, type ApiServiceStats, type RunLog, type Stats } from "../lib/api";
 import { toolTitle } from "../lib/tools";
 import { Modal, TopBar, errorText, formatTime } from "./common";
 
@@ -20,6 +20,9 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
 
   useEffect(() => { API.stats(days).then(setStats).catch((e) => setError(errorText(e))); }, [days]);
   useEffect(() => { API.runs(50).then(setRuns).catch((e) => setError(errorText(e))); }, []);
+  const [apis, setApis] = useState<ApiServiceStats[] | null>(null);
+  const [apiDetail, setApiDetail] = useState<ApiServiceStats | "errors" | null>(null);
+  useEffect(() => { API.apiSummary(days).then(setApis).catch(() => setApis([])); }, [days]);
 
   const t = stats?.totals;
   const max = Math.max(1, ...(stats?.days.map((d) => d.runs) ?? [1]));
@@ -73,6 +76,35 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
               )}
             </>
           )}
+          {apis && apis.length > 0 && (
+            <div className="section">
+              <div className="section-head">
+                <h2>外部 API 调用</h2>
+                {apis.some((a) => a.errors > 0) && <button className="btn ghost sm" onClick={() => setApiDetail("errors")}>最近出错</button>}
+              </div>
+              <div className="list" style={{ overflowX: "auto" }}>
+                <table className="plain">
+                  <thead><tr>
+                    <th>服务</th><th className="num">次数</th><th className="num">出错</th><th className="num">平均</th><th className="num">P95</th>
+                    <th className="num">首字节</th><th className="num">用量</th>
+                  </tr></thead>
+                  <tbody>{apis.map((a, i) => (
+                    <tr key={i} className="clickable" onClick={() => setApiDetail(a)}>
+                      <td>
+                        <div>{a.service}</div>
+                        <div className="muted" style={{ fontSize: 12 }}>{[kindLabel[a.kind] ?? a.kind, a.model, a.note && a.note !== a.service ? toolTitle(a.note) : null].filter(Boolean).join(" · ")}</div>
+                      </td>
+                      <td className="num">{num(a.calls)}</td>
+                      <td className="num" style={{ color: a.errors ? "var(--danger)" : undefined }}>{a.errors ? `${a.errors}（${Math.round((a.errors / a.calls) * 100)}%）` : "—"}</td>
+                      <td className="num">{ms(a.avgMs)}</td><td className="num">{ms(a.p95Ms)}</td><td className="num">{ms(a.avgTtfbMs)}</td>
+                      <td className="num">{a.inputTokens || a.outputTokens ? `${num(a.inputTokens)} / ${num(a.outputTokens)} tok` : bytes(a.bytesIn)}</td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+              </div>
+              <p className="hint">服务端发出的每个请求：模型、向量化、重排、搜索、网页提取、地图、MCP、自定义工具、推送等。首字节是拿到响应头的时间；手机上直接调用的服务（本机模式、语音识别、朗读）不在这里。保留 30 天。</p>
+            </div>
+          )}
           <div className="section">
             <div className="section-head"><h2>最近的任务</h2></div>
             <div className="list">
@@ -98,6 +130,7 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
         </div>
       </div>
       {detail && <RunDetail r={detail} onClose={() => setDetail(null)} />}
+      {apiDetail && <ApiCalls of={apiDetail} onClose={() => setApiDetail(null)} />}
     </>
   );
 }
@@ -125,6 +158,55 @@ function RunDetail({ r, onClose }: { r: RunLog; onClose: () => void }) {
             ))}
           </tbody>
         </table>
+      </div>
+    </Modal>
+  );
+}
+
+const kindLabel: Record<string, string> = {
+  llm: "模型", embedding: "向量化", rerank: "重排", speech: "语音识别", search: "搜索", extract: "网页提取", maps: "地图",
+  mcp: "MCP", custom: "自定义工具", http: "HTTP 请求", push: "推送", auth: "登录", other: "其他",
+};
+const bytes = (n: number) => (n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
+
+/// 某个服务（或所有出错的）最近的请求
+function ApiCalls({ of, onClose }: { of: ApiServiceStats | "errors"; onClose: () => void }) {
+  const [list, setList] = useState<ApiCall[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    const q = of === "errors" ? { errors: true, limit: 100 } : { kind: of.kind, service: of.service, limit: 100 };
+    API.apiCalls(q).then((l) => setList(of === "errors" ? l : l.filter((c) => c.model === of.model && c.note === of.note)))
+      .catch((e) => setError(errorText(e)));
+  }, [of]);
+  return (
+    <Modal title={of === "errors" ? "最近出错的 API 调用" : `${of.service} 的最近请求`} onClose={onClose}
+      actions={<button className="btn primary" onClick={onClose}>完成</button>}>
+      <div className="modal-scroll">
+        {error && <p className="error-text">{error}</p>}
+        {list && list.length === 0 && <div className="empty">没有记录</div>}
+        <div className="list">
+          {list?.map((c, i) => (
+            <div className="row" key={i}>
+              <div className="row-main">
+                <div className="row-title" style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13.5 }}>
+                  <span className={`chip ${c.ok ? "ok" : "danger"}`}>{c.status || "失败"}</span>
+                  <span>{formatTime(c.ts)}</span>
+                  {of === "errors" && <span className="muted">{c.service}</span>}
+                </div>
+                <div className="row-meta">
+                  <span className="mono">{c.method} {c.host}{c.path}</span>
+                </div>
+                <div className="row-meta">
+                  <span>首字节 {ms(c.ttfbMs)}</span><span>共 {ms(c.durationMs)}</span>
+                  <span>↑ {bytes(c.bytesOut)} ↓ {bytes(c.bytesIn)}</span>
+                  {c.inputTokens != null && <span>{num(c.inputTokens)} / {num(c.outputTokens ?? 0)} tokens{c.cacheReadTokens ? `（缓存 ${num(c.cacheReadTokens)}）` : ""}</span>}
+                  {c.note && <span>{toolTitle(c.note)}</span>}
+                </div>
+                {c.error && <div className="error-text" style={{ marginTop: 4, fontSize: 12.5 }}>{c.error}</div>}
+              </div>
+            </div>
+          ))}
+        </div>
       </div>
     </Modal>
   );

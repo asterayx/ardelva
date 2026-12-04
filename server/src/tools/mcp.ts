@@ -3,6 +3,7 @@
 // 支持 initialize → notifications/initialized → tools/list（分页）→ tools/call，带 Mcp-Session-Id 会话。
 // Durable Object 实例会存活较久，会话按 服务器 id + url 缓存在模块级 Map 里，闲置超过 TTL 后重建。
 import { ToolError, parseHeaderLines, truncate, type AgentToolDef } from "../tool";
+import { withApiLabel } from "../apilog";
 import type { MCPServer } from "../types";
 import { describeFetchError, fetchSignal, getSecret } from "./util";
 
@@ -142,7 +143,8 @@ export class MCPClient {
     }
     let resp: Response;
     try {
-      resp = await fetch(url, { method: "POST", headers: h, body: JSON.stringify(body), signal });
+      resp = await withApiLabel({ kind: "mcp", service: this.server.name || url.hostname, note: String((body as { method?: string })?.method ?? "") || undefined },
+        () => fetch(url, { method: "POST", headers: h, body: JSON.stringify(body), signal }));
     } catch (e) {
       throw new MCPError(`MCP ${describeFetchError(e)}`);
     }

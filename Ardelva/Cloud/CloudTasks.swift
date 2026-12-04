@@ -258,6 +258,76 @@ struct CloudStats: Decodable {
     var topTools: [CloudToolStats]?
 }
 
+/// 外部 API 调用按服务汇总（GET /api-calls/summary）
+struct CloudApiServiceStats: Decodable, Hashable, Identifiable {
+    var kind: String
+    var service: String
+    var model: String?
+    var note: String?
+    var calls: Double?
+    var errors: Double?
+    var avgMs: Double?
+    var p95Ms: Double?
+    var avgTtfbMs: Double?
+    var bytesIn: Double?
+    var bytesOut: Double?
+    var inputTokens: Double?
+    var outputTokens: Double?
+    var cacheReadTokens: Double?
+    var lastAt: Double?
+    var id: String { [kind, service, model ?? "", note ?? ""].joined(separator: "|") }
+
+    var kindLabel: String { CloudApiCall.kindLabel(kind) }
+    var usage: String {
+        if (inputTokens ?? 0) > 0 || (outputTokens ?? 0) > 0 {
+            return "tokens 入 \(StatFormat.count(inputTokens)) · 出 \(StatFormat.count(outputTokens))"
+        }
+        return StatFormat.bytes(bytesIn)
+    }
+}
+
+/// 一次外部 API 调用（GET /api-calls）
+struct CloudApiCall: Decodable, Hashable, Identifiable {
+    var ts: Double
+    var kind: String
+    var service: String
+    var model: String?
+    var method: String
+    var host: String
+    var path: String
+    var status: Int
+    var ok: Bool
+    var ttfbMs: Double?
+    var durationMs: Double?
+    var bytesIn: Double?
+    var bytesOut: Double?
+    var error: String?
+    var inputTokens: Double?
+    var outputTokens: Double?
+    var cacheReadTokens: Double?
+    var note: String?
+    var id: String { "\(ts)|\(host)|\(path)|\(method)" }
+    var date: Date { Date(timeIntervalSince1970: ts / 1000) }
+
+    static func kindLabel(_ k: String) -> String {
+        switch k {
+        case "llm": return "模型"
+        case "embedding": return "向量"
+        case "rerank": return "重排"
+        case "speech": return "语音"
+        case "search": return "搜索"
+        case "extract": return "网页提取"
+        case "maps": return "地图"
+        case "mcp": return "MCP"
+        case "custom": return "自定义工具"
+        case "http": return "HTTP 请求"
+        case "push": return "推送"
+        case "auth": return "登录"
+        default: return "其他"
+        }
+    }
+}
+
 // MARK: - 显示格式
 
 enum StatFormat {
@@ -283,6 +353,14 @@ enum StatFormat {
     static func percent(_ v: Double?) -> String {
         guard let v, v.isFinite else { return "—" }
         return String(format: "%.1f%%", v * 100)
+    }
+
+    /// 字节 → 「512 B」「3.4 KB」「1.2 MB」
+    static func bytes(_ v: Double?) -> String {
+        guard let v, v.isFinite else { return "—" }
+        if v < 1024 { return "\(Int(v)) B" }
+        if v < 1024 * 1024 { return String(format: "%.1f KB", v / 1024) }
+        return String(format: "%.1f MB", v / 1024 / 1024)
     }
 
     static func ratio(_ part: Double?, _ total: Double?) -> String {
@@ -321,6 +399,19 @@ extension CloudSession {
 
     func fetchStats(days: Int) async throws -> CloudStats {
         try await requireAPI().request("GET", "/stats?days=\(days)", as: CloudStats.self)
+    }
+
+    func fetchApiSummary(days: Int) async throws -> [CloudApiServiceStats] {
+        try await requireAPI().request("GET", "/api-calls/summary?days=\(days)", as: [CloudApiServiceStats].self)
+    }
+
+    /// 最近的外部 API 调用；service 为空时列全部，errorsOnly 只列出错的
+    func fetchApiCalls(kind: String? = nil, service: String? = nil, errorsOnly: Bool = false, limit: Int = 100) async throws -> [CloudApiCall] {
+        var q = ["limit=\(limit)"]
+        if let kind { q.append("kind=" + CloudAPI.segment(kind)) }
+        if let service { q.append("service=" + CloudAPI.segment(service)) }
+        if errorsOnly { q.append("errors=1") }
+        return try await requireAPI().request("GET", "/api-calls?" + q.joined(separator: "&"), as: [CloudApiCall].self)
     }
 
     func fetchRuns(limit: Int = 50, convID: UUID? = nil) async throws -> [RunLog] {

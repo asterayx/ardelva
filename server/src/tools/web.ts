@@ -1,5 +1,6 @@
 // fetch_webpage：本机提取 / Jina Reader / Firecrawl v2 / Tavily Extract（对应 iOS WebExtractClient）
 import { DelegateToClient, Schema, ToolError, argNumber, argString, truncate, type AgentToolDef } from "../tool";
+import { withApiLabel } from "../apilog";
 import type { ServiceConfig, UserConfig } from "../types";
 import { applyHeaderLines, baseOf, describeFetchError, doFetch, fetchSignal, getSecret, htmlToText, pickService, sendJSON, servicesOf } from "./util";
 
@@ -162,7 +163,7 @@ export function webTool(config: UserConfig): AgentToolDef {
       }
       const cfg = pickService(config, "extract", argString(args, "engine"));
       const key = cfg ? await getSecret(ctx, `service.${cfg.id}`) : "";
-      const page = await extractPage(url, cfg, key, ctx.signal);
+      const page = await withApiLabel({ kind: "extract", service: cfg?.name ?? "本机提取" }, () => extractPage(url, cfg, key, ctx.signal));
       const limit = Math.trunc(argNumber(args, "max_chars") ?? 20000);
       let out = `来源：${url.toString()}（${page.source}）\n`;
       if (page.title) out += `标题：${page.title}\n`;

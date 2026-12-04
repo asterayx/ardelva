@@ -1,0 +1,216 @@
+// 外部 API 调用统计：Durable Object 发出的每个 HTTP 请求（模型、向量、重排、搜索、网页提取、地图、MCP、自定义工具、推送……）
+// 记一条：服务、地址、状态码、首字节时间、总耗时、流量，模型请求另记 tokens。
+//
+// 做法：全局 fetch 包一层；当前在哪个用户的 Durable Object 里由 AsyncLocalStorage 传递（同一个 isolate 可能同时跑多个对象）。
+// 调用方可以用 withApiLabel 标注这次请求属于哪个服务；没标注的按地址推断类别。
+import { AsyncLocalStorage } from "node:async_hooks";
+
+import type { ApiCall, ApiKind } from "./protocol";
+export type { ApiCall, ApiKind };
+
+export interface ApiSink { record(c: ApiCall): void }
+
+export interface ApiLabel {
+  kind?: ApiKind;
+  service?: string;
+  model?: string;
+  note?: string;
+  /// 模型请求：等拿到 usage 再写入（见 flushDeferred）
+  defer?: ApiCall[];
+}
+
+const sinks = new AsyncLocalStorage<ApiSink>();
+const labels = new AsyncLocalStorage<ApiLabel>();
+
+export const withApiSink = <T>(sink: ApiSink, fn: () => T): T => sinks.run(sink, fn);
+
+/// 标注这段代码里发出的请求；内层的标注覆盖外层同名字段
+export function withApiLabel<T>(label: ApiLabel, fn: () => T): T {
+  const parent = labels.getStore();
+  return labels.run(parent ? { ...parent, ...label, defer: label.defer ?? parent.defer } : label, fn);
+}
+
+export const currentSink = () => sinks.getStore();
+
+/// 模型请求结束后补上 tokens，再写入
+export function flushDeferred(label: ApiLabel, usage?: { input?: number; output?: number; cacheRead?: number }) {
+  const sink = sinks.getStore();
+  const calls = label.defer ?? [];
+  label.defer = [];
+  const last = [...calls].reverse().find((c) => c.ok);
+  if (last && usage) {
+    last.inputTokens = usage.input ?? null;
+    last.outputTokens = usage.output ?? null;
+    last.cacheReadTokens = usage.cacheRead ?? null;
+  }
+  for (const c of calls) sink?.record(c);
+}
+
+/// 没有标注时按地址推断类别
+export function inferKind(host: string, path: string): ApiKind {
+  const p = path.toLowerCase();
+  if (/\/(chat\/completions|messages|completions|responses)$/.test(p)) return "llm";
+  if (p.endsWith("/embeddings")) return "embedding";
+  if (p.endsWith("/rerank") || p.endsWith("/score")) return "rerank";
+  if (p.endsWith("/audio/transcriptions")) return "speech";
+  if (host.endsWith("push.apple.com")) return "push";
+  if (/tavily|search\.brave|serper|exa\.ai/.test(host)) return p.includes("extract") ? "extract" : "search";
+  if (/r\.jina\.ai|firecrawl/.test(host)) return "extract";
+  if (/amap\.com|maps\.googleapis|places\.googleapis/.test(host)) return "maps";
+  return "other";
+}
+
+function bodySize(body: BodyInit | null | undefined): number {
+  if (body == null) return 0;
+  if (typeof body === "string") return new TextEncoder().encode(body).length;
+  if (body instanceof ArrayBuffer) return body.byteLength;
+  if (ArrayBuffer.isView(body)) return body.byteLength;
+  if (body instanceof Blob) return body.size;
+  if (body instanceof URLSearchParams) return body.toString().length;
+  return 0;
+}
+
+const short = (e: unknown) => (e instanceof Error ? `${e.name === "Error" ? "" : e.name + ": "}${e.message}` : String(e)).slice(0, 300);
+
+let installed = false;
+
+/// 包装全局 fetch（每个 isolate 一次）。不在任何用户对象里（比如 Worker 入口）的请求不记录
+export function installApiTracking() {
+  if (installed) return;
+  installed = true;
+  const original = globalThis.fetch.bind(globalThis);
+  globalThis.fetch = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+    const sink = sinks.getStore();
+    if (!sink) return original(input, init);
+    const label = labels.getStore();
+    const req = input instanceof Request ? input : null;
+    let url: URL;
+    try { url = new URL(req ? req.url : String(input)); } catch { return original(input, init); }
+    const method = (init?.method ?? req?.method ?? "GET").toUpperCase();
+    const start = Date.now();
+    const call: ApiCall = {
+      ts: start, kind: label?.kind ?? inferKind(url.hostname, url.pathname), service: label?.service ?? url.hostname,
+      model: label?.model ?? null, method, host: url.hostname, path: url.pathname.slice(0, 200),
+      status: 0, ok: false, ttfbMs: 0, durationMs: 0, bytesIn: 0, bytesOut: bodySize(init?.body),
+      error: null, inputTokens: null, outputTokens: null, cacheReadTokens: null, note: label?.note ?? null,
+    };
+    let done = false;
+    const finish = (error?: unknown) => {
+      if (done) return;
+      done = true;
+      call.durationMs = Date.now() - start;
+      if (error !== undefined && call.error == null) { call.error = short(error); call.ok = false; }
+      if (label?.defer) label.defer.push(call);
+      else sink.record(call);
+    };
+    let resp: Response;
+    try {
+      resp = await original(input, init);
+    } catch (e) {
+      call.ttfbMs = Date.now() - start;
+      finish(e);
+      throw e;
+    }
+    call.ttfbMs = Date.now() - start;
+    call.status = resp.status;
+    call.ok = resp.ok;
+    if (!resp.ok) call.error = `HTTP ${resp.status}`;
+    if (!resp.body || resp.status === 101) { finish(); return resp; }
+    // 数响应体的字节数，读完时写入
+    let last = Date.now();
+    const counter = new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, ctrl) { call.bytesIn += chunk.byteLength; last = Date.now(); ctrl.enqueue(chunk); },
+      flush() { finish(); },
+      // 读的一方取消（用户停止任务等）
+      cancel(reason: unknown) { finish(reason ?? "已取消"); },
+    } as Transformer<Uint8Array, Uint8Array>);
+    const wrapped = new Response(resp.body.pipeThrough(counter), { status: resp.status, statusText: resp.statusText, headers: resp.headers });
+    // 网页提取等要用跳转后的最终地址
+    Object.defineProperty(wrapped, "url", { value: resp.url });
+    Object.defineProperty(wrapped, "redirected", { value: resp.redirected });
+    // 调用方没读完响应体（取消、只看状态码）：1 分钟没有新数据就按当时的情况记下
+    const watch = () => {
+      if (done) return;
+      if (Date.now() - last >= 60_000) finish(call.bytesIn ? "响应体没有读完" : undefined);
+      else setTimeout(watch, 60_000);
+    };
+    setTimeout(watch, 60_000);
+    return wrapped;
+  };
+}
+
+// MARK: 存储
+
+export class ApiLog implements ApiSink {
+  private inserts = 0;
+  constructor(private sql: SqlStorage) {}
+
+  init() {
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS api_calls (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, kind TEXT NOT NULL, service TEXT NOT NULL, model TEXT,
+        method TEXT NOT NULL, host TEXT NOT NULL, path TEXT NOT NULL, status INTEGER NOT NULL, ok INTEGER NOT NULL,
+        ttfb_ms INTEGER NOT NULL, duration_ms INTEGER NOT NULL, bytes_in INTEGER NOT NULL, bytes_out INTEGER NOT NULL,
+        error TEXT, input_tokens INTEGER, output_tokens INTEGER, cache_read_tokens INTEGER, note TEXT
+      );
+      CREATE INDEX IF NOT EXISTS api_calls_ts ON api_calls(ts);
+    `);
+  }
+
+  record(c: ApiCall) {
+    try {
+      this.sql.exec(`INSERT INTO api_calls (ts, kind, service, model, method, host, path, status, ok, ttfb_ms, duration_ms, bytes_in, bytes_out,
+        error, input_tokens, output_tokens, cache_read_tokens, note) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        c.ts, c.kind, c.service.slice(0, 100), c.model, c.method, c.host, c.path, c.status, c.ok ? 1 : 0, c.ttfbMs, c.durationMs,
+        c.bytesIn, c.bytesOut, c.error, c.inputTokens, c.outputTokens, c.cacheReadTokens, c.note);
+      // 只保留 30 天
+      if (++this.inserts % 200 === 1) this.sql.exec("DELETE FROM api_calls WHERE ts < ?", Date.now() - 30 * 86400_000);
+    } catch (e) {
+      console.error("api log", e);
+    }
+  }
+
+  list(opts: { since?: number; kind?: string; service?: string; errorsOnly?: boolean; limit?: number }): (ApiCall & { id: number })[] {
+    const where: string[] = ["ts >= ?"];
+    const args: unknown[] = [opts.since ?? 0];
+    if (opts.kind) { where.push("kind = ?"); args.push(opts.kind); }
+    if (opts.service) { where.push("service = ?"); args.push(opts.service); }
+    if (opts.errorsOnly) where.push("ok = 0");
+    const limit = Math.min(Math.max(opts.limit ?? 100, 1), 1000);
+    return this.sql.exec<Record<string, SqlStorageValue>>(`SELECT * FROM api_calls WHERE ${where.join(" AND ")} ORDER BY ts DESC LIMIT ${limit}`, ...args)
+      .toArray().map(rowToCall);
+  }
+
+  /// 按服务汇总（同一类别、服务名、模型、用途一行）
+  summary(since: number) {
+    type Row = { kind: string; service: string; model: string | null; note: string | null; calls: number; errors: number; avg_ms: number; avg_ttfb: number;
+      bytes_in: number; bytes_out: number; input_tokens: number; output_tokens: number; cache_read_tokens: number; last_ts: number };
+    const rows = this.sql.exec<Row>(`SELECT kind, service, model, note, COUNT(*) AS calls, SUM(1 - ok) AS errors, AVG(duration_ms) AS avg_ms, AVG(ttfb_ms) AS avg_ttfb,
+        SUM(bytes_in) AS bytes_in, SUM(bytes_out) AS bytes_out, COALESCE(SUM(input_tokens), 0) AS input_tokens,
+        COALESCE(SUM(output_tokens), 0) AS output_tokens, COALESCE(SUM(cache_read_tokens), 0) AS cache_read_tokens, MAX(ts) AS last_ts
+      FROM api_calls WHERE ts >= ? GROUP BY kind, service, model, note ORDER BY calls DESC`, since).toArray();
+    // p95 耗时：每组单独取
+    return rows.map((r) => {
+      const durs = this.sql.exec<{ d: number }>(`SELECT duration_ms AS d FROM api_calls WHERE ts >= ? AND kind = ? AND service = ? AND model IS ? AND note IS ? ORDER BY d`,
+        since, r.kind, r.service, r.model, r.note).toArray().map((x) => x.d);
+      const p95 = durs.length ? durs[Math.min(durs.length - 1, Math.floor(durs.length * 0.95))] : 0;
+      return {
+        kind: r.kind as ApiKind, service: r.service, model: r.model, note: r.note, calls: r.calls, errors: r.errors,
+        avgMs: Math.round(r.avg_ms), p95Ms: p95, avgTtfbMs: Math.round(r.avg_ttfb),
+        bytesIn: r.bytes_in, bytesOut: r.bytes_out, inputTokens: r.input_tokens, outputTokens: r.output_tokens,
+        cacheReadTokens: r.cache_read_tokens, lastAt: r.last_ts,
+      };
+    });
+  }
+}
+
+function rowToCall(r: Record<string, SqlStorageValue>): ApiCall & { id: number } {
+  return {
+    id: Number(r.id), ts: Number(r.ts), kind: String(r.kind) as ApiKind, service: String(r.service), model: (r.model as string) ?? null,
+    method: String(r.method), host: String(r.host), path: String(r.path), status: Number(r.status), ok: Number(r.ok) === 1,
+    ttfbMs: Number(r.ttfb_ms), durationMs: Number(r.duration_ms), bytesIn: Number(r.bytes_in), bytesOut: Number(r.bytes_out),
+    error: (r.error as string) ?? null, inputTokens: r.input_tokens == null ? null : Number(r.input_tokens),
+    outputTokens: r.output_tokens == null ? null : Number(r.output_tokens),
+    cacheReadTokens: r.cache_read_tokens == null ? null : Number(r.cache_read_tokens), note: (r.note as string) ?? null,
+  };
+}

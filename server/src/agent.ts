@@ -10,6 +10,9 @@ import { TaskService, localParts } from "./tasks";
 import { Sessions, type Profile } from "./sessions";
 import { applyOps, publicConfig, type ConfigOp } from "./configsync";
 import type { ClientToolSpec } from "./types";
+import { ApiLog, installApiTracking, withApiSink } from "./apilog";
+
+installApiTracking();
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8" } });
@@ -18,6 +21,7 @@ const fail = (error: string, status = 400) => json({ error }, status);
 /// 每个用户一个 Durable Object：保存全部数据，运行 agent 任务，维护 WebSocket 连接
 export class UserAgent extends DurableObject<Env> {
   private store: Store;
+  private apiLog: ApiLog;
   private sessions: Sessions;
   private box: SecretBox;
   private memory: MemoryService;
@@ -32,6 +36,8 @@ export class UserAgent extends DurableObject<Env> {
     super(ctx, env);
     this.store = new Store(ctx.storage.sql);
     this.store.init();
+    this.apiLog = new ApiLog(ctx.storage.sql);
+    this.apiLog.init();
     this.userId = this.store.getKV("userId") ?? "";
     this.sessions = new Sessions(ctx.storage.sql, () => this.userId);
     this.sessions.init();
@@ -184,7 +190,12 @@ export class UserAgent extends DurableObject<Env> {
     return !("error" in r);
   }
 
-  async alarm() {
+  // 每个入口都在 withApiSink 里运行：这里发出的外部请求记到这个用户的 api_calls 表
+  async alarm() { return withApiSink(this.apiLog, () => this.runAlarm()); }
+  async fetch(req: Request): Promise<Response> { return withApiSink(this.apiLog, () => this.handleFetch(req)); }
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) { return withApiSink(this.apiLog, () => this.onSocketMessage(ws, message)); }
+
+  private async runAlarm() {
     this.pumping = true;
     this.runner.beginSlice();
     try {
@@ -285,7 +296,7 @@ export class UserAgent extends DurableObject<Env> {
 
   // MARK: HTTP
 
-  async fetch(req: Request): Promise<Response> {
+  private async handleFetch(req: Request): Promise<Response> {
     const uid = req.headers.get("x-user-id") ?? "";
     if (uid && uid !== this.userId) {
       this.userId = uid;
@@ -534,6 +545,18 @@ export class UserAgent extends DurableObject<Env> {
     }
 
     if (path === "/stats" && m === "GET") return json(this.stats(Number(url.searchParams.get("days")) || 7));
+    // 外部 API 调用：按服务汇总 / 明细
+    if (path === "/api-calls/summary" && m === "GET") {
+      const days = Math.min(Math.max(Number(url.searchParams.get("days")) || 7, 1), 30);
+      return json(this.apiLog.summary(Date.now() - days * 86400_000));
+    }
+    if (path === "/api-calls" && m === "GET") {
+      const q = url.searchParams;
+      return json(this.apiLog.list({
+        since: Number(q.get("since")) || 0, kind: q.get("kind") || undefined, service: q.get("service") || undefined,
+        errorsOnly: q.get("errors") === "1", limit: Number(q.get("limit")) || 100,
+      }));
+    }
 
     if (path === "/devices" && m === "POST") {
       const b = await req.json<{ token?: string; environment?: string }>();
@@ -559,7 +582,7 @@ export class UserAgent extends DurableObject<Env> {
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
-  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
+  private async onSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
     if (typeof message !== "string") return;
     let msg: any;
     try { msg = JSON.parse(message); } catch { return; }

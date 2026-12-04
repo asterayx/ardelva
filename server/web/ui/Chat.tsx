@@ -233,10 +233,27 @@ function ToolLine({ name, args, result }: { name: string; args: string; result?:
         {result?.isError && <span className="err">出错</span>}
         {result && (open ? <ChevronDown size={13} /> : <ChevronRight size={13} />)}
       </button>
-      {open && result && <div className={`tool-result ${result.isError ? "error" : ""}`}>{result.text || "（没有输出）"}</div>}
+      {open && result && <div className={`tool-result ${result.isError ? "error" : ""}`}>{result.text ? <Linkified text={result.text} /> : "（没有输出）"}</div>}
       {result?.files && result.files.length > 0 && <div className="files" style={{ marginTop: 6 }}>{result.files.map((f) => <FileCard key={f.id} f={f} />)}</div>}
     </div>
   );
+}
+
+/// 工具输出里的 [标题](URL) 和裸网址变成可点的链接，其余保持原样
+const LINK_RE = /\[((?:\\.|[^\]\\\n])+)\]\((https?:\/\/[^\s)]+)\)|(https?:\/\/[^\s<>"'）】」]+[^\s<>"'）】」.,;:!?，。；：！？])/g;
+function Linkified({ text }: { text: string }) {
+  const parts: ReactNode[] = [];
+  let last = 0;
+  for (const m of text.matchAll(LINK_RE)) {
+    const i = m.index ?? 0;
+    if (i > last) parts.push(text.slice(last, i));
+    const href = m[2] ?? m[3];
+    const label = m[1] ? m[1].replace(/\\(.)/g, "$1") : href;
+    parts.push(<a key={i} href={href} target="_blank" rel="noopener noreferrer">{label}</a>);
+    last = i + m[0].length;
+  }
+  if (last < text.length) parts.push(text.slice(last));
+  return <>{parts}</>;
 }
 
 function FileCard({ f }: { f: OutputFile }) {

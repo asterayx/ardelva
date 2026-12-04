@@ -266,6 +266,7 @@ table.plain .num { text-align: right; }
   background: var(--code-bg); border-radius: 9px; padding: 9px 12px; max-height: 320px; overflow: auto; color: var(--ink-2);
 }
 .tool-result.error { color: var(--danger); }
+.tool-result a { color: var(--accent, inherit); text-decoration: underline; text-underline-offset: 2px; }
 
 .files { display: flex; flex-wrap: wrap; gap: 8px; }
 .file-card {
@@ -393,3 +394,5 @@ table.plain .num { text-align: right; }
 .modal:has(.modal-scroll) > h3, .modal:has(.modal-scroll) > .modal-actions { flex: none; }
 .modal-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; margin: 0 -22px; padding: 2px 22px; }
 .modal-actions .error-text { align-self: center; }
+table.plain tr.clickable { cursor: pointer; }
+table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }

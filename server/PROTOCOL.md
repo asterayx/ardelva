@@ -253,6 +253,30 @@ RunLog {
   ```
   `cacheHitRate` = cacheReadTokens / inputTokens（服务商返回缓存命中数时才有意义；vLLM 需开启 `--enable-prefix-caching` 并在用量里返回 cached_tokens）。
 
+## 外部 API 调用统计
+
+服务器（Durable Object 里）发出的每一次外部 HTTP 请求都会记一条：模型服务商、向量 / 重排、搜索、网页提取、地图、MCP、自定义工具、`http_request`、推送等。保留 30 天。手机上直接调用的服务（本机模式、语音识别、朗读）不在其中。
+
+- `GET /api/api-calls/summary?days=7`（1–30）→ 按 kind + service + model + note 汇总，次数多的在前：
+  ```json
+  [{ "kind": "llm", "service": "Inkling 2 Small", "model": "inkling-2-small", "note": "对话",
+     "calls": 31, "errors": 0, "avgMs": 1840, "p95Ms": 4200, "avgTtfbMs": 610,
+     "bytesIn": 120394, "bytesOut": 88310, "inputTokens": 52000, "outputTokens": 3100, "cacheReadTokens": 40000,
+     "lastAt": 1764800000000 }]
+  ```
+- `GET /api/api-calls?kind=&service=&errors=1&limit=100&since=` → 最近的调用（最新在前）：
+  ```json
+  [{ "ts": 1764800000000, "kind": "search", "service": "Tavily", "model": null, "method": "POST",
+     "host": "api.tavily.com", "path": "/search", "status": 200, "ok": true, "ttfbMs": 420, "durationMs": 455,
+     "bytesIn": 8123, "bytesOut": 96, "error": null, "inputTokens": null, "outputTokens": null,
+     "cacheReadTokens": null, "note": "search_web" }]
+  ```
+  `kind`：`llm` `embedding` `rerank` `speech` `search` `extract` `maps` `mcp` `custom` `http` `push` `auth` `other`。`status` 为 0 表示网络错误或超时。`note` 是用途：模型调用为「对话」「辅助」（标题、记忆整理等），工具里发出的请求为工具名。路径不含查询参数，不记录请求头和请求体。
+
+## 搜索结果格式
+
+`search_web` 的结果每条是 Markdown 链接 `1. [标题](URL)` 加摘要；系统提示要求模型引用来源时照抄这些链接。客户端显示工具结果时把 Markdown 链接和裸网址渲染成可点的链接。
+
 ## 附件原件
 
 为了让代码沙箱（`run_python`）能读取原始文件，office 和 text 类附件也上传原文件，写在 `fileKey` 里（之前只有 image、pdf 有）。

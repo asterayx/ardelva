@@ -443,6 +443,17 @@ async function main() {
     assert.equal(stats.totals.cacheHitRate, 0.8);
     assert.ok(stats.topTools.some((t) => t.name === "calendar_create_event"));
     log("runs/stats ok:", JSON.stringify(stats.totals));
+    // 外部 API 调用统计：每次模型请求一条，带 tokens；网页提取按工具标注
+    const apis = (await api("GET", "/api/api-calls/summary?days=7")).data;
+    const llm = apis.filter((a) => a.kind === "llm");
+    assert.ok(llm.length >= 1, JSON.stringify(apis));
+    assert.ok(llm.reduce((n, a) => n + a.calls, 0) >= llmCalls.length * 0.8, `模型请求数 ${llm.reduce((n, a) => n + a.calls, 0)} / ${llmCalls.length}`);
+    assert.ok(llm.reduce((n, a) => n + a.inputTokens, 0) >= 3000);
+    assert.ok(apis.some((a) => a.kind === "extract"), "fetch_webpage 的请求标为网页提取");
+    const recent = (await api("GET", "/api/api-calls?limit=5&kind=llm")).data;
+    assert.equal(recent.length, 5);
+    assert.ok(recent[0].ttfbMs >= 0 && recent[0].durationMs >= recent[0].ttfbMs && recent[0].bytesIn > 0);
+    log("api calls ok:", llm.map((a) => `${a.service}/${a.note ?? ""}:${a.calls}`).join(" "), apis.map((a) => a.kind).join(","));
 
     // 19. 定时任务：REST 创建、立即运行、到点自动运行、模型工具创建
     const created = await api("POST", "/api/tasks", { title: "晨报", prompt: "给我今天的晨报", schedule: { type: "daily", time: "08:00" } });

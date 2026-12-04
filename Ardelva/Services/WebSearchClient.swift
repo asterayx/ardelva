@@ -10,13 +10,28 @@ struct SearchResponse {
     var answer: String?
     var hits: [SearchHit]
 
-    /// 整理成适合模型阅读的文本
+    /// Markdown 链接 [标题](URL)，转义标题里的方括号和 URL 里的括号、空格
+    static func mdLink(_ title: String, _ url: String) -> String {
+        var t = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        if t.isEmpty { t = url }
+        t = t.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "[", with: "\\[")
+            .replacingOccurrences(of: "]", with: "\\]")
+        let u = url.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: " ", with: "%20")
+            .replacingOccurrences(of: "(", with: "%28")
+            .replacingOccurrences(of: ")", with: "%29")
+        return "[\(t)](\(u))"
+    }
+
+    /// 整理成适合模型阅读的文本：每条结果是 Markdown 链接
     var formatted: String {
         var s = ""
         if let answer, !answer.isEmpty { s += "答案摘要：\(answer)\n\n" }
         if hits.isEmpty { return s + "没有搜索结果。" }
         for (i, h) in hits.enumerated() {
-            s += "\(i + 1). \(h.title)\n\(h.url)\n\(h.snippet)\n\n"
+            s += "\(i + 1). \(Self.mdLink(h.title, h.url))\n\(h.snippet)\n\n"
         }
         return s.trimmingCharacters(in: .whitespacesAndNewlines)
     }

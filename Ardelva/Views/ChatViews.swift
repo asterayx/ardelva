@@ -743,7 +743,7 @@ private struct ToolResultView: View {
             .buttonStyle(.plain)
             if expanded {
                 ScrollView {
-                    Text(message.text)
+                    Text(Self.linkified(message.text))
                         .font(Font(Typography.uiFont(.mono, size: 12) as CTFont))
                         .foregroundStyle(Theme.secondaryInk)
                         .textSelection(.enabled)
@@ -755,6 +755,37 @@ private struct ToolResultView: View {
             }
         }
         .padding(.leading, 0)
+    }
+
+    private static let linkPattern = try? NSRegularExpression(
+        pattern: #"\[((?:\\.|[^\]\\\n])+)\]\((https?://[^\s)]+)\)|(https?://[^\s<>"'）】」]+[^\s<>"'）】」.,;:!?，。；：！？])"#)
+
+    /// 工具输出里的 [标题](URL) 和裸网址变成可点的链接，其余保持原样
+    static func linkified(_ text: String) -> AttributedString {
+        guard let re = linkPattern else { return AttributedString(text) }
+        let ns = text as NSString
+        var out = AttributedString()
+        var last = 0
+        for m in re.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            if m.range.location > last {
+                out += AttributedString(ns.substring(with: NSRange(location: last, length: m.range.location - last)))
+            }
+            let isMarkdown = m.range(at: 2).location != NSNotFound
+            let href = ns.substring(with: m.range(at: isMarkdown ? 2 : 3))
+            var label = isMarkdown
+                ? ns.substring(with: m.range(at: 1)).replacingOccurrences(of: #"\\(.)"#, with: "$1", options: .regularExpression)
+                : href
+            if label.isEmpty { label = href }
+            var piece = AttributedString(label)
+            if let url = URL(string: href) {
+                piece.link = url
+                piece.underlineStyle = .single
+            }
+            out += piece
+            last = m.range.location + m.range.length
+        }
+        if last < ns.length { out += AttributedString(ns.substring(from: last)) }
+        return out
     }
 }
 

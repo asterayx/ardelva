@@ -1,4 +1,5 @@
 import { parseHeaderLines } from "../tool";
+import { withApiLabel } from "../apilog";
 import { serviceCategory, type ServiceCategory, type ServiceConfig, type UserConfig } from "../types";
 import { sendJSON } from "./http";
 import { cpPrefix } from "./prompts";
@@ -143,11 +144,11 @@ export class EmbeddingClient {
   private async request(input: string[]): Promise<Float32Array[]> {
     const url = RetrievalHTTP.endpoint(this.cfg, "/embeddings");
     if (!url) throw new Error("向量化服务地址无效");
-    const obj = (await sendJSON(url, {
+    const obj = (await withApiLabel({ kind: "embedding", service: this.cfg.name, model: this.cfg.model }, () => sendJSON(url, {
       method: "POST",
       headers: RetrievalHTTP.headers(this.cfg, this.key),
       body: JSON.stringify({ model: this.cfg.model, input, encoding_format: "float" }),
-    })) as Record<string, unknown>;
+    }))) as Record<string, unknown>;
     const data = obj?.data;
     if (!Array.isArray(data)) throw new Error(`返回格式不对：${JSON.stringify(obj).slice(0, 300)}`);
     const sorted = [...(data as Record<string, unknown>[])].sort(
@@ -187,11 +188,11 @@ export class RerankClient {
     });
     const body: Record<string, unknown> = { model: this.cfg.model, query: q, documents: docs };
     if (topN != null) body.top_n = topN;
-    const obj = (await sendJSON(url, {
+    const obj = (await withApiLabel({ kind: "rerank", service: this.cfg.name, model: this.cfg.model }, () => sendJSON(url, {
       method: "POST",
       headers: RetrievalHTTP.headers(this.cfg, this.key),
       body: JSON.stringify(body),
-    })) as Record<string, unknown>;
+    }))) as Record<string, unknown>;
     // vLLM / Jina / Cohere 用 results，有的实现用 data
     const items = (Array.isArray(obj?.results) ? obj.results : Array.isArray(obj?.data) ? obj.data : []) as Record<string, unknown>[];
     if (items.length === 0) throw new Error(`返回格式不对：${JSON.stringify(obj).slice(0, 300)}`);

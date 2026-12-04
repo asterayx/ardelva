@@ -11,6 +11,7 @@ import { htmlToText, DateParse, encodeStrict } from "../src/tools/util";
 import { CoordConvert, mapsTools } from "../src/tools/maps";
 import { exposedName, mcpClient } from "../src/tools/mcp";
 import { timeTool } from "../src/tools/time";
+import { mdLink } from "../src/tools/search";
 
 // MARK: 模拟服务器
 
@@ -141,13 +142,13 @@ test("search_web：Tavily 与 SearXNG 解析，engine 参数", async () => {
 
   const c = ctx(cfg, { "service.s1": "tvly-key", "service.s2": "sx-key" });
   const out = await t.run!({ query: "天气", count: 1 }, c);
-  assert.equal(out.text, "[Tavily] 答案摘要：答案在这里\n\n1. 结果一\nhttps://a.example/1\n加粗 & 摘要");
+  assert.equal(out.text, "[Tavily] 答案摘要：答案在这里\n\n1. [结果一](https://a.example/1)\n加粗 & 摘要");
   const req = lastTo("/search");
   assert.equal(req.headers.authorization, "Bearer tvly-key");
   assert.deepEqual(JSON.parse(req.body), { query: "天气", max_results: 1, include_answer: true });
 
   const out2 = await t.run!({ query: "a b", engine: "SearXNG" }, c);
-  assert.equal(out2.text, "[SearXNG] 答案摘要：SearX 答案\n\n1. S1\nhttps://s/1\n内容 1");
+  assert.equal(out2.text, "[SearXNG] 答案摘要：SearX 答案\n\n1. [S1](https://s/1)\n内容 1");
   const req2 = lastTo("/search");
   assert.equal(req2.method, "GET");
   assert.equal(new URL(req2.url, base).searchParams.get("q"), "a b");
@@ -488,4 +489,9 @@ test("MCP：JSON-RPC 错误与工具名规则", async () => {
   // 直接调用一个服务器上不存在的工具
   await assert.rejects(mcpClient(s, "mcp-token").callTool("nope", {}), /MCP 错误：未知工具/);
   assert.equal(exposedName(0, { ...s, name: "a".repeat(40) }, "t".repeat(80)).length, 64);
+});
+
+test("mdLink：转义标题方括号和 URL 括号", () => {
+  assert.equal(mdLink("A [b] c", "https://x.org/wiki/Foo_(bar) q"), "[A \\[b\\] c](https://x.org/wiki/Foo_%28bar%29%20q)");
+  assert.equal(mdLink("  ", "https://x.org"), "[https://x.org](https://x.org)");
 });

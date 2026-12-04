@@ -1,6 +1,7 @@
 // search_places / geocode：高德、Google Maps（对应 iOS MapsClient）。
 // Apple 地图只能在手机上用；当前地图服务是 Apple 地图或没有配置时，服务端不提供这两个工具。
 import { Schema, ToolError, argNumber, argString, type AgentToolDef } from "../tool";
+import { withApiLabel } from "../apilog";
 import type { ServiceConfig, UserConfig } from "../types";
 import { activeService, baseOf, fetchSignal, getSecret, sendJSON, servicesOf } from "./util";
 
@@ -297,9 +298,9 @@ export function mapsTools(config: UserConfig): AgentToolDef[] {
         if (!q) throw new ToolError("query 为空");
         const cfg = pick(argString(args, "engine"));
         const key = await getSecret(ctx, `service.${cfg.id}`);
-        const [near, label] = await resolveNear(argString(args, "near"), cfg, key, ctx.signal);
+        const [near, label] = await withApiLabel({ kind: "maps", service: cfg.name }, () => resolveNear(argString(args, "near"), cfg, key, ctx.signal));
         const count = Math.min(Math.max(Math.trunc(argNumber(args, "count") ?? 8), 1), 20);
-        const places = await searchPlaces(q, near, argNumber(args, "radius_m") ?? 3000, count, cfg, key, ctx.signal);
+        const places = await withApiLabel({ kind: "maps", service: cfg.name }, () => searchPlaces(q, near, argNumber(args, "radius_m") ?? 3000, count, cfg, key, ctx.signal));
         if (places.length === 0) return { text: `在${label}附近没有找到「${q}」。` };
         return {
           text: `[${cfg.name}] 在${label}附近找到 ${places.length} 个结果（${coordinateNote(cfg)}）：\n\n`
@@ -317,7 +318,7 @@ export function mapsTools(config: UserConfig): AgentToolDef[] {
         if (!a) throw new ToolError("address 为空");
         const cfg = pick(argString(args, "engine"));
         const key = await getSecret(ctx, `service.${cfg.id}`);
-        const places = await geocode(a, cfg, key, ctx.signal);
+        const places = await withApiLabel({ kind: "maps", service: cfg.name }, () => geocode(a, cfg, key, ctx.signal));
         if (places.length === 0) return { text: `找不到「${a}」。` };
         return { text: `（${coordinateNote(cfg)}）\n` + places.slice(0, 5).map((p, i) => placeLine(p, i + 1)).join("\n") };
       },

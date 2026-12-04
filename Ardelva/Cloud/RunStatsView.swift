@@ -7,6 +7,7 @@ struct RunStatsView: View {
     @State private var days = 7
     @State private var stats: CloudStats?
     @State private var runs: [RunLog] = []
+    @State private var apiStats: [CloudApiServiceStats] = []
     @State private var loading = false
     @State private var errorText: String?
 
@@ -81,6 +82,34 @@ struct RunStatsView: View {
                     Text("常用工具").appFont(.footnote)
                 }
             }
+            if !apiStats.isEmpty {
+                Section {
+                    ForEach(apiStats) { a in
+                        NavigationLink {
+                            ApiCallsView(title: a.service, kind: a.kind, service: a.service)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack {
+                                    Text(a.service).lineLimit(1)
+                                    Spacer()
+                                    Text("\(StatFormat.count(a.calls)) 次")
+                                        .foregroundStyle((a.errors ?? 0) > 0 ? Color.orange : Color.secondary)
+                                }
+                                Text(apiSubtitle(a)).appFont(.caption).foregroundStyle(.secondary).lineLimit(2)
+                            }
+                        }
+                    }
+                    NavigationLink {
+                        ApiCallsView(title: "最近出错", errorsOnly: true)
+                    } label: {
+                        Label("最近出错的调用", systemImage: "exclamationmark.triangle")
+                    }
+                } header: {
+                    Text("外部 API 调用").appFont(.footnote)
+                } footer: {
+                    Text("服务器向模型服务商、向量/重排、搜索、网页提取、地图、MCP、自定义工具等发出的每一次请求。首字节 = 收到响应头的时间；P95 = 95% 的调用快于这个时间。手机上直接调用的服务（本机模式、语音识别、朗读）不在这里。").appFont(.footnote)
+                }
+            }
             Section {
                 if runs.isEmpty && !loading {
                     Text("还没有运行记录").foregroundStyle(.secondary)
@@ -100,6 +129,18 @@ struct RunStatsView: View {
         .task(id: days) { await load() }
     }
 
+    private func apiSubtitle(_ a: CloudApiServiceStats) -> String {
+        var parts = [a.kindLabel]
+        if let n = a.note, !n.isEmpty, n != a.service { parts.append(n) }
+        if let m = a.model, !m.isEmpty { parts.append(m) }
+        if (a.errors ?? 0) > 0 { parts.append("出错 \(StatFormat.count(a.errors))") }
+        parts.append("平均 \(StatFormat.ms(a.avgMs))")
+        parts.append("P95 \(StatFormat.ms(a.p95Ms))")
+        parts.append("首字节 \(StatFormat.ms(a.avgTtfbMs))")
+        parts.append(a.usage)
+        return parts.joined(separator: " · ")
+    }
+
     private func cacheRate(_ t: CloudTotals) -> String {
         if let r = t.cacheHitRate { return StatFormat.percent(r) }
         return StatFormat.ratio(t.cacheReadTokens, t.inputTokens)
@@ -115,6 +156,7 @@ struct RunStatsView: View {
         do {
             stats = try await cloud.fetchStats(days: days)
             runs = try await cloud.fetchRuns(limit: 50)
+            apiStats = (try? await cloud.fetchApiSummary(days: days)) ?? []
             errorText = nil
         } catch {
             errorText = "加载失败：\(error.localizedDescription)"
@@ -166,6 +208,77 @@ private struct RunRow: View {
         case "cancelled"?, "max_steps"?: return .orange
         default: return .red
         }
+    }
+}
+
+/// 最近的外部 API 调用（某个服务，或全部出错的）
+struct ApiCallsView: View {
+    let title: String
+    var kind: String? = nil
+    var service: String? = nil
+    var errorsOnly = false
+    @Environment(CloudSession.self) private var cloud
+    @State private var calls: [CloudApiCall] = []
+    @State private var loaded = false
+    @State private var errorText: String?
+
+    var body: some View {
+        List {
+            if let errorText {
+                Section { Text(errorText).appFont(.footnote).foregroundStyle(.red) }
+            }
+            if loaded && calls.isEmpty {
+                Text(errorsOnly ? "最近没有出错的调用" : "没有记录").foregroundStyle(.secondary)
+            }
+            ForEach(calls) { c in
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 6) {
+                        Image(systemName: c.ok ? "checkmark.circle" : "xmark.octagon")
+                            .foregroundStyle(c.ok ? Color.green : Color.red)
+                        Text(c.status == 0 ? "网络错误" : "\(c.status)").appFont(.callout, .mono)
+                        if errorsOnly { Text(c.service).lineLimit(1) }
+                        Spacer()
+                        Text(c.date.formatted(date: .abbreviated, time: .standard))
+                            .appFont(.caption).foregroundStyle(.secondary)
+                    }
+                    Text("\(c.method) \(c.host)\(c.path)")
+                        .appFont(.caption, .mono).foregroundStyle(.secondary).lineLimit(2)
+                    Text(detail(c)).appFont(.caption).foregroundStyle(.secondary)
+                    if let e = c.error, !e.isEmpty {
+                        Text(e).appFont(.caption).foregroundStyle(.red).lineLimit(4).textSelection(.enabled)
+                    }
+                }
+                .padding(.vertical, 2)
+            }
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayMode(.inline)
+        .refreshable { await load() }
+        .task { await load() }
+    }
+
+    private func detail(_ c: CloudApiCall) -> String {
+        var parts: [String] = []
+        if let n = c.note, !n.isEmpty { parts.append(n) }
+        if let m = c.model, !m.isEmpty { parts.append(m) }
+        parts.append("首字节 \(StatFormat.ms(c.ttfbMs))")
+        parts.append("耗时 \(StatFormat.ms(c.durationMs))")
+        if c.inputTokens != nil || c.outputTokens != nil {
+            parts.append("tokens \(StatFormat.count(c.inputTokens))/\(StatFormat.count(c.outputTokens))")
+        }
+        parts.append("↓ \(StatFormat.bytes(c.bytesIn))")
+        if (c.bytesOut ?? 0) > 0 { parts.append("↑ \(StatFormat.bytes(c.bytesOut))") }
+        return parts.joined(separator: " · ")
+    }
+
+    private func load() async {
+        do {
+            calls = try await cloud.fetchApiCalls(kind: kind, service: service, errorsOnly: errorsOnly)
+            errorText = nil
+        } catch {
+            errorText = "加载失败：\(error.localizedDescription)"
+        }
+        loaded = true
     }
 }
 

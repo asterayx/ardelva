@@ -1,17 +1,25 @@
 // search_web：Tavily / Brave / Serper / Exa / SearXNG（对应 iOS WebSearchClient）
 import { Schema, ToolError, argNumber, argString, type AgentToolDef } from "../tool";
+import { withApiLabel } from "../apilog";
 import type { ServiceConfig, ServiceKind, UserConfig } from "../types";
 import { applyHeaderLines, baseOf, fetchSignal, getSecret, htmlToText, pickService, sendJSON, servicesOf } from "./util";
 
 export interface SearchHit { title: string; url: string; snippet: string }
 export interface SearchResponse { answer?: string; hits: SearchHit[] }
 
-/// 整理成适合模型阅读的文本
+/// Markdown 链接 [标题](URL)：标题里的方括号、URL 里的括号和空格转义，避免链接断开
+export function mdLink(title: string, url: string): string {
+  const t = (title.trim() || url).replace(/\s+/g, " ").replace(/([\[\]\\])/g, "\\$1");
+  const u = url.trim().replace(/ /g, "%20").replace(/\(/g, "%28").replace(/\)/g, "%29");
+  return `[${t}](${u})`;
+}
+
+/// 整理成适合模型阅读的文本：每条结果是 Markdown 链接，模型引用时可以直接照抄
 export function formatSearch(r: SearchResponse): string {
   let s = "";
   if (r.answer) s += `答案摘要：${r.answer}\n\n`;
   if (r.hits.length === 0) return s + "没有搜索结果。";
-  r.hits.forEach((h, i) => { s += `${i + 1}. ${h.title}\n${h.url}\n${h.snippet}\n\n`; });
+  r.hits.forEach((h, i) => { s += `${i + 1}. ${mdLink(h.title, h.url)}\n${h.snippet}\n\n`; });
   return s.trim();
 }
 
@@ -120,7 +128,7 @@ export function searchTool(config: UserConfig): AgentToolDef {
       const cfg = pickService(config, "search", argString(args, "engine"));
       if (!cfg) throw new ToolError("还没有配置搜索服务。请告诉用户到 设置 > 网页搜索 中添加（如 Tavily、Brave）。");
       const key = await getSecret(ctx, `service.${cfg.id}`);
-      const res = await webSearch(cfg, key, q, argNumber(args, "count") ?? 6, ctx.signal);
+      const res = await withApiLabel({ kind: "search", service: cfg.name }, () => webSearch(cfg, key, q, argNumber(args, "count") ?? 6, ctx.signal));
       return { text: `[${cfg.name}] ${formatSearch(res)}` };
     },
   };

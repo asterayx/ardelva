@@ -357,6 +357,7 @@ enum SystemPrompt {
         - 系统会在每轮对话后自动整理记忆；用户明确要求记住、修改或忘掉某事时，用 memory_save / memory_update / memory_delete。
         - 用户要 Word、Excel、PPT、PDF 等文件时，用 create_file 生成，文件会直接显示在对话里，回复中简要说明即可，不必重复全文。
         - 涉及“附近”“到某地多久”等位置问题时，先用定位和地图工具获取真实信息。
+        - 引用搜索结果或网页时，用 Markdown 链接标出来源，例如 [标题](https://…)，让用户可以点开；链接地址必须照抄工具返回的 URL，不要自己拼。不要只写纯文字的网址或网站名。
 
         当前本地时间：\(DateParse.display(Date()))（时区 \(TimeZone.current.identifier)）
         """

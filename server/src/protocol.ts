@@ -282,3 +282,36 @@ export interface RunRecord {
   results: Record<string, ToolResultRecord>;
   updatedAt: number;
 }
+
+// MARK: 外部 API 调用统计（见 apilog.ts）
+
+export type ApiKind = "llm" | "embedding" | "rerank" | "speech" | "search" | "extract" | "maps" | "mcp" | "custom" | "http" | "push" | "auth" | "other";
+
+/// 一次外部 HTTP 请求
+export interface ApiCall {
+  ts: number;
+  kind: ApiKind;
+  service: string;
+  model: string | null;
+  method: string;
+  host: string;
+  path: string;
+  status: number;          // 0：网络错误 / 超时
+  ok: boolean;
+  ttfbMs: number;          // 拿到响应头的时间
+  durationMs: number;      // 读完响应体的时间
+  bytesIn: number;         // 响应体字节数
+  bytesOut: number;        // 请求体字节数（能算出来时）
+  error: string | null;
+  inputTokens: number | null;
+  outputTokens: number | null;
+  cacheReadTokens: number | null;
+  note: string | null;     // 用途，例如「对话」「记忆整理」
+}
+
+/// 按服务汇总（GET /api/api-calls/summary）
+export interface ApiServiceStats {
+  kind: ApiKind; service: string; model: string | null; note: string | null; calls: number; errors: number;
+  avgMs: number; p95Ms: number; avgTtfbMs: number; bytesIn: number; bytesOut: number;
+  inputTokens: number; outputTokens: number; cacheReadTokens: number; lastAt: number;
+}
