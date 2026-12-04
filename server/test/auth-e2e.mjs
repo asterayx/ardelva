@@ -237,6 +237,14 @@ async function main() {
       tools: [{ name: "calendar_create_event", description: "日历", schema: { type: "object", properties: {} }, sideEffect: true }],
     } }));
     await waitFor(() => wsPhone.events.find((e) => e.type === "hello_ack"));
+    // 新账号带默认配置：与 iOS 第一次启动时一样
+    const fresh = await (await web.api("GET", "/config")).json();
+    assert.deepEqual(fresh.config.providers.map((p) => p.name), ["Inkling 2 Small"]);
+    assert.equal(fresh.config.selectedProviderID, fresh.config.providers[0].id);
+    assert.deepEqual(fresh.config.services.map((s) => s.kind).sort(),
+      ["appleMaps", "appleTTS", "localExtract", "openaiEmbedding", "openaiTranscription", "rerankAPI"]);
+    assert.equal((await (await web.api("GET", "/config")).json()).config.providers[0].id, fresh.config.providers[0].id, "默认条目的 id 固定");
+    const DEF = fresh.config.providers[0].id;
     const P1 = uuid(), P2 = uuid();
     const H = { "x-ardelva": "1", origin: BASE };
     r = await web.api("POST", "/config/ops", { ops: [{ op: "put", coll: "providers", item: provider(P1, "网页加的") }, { op: "select", providerID: P1 },
@@ -247,7 +255,7 @@ async function main() {
     r = await phone.api("POST", "/config/ops", { ops: [{ op: "put", coll: "providers", item: provider(P2, "手机加的") }, { op: "settings", patch: { maxSteps: 7 } }],
       secrets: { [`provider.${P2}`]: "sk-phone" } });
     const after = await r.json();
-    assert.deepEqual(after.config.providers.map((p) => p.name), ["网页加的", "手机加的"]);
+    assert.deepEqual(after.config.providers.map((p) => p.name), ["Inkling 2 Small", "网页加的", "手机加的"]);
     assert.equal(after.config.settings.systemPrompt, "说中文");
     assert.equal(after.config.settings.maxSteps, 7);
     assert.equal(after.config.settings.timeZone, "Europe/Berlin", "时区由设备 hello 决定，客户端改不了");
@@ -259,8 +267,8 @@ async function main() {
     // 删除条目时连同密钥、当前选择一起清掉
     r = await web.api("POST", "/config/ops", { ops: [{ op: "delete", coll: "providers", id: P1 }] }, H);
     const del = await r.json();
-    assert.deepEqual(del.config.providers.map((p) => p.name), ["网页改了名"]);
-    assert.equal(del.config.selectedProviderID, P2);
+    assert.deepEqual(del.config.providers.map((p) => p.name), ["Inkling 2 Small", "网页改了名"]);
+    assert.equal(del.config.selectedProviderID, DEF, "删掉当前服务商后回到第一个");
     assert.deepEqual(del.secretKeys, [`provider.${P2}`]);
     assert.equal((await web.api("POST", "/config/ops", { ops: [{ op: "nope" }] }, H)).status, 400);
     const devs = await (await web.api("GET", "/sessions")).json();

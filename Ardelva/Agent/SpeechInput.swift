@@ -22,13 +22,16 @@ final class SpeechInput {
     // 云端识别
     private var recorder: AVAudioRecorder?
     private var remoteConfig: ServiceConfig?
+    private var remoteKey = ""
     /// 热词：人名、地名、术语等，用来提高识别准确率
     private var hints: [String] = []
 
-    func toggle(config: ServiceConfig?, hints: [String] = []) {
+    /// key：云端识别用的 API Key（调用方可以传入借用的服务商 Key）；不传时读这个服务自己的
+    func toggle(config: ServiceConfig?, key: String? = nil, hints: [String] = []) {
         if isRecording { stop(); return }
         guard !isTranscribing else { return }
         self.hints = hints
+        remoteKey = key ?? config.flatMap { Keychain.get($0.keychainKey) } ?? ""
         if let config, config.kind != .appleSpeech {
             Task { await startRecording(config) }
         } else {
@@ -158,7 +161,7 @@ final class SpeechInput {
                 try? FileManager.default.removeItem(at: file)
             }
             do {
-                let text = try await Transcriber.transcribe(file, cfg: cfg, key: Keychain.get(cfg.keychainKey) ?? "", hints: hints)
+                let text = try await Transcriber.transcribe(file, cfg: cfg, key: remoteKey, hints: hints)
                 transcript = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if transcript.isEmpty { errorMessage = "没有识别到内容。" }
             } catch {

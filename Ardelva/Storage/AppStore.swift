@@ -56,12 +56,9 @@ final class AppStore {
             providers = [p]
             selectedProviderID = p.id
         }
-        // 默认提供免费的 Apple 系统语音识别
-        if servicesOf(.speech).isEmpty {
-            services.append(ServiceConfig.presets(for: .speech)[0])
-        }
-        // 免费的网页提取、地图和系统朗读默认就有
-        for c in [ServiceCategory.extract, .maps, .tts] where servicesOf(c).isEmpty {
+        // 默认服务：语音识别、向量化、重排用 tg.asteraix.com（与默认模型同一台服务器），
+        // 网页提取、地图、朗读用免费的本机 / 系统服务。与服务端 defaultConfig() 保持一致
+        for c in [ServiceCategory.speech, .extract, .maps, .embedding, .rerank, .tts] where servicesOf(c).isEmpty {
             services.append(ServiceConfig.presets(for: c)[0])
         }
         // 旧版本的密钥搬到共享钥匙串组，扩展才能用

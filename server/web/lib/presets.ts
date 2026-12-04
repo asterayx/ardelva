@@ -28,7 +28,7 @@ export const categories: { id: ServiceCategory; title: string }[] = [
 interface KindInfo { label: string; hint: string }
 export const kinds: Record<ServiceKind, KindInfo> = {
   appleSpeech: { label: "Apple 系统识别（免费）", hint: "在 iPhone 上实时识别，无需 API Key。语言填地区代码，如 zh-CN、en-US，留空跟随系统。" },
-  openaiTranscription: { label: "OpenAI 兼容转写接口", hint: "兼容 POST {Base URL}/audio/transcriptions 的服务：OpenAI、Groq、硅基流动、自建 Whisper 等。语言填 zh、en 等，留空自动识别。" },
+  openaiTranscription: { label: "OpenAI 兼容转写接口", hint: "兼容 POST {Base URL}/audio/transcriptions 的服务：OpenAI、Groq、硅基流动、自建 Whisper 等，录完后上传识别。语言填 zh、en 等，留空自动识别。API Key 留空时，自动使用同一地址的模型服务商的 Key。" },
   deepgram: { label: "Deepgram", hint: "录完后上传识别。语言填 zh、en 等，留空自动检测。" },
   tavily: { label: "Tavily", hint: "专为 AI 设计的搜索，会附带答案摘要。" },
   brave: { label: "Brave Search", hint: "独立索引的搜索引擎，有免费额度。" },
@@ -58,7 +58,7 @@ export const kindCategory: Record<ServiceKind, ServiceCategory> = {
 
 const has = (list: ServiceKind[]) => (k: ServiceKind) => list.includes(k);
 export const kindFlags = {
-  needsKey: (k: ServiceKind) => !["appleSpeech", "searxng", "localExtract", "jinaReader", "appleMaps", "openaiEmbedding", "rerankAPI", "appleTTS"].includes(k),
+  needsKey: (k: ServiceKind) => !["appleSpeech", "openaiTranscription", "searxng", "localExtract", "jinaReader", "appleMaps", "openaiEmbedding", "rerankAPI", "appleTTS"].includes(k),
   acceptsKey: (k: ServiceKind) => !["appleSpeech", "localExtract", "appleMaps", "appleTTS"].includes(k),
   usesBaseURL: has(["openaiTranscription", "searxng", "jinaReader", "firecrawl", "openaiEmbedding", "rerankAPI", "openaiTTS"]),
   usesModel: has(["openaiTranscription", "deepgram", "openaiEmbedding", "rerankAPI", "openaiTTS"]),
@@ -72,6 +72,7 @@ const svc = (name: string, kind: ServiceKind, p: Partial<ServicePreset> = {}): S
 
 export const servicePresets: Record<ServiceCategory, ServicePreset[]> = {
   speech: [
+    svc("Qwen3-ASR", "openaiTranscription", { baseURL: "https://tg.asteraix.com/v1", model: "Qwen3-ASR-1.7B" }),
     svc("Apple 系统识别", "appleSpeech"),
     svc("OpenAI 转写", "openaiTranscription", { baseURL: "https://api.openai.com/v1", model: "whisper-1" }),
     svc("Groq Whisper", "openaiTranscription", { baseURL: "https://api.groq.com/openai/v1", model: "whisper-large-v3-turbo" }),
@@ -87,11 +88,11 @@ export const servicePresets: Record<ServiceCategory, ServicePreset[]> = {
   ],
   maps: [svc("Apple 地图", "appleMaps"), svc("高德地图", "amap"), svc("Google Maps", "googleMaps")],
   embedding: [
-    svc("Qwen3-Embedding-8B", "openaiEmbedding", { baseURL: "https://tg.asteraix.com/v1", model: "Qwen/Qwen3-Embedding-8B", dimensions: 1024, qwenTemplate: true }),
+    svc("Qwen3-Embedding-8B", "openaiEmbedding", { baseURL: "https://tg.asteraix.com/v1", model: "Qwen3-Embedding-8B", dimensions: 1024, qwenTemplate: true }),
     svc("自定义向量模型", "openaiEmbedding", { baseURL: "https://" }),
   ],
   rerank: [
-    svc("Qwen3-Reranker-4B", "rerankAPI", { baseURL: "https://tg.asteraix.com/v1", model: "Qwen/Qwen3-Reranker-4B", qwenTemplate: true }),
+    svc("Qwen3-Reranker-4B", "rerankAPI", { baseURL: "https://tg.asteraix.com/v1", model: "Qwen3-Reranker-4B", qwenTemplate: true }),
     svc("自定义重排模型", "rerankAPI", { baseURL: "https://" }),
   ],
   tts: [

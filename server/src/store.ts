@@ -1,5 +1,6 @@
 import type { ChatMessage, Conversation, RunLog, RunRecord, ScheduledTask, UserConfig } from "./types";
 import { emptyConfig } from "./types";
+import { defaultConfig } from "./defaults";
 
 /// Durable Object 里的 SQLite 存储：配置、密钥、对话、消息、运行状态、事件
 export class Store {
@@ -45,7 +46,9 @@ export class Store {
   config(): UserConfig {
     if (!this.configCache) {
       const raw = this.getKV("config");
-      this.configCache = raw ? { ...emptyConfig(), ...JSON.parse(raw) } : emptyConfig();
+      if (raw) this.configCache = { ...emptyConfig(), ...JSON.parse(raw) };
+      // 新账号：带上默认的模型服务商和服务，并立即保存（条目 id 要固定下来，各设备才能对得上）
+      else this.setConfig(defaultConfig());
     }
     return this.configCache!;
   }

@@ -271,7 +271,9 @@ struct ChatView: View {
         } else {
             Button {
                 if !speech.isRecording { speechPrefix = input.isEmpty ? "" : input + " " }
-                speech.toggle(config: store.activeService(.speech), hints: memory.speechHints())
+                let speechCfg = store.activeService(.speech)
+                speech.toggle(config: speechCfg, key: speechCfg.map { RetrievalHTTP.key(for: $0, store: store) },
+                              hints: memory.speechHints())
             } label: {
                 Image(systemName: speech.isRecording ? "waveform" : "mic")
                     .font(.system(size: 16, weight: .regular))

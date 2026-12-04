@@ -82,7 +82,8 @@ enum ServiceKind: String, Codable, CaseIterable, Identifiable {
 
     /// 免费服务不需要密钥；SearXNG、Jina 的密钥可选
     var needsKey: Bool {
-        ![.appleSpeech, .searxng, .localExtract, .jinaReader, .appleMaps, .openaiEmbedding, .rerankAPI, .appleTTS].contains(self)
+        // 自建的 OpenAI 兼容服务（转写、向量、重排）可以不要 Key；留空时借用同一主机上的模型服务商的 Key
+        ![.appleSpeech, .openaiTranscription, .searxng, .localExtract, .jinaReader, .appleMaps, .openaiEmbedding, .rerankAPI, .appleTTS].contains(self)
     }
     var acceptsKey: Bool { ![.appleSpeech, .localExtract, .appleMaps, .appleTTS].contains(self) }
     var usesBaseURL: Bool {
@@ -97,7 +98,7 @@ enum ServiceKind: String, Codable, CaseIterable, Identifiable {
     var hint: String {
         switch self {
         case .appleSpeech: return "实时显示识别结果，无需 API Key。语言填地区代码，如 zh-CN、en-US，留空跟随系统。"
-        case .openaiTranscription: return "兼容 POST {Base URL}/audio/transcriptions 的服务：OpenAI、Groq、硅基流动、自建 Whisper 等。录完后上传识别。语言填 zh、en 等，留空自动识别。"
+        case .openaiTranscription: return "兼容 POST {Base URL}/audio/transcriptions 的服务：OpenAI、Groq、硅基流动、自建 Whisper 等。录完后上传识别。语言填 zh、en 等，留空自动识别。API Key 留空时，自动使用同一地址的模型服务商的 Key。"
         case .deepgram: return "录完后上传识别。语言填 zh、en 等，留空自动检测。"
         case .tavily: return "专为 AI 设计的搜索，会附带答案摘要。"
         case .brave: return "独立索引的搜索引擎，有免费额度。"
@@ -142,6 +143,9 @@ struct ServiceConfig: Codable, Identifiable, Hashable {
         switch category {
         case .speech:
             return [
+                // 默认：和默认模型服务商同一台服务器
+                ServiceConfig(name: "Qwen3-ASR", kind: .openaiTranscription,
+                              baseURL: "https://tg.asteraix.com/v1", model: "Qwen3-ASR-1.7B"),
                 ServiceConfig(name: "Apple 系统识别", kind: .appleSpeech),
                 ServiceConfig(name: "OpenAI 转写", kind: .openaiTranscription,
                               baseURL: "https://api.openai.com/v1", model: "whisper-1"),
@@ -175,14 +179,14 @@ struct ServiceConfig: Codable, Identifiable, Hashable {
         case .embedding:
             return [
                 ServiceConfig(name: "Qwen3-Embedding-8B", kind: .openaiEmbedding,
-                              baseURL: "https://tg.asteraix.com/v1", model: "Qwen/Qwen3-Embedding-8B",
+                              baseURL: "https://tg.asteraix.com/v1", model: "Qwen3-Embedding-8B",
                               dimensions: 1024, qwenTemplate: true),
                 ServiceConfig(name: "自定义向量模型", kind: .openaiEmbedding, baseURL: "https://", model: ""),
             ]
         case .rerank:
             return [
                 ServiceConfig(name: "Qwen3-Reranker-4B", kind: .rerankAPI,
-                              baseURL: "https://tg.asteraix.com/v1", model: "Qwen/Qwen3-Reranker-4B", qwenTemplate: true),
+                              baseURL: "https://tg.asteraix.com/v1", model: "Qwen3-Reranker-4B", qwenTemplate: true),
                 ServiceConfig(name: "自定义重排模型", kind: .rerankAPI, baseURL: "https://", model: ""),
             ]
         case .tts:
