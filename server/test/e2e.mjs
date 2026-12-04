@@ -1,5 +1,5 @@
 // 端到端测试：本地 wrangler dev + 模拟的 OpenAI 兼容模型服务
-// 用法：node test/e2e.mjs（会自己启动 wrangler dev 和模拟服务）
+// 用法：node test/e2e.mjs（会自己启动开发服务器（vite + workerd） 和模拟服务）
 import http from "node:http";
 import { spawn } from "node:child_process";
 import { writeFileSync, rmSync } from "node:fs";
@@ -146,7 +146,7 @@ async function main() {
   rmSync(".wrangler/state", { recursive: true, force: true });
   let devOut = "";
   const startDev = () => {
-    const p = spawn("npx", ["wrangler", "dev", "--port", String(WORKER_PORT), "--ip", "127.0.0.1", "--log-level", "warn"], { stdio: ["ignore", "pipe", "pipe"], detached: true });
+    const p = spawn("npx", ["vite", "--port", String(WORKER_PORT), "--host", "127.0.0.1", "--strictPort"], { stdio: ["ignore", "pipe", "pipe"], detached: true });
     p.stdout.on("data", (d) => (devOut += d));
     p.stderr.on("data", (d) => (devOut += d));
     return p;

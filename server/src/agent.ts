@@ -7,6 +7,9 @@ import { SecretBox, sendPush } from "./secure";
 import { completeText } from "./llm";
 import { MemoryService } from "./memory";
 import { TaskService, localParts } from "./tasks";
+import { Sessions, type Profile } from "./sessions";
+import { applyOps, publicConfig, type ConfigOp } from "./configsync";
+import type { ClientToolSpec } from "./types";
 
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8" } });
@@ -15,6 +18,7 @@ const fail = (error: string, status = 400) => json({ error }, status);
 /// 每个用户一个 Durable Object：保存全部数据，运行 agent 任务，维护 WebSocket 连接
 export class UserAgent extends DurableObject<Env> {
   private store: Store;
+  private sessions: Sessions;
   private box: SecretBox;
   private memory: MemoryService;
   private runner: Runner;
@@ -29,6 +33,8 @@ export class UserAgent extends DurableObject<Env> {
     this.store = new Store(ctx.storage.sql);
     this.store.init();
     this.userId = this.store.getKV("userId") ?? "";
+    this.sessions = new Sessions(ctx.storage.sql, () => this.userId);
+    this.sessions.init();
     this.box = new SecretBox(env.MASTER_KEY);
     this.memory = new MemoryService({
       sql: ctx.storage.sql,
@@ -116,6 +122,14 @@ export class UserAgent extends DurableObject<Env> {
     const p = this.memoryProvider();
     if (!p || !p.model) throw new Error("没有可用的模型服务");
     return completeText(p, await this.secret(`provider.${p.id}`), system, user, AbortSignal.timeout(180_000));
+  }
+
+  /// 密钥只能写：给出的键覆盖，空字符串删除
+  private async saveSecrets(secrets?: Record<string, string>) {
+    for (const [k, v] of Object.entries(secrets ?? {})) {
+      if (!/^(provider|service|tool|mcp)\.[A-Za-z0-9-]+$/.test(k)) continue;
+      this.store.setSecretRaw(k, v ? await this.box.seal(v) : null);
+    }
   }
 
   private emit(ev: Record<string, unknown>, persist = true) {
@@ -279,33 +293,135 @@ export class UserAgent extends DurableObject<Env> {
       (this.runner as any).h.userId = uid;
     }
     const url = new URL(req.url);
-    const path = url.pathname.replace(/^\/api/, "");
     try {
-      if (path === "/ws") return this.acceptSocket(req);
-      return await this.route(req, path, url);
+      // 只有 Worker 会调用（它只把 /api/* 转发进来，外部到不了 /internal）
+      if (url.pathname.startsWith("/internal/")) return await this.internal(req, url.pathname);
+
+      // 校验会话（Worker 已经解析过令牌；旧版固定令牌在 Worker 里校验过，会话 ID 为 legacy）
+      const sid = req.headers.get("x-session-id") ?? "";
+      if (sid !== "legacy" && !(await this.sessions.verify(sid, req.headers.get("x-session-secret") ?? ""))) {
+        return fail("登录已失效，请重新登录", 401);
+      }
+      const path = url.pathname.replace(/^\/api/, "");
+      if (path === "/ws") return this.acceptSocket(req, sid);
+      return await this.route(req, path, url, sid);
     } catch (e) {
       console.error(e);
       return fail((e as Error)?.message ?? String(e), 500);
     }
   }
 
-  private async route(req: Request, path: string, url: URL): Promise<Response> {
+  // MARK: 登录（Worker 调用）
+
+  private async internal(req: Request, path: string): Promise<Response> {
+    const b = await req.json<any>().catch(() => ({}));
+    const saveProfile = (p?: Profile) => { if (p?.sub) this.store.setKV("profile", JSON.stringify(p)); };
+    switch (path) {
+      case "/internal/session": {
+        saveProfile(b.profile);
+        const { token } = await this.sessions.create(String(b.platform ?? "web"), String(b.name ?? ""));
+        return json({ token });
+      }
+      case "/internal/auth-code": {
+        saveProfile(b.profile);
+        return json({ code: await this.sessions.createCode(String(b.challenge ?? ""), String(b.name ?? "iPhone")) });
+      }
+      case "/internal/redeem": {
+        const r = await this.sessions.redeem(String(b.codeId ?? ""), String(b.secret ?? ""), String(b.challenge ?? ""), b.name ? String(b.name).slice(0, 80) : undefined);
+        return "error" in r ? fail(r.error, 400) : json(r);
+      }
+      case "/internal/logout": {
+        if (await this.sessions.verify(String(b.sessionId ?? ""), String(b.secret ?? ""))) this.revokeSession(String(b.sessionId));
+        return json({ ok: true });
+      }
+    }
+    return fail("not found", 404);
+  }
+
+  private revokeSession(id: string) {
+    this.sessions.revoke(id);
+    this.store.removeDevicesOfSession(id);
+    for (const ws of this.ctx.getWebSockets(`s:${id}`)) {
+      try { ws.close(4001, "session revoked"); } catch { /* 已关闭 */ }
+    }
+    this.refreshDeviceTools();
+  }
+
+  /// 设备工具（各设备 hello 时报告）合并进配置，供 runner 使用
+  private refreshDeviceTools() {
+    const legacy = JSON.parse(this.store.getKV("legacyClientTools") ?? "[]") as ClientToolSpec[];
+    const tools = this.sessions.deviceTools();
+    const names = new Set(tools.map((t) => t.name));
+    for (const t of legacy) if (!names.has(t.name)) tools.push(t);
+    const c = this.store.config();
+    if (JSON.stringify(c.clientTools ?? []) === JSON.stringify(tools)) return;
+    this.store.setConfig({ ...c, clientTools: tools });
+    this.runner.invalidateTools();
+  }
+
+  private setTimeZone(tz: string | null) {
+    if (!tz) return;
+    try { new Intl.DateTimeFormat("en-US", { timeZone: tz }); } catch { return; }
+    const c = this.store.config();
+    if (c.settings.timeZone === tz) return;
+    this.store.setConfig({ ...c, settings: { ...c.settings, timeZone: tz } });
+    this.tasks.recomputeAll();
+  }
+
+  private configChanged() {
+    const rev = this.store.bumpConfigRev();
+    this.runner.invalidateTools();
+    this.emit({ type: "config_changed", rev });
+    return rev;
+  }
+
+  private async route(req: Request, path: string, url: URL, sid: string): Promise<Response> {
     const m = req.method;
     const seg = path.split("/").filter(Boolean).map(decodeURIComponent);
 
-    if (path === "/config") {
-      if (m === "GET") return json({ config: this.store.config(), secretKeys: this.store.secretKeys() });
-      if (m === "PUT") {
-        const body = await req.json<{ config?: UserConfig; secrets?: Record<string, string> }>();
-        const tzBefore = this.timeZone();
-        if (body.config) this.store.setConfig({ ...emptyConfig(), ...body.config });
-        if (this.timeZone() !== tzBefore) this.tasks.recomputeAll();
-        for (const [k, v] of Object.entries(body.secrets ?? {})) {
-          if (!/^(provider|service|tool|mcp)\.[A-Za-z0-9-]+$/.test(k)) continue;
-          this.store.setSecretRaw(k, v ? await this.box.seal(v) : null);
-        }
+    if (path === "/me" && m === "GET") {
+      const profile = JSON.parse(this.store.getKV("profile") ?? "null") as Profile | null;
+      return json({ userId: this.userId, sessionId: sid, email: profile?.email ?? null, name: profile?.name ?? null });
+    }
+
+    if (seg[0] === "sessions") {
+      if (seg.length === 1 && m === "GET") return json(this.sessions.list().map((x) => ({ ...x, current: x.id === sid })));
+      if (seg.length === 2 && m === "DELETE") {
+        const id = seg[1].toUpperCase();
+        if (!this.sessions.get(id)) return fail("设备不存在", 404);
+        this.revokeSession(id);
         return json({ ok: true });
       }
+    }
+
+    if (path === "/config") {
+      if (m === "GET") return json({ config: publicConfig(this.store.config()), rev: this.store.configRev(), secretKeys: this.store.secretKeys() });
+      if (m === "PUT") {
+        // 旧版 iOS：整份覆盖。新客户端用 POST /config/ops
+        const body = await req.json<{ config?: UserConfig; secrets?: Record<string, string> }>();
+        if (body.config) {
+          const { clientTools, ...rest } = body.config;
+          if (clientTools) this.store.setKV("legacyClientTools", JSON.stringify(clientTools));
+          const tz = rest.settings?.timeZone ?? null;
+          const cur = this.store.config();
+          this.store.setConfig({ ...emptyConfig(), ...rest, settings: { ...rest.settings, timeZone: cur.settings.timeZone }, clientTools: cur.clientTools });
+          this.setTimeZone(tz);
+          this.refreshDeviceTools();
+        }
+        await this.saveSecrets(body.secrets);
+        this.configChanged();
+        return json({ ok: true });
+      }
+    }
+    if (path === "/config/ops" && m === "POST") {
+      const body = await req.json<{ ops?: ConfigOp[]; secrets?: Record<string, string> }>();
+      const r = applyOps(this.store.config(), Array.isArray(body.ops) ? body.ops : []);
+      if (r.errors.length) return fail(r.errors.join("；"));
+      this.store.setConfig(r.config);
+      for (const k of r.deletedSecrets) this.store.setSecretRaw(k, null);
+      await this.saveSecrets(body.secrets);
+      const rev = this.configChanged();
+      return json({ config: publicConfig(r.config), rev, secretKeys: this.store.secretKeys() });
     }
 
     if (seg[0] === "conversations") {
@@ -422,7 +538,7 @@ export class UserAgent extends DurableObject<Env> {
     if (path === "/devices" && m === "POST") {
       const b = await req.json<{ token?: string; environment?: string }>();
       if (!b.token || !/^[0-9a-fA-F]{32,200}$/.test(b.token)) return fail("token 无效");
-      this.store.saveDevice(b.token.toLowerCase(), b.environment === "production" ? "production" : "sandbox");
+      this.store.saveDevice(b.token.toLowerCase(), b.environment === "production" ? "production" : "sandbox", sid === "legacy" ? null : sid);
       return json({ ok: true });
     }
 
@@ -435,11 +551,11 @@ export class UserAgent extends DurableObject<Env> {
 
   // MARK: WebSocket（休眠式：连接保持时对象可以被休眠，不占资源）
 
-  private acceptSocket(req: Request): Response {
+  private acceptSocket(req: Request, sid: string): Response {
     if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return fail("需要 WebSocket", 426);
     const pair = new WebSocketPair();
     const client = new URL(req.url).searchParams.get("client") === "web" ? "web" : "phone";
-    this.ctx.acceptWebSocket(pair[1], [client]);
+    this.ctx.acceptWebSocket(pair[1], [client, `s:${sid}`]);
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
@@ -448,7 +564,10 @@ export class UserAgent extends DurableObject<Env> {
     let msg: any;
     try { msg = JSON.parse(message); } catch { return; }
     if (msg.type === "ping") { ws.send(JSON.stringify({ type: "pong" })); return; }
+    // 设备报告自己能执行的工具和时区：连接时放在 hello 里，之后有变化（比如关掉了某个内置工具）单独发 device
+    if (msg.type === "device") { this.applyDevice(ws, msg as { tools?: ClientToolSpec[]; timeZone?: string }); return; }
     if (msg.type === "hello") {
+      if (msg.device) this.applyDevice(ws, msg.device as { tools?: ClientToolSpec[]; timeZone?: string });
       const last = Number(msg.lastSeq) || 0;
       const latest = this.store.latestSeq();
       const oldest = this.store.oldestSeq();
@@ -460,6 +579,16 @@ export class UserAgent extends DurableObject<Env> {
         }
       }
     }
+  }
+
+  private applyDevice(ws: WebSocket, device: { tools?: ClientToolSpec[]; timeZone?: string }) {
+    const sid = this.ctx.getTags(ws).find((t) => t.startsWith("s:"))?.slice(2);
+    const tools = Array.isArray(device.tools) ? device.tools.filter((t) => t && typeof t.name === "string") : null;
+    if (sid && sid !== "legacy") this.sessions.setDevice(sid, tools, device.timeZone ?? null);
+    // 旧版访问令牌没有设备会话：工具单独存一份
+    else if (tools) this.store.setKV("legacyClientTools", JSON.stringify(tools));
+    this.refreshDeviceTools();
+    if (device.timeZone) this.setTimeZone(device.timeZone);
   }
 
   async webSocketClose(ws: WebSocket, code: number) {

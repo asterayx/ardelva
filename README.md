@@ -75,11 +75,11 @@
 
 ## 云端模式
 
-服务端（`server/`）同时提供网页版：用浏览器打开 Worker 的地址、输入访问令牌即可使用，说明见 `server/README.md` 的「网页版」。
+服务端（`server/`）同时提供网页版：用浏览器打开 Worker 的地址、登录账号即可使用，说明见 `server/README.md` 的「网页版」。
 
 默认情况下 Agent 循环在手机上运行，App 退到后台或锁屏后任务可能被系统挂起。开启云端模式后，Agent 循环改在你自己部署的 Cloudflare Worker 上运行，App 只是客户端：
 
-- **怎么开**：**设置 → 云端 Agent**，填写 Worker 地址和访问令牌（服务端 `AUTH_TOKENS` 里配置的，只存在钥匙串），点「测试连接」，再打开「云端模式」。服务端部署见 [server/README.md](server/README.md)，接口见 [server/PROTOCOL.md](server/PROTOCOL.md)。
+- **怎么开**：**设置 → 云端 Agent**，填写 Worker 地址，点「登录 / 注册」（Logto 账号，首次登录自动注册；设备令牌只存在钥匙串），再打开「云端模式」。服务端没配账号登录时，也可以展开「使用访问令牌」填 `AUTH_TOKENS` 里的令牌。同一页能看到账号下已登录的设备，左滑可让其他设备退出登录。服务端部署见 [server/README.md](server/README.md)，接口见 [server/PROTOCOL.md](server/PROTOCOL.md)。
 - **运行在哪里**：
 
   | 在服务器上 | 在手机上 |
@@ -90,7 +90,7 @@
   | 记忆提取、整理、检索、知识库、语音热词 | 生成 PDF（服务端转交手机）、翻译页、分享和翻译扩展、快捷指令 |
 
 - **手机端工具**：服务端需要调用手机上的工具时，通过 WebSocket（App 不在前台时先发推送）交给手机执行，需要确认的会弹出和本地模式一样的确认框。服务端工具需要确认时也一样。
-- **同步**：模型服务、外部服务、自定义工具、MCP 和设置在每次修改后自动同步到服务端（含钥匙串里对应的密钥和设备时区）。对话以服务端为准，镜像到手机上；云端对话和本机对话分开保存，关掉云端模式后本机对话原样还在。
+- **同步**：模型服务、外部服务、自定义工具、MCP 和助理设置属于账号，在 iPhone 或网页上修改后按条目合并、实时同步到其他设备（两台设备改不同的条目互不覆盖）。钥匙串里改过的密钥会上传；密钥只写不读，网页上填的密钥只在服务端使用。设备时区和手机端工具由每台设备各自上报。对话以服务端为准，镜像到手机上；云端对话和本机对话分开保存，关掉云端模式后本机对话原样还在。
 - **推送**：任务完成或需要手机处理、而 App 不在前台时，服务端通过 APNs 推送；点通知直接打开对应对话。需要在 Signing & Capabilities 里开启 Push Notifications（`project.yml` 已加 `aps-environment`）。
 - **断线**：WebSocket 断开后自动重连（指数退避），回到前台时立即重连，并按事件序号补齐错过的消息。
 - **插话**：任务进行中输入框仍可发送（发送键变成橙色），消息立即显示并标注「已排队，下一步会看到」，服务端在下一次请求模型前把它插进对话，助理据此调整。
@@ -167,7 +167,9 @@ Ardelva/
     CloudSession.swift        WebSocket、对话镜像、配置同步、手机端工具执行
     CloudClientTools.swift    上报给服务端的手机端工具
     CloudPush.swift           APNs 注册、点推送打开对话
-    CloudSettingsView.swift   设置 > 云端 Agent
+    CloudSettingsView.swift   设置 > 云端 Agent（登录、账号、已登录的设备）
+    CloudAuth.swift           账号登录（ASWebAuthenticationSession + PKCE 兑换设备令牌）
+    CloudConfigSync.swift     按账号同步配置（与上次同步的配置比较，提交改动）
     CloudTasks.swift          定时任务、运行记录、统计的数据结构和接口
     ScheduledTasksView.swift  定时任务列表与编辑
     RunStatsView.swift        运行统计、最近运行、运行详情

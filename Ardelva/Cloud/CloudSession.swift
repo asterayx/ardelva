@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Observation
 import SwiftUI
@@ -5,7 +6,7 @@ import SwiftUI
 /// 云端模式：Agent 在 Cloudflare Worker 上运行，App 作为客户端。
 /// - WebSocket 接收事件（消息、流式文字、任务状态、需要手机执行的工具），断线自动重连
 /// - 服务端的对话镜像到 AppStore.conversations，现有界面不用改
-/// - 配置、密钥变化时同步到服务端
+/// - 配置按账号同步：本机的改动发给服务端，其他设备的改动收到后套用（见 SyncedConfig）
 /// - 执行手机端工具（日历、提醒、定位…），弹出确认框
 @MainActor
 @Observable
@@ -61,9 +62,12 @@ final class CloudSession {
 
     // 配置同步
     @ObservationIgnored private var configTask: Task<Void, Never>?
-    @ObservationIgnored private var lastConfigPayload: Data?
-    /// 服务端已有的密钥键名：本机删掉的要发空字符串删除
-    @ObservationIgnored private var serverSecretKeys: Set<String> = []
+    @ObservationIgnored private var configSyncing = false
+    @ObservationIgnored private var configAgain = false
+    /// 上次发给服务端的设备工具（有变化时重新上报）
+    @ObservationIgnored private var lastDeviceTools: Data?
+    /// 登录已失效（令牌被撤销或过期）：停止重连，等用户重新登录
+    private(set) var signedOut = false
 
     // 手机端工具调用
     @ObservationIgnored private var inFlight: Set<String> = []
@@ -136,8 +140,11 @@ final class CloudSession {
         Keychain.set(t, for: Self.tokenKey)
         cachedToken = t
         store.settings.cloudURL = u.isEmpty ? nil : u
-        lastConfigPayload = nil
-        serverSecretKeys = []
+        // 换了服务器或账号：重新和服务端的配置对齐
+        configBase = nil
+        sentSecretHashes = [:]
+        lastDeviceTools = nil
+        signedOut = false
         store.save()
         if isActive { reconnectNow() }
     }
@@ -150,7 +157,6 @@ final class CloudSession {
         sending = [:]
         queuedHints = [:]
         lastError = nil
-        lastConfigPayload = nil
         store.setCloudMode(on)
         if on {
             CloudPush.shared.requestAuthorizationAndRegister()
@@ -203,8 +209,9 @@ final class CloudSession {
         closeSocket()
         guard isActive else { connection = .off; return }
         guard isForeground else { return }
+        guard !signedOut else { connection = .failed("登录已失效，请重新登录"); return }
         guard let api = self.api else {
-            connection = .failed("请填写服务器地址和访问令牌")
+            connection = .failed("请先登录")
             return
         }
         let req: URLRequest
@@ -218,9 +225,13 @@ final class CloudSession {
         let task = URLSession.shared.webSocketTask(with: req)
         socket = task
         task.resume()
-        let hello = "{\"type\":\"hello\",\"lastSeq\":\(lastSeq)}"
+        // hello 里顺带上报这台设备能执行的工具和时区
+        let device = deviceInfo()
+        lastDeviceTools = device?.toolsData
+        let hello = CloudHello(lastSeq: lastSeq, device: device?.info)
+        let text = (try? String(data: JSONEncoder().encode(hello), encoding: .utf8)) ?? "{\"type\":\"hello\",\"lastSeq\":\(lastSeq)}"
         Task { [weak self] in
-            do { try await task.send(.string(hello)) } catch { self?.socketFailed(gen, error) }
+            do { try await task.send(.string(text)) } catch { self?.socketFailed(gen, error) }
         }
         receive(task, gen: gen)
         startPing(task, gen: gen)
@@ -233,6 +244,12 @@ final class CloudSession {
                 do {
                     msg = try await task.receive()
                 } catch {
+                    // 4001：这台设备在别处被退出登录
+                    // 握手被拒（401）：令牌已失效
+                    if task.closeCode.rawValue == 4001 || (task.response as? HTTPURLResponse)?.statusCode == 401 {
+                        if gen == self?.generation { self?.sessionExpired() }
+                        return
+                    }
                     self?.socketFailed(gen, error)
                     return
                 }
@@ -350,6 +367,8 @@ final class CloudSession {
             case "client_call":
                 let e = try dec.decode(CloudClientCallEvent.self, from: data)
                 if let id = convUUID(e.convId) { handleCall(e.call, convID: id) }
+            case "config_changed":
+                Task { await self.syncConfig(force: true) }
             case "tasks_changed":
                 tasksVersion += 1
             case "memory_changed":
@@ -738,44 +757,161 @@ final class CloudSession {
         }
     }
 
-    private func configPayload() -> CloudConfigPayload? {
-        guard let memory = self.memory else { return nil }
-        var settings = store.settings
-        settings.timeZone = TimeZone.current.identifier
-        settings.cloudEnabled = nil
-        settings.cloudURL = nil
-        let keys = store.providers.map(\.keychainKey) + store.services.map(\.keychainKey)
-            + store.customTools.map(\.keychainKey) + store.mcpServers.map(\.keychainKey)
-        var secrets: [String: String] = [:]
-        for k in keys { secrets[k] = Keychain.get(k) ?? "" }
-        // 本机已经删除的服务商 / 服务等：发空字符串让服务端也删掉
-        for k in serverSecretKeys where secrets[k] == nil { secrets[k] = "" }
-        let config = CloudConfigPayload.Config(
-            providers: store.providers, selectedProviderID: store.selectedProviderID, settings: settings,
-            services: store.services, activeServiceIDs: store.activeServiceIDs, customTools: store.customTools,
-            mcpServers: store.mcpServers, clientTools: CloudClientTools.specs(store: store, memory: memory))
-        return CloudConfigPayload(config: config, secrets: secrets)
+    // 上次和服务端一致的配置、上次上传的各密钥的哈希：按服务器地址分开保存
+    private var syncKey: String { (store.settings.cloudURL ?? "") }
+
+    private var configBase: SyncedConfig? {
+        get {
+            guard let d = UserDefaults.standard.data(forKey: "cloud.configBase." + syncKey) else { return nil }
+            return try? JSONDecoder().decode(SyncedConfig.self, from: d)
+        }
+        set {
+            let k = "cloud.configBase." + syncKey
+            if let v = newValue, let d = try? JSONEncoder().encode(v) { UserDefaults.standard.set(d, forKey: k) }
+            else { UserDefaults.standard.removeObject(forKey: k) }
+        }
     }
 
+    private var sentSecretHashes: [String: String] {
+        get { UserDefaults.standard.dictionary(forKey: "cloud.secretHashes." + syncKey) as? [String: String] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: "cloud.secretHashes." + syncKey) }
+    }
+
+    private static func hash(_ s: String) -> String {
+        Data(SHA256.hash(data: Data(s.utf8))).base64URL
+    }
+
+    /// 本机钥匙串里变过的密钥（新填、改过或清空的）。服务端不回传密钥，所以网页上填的密钥这里看不到也不会覆盖
+    private func changedSecrets() -> [String: String] {
+        let sent = sentSecretHashes
+        var out: [String: String] = [:]
+        for k in CloudSecrets.keys(store) {
+            let v = Keychain.get(k) ?? ""
+            if v.isEmpty { if sent[k] != nil { out[k] = "" } }
+            else if sent[k] != Self.hash(v) { out[k] = v }
+        }
+        return out
+    }
+
+    private func recordSent(_ secrets: [String: String]) {
+        var sent = sentSecretHashes
+        for (k, v) in secrets { sent[k] = v.isEmpty ? nil : Self.hash(v) }
+        sentSecretHashes = sent
+    }
+
+    /// 同步配置。force：先从服务端拉取（连接时、其他设备改了配置时）；否则只提交本机的改动
     func syncConfig(force: Bool) async {
-        guard isActive, let api = self.api else { return }
-        if force {
-            // 先问服务端有哪些密钥，删掉本机已经没有的
-            if let r = try? await api.request("GET", "/config", as: CloudConfigResponse.self) {
-                serverSecretKeys = Set(r.secretKeys ?? [])
+        guard isActive, !signedOut, let api = self.api else { return }
+        // 正在同步时又有改动：这一轮结束后再来一轮
+        if configSyncing { configAgain = true; return }
+        configSyncing = true
+        defer {
+            configSyncing = false
+            if configAgain {
+                configAgain = false
+                Task { await self.syncConfig(force: true) }
             }
         }
-        guard let payload = configPayload(),
-              let data = try? CloudAPI.encoder(sorted: true).encode(payload) else { return }
-        if !force && data == lastConfigPayload { return }
         do {
-            _ = try await api.raw("PUT", "/config", body: data)
-            lastConfigPayload = data
+            let local = SyncedConfig.local(store)
+            var state: CloudConfigResponse?
+            let ops: [JSONValue]
+            if let base = configBase {
+                ops = local.ops(since: base)
+                if force && ops.isEmpty { state = try await api.request("GET", "/config", as: CloudConfigResponse.self) }
+            } else {
+                // 第一次和这个账号同步
+                let s = try await api.request("GET", "/config", as: CloudConfigResponse.self)
+                let server = SyncedConfig.decodeServer(s.config).canonical
+                ops = server.isEmpty ? local.ops(since: SyncedConfig()) : local.mergeOps(into: server)
+                state = s
+            }
+            let secrets = changedSecrets()
+            if !ops.isEmpty || !secrets.isEmpty {
+                struct Body: Encodable { var ops: [JSONValue]; var secrets: [String: String] }
+                state = try await api.request("POST", "/config/ops", body: Body(ops: ops, secrets: secrets), as: CloudConfigResponse.self)
+                recordSent(secrets)
+            }
+            if let state { applyServerConfig(state, unlessChangedFrom: local) }
             lastConfigSync = Date()
-            serverSecretKeys = Set(payload.secrets.filter { !$0.value.isEmpty }.keys)
         } catch {
+            let code = (error as? CloudError)?.statusCode
+            if code == 401 { sessionExpired(); return }
+            // 改动被服务端拒绝（比如条目格式不对）：下次重新和服务端对齐，不再反复提交同一批
+            if code == 400 { configBase = nil }
             lastError = "同步配置失败：\(error.localizedDescription)"
         }
+        sendDeviceIfChanged()
+    }
+
+    /// 套用服务端的配置（只替换可同步的部分，设备自己的设置保留）。
+    /// 等待服务端期间本机又改了配置时不覆盖，只更新 base：下一轮会把新的改动提交上去
+    private func applyServerConfig(_ state: CloudConfigResponse, unlessChangedFrom before: SyncedConfig) {
+        let d = SyncedConfig.decodeServer(state.config)
+        let server = d.canonical
+        configBase = server
+        let now = SyncedConfig.local(store)
+        guard now != server, now == before else { return }
+        // 别的设备删掉的条目：本机钥匙串里的密钥也删掉
+        let before = Set(CloudSecrets.keys(store))
+        store.providers = d.providers
+        store.selectedProviderID = d.selectedProviderID
+        store.services = d.services
+        store.activeServiceIDs = d.activeServiceIDs
+        store.customTools = d.customTools
+        store.mcpServers = d.mcpServers
+        if var s = d.settings {
+            let mine = store.settings
+            s.cloudEnabled = mine.cloudEnabled
+            s.cloudURL = mine.cloudURL
+            s.timeZone = mine.timeZone
+            s.ttsAutoRead = mine.ttsAutoRead
+            s.memoryLastConsolidation = mine.memoryLastConsolidation
+            store.settings = s
+        }
+        let gone = before.subtracting(CloudSecrets.keys(store))
+        for k in gone { Keychain.set("", for: k) }
+        if !gone.isEmpty { recordSent(Dictionary(uniqueKeysWithValues: gone.map { ($0, "") })) }
+        store.save()
+    }
+
+    // MARK: 设备信息
+
+    private func deviceInfo() -> (info: CloudHello.Device, toolsData: Data?)? {
+        guard let memory else { return nil }
+        let tools = CloudClientTools.specs(store: store, memory: memory)
+        return (CloudHello.Device(tools: tools, timeZone: TimeZone.current.identifier), try? CloudAPI.encoder(sorted: true).encode(tools))
+    }
+
+    /// 关掉 / 打开了某个内置工具等：把新的工具列表告诉服务端
+    private func sendDeviceIfChanged() {
+        guard connection == .connected, let socket, let device = deviceInfo(), device.toolsData != lastDeviceTools else { return }
+        lastDeviceTools = device.toolsData
+        struct Msg: Encodable { var type = "device"; var tools: [ClientToolSpec]; var timeZone: String }
+        guard let d = try? JSONEncoder().encode(Msg(tools: device.info.tools, timeZone: device.info.timeZone)),
+              let text = String(data: d, encoding: .utf8) else { return }
+        Task { try? await socket.send(.string(text)) }
+    }
+
+    // MARK: 登录状态
+
+    /// 令牌失效：断开并提示重新登录
+    func sessionExpired() {
+        signedOut = true
+        disconnect()
+        connection = .failed("登录已失效，请重新登录")
+    }
+
+    /// 退出登录：服务端作废这台设备的令牌，本机删除令牌
+    func signOut() async {
+        if let api { await api.logout() }
+        disconnect()
+        Keychain.set("", for: Self.tokenKey)
+        cachedToken = ""
+        configBase = nil
+        sentSecretHashes = [:]
+        signedOut = false
+        if isActive { connection = .failed("请先登录") }
     }
 
     // MARK: 推送 / 热词 / 文件

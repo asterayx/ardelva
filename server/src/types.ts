@@ -3,8 +3,14 @@ export * from "./protocol";
 export interface Env {
   USER: DurableObjectNamespace;
   FILES: R2Bucket;
-  /// JSON：{"令牌": "用户ID"}，用 wrangler secret put AUTH_TOKENS 设置
-  AUTH_TOKENS: string;
+  /// 可选（旧版 / 管理用）：JSON {"令牌": "用户ID"}，用 wrangler secret put AUTH_TOKENS 设置
+  AUTH_TOKENS?: string;
+  /// OIDC 登录（Logto 等）：签发者，例如 https://auth.example.com/oidc
+  OIDC_ISSUER?: string;
+  OIDC_CLIENT_ID?: string;
+  OIDC_CLIENT_SECRET?: string;
+  /// 可选：JSON {"IdP 的 sub": "已有的用户ID"}，把账号接到旧数据上
+  USER_ALIASES?: string;
   /// 可选：加密保存 API Key 的主密钥（任意长字符串）
   MASTER_KEY?: string;
   /// 可选：APNs 推送

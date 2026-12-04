@@ -1,12 +1,16 @@
 # Ardelva 云端 Agent 协议
 
-iOS App（云端模式）与 Cloudflare Worker 之间的接口。服务端为每个用户分配一个 Durable Object，所有数据（配置、密钥、对话、记忆、运行状态）都存在它的 SQLite 里，生成的文件和附件存在 R2。
+iOS App（云端模式）、网页版与 Cloudflare Worker 之间的接口。服务端为每个用户（账号）分配一个 Durable Object，所有数据（配置、密钥、对话、记忆、运行状态）都存在它的 SQLite 里，生成的文件和附件存在 R2。
 
 ## 通用约定
 
 - 地址：`https://<worker>/api/...`；WebSocket：`wss://<worker>/api/ws`
 - 网页版和接口在同一个 Worker 上：`/api/*` 走下面的接口，其余路径是网页静态资源。
-- 鉴权：所有接口带 `Authorization: Bearer <令牌>`（WebSocket 也可以用 `?token=<令牌>`）。令牌在服务端用 `wrangler secret put AUTH_TOKENS` 配置，格式 `{"令牌": "用户ID"}`。
+- 鉴权（见下文「账号与登录」）：
+  - iOS：`Authorization: Bearer <设备令牌>`，令牌形如 `<用户ID>~<会话ID>~<密钥>`，登录后获得。
+  - 网页：HttpOnly cookie `ardelva_session`（内容同上）。用 cookie 的非 GET 请求必须带 `x-ardelva: 1` 头；WebSocket 握手的 Origin 必须是 Worker 本身。
+  - 旧版访问令牌：`AUTH_TOKENS`（`{"令牌": "用户ID"}`）里的令牌仍然可以用 Bearer 或 WebSocket 的 `?token=` 发送。
+  - 令牌失效时接口返回 401；设备被退出登录时它的 WebSocket 以关闭码 **4001** 断开。
 - JSON 字段名与 iOS 端 Codable 模型一致（camelCase）。**所有时间都是毫秒时间戳（number）**，iOS 端用 `.millisecondsSince1970` 编解码。UUID 用大写字符串。
 - 错误：HTTP 4xx/5xx，响应体 `{"error": "说明"}`。
 
@@ -37,27 +41,58 @@ iOS App（云端模式）与 Cloudflare Worker 之间的接口。服务端为每
   - `client_tool`：手机执行这个工具（`confirm` 为 true 时先弹确认框，用户拒绝就回传 `isError: true` 的「用户拒绝了这次操作。」），然后 `POST tool-results`。
   - `approval`：服务端工具需要用户确认，手机弹框后 `POST approvals`。
 
+## 账号与登录
+
+Worker 是唯一的 OIDC 客户端（Logto「传统网页应用」，client secret 只在服务端），浏览器和 App 不接触 IdP 的令牌。
+
+- `GET /api/health`（无需鉴权）→ `{ "ok": true, "login": "oidc" | "token" }`：服务端是否配置了账号登录。
+- `GET /auth/login?return=/路径`：网页登录。跳到 IdP，回到 `/auth/callback` 后设置会话 cookie，再跳回 `return`（只接受本站路径）。可加 `prompt=login` 强制重新输入账号。
+- `GET /auth/login?client=ios&challenge=<S256(verifier)，base64url 43 位>&device=<设备名>`：iOS 登录。完成后跳到 `ardelva://auth?code=<一次性兑换码>`。
+- `POST /auth/redeem` `{ "code", "verifier", "name" }` → `{ "token" }`：iOS 用 PKCE verifier 兑换设备令牌。兑换码 5 分钟有效、只能用一次。
+- `POST /auth/logout`：作废当前设备的会话（Bearer 或 cookie；cookie 需带 `x-ardelva: 1`），并清除 cookie。
+- `GET /api/me` → `{ "userId", "sessionId", "email", "name" }`（旧版令牌的 `sessionId` 是 `legacy`）
+- `GET /api/sessions` → `[{ "id", "platform": "web"|"ios", "name", "created", "lastSeen", "timeZone", "tools": ["工具名"], "current": bool }]`
+- `DELETE /api/sessions/:id`：让某台设备退出登录（令牌立即失效、WebSocket 以 4001 断开、它的推送注册一并删除）。
+
+用户 ID 为 `lt-<IdP 的 sub>`；`USER_ALIASES`（`{"<sub>": "<用户ID>"}`）可以把账号映射到已有的用户 ID。
+
 ## 配置与密钥
 
-### `PUT /api/config`
-```json
-{ "config": UserConfig, "secrets": { "provider.<UUID>": "sk-...", "service.<UUID>": "", ... } }
-```
-- `config` 整体替换。结构 = iOS `AppStore` 持久化内容中的 `providers, selectedProviderID, settings, services, activeServiceIDs, customTools, mcpServers`，再加：
-  - `settings.timeZone`：设备时区，例如 `Asia/Shanghai`
-  - `clientTools`：手机端工具定义，见下
-- `secrets` 是增量：给出的键覆盖，值为空字符串表示删除，没给出的键不变。键名与 iOS 钥匙串一致：`provider.<id>`、`service.<id>`、`tool.<id>`、`mcp.<id>`。
-- 响应：`{ "ok": true }`
+配置属于账号，以服务端为准。结构 = iOS `AppStore` 持久化内容中的 `providers, selectedProviderID, settings, services, activeServiceIDs, customTools, mcpServers`。
 
-`clientTools`：手机能执行的工具，服务端原样提供给模型，调用时转交给手机。
+### `GET /api/config`
+`{ "config": UserConfig, "rev": 12, "secretKeys": ["provider.<id>", ...] }`（不返回密钥值；`rev` 每次修改加一）
+
+### `POST /api/config/ops`
+各设备只提交改动，按条目合并：
+```json
+{ "ops": [
+    { "op": "put", "coll": "providers", "item": { "id": "<UUID>", ... 完整条目 } },
+    { "op": "delete", "coll": "services", "id": "<UUID>" },
+    { "op": "move", "coll": "providers", "ids": ["<UUID>", ...] },
+    { "op": "select", "providerID": "<UUID>" | null },
+    { "op": "active", "category": "search", "serviceID": "<UUID>" | null },
+    { "op": "settings", "patch": { "systemPrompt": "...", "maxSteps": 20 } }
+  ],
+  "secrets": { "provider.<UUID>": "sk-...", "service.<UUID>": "" } }
+```
+- `coll`：`providers`、`services`、`customTools`、`mcpServers`。`put` 按 id 新增或整条替换；`delete` 同时删除该条目的密钥，并清理当前选择；`move` 按给出的顺序排列，没列出的条目放在后面。
+- `settings` 按字段合并（值为 null 表示恢复默认）。`timeZone` 由服务端根据设备上报维护，这里改不了。
+- `secrets` 是增量：给出的键覆盖，空字符串表示删除。键名与 iOS 钥匙串一致：`provider.<id>`、`service.<id>`、`tool.<id>`、`mcp.<id>`。密钥只写不读。
+- 任何一项无效时整批不生效，返回 400。成功时返回同 `GET /api/config`，并向所有连接广播 `config_changed`。
+
+iOS 的做法：记住上次和服务端一致的配置，本机保存后与之比较得出 ops；收到 `config_changed` 时先提交本机未提交的改动，再整体套用服务端返回的配置。第一次登录到已有配置的账号时以服务端为准，只把本机独有的条目加上去。
+
+### `PUT /api/config`（旧版 App）
+`{ "config": UserConfig, "secrets": {...} }` 整体替换配置（时区和设备工具除外），新客户端不要使用。
+
+### 设备工具与时区
+手机能执行的工具（`clientTools`）和设备时区不属于账号配置，由每台设备在 WebSocket `hello` 里上报（见下）。服务端把最近 90 天活跃设备的工具合并后提供给模型，调用时转交给手机。
 ```json
 [{ "name": "calendar_create_event", "description": "...", "schema": { JSON Schema },
    "sideEffect": true, "requiresApproval": false }]
 ```
 手机应上报：calendar_*, reminders_*, schedule_notification, clipboard_read/write, open_url, get_current_location, travel_time，以及当前地图服务是 Apple 地图时的 search_places / geocode，还有 `create_file`（服务端遇到 PDF 时转交手机生成；手机只需支持 format=pdf，也可以全部支持）。尊重 `settings.disabledBuiltins`。
-
-### `GET /api/config`
-`{ "config": UserConfig, "secretKeys": ["provider.<id>", ...] }`（不返回密钥值）
 
 ## 对话
 
@@ -110,8 +145,9 @@ iOS App（云端模式）与 Cloudflare Worker 之间的接口。服务端为每
 
 连接后客户端先发：
 ```json
-{ "type": "hello", "lastSeq": 0 }
+{ "type": "hello", "lastSeq": 0, "device": { "tools": [ClientToolSpec], "timeZone": "Asia/Shanghai" } }
 ```
+`device` 可选：这台设备能执行的工具和时区。连接期间工具有变化（比如关掉了某个内置工具）时发 `{ "type": "device", "tools": [...], "timeZone": "..." }`。网页版上报空的工具列表。
 `lastSeq` 是客户端处理过的最大事件序号（第一次连接或刚做完全量同步时填 0 或服务端返回的当前序号）。
 
 服务端回复：
@@ -136,6 +172,7 @@ iOS App（云端模式）与 Cloudflare Worker 之间的接口。服务端为每
 | `run` | `convId`, `run` (RunRecord 或 null) | 任务状态变化；null 表示任务结束 |
 | `client_call` | `convId`, `call` (PendingCall) | 需要手机执行工具或用户确认（也包含在 `run.pending` 里，客户端按 callId 去重） |
 | `memory_changed` | | 记忆数据有变化，记忆页面应刷新 |
+| `config_changed` | `rev` | 账号配置有变化，重新 `GET /api/config` |
 | `error` | `message` | |
 
 ### 客户端处理手机端工具的流程

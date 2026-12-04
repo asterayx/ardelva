@@ -1,0 +1,528 @@
+// 账号下的配置编辑：服务商、外部服务、自定义工具、MCP、助理设置。
+// 每次修改只把「改动」发给服务端（POST /api/config/ops），其他设备收到 config_changed 后自己拉取。
+import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { Check, ChevronDown, ChevronUp, Pencil, Plus, Trash2 } from "lucide-react";
+import { API, newID, type ConfigState } from "../lib/api";
+import type { AppSettings, CustomToolDef, CustomToolParam, MCPServer, Provider, ServiceCategory, ServiceConfig, ServiceKind } from "../../src/protocol";
+import { useStore } from "../lib/store";
+import { builtinCatalog, categories, kindCategory, kindFlags, kinds, providerPresets, servicePresets } from "../lib/presets";
+import { Modal, Toggle, errorText, useConfirm } from "./common";
+
+type Op = Record<string, unknown>;
+type Apply = (ops: Op[], secrets?: Record<string, string>) => Promise<void>;
+
+/// 当前账号的配置；别的设备改了会自动刷新
+export function useConfigState() {
+  const version = useStore((s) => s.configVersion);
+  const [state, setState] = useState<ConfigState | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { API.config().then((r) => { setState(r); setError(null); }).catch((e) => setError(errorText(e))); }, [version]);
+  const apply: Apply = useCallback(async (ops, secrets) => {
+    const r = await API.configOps(ops, secrets);
+    setState(r);
+  }, []);
+  return { state, error, apply };
+}
+
+export function ConfigSections() {
+  const { state, error, apply } = useConfigState();
+  if (error) return <div className="section"><p className="error-text">{error}</p></div>;
+  if (!state) return <div className="section"><p className="hint">正在载入配置…</p></div>;
+  return (
+    <>
+      <ProvidersSection state={state} apply={apply} />
+      <AssistantSection state={state} apply={apply} />
+      <ServicesSection state={state} apply={apply} />
+      <ToolsSection state={state} apply={apply} />
+      <MCPSection state={state} apply={apply} />
+    </>
+  );
+}
+
+// MARK: - 通用小部件
+
+/// 密钥输入：只写不读。null 表示不修改，"" 表示清除
+function SecretField({ label, saved, value, onChange, hint }: { label: string; saved: boolean; value: string | null; onChange: (v: string | null) => void; hint?: string }) {
+  return (
+    <label className="field">
+      <span>{label}</span>
+      <div style={{ display: "flex", gap: 8 }}>
+        <input className="input" type="password" autoComplete="new-password"
+          placeholder={value === "" ? "将清除已保存的密钥" : saved ? "已保存，留空则不修改" : "未设置"}
+          value={value ?? ""} onChange={(e) => onChange(e.target.value || null)} />
+        {saved && <button type="button" className="btn ghost sm" style={{ height: 36 }} onClick={() => onChange(value === "" ? null : "")}>{value === "" ? "撤销" : "清除"}</button>}
+      </div>
+      {hint && <div className="hint">{hint}</div>}
+    </label>
+  );
+}
+
+function Text({ label, value, onChange, placeholder, mono, type = "text", hint }: { label: string; value: string | number; onChange: (v: string) => void; placeholder?: string; mono?: boolean; type?: string; hint?: ReactNode }) {
+  return (
+    <label className="field">
+      <span>{label}</span>
+      <input className={`input${mono ? " mono" : ""}`} type={type} value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} spellCheck={false} />
+      {hint && <div className="hint">{hint}</div>}
+    </label>
+  );
+}
+
+function Area({ label, value, onChange, placeholder, hint, rows }: { label: string; value: string; onChange: (v: string) => void; placeholder?: string; hint?: ReactNode; rows?: number }) {
+  return (
+    <label className="field">
+      <span>{label}</span>
+      <textarea className="textarea mono" rows={rows} value={value} placeholder={placeholder} onChange={(e) => onChange(e.target.value)} spellCheck={false} />
+      {hint && <div className="hint">{hint}</div>}
+    </label>
+  );
+}
+
+function Switch({ label, checked, onChange, hint }: { label: string; checked: boolean; onChange: (v: boolean) => void; hint?: string }) {
+  return (
+    <div className="field" style={{ gridTemplateColumns: "1fr auto", alignItems: "center" }}>
+      <div><div style={{ fontSize: 14 }}>{label}</div>{hint && <div className="hint">{hint}</div>}</div>
+      <Toggle checked={checked} onChange={onChange} />
+    </div>
+  );
+}
+
+/// 编辑弹窗的外壳：保存时调用 onSave，出错显示在底部
+function EditModal({ title, onClose, onSave, children, disabled }: { title: string; onClose: () => void; onSave: () => Promise<void>; children: ReactNode; disabled?: boolean }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const save = async () => {
+    setBusy(true); setError(null);
+    try { await onSave(); onClose(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+  };
+  return (
+    <Modal title={title} onClose={onClose} actions={<>
+      {error && <span className="error-text" style={{ marginRight: "auto" }}>{error}</span>}
+      <button className="btn ghost" onClick={onClose}>取消</button>
+      <button className="btn primary" disabled={busy || disabled} onClick={save}>{busy ? "正在保存…" : "保存"}</button>
+    </>}>
+      <div className="modal-scroll">{children}</div>
+    </Modal>
+  );
+}
+
+/// 预设选择：点「添加」后弹出的列表
+function PresetPicker<T extends { name: string }>({ title, presets, describe, onPick, onClose }: { title: string; presets: T[]; describe: (p: T) => string; onPick: (p: T) => void; onClose: () => void }) {
+  return (
+    <Modal title={title} onClose={onClose}>
+      <div className="list modal-scroll" style={{ marginTop: 4 }}>
+        {presets.map((p, i) => (
+          <button key={i} className="row row-button" onClick={() => onPick(p)}>
+            <div className="row-main"><div className="row-title">{p.name}</div><div className="row-meta">{describe(p)}</div></div>
+          </button>
+        ))}
+      </div>
+    </Modal>
+  );
+}
+
+function moveOp(coll: string, ids: string[], i: number, d: number): Op | null {
+  const j = i + d;
+  if (j < 0 || j >= ids.length) return null;
+  const next = [...ids];
+  [next[i], next[j]] = [next[j], next[i]];
+  return { op: "move", coll, ids: next };
+}
+
+function useAct() {
+  const [error, setError] = useState<string | null>(null);
+  const act = async (f: () => Promise<unknown>) => { setError(null); try { await f(); } catch (e) { setError(errorText(e)); } };
+  return { error, act };
+}
+
+const secretsOf = (key: string, v: string | null): Record<string, string> | undefined => (v === null ? undefined : { [key]: v });
+
+// MARK: - 模型服务商
+
+function ProvidersSection({ state, apply }: { state: ConfigState; apply: Apply }) {
+  const { config, secretKeys } = state;
+  const [editing, setEditing] = useState<Provider | null>(null);
+  const [picking, setPicking] = useState(false);
+  const { ask, node } = useConfirm();
+  const { error, act } = useAct();
+  const selected = config.selectedProviderID ?? config.providers[0]?.id;
+  const ids = config.providers.map((p) => p.id);
+
+  return (
+    <div className="section">
+      <div className="section-head"><h2>模型服务商</h2><button className="btn sm" onClick={() => setPicking(true)}><Plus size={14} />添加</button></div>
+      <div className="list">
+        {config.providers.length === 0 && <div className="empty">还没有模型服务商</div>}
+        {config.providers.map((p, i) => (
+          <div className="row" key={p.id} style={{ alignItems: "center" }}>
+            <button className={`radio${p.id === selected ? " on" : ""}`} title="设为当前模型" aria-label="设为当前模型"
+              onClick={() => act(() => apply([{ op: "select", providerID: p.id }]))}>{p.id === selected && <Check size={12} strokeWidth={3} />}</button>
+            <div className="row-main">
+              <div className="row-title">{p.name}</div>
+              <div className="row-meta">
+                <span className="mono">{p.model || "未填写模型"}</span>
+                <span className="chip">{p.format === "anthropic" ? "Anthropic" : "OpenAI"}</span>
+                {!secretKeys.includes(`provider.${p.id}`) && <span className="chip">无 API Key</span>}
+              </div>
+            </div>
+            <div className="row-actions">
+              <button className="icon-btn" title="上移" disabled={i === 0} onClick={() => act(() => apply([moveOp("providers", ids, i, -1)!]))}><ChevronUp size={15} /></button>
+              <button className="icon-btn" title="下移" disabled={i === ids.length - 1} onClick={() => act(() => apply([moveOp("providers", ids, i, 1)!]))}><ChevronDown size={15} /></button>
+              <button className="icon-btn" title="编辑" onClick={() => setEditing(p)}><Pencil size={15} /></button>
+              <button className="icon-btn" title="删除" onClick={async () => {
+                if (await ask(`删除「${p.name}」？`, { body: "它的 API Key 也会一起删除，所有设备同步生效。", confirm: "删除", danger: true }))
+                  void act(() => apply([{ op: "delete", coll: "providers", id: p.id }]));
+              }}><Trash2 size={15} /></button>
+            </div>
+          </div>
+        ))}
+      </div>
+      {error && <p className="error-text">{error}</p>}
+      {picking && <PresetPicker title="添加模型服务商" presets={providerPresets} describe={(p) => p.baseURL === "https://" ? "填写自己的地址" : `${p.baseURL}${p.model ? " · " + p.model : ""}`}
+        onClose={() => setPicking(false)} onPick={(p) => { setPicking(false); setEditing({ ...p, id: "" }); }} />}
+      {editing && <ProviderModal provider={editing} hasKey={secretKeys.includes(`provider.${editing.id}`)} onClose={() => setEditing(null)}
+        onSave={async (p, key) => {
+          const id = p.id || newID();
+          const ops: Op[] = [{ op: "put", coll: "providers", item: { ...p, id } }];
+          if (!config.providers.length) ops.push({ op: "select", providerID: id });
+          await apply(ops, secretsOf(`provider.${id}`, key));
+        }} />}
+      {node}
+    </div>
+  );
+}
+
+function ProviderModal({ provider, hasKey, onClose, onSave }: { provider: Provider; hasKey: boolean; onClose: () => void; onSave: (p: Provider, key: string | null) => Promise<void> }) {
+  const [p, setP] = useState(provider);
+  const [key, setKey] = useState<string | null>(null);
+  const set = <K extends keyof Provider>(k: K, v: Provider[K]) => setP((x) => ({ ...x, [k]: v }));
+  const anthropic = p.format === "anthropic";
+  return (
+    <EditModal title={provider.id ? "编辑服务商" : "添加服务商"} onClose={onClose} onSave={() => onSave(p, key)} disabled={!p.name.trim() || !p.baseURL.trim()}>
+      <Text label="名称" value={p.name} onChange={(v) => set("name", v)} />
+      <div className="field"><span>接口格式</span>
+        <div className="segmented" style={{ justifySelf: "start" }}>
+          <button className={!anthropic ? "on" : ""} onClick={() => set("format", "openai")}>OpenAI（Chat Completions）</button>
+          <button className={anthropic ? "on" : ""} onClick={() => set("format", "anthropic")}>Anthropic（Messages）</button>
+        </div>
+      </div>
+      <Text label="Base URL" mono value={p.baseURL} onChange={(v) => set("baseURL", v)} placeholder="https://api.example.com/v1" hint="也可以直接填完整的 …/chat/completions 或 …/messages 地址" />
+      <Text label="模型" mono value={p.model} onChange={(v) => set("model", v)} />
+      <SecretField label="API Key" saved={hasKey} value={key} onChange={setKey} hint="密钥加密保存在服务端，任何设备都读不回明文。" />
+      <Text label="最大输出 tokens" type="number" value={p.maxTokens} onChange={(v) => set("maxTokens", Number(v) || 0)} />
+      <Switch label="流式输出" checked={p.stream} onChange={(v) => set("stream", v)} />
+      <Switch label="支持图片输入" checked={p.visionInput ?? true} onChange={(v) => set("visionInput", v)} hint="关闭后图片附件只发送文字说明" />
+      <Area label="额外请求头" rows={2} value={p.extraHeaders} onChange={(v) => set("extraHeaders", v)} placeholder="每行一个 Header-Name: value" />
+      {anthropic && <>
+        <Text label="anthropic-version" mono value={p.anthropicVersion} onChange={(v) => set("anthropicVersion", v)} />
+        <div className="field"><span>认证方式</span>
+          <div className="segmented" style={{ justifySelf: "start" }}>
+            <button className={p.authStyle === "xApiKey" ? "on" : ""} onClick={() => set("authStyle", "xApiKey")}>x-api-key</button>
+            <button className={p.authStyle === "bearer" ? "on" : ""} onClick={() => set("authStyle", "bearer")}>Authorization: Bearer</button>
+          </div>
+        </div>
+        <label className="field"><span>effort</span>
+          <select className="select" value={p.effort} onChange={(e) => set("effort", e.target.value)}>
+            <option value="">默认</option>
+            {["low", "medium", "high", "xhigh", "max"].map((x) => <option key={x} value={x}>{x}</option>)}
+          </select>
+        </label>
+        <Switch label="显示思考摘要（adaptive thinking）" checked={p.thinkingSummary} onChange={(v) => set("thinkingSummary", v)} />
+        <Switch label="拒答时自动回退模型（仅官方 API）" checked={p.refusalFallback} onChange={(v) => set("refusalFallback", v)} />
+        <Switch label="服务端网页搜索 web_search" checked={p.serverWebSearch} onChange={(v) => set("serverWebSearch", v)} />
+        <p className="hint">第三方 Anthropic 兼容服务或旧模型可能不支持思考摘要、effort、web_search 等参数，若报 400 错误请关闭。</p>
+      </>}
+    </EditModal>
+  );
+}
+
+// MARK: - 外部服务
+
+function ServicesSection({ state, apply }: { state: ConfigState; apply: Apply }) {
+  const { config, secretKeys } = state;
+  const [cat, setCat] = useState<ServiceCategory>("search");
+  const [editing, setEditing] = useState<ServiceConfig | null>(null);
+  const [picking, setPicking] = useState(false);
+  const { ask, node } = useConfirm();
+  const { error, act } = useAct();
+  const list = config.services.filter((s) => kindCategory[s.kind as ServiceKind] === cat);
+  const active = config.activeServiceIDs[cat];
+
+  return (
+    <div className="section">
+      <div className="section-head"><h2>外部服务</h2><button className="btn sm" onClick={() => setPicking(true)}><Plus size={14} />添加</button></div>
+      <div className="tabs" style={{ flexWrap: "wrap", rowGap: 0 }}>
+        {categories.map((c) => <button key={c.id} className={cat === c.id ? "on" : ""} onClick={() => setCat(c.id)}>{c.title}</button>)}
+      </div>
+      <div className="list">
+        {list.length === 0 && <div className="empty">这一类还没有配置</div>}
+        {list.map((s) => (
+          <div className="row" key={s.id} style={{ alignItems: "center" }}>
+            <button className={`radio${s.id === active ? " on" : ""}`} title={s.id === active ? "停用" : "设为当前使用"} aria-label="设为当前使用"
+              onClick={() => act(() => apply([{ op: "active", category: cat, serviceID: s.id === active ? null : s.id }]))}>{s.id === active && <Check size={12} strokeWidth={3} />}</button>
+            <div className="row-main">
+              <div className="row-title">{s.name}</div>
+              <div className="row-meta">
+                <span>{kinds[s.kind as ServiceKind]?.label ?? s.kind}</span>
+                {s.model && <span className="mono">{s.model}</span>}
+                {kindFlags.needsKey(s.kind as ServiceKind) && !secretKeys.includes(`service.${s.id}`) && <span className="chip danger">缺少 API Key</span>}
+              </div>
+            </div>
+            <div className="row-actions">
+              <button className="icon-btn" title="编辑" onClick={() => setEditing(s)}><Pencil size={15} /></button>
+              <button className="icon-btn" title="删除" onClick={async () => {
+                if (await ask(`删除「${s.name}」？`, { confirm: "删除", danger: true })) void act(() => apply([{ op: "delete", coll: "services", id: s.id }]));
+              }}><Trash2 size={15} /></button>
+            </div>
+          </div>
+        ))}
+      </div>
+      {error && <p className="error-text">{error}</p>}
+      {picking && <PresetPicker title={`添加${categories.find((c) => c.id === cat)!.title}服务`} presets={servicePresets[cat]} describe={(p) => kinds[p.kind].label}
+        onClose={() => setPicking(false)} onPick={(p) => { setPicking(false); setEditing({ ...p, id: "" }); }} />}
+      {editing && <ServiceModal service={editing} hasKey={secretKeys.includes(`service.${editing.id}`)} onClose={() => setEditing(null)}
+        onSave={async (s, key) => {
+          const id = s.id || newID();
+          const ops: Op[] = [{ op: "put", coll: "services", item: { ...s, id } }];
+          // 这一类还没有在用的服务时，新加的直接启用
+          const c = kindCategory[s.kind as ServiceKind];
+          if (!config.activeServiceIDs[c]) ops.push({ op: "active", category: c, serviceID: id });
+          await apply(ops, secretsOf(`service.${id}`, key));
+        }} />}
+      {node}
+    </div>
+  );
+}
+
+function ServiceModal({ service, hasKey, onClose, onSave }: { service: ServiceConfig; hasKey: boolean; onClose: () => void; onSave: (s: ServiceConfig, key: string | null) => Promise<void> }) {
+  const [s, setS] = useState(service);
+  const [key, setKey] = useState<string | null>(null);
+  const set = <K extends keyof ServiceConfig>(k: K, v: ServiceConfig[K]) => setS((x) => ({ ...x, [k]: v }));
+  const k = s.kind as ServiceKind;
+  const cat = kindCategory[k];
+  return (
+    <EditModal title={service.id ? "编辑服务" : "添加服务"} onClose={onClose} onSave={() => onSave(s, key)} disabled={!s.name.trim()}>
+      <p className="hint" style={{ marginTop: 0 }}>{kinds[k]?.hint}</p>
+      <Text label="名称" value={s.name} onChange={(v) => set("name", v)} />
+      {kindFlags.usesBaseURL(k) && <Text label="Base URL" mono value={s.baseURL} onChange={(v) => set("baseURL", v)} />}
+      {kindFlags.usesModel(k) && <Text label="模型" mono value={s.model} onChange={(v) => set("model", v)} />}
+      {kindFlags.usesVoice(k) && <Text label="声音" mono value={s.voice ?? ""} onChange={(v) => set("voice", v)} placeholder="alloy" />}
+      {kindFlags.usesLanguage(k) && <Text label="语言" mono value={s.language} onChange={(v) => set("language", v)} placeholder="留空自动" />}
+      {kindFlags.acceptsKey(k) && <SecretField label={kindFlags.needsKey(k) ? "API Key" : "API Key（可选）"} saved={hasKey} value={key} onChange={setKey} />}
+      {cat === "embedding" && <Text label="截断维度" type="number" value={s.dimensions ?? ""} onChange={(v) => set("dimensions", Number(v) || null)} placeholder="不截断" hint="Qwen3-Embedding 支持 MRL 截断，例如 1024" />}
+      {(cat === "embedding" || cat === "rerank") && <Switch label="套用 Qwen3 检索指令模板" checked={!!s.qwenTemplate} onChange={(v) => set("qwenTemplate", v)} />}
+      {kindFlags.usesBaseURL(k) && <Area label="额外请求头" rows={2} value={s.extraHeaders} onChange={(v) => set("extraHeaders", v)} placeholder="每行一个 Header-Name: value" />}
+    </EditModal>
+  );
+}
+
+// MARK: - 自定义工具
+
+const emptyTool = (): CustomToolDef => ({ id: "", name: "", description: "", method: "GET", urlTemplate: "https://", headers: "", bodyTemplate: "", params: [], requiresApproval: false, enabled: true });
+
+function ToolsSection({ state, apply }: { state: ConfigState; apply: Apply }) {
+  const { config, secretKeys } = state;
+  const [editing, setEditing] = useState<CustomToolDef | null>(null);
+  const { ask, node } = useConfirm();
+  const { error, act } = useAct();
+  return (
+    <div className="section">
+      <div className="section-head"><h2>自定义工具</h2><button className="btn sm" onClick={() => setEditing(emptyTool())}><Plus size={14} />添加</button></div>
+      <div className="list">
+        {config.customTools.length === 0 && <div className="empty">把任意 HTTP API 包装成助理可调用的工具</div>}
+        {config.customTools.map((t) => (
+          <div className="row" key={t.id} style={{ alignItems: "center" }}>
+            <div className="row-main">
+              <div className="row-title mono" style={{ color: t.enabled ? undefined : "var(--ink-3)" }}>{t.name}</div>
+              <div className="row-meta"><span className="chip">{t.method}</span><span>{t.description || "无描述"}</span>{t.requiresApproval && <span className="chip">需确认</span>}</div>
+            </div>
+            <div className="row-actions" style={{ alignItems: "center" }}>
+              <button className="icon-btn" title="编辑" onClick={() => setEditing(t)}><Pencil size={15} /></button>
+              <button className="icon-btn" title="删除" onClick={async () => {
+                if (await ask(`删除工具「${t.name}」？`, { confirm: "删除", danger: true })) void act(() => apply([{ op: "delete", coll: "customTools", id: t.id }]));
+              }}><Trash2 size={15} /></button>
+            </div>
+            <Toggle checked={t.enabled} onChange={(v) => act(() => apply([{ op: "put", coll: "customTools", item: { ...t, enabled: v } }]))} />
+          </div>
+        ))}
+      </div>
+      {error && <p className="error-text">{error}</p>}
+      {editing && <ToolModal tool={editing} hasKey={secretKeys.includes(`tool.${editing.id}`)} onClose={() => setEditing(null)}
+        onSave={async (t, key) => {
+          const id = t.id || newID();
+          await apply([{ op: "put", coll: "customTools", item: { ...t, id } }], secretsOf(`tool.${id}`, key));
+        }} />}
+      {node}
+    </div>
+  );
+}
+
+function ToolModal({ tool, hasKey, onClose, onSave }: { tool: CustomToolDef; hasKey: boolean; onClose: () => void; onSave: (t: CustomToolDef, key: string | null) => Promise<void> }) {
+  const [t, setT] = useState(tool);
+  const [key, setKey] = useState<string | null>(null);
+  const set = <K extends keyof CustomToolDef>(k: K, v: CustomToolDef[K]) => setT((x) => ({ ...x, [k]: v }));
+  const setParam = (i: number, patch: Partial<CustomToolParam>) => set("params", t.params.map((p, j) => (j === i ? { ...p, ...patch } : p)));
+  const validName = /^[a-zA-Z0-9_-]{1,64}$/.test(t.name);
+  return (
+    <EditModal title={tool.id ? "编辑工具" : "添加工具"} onClose={onClose} onSave={() => onSave(t, key)} disabled={!validName || !t.urlTemplate.trim()}>
+      <Text label="工具名" mono value={t.name} onChange={(v) => set("name", v)} placeholder="get_weather" hint="字母、数字、下划线，模型按这个名字调用" />
+      <Area label="描述（告诉模型什么时候用它）" rows={2} value={t.description} onChange={(v) => set("description", v)} />
+      <div style={{ display: "grid", gridTemplateColumns: "110px 1fr", gap: 10 }}>
+        <label className="field"><span>方法</span>
+          <select className="select" value={t.method} onChange={(e) => set("method", e.target.value)}>
+            {["GET", "POST", "PUT", "PATCH", "DELETE"].map((m) => <option key={m}>{m}</option>)}
+          </select>
+        </label>
+        <Text label="URL 模板" mono value={t.urlTemplate} onChange={(v) => set("urlTemplate", v)} placeholder="https://api.example.com/weather?city={{city}}" />
+      </div>
+      <Area label="请求头" rows={2} value={t.headers} onChange={(v) => set("headers", v)} placeholder={"Authorization: Bearer {{SECRET}}"} />
+      {t.method !== "GET" && <Area label="请求体模板" rows={3} value={t.bodyTemplate} onChange={(v) => set("bodyTemplate", v)} placeholder={'{"q": "{{query}}"}'} />}
+      <SecretField label="密钥（可选）" saved={hasKey} value={key} onChange={setKey} hint="在 URL、请求头或请求体中用 {{SECRET}} 引用" />
+      <div className="field"><span>参数（用 {"{{参数名}}"} 引用）</span>
+        {t.params.map((p, i) => (
+          <div key={p.id} style={{ display: "grid", gridTemplateColumns: "1fr 100px 1.4fr auto auto", gap: 6, alignItems: "center" }}>
+            <input className="input mono" placeholder="名称" value={p.name} onChange={(e) => setParam(i, { name: e.target.value })} />
+            <select className="select" value={p.type} onChange={(e) => setParam(i, { type: e.target.value })}>
+              {["string", "number", "integer", "boolean"].map((x) => <option key={x}>{x}</option>)}
+            </select>
+            <input className="input" placeholder="说明" value={p.description} onChange={(e) => setParam(i, { description: e.target.value })} />
+            <label className="hint" style={{ display: "flex", gap: 4, alignItems: "center", whiteSpace: "nowrap" }}>
+              <input type="checkbox" checked={p.required} onChange={(e) => setParam(i, { required: e.target.checked })} />必填
+            </label>
+            <button className="icon-btn" title="移除" onClick={() => set("params", t.params.filter((_, j) => j !== i))}><Trash2 size={14} /></button>
+          </div>
+        ))}
+        <button className="btn sm" style={{ justifySelf: "start" }} onClick={() => set("params", [...t.params, { id: newID(), name: "", type: "string", description: "", required: true }])}><Plus size={13} />添加参数</button>
+      </div>
+      <Switch label="调用前需要确认" checked={t.requiresApproval} onChange={(v) => set("requiresApproval", v)} />
+    </EditModal>
+  );
+}
+
+// MARK: - MCP
+
+const emptyMCP = (): MCPServer => ({ id: "", name: "", url: "https://", headers: "", enabled: true, requiresApproval: false });
+
+function MCPSection({ state, apply }: { state: ConfigState; apply: Apply }) {
+  const { config, secretKeys } = state;
+  const [editing, setEditing] = useState<MCPServer | null>(null);
+  const { ask, node } = useConfirm();
+  const { error, act } = useAct();
+  return (
+    <div className="section">
+      <div className="section-head"><h2>MCP 服务器</h2><button className="btn sm" onClick={() => setEditing(emptyMCP())}><Plus size={14} />添加</button></div>
+      <div className="list">
+        {config.mcpServers.length === 0 && <div className="empty">连接远程 MCP 服务器（Streamable HTTP）</div>}
+        {config.mcpServers.map((s) => (
+          <div className="row" key={s.id} style={{ alignItems: "center" }}>
+            <div className="row-main">
+              <div className="row-title" style={{ color: s.enabled ? undefined : "var(--ink-3)" }}>{s.name}</div>
+              <div className="row-meta"><span className="mono">{s.url}</span>{s.requiresApproval && <span className="chip">需确认</span>}</div>
+            </div>
+            <div className="row-actions">
+              <button className="icon-btn" title="编辑" onClick={() => setEditing(s)}><Pencil size={15} /></button>
+              <button className="icon-btn" title="删除" onClick={async () => {
+                if (await ask(`删除「${s.name}」？`, { confirm: "删除", danger: true })) void act(() => apply([{ op: "delete", coll: "mcpServers", id: s.id }]));
+              }}><Trash2 size={15} /></button>
+            </div>
+            <Toggle checked={s.enabled} onChange={(v) => act(() => apply([{ op: "put", coll: "mcpServers", item: { ...s, enabled: v } }]))} />
+          </div>
+        ))}
+      </div>
+      {error && <p className="error-text">{error}</p>}
+      {editing && <MCPModal server={editing} hasKey={secretKeys.includes(`mcp.${editing.id}`)} onClose={() => setEditing(null)}
+        onSave={async (s, key) => {
+          const id = s.id || newID();
+          await apply([{ op: "put", coll: "mcpServers", item: { ...s, id } }], secretsOf(`mcp.${id}`, key));
+        }} />}
+      {node}
+    </div>
+  );
+}
+
+function MCPModal({ server, hasKey, onClose, onSave }: { server: MCPServer; hasKey: boolean; onClose: () => void; onSave: (s: MCPServer, key: string | null) => Promise<void> }) {
+  const [s, setS] = useState(server);
+  const [key, setKey] = useState<string | null>(null);
+  const set = <K extends keyof MCPServer>(k: K, v: MCPServer[K]) => setS((x) => ({ ...x, [k]: v }));
+  return (
+    <EditModal title={server.id ? "编辑 MCP 服务器" : "添加 MCP 服务器"} onClose={onClose} onSave={() => onSave(s, key)} disabled={!s.name.trim() || !/^https?:\/\/.+/.test(s.url)}>
+      <Text label="名称" value={s.name} onChange={(v) => set("name", v)} />
+      <Text label="URL" mono value={s.url} onChange={(v) => set("url", v)} placeholder="https://mcp.example.com/mcp" />
+      <SecretField label="访问令牌（可选）" saved={hasKey} value={key} onChange={setKey} hint="作为 Authorization: Bearer 发送" />
+      <Area label="额外请求头" rows={2} value={s.headers} onChange={(v) => set("headers", v)} placeholder="每行一个 Header-Name: value" />
+      <Switch label="调用前需要确认" checked={s.requiresApproval} onChange={(v) => set("requiresApproval", v)} />
+    </EditModal>
+  );
+}
+
+// MARK: - 助理设置
+
+function AssistantSection({ state, apply }: { state: ConfigState; apply: Apply }) {
+  const base = state.config.settings;
+  const [draft, setDraft] = useState<AppSettings>(base);
+  const [saved, setSaved] = useState(false);
+  const { error, act } = useAct();
+  // 别的设备改了设置：没有在编辑的字段跟着更新
+  const [seen, setSeen] = useState(base);
+  if (seen !== base) {
+    setSeen(base);
+    setDraft((d) => {
+      const next = { ...base };
+      for (const k of Object.keys(d) as (keyof AppSettings)[]) if (JSON.stringify(d[k]) !== JSON.stringify(seen[k])) (next as Record<string, unknown>)[k] = d[k];
+      return next;
+    });
+  }
+  const patch = Object.fromEntries((Object.keys(draft) as (keyof AppSettings)[])
+    .filter((k) => k !== "timeZone" && JSON.stringify(draft[k]) !== JSON.stringify(base[k])).map((k) => [k, draft[k]]));
+  const dirty = Object.keys(patch).length > 0;
+  const set = <K extends keyof AppSettings>(k: K, v: AppSettings[K]) => { setSaved(false); setDraft((x) => ({ ...x, [k]: v })); };
+  const disabled = new Set(draft.disabledBuiltins);
+  const toggleBuiltin = (id: string, on: boolean) => set("disabledBuiltins", on ? draft.disabledBuiltins.filter((x) => x !== id) : [...draft.disabledBuiltins, id]);
+  const providers = state.config.providers;
+
+  return (
+    <div className="section">
+      <div className="section-head"><h2>助理</h2></div>
+      <div className="list" style={{ padding: "16px 16px 2px" }}>
+        <Area label="系统提示词" rows={4} value={draft.systemPrompt} onChange={(v) => set("systemPrompt", v)} placeholder="留空使用默认" />
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
+          <Text label="每次回复最多工具轮数" type="number" value={draft.maxSteps} onChange={(v) => set("maxSteps", Math.max(1, Number(v) || 1))} />
+          <Text label="上下文上限（tokens）" type="number" value={draft.contextTokens ?? ""} onChange={(v) => set("contextTokens", Number(v) || null)} placeholder="60000" />
+        </div>
+        <Switch label="所有工具调用都需要确认" checked={draft.confirmAllTools} onChange={(v) => set("confirmAllTools", v)} />
+        <div className="field"><span>内置工具</span>
+          <div className="builtin-grid">
+            {builtinCatalog.map((b) => (
+              <label key={b.id} className="builtin" title={b.detail}>
+                <input type="checkbox" checked={!disabled.has(b.id)} onChange={(e) => toggleBuiltin(b.id, e.target.checked)} />
+                <span>{b.title}</span>
+              </label>
+            ))}
+          </div>
+        </div>
+        <div className="field"><span>记忆</span></div>
+        <Switch label="自动记住对话中的要点" checked={draft.memoryAuto ?? true} onChange={(v) => set("memoryAuto", v)} />
+        <Switch label="新记忆需要我确认" checked={draft.memoryConfirm ?? false} onChange={(v) => set("memoryConfirm", v)} />
+        <Switch label="在对话里提示记住了什么" checked={draft.memoryNotifyInChat ?? true} onChange={(v) => set("memoryNotifyInChat", v)} />
+        <Switch label="每天整理一次记忆" checked={draft.memoryDailyConsolidate ?? true} onChange={(v) => set("memoryDailyConsolidate", v)} />
+        <Switch label="检索以前的对话" checked={draft.memoryIndexConversations ?? true} onChange={(v) => set("memoryIndexConversations", v)} />
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12 }}>
+          <Text label="记忆条数" type="number" value={draft.memoryTopK ?? ""} onChange={(v) => set("memoryTopK", Number(v) || null)} placeholder="默认" />
+          <Text label="知识库片段数" type="number" value={draft.knowledgeTopK ?? ""} onChange={(v) => set("knowledgeTopK", Number(v) || null)} placeholder="默认" />
+          <label className="field"><span>整理记忆用的模型</span>
+            <select className="select" value={draft.memoryProviderID ?? ""} onChange={(e) => set("memoryProviderID", e.target.value || null)}>
+              <option value="">跟随当前模型</option>
+              {providers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
+            </select>
+          </label>
+        </div>
+      </div>
+      <div style={{ display: "flex", gap: 10, alignItems: "center", marginTop: 10 }}>
+        <button className="btn primary" disabled={!dirty} onClick={() => act(async () => { await apply([{ op: "settings", patch }]); setSaved(true); })}>保存助理设置</button>
+        {dirty && <button className="btn ghost" onClick={() => setDraft(base)}>放弃修改</button>}
+        {saved && !dirty && <span className="hint">已保存，所有设备同步生效</span>}
+        {error && <span className="error-text">{error}</span>}
+      </div>
+      <p className="hint">时区由各设备自动上报：{state.config.settings.timeZone ?? "—"}</p>
+    </div>
+  );
+}

@@ -251,25 +251,21 @@ struct ClientToolSpec: Encodable {
     var requiresApproval: Bool
 }
 
-/// PUT /api/config
-struct CloudConfigPayload: Encodable {
-    struct Config: Encodable {
-        var providers: [Provider]
-        var selectedProviderID: UUID?
-        var settings: AppSettings
-        var services: [ServiceConfig]
-        var activeServiceIDs: [String: UUID]
-        var customTools: [CustomToolDef]
-        var mcpServers: [MCPServer]
-        var clientTools: [ClientToolSpec]
+/// WebSocket 连接后的第一条消息
+struct CloudHello: Encodable {
+    struct Device: Encodable {
+        var tools: [ClientToolSpec]
+        var timeZone: String
     }
-    var config: Config
-    var secrets: [String: String]
+    var type = "hello"
+    var lastSeq: Int
+    var device: Device?
 }
 
-/// GET /api/config（配置本身用不到，只看服务端有哪些密钥）
+/// GET /api/config、POST /api/config/ops 的返回：账号下的配置（不含密钥）、版本号、已保存密钥的键名
 struct CloudConfigResponse: Decodable {
     var config: JSONValue?
+    var rev: Int?
     var secretKeys: [String]?
 }
 

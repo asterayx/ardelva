@@ -1,0 +1,298 @@
+// 登录与按用户同步的端到端测试：本地 wrangler dev + 模拟的 OIDC 身份服务器（行为与 Logto 一致：ES384 签名的 ID Token）
+// 用法：node test/auth-e2e.mjs
+import http from "node:http";
+import { spawn } from "node:child_process";
+import { writeFileSync, rmSync } from "node:fs";
+import { generateKeyPairSync, createHash, sign, randomBytes } from "node:crypto";
+import assert from "node:assert/strict";
+
+const IDP_PORT = 18951;
+const WORKER_PORT = 18797;
+const BASE = `http://127.0.0.1:${WORKER_PORT}`;
+const ISSUER = `http://127.0.0.1:${IDP_PORT}/oidc`;
+const CLIENT_ID = "ardelva-test", CLIENT_SECRET = "s3cret-for-tests";
+const LEGACY = "legacy-token-xyz";
+const log = (...a) => console.log("[auth-e2e]", ...a);
+const b64url = (b) => Buffer.from(b).toString("base64url");
+
+// MARK: 模拟 IdP
+
+const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-384" });
+const jwk = { ...publicKey.export({ format: "jwk" }), kid: "k1", alg: "ES384", use: "sig" };
+let currentUser = { sub: "alice01", email: "alice@example.com", name: "Alice" };
+const codes = new Map();
+
+function idToken(claims) {
+  const h = b64url(JSON.stringify({ alg: "ES384", kid: "k1", typ: "JWT" }));
+  const p = b64url(JSON.stringify(claims));
+  const sig = sign("sha384", Buffer.from(`${h}.${p}`), { key: privateKey, dsaEncoding: "ieee-p1363" });
+  return `${h}.${p}.${b64url(sig)}`;
+}
+
+const idp = http.createServer((req, res) => {
+  const url = new URL(req.url, ISSUER);
+  if (url.pathname === "/oidc/.well-known/openid-configuration") {
+    res.setHeader("content-type", "application/json");
+    return res.end(JSON.stringify({
+      issuer: ISSUER, authorization_endpoint: `${ISSUER}/auth`, token_endpoint: `${ISSUER}/token`, jwks_uri: `${ISSUER}/jwks`,
+    }));
+  }
+  if (url.pathname === "/oidc/jwks") { res.setHeader("content-type", "application/json"); return res.end(JSON.stringify({ keys: [jwk] })); }
+  if (url.pathname === "/oidc/auth") {
+    // 「用户已登录」：直接带授权码回跳
+    const q = url.searchParams;
+    assert.equal(q.get("client_id"), CLIENT_ID);
+    assert.equal(q.get("code_challenge_method"), "S256");
+    const code = b64url(randomBytes(16));
+    codes.set(code, { user: currentUser, nonce: q.get("nonce"), challenge: q.get("code_challenge"), redirect: q.get("redirect_uri") });
+    res.writeHead(302, { location: `${q.get("redirect_uri")}?code=${code}&state=${encodeURIComponent(q.get("state"))}` });
+    return res.end();
+  }
+  if (url.pathname === "/oidc/token" && req.method === "POST") {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      const f = new URLSearchParams(body);
+      const basic = Buffer.from((req.headers.authorization ?? "").replace("Basic ", ""), "base64").toString();
+      const c = codes.get(f.get("code"));
+      codes.delete(f.get("code"));
+      const ok = basic === `${CLIENT_ID}:${CLIENT_SECRET}` && c && c.redirect === f.get("redirect_uri")
+        && b64url(createHash("sha256").update(f.get("code_verifier") ?? "").digest()) === c.challenge;
+      res.setHeader("content-type", "application/json");
+      if (!ok) { res.statusCode = 400; return res.end(JSON.stringify({ error: "invalid_grant" })); }
+      const now = Math.floor(Date.now() / 1000);
+      res.end(JSON.stringify({
+        access_token: "opaque", token_type: "Bearer",
+        id_token: idToken({ iss: ISSUER, aud: CLIENT_ID, sub: c.user.sub, email: c.user.email, name: c.user.name, nonce: c.nonce, iat: now, exp: now + 3600 }),
+      }));
+    });
+    return;
+  }
+  res.statusCode = 404;
+  res.end();
+});
+
+// MARK: 辅助
+
+class Browser {
+  constructor() { this.jar = {}; }
+  cookieHeader() { return Object.entries(this.jar).map(([k, v]) => `${k}=${v}`).join("; "); }
+  take(res) {
+    for (const c of res.headers.getSetCookie?.() ?? []) {
+      const [kv, ...attrs] = c.split(";");
+      const [k, v] = kv.split("=");
+      if (attrs.some((a) => /max-age=0/i.test(a.trim()))) delete this.jar[k.trim()];
+      else this.jar[k.trim()] = v;
+    }
+  }
+  async get(url, extra = {}) {
+    const r = await fetch(url, { redirect: "manual", headers: { cookie: this.cookieHeader(), ...extra } });
+    if (url.startsWith(BASE)) this.take(r);
+    return r;
+  }
+  /// 从 /auth/login 开始一路跟随跳转（只在 Worker 域名上带 cookie），返回最后一个指向外部的跳转
+  async login(path) {
+    let url = BASE + path;
+    for (let i = 0; i < 6; i++) {
+      const r = await this.get(url);
+      if (r.status !== 302) return r;
+      const loc = r.headers.get("location");
+      if (loc.startsWith("ardelva://")) return r;
+      url = new URL(loc, url).toString();
+      if (url.startsWith(BASE) && !url.includes("/auth/")) return r;
+    }
+    throw new Error("跳转太多");
+  }
+  api(method, path, body, headers = {}) {
+    return fetch(BASE + "/api" + path, {
+      method, redirect: "manual",
+      headers: { cookie: this.cookieHeader(), "content-type": "application/json", ...headers },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+  }
+}
+
+const bearer = (token) => ({
+  api: (method, path, body) => fetch(BASE + "/api" + path, {
+    method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  }),
+});
+
+async function iosLogin(name = "测试 iPhone", verifierOverride) {
+  const verifier = b64url(randomBytes(32));
+  const challenge = b64url(createHash("sha256").update(verifier).digest());
+  const b = new Browser(); // ASWebAuthenticationSession 自己的 cookie
+  const r = await b.login(`/auth/login?client=ios&challenge=${challenge}&device=${encodeURIComponent(name)}`);
+  const loc = r.headers.get("location");
+  assert.match(loc, /^ardelva:\/\/auth\?code=/);
+  const code = new URL(loc).searchParams.get("code");
+  const red = await fetch(BASE + "/auth/redeem", { method: "POST", body: JSON.stringify({ code, verifier: verifierOverride ?? verifier, name }) });
+  return { status: red.status, body: await red.json() };
+}
+
+function socket(headers, query = "") {
+  return new Promise((ok, bad) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${WORKER_PORT}/api/ws${query}`, { headers });
+    const events = [];
+    ws.onmessage = (e) => events.push(JSON.parse(e.data));
+    ws.onopen = () => ok({ ws, events, closed: new Promise((r) => (ws.onclose = (e) => r(e.code))) });
+    ws.onerror = bad;
+  });
+}
+const waitFor = async (pred, ms = 8000) => {
+  const t = Date.now();
+  while (Date.now() - t < ms) { const v = await pred(); if (v) return v; await new Promise((r) => setTimeout(r, 50)); }
+  throw new Error("等待超时");
+};
+const uuid = () => crypto.randomUUID().toUpperCase();
+const provider = (id, name) => ({ id, name, format: "openai", baseURL: "http://127.0.0.1:1/v1", model: "m", maxTokens: 1000, stream: true,
+  extraHeaders: "", anthropicVersion: "", authStyle: "bearer", thinkingSummary: false, effort: "", refusalFallback: false, serverWebSearch: false });
+
+// MARK: 测试
+
+async function main() {
+  await new Promise((r) => idp.listen(IDP_PORT, r));
+  writeFileSync(".dev.vars", [
+    `AUTH_TOKENS={"${LEGACY}":"tester"}`, "MASTER_KEY=local-master-key",
+    `OIDC_ISSUER=${ISSUER}`, `OIDC_CLIENT_ID=${CLIENT_ID}`, `OIDC_CLIENT_SECRET=${CLIENT_SECRET}`,
+    `USER_ALIASES={"old-owner":"tester"}`,
+  ].join("\n") + "\n");
+  rmSync(".wrangler/state", { recursive: true, force: true });
+  let out = "";
+  const dev = spawn("npx", ["vite", "--port", String(WORKER_PORT), "--host", "127.0.0.1", "--strictPort"], { stdio: ["ignore", "pipe", "pipe"], detached: true });
+  dev.stdout.on("data", (d) => (out += d));
+  dev.stderr.on("data", (d) => (out += d));
+  try {
+    for (let i = 0; ; i++) {
+      try { if ((await fetch(BASE + "/api/health")).ok) break; } catch { /* 还没启动 */ }
+      if (i > 60) throw new Error("worker 没有启动");
+      await new Promise((r) => setTimeout(r, 1000));
+    }
+    assert.equal((await (await fetch(BASE + "/api/health")).json()).login, "oidc");
+    log("worker up");
+
+    // 1. 网页登录
+    const web = new Browser();
+    let r = await web.login("/auth/login?return=/c/abc");
+    assert.equal(r.status, 302);
+    assert.equal(r.headers.get("location"), "/c/abc");
+    assert.ok(web.jar.ardelva_session, "应设置会话 cookie");
+    assert.ok(!web.jar.ardelva_oidc, "登录状态 cookie 应清除");
+    const me = await (await web.api("GET", "/me")).json();
+    assert.equal(me.userId, "lt-alice01");
+    assert.equal(me.email, "alice@example.com");
+    log("web login ok", me.userId);
+
+    // 开放重定向被拦住
+    r = await new Browser().login("/auth/login?return=//evil.example");
+    assert.equal(r.headers.get("location"), "/");
+    // state 不对
+    r = await new Browser().get(BASE + "/auth/callback?code=x&state=y");
+    assert.equal(r.status, 400);
+
+    // CSRF：cookie 会话的写操作必须带 x-ardelva，跨站 Origin 一律拒绝
+    assert.equal((await web.api("POST", "/conversations", {})).status, 403);
+    assert.equal((await web.api("POST", "/conversations", {}, { "x-ardelva": "1", origin: "https://evil.example" })).status, 403);
+    assert.equal((await web.api("POST", "/conversations", { title: "网页对话" }, { "x-ardelva": "1", origin: BASE })).status, 200);
+    log("csrf guard ok");
+
+    // 2. iOS 登录（PKCE 兑换）
+    const bad = await iosLogin("坏 iPhone", "wrong-verifier-wrong-verifier-wrong-verifier");
+    assert.equal(bad.status, 400);
+    const ios = await iosLogin();
+    assert.equal(ios.status, 200);
+    assert.match(ios.body.token, /^lt-alice01~/);
+    const phone = bearer(ios.body.token);
+    assert.equal((await (await phone.api("GET", "/me")).json()).userId, "lt-alice01");
+    const sessions = await (await phone.api("GET", "/sessions")).json();
+    // 网页登录了两次（另一次是上面测开放重定向的），iPhone 一次；兑换失败的那次不产生会话
+    assert.deepEqual(sessions.map((s) => s.platform).sort(), ["ios", "web", "web"]);
+    assert.ok(sessions.find((s) => s.platform === "ios").current);
+    log("ios login ok");
+
+    // 3. 另一个用户：数据隔离
+    currentUser = { sub: "bob02", email: "bob@example.com", name: "Bob" };
+    const bob = new Browser();
+    await bob.login("/auth/login");
+    assert.equal((await (await bob.api("GET", "/me")).json()).userId, "lt-bob02");
+    assert.equal((await (await bob.api("GET", "/conversations")).json()).length, 0);
+    assert.equal((await (await web.api("GET", "/conversations")).json()).length, 1);
+    const blob = await fetch(BASE + "/api/blobs/u/lt-alice01/att/x/y.txt", { headers: { cookie: bob.cookieHeader() } });
+    assert.equal(blob.status, 403);
+    log("isolation ok");
+
+    // 4. 别名：IdP 用户接到旧数据（AUTH_TOKENS 的 tester）
+    currentUser = { sub: "old-owner", email: "owner@example.com", name: "Owner" };
+    const owner = new Browser();
+    await owner.login("/auth/login");
+    assert.equal((await (await owner.api("GET", "/me")).json()).userId, "tester");
+    assert.equal((await bearer(LEGACY).api("GET", "/me")).status, 200, "旧令牌仍然可用");
+    log("alias + legacy ok");
+
+    // 5. 按条目同步配置：两台设备同时改，互不覆盖
+    const wsPhone = await socket({ authorization: `Bearer ${ios.body.token}` });
+    wsPhone.ws.send(JSON.stringify({ type: "hello", lastSeq: 0, device: {
+      timeZone: "Europe/Berlin",
+      tools: [{ name: "calendar_create_event", description: "日历", schema: { type: "object", properties: {} }, sideEffect: true }],
+    } }));
+    await waitFor(() => wsPhone.events.find((e) => e.type === "hello_ack"));
+    const P1 = uuid(), P2 = uuid();
+    const H = { "x-ardelva": "1", origin: BASE };
+    r = await web.api("POST", "/config/ops", { ops: [{ op: "put", coll: "providers", item: provider(P1, "网页加的") }, { op: "select", providerID: P1 },
+      { op: "settings", patch: { systemPrompt: "说中文", timeZone: "Mars/Base" } }], secrets: { [`provider.${P1}`]: "sk-web" } }, H);
+    assert.equal(r.status, 200, await r.clone().text());
+    const rev1 = (await r.json()).rev;
+    await waitFor(() => wsPhone.events.find((e) => e.type === "config_changed" && e.rev === rev1));
+    r = await phone.api("POST", "/config/ops", { ops: [{ op: "put", coll: "providers", item: provider(P2, "手机加的") }, { op: "settings", patch: { maxSteps: 7 } }],
+      secrets: { [`provider.${P2}`]: "sk-phone" } });
+    const after = await r.json();
+    assert.deepEqual(after.config.providers.map((p) => p.name), ["网页加的", "手机加的"]);
+    assert.equal(after.config.settings.systemPrompt, "说中文");
+    assert.equal(after.config.settings.maxSteps, 7);
+    assert.equal(after.config.settings.timeZone, "Europe/Berlin", "时区由设备 hello 决定，客户端改不了");
+    assert.equal(after.config.selectedProviderID, P1);
+    assert.equal(after.config.clientTools, undefined, "设备工具不出现在用户配置里");
+    assert.deepEqual(after.secretKeys.sort(), [`provider.${P1}`, `provider.${P2}`].sort());
+    // 同一条目以后到的为准
+    await web.api("POST", "/config/ops", { ops: [{ op: "put", coll: "providers", item: { ...provider(P2, "网页改了名") } }] }, H);
+    // 删除条目时连同密钥、当前选择一起清掉
+    r = await web.api("POST", "/config/ops", { ops: [{ op: "delete", coll: "providers", id: P1 }] }, H);
+    const del = await r.json();
+    assert.deepEqual(del.config.providers.map((p) => p.name), ["网页改了名"]);
+    assert.equal(del.config.selectedProviderID, P2);
+    assert.deepEqual(del.secretKeys, [`provider.${P2}`]);
+    assert.equal((await web.api("POST", "/config/ops", { ops: [{ op: "nope" }] }, H)).status, 400);
+    const devs = await (await web.api("GET", "/sessions")).json();
+    assert.deepEqual(devs.find((s) => s.platform === "ios").tools, ["calendar_create_event"]);
+    // 连接中途工具有变化：单独发 device
+    wsPhone.ws.send(JSON.stringify({ type: "device", timeZone: "Europe/Berlin", tools: [
+      { name: "clipboard_read", description: "剪贴板", schema: { type: "object", properties: {} } }] }));
+    await waitFor(async () => (await (await web.api("GET", "/sessions")).json()).find((s) => s.platform === "ios").tools[0] === "clipboard_read");
+    log("config ops ok");
+
+    // 6. 吊销设备：令牌失效、WebSocket 断开
+    const iosId = devs.find((s) => s.platform === "ios").id;
+    assert.equal((await web.api("DELETE", `/sessions/${iosId}`, undefined, H)).status, 200);
+    assert.equal(await wsPhone.closed, 4001);
+    assert.equal((await phone.api("GET", "/me")).status, 401);
+    log("revoke ok");
+
+    // 7. 退出登录
+    const cookieBefore = web.cookieHeader();
+    r = await fetch(BASE + "/auth/logout", { method: "POST", headers: { cookie: cookieBefore, "x-ardelva": "1" } });
+    assert.equal(r.status, 200);
+    assert.equal((await fetch(BASE + "/api/me", { headers: { cookie: cookieBefore } })).status, 401);
+    log("logout ok");
+
+    log("ALL PASSED");
+  } catch (e) {
+    console.error(out.slice(-3000));
+    throw e;
+  } finally {
+    try { process.kill(-dev.pid, "SIGTERM"); } catch { /* 已退出 */ }
+    idp.close();
+  }
+}
+
+main().then(() => process.exit(0), (e) => { console.error(e); process.exit(1); });

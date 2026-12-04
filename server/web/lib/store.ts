@@ -12,6 +12,7 @@ interface State {
   /// 记忆 / 定时任务有变化时递增，相关页面据此刷新
   memoryVersion: number;
   tasksVersion: number;
+  configVersion: number;
   /// 已经在这台设备上处理过的 callId（避免重复提交）
   handled: Record<string, true>;
 
@@ -50,6 +51,7 @@ export const useStore = create<State>((set, get) => ({
   connection: "connecting",
   memoryVersion: 0,
   tasksVersion: 0,
+  configVersion: 0,
   handled: {},
 
   async loadList() {

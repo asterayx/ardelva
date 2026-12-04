@@ -21,13 +21,14 @@ export interface Provider {
   visionInput?: boolean | null;
 }
 
-export type ServiceCategory = "speech" | "search" | "extract" | "maps" | "embedding" | "rerank";
+export type ServiceCategory = "speech" | "search" | "extract" | "maps" | "embedding" | "rerank" | "tts";
 export type ServiceKind =
   | "appleSpeech" | "openaiTranscription" | "deepgram"
   | "tavily" | "brave" | "serper" | "exa" | "searxng"
   | "localExtract" | "jinaReader" | "firecrawl" | "tavilyExtract"
   | "appleMaps" | "amap" | "googleMaps"
-  | "openaiEmbedding" | "rerankAPI";
+  | "openaiEmbedding" | "rerankAPI"
+  | "appleTTS" | "openaiTTS";
 
 export interface ServiceConfig {
   id: string;
@@ -39,6 +40,8 @@ export interface ServiceConfig {
   extraHeaders: string;
   dimensions?: number | null;
   qwenTemplate?: boolean | null;
+  /// 朗读（OpenAI 兼容）：声音名称
+  voice?: string | null;
 }
 
 export const serviceCategory: Record<ServiceKind, ServiceCategory> = {
@@ -47,6 +50,7 @@ export const serviceCategory: Record<ServiceKind, ServiceCategory> = {
   localExtract: "extract", jinaReader: "extract", firecrawl: "extract", tavilyExtract: "extract",
   appleMaps: "maps", amap: "maps", googleMaps: "maps",
   openaiEmbedding: "embedding", rerankAPI: "rerank",
+  appleTTS: "tts", openaiTTS: "tts",
 };
 
 export interface CustomToolParam { id: string; name: string; type: string; description: string; required: boolean }

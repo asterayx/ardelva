@@ -1,20 +1,23 @@
 import SwiftUI
 
-/// 设置 > 云端 Agent：服务器地址、访问令牌、云端模式开关、测试连接
+/// 设置 > 云端 Agent：服务器地址、账号登录、云端模式开关、已登录的设备
 struct CloudSettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(CloudSession.self) private var cloud
     @Environment(AgentRunner.self) private var runner
     @State private var url = ""
-    @State private var token = ""
-    @State private var testing = false
-    @State private var testResult: String?
-    @State private var testOK = false
+    @State private var legacyToken = ""
+    @State private var showLegacy = false
+    @State private var busy = false
+    @State private var message: String?
+    @State private var messageOK = false
+    @State private var me: CloudMe?
+    @State private var sessions: [CloudDeviceSession] = []
+    @State private var loginMode: String?
+    @State private var login = CloudLogin()
 
-    private var filled: Bool {
-        !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            && !token.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-    }
+    private var urlFilled: Bool { !url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    private var signedIn: Bool { !cloud.token.isEmpty && !cloud.signedOut }
 
     var body: some View {
         Form {
@@ -23,35 +26,72 @@ struct CloudSettingsView: View {
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
-                SecureField("访问令牌", text: $token)
-                    .textInputAutocapitalization(.never)
-                    .autocorrectionDisabled()
-                Button {
-                    Task { await test() }
-                } label: {
-                    if testing { ProgressView() } else { Text("测试连接") }
-                }
-                .disabled(testing || !filled)
-                if let testResult {
-                    Label(testResult, systemImage: testOK ? "checkmark.circle" : "xmark.octagon")
-                        .appFont(.footnote)
-                        .foregroundStyle(testOK ? Color.green : Color.red)
-                        .textSelection(.enabled)
-                }
+                    .onSubmit { Task { await checkServer() } }
             } header: {
                 Text("服务器").appFont(.footnote)
             } footer: {
-                Text("部署好 Worker 后填写它的地址，以及在服务端 AUTH_TOKENS 里配置的令牌。令牌只保存在钥匙串中。").appFont(.footnote)
+                Text("部署好的 Worker 地址。网页版也在这个地址上。").appFont(.footnote)
+            }
+
+            Section {
+                if signedIn {
+                    LabeledContent("账号") {
+                        VStack(alignment: .trailing, spacing: 2) {
+                            Text(me?.name ?? me?.email ?? (me?.sessionId == "legacy" ? "访问令牌" : "…"))
+                            if let e = me?.email, me?.name != nil { Text(e).appFont(.footnote).foregroundStyle(.secondary) }
+                        }
+                    }
+                    Button("退出登录", role: .destructive) {
+                        Task {
+                            await cloud.signOut()
+                            me = nil
+                            sessions = []
+                        }
+                    }
+                    .disabled(busy)
+                } else {
+                    Button {
+                        Task { await signIn() }
+                    } label: {
+                        HStack {
+                            Text(cloud.signedOut ? "重新登录" : "登录 / 注册")
+                            if busy { Spacer(); ProgressView() }
+                        }
+                    }
+                    .disabled(busy || !urlFilled || loginMode == "token")
+                }
+                if let message {
+                    Label(message, systemImage: messageOK ? "checkmark.circle" : "xmark.octagon")
+                        .appFont(.footnote)
+                        .foregroundStyle(messageOK ? Color.green : Color.red)
+                        .textSelection(.enabled)
+                }
+                if !signedIn {
+                    DisclosureGroup("使用访问令牌", isExpanded: $showLegacy) {
+                        SecureField("服务端 AUTH_TOKENS 里的令牌", text: $legacyToken)
+                            .textInputAutocapitalization(.never)
+                            .autocorrectionDisabled()
+                        Button("使用这个令牌") { Task { await useLegacyToken() } }
+                            .disabled(busy || !urlFilled || legacyToken.trimmingCharacters(in: .whitespaces).isEmpty)
+                    }
+                }
+            } header: {
+                Text("账号").appFont(.footnote)
+            } footer: {
+                Text(loginMode == "token"
+                     ? "这台服务器没有配置账号登录，请使用访问令牌。"
+                     : "用 Ardelva 账号登录（首次登录自动注册）。对话、记忆、模型服务、外部服务、工具和助理设置都跟着账号走，在 iPhone 和网页上修改会互相同步。设备令牌只保存在钥匙串中。")
+                    .appFont(.footnote)
             }
 
             Section {
                 Toggle("云端模式", isOn: Binding(
                     get: { cloud.isActive },
                     set: { on in
-                        cloud.updateCredentials(url: url, token: token)
+                        cloud.updateCredentials(url: url, token: cloud.token)
                         cloud.setEnabled(on)
                     }))
-                    .disabled((!filled && !cloud.isActive) || runner.isLocalBusy)
+                    .disabled((!signedIn && !cloud.isActive) || runner.isLocalBusy)
                 if cloud.isActive {
                     LabeledContent("连接状态", value: cloud.connection.label)
                     if let d = cloud.lastConfigSync {
@@ -61,46 +101,125 @@ struct CloudSettingsView: View {
                         Text(e).appFont(.footnote).foregroundStyle(.red)
                     }
                     Button("重新连接") {
-                        cloud.updateCredentials(url: url, token: token)
+                        cloud.updateCredentials(url: url, token: cloud.token)
                         cloud.reconnectNow()
                     }
+                    .disabled(!signedIn)
                 }
             } header: {
                 Text("云端 Agent").appFont(.footnote)
             } footer: {
                 Text("""
                 开启后，对话交给服务器上的 Agent 处理：手机锁屏或切到其他 App 时任务也会继续运行，完成后推送通知。\
-                模型服务、外部服务、自定义工具和 MCP 的配置与密钥会同步到服务器。\
                 日历、提醒事项、定位、剪贴板等只有手机能做的操作，会在需要时交给手机执行（打开 App 时自动处理，需要确认的会弹出确认框）。\
-                云端模式和本机模式的对话分开保存；翻译和分享扩展仍然在手机上直接调用模型。
+                密钥加密保存在服务器上，任何设备都读不回来：在网页上填的密钥只在服务器上使用，语音识别、朗读、翻译等在手机上直接调用的服务需要在手机上也填一次。\
+                云端模式和本机模式的对话分开保存。
                 """).appFont(.footnote)
+            }
+
+            if signedIn && !sessions.isEmpty {
+                Section {
+                    ForEach(sessions) { s in
+                        HStack(spacing: 12) {
+                            Image(systemName: s.platform == "ios" ? "iphone" : "desktopcomputer")
+                                .foregroundStyle(.secondary)
+                                .frame(width: 22)
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(s.name)
+                                    if s.current { Text("本机").appFont(.caption).foregroundStyle(.tint) }
+                                }
+                                Text("最近活跃 " + s.lastSeen.formatted(.relative(presentation: .named)))
+                                    .appFont(.footnote).foregroundStyle(.secondary)
+                            }
+                        }
+                        .swipeActions {
+                            if !s.current {
+                                Button("退出登录", role: .destructive) { Task { await revoke(s) } }
+                            }
+                        }
+                    }
+                } header: {
+                    Text("已登录的设备").appFont(.footnote)
+                } footer: {
+                    Text("左滑可以让其他设备退出登录。").appFont(.footnote)
+                }
             }
         }
         .navigationTitle("云端 Agent")
         .onAppear {
             url = store.settings.cloudURL ?? ""
-            token = Keychain.get(CloudSession.tokenKey) ?? ""
         }
+        .task { await refresh() }
         .onDisappear {
-            if filled || cloud.isActive { cloud.updateCredentials(url: url, token: token) }
+            if urlFilled && url != (store.settings.cloudURL ?? "") { cloud.updateCredentials(url: url, token: cloud.token) }
         }
     }
 
-    private func test() async {
-        testing = true
-        defer { testing = false }
-        let api = CloudAPI(base: url, token: token)
+    // MARK: 操作
+
+    private func checkServer() async {
+        guard urlFilled else { return }
+        loginMode = try? await CloudAPI(base: url, token: "").health().login
+    }
+
+    private func refresh() async {
+        await checkServer()
+        guard signedIn, let api = cloud.api else { return }
         do {
-            try await api.perform("GET", "/health", timeout: 15)
-            let cfg = try await api.request("GET", "/config", as: CloudConfigResponse.self, timeout: 15)
-            var providers = 0
-            if case .object(let o)? = cfg.config, case .array(let list)? = o["providers"] { providers = list.count }
-            testOK = true
-            testResult = "连接成功。服务器上有 \(providers) 个模型服务、\(cfg.secretKeys?.count ?? 0) 个密钥。"
-            cloud.updateCredentials(url: url, token: token)
+            me = try await api.request("GET", "/me", as: CloudMe.self, timeout: 15)
+            sessions = (try? await api.request("GET", "/sessions", as: [CloudDeviceSession].self, timeout: 15)) ?? []
         } catch {
-            testOK = false
-            testResult = "连接失败：\(error.localizedDescription)"
+            if (error as? CloudError)?.statusCode == 401 { cloud.sessionExpired() }
+            else { show(error.localizedDescription, ok: false) }
         }
+    }
+
+    private func signIn() async {
+        busy = true
+        defer { busy = false }
+        message = nil
+        do {
+            let token = try await login.login(base: url, fresh: cloud.signedOut)
+            cloud.updateCredentials(url: url, token: token)
+            await refresh()
+            show("已登录" + (me?.email.map { "：\($0)" } ?? ""), ok: true)
+            if cloud.isActive { cloud.reconnectNow() }
+        } catch is CancellationError {
+            // 用户关掉了登录窗口
+        } catch {
+            show("登录失败：\(error.localizedDescription)", ok: false)
+        }
+    }
+
+    private func useLegacyToken() async {
+        busy = true
+        defer { busy = false }
+        let api = CloudAPI(base: url, token: legacyToken)
+        do {
+            _ = try await api.request("GET", "/me", as: CloudMe.self, timeout: 15)
+            cloud.updateCredentials(url: url, token: legacyToken)
+            legacyToken = ""
+            showLegacy = false
+            await refresh()
+            show("令牌有效", ok: true)
+        } catch {
+            show("令牌无效：\(error.localizedDescription)", ok: false)
+        }
+    }
+
+    private func revoke(_ s: CloudDeviceSession) async {
+        guard let api = cloud.api else { return }
+        do {
+            try await api.perform("DELETE", "/sessions/" + CloudAPI.segment(s.id))
+            sessions.removeAll { $0.id == s.id }
+        } catch {
+            show(error.localizedDescription, ok: false)
+        }
+    }
+
+    private func show(_ text: String, ok: Bool) {
+        message = text
+        messageOK = ok
     }
 }

@@ -1,5 +1,5 @@
 // WebSocket 实时同步：hello / lastSeq 续传、resync、心跳、断线重连
-import { auth } from "./api";
+import { auth, unauthorized } from "./api";
 import { useStore } from "./store";
 
 const SEQ_KEY = "ardelva.lastSeq";
@@ -46,18 +46,22 @@ class Sync {
   private connect() {
     useStore.setState({ connection: "connecting" });
     const proto = location.protocol === "https:" ? "wss" : "ws";
-    const ws = new WebSocket(`${proto}://${location.host}/api/ws?client=web&token=${encodeURIComponent(auth.token)}`);
+    const token = auth.token ? `&token=${encodeURIComponent(auth.token)}` : "";
+    const ws = new WebSocket(`${proto}://${location.host}/api/ws?client=web${token}`);
     this.ws = ws;
     ws.onopen = () => {
-      ws.send(JSON.stringify({ type: "hello", lastSeq: this.lastSeq }));
+      // 网页不声明设备工具（剪贴板等在卡片上让用户选择「在此设备执行」）；时区用浏览器的
+      ws.send(JSON.stringify({ type: "hello", lastSeq: this.lastSeq, device: { tools: [], timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } }));
       clearInterval(this.ping);
       this.ping = window.setInterval(() => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "ping" })), 30_000);
     };
     ws.onmessage = (e) => {
       try { this.handle(JSON.parse(e.data as string)); } catch (err) { console.error(err); }
     };
-    ws.onclose = () => {
+    ws.onclose = (e) => {
       if (this.ws !== ws) return;
+      // 4001：这个设备已在别处被退出登录
+      if (e.code === 4001) { this.stop(); unauthorized.dispatchEvent(new Event("401")); return; }
       clearInterval(this.ping);
       useStore.setState({ connection: "offline" });
       if (this.stopped) return;
@@ -123,6 +127,9 @@ class Sync {
       }
       case "memory_changed":
         useStore.setState((x) => ({ memoryVersion: x.memoryVersion + 1 }));
+        break;
+      case "config_changed":
+        useStore.setState((x) => ({ configVersion: x.configVersion + 1 }));
         break;
       case "tasks_changed":
         useStore.setState((x) => ({ tasksVersion: x.tasksVersion + 1 }));

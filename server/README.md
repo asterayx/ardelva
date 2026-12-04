@@ -2,7 +2,9 @@
 
 App 开启「云端模式」后，agent 循环跑在这里：手机锁屏、切后台、断网都不影响任务，完成后推送通知。日历、提醒事项、定位、剪贴板这些只能在手机上做的操作，会转交给手机执行。
 
-同一个 Worker 还提供**网页版**（`web/`，Vite + React）：打开 Worker 的地址、输入访问令牌即可在浏览器里对话，功能见下文「网页版」。
+同一个 Worker 还提供**网页版**（`web/`，Vite + React）：打开 Worker 的地址、登录账号即可在浏览器里对话，功能见下文「网页版」。
+
+**账号**：用 OIDC 登录（默认对接 `auth.asteraix.com` 上的 Logto，首次登录自动注册）。每个账号一个 Durable Object，对话、记忆、定时任务、配置都按账号隔离；同一账号的 iPhone 和网页实时同步，详见下文「账号与同步」。
 
 ## 架构
 
@@ -30,7 +32,10 @@ iPhone / 浏览器 ──HTTPS / WebSocket──▶ Worker（/api/* 鉴权；其
 
 | 文件 | 内容 |
 |---|---|
-| `src/index.ts` | 入口、令牌鉴权 |
+| `src/index.ts` | 入口、鉴权、OIDC 登录回调 |
+| `src/oidc.ts` | OIDC：discovery、授权码换令牌、ID Token 验签（JWKS） |
+| `src/sessions.ts` | 设备会话（每台登录的设备一个令牌）、iOS 一次性兑换码 |
+| `src/configsync.ts` | 按条目合并配置改动 |
 | `src/agent.ts` | Durable Object：路由、WebSocket、alarm 调度、推送 |
 | `src/runner.ts` | agent 主循环、工具执行、确认、上下文压缩 |
 | `src/store.ts` | SQLite 表结构与读写 |
@@ -54,8 +59,10 @@ npm install
 npx wrangler login
 npx wrangler r2 bucket create ardelva-files
 
-# 访问令牌：{"令牌": "用户ID"}，可以给家人各配一个
-npx wrangler secret put AUTH_TOKENS        # 例如 {"一串足够长的随机字符串":"me"}
+# 账号登录（Logto）：在 wrangler.jsonc 的 vars 里填 OIDC_ISSUER、OIDC_CLIENT_ID，密钥单独设置
+npx wrangler secret put OIDC_CLIENT_SECRET
+# 可选：旧版访问令牌 {"令牌": "用户ID"}（没配 OIDC 时只能用这个；配了也可以继续用）
+npx wrangler secret put AUTH_TOKENS
 # 加密保存 API Key 的主密钥（任意长随机字符串，设置后不要改，否则已保存的 Key 无法解密）
 npx wrangler secret put MASTER_KEY
 
@@ -68,9 +75,30 @@ npx wrangler secret put APNS_TOPIC         # 即 App 的 Bundle ID：com.ardelva
 npm run deploy                     # = vite build（网页 + Worker）&& wrangler deploy
 ```
 
-生成随机令牌：`openssl rand -base64 32`。
+生成随机字符串：`openssl rand -base64 32`。
 
-部署后在 App 的 设置 > 云端 Agent 里填 Worker 地址（例如 `https://ardelva-agent.<账号>.workers.dev`）和令牌，打开「云端模式」。App 会自动把服务商、外部服务、自定义工具、MCP 配置和对应的 API Key 同步上来。
+部署后在 App 的 设置 > 云端 Agent 里填 Worker 地址（例如 `https://ardelva-agent.<账号>.workers.dev`），点「登录 / 注册」，再打开「云端模式」。第一次登录时，手机上已有的服务商、外部服务、自定义工具、MCP 和 API Key 会合并到账号里。
+
+### 在 Logto 里创建应用
+
+1. Logto 控制台 > 应用 > 创建应用，类型选 **传统网页应用**（Traditional Web，有 client secret）。
+2. **重定向 URI** 填 `https://<Worker 域名>/auth/callback`（本地开发再加一条 `http://localhost:5173/auth/callback`）；**退出登录后重定向 URI** 可以不填（退出只清除 Ardelva 自己的会话）。
+3. 把 App ID 填到 `wrangler.jsonc` 的 `vars.OIDC_CLIENT_ID`，App Secret 用 `wrangler secret put OIDC_CLIENT_SECRET` 保存。`OIDC_ISSUER` 是 `https://auth.asteraix.com/oidc`（Logto 的 issuer 带 `/oidc`）。
+4. 需要邮箱和昵称显示在账号信息里时，确认应用的 scope 里有 `email`、`profile`（Worker 默认请求 `openid profile email`）。
+
+只有 Worker 持有 client secret（BFF 模式），浏览器和 App 都不接触 Logto 的令牌：
+
+- **网页**：`/auth/login` → Logto → `/auth/callback`，Worker 验证 ID Token（签名、iss、aud、exp、nonce，授权码带 PKCE）后为这台浏览器建一个设备会话，放进 HttpOnly、SameSite=Lax 的 cookie，有效期 180 天。用 cookie 的写操作必须带 `x-ardelva: 1` 头，WebSocket 校验 Origin，防跨站请求。
+- **iPhone**：App 用 `ASWebAuthenticationSession` 打开 `/auth/login?client=ios&challenge=…`，登录完 Worker 带一次性兑换码跳回 `ardelva://auth?code=…`，App 再用 PKCE verifier 换成这台设备的令牌（存钥匙串）。兑换码 5 分钟内有效、只能用一次。
+- **用户 ID**：`lt-<Logto 的 sub>`。之前用访问令牌、想保留原有数据的，设置 `USER_ALIASES`（JSON，`{"<Logto sub>":"<原用户 ID>"}`）把账号映射到原来的 Durable Object。
+- 设备令牌只在服务端存哈希。设置页可以看到已登录的设备，并让任意一台退出登录（它的 WebSocket 会立即断开）。
+
+### 账号与同步
+
+- **对话、记忆、定时任务**：本来就保存在账号的 Durable Object 里，所有设备通过 WebSocket 实时看到同一份。
+- **配置**（服务商、外部服务、自定义工具、MCP、助理设置）：以服务端为准，各设备只提交改动（`POST /api/config/ops`）。改动按条目合并：两台设备分别改了不同的服务商互不影响，同一条目以后到的为准，助理设置按字段合并。服务端广播 `config_changed`，其他设备拉取最新配置。
+- **密钥**：只写不读。任何设备都能设置或清除，但读不回明文，所以在网页上填的 Key 只在服务端使用；语音识别、朗读、翻译扩展等在手机上直接调用的服务需要在手机上也填一次。删除条目时密钥一起删除。
+- **只属于设备的**：时区（由设备在 WebSocket hello 里上报，定时任务按最近上报的时区）、手机端工具列表（每台设备各自上报，服务端取最近 90 天活跃设备的并集）、外观、自动朗读、云端模式开关。
 
 模型服务（Inkling、Qwen3-Embedding、Qwen3-Reranker）都需要能从公网访问。
 
@@ -92,7 +120,7 @@ npm run deploy                     # = vite build（网页 + Worker）&& wrangle
 
 ## 网页版
 
-`web/` 是网页客户端，构建后作为 Workers 静态资源和 Agent 放在同一个 Worker 里：同一个域名、同一份 wrangler 配置、一次部署，没有跨域问题。部署后直接打开 `https://ardelva-agent.<账号>.workers.dev`，输入访问令牌即可。
+`web/` 是网页客户端，构建后作为 Workers 静态资源和 Agent 放在同一个 Worker 里：同一个域名、同一份 wrangler 配置、一次部署，没有跨域问题。部署后直接打开 `https://ardelva-agent.<账号>.workers.dev`，登录即可。
 
 - **对话**：流式输出、思考过程、工具调用（点开看结果）、生成文件下载、任务进行中插话、停止；需要确认的操作在网页上直接允许 / 拒绝。
 - **附件**：图片（过大的缩到 2048）、PDF（pdf.js 提取文字，几乎没有文字的页渲染成图片）、Word / Excel / PowerPoint（浏览器里转成 Markdown）、各种文本和代码文件。支持拖放和粘贴。
@@ -100,8 +128,8 @@ npm run deploy                     # = vite build（网页 + Worker）&& wrangle
 - **字体**：Noto Sans / Noto Serif，中文用 Noto Sans SC / Noto Serif SC（自托管、按 unicode-range 分片，只下载用到的字）。回复正文可选衬线或无衬线，主题可选浅色 / 深色 / 跟随系统。
 - **其他页面**：记忆（核心资料、待确认、搜索、知识库、修改记录与撤销）、定时任务（新建 / 编辑 / 立即运行）、运行统计（用量、首字延迟、缓存命中、每次运行的步骤明细）、设置。
 - **手机端工具**：日历、提醒事项等只有手机能做的操作，网页上会显示「需要在手机上完成」（服务端照常推送到手机，打开 App 即继续），也可以选择跳过；剪贴板、打开链接、定位可以选择在当前设备执行。
-- **配置**：模型服务、密钥、工具和 MCP 以 iPhone 为准（App 会把它们同步上来并覆盖服务端），网页只显示概况，不修改。
-- **安全**：令牌存在浏览器 localStorage；页面带严格的 CSP（只允许本域脚本），`/api/blobs` 的文件一律作为下载返回。
+- **设置**：账号与已登录的设备；模型服务商（预设与 iOS 相同）、外部服务（按类别，选当前使用的）、自定义工具、MCP、助理设置（系统提示词、内置工具开关、记忆选项等）都能直接编辑，改动立即同步到其他设备。
+- **安全**：会话放在 HttpOnly cookie 里，脚本读不到；页面带严格的 CSP（只允许本域脚本），`/api/blobs` 的文件一律作为下载返回。
 
 WebSocket 连接时网页带 `?client=web`，服务端据此区分：只有网页在线时，需要手机执行的工具仍然会推送到手机。
 
@@ -111,8 +139,9 @@ WebSocket 连接时网页带 `?client=web`，服务端据此区分：只有网�
 npm run dev                       # Vite 开发服务器：网页热更新，Worker（含 Durable Object、R2）在 workerd 里一起运行
 npm run build                     # 构建网页和 Worker 到 dist/
 npm run typecheck                 # 类型检查（服务端 + 网页）
-npx tsx --test test/*.test.ts     # 单元测试：文件生成、工具、记忆
-node test/e2e.mjs                 # 端到端：启动 wrangler dev + 模拟模型服务，跑完整流程
+npm test                          # 单元测试：文件生成、工具、记忆、配置合并
+node test/e2e.mjs                 # 端到端：启动开发服务器 + 模拟模型服务，跑完整流程
+node test/auth-e2e.mjs            # 端到端：模拟 Logto（ES384 签名的 ID Token），测网页 / iOS 登录、跨站防护、用户隔离、配置同步、吊销设备
 ```
 
 本地 `wrangler dev` 默认不启动容器（`wrangler.jsonc` 里 `dev.enable_containers: false`，不需要 Docker），这时 `run_python` 会返回「容器未启用」。要在本地试沙箱：启动 Docker 后运行 `npx wrangler dev --enable-containers`（第一次会构建镜像）。`test/sandbox.test.ts` 用假的沙箱测试工具逻辑，不需要 Docker。

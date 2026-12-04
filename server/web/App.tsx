@@ -12,28 +12,41 @@ import { StatsPage } from "./ui/Stats";
 import { SettingsPage } from "./ui/Settings";
 import symbol from "./symbol.svg";
 
+type AuthState = "checking" | "in" | "out";
+
 export function App() {
-  const [authed, setAuthed] = useState(!!auth.token);
+  const [state, setState] = useState<AuthState>("checking");
+  const [mode, setMode] = useState<"oidc" | "token">("oidc");
 
   useEffect(() => {
-    const off = () => { auth.clear(); sync.stop(); setAuthed(false); };
+    // 有 cookie 会话或旧版令牌时 /api/me 直接成功；否则看服务端支持哪种登录
+    void API.health().then((h) => setMode(h.login)).catch(() => undefined);
+    API.me().then(() => setState("in")).catch(() => setState("out"));
+    const off = () => { auth.clear(); sync.stop(); setState("out"); };
     unauthorized.addEventListener("401", off);
     return () => unauthorized.removeEventListener("401", off);
   }, []);
 
   useEffect(() => {
-    if (!authed) return;
+    if (state !== "in") return;
     sync.start();
     return () => sync.stop();
-  }, [authed]);
+  }, [state]);
 
-  if (!authed) return <Login onDone={() => setAuthed(true)} />;
-  return <Shell onLogout={() => { auth.clear(); sync.stop(); useStore.setState({ conversations: [], messages: {}, runs: {}, listLoaded: false }); setAuthed(false); }} />;
+  if (state === "checking") return <div className="login" />;
+  if (state === "out") return <Login mode={mode} onDone={() => setState("in")} />;
+  return <Shell onLogout={async () => {
+    sync.stop();
+    await auth.logout();
+    useStore.setState({ conversations: [], messages: {}, runs: {}, listLoaded: false });
+    setState("out");
+  }} />;
 }
 
-function Login({ onDone }: { onDone: () => void }) {
+function Login({ mode, onDone }: { mode: "oidc" | "token"; onDone: () => void }) {
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
+  const [useToken, setUseToken] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   const submit = async (e: FormEvent) => {
@@ -42,7 +55,7 @@ function Login({ onDone }: { onDone: () => void }) {
     setError(null);
     auth.set(token.trim());
     try {
-      await API.config();
+      await API.me();
       onDone();
     } catch (err) {
       auth.clear();
@@ -52,26 +65,38 @@ function Login({ onDone }: { onDone: () => void }) {
     }
   };
 
+  const tokenForm = (
+    <form onSubmit={submit}>
+      <input className="input" type="password" autoFocus autoComplete="current-password" placeholder="访问令牌"
+        value={token} onChange={(e) => setToken(e.target.value)} />
+      <button className="btn primary" disabled={!token.trim() || busy} style={{ height: 38 }}>
+        {busy ? "正在验证…" : "进入"}
+      </button>
+    </form>
+  );
+
   return (
     <div className="login">
       <div className="login-card">
         <img src={symbol} alt="" />
         <h1>Ardelva</h1>
-        <p>输入服务端 AUTH_TOKENS 里配置的访问令牌</p>
-        <form onSubmit={submit}>
-          <input className="input" type="password" autoFocus autoComplete="current-password" placeholder="访问令牌"
-            value={token} onChange={(e) => setToken(e.target.value)} />
+        {mode === "oidc" && !useToken ? <>
+          <p>登录后，对话、记忆和设置会在你的所有设备间同步</p>
+          <button className="btn primary" style={{ height: 40, width: "100%" }} onClick={() => auth.login(location.pathname)}>登录 / 注册</button>
           {error && <div className="error-text">{error}</div>}
-          <button className="btn primary" disabled={!token.trim() || busy} style={{ height: 38 }}>
-            {busy ? "正在验证…" : "进入"}
-          </button>
-        </form>
+          <button className="btn ghost sm" style={{ marginTop: 6 }} onClick={() => setUseToken(true)}>使用访问令牌</button>
+        </> : <>
+          <p>输入服务端 AUTH_TOKENS 里配置的访问令牌</p>
+          {tokenForm}
+          {error && <div className="error-text">{error}</div>}
+          {mode === "oidc" && <button className="btn ghost sm" style={{ marginTop: 6 }} onClick={() => setUseToken(false)}>返回账号登录</button>}
+        </>}
       </div>
     </div>
   );
 }
 
-function Shell({ onLogout }: { onLogout: () => void }) {
+function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
   const [open, setOpen] = useState(false);
   const [location] = useLocation();
   useEffect(() => setOpen(false), [location]);

@@ -1,7 +1,7 @@
 import Foundation
 
 /// 云端模式下只能在手机上执行的工具（日历、提醒、定位、剪贴板等）。
-/// 定义上报给服务端（PUT /api/config 的 clientTools），模型调用时服务端通过 client_call 转交手机执行。
+/// 定义在 WebSocket hello（之后有变化时发 device 消息）里上报给服务端，模型调用时服务端通过 client_call 转交手机执行。
 @MainActor
 enum CloudClientTools {
     /// 对应 BuiltinTools.catalog 里的 id

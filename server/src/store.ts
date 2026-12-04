@@ -25,6 +25,8 @@ export class Store {
       CREATE TABLE IF NOT EXISTS queued (id TEXT PRIMARY KEY, conv_id TEXT NOT NULL, created INTEGER NOT NULL, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, next_run INTEGER, json TEXT NOT NULL);
     `);
+    // 推送设备绑定到登录会话（会话被吊销时一起删除）
+    try { this.sql.exec("ALTER TABLE devices ADD COLUMN session_id TEXT"); } catch { /* 已有这一列 */ }
   }
 
   // MARK: 键值
@@ -50,6 +52,13 @@ export class Store {
   setConfig(c: UserConfig) {
     this.configCache = c;
     this.setKV("config", JSON.stringify(c));
+  }
+  /// 配置版本号：每次用户配置变化加一，客户端据此判断要不要重新拉取
+  configRev(): number { return Number(this.getKV("configRev") ?? 0); }
+  bumpConfigRev(): number {
+    const r = this.configRev() + 1;
+    this.setKV("configRev", String(r));
+    return r;
   }
 
   // MARK: 密钥（值已经在外面加密过）
@@ -194,9 +203,12 @@ export class Store {
 
   // MARK: 设备
 
-  saveDevice(token: string, environment: string) {
-    this.sql.exec("INSERT INTO devices (token, environment, updated) VALUES (?, ?, ?) ON CONFLICT(token) DO UPDATE SET environment = excluded.environment, updated = excluded.updated",
-      token, environment, Date.now());
+  saveDevice(token: string, environment: string, sessionId: string | null = null) {
+    this.sql.exec("INSERT INTO devices (token, environment, updated, session_id) VALUES (?, ?, ?, ?) ON CONFLICT(token) DO UPDATE SET environment = excluded.environment, updated = excluded.updated, session_id = excluded.session_id",
+      token, environment, Date.now(), sessionId);
+  }
+  removeDevicesOfSession(sessionId: string) {
+    this.sql.exec("DELETE FROM devices WHERE session_id = ?", sessionId);
   }
   devices(): { token: string; environment: string }[] {
     return this.sql.exec<any>("SELECT token, environment FROM devices").toArray();

@@ -1,32 +1,213 @@
 import type { Env } from "./types";
+import { discover, exchangeCode, oidcEnabled, openState, randomToken, sealState, sha256, b64url, userIdFor } from "./oidc";
 export { UserAgent } from "./agent";
 export { Sandbox } from "./tools/sandbox-do";
 
-/// 入口：鉴权后把请求转给该用户的 Durable Object
+/// 入口：
+/// - /auth/*：登录（OIDC）、iOS 兑换会话、退出
+/// - /api/*：校验会话后转给该用户的 Durable Object
+/// - 其余路径由静态资源（网页）处理，不会进到这里
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = new URL(req.url);
-    if (url.pathname === "/api/health") return Response.json({ ok: true, service: "ardelva-agent" });
+    if (url.pathname === "/api/health") return Response.json({ ok: true, service: "ardelva-agent", login: oidcEnabled(env) ? "oidc" : "token" });
+    if (url.pathname.startsWith("/auth/")) return handleAuth(req, env, url).catch((e) => authError((e as Error).message));
     if (!url.pathname.startsWith("/api/")) return new Response("Ardelva agent", { status: 404 });
 
-    const auth = req.headers.get("authorization") ?? "";
-    const token = auth.startsWith("Bearer ") ? auth.slice(7).trim() : (url.searchParams.get("token") ?? "");
-    const userId = await resolveUser(env, token);
-    if (!userId) return Response.json({ error: "未授权：令牌无效" }, { status: 401 });
+    const auth = await authenticate(req, env, url);
+    if ("error" in auth) return Response.json({ error: auth.error }, { status: auth.status });
 
-    const stub = env.USER.get(env.USER.idFromName(userId));
     const headers = new Headers(req.headers);
-    headers.set("x-user-id", userId);
     headers.delete("authorization");
+    headers.delete("cookie");
+    headers.set("x-user-id", auth.userId);
+    headers.set("x-session-id", auth.sessionId);
+    headers.set("x-session-secret", auth.secret);
     url.searchParams.delete("token");
-    return stub.fetch(new Request(url.toString(), { method: req.method, headers, body: req.body, redirect: "manual" }));
+    return userStub(env, auth.userId).fetch(new Request(url.toString(), { method: req.method, headers, body: req.body, redirect: "manual" }));
   },
 } satisfies ExportedHandler<Env>;
 
+const userStub = (env: Env, userId: string) => env.USER.get(env.USER.idFromName(userId));
+
+// MARK: 会话
+
+const COOKIE = "ardelva_session";
+const STATE_COOKIE = "ardelva_oidc";
+/// 会话令牌：<用户ID>~<会话ID>~<密钥>。服务端只保存密钥的哈希
+export const parseToken = (t: string) => {
+  const [userId, sessionId, secret] = t.split("~");
+  if (!userId || !sessionId || !secret || !/^[A-Za-z0-9_.-]{1,64}$/.test(userId)) return null;
+  return { userId, sessionId, secret };
+};
+
+function cookies(req: Request): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const part of (req.headers.get("cookie") ?? "").split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0) out[part.slice(0, i).trim()] = decodeURIComponent(part.slice(i + 1).trim());
+  }
+  return out;
+}
+
+const secure = (url: URL) => url.protocol === "https:";
+const setCookie = (url: URL, name: string, value: string, maxAge: number, sameSite = "Lax") =>
+  `${name}=${encodeURIComponent(value)}; Path=/; HttpOnly; SameSite=${sameSite}; Max-Age=${maxAge}${secure(url) ? "; Secure" : ""}`;
+
+type Auth = { userId: string; sessionId: string; secret: string } | { error: string; status: number };
+
+async function authenticate(req: Request, env: Env, url: URL): Promise<Auth> {
+  const header = req.headers.get("authorization") ?? "";
+  const bearer = header.startsWith("Bearer ") ? header.slice(7).trim() : (url.searchParams.get("token") ?? "");
+  const cookie = cookies(req)[COOKIE];
+
+  if (bearer) {
+    const t = parseToken(bearer);
+    if (t) return t;
+    // 旧版：AUTH_TOKENS 里配置的固定令牌
+    const legacy = await resolveLegacy(env, bearer);
+    if (legacy) return { userId: legacy, sessionId: "legacy", secret: "" };
+    return { error: "未授权：令牌无效", status: 401 };
+  }
+  if (cookie) {
+    const t = parseToken(cookie);
+    if (!t) return { error: "未登录", status: 401 };
+    // 浏览器会话：防跨站请求。写操作必须带自定义头（跨站页面不经预检带不了），WebSocket 必须同源
+    const origin = req.headers.get("origin");
+    if (origin && origin !== url.origin) return { error: "跨站请求被拒绝", status: 403 };
+    const upgrade = req.headers.get("upgrade")?.toLowerCase() === "websocket";
+    if (upgrade && !origin) return { error: "跨站请求被拒绝", status: 403 };
+    if (!upgrade && !["GET", "HEAD"].includes(req.method) && req.headers.get("x-ardelva") !== "1") {
+      return { error: "缺少请求头 x-ardelva", status: 403 };
+    }
+    return t;
+  }
+  return { error: "未登录", status: 401 };
+}
+
+// MARK: /auth
+
+const authError = (message: string) => new Response(
+  `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>登录失败</title>
+<body style="font-family:system-ui;max-width:420px;margin:15vh auto;padding:0 20px;color:#1f1f1e">
+<h2 style="font-weight:600">登录失败</h2><p style="color:#5c5b57">${message.replace(/[<>&"]/g, (c) => `&#${c.charCodeAt(0)};`)}</p><p><a href="/">返回</a></p></body>`,
+  { status: 400, headers: { "content-type": "text/html; charset=utf-8" } },
+);
+
+interface LoginState { state: string; verifier: string; nonce: string; client: "web" | "ios"; returnTo: string; challenge?: string; name?: string }
+
+async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
+  const path = url.pathname;
+
+  // 网页 / iOS 发起登录
+  if (path === "/auth/login" && req.method === "GET") {
+    if (!oidcEnabled(env)) return authError("服务端还没有配置 OIDC（OIDC_ISSUER、OIDC_CLIENT_ID、OIDC_CLIENT_SECRET）。");
+    const d = await discover(env);
+    const client = url.searchParams.get("client") === "ios" ? "ios" : "web";
+    const ret = url.searchParams.get("return") ?? "/";
+    const st: LoginState = {
+      state: randomToken(16), verifier: randomToken(32), nonce: randomToken(16), client,
+      // 只允许站内路径，防止开放重定向
+      returnTo: /^\/(?!\/)/.test(ret) ? ret : "/",
+    };
+    if (client === "ios") {
+      const challenge = url.searchParams.get("challenge") ?? "";
+      if (!/^[A-Za-z0-9_-]{43}$/.test(challenge)) return authError("缺少 PKCE challenge");
+      st.challenge = challenge;
+      st.name = (url.searchParams.get("device") ?? "iPhone").slice(0, 60);
+    }
+    const target = new URL(d.authorization_endpoint);
+    target.search = new URLSearchParams({
+      client_id: env.OIDC_CLIENT_ID!, response_type: "code", redirect_uri: `${url.origin}/auth/callback`,
+      scope: "openid profile email", state: st.state, nonce: st.nonce,
+      code_challenge: b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(st.verifier))),
+      code_challenge_method: "S256",
+    }).toString();
+    // 默认沿用 IdP 上已有的登录状态；切换账号时传 prompt=login
+    if (url.searchParams.get("prompt") === "login") target.searchParams.set("prompt", "login");
+    return new Response(null, {
+      status: 302,
+      headers: { location: target.toString(), "set-cookie": setCookie(url, STATE_COOKIE, await sealState(env, st), 600) },
+    });
+  }
+
+  // IdP 回调
+  if (path === "/auth/callback" && req.method === "GET") {
+    const st = await openState<LoginState>(env, cookies(req)[STATE_COOKIE]);
+    if (url.searchParams.get("error")) return authError(url.searchParams.get("error_description") ?? url.searchParams.get("error")!);
+    if (!st || st.state !== url.searchParams.get("state")) return authError("登录状态已失效，请重新登录。");
+    const claims = await exchangeCode(env, url.searchParams.get("code") ?? "", st.verifier, `${url.origin}/auth/callback`);
+    if (claims.nonce !== st.nonce) return authError("登录校验失败（nonce）。");
+    const userId = userIdFor(env, claims.sub);
+    const stub = userStub(env, userId);
+    const profile = { sub: claims.sub, email: claims.email ?? null, name: claims.name ?? claims.username ?? null };
+    const clear = setCookie(url, STATE_COOKIE, "", 0);
+
+    if (st.client === "ios") {
+      // 一次性兑换码交给 App（ASWebAuthenticationSession 接住 ardelva:// 回调），App 再用 PKCE verifier 兑换会话
+      const r = await stub.fetch("https://do/internal/auth-code", {
+        method: "POST", headers: { "x-user-id": userId },
+        body: JSON.stringify({ challenge: st.challenge, name: st.name, profile }),
+      });
+      const { code } = await r.json<{ code: string }>();
+      const headers = new Headers({ location: `ardelva://auth?code=${encodeURIComponent(code)}` });
+      headers.append("set-cookie", clear);
+      return new Response(null, { status: 302, headers });
+    }
+
+    const r = await stub.fetch("https://do/internal/session", {
+      method: "POST", headers: { "x-user-id": userId },
+      body: JSON.stringify({ platform: "web", name: browserName(req.headers.get("user-agent") ?? ""), profile }),
+    });
+    const { token } = await r.json<{ token: string }>();
+    const headers = new Headers({ location: st.returnTo });
+    headers.append("set-cookie", clear);
+    headers.append("set-cookie", setCookie(url, COOKIE, token, 180 * 86400));
+    return new Response(null, { status: 302, headers });
+  }
+
+  // iOS：用兑换码 + PKCE verifier 换会话令牌
+  if (path === "/auth/redeem" && req.method === "POST") {
+    const b = await req.json<{ code?: string; verifier?: string; name?: string }>().catch(() => ({} as { code?: string; verifier?: string; name?: string }));
+    const t = parseToken(b.code ?? "");
+    if (!t || !b.verifier) return Response.json({ error: "兑换码无效" }, { status: 400 });
+    const r = await userStub(env, t.userId).fetch("https://do/internal/redeem", {
+      method: "POST", headers: { "x-user-id": t.userId },
+      body: JSON.stringify({ codeId: t.sessionId, secret: t.secret, challenge: await sha256(b.verifier).then((x) => x), name: b.name }),
+    });
+    return new Response(r.body, { status: r.status, headers: { "content-type": "application/json; charset=utf-8" } });
+  }
+
+  // 退出：吊销当前会话
+  if (path === "/auth/logout" && req.method === "POST") {
+    const raw = cookies(req)[COOKIE] ?? (req.headers.get("authorization") ?? "").replace(/^Bearer /, "");
+    const t = parseToken(raw);
+    if (cookies(req)[COOKIE] && req.headers.get("x-ardelva") !== "1") return Response.json({ error: "缺少请求头 x-ardelva" }, { status: 403 });
+    if (t) {
+      await userStub(env, t.userId).fetch("https://do/internal/logout", {
+        method: "POST", headers: { "x-user-id": t.userId }, body: JSON.stringify(t),
+      });
+    }
+    return new Response(JSON.stringify({ ok: true }), {
+      headers: { "content-type": "application/json", "set-cookie": setCookie(url, COOKIE, "", 0) },
+    });
+  }
+
+  return new Response("Not found", { status: 404 });
+}
+
+function browserName(ua: string): string {
+  const browser = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "浏览器";
+  const os = /iPhone|iPad/.test(ua) ? "iOS" : /Android/.test(ua) ? "Android" : /Mac OS X/.test(ua) ? "macOS" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "";
+  return os ? `${browser} · ${os}` : browser;
+}
+
+// MARK: 旧版固定令牌
+
 let tokens: { raw: string; map: Map<string, string> } | undefined;
 
-async function resolveUser(env: Env, token: string): Promise<string | null> {
-  if (!token) return null;
+async function resolveLegacy(env: Env, token: string): Promise<string | null> {
+  if (!token || !env.AUTH_TOKENS) return null;
   if (!tokens || tokens.raw !== env.AUTH_TOKENS) {
     const map = new Map<string, string>();
     try {

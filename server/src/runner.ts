@@ -49,6 +49,8 @@ export class Runner {
   /// 工具列表、附件缓存、手机端调用的开始时间（只在内存里，重启后重新计算）
   private callStarted = new Map<string, number>();
   private toolCache = new Map<string, { tools: AgentToolDef[]; at: number }>();
+  /// 配置或设备工具变化后调用：下一步重新组装工具列表
+  invalidateTools() { this.toolCache.clear(); }
   private blobCache = new Map<string, { b64?: string; text?: string }>();
   private sliceDeadline = 0;
 

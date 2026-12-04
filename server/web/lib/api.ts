@@ -9,10 +9,24 @@ export type { PendingCall, Attachment, ToolCall, RunStepLog } from "../../src/pr
 
 const TOKEN_KEY = "ardelva.token";
 
+/// 登录方式：通常是 Logto 登录后的 cookie 会话（脚本读不到）；
+/// 服务端没配 OIDC 时退回旧版访问令牌（存在 localStorage，用 Bearer 发送）
 export const auth = {
   get token(): string { return localStorage.getItem(TOKEN_KEY) ?? ""; },
   set(token: string) { localStorage.setItem(TOKEN_KEY, token); },
   clear() { localStorage.removeItem(TOKEN_KEY); },
+  headers(h: Headers) {
+    if (this.token) h.set("authorization", `Bearer ${this.token}`);
+    // cookie 会话的写操作必须带这个头（服务端据此防跨站请求）
+    h.set("x-ardelva", "1");
+  },
+  login(returnTo = location.pathname) { location.href = `/auth/login?return=${encodeURIComponent(returnTo)}`; },
+  async logout() {
+    const h = new Headers();
+    this.headers(h);
+    await fetch("/auth/logout", { method: "POST", headers: h }).catch(() => undefined);
+    this.clear();
+  },
 };
 
 export class APIError extends Error {
@@ -24,7 +38,7 @@ export const unauthorized = new EventTarget();
 
 export async function api<T = unknown>(method: string, path: string, body?: unknown, init?: RequestInit): Promise<T> {
   const headers = new Headers(init?.headers);
-  headers.set("authorization", `Bearer ${auth.token}`);
+  auth.headers(headers);
   let payload: BodyInit | undefined;
   if (body instanceof Blob || body instanceof ArrayBuffer) payload = body as BodyInit;
   else if (body !== undefined) { headers.set("content-type", "application/json"); payload = JSON.stringify(body); }
@@ -41,8 +55,17 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
 
 export type ConversationSummary = Conversation & { preview: string; run: RunRecord | null };
 
+export interface Me { userId: string; sessionId: string; email: string | null; name: string | null }
+export interface Session { id: string; platform: string; name: string; created: number; lastSeen: number; timeZone: string | null; tools: string[]; current: boolean }
+export interface ConfigState { config: UserConfig; rev: number; secretKeys: string[] }
+
 export const API = {
-  config: () => api<{ config: UserConfig; secretKeys: string[] }>("GET", "/config"),
+  health: () => fetch("/api/health").then((r) => r.json() as Promise<{ ok: boolean; login: "oidc" | "token" }>),
+  me: () => api<Me>("GET", "/me"),
+  sessions: () => api<Session[]>("GET", "/sessions"),
+  revokeSession: (id: string) => api("DELETE", `/sessions/${id}`),
+  config: () => api<ConfigState>("GET", "/config"),
+  configOps: (ops: unknown[], secrets?: Record<string, string>) => api<ConfigState>("POST", "/config/ops", { ops, secrets }),
   conversations: () => api<ConversationSummary[]>("GET", "/conversations"),
   conversation: (id: string) => api<{ conversation: Conversation; messages: ChatMessage[]; run: RunRecord | null }>("GET", `/conversations/${id}`),
   createConversation: (id: string, title?: string) => api<Conversation>("POST", "/conversations", { id, title }),
@@ -61,9 +84,9 @@ export const API = {
   },
   /// 下载 R2 里的文件（需要令牌，所以不能直接用 <a href>）
   blob: async (key: string): Promise<Blob> => {
-    const res = await fetch(`/api/blobs/${key.split("/").map(encodeURIComponent).join("/")}`, {
-      headers: { authorization: `Bearer ${auth.token}` },
-    });
+    const h = new Headers();
+    auth.headers(h);
+    const res = await fetch(`/api/blobs/${key.split("/").map(encodeURIComponent).join("/")}`, { headers: h });
     if (!res.ok) throw new APIError(`下载失败（${res.status}）`, res.status);
     return await res.blob();
   },
