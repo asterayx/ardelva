@@ -5,6 +5,7 @@ iOS App（云端模式）与 Cloudflare Worker 之间的接口。服务端为每
 ## 通用约定
 
 - 地址：`https://<worker>/api/...`；WebSocket：`wss://<worker>/api/ws`
+- 网页版和接口在同一个 Worker 上：`/api/*` 走下面的接口，其余路径是网页静态资源。
 - 鉴权：所有接口带 `Authorization: Bearer <令牌>`（WebSocket 也可以用 `?token=<令牌>`）。令牌在服务端用 `wrangler secret put AUTH_TOKENS` 配置，格式 `{"令牌": "用户ID"}`。
 - JSON 字段名与 iOS 端 Codable 模型一致（camelCase）。**所有时间都是毫秒时间戳（number）**，iOS 端用 `.millisecondsSince1970` 编解码。UUID 用大写字符串。
 - 错误：HTTP 4xx/5xx，响应体 `{"error": "说明"}`。
@@ -104,6 +105,8 @@ iOS App（云端模式）与 Cloudflare Worker 之间的接口。服务端为每
 - `GET /api/speech-hints` → `{ "hints": ["词1", ...] }`（自定义热词 + 记忆热词，已去重，最多 100 个）
 
 ## WebSocket
+
+网页客户端连接时带 `?client=web`（iOS 不带，按手机处理）。服务端只在没有**手机**连接时才为「需要手机执行的工具」发推送；确认（approval）和任务完成只要有任意客户端在线就不推送。
 
 连接后客户端先发：
 ```json

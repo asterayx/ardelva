@@ -1,0 +1,87 @@
+// 工具调用在聊天里的显示方式（与 iOS ToolPresentation 一致），以及网页上能执行的手机端工具
+import type { LucideIcon } from "lucide-react";
+import {
+  Search, Globe, Clock, MapPin, Calendar, Bell, ListChecks, ClipboardCopy, FileText, ArrowUpDown, Brain,
+  Code2, AlarmClock, Puzzle,
+} from "lucide-react";
+
+const titles: Record<string, string> = {
+  search_web: "搜索", fetch_webpage: "阅读网页", get_current_datetime: "查看时间", get_current_location: "获取位置",
+  calendar_create_event: "添加日程", calendar_list_events: "查看日程", reminders_create: "添加提醒事项",
+  reminders_list: "查看提醒事项", reminders_complete: "完成提醒事项", schedule_notification: "设置通知",
+  clipboard_read: "读取剪贴板", clipboard_write: "写入剪贴板", open_url: "打开链接", create_file: "生成文件",
+  http_request: "发送请求", search_places: "搜索地点", geocode: "查找地址", travel_time: "估算路程",
+  memory_search: "查找记忆", memory_save: "记住", memory_update: "更新记忆", memory_delete: "删除记忆",
+  run_python: "运行代码", schedule_task: "创建定时任务", list_scheduled_tasks: "查看定时任务",
+  update_scheduled_task: "修改定时任务", delete_scheduled_task: "删除定时任务",
+};
+
+export function toolTitle(name: string): string {
+  if (titles[name]) return titles[name];
+  if (name.startsWith("mcp_") || name.includes("__")) return name.replaceAll("__", " · ");
+  return name;
+}
+
+export function toolIcon(name: string): LucideIcon {
+  if (name === "search_web") return Search;
+  if (name === "fetch_webpage" || name === "open_url") return Globe;
+  if (name === "get_current_datetime") return Clock;
+  if (["get_current_location", "search_places", "geocode", "travel_time"].includes(name)) return MapPin;
+  if (name.startsWith("calendar_")) return Calendar;
+  if (name === "schedule_notification") return Bell;
+  if (name.startsWith("reminders_")) return ListChecks;
+  if (name.startsWith("clipboard_")) return ClipboardCopy;
+  if (name === "create_file") return FileText;
+  if (name === "http_request") return ArrowUpDown;
+  if (name.startsWith("memory_")) return Brain;
+  if (name === "run_python") return Code2;
+  if (name.includes("scheduled_task") || name === "schedule_task") return AlarmClock;
+  return Puzzle;
+}
+
+/// 参数里最能说明这次调用的一项（搜索词、网址、标题……），截短
+export function toolSubject(args: string): string | null {
+  let obj: Record<string, unknown>;
+  try { obj = JSON.parse(args); } catch { return null; }
+  if (!obj || typeof obj !== "object") return null;
+  for (const key of ["query", "q", "url", "title", "filename", "name", "content", "prompt", "text", "address", "destination", "code"]) {
+    const v = obj[key];
+    if (typeof v !== "string") continue;
+    const one = v.replace(/\s+/g, " ").trim();
+    if (!one) continue;
+    if (key === "url") { try { return new URL(one).host || one; } catch { /* 不是网址 */ } }
+    return one.length > 42 ? one.slice(0, 42) + "…" : one;
+  }
+  return null;
+}
+
+/// 网页上也能执行的手机端工具（需要用户点「在此设备执行」）
+export const webExecutable = new Set(["clipboard_write", "clipboard_read", "open_url", "get_current_location"]);
+
+export async function runWebTool(name: string, args: string): Promise<string> {
+  const a = JSON.parse(args || "{}") as Record<string, unknown>;
+  switch (name) {
+    case "clipboard_write": {
+      const t = String(a.text ?? "");
+      await navigator.clipboard.writeText(t);
+      return `已复制 ${[...t].length} 个字符。`;
+    }
+    case "clipboard_read": {
+      const t = await navigator.clipboard.readText();
+      return t ? (t.length > 20000 ? t.slice(0, 20000) + "\n…（已截断）" : t) : "剪贴板为空。";
+    }
+    case "open_url": {
+      const u = new URL(String(a.url ?? ""));
+      if (!["http:", "https:", "mailto:", "tel:", "sms:"].includes(u.protocol)) throw new Error(`不支持在网页上打开 ${u.protocol} 链接`);
+      window.open(u.toString(), "_blank", "noopener,noreferrer");
+      return `已在浏览器打开：${u.toString()}`;
+    }
+    case "get_current_location": {
+      const pos = await new Promise<GeolocationPosition>((ok, fail) =>
+        navigator.geolocation.getCurrentPosition(ok, (e) => fail(new Error(`定位失败：${e.message}`)), { enableHighAccuracy: true, timeout: 15000 }));
+      const c = pos.coords;
+      return `地址：（网页端无法解析地址）\n坐标（WGS84）：${c.latitude.toFixed(6)}, ${c.longitude.toFixed(6)}\n精度：约 ${Math.round(c.accuracy)} 米\n定位时间：${new Date(pos.timestamp).toLocaleString("zh-CN")}`;
+    }
+  }
+  throw new Error("网页上不能执行这个工具");
+}

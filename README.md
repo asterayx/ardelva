@@ -75,6 +75,8 @@
 
 ## 云端模式
 
+服务端（`server/`）同时提供网页版：用浏览器打开 Worker 的地址、输入访问令牌即可使用，说明见 `server/README.md` 的「网页版」。
+
 默认情况下 Agent 循环在手机上运行，App 退到后台或锁屏后任务可能被系统挂起。开启云端模式后，Agent 循环改在你自己部署的 Cloudflare Worker 上运行，App 只是客户端：
 
 - **怎么开**：**设置 → 云端 Agent**，填写 Worker 地址和访问令牌（服务端 `AUTH_TOKENS` 里配置的，只存在钥匙串），点「测试连接」，再打开「云端模式」。服务端部署见 [server/README.md](server/README.md)，接口见 [server/PROTOCOL.md](server/PROTOCOL.md)。

@@ -2,10 +2,12 @@
 
 App 开启「云端模式」后，agent 循环跑在这里：手机锁屏、切后台、断网都不影响任务，完成后推送通知。日历、提醒事项、定位、剪贴板这些只能在手机上做的操作，会转交给手机执行。
 
+同一个 Worker 还提供**网页版**（`web/`，Vite + React）：打开 Worker 的地址、输入访问令牌即可在浏览器里对话，功能见下文「网页版」。
+
 ## 架构
 
 ```
-iPhone ──HTTPS / WebSocket──▶ Worker（鉴权）──▶ Durable Object「UserAgent」（每个用户一个）
+iPhone / 浏览器 ──HTTPS / WebSocket──▶ Worker（/api/* 鉴权；其余路径返回网页静态资源）──▶ Durable Object「UserAgent」（每个用户一个）
                                                   ├─ SQLite：配置、加密的 API Key、对话、运行状态、事件、记忆
                                                   ├─ alarm：驱动任务（每 13 分钟让出一次）、每日整理记忆
                                                   └─ R2：附件、生成的文件
@@ -63,7 +65,7 @@ npx wrangler secret put APNS_KEY_ID
 npx wrangler secret put APNS_TEAM_ID
 npx wrangler secret put APNS_TOPIC         # 即 App 的 Bundle ID：com.ardelva.app
 
-npx wrangler deploy
+npm run deploy                     # = vite build（网页 + Worker）&& wrangler deploy
 ```
 
 生成随机令牌：`openssl rand -base64 32`。
@@ -88,10 +90,27 @@ npx wrangler deploy
 
 限制：单次运行默认 60 秒，最长 300 秒（超时先 TERM、5 秒后 KILL）；最多复制 10 个附件；最多回传 10 个文件，每个不超过 20 MB；stdout 只保留开头约 1.2 万字，stderr 只保留结尾约 6 千字。用户取消任务时会终止正在运行的进程。
 
+## 网页版
+
+`web/` 是网页客户端，构建后作为 Workers 静态资源和 Agent 放在同一个 Worker 里：同一个域名、同一份 wrangler 配置、一次部署，没有跨域问题。部署后直接打开 `https://ardelva-agent.<账号>.workers.dev`，输入访问令牌即可。
+
+- **对话**：流式输出、思考过程、工具调用（点开看结果）、生成文件下载、任务进行中插话、停止；需要确认的操作在网页上直接允许 / 拒绝。
+- **附件**：图片（过大的缩到 2048）、PDF（pdf.js 提取文字，几乎没有文字的页渲染成图片）、Word / Excel / PowerPoint（浏览器里转成 Markdown）、各种文本和代码文件。支持拖放和粘贴。
+- **Markdown**：GFM（表格、任务列表、删除线）、KaTeX 公式（`$…$`、`$$…$$`、`\(…\)`、`\[…\]`，金额里的 `$` 不会误判）、Shiki 代码高亮（按需加载语言，浅色 / 深色）。不渲染原始 HTML。
+- **字体**：Noto Sans / Noto Serif，中文用 Noto Sans SC / Noto Serif SC（自托管、按 unicode-range 分片，只下载用到的字）。回复正文可选衬线或无衬线，主题可选浅色 / 深色 / 跟随系统。
+- **其他页面**：记忆（核心资料、待确认、搜索、知识库、修改记录与撤销）、定时任务（新建 / 编辑 / 立即运行）、运行统计（用量、首字延迟、缓存命中、每次运行的步骤明细）、设置。
+- **手机端工具**：日历、提醒事项等只有手机能做的操作，网页上会显示「需要在手机上完成」（服务端照常推送到手机，打开 App 即继续），也可以选择跳过；剪贴板、打开链接、定位可以选择在当前设备执行。
+- **配置**：模型服务、密钥、工具和 MCP 以 iPhone 为准（App 会把它们同步上来并覆盖服务端），网页只显示概况，不修改。
+- **安全**：令牌存在浏览器 localStorage；页面带严格的 CSP（只允许本域脚本），`/api/blobs` 的文件一律作为下载返回。
+
+WebSocket 连接时网页带 `?client=web`，服务端据此区分：只有网页在线时，需要手机执行的工具仍然会推送到手机。
+
 ## 开发与测试
 
 ```bash
-npm run typecheck                 # 类型检查
+npm run dev                       # Vite 开发服务器：网页热更新，Worker（含 Durable Object、R2）在 workerd 里一起运行
+npm run build                     # 构建网页和 Worker 到 dist/
+npm run typecheck                 # 类型检查（服务端 + 网页）
 npx tsx --test test/*.test.ts     # 单元测试：文件生成、工具、记忆
 node test/e2e.mjs                 # 端到端：启动 wrangler dev + 模拟模型服务，跑完整流程
 ```

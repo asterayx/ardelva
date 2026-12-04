@@ -1,0 +1,436 @@
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useLocation } from "wouter";
+import {
+  ArrowUp, Square, Plus, ChevronRight, ChevronDown, Info, AlarmClock, FileText, Download, X, Loader2,
+  MoreHorizontal, Pencil, Trash2, ShieldCheck, Smartphone,
+} from "lucide-react";
+import { API, newID, saveBlob, type ChatMessage, type PendingCall, type RunRecord, type OutputFile, type Attachment } from "../lib/api";
+import { useStore } from "../lib/store";
+import { sync } from "../lib/sync";
+import { toolIcon, toolSubject, toolTitle, webExecutable, runWebTool } from "../lib/tools";
+import { kindOf, process, type Draft } from "../lib/attachments";
+import { Markdown } from "../markdown/Markdown";
+import { AuthImage, Lightbox, Modal, TopBar, errorText, formatSize, useConfirm } from "./common";
+import symbol from "../symbol.svg";
+
+const EMPTY: ChatMessage[] = [];
+
+export function ChatPage({ id, menu }: { id?: string; menu: ReactNode }) {
+  const [, navigate] = useLocation();
+  const messages = useStore((s) => (id ? s.messages[id] : undefined));
+  const run = useStore((s) => (id ? s.runs[id] ?? null : null));
+  const conv = useStore((s) => s.conversations.find((c) => c.id === id));
+  const [missing, setMissing] = useState(false);
+  const [lightbox, setLightbox] = useState<string | null>(null);
+
+  useEffect(() => {
+    sync.openConversation = id;
+    if (!id || useStore.getState().messages[id]) return;
+    useStore.getState().loadConversation(id).catch(() => setMissing(true));
+  }, [id]);
+
+  const send = useCallback(async (text: string, attachments: Attachment[]) => {
+    const convId = id ?? newID();
+    const msg: ChatMessage = {
+      id: newID(), role: "user", text, toolCalls: [], isError: false, isNote: false, createdAt: Date.now(),
+      attachments: attachments.length ? attachments : null,
+    };
+    const st = useStore.getState();
+    if (!id) {
+      useStore.setState((s) => ({ messages: { ...s.messages, [convId]: [msg] } }));
+      st.upsertConversation({ id: convId, title: "新对话", createdAt: msg.createdAt, updatedAt: msg.createdAt });
+      navigate(`/c/${convId}`, { replace: true });
+    } else if (!st.runs[convId]) {
+      // 没有任务在跑：直接显示；有任务在跑时是插话，等服务端插入后再显示（先放在「等待插入」里）
+      st.upsertMessage(convId, msg);
+    } else {
+      const r = st.runs[convId]!;
+      st.setRun(convId, { ...r, queued: [...(r.queued ?? []), msg] });
+    }
+    try {
+      await API.send(convId, msg);
+    } catch (e) {
+      useStore.getState().upsertMessage(convId, {
+        ...msg, id: newID(), role: "assistant", text: `发送失败：${errorText(e)}`, isError: true, attachments: null, createdAt: Date.now(),
+      });
+    }
+  }, [id, navigate]);
+
+  if (missing) {
+    return <>
+      <TopBar menu={menu} title="" />
+      <div className="welcome"><div><h2>对话不存在</h2><p>它可能已经在其他设备上删除了。</p></div></div>
+    </>;
+  }
+
+  return (
+    <>
+      <TopBar menu={menu} title={conv?.title ?? (id ? "" : "")} bordered={!!id}>
+        {id && conv && <ConversationMenu id={id} title={conv.title} />}
+      </TopBar>
+      <MessageList id={id} messages={messages ?? EMPTY} run={run} loading={!!id && !messages} onImage={setLightbox} />
+      <Composer key={id ?? "new"} running={!!run} onSend={send} onStop={() => id && API.cancel(id)} />
+      {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
+    </>
+  );
+}
+
+function ConversationMenu({ id, title }: { id: string; title: string }) {
+  const [open, setOpen] = useState(false);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [, navigate] = useLocation();
+  const confirm = useConfirm();
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
+    window.addEventListener("mousedown", close);
+    return () => window.removeEventListener("mousedown", close);
+  }, [open]);
+
+  const remove = async () => {
+    setOpen(false);
+    if (!(await confirm.ask("删除这个对话？", { body: "对话里的附件和生成的文件也会一起删除，无法恢复。", confirm: "删除", danger: true }))) return;
+    await API.remove(id);
+    useStore.getState().removeConversation(id);
+    navigate("/", { replace: true });
+  };
+
+  return (
+    <div ref={ref} style={{ position: "relative" }}>
+      <button className="icon-btn" onClick={() => setOpen(!open)} aria-label="更多"><MoreHorizontal size={18} /></button>
+      {open && (
+        <div className="list" style={{ position: "absolute", right: 0, top: 36, zIndex: 20, minWidth: 140, boxShadow: "var(--shadow)", padding: 4 }}>
+          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); setRenaming(title); }}><Pencil size={14} />重命名</button>
+          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start", color: "var(--danger)" }} onClick={remove}><Trash2 size={14} />删除</button>
+        </div>
+      )}
+      {renaming !== null && (
+        <Modal title="重命名" onClose={() => setRenaming(null)} actions={<>
+          <button className="btn ghost" onClick={() => setRenaming(null)}>取消</button>
+          <button className="btn primary" disabled={!renaming.trim()} onClick={async () => { await API.rename(id, renaming.trim()); setRenaming(null); }}>保存</button>
+        </>}>
+          <input className="input" autoFocus value={renaming} onChange={(e) => setRenaming(e.target.value)} />
+        </Modal>
+      )}
+      {confirm.node}
+    </div>
+  );
+}
+
+// MARK: 消息列表
+
+function MessageList({ id, messages, run, loading, onImage }: {
+  id?: string; messages: ChatMessage[]; run: RunRecord | null; loading: boolean; onImage: (url: string) => void;
+}) {
+  const scroller = useRef<HTMLDivElement>(null);
+  const stick = useRef(true);
+
+  const results = useMemo(() => {
+    const m = new Map<string, ChatMessage>();
+    for (const x of messages) if (x.role === "tool" && x.toolCallId) m.set(x.toolCallId, x);
+    return m;
+  }, [messages]);
+  const callIds = useMemo(() => new Set(messages.flatMap((m) => m.toolCalls.map((c) => c.id))), [messages]);
+  const queued = (run?.queued ?? []).filter((q) => !messages.some((m) => m.id === q.id));
+
+  // 在底部附近时跟随新内容滚动；用户往上翻时不打扰
+  const onScroll = () => {
+    const el = scroller.current!;
+    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+  };
+  useLayoutEffect(() => {
+    const el = scroller.current;
+    if (el && stick.current) el.scrollTop = el.scrollHeight;
+  });
+  useEffect(() => { stick.current = true; }, [id]);
+  // 自己刚发出的消息：无论翻到哪里都回到底部
+  const lastUser = [...messages].reverse().find((m) => m.role === "user")?.id ?? queued[queued.length - 1]?.id;
+  useLayoutEffect(() => {
+    stick.current = true;
+    const el = scroller.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [lastUser]);
+
+  if (!id && !messages.length) {
+    return (
+      <div className="chat">
+        <div className="welcome"><div><img src={symbol} alt="" /><h2>有什么可以帮你？</h2><p>任务在云端运行，关掉网页也会继续。</p></div></div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="chat" ref={scroller} onScroll={onScroll}>
+      <div className="chat-inner">
+        {loading && <div className="working"><i />正在加载…</div>}
+        {messages.map((m) => {
+          if (m.role === "tool" && m.toolCallId && callIds.has(m.toolCallId)) return null;
+          return <MessageRow key={m.id} m={m} results={results} onImage={onImage} />;
+        })}
+        {queued.map((q) => (
+          <div key={q.id} className="msg-user">
+            <div className="bubble" style={{ opacity: 0.7 }}>{q.text}</div>
+            <div className="msg-label">等助理这一步做完后插入</div>
+          </div>
+        ))}
+        {id && run && <RunFooter convId={id} run={run} />}
+      </div>
+    </div>
+  );
+}
+
+const MessageRow = memo(function MessageRow({ m, results, onImage }: { m: ChatMessage; results: Map<string, ChatMessage>; onImage: (url: string) => void }) {
+  if (m.isNote) {
+    return <div className="msg-note"><Info size={14} /><Markdown text={m.text} className="note-md" /></div>;
+  }
+  if (m.role === "user") {
+    const atts = m.attachments ?? [];
+    const images = atts.filter((a) => a.kind === "image" && a.fileKey);
+    const others = atts.filter((a) => !(a.kind === "image" && a.fileKey));
+    return (
+      <div className="msg-user">
+        {m.origin === "scheduled" && <div className="msg-label"><AlarmClock size={12} />定时任务</div>}
+        {images.length > 0 && <div className="thumbs">{images.map((a) => <AuthImage key={a.id} k={a.fileKey!} className="thumb" alt={a.filename} onClick={onImage} />)}</div>}
+        {others.length > 0 && <div className="files" style={{ justifyContent: "flex-end" }}>{others.map((a) => <AttachmentCard key={a.id} a={a} />)}</div>}
+        {m.text && <div className="bubble">{m.text}</div>}
+      </div>
+    );
+  }
+  if (m.role === "tool") return <ToolLine name={m.toolName ?? "工具"} args="" result={m} />;
+  // assistant
+  return (
+    <div className="msg-assistant">
+      {m.reasoning && <Reasoning text={m.reasoning} streaming={!m.text && !m.toolCalls.length} />}
+      {m.isError
+        ? <div className="msg-error">{m.text}</div>
+        : m.text && <Markdown text={m.text} />}
+      {m.toolCalls.map((c) => <ToolLine key={c.id} name={c.name} args={c.arguments} result={results.get(c.id)} />)}
+      {(m.files?.length ?? 0) > 0 && <div className="files">{m.files!.map((f) => <FileCard key={f.id} f={f} />)}</div>}
+    </div>
+  );
+});
+
+function Reasoning({ text, streaming }: { text: string; streaming: boolean }) {
+  return (
+    <details className="reasoning" open={streaming || undefined}>
+      <summary><ChevronRight size={14} className="chev" />{streaming ? "正在思考…" : "思考过程"}</summary>
+      <div className="reasoning-body">{text}</div>
+    </details>
+  );
+}
+
+function ToolLine({ name, args, result }: { name: string; args: string; result?: ChatMessage }) {
+  const [open, setOpen] = useState(false);
+  const Icon = toolIcon(name);
+  const subject = toolSubject(args);
+  return (
+    <div className="tool-line">
+      <button className="tool-head" onClick={() => result && setOpen(!open)} disabled={!result} style={{ cursor: result ? "pointer" : "default" }}>
+        {result ? <Icon size={14} strokeWidth={1.75} /> : <Loader2 size={14} className="spin" />}
+        <span>{toolTitle(name)}</span>
+        {subject && <span className="subject">{subject}</span>}
+        {result?.isError && <span className="err">出错</span>}
+        {result && (open ? <ChevronDown size={13} /> : <ChevronRight size={13} />)}
+      </button>
+      {open && result && <div className={`tool-result ${result.isError ? "error" : ""}`}>{result.text || "（没有输出）"}</div>}
+      {result?.files && result.files.length > 0 && <div className="files" style={{ marginTop: 6 }}>{result.files.map((f) => <FileCard key={f.id} f={f} />)}</div>}
+    </div>
+  );
+}
+
+function FileCard({ f }: { f: OutputFile }) {
+  const [busy, setBusy] = useState(false);
+  const download = async () => {
+    if (!f.remoteKey) return;
+    setBusy(true);
+    try { saveBlob(await API.blob(f.remoteKey), f.filename); } catch (e) { alert(errorText(e)); } finally { setBusy(false); }
+  };
+  return (
+    <button className="file-card" onClick={download} disabled={!f.remoteKey} title={f.remoteKey ? "下载" : "这个文件只在手机上"}>
+      <FileText size={18} strokeWidth={1.6} />
+      <span className="name">{f.filename}</span>
+      <span className="size">{f.remoteKey ? formatSize(f.size) : "仅手机"}</span>
+      {f.remoteKey && (busy ? <Loader2 size={14} className="spin" /> : <Download size={14} />)}
+    </button>
+  );
+}
+
+function AttachmentCard({ a }: { a: Attachment }) {
+  const download = async () => { if (a.fileKey) saveBlob(await API.blob(a.fileKey), a.filename); };
+  return (
+    <button className="file-card" onClick={download} disabled={!a.fileKey}>
+      <FileText size={18} strokeWidth={1.6} />
+      <span className="name">{a.filename}</span>
+      {a.summary && <span className="size">{a.summary}</span>}
+    </button>
+  );
+}
+
+// MARK: 任务状态、确认、手机端工具
+
+function RunFooter({ convId, run }: { convId: string; run: RunRecord }) {
+  const handled = useStore((s) => s.handled);
+  const pending = run.pending.filter((p) => !handled[p.callId]);
+  return (
+    <>
+      {pending.map((p) => p.kind === "approval"
+        ? <ApprovalCard key={p.callId} convId={convId} p={p} />
+        : <ClientCallCard key={p.callId} convId={convId} p={p} />)}
+      {pending.length === 0 && <div className="working"><i />{run.status || "思考中…"}</div>}
+    </>
+  );
+}
+
+function ApprovalCard({ convId, p }: { convId: string; p: PendingCall }) {
+  const [busy, setBusy] = useState(false);
+  const answer = async (approved: boolean) => {
+    setBusy(true);
+    try {
+      await API.approve(convId, p.callId, approved);
+      useStore.getState().markHandled(p.callId);
+    } finally { setBusy(false); }
+  };
+  return (
+    <div className="call-card">
+      <h4><ShieldCheck size={17} strokeWidth={1.75} />允许{toolTitle(p.name)}？</h4>
+      <div className="hint">助理想执行下面的操作，需要你确认。</div>
+      {p.detail && <div className="detail">{p.detail}</div>}
+      <div className="actions">
+        <button className="btn" disabled={busy} onClick={() => answer(false)}>拒绝</button>
+        <button className="btn primary" disabled={busy} onClick={() => answer(true)}>允许</button>
+      </div>
+    </div>
+  );
+}
+
+function ClientCallCard({ convId, p }: { convId: string; p: PendingCall }) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const canRun = webExecutable.has(p.name);
+  const finish = async (text: string, isError: boolean) => {
+    await API.toolResult(convId, p.callId, text, isError);
+    useStore.getState().markHandled(p.callId);
+  };
+  const runHere = async () => {
+    setBusy(true);
+    setError(null);
+    try { await finish(await runWebTool(p.name, p.arguments), false); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+  };
+  const skip = async () => {
+    setBusy(true);
+    try { await finish("用户在网页上，没有执行这项需要手机完成的操作。请换一种方式完成，或者告诉用户稍后在手机上处理。", true); } finally { setBusy(false); }
+  };
+  return (
+    <div className="call-card">
+      <h4><Smartphone size={17} strokeWidth={1.75} />{toolTitle(p.name)}</h4>
+      <div className="hint">{canRun ? "这一步原本由手机执行，也可以在这台设备上完成。" : "这一步需要在手机上完成：打开 iPhone 上的 Ardelva 就会继续。"}</div>
+      <div className="detail">{p.detail || p.arguments}</div>
+      {error && <div className="error-text" style={{ marginBottom: 10 }}>{error}</div>}
+      <div className="actions">
+        <button className="btn" disabled={busy} onClick={skip}>跳过</button>
+        {canRun && <button className="btn primary" disabled={busy} onClick={runHere}>在此设备执行</button>}
+      </div>
+    </div>
+  );
+}
+
+// MARK: 输入框
+
+function Composer({ running, onSend, onStop }: { running: boolean; onSend: (text: string, atts: Attachment[]) => Promise<void>; onStop: () => void }) {
+  const [text, setText] = useState("");
+  const [drafts, setDrafts] = useState<Draft[]>([]);
+  const [drag, setDrag] = useState(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const ta = useRef<HTMLTextAreaElement>(null);
+  const file = useRef<HTMLInputElement>(null);
+  const composing = useRef(false);
+
+  useLayoutEffect(() => {
+    const el = ta.current!;
+    el.style.height = "auto";
+    el.style.height = Math.min(el.scrollHeight, 240) + "px";
+  }, [text]);
+  useEffect(() => { ta.current?.focus(); }, []);
+
+  const add = (files: File[]) => {
+    for (const f of files) {
+      const kind = kindOf(f);
+      if (!kind) { setNotice(`不支持这种文件：${f.name}`); continue; }
+      const d: Draft = { id: newID(), file: f, kind, status: "processing", previewURL: kind === "image" ? URL.createObjectURL(f) : undefined };
+      setDrafts((x) => [...x, d]);
+      process(d)
+        .then((a) => setDrafts((x) => x.map((y) => (y.id === d.id ? { ...y, status: "ready", attachment: a } : y))))
+        .catch((e) => setDrafts((x) => x.map((y) => (y.id === d.id ? { ...y, status: "error", error: errorText(e) } : y))));
+    }
+  };
+
+  const busy = drafts.some((d) => d.status === "processing");
+  const ready = drafts.filter((d) => d.status === "ready");
+  const canSend = !busy && (text.trim().length > 0 || ready.length > 0);
+
+  const submit = async () => {
+    if (!canSend) return;
+    const t = text.trim();
+    const atts = ready.map((d) => d.attachment!);
+    setText("");
+    drafts.forEach((d) => d.previewURL && URL.revokeObjectURL(d.previewURL));
+    setDrafts([]);
+    setNotice(null);
+    await onSend(t, atts);
+  };
+
+  const showStop = running && !canSend;
+
+  return (
+    <div className="composer-wrap">
+      <div
+        className={`composer ${drag ? "drag" : ""}`}
+        onDragOver={(e) => { e.preventDefault(); setDrag(true); }}
+        onDragLeave={() => setDrag(false)}
+        onDrop={(e) => { e.preventDefault(); setDrag(false); add([...e.dataTransfer.files]); }}
+      >
+        {drafts.length > 0 && (
+          <div className="drafts">
+            {drafts.map((d) => (
+              <span key={d.id} className={`draft ${d.status === "error" ? "error" : ""}`} title={d.error}>
+                {d.previewURL ? <img src={d.previewURL} alt="" /> : <FileText size={15} />}
+                <span className="n">{d.file.name}</span>
+                {d.status === "processing" && <Loader2 size={13} className="spin" />}
+                <button className="icon-btn" style={{ width: 20, height: 20 }} onClick={() => setDrafts((x) => x.filter((y) => y.id !== d.id))} aria-label="移除"><X size={12} /></button>
+              </span>
+            ))}
+          </div>
+        )}
+        <textarea
+          ref={ta}
+          rows={1}
+          value={text}
+          placeholder={running ? "补充说明，助理会在下一步看到…" : "给 Ardelva 发消息"}
+          onChange={(e) => setText(e.target.value)}
+          onCompositionStart={() => (composing.current = true)}
+          onCompositionEnd={() => (composing.current = false)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey && !composing.current && !e.nativeEvent.isComposing) {
+              e.preventDefault();
+              void submit();
+            }
+          }}
+          onPaste={(e) => {
+            const files = [...e.clipboardData.files];
+            if (files.length) { e.preventDefault(); add(files); }
+          }}
+        />
+        <div className="composer-bar">
+          <button className="circle plain" onClick={() => file.current?.click()} aria-label="添加附件" title="添加图片或文件"><Plus size={19} /></button>
+          <input ref={file} type="file" multiple hidden onChange={(e) => { add([...(e.target.files ?? [])]); e.target.value = ""; }} />
+          <div className="spacer" />
+          {showStop
+            ? <button className="circle primary" onClick={onStop} aria-label="停止" title="停止"><Square size={13} fill="currentColor" /></button>
+            : <button className="circle primary" onClick={submit} disabled={!canSend} aria-label="发送" title="发送（Enter）"><ArrowUp size={18} /></button>}
+        </div>
+      </div>
+      <div className="composer-foot">{notice ?? (drag ? "松开即可添加" : "")}</div>
+    </div>
+  );
+}

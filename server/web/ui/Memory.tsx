@@ -1,0 +1,246 @@
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Plus, Pencil, Trash2, Star, Undo2, Check, X, Search, RefreshCw, FileText } from "lucide-react";
+import { api, type MemoryItem, type KnowledgeChunk } from "../lib/api";
+import { useStore } from "../lib/store";
+import { Modal, TopBar, Toggle, errorText, formatTime, useConfirm } from "./common";
+
+const CATEGORIES = ["个人信息", "偏好", "工作", "人际关系", "计划日程", "健康", "习惯", "其他"];
+
+interface PendingOp { id: string; batch: string; ts: number; detail?: string; op: { op: string } }
+interface LogEntry { seq: number; ts: number; batch: string; action: string; note: string; undone: boolean; before: MemoryItem | null; after: MemoryItem | null }
+interface DocumentSummary { id: string; title: string; chunks: number; created: number }
+interface MemoryState {
+  memories: MemoryItem[]; pending: PendingOp[]; documents: DocumentSummary[]; conversationChunks: number;
+  indexed: string; status: string | null; lastError: string | null; lastConsolidation: number | null;
+}
+interface SearchHit { id: string; kind: "memory" | "chunk"; memory?: MemoryItem; chunk?: KnowledgeChunk; score: number }
+
+export function MemoryPage({ menu }: { menu: ReactNode }) {
+  const version = useStore((s) => s.memoryVersion);
+  const [state, setState] = useState<MemoryState | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [tab, setTab] = useState<"memories" | "knowledge" | "log">("memories");
+  const [editing, setEditing] = useState<Partial<MemoryItem> | null>(null);
+  const [query, setQuery] = useState("");
+  const [hits, setHits] = useState<{ hits: SearchHit[]; degraded: string | null } | null>(null);
+  const confirm = useConfirm();
+
+  const load = useCallback(() => {
+    api<MemoryState>("GET", "/memory").then(setState).catch((e) => setError(errorText(e)));
+  }, []);
+  useEffect(load, [load, version]);
+
+  const act = async (f: () => Promise<unknown>) => {
+    try { await f(); load(); } catch (e) { setError(errorText(e)); }
+  };
+
+  const search = async () => {
+    if (!query.trim()) { setHits(null); return; }
+    try { setHits(await api("POST", "/memory/search", { query: query.trim(), scope: "all", limit: 20 })); } catch (e) { setError(errorText(e)); }
+  };
+
+  const grouped = useMemo(() => {
+    const core = state?.memories.filter((m) => m.core) ?? [];
+    const rest = state?.memories.filter((m) => !m.core) ?? [];
+    return { core, rest };
+  }, [state]);
+
+  return (
+    <>
+      <TopBar menu={menu} title="" />
+      <div className="page">
+        <div className="page-inner">
+          <h1 className="page-title">记忆</h1>
+          <p className="page-sub">
+            助理从对话里记下的关于你的事。核心资料每次对话都会带上，其余的按需召回。
+            {state && <> 已索引 {state.indexed}{state.lastConsolidation ? `，上次整理 ${formatTime(state.lastConsolidation)}` : ""}。</>}
+          </p>
+          {error && <p className="error-text">{error}</p>}
+          {state?.status && <p className="hint">{state.status}</p>}
+          {state?.lastError && <p className="error-text">{state.lastError}</p>}
+
+          <div style={{ display: "flex", gap: 8, margin: "4px 0 6px" }}>
+            <div style={{ position: "relative", flex: 1 }}>
+              <Search size={15} style={{ position: "absolute", left: 11, top: 11, color: "var(--ink-3)" }} />
+              <input className="input" style={{ paddingLeft: 32 }} placeholder="搜索记忆和知识库" value={query}
+                onChange={(e) => { setQuery(e.target.value); if (!e.target.value) setHits(null); }}
+                onKeyDown={(e) => e.key === "Enter" && search()} />
+            </div>
+            <button className="btn" onClick={() => setEditing({ category: "其他", core: false, content: "" })}><Plus size={15} />添加</button>
+          </div>
+
+          {hits && (
+            <div className="section">
+              <div className="section-head"><h2>搜索结果</h2><button className="btn ghost sm" onClick={() => { setHits(null); setQuery(""); }}>清除</button></div>
+              {hits.degraded && <p className="hint">{hits.degraded}</p>}
+              <div className="list">
+                {hits.hits.length === 0 && <div className="empty">没有找到</div>}
+                {hits.hits.map((h) => (
+                  <div className="row" key={h.id}>
+                    <div className="row-main">
+                      <div className="row-title">{h.memory?.content ?? h.chunk?.content.slice(0, 220)}</div>
+                      <div className="row-meta">
+                        <span className="chip">{h.kind === "memory" ? h.memory?.category : h.chunk?.title}</span>
+                        <span>相关度 {h.score.toFixed(2)}</span>
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {(state?.pending.length ?? 0) > 0 && (
+            <div className="section">
+              <div className="section-head"><h2>待确认（{state!.pending.length}）</h2></div>
+              <div className="list">
+                {state!.pending.map((p) => (
+                  <div className="row" key={p.id}>
+                    <div className="row-main"><div className="row-title" style={{ whiteSpace: "pre-wrap" }}>{p.detail ?? p.op.op}</div><div className="row-meta">{formatTime(p.ts)}</div></div>
+                    <div className="row-actions" style={{ opacity: 1 }}>
+                      <button className="icon-btn" title="丢弃" onClick={() => act(() => api("POST", `/memory/pending/${p.id}/reject`))}><X size={16} /></button>
+                      <button className="icon-btn" title="保存" style={{ color: "var(--accent)" }} onClick={() => act(() => api("POST", `/memory/pending/${p.id}/approve`))}><Check size={16} /></button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div className="tabs">
+            <button className={tab === "memories" ? "on" : ""} onClick={() => setTab("memories")}>记忆{state ? ` ${state.memories.length}` : ""}</button>
+            <button className={tab === "knowledge" ? "on" : ""} onClick={() => setTab("knowledge")}>知识库</button>
+            <button className={tab === "log" ? "on" : ""} onClick={() => setTab("log")}>修改记录</button>
+          </div>
+
+          {tab === "memories" && state && (
+            <>
+              {[["核心资料", grouped.core], ["其他记忆", grouped.rest]].map(([label, list]) => (
+                <div className="section" key={label as string}>
+                  <div className="section-head"><h2>{label as string}</h2></div>
+                  <div className="list">
+                    {(list as MemoryItem[]).length === 0 && <div className="empty">{label === "核心资料" ? "把最重要的几条设为核心资料，每次对话都会带上" : "还没有记忆"}</div>}
+                    {(list as MemoryItem[]).map((m) => (
+                      <div className="row" key={m.id}>
+                        <div className="row-main">
+                          <div className="row-title">{m.content}</div>
+                          <div className="row-meta"><span className="chip">{m.category}</span><span>{formatTime(m.updated)}</span></div>
+                        </div>
+                        <div className="row-actions">
+                          <button className="icon-btn" title={m.core ? "取消核心资料" : "设为核心资料"} style={m.core ? { color: "var(--accent)" } : undefined}
+                            onClick={() => act(() => api("PATCH", `/memory/${m.id}`, { core: !m.core }))}><Star size={15} fill={m.core ? "currentColor" : "none"} /></button>
+                          <button className="icon-btn" title="编辑" onClick={() => setEditing(m)}><Pencil size={15} /></button>
+                          <button className="icon-btn" title="删除" onClick={async () => {
+                            if (await confirm.ask("删除这条记忆？", { body: m.content, confirm: "删除", danger: true })) act(() => api("DELETE", `/memory/${m.id}`));
+                          }}><Trash2 size={15} /></button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              ))}
+              <div className="section" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+                <button className="btn sm" onClick={() => act(() => api("POST", "/memory/consolidate"))}><RefreshCw size={14} />立即整理</button>
+                <button className="btn sm danger" onClick={async () => {
+                  if (await confirm.ask("清空全部记忆？", { body: "所有记忆、修改记录和待确认条目都会被删除，无法恢复。", confirm: "清空", danger: true })) act(() => api("POST", "/memory/wipe", { memories: true, knowledge: false }));
+                }}>清空记忆</button>
+              </div>
+            </>
+          )}
+
+          {tab === "knowledge" && state && (
+            <div className="section">
+              <p className="hint" style={{ marginTop: 0 }}>聊天里发过的文件会自动加入知识库；对话本身也会切成片段（{state.conversationChunks} 段），之后可以被检索到。</p>
+              <div className="list">
+                {state.documents.length === 0 && <div className="empty">还没有文档</div>}
+                {state.documents.map((d) => (
+                  <div className="row" key={d.id}>
+                    <FileText size={17} strokeWidth={1.6} style={{ marginTop: 3, color: "var(--ink-3)" }} />
+                    <div className="row-main"><div className="row-title">{d.title}</div><div className="row-meta">{d.chunks} 段 · {formatTime(d.created)}</div></div>
+                    <div className="row-actions">
+                      <button className="icon-btn" title="从知识库删除" onClick={() => act(() => api("DELETE", `/memory/documents/${encodeURIComponent(d.id)}`))}><Trash2 size={15} /></button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {tab === "log" && <MemoryLog version={version} onUndo={load} />}
+        </div>
+      </div>
+      {editing && <MemoryEditor item={editing} onClose={() => setEditing(null)} onSaved={() => { setEditing(null); load(); }} />}
+      {confirm.node}
+    </>
+  );
+}
+
+function MemoryEditor({ item, onClose, onSaved }: { item: Partial<MemoryItem>; onClose: () => void; onSaved: () => void }) {
+  const [content, setContent] = useState(item.content ?? "");
+  const [category, setCategory] = useState(item.category ?? "其他");
+  const [core, setCore] = useState(!!item.core);
+  const [error, setError] = useState<string | null>(null);
+  const save = async () => {
+    try {
+      if (item.id) await api("PATCH", `/memory/${item.id}`, { content, category, core });
+      else await api("POST", "/memory", { content, category, core });
+      onSaved();
+    } catch (e) { setError(errorText(e)); }
+  };
+  return (
+    <Modal title={item.id ? "编辑记忆" : "添加记忆"} onClose={onClose} actions={<>
+      <button className="btn ghost" onClick={onClose}>取消</button>
+      <button className="btn primary" disabled={!content.trim()} onClick={save}>保存</button>
+    </>}>
+      <label className="field"><span>内容</span><textarea className="textarea" autoFocus value={content} onChange={(e) => setContent(e.target.value)} /></label>
+      <label className="field"><span>类别</span>
+        <select className="select" value={category} onChange={(e) => setCategory(e.target.value)}>{CATEGORIES.map((c) => <option key={c}>{c}</option>)}</select>
+      </label>
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}><Toggle checked={core} onChange={setCore} /><span>核心资料（每次对话都带上，最多 20 条）</span></div>
+      {error && <p className="error-text">{error}</p>}
+    </Modal>
+  );
+}
+
+function MemoryLog({ version, onUndo }: { version: number; onUndo: () => void }) {
+  const [logs, setLogs] = useState<LogEntry[] | null>(null);
+  const load = useCallback(() => { api<LogEntry[]>("GET", "/memory/logs?limit=300").then(setLogs).catch(() => setLogs([])); }, []);
+  useEffect(load, [load, version]);
+  const batches = useMemo(() => {
+    const out: { batch: string; items: LogEntry[] }[] = [];
+    for (const l of logs ?? []) {
+      if (out[out.length - 1]?.batch !== l.batch) out.push({ batch: l.batch, items: [] });
+      out[out.length - 1].items.push(l);
+    }
+    return out;
+  }, [logs]);
+  const label = { add: "新增", update: "修改", delete: "删除" } as Record<string, string>;
+  return (
+    <div className="section">
+      <div className="list">
+        {logs && batches.length === 0 && <div className="empty">还没有修改记录</div>}
+        {batches.map((b) => {
+          const undone = b.items.every((x) => x.undone);
+          return (
+            <div className="row" key={b.batch + b.items[0].seq}>
+              <div className="row-main">
+                {b.items.map((l) => (
+                  <div key={l.seq} className="row-title" style={{ textDecoration: l.undone ? "line-through" : undefined, color: l.undone ? "var(--ink-3)" : undefined, marginBottom: 2 }}>
+                    <span className="chip" style={{ marginRight: 6 }}>{label[l.action] ?? l.action}</span>
+                    {(l.after ?? l.before)?.content}
+                  </div>
+                ))}
+                <div className="row-meta">{formatTime(b.items[0].ts)} · {b.items[0].note}</div>
+              </div>
+              <div className="row-actions">
+                <button className="btn ghost sm" disabled={undone} onClick={async () => { await api("POST", "/memory/undo", { batch: b.batch }); load(); onUndo(); }}>
+                  <Undo2 size={14} />{undone ? "已撤销" : "撤销"}
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+    </div>
+  );
+}

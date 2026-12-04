@@ -21,7 +21,8 @@ export interface RunHost {
   readBlob(key: string): Promise<Uint8Array | null>;
   /// 广播事件；persist 为 false 的事件（流式增量）不写入事件表
   emit(ev: Record<string, unknown>, persist?: boolean): void;
-  hasClients(): boolean;
+  /// 有没有在线的客户端；kind = "phone" 时只算手机（手机端工具只有手机能执行）
+  hasClients(kind?: "phone" | "web"): boolean;
   push(convId: string, kind: "done" | "client_call", title: string, body: string): void;
   /// 请求尽快驱动等待执行的任务（安排 alarm）
   schedule(): void;
@@ -345,8 +346,9 @@ export class Runner {
       if (!run) return;
       if (run.pending.length) {
         this.afterPendingChange(run);
-        // 需要手机处理：没有在线的客户端就发推送
-        if (!this.h.hasClients()) {
+        // 需要手机处理：没有在线的客户端就发推送。手机端工具只有手机能执行，所以只有网页在线时也推送
+        const needsPhone = run.pending.some((p) => p.kind === "client_tool");
+        if (!this.h.hasClients(needsPhone ? "phone" : undefined)) {
           const p = run.pending[0];
           this.h.push(convId, "client_call", "Ardelva 需要你处理",
             p.kind === "approval" ? `确认是否执行「${p.name}」` : `需要在手机上执行「${p.name}」，点开继续`);

@@ -6,6 +6,8 @@
   // @cloudflare/sandbox 的 Files 通过 node:os 解析 Linux 错误码，需要 nodejs_compat
   "compatibility_flags": ["nodejs_compat"],
   "observability": { "enabled": true },
+  // 网页（web/，Vite 构建）作为静态资源由同一个 Worker 提供；/api/* 先交给 Worker，其余路径找不到时回退到 index.html
+  "assets": { "not_found_handling": "single-page-application", "run_worker_first": ["/api/*"] },
   // agent 任务主要在等网络，CPU 用得很少；调高上限给附件编码、向量检索留余量（需要付费版）
   "limits": { "cpu_ms": 300000 },
   "durable_objects": {

@@ -1,0 +1,107 @@
+// 网页端的 REST 客户端：同源的 /api，令牌放在 Authorization 头里
+import type {
+  ChatMessage, Conversation, RunRecord, UserConfig, ScheduledTask, Schedule, RunLog, OutputFile,
+} from "../../src/protocol";
+import type { MemoryItem, KnowledgeChunk } from "../../src/memory/model";
+
+export type { ChatMessage, Conversation, RunRecord, UserConfig, ScheduledTask, Schedule, RunLog, OutputFile, MemoryItem, KnowledgeChunk };
+export type { PendingCall, Attachment, ToolCall, RunStepLog } from "../../src/protocol";
+
+const TOKEN_KEY = "ardelva.token";
+
+export const auth = {
+  get token(): string { return localStorage.getItem(TOKEN_KEY) ?? ""; },
+  set(token: string) { localStorage.setItem(TOKEN_KEY, token); },
+  clear() { localStorage.removeItem(TOKEN_KEY); },
+};
+
+export class APIError extends Error {
+  constructor(message: string, public status: number) { super(message); }
+}
+
+/// 401 时通知界面回到登录页
+export const unauthorized = new EventTarget();
+
+export async function api<T = unknown>(method: string, path: string, body?: unknown, init?: RequestInit): Promise<T> {
+  const headers = new Headers(init?.headers);
+  headers.set("authorization", `Bearer ${auth.token}`);
+  let payload: BodyInit | undefined;
+  if (body instanceof Blob || body instanceof ArrayBuffer) payload = body as BodyInit;
+  else if (body !== undefined) { headers.set("content-type", "application/json"); payload = JSON.stringify(body); }
+  const res = await fetch(`/api${path}`, { ...init, method, headers, body: payload });
+  if (res.status === 401) unauthorized.dispatchEvent(new Event("401"));
+  if (!res.ok) {
+    let msg = `${res.status} ${res.statusText}`;
+    try { const j = await res.json() as { error?: string }; if (j.error) msg = j.error; } catch { /* 不是 JSON */ }
+    throw new APIError(msg, res.status);
+  }
+  const type = res.headers.get("content-type") ?? "";
+  return (type.includes("json") ? await res.json() : await res.text()) as T;
+}
+
+export type ConversationSummary = Conversation & { preview: string; run: RunRecord | null };
+
+export const API = {
+  config: () => api<{ config: UserConfig; secretKeys: string[] }>("GET", "/config"),
+  conversations: () => api<ConversationSummary[]>("GET", "/conversations"),
+  conversation: (id: string) => api<{ conversation: Conversation; messages: ChatMessage[]; run: RunRecord | null }>("GET", `/conversations/${id}`),
+  createConversation: (id: string, title?: string) => api<Conversation>("POST", "/conversations", { id, title }),
+  rename: (id: string, title: string) => api("PATCH", `/conversations/${id}`, { title }),
+  remove: (id: string) => api("DELETE", `/conversations/${id}`),
+  send: (id: string, message: ChatMessage) => api<{ ok: true; queued?: boolean }>("POST", `/conversations/${id}/send`, { message }),
+  cancel: (id: string) => api("POST", `/conversations/${id}/cancel`),
+  toolResult: (id: string, callId: string, text: string, isError: boolean) =>
+    api("POST", `/conversations/${id}/tool-results`, { callId, text, isError }),
+  approve: (id: string, callId: string, approved: boolean) => api("POST", `/conversations/${id}/approvals`, { callId, approved }),
+
+  upload: async (file: Blob, filename: string): Promise<string> => {
+    const name = encodeURIComponent(filename.replace(/[\/\\]/g, "_").slice(0, 120) || "file");
+    const r = await api<{ key: string }>("PUT", `/blobs/att/${name}`, file, { headers: { "content-type": file.type || "application/octet-stream" } });
+    return r.key;
+  },
+  /// 下载 R2 里的文件（需要令牌，所以不能直接用 <a href>）
+  blob: async (key: string): Promise<Blob> => {
+    const res = await fetch(`/api/blobs/${key.split("/").map(encodeURIComponent).join("/")}`, {
+      headers: { authorization: `Bearer ${auth.token}` },
+    });
+    if (!res.ok) throw new APIError(`下载失败（${res.status}）`, res.status);
+    return await res.blob();
+  },
+
+  tasks: () => api<ScheduledTask[]>("GET", "/tasks"),
+  createTask: (t: { title: string; prompt: string; schedule: Schedule; notify: boolean; enabled: boolean }) => api<ScheduledTask>("POST", "/tasks", t),
+  updateTask: (id: string, t: Partial<Pick<ScheduledTask, "title" | "prompt" | "schedule" | "notify" | "enabled">>) => api<ScheduledTask>("PATCH", `/tasks/${id}`, t),
+  deleteTask: (id: string) => api("DELETE", `/tasks/${id}`),
+  runTask: (id: string) => api("POST", `/tasks/${id}/run`),
+
+  runs: (limit = 50) => api<RunLog[]>("GET", `/runs?limit=${limit}`),
+  run: (id: string) => api<RunLog>("GET", `/runs/${id}`),
+  stats: (days = 7) => api<Stats>("GET", `/stats?days=${days}`),
+};
+
+export interface StatsDay {
+  date: string; runs: number; ok: number; errors: number; inputTokens: number; outputTokens: number;
+  cacheReadTokens: number; avgFirstTokenMs: number; avgDurationMs: number;
+}
+export interface Stats {
+  days: StatsDay[];
+  totals: {
+    runs: number; ok: number; errors: number; inputTokens: number; outputTokens: number; cacheReadTokens: number;
+    cacheHitRate: number; avgFirstTokenMs: number; avgDurationMs: number; toolCalls: number; toolErrors: number;
+  };
+  topTools: { name: string; count: number; errors: number; avgMs: number }[];
+}
+
+/// 浏览器里下载一个 Blob
+export function saveBlob(blob: Blob, filename: string) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 30_000);
+}
+
+export const newID = () => crypto.randomUUID().toUpperCase();

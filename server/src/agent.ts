@@ -57,7 +57,8 @@ export class UserAgent extends DurableObject<Env> {
       saveFile: (b, f, m) => this.saveFile(b, f, m),
       readBlob: (k) => this.readBlob(k),
       emit: (ev, persist) => this.emit(ev, persist),
-      hasClients: () => this.ctx.getWebSockets().length > 0,
+      // phone：只算手机（App）连接；网页连接时带 ?client=web
+      hasClients: (kind) => this.ctx.getWebSockets(kind).length > 0,
       push: (convId, kind, title, body) => { this.ctx.waitUntil(this.push(convId, kind, title, body)); },
       schedule: () => this.schedule(),
       extraTools: () => this.tasks.tools(),
@@ -437,7 +438,8 @@ export class UserAgent extends DurableObject<Env> {
   private acceptSocket(req: Request): Response {
     if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return fail("需要 WebSocket", 426);
     const pair = new WebSocketPair();
-    this.ctx.acceptWebSocket(pair[1]);
+    const client = new URL(req.url).searchParams.get("client") === "web" ? "web" : "phone";
+    this.ctx.acceptWebSocket(pair[1], [client]);
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 
