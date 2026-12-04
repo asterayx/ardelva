@@ -453,6 +453,12 @@ async function main() {
     const recent = (await api("GET", "/api/api-calls?limit=5&kind=llm")).data;
     assert.equal(recent.length, 5);
     assert.ok(recent[0].ttfbMs >= 0 && recent[0].durationMs >= recent[0].ttfbMs && recent[0].bytesIn > 0);
+    // 代码沙盒统计（本地没有容器：0 次，但结构完整）
+    const sb = (await api("GET", "/api/sandbox-stats?days=7")).data;
+    assert.equal(sb.days.length, 7);
+    assert.equal(sb.runs, 0);
+    assert.equal(sb.totalMs, 0);
+    assert.deepEqual(sb.recent, []);
     log("api calls ok:", llm.map((a) => `${a.service}/${a.note ?? ""}:${a.calls}`).join(" "), apis.map((a) => a.kind).join(","));
 
     // 19. 定时任务：REST 创建、立即运行、到点自动运行、模型工具创建

@@ -309,6 +309,18 @@ export interface ApiCall {
   note: string | null;     // 用途，例如「对话」「记忆整理」
 }
 
+/// 代码沙盒（run_python）的次数和时长（GET /api/sandbox-stats）
+export interface SandboxStats {
+  runs: number; errors: number; coldStarts: number;
+  /// 累计时长：每次调用从准备容器到取回文件的总和
+  totalMs: number; avgMs: number; maxMs: number;
+  /// 冷启动时平均等容器准备好的时间
+  avgColdStartMs: number;
+  days: { date: string; runs: number; totalMs: number }[];
+  /// 最近的运行（最新在前，最多 50 条）
+  recent: { ts: number; durationMs: number; prepMs: number; cold: boolean | null; ok: boolean; status: number; error: string | null }[];
+}
+
 /// 按服务汇总（GET /api/api-calls/summary）
 export interface ApiServiceStats {
   kind: ApiKind; service: string; model: string | null; note: string | null; calls: number; errors: number;

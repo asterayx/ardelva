@@ -8,6 +8,7 @@ struct RunStatsView: View {
     @State private var stats: CloudStats?
     @State private var runs: [RunLog] = []
     @State private var apiStats: [CloudApiServiceStats] = []
+    @State private var sandbox: CloudSandboxStats?
     @State private var loading = false
     @State private var errorText: String?
 
@@ -80,6 +81,27 @@ struct RunStatsView: View {
                     }
                 } header: {
                     Text("常用工具").appFont(.footnote)
+                }
+            }
+            if let sb = sandbox, sb.runs > 0 {
+                Section {
+                    LabeledContent("运行次数", value: StatFormat.count(sb.runs))
+                    LabeledContent("累计时长", value: StatFormat.ms(sb.totalMs))
+                    LabeledContent("每次平均", value: StatFormat.ms(sb.avgMs))
+                    LabeledContent("最长一次", value: StatFormat.ms(sb.maxMs))
+                    LabeledContent("冷启动", value: sb.coldStarts > 0 ? "\(StatFormat.count(sb.coldStarts)) 次 · 平均等待 \(StatFormat.ms(sb.avgColdStartMs))" : "0 次")
+                    if sb.errors > 0 { LabeledContent("出错", value: StatFormat.count(sb.errors)) }
+                    Chart(sb.days) { d in
+                        BarMark(x: .value("日期", String(d.date.suffix(5))), y: .value("秒", d.totalMs / 1000))
+                    }
+                    .chartYAxisLabel("秒")
+                    .frame(height: 120)
+                    .padding(.vertical, 4)
+                    NavigationLink("每次运行") { SandboxRunsView(runs: sb.recent) }
+                } header: {
+                    Text("代码沙盒").appFont(.footnote)
+                } footer: {
+                    Text("每次时长 = 准备容器、复制附件、运行 Python、取回文件的总时间；累计时长是它们相加。Cloudflare 按容器在线时间计费，容器在最后一次运行后还会空闲保留约 10 分钟，所以计费时长会更长。").appFont(.footnote)
                 }
             }
             if !apiStats.isEmpty {
@@ -157,6 +179,7 @@ struct RunStatsView: View {
             stats = try await cloud.fetchStats(days: days)
             runs = try await cloud.fetchRuns(limit: 50)
             apiStats = (try? await cloud.fetchApiSummary(days: days)) ?? []
+            sandbox = try? await cloud.fetchSandboxStats(days: days)
             errorText = nil
         } catch {
             errorText = "加载失败：\(error.localizedDescription)"
@@ -208,6 +231,32 @@ private struct RunRow: View {
         case "cancelled"?, "max_steps"?: return .orange
         default: return .red
         }
+    }
+}
+
+/// 代码沙盒的每次运行（最新在前）
+struct SandboxRunsView: View {
+    let runs: [CloudSandboxStats.Run]
+
+    var body: some View {
+        List(runs) { r in
+            VStack(alignment: .leading, spacing: 3) {
+                HStack {
+                    Image(systemName: r.ok ? "checkmark.circle" : "xmark.octagon").foregroundStyle(r.ok ? Color.green : Color.red)
+                    Text(StatFormat.ms(r.durationMs)).appFont(.callout, .mono)
+                    Spacer()
+                    Text(r.date.formatted(date: .abbreviated, time: .standard)).appFont(.caption).foregroundStyle(.secondary)
+                }
+                Text([r.cold == true ? "冷启动" : r.cold == false ? "热启动" : nil,
+                      "容器准备 \(StatFormat.ms(r.prepMs))", r.resultText].compactMap { $0 }.joined(separator: " · "))
+                    .appFont(.caption).foregroundStyle(.secondary)
+                if let e = r.error, !e.isEmpty {
+                    Text(e).appFont(.caption).foregroundStyle(.red).lineLimit(3)
+                }
+            }
+        }
+        .navigationTitle("每次运行")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
 

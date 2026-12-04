@@ -108,6 +108,7 @@ export const API = {
   runs: (limit = 50) => api<RunLog[]>("GET", `/runs?limit=${limit}`),
   run: (id: string) => api<RunLog>("GET", `/runs/${id}`),
   stats: (days = 7) => api<Stats>("GET", `/stats?days=${days}`),
+  sandboxStats: (days = 7) => api<SandboxStats>("GET", `/sandbox-stats?days=${days}`),
   apiSummary: (days = 7) => api<ApiServiceStats[]>("GET", `/api-calls/summary?days=${days}`),
   apiCalls: (q: { kind?: string; service?: string; errors?: boolean; limit?: number } = {}) => {
     const p = new URLSearchParams();
@@ -119,8 +120,8 @@ export const API = {
   },
 };
 
-import type { ApiCall, ApiServiceStats } from "../../src/protocol";
-export type { ApiCall, ApiServiceStats };
+import type { ApiCall, ApiServiceStats, SandboxStats } from "../../src/protocol";
+export type { ApiCall, ApiServiceStats, SandboxStats };
 
 export interface StatsDay {
   date: string; runs: number; ok: number; errors: number; inputTokens: number; outputTokens: number;

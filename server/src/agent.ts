@@ -11,6 +11,7 @@ import { Sessions, type Profile } from "./sessions";
 import { applyOps, publicConfig, type ConfigOp } from "./configsync";
 import type { ClientToolSpec } from "./types";
 import { ApiLog, installApiTracking, withApiSink } from "./apilog";
+import type { SandboxStats } from "./protocol";
 
 installApiTracking();
 
@@ -241,6 +242,37 @@ export class UserAgent extends DurableObject<Env> {
   }
 
   // MARK: 运行记录与统计
+
+  /// 代码沙盒：次数、每次和累计时长，按用户本地日期分天
+  private sandboxStats(days: number): SandboxStats {
+    const tz = this.timeZone();
+    const n = Math.min(Math.max(Math.round(days) || 7, 1), 30);
+    const today = localParts(Date.now(), tz);
+    const dates: string[] = [];
+    for (let k = n - 1; k >= 0; k--) dates.push(new Date(Date.UTC(today.y, today.m - 1, today.d - k)).toISOString().slice(0, 10));
+    const keyOf = (ms: number) => { const p = localParts(ms, tz); return `${p.y}-${String(p.m).padStart(2, "0")}-${String(p.d).padStart(2, "0")}`; };
+    const byDay = new Map(dates.map((d) => [d, { date: d, runs: 0, totalMs: 0 }]));
+    const calls = this.apiLog.list({ since: Date.now() - (n + 1) * 86400_000, kind: "sandbox", limit: 10000 })
+      .filter((c) => byDay.has(keyOf(c.ts)));
+    let totalMs = 0, maxMs = 0, errors = 0, cold = 0, coldMs = 0;
+    for (const c of calls) {
+      const d = byDay.get(keyOf(c.ts))!;
+      d.runs++; d.totalMs += c.durationMs;
+      totalMs += c.durationMs; maxMs = Math.max(maxMs, c.durationMs);
+      if (!c.ok) errors++;
+      if (c.note === "冷启动") { cold++; coldMs += c.ttfbMs; }
+    }
+    return {
+      runs: calls.length, errors, coldStarts: cold, totalMs, maxMs,
+      avgMs: calls.length ? Math.round(totalMs / calls.length) : 0,
+      avgColdStartMs: cold ? Math.round(coldMs / cold) : 0,
+      days: dates.map((d) => byDay.get(d)!),
+      recent: calls.slice(0, 50).map((c) => ({
+        ts: c.ts, durationMs: c.durationMs, prepMs: c.ttfbMs, cold: c.note === "冷启动" ? true : c.note === "热启动" ? false : null,
+        ok: c.ok, status: c.status, error: c.error,
+      })),
+    };
+  }
 
   private stats(days: number) {
     const tz = this.timeZone();
@@ -545,6 +577,7 @@ export class UserAgent extends DurableObject<Env> {
     }
 
     if (path === "/stats" && m === "GET") return json(this.stats(Number(url.searchParams.get("days")) || 7));
+    if (path === "/sandbox-stats" && m === "GET") return json(this.sandboxStats(Number(url.searchParams.get("days")) || 7));
     // 外部 API 调用：按服务汇总 / 明细
     if (path === "/api-calls/summary" && m === "GET") {
       const days = Math.min(Math.max(Number(url.searchParams.get("days")) || 7, 1), 30);
@@ -554,7 +587,7 @@ export class UserAgent extends DurableObject<Env> {
       const q = url.searchParams;
       return json(this.apiLog.list({
         since: Number(q.get("since")) || 0, kind: q.get("kind") || undefined, service: q.get("service") || undefined,
-        errorsOnly: q.get("errors") === "1", limit: Number(q.get("limit")) || 100,
+        errorsOnly: q.get("errors") === "1", limit: Math.min(Number(q.get("limit")) || 100, 1000),
       }));
     }
 

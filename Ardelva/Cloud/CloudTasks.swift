@@ -258,6 +258,29 @@ struct CloudStats: Decodable {
     var topTools: [CloudToolStats]?
 }
 
+/// 代码沙盒（run_python）的次数和时长（GET /sandbox-stats）
+struct CloudSandboxStats: Decodable {
+    struct Day: Decodable, Identifiable { var date: String; var runs: Double; var totalMs: Double; var id: String { date } }
+    struct Run: Decodable, Identifiable {
+        var ts: Double; var durationMs: Double; var prepMs: Double; var cold: Bool?; var ok: Bool; var status: Int; var error: String?
+        var id: Double { ts }
+        var date: Date { Date(timeIntervalSince1970: ts / 1000) }
+        var resultText: String {
+            if ok { return "成功" }
+            switch status { case 504: return "超时"; case 499: return "已取消"; case 0: return "启动失败"; default: return "出错" }
+        }
+    }
+    var runs: Double
+    var errors: Double
+    var coldStarts: Double
+    var totalMs: Double
+    var avgMs: Double
+    var maxMs: Double
+    var avgColdStartMs: Double
+    var days: [Day]
+    var recent: [Run]
+}
+
 /// 外部 API 调用按服务汇总（GET /api-calls/summary）
 struct CloudApiServiceStats: Decodable, Hashable, Identifiable {
     var kind: String
@@ -339,6 +362,7 @@ enum StatFormat {
         let s = v / 1000
         if s < 60 { return String(format: "%.1f 秒", s) }
         let total = Int(s.rounded())
+        if total >= 3600 { return "\(total / 3600) 小时 \((total % 3600) / 60) 分" }
         return "\(total / 60) 分 \(total % 60) 秒"
     }
 
@@ -400,6 +424,10 @@ extension CloudSession {
 
     func fetchStats(days: Int) async throws -> CloudStats {
         try await requireAPI().request("GET", "/stats?days=\(days)", as: CloudStats.self)
+    }
+
+    func fetchSandboxStats(days: Int) async throws -> CloudSandboxStats {
+        try await requireAPI().request("GET", "/sandbox-stats?days=\(days)", as: CloudSandboxStats.self)
     }
 
     func fetchApiSummary(days: Int) async throws -> [CloudApiServiceStats] {

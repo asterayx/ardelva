@@ -176,7 +176,7 @@ export class ApiLog implements ApiSink {
     if (opts.kind) { where.push("kind = ?"); args.push(opts.kind); }
     if (opts.service) { where.push("service = ?"); args.push(opts.service); }
     if (opts.errorsOnly) where.push("ok = 0");
-    const limit = Math.min(Math.max(opts.limit ?? 100, 1), 1000);
+    const limit = Math.min(Math.max(opts.limit ?? 100, 1), 10000);
     return this.sql.exec<Record<string, SqlStorageValue>>(`SELECT * FROM api_calls WHERE ${where.join(" AND ")} ORDER BY ts DESC LIMIT ${limit}`, ...args)
       .toArray().map(rowToCall);
   }

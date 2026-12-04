@@ -275,6 +275,18 @@ RunLog {
 
 `sandbox` 是每次 `run_python`：service 为「Cloudflare 沙盒」，note 为「冷启动」或「热启动」（容器原本是否在运行），`ttfbMs` 是容器准备好（含冷启动）的时间，`durationMs` 是整次调用（含复制附件、运行、取回文件），`bytesOut` 是复制进去的附件，`bytesIn` 是取回的生成文件；`status` 200 成功、500 Python 出错（`error` 里是退出码和最后一行 stderr）、504 超时、499 被取消、0 容器启动失败。`status` 为 0 表示网络错误或超时。`note` 是用途：模型调用为「对话」「辅助」（标题、记忆整理等），工具里发出的请求为工具名。路径不含查询参数，不记录请求头和请求体。
 
+### 代码沙盒的次数和时长
+
+`GET /api/sandbox-stats?days=7`（1–30）→ 按用户本地日期统计 `run_python`：
+
+```json
+{ "runs": 12, "errors": 1, "coldStarts": 3, "totalMs": 84210, "avgMs": 7018, "maxMs": 21500, "avgColdStartMs": 4200,
+  "days": [{ "date": "2026-12-04", "runs": 5, "totalMs": 30120 }],
+  "recent": [{ "ts": 1764800000000, "durationMs": 6400, "prepMs": 120, "cold": false, "ok": true, "status": 200, "error": null }] }
+```
+
+每次时长从准备容器算到取回生成文件；累计时长是它们相加。Cloudflare 按容器在线时间计费（最后一次运行后还会空闲保留约 10 分钟），所以计费时长更长。`recent` 最多 50 条。
+
 ## 搜索结果格式
 
 `search_web` 的结果每条是 Markdown 链接 `1. [标题](URL)` 加摘要；系统提示要求模型引用来源时照抄这些链接。客户端显示工具结果时把 Markdown 链接和裸网址渲染成可点的链接。

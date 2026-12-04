@@ -1,11 +1,19 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { Link } from "wouter";
-import { API, type ApiCall, type ApiServiceStats, type RunLog, type Stats } from "../lib/api";
+import { API, type ApiCall, type ApiServiceStats, type RunLog, type SandboxStats, type Stats } from "../lib/api";
 import { toolTitle } from "../lib/tools";
 import { Modal, TopBar, errorText, formatTime } from "./common";
 
 const num = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${(n / 1e3).toFixed(0)}K` : n.toLocaleString("zh-CN"));
 const ms = (n: number | null | undefined) => (n == null ? "—" : n >= 1000 ? `${(n / 1000).toFixed(1)} 秒` : `${Math.round(n)} 毫秒`);
+/// 累计时长：「850 毫秒」「12.3 秒」「4 分 05 秒」「2 小时 03 分」
+const dur = (n: number) => {
+  if (n < 1000) return `${Math.round(n)} 毫秒`;
+  if (n < 60_000) return `${(n / 1000).toFixed(1)} 秒`;
+  const s = Math.round(n / 1000);
+  if (s < 3600) return `${Math.floor(s / 60)} 分 ${String(s % 60).padStart(2, "0")} 秒`;
+  return `${Math.floor(s / 3600)} 小时 ${String(Math.floor((s % 3600) / 60)).padStart(2, "0")} 分`;
+};
 const statusLabel: Record<string, [string, string]> = {
   running: ["进行中", "accent"], ok: ["完成", "ok"], error: ["出错", "danger"], cancelled: ["已停止", ""],
   max_steps: ["步数用完", ""], refused: ["被拒绝", "danger"],
@@ -23,6 +31,8 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
   const [apis, setApis] = useState<ApiServiceStats[] | null>(null);
   const [apiDetail, setApiDetail] = useState<ApiServiceStats | "errors" | null>(null);
   useEffect(() => { API.apiSummary(days).then(setApis).catch(() => setApis([])); }, [days]);
+  const [sandbox, setSandbox] = useState<SandboxStats | null>(null);
+  useEffect(() => { API.sandboxStats(days).then(setSandbox).catch(() => setSandbox(null)); }, [days]);
 
   const t = stats?.totals;
   const max = Math.max(1, ...(stats?.days.map((d) => d.runs) ?? [1]));
@@ -105,6 +115,7 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
               <p className="hint">服务端发出的每个请求：模型、向量化、重排、搜索、网页提取、地图、MCP、自定义工具、推送等，以及每次 run_python 的 Cloudflare 沙盒（按冷启动 / 热启动分开统计，首字节是容器准备好的时间，用量是生成文件的大小）。首字节是拿到响应头的时间；手机上直接调用的服务（本机模式、语音识别、朗读）不在这里。保留 30 天。</p>
             </div>
           )}
+          {sandbox && sandbox.runs > 0 && <SandboxSection s={sandbox} days={days} />}
           <div className="section">
             <div className="section-head"><h2>最近的任务</h2></div>
             <div className="list">
@@ -209,5 +220,48 @@ function ApiCalls({ of, onClose }: { of: ApiServiceStats | "errors"; onClose: ()
         </div>
       </div>
     </Modal>
+  );
+}
+
+/// 代码沙盒（run_python）：次数、累计时长、每天、每次
+function SandboxSection({ s, days }: { s: SandboxStats; days: number }) {
+  const max = Math.max(1, ...s.days.map((d) => d.totalMs));
+  return (
+    <div className="section">
+      <div className="section-head"><h2>代码沙盒</h2></div>
+      <div className="stat-grid">
+        <div className="stat"><div className="label">运行次数</div><div className="value">{s.runs}</div><div className="sub">{s.errors ? `${s.errors} 次出错` : "没有出错"}</div></div>
+        <div className="stat"><div className="label">累计时长</div><div className="value">{dur(s.totalMs)}</div><div className="sub">{days} 天内</div></div>
+        <div className="stat"><div className="label">每次时长</div><div className="value">{dur(s.avgMs)}</div><div className="sub">平均 · 最长 {dur(s.maxMs)}</div></div>
+        <div className="stat"><div className="label">冷启动</div><div className="value">{s.coldStarts}</div><div className="sub">{s.coldStarts ? `平均等待 ${dur(s.avgColdStartMs)}` : "—"}</div></div>
+      </div>
+      <div className="list" style={{ marginTop: 10 }}>
+        <div className="bars">
+          {s.days.map((d) => (
+            <div className="bar" key={d.date} title={`${d.date}：${d.runs} 次，累计 ${dur(d.totalMs)}`}>
+              <i style={{ height: `${(d.totalMs / max) * 100}%` }} />
+            </div>
+          ))}
+        </div>
+        <div className="bars-x">{s.days.map((d) => <span key={d.date}>{days > 7 ? Number(d.date.slice(8)) : d.date.slice(5).replace("-", "/")}</span>)}</div>
+      </div>
+      <div className="list" style={{ marginTop: 10, overflowX: "auto" }}>
+        <table className="plain">
+          <thead><tr><th>时间</th><th className="num">时长</th><th className="num">容器准备</th><th>启动</th><th>结果</th></tr></thead>
+          <tbody>{s.recent.map((r) => (
+            <tr key={r.ts}>
+              <td>{formatTime(r.ts)}</td>
+              <td className="num">{dur(r.durationMs)}</td>
+              <td className="num">{dur(r.prepMs)}</td>
+              <td>{r.cold == null ? "—" : r.cold ? "冷" : "热"}</td>
+              <td style={{ color: r.ok ? undefined : "var(--danger)" }} title={r.error ?? undefined}>
+                {r.ok ? "成功" : r.status === 504 ? "超时" : r.status === 499 ? "已取消" : r.status === 0 ? "启动失败" : "出错"}
+              </td>
+            </tr>
+          ))}</tbody>
+        </table>
+      </div>
+      <p className="hint">每次时长 = 从准备容器、复制附件、运行 Python 到取回生成文件的总时间；累计时长是这些时间相加。冷启动是容器原本没在运行、需要先启动的那几次。Cloudflare 按容器在线时间计费，容器在最后一次运行后还会空闲保留约 10 分钟，所以计费时长会比这里的累计时长长。</p>
+    </div>
   );
 }
