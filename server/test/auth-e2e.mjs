@@ -291,6 +291,10 @@ async function main() {
     r = await fetch(BASE + "/auth/logout", { method: "POST", headers: { cookie: cookieBefore, "x-ardelva": "1" } });
     assert.equal(r.status, 200);
     assert.equal((await fetch(BASE + "/api/me", { headers: { cookie: cookieBefore } })).status, 401);
+    // 退出后再登录：带 prompt=login 让 IdP 重新询问账号；默认不带
+    const loc = async (q) => (await fetch(BASE + "/auth/login?return=/" + q, { redirect: "manual" })).headers.get("location") ?? "";
+    assert.match(await loc("&prompt=login"), /[?&]prompt=login/);
+    assert.doesNotMatch(await loc(""), /prompt=/);
     log("logout ok");
 
     log("ALL PASSED");

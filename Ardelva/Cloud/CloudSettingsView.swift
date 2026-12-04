@@ -180,7 +180,7 @@ struct CloudSettingsView: View {
         defer { busy = false }
         message = nil
         do {
-            let token = try await login.login(base: url, fresh: cloud.signedOut)
+            let token = try await login.login(base: url, fresh: cloud.signedOut || CloudSession.explicitlySignedOut)
             cloud.updateCredentials(url: url, token: token)
             await refresh()
             show("已登录" + (me?.email.map { "：\($0)" } ?? ""), ok: true)

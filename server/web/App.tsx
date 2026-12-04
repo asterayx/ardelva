@@ -3,7 +3,6 @@ import { Route, Switch, useLocation } from "wouter";
 import { Menu } from "lucide-react";
 import { API, auth, unauthorized } from "./lib/api";
 import { sync } from "./lib/sync";
-import { useStore } from "./lib/store";
 import { Sidebar } from "./ui/Sidebar";
 import { ChatPage } from "./ui/Chat";
 import { MemoryPage } from "./ui/Memory";
@@ -21,7 +20,7 @@ export function App() {
   useEffect(() => {
     // 有 cookie 会话或旧版令牌时 /api/me 直接成功；否则看服务端支持哪种登录
     void API.health().then((h) => setMode(h.login)).catch(() => undefined);
-    API.me().then(() => setState("in")).catch(() => setState("out"));
+    API.me().then(() => { auth.signedIn(); setState("in"); }).catch(() => setState("out"));
     const off = () => { auth.clear(); sync.stop(); setState("out"); };
     unauthorized.addEventListener("401", off);
     return () => unauthorized.removeEventListener("401", off);
@@ -34,12 +33,12 @@ export function App() {
   }, [state]);
 
   if (state === "checking") return <div className="login" />;
-  if (state === "out") return <Login mode={mode} onDone={() => setState("in")} />;
+  if (state === "out") return <Login mode={mode} onDone={() => { auth.signedIn(); setState("in"); }} />;
   return <Shell onLogout={async () => {
     sync.stop();
     await auth.logout();
-    useStore.setState({ conversations: [], messages: {}, runs: {}, listLoaded: false });
-    setState("out");
+    // 整页重新载入：清掉内存里上一个账号的对话、配置、记忆和图片缓存
+    location.replace("/");
   }} />;
 }
 

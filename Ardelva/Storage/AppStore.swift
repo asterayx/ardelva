@@ -113,6 +113,17 @@ final class AppStore {
         didSave?()
     }
 
+    /// 退出云端账号：清掉本机缓存的云端对话（本机模式的对话不动）
+    func clearCloudConversations() {
+        if settings.cloudMode {
+            conversations = []
+            openConversationID = nil
+        } else {
+            stashedConversations = []
+        }
+        save()
+    }
+
     /// 切换本地 / 云端模式：两边的对话列表分开保存，互不覆盖
     func setCloudMode(_ on: Bool) {
         guard settings.cloudMode != on else { return }

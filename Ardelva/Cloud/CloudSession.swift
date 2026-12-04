@@ -819,6 +819,14 @@ final class CloudSession {
             if let base = configBase {
                 ops = local.ops(since: base)
                 if force && ops.isEmpty { state = try await api.request("GET", "/config", as: CloudConfigResponse.self) }
+            } else if Self.explicitlySignedOut {
+                // 退出后重新登录（可能是另一个账号）：直接采用服务端的配置，不上传本机的配置和密钥
+                let s = try await api.request("GET", "/config", as: CloudConfigResponse.self)
+                applyServerConfig(s, unlessChangedFrom: local)
+                Self.explicitlySignedOut = false
+                lastConfigSync = Date()
+                sendDeviceIfChanged()
+                return
             } else {
                 // 第一次和这个账号同步
                 let s = try await api.request("GET", "/config", as: CloudConfigResponse.self)
@@ -902,7 +910,9 @@ final class CloudSession {
         connection = .failed("登录已失效，请重新登录")
     }
 
-    /// 退出登录：服务端作废这台设备的令牌，本机删除令牌
+    /// 退出登录：服务端作废这台设备的令牌；本机删除令牌、云端对话缓存和下载的云端文件。
+    /// 下次登录时让 IdP 重新询问账号（不沿用浏览器里的登录状态），并直接采用那个账号的配置，
+    /// 不把本机现有的配置和密钥合并上传（否则换账号登录时，上一个账号的配置和密钥会被传到新账号）
     func signOut() async {
         if let api { await api.logout() }
         disconnect()
@@ -910,8 +920,21 @@ final class CloudSession {
         cachedToken = ""
         configBase = nil
         sentSecretHashes = [:]
+        lastDeviceTools = nil
+        speechHints = []
+        lastConfigSync = nil
+        lastError = nil
         signedOut = false
+        Self.explicitlySignedOut = true
+        store.clearCloudConversations()
+        try? FileManager.default.removeItem(at: ExportStore.dir.appendingPathComponent("云端", isDirectory: true))
         if isActive { connection = .failed("请先登录") }
+    }
+
+    /// 用户主动退出过：下次登录要求重新输入账号，第一次同步配置时以服务端为准
+    static var explicitlySignedOut: Bool {
+        get { UserDefaults.standard.bool(forKey: "cloud.explicitlySignedOut") }
+        set { UserDefaults.standard.set(newValue, forKey: "cloud.explicitlySignedOut") }
     }
 
     // MARK: 推送 / 热词 / 文件

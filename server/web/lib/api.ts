@@ -8,6 +8,8 @@ export type { ChatMessage, Conversation, RunRecord, UserConfig, ScheduledTask, S
 export type { PendingCall, Attachment, ToolCall, RunStepLog } from "../../src/protocol";
 
 const TOKEN_KEY = "ardelva.token";
+/// 用户主动退出过：下次登录让 Logto 重新询问账号，而不是沿用浏览器里还在的 Logto 登录状态
+const SIGNED_OUT_KEY = "ardelva.signedOut";
 
 /// 登录方式：通常是 Logto 登录后的 cookie 会话（脚本读不到）；
 /// 服务端没配 OIDC 时退回旧版访问令牌（存在 localStorage，用 Bearer 发送）
@@ -20,12 +22,18 @@ export const auth = {
     // cookie 会话的写操作必须带这个头（服务端据此防跨站请求）
     h.set("x-ardelva", "1");
   },
-  login(returnTo = location.pathname) { location.href = `/auth/login?return=${encodeURIComponent(returnTo)}`; },
+  login(returnTo = location.pathname) {
+    const fresh = localStorage.getItem(SIGNED_OUT_KEY) === "1" ? "&prompt=login" : "";
+    location.href = `/auth/login?return=${encodeURIComponent(returnTo)}${fresh}`;
+  },
+  /// 登录成功后调用：之后的登录恢复默认（沿用 Logto 登录状态）
+  signedIn() { localStorage.removeItem(SIGNED_OUT_KEY); },
   async logout() {
     const h = new Headers();
     this.headers(h);
     await fetch("/auth/logout", { method: "POST", headers: h }).catch(() => undefined);
     this.clear();
+    localStorage.setItem(SIGNED_OUT_KEY, "1");
   },
 };
 
