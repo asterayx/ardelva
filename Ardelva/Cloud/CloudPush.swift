@@ -1,0 +1,61 @@
+import Foundation
+import UIKit
+import UserNotifications
+
+/// 云端模式的推送：任务完成、需要手机处理时，服务端在 App 不在前台时通过 APNs 通知。
+@MainActor
+final class CloudPush {
+    static let shared = CloudPush()
+
+    weak var store: AppStore?
+    weak var cloud: CloudSession?
+    /// APNs 设备令牌（十六进制）
+    private(set) var deviceToken: String?
+    /// 冷启动时点开的推送，等 store 就绪后再打开
+    private var pendingOpen: UUID?
+
+    func attach(store: AppStore, cloud: CloudSession) {
+        self.store = store
+        self.cloud = cloud
+        if let id = pendingOpen {
+            pendingOpen = nil
+            open(id)
+        }
+    }
+
+    /// 开启云端模式时请求通知权限并注册远程推送
+    func requestAuthorizationAndRegister() {
+        Task {
+            _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+            UIApplication.shared.registerForRemoteNotifications()
+        }
+    }
+
+    /// 启动时：已经授权过就直接注册（设备令牌可能会变）
+    func registerIfAuthorized() {
+        Task {
+            let settings = await UNUserNotificationCenter.current().notificationSettings()
+            if settings.authorizationStatus == .notDetermined {
+                _ = try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge])
+            }
+            UIApplication.shared.registerForRemoteNotifications()
+        }
+    }
+
+    func didRegister(token: String) {
+        guard token != deviceToken else { return }
+        deviceToken = token
+        let c = cloud
+        Task { await c?.registerDevice() }
+    }
+
+    /// 点推送：打开对应的对话
+    func open(_ convID: UUID) {
+        guard let store else {
+            pendingOpen = convID
+            return
+        }
+        store.selectedTab = .chats
+        store.openConversationID = convID
+    }
+}

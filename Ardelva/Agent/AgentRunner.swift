@@ -1,0 +1,369 @@
+import Foundation
+import Observation
+
+struct ApprovalRequest: Identifiable {
+    let id = UUID()
+    let toolName: String
+    let detail: String
+    let continuation: CheckedContinuation<Bool, Never>
+    /// 云端模式：这个确认属于哪个对话（任务结束时自动关闭）
+    var convID: UUID? = nil
+}
+
+/// Agent 主循环：调用模型 → 执行工具 → 把结果交回模型 → 直到模型给出最终回复。
+/// 云端模式下主循环在服务端运行，这里只负责发送、停止，状态取自 CloudSession。
+@MainActor
+@Observable
+final class AgentRunner {
+    let store: AppStore
+    let memory: MemoryManager
+    let cloud: CloudSession
+    /// 朗读助理回复（自动朗读、语音对话）
+    @ObservationIgnored weak var tts: TTSPlayer?
+
+    // 本地模式的运行状态
+    private var localRunning = false
+    private var localConversationID: UUID?
+    private var localStatus = ""
+    var pendingApproval: ApprovalRequest?
+
+    /// 本地：是否有任务在跑；云端：是否有任何对话的任务在跑
+    var isRunning: Bool {
+        get { cloud.isActive ? cloud.isAnyRunning : localRunning }
+        set { localRunning = newValue }
+    }
+    var runningConversationID: UUID? {
+        get { cloud.isActive ? cloud.anyRunningConversationID : localConversationID }
+        set { localConversationID = newValue }
+    }
+    var status: String {
+        get {
+            if cloud.isActive { return runningConversationID.map { cloud.status(for: $0) } ?? "" }
+            return localStatus
+        }
+        set { localStatus = newValue }
+    }
+
+    /// 本地模式正在执行（切换模式时不允许）
+    var isLocalBusy: Bool { localRunning }
+
+    /// 这个对话是否有任务在跑
+    func isBusy(in convID: UUID) -> Bool {
+        cloud.isActive ? cloud.isRunning(convID) : (localRunning && localConversationID == convID)
+    }
+
+    func statusText(in convID: UUID) -> String {
+        cloud.isActive ? cloud.status(for: convID) : (localConversationID == convID ? localStatus : "")
+    }
+
+    /// 能否在这个对话里发送：本地同一时间只跑一个任务；
+    /// 云端每个对话可以各跑一个，任务进行中发送的消息会排队插话（只要上一条已经交给服务端）
+    func canSend(in convID: UUID) -> Bool {
+        cloud.isActive ? !cloud.isSending(convID) : !localRunning
+    }
+
+    /// 云端模式下这个对话有任务在跑：发送的消息会作为插话排队
+    func willQueue(in convID: UUID) -> Bool {
+        cloud.isActive && cloud.isRunning(convID)
+    }
+
+    private var task: Task<Void, Never>?
+
+    init(store: AppStore, memory: MemoryManager, cloud: CloudSession) {
+        self.store = store
+        self.memory = memory
+        self.cloud = cloud
+    }
+
+    func send(_ text: String, attachments: [Attachment] = [], in convID: UUID) {
+        if cloud.isActive {
+            // 任务进行中也可以发送（插话），服务端排队到下一步
+            guard !cloud.isSending(convID) else { return }
+            let m = ChatMessage(role: .user, text: text, attachments: attachments.isEmpty ? nil : attachments)
+            store.append(m, to: convID)
+            store.save()
+            cloud.send(m, in: convID)
+            return
+        }
+        guard !localRunning else { return }
+        store.append(ChatMessage(role: .user, text: text,
+                                 attachments: attachments.isEmpty ? nil : attachments), to: convID)
+        isRunning = true
+        runningConversationID = convID
+        task = Task {
+            await self.loop(convID)
+            self.tts?.runEnded(convID: convID)
+            let cancelled = Task.isCancelled
+            self.isRunning = false
+            self.runningConversationID = nil
+            self.status = ""
+            self.store.save()
+            // 后台提取记忆、更新知识库（被中断的轮次不提取）
+            if !cancelled { self.memory.afterTurn(convID) }
+        }
+    }
+
+    /// 取出分享扩展放进来的内容，各建一个对话；最新的一条直接开始处理
+    func importInbox() {
+        let items = Inbox.takeAll()
+        guard !items.isEmpty else { return }
+        var lastID: UUID?
+        for (i, item) in items.enumerated() {
+            let id = store.newConversation()
+            // 云端可以同时处理多个对话，全部直接开始
+            if cloud.isActive || (i == items.count - 1 && !isRunning) {
+                send(item.prompt, attachments: item.attachments, in: id)
+            } else {
+                store.append(ChatMessage(role: .user, text: item.prompt,
+                                         attachments: item.attachments.isEmpty ? nil : item.attachments), to: id)
+                store.append(ChatMessage(role: .assistant, text: "来自分享的内容，回复任意文字即可开始处理。", isNote: true), to: id)
+            }
+            lastID = id
+        }
+        store.save()
+        store.selectedTab = .chats
+        store.openConversationID = lastID
+    }
+
+    /// 停止任务。云端模式停止指定对话（默认正在显示 / 运行的那个）
+    func stop(_ convID: UUID? = nil) {
+        if cloud.isActive {
+            if let id = convID ?? runningConversationID { cloud.cancel(id) }
+            return
+        }
+        task?.cancel()
+        answerApproval(false)
+    }
+
+    func answerApproval(_ ok: Bool) {
+        guard let p = pendingApproval else { return }
+        pendingApproval = nil
+        p.continuation.resume(returning: ok)
+    }
+
+    // MARK: 工具
+
+    /// 本地工具 + 所有启用的 MCP 服务器上的工具
+    func loadTools(_ convID: UUID) async -> [any AgentTool] {
+        var tools = activeTools()
+        let servers = store.mcpServers.filter { $0.enabled && !$0.url.isEmpty }
+        guard !servers.isEmpty else { return tools }
+        status = "连接 MCP 服务器…"
+        let (mcp, errors) = await MCPTool.loadAll(servers)
+        errors.forEach { note($0, convID) }
+        var names = Set(tools.map(\.name))
+        for t in mcp where !names.contains(t.name) {
+            tools.append(t)
+            names.insert(t.name)
+        }
+        return tools
+    }
+
+    func activeTools() -> [any AgentTool] {
+        var tools: [any AgentTool] = BuiltinTools.catalog
+            .filter { !store.settings.disabledBuiltins.contains($0.id) }
+            .flatMap { BuiltinTools.make($0.id, store: store, memory: memory) }
+        var names = Set(tools.map(\.name))
+        for def in store.customTools where def.enabled && !def.name.isEmpty && !names.contains(def.name) {
+            tools.append(CustomHTTPTool(def: def, secret: Keychain.get(def.keychainKey) ?? ""))
+            names.insert(def.name)
+        }
+        return tools
+    }
+
+    // MARK: 主循环
+
+    private func note(_ text: String, _ convID: UUID) {
+        store.append(ChatMessage(role: .assistant, text: text, isNote: true), to: convID)
+    }
+
+    private func loop(_ convID: UUID) async {
+        guard let provider = store.currentProvider else {
+            note("请先在 设置 > 模型服务 中添加服务商。", convID)
+            return
+        }
+        guard !provider.model.isEmpty else {
+            note("服务商「\(provider.name)」还没有填写模型 ID。", convID)
+            return
+        }
+        let client = LLMFactory.client(for: provider, apiKey: Keychain.get(provider.keychainKey) ?? "")
+        status = "回忆中…"
+        // 记忆检索和 MCP 连接同时进行
+        let query = recallQuery(convID)
+        let mem = memory
+        async let recalled = mem.recall(convID: convID, query: query)
+        let tools = await loadTools(convID)
+        let recall = await recalled
+        if Task.isCancelled { return }
+        let specs = tools.map(\.spec)
+
+        for _ in 0..<max(1, store.settings.maxSteps) {
+            if Task.isCancelled { return }
+            status = "思考中…"
+            let system = SystemPrompt.build(store: store, tools: tools, recall: recall)
+            let history = Self.prepare(store.messages(convID))
+
+            let placeholder = ChatMessage(role: .assistant, sourceFormat: provider.format)
+            let msgID = placeholder.id
+            store.append(placeholder, to: convID)
+
+            let result: LLMResult
+            do {
+                result = try await client.complete(system: system, messages: history, tools: specs) { delta in
+                    await MainActor.run {
+                        self.store.update(msgID, in: convID) { m in
+                            switch delta {
+                            case .text(let t): m.text += t
+                            case .reasoning(let r): m.reasoning = (m.reasoning ?? "") + r
+                            }
+                        }
+                        if case .text(let t) = delta {
+                            self.tts?.replyDelta(convID: convID, messageID: msgID, text: t)
+                        }
+                    }
+                }
+            } catch {
+                let cancelled = Task.isCancelled || error is CancellationError || (error as? URLError)?.code == .cancelled
+                // 中断时保留已经输出的部分文字（不再保留原始 blocks，下次按普通文本回传）
+                if store.messages(convID).first(where: { $0.id == msgID })?.text.isEmpty ?? true {
+                    store.removeMessage(msgID, in: convID)
+                } else {
+                    store.update(msgID, in: convID) { $0.sourceFormat = nil; $0.anthropicContent = nil }
+                }
+                if !cancelled { note("请求失败：\(error.localizedDescription)", convID) }
+                return
+            }
+
+            store.update(msgID, in: convID) { m in
+                m.text = result.text
+                m.reasoning = result.reasoning.isEmpty ? nil : result.reasoning
+                m.toolCalls = result.toolCalls
+                m.anthropicContent = result.rawAnthropicContent
+                m.sourceFormat = provider.format
+            }
+            tts?.replyFinished(convID: convID, messageID: msgID, fullText: result.text, createdAt: Date())
+            if let n = result.notice { note(n, convID) }
+
+            if result.stopReason == "refusal" { return }
+            // 服务端工具（如 web_search）长时间运行时会返回 pause_turn，原样回传即可继续
+            if result.stopReason == "pause_turn" { continue }
+            if result.toolCalls.isEmpty { return }
+
+            for call in result.toolCalls {
+                if Task.isCancelled { return }
+                status = "调用工具 \(call.name)…"
+                let (output, isError, files) = await execute(call, tools: tools)
+                store.append(ChatMessage(role: .tool, text: output, toolCallId: call.id,
+                                         toolName: call.name, isError: isError,
+                                         files: files.isEmpty ? nil : files), to: convID)
+            }
+            store.save()
+        }
+        note("已达到最大步数（\(store.settings.maxSteps)），任务暂停。可以回复“继续”。", convID)
+    }
+
+    /// 检索用的查询：用户最新一句（含附件名）加上助理上一句的开头，帮助理解「它」「那个」之类的指代
+    private func recallQuery(_ convID: UUID) -> String {
+        let msgs = store.messages(convID).filter { m in
+            !m.isNote && (m.role == .user || m.role == .assistant) && (!m.text.isEmpty || m.attachments != nil)
+        }
+        guard let lastUser = msgs.last(where: { $0.role == .user }) else { return "" }
+        var q = lastUser.text
+        if let atts = lastUser.attachments, !atts.isEmpty { q += "\n附件：" + atts.map(\.filename).joined(separator: "、") }
+        if let prev = msgs.last(where: { $0.role == .assistant && $0.createdAt < lastUser.createdAt }) {
+            q = "（上一轮助理说：\(prev.text.prefix(200))）\n" + q
+        }
+        return q
+    }
+
+    private func execute(_ call: ToolCall, tools: [any AgentTool]) async -> (String, Bool, [OutputFile]) {
+        guard let tool = tools.first(where: { $0.name == call.name }) else {
+            return ("未知工具：\(call.name)", true, [])
+        }
+        guard let args = JSONText.object(call.arguments) else {
+            return ("INVALID_JSON：工具参数不是合法的 JSON，请重新生成完整参数。收到：\(call.arguments.prefix(500))", true, [])
+        }
+        if store.settings.confirmAllTools || tool.needsApproval(args) {
+            let ok = await requestApproval(tool: call.name, detail: JSONText.pretty(call.arguments))
+            if !ok { return ("用户拒绝了这次操作。", true, []) }
+        }
+        do {
+            let out = try await tool.runDetailed(args)
+            return (TextUtil.truncate(out.text), false, out.files)
+        } catch {
+            return ("执行出错：\(error.localizedDescription)", true, [])
+        }
+    }
+
+    /// 云端的确认请求、手机端工具确认：复用同一个确认框，一次只弹一个
+    func askApproval(tool: String, detail: String, convID: UUID?) async -> Bool {
+        while pendingApproval != nil {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+        return await withCheckedContinuation { cont in
+            pendingApproval = ApprovalRequest(toolName: tool, detail: detail, continuation: cont, convID: convID)
+        }
+    }
+
+    private func requestApproval(tool: String, detail: String) async -> Bool {
+        if Task.isCancelled { return false }
+        status = "等待你的确认…"
+        return await withCheckedContinuation { cont in
+            pendingApproval = ApprovalRequest(toolName: tool, detail: detail, continuation: cont)
+        }
+    }
+
+    /// 整理历史：去掉界面提示；保证每个工具调用后面都紧跟对应结果（被中断的补一条“已取消”）。
+    static func prepare(_ msgs: [ChatMessage]) -> [ChatMessage] {
+        let list = msgs.filter { !$0.isNote }
+        var out: [ChatMessage] = []
+        var i = 0
+        while i < list.count {
+            let m = list[i]
+            i += 1
+            if m.role == .tool { continue } // 孤立的工具结果
+            if m.role == .assistant && m.text.isEmpty && m.toolCalls.isEmpty && m.anthropicContent == nil { continue }
+            out.append(m)
+            guard m.role == .assistant, !m.toolCalls.isEmpty else { continue }
+            var results: [ChatMessage] = []
+            while i < list.count && list[i].role == .tool {
+                results.append(list[i])
+                i += 1
+            }
+            for call in m.toolCalls {
+                if let r = results.first(where: { $0.toolCallId == call.id }) {
+                    out.append(r)
+                } else {
+                    out.append(ChatMessage(role: .tool, text: "工具调用已取消，未执行。",
+                                           toolCallId: call.id, toolName: call.name, isError: true))
+                }
+            }
+        }
+        return out
+    }
+}
+
+enum SystemPrompt {
+    @MainActor
+    static func build(store: AppStore, tools: [any AgentTool], recall: Recall = Recall()) -> String {
+        var s = """
+        你是 Ardelva，运行在用户 iPhone 上的个人助理 agent，帮助用户完成日常任务：查询信息、安排日程、管理提醒、调用各种在线服务等。
+
+        工作方式：
+        - 需要实时或外部信息时，主动使用工具获取，不要编造。
+        - 一个任务需要多步时，依次调用工具直到完成，然后用简洁的中文总结结果。
+        - 涉及时间的请求，用本地时间理解“今天/明天/下周”等说法。
+        - 信息不足且无法通过工具获得时，再向用户提问。
+        - 系统会在每轮对话后自动整理记忆；用户明确要求记住、修改或忘掉某事时，用 memory_save / memory_update / memory_delete。
+        - 用户要 Word、Excel、PPT、PDF 等文件时，用 create_file 生成，文件会直接显示在对话里，回复中简要说明即可，不必重复全文。
+        - 涉及“附近”“到某地多久”等位置问题时，先用定位和地图工具获取真实信息。
+
+        当前本地时间：\(DateParse.display(Date()))（时区 \(TimeZone.current.identifier)）
+        """
+        if tools.isEmpty { s += "\n\n当前没有启用任何工具。" }
+        s += MemoryManager.promptSection(recall)
+        let custom = store.settings.systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !custom.isEmpty { s += "\n\n用户的额外指令：\n\(custom)" }
+        return s
+    }
+}

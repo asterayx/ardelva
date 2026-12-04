@@ -1,0 +1,691 @@
+// 记忆系统测试：node:sqlite 模拟 SqlStorage，本地 HTTP 服务模拟 /embeddings 和 /rerank，complete() 返回预设的 JSON。
+// 运行：npx tsx --test test/memory.test.ts
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { MemoryService, recallQuery, parseOps, parseTerms, chunkText, KeywordScorer, type MemoryItem } from "../src/memory";
+import { retryConfig } from "../src/memory/http";
+import { RerankClient } from "../src/memory/retrieval";
+import { consolidateSystem, docSummarySystem, chunkContextSystem, extractSystem, vocabSystem } from "../src/memory/prompts";
+import { emptyConfig, type Attachment, type ChatMessage, type UserConfig } from "../src/types";
+import type { ToolContext } from "../src/tool";
+import { fakeSql, startMockServer, type MockServer } from "./memory-helpers";
+
+let mock: MockServer;
+before(async () => {
+  mock = await startMockServer();
+  retryConfig.baseDelayMs = 10;
+});
+after(async () => { await mock.close(); });
+
+// MARK: 测试环境
+
+function baseConfig(url: string): UserConfig {
+  const c = emptyConfig();
+  c.providers = [{
+    id: "P1", name: "自建", format: "openai", baseURL: `${url}/v1/chat/completions`, model: "qwen", maxTokens: 4096,
+    stream: true, extraHeaders: "", anthropicVersion: "", authStyle: "bearer", thinkingSummary: false, effort: "",
+    refusalFallback: false, serverWebSearch: false,
+  }];
+  c.selectedProviderID = "P1";
+  c.services = [
+    { id: "S-SPEECH", name: "Apple", kind: "appleSpeech", baseURL: "", model: "", language: "", extraHeaders: "" },
+    { id: "E1", name: "向量", kind: "openaiEmbedding", baseURL: `${url}/v1/`, model: "qwen3-emb", language: "", extraHeaders: "X-Test: 1" },
+    { id: "R1", name: "重排", kind: "rerankAPI", baseURL: `${url}/v1/rerank`, model: "qwen3-rerank", language: "", extraHeaders: "" },
+  ];
+  c.activeServiceIDs = {};
+  return c;
+}
+
+type Complete = (system: string, user: string) => string | Promise<string>;
+
+function harness(opts: { config?: (c: UserConfig) => void } = {}) {
+  const sql = fakeSql();
+  const config = baseConfig(mock.url);
+  opts.config?.(config);
+  const secrets: Record<string, string> = { "provider.P1": "pk-123" };
+  const notes: { convId: string | null; text: string }[] = [];
+  const texts = new Map<string, string>();
+  const calls: { system: string; user: string }[] = [];
+  let changed = 0;
+  const h = {
+    sql, config, secrets, notes, texts, calls,
+    get changed() { return changed; },
+    complete: ((s: string) => (s === vocabSystem ? '{"terms":[]}' : '{"operations":[]}')) as Complete,
+    svc: null as unknown as MemoryService,
+  };
+  h.svc = new MemoryService({
+    sql,
+    config: () => config,
+    secret: async (k) => secrets[k] ?? "",
+    complete: async (system, user) => { calls.push({ system, user }); return h.complete(system, user); },
+    readText: async (k) => texts.get(k) ?? null,
+    note: (convId, text) => { notes.push({ convId, text }); },
+    changed: () => { changed++; },
+    timeZone: () => "Asia/Shanghai",
+  });
+  h.svc.init();
+  return h;
+}
+
+let t0 = Date.now() - 100000;
+function msg(role: "user" | "assistant", text: string, extra: Partial<ChatMessage> = {}): ChatMessage {
+  return {
+    id: crypto.randomUUID().toUpperCase(), role, text, toolCalls: [], isError: false, isNote: false,
+    createdAt: (t0 += 1000), ...extra,
+  };
+}
+
+const snapshot = (h: ReturnType<typeof harness>) => h.svc.snapshot();
+const memByContent = (h: ReturnType<typeof harness>, s: string): MemoryItem | undefined =>
+  snapshot(h).memories.find((m) => m.content.includes(s));
+
+async function http(h: ReturnType<typeof harness>, method: string, sub: string, body?: unknown) {
+  const req = new Request(`http://x/api/memory${sub}`, {
+    method, body: body === undefined ? undefined : JSON.stringify(body),
+    headers: body === undefined ? undefined : { "Content-Type": "application/json" },
+  });
+  const res = await h.svc.handleHTTP(req, sub);
+  return { status: res.status, body: (await res.json()) as any };
+}
+
+// MARK: 纯函数
+
+test("parseOps 容忍代码块、过滤非法 op、修正类别", () => {
+  const ops = parseOps('好的：\n```json\n{"operations":[{"op":"ADD","content":" 用户喜欢猫 ","category":"宠物","core":true},'
+    + '{"op":"merge","id":"x"},{"op":"delete","id":"ab12","reason":"过期"}]}\n```');
+  assert.deepEqual(ops, [
+    { op: "add", id: null, content: "用户喜欢猫", category: "其他", core: true, reason: null },
+    { op: "delete", id: "ab12", content: null, category: null, core: null, reason: "过期" },
+  ]);
+  assert.equal(parseOps("没有 JSON"), null);
+  assert.deepEqual(parseOps('{"operations":[]}'), []);
+});
+
+test("parseTerms 去重、去空、限长", () => {
+  const terms = parseTerms('```json\n{"terms":["张三","Ardelva","ardelva","  ","小米",42,"一二三四五六七八九十一二三四五六七八九十一"]}\n```');
+  assert.deepEqual(terms, ["张三", "Ardelva", "小米"]);
+  assert.equal(parseTerms("{}"), null);
+});
+
+test("chunkText 按段落切块并重叠", () => {
+  const para = (n: number, ch: string) => ch.repeat(n);
+  const text = [para(500, "甲"), para(500, "乙"), para(500, "丙"), para(2600, "丁")].join("\n");
+  const cs = chunkText(text);
+  assert.ok(cs.length >= 4, `chunks=${cs.length}`);
+  for (const c of cs) assert.ok([...c].length <= 1200 + 2, `chunk too long: ${[...c].length}`);
+  // 相邻块有重叠
+  assert.ok(cs[1].startsWith("乙".repeat(10)) || cs[1].includes("甲"));
+  assert.deepEqual(chunkText("短文"), ["短文"]);
+});
+
+test("KeywordScorer 中文二元组 + IDF", () => {
+  assert.deepEqual(KeywordScorer.tokens("我爱Swift编程!"), ["我", "我爱", "swift", "编", "编程"]);
+  const s = KeywordScorer.scores("女儿小米", ["用户的女儿叫小米", "用户喜欢咖啡", "小米手机"]);
+  assert.ok(s[0] > s[2] && s[2] > s[1] && s[1] === 0);
+});
+
+test("recallQuery 带上一轮助理的话和附件名", () => {
+  const ms = [msg("user", "你好"), msg("assistant", "你好，我是助理"), msg("assistant", "提示", { isNote: true }),
+    msg("user", "看看这个", { attachments: [{ id: "a", kind: "pdf", filename: "合同.pdf", mimeType: "application/pdf" }] })];
+  assert.equal(recallQuery(ms), "（上一轮助理说：你好，我是助理）\n看看这个\n附件：合同.pdf");
+});
+
+// MARK: 提取 / 修改记录 / 撤销
+
+test("每轮对话后提取：add → update/delete → 撤销", async () => {
+  const h = harness();
+  const conv = "CONV-1";
+  h.complete = (s) => s === extractSystem ? JSON.stringify({ operations: [
+    { op: "add", content: "用户名叫张三", category: "个人信息", core: true },
+    { op: "add", content: "用户住在杭州西湖区", category: "个人信息" },
+  ] }) : '{"operations":[]}';
+  const m1 = [msg("user", "我叫张三，住在杭州西湖区"), msg("assistant", "好的，记住了")];
+  await h.svc.afterTurn(conv, m1);
+  let snap = snapshot(h);
+  assert.equal(snap.memories.length, 2);
+  const name = memByContent(h, "张三")!;
+  const city = memByContent(h, "杭州")!;
+  assert.equal(name.core, true);
+  assert.equal(city.core, false);
+  assert.equal(name.category, "个人信息");
+  assert.equal(name.sourceConv, conv);
+  assert.match(name.id, /^[0-9a-f]{8}$/);
+  assert.equal(h.notes.length, 1);
+  assert.equal(h.notes[0].convId, conv);
+  assert.match(h.notes[0].text, /^已更新记忆：新增「用户名叫张三」；新增「用户住在杭州西湖区」（可在 设置 > 记忆 > 修改记录 中撤销）$/);
+  const extractInput = h.calls.find((c) => c.system === extractSystem)!.user;
+  assert.match(extractInput, /^当前时间：\d{4}-\d\d-\d\d \d\d:\d\d 周./);
+  assert.match(extractInput, /## 已有的相关记忆\n（无）/);
+  assert.match(extractInput, /## 最近一轮对话\n用户：我叫张三，住在杭州西湖区\n助理：好的，记住了$/);
+  const logs1 = h.svc.logs();
+  assert.equal(logs1.length, 2);
+  assert.equal(logs1[0].batch, logs1[1].batch);
+  assert.equal(logs1[0].note, `从对话「我叫张三，住在杭州西湖区」中提取`);
+  assert.equal(logs1[0].action, "add");
+  // 对话片段也已入库
+  assert.equal(snap.conversationChunks, 1);
+
+  // 第二轮：搬家 + 删除名字
+  h.calls.length = 0;
+  h.complete = (s, u) => {
+    if (s !== extractSystem) return '{"operations":[]}';
+    assert.ok(u.includes(`[${name.id}]（个人信息，核心，更新于 `), "已有记忆应带 id");
+    assert.ok(u.includes(`[${city.id}]`));
+    assert.ok(u.includes("## 之前的对话（仅作上下文）\n用户：我叫张三，住在杭州西湖区\n助理：好的，记住了"));
+    return JSON.stringify({ operations: [
+      { op: "update", id: city.id, content: "用户住在上海浦东" },
+      { op: "delete", id: name.id, reason: "用户要求忘掉" },
+      { op: "update", id: "nonexist", content: "x" },
+    ] });
+  };
+  const m2 = [...m1, msg("user", "我从杭州搬到上海浦东了，另外别记我的名字"), msg("assistant", "好的")];
+  await h.svc.afterTurn(conv, m2, "搬家");
+  assert.equal(snapshot(h).lastError, null);
+  snap = snapshot(h);
+  assert.deepEqual(snap.memories.map((m) => m.content), ["用户住在上海浦东"]);
+  assert.equal(snap.memories[0].id, city.id);
+  assert.match(h.notes[1].text, /修改「用户住在杭州西湖区」→「用户住在上海浦东」；删除「用户名叫张三」/);
+  const logs2 = h.svc.logs();
+  assert.equal(logs2.length, 4);
+  assert.equal(logs2[0].action, "delete");
+  assert.equal(logs2[0].note, "从对话「搬家」中提取：用户要求忘掉");
+  assert.equal(logs2[1].action, "update");
+  assert.equal(logs2[1].before?.content, "用户住在杭州西湖区");
+  assert.equal(logs2[1].after?.content, "用户住在上海浦东");
+
+  // 撤销第二批：恢复原样
+  const r = await http(h, "POST", "/undo", { batch: logs2[0].batch });
+  assert.equal(r.status, 200);
+  assert.deepEqual(snapshot(h).memories.map((m) => m.content).sort(), ["用户住在杭州西湖区", "用户名叫张三"].sort());
+  assert.ok(memByContent(h, "张三")!.core);
+  assert.ok(h.svc.logs().filter((l) => l.batch === logs2[0].batch).every((l) => l.undone));
+  // 撤销后向量也补上了
+  assert.equal(snapshot(h).indexed, "4/4"); // 2 条记忆 + 2 段对话
+  // 撤销第一批：全部删除
+  await h.svc.undo(logs1[0].batch);
+  assert.equal(snapshot(h).memories.length, 0);
+});
+
+test("autoMemory 关闭时不提取；重复内容不新增", async () => {
+  const h = harness({ config: (c) => { c.settings.memoryAuto = false; } });
+  await h.svc.afterTurn("C", [msg("user", "记住我喜欢猫"), msg("assistant", "好")]);
+  assert.equal(h.calls.filter((c) => c.system === extractSystem).length, 0);
+  assert.ok(await h.svc.add("用户喜欢猫", "偏好"));
+  assert.equal(await h.svc.add("用户喜欢猫", "偏好").then((m) => m?.content), "用户喜欢猫");
+  assert.equal(snapshot(h).memories.length, 1);
+});
+
+test("confirmMemory：待确认 → 确认 / 拒绝", async () => {
+  const h = harness({ config: (c) => { c.settings.memoryConfirm = true; } });
+  h.complete = (s) => s === extractSystem ? JSON.stringify({ operations: [
+    { op: "add", content: "用户下周五去北京出差", category: "计划日程" },
+    { op: "add", content: "用户喜欢靠窗的座位", category: "偏好" },
+  ] }) : '{"operations":[]}';
+  await h.svc.afterTurn("C2", [msg("user", "下周五去北京出差，帮我订靠窗"), msg("assistant", "好的")]);
+  assert.equal(snapshot(h).memories.length, 0);
+  const pending = snapshot(h).pending;
+  assert.equal(pending.length, 2);
+  assert.equal(pending[0].convID, "C2");
+  assert.equal(pending[0].detail, "新增：用户下周五去北京出差");
+  assert.equal(h.notes[0].text, "有 2 条记忆等待确认，到 设置 > 记忆 中查看。");
+
+  const ok = await http(h, "POST", `/pending/${pending[0].id}/approve`);
+  assert.equal(ok.status, 200);
+  const rej = await http(h, "POST", `/pending/${pending[1].id}/reject`);
+  assert.equal(rej.status, 200);
+  assert.equal((await http(h, "POST", `/pending/${pending[1].id}/reject`)).status, 404);
+  const snap = snapshot(h);
+  assert.equal(snap.pending.length, 0);
+  assert.deepEqual(snap.memories.map((m) => m.content), ["用户下周五去北京出差"]);
+  assert.equal(h.svc.logs()[0].note, "确认后保存");
+  assert.equal(h.svc.logs()[0].batch, pending[0].batch);
+});
+
+test("核心资料最多 20 条", async () => {
+  const h = harness();
+  const distinct = (i: number) => Array.from({ length: 6 }, (_, k) => String.fromCodePoint(0x4e00 + i * 97 + k * 13)).join("");
+  const ops = Array.from({ length: 25 }, (_, i) => ({ op: "add", content: `核心事实${i}：${distinct(i)}`, core: true }));
+  await h.svc.apply(ops, undefined, null, "测试");
+  const mems = snapshot(h).memories;
+  assert.equal(mems.length, 25);
+  assert.equal(mems.filter((m) => m.core).length, 20);
+  // 已满时 update 设为核心不生效，取消一个后可以
+  const nonCore = mems.find((m) => !m.core)!;
+  assert.equal(await h.svc.update(nonCore.id, null, null, true), false);
+  const core = mems.find((m) => m.core)!;
+  assert.equal(await h.svc.update(core.id, null, null, false), true);
+  assert.equal(await h.svc.update(nonCore.id, null, null, true), true);
+  assert.equal(snapshot(h).memories.filter((m) => m.core).length, 20);
+  // 核心资料总在 recall 里
+  const r = await h.svc.recall("X", "随便问问");
+  assert.equal(r.core.length, 20);
+  assert.ok(h.svc.promptSection(r).startsWith("\n\n## 关于用户的核心资料\n- ["));
+});
+
+// MARK: 检索
+
+const FACTS = [
+  ["用户住在杭州西湖区", "个人信息"],
+  ["用户喜欢喝美式咖啡，不加糖", "偏好"],
+  ["用户的女儿叫小米，今年五岁", "人际关系"],
+  ["用户在一家芯片公司做软件工程师", "工作"],
+  ["用户对花生过敏", "健康"],
+  ["用户每天早上六点跑步", "习惯"],
+];
+
+async function seed(h: ReturnType<typeof harness>) {
+  for (const [c, cat] of FACTS) await h.svc.add(c, cat);
+  await h.svc.add("用户名叫李雷", "个人信息", true);
+}
+
+test("混合检索 + 重排：召回相关记忆，按阈值过滤", async () => {
+  const h = harness();
+  await seed(h);
+  assert.equal(snapshot(h).indexed, "7/7");
+  const r = await h.svc.recall("C", "我女儿小米最近喜欢什么");
+  assert.equal(r.degraded, null);
+  assert.equal(r.core.length, 1);
+  assert.ok(r.memories.length >= 1);
+  assert.equal(r.memories[0].item.content, "用户的女儿叫小米，今年五岁");
+  assert.ok(!r.memories.some((m) => m.item.content.includes("花生")), "重排分数低于 0.1 的不要");
+  assert.ok(!r.memories.some((m) => m.item.core), "核心资料不重复出现在相关记忆里");
+  const s = h.svc.promptSection(r);
+  assert.ok(s.includes("## 关于用户的核心资料\n- ["));
+  assert.ok(s.includes("## 可能相关的记忆（按相关度排序）\n- ["));
+  assert.ok(s.includes("）用户的女儿叫小米，今年五岁"));
+  assert.ok(s.endsWith("需要更多信息时可以用 memory_search。"));
+  // 鉴权：服务没有 Key，借用同主机服务商的 Key；附加头部也带上
+  assert.equal(mock.state.embedCalls.at(-1)!.auth, "Bearer pk-123");
+  assert.equal(mock.state.rerankCalls.at(-1)!.auth, "Bearer pk-123");
+  assert.equal(mock.state.rerankCalls.at(-1)!.query, "我女儿小米最近喜欢什么");
+  h.secrets["service.E1"] = "sk-own";
+  await h.svc.search("咖啡");
+  assert.equal(mock.state.embedCalls.at(-1)!.auth, "Bearer sk-own");
+  // 没有重排服务时用融合分数
+  h.config.services = h.config.services.filter((s) => s.kind !== "rerankAPI");
+  const r2 = await h.svc.recall("C", "芯片公司的工作");
+  assert.equal(r2.memories[0].item.content, "用户在一家芯片公司做软件工程师");
+  assert.ok(r2.memories[0].score > 0 && r2.memories[0].score < 0.05);
+});
+
+test("向量服务不可用时退回关键词检索；重排失败也降级", async () => {
+  const h = harness();
+  await seed(h);
+  mock.state.embedDown = true;
+  mock.state.rerankDown = true;
+  try {
+    const { hits, degraded } = await h.svc.search("花生过敏要注意什么");
+    assert.match(degraded!, /^向量服务不可用，已退回关键词检索（HTTP 503/);
+    assert.match(degraded!, /；重排服务不可用（HTTP 500/);
+    assert.equal(hits[0].memory?.content, "用户对花生过敏");
+    assert.equal(hits[0].vector, -1);
+    assert.ok(hits[0].keyword > 0);
+    assert.equal(hits[0].rerank, null);
+    // 不可用期间新增的记忆没有向量，之后补上
+    await h.svc.add("用户养了一只橘猫", "其他");
+    assert.equal(snapshot(h).indexed, "7/8");
+  } finally {
+    mock.state.embedDown = false;
+    mock.state.rerankDown = false;
+  }
+  await h.svc.ensureEmbeddings();
+  assert.equal(snapshot(h).indexed, "8/8");
+
+  // 完全没配置向量服务
+  const h2 = harness({ config: (c) => { c.services = c.services.filter((s) => s.kind !== "openaiEmbedding"); } });
+  await seed(h2);
+  const r = await h2.svc.recall("C", "跑步");
+  assert.equal(r.degraded, "未配置向量服务，只用关键词检索");
+  assert.equal(r.memories[0].item.content, "用户每天早上六点跑步");
+  // 地址连不上（网络错误）
+  const h3 = harness({ config: (c) => { c.services.find((s) => s.id === "E1")!.baseURL = "http://127.0.0.1:1/v1"; } });
+  await seed(h3);
+  const r3 = await h3.svc.search("咖啡");
+  assert.match(r3.degraded!, /向量服务不可用，已退回关键词检索（网络错误/);
+  assert.equal(r3.hits[0].memory?.content, "用户喜欢喝美式咖啡，不加糖");
+});
+
+test("429/5xx 重试一次", async () => {
+  const h = harness();
+  mock.state.embedFailOnce = true;
+  const n = mock.state.embedCalls.length;
+  await h.svc.add("用户喜欢爵士乐", "偏好");
+  assert.equal(snapshot(h).indexed, "1/1");
+  assert.equal(mock.state.embedCalls.length, n + 1);
+});
+
+test("Qwen 模板、MRL 截断、向量签名变化后重建", async () => {
+  const h = harness();
+  await seed(h);
+  const blobLen = () => {
+    const r = h.sql.exec<{ n: number }>("SELECT length(embedding) AS n FROM memories LIMIT 1").one();
+    return r.n;
+  };
+  assert.equal(blobLen(), 256 * 4);
+  const before = mock.state.embedCalls.length;
+  // 改维度 → 签名变化 → 所有向量失效并重算
+  h.config.services.find((s) => s.id === "E1")!.dimensions = 64;
+  h.config.services.forEach((s) => { s.qwenTemplate = true; });
+  assert.equal(snapshot(h).indexed, "0/7");
+  await h.svc.idle();
+  assert.equal(snapshot(h).indexed, "7/7");
+  assert.equal(blobLen(), 64 * 4);
+  assert.equal(h.sql.exec<{ s: string }>("SELECT embed_sig AS s FROM memories LIMIT 1").one().s, "qwen3-emb@64");
+  // 文档不加指令
+  assert.ok(!mock.state.embedCalls[before].input[0].startsWith("Instruct:"));
+  // 查询加指令
+  const r = await h.svc.recall("C", "咖啡口味");
+  const q = mock.state.embedCalls.at(-1)!.input[0];
+  assert.ok(q.startsWith("Instruct: Given a user's message to a personal assistant, retrieve"));
+  assert.ok(q.endsWith("\nQuery:咖啡口味"));
+  const rc = mock.state.rerankCalls.at(-1)!;
+  assert.ok(rc.query.startsWith(RerankClient.prefix + "<Instruct>: " + RerankClient.instruction + "\n<Query>: 咖啡口味\n"));
+  assert.ok(rc.documents.every((d) => d.startsWith("<Document>: ") && d.endsWith(RerankClient.suffix)));
+  assert.equal(r.memories[0].item.content, "用户喜欢喝美式咖啡，不加糖");
+  // rebuild 接口
+  const n = mock.state.embedCalls.length;
+  assert.equal((await http(h, "POST", "/rebuild")).status, 202);
+  await h.svc.idle();
+  assert.ok(mock.state.embedCalls.length > n);
+  assert.equal(snapshot(h).indexed, "7/7");
+});
+
+// MARK: 知识库
+
+const DOC = [
+  "Ardelva 项目季度报告",
+  "第一部分：财务。" + "本季度营收为一千二百万元，同比增长百分之三十，毛利率保持稳定。".repeat(18),
+  "第二部分：研发。" + "研发团队完成了语音识别模块的重构，识别准确率提升明显。".repeat(18),
+  "第三部分：招聘。" + "下季度计划招聘五名后端工程师和两名设计师，预算已经批准。".repeat(18),
+].join("\n");
+
+test("对话片段和文档入库（上下文增强），检索文档片段", async () => {
+  const h = harness();
+  h.texts.set("r2/text/att1", DOC);
+  let ctxCalls = 0;
+  h.complete = (s, u) => {
+    if (s === docSummarySystem) { assert.ok(u.startsWith("文档：季度报告.txt\n\n")); return "这是 Ardelva 项目的季度报告。"; }
+    if (s === chunkContextSystem) {
+      ctxCalls++;
+      assert.ok(u.includes("文档概要：这是 Ardelva 项目的季度报告。"));
+      return `  这一段属于季度报告的${u.includes("招聘") ? "招聘计划" : "其他部分"}。  `;
+    }
+    return '{"operations":[]}';
+  };
+  const att: Attachment = { id: "att1", kind: "text", filename: "季度报告.txt", mimeType: "text/plain", textKey: "r2/text/att1" };
+  const img: Attachment = { id: "img1", kind: "image", filename: "a.jpg", mimeType: "image/jpeg", textKey: "nope" };
+  const user = msg("user", "帮我看看这份报告", { attachments: [att, img] });
+  await h.svc.afterTurn("CONV-D", [user, msg("assistant", "报告显示营收增长三成。"), msg("assistant", "已记住", { isNote: true })]);
+  const snap = snapshot(h);
+  assert.equal(snap.conversationChunks, 1);
+  assert.equal(snap.documents.length, 1);
+  const doc = snap.documents[0];
+  assert.equal(doc.id, "att1");
+  assert.equal(doc.title, "季度报告.txt");
+  assert.ok(doc.chunks >= 2);
+  assert.equal(ctxCalls, doc.chunks);
+  const total = 1 + doc.chunks;
+  assert.equal(snap.indexed, `${total}/${total}`);
+
+  // 对话片段内容
+  const conv = await h.svc.search("帮我看看这份报告", { scope: "conversations" });
+  assert.equal(conv.hits[0].chunk?.id, user.id);
+  assert.equal(conv.hits[0].chunk?.content, "用户：帮我看看这份报告（附件：季度报告.txt、a.jpg）\n助理：报告显示营收增长三成。");
+  assert.equal(conv.hits[0].chunk?.title, "对话「帮我看看这份报告」");
+
+  // 文档片段：带上下文说明
+  const d = await h.svc.search("下季度招聘几个后端工程师", { scope: "documents", limit: 3 });
+  assert.ok(d.hits[0].chunk?.content.includes("招聘"));
+  assert.equal(d.hits[0].chunk?.context, "这一段属于季度报告的招聘计划。");
+  assert.ok(d.hits[0].text.startsWith("季度报告.txt\n这一段属于季度报告的招聘计划。\n"));
+
+  // recall：同一对话的对话片段不带，文档片段带
+  const r = await h.svc.recall("CONV-D", "下季度招聘计划是什么");
+  assert.ok(r.chunks.length >= 1);
+  assert.ok(r.chunks.every((c) => !(c.chunk.source === "conversation" && c.chunk.convID === "CONV-D")));
+  assert.ok(h.svc.promptSection(r).includes("来源：文档「季度报告.txt」，"));
+  const r2 = await h.svc.recall("OTHER", "这份报告 营收增长");
+  assert.ok(r2.chunks.some((c) => c.chunk.source === "conversation"));
+  assert.ok(h.svc.promptSection(r2).includes("来源：对话「帮我看看这份报告」，"));
+
+  // 同一附件不重复入库
+  const n = ctxCalls;
+  await h.svc.afterTurn("CONV-D", [user, msg("assistant", "好")]);
+  assert.equal(ctxCalls, n);
+  assert.equal(snapshot(h).documents[0].chunks, doc.chunks);
+
+  // 删除对话：只删对话片段
+  h.svc.forgetConversation("CONV-D");
+  await h.svc.idle();
+  assert.equal(snapshot(h).conversationChunks, 0);
+  assert.equal(snapshot(h).documents.length, 1);
+  // 删除文档
+  assert.equal((await http(h, "DELETE", "/documents/att1")).status, 200);
+  assert.equal(snapshot(h).documents.length, 0);
+  assert.equal(snapshot(h).indexed, "—");
+});
+
+test("indexConversations / contextualDocs 关闭", async () => {
+  const h = harness({ config: (c) => { c.settings.memoryIndexConversations = false; c.settings.memoryContextualDocs = false; } });
+  h.texts.set("k", DOC);
+  await h.svc.afterTurn("C", [msg("user", "看看", { attachments: [{ id: "A", kind: "pdf", filename: "r.pdf", mimeType: "application/pdf", textKey: "k" }] }), msg("assistant", "好")]);
+  assert.equal(snapshot(h).conversationChunks, 0);
+  assert.ok(snapshot(h).documents[0].chunks >= 2);
+  assert.equal(h.calls.filter((c) => c.system === chunkContextSystem || c.system === docSummarySystem).length, 0);
+  // 太短的文档不入库
+  h.texts.set("short", "很短的文字");
+  await h.svc.queueDocument({ id: "B", filename: "s.txt", textKey: "short" });
+  assert.equal(snapshot(h).documents.length, 1);
+});
+
+test("backfillConversations 把历史对话逐轮入库", async () => {
+  const h = harness();
+  assert.equal(h.svc.needsConversationBackfill(), true);
+  await h.svc.backfillConversations([{ id: "H1", title: "旧对话", messages: [
+    msg("user", "第一问"), msg("assistant", "第一答"), msg("user", "第二问"), msg("assistant", "第二答"),
+  ] }]);
+  assert.equal(snapshot(h).conversationChunks, 2);
+  assert.equal(h.svc.needsConversationBackfill(), false);
+  const r = await h.svc.search("第二问", { scope: "conversations" });
+  assert.equal(r.hits[0].chunk?.content, "用户：第二问\n助理：第二答");
+});
+
+// MARK: 定期整理 / 热词
+
+test("每日整理：合并重复、20 小时内不重复整理；顺便生成热词", async () => {
+  const h = harness();
+  const items = Array.from({ length: 11 }, (_, i) => `用户的第${i}个习惯：${String.fromCodePoint(0x4e00 + i * 211)}${String.fromCodePoint(0x4e80 + i * 131)}${String.fromCodePoint(0x5000 + i * 71)}`);
+  for (const c of items) await h.svc.add(c, "习惯");
+  await h.svc.add("用户喜欢咖啡", "偏好");
+  const mems = snapshot(h).memories;
+  const a = mems.find((m) => m.content === items[0])!;
+  const b = mems.find((m) => m.content === items[1])!;
+  h.complete = (s, u) => {
+    if (s === consolidateSystem) {
+      assert.ok(u.includes("## 当前的核心资料（供参考）"));
+      assert.ok(u.includes("## 待整理的记忆\n["));
+      return JSON.stringify({ operations: [
+        { op: "update", id: a.id, content: "用户的两个习惯合并" },
+        { op: "delete", id: b.id, reason: "重复" },
+      ] });
+    }
+    if (s === vocabSystem) return '{"terms":["李雷","Ardelva"]}';
+    return '{"operations":[]}';
+  };
+  await h.svc.consolidateIfDue();
+  await h.svc.idle();
+  const consolidateCalls = h.calls.filter((c) => c.system === consolidateSystem).length;
+  assert.equal(consolidateCalls, 2); // 两个类别各一组
+  const snap = snapshot(h);
+  assert.equal(snap.memories.length, 11);
+  assert.ok(snap.memories.some((m) => m.content === "用户的两个习惯合并"));
+  assert.ok(!snap.memories.some((m) => m.id === b.id));
+  assert.equal(snap.status, "整理完成：2 处修改");
+  assert.ok(snap.lastConsolidation! > Date.now() - 5000);
+  assert.ok(h.svc.logs().slice(0, 2).every((l) => l.note.startsWith("定期整理")));
+  assert.deepEqual(snap.vocabulary, ["李雷", "Ardelva"]);
+  // 再调用一次：不到 20 小时，不整理；热词刚生成，也不刷新
+  await h.svc.consolidateIfDue();
+  await h.svc.idle();
+  assert.equal(h.calls.filter((c) => c.system === consolidateSystem).length, consolidateCalls);
+  assert.equal(h.calls.filter((c) => c.system === vocabSystem).length, 1);
+  // 关闭每日整理时不整理
+  const h2 = harness({ config: (c) => { c.settings.memoryDailyConsolidate = false; c.settings.speechMemoryHints = false; } });
+  for (const c of items) await h2.svc.add(c, "习惯");
+  await h2.svc.consolidateIfDue();
+  assert.equal(h2.calls.length, 0);
+});
+
+test("语音热词：解析、合并自定义词、5 条变化后刷新", async () => {
+  const h = harness({ config: (c) => { c.settings.speechCustomWords = "OpenAI，张三; Qwen\n"; } });
+  h.complete = (s) => s === vocabSystem ? '```json\n{"terms":["张三","Ardelva","小米"]}\n```' : '{"operations":[]}';
+  await seed(h);
+  await h.svc.refreshVocabularyIfNeeded();
+  assert.deepEqual(h.svc.vocabulary(), ["张三", "Ardelva", "小米"]);
+  assert.deepEqual(h.svc.speechHints(), ["OpenAI", "张三", "Qwen", "Ardelva", "小米"]);
+  assert.deepEqual(h.svc.speechHints(2), ["OpenAI", "张三"]);
+  const vocabInput = h.calls.find((c) => c.system === vocabSystem)!.user;
+  assert.ok(vocabInput.startsWith("用户名叫李雷\n"), "核心资料在前");
+  // 没有变化：不刷新
+  await h.svc.refreshVocabularyIfNeeded();
+  assert.equal(h.calls.filter((c) => c.system === vocabSystem).length, 1);
+  // 5 条变化：刷新
+  await new Promise((r) => setTimeout(r, 5));
+  for (let i = 0; i < 5; i++) await h.svc.add(`用户认识第${i}位朋友${String.fromCodePoint(0x6000 + i * 301)}${String.fromCodePoint(0x6100 + i * 17)}`, "人际关系");
+  h.complete = (s) => s === vocabSystem ? "无法解析" : '{"operations":[]}';
+  await h.svc.refreshVocabularyIfNeeded();
+  assert.equal(h.calls.filter((c) => c.system === vocabSystem).length, 2);
+  assert.equal(snapshot(h).lastError, "生成语音热词失败：模型输出无法解析");
+  assert.deepEqual(h.svc.vocabulary(), ["张三", "Ardelva", "小米"]);
+  // 关闭后不给热词
+  h.config.settings.speechMemoryHints = false;
+  assert.deepEqual(h.svc.speechHints(), []);
+  // 热词持久化：新的服务实例从数据库读出
+  const svc2 = new MemoryService({
+    sql: h.sql, config: () => h.config, secret: async () => "", complete: async () => "", readText: async () => null,
+    note: () => {}, changed: () => {}, timeZone: () => "UTC",
+  });
+  svc2.init();
+  assert.deepEqual(svc2.vocabulary(), ["张三", "Ardelva", "小米"]);
+  assert.equal(svc2.snapshot().memories.length, 12);
+});
+
+// MARK: 工具
+
+test("memory_* 工具", async () => {
+  const h = harness();
+  await seed(h);
+  const tools = h.svc.tools();
+  assert.deepEqual(tools.map((t) => t.name), ["memory_search", "memory_save", "memory_update", "memory_delete"]);
+  assert.ok(tools.every((t) => t.where === "server"));
+  const ctx = { convId: "CT" } as unknown as ToolContext;
+  const run = (name: string, args: Record<string, unknown>) => tools.find((t) => t.name === name)!.run!(args, ctx);
+  const saved = await run("memory_save", { content: "用户的车是蓝色的特斯拉", category: "其他" });
+  const id = /id: ([0-9a-f]{8})/.exec(saved.text)![1];
+  assert.equal(h.svc.getMemory(id)?.sourceConv, "CT");
+  // 与 iOS 一致：完全相同的内容返回已有的那条；几乎相同（向量相似度 > 0.95）的不保存
+  assert.equal((await run("memory_save", { content: "用户的车是蓝色的特斯拉" })).text, `已记住（id: ${id}）`);
+  assert.equal((await run("memory_save", { content: "用户的车是蓝色的特斯拉。" })).text, "已有相同的记忆，没有重复保存。");
+  const found = await run("memory_search", { query: "特斯拉是什么颜色", scope: "memories", limit: "3" });
+  assert.match(found.text, /^\n1\. \[记忆\] \[[0-9a-f]{8}\]（其他，更新于 \d{4}-\d\d-\d\d）用户的车是蓝色的特斯拉\n   相关度：\d\.\d\d/);
+  assert.equal((await run("memory_update", { id, content: "用户的车是白色的特斯拉" })).text, "已修改");
+  assert.equal((await run("memory_update", { id, content: "用户的车是白色的特斯拉" })).text, "没有找到该记忆，或者内容没有变化");
+  assert.equal((await run("memory_delete", { id })).text, "已删除");
+  assert.equal((await run("memory_delete", { id })).text, "没有找到该记忆");
+  assert.equal((await run("memory_search", { query: "火星基地" })).text, "没有找到相关内容。");
+  await assert.rejects(() => run("memory_search", { query: "" }), /query 为空/);
+});
+
+// MARK: HTTP
+
+test("HTTP 接口", async () => {
+  const h = harness();
+  // 新增
+  let r = await http(h, "POST", "", { content: "  用户是素食者 ", category: "健康", core: true });
+  assert.equal(r.status, 200);
+  const item = r.body as MemoryItem;
+  assert.equal(item.content, "用户是素食者");
+  assert.equal(item.category, "健康");
+  assert.equal(item.core, true);
+  assert.equal(typeof item.created, "number");
+  assert.equal((await http(h, "POST", "", { content: "" })).status, 400);
+  r = await http(h, "POST", "", { content: "用户会说日语", category: "不存在的类别" });
+  assert.equal(r.body.category, "其他");
+  // 列表
+  r = await http(h, "GET", "");
+  assert.equal(r.status, 200);
+  assert.deepEqual(Object.keys(r.body).sort(),
+    ["conversationChunks", "documents", "indexed", "lastConsolidation", "lastError", "memories", "pending", "status", "vocabulary"]);
+  assert.equal(r.body.memories.length, 2);
+  assert.equal(r.body.indexed, "2/2");
+  // 修改
+  r = await http(h, "PATCH", `/${item.id}`, { content: "用户是严格的素食者", core: false });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.content, "用户是严格的素食者");
+  assert.equal(r.body.core, false);
+  assert.ok(r.body.updated >= item.updated);
+  assert.equal((await http(h, "PATCH", "/nope0000", { content: "x" })).status, 404);
+  // 记录与撤销
+  r = await http(h, "GET", "/logs");
+  assert.equal(r.body.length, 3);
+  assert.equal(r.body[0].action, "update");
+  assert.equal(r.body[0].note, "手动修改");
+  assert.equal(r.body[0].before.content, "用户是素食者");
+  assert.equal(typeof r.body[0].seq, "number");
+  assert.equal((await http(h, "POST", "/undo", { batch: r.body[0].batch })).status, 200);
+  assert.equal(h.svc.getMemory(item.id)?.content, "用户是素食者");
+  assert.equal(h.svc.getMemory(item.id)?.core, true);
+  assert.equal((await http(h, "POST", "/undo", {})).status, 400);
+  // 搜索
+  r = await http(h, "POST", "/search", { query: "日语", scope: "memories", limit: 5 });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.degraded, null);
+  assert.equal(r.body.hits[0].kind, "memory");
+  assert.equal(r.body.hits[0].memory.content, "用户会说日语");
+  assert.equal(r.body.hits[0].id, `m:${r.body.hits[0].memory.id}`);
+  for (const k of ["text", "vector", "keyword", "fused", "rerank", "score"]) assert.ok(k in r.body.hits[0], k);
+  // 文档
+  h.texts.set("doc-key", DOC);
+  r = await http(h, "POST", "/documents", { attachmentId: "AT9", filename: "报告.md", textKey: "doc-key" });
+  assert.equal(r.status, 202);
+  await h.svc.idle();
+  r = await http(h, "GET", "");
+  assert.equal(r.body.documents[0].id, "AT9");
+  assert.equal(r.body.documents[0].title, "报告.md");
+  r = await http(h, "POST", "/search", { query: "招聘后端工程师", scope: "knowledge" });
+  assert.equal(r.body.hits[0].kind, "chunk");
+  assert.equal(r.body.hits[0].chunk.sourceID, "AT9");
+  assert.equal(r.body.hits[0].chunk.source, "document");
+  r = await http(h, "POST", "/search", { query: "招聘后端工程师", scope: "memories" });
+  assert.ok(r.body.hits.every((x: any) => x.kind === "memory"));
+  r = await http(h, "POST", "/documents", { attachmentId: "AT8", filename: "b.md", textKey: "doc-key", wait: true });
+  assert.equal(r.status, 200);
+  assert.equal(r.body.document.id, "AT8");
+  assert.equal((await http(h, "DELETE", "/documents/AT8")).status, 200);
+  // 整理 / 热词
+  h.complete = (s) => s === vocabSystem ? '{"terms":["日语"]}' : '{"operations":[]}';
+  assert.equal((await http(h, "POST", "/vocabulary/refresh")).status, 202);
+  assert.equal((await http(h, "POST", "/consolidate")).status, 202);
+  await h.svc.idle();
+  assert.deepEqual((await http(h, "GET", "")).body.vocabulary, ["日语"]);
+  assert.equal(h.calls.filter((c) => c.system === consolidateSystem).length, 2);
+  // 删除
+  assert.equal((await http(h, "DELETE", `/${item.id}`)).status, 200);
+  assert.equal((await http(h, "DELETE", `/${item.id}`)).status, 404);
+  // 清空
+  assert.equal((await http(h, "POST", "/wipe", { memories: false, knowledge: true })).status, 200);
+  r = await http(h, "GET", "");
+  assert.equal(r.body.documents.length, 0);
+  assert.equal(r.body.memories.length, 1);
+  await http(h, "POST", "/wipe", { memories: true, knowledge: false });
+  r = await http(h, "GET", "");
+  assert.equal(r.body.memories.length, 0);
+  assert.deepEqual(r.body.vocabulary, []);
+  assert.equal((await http(h, "GET", "/logs")).body.length, 0);
+  // 未知路由
+  r = await http(h, "GET", "/what/is/this");
+  assert.equal(r.status, 404);
+  assert.ok(r.body.error);
+  assert.equal((await http(h, "PUT", "")).status, 404);
+  assert.ok(h.changed > 0);
+});

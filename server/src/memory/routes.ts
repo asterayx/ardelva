@@ -1,0 +1,138 @@
+import { MEMORY_CATEGORIES, type SearchScope } from "./model";
+import type { MemoryService } from "./service";
+
+// /api/memory 下的 HTTP 接口，subpath 是 "/api/memory" 之后的部分
+
+const json = (data: unknown, status = 200): Response =>
+  new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json; charset=utf-8" } });
+
+const notFound = (msg = "not found") => json({ error: msg }, 404);
+const bad = (msg: string) => json({ error: msg }, 400);
+
+async function body(req: Request): Promise<Record<string, unknown>> {
+  const text = await req.text();
+  if (!text.trim()) return {};
+  const obj = JSON.parse(text);
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) throw new Error("请求体必须是 JSON 对象");
+  return obj as Record<string, unknown>;
+}
+
+const category = (v: unknown): string | undefined =>
+  typeof v === "string" ? (MEMORY_CATEGORIES.includes(v) ? v : "其他") : undefined;
+
+export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath: string): Promise<Response> {
+  const method = req.method.toUpperCase();
+  const path = (subpath || "").replace(/\/+$/, "");
+  const seg = path.split("/").filter((s) => s).map((s) => decodeURIComponent(s));
+
+  let b: Record<string, unknown> = {};
+  if (method === "POST" || method === "PATCH" || method === "PUT") {
+    try {
+      b = await body(req);
+    } catch (e) {
+      return bad(`请求体不是合法的 JSON：${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  try {
+    // GET "" / POST ""
+    if (seg.length === 0) {
+      if (method === "GET") return json(svc.snapshot());
+      if (method === "POST") {
+        const content = typeof b.content === "string" ? b.content.trim() : "";
+        if (!content) return bad("content 为空");
+        const m = await svc.add(content, category(b.category) ?? "其他", b.core === true);
+        return m ? json(m) : json({ error: "已有几乎相同的记忆，没有重复保存" }, 409);
+      }
+      return notFound();
+    }
+
+    const [head, a1, a2] = seg;
+
+    if (head === "logs" && seg.length === 1 && method === "GET") {
+      const url = new URL(req.url, "http://x");
+      const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 300, 1), 1000);
+      return json(svc.logs(limit));
+    }
+
+    if (head === "undo" && seg.length === 1 && method === "POST") {
+      if (typeof b.batch !== "string" || !b.batch) return bad("batch 为空");
+      const n = await svc.undo(b.batch);
+      return json({ ok: true, undone: n });
+    }
+
+    if (head === "pending" && seg.length === 3 && method === "POST") {
+      if (a2 === "approve") return (await svc.approve(a1)) ? json({ ok: true }) : notFound("没有这条待确认的记忆");
+      if (a2 === "reject") return svc.reject(a1) ? json({ ok: true }) : notFound("没有这条待确认的记忆");
+      return notFound();
+    }
+
+    if (head === "search" && seg.length === 1 && method === "POST") {
+      const query = typeof b.query === "string" ? b.query.trim() : "";
+      if (!query) return bad("query 为空");
+      const scopes: SearchScope[] = ["all", "memories", "knowledge", "conversations", "documents"];
+      const scope = scopes.find((s) => s === b.scope) ?? "all";
+      const limit = Math.min(Math.max(Math.trunc(typeof b.limit === "number" ? b.limit : 20), 1), 100);
+      return json(await svc.search(query, { scope, limit }));
+    }
+
+    if (seg.length === 1 && method === "POST") {
+      switch (head) {
+        case "rebuild": void svc.rebuildIndex(); return json({ ok: true, queued: true }, 202);
+        case "consolidate": void svc.consolidate(); return json({ ok: true, queued: true }, 202);
+        case "wipe":
+          svc.wipe(b.memories === true, b.knowledge === true);
+          return json({ ok: true });
+      }
+    }
+
+    if (head === "vocabulary" && a1 === "refresh" && seg.length === 2 && method === "POST") {
+      void svc.refreshVocabulary();
+      return json({ ok: true, queued: true }, 202);
+    }
+
+    if (head === "documents") {
+      if (seg.length === 1 && method === "POST") {
+        const attachmentId = typeof b.attachmentId === "string" ? b.attachmentId : "";
+        const textKey = typeof b.textKey === "string" ? b.textKey : "";
+        if (!attachmentId || !textKey) return bad("attachmentId 和 textKey 不能为空");
+        const filename = typeof b.filename === "string" && b.filename ? b.filename : "文档";
+        const convId = typeof b.convId === "string" && b.convId ? b.convId : null;
+        const job = svc.queueDocument({ id: attachmentId, filename, textKey }, convId);
+        if (b.wait === true) {
+          await job;
+          return json({ ok: true, queued: false, document: svc.documents().find((d) => d.id === attachmentId) ?? null });
+        }
+        return json({ ok: true, queued: true }, 202);
+      }
+      if (seg.length === 2 && method === "DELETE") {
+        svc.deleteDocument(a1);
+        return json({ ok: true });
+      }
+      return notFound();
+    }
+
+    // /:id
+    if (seg.length === 1) {
+      const id = head;
+      if (method === "PATCH") {
+        if (!svc.getMemory(id)) return notFound("没有这条记忆");
+        const content = typeof b.content === "string" && b.content.trim() ? b.content.trim() : null;
+        const core = typeof b.core === "boolean" ? b.core : null;
+        await svc.update(id, content, category(b.category) ?? null, core);
+        const m = svc.getMemory(id);
+        return m ? json(m) : notFound("没有这条记忆");
+      }
+      if (method === "DELETE") {
+        return (await svc.delete(id)) ? json({ ok: true }) : notFound("没有这条记忆");
+      }
+      if (method === "GET") {
+        const m = svc.getMemory(id);
+        return m ? json(m) : notFound("没有这条记忆");
+      }
+    }
+    return notFound();
+  } catch (e) {
+    return json({ error: e instanceof Error ? e.message : String(e) }, 500);
+  }
+}

@@ -1,0 +1,540 @@
+import SwiftUI
+import AVFoundation
+
+// MARK: - 设置
+
+struct SettingsView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(MemoryManager.self) private var memory
+    @Environment(CloudSession.self) private var cloud
+    @AppStorage(ReadingFont.storageKey) private var readingFont: ReadingFont = .serif
+
+    var body: some View {
+        @Bindable var store = store
+        Form {
+            Section {
+                NavigationLink {
+                    CloudSettingsView()
+                } label: {
+                    Label {
+                        LabeledContent("云端 Agent", value: cloud.isActive ? cloud.connection.label : "关闭")
+                    } icon: {
+                        Image(systemName: "cloud")
+                    }
+                }
+                if cloud.isActive {
+                    NavigationLink { ScheduledTasksView() } label: {
+                        Label("定时任务", systemImage: "alarm")
+                    }
+                    NavigationLink { RunStatsView() } label: {
+                        Label("运行统计", systemImage: "chart.bar")
+                    }
+                }
+            } footer: {
+                Text("开启云端模式后，任务在你的服务器上运行，锁屏也不会中断；日历、提醒、定位等手机上的操作在需要时由手机执行。").appFont(.footnote)
+            }
+            Section {
+                NavigationLink {
+                    ProviderListView()
+                } label: {
+                    LabeledContent("当前服务商", value: store.currentProvider?.name ?? "未设置")
+                }
+            } header: {
+                Text("模型服务").appFont(.footnote)
+            }
+            Section {
+                ForEach(ServiceCategory.allCases) { c in
+                    NavigationLink {
+                        ServiceListView(category: c)
+                    } label: {
+                        Label {
+                            LabeledContent(c.title, value: store.activeService(c)?.name ?? "未设置")
+                        } icon: {
+                            Image(systemName: c.icon)
+                        }
+                    }
+                }
+            } header: {
+                Text("外部服务").appFont(.footnote)
+            } footer: {
+                Text("每类可以保存多个服务，轻点选择当前使用的。").appFont(.footnote)
+            }
+            Section {
+                TextEditor(text: $store.settings.systemPrompt)
+                    .frame(minHeight: 100)
+            } header: {
+                Text("自定义指令").appFont(.footnote)
+            } footer: {
+                Text("会附加到系统提示词中，例如你的称呼、所在城市、回答风格等。").appFont(.footnote)
+            }
+            Section {
+                Stepper("单次任务最大步数：\(store.settings.maxSteps)", value: $store.settings.maxSteps, in: 1...100)
+                Toggle("每次调用工具前都确认", isOn: $store.settings.confirmAllTools)
+            } header: {
+                Text("Agent").appFont(.footnote)
+            }
+            Section {
+                Picker("回复正文", selection: $readingFont) {
+                    ForEach(ReadingFont.allCases) { Text($0.label).tag($0) }
+                }
+                MarkdownView("**Ardelva** 会把回复排成适合阅读的样子：标题、列表、表格、`代码`和公式 $e^{i\\pi}+1=0$ 都能正确显示。")
+                    .padding(.vertical, 6)
+            } header: {
+                Text("阅读").appFont(.footnote)
+            } footer: {
+                Text("界面使用 Noto Sans，中文对应 Noto Sans SC；回复正文可选 Noto Serif（中文 Noto Serif SC）。字号跟随系统的「文字大小」设置。").appFont(.footnote)
+            }
+            Section {
+                Toggle("自动朗读回复", isOn: Binding(get: { store.settings.autoReadReplies },
+                                                set: { store.settings.ttsAutoRead = $0 }))
+            } header: {
+                Text("朗读").appFont(.footnote)
+            } footer: {
+                Text("打开后，正在查看的对话里助理的回复会边生成边读出来。声音在「外部服务 > 朗读」中选择；长按任意回复也可以选「朗读」。").appFont(.footnote)
+            }
+            Section {
+                NavigationLink { MemoryView() } label: {
+                    LabeledContent("记忆", value: "\(memory.memories.count) 条")
+                }
+            } header: {
+                Text("记忆").appFont(.footnote)
+            }
+        }
+        .navigationTitle("设置")
+        .onDisappear { store.save() }
+    }
+}
+
+// MARK: - 服务商列表
+
+struct ProviderListView: View {
+    @Environment(AppStore.self) private var store
+    @State private var editing: Provider?
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(store.providers) { p in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(p.name)
+                            Text("\(p.format.shortLabel) · \(p.model.isEmpty ? "未设置模型" : p.model)")
+                                .appFont(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if p.id == store.currentProvider?.id {
+                            Image(systemName: "checkmark").foregroundStyle(.tint)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        store.selectedProviderID = p.id
+                        store.save()
+                    }
+                    .swipeActions {
+                        Button("删除", role: .destructive) { store.deleteProvider(p.id) }
+                        Button("编辑") { editing = p }.tint(.blue)
+                    }
+                }
+            } footer: {
+                Text("轻点选择当前使用的服务商，左滑编辑或删除。右上角 + 可从模板添加：任何兼容 OpenAI 或 Anthropic 格式的服务都可以接入。").appFont(.footnote)
+            }
+        }
+        .navigationTitle("模型服务")
+        .toolbar {
+            Menu {
+                ForEach(Provider.presets, id: \.name) { preset in
+                    Button(preset.name) { editing = preset }
+                }
+            } label: {
+                Image(systemName: "plus")
+            }
+        }
+        .sheet(item: $editing) { p in
+            NavigationStack { ProviderEditView(original: p) }
+        }
+    }
+}
+
+// MARK: - 编辑服务商
+
+struct ProviderEditView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: Provider
+    @State private var apiKey: String
+    @State private var models: [String] = []
+    @State private var loadingModels = false
+    @State private var message: String?
+
+    init(original: Provider) {
+        _draft = State(initialValue: original)
+        _apiKey = State(initialValue: Keychain.get(original.keychainKey) ?? "")
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("名称", text: $draft.name)
+                Picker("接口格式", selection: $draft.format) {
+                    ForEach(APIFormat.allCases) { Text($0.label).tag($0) }
+                }
+                TextField("Base URL", text: $draft.baseURL)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                SecureField("API Key", text: $apiKey)
+            } header: {
+                Text("基本").appFont(.footnote)
+            }
+
+            Section {
+                TextField("模型 ID", text: $draft.model)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button {
+                    Task { await fetchModels() }
+                } label: {
+                    if loadingModels { ProgressView() } else { Text("从服务器获取模型列表") }
+                }
+                if !models.isEmpty {
+                    Picker("选择模型", selection: $draft.model) {
+                        ForEach(models, id: \.self) { Text($0).tag($0) }
+                    }
+                }
+                Stepper("max_tokens：\(draft.maxTokens)", value: $draft.maxTokens, in: 1024...128000, step: 1024)
+                Toggle("流式输出", isOn: $draft.stream)
+                Toggle("模型支持图片输入", isOn: Binding(get: { draft.supportsVision },
+                                                    set: { draft.visionInput = $0 }))
+            } header: {
+                Text("模型").appFont(.footnote)
+            } footer: {
+                if let message { Text(message) } else {
+                    Text("关闭图片输入后，照片和扫描件只发送 OCR 识别出的文字。Word / Excel / PPT / PDF 始终在手机上转成文字发送。")
+                }
+            }
+
+            if draft.format == .anthropic {
+                Section {
+                    TextField("anthropic-version", text: $draft.anthropicVersion)
+                        .textInputAutocapitalization(.never)
+                    Picker("认证方式", selection: $draft.authStyle) {
+                        Text("x-api-key").tag(AnthropicAuthStyle.xApiKey)
+                        Text("Authorization: Bearer").tag(AnthropicAuthStyle.bearer)
+                    }
+                    Toggle("显示思考摘要（adaptive thinking）", isOn: $draft.thinkingSummary)
+                    Picker("effort", selection: $draft.effort) {
+                        Text("默认").tag("")
+                        ForEach(["low", "medium", "high", "xhigh", "max"], id: \.self) { Text($0).tag($0) }
+                    }
+                    Toggle("拒答时自动回退模型（仅官方 API）", isOn: $draft.refusalFallback)
+                    Toggle("服务端网页搜索 web_search", isOn: $draft.serverWebSearch)
+                } header: {
+                    Text("Anthropic 选项").appFont(.footnote)
+                } footer: {
+                    Text("第三方 Anthropic 兼容服务或旧模型可能不支持思考摘要、effort、web_search 等参数，若报 400 错误请关闭。").appFont(.footnote)
+                }
+            }
+
+            Section {
+                TextEditor(text: $draft.extraHeaders)
+                    .appFont(.caption, .mono)
+                    .frame(minHeight: 60)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            } header: {
+                Text("额外请求头").appFont(.footnote)
+            } footer: {
+                Text("每行一个，格式：Header-Name: value。例如 OpenRouter 的 HTTP-Referer。").appFont(.footnote)
+            }
+        }
+        .navigationTitle(draft.name.isEmpty ? "服务商" : draft.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("保存") {
+                    store.upsertProvider(draft, apiKey: apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
+                    dismiss()
+                }
+            }
+        }
+    }
+
+    private func fetchModels() async {
+        loadingModels = true
+        defer { loadingModels = false }
+        do {
+            models = try await ModelLister.list(draft, key: apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
+            message = "获取到 \(models.count) 个模型（连接正常）"
+            if draft.model.isEmpty, let first = models.first { draft.model = first }
+        } catch {
+            message = "获取失败：\(error.localizedDescription)"
+        }
+    }
+}
+
+// MARK: - 语音识别 / 网页搜索服务
+
+struct ServiceListView: View {
+    let category: ServiceCategory
+    @Environment(AppStore.self) private var store
+    @State private var editing: ServiceConfig?
+
+    var body: some View {
+        List {
+            Section {
+                ForEach(store.servicesOf(category)) { svc in
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(svc.name)
+                            Text(svc.model.isEmpty ? svc.kind.label : "\(svc.kind.label) · \(svc.model)")
+                                .appFont(.caption).foregroundStyle(.secondary)
+                        }
+                        Spacer()
+                        if svc.id == store.activeService(category)?.id {
+                            Image(systemName: "checkmark").foregroundStyle(.tint)
+                        }
+                    }
+                    .contentShape(Rectangle())
+                    .onTapGesture { store.setActiveService(svc) }
+                    .swipeActions {
+                        Button("删除", role: .destructive) { store.deleteService(svc.id) }
+                        Button("编辑") { editing = svc }.tint(.blue)
+                    }
+                }
+            } footer: {
+                Text(footer).appFont(.footnote)
+            }
+        }
+        .overlay {
+            if store.servicesOf(category).isEmpty {
+                ContentUnavailableView("还没有\(category.title)服务", systemImage: "plus.circle",
+                                       description: Text("点右上角 + 从模板添加"))
+            }
+        }
+        .navigationTitle(category.title)
+        .toolbar {
+            Menu {
+                ForEach(ServiceConfig.presets(for: category), id: \.name) { preset in
+                    Button(preset.name) { editing = preset }
+                }
+            } label: {
+                Image(systemName: "plus")
+            }
+        }
+        .sheet(item: $editing) { svc in
+            NavigationStack { ServiceEditView(original: svc) }
+        }
+    }
+
+    private var footer: String {
+        switch category {
+        case .speech: return "Apple 系统识别免费且边说边出字；云端服务录完后上传，通常更准，尤其是中英混说和专业词汇。"
+        case .search: return "助理通过 search_web 工具搜索；保存多个时，助理也可以指定用哪一个。"
+        case .extract: return "助理通过 fetch_webpage 读取网页。本机提取免费；遇到需要 JavaScript 的页面或反爬网站时，换用 Jina、Firecrawl 等服务效果更好。"
+        case .maps: return "用于搜索附近地点和查询地址。当前位置始终由手机定位获取；路程时间始终用 Apple 地图计算。"
+        case .embedding: return "把记忆、对话和文档变成向量，用于语义检索。更换后到 设置 > 记忆 > 记忆设置 中重建索引。"
+        case .rerank: return "对检索出的候选内容精排，决定最终放进对话的是哪几条。不配置也能用，但准确度会下降。"
+        case .tts: return "用于朗读回复和语音对话。Apple 系统朗读免费、不联网；OpenAI 兼容服务声音更自然，逐句请求音频。"
+        }
+    }
+}
+
+struct ServiceEditView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(TTSPlayer.self) private var tts
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: ServiceConfig
+    @State private var key: String
+    @State private var testing = false
+    @State private var testQuery = ""
+    @State private var testResult: String?
+
+    init(original: ServiceConfig) {
+        _draft = State(initialValue: original)
+        _key = State(initialValue: Keychain.get(original.keychainKey) ?? "")
+    }
+
+    private var kinds: [ServiceKind] { ServiceKind.allCases.filter { $0.category == draft.kind.category } }
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("名称", text: $draft.name)
+                Picker("类型", selection: $draft.kind) {
+                    ForEach(kinds) { Text($0.label).tag($0) }
+                }
+                if draft.kind.usesBaseURL {
+                    TextField("Base URL", text: $draft.baseURL)
+                        .keyboardType(.URL)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+                if draft.kind.acceptsKey {
+                    SecureField(draft.kind.needsKey ? "API Key" : "API Key（可选）", text: $key)
+                }
+                if draft.kind.usesModel {
+                    TextField("模型", text: $draft.model)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+                if draft.kind.category == .embedding {
+                    Stepper(value: Binding(get: { draft.dimensions ?? 0 }, set: { draft.dimensions = $0 == 0 ? nil : $0 }),
+                            in: 0...4096, step: 256) {
+                        LabeledContent("保留维度", value: (draft.dimensions ?? 0) == 0 ? "不截断" : "\(draft.dimensions!)")
+                    }
+                }
+                if draft.kind.category == .embedding || draft.kind.category == .rerank {
+                    Toggle("套用 Qwen3 检索指令模板", isOn: Binding(get: { draft.qwenTemplate ?? false },
+                                                               set: { draft.qwenTemplate = $0 }))
+                }
+                if draft.kind.usesLanguage {
+                    TextField("语言（留空自动）", text: $draft.language)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+                if draft.kind.usesVoice {
+                    TextField("声音（voice），例如 alloy", text: Binding(get: { draft.voice ?? "" },
+                                                                    set: { draft.voice = $0 }))
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                }
+                if draft.kind == .appleTTS {
+                    Picker("声音", selection: $draft.model) {
+                        Text("自动").tag("")
+                        ForEach(appleVoices, id: \.identifier) { v in
+                            Text(Self.voiceLabel(v)).tag(v.identifier)
+                        }
+                    }
+                }
+            } footer: {
+                Text(draft.kind.hint).appFont(.footnote)
+            }
+
+            if draft.kind.acceptsKey {
+                Section {
+                    TextEditor(text: $draft.extraHeaders)
+                        .appFont(.caption, .mono)
+                        .frame(minHeight: 50)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } header: {
+                    Text("额外请求头（每行 Header: value）").appFont(.footnote)
+                }
+            }
+
+            if draft.kind.category != .speech {
+                Section {
+                    TextField(testPlaceholder, text: $testQuery)
+                        .textInputAutocapitalization(.never)
+                    Button {
+                        Task { await testSearch() }
+                    } label: {
+                        if testing { ProgressView() } else { Text(draft.kind.category == .tts ? "试听" : "测试") }
+                    }
+                    .disabled(testing || (testQuery.isEmpty && draft.kind.category != .tts))
+                    if draft.kind.category == .tts && tts.isSpeaking {
+                        Button("停止朗读", role: .destructive) { tts.stop() }
+                    }
+                    if let testResult {
+                        Text(testResult).appFont(.caption).textSelection(.enabled)
+                    }
+                } header: {
+                    Text("测试").appFont(.footnote)
+                }
+            }
+        }
+        .navigationTitle(draft.name.isEmpty ? draft.kind.category.title : draft.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("保存") {
+                    store.upsertService(draft, key: key.trimmingCharacters(in: .whitespacesAndNewlines))
+                    dismiss()
+                }
+                .disabled(draft.name.isEmpty)
+            }
+        }
+    }
+
+    /// Apple 系统朗读可选的声音：按填写的语言筛选，没填时列出中文和英文
+    private var appleVoices: [AVSpeechSynthesisVoice] {
+        let lang = draft.language.trimmingCharacters(in: .whitespaces).lowercased()
+        let prefixes: [String]
+        if lang.isEmpty {
+            prefixes = ["zh", "en"]
+        } else {
+            prefixes = [String(lang.split(whereSeparator: { $0 == "-" || $0 == "_" }).first ?? Substring(lang))]
+        }
+        return AVSpeechSynthesisVoice.speechVoices()
+            .filter { v in prefixes.contains { v.language.lowercased().hasPrefix($0) } }
+            .sorted { ($0.language, $0.name) < ($1.language, $1.name) }
+    }
+
+    static func voiceLabel(_ v: AVSpeechSynthesisVoice) -> String {
+        var s = "\(v.name)（\(v.language)）"
+        switch v.quality {
+        case .enhanced: s += " · 增强"
+        case .premium: s += " · 高级"
+        default: break
+        }
+        return s
+    }
+
+    private var testPlaceholder: String {
+        switch draft.kind.category {
+        case .extract: return "网址，例如 https://example.com"
+        case .maps: return "地点，例如 天安门 或 咖啡"
+        case .embedding: return "任意一句话，例如 我住在哪里"
+        case .rerank: return "问题，例如 用户住在哪个城市"
+        case .tts: return "朗读内容（留空读示例句）"
+        default: return "关键词，例如 今天的科技新闻"
+        }
+    }
+
+    private func testSearch() async {
+        testing = true
+        defer { testing = false }
+        let k = key.trimmingCharacters(in: .whitespacesAndNewlines)
+        do {
+            switch draft.kind.category {
+            case .extract:
+                var s = testQuery.trimmingCharacters(in: .whitespaces)
+                if !s.hasPrefix("http") { s = "https://" + s }
+                guard let url = URL(string: s) else { testResult = "网址无效"; return }
+                let page = try await WebExtractClient.extract(url, cfg: draft, key: k)
+                testResult = "成功，\(page.content.count) 字\n标题：\(page.title ?? "无")\n\n" + String(page.content.prefix(300))
+            case .embedding:
+                let t0 = Date()
+                let e = EmbeddingClient(cfg: draft, key: k.isEmpty ? RetrievalHTTP.key(for: draft, store: store) : k)
+                let vs = try await e.embed([testQuery, "用户住在上海", "今天股市大涨"], query: false)
+                let q = try await e.embedOne(testQuery, query: true)
+                testResult = String(format: "成功，%d 维，用时 %.0f 毫秒\n与「用户住在上海」相似度 %.3f\n与「今天股市大涨」相似度 %.3f",
+                                    vs.first?.count ?? 0, Date().timeIntervalSince(t0) * 1000,
+                                    VectorMath.dot(q, vs[1]), VectorMath.dot(q, vs[2]))
+            case .rerank:
+                let t0 = Date()
+                let r = RerankClient(cfg: draft, key: k.isEmpty ? RetrievalHTTP.key(for: draft, store: store) : k)
+                let docs = ["用户住在上海浦东，在陆家嘴上班。", "用户喜欢喝冰美式。", "今天的股市大涨。"]
+                let ranked = try await r.rerank(query: testQuery, documents: docs)
+                testResult = String(format: "成功，用时 %.0f 毫秒\n", Date().timeIntervalSince(t0) * 1000)
+                    + ranked.map { String(format: "%.3f  ", $0.score) + docs[$0.index] }.joined(separator: "\n")
+                    + "\n\n相关内容的分数应明显高于无关内容；如果分数都接近或都很低，试着切换「套用 Qwen3 检索指令模板」。"
+            case .tts:
+                let q = testQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+                let text = q.isEmpty ? "你好，我是 Ardelva。今天有什么可以帮你的？" : q
+                testResult = try await tts.test(text, config: draft, key: k)
+            case .maps:
+                let places = try await MapsClient.geocode(testQuery, cfg: draft, key: k)
+                testResult = places.isEmpty ? "没有结果" : "成功：\n" + places.prefix(3).enumerated().map { $1.line($0 + 1) }.joined(separator: "\n")
+            default:
+                let res = try await WebSearchClient.search(draft, key: k, query: testQuery, count: 3)
+                testResult = "成功，返回 \(res.hits.count) 条：\n" + res.hits.map { "• \($0.title)" }.joined(separator: "\n")
+            }
+        } catch {
+            testResult = "失败：\(error.localizedDescription)"
+        }
+    }
+}

@@ -1,0 +1,158 @@
+import type { ChatMessage, Provider, ToolCall } from "../types";
+import { parseHeaderLines } from "../tool";
+
+export interface LLMToolSpec { name: string; description: string; schema: Record<string, unknown> }
+
+export type LLMDelta = { kind: "text"; text: string } | { kind: "reasoning"; text: string };
+
+export interface LLMUsage { input: number; output: number; cacheRead?: number; cacheWrite?: number }
+
+export interface LLMResult {
+  text: string;
+  reasoning: string;
+  toolCalls: ToolCall[];
+  stopReason?: string;
+  rawAnthropicContent?: unknown;
+  /// 需要展示给用户的提示（拒答、截断等）
+  notice?: string;
+  usage?: LLMUsage;
+}
+
+/// 运行器预先从 R2 读好的附件内容，客户端同步使用
+export interface AttachmentCache {
+  base64(key: string): string | undefined;
+  text(key: string): string | undefined;
+}
+
+export const emptyAttachmentCache: AttachmentCache = { base64: () => undefined, text: () => undefined };
+
+export interface CompleteOptions {
+  system: string;
+  messages: ChatMessage[];
+  tools: LLMToolSpec[];
+  attachments?: AttachmentCache;
+  onDelta?: (d: LLMDelta) => void;
+  signal?: AbortSignal;
+  /// 不要流式（例如记忆整理），即使服务商开了流式
+  noStream?: boolean;
+}
+
+export interface LLMClient { complete(opts: CompleteOptions): Promise<LLMResult> }
+
+export class LLMError extends Error {
+  constructor(message: string, public status = 0, public retryable = false) { super(message); }
+}
+
+// MARK: 地址与请求头
+
+export function rootBase(p: Provider): string {
+  let base = (p.baseURL || "").trim().replace(/\/+$/, "");
+  for (const suffix of ["/chat/completions", "/messages"]) {
+    if (base.endsWith(suffix)) base = base.slice(0, -suffix.length);
+  }
+  return base;
+}
+
+export function isOfficialAnthropic(p: Provider): boolean {
+  try { return new URL(rootBase(p)).host === "api.anthropic.com"; } catch { return false; }
+}
+
+export function providerHeaders(p: Provider, apiKey: string): Headers {
+  const h = new Headers({ "content-type": "application/json" });
+  if (p.format === "anthropic") {
+    h.set("anthropic-version", p.anthropicVersion || "2023-06-01");
+    if (apiKey) {
+      if (p.authStyle === "bearer") h.set("authorization", `Bearer ${apiKey}`);
+      else h.set("x-api-key", apiKey);
+    }
+  } else if (apiKey) {
+    h.set("authorization", `Bearer ${apiKey}`);
+  }
+  for (const [k, v] of parseHeaderLines(p.extraHeaders)) h.set(k, v);
+  return h;
+}
+
+/// 尽量从 {"error":{"message":...}} 中取出可读信息
+export function extractErrorMessage(body: string): string {
+  try {
+    const obj = JSON.parse(body);
+    if (obj?.error?.message) return String(obj.error.message);
+    if (typeof obj?.error === "string") return obj.error;
+    if (obj?.message) return String(obj.message);
+  } catch { /* 不是 JSON */ }
+  return body.slice(0, 500);
+}
+
+const RETRYABLE = new Set([408, 409, 425, 429, 500, 502, 503, 504, 529]);
+const sleep = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, reject) => {
+  const t = setTimeout(resolve, ms);
+  signal?.addEventListener("abort", () => { clearTimeout(t); reject(signal.reason ?? new Error("aborted")); }, { once: true });
+});
+
+/// 发请求；429 / 5xx / 网络错误时指数退避重试（只在拿到响应头之前重试，流式输出开始后不重试）
+export async function fetchWithRetry(url: string, init: RequestInit, signal?: AbortSignal, attempts = 4): Promise<Response> {
+  let lastErr: unknown;
+  for (let i = 0; i < attempts; i++) {
+    if (signal?.aborted) throw signal.reason ?? new Error("aborted");
+    try {
+      const resp = await fetch(url, { ...init, signal });
+      if (resp.ok) return resp;
+      const body = await resp.text();
+      const err = new LLMError(`HTTP ${resp.status}：${extractErrorMessage(body)}`, resp.status, RETRYABLE.has(resp.status));
+      if (!err.retryable || i === attempts - 1) throw err;
+      lastErr = err;
+      const ra = Number(resp.headers.get("retry-after"));
+      const wait = Number.isFinite(ra) && ra > 0 ? Math.min(ra * 1000, 30_000) : 1000 * 2 ** i + Math.random() * 300;
+      await sleep(wait, signal);
+    } catch (e) {
+      if (e instanceof LLMError && !e.retryable) throw e;
+      if (signal?.aborted) throw e;
+      lastErr = e;
+      if (i === attempts - 1) break;
+      await sleep(1000 * 2 ** i + Math.random() * 300, signal);
+    }
+  }
+  if (lastErr instanceof Error) throw lastErr;
+  throw new LLMError(String(lastErr));
+}
+
+/// 读取 SSE 流，把每个 data: 行交给 handler
+export async function readSSE(resp: Response, handle: (payload: string) => void): Promise<void> {
+  if (!resp.body) return;
+  const reader = resp.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += value;
+    let nl: number;
+    while ((nl = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, nl).replace(/\r$/, "");
+      buf = buf.slice(nl + 1);
+      if (!line.startsWith("data:")) continue;
+      const payload = line.slice(5).trim();
+      if (payload) handle(payload);
+    }
+  }
+  const last = buf.trim();
+  if (last.startsWith("data:")) {
+    const payload = last.slice(5).trim();
+    if (payload) handle(payload);
+  }
+}
+
+export function parseJSONObject(s: string): Record<string, unknown> | undefined {
+  if (!s || !s.trim()) return {};
+  try {
+    const v = JSON.parse(s);
+    return v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : undefined;
+  } catch { return undefined; }
+}
+
+export const shortId = () => crypto.randomUUID().replace(/-/g, "").slice(0, 12);
+
+/// 用户消息前附上发送时的动态上下文（时间、召回的记忆）
+export function withContext(m: ChatMessage): string {
+  return m.contextBlock ? `<context>\n${m.contextBlock}\n</context>\n\n${m.text}` : m.text;
+}
+

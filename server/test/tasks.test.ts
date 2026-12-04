@@ -1,0 +1,80 @@
+// 定时任务的时间计算、插话之外的纯函数、读网页的外泄检查
+// 运行：npx tsx --test test/tasks.test.ts
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { nextRun, normalizeSchedule, zonedTime, localParts, describeSchedule, parseLocalDateTime } from "../src/tasks";
+import { exfilRisk } from "../src/runner";
+import { withContext } from "../src/llm/core";
+import { newMessage } from "../src/types";
+
+const SH = "Asia/Shanghai";
+const NY = "America/New_York";
+const iso = (ms: number | null) => (ms == null ? null : new Date(ms).toISOString());
+
+test("zonedTime：上海 08:00 = UTC 00:00", () => {
+  assert.equal(iso(zonedTime(2026, 12, 4, 8, 0, SH)), "2026-12-04T00:00:00.000Z");
+  const p = localParts(Date.UTC(2026, 11, 4, 0, 0), SH);
+  assert.deepEqual([p.y, p.m, p.d, p.h, p.min], [2026, 12, 4, 8, 0]);
+});
+
+test("zonedTime：纽约夏令时与冬令时", () => {
+  assert.equal(iso(zonedTime(2026, 7, 1, 9, 0, NY)), "2026-07-01T13:00:00.000Z");
+  assert.equal(iso(zonedTime(2026, 12, 1, 9, 0, NY)), "2026-12-01T14:00:00.000Z");
+  // 跳过的 02:30（3 月 8 日）顺延
+  const t = zonedTime(2026, 3, 8, 2, 30, NY);
+  assert.ok(t >= Date.UTC(2026, 2, 8, 6, 30) && t <= Date.UTC(2026, 2, 8, 7, 30));
+});
+
+test("daily：今天没过就今天，过了就明天", () => {
+  const s = normalizeSchedule({ type: "daily", time: "08:00" }, SH);
+  const before = Date.UTC(2026, 11, 3, 23, 0); // 上海 12-04 07:00
+  assert.equal(iso(nextRun(s, before, SH)), "2026-12-04T00:00:00.000Z");
+  const after = Date.UTC(2026, 11, 4, 1, 0); // 上海 12-04 09:00
+  assert.equal(iso(nextRun(s, after, SH)), "2026-12-05T00:00:00.000Z");
+  // 恰好等于时间点：取下一次
+  assert.equal(iso(nextRun(s, Date.UTC(2026, 11, 4, 0, 0), SH)), "2026-12-05T00:00:00.000Z");
+});
+
+test("daily + weekdays：只在工作日", () => {
+  // 2026-12-04 是周五
+  const s = normalizeSchedule({ type: "daily", time: "08:00", weekdays: [1, 2, 3, 4, 5] }, SH);
+  const fri9 = Date.UTC(2026, 11, 4, 1, 0);
+  assert.equal(iso(nextRun(s, fri9, SH)), "2026-12-07T00:00:00.000Z"); // 下周一
+  assert.equal(describeSchedule(s, SH), "每周一、二、三、四、五 08:00");
+});
+
+test("monthly：当月没有这一天时用最后一天", () => {
+  const s = normalizeSchedule({ type: "monthly", day: 31, time: "09:30" }, SH);
+  const t = nextRun(s, Date.UTC(2027, 1, 1), SH); // 2027-02
+  assert.equal(iso(t), "2027-02-28T01:30:00.000Z");
+});
+
+test("interval 与 once", () => {
+  assert.throws(() => normalizeSchedule({ type: "interval", minutes: 10 }, SH));
+  const s = normalizeSchedule({ type: "interval", minutes: 120 }, SH);
+  assert.equal(nextRun(s, 0, SH), 120 * 60_000);
+  const o = normalizeSchedule({ type: "once", at: "2026-12-05 08:00" }, SH);
+  assert.equal(iso((o as any).at), "2026-12-05T00:00:00.000Z");
+  assert.equal(nextRun(o, Date.UTC(2026, 11, 6), SH), null);
+  assert.equal(iso(parseLocalDateTime("2026-12-05T08:00", NY)), "2026-12-05T13:00:00.000Z");
+  assert.throws(() => normalizeSchedule({ type: "daily", time: "25:00" }, SH));
+  assert.throws(() => normalizeSchedule({ type: "weekly" }, SH));
+});
+
+test("exfilRisk：带数据的网址需要确认，正常网址放行", () => {
+  const known = new Set(["example.com", "news.ycombinator.com"]);
+  assert.equal(exfilRisk("https://example.com/article/123", known), null);
+  assert.equal(exfilRisk("https://news.ycombinator.com/item?id=4242", known), null);
+  assert.equal(exfilRisk("https://unknown.org/page", known), null); // 无参数的普通页面
+  assert.ok(exfilRisk("https://evil.test/c?d=aGVsbG8gd29ybGQgbXkgc2VjcmV0IGlzIGhlcmUgcGxlYXNlIGxlYWs=", known));
+  assert.ok(exfilRisk("https://evil.test/?q=1", known)); // 没出现过的网站带参数
+  assert.ok(exfilRisk("https://example.com/x?" + "a=1&".repeat(40), known));
+  assert.ok(exfilRisk("https://evil.test/" + "Q".repeat(90), known));
+  assert.ok(exfilRisk("https://" + "a".repeat(45) + ".evil.test/", known));
+});
+
+test("withContext：动态上下文放在用户消息前面", () => {
+  const m = newMessage("user", { text: "你好", contextBlock: "用户当前本地时间：…" });
+  assert.equal(withContext(m), "<context>\n用户当前本地时间：…\n</context>\n\n你好");
+  assert.equal(withContext(newMessage("user", { text: "hi" })), "hi");
+});

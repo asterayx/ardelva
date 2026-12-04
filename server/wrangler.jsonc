@@ -1,0 +1,36 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "ardelva-agent",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-01",
+  // @cloudflare/sandbox 的 Files 通过 node:os 解析 Linux 错误码，需要 nodejs_compat
+  "compatibility_flags": ["nodejs_compat"],
+  "observability": { "enabled": true },
+  // agent 任务主要在等网络，CPU 用得很少；调高上限给附件编码、向量检索留余量（需要付费版）
+  "limits": { "cpu_ms": 300000 },
+  "durable_objects": {
+    "bindings": [
+      { "name": "USER", "class_name": "UserAgent" },
+      // run_python 的代码沙箱，每个对话一个；不需要时删掉这一项和下面的 containers、v2 迁移
+      { "name": "SANDBOX", "class_name": "Sandbox" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["UserAgent"] },
+    { "tag": "v2", "new_sqlite_classes": ["Sandbox"] }
+  ],
+  // Cloudflare Containers（需要付费版；部署时本机要有 Docker 来构建镜像）。
+  // 镜像在 Sandbox 里用 ctx.container.images.sandbox 引用
+  "containers": [
+    {
+      "class_name": "Sandbox",
+      "scheduling_policy": "durable_object",
+      "images": { "sandbox": { "dockerfile": "./sandbox/Dockerfile" } }
+    }
+  ],
+  // 本地 wrangler dev 默认不构建、不启动容器（不需要 Docker）；run_python 在本地会报「容器未启用」。
+  // 要在本地试沙箱：npx wrangler dev --enable-containers（需要 Docker）
+  "dev": { "enable_containers": false },
+  "r2_buckets": [{ "binding": "FILES", "bucket_name": "ardelva-files" }]
+  // 密钥用 wrangler secret put 设置：AUTH_TOKENS（必需）、MASTER_KEY、APNS_KEY、APNS_KEY_ID、APNS_TEAM_ID、APNS_TOPIC
+}

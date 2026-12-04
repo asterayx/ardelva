@@ -1,0 +1,127 @@
+// search_web：Tavily / Brave / Serper / Exa / SearXNG（对应 iOS WebSearchClient）
+import { Schema, ToolError, argNumber, argString, type AgentToolDef } from "../tool";
+import type { ServiceConfig, ServiceKind, UserConfig } from "../types";
+import { applyHeaderLines, baseOf, fetchSignal, getSecret, htmlToText, pickService, sendJSON, servicesOf } from "./util";
+
+export interface SearchHit { title: string; url: string; snippet: string }
+export interface SearchResponse { answer?: string; hits: SearchHit[] }
+
+/// 整理成适合模型阅读的文本
+export function formatSearch(r: SearchResponse): string {
+  let s = "";
+  if (r.answer) s += `答案摘要：${r.answer}\n\n`;
+  if (r.hits.length === 0) return s + "没有搜索结果。";
+  r.hits.forEach((h, i) => { s += `${i + 1}. ${h.title}\n${h.url}\n${h.snippet}\n\n`; });
+  return s.trim();
+}
+
+export async function webSearch(cfg: ServiceConfig, key: string, query: string, count = 6, signal?: AbortSignal): Promise<SearchResponse> {
+  const n = Math.max(1, Math.min(Math.trunc(count) || 6, 10));
+  const headers = new Headers();
+  let url: string;
+  let init: RequestInit = { method: "GET", headers };
+  const post = (body: unknown) => {
+    headers.set("Content-Type", "application/json");
+    init = { method: "POST", headers, body: JSON.stringify(body) };
+  };
+
+  // 官方接口地址固定；baseURL 填了 http(s) 地址时当作代理/自建地址使用（iOS 端忽略）
+  switch (cfg.kind) {
+    case "tavily":
+      url = baseOf(cfg, "https://api.tavily.com") + "/search";
+      post({ query, max_results: n, include_answer: true });
+      headers.set("Authorization", `Bearer ${key}`);
+      break;
+    case "brave": {
+      const u = new URL(baseOf(cfg, "https://api.search.brave.com") + "/res/v1/web/search");
+      u.searchParams.set("q", query);
+      u.searchParams.set("count", String(n));
+      url = u.toString();
+      headers.set("Accept", "application/json");
+      headers.set("X-Subscription-Token", key);
+      break;
+    }
+    case "serper":
+      url = baseOf(cfg, "https://google.serper.dev") + "/search";
+      post({ q: query, num: n });
+      headers.set("X-API-KEY", key);
+      break;
+    case "exa":
+      url = baseOf(cfg, "https://api.exa.ai") + "/search";
+      post({ query, numResults: n, contents: { text: { maxCharacters: 800 } } });
+      headers.set("x-api-key", key);
+      break;
+    case "searxng": {
+      let base = (cfg.baseURL || "").trim().replace(/\/+$/, "");
+      if (base.endsWith("/search")) base = base.slice(0, -7);
+      let u: URL;
+      try {
+        u = new URL(base + "/search");
+        if (!/^https?:$/.test(u.protocol) || !u.hostname) throw new Error();
+      } catch {
+        throw new ToolError(`无效的地址：${cfg.baseURL}`);
+      }
+      u.searchParams.set("q", query);
+      u.searchParams.set("format", "json");
+      url = u.toString();
+      if (key) headers.set("Authorization", `Bearer ${key}`);
+      break;
+    }
+    default:
+      throw new ToolError(`「${cfg.name}」不是搜索服务`);
+  }
+  applyHeaderLines(headers, cfg.extraHeaders);
+  init.signal = fetchSignal(signal, 30_000);
+  const obj = await sendJSON(url, init);
+  return parseSearch(cfg.kind, obj, n);
+}
+
+export function parseSearch(kind: ServiceKind, obj: Record<string, any>, limit: number): SearchResponse {
+  const str = (v: unknown) => (typeof v === "string" ? v : "");
+  const hits = (arr: unknown, snippet: string, title = "title", url = "url"): SearchHit[] =>
+    (Array.isArray(arr) ? arr : []).filter((x) => x && typeof x === "object").slice(0, limit).map((x: any) => ({
+      title: str(x[title]), url: str(x[url]), snippet: htmlToText(str(x[snippet])),
+    }));
+  switch (kind) {
+    case "tavily":
+      return { answer: str(obj.answer) || undefined, hits: hits(obj.results, "content") };
+    case "brave":
+      return { hits: hits(obj.web?.results, "description") };
+    case "serper": {
+      const box = obj.answerBox;
+      const answer = str(box?.answer) || str(box?.snippet) || undefined;
+      return { answer, hits: hits(obj.organic, "snippet", "title", "link") };
+    }
+    case "exa":
+      return { hits: hits(obj.results, "text") };
+    case "searxng":
+      return { answer: Array.isArray(obj.answers) ? str(obj.answers[0]) || undefined : undefined, hits: hits(obj.results, "content") };
+    default:
+      return { hits: [] };
+  }
+}
+
+export function searchTool(config: UserConfig): AgentToolDef {
+  const engines = servicesOf(config, "search").map((s) => s.name);
+  const props: Record<string, unknown> = {
+    query: Schema.string("搜索关键词"),
+    count: Schema.number("返回结果数，1–10，默认 6"),
+  };
+  if (engines.length > 1) props.engine = Schema.enumString(engines, "使用哪个搜索服务，默认用当前选中的");
+  return {
+    name: "search_web",
+    description: "搜索互联网，返回标题、链接和摘要。需要最新信息、新闻、价格、事实核查时使用；需要细节时再用 fetch_webpage 打开结果链接。",
+    schema: Schema.object(props, ["query"]),
+    where: "server",
+    untrusted: true,
+    async run(args, ctx) {
+      const q = argString(args, "query");
+      if (!q) throw new ToolError("query 为空");
+      const cfg = pickService(config, "search", argString(args, "engine"));
+      if (!cfg) throw new ToolError("还没有配置搜索服务。请告诉用户到 设置 > 网页搜索 中添加（如 Tavily、Brave）。");
+      const key = await getSecret(ctx, `service.${cfg.id}`);
+      const res = await webSearch(cfg, key, q, argNumber(args, "count") ?? 6, ctx.signal);
+      return { text: `[${cfg.name}] ${formatSearch(res)}` };
+    },
+  };
+}

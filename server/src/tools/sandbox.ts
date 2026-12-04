@@ -1,0 +1,242 @@
+// run_python：在 Cloudflare Containers 沙箱里运行 Python（数据分析、画图、处理表格）。
+// 容器由 sandbox-do.ts 里的 Sandbox Durable Object 管理，每个对话一个；这里只放工具逻辑，
+// 不引用 cloudflare:workers，方便在 Node 里做单元测试（测试时注入假的沙箱）。
+import { ToolError, argNumber, argString, Schema, truncate, type AgentToolDef, type ToolContext, type ToolOutput } from "../tool";
+import type { Attachment, Env, OutputFile } from "../types";
+
+export const WORKDIR = "/workspace";
+export const INPUT_DIR = `${WORKDIR}/input`;
+export const OUTPUT_DIR = `${WORKDIR}/output`;
+
+const MAX_INPUT_FILES = 10;
+const MAX_OUTPUT_FILES = 10;
+const MAX_OUTPUT_BYTES = 20 * 1024 * 1024;
+const DEFAULT_TIMEOUT = 60;
+const MAX_TIMEOUT = 300;
+const STDOUT_CHARS = 12000;
+const STDERR_CHARS = 6000;
+
+/// 沙箱里的一个文件（path 相对于列出的目录）
+export interface SandboxEntry { path: string; size: number; mtime: number }
+
+export interface RunResult {
+  exitCode: number;
+  /// 只含开头一部分（stdoutBytes 是完整大小）
+  stdout: string;
+  /// 只含结尾一部分（报错的 traceback 在最后）
+  stderr: string;
+  stdoutBytes: number;
+  stderrBytes: number;
+  timedOut: boolean;
+  durationMs: number;
+}
+
+/// 工具用到的沙箱操作。线上由 Sandbox Durable Object 通过 RPC 提供，测试时换成假的实现
+export interface SandboxHandle {
+  /// 启动容器（没在运行时），建好 input/、output/
+  prepare(): Promise<void>;
+  writeFile(path: string, data: Uint8Array): Promise<void>;
+  /// 递归列出目录里的普通文件；目录不存在时返回空数组
+  listFiles(dir: string): Promise<SandboxEntry[]>;
+  readFile(path: string): Promise<Uint8Array>;
+  /// 在 /workspace 下用 python3 运行代码，超时后终止进程
+  runPython(runId: string, code: string, timeoutSec: number): Promise<RunResult>;
+  /// 终止正在运行的 runId（用户取消任务时）
+  abort(runId: string): Promise<void>;
+}
+
+export type SandboxGetter = (env: Env, name: string) => SandboxHandle;
+
+/// 每个对话一个沙箱：同一对话里多次调用共享 /workspace 里的文件
+export const sandboxName = (userId: string, convId: string) => `py:${userId}:${convId}`;
+
+const defaultGetter: SandboxGetter = (env, name) => {
+  const stub = env.SANDBOX!.getByName(name);
+  // 显式转一层，避免 RPC 存根的类型和接口对不上
+  return {
+    prepare: () => stub.prepare(),
+    writeFile: (p, d) => stub.writeFile(p, d),
+    listFiles: async (d) => (await stub.listFiles(d)) as SandboxEntry[],
+    readFile: async (p) => (await stub.readFile(p)) as Uint8Array,
+    runPython: async (id, c, t) => (await stub.runPython(id, c, t)) as RunResult,
+    abort: (id) => stub.abort(id),
+  };
+};
+
+const DESCRIPTION = `在隔离的 Python 3 沙箱（Linux 容器）里运行代码，用于数据分析、统计计算、画图表、读写 Excel/CSV 等文件。
+- 工作目录是 /workspace。对话里用户发的附件会复制到 input/（例如 pd.read_excel('input/销售.xlsx')）；默认复制最近的附件（最多 10 个），也可以用 files 指定文件名。只有提取文字、没有原文件的附件保存为「文件名.txt」。
+- 要交给用户的文件（图表、表格、报告）保存到 output/，例如 plt.savefig('output/chart.png')、df.to_excel('output/结果.xlsx', index=False)。运行结束后 output/ 里新增或修改的文件会自动发给用户（最多 10 个，每个不超过 20 MB）。
+- 已安装 numpy、pandas、matplotlib、seaborn、scipy、openpyxl、xlrd、tabulate。matplotlib 已配置中文字体（Noto Sans CJK），可以直接用中文标题和坐标轴标签，不需要再设置字体。
+- 用 print 输出需要看的结果；输出过长会被截断，大表格请先汇总，或只打印 head() / describe()。
+- 每次调用都是新的 Python 进程，变量不会保留；同一对话里的文件会保留一段时间（沙箱约 10 分钟无操作后回收，文件随之清空），需要在后续调用里复用的中间结果请写到文件。
+- 沙箱不能联网，不能 pip install。`;
+
+export function sandboxTool(env: Env, getSandbox: SandboxGetter = defaultGetter): AgentToolDef | null {
+  if (!env?.SANDBOX) return null;
+  return {
+    name: "run_python",
+    description: DESCRIPTION,
+    schema: Schema.object({
+      code: Schema.string("要运行的 Python 源代码"),
+      files: Schema.array({ type: "string" }, "要复制到 input/ 的附件文件名；不填则复制对话里最近的附件（最多 10 个）"),
+      timeout_seconds: Schema.number(`超时秒数，默认 ${DEFAULT_TIMEOUT}，最多 ${MAX_TIMEOUT}`),
+    }, ["code"]),
+    where: "server",
+    // 在不能联网的容器里运行，不会改变外部状态
+    sideEffect: false,
+    untrusted: false,
+    run: (args, ctx) => runPython(args, ctx, getSandbox(ctx.env, sandboxName(ctx.userId, ctx.convId))),
+  };
+}
+
+async function runPython(args: Record<string, unknown>, ctx: ToolContext, box: SandboxHandle): Promise<ToolOutput> {
+  const code = argString(args, "code") ?? "";
+  if (!code.trim()) throw new ToolError("缺少参数 code");
+  const timeout = Math.min(MAX_TIMEOUT, Math.max(1, Math.round(argNumber(args, "timeout_seconds") ?? DEFAULT_TIMEOUT)));
+  const requested = Array.isArray(args.files) ? args.files.filter((f): f is string => typeof f === "string" && f.trim() !== "") : undefined;
+  const notes: string[] = [];
+  ctx.signal.throwIfAborted();
+
+  try {
+    await box.prepare();
+  } catch (e) {
+    throw new ToolError(`代码沙箱启动失败：${errMsg(e)}`);
+  }
+
+  // 1. 复制附件到 input/（同名同大小的已经在里面就跳过）
+  const { picks, missing } = pickAttachments(ctx.attachments(), requested);
+  if (missing.length) notes.push(`未找到附件：${missing.join("、")}`);
+  const existing = new Map((await box.listFiles(INPUT_DIR)).map((e) => [e.path, e.size]));
+  const copied: string[] = [];
+  for (const p of picks) {
+    ctx.signal.throwIfAborted();
+    const bytes = await ctx.readBlob(p.key);
+    if (!bytes) { notes.push(`附件 ${p.attachment.filename} 的内容已不存在`); continue; }
+    if (existing.get(p.name) !== bytes.byteLength) await box.writeFile(`${INPUT_DIR}/${p.name}`, bytes);
+    copied.push(`input/${p.name}`);
+  }
+
+  // 2. 运行前记下 output/ 的状态，运行后对比找出新增、修改的文件
+  const before = new Map((await box.listFiles(OUTPUT_DIR)).map((e) => [e.path, e]));
+  const runId = crypto.randomUUID();
+  const onAbort = () => { box.abort(runId).catch(() => undefined); };
+  ctx.signal.addEventListener("abort", onAbort, { once: true });
+  let result: RunResult;
+  try {
+    result = await box.runPython(runId, code, timeout);
+  } finally {
+    ctx.signal.removeEventListener("abort", onAbort);
+  }
+  ctx.signal.throwIfAborted();
+
+  // 3. 收集 output/ 里的新文件，存进 R2
+  const after = await box.listFiles(OUTPUT_DIR);
+  const changed = after
+    .filter((e) => { const b = before.get(e.path); return !b || b.size !== e.size || b.mtime !== e.mtime; })
+    .sort((a, b) => a.path.localeCompare(b.path));
+  const files: OutputFile[] = [];
+  const produced: string[] = [];
+  for (const e of changed) {
+    if (files.length >= MAX_OUTPUT_FILES) { notes.push(`output/ 里新文件超过 ${MAX_OUTPUT_FILES} 个，其余未发送：${changed.slice(changed.indexOf(e)).map((x) => x.path).join("、")}`); break; }
+    if (e.size > MAX_OUTPUT_BYTES) { notes.push(`output/${e.path} 有 ${formatSize(e.size)}，超过 20 MB，未发送`); continue; }
+    const bytes = await box.readFile(`${OUTPUT_DIR}/${e.path}`);
+    const filename = e.path.split("/").pop() || e.path;
+    files.push(await ctx.saveFile(bytes, filename, mimeType(filename)));
+    produced.push(`output/${e.path}（${formatSize(bytes.byteLength)}）`);
+  }
+
+  // 4. 组织返回给模型的文字
+  const lines: string[] = [];
+  if (result.timedOut) lines.push(`运行超时（${timeout} 秒），进程已终止。退出码：${result.exitCode}`);
+  else lines.push(`退出码：${result.exitCode}${result.exitCode === 0 ? "（成功）" : "（出错）"}`);
+  if (copied.length) lines.push(`输入文件：${copied.join("、")}`);
+  lines.push("", "[stdout]", formatStdout(result) || "（无输出）");
+  if (result.stderr.trim() || result.stderrBytes > 0) lines.push("", "[stderr]", formatStderr(result));
+  lines.push("", produced.length ? `生成的文件（已发给用户）：\n${produced.map((p) => `- ${p}`).join("\n")}` : "没有生成新文件（要发给用户的文件请保存到 output/）");
+  if (notes.length) lines.push("", ...notes.map((n) => `注意：${n}`));
+  return { text: lines.join("\n"), files: files.length ? files : undefined, isError: result.exitCode !== 0 || result.timedOut };
+}
+
+interface Pick { attachment: Attachment; key: string; name: string }
+
+/// 选出要复制的附件：指定了文件名就按名字找，否则取对话里全部有原件（或提取文字）的附件；
+/// 同名只留最新的，最多 10 个（取最新的）
+export function pickAttachments(all: Attachment[], requested?: string[]): { picks: Pick[]; missing: string[] } {
+  const missing: string[] = [];
+  let chosen: Attachment[];
+  if (requested?.length) {
+    chosen = [];
+    for (const want of requested) {
+      const base = want.replace(/^.*\//, "").trim();
+      const hit = [...all].reverse().find((a) => a.filename === base)
+        ?? [...all].reverse().find((a) => a.filename.toLowerCase() === base.toLowerCase() || `${a.filename}.txt`.toLowerCase() === base.toLowerCase());
+      if (hit && (hit.fileKey || hit.textKey)) chosen.push(hit);
+      else missing.push(want);
+    }
+  } else {
+    chosen = all.filter((a) => a.fileKey || a.textKey);
+  }
+  const byName = new Map<string, Pick>();
+  for (const a of chosen) {
+    const p = a.fileKey
+      ? { attachment: a, key: a.fileKey, name: safeName(a.filename) }
+      : { attachment: a, key: a.textKey!, name: textName(a) };
+    byName.delete(p.name);
+    byName.set(p.name, p);
+  }
+  return { picks: [...byName.values()].slice(-MAX_INPUT_FILES), missing };
+}
+
+/// 文件名去掉路径分隔符等，防止写到 input/ 外面
+export function safeName(name: string): string {
+  const s = (name || "").replace(/[\/\\\0]/g, "_").replace(/^\.+/, "").trim();
+  return s.slice(0, 200) || "file";
+}
+
+/// 只有提取文字的附件：纯文本类的保持原名，其余加 .txt
+function textName(a: Attachment): string {
+  const n = safeName(a.filename);
+  return a.kind === "text" && /\.(txt|csv|tsv|md|json|log)$/i.test(n) ? n : `${n}.txt`;
+}
+
+function formatStdout(r: RunResult): string {
+  let s = r.stdout;
+  if (s.length > STDOUT_CHARS) s = s.slice(0, STDOUT_CHARS);
+  const shownBytes = new TextEncoder().encode(s).byteLength;
+  if (r.stdoutBytes > shownBytes) s += `\n…[输出过长，只显示开头，共 ${formatSize(r.stdoutBytes)}]`;
+  return truncate(s.trimEnd(), STDOUT_CHARS + 200);
+}
+
+function formatStderr(r: RunResult): string {
+  let s = r.stderr;
+  if (s.length > STDERR_CHARS) s = s.slice(-STDERR_CHARS);
+  const shownBytes = new TextEncoder().encode(s).byteLength;
+  if (r.stderrBytes > shownBytes) s = `…[前面省略，共 ${formatSize(r.stderrBytes)}]\n` + s;
+  return s.trimEnd();
+}
+
+export function formatSize(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+const MIME: Record<string, string> = {
+  png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", webp: "image/webp", svg: "image/svg+xml", bmp: "image/bmp",
+  pdf: "application/pdf",
+  csv: "text/csv", tsv: "text/tab-separated-values", txt: "text/plain", md: "text/markdown", json: "application/json",
+  html: "text/html", htm: "text/html", xml: "application/xml", log: "text/plain", py: "text/x-python",
+  xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+  xls: "application/vnd.ms-excel",
+  docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+  zip: "application/zip", gz: "application/gzip", parquet: "application/vnd.apache.parquet",
+  mp4: "video/mp4", wav: "audio/wav", mp3: "audio/mpeg",
+};
+
+export function mimeType(filename: string): string {
+  const ext = filename.includes(".") ? filename.split(".").pop()!.toLowerCase() : "";
+  return MIME[ext] ?? "application/octet-stream";
+}
+
+const errMsg = (e: unknown) => (e as Error)?.message ?? String(e);

@@ -1,0 +1,491 @@
+// 服务端工具测试：用本地 node:http 模拟各个第三方接口和 MCP 服务器。
+// 运行：npx tsx --test test/tools.test.ts
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
+import { ToolError, type AgentToolDef, type ToolContext } from "../src/tool";
+import { emptyConfig, type CustomToolDef, type MCPServer, type ServiceConfig, type ServiceKind, type UserConfig } from "../src/types";
+import { serverTools, loadMCPTools, clearMCPSessions } from "../src/tools";
+import { htmlToText, DateParse, encodeStrict } from "../src/tools/util";
+import { CoordConvert, mapsTools } from "../src/tools/maps";
+import { exposedName, mcpClient } from "../src/tools/mcp";
+import { timeTool } from "../src/tools/time";
+
+// MARK: 模拟服务器
+
+interface Logged { method: string; url: string; headers: IncomingMessage["headers"]; body: string }
+const log: Logged[] = [];
+let base = "";
+type Handler = (req: Logged, res: ServerResponse) => void;
+const routes = new Map<string, Handler>();
+
+const json = (res: ServerResponse, obj: unknown, status = 200, headers: Record<string, string> = {}) => {
+  res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", ...headers });
+  res.end(JSON.stringify(obj));
+};
+
+const server = createServer((req, res) => {
+  let body = "";
+  req.on("data", (c) => (body += c));
+  req.on("end", () => {
+    const entry: Logged = { method: req.method ?? "", url: req.url ?? "", headers: req.headers, body };
+    log.push(entry);
+    const path = new URL(entry.url, "http://x").pathname;
+    const h = routes.get(path);
+    if (h) h(entry, res);
+    else { res.writeHead(404); res.end("not found"); }
+  });
+});
+
+before(async () => {
+  await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+  base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+});
+after(() => { server.close(); });
+
+const lastTo = (path: string) => [...log].reverse().find((l) => new URL(l.url, "http://x").pathname === path)!;
+
+// MARK: 工具上下文
+
+function ctx(config: UserConfig, secrets: Record<string, string> = {}): ToolContext {
+  return {
+    env: {} as ToolContext["env"],
+    userId: "u1", convId: "c1", config,
+    secret: async (k) => secrets[k] ?? "",
+    saveFile: async () => { throw new Error("不用"); },
+    readBlob: async () => null,
+    attachments: () => [],
+    signal: new AbortController().signal,
+    timeZone: "Asia/Shanghai",
+  };
+}
+
+const svc = (id: string, kind: ServiceKind, name: string, baseURL = ""): ServiceConfig =>
+  ({ id, name, kind, baseURL, model: "", language: "", extraHeaders: "" });
+
+function configWith(patch: Partial<UserConfig>): UserConfig {
+  return { ...emptyConfig(), ...patch };
+}
+
+const tool = (tools: AgentToolDef[], name: string) => {
+  const t = tools.find((x) => x.name === name);
+  assert.ok(t, `缺少工具 ${name}`);
+  return t!;
+};
+
+// MARK: 工具集合
+
+test("serverTools：内置开关、自定义工具去重、地图服务选择", () => {
+  const custom = (name: string, enabled = true): CustomToolDef => ({
+    id: name, name, description: "", method: "GET", urlTemplate: "https://x/{{q}}", headers: "", bodyTemplate: "",
+    params: [], requiresApproval: false, enabled,
+  });
+  let cfg = configWith({
+    services: [svc("m1", "appleMaps", "Apple 地图"), svc("m2", "amap", "高德地图")],
+    customTools: [custom("my_api"), custom("http_request"), custom("off", false)],
+  });
+  let names = serverTools(cfg).map((t) => t.name);
+  // Apple 地图是当前地图服务（第一个）→ 服务端不提供地点工具
+  assert.deepEqual(names, ["get_current_datetime", "search_web", "fetch_webpage", "create_file", "http_request", "my_api"]);
+  for (const t of serverTools(cfg)) assert.equal(t.where, "server");
+
+  cfg = { ...cfg, activeServiceIDs: { maps: "m2" }, settings: { ...cfg.settings, disabledBuiltins: ["files", "http"] } };
+  names = serverTools(cfg).map((t) => t.name);
+  assert.deepEqual(names, ["get_current_datetime", "search_web", "fetch_webpage", "search_places", "geocode", "my_api", "http_request"]);
+  // 只有一个服务端可用的地图服务 → 没有 engine 参数
+  const sp = tool(serverTools(cfg), "search_places").schema as any;
+  assert.equal(sp.properties.engine, undefined);
+
+  const flags = serverTools(configWith({}));
+  assert.equal(tool(flags, "search_web").untrusted, true);
+  assert.equal(tool(flags, "fetch_webpage").untrusted, true);
+  assert.equal(tool(flags, "http_request").untrusted, true);
+  assert.equal(tool(flags, "http_request").needsApproval!({ method: "get" }), false);
+  assert.equal(tool(flags, "http_request").needsApproval!({ method: "post" }), true);
+});
+
+test("get_current_datetime 与 DateParse", async () => {
+  const out = await timeTool.run!({}, ctx(configWith({})));
+  assert.match(out.text, /^本地时间：\d{4}-\d{2}-\d{2} \d{2}:\d{2} 周[日一二三四五六]\nISO8601：\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+08:00\n时区：Asia\/Shanghai$/);
+  const d = new Date("2026-12-04T06:30:00Z");
+  assert.equal(DateParse.display(d, "Asia/Shanghai"), "2026-12-04 14:30 周五");
+  assert.equal(DateParse.iso(d, "Asia/Shanghai"), "2026-12-04T14:30:00+08:00");
+  assert.equal(DateParse.iso(d, "UTC"), "2026-12-04T06:30:00Z");
+  assert.equal(DateParse.iso(new Date("2026-07-01T12:00:00Z"), "America/New_York"), "2026-07-01T08:00:00-04:00");
+  assert.equal(DateParse.parse("2026-12-04 14:30", "Asia/Shanghai")?.toISOString(), "2026-12-04T06:30:00.000Z");
+  assert.equal(DateParse.parse("2026-12-04T14:30:00+09:00", "Asia/Shanghai")?.toISOString(), "2026-12-04T05:30:00.000Z");
+});
+
+// MARK: 搜索
+
+test("search_web：Tavily 与 SearXNG 解析，engine 参数", async () => {
+  routes.set("/search", (req, res) => {
+    if (req.method === "POST") {
+      json(res, {
+        answer: "答案在这里",
+        results: [
+          { title: "结果一", url: "https://a.example/1", content: "<b>加粗</b> &amp; 摘要" },
+          { title: "结果二", url: "https://a.example/2", content: "第二条" },
+        ],
+      });
+    } else {
+      json(res, { answers: ["SearX 答案"], results: [{ title: "S1", url: "https://s/1", content: "内容 1" }] });
+    }
+  });
+  const cfg = configWith({
+    services: [svc("s1", "tavily", "Tavily", base), svc("s2", "searxng", "SearXNG", base + "/search/")],
+  });
+  const t = tool(serverTools(cfg), "search_web");
+  assert.deepEqual((t.schema as any).properties.engine.enum, ["Tavily", "SearXNG"]);
+
+  const c = ctx(cfg, { "service.s1": "tvly-key", "service.s2": "sx-key" });
+  const out = await t.run!({ query: "天气", count: 1 }, c);
+  assert.equal(out.text, "[Tavily] 答案摘要：答案在这里\n\n1. 结果一\nhttps://a.example/1\n加粗 & 摘要");
+  const req = lastTo("/search");
+  assert.equal(req.headers.authorization, "Bearer tvly-key");
+  assert.deepEqual(JSON.parse(req.body), { query: "天气", max_results: 1, include_answer: true });
+
+  const out2 = await t.run!({ query: "a b", engine: "SearXNG" }, c);
+  assert.equal(out2.text, "[SearXNG] 答案摘要：SearX 答案\n\n1. S1\nhttps://s/1\n内容 1");
+  const req2 = lastTo("/search");
+  assert.equal(req2.method, "GET");
+  assert.equal(new URL(req2.url, base).searchParams.get("q"), "a b");
+  assert.equal(new URL(req2.url, base).searchParams.get("format"), "json");
+  assert.equal(req2.headers.authorization, "Bearer sx-key");
+
+  // 没有配置
+  await assert.rejects(tool(serverTools(configWith({})), "search_web").run!({ query: "x" }, c), /还没有配置搜索服务/);
+});
+
+test("search_web：HTTP 错误提取 message", async () => {
+  routes.set("/err/search", (_req, res) => json(res, { error: { message: "额度用完" } }, 429));
+  const cfg = configWith({ services: [svc("s1", "tavily", "Tavily", base + "/err")] });
+  await assert.rejects(tool(serverTools(cfg), "search_web").run!({ query: "x" }, ctx(cfg)), /HTTP 429：额度用完/);
+});
+
+// MARK: 网页
+
+test("htmlToText", () => {
+  const html = `<html><head><style>.a{}</style><script>var x=1</script></head>
+  <body><!-- 注释 --><h1>标题</h1><p>第一段&nbsp;文字 &lt;tag&gt; &amp;lt;</p><div>第二段</div><svg><text>图</text></svg>
+  <ul><li>项一</li><li>项二</li></ul></body></html>`;
+  assert.equal(htmlToText(html), "标题 \n第一段 文字 <tag> &lt; \n第二段 \n\n项一 \n项二");
+});
+
+test("fetch_webpage：本机提取（article 正文、标题、截断）", async () => {
+  const para = "这是一段很长的正文内容。".repeat(100);
+  routes.set("/page", (_req, res) => {
+    res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+    res.end(`<html><head><title>测试 &amp; 页面</title></head><body><nav>导航栏</nav>
+      <article><h1>文章</h1><p>${para}</p></article><footer>页脚</footer></body></html>`);
+  });
+  routes.set("/plain", (_req, res) => { res.writeHead(200, { "Content-Type": "text/plain" }); res.end("<b>原样</b>"); });
+  const cfg = configWith({ services: [svc("e1", "localExtract", "本机提取")] });
+  const t = tool(serverTools(cfg), "fetch_webpage");
+  const out = await t.run!({ url: base + "/page" }, ctx(cfg));
+  assert.ok(out.text.startsWith(`来源：${base}/page（本机）\n标题：测试 & 页面\n\n文章`), out.text.slice(0, 200));
+  assert.ok(!out.text.includes("导航栏") && !out.text.includes("页脚"));
+  assert.ok(out.text.includes(para));
+  const ua = lastTo("/page").headers["user-agent"] ?? "";
+  assert.match(ua, /iPhone/);
+
+  const short = await t.run!({ url: base + "/page", max_chars: 10 }, ctx(cfg));
+  assert.match(short.text, /内容过长，已截断/);
+
+  const plain = await t.run!({ url: base + "/plain" }, ctx(cfg));
+  assert.equal(plain.text, `来源：${base}/plain（本机）\n\n<b>原样</b>`);
+
+  await assert.rejects(t.run!({ url: "ftp://x" }, ctx(cfg)), /需要有效的 http\(s\) url/);
+  await assert.rejects(t.run!({ url: base + "/missing" }, ctx(cfg)), /网页返回 HTTP 404/);
+});
+
+test("fetch_webpage：Jina Reader", async () => {
+  const jinaHandler: Handler = (req, res) => {
+    json(res, { code: 200, data: { title: "Jina 标题", content: "# Markdown 正文", url: req.url.slice(1) } });
+  };
+  routes.set("/https://example.com/a", jinaHandler);
+  const cfg = configWith({
+    services: [svc("e1", "localExtract", "本机提取"), svc("e2", "jinaReader", "Jina Reader", base + "/")],
+    activeServiceIDs: { extract: "e2" },
+  });
+  const t = tool(serverTools(cfg), "fetch_webpage");
+  assert.deepEqual((t.schema as any).properties.engine.enum, ["本机提取", "Jina Reader"]);
+  const out = await t.run!({ url: "https://example.com/a" }, ctx(cfg, { "service.e2": "jina-key" }));
+  assert.equal(out.text, "来源：https://example.com/a（Jina Reader）\n标题：Jina 标题\n\n# Markdown 正文");
+  const req = lastTo("/https://example.com/a");
+  assert.equal(req.headers.authorization, "Bearer jina-key");
+  assert.equal(req.headers["x-return-format"], "markdown");
+  assert.equal(req.headers.accept, "application/json");
+});
+
+// MARK: HTTP
+
+test("http_request：GET JSON 美化、POST 默认 Content-Type、HTML 转文字", async () => {
+  routes.set("/api", (req, res) => {
+    if (req.method === "GET") json(res, { b: 2, a: [1, { d: 1, c: 2 }] });
+    else json(res, { got: req.body, ctype: req.headers["content-type"], x: req.headers["x-test"] }, 201);
+  });
+  routes.set("/html", (_req, res) => { res.writeHead(200, { "Content-Type": "text/html" }); res.end("<p>你好</p><p>世界</p>"); });
+  routes.set("/bin", (_req, res) => { res.writeHead(200, { "Content-Type": "application/octet-stream" }); res.end(Buffer.from([0xff, 0xfe, 0x00, 0x81])); });
+  const t = tool(serverTools(configWith({})), "http_request");
+  const c = ctx(configWith({}));
+  const get = await t.run!({ method: "GET", url: base + "/api" }, c);
+  assert.equal(get.text, `HTTP 200\nContent-Type: application/json; charset=utf-8\n\n{\n  "a": [\n    1,\n    {\n      "c": 2,\n      "d": 1\n    }\n  ],\n  "b": 2\n}`);
+  const post = await t.run!({ method: "post", url: base + "/api", body: "{\"k\":1}", headers: { "X-Test": 5 } }, c);
+  assert.match(post.text, /^HTTP 201\n/);
+  assert.match(post.text, /"ctype": "application\/json"/);
+  assert.match(post.text, /"got": "\{\\"k\\":1\}"/);
+  assert.match(post.text, /"x": "5"/);
+  const html = await t.run!({ method: "GET", url: base + "/html" }, c);
+  assert.equal(html.text, "HTTP 200\nContent-Type: text/html\n\n你好 \n世界");
+  const bin = await t.run!({ method: "GET", url: base + "/bin" }, c);
+  assert.match(bin.text, /<二进制内容 4 字节，类型 application\/octet-stream>/);
+  // GET 不带请求体
+  await t.run!({ method: "GET", url: base + "/api", body: "忽略" }, c);
+  assert.equal(lastTo("/api").body, "");
+  await assert.rejects(t.run!({ method: "GET", url: "not a url" }, c), /url 无效/);
+});
+
+// MARK: 自定义工具
+
+test("自定义工具：占位符填充（URL 编码、JSON 转义、SECRET）", async () => {
+  routes.set("/custom/x", (req, res) => json(res, { ok: true, method: req.method }));
+  const def: CustomToolDef = {
+    id: "ct1", name: "my_api", description: "", method: "post",
+    urlTemplate: base + "/custom/x?q={{q}}&key={{SECRET}}&n={{n}}",
+    headers: "Authorization: Token {{SECRET}}\nX-Raw: {{q}}",
+    bodyTemplate: `{"text": "{{q}}", "n": {{n}}, "obj": "{{obj}}"}`,
+    params: [
+      { id: "1", name: "q", type: "string", description: "查询", required: true },
+      { id: "2", name: "n", type: "number", description: "数量", required: false },
+      { id: "3", name: "obj", type: "object", description: "对象", required: false },
+      { id: "4", name: "", type: "string", description: "空名字忽略", required: false },
+    ],
+    requiresApproval: true, enabled: true,
+  };
+  const cfg = configWith({ customTools: [def] });
+  const t = tool(serverTools(cfg), "my_api");
+  assert.equal(t.description, `调用 ${def.urlTemplate}`);
+  assert.deepEqual(t.schema, {
+    type: "object",
+    properties: { q: { type: "string", description: "查询" }, n: { type: "number", description: "数量" }, obj: { type: "object", description: "对象" } },
+    required: ["q"],
+  });
+  assert.equal(t.untrusted, true);
+  assert.equal(t.sideEffect, true);
+  assert.equal(t.needsApproval!({}), true);
+
+  const q = `他说 "你好" & a/b?c=d\n'x'(y)*`;
+  const out = await t.run!({ q, n: 3, obj: { a: 1 } }, ctx(cfg, { "tool.ct1": "s3cr+t" }));
+  assert.match(out.text, /^HTTP 200\n/);
+  const req = lastTo("/custom/x");
+  assert.equal(req.method, "POST");
+  const rawQuery = req.url.split("?")[1];
+  assert.equal(rawQuery, `q=${encodeStrict(q)}&key=s3cr+t&n=3`);
+  assert.ok(!/[!'()*&=?/ ]/.test(encodeStrict(q).replace(/%[0-9A-F]{2}/g, "")));
+  assert.equal(new URL(req.url, base).searchParams.get("q"), q);
+  assert.equal(req.headers.authorization, "Token s3cr+t");
+  assert.equal(req.headers["content-type"], "application/json");
+  const body = JSON.parse(req.body);
+  assert.deepEqual(body, { text: q, n: 3, obj: `{"a":1}` });
+
+  // GET：不发请求体，没有副作用标记
+  const getDef: CustomToolDef = { ...def, id: "ct2", name: "get_api", method: "GET", requiresApproval: false };
+  const g = tool(serverTools(configWith({ customTools: [getDef] })), "get_api");
+  assert.equal(g.sideEffect, false);
+  assert.equal(g.needsApproval!({}), false);
+  await g.run!({ q: "z" }, ctx(cfg));
+  assert.equal(lastTo("/custom/x").body, "");
+  assert.equal(lastTo("/custom/x").headers.authorization, "Token");
+});
+
+// MARK: 地图
+
+test("高德 search_places / geocode：解析、GCJ-02 说明、坐标转换、near 规则", async () => {
+  routes.set("/v5/place/around", (_req, res) => json(res, {
+    status: "1", info: "OK",
+    pois: [
+      { name: "星巴克", location: "121.480000,31.236000", pname: "上海市", cityname: "上海市", adname: "黄浦区",
+        address: "南京东路1号", distance: "350", type: "餐饮服务;咖啡厅;星巴克咖啡", business: { tel: "021-123", rating: "4.6" } },
+      { name: "Manner", location: "121.49,31.24", pname: "上海市", cityname: "上海市", adname: "黄浦区",
+        address: [], distance: "1234", type: "餐饮服务;咖啡厅", business: {} },
+      { name: "坏数据", location: "" },
+    ],
+  }));
+  routes.set("/v5/place/text", (_req, res) => json(res, { status: "1", pois: [] }));
+  routes.set("/v3/geocode/geo", (req, res) => {
+    const a = new URL(req.url, base).searchParams.get("address");
+    if (a === "不存在") return json(res, { status: "1", geocodes: [] });
+    if (a === "坏Key") return json(res, { status: "0", info: "INVALID_USER_KEY" });
+    json(res, { status: "1", geocodes: [{ formatted_address: "上海市黄浦区人民广场", location: "121.475,31.232" }] });
+  });
+  const cfg = configWith({ services: [svc("m1", "amap", "高德地图", base)] });
+  const tools = mapsTools(cfg);
+  const sp = tool(tools, "search_places"), gc = tool(tools, "geocode");
+  const c = ctx(cfg, { "service.m1": "amap-key" });
+
+  // 坐标（WGS84）→ 转成 GCJ-02 再查
+  const out = await sp.run!({ query: "咖啡", near: "31.230416, 121.473701", radius_m: 50, count: 30 }, c);
+  const req = new URL(lastTo("/v5/place/around").url, base).searchParams;
+  const g = CoordConvert.wgs84ToGcj02({ latitude: 31.230416, longitude: 121.473701 });
+  assert.equal(req.get("location"), `${g.longitude.toFixed(6)},${g.latitude.toFixed(6)}`);
+  assert.notEqual(req.get("location"), "121.473701,31.230416");
+  assert.equal(req.get("radius"), "100");
+  assert.equal(req.get("page_size"), "20");
+  assert.equal(req.get("key"), "amap-key");
+  assert.equal(req.get("output"), "JSON");
+  assert.equal(req.get("sortrule"), "distance");
+  assert.equal(out.text, [
+    "[高德地图] 在坐标 31.230416,121.473701 附近找到 2 个结果（坐标为 GCJ-02（国内地图通用））：",
+    "",
+    "1. 星巴克（星巴克咖啡）\n   地址：上海市 上海市 黄浦区 南京东路1号\n   距离：约 350 米\n   评分：4.6\n   电话：021-123\n   坐标：31.236000, 121.480000",
+    "2. Manner（咖啡厅）\n   地址：上海市 上海市 黄浦区\n   距离：约 1.2 公里\n   坐标：31.240000, 121.490000",
+  ].join("\n"));
+
+  // 地址：用高德地理编码，结果已是 GCJ-02，不再转换
+  await sp.run!({ query: "咖啡", near: "人民广场" }, c);
+  assert.equal(new URL(lastTo("/v5/place/around").url, base).searchParams.get("location"), "121.475000,31.232000");
+
+  // 不限范围
+  const none = await sp.run!({ query: "咖啡", near: "不限" }, c);
+  assert.equal(none.text, "在不限范围附近没有找到「咖啡」。");
+
+  // 当前位置无法在服务端获取
+  for (const near of [undefined, "", "我的位置", "here"]) {
+    await assert.rejects(sp.run!({ query: "咖啡", near }, c), (e: Error) => e instanceof ToolError && /get_current_location/.test(e.message) && /纬度,经度/.test(e.message));
+  }
+  await assert.rejects(sp.run!({ query: "咖啡", near: "不存在" }, c), /找不到地点：不存在/);
+  await assert.rejects(sp.run!({ query: "咖啡", near: "1,2" }, ctx(cfg)), /高德地图需要 Key/);
+
+  const geo = await gc.run!({ address: "人民广场" }, c);
+  assert.equal(geo.text, "（坐标为 GCJ-02（国内地图通用））\n1. 上海市黄浦区人民广场\n   地址：上海市黄浦区人民广场\n   坐标：31.232000, 121.475000");
+  assert.equal((await gc.run!({ address: "不存在" }, c)).text, "找不到「不存在」。");
+  await assert.rejects(gc.run!({ address: "坏Key" }, c), /高德接口错误：INVALID_USER_KEY/);
+
+  // 境外坐标不转换
+  assert.deepEqual(CoordConvert.wgs84ToGcj02({ latitude: 40.7, longitude: -74 }), { latitude: 40.7, longitude: -74 });
+});
+
+test("Google search_places：距离按 WGS84 计算", async () => {
+  routes.set("/v1/places:searchText", (_req, res) => json(res, {
+    places: [{ displayName: { text: "Cafe" }, formattedAddress: "1 Main St", location: { latitude: 40.001, longitude: -74 },
+      rating: 4.5, websiteUri: "https://cafe", primaryTypeDisplayName: { text: "咖啡店" } }],
+  }));
+  const cfg = configWith({ services: [svc("g", "googleMaps", "Google Maps", base)] });
+  const out = await tool(mapsTools(cfg), "search_places").run!({ query: "cafe", near: "40,-74", radius_m: 1000 }, ctx(cfg, { "service.g": "gk" }));
+  assert.match(out.text, /^\[Google Maps\] 在坐标 40,-74 附近找到 1 个结果（坐标为 WGS84）/);
+  assert.match(out.text, /距离：约 111 米/);
+  const req = lastTo("/v1/places:searchText");
+  assert.equal(req.headers["x-goog-api-key"], "gk");
+  assert.deepEqual(JSON.parse(req.body).locationBias.circle.center, { latitude: 40, longitude: -74 });
+});
+
+// MARK: MCP
+
+interface MockMCP { mode: "json" | "sse"; sessions: Set<string>; calls: string[]; expireNext?: boolean }
+function mountMCP(path: string, m: MockMCP) {
+  let n = 0;
+  routes.set(path, (req, res) => {
+    const msg = JSON.parse(req.body);
+    m.calls.push(msg.method);
+    const sid = req.headers["mcp-session-id"] as string | undefined;
+    if (req.headers.authorization !== "Bearer mcp-token") return json(res, { error: "no" }, 401);
+    if (msg.method === "initialize") {
+      const s = `sess-${++n}`;
+      m.sessions.add(s);
+      return json(res, { jsonrpc: "2.0", id: msg.id, result: { protocolVersion: "2025-03-26", capabilities: { tools: {} }, serverInfo: { name: "mock" } } }, 200, { "Mcp-Session-Id": s });
+    }
+    if (!sid || !m.sessions.has(sid)) { res.writeHead(404); return res.end("session not found"); }
+    if (m.expireNext) { m.expireNext = false; m.sessions.delete(sid); res.writeHead(404); return res.end("expired"); }
+    if (req.headers["mcp-protocol-version"] !== "2025-03-26") return json(res, { error: "bad version" }, 400);
+    if (msg.method === "notifications/initialized") { res.writeHead(202); return res.end(); }
+    let result: unknown;
+    if (msg.method === "tools/list") {
+      result = msg.params?.cursor === "p2"
+        ? { tools: [{ name: "read.file", description: "读文件", annotations: { readOnlyHint: true } }] }
+        : { tools: [{ name: "echo", description: "回声", inputSchema: { type: "object", properties: { text: { type: "string" } } } },
+            { name: "fail", title: "会失败" }], nextCursor: "p2" };
+    } else if (msg.method === "tools/call") {
+      const { name, arguments: args } = msg.params;
+      if (name === "fail") result = { content: [{ type: "text", text: "出错了" }], isError: true };
+      else if (name === "echo") result = { content: [{ type: "text", text: `echo:${args.text}` }, { type: "image", mimeType: "image/png", data: "QUJD" }, { type: "resource_link", name: "doc", uri: "file:///a" }] };
+      else return json(res, { jsonrpc: "2.0", id: msg.id, error: { code: -32601, message: "未知工具" } });
+    }
+    const reply = { jsonrpc: "2.0", id: msg.id, result };
+    if (m.mode === "sse") {
+      res.writeHead(200, { "Content-Type": "text/event-stream" });
+      // 先发一条无关通知，再分两段发响应，测试按行缓冲
+      res.write(`event: message\ndata: ${JSON.stringify({ jsonrpc: "2.0", method: "notifications/progress", params: {} })}\n\n`);
+      const s = `event: message\ndata: ${JSON.stringify(reply)}\n\n`;
+      res.write(s.slice(0, 20));
+      setTimeout(() => { res.end(s.slice(20)); }, 10);
+    } else {
+      json(res, reply);
+    }
+  });
+}
+
+for (const mode of ["json", "sse"] as const) {
+  test(`MCP（${mode} 响应）：会话、分页、调用、过期重连`, async () => {
+    clearMCPSessions();
+    const m: MockMCP = { mode, sessions: new Set(), calls: [] };
+    mountMCP(`/mcp-${mode}`, m);
+    const servers: MCPServer[] = [
+      { id: "srv1", name: "My Tools!", url: `${base}/mcp-${mode}`, headers: "X-Extra: 1", enabled: true, requiresApproval: false },
+      { id: "srv2", name: "坏的", url: `${base}/nothing`, headers: "", enabled: true, requiresApproval: false },
+      { id: "srv3", name: "关闭", url: `${base}/x`, headers: "", enabled: false, requiresApproval: false },
+    ];
+    const secret = async (k: string) => (k === "mcp.srv1" || k === "mcp.srv2" ? "mcp-token" : "");
+    const { tools, errors } = await loadMCPTools(servers, secret);
+    assert.deepEqual(tools.map((t) => t.name), ["My_Tools___echo", "My_Tools___fail", "My_Tools___read_file"]);
+    assert.equal(errors.length, 1);
+    assert.match(errors[0], /^MCP 服务器「坏的」连接失败：MCP HTTP 404/);
+    assert.deepEqual(m.calls, ["initialize", "notifications/initialized", "tools/list", "tools/list"]);
+    assert.equal(lastTo(`/mcp-${mode}`).headers["x-extra"], "1");
+
+    const echo = tool(tools, "My_Tools___echo");
+    assert.equal(echo.description, "[MCP: My Tools!] 回声");
+    assert.equal(echo.untrusted, true);
+    assert.equal(echo.sideEffect, true);
+    assert.equal(echo.needsApproval!({}), false);
+    assert.equal(tool(tools, "My_Tools___read_file").sideEffect, false);
+    assert.deepEqual(tool(tools, "My_Tools___fail").schema, { type: "object", properties: {} });
+    assert.equal(tool(tools, "My_Tools___fail").description, "[MCP: My Tools!] 会失败");
+
+    const c = ctx(configWith({}), { "mcp.srv1": "mcp-token" });
+    const out = await echo.run!({ text: "你好" }, c);
+    assert.equal(out.text, "echo:你好\n[图片 image/png，4 字节 base64]\n[链接 doc file:///a]");
+    // 复用缓存的会话，不重新初始化
+    assert.deepEqual(m.calls.slice(4), ["tools/call"]);
+    assert.equal(lastTo(`/mcp-${mode}`).headers["mcp-session-id"], "sess-1");
+
+    await assert.rejects(tool(tools, "My_Tools___fail").run!({}, c), /出错了/);
+
+    // 会话过期 → 重新初始化后重试
+    m.expireNext = true;
+    const again = await echo.run!({ text: "再来" }, c);
+    assert.match(again.text, /^echo:再来/);
+    assert.deepEqual(m.calls.slice(-4), ["tools/call", "initialize", "notifications/initialized", "tools/call"]);
+    assert.equal(lastTo(`/mcp-${mode}`).headers["mcp-session-id"], "sess-2");
+
+    // 令牌错误
+    clearMCPSessions();
+    const bad = await loadMCPTools([servers[0]], async () => "wrong");
+    assert.equal(bad.tools.length, 0);
+    assert.match(bad.errors[0], /认证失败/);
+  });
+}
+
+test("MCP：JSON-RPC 错误与工具名规则", async () => {
+  clearMCPSessions();
+  const m: MockMCP = { mode: "json", sessions: new Set(), calls: [] };
+  mountMCP("/mcp-err", m);
+  const s: MCPServer = { id: "e", name: "中文", url: `${base}/mcp-err`, headers: "", enabled: true, requiresApproval: true };
+  const { tools } = await loadMCPTools([s], async () => "mcp-token");
+  assert.equal(tools[0].name, "s1__echo");
+  assert.equal(tools[0].needsApproval!({}), true);
+  // 直接调用一个服务器上不存在的工具
+  await assert.rejects(mcpClient(s, "mcp-token").callTool("nope", {}), /MCP 错误：未知工具/);
+  assert.equal(exposedName(0, { ...s, name: "a".repeat(40) }, "t".repeat(80)).length, 64);
+});

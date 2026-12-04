@@ -1,0 +1,59 @@
+import Foundation
+import Security
+
+/// API Key 和工具密钥只保存在钥匙串中，不写入普通文件。
+/// 新写入的条目放在 App Group 对应的钥匙串访问组里，分享和翻译扩展也能读到。
+enum Keychain {
+    private static let service = "com.ardelva.app"
+
+    static func set(_ value: String, for key: String) {
+        delete(key)
+        guard !value.isEmpty, let data = value.data(using: .utf8) else { return }
+        var query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: key,
+            kSecValueData as String: data,
+            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
+        ]
+        if AppGroup.isAvailable { query[kSecAttrAccessGroup as String] = AppGroup.id }
+        if SecItemAdd(query as CFDictionary, nil) != errSecSuccess, query[kSecAttrAccessGroup as String] != nil {
+            // 访问组不可用（签名配置不完整）时退回默认组
+            query.removeValue(forKey: kSecAttrAccessGroup as String)
+            SecItemAdd(query as CFDictionary, nil)
+        }
+    }
+
+    /// 不指定访问组：会在本 App 能访问的所有组里查找，旧版本保存的条目也能读到
+    static func get(_ key: String) -> String? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: key,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+              let data = item as? Data else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+
+    static func delete(_ key: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: key,
+        ]
+        SecItemDelete(query as CFDictionary)
+    }
+
+    /// 把旧版本存在默认访问组里的密钥重新写入共享组（只在主 App 里调用一次）
+    static func migrateToShared(keys: [String]) {
+        guard AppGroup.isAvailable else { return }
+        let flag = "keychain.migrated.v2"
+        guard !UserDefaults.standard.bool(forKey: flag) else { return }
+        for k in keys { if let v = get(k) { set(v, for: k) } }
+        UserDefaults.standard.set(true, forKey: flag)
+    }
+}

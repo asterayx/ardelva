@@ -1,0 +1,848 @@
+import Foundation
+import Observation
+import SwiftUI
+
+/// 云端模式：Agent 在 Cloudflare Worker 上运行，App 作为客户端。
+/// - WebSocket 接收事件（消息、流式文字、任务状态、需要手机执行的工具），断线自动重连
+/// - 服务端的对话镜像到 AppStore.conversations，现有界面不用改
+/// - 配置、密钥变化时同步到服务端
+/// - 执行手机端工具（日历、提醒、定位…），弹出确认框
+@MainActor
+@Observable
+final class CloudSession {
+    enum Connection: Equatable {
+        case off, connecting, connected
+        case failed(String)
+
+        var label: String {
+            switch self {
+            case .off: return "未连接"
+            case .connecting: return "连接中…"
+            case .connected: return "已连接"
+            case .failed(let e): return "连接失败：\(e)"
+            }
+        }
+    }
+
+    static let tokenKey = "cloud.token"
+
+    let store: AppStore
+    @ObservationIgnored weak var runner: AgentRunner?
+    @ObservationIgnored weak var memory: MemoryManager?
+    /// 朗读助理回复（自动朗读、语音对话）
+    @ObservationIgnored weak var tts: TTSPlayer?
+
+    private(set) var connection: Connection = .off
+    /// 各对话正在进行的任务
+    private(set) var runs: [UUID: CloudRunRecord] = [:]
+    /// 正在上传 / 发送的对话 → 状态文字
+    private(set) var sending: [UUID: String] = [:]
+    var lastError: String?
+    private(set) var lastConfigSync: Date?
+    /// 语音识别热词（GET /api/speech-hints）
+    private(set) var speechHints: [String] = []
+    /// 插话：任务进行中发出、还没被插入对话的用户消息 → 显示在消息下面的提示
+    private(set) var queuedHints: [UUID: QueuedHint] = [:]
+    /// 定时任务列表有变化（WebSocket tasks_changed）时加一，页面据此刷新
+    private(set) var tasksVersion = 0
+
+    struct QueuedHint: Hashable {
+        var convID: UUID
+        var text: String
+    }
+
+    // WebSocket
+    @ObservationIgnored private var socket: URLSessionWebSocketTask?
+    @ObservationIgnored private var generation = 0
+    @ObservationIgnored private var pingTask: Task<Void, Never>?
+    @ObservationIgnored private var reconnectTask: Task<Void, Never>?
+    @ObservationIgnored private var backoff: Double = 1
+    @ObservationIgnored private var isForeground = true
+
+    // 配置同步
+    @ObservationIgnored private var configTask: Task<Void, Never>?
+    @ObservationIgnored private var lastConfigPayload: Data?
+    /// 服务端已有的密钥键名：本机删掉的要发空字符串删除
+    @ObservationIgnored private var serverSecretKeys: Set<String> = []
+
+    // 手机端工具调用
+    @ObservationIgnored private var inFlight: Set<String> = []
+    /// 已执行但还没成功回传的结果（断线时重连后再发）
+    @ObservationIgnored private var unsent: [String: (convID: UUID, body: CallResult)] = [:]
+    @ObservationIgnored private var saveTask: Task<Void, Never>?
+    @ObservationIgnored private var cachedToken: String?
+    /// 正在发送的消息 id；发送期间服务端已经推送过的（已插入对话）记在 echoed 里
+    @ObservationIgnored private var inflightSends: Set<UUID> = []
+    @ObservationIgnored private var echoed: Set<UUID> = []
+    /// 最近从服务端收到过的消息 id（已经在对话里，不是排队中的插话）
+    @ObservationIgnored private var serverSeen: Set<UUID> = []
+
+    enum CallResult {
+        case tool(CloudToolResultBody)
+        case approval(CloudApprovalBody)
+    }
+
+    init(store: AppStore) {
+        self.store = store
+        store.didSave = { [weak self] in self?.scheduleConfigSync() }
+        store.didDeleteConversation = { [weak self] id in self?.deleteRemote(id) }
+    }
+
+    // MARK: 状态
+
+    /// 是否处于云端模式
+    var isActive: Bool { store.settings.cloudMode }
+
+    var token: String {
+        if let t = cachedToken { return t }
+        let t = Keychain.get(Self.tokenKey) ?? ""
+        cachedToken = t
+        return t
+    }
+
+    var api: CloudAPI? {
+        let url = store.settings.cloudURL ?? ""
+        let t = token
+        guard !url.trimmingCharacters(in: .whitespaces).isEmpty, !t.isEmpty else { return nil }
+        return CloudAPI(base: url, token: t)
+    }
+
+    func isRunning(_ convID: UUID) -> Bool { sending[convID] != nil || runs[convID] != nil }
+    /// 第一条消息还在上传 / 交给服务端（这时不能再发，避免顺序错乱）
+    func isSending(_ convID: UUID) -> Bool { sending[convID] != nil }
+    /// 插话消息下面显示的提示，例如「已排队，下一步会看到」
+    func hint(for messageID: UUID) -> String? { queuedHints[messageID]?.text }
+    var isAnyRunning: Bool { !sending.isEmpty || !runs.isEmpty }
+
+    /// 优先返回正在显示的对话
+    var anyRunningConversationID: UUID? {
+        if let v = store.visibleConversationID, isRunning(v) { return v }
+        return sending.keys.first ?? runs.keys.first
+    }
+
+    func status(for convID: UUID) -> String {
+        if let s = sending[convID] { return s }
+        return runs[convID]?.displayStatus ?? ""
+    }
+
+    // MARK: 设置
+
+    /// 保存服务器地址和令牌；地址或令牌变了且处于云端模式时重新连接
+    func updateCredentials(url: String, token newToken: String) {
+        let u = url.trimmingCharacters(in: .whitespacesAndNewlines)
+        let t = newToken.trimmingCharacters(in: .whitespacesAndNewlines)
+        let changed = u != (store.settings.cloudURL ?? "") || t != token
+        guard changed else { return }
+        Keychain.set(t, for: Self.tokenKey)
+        cachedToken = t
+        store.settings.cloudURL = u.isEmpty ? nil : u
+        lastConfigPayload = nil
+        serverSecretKeys = []
+        store.save()
+        if isActive { reconnectNow() }
+    }
+
+    /// 打开 / 关闭云端模式
+    func setEnabled(_ on: Bool) {
+        guard on != isActive else { return }
+        if !on { disconnect() }
+        runs = [:]
+        sending = [:]
+        queuedHints = [:]
+        lastError = nil
+        lastConfigPayload = nil
+        store.setCloudMode(on)
+        if on {
+            CloudPush.shared.requestAuthorizationAndRegister()
+            reconnectNow()
+        } else {
+            connection = .off
+        }
+        let m = memory
+        Task { await m?.modeChanged() }
+    }
+
+    /// App 启动时调用
+    func start() {
+        guard isActive else { return }
+        CloudPush.shared.registerIfAuthorized()
+        if connection == .off { reconnectNow() }
+    }
+
+    func scenePhaseChanged(_ phase: ScenePhase) {
+        switch phase {
+        case .active:
+            isForeground = true
+            guard isActive else { return }
+            if connection != .connected && connection != .connecting { reconnectNow() }
+        case .background:
+            // 主动断开，服务端才知道要用推送通知
+            isForeground = false
+            disconnect()
+        default:
+            break
+        }
+    }
+
+    // MARK: WebSocket
+
+    private var lastSeqKey: String { "cloud.lastSeq." + (store.settings.cloudURL ?? "") }
+    private var lastSeq: Int {
+        get { UserDefaults.standard.integer(forKey: lastSeqKey) }
+        set { UserDefaults.standard.set(newValue, forKey: lastSeqKey) }
+    }
+
+    func reconnectNow() {
+        backoff = 1
+        connect()
+    }
+
+    private func connect() {
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        closeSocket()
+        guard isActive else { connection = .off; return }
+        guard isForeground else { return }
+        guard let api = self.api else {
+            connection = .failed("请填写服务器地址和访问令牌")
+            return
+        }
+        let req: URLRequest
+        do { req = try api.webSocketRequest() } catch {
+            connection = .failed(error.localizedDescription)
+            return
+        }
+        generation += 1
+        let gen = generation
+        connection = .connecting
+        let task = URLSession.shared.webSocketTask(with: req)
+        socket = task
+        task.resume()
+        let hello = "{\"type\":\"hello\",\"lastSeq\":\(lastSeq)}"
+        Task { [weak self] in
+            do { try await task.send(.string(hello)) } catch { self?.socketFailed(gen, error) }
+        }
+        receive(task, gen: gen)
+        startPing(task, gen: gen)
+    }
+
+    private func receive(_ task: URLSessionWebSocketTask, gen: Int) {
+        Task { [weak self] in
+            while true {
+                let msg: URLSessionWebSocketTask.Message
+                do {
+                    msg = try await task.receive()
+                } catch {
+                    self?.socketFailed(gen, error)
+                    return
+                }
+                guard let self, gen == self.generation else { return }
+                let data: Data
+                switch msg {
+                case .string(let s): data = Data(s.utf8)
+                case .data(let d): data = d
+                @unknown default: continue
+                }
+                await self.handle(data)
+            }
+        }
+    }
+
+    private func startPing(_ task: URLSessionWebSocketTask, gen: Int) {
+        pingTask?.cancel()
+        pingTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 30_000_000_000)
+                guard !Task.isCancelled, let self, gen == self.generation else { return }
+                do { try await task.send(.string("{\"type\":\"ping\"}")) } catch { return }
+            }
+        }
+    }
+
+    private func socketFailed(_ gen: Int, _ error: Error) {
+        guard gen == generation else { return }
+        closeSocket()
+        guard isActive, isForeground else { connection = .off; return }
+        connection = .failed(error.localizedDescription)
+        scheduleReconnect()
+    }
+
+    private func scheduleReconnect() {
+        let delay = backoff
+        backoff = min(backoff * 2, 60)
+        reconnectTask?.cancel()
+        reconnectTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard !Task.isCancelled, let self else { return }
+            self.connect()
+        }
+    }
+
+    private func closeSocket() {
+        generation += 1
+        pingTask?.cancel()
+        pingTask = nil
+        socket?.cancel(with: .goingAway, reason: nil)
+        socket = nil
+    }
+
+    func disconnect() {
+        reconnectTask?.cancel()
+        reconnectTask = nil
+        closeSocket()
+        if connection != .off { connection = .off }
+    }
+
+    // MARK: 事件
+
+    private func convUUID(_ s: String) -> UUID? { UUID(uuidString: s) }
+
+    private func handle(_ data: Data) async {
+        let dec = CloudAPI.decoder()
+        guard let header = try? dec.decode(CloudEventHeader.self, from: data) else { return }
+        if header.type == "hello_ack" {
+            guard let ack = try? dec.decode(CloudHelloAck.self, from: data) else { return }
+            await helloAcknowledged(ack)
+            return
+        }
+        // 持久化事件按 seq 去重
+        if let seq = header.seq {
+            if seq <= lastSeq { return }
+        }
+        do {
+            switch header.type {
+            case "conversation":
+                let e = try dec.decode(CloudConversationEvent.self, from: data)
+                upsertConversation(e.conversation)
+            case "conversation_deleted":
+                let e = try dec.decode(CloudConversationDeletedEvent.self, from: data)
+                if let id = convUUID(e.convId) {
+                    store.removeConversationLocally(id)
+                    runs[id] = nil
+                    scheduleStoreSave()
+                }
+            case "message":
+                let e = try dec.decode(CloudMessageEvent.self, from: data)
+                if let id = convUUID(e.convId) {
+                    upsertMessage(e.message, in: id)
+                    scheduleStoreSave()
+                    let m = e.message
+                    if m.role == .assistant && !m.isNote && !m.text.isEmpty {
+                        tts?.replyFinished(convID: id, messageID: m.id, fullText: m.text, createdAt: m.createdAt)
+                    }
+                }
+            case "message_deleted":
+                // 被中断、没有输出任何文字的占位消息
+                let e = try dec.decode(CloudMessageDeletedEvent.self, from: data)
+                if let id = convUUID(e.convId) { store.removeMessage(e.messageId, in: id) }
+            case "delta":
+                let e = try dec.decode(CloudDeltaEvent.self, from: data)
+                if let id = convUUID(e.convId) {
+                    store.update(e.messageId, in: id) { m in
+                        if let t = e.text { m.text += t }
+                        if let r = e.reasoning { m.reasoning = (m.reasoning ?? "") + r }
+                    }
+                    if let t = e.text { tts?.replyDelta(convID: id, messageID: e.messageId, text: t) }
+                }
+            case "run":
+                let e = try dec.decode(CloudRunEvent.self, from: data)
+                if let id = convUUID(e.convId) { applyRun(e.run, for: id) }
+            case "client_call":
+                let e = try dec.decode(CloudClientCallEvent.self, from: data)
+                if let id = convUUID(e.convId) { handleCall(e.call, convID: id) }
+            case "tasks_changed":
+                tasksVersion += 1
+            case "memory_changed":
+                let m = memory
+                Task { await m?.refreshFromCloud() }
+                Task { await self.refreshSpeechHints() }
+            case "error":
+                let e = try? dec.decode(CloudErrorEvent.self, from: data)
+                lastError = e?.message ?? "服务端错误"
+            default:
+                break   // pong 等
+            }
+        } catch {
+            lastError = "无法解析服务端事件（\(header.type)）：\(error.localizedDescription)"
+        }
+        if let seq = header.seq, seq > lastSeq { lastSeq = seq }
+    }
+
+    private func helloAcknowledged(_ ack: CloudHelloAck) async {
+        connection = .connected
+        backoff = 1
+        lastError = nil
+        // 服务端给出的运行中任务是权威状态
+        var newRuns: [UUID: CloudRunRecord] = [:]
+        for r in ack.runs ?? [] { if let id = convUUID(r.convId) { newRuns[id] = r } }
+        let finished = runs.keys.filter { newRuns[$0] == nil }
+        runs = newRuns
+        for id in finished { dismissApproval(for: id) }
+        if ack.resync == true { lastSeq = ack.seq }
+        // 重连后：同步对话列表、配置、设备令牌、记忆、热词；补发没送达的工具结果；处理等待中的调用
+        Task {
+            await self.syncConversations()
+            await self.syncConfig(force: true)
+            await self.registerDevice()
+            await self.refreshSpeechHints()
+            await self.memory?.refreshFromCloud()
+        }
+        for (callID, _) in unsent where !inFlight.contains(callID) {
+            inFlight.insert(callID)
+            Task { await self.deliver(callID) }
+        }
+        for (id, r) in newRuns {
+            for call in r.pending ?? [] { handleCall(call, convID: id) }
+        }
+    }
+
+    private func applyRun(_ run: CloudRunRecord?, for id: UUID) {
+        sending[id] = nil
+        runs[id] = run
+        if let run {
+            for call in run.pending ?? [] { handleCall(call, convID: id) }
+            // 重连、重启后恢复插话提示：服务端还在排队的消息
+            for q in run.queued ?? []
+            where queuedHints[q.id] == nil && !inflightSends.contains(q.id) && !serverSeen.contains(q.id) {
+                if store.messages(id).contains(where: { $0.id == q.id }) {
+                    queuedHints[q.id] = QueuedHint(convID: id, text: Self.queuedText)
+                }
+            }
+        } else {
+            dismissApproval(for: id)
+            scheduleStoreSave()
+            tts?.runEnded(convID: id)
+        }
+    }
+
+    static let queuedText = "已排队，下一步会看到"
+
+
+    /// 任务结束或取消时，关掉这个对话还在等待的确认框
+    private func dismissApproval(for id: UUID) {
+        if let p = runner?.pendingApproval, p.convID == id { runner?.answerApproval(false) }
+    }
+
+    // MARK: 对话镜像
+
+    private func upsertConversation(_ c: CloudConversation) {
+        if let i = store.conversations.firstIndex(where: { $0.id == c.id }) {
+            store.conversations[i].title = c.title
+            store.conversations[i].createdAt = c.createdAt
+            store.conversations[i].updatedAt = c.updatedAt
+        } else {
+            var conv = Conversation()
+            conv.id = c.id
+            conv.title = c.title
+            conv.createdAt = c.createdAt
+            conv.updatedAt = c.updatedAt
+            store.conversations.append(conv)
+        }
+        scheduleStoreSave()
+    }
+
+    private func upsertMessage(_ m: CloudMessage, in convID: UUID) {
+        // 插话的消息已经插入对话
+        if queuedHints[m.id] != nil { queuedHints[m.id] = nil }
+        if inflightSends.contains(m.id) { echoed.insert(m.id) }
+        if serverSeen.count > 1000 { serverSeen.removeAll() }
+        serverSeen.insert(m.id)
+        if store.conversation(convID) == nil {
+            var conv = Conversation()
+            conv.id = convID
+            store.conversations.append(conv)
+        }
+        guard let i = store.conversations.firstIndex(where: { $0.id == convID }) else { return }
+        if let j = store.conversations[i].messages.firstIndex(where: { $0.id == m.id }) {
+            store.conversations[i].messages[j] = m.toLocal(existing: store.conversations[i].messages[j])
+        } else {
+            store.conversations[i].messages.append(m.toLocal(existing: nil))
+        }
+        if m.createdAt > store.conversations[i].updatedAt { store.conversations[i].updatedAt = m.createdAt }
+    }
+
+    /// 拉取对话列表：更新标题和时间，删掉服务端已经没有的对话（刚新建、还没发送的除外）
+    func syncConversations() async {
+        guard isActive, let api = self.api else { return }
+        do {
+            let list = try await api.request("GET", "/conversations", as: [CloudConversationSummary].self)
+            guard isActive else { return }
+            let ids = Set(list.map(\.id))
+            let recent = Date().addingTimeInterval(-60)
+            store.conversations.removeAll { c in
+                !ids.contains(c.id) && !c.messages.isEmpty && sending[c.id] == nil && c.updatedAt < recent
+            }
+            for item in list {
+                upsertConversation(CloudConversation(id: item.id, title: item.title,
+                                                     createdAt: item.createdAt, updatedAt: item.updatedAt))
+                if let r = item.run {
+                    if runs[item.id] == nil { applyRun(r, for: item.id) }
+                }
+            }
+            if let open = store.visibleConversationID { await loadConversation(open) }
+        } catch {
+            lastError = "同步对话失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// 聊天页打开时调用：从服务端加载完整消息
+    func openConversation(_ id: UUID) async {
+        guard isActive else { return }
+        await loadConversation(id)
+    }
+
+    func loadConversation(_ id: UUID) async {
+        guard let api = self.api else { return }
+        do {
+            let d = try await api.request("GET", "/conversations/" + id.uuidString, as: CloudConversationDetail.self)
+            guard isActive else { return }
+            if store.conversation(id) == nil {
+                var conv = Conversation()
+                conv.id = id
+                store.conversations.append(conv)
+            }
+            guard let i = store.conversations.firstIndex(where: { $0.id == id }) else { return }
+            let old = store.conversations[i].messages
+            var merged = d.messages.map { m in m.toLocal(existing: old.first { $0.id == m.id }) }
+            // 拉取期间通过 WebSocket 收到的更新的消息（或者还没发出去的用户消息）保留下来
+            let serverIDs = Set(merged.map(\.id))
+            for (mid, h) in queuedHints where h.convID == id && serverIDs.contains(mid) { queuedHints[mid] = nil }
+            if serverSeen.count > 1000 { serverSeen.removeAll() }
+            serverSeen.formUnion(serverIDs)
+            let latest = merged.last?.createdAt ?? .distantPast
+            merged += old.filter { !serverIDs.contains($0.id) && $0.createdAt > latest }
+            store.conversations[i].messages = merged
+            store.conversations[i].title = d.conversation.title
+            store.conversations[i].createdAt = d.conversation.createdAt
+            store.conversations[i].updatedAt = max(d.conversation.updatedAt, store.conversations[i].updatedAt)
+            if sending[id] == nil {
+                if let r = d.run { applyRun(r, for: id) } else if runs[id] != nil, connection != .connected {
+                    // 没连上 WebSocket 时以 REST 结果为准
+                    applyRun(nil, for: id)
+                }
+            }
+            scheduleStoreSave()
+        } catch CloudError.http(404, _) {
+            // 刚新建、还没发过消息的对话服务端还没有
+        } catch {
+            lastError = "加载对话失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func deleteRemote(_ id: UUID) {
+        runs[id] = nil
+        guard let api = self.api else { return }
+        Task {
+            do { try await api.perform("DELETE", "/conversations/" + id.uuidString) }
+            catch CloudError.http(404, _) {}
+            catch { self.lastError = "删除云端对话失败：\(error.localizedDescription)" }
+        }
+    }
+
+    private func scheduleStoreSave() {
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.store.save()
+        }
+    }
+
+    // MARK: 发送 / 停止
+
+    /// 用户消息已经追加到本机对话里；这里上传附件，然后交给服务端。
+    /// 任务进行中发送（插话）：服务端返回 queued，消息下面显示「已排队」，等服务端把它插入对话（message 事件）
+    func send(_ message: ChatMessage, in convID: UUID) {
+        let hasAttachments = !(message.attachments ?? []).isEmpty
+        let steering = runs[convID] != nil
+        let msgID = message.id
+        inflightSends.insert(msgID)
+        if steering {
+            queuedHints[msgID] = QueuedHint(convID: convID, text: hasAttachments ? "上传附件…" : "发送中…")
+        } else {
+            sending[convID] = hasAttachments ? "上传附件…" : "发送中…"
+        }
+        Task {
+            do {
+                guard let api = self.api else { throw CloudError.notConfigured }
+                var atts = message.attachments ?? []
+                for i in atts.indices {
+                    atts[i] = try await CloudUploader.upload(atts[i], api: api)
+                }
+                var m = message
+                if hasAttachments {
+                    m.attachments = atts
+                    self.store.update(msgID, in: convID) { $0.attachments = atts }
+                    self.store.save()
+                    if steering {
+                        if self.queuedHints[msgID] != nil { self.queuedHints[msgID]?.text = "发送中…" }
+                    } else {
+                        self.sending[convID] = "发送中…"
+                    }
+                }
+                let body = try CloudAPI.encoder().encode(CloudSendBody(message: CloudMessage(m)))
+                let data = try await api.raw("POST", "/conversations/\(convID.uuidString)/send", body: body)
+                let resp = try? CloudAPI.decoder().decode(CloudSendResponse.self, from: data)
+                if resp?.queued == true {
+                    // 已经插入对话（收到过 message 事件）就不再显示
+                    if !self.echoed.contains(msgID) {
+                        self.queuedHints[msgID] = QueuedHint(convID: convID, text: Self.queuedText)
+                    }
+                } else {
+                    self.queuedHints[msgID] = nil
+                    // WebSocket 没连上、收不到 run 事件时先显示「思考中」，重连后以服务端为准
+                    if self.connection != .connected && self.runs[convID] == nil {
+                        self.runs[convID] = CloudRunRecord(convId: convID.uuidString, state: "running", status: "思考中…")
+                    }
+                }
+            } catch {
+                self.queuedHints[msgID] = nil
+                let text: String
+                if (error as? CloudError)?.statusCode == 409 {
+                    text = "这个对话已有任务在云端进行，请等它完成或先停止。"
+                } else {
+                    text = "发送到云端失败：\(error.localizedDescription)"
+                }
+                self.store.append(ChatMessage(role: .assistant, text: text, isNote: true), to: convID)
+                self.store.save()
+            }
+            self.inflightSends.remove(msgID)
+            self.echoed.remove(msgID)
+            if !steering { self.sending[convID] = nil }
+        }
+    }
+
+    func cancel(_ convID: UUID) {
+        dismissApproval(for: convID)
+        for (mid, h) in queuedHints where h.convID == convID { queuedHints[mid] = nil }
+        guard let api = self.api else { return }
+        Task {
+            do {
+                try await api.perform("POST", "/conversations/\(convID.uuidString)/cancel")
+            } catch {
+                self.lastError = "停止失败：\(error.localizedDescription)"
+            }
+            // 服务端会推送 run: null；没连上时直接清掉
+            if self.connection != .connected { self.runs[convID] = nil }
+        }
+    }
+
+    // MARK: 手机端工具 / 确认
+
+    private static let handledKey = "cloud.handledCalls"
+
+    private func isHandled(_ callID: String) -> Bool {
+        let d = UserDefaults.standard.dictionary(forKey: Self.handledKey) as? [String: Double] ?? [:]
+        return d[callID] != nil
+    }
+
+    private func markHandled(_ callID: String) {
+        var d = UserDefaults.standard.dictionary(forKey: Self.handledKey) as? [String: Double] ?? [:]
+        let now = Date().timeIntervalSince1970
+        d = d.filter { now - $0.value < 3 * 86400 }   // 只记最近三天
+        d[callID] = now
+        UserDefaults.standard.set(d, forKey: Self.handledKey)
+    }
+
+    func handleCall(_ call: PendingCall, convID: UUID) {
+        guard !inFlight.contains(call.callId) else { return }
+        if unsent[call.callId] != nil {
+            // 执行过但没送达：只补发结果，不重复执行
+            inFlight.insert(call.callId)
+            Task { await self.deliver(call.callId) }
+            return
+        }
+        guard !isHandled(call.callId) else { return }
+        inFlight.insert(call.callId)
+        Task {
+            let result: CallResult
+            if call.isApproval {
+                self.bringToFront(convID)
+                let ok = await self.runner?.askApproval(tool: call.name,
+                                                        detail: call.detail ?? JSONText.pretty(call.arguments),
+                                                        convID: convID) ?? false
+                result = .approval(CloudApprovalBody(callId: call.callId, approved: ok))
+            } else {
+                result = .tool(await self.execute(call, convID: convID))
+            }
+            self.markHandled(call.callId)
+            self.unsent[call.callId] = (convID, result)
+            await self.deliver(call.callId)
+        }
+    }
+
+    /// 回传结果；网络问题时保留，重连后再发
+    private func deliver(_ callID: String) async {
+        defer { inFlight.remove(callID) }
+        guard let entry = unsent[callID], let api = self.api else { return }
+        let path = "/conversations/\(entry.convID.uuidString)/"
+        do {
+            switch entry.body {
+            case .tool(let b): try await api.perform("POST", path + "tool-results", body: b)
+            case .approval(let b): try await api.perform("POST", path + "approvals", body: b)
+            }
+            unsent[callID] = nil
+        } catch let CloudError.http(code, msg) where (400..<500).contains(code) {
+            // 调用已经不在等待（任务取消、超时等），不再重发
+            unsent[callID] = nil
+            if code != 404 && code != 409 { lastError = "回传工具结果失败：\(msg)" }
+        } catch {
+            lastError = "回传工具结果失败，重连后重试：\(error.localizedDescription)"
+        }
+    }
+
+    private func execute(_ call: PendingCall, convID: UUID) async -> CloudToolResultBody {
+        func fail(_ text: String) -> CloudToolResultBody {
+            CloudToolResultBody(callId: call.callId, text: text, isError: true, files: nil)
+        }
+        guard let memory = self.memory else { return fail("手机端暂时无法执行工具") }
+        let tools = CloudClientTools.tools(store: store, memory: memory)
+        guard let tool = tools.first(where: { $0.name == call.name }) else {
+            return fail("未知工具：\(call.name)（可能已在手机上关闭）")
+        }
+        guard let args = JSONText.object(call.arguments) else {
+            return fail("INVALID_JSON：工具参数不是合法的 JSON，请重新生成完整参数。收到：\(call.arguments.prefix(500))")
+        }
+        if call.confirm == true || store.settings.confirmAllTools || tool.needsApproval(args) {
+            bringToFront(convID)
+            let ok = await runner?.askApproval(tool: call.name, detail: call.detail ?? JSONText.pretty(call.arguments),
+                                               convID: convID) ?? false
+            if !ok { return fail("用户拒绝了这次操作。") }
+        }
+        do {
+            let out = try await tool.runDetailed(args)
+            return CloudToolResultBody(callId: call.callId, text: TextUtil.truncate(out.text), isError: false,
+                                       files: out.files.isEmpty ? nil : out.files)
+        } catch {
+            return fail("执行出错：\(error.localizedDescription)")
+        }
+    }
+
+    /// 需要确认时：没有打开任何对话就跳到这个对话，确认框显示在聊天页上
+    private func bringToFront(_ convID: UUID) {
+        guard store.visibleConversationID == nil else { return }
+        store.selectedTab = .chats
+        store.openConversationID = convID
+    }
+
+    // MARK: 配置同步
+
+    /// AppStore.save 之后调用：防抖 1 秒，内容没变就不发
+    func scheduleConfigSync() {
+        guard isActive else { return }
+        configTask?.cancel()
+        configTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            guard !Task.isCancelled, let self else { return }
+            await self.syncConfig(force: false)
+        }
+    }
+
+    private func configPayload() -> CloudConfigPayload? {
+        guard let memory = self.memory else { return nil }
+        var settings = store.settings
+        settings.timeZone = TimeZone.current.identifier
+        settings.cloudEnabled = nil
+        settings.cloudURL = nil
+        let keys = store.providers.map(\.keychainKey) + store.services.map(\.keychainKey)
+            + store.customTools.map(\.keychainKey) + store.mcpServers.map(\.keychainKey)
+        var secrets: [String: String] = [:]
+        for k in keys { secrets[k] = Keychain.get(k) ?? "" }
+        // 本机已经删除的服务商 / 服务等：发空字符串让服务端也删掉
+        for k in serverSecretKeys where secrets[k] == nil { secrets[k] = "" }
+        let config = CloudConfigPayload.Config(
+            providers: store.providers, selectedProviderID: store.selectedProviderID, settings: settings,
+            services: store.services, activeServiceIDs: store.activeServiceIDs, customTools: store.customTools,
+            mcpServers: store.mcpServers, clientTools: CloudClientTools.specs(store: store, memory: memory))
+        return CloudConfigPayload(config: config, secrets: secrets)
+    }
+
+    func syncConfig(force: Bool) async {
+        guard isActive, let api = self.api else { return }
+        if force {
+            // 先问服务端有哪些密钥，删掉本机已经没有的
+            if let r = try? await api.request("GET", "/config", as: CloudConfigResponse.self) {
+                serverSecretKeys = Set(r.secretKeys ?? [])
+            }
+        }
+        guard let payload = configPayload(),
+              let data = try? CloudAPI.encoder(sorted: true).encode(payload) else { return }
+        if !force && data == lastConfigPayload { return }
+        do {
+            _ = try await api.raw("PUT", "/config", body: data)
+            lastConfigPayload = data
+            lastConfigSync = Date()
+            serverSecretKeys = Set(payload.secrets.filter { !$0.value.isEmpty }.keys)
+        } catch {
+            lastError = "同步配置失败：\(error.localizedDescription)"
+        }
+    }
+
+    // MARK: 推送 / 热词 / 文件
+
+    func registerDevice() async {
+        guard isActive, let api = self.api, let token = CloudPush.shared.deviceToken else { return }
+        #if DEBUG
+        let env = "sandbox"
+        #else
+        let env = "production"
+        #endif
+        do {
+            let body: [String: String] = ["token": token, "environment": env]
+            try await api.perform("POST", "/devices", body: body)
+        } catch {
+            lastError = "注册推送失败：\(error.localizedDescription)"
+        }
+    }
+
+    func refreshSpeechHints() async {
+        guard isActive, let api = self.api else { return }
+        if let h = try? await api.request("GET", "/speech-hints", as: CloudSpeechHints.self) {
+            speechHints = h.hints
+        }
+    }
+
+    /// 下载服务端生成的文件到「导出/云端/<id>/」
+    func download(_ file: OutputFile) async throws -> URL {
+        guard let key = file.remoteKey else { return file.url }
+        guard let api = self.api else { throw CloudError.notConfigured }
+        let data = try await api.downloadBlob(key)
+        let url = file.url
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
+        return url
+    }
+}
+
+// MARK: - 附件上传
+
+enum CloudUploader {
+    /// 上传附件的原文件、提取的文字、派生图片，返回带上 key 的附件。已经上传过的部分跳过。
+    /// 所有类型都上传原文件（fileKey）：图片、PDF 给模型看，Office、文本给代码沙箱 run_python 读取
+    static func upload(_ a: Attachment, api: CloudAPI) async throws -> Attachment {
+        var out = a
+        guard a.isLocal else { return out }
+        let base = (a.filename as NSString).deletingPathExtension.isEmpty ? "file" : (a.filename as NSString).deletingPathExtension
+        if out.fileKey == nil, let d = AttachmentStore.data(a) {
+            // 文本附件在本机按 UTF-8 保存
+            let mime = a.kind == .text && !a.mimeType.contains("charset") ? a.mimeType + "; charset=utf-8" : a.mimeType
+            out.fileKey = try await api.uploadBlob(d, filename: a.filename, mimeType: mime)
+        }
+        if out.textKey == nil, let t = AttachmentStore.text(a), !t.isEmpty {
+            let md = a.kind == .office
+            out.textKey = try await api.uploadBlob(Data(t.utf8), filename: base + (md ? ".md" : ".txt"),
+                                                   mimeType: md ? "text/markdown; charset=utf-8" : "text/plain; charset=utf-8")
+        }
+        if out.imageKeys == nil {
+            let images = AttachmentStore.derivedImages(a)
+            if !images.isEmpty {
+                var keys: [String] = []
+                for (i, d) in images.enumerated() {
+                    keys.append(try await api.uploadBlob(d, filename: "\(base)-\(i + 1).jpg", mimeType: "image/jpeg"))
+                }
+                out.imageKeys = keys
+            }
+        }
+        return out
+    }
+}

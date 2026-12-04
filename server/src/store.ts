@@ -1,0 +1,256 @@
+import type { ChatMessage, Conversation, RunLog, RunRecord, ScheduledTask, UserConfig } from "./types";
+import { emptyConfig } from "./types";
+
+/// Durable Object 里的 SQLite 存储：配置、密钥、对话、消息、运行状态、事件
+export class Store {
+  constructor(private sql: SqlStorage) {}
+
+  init() {
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS secrets (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS conversations (
+        id TEXT PRIMARY KEY, title TEXT NOT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL,
+        summary TEXT, summary_upto INTEGER NOT NULL DEFAULT 0
+      );
+      CREATE TABLE IF NOT EXISTS messages (
+        id TEXT PRIMARY KEY, conv_id TEXT NOT NULL, idx INTEGER NOT NULL, json TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS messages_conv ON messages(conv_id, idx);
+      CREATE TABLE IF NOT EXISTS runs (conv_id TEXT PRIMARY KEY, json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, json TEXT NOT NULL, created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS devices (token TEXT PRIMARY KEY, environment TEXT NOT NULL, updated INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS run_log (id TEXT PRIMARY KEY, conv_id TEXT NOT NULL, started INTEGER NOT NULL, json TEXT NOT NULL);
+      CREATE INDEX IF NOT EXISTS run_log_started ON run_log(started);
+      CREATE TABLE IF NOT EXISTS queued (id TEXT PRIMARY KEY, conv_id TEXT NOT NULL, created INTEGER NOT NULL, json TEXT NOT NULL);
+      CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, next_run INTEGER, json TEXT NOT NULL);
+    `);
+  }
+
+  // MARK: 键值
+
+  getKV(key: string): string | null {
+    const rows = this.sql.exec<{ value: string }>("SELECT value FROM kv WHERE key = ?", key).toArray();
+    return rows.length ? rows[0].value : null;
+  }
+  setKV(key: string, value: string) {
+    this.sql.exec("INSERT INTO kv (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value);
+  }
+
+  // MARK: 配置
+
+  private configCache?: UserConfig;
+  config(): UserConfig {
+    if (!this.configCache) {
+      const raw = this.getKV("config");
+      this.configCache = raw ? { ...emptyConfig(), ...JSON.parse(raw) } : emptyConfig();
+    }
+    return this.configCache!;
+  }
+  setConfig(c: UserConfig) {
+    this.configCache = c;
+    this.setKV("config", JSON.stringify(c));
+  }
+
+  // MARK: 密钥（值已经在外面加密过）
+
+  secretRaw(key: string): string | null {
+    const rows = this.sql.exec<{ value: string }>("SELECT value FROM secrets WHERE key = ?", key).toArray();
+    return rows.length ? rows[0].value : null;
+  }
+  setSecretRaw(key: string, value: string | null) {
+    if (value === null) this.sql.exec("DELETE FROM secrets WHERE key = ?", key);
+    else this.sql.exec("INSERT INTO secrets (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", key, value);
+  }
+  secretKeys(): string[] {
+    return this.sql.exec<{ key: string }>("SELECT key FROM secrets ORDER BY key").toArray().map((r) => r.key);
+  }
+
+  // MARK: 对话
+
+  conversations(): Conversation[] {
+    return this.sql.exec<any>("SELECT id, title, created, updated FROM conversations ORDER BY updated DESC").toArray()
+      .map((r) => ({ id: r.id, title: r.title, createdAt: r.created, updatedAt: r.updated }));
+  }
+  conversation(id: string): Conversation | null {
+    const rows = this.sql.exec<any>("SELECT id, title, created, updated FROM conversations WHERE id = ?", id).toArray();
+    return rows.length ? { id: rows[0].id, title: rows[0].title, createdAt: rows[0].created, updatedAt: rows[0].updated } : null;
+  }
+  createConversation(id: string, title = "新对话"): Conversation {
+    const now = Date.now();
+    this.sql.exec("INSERT OR IGNORE INTO conversations (id, title, created, updated) VALUES (?, ?, ?, ?)", id, title, now, now);
+    return this.conversation(id)!;
+  }
+  renameConversation(id: string, title: string) {
+    this.sql.exec("UPDATE conversations SET title = ? WHERE id = ?", title, id);
+  }
+  touchConversation(id: string) {
+    this.sql.exec("UPDATE conversations SET updated = ? WHERE id = ?", Date.now(), id);
+  }
+  deleteConversation(id: string) {
+    this.sql.exec("DELETE FROM messages WHERE conv_id = ?", id);
+    this.sql.exec("DELETE FROM runs WHERE conv_id = ?", id);
+    this.sql.exec("DELETE FROM queued WHERE conv_id = ?", id);
+    this.sql.exec("DELETE FROM conversations WHERE id = ?", id);
+  }
+  /// 上下文压缩：较早的消息摘要，以及摘要覆盖到第几条消息（idx）
+  summary(id: string): { text: string | null; upto: number } {
+    const rows = this.sql.exec<any>("SELECT summary, summary_upto FROM conversations WHERE id = ?", id).toArray();
+    return rows.length ? { text: rows[0].summary, upto: rows[0].summary_upto } : { text: null, upto: 0 };
+  }
+  setSummary(id: string, text: string, upto: number) {
+    this.sql.exec("UPDATE conversations SET summary = ?, summary_upto = ? WHERE id = ?", text, upto, id);
+  }
+
+  // MARK: 消息
+
+  messages(convId: string): ChatMessage[] {
+    return this.sql.exec<{ json: string }>("SELECT json FROM messages WHERE conv_id = ? ORDER BY idx", convId).toArray()
+      .map((r) => JSON.parse(r.json));
+  }
+  /// 带序号的消息，用于上下文压缩
+  indexedMessages(convId: string): { idx: number; message: ChatMessage }[] {
+    return this.sql.exec<{ idx: number; json: string }>("SELECT idx, json FROM messages WHERE conv_id = ? ORDER BY idx", convId).toArray()
+      .map((r) => ({ idx: r.idx, message: JSON.parse(r.json) }));
+  }
+  lastMessage(convId: string): ChatMessage | null {
+    const rows = this.sql.exec<{ json: string }>("SELECT json FROM messages WHERE conv_id = ? ORDER BY idx DESC LIMIT 1", convId).toArray();
+    return rows.length ? JSON.parse(rows[0].json) : null;
+  }
+  /// 新消息追加到末尾；已有同 id 的消息则整条替换（位置不变）
+  upsertMessage(convId: string, m: ChatMessage) {
+    const json = JSON.stringify(m);
+    const existing = this.sql.exec<{ idx: number }>("SELECT idx FROM messages WHERE id = ?", m.id).toArray();
+    if (existing.length) {
+      this.sql.exec("UPDATE messages SET json = ? WHERE id = ?", json, m.id);
+    } else {
+      const next = this.sql.exec<{ n: number | null }>("SELECT MAX(idx) AS n FROM messages WHERE conv_id = ?", convId).one().n ?? 0;
+      this.sql.exec("INSERT INTO messages (id, conv_id, idx, json) VALUES (?, ?, ?, ?)", m.id, convId, next + 1, json);
+    }
+    this.touchConversation(convId);
+  }
+  deleteMessage(id: string) {
+    this.sql.exec("DELETE FROM messages WHERE id = ?", id);
+  }
+
+  // MARK: 运行状态
+
+  // 插话排队的消息单独存表：运行器手里的 RunRecord 副本保存时不会把它们覆盖掉
+
+  run(convId: string): RunRecord | null {
+    const rows = this.sql.exec<{ json: string }>("SELECT json FROM runs WHERE conv_id = ?", convId).toArray();
+    return rows.length ? this.withQueued(JSON.parse(rows[0].json)) : null;
+  }
+  runs(): RunRecord[] {
+    return this.sql.exec<{ json: string }>("SELECT json FROM runs").toArray().map((r) => this.withQueued(JSON.parse(r.json)));
+  }
+  saveRun(r: RunRecord) {
+    r.updatedAt = Date.now();
+    const { queued: _q, ...rest } = r;
+    this.sql.exec("INSERT INTO runs (conv_id, json) VALUES (?, ?) ON CONFLICT(conv_id) DO UPDATE SET json = excluded.json",
+      r.convId, JSON.stringify(rest));
+  }
+  deleteRun(convId: string) {
+    this.sql.exec("DELETE FROM runs WHERE conv_id = ?", convId);
+  }
+  private withQueued(r: RunRecord): RunRecord {
+    const q = this.queued(r.convId);
+    if (q.length) r.queued = q; else delete r.queued;
+    return r;
+  }
+  queued(convId: string): ChatMessage[] {
+    return this.sql.exec<{ json: string }>("SELECT json FROM queued WHERE conv_id = ? ORDER BY created, rowid", convId).toArray()
+      .map((r) => JSON.parse(r.json));
+  }
+  enqueue(convId: string, m: ChatMessage) {
+    this.sql.exec("INSERT OR REPLACE INTO queued (id, conv_id, created, json) VALUES (?, ?, ?, ?)", m.id, convId, Date.now(), JSON.stringify(m));
+  }
+  /// 取出并清空排队的消息
+  takeQueued(convId: string): ChatMessage[] {
+    const q = this.queued(convId);
+    if (q.length) this.sql.exec("DELETE FROM queued WHERE conv_id = ?", convId);
+    return q;
+  }
+
+  // MARK: 事件（WebSocket 断线续传）
+
+  static readonly KEEP_EVENTS = 5000;
+
+  appendEvent(ev: Record<string, unknown>): number {
+    const seq = this.sql.exec<{ seq: number }>("INSERT INTO events (json, created) VALUES (?, ?) RETURNING seq",
+      JSON.stringify(ev), Date.now()).one().seq;
+    if (seq % 500 === 0) this.sql.exec("DELETE FROM events WHERE seq <= ?", seq - Store.KEEP_EVENTS);
+    return seq;
+  }
+  latestSeq(): number {
+    return this.sql.exec<{ s: number | null }>("SELECT MAX(seq) AS s FROM events").one().s ?? 0;
+  }
+  oldestSeq(): number {
+    return this.sql.exec<{ s: number | null }>("SELECT MIN(seq) AS s FROM events").one().s ?? 0;
+  }
+  eventsAfter(seq: number, limit = 2000): { seq: number; json: string }[] {
+    return this.sql.exec<{ seq: number; json: string }>("SELECT seq, json FROM events WHERE seq > ? ORDER BY seq LIMIT ?", seq, limit).toArray();
+  }
+
+  // MARK: 设备
+
+  saveDevice(token: string, environment: string) {
+    this.sql.exec("INSERT INTO devices (token, environment, updated) VALUES (?, ?, ?) ON CONFLICT(token) DO UPDATE SET environment = excluded.environment, updated = excluded.updated",
+      token, environment, Date.now());
+  }
+  devices(): { token: string; environment: string }[] {
+    return this.sql.exec<any>("SELECT token, environment FROM devices").toArray();
+  }
+  removeDevice(token: string) {
+    this.sql.exec("DELETE FROM devices WHERE token = ?", token);
+  }
+
+  // MARK: 运行记录
+
+  static readonly KEEP_LOG_DAYS = 90;
+
+  saveRunLog(l: RunLog) {
+    this.sql.exec("INSERT INTO run_log (id, conv_id, started, json) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET json = excluded.json",
+      l.id, l.convId, l.startedAt, JSON.stringify(l));
+  }
+  runLog(id: string): RunLog | null {
+    const rows = this.sql.exec<{ json: string }>("SELECT json FROM run_log WHERE id = ?", id).toArray();
+    return rows.length ? JSON.parse(rows[0].json) : null;
+  }
+  runLogs(opts: { limit?: number; convId?: string; since?: number } = {}): RunLog[] {
+    const limit = Math.min(Math.max(opts.limit ?? 50, 1), 5000);
+    const rows = opts.convId
+      ? this.sql.exec<{ json: string }>("SELECT json FROM run_log WHERE conv_id = ? AND started >= ? ORDER BY started DESC LIMIT ?", opts.convId, opts.since ?? 0, limit).toArray()
+      : this.sql.exec<{ json: string }>("SELECT json FROM run_log WHERE started >= ? ORDER BY started DESC LIMIT ?", opts.since ?? 0, limit).toArray();
+    return rows.map((r) => JSON.parse(r.json));
+  }
+  pruneRunLogs() {
+    this.sql.exec("DELETE FROM run_log WHERE started < ?", Date.now() - Store.KEEP_LOG_DAYS * 86400_000);
+  }
+
+  // MARK: 定时任务
+
+  tasks(): ScheduledTask[] {
+    return this.sql.exec<{ json: string }>("SELECT json FROM tasks").toArray().map((r) => JSON.parse(r.json))
+      .sort((a: ScheduledTask, b: ScheduledTask) => a.createdAt - b.createdAt);
+  }
+  task(id: string): ScheduledTask | null {
+    const rows = this.sql.exec<{ json: string }>("SELECT json FROM tasks WHERE id = ?", id).toArray();
+    return rows.length ? JSON.parse(rows[0].json) : null;
+  }
+  saveTask(t: ScheduledTask) {
+    const next = t.enabled ? t.nextRunAt : null;
+    this.sql.exec("INSERT INTO tasks (id, next_run, json) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET next_run = excluded.next_run, json = excluded.json",
+      t.id, next, JSON.stringify(t));
+  }
+  deleteTask(id: string) {
+    this.sql.exec("DELETE FROM tasks WHERE id = ?", id);
+  }
+  dueTasks(now: number): ScheduledTask[] {
+    return this.sql.exec<{ json: string }>("SELECT json FROM tasks WHERE next_run IS NOT NULL AND next_run <= ? ORDER BY next_run", now).toArray()
+      .map((r) => JSON.parse(r.json));
+  }
+  nextTaskTime(): number | null {
+    return this.sql.exec<{ n: number | null }>("SELECT MIN(next_run) AS n FROM tasks WHERE next_run IS NOT NULL").one().n ?? null;
+  }
+}

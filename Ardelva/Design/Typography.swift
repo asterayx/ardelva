@@ -1,0 +1,246 @@
+import SwiftUI
+import UIKit
+
+// MARK: - 字体
+//
+// 西文用 Noto Sans / Noto Serif，中文自动回落到 Noto Sans SC / Noto Serif SC（同一套 Noto 设计）。
+// 做法是给西文字体加 cascade list：西文字形取自 Noto Sans，汉字、全角标点取自 Noto Sans SC。
+// 字体文件在 Resources/Fonts，Info.plist 的 UIAppFonts 里注册。
+// 中文字体只保留了常用字（基本区汉字 + 标点 + 假名），生僻字由系统字体补上。
+
+enum FontFamily: Sendable {
+    /// 界面、用户消息
+    case sans
+    /// 助理回复正文（可在设置里换成无衬线）、大标题
+    case serif
+    /// 代码：系统等宽字体，中文回落到 Noto Sans SC
+    case mono
+}
+
+enum FontWeight: Sendable {
+    case regular, medium, semibold
+}
+
+enum Typography {
+    // MARK: 字号
+
+    /// 默认字号档位下的字号。Noto 的 x 高度比苹方 / SF 大，整体比系统字号小一点，视觉大小相当
+    static func baseSize(_ style: Font.TextStyle) -> CGFloat {
+        switch style {
+        case .largeTitle: return 32
+        case .title: return 26
+        case .title2: return 21
+        case .title3: return 18.5
+        case .headline: return 16
+        case .body: return 16
+        case .callout: return 15
+        case .subheadline: return 14
+        case .footnote: return 13
+        case .caption: return 12
+        case .caption2: return 11
+        @unknown default: return 16
+        }
+    }
+
+    /// 各档默认字重：headline 用半粗，其余常规
+    static func defaultWeight(_ style: Font.TextStyle) -> FontWeight {
+        style == .headline ? .semibold : .regular
+    }
+
+    static func uiTextStyle(_ style: Font.TextStyle) -> UIFont.TextStyle {
+        switch style {
+        case .largeTitle: return .largeTitle
+        case .title: return .title1
+        case .title2: return .title2
+        case .title3: return .title3
+        case .headline: return .headline
+        case .body: return .body
+        case .callout: return .callout
+        case .subheadline: return .subheadline
+        case .footnote: return .footnote
+        case .caption: return .caption1
+        case .caption2: return .caption2
+        @unknown default: return .body
+        }
+    }
+
+    static func contentSizeCategory(_ size: DynamicTypeSize) -> UIContentSizeCategory {
+        switch size {
+        case .xSmall: return .extraSmall
+        case .small: return .small
+        case .medium: return .medium
+        case .large: return .large
+        case .xLarge: return .extraLarge
+        case .xxLarge: return .extraExtraLarge
+        case .xxxLarge: return .extraExtraExtraLarge
+        case .accessibility1: return .accessibilityMedium
+        case .accessibility2: return .accessibilityLarge
+        case .accessibility3: return .accessibilityExtraLarge
+        case .accessibility4: return .accessibilityExtraExtraLarge
+        case .accessibility5: return .accessibilityExtraExtraExtraLarge
+        @unknown default: return .large
+        }
+    }
+
+    /// 按「动态字体」设置缩放后的字号
+    static func scaledSize(_ style: Font.TextStyle, _ dynamicType: DynamicTypeSize, scale: CGFloat = 1) -> CGFloat {
+        let traits = UITraitCollection(preferredContentSizeCategory: contentSizeCategory(dynamicType))
+        return UIFontMetrics(forTextStyle: uiTextStyle(style))
+            .scaledValue(for: baseSize(style) * scale, compatibleWith: traits)
+    }
+
+    // MARK: 字体文件名（PostScript 名）
+
+    private static func latinName(_ family: FontFamily, _ weight: FontWeight, italic: Bool) -> String {
+        switch family {
+        case .sans:
+            switch (weight, italic) {
+            case (.regular, false): return "NotoSans-Regular"
+            case (.regular, true): return "NotoSans-Italic"
+            case (.medium, false): return "NotoSans-Medium"
+            case (.medium, true): return "NotoSans-Italic"
+            case (.semibold, false): return "NotoSans-SemiBold"
+            case (.semibold, true): return "NotoSans-SemiBoldItalic"
+            }
+        case .serif, .mono:
+            // 衬线体只带了常规和半粗两档：中等字重用半粗
+            switch (weight, italic) {
+            case (.regular, false): return "NotoSerif-Regular"
+            case (.regular, true): return "NotoSerif-Italic"
+            case (_, false): return "NotoSerif-SemiBold"
+            case (_, true): return "NotoSerif-SemiBoldItalic"
+            }
+        }
+    }
+
+    /// 中文没有斜体，斜体时用同字重的正体
+    private static func cjkName(_ family: FontFamily, _ weight: FontWeight) -> String {
+        switch family {
+        case .sans, .mono:
+            switch weight {
+            case .regular: return "NotoSansSC-Regular"
+            case .medium: return "NotoSansSC-Medium"
+            case .semibold: return "NotoSansSC-SemiBold"
+            }
+        case .serif:
+            return weight == .regular ? "NotoSerifSC-Regular" : "NotoSerifSC-SemiBold"
+        }
+    }
+
+    // MARK: 生成字体（带缓存）
+
+    private static let lock = NSLock()
+    private static var cache: [String: UIFont] = [:]
+
+    /// 字体文件是否已注册（没注册时退回系统字体，不至于显示成 Helvetica）
+    static let isAvailable: Bool = UIFont(name: "NotoSans-Regular", size: 12) != nil
+        && UIFont(name: "NotoSansSC-Regular", size: 12) != nil
+
+    static func uiFont(_ family: FontFamily, _ weight: FontWeight = .regular, italic: Bool = false, size: CGFloat) -> UIFont {
+        let size = (size * 2).rounded() / 2
+        let key = "\(family)-\(weight)-\(italic)-\(size)"
+        lock.lock()
+        defer { lock.unlock() }
+        if let f = cache[key] { return f }
+        let font = makeFont(family, weight, italic: italic, size: size)
+        cache[key] = font
+        return font
+    }
+
+    private static func makeFont(_ family: FontFamily, _ weight: FontWeight, italic: Bool, size: CGFloat) -> UIFont {
+        let systemWeight: UIFont.Weight = weight == .regular ? .regular : weight == .medium ? .medium : .semibold
+        let cjk = UIFontDescriptor(fontAttributes: [.name: cjkName(family, weight)])
+
+        if family == .mono {
+            let base = UIFont.monospacedSystemFont(ofSize: size, weight: systemWeight)
+            guard isAvailable else { return base }
+            return UIFont(descriptor: base.fontDescriptor.addingAttributes([.cascadeList: [cjk]]), size: size)
+        }
+        guard isAvailable else {
+            var f = UIFont.systemFont(ofSize: size, weight: systemWeight)
+            if family == .serif, let d = f.fontDescriptor.withDesign(.serif) { f = UIFont(descriptor: d, size: size) }
+            if italic, let d = f.fontDescriptor.withSymbolicTraits(.traitItalic) { f = UIFont(descriptor: d, size: size) }
+            return f
+        }
+        let latin = UIFontDescriptor(fontAttributes: [
+            .name: latinName(family, weight, italic: italic),
+            .cascadeList: [cjk],
+        ])
+        return UIFont(descriptor: latin, size: size)
+    }
+
+    /// SwiftUI 字体。dynamicType 传当前环境的 \.dynamicTypeSize
+    static func font(_ style: Font.TextStyle = .body, _ family: FontFamily = .sans, weight: FontWeight? = nil,
+                     italic: Bool = false, dynamicType: DynamicTypeSize = .large, scale: CGFloat = 1) -> Font {
+        let size = scaledSize(style, dynamicType, scale: scale)
+        return Font(uiFont(family, weight ?? defaultWeight(style), italic: italic, size: size) as CTFont)
+    }
+
+    // MARK: UIKit 部分（导航栏、标签栏、分段控件）
+
+    @MainActor
+    static func applyAppearance() {
+        let metrics = UIFontMetrics.default
+        let title = metrics.scaledFont(for: uiFont(.sans, .semibold, size: 16.5))
+        let large = UIFontMetrics(forTextStyle: .largeTitle).scaledFont(for: uiFont(.serif, .semibold, size: 31))
+        let barButton = metrics.scaledFont(for: uiFont(.sans, .regular, size: 16))
+        let barDone = metrics.scaledFont(for: uiFont(.sans, .semibold, size: 16))
+
+        func navAppearance(_ configure: (UINavigationBarAppearance) -> Void) -> UINavigationBarAppearance {
+            let a = UINavigationBarAppearance()
+            configure(a)
+            a.titleTextAttributes = [.font: title]
+            a.largeTitleTextAttributes = [.font: large]
+            let plain = UIBarButtonItemAppearance(style: .plain)
+            plain.normal.titleTextAttributes = [.font: barButton]
+            a.buttonAppearance = plain
+            a.backButtonAppearance = plain
+            let done = UIBarButtonItemAppearance(style: .done)
+            done.normal.titleTextAttributes = [.font: barDone]
+            a.doneButtonAppearance = done
+            return a
+        }
+        let standard = navAppearance { $0.configureWithDefaultBackground() }
+        let edge = navAppearance { $0.configureWithTransparentBackground() }
+        let nav = UINavigationBar.appearance()
+        nav.standardAppearance = standard
+        nav.compactAppearance = standard
+        nav.scrollEdgeAppearance = edge
+        nav.compactScrollEdgeAppearance = edge
+
+        let tabFont = uiFont(.sans, .medium, size: 10)
+        let tab = UITabBarAppearance()
+        tab.configureWithDefaultBackground()
+        for layout in [tab.stackedLayoutAppearance, tab.inlineLayoutAppearance, tab.compactInlineLayoutAppearance] {
+            layout.normal.titleTextAttributes = [.font: tabFont]
+            layout.selected.titleTextAttributes = [.font: tabFont]
+        }
+        UITabBar.appearance().standardAppearance = tab
+        UITabBar.appearance().scrollEdgeAppearance = tab
+
+        let seg = metrics.scaledFont(for: uiFont(.sans, .medium, size: 13))
+        UISegmentedControl.appearance().setTitleTextAttributes([.font: seg], for: .normal)
+    }
+}
+
+// MARK: - SwiftUI 用法
+
+private struct AppFontModifier: ViewModifier {
+    @Environment(\.dynamicTypeSize) private var dynamicType
+    let style: Font.TextStyle
+    let family: FontFamily
+    let weight: FontWeight?
+    let italic: Bool
+
+    func body(content: Content) -> some View {
+        content.font(Typography.font(style, family, weight: weight, italic: italic, dynamicType: dynamicType))
+    }
+}
+
+extension View {
+    /// 用 Noto 字体，字号跟随「动态字体」。例：.appFont(.caption)、.appFont(.title3, .serif, weight: .semibold)
+    func appFont(_ style: Font.TextStyle = .body, _ family: FontFamily = .sans,
+                 weight: FontWeight? = nil, italic: Bool = false) -> some View {
+        modifier(AppFontModifier(style: style, family: family, weight: weight, italic: italic))
+    }
+}

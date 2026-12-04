@@ -1,0 +1,260 @@
+import { parseHeaderLines } from "../tool";
+import { serviceCategory, type ServiceCategory, type ServiceConfig, type UserConfig } from "../types";
+import { sendJSON } from "./http";
+import { cpPrefix } from "./prompts";
+
+/// 每类当前使用的服务：activeServiceIDs[category] 指定的，否则该类第一个（与 AppStore.activeService 一致）
+export function activeService(config: UserConfig, c: ServiceCategory): ServiceConfig | null {
+  const list = (config.services ?? []).filter((s) => serviceCategory[s.kind] === c);
+  const id = config.activeServiceIDs?.[c];
+  return list.find((s) => s.id === id) ?? list[0] ?? null;
+}
+
+/// 用作缓存和「是否需要重建索引」判断的标识
+export const embeddingSignature = (cfg: ServiceConfig): string => `${cfg.model}@${cfg.dimensions ?? 0}`;
+
+export const RetrievalHTTP = {
+  endpoint(cfg: ServiceConfig, path: string): string | null {
+    let b = (cfg.baseURL ?? "").trim();
+    while (b.endsWith("/")) b = b.slice(0, -1);
+    for (const s of ["/embeddings", "/rerank"]) if (b.endsWith(s)) b = b.slice(0, -s.length);
+    try {
+      return new URL(b + path).toString();
+    } catch {
+      return null;
+    }
+  },
+
+  headers(cfg: ServiceConfig, key: string): Headers {
+    const h = new Headers({ "Content-Type": "application/json" });
+    if (key) h.set("Authorization", `Bearer ${key}`);
+    for (const [k, v] of parseHeaderLines(cfg.extraHeaders)) {
+      try { h.set(k, v); } catch { /* 非法的头部名忽略 */ }
+    }
+    return h;
+  },
+
+  /// 服务自己没填 Key 时，借用同一主机上的模型服务商的 Key（例如都部署在同一台服务器上）
+  async key(cfg: ServiceConfig, config: UserConfig, secret: (k: string) => Promise<string>): Promise<string> {
+    const own = await secret(`service.${cfg.id}`).catch(() => "");
+    if (own) return own;
+    const host = hostOf(cfg.baseURL);
+    if (!host) return "";
+    for (const p of config.providers ?? []) {
+      if (hostOf(rootBase(p.baseURL)) !== host) continue;
+      const k = await secret(`provider.${p.id}`).catch(() => "");
+      if (k) return k;
+    }
+    return "";
+  },
+};
+
+function hostOf(u: string): string | null {
+  try {
+    return new URL((u ?? "").trim()).hostname || null;
+  } catch {
+    return null;
+  }
+}
+
+/// 与 Provider.rootBase 一致：去掉结尾的 / 和 /chat/completions、/messages
+function rootBase(baseURL: string): string {
+  let b = (baseURL ?? "").trim();
+  while (b.endsWith("/")) b = b.slice(0, -1);
+  for (const s of ["/chat/completions", "/messages"]) if (b.endsWith(s)) b = b.slice(0, -s.length);
+  return b;
+}
+
+// MARK: 向量
+
+export const VectorMath = {
+  normalized(v: Float32Array): Float32Array {
+    if (v.length === 0) return v;
+    let sum = 0;
+    for (let i = 0; i < v.length; i++) sum += v[i] * v[i];
+    const norm = Math.sqrt(sum);
+    if (!(norm > 0)) return v;
+    const out = new Float32Array(v.length);
+    for (let i = 0; i < v.length; i++) out[i] = v[i] / norm;
+    return out;
+  },
+
+  /// 向量都已归一化，点积就是余弦相似度
+  dot(a: Float32Array, b: Float32Array): number {
+    if (a.length !== b.length || a.length === 0) return -1;
+    let r = 0;
+    for (let i = 0; i < a.length; i++) r += a[i] * b[i];
+    return r;
+  },
+
+  toBlob(v: Float32Array): ArrayBuffer {
+    // 拷贝一份，保证 ArrayBuffer 恰好是这个向量
+    return v.slice().buffer as ArrayBuffer;
+  },
+
+  fromBlob(b: unknown): Float32Array | null {
+    if (b == null) return null;
+    let bytes: Uint8Array;
+    if (b instanceof ArrayBuffer) bytes = new Uint8Array(b);
+    else if (ArrayBuffer.isView(b)) bytes = new Uint8Array(b.buffer, b.byteOffset, b.byteLength);
+    else return null;
+    if (bytes.byteLength === 0 || bytes.byteLength % 4 !== 0) return null;
+    // 复制到新的对齐缓冲区
+    return new Float32Array(bytes.slice().buffer);
+  },
+};
+
+/// 调用 OpenAI 兼容的 /embeddings 接口，例如 vLLM 部署的 Qwen3-Embedding-8B
+export class EmbeddingClient {
+  /// 检索指令（Qwen3-Embedding 对查询加指令效果更好，文档不加）
+  static readonly queryInstruction =
+    "Given a user's message to a personal assistant, retrieve the user's memories and reference passages that help answer or personalize the reply";
+
+  constructor(readonly cfg: ServiceConfig, readonly key: string) {}
+
+  get signature(): string { return embeddingSignature(this.cfg); }
+
+  async embed(texts: string[], query = false): Promise<Float32Array[]> {
+    if (texts.length === 0) return [];
+    const out: Float32Array[] = [];
+    // 分批发送，避免单个请求太大
+    for (let i = 0; i < texts.length; i += 32) {
+      const batch = texts.slice(i, i + 32).map((t) => this.prepare(t, query));
+      const vs = await this.request(batch);
+      if (vs.length !== batch.length) throw new Error(`向量化返回数量不对（${vs.length}/${batch.length}）`);
+      out.push(...vs);
+    }
+    return out;
+  }
+
+  async embedOne(text: string, query = false): Promise<Float32Array> {
+    const v = (await this.embed([text], query))[0];
+    if (!v) throw new Error("向量化返回为空");
+    return v;
+  }
+
+  private prepare(text: string, query: boolean): string {
+    // Qwen3-Embedding 最长 32K token，这里保守截到 8000 字
+    const t = cpPrefix(text, 8000);
+    if (!query || !this.cfg.qwenTemplate) return t;
+    return `Instruct: ${EmbeddingClient.queryInstruction}\nQuery:${t}`;
+  }
+
+  private async request(input: string[]): Promise<Float32Array[]> {
+    const url = RetrievalHTTP.endpoint(this.cfg, "/embeddings");
+    if (!url) throw new Error("向量化服务地址无效");
+    const obj = (await sendJSON(url, {
+      method: "POST",
+      headers: RetrievalHTTP.headers(this.cfg, this.key),
+      body: JSON.stringify({ model: this.cfg.model, input, encoding_format: "float" }),
+    })) as Record<string, unknown>;
+    const data = obj?.data;
+    if (!Array.isArray(data)) throw new Error(`返回格式不对：${JSON.stringify(obj).slice(0, 300)}`);
+    const sorted = [...(data as Record<string, unknown>[])].sort(
+      (a, b) => (typeof a.index === "number" ? a.index : 0) - (typeof b.index === "number" ? b.index : 0));
+    const dims = this.cfg.dimensions ?? 0;
+    return sorted.map((d) => {
+      const raw = Array.isArray(d.embedding) ? (d.embedding as unknown[]).map((x) => Number(x) || 0) : [];
+      // MRL：截断到指定维度后重新归一化
+      const cut = dims > 0 && raw.length > dims ? raw.slice(0, dims) : raw;
+      return VectorMath.normalized(Float32Array.from(cut));
+    });
+  }
+}
+
+/// 调用 /rerank 接口（vLLM、TEI、Jina、Cohere 格式通用）
+export class RerankClient {
+  static readonly instruction =
+    "Given a user's message to a personal assistant, judge whether the passage is a memory or reference that helps answer or personalize the reply";
+
+  // Qwen3-Reranker 官方提示模板
+  static readonly prefix =
+    "<|im_start|>system\nJudge whether the Document meets the requirements based on the Query and the Instruct provided. Note that the answer can only be \"yes\" or \"no\".<|im_end|>\n<|im_start|>user\n";
+  static readonly suffix = "<|im_end|>\n<|im_start|>assistant\n<think>\n\n</think>\n\n";
+
+  constructor(readonly cfg: ServiceConfig, readonly key: string) {}
+
+  /// 返回 (原下标, 相关度)，按相关度从高到低
+  async rerank(query: string, documents: string[], topN?: number): Promise<{ index: number; score: number }[]> {
+    if (documents.length === 0) return [];
+    const url = RetrievalHTTP.endpoint(this.cfg, "/rerank");
+    if (!url) throw new Error("重排服务地址无效");
+    const useTemplate = !!this.cfg.qwenTemplate;
+    const q = useTemplate ? `${RerankClient.prefix}<Instruct>: ${RerankClient.instruction}\n<Query>: ${query}\n` : query;
+    const docs = documents.map((d) => {
+      const t = cpPrefix(d, 4000);
+      return useTemplate ? `<Document>: ${t}${RerankClient.suffix}` : t;
+    });
+    const body: Record<string, unknown> = { model: this.cfg.model, query: q, documents: docs };
+    if (topN != null) body.top_n = topN;
+    const obj = (await sendJSON(url, {
+      method: "POST",
+      headers: RetrievalHTTP.headers(this.cfg, this.key),
+      body: JSON.stringify(body),
+    })) as Record<string, unknown>;
+    // vLLM / Jina / Cohere 用 results，有的实现用 data
+    const items = (Array.isArray(obj?.results) ? obj.results : Array.isArray(obj?.data) ? obj.data : []) as Record<string, unknown>[];
+    if (items.length === 0) throw new Error(`返回格式不对：${JSON.stringify(obj).slice(0, 300)}`);
+    const out: { index: number; score: number }[] = [];
+    for (const r of items) {
+      if (typeof r?.index !== "number" || !Number.isInteger(r.index)) continue;
+      const s = typeof r.relevance_score === "number" ? r.relevance_score : typeof r.score === "number" ? r.score : 0;
+      out.push({ index: r.index, score: s });
+    }
+    return out.sort((a, b) => b.score - a.score);
+  }
+}
+
+// MARK: 关键词
+
+const isCJK = (cp: number) =>
+  (cp >= 0x3400 && cp <= 0x9fff) || (cp >= 0xac00 && cp <= 0xd7af) || (cp >= 0x3040 && cp <= 0x30ff);
+const letterOrNumber = /[\p{L}\p{N}]/u;
+
+/// 中文友好的关键词打分：按字的二元组（bigram）+ 英文单词匹配，配合 IDF
+export const KeywordScorer = {
+  tokens(s: string): string[] {
+    const out: string[] = [];
+    let word = "";
+    let prevCJK: string | null = null;
+    for (const ch of s.toLowerCase()) {
+      const cp = ch.codePointAt(0) ?? 0;
+      if (isCJK(cp)) {
+        if (word) { out.push(word); word = ""; }
+        out.push(prevCJK !== null ? prevCJK + ch : ch);
+        prevCJK = ch;
+      } else if (letterOrNumber.test(ch)) {
+        prevCJK = null;
+        word += ch;
+      } else {
+        prevCJK = null;
+        if (word) { out.push(word); word = ""; }
+      }
+    }
+    if (word) out.push(word);
+    return out;
+  },
+
+  /// 对一组文本打分：查询词在文本中出现的 IDF 加权比例
+  scores(query: string, texts: string[]): number[] {
+    const q = [...new Set(KeywordScorer.tokens(query))].filter(
+      (t) => [...t].length >= 2 || (t.codePointAt(0) ?? 0) > 0x3000);
+    if (q.length === 0 || texts.length === 0) return texts.map(() => 0);
+    const lowered = texts.map((t) => t.toLowerCase());
+    const n = texts.length;
+    const idf = new Map<string, number>();
+    for (const t of q) {
+      let df = 0;
+      for (const x of lowered) if (x.includes(t)) df++;
+      idf.set(t, Math.log((n - df + 0.5) / (df + 0.5) + 1));
+    }
+    let total = 0;
+    for (const v of idf.values()) total += v;
+    if (!(total > 0)) return texts.map(() => 0);
+    return lowered.map((text) => {
+      let s = 0;
+      for (const t of q) if (text.includes(t)) s += idf.get(t)!;
+      return s / total;
+    });
+  },
+};

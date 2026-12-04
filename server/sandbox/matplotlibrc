@@ -1,0 +1,8 @@
+# 让中文标签正常显示（字体来自 fonts-noto-cjk）
+backend: Agg
+font.family: sans-serif
+font.sans-serif: Noto Sans CJK SC, Noto Sans CJK JP, DejaVu Sans
+axes.unicode_minus: False
+savefig.dpi: 150
+savefig.bbox: tight
+figure.dpi: 100

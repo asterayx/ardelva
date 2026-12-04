@@ -1,0 +1,94 @@
+import type { Attachment, Env, OutputFile, UserConfig } from "./types";
+
+/// 工具运行时可用的上下文
+export interface ToolContext {
+  env: Env;
+  userId: string;
+  convId: string;
+  config: UserConfig;
+  /// 读取客户端同步上来的密钥，键名与 iOS 钥匙串一致：provider.<id> / service.<id> / tool.<id> / mcp.<id>
+  secret(key: string): Promise<string>;
+  /// 把生成的文件存进 R2，返回可以放进消息里的 OutputFile
+  saveFile(bytes: Uint8Array, filename: string, mimeType: string): Promise<OutputFile>;
+  signal: AbortSignal;
+  /// 用户时区（IANA），默认 Asia/Shanghai
+  timeZone: string;
+  /// 读取本用户在 R2 里的文件（附件原件、提取的文字、生成的文件）
+  readBlob(key: string): Promise<Uint8Array | null>;
+  /// 当前对话里出现过的全部附件（最新的在后）
+  attachments(): Attachment[];
+}
+
+export interface ToolOutput {
+  text: string;
+  files?: OutputFile[];
+  isError?: boolean;
+}
+
+/// 工具在服务端执行时，发现这次调用只能在手机上完成（例如生成 PDF），抛出这个错误，
+/// 运行器会把同一个调用转交给客户端
+export class DelegateToClient extends Error {
+  constructor(public reason = "") { super("delegate to client"); }
+}
+
+export class ToolError extends Error {}
+
+export interface AgentToolDef {
+  name: string;
+  description: string;
+  /// JSON Schema（type: object）
+  schema: Record<string, unknown>;
+  /// 在哪里执行。client 工具由 iOS 端定义并上报，服务端只转发
+  where: "server" | "client";
+  /// 会改变外部状态（写日历、发请求、打开链接等）。本轮读过不可信内容后，这类工具一律需要确认
+  sideEffect?: boolean;
+  /// 结果包含外部不可信内容（网页、搜索结果、MCP 返回），执行后本轮标记为 tainted
+  untrusted?: boolean;
+  needsApproval?(args: Record<string, unknown>): boolean;
+  run?(args: Record<string, unknown>, ctx: ToolContext): Promise<ToolOutput>;
+}
+
+export const Schema = {
+  object: (props: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties: props, required }),
+  string: (description: string) => ({ type: "string", description }),
+  number: (description: string) => ({ type: "number", description }),
+  boolean: (description: string) => ({ type: "boolean", description }),
+  enumString: (values: string[], description: string) => ({ type: "string", enum: values, description }),
+  array: (items: unknown, description: string) => ({ type: "array", items, description }),
+};
+
+export const argString = (a: Record<string, unknown>, k: string): string | undefined => {
+  const v = a[k];
+  if (typeof v === "string") return v;
+  if (typeof v === "number" || typeof v === "boolean") return String(v);
+  return undefined;
+};
+export const argNumber = (a: Record<string, unknown>, k: string): number | undefined => {
+  const v = a[k];
+  if (typeof v === "number") return v;
+  if (typeof v === "string" && v.trim() !== "" && !isNaN(Number(v))) return Number(v);
+  return undefined;
+};
+export const argBool = (a: Record<string, unknown>, k: string): boolean | undefined => {
+  const v = a[k];
+  if (typeof v === "boolean") return v;
+  if (typeof v === "string") return v.toLowerCase() === "true";
+  return undefined;
+};
+
+export function truncate(s: string, max = 20000): string {
+  if (s.length <= max) return s;
+  return s.slice(0, max) + `\n…[内容过长，已截断，原长度 ${s.length} 字符]`;
+}
+
+/// "Header: value" 多行文本 → 键值对
+export function parseHeaderLines(text: string): [string, string][] {
+  const out: [string, string][] = [];
+  for (const line of (text || "").split(/\r?\n/)) {
+    const i = line.indexOf(":");
+    if (i <= 0) continue;
+    const k = line.slice(0, i).trim();
+    if (k) out.push([k, line.slice(i + 1).trim()]);
+  }
+  return out;
+}

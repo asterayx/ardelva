@@ -1,1 +1,234 @@
-# ardelva
+# Ardelva：iOS 个人助理 Agent
+
+一个 SwiftUI 写的 iOS 应用，主要用作 **Inkling 2 Small** 的客户端（默认服务地址 `https://tg.asteraix.com/v1`，另预置 Fireworks、AI/ML API 两家托管服务），同时支持 **OpenAI 格式**（`/chat/completions`）和 **Anthropic 格式**（`/messages`）两种接口。任何兼容这两种格式的服务都能接入，例如 OpenAI、Claude、DeepSeek、OpenRouter、通义千问、Kimi、智谱、Groq、Ollama 或自建代理。它会自动调用工具来完成日常任务。
+
+## 功能
+
+- **多服务商**：每个服务商可以单独设置 Base URL、API Key（存在钥匙串里）、模型、流式输出和额外请求头，还能从服务器获取模型列表。聊天页右上角可以随时切换。
+- **Agent 循环**：模型调用工具 → 执行 → 把结果交回模型 → 重复，直到给出最终答复。可以设置最大步数，也可以随时中断。
+- **内置工具**（可以分别开关）
+  - 日期时间、网页搜索、读取网页、任意 HTTP 请求（GET 以外的方法需要确认）
+  - **生成文件**（`create_file`）：Word、Excel、PowerPoint、PDF、Markdown、HTML、CSV、TXT、JSON。文件以卡片显示在对话里，点开预览，右侧直接分享
+  - **位置与地图**：当前位置（`get_current_location`）、附近地点搜索（`search_places`）、地址查询（`geocode`）、路程时间（`travel_time`，Apple 地图实时路况，附导航链接）
+  - 日历：查询和创建事件
+  - 提醒事项：查询、创建和完成
+  - 本地定时通知、剪贴板读写
+  - 打开链接或 App（电话、地图、短信等，需要确认）
+  - 长期记忆（跨对话生效）
+- **自定义 API 工具**：不写代码就能把任何第三方 HTTP API 变成工具。URL、请求头和请求体里用 `{{参数名}}` 和 `{{SECRET}}` 做占位符。
+- **图片和文件输入**：输入框左边的 **+** 可以选照片（最多 5 张），或从「文件」选 Word、Excel、PowerPoint、PDF、文本、代码、CSV、JSON。
+  - 所有文档都在**手机本地**解析，Inkling 这类没有文档输入能力的模型也能读：
+    - **Word (.docx)**：正文、标题层级、列表和表格转成 Markdown，内嵌图片单独提取。
+    - **Excel (.xlsx)**：每个工作表转成 Markdown 表格，识别共享字符串和日期格式，每表最多 2000 行。
+    - **PowerPoint (.pptx)**：按放映顺序输出每页文字和演讲者备注，提取每页图片。
+    - **PDF**：有文字层的页面直接取文字；扫描页用 Apple Vision 做中英文 OCR（最多 30 页），同时保留页面截图。
+    - **照片**：同样做一次 OCR，给不支持图片的模型用。
+  - 发送方式：
+    - OpenAI 格式（包括 Inkling）：文字以 `<file name="…">` 内联到消息里。如果在服务商设置里打开了「模型支持图片输入」，还会附上照片、扫描页截图和文档内嵌图片（每个附件最多 8 张）。
+    - Anthropic 格式：PDF 作为原生 document 块发送；Office 文件发送提取出的 Markdown 和内嵌图片。
+  - 不支持旧版 .doc / .xls / .ppt 和 Pages / Numbers / Keynote，导入时会提示先另存为新格式。
+  - 照片会缩放到长边 1568px 并转成 JPEG。附件保存在 App Group 共享容器里，删除对话时一并删除。
+- **生成文件（反向输出）**
+  - 让助理「做成 Word / 做个 PPT / 导出成表格」，它会调用 `create_file`。Word 支持标题、列表（真正的 Word 编号）、表格、引用、代码、链接；Excel 支持多个工作表、公式（`=SUM(...)`）、冻结表头；PPT 为 16:9，带封面页和要点页；PDF 为 A4 排版。
+  - 长按任意一条回复 → **导出为文件**，可以直接把回复存成 Word / PDF / PPT / Excel / Markdown。
+  - 所有生成的文件都在「文件」App → 我的 iPhone → Ardelva → 导出。
+- **分享入口**：在任何 App 里点「分享 → Ardelva」，支持网页、文字、图片、PDF、Word、Excel、PPT。
+  - **在这里回答**：弹窗里直接总结 / 翻译 / 提取待办 / 提问，不用打开 App。
+  - **发到 App 继续**：交给主 App 新建对话，可以使用日历、提醒、生成文件等全部工具。会弹一条通知，点开即可。
+- **翻译入口**
+  - 翻译默认使用当前选中的模型服务（和对话同一个），也可以在翻译页单独指定一个。
+  - **翻译** Tab：文字翻译，或者整篇翻译 Word / Excel / PPT / PDF（分段翻译，保留 Markdown 格式），译文可导出为 Word / PDF。可以选目标语言和专门用于翻译的模型。
+  - **系统操作菜单「AI 翻译」**：在任何 App 里选中文字 → 分享 →「AI 翻译」，可以复制译文，在备忘录等支持的 App 里还能直接替换原文。
+  - 长按对话里的消息 → **翻译**。
+  - **快捷指令 / Siri**：「翻译文本」「问助理」两个动作，不打开 App 直接返回结果，可以串进其他快捷指令。
+- **语音输入**：点麦克风开始说话，用系统语音识别实时转成文字填进输入框，再点一次或直接发送即停止。
+- **朗读**：长按回复 →「朗读」；设置里打开「自动朗读回复」后，正在看的对话会边生成边逐句朗读（去掉 Markdown、代码块和网址）。声音在「外部服务 → 朗读」里选：Apple 系统朗读（免费，可选语言和声音）或 OpenAI 兼容 `/audio/speech`（如 gpt-4o-mini-tts，逐句请求并预加载下一句）。
+- **实时语音对话**：输入框旁的波形按钮打开全屏语音模式：说完停顿约 1.2 秒自动发送，回复边生成边读，读完接着听。朗读时直接说话即可打断（麦克风开启回声消除）；助理还在工作时说的话，云端模式作为插话排队，本机模式先停止当前任务再发送。可以静音麦克风、打断或结束；需要确认的工具调用照常弹出确认框（此时暂停听写）。
+- **可配置的外部服务**：在「设置 → 外部服务」里，每类可以保存多个服务，轻点选择当前使用的，并可直接测试。
+  - 语音识别支持三种：Apple 系统识别（免费，边说边出字）、任何 OpenAI 兼容的 `/audio/transcriptions` 接口（OpenAI、Groq、硅基流动、自建 Whisper），以及 Deepgram。
+  - 网页搜索支持 Tavily、Brave、Serper（Google 结果）、Exa、自建 SearXNG。助理用 `search_web` 工具搜索，保存了多个服务时，助理也可以指定用哪一个。
+  - 网页提取支持本机提取（免费，默认）、Jina Reader、Firecrawl（可填自建地址）、Tavily Extract。助理用 `fetch_webpage` 读取网页，网上的 PDF 也能读。
+  - 地图与位置支持 Apple 地图（免费，默认）、高德地图 Web 服务、Google Maps Platform。当前位置始终来自手机定位；高德查询时会自动把 GPS 坐标转换成 GCJ-02。
+  - 朗读支持 Apple 系统朗读（免费，默认）和 OpenAI 兼容 `/audio/speech`，可以直接试听。
+- **MCP 服务器**：在「工具」页添加远程 MCP 服务器（Streamable HTTP 传输）。
+  - 可以填访问令牌（作为 Bearer 发送）和自定义请求头。
+  - 「测试连接」会列出服务器提供的工具。启用后，这些工具会自动加入助理，工具名带服务器前缀。
+  - 默认调用前需要确认，可以关闭。
+- **长期记忆与知识库**（设置 > 记忆）：
+  - **检索全在手机上**：SQLite 存储，向量常驻内存，用 Accelerate 计算相似度。向量检索和关键词检索（中文按双字切分）用 RRF 融合，取前 40 条候选，再交给 rerank 精排，过滤低分后放进系统提示词。
+  - **服务端模型**：Embedding 用 Qwen3-Embedding-8B，Rerank 用 Qwen3-Reranker-4B，默认地址都是 `https://tg.asteraix.com/v1`。没配 Key 时，会沿用同一主机上服务商的 Key。
+    - 向量默认截断到 1024 维（MRL）后重新归一化。
+    - 查询会加 Qwen3 的 `Instruct: …\nQuery:` 指令前缀。
+  - **自动提取**：每轮对话结束后，用远端模型提取「新增 / 修改 / 删除」操作。可以开「先确认再写入」，所有改动都有日志，可以按批撤销。
+  - **每日整理**：每天一次，合并重复、清理过时的记忆。
+  - **核心记忆**：最多 20 条，始终放在提示词里；其余记忆按相关度召回。
+  - **知识库**：对话会按轮切块建索引。附件文档先生成摘要，再给每块补一句上下文（Contextual Retrieval），然后入库。
+  - **工具**：助理可以调用 `memory_search` / `memory_save` / `memory_update` / `memory_delete`。
+  - **召回测试**：可以直接看命中结果和分数。
+  - **语音识别热词**：从记忆里提取人名、地名、机构名和术语，作为语音识别的热词，记忆有变化时自动更新；也可以手动添加热词。
+    - Apple 识别用 `contextualStrings`。
+    - OpenAI 兼容接口用 `prompt`。
+    - Deepgram 用 `keyterm`（nova-3）或 `keywords`。
+  - **降级**：Embedding 或 Rerank 服务不可用时，自动退回关键词检索，或跳过精排。
+- **敏感操作确认**：会弹出确认框，先给你看完整参数，再决定允许还是拒绝。
+- **Anthropic 专属选项**：adaptive thinking 摘要、effort、拒答时自动回退模型、服务端 `web_search`。助理的回复（包括 thinking 块）会原样回传，保证多轮工具调用正确。
+
+## 云端模式
+
+默认情况下 Agent 循环在手机上运行，App 退到后台或锁屏后任务可能被系统挂起。开启云端模式后，Agent 循环改在你自己部署的 Cloudflare Worker 上运行，App 只是客户端：
+
+- **怎么开**：**设置 → 云端 Agent**，填写 Worker 地址和访问令牌（服务端 `AUTH_TOKENS` 里配置的，只存在钥匙串），点「测试连接」，再打开「云端模式」。服务端部署见 [server/README.md](server/README.md)，接口见 [server/PROTOCOL.md](server/PROTOCOL.md)。
+- **运行在哪里**：
+
+  | 在服务器上 | 在手机上 |
+  | --- | --- |
+  | 模型调用、Agent 循环、多个对话同时运行 | 界面、附件解析（OCR、PDF、Office 转文字）后上传 |
+  | 网页搜索、网页提取、HTTP 请求、自定义工具、MCP | 日历、提醒事项、本地通知、剪贴板、打开链接 |
+  | 生成 Word / Excel / PPT 等文件（存 R2，点开时下载） | 定位、路程时间；地图服务是 Apple 地图时的地点搜索和地理编码 |
+  | 记忆提取、整理、检索、知识库、语音热词 | 生成 PDF（服务端转交手机）、翻译页、分享和翻译扩展、快捷指令 |
+
+- **手机端工具**：服务端需要调用手机上的工具时，通过 WebSocket（App 不在前台时先发推送）交给手机执行，需要确认的会弹出和本地模式一样的确认框。服务端工具需要确认时也一样。
+- **同步**：模型服务、外部服务、自定义工具、MCP 和设置在每次修改后自动同步到服务端（含钥匙串里对应的密钥和设备时区）。对话以服务端为准，镜像到手机上；云端对话和本机对话分开保存，关掉云端模式后本机对话原样还在。
+- **推送**：任务完成或需要手机处理、而 App 不在前台时，服务端通过 APNs 推送；点通知直接打开对应对话。需要在 Signing & Capabilities 里开启 Push Notifications（`project.yml` 已加 `aps-environment`）。
+- **断线**：WebSocket 断开后自动重连（指数退避），回到前台时立即重连，并按事件序号补齐错过的消息。
+- **插话**：任务进行中输入框仍可发送（发送键变成橙色），消息立即显示并标注「已排队，下一步会看到」，服务端在下一次请求模型前把它插进对话，助理据此调整。
+- **定时任务**：设置 → 云端 Agent → 定时任务（工具页也有入口）。支持每天 / 每个工作日 / 每周几、每月几号、每隔 N 分钟（≥30）和一次性任务；可以启用 / 暂停、立即运行、左滑删除，轻点打开任务专用的对话。到点后服务器以你的身份发送内容（消息上标「⏰ 定时任务」），完成后推送结果。也可以直接对助理说「每天早上 8 点汇总新闻」。
+- **运行统计**：设置 → 云端 Agent → 运行统计。近 7 / 30 天的运行次数、成功率、输入 / 输出 tokens、缓存命中率、平均首字延迟和耗时、工具调用与出错率，每日柱状图和常用工具；「最近运行」可查看每一步的首字延迟、耗时、tokens、缓存命中、停止原因和工具耗时，并跳转到对应对话。
+- **附件原件**：所有附件（包括 Office 和文本）都会上传原文件，服务端代码沙箱 `run_python` 可以直接读取。
+
+## 构建
+
+需要 macOS、Xcode 26 及以上（swift-markdown 的包清单要求 Swift 6.2），iOS 17 及以上。
+
+第一次生成工程时会通过 Swift Package Manager 拉取两个依赖：[swift-markdown](https://github.com/swiftlang/swift-markdown)（GFM 解析）和 [SwiftMath](https://github.com/mgriebling/SwiftMath)（LaTeX 公式排版）。
+
+```bash
+brew install xcodegen
+cd Ardelva
+xcodegen generate
+open Ardelva.xcodeproj
+```
+
+项目包含三个 target：主 App `Ardelva`、分享扩展 `ShareExtension`、翻译操作扩展 `TranslateExtension`。三者通过 App Group `group.com.ardelva.app` 共享配置、附件和钥匙串里的 API Key。
+
+签名时：
+
+1. 三个 target 都在 Signing & Capabilities 里选择你的 Team。
+2. 如果修改了 Bundle ID 前缀，把 `project.yml` 里的 `group.com.ardelva.app` 和 `Ardelva/Shared/AppGroup.swift` 里的 `AppGroup.id` 改成同一个新的 App Group，然后重新 `xcodegen generate`。
+3. App Group 配不上时主 App 仍能用（退回自己的 Documents 目录），但扩展会提示「还没有可用的模型服务」。
+
+旧版本的数据（state.json、附件、钥匙串里的密钥）会在第一次启动新版本时自动搬到共享容器。
+
+## 使用
+
+1. 打开 **设置 → 模型服务**，点 **+** 选一个模板，填入 API Key，点「从服务器获取模型列表」检查连接，然后保存。
+   - OpenAI 格式的 Base URL 一般写到 `/v1`，例如 `https://api.deepseek.com/v1`
+   - Anthropic 格式写 `https://api.anthropic.com/v1`
+   - 也可以直接填完整的 `.../chat/completions` 或 `.../messages` 地址
+2. 回到 **对话**，新建一个对话，比如：
+   - 「明天下午三点提醒我给妈妈打电话」
+   - 「看看我这周有哪些日程，帮我把周五空闲时间安排一个健身」
+   - 「读一下这个网页并总结要点：https://…」
+   - 「20 分钟后提醒我关火」
+3. 在 **工具** 页可以开关内置工具，或者添加自己的 API 工具。
+
+## 代码结构
+
+```
+Ardelva/
+  App/Ardelva.swift          App 入口、Tab 布局、通知代理
+  Models/                     数据模型、JSONValue
+  Shared/                     主 App 和扩展共用：App Group、翻译、收件箱、只读配置、导出目录
+  Storage/                    AppStore（JSON 持久化）、Keychain、AttachmentStore（附件导入、OCR）
+  Export/
+    Markdown.swift            轻量 Markdown 解析（只给导出用：ExportMarkdown / ExportBlock）
+    ZipWriter.swift           写 ZIP（Office 文件就是 ZIP 包）
+    DocxWriter.swift          Markdown → Word
+    XlsxWriter.swift          表格 → Excel（公式、冻结表头、自动列宽）
+    PptxWriter.swift          要点 → PowerPoint（16:9，封面 + 内容页）
+    Exporter.swift            统一入口；Markdown → HTML → PDF
+  Documents/
+    ZipReader.swift           纯 Swift ZIP 读取（Compression 框架解压 DEFLATE）
+    OfficeExtractor.swift     docx / xlsx / pptx → Markdown + 图片
+  LLM/
+    LLMCore.swift             统一接口、HTTP/SSE、模型列表
+    AnthropicClient.swift     Anthropic Messages 格式（流式和非流式）
+    OpenAIClient.swift        OpenAI Chat Completions 格式（流式和非流式）
+  Services/
+    WebSearchClient.swift     搜索 API 统一封装
+    WebExtractClient.swift    网页提取（本机 / Jina / Firecrawl / Tavily）
+    LocationService.swift     定位、地点搜索、地理编码、路程时间、坐标转换
+    Transcriber.swift         云端语音识别（multipart 上传）
+  Cloud/
+    CloudAPI.swift            云端 REST 客户端（鉴权、错误解析、文件上传下载）
+    CloudModels.swift         云端数据结构（附件、消息、任务状态、记忆）
+    CloudSession.swift        WebSocket、对话镜像、配置同步、手机端工具执行
+    CloudClientTools.swift    上报给服务端的手机端工具
+    CloudPush.swift           APNs 注册、点推送打开对话
+    CloudSettingsView.swift   设置 > 云端 Agent
+    CloudTasks.swift          定时任务、运行记录、统计的数据结构和接口
+    ScheduledTasksView.swift  定时任务列表与编辑
+    RunStatsView.swift        运行统计、最近运行、运行详情
+  Voice/
+    TTSPlayer.swift           朗读：分句、清理 Markdown、Apple / OpenAI 兼容 TTS 播放队列
+    VoiceConversation.swift   实时语音对话：持续识别、停顿检测、打断、回声过滤
+    VoiceModeView.swift       语音对话全屏界面
+  Agent/
+    AgentRunner.swift         Agent 主循环、确认流程、系统提示词（云端模式下转为发送 / 停止）
+    Tools.swift               工具协议、自定义 HTTP 工具、工具函数
+    BuiltinTools.swift        内置工具（EventKit、通知、剪贴板等）
+    MCPClient.swift           MCP 客户端（initialize / tools/list / tools/call）
+    SpeechInput.swift         语音输入（AVAudioEngine + Speech）
+  Memory/
+    MemoryDB.swift            SQLite（记忆、日志、待确认、知识块）
+    MemoryManager.swift       召回、提取、整理、索引、撤销
+    MemoryPrompts.swift       提取 / 整理 / 文档上下文提示词、切块
+    RetrievalClients.swift    Embedding、Rerank 客户端，向量运算，关键词打分
+  Design/
+    Typography.swift          字体：Noto Sans / Noto Serif + 思源（Noto Sans SC / Noto Serif SC）级联，跟随动态字体
+    Theme.swift               中性暖灰配色（浅色 / 深色）、代码高亮色
+    ToolPresentation.swift    工具调用在聊天里的名称、图标、摘要
+    Markdown/
+      MarkdownModel.swift     swift-markdown → 渲染用的块 / 行内结构，公式预处理
+      MarkdownView.swift      SwiftUI 渲染：标题、列表、任务列表、引用、表格、代码块、图片、公式
+      CodeHighlighter.swift   代码块的轻量语法高亮
+      MathRenderer.swift      SwiftMath 公式转图片（带缓存）
+  Resources/Fonts/            Noto 字体（OFL 授权，见 OFL.txt）；中文字体只保留了常用汉字区
+  Intents/AppIntents.swift    快捷指令：翻译文本、问助理
+  Views/                      SwiftUI 界面（含翻译页）
+  Assets.xcassets             App 图标（浅色 / 深色 / 着色三种外观）、Logo 图形、主题色
+Extensions/
+  Common/                     扩展共用：读取分享内容、界面嵌入
+  Share/                      分享扩展
+  Translate/                  「AI 翻译」操作扩展
+```
+
+**添加一个新的内置工具**：在 `BuiltinTools.swift` 里用 `FunctionTool(name:description:schema:handler:)` 定义，再加进 `catalog` 和 `make(_:store:memory:)`。
+
+## 排版
+
+- 界面文字用 Noto Sans，中文落到 Noto Sans SC；回复正文默认用 Noto Serif + Noto Serif SC，可以在 **设置 → 阅读** 换成无衬线。代码用系统等宽字体，其中的中文用 Noto Sans SC。
+- 字号跟随系统「文字大小」设置。
+- Markdown 支持 GFM：标题、粗斜体、删除线、行内代码、链接、有序 / 无序 / 任务列表、引用、表格（列对齐、横向滚动）、代码块（语言标签、高亮、复制）、图片、分隔线，以及 `$…$`、`$$…$$`、`\(…\)`、`\[…\]` 公式。
+- 中文字体做了子集化（CJK 基本区 + 标点、全角符号、假名），生僻字会退回系统字体。全部字体约 49 MB，压缩进 IPA 后会小不少。
+- 系统菜单、弹窗、长按菜单，以及分享和翻译扩展，仍然用系统字体。
+
+## 注意事项
+
+- 数据存在 App Group 共享容器的 state.json 里，API Key 和工具密钥存在钥匙串（共享访问组）里。扩展只读配置，从不写 state.json。
+- 分享扩展和翻译扩展里的「直接回答」不调用工具；需要日历、提醒、生成文件时请选「发到 App 继续」。iOS 不允许分享扩展直接打开主 App，所以用通知提醒你点开。
+- PPT 导出目前只有文字和要点，不含图片、图表和演讲者备注；Word 导出不含图片。
+- 「AI 翻译」的「替换原文」只在支持编辑类操作扩展的 App 里有效（例如备忘录），其他 App 里请用复制。
+- 高德地图返回的坐标是 GCJ-02，Google 返回 WGS84，结果里会标明。
+- 第三方 Anthropic 兼容服务通常不支持 thinking、effort、web_search、fallbacks 这些参数。遇到 400 错误时，请在服务商设置里关掉它们。
+- 模型输出的工具调用会真实执行。高风险工具（非 GET 的 HTTP 请求、打开链接，以及你标记为需要确认的自定义工具）会先请求你确认。如果想每一步都确认，可以在设置里打开「每次调用工具前都确认」。
+- MCP 目前只支持远程 HTTP 服务器：iOS 不能启动本地 stdio 进程。需要 OAuth 浏览器登录的服务器，暂时要先在服务商那里生成令牌再填进来。
+- Inkling 2 Small 的模型 ID 来自各服务商公开页面，可能会变。如果报「模型不存在」，请在服务商控制台确认 ID，或者在设置里用「从服务器获取模型列表」。
+- 文档解析只取文字、表格和图片：图表、SmartArt、幻灯片版式不会渲染；Excel 公式只读 Excel 保存的计算结果。单个文件不超过 30MB，提取的文字最多 20 万字。
+- 语音识别默认用设备语言，第一次使用会请求麦克风和语音识别权限。
+- 记忆服务部署：用 vLLM 部署两个模型。
+  - Embedding：`vllm serve Qwen/Qwen3-Embedding-8B --task embed`，提供 `/v1/embeddings`。
+  - Reranker：`vllm serve Qwen/Qwen3-Reranker-4B --task score`，提供 `/v1/rerank`。vLLM 的 Reranker 需要按官方说明加 `--hf_overrides`。
+  - 模型名必须和设置里填的一致。在「服务」编辑页用「测试」验证：相关句子的分数应明显高于无关句子。如果 rerank 分数异常，切换「套用 Qwen3 检索指令模板」（服务端已经套过模板时要关掉）。
+- 更换 Embedding 模型或维度后，到「记忆设置」里点「重建索引」。
+- 记忆数据存在 App Group 的 memory.sqlite 里，不进 state.json。

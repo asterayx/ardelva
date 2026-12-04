@@ -1,0 +1,128 @@
+import SwiftUI
+import UserNotifications
+
+@main
+struct ArdelvaApp: App {
+    @UIApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
+    @State private var store: AppStore
+    @State private var runner: AgentRunner
+    @State private var memory: MemoryManager
+    @State private var cloud: CloudSession
+    @State private var tts: TTSPlayer
+
+    init() {
+        // 导航栏、标签栏等 UIKit 部分的字体（Noto Sans / Noto Serif + 中文 CJK）
+        Typography.applyAppearance()
+        let s = AppStore()
+        let c = CloudSession(store: s)
+        let m = MemoryManager(store: s)
+        m.cloud = c
+        let r = AgentRunner(store: s, memory: m, cloud: c)
+        c.runner = r
+        c.memory = m
+        let t = TTSPlayer()
+        t.store = s
+        r.tts = t
+        c.tts = t
+        CloudPush.shared.attach(store: s, cloud: c)
+        _store = State(initialValue: s)
+        _memory = State(initialValue: m)
+        _runner = State(initialValue: r)
+        _cloud = State(initialValue: c)
+        _tts = State(initialValue: t)
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            ContentView()
+                .environment(store)
+                .environment(runner)
+                .environment(memory)
+                .environment(cloud)
+                .environment(tts)
+                .task {
+                    cloud.start()
+                    await memory.load()
+                    // 第一次启用记忆系统时，把以前的对话存进知识库（云端模式由服务端负责）
+                    if !cloud.isActive, store.settings.indexConversations, await memory.needsConversationBackfill() {
+                        memory.indexAllConversations()
+                    }
+                }
+                // ardelva://inbox （分享扩展的通知、快捷指令会打开这个地址）
+                .onOpenURL { url in
+                    if url.host == "inbox" { runner.importInbox() }
+                    if url.host == "translate" { store.selectedTab = .translate }
+                }
+        }
+    }
+}
+
+struct ContentView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(AgentRunner.self) private var runner
+    @Environment(MemoryManager.self) private var memory
+    @Environment(CloudSession.self) private var cloud
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        @Bindable var store = store
+        TabView(selection: $store.selectedTab) {
+            ConversationListView()
+                .tabItem { Label("对话", systemImage: "bubble.left.and.bubble.right") }
+                .tag(AppTab.chats)
+            NavigationStack { TranslateView() }
+                .tabItem { Label("翻译", systemImage: "character.bubble") }
+                .tag(AppTab.translate)
+            NavigationStack { ToolsView() }
+                .tabItem { Label("工具", systemImage: "wrench.and.screwdriver") }
+                .tag(AppTab.tools)
+            NavigationStack { SettingsView() }
+                .tabItem { Label("设置", systemImage: "gearshape") }
+                .tag(AppTab.settings)
+        }
+        // 全局默认字体：Noto Sans（中文 Noto Sans SC），跟随动态字体
+        .appFont(.body)
+        .onChange(of: scenePhase, initial: true) {
+            cloud.scenePhaseChanged(scenePhase)
+            if scenePhase == .active {
+                runner.importInbox()
+                memory.consolidateIfDue()
+            } else {
+                store.save()
+            }
+        }
+    }
+}
+
+/// 让 App 在前台时也能显示本地通知横幅；点分享扩展发出的通知时导入内容。
+/// 云端模式：接收 APNs 设备令牌；点推送时打开对应的对话
+final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        UNUserNotificationCenter.current().delegate = self
+        return true
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
+        [.banner, .sound]
+    }
+
+    func userNotificationCenter(_ center: UNUserNotificationCenter,
+                                didReceive response: UNNotificationResponse) async {
+        // 云端推送带 convId：打开那个对话
+        let info = response.notification.request.content.userInfo
+        guard let s = info["convId"] as? String, let id = UUID(uuidString: s) else { return }
+        await MainActor.run { CloudPush.shared.open(id) }
+    }
+
+    func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
+        let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
+        Task { @MainActor in CloudPush.shared.didRegister(token: hex) }
+    }
+
+    func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
+        let message = error.localizedDescription
+        Task { @MainActor in CloudPush.shared.cloud?.lastError = "无法注册推送通知：\(message)" }
+    }
+}

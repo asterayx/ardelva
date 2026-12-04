@@ -1,0 +1,20 @@
+# Xcode / XcodeGen
+*.xcodeproj
+*.xcworkspace
+xcuserdata/
+DerivedData/
+build/
+.build/
+.swiftpm/
+*.ipa
+*.dSYM.zip
+
+# macOS
+.DS_Store
+
+# server
+node_modules/
+.wrangler/
+.dev.vars*
+.env*
+*.log

@@ -1,0 +1,402 @@
+import type { AgentToolDef } from "./tool";
+import { ToolError, argBool, argString } from "./tool";
+import type { Schedule, ScheduledTask } from "./types";
+import type { Store } from "./store";
+
+// MARK: 时区换算（不依赖第三方库，用 Intl 计算偏移）
+
+interface LocalParts { y: number; m: number; d: number; h: number; min: number }
+
+const fmtCache = new Map<string, Intl.DateTimeFormat>();
+function formatter(tz: string) {
+  let f = fmtCache.get(tz);
+  if (!f) {
+    f = new Intl.DateTimeFormat("en-US", {
+      timeZone: tz, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", second: "2-digit",
+    });
+    fmtCache.set(tz, f);
+  }
+  return f;
+}
+
+export function localParts(ms: number, tz: string): LocalParts {
+  const p: Record<string, number> = {};
+  for (const x of formatter(tz).formatToParts(new Date(ms))) if (x.type !== "literal") p[x.type] = Number(x.value);
+  return { y: p.year, m: p.month, d: p.day, h: p.hour % 24, min: p.minute };
+}
+
+/// 某个时区里的本地时间 → UTC 毫秒（夏令时跳过的时间会顺延）
+export function zonedTime(y: number, m: number, d: number, h: number, min: number, tz: string): number {
+  const guess = Date.UTC(y, m - 1, d, h, min);
+  const offset = (ms: number) => {
+    const p = localParts(ms, tz);
+    return Date.UTC(p.y, p.m - 1, p.d, p.h, p.min) - Math.floor(ms / 60_000) * 60_000;
+  };
+  let t = guess - offset(guess);
+  const o2 = offset(t);
+  if (guess - o2 !== t) t = guess - o2;
+  return t;
+}
+
+/// 1 = 周一 … 7 = 周日
+function weekday(y: number, m: number, d: number): number {
+  const dow = new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+  return dow === 0 ? 7 : dow;
+}
+
+function parseHM(s: string): { h: number; min: number } {
+  const m = /^(\d{1,2}):(\d{2})$/.exec((s ?? "").trim());
+  if (!m || +m[1] > 23 || +m[2] > 59) throw new ToolError(`时间格式应为 HH:MM，收到：${s}`);
+  return { h: +m[1], min: +m[2] };
+}
+
+/// 解析本地时间字符串，例如 "2026-12-05 08:00"、"2026-12-05T08:00"
+export function parseLocalDateTime(s: string, tz: string): number {
+  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})/.exec(s.trim());
+  if (!m) {
+    const t = Date.parse(s);
+    if (Number.isFinite(t)) return t;
+    throw new ToolError(`无法解析时间：${s}（应为 YYYY-MM-DD HH:MM）`);
+  }
+  return zonedTime(+m[1], +m[2], +m[3], +m[4], +m[5], tz);
+}
+
+export const MIN_INTERVAL = 30;
+
+/// 校验并规范化
+export function normalizeSchedule(raw: any, tz: string): Schedule {
+  if (!raw || typeof raw !== "object") throw new ToolError("缺少 schedule");
+  switch (raw.type) {
+    case "once": {
+      const at = typeof raw.at === "number" ? raw.at : parseLocalDateTime(String(raw.at ?? ""), tz);
+      return { type: "once", at };
+    }
+    case "daily": {
+      parseHM(raw.time);
+      let weekdays: number[] | null = null;
+      if (Array.isArray(raw.weekdays) && raw.weekdays.length) {
+        weekdays = [...new Set<number>(raw.weekdays.map(Number).filter((n: number) => n >= 1 && n <= 7))].sort();
+        if (!weekdays.length) throw new ToolError("weekdays 应为 1-7（1 = 周一）");
+      }
+      return { type: "daily", time: raw.time.trim(), weekdays };
+    }
+    case "monthly": {
+      parseHM(raw.time);
+      const day = Math.round(Number(raw.day));
+      if (!(day >= 1 && day <= 31)) throw new ToolError("day 应为 1-31");
+      return { type: "monthly", day, time: raw.time.trim() };
+    }
+    case "interval": {
+      const minutes = Math.round(Number(raw.minutes));
+      if (!(minutes >= MIN_INTERVAL)) throw new ToolError(`间隔最少 ${MIN_INTERVAL} 分钟`);
+      return { type: "interval", minutes };
+    }
+  }
+  throw new ToolError(`未知的 schedule.type：${raw.type}（once / daily / monthly / interval）`);
+}
+
+/// 晚于 after 的下一次运行时间；没有下一次时返回 null
+export function nextRun(s: Schedule, after: number, tz: string): number | null {
+  switch (s.type) {
+    case "once":
+      return s.at > after ? s.at : null;
+    case "interval":
+      return after + Math.max(MIN_INTERVAL, s.minutes) * 60_000;
+    case "daily": {
+      const { h, min } = parseHM(s.time);
+      const base = localParts(after, tz);
+      for (let k = 0; k <= 8; k++) {
+        const day = new Date(Date.UTC(base.y, base.m - 1, base.d + k));
+        const y = day.getUTCFullYear(), m = day.getUTCMonth() + 1, d = day.getUTCDate();
+        if (s.weekdays?.length && !s.weekdays.includes(weekday(y, m, d))) continue;
+        const t = zonedTime(y, m, d, h, min, tz);
+        if (t > after) return t;
+      }
+      return null;
+    }
+    case "monthly": {
+      const { h, min } = parseHM(s.time);
+      const base = localParts(after, tz);
+      for (let k = 0; k <= 13; k++) {
+        const first = new Date(Date.UTC(base.y, base.m - 1 + k, 1));
+        const y = first.getUTCFullYear(), m = first.getUTCMonth() + 1;
+        const last = new Date(Date.UTC(y, m, 0)).getUTCDate();
+        const t = zonedTime(y, m, Math.min(s.day, last), h, min, tz);
+        if (t > after) return t;
+      }
+      return null;
+    }
+  }
+}
+
+const WEEK = ["", "一", "二", "三", "四", "五", "六", "日"];
+export function describeSchedule(s: Schedule, tz: string): string {
+  switch (s.type) {
+    case "once": {
+      const p = localParts(s.at, tz);
+      return `${p.y}-${String(p.m).padStart(2, "0")}-${String(p.d).padStart(2, "0")} ${String(p.h).padStart(2, "0")}:${String(p.min).padStart(2, "0")} 一次`;
+    }
+    case "daily":
+      return s.weekdays?.length && s.weekdays.length < 7 ? `每周${s.weekdays.map((w) => WEEK[w]).join("、")} ${s.time}` : `每天 ${s.time}`;
+    case "monthly":
+      return `每月 ${s.day} 日 ${s.time}`;
+    case "interval":
+      return s.minutes % 60 === 0 ? `每 ${s.minutes / 60} 小时` : `每 ${s.minutes} 分钟`;
+  }
+}
+
+// MARK: 服务
+
+export interface TaskHost {
+  store: Store;
+  timeZone(): string;
+  emit(ev: Record<string, unknown>): void;
+  /// 在任务对话里以用户身份发出 prompt；对话已有任务在跑时返回 false
+  fire(task: ScheduledTask): boolean;
+  /// 有任务的下次运行时间变了，重新安排 alarm
+  reschedule(): void;
+}
+
+export interface TaskInput { title?: string; prompt?: string; schedule?: unknown; notify?: boolean; enabled?: boolean }
+
+export class TaskService {
+  constructor(private h: TaskHost) {}
+
+  private get store() { return this.h.store; }
+
+  list(): ScheduledTask[] { return this.store.tasks(); }
+
+  create(input: TaskInput): ScheduledTask {
+    const tz = this.h.timeZone();
+    const title = (input.title ?? "").trim().slice(0, 60);
+    const prompt = (input.prompt ?? "").trim();
+    if (!title) throw new ToolError("缺少 title");
+    if (!prompt) throw new ToolError("缺少 prompt");
+    const schedule = normalizeSchedule(input.schedule, tz);
+    const now = Date.now();
+    const convId = crypto.randomUUID().toUpperCase();
+    const conv = this.store.createConversation(convId, `⏰ ${title}`);
+    this.h.emit({ type: "conversation", conversation: conv });
+    const t: ScheduledTask = {
+      id: crypto.randomUUID().toUpperCase(), title, prompt, schedule,
+      enabled: input.enabled ?? true, convId, notify: input.notify ?? true, createdAt: now,
+      nextRunAt: nextRun(schedule, now, tz), lastRunAt: null, lastStatus: null,
+    };
+    if (schedule.type === "once" && t.nextRunAt === null) throw new ToolError("指定的时间已经过去");
+    this.store.saveTask(t);
+    this.changed();
+    return t;
+  }
+
+  update(id: string, input: TaskInput): ScheduledTask {
+    const t = this.store.task(id);
+    if (!t) throw new ToolError("定时任务不存在");
+    const tz = this.h.timeZone();
+    if (input.title != null && input.title.trim()) {
+      t.title = input.title.trim().slice(0, 60);
+      this.store.renameConversation(t.convId, `⏰ ${t.title}`);
+      const conv = this.store.conversation(t.convId);
+      if (conv) this.h.emit({ type: "conversation", conversation: conv });
+    }
+    if (input.prompt != null && input.prompt.trim()) t.prompt = input.prompt.trim();
+    if (input.notify != null) t.notify = !!input.notify;
+    let recompute = false;
+    if (input.schedule != null) { t.schedule = normalizeSchedule(input.schedule, tz); recompute = true; }
+    if (input.enabled != null && !!input.enabled !== t.enabled) { t.enabled = !!input.enabled; recompute = true; }
+    if (recompute) t.nextRunAt = t.enabled ? nextRun(t.schedule, Date.now(), tz) : null;
+    this.store.saveTask(t);
+    this.changed();
+    return t;
+  }
+
+  delete(id: string): boolean {
+    if (!this.store.task(id)) return false;
+    this.store.deleteTask(id);
+    this.changed();
+    return true;
+  }
+
+  /// 立即运行一次（不影响计划时间）
+  runNow(id: string): { ok: true } | { error: string } {
+    const t = this.store.task(id);
+    if (!t) return { error: "定时任务不存在" };
+    if (!this.h.fire(t)) return { error: "上一次还没有运行完" };
+    t.lastRunAt = Date.now();
+    t.lastStatus = null;
+    this.store.saveTask(t);
+    this.changed(false);
+    return { ok: true };
+  }
+
+  /// alarm 里调用：触发所有到点的任务
+  fireDue(now = Date.now()): number {
+    const tz = this.h.timeZone();
+    let n = 0;
+    for (const t of this.store.dueTasks(now)) {
+      const fired = this.h.fire(t);
+      t.lastRunAt = now;
+      t.lastStatus = fired ? null : "skipped";
+      // 下一次从现在算起（服务停过一段时间时不补跑错过的多次）
+      t.nextRunAt = nextRun(t.schedule, now, tz);
+      if (t.schedule.type === "once") { t.enabled = false; t.nextRunAt = null; }
+      this.store.saveTask(t);
+      if (fired) n++;
+    }
+    if (n) this.changed(false);
+    return n;
+  }
+
+  /// 任务对话里的一次运行结束
+  finished(convId: string, status: string): ScheduledTask | null {
+    const t = this.store.tasks().find((x) => x.convId === convId);
+    if (!t) return null;
+    t.lastStatus = status === "ok" ? "ok" : status === "cancelled" ? "cancelled" : "error";
+    this.store.saveTask(t);
+    this.changed(false);
+    return t;
+  }
+
+  /// 时区变化后重算所有下次运行时间
+  recomputeAll() {
+    const tz = this.h.timeZone();
+    const now = Date.now();
+    for (const t of this.store.tasks()) {
+      if (!t.enabled || t.schedule.type === "once" || t.schedule.type === "interval") continue;
+      t.nextRunAt = nextRun(t.schedule, now, tz);
+      this.store.saveTask(t);
+    }
+    this.h.reschedule();
+  }
+
+  private changed(reschedule = true) {
+    this.h.emit({ type: "tasks_changed" });
+    if (reschedule) this.h.reschedule();
+  }
+
+  // MARK: HTTP：/tasks…
+
+  async handleHTTP(req: Request, seg: string[]): Promise<Response> {
+    const json = (d: unknown, status = 200) => new Response(JSON.stringify(d), { status, headers: { "content-type": "application/json; charset=utf-8" } });
+    const fail = (error: string, status = 400) => json({ error }, status);
+    const m = req.method;
+    try {
+      if (seg.length === 1) {
+        if (m === "GET") return json(this.list());
+        if (m === "POST") return json(this.create(await req.json<TaskInput>()));
+      }
+      const id = (seg[1] ?? "").toUpperCase();
+      if (seg.length === 2) {
+        if (m === "GET") { const t = this.store.task(id); return t ? json(t) : fail("定时任务不存在", 404); }
+        if (m === "PATCH") return json(this.update(id, await req.json<TaskInput>()));
+        if (m === "DELETE") return this.delete(id) ? json({ ok: true }) : fail("定时任务不存在", 404);
+      }
+      if (seg.length === 3 && seg[2] === "run" && m === "POST") {
+        const r = this.runNow(id);
+        return "error" in r ? fail(r.error, r.error.includes("不存在") ? 404 : 409) : json(r);
+      }
+      return fail("接口不存在", 404);
+    } catch (e) {
+      if (e instanceof ToolError) return fail(e.message, e.message.includes("不存在") ? 404 : 400);
+      throw e;
+    }
+  }
+
+  // MARK: 给模型用的工具
+
+  tools(): AgentToolDef[] {
+    const tz = () => this.h.timeZone();
+    const scheduleSchema = {
+      type: "object",
+      description: "运行时间。once：{type:'once', at:'YYYY-MM-DD HH:MM'}（用户本地时间）；daily：{type:'daily', time:'HH:MM', weekdays:[1..7]（可选，1=周一）}；monthly：{type:'monthly', day:1-31, time:'HH:MM'}；interval：{type:'interval', minutes:≥30}",
+      properties: {
+        type: { type: "string", enum: ["once", "daily", "monthly", "interval"] },
+        at: { type: "string", description: "once：本地时间 YYYY-MM-DD HH:MM" },
+        time: { type: "string", description: "daily / monthly：HH:MM" },
+        weekdays: { type: "array", items: { type: "integer" }, description: "daily：只在这些星期运行，1=周一 … 7=周日" },
+        day: { type: "integer", description: "monthly：几号" },
+        minutes: { type: "integer", description: "interval：间隔分钟数" },
+      },
+      required: ["type"],
+    };
+    const show = (t: ScheduledTask) => {
+      const next = t.nextRunAt ? describeSchedule({ type: "once", at: t.nextRunAt }, tz()).replace(" 一次", "") : "无";
+      return `- [${t.id.slice(0, 8)}] ${t.title}｜${describeSchedule(t.schedule, tz())}｜${t.enabled ? "启用" : "停用"}｜下次 ${next}${t.lastStatus ? `｜上次 ${t.lastStatus}` : ""}\n  内容：${t.prompt.slice(0, 200)}`;
+    };
+    const find = (raw: string) => {
+      const key = raw.trim().toUpperCase();
+      const all = this.store.tasks();
+      const hits = all.filter((t) => t.id === key || t.id.startsWith(key));
+      if (hits.length !== 1) throw new ToolError(hits.length ? "id 有歧义，请给出更完整的 id" : `没有找到定时任务 ${raw}`);
+      return hits[0];
+    };
+    return [
+      {
+        name: "schedule_task",
+        description: "创建定时任务：到时间后助理会自动执行 prompt 描述的工作（例如查新闻、汇总日程、检查网页变化），结果发到专门的对话里并推送通知。用户说「每天早上 8 点…」「明天下午 3 点提醒我…」「每两小时检查…」时使用。prompt 要写成到时候发给助理的完整指令，包含必要的背景。",
+        schema: {
+          type: "object",
+          properties: {
+            title: { type: "string", description: "简短标题，例如「早间新闻」" },
+            prompt: { type: "string", description: "到时间后发给助理的完整指令" },
+            schedule: scheduleSchema,
+            notify: { type: "boolean", description: "完成后是否推送通知，默认 true" },
+          },
+          required: ["title", "prompt", "schedule"],
+        },
+        where: "server",
+        sideEffect: true,
+        run: async (args) => {
+          const t = this.create({ title: argString(args, "title"), prompt: argString(args, "prompt"), schedule: args.schedule, notify: argBool(args, "notify") ?? true });
+          return { text: `已创建定时任务：\n${show(t)}` };
+        },
+      },
+      {
+        name: "list_scheduled_tasks",
+        description: "列出用户的全部定时任务。",
+        schema: { type: "object", properties: {} },
+        where: "server",
+        run: async () => {
+          const all = this.list();
+          return { text: all.length ? all.map(show).join("\n") : "还没有定时任务。" };
+        },
+      },
+      {
+        name: "update_scheduled_task",
+        description: "修改定时任务：标题、指令、时间、是否启用、是否推送。只传要改的字段。",
+        schema: {
+          type: "object",
+          properties: {
+            id: { type: "string", description: "任务 id（list_scheduled_tasks 里方括号中的前几位即可）" },
+            title: { type: "string" }, prompt: { type: "string" }, schedule: scheduleSchema,
+            enabled: { type: "boolean" }, notify: { type: "boolean" },
+          },
+          required: ["id"],
+        },
+        where: "server",
+        sideEffect: true,
+        run: async (args) => {
+          const t = find(argString(args, "id") ?? "");
+          const u = this.update(t.id, {
+            title: typeof args.title === "string" ? args.title : undefined,
+            prompt: typeof args.prompt === "string" ? args.prompt : undefined,
+            schedule: args.schedule ?? undefined,
+            enabled: argBool(args, "enabled"), notify: argBool(args, "notify"),
+          });
+          return { text: `已更新：\n${show(u)}` };
+        },
+      },
+      {
+        name: "delete_scheduled_task",
+        description: "删除定时任务（任务的对话保留）。",
+        schema: { type: "object", properties: { id: { type: "string" } }, required: ["id"] },
+        where: "server",
+        sideEffect: true,
+        run: async (args) => {
+          const t = find(argString(args, "id") ?? "");
+          this.delete(t.id);
+          return { text: `已删除定时任务「${t.title}」。` };
+        },
+      },
+    ];
+  }
+}

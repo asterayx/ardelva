@@ -1,0 +1,270 @@
+import Foundation
+
+// MARK: - 服务商
+
+enum APIFormat: String, Codable, CaseIterable, Identifiable {
+    case openai, anthropic
+    var id: String { rawValue }
+    var label: String { self == .openai ? "OpenAI 格式 (Chat Completions)" : "Anthropic 格式 (Messages)" }
+    var shortLabel: String { self == .openai ? "OpenAI" : "Anthropic" }
+}
+
+enum AnthropicAuthStyle: String, Codable, CaseIterable, Identifiable {
+    case xApiKey, bearer
+    var id: String { rawValue }
+}
+
+struct Provider: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var name: String
+    var format: APIFormat
+    /// 例：https://api.openai.com/v1 、 https://api.anthropic.com/v1
+    /// 也可以直接填完整的 .../chat/completions 或 .../messages 地址
+    var baseURL: String
+    var model: String
+    var maxTokens: Int = 16000
+    var stream: Bool = true
+    /// 每行一个 "Header-Name: value"
+    var extraHeaders: String = ""
+
+    // Anthropic 专属
+    var anthropicVersion: String = "2026-10-21"
+    var authStyle: AnthropicAuthStyle = .xApiKey
+    var thinkingSummary: Bool = false
+    var effort: String = ""
+    var refusalFallback: Bool = false
+    var serverWebSearch: Bool = false
+    /// 模型是否支持图片输入。可选类型以兼容旧数据，nil 视为支持
+    var visionInput: Bool?
+
+    var supportsVision: Bool { visionInput ?? true }
+
+    var keychainKey: String { "provider.\(id.uuidString)" }
+
+    static var presets: [Provider] {
+        [
+            // 默认服务：第一次启动时自动添加这一项。模型 ID 可用「从服务器获取模型列表」核对
+            Provider(name: "Inkling 2 Small", format: .openai,
+                     baseURL: "https://tg.asteraix.com/v1",
+                     model: "inkling-2-small"),
+            // Inkling 2 Small 也由其他服务商托管，都是 OpenAI 兼容接口；模型 ID 以服务商控制台为准
+            Provider(name: "Inkling 2 Small · Fireworks", format: .openai,
+                     baseURL: "https://api.fireworks.ai/inference/v1",
+                     model: "accounts/fireworks/models/inkling-2-small"),
+            Provider(name: "Inkling 2 Small · AI/ML API", format: .openai,
+                     baseURL: "https://api.aimlapi.com/v1",
+                     model: "thinkingmachines/inkling-2-small"),
+            Provider(name: "Anthropic Claude", format: .anthropic,
+                     baseURL: "https://api.anthropic.com/v1", model: "claude-opus-5-5",
+                     maxTokens: 32000, thinkingSummary: true, refusalFallback: true),
+            Provider(name: "OpenAI", format: .openai,
+                     baseURL: "https://api.openai.com/v1", model: ""),
+            Provider(name: "DeepSeek", format: .openai,
+                     baseURL: "https://api.deepseek.com/v1", model: "deepseek-chat", maxTokens: 8000),
+            Provider(name: "OpenRouter", format: .openai,
+                     baseURL: "https://openrouter.ai/api/v1", model: ""),
+            Provider(name: "自定义 OpenAI 兼容", format: .openai,
+                     baseURL: "https://", model: ""),
+            Provider(name: "自定义 Anthropic 兼容", format: .anthropic,
+                     baseURL: "https://", model: "", anthropicVersion: "2023-06-01"),
+        ]
+    }
+}
+
+// MARK: - 对话
+
+enum Role: String, Codable { case user, assistant, tool }
+
+struct ToolCall: Codable, Identifiable, Hashable {
+    var id: String
+    var name: String
+    /// JSON 字符串
+    var arguments: String
+}
+
+struct ChatMessage: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var role: Role
+    var text: String = ""
+    var reasoning: String?
+    var toolCalls: [ToolCall] = []
+    /// role == .tool 时对应的调用 id
+    var toolCallId: String?
+    var toolName: String?
+    var isError: Bool = false
+    /// 仅用于界面展示的提示（错误信息等），不会发送给模型
+    var isNote: Bool = false
+    /// Anthropic 原始 content blocks（含 thinking 签名、服务端工具结果），回传时原样使用
+    var anthropicContent: JSONValue?
+    var sourceFormat: APIFormat?
+    var createdAt = Date()
+    /// 用户消息的附件（图片、PDF、文本文件）。可选类型，兼容旧数据。
+    var attachments: [Attachment]?
+    /// 工具生成的文件（Word、Excel、PPT、PDF 等），显示为可预览、可分享的卡片
+    var files: [OutputFile]?
+    /// 消息来源（云端）："scheduled" 表示定时任务自动发出的。可选类型，兼容旧数据
+    var origin: String?
+}
+
+/// App 生成的文件，保存在 Documents/导出/ 下，在「文件」App 里也能看到
+struct OutputFile: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var filename: String
+    var size: Int = 0
+    /// 云端模式：服务端生成的文件在 R2 里的 key（用 GET /api/blobs/<key> 下载）。可选类型，兼容旧数据
+    var remoteKey: String?
+
+    /// 本机生成的文件在「导出」下；云端文件下载到「导出/云端/<id>/」，避免和本机文件重名
+    var url: URL {
+        remoteKey == nil ? ExportStore.dir.appendingPathComponent(filename)
+                         : ExportStore.remoteURL(id: id, filename: filename)
+    }
+    var fileExtension: String { (filename as NSString).pathExtension.lowercased() }
+}
+
+// MARK: - 附件
+
+struct Attachment: Codable, Identifiable, Hashable {
+    enum Kind: String, Codable { case image, pdf, text, office }
+    var id = UUID()
+    var kind: Kind
+    var filename: String
+    var mimeType: String
+    /// 原文件，保存在共享容器 attachments/ 下的文件名
+    var storedName: String
+    /// 提取出的文字（PDF 文字层 + OCR、Office 转 Markdown、图片 OCR）
+    var textStoredName: String?
+    /// 派生图片（PDF 扫描页渲染图、Office 内嵌图片）
+    var imageStoredNames: [String]?
+    /// 例如「PDF · 12 页 · 3 页扫描件已 OCR」
+    var summary: String?
+    // 云端模式：上传到服务端后得到的 R2 key。只在云端的附件 storedName 为空字符串
+    var fileKey: String?
+    var textKey: String?
+    var imageKeys: [String]?
+
+    /// 本机有原文件（云端同步下来的附件没有）
+    var isLocal: Bool { !storedName.isEmpty }
+
+    var fileExtension: String { (filename as NSString).pathExtension.lowercased() }
+}
+
+// MARK: - MCP 服务器
+
+/// 远程 MCP 服务器（Streamable HTTP 传输）。访问令牌保存在钥匙串中。
+struct MCPServer: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var name: String = ""
+    var url: String = ""
+    /// 每行 "Header: value"
+    var headers: String = ""
+    var enabled: Bool = true
+    var requiresApproval: Bool = true
+
+    var keychainKey: String { "mcp.\(id.uuidString)" }
+}
+
+struct Conversation: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var title: String = "新对话"
+    var messages: [ChatMessage] = []
+    var createdAt = Date()
+    var updatedAt = Date()
+}
+
+// MARK: - 记忆 / 自定义工具 / 设置
+
+struct Memory: Codable, Identifiable, Hashable {
+    var id: String = String(UUID().uuidString.prefix(8)).lowercased()
+    var content: String
+    var createdAt = Date()
+}
+
+struct CustomToolParam: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var name: String = ""
+    var type: String = "string"   // string / number / integer / boolean
+    var description: String = ""
+    var required: Bool = true
+}
+
+/// 用户自定义的第三方 HTTP API 工具。
+/// URL、请求头、请求体中可以使用 {{参数名}} 占位符，以及 {{SECRET}}（保存在钥匙串中的密钥）。
+struct CustomToolDef: Codable, Identifiable, Hashable {
+    var id = UUID()
+    var name: String = ""
+    var description: String = ""
+    var method: String = "GET"
+    var urlTemplate: String = ""
+    var headers: String = ""        // 每行 "Header: value"
+    var bodyTemplate: String = ""
+    var params: [CustomToolParam] = []
+    var requiresApproval: Bool = false
+    var enabled: Bool = true
+
+    var keychainKey: String { "tool.\(id.uuidString)" }
+
+    static var example: CustomToolDef {
+        CustomToolDef(
+            name: "get_weather",
+            description: "查询某个城市当前的天气与未来三天预报。",
+            method: "GET",
+            urlTemplate: "https://wttr.in/{{city}}?format=j1&lang=zh",
+            params: [CustomToolParam(name: "city", type: "string", description: "城市名，例如 Beijing 或 上海", required: true)]
+        )
+    }
+}
+
+struct AppSettings: Codable, Hashable {
+    var systemPrompt: String = ""
+    var maxSteps: Int = 20
+    var confirmAllTools: Bool = false
+    var disabledBuiltins: [String] = []
+    // 以下为后加字段，可选类型以兼容旧数据
+    /// 翻译目标语言代码，见 TranslateLanguage；nil 为「自动（中英互译）」
+    var translateTarget: String?
+    /// 翻译用的服务商；nil 表示跟随当前选中的服务商
+    var translateProviderID: UUID?
+
+    // 记忆
+    var memoryAuto: Bool?
+    var memoryConfirm: Bool?
+    var memoryProviderID: UUID?
+    var memoryDailyConsolidate: Bool?
+    var memoryNotifyInChat: Bool?
+    var memoryContextualDocs: Bool?
+    var memoryIndexConversations: Bool?
+    var memoryLastConsolidation: Date?
+    /// 每轮放进对话的记忆条数、资料片段条数
+    var memoryTopK: Int?
+    var knowledgeTopK: Int?
+    /// 语音识别时用记忆里的专有名词作提示词
+    var speechMemoryHints: Bool?
+    /// 用户自己添加的热词（逗号、顿号或换行分隔）
+    var speechCustomWords: String?
+    /// 云端模式：开关与服务器地址（访问令牌在钥匙串 cloud.token）
+    var cloudEnabled: Bool?
+    var cloudURL: String?
+    /// 只在同步给云端时填写：设备时区
+    var timeZone: String?
+    /// 自动朗读助理的回复（边生成边读）
+    var ttsAutoRead: Bool?
+
+    var autoMemory: Bool { memoryAuto ?? true }
+    var confirmMemory: Bool { memoryConfirm ?? false }
+    var dailyConsolidate: Bool { memoryDailyConsolidate ?? true }
+    var notifyMemoryInChat: Bool { memoryNotifyInChat ?? true }
+    var contextualDocs: Bool { memoryContextualDocs ?? true }
+    var indexConversations: Bool { memoryIndexConversations ?? true }
+    var recallMemories: Int { memoryTopK ?? 8 }
+    var recallChunks: Int { knowledgeTopK ?? 6 }
+    var speechUseMemory: Bool { speechMemoryHints ?? true }
+    var cloudMode: Bool { cloudEnabled ?? false }
+    var autoReadReplies: Bool { ttsAutoRead ?? false }
+    var speechCustomTerms: [String] {
+        (speechCustomWords ?? "")
+            .components(separatedBy: CharacterSet(charactersIn: ",，、;；\n"))
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+}

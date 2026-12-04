@@ -1,0 +1,456 @@
+import Foundation
+
+// 云端 Agent 的数据结构（见 server/PROTOCOL.md）。
+// 时间都是毫秒时间戳，用 CloudAPI.decoder / encoder（.millisecondsSince1970）编解码。
+
+// MARK: - 对话
+
+/// 云端附件：原文件、提取的文字、派生图片都在 R2 里
+struct CloudAttachment: Codable, Hashable {
+    var id: UUID
+    var kind: String
+    var filename: String
+    var mimeType: String
+    var summary: String?
+    var fileKey: String?
+    var textKey: String?
+    var imageKeys: [String]?
+
+    init(_ a: Attachment) {
+        id = a.id
+        kind = a.kind.rawValue
+        filename = a.filename
+        mimeType = a.mimeType
+        summary = a.summary
+        fileKey = a.fileKey
+        textKey = a.textKey
+        imageKeys = a.imageKeys
+    }
+
+    /// 只在云端的附件：storedName 为空字符串
+    var local: Attachment {
+        var a = Attachment(kind: Attachment.Kind(rawValue: kind) ?? .text, filename: filename,
+                           mimeType: mimeType, storedName: "")
+        a.id = id
+        a.summary = summary
+        a.fileKey = fileKey
+        a.textKey = textKey
+        a.imageKeys = imageKeys
+        return a
+    }
+}
+
+/// 与 ChatMessage 相同，只是附件用云端结构
+struct CloudMessage: Codable {
+    var id: UUID
+    var role: Role
+    var text: String
+    var reasoning: String?
+    var toolCalls: [ToolCall]
+    var toolCallId: String?
+    var toolName: String?
+    var isError: Bool
+    var isNote: Bool
+    var anthropicContent: JSONValue?
+    var sourceFormat: APIFormat?
+    var createdAt: Date
+    var attachments: [CloudAttachment]?
+    var files: [OutputFile]?
+    /// "scheduled"：定时任务自动发出的消息
+    var origin: String?
+
+    init(_ m: ChatMessage) {
+        id = m.id
+        role = m.role
+        text = m.text
+        reasoning = m.reasoning
+        toolCalls = m.toolCalls
+        toolCallId = m.toolCallId
+        toolName = m.toolName
+        isError = m.isError
+        isNote = m.isNote
+        anthropicContent = m.anthropicContent
+        sourceFormat = m.sourceFormat
+        createdAt = m.createdAt
+        attachments = m.attachments?.map { CloudAttachment($0) }
+        files = m.files
+        origin = m.origin
+    }
+
+    /// 转成本机消息。existing 是本机已有的同 id 消息：如果它带着本机附件（有原文件），保留本机附件，只补上云端 key
+    func toLocal(existing: ChatMessage?) -> ChatMessage {
+        var m = ChatMessage(role: role)
+        m.id = id
+        m.text = text
+        m.reasoning = reasoning
+        m.toolCalls = toolCalls
+        m.toolCallId = toolCallId
+        m.toolName = toolName
+        m.isError = isError
+        m.isNote = isNote
+        m.anthropicContent = anthropicContent
+        m.sourceFormat = sourceFormat
+        m.createdAt = createdAt
+        m.files = files
+        m.origin = origin
+        let remote = attachments ?? []
+        if let localAtts = existing?.attachments, localAtts.contains(where: \.isLocal) {
+            m.attachments = localAtts.map { orig in
+                var a = orig
+                if let r = remote.first(where: { $0.id == a.id }) {
+                    a.fileKey = a.fileKey ?? r.fileKey
+                    a.textKey = a.textKey ?? r.textKey
+                    a.imageKeys = a.imageKeys ?? r.imageKeys
+                }
+                return a
+            }
+        } else {
+            m.attachments = remote.isEmpty ? nil : remote.map(\.local)
+        }
+        return m
+    }
+}
+
+struct CloudConversation: Decodable {
+    var id: UUID
+    var title: String
+    var createdAt: Date
+    var updatedAt: Date
+}
+
+/// GET /api/conversations 的列表项
+struct CloudConversationSummary: Decodable {
+    var id: UUID
+    var title: String
+    var createdAt: Date
+    var updatedAt: Date
+    var preview: String?
+    var run: CloudRunRecord?
+}
+
+/// GET /api/conversations/:id
+struct CloudConversationDetail: Decodable {
+    var conversation: CloudConversation
+    var messages: [CloudMessage]
+    var run: CloudRunRecord?
+}
+
+// MARK: - 运行状态
+
+/// 等手机处理的事项
+struct PendingCall: Codable, Hashable {
+    var callId: String
+    var name: String
+    var arguments: String
+    /// "client_tool" 或 "approval"
+    var kind: String
+    var confirm: Bool?
+    var detail: String?
+
+    var isApproval: Bool { kind == "approval" }
+}
+
+/// 某个对话正在进行的任务（只解码手机需要的字段）
+struct CloudRunRecord: Decodable, Hashable {
+    var convId: String
+    /// running / waiting_client / waiting_approval
+    var state: String
+    var step: Int?
+    var status: String?
+    var pending: [PendingCall]?
+    var updatedAt: Date?
+    /// 插话：排队等待插入对话的用户消息（只解码 id）
+    var queued: [QueuedRef]?
+
+    struct QueuedRef: Decodable, Hashable { var id: UUID }
+
+    init(convId: String, state: String, status: String?) {
+        self.convId = convId
+        self.state = state
+        self.status = status
+    }
+
+    /// 给用户看的状态
+    var displayStatus: String {
+        if let s = status, !s.isEmpty { return s }
+        switch state {
+        case "waiting_client": return "等待手机处理…"
+        case "waiting_approval": return "等待你的确认…"
+        default: return "思考中…"
+        }
+    }
+}
+
+// MARK: - WebSocket 事件
+
+struct CloudEventHeader: Decodable {
+    var type: String
+    var seq: Int?
+}
+
+struct CloudHelloAck: Decodable {
+    var seq: Int
+    var runs: [CloudRunRecord]?
+    var resync: Bool?
+}
+
+struct CloudConversationEvent: Decodable { var conversation: CloudConversation }
+struct CloudConversationDeletedEvent: Decodable { var convId: String }
+struct CloudMessageEvent: Decodable {
+    var convId: String
+    var message: CloudMessage
+}
+struct CloudDeltaEvent: Decodable {
+    var convId: String
+    var messageId: UUID
+    var text: String?
+    var reasoning: String?
+}
+struct CloudMessageDeletedEvent: Decodable {
+    var convId: String
+    var messageId: UUID
+}
+struct CloudRunEvent: Decodable {
+    var convId: String
+    var run: CloudRunRecord?
+}
+struct CloudClientCallEvent: Decodable {
+    var convId: String
+    var call: PendingCall
+}
+struct CloudErrorEvent: Decodable { var message: String? }
+
+// MARK: - 请求体
+
+struct CloudSendBody: Encodable { var message: CloudMessage }
+
+/// POST /send 的响应：任务进行中发送时 queued 为 true
+struct CloudSendResponse: Decodable {
+    var ok: Bool?
+    var queued: Bool?
+}
+
+struct CloudToolResultBody: Encodable {
+    var callId: String
+    var text: String
+    var isError: Bool
+    var files: [OutputFile]?
+}
+
+struct CloudApprovalBody: Encodable {
+    var callId: String
+    var approved: Bool
+}
+
+/// 手机端工具定义
+struct ClientToolSpec: Encodable {
+    var name: String
+    var description: String
+    var schema: JSONValue
+    var sideEffect: Bool
+    var requiresApproval: Bool
+}
+
+/// PUT /api/config
+struct CloudConfigPayload: Encodable {
+    struct Config: Encodable {
+        var providers: [Provider]
+        var selectedProviderID: UUID?
+        var settings: AppSettings
+        var services: [ServiceConfig]
+        var activeServiceIDs: [String: UUID]
+        var customTools: [CustomToolDef]
+        var mcpServers: [MCPServer]
+        var clientTools: [ClientToolSpec]
+    }
+    var config: Config
+    var secrets: [String: String]
+}
+
+/// GET /api/config（配置本身用不到，只看服务端有哪些密钥）
+struct CloudConfigResponse: Decodable {
+    var config: JSONValue?
+    var secretKeys: [String]?
+}
+
+struct CloudBlobKey: Decodable { var key: String }
+struct CloudSpeechHints: Decodable { var hints: [String] }
+
+// MARK: - 记忆
+
+/// 解码 true/false，也接受 0/1
+struct FlexBool: Decodable, Hashable {
+    var value: Bool
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if let b = try? c.decode(Bool.self) { value = b }
+        else if let n = try? c.decode(Double.self) { value = n != 0 }
+        else if let s = try? c.decode(String.self) { value = s == "true" || s == "1" }
+        else { value = false }
+    }
+}
+
+struct CloudMemoryItem: Decodable {
+    var id: String
+    var content: String
+    var category: String?
+    var core: FlexBool?
+    var sourceConv: String?
+    var created: Date?
+    var updated: Date?
+
+    var local: MemoryItem {
+        MemoryItem(id: id, content: content, category: category ?? "其他", core: core?.value ?? false,
+                   sourceConv: sourceConv.flatMap { UUID(uuidString: $0) },
+                   created: created ?? Date(), updated: updated ?? created ?? Date())
+    }
+}
+
+struct CloudKnowledgeChunk: Decodable {
+    var id: String
+    var source: String
+    var sourceID: String
+    var convID: String?
+    var title: String
+    var content: String
+    var context: String?
+    var ord: Int?
+    var created: Date?
+
+    var local: KnowledgeChunk {
+        KnowledgeChunk(id: id, source: ChunkSource(rawValue: source) ?? .document, sourceID: sourceID,
+                       convID: convID.flatMap { UUID(uuidString: $0) }, title: title, content: content,
+                       context: context ?? "", ord: ord ?? 0, created: created ?? Date())
+    }
+}
+
+struct CloudPendingOp: Decodable {
+    var id: String
+    var batch: String
+    var ts: Date
+    var op: MemoryOp
+    var convID: String?
+    var detail: String?
+
+    var local: PendingOp {
+        PendingOp(id: id, batch: batch, ts: ts, op: op, convID: convID.flatMap { UUID(uuidString: $0) }, detail: detail)
+    }
+}
+
+struct CloudDocumentSummary: Decodable {
+    var id: String
+    var title: String
+    var chunks: Int
+    var created: Date
+
+    var local: DocumentSummary { DocumentSummary(id: id, title: title, chunks: chunks, created: created) }
+}
+
+struct CloudMemoryLogEntry: Decodable {
+    var seq: Int64
+    var ts: Date
+    var batch: String
+    var action: String
+    var memoryID: String
+    var before: CloudMemoryItem?
+    var after: CloudMemoryItem?
+    var note: String?
+    var undone: FlexBool?
+
+    var local: MemoryLogEntry {
+        MemoryLogEntry(seq: seq, ts: ts, batch: batch, action: action, memoryID: memoryID,
+                       before: before?.local, after: after?.local, note: note ?? "", undone: undone?.value ?? false)
+    }
+}
+
+/// GET /api/memory
+struct CloudMemoryState: Decodable {
+    var memories: [CloudMemoryItem]?
+    var pending: [CloudPendingOp]?
+    var documents: [CloudDocumentSummary]?
+    var conversationChunks: Int?
+    var indexed: JSONValue?
+    var vocabulary: [String]?
+    var status: String?
+    var lastError: String?
+    /// 服务端上次定期整理的时间
+    var lastConsolidation: Date?
+
+    /// 「已建立索引」显示的文字：服务端可能给字符串、数字或 {done, total}
+    var indexedText: String {
+        guard let indexed else { return "—" }
+        switch indexed {
+        case .string(let s): return s
+        case .number(let n): return "\(Int(n))"
+        case .bool(let b): return b ? "已完成" : "未完成"
+        case .object(let o):
+            if case .number(let d)? = o["done"], case .number(let t)? = o["total"] {
+                return t == 0 ? "—" : "\(Int(d))/\(Int(t))"
+            }
+            if case .number(let d)? = o["indexed"], case .number(let t)? = o["total"] {
+                return t == 0 ? "—" : "\(Int(d))/\(Int(t))"
+            }
+            return "—"
+        default: return "—"
+        }
+    }
+}
+
+struct CloudSearchHit: Decodable {
+    var id: String
+    var kind: String
+    var memory: CloudMemoryItem?
+    var chunk: CloudKnowledgeChunk?
+    var text: String
+    var vector: Double?
+    var keyword: Double?
+    var fused: Double?
+    var rerank: Double?
+    var score: Double?
+
+    var local: SearchHit? {
+        let k: SearchHit.Kind
+        if let m = memory { k = .memory(m.local) }
+        else if let c = chunk { k = .chunk(c.local) }
+        else { return nil }
+        var h = SearchHit(id: id, kind: k, text: text)
+        h.vector = Float(vector ?? -1)
+        h.keyword = keyword ?? 0
+        // score = rerank ?? fused；服务端只给 score 时放进 fused
+        h.fused = fused ?? score ?? 0
+        h.rerank = rerank
+        return h
+    }
+}
+
+struct CloudSearchResult: Decodable {
+    var hits: [CloudSearchHit]
+    var degraded: String?
+}
+
+/// 列表接口可能直接返回数组，也可能包在对象里，例如 {"logs": [...]}
+struct CloudList<T: Decodable>: Decodable {
+    var items: [T]
+
+    private struct AnyKey: CodingKey {
+        var stringValue: String
+        var intValue: Int? { nil }
+        init?(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { nil }
+    }
+
+    init(from decoder: Decoder) throws {
+        if let arr = try? decoder.singleValueContainer().decode([T].self) {
+            items = arr
+            return
+        }
+        let c = try decoder.container(keyedBy: AnyKey.self)
+        for key in c.allKeys {
+            if let arr = try? c.decode([T].self, forKey: key) {
+                items = arr
+                return
+            }
+        }
+        items = []
+    }
+}

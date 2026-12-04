@@ -1,0 +1,290 @@
+import SwiftUI
+
+struct ToolsView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(CloudSession.self) private var cloud
+    @State private var editing: CustomToolDef?
+    @State private var editingMCP: MCPServer?
+
+    var body: some View {
+        List {
+            if cloud.isActive {
+                Section {
+                    NavigationLink { ScheduledTasksView() } label: {
+                        Label("定时任务", systemImage: "alarm")
+                    }
+                } footer: {
+                    Text("让助理按时自动做事，例如每天早上汇总新闻。").appFont(.footnote)
+                }
+            }
+            Section {
+                ForEach(BuiltinTools.catalog) { info in
+                    Toggle(isOn: Binding(
+                        get: { !store.settings.disabledBuiltins.contains(info.id) },
+                        set: { store.setBuiltin(info.id, enabled: $0) }
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(info.title)
+                            Text(info.detail).appFont(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            } header: {
+                Text("内置工具").appFont(.footnote)
+            }
+
+            Section {
+                ForEach(store.mcpServers) { srv in
+                    Button { editingMCP = srv } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(srv.name.isEmpty ? "未命名" : srv.name).foregroundStyle(.primary)
+                                Text(srv.url).appFont(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer()
+                            if !srv.enabled { Text("已停用").appFont(.caption).foregroundStyle(.secondary) }
+                        }
+                    }
+                }
+                .onDelete { offsets in
+                    let ids = offsets.map { store.mcpServers[$0].id }
+                    ids.forEach { store.deleteMCPServer($0) }
+                }
+                Button("添加 MCP 服务器", systemImage: "plus") { editingMCP = MCPServer() }
+            } header: {
+                Text("MCP 服务器").appFont(.footnote)
+            } footer: {
+                Text("连接远程 MCP 服务器（Streamable HTTP），它提供的工具会自动加入助理。").appFont(.footnote)
+            }
+
+            Section {
+                ForEach(store.customTools) { t in
+                    Button { editing = t } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(t.name).foregroundStyle(.primary)
+                                Text("\(t.method) \(t.urlTemplate)")
+                                    .appFont(.caption).foregroundStyle(.secondary).lineLimit(1)
+                            }
+                            Spacer()
+                            if !t.enabled { Text("已停用").appFont(.caption).foregroundStyle(.secondary) }
+                        }
+                    }
+                }
+                .onDelete { offsets in
+                    let ids = offsets.map { store.customTools[$0].id }
+                    ids.forEach { store.deleteCustomTool($0) }
+                }
+                Button("添加 API 工具", systemImage: "plus") { editing = CustomToolDef.example }
+            } header: {
+                Text("自定义 API 工具").appFont(.footnote)
+            } footer: {
+                Text("把任何第三方 HTTP API 包装成工具，模型会按需调用。示例已预填一个天气查询。").appFont(.footnote)
+            }
+        }
+        .navigationTitle("工具")
+        .sheet(item: $editing) { t in
+            NavigationStack { CustomToolEditView(original: t) }
+        }
+        .sheet(item: $editingMCP) { srv in
+            NavigationStack { MCPServerEditView(original: srv) }
+        }
+    }
+}
+
+struct CustomToolEditView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: CustomToolDef
+    @State private var secret: String
+    @State private var error: String?
+
+    init(original: CustomToolDef) {
+        _draft = State(initialValue: original)
+        _secret = State(initialValue: Keychain.get(original.keychainKey) ?? "")
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("工具名（英文、数字、下划线）", text: $draft.name)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("描述：告诉模型这个工具做什么、何时使用", text: $draft.description, axis: .vertical)
+                    .lineLimit(2...5)
+                Toggle("启用", isOn: $draft.enabled)
+                Toggle("调用前需要我确认", isOn: $draft.requiresApproval)
+            } header: {
+                Text("基本").appFont(.footnote)
+            } footer: {
+                if let error { Text(error).foregroundStyle(.red) }
+            }
+
+            Section {
+                Picker("方法", selection: $draft.method) {
+                    ForEach(["GET", "POST", "PUT", "PATCH", "DELETE"], id: \.self) { Text($0).tag($0) }
+                }
+                TextField("URL，例如 https://api.x.com/search?q={{query}}", text: $draft.urlTemplate, axis: .vertical)
+                    .appFont(.callout, .mono)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                SecureField("密钥 SECRET（可选）", text: $secret)
+            } header: {
+                Text("请求").appFont(.footnote)
+            } footer: {
+                Text("用 {{参数名}} 引用参数，用 {{SECRET}} 引用密钥（保存在钥匙串中）。").appFont(.footnote)
+            }
+
+            Section {
+                TextEditor(text: $draft.headers)
+                    .appFont(.caption, .mono)
+                    .frame(minHeight: 60)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            } header: {
+                Text("请求头（每行 Header: value）").appFont(.footnote)
+            }
+
+            if draft.method != "GET" {
+                Section {
+                    TextEditor(text: $draft.bodyTemplate)
+                        .appFont(.caption, .mono)
+                        .frame(minHeight: 100)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                } header: {
+                    Text("请求体模板（JSON）").appFont(.footnote)
+                }
+            }
+
+            Section {
+                ForEach($draft.params) { $p in
+                    VStack(alignment: .leading) {
+                        HStack {
+                            TextField("参数名", text: $p.name)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                            Picker("", selection: $p.type) {
+                                ForEach(["string", "number", "integer", "boolean"], id: \.self) { Text($0).tag($0) }
+                            }
+                            .labelsHidden()
+                        }
+                        TextField("参数说明", text: $p.description)
+                            .appFont(.callout)
+                        Toggle("必填", isOn: $p.required).appFont(.callout)
+                    }
+                }
+                .onDelete { draft.params.remove(atOffsets: $0) }
+                Button("添加参数", systemImage: "plus") { draft.params.append(CustomToolParam()) }
+            } header: {
+                Text("参数").appFont(.footnote)
+            }
+        }
+        .navigationTitle(draft.name.isEmpty ? "API 工具" : draft.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+            ToolbarItem(placement: .confirmationAction) { Button("保存", action: save) }
+        }
+    }
+
+    private func save() {
+        let valid = draft.name.range(of: "^[a-zA-Z0-9_-]{1,64}$", options: .regularExpression) != nil
+        guard valid else {
+            error = "工具名只能包含英文字母、数字、下划线和连字符，最长 64 个字符。"
+            return
+        }
+        guard !draft.urlTemplate.isEmpty else {
+            error = "请填写 URL。"
+            return
+        }
+        store.upsertCustomTool(draft, secret: secret)
+        dismiss()
+    }
+}
+
+// MARK: - MCP 服务器编辑
+
+struct MCPServerEditView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var draft: MCPServer
+    @State private var token: String
+    @State private var testing = false
+    @State private var toolNames: [String] = []
+    @State private var message: String?
+
+    init(original: MCPServer) {
+        _draft = State(initialValue: original)
+        _token = State(initialValue: Keychain.get(original.keychainKey) ?? "")
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("名称（英文更好，会作为工具名前缀）", text: $draft.name)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("服务器地址，例如 https://example.com/mcp", text: $draft.url)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                SecureField("访问令牌（可选，作为 Bearer 发送）", text: $token)
+                Toggle("启用", isOn: $draft.enabled)
+                Toggle("调用工具前需要我确认", isOn: $draft.requiresApproval)
+            } header: {
+                Text("服务器").appFont(.footnote)
+            } footer: {
+                Text("支持 Streamable HTTP 传输的远程 MCP 服务器。需要 OAuth 登录的服务器，请在服务商后台生成访问令牌后填入。").appFont(.footnote)
+            }
+
+            Section {
+                TextEditor(text: $draft.headers)
+                    .appFont(.caption, .mono)
+                    .frame(minHeight: 60)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            } header: {
+                Text("额外请求头（每行 Header: value）").appFont(.footnote)
+            }
+
+            Section {
+                Button {
+                    Task { await test() }
+                } label: {
+                    if testing { ProgressView() } else { Text("测试连接并列出工具") }
+                }
+                .disabled(draft.url.isEmpty || testing)
+                ForEach(toolNames, id: \.self) { Text($0).appFont(.callout, .mono) }
+            } footer: {
+                if let message { Text(message) }
+            }
+        }
+        .navigationTitle(draft.name.isEmpty ? "MCP 服务器" : draft.name)
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("保存") {
+                    store.upsertMCPServer(draft, token: token.trimmingCharacters(in: .whitespacesAndNewlines))
+                    dismiss()
+                }
+                .disabled(draft.url.isEmpty)
+            }
+        }
+    }
+
+    private func test() async {
+        testing = true
+        defer { testing = false }
+        let client = MCPClient(server: draft, token: token.trimmingCharacters(in: .whitespacesAndNewlines))
+        do {
+            let tools = try await client.listTools()
+            toolNames = tools.map(\.name)
+            message = "连接成功，共 \(tools.count) 个工具"
+        } catch {
+            toolNames = []
+            message = "连接失败：\(error.localizedDescription)"
+        }
+    }
+}

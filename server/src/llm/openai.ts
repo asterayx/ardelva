@@ -1,0 +1,151 @@
+import type { Attachment, ChatMessage, Provider } from "../types";
+import {
+  type AttachmentCache, type CompleteOptions, type LLMClient, type LLMResult, LLMError,
+  emptyAttachmentCache, fetchWithRetry, parseJSONObject, withContext, providerHeaders, readSSE, rootBase, shortId,
+} from "./core";
+
+/// OpenAI Chat Completions 格式客户端：OpenAI、Inkling（vLLM）、DeepSeek、OpenRouter、通义、Kimi 等
+export class OpenAIClient implements LLMClient {
+  constructor(private p: Provider, private apiKey: string) {}
+
+  async complete(o: CompleteOptions): Promise<LLMResult> {
+    const p = this.p;
+    const stream = p.stream && !o.noStream;
+    const msgs: any[] = [];
+    if (o.system) msgs.push({ role: "system", content: o.system });
+    msgs.push(...convert(o.messages, o.attachments ?? emptyAttachmentCache, p.visionInput ?? true));
+
+    const body: Record<string, any> = { model: p.model, messages: msgs };
+    if (p.maxTokens) body.max_tokens = p.maxTokens;
+    if (o.tools.length) {
+      body.tools = o.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.schema } }));
+    }
+    if (stream) {
+      body.stream = true;
+      body.stream_options = { include_usage: true };
+    }
+    const resp = await fetchWithRetry(rootBase(p) + "/chat/completions",
+      { method: "POST", headers: providerHeaders(p, this.apiKey), body: JSON.stringify(body) }, o.signal);
+
+    if (!stream) {
+      const obj: any = await resp.json();
+      const choice = obj.choices?.[0];
+      const msg = choice?.message;
+      if (!msg) throw new LLMError(`无法解析响应：${JSON.stringify(obj).slice(0, 300)}`);
+      const r: LLMResult = {
+        text: textContent(msg.content),
+        reasoning: msg.reasoning_content ?? msg.reasoning ?? "",
+        toolCalls: (msg.tool_calls ?? []).map((tc: any) => ({
+          id: tc.id || `call_${shortId()}`, name: tc.function?.name ?? "", arguments: tc.function?.arguments ?? "{}",
+        })),
+        stopReason: choice.finish_reason,
+      };
+      r.notice = notice(r.stopReason);
+      if (obj.usage) r.usage = { input: obj.usage.prompt_tokens ?? 0, output: obj.usage.completion_tokens ?? 0, cacheRead: obj.usage.prompt_tokens_details?.cached_tokens };
+      return r;
+    }
+
+    let text = "", reasoning = "";
+    let finish: string | undefined;
+    let usage: LLMResult["usage"];
+    const calls = new Map<number, { id: string; name: string; args: string }>();
+    await readSSE(resp, (payload) => {
+      if (payload === "[DONE]") return;
+      let obj: any;
+      try { obj = JSON.parse(payload); } catch { return; }
+      if (obj.error) throw new LLMError(`API 错误：${obj.error.message ?? payload}`);
+      if (obj.usage) usage = { input: obj.usage.prompt_tokens ?? 0, output: obj.usage.completion_tokens ?? 0, cacheRead: obj.usage.prompt_tokens_details?.cached_tokens };
+      const choice = obj.choices?.[0];
+      if (!choice) return;
+      if (choice.finish_reason) finish = choice.finish_reason;
+      const delta = choice.delta;
+      if (!delta) return;
+      // DeepSeek / Qwen / vLLM 用 reasoning_content，OpenRouter 用 reasoning
+      const r = delta.reasoning_content ?? delta.reasoning;
+      if (typeof r === "string" && r) { reasoning += r; o.onDelta?.({ kind: "reasoning", text: r }); }
+      if (typeof delta.content === "string" && delta.content) { text += delta.content; o.onDelta?.({ kind: "text", text: delta.content }); }
+      if (Array.isArray(delta.tool_calls)) {
+        delta.tool_calls.forEach((tc: any, pos: number) => {
+          const i = tc.index ?? pos;
+          const cur = calls.get(i) ?? { id: "", name: "", args: "" };
+          if (tc.id) cur.id = tc.id;
+          if (tc.function?.name && !cur.name) cur.name = tc.function.name;
+          if (typeof tc.function?.arguments === "string") cur.args += tc.function.arguments;
+          calls.set(i, cur);
+        });
+      }
+    });
+    const result: LLMResult = {
+      text, reasoning,
+      toolCalls: [...calls.keys()].sort((a, b) => a - b).map((i) => calls.get(i)!).filter((c) => c.name)
+        .map((c) => ({ id: c.id || `call_${shortId()}`, name: c.name, arguments: c.args })),
+      stopReason: finish,
+      usage,
+    };
+    result.notice = notice(finish);
+    return result;
+  }
+}
+
+function notice(finish?: string): string | undefined {
+  if (finish === "length") return "输出达到长度上限被截断。";
+  if (finish === "content_filter") return "回复被服务商的内容过滤拦截。";
+  return undefined;
+}
+
+function textContent(v: unknown): string {
+  if (typeof v === "string") return v;
+  if (Array.isArray(v)) return v.map((x: any) => x?.text ?? "").join("");
+  return "";
+}
+
+/// 文档一律转成文字内联（OpenAI 兼容接口普遍不支持文档输入）；模型支持图片时再附上图片
+function userParts(text: string, atts: Attachment[], c: AttachmentCache, vision: boolean): any[] {
+  const images: any[] = [];
+  let inlined = "";
+  const addImage = (b64: string, mime = "image/jpeg") => images.push({ type: "image_url", image_url: { url: `data:${mime};base64,${b64}` } });
+  for (const a of atts) {
+    if (a.kind === "image") {
+      const d = vision && a.fileKey ? c.base64(a.fileKey) : undefined;
+      const ocr = a.textKey ? c.text(a.textKey) : undefined;
+      if (d) addImage(d, a.mimeType);
+      else if (ocr) inlined += `<image name="${a.filename}" note="OCR 识别的文字">\n${ocr}\n</image>\n\n`;
+      else inlined += `[图片 ${a.filename}：当前模型不支持图片输入，且图中没有识别到文字]\n\n`;
+    } else {
+      const body = (a.textKey ? c.text(a.textKey) : undefined) ?? "[无法读取文件内容]";
+      let header = `<file name="${a.filename}"`;
+      if (a.summary) header += ` info="${a.summary}"`;
+      inlined += `${header}>\n${body}\n</file>\n\n`;
+      if (vision) for (const k of a.imageKeys ?? []) { const d = c.base64(k); if (d) addImage(d); }
+    }
+  }
+  const parts: any[] = [];
+  const combined = inlined + text;
+  if (combined) parts.push({ type: "text", text: combined });
+  return [...parts, ...images];
+}
+
+export function convert(msgs: ChatMessage[], c: AttachmentCache, vision: boolean): any[] {
+  const out: any[] = [];
+  for (const m of msgs) {
+    if (m.role === "user") {
+      const atts = m.attachments ?? [];
+      const text = withContext(m);
+      if (!atts.length) { if (text) out.push({ role: "user", content: text }); continue; }
+      out.push({ role: "user", content: userParts(text, atts, c, vision) });
+    } else if (m.role === "assistant") {
+      if (!m.toolCalls.length) { if (m.text) out.push({ role: "assistant", content: m.text }); continue; }
+      out.push({
+        role: "assistant",
+        content: m.text || null,
+        tool_calls: m.toolCalls.map((call) => ({
+          id: call.id, type: "function",
+          function: { name: call.name, arguments: parseJSONObject(call.arguments) && call.arguments.trim() ? call.arguments : "{}" },
+        })),
+      });
+    } else {
+      out.push({ role: "tool", tool_call_id: m.toolCallId ?? "", content: m.text || "(empty)" });
+    }
+  }
+  return out;
+}

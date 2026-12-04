@@ -1,0 +1,218 @@
+// run_python 工具测试：用内存里的假沙箱代替 Cloudflare Container。
+// 运行：npx tsx --test test/sandbox.test.ts
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { ToolContext } from "../src/tool";
+import { emptyConfig, type Attachment, type Env, type OutputFile } from "../src/types";
+import { sandboxTool, sandboxName, pickAttachments, mimeType, type RunResult, type SandboxEntry, type SandboxHandle } from "../src/tools/sandbox";
+import { serverTools } from "../src/tools";
+
+/// 假沙箱：文件存在 Map 里；runPython 交给测试提供的脚本模拟
+class FakeSandbox implements SandboxHandle {
+  files = new Map<string, { data: Uint8Array; mtime: number }>();
+  writes: string[] = [];
+  prepared = 0;
+  aborted: string[] = [];
+  clock = 1000;
+  constructor(public script: (box: FakeSandbox, code: string, timeout: number, runId: string) => Promise<Partial<RunResult>> | Partial<RunResult> = () => ({})) {}
+
+  async prepare() { this.prepared++; }
+  async writeFile(path: string, data: Uint8Array) { this.writes.push(path); this.put(path, data); }
+  put(path: string, data: Uint8Array | string) {
+    this.files.set(path, { data: typeof data === "string" ? new TextEncoder().encode(data) : data, mtime: ++this.clock });
+  }
+  async listFiles(dir: string): Promise<SandboxEntry[]> {
+    return [...this.files].filter(([p]) => p.startsWith(dir + "/"))
+      .map(([p, f]) => ({ path: p.slice(dir.length + 1), size: f.data.byteLength, mtime: f.mtime }));
+  }
+  async readFile(path: string) {
+    const f = this.files.get(path);
+    if (!f) throw new Error("ENOENT " + path);
+    return f.data;
+  }
+  async runPython(runId: string, code: string, timeoutSec: number): Promise<RunResult> {
+    const r = await this.script(this, code, timeoutSec, runId);
+    return { exitCode: 0, stdout: "", stderr: "", stdoutBytes: r.stdout?.length ?? 0, stderrBytes: r.stderr?.length ?? 0, timedOut: false, durationMs: 5, ...r };
+  }
+  async abort(runId: string) { this.aborted.push(runId); }
+}
+
+const blobs: Record<string, string> = {
+  "u/a1.xlsx": "XLSXDATA",
+  "u/a2.csv.txt": "a,b\n1,2",
+  "u/a3.pdf": "%PDF",
+  "u/a3.txt": "pdf text",
+  "u/doc.txt": "文档内容",
+};
+const att = (id: string, filename: string, kind: Attachment["kind"], fileKey?: string, textKey?: string): Attachment =>
+  ({ id, filename, kind, mimeType: "", fileKey: fileKey ?? null, textKey: textKey ?? null });
+const attachments: Attachment[] = [
+  att("1", "销售.xlsx", "office", "u/a1.xlsx", "u/a1.txt"),
+  att("2", "data.csv", "text", undefined, "u/a2.csv.txt"),
+  att("3", "报告.pdf", "pdf", "u/a3.pdf", "u/a3.txt"),
+  att("4", "说明.docx", "office", undefined, "u/doc.txt"),
+];
+
+function makeCtx(signal = new AbortController().signal) {
+  const saved: { filename: string; mime: string; bytes: Uint8Array }[] = [];
+  const ctx: ToolContext = {
+    env: { SANDBOX: {} } as unknown as Env,
+    userId: "me", convId: "C1", config: emptyConfig(),
+    secret: async () => "",
+    saveFile: async (bytes, filename, mime): Promise<OutputFile> => {
+      saved.push({ filename, mime, bytes });
+      return { id: `f${saved.length}`, filename, size: bytes.byteLength, remoteKey: `out/${filename}` };
+    },
+    signal, timeZone: "Asia/Shanghai",
+    readBlob: async (k) => (k in blobs ? new TextEncoder().encode(blobs[k]) : null),
+    attachments: () => attachments,
+  };
+  return { ctx, saved };
+}
+
+function tool(box: FakeSandbox, names: string[] = []) {
+  const t = sandboxTool({ SANDBOX: {} } as unknown as Env, (_env, name) => { names.push(name); return box; });
+  assert.ok(t);
+  return t;
+}
+
+test("没有 SANDBOX 绑定时不提供工具", () => {
+  assert.equal(sandboxTool({} as Env), null);
+  assert.ok(!serverTools(emptyConfig(), {} as Env).some((t) => t.name === "run_python"));
+  assert.ok(!serverTools(emptyConfig()).some((t) => t.name === "run_python"));
+});
+
+test("有绑定时在 code 内置工具下提供，可以被 disabledBuiltins 关掉", () => {
+  const env = { SANDBOX: {} } as unknown as Env;
+  const t = serverTools(emptyConfig(), env).find((x) => x.name === "run_python");
+  assert.ok(t);
+  assert.equal(t.where, "server");
+  assert.equal(t.sideEffect, false);
+  assert.equal(t.untrusted, false);
+  assert.deepEqual((t.schema as { required: string[] }).required, ["code"]);
+  const cfg = emptyConfig();
+  cfg.settings.disabledBuiltins = ["code"];
+  assert.ok(!serverTools(cfg, env).some((x) => x.name === "run_python"));
+});
+
+test("默认复制全部附件到 input/：原件优先，只有文字的写成 .txt", async () => {
+  const box = new FakeSandbox();
+  const names: string[] = [];
+  const { ctx } = makeCtx();
+  const out = await tool(box, names).run!({ code: "print(1)" }, ctx);
+  assert.deepEqual(names, [sandboxName("me", "C1")]);
+  assert.equal(box.prepared, 1);
+  assert.deepEqual(box.writes.sort(), [
+    "/workspace/input/data.csv", "/workspace/input/报告.pdf", "/workspace/input/说明.docx.txt", "/workspace/input/销售.xlsx",
+  ].sort());
+  assert.equal(new TextDecoder().decode(box.files.get("/workspace/input/销售.xlsx")!.data), "XLSXDATA");
+  assert.equal(new TextDecoder().decode(box.files.get("/workspace/input/说明.docx.txt")!.data), "文档内容");
+  assert.match(out.text, /input\/销售\.xlsx/);
+
+  // 再运行一次：同名同大小的文件不重复写入
+  box.writes = [];
+  await tool(box).run!({ code: "print(2)" }, ctx);
+  assert.deepEqual(box.writes, []);
+});
+
+test("files 参数只复制指定的附件，找不到的给出提示", async () => {
+  const box = new FakeSandbox();
+  const { ctx } = makeCtx();
+  const out = await tool(box).run!({ code: "x", files: ["销售.xlsx", "不存在.csv"] }, ctx);
+  assert.deepEqual(box.writes, ["/workspace/input/销售.xlsx"]);
+  assert.match(out.text, /未找到附件：不存在\.csv/);
+});
+
+test("pickAttachments：同名保留最新、最多 10 个、文件名不能带路径", () => {
+  const many = Array.from({ length: 14 }, (_, i) => att(String(i), `f${i}.csv`, "office", `k${i}`));
+  const { picks } = pickAttachments([...many, att("x", "f13.csv", "office", "newer"), att("y", "../../etc/passwd", "office", "evil")]);
+  assert.equal(picks.length, 10);
+  assert.equal(picks.find((p) => p.name === "f13.csv")!.key, "newer");
+  assert.ok(picks.every((p) => !p.name.includes("/")));
+  assert.equal(picks[picks.length - 1].name, "_.._etc_passwd");
+});
+
+test("收集 output/ 里新增和修改的文件，带正确的 MIME", async () => {
+  const box = new FakeSandbox((b, code, timeout) => {
+    assert.equal(code, "import matplotlib");
+    assert.equal(timeout, 60);
+    b.put("/workspace/output/chart.png", new Uint8Array([137, 80, 78, 71]));
+    b.put("/workspace/output/sub/结果.xlsx", "xlsx");
+    b.put("/workspace/output/old.csv", "changed");
+    return { stdout: "完成\n", exitCode: 0 };
+  });
+  box.put("/workspace/output/old.csv", "a");
+  box.put("/workspace/output/keep.txt", "unchanged");
+  const { ctx, saved } = makeCtx();
+  const out = await tool(box).run!({ code: "import matplotlib" }, ctx);
+  assert.equal(out.isError, false);
+  assert.deepEqual(saved.map((s) => [s.filename, s.mime]), [
+    ["chart.png", "image/png"],
+    ["old.csv", "text/csv"],
+    ["结果.xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"],
+  ]);
+  assert.equal(out.files?.length, 3);
+  assert.match(out.text, /退出码：0/);
+  assert.match(out.text, /\[stdout\]\n完成/);
+  assert.match(out.text, /output\/chart\.png/);
+  assert.doesNotMatch(out.text, /keep\.txt/);
+});
+
+test("输出文件数量和大小限制", async () => {
+  const box = new FakeSandbox((b) => {
+    for (let i = 0; i < 12; i++) b.put(`/workspace/output/p${String(i).padStart(2, "0")}.png`, "x");
+    b.put("/workspace/output/huge.bin", new Uint8Array(21 * 1024 * 1024));
+    return {};
+  });
+  const { ctx, saved } = makeCtx();
+  const out = await tool(box).run!({ code: "x" }, ctx);
+  assert.equal(saved.length, 10);
+  assert.ok(!saved.some((s) => s.filename === "huge.bin"));
+  assert.match(out.text, /huge\.bin 有 21\.0 MB，超过 20 MB/);
+  assert.match(out.text, /新文件超过 10 个/);
+});
+
+test("超时、非零退出码和 stderr", async () => {
+  const box = new FakeSandbox((_b, _c, timeout) => ({ exitCode: 124, timedOut: true, stderr: "Traceback...\nKeyboardInterrupt", stdout: "partial" }));
+  const { ctx } = makeCtx();
+  const out = await tool(box).run!({ code: "while True: pass", timeout_seconds: 999 }, ctx);
+  assert.equal(out.isError, true);
+  assert.match(out.text, /运行超时（300 秒）/);
+  assert.match(out.text, /\[stderr\]\nTraceback/);
+  assert.match(out.text, /partial/);
+
+  const box2 = new FakeSandbox(() => ({ exitCode: 1, stderr: "NameError: x" }));
+  const out2 = await tool(box2).run!({ code: "x", timeout_seconds: 5 }, makeCtx().ctx);
+  assert.equal(out2.isError, true);
+  assert.match(out2.text, /退出码：1（出错）/);
+  assert.match(out2.text, /没有生成新文件/);
+});
+
+test("超长 stdout 截断并标明总大小", async () => {
+  const big = "x".repeat(50000);
+  const box = new FakeSandbox(() => ({ stdout: big, stdoutBytes: 5 * 1024 * 1024 }));
+  const out = await tool(box).run!({ code: "x" }, makeCtx().ctx);
+  assert.ok(out.text.length < 20000);
+  assert.match(out.text, /输出过长，只显示开头，共 5\.0 MB/);
+});
+
+test("取消任务时终止沙箱里的进程", async () => {
+  const ac = new AbortController();
+  const box = new FakeSandbox(async (b, _c, _t, runId) => {
+    ac.abort();
+    await new Promise((r) => setTimeout(r, 5));
+    assert.deepEqual(b.aborted, [runId]);
+    return { exitCode: 143 };
+  });
+  await assert.rejects(tool(box).run!({ code: "x" }, makeCtx(ac.signal).ctx));
+});
+
+test("缺少 code 报错", async () => {
+  await assert.rejects(tool(new FakeSandbox()).run!({ code: "  " }, makeCtx().ctx), /缺少参数 code/);
+});
+
+test("mimeType", () => {
+  assert.equal(mimeType("a.JPG"), "image/jpeg");
+  assert.equal(mimeType("a.svg"), "image/svg+xml");
+  assert.equal(mimeType("noext"), "application/octet-stream");
+});
