@@ -77,6 +77,15 @@ npm run deploy                     # = vite build（网页 + Worker）&& wrangle
 
 生成随机字符串：`openssl rand -base64 32`。
 
+### 自动部署（GitHub Actions）
+
+`.github/workflows/server.yml`：PR 和推送时跑类型检查、单元测试、两套端到端测试和构建；**推送到 master 且测试通过后自动 `npm run deploy`**。第一次使用前：
+
+1. 在本机按上面的步骤 `wrangler login`、建 R2 桶、`wrangler secret put` 设置好运行时密钥（只需一次，之后部署不会覆盖）。
+2. Cloudflare 控制台 > 我的个人资料 > API 令牌，用模板「编辑 Cloudflare Workers」创建令牌，并加上 R2 存储编辑、Containers 编辑权限（用到 Python 沙箱时）。
+3. GitHub 仓库 Settings > Secrets and variables > Actions，添加 `CLOUDFLARE_API_TOKEN` 和 `CLOUDFLARE_ACCOUNT_ID`。
+4. 可以在 Settings > Environments > production 里加上「需要审批」，部署前先人工确认。
+
 部署后在 App 的 设置 > 云端 Agent 里填 Worker 地址（例如 `https://ardelva-agent.<账号>.workers.dev`），点「登录 / 注册」，再打开「云端模式」。第一次登录时，手机上已有的服务商、外部服务、自定义工具、MCP 和 API Key 会合并到账号里。
 
 ### 在 Logto 里创建应用
