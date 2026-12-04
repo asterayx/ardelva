@@ -26,12 +26,17 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
           cache-dependency-path: server/package-lock.json
+      # 文件生成测试用 python-docx / openpyxl / python-pptx 校验生成的 Word / Excel / PPT
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: pip install python-docx openpyxl python-pptx
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
@@ -54,8 +59,8 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: 22
           cache: npm
