@@ -2,7 +2,7 @@
 
 ## 云端版和私有化部署保持一致
 
-产品目标：客户先在云端版（Cloudflare Workers）试用，之后可以把整套（网页、Agent、记忆、对话、文件、代码沙盒）私有化部署到自己的服务器上，**所有数据不出客户的域**，迁移时不改代码。私有化部署说明见 `server/selfhost/README.md`。
+产品目标：客户先在云端版（Cloudflare Workers）试用，之后可以把整套（网页、Agent、记忆、对话、文件、代码沙盒）私有化部署到自己的服务器上，**所有数据不出客户的域**，迁移时不改代码。私有化部署说明见 `server/selfhost/README.md`，两套部署架构见 `docs/architecture/README.md`（架构变化时同步更新文档和图）。
 
 实现任何功能时都要照顾这一点：
 

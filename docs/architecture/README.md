@@ -1,0 +1,254 @@
+# Ardelva 部署架构
+
+Ardelva 的服务端有两种部署方式，用的是**同一份代码、同一份构建产物**：
+
+- **云端版**：部署在 Cloudflare（Workers、Durable Objects、R2、Containers），地址是 `agent.ardelva.ai`。客户直接注册使用，适合试用和个人用户。
+- **私有化版**：整套装在客户自己的服务器上（内网机器或自己的 VPS）。网页、Agent、记忆、对话、文件、代码沙盒全部在客户的域内，数据不出域。
+
+客户可以先在云端版试用，需要时再私有化部署，迁移不需要改代码。
+
+目录：
+
+1. [组成部分](#1-组成部分)
+2. [云端版（Cloudflare）](#2-云端版cloudflare)
+3. [私有化版](#3-私有化版)
+4. [同一份代码，两种运行方式](#4-同一份代码两种运行方式)
+5. [数据不出域检查清单](#5-数据不出域检查清单)
+6. [当前限制](#6-当前限制)
+
+---
+
+## 1. 组成部分
+
+| 部分 | 说明 | 代码 |
+|---|---|---|
+| iPhone App | 两种模式：**本机模式**直接从手机调用模型，数据存在手机上；**云端模式**把对话交给服务器，手机锁屏后任务继续运行。日历、提醒、定位、剪贴板这类只有手机能做的事，服务器会交给手机执行 | `Ardelva/` |
+| 网页版 | React 单页应用，由服务器作为静态资源提供，和 iPhone 实时同步 | `server/web/` |
+| Worker | 入口：提供网页、处理登录、校验会话，把 `/api/*` 转给对应用户的 Durable Object | `server/src/index.ts` |
+| UserAgent | 每个用户一个 Durable Object：SQLite 数据库、Agent 主循环、WebSocket、定时任务、记忆 | `server/src/agent.ts`、`runner.ts`、`store.ts`、`memory/` |
+| Sandbox | 每个对话一个代码沙盒容器，运行 `run_python`（数据分析、画图） | `server/src/tools/sandbox*.ts`、`server/sandbox/` |
+| 文件存储 | 附件和生成的文件 | R2 绑定 `FILES` |
+
+---
+
+## 2. 云端版（Cloudflare）
+
+![云端部署架构](cloud-overview.svg)
+
+### 2.1 各组件的职责
+
+**Worker（`agent.ardelva.ai`）** 是唯一的入口，同时提供：
+
+- **网页**：Vite 构建的 React 应用，作为 Workers 静态资源发布。不以 `/api/`、`/auth/` 开头的路径都返回网页。
+- **登录 `/auth/*`**：用 OIDC 对接 Logto（`auth.asteraix.com`），首次登录自动注册。
+  - 网页登录后拿到 HttpOnly Cookie。
+  - iPhone 用系统登录窗口加 PKCE，换到一个设备令牌，保存在钥匙串里。
+  - 每台设备一个会话，可以在任意设备上让其他设备退出登录。
+- **API `/api/*`**：校验会话后，按用户 ID 找到这个用户的 Durable Object，把请求转过去。
+
+**UserAgent（Durable Object，每个用户一个）** 是一个用户的全部服务端状态和逻辑：
+
+- **SQLite 数据库**：对话、记忆、配置、加密的密钥、定时任务、运行记录（详见 2.3）。
+- **Agent 主循环**：请求模型、执行工具、把结果交回模型，直到得出最终回复。
+- **WebSocket**：同一用户的所有设备连到同一个实例，实时收到流式输出、任务状态和配置变化。断线重连时按事件序号补发漏掉的事件。
+- **alarm（定时唤醒）**：
+  - 驱动任务运行：每一步先写进数据库，对象被回收或重新部署后从断点接着跑；
+  - 执行定时任务；
+  - 每天整理记忆。
+- **服务端工具**：搜索、读取网页、HTTP 请求、地图、MCP、自定义 API、生成 Office 文件。
+
+**Sandbox（Durable Object + Cloudflare Container，每个对话一个）**：
+
+- 运行 `run_python`。镜像里装好了 pandas、matplotlib、中文字体等。
+- 容器不联网，大约 10 分钟没有操作就回收。
+- 对话里的附件会复制到 `input/`；`output/` 里新生成的文件在运行结束后存进 R2，作为文件发到对话里。
+
+**R2 存储桶 `ardelva-files`**：附件原件、从附件提取的文字、生成的文件。按 `u/<用户ID>/` 分目录，服务器只允许用户读取自己目录下的文件。
+
+**Worker 密钥**（用 `wrangler secret put` 设置，不在代码里）：
+
+- `MASTER_KEY`：加密用户保存在服务器上的 API Key；
+- `OIDC_CLIENT_SECRET`：Logto 应用密钥；
+- APNs 推送密钥；
+- 可选的 `AUTH_TOKENS`：访问令牌，供没有账号登录的场景使用。
+
+### 2.2 一次对话的处理流程
+
+![一次对话的处理流程](chat-flow.svg)
+
+要点：
+
+- **断点续跑**：模型回复、工具结果每一步都先写进 SQLite 再继续。任务跑得久时每 13 分钟让出一次，由 alarm 接着跑。
+- **手机端工具**：模型要调用日历、定位等工具时，任务暂停，通过 WebSocket 通知手机；手机不在线时发推送。手机执行完回传结果，任务继续。
+- **防提示注入**：一轮里读过网页、搜索结果等外部内容后，所有有副作用的工具都要用户确认。
+- **插话**：任务进行中发的新消息先排队，在下一次请求模型前插进去。
+- **统计**：每次运行记录 tokens、首字延迟、各步耗时；服务器发出的每一次外部 API 调用和每次沙盒运行也都有记录（网页和 iPhone 的「运行统计」）。
+
+### 2.3 数据存放位置
+
+![数据存放位置](data-layout.svg)
+
+- **每个用户一个独立的 SQLite 数据库**（Durable Object 自带的存储）。按用户 ID 定位，一个用户访问不到另一个用户的数据。
+- **向量直接存在 SQLite 里**（`memories`、`memory_chunks` 的 `embedding` 列）。检索在 Durable Object 里完成（关键词 + 向量混合检索，再重排），不需要单独的向量数据库。
+- **API Key 加密存放**：用 AES-GCM 加密，主密钥 `MASTER_KEY` 是 Worker 的密钥，不在数据库里。任何设备都读不回明文。
+- **物理位置**：
+  - Durable Object 在第一次被访问时，建在离请求较近的 Cloudflare 数据中心，之后固定在那里。
+  - R2 存储桶的地区在创建时选定。
+  - 两者都由 Cloudflare 做静态加密。
+
+### 2.4 构建和部署
+
+推送到 GitHub 的 `master` 分支后，GitHub Actions 依次执行：
+
+1. 类型检查；
+2. 单元测试；
+3. 端到端测试：本地 workerd，加上模拟的模型服务和 Logto；
+4. 构建；
+5. `wrangler deploy`：发布 Worker、静态资源和 Durable Object 迁移，同时构建并上传沙盒镜像。
+
+见 `.github/workflows/server.yml`。
+
+### 2.5 费用构成
+
+都算在部署方的 Cloudflare 账号上：
+
+- **Workers 付费版**：Containers 需要付费版。
+- **请求次数和运行时间**：Worker 和 Durable Object 按请求次数和运行时间计费，Durable Object 的 SQLite 按存储量计费。
+- **R2**：按存储量和操作次数计费，出口流量免费。
+- **Containers**：按容器在线时间计费，是主要的变动成本。容器在最后一次运行后还会空着保留约 10 分钟。
+
+模型、搜索等外部服务由用户自己的 API Key 付费，不在这里。
+
+---
+
+## 3. 私有化版
+
+![私有化部署架构](selfhost-overview.svg)
+
+### 3.1 怎么做到的
+
+Cloudflare Workers 的运行时 **workerd** 是开源的。Cloudflare 的 wrangler 能在本机完整模拟 Workers 的各项服务（Durable Object、R2、Containers、alarm），并把数据存到本地磁盘。私有化部署就是在服务器上长期运行同一份构建产物：
+
+| 云端版 | 私有化版 |
+|---|---|
+| Worker（Cloudflare 边缘节点） | workerd，在服务器本机运行（`127.0.0.1:8788`） |
+| Durable Object：每个用户一个 SQLite | 同样每个用户一个 SQLite，文件在 `/var/lib/ardelva/state` |
+| R2 存储桶 | 本地磁盘，也在 `/var/lib/ardelva/state` |
+| Cloudflare Containers | 本机 Docker，同一个沙盒镜像（`server/sandbox/Dockerfile`） |
+| alarm（任务续跑、定时任务） | 同样支持 |
+| 自定义域名 + Cloudflare 证书 | Caddy，自动申请和续期 HTTPS 证书 |
+| `wrangler secret put` 设置的密钥 | `/var/lib/ardelva/ardelva.env` |
+| Logto（`auth.asteraix.com`） | 访问令牌，或客户自己的 OIDC 身份系统 |
+| GitHub Actions 自动部署 | 安装脚本，重复运行就是升级 |
+
+### 3.2 服务器上的组件
+
+从外到内：
+
+1. **Caddy（443 端口）**：HTTPS 证书自动申请和续期，转发到 `127.0.0.1:8787`。已经有 Nginx 等反向代理的客户可以不装，转发时打开 WebSocket 即可。
+2. **启动器 `selfhost/server.mjs`（8787 端口，systemd 服务 `ardelva`）**：
+   - 在内部端口启动 workerd；
+   - 对外只转发应用自己的 HTTP 请求和 WebSocket；
+   - 挡掉 `/cdn-cgi/` 开头的路径：这是 wrangler 本地运行时自带的调试接口，可以不登录读写所有存储，绝不能对外；
+   - Worker 异常退出时自动重启。
+3. **workerd（`127.0.0.1:8788`，只监听本机）**：运行和云端完全相同的 Worker 代码。
+4. **Docker 沙盒容器**：每个对话一个，不联网，10 分钟没有操作就回收。
+5. **数据目录 `/var/lib/ardelva`**：
+   - `state/`：每个用户的 SQLite 数据库、附件和生成的文件。整个目录就是全部业务数据。
+   - `ardelva.env`：运行时配置。包括 `MASTER_KEY`、`PUBLIC_URL`、登录方式；需要推送时还有 APNs 密钥。
+   - `backups/`：每天 03:30 自动备份（systemd 定时器 `ardelva-backup.timer`），保留 14 份。
+
+### 3.3 登录
+
+- **访问令牌（默认）**：`AUTH_TOKENS={"令牌":"用户ID", …}`。每个用户 ID 有独立的对话、记忆和配置，适合个人或小团队。
+- **OIDC 账号登录**：填 `OIDC_ISSUER`、`OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET`，对接客户自己的 Keycloak、Authentik、Logto、Azure AD 等。回调地址是 `https://<域名>/auth/callback`。
+- iPhone 和网页填上客户服务器的地址即可使用，客户端不需要改。
+
+### 3.4 安装、升级、备份
+
+```bash
+# 把 server 目录传到服务器
+rsync -a --exclude node_modules --exclude dist --exclude .wrangler server/ root@服务器:/opt/ardelva/
+# 安装（重复运行就是升级，数据和配置保留）
+sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com
+```
+
+安装脚本会做这些事：
+
+- 安装 Node.js 22、Docker、Caddy；
+- 建系统用户；
+- 构建网页和 Worker；
+- 生成私有化配置；
+- 生成主密钥和访问令牌；
+- 注册 systemd 服务和每日备份。
+
+服务器要求：
+
+- Ubuntu 22.04 / 24.04 或 Debian 12；
+- 建议 2 核 4 GB 内存以上，磁盘 20 GB 以上（沙盒镜像约 1.5 GB）；
+- 机器最好只用来跑 Ardelva：沙盒需要 Docker 权限，而 Docker 权限等同于 root。
+
+恢复备份：`systemctl stop ardelva && tar -xzf 备份文件 -C /var/lib/ardelva && systemctl start ardelva`。
+
+> **`MASTER_KEY` 必须和数据一起保存。** 服务器上保存的 API Key 是用它加密的，丢了就解不开。
+
+详细步骤见 [server/selfhost/README.md](../../server/selfhost/README.md)。
+
+---
+
+## 4. 同一份代码，两种运行方式
+
+![同一份代码，两种运行方式](build-deploy.svg)
+
+- 两边都从 `npm run build` 的产物出发：`dist/ardelva_agent/`（Worker）和 `dist/client/`（网页）。
+- **云端版**：用 `wrangler deploy` 发布到 Cloudflare。
+- **私有化版**：先用 `selfhost/prepare.mjs` 从云端配置派生出本地运行配置，再由 `selfhost/server.mjs` 启动。派生时只改运行环境相关的部分：
+  - 去掉自定义域名；
+  - 改用绝对路径；
+  - 沙盒指向本机 Docker；
+  - 清空云端的默认变量，避免私有化部署不知不觉连到云端版的 Logto。
+- **唯一的业务代码差异是可选变量 `PUBLIC_URL`**：私有化部署放在反向代理后面时，Worker 收到的是内网地址，要用它算出正确的登录回调地址、Cookie 的 Secure 标记和同源检查。云端版不设置，行为不变。
+
+为了保持这一点，开发时遵守以下约定（也写在仓库根目录的 `CLAUDE.md` 里）：
+
+- 只用 wrangler 能在本机运行的 Cloudflare 服务（Durable Object、R2、Containers、KV、D1、Queues 等），不用只能在云端运行的服务（Workers AI、Browser Rendering、Vectorize 等）。
+- 配置一律通过环境变量读取，新变量补充到 `server/selfhost/ardelva.env.example`。
+- 不依赖 `request.cf`、Cloudflare 专有请求头或自定义域名。
+- 私有化部署的端到端测试平时不随推送运行，改动运行环境相关的代码后手动运行 GitHub Actions 的 `selfhost` 工作流。它会在本机 workerd 上跑完整流程：登录、对话、WebSocket、真实 Docker 沙盒画图、文件下载、重启后数据仍在。
+
+---
+
+## 5. 数据不出域检查清单
+
+私有化部署后，服务器和客户端对外发出的所有连接如下。要做到「数据不出域」，按右列配置即可。
+
+| 连接 | 谁发起 | 带用户数据吗 | 怎样留在域内 |
+|---|---|---|---|
+| 模型服务（对话、标题、记忆整理） | 服务器；本机模式下是手机 | 是 | 在「模型服务商」里只配置内部模型（vLLM、Ollama 等兼容 OpenAI 的接口），删除外部服务商 |
+| 向量、重排 | 服务器 | 是（记忆和对话片段） | **新账号默认指向 `tg.asteraix.com`**，要改成内部服务 |
+| 语音识别、朗读 | 手机 | 是（录音、文字） | **语音识别默认是 `tg.asteraix.com` 的 Qwen3-ASR**。改成内部服务，或用 Apple 系统识别（在手机上完成）；朗读默认是 Apple 系统朗读，在手机上完成 |
+| 搜索、网页读取、HTTP 请求、地图 | 服务器 | 搜索词、网址 | 需要上网能力时才开；不需要就在「工具」里关闭搜索、网页、HTTP 请求 |
+| MCP、自定义 API | 服务器 | 是 | 只配置内部服务 |
+| 账号登录 | 服务器、浏览器 | 账号信息 | 用访问令牌，或对接内部的 OIDC 身份系统 |
+| 推送通知 | 服务器 → Apple | 通知标题 | 默认不启用（没有 APNs 密钥就不发） |
+| `https://workers.cloudflare.com/cf.json` | wrangler 启动时 | 否（只下载请求元数据的默认值） | 拿不到时自动用默认值，可以在防火墙上拦掉 |
+| 软件源、npm、Docker 镜像 | 安装和升级时 | 否 | 内网环境可以改用内部镜像源，或做离线安装包 |
+
+> 注意：新账号的默认配置（`server/src/defaults.ts`）里，模型、向量、重排、语音识别都指向 `tg.asteraix.com`。私有化部署给数据不能出域的客户时，要么在每个账号的设置里改掉，要么在部署前把默认值改成客户的内部服务。
+
+---
+
+## 6. 当前限制
+
+| 方面 | 云端版 | 私有化版 |
+|---|---|---|
+| 扩容 | Cloudflare 自动处理，每个用户的 Durable Object 分布在不同机器上 | 单台服务器。每个用户的数据库只能在一台机器上运行，多机需要按用户分片（未实现） |
+| 运行时 | Cloudflare 生产环境 | Cloudflare 官方的本地运行时（wrangler / workerd）。单个客户、几十人规模没有问题，但它不是为大规模多租户设计的 |
+| 推送通知 | 有 | 需要 App 所属开发者账号的 APNs 密钥，默认没有；App 打开时照常收到结果 |
+| 数据迁移 | — | 不提供从云端到私有化的数据迁移，私有化部署从空数据开始。iPhone 上的模型和服务配置会在第一次登录时合并上去 |
+| 沙盒隔离 | Cloudflare 的容器隔离 | 普通 Docker 容器（不联网）。企业环境建议加 gVisor 等更强的隔离，并放在单独的机器上 |
+| 高可用 | Cloudflare 负责 | 每日备份；需要时可以加热备机器 |
+
+---
+
+图由 [`diagrams.py`](diagrams.py) 生成（`python3 docs/architecture/diagrams.py docs/architecture`），改图时改脚本再重新生成。

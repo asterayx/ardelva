@@ -1,0 +1,82 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1180" height="900" viewBox="0 0 1180 900" role="img" aria-label="一次对话的处理流程">
+<title>一次对话的处理流程</title>
+<defs>
+<marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="context-stroke"/></marker>
+<marker id="arrS" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="context-stroke"/></marker>
+</defs>
+<rect width="100%" height="100%" fill="#FFFFFF"/>
+<text x="40" y="46" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="22" fill="#1F2937" font-weight="700" text-anchor="start">一次对话的处理流程</text>
+<text x="40" y="72" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="13.5" fill="#6B7280" font-weight="400" text-anchor="start">每一步（模型回复、工具结果）都先写进 SQLite 再继续：对象被回收或重新部署后，alarm 从断点接着跑</text>
+<rect x="65.0" y="100" width="130" height="40" rx="9" fill="#EAF2FB" stroke="#1078C3" stroke-width="1.4"/>
+<text x="130" y="126" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14" fill="#0B5A94" font-weight="700" text-anchor="middle">手机 / 网页</text>
+<line x1="130" y1="140" x2="130" y2="860" stroke="#D1D5DB" stroke-width="1.3" stroke-dasharray="4 4"/>
+<rect x="305.0" y="100" width="130" height="40" rx="9" fill="#FFFFFF" stroke="#F38020" stroke-width="1.4"/>
+<text x="370" y="126" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14" fill="#B45309" font-weight="700" text-anchor="middle">Worker</text>
+<line x1="370" y1="140" x2="370" y2="860" stroke="#D1D5DB" stroke-width="1.3" stroke-dasharray="4 4"/>
+<rect x="547.88" y="100" width="144.24" height="40" rx="9" fill="#FFF7ED" stroke="#F38020" stroke-width="1.4"/>
+<text x="620" y="126" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14" fill="#B45309" font-weight="700" text-anchor="middle">UserAgent（DO）</text>
+<line x1="620" y1="140" x2="620" y2="860" stroke="#D1D5DB" stroke-width="1.3" stroke-dasharray="4 4"/>
+<rect x="805.0" y="100" width="130" height="40" rx="9" fill="#F4F5F7" stroke="#9CA3AF" stroke-width="1.4" stroke-dasharray="5 4"/>
+<text x="870" y="126" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14" fill="#374151" font-weight="700" text-anchor="middle">模型服务</text>
+<line x1="870" y1="140" x2="870" y2="860" stroke="#D1D5DB" stroke-width="1.3" stroke-dasharray="4 4"/>
+<rect x="1005.0" y="100" width="130" height="40" rx="9" fill="#ECFDF5" stroke="#10B981" stroke-width="1.4"/>
+<text x="1070" y="126" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14" fill="#047857" font-weight="700" text-anchor="middle">工具</text>
+<line x1="1070" y1="140" x2="1070" y2="860" stroke="#D1D5DB" stroke-width="1.3" stroke-dasharray="4 4"/>
+<path d="M136,185 L364,185" fill="none" stroke="#4B5563" stroke-width="1.5" marker-end="url(#arr)"/>
+<circle cx="146" cy="172" r="9" fill="#4B5563"/>
+<text x="146" y="176" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11" fill="#FFFFFF" font-weight="700" text-anchor="middle">1</text>
+<text x="162" y="177" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="500" text-anchor="start">POST /api/conversations/:id/send</text>
+<path d="M376,227 L614,227" fill="none" stroke="#4B5563" stroke-width="1.5" marker-end="url(#arr)"/>
+<circle cx="386" cy="214" r="9" fill="#4B5563"/>
+<text x="386" y="218" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11" fill="#FFFFFF" font-weight="700" text-anchor="middle">2</text>
+<text x="402" y="219" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="500" text-anchor="start">校验会话 → 转给该用户的 DO</text>
+<rect x="505.0" y="247" width="230" height="50" rx="7" fill="#FFF7ED" stroke="#F38020" stroke-width="1.1"/>
+<text x="620" y="267" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="middle">写入用户消息、召回相关记忆</text>
+<text x="620" y="286" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="middle">排入运行队列，设置 alarm</text>
+<path d="M626,331 L864,331" fill="none" stroke="#4B5563" stroke-width="1.5" marker-end="url(#arr)"/>
+<circle cx="636" cy="318" r="9" fill="#4B5563"/>
+<text x="636" y="322" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11" fill="#FFFFFF" font-weight="700" text-anchor="middle">3</text>
+<text x="652" y="323" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="500" text-anchor="start">请求模型（流式），附带工具列表</text>
+<path d="M864,373 L626,373" fill="none" stroke="#4B5563" stroke-width="1.5" stroke-dasharray="6 5" marker-end="url(#arr)"/>
+<circle cx="636" cy="360" r="9" fill="#4B5563"/>
+<text x="636" y="364" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11" fill="#FFFFFF" font-weight="700" text-anchor="middle">4</text>
+<text x="652" y="365" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="500" text-anchor="start">流式返回文字</text>
+<path d="M614,415 L136,415" fill="none" stroke="#1078C3" stroke-width="1.5" stroke-dasharray="6 5" marker-end="url(#arr)"/>
+<circle cx="146" cy="402" r="9" fill="#1078C3"/>
+<text x="146" y="406" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11" fill="#FFFFFF" font-weight="700" text-anchor="middle">5</text>
+<text x="162" y="407" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="500" text-anchor="start">WebSocket：delta 事件（逐字显示）</text>
+<path d="M864,457 L626,457" fill="none" stroke="#4B5563" stroke-width="1.5" stroke-dasharray="6 5" marker-end="url(#arr)"/>
+<circle cx="636" cy="444" r="9" fill="#4B5563"/>
+<text x="636" y="448" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11" fill="#FFFFFF" font-weight="700" text-anchor="middle">6</text>
+<text x="652" y="449" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="500" text-anchor="start">模型要求调用工具</text>
+<rect x="505.0" y="477" width="230" height="50" rx="7" fill="#FFF7ED" stroke="#F38020" stroke-width="1.1"/>
+<text x="620" y="497" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="middle">写入 SQLite（断点）</text>
+<text x="620" y="516" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="middle">有副作用且读过外部内容 → 先问用户</text>
+<path d="M626,561 L1064,561" fill="none" stroke="#047857" stroke-width="1.5" marker-end="url(#arr)"/>
+<circle cx="636" cy="548" r="9" fill="#047857"/>
+<text x="636" y="552" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11" fill="#FFFFFF" font-weight="700" text-anchor="middle">7</text>
+<text x="652" y="553" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="500" text-anchor="start">服务端工具：搜索、网页、MCP、run_python（沙盒）、生成文件…</text>
+<path d="M1064,603 L626,603" fill="none" stroke="#047857" stroke-width="1.5" stroke-dasharray="6 5" marker-end="url(#arr)"/>
+<circle cx="636" cy="590" r="9" fill="#047857"/>
+<text x="636" y="594" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11" fill="#FFFFFF" font-weight="700" text-anchor="middle">8</text>
+<text x="652" y="595" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="500" text-anchor="start">工具结果</text>
+<path d="M614,645 L136,645" fill="none" stroke="#1078C3" stroke-width="1.5" marker-end="url(#arr)"/>
+<circle cx="146" cy="632" r="9" fill="#1078C3"/>
+<text x="146" y="636" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11" fill="#FFFFFF" font-weight="700" text-anchor="middle">9</text>
+<text x="162" y="637" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="500" text-anchor="start">手机端工具：client_call 事件（日历、定位…，离线时发推送）</text>
+<path d="M136,687 L364,687" fill="none" stroke="#4B5563" stroke-width="1.5" marker-end="url(#arr)"/>
+<circle cx="146" cy="674" r="9" fill="#4B5563"/>
+<text x="146" y="678" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11" fill="#FFFFFF" font-weight="700" text-anchor="middle">10</text>
+<text x="162" y="679" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="500" text-anchor="start">手机执行后 POST tool-results</text>
+<path d="M376,701 L614,701" fill="none" stroke="#6B7280" stroke-width="1.5" marker-end="url(#arr)"/>
+<rect x="505.0" y="727" width="230" height="50" rx="7" fill="#FFF7ED" stroke="#F38020" stroke-width="1.1"/>
+<text x="620" y="747" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="middle">回到第 3 步，直到模型给出最终回复</text>
+<text x="620" y="766" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="middle">（每 13 分钟让出一次，由 alarm 续跑）</text>
+<path d="M614,811 L136,811" fill="none" stroke="#1078C3" stroke-width="1.5" stroke-dasharray="6 5" marker-end="url(#arr)"/>
+<circle cx="146" cy="798" r="9" fill="#1078C3"/>
+<text x="146" y="802" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11" fill="#FFFFFF" font-weight="700" text-anchor="middle">11</text>
+<text x="162" y="803" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="500" text-anchor="start">WebSocket：run 结束事件；所有设备同步最新消息</text>
+<rect x="495.0" y="831" width="250" height="50" rx="7" fill="#FFF7ED" stroke="#F38020" stroke-width="1.1"/>
+<text x="620" y="851" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="middle">后台：提取 / 整理记忆、生成标题、</text>
+<text x="620" y="870" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="middle">记录运行统计和 API 调用</text>
+</svg>

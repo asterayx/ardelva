@@ -1,0 +1,107 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1240" height="800" viewBox="0 0 1240 800" role="img" aria-label="Ardelva 云端部署架构（Cloudflare）">
+<title>Ardelva 云端部署架构（Cloudflare）</title>
+<defs>
+<marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="context-stroke"/></marker>
+<marker id="arrS" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="context-stroke"/></marker>
+</defs>
+<rect width="100%" height="100%" fill="#FFFFFF"/>
+<text x="40" y="46" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="22" fill="#1F2937" font-weight="700" text-anchor="start">Ardelva 云端部署架构</text>
+<text x="40" y="72" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="13.5" fill="#6B7280" font-weight="400" text-anchor="start">所有服务端组件都运行在 Cloudflare 的同一个账号里；每个用户一个 Durable Object，数据彼此隔离</text>
+<rect x="30" y="110" width="230" height="420" rx="18" fill="#F7FAFE" stroke="#1078C3" stroke-width="1.6" stroke-dasharray="7 5"/>
+<text x="48" y="138" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="15" fill="#1078C3" font-weight="700" text-anchor="start">客户端</text>
+<rect x="50" y="160" width="190" height="150" rx="10" fill="#EAF2FB" stroke="#1078C3" stroke-width="1.4"/>
+<text x="64" y="188.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14.5" fill="#0B5A94" font-weight="700" text-anchor="start">iPhone App</text>
+<text x="64" y="214.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">云端模式：对话交给服务器</text>
+<text x="64" y="233.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">本机模式：直接调用模型</text>
+<text x="64" y="253.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">执行手机端工具：日历、</text>
+<text x="64" y="272.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">提醒、定位、剪贴板…</text>
+<rect x="50" y="340" width="190" height="120" rx="10" fill="#EAF2FB" stroke="#1078C3" stroke-width="1.4"/>
+<text x="64" y="368.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14.5" fill="#0B5A94" font-weight="700" text-anchor="start">浏览器（网页版）</text>
+<text x="64" y="394.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">React 单页应用</text>
+<text x="64" y="413.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">和 iPhone 实时同步</text>
+<text x="64" y="433.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">Cookie 会话登录</text>
+<rect x="300" y="110" width="600" height="620" rx="18" fill="#FFFBF7" stroke="#F38020" stroke-width="1.6" stroke-dasharray="7 5"/>
+<text x="318" y="138" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="15" fill="#F38020" font-weight="700" text-anchor="start">Cloudflare</text>
+<text x="414.0" y="138" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#6B7280" font-weight="400" text-anchor="start">你的账号 · 按用量计费</text>
+<rect x="325" y="160" width="550" height="128" rx="10" fill="#FFFFFF" stroke="#F38020" stroke-width="1.4"/>
+<text x="339" y="188.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14.5" fill="#B45309" font-weight="700" text-anchor="start">Worker  ·  agent.ardelva.ai</text>
+<text x="339" y="214.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">静态资源：网页（Vite 构建的 React 应用）</text>
+<text x="339" y="233.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">/auth/*：Logto 登录回调、iOS 一次性兑换码换设备令牌、退出</text>
+<text x="339" y="253.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">/api/*：校验会话（Cookie / Bearer 令牌）后转给该用户的 Durable Object</text>
+<rect x="325" y="330" width="300" height="250" rx="10" fill="#FFF7ED" stroke="#F38020" stroke-width="1.4"/>
+<text x="339" y="358.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14.5" fill="#B45309" font-weight="700" text-anchor="start">Durable Object「UserAgent」</text>
+<text x="339" y="384.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">每个用户一个实例（按用户 ID 定位）</text>
+<text x="339" y="403.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">SQLite：对话、记忆、配置、密钥、</text>
+<text x="339" y="423.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">  定时任务、运行记录、API 统计</text>
+<text x="339" y="442.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">Agent 主循环（模型 ↔ 工具）</text>
+<text x="339" y="462.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">WebSocket：多设备实时同步</text>
+<text x="339" y="481.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">alarm：任务断点续跑、定时任务、</text>
+<text x="339" y="501.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">  每日记忆整理</text>
+<text x="339" y="520.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">服务端工具：搜索、网页、HTTP、MCP…</text>
+<rect x="655" y="330" width="220" height="120" rx="10" fill="#ECFDF5" stroke="#10B981" stroke-width="1.4"/>
+<text x="669" y="358.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14.5" fill="#047857" font-weight="700" text-anchor="start">Sandbox DO + 容器</text>
+<text x="669" y="384.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">每个对话一个容器</text>
+<text x="669" y="403.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">run_python：数据分析、画图</text>
+<text x="669" y="423.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">不联网 · 10 分钟无操作回收</text>
+<rect x="655" y="480" width="220" height="100" rx="10" fill="#F3EEFB" stroke="#7A5AF8" stroke-width="1.4"/>
+<text x="669" y="508.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14.5" fill="#5B3FD1" font-weight="700" text-anchor="start">R2 存储桶</text>
+<text x="669" y="534.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">ardelva-files</text>
+<text x="669" y="553.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">附件原件、提取的文字、</text>
+<text x="669" y="573.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">生成的文件（按用户分目录）</text>
+<rect x="325" y="620" width="550" height="84" rx="10" fill="#FFFBEB" stroke="#D9A21B" stroke-width="1.4"/>
+<text x="339" y="648.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14.5" fill="#92400E" font-weight="700" text-anchor="start">Worker 密钥（wrangler secret put）</text>
+<text x="339" y="674.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">MASTER_KEY（加密用户的 API Key）· OIDC_CLIENT_SECRET · APNs 推送密钥</text>
+<text x="339" y="693.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">AUTH_TOKENS（可选的访问令牌）</text>
+<rect x="940" y="110" width="270" height="620" rx="18" fill="#FAFAFB" stroke="#9CA3AF" stroke-width="1.6" stroke-dasharray="7 5"/>
+<text x="958" y="138" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="15" fill="#9CA3AF" font-weight="700" text-anchor="start">外部服务</text>
+<rect x="960" y="160" width="230" height="64" rx="10" fill="#F4F5F7" stroke="#9CA3AF" stroke-width="1.4" stroke-dasharray="5 4"/>
+<text x="974" y="187.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="13.5" fill="#374151" font-weight="700" text-anchor="start">Logto 账号登录</text>
+<text x="974" y="212.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="start">auth.asteraix.com（OIDC）</text>
+<rect x="960" y="238" width="230" height="84" rx="10" fill="#F4F5F7" stroke="#9CA3AF" stroke-width="1.4" stroke-dasharray="5 4"/>
+<text x="974" y="265.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="13.5" fill="#374151" font-weight="700" text-anchor="start">模型服务商</text>
+<text x="974" y="290.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="start">tg.asteraix.com（默认）</text>
+<text x="974" y="309.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="start">Anthropic、OpenAI 等</text>
+<rect x="960" y="336" width="230" height="64" rx="10" fill="#F4F5F7" stroke="#9CA3AF" stroke-width="1.4" stroke-dasharray="5 4"/>
+<text x="974" y="363.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="13.5" fill="#374151" font-weight="700" text-anchor="start">向量 · 重排 · 语音识别</text>
+<text x="974" y="388.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="start">tg.asteraix.com（默认）</text>
+<rect x="960" y="414" width="230" height="64" rx="10" fill="#F4F5F7" stroke="#9CA3AF" stroke-width="1.4" stroke-dasharray="5 4"/>
+<text x="974" y="441.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="13.5" fill="#374151" font-weight="700" text-anchor="start">搜索 · 网页提取 · 地图</text>
+<text x="974" y="466.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="start">Tavily、Jina、高德…（可选）</text>
+<rect x="960" y="492" width="230" height="64" rx="10" fill="#F4F5F7" stroke="#9CA3AF" stroke-width="1.4" stroke-dasharray="5 4"/>
+<text x="974" y="519.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="13.5" fill="#374151" font-weight="700" text-anchor="start">MCP 服务 · 自定义 API</text>
+<text x="974" y="544.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="start">用户自己配置</text>
+<rect x="960" y="570" width="230" height="64" rx="10" fill="#F4F5F7" stroke="#9CA3AF" stroke-width="1.4" stroke-dasharray="5 4"/>
+<text x="974" y="597.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="13.5" fill="#374151" font-weight="700" text-anchor="start">Apple 推送（APNs）</text>
+<text x="974" y="622.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="start">任务完成通知</text>
+<rect x="30" y="610" width="230" height="120" rx="10" fill="#F4F5F7" stroke="#6B7280" stroke-width="1.4"/>
+<text x="44" y="638.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14.5" fill="#374151" font-weight="700" text-anchor="start">GitHub Actions</text>
+<text x="44" y="664.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">推送到 master 后：</text>
+<text x="44" y="683.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">类型检查 → 单元测试 →</text>
+<text x="44" y="703.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">端到端测试 → 构建 → 部署</text>
+<path d="M240,235 L325,224" fill="none" stroke="#6B7280" stroke-width="1.5" marker-end="url(#arr)"/>
+<rect x="260.2" y="189" width="43.6" height="17" rx="4" fill="#FFFFFF" fill-opacity="0.92"/>
+<text x="282" y="202" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="500" text-anchor="middle">HTTPS</text>
+<rect x="246.76" y="206" width="70.47999999999999" height="17" rx="4" fill="#FFFFFF" fill-opacity="0.92"/>
+<text x="282" y="219" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="500" text-anchor="middle">WebSocket</text>
+<path d="M240,400 L290,400 L290,250 L325,250" fill="none" stroke="#6B7280" stroke-width="1.5" marker-end="url(#arr)"/>
+<path d="M600,288 L600,330" fill="none" stroke="#6B7280" stroke-width="1.5" marker-end="url(#arr)"/>
+<rect x="565.0" y="301" width="70" height="17" rx="4" fill="#FFFFFF" fill-opacity="0.92"/>
+<text x="600" y="314" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="500" text-anchor="middle">鉴权后转发</text>
+<path d="M625,390 L655,390" fill="none" stroke="#6B7280" stroke-width="1.5" marker-end="url(#arr)"/>
+<path d="M625,530 L655,530" fill="none" stroke="#6B7280" stroke-width="1.5" marker-end="url(#arr)"/>
+<path d="M625,360 L640,360 L640,310 L915,310 L915,270 L960,270" fill="none" stroke="#6B7280" stroke-width="1.5" marker-end="url(#arr)"/>
+<rect x="753.0" y="293" width="94" height="17" rx="4" fill="#FFFFFF" fill-opacity="0.92"/>
+<text x="800" y="306" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="500" text-anchor="middle">模型、工具请求</text>
+<path d="M875,187 L960,187" fill="none" stroke="#6B7280" stroke-width="1.5" marker-end="url(#arr)"/>
+<rect x="899.56" y="169" width="36.88" height="17" rx="4" fill="#FFFFFF" fill-opacity="0.92"/>
+<text x="918" y="182" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="500" text-anchor="middle">OIDC</text>
+<path d="M625,560 L640,560 L640,600 L915,600 L915,602.0 L960,602.0" fill="none" stroke="#6B7280" stroke-width="1.5" marker-end="url(#arr)"/>
+<rect x="783.0" y="583" width="34" height="17" rx="4" fill="#FFFFFF" fill-opacity="0.92"/>
+<text x="800" y="596" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="500" text-anchor="middle">推送</text>
+<path d="M260,690 L300,690" fill="none" stroke="#6B7280" stroke-width="1.5" stroke-dasharray="6 5" marker-end="url(#arr)"/>
+<rect x="248.12" y="639" width="63.76" height="17" rx="4" fill="#FFFFFF" fill-opacity="0.92"/>
+<text x="280" y="652" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="500" text-anchor="middle">wrangler</text>
+<rect x="254.84" y="656" width="50.32" height="17" rx="4" fill="#FFFFFF" fill-opacity="0.92"/>
+<text x="280" y="669" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="500" text-anchor="middle">deploy</text>
+<text x="40" y="772" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#6B7280" font-weight="400" text-anchor="start">实线：运行时请求　虚线框：外部 / 可选服务</text>
+</svg>

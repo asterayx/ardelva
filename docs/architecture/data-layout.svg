@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1260" height="700" viewBox="0 0 1260 700" role="img" aria-label="云端版的数据存放位置">
+<title>云端版的数据存放位置</title>
+<defs>
+<marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="context-stroke"/></marker>
+<marker id="arrS" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="context-stroke"/></marker>
+</defs>
+<rect width="100%" height="100%" fill="#FFFFFF"/>
+<text x="40" y="46" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="22" fill="#1F2937" font-weight="700" text-anchor="start">数据存放位置（云端版）</text>
+<text x="40" y="72" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="13.5" fill="#6B7280" font-weight="400" text-anchor="start">对话和记忆在每个用户自己的 SQLite 里；文件在 R2，按用户分目录；沙盒里的文件是临时的</text>
+<rect x="30" y="100" width="680" height="570" rx="18" fill="#FFFBF7" stroke="#F38020" stroke-width="1.6" stroke-dasharray="7 5"/>
+<text x="48" y="128" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="15" fill="#F38020" font-weight="700" text-anchor="start">Durable Object「UserAgent」· 每个用户一个 SQLite</text>
+<rect x="50" y="145" width="315" height="130" rx="10" fill="#FFF7ED" stroke="#F38020" stroke-width="1.4"/>
+<text x="64" y="173" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14" fill="#B45309" font-weight="700" text-anchor="start">对话</text>
+<text x="64" y="197.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">conversations — 对话列表</text>
+<text x="64" y="216.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">messages — 消息正文、工具调用和结果</text>
+<text x="64" y="234.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">runs · queued — 正在运行的任务、排队的插话</text>
+<text x="64" y="253.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">events — 带序号的事件流（断线补发）</text>
+<rect x="375" y="145" width="315" height="130" rx="10" fill="#FFF7ED" stroke="#F38020" stroke-width="1.4"/>
+<text x="389" y="173" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14" fill="#B45309" font-weight="700" text-anchor="start">记忆</text>
+<text x="389" y="197.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">memories — 每条记忆 + 向量</text>
+<text x="389" y="216.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">memory_chunks — 以前对话和文档的片段 + 向量</text>
+<text x="389" y="234.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">memory_log — 修改历史（可撤销）</text>
+<text x="389" y="253.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">memory_pending · memory_meta — 待确认、状态</text>
+<rect x="50" y="300" width="315" height="88" rx="10" fill="#FFF7ED" stroke="#F38020" stroke-width="1.4"/>
+<text x="64" y="328" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14" fill="#B45309" font-weight="700" text-anchor="start">配置与密钥</text>
+<text x="64" y="352.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">kv — 模型服务商、外部服务、工具、助理设置</text>
+<text x="64" y="371.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">secrets — API Key（用 MASTER_KEY 加密）</text>
+<rect x="375" y="300" width="315" height="109" rx="10" fill="#FFF7ED" stroke="#F38020" stroke-width="1.4"/>
+<text x="389" y="328" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14" fill="#B45309" font-weight="700" text-anchor="start">账号与设备</text>
+<text x="389" y="352.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">sessions — 登录的设备（令牌只存哈希）</text>
+<text x="389" y="371.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">auth_codes — iOS 一次性兑换码</text>
+<text x="389" y="389.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">devices — 推送设备</text>
+<rect x="50" y="435" width="315" height="109" rx="10" fill="#FFF7ED" stroke="#F38020" stroke-width="1.4"/>
+<text x="64" y="463" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14" fill="#B45309" font-weight="700" text-anchor="start">任务与统计</text>
+<text x="64" y="487.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">tasks — 定时任务</text>
+<text x="64" y="506.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">run_log — 每次运行的步骤、tokens、耗时</text>
+<text x="64" y="524.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">api_calls — 外部 API 调用和沙盒运行（30 天）</text>
+<rect x="375" y="435" width="315" height="109" rx="10" fill="#FFFBEB" stroke="#D9A21B" stroke-width="1.4"/>
+<text x="389" y="463" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14" fill="#92400E" font-weight="700" text-anchor="start">隔离</text>
+<text x="389" y="487.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">按用户 ID 定位到自己的实例和数据库，</text>
+<text x="389" y="506.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">一个用户访问不到另一个用户的数据</text>
+<rect x="50" y="570" width="640" height="78" rx="10" fill="#FFFBEB" stroke="#D9A21B" stroke-width="1.4"/>
+<text x="64" y="598" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14" fill="#92400E" font-weight="700" text-anchor="start">MASTER_KEY 不在数据库里</text>
+<text x="64" y="622.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">它是 Worker 的密钥（wrangler secret），只有运行中的 Worker 能读取。</text>
+<text x="64" y="641.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">数据库里的 API Key 只是密文：直接拿到数据库文件也读不出明文。</text>
+<rect x="740" y="100" width="490" height="250" rx="18" fill="#FAF8FF" stroke="#7A5AF8" stroke-width="1.6" stroke-dasharray="7 5"/>
+<text x="758" y="128" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="15" fill="#7A5AF8" font-weight="700" text-anchor="start">R2 存储桶 ardelva-files</text>
+<rect x="760" y="140" width="450" height="84" rx="10" fill="#F3EEFB" stroke="#7A5AF8" stroke-width="1.4"/>
+<text x="774" y="167" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="13" fill="#5B3FD1" font-weight="700" text-anchor="start">u/&lt;用户ID&gt;/att/&lt;随机ID&gt;/&lt;文件名&gt;</text>
+<text x="774" y="192" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="start">用户发的附件：图片、PDF、Office 原件</text>
+<text x="774" y="211" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="start">以及提取出的文字（供模型和沙盒读取）</text>
+<rect x="760" y="240" width="450" height="84" rx="10" fill="#F3EEFB" stroke="#7A5AF8" stroke-width="1.4"/>
+<text x="774" y="267" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="13" fill="#5B3FD1" font-weight="700" text-anchor="start">u/&lt;用户ID&gt;/files/&lt;文件ID&gt;/&lt;文件名&gt;</text>
+<text x="774" y="292" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="start">生成的文件：Word、Excel、PPT、PDF、</text>
+<text x="774" y="311" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="start">沙盒画的图（PNG、SVG）、表格</text>
+<rect x="740" y="380" width="490" height="140" rx="18" fill="#F4FDF9" stroke="#10B981" stroke-width="1.6" stroke-dasharray="7 5"/>
+<text x="758" y="408" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="15" fill="#10B981" font-weight="700" text-anchor="start">沙盒容器（每个对话一个）</text>
+<rect x="760" y="420" width="450" height="80" rx="10" fill="#ECFDF5" stroke="#10B981" stroke-width="1.4"/>
+<text x="774" y="447" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="13" fill="#047857" font-weight="700" text-anchor="start">/workspace/input · /workspace/output</text>
+<text x="774" y="472" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="start">临时：10 分钟无操作回收，文件随之清空</text>
+<text x="774" y="491" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="start">output/ 里的新文件运行结束后存进 R2</text>
+<rect x="740" y="540" width="490" height="130" rx="18" fill="#F7FAFE" stroke="#1078C3" stroke-width="1.6" stroke-dasharray="7 5"/>
+<text x="758" y="568" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="15" fill="#1078C3" font-weight="700" text-anchor="start">iPhone 本机</text>
+<rect x="760" y="578" width="450" height="78" rx="10" fill="#EAF2FB" stroke="#1078C3" stroke-width="1.4"/>
+<text x="774" y="605" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="13" fill="#0B5A94" font-weight="700" text-anchor="start">App 数据 · 钥匙串</text>
+<text x="774" y="630" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="start">本机模式的对话、云端对话的缓存、下载的文件</text>
+<text x="774" y="649" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="start">API Key 存在钥匙串里（云端只存加密后的副本）</text>
+<path d="M1140,420 L1140,326" fill="none" stroke="#10B981" stroke-width="1.5" marker-end="url(#arr)"/>
+<rect x="1113.84" y="357.5" width="52.32" height="16.5" rx="4" fill="#FFFFFF" fill-opacity="0.92"/>
+<text x="1140" y="370.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#047857" font-weight="500" text-anchor="middle">存进 R2</text>
+<path d="M860,326 L860,420" fill="none" stroke="#7A5AF8" stroke-width="1.5" marker-end="url(#arr)"/>
+<rect x="832.0" y="357.5" width="56.0" height="16.5" rx="4" fill="#FFFFFF" fill-opacity="0.92"/>
+<text x="860" y="370.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#5B3FD1" font-weight="500" text-anchor="middle">复制附件</text>
+</svg>

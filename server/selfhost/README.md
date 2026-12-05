@@ -6,6 +6,8 @@
 
 ## 怎么做到的
 
+云端版和私有化版的完整架构（含架构图）见 [docs/architecture](../../docs/architecture/README.md)。
+
 Cloudflare Workers 的运行时 workerd 是开源的，wrangler 能在本机完整模拟 Workers 的各项服务，并把数据存到本地磁盘。私有化部署就是在服务器上用它长期运行：
 
 | 云端版 | 私有化版 |
