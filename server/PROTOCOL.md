@@ -276,6 +276,18 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 
 助理的日历工具（只有连接了日历才出现）：`calendar_agenda`、`calendar_free_busy`、`calendar_find_slots`（按工作时间、午休、会议前后间隔，由代码算空档，对齐到 15 分钟）直接执行；`calendar_add_event`、`calendar_update_event`、`calendar_delete_event` 每次都需要用户确认，只写到助理的日历、只能改删自己建的事件（CalDAV 里是 `X-ARDELVA-AGENT:1`，Google 是 `extendedProperties.private.ardelva=agent`），不能邀请别人；设置里关掉「允许助理写日历」后只能查不能写。定时任务里调用写入工具时同样停在待确认，等用户批准。每次写入（人或助理）都记在修改记录里。
 
+## 邮件待办
+
+服务器每 10 分钟用 IMAP 只读检查用户连接的邮箱（`src/mail`：`EXAMINE` 收件箱，`BODY.PEEK` 取信，不改已读状态），先按规则跳过群发、通知、自动回复、自己发的（标题里有账单、安全、报价等词的照样分析；Gmail 的推广 / 社交 / 论坛分类直接跳过），其余每 6 封一批交给用户的模型判断要不要跟踪。要跟踪的在 `邮件/邮件待办.md` 加一行待办（`- [ ] 回复张三：A 项目报价 [[邮件/…|详情]] 📅 到期日 ⏫`），并新建一篇详情笔记：摘要、建议操作、建议回复（带「在 Gmail 里回复」或 `mailto:` 链接）、Gmail 的原邮件链接、折叠的原文。到期日：邮件里有截止日期就用，安全事件当天，其他 2 个工作日后。同一会话（Gmail 按 thread id，其他按 References / In-Reply-To）后来的邮件补进原来那篇详情，原来的待办已完成才再加一行。第一次连接只看最近 3 天；每次最多 40 封；每天交给模型的邮件数有上限（默认 200）。模型出错时这批下次重试。密码加密保存（`MASTER_KEY`）。
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/mail` | `{ accounts, prefs, log, today, presets }`：账户（`id, preset, name, host, port, username, email, gmail, error, checkedAt`）、偏好（`enabled, instructions, dailyLimit, folder`）、最近 50 封的处理记录（不含规则跳过的；`id, account, at, from, subject, verdict: todo/followup/ignored/limit/failed, category, reason, notePath`）、今天按 verdict 的计数、预设（gmail、qq、163、126、exmail、aliyun、feishu：`id, name, host, port`） |
+| `POST /api/mail/accounts` | `{ preset?, host?, port?, username, password, name? }`：先登录一次，成功才保存（失败 400，带针对邮箱服务商的提示）。只允许 SSL/TLS（993）；`localhost` / `127.0.0.1` 可以明文（测试用）。保存后马上检查一次 |
+| `DELETE /api/mail/accounts?id=` | 断开（已生成的待办和笔记保留） |
+| `PUT /api/mail/prefs` | `{ enabled?, instructions?（给模型的补充说明，最多 4000 字）, dailyLimit? }` |
+| `POST /api/mail/check` | 立刻检查全部账户：`{ processed, todos }` |
+
 ## 会议笔记
 
 一场会议 = 一篇**会议笔记**（用户自己记）+ 一篇**转写稿**（录音逐段转写或导入的转写），两篇都是普通笔记、互相链接、进知识库（`src/meetings`）。会议笔记在「会议」文件夹（设置 `notesMeetingFolder`），frontmatter 有 `type: 会议`、`date`、`time`、`event`、`calendar`、`location`、`attendees`、`transcript: "[[转写稿]]"`、`tags: [会议]`；转写稿在「会议/转写」，每段一行：`**[00:03:12] 我**：这一段说的话 ^t000312`（时间从这场会议第一次开始录音算起；「我」= 麦克风，「对方」= 共享的会议声音，只录现场时不写说话人；块 ID 供纪要引用）。不往原日历里写任何东西。
@@ -327,6 +339,7 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 | `config_changed` | `rev` | 账号配置有变化，重新 `GET /api/config` |
 | `notes_changed` | `notesSeq` | 笔记库有变化（不持久化），`GET /api/notes?since=` 增量拉取 |
 | `calendar_changed` | | 日历同步或修改后有变化（不持久化），日历页重新拉取 |
+| `mail_changed` | | 邮件检查有新结果或设置有变化（不持久化），设置页重新拉取 |
 | `meeting_changed` | `meetingId` | 会议录音转写有进度（不持久化） |
 | `error` | `message` | |
 

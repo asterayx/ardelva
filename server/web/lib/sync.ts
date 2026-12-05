@@ -139,6 +139,9 @@ class Sync {
       case "meeting_changed":
         useStore.setState((x) => ({ meetingsVersion: x.meetingsVersion + 1 }));
         break;
+      case "mail_changed":
+        useStore.setState((x) => ({ mailVersion: x.mailVersion + 1 }));
+        break;
       case "calendar_changed":
         useStore.setState((x) => ({ calendarVersion: x.calendarVersion + 1 }));
         break;

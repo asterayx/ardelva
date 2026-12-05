@@ -4,6 +4,7 @@
 // 用法：npm run build && node selfhost/prepare.mjs && node test/selfhost-e2e.mjs
 //   SANDBOX=off：机器上没有 Docker 时跳过沙盒部分（prepare.mjs 也要用 SANDBOX=off 生成）
 import { makeNoisePNG, makePDF } from "./fixtures.mjs";
+import { startImapServer, makeMail } from "./imap-fake.mjs";
 import http from "node:http";
 import { spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
@@ -43,6 +44,22 @@ const llm = http.createServer((req, res) => {
   req.on("data", (d) => (body += d));
   req.on("end", () => {
     const j = JSON.parse(body);
+    const sys = JSON.stringify(j.messages.filter((m) => m.role === "system"));
+    if (sys.includes("帮用户筛选")) {
+      // 邮件判断：含「报价」的跟踪，其余不跟踪
+      const user = JSON.stringify(j.messages.at(-1).content);
+      const emails = [...user.matchAll(/<email i=\\"(\d+)\\">([\s\S]*?)<\/email>/g)];
+      const out = JSON.stringify(emails.map(([, i, t]) => t.includes("报价")
+        ? { i: Number(i), track: true, category: "报价要求", priority: "high", title: "回复王经理：50 套报价", due: null,
+            summary: "王经理要 50 套设备的报价。", reply: "王经理您好，报价单稍后发您。", actions: null, reason: "客户询价" }
+        : { i: Number(i), track: false, category: "其他", reason: "通知" }));
+      if (!j.stream) {
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: out }, finish_reason: "stop" }] }));
+        return;
+      }
+      return sse(res, text(out));
+    }
     if (!j.stream) {
       res.writeHead(200, { "content-type": "application/json" });
       res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "{\"operations\": []}" }, finish_reason: "stop" }] }));
@@ -159,6 +176,29 @@ async function main() {
     assert.ok(events.some((e) => e.type === "delta" && e.convId === conv1), "WebSocket 收到流式输出");
     ws.close();
     log("chat + websocket ok");
+
+    // 邮件：连上本机的模拟 IMAP，检查后生成待办和详情笔记
+    const box = { users: { "me@example.com": "secret" }, messages: [
+      { uid: 1, date: Date.now(), raw: makeMail({ from: "王经理 <wang@client.example>", subject: "询价", body: "请给 50 套设备报价，谢谢。", messageId: "<q1@client.example>" }) },
+      { uid: 2, date: Date.now(), raw: makeMail({ from: "news@shop.example", subject: "本周特惠", body: "全场五折", messageId: "<n1@shop.example>", headers: "List-Unsubscribe: <mailto:u@shop.example>" }) },
+    ] };
+    const imap = await startImapServer(box);
+    try {
+      const bad = await api("POST", "/api/mail/accounts", { host: "127.0.0.1", port: imap.port, username: "me@example.com", password: "wrong" });
+      assert.equal(bad.status, 400, JSON.stringify(bad.data));
+      const add = await api("POST", "/api/mail/accounts", { host: "127.0.0.1", port: imap.port, username: "me@example.com", password: "secret" });
+      assert.equal(add.status, 200, JSON.stringify(add.data));
+      const chk = await api("POST", "/api/mail/check");
+      assert.equal(chk.status, 200, JSON.stringify(chk.data));
+      const todo = await api("GET", `/api/notes/file?path=${encodeURIComponent("邮件/邮件待办.md")}`);
+      assert.equal(todo.status, 200, JSON.stringify((await api("GET", "/api/mail")).data));
+      assert.match(todo.data.content, /- \[ \] 回复王经理：50 套报价 \[\[邮件\/.+\|详情\]\] 📅 \d{4}-\d{2}-\d{2}/);
+      assert.doesNotMatch(todo.data.content, /特惠/);
+      const setup = (await api("GET", "/api/mail")).data;
+      assert.equal(setup.accounts.length, 1);
+      assert.equal(setup.accounts[0].error, null);
+      log("mail ok:", setup.log.map((l) => `${l.subject}→${l.verdict}`).join("，"));
+    } finally { imap.close(); }
 
     // 沙盒：run_python 用 matplotlib 画 SVG，文件存进本地存储，能下载
     let svgKey = null;

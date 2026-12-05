@@ -13,6 +13,7 @@ interface State {
   memoryVersion: number;
   tasksVersion: number;
   calendarVersion: number;
+  mailVersion: number;
   /// 会议转写进度变了（meeting_changed）
   meetingsVersion: number;
   configVersion: number;
@@ -55,6 +56,7 @@ export const useStore = create<State>((set, get) => ({
   memoryVersion: 0,
   tasksVersion: 0,
   calendarVersion: 0,
+  mailVersion: 0,
   meetingsVersion: 0,
   configVersion: 0,
   handled: {},

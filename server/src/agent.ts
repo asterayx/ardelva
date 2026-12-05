@@ -1,4 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
+import { connect } from "cloudflare:sockets";
 import type { ChatMessage, DeviceRef, Env, OutputFile, Provider, RunLog, ScheduledTask, UserConfig } from "./types";
 import { emptyConfig, newMessage } from "./types";
 import { Store } from "./store";
@@ -21,6 +22,7 @@ import { NotesService } from "./notes";
 import { MeetingService } from "./meetings";
 import { officeToMarkdown } from "./attach/office";
 import { CalendarService } from "./calendar";
+import { MailService } from "./mail";
 
 installApiTracking();
 
@@ -40,6 +42,7 @@ export class UserAgent extends DurableObject<Env> {
   private notes: NotesService;
   private meetings: MeetingService;
   private calendar: CalendarService;
+  private mail: MailService;
   private userId = "";
   /// alarm 正在驱动任务时，用它唤醒去接手新任务
   private pumping = false;
@@ -139,6 +142,18 @@ export class UserAgent extends DurableObject<Env> {
       changed: () => this.emit({ type: "calendar_changed" }, false),
     });
     this.calendar.init();
+    this.mail = new MailService({
+      sql: ctx.storage.sql,
+      notes: this.notes,
+      // IMAP 走 TCP（cloudflare:sockets；私有化部署的 workerd 一样支持）
+      connect: (host, port, tls) => connect({ hostname: host, port }, { secureTransport: tls ? "on" : "off", allowHalfOpen: false }),
+      timeZone: () => this.timeZone(),
+      secret: (k) => this.secret(k),
+      setSecret: async (k, v) => { this.store.setSecretRaw(k, v ? await this.box.seal(v) : null); },
+      complete: (system, user, signal) => complete(this.assistDeps(), { system, user, label: "邮件", effort: "low" }, () => undefined, signal),
+      changed: () => this.emit({ type: "mail_changed" }, false),
+    });
+    this.mail.init();
     this.tasks = new TaskService({
       store: this.store,
       timeZone: () => this.timeZone(),
@@ -296,10 +311,12 @@ export class UserAgent extends DurableObject<Env> {
       try { await this.memory.consolidateIfDue(); } catch (e) { console.error("consolidate", e); }
       try { await this.calendar.syncIfDue(); } catch (e) { console.error("calendar", e); }
       try { await this.meetings.runDue(); } catch (e) { console.error("meetings", e); }
+      try { await this.mail.checkIfDue(); } catch (e) { console.error("mail", e); }
       const nextTask = this.store.nextTaskTime();
       const nextCal = this.calendar.nextSyncAt();
       const nextMeeting = this.meetings.nextDueAt();
-      await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, Math.min(nextTask ?? Infinity, nextCal ?? Infinity, nextMeeting ?? Infinity, Date.now() + 3600_000)));
+      const nextMail = this.mail.nextCheckAt();
+      await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, Math.min(nextTask ?? Infinity, nextCal ?? Infinity, nextMeeting ?? Infinity, nextMail ?? Infinity, Date.now() + 3600_000)));
     }
   }
 
@@ -757,6 +774,12 @@ export class UserAgent extends DurableObject<Env> {
     if (path === "/speech-hints" && m === "GET") return json({ hints: this.memory.speechHints(100) });
 
     if (seg[0] === "calendar") return this.calendar.handleHTTP(req, seg[1] ?? "", url, this.ctx.id.toString());
+    if (seg[0] === "mail") {
+      const r = await this.mail.handleHTTP(req, seg[1] ?? "", url);
+      // 加了账户、改了设置：按新的时间安排下一次检查
+      if (req.method !== "GET") this.ctx.waitUntil(this.wakeAt(this.mail.nextCheckAt() ?? Date.now() + 3600_000));
+      return r;
+    }
     if (seg[0] === "meetings") {
       return this.meetings.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null,
         (work) => ndjsonStream(req.signal, work), (p) => this.ctx.waitUntil(p));

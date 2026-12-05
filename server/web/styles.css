@@ -879,6 +879,12 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .cal-log span.agent { color: var(--accent); }
 .cal-log small { color: var(--ink-3); }
 .cal-log time { margin-left: auto; color: var(--ink-3); flex: none; }
+.mail-log { max-height: 320px; gap: 8px; }
+.mail-log .v { flex: none; width: 7.5em; }
+.mail-log .todo .v, .mail-log .followup .v { color: var(--accent); }
+.mail-log .failed .v, .mail-log .limit .v { color: var(--danger); }
+.mail-log .t { display: flex; flex-direction: column; min-width: 0; color: var(--ink); }
+.mail-log .t small { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 @media (max-width: 820px) {
   .cal-page { padding: 0 10px 8px; }
