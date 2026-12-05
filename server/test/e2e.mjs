@@ -15,6 +15,7 @@ const log = (...a) => console.log("[e2e]", ...a);
 // MARK: 模拟模型
 
 const llmCalls = [];
+const audioCalls = [];
 function sse(res, chunks) {
   res.writeHead(200, { "content-type": "text/event-stream" });
   for (const c of chunks) res.write(`data: ${JSON.stringify(c)}\n\n`);
@@ -33,6 +34,19 @@ const toolChunks = (calls) => [
 
 const llm = http.createServer((req, res) => {
   if (req.url === "/page") { res.end("ok"); return; }
+  // 语音识别、朗读（OpenAI 兼容）
+  if (req.url === "/v1/audio/transcriptions" || req.url === "/v1/audio/speech") {
+    const parts = [];
+    req.on("data", (d) => parts.push(d));
+    req.on("end", () => {
+      const raw = Buffer.concat(parts);
+      audioCalls.push({ url: req.url, auth: req.headers.authorization, type: req.headers["content-type"], body: raw.toString("latin1") });
+      if (req.url.endsWith("speech")) { res.writeHead(200, { "content-type": "audio/mpeg" }); res.end(Buffer.from("ID3fake-mp3")); return; }
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ text: "识别出来的文字" }));
+    });
+    return;
+  }
   let body = "";
   req.setEncoding("utf8"); // 否则多字节字符被分块切开时会乱码
   req.on("data", (d) => (body += d));
@@ -58,6 +72,8 @@ const llm = http.createServer((req, res) => {
     const full = typeof userText === "string" ? userText : JSON.stringify(userText);
     // 去掉服务端附加的 <context>（时间、召回的记忆），只按用户原话路由
     const u = full.replace(/^<context>[\s\S]*?<\/context>\n\n/, "");
+    if (sys.includes("你是专业翻译")) return sse(res, textChunks(`[译文:${/翻译成(.+?)。/.exec(sys)[1]}]${u.slice(0, 20)}`));
+    if (sys.includes("你是 Ardelva，用户的助理")) return sse(res, textChunks(`快问快答：${u}`));
     if (last.role === "user") {
       if (u.includes("外泄测试")) return sse(res, toolChunks([
         { id: "call_web3", name: "fetch_webpage", args: { url: `http://127.0.0.1:${LLM_PORT}/page` } },
@@ -275,6 +291,50 @@ async function main() {
     const bad = await fetch(`${BASE}/api/attachments?filename=a.doc`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}` }, body: "x" });
     assert.equal(bad.status, 415);
     log("server-side attachments ok:", docAtt.summary, "|", pdfAtt.summary);
+
+    // 4c. 翻译、快捷问答（NDJSON 流）、语音识别、朗读：都用服务器上的密钥
+    const ndjson = async (path, body) => {
+      const r = await fetch(BASE + path, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, body: JSON.stringify(body) });
+      assert.equal(r.status, 200);
+      assert.match(r.headers.get("content-type"), /ndjson/);
+      return (await r.text()).trim().split("\n").map((l) => JSON.parse(l));
+    };
+    let ev = await ndjson("/api/translate", { text: "今天天气很好", target: "auto" });
+    assert.ok(ev.some((e) => e.delta), JSON.stringify(ev));
+    assert.equal(ev.at(-1).text, "[译文:English]今天天气很好");
+    ev = await ndjson("/api/translate", { text: "第一段\n\n第二段", target: "ja", document: true });
+    assert.deepEqual(ev.filter((e) => e.progress).map((e) => e.progress), [[0, 1], [1, 1]]);
+    assert.match(ev.at(-1).text, /^\[译文:日本語（ja）\]/);
+    ev = await ndjson("/api/ask", { prompt: "一加一等于几", attachments: [docAtt] });
+    assert.match(ev.at(-1).text, /^快问快答：/);
+    assert.match(JSON.stringify(llmCalls.at(-1)), /要点一/, "附件内容（Word 转出的 Markdown）应发给模型");
+    ev = await ndjson("/api/translate", { text: "" });
+    assert.equal(ev.length, 1);
+    assert.match(ev[0].error, /没有要翻译/);
+
+    const sttId = uuid(), ttsId = uuid();
+    const svc = (id, name, kind, extra = {}) => ({ id, name, kind, baseURL: `http://127.0.0.1:${LLM_PORT}/v1`, model: "", language: "", extraHeaders: "", ...extra });
+    await api("PUT", "/api/config", {
+      config: { ...config, services: [svc(sttId, "MockSTT", "openaiTranscription"), svc(ttsId, "MockTTS", "openaiTTS", { voice: "nova" })], activeServiceIDs: { speech: sttId, tts: ttsId },
+        settings: { ...config.settings, speechCustomWords: "陆家嘴，Ardelva" } },
+      secrets: { [`service.${sttId}`]: "sk-stt", [`service.${ttsId}`]: "sk-tts" },
+    });
+    let r = await fetch(`${BASE}/api/speech/transcribe`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "audio/m4a" }, body: new Uint8Array([1, 2, 3, 4]) });
+    assert.deepEqual(await r.json(), { text: "识别出来的文字" });
+    const stt = audioCalls.find((c) => c.url.endsWith("transcriptions"));
+    assert.equal(stt.auth, "Bearer sk-stt");
+    assert.match(stt.body, /name="model"\r\n\r\nwhisper-1/);
+    assert.match(Buffer.from(stt.body, "latin1").toString("utf8"), /以下对话中可能出现这些词：陆家嘴、Ardelva/);
+    r = await fetch(`${BASE}/api/tts`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ text: "你好" }) });
+    assert.equal(r.headers.get("content-type"), "audio/mpeg");
+    assert.equal(Buffer.from(await r.arrayBuffer()).toString(), "ID3fake-mp3");
+    const tts = audioCalls.find((c) => c.url.endsWith("speech"));
+    assert.equal(tts.auth, "Bearer sk-tts");
+    assert.deepEqual(JSON.parse(Buffer.from(tts.body, "latin1").toString("utf8")), { model: "gpt-4o-mini-tts", input: "你好", voice: "nova", response_format: "mp3" });
+    r = await fetch(`${BASE}/api/tts`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ text: "" }) });
+    assert.equal(r.status, 400);
+    await api("PUT", "/api/config", { config });
+    log("translate / ask / speech / tts via server ok");
     assert.equal(bytes.length, f.size);
     log("docx generated:", f.filename, f.size, "bytes");
 

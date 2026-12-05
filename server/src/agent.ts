@@ -13,6 +13,7 @@ import type { ClientToolSpec } from "./types";
 import { ApiLog, installApiTracking, withApiSink } from "./apilog";
 import type { SandboxStats } from "./protocol";
 import { AttachmentError, processAttachment } from "./attach";
+import { AssistError, ask, ndjsonStream, speak, transcribe, translate, type AssistDeps } from "./assist";
 import { defaultSandboxGetter } from "./tools/sandbox";
 
 installApiTracking();
@@ -241,6 +242,16 @@ export class UserAgent extends DurableObject<Env> {
     for (let i = 0; i < list.length; i += 1000) {
       try { await this.env.FILES.delete(list.slice(i, i + 1000)); } catch (e) { console.error("r2 delete", e); }
     }
+  }
+
+  private assistDeps(): AssistDeps {
+    return {
+      config: () => this.store.config(),
+      secret: (k) => this.secret(k),
+      readBlob: (k) => this.readBlob(k),
+      speechHints: () => this.memory.speechHints(100),
+      timeZone: () => this.timeZone(),
+    };
   }
 
   private attachmentDeps() {
@@ -558,6 +569,24 @@ export class UserAgent extends DurableObject<Env> {
             return json({ ok: true });
           }
         }
+      }
+    }
+
+    // 翻译、快捷问答（NDJSON 流）、语音识别、朗读：用服务器上保存的密钥调用，客户端不需要 API Key
+    if (m === "POST" && (path === "/translate" || path === "/ask")) {
+      const body = await req.json<Record<string, any>>().catch(() => ({}));
+      const deps = this.assistDeps();
+      return ndjsonStream(req.signal, (emit, signal) => path === "/translate" ? translate(deps, body, emit, signal) : ask(deps, body, emit, signal));
+    }
+    if (m === "POST" && (path === "/speech/transcribe" || path === "/tts")) {
+      try {
+        if (path === "/tts") return await speak(this.assistDeps(), await req.json<Record<string, any>>().catch(() => ({})), req.signal);
+        const type = (req.headers.get("content-type") ?? "").split(";")[0].trim();
+        const text = await transcribe(this.assistDeps(), new Uint8Array(await req.arrayBuffer()), type, url.searchParams.get("serviceId"), req.signal);
+        return json({ text });
+      } catch (e) {
+        if (e instanceof AssistError) return fail(e.message, e.status);
+        return fail(e instanceof Error ? e.message : String(e), 502);
       }
     }
 

@@ -1,0 +1,281 @@
+// 不经过 Agent 循环的单次能力：翻译、快捷问答、语音识别、朗读。
+// 客户端不再自己拿 API Key 调第三方服务，统一由服务器用保存在服务器上的密钥调用（统计、私有化也都在这里）。
+// 逻辑与 iOS 本机模式一致：Translator / QuickAsk / Transcriber / TTSClient。
+import type { Attachment, ChatMessage, Provider, ServiceConfig, UserConfig } from "./types";
+import { llmClient } from "./llm";
+import type { AttachmentCache } from "./llm/core";
+import { withApiLabel } from "./apilog";
+import { activeService, applyHeaderLines, baseOf, doFetch, extractMessage, sendJSON } from "./tools/util";
+import { bytesToBase64 } from "./secure";
+
+export class AssistError extends Error {
+  constructor(message: string, readonly status = 400) { super(message); }
+}
+
+export interface AssistDeps {
+  config(): UserConfig;
+  secret(key: string): Promise<string>;
+  readBlob(key: string): Promise<Uint8Array | null>;
+  speechHints(): string[];
+  timeZone(): string;
+}
+
+// MARK: 翻译
+
+export const TRANSLATE_LANGUAGES: { code: string; name: string }[] = [
+  { code: "auto", name: "自动（中↔英）" },
+  { code: "zh-Hans", name: "简体中文" }, { code: "zh-Hant", name: "繁體中文" }, { code: "en", name: "English" },
+  { code: "ja", name: "日本語" }, { code: "ko", name: "한국어" }, { code: "fr", name: "Français" },
+  { code: "de", name: "Deutsch" }, { code: "es", name: "Español" }, { code: "pt", name: "Português" },
+  { code: "ru", name: "Русский" }, { code: "ar", name: "العربية" }, { code: "it", name: "Italiano" },
+  { code: "vi", name: "Tiếng Việt" }, { code: "th", name: "ไทย" },
+];
+
+/// 给模型看的目标语言名。auto：中文译成英文，其他语言译成简体中文
+export function resolvedTarget(code: string | undefined, text: string): string {
+  const lang = TRANSLATE_LANGUAGES.find((l) => l.code === code);
+  if (lang && lang.code !== "auto") return `${lang.name}（${lang.code}）`;
+  let cjk = 0, letters = 0;
+  for (const ch of text) {
+    const c = ch.codePointAt(0)!;
+    if (c >= 0x4e00 && c <= 0x9fff) cjk++;
+    if (/\p{L}/u.test(ch)) letters++;
+  }
+  return letters > 0 && cjk / letters > 0.3 ? "English" : "简体中文";
+}
+
+export function translatePrompt(target: string): string {
+  return `你是专业翻译。把用户发来的全部内容翻译成${target}。
+要求：
+- 只输出译文，不要解释、不要加引号或前后缀。
+- 准确、通顺、符合目标语言习惯；专有名词、代码、网址、数字保持原样。
+- 保留原有的 Markdown 格式（标题、列表、表格、粗体、链接）和段落结构。
+- 如果内容已经是${target}，润色后原样输出。`;
+}
+
+const CHUNK_CHARS = 3000;
+
+/// 长文档按段落切成约 3000 字的块；超长段落再按行切
+export function splitForTranslation(text: string): string[] {
+  const chunks: string[] = [];
+  let cur = "";
+  const len = (s: string) => [...s].length;
+  for (const para of text.split("\n\n")) {
+    if (len(cur) + len(para) > CHUNK_CHARS && cur) { chunks.push(cur); cur = ""; }
+    if (len(para) > CHUNK_CHARS) {
+      for (const line of para.split("\n")) {
+        if (len(cur) + len(line) > CHUNK_CHARS && cur) { chunks.push(cur); cur = ""; }
+        cur += (cur ? "\n" : "") + line;
+      }
+    } else {
+      cur += (cur ? "\n\n" : "") + para;
+    }
+  }
+  if (cur.trim()) chunks.push(cur);
+  return chunks;
+}
+
+export type StreamEvent =
+  | { delta: string }
+  | { progress: [number, number] }
+  | { done: true; text: string }
+  | { error: string };
+
+function providerFor(cfg: UserConfig, id?: string | null): Provider {
+  const p = (id ? cfg.providers.find((x) => x.id === id) : undefined)
+    ?? cfg.providers.find((x) => x.id === cfg.selectedProviderID) ?? cfg.providers[0];
+  if (!p || !p.model) throw new AssistError("还没有配置模型服务", 409);
+  return p;
+}
+
+const userMessage = (text: string, attachments?: Attachment[]): ChatMessage => ({
+  id: crypto.randomUUID().toUpperCase(), role: "user", text, toolCalls: [], isError: false, isNote: false, createdAt: Date.now(),
+  attachments: attachments?.length ? attachments : null,
+});
+
+export async function translate(
+  deps: AssistDeps, body: { text?: string; target?: string; providerId?: string; document?: boolean },
+  emit: (e: StreamEvent) => void, signal: AbortSignal,
+): Promise<string> {
+  const text = body.text ?? "";
+  if (!text.trim()) throw new AssistError("没有要翻译的内容");
+  const cfg = deps.config();
+  const p = providerFor(cfg, body.providerId ?? cfg.settings.translateProviderID);
+  const client = llmClient(p, await deps.secret(`provider.${p.id}`), "翻译");
+  // 整篇统一判断目标语言，避免「自动」模式下各块方向不一致
+  const target = resolvedTarget(body.target ?? cfg.settings.translateTarget ?? "auto", text);
+  const chunks = body.document ? splitForTranslation(text) : [text];
+  const out: string[] = [];
+  for (const [i, c] of chunks.entries()) {
+    signal.throwIfAborted();
+    if (body.document) emit({ progress: [i, chunks.length] });
+    const r = await client.complete({
+      system: translatePrompt(target), messages: [userMessage(c)], tools: [], signal,
+      onDelta: (d) => { if (d.kind === "text") emit({ delta: d.text }); },
+    });
+    if (!r.text && r.notice) throw new AssistError(r.notice, 502);
+    out.push(r.text.trim());
+    if (body.document && i < chunks.length - 1) emit({ delta: "\n\n" });
+  }
+  if (body.document) emit({ progress: [chunks.length, chunks.length] });
+  return out.join("\n\n");
+}
+
+// MARK: 快捷问答（不用工具）
+
+export async function ask(
+  deps: AssistDeps, body: { prompt?: string; attachments?: Attachment[]; providerId?: string },
+  emit: (e: StreamEvent) => void, signal: AbortSignal,
+): Promise<string> {
+  const prompt = body.prompt ?? "";
+  const atts = (body.attachments ?? []).slice(0, 10);
+  if (!prompt.trim() && !atts.length) throw new AssistError("问题是空的");
+  const cfg = deps.config();
+  const p = providerFor(cfg, body.providerId);
+  const client = llmClient(p, await deps.secret(`provider.${p.id}`), "问答");
+  const now = new Intl.DateTimeFormat("zh-CN", { dateStyle: "full", timeStyle: "short", timeZone: deps.timeZone() }).format(new Date());
+  const system = `你是 Ardelva，用户的助理。用简洁的中文回答，可以使用 Markdown。当前时间：${now}`;
+  const r = await client.complete({
+    system, messages: [userMessage(prompt, atts)], tools: [], signal,
+    attachments: await attachmentCache(deps, atts),
+    onDelta: (d) => { if (d.kind === "text") emit({ delta: d.text }); },
+  });
+  if (!r.text && r.notice) throw new AssistError(r.notice, 502);
+  return r.text;
+}
+
+async function attachmentCache(deps: AssistDeps, atts: Attachment[]): Promise<AttachmentCache> {
+  const text = new Map<string, string>();
+  const b64 = new Map<string, string>();
+  await Promise.all(atts.flatMap((a) => [
+    a.fileKey && (async () => { const d = await deps.readBlob(a.fileKey!); if (d) b64.set(a.fileKey!, bytesToBase64(d)); })(),
+    a.textKey && (async () => { const d = await deps.readBlob(a.textKey!); if (d) text.set(a.textKey!, new TextDecoder().decode(d)); })(),
+    ...(a.imageKeys ?? []).map(async (k) => { const d = await deps.readBlob(k); if (d) b64.set(k, bytesToBase64(d)); }),
+  ].filter(Boolean) as Promise<void>[]));
+  return { base64: (k) => b64.get(k), text: (k) => text.get(k) };
+}
+
+// MARK: 语音识别
+
+/// 识别用的服务：指定的，或当前选中的「语音识别」服务（只认云端服务；Apple 语音识别在设备上做）
+function speechService(cfg: UserConfig, id?: string | null): ServiceConfig {
+  const s = id ? cfg.services.find((x) => x.id === id) : activeService(cfg, "speech");
+  if (!s) throw new AssistError("还没有配置语音识别服务", 409);
+  if (s.kind !== "openaiTranscription" && s.kind !== "deepgram") throw new AssistError(`「${s.name}」在设备上识别，不经过服务器`, 409);
+  return s;
+}
+
+/// OpenAI 兼容接口的提示词：「以下对话中可能出现这些词：……」，最多约 300 字
+export function hintPrompt(hints: string[]): string | null {
+  if (!hints.length) return null;
+  const words: string[] = [];
+  let length = 0;
+  for (const h of hints) {
+    if (length + [...h].length + 1 > 300) break;
+    words.push(h);
+    length += [...h].length + 1;
+  }
+  return "以下对话中可能出现这些词：" + words.join("、") + "。";
+}
+
+export async function transcribe(deps: AssistDeps, audio: Uint8Array, contentType: string, serviceId: string | null, signal: AbortSignal): Promise<string> {
+  if (!audio.byteLength) throw new AssistError("录音是空的");
+  if (audio.byteLength > 25 * 1024 * 1024) throw new AssistError("录音超过 25 MB", 413);
+  const cfg = speechService(deps.config(), serviceId);
+  const key = await deps.secret(`service.${cfg.id}`).catch(() => "");
+  const hints = deps.speechHints();
+  const headers = new Headers();
+  applyHeaderLines(headers, cfg.extraHeaders);
+  const timeout = AbortSignal.any([signal, AbortSignal.timeout(120_000)]);
+
+  return withApiLabel({ kind: "speech", service: cfg.name, model: cfg.model || undefined, note: "语音识别" }, async () => {
+    if (cfg.kind === "deepgram") {
+      const model = cfg.model || "nova-3";
+      const url = new URL("https://api.deepgram.com/v1/listen");
+      url.searchParams.set("model", model);
+      url.searchParams.set("smart_format", "true");
+      if (cfg.language) url.searchParams.set("language", cfg.language);
+      else url.searchParams.set("detect_language", "true");
+      for (const h of hints.slice(0, 50)) url.searchParams.append(model.startsWith("nova-3") ? "keyterm" : "keywords", h);
+      headers.set("authorization", `Token ${key}`);
+      headers.set("content-type", contentType || "audio/mp4");
+      const obj = await sendJSON(url, { method: "POST", headers, body: audio, signal: timeout });
+      return String(obj.results?.channels?.[0]?.alternatives?.[0]?.transcript ?? "");
+    }
+    const base = baseOf(cfg, "https://api.openai.com/v1").replace(/\/audio\/transcriptions$/, "");
+    const form = new FormData();
+    form.set("model", cfg.model || "whisper-1");
+    form.set("response_format", "json");
+    if (cfg.language) form.set("language", cfg.language);
+    const prompt = hintPrompt(hints);
+    if (prompt) form.set("prompt", prompt);
+    form.set("file", new Blob([audio], { type: contentType || "audio/m4a" }), `audio.${extFor(contentType)}`);
+    if (key) headers.set("authorization", `Bearer ${key}`);
+    const obj = await sendJSON(`${base}/audio/transcriptions`, { method: "POST", headers, body: form, signal: timeout });
+    return String(obj.text ?? "");
+  });
+}
+
+function extFor(type: string): string {
+  const t = type.toLowerCase();
+  if (t.includes("wav")) return "wav";
+  if (t.includes("webm")) return "webm";
+  if (t.includes("ogg")) return "ogg";
+  if (t.includes("mpeg") || t.includes("mp3")) return "mp3";
+  return "m4a";
+}
+
+// MARK: 朗读
+
+export async function speak(deps: AssistDeps, body: { text?: string; serviceId?: string }, signal: AbortSignal): Promise<Response> {
+  const text = (body.text ?? "").trim();
+  if (!text) throw new AssistError("没有要朗读的文字");
+  if (text.length > 4000) throw new AssistError("一次最多朗读 4000 字");
+  const c = deps.config();
+  const cfg = body.serviceId ? c.services.find((x) => x.id === body.serviceId) : activeService(c, "tts");
+  if (!cfg) throw new AssistError("还没有配置朗读服务", 409);
+  if (cfg.kind !== "openaiTTS") throw new AssistError(`「${cfg.name}」在设备上朗读，不经过服务器`, 409);
+  const key = await deps.secret(`service.${cfg.id}`).catch(() => "");
+  const base = baseOf(cfg, "https://api.openai.com/v1").replace(/\/audio\/speech$/, "");
+  const headers = new Headers({ "content-type": "application/json" });
+  if (key) headers.set("authorization", `Bearer ${key}`);
+  applyHeaderLines(headers, cfg.extraHeaders);
+  const voice = (cfg.voice ?? "").trim() || "alloy";
+  return withApiLabel({ kind: "speech", service: cfg.name, model: cfg.model || undefined, note: "朗读" }, async () => {
+    const resp = await doFetch(`${base}/audio/speech`, {
+      method: "POST", headers, signal: AbortSignal.any([signal, AbortSignal.timeout(60_000)]),
+      body: JSON.stringify({ model: cfg.model || "gpt-4o-mini-tts", input: text, voice, response_format: "mp3" }),
+    });
+    if (!resp.ok) throw new AssistError(`「${cfg.name}」朗读失败：HTTP ${resp.status}：${extractMessage(await resp.text())}`, 502);
+    const audio = await resp.arrayBuffer();
+    if (!audio.byteLength) throw new AssistError("服务返回了空的音频", 502);
+    return new Response(audio, { headers: { "content-type": resp.headers.get("content-type") ?? "audio/mpeg" } });
+  });
+}
+
+// MARK: 流式响应
+
+/// NDJSON：每行一个事件（delta / progress），最后一行是 done 或 error。客户端断开时取消
+export function ndjsonStream(signal: AbortSignal, work: (emit: (e: StreamEvent) => void, signal: AbortSignal) => Promise<string>): Response {
+  const ts = new TransformStream<Uint8Array, Uint8Array>();
+  const w = ts.writable.getWriter();
+  const enc = new TextEncoder();
+  const ac = new AbortController();
+  signal.addEventListener("abort", () => ac.abort(signal.reason), { once: true });
+  let closed = false;
+  const write = (e: StreamEvent) => {
+    if (closed) return;
+    w.write(enc.encode(JSON.stringify(e) + "\n")).catch(() => { closed = true; ac.abort(new Error("client gone")); });
+  };
+  (async () => {
+    try {
+      write({ done: true, text: await work(write, ac.signal) });
+    } catch (e) {
+      write({ error: e instanceof Error ? e.message : String(e) });
+    } finally {
+      closed = true;
+      await w.close().catch(() => undefined);
+    }
+  })();
+  return new Response(ts.readable, { headers: { "content-type": "application/x-ndjson; charset=utf-8", "cache-control": "no-store" } });
+}

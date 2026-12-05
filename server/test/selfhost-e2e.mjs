@@ -192,6 +192,9 @@ async function main() {
         return j;
       };
       const scan = await attach(makePDF(["The first page has a normal text layer in it", ""]), "scan.pdf", "application/pdf");
+      if (scan.summary !== "PDF · 2 页 · 1 页扫描件已 OCR") {
+        console.error("沙盒记录：", JSON.stringify((await api("GET", "/api/sandbox-stats?days=1")).data.recent));
+      }
       assert.equal(scan.summary, "PDF · 2 页 · 1 页扫描件已 OCR", JSON.stringify(scan));
       assert.equal(scan.imageKeys?.length, 1);
       const page = await fetch(`${BASE}/api/blobs/${scan.imageKeys[0].split("/").map(encodeURIComponent).join("/")}`, { headers: { authorization: `Bearer ${TOKEN}` } });

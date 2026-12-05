@@ -52,7 +52,12 @@ export class Sandbox extends DurableObject<Env> implements SandboxHandle {
   }
 
   async writeFile(path: string, data: Uint8Array): Promise<void> {
-    await (await this.files()).writeFile(checkPath(path), data);
+    const p = checkPath(path);
+    const files = await this.files();
+    // 上级目录不存在时先建好（附件处理用 /workspace/.att/<任务>/ 这样的临时目录）
+    const dir = p.slice(0, p.lastIndexOf("/"));
+    if (dir && dir !== WORKDIR) await files.mkdir(dir, { recursive: true });
+    await files.writeFile(p, data);
   }
 
   async readFile(path: string): Promise<Uint8Array> {
