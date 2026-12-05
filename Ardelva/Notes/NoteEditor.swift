@@ -28,6 +28,8 @@ extension NSAttributedString.Key {
     static let mdTag = NSAttributedString.Key("ardelva.mdTag")
     /// 开头的属性卡片（点一下编辑属性）
     static let mdProps = NSAttributedString.Key("ardelva.mdProps")
+    /// 待办里的日期（📅 2026-12-10）：值是字段名（due / scheduled / start …）
+    static let mdTaskDate = NSAttributedString.Key("ardelva.mdTaskDate")
 }
 
 /// 嵌入块：画在第一个字符的位置上，那一行其余文字隐藏
@@ -105,6 +107,7 @@ struct MarkdownStyler {
         let para = NSMutableParagraphStyle()
         para.lineSpacing = baseSize * 0.42
         para.paragraphSpacing = baseSize * 0.25
+        let today = NoteTodo.today()
         ts.beginEditing()
         ts.setAttributes([.font: font(), .foregroundColor: ink, .paragraphStyle: para], range: full)
 
@@ -360,6 +363,22 @@ struct MarkdownStyler {
                     if checked {
                         let rest = NSRange(location: R(m.range).upperBound, length: lineRange.upperBound - R(m.range).upperBound)
                         if rest.length > 0 { ts.addAttributes([.foregroundColor: dim, .strikethroughStyle: NSUnderlineStyle.single.rawValue], range: rest) }
+                    }
+                    // 日期显示成小标签：过期标红、今天标橙；🔁 规则淡一些
+                    let small = font(scale: 0.82, family: .sans)
+                    for tok in NoteTodo.tokens(line) {
+                        let r = R(tok.range)
+                        guard let field = tok.field, let d = tok.date else {
+                            ts.addAttributes([.foregroundColor: dim, .font: small], range: r)
+                            continue
+                        }
+                        let open = !checked && field == .due
+                        let color: UIColor = open && d < today ? .systemRed : open && d == today ? .systemOrange
+                            : [.done, .created, .cancelled].contains(field) ? dim : second
+                        var attrs: [NSAttributedString.Key: Any] = [.foregroundColor: color, .font: small, .mdTaskDate: field.rawValue]
+                        if [.due, .scheduled, .start].contains(field) { attrs[.backgroundColor] = color.withAlphaComponent(0.12) }
+                        if checked { attrs[.strikethroughStyle] = 0 }
+                        ts.addAttributes(attrs, range: r)
                     }
                 }
                 // 续行缩进到正文
@@ -1155,9 +1174,16 @@ struct NoteTextEditor: UIViewRepresentable {
             // 正在编辑这一行时点链接只是移动光标
             let wasActive = activeAtTouch.location != NSNotFound && NSIntersectionRange(line, activeAtTouch).length > 0
             if let box = tv.textStorage.attribute(.mdTask, at: ci, effectiveRange: nil) as? Int {
-                let cur = (tv.text as NSString).substring(with: NSRange(location: box + 1, length: 1))
-                tv.textStorage.replaceCharacters(in: NSRange(location: box + 1, length: 1), with: cur == " " ? "x" : " ")
-                textViewDidChange(tv)
+                toggleTask(at: box)
+                return
+            }
+            var dateRange = NSRange(location: 0, length: 0)
+            if let f = tv.textStorage.attribute(.mdTaskDate, at: ci, effectiveRange: &dateRange) as? String,
+               let field = NoteTodo.DateField(rawValue: f), [.due, .scheduled, .start].contains(field) {
+                let ns = tv.text as NSString
+                let line = ns.lineRange(for: NSRange(location: ci, length: 0))
+                let current = NoteTodo.parseLine(ns.substring(with: line).trimmingCharacters(in: .newlines))?.date(field)
+                pickDate(field, current: current, line: line.location)
                 return
             }
             guard !wasActive else { return }
@@ -1245,6 +1271,80 @@ struct NoteTextEditor: UIViewRepresentable {
             flash.isUserInteractionEnabled = false
             tv.insertSubview(flash, at: 0)
             UIView.animate(withDuration: 1.2, delay: 0.4, options: [.curveEaseOut]) { flash.alpha = 0 } completion: { _ in flash.removeFromSuperview() }
+        }
+
+        // MARK: 待办
+
+        /// 勾选 / 取消勾选：完成时加 ✅ 今天；有 🔁 的在上面生成下一次
+        func toggleTask(at box: Int) {
+            guard let tv = textView else { return }
+            let ns = tv.text as NSString
+            let line = ns.lineRange(for: NSRange(location: box, length: 0))
+            var raw = ns.substring(with: line)
+            let nl = raw.hasSuffix("\n") ? "\n" : ""
+            if !nl.isEmpty { raw.removeLast() }
+            if let r = NoteTodo.toggle(raw, line: 0, today: NoteTodo.today()) {
+                replaceLine(line, with: r.text + nl)
+            } else {
+                let cur = ns.substring(with: NSRange(location: box + 1, length: 1))
+                tv.textStorage.replaceCharacters(in: NSRange(location: box + 1, length: 1), with: cur == " " ? "x" : " ")
+                textViewDidChange(tv)
+            }
+        }
+
+        /// 换掉一行（可以撤销），光标留在原处
+        private func replaceLine(_ line: NSRange, with text: String) {
+            guard let tv = textView,
+                  let start = tv.position(from: tv.beginningOfDocument, offset: line.location),
+                  let end = tv.position(from: start, offset: line.length),
+                  let range = tv.textRange(from: start, to: end) else { return }
+            let sel = tv.selectedRange
+            let delta = (text as NSString).length - line.length
+            applying = true
+            tv.replace(range, withText: text)
+            applying = false
+            textViewDidChange(tv)
+            tv.selectedRange = NSRange(location: sel.location >= line.upperBound ? max(0, sel.location + delta) : sel.location, length: 0)
+        }
+
+        /// 设置或去掉光标所在待办（或 lineStart 那一行）的日期；不是待办的行先变成待办
+        func setTaskDate(_ field: NoteTodo.DateField, _ value: String?, line lineStart: Int? = nil) {
+            guard let tv = textView else { return }
+            let ns = tv.text as NSString
+            let line = ns.lineRange(for: NSRange(location: min(lineStart ?? tv.selectedRange.location, ns.length), length: 0))
+            var raw = ns.substring(with: line)
+            let nl = raw.hasSuffix("\n") ? "\n" : ""
+            if !nl.isEmpty { raw.removeLast() }
+            if NoteTodo.parseLine(raw) == nil {
+                guard value != nil else { return }
+                // 普通列表项、空行、一段文字：变成待办
+                let body = raw.replacingOccurrences(of: #"^(\s*)(?:[-*+]|\d+[.)])\s+"#, with: "$1", options: .regularExpression)
+                let indent = String(body.prefix { $0 == " " || $0 == "\t" })
+                raw = indent + "- [ ] " + body.dropFirst(indent.count)
+            }
+            replaceLine(line, with: NoteTodo.setDate(raw, field, value) + nl)
+        }
+
+        /// 弹出日期选择：选好写回那一行；「去掉」删除这个日期
+        func pickDate(_ field: NoteTodo.DateField, current: String?, line: Int? = nil) {
+            guard let tv = textView else { return }
+            let vc = TaskDatePickerController(title: (NoteTodo.fieldName[field] ?? "到期") + "日期",
+                                              date: current.flatMap { NoteTodo.localDate($0) } ?? Date(),
+                                              canClear: current != nil) { [weak self] picked in
+                self?.setTaskDate(field, picked.map { NoteTodo.today($0) }, line: line)
+            }
+            var top = tv.window?.rootViewController
+            while let next = top?.presentedViewController { top = next }
+            top?.present(vc, animated: true)
+        }
+
+        /// 工具条「到期日」：光标所在待办已经有到期日就改，没有就加
+        func pickDueForCurrentLine() {
+            guard let tv = textView else { return }
+            let ns = tv.text as NSString
+            let line = ns.lineRange(for: NSRange(location: min(tv.selectedRange.location, ns.length), length: 0))
+            let current = NoteTodo.parseLine(ns.substring(with: line).trimmingCharacters(in: .newlines))?.due
+            pickDate(.due, current: current, line: line.location)
         }
 
         // MARK: 编辑命令
@@ -1357,6 +1457,7 @@ struct NoteTextEditor: UIViewRepresentable {
                 ("italic", "斜体", { [weak self] in self?.wrap("*", "*") }),
                 ("list.bullet", "列表", { [weak self] in self?.linePrefix("- ") }),
                 ("checklist", "待办", { [weak self] in self?.linePrefix("- [ ] ") }),
+                ("calendar.badge.clock", "到期日", { [weak self] in self?.pickDueForCurrentLine() }),
                 ("link", "链接笔记", { [weak self] in self?.wrap("[[", "]]") }),
                 ("tag", "标签", { [weak self] in self?.insert("#") }),
                 ("photo", "插入图片", { [weak self] in self?.parent.onPickImage() }),
@@ -1421,6 +1522,7 @@ struct NoteTextEditor: UIViewRepresentable {
                 }
             }
             suggestBar.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            if query == nil, subQuery == nil, tv.isFirstResponder, showTodoSuggestions(before) { return }
             if let sq = subQuery { showSubSuggestions(sq.target, sq.sub); return }
             guard let query else { setSuggestHidden(true); return }
             let names = parent.names()
@@ -1437,6 +1539,28 @@ struct NoteTextEditor: UIViewRepresentable {
                 suggestBar.addArrangedSubview(b)
             }
             setSuggestHidden(false)
+        }
+
+        /// 待办行里输入「@明天」「@周五」「@高」：显示日期、优先级、重复的补全
+        private func showTodoSuggestions(_ before: String) -> Bool {
+            guard NoteTodo.parseLine(before) != nil,
+                  let at = before.range(of: "@", options: .backwards) else { return false }
+            let q = String(before[at.upperBound...])
+            guard q.count <= 8, !q.contains(" "), at.lowerBound == before.startIndex || before[before.index(before: at.lowerBound)].isWhitespace else { return false }
+            let items = NoteTodo.suggestions(q, today: NoteTodo.today())
+            guard !items.isEmpty else { return false }
+            let n = (q as NSString).length + 1
+            for s in items {
+                suggestBar.addArrangedSubview(chip(s.label, subtitle: s.detail == s.label ? nil : s.detail) { [weak self] in
+                    guard let self, let tv = self.textView else { return }
+                    let loc = tv.selectedRange.location
+                    tv.textStorage.replaceCharacters(in: NSRange(location: loc - n, length: n), with: s.insert)
+                    tv.selectedRange = NSRange(location: loc - n + (s.insert as NSString).length, length: 0)
+                    self.textViewDidChange(tv)
+                })
+            }
+            setSuggestHidden(false)
+            return true
         }
 
         private func chip(_ title: String, subtitle: String? = nil, _ run: @escaping () -> Void) -> UIButton {

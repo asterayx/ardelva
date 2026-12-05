@@ -232,9 +232,21 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 
 笔记有变化时服务端通过 WebSocket 发 `{"type":"notes_changed","notesSeq":N}`（不持久化，不带 `seq`），客户端收到后用 `since` 增量拉取。
 
-模板和日记：`POST /api/notes/seed-templates` 第一次调用时在模板文件夹里放进 5 个默认模板（日记、会议记录、读书笔记、项目、周回顾），返回 `{ seeded: [路径] }`；每个用户只放一次，模板文件夹已经有内容或删掉后不再补。设置在用户配置的 `settings` 里：`notesTemplateFolder`（默认「模板」）、`notesDailyFolder`（默认「日记」，空字符串为最外层）、`notesDailyFormat`（默认 `YYYY-MM-DD`，可以带 `/` 分文件夹）、`notesDailyTemplate`（默认「日记」）。模板变量、日期格式、插入时合并属性的规则见 `src/notes/template.ts`，用例 `test/fixtures/note-template.json`（iOS 对照同一组）。
+模板和日记：`POST /api/notes/seed-templates` 在模板文件夹里放进默认模板（日记、待办、会议记录、读书笔记、项目、周回顾），返回 `{ seeded: [路径] }`；服务器记着放过哪些名字，每个只放一次（删掉后不再补，以后新加的默认模板会补放一次）。设置在用户配置的 `settings` 里：`notesTemplateFolder`（默认「模板」）、`notesDailyFolder`（默认「日记」，空字符串为最外层）、`notesDailyFormat`（默认 `YYYY-MM-DD`，可以带 `/` 分文件夹）、`notesDailyTemplate`（默认「日记」）。模板变量、日期格式、插入时合并属性的规则见 `src/notes/template.ts`，用例 `test/fixtures/note-template.json`（iOS 对照同一组）。
 
 属性（frontmatter）的解析和写回规则见 `src/notes/properties.ts`，用例 `test/fixtures/note-properties.json`：只支持一层的键值和列表，类型按值推断（文字、列表、数字、勾选、日期、日期时间），没改过的属性按原文写回。
+
+待办：写法和 Obsidian Tasks 一样，`- [ ] 交报价单 ⏫ 🔁 every week ⏳ 2026-12-08 📅 2026-12-10`（📅 到期、⏳ 计划、🛫 开始、✅ 完成、➕ 创建、❌ 取消；优先级 🔺⏫🔼🔽⏬；🔁 重复规则 every day / every 2 weeks / every week on Monday, Friday / every weekday / every month on the 15th / every month on the last / every year，末尾 `when done` 从完成那天算，也认中文「每周一、五」「每月最后一天」「工作日」「完成后」）。勾选时加 `✅ 今天`；有 🔁 的在上面一行生成下一次（各日期按规则一起顺延，块 ID 留在原来那条）。笔记里的 ` ```tasks ` 代码块是查询（每行一个条件：`not done`、`done`、`due|scheduled|starts [on|before|after|on or before|on or after] today|tomorrow|2026-12-10`、`due this week|next week`、`no due date`、`has due date`、`path includes …`、`tag includes …`、`description includes …`、`priority is [above|below] high`、`limit 10`、`sort by due|priority|path`），各端显示查询结果。规则见 `src/notes/todo.ts`，用例 `test/fixtures/note-todo.json`（iOS 对照同一组）。
+
+| 方法 路径 | 说明 |
+| --- | --- |
+| `GET /api/notes/tasks` | `{ today, tasks: [待办] }`，全部笔记里没完成的待办（模板文件夹除外）；`?all=1` 也包括完成和取消的。每条：`noteId, path, rev, line`（从 0 开始）`, raw, status, done, cancelled, text, due, scheduled, start, doneDate, created, cancelledDate, priority, recurrence, blockId, tags` |
+| `POST /api/notes/tasks/toggle` | `{ id: 笔记 ID, line, raw }` 勾选 / 取消勾选（`raw` 是那一行原文，行号挪了按原文找，找不到返回 409），返回保存结果 |
+| `POST /api/notes/tasks/date` | `{ id, line, raw, field: "due"|"scheduled"|"start", value: "2026-12-10" 或 null }` 设置或去掉日期 |
+| `GET / POST / DELETE /api/notes/tasks/feed` | 日历订阅地址 `{ url }`：GET 查看（没生成为 null），POST 生成或重新生成（旧地址立即失效），DELETE 停用 |
+| `GET /api/cal/<id>/<令牌>.ics` | 订阅地址本身，不需要登录（凭令牌）：有到期日、没完成的待办作为全天事件（iCalendar），UID 按笔记和描述生成，改到期日不会变成新事件 |
+
+助理的待办工具：`note_tasks`（按 已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期 分组列出，或传 `query` 按上面的查询语法查）直接执行；`note_task_update`（勾选或改日期，行号从 1 开始）需要用户确认。
 
 表格公式：表格单元格以 `=` 开头时是公式，文件里只存公式，各端显示时计算。地址和 Excel 一样（表头是第 1 行，分隔行不算），支持 `A1`、`$A$1`、`A2:B5`、整列 `B:B`（不含公式所在格），运算 `+ - * / ^ % &` 和比较，函数 SUM AVERAGE MIN MAX COUNT COUNTA ROUND ABS INT MOD POWER SQRT IF AND OR NOT IFERROR SUMIF COUNTIF AVERAGEIF CONCAT LEN UPPER LOWER TODAY；错误值 `#DIV/0!` `#REF!` `#NAME?` `#VALUE!` `#CYCLE!` `#ERROR!`。规则见 `src/notes/formula.ts`，用例 `test/fixtures/table-formula.json`。进知识库时按计算结果建索引，`note_read` 在原文后附上计算结果。
 

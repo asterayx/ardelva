@@ -8,6 +8,8 @@ enum NotesRoute: Hashable {
     case note(String)
     /// 标签浏览：nil 为全部标签，否则是这个标签下的笔记
     case tags(String?)
+    /// 全部待办
+    case todos
 }
 
 struct NotesHomeView: View {
@@ -22,12 +24,22 @@ struct NotesHomeView: View {
                     case .folder(let f): NotesFolderView(folder: f, path: $path)
                     case .note(let p): NoteDetailView(path: p, nav: $path)
                     case .tags(let t): TagsView(tag: t, path: $path)
+                    case .todos: TodosView(path: $path)
                     }
                 }
         }
         .onChange(of: notes.openPath) {
             if let p = notes.openPath { path = [.note(p)]; notes.openPath = nil }
         }
+        // 笔记变了：重排待办的到期提醒（没打开提醒时什么都不做）
+        .onChange(of: notes.items) { rescheduleReminders() }
+        .onAppear { rescheduleReminders() }
+    }
+
+    @Environment(AppStore.self) private var store
+    private func rescheduleReminders() {
+        guard UserDefaults.standard.bool(forKey: TodoReminders.enabledKey) else { return }
+        TodoReminders.reschedule(notes.allTasks(excluding: NoteTemplates.settings(store.settings).templateFolder))
     }
 }
 
@@ -121,12 +133,17 @@ struct NotesFolderView: View {
                     .accessibilityLabel("今天的日记")
             }
             ToolbarItem(placement: .topBarTrailing) {
+                Button { path.append(.todos) } label: { Image(systemName: "checklist") }
+                    .accessibilityLabel("待办")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("新建笔记", systemImage: "square.and.pencil") { newNote() }
                     Button("用模板新建…", systemImage: "doc.on.doc") { pickTemplate = true }
                     Button("新建文件夹", systemImage: "folder.badge.plus") { prompt = NamePrompt(kind: .folder) }
                     Divider()
                     Button("浏览标签", systemImage: "number") { path.append(.tags(nil)) }
+                    Button("全部待办", systemImage: "checklist") { path.append(.todos) }
                     Button("笔记设置", systemImage: "gearshape") { showSettings = true }
                 } label: { Image(systemName: "plus") }
                 .accessibilityLabel("新建")
@@ -291,7 +308,8 @@ struct NoteDetailView: View {
         Group {
             if reading {
                 ScrollView {
-                    MarkdownView(Self.readable(text, imageURL: imageURL, embed: embedContent))
+                    MarkdownView(Self.readable(TodoQueryRender.expand(text) { notes.allTasks(excluding: NoteTemplates.settings(store.settings).templateFolder) },
+                                               imageURL: imageURL, embed: embedContent))
                         .padding(.horizontal, 20)
                         .padding(.vertical, 16)
                 }
@@ -413,6 +431,10 @@ struct NoteDetailView: View {
             if let c = notes.pendingCursor.removeValue(forKey: path) {
                 reading = false
                 jump = NoteJump(target: .cursor(c), n: (jump?.n ?? 0) + 1)
+            }
+            if let o = notes.pendingOffset.removeValue(forKey: path) {
+                reading = false
+                jump = NoteJump(target: .offset(o), n: (jump?.n ?? 0) + 1)
             }
             guard !loaded else { return }
             text = notes.read(path)

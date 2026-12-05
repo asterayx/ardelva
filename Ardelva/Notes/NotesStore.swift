@@ -194,11 +194,14 @@ final class NotesStore {
 
     /// 新建笔记后光标放到哪里（按路径，打开时取走）
     @ObservationIgnored var pendingCursor: [String: Int] = [:]
+    /// 打开后滚到哪里（UTF-16 偏移；从待办列表打开时用）
+    @ObservationIgnored var pendingOffset: [String: Int] = [:]
 
-    /// 第一次用时放进默认模板：云端模式由服务器放（只放一次，同步下来）；本机模式在模板文件夹不存在时放
+    /// 放进默认模板：云端模式由服务器放（服务器记着放过哪些，新加的默认模板会补上一次）；本机模式记着放过的名字，
+    /// 第一次用时模板文件夹已经存在就不放（用户有自己的模板）
     func seedTemplatesIfNeeded(_ s: NoteTemplates.Settings) async {
         if let cloud, cloud.isActive, let api = cloud.api {
-            let key = "notes.templatesSeeded." + api.base
+            let key = "notes.templatesSeeded.v2." + api.base
             guard !UserDefaults.standard.bool(forKey: key) else { return }
             await sync()
             do {
@@ -208,15 +211,68 @@ final class NotesStore {
             } catch {}
             return
         }
-        let key = "notes.templatesSeeded.local"
-        guard !UserDefaults.standard.bool(forKey: key) else { return }
-        UserDefaults.standard.set(true, forKey: key)
-        let folder = NotePaths.key(s.templateFolder)
-        guard !items.contains(where: { NotePaths.key($0.path) == folder || NotePaths.key($0.path).hasPrefix(folder + "/") }) else { return }
-        for t in NoteTemplates.defaults {
+        let namesKey = "notes.templatesSeededNames.local"
+        let all = NoteTemplates.defaults.map(\.name)
+        var seeded = UserDefaults.standard.stringArray(forKey: namesKey)
+        if seeded == nil, UserDefaults.standard.bool(forKey: "notes.templatesSeeded.local") {
+            seeded = ["日记", "会议记录", "读书笔记", "项目", "周回顾"] // 旧版放过的
+        }
+        if seeded == nil {
+            let folder = NotePaths.key(s.templateFolder)
+            if items.contains(where: { NotePaths.key($0.path) == folder || NotePaths.key($0.path).hasPrefix(folder + "/") }) {
+                UserDefaults.standard.set(all, forKey: namesKey)
+                return
+            }
+        }
+        let done = Set(seeded ?? [])
+        guard all.contains(where: { !done.contains($0) }) else { return }
+        for t in NoteTemplates.defaults where !done.contains(t.name) {
             let p = NoteTemplates.templatePath(s, t.name)
             if !exists(p) { try? write(p, t.content, sync: false) }
         }
+        UserDefaults.standard.set(all, forKey: namesKey)
+    }
+
+    // MARK: 待办
+
+    @ObservationIgnored private var taskCache: [String: (Date, [NoteTodo.Task])] = [:]
+
+    /// 全部笔记里的待办（模板文件夹除外），按修改时间缓存
+    func allTasks(excluding templateFolder: String) -> [NoteTodo.Task] {
+        let prefix = NotePaths.key(templateFolder) + "/"
+        var out: [NoteTodo.Task] = []
+        for it in items where it.isMarkdown && !NotePaths.key(it.path).hasPrefix(prefix) {
+            let list: [NoteTodo.Task]
+            if let c = taskCache[it.path], c.0 == it.modified { list = c.1 } else {
+                list = NoteTodo.parse(read(it.path)).map { var t = $0; t.path = it.path; return t }
+                taskCache[it.path] = (it.modified, list)
+            }
+            out += list
+        }
+        return out
+    }
+
+    /// 找到这条待办现在在哪一行：行号对得上就用，挪了就按原文找；找不到说明在别处改过了
+    private func taskLine(_ text: String, _ t: NoteTodo.Task) throws -> Int {
+        let lines = text.components(separatedBy: "\n").map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
+        if t.line < lines.count, lines[t.line] == t.raw { return t.line }
+        if let i = lines.firstIndex(of: t.raw) { return i }
+        throw NotesError.taskMoved
+    }
+
+    /// 勾选 / 取消勾选（重复的在上面生成下一次）
+    func toggleTask(_ t: NoteTodo.Task) throws {
+        let text = read(t.path)
+        guard let r = NoteTodo.toggle(text, line: try taskLine(text, t), today: NoteTodo.today()) else { throw NotesError.taskMoved }
+        try write(t.path, r.text)
+        bump(t.path)
+    }
+
+    func setTaskDate(_ t: NoteTodo.Task, _ field: NoteTodo.DateField, _ value: String?) throws {
+        let text = read(t.path)
+        guard let r = NoteTodo.setDateInNote(text, line: try taskLine(text, t), field, value) else { throw NotesError.taskMoved }
+        try write(t.path, r)
+        bump(t.path)
     }
 
     /// 给另一篇笔记第 line 行所在的段落加上块 ID（[[笔记#^ 补全时用）
@@ -639,8 +695,10 @@ final class NotesStore {
 enum NotesError: LocalizedError {
     case badPath
     case exists(String)
+    case taskMoved
     var errorDescription: String? {
         switch self {
+        case .taskMoved: return "这条待办在别处被改过了，刷新后再试"
         case .badPath: return "名字不合法：不能以 . 开头，不能包含 / \\ : * ? \" < > | 等字符"
         case .exists(let p): return "「\(NotePaths.fileName(p))」已经存在"
         }
