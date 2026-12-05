@@ -33,6 +33,7 @@ export function useNoteSettings(): [NoteSettings, (patch: Partial<NoteSettings>)
     if (patch.dailyTemplate !== undefined) p.notesDailyTemplate = patch.dailyTemplate;
     if (patch.meetingFolder !== undefined) p.notesMeetingFolder = patch.meetingFolder;
     if (patch.audioRetention !== undefined) p.meetingAudioRetention = patch.audioRetention;
+    if (patch.trashDays !== undefined) p.notesTrashDays = patch.trashDays;
     const r = await API.configOps([{ op: "settings", patch: p }]);
     cached = noteSettings(r.config.settings);
     listeners.forEach((f) => f(cached!));
@@ -125,6 +126,14 @@ export function NoteSettingsModal({ onClose }: { onClose: () => void }) {
             <option value={7}>保留 7 天</option>
             <option value={30}>保留 30 天</option>
             <option value={-1}>永久保留</option>
+          </select>
+        </label>
+        <label>回收站保留
+          <select className="input" value={form.trashDays} onChange={(e) => setForm({ ...form, trashDays: Number(e.target.value) })}>
+            <option value={7}>7 天</option>
+            <option value={30}>30 天</option>
+            <option value={90}>90 天</option>
+            <option value={-1}>一直保留，直到清空</option>
           </select>
         </label>
       </div>

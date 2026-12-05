@@ -1,9 +1,9 @@
 // 网页端的笔记库：清单按 seq 增量同步（收到 notes_changed 就拉一次），内容按需读取。
 import { create } from "zustand";
 import { api, auth, APIError } from "./api";
-import type { NoteMeta, SaveResult } from "../../src/notes/types";
+import type { NoteMeta, SaveResult, TrashEntry } from "../../src/notes/types";
 
-export type { NoteMeta, SaveResult };
+export type { NoteMeta, SaveResult, TrashEntry };
 
 interface NotesState {
   /// id → 笔记（不含已删除）
@@ -79,6 +79,16 @@ export const NotesAPI = {
     useNotes.getState().apply(r.deleted);
     return r;
   },
+  /// 回收站
+  trash: () => api<{ days: number; entries: TrashEntry[] }>("GET", "/notes/trash"),
+  trashFile: (id: string) => api<{ path: string; content: string }>("GET", `/notes/trash/file?${q({ id })}`),
+  restore: async (ids: string[]) => {
+    const r = await api<{ restored: NoteMeta[] }>("POST", "/notes/trash/restore", { ids });
+    useNotes.getState().apply(r.restored);
+    return r.restored;
+  },
+  purge: (ids: string[]) => api<{ purged: number }>("POST", "/notes/trash/purge", { ids }),
+  emptyTrash: () => api<{ purged: number }>("DELETE", "/notes/trash"),
   mkdir: async (path: string) => {
     const r = await api<{ note: NoteMeta }>("POST", "/notes/dir", { path });
     useNotes.getState().apply([r.note]);

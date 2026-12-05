@@ -7,7 +7,7 @@ import {
 } from "../src/notes/paths";
 import { NotesService, type NotesDeps } from "../src/notes/index";
 import { fakeSql } from "./memory-helpers";
-import { DEFAULT_TEMPLATES, OLD_DAILY_TEMPLATES, OLD_TEMPLATES, RENAMED_TEMPLATES } from "../src/notes/template";
+import { DEFAULT_TEMPLATES, OLD_DAILY_TEMPLATES, OLD_TEMPLATES, RENAMED_TEMPLATES, noteSettings } from "../src/notes/template";
 
 test("diffLines：随机输入应用改动后等于目标", () => {
   const apply = (a: string[], hs: { start: number; end: number; lines: string[] }[]) => {
@@ -82,19 +82,22 @@ function fakeBucket() {
       put: async (k: string, data: Uint8Array, o?: { httpMetadata?: { contentType?: string } }) => { m.set(k, { data, type: o?.httpMetadata?.contentType ?? "" }); },
       get: async (k: string) => {
         const v = m.get(k);
-        return v ? { body: new Blob([v.data as BlobPart]).stream(), httpMetadata: { contentType: v.type } } : null;
+        return v ? {
+          body: new Blob([v.data as BlobPart]).stream(), httpMetadata: { contentType: v.type },
+          arrayBuffer: async () => v.data.slice().buffer, text: async () => new TextDecoder().decode(v.data),
+        } : null;
       },
-      delete: async (k: string) => { m.delete(k); },
+      delete: async (k: string | string[]) => { for (const x of Array.isArray(k) ? k : [k]) m.delete(x); },
     } as unknown as R2Bucket,
   };
 }
 
-function service(over: Partial<NotesDeps> = {}) {
+function service(over: Partial<NotesDeps> = {}, sql = fakeSql()) {
   const b = fakeBucket();
   const events: number[] = [];
   const indexed: string[] = [];
   const s = new NotesService({
-    sql: fakeSql(), bucket: b.bucket, blobPrefix: () => "u/U/notes/",
+    sql, bucket: b.bucket, blobPrefix: () => "u/U/notes/",
     changed: (seq) => events.push(seq),
     index: async (id) => { indexed.push(id); },
     unindex: () => undefined,
@@ -504,4 +507,162 @@ test("首页打开今天的手帐：没有就按日记模板新建，有就直�
   assert.match(s.read({ id: a.note.id }).content!, /^---\ntype: 手帐\n/);
   const b = await call();
   assert.equal(b.note.id, a.note.id);
+});
+
+test("回收站：删除放进回收站，文件夹算一项；恢复用原来的 id（位置被占就改名）；彻底删除、清空、过期", async () => {
+  const sql = fakeSql();
+  let days = 30;
+  const { s, b } = service({ settings: () => noteSettings({ notesTrashDays: days }) }, sql);
+  const a = await s.saveMd({ path: "客户/华东/需求.md", content: "# 需求\n50 套", baseRev: 0 }, null);
+  const f = await s.saveBlob("客户/华东/规格.pdf", new Uint8Array([1, 2, 3]), "application/pdf", null);
+  const solo = await s.saveMd({ path: "随手.md", content: "一条", baseRev: 0 }, null);
+  s.mkdir("客户", null);
+  assert.equal(b.m.size, 1);
+
+  await s.remove({ id: solo.note.id }, null, "网页");
+  const dir = await s.remove({ path: "客户" }, null, "网页");
+  assert.ok(dir.every((n) => n.deleted));
+  assert.equal(b.m.size, 1, "附件文件留在回收站里");
+  let t = s.trash();
+  assert.equal(t.days, 30);
+  assert.deepEqual(t.entries.map((e) => [e.path, e.kind, e.count]), [["客户", "dir", 2], ["随手.md", "md", 1]]);
+  assert.ok(t.entries[0].expiresAt! > Date.now() + 29 * 86_400_000);
+  assert.equal(s.trashContent(solo.note.id).content, "一条");
+
+  // 原位置被占用：恢复成「随手 (恢复).md」，id 不变，内容回来
+  const taken = await s.saveMd({ path: "随手.md", content: "新的", baseRev: 0 }, null);
+  const r1 = await s.restore([t.entries[1].id], null);
+  assert.equal(r1.restored[0].id, solo.note.id);
+  assert.equal(r1.restored[0].path, "随手 (恢复).md");
+  assert.equal(r1.restored[0].deleted, false);
+  assert.equal(s.read({ id: solo.note.id }).content, "一条");
+  assert.equal(s.read({ id: taken.note.id }).content, "新的");
+  // 增量清单里是同一个 id 复活（各端按普通更新下载）
+  assert.ok(s.changes(0).changes.some((c) => c.id === solo.note.id && !c.deleted && c.rev > solo.note.rev));
+
+  // 整个文件夹恢复：附件文件也回来
+  const r2 = await s.restore([t.entries[0].id], null);
+  assert.deepEqual(r2.restored.map((n) => n.path).sort(), ["客户", "客户/华东/规格.pdf", "客户/华东/需求.md"]);
+  assert.equal(s.read({ id: a.note.id }).content, "# 需求\n50 套");
+  const fr = s.read({ id: f.id });
+  assert.ok(fr.blobKey && b.m.has(fr.blobKey));
+  assert.equal(s.trash().entries.length, 0);
+
+  // 手机上一个个删掉文件、再删文件夹：回收站里算一项
+  await s.remove({ id: f.id }, null, "iPhone");
+  await s.remove({ id: a.note.id }, null, "iPhone");
+  await s.remove({ path: "客户" }, null, "iPhone");
+  t = s.trash();
+  assert.deepEqual(t.entries.map((e) => [e.path, e.count]), [["客户", 2]]);
+  // 只由路径隐含的文件夹（没有自己的条目）：回收站里显示成文件夹
+  await s.saveMd({ path: "归档/2025/总结.md", content: "总结", baseRev: 0 }, null);
+  await s.saveBlob("归档/2025/合影.png", new Uint8Array([1]), "image/png", null);
+  await s.remove({ path: "归档" });
+  assert.deepEqual(s.trash().entries.map((e) => [e.path, e.kind, e.count]), [["归档", "dir", 2], ["客户", "dir", 2]]);
+  await s.purge([s.trash().entries[0].id]);
+
+  // 彻底删除：附件文件和历史版本都删掉
+  await s.purge([t.entries[0].id]);
+  assert.equal(s.trash().entries.length, 0);
+  assert.equal(b.m.size, 0);
+  assert.deepEqual(s.revisions(a.note.id), []);
+
+  // 过期自动删除；清空
+  const x = await s.saveMd({ path: "旧.md", content: "旧", baseRev: 0 }, null);
+  const y = await s.saveMd({ path: "新.md", content: "新", baseRev: 0 }, null);
+  await s.remove({ id: x.note.id });
+  await s.remove({ id: y.note.id });
+  sql.exec("UPDATE note_trash SET deleted_at = ? WHERE id = ?", Date.now() - 8 * 86_400_000, x.note.id);
+  days = 7;
+  assert.equal(await s.purgeExpired(), 1);
+  assert.deepEqual(s.trash().entries.map((e) => e.path), ["新.md"]);
+  days = -1;
+  assert.equal(s.trash().entries[0].expiresAt, null);
+  assert.equal(await s.purgeExpired(), 0);
+  await s.purge();
+  assert.equal(s.trash().entries.length, 0);
+
+  // 别处用同一个 id 写回来：回收站里那条作废
+  const z = await s.saveMd({ path: "z.md", content: "z", baseRev: 0 }, null);
+  await s.remove({ id: z.note.id });
+  await s.saveMd({ id: z.note.id, path: "z.md", content: "z2", baseRev: 0 }, null);
+  assert.equal(s.trash().entries.length, 0);
+});
+
+test("回收站 HTTP 接口；删除工具说明进回收站", async () => {
+  const { s } = service();
+  const call = async (method: string, path: string, body?: unknown) => {
+    const url = new URL("http://x/api" + path);
+    const res = await s.handleHTTP(new Request(url, { method, body: body === undefined ? undefined : JSON.stringify(body) }), url.pathname.replace(/^\/api/, "").split("/").filter(Boolean).map(decodeURIComponent), url, "网页");
+    return { status: res.status, body: await res.json() as any };
+  };
+  const a = await s.saveMd({ path: "a.md", content: "甲", baseRev: 0 }, null);
+  await call("DELETE", `/notes/file?id=${a.note.id}`);
+  let r = await call("GET", "/notes/trash");
+  assert.equal(r.body.entries.length, 1);
+  const id = r.body.entries[0].id;
+  r = await call("GET", `/notes/trash/file?id=${a.note.id}`);
+  assert.equal(r.body.content, "甲");
+  r = await call("POST", "/notes/trash/restore", { ids: [id] });
+  assert.equal(r.body.restored[0].path, "a.md");
+  await call("DELETE", `/notes/file?id=${a.note.id}`);
+  r = await call("DELETE", "/notes/trash");
+  assert.equal(r.body.purged, 1);
+  assert.equal((await call("GET", "/notes/trash")).body.entries.length, 0);
+  const del = s.tools().find((t) => t.name === "note_delete")!;
+  await s.saveMd({ path: "b.md", content: "乙", baseRev: 0 }, null);
+  assert.match((await del.run!({ path: "b.md" }, {} as never)).text, /回收站/);
+});
+
+test("附件作为助理输入：解析一次缓存、note_read 读文字、勾选的附件随消息发、PDF 进知识库", async () => {
+  let calls = 0;
+  const holder: { b?: ReturnType<typeof fakeBucket> } = {};
+  const indexedText: Record<string, string> = {};
+  const { s, b } = service({
+    extract: async (data, filename, type) => {
+      calls++;
+      if (type.startsWith("image/")) return { id: "X" + calls, kind: "image", filename, mimeType: type, fileKey: "u/U/notes-x/img" };
+      const textKey = `u/U/notes-x/${calls}/${filename}.txt`;
+      await holder.b!.bucket.put(textKey, new TextEncoder().encode(`规格：${data.length} 项，交期 30 天`) as never);
+      return { id: "X" + calls, kind: "pdf", filename, mimeType: "application/pdf", fileKey: `u/U/notes-x/${calls}/${filename}`, textKey, summary: "PDF · 1 页" };
+    },
+    index: async (id, path, text) => { indexedText[path] = text; },
+  });
+  holder.b = b;
+  const pdf = await s.saveBlob("客户/规格.pdf", new Uint8Array([1, 2, 3]), "application/pdf", null);
+  const img = await s.saveBlob("客户/现场.jpg", new Uint8Array([9]), "image/jpeg", null);
+  const a = await s.saveMd({ path: "客户/需求.md", content: "见 ![[规格.pdf]] 和 ![[现场.jpg]]", baseRev: 0 }, null);
+
+  const read = s.tools().find((t) => t.name === "note_read")!;
+  const out = await read.run!({ path: "客户/规格.pdf" }, {} as never);
+  assert.match(out.text, /附件 · PDF · 1 页/);
+  assert.match(out.text, /规格：3 项，交期 30 天/);
+  await read.run!({ path: "客户/规格.pdf" }, {} as never);
+  assert.equal(calls, 1, "同一内容只解析一次");
+  assert.match((await read.run!({ path: "客户/现场.jpg" }, {} as never)).text, /图片，工具看不到/);
+
+  // 侧栏：没勾选的附件提示可以用 note_read；勾选的随消息发
+  const ctx = { note: { id: a.note.id, path: a.note.path }, files: [pdf.id] };
+  const text = s.contextFor(ctx, []);
+  assert.match(text, /引用的附件：「客户\/现场\.jpg」/);
+  assert.doesNotMatch(text, /引用的附件：[^\n]*规格\.pdf/);
+  assert.match(text, /选作输入/);
+  const f = await s.filesFor({ ...ctx, files: [pdf.id, img.id, "NOPE"] });
+  assert.deepEqual(f.attachments.map((x) => x.kind), ["pdf", "image"]);
+  assert.equal(f.attachments[0].filename, "规格.pdf");
+  assert.equal(f.errors.length, 1);
+  // 看的就是附件
+  assert.match(s.contextFor({ note: { id: pdf.id, path: pdf.path } }, []), /用户正在看附件「客户\/规格\.pdf」（3 字节）。需要它的内容时用 note_read/);
+
+  // 换了内容重新解析，旧的解析结果删掉
+  const oldKey = (await s.extracted(s.find({ id: pdf.id })!)).textKey!;
+  await s.saveBlob("客户/规格.pdf", new Uint8Array([1, 2, 3, 4]), "application/pdf", null);
+  assert.match((await read.run!({ path: "客户/规格.pdf" }, {} as never)).text, /规格：4 项/);
+  assert.ok(!b.m.has(oldKey));
+
+  // 进知识库：PDF 进，图片不进
+  await s.flushIndex();
+  assert.match(indexedText["客户/规格.pdf"] ?? "", /附件「客户\/规格\.pdf」\n\n规格：4 项/);
+  assert.equal(indexedText["客户/现场.jpg"], undefined);
+  assert.match(indexedText["客户/需求.md"] ?? "", /规格/);
 });

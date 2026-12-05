@@ -18,6 +18,9 @@ export interface DateParts { year: number; month: number; day: number; hour: num
 export const DEFAULT_MEETING_FOLDER = "会议";
 /// 会议录音保留几天：0 = 转写完就删，-1 = 永久
 export const AUDIO_RETENTION_CHOICES = [0, 7, 30, -1] as const;
+/// 回收站保留天数（-1 = 一直保留，直到手动清空）
+export const TRASH_DAYS_CHOICES = [7, 30, 90, -1] as const;
+export const DEFAULT_TRASH_DAYS = 30;
 
 export interface NoteSettings {
   templateFolder: string; dailyFolder: string; dailyFormat: string; dailyTemplate: string;
@@ -25,12 +28,14 @@ export interface NoteSettings {
   meetingFolder: string;
   /// 会议录音保留天数：0 = 转写完就删，-1 = 永久
   audioRetention: number;
+  /// 删除的笔记在回收站里保留几天（-1 = 一直保留）
+  trashDays: number;
 }
 
 /// 用户设置（AppSettings 里的 notes* 字段）→ 带默认值的笔记设置
 export function noteSettings(s: {
   notesTemplateFolder?: string | null; notesDailyFolder?: string | null; notesDailyFormat?: string | null; notesDailyTemplate?: string | null;
-  notesMeetingFolder?: string | null; meetingAudioRetention?: number | null;
+  notesMeetingFolder?: string | null; meetingAudioRetention?: number | null; notesTrashDays?: number | null;
 } | null | undefined): NoteSettings {
   const clean = (v: string | null | undefined, d: string) => (v ?? "").trim().replace(/^\/+|\/+$/g, "") || d;
   return {
@@ -40,6 +45,7 @@ export function noteSettings(s: {
     dailyTemplate: clean(s?.notesDailyTemplate, DEFAULT_DAILY_TEMPLATE),
     meetingFolder: clean(s?.notesMeetingFolder, DEFAULT_MEETING_FOLDER),
     audioRetention: (AUDIO_RETENTION_CHOICES as readonly number[]).includes(Number(s?.meetingAudioRetention)) ? Number(s?.meetingAudioRetention) : 0,
+    trashDays: (TRASH_DAYS_CHOICES as readonly number[]).includes(Number(s?.notesTrashDays)) ? Number(s?.notesTrashDays) : DEFAULT_TRASH_DAYS,
   };
 }
 

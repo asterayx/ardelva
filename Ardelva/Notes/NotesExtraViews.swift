@@ -291,6 +291,7 @@ struct NoteSettingsSheet: View {
     @State private var dailyTemplate = ""
     @State private var meetingFolder = ""
     @State private var retention = 0
+    @State private var trashDays = 30
 
     var body: some View {
         NavigationStack {
@@ -316,6 +317,16 @@ struct NoteSettingsSheet: View {
                 } header: { Text("会议笔记") } footer: {
                     Text("转写稿放在「\(meetingFolder.isEmpty ? MeetingAPI.defaultFolder : meetingFolder)/转写」里。录音只用来转写，保留期过后服务器自动删除；转写稿和笔记不受影响。")
                 }
+                Section {
+                    Picker("保留", selection: $trashDays) {
+                        Text("7 天").tag(7)
+                        Text("30 天").tag(30)
+                        Text("90 天").tag(90)
+                        Text("一直保留").tag(-1)
+                    }
+                } header: { Text("回收站") } footer: {
+                    Text("登录云端时，删掉的笔记、附件和文件夹先放进服务器的回收站，保留期内可以恢复（笔记列表右上角的 + 菜单 → 回收站）。")
+                }
             }
             .textInputAutocapitalization(.never)
             .autocorrectionDisabled()
@@ -333,6 +344,7 @@ struct NoteSettingsSheet: View {
                 dailyTemplate = s.notesDailyTemplate ?? ""
                 meetingFolder = s.notesMeetingFolder ?? ""
                 retention = s.meetingAudioRetention ?? 0
+                trashDays = s.notesTrashDays ?? 30
             }
         }
     }
@@ -354,6 +366,7 @@ struct NoteSettingsSheet: View {
         store.settings.notesDailyTemplate = opt(dailyTemplate)
         store.settings.notesMeetingFolder = opt(meetingFolder)
         store.settings.meetingAudioRetention = retention == 0 ? nil : retention
+        store.settings.notesTrashDays = trashDays == 30 ? nil : trashDays
         store.save()
         dismiss()
     }

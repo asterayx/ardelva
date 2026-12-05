@@ -2,7 +2,7 @@
 // 可以选结果放哪（只回答 / 写进这篇 / 新建笔记）；在这里开始的对话关联到这篇笔记，下次打开接着聊。
 import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { Link } from "wouter";
-import { FileText, History, Plus, Sparkles, TextSelect, X } from "lucide-react";
+import { FileText, History, Paperclip, Plus, Sparkles, TextSelect, X } from "lucide-react";
 import { API, type Attachment, type ChatMessage } from "../lib/api";
 import type { MessageContext } from "../../src/protocol";
 import { useStore } from "../lib/store";
@@ -14,7 +14,8 @@ import { useAgentRequest } from "../lib/agentRequest";
 export type AgentOutput = NonNullable<MessageContext["output"]>;
 
 export interface AgentSubject {
-  kind: "note";
+  /// note = Markdown 笔记；file = 笔记库里的附件（PDF、Word、图片等）
+  kind: "note" | "file";
   id: string;
   path: string;
   /// 显示用的名字
@@ -43,9 +44,15 @@ const rememberConv = (subjectId: string, convId: string | undefined) => {
 
 const EMPTY: ChatMessage[] = [];
 
+const FILE_EXAMPLES = ["总结这份文件的要点", "列出里面的关键数字和日期", "整理成一篇笔记"];
 const GENERIC_EXAMPLES = ["总结这篇的要点", "这篇还缺什么？列出要补充的问题", "根据这篇起草一封回复邮件"];
 
-export function AgentPanel({ subject, selection, onClose, onInsert, pageType }: {
+/// 可以一起交给助理的附件
+export interface AgentFile { id: string; path: string; size: number }
+
+const fileName = (p: string) => p.split("/").pop() ?? p;
+
+export function AgentPanel({ subject, selection, onClose, onInsert, pageType, files = [] }: {
   subject: AgentSubject;
   /// 编辑器里当前选中的文字（没有为空）
   selection: string;
@@ -54,7 +61,10 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType }: 
   onInsert?: (text: string) => void;
   /// 这篇的类型（决定快捷指令和结果默认放哪）
   pageType?: PageType | null;
+  /// 这篇引用的附件：点一下勾选，随消息交给助理（服务器解析 PDF、Office、图片后发给模型）
+  files?: AgentFile[];
 }) {
+  const isFile = subject.kind === "file";
   const examples = pageType?.actions.length ? pageType.actions : GENERIC_EXAMPLES;
   const defaultOutput: AgentOutput = pageType?.type ? pageType.output : "answer";
   const conversations = useStore((s) => s.conversations);
@@ -64,6 +74,8 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType }: 
   const [withNote, setWithNote] = useState(true);
   const [withSel, setWithSel] = useState(true);
   const [output, setOutput] = useState<AgentOutput>(defaultOutput);
+  /// 勾选为输入的附件；看的就是附件时默认带上它
+  const [picked, setPicked] = useState<Set<string>>(() => new Set(isFile ? [subject.id] : []));
   const [lightbox, setLightbox] = useState<string | null>(null);
   const messages = useStore((s) => (convId ? s.messages[convId] : undefined));
   const run = useStore((s) => (convId ? s.runs[convId] ?? null : null));
@@ -74,7 +86,8 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType }: 
     setShowList(false);
     setWithNote(true);
     setOutput(defaultOutput);
-  }, [subject.id, defaultOutput]);
+    setPicked(new Set(subject.kind === "file" ? [subject.id] : []));
+  }, [subject.id, subject.kind, defaultOutput]);
   // 选中的文字变了：默认带上
   useEffect(() => { setWithSel(true); }, [selection]);
   useEffect(() => {
@@ -86,10 +99,12 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType }: 
   const send = async (text: string, attachments: Attachment[], effort: ChatMessage["effort"], over?: { selection?: string; output?: AgentOutput }) => {
     const useSel = over?.selection ?? sel;
     const out = over?.output ?? output;
+    const fileIds = [...picked].filter((id) => id === subject.id || files.some((f) => f.id === id));
     const context: MessageContext = {
-      note: withNote || over ? { id: subject.id, path: subject.path } : null,
+      note: withNote || over || isFile ? { id: subject.id, path: subject.path } : null,
       selection: useSel ? useSel.slice(0, 8000) : null,
-      output: withNote || over ? out : out === "new_note" ? "new_note" : "answer",
+      output: isFile ? (out === "new_note" ? "new_note" : "answer") : withNote || over ? out : out === "new_note" ? "new_note" : "answer",
+      files: fileIds.length ? fileIds : null,
     };
     const id = await sendChat({
       id: convId, text, attachments, effort, context,
@@ -97,6 +112,8 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType }: 
       onCreated: (newId) => { setConvId(newId); rememberConv(subject.id, newId); },
     });
     rememberConv(subject.id, id);
+    // 附件已经随这条消息交给助理，留在对话里；后面的消息不再重复发
+    if (fileIds.length) setPicked(new Set());
   };
 
   // 页面里的按钮（随手记的「转成页面」等）请侧栏做的事
@@ -115,18 +132,26 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType }: 
   const quick = messages?.length && pageType?.actions.length ? (
     <div className="agent-quick">{pageType.actions.map((a) => <button key={a} disabled={!!run} onClick={() => void send(a, [], null)}>{a}</button>)}</div>
   ) : null;
-  const chips: ReactNode = (withNote || sel) ? (
+  const toggleFile = (id: string) => setPicked((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
+  const allFiles: AgentFile[] = isFile ? [{ id: subject.id, path: subject.path, size: 0 }] : files;
+  const fileChips = allFiles.map((f) => picked.has(f.id) ? (
+    <span key={f.id} className="agent-chip file" title={`${f.path}（服务器解析后交给助理）`}><Paperclip size={12} />{fileName(f.path)}<button onClick={() => toggleFile(f.id)} aria-label={`不带 ${fileName(f.path)}`}><X size={11} /></button></span>
+  ) : (
+    <button key={f.id} className="agent-chip add" title={`把附件「${f.path}」一起交给助理`} onClick={() => toggleFile(f.id)}><Paperclip size={12} />{fileName(f.path)}</button>
+  ));
+  const chips: ReactNode = isFile ? <div className="agent-chips">{fileChips}</div> : (withNote || sel) ? (
     <div className="agent-chips">
       {withNote && <span className="agent-chip" title={subject.path}><FileText size={13} />{subject.title}<button onClick={() => setWithNote(false)} aria-label="不带这篇笔记"><X size={11} /></button></span>}
       {sel && <span className="agent-chip" title={sel}><TextSelect size={13} />选中的「{selectionLabel(sel, 18)}」<button onClick={() => setWithSel(false)} aria-label="不带选中的文字"><X size={11} /></button></span>}
+      {fileChips}
     </div>
   ) : (
-    <div className="agent-chips"><button className="agent-chip add" onClick={() => setWithNote(true)}><Plus size={12} />带上「{subject.title}」</button></div>
+    <div className="agent-chips"><button className="agent-chip add" onClick={() => setWithNote(true)}><Plus size={12} />带上「{subject.title}」</button>{fileChips}</div>
   );
 
   const outputPicker = (
     <div className="agent-output" role="radiogroup" aria-label="结果放哪">
-      {OUTPUTS.filter((o) => withNote || o.v !== "note").map((o) => (
+      {OUTPUTS.filter((o) => (withNote && !isFile) || o.v !== "note").map((o) => (
         <button key={o.v} role="radio" aria-checked={output === o.v} className={output === o.v ? "on" : ""} title={o.hint} onClick={() => setOutput(o.v)}>{o.label}</button>
       ))}
     </div>
@@ -136,10 +161,12 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType }: 
     <div className="agent-empty">
       <Sparkles size={22} strokeWidth={1.5} />
       {pageType?.type && <span className="agent-type">{pageType.type}{pageType.category ? ` · ${pageType.category}` : ""}</span>}
-      <p>问关于「{subject.title}」的任何事，或者让助理帮你改写、补充、整理。选中一段文字再问，就只针对那一段。</p>
+      <p>{isFile
+        ? `问关于「${subject.title}」的任何事：总结、提取要点、对照笔记写方案。服务器会读出里面的文字（PDF、Word、Excel、PPT），图片直接交给模型看。`
+        : `问关于「${subject.title}」的任何事，或者让助理帮你改写、补充、整理。选中一段文字再问，就只针对那一段。${files.length ? "下面的附件点一下就会一起交给助理。" : ""}`}</p>
       {examples.length > 0 && (
         <div className="agent-examples">
-          {examples.map((e) => <button key={e} onClick={() => void send(e, [], null)}>{e}</button>)}
+          {(isFile ? FILE_EXAMPLES : examples).map((e) => <button key={e} onClick={() => void send(e, [], null)}>{e}</button>)}
         </div>
       )}
     </div>

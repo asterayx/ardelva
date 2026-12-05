@@ -367,6 +367,15 @@ final class NotesStore {
         }
     }
 
+    /// 服务器上这篇笔记的 id（同步过才有；历史版本用）
+    func serverId(for path: String) -> String? {
+        let k = NotePaths.key(path)
+        return state.entries.first { NotePaths.key($0.value.path) == k }?.key
+    }
+
+    /// 已登录云端时的接口（回收站、历史版本用）
+    var cloudAPI: CloudAPI? { cloud?.isActive == true ? cloud?.api : nil }
+
     func delete(_ path: String) throws {
         try fm.removeItem(at: url(path))
         reload()

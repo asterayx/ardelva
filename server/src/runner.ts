@@ -2,7 +2,7 @@ import type { AgentToolDef, ToolContext, ToolOutput } from "./tool";
 import { withApiLabel, type ApiLabel } from "./apilog";
 import { DelegateToClient, truncate } from "./tool";
 import type {
-  ChatMessage, ClientToolSpec, DeviceRef, Env, MessageContext, OutputFile, PendingCall, Provider, RunLog, RunRecord, ToolCall, ToolResultRecord, UserConfig,
+  Attachment, ChatMessage, ClientToolSpec, DeviceRef, Env, MessageContext, OutputFile, PendingCall, Provider, RunLog, RunRecord, ToolCall, ToolResultRecord, UserConfig,
 } from "./types";
 import { newMessage } from "./types";
 import type { Store } from "./store";
@@ -37,6 +37,8 @@ export interface RunHost {
   extraTools(): AgentToolDef[];
   /// 用户消息带的页面上下文（当前笔记、选中的文字、输出位置）→ 附给模型的说明；history 是这个对话之前的消息（判断笔记内容是否已经给过）
   pageContext?(ctx: MessageContext, history: ChatMessage[]): Promise<string>;
+  /// 用户在侧栏里勾选为输入的笔记附件 → 解析好的附件（加到这条消息上发给模型）
+  pageFiles?(ctx: MessageContext): Promise<{ attachments: Attachment[]; errors: string[] }>;
   /// 一次运行结束（用于定时任务记录状态、推送结果）
   finished(run: RunRecord, status: RunLog["status"], lastText: string): void;
 }
@@ -272,8 +274,20 @@ export class Runner {
         const pc = await this.h.pageContext(trigger.context, before).catch((e) => `（没能读取当前页面的内容：${(e as Error).message}）`);
         if (pc) block += "\n\n" + pc;
       }
+      let extra: Attachment[] = [];
+      if (trigger.context?.files?.length && this.h.pageFiles) {
+        this.setStatus(run, "读取附件…");
+        const f = await this.h.pageFiles(trigger.context).catch((e) => ({ attachments: [], errors: [(e as Error).message] }));
+        extra = f.attachments;
+        if (f.errors.length) block += `\n\n有的附件没能读取：${f.errors.join("；")}`;
+      }
       const fresh = this.store.messages(convId).find((m) => m.id === trigger.id);
-      if (fresh) { fresh.contextBlock = block; this.store.upsertMessage(convId, fresh); }
+      if (fresh) {
+        fresh.contextBlock = block;
+        if (extra.length) fresh.attachments = [...(fresh.attachments ?? []), ...extra.filter((a) => !fresh.attachments?.some((b) => b.fileKey && b.fileKey === a.fileKey))];
+        this.store.upsertMessage(convId, fresh);
+        if (extra.length) this.h.emit({ type: "message", convId, message: fresh }); // 各端显示这条消息带上的附件
+      }
     }
     const tools = await this.tools(convId, run);
     const specs = tools.map((t) => ({ name: t.name, description: t.description, schema: t.schema }));

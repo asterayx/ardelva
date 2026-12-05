@@ -20,6 +20,7 @@ import type { TaskItem } from "../lib/todo";
 import { CommandPalette, QuickSwitcher, touchRecent, type Command } from "./notes/Palette";
 import { Outline, type OutlineItem } from "./notes/Outline";
 import { AgentPanel } from "./AgentPanel";
+import { TrashModal } from "./notes/Trash";
 import { usePagesSync } from "../lib/pages";
 import { useAgentRequest } from "../lib/agentRequest";
 import { useJot } from "../lib/jot";
@@ -128,6 +129,7 @@ export function NotesPage({ menu, id: routeId, today }: { menu: ReactNode; id?: 
   const agentReq = useAgentRequest((st) => st.req);
   useEffect(() => { if (agentReq) { localStorage.setItem(AGENT_KEY, "1"); setAgentOpen(true); } }, [agentReq]);
   const [newPage, setNewPage] = useState<NewPageInit | null>(null);
+  const [showTrash, setShowTrash] = useState(false);
   // 上级链（面包屑）：顺着属性「上级」往上找，最多 6 层，遇到循环就停
   const parents = useMemo(() => {
     if (!note || note.kind !== "md") return [];
@@ -151,6 +153,14 @@ export function NotesPage({ menu, id: routeId, today }: { menu: ReactNode; id?: 
     const k = linkKey(note.path);
     return pagesIdx.pages.filter((p) => p.id !== note.id && parentKey(p) === k).sort((a, b) => b.date.localeCompare(a.date) || a.title.localeCompare(b.title, "zh-CN"));
   }, [note, pagesIdx.pages]);
+
+  // 这篇引用的附件（助理侧栏里可以勾选为输入）
+  const noteFiles = useMemo(() => {
+    if (!note || note.kind !== "md") return [];
+    const keys = new Set(pagesIdx.pages.find((p) => p.id === note.id)?.links ?? []);
+    return notes.filter((n) => n.kind === "file" && !n.deleted && keys.has(linkKey(n.path))).map((n) => ({ id: n.id, path: n.path, size: n.size }));
+  }, [note, pagesIdx.pages, notes]);
+  const canAgent = note?.kind === "md" || note?.kind === "file";
 
   const [selection, setSelection] = useState("");
   useEffect(() => {
@@ -285,7 +295,7 @@ export function NotesPage({ menu, id: routeId, today }: { menu: ReactNode; id?: 
 
   const remove = async (t: NoteMeta | string) => {
     const label = typeof t === "string" ? `文件夹「${t}」和里面的全部内容` : `「${baseName(t.path)}」`;
-    if (!(await confirm.ask(`删除${label}？`, { body: "各设备上都会删除。笔记可以在历史版本里找回内容。", confirm: "删除", danger: true }))) return;
+    if (!(await confirm.ask(`删除${label}？`, { body: `各设备上都会删除。删掉的内容放进回收站，${nset.trashDays < 0 ? "随时" : `${nset.trashDays} 天内`}可以恢复。`, confirm: "删除", danger: true }))) return;
     await act(async () => {
       await NotesAPI.remove(typeof t === "string" ? { path: t } : { id: t.id });
       if (typeof t !== "string" ? t.id === id : note && note.path.toLowerCase().startsWith(t.toLowerCase() + "/")) navigate("/notes", { replace: true });
@@ -351,6 +361,7 @@ export function NotesPage({ menu, id: routeId, today }: { menu: ReactNode; id?: 
       { id: "agenda", label: "查看日程（会议记笔记）", icon: <CalendarDays size={15} />, run: () => setSideTab("agenda") },
       { id: "tags", label: "浏览标签", icon: <Tags size={15} />, run: () => { setSideTab("tags"); setTag(null); } },
       { id: "settings", label: "笔记设置（模板、日记）", icon: <Settings2 size={15} />, run: () => setShowSettings(true) },
+      { id: "trash", label: "回收站（恢复删掉的笔记）", icon: <Trash2 size={15} />, run: () => setShowTrash(true) },
     ];
     if (note) {
       if (note.kind === "md") {
@@ -395,6 +406,7 @@ export function NotesPage({ menu, id: routeId, today }: { menu: ReactNode; id?: 
         <button className="icon-btn" title="今日手帐" aria-label="今日手帐" onClick={() => void openDaily()}><CalendarDays size={16} /></button>
         <button className="icon-btn" title="记一笔到今日手帐（⌘⇧J）" aria-label="记一笔" onClick={() => useJot.getState().show()}><StickyNote size={16} /></button>
         <button className="icon-btn" title="新建文件夹" aria-label="新建文件夹" onClick={() => setDialog({ kind: "folder", dir: "", value: "" })}><FolderPlus size={16} /></button>
+        <button className="icon-btn" title="回收站" aria-label="回收站" onClick={() => setShowTrash(true)}><Trash2 size={16} /></button>
       </div>
       <RecordingPill />
       {!query && (
@@ -455,14 +467,14 @@ export function NotesPage({ menu, id: routeId, today }: { menu: ReactNode; id?: 
       }) : parentDir(note.path) && <span>{parentDir(note.path)} / </span>}{baseName(note.path)}</span> : "笔记"} bordered>
         {note && <SaveBadge state={saveState} />}
         {note?.kind === "md" && <button className="icon-btn" title="大纲" aria-label="大纲" onClick={toggleOutline}><ListTree size={16} /></button>}
-        {note?.kind === "md" && <button className={`btn sm agent-toggle ${agentOpen ? "on" : ""}`} title="助理（⌘L）" aria-pressed={agentOpen} onClick={toggleAgent}><Sparkles size={14} />助理</button>}
+        {canAgent && <button className={`btn sm agent-toggle ${agentOpen ? "on" : ""}`} title="助理（⌘L）" aria-pressed={agentOpen} onClick={toggleAgent}><Sparkles size={14} />助理</button>}
         <button className="icon-btn hide-mobile" title="命令（⌘P）" aria-label="命令" onClick={() => setPalette("command")}><CommandIcon size={15} /></button>
         {note && <NoteMenu note={note}
           onRename={() => setDialog({ kind: "rename", target: note, value: baseName(note.path) })}
           onHistory={() => setHistory(note)}
           onDelete={() => remove(note)} />}
       </TopBar>
-      <div className={`notes ${note ? "has-note" : ""} ${note?.kind === "md" && showOutline ? "with-outline" : ""} ${note?.kind === "md" && agentOpen ? "with-agent" : ""}`}>
+      <div className={`notes ${note ? "has-note" : ""} ${note?.kind === "md" && showOutline ? "with-outline" : ""} ${canAgent && agentOpen ? "with-agent" : ""}`}>
         {side}
         <div className="notes-main">
           {error && <div className="notes-error">{error}<button className="icon-btn sm" onClick={() => setError(null)}><X size={14} /></button></div>}
@@ -506,9 +518,9 @@ export function NotesPage({ menu, id: routeId, today }: { menu: ReactNode; id?: 
             <div className="welcome notes-welcome"><div><FileText size={30} strokeWidth={1.4} /><h2>选一篇笔记，或者新建一篇</h2><p>支持 [[双链]]、#标签、勾选清单、图片；在网页和 iOS 上都能编辑，自动同步。</p></div></div>
           )}
         </div>
-        {note?.kind === "md" && agentOpen && (
-          <AgentPanel subject={{ kind: "note", id: note.id, path: note.path, title: baseName(note.path) }} selection={selection}
-            onClose={toggleAgent} onInsert={(t) => editor.current?.insert(t)} pageType={pageType} />
+        {note && canAgent && agentOpen && (
+          <AgentPanel subject={{ kind: note.kind === "file" ? "file" : "note", id: note.id, path: note.path, title: baseName(note.path) }} selection={note.kind === "md" ? selection : ""}
+            onClose={toggleAgent} onInsert={note.kind === "md" ? (t) => editor.current?.insert(t) : undefined} pageType={note.kind === "md" ? pageType : null} files={noteFiles} />
         )}
       </div>
       {newPage && <NewPageDialog init={newPage} notes={notes} settings={nset} types={pagesIdx.types} onClose={() => setNewPage(null)}
@@ -526,6 +538,7 @@ export function NotesPage({ menu, id: routeId, today }: { menu: ReactNode; id?: 
         </Modal>
       )}
       {history && <HistoryModal note={history} onClose={() => setHistory(null)} />}
+      {showTrash && <TrashModal onClose={() => setShowTrash(false)} onOpen={(nid) => navigate(`/notes/${nid}`)} />}
       {picker && <TemplatePicker notes={notes} settings={nset} onPick={applyTemplate} onClose={() => setPicker(false)} />}
       {showSettings && <NoteSettingsModal onClose={() => setShowSettings(false)} />}
       {palette === "switch" && <QuickSwitcher notes={notes} onOpen={open} onClose={() => setPalette(null)}

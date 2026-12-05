@@ -8,7 +8,7 @@
 // - Markdown 笔记进知识库（记忆召回、search_memory 的 documents 范围），助理也能用 note_* 工具读写。
 import type { AgentToolDef } from "../tool";
 import { ToolError, argString, truncate } from "../tool";
-import type { ChatMessage, Conversation, MessageContext } from "../protocol";
+import type { Attachment, ChatMessage, Conversation, MessageContext } from "../protocol";
 import { merge3 } from "./merge";
 import { appendJot } from "./journal";
 import { parentKey, parentTarget, withParent, excerptOf, pageResultText, parsePageQuery, runPageQuery, type PageEntry } from "./pages";
@@ -16,11 +16,11 @@ import { BUILTIN_TYPES, CATEGORY_RULES, noteProps, noteType, pageTypes, typeOf, 
 
 import type { PropValue } from "./properties";
 import { extractSubpath, headingRename, parseSubpath, rewriteHeadingLinks } from "./structure";
-import type { NoteKind, NoteMeta, SaveResult } from "./types";
+import type { NoteKind, NoteMeta, SaveResult, TrashEntry } from "./types";
 import { computeTablesInMarkdown, formulaTableResults } from "./formula";
 import { GROUP_LABEL, GROUP_ORDER, compareTasks, parseTaskLine, parseTasks, runTaskQuery, setTaskDateInNote, taskGroup, todoCalendar, toggleTask, type DateField, type NoteTask } from "./todo";
 import { DEFAULT_TEMPLATES, OLD_DAILY_TEMPLATES, OLD_TEMPLATES, RENAMED_TEMPLATES, dailyPath, noteSettings, nowParts, renderTemplate, templatePath, type NoteSettings } from "./template";
-export type { NoteKind, NoteMeta, SaveResult } from "./types";
+export type { NoteKind, NoteMeta, SaveResult, TrashEntry, TrashItem } from "./types";
 import {
   MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, baseName, conflictPath, isMarkdown, linkKey, noteTitle, normalizePath,
   parentDir, parseAliases, parseLinks, parseTags, pathKey, resolveLink, rewriteLinks, safeFileName, sha256Hex,
@@ -52,7 +52,16 @@ export interface NotesDeps {
   conversation: (id: string) => { conv: Conversation; messages: ChatMessage[] } | null;
   /// 本用户 Durable Object 的 ID（日历订阅地址里用，Worker 凭它找到用户）
   objectId?: () => string;
+  /// 解析附件（和对话附件同一套：PDF、Office、文本、图片），结果的文件存在 R2，不随对话删除
+  extract?: (data: Uint8Array, filename: string, mimeType: string) => Promise<Attachment>;
 }
+
+
+type TrashRow = { id: string; batch: string; root: string; path: string; kind: string; content: string | null; blob_key: string | null; size: number; hash: string; deleted_at: number; device: string | null };
+/// 进知识库的附件类型（图片不进：识别要用沙盒，量大）
+const INDEXABLE_FILE = /\.(pdf|docx|xlsx|pptx|txt|md|markdown|csv|tsv|json|html?|xml|ya?ml|log)$/i;
+/// 同一台设备一个个删掉的文件，和它们所在的文件夹前后相隔这么久以内，在回收站里算一项
+const TRASH_GROUP_MS = 120_000;
 
 /// 汇总用：带上所在笔记
 export type NoteTaskItem = NoteTask & { noteId: string; path: string; rev: number };
@@ -86,6 +95,15 @@ export class NotesService {
         mtime INTEGER NOT NULL, device TEXT, PRIMARY KEY (note_id, rev)
       )`);
     this.d.sql.exec("CREATE TABLE IF NOT EXISTS notes_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
+    // 回收站：删除时的内容和附件文件留在这里，到期或手动清空时才真正删掉
+    this.d.sql.exec(`
+      CREATE TABLE IF NOT EXISTS note_trash (
+        id TEXT PRIMARY KEY, batch TEXT NOT NULL, root TEXT NOT NULL, path TEXT NOT NULL, kind TEXT NOT NULL, content TEXT, blob_key TEXT,
+        size INTEGER NOT NULL DEFAULT 0, hash TEXT NOT NULL DEFAULT '', deleted_at INTEGER NOT NULL, device TEXT
+      )`);
+    this.d.sql.exec("CREATE INDEX IF NOT EXISTS note_trash_batch ON note_trash(batch)");
+    // 附件解析结果（按内容 hash 缓存）
+    this.d.sql.exec("CREATE TABLE IF NOT EXISTS note_extracts (id TEXT PRIMARY KEY, hash TEXT NOT NULL, att TEXT NOT NULL)");
   }
 
   // MARK: 查询
@@ -150,10 +168,13 @@ export class NotesService {
       const qr = this.queryResultsIn(live.path, live.content ?? "");
       if (qr) out.push(qr);
       const files = this.attachmentsOf(live);
-      if (files.length) out.push(`这篇引用的附件：${files.map((f) => `「${f.path}」（${f.size} 字节）`).join("、")}。需要附件内容时告诉用户先在对话里上传，或者说明你看不到附件内容。`);
+      const given = new Set((ctx.files ?? []).map((f) => f.toUpperCase()));
+      const rest = files.filter((f) => !given.has(f.id));
+      if (rest.length) out.push(`这篇引用的附件：${rest.map((f) => `「${f.path}」（${fmtSize(f.size)}）`).join("、")}。需要时用 note_read 读取附件里的文字（图片看不到，可以请用户在侧栏里把它勾选为输入）。`);
     } else if (live) {
-      out.push(`用户正在看附件「${live.path}」（${live.size} 字节）。`);
+      out.push(`用户正在看附件「${live.path}」（${fmtSize(live.size)}）。${(ctx.files ?? []).some((f) => f.toUpperCase() === live.id) ? "" : "需要它的内容时用 note_read 读取。"}`);
     }
+    if (ctx.files?.length) out.push("用户把这条消息的附件选作输入，它们来自笔记库，是这篇笔记引用的文件。");
     const sel = ctx.selection?.trim();
     if (sel) out.push(`用户选中了下面这段文字，问题多半是针对它的：\n<selection>\n${truncate(sel, 8000)}\n</selection>`);
     const where = live?.kind === "md" ? live.path : null;
@@ -174,6 +195,51 @@ export class NotesService {
       if (hit && !seen.has(hit)) seen.set(hit, files.find((f) => f.path === hit)!);
     }
     return [...seen.values()];
+  }
+
+  // MARK: 附件解析
+
+  /// 附件的解析结果（同一内容只解析一次）
+  async extracted(r: Row): Promise<Attachment> {
+    if (r.kind !== "file" || r.deleted) throw new NoteError("附件不存在", 404);
+    if (!this.d.extract) throw new NoteError("服务器没有启用附件解析", 501);
+    const c = this.d.sql.exec<{ hash: string; att: string }>("SELECT hash, att FROM note_extracts WHERE id = ?", r.id).toArray()[0];
+    if (c && c.hash === r.hash) return JSON.parse(c.att) as Attachment;
+    if (!r.blob_key) throw new NoteError("附件不存在", 404);
+    const obj = await this.d.bucket.get(r.blob_key);
+    if (!obj) throw new NoteError("附件文件不见了", 404);
+    const data = new Uint8Array(await obj.arrayBuffer());
+    const att = await this.d.extract(data, baseName(r.path), obj.httpMetadata?.contentType ?? "application/octet-stream");
+    att.filename = baseName(r.path);
+    if (c) await this.dropExtract(c.att);
+    this.d.sql.exec("INSERT OR REPLACE INTO note_extracts (id, hash, att) VALUES (?, ?, ?)", r.id, r.hash, JSON.stringify(att));
+    return att;
+  }
+
+  private async dropExtract(raw: string | null | undefined) {
+    const a = safeJSON<Attachment | null>(raw ?? null, null);
+    const keys = a ? [a.fileKey, a.textKey, ...(a.imageKeys ?? [])].filter((k): k is string => !!k) : [];
+    if (keys.length) await this.d.bucket.delete(keys).catch(() => undefined);
+  }
+
+  /// 附件里的文字（给 note_read 和知识库）；没有文字时返回 null
+  async attachmentText(r: Row): Promise<{ att: Attachment; text: string | null }> {
+    const att = await this.extracted(r);
+    if (!att.textKey) return { att, text: null };
+    const obj = await this.d.bucket.get(att.textKey);
+    return { att, text: obj ? await obj.text() : null };
+  }
+
+  /// 侧栏里勾选为输入的笔记附件 → 这条消息的附件
+  async filesFor(ctx: MessageContext): Promise<{ attachments: Attachment[]; errors: string[] }> {
+    const attachments: Attachment[] = [];
+    const errors: string[] = [];
+    for (const id of (ctx.files ?? []).slice(0, 10)) {
+      const r = this.find({ id });
+      if (!r || r.deleted || r.kind !== "file") { errors.push(`附件 ${id} 不存在`); continue; }
+      try { attachments.push(await this.extracted(r)); } catch (e) { errors.push(`「${r.path}」：${(e as Error).message}`); }
+    }
+    return { attachments, errors };
   }
 
   find(ref: { id?: string | null; path?: string | null }): Row | null {
@@ -492,6 +558,7 @@ export class NotesService {
       if (this.occupied(path, cur?.id)) throw new NoteError("这个路径已被占用", 409);
       const id = cur?.id ?? reqId ?? crypto.randomUUID().toUpperCase();
       const r = this.writeMd(id, path, content, hash, (cur?.rev ?? 0) + 1, mtime, device, cur?.created);
+      if (cur?.deleted) await this.forgetTrash(id);
       return { note: this.meta(r) };
     }
 
@@ -574,6 +641,8 @@ export class NotesService {
       id, path, pathKey(path), rev, this.nextSeq(), key, data.byteLength, hash, now, now, device, baseName(path),
     );
     if (old && old !== key) await this.d.bucket.delete(old).catch(() => undefined);
+    if (cur?.deleted) await this.forgetTrash(id);
+    this.scheduleIndex();
     this.notify();
     return this.meta(this.byId(id)!);
   }
@@ -599,9 +668,10 @@ export class NotesService {
     return this.meta(this.byId(id)!);
   }
 
-  /// 删除一篇笔记或附件；baseRev 给了且服务器上已有更新的修改时拒绝（409），避免删掉别处刚写的内容
-  async remove(ref: { id?: string | null; path?: string | null }, baseRev?: number | null): Promise<NoteMeta[]> {
+  /// 删除一篇笔记或附件（放进回收站）；baseRev 给了且服务器上已有更新的修改时拒绝（409），避免删掉别处刚写的内容
+  async remove(ref: { id?: string | null; path?: string | null }, baseRev?: number | null, device: string | null = null): Promise<NoteMeta[]> {
     const r = this.find(ref);
+    const batch = crypto.randomUUID();
     if (!r || r.deleted) {
       // 文件夹：路径下没有自己的条目时按前缀删除
       const p = ref.path ? normalizePath(ref.path) : null;
@@ -609,7 +679,8 @@ export class NotesService {
         const under = this.under(p);
         if (!under.length) throw new NoteError("笔记不存在", 404);
         const out: NoteMeta[] = [];
-        for (const u of under) out.push(await this.tombstone(u));
+        for (const u of under) out.push(this.tombstone(u, batch, p, device));
+        this.notify();
         return out;
       }
       if (r) return [this.meta(r)];
@@ -619,8 +690,9 @@ export class NotesService {
       throw new NoteError("这篇笔记在别处有新的修改，没有删除", 409, { note: this.meta(r) });
     }
     const out: NoteMeta[] = [];
-    if (r.kind === "dir") for (const u of this.under(r.path)) out.push(await this.tombstone(u));
-    out.push(await this.tombstone(r));
+    if (r.kind === "dir") for (const u of this.under(r.path)) out.push(this.tombstone(u, batch, r.path, device));
+    out.push(this.tombstone(r, batch, r.path, device));
+    this.notify();
     return out;
   }
 
@@ -629,14 +701,172 @@ export class NotesService {
     return this.live().filter((x) => pathKey(x.path).startsWith(k));
   }
 
-  private async tombstone(r: Row): Promise<NoteMeta> {
-    // 删除前的最后内容留在 note_revs 里，可以从历史版本恢复
+  /// 标记删除：内容和附件文件移进回收站（同步给各端的仍是一条删除）
+  /// root = 用户删的那一项（文件夹时是文件夹的路径）
+  private tombstone(r: Row, batch: string, root: string, device: string | null): NoteMeta {
+    this.d.sql.exec(
+      "INSERT OR REPLACE INTO note_trash (id, batch, root, path, kind, content, blob_key, size, hash, deleted_at, device) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      r.id, batch, root, r.path, r.kind, r.content, r.blob_key, r.size, r.hash, Date.now(), device,
+    );
     this.d.sql.exec("UPDATE notes SET deleted = 1, path_key = NULL, content = NULL, blob_key = NULL, rev = rev + 1, seq = ?, mtime = ? WHERE id = ?",
       this.nextSeq(), Date.now(), r.id);
-    if (r.blob_key) await this.d.bucket.delete(r.blob_key).catch(() => undefined);
-    if (r.kind === "md") this.d.unindex(r.id);
-    this.notify();
+    if (r.kind !== "dir") this.d.unindex(r.id);
     return this.meta(this.byId(r.id)!);
+  }
+
+  // MARK: 回收站
+
+  private trashRows(): TrashRow[] {
+    // 已经被别处重新写回来的（同一个 id 又存在了）不算
+    return this.d.sql.exec<TrashRow>(
+      "SELECT t.* FROM note_trash t JOIN notes n ON n.id = t.id WHERE n.deleted = 1 ORDER BY t.deleted_at DESC, length(t.path)",
+    ).toArray();
+  }
+
+  /// 回收站：按一次删除分组；手机上一个个删掉的文件归到同时删掉的文件夹下
+  trash(): { days: number; entries: TrashEntry[] } {
+    const days = this.noteSettings().trashDays;
+    const groups = new Map<string, TrashRow[]>();
+    for (const t of this.trashRows()) {
+      const g = groups.get(t.batch);
+      if (g) g.push(t); else groups.set(t.batch, [t]);
+    }
+    // 每次删除的根：删的是文件夹（哪怕它只由里面文件的路径隐含）就是文件夹
+    const tops = [...groups.entries()].map(([batch, rows]) => {
+      const root = rows[0].root;
+      const self = rows.find((x) => x.path === root);
+      return { batch, root, kind: (self?.kind ?? "dir") as NoteKind, at: Math.max(...rows.map((x) => x.deleted_at)), rows };
+    });
+    const into = new Map<string, string>();
+    for (const g of tops) {
+      const parent = tops.find((o) => o !== g && o.kind === "dir" && pathKey(g.root).startsWith(pathKey(o.root) + "/") && Math.abs(o.at - g.at) < TRASH_GROUP_MS);
+      if (parent) into.set(g.batch, parent.batch);
+    }
+    const rootOf = (b: string): string => { let x = b; for (let i = 0; i < 10 && into.has(x); i++) x = into.get(x)!; return x; };
+    const merged = new Map<string, TrashRow[]>();
+    for (const g of tops) {
+      const k = rootOf(g.batch);
+      merged.set(k, [...(merged.get(k) ?? []), ...g.rows]);
+    }
+    const entries: TrashEntry[] = [...merged.entries()].map(([batch, rows]) => {
+      const top = tops.find((g) => g.batch === batch)!;
+      const deletedAt = Math.max(...rows.map((x) => x.deleted_at));
+      return {
+        id: batch, path: top.root, kind: top.kind, deletedAt,
+        expiresAt: days < 0 ? null : deletedAt + days * 86_400_000,
+        count: rows.filter((x) => x.kind !== "dir").length, size: rows.reduce((n, x) => n + x.size, 0),
+        items: rows.sort((a, b) => a.path.localeCompare(b.path, "zh-CN")).map((x) => ({ id: x.id, path: x.path, kind: x.kind as NoteKind, size: x.size, deletedAt: x.deleted_at })),
+      };
+    });
+    entries.sort((a, b) => b.deletedAt - a.deletedAt);
+    return { days, entries };
+  }
+
+  /// 回收站里某一项（含合并进来的）的全部条目
+  private trashItems(entryIds: string[]): TrashRow[] {
+    const want = new Set(entryIds);
+    const ids = new Set(this.trash().entries.filter((e) => want.has(e.id)).flatMap((e) => e.items.map((i) => i.id)));
+    return this.trashRows().filter((t) => ids.has(t.id));
+  }
+
+  /// 回收站里一篇笔记删除前的内容（预览用）
+  trashContent(id: string): { path: string; content: string } {
+    const t = this.trashRows().find((x) => x.id === id.toUpperCase());
+    if (!t || t.kind !== "md") throw new NoteError("回收站里没有这篇笔记", 404);
+    return { path: t.path, content: t.content ?? "" };
+  }
+
+  /// 恢复：放回原来的位置；原位置已经有东西时自动改名（文件夹连同里面的内容一起改）
+  async restore(entryIds: string[], device: string | null): Promise<{ restored: NoteMeta[] }> {
+    const out: NoteMeta[] = [];
+    const rows = this.trashItems(entryIds).sort((a, b) => a.path.length - b.path.length);
+    // 每一项的顶层（被选中恢复的那一项的根）改名时，下面的条目跟着换前缀
+    const renamed: [string, string][] = [];
+    for (const t of rows) {
+      const cur = this.byId(t.id);
+      if (!cur || !cur.deleted) { this.d.sql.exec("DELETE FROM note_trash WHERE id = ?", t.id); continue; }
+      let path = t.path;
+      for (const [from, to] of renamed) if (pathKey(path).startsWith(pathKey(from) + "/")) { path = to + path.slice(from.length); break; }
+      const other = this.byPath(path);
+      if (t.kind === "dir" && other && !other.deleted && other.kind === "dir") {
+        // 同名文件夹已经存在：并进去
+        this.d.sql.exec("DELETE FROM note_trash WHERE id = ?", t.id);
+        continue;
+      }
+      if (this.occupied(path, t.id)) {
+        const free = this.restorePath(path);
+        renamed.push([path, free]);
+        path = free;
+      }
+      const now = Date.now();
+      if (t.kind === "md") {
+        const content = t.content ?? "";
+        out.push(this.meta(this.writeMd(t.id, path, content, t.hash || await sha256Hex(content), cur.rev + 1, now, device, cur.created)));
+      } else {
+        this.d.sql.exec(
+          `UPDATE notes SET deleted = 0, path = ?, path_key = ?, blob_key = ?, size = ?, hash = ?, rev = rev + 1, seq = ?, mtime = ?, device = ?, title = ?, indexed_rev = 0 WHERE id = ?`,
+          path, pathKey(path), t.kind === "file" ? t.blob_key : null, t.size, t.hash, this.nextSeq(), now, device, baseName(path), t.id,
+        );
+        out.push(this.meta(this.byId(t.id)!));
+      }
+      this.d.sql.exec("DELETE FROM note_trash WHERE id = ?", t.id);
+    }
+    if (out.length) { this.notify(); this.scheduleIndex(); }
+    return { restored: out };
+  }
+
+  /// 原位置被占用时找一个空位置：「名字 (恢复)」「名字 (恢复 2)」…
+  private restorePath(path: string): string {
+    const dir = parentDir(path);
+    const name = path.slice(dir ? dir.length + 1 : 0);
+    const dot = name.lastIndexOf(".");
+    const [stem, ext] = dot > 0 ? [name.slice(0, dot), name.slice(dot)] : [name, ""];
+    for (let i = 1; i < 1000; i++) {
+      const p = `${dir ? dir + "/" : ""}${stem} (恢复${i > 1 ? " " + i : ""})${ext}`;
+      if (!this.occupied(p)) return p;
+    }
+    return `${dir ? dir + "/" : ""}${stem} (恢复 ${Date.now()})${ext}`;
+  }
+
+  /// 彻底删除（回收站里选中的项；不给就是清空回收站）
+  async purge(entryIds?: string[]): Promise<{ purged: number }> {
+    const rows = entryIds ? this.trashItems(entryIds) : this.trashRows();
+    await this.purgeRows(rows);
+    // 已经被重新写回来的残留记录
+    if (!entryIds) this.d.sql.exec("DELETE FROM note_trash WHERE id NOT IN (SELECT id FROM notes WHERE deleted = 1)");
+    return { purged: rows.length };
+  }
+
+  /// 过了保留期的彻底删除（定时调用）
+  async purgeExpired(): Promise<number> {
+    const days = this.noteSettings().trashDays;
+    if (days < 0) return 0;
+    const cutoff = Date.now() - days * 86_400_000;
+    const rows = this.trashRows().filter((t) => t.deleted_at < cutoff);
+    await this.purgeRows(rows);
+    return rows.length;
+  }
+
+  private async purgeRows(rows: TrashRow[]) {
+    if (!rows.length) return;
+    const blobs: string[] = [];
+    for (const t of rows) {
+      if (t.blob_key) blobs.push(t.blob_key);
+      const x = this.d.sql.exec<{ att: string }>("SELECT att FROM note_extracts WHERE id = ?", t.id).toArray()[0];
+      if (x) await this.dropExtract(x.att);
+      this.d.sql.exec("DELETE FROM note_extracts WHERE id = ?", t.id);
+      this.d.sql.exec("DELETE FROM note_revs WHERE note_id = ?", t.id);
+      this.d.sql.exec("DELETE FROM note_trash WHERE id = ?", t.id);
+    }
+    for (let i = 0; i < blobs.length; i += 1000) await this.d.bucket.delete(blobs.slice(i, i + 1000)).catch(() => undefined);
+  }
+
+  /// 一个已删除的 id 被别处重新写回来了：回收站里的旧记录作废（旧的附件文件一并删掉）
+  private async forgetTrash(id: string) {
+    const t = this.d.sql.exec<{ blob_key: string | null }>("SELECT blob_key FROM note_trash WHERE id = ?", id).toArray()[0];
+    if (!t) return;
+    this.d.sql.exec("DELETE FROM note_trash WHERE id = ?", id);
+    if (t.blob_key) await this.d.bucket.delete(t.blob_key).catch(() => undefined);
   }
 
   /// 改名 / 移动（笔记、附件或文件夹）。Markdown 改名后，其他笔记里指向它的 [[链接]] 一并更新
@@ -802,6 +1032,18 @@ export class NotesService {
           this.d.sql.exec("UPDATE notes SET indexed_rev = ? WHERE id = ?", r.rev, r.id);
         }
       }
+      // 附件（PDF、Office、文本）解析出的文字也进知识库；解析失败的不再重试
+      if (this.d.extract) for (;;) {
+        const due = this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'file' AND indexed_rev < rev LIMIT 5");
+        if (!due.length) break;
+        for (const r of due) {
+          if (INDEXABLE_FILE.test(r.path)) {
+            const t = await this.attachmentText(r).catch(() => null);
+            if (t?.text) await this.d.index(r.id, r.path, `附件「${r.path}」\n\n${t.text.slice(0, 60_000)}`); // 太长的只取前面，控制向量化的量
+          }
+          this.d.sql.exec("UPDATE notes SET indexed_rev = ? WHERE id = ?", r.rev, r.id);
+        }
+      }
     } catch {
       this.scheduleIndex(); // 稍后重试
     } finally {
@@ -832,7 +1074,7 @@ export class NotesService {
           return json(res);
         }
         if (m === "DELETE") {
-          const out = await this.remove(ref(), Number(q.get("baseRev")) || null);
+          const out = await this.remove(ref(), Number(q.get("baseRev")) || null, device);
           return json({ deleted: out });
         }
       }
@@ -869,6 +1111,20 @@ export class NotesService {
       if (sub === "backlinks" && m === "GET") return json(this.backlinks(q.get("path") ?? ""));
       if (sub === "search" && m === "GET") return json(this.search(q.get("q") ?? "", Math.min(Number(q.get("limit")) || 20, 100)));
       if (sub === "tags" && m === "GET") return json(this.tags());
+      if (sub === "trash") {
+        const act = seg[2] ?? "";
+        if (!act && m === "GET") { await this.purgeExpired(); return json(this.trash()); }
+        if (!act && m === "DELETE") return json(await this.purge());
+        if (act === "file" && m === "GET") return json(this.trashContent(q.get("id") ?? ""));
+        if (act === "restore" && m === "POST") {
+          const b = await req.json<{ ids?: string[] }>();
+          return json(await this.restore(Array.isArray(b.ids) ? b.ids.map(String) : [], device));
+        }
+        if (act === "purge" && m === "POST") {
+          const b = await req.json<{ ids?: string[] }>();
+          return json(await this.purge(Array.isArray(b.ids) ? b.ids.map(String) : []));
+        }
+      }
       if (sub === "today" && m === "POST") return json({ note: await this.ensureToday(device) });
       if (sub === "journal" && m === "POST") {
         const b = await req.json<{ text?: string }>();
@@ -983,7 +1239,7 @@ export class NotesService {
       },
       {
         name: "note_read",
-        description: "读取一篇笔记的全文；路径后面加「#标题」只读那一节，加「#^块ID」只读那一段。",
+        description: "读取一篇笔记的全文；路径后面加「#标题」只读那一节，加「#^块ID」只读那一段。也能读笔记库里的附件（PDF、Word、Excel、PPT、文本），返回其中的文字。",
         schema: { type: "object", properties: { path: { type: "string", description: "笔记路径，例如「读书/思考快与慢.md」「读书/思考快与慢#要点」" } }, required: ["path"] },
         where: "server",
         run: async (a) => {
@@ -997,7 +1253,13 @@ export class NotesService {
             r = hit ? this.byPath(hit) : null;
           }
           if (!r || r.deleted) throw new ToolError(`没有找到笔记「${raw}」`);
-          if (r.kind !== "md") return { text: `「${r.path}」是附件（${r.size} 字节），不能作为文本读取。` };
+          if (r.kind === "dir") return { text: `「${r.path}」是文件夹，可以用 note_list 看里面有什么。` };
+          if (r.kind !== "md") {
+            const t = await this.attachmentText(r).catch((e: Error) => ({ att: null, text: null, error: e.message }));
+            if ("error" in t) return { text: `「${r.path}」是附件（${fmtSize(r.size)}），没能读取：${t.error}` };
+            if (!t.text) return { text: `「${r.path}」是附件（${t.att.summary ?? fmtSize(r.size)}），里面没有能读出的文字${t.att.kind === "image" ? "。这是图片，工具看不到图片内容；可以请用户在笔记旁的助理侧栏里把它勾选为输入" : ""}。` };
+            return { text: `# ${r.path}（附件 · ${t.att.summary ?? fmtSize(r.size)}）\n\n${truncate(t.text, 30000)}` };
+          }
           if (sub && (parseSubpath(sub).heading || parseSubpath(sub).block)) {
             const part = extractSubpath(r.content ?? "", sub);
             if (part === null) throw new ToolError(`「${r.path}」里没有「${sub}」`);
@@ -1177,7 +1439,7 @@ export class NotesService {
       },
       {
         name: "note_delete",
-        description: "删除笔记（需要用户确认；可以从历史版本恢复）。",
+        description: "删除笔记（需要用户确认；删掉的笔记进回收站，保留期内可以恢复）。",
         schema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
         where: "server",
         sideEffect: true,
@@ -1185,11 +1447,15 @@ export class NotesService {
         run: async (a) => {
           const r = need(argString(a, "path"));
           await this.remove({ id: r.id });
-          return { text: `已删除「${r.path}」。` };
+          return { text: `已删除「${r.path}」，放进了回收站。` };
         },
       },
     ];
   }
+}
+
+function fmtSize(n: number): string {
+  return n < 1024 ? `${n} 字节` : n < 1024 * 1024 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
 }
 
 function safeJSON<T>(s: string | null, fallback: T): T {

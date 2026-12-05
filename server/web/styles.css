@@ -224,6 +224,7 @@ table.plain .num { text-align: right; }
 .modal { width: min(540px, 100%); max-height: calc(100% - 40px); overflow-y: auto; background: var(--card); border-radius: 16px; box-shadow: 0 20px 60px rgba(0,0,0,0.2); padding: 22px 22px 18px; }
 .modal h3 { font-family: var(--serif); font-weight: 600; font-size: 19px; margin: 0 0 16px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+.modal-actions .spacer, .trash-view-head .spacer { flex: 1; }
 
 /* 登录 */
 .login { min-height: 100%; display: grid; place-items: center; padding: 24px; }
@@ -542,6 +543,29 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .history-list small { font-size: 11.5px; color: var(--ink-3); }
 .history-view { flex: 1; min-width: 0; overflow: auto; margin: 0; padding: 10px 12px; background: var(--code-bg); border-radius: 10px; font-family: var(--mono); font-size: 12.5px; white-space: pre-wrap; word-break: break-word; }
 .modal:has(.history) { width: min(820px, 100%); }
+/* 回收站 */
+.modal:has(.trash) { width: min(860px, 100%); }
+.trash { display: flex; gap: 12px; height: min(60vh, 460px); }
+.trash-list { width: 300px; flex: none; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
+.trash-list button { display: flex; align-items: center; gap: 9px; text-align: left; border: 0; background: none; padding: 8px 9px; border-radius: 8px; cursor: pointer; font: inherit; color: var(--ink); }
+.trash-list button > svg { flex: none; color: var(--ink-3); }
+.trash-list button.active, .trash-list button:hover { background: rgba(127, 120, 105, 0.12); }
+.trash-name { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.trash-name b { font-size: 13.5px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trash-name small, .trash-when { font-size: 11.5px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.trash-when { text-align: right; flex: none; line-height: 1.35; }
+.trash-view { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.trash-view-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.trash-view-head b { font-size: 14px; font-weight: 600; }
+.trash-view-head small { font-size: 12px; color: var(--ink-3); }
+.trash-view .history-view { flex: 1; }
+.trash-items { list-style: none; margin: 0; padding: 0; overflow-y: auto; font-size: 13px; }
+.trash-items li { display: flex; align-items: center; gap: 7px; padding: 4px 2px; color: var(--ink-2); }
+.trash-items li svg { color: var(--ink-3); flex: none; }
+.trash-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 40px 0; color: var(--ink-3); }
+.danger-text { color: var(--danger, #c0392b) !important; }
+.agent-chip.file { background: rgba(70, 120, 200, 0.12); }
+@media (max-width: 640px) { .trash { flex-direction: column; height: auto; } .trash-list { width: auto; max-height: 40vh; } }
 
 /* 编辑器（CodeMirror）：实时预览排版 */
 .note-editor .cm-editor { font-family: var(--reading); font-size: 16.5px; line-height: 1.75; color: var(--ink); background: none; }

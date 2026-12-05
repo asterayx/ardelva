@@ -94,6 +94,7 @@ export class UserAgent extends DurableObject<Env> {
       schedule: () => this.schedule(),
       extraTools: () => [...this.tasks.tools(), ...this.notes.tools(), ...this.calendar.tools(), ...this.mail.tools()],
       pageContext: async (c, history) => this.notes.contextFor(c, history),
+      pageFiles: (c) => this.notes.filesFor(c),
       finished: (run, status, lastText) => {
         if (run.trigger !== "scheduled") return;
         const t = this.tasks.finished(run.convId, status);
@@ -113,6 +114,8 @@ export class UserAgent extends DurableObject<Env> {
       timeZone: () => this.timeZone(),
       settings: () => noteSettings(this.store.config().settings),
       objectId: () => this.ctx.id.toString(),
+      // 笔记附件的解析结果单独放在 notes-x/ 下：引用它的对话被删除时不跟着删
+      extract: (data, filename, type) => processAttachment(data, filename, type, this.attachmentDeps(`u/${this.userId}/notes-x/${crypto.randomUUID()}/`)),
       conversation: (id) => {
         const conv = this.store.conversation(id);
         return conv ? { conv, messages: this.store.messages(id) } : null;
@@ -354,6 +357,7 @@ export class UserAgent extends DurableObject<Env> {
       try { await this.calendar.syncIfDue(); } catch (e) { console.error("calendar", e); }
       try { await this.meetings.runDue(); } catch (e) { console.error("meetings", e); }
       try { await this.mail.checkIfDue(); } catch (e) { console.error("mail", e); }
+      try { await this.notes.purgeExpired(); } catch (e) { console.error("trash", e); }
       const nextTask = this.store.nextTaskTime();
       const nextCal = this.calendar.nextSyncAt();
       const nextMeeting = this.meetings.nextDueAt();
@@ -372,7 +376,7 @@ export class UserAgent extends DurableObject<Env> {
       }
       for (const f of m.files ?? []) if (f.remoteKey) keys.add(f.remoteKey);
     }
-    const list = [...keys].filter((k) => k.startsWith(prefix));
+    const list = [...keys].filter((k) => k.startsWith(prefix) && !k.startsWith(`${prefix}notes-x/`));
     for (let i = 0; i < list.length; i += 1000) {
       try { await this.env.FILES.delete(list.slice(i, i + 1000)); } catch (e) { console.error("r2 delete", e); }
     }
@@ -388,8 +392,7 @@ export class UserAgent extends DurableObject<Env> {
     };
   }
 
-  private attachmentDeps() {
-    const prefix = `u/${this.userId}/att/${crypto.randomUUID()}/`;
+  private attachmentDeps(prefix = `u/${this.userId}/att/${crypto.randomUUID()}/`) {
     return {
       put: async (name: string, data: Uint8Array | string, contentType: string) => {
         const key = prefix + name.replace(/[\/\\]/g, "_").slice(0, 200);

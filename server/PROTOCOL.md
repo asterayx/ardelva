@@ -219,6 +219,10 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 | `GET /api/notes/search?q=` | `[{ note, snippet }]`：路径、标题、正文包含全部关键词 |
 | `GET /api/notes/tags` | `[{ tag, count }]` |
 | `GET /api/notes/revisions?id=`（`&rev=`） | 历史版本列表 / 某个版本的内容（保留最近 50 个） |
+| `GET /api/notes/trash` | 回收站：`{days, entries: [{id, path, kind, deletedAt, expiresAt, count, size, items}]}`（顺带清掉过期的） |
+| `GET /api/notes/trash/file?id=` | 回收站里一篇笔记删除前的内容 `{path, content}` |
+| `POST /api/notes/trash/restore` `{ids}` | 恢复（`ids` 是回收站条目的 id）→ `{restored: [NoteMeta]}`；用原来的 id 复活，原位置被占时改名「名字 (恢复).md」 |
+| `POST /api/notes/trash/purge` `{ids}` / `DELETE /api/notes/trash` | 彻底删除选中的 / 清空回收站 |
 | `POST /api/notes/from-chat` | `{ convId, messageIds?, title?, folder?, path?, appendTo? }`：把几条消息（不给就是整段对话）存成新笔记（默认放在「AI 对话」文件夹，带 frontmatter），或追加到 `appendTo` 那篇的末尾 |
 
 保存（`PUT /api/notes/file`）：
@@ -253,6 +257,10 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 页面类型：笔记的属性 `type` 是它的类型。内置 9 种（`src/notes/pagetypes.ts` 的 `BUILTIN_TYPES`）：手帐、会议、邮件（大类「记录」），人、组织、项目（「实体」），文档、博客（「作品」），视图、回顾（「视图」）。旧名字 `文章` 按 `文档` 处理（`TYPE_ALIASES`，页面索引和查询都换成新名字）；日记文件夹里（不含子文件夹）没写 type 的页面按「手帐」。模板文件夹里带 `type` 的模板就是那个类型的定义：模板属性 `大类`（记录 / 实体 / 作品 / 视图）、`助理`（写给助理的规矩）、`快捷指令`（列表）、`输出`（回答 / 写进这篇 / 新建笔记）覆盖内置的同名项，或定义一种新类型；套用模板时这四项不带进新笔记（`stripTypeKeys`，iOS 的 `NoteTemplates.swift` 同样处理）。模板变量支持日期偏移 `{{date-6}}`、`{{date+1:M-D}}`。`GET /api/notes/types` → `{types: PageType[]}`。
 
 子页面：页面属性 `上级: "[[某篇]]"` 表示它是那篇的子页面（wiki 式本地链接，和文件夹无关；`src/notes/pages.ts` 的 `PARENT_KEY` / `parentTarget` / `withParent`）。` ```pages ` 查询 `children|子页面: this` 列出上级是这篇的页面；助理侧栏带上这篇时会告诉模型它的上级和子页面；`note_create` 多一个可选参数 `parent`（写进「上级」）。类型的默认文件夹：模板属性 `文件夹`（也是定义类型用的属性，套用模板时不带过去），内置类型默认放同名文件夹（`BUILTIN_FOLDERS`），`PageType.folder`；网页新建页面时用它决定默认位置。`POST /api/notes/today` → `{note}`：今天的手帐，没有就按日记模板新建（网页首页用）。
+
+回收站：`DELETE /api/notes/file` 照旧同步成一条删除（客户端看到的是墓碑），但删除前的内容和附件文件留在服务器的回收站（`note_trash` 表），保留天数是设置 `notesTrashDays`（7、30〔默认〕、90，-1 = 一直保留），过期由 alarm 彻底删除。一次删除算一项（删文件夹时连同里面的内容；手机上逐个删掉的文件和随后删掉的文件夹在 2 分钟内也合成一项）。恢复时同一个 id 以新的 rev 复活，各端按普通更新下载；已删除的 id 又被别处写回来时，回收站里那条作废。
+
+附件作为助理输入：`MessageContext.files`（笔记库附件的 id 列表）随侧栏消息发来时，服务器用对话附件的同一套解析（PDF、Office、文本、图片）把它们变成这条消息的附件发给模型；解析结果按附件内容 hash 缓存在 `note_extracts` 表，文件放在 R2 的 `u/<用户>/notes-x/` 下（删除对话时不删）。`note_read` 也能读附件，返回其中的文字；PDF、Office、文本类附件的文字进知识库（最多前 6 万字），图片不进。
 
 今日手帐的随手记（`src/notes/journal.ts`）：今天的日记（按日记设置的文件夹和文件名，类型「手帐」）里「## 随手记」一节，每条一行 `- HH:MM 内容`（多行的后续行缩进两格）。`POST /api/notes/journal {text}` → `SaveResult`：在这一节末尾加一条（时间按请求设备的时区；今天的日记不存在就按日记模板新建；没有这一节就在「## 明天」前面或文末新建）。助理工具 `note_jot {text}` 同样（不需要确认）。网页编辑器在这一节的每条后面（悬停时）显示「转成页面 / 并入… / 写成博客」，点了把对应的话发给这篇旁边的助理侧栏（带上这一条作为选中文字、结果放「写进这篇」）。默认模板第三版：日记加 `type: 手帐` 和「随手记」，「文章」拆成「文档」「博客」（没改过的 `模板/文章.md` 移到 `模板/文档.md`），读书笔记是博客，组织、项目页加了列出提到它的待办的 ` ```tasks ` 块；用户没改过的上一版模板自动升级（`OLD_TEMPLATES` / `RENAMED_TEMPLATES`，iPhone 本机模式同样处理）。助理侧栏的消息带上笔记时，服务器把这篇的类型、所属大类的规矩、页面里查询块的结果一起给模型。用户没改过的旧默认模板（会议记录、读书笔记、项目）自动升级成带类型的新版。
 

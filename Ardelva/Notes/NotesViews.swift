@@ -60,6 +60,7 @@ struct NotesFolderView: View {
     @State private var showQuickOpen = false
     @State private var pickTemplate = false
     @State private var showSettings = false
+    @State private var showTrash = false
     @Environment(AppStore.self) private var store
 
     struct NamePrompt: Identifiable {
@@ -166,6 +167,9 @@ struct NotesFolderView: View {
                     Button("浏览标签", systemImage: "number") { path.append(.tags(nil)) }
                     Button("全部待办", systemImage: "checklist") { path.append(.todos) }
                     Button("笔记设置", systemImage: "gearshape") { showSettings = true }
+                    if cloud.isActive {
+                        Button("回收站", systemImage: "trash") { showTrash = true }
+                    }
                 } label: { Image(systemName: "plus") }
                 .accessibilityLabel("新建")
             }
@@ -181,7 +185,7 @@ struct NotesFolderView: View {
                 confirmDelete = nil
             }
         } message: {
-            Text(cloud.isActive ? "其他设备上也会删除。" : (confirmDelete?.isDir == true ? "文件夹里的全部内容都会删除。" : ""))
+            Text(cloud.isActive ? "其他设备上也会删除。删掉的内容放进回收站，可以恢复。" : (confirmDelete?.isDir == true ? "文件夹里的全部内容都会删除。" : ""))
         }
         .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("好", role: .cancel) {}
@@ -196,6 +200,7 @@ struct NotesFolderView: View {
             }
         }
         .sheet(isPresented: $showSettings) { NoteSettingsSheet() }
+        .sheet(isPresented: $showTrash) { NoteTrashSheet { p in path.append(.note(p)) } }
         .task {
             guard folder.isEmpty else { return }
             notes.reload()
@@ -298,6 +303,7 @@ struct NoteDetailView: View {
     @State private var saveTask: Task<Void, Never>?
     @State private var lastSaved = ""
     @State private var reloadToken = 0
+    @State private var showHistory = false
     @State private var photoItem: PhotosPickerItem?
     @State private var showPhotoPicker = false
     @State private var deleted = false
@@ -392,6 +398,9 @@ struct NoteDetailView: View {
                     Button("插入模板", systemImage: "doc.on.doc") { save(); pickTemplate = true }
                     Button("快速打开", systemImage: "doc.text.magnifyingglass") { save(); showQuickOpen = true }
                     Button("反向链接", systemImage: "link") { save(); showBacklinks = true }
+                    if notes.cloudAPI != nil {
+                        Button("历史版本", systemImage: "clock.arrow.circlepath") { save(); showHistory = true }
+                    }
                     Button("重命名", systemImage: "pencil") { renaming = NotePaths.baseName(path) }
                     ShareLink(item: text) { Label("分享文字", systemImage: "square.and.arrow.up") }
                     ShareLink(item: notes.url(path)) { Label("分享文件", systemImage: "doc") }
@@ -427,6 +436,13 @@ struct NoteDetailView: View {
                 reloadToken += 1
                 save()
                 jump = NoteJump(target: .cursor(r.cursor), n: (jump?.n ?? 0) + 1)
+            }
+        }
+        .sheet(isPresented: $showHistory) {
+            NoteHistorySheet(path: path) { content in
+                text = content
+                reloadToken += 1
+                save()
             }
         }
         .sheet(isPresented: $showOutline) {

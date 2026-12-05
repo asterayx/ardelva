@@ -93,6 +93,8 @@ export interface AppSettings {
   /// 会议笔记：文件夹（默认「会议」），录音保留天数（0 = 转写完就删（默认），7、30，-1 = 永久）
   notesMeetingFolder?: string | null;
   meetingAudioRetention?: number | null;
+  /// 删除的笔记在回收站里保留几天（7、30（默认）、90，-1 = 一直保留）
+  notesTrashDays?: number | null;
 }
 
 /// 客户端同步上来的全部配置（不含密钥）
@@ -200,6 +202,8 @@ export interface MessageContext {
   selection?: string | null;
   /// 结果放哪：answer = 只回答；note = 写进当前笔记；new_note = 存成新笔记
   output?: "answer" | "note" | "new_note" | null;
+  /// 一起交给助理的笔记附件（笔记库里附件的 id）：服务器解析后作为这条消息的附件发给模型
+  files?: string[] | null;
 }
 
 export interface Conversation { id: string; title: string; createdAt: number; updatedAt: number; subject?: ConversationSubject | null }
