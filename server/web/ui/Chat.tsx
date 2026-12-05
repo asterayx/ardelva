@@ -4,6 +4,7 @@ import {
   ArrowUp, Square, Plus, ChevronRight, ChevronDown, Info, AlarmClock, FileText, Download, X, Loader2,
   MoreHorizontal, Pencil, Trash2, ShieldCheck, Smartphone,
 } from "lucide-react";
+import { MicButton, voiceStatus } from "./Voice";
 import { API, newID, saveBlob, type ChatMessage, type PendingCall, type RunRecord, type OutputFile, type Attachment } from "../lib/api";
 import { useStore } from "../lib/store";
 import { sync } from "../lib/sync";
@@ -377,9 +378,22 @@ function Composer({ running, onSend, onStop }: { running: boolean; onSend: (text
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [drag, setDrag] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
+  const [voice, setVoice] = useState<number | null>(null);
   const ta = useRef<HTMLTextAreaElement>(null);
   const file = useRef<HTMLInputElement>(null);
   const composing = useRef(false);
+
+  /// 识别出的文字插到光标处（没有焦点时接在末尾），不直接发送，方便先改一改
+  const insertText = (t: string) => {
+    const el = ta.current;
+    const start = el && document.activeElement === el ? el.selectionStart : text.length;
+    const end = el && document.activeElement === el ? el.selectionEnd : text.length;
+    const before = text.slice(0, start), after = text.slice(end);
+    const sep = before && !/\s$/.test(before) && /[A-Za-z0-9]$/.test(before) && /^[A-Za-z0-9]/.test(t) ? " " : "";
+    setText(before + sep + t + after);
+    const pos = (before + sep + t).length;
+    requestAnimationFrame(() => { el?.focus(); el?.setSelectionRange(pos, pos); });
+  };
 
   useLayoutEffect(() => {
     const el = ta.current!;
@@ -459,12 +473,13 @@ function Composer({ running, onSend, onStop }: { running: boolean; onSend: (text
           <button className="circle plain" onClick={() => file.current?.click()} aria-label="添加附件" title="添加图片或文件"><Plus size={19} /></button>
           <input ref={file} type="file" multiple hidden onChange={(e) => { add([...(e.target.files ?? [])]); e.target.value = ""; }} />
           <div className="spacer" />
+          <MicButton onText={insertText} onError={setNotice} onState={setVoice} />
           {showStop
             ? <button className="circle primary" onClick={onStop} aria-label="停止" title="停止"><Square size={13} fill="currentColor" /></button>
             : <button className="circle primary" onClick={submit} disabled={!canSend} aria-label="发送" title="发送（Enter）"><ArrowUp size={18} /></button>}
         </div>
       </div>
-      <div className="composer-foot">{notice ?? (drag ? "松开即可添加" : "")}</div>
+      <div className={`composer-foot ${notice && voice === null ? "warn" : ""}`}>{voiceStatus(voice) ?? notice ?? (drag ? "松开即可添加" : "")}</div>
     </div>
   );
 }

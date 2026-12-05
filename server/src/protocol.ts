@@ -361,3 +361,13 @@ export interface ApiServiceStats {
   avgMs: number; p95Ms: number; avgTtfbMs: number; bytesIn: number; bytesOut: number;
   inputTokens: number; outputTokens: number; cacheReadTokens: number; lastAt: number;
 }
+
+/// 翻译的目标语言（与 iOS TranslateLanguage.all 一致）。auto：中文译成英文，其他语言译成简体中文
+export const TRANSLATE_LANGUAGES: { code: string; name: string }[] = [
+  { code: "auto", name: "自动（中↔英）" },
+  { code: "zh-Hans", name: "简体中文" }, { code: "zh-Hant", name: "繁體中文" }, { code: "en", name: "English" },
+  { code: "ja", name: "日本語" }, { code: "ko", name: "한국어" }, { code: "fr", name: "Français" },
+  { code: "de", name: "Deutsch" }, { code: "es", name: "Español" }, { code: "pt", name: "Português" },
+  { code: "ru", name: "Русский" }, { code: "ar", name: "العربية" }, { code: "it", name: "Italiano" },
+  { code: "vi", name: "Tiếng Việt" }, { code: "th", name: "ไทย" },
+];

@@ -61,6 +61,45 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   return (type.includes("json") ? await res.json() : await res.text()) as T;
 }
 
+export interface StreamHandlers {
+  onDelta?: (text: string) => void;
+  onProgress?: (done: number, total: number) => void;
+  signal?: AbortSignal;
+}
+
+/// NDJSON 流：每行 {"delta"} / {"progress":[已完成,总数]}，最后一行 {"done":true,"text"} 或 {"error"}
+async function ndjson(path: string, body: unknown, h: StreamHandlers): Promise<string> {
+  const headers = new Headers({ "content-type": "application/json" });
+  auth.headers(headers);
+  const res = await fetch(`/api${path}`, { method: "POST", headers, body: JSON.stringify(body), signal: h.signal });
+  if (res.status === 401) unauthorized.dispatchEvent(new Event("401"));
+  if (!res.ok || !res.body) {
+    let msg = `${res.status} ${res.statusText}`;
+    try { const j = await res.json() as { error?: string }; if (j.error) msg = j.error; } catch { /* 不是 JSON */ }
+    throw new APIError(msg, res.status);
+  }
+  const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
+  let buf = "";
+  for (;;) {
+    const { value, done } = await reader.read();
+    if (done) break;
+    buf += value;
+    let i: number;
+    while ((i = buf.indexOf("\n")) >= 0) {
+      const line = buf.slice(0, i).trim();
+      buf = buf.slice(i + 1);
+      if (!line) continue;
+      let e: { delta?: string; progress?: [number, number]; done?: boolean; text?: string; error?: string };
+      try { e = JSON.parse(line); } catch { continue; }
+      if (typeof e.delta === "string") h.onDelta?.(e.delta);
+      else if (e.progress) h.onProgress?.(e.progress[0], e.progress[1]);
+      else if (e.error) throw new APIError(e.error, 502);
+      else if (e.done) return e.text ?? "";
+    }
+  }
+  throw new APIError("和服务器的连接中断了", 0);
+}
+
 export type ConversationSummary = Conversation & { preview: string; run: RunRecord | null };
 
 export interface Me { userId: string; sessionId: string; email: string | null; name: string | null }
@@ -95,6 +134,10 @@ export const API = {
     const name = encodeURIComponent(filename.replace(/[\/\\]/g, "_").slice(0, 200) || "file");
     return api<AttachmentT>("POST", `/attachments?filename=${name}`, file, { headers: { "content-type": file.type || "application/octet-stream" } });
   },
+  /// 语音识别：服务器用当前的语音识别服务和热词
+  transcribe: (audio: Blob) => api<{ text: string }>("POST", "/speech/transcribe", audio, { headers: { "content-type": audio.type || "audio/wav" } }),
+  /// 翻译（流式）：document 为 true 时按段落分块并报告进度
+  translate: (body: { text: string; target: string; document?: boolean }, h: StreamHandlers) => ndjson("/translate", body, h),
   /// 下载 R2 里的文件（需要令牌，所以不能直接用 <a href>）
   blob: async (key: string): Promise<Blob> => {
     const h = new Headers();

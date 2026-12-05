@@ -112,7 +112,7 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
                   ))}</tbody>
                 </table>
               </div>
-              <p className="hint">服务端发出的每个请求：模型、向量化、重排、搜索、网页提取、地图、MCP、自定义工具、推送等，以及每次 run_python 的 Cloudflare 沙盒（按冷启动 / 热启动分开统计，首字节是容器准备好的时间，用量是生成文件的大小）。首字节是拿到响应头的时间；手机上直接调用的服务（本机模式、语音识别、朗读）不在这里。保留 30 天。</p>
+              <p className="hint">服务端发出的每个请求：模型、向量化、重排、搜索、网页提取、地图、MCP、自定义工具、推送等，以及每次 run_python 的 Cloudflare 沙盒（按冷启动 / 热启动分开统计，首字节是容器准备好的时间，用量是生成文件的大小）。首字节是拿到响应头的时间；云端模式下的语音识别、朗读、翻译也经过服务端，记录在这里；本机模式下手机直接调用的服务、Apple 系统识别和朗读不在这里。保留 30 天。</p>
             </div>
           )}
           {sandbox && sandbox.runs > 0 && <SandboxSection s={sandbox} days={days} />}

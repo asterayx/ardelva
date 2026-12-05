@@ -9,6 +9,7 @@ import { MemoryPage } from "./ui/Memory";
 import { TasksPage } from "./ui/Tasks";
 import { StatsPage } from "./ui/Stats";
 import { SettingsPage } from "./ui/Settings";
+import { TranslatePage } from "./ui/Translate";
 import symbol from "./symbol.svg";
 
 type AuthState = "checking" | "in" | "out";
@@ -109,6 +110,7 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
       {open && <div className="scrim mobile-only" onClick={() => setOpen(false)} />}
       <main className="main">
         <Switch>
+          <Route path="/translate"><TranslatePage menu={menu} /></Route>
           <Route path="/memory"><MemoryPage menu={menu} /></Route>
           <Route path="/tasks"><TasksPage menu={menu} /></Route>
           <Route path="/stats"><StatsPage menu={menu} /></Route>
