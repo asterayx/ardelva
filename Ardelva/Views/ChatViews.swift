@@ -105,8 +105,21 @@ private struct ConversationRow: View {
 
 // MARK: - 聊天页
 
+/// 首页（今日手帐）用聊天页时的设置：标题、空白时的欢迎语、发送由首页处理（先记进随手记再交给助理）
+struct HomeChat {
+    var title: String
+    var notePath: String?
+    var onSend: (_ text: String, _ attachments: [Attachment], _ effort: String?) -> Void
+}
+
 struct ChatView: View {
     let conversationID: UUID
+    var home: HomeChat?
+
+    init(conversationID: UUID, home: HomeChat? = nil) {
+        self.conversationID = conversationID
+        self.home = home
+    }
     @Environment(AppStore.self) private var store
     @Environment(AgentRunner.self) private var runner
     @Environment(MemoryManager.self) private var memory
@@ -151,6 +164,9 @@ struct ChatView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 22) {
+                        if let home, (conversation?.messages ?? []).isEmpty, !isRunningHere {
+                            homeWelcome(home)
+                        }
                         ForEach(conversation?.messages ?? []) { m in
                             MessageRow(message: m,
                                        hint: m.role == .user ? cloud.hint(for: m.id) : nil,
@@ -177,7 +193,7 @@ struct ChatView: View {
             composer
         }
         .background(Color(.systemBackground))
-        .navigationTitle(conversation?.title ?? "对话")
+        .navigationTitle(home?.title ?? conversation?.title ?? "对话")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if tts.isSpeaking && !showVoice {
@@ -395,7 +411,7 @@ struct ChatView: View {
         if speech.isRecording { return "正在听…" }
         if speech.isTranscribing { return "识别中…" }
         if willQueue { return "补充说明，助理下一步会看到" }
-        return "问点什么，或让 Ardelva 帮你做事"
+        return home != nil ? "问点什么，或者随手记一笔…" : "问点什么，或让 Ardelva 帮你做事"
     }
 
     private var providerMenu: some View {
@@ -434,9 +450,31 @@ struct ChatView: View {
         errorText = nil
         let atts = pending
         pending = []
-        runner.send(t, attachments: atts,
-                    effort: store.currentProvider?.supportsEffort == true ? effort.messageValue : nil,
-                    in: conversationID)
+        let e = store.currentProvider?.supportsEffort == true ? effort.messageValue : nil
+        if let home {
+            home.onSend(t, atts, e)
+        } else {
+            runner.send(t, attachments: atts, effort: e, in: conversationID)
+        }
+    }
+
+    private static func noteLabel(_ path: String?) -> String {
+        guard let path else { return "" }
+        return "（" + NotePaths.baseName(path).replacingOccurrences(of: ".md", with: "") + "）"
+    }
+
+    private func homeWelcome(_ home: HomeChat) -> some View {
+        VStack(spacing: 10) {
+            Image("ArdelvaSymbol").resizable().scaledToFit().frame(width: 52, height: 52)
+            Text("有什么可以帮你？").appFont(.title3, .serif, weight: .semibold).foregroundStyle(Theme.ink)
+            Text("说的每句话都会带上时间记进今天的手帐\(Self.noteLabel(home.notePath))，问题和要办的事交给助理。")
+                .appFont(.subheadline)
+                .foregroundStyle(Theme.secondaryInk)
+                .multilineTextAlignment(.center)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 100)
+        .padding(.horizontal, 12)
     }
 
     /// 把一条回复导出成文件并预览（预览界面里可以分享、存到「文件」）

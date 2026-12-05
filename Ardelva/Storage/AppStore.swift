@@ -20,7 +20,7 @@ final class AppStore {
     /// 设置后对话列表会打开这个对话（分享扩展、快捷指令进来时用）
     var openConversationID: UUID?
     /// 当前选中的 Tab
-    var selectedTab: AppTab = .chats
+    var selectedTab: AppTab = .today
     /// 正在显示的对话（聊天页出现时设置），云端模式用来决定刷新哪个对话、是否需要跳转去确认
     var visibleConversationID: UUID?
     /// 删除对话时通知记忆系统清理对应的知识库片段
@@ -301,5 +301,5 @@ final class AppStore {
 }
 
 enum AppTab: Hashable {
-    case chats, notes, translate, tools, settings
+    case today, chats, notes, translate, tools, settings
 }

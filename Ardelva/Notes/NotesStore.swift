@@ -192,6 +192,32 @@ final class NotesStore {
         return (path, cursor)
     }
 
+    /// 首页用的今日手帐：(路径, 关联对话用的 id)。云端模式由服务器建（和网页同一篇，id 是服务器的笔记 id），本机模式直接建文件、id 用路径
+    func today(_ s: NoteTemplates.Settings) async throws -> MessageContext.NoteRef {
+        if let api = cloudAPI {
+            struct R: Decodable { var note: CloudNoteMeta }
+            let r: R = try await api.request("POST", "/notes/today")
+            if !exists(r.note.path) { await sync() }
+            return .init(id: r.note.id, path: r.note.path)
+        }
+        let p = try openDaily(s).path
+        return .init(id: p, path: p)
+    }
+
+    /// 记一条随手记到今天的手帐，返回记到的那篇
+    func jot(_ text: String, _ s: NoteTemplates.Settings) async throws -> MessageContext.NoteRef {
+        if let api = cloudAPI {
+            struct B: Encodable { var text: String }
+            struct R: Decodable { var note: CloudNoteMeta }
+            let r: R = try await api.request("POST", "/notes/journal", body: B(text: text))
+            scheduleSync()
+            return .init(id: r.note.id, path: r.note.path)
+        }
+        let p = try openDaily(s).path
+        try write(p, NoteJournal.append(read(p), text: text, time: NoteJournal.time()))
+        return .init(id: p, path: p)
+    }
+
     /// 新建笔记后光标放到哪里（按路径，打开时取走）
     @ObservationIgnored var pendingCursor: [String: Int] = [:]
     /// 打开后滚到哪里（UTF-16 偏移；从待办列表打开时用）

@@ -60,6 +60,7 @@ struct CloudMessage: Codable {
     var origin: String?
     /// 用户手动指定的思考强度（low / medium / high），nil = 服务器按问题自动判断
     var effort: String?
+    var context: MessageContext?
 
     init(_ m: ChatMessage) {
         id = m.id
@@ -78,6 +79,7 @@ struct CloudMessage: Codable {
         files = m.files
         origin = m.origin
         effort = m.effort
+        context = m.context
     }
 
     /// 转成本机消息。existing 是本机已有的同 id 消息：如果它带着本机附件（有原文件），保留本机附件，只补上云端 key
@@ -97,6 +99,7 @@ struct CloudMessage: Codable {
         m.files = files
         m.origin = origin
         m.effort = effort
+        m.context = context
         let remote = attachments ?? []
         if let localAtts = existing?.attachments, localAtts.contains(where: \.isLocal) {
             m.attachments = localAtts.map { orig in
@@ -120,6 +123,7 @@ struct CloudConversation: Decodable {
     var title: String
     var createdAt: Date
     var updatedAt: Date
+    var subject: ConversationSubject?
 }
 
 /// GET /api/conversations 的列表项
@@ -128,6 +132,7 @@ struct CloudConversationSummary: Decodable {
     var title: String
     var createdAt: Date
     var updatedAt: Date
+    var subject: ConversationSubject?
     var preview: String?
     var run: CloudRunRecord?
 }

@@ -110,6 +110,34 @@ struct ChatMessage: Codable, Identifiable, Hashable {
     var origin: String?
     /// 用户消息：手动指定的思考强度（low / medium / high），nil = 自动
     var effort: String?
+    /// 用户消息带的页面上下文（在哪篇笔记旁边发的、选中的文字、结果放哪）。云端由服务器读笔记生成给模型的说明
+    var context: MessageContext?
+}
+
+/// 随消息带上的上下文（和服务器 src/protocol.ts 的 MessageContext 一致）
+struct MessageContext: Codable, Hashable {
+    struct NoteRef: Codable, Hashable { var id: String; var path: String }
+    var note: NoteRef?
+    var selection: String?
+    /// answer = 只回答；note = 写进当前笔记；new_note = 存成新笔记
+    var output: String?
+    /// 一起交给助理的笔记附件 id
+    var files: [String]?
+    /// home = 在首页（今日手帐）发的，消息已经记进了随手记
+    var source: String?
+
+    /// 本机模式：没有服务器读笔记，只给模型一段说明
+    var localInstruction: String? {
+        guard source == "home" else { return nil }
+        return "（用户是在首页发的这条消息。首页就是今天的手帐\(note.map { "「\($0.path)」" } ?? "")，这句话已经带上时间记进了它的「随手记」。是问题或请求就直接回答、去做；只是记下一件事、一个想法时，用一句话确认就好。）"
+    }
+}
+
+/// 对话关联的笔记（在笔记旁边或首页开始的对话）
+struct ConversationSubject: Codable, Hashable {
+    var kind: String = "note"
+    var id: String
+    var path: String
 }
 
 /// 输入框旁的思考强度选择（与网页版一致）
@@ -209,6 +237,8 @@ struct Conversation: Codable, Identifiable, Hashable {
     var messages: [ChatMessage] = []
     var createdAt = Date()
     var updatedAt = Date()
+    /// 关联的笔记。可选类型，兼容旧数据
+    var subject: ConversationSubject?
 }
 
 // MARK: - 记忆 / 自定义工具 / 设置

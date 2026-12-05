@@ -459,12 +459,14 @@ final class CloudSession {
             store.conversations[i].title = c.title
             store.conversations[i].createdAt = c.createdAt
             store.conversations[i].updatedAt = c.updatedAt
+            if let s = c.subject { store.conversations[i].subject = s }
         } else {
             var conv = Conversation()
             conv.id = c.id
             conv.title = c.title
             conv.createdAt = c.createdAt
             conv.updatedAt = c.updatedAt
+            conv.subject = c.subject
             store.conversations.append(conv)
         }
         scheduleStoreSave()
@@ -503,7 +505,7 @@ final class CloudSession {
             }
             for item in list {
                 upsertConversation(CloudConversation(id: item.id, title: item.title,
-                                                     createdAt: item.createdAt, updatedAt: item.updatedAt))
+                                                     createdAt: item.createdAt, updatedAt: item.updatedAt, subject: item.subject))
                 if let r = item.run {
                     if runs[item.id] == nil { applyRun(r, for: item.id) }
                 }
@@ -542,6 +544,7 @@ final class CloudSession {
             merged += old.filter { !serverIDs.contains($0.id) && $0.createdAt > latest }
             store.conversations[i].messages = merged
             store.conversations[i].title = d.conversation.title
+            if let s = d.conversation.subject { store.conversations[i].subject = s }
             store.conversations[i].createdAt = d.conversation.createdAt
             store.conversations[i].updatedAt = max(d.conversation.updatedAt, store.conversations[i].updatedAt)
             if sending[id] == nil {

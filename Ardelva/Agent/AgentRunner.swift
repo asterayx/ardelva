@@ -75,12 +75,13 @@ final class AgentRunner {
         self.cloud = cloud
     }
 
-    func send(_ text: String, attachments: [Attachment] = [], effort: String? = nil, in convID: UUID) {
+    func send(_ text: String, attachments: [Attachment] = [], effort: String? = nil, context: MessageContext? = nil, in convID: UUID) {
         if cloud.isActive {
             // 任务进行中也可以发送（插话），服务端排队到下一步
             guard !cloud.isSending(convID) else { return }
             var m = ChatMessage(role: .user, text: text, attachments: attachments.isEmpty ? nil : attachments)
             m.effort = effort
+            m.context = context
             store.append(m, to: convID)
             store.save()
             cloud.send(m, in: convID)
@@ -89,6 +90,7 @@ final class AgentRunner {
         guard !localRunning else { return }
         var userMsg = ChatMessage(role: .user, text: text, attachments: attachments.isEmpty ? nil : attachments)
         userMsg.effort = effort
+        userMsg.context = context
         store.append(userMsg, to: convID)
         isRunning = true
         runningConversationID = convID
@@ -330,6 +332,13 @@ final class AgentRunner {
             i += 1
             if m.role == .tool { continue } // 孤立的工具结果
             if m.role == .assistant && m.text.isEmpty && m.toolCalls.isEmpty && m.anthropicContent == nil { continue }
+            // 本机模式：页面上下文的说明放在用户这句话前面
+            if m.role == .user, let note = m.context?.localInstruction {
+                var x = m
+                x.text = note + "\n\n" + m.text
+                out.append(x)
+                continue
+            }
             out.append(m)
             guard m.role == .assistant, !m.toolCalls.isEmpty else { continue }
             var results: [ChatMessage] = []
