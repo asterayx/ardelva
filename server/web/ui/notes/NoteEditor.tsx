@@ -10,12 +10,14 @@ import { syntaxHighlighting, HighlightStyle, indentUnit } from "@codemirror/lang
 import { autocompletion, closeBrackets, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { search, searchKeymap } from "@codemirror/search";
 import { tags as t } from "@lezer/highlight";
-import { takePendingCursor } from "./Templates";
+import { takePendingCursor, takePendingLine } from "./Templates";
 import { livePreview } from "./livePreview";
 import type { OutlineItem } from "./Outline";
 import { findBlock, findHeading, headingLinkText, newBlockId, ensureBlockId, parseStructure, parseSubpath } from "../../../src/notes/structure";
 import { NotesAPI, baseName, cachedRaw, resolveLink, useNotes, type NoteMeta } from "../../lib/notes";
 import { errorText } from "../common";
+import { TASK_LINE, parseTaskLine, setTaskDate, todoSuggestions } from "../../../src/notes/todo";
+import { localToday, pickDate, useTodos } from "../../lib/todo";
 
 export type SaveState = "saved" | "dirty" | "saving" | "error";
 
@@ -95,6 +97,8 @@ export interface EditorHandle {
   linePrefix(prefix: string): void;
   /// 整篇换成 text，光标放到 cursor（插入模板用；可以撤销）
   replaceAll(text: string, cursor: number): void;
+  /// 给光标所在行的待办设到期日（不是待办先变成待办），在 anchor 旁边弹出日期选择器
+  setDue(anchor: HTMLElement): void;
 }
 
 export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline, jump, onTag, onAI }: {
@@ -235,6 +239,21 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
         contentCache.set(n.id, { rev: r.note.rev, content: r.content ?? "" });
         return { note: r.note, content: r.content ?? "" };
       };
+      // 待办里输入「@明天」「@周五」「@高」「@每周」：补全成 📅 日期、优先级、重复
+      const completeTodo = (ctx: CompletionContext): CompletionResult | null => {
+        const m = ctx.matchBefore(/(?:^|\s)@[^\s@]*$/);
+        if (!m) return null;
+        const line = ctx.state.doc.lineAt(ctx.pos);
+        if (!TASK_LINE.test(line.text)) return null;
+        const at = m.from + m.text.indexOf("@");
+        const today = useTodos.getState().loaded ? useTodos.getState().today : localToday();
+        const list = todoSuggestions(ctx.state.sliceDoc(at + 1, ctx.pos), today);
+        if (!list.length) return null;
+        return {
+          from: at, filter: false,
+          options: list.map((x, i) => ({ label: "@" + x.label, detail: x.detail, apply: x.insert, boost: -i, type: "keyword" })),
+        };
+      };
       const completeSub = async (ctx: CompletionContext): Promise<CompletionResult | null> => {
         const m = ctx.matchBefore(/\[\[([^\[\]\n|#]*)#(\^?)([^\[\]\n|]*)$/);
         if (!m) return null;
@@ -299,7 +318,7 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
         markdown({ base: markdownLanguage, addKeymap: true, codeLanguages: languages }),
         syntaxHighlighting(highlight),
         closeBrackets(),
-        autocompletion({ override: [completeSub, complete], icons: false }),
+        autocompletion({ override: [completeTodo, completeSub, complete], icons: false }),
         search({ top: true }),
         placeholder("开始写… 用 [[ 链接其他笔记，# 加标签；⌘J 或「@ai 指令」让 AI 帮你改"),
         livePreview({
@@ -379,6 +398,24 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
           view.dispatch({ changes: has ? { from: l.from, to: l.from + prefix.length } : { from: l.from, insert: prefix } });
           view.focus();
         },
+        setDue: (anchor) => {
+          let l = view.state.doc.lineAt(view.state.selection.main.head);
+          if (!parseTaskLine(l.text)) {
+            // 普通列表项「- 文字」→「- [ ] 文字」；其他行前面加「- [ ] 」
+            const lm = /^(\s*)([-*+]|\d+[.)]) (?!\[.\] )/.exec(l.text);
+            const at = lm ? l.from + lm[0].length : l.from + (/^\s*/.exec(l.text)?.[0].length ?? 0);
+            view.dispatch({ changes: { from: at, insert: lm ? "[ ] " : "- [ ] " } });
+            l = view.state.doc.lineAt(view.state.selection.main.head);
+          }
+          const cur = parseTaskLine(l.text)?.due ?? null;
+          const lineNo = l.number;
+          pickDate(anchor, cur ?? (useTodos.getState().loaded ? useTodos.getState().today : localToday()), (v) => {
+            const ln = view.state.doc.line(Math.min(lineNo, view.state.doc.lines));
+            if (!parseTaskLine(ln.text)) return;
+            view.dispatch({ changes: { from: ln.from, to: ln.to, insert: setTaskDate(ln.text, "due", v) }, userEvent: "input.task" });
+            view.focus();
+          });
+        },
         replaceAll: (text, cursor) => {
           const old = view.state.doc.toString();
           // 只替换变了的部分，撤销时更准确
@@ -390,6 +427,11 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
           view.focus();
         },
       });
+      const pl = takePendingLine(note.id);
+      if (pl !== undefined && pl < view.state.doc.lines) {
+        const l = view.state.doc.line(pl + 1);
+        requestAnimationFrame(() => { scrollToPos(view, l.from); view.dispatch({ selection: { anchor: l.to } }); });
+      }
       const pc = takePendingCursor(note.id);
       if (pc !== undefined) { view.dispatch({ selection: { anchor: Math.min(pc, view.state.doc.length) }, scrollIntoView: true }); view.focus(); }
       // 新建的空笔记直接进入编辑

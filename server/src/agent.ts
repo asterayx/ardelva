@@ -101,6 +101,7 @@ export class UserAgent extends DurableObject<Env> {
       unindex: (id) => this.memory.deleteNote(id),
       timeZone: () => this.timeZone(),
       settings: () => noteSettings(this.store.config().settings),
+      objectId: () => this.ctx.id.toString(),
       conversation: (id) => {
         const conv = this.store.conversation(id);
         return conv ? { conv, messages: this.store.messages(id) } : null;
@@ -439,6 +440,12 @@ export class UserAgent extends DurableObject<Env> {
       case "/internal/redeem": {
         const r = await this.sessions.redeem(String(b.codeId ?? ""), String(b.secret ?? ""), String(b.challenge ?? ""), b.name ? String(b.name).slice(0, 80) : undefined);
         return "error" in r ? fail(r.error, 400) : json(r);
+      }
+      case "/internal/tasks-feed": {
+        // 待办的日历订阅（不经过登录，凭地址里的令牌）
+        const ics = await this.notes.feedICS(String(b.token ?? ""));
+        if (ics === null) return new Response("Not found", { status: 404 });
+        return new Response(ics, { headers: { "content-type": "text/calendar; charset=utf-8", "cache-control": "private, max-age=300" } });
       }
       case "/internal/logout": {
         if (await this.sessions.verify(String(b.sessionId ?? ""), String(b.secret ?? ""))) this.revokeSession(String(b.sessionId));

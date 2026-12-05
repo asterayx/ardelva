@@ -13,6 +13,7 @@ import { merge3 } from "./merge";
 import { extractSubpath, headingRename, parseSubpath, rewriteHeadingLinks } from "./structure";
 import type { NoteKind, NoteMeta, SaveResult } from "./types";
 import { computeTablesInMarkdown, formulaTableResults } from "./formula";
+import { GROUP_LABEL, GROUP_ORDER, compareTasks, parseTaskLine, parseTasks, runTaskQuery, setTaskDateInNote, taskGroup, todoCalendar, toggleTask, type DateField, type NoteTask } from "./todo";
 import { DEFAULT_TEMPLATES, dailyPath, noteSettings, nowParts, renderTemplate, templatePath, type NoteSettings } from "./template";
 export type { NoteKind, NoteMeta, SaveResult } from "./types";
 import {
@@ -44,9 +45,16 @@ export interface NotesDeps {
   /// 用户的笔记设置（模板文件夹、日记文件夹和文件名格式）
   settings?: () => NoteSettings;
   conversation: (id: string) => { conv: Conversation; messages: ChatMessage[] } | null;
+  /// 本用户 Durable Object 的 ID（日历订阅地址里用，Worker 凭它找到用户）
+  objectId?: () => string;
 }
 
+/// 汇总用：带上所在笔记
+export type NoteTaskItem = NoteTask & { noteId: string; path: string; rev: number };
+
 const KEEP_REVS = 50;
+/// 加「待办」模板之前就放过的默认模板
+const LEGACY_TEMPLATES = ["日记", "会议记录", "读书笔记", "项目", "周回顾"];
 const UUID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/;
 const enc = new TextEncoder();
 
@@ -122,14 +130,23 @@ export class NotesService {
 
   /// 第一次用时放进默认模板（模板文件夹不存在时；只放一次，删掉不会再补回来）
   async seedTemplates(device: string | null): Promise<{ seeded: string[] }> {
+    // 记下放过哪些模板：以后新增的默认模板（如「待办」）给老用户补一次，删掉的不会再补
     const done = this.d.sql.exec<{ v: string }>("SELECT v FROM notes_meta WHERE k = 'templates_seeded'").toArray()[0];
-    if (done) return { seeded: [] };
-    this.d.sql.exec("INSERT OR REPLACE INTO notes_meta (k, v) VALUES ('templates_seeded', ?)", String(Date.now()));
+    const names = DEFAULT_TEMPLATES.map((t) => t.name);
+    let seededNames: string[] = [];
+    if (done) {
+      seededNames = done.v.startsWith("[") ? safeJSON<string[]>(done.v, []) : LEGACY_TEMPLATES;
+      if (names.every((n) => seededNames.includes(n))) return { seeded: [] };
+    }
+    this.d.sql.exec("INSERT OR REPLACE INTO notes_meta (k, v) VALUES ('templates_seeded', ?)", JSON.stringify(names));
     const s = this.noteSettings();
     const folder = normalizePath(s.templateFolder);
-    if (!folder || this.byPath(folder) && !this.byPath(folder)!.deleted || this.live().some((r) => pathKey(r.path).startsWith(pathKey(folder) + "/"))) return { seeded: [] };
+    if (!folder) return { seeded: [] };
+    // 第一次：模板文件夹已经存在（用户自己建的）就不放
+    if (!done && (this.byPath(folder) && !this.byPath(folder)!.deleted || this.live().some((r) => pathKey(r.path).startsWith(pathKey(folder) + "/")))) return { seeded: [] };
     const out: string[] = [];
     for (const t of DEFAULT_TEMPLATES) {
+      if (seededNames.includes(t.name)) continue;
       const p = normalizePath(templatePath(s, t.name));
       if (!p || this.occupied(p)) continue;
       await this.saveMd({ path: p, baseRev: 0, content: t.content }, device);
@@ -142,6 +159,75 @@ export class NotesService {
   /// 今天日记的路径（按用户的日记设置）
   dailyNotePath(): string | null {
     return normalizePath(dailyPath(this.noteSettings(), nowParts(this.d.timeZone())));
+  }
+
+  // MARK: 待办
+
+  /// 所有笔记里的待办（模板文件夹里的不算）
+  allTasks(): NoteTaskItem[] {
+    const tf = normalizePath(this.noteSettings().templateFolder);
+    const out: NoteTaskItem[] = [];
+    for (const r of this.live()) {
+      if (r.kind !== "md" || !r.content || !r.content.includes("[")) continue;
+      if (tf && pathKey(r.path).startsWith(pathKey(tf) + "/")) continue;
+      for (const t of parseTasks(r.content)) out.push({ ...t, noteId: r.id, path: r.path, rev: r.rev });
+    }
+    return out;
+  }
+
+  /// 找到要改的那一行：行号对得上就用；否则按原文找（别处刚改过这篇时行号可能变了）
+  private taskLine(r: Row, line: number, raw: string | undefined): number {
+    const lines = (r.content ?? "").split("\n").map((l) => l.replace(/\r$/, ""));
+    if (raw === undefined || lines[line] === raw) return line;
+    const hits = lines.flatMap((l, i) => (l === raw ? [i] : []));
+    if (hits.length === 1) return hits[0];
+    if (hits.length > 1) return hits.reduce((b, i) => Math.abs(i - line) < Math.abs(b - line) ? i : b, hits[0]);
+    throw new NoteError("这条待办在别处被改过了，请刷新后再试", 409);
+  }
+
+  async toggleTaskIn(input: { id?: string; path?: string; line: number; raw?: string }, device: string | null): Promise<SaveResult> {
+    const r = this.find(input);
+    if (!r || r.deleted || r.kind !== "md") throw new NoteError("笔记不存在", 404);
+    const line = this.taskLine(r, Number(input.line), input.raw);
+    const res = toggleTask(r.content ?? "", line, this.today());
+    if (!res) throw new NoteError("那一行不是待办", 400);
+    return this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: res.text }, device);
+  }
+
+  async setTaskDateIn(input: { id?: string; path?: string; line: number; raw?: string; field: DateField; value: string | null }, device: string | null): Promise<SaveResult> {
+    const r = this.find(input);
+    if (!r || r.deleted || r.kind !== "md") throw new NoteError("笔记不存在", 404);
+    if (!["due", "scheduled", "start"].includes(input.field)) throw new NoteError("只能改到期、计划、开始日期");
+    if (input.value !== null && !/^\d{4}-\d{2}-\d{2}$/.test(String(input.value))) throw new NoteError("日期格式应为 YYYY-MM-DD");
+    const line = this.taskLine(r, Number(input.line), input.raw);
+    const text = setTaskDateInNote(r.content ?? "", line, input.field, input.value);
+    if (text === null) throw new NoteError("那一行不是待办", 400);
+    return this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: text }, device);
+  }
+
+  // MARK: 待办的日历订阅
+
+  private feed(): { token: string; origin: string } | null {
+    const v = this.d.sql.exec<{ v: string }>("SELECT v FROM notes_meta WHERE k = 'tasks_feed'").toArray()[0]?.v;
+    return v ? safeJSON<{ token: string; origin: string } | null>(v, null) : null;
+  }
+  private feedURL(f: { token: string; origin: string }): string | null {
+    const id = this.d.objectId?.();
+    return id ? `${f.origin}/api/cal/${id}/${f.token}.ics` : null;
+  }
+  /// 生成（或重新生成）订阅地址：旧地址立即失效
+  resetFeed(origin: string): string | null {
+    const bytes = crypto.getRandomValues(new Uint8Array(24));
+    const token = btoa(String.fromCharCode(...bytes)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+    const f = { token, origin };
+    this.d.sql.exec("INSERT OR REPLACE INTO notes_meta (k, v) VALUES ('tasks_feed', ?)", JSON.stringify(f));
+    return this.feedURL(f);
+  }
+  /// 订阅地址被访问（Worker 转进来，不经过登录）：令牌对得上才返回
+  async feedICS(token: string): Promise<string | null> {
+    const f = this.feed();
+    if (!f || !token || !(await sameText(token, f.token))) return null;
+    return todoCalendar(this.allTasks(), { name: "Ardelva 待办", url: (id) => `${f.origin}/notes/${id}` });
   }
 
   // MARK: 写入
@@ -594,6 +680,28 @@ export class NotesService {
       if (sub === "search" && m === "GET") return json(this.search(q.get("q") ?? "", Math.min(Number(q.get("limit")) || 20, 100)));
       if (sub === "tags" && m === "GET") return json(this.tags());
       if (sub === "seed-templates" && m === "POST") return json(await this.seedTemplates(device));
+      if (sub === "tasks") {
+        const act = seg[2] ?? "";
+        if (!act && m === "GET") {
+          const all = this.allTasks();
+          return json({ today: this.today(), tasks: q.get("all") === "1" ? all : all.filter((t) => !t.done && !t.cancelled) });
+        }
+        if (act === "toggle" && m === "POST") {
+          const res = await this.toggleTaskIn(await req.json(), device);
+          this.notify();
+          return json(res);
+        }
+        if (act === "date" && m === "POST") {
+          const res = await this.setTaskDateIn(await req.json(), device);
+          this.notify();
+          return json(res);
+        }
+        if (act === "feed") {
+          if (m === "GET") { const f = this.feed(); return json({ url: f ? this.feedURL(f) : null }); }
+          if (m === "POST") return json({ url: this.resetFeed(url.origin) });
+          if (m === "DELETE") { this.d.sql.exec("DELETE FROM notes_meta WHERE k = 'tasks_feed'"); return json({ url: null }); }
+        }
+      }
       if (sub === "revisions" && m === "GET") {
         const id = q.get("id") ?? "";
         const rev = Number(q.get("rev"));
@@ -743,6 +851,65 @@ export class NotesService {
         },
       },
       {
+        name: "note_tasks",
+        description: "查用户笔记里的待办（Obsidian Tasks 写法：📅 到期、⏳ 计划、🛫 开始、🔁 重复、⏫ 优先级）。默认列出没完成的，按已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期分组。" +
+          "可以给 query（每行一个条件，例如 due before 2026-12-10、tag includes 工作、path includes 项目、done、priority is high、limit 20），日期可以写 today / tomorrow。",
+        schema: { type: "object", properties: { query: { type: "string", description: "查询条件，每行一个；不填为全部未完成" } } },
+        where: "server",
+        run: async (a) => {
+          const today = this.today();
+          const all = this.allTasks();
+          const fmt = (t: NoteTaskItem) => `- [${t.status}] ${t.text || "（空）"}${t.priority ? `（优先级 ${t.priority}）` : ""}${t.due ? ` 到期 ${t.due}` : ""}${t.scheduled ? ` 计划 ${t.scheduled}` : ""}${t.start ? ` 开始 ${t.start}` : ""}${t.recurrence ? ` 重复 ${t.recurrence}` : ""}${t.doneDate ? ` 完成 ${t.doneDate}` : ""} —「${t.path}」第 ${t.line + 1} 行`;
+          const query = argString(a, "query")?.trim();
+          if (query) {
+            const r = runTaskQuery(all, query, today);
+            const head = `今天是 ${today}。找到 ${r.total} 条${r.tasks.length < r.total ? `，列出前 ${r.tasks.length} 条` : ""}${r.errors.length ? `（看不懂的条件已忽略：${r.errors.join("；")}）` : ""}：`;
+            return { text: r.tasks.length ? `${head}\n${r.tasks.map(fmt).join("\n")}` : `今天是 ${today}。没有符合条件的待办${r.errors.length ? `（看不懂的条件：${r.errors.join("；")}）` : ""}。` };
+          }
+          const groups = new Map<string, NoteTaskItem[]>();
+          let hidden = 0;
+          for (const t of all) {
+            if (t.done || t.cancelled) continue;
+            const g = taskGroup(t, today);
+            if (!g) { hidden++; continue; }
+            groups.set(g, [...(groups.get(g) ?? []), t]);
+          }
+          if (!groups.size) return { text: `今天是 ${today}。没有未完成的待办${hidden ? `（另有 ${hidden} 条还没到开始日期）` : ""}。` };
+          const parts = GROUP_ORDER.filter((g) => groups.has(g)).map((g) => `## ${GROUP_LABEL[g]}\n${groups.get(g)!.sort(compareTasks).slice(0, 50).map(fmt).join("\n")}`);
+          return { text: `今天是 ${today}。\n\n${parts.join("\n\n")}${hidden ? `\n\n另有 ${hidden} 条还没到开始日期。` : ""}` };
+        },
+      },
+      {
+        name: "note_task_update",
+        description: "修改一条待办（需要用户确认）：勾选完成或取消完成（有 🔁 重复的会自动生成下一次），或者设置 / 清除到期、计划、开始日期。先用 note_tasks 找到它所在的笔记和行号。",
+        schema: {
+          type: "object",
+          properties: {
+            path: { type: "string", description: "笔记路径" },
+            line: { type: "integer", description: "行号（从 1 开始，note_tasks 给出的）" },
+            action: { type: "string", enum: ["toggle", "set_date"], description: "toggle：切换完成状态；set_date：改日期" },
+            field: { type: "string", enum: ["due", "scheduled", "start"], description: "set_date 时改哪个日期" },
+            date: { type: "string", description: "YYYY-MM-DD；留空表示清除" },
+          },
+          required: ["path", "line", "action"],
+        },
+        where: "server",
+        sideEffect: true,
+        needsApproval: () => true,
+        run: async (a) => {
+          const r = need(argString(a, "path"));
+          const line = Math.floor(Number(a.line)) - 1;
+          const raw = (r.content ?? "").split("\n")[line]?.replace(/\r$/, "");
+          if (raw === undefined || !parseTaskLine(raw)) throw new ToolError(`「${r.path}」第 ${line + 1} 行不是待办，请先用 note_tasks 查一下`);
+          if (argString(a, "action") === "set_date") {
+            const field = (argString(a, "field") ?? "due") as DateField;
+            const date = argString(a, "date")?.trim() || null;
+            return done(await this.setTaskDateIn({ id: r.id, line, raw, field, value: date }, "助理"), date ? `已把${field === "due" ? "到期" : field === "scheduled" ? "计划" : "开始"}日期设为 ${date}：` : "已清除日期：");
+          }
+          return done(await this.toggleTaskIn({ id: r.id, line, raw }, "助理"), "已切换完成状态：");
+        },
+      },
+      {
         name: "note_edit",
         description: "修改已有笔记（需要用户确认）。给 old_text + new_text 替换其中一段（old_text 必须在笔记里只出现一次）；或给 content 整篇替换。",
         schema: {
@@ -827,3 +994,12 @@ export function messageMarkdown(m: ChatMessage): string {
 }
 
 export { normalizePath, pathKey } from "./paths";
+
+/// 常量时间比较
+async function sameText(a: string, b: string): Promise<boolean> {
+  const e = new TextEncoder();
+  const [x, y] = await Promise.all([crypto.subtle.digest("SHA-256", e.encode(a)), crypto.subtle.digest("SHA-256", e.encode(b))]).then((r) => r.map((h) => new Uint8Array(h)));
+  let d = 0;
+  for (let i = 0; i < x.length; i++) d |= x[i] ^ y[i];
+  return d === 0;
+}

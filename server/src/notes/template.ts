@@ -178,9 +178,29 @@ tags: [日记]
 
 - [ ] {{cursor}}
 
+## 到期和计划
+
+\`\`\`tasks
+not done
+due on or before {{date}}
+\`\`\`
+
 ## 记录
 
 ## 明天
+`,
+  },
+  {
+    name: "待办",
+    content: `---
+tags: [待办]
+---
+
+# {{title}}
+
+- [ ] {{cursor}} 📅 {{tomorrow}}
+
+> 到期日写成 📅 2026-12-10（点日期可以改，输入 @明天 自动补全）；⏫ 高优先级，⏳ 计划哪天做，🔁 every week 每周重复。
 `,
   },
   {

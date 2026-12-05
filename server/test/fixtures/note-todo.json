@@ -1,0 +1,1051 @@
+{
+ "_说明": "待办（Obsidian Tasks 写法）。server/src/notes/todo.ts 和 Ardelva/Notes/NoteTodo.swift 共用。today 一律是 2026-12-05（周六）",
+ "today": "2026-12-05",
+ "parse": [
+  {
+   "line": "- [ ] 交报价单 ⏫ 🔁 every week 🛫 2026-12-01 ⏳ 2026-12-08 📅 2026-12-10 ➕ 2026-11-30 ^abc",
+   "expected": {
+    "line": 0,
+    "status": " ",
+    "done": false,
+    "cancelled": false,
+    "text": "交报价单",
+    "due": "2026-12-10",
+    "scheduled": "2026-12-08",
+    "start": "2026-12-01",
+    "doneDate": null,
+    "created": "2026-11-30",
+    "cancelledDate": null,
+    "priority": "high",
+    "recurrence": "every week",
+    "blockId": "abc",
+    "tags": []
+   }
+  },
+  {
+   "line": "- [x] 买牛奶 #生活 📅 2026-12-01 ✅ 2026-12-02",
+   "expected": {
+    "line": 0,
+    "status": "x",
+    "done": true,
+    "cancelled": false,
+    "text": "买牛奶 #生活",
+    "due": "2026-12-01",
+    "scheduled": null,
+    "start": null,
+    "doneDate": "2026-12-02",
+    "created": null,
+    "cancelledDate": null,
+    "priority": null,
+    "recurrence": null,
+    "blockId": null,
+    "tags": [
+     "生活"
+    ]
+   }
+  },
+  {
+   "line": "  * [-] 取消的 ❌ 2026-12-03",
+   "expected": {
+    "line": 0,
+    "status": "-",
+    "done": false,
+    "cancelled": true,
+    "text": "取消的",
+    "due": null,
+    "scheduled": null,
+    "start": null,
+    "doneDate": null,
+    "created": null,
+    "cancelledDate": "2026-12-03",
+    "priority": null,
+    "recurrence": null,
+    "blockId": null,
+    "tags": []
+   }
+  },
+  {
+   "line": "- [ ]",
+   "expected": {
+    "line": 0,
+    "status": " ",
+    "done": false,
+    "cancelled": false,
+    "text": "",
+    "due": null,
+    "scheduled": null,
+    "start": null,
+    "doneDate": null,
+    "created": null,
+    "cancelledDate": null,
+    "priority": null,
+    "recurrence": null,
+    "blockId": null,
+    "tags": []
+   }
+  },
+  {
+   "line": "1. [/] 进行中 🔼 [[项目甲]] 📅2026-12-05",
+   "expected": {
+    "line": 0,
+    "status": "/",
+    "done": false,
+    "cancelled": false,
+    "text": "进行中 [[项目甲]]",
+    "due": "2026-12-05",
+    "scheduled": null,
+    "start": null,
+    "doneDate": null,
+    "created": null,
+    "cancelledDate": null,
+    "priority": "medium",
+    "recurrence": null,
+    "blockId": null,
+    "tags": []
+   }
+  },
+  {
+   "line": "- [ ] 每周例会 🔁 every week on Monday, Friday when done 📅 2026-12-04",
+   "expected": {
+    "line": 0,
+    "status": " ",
+    "done": false,
+    "cancelled": false,
+    "text": "每周例会",
+    "due": "2026-12-04",
+    "scheduled": null,
+    "start": null,
+    "doneDate": null,
+    "created": null,
+    "cancelledDate": null,
+    "priority": null,
+    "recurrence": "every week on Monday, Friday when done",
+    "blockId": null,
+    "tags": []
+   }
+  },
+  {
+   "line": "- [ ] 中文 🔁 每月最后一天 📅 2026-01-31",
+   "expected": {
+    "line": 0,
+    "status": " ",
+    "done": false,
+    "cancelled": false,
+    "text": "中文",
+    "due": "2026-01-31",
+    "scheduled": null,
+    "start": null,
+    "doneDate": null,
+    "created": null,
+    "cancelledDate": null,
+    "priority": null,
+    "recurrence": "每月最后一天",
+    "blockId": null,
+    "tags": []
+   }
+  },
+  {
+   "line": "- [ ] 带变体符号 📅️ 2026-12-07",
+   "expected": {
+    "line": 0,
+    "status": " ",
+    "done": false,
+    "cancelled": false,
+    "text": "带变体符号",
+    "due": "2026-12-07",
+    "scheduled": null,
+    "start": null,
+    "doneDate": null,
+    "created": null,
+    "cancelledDate": null,
+    "priority": null,
+    "recurrence": null,
+    "blockId": null,
+    "tags": []
+   }
+  },
+  {
+   "line": "- not a task",
+   "expected": null
+  },
+  {
+   "line": "-[ ] 少空格",
+   "expected": null
+  }
+ ],
+ "recurrence": [
+  {
+   "text": "every day",
+   "expected": {
+    "unit": "day",
+    "interval": 1,
+    "weekdays": null,
+    "monthDay": null,
+    "whenDone": false
+   }
+  },
+  {
+   "text": "every 3 days",
+   "expected": {
+    "unit": "day",
+    "interval": 3,
+    "weekdays": null,
+    "monthDay": null,
+    "whenDone": false
+   }
+  },
+  {
+   "text": "every week",
+   "expected": {
+    "unit": "week",
+    "interval": 1,
+    "weekdays": null,
+    "monthDay": null,
+    "whenDone": false
+   }
+  },
+  {
+   "text": "every 2 weeks",
+   "expected": {
+    "unit": "week",
+    "interval": 2,
+    "weekdays": null,
+    "monthDay": null,
+    "whenDone": false
+   }
+  },
+  {
+   "text": "every week on Monday, Friday",
+   "expected": {
+    "unit": "week",
+    "interval": 1,
+    "weekdays": [
+     1,
+     5
+    ],
+    "monthDay": null,
+    "whenDone": false
+   }
+  },
+  {
+   "text": "every weekday",
+   "expected": {
+    "unit": "week",
+    "interval": 1,
+    "weekdays": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    "monthDay": null,
+    "whenDone": false
+   }
+  },
+  {
+   "text": "every month",
+   "expected": {
+    "unit": "month",
+    "interval": 1,
+    "weekdays": null,
+    "monthDay": null,
+    "whenDone": false
+   }
+  },
+  {
+   "text": "every month on the 15th",
+   "expected": {
+    "unit": "month",
+    "interval": 1,
+    "weekdays": null,
+    "monthDay": 15,
+    "whenDone": false
+   }
+  },
+  {
+   "text": "every month on the last",
+   "expected": {
+    "unit": "month",
+    "interval": 1,
+    "weekdays": null,
+    "monthDay": -1,
+    "whenDone": false
+   }
+  },
+  {
+   "text": "every year",
+   "expected": {
+    "unit": "year",
+    "interval": 1,
+    "weekdays": null,
+    "monthDay": null,
+    "whenDone": false
+   }
+  },
+  {
+   "text": "every Tuesday",
+   "expected": {
+    "unit": "week",
+    "interval": 1,
+    "weekdays": [
+     2
+    ],
+    "monthDay": null,
+    "whenDone": false
+   }
+  },
+  {
+   "text": "every week when done",
+   "expected": {
+    "unit": "week",
+    "interval": 1,
+    "weekdays": null,
+    "monthDay": null,
+    "whenDone": true
+   }
+  },
+  {
+   "text": "每天",
+   "expected": {
+    "unit": "day",
+    "interval": 1,
+    "weekdays": null,
+    "monthDay": null,
+    "whenDone": false
+   }
+  },
+  {
+   "text": "每3天",
+   "expected": {
+    "unit": "day",
+    "interval": 3,
+    "weekdays": null,
+    "monthDay": null,
+    "whenDone": false
+   }
+  },
+  {
+   "text": "每周",
+   "expected": {
+    "unit": "week",
+    "interval": 1,
+    "weekdays": null,
+    "monthDay": null,
+    "whenDone": false
+   }
+  },
+  {
+   "text": "每周一、五",
+   "expected": {
+    "unit": "week",
+    "interval": 1,
+    "weekdays": [
+     1,
+     5
+    ],
+    "monthDay": null,
+    "whenDone": false
+   }
+  },
+  {
+   "text": "工作日",
+   "expected": {
+    "unit": "week",
+    "interval": 1,
+    "weekdays": [
+     1,
+     2,
+     3,
+     4,
+     5
+    ],
+    "monthDay": null,
+    "whenDone": false
+   }
+  },
+  {
+   "text": "每月",
+   "expected": {
+    "unit": "month",
+    "interval": 1,
+    "weekdays": null,
+    "monthDay": null,
+    "whenDone": false
+   }
+  },
+  {
+   "text": "每2个月",
+   "expected": {
+    "unit": "month",
+    "interval": 2,
+    "weekdays": null,
+    "monthDay": null,
+    "whenDone": false
+   }
+  },
+  {
+   "text": "每月15日",
+   "expected": {
+    "unit": "month",
+    "interval": 1,
+    "weekdays": null,
+    "monthDay": 15,
+    "whenDone": false
+   }
+  },
+  {
+   "text": "每月最后一天",
+   "expected": {
+    "unit": "month",
+    "interval": 1,
+    "weekdays": null,
+    "monthDay": -1,
+    "whenDone": false
+   }
+  },
+  {
+   "text": "每年",
+   "expected": {
+    "unit": "year",
+    "interval": 1,
+    "weekdays": null,
+    "monthDay": null,
+    "whenDone": false
+   }
+  },
+  {
+   "text": "每两周完成后",
+   "expected": {
+    "unit": "week",
+    "interval": 2,
+    "weekdays": null,
+    "monthDay": null,
+    "whenDone": true
+   }
+  },
+  {
+   "text": "whatever",
+   "expected": null
+  }
+ ],
+ "next": [
+  {
+   "rule": "every day",
+   "from": "2026-12-31",
+   "expected": "2027-01-01"
+  },
+  {
+   "rule": "every week on Monday, Friday",
+   "from": "2026-12-04",
+   "expected": "2026-12-07"
+  },
+  {
+   "rule": "every week on Monday, Friday",
+   "from": "2026-12-07",
+   "expected": "2026-12-11"
+  },
+  {
+   "rule": "every 2 weeks on Monday",
+   "from": "2026-12-07",
+   "expected": "2026-12-21"
+  },
+  {
+   "rule": "every weekday",
+   "from": "2026-12-04",
+   "expected": "2026-12-07"
+  },
+  {
+   "rule": "every month",
+   "from": "2026-01-31",
+   "expected": "2026-02-28"
+  },
+  {
+   "rule": "every month on the 15th",
+   "from": "2026-12-10",
+   "expected": "2026-12-15"
+  },
+  {
+   "rule": "every month on the 15th",
+   "from": "2026-12-15",
+   "expected": "2027-01-15"
+  },
+  {
+   "rule": "every month on the last",
+   "from": "2026-01-31",
+   "expected": "2026-02-28"
+  },
+  {
+   "rule": "every month on the last",
+   "from": "2026-02-10",
+   "expected": "2026-02-28"
+  },
+  {
+   "rule": "every year",
+   "from": "2028-02-29",
+   "expected": "2029-02-28"
+  },
+  {
+   "rule": "every 3 days",
+   "from": "2026-12-30",
+   "expected": "2027-01-02"
+  },
+  {
+   "rule": "每周一、五",
+   "from": "2026-12-05",
+   "expected": "2026-12-07"
+  }
+ ],
+ "toggle": [
+  {
+   "md": "# 待办\n\n- [ ] 周报 🔁 every week ⏳ 2026-12-03 📅 2026-12-04 ^w1\n- [x] 已完成 ✅ 2026-12-01\n- [ ] 普通 📅 2026-12-06\n- [-] 取消 ❌ 2026-12-02",
+   "line": 2,
+   "expected": {
+    "text": "# 待办\n\n- [ ] 周报 🔁 every week ⏳ 2026-12-10 📅 2026-12-11\n- [x] 周报 🔁 every week ⏳ 2026-12-03 📅 2026-12-04 ✅ 2026-12-05 ^w1\n- [x] 已完成 ✅ 2026-12-01\n- [ ] 普通 📅 2026-12-06\n- [-] 取消 ❌ 2026-12-02",
+    "inserted": 1
+   }
+  },
+  {
+   "md": "# 待办\n\n- [ ] 周报 🔁 every week ⏳ 2026-12-03 📅 2026-12-04 ^w1\n- [x] 已完成 ✅ 2026-12-01\n- [ ] 普通 📅 2026-12-06\n- [-] 取消 ❌ 2026-12-02",
+   "line": 3,
+   "expected": {
+    "text": "# 待办\n\n- [ ] 周报 🔁 every week ⏳ 2026-12-03 📅 2026-12-04 ^w1\n- [ ] 已完成\n- [ ] 普通 📅 2026-12-06\n- [-] 取消 ❌ 2026-12-02",
+    "inserted": 0
+   }
+  },
+  {
+   "md": "# 待办\n\n- [ ] 周报 🔁 every week ⏳ 2026-12-03 📅 2026-12-04 ^w1\n- [x] 已完成 ✅ 2026-12-01\n- [ ] 普通 📅 2026-12-06\n- [-] 取消 ❌ 2026-12-02",
+   "line": 4,
+   "expected": {
+    "text": "# 待办\n\n- [ ] 周报 🔁 every week ⏳ 2026-12-03 📅 2026-12-04 ^w1\n- [x] 已完成 ✅ 2026-12-01\n- [x] 普通 📅 2026-12-06 ✅ 2026-12-05\n- [-] 取消 ❌ 2026-12-02",
+    "inserted": 0
+   }
+  },
+  {
+   "md": "# 待办\n\n- [ ] 周报 🔁 every week ⏳ 2026-12-03 📅 2026-12-04 ^w1\n- [x] 已完成 ✅ 2026-12-01\n- [ ] 普通 📅 2026-12-06\n- [-] 取消 ❌ 2026-12-02",
+   "line": 5,
+   "expected": {
+    "text": "# 待办\n\n- [ ] 周报 🔁 every week ⏳ 2026-12-03 📅 2026-12-04 ^w1\n- [x] 已完成 ✅ 2026-12-01\n- [ ] 普通 📅 2026-12-06\n- [ ] 取消",
+    "inserted": 0
+   }
+  },
+  {
+   "md": "- [ ] 喝水 🔁 every day when done 📅 2026-12-01",
+   "line": 0,
+   "expected": {
+    "text": "- [ ] 喝水 🔁 every day when done 📅 2026-12-06\n- [x] 喝水 🔁 every day when done 📅 2026-12-01 ✅ 2026-12-05",
+    "inserted": 1
+   }
+  },
+  {
+   "md": "- [ ] 没有日期 🔁 every day",
+   "line": 0,
+   "expected": {
+    "text": "- [ ] 没有日期 🔁 every day\n- [x] 没有日期 🔁 every day ✅ 2026-12-05",
+    "inserted": 1
+   }
+  },
+  {
+   "md": "- [ ] 记账 🔁 每月最后一天 ➕ 2026-11-01 📅 2026-11-30",
+   "line": 0,
+   "expected": {
+    "text": "- [ ] 记账 🔁 每月最后一天 ➕ 2026-12-05 📅 2026-12-31\n- [x] 记账 🔁 每月最后一天 ➕ 2026-11-01 📅 2026-11-30 ✅ 2026-12-05",
+    "inserted": 1
+   }
+  },
+  {
+   "md": "正文",
+   "line": 0,
+   "expected": null
+  }
+ ],
+ "setDate": [
+  {
+   "raw": "- [ ] a ^x1",
+   "field": "due",
+   "value": "2026-12-10",
+   "expected": "- [ ] a 📅 2026-12-10 ^x1"
+  },
+  {
+   "raw": "- [ ] a 📅 2026-12-10 #t",
+   "field": "due",
+   "value": "2026-12-11",
+   "expected": "- [ ] a 📅 2026-12-11 #t"
+  },
+  {
+   "raw": "- [ ] a 📅 2026-12-10 #t",
+   "field": "due",
+   "value": null,
+   "expected": "- [ ] a #t"
+  },
+  {
+   "raw": "- [ ]",
+   "field": "due",
+   "value": "2026-12-10",
+   "expected": "- [ ] 📅 2026-12-10"
+  },
+  {
+   "raw": "- [ ] a 📅 2026-12-10",
+   "field": "scheduled",
+   "value": "2026-12-09",
+   "expected": "- [ ] a 📅 2026-12-10 ⏳ 2026-12-09"
+  }
+ ],
+ "setPriority": [
+  {
+   "raw": "- [ ] a 🔼 📅 2026-12-10",
+   "priority": "high",
+   "expected": "- [ ] a 📅 2026-12-10 ⏫"
+  },
+  {
+   "raw": "- [ ] a ⏫ ^b",
+   "priority": null,
+   "expected": "- [ ] a ^b"
+  }
+ ],
+ "group": [
+  {
+   "task": {
+    "due": "2026-12-04"
+   },
+   "expected": "overdue"
+  },
+  {
+   "task": {
+    "due": "2026-12-05"
+   },
+   "expected": "today"
+  },
+  {
+   "task": {
+    "scheduled": "2026-12-05",
+    "due": "2026-12-20"
+   },
+   "expected": "today"
+  },
+  {
+   "task": {
+    "scheduled": "2026-12-01"
+   },
+   "expected": "today"
+  },
+  {
+   "task": {
+    "due": "2026-12-06"
+   },
+   "expected": "tomorrow"
+  },
+  {
+   "task": {
+    "due": "2026-12-12"
+   },
+   "expected": "week"
+  },
+  {
+   "task": {
+    "due": "2026-12-13"
+   },
+   "expected": "later"
+  },
+  {
+   "task": {},
+   "expected": "nodate"
+  },
+  {
+   "task": {
+    "start": "2026-12-08"
+   },
+   "expected": null
+  },
+  {
+   "task": {
+    "start": "2026-12-08",
+    "due": "2026-12-05"
+   },
+   "expected": "today"
+  },
+  {
+   "task": {
+    "due": "2026-12-01",
+    "done": true
+   },
+   "expected": null
+  },
+  {
+   "task": {
+    "due": "2026-12-01",
+    "cancelled": true
+   },
+   "expected": null
+  }
+ ],
+ "query": {
+  "md": "---\ntags: [x]\n---\n- [ ] a 📅 2026-12-04 #工作\n```\n- [ ] in code\n```\n- [ ] b ⏫ 📅 2026-12-05\n- [ ] c 📅 2026-12-09 #工作/甲\n- [x] d 📅 2026-12-01\n- [ ] e ⏳ 2026-12-05",
+  "path": "项目/p.md",
+  "cases": [
+   {
+    "query": "not done",
+    "expected": [
+     3,
+     7,
+     8,
+     10
+    ],
+    "total": 4,
+    "errors": []
+   },
+   {
+    "query": "not done\ndue on or before today",
+    "expected": [
+     3,
+     7
+    ],
+    "total": 2,
+    "errors": []
+   },
+   {
+    "query": "due before 2026-12-05",
+    "expected": [
+     9,
+     3
+    ],
+    "total": 2,
+    "errors": []
+   },
+   {
+    "query": "tag includes #工作",
+    "expected": [
+     3,
+     8
+    ],
+    "total": 2,
+    "errors": []
+   },
+   {
+    "query": "no due date",
+    "expected": [
+     10
+    ],
+    "total": 1,
+    "errors": []
+   },
+   {
+    "query": "done",
+    "expected": [
+     9
+    ],
+    "total": 1,
+    "errors": []
+   },
+   {
+    "query": "due this week\nnot done",
+    "expected": [
+     3,
+     7
+    ],
+    "total": 2,
+    "errors": []
+   },
+   {
+    "query": "not done\nsort by priority\nlimit 2",
+    "expected": [
+     7,
+     3
+    ],
+    "total": 4,
+    "errors": []
+   },
+   {
+    "query": "priority is high",
+    "expected": [
+     7
+    ],
+    "total": 1,
+    "errors": []
+   },
+   {
+    "query": "scheduled today",
+    "expected": [
+     10
+    ],
+    "total": 1,
+    "errors": []
+   },
+   {
+    "query": "path includes 项目\ndescription includes c",
+    "expected": [
+     8
+    ],
+    "total": 1,
+    "errors": []
+   },
+   {
+    "query": "bogus line",
+    "expected": [
+     9,
+     3,
+     7,
+     8,
+     10
+    ],
+    "total": 5,
+    "errors": [
+     "bogus line"
+    ]
+   }
+  ]
+ },
+ "dateWords": [
+  {
+   "word": "今天",
+   "expected": "2026-12-05"
+  },
+  {
+   "word": "明天",
+   "expected": "2026-12-06"
+  },
+  {
+   "word": "后天",
+   "expected": "2026-12-07"
+  },
+  {
+   "word": "周一",
+   "expected": "2026-12-07"
+  },
+  {
+   "word": "周六",
+   "expected": "2026-12-05"
+  },
+  {
+   "word": "周日",
+   "expected": "2026-12-06"
+  },
+  {
+   "word": "下周一",
+   "expected": "2026-12-07"
+  },
+  {
+   "word": "下周日",
+   "expected": "2026-12-13"
+  },
+  {
+   "word": "下周",
+   "expected": "2026-12-07"
+  },
+  {
+   "word": "下个月",
+   "expected": "2027-01-05"
+  },
+  {
+   "word": "3天后",
+   "expected": "2026-12-08"
+  },
+  {
+   "word": "10d",
+   "expected": "2026-12-15"
+  },
+  {
+   "word": "2周后",
+   "expected": "2026-12-19"
+  },
+  {
+   "word": "1个月后",
+   "expected": "2027-01-05"
+  },
+  {
+   "word": "12-20",
+   "expected": "2026-12-20"
+  },
+  {
+   "word": "12月1日",
+   "expected": "2027-12-01"
+  },
+  {
+   "word": "2026-12-31",
+   "expected": "2026-12-31"
+  },
+  {
+   "word": "2027-02-30",
+   "expected": null
+  },
+  {
+   "word": "13-01",
+   "expected": null
+  },
+  {
+   "word": "乱写",
+   "expected": null
+  }
+ ],
+ "suggest": [
+  {
+   "query": "",
+   "expected": [
+    {
+     "label": "今天",
+     "detail": "📅 12月5日 周六",
+     "insert": "📅 2026-12-05"
+    },
+    {
+     "label": "明天",
+     "detail": "📅 12月6日 周日",
+     "insert": "📅 2026-12-06"
+    },
+    {
+     "label": "后天",
+     "detail": "📅 12月7日 周一",
+     "insert": "📅 2026-12-07"
+    },
+    {
+     "label": "高优先级",
+     "detail": "⏫",
+     "insert": "⏫"
+    },
+    {
+     "label": "每周重复",
+     "detail": "🔁 every week",
+     "insert": "🔁 every week"
+    }
+   ]
+  },
+  {
+   "query": "明",
+   "expected": [
+    {
+     "label": "明天",
+     "detail": "📅 12月6日 周日",
+     "insert": "📅 2026-12-06"
+    }
+   ]
+  },
+  {
+   "query": "周",
+   "expected": [
+    {
+     "label": "周一",
+     "detail": "📅 12月7日 周一",
+     "insert": "📅 2026-12-07"
+    },
+    {
+     "label": "周二",
+     "detail": "📅 12月8日 周二",
+     "insert": "📅 2026-12-08"
+    },
+    {
+     "label": "周三",
+     "detail": "📅 12月9日 周三",
+     "insert": "📅 2026-12-09"
+    },
+    {
+     "label": "周四",
+     "detail": "📅 12月10日 周四",
+     "insert": "📅 2026-12-10"
+    },
+    {
+     "label": "周五",
+     "detail": "📅 12月11日 周五",
+     "insert": "📅 2026-12-11"
+    },
+    {
+     "label": "周六",
+     "detail": "📅 12月5日 周六",
+     "insert": "📅 2026-12-05"
+    },
+    {
+     "label": "周日",
+     "detail": "📅 12月6日 周日",
+     "insert": "📅 2026-12-06"
+    }
+   ]
+  },
+  {
+   "query": "下周",
+   "expected": [
+    {
+     "label": "下周",
+     "detail": "📅 12月7日 周一",
+     "insert": "📅 2026-12-07"
+    },
+    {
+     "label": "下周五",
+     "detail": "📅 12月11日 周五",
+     "insert": "📅 2026-12-11"
+    }
+   ]
+  },
+  {
+   "query": "3天后",
+   "expected": [
+    {
+     "label": "3天后",
+     "detail": "📅 12月8日 周二",
+     "insert": "📅 2026-12-08"
+    }
+   ]
+  },
+  {
+   "query": "高",
+   "expected": [
+    {
+     "label": "高优先级",
+     "detail": "⏫",
+     "insert": "⏫"
+    }
+   ]
+  },
+  {
+   "query": "重复",
+   "expected": [
+    {
+     "label": "每天重复",
+     "detail": "🔁 every day",
+     "insert": "🔁 every day"
+    },
+    {
+     "label": "每周重复",
+     "detail": "🔁 every week",
+     "insert": "🔁 every week"
+    },
+    {
+     "label": "工作日重复",
+     "detail": "🔁 every weekday",
+     "insert": "🔁 every weekday"
+    },
+    {
+     "label": "每月重复",
+     "detail": "🔁 every month",
+     "insert": "🔁 every month"
+    },
+    {
+     "label": "每年重复",
+     "detail": "🔁 every year",
+     "insert": "🔁 every year"
+    }
+   ]
+  },
+  {
+   "query": "计划明天",
+   "expected": [
+    {
+     "label": "计划明天",
+     "detail": "⏳ 12月6日 周日",
+     "insert": "⏳ 2026-12-06"
+    }
+   ]
+  },
+  {
+   "query": "开始周一",
+   "expected": [
+    {
+     "label": "开始周一",
+     "detail": "🛫 12月7日 周一",
+     "insert": "🛫 2026-12-07"
+    }
+   ]
+  },
+  {
+   "query": "xyz",
+   "expected": []
+  }
+ ]
+}

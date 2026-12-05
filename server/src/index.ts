@@ -14,6 +14,14 @@ export default {
     if (url.pathname.startsWith("/auth/")) return handleAuth(req, env, url).catch((e) => authError((e as Error).message));
     if (!url.pathname.startsWith("/api/")) return new Response("Ardelva agent", { status: 404 });
 
+    // 待办的日历订阅地址：/api/cal/<用户的 Durable Object ID>/<令牌>.ics（日历 App 订阅时带不了登录信息，凭令牌）
+    const cal = /^\/api\/cal\/([0-9a-f]{64})\/([A-Za-z0-9_-]{16,64})\.ics$/.exec(url.pathname);
+    if (cal && (req.method === "GET" || req.method === "HEAD")) {
+      let stub: DurableObjectStub;
+      try { stub = env.USER.get(env.USER.idFromString(cal[1])); } catch { return new Response("Not found", { status: 404 }); }
+      return stub.fetch("https://do/internal/tasks-feed", { method: "POST", body: JSON.stringify({ token: cal[2] }) });
+    }
+
     const auth = await authenticate(req, env, url);
     if ("error" in auth) return Response.json({ error: auth.error }, { status: auth.status });
 

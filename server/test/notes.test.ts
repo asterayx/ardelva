@@ -274,7 +274,7 @@ test("HTTP 接口和助理工具", async () => {
 test("默认模板只放一次；今天的日记；note_read 带公式结果", async () => {
   const { s } = service();
   const r = await s.seedTemplates("Mac");
-  assert.equal(r.seeded.length, 5);
+  assert.equal(r.seeded.length, 6);
   assert.ok(s.read({ path: "模板/日记.md" }).content?.includes("{{date}}"));
   // 删掉后不再补回
   await s.remove({ path: "模板" });
@@ -304,4 +304,57 @@ test("默认模板只放一次；今天的日记；note_read 带公式结果", a
   const out = (await t.note_read.run!({ path: "账" }, {} as never)) as { text: string };
   assert.match(out.text, /=A2\+B2/);
   assert.match(out.text, /\| 和 \| 3 \|/);
+});
+
+test("老用户补放新加的默认模板（只补一次）", async () => {
+  const { s } = service();
+  const sql = (s as any).d.sql as SqlStorage;
+  sql.exec("INSERT INTO notes_meta (k, v) VALUES ('templates_seeded', '1700000000000')"); // 旧版只记了时间
+  await s.saveMd({ path: "模板/日记.md", content: "我改过的日记模板", baseRev: 0 }, "Mac");
+  assert.deepEqual((await s.seedTemplates("Mac")).seeded, ["模板/待办.md"]);
+  assert.equal(s.read({ path: "模板/日记.md" }).content, "我改过的日记模板");
+  await s.remove({ path: "模板/待办.md" });
+  assert.deepEqual((await s.seedTemplates("Mac")).seeded, []);
+});
+
+test("待办：汇总、勾选（重复）、改日期、工具、日历订阅", async () => {
+  const { s } = service({ objectId: () => "a".repeat(64) });
+  const today = (s as any).today() as string;
+  const n = await s.saveMd({ path: "工作.md", baseRev: 0, content: "# 工作\n\n- [ ] 周报 🔁 every week 📅 2026-01-02\n- [ ] 报价 📅 2999-01-01\n- [x] 完成的\n" }, "Mac");
+  await s.saveMd({ path: "模板/待办.md", baseRev: 0, content: "- [ ] 模板里的不算 📅 2026-01-01" }, "Mac");
+  const res = await s.handleHTTP(new Request("https://x.test/api/notes/tasks"), ["notes", "tasks"], new URL("https://x.test/api/notes/tasks"), "web");
+  const list = await res.json() as { today: string; tasks: { text: string; line: number; raw: string }[] };
+  assert.equal(list.today, today);
+  assert.deepEqual(list.tasks.map((t) => t.text), ["周报", "报价"]);
+
+  // 勾选重复的：上面多出下一次，原来那条完成
+  const r = await s.toggleTaskIn({ id: n.note.id, line: 2, raw: list.tasks[0].raw }, "web");
+  const lines = r.note && s.read({ id: n.note.id }).content!.split("\n");
+  assert.equal(lines![2], "- [ ] 周报 🔁 every week 📅 2026-01-09");
+  assert.equal(lines![3], `- [x] 周报 🔁 every week 📅 2026-01-02 ✅ ${today}`);
+  // 行号过期了也能按原文找到
+  await s.setTaskDateIn({ id: n.note.id, line: 3, raw: "- [ ] 报价 📅 2999-01-01", field: "due", value: "2999-02-02" }, "web");
+  assert.match(s.read({ id: n.note.id }).content!, /- \[ \] 报价 📅 2999-02-02/);
+  await assert.rejects(s.toggleTaskIn({ id: n.note.id, line: 4, raw: "- [ ] 不存在" }, "web"), /别处被改过/);
+
+  const t = Object.fromEntries(s.tools().map((x) => [x.name, x]));
+  const out = (await t.note_tasks.run!({}, {} as never)).text;
+  assert.match(out, /## 已过期\n- \[ \] 周报 到期 2026-01-09 重复 every week —「工作\.md」第 3 行/);
+  assert.match(out, /## 以后\n- \[ \] 报价 到期 2999-02-02/);
+  assert.match((await t.note_tasks.run!({ query: "done" }, {} as never)).text, /找到 2 条/);
+  assert.equal(t.note_task_update.needsApproval!({}), true);
+  await t.note_task_update.run!({ path: "工作.md", line: 6, action: "toggle" }, {} as never);
+  assert.match(s.read({ id: n.note.id }).content!, /- \[ \] 完成的\n/);
+  await assert.rejects(t.note_task_update.run!({ path: "工作.md", line: 1, action: "toggle" }, {} as never), /不是待办/);
+
+  // 订阅地址：生成、凭令牌访问、重新生成后旧的失效
+  const url1 = s.resetFeed("https://agent.test")!;
+  assert.match(url1, /^https:\/\/agent\.test\/api\/cal\/a{64}\/[A-Za-z0-9_-]{32}\.ics$/);
+  const tok1 = /\/([^/]+)\.ics$/.exec(url1)![1];
+  const ics = await s.feedICS(tok1);
+  assert.match(ics!, /SUMMARY:☐ 周报/);
+  assert.match(ics!, /URL:https:\/\/agent\.test\/notes\//);
+  assert.equal(await s.feedICS("wrong"), null);
+  s.resetFeed("https://agent.test");
+  assert.equal(await s.feedICS(tok1), null);
 });

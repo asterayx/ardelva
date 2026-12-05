@@ -737,3 +737,48 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .ai-block.del .md { text-decoration: line-through; text-decoration-color: rgba(194, 56, 47, 0.5); }
 .ai-block.same { opacity: 0.55; }
 .ai-block-tag { position: absolute; top: 4px; right: 6px; font: 11px var(--sans); color: var(--ink-3); }
+
+/* 待办 */
+.note-editor .cm-task-date { display: inline-block; font-family: var(--sans); font-size: 0.78em; line-height: 1.5; padding: 0 6px; margin: 0 1px; border-radius: 6px; color: var(--ink-2); background: rgba(127, 120, 105, 0.12); white-space: nowrap; vertical-align: 1px; text-decoration: none; }
+.note-editor .cm-task-date.editable { cursor: pointer; }
+.note-editor .cm-task-date.editable:hover { background: var(--accent-soft); color: var(--accent); }
+.note-editor .cm-task-date.f-due { color: var(--ink); }
+.note-editor .cm-task-date.now { color: var(--warn); background: rgba(168, 101, 18, 0.12); }
+.note-editor .cm-task-date.late { color: var(--danger); background: var(--danger-soft); }
+.note-editor .cm-task-date.f-done, .note-editor .cm-task-date.f-created, .note-editor .cm-task-date.f-cancelled { color: var(--ink-3); background: none; }
+.note-editor .cm-task-meta, .note-editor .cm-task-recur { color: var(--ink-3); font-size: 0.9em; }
+.todo-panel { padding: 0 6px 12px; }
+.todo-group { margin-bottom: 6px; }
+.todo-group-head { display: flex; align-items: center; gap: 4px; width: 100%; border: 0; background: none; padding: 6px 6px 4px; font: inherit; font-size: 12px; font-weight: 600; color: var(--ink-2); cursor: pointer; }
+.todo-group-head small { margin-left: auto; font-weight: 400; color: var(--ink-3); }
+.todo-group.overdue .todo-group-head span { color: var(--danger); }
+.todo-group.today .todo-group-head span { color: var(--warn); }
+.todo-row { display: flex; align-items: flex-start; gap: 8px; padding: 5px 6px; border-radius: 8px; }
+.todo-row:hover { background: rgba(127, 120, 105, 0.08); }
+.todo-row .cm-task { width: 15px; height: 15px; margin: 3px 0 0; accent-color: var(--accent); cursor: pointer; flex-shrink: 0; }
+.todo-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; cursor: pointer; }
+.todo-text { font-size: 13.5px; color: var(--ink); line-height: 1.45; word-break: break-word; }
+.todo-row.done .todo-text { color: var(--ink-3); text-decoration: line-through; }
+.todo-prio { margin-right: 3px; }
+.todo-tag { color: var(--accent); }
+.todo-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 6px; font-size: 11.5px; color: var(--ink-3); }
+.todo-date { border: 0; background: rgba(127, 120, 105, 0.12); color: var(--ink-2); font: inherit; font-size: 11.5px; padding: 0 6px; border-radius: 5px; line-height: 1.6; display: inline-flex; align-items: center; gap: 3px; cursor: pointer; }
+.todo-date.sub { background: none; padding: 0; cursor: default; }
+.todo-date.now { color: var(--warn); background: rgba(168, 101, 18, 0.12); }
+.todo-date.late { color: var(--danger); background: var(--danger-soft); }
+.todo-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 140px; }
+.todo-err { font-size: 12px; color: var(--danger); }
+.todo-hidden { font-size: 12px; color: var(--ink-3); padding: 0 8px; }
+.todo-feed-btn { margin: 8px 4px 0; }
+.todo-feed-btn svg { margin-right: 4px; }
+.cm-tasks-query { margin: 4px 0; }
+.todo-query { border: 1px solid var(--hairline); border-radius: 10px; padding: 6px 6px 8px; background: var(--card); font-family: var(--sans); }
+.todo-query-head { font-size: 12px; font-weight: 600; color: var(--ink-2); padding: 2px 6px 4px; display: flex; gap: 8px; align-items: baseline; }
+.todo-query-head small { font-weight: 400; color: var(--ink-3); }
+.todo-query .muted { font-size: 13px; padding: 4px 6px; }
+.feed-url { display: flex; gap: 6px; margin: 8px 0; }
+.feed-url .input { flex: 1; font-family: var(--mono); font-size: 12px; }
+.feed-url .btn svg, .feed-actions .btn svg { margin-right: 4px; }
+.feed-help { font-size: 13px; color: var(--ink-2); padding-left: 18px; line-height: 1.6; }
+.feed-actions { display: flex; gap: 8px; }
+.btn.danger { color: var(--danger); }

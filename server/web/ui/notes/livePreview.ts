@@ -8,6 +8,8 @@ import { type EditorState, type Range } from "@codemirror/state";
 import type { NoteMeta } from "../../lib/notes";
 import { blockPreview, CALLOUT, decodeSafe, IMG_EXT, renderMath, toggleCallout, calloutToggled } from "./blocks";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
+import { FIELD_SIGN, parseTaskLine, shortDate, toggleTask, type DateField } from "../../../src/notes/todo";
+import { localToday, pickDate, useTodos } from "../../lib/todo";
 
 export interface LiveOptions {
   /// 点了 [[双链]] 或指向笔记的链接
@@ -36,13 +38,55 @@ class CheckboxWidget extends WidgetType {
     box.className = "cm-task";
     box.checked = this.checked;
     box.addEventListener("mousedown", (e) => e.preventDefault());
-    box.addEventListener("click", () => {
-      view.dispatch({ changes: { from: this.pos + 1, to: this.pos + 2, insert: this.checked ? " " : "x" } });
+    box.addEventListener("click", (e) => {
+      // 不让浏览器自己切换勾选状态：重复待办在上面插入新行后，这个位置的勾选框仍是「未完成」，由文档决定
+      e.preventDefault();
+      // 按 Obsidian Tasks 的规则：完成时加 ✅ 日期，有 🔁 的在上面生成下一次
+      const l = view.state.doc.lineAt(this.pos);
+      const res = parseTaskLine(l.text) ? toggleTask(l.text, 0, todayStr()) : null;
+      if (res) view.dispatch({ changes: { from: l.from, to: l.to, insert: res.text }, userEvent: "input.task" });
+      else view.dispatch({ changes: { from: this.pos + 1, to: this.pos + 2, insert: this.checked ? " " : "x" } });
     });
     return box;
   }
   ignoreEvent() { return false; }
 }
+
+const todayStr = () => (useTodos.getState().loaded ? useTodos.getState().today : localToday());
+const SIGN_FIELD: Record<string, DateField> = { "📅": "due", "📆": "due", "🗓": "due", "⏳": "scheduled", "⌛": "scheduled", "🛫": "start", "✅": "done", "➕": "created", "❌": "cancelled" };
+const FIELD_NAME: Record<DateField, string> = { due: "到期", scheduled: "计划", start: "开始", done: "完成", created: "创建", cancelled: "取消" };
+
+/// 待办里的日期：显示成小标签（今天 / 明天 / 12月10日 周四），过期标红；点到期、计划、开始日期弹出日期选择器
+class TaskDateWidget extends WidgetType {
+  constructor(readonly field: DateField, readonly date: string, readonly done: boolean, readonly from: number, readonly to: number) { super(); }
+  eq(o: TaskDateWidget) { return o.field === this.field && o.date === this.date && o.done === this.done && o.from === this.from && o.to === this.to; }
+  toDOM(view: EditorView) {
+    const today = todayStr();
+    const el = document.createElement("span");
+    const rel = this.date === today ? "今天" : this.date === addDay(today, 1) ? "明天" : this.date === addDay(today, -1) ? "昨天" : shortDate(this.date, today);
+    const late = !this.done && (this.field === "due" ? this.date < today : false);
+    const now = !this.done && this.field === "due" && this.date === today;
+    el.className = `cm-task-date f-${this.field}${late ? " late" : ""}${now ? " now" : ""}`;
+    el.textContent = `${FIELD_SIGN[this.field]} ${rel}`;
+    el.title = `${FIELD_NAME[this.field]}：${this.date}`;
+    if (["due", "scheduled", "start"].includes(this.field)) {
+      el.classList.add("editable");
+      el.title += "（点击修改）";
+      el.addEventListener("mousedown", (e) => e.preventDefault());
+      el.addEventListener("click", (e) => {
+        e.preventDefault();
+        pickDate(el, this.date, (v) => {
+          // 去掉时连同前面的空格
+          const from = !v && view.state.sliceDoc(this.from - 1, this.from) === " " ? this.from - 1 : this.from;
+          view.dispatch({ changes: { from, to: this.to, insert: v ? `${FIELD_SIGN[this.field]} ${v}` : "" }, userEvent: "input.task" });
+        });
+      });
+    }
+    return el;
+  }
+  ignoreEvent() { return false; }
+}
+const addDay = (d: string, n: number) => new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10) + n)).toISOString().slice(0, 10);
 
 class LinkWidget extends WidgetType {
   constructor(readonly label: string, readonly target: string, readonly missing: boolean, readonly open: (t: string) => void) { super(); }
@@ -375,6 +419,20 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
       if (inCode(a)) continue;
       if (isActive(a)) decos.push(Decoration.mark({ class: "cm-comment" }).range(a, b));
       else decos.push(hidden.range(a, b));
+    }
+    // 待办里的日期、重复：日期显示成小标签（光标所在行显示原文）
+    for (const m of text.matchAll(/(📅|📆|🗓|⏳|⌛|🛫|✅|➕|❌)\uFE0F?\s*(\d{4}-\d{2}-\d{2})/gu)) {
+      const a = from + (m.index ?? 0), b = a + m[0].length;
+      if (inCode(a)) continue;
+      const t = parseTaskLine(doc.lineAt(a).text);
+      if (!t) continue;
+      if (isActive(a)) decos.push(Decoration.mark({ class: "cm-task-meta" }).range(a, b));
+      else decos.push(Decoration.replace({ widget: new TaskDateWidget(SIGN_FIELD[m[1]], m[2], t.done || t.cancelled, a, b) }).range(a, b));
+    }
+    for (const m of text.matchAll(/🔁\uFE0F?[^\n📅📆🗓⏳⌛🛫✅➕❌🔺⏫🔼🔽⏬^]*/gu)) {
+      const a = from + (m.index ?? 0), b = a + m[0].trimEnd().length;
+      if (inCode(a) || !parseTaskLine(doc.lineAt(a).text)) continue;
+      decos.push(Decoration.mark({ class: "cm-task-recur" }).range(a, b));
     }
     for (const m of text.matchAll(/(^|[\s(（，,。])#([\p{L}\p{N}_][\p{L}\p{N}_\-/]*)/gu)) {
       const a = from + (m.index ?? 0) + m[1].length;

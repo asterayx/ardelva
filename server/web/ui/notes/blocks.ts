@@ -8,6 +8,8 @@ import katex from "katex";
 import { createRoot, type Root } from "react-dom/client";
 import { createElement } from "react";
 import { Markdown } from "../../markdown/Markdown";
+import { TaskQueryView } from "./Todos";
+import type { TaskItem } from "../../lib/todo";
 import { NotesAPI, baseName, cachedRaw, resolveLink, useNotes, type NoteMeta } from "../../lib/notes";
 import { extractSubpath } from "../../../src/notes/structure";
 import { evaluateTable, isFormula, FORMULA_ERRORS } from "../../../src/notes/formula";
@@ -318,6 +320,24 @@ class TableWidget extends WidgetType {
 
 // MARK: 属性
 
+/// ```tasks 查询块：列出符合条件的待办（可以直接勾选、改到期日，点一条打开它所在的笔记）
+class TasksQueryWidget extends WidgetType {
+  private root: Root | null = null;
+  constructor(readonly query: string, readonly open: (target: string) => void) { super(); }
+  eq(o: TasksQueryWidget) { return o.query === this.query; }
+  toDOM(view: EditorView) {
+    const dom = document.createElement("div");
+    dom.className = "cm-tasks-query";
+    dom.addEventListener("mousedown", (e) => e.stopPropagation());
+    this.root = createRoot(dom);
+    this.root.render(createElement(TaskQueryView, { query: this.query, onOpen: (t: TaskItem) => this.open(t.path.replace(/\.md$/i, "")) }));
+    setTimeout(() => view.requestMeasure(), 50);
+    return dom;
+  }
+  destroy() { const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
+  ignoreEvent() { return true; }
+}
+
 class PropertiesWidget extends WidgetType {
   private root: Root | null = null;
   constructor(readonly fm: string, readonly props: Prop[]) { super(); }
@@ -408,6 +428,10 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
       if (fence[2].toLowerCase() === "mermaid" && end <= doc.lines && end > ln + 1 && !touched(line.from, last.to)) {
         const code = doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to);
         if (code.trim()) decos.push(Decoration.replace({ widget: new MermaidWidget(code), block: true }).range(line.from, last.to));
+      }
+      if (fence[2].toLowerCase() === "tasks" && end <= doc.lines && !touched(line.from, last.to)) {
+        const code = end > ln + 1 ? doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to) : "";
+        decos.push(Decoration.replace({ widget: new TasksQueryWidget(code, o.openLink), block: true }).range(line.from, last.to));
       }
       ln = end + 1;
       continue;

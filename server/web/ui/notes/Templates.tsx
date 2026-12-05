@@ -57,6 +57,14 @@ export async function insertFromTemplate(tpl: NoteMeta, current: string, at: num
 /// 新建后光标放到模板里 {{cursor}} 的位置
 const pendingCursor = new Map<string, number>();
 export const setPendingCursor = (id: string, pos: number) => pendingCursor.set(id, pos);
+/// 打开后跳到第几行（从 0 开始；待办列表里点一条时用）
+const pendingLine = new Map<string, number>();
+export const setPendingLine = (id: string, line: number) => pendingLine.set(id, line);
+export function takePendingLine(id: string): number | undefined {
+  const v = pendingLine.get(id);
+  pendingLine.delete(id);
+  return v;
+}
 export function takePendingCursor(id: string): number | undefined {
   const v = pendingCursor.get(id);
   pendingCursor.delete(id);
