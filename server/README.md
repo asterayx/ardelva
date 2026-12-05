@@ -131,7 +131,7 @@ npm run deploy                     # = vite build（网页 + Worker）&& wrangle
 
 ## 私有化部署
 
-同一份代码、同一份构建产物也可以装到客户自己的服务器上（网页、Agent、记忆、对话、文件、代码沙盒全部在本地），不需要改代码。见 [selfhost/README.md](selfhost/README.md)。开发时请遵守那里的「保持云端版和私有化版一致」约定；CI 每次都会用私有化方式跑一遍端到端测试。
+同一份代码、同一份构建产物也可以装到客户自己的服务器上（网页、Agent、记忆、对话、文件、代码沙盒全部在本地），不需要改代码。见 [selfhost/README.md](selfhost/README.md)。开发时请遵守那里的「保持云端版和私有化版一致」约定；私有化部署的测试不随每次推送运行，需要时在 GitHub Actions 里手动运行 `selfhost` 工作流。
 
 ## 网页版
 

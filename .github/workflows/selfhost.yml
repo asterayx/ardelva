@@ -1,0 +1,29 @@
+# 私有化部署测试：同一份构建产物用 selfhost/server.mjs 在本机运行（runner 自带 Docker，沙盒是真的容器）。
+# 为了节省每次推送的时间，不自动运行；改动了运行环境相关的代码、或者准备给客户部署前，在 Actions 页面手动运行。
+name: selfhost
+
+on:
+  workflow_dispatch:
+
+defaults:
+  run:
+    working-directory: server
+
+jobs:
+  selfhost:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm run selfhost:prepare
+      - name: 私有化部署端到端测试（本机 workerd + 本地存储 + Docker 沙盒）
+        run: npm run test:selfhost
+      - name: 安装脚本语法检查
+        run: bash -n selfhost/install.sh && bash -n selfhost/backup.sh

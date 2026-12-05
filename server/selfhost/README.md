@@ -83,4 +83,4 @@ docker ps                         # 正在运行的沙盒容器（每个对话�
 - 只用 wrangler 能在本机运行的 Cloudflare 服务：Durable Object、R2、Containers、KV、D1、Queues 等。**不要用只能在云端运行的服务**（例如 Workers AI、Browser Rendering、Vectorize），需要时做成可配置的外部 HTTP 服务。
 - 新的配置一律通过环境变量（`env.X`）读取，并补充到 `selfhost/ardelva.env.example`。
 - 不要依赖 `request.cf`、Cloudflare 专有的请求头或自定义域名；需要对外地址时用 `PUBLIC_URL`（见 `src/index.ts` 的 `publicURL`）。
-- CI 的 `selfhost` 任务每次都会用私有化方式跑一遍端到端测试（包括真实的 Docker 沙盒），它和云端测试都通过才会部署。本地运行：`npm run build && npm run selfhost:prepare && npm run test:selfhost`。
+- 私有化部署的端到端测试（包括真实的 Docker 沙盒）不随每次推送运行，以节省 CI 和部署时间。改动了运行环境相关的代码、或者给客户部署前，在 GitHub Actions 里手动运行 `selfhost` 工作流；本地运行：`npm run build && npm run selfhost:prepare && npm run test:selfhost`。
