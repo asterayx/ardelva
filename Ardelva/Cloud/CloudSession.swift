@@ -377,6 +377,8 @@ final class CloudSession {
                 tasksVersion += 1
             case "notes_changed":
                 notes?.scheduleSync(after: 0.5)
+            case "meeting_changed":
+                MeetingStore.shared.changed()
             case "memory_changed":
                 let m = memory
                 Task { await m?.refreshFromCloud() }

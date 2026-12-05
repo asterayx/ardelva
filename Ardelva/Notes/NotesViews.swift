@@ -10,6 +10,8 @@ enum NotesRoute: Hashable {
     case tags(String?)
     /// 全部待办
     case todos
+    /// 日程（会议记笔记）
+    case agenda
 }
 
 struct NotesHomeView: View {
@@ -25,6 +27,7 @@ struct NotesHomeView: View {
                     case .note(let p): NoteDetailView(path: p, nav: $path)
                     case .tags(let t): TagsView(tag: t, path: $path)
                     case .todos: TodosView(path: $path)
+                    case .agenda: MeetingAgendaView(path: $path)
                     }
                 }
         }
@@ -34,6 +37,8 @@ struct NotesHomeView: View {
         // 笔记变了：重排待办的到期提醒（没打开提醒时什么都不做）
         .onChange(of: notes.items) { rescheduleReminders() }
         .onAppear { rescheduleReminders() }
+        // 上次没传完的会议录音接着传
+        .task { MeetingUploader.shared.kick() }
     }
 
     @Environment(AppStore.self) private var store
@@ -81,6 +86,16 @@ struct NotesFolderView: View {
             } else {
                 if folder.isEmpty, cloud.isActive, let e = notes.syncError {
                     Label(e, systemImage: "exclamationmark.triangle").appFont(.footnote).foregroundStyle(.red)
+                }
+                if folder.isEmpty, let id = MeetingRecorder.shared.meetingID {
+                    // 正在录音：点一下回到那场会议的笔记
+                    Button {
+                        if let p = MeetingStore.shared.meetings.first(where: { $0.id == id })?.notePath { open(p) }
+                    } label: {
+                        Label(MeetingRecorder.shared.state == .interrupted ? "录音被打断了 · \(MeetingRecorder.shared.title)" : "录音中 · \(MeetingRecorder.shared.title)",
+                              systemImage: "record.circle")
+                            .appFont(.subheadline).foregroundStyle(.red)
+                    }
                 }
                 ForEach(notes.children(of: folder)) { it in
                     row(it)
@@ -135,6 +150,12 @@ struct NotesFolderView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { path.append(.todos) } label: { Image(systemName: "checklist") }
                     .accessibilityLabel("待办")
+            }
+            if cloud.isActive {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { path.append(.agenda) } label: { Image(systemName: "calendar.badge.clock") }
+                        .accessibilityLabel("日程")
+                }
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -340,6 +361,18 @@ struct NoteDetailView: View {
                     .ignoresSafeArea(.container, edges: .bottom)
             }
         }
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if let m = MeetingStore.shared.meeting(forPath: path) {
+                MeetingBar(meeting: m, path: path, currentText: { save(); return text },
+                           onOpen: { p in save(); if p != path { nav.append(.note(p)) } },
+                           onEnhanced: { old, new in
+                               guard text == old else { errorText = "整理期间笔记又改过了，请重新生成"; return }
+                               reading = false
+                               jump = NoteJump(target: .apply(new), n: (jump?.n ?? 0) + 1)
+                           })
+            }
+        }
+        .task(id: path) { await MeetingStore.shared.refresh() }
         .background(Color(.systemBackground))
         .navigationTitle(NotePaths.baseName(path))
         .navigationBarTitleDisplayMode(.inline)
@@ -352,6 +385,9 @@ struct NoteDetailView: View {
                 Menu {
                     Button("大纲", systemImage: "list.bullet.indent") { save(); showOutline = true }
                     Button("AI 编辑", systemImage: "sparkles") { reading = false; openAI(selection, nil) }
+                    if MeetingStore.shared.meeting(forPath: path) == nil, MeetingStore.shared.api != nil {
+                        Button("开始会议记录", systemImage: "waveform") { startMeeting() }
+                    }
                     Button("属性", systemImage: "list.bullet.rectangle") { save(); showProps = true }
                     Button("插入模板", systemImage: "doc.on.doc") { save(); pickTemplate = true }
                     Button("快速打开", systemImage: "doc.text.magnifyingglass") { save(); showQuickOpen = true }
@@ -449,6 +485,20 @@ struct NoteDetailView: View {
             if fresh != text { text = fresh; lastSaved = fresh; reloadToken += 1 }
         }
         .onDisappear { save() }
+    }
+
+    /// 给这篇笔记开会议记录（录音、转写稿、整理笔记）：先同步到服务器，再建会议
+    private func startMeeting() {
+        save()
+        Task {
+            await notes.sync()
+            guard let api = MeetingStore.shared.api else { return }
+            do {
+                let r = try await MeetingAPI.open(api, .init(notePath: path))
+                MeetingStore.shared.upsert(r.meeting)
+                await notes.sync()
+            } catch { errorText = error.localizedDescription }
+        }
     }
 
     private func scheduleSave() {

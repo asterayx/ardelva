@@ -118,11 +118,7 @@ struct AIEditSheet: View {
                 Text("源码").tag("source")
             }
             .pickerStyle(.segmented)
-            if mode == "render" {
-                renderedDiff(LineDiff.blocks(content, r.content))
-            } else {
-                sourceDiff(LineDiff.compact(content, r.content))
-            }
+            NoteDiffView(old: content, new: r.content, mode: mode)
             if !r.failed.isEmpty {
                 Text("有 \(r.failed.count) 处修改没对上原文，已跳过：\(r.failed.joined(separator: "、"))")
                     .font(.footnote).foregroundStyle(.red)
@@ -134,6 +130,50 @@ struct AIEditSheet: View {
                 Button("接受") { onAccept(r.content); dismiss() }
                     .buttonStyle(.borderedProminent)
             }
+        }
+    }
+
+    private func run() {
+        let instr = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !instr.isEmpty else { return }
+        task?.cancel()
+        chars = 0
+        phase = .running
+        focused = false
+        let provider = store.currentProvider
+        let content = self.content, range = self.range, path = self.path
+        task = Task {
+            do {
+                let r = try await NoteAIEdit.run(content: content, from: range.location, to: range.location + range.length,
+                                                 instruction: instr, path: path, provider: provider) { d in
+                    await MainActor.run { chars += d.count }
+                }
+                guard !Task.isCancelled else { return }
+                if r.content == content {
+                    phase = .error(r.summary.isEmpty ? "没有改动" : "没有改动：\(r.summary)")
+                } else {
+                    phase = .result(r)
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                phase = .error(error.localizedDescription)
+            }
+        }
+    }
+}
+
+/// 两版笔记的差异：效果（渲染后的块）或源码（按行）。AI 编辑、整理会议笔记共用
+struct NoteDiffView: View {
+    let old: String
+    let new: String
+    /// render / source
+    let mode: String
+
+    var body: some View {
+        if mode == "render" {
+            renderedDiff(LineDiff.blocks(old, new))
+        } else {
+            sourceDiff(LineDiff.compact(old, new))
         }
     }
 
@@ -212,31 +252,4 @@ struct AIEditSheet: View {
         }
     }
 
-    private func run() {
-        let instr = instruction.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !instr.isEmpty else { return }
-        task?.cancel()
-        chars = 0
-        phase = .running
-        focused = false
-        let provider = store.currentProvider
-        let content = self.content, range = self.range, path = self.path
-        task = Task {
-            do {
-                let r = try await NoteAIEdit.run(content: content, from: range.location, to: range.location + range.length,
-                                                 instruction: instr, path: path, provider: provider) { d in
-                    await MainActor.run { chars += d.count }
-                }
-                guard !Task.isCancelled else { return }
-                if r.content == content {
-                    phase = .error(r.summary.isEmpty ? "没有改动" : "没有改动：\(r.summary)")
-                } else {
-                    phase = .result(r)
-                }
-            } catch {
-                guard !Task.isCancelled else { return }
-                phase = .error(error.localizedDescription)
-            }
-        }
-    }
 }

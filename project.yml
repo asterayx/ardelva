@@ -96,7 +96,10 @@ targets:
               - ardelva
         NSCalendarsFullAccessUsageDescription: 助理需要读取和创建日历事件来帮你安排日程。
         NSRemindersFullAccessUsageDescription: 助理需要读取和创建提醒事项来帮你管理待办。
-        NSMicrophoneUsageDescription: 用于语音输入，把你说的话转成文字。
+        NSMicrophoneUsageDescription: 用于语音输入和会议录音，把说的话转成文字。
+        # 会议录音：锁屏、切到会议 App 时继续录
+        UIBackgroundModes:
+          - audio
         NSSpeechRecognitionUsageDescription: 用于把语音识别成文字发送给助理。
         NSLocationWhenInUseUsageDescription: 用于查找你附近的地点、估算路程时间。只在你提问需要位置时使用。
         NSLocalNetworkUsageDescription: 用于连接你在局域网内部署的模型服务（例如 Ollama）。

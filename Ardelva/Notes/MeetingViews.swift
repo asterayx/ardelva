@@ -1,0 +1,433 @@
+import EventKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+// 会议笔记的界面：笔记页的「日程」（今天、明天、之后 7 天，点「记笔记」开始会议记录）、
+// 会议笔记上方的录音条（录音、转写进度、转写稿、导入转写、整理笔记）。和网页 web/ui/notes/Meeting.tsx 对应。
+
+/// 新建 / 打开会议后，等笔记同步到手机上再打开
+@MainActor
+func openMeetingNote(_ r: MeetingAPI.Opened, notes: NotesStore, open: (String) -> Void) async throws {
+    MeetingStore.shared.upsert(r.meeting)
+    guard let p = r.meeting.notePath else { throw MeetingRecorder.Failure(message: "会议笔记不见了") }
+    for _ in 0..<20 {
+        if notes.markdownPaths.contains(p) { break }
+        await notes.sync()
+        if notes.markdownPaths.contains(p) { break }
+        try? await Task.sleep(for: .milliseconds(300))
+    }
+    guard notes.markdownPaths.contains(p) else { throw MeetingRecorder.Failure(message: "会议笔记还没同步下来，下拉刷新后再试") }
+    if r.created { notes.pendingCursor[p] = (notes.read(p) as NSString).length }
+    open(p)
+}
+
+// MARK: - 日程
+
+struct MeetingAgendaView: View {
+    @Binding var path: [NotesRoute]
+    @Environment(NotesStore.self) private var notes
+    @Environment(CloudSession.self) private var cloud
+    @State private var model = CalendarAgendaModel()
+    @State private var days: [AgendaDay] = []
+
+    struct AgendaDay: Identifiable {
+        let day: Date
+        let events: [EKEvent]
+        var id: Date { day }
+    }
+    @State private var busy: String?
+    @State private var errorText: String?
+    private var meetings: MeetingStore { MeetingStore.shared }
+
+    var body: some View {
+        Group {
+            if !cloud.isActive {
+                ContentUnavailableView("会议记录需要云端", systemImage: "icloud.slash",
+                                       description: Text("录音转写、整理笔记在服务器上完成。请先在「设置 > 云端 Agent」登录。"))
+            } else if model.status == .notDetermined {
+                ProgressView()
+            } else {
+                list
+            }
+        }
+        .navigationTitle("日程")
+        .navigationBarTitleDisplayMode(.inline)
+        .task {
+            await model.start()
+            load()
+            await meetings.refresh()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)) { _ in load() }
+        .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: { Text(errorText ?? "") }
+    }
+
+    private var list: some View {
+        List {
+            Section {
+                Button {
+                    go("adhoc") { try await MeetingAPI.open($0, .init(title: "", start: Date().timeIntervalSince1970 * 1000)) }
+                } label: {
+                    Label("临时会议（不在日历里）", systemImage: "plus.circle")
+                }
+                .disabled(busy != nil)
+            } footer: {
+                Text("在手机上录的是现场的声音。用手机开线上会议时，iOS 不允许别的 App 同时录会议声音，请用电脑上的网页录，或会后导入会议软件的转写。")
+            }
+            if !model.authorized {
+                Text("没有日历权限：在「设置 > Ardelva > 日历」里允许「完全访问」后，这里会列出最近的日程。")
+                    .appFont(.footnote).foregroundStyle(Theme.secondaryInk)
+            }
+            ForEach(days) { d in
+                Section(dayName(d.day)) {
+                    if d.events.isEmpty { Text("没有日程").appFont(.footnote).foregroundStyle(Theme.tertiaryInk) }
+                    ForEach(d.events, id: \.self) { e in row(e) }
+                }
+            }
+        }
+        .refreshable { load(); await meetings.refresh() }
+    }
+
+    private func row(_ e: EKEvent) -> some View {
+        let m = meetings.meeting(forEvent: e)
+        let now = Date()
+        let live = !e.isAllDay && e.startDate <= now.addingTimeInterval(300) && e.endDate > now
+        let key = MeetingAPI.input(for: e).eventKey ?? ""
+        return HStack(spacing: 10) {
+            RoundedRectangle(cornerRadius: 2).fill(Color(cgColor: e.calendar?.cgColor ?? UIColor.systemBlue.cgColor)).frame(width: 3)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(e.title ?? "（无标题）").appFont(.body).foregroundStyle(e.isDeclined ? Theme.tertiaryInk : Theme.ink).lineLimit(1)
+                Text(timeText(e) + (e.location.map { $0.isEmpty ? "" : " · \($0)" } ?? "") + (live ? " · 进行中" : ""))
+                    .appFont(.caption).foregroundStyle(Theme.secondaryInk).lineLimit(1)
+            }
+            Spacer()
+            if let m, let p = m.notePath {
+                Button { path.append(.note(p)) } label: { Label("笔记", systemImage: "doc.text") }
+                    .buttonStyle(.bordered).controlSize(.small)
+            } else if busy == key {
+                ProgressView()
+            } else {
+                let b = Button { go(key) { try await MeetingAPI.open($0, MeetingAPI.input(for: e)) } } label: { Label("记笔记", systemImage: "square.and.pencil") }
+                    .controlSize(.small)
+                    .disabled(busy != nil)
+                if live { b.buttonStyle(.borderedProminent) } else { b.buttonStyle(.bordered) }
+            }
+        }
+    }
+
+    private func go(_ key: String, _ f: @escaping (CloudAPI) async throws -> MeetingAPI.Opened) {
+        guard let api = cloud.api else { errorText = "没有登录云端"; return }
+        busy = key
+        Task {
+            defer { busy = nil }
+            do {
+                let r = try await f(api)
+                try await openMeetingNote(r, notes: notes) { path.append(.note($0)) }
+            } catch { errorText = error.localizedDescription }
+        }
+    }
+
+    private func load() {
+        guard model.authorized else { days = []; return }
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: .now)
+        guard let end = cal.date(byAdding: .day, value: 8, to: today) else { return }
+        let all = model.store.events(matching: model.store.predicateForEvents(withStart: today, end: end, calendars: nil))
+            .filter { $0.status != .canceled }
+        var out: [AgendaDay] = []
+        for i in 0..<8 {
+            guard let d = cal.date(byAdding: .day, value: i, to: today), let next = cal.date(byAdding: .day, value: 1, to: d) else { continue }
+            let items = all.filter { $0.isAllDay ? ($0.startDate < next && $0.endDate > d) : ($0.startDate >= d && $0.startDate < next) }
+                .sorted { a, b in a.isAllDay != b.isAllDay ? a.isAllDay : a.startDate < b.startDate }
+            if !items.isEmpty || i == 0 { out.append(AgendaDay(day: d, events: items)) }
+        }
+        days = out
+    }
+
+    private func dayName(_ d: Date) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(d) { return "今天" }
+        if cal.isDateInTomorrow(d) { return "明天" }
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        f.dateFormat = "M月d日 EEE"
+        return f.string(from: d)
+    }
+
+    private func timeText(_ e: EKEvent) -> String {
+        if e.isAllDay { return "全天" }
+        let f = DateFormatter()
+        f.dateFormat = "HH:mm"
+        return "\(f.string(from: e.startDate))–\(f.string(from: e.endDate))"
+    }
+}
+
+private extension EKEvent {
+    var isDeclined: Bool { attendees?.first(where: { $0.isCurrentUser })?.participantStatus == .declined }
+}
+
+// MARK: - 录音条
+
+struct MeetingBar: View {
+    let meeting: CloudMeeting
+    /// 当前打开的是会议笔记还是转写稿
+    let path: String
+    let currentText: () -> String
+    let onOpen: (String) -> Void
+    let onEnhanced: (_ old: String, _ new: String) -> Void
+    @Environment(NotesStore.self) private var notes
+    @State private var stats: CloudMeeting.Chunks?
+    @State private var errorText: String?
+    @State private var importing = false
+    @State private var pasting = false
+    @State private var enhance: EnhanceRequest?
+    private var rec: MeetingRecorder { MeetingRecorder.shared }
+    private var uploader: MeetingUploader { MeetingUploader.shared }
+
+    struct EnhanceRequest: Identifiable { let id = UUID(); let content: String }
+
+    private var isTranscript: Bool { meeting.transcriptPath == path }
+    private var mine: Bool { rec.isRecording(meeting.id) }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            if mine && rec.state == .recording {
+                Button { rec.stop() } label: { Label("停止", systemImage: "stop.fill") }
+                    .buttonStyle(.bordered).tint(.red).controlSize(.small)
+                Circle().fill(.red).frame(width: 8, height: 8)
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    Text(meetingElapsed(Date().timeIntervalSince(rec.startedAt))).monospacedDigit().appFont(.subheadline, weight: .semibold)
+                }
+                Capsule().fill(Theme.hairline).frame(width: 44, height: 5)
+                    .overlay(alignment: .leading) { Capsule().fill(.green).frame(width: 44 * CGFloat(rec.level), height: 5) }
+            } else if mine && rec.state == .interrupted {
+                Button { Task { await rec.resume() } } label: { Label("继续录音", systemImage: "mic.fill") }
+                    .buttonStyle(.borderedProminent).controlSize(.small)
+                Text("录音被打断了").appFont(.caption).foregroundStyle(.orange)
+            } else {
+                Button { start() } label: { Label((stats?.done ?? 0) + (stats?.pending ?? 0) > 0 ? "继续录音" : "录音", systemImage: "mic.fill") }
+                    .buttonStyle(.borderedProminent).controlSize(.small)
+                    .disabled(rec.state != .idle)
+            }
+            statusText
+            Spacer(minLength: 0)
+            Menu {
+                if isTranscript {
+                    if let p = meeting.notePath { Button("会议笔记", systemImage: "note.text") { onOpen(p) } }
+                } else if let p = meeting.transcriptPath {
+                    Button("转写稿", systemImage: "text.quote") { onOpen(p) }
+                }
+                Button("导入转写文件…", systemImage: "square.and.arrow.down") { importing = true }
+                Button("粘贴转写…", systemImage: "doc.on.clipboard") { pasting = true }
+                if !isTranscript {
+                    Divider()
+                    Button("整理笔记", systemImage: "sparkles") { enhance = EnhanceRequest(content: currentText()) }
+                }
+            } label: { Image(systemName: "ellipsis.circle").imageScale(.large) }
+            if !isTranscript {
+                Button { enhance = EnhanceRequest(content: currentText()) } label: { Image(systemName: "sparkles") }
+                    .accessibilityLabel("整理笔记")
+            }
+        }
+        .padding(.horizontal, 14).padding(.vertical, 8)
+        .background(mine ? Color.red.opacity(0.06) : Color(.secondarySystemBackground))
+        .overlay(alignment: .bottom) { Divider() }
+        .task(id: "\(meeting.id)-\(MeetingStore.shared.version)-\(uploader.pending)") { await refreshStats() }
+        .task(id: mine) {
+            // 录音时每 10 秒刷新一次进度
+            while mine && !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(10))
+                await refreshStats()
+            }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: Self.importTypes) { r in
+            guard case .success(let url) = r else { return }
+            importFile(url)
+        }
+        .sheet(isPresented: $pasting) {
+            PasteTranscriptSheet { text in try await importText(text) }
+        }
+        .sheet(item: $enhance) { req in
+            MeetingEnhanceSheet(meeting: meeting, content: req.content) { new in onEnhanced(req.content, new) }
+        }
+        .alert("出错了", isPresented: Binding(get: { errorText != nil || rec.error != nil }, set: { if !$0 { errorText = nil; rec.error = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: { Text(errorText ?? rec.error ?? "") }
+    }
+
+    private static let importTypes: [UTType] = [.plainText, .text, .utf8PlainText]
+        + ["vtt", "srt", "docx", "md"].compactMap { UTType(filenameExtension: $0) }
+
+    @ViewBuilder private var statusText: some View {
+        let c = stats ?? meeting.chunks
+        let parts: [String] = [
+            c.pending > 0 ? "转写中 \(c.pending) 段" : nil,
+            mine && uploader.pending > 0 ? "待上传 \(uploader.pending) 段" : nil,
+            c.done > 0 ? "已转写 \(meetingElapsed(Double(c.recordedMs) / 1000))" : nil,
+            c.failed > 0 ? "\(c.failed) 段失败" : nil,
+        ].compactMap { $0 }
+        if !parts.isEmpty {
+            Text(parts.joined(separator: " · ")).appFont(.caption).foregroundStyle(c.failed > 0 ? .orange : Theme.secondaryInk).lineLimit(1)
+        } else if let e = uploader.lastError, mine {
+            Text(e).appFont(.caption).foregroundStyle(.orange).lineLimit(1)
+        }
+    }
+
+    private func start() {
+        Task {
+            do { try await rec.start(meeting) } catch { errorText = error.localizedDescription }
+        }
+    }
+
+    private func refreshStats() async {
+        guard let api = MeetingStore.shared.api, let m = try? await MeetingAPI.get(api, meeting.id) else { return }
+        stats = m.chunks
+    }
+
+    private func importFile(_ url: URL) {
+        let ok = url.startAccessingSecurityScopedResource()
+        defer { if ok { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else { errorText = "读不了这个文件"; return }
+        let name = url.lastPathComponent
+        Task {
+            do {
+                guard let api = MeetingStore.shared.api else { throw MeetingRecorder.Failure(message: "没有登录云端") }
+                _ = try await MeetingAPI.importFile(api, meeting.id, data: data, name: name)
+                await afterImport()
+            } catch { errorText = error.localizedDescription }
+        }
+    }
+
+    private func importText(_ text: String) async throws {
+        guard let api = MeetingStore.shared.api else { throw MeetingRecorder.Failure(message: "没有登录云端") }
+        _ = try await MeetingAPI.importText(api, meeting.id, text: text)
+        await afterImport()
+    }
+
+    private func afterImport() async {
+        await notes.sync()
+        if let p = meeting.transcriptPath, p != path { onOpen(p) }
+    }
+}
+
+// MARK: - 粘贴转写
+
+struct PasteTranscriptSheet: View {
+    let onImport: (String) async throws -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var busy = false
+    @State private var errorText: String?
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 10) {
+                Text("把飞书妙记、腾讯会议、Zoom、Teams 导出的转写粘贴到这里，说话人和时间会尽量保留。")
+                    .appFont(.footnote).foregroundStyle(Theme.secondaryInk)
+                TextEditor(text: $text)
+                    .font(.callout)
+                    .padding(6)
+                    .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: 10))
+                if let e = errorText { Text(e).appFont(.footnote).foregroundStyle(.red) }
+            }
+            .padding(16)
+            .navigationTitle("粘贴转写")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    if busy { ProgressView() } else {
+                        Button("导入") {
+                            busy = true
+                            Task {
+                                do { try await onImport(text); dismiss() } catch { errorText = error.localizedDescription }
+                                busy = false
+                            }
+                        }
+                        .disabled(text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                }
+            }
+            .onAppear { if let s = UIPasteboard.general.string, text.isEmpty, s.count > 20 { text = s } }
+        }
+    }
+}
+
+// MARK: - 整理笔记
+
+struct MeetingEnhanceSheet: View {
+    let meeting: CloudMeeting
+    /// 打开时笔记的内容（可能还没同步到服务器）
+    let content: String
+    let onAccept: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var phase: Phase = .running
+    @State private var chars = 0
+    @State private var task: Task<Void, Never>?
+    @AppStorage("notes.aiEditView") private var mode = "render"
+
+    enum Phase { case running, result(String), error(String) }
+
+    var body: some View {
+        NavigationStack {
+            VStack(alignment: .leading, spacing: 12) {
+                switch phase {
+                case .running:
+                    HStack(spacing: 10) {
+                        ProgressView()
+                        Text("正在结合转写稿整理你的笔记" + (chars > 0 ? "（\(chars) 字）" : "…")).appFont(.subheadline).foregroundStyle(Theme.secondaryInk)
+                    }
+                    Spacer()
+                case .error(let e):
+                    Text(e).foregroundStyle(.red)
+                    Button("重新生成", systemImage: "arrow.counterclockwise") { run() }
+                    Spacer()
+                case .result(let new):
+                    Text("你写的每一条都保留了；原始记录放在最后的折叠块里。时间点可以点开转写稿对应的段落。")
+                        .appFont(.footnote).foregroundStyle(Theme.secondaryInk)
+                    Picker("显示", selection: $mode) {
+                        Text("效果").tag("render")
+                        Text("源码").tag("source")
+                    }
+                    .pickerStyle(.segmented)
+                    NoteDiffView(old: content, new: new, mode: mode)
+                    HStack {
+                        Button("重新生成", systemImage: "arrow.counterclockwise") { run() }
+                        Spacer()
+                        Button("放弃", role: .cancel) { dismiss() }
+                        Button("接受") { onAccept(new); dismiss() }.buttonStyle(.borderedProminent)
+                    }
+                }
+            }
+            .padding(16)
+            .navigationTitle("整理笔记")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { task?.cancel(); dismiss() } } }
+            .onAppear { if task == nil { run() } }
+            .onDisappear { task?.cancel() }
+        }
+    }
+
+    private func run() {
+        task?.cancel()
+        phase = .running
+        chars = 0
+        let id = meeting.id, content = self.content
+        task = Task {
+            guard let server = ServerAssist.current() else { phase = .error("没有登录云端"); return }
+            do {
+                let raw = try await server.meetingEnhance(id: id, content: content) { d in
+                    await MainActor.run { chars += d.count }
+                }
+                guard !Task.isCancelled else { return }
+                guard let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any],
+                      let c = obj["content"] as? String else { phase = .error("服务器返回的内容无法识别"); return }
+                phase = .result(c)
+            } catch {
+                guard !Task.isCancelled else { return }
+                phase = .error(error.localizedDescription)
+            }
+        }
+    }
+}

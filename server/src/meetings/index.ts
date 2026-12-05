@@ -58,8 +58,9 @@ export interface Meeting {
 
 export interface MeetingInput {
   eventKey?: string | null;
-  /// 给已有的笔记开会议记录（不新建会议笔记）
+  /// 给已有的笔记开会议记录（不新建会议笔记）：按 id 或路径
   noteId?: string | null;
+  notePath?: string | null;
   title?: string | null;
   start?: number | null;
   end?: number | null;
@@ -144,6 +145,11 @@ export class MeetingService {
   /// 新建（或找到已有的）会议：同一个日程只建一次；按日程找不到时，同标题、同开始时间的也算同一场（手机和网页的日程 ID 不一样）
   async open(input: MeetingInput, device: string | null): Promise<{ meeting: Meeting; created: boolean }> {
     const key = input.eventKey?.trim() || null;
+    if (!input.noteId && input.notePath) {
+      const n = this.d.notes.find({ path: input.notePath });
+      if (!n || n.deleted) throw new MeetingError("笔记还没同步到服务器，稍后再试", 404);
+      input = { ...input, noteId: n.id };
+    }
     const start = Number.isFinite(Number(input.start)) && input.start ? Number(input.start) : null;
     const title = (input.title ?? "").trim().slice(0, 120);
     if (key) {

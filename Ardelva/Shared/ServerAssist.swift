@@ -59,6 +59,11 @@ struct ServerAssist: Sendable {
         return try await stream("/notes/ai-edit", body: body, progress: { _, _ in }, onDelta: onDelta)
     }
 
+    /// 会议笔记「整理笔记」：返回 JSON {content, noteId, path, baseRev}（见 PROTOCOL.md「会议笔记」）
+    func meetingEnhance(id: String, content: String, onDelta: @escaping (String) async -> Void) async throws -> String {
+        try await stream("/meetings/\(id)/enhance", body: ["content": content], progress: { _, _ in }, onDelta: onDelta)
+    }
+
     func attach(_ data: Data, filename: String, mimeType: String) async throws -> Any {
         var q = URLComponents()
         q.queryItems = [URLQueryItem(name: "filename", value: filename.isEmpty ? "file" : filename)]

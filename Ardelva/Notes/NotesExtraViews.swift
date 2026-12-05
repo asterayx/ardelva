@@ -289,6 +289,8 @@ struct NoteSettingsSheet: View {
     @State private var dailyFolder = ""
     @State private var dailyFormat = ""
     @State private var dailyTemplate = ""
+    @State private var meetingFolder = ""
+    @State private var retention = 0
 
     var body: some View {
         NavigationStack {
@@ -302,6 +304,17 @@ struct NoteSettingsSheet: View {
                     LabeledContent("模板") { TextField(NoteTemplates.defaultDailyTemplate, text: $dailyTemplate).multilineTextAlignment(.trailing) }
                 } header: { Text("日记") } footer: {
                     Text("今天的日记：\(NoteTemplates.dailyPath(current, NoteTemplates.now()))\n格式里可以用 YYYY（年）MM / M（月）DD / D（日）dddd（星期六）ddd（周六）WW（周数），方括号里的原样保留；用斜杠可以按年、月分文件夹。")
+                }
+                Section {
+                    LabeledContent("文件夹") { TextField(MeetingAPI.defaultFolder, text: $meetingFolder).multilineTextAlignment(.trailing) }
+                    Picker("录音保留", selection: $retention) {
+                        Text("转写完就删").tag(0)
+                        Text("7 天").tag(7)
+                        Text("30 天").tag(30)
+                        Text("永久").tag(-1)
+                    }
+                } header: { Text("会议笔记") } footer: {
+                    Text("转写稿放在「\(meetingFolder.isEmpty ? MeetingAPI.defaultFolder : meetingFolder)/转写」里。录音只用来转写，保留期过后服务器自动删除；转写稿和笔记不受影响。")
                 }
             }
             .textInputAutocapitalization(.never)
@@ -318,6 +331,8 @@ struct NoteSettingsSheet: View {
                 dailyFolder = s.notesDailyFolder ?? NoteTemplates.defaultDailyFolder
                 dailyFormat = s.notesDailyFormat ?? ""
                 dailyTemplate = s.notesDailyTemplate ?? ""
+                meetingFolder = s.notesMeetingFolder ?? ""
+                retention = s.meetingAudioRetention ?? 0
             }
         }
     }
@@ -337,6 +352,8 @@ struct NoteSettingsSheet: View {
         store.settings.notesDailyFolder = dailyFolder.trimmingCharacters(in: .whitespaces)
         store.settings.notesDailyFormat = opt(dailyFormat)
         store.settings.notesDailyTemplate = opt(dailyTemplate)
+        store.settings.notesMeetingFolder = opt(meetingFolder)
+        store.settings.meetingAudioRetention = retention == 0 ? nil : retention
         store.save()
         dismiss()
     }

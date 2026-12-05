@@ -293,6 +293,9 @@ struct AppSettings: Codable, Hashable {
     var notesDailyFolder: String?
     var notesDailyFormat: String?
     var notesDailyTemplate: String?
+    /// 会议笔记文件夹（默认「会议」）；会议录音保留天数：0 = 转写完就删（默认），7、30，-1 = 永久
+    var notesMeetingFolder: String?
+    var meetingAudioRetention: Int?
 
     var autoMemory: Bool { memoryAuto ?? true }
     var confirmMemory: Bool { memoryConfirm ?? false }

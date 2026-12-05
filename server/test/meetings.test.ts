@@ -149,6 +149,8 @@ test("已有的笔记开会议记录：frontmatter 加上转写稿链接", async
   assert.equal(r.meeting.noteId, n.note.id);
   assert.equal(notes.read({ id: n.note.id }).content, '---\ntranscript: "[[会议/转写/' + r.meeting.transcriptPath!.split("/").pop()!.replace(".md", "") + ']]"\n---\n\n# 讨论\n\n- 一点想法\n');
   assert.equal((await m.open({ noteId: n.note.id }, null)).meeting.id, r.meeting.id);
+  assert.equal((await m.open({ notePath: "随手记.md" }, null)).meeting.id, r.meeting.id);
+  await assert.rejects(m.open({ notePath: "没有.md" }, null), /还没同步/);
 });
 
 test("分段转写：按时间进转写稿，重传不重复，转写完删录音", async () => {

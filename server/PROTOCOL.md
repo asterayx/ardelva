@@ -276,6 +276,21 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 
 助理的日历工具（只有连接了日历才出现）：`calendar_agenda`、`calendar_free_busy`、`calendar_find_slots`（按工作时间、午休、会议前后间隔，由代码算空档，对齐到 15 分钟）直接执行；`calendar_add_event`、`calendar_update_event`、`calendar_delete_event` 每次都需要用户确认，只写到助理的日历、只能改删自己建的事件（CalDAV 里是 `X-ARDELVA-AGENT:1`，Google 是 `extendedProperties.private.ardelva=agent`），不能邀请别人；设置里关掉「允许助理写日历」后只能查不能写。定时任务里调用写入工具时同样停在待确认，等用户批准。每次写入（人或助理）都记在修改记录里。
 
+## 会议笔记
+
+一场会议 = 一篇**会议笔记**（用户自己记）+ 一篇**转写稿**（录音逐段转写或导入的转写），两篇都是普通笔记、互相链接、进知识库（`src/meetings`）。会议笔记在「会议」文件夹（设置 `notesMeetingFolder`），frontmatter 有 `type: 会议`、`date`、`time`、`event`、`calendar`、`location`、`attendees`、`transcript: "[[转写稿]]"`、`tags: [会议]`；转写稿在「会议/转写」，每段一行：`**[00:03:12] 我**：这一段说的话 ^t000312`（时间从这场会议第一次开始录音算起；「我」= 麦克风，「对方」= 共享的会议声音，只录现场时不写说话人；块 ID 供纪要引用）。不往原日历里写任何东西。
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/meetings` | `{ meetings: [Meeting] }`，`Meeting = { id, eventKey, title, start, noteId, notePath, transcriptId, transcriptPath, chunks: { pending, done, failed, recordedMs } }`（路径为 null 表示那篇被删了） |
+| `POST /api/meetings` | 新建或找到已有的会议：`{ eventKey?, title?, start?, end?, allDay?, calendar?, location?, attendees? }`，或给已有笔记开会议记录 `{ noteId \| notePath }`（只在 frontmatter 加 `transcript`）。`eventKey` 网页是 `cal:<事件 id>`，iOS 是 `ek:<calendarItemIdentifier>:<开始毫秒>`；同一个 `eventKey` 只建一次，找不到时同标题、开始时间相差 1 分钟内的也算同一场。返回 `{ meeting, created }` |
+| `GET /api/meetings/:id` | `{ meeting }`（转写进度） |
+| `POST /api/meetings/:id/chunks?session=&track=me\|others\|room&seq=&at=&start=&duration=` | 一段录音（完整的音频文件，≤ 25 MB，`Content-Type` 是音频类型）。`at` 这一段开始的时间、`start` 这次录音开始的时间（毫秒）；同一 `session/track/seq` 重传会忽略。存进 R2（`u/<用户>/meetings/`），按 `at` 顺序逐段用当前的语音识别服务转写（热词加上会议标题、参会人），按时间插进转写稿；失败 30 秒起退避重试，5 次后在转写稿里留一行「（这一段没能转写：原因）」。识别服务对静音给出的套话会丢掉 |
+| `POST /api/meetings/:id/import` | 导入转写：JSON `{ text }`，或文件本体（`?name=xx.txt\|.vtt\|.srt\|.docx`）。认识 WebVTT（`<v 说话人>`）、SRT，以及「张三 00:00:05」下一行是内容、「[00:01:23] 张三：内容」「张三：内容」等写法，插进转写稿 |
+| `POST /api/meetings/:id/enhance` | 整理笔记（NDJSON 流，见「翻译、问答、语音」）：`{ content? }`（客户端编辑器里的当前内容，不给用服务器上的）。最后一行的 `text` 是 JSON `{ content, noteId, path, baseRev }`：整理后的会议笔记全文，**不保存**，客户端预览差异后自己保存。用户写的每一条都保留，围绕它补充转写稿里的细节，也补上漏记的决定、数字、分工；不编造，听不清的写「（录音里没听清）」；待办写成 `- [ ] 张三：事情 📅 2026-12-09`（会上说了日期才加）；`[03:12]` 换成 `[[转写稿#^t000312\|03:12]]`；第一次整理时把原来的笔记放进末尾折叠的 `> [!note]- 我的原始记录`，再整理时原样保留它、只重写上面的部分 |
+
+录音保留（设置 `meetingAudioRetention`）：`0` 转写完就删（默认），`7` / `30` 天，`-1` 永久；过期的由 alarm 每小时清理。转写进度变化时发 `meeting_changed` 事件。
+
 ## WebSocket
 
 网页客户端连接时带 `?client=web`（iOS 不带，按手机处理）。服务端只在没有**手机**连接时才为「需要手机执行的工具」发推送；确认（approval）和任务完成只要有任意客户端在线就不推送。
@@ -312,6 +327,7 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 | `config_changed` | `rev` | 账号配置有变化，重新 `GET /api/config` |
 | `notes_changed` | `notesSeq` | 笔记库有变化（不持久化），`GET /api/notes?since=` 增量拉取 |
 | `calendar_changed` | | 日历同步或修改后有变化（不持久化），日历页重新拉取 |
+| `meeting_changed` | `meetingId` | 会议录音转写有进度（不持久化） |
 | `error` | `message` | |
 
 ### 客户端处理手机端工具的流程
