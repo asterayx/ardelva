@@ -14,7 +14,7 @@ import { extractSubpath, headingRename, parseSubpath, rewriteHeadingLinks } from
 import type { NoteKind, NoteMeta, SaveResult } from "./types";
 import { computeTablesInMarkdown, formulaTableResults } from "./formula";
 import { GROUP_LABEL, GROUP_ORDER, compareTasks, parseTaskLine, parseTasks, runTaskQuery, setTaskDateInNote, taskGroup, todoCalendar, toggleTask, type DateField, type NoteTask } from "./todo";
-import { DEFAULT_TEMPLATES, dailyPath, noteSettings, nowParts, renderTemplate, templatePath, type NoteSettings } from "./template";
+import { DEFAULT_TEMPLATES, OLD_DAILY_TEMPLATES, dailyPath, noteSettings, nowParts, renderTemplate, templatePath, type NoteSettings } from "./template";
 export type { NoteKind, NoteMeta, SaveResult } from "./types";
 import {
   MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, baseName, conflictPath, isMarkdown, linkKey, noteTitle, normalizePath,
@@ -134,6 +134,7 @@ export class NotesService {
     const done = this.d.sql.exec<{ v: string }>("SELECT v FROM notes_meta WHERE k = 'templates_seeded'").toArray()[0];
     const names = DEFAULT_TEMPLATES.map((t) => t.name);
     let seededNames: string[] = [];
+    await this.upgradeDailyTemplate(device);
     if (done) {
       seededNames = done.v.startsWith("[") ? safeJSON<string[]>(done.v, []) : LEGACY_TEMPLATES;
       if (names.every((n) => seededNames.includes(n))) return { seeded: [] };
@@ -154,6 +155,18 @@ export class NotesService {
     }
     if (out.length) this.notify();
     return { seeded: out };
+  }
+
+  /// 默认「日记」模板加了日程块：用户没改过的旧模板换成新的（改过的不动）。只做一次
+  private async upgradeDailyTemplate(device: string | null) {
+    if (this.d.sql.exec("SELECT 1 FROM notes_meta WHERE k = 'daily_template_v2'").toArray().length) return;
+    this.d.sql.exec("INSERT OR REPLACE INTO notes_meta (k, v) VALUES ('daily_template_v2', '1')");
+    const p = normalizePath(templatePath(this.noteSettings(), "日记"));
+    const r = p ? this.byPath(p) : null;
+    if (!r || r.deleted || r.kind !== "md" || !OLD_DAILY_TEMPLATES.includes(r.content ?? "")) return;
+    const next = DEFAULT_TEMPLATES.find((t) => t.name === "日记")!.content;
+    await this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: next }, device);
+    this.notify();
   }
 
   /// 今天日记的路径（按用户的日记设置）

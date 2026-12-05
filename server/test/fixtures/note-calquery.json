@@ -1,0 +1,45 @@
+{
+  "_说明": "```calendar 查询块的规则。服务器 src/notes/calquery.ts 和 iOS Ardelva/Notes/NoteCalendarQuery.swift 用同一组用例。today 是周六。",
+  "today": "2026-12-05",
+  "parse": [
+    { "src": "", "expected": { "from": "2026-12-05", "to": "2026-12-06", "calendars": [], "titles": [], "hideAllDay": false, "hideDeclined": false, "limit": null, "errors": [] } },
+    { "src": "today", "expected": { "from": "2026-12-05", "to": "2026-12-06" } },
+    { "src": "明天", "expected": { "from": "2026-12-06", "to": "2026-12-07" } },
+    { "src": "Yesterday", "expected": { "from": "2026-12-04", "to": "2026-12-05" } },
+    { "src": "后天", "expected": { "from": "2026-12-07", "to": "2026-12-08" } },
+    { "src": "this week", "expected": { "from": "2026-11-30", "to": "2026-12-07" } },
+    { "src": "下周", "expected": { "from": "2026-12-07", "to": "2026-12-14" } },
+    { "src": "last week", "expected": { "from": "2026-11-23", "to": "2026-11-30" } },
+    { "src": "本月", "expected": { "from": "2026-12-01", "to": "2027-01-01" } },
+    { "src": "next month", "expected": { "from": "2027-01-01", "to": "2027-02-01" } },
+    { "src": "next 3 days", "expected": { "from": "2026-12-05", "to": "2026-12-08" } },
+    { "src": "未来 10 天", "expected": { "from": "2026-12-05", "to": "2026-12-15" } },
+    { "src": "2026-12-10", "expected": { "from": "2026-12-10", "to": "2026-12-11" } },
+    { "src": "2026-1-5", "expected": { "from": "2026-01-05", "to": "2026-01-06" } },
+    { "src": "2026-12-10 to 2026-12-14", "expected": { "from": "2026-12-10", "to": "2026-12-15" } },
+    { "src": "2026-12-10 至 2026-12-12", "expected": { "from": "2026-12-10", "to": "2026-12-13" } },
+    { "src": "2026-02-30", "expected": { "from": "2026-12-05", "to": "2026-12-06", "errors": ["2026-02-30"] } },
+    { "src": "2026-12-14 to 2026-12-10", "expected": { "errors": ["2026-12-14 to 2026-12-10"] } },
+    { "src": "2026-01-01 to 2026-12-31", "expected": { "from": "2026-01-01", "to": "2026-03-04", "errors": ["一次最多显示 62 天"] } },
+    { "src": "today\ntomorrow", "expected": { "from": "2026-12-05", "to": "2026-12-06", "errors": ["时间只能写一个：tomorrow"] } },
+    { "src": "this week\ncalendar includes 工作\n日历包含 家庭\ntitle includes 评审\nhide all-day\n不显示已拒绝\nlimit 5\n# 注释", "expected": { "from": "2026-11-30", "to": "2026-12-07", "calendars": ["工作", "家庭"], "titles": ["评审"], "hideAllDay": true, "hideDeclined": true, "limit": 5, "errors": [] } },
+    { "src": "标题包含：周会\n最多 3 条\n不显示全天", "expected": { "titles": ["周会"], "limit": 3, "hideAllDay": true } },
+    { "src": "看看明天", "expected": { "errors": ["看看明天"] } }
+  ],
+  "filter": {
+    "events": [
+      { "title": "站会", "location": "", "calendar": "工作", "allDay": false, "selfStatus": null },
+      { "title": "季度评审", "location": "3 楼", "calendar": "工作", "allDay": false, "selfStatus": "DECLINED" },
+      { "title": "家长会", "location": "学校", "calendar": "家庭", "allDay": false, "selfStatus": null },
+      { "title": "国庆", "location": "", "calendar": "中国节假日", "allDay": true, "selfStatus": null }
+    ],
+    "cases": [
+      { "src": "", "expected": ["站会", "季度评审", "家长会", "国庆"] },
+      { "src": "calendar includes 工作", "expected": ["站会", "季度评审"] },
+      { "src": "日历包含 工作\n日历包含 家庭", "expected": ["站会", "季度评审", "家长会"] },
+      { "src": "title includes 学校", "expected": ["家长会"] },
+      { "src": "hide declined\nhide all-day", "expected": ["站会", "家长会"] },
+      { "src": "limit 2", "expected": ["站会", "季度评审"] }
+    ]
+  }
+}

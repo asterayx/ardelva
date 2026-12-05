@@ -201,7 +201,8 @@ final class NotesStore {
     /// 第一次用时模板文件夹已经存在就不放（用户有自己的模板）
     func seedTemplatesIfNeeded(_ s: NoteTemplates.Settings) async {
         if let cloud, cloud.isActive, let api = cloud.api {
-            let key = "notes.templatesSeeded.v2." + api.base
+            // v3：服务器会把没改过的旧日记模板升级成带日程块的，再调用一次
+            let key = "notes.templatesSeeded.v3." + api.base
             guard !UserDefaults.standard.bool(forKey: key) else { return }
             await sync()
             do {
@@ -210,6 +211,16 @@ final class NotesStore {
                 await sync()
             } catch {}
             return
+        }
+        // 没改过的旧日记模板升级成带日程块的（只做一次）
+        let upgradeKey = "notes.dailyTemplateV2.local"
+        if !UserDefaults.standard.bool(forKey: upgradeKey) {
+            UserDefaults.standard.set(true, forKey: upgradeKey)
+            let p = NoteTemplates.templatePath(s, "日记")
+            if exists(p), NoteTemplates.oldDailyTemplates.contains(read(p)),
+               let next = NoteTemplates.defaults.first(where: { $0.name == "日记" })?.content {
+                try? write(p, next, sync: false)
+            }
         }
         let namesKey = "notes.templatesSeededNames.local"
         let all = NoteTemplates.defaults.map(\.name)

@@ -7,6 +7,7 @@ import {
 } from "../src/notes/paths";
 import { NotesService, type NotesDeps } from "../src/notes/index";
 import { fakeSql } from "./memory-helpers";
+import { DEFAULT_TEMPLATES, OLD_DAILY_TEMPLATES } from "../src/notes/template";
 
 test("diffLines：随机输入应用改动后等于目标", () => {
   const apply = (a: string[], hs: { start: number; end: number; lines: string[] }[]) => {
@@ -315,6 +316,28 @@ test("老用户补放新加的默认模板（只补一次）", async () => {
   assert.equal(s.read({ path: "模板/日记.md" }).content, "我改过的日记模板");
   await s.remove({ path: "模板/待办.md" });
   assert.deepEqual((await s.seedTemplates("Mac")).seeded, []);
+});
+
+test("没改过的旧日记模板升级成带日程块的，只升级一次", async () => {
+  const { s } = service();
+  const sql = (s as any).d.sql as SqlStorage;
+  sql.exec("INSERT INTO notes_meta (k, v) VALUES ('templates_seeded', ?)", JSON.stringify(DEFAULT_TEMPLATES.map((t) => t.name)));
+  await s.saveMd({ path: "模板/日记.md", content: OLD_DAILY_TEMPLATES[0], baseRev: 0 }, "Mac");
+  assert.deepEqual((await s.seedTemplates("Mac")).seeded, []);
+  const c = s.read({ path: "模板/日记.md" }).content!;
+  assert.equal(c, DEFAULT_TEMPLATES.find((t) => t.name === "日记")!.content);
+  assert.match(c, /## 日程\n\n```calendar\n\{\{date\}\}\n```/);
+  // 更早版本（还没有待办块）的默认模板也升级
+  const { s: s3 } = service();
+  ((s3 as any).d.sql as SqlStorage).exec("INSERT INTO notes_meta (k, v) VALUES ('templates_seeded', ?)", JSON.stringify(DEFAULT_TEMPLATES.map((t) => t.name)));
+  await s3.saveMd({ path: "模板/日记.md", content: OLD_DAILY_TEMPLATES[1], baseRev: 0 }, "Mac");
+  await s3.seedTemplates("Mac");
+  assert.match(s3.read({ path: "模板/日记.md" }).content!, /```calendar/);
+  // 用户又改回旧的：不再动
+  const r = s.read({ path: "模板/日记.md" });
+  await s.saveMd({ path: "模板/日记.md", content: OLD_DAILY_TEMPLATES[0], baseRev: r.note.rev }, "Mac");
+  await s.seedTemplates("Mac");
+  assert.equal(s.read({ path: "模板/日记.md" }).content, OLD_DAILY_TEMPLATES[0]);
 });
 
 test("待办：汇总、勾选（重复）、改日期、工具、日历订阅", async () => {

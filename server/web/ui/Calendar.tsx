@@ -15,7 +15,11 @@ const colorOf = (c?: CalCalendar | null) => c?.color || "#1078C3";
 export function CalendarPage({ menu }: { menu: ReactNode }) {
   const version = useStore((s) => s.calendarVersion);
   const [view, setView] = useState<"week" | "day">(() => (narrow() ? "day" : "week"));
-  const [anchor, setAnchor] = useState(() => startOfDay(Date.now()));
+  // 从笔记里的日程块点进来：/calendar?date=2026-12-10
+  const [anchor, setAnchor] = useState(() => {
+    const d = new URLSearchParams(location.search).get("date");
+    return d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? fromYmd(d) : startOfDay(Date.now());
+  });
   const [setup, setSetup] = useState<CalSetup | null>(null);
   const [events, setEvents] = useState<CalEvent[]>([]);
   const [syncedAt, setSyncedAt] = useState<number | null>(null);
@@ -41,6 +45,7 @@ export function CalendarPage({ menu }: { menu: ReactNode }) {
   useEffect(() => {
     const q = new URLSearchParams(location.search);
     const g = q.get("google");
+    if (q.has("date")) history.replaceState(null, "", location.pathname);
     if (g === null) return;
     if (g === "ok") setNotice("已连接 Google 日历"); else setError(`连接 Google 失败：${g}`);
     history.replaceState(null, "", location.pathname);

@@ -180,6 +180,52 @@ enum NoteTemplates {
 
     static func templatePath(_ s: Settings, _ name: String) -> String { "\(s.templateFolder)/\(name).md" }
 
+    /// 以前版本的默认「日记」模板：用户没改过的话升级成现在的（加上日程块），和服务器 OLD_DAILY_TEMPLATES 一致
+    static let oldDailyTemplates: [String] = ["""
+        ---
+        date: {{date}}
+        tags: [日记]
+        ---
+
+        # {{date:YYYY年M月D日 dddd}}
+
+        ← [[{{yesterday}}]] · [[{{tomorrow}}]] →
+
+        ## 今日要事
+
+        - [ ] {{cursor}}
+
+        ## 到期和计划
+
+        ```tasks
+        not done
+        due on or before {{date}}
+        ```
+
+        ## 记录
+
+        ## 明天
+
+        """, """
+        ---
+        date: {{date}}
+        tags: [日记]
+        ---
+
+        # {{date:YYYY年M月D日 dddd}}
+
+        ← [[{{yesterday}}]] · [[{{tomorrow}}]] →
+
+        ## 今日要事
+
+        - [ ] {{cursor}}
+
+        ## 记录
+
+        ## 明天
+
+        """]
+
     /// 第一次用时放进「模板/」的默认模板（和服务器一致）
     static let defaults: [(name: String, content: String)] = [
         ("日记", """
@@ -191,6 +237,12 @@ enum NoteTemplates {
         # {{date:YYYY年M月D日 dddd}}
 
         ← [[{{yesterday}}]] · [[{{tomorrow}}]] →
+
+        ## 日程
+
+        ```calendar
+        {{date}}
+        ```
 
         ## 今日要事
 

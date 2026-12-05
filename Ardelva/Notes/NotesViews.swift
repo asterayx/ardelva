@@ -308,7 +308,7 @@ struct NoteDetailView: View {
         Group {
             if reading {
                 ScrollView {
-                    MarkdownView(Self.readable(TodoQueryRender.expand(text) { notes.allTasks(excluding: NoteTemplates.settings(store.settings).templateFolder) },
+                    MarkdownView(Self.readable(CalendarQueryRender.expand(TodoQueryRender.expand(text) { notes.allTasks(excluding: NoteTemplates.settings(store.settings).templateFolder) }),
                                                imageURL: imageURL, embed: embedContent))
                         .padding(.horizontal, 20)
                         .padding(.vertical, 16)
