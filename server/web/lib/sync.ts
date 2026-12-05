@@ -1,5 +1,6 @@
 // WebSocket 实时同步：hello / lastSeq 续传、resync、心跳、断线重连
 import { auth, unauthorized } from "./api";
+import { useNotes } from "./notes";
 import { useStore } from "./store";
 
 const SEQ_KEY = "ardelva.lastSeq";
@@ -88,6 +89,7 @@ class Sync {
       case "hello_ack":
         this.retry = 0;
         useStore.setState({ connection: "online" });
+        if (useNotes.getState().loaded) void useNotes.getState().refresh(); // 断线期间的笔记变化
         if (ev.resync) {
           this.lastSeq = ev.seq;
           sessionStorage.setItem(SEQ_KEY, String(ev.seq));
@@ -130,6 +132,9 @@ class Sync {
         break;
       case "config_changed":
         useStore.setState((x) => ({ configVersion: x.configVersion + 1 }));
+        break;
+      case "notes_changed":
+        if (ev.notesSeq > useNotes.getState().seq) void useNotes.getState().refresh();
         break;
       case "tasks_changed":
         useStore.setState((x) => ({ tasksVersion: x.tasksVersion + 1 }));

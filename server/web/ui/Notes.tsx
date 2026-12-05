@@ -1,0 +1,451 @@
+// 笔记页：左边文件树（搜索、新建、拖动移动），右边实时预览编辑器 + 反向链接。
+// 手机上两栏变成两页：先看文件列表，点开笔记再编辑。
+import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useLocation } from "wouter";
+import {
+  ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, Folder, FolderOpen, FolderPlus, History, Image as ImageIcon,
+  Link2, MoreHorizontal, Paperclip, Pencil, Search, Trash2, Download, Bold, Italic, Heading, List, ListChecks, Hash, Brackets, X,
+} from "lucide-react";
+import { NotesAPI, baseName, cachedRaw, normalizePath, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
+import { saveBlob } from "../lib/api";
+import { Modal, TopBar, errorText, formatSize, formatTime, useConfirm } from "./common";
+import { NoteEditor, type EditorHandle, type SaveState } from "./notes/NoteEditor";
+
+const OPEN_KEY = "ardelva.notes.open";
+
+interface TreeNode { name: string; path: string; dir: boolean; note?: NoteMeta; children: TreeNode[] }
+
+function buildTree(notes: NoteMeta[]): TreeNode {
+  const root: TreeNode = { name: "", path: "", dir: true, children: [] };
+  const dirs = new Map<string, TreeNode>([["", root]]);
+  const dirOf = (p: string): TreeNode => {
+    const k = p.toLowerCase();
+    let d = dirs.get(k);
+    if (d) return d;
+    const parent = dirOf(parentDir(p));
+    d = { name: p.split("/").pop()!, path: p, dir: true, children: [] };
+    parent.children.push(d);
+    dirs.set(k, d);
+    return d;
+  };
+  for (const n of notes) {
+    if (n.kind === "dir") { dirOf(n.path).note = n; continue; }
+    dirOf(parentDir(n.path)).children.push({ name: n.path.split("/").pop()!, path: n.path, dir: false, note: n, children: [] });
+  }
+  const sort = (d: TreeNode) => {
+    d.children.sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name, "zh-CN", { numeric: true }));
+    d.children.forEach((c) => c.dir && sort(c));
+  };
+  sort(root);
+  return root;
+}
+
+export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
+  const [, navigate] = useLocation();
+  const notesMap = useNotes((s) => s.notes);
+  const loaded = useNotes((s) => s.loaded);
+  const loadError = useNotes((s) => s.error);
+  const notes = useMemo(() => Object.values(notesMap), [notesMap]);
+  const note = id ? notesMap[id] : undefined;
+  const [query, setQuery] = useState("");
+  const [hits, setHits] = useState<{ note: NoteMeta; snippet: string }[] | null>(null);
+  const [saveState, setSaveState] = useState<{ s: SaveState; msg?: string }>({ s: "saved" });
+  const [dialog, setDialog] = useState<null | { kind: "new" | "folder" | "rename"; dir?: string; target?: NoteMeta | string; value: string }>(null);
+  const [history, setHistory] = useState<NoteMeta | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const editor = useRef<EditorHandle | null>(null);
+  const confirm = useConfirm();
+
+  useEffect(() => { void useNotes.getState().refresh(); }, []);
+
+  // 全文搜索（打字停 300 毫秒后）
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 2) { setHits(null); return; }
+    const t = setTimeout(() => NotesAPI.search(q).then(setHits).catch(() => setHits([])), 300);
+    return () => clearTimeout(t);
+  }, [query]);
+
+  const mdPaths = () => notes.filter((n) => n.kind === "md").map((n) => n.path);
+  const open = (n: NoteMeta) => navigate(`/notes/${n.id}`);
+
+  const act = async (f: () => Promise<unknown>) => {
+    setError(null);
+    try { await f(); } catch (e) { setError(errorText(e)); }
+  };
+
+  const createNote = async (dir: string, title: string, content?: string) => {
+    const name = safeFileName(title || "未命名");
+    let path = dir ? `${dir}/${name}.md` : `${name}.md`;
+    for (let i = 2; notes.some((n) => n.path.toLowerCase() === path.toLowerCase()); i++) path = dir ? `${dir}/${name} ${i}.md` : `${name} ${i}.md`;
+    const r = await NotesAPI.save({ path, baseRev: 0, content: content ?? "" });
+    open(r.note);
+  };
+
+  /// 点了 [[链接]]：存在就打开，不存在就新建
+  const openLink = (target: string) => {
+    const hit = resolveLink(target, mdPaths(), note?.path);
+    if (hit) { const n = notes.find((x) => x.path === hit); if (n) open(n); return; }
+    const file = notes.find((x) => x.kind === "file" && (x.path === target || baseName(x.path) === target.split("/").pop()));
+    if (file) { void cachedRaw(file).then((u) => window.open(u, "_blank")); return; }
+    const p = normalizePath(target);
+    if (!p) return;
+    void act(() => createNote(parentDir(p), baseName(p), `# ${baseName(p)}\n\n`));
+  };
+
+  const upload = async (file: File): Promise<string | null> => {
+    const clean = safeFileName(file.name.replace(/\.[^.]+$/, ""), "图片");
+    const ext = (file.name.match(/\.[^.]+$/)?.[0] ?? (file.type.startsWith("image/") ? `.${file.type.split("/")[1].replace("jpeg", "jpg")}` : "")).toLowerCase();
+    let name = `${clean}${ext}`;
+    if (notes.some((n) => n.path.split("/").pop()?.toLowerCase() === name.toLowerCase())) name = `${clean}-${Date.now().toString(36)}${ext}`;
+    try {
+      await NotesAPI.upload(`附件/${name}`, file);
+      return name;
+    } catch (e) {
+      setError(`上传失败：${errorText(e)}`);
+      return null;
+    }
+  };
+
+  const remove = async (t: NoteMeta | string) => {
+    const label = typeof t === "string" ? `文件夹「${t}」和里面的全部内容` : `「${baseName(t.path)}」`;
+    if (!(await confirm.ask(`删除${label}？`, { body: "各设备上都会删除。笔记可以在历史版本里找回内容。", confirm: "删除", danger: true }))) return;
+    await act(async () => {
+      await NotesAPI.remove(typeof t === "string" ? { path: t } : { id: t.id });
+      if (typeof t !== "string" ? t.id === id : note && note.path.toLowerCase().startsWith(t.toLowerCase() + "/")) navigate("/notes", { replace: true });
+    });
+  };
+
+  const move = (from: NoteMeta | string, toDir: string) => act(async () => {
+    const path = typeof from === "string" ? from : from.path;
+    const name = path.split("/").pop()!;
+    const to = toDir ? `${toDir}/${name}` : name;
+    if (to === path || toDir.toLowerCase().startsWith(path.toLowerCase() + "/")) return;
+    await NotesAPI.move(typeof from === "string" ? { from } : { id: from.id }, to);
+  });
+
+  const submitDialog = async () => {
+    if (!dialog) return;
+    const v = dialog.value.trim();
+    if (!v) return;
+    await act(async () => {
+      if (dialog.kind === "new") await createNote(dialog.dir ?? "", v);
+      else if (dialog.kind === "folder") {
+        const p = normalizePath(dialog.dir ? `${dialog.dir}/${v}` : v);
+        if (!p) throw new Error("文件夹名不合法");
+        await NotesAPI.mkdir(p);
+      } else if (dialog.kind === "rename" && dialog.target) {
+        const t = dialog.target;
+        const from = typeof t === "string" ? t : t.path;
+        const isMd = typeof t !== "string" && t.kind === "md";
+        const ext = typeof t !== "string" && t.kind === "file" ? (from.match(/\.[^./]+$/)?.[0] ?? "") : "";
+        const name = safeFileName(v.replace(/\.md$/i, ""));
+        const to = (parentDir(from) ? parentDir(from) + "/" : "") + name + (isMd ? ".md" : ext && !name.toLowerCase().endsWith(ext) ? ext : "");
+        if (to !== from) await NotesAPI.move(typeof t === "string" ? { from: t } : { id: t.id }, to);
+      }
+      setDialog(null);
+    });
+  };
+
+  const tree = useMemo(() => buildTree(notes), [notes]);
+  const filter = query.trim().toLowerCase();
+
+  const side = (
+    <div className="notes-side">
+      <div className="notes-search">
+        <Search size={15} />
+        <input placeholder="搜索笔记" value={query} onChange={(e) => setQuery(e.target.value)} />
+        {query && <button className="icon-btn sm" onClick={() => setQuery("")} aria-label="清除"><X size={14} /></button>}
+      </div>
+      <div className="notes-actions">
+        <button className="btn ghost sm" onClick={() => setDialog({ kind: "new", dir: note ? parentDir(note.path) : "", value: "" })}><FilePlus size={15} />新建笔记</button>
+        <button className="icon-btn" title="新建文件夹" aria-label="新建文件夹" onClick={() => setDialog({ kind: "folder", dir: "", value: "" })}><FolderPlus size={16} /></button>
+      </div>
+      <div className="notes-tree" onDragOver={(e) => e.preventDefault()} onDrop={(e) => onDropTo(e, "", notes, move)}>
+        {!loaded && !loadError && <div className="empty">正在加载…</div>}
+        {loadError && <div className="empty">{loadError}</div>}
+        {loaded && notes.length === 0 && (
+          <div className="notes-empty">
+            <p>笔记库还是空的。</p>
+            <p>在这里写的 Markdown 笔记会同步到 iOS，也会成为助理的知识库：对话里可以说「记到笔记里」，消息上也可以点「存为笔记」。</p>
+          </div>
+        )}
+        {hits ? (
+          hits.length === 0 ? <div className="empty">没有找到</div> : hits.map((h) => (
+            <button key={h.note.id} className={`notes-hit ${h.note.id === id ? "active" : ""}`} onClick={() => open(h.note)}>
+              <b>{h.note.title || baseName(h.note.path)}</b>
+              <small>{h.note.path}</small>
+              <span>{h.snippet}</span>
+            </button>
+          ))
+        ) : (
+          <TreeView node={tree} depth={0} activeId={id} filter={filter} onOpen={open}
+            onNew={(dir) => setDialog({ kind: "new", dir, value: "" })}
+            onFolder={(dir) => setDialog({ kind: "folder", dir, value: "" })}
+            onRename={(t) => setDialog({ kind: "rename", target: t, value: typeof t === "string" ? t.split("/").pop()! : baseName(t.path) })}
+            onDelete={remove} onMove={move} notes={notes} />
+        )}
+      </div>
+    </div>
+  );
+
+  return (
+    <>
+      <TopBar menu={menu} title={note ? <span className="notes-crumb">{parentDir(note.path) && <span>{parentDir(note.path)} / </span>}{baseName(note.path)}</span> : "笔记"} bordered>
+        {note && <SaveBadge state={saveState} />}
+        {note && <NoteMenu note={note}
+          onRename={() => setDialog({ kind: "rename", target: note, value: baseName(note.path) })}
+          onHistory={() => setHistory(note)}
+          onDelete={() => remove(note)} />}
+      </TopBar>
+      <div className={`notes ${note ? "has-note" : ""}`}>
+        {side}
+        <div className="notes-main">
+          {error && <div className="notes-error">{error}<button className="icon-btn sm" onClick={() => setError(null)}><X size={14} /></button></div>}
+          {saveState.s === "error" && saveState.msg && <div className="notes-error">{saveState.msg}</div>}
+          {note && note.kind === "md" ? (
+            <>
+              <div className="notes-mobile-back"><button className="btn ghost sm" onClick={() => navigate("/notes")}><ChevronLeft size={15} />全部笔记</button></div>
+              <FormatBar get={() => editor.current} onAttach={() => pickFile(async (f) => { const n = await upload(f); if (n) editor.current?.insert(`${f.type.startsWith("image/") ? "!" : ""}[[${n}]]`); })} />
+              <div className="notes-scroll">
+                <div className="notes-page">
+                  <NoteEditor key={note.id} note={note} onOpen={openLink} onUpload={upload}
+                    onState={(s, msg) => setSaveState({ s, msg })} handle={(h) => { editor.current = h; }} />
+                  <Backlinks note={note} onOpen={open} />
+                </div>
+              </div>
+            </>
+          ) : note && note.kind === "file" ? (
+            <FilePreview note={note} />
+          ) : id && loaded ? (
+            <div className="welcome"><div><h2>笔记不存在</h2><p>它可能已经在其他设备上删除或改名了。</p></div></div>
+          ) : (
+            <div className="welcome notes-welcome"><div><FileText size={30} strokeWidth={1.4} /><h2>选一篇笔记，或者新建一篇</h2><p>支持 [[双链]]、#标签、勾选清单、图片；在网页和 iOS 上都能编辑，自动同步。</p></div></div>
+          )}
+        </div>
+      </div>
+      {dialog && (
+        <Modal title={dialog.kind === "new" ? "新建笔记" : dialog.kind === "folder" ? "新建文件夹" : "重命名"} onClose={() => setDialog(null)} actions={<>
+          <button className="btn ghost" onClick={() => setDialog(null)}>取消</button>
+          <button className="btn primary" disabled={!dialog.value.trim()} onClick={submitDialog}>{dialog.kind === "rename" ? "保存" : "新建"}</button>
+        </>}>
+          {dialog.dir && <p className="page-sub" style={{ margin: "0 0 8px" }}>位置：{dialog.dir}</p>}
+          <input className="input" autoFocus value={dialog.value} placeholder={dialog.kind === "folder" ? "文件夹名" : "标题"}
+            onChange={(e) => setDialog({ ...dialog, value: e.target.value })}
+            onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void submitDialog(); }} />
+          {dialog.kind === "rename" && typeof dialog.target !== "string" && dialog.target?.kind === "md" && <p className="page-sub" style={{ margin: "8px 0 0" }}>其他笔记里指向它的 [[链接]] 会自动更新。</p>}
+        </Modal>
+      )}
+      {history && <HistoryModal note={history} onClose={() => setHistory(null)} />}
+      {confirm.node}
+    </>
+  );
+}
+
+function onDropTo(e: DragEvent, dir: string, notes: NoteMeta[], move: (from: NoteMeta | string, toDir: string) => void) {
+  const raw = e.dataTransfer.getData("application/x-note");
+  if (!raw) return;
+  e.preventDefault();
+  e.stopPropagation();
+  const n = notes.find((x) => x.id === raw);
+  move(n && n.kind !== "dir" ? n : raw.startsWith("dir:") ? raw.slice(4) : (n?.path ?? raw), dir);
+}
+
+function useOpenDirs(): [Set<string>, (p: string) => void] {
+  const [s, set] = useState<Set<string>>(() => new Set(JSON.parse(localStorage.getItem(OPEN_KEY) ?? "[]") as string[]));
+  return [s, (p) => {
+    const n = new Set(s);
+    if (n.has(p)) n.delete(p); else n.add(p);
+    localStorage.setItem(OPEN_KEY, JSON.stringify([...n]));
+    set(n);
+  }];
+}
+
+function matches(n: TreeNode, f: string): boolean {
+  if (!f) return true;
+  return n.name.toLowerCase().includes(f) || (!!n.note?.title && n.note.title.toLowerCase().includes(f)) || n.children.some((c) => matches(c, f));
+}
+
+function TreeView(p: {
+  node: TreeNode; depth: number; activeId?: string; filter: string; notes: NoteMeta[];
+  onOpen: (n: NoteMeta) => void; onNew: (dir: string) => void; onFolder: (dir: string) => void;
+  onRename: (t: NoteMeta | string) => void; onDelete: (t: NoteMeta | string) => void; onMove: (from: NoteMeta | string, toDir: string) => void;
+}) {
+  const [openDirs, toggle] = useOpenDirs();
+  return <>{p.node.children.filter((c) => matches(c, p.filter)).map((c) => <TreeRow key={c.path} {...p} node={c} openDirs={openDirs} toggle={toggle} />)}</>;
+}
+
+function TreeRow(p: Parameters<typeof TreeView>[0] & { openDirs: Set<string>; toggle: (p: string) => void }) {
+  const { node, depth } = p;
+  const [over, setOver] = useState(false);
+  const isOpen = !!p.filter || p.openDirs.has(node.path.toLowerCase());
+  const pad = { paddingLeft: 8 + depth * 14 };
+  if (node.dir) {
+    return (
+      <div>
+        <div className={`tree-row dir ${over ? "drop" : ""}`} style={pad} draggable
+          onDragStart={(e) => e.dataTransfer.setData("application/x-note", `dir:${node.path}`)}
+          onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
+          onDrop={(e) => { setOver(false); onDropTo(e, node.path, p.notes, p.onMove); }}
+          onClick={() => p.toggle(node.path.toLowerCase())}>
+          {isOpen ? <ChevronDown size={13} className="chev" /> : <ChevronRight size={13} className="chev" />}
+          {isOpen ? <FolderOpen size={15} /> : <Folder size={15} />}
+          <span className="name">{node.name}</span>
+          <RowMenu items={[
+            { label: "新建笔记", icon: FilePlus, run: () => p.onNew(node.path) },
+            { label: "新建文件夹", icon: FolderPlus, run: () => p.onFolder(node.path) },
+            { label: "重命名", icon: Pencil, run: () => p.onRename(node.path) },
+            { label: "删除", icon: Trash2, run: () => p.onDelete(node.path), danger: true },
+          ]} />
+        </div>
+        {isOpen && <TreeView {...p} node={node} depth={depth + 1} />}
+      </div>
+    );
+  }
+  const n = node.note!;
+  const Icon = n.kind === "md" ? FileText : /\.(png|jpe?g|gif|webp|svg|heic)$/i.test(n.path) ? ImageIcon : Paperclip;
+  return (
+    <div className={`tree-row ${n.id === p.activeId ? "active" : ""}`} style={pad} draggable
+      onDragStart={(e) => e.dataTransfer.setData("application/x-note", n.id)}
+      onClick={() => p.onOpen(n)}>
+      <span className="chev-space" />
+      <Icon size={15} />
+      <span className="name">{n.kind === "md" ? baseName(n.path) : node.name}</span>
+      <RowMenu items={[
+        { label: "重命名", icon: Pencil, run: () => p.onRename(n) },
+        { label: "删除", icon: Trash2, run: () => p.onDelete(n), danger: true },
+      ]} />
+    </div>
+  );
+}
+
+function RowMenu({ items }: { items: { label: string; icon: typeof Pencil; run: () => void; danger?: boolean }[] }) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
+    window.addEventListener("pointerdown", close);
+    return () => window.removeEventListener("pointerdown", close);
+  }, [open]);
+  return (
+    <div className="row-menu" ref={ref} onClick={(e) => e.stopPropagation()}>
+      <button className="icon-btn sm" onClick={() => setOpen(!open)} aria-label="更多"><MoreHorizontal size={14} /></button>
+      {open && (
+        <div className="pop-menu">
+          {items.map((it) => (
+            <button key={it.label} className={it.danger ? "danger" : ""} onClick={() => { setOpen(false); it.run(); }}><it.icon size={14} />{it.label}</button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+function NoteMenu({ note, onRename, onHistory, onDelete }: { note: NoteMeta; onRename: () => void; onHistory: () => void; onDelete: () => void }) {
+  return <RowMenu items={[
+    { label: "重命名", icon: Pencil, run: onRename },
+    { label: "历史版本", icon: History, run: onHistory },
+    { label: "下载 .md", icon: Download, run: () => { void NotesAPI.read(note.id).then((r) => saveBlob(new Blob([r.content ?? ""], { type: "text/markdown" }), note.path.split("/").pop()!)); } },
+    { label: "删除", icon: Trash2, run: onDelete, danger: true },
+  ]} />;
+}
+
+function SaveBadge({ state }: { state: { s: SaveState; msg?: string } }) {
+  const text = { saved: "已同步", dirty: "编辑中", saving: "正在保存…", error: "未保存" }[state.s];
+  return <span className={`save-badge ${state.s}`} title={state.msg}>{text}</span>;
+}
+
+function FormatBar({ get, onAttach }: { get: () => EditorHandle | null; onAttach: () => void }) {
+  const b = (label: string, icon: ReactNode, run: (h: EditorHandle) => void) => (
+    <button className="icon-btn sm" title={label} aria-label={label} onMouseDown={(e) => e.preventDefault()} onClick={() => { const h = get(); if (h) run(h); }}>{icon}</button>
+  );
+  return (
+    <div className="format-bar">
+      {b("标题", <Heading size={15} />, (h) => h.linePrefix("## "))}
+      {b("加粗（⌘B）", <Bold size={15} />, (h) => h.wrap("**", "**"))}
+      {b("斜体（⌘I）", <Italic size={15} />, (h) => h.wrap("*", "*"))}
+      {b("列表", <List size={15} />, (h) => h.linePrefix("- "))}
+      {b("待办", <ListChecks size={15} />, (h) => h.linePrefix("- [ ] "))}
+      {b("链接笔记", <Brackets size={15} />, (h) => h.wrap("[[", "]]"))}
+      {b("标签", <Hash size={15} />, (h) => h.insert("#"))}
+      <button className="icon-btn sm" title="插入图片或文件" aria-label="插入图片或文件" onMouseDown={(e) => e.preventDefault()} onClick={onAttach}><Paperclip size={15} /></button>
+    </div>
+  );
+}
+
+function pickFile(cb: (f: File) => void) {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.onchange = () => { const f = input.files?.[0]; if (f) cb(f); };
+  input.click();
+}
+
+function Backlinks({ note, onOpen }: { note: NoteMeta; onOpen: (n: NoteMeta) => void }) {
+  const [list, setList] = useState<{ note: NoteMeta; lines: string[] }[] | null>(null);
+  const seq = useNotes((s) => s.seq);
+  useEffect(() => {
+    const t = setTimeout(() => NotesAPI.backlinks(note.path).then(setList).catch(() => setList([])), 400);
+    return () => clearTimeout(t);
+  }, [note.path, seq]);
+  if (!list) return null;
+  return (
+    <section className="backlinks">
+      <h3><Link2 size={14} />反向链接 <span>{list.length}</span></h3>
+      {list.length === 0 ? <p className="muted">还没有其他笔记链接到这里。在别的笔记里写 [[{baseName(note.path)}]] 就会出现在这里。</p> : list.map((b) => (
+        <button key={b.note.id} className="backlink" onClick={() => onOpen(b.note)}>
+          <b>{b.note.title || baseName(b.note.path)}</b>
+          {b.lines.map((l, i) => <span key={i}>{l}</span>)}
+        </button>
+      ))}
+    </section>
+  );
+}
+
+function FilePreview({ note }: { note: NoteMeta }) {
+  const [url, setUrl] = useState<string | null>(null);
+  const image = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(note.path);
+  useEffect(() => { if (image) void cachedRaw(note).then(setUrl).catch(() => undefined); }, [note, image]);
+  return (
+    <div className="notes-scroll"><div className="notes-page file-preview">
+      <h2>{note.path.split("/").pop()}</h2>
+      <p className="muted">{formatSize(note.size)} · {formatTime(note.mtime)}</p>
+      {image && url && <img src={url} alt="" />}
+      <button className="btn" onClick={() => void cachedRaw(note).then((u) => { const a = document.createElement("a"); a.href = u; a.download = note.path.split("/").pop()!; a.click(); })}><Download size={15} />下载</button>
+    </div></div>
+  );
+}
+
+function HistoryModal({ note, onClose }: { note: NoteMeta; onClose: () => void }) {
+  const [revs, setRevs] = useState<{ rev: number; mtime: number; device: string | null; size: number }[] | null>(null);
+  const [sel, setSel] = useState<{ rev: number; content: string } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => { NotesAPI.revisions(note.id).then(setRevs).catch((e) => setError(errorText(e))); }, [note.id]);
+  const restore = async () => {
+    if (!sel) return;
+    try {
+      const cur = useNotes.getState().notes[note.id] ?? note;
+      await NotesAPI.save({ id: note.id, path: cur.path, baseRev: cur.rev, content: sel.content });
+      onClose();
+    } catch (e) { setError(errorText(e)); }
+  };
+  return (
+    <Modal title="历史版本" onClose={onClose} actions={<>
+      <button className="btn ghost" onClick={onClose}>关闭</button>
+      <button className="btn primary" disabled={!sel || sel.rev === note.rev} onClick={restore}>恢复这个版本</button>
+    </>}>
+      {error && <p className="error-text">{error}</p>}
+      <div className="history">
+        <div className="history-list">
+          {revs?.map((r) => (
+            <button key={r.rev} className={sel?.rev === r.rev ? "active" : ""} onClick={() => NotesAPI.revision(note.id, r.rev).then(setSel).catch((e) => setError(errorText(e)))}>
+              <b>{formatTime(r.mtime)}{r.rev === note.rev ? "（当前）" : ""}</b>
+              <small>{r.device ?? "未知设备"} · {formatSize(r.size)}</small>
+            </button>
+          ))}
+        </div>
+        <pre className="history-view">{sel ? sel.content : "选择左边的一个版本查看"}</pre>
+      </div>
+    </Modal>
+  );
+}

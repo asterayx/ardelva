@@ -1,0 +1,166 @@
+// 笔记库的路径规则和 Markdown 解析（标题、标签、双链）。
+// 网页和服务器共用（不依赖 Workers 类型），iOS 端按同样的规则实现。
+
+export const MAX_NOTE_BYTES = 1024 * 1024;        // 单篇 Markdown 上限 1 MB
+export const MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024; // 笔记附件（图片等）上限 20 MB
+export const MAX_PATH = 300;
+
+/// 规范化并校验路径：NFC、用 / 分隔、不以 / 开头、没有 . / .. / 空段 / 隐藏段 / 非法字符。
+/// 不合法返回 null
+export function normalizePath(raw: string): string | null {
+  if (typeof raw !== "string") return null;
+  const p = raw.normalize("NFC").replace(/\\/g, "/").replace(/\/+/g, "/").replace(/^\/|\/$/g, "").trim();
+  if (!p || p.length > MAX_PATH) return null;
+  for (const s of p.split("/")) {
+    if (!s || s !== s.trim() || s.startsWith(".")) return null;
+    if (/[\u0000-\u001f<>:"|?*]/.test(s)) return null;
+  }
+  return p;
+}
+
+/// 大小写不敏感的唯一键（iOS 的文件系统默认不区分大小写）
+export const pathKey = (p: string) => p.normalize("NFC").toLowerCase();
+
+export const isMarkdown = (p: string) => /\.(md|markdown)$/i.test(p);
+
+/// 文件名去掉扩展名
+export function baseName(p: string): string {
+  const name = p.split("/").pop() ?? p;
+  return isMarkdown(name) ? name.replace(/\.(md|markdown)$/i, "") : name;
+}
+
+export const parentDir = (p: string) => (p.includes("/") ? p.slice(0, p.lastIndexOf("/")) : "");
+
+/// 把任意文字变成可用的文件名（去掉非法字符，限制长度）
+export function safeFileName(title: string, fallback = "未命名"): string {
+  const s = title.normalize("NFC").replace(/[\u0000-\u001f<>:"|?*\\/#^[\]]/g, " ").replace(/\s+/g, " ").trim().replace(/^\.+/, "");
+  return (s || fallback).slice(0, 80).trim();
+}
+
+export interface WikiLink {
+  /// 链接目标（不含 #标题 和 |别名），原样
+  target: string;
+  heading?: string;
+  alias?: string;
+  embed: boolean;
+}
+
+/// 去掉代码块和行内代码，避免把代码里的 [[ ]] / #tag 当真
+function stripCode(md: string): string {
+  return md.replace(/^(```|~~~)[^\n]*\n[\s\S]*?^\1[^\n]*$/gm, "").replace(/`[^`\n]*`/g, "");
+}
+
+/// 解析 [[目标#标题|别名]]、![[嵌入]]、以及指向 .md 的普通链接 [文字](相对路径.md)
+export function parseLinks(md: string): WikiLink[] {
+  const body = stripCode(md);
+  const out: WikiLink[] = [];
+  for (const m of body.matchAll(/(!?)\[\[([^\[\]\n]+?)\]\]/g)) {
+    const [raw, alias] = m[2].split("|", 2);
+    const [target, heading] = raw.split("#", 2);
+    if (!target.trim() && !heading) continue;
+    out.push({ target: target.trim(), heading: heading?.trim() || undefined, alias: alias?.trim() || undefined, embed: m[1] === "!" });
+  }
+  for (const m of body.matchAll(/(!?)\[[^\]\n]*\]\(([^)\s]+\.(?:md|markdown))(#[^)\s]*)?\)/gi)) {
+    if (/^[a-z][a-z0-9+.-]*:/i.test(m[2])) continue; // 外部网址
+    let t: string;
+    try { t = decodeURIComponent(m[2]); } catch { t = m[2]; }
+    out.push({ target: t.replace(/^\.\//, ""), heading: m[3]?.slice(1) || undefined, embed: m[1] === "!" });
+  }
+  return out;
+}
+
+/// 链接目标的匹配键：取最后一段、去掉 .md、小写。按文件名解析，和 Obsidian 的「最短路径」一致
+export function linkKey(target: string): string {
+  return baseName(target.replace(/\\/g, "/")).normalize("NFC").toLowerCase();
+}
+
+/// 在一组笔记路径里解析链接目标：先精确匹配路径，再按文件名，同名多个时取离来源最近（同目录优先）、路径最短的
+export function resolveLink(target: string, paths: string[], from?: string): string | null {
+  const t = target.replace(/^\/+/, "");
+  const withExt = isMarkdown(t) ? t : `${t}.md`;
+  const exact = paths.find((p) => pathKey(p) === pathKey(withExt) || pathKey(p) === pathKey(t));
+  if (exact) return exact;
+  const key = linkKey(t);
+  const hits = paths.filter((p) => linkKey(p) === key);
+  if (!hits.length) return null;
+  const dir = from ? parentDir(from) : "";
+  hits.sort((a, b) => Number(parentDir(b) === dir) - Number(parentDir(a) === dir) || a.split("/").length - b.split("/").length || a.length - b.length);
+  return hits[0];
+}
+
+/// 去掉开头的 YAML frontmatter，返回 [frontmatter 原文, 正文]
+export function splitFrontmatter(md: string): [string, string] {
+  const m = md.match(/^---\r?\n([\s\S]*?)\r?\n---\r?\n?/);
+  return m ? [m[1], md.slice(m[0].length)] : ["", md];
+}
+
+/// 标题：frontmatter 的 title，或第一个一级标题，否则用文件名
+export function noteTitle(md: string, path: string): string {
+  const [fm, body] = splitFrontmatter(md);
+  const t = fm.match(/^title:\s*["']?(.+?)["']?\s*$/m)?.[1];
+  if (t) return t.trim();
+  const h = stripCode(body).match(/^#\s+(.+?)\s*#*\s*$/m)?.[1];
+  return h?.trim() || baseName(path);
+}
+
+/// 标签：正文里的 #标签（支持中文和 a/b 层级）+ frontmatter 的 tags
+export function parseTags(md: string): string[] {
+  const [fm, body] = splitFrontmatter(md);
+  const tags = new Set<string>();
+  const inline = fm.match(/^tags:\s*\[(.*)\]\s*$/m)?.[1];
+  if (inline) inline.split(",").forEach((t) => add(t));
+  const block = fm.match(/^tags:\s*\n((?:\s*-\s*.+\n?)+)/m)?.[1];
+  if (block) block.split("\n").forEach((l) => add(l.replace(/^\s*-\s*/, "")));
+  const single = fm.match(/^tags:[ \t]*([^\[\s].*)$/m)?.[1];
+  if (single) single.split(/[,\s]+/).forEach((t) => add(t));
+  // 行首或空白后的 #，后面不是空格、不是 #（排除标题）
+  for (const m of stripCode(body).matchAll(/(?:^|[\s(（，,。])#([\p{L}\p{N}_][\p{L}\p{N}_\-/]*)/gu)) add(m[1]);
+  return [...tags];
+  function add(t: string) {
+    const v = t.trim().replace(/^["'#]+|["']+$/g, "");
+    if (v && !/^\d+$/.test(v)) tags.add(v);
+  }
+}
+
+/// 把笔记里指向 oldPath 的链接改成指向 newPath（重命名/移动后用）。返回改过的文本，没改返回 null
+export function rewriteLinks(md: string, oldPath: string, newPath: string): string | null {
+  const oldKey = linkKey(oldPath);
+  const newName = baseName(newPath);
+  const oldNoExt = oldPath.replace(/\.(md|markdown)$/i, "").toLowerCase();
+  let changed = false;
+  const out = md.replace(/(!?)\[\[([^\[\]\n]+?)\]\]/g, (all, bang: string, inner: string) => {
+    const [raw, alias] = inner.split("|", 2);
+    const [target, heading] = raw.split("#", 2);
+    const t = target.trim();
+    if (!t) return all;
+    // 写了路径的必须路径一致；只写文件名的按文件名
+    const match = t.includes("/") ? t.replace(/\.(md|markdown)$/i, "").toLowerCase() === oldNoExt : linkKey(t) === oldKey;
+    if (!match) return all;
+    changed = true;
+    const nt = t.includes("/") ? newPath.replace(/\.(md|markdown)$/i, "") : newName;
+    return `${bang}[[${nt}${heading !== undefined ? `#${heading}` : ""}${alias !== undefined ? `|${alias}` : ""}]]`;
+  });
+  return changed ? out : null;
+}
+
+/// 冲突副本的文件名：「名字（冲突副本 设备 MM-DD HHmm）.md」
+export function conflictPath(p: string, device: string, now: Date, tz: string, exists: (p: string) => boolean): string {
+  const parts = new Intl.DateTimeFormat("en-CA", { timeZone: tz, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+    .formatToParts(now).reduce<Record<string, string>>((o, x) => ((o[x.type] = x.value), o), {});
+  const stamp = `${parts.month}-${parts.day} ${parts.hour}${parts.minute}`;
+  const dir = parentDir(p);
+  const ext = p.match(/\.[^./]+$/)?.[0] ?? "";
+  const name = baseName(p);
+  const dev = safeFileName(device || "其他设备").slice(0, 20);
+  for (let i = 1; ; i++) {
+    const n = `${name}（冲突副本 ${dev} ${stamp}${i > 1 ? ` ${i}` : ""}）${ext}`;
+    const full = dir ? `${dir}/${n}` : n;
+    if (!exists(full)) return full;
+  }
+}
+
+export async function sha256Hex(data: Uint8Array | string): Promise<string> {
+  const bytes = typeof data === "string" ? new TextEncoder().encode(data) : data;
+  const h = await crypto.subtle.digest("SHA-256", bytes as BufferSource);
+  return [...new Uint8Array(h)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}

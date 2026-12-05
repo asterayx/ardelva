@@ -1,0 +1,741 @@
+// 笔记库：用户的 Markdown 知识库，网页和 iOS 都能编辑，在服务器上汇总同步。
+//
+// - 每篇笔记有固定 id（改名、移动不变）和递增的 rev（内容版本）；每次变化分配一个全局 seq，
+//   客户端用 GET /notes?since=<seq> 增量拉取变化（删除留墓碑）。
+// - 保存时带上 baseRev（客户端改之前的版本）。服务器上已经被别的设备改过时，用 baseRev 那一版做三方合并；
+//   改的是不同段落就自动合并，改到同一处就把这次的内容存成「冲突副本」，两份都保留，不悄悄覆盖。
+// - 保留最近 50 个历史版本，可以查看和恢复。
+// - Markdown 笔记进知识库（记忆召回、search_memory 的 documents 范围），助理也能用 note_* 工具读写。
+import type { AgentToolDef } from "../tool";
+import { ToolError, argString, truncate } from "../tool";
+import type { ChatMessage, Conversation } from "../protocol";
+import { merge3 } from "./merge";
+import type { NoteKind, NoteMeta, SaveResult } from "./types";
+export type { NoteKind, NoteMeta, SaveResult } from "./types";
+import {
+  MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, baseName, conflictPath, isMarkdown, linkKey, noteTitle, normalizePath,
+  parentDir, parseLinks, parseTags, pathKey, resolveLink, rewriteLinks, safeFileName, sha256Hex,
+} from "./paths";
+
+type Row = {
+  id: string; path: string; path_key: string | null; kind: string; rev: number; seq: number; content: string | null;
+  blob_key: string | null; size: number; hash: string; mtime: number; created: number; deleted: number;
+  device: string | null; title: string; tags: string; links: string; indexed_rev: number;
+};
+
+export class NoteError extends Error {
+  constructor(message: string, public status = 400, public extra?: Record<string, unknown>) { super(message); }
+}
+
+export interface NotesDeps {
+  sql: SqlStorage;
+  bucket: R2Bucket;
+  /// R2 里本用户笔记附件的前缀，例如 u/<uid>/notes/
+  blobPrefix: () => string;
+  /// 笔记有变化：通知各端（不进事件日志，客户端收到后按 seq 增量拉取）
+  changed: (seq: number) => void;
+  /// 进知识库 / 从知识库删除
+  index: (id: string, path: string, text: string) => Promise<void>;
+  unindex: (id: string) => void;
+  timeZone: () => string;
+  conversation: (id: string) => { conv: Conversation; messages: ChatMessage[] } | null;
+}
+
+const KEEP_REVS = 50;
+const UUID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/;
+const enc = new TextEncoder();
+
+export class NotesService {
+  private indexTimer: ReturnType<typeof setTimeout> | null = null;
+  private indexing = false;
+
+  constructor(private d: NotesDeps) {}
+
+  init() {
+    this.d.sql.exec(`
+      CREATE TABLE IF NOT EXISTS notes (
+        id TEXT PRIMARY KEY, path TEXT NOT NULL, path_key TEXT UNIQUE, kind TEXT NOT NULL,
+        rev INTEGER NOT NULL, seq INTEGER NOT NULL, content TEXT, blob_key TEXT, size INTEGER NOT NULL DEFAULT 0,
+        hash TEXT NOT NULL DEFAULT '', mtime INTEGER NOT NULL, created INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0,
+        device TEXT, title TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '[]', links TEXT NOT NULL DEFAULT '[]',
+        indexed_rev INTEGER NOT NULL DEFAULT 0
+      )`);
+    this.d.sql.exec("CREATE INDEX IF NOT EXISTS notes_seq ON notes(seq)");
+    this.d.sql.exec(`
+      CREATE TABLE IF NOT EXISTS note_revs (
+        note_id TEXT NOT NULL, rev INTEGER NOT NULL, content TEXT NOT NULL, hash TEXT NOT NULL,
+        mtime INTEGER NOT NULL, device TEXT, PRIMARY KEY (note_id, rev)
+      )`);
+  }
+
+  // MARK: 查询
+
+  private rows(q: string, ...args: unknown[]): Row[] {
+    return this.d.sql.exec<Row>(q, ...args).toArray();
+  }
+  private byId(id: string): Row | null { return this.rows("SELECT * FROM notes WHERE id = ?", id)[0] ?? null; }
+  private byPath(path: string): Row | null { return this.rows("SELECT * FROM notes WHERE path_key = ?", pathKey(path))[0] ?? null; }
+  private live(): Row[] { return this.rows("SELECT * FROM notes WHERE deleted = 0 ORDER BY path"); }
+  private mdPaths(): string[] {
+    return this.d.sql.exec<{ path: string }>("SELECT path FROM notes WHERE deleted = 0 AND kind = 'md'").toArray().map((r) => r.path);
+  }
+
+  seq(): number {
+    return this.d.sql.exec<{ s: number | null }>("SELECT MAX(seq) AS s FROM notes").toArray()[0]?.s ?? 0;
+  }
+  private nextSeq(): number { return this.seq() + 1; }
+
+  private meta(r: Row): NoteMeta {
+    return {
+      id: r.id, path: r.path, kind: r.kind as NoteKind, rev: r.rev, seq: r.seq, hash: r.hash, size: r.size,
+      mtime: r.mtime, deleted: !!r.deleted, title: r.title, tags: safeJSON<string[]>(r.tags, []),
+    };
+  }
+
+  /// 增量清单：seq 大于 since 的全部变化（含删除）
+  changes(since: number): { seq: number; changes: NoteMeta[] } {
+    this.scheduleIndex(); // 重启后补上没进知识库的修改
+    return { seq: this.seq(), changes: this.rows("SELECT * FROM notes WHERE seq > ? ORDER BY seq", since).map((r) => this.meta(r)) };
+  }
+
+  find(ref: { id?: string | null; path?: string | null }): Row | null {
+    if (ref.id) return this.byId(ref.id.toUpperCase());
+    const p = ref.path ? normalizePath(ref.path) : null;
+    return p ? this.byPath(p) : null;
+  }
+
+  read(ref: { id?: string | null; path?: string | null }): { note: NoteMeta; content: string | null; blobKey: string | null } {
+    const r = this.find(ref);
+    if (!r || r.deleted) throw new NoteError("笔记不存在", 404);
+    return { note: this.meta(r), content: r.content, blobKey: r.blob_key };
+  }
+
+  // MARK: 写入
+
+  private requirePath(raw: unknown): string {
+    const p = typeof raw === "string" ? normalizePath(raw) : null;
+    if (!p) throw new NoteError("路径不合法：不能为空、不能以 . 开头、不能包含 .. 或 < > : \" | ? * 等字符");
+    return p;
+  }
+
+  /// 路径被占用（被另一篇笔记，或是已有文件夹 / 文件的上级）
+  private occupied(path: string, exceptId?: string): boolean {
+    const r = this.byPath(path);
+    if (r && r.id !== exceptId) return true;
+    // 不能把文件放到一个文件的「下面」：a.md/b.md
+    let dir = parentDir(path);
+    while (dir) {
+      const d = this.byPath(dir);
+      if (d && d.kind !== "dir") return true;
+      dir = parentDir(dir);
+    }
+    return false;
+  }
+
+  private saveRev(id: string, rev: number, content: string, hash: string, mtime: number, device: string | null) {
+    this.d.sql.exec("INSERT OR REPLACE INTO note_revs (note_id, rev, content, hash, mtime, device) VALUES (?, ?, ?, ?, ?, ?)", id, rev, content, hash, mtime, device);
+    this.d.sql.exec("DELETE FROM note_revs WHERE note_id = ? AND rev <= ?", id, rev - KEEP_REVS);
+  }
+
+  private writeMd(id: string, path: string, content: string, hash: string, rev: number, mtime: number, device: string | null, created?: number): Row {
+    const seq = this.nextSeq();
+    const now = Date.now();
+    const links = [...new Set(parseLinks(content).map((l) => linkKey(l.target)).filter(Boolean))];
+    this.d.sql.exec(
+      `INSERT INTO notes (id, path, path_key, kind, rev, seq, content, blob_key, size, hash, mtime, created, deleted, device, title, tags, links, indexed_rev)
+       VALUES (?, ?, ?, 'md', ?, ?, ?, NULL, ?, ?, ?, ?, 0, ?, ?, ?, ?, 0)
+       ON CONFLICT(id) DO UPDATE SET path = excluded.path, path_key = excluded.path_key, kind = 'md', rev = excluded.rev, seq = excluded.seq,
+         content = excluded.content, blob_key = NULL, size = excluded.size, hash = excluded.hash, mtime = excluded.mtime, deleted = 0,
+         device = excluded.device, title = excluded.title, tags = excluded.tags, links = excluded.links`,
+      id, path, pathKey(path), rev, seq, content, enc.encode(content).byteLength, hash, mtime, created ?? now, device,
+      noteTitle(content, path), JSON.stringify(parseTags(content)), JSON.stringify(links),
+    );
+    this.saveRev(id, rev, content, hash, mtime, device);
+    this.scheduleIndex();
+    return this.byId(id)!;
+  }
+
+  /// 保存 Markdown。id 为空按路径找；baseRev = 客户端改之前的版本（新建为 0）
+  async saveMd(input: { id?: string | null; path: string; baseRev?: number; content: string; mtime?: number }, device: string | null): Promise<SaveResult> {
+    const path = this.requirePath(input.path);
+    if (!isMarkdown(path)) throw new NoteError("笔记文件要以 .md 结尾");
+    if (typeof input.content !== "string") throw new NoteError("缺少 content");
+    const content = input.content;
+    if (enc.encode(content).byteLength > MAX_NOTE_BYTES) throw new NoteError("笔记超过 1 MB，请拆成几篇");
+    const hash = await sha256Hex(content); // 先算好（异步），之后的读写之间没有 await，不会被别的请求插进来
+    const baseRev = Math.max(0, Math.floor(Number(input.baseRev) || 0));
+    const mtime = Number(input.mtime) || Date.now();
+    const reqId = input.id?.toUpperCase();
+    if (reqId && !UUID.test(reqId)) throw new NoteError("id 不合法");
+
+    let cur = reqId ? this.byId(reqId) : this.byPath(path);
+    // 客户端带了新 id，但这个路径上已经有别的笔记（两台设备各自新建了同名笔记）
+    if (!cur && reqId) {
+      const other = this.byPath(path);
+      if (other && other.deleted === 0) cur = other.kind === "md" ? other : null;
+      if (other && other.kind !== "md") throw new NoteError("这个路径已经有同名的文件或文件夹", 409);
+    }
+    if (cur && cur.kind !== "md") throw new NoteError("这个路径已经有同名的文件或文件夹", 409);
+
+    // 新建（或复活已删除的）
+    if (!cur || cur.deleted) {
+      if (this.occupied(path, cur?.id)) throw new NoteError("这个路径已被占用", 409);
+      const id = cur?.id ?? reqId ?? crypto.randomUUID().toUpperCase();
+      const r = this.writeMd(id, path, content, hash, (cur?.rev ?? 0) + 1, mtime, device, cur?.created);
+      return { note: this.meta(r) };
+    }
+
+    // 路径变了（客户端那边改了名）：按新路径
+    let target = cur.path;
+    if (pathKey(path) !== pathKey(cur.path) && reqId) {
+      if (this.occupied(path, cur.id)) throw new NoteError("这个路径已被占用", 409);
+      target = path;
+    }
+
+    if (cur.hash === hash) {
+      if (target === cur.path) return { note: this.meta(cur) };
+      return { note: this.meta(this.writeMd(cur.id, target, content, hash, cur.rev + 1, mtime, device, cur.created)) };
+    }
+    if (baseRev === cur.rev) {
+      return { note: this.meta(this.writeMd(cur.id, target, content, hash, cur.rev + 1, mtime, device, cur.created)) };
+    }
+
+    // 服务器上已经被别处改过：三方合并
+    const base = baseRev > 0
+      ? this.d.sql.exec<{ content: string }>("SELECT content FROM note_revs WHERE note_id = ? AND rev = ?", cur.id, baseRev).toArray()[0]?.content
+      : "";
+    const m = base !== undefined ? merge3(base, cur.content ?? "", content) : { ok: false as const };
+    if (m.ok) {
+      const mh = await sha256Hex(m.text);
+      const latest = this.byId(cur.id)!; // sha256 期间可能又有修改
+      if (latest.rev === cur.rev) {
+        const r = this.writeMd(cur.id, target, m.text, mh, cur.rev + 1, Date.now(), device, cur.created);
+        return { note: this.meta(r), content: m.text, merged: true };
+      }
+      return this.saveMd(input, device);
+    }
+    // 冲突：服务器上的保持不动，提交的内容另存为副本
+    const copyPath = conflictPath(cur.path, device ?? "", new Date(), this.d.timeZone(), (p) => this.occupied(p));
+    const copy = this.writeMd(crypto.randomUUID().toUpperCase(), copyPath, content, hash, 1, mtime, device);
+    return { note: this.meta(this.byId(cur.id)!), content: cur.content ?? "", conflict: this.meta(copy) };
+  }
+
+  /// 保存附件（图片、PDF 等）。同路径已存在时覆盖（附件不做合并，以最后一次为准）
+  async saveBlob(rawPath: string, data: Uint8Array, contentType: string, device: string | null, reqId?: string | null): Promise<NoteMeta> {
+    const path = this.requirePath(rawPath);
+    if (isMarkdown(path)) throw new NoteError("Markdown 笔记请用 PUT /notes/file");
+    if (data.byteLength > MAX_ATTACHMENT_BYTES) throw new NoteError("附件超过 20 MB");
+    const hash = await sha256Hex(data);
+    let cur = reqId ? this.byId(reqId.toUpperCase()) : null;
+    if (!cur) cur = this.byPath(path);
+    if (cur && !cur.deleted && cur.kind !== "file") throw new NoteError("这个路径已经有同名的笔记或文件夹", 409);
+    if (cur && !cur.deleted && cur.hash === hash && cur.path === path) return this.meta(cur);
+    const id = cur?.id ?? (reqId && UUID.test(reqId.toUpperCase()) ? reqId.toUpperCase() : crypto.randomUUID().toUpperCase());
+    if (this.occupied(path, id)) throw new NoteError("这个路径已被占用", 409);
+    const rev = (cur?.rev ?? 0) + 1;
+    const key = `${this.d.blobPrefix()}${id}/${rev}`;
+    await this.d.bucket.put(key, data, { httpMetadata: { contentType } });
+    const old = cur?.blob_key;
+    const now = Date.now();
+    this.d.sql.exec(
+      `INSERT INTO notes (id, path, path_key, kind, rev, seq, content, blob_key, size, hash, mtime, created, deleted, device, title)
+       VALUES (?, ?, ?, 'file', ?, ?, NULL, ?, ?, ?, ?, ?, 0, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET path = excluded.path, path_key = excluded.path_key, kind = 'file', rev = excluded.rev, seq = excluded.seq,
+         content = NULL, blob_key = excluded.blob_key, size = excluded.size, hash = excluded.hash, mtime = excluded.mtime, deleted = 0, device = excluded.device, title = excluded.title`,
+      id, path, pathKey(path), rev, this.nextSeq(), key, data.byteLength, hash, now, now, device, baseName(path),
+    );
+    if (old && old !== key) await this.d.bucket.delete(old).catch(() => undefined);
+    this.notify();
+    return this.meta(this.byId(id)!);
+  }
+
+  /// 新建空文件夹（有内容的文件夹不需要单独建，由文件路径隐含）
+  mkdir(rawPath: string, device: string | null): NoteMeta {
+    const path = this.requirePath(rawPath);
+    const cur = this.byPath(path);
+    if (cur && !cur.deleted) {
+      if (cur.kind === "dir") return this.meta(cur);
+      throw new NoteError("已经有同名的笔记或文件", 409);
+    }
+    if (this.occupied(path)) throw new NoteError("这个路径已被占用", 409);
+    const id = cur?.id ?? crypto.randomUUID().toUpperCase();
+    const now = Date.now();
+    this.d.sql.exec(
+      `INSERT INTO notes (id, path, path_key, kind, rev, seq, size, hash, mtime, created, deleted, device, title)
+       VALUES (?, ?, ?, 'dir', ?, ?, 0, '', ?, ?, 0, ?, ?)
+       ON CONFLICT(id) DO UPDATE SET path = excluded.path, path_key = excluded.path_key, kind = 'dir', rev = excluded.rev, seq = excluded.seq, deleted = 0, mtime = excluded.mtime`,
+      id, path, pathKey(path), (cur?.rev ?? 0) + 1, this.nextSeq(), now, now, device, baseName(path),
+    );
+    this.notify();
+    return this.meta(this.byId(id)!);
+  }
+
+  /// 删除一篇笔记或附件；baseRev 给了且服务器上已有更新的修改时拒绝（409），避免删掉别处刚写的内容
+  async remove(ref: { id?: string | null; path?: string | null }, baseRev?: number | null): Promise<NoteMeta[]> {
+    const r = this.find(ref);
+    if (!r || r.deleted) {
+      // 文件夹：路径下没有自己的条目时按前缀删除
+      const p = ref.path ? normalizePath(ref.path) : null;
+      if (p && !r) {
+        const under = this.under(p);
+        if (!under.length) throw new NoteError("笔记不存在", 404);
+        const out: NoteMeta[] = [];
+        for (const u of under) out.push(await this.tombstone(u));
+        return out;
+      }
+      if (r) return [this.meta(r)];
+      throw new NoteError("笔记不存在", 404);
+    }
+    if (baseRev && r.kind !== "dir" && baseRev !== r.rev) {
+      throw new NoteError("这篇笔记在别处有新的修改，没有删除", 409, { note: this.meta(r) });
+    }
+    const out: NoteMeta[] = [];
+    if (r.kind === "dir") for (const u of this.under(r.path)) out.push(await this.tombstone(u));
+    out.push(await this.tombstone(r));
+    return out;
+  }
+
+  private under(dir: string): Row[] {
+    const k = pathKey(dir) + "/";
+    return this.live().filter((x) => pathKey(x.path).startsWith(k));
+  }
+
+  private async tombstone(r: Row): Promise<NoteMeta> {
+    // 删除前的最后内容留在 note_revs 里，可以从历史版本恢复
+    this.d.sql.exec("UPDATE notes SET deleted = 1, path_key = NULL, content = NULL, blob_key = NULL, rev = rev + 1, seq = ?, mtime = ? WHERE id = ?",
+      this.nextSeq(), Date.now(), r.id);
+    if (r.blob_key) await this.d.bucket.delete(r.blob_key).catch(() => undefined);
+    if (r.kind === "md") this.d.unindex(r.id);
+    this.notify();
+    return this.meta(this.byId(r.id)!);
+  }
+
+  /// 改名 / 移动（笔记、附件或文件夹）。Markdown 改名后，其他笔记里指向它的 [[链接]] 一并更新
+  async move(ref: { id?: string | null; from?: string | null }, rawTo: string, device: string | null): Promise<{ moved: NoteMeta[]; relinked: NoteMeta[] }> {
+    const to = this.requirePath(rawTo);
+    const r = this.find({ id: ref.id, path: ref.from });
+    const fromPath = r && !r.deleted ? r.path : ref.from ? normalizePath(ref.from) : null;
+    if (!fromPath) throw new NoteError("笔记不存在", 404);
+    const children = (!r || r.kind === "dir") ? this.under(fromPath) : [];
+    if ((!r || r.deleted) && !children.length) throw new NoteError("笔记不存在", 404);
+    if (pathKey(to) === pathKey(fromPath) && to === fromPath) return { moved: [], relinked: [] };
+    if (pathKey(to).startsWith(pathKey(fromPath) + "/")) throw new NoteError("不能把文件夹移到它自己里面");
+    if (r && !r.deleted && r.kind === "md" && !isMarkdown(to)) throw new NoteError("笔记文件要以 .md 结尾");
+    const items: [Row, string][] = [];
+    if (r && !r.deleted) items.push([r, to]);
+    for (const c of children) items.push([c, to + c.path.slice(fromPath.length)]);
+    const ids = new Set(items.map(([x]) => x.id));
+    for (const [, np] of items) {
+      const o = this.byPath(np);
+      if (o && !ids.has(o.id)) throw new NoteError(`「${np}」已经存在`, 409);
+    }
+    // 先腾出旧的 path_key，避免交换位置时撞唯一约束
+    for (const [x] of items) this.d.sql.exec("UPDATE notes SET path_key = NULL WHERE id = ?", x.id);
+    const moved: NoteMeta[] = [];
+    for (const [x, np] of items) {
+      this.d.sql.exec("UPDATE notes SET path = ?, path_key = ?, seq = ?, title = CASE WHEN kind = 'md' THEN title ELSE ? END WHERE id = ?",
+        np, pathKey(np), this.nextSeq(), baseName(np), x.id);
+      if (x.kind === "md") this.d.sql.exec("UPDATE notes SET title = ? WHERE id = ?", noteTitle(x.content ?? "", np), x.id);
+      moved.push(this.meta(this.byId(x.id)!));
+    }
+    // 更新链接
+    const relinked: NoteMeta[] = [];
+    const pairs = items.filter(([x]) => x.kind === "md").map(([x, np]) => [x.path, np] as const);
+    if (pairs.length) {
+      const keys = new Set(pairs.map(([o]) => linkKey(o)));
+      for (const n of this.live()) {
+        if (n.kind !== "md" || !n.content) continue;
+        if (!safeJSON<string[]>(n.links, []).some((k) => keys.has(k))) continue;
+        let text = n.content;
+        for (const [o, np] of pairs) text = rewriteLinks(text, o, np) ?? text;
+        if (text === n.content) continue;
+        const res = await this.saveMd({ id: n.id, path: this.byId(n.id)!.path, baseRev: n.rev, content: text }, device);
+        relinked.push(res.note);
+      }
+    }
+    this.notify();
+    return { moved, relinked };
+  }
+
+  // MARK: 历史版本、链接、搜索
+
+  revisions(id: string): { rev: number; mtime: number; device: string | null; size: number }[] {
+    return this.d.sql.exec<{ rev: number; mtime: number; device: string | null; n: number }>(
+      "SELECT rev, mtime, device, LENGTH(content) AS n FROM note_revs WHERE note_id = ? ORDER BY rev DESC", id.toUpperCase())
+      .toArray().map((r) => ({ rev: r.rev, mtime: r.mtime, device: r.device, size: r.n }));
+  }
+  revision(id: string, rev: number): string | null {
+    return this.d.sql.exec<{ content: string }>("SELECT content FROM note_revs WHERE note_id = ? AND rev = ?", id.toUpperCase(), rev).toArray()[0]?.content ?? null;
+  }
+
+  /// 反向链接：哪些笔记链接到了这一篇，带上链接所在的那一行
+  backlinks(rawPath: string): { note: NoteMeta; lines: string[] }[] {
+    const path = this.requirePath(rawPath);
+    const key = linkKey(path);
+    const paths = this.mdPaths();
+    const out: { note: NoteMeta; lines: string[] }[] = [];
+    for (const n of this.live()) {
+      if (n.kind !== "md" || pathKey(n.path) === pathKey(path) || !safeJSON<string[]>(n.links, []).includes(key)) continue;
+      const hits = parseLinks(n.content ?? "").filter((l) => linkKey(l.target) === key && resolveLink(l.target, paths, n.path) === path);
+      if (!hits.length) continue;
+      const lines = (n.content ?? "").split("\n").filter((l) => hits.some((h) => l.includes(h.target))).map((l) => l.trim()).slice(0, 5);
+      out.push({ note: this.meta(n), lines });
+    }
+    return out;
+  }
+
+  /// 简单的全文搜索（路径、标题、正文包含关键词），按命中位置排序，返回片段
+  search(q: string, limit = 20): { note: NoteMeta; snippet: string }[] {
+    const words = q.toLowerCase().split(/\s+/).filter(Boolean).slice(0, 5);
+    if (!words.length) return [];
+    const scored: { r: Row; score: number; snippet: string }[] = [];
+    for (const r of this.live()) {
+      if (r.kind === "dir") continue;
+      const hay = `${r.path}\n${r.title}\n${r.content ?? ""}`.toLowerCase();
+      if (!words.every((w) => hay.includes(w))) continue;
+      const head = `${r.path}\n${r.title}`.toLowerCase();
+      const score = words.reduce((s, w) => s + (head.includes(w) ? 10 : 0) + Math.min(5, hay.split(w).length - 1), 0);
+      const body = r.content ?? "";
+      const at = body.toLowerCase().indexOf(words[0]);
+      const snippet = at < 0 ? body.slice(0, 120) : (at > 40 ? "…" : "") + body.slice(Math.max(0, at - 40), at + 100).replace(/\s+/g, " ") + "…";
+      scored.push({ r, score, snippet });
+    }
+    scored.sort((a, b) => b.score - a.score || b.r.mtime - a.r.mtime);
+    return scored.slice(0, limit).map((x) => ({ note: this.meta(x.r), snippet: x.snippet }));
+  }
+
+  tags(): { tag: string; count: number }[] {
+    const m = new Map<string, number>();
+    for (const r of this.live()) for (const t of safeJSON<string[]>(r.tags, [])) m.set(t, (m.get(t) ?? 0) + 1);
+    return [...m].map(([tag, count]) => ({ tag, count })).sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
+  }
+
+  /// 在 dir 下找一个没被占用的文件名：名字.md、名字 2.md …
+  freePath(dir: string, name: string): string {
+    const base = safeFileName(name);
+    for (let i = 1; ; i++) {
+      const n = `${base}${i > 1 ? ` ${i}` : ""}.md`;
+      const p = dir ? `${dir}/${n}` : n;
+      if (!this.occupied(p)) return p;
+    }
+  }
+
+  // MARK: 对话导出为笔记
+
+  /// 把一条或几条消息（不给就是整段对话）导出成 Markdown。appendTo 给了就追加到那篇笔记末尾
+  async fromChat(input: { convId: string; messageIds?: string[]; path?: string; appendTo?: string; folder?: string; title?: string }, device: string | null): Promise<SaveResult> {
+    const c = this.d.conversation(String(input.convId ?? "").toUpperCase());
+    if (!c) throw new NoteError("对话不存在", 404);
+    const ids = Array.isArray(input.messageIds) ? new Set(input.messageIds.map((x) => String(x).toUpperCase())) : null;
+    const msgs = c.messages.filter((m) => (ids ? ids.has(m.id) : true) && (m.role === "user" || m.role === "assistant") && !m.isNote && m.text.trim());
+    if (!msgs.length) throw new NoteError("没有可以导出的内容");
+    const whole = !ids || msgs.length > 1;
+    const tz = this.d.timeZone();
+    const date = fmtDate(msgs[0].createdAt, tz);
+    const body = whole
+      ? msgs.map((m) => `## ${m.role === "user" ? "我" : "助理"}\n\n${messageMarkdown(m)}`).join("\n\n")
+      : messageMarkdown(msgs[0]);
+
+    if (input.appendTo) {
+      const r = this.find({ path: input.appendTo });
+      if (!r || r.deleted || r.kind !== "md") throw new NoteError("要追加的笔记不存在", 404);
+      const sep = r.content && !r.content.endsWith("\n") ? "\n\n" : r.content ? "\n" : "";
+      const section = `${sep}---\n\n> 来自对话「${c.conv.title}」· ${date}\n\n${body}\n`;
+      return this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: (r.content ?? "") + section }, device);
+    }
+
+    const title = (input.title?.trim() || (whole ? c.conv.title : firstLine(msgs[0].text)) || "AI 对话").slice(0, 80);
+    const path = input.path ? this.requirePath(input.path) : this.freePath(normalizePath(input.folder ?? "") ?? "AI 对话", title);
+    if (!isMarkdown(path)) throw new NoteError("笔记文件要以 .md 结尾");
+    if (this.occupied(path)) throw new NoteError("这个路径已被占用", 409);
+    const fm = `---\ntitle: ${yamlStr(title)}\ncreated: ${date}\nsource: ${yamlStr(`对话「${c.conv.title}」`)}\nconversation: ${c.conv.id}\ntags: [AI对话]\n---\n\n`;
+    return this.saveMd({ path, baseRev: 0, content: `${fm}# ${title}\n\n${body}\n` }, device);
+  }
+
+  // MARK: 知识库索引（30 秒内的连续修改合并成一次）
+
+  private scheduleIndex(delay = 30_000) {
+    if (this.indexTimer) return;
+    this.indexTimer = setTimeout(() => { this.indexTimer = null; void this.flushIndex(); }, delay);
+    (this.indexTimer as { unref?: () => void }).unref?.(); // Node 测试里不挡住退出
+  }
+
+  async flushIndex(): Promise<void> {
+    if (this.indexing) return;
+    this.indexing = true;
+    try {
+      for (;;) {
+        const due = this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'md' AND indexed_rev < rev LIMIT 10");
+        if (!due.length) break;
+        for (const r of due) {
+          await this.d.index(r.id, r.path, r.content ?? "");
+          this.d.sql.exec("UPDATE notes SET indexed_rev = ? WHERE id = ?", r.rev, r.id);
+        }
+      }
+    } catch {
+      this.scheduleIndex(); // 稍后重试
+    } finally {
+      this.indexing = false;
+    }
+  }
+
+  private notify() { this.d.changed(this.seq()); }
+
+  // MARK: HTTP：/notes…
+
+  async handleHTTP(req: Request, seg: string[], url: URL, device: string | null): Promise<Response> {
+    const json = (d: unknown, status = 200) => new Response(JSON.stringify(d), { status, headers: { "content-type": "application/json; charset=utf-8" } });
+    const q = url.searchParams;
+    const m = req.method;
+    const ref = () => ({ id: q.get("id"), path: q.get("path") });
+    try {
+      const sub = seg[1] ?? "";
+      if (!sub && m === "GET") return json(this.changes(Number(q.get("since")) || 0));
+      if (sub === "file") {
+        if (m === "GET") {
+          const r = this.read(ref());
+          return json({ note: r.note, content: r.content });
+        }
+        if (m === "PUT") {
+          const res = await this.saveMd(await req.json(), device);
+          this.notify();
+          return json(res);
+        }
+        if (m === "DELETE") {
+          const out = await this.remove(ref(), Number(q.get("baseRev")) || null);
+          return json({ deleted: out });
+        }
+      }
+      if (sub === "blob" && m === "PUT") {
+        const type = (req.headers.get("content-type") ?? "application/octet-stream").split(";")[0].trim();
+        return json({ note: await this.saveBlob(q.get("path") ?? "", new Uint8Array(await req.arrayBuffer()), type, device, q.get("id")) });
+      }
+      if (sub === "raw" && m === "GET") {
+        const r = this.read(ref());
+        if (r.note.kind === "md") return new Response(r.content ?? "", { headers: { "content-type": "text/markdown; charset=utf-8" } });
+        if (!r.blobKey) throw new NoteError("文件不存在", 404);
+        const obj = await this.d.bucket.get(r.blobKey);
+        if (!obj) throw new NoteError("文件不存在", 404);
+        const type = obj.httpMetadata?.contentType ?? "application/octet-stream";
+        const inline = /^image\/|^application\/pdf$|^audio\/|^video\//.test(type) && q.get("download") !== "1";
+        return new Response(obj.body, {
+          headers: {
+            "content-type": type,
+            "content-disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(baseName(r.note.path))}`,
+            "content-security-policy": "sandbox", "x-content-type-options": "nosniff",
+            "cache-control": "private, max-age=31536000, immutable",
+            etag: `"${r.note.hash}"`,
+          },
+        });
+      }
+      if (sub === "dir" && m === "POST") {
+        const b = await req.json<{ path?: string }>();
+        return json({ note: this.mkdir(b.path ?? "", device) });
+      }
+      if (sub === "move" && m === "POST") {
+        const b = await req.json<{ id?: string; from?: string; to?: string }>();
+        return json(await this.move({ id: b.id, from: b.from }, b.to ?? "", device));
+      }
+      if (sub === "backlinks" && m === "GET") return json(this.backlinks(q.get("path") ?? ""));
+      if (sub === "search" && m === "GET") return json(this.search(q.get("q") ?? "", Math.min(Number(q.get("limit")) || 20, 100)));
+      if (sub === "tags" && m === "GET") return json(this.tags());
+      if (sub === "revisions" && m === "GET") {
+        const id = q.get("id") ?? "";
+        const rev = Number(q.get("rev"));
+        if (rev) {
+          const c = this.revision(id, rev);
+          return c === null ? json({ error: "这个版本不存在" }, 404) : json({ rev, content: c });
+        }
+        return json(this.revisions(id));
+      }
+      if (sub === "from-chat" && m === "POST") {
+        const res = await this.fromChat(await req.json(), device);
+        this.notify();
+        return json(res);
+      }
+      return json({ error: "接口不存在" }, 404);
+    } catch (e) {
+      if (e instanceof NoteError) return json({ error: e.message, ...e.extra }, e.status);
+      if (e instanceof SyntaxError) return json({ error: "请求格式不对" }, 400);
+      throw e;
+    }
+  }
+
+  // MARK: 给助理用的工具：读和新建随意；修改、删除、移动已有笔记需要用户确认
+
+  tools(): AgentToolDef[] {
+    const need = (raw: unknown) => {
+      const r = this.find({ path: typeof raw === "string" ? raw : "" });
+      if (!r || r.deleted) throw new ToolError(`没有找到笔记「${raw}」。可以先用 note_search 或 note_list 查找`);
+      if (r.kind !== "md") throw new ToolError(`「${r.path}」不是 Markdown 笔记`);
+      return r;
+    };
+    const fixPath = (raw: string) => {
+      const p = normalizePath(raw.endsWith(".md") ? raw : `${raw}.md`);
+      if (!p) throw new ToolError("路径不合法");
+      return p;
+    };
+    const done = (r: SaveResult, verb: string) => {
+      this.notify();
+      if (r.conflict) return { text: `笔记在你修改期间被用户改过，没有覆盖；你的内容另存为「${r.conflict.path}」。` };
+      return { text: `${verb}「${r.note.path}」${r.merged ? "（已和用户刚才的修改自动合并）" : ""}。可以用 [[${baseName(r.note.path)}]] 引用它。` };
+    };
+    return [
+      {
+        name: "note_search",
+        description: "在用户的笔记库（Markdown 知识库）里按关键词搜索，返回路径和片段。用户提到「我的笔记」「我记过」时先搜索。语义上的回忆也可以用 search_memory（documents 范围包含笔记）。",
+        schema: { type: "object", properties: { query: { type: "string", description: "关键词，空格分隔多个" } }, required: ["query"] },
+        where: "server",
+        run: async (a) => {
+          const hits = this.search(argString(a, "query") ?? "", 15);
+          return { text: hits.length ? hits.map((h) => `- ${h.note.path}（${h.note.title}）\n  ${h.snippet}`).join("\n") : "没有找到。" };
+        },
+      },
+      {
+        name: "note_list",
+        description: "列出笔记库里的文件（可以只看某个文件夹），带标题和标签。",
+        schema: { type: "object", properties: { folder: { type: "string", description: "文件夹路径，不填为全部" } } },
+        where: "server",
+        run: async (a) => {
+          const f = normalizePath(argString(a, "folder") ?? "");
+          const all = this.live().filter((r) => !f || pathKey(r.path).startsWith(pathKey(f) + "/"));
+          if (!all.length) return { text: "笔记库是空的。" };
+          const lines = all.slice(0, 300).map((r) => r.kind === "dir" ? `- ${r.path}/` : `- ${r.path}${r.kind === "md" && r.title !== baseName(r.path) ? `（${r.title}）` : ""}${r.tags !== "[]" ? ` ${safeJSON<string[]>(r.tags, []).map((t) => "#" + t).join(" ")}` : ""}`);
+          return { text: lines.join("\n") + (all.length > 300 ? `\n…共 ${all.length} 项` : "") };
+        },
+      },
+      {
+        name: "note_read",
+        description: "读取一篇笔记的全文。",
+        schema: { type: "object", properties: { path: { type: "string", description: "笔记路径，例如「读书/思考快与慢.md」" } }, required: ["path"] },
+        where: "server",
+        run: async (a) => {
+          const raw = argString(a, "path") ?? "";
+          let r = this.find({ path: raw }) ?? this.find({ path: raw + ".md" });
+          if (!r || r.deleted) {
+            const hit = resolveLink(raw, this.mdPaths());
+            r = hit ? this.byPath(hit) : null;
+          }
+          if (!r || r.deleted) throw new ToolError(`没有找到笔记「${raw}」`);
+          if (r.kind !== "md") return { text: `「${r.path}」是附件（${r.size} 字节），不能作为文本读取。` };
+          return { text: `# ${r.path}\n\n${truncate(r.content ?? "", 30000)}` };
+        },
+      },
+      {
+        name: "note_create",
+        description: "在用户的笔记库里新建一篇 Markdown 笔记，用于把对话中的结论、整理的资料、清单等保存下来。可以用 [[笔记名]] 链接其他笔记、用 #标签 分类。路径已存在时会失败（改已有笔记用 note_append / note_edit）。",
+        schema: {
+          type: "object",
+          properties: {
+            path: { type: "string", description: "路径，可带文件夹，例如「旅行/京都行程.md」" },
+            content: { type: "string", description: "Markdown 正文" },
+          },
+          required: ["path", "content"],
+        },
+        where: "server",
+        run: async (a) => {
+          const p = fixPath(argString(a, "path") ?? "");
+          if (this.occupied(p)) throw new ToolError(`「${p}」已经存在。换一个名字，或用 note_append 追加`);
+          return done(await this.saveMd({ path: p, baseRev: 0, content: argString(a, "content") ?? "" }, "助理"), "已新建");
+        },
+      },
+      {
+        name: "note_append",
+        description: "在已有笔记末尾追加内容（需要用户确认）。",
+        schema: { type: "object", properties: { path: { type: "string" }, content: { type: "string", description: "追加的 Markdown" } }, required: ["path", "content"] },
+        where: "server",
+        sideEffect: true,
+        needsApproval: () => true,
+        run: async (a) => {
+          const r = need(argString(a, "path"));
+          const cur = r.content ?? "";
+          const add = argString(a, "content") ?? "";
+          const text = cur + (cur && !cur.endsWith("\n") ? "\n\n" : cur ? "\n" : "") + add + (add.endsWith("\n") ? "" : "\n");
+          return done(await this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: text }, "助理"), "已追加到");
+        },
+      },
+      {
+        name: "note_edit",
+        description: "修改已有笔记（需要用户确认）。给 old_text + new_text 替换其中一段（old_text 必须在笔记里只出现一次）；或给 content 整篇替换。",
+        schema: {
+          type: "object",
+          properties: {
+            path: { type: "string" },
+            old_text: { type: "string", description: "要替换的原文（逐字一致）" },
+            new_text: { type: "string", description: "替换成的内容" },
+            content: { type: "string", description: "整篇替换时的新内容" },
+          },
+          required: ["path"],
+        },
+        where: "server",
+        sideEffect: true,
+        needsApproval: () => true,
+        run: async (a) => {
+          const r = need(argString(a, "path"));
+          const cur = r.content ?? "";
+          let text: string;
+          const old = argString(a, "old_text");
+          if (old !== undefined && old !== "") {
+            const n = cur.split(old).length - 1;
+            if (n !== 1) throw new ToolError(n ? `old_text 出现了 ${n} 次，请包含更多上下文` : "笔记里没有找到 old_text，请先用 note_read 读取原文");
+            text = cur.replace(old, () => argString(a, "new_text") ?? "");
+          } else if (typeof a.content === "string") text = a.content;
+          else throw new ToolError("请给出 old_text + new_text，或 content");
+          return done(await this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: text }, "助理"), "已修改");
+        },
+      },
+      {
+        name: "note_move",
+        description: "重命名或移动笔记（需要用户确认），其他笔记里指向它的 [[链接]] 会自动更新。",
+        schema: { type: "object", properties: { path: { type: "string" }, to: { type: "string", description: "新路径" } }, required: ["path", "to"] },
+        where: "server",
+        sideEffect: true,
+        needsApproval: () => true,
+        run: async (a) => {
+          const r = need(argString(a, "path"));
+          const res = await this.move({ id: r.id }, fixPath(argString(a, "to") ?? ""), "助理");
+          return { text: `已移动到「${res.moved[0]?.path}」${res.relinked.length ? `，更新了 ${res.relinked.length} 篇笔记里的链接` : ""}。` };
+        },
+      },
+      {
+        name: "note_delete",
+        description: "删除笔记（需要用户确认；可以从历史版本恢复）。",
+        schema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
+        where: "server",
+        sideEffect: true,
+        needsApproval: () => true,
+        run: async (a) => {
+          const r = need(argString(a, "path"));
+          await this.remove({ id: r.id });
+          return { text: `已删除「${r.path}」。` };
+        },
+      },
+    ];
+  }
+}
+
+function safeJSON<T>(s: string | null, fallback: T): T {
+  try { return s ? JSON.parse(s) as T : fallback; } catch { return fallback; }
+}
+
+function fmtDate(ms: number, tz: string): string {
+  const p = new Intl.DateTimeFormat("en-CA", { timeZone: tz, year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
+    .formatToParts(new Date(ms)).reduce<Record<string, string>>((o, x) => ((o[x.type] = x.value), o), {});
+  return `${p.year}-${p.month}-${p.day} ${p.hour}:${p.minute}`;
+}
+
+const firstLine = (s: string) => s.replace(/^#+\s*/gm, "").split("\n").map((l) => l.trim()).find(Boolean)?.slice(0, 40) ?? "";
+
+const yamlStr = (s: string) => JSON.stringify(s);
+
+/// 一条消息转成 Markdown：正文 + 附件、生成文件的名字
+export function messageMarkdown(m: ChatMessage): string {
+  let s = m.text.trim();
+  const att = (m.attachments ?? []).map((a) => a.filename).filter(Boolean);
+  const files = (m.files ?? []).map((f) => f.filename).filter(Boolean);
+  if (att.length) s += `\n\n> 附件：${att.join("、")}`;
+  if (files.length) s += `\n\n> 生成的文件：${files.join("、")}`;
+  return s;
+}
+
+export { normalizePath, pathKey } from "./paths";

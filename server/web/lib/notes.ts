@@ -1,0 +1,115 @@
+// 网页端的笔记库：清单按 seq 增量同步（收到 notes_changed 就拉一次），内容按需读取。
+import { create } from "zustand";
+import { api, auth, APIError } from "./api";
+import type { NoteMeta, SaveResult } from "../../src/notes/types";
+
+export type { NoteMeta, SaveResult };
+
+interface NotesState {
+  /// id → 笔记（不含已删除）
+  notes: Record<string, NoteMeta>;
+  seq: number;
+  loaded: boolean;
+  error: string | null;
+  refresh(): Promise<void>;
+  apply(list: NoteMeta[]): void;
+}
+
+let inflight: Promise<void> | null = null;
+let again = false;
+
+export const useNotes = create<NotesState>((set, get) => ({
+  notes: {},
+  seq: 0,
+  loaded: false,
+  error: null,
+  async refresh() {
+    if (inflight) { again = true; return inflight; }
+    inflight = (async () => {
+      try {
+        do {
+          again = false;
+          const r = await api<{ seq: number; changes: NoteMeta[] }>("GET", `/notes?since=${get().seq}`);
+          get().apply(r.changes);
+          set({ seq: r.seq, loaded: true, error: null });
+        } while (again);
+      } catch (e) {
+        set({ error: e instanceof Error ? e.message : String(e) });
+      } finally {
+        inflight = null;
+      }
+    })();
+    return inflight;
+  },
+  apply(list) {
+    if (!list.length) return;
+    const notes = { ...get().notes };
+    for (const n of list) {
+      if (n.deleted) delete notes[n.id];
+      else if (!notes[n.id] || notes[n.id].seq <= n.seq) notes[n.id] = n;
+    }
+    set({ notes });
+  },
+}));
+
+const q = (o: Record<string, string | number | undefined | null>) =>
+  new URLSearchParams(Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== "").map(([k, v]) => [k, String(v)])).toString();
+
+export const NotesAPI = {
+  read: (id: string) => api<{ note: NoteMeta; content: string | null }>("GET", `/notes/file?${q({ id })}`),
+  save: async (body: { id?: string; path: string; baseRev: number; content: string }) => {
+    const r = await api<SaveResult>("PUT", "/notes/file", body);
+    useNotes.getState().apply([r.note, ...(r.conflict ? [r.conflict] : [])]);
+    return r;
+  },
+  remove: async (ref: { id?: string; path?: string }, baseRev?: number) => {
+    const r = await api<{ deleted: NoteMeta[] }>("DELETE", `/notes/file?${q({ ...ref, baseRev })}`);
+    useNotes.getState().apply(r.deleted);
+    return r;
+  },
+  mkdir: async (path: string) => {
+    const r = await api<{ note: NoteMeta }>("POST", "/notes/dir", { path });
+    useNotes.getState().apply([r.note]);
+    return r.note;
+  },
+  move: async (ref: { id?: string; from?: string }, to: string) => {
+    const r = await api<{ moved: NoteMeta[]; relinked: NoteMeta[] }>("POST", "/notes/move", { ...ref, to });
+    useNotes.getState().apply([...r.moved, ...r.relinked]);
+    return r;
+  },
+  upload: async (path: string, file: Blob) => {
+    const r = await api<{ note: NoteMeta }>("PUT", `/notes/blob?${q({ path })}`, file, { headers: { "content-type": file.type || "application/octet-stream" } });
+    useNotes.getState().apply([r.note]);
+    return r.note;
+  },
+  backlinks: (path: string) => api<{ note: NoteMeta; lines: string[] }[]>("GET", `/notes/backlinks?${q({ path })}`),
+  search: (text: string) => api<{ note: NoteMeta; snippet: string }[]>("GET", `/notes/search?${q({ q: text })}`),
+  revisions: (id: string) => api<{ rev: number; mtime: number; device: string | null; size: number }[]>("GET", `/notes/revisions?${q({ id })}`),
+  revision: (id: string, rev: number) => api<{ rev: number; content: string }>("GET", `/notes/revisions?${q({ id, rev })}`),
+  fromChat: async (body: { convId: string; messageIds?: string[]; appendTo?: string; folder?: string; title?: string }) => {
+    const r = await api<SaveResult>("POST", "/notes/from-chat", body);
+    useNotes.getState().apply([r.note]);
+    return r;
+  },
+  /// 附件（图片等）的本地地址：带上登录信息下载后转成 object URL
+  rawURL: async (id: string): Promise<string> => {
+    const h = new Headers();
+    auth.headers(h);
+    const res = await fetch(`/api/notes/raw?${q({ id })}`, { headers: h });
+    if (!res.ok) throw new APIError(`读取失败（${res.status}）`, res.status);
+    return URL.createObjectURL(await res.blob());
+  },
+};
+
+// MARK: 路径工具（和服务器 src/notes/paths.ts 同一套规则）
+
+export { normalizePath, baseName, parentDir, isMarkdown, resolveLink, parseLinks, safeFileName, linkKey } from "../../src/notes/paths";
+
+const blobCache = new Map<string, Promise<string>>();
+/// 同一个附件版本只下载一次
+export function cachedRaw(n: NoteMeta): Promise<string> {
+  const k = `${n.id}:${n.rev}`;
+  let p = blobCache.get(k);
+  if (!p) { p = NotesAPI.rawURL(n.id); blobCache.set(k, p); p.catch(() => blobCache.delete(k)); }
+  return p;
+}

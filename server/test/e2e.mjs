@@ -78,6 +78,12 @@ const llm = http.createServer((req, res) => {
       if (u.includes("外泄测试")) return sse(res, toolChunks([
         { id: "call_web3", name: "fetch_webpage", args: { url: `http://127.0.0.1:${LLM_PORT}/page` } },
       ]));
+      if (u.includes("记到笔记")) return sse(res, toolChunks([
+        { id: "call_note", name: "note_create", args: { path: "旅行/京都", content: "# 京都\n\n- 清水寺\n- 伏见稻荷" } },
+      ]));
+      if (u.includes("改一下笔记")) return sse(res, toolChunks([
+        { id: "call_note_edit", name: "note_edit", args: { path: "旅行/京都.md", old_text: "- 伏见稻荷", new_text: "- 伏见稻荷\n- 岚山" } },
+      ]));
       if (u.includes("定时")) return sse(res, toolChunks([
         { id: "call_task", name: "schedule_task", args: { title: "喝水", prompt: "提醒我喝水", schedule: { type: "interval", minutes: 60 } } },
       ]));
@@ -592,6 +598,44 @@ async function main() {
     assert.equal((await api("DELETE", `/api/tasks/${water.id}`)).status, 200);
     assert.equal((await api("GET", "/api/tasks")).data.length, 2);
     log("task tools ok");
+
+    // 19b. 笔记库：同步接口、合并、冲突、移动，助理新建（无需确认）和修改（需要确认）笔记
+    const n1 = await api("PUT", "/api/notes/file", { path: "日记/今天.md", baseRev: 0, content: "上午\n\n下午" });
+    assert.equal(n1.status, 200, JSON.stringify(n1.data));
+    const nid = n1.data.note.id;
+    await api("PUT", "/api/notes/file", { id: nid, path: "日记/今天.md", baseRev: 1, content: "上午开会\n\n下午" });
+    const merged = await api("PUT", "/api/notes/file", { id: nid, path: "日记/今天.md", baseRev: 1, content: "上午\n\n下午写代码" });
+    assert.equal(merged.data.content, "上午开会\n\n下午写代码");
+    const conflict = await api("PUT", "/api/notes/file", { id: nid, path: "日记/今天.md", baseRev: 2, content: "上午开会\n\n下午休息" });
+    assert.ok(conflict.data.conflict, JSON.stringify(conflict.data));
+    const img = await fetch(`${BASE}/api/notes/blob?path=${encodeURIComponent("附件/a.png")}`, { method: "PUT", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "image/png" }, body: new Uint8Array([137, 80, 78, 71]) });
+    assert.equal(img.status, 200);
+    const imgMeta = (await img.json()).note;
+    const raw = await fetch(`${BASE}/api/notes/raw?id=${imgMeta.id}`, { headers: { authorization: `Bearer ${TOKEN}` } });
+    assert.equal(raw.headers.get("content-type"), "image/png");
+    assert.equal(raw.headers.get("content-security-policy"), "sandbox");
+    await api("PUT", "/api/notes/file", { path: "索引.md", baseRev: 0, content: "见 [[今天]]" });
+    const mv = await api("POST", "/api/notes/move", { id: nid, to: "日记/2026-12-05.md" });
+    assert.equal(mv.data.relinked.length, 1);
+    assert.equal((await api("GET", `/api/notes/file?path=${encodeURIComponent("索引.md")}`)).data.content, "见 [[2026-12-05]]");
+    const convN = uuid();
+    await api("POST", `/api/conversations/${convN}/send`, { message: userMsg("把行程记到笔记里") });
+    await c4.wait((e) => e.type === "run" && e.convId === convN && e.run === null);
+    const kyoto = await api("GET", `/api/notes/file?path=${encodeURIComponent("旅行/京都.md")}`);
+    assert.equal(kyoto.status, 200, "助理新建的笔记");
+    assert.match(kyoto.data.content, /清水寺/);
+    await api("POST", `/api/conversations/${convN}/send`, { message: userMsg("改一下笔记，加上岚山") });
+    const ask = await c4.wait((e) => e.type === "client_call" && e.convId === convN);
+    assert.equal(ask.call.kind, "approval", "修改已有笔记需要确认");
+    await api("POST", `/api/conversations/${convN}/approvals`, { callId: ask.call.callId, approved: true });
+    await c4.wait((e) => e.type === "run" && e.convId === convN && e.run === null);
+    assert.match((await api("GET", `/api/notes/file?path=${encodeURIComponent("旅行/京都.md")}`)).data.content, /岚山/);
+    const exp = await api("POST", "/api/notes/from-chat", { convId: convN });
+    assert.equal(exp.status, 200, JSON.stringify(exp.data));
+    assert.match(exp.data.note.path, /^AI 对话\//);
+    const noteList = await api("GET", "/api/notes?since=0");
+    assert.ok(noteList.data.changes.length >= 6);
+    log("notes ok");
 
     // 20. 删除对话时删除 R2 里的文件
     const blobUrl = `${BASE}/api/blobs/${f.remoteKey.split("/").map(encodeURIComponent).join("/")}`;

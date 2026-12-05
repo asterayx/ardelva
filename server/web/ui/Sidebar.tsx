@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { Link, useLocation } from "wouter";
-import { SquarePen, Brain, AlarmClock, BarChart3, Settings, Languages } from "lucide-react";
+import { SquarePen, Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen } from "lucide-react";
 import { useStore } from "../lib/store";
 import type { ConversationSummary } from "../lib/api";
 import symbol from "../symbol.svg";
@@ -34,6 +34,7 @@ export function Sidebar({ open }: { open: boolean }) {
   }, [conversations]);
 
   const nav = [
+    { href: "/notes", label: "笔记", icon: NotebookPen },
     { href: "/translate", label: "翻译", icon: Languages },
     { href: "/memory", label: "记忆", icon: Brain },
     { href: "/tasks", label: "定时任务", icon: AlarmClock },

@@ -2,7 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useLocation } from "wouter";
 import {
   ArrowUp, Square, Plus, ChevronRight, ChevronDown, Info, AlarmClock, FileText, Download, X, Loader2,
-  MoreHorizontal, Pencil, Trash2, ShieldCheck, Smartphone,
+  MoreHorizontal, Pencil, Trash2, ShieldCheck, Smartphone, NotebookPen, Copy, Check,
 } from "lucide-react";
 import { MicButton, voiceStatus } from "./Voice";
 import { EffortPicker, effortLabel, useEffortChoice, useEffortSupported } from "./Effort";
@@ -12,6 +12,7 @@ import { sync } from "../lib/sync";
 import { toolIcon, toolSubject, toolTitle, webExecutable, runWebTool } from "../lib/tools";
 import { kindOf, process, type Draft } from "../lib/attachments";
 import { Markdown } from "../markdown/Markdown";
+import { SaveToNote } from "./notes/SaveToNote";
 import { AuthImage, Lightbox, Modal, TopBar, errorText, formatSize, useConfirm } from "./common";
 import symbol from "../symbol.svg";
 
@@ -80,6 +81,7 @@ export function ChatPage({ id, menu }: { id?: string; menu: ReactNode }) {
 function ConversationMenu({ id, title }: { id: string; title: string }) {
   const [open, setOpen] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
   const [, navigate] = useLocation();
   const confirm = useConfirm();
   const ref = useRef<HTMLDivElement>(null);
@@ -104,6 +106,7 @@ function ConversationMenu({ id, title }: { id: string; title: string }) {
       {open && (
         <div className="list" style={{ position: "absolute", right: 0, top: 36, zIndex: 20, minWidth: 140, boxShadow: "var(--shadow)", padding: 4 }}>
           <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); setRenaming(title); }}><Pencil size={14} />重命名</button>
+          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); setExporting(true); }}><NotebookPen size={14} />存为笔记</button>
           <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start", color: "var(--danger)" }} onClick={remove}><Trash2 size={14} />删除</button>
         </div>
       )}
@@ -115,6 +118,7 @@ function ConversationMenu({ id, title }: { id: string; title: string }) {
           <input className="input" autoFocus value={renaming} onChange={(e) => setRenaming(e.target.value)} />
         </Modal>
       )}
+      {exporting && <SaveToNote convId={id} defaultTitle={title} onClose={() => setExporting(false)} />}
       {confirm.node}
     </div>
   );
@@ -168,7 +172,7 @@ function MessageList({ id, messages, run, loading, onImage }: {
         {loading && <div className="working"><i />正在加载…</div>}
         {messages.map((m) => {
           if (m.role === "tool" && m.toolCallId && callIds.has(m.toolCallId)) return null;
-          return <MessageRow key={m.id} m={m} results={results} onImage={onImage} />;
+          return <MessageRow key={m.id} m={m} convId={id} results={results} onImage={onImage} />;
         })}
         {queued.map((q) => (
           <div key={q.id} className="msg-user">
@@ -182,7 +186,7 @@ function MessageList({ id, messages, run, loading, onImage }: {
   );
 }
 
-const MessageRow = memo(function MessageRow({ m, results, onImage }: { m: ChatMessage; results: Map<string, ChatMessage>; onImage: (url: string) => void }) {
+const MessageRow = memo(function MessageRow({ m, convId, results, onImage }: { m: ChatMessage; convId?: string; results: Map<string, ChatMessage>; onImage: (url: string) => void }) {
   if (m.isNote) {
     return <div className="msg-note"><Info size={14} /><Markdown text={m.text} className="note-md" /></div>;
   }
@@ -210,9 +214,26 @@ const MessageRow = memo(function MessageRow({ m, results, onImage }: { m: ChatMe
         : m.text && <Markdown text={m.text} />}
       {m.toolCalls.map((c) => <ToolLine key={c.id} name={c.name} args={c.arguments} result={results.get(c.id)} />)}
       {(m.files?.length ?? 0) > 0 && <div className="files">{m.files!.map((f) => <FileCard key={f.id} f={f} />)}</div>}
+      {convId && m.text && !m.isError && <MessageTools convId={convId} m={m} />}
     </div>
   );
 });
+
+/// 回答下面的小工具：复制、存为笔记
+function MessageTools({ convId, m }: { convId: string; m: ChatMessage }) {
+  const [saving, setSaving] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const title = m.text.replace(/^#+\s*/gm, "").split("\n").map((l) => l.trim()).find(Boolean)?.slice(0, 40) ?? "";
+  return (
+    <div className="msg-tools">
+      <button className="icon-btn" title="复制 Markdown" aria-label="复制" onClick={() => { void navigator.clipboard.writeText(m.text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }); }}>
+        {copied ? <Check size={14} /> : <Copy size={14} />}
+      </button>
+      <button className="icon-btn" title="存为笔记" aria-label="存为笔记" onClick={() => setSaving(true)}><NotebookPen size={14} /></button>
+      {saving && <SaveToNote convId={convId} messageIds={[m.id]} defaultTitle={title} onClose={() => setSaving(false)} />}
+    </div>
+  );
+}
 
 function Reasoning({ text, streaming }: { text: string; streaming: boolean }) {
   return (

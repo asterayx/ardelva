@@ -13,12 +13,12 @@ export interface MemoryItem {
   updated: number;
 }
 
-export type ChunkSource = "conversation" | "document";
+export type ChunkSource = "conversation" | "document" | "note";
 
 export interface KnowledgeChunk {
   id: string;
   source: ChunkSource;
-  /// 对话为对话 id；文档为附件 id
+  /// 对话为对话 id；文档为附件 id；笔记为笔记 id
   sourceID: string;
   convID: string | null;
   title: string;

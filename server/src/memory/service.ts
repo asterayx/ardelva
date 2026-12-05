@@ -326,7 +326,7 @@ export class MemoryService {
       let cs = this.chunks.filter((c) => {
         if (excludeConv && c.convID === excludeConv && c.source === "conversation") return false;
         if (scope === "conversations") return c.source === "conversation";
-        if (scope === "documents") return c.source === "document";
+        if (scope === "documents") return c.source === "document" || c.source === "note";
         return true;
       }).map((c) => {
         const v = this.chunkVectors.get(c.id);
@@ -421,9 +421,9 @@ export class MemoryService {
       s += "\n\n## 可能相关的记忆（按相关度排序）\n" + r.memories.map((m) => "- " + line(m.item, tz)).join("\n");
     }
     if (r.chunks.length > 0) {
-      s += "\n\n## 可能相关的资料（来自以前的对话和用户的文档，仅供参考）";
+      s += "\n\n## 可能相关的资料（来自以前的对话、用户的文档和笔记，仅供参考）";
       r.chunks.forEach((c, i) => {
-        const src = c.chunk.source === "document" ? `文档「${c.chunk.title}」` : c.chunk.title;
+        const src = c.chunk.source === "document" ? `文档「${c.chunk.title}」` : c.chunk.source === "note" ? `笔记「${c.chunk.title}」` : c.chunk.title;
         s += `\n[${i + 1}] 来源：${src}，${ymd(c.chunk.created, tz)}\n${c.chunk.content}`;
       });
     }
@@ -811,6 +811,35 @@ export class MemoryService {
     this.status = null;
   }
 
+  /// 笔记加入知识库：整篇替换这篇笔记以前的片段。笔记经常修改，不做逐段的上下文增强（省模型调用），
+  /// 每段前面带上笔记路径，检索时能看出出处
+  indexNote(id: string, path: string, text: string): Promise<void> {
+    return this.enqueue(async () => {
+      this.ensureLoaded();
+      this.db.deleteChunks(id);
+      this.chunks = this.chunks.filter((c) => c.sourceID !== id);
+      const body = text.replace(/^---\n[\s\S]*?\n---\n?/, "").trim(); // 去掉 frontmatter
+      if (cpLen(body) >= 20) {
+        const title = path.replace(/\.md$/i, "");
+        const now = Date.now();
+        const cs: KnowledgeChunk[] = chunkText(body).map((p, i) => ({
+          id: crypto.randomUUID().toUpperCase(), source: "note", sourceID: id, convID: null, title,
+          content: p, context: `笔记：${title}`, ord: i, created: now,
+        }));
+        for (let i = 0; i < cs.length; i += 32) await this.insert(cs.slice(i, i + 32));
+      }
+      this.deps.changed();
+    });
+  }
+
+  deleteNote(id: string): void {
+    void this.enqueue(async () => {
+      this.ensureLoaded();
+      this.db.deleteChunks(id);
+      this.chunks = this.chunks.filter((c) => c.sourceID !== id);
+    });
+  }
+
   deleteDocument(id: string): void {
     this.ensureLoaded();
     this.db.deleteChunks(id);
@@ -1032,7 +1061,7 @@ export class MemoryService {
               out += `\n${i + 1}. [记忆] ` + line(h.memory, tz());
             } else if (h.chunk) {
               const c = h.chunk;
-              const src = c.source === "document" ? `文档「${c.title}」` : c.title;
+              const src = c.source === "document" ? `文档「${c.title}」` : c.source === "note" ? `笔记「${c.title}」` : c.title;
               out += `\n${i + 1}. [${src}，${ymd(c.created, tz())}]\n${c.content}`;
             }
             out += `\n   相关度：${h.score.toFixed(2)}`;

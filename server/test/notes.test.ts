@@ -1,0 +1,251 @@
+// 笔记库：三方合并、路径规则、双链解析、同步接口（保存 / 冲突 / 移动 / 删除 / 反向链接 / 导出）
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { diffLines, merge3 } from "../src/notes/merge";
+import {
+  conflictPath, linkKey, noteTitle, normalizePath, parseLinks, parseTags, resolveLink, rewriteLinks,
+} from "../src/notes/paths";
+import { NotesService, type NotesDeps } from "../src/notes/index";
+import { fakeSql } from "./memory-helpers";
+
+test("diffLines：随机输入应用改动后等于目标", () => {
+  const apply = (a: string[], hs: { start: number; end: number; lines: string[] }[]) => {
+    const o: string[] = []; let p = 0;
+    for (const h of hs) { o.push(...a.slice(p, h.start), ...h.lines); p = h.end; }
+    return o.concat(a.slice(p));
+  };
+  for (let t = 0; t < 2000; t++) {
+    const r = () => Array.from({ length: Math.floor(Math.random() * 10) }, () => "abc"[Math.floor(Math.random() * 3)]);
+    const a = r(), b = r();
+    assert.deepEqual(apply(a, diffLines(a, b)), b);
+  }
+});
+
+test("merge3：不同段落自动合并，同一处冲突", () => {
+  const base = "# 标题\n\n第一段\n\n第二段\n\n第三段";
+  assert.deepEqual(merge3(base, base.replace("第一段", "一改"), base.replace("第三段", "三改")), { ok: true, text: "# 标题\n\n一改\n\n第二段\n\n三改" });
+  assert.deepEqual(merge3(base, base.replace("第二段", "A"), base.replace("第二段", "B")), { ok: false });
+  assert.deepEqual(merge3(base, base.replace("第二段", "A"), base.replace("第二段", "A")), { ok: true, text: base.replace("第二段", "A") });
+  assert.deepEqual(merge3(base, base, base + "\n末尾"), { ok: true, text: base + "\n末尾" });
+  assert.equal(merge3(base, base + "\n甲", base + "\n乙").ok, false); // 两边都在末尾追加：顺序不确定，算冲突
+});
+
+test("路径规范化", () => {
+  assert.equal(normalizePath("/读书//笔记.md/"), "读书/笔记.md");
+  assert.equal(normalizePath("a\\b.md"), "a/b.md");
+  for (const bad of ["", "../a.md", "a/../b.md", ".obsidian/x.md", "a/.hidden", "a:b.md", "a/ b.md", "x".repeat(301)]) assert.equal(normalizePath(bad), null, bad);
+  // NFD → NFC
+  assert.equal(normalizePath("café.md"), "café.md");
+});
+
+test("双链、标签、标题解析", () => {
+  const md = "---\ntags: [读书, 心理学]\n---\n# 思考快与慢\n见 [[系统 1#直觉|直觉]] 和 ![[图.png]]，还有 [另一篇](文件夹/另一篇.md)。\n`[[不是链接]]` #行为经济学 #1 # 不是标签\n```\n[[也不是]] #nope\n```";
+  const links = parseLinks(md);
+  assert.deepEqual(links.map((l) => [l.target, l.heading, l.alias, l.embed]), [
+    ["系统 1", "直觉", "直觉", false], ["图.png", undefined, undefined, true], ["文件夹/另一篇.md", undefined, undefined, false],
+  ]);
+  assert.deepEqual(parseTags(md).sort(), ["行为经济学", "读书", "心理学"].sort());
+  assert.equal(noteTitle(md, "a/b.md"), "思考快与慢");
+  assert.equal(noteTitle("没有标题", "a/b.md"), "b");
+  assert.equal(linkKey("文件夹/另一篇.md"), "另一篇");
+});
+
+test("resolveLink：精确路径优先，同名取同目录", () => {
+  const paths = ["a/笔记.md", "b/笔记.md", "b/c/笔记.md", "顶层.md"];
+  assert.equal(resolveLink("顶层", paths), "顶层.md");
+  assert.equal(resolveLink("b/c/笔记", paths), "b/c/笔记.md");
+  assert.equal(resolveLink("笔记", paths, "b/x.md"), "b/笔记.md");
+  assert.equal(resolveLink("笔记", paths, "z/x.md"), "a/笔记.md");
+  assert.equal(resolveLink("没有", paths), null);
+});
+
+test("rewriteLinks：改名后更新链接，保留标题和别名", () => {
+  const md = "[[旧名]] [[旧名#一节|别名]] ![[旧名]] [[文件夹/旧名]] [[别的]]";
+  assert.equal(rewriteLinks(md, "文件夹/旧名.md", "新文件夹/新名.md"), "[[新名]] [[新名#一节|别名]] ![[新名]] [[新文件夹/新名]] [[别的]]");
+  assert.equal(rewriteLinks("[[别的]]", "旧名.md", "新名.md"), null);
+});
+
+test("conflictPath：不重名", () => {
+  const taken = new Set(["a/笔记（冲突副本 iPhone 03-05 0910）.md"]);
+  const p = conflictPath("a/笔记.md", "iPhone", new Date("2026-03-05T01:10:00Z"), "Asia/Shanghai", (x) => taken.has(x));
+  assert.equal(p, "a/笔记（冲突副本 iPhone 03-05 0910 2）.md");
+});
+
+// MARK: 服务
+
+function fakeBucket() {
+  const m = new Map<string, { data: Uint8Array; type: string }>();
+  return {
+    m,
+    bucket: {
+      put: async (k: string, data: Uint8Array, o?: { httpMetadata?: { contentType?: string } }) => { m.set(k, { data, type: o?.httpMetadata?.contentType ?? "" }); },
+      get: async (k: string) => {
+        const v = m.get(k);
+        return v ? { body: new Blob([v.data as BlobPart]).stream(), httpMetadata: { contentType: v.type } } : null;
+      },
+      delete: async (k: string) => { m.delete(k); },
+    } as unknown as R2Bucket,
+  };
+}
+
+function service(over: Partial<NotesDeps> = {}) {
+  const b = fakeBucket();
+  const events: number[] = [];
+  const indexed: string[] = [];
+  const s = new NotesService({
+    sql: fakeSql(), bucket: b.bucket, blobPrefix: () => "u/U/notes/",
+    changed: (seq) => events.push(seq),
+    index: async (id) => { indexed.push(id); },
+    unindex: () => undefined,
+    timeZone: () => "Asia/Shanghai",
+    conversation: () => null,
+    ...over,
+  });
+  s.init();
+  return { s, b, events, indexed };
+}
+
+test("保存、增量清单、自动合并、冲突副本", async () => {
+  const { s } = service();
+  const a = await s.saveMd({ path: "日记/今天.md", content: "# 今天\n\n上午\n\n下午", baseRev: 0 }, "Mac");
+  assert.equal(a.note.rev, 1);
+  assert.equal(a.note.title, "今天");
+  const seq1 = s.seq();
+
+  // 设备 A 改上午（基于 rev 1）
+  const r2 = await s.saveMd({ id: a.note.id, path: "日记/今天.md", content: "# 今天\n\n上午开会\n\n下午", baseRev: 1 }, "Mac");
+  assert.equal(r2.note.rev, 2);
+  assert.equal(r2.content, undefined);
+  // 设备 B 也基于 rev 1 改下午：自动合并
+  const r3 = await s.saveMd({ id: a.note.id, path: "日记/今天.md", content: "# 今天\n\n上午\n\n下午写代码", baseRev: 1 }, "iPhone");
+  assert.equal(r3.merged, true);
+  assert.equal(r3.content, "# 今天\n\n上午开会\n\n下午写代码");
+  assert.equal(r3.note.rev, 3);
+  // 设备 B 基于 rev 2 改了同一行（下午）：冲突，服务器版本不动，提交的另存副本
+  const r4 = await s.saveMd({ id: a.note.id, path: "日记/今天.md", content: "# 今天\n\n上午开会\n\n下午休息", baseRev: 2 }, "iPhone");
+  assert.ok(r4.conflict);
+  assert.match(r4.conflict!.path, /^日记\/今天（冲突副本 iPhone \d\d-\d\d \d{4}）\.md$/);
+  assert.equal(r4.note.rev, 3);
+  assert.equal(r4.content, "# 今天\n\n上午开会\n\n下午写代码");
+
+  const ch = s.changes(seq1);
+  assert.deepEqual(ch.changes.map((c) => c.path).sort(), ["日记/今天.md", r4.conflict!.path].sort());
+  assert.equal(s.changes(ch.seq).changes.length, 0);
+
+  // 内容相同的重复提交不产生新版本
+  const same = await s.saveMd({ id: a.note.id, path: "日记/今天.md", content: r3.content!, baseRev: 1 }, "Mac");
+  assert.equal(same.note.rev, 3);
+  assert.equal(s.revisions(a.note.id).length, 3);
+  assert.equal(s.revision(a.note.id, 1), "# 今天\n\n上午\n\n下午");
+});
+
+test("两台设备各自新建同名笔记：合并或另存副本，路径大小写不敏感", async () => {
+  const { s } = service();
+  await s.saveMd({ path: "Inbox.md", content: "甲", baseRev: 0, id: crypto.randomUUID().toUpperCase() }, "Mac");
+  const r = await s.saveMd({ path: "inbox.md", content: "乙", baseRev: 0, id: crypto.randomUUID().toUpperCase() }, "iPhone");
+  assert.ok(r.conflict);
+  assert.equal(r.note.path, "Inbox.md");
+  await assert.rejects(s.saveMd({ path: "../x.md", content: "", baseRev: 0 }, null), /路径不合法/);
+});
+
+test("移动更新链接；删除检查版本；反向链接；文件夹移动", async () => {
+  const { s } = service();
+  const t = await s.saveMd({ path: "概念/复利.md", content: "# 复利\n时间的朋友", baseRev: 0 }, null);
+  const a = await s.saveMd({ path: "读书/投资.md", content: "参考 [[复利]] 和 [[概念/复利|它]]。", baseRev: 0 }, null);
+  await s.saveMd({ path: "其他.md", content: "无关 [[复利#定义]]", baseRev: 0 }, null);
+  assert.deepEqual(s.backlinks("概念/复利.md").map((b) => b.note.path).sort(), ["其他.md", "读书/投资.md"]);
+
+  const mv = await s.move({ id: t.note.id }, "概念/复利效应.md", null);
+  assert.equal(mv.moved[0].path, "概念/复利效应.md");
+  assert.equal(mv.relinked.length, 2);
+  assert.equal(s.read({ id: a.note.id }).content, "参考 [[复利效应]] 和 [[概念/复利效应|它]]。");
+  assert.equal(s.read({ path: "其他.md" }).content, "无关 [[复利效应#定义]]");
+  assert.deepEqual(s.backlinks("概念/复利效应.md").length, 2);
+
+  // 文件夹改名
+  const fm = await s.move({ from: "概念" }, "知识/概念", null);
+  assert.equal(fm.moved[0].path, "知识/概念/复利效应.md");
+  assert.equal(fm.moved[0].id, t.note.id);
+  await assert.rejects(s.move({ from: "知识" }, "知识/概念/子", null), /自己里面/);
+
+  // 删除：版本过期拒绝
+  const cur = s.read({ id: a.note.id }).note;
+  await assert.rejects(s.remove({ id: a.note.id }, cur.rev - 1), /新的修改/);
+  const del = await s.remove({ id: a.note.id }, cur.rev);
+  assert.equal(del[0].deleted, true);
+  assert.throws(() => s.read({ id: a.note.id }), /不存在/);
+  // 路径可以重新使用
+  const again = await s.saveMd({ path: "读书/投资.md", content: "新的", baseRev: 0 }, null);
+  assert.notEqual(again.note.id, a.note.id);
+});
+
+test("附件、文件夹、搜索、标签", async () => {
+  const { s, b } = service();
+  const img = await s.saveBlob("附件/图.png", new Uint8Array([1, 2, 3]), "image/png", null);
+  assert.equal(img.kind, "file");
+  assert.equal(b.m.size, 1);
+  const img2 = await s.saveBlob("附件/图.png", new Uint8Array([4, 5]), "image/png", null);
+  assert.equal(img2.rev, 2);
+  assert.equal(b.m.size, 1, "旧版本附件已删除");
+  await assert.rejects(s.saveMd({ path: "附件/图.png/x.md", content: "", baseRev: 0 }, null), /占用/);
+  s.mkdir("空文件夹", null);
+  await s.saveMd({ path: "a.md", content: "# 苹果\n红色的水果 #水果", baseRev: 0 }, null);
+  await s.saveMd({ path: "b.md", content: "香蕉是黄色的 #水果 #黄色", baseRev: 0 }, null);
+  assert.deepEqual(s.search("水果").map((h) => h.note.path).sort(), ["a.md", "b.md"]);
+  assert.deepEqual(s.search("苹果 红色").map((h) => h.note.path), ["a.md"]);
+  assert.deepEqual(s.tags()[0], { tag: "水果", count: 2 });
+  const del = await s.remove({ path: "空文件夹" });
+  assert.equal(del.length, 1);
+});
+
+test("HTTP 接口和助理工具", async () => {
+  const conv = { id: "C1", title: "京都旅行", createdAt: 0, updatedAt: 0 };
+  const { s, events } = service({
+    conversation: (id) => id === "C1" ? {
+      conv,
+      messages: [
+        { id: "M1", role: "user", text: "帮我排三天行程", toolCalls: [], isError: false, isNote: false, createdAt: Date.UTC(2026, 2, 1, 2) },
+        { id: "M2", role: "assistant", text: "## 第一天\n清水寺", toolCalls: [], isError: false, isNote: false, createdAt: Date.UTC(2026, 2, 1, 2, 1) },
+      ],
+    } : null,
+  });
+  const call = async (method: string, path: string, body?: unknown) => {
+    const url = new URL("http://x/api" + path);
+    const res = await s.handleHTTP(new Request(url, { method, body: body === undefined ? undefined : JSON.stringify(body) }), url.pathname.replace(/^\/api/, "").split("/").filter(Boolean).map(decodeURIComponent), url, "网页");
+    return { status: res.status, body: await res.json() as any };
+  };
+  let r = await call("PUT", "/notes/file", { path: "x.md", content: "hi", baseRev: 0 });
+  assert.equal(r.status, 200);
+  assert.ok(events.length > 0);
+  r = await call("GET", "/notes?since=0");
+  assert.equal(r.body.changes.length, 1);
+  r = await call("GET", "/notes/file?path=x.md");
+  assert.equal(r.body.content, "hi");
+  r = await call("PUT", "/notes/file", { path: "x.txt", content: "", baseRev: 0 });
+  assert.equal(r.status, 400);
+
+  // 导出整段对话 / 单条消息 / 追加
+  r = await call("POST", "/notes/from-chat", { convId: "c1" });
+  assert.equal(r.body.note.path, "AI 对话/京都旅行.md");
+  r = await call("GET", "/notes/file?path=" + encodeURIComponent("AI 对话/京都旅行.md"));
+  assert.match(r.body.content, /conversation: C1/);
+  assert.match(r.body.content, /## 我\n\n帮我排三天行程/);
+  r = await call("POST", "/notes/from-chat", { convId: "C1", messageIds: ["M2"] });
+  assert.equal(r.body.note.path, "AI 对话/第一天.md");
+  r = await call("POST", "/notes/from-chat", { convId: "C1", messageIds: ["M2"], appendTo: "x.md" });
+  assert.match(r.body.note.path, /x\.md/);
+  assert.match(s.read({ path: "x.md" }).content!, /^hi\n\n---\n\n> 来自对话「京都旅行」· 2026-03-01 10:01\n\n## 第一天\n清水寺\n$/);
+
+  // 工具：新建不需确认，改已有需要确认
+  const tools = Object.fromEntries(s.tools().map((t) => [t.name, t]));
+  assert.ok(!tools.note_create.needsApproval);
+  for (const n of ["note_append", "note_edit", "note_move", "note_delete"]) assert.equal(tools[n].needsApproval!({}), true, n);
+  const ctx = {} as never;
+  const out = await tools.note_create.run!({ path: "旅行/清单", content: "- 护照" }, ctx);
+  assert.match(out.text, /旅行\/清单\.md/);
+  await assert.rejects(tools.note_create.run!({ path: "旅行/清单.md", content: "x" }, ctx), /已经存在/);
+  await tools.note_edit.run!({ path: "旅行/清单.md", old_text: "- 护照", new_text: "- 护照\n- 充电器" }, ctx);
+  assert.equal(s.read({ path: "旅行/清单.md" }).content, "- 护照\n- 充电器");
+  assert.match((await tools.note_read.run!({ path: "清单" }, ctx)).text, /充电器/);
+  assert.match((await tools.note_search.run!({ query: "充电器" }, ctx)).text, /旅行\/清单\.md/);
+});

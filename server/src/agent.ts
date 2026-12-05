@@ -16,6 +16,7 @@ import { AttachmentError, processAttachment } from "./attach";
 import { AssistError, ask, ndjsonStream, speak, transcribe, translate, type AssistDeps } from "./assist";
 import { defaultSandboxGetter } from "./tools/sandbox";
 import { pickDevice } from "./devicetools";
+import { NotesService } from "./notes";
 
 installApiTracking();
 
@@ -32,6 +33,7 @@ export class UserAgent extends DurableObject<Env> {
   private memory: MemoryService;
   private runner: Runner;
   private tasks: TaskService;
+  private notes: NotesService;
   private userId = "";
   /// alarm 正在驱动任务时，用它唤醒去接手新任务
   private pumping = false;
@@ -79,7 +81,7 @@ export class UserAgent extends DurableObject<Env> {
       pickDevice: (tool, origin) => this.pickDevice(tool, origin),
       push: (convId, kind, title, body, deviceId) => { this.ctx.waitUntil(this.push(convId, kind, title, body, deviceId)); },
       schedule: () => this.schedule(),
-      extraTools: () => this.tasks.tools(),
+      extraTools: () => [...this.tasks.tools(), ...this.notes.tools()],
       finished: (run, status, lastText) => {
         if (run.trigger !== "scheduled") return;
         const t = this.tasks.finished(run.convId, status);
@@ -89,6 +91,20 @@ export class UserAgent extends DurableObject<Env> {
         }
       },
     });
+    this.notes = new NotesService({
+      sql: ctx.storage.sql,
+      bucket: env.FILES,
+      blobPrefix: () => `u/${this.userId}/notes/`,
+      changed: (seq) => this.emit({ type: "notes_changed", notesSeq: seq }, false),
+      index: (id, path, text) => this.memory.indexNote(id, path, text),
+      unindex: (id) => this.memory.deleteNote(id),
+      timeZone: () => this.timeZone(),
+      conversation: (id) => {
+        const conv = this.store.conversation(id);
+        return conv ? { conv, messages: this.store.messages(id) } : null;
+      },
+    });
+    this.notes.init();
     this.tasks = new TaskService({
       store: this.store,
       timeZone: () => this.timeZone(),
@@ -680,6 +696,8 @@ export class UserAgent extends DurableObject<Env> {
     }
 
     if (path === "/speech-hints" && m === "GET") return json({ hints: this.memory.speechHints(100) });
+
+    if (seg[0] === "notes") return this.notes.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null);
 
     if (seg[0] === "memory") return this.memory.handleHTTP(req, path.replace(/^\/memory/, ""));
 

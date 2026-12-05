@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from "react";
+import { Suspense, lazy, useEffect, useState, type FormEvent } from "react";
 import { Route, Switch, useLocation } from "wouter";
 import { Menu } from "lucide-react";
 import { API, auth, unauthorized } from "./lib/api";
@@ -11,6 +11,9 @@ import { StatsPage } from "./ui/Stats";
 import { SettingsPage } from "./ui/Settings";
 import { TranslatePage } from "./ui/Translate";
 import symbol from "./symbol.svg";
+
+// 笔记页带着编辑器（CodeMirror），用到时再加载
+const NotesPage = lazy(() => import("./ui/Notes").then((m) => ({ default: m.NotesPage })));
 
 type AuthState = "checking" | "in" | "out";
 
@@ -110,6 +113,7 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
       {open && <div className="scrim mobile-only" onClick={() => setOpen(false)} />}
       <main className="main">
         <Switch>
+          <Route path="/notes/:id?">{(p) => <Suspense fallback={null}><NotesPage id={p.id?.toUpperCase()} menu={menu} /></Suspense>}</Route>
           <Route path="/translate"><TranslatePage menu={menu} /></Route>
           <Route path="/memory"><MemoryPage menu={menu} /></Route>
           <Route path="/tasks"><TasksPage menu={menu} /></Route>

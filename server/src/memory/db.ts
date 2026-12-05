@@ -138,7 +138,7 @@ export class MemoryDB {
     return this.rows(`SELECT id, source, source_id, conv_id, title, content, context, ord, created${cols} FROM memory_chunks`)
       .map((r) => ({
         chunk: {
-          id: str(r.id), source: (str(r.source) === "conversation" ? "conversation" : "document") as ChunkSource,
+          id: str(r.id), source: (["conversation", "note"].includes(str(r.source)) ? str(r.source) : "document") as ChunkSource,
           sourceID: str(r.source_id), convID: strOrNull(r.conv_id), title: str(r.title), content: str(r.content),
           context: str(r.context), ord: num(r.ord), created: num(r.created),
         },
