@@ -252,6 +252,28 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 
 Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 `search_memory` 的 documents 范围都包含笔记。助理的笔记工具：`note_search`、`note_list`、`note_read`（路径后加 `#标题` / `#^块ID` 只读那一节 / 那一段）、`note_create` 直接执行；`note_daily_append` 记到今天的日记（没有就按日记模板新建，已存在时需要确认）；`note_append`、`note_edit`、`note_move`、`note_delete` 改动已有笔记，需要用户确认。
 
+## 日历聚合
+
+服务器连接用户的 iCloud、飞书、其他 CalDAV 日历和 Google 日历（`src/calendar`），每 10 分钟同步一次（前 30 天到后 120 天，重复事件展开成每一次）存在用户的 SQLite 里，给网页显示、给助理查忙闲。手动修改直接写回原日历（CalDAV 带 `If-Match`，Google 带 etag），被别处改过时返回 409「这个事件刚在别处改过」。CalDAV 密码、Google refresh token 加密保存（和 API Key 一样用 `MASTER_KEY`）。
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/calendar/accounts` | `{ accounts, calendars, prefs, agentCalendar, google, logs }`：账户（`id, kind: caldav/google, preset: icloud/feishu/other/google, name, username, emails, error, syncedAt`）、日历（`id, account, name, color, writable, enabled` 显示并同步、`busy` 计入忙闲、`primary`）、偏好、助理实际写入的日历 id、服务器是否配置了 Google 应用、最近 30 条修改记录 |
+| `POST /api/calendar/accounts` | 添加 CalDAV：`{ preset: icloud\|feishu\|other, url?, username, password, name? }`，iCloud 固定 `https://caldav.icloud.com/`（要用 App 专用密码）；先连一次，能找到日历才保存。节假日类日历默认不计入忙闲 |
+| `DELETE /api/calendar/accounts?id=` | 断开（只删本地同步的数据，不动原日历） |
+| `POST /api/calendar/google` | `{ url }`：Google 授权地址。授权后回到 `/auth/google/callback?state=<用户 DO ID>.<一次性随机串>&code=`，Worker 转给用户的 DO 换 refresh token，再跳回 `/calendar?google=ok`（失败时 `google=错误信息`） |
+| `PATCH /api/calendar/calendars` | `{ id, enabled?, busy? }` |
+| `PUT /api/calendar/prefs` | `{ workDays: [1..7], workStart, workEnd, lunchStart, lunchEnd, buffer: 0–60 分钟, agentCalendar: 日历 id 或 null（默认主日历：Google 主日历，或名叫「日历 / Calendar / Home」的）, agentWrite }` |
+| `POST /api/calendar/sync` | 立刻同步全部 |
+| `GET /api/calendar/events?from=&to=` | 毫秒，最多 100 天。`{ events, calendars, syncedAt }`；事件：`id, calendar, start, end, allDay, startDate, endDate`（全天，结束日期不含）`, title, location, description, status, transparent, organizer, isOrganizer, selfStatus`（别人的邀请里自己的回复 ACCEPTED/DECLINED/TENTATIVE/NEEDS-ACTION，其他为 null）`, attendees, recurring, agent`（助理建的）`, url` |
+| `POST /api/calendar/events` | `{ calendar, title, start, end }` 或全天 `{ allDay: true, startDate, endDate }`，可带 `location, description` |
+| `PATCH /api/calendar/events` | `{ id, scope: single\|series, notify, …要改的字段 }`。别人的邀请不能改（只能回复）；重复事件 `single` 改这一次（CalDAV 加 RECURRENCE-ID 例外，Google 改实例），`series` 只能改标题、地点、备注，改时间返回 400「请在原来的日历 App 里改」；`notify` 只对 Google 有效（`sendUpdates=all`） |
+| `DELETE /api/calendar/events?id=&scope=&notify=1` | 重复事件 `single` 删这一次（CalDAV 加 EXDATE），`series` 删整个系列 |
+| `POST /api/calendar/rsvp` | `{ id, status: ACCEPTED\|DECLINED\|TENTATIVE }`，只对别人发来的邀请 |
+| `GET /api/calendar/freebusy?from=&to=` | 按天的忙闲：`{ days: [{ date, weekday, busy: [{start,end}], free: [{start,end}] }] }`（free 是工作时间里的空闲） |
+
+助理的日历工具（只有连接了日历才出现）：`calendar_agenda`、`calendar_free_busy`、`calendar_find_slots`（按工作时间、午休、会议前后间隔，由代码算空档，对齐到 15 分钟）直接执行；`calendar_add_event`、`calendar_update_event`、`calendar_delete_event` 每次都需要用户确认，只写到助理的日历、只能改删自己建的事件（CalDAV 里是 `X-ARDELVA-AGENT:1`，Google 是 `extendedProperties.private.ardelva=agent`），不能邀请别人；设置里关掉「允许助理写日历」后只能查不能写。定时任务里调用写入工具时同样停在待确认，等用户批准。每次写入（人或助理）都记在修改记录里。
+
 ## WebSocket
 
 网页客户端连接时带 `?client=web`（iOS 不带，按手机处理）。服务端只在没有**手机**连接时才为「需要手机执行的工具」发推送；确认（approval）和任务完成只要有任意客户端在线就不推送。
@@ -287,6 +309,7 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 | `memory_changed` | | 记忆数据有变化，记忆页面应刷新 |
 | `config_changed` | `rev` | 账号配置有变化，重新 `GET /api/config` |
 | `notes_changed` | `notesSeq` | 笔记库有变化（不持久化），`GET /api/notes?since=` 增量拉取 |
+| `calendar_changed` | | 日历同步或修改后有变化（不持久化），日历页重新拉取 |
 | `error` | `message` | |
 
 ### 客户端处理手机端工具的流程

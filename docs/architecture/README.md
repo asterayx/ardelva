@@ -67,6 +67,8 @@ Ardelva 的服务端有两种部署方式，用的是**同一份代码、同一�
 
 **笔记库**（`src/notes`）：用户的 Markdown 笔记存在同一个 SQLite 里（附件存 R2），网页和 iPhone 按 `seq` 增量同步，保存时带上改之前的版本号，服务器对并发修改做三方合并（改到同一处另存冲突副本）。笔记进知识库，助理有一组 `note_*` 工具读写笔记。iPhone 上笔记是 App 文稿目录里的普通 `.md` 文件。
 
+**日历聚合**（`src/calendar`）：服务器用 CalDAV 连 iCloud、飞书等，用 Google Calendar API 连 Google，定时同步到同一个 SQLite（`cal_*` 表），忙闲和空档在服务器上算。网页上的修改直接写回原日历（带 ETag 防止覆盖别处的修改）。CalDAV 密码和 Google 授权加密保存。Google 授权回调走 `/auth/google/callback`（用 `PUBLIC_URL` 拼地址）。私有化部署时服务器要能访问这些日历服务，数据从客户自己的服务器直接到日历服务商，不经过我们。
+
 **R2 存储桶 `ardelva-files`**：附件原件、从附件提取的文字、生成的文件、笔记里的图片等附件。按 `u/<用户ID>/` 分目录，服务器只允许用户读取自己目录下的文件。
 
 **Worker 密钥**（用 `wrangler secret put` 设置，不在代码里）：
@@ -74,6 +76,7 @@ Ardelva 的服务端有两种部署方式，用的是**同一份代码、同一�
 - `MASTER_KEY`：加密用户保存在服务器上的 API Key；
 - `OIDC_CLIENT_SECRET`：Logto 应用密钥；
 - APNs 推送密钥；
+- 可选的 `GOOGLE_CLIENT_SECRET`：连接 Google 日历用的 OAuth 应用密钥；
 - 可选的 `AUTH_TOKENS`：访问令牌，供没有账号登录的场景使用。
 
 ### 2.2 一次对话的处理流程
