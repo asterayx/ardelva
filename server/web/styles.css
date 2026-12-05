@@ -775,18 +775,11 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .todo-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 140px; }
 .todo-err { font-size: 12px; color: var(--danger); }
 .todo-hidden { font-size: 12px; color: var(--ink-3); padding: 0 8px; }
-.todo-feed-btn { margin: 8px 4px 0; }
-.todo-feed-btn svg { margin-right: 4px; }
 .cm-tasks-query { margin: 4px 0; }
 .todo-query { border: 1px solid var(--hairline); border-radius: 10px; padding: 6px 6px 8px; background: var(--card); font-family: var(--sans); }
 .todo-query-head { font-size: 12px; font-weight: 600; color: var(--ink-2); padding: 2px 6px 4px; display: flex; gap: 8px; align-items: baseline; }
 .todo-query-head small { font-weight: 400; color: var(--ink-3); }
 .todo-query .muted { font-size: 13px; padding: 4px 6px; }
-.feed-url { display: flex; gap: 6px; margin: 8px 0; }
-.feed-url .input { flex: 1; font-family: var(--mono); font-size: 12px; }
-.feed-url .btn svg, .feed-actions .btn svg { margin-right: 4px; }
-.feed-help { font-size: 13px; color: var(--ink-2); padding-left: 18px; line-height: 1.6; }
-.feed-actions { display: flex; gap: 8px; }
 .btn.danger { color: var(--danger); }
 
 /* MARK: 日历 */
@@ -797,7 +790,7 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .cal-nav { display: flex; align-items: center; gap: 2px; }
 .cal-msg { margin: 0 0 8px; font-size: 13px; }
 .cal-notice { color: var(--ok); cursor: pointer; }
-.cal-empty { max-width: 460px; margin: 60px auto; text-align: center; color: var(--ink-2); line-height: 1.7; }
+.cal-empty { max-width: 460px; margin: 24px auto; text-align: center; color: var(--ink-2); line-height: 1.7; }
 .cal-grid { flex: 1; min-height: 0; display: flex; flex-direction: column; border: 1px solid var(--hairline); border-radius: var(--radius); background: var(--card); overflow: hidden; }
 .cal-row { display: flex; }
 .cal-gutter { width: 52px; flex: none; font-size: 11px; color: var(--ink-3); text-align: right; padding-right: 8px; box-sizing: border-box; }
@@ -808,7 +801,8 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .cal-dayhead.today .wd { color: var(--accent); }
 .cal-allday { border-bottom: 1px solid var(--hairline); min-height: 28px; }
 .cal-allday .cal-gutter { padding-top: 7px; }
-.cal-allday-cell { flex: 1; min-width: 0; border-left: 1px solid var(--hairline); padding: 3px; display: flex; flex-direction: column; gap: 2px; }
+.cal-allday-cell { flex: 1; min-width: 0; border-left: 1px solid var(--hairline); padding: 3px; display: flex; flex-direction: column; gap: 2px; max-height: 132px; overflow-y: auto; }
+.cal-allday-cell > * { flex: none; }
 .cal-chip { border: 0; text-align: left; font: inherit; font-size: 12px; padding: 2px 6px; border-radius: 5px; cursor: pointer; color: var(--ink);
   background: color-mix(in srgb, var(--c) 18%, var(--card)); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .cal-scroll { flex: 1; min-height: 0; overflow-y: auto; scrollbar-gutter: stable; }
@@ -827,6 +821,10 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .cal-ev.short { flex-direction: row; align-items: center; gap: 6px; padding-top: 0; padding-bottom: 0; }
 .cal-ev.short .t { white-space: nowrap; }
 .cal-ev.pending { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--c) 10%, var(--card)) 0 6px, var(--card) 6px 12px); border: 1px dashed var(--c); border-left-width: 3px; }
+.cal-todo { display: flex; align-items: center; gap: 4px; padding: 1px 6px 1px 3px; cursor: default; background: var(--card); border: 1px dashed var(--hairline-2, var(--hairline)); }
+.cal-todo input { margin: 0; flex: none; }
+.cal-todo button { border: 0; background: none; padding: 0; font: inherit; color: inherit; cursor: pointer; text-align: left; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.cal-todo.late { border-color: color-mix(in srgb, var(--danger) 50%, transparent); color: var(--danger); }
 .cal-ev.declined, .cal-chip.declined { opacity: 0.5; }
 .cal-ev.declined .t, .cal-chip.declined { text-decoration: line-through; }
 .cal-ev.free { background: var(--card); border: 1px solid color-mix(in srgb, var(--c) 40%, transparent); border-left-width: 3px; }

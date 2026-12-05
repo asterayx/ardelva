@@ -64,12 +64,6 @@ export function useTodoSync() {
   return st;
 }
 
-export const TodoAPI = {
-  feed: () => api<{ url: string | null }>("GET", "/notes/tasks/feed"),
-  resetFeed: () => api<{ url: string | null }>("POST", "/notes/tasks/feed"),
-  disableFeed: () => api<{ url: string | null }>("DELETE", "/notes/tasks/feed"),
-};
-
 /// 弹出系统的日期选择器（放在 anchor 旁边）。选了日期回调 YYYY-MM-DD，清除回调 null
 export function pickDate(anchor: HTMLElement, value: string | null, onPick: (v: string | null) => void) {
   const input = document.createElement("input");

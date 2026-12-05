@@ -5,14 +5,14 @@ import { useLocation } from "wouter";
 import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, Folder, FolderOpen, FolderPlus, History, Image as ImageIcon,
   Link2, MoreHorizontal, Paperclip, Pencil, Search, Trash2, Download, Bold, Italic, Heading, List, ListChecks, Hash, Brackets, X,
-  ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, CalendarPlus, NotebookPen,
+  ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen,
 } from "lucide-react";
 import { NotesAPI, baseName, cachedRaw, normalizePath, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
 import { saveBlob } from "../lib/api";
 import { Modal, TopBar, errorText, formatSize, formatTime, useConfirm } from "./common";
 import { NoteEditor, type EditorHandle, type SaveState } from "./notes/NoteEditor";
 import { AIEditPanel, type AIEditRequest } from "./notes/AIEdit";
-import { FeedModal, TodoPanel } from "./notes/Todos";
+import { TodoPanel } from "./notes/Todos";
 import { AgendaPanel, MeetingBar, RecordingPill } from "./notes/Meeting";
 import { MeetingsAPI, meetingOfNote, useMeetings } from "../lib/meetings";
 import { useStore } from "../lib/store";
@@ -77,7 +77,6 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     return () => clearTimeout(t);
   }, [meetingsVersion, notesSeq]);
   useEffect(() => { localStorage.setItem("ardelva.notesTab", sideTab); }, [sideTab]);
-  const [showFeed, setShowFeed] = useState(false);
   const [tag, setTag] = useState<string | null>(null);
   const [picker, setPicker] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
@@ -270,7 +269,6 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       { id: "search", label: "全文搜索", icon: <Search size={15} />, run: () => setTimeout(() => searchBox.current?.focus(), 0) },
       { id: "daily", label: "打开今天的日记", icon: <CalendarDays size={15} />, run: () => void openDaily() },
       { id: "todo", label: "查看待办", icon: <ListTodo size={15} />, run: () => setSideTab("todo") },
-      { id: "feed", label: "在日历里显示待办的到期日（订阅地址）", icon: <CalendarPlus size={15} />, run: () => setShowFeed(true) },
       { id: "agenda", label: "查看日程（会议记笔记）", icon: <CalendarDays size={15} />, run: () => setSideTab("agenda") },
       { id: "tags", label: "浏览标签", icon: <Tags size={15} />, run: () => { setSideTab("tags"); setTag(null); } },
       { id: "settings", label: "笔记设置（模板、日记）", icon: <Settings2 size={15} />, run: () => setShowSettings(true) },
@@ -445,7 +443,6 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
         onCreate={(name) => { const p = normalizePath(name); if (p) void act(() => createNote(parentDir(p), baseName(p))); }} />}
       {palette === "command" && <CommandPalette onClose={() => setPalette(null)} commands={commands()} />}
       {aiReq && note && <AIEditPanel key={aiReq.id} req={aiReq} onClose={() => setAIReq(null)} />}
-      {showFeed && <FeedModal onClose={() => setShowFeed(false)} />}
       {confirm.node}
     </>
   );

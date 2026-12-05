@@ -3,7 +3,7 @@ import UIKit
 import UserNotifications
 
 // 待办：汇总页（已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期）、日期选择、阅读模式里的 ```tasks 查询块、
-// 日历订阅地址（云端模式）、本机到期提醒。和网页 web/ui/notes/Todos.tsx 一致。
+// 本机到期提醒。到期日也显示在「日历」页（Views/CalendarViews.swift）。和网页 web/ui/notes/Todos.tsx 一致。
 
 // MARK: - 汇总页
 
@@ -16,7 +16,6 @@ struct TodosView: View {
     @AppStorage(TodoReminders.enabledKey) private var reminders = false
     @State private var errorText: String?
     @State private var editing: (NoteTodo.Task, NoteTodo.DateField)?
-    @State private var showFeed = false
 
     private var today: String { NoteTodo.today() }
     private var closed: Set<String> { Set(closedRaw.split(separator: ",").map(String.init)) }
@@ -49,9 +48,6 @@ struct TodosView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Toggle(isOn: $reminders) { Label("到期提醒（上午 9 点）", systemImage: "bell") }
-                    if cloud.isActive {
-                        Button("在日历里显示到期日…", systemImage: "calendar.badge.plus") { showFeed = true }
-                    }
                 } label: { Image(systemName: "ellipsis.circle") }
             }
         }
@@ -67,7 +63,6 @@ struct TodosView: View {
                 }
             }
         }
-        .sheet(isPresented: $showFeed) { TodoFeedSheet() }
         .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("好", role: .cancel) {}
         } message: { Text(errorText ?? "") }
@@ -103,10 +98,7 @@ struct TodosView: View {
     }
 
     private func open(_ t: NoteTodo.Task) {
-        let text = notes.read(t.path)
-        let lines = text.components(separatedBy: "\n")
-        let line = t.line < lines.count && lines[t.line].hasPrefix(t.raw) ? t.line : (lines.firstIndex { $0.hasPrefix(t.raw) } ?? 0)
-        notes.pendingOffset[t.path] = lines.prefix(line).reduce(0) { $0 + ($1 as NSString).length + 1 }
+        notes.prepareOpen(t)
         path.append(.note(t.path))
     }
 
@@ -277,64 +269,12 @@ enum TodoQueryRender {
     }
 }
 
-// MARK: - 日历订阅（云端模式）
-
-struct TodoFeedSheet: View {
-    @Environment(CloudSession.self) private var cloud
-    @Environment(\.dismiss) private var dismiss
-    @State private var url: String?
-    @State private var loaded = false
-    @State private var errorText: String?
-
-    private struct Feed: Decodable { var url: String? }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    Text("有到期日、没完成的待办会作为全天事件出现在日历里（只读，完成后自动消失）。")
-                        .appFont(.subheadline).foregroundStyle(Theme.secondaryInk)
-                }
-                if let errorText { Text(errorText).foregroundStyle(.red).appFont(.footnote) }
-                if !loaded {
-                    ProgressView()
-                } else if let url {
-                    Section {
-                        Text(url).font(.footnote.monospaced()).textSelection(.enabled)
-                        if let w = URL(string: url.replacingOccurrences(of: "^https?:", with: "webcal:", options: .regularExpression)) {
-                            Link(destination: w) { Label("在「日历」里订阅", systemImage: "calendar.badge.plus") }
-                        }
-                        Button { UIPasteboard.general.string = url } label: { Label("复制地址", systemImage: "doc.on.doc") }
-                    } footer: {
-                        Text("也可以在「设置 → 日历 → 账户 → 添加账户 → 其他 → 添加已订阅的日历」粘贴地址；Google 日历网页版在「其他日历 → 通过网址添加」。地址里带有密钥，泄露了就重新生成，旧地址立即失效。")
-                    }
-                    Section {
-                        Button("重新生成地址", systemImage: "arrow.clockwise") { run("POST") }
-                        Button("停用", systemImage: "xmark.circle", role: .destructive) { run("DELETE") }
-                    }
-                } else {
-                    Button { run("POST") } label: { Label("生成订阅地址", systemImage: "calendar.badge.plus") }
-                }
-            }
-            .navigationTitle("在日历里显示到期日")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
-            .task { await load("GET") }
-        }
-    }
-
-    private func run(_ method: String) { Task { await load(method) } }
-
-    private func load(_ method: String) async {
-        guard let api = cloud.api else { errorText = "没有连接服务器"; loaded = true; return }
-        do {
-            let r: Feed = try await api.request(method, "/notes/tasks/feed")
-            url = r.url
-            errorText = nil
-        } catch {
-            errorText = error.localizedDescription
-        }
-        loaded = true
+extension NotesStore {
+    /// 打开待办所在的笔记前调用：光标放到那一行
+    func prepareOpen(_ t: NoteTodo.Task) {
+        let lines = read(t.path).components(separatedBy: "\n")
+        let line = t.line < lines.count && lines[t.line].hasPrefix(t.raw) ? t.line : (lines.firstIndex { $0.hasPrefix(t.raw) } ?? 0)
+        pendingOffset[t.path] = lines.prefix(line).reduce(0) { $0 + ($1 as NSString).length + 1 }
     }
 }
 

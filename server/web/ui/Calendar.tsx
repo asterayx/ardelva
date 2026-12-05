@@ -1,5 +1,9 @@
-// 日历页：服务器同步的各个日历合在一起看（周 / 日），点空白处新建，点事件查看、修改、回复邀请；右上角齿轮进设置
+// 日历页：服务器同步的各个日历合在一起看（周 / 日），点空白处新建，点事件查看、修改、回复邀请；右上角齿轮进设置。
+// 笔记里有到期日、没完成的待办也显示在「全天」一栏（可以直接勾掉，点文字打开所在笔记）。
 import { EventMeetingLinks } from "./notes/Meeting";
+import { navigate } from "wouter/use-browser-location";
+import { useTodoSync, useTodos, type TaskItem } from "../lib/todo";
+import { setPendingLine } from "./notes/Templates";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, Plus, RefreshCw, Settings2, Trash2, MapPin, Users, Repeat, Bot, ExternalLink } from "lucide-react";
 import {
@@ -57,6 +61,9 @@ export function CalendarPage({ menu }: { menu: ReactNode }) {
   const calById = useMemo(() => new Map(calendars.map((c) => [c.id, c])), [calendars]);
   const accounts = setup?.accounts ?? [];
   const shown = events.filter((e) => calById.get(e.calendar)?.enabled !== false && e.status !== "CANCELLED");
+  const { tasks, today: todayStr } = useTodoSync();
+  const fromStr = ymd(from), toStr = ymd(to);
+  const dues = useMemo(() => tasks.filter((t) => t.due && !t.done && !t.cancelled && t.due >= fromStr && t.due < toStr), [tasks, fromStr, toStr]);
 
   const sync = async () => {
     setSyncing(true);
@@ -99,13 +106,14 @@ export function CalendarPage({ menu }: { menu: ReactNode }) {
         {error && <p className="error-text cal-msg">{error}</p>}
         {notice && <p className="cal-msg cal-notice" onClick={() => setNotice(null)}>{notice}</p>}
         {accountErrors.map((a) => <p key={a.id} className="error-text cal-msg">「{a.name}」同步出错：{a.error}</p>)}
-        {setup && !accounts.length ? (
+        {setup && !accounts.length && (
           <div className="cal-empty">
             <p>还没有连接日历。连接 iCloud、飞书或 Google 日历后，可以在这里统一查看和修改，助理也能帮你查空档、安排日程。</p>
             <button className="btn primary" onClick={() => setSettings(true)}>连接日历</button>
           </div>
-        ) : (
-          <Grid from={from} days={days} events={shown} calById={calById}
+        )}
+        {(!setup || accounts.length > 0 || dues.length > 0) && (
+          <Grid from={from} days={days} events={shown} calById={calById} dues={dues} today={todayStr}
             onOpen={(e) => setOpen(e)}
             onCreate={(start, end, allDay) => writable.length && setOpen({ new: true, start, end, allDay })} />
         )}
@@ -121,8 +129,25 @@ export function CalendarPage({ menu }: { menu: ReactNode }) {
 
 // MARK: 周 / 日网格
 
-function Grid({ from, days, events, calById, onOpen, onCreate }: {
-  from: number; days: number; events: CalEvent[]; calById: Map<string, CalCalendar>;
+/// 打开待办所在的笔记，光标放到那一行
+function openTask(t: TaskItem) {
+  setPendingLine(t.noteId, t.line);
+  navigate(`/notes/${t.noteId}`);
+}
+
+function DueChip({ t, today }: { t: TaskItem; today: string }) {
+  const toggle = useTodos((s) => s.toggle);
+  const text = t.text.replace(/!?\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2").replace(/!?\[\[([^\]]+)\]\]/g, "$1") || "（空）";
+  return (
+    <div className={`cal-chip cal-todo ${t.due! < today ? "late" : ""}`} title={`待办：${text}\n${t.path}`}>
+      <input type="checkbox" className="cm-task" checked={t.done} aria-label="完成" onChange={() => void toggle(t).catch(() => undefined)} />
+      <button onClick={() => openTask(t)}>{text}</button>
+    </div>
+  );
+}
+
+function Grid({ from, days, events, calById, dues, today: todayStr, onOpen, onCreate }: {
+  from: number; days: number; events: CalEvent[]; calById: Map<string, CalCalendar>; dues: TaskItem[]; today: string;
   onOpen: (e: CalEvent) => void; onCreate: (start: number, end: number, allDay?: boolean) => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
@@ -172,12 +197,14 @@ function Grid({ from, days, events, calById, onOpen, onCreate }: {
         <div className="cal-gutter">全天</div>
         {cols.map((d) => {
           const list = allDay.filter((e) => e.start < addDays(d, 1) && e.end > d);
+          const day = ymd(d);
           return (
             <div key={d} className="cal-allday-cell" onDoubleClick={(ev) => ev.target === ev.currentTarget && onCreate(d, addDays(d, 1), true)}>
               {list.map((e) => (
                 <button key={e.id} className={`cal-chip ${e.selfStatus === "DECLINED" ? "declined" : ""}`} style={{ "--c": colorOf(calById.get(e.calendar)) } as React.CSSProperties}
                   onClick={() => onOpen(e)} title={e.title}>{e.title || "（无标题）"}</button>
               ))}
+              {dues.filter((t) => t.due === day).map((t) => <DueChip key={`${t.noteId}:${t.line}`} t={t} today={todayStr} />)}
             </div>
           );
         })}

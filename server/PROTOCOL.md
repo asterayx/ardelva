@@ -243,7 +243,7 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 | `GET /api/notes/tasks` | `{ today, tasks: [待办] }`，全部笔记里没完成的待办（模板文件夹除外）；`?all=1` 也包括完成和取消的。每条：`noteId, path, rev, line`（从 0 开始）`, raw, status, done, cancelled, text, due, scheduled, start, doneDate, created, cancelledDate, priority, recurrence, blockId, tags` |
 | `POST /api/notes/tasks/toggle` | `{ id: 笔记 ID, line, raw }` 勾选 / 取消勾选（`raw` 是那一行原文，行号挪了按原文找，找不到返回 409），返回保存结果 |
 | `POST /api/notes/tasks/date` | `{ id, line, raw, field: "due"|"scheduled"|"start", value: "2026-12-10" 或 null }` 设置或去掉日期 |
-| `GET / POST / DELETE /api/notes/tasks/feed` | 日历订阅地址 `{ url }`：GET 查看（没生成为 null），POST 生成或重新生成（旧地址立即失效），DELETE 停用 |
+| `GET / POST / DELETE /api/notes/tasks/feed` | （旧功能，界面上已去掉，日历页直接显示到期日；已生成的地址照常可用）日历订阅地址 `{ url }`：GET 查看（没生成为 null），POST 生成或重新生成（旧地址立即失效），DELETE 停用 |
 | `GET /api/cal/<id>/<令牌>.ics` | 订阅地址本身，不需要登录（凭令牌）：有到期日、没完成的待办作为全天事件（iCalendar），UID 按笔记和描述生成，改到期日不会变成新事件 |
 
 日程块：笔记里的 ` ```calendar ` 代码块显示一段时间的日程（只读，数据实时来自日历，笔记里只存查询）。每行一个条件：时间 `today|tomorrow|yesterday|this week|next week|last week|this month|next month|next 3 days|2026-12-10|2026-12-10 to 2026-12-14`（也认 今天 / 明天 / 本周 / 下周 / 本月 / 未来 3 天，`至` `到` `~`；没写就是今天，最多 62 天，周一开始），`calendar includes 工作`（日历名，多行是「或」）、`title includes 评审`（标题或地点）、`hide all-day`、`hide declined`、`limit 10`。网页查服务器同步的日历（`GET /api/calendar/events`），iPhone 阅读模式查手机上的日历。日记模板里是 ` ```calendar\n{{date}}\n``` `（新建日记时换成那天的日期）。规则见 `src/notes/calquery.ts`，用例 `test/fixtures/note-calquery.json`（iOS 对照同一组）。用户没改过的旧版默认日记模板会自动升级成带日程块的（服务器和 iPhone 本机模式各做一次，改过的不动）。

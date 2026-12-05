@@ -31,7 +31,7 @@ struct NotesHomeView: View {
                     }
                 }
         }
-        .onChange(of: notes.openPath) {
+        .onChange(of: notes.openPath, initial: true) {
             if let p = notes.openPath { path = [.note(p)]; notes.openPath = nil }
         }
         // 笔记变了：重排待办的到期提醒（没打开提醒时什么都不做）

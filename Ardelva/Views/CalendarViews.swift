@@ -6,6 +6,7 @@ import EventKitUI
 // 查看、回复邀请、编辑都用系统自带的界面（EKEventViewController / EKEventEditViewController），
 // 规则（邀请只能回复、重复事件选这一次还是以后所有）由系统处理。
 // 服务器那边同步的日历（给网页和助理用）在网页的「日历」里设置。
+// 笔记里有到期日、没完成的待办也列在当天（可以直接勾掉，点一下打开所在笔记）。
 
 @MainActor @Observable
 final class CalendarAgendaModel {
@@ -51,6 +52,18 @@ final class CalendarAgendaModel {
 struct CalendarAgendaView: View {
     @State private var model = CalendarAgendaModel()
     @State private var sheet: CalendarSheet?
+    @Environment(NotesStore.self) private var notes
+    @Environment(AppStore.self) private var store
+    @State private var editingDue: NoteTodo.Task?
+    @State private var errorText: String?
+
+    /// 这一天到期、没完成的待办
+    private var dues: [NoteTodo.Task] {
+        let day = NoteTodo.today(model.day)
+        return notes.allTasks(excluding: NoteTemplates.settings(store.settings).templateFolder)
+            .filter { !$0.done && !$0.cancelled && $0.due == day }
+            .sorted(by: NoteTodo.compare)
+    }
 
     enum CalendarSheet: Identifiable {
         case view(EKEvent)
@@ -86,6 +99,14 @@ struct CalendarAgendaView: View {
             }
         }
         .task { await model.start() }
+        .sheet(item: $editingDue) { t in
+            TaskDateSheet(title: "到期日期", date: t.due, canClear: true) { v in
+                act { try notes.setTaskDate(t, .due, v) }
+            }
+        }
+        .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: { Text(errorText ?? "") }
         .sheet(item: $sheet, onDismiss: { model.reload() }) { s in
             switch s {
             case .view(let e):
@@ -101,12 +122,23 @@ struct CalendarAgendaView: View {
             WeekStrip(selected: model.day) { model.select($0) }
             Divider()
             List {
-                if model.events.isEmpty {
+                let dues = self.dues
+                if model.events.isEmpty && dues.isEmpty {
                     Text("这一天没有日程").appFont(.subheadline).foregroundStyle(.secondary)
                 }
                 ForEach(model.events, id: \.self) { e in
                     Button { sheet = .view(e) } label: { EventRow(event: e, day: model.day) }
                         .buttonStyle(.plain)
+                }
+                if !dues.isEmpty {
+                    Section("待办到期") {
+                        ForEach(dues) { t in
+                            TodoRow(task: t, today: NoteTodo.today(),
+                                    onToggle: { act { try notes.toggleTask(t) } },
+                                    onDate: { editingDue = t },
+                                    onOpen: { openTask(t) })
+                        }
+                    }
                 }
             }
             .listStyle(.plain)
@@ -118,6 +150,17 @@ struct CalendarAgendaView: View {
             let step = g.translation.width < 0 ? 1 : -1
             if let d = Calendar.current.date(byAdding: .day, value: step, to: model.day) { model.select(d) }
         })
+    }
+
+    /// 到「笔记」标签页打开待办所在的笔记
+    private func openTask(_ t: NoteTodo.Task) {
+        notes.prepareOpen(t)
+        notes.openPath = t.path
+        store.selectedTab = .notes
+    }
+
+    private func act(_ f: () throws -> Void) {
+        do { try f() } catch { errorText = error.localizedDescription }
     }
 
     private var denied: some View {
