@@ -425,3 +425,8 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .tr-doc-head { display: flex; align-items: center; gap: 8px; padding: 10px 12px 10px 16px; border-bottom: 1px solid var(--hairline); font-size: 13.5px; }
 .tr-doc-head .n { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
 .tr-doc-body { flex: 1; margin: 0; padding: 12px 16px; max-height: 60vh; overflow-y: auto; white-space: pre-wrap; font: inherit; font-size: 13.5px; line-height: 1.6; color: var(--ink-2); }
+
+/* 触屏设备：输入框字号不小于 16px。iOS 聚焦小于 16px 的输入框时会自动放大页面，而且不会自己缩回来 */
+@media (pointer: coarse) {
+  input, textarea, select, .input, .textarea, .select, .composer textarea, .tr-input { font-size: 16px; }
+}

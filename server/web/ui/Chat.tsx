@@ -392,7 +392,12 @@ function Composer({ running, onSend, onStop }: { running: boolean; onSend: (text
     const sep = before && !/\s$/.test(before) && /[A-Za-z0-9]$/.test(before) && /^[A-Za-z0-9]/.test(t) ? " " : "";
     setText(before + sep + t + after);
     const pos = (before + sep + t).length;
-    requestAnimationFrame(() => { el?.focus(); el?.setSelectionRange(pos, pos); });
+    requestAnimationFrame(() => {
+      if (!el) return;
+      // 触屏设备上不主动弹出键盘，只把光标放好
+      if (!matchMedia("(pointer: coarse)").matches) el.focus();
+      el.setSelectionRange(pos, pos);
+    });
   };
 
   useLayoutEffect(() => {
@@ -400,7 +405,8 @@ function Composer({ running, onSend, onStop }: { running: boolean; onSend: (text
     el.style.height = "auto";
     el.style.height = Math.min(el.scrollHeight, 240) + "px";
   }, [text]);
-  useEffect(() => { ta.current?.focus(); }, []);
+  // 有键盘的设备打开就能打字；触屏设备不自动聚焦，否则一打开就弹出键盘
+  useEffect(() => { if (!matchMedia("(pointer: coarse)").matches) ta.current?.focus(); }, []);
 
   const add = (files: File[]) => {
     for (const f of files) {
