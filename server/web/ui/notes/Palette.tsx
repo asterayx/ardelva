@@ -4,17 +4,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { FilePlus, FileText, Search } from "lucide-react";
 import { baseName, type NoteMeta } from "../../lib/notes";
 
-const RECENT_KEY = "ardelva.notes.recent";
-
-/// 最近打开的笔记 id（最新的在前）
-export function recentNotes(): string[] {
-  try { return JSON.parse(localStorage.getItem(RECENT_KEY) ?? "[]") as string[]; } catch { return []; }
-}
-
-export function touchRecent(id: string) {
-  const list = [id, ...recentNotes().filter((x) => x !== id)].slice(0, 50);
-  localStorage.setItem(RECENT_KEY, JSON.stringify(list));
-}
+export { recentNotes, touchRecent } from "../../lib/recent";
+import { recentNotes } from "../../lib/recent";
 
 /// 模糊匹配打分：连续命中、命中开头、命中词首分高；没命中返回 -1。空格分开的每个词都要命中
 export function fuzzyScore(query: string, text: string): number {

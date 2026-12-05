@@ -240,7 +240,9 @@ table.plain .num { text-align: right; }
 .chat-inner { max-width: 760px; margin: 0 auto; padding: 12px 24px 32px; display: flex; flex-direction: column; gap: 22px; }
 .welcome { flex: 1; display: grid; place-items: center; text-align: center; color: var(--ink-3); padding: 12vh 24px 0; }
 .welcome img { width: 44px; height: 44px; opacity: 0.9; }
-.home-welcome p a { color: var(--accent); }
+.home-welcome p a { color: var(--accent); white-space: nowrap; }
+.home-welcome p { text-wrap: pretty; }
+.home-welcome .nowrap { white-space: nowrap; }
 .welcome h2 { font-family: var(--serif); font-weight: 600; color: var(--ink); font-size: 24px; margin: 14px 0 6px; }
 
 .msg-user { align-self: flex-end; max-width: min(82%, 600px); display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }

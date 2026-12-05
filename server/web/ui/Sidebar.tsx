@@ -1,20 +1,23 @@
-// 侧栏：上面是主要去处（首页 = 对话式的今日手帐、笔记、日历、对话），中间是最近几个对话，下面是工具和设置。
-// 问答的结论落在页面里，对话本身只是历史索引：全部对话在「对话」页。
-import { useMemo } from "react";
+// 侧栏：上面是主要去处（首页 = 对话式的今日手帐、笔记、日历、对话），中间是最近打开的页面，下面是工具和设置。
+// 问答的结论落在页面里，对话本身只是历史索引：全部对话在「对话」页，首页和笔记旁边的对话跟着各自的页面。
+import { useEffect, useMemo } from "react";
 import { Link, useLocation } from "wouter";
 import { SquarePen, Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarDays, FileText, NotebookTabs, MessagesSquare } from "lucide-react";
 import { useStore } from "../lib/store";
-import { groupConversations } from "./Chats";
+import { useRecent } from "../lib/recent";
+import { useNotes } from "../lib/notes";
 import symbol from "../symbol.svg";
 
 const RECENT = 8;
 
 export function Sidebar({ open }: { open: boolean }) {
-  const conversations = useStore((s) => s.conversations);
-  const loaded = useStore((s) => s.listLoaded);
   const connection = useStore((s) => s.connection);
   const [location, navigate] = useLocation();
-  const groups = useMemo(() => groupConversations(conversations.slice(0, RECENT)), [conversations]);
+  const recentIds = useRecent((s) => s.ids);
+  const notes = useNotes((s) => s.notes);
+  const notesLoaded = useNotes((s) => s.loaded);
+  useEffect(() => { if (!useNotes.getState().loaded) void useNotes.getState().refresh(); }, []);
+  const recent = useMemo(() => recentIds.map((id) => notes[id]).filter((n) => n && !n.deleted).slice(0, RECENT), [recentIds, notes]);
 
 
   const main = [
@@ -44,14 +47,13 @@ export function Sidebar({ open }: { open: boolean }) {
         ))}
       </nav>
       <div className="conv-list">
-        <div className="conv-group">最近对话</div>
-        {loaded && conversations.length === 0 && <div className="empty">还没有对话</div>}
-        {groups.flatMap((g) => g.items).map((c) => (
-          <Link key={c.id} href={`/c/${c.id}`} className={`conv-item ${location === `/c/${c.id}` ? "active" : ""}`}>
-            <div className="conv-title">{c.run && <i className="live-dot" title="正在运行" />}{c.subject && <FileText size={12} className="conv-subject" aria-label="笔记里的对话" />}<span>{c.title || "新对话"}</span></div>
+        <div className="conv-group">最近打开</div>
+        {notesLoaded && recent.length === 0 && <div className="empty">打开过的页面会列在这里</div>}
+        {recent.map((n) => (
+          <Link key={n.id} href={`/notes/${n.id}`} className={`conv-item ${location === `/notes/${n.id}` ? "active" : ""}`} title={n.path}>
+            <div className="conv-title"><FileText size={12} className="conv-subject" aria-hidden /><span>{n.path.split("/").pop()!.replace(/\.md$/i, "")}</span></div>
           </Link>
         ))}
-        {conversations.length > RECENT && <Link href="/chats" className="conv-more">全部 {conversations.length} 个对话 →</Link>}
       </div>
       <nav className="sidebar-nav">
         {tools.map(({ href, label, icon: Icon }) => (

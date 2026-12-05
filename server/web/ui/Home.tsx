@@ -91,7 +91,7 @@ export function HomePage({ menu, fresh }: { menu: ReactNode; fresh?: boolean }) 
       <img src={symbol} alt="" />
       <h2>有什么可以帮你？</h2>
       {err ? <p className="error-text">打不开今日手帐：{err}</p>
-        : <p>说的每句话都会带上时间记进今天的手帐{note ? <>（<a href={`/notes/${note.id}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${note.id}`); }}>{title(note)}</a>）</> : ""}，<br />问题和要办的事交给助理。</p>}
+        : <p>说的每句话都会带上时间记进今天的手帐{note ? <span className="nowrap">（<a href={`/notes/${note.id}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${note.id}`); }}>{title(note)}</a>），</span> : "，"}<br />问题和要办的事交给助理。</p>}
     </div></div>
   );
 
