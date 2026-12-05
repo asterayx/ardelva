@@ -161,7 +161,7 @@ struct NotesFolderView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("新建笔记", systemImage: "square.and.pencil") { newNote() }
-                    Button("用模板新建…", systemImage: "doc.on.doc") { pickTemplate = true }
+                    Button("新建页面…（选类型）", systemImage: "doc.badge.plus") { pickTemplate = true }
                     Button("新建文件夹", systemImage: "folder.badge.plus") { prompt = NamePrompt(kind: .folder) }
                     Divider()
                     Button("浏览标签", systemImage: "number") { path.append(.tags(nil)) }
@@ -194,10 +194,7 @@ struct NotesFolderView: View {
             QuickOpenSheet { p in showQuickOpen = false; path.append(.note(p)) }
         }
         .sheet(isPresented: $pickTemplate) {
-            TemplatePickerSheet(title: "用模板新建") { t in
-                pickTemplate = false
-                prompt = NamePrompt(kind: .note(template: t))
-            }
+            NewPageSheet(parent: nil, initialFolder: folder) { p in path.append(.note(p)) }
         }
         .sheet(isPresented: $showSettings) { NoteSettingsSheet() }
         .sheet(isPresented: $showTrash) { NoteTrashSheet(onOpen: { p in path.append(.note(p)) }) }
@@ -320,6 +317,7 @@ struct NoteDetailView: View {
     @State private var crumbs: [String] = []
     @State private var showChildren = false
     @State private var newPage: NewPageInit?
+    @State private var showJots = false
     @State private var childCount = 0
     @Environment(AppStore.self) private var store
 
@@ -334,6 +332,8 @@ struct NoteDetailView: View {
         let id = UUID()
         let selection: String
         let text: String
+        var prompt: String? = nil
+        var output: String? = nil
     }
 
     private func openAgent() {
@@ -341,6 +341,13 @@ struct NoteDetailView: View {
         let ns = text as NSString
         let r = NSIntersectionRange(selection, NSRange(location: 0, length: ns.length))
         agent = AgentRequest(selection: reading || r.length == 0 ? "" : ns.substring(with: r), text: text)
+    }
+
+    /// 随手记的一条交给助理（转成页面 / 并入 / 写成博客）
+    private func jotAction(_ a: JotAction, _ item: String) {
+        save()
+        showJots = false
+        agent = AgentRequest(selection: item, text: text, prompt: a.prompt(item), output: "note")
     }
 
     struct AIRequest: Identifiable {
@@ -422,6 +429,9 @@ struct NoteDetailView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("大纲", systemImage: "list.bullet.indent") { save(); showOutline = true }
+                    if notes.cloudAPI != nil, !NoteJournal.items(text).isEmpty {
+                        Button("处理随手记", systemImage: "tray.full") { save(); showJots = true }
+                    }
                     Button(childCount > 0 ? "子页面（\(childCount)）" : "子页面", systemImage: "list.bullet.below.rectangle") { save(); showChildren = true }
                     Button("AI 编辑", systemImage: "sparkles") { reading = false; openAI(selection, nil) }
                     if MeetingStore.shared.meeting(forPath: path) == nil, MeetingStore.shared.api != nil {
@@ -450,12 +460,16 @@ struct NoteDetailView: View {
                 nav.append(.note(p))
             }
         }
+        .sheet(isPresented: $showJots) {
+            JotItemsSheet(items: NoteJournal.items(text), onAction: jotAction)
+                .presentationDetents([.medium, .large])
+        }
         .sheet(isPresented: $showChildren) {
             ChildPagesSheet(path: path) { p in showChildren = false; nav.append(.note(p)) }
                 .presentationDetents([.medium, .large])
         }
         .sheet(item: $agent) { a in
-            NoteAgentSheet(path: path, selection: a.selection, text: a.text)
+            NoteAgentSheet(path: path, selection: a.selection, text: a.text, initialPrompt: a.prompt, initialOutput: a.output)
                 .presentationDetents([.medium, .large])
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }

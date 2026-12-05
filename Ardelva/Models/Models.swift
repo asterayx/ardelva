@@ -125,6 +125,8 @@ struct MessageContext: Codable, Hashable {
     var files: [String]?
     /// home = 在首页（今日手帐）发的，消息已经记进了随手记
     var source: String?
+    /// 只在本机模式用：这类页面给助理的规矩（云端由服务器按页面类型加）
+    var localRules: String?
 
     /// 本机模式：没有服务器读笔记，只给模型一段说明（笔记本身作为附件随消息发送）
     var localInstruction: String? {
@@ -133,6 +135,7 @@ struct MessageContext: Codable, Hashable {
         }
         guard let note else { return nil }
         var out = "（用户正在看笔记「\(note.path)」，这条消息是在它旁边的助理面板里发的，附件里的同名文件就是这篇笔记现在的内容。说「这篇」「这里」时指的就是它。只在这里回答，不会改动笔记。）"
+        if let r = localRules, !r.isEmpty { out += "\n这类页面的规矩：\n\(r)" }
         if let sel = selection?.trimmingCharacters(in: .whitespacesAndNewlines), !sel.isEmpty {
             out += "\n用户选中了下面这段文字，问题多半是针对它的：\n<selection>\n\(sel.prefix(8000))\n</selection>"
         }

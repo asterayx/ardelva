@@ -378,6 +378,12 @@ final class NotesStore {
         return state.entries.first { NotePaths.key($0.value.path) == k }?.key
     }
 
+    /// 对话关联的笔记现在在哪：先按服务器 id 找（改过名也能找到），再按路径
+    func localPath(for subject: ConversationSubject) -> String? {
+        if let e = state.entries[subject.id], exists(e.path) { return e.path }
+        return exists(subject.path) ? subject.path : nil
+    }
+
     /// 已登录云端时的接口（回收站、历史版本用）
     var cloudAPI: CloudAPI? { cloud?.isActive == true ? cloud?.api : nil }
 

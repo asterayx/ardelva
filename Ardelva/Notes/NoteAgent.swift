@@ -10,8 +10,12 @@ struct NoteAgentSheet: View {
     let path: String
     /// 打开时编辑器里选中的文字（没有为空）
     let selection: String
-    /// 笔记当前内容（找引用的附件）
+    /// 笔记当前内容（找引用的附件、判断页面类型）
     let text: String
+    /// 打开后马上发出的话（随手记的「转成页面」等）
+    var initialPrompt: String? = nil
+    /// 结果放哪（nil = 按页面类型的默认）
+    var initialOutput: String? = nil
     @Environment(AppStore.self) private var store
     @Environment(AgentRunner.self) private var runner
     @Environment(NotesStore.self) private var notes
@@ -22,6 +26,8 @@ struct NoteAgentSheet: View {
     @State private var output = "answer"
     @State private var picked: Set<String> = []
     @State private var errorText: String?
+    @State private var pageType: NotePageType?
+    @State private var sentInitial = false
 
     private var cloudMode: Bool { notes.cloudAPI != nil }
     /// 关联对话用的 id：云端是服务器的笔记 id（和网页同一个），本机用路径
@@ -47,9 +53,10 @@ struct NoteAgentSheet: View {
             ChatView(conversationID: convID, host: ChatHost(
                 title: "助理 · \(name)",
                 welcomeTitle: isFile ? "关于这个文件" : "关于这篇",
-                welcomeText: cloudMode
+                welcomeText: (cloudMode
                     ? "助理看得到这篇笔记\(selection.isEmpty ? "" : "和你选中的文字")，可以回答问题、写进这篇或存成新笔记（改动前会请你确认）。"
-                    : "助理看得到这篇笔记\(selection.isEmpty ? "" : "和你选中的文字")，可以回答问题。（本机模式不会改动笔记）",
+                    : "助理看得到这篇笔记\(selection.isEmpty ? "" : "和你选中的文字")，可以回答问题。（本机模式不会改动笔记）")
+                    + (pageType?.type.isEmpty == false ? "\n这是一篇「\(pageType!.type)」，上面有这类页面的快捷指令。" : ""),
                 placeholder: isFile ? "问这个文件…" : "问这篇笔记…",
                 accessory: AnyView(accessory),
                 onSend: send))
@@ -75,6 +82,13 @@ struct NoteAgentSheet: View {
         .onAppear {
             if let c = related.first { convID = c.id }
             if isFile { picked = [path] }
+            let t = notes.pageType(of: path, content: text, NoteTemplates.settings(store.settings))
+            pageType = t
+            output = initialOutput ?? (cloudMode && !isFile ? t.output : "answer")
+            if let p = initialPrompt, !sentInitial {
+                sentInitial = true
+                send(p, [], nil)
+            }
         }
     }
 
@@ -89,6 +103,16 @@ struct NoteAgentSheet: View {
     private var accessory: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
+                ForEach(pageType?.actions ?? [], id: \.self) { a in
+                    Button { send(a, [], nil) } label: {
+                        Label(a, systemImage: "bolt").lineLimit(1).appFont(.caption)
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .foregroundStyle(Color.accentColor)
+                            .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 0.5))
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(runner.isBusy(in: convID))
+                }
                 if !selection.isEmpty && withSelection {
                     chip("选中：\(Self.short(selection))", system: "text.cursor", on: true) { withSelection = false }
                 }
@@ -144,6 +168,7 @@ struct NoteAgentSheet: View {
         Task {
             var atts = attachments
             var ctx = MessageContext(note: ref, selection: sel, output: cloudMode && !isFile ? output : "answer")
+            if !cloudMode, let r = pageType?.rules, !r.isEmpty { ctx.localRules = r }
             if cloudMode {
                 // 云端：服务器按 id 读笔记附件
                 let ids = chosen.compactMap { notes.serverId(for: $0.path) }

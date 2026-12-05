@@ -75,6 +75,9 @@ private struct ConversationRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if conversation.subject != nil {
+                    Image(systemName: "doc.text").font(.caption).foregroundStyle(Theme.tertiaryInk)
+                }
                 Text(conversation.title)
                     .appFont(.body, weight: .medium)
                     .foregroundStyle(Theme.ink)
@@ -119,6 +122,7 @@ struct ChatHost {
 struct ChatView: View {
     let conversationID: UUID
     var host: ChatHost?
+    @Environment(NotesStore.self) private var notes
 
     init(conversationID: UUID, host: ChatHost? = nil) {
         self.conversationID = conversationID
@@ -204,6 +208,13 @@ struct ChatView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { tts.stop() } label: { Image(systemName: "speaker.slash") }
                         .accessibilityLabel("停止朗读")
+                }
+            }
+            // 在笔记旁边开始的对话：回到那篇笔记
+            if host == nil, let sub = conversation?.subject, let p = notes.localPath(for: sub) {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { notes.openPath = p; store.selectedTab = .notes } label: { Image(systemName: "doc.text") }
+                        .accessibilityLabel("打开「\(NotePaths.baseName(p))」")
                 }
             }
             ToolbarItem(placement: .topBarTrailing) { providerMenu }
