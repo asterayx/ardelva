@@ -92,7 +92,7 @@ export class UserAgent extends DurableObject<Env> {
       pickDevice: (tool, origin) => this.pickDevice(tool, origin),
       push: (convId, kind, title, body, deviceId) => { this.ctx.waitUntil(this.push(convId, kind, title, body, deviceId)); },
       schedule: () => this.schedule(),
-      extraTools: () => [...this.tasks.tools(), ...this.notes.tools(), ...this.calendar.tools()],
+      extraTools: () => [...this.tasks.tools(), ...this.notes.tools(), ...this.calendar.tools(), ...this.mail.tools()],
       finished: (run, status, lastText) => {
         if (run.trigger !== "scheduled") return;
         const t = this.tasks.finished(run.convId, status);
@@ -164,6 +164,7 @@ export class UserAgent extends DurableObject<Env> {
       setSecret: async (k, v) => { this.store.setSecretRaw(k, v ? await this.box.seal(v) : null); },
       complete: (system, user, signal) => complete(this.assistDeps(), { system, user, label: "邮件", effort: "low" }, () => undefined, signal),
       changed: () => this.emit({ type: "mail_changed" }, false),
+      notify: (title, body, notePath) => { this.ctx.waitUntil(this.pushNote(title, body, notePath)); },
       google: this.google,
     });
     this.mail.init();
@@ -248,6 +249,18 @@ export class UserAgent extends DurableObject<Env> {
     for (const d of targets) {
       try {
         const ok = await sendPush(cfg, d, title, body, { convId, kind });
+        if (!ok) this.store.removeDevice(d.token);
+      } catch (e) { console.error("push failed", e); }
+    }
+  }
+
+  /// 推送一条和笔记有关的通知（紧急邮件）：所有登记了推送的设备，点开打开那篇笔记
+  private async pushNote(title: string, body: string, notePath: string) {
+    const cfg = { key: this.env.APNS_KEY, keyId: this.env.APNS_KEY_ID, teamId: this.env.APNS_TEAM_ID, topic: this.env.APNS_TOPIC };
+    if (!cfg.key) return;
+    for (const d of this.store.devices()) {
+      try {
+        const ok = await sendPush(cfg, d, title, body, { kind: "note", notePath });
         if (!ok) this.store.removeDevice(d.token);
       } catch (e) { console.error("push failed", e); }
     }

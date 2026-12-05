@@ -29,7 +29,7 @@ struct ArdelvaApp: App {
         n.cloud = c
         c.notes = n
         _notes = State(initialValue: n)
-        CloudPush.shared.attach(store: s, cloud: c)
+        CloudPush.shared.attach(store: s, cloud: c, notes: n)
         _store = State(initialValue: s)
         _memory = State(initialValue: m)
         _runner = State(initialValue: r)
@@ -123,8 +123,12 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
     func userNotificationCenter(_ center: UNUserNotificationCenter,
                                 didReceive response: UNNotificationResponse) async {
-        // 云端推送带 convId：打开那个对话
+        // 云端推送带 convId：打开那个对话；带 notePath（紧急邮件）：打开那篇笔记
         let info = response.notification.request.content.userInfo
+        if let path = info["notePath"] as? String {
+            await MainActor.run { CloudPush.shared.openNote(path) }
+            return
+        }
         guard let s = info["convId"] as? String, let id = UUID(uuidString: s) else { return }
         await MainActor.run { CloudPush.shared.open(id) }
     }

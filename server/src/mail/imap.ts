@@ -97,10 +97,34 @@ export class ImapClient {
   /// 只读打开文件夹，返回 UIDVALIDITY、UIDNEXT、邮件数
   async examine(box = "INBOX"): Promise<{ uidValidity: number; uidNext: number | null; exists: number }> {
     const r = await this.command(`EXAMINE ${quote(box)}`);
-    if (!r.ok) throw new ImapError(`打不开收件箱：${r.text}`);
+    if (!r.ok) throw new ImapError(`打不开${box === "INBOX" ? "收件箱" : `文件夹 ${decodeMUtf7(box)}`}：${r.text}`);
     const all = r.untagged.join("\n") + "\n" + r.text;
     const num = (re: RegExp) => { const m = re.exec(all); return m ? Number(m[1]) : null; };
     return { uidValidity: num(/UIDVALIDITY (\d+)/i) ?? 0, uidNext: num(/UIDNEXT (\d+)/i), exists: num(/\* (\d+) EXISTS/i) ?? 0 };
+  }
+
+  /// 所有文件夹：名字（服务器上的原样，中文是 modified UTF-7）和属性（\Sent 等）
+  async list(): Promise<{ name: string; flags: string[] }[]> {
+    const r = await this.command('LIST "" "*"');
+    if (!r.ok) throw new ImapError(`列文件夹失败：${r.text}`);
+    const out: { name: string; flags: string[] }[] = [];
+    for (const u of r.untagged) {
+      const m = /^\* LIST /i.exec(u);
+      if (!m) continue;
+      const t = parseTokens(u.slice(m[0].length));
+      if (t.length < 3) continue;
+      out.push({ name: String(t[2] ?? ""), flags: Array.isArray(t[0]) ? t[0].map(String) : [] });
+    }
+    return out;
+  }
+
+  /// 「已发送」文件夹：先看 \Sent 属性（RFC 6154），再按常见名字找
+  async sentFolder(): Promise<string | null> {
+    const boxes = await this.list().catch(() => []);
+    const special = boxes.find((b) => b.flags.some((f) => f.toLowerCase() === "\\sent"));
+    if (special) return special.name;
+    const names = /^(sent|sent messages|sent items|sent mail|已发送|已发送邮件|已发邮件)$/i;
+    return boxes.find((b) => names.test(decodeMUtf7(b.name).split(/[/.]/).pop() ?? ""))?.name ?? null;
   }
 
   /// UID SEARCH；返回从小到大的 UID
@@ -267,4 +291,18 @@ const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "
 export function imapDate(ms: number): string {
   const d = new Date(ms);
   return `${d.getUTCDate()}-${MONTHS[d.getUTCMonth()]}-${d.getUTCFullYear()}`;
+}
+
+/// 文件夹名的 modified UTF-7（RFC 3501）：&...- 里是 UTF-16 的 base64（/ 写成 ,），&- 是 &
+export function decodeMUtf7(s: string): string {
+  return s.replace(/&([^-]*)-/g, (_, b: string) => {
+    if (!b) return "&";
+    let x = b.replace(/,/g, "/");
+    while (x.length % 4) x += "=";
+    let bin: string;
+    try { bin = atob(x); } catch { return `&${b}-`; }
+    let out = "";
+    for (let i = 0; i + 1 < bin.length; i += 2) out += String.fromCharCode((bin.charCodeAt(i) << 8) | bin.charCodeAt(i + 1));
+    return out;
+  });
 }

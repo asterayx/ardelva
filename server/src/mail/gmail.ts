@@ -21,6 +21,8 @@ export interface GmailMessage {
   threadId: string;
   labelIds?: string[];
   internalDate?: string;
+  /// Gmail 给的正文开头一小段
+  snippet?: string;
   payload?: GmailPart;
 }
 
@@ -55,6 +57,12 @@ export class GmailClient {
       page = j.nextPageToken;
     } while (page && out.length < max);
     return out;
+  }
+
+  /// 只要头部（判断回复用）
+  async metadata(id: string): Promise<GmailMessage> {
+    const h = ["Message-ID", "In-Reply-To", "References", "Date", "Subject", "From", "To"].map((x) => `metadataHeaders=${x}`).join("&");
+    return this.get(`/messages/${encodeURIComponent(id)}?format=metadata&${h}`);
   }
 
   async message(id: string): Promise<GmailMessage> {

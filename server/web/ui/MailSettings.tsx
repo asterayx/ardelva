@@ -114,6 +114,10 @@ export function MailSection() {
                 <Toggle checked={s.prefs.enabled} onChange={(v) => void act(() => MailAPI.setPrefs({ enabled: v }))} />
               </div>
               <div className="cal-pref-row">
+                <span>紧急邮件推送到手机<small>安全事件和高优先级的邮件，推送到登录了云端模式的 iPhone，点开看详情</small></span>
+                <Toggle checked={s.prefs.push} onChange={(v) => void act(() => MailAPI.setPrefs({ push: v }))} />
+              </div>
+              <div className="cal-pref-row">
                 <span>每天最多分析<small>交给模型的邮件数，群发和通知不算</small></span>
                 <select className="select" value={s.prefs.dailyLimit} onChange={(e) => void act(() => MailAPI.setPrefs({ dailyLimit: Number(e.target.value) }))}>
                   {[50, 100, 200, 500, 1000].map((n) => <option key={n} value={n}>{n} 封</option>)}

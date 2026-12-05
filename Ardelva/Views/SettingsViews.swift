@@ -26,6 +26,9 @@ struct SettingsView: View {
                     NavigationLink { ScheduledTasksView() } label: {
                         Label("定时任务", systemImage: "alarm")
                     }
+                    NavigationLink { MailSettingsView() } label: {
+                        Label("邮件", systemImage: "envelope")
+                    }
                     NavigationLink { RunStatsView() } label: {
                         Label("运行统计", systemImage: "chart.bar")
                     }

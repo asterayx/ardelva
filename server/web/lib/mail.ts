@@ -9,7 +9,7 @@ export interface MailAccount {
   auth: "password" | "google";
   error: string | null; checkedAt: number | null;
 }
-export interface MailPrefs { enabled: boolean; instructions: string; dailyLimit: number; folder: string }
+export interface MailPrefs { enabled: boolean; instructions: string; dailyLimit: number; folder: string; push: boolean }
 export interface MailLogItem {
   id: string; account: string; at: number; from: string; subject: string;
   /// todo / followup / ignored / limit / failed

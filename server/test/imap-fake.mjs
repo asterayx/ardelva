@@ -1,11 +1,11 @@
 // 模拟 IMAP 服务器（测试用）：LOGIN / AUTHENTICATE PLAIN、ID、EXAMINE、UID SEARCH（SINCE、UID 范围、Gmail 的 X-GM-RAW 分类）、
-// UID FETCH（BODY.PEEK[]<0.n>、FLAGS、INTERNALDATE、X-GM-THRID）、LOGOUT。
+// UID FETCH（BODY.PEEK[]<0.n>、FLAGS、INTERNALDATE、X-GM-THRID）、LIST（收件箱 + 已发送）、LOGOUT。
 // 单元测试用 fakeConnector（内存里的流），私有化部署端到端测试用 startImapServer（真的 TCP 端口）。
 import net from "node:net";
 
 /**
  * @typedef {{ uid: number, raw: string, date?: number, thrid?: string, category?: string }} FakeMessage
- * @typedef {{ users: Record<string, string>, messages: FakeMessage[], uidValidity?: number, gmail?: boolean, log?: string[] }} FakeMailbox
+ * @typedef {{ users: Record<string, string>, messages: FakeMessage[], sent?: FakeMessage[], sentName?: string, sentFlag?: boolean, uidValidity?: number, gmail?: boolean, log?: string[] }} FakeMailbox
  */
 
 const MONTHS = { jan: 0, feb: 1, mar: 2, apr: 3, may: 4, jun: 5, jul: 6, aug: 7, sep: 8, oct: 9, nov: 10, dec: 11 };
@@ -15,6 +15,9 @@ export function imapSession(box, send) {
   let buf = Buffer.alloc(0);
   let authed = false;
   let pendingAuth = null;
+  // 当前打开的文件夹
+  let msgs = box.messages;
+  const sentName = box.sentName ?? "Sent Messages";
   const caps = () => `IMAP4rev1 ID AUTH=PLAIN${box.gmail ? " X-GM-EXT-1" : ""}`;
   const out = (s) => send(Buffer.isBuffer(s) ? s : Buffer.from(s, "utf8"));
   out(`* OK [CAPABILITY ${caps()}] fake ready\r\n`);
@@ -24,9 +27,9 @@ export function imapSession(box, send) {
     for (const part of spec.split(",")) {
       const [a, b] = part.split(":");
       const lo = a === "*" ? max : Number(a), hi = b === undefined ? lo : b === "*" ? max : Number(b);
-      for (const m of box.messages) if (m.uid >= Math.min(lo, hi) && m.uid <= Math.max(lo, hi)) all.add(m.uid);
+      for (const m of msgs) if (m.uid >= Math.min(lo, hi) && m.uid <= Math.max(lo, hi)) all.add(m.uid);
       // RFC 3501：n:* 在 n 大于最大 UID 时也返回最后一封
-      if (b === "*" && !box.messages.some((m) => m.uid >= lo) && box.messages.length) all.add(max);
+      if (b === "*" && !msgs.some((m) => m.uid >= lo) && msgs.length) all.add(max);
     }
     return all;
   };
@@ -44,7 +47,7 @@ export function imapSession(box, send) {
     if (!m) return;
     const [, tag, rest] = m;
     const cmd = rest.split(" ")[0].toUpperCase();
-    const max = Math.max(0, ...box.messages.map((x) => x.uid));
+    const max = Math.max(0, ...msgs.map((x) => x.uid));
     if (cmd === "CAPABILITY") { out(`* CAPABILITY ${caps()}\r\n${tag} OK done\r\n`); return; }
     if (cmd === "NOOP") { out(`${tag} OK\r\n`); return; }
     if (cmd === "LOGOUT") { out(`* BYE bye\r\n${tag} OK\r\n`); return "close"; }
@@ -57,18 +60,28 @@ export function imapSession(box, send) {
     if (cmd === "AUTHENTICATE") { pendingAuth = tag; out("+ \r\n"); return; }
     if (!authed) { out(`${tag} BAD not authenticated\r\n`); return; }
     if (cmd === "ID") { out(`* ID ("name" "fake")\r\n${tag} OK\r\n`); return; }
+    if (cmd === "LIST") {
+      const q = (n) => `"${n.replace(/"/g, '\\"')}"`;
+      out(`* LIST (\\HasNoChildren) "/" "INBOX"\r\n* LIST (\\HasNoChildren${box.sentFlag === false ? "" : " \\Sent"}) "/" ${q(sentName)}\r\n* LIST (\\HasNoChildren \\Trash) "/" "Trash"\r\n${tag} OK done\r\n`);
+      return;
+    }
     if (cmd === "EXAMINE" || cmd === "SELECT") {
-      out(`* ${box.messages.length} EXISTS\r\n* 0 RECENT\r\n* OK [UIDVALIDITY ${box.uidValidity ?? 1}] ok\r\n* OK [UIDNEXT ${max + 1}] ok\r\n${tag} OK [READ-ONLY] done\r\n`);
+      const name = (/^\S+ "?(.*?)"?$/.exec(rest) ?? [])[1] ?? "INBOX";
+      if (name.toUpperCase() === "INBOX") msgs = box.messages;
+      else if (name === sentName) msgs = box.sent ?? [];
+      else { out(`${tag} NO no such mailbox\r\n`); return; }
+      const max = Math.max(0, ...msgs.map((x) => x.uid));
+      out(`* ${msgs.length} EXISTS\r\n* 0 RECENT\r\n* OK [UIDVALIDITY ${box.uidValidity ?? 1}] ok\r\n* OK [UIDNEXT ${max + 1}] ok\r\n${tag} OK [READ-ONLY] done\r\n`);
       return;
     }
     const s = /^UID SEARCH (.*)$/i.exec(rest);
     if (s) {
-      let set = new Set(box.messages.map((x) => x.uid));
+      let set = new Set(msgs.map((x) => x.uid));
       const crit = s[1];
       const since = /SINCE (\d+)-(\w+)-(\d+)/i.exec(crit);
       if (since) {
         const t = Date.UTC(Number(since[3]), MONTHS[since[2].toLowerCase()], Number(since[1]));
-        set = new Set([...set].filter((u) => (box.messages.find((x) => x.uid === u).date ?? Date.now()) >= t));
+        set = new Set([...set].filter((u) => (msgs.find((x) => x.uid === u).date ?? Date.now()) >= t));
       }
       const range = /UID (\S+)/i.exec(crit);
       if (range) { const r = uidSet(range[1], max); set = new Set([...set].filter((u) => r.has(u))); }
@@ -76,7 +89,7 @@ export function imapSession(box, send) {
       if (raw) {
         if (!box.gmail) { out(`${tag} BAD unknown\r\n`); return; }
         const cats = [...raw[1].matchAll(/category:(\w+)/g)].map((x) => x[1]);
-        set = new Set([...set].filter((u) => cats.includes(box.messages.find((x) => x.uid === u).category ?? "")));
+        set = new Set([...set].filter((u) => cats.includes(msgs.find((x) => x.uid === u).category ?? "")));
       }
       out(`* SEARCH${[...set].sort((a, b) => a - b).map((u) => " " + u).join("")}\r\n${tag} OK done\r\n`);
       return;
@@ -85,7 +98,7 @@ export function imapSession(box, send) {
     if (f) {
       const set = uidSet(f[1], max);
       const limit = /BODY\.PEEK\[\]<0\.(\d+)>/i.exec(f[2]);
-      box.messages.forEach((msg, i) => {
+      msgs.forEach((msg, i) => {
         if (!set.has(msg.uid)) return;
         let body = Buffer.from(msg.raw.replace(/\r?\n/g, "\r\n"), "utf8");
         if (limit) body = body.subarray(0, Number(limit[1]));

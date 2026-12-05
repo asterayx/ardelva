@@ -9,17 +9,24 @@ final class CloudPush {
 
     weak var store: AppStore?
     weak var cloud: CloudSession?
+    weak var notes: NotesStore?
     /// APNs 设备令牌（十六进制）
     private(set) var deviceToken: String?
     /// 冷启动时点开的推送，等 store 就绪后再打开
     private var pendingOpen: UUID?
+    private var pendingNote: String?
 
-    func attach(store: AppStore, cloud: CloudSession) {
+    func attach(store: AppStore, cloud: CloudSession, notes: NotesStore) {
         self.store = store
         self.cloud = cloud
+        self.notes = notes
         if let id = pendingOpen {
             pendingOpen = nil
             open(id)
+        }
+        if let p = pendingNote {
+            pendingNote = nil
+            openNote(p)
         }
     }
 
@@ -57,5 +64,16 @@ final class CloudPush {
         }
         store.selectedTab = .chats
         store.openConversationID = convID
+    }
+
+    /// 点紧急邮件的推送：到「笔记」打开那篇详情（还没同步下来时先同步）
+    func openNote(_ path: String) {
+        guard let store, let notes else {
+            pendingNote = path
+            return
+        }
+        notes.scheduleSync(after: 0)
+        notes.openPath = path
+        store.selectedTab = .notes
     }
 }

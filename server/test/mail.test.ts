@@ -127,7 +127,8 @@ test("链接：Gmail 会话、Gmail 写回复、mailto", () => {
 
 // MARK: 整套流程
 
-type Box = { users: Record<string, string>; messages: { uid: number; raw: string; date?: number; thrid?: string; category?: string }[]; uidValidity?: number; gmail?: boolean; log?: string[] };
+type FakeMsg = { uid: number; raw: string; date?: number; thrid?: string; category?: string };
+type Box = { users: Record<string, string>; messages: FakeMsg[]; sent?: FakeMsg[]; sentName?: string; sentFlag?: boolean; uidValidity?: number; gmail?: boolean; log?: string[] };
 
 const NOW = Date.UTC(2026, 11, 7, 2, 0); // 北京时间 12 月 7 日（周一）10:00
 const HOUR = 3600_000;
@@ -344,7 +345,8 @@ function fakeGmail() {
     const p = u.pathname.replace("/gmail/v1/users/me", "");
     if (p === "/messages") {
       const after = Number(/after:(\d+)/.exec(u.searchParams.get("q") ?? "")?.[1] ?? 0) * 1000;
-      const list = [...msgs.values()].filter((m) => Number(m.internalDate) > after).sort((a, b) => Number(b.internalDate) - Number(a.internalDate));
+      const label = /in:sent/.test(u.searchParams.get("q") ?? "") ? "SENT" : "INBOX";
+      const list = [...msgs.values()].filter((m) => Number(m.internalDate) > after && m.labelIds?.includes(label)).sort((a, b) => Number(b.internalDate) - Number(a.internalDate));
       return Response.json(list.length ? { messages: list.map((m) => ({ id: m.id, threadId: m.threadId })) } : { resultSizeEstimate: 0 });
     }
     const m = msgs.get(decodeURIComponent(p.replace("/messages/", "")));
@@ -429,3 +431,145 @@ test("Google 账号连 Gmail：原来用应用专用密码连的同一个邮箱�
   assert.equal(r2.message, "没有邮件权限");
 });
 
+// MARK: 回复了就勾掉
+
+test("回复后：报价类待办自动勾掉、详情里记一笔；账单回了信不勾；按 In-Reply-To 认会话；中文名的已发送文件夹", async () => {
+  const box: Box = {
+    users: { "me@x.com": "pw" }, sentName: "&XfJT0ZAB-", sentFlag: false, sent: [],
+    messages: [
+      { uid: 1, date: NOW - HOUR, raw: makeMail({ from: "张三 <zhang@client.com>", to: "me@x.com", subject: "A 项目报价", body: "请报 50 套。", messageId: "<q1@client.com>", references: "<root@client.com>" }) },
+      { uid: 2, date: NOW - HOUR, raw: makeMail({ from: "noreply@power.com", to: "me@x.com", subject: "您的 12 月账单", body: "电费 320 元", messageId: "<b1@power>" }) },
+    ],
+  };
+  const { s, notes, setNow } = setup(box);
+  await s.addAccount({ preset: "other", host: "localhost", port: 1143, username: "me@x.com", password: "pw" });
+  await s.checkAll();
+  const todo0 = text(notes, "邮件/邮件待办.md");
+  assert.equal(todo0.split("\n").filter((l) => l.startsWith("- [ ]")).length, 2);
+
+  // 回复报价（只带 In-Reply-To）和账单，比来信晚
+  const later = "Mon, 07 Dec 2026 11:00:00 +0800";
+  box.sent!.push(
+    { uid: 1, date: NOW, raw: makeMail({ from: "me@x.com", to: "zhang@client.com", subject: "Re: A 项目报价", body: "收到", messageId: "<r1@x.com>", inReplyTo: "<q1@client.com>", date: later }) },
+    { uid: 2, date: NOW, raw: makeMail({ from: "me@x.com", to: "noreply@power.com", subject: "Re: 您的 12 月账单", body: "好的", messageId: "<r2@x.com>", inReplyTo: "<b1@power>", date: later }) },
+  );
+  setNow(NOW + 2 * HOUR);
+  await s.checkAll();
+  const todo = text(notes, "邮件/邮件待办.md");
+  assert.match(todo, /^- \[x\] 回复张三：A 项目报价 .*✅ 2026-12-07$/m);
+  assert.match(todo, /^- \[ \] 付 12 月电费 /m, "账单回了信也不勾");
+  assert.match(text(notes, "邮件/2026-12-05 张三 A 项目报价.md"), /> \[!done\] 已回复\n> 2026-12-07 11:00 回复了这封邮件，待办已自动勾掉。/);
+  assert.match(text(notes, "邮件/2026-12-05 noreply 您的 12 月账单.md"), /> 2026-12-07 11:00 回复了这封邮件。$/m);
+
+  // 同一封回复再检查一次：不重复记
+  box.sent!.push({ uid: 3, date: NOW, raw: makeMail({ from: "me@x.com", to: "zhang@client.com", subject: "Re: A 项目报价", body: "补充", messageId: "<r3@x.com>", inReplyTo: "<q1@client.com>", date: "Mon, 07 Dec 2026 12:00:00 +0800" }) });
+  await s.checkAll();
+  assert.equal(text(notes, "邮件/2026-12-05 张三 A 项目报价.md").match(/已回复/g)!.length, 1);
+});
+
+test("回复检查：回复早于来信不算；Gmail API 按会话 id 认回复", async () => {
+  const g = fakeGmail();
+  const { s, google, notes, setNow } = setup({ users: {}, messages: [] }, { fetcher: g.fetcher });
+  await connectGmail(google);
+  g.msgs.set("aa1", gmailMsg("aa1", { at: NOW - HOUR, from: "张三 <zhang@client.com>", subject: "A 项目报价", body: "请报 50 套。" }));
+  // 这封「回复」比来信早（之前的旧往来），不算
+  const old = gmailMsg("bb0", { threadId: "aa1", at: NOW - 2 * HOUR, from: "me@gmail.com", subject: "Re: A 项目报价", body: "旧" });
+  old.labelIds = ["SENT"];
+  g.msgs.set("bb0", old);
+  await s.checkAll();
+  assert.match(text(notes, "邮件/邮件待办.md"), /^- \[ \] 回复张三：A 项目报价/m);
+
+  const reply = gmailMsg("bb1", { threadId: "aa1", at: NOW + 10 * 60_000, from: "me@gmail.com", subject: "Re: A 项目报价", body: "收到" });
+  reply.labelIds = ["SENT"];
+  g.msgs.set("bb1", reply);
+  setNow(NOW + HOUR);
+  await s.checkAll();
+  assert.match(text(notes, "邮件/邮件待办.md"), /^- \[x\] 回复张三：A 项目报价/m);
+  assert.ok(g.calls.some((c) => c.url.includes("format=metadata")), "已发送只取头部");
+});
+
+
+// MARK: 紧急邮件推送
+
+test("紧急邮件推送：一天内的安全事件推送，点开打开详情；补看的旧邮件不推；可以关掉", async () => {
+  const pushes: { title: string; body: string; path: string }[] = [];
+  const box: Box = {
+    users: { "me@x.com": "pw" },
+    messages: [
+      { uid: 1, date: NOW - 2 * HOUR, raw: makeMail({ from: "安全中心 <security@bank.com>", to: "me@x.com", subject: "异常登录提醒", body: "您的账号在莫斯科登录。", messageId: "<s1@bank>", date: "Mon, 07 Dec 2026 08:00:00 +0800" }) },
+      { uid: 2, date: NOW - 2 * HOUR, raw: makeMail({ from: "安全中心 <security@bank.com>", to: "me@x.com", subject: "异常登录提醒（旧）", body: "上周的。", messageId: "<s0@bank>", date: "Mon, 30 Nov 2026 08:00:00 +0800" }) },
+    ],
+  };
+  const { s, setModel } = setup(box, { notify: (title, body, path) => pushes.push({ title, body, path }) });
+  setModel((user) => JSON.stringify([...user.matchAll(/<email i="(\d+)">/g)].map(([, i]) => ({
+    i: Number(i), track: true, category: "安全事件", priority: "high", title: "检查异常登录", due: null, summary: "账号在莫斯科登录，不是本人的话马上改密码。", reply: null, actions: "改密码", reason: "异常登录",
+  }))));
+  await s.addAccount({ preset: "other", host: "localhost", port: 1143, username: "me@x.com", password: "pw" });
+  await s.checkAll();
+  assert.equal(pushes.length, 1, "旧的那封不推");
+  assert.equal(pushes[0].title, "安全事件：检查异常登录");
+  assert.match(pushes[0].body, /莫斯科/);
+  assert.equal(pushes[0].path, "邮件/2026-12-07 安全中心 异常登录提醒.md");
+
+  s.setPrefs({ push: false });
+  box.messages.push({ uid: 3, date: NOW, raw: makeMail({ from: "安全中心 <security@bank.com>", to: "me@x.com", subject: "又一次异常登录", body: "再次登录。", messageId: "<s2@bank>", date: "Mon, 07 Dec 2026 09:30:00 +0800" }) });
+  await s.checkAll();
+  assert.equal(pushes.length, 1, "关掉后不推");
+});
+
+// MARK: 助理查邮件
+
+const runTool = async (s: MailService, name: string, args: Record<string, unknown>) => (await s.tools().find((t) => t.name === name)!.run!(args, {} as never)).text;
+
+test("助理查邮件：先查记录；记录没有再搜邮箱（中文主题本地筛、已发送）；mail_read 取全文；没连邮箱时没有工具", async () => {
+  const box: Box = {
+    users: { "me@x.com": "pw" }, sent: [],
+    messages: [
+      { uid: 1, date: NOW - HOUR, raw: makeMail({ from: "张三 <zhang@client.com>", to: "me@x.com", subject: "A 项目报价", body: "请报 50 套 A 型号，月底前。", messageId: "<q1@client.com>", date: "Mon, 07 Dec 2026 09:00:00 +0800" }) },
+      { uid: 2, date: NOW - HOUR, raw: makeMail({ from: "李四 <li@team.com>", to: "me@x.com", subject: "周报", body: "本周进展", messageId: "<w1@team>", date: "Mon, 07 Dec 2026 09:10:00 +0800" }) },
+    ],
+  };
+  const { s } = setup(box);
+  assert.equal(s.tools().length, 0, "没连邮箱时不出现");
+  await s.addAccount({ preset: "other", host: "localhost", port: 1143, username: "me@x.com", password: "pw" });
+  await s.checkAll();
+  const tools = s.tools();
+  assert.deepEqual(tools.map((t) => t.name), ["mail_search", "mail_read"]);
+  assert.ok(tools.every((t) => t.untrusted), "邮件是外部内容");
+
+  // 记录里有：不连邮箱
+  const r1 = await runTool(s, "mail_search", { category: "报价要求" });
+  assert.match(r1, /【记录】1 封：\n- \[i:[A-F0-9-]+:inbox:1:1\] 2026-12-07 09:00 张三 <zhang@client\.com>｜A 项目报价｜建了待办·报价要求（客户询价）｜详情：邮件\/2026-12-07 张三 A 项目报价\.md/);
+  assert.doesNotMatch(r1, /【邮箱】/);
+
+  // 连接前的旧邮件：记录没有，自动搜邮箱（中文关键词在本地按主题筛）
+  box.messages.push({ uid: 3, date: NOW - 20 * 24 * HOUR, raw: makeMail({ from: "王五 <wang@old.com>", to: "me@x.com", subject: "去年的合同续签", body: "合同正文", messageId: "<c1@old>", date: "Tue, 17 Nov 2026 09:00:00 +0800" }) });
+  const r2 = await runTool(s, "mail_search", { query: "合同", since: "2026-11-01" });
+  assert.match(r2, /【记录】没有找到。/);
+  assert.match(r2, /【邮箱】1 封：\n- \[(i:[^\]]+)\] 2026-11-17 09:00 王五 <wang@old\.com>｜去年的合同续签/);
+  assert.match(r2, /没有搜正文/);
+  const id = /\[(i:[^\]]+)\]/.exec(r2.split("【邮箱】")[1])![1];
+  const full = await runTool(s, "mail_read", { id });
+  assert.match(full, /^发件人：王五 <wang@old\.com>\n收件人：me@x\.com\n时间：2026-11-17 09:00\n主题：去年的合同续签\n\n合同正文$/);
+
+  // 已发送
+  box.sent!.push({ uid: 5, date: NOW, raw: makeMail({ from: "me@x.com", to: "zhang@client.com", subject: "Re: A 项目报价", body: "收到", messageId: "<r1@x.com>", inReplyTo: "<q1@client.com>", date: "Mon, 07 Dec 2026 11:00:00 +0800" }) });
+  const r3 = await runTool(s, "mail_search", { folder: "sent", since: "2026-12-01" });
+  assert.match(r3, /【邮箱·已发送】1 封：\n- \[i:[^\]]+:sent:1:5\] 2026-12-07 11:00 me@x\.com → zhang@client\.com｜Re: A 项目报价/);
+  await assert.rejects(runTool(s, "mail_read", { id: "x:1" }), /格式不对/);
+});
+
+test("助理查邮件：Gmail 用它自己的搜索（含正文），mail_read 带会话链接", async () => {
+  const g = fakeGmail();
+  const { s, google } = setup({ users: {}, messages: [] }, { fetcher: g.fetcher });
+  await connectGmail(google);
+  const m = gmailMsg("abc1", { at: NOW - 30 * 24 * HOUR, from: "王五 <wang@old.com>", subject: "合同", body: "续签条款" });
+  m.snippet = "续签条款";
+  g.msgs.set("abc1", m);
+  const r = await runTool(s, "mail_search", { query: "续签", source: "mailbox", since: "2026-11-01" });
+  assert.match(g.calls.find((c) => c.url.includes("/messages?") && c.url.includes("%E7%BB%AD"))!.url, /q=in%3Ainbox\+%E7%BB%AD%E7%AD%BE\+after%3A2026%2F11%2F01/);
+  assert.match(r, /\[g:[^\]]+:abc1\] .* 王五 <wang@old\.com>｜合同｜续签条款/);
+  const full = await runTool(s, "mail_read", { id: /\[(g:[^\]]+)\]/.exec(r)![1] });
+  assert.match(full, /Gmail 链接：https:\/\/mail\.google\.com\/mail\/u\/me%40gmail\.com\/#all\/abc1/);
+  assert.match(full, /\n\n续签条款$/);
+});
