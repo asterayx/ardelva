@@ -270,3 +270,38 @@ test("HTTP 接口和助理工具", async () => {
   assert.match((await tools.note_read.run!({ path: "清单" }, ctx)).text, /充电器/);
   assert.match((await tools.note_search.run!({ query: "充电器" }, ctx)).text, /旅行\/清单\.md/);
 });
+
+test("默认模板只放一次；今天的日记；note_read 带公式结果", async () => {
+  const { s } = service();
+  const r = await s.seedTemplates("Mac");
+  assert.equal(r.seeded.length, 5);
+  assert.ok(s.read({ path: "模板/日记.md" }).content?.includes("{{date}}"));
+  // 删掉后不再补回
+  await s.remove({ path: "模板" });
+  assert.deepEqual((await s.seedTemplates("Mac")).seeded, []);
+
+  const t = Object.fromEntries(s.tools().map((x) => [x.name, x]));
+  const p = s.dailyNotePath()!;
+  assert.match(p, /^日记\/\d{4}-\d{2}-\d{2}\.md$/);
+  assert.equal(t.note_daily_append.needsApproval!({}), false);
+  await t.note_daily_append.run!({ content: "- 买牛奶" }, {} as never);
+  assert.equal(s.read({ path: p }).content, "- 买牛奶\n");
+  assert.equal(t.note_daily_append.needsApproval!({}), true);
+  await t.note_daily_append.run!({ content: "- 跑步" }, {} as never);
+  assert.equal(s.read({ path: p }).content, "- 买牛奶\n\n- 跑步\n");
+
+  // 有日记模板时按模板新建
+  const { s: s2 } = service();
+  await s2.seedTemplates(null);
+  const t2 = Object.fromEntries(s2.tools().map((x) => [x.name, x]));
+  await t2.note_daily_append.run!({ content: "记一笔" }, {} as never);
+  const c = s2.read({ path: s2.dailyNotePath()! }).content!;
+  assert.match(c, /^---\ndate: \d{4}-\d{2}-\d{2}\ntags: \[日记\]/);
+  assert.match(c, /## 明天\n\n记一笔\n$/);
+  assert.doesNotMatch(c, /\{\{/);
+
+  await s.saveMd({ path: "账.md", content: "| a | b |\n|---|---|\n| 1 | 2 |\n| 和 | =A2+B2 |", baseRev: 0 }, null);
+  const out = (await t.note_read.run!({ path: "账" }, {} as never)) as { text: string };
+  assert.match(out.text, /=A2\+B2/);
+  assert.match(out.text, /\| 和 \| 3 \|/);
+});

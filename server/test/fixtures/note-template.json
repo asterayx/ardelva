@@ -1,0 +1,27 @@
+{
+  "date": {"year": 2026, "month": 12, "day": 5, "hour": 9, "minute": 7, "second": 3},
+  "format": [
+    ["YYYY-MM-DD", "2026-12-05"],
+    ["YYYY年M月D日 dddd", "2026年12月5日 星期六"],
+    ["YY/MM/DD ddd HH:mm:ss", "26/12/05 周六 09:07:03"],
+    ["YYYY-[W]WW", "2026-W49"],
+    ["[第]W[周] H点", "第49周 9点"]
+  ],
+  "render": [
+    {"tpl": "# {{title}}\n{{date}} {{time}}", "title": "会议", "text": "# 会议\n2026-12-05 09:07", "cursor": null},
+    {"tpl": "[[{{yesterday}}]] [[{{tomorrow:M-D}}]]", "title": "", "text": "[[2026-12-04]] [[12-6]]", "cursor": null},
+    {"tpl": "- [ ] {{cursor}}\n{{ date:YYYY }}", "title": "", "text": "- [ ] \n2026", "cursor": 6},
+    {"tpl": "{{unknown}} {{title}}", "title": "x", "text": "{{unknown}} x", "cursor": null}
+  ],
+  "insert": [
+    {"current": "", "at": 0, "rendered": "## 待办\n- [ ] {{cursor}}", "cursor": 12, "text": "## 待办\n- [ ] "},
+    {"current": "第一段", "at": 3, "rendered": "## 新\n内容", "cursor": 12, "text": "第一段\n\n## 新\n内容"},
+    {"current": "---\ntags: [a]\ndate: 2026-01-01\n---\n\n正文\n", "at": 39, "rendered": "---\ntags: [b, a]\nstatus: 进行中\n---\n\n{{cursor}}模板正文\n", "cursor": 60, "text": "---\ntags:\n  - a\n  - b\ndate: 2026-01-01\nstatus: 进行中\n---\n\n正文\n\n模板正文\n"},
+    {"current": "正文", "at": 0, "rendered": "---\nx: 1\n---\n内容", "cursor": 16, "text": "---\nx: 1\n---\n\n内容\n正文"}
+  ],
+  "dailyPath": [
+    {"settings": {}, "path": "日记/2026-12-05.md"},
+    {"settings": {"notesDailyFolder": "", "notesDailyFormat": "YYYY/MM/YYYY-MM-DD"}, "path": "2026/12/2026-12-05.md"},
+    {"settings": {"notesDailyFolder": "Journal/", "notesDailyFormat": "YYYY年M月D日"}, "path": "Journal/2026年12月5日.md"}
+  ]
+}

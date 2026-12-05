@@ -85,6 +85,11 @@ export interface AppSettings {
   timeZone?: string | null;
   /// 云端新增：发给模型的历史上限（估算 token），超出时把较早部分压缩成摘要。默认 60000
   contextTokens?: number | null;
+  /// 笔记：模板文件夹（默认「模板」）、日记文件夹（默认「日记」，空字符串为根目录）、日记文件名格式（默认 YYYY-MM-DD）、日记用的模板名（默认「日记」）
+  notesTemplateFolder?: string | null;
+  notesDailyFolder?: string | null;
+  notesDailyFormat?: string | null;
+  notesDailyTemplate?: string | null;
 }
 
 /// 客户端同步上来的全部配置（不含密钥）

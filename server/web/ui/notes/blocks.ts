@@ -10,6 +10,9 @@ import { createElement } from "react";
 import { Markdown } from "../../markdown/Markdown";
 import { NotesAPI, baseName, cachedRaw, resolveLink, useNotes, type NoteMeta } from "../../lib/notes";
 import { extractSubpath } from "../../../src/notes/structure";
+import { evaluateTable, isFormula, FORMULA_ERRORS } from "../../../src/notes/formula";
+import { parseProperties, setFrontmatter, splitFrontmatterBlock, type Prop } from "../../../src/notes/properties";
+import { PropertiesPanel } from "./Properties";
 import type { LiveOptions } from "./livePreview";
 
 export const IMG_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|heic|avif)$/i;
@@ -286,15 +289,64 @@ class TableWidget extends WidgetType {
       }
       parent.append(tr);
     };
+    // 以「=」开头的单元格是公式：显示计算结果，鼠标停留看公式
+    const raw = [rows[0], ...rows.slice(2)].map(tableCells);
+    const values = raw.some((r) => r.some(isFormula)) ? evaluateTable(raw) : raw;
+    const decorate = (tr: HTMLElement, r: number) => {
+      raw[r].forEach((cell, c) => {
+        if (!isFormula(cell) || c >= cols) return;
+        const td = tr.children[c] as HTMLElement;
+        td.textContent = values[r][c];
+        td.classList.add("cm-formula");
+        if (FORMULA_ERRORS.includes(values[r][c])) td.classList.add("error");
+        if (td.style.textAlign === "left" && !FORMULA_ERRORS.includes(values[r][c]) && /^-?[\d.]+(e[-+]?\d+)?$/.test(values[r][c])) td.style.textAlign = "right";
+        td.title = cell.trim();
+      });
+    };
     const thead = document.createElement("thead");
-    add(thead, tableCells(rows[0]), "th");
+    add(thead, raw[0], "th");
+    decorate(thead.lastElementChild as HTMLElement, 0);
     const tbody = document.createElement("tbody");
-    for (const r of rows.slice(2)) add(tbody, tableCells(r), "td");
+    raw.slice(1).forEach((cells, i) => { add(tbody, cells, "td"); decorate(tbody.lastElementChild as HTMLElement, i + 1); });
     table.append(thead, tbody);
     wrap.append(table);
     wrap.addEventListener("mousedown", (e) => { e.preventDefault(); enter(view, wrap); });
     return wrap;
   }
+  ignoreEvent() { return true; }
+}
+
+// MARK: 属性
+
+class PropertiesWidget extends WidgetType {
+  private root: Root | null = null;
+  constructor(readonly fm: string, readonly props: Prop[]) { super(); }
+  eq(other: PropertiesWidget) { return other.fm === this.fm; }
+  toDOM(view: EditorView) {
+    const dom = document.createElement("div");
+    dom.className = "cm-props-w";
+    this.root = createRoot(dom);
+    // 失去焦点时提交可能发生在编辑器更新途中（比如面板正被移除），放到下一轮再改；属性已经被别处改过就不覆盖
+    const apply = (props: Prop[]) => {
+      const doc = view.state.doc.toString();
+      const cur = splitFrontmatterBlock(doc);
+      if ((cur?.fm ?? null) !== this.fm) return;
+      const next = setFrontmatter(doc, props);
+      const end = cur ? cur.end : 0;
+      const head = next.slice(0, next.length - (doc.length - end));
+      view.dispatch({ changes: { from: 0, to: end, insert: head } });
+    };
+    const commit = (props: Prop[]) => {
+      try { apply(props); } catch { setTimeout(() => apply(props), 0); }
+    };
+    this.root.render(createElement(PropertiesPanel, {
+      props: this.props,
+      onChange: commit,
+      onRaw: () => { view.dispatch({ selection: { anchor: 4 } }); view.focus(); },
+    }));
+    return dom;
+  }
+  destroy() { const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
   ignoreEvent() { return true; }
 }
 
@@ -336,9 +388,14 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
 
   // 其他按行扫描
   let ln = 1;
-  // 跳过开头的属性
+  // 开头的属性：光标不在里面时显示成属性面板（不支持的写法显示原文）
   if (doc.lines > 1 && doc.line(1).text === "---") {
     for (let i = 2; i <= doc.lines; i++) if (doc.line(i).text.trim() === "---") { ln = i + 1; break; }
+    const to = ln > 1 ? doc.line(ln - 1).to : 0;
+    const block = ln > 1 ? splitFrontmatterBlock(doc.sliceString(0, to) + "\n") : null;
+    const props = block ? parseProperties(block.fm) : null;
+    const inside = sel.some((r) => r.from > 0 && r.from < to);
+    if (block && props && !inside) decos.push(Decoration.replace({ widget: new PropertiesWidget(block.fm, props), block: true }).range(0, to));
   }
   while (ln <= doc.lines) {
     const line = doc.line(ln);

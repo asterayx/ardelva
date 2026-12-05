@@ -231,7 +231,13 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 
 笔记有变化时服务端通过 WebSocket 发 `{"type":"notes_changed","notesSeq":N}`（不持久化，不带 `seq`），客户端收到后用 `since` 增量拉取。
 
-Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 `search_memory` 的 documents 范围都包含笔记。助理的笔记工具：`note_search`、`note_list`、`note_read`（路径后加 `#标题` / `#^块ID` 只读那一节 / 那一段）、`note_create` 直接执行；`note_append`、`note_edit`、`note_move`、`note_delete` 改动已有笔记，需要用户确认。
+模板和日记：`POST /api/notes/seed-templates` 第一次调用时在模板文件夹里放进 5 个默认模板（日记、会议记录、读书笔记、项目、周回顾），返回 `{ seeded: [路径] }`；每个用户只放一次，模板文件夹已经有内容或删掉后不再补。设置在用户配置的 `settings` 里：`notesTemplateFolder`（默认「模板」）、`notesDailyFolder`（默认「日记」，空字符串为最外层）、`notesDailyFormat`（默认 `YYYY-MM-DD`，可以带 `/` 分文件夹）、`notesDailyTemplate`（默认「日记」）。模板变量、日期格式、插入时合并属性的规则见 `src/notes/template.ts`，用例 `test/fixtures/note-template.json`（iOS 对照同一组）。
+
+属性（frontmatter）的解析和写回规则见 `src/notes/properties.ts`，用例 `test/fixtures/note-properties.json`：只支持一层的键值和列表，类型按值推断（文字、列表、数字、勾选、日期、日期时间），没改过的属性按原文写回。
+
+表格公式：表格单元格以 `=` 开头时是公式，文件里只存公式，各端显示时计算。地址和 Excel 一样（表头是第 1 行，分隔行不算），支持 `A1`、`$A$1`、`A2:B5`、整列 `B:B`（不含公式所在格），运算 `+ - * / ^ % &` 和比较，函数 SUM AVERAGE MIN MAX COUNT COUNTA ROUND ABS INT MOD POWER SQRT IF AND OR NOT IFERROR SUMIF COUNTIF AVERAGEIF CONCAT LEN UPPER LOWER TODAY；错误值 `#DIV/0!` `#REF!` `#NAME?` `#VALUE!` `#CYCLE!` `#ERROR!`。规则见 `src/notes/formula.ts`，用例 `test/fixtures/table-formula.json`。进知识库时按计算结果建索引，`note_read` 在原文后附上计算结果。
+
+Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 `search_memory` 的 documents 范围都包含笔记。助理的笔记工具：`note_search`、`note_list`、`note_read`（路径后加 `#标题` / `#^块ID` 只读那一节 / 那一段）、`note_create` 直接执行；`note_daily_append` 记到今天的日记（没有就按日记模板新建，已存在时需要确认）；`note_append`、`note_edit`、`note_move`、`note_delete` 改动已有笔记，需要用户确认。
 
 ## WebSocket
 

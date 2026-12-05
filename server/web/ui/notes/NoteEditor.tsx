@@ -10,6 +10,7 @@ import { syntaxHighlighting, HighlightStyle, indentUnit } from "@codemirror/lang
 import { autocompletion, closeBrackets, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { search, searchKeymap } from "@codemirror/search";
 import { tags as t } from "@lezer/highlight";
+import { takePendingCursor } from "./Templates";
 import { livePreview } from "./livePreview";
 import type { OutlineItem } from "./Outline";
 import { findBlock, findHeading, headingLinkText, newBlockId, ensureBlockId, parseStructure, parseSubpath } from "../../../src/notes/structure";
@@ -92,9 +93,13 @@ export interface EditorHandle {
   insert(text: string): void;
   wrap(before: string, after: string): void;
   linePrefix(prefix: string): void;
+  /// 整篇换成 text，光标放到 cursor（插入模板用；可以撤销）
+  replaceAll(text: string, cursor: number): void;
 }
 
-export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline, jump }: {
+export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline, jump, onTag }: {
+  /// 点了 #标签
+  onTag?: (tag: string) => void;
   note: NoteMeta;
   /// 打开后跳到哪里（「标题」或「^块ID」），n 变了就再跳一次
   jump?: { sub: string; n: number };
@@ -114,8 +119,8 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
   const sinceSave = useRef<ChangeSet | null>(null); // 保存请求发出后用户又做的修改
   const [loadError, setLoadError] = useState<string | null>(null);
   const live = useNotes((s) => s.notes[note.id]);
-  const cb = useRef({ onOpen, onState, onUpload, onOutline });
-  cb.current = { onOpen, onState, onUpload, onOutline };
+  const cb = useRef({ onOpen, onState, onUpload, onOutline, onTag });
+  cb.current = { onOpen, onState, onUpload, onOutline, onTag };
   const outlineTimer = useRef<number | null>(null);
   const pushOutline = (view: EditorView) => {
     if (outlineTimer.current) clearTimeout(outlineTimer.current);
@@ -320,6 +325,15 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
           timer.current = window.setTimeout(() => void save(), 800);
         }),
         EditorView.domEventHandlers({
+          mousedown: (e) => {
+            const el = (e.target as HTMLElement | null)?.closest?.(".cm-tag");
+            if (!el || !cb.current.onTag || e.button !== 0) return false;
+            const t = (el.textContent ?? "").replace(/^#/, "").trim();
+            if (!t) return false;
+            e.preventDefault();
+            cb.current.onTag(t);
+            return true;
+          },
           paste: (e, view) => pasteFiles(e.clipboardData?.files, view),
           drop: (e, view) => {
             const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
@@ -351,7 +365,19 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
           view.dispatch({ changes: has ? { from: l.from, to: l.from + prefix.length } : { from: l.from, insert: prefix } });
           view.focus();
         },
+        replaceAll: (text, cursor) => {
+          const old = view.state.doc.toString();
+          // 只替换变了的部分，撤销时更准确
+          let a = 0;
+          while (a < old.length && a < text.length && old[a] === text[a]) a++;
+          let b = 0;
+          while (b < old.length - a && b < text.length - a && old[old.length - 1 - b] === text[text.length - 1 - b]) b++;
+          view.dispatch({ changes: { from: a, to: old.length - b, insert: text.slice(a, text.length - b) }, selection: { anchor: Math.min(cursor, text.length) }, scrollIntoView: true });
+          view.focus();
+        },
       });
+      const pc = takePendingCursor(note.id);
+      if (pc !== undefined) { view.dispatch({ selection: { anchor: Math.min(pc, view.state.doc.length) }, scrollIntoView: true }); view.focus(); }
       // 新建的空笔记直接进入编辑
       if (!saved.current || saved.current.length < 40) view.focus();
       cb.current.onState("saved");

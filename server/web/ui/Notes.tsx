@@ -5,7 +5,7 @@ import { useLocation } from "wouter";
 import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, Folder, FolderOpen, FolderPlus, History, Image as ImageIcon,
   Link2, MoreHorizontal, Paperclip, Pencil, Search, Trash2, Download, Bold, Italic, Heading, List, ListChecks, Hash, Brackets, X,
-  ListTree, Command as CommandIcon, Copy,
+  ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2,
 } from "lucide-react";
 import { NotesAPI, baseName, cachedRaw, normalizePath, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
 import { saveBlob } from "../lib/api";
@@ -13,6 +13,10 @@ import { Modal, TopBar, errorText, formatSize, formatTime, useConfirm } from "./
 import { NoteEditor, type EditorHandle, type SaveState } from "./notes/NoteEditor";
 import { CommandPalette, QuickSwitcher, touchRecent, type Command } from "./notes/Palette";
 import { Outline, type OutlineItem } from "./notes/Outline";
+import {
+  NoteSettingsModal, TagsPanel, TemplatePicker, insertFromTemplate, notesWithTag, renderFromTemplate, setPendingCursor,
+  templatesIn, todayPath, useNoteSettings,
+} from "./notes/Templates";
 
 const OUTLINE_KEY = "ardelva.notes.outline";
 
@@ -55,7 +59,12 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<{ note: NoteMeta; snippet: string }[] | null>(null);
   const [saveState, setSaveState] = useState<{ s: SaveState; msg?: string }>({ s: "saved" });
-  const [dialog, setDialog] = useState<null | { kind: "new" | "folder" | "rename"; dir?: string; target?: NoteMeta | string; value: string }>(null);
+  const [dialog, setDialog] = useState<null | { kind: "new" | "folder" | "rename"; dir?: string; target?: NoteMeta | string; value: string; template?: string }>(null);
+  const [nset] = useNoteSettings();
+  const [sideTab, setSideTab] = useState<"files" | "tags">("files");
+  const [tag, setTag] = useState<string | null>(null);
+  const [picker, setPicker] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
   const [history, setHistory] = useState<NoteMeta | null>(null);
   const [error, setError] = useState<string | null>(null);
   const editor = useRef<EditorHandle | null>(null);
@@ -87,14 +96,22 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   }, []);
 
   useEffect(() => { void useNotes.getState().refresh(); }, []);
+  // 第一次用时放进默认模板（服务器记着只放一次）
+  useEffect(() => {
+    if (!loaded || sessionStorage.getItem("ardelva.notes.seeded")) return;
+    sessionStorage.setItem("ardelva.notes.seeded", "1");
+    void NotesAPI.seedTemplates().catch(() => undefined);
+  }, [loaded]);
 
-  // 全文搜索（打字停 300 毫秒后）
+  // 全文搜索（打字停 300 毫秒后）；「tag:xx」或「#xx」按标签筛选
+  const tagQuery = /^(?:tag:|#)(\S+)$/i.exec(query.trim())?.[1] ?? null;
   useEffect(() => {
     const q = query.trim();
+    if (tagQuery) { setHits(null); return; }
     if (q.length < 2) { setHits(null); return; }
     const t = setTimeout(() => NotesAPI.search(q).then(setHits).catch(() => setHits([])), 300);
     return () => clearTimeout(t);
-  }, [query]);
+  }, [query, tagQuery]);
 
   const mdPaths = () => notes.filter((n) => n.kind === "md").map((n) => n.path);
   const open = (n: NoteMeta) => navigate(`/notes/${n.id}`);
@@ -104,13 +121,38 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     try { await f(); } catch (e) { setError(errorText(e)); }
   };
 
-  const createNote = async (dir: string, title: string, content?: string) => {
+  const createNote = async (dir: string, title: string, content?: string, template?: NoteMeta) => {
     const name = safeFileName(title || "未命名");
     let path = dir ? `${dir}/${name}.md` : `${name}.md`;
     for (let i = 2; notes.some((n) => n.path.toLowerCase() === path.toLowerCase()); i++) path = dir ? `${dir}/${name} ${i}.md` : `${name} ${i}.md`;
+    let cursor: number | null = null;
+    if (template) { const r = await renderFromTemplate(template, title); content = r.text; cursor = r.cursor; }
     const r = await NotesAPI.save({ path, baseRev: 0, content: content ?? "" });
+    if (cursor !== null) setPendingCursor(r.note.id, cursor);
     open(r.note);
   };
+
+  /// 今天的日记：有就打开，没有就用日记模板新建
+  const openDaily = () => act(async () => {
+    const path = todayPath(nset);
+    const hit = notes.find((n) => n.kind === "md" && n.path.toLowerCase() === path.toLowerCase());
+    if (hit) { open(hit); return; }
+    const tpl = notes.find((n) => n.kind === "md" && n.path.toLowerCase() === `${nset.templateFolder}/${nset.dailyTemplate}.md`.toLowerCase());
+    let content = "", cursor: number | null = null;
+    if (tpl) { const r = await renderFromTemplate(tpl, baseName(path)); content = r.text; cursor = r.cursor; }
+    const r = await NotesAPI.save({ path, baseRev: 0, content });
+    if (cursor !== null) setPendingCursor(r.note.id, cursor);
+    open(r.note);
+  });
+
+  /// 在光标处插入模板（模板的属性合并进当前笔记）
+  const applyTemplate = (t: NoteMeta) => act(async () => {
+    setPicker(false);
+    const v = editor.current?.view;
+    if (!v || !note) return;
+    const r = await insertFromTemplate(t, v.state.doc.toString(), v.state.selection.main.head, baseName(note.path));
+    editor.current?.replaceAll(r.text, r.cursor);
+  });
 
   /// 点了 [[链接]]：存在就打开（带 #标题 / #^块ID 的跳过去），不存在就新建
   const openLink = (full: string) => {
@@ -169,7 +211,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     const v = dialog.value.trim();
     if (!v) return;
     await act(async () => {
-      if (dialog.kind === "new") await createNote(dialog.dir ?? "", v);
+      if (dialog.kind === "new") await createNote(dialog.dir ?? "", v, undefined, dialog.template ? notes.find((n) => n.id === dialog.template) : undefined);
       else if (dialog.kind === "folder") {
         const p = normalizePath(dialog.dir ? `${dialog.dir}/${v}` : v);
         if (!p) throw new Error("文件夹名不合法");
@@ -193,11 +235,21 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       { id: "new", label: "新建笔记", icon: <FilePlus size={15} />, run: () => setDialog({ kind: "new", dir: note ? parentDir(note.path) : "", value: "" }) },
       { id: "folder", label: "新建文件夹", icon: <FolderPlus size={15} />, run: () => setDialog({ kind: "folder", dir: "", value: "" }) },
       { id: "search", label: "全文搜索", icon: <Search size={15} />, run: () => setTimeout(() => searchBox.current?.focus(), 0) },
+      { id: "daily", label: "打开今天的日记", icon: <CalendarDays size={15} />, run: () => void openDaily() },
+      { id: "tags", label: "浏览标签", icon: <Tags size={15} />, run: () => { setSideTab("tags"); setTag(null); } },
+      { id: "settings", label: "笔记设置（模板、日记）", icon: <Settings2 size={15} />, run: () => setShowSettings(true) },
     ];
     if (note) {
       if (note.kind === "md") {
         list.push(
           { id: "outline", label: "显示 / 隐藏大纲", icon: <ListTree size={15} />, run: toggleOutline },
+          { id: "template", label: "插入模板", icon: <LayoutTemplate size={15} />, run: () => setPicker(true) },
+          { id: "props", label: "添加属性", icon: <Hash size={15} />, run: () => {
+            const v = editor.current?.view;
+            if (!v) return;
+            if (!v.state.doc.toString().startsWith("---")) v.dispatch({ changes: { from: 0, insert: "---\n---\n" + (v.state.doc.length ? "\n" : "") } });
+            v.scrollDOM.scrollTop = 0;
+          } },
           { id: "copylink", label: "复制这篇的 [[链接]]", icon: <Copy size={15} />, run: () => void navigator.clipboard?.writeText(`[[${baseName(note.path)}]]`) },
           { id: "history", label: "历史版本", icon: <History size={15} />, run: () => setHistory(note) },
           { id: "download", label: "下载 .md", icon: <Download size={15} />, run: () => { void NotesAPI.read(note.id).then((r) => saveBlob(new Blob([r.content ?? ""], { type: "text/markdown" }), note.path.split("/").pop()!)); } },
@@ -223,8 +275,15 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       </div>
       <div className="notes-actions">
         <button className="btn ghost sm" onClick={() => setDialog({ kind: "new", dir: note ? parentDir(note.path) : "", value: "" })}><FilePlus size={15} />新建笔记</button>
+        <button className="icon-btn" title="今天的日记" aria-label="今天的日记" onClick={() => void openDaily()}><CalendarDays size={16} /></button>
         <button className="icon-btn" title="新建文件夹" aria-label="新建文件夹" onClick={() => setDialog({ kind: "folder", dir: "", value: "" })}><FolderPlus size={16} /></button>
       </div>
+      {!query && (
+        <div className="notes-tabs">
+          <button className={sideTab === "files" ? "active" : ""} onClick={() => setSideTab("files")}><Folder size={14} />文件</button>
+          <button className={sideTab === "tags" ? "active" : ""} onClick={() => { setSideTab("tags"); }}><Tags size={14} />标签</button>
+        </div>
+      )}
       <div className="notes-tree" onDragOver={(e) => e.preventDefault()} onDrop={(e) => onDropTo(e, "", notes, move)}>
         {!loaded && !loadError && <div className="empty">正在加载…</div>}
         {loadError && <div className="empty">{loadError}</div>}
@@ -234,7 +293,17 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             <p>在这里写的 Markdown 笔记会同步到 iOS，也会成为助理的知识库：对话里可以说「记到笔记里」，消息上也可以点「存为笔记」。</p>
           </div>
         )}
-        {hits ? (
+        {tagQuery ? (
+          notesWithTag(notes, tagQuery).length === 0 ? <div className="empty">没有带 #{tagQuery} 的笔记</div> : notesWithTag(notes, tagQuery).map((n) => (
+            <button key={n.id} className={`notes-hit ${n.id === id ? "active" : ""}`} onClick={() => open(n)}>
+              <b>{n.title || baseName(n.path)}</b>
+              <small>{n.path}</small>
+              <span>{(n.tags ?? []).map((t) => `#${t}`).join(" ")}</span>
+            </button>
+          ))
+        ) : !query && sideTab === "tags" ? (
+          <TagsPanel notes={notes} active={tag} onTag={setTag} onOpen={open} activeId={id} />
+        ) : hits ? (
           hits.length === 0 ? <div className="empty">没有找到</div> : hits.map((h) => (
             <button key={h.note.id} className={`notes-hit ${h.note.id === id ? "active" : ""}`} onClick={() => open(h.note)}>
               <b>{h.note.title || baseName(h.note.path)}</b>
@@ -272,11 +341,12 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           {note && note.kind === "md" ? (
             <>
               <div className="notes-mobile-back"><button className="btn ghost sm" onClick={() => navigate("/notes")}><ChevronLeft size={15} />全部笔记</button></div>
-              <FormatBar get={() => editor.current} onAttach={() => pickFile(async (f) => { const n = await upload(f); if (n) editor.current?.insert(`${f.type.startsWith("image/") ? "!" : ""}[[${n}]]`); })} />
+              <FormatBar get={() => editor.current} onTemplate={() => setPicker(true)} onAttach={() => pickFile(async (f) => { const n = await upload(f); if (n) editor.current?.insert(`${f.type.startsWith("image/") ? "!" : ""}[[${n}]]`); })} />
               <div className="notes-body">
               <div className="notes-scroll">
                 <div className="notes-page">
                   <NoteEditor key={note.id} note={note} onOpen={openLink} onUpload={upload}
+                    onTag={(t) => { setQuery(""); setSideTab("tags"); setTag(t); }}
                     jump={jump?.id === note.id ? jump : undefined}
                     onOutline={(items, active) => setOutline({ items, active })}
                     onState={(s, msg) => setSaveState({ s, msg })} handle={(h) => { editor.current = h; }} />
@@ -309,10 +379,20 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           <input className="input" autoFocus value={dialog.value} placeholder={dialog.kind === "folder" ? "文件夹名" : "标题"}
             onChange={(e) => setDialog({ ...dialog, value: e.target.value })}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void submitDialog(); }} />
+          {dialog.kind === "new" && templatesIn(notes, nset).length > 0 && (
+            <label className="template-select">模板
+              <select className="input" value={dialog.template ?? ""} onChange={(e) => setDialog({ ...dialog, template: e.target.value || undefined })}>
+                <option value="">空白</option>
+                {templatesIn(notes, nset).map((t) => <option key={t.id} value={t.id}>{t.path.slice(nset.templateFolder.length + 1).replace(/\.md$/i, "")}</option>)}
+              </select>
+            </label>
+          )}
           {dialog.kind === "rename" && typeof dialog.target !== "string" && dialog.target?.kind === "md" && <p className="page-sub" style={{ margin: "8px 0 0" }}>其他笔记里指向它的 [[链接]] 会自动更新。</p>}
         </Modal>
       )}
       {history && <HistoryModal note={history} onClose={() => setHistory(null)} />}
+      {picker && <TemplatePicker notes={notes} settings={nset} onPick={applyTemplate} onClose={() => setPicker(false)} />}
+      {showSettings && <NoteSettingsModal onClose={() => setShowSettings(false)} />}
       {palette === "switch" && <QuickSwitcher notes={notes} onOpen={open} onClose={() => setPalette(null)}
         onCreate={(name) => { const p = normalizePath(name); if (p) void act(() => createNote(parentDir(p), baseName(p))); }} />}
       {palette === "command" && <CommandPalette onClose={() => setPalette(null)} commands={commands()} />}
@@ -435,7 +515,7 @@ function SaveBadge({ state }: { state: { s: SaveState; msg?: string } }) {
   return <span className={`save-badge ${state.s}`} title={state.msg}>{text}</span>;
 }
 
-function FormatBar({ get, onAttach }: { get: () => EditorHandle | null; onAttach: () => void }) {
+function FormatBar({ get, onAttach, onTemplate }: { get: () => EditorHandle | null; onAttach: () => void; onTemplate: () => void }) {
   const b = (label: string, icon: ReactNode, run: (h: EditorHandle) => void) => (
     <button className="icon-btn sm" title={label} aria-label={label} onMouseDown={(e) => e.preventDefault()} onClick={() => { const h = get(); if (h) run(h); }}>{icon}</button>
   );
@@ -449,6 +529,7 @@ function FormatBar({ get, onAttach }: { get: () => EditorHandle | null; onAttach
       {b("链接笔记", <Brackets size={15} />, (h) => h.wrap("[[", "]]"))}
       {b("标签", <Hash size={15} />, (h) => h.insert("#"))}
       <button className="icon-btn sm" title="插入图片或文件" aria-label="插入图片或文件" onMouseDown={(e) => e.preventDefault()} onClick={onAttach}><Paperclip size={15} /></button>
+      <button className="icon-btn sm" title="插入模板" aria-label="插入模板" onMouseDown={(e) => e.preventDefault()} onClick={onTemplate}><LayoutTemplate size={15} /></button>
     </div>
   );
 }

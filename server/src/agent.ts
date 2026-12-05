@@ -16,6 +16,7 @@ import { AttachmentError, processAttachment } from "./attach";
 import { AssistError, ask, ndjsonStream, speak, transcribe, translate, type AssistDeps } from "./assist";
 import { defaultSandboxGetter } from "./tools/sandbox";
 import { pickDevice } from "./devicetools";
+import { noteSettings } from "./notes/template";
 import { NotesService } from "./notes";
 
 installApiTracking();
@@ -99,6 +100,7 @@ export class UserAgent extends DurableObject<Env> {
       index: (id, path, text) => this.memory.indexNote(id, path, text),
       unindex: (id) => this.memory.deleteNote(id),
       timeZone: () => this.timeZone(),
+      settings: () => noteSettings(this.store.config().settings),
       conversation: (id) => {
         const conv = this.store.conversation(id);
         return conv ? { conv, messages: this.store.messages(id) } : null;

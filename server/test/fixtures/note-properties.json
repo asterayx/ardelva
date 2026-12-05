@@ -1,0 +1,45 @@
+{
+  "parse": [
+    {
+      "fm": "title: 思考，快与慢\nauthor: \"卡尼曼\"\nrating: 4.5\ndone: false\ndate: 2026-12-05\nwhen: 2026-12-05 09:30\ntags: [读书, 心理学]\naliases:\n  - 快与慢\n  - Thinking\nempty:\nnote: 'it''s'",
+      "props": [
+        {"key": "title", "type": "text", "value": "思考，快与慢"},
+        {"key": "author", "type": "text", "value": "卡尼曼"},
+        {"key": "rating", "type": "number", "value": 4.5},
+        {"key": "done", "type": "checkbox", "value": false},
+        {"key": "date", "type": "date", "value": "2026-12-05"},
+        {"key": "when", "type": "datetime", "value": "2026-12-05T09:30"},
+        {"key": "tags", "type": "list", "value": ["读书", "心理学"]},
+        {"key": "aliases", "type": "list", "value": ["快与慢", "Thinking"]},
+        {"key": "empty", "type": "text", "value": null},
+        {"key": "note", "type": "text", "value": "it's"}
+      ]
+    },
+    { "fm": "tags: 日记 #生活", "props": [{"key": "tags", "type": "list", "value": ["日记", "生活"]}] },
+    { "fm": "tags:", "props": [{"key": "tags", "type": "list", "value": []}] },
+    { "fm": "", "props": [] },
+    { "fm": "meta:\n  a: 1", "props": null },
+    { "fm": "desc: |\n  多行\n  文本", "props": null },
+    { "fm": "a: 1 # 注释", "props": null },
+    { "fm": "a: 1\na: 2", "props": null }
+  ],
+  "serialize": [
+    {"prop": {"key": "title", "type": "text", "value": "你好"}, "yaml": "title: 你好"},
+    {"prop": {"key": "title", "type": "text", "value": "a: b"}, "yaml": "title: \"a: b\""},
+    {"prop": {"key": "title", "type": "text", "value": "123"}, "yaml": "title: \"123\""},
+    {"prop": {"key": "title", "type": "text", "value": "#开头"}, "yaml": "title: \"#开头\""},
+    {"prop": {"key": "title", "type": "text", "value": null}, "yaml": "title:"},
+    {"prop": {"key": "tags", "type": "list", "value": ["a", "b c", "true"]}, "yaml": "tags:\n  - a\n  - b c\n  - \"true\""},
+    {"prop": {"key": "tags", "type": "list", "value": []}, "yaml": "tags: []"},
+    {"prop": {"key": "n", "type": "number", "value": 3}, "yaml": "n: 3"},
+    {"prop": {"key": "ok", "type": "checkbox", "value": true}, "yaml": "ok: true"},
+    {"prop": {"key": "d", "type": "date", "value": "2026-01-02"}, "yaml": "d: 2026-01-02"},
+    {"prop": {"key": "my key", "type": "text", "value": "x"}, "yaml": "my key: x"}
+  ],
+  "setFrontmatter": [
+    {"md": "正文", "props": [{"key": "a", "type": "text", "value": "1x"}], "out": "---\na: 1x\n---\n\n正文"},
+    {"md": "---\na: 1\n---\n\n正文", "props": [], "out": "正文"},
+    {"md": "---\nb: [x, y]\n---\n正文", "props": [{"key": "b", "type": "list", "value": ["x", "y"], "raw": "b: [x, y]"}, {"key": "c", "type": "checkbox", "value": true}], "out": "---\nb: [x, y]\nc: true\n---\n正文"},
+    {"md": "---\n---\n正文", "props": [{"key": "a", "type": "number", "value": 1}], "out": "---\na: 1\n---\n正文"}
+  ]
+}

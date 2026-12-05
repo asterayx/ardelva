@@ -12,6 +12,8 @@ import type { ChatMessage, Conversation } from "../protocol";
 import { merge3 } from "./merge";
 import { extractSubpath, headingRename, parseSubpath, rewriteHeadingLinks } from "./structure";
 import type { NoteKind, NoteMeta, SaveResult } from "./types";
+import { computeTablesInMarkdown, formulaTableResults } from "./formula";
+import { DEFAULT_TEMPLATES, dailyPath, noteSettings, nowParts, renderTemplate, templatePath, type NoteSettings } from "./template";
 export type { NoteKind, NoteMeta, SaveResult } from "./types";
 import {
   MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, baseName, conflictPath, isMarkdown, linkKey, noteTitle, normalizePath,
@@ -39,6 +41,8 @@ export interface NotesDeps {
   index: (id: string, path: string, text: string) => Promise<void>;
   unindex: (id: string) => void;
   timeZone: () => string;
+  /// 用户的笔记设置（模板文件夹、日记文件夹和文件名格式）
+  settings?: () => NoteSettings;
   conversation: (id: string) => { conv: Conversation; messages: ChatMessage[] } | null;
 }
 
@@ -67,6 +71,7 @@ export class NotesService {
         note_id TEXT NOT NULL, rev INTEGER NOT NULL, content TEXT NOT NULL, hash TEXT NOT NULL,
         mtime INTEGER NOT NULL, device TEXT, PRIMARY KEY (note_id, rev)
       )`);
+    this.d.sql.exec("CREATE TABLE IF NOT EXISTS notes_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
   }
 
   // MARK: 查询
@@ -110,6 +115,33 @@ export class NotesService {
     const r = this.find(ref);
     if (!r || r.deleted) throw new NoteError("笔记不存在", 404);
     return { note: this.meta(r), content: r.content, blobKey: r.blob_key };
+  }
+
+  private noteSettings(): NoteSettings { return this.d.settings?.() ?? noteSettings(null); }
+  private today(): string { const d = nowParts(this.d.timeZone()); return `${d.year}-${String(d.month).padStart(2, "0")}-${String(d.day).padStart(2, "0")}`; }
+
+  /// 第一次用时放进默认模板（模板文件夹不存在时；只放一次，删掉不会再补回来）
+  async seedTemplates(device: string | null): Promise<{ seeded: string[] }> {
+    const done = this.d.sql.exec<{ v: string }>("SELECT v FROM notes_meta WHERE k = 'templates_seeded'").toArray()[0];
+    if (done) return { seeded: [] };
+    this.d.sql.exec("INSERT OR REPLACE INTO notes_meta (k, v) VALUES ('templates_seeded', ?)", String(Date.now()));
+    const s = this.noteSettings();
+    const folder = normalizePath(s.templateFolder);
+    if (!folder || this.byPath(folder) && !this.byPath(folder)!.deleted || this.live().some((r) => pathKey(r.path).startsWith(pathKey(folder) + "/"))) return { seeded: [] };
+    const out: string[] = [];
+    for (const t of DEFAULT_TEMPLATES) {
+      const p = normalizePath(templatePath(s, t.name));
+      if (!p || this.occupied(p)) continue;
+      await this.saveMd({ path: p, baseRev: 0, content: t.content }, device);
+      out.push(p);
+    }
+    if (out.length) this.notify();
+    return { seeded: out };
+  }
+
+  /// 今天日记的路径（按用户的日记设置）
+  dailyNotePath(): string | null {
+    return normalizePath(dailyPath(this.noteSettings(), nowParts(this.d.timeZone())));
   }
 
   // MARK: 写入
@@ -489,7 +521,8 @@ export class NotesService {
         const due = this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'md' AND indexed_rev < rev LIMIT 10");
         if (!due.length) break;
         for (const r of due) {
-          await this.d.index(r.id, r.path, r.content ?? "");
+          // 表格公式按计算结果进知识库
+          await this.d.index(r.id, r.path, computeTablesInMarkdown(r.content ?? "", { today: this.today() }));
           this.d.sql.exec("UPDATE notes SET indexed_rev = ? WHERE id = ?", r.rev, r.id);
         }
       }
@@ -560,6 +593,7 @@ export class NotesService {
       if (sub === "backlinks" && m === "GET") return json(this.backlinks(q.get("path") ?? ""));
       if (sub === "search" && m === "GET") return json(this.search(q.get("q") ?? "", Math.min(Number(q.get("limit")) || 20, 100)));
       if (sub === "tags" && m === "GET") return json(this.tags());
+      if (sub === "seed-templates" && m === "POST") return json(await this.seedTemplates(device));
       if (sub === "revisions" && m === "GET") {
         const id = q.get("id") ?? "";
         const rev = Number(q.get("rev"));
@@ -647,7 +681,8 @@ export class NotesService {
             if (part === null) throw new ToolError(`「${r.path}」里没有「${sub}」`);
             return { text: `# ${r.path}#${sub}\n\n${truncate(part, 30000)}` };
           }
-          return { text: `# ${r.path}\n\n${truncate(r.content ?? "", 30000)}` };
+          const results = formulaTableResults(r.content ?? "", { today: this.today() });
+          return { text: `# ${r.path}\n\n${truncate(r.content ?? "", 30000)}${results ? `\n\n---\n（笔记里的表格存的是公式，下面是计算结果，只供参考，修改时请改原文里的公式）\n\n${results}` : ""}` };
         },
       },
       {
@@ -681,6 +716,30 @@ export class NotesService {
           const add = argString(a, "content") ?? "";
           const text = cur + (cur && !cur.endsWith("\n") ? "\n\n" : cur ? "\n" : "") + add + (add.endsWith("\n") ? "" : "\n");
           return done(await this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: text }, "助理"), "已追加到");
+        },
+      },
+      {
+        name: "note_daily_append",
+        description: "把内容记到用户今天的日记里（没有就按日记模板新建；今天的日记已经存在时需要用户确认）。用户说「记到今天的日记」「写进日记」时用。",
+        schema: { type: "object", properties: { content: { type: "string", description: "追加的 Markdown" } }, required: ["content"] },
+        where: "server",
+        sideEffect: true,
+        needsApproval: () => { const p = this.dailyNotePath(); return !!p && !!this.byPath(p) && !this.byPath(p)!.deleted; },
+        run: async (a) => {
+          const p = this.dailyNotePath();
+          if (!p) throw new ToolError("日记的文件夹或文件名格式设置不合法");
+          const add = argString(a, "content") ?? "";
+          const r = this.byPath(p);
+          if (r && !r.deleted) {
+            const cur = r.content ?? "";
+            const text = cur + (cur && !cur.endsWith("\n") ? "\n\n" : cur ? "\n" : "") + add + (add.endsWith("\n") ? "" : "\n");
+            return done(await this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: text }, "助理"), "已追加到");
+          }
+          const tpl = this.byPath(templatePath(this.noteSettings(), this.noteSettings().dailyTemplate));
+          const date = nowParts(this.d.timeZone());
+          const base = tpl && !tpl.deleted && tpl.kind === "md" ? renderTemplate(tpl.content ?? "", { title: baseName(p), date }).text : "";
+          const text = base + (base && !base.endsWith("\n") ? "\n\n" : base ? "\n" : "") + add + (add.endsWith("\n") ? "" : "\n");
+          return done(await this.saveMd({ path: p, baseRev: 0, content: text }, "助理"), "已新建今天的日记");
         },
       },
       {
