@@ -23,6 +23,7 @@ import { MeetingService } from "./meetings";
 import { officeToMarkdown } from "./attach/office";
 import { CalendarService } from "./calendar";
 import { MailService } from "./mail";
+import { GoogleAuth, type GoogleFeature } from "./google/auth";
 
 installApiTracking();
 
@@ -43,6 +44,7 @@ export class UserAgent extends DurableObject<Env> {
   private meetings: MeetingService;
   private calendar: CalendarService;
   private mail: MailService;
+  private google: GoogleAuth;
   private userId = "";
   /// alarm 正在驱动任务时，用它唤醒去接手新任务
   private pumping = false;
@@ -133,12 +135,22 @@ export class UserAgent extends DurableObject<Env> {
       changed: (id) => this.emit({ type: "meeting_changed", meetingId: id }, false),
     });
     this.meetings.init();
+    // Google 账号授权：日历和 Gmail 共用
+    this.google = new GoogleAuth({
+      sql: ctx.storage.sql,
+      app: () => (env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET ? { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET } : null),
+      secret: (k) => this.secret(k),
+      setSecret: async (k, v) => { this.store.setSecretRaw(k, v ? await this.box.seal(v) : null); },
+      inUse: (email) => this.calendar.usesGoogle(email) || this.mail.usesGoogle(email),
+      connected: (email, wanted, granted) => this.googleConnected(email, wanted, granted),
+    });
+    this.google.init();
     this.calendar = new CalendarService({
       sql: ctx.storage.sql,
       timeZone: () => this.timeZone(),
       secret: (k) => this.secret(k),
       setSecret: async (k, v) => { this.store.setSecretRaw(k, v ? await this.box.seal(v) : null); },
-      google: () => (env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET ? { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET } : null),
+      google: this.google,
       changed: () => this.emit({ type: "calendar_changed" }, false),
     });
     this.calendar.init();
@@ -152,6 +164,7 @@ export class UserAgent extends DurableObject<Env> {
       setSecret: async (k, v) => { this.store.setSecretRaw(k, v ? await this.box.seal(v) : null); },
       complete: (system, user, signal) => complete(this.assistDeps(), { system, user, label: "邮件", effort: "low" }, () => undefined, signal),
       changed: () => this.emit({ type: "mail_changed" }, false),
+      google: this.google,
     });
     this.mail.init();
     this.tasks = new TaskService({
@@ -254,6 +267,21 @@ export class UserAgent extends DurableObject<Env> {
   }
 
   /// 让 alarm 不晚于 at（会议录音转写重试等）
+  /// Google 授权完成：按用户要的连日历、Gmail
+  private async googleConnected(email: string, wanted: GoogleFeature[], granted: GoogleFeature[]): Promise<string> {
+    const done: string[] = [], missing: string[] = [];
+    for (const f of wanted) {
+      if (!granted.includes(f)) { missing.push(f === "mail" ? "查看您的电子邮件" : "查看和编辑日历"); continue; }
+      done.push(f === "mail" ? await this.mail.connectGoogle(email) : await this.calendar.connectGoogle(email));
+    }
+    // 新连了 Gmail：马上检查一次
+    if (granted.includes("mail") && wanted.includes("mail")) this.ctx.waitUntil(this.wakeAt(Date.now()));
+    const parts = [];
+    if (done.length) parts.push(`已连接 ${done.join(" 和 ")}（${email}）`);
+    if (missing.length) parts.push(`授权时没有勾选「${missing.join("」「")}」，请重新连接并勾选`);
+    return parts.join("。");
+  }
+
   private async wakeAt(at: number) {
     if (this.pumping) return; // 跑完任务后会按 nextDueAt 重新安排
     const cur = await this.ctx.storage.getAlarm();
@@ -507,8 +535,8 @@ export class UserAgent extends DurableObject<Env> {
         return new Response(ics, { headers: { "content-type": "text/calendar; charset=utf-8", "cache-control": "private, max-age=300" } });
       }
       case "/internal/google-callback": {
-        // Google 日历授权回调（Worker 按 state 里的 DO ID 转进来）
-        return json(await this.calendar.googleCallback(String(b.nonce ?? ""), String(b.code ?? "")));
+        // Google 授权回调（日历、Gmail；Worker 按 state 里的 DO ID 转进来）
+        return json(await this.google.callback(String(b.nonce ?? ""), String(b.code ?? "")));
       }
       case "/internal/logout": {
         if (await this.sessions.verify(String(b.sessionId ?? ""), String(b.secret ?? ""))) this.revokeSession(String(b.sessionId));
@@ -775,7 +803,7 @@ export class UserAgent extends DurableObject<Env> {
 
     if (seg[0] === "calendar") return this.calendar.handleHTTP(req, seg[1] ?? "", url, this.ctx.id.toString());
     if (seg[0] === "mail") {
-      const r = await this.mail.handleHTTP(req, seg[1] ?? "", url);
+      const r = await this.mail.handleHTTP(req, seg[1] ?? "", url, this.ctx.id.toString());
       // 加了账户、改了设置：按新的时间安排下一次检查
       if (req.method !== "GET") this.ctx.waitUntil(this.wakeAt(this.mail.nextCheckAt() ?? Date.now() + 3600_000));
       return r;

@@ -263,7 +263,7 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 | `GET /api/calendar/accounts` | `{ accounts, calendars, prefs, agentCalendar, google, logs }`：账户（`id, kind: caldav/google, preset: icloud/feishu/other/google, name, username, emails, error, syncedAt`）、日历（`id, account, name, color, writable, enabled` 显示并同步、`busy` 计入忙闲、`primary`）、偏好、助理实际写入的日历 id、服务器是否配置了 Google 应用、最近 30 条修改记录 |
 | `POST /api/calendar/accounts` | 添加 CalDAV：`{ preset: icloud\|feishu\|other, url?, username, password, name? }`，iCloud 固定 `https://caldav.icloud.com/`（要用 App 专用密码）；先连一次，能找到日历才保存。节假日类日历默认不计入忙闲 |
 | `DELETE /api/calendar/accounts?id=` | 断开（只删本地同步的数据，不动原日历） |
-| `POST /api/calendar/google` | `{ url }`：Google 授权地址。授权后回到 `/auth/google/callback?state=<用户 DO ID>.<一次性随机串>&code=`，Worker 转给用户的 DO 换 refresh token，再跳回 `/settings?google=ok`（失败时 `google=错误信息`） |
+| `POST /api/calendar/google` | `{ mail?: true }` → `{ url }`：Google 授权地址（`mail` 时顺便申请同一个账号的 Gmail 只读权限）。授权后回到 `/auth/google/callback?state=<用户 DO ID>.<一次性随机串>&code=`，Worker 转给用户的 DO 换 refresh token，再跳回 `/settings?google=ok|error&msg=说明#calendar`（从邮件发起的回 `#mail`）。授权按 Google 账号保存（`google_grants` 表，refresh token 加密存在 `google.<邮箱>`），日历和 Gmail 共用；带 `include_granted_scopes`，新授权包含以前给过的权限；日历和邮件都断开后才删掉并在 Google 撤销。旧版存在 `calendar.<账户 id>` 的授权第一次用到时搬过去 |
 | `PATCH /api/calendar/calendars` | `{ id, enabled?, busy? }` |
 | `PUT /api/calendar/prefs` | `{ workDays: [1..7], workStart, workEnd, lunchStart, lunchEnd, buffer: 0–60 分钟, agentCalendar: 日历 id 或 null（默认主日历：Google 主日历，或名叫「日历 / Calendar / Home」的）, agentWrite }` |
 | `POST /api/calendar/sync` | 立刻同步全部 |
@@ -278,11 +278,12 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 
 ## 邮件待办
 
-服务器每 10 分钟用 IMAP 只读检查用户连接的邮箱（`src/mail`：`EXAMINE` 收件箱，`BODY.PEEK` 取信，不改已读状态），先按规则跳过群发、通知、自动回复、自己发的（标题里有账单、安全、报价等词的照样分析；Gmail 的推广 / 社交 / 论坛分类直接跳过），其余每 6 封一批交给用户的模型判断要不要跟踪。要跟踪的在 `邮件/邮件待办.md` 加一行待办（`- [ ] 回复张三：A 项目报价 [[邮件/…|详情]] 📅 到期日 ⏫`），并新建一篇详情笔记：摘要、建议操作、建议回复（带「在 Gmail 里回复」或 `mailto:` 链接）、Gmail 的原邮件链接、折叠的原文。到期日：邮件里有截止日期就用，安全事件当天，其他 2 个工作日后。同一会话（Gmail 按 thread id，其他按 References / In-Reply-To）后来的邮件补进原来那篇详情，原来的待办已完成才再加一行。第一次连接只看最近 3 天；每次最多 40 封；每天交给模型的邮件数有上限（默认 200）。模型出错时这批下次重试。密码加密保存（`MASTER_KEY`）。
+服务器每 10 分钟只读检查用户连接的邮箱（Gmail 可以用 Google 账号授权走 Gmail API，其他用 IMAP）（`src/mail`：`EXAMINE` 收件箱，`BODY.PEEK` 取信，不改已读状态），先按规则跳过群发、通知、自动回复、自己发的（标题里有账单、安全、报价等词的照样分析；Gmail 的推广 / 社交 / 论坛分类直接跳过），其余每 6 封一批交给用户的模型判断要不要跟踪。要跟踪的在 `邮件/邮件待办.md` 加一行待办（`- [ ] 回复张三：A 项目报价 [[邮件/…|详情]] 📅 到期日 ⏫`），并新建一篇详情笔记：摘要、建议操作、建议回复（带「在 Gmail 里回复」或 `mailto:` 链接）、Gmail 的原邮件链接、折叠的原文。到期日：邮件里有截止日期就用，安全事件当天，其他 2 个工作日后。同一会话（Gmail 按 thread id，其他按 References / In-Reply-To）后来的邮件补进原来那篇详情，原来的待办已完成才再加一行。第一次连接只看最近 3 天；每次最多 40 封；每天交给模型的邮件数有上限（默认 200）。模型出错时这批下次重试。密码加密保存（`MASTER_KEY`）。
 
 | 接口 | 说明 |
 |---|---|
-| `GET /api/mail` | `{ accounts, prefs, log, today, presets }`：账户（`id, preset, name, host, port, username, email, gmail, error, checkedAt`）、偏好（`enabled, instructions, dailyLimit, folder`）、最近 50 封的处理记录（不含规则跳过的；`id, account, at, from, subject, verdict: todo/followup/ignored/limit/failed, category, reason, notePath`）、今天按 verdict 的计数、预设（gmail、qq、163、126、exmail、aliyun、feishu：`id, name, host, port`） |
+| `GET /api/mail` | `{ accounts, prefs, log, today, presets, google }`：账户（`id, preset, name, host, port, username, email, gmail, auth: password|google, error, checkedAt`）、偏好（`enabled, instructions, dailyLimit, folder`）、最近 50 封的处理记录（不含规则跳过的；`id, account, at, from, subject, verdict: todo/followup/ignored/limit/failed, category, reason, notePath`）、今天按 verdict 的计数、预设（gmail、qq、163、126、exmail、aliyun、feishu：`id, name, host, port`） |
+| `POST /api/mail/google` | `{ calendar?: true, hint?: 邮箱 }` → `{ url }`：用 Google 账号连 Gmail 的授权地址（权限 `gmail.readonly`；`calendar` 时顺便连同一个账号的日历）。回调同上，回到 `#mail`。之后用 Gmail API 检查：按时间查收件箱（`in:inbox after:`，从上次查到的时间往前留 1 小时），已处理的按 id 跳过，推广 / 社交 / 论坛分类按标签跳过；`format=full` 取正文，不下载附件。已经用应用专用密码连过的同一个邮箱会改成 Google 授权 |
 | `POST /api/mail/accounts` | `{ preset?, host?, port?, username, password, name? }`：先登录一次，成功才保存（失败 400，带针对邮箱服务商的提示）。只允许 SSL/TLS（993）；`localhost` / `127.0.0.1` 可以明文（测试用）。保存后马上检查一次 |
 | `DELETE /api/mail/accounts?id=` | 断开（已生成的待办和笔记保留） |
 | `PUT /api/mail/prefs` | `{ enabled?, instructions?（给模型的补充说明，最多 4000 字）, dailyLimit? }` |

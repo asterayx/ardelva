@@ -9,6 +9,8 @@ import { parseTokens } from "../src/mail/imap";
 import { defaultDue, parseVerdicts, prefilter, replyLink, gmailThreadURL } from "../src/mail/triage";
 import { fakeSql } from "./memory-helpers";
 import { fakeConnector, makeMail } from "./imap-fake.mjs";
+import { GoogleAuth, type Fetcher } from "../src/google/auth";
+import { gmailToRaw, type GmailMessage } from "../src/mail/gmail";
 
 // MARK: 解析
 
@@ -152,7 +154,17 @@ function setup(box: Box, over: Partial<MailDeps> = {}) {
   const calls = { prompts: [] as { system: string; user: string }[], opened: [] as { host: string; port: number; tls: boolean }[] };
   let now = NOW;
   let model: (user: string) => string = fakeModel;
-  const s = new MailService({
+  const secret = async (k: string) => secrets.get(k) ?? "";
+  const setSecret = async (k: string, v: string | null) => { if (v == null) secrets.delete(k); else secrets.set(k, v); };
+  // eslint-disable-next-line prefer-const
+  let s: MailService;
+  const google = new GoogleAuth({
+    sql, app: () => ({ clientId: "cid", clientSecret: "cs" }), secret, setSecret, fetcher: over.fetcher, now: () => now,
+    inUse: (e) => s.usesGoogle(e),
+    connected: async (email, _w, granted) => (granted.includes("mail") ? `已连接 ${await s.connectGoogle(email)}` : "没有邮件权限"),
+  });
+  google.init();
+  s = new MailService({
     sql, notes, connect: fakeConnector(box, calls.opened) as MailDeps["connect"],
     timeZone: () => "Asia/Shanghai",
     secret: async (k) => secrets.get(k) ?? "",
@@ -160,10 +172,11 @@ function setup(box: Box, over: Partial<MailDeps> = {}) {
     complete: async (system, user) => { calls.prompts.push({ system, user }); return model(user); },
     changed: () => undefined,
     now: () => now,
+    google,
     ...over,
   });
   s.init();
-  return { s, notes, secrets, calls, setNow: (t: number) => { now = t; }, setModel: (f: typeof model) => { model = f; } };
+  return { s, google, notes, secrets, calls, setNow: (t: number) => { now = t; }, setModel: (f: typeof model) => { model = f; } };
 }
 
 const text = (notes: NotesService, path: string) => notes.find({ path })?.content ?? "";
@@ -290,3 +303,129 @@ test("删除账户：密钥和记录一起删", async () => {
   assert.equal(s.accounts().length, 0);
   assert.equal(secrets.size, 0);
 });
+
+// MARK: Gmail API（Google 账号授权）
+
+const b64url = (t: string) => Buffer.from(t, "utf8").toString("base64url");
+const hdr = (o: Record<string, string>) => Object.entries(o).map(([name, value]) => ({ name, value }));
+
+function gmailMsg(id: string, o: { threadId?: string; at: number; from: string; subject: string; body: string; labels?: string[]; attachment?: string; headers?: Record<string, string> }): GmailMessage {
+  const head = hdr({ From: o.from, To: "me@gmail.com", Subject: o.subject, Date: new Date(o.at).toUTCString(), "Message-ID": `<${id}@x>`, "MIME-Version": "1.0", ...(o.headers ?? {}) });
+  const text = { partId: "0.0", mimeType: "text/plain", headers: hdr({ "Content-Type": "text/plain; charset=UTF-8", "Content-Transfer-Encoding": "quoted-printable" }), body: { size: o.body.length, data: b64url(o.body) } };
+  const html = { partId: "0.1", mimeType: "text/html", headers: hdr({ "Content-Type": "text/html; charset=UTF-8" }), body: { size: 10, data: b64url(`<p>${o.body}</p>`) } };
+  const alt = { partId: "0", mimeType: "multipart/alternative", headers: hdr({ "Content-Type": 'multipart/alternative; boundary="orig"' }), body: { size: 0 }, parts: [text, html] };
+  const parts = o.attachment
+    ? [alt, { partId: "1", mimeType: "application/pdf", filename: o.attachment, headers: hdr({ "Content-Type": `application/pdf; name="${o.attachment}"`, "Content-Disposition": `attachment; filename="${o.attachment}"` }), body: { size: 9999, attachmentId: "ANGjdJ" } }]
+    : [alt];
+  return {
+    id, threadId: o.threadId ?? id, labelIds: ["INBOX", ...(o.labels ?? [])], internalDate: String(o.at),
+    payload: { mimeType: "multipart/mixed", headers: [...head, { name: "Content-Type", value: 'multipart/mixed; boundary="top"' }], body: { size: 0 }, parts },
+  };
+}
+
+function fakeGmail() {
+  const msgs = new Map<string, GmailMessage>();
+  const calls: { url: string; body: Record<string, string> | null; auth?: string }[] = [];
+  let refreshOK = true;
+  const idToken = `x.${Buffer.from(JSON.stringify({ email: "Me@Gmail.com" })).toString("base64url")}.y`;
+  const fetcher: Fetcher = async (url, init) => {
+    const u = new URL(url);
+    const body = init.body ? Object.fromEntries(new URLSearchParams(String(init.body))) : null;
+    calls.push({ url, body, auth: (init.headers as Record<string, string> | undefined)?.authorization });
+    if (url === "https://oauth2.googleapis.com/revoke") return new Response(null, { status: 200 });
+    if (u.host === "oauth2.googleapis.com") {
+      if (body!.grant_type === "authorization_code") {
+        const scope = body!.code === "nomail" ? "openid email https://www.googleapis.com/auth/calendar" : "openid https://www.googleapis.com/auth/userinfo.email https://www.googleapis.com/auth/gmail.readonly";
+        return Response.json({ refresh_token: "grt", access_token: "x", expires_in: 3600, id_token: idToken, scope });
+      }
+      return refreshOK ? Response.json({ access_token: "gat", expires_in: 3600 }) : Response.json({ error: "invalid_grant" }, { status: 400 });
+    }
+    if ((init.headers as Record<string, string>).authorization !== "Bearer gat") return Response.json({ error: { message: "bad" } }, { status: 401 });
+    const p = u.pathname.replace("/gmail/v1/users/me", "");
+    if (p === "/messages") {
+      const after = Number(/after:(\d+)/.exec(u.searchParams.get("q") ?? "")?.[1] ?? 0) * 1000;
+      const list = [...msgs.values()].filter((m) => Number(m.internalDate) > after).sort((a, b) => Number(b.internalDate) - Number(a.internalDate));
+      return Response.json(list.length ? { messages: list.map((m) => ({ id: m.id, threadId: m.threadId })) } : { resultSizeEstimate: 0 });
+    }
+    const m = msgs.get(decodeURIComponent(p.replace("/messages/", "")));
+    return m ? Response.json(m) : Response.json({ error: { message: "not found" } }, { status: 404 });
+  };
+  return { fetcher, msgs, calls, setRefreshOK: (v: boolean) => { refreshOK = v; } };
+}
+
+async function connectGmail(google: GoogleAuth, code = "good") {
+  const url = new URL(google.start("https://app.test", "f".repeat(64), ["mail"], "mail", "me@gmail.com"));
+  return { url, r: await google.callback(url.searchParams.get("state")!.split(".")[1], code) };
+}
+
+test("Gmail API：format=full 拼回 MIME（正文、附件名、中文头部）", () => {
+  const m = parseMail(gmailToRaw(gmailMsg("a", { at: NOW, from: "张三 <zhang@client.com>", subject: "A 项目报价", body: "请报 50 套。", attachment: "需求.pdf" }).payload!));
+  assert.equal(m.subject, "A 项目报价");
+  assert.deepEqual(m.from, { name: "张三", email: "zhang@client.com" });
+  assert.equal(m.text, "请报 50 套。");
+  assert.deepEqual(m.attachments, ["需求.pdf"]);
+  assert.equal(m.messageId, "<a@x>");
+});
+
+test("Google 账号连 Gmail：只读权限；检查收件箱、推广分类跳过、会话链接；下次只看新的；断开时撤销授权", async () => {
+  const g = fakeGmail();
+  const { s, google, notes, secrets, calls } = setup({ users: {}, messages: [] }, { fetcher: g.fetcher });
+  const { url, r } = await connectGmail(google);
+  assert.equal(url.searchParams.get("scope"), "openid email https://www.googleapis.com/auth/gmail.readonly");
+  assert.equal(url.searchParams.get("login_hint"), "me@gmail.com");
+  assert.deepEqual(r, { ok: true, message: "已连接 Gmail", origin: "https://app.test", section: "mail" });
+  const a = s.accounts()[0];
+  assert.equal(a.auth, "google");
+  assert.equal(a.email, "me@gmail.com");
+  assert.equal(secrets.get("google.me@gmail.com"), "grt");
+
+  g.msgs.set("old", gmailMsg("old", { at: NOW - 5 * 24 * HOUR, from: "old@x.com", subject: "很早的报价", body: "旧" }));
+  g.msgs.set("18c40f0a80608115", gmailMsg("18c40f0a80608115", { at: NOW - HOUR, from: "张三 <zhang@client.com>", subject: "A 项目报价", body: "请报 50 套 A 型号，月底前。", attachment: "需求.pdf" }));
+  g.msgs.set("p1", gmailMsg("p1", { at: NOW - HOUR + 1, from: "deal@shop.com", subject: "限时优惠", body: "买", labels: ["CATEGORY_PROMOTIONS"] }));
+  g.msgs.set("w1", gmailMsg("w1", { at: NOW - HOUR + 2, from: "李四 <li@team.com>", subject: "周报", body: "本周进展" }));
+  assert.deepEqual(await s.checkAll(), { todos: 1, processed: 3 });
+  assert.match(g.calls.find((c) => c.url.includes("/messages?"))!.url, /q=in%3Ainbox\+after%3A\d+/);
+  assert.equal(calls.prompts.length, 1);
+  assert.deepEqual([...calls.prompts[0].user.matchAll(/主题：(.*)/g)].map((m) => m[1]), ["A 项目报价", "周报"]);
+  const detail = text(notes, "邮件/2026-12-07 张三 A 项目报价.md");
+  assert.match(detail, /\[打开原邮件\]\(https:\/\/mail\.google\.com\/mail\/u\/me%40gmail\.com\/#all\/18c40f0a80608115\)/);
+  assert.match(detail, /> 请报 50 套 A 型号，月底前。\n>\n> 附件：需求\.pdf/);
+  assert.deepEqual(s.log().map((l) => [l.subject, l.verdict]).sort(), [["A 项目报价", "todo"], ["周报", "ignored"]]);
+
+  // 下次：只处理新的
+  await s.checkAll();
+  assert.equal(calls.prompts.length, 1);
+  g.msgs.set("q2", gmailMsg("q2", { at: NOW + 60_000, from: "王五 <wang@c.com>", subject: "B 项目报价", body: "报价" }));
+  await s.checkAll();
+  assert.equal(calls.prompts.length, 2);
+  assert.deepEqual([...calls.prompts[1].user.matchAll(/主题：(.*)/g)].map((m) => m[1]), ["B 项目报价"]);
+
+  // 授权失效：记下错误
+  g.setRefreshOK(false);
+  google["access"].clear();
+  await s.checkAll();
+  assert.match(s.accounts()[0].error ?? "", /授权已失效/);
+
+  await s.removeAccount(a.id);
+  assert.equal(secrets.size, 0);
+  assert.ok(g.calls.some((c) => c.url === "https://oauth2.googleapis.com/revoke" && c.body?.token === "grt"));
+});
+
+test("Google 账号连 Gmail：原来用应用专用密码连的同一个邮箱改成 Google 授权；没勾选邮件权限时说明", async () => {
+  const g = fakeGmail();
+  const box: Box = { users: { "me@gmail.com": "pw" }, messages: [], gmail: true };
+  const { s, google, secrets } = setup(box, { fetcher: g.fetcher });
+  const a = await s.addAccount({ preset: "gmail", username: "me@gmail.com", password: "pw" });
+  const { r } = await connectGmail(google);
+  assert.equal(r.ok, true);
+  assert.equal(s.accounts().length, 1);
+  assert.equal(s.accounts()[0].id, a.id);
+  assert.equal(s.accounts()[0].auth, "google");
+  assert.equal(secrets.get(`mail.${a.id}`), undefined, "密码不再保存");
+  await assert.rejects(s.addAccount({ preset: "gmail", username: "me@gmail.com", password: "pw" }), /已经用 Google 账号连接/);
+
+  const { r: r2 } = await connectGmail(google, "nomail");
+  assert.equal(r2.ok, false);
+  assert.equal(r2.message, "没有邮件权限");
+});
+

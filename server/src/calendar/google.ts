@@ -1,43 +1,10 @@
-// Google 日历：OAuth（服务器自己的「内部」应用，GOOGLE_CLIENT_ID / GOOGLE_CLIENT_SECRET）+ Calendar API v3。
+// Google 日历：Calendar API v3（授权见 src/google/auth.ts，和 Gmail 共用）。
 // 取事件用 singleEvents=true，重复事件由 Google 展开，每一次都有自己的 id，改这一次就改它，改整个系列改 recurringEventId。
 
-import type { Fetcher } from "./caldav";
+import { GoogleError, type Fetcher } from "../google/auth";
 
-export const GOOGLE_SCOPE = "https://www.googleapis.com/auth/calendar openid email";
+export { GoogleError };
 const API = "https://www.googleapis.com/calendar/v3";
-
-export class GoogleError extends Error {
-  constructor(message: string, public status = 0) { super(message); }
-}
-
-export interface GoogleApp { clientId: string; clientSecret: string }
-
-export function authorizeURL(app: GoogleApp, redirectURI: string, state: string): string {
-  const u = new URL("https://accounts.google.com/o/oauth2/v2/auth");
-  u.search = new URLSearchParams({
-    client_id: app.clientId, redirect_uri: redirectURI, response_type: "code", scope: GOOGLE_SCOPE,
-    access_type: "offline", prompt: "consent", include_granted_scopes: "true", state,
-  }).toString();
-  return u.toString();
-}
-
-async function tokenRequest(params: Record<string, string>, fetcher: Fetcher): Promise<any> {
-  const res = await fetcher("https://oauth2.googleapis.com/token", {
-    method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams(params).toString(),
-  });
-  const j = await res.json().catch(() => ({})) as any;
-  if (!res.ok) throw new GoogleError(`Google 授权失败：${j.error_description ?? j.error ?? res.status}`, res.status);
-  return j;
-}
-
-/// 授权码 → refresh token + 邮箱
-export async function exchangeCode(app: GoogleApp, code: string, redirectURI: string, fetcher: Fetcher = (u, i) => fetch(u, i)): Promise<{ refreshToken: string; email: string }> {
-  const j = await tokenRequest({ code, client_id: app.clientId, client_secret: app.clientSecret, redirect_uri: redirectURI, grant_type: "authorization_code" }, fetcher);
-  if (!j.refresh_token) throw new GoogleError("Google 没有给出长期授权，请到 Google 账户的「第三方访问」里移除本应用后重试");
-  let email = "";
-  try { email = JSON.parse(atob(String(j.id_token).split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).email ?? ""; } catch { /* 没有 id_token */ }
-  return { refreshToken: j.refresh_token, email };
-}
 
 export interface GEvent {
   id: string;
@@ -58,15 +25,7 @@ export interface GEvent {
 }
 
 export class GoogleClient {
-  private access: { token: string; until: number } | null = null;
-  constructor(private app: GoogleApp, private refreshToken: string, private fetcher: Fetcher = (u, i) => fetch(u, i)) {}
-
-  private async token(): Promise<string> {
-    if (this.access && this.access.until > Date.now() + 60_000) return this.access.token;
-    const j = await tokenRequest({ client_id: this.app.clientId, client_secret: this.app.clientSecret, refresh_token: this.refreshToken, grant_type: "refresh_token" }, this.fetcher);
-    this.access = { token: j.access_token, until: Date.now() + (Number(j.expires_in) || 3600) * 1000 };
-    return this.access.token;
-  }
+  constructor(private token: () => Promise<string>, private fetcher: Fetcher = (u, i) => fetch(u, i)) {}
 
   private async call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<any> {
     const res = await this.fetcher(API + path, {

@@ -5,7 +5,8 @@ import type { AgentToolDef, ToolOutput } from "../tool";
 import { ToolError, argString } from "../tool";
 import { localParts, parseLocalDateTime } from "../tasks";
 import { CalDAVClient, CalDAVError, eventHref, type Fetcher } from "./caldav";
-import { GoogleClient, GoogleError, authorizeURL, exchangeCode, type GEvent, type GoogleApp } from "./google";
+import { GoogleClient, GoogleError, type GEvent } from "./google";
+import type { GoogleAuth } from "../google/auth";
 import {
   addDaysStr, deleteOccurrence, editOccurrence, editWhole, newEventICS, occurrences, parseICS, setPartstat,
   type CalTime, type EventFields,
@@ -17,7 +18,8 @@ export interface CalendarDeps {
   timeZone(): string;
   secret(key: string): Promise<string>;
   setSecret(key: string, value: string | null): Promise<void>;
-  google(): GoogleApp | null;
+  /// Google 账号授权（和邮件共用）
+  google: GoogleAuth;
   changed(): void;
   fetcher?: Fetcher;
   now?(): number;
@@ -234,6 +236,7 @@ export class CalendarService {
   }
 
   removeAccount(id: string) {
+    const acc = this.accounts().find((a) => a.id === id);
     for (const c of this.calendars().filter((c) => c.account === id)) this.dropCalendarData(c.id);
     this.sql.exec("DELETE FROM cal_calendars WHERE account = ?", id);
     this.sql.exec("DELETE FROM cal_accounts WHERE id = ?", id);
@@ -241,56 +244,58 @@ export class CalendarService {
     void this.d.setSecret(`calendar.${id}`, null);
     const p = this.prefs();
     if (p.agentCalendar && !this.calendars().some((c) => c.id === p.agentCalendar)) this.setPrefs({ agentCalendar: null });
+    // 这个 Google 账号别处（邮件）也不用了：撤销授权
+    if (acc?.kind === "google") void this.d.google.release(this.googleEmail(acc)).catch(() => undefined);
     this.d.changed();
   }
 
-  // MARK: Google 授权
+  // MARK: Google
 
-  /// 网页点「连接 Google」：返回授权地址。state = DO ID.随机串（回调时 Worker 靠它找到这个用户）
-  googleStart(origin: string, objectId: string): string {
-    const app = this.d.google();
-    if (!app) throw new CalendarError("服务器还没有配置 Google 应用（GOOGLE_CLIENT_ID、GOOGLE_CLIENT_SECRET）");
-    const nonce = newId().replace(/-/g, "");
-    this.sql.exec("INSERT OR REPLACE INTO cal_meta (k, v) VALUES ('google_state', ?)", JSON.stringify({ nonce, at: this.now(), origin }));
-    return authorizeURL(app, `${origin}/auth/google/callback`, `${objectId}.${nonce}`);
-  }
-
-  /// Google 回调（Worker 转进来，不经过登录，凭 state 校验）
-  async googleCallback(nonce: string, code: string): Promise<{ ok: boolean; message: string; origin: string }> {
-    const raw = this.sql.exec<{ v: string }>("SELECT v FROM cal_meta WHERE k = 'google_state'").toArray()[0]?.v;
-    const st = raw ? JSON.parse(raw) as { nonce: string; at: number; origin: string } : null;
-    this.sql.exec("DELETE FROM cal_meta WHERE k = 'google_state'");
-    const origin = st?.origin ?? "";
-    if (!st || st.nonce !== nonce || this.now() - st.at > 15 * 60_000) return { ok: false, message: "授权已过期，请重新连接", origin };
-    const app = this.d.google();
-    if (!app) return { ok: false, message: "服务器没有配置 Google 应用", origin };
-    try {
-      const { refreshToken, email } = await exchangeCode(app, code, `${origin}/auth/google/callback`, this.d.fetcher);
-      const existing = this.accounts().find((a) => a.kind === "google" && a.emails.includes(email.toLowerCase()));
-      const id = existing?.id ?? newId();
-      if (!existing) {
-        this.sql.exec("INSERT INTO cal_accounts (id, kind, preset, name, url, username, emails, created) VALUES (?, 'google', 'google', ?, NULL, ?, ?, ?)",
-          id, email ? `Google（${email}）` : "Google", email, JSON.stringify(email ? [email.toLowerCase()] : []), this.now());
-      }
-      await this.d.setSecret(`calendar.${id}`, refreshToken);
-      this.google.delete(id);
-      this.sql.exec("UPDATE cal_accounts SET error = NULL WHERE id = ?", id);
-      await this.syncAccount(id).catch(() => undefined);
-      this.d.changed();
-      return { ok: true, message: "已连接 Google 日历", origin };
-    } catch (e) {
-      return { ok: false, message: (e as Error).message, origin };
+  /// 用这个邮箱的 Google 账号连日历（授权回调后调用）：没有就新建账户，有就清掉错误；返回说明
+  async connectGoogle(email: string): Promise<string> {
+    email = email.toLowerCase();
+    const existing = this.accounts().find((a) => a.kind === "google" && (a.emails.includes(email) || a.username?.toLowerCase() === email));
+    const id = existing?.id ?? newId();
+    if (!existing) {
+      this.sql.exec("INSERT INTO cal_accounts (id, kind, preset, name, url, username, emails, created) VALUES (?, 'google', 'google', ?, NULL, ?, ?, ?)",
+        id, `Google（${email}）`, email, JSON.stringify([email]), this.now());
+    } else {
+      // 旧版存在日历里的授权用不着了
+      await this.d.setSecret(`calendar.${id}`, null);
     }
+    this.google.delete(id);
+    this.sql.exec("UPDATE cal_accounts SET error = NULL WHERE id = ?", id);
+    await this.syncAccount(id).catch(() => undefined);
+    this.d.changed();
+    return "Google 日历";
   }
+
+  /// 有没有用这个邮箱的 Google 账号
+  usesGoogle(email: string): boolean {
+    return this.accounts().some((a) => a.kind === "google" && (a.emails.includes(email.toLowerCase()) || a.username?.toLowerCase() === email.toLowerCase()));
+  }
+
+  private googleEmail(a: CalAccount): string { return (a.username ?? a.emails[0] ?? "").toLowerCase(); }
 
   private async googleClient(accountId: string): Promise<GoogleClient> {
     let c = this.google.get(accountId);
-    if (!c) {
-      const app = this.d.google();
-      if (!app) throw new CalendarError("服务器没有配置 Google 应用（GOOGLE_CLIENT_ID、GOOGLE_CLIENT_SECRET）");
-      c = new GoogleClient(app, await this.d.secret(`calendar.${accountId}`), this.d.fetcher);
-      this.google.set(accountId, c);
+    if (c) return c;
+    const a = this.accounts().find((x) => x.id === accountId);
+    const email = a ? this.googleEmail(a) : "";
+    const auth = this.d.google;
+    if (!auth.configured()) throw new CalendarError("服务器没有配置 Google 应用（GOOGLE_CLIENT_ID、GOOGLE_CLIENT_SECRET）");
+    if (!email || !auth.has(email, "calendar")) {
+      // 旧版的授权存在日历自己这里：搬到共用的授权里
+      const legacy = await this.d.secret(`calendar.${accountId}`).catch(() => "");
+      if (legacy && email) {
+        await auth.adopt(email, legacy, ["calendar"]);
+        await this.d.setSecret(`calendar.${accountId}`, null);
+      } else {
+        throw new GoogleError("Google 日历的授权已失效，请在设置里重新连接 Google", 401);
+      }
     }
+    c = new GoogleClient(() => auth.token(email), this.d.fetcher);
+    this.google.set(accountId, c);
     return c;
   }
 
@@ -647,11 +652,15 @@ export class CalendarService {
     try {
       if (sub === "accounts" && m === "GET") {
         if (this.hasAccounts()) void this.syncIfDue(2 * 60_000).catch(() => undefined);
-        return json({ accounts: this.accounts(), calendars: this.calendars(), prefs: this.prefs(), agentCalendar: this.agentCalendar()?.id ?? null, google: !!this.d.google(), logs: this.logs(30) });
+        return json({ accounts: this.accounts(), calendars: this.calendars(), prefs: this.prefs(), agentCalendar: this.agentCalendar()?.id ?? null, google: this.d.google.configured(), logs: this.logs(30) });
       }
       if (sub === "accounts" && m === "POST") return json({ account: await this.addCalDAV(await body()) });
       if (sub === "accounts" && m === "DELETE") { this.removeAccount(q.get("id") ?? ""); return json({ ok: true }); }
-      if (sub === "google" && m === "POST") return json({ url: this.googleStart(url.origin, objectId) });
+      if (sub === "google" && m === "POST") {
+        // 连日历，可以顺便连同一个账号的 Gmail
+        const b = await body();
+        return json({ url: this.d.google.start(url.origin, objectId, b.mail ? ["calendar", "mail"] : ["calendar"], "calendar") });
+      }
       if (sub === "calendars" && m === "PATCH") { const b = await body(); this.setCalendar(String(b.id ?? ""), b); this.d.changed(); return json({ calendars: this.calendars() }); }
       if (sub === "prefs" && m === "PUT") { const p = this.setPrefs(await body()); this.d.changed(); return json({ prefs: p, agentCalendar: this.agentCalendar()?.id ?? null }); }
       if (sub === "sync" && m === "POST") { await this.syncAll(); return json({ accounts: this.accounts() }); }
@@ -687,7 +696,7 @@ export class CalendarService {
       }
     } catch (e) {
       if (e instanceof CalendarError) return json({ error: e.message }, e.status);
-      if (e instanceof CalDAVError || e instanceof GoogleError) return json({ error: e.message }, e.status === 412 ? 409 : 502);
+      if (e instanceof CalDAVError || e instanceof GoogleError) return json({ error: e.message }, e.status === 412 ? 409 : e.status === 400 ? 400 : 502);
       throw e;
     }
     return json({ error: "not found" }, 404);

@@ -8,6 +8,7 @@ import { findSlots, freeBusy, defaultPrefs, merge, subtract } from "../src/calen
 import { CalDAVClient, parseMultistatus, type Fetcher } from "../src/calendar/caldav";
 import { STANDUP, INVITE, fakeDav } from "./calendar-fake";
 import { CalendarService } from "../src/calendar/index";
+import { GoogleAuth } from "../src/google/auth";
 import { zonedTime } from "../src/tasks";
 
 const SH = "Asia/Shanghai";
@@ -98,14 +99,20 @@ function service(fetcher: Fetcher, now = sh(2026, 12, 7, 8)) {
   const secrets = new Map<string, string>();
   let changed = 0;
   let google: { clientId: string; clientSecret: string } | null = null;
-  const s = new CalendarService({
-    sql: fakeSql(), timeZone: () => SH,
-    secret: async (k) => secrets.get(k) ?? "",
-    setSecret: async (k, v) => { if (v === null) secrets.delete(k); else secrets.set(k, v); },
-    google: () => google, changed: () => { changed++; }, fetcher, now: () => now,
+  const sql = fakeSql();
+  const secret = async (k: string) => secrets.get(k) ?? "";
+  const setSecret = async (k: string, v: string | null) => { if (v === null) secrets.delete(k); else secrets.set(k, v); };
+  // eslint-disable-next-line prefer-const
+  let s: CalendarService;
+  const auth = new GoogleAuth({
+    sql, app: () => google, secret, setSecret, fetcher, now: () => now,
+    inUse: (e) => s.usesGoogle(e),
+    connected: async (email, _wanted, granted) => (granted.includes("calendar") ? `已连接 ${await s.connectGoogle(email)}` : "没有日历权限"),
   });
+  auth.init();
+  s = new CalendarService({ sql, timeZone: () => SH, secret, setSecret, google: auth, changed: () => { changed++; }, fetcher, now: () => now });
   s.init();
-  return { s, secrets, changed: () => changed, setGoogle: (g: typeof google) => { google = g; } };
+  return { s, auth, secrets, changed: () => changed, setGoogle: (g: typeof google) => { google = g; } };
 }
 
 const tool = (s: CalendarService, name: string) => s.tools().find((t) => t.name === name)!;
@@ -293,25 +300,28 @@ function fakeGoogle() {
 
 test("Google：授权回调、同步、助理新建带标记、改这一次带 If-Match、通知参与者", async () => {
   const g = fakeGoogle();
-  const { s, secrets, setGoogle } = service(g.fetcher);
+  const { s, auth, secrets, setGoogle } = service(g.fetcher);
   setGoogle({ clientId: "cid", clientSecret: "cs" });
-  const authURL = new URL(s.googleStart("https://app.test", "f".repeat(64)));
+  const authURL = new URL(auth.start("https://app.test", "f".repeat(64), ["calendar"], "calendar"));
+  assert.equal(authURL.searchParams.get("scope"), "openid email https://www.googleapis.com/auth/calendar");
+  assert.equal(authURL.searchParams.get("include_granted_scopes"), "true");
   assert.equal(authURL.searchParams.get("redirect_uri"), "https://app.test/auth/google/callback");
   assert.equal(authURL.searchParams.get("access_type"), "offline");
   const [obj, nonce] = authURL.searchParams.get("state")!.split(".");
   assert.equal(obj, "f".repeat(64));
-  assert.equal((await s.googleCallback("wrong", "good")).ok, false, "state 不对");
+  assert.equal((await auth.callback("wrong", "good")).ok, false, "state 不对");
 
-  s.googleStart("https://app.test", "f".repeat(64));
-  const state2 = new URL(s.googleStart("https://app.test", "f".repeat(64))).searchParams.get("state")!.split(".")[1];
+  auth.start("https://app.test", "f".repeat(64), ["calendar"], "calendar");
+  const state2 = new URL(auth.start("https://app.test", "f".repeat(64), ["calendar"], "calendar")).searchParams.get("state")!.split(".")[1];
   assert.notEqual(state2, nonce);
-  const r = await s.googleCallback(state2, "good");
-  assert.deepEqual(r, { ok: true, message: "已连接 Google 日历", origin: "https://app.test" });
-  assert.equal((await s.googleCallback(state2, "good")).ok, false, "一次性");
+  const r = await auth.callback(state2, "good");
+  assert.deepEqual(r, { ok: true, message: "已连接 Google 日历", origin: "https://app.test", section: "calendar" });
+  assert.equal((await auth.callback(state2, "good")).ok, false, "一次性");
   const acc = s.accounts()[0];
   assert.equal(acc.kind, "google");
   assert.deepEqual(acc.emails, ["me@gmail.com"]);
-  assert.equal(secrets.get(`calendar.${acc.id}`), "rt");
+  assert.equal(secrets.get("google.me@gmail.com"), "rt", "授权按 Google 账号保存（和 Gmail 共用）");
+  assert.equal(secrets.get(`calendar.${acc.id}`), undefined);
 
   const holiday = s.calendars().find((c) => c.name.includes("Holiday"))!;
   assert.equal(holiday.busy, false);
@@ -345,18 +355,35 @@ test("Google：授权回调、同步、助理新建带标记、改这一次带 I
   assert.equal(Date.parse(ins.body.start.dateTime), sh(2026, 12, 7, 15));
 
   // 第二次用同一个 Google 账户授权：不重复添加
-  const st3 = new URL(s.googleStart("https://app.test", "f".repeat(64))).searchParams.get("state")!.split(".")[1];
-  await s.googleCallback(st3, "good");
+  const st3 = new URL(auth.start("https://app.test", "f".repeat(64), ["calendar"], "calendar")).searchParams.get("state")!.split(".")[1];
+  await auth.callback(st3, "good");
   assert.equal(s.accounts().length, 1);
 
   // 授权码无效
-  const st4 = new URL(s.googleStart("https://app.test", "f".repeat(64))).searchParams.get("state")!.split(".")[1];
-  const bad = await s.googleCallback(st4, "bad");
+  const st4 = new URL(auth.start("https://app.test", "f".repeat(64), ["calendar"], "calendar")).searchParams.get("state")!.split(".")[1];
+  const bad = await auth.callback(st4, "bad");
   assert.equal(bad.ok, false);
   assert.match(bad.message, /invalid_grant/);
 
   s.removeAccount(acc.id);
   assert.equal(s.accounts().length, 0);
   assert.equal(s.events(0, sh(2027, 1, 1)).length, 0);
-  assert.equal(secrets.size, 0);
+  await new Promise((r) => setTimeout(r, 0));
+  assert.equal(secrets.size, 0, "不再用的 Google 授权删掉");
+  assert.ok(g.calls.some((c) => c.url === "https://oauth2.googleapis.com/revoke" && c.body.token === "rt"), "并在 Google 那边撤销");
+});
+
+test("Google：旧版存在日历里的授权搬到共用的授权里", async () => {
+  const g = fakeGoogle();
+  const { s, secrets, setGoogle } = service(g.fetcher);
+  setGoogle({ clientId: "cid", clientSecret: "cs" });
+  await s.connectGoogle("me@gmail.com");
+  const acc = s.accounts()[0];
+  assert.ok(acc.error, "没有授权时同步出错");
+  secrets.set(`calendar.${acc.id}`, "rt");
+  await s.syncAll();
+  assert.equal(s.accounts()[0].error, null);
+  assert.equal(secrets.get("google.me@gmail.com"), "rt");
+  assert.equal(secrets.get(`calendar.${acc.id}`), undefined);
+  assert.equal(s.events(sh(2026, 12, 7), sh(2026, 12, 8))[0].title, "周会");
 });

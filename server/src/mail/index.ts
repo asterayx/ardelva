@@ -6,6 +6,8 @@ import type { NotesService } from "../notes/index";
 import { localParts } from "../tasks";
 import { ImapClient, ImapError, imapDate, type Connector, type FetchedMessage } from "./imap";
 import { parseMail, type ParsedMail } from "./mime";
+import { GMAIL_SKIP_LABELS, GmailClient, gmailFetched } from "./gmail";
+import { GoogleError, type Fetcher, type GoogleAuth } from "../google/auth";
 import {
   TODO_HEADER, defaultDue, detailNote, gmailThreadURL, mailSection, parseVerdicts, prefilter, taskLine,
   triagePrompt, triageUser, type MailNoteInput, type TriageInput, type Verdict,
@@ -22,6 +24,9 @@ export interface MailDeps {
   /// 让模型判断（system + user → 文字）
   complete(system: string, user: string, signal: AbortSignal): Promise<string>;
   changed(): void;
+  /// Google 账号授权（和日历共用）；Gmail 可以用它代替应用专用密码
+  google: GoogleAuth;
+  fetcher?: Fetcher;
   now?(): number;
 }
 
@@ -47,6 +52,8 @@ export interface MailAccount {
   username: string;
   email: string;
   gmail: boolean;
+  /// password：IMAP + 密码 / 授权码；google：Google 账号授权，走 Gmail API
+  auth: "password" | "google";
   error: string | null;
   checkedAt: number | null;
 }
@@ -94,7 +101,11 @@ export class MailError extends Error {
 type AccountRow = {
   id: string; preset: string; name: string; host: string; port: number; tls: number; username: string; email: string;
   gmail: number; error: string | null; checked_at: number | null; uidvalidity: number | null; last_uid: number | null; created: number;
+  auth: string | null; cursor: number | null;
 };
+
+/// Gmail API 账户的 host（显示用）
+const GMAIL_API_HOST = "gmail.googleapis.com";
 
 export class MailService {
   private checking: Promise<{ todos: number; processed: number }> | null = null;
@@ -121,6 +132,9 @@ export class MailService {
       `CREATE TABLE IF NOT EXISTS mail_threads (thread_key TEXT PRIMARY KEY, note_id TEXT NOT NULL, updated INTEGER NOT NULL)`,
       `CREATE TABLE IF NOT EXISTS mail_prefs (k TEXT PRIMARY KEY, v TEXT NOT NULL)`,
     ]) this.sql.exec(q);
+    for (const col of ["auth TEXT NOT NULL DEFAULT 'password'", "cursor INTEGER"]) {
+      try { this.sql.exec(`ALTER TABLE mail_accounts ADD COLUMN ${col}`); } catch { /* 已经有了 */ }
+    }
   }
 
   // MARK: 账户和设置
@@ -128,7 +142,7 @@ export class MailService {
   accounts(): MailAccount[] {
     return this.rows<AccountRow>("SELECT * FROM mail_accounts ORDER BY created").map((r) => ({
       id: r.id, preset: r.preset, name: r.name, host: r.host, port: r.port, username: r.username, email: r.email,
-      gmail: !!r.gmail, error: r.error, checkedAt: r.checked_at,
+      gmail: !!r.gmail, auth: r.auth === "google" ? "google" : "password", error: r.error, checkedAt: r.checked_at,
     }));
   }
 
@@ -174,6 +188,7 @@ export class MailService {
     const tls = !local;
     if (!local && port === 143) throw new MailError("请使用 SSL/TLS 端口（一般是 993），不支持明文的 143 端口");
     if (this.rows("SELECT 1 FROM mail_accounts WHERE host = ? AND lower(username) = ?", host, username.toLowerCase()).length) throw new MailError("这个邮箱已经添加过了");
+    if (this.rows("SELECT 1 FROM mail_accounts WHERE auth = 'google' AND email = ?", username.toLowerCase()).length) throw new MailError("这个邮箱已经用 Google 账号连接了");
     let c: ImapClient;
     try {
       c = await ImapClient.open(this.d.connect, { host, port, tls, username, password });
@@ -201,10 +216,35 @@ export class MailService {
   }
 
   async removeAccount(id: string) {
+    const a = this.account(id);
     this.sql.exec("DELETE FROM mail_accounts WHERE id = ?", id);
     this.sql.exec("DELETE FROM mail_items WHERE account = ?", id);
     await this.d.setSecret(`mail.${id}`, null);
+    // 这个 Google 账号别处（日历）也不用了：撤销授权
+    if (a?.auth === "google") await this.d.google.release(a.email).catch(() => undefined);
     this.d.changed();
+  }
+
+  /// 用 Google 账号连 Gmail（授权回调后调用）。已经用应用专用密码连过同一个邮箱的，改成用 Google 授权，接着原来的进度
+  async connectGoogle(email: string): Promise<string> {
+    email = email.toLowerCase();
+    const existing = this.rows<AccountRow>("SELECT * FROM mail_accounts WHERE email = ? AND (auth = 'google' OR host = 'imap.gmail.com')", email)[0];
+    if (existing) {
+      const cursor = existing.cursor ?? existing.checked_at ?? this.now();
+      this.sql.exec("UPDATE mail_accounts SET auth = 'google', preset = 'gmail', host = ?, port = 443, tls = 1, username = ?, gmail = 1, error = NULL, cursor = ?, checked_at = NULL WHERE id = ?",
+        GMAIL_API_HOST, email, cursor, existing.id);
+      await this.d.setSecret(`mail.${existing.id}`, null);
+    } else {
+      this.sql.exec(
+        "INSERT INTO mail_accounts (id, preset, name, host, port, tls, username, email, gmail, auth, created) VALUES (?, 'gmail', ?, ?, 443, 1, ?, ?, 1, 'google', ?)",
+        crypto.randomUUID().toUpperCase(), email, GMAIL_API_HOST, email, email, this.now());
+    }
+    this.d.changed();
+    return "Gmail";
+  }
+
+  usesGoogle(email: string): boolean {
+    return this.rows("SELECT 1 FROM mail_accounts WHERE auth = 'google' AND email = ?", email.toLowerCase()).length > 0;
   }
 
   log(limit = 50): MailLogItem[] {
@@ -269,6 +309,7 @@ export class MailService {
   async checkAccount(id: string, signal: AbortSignal): Promise<{ todos: number; processed: number }> {
     const a = this.account(id);
     if (!a) return { todos: 0, processed: 0 };
+    if (a.auth === "google") return this.checkGmailAPI(a, signal);
     let c: ImapClient;
     try {
       c = await ImapClient.open(this.d.connect, { host: a.host, port: a.port, tls: !!a.tls, username: a.username, password: await this.d.secret(`mail.${a.id}`) });
@@ -321,17 +362,45 @@ export class MailService {
     }
   }
 
+  /// 用 Google 授权的 Gmail：按时间查收件箱（从上次查到的时间往前留 1 小时的余量），已经处理过的按 id 跳过
+  private async checkGmailAPI(a: AccountRow, signal: AbortSignal): Promise<{ todos: number; processed: number }> {
+    const started = this.now();
+    const since = a.cursor ?? started - FIRST_DAYS * DAY;
+    const g = new GmailClient(() => this.d.google.token(a.email), this.d.fetcher);
+    try {
+      const ids = await g.list(`in:inbox after:${Math.floor((since - 3600_000) / 1000)}`, 200);
+      const done = new Set(this.rows<{ id: string }>("SELECT id FROM mail_items WHERE account = ?", a.id).map((r) => r.id));
+      // 列表是新的在前；先处理早的
+      const fresh = ids.filter((x) => !done.has(`${a.id}:${x}`)).reverse();
+      const batch = fresh.slice(0, PER_CHECK);
+      const msgs = [];
+      for (const x of batch) msgs.push(await g.message(x));
+      msgs.sort((p, q) => Number(p.internalDate ?? 0) - Number(q.internalDate ?? 0));
+      const fetched = msgs.map(gmailFetched);
+      const skip = new Set(msgs.filter((m) => m.labelIds?.some((l) => GMAIL_SKIP_LABELS.includes(l))).map((m) => Number(m.internalDate) || 0));
+      const r = await this.process(a, fetched, skip, signal);
+      // 都处理完了：下次从这次开始的时间查
+      if (r.error == null && fresh.length <= PER_CHECK) this.sql.exec("UPDATE mail_accounts SET cursor = ? WHERE id = ?", started, a.id);
+      this.setError(a.id, r.error);
+      if (r.error == null && fresh.length > PER_CHECK) this.sql.exec("UPDATE mail_accounts SET checked_at = ? WHERE id = ?", this.now() - CHECK_INTERVAL + 60_000, a.id);
+      return { todos: r.todos, processed: r.processed };
+    } catch (e) {
+      this.setError(a.id, e instanceof GoogleError ? e.message : `检查出错：${(e as Error).message}`);
+      throw e;
+    }
+  }
+
   /// 已经抓下来的邮件：筛选、判断、写笔记。返回处理到的最后一个 UID
-  async process(a: AccountRow, msgs: FetchedMessage[], gmailSkip: Set<number>, signal: AbortSignal): Promise<{ todos: number; processed: number; lastUid: number | null; error: string | null }> {
+  async process(a: AccountRow, msgs: (FetchedMessage & { gid?: string })[], gmailSkip: Set<number>, signal: AbortSignal): Promise<{ todos: number; processed: number; lastUid: number | null; error: string | null }> {
     const prefs = this.prefs();
     const self = [a.email, a.username.toLowerCase(), ...this.accounts().map((x) => x.email)];
-    const pending: { f: FetchedMessage; m: ParsedMail; key: string; itemId: string }[] = [];
+    const pending: { f: FetchedMessage & { gid?: string }; m: ParsedMail; key: string; itemId: string }[] = [];
     let lastUid: number | null = null, todos = 0, processed = 0;
     const flushPending = (upto: number) => { if (lastUid == null || upto > lastUid) lastUid = upto; };
 
     for (const f of msgs) {
       const m = parseMail(f.raw);
-      const itemId = `${a.id}:${f.uid}`;
+      const itemId = `${a.id}:${f.gid ?? f.uid}`;
       const at = this.now();
       if (m.messageId && this.rows("SELECT 1 FROM mail_items WHERE message_id = ? AND verdict != 'failed' AND verdict != 'limit'", m.messageId).length) {
         // 别的账户已经处理过同一封（转发 / 同时收）
@@ -461,19 +530,24 @@ export class MailService {
 
   // MARK: 接口
 
-  async handleHTTP(req: Request, sub: string, url: URL): Promise<Response> {
+  async handleHTTP(req: Request, sub: string, url: URL, objectId: string): Promise<Response> {
     const m = req.method;
     try {
       if (sub === "" && m === "GET") {
-        return json({ accounts: this.accounts(), prefs: this.prefs(), log: this.log(), today: this.todayStats(), presets: PRESET_ORDER.map((id) => ({ id, ...MAIL_PRESETS[id] })) });
+        return json({ accounts: this.accounts(), prefs: this.prefs(), log: this.log(), today: this.todayStats(), presets: PRESET_ORDER.map((id) => ({ id, ...MAIL_PRESETS[id] })), google: this.d.google.configured() });
       }
       if (sub === "accounts" && m === "POST") return json({ account: await this.addAccount(await req.json()) });
       if (sub === "accounts" && m === "DELETE") { await this.removeAccount(url.searchParams.get("id") ?? ""); return json({ ok: true }); }
       if (sub === "prefs" && m === "PUT") { this.setPrefs(await req.json()); return json({ prefs: this.prefs() }); }
+      if (sub === "google" && m === "POST") {
+        // 用 Google 账号连 Gmail，可以顺便连同一个账号的日历
+        const b = await req.json().catch(() => ({})) as { calendar?: boolean; hint?: string };
+        return json({ url: this.d.google.start(url.origin, objectId, b.calendar ? ["mail", "calendar"] : ["mail"], "mail", typeof b.hint === "string" ? b.hint : undefined) });
+      }
       if (sub === "check" && m === "POST") return json(await this.checkAll(undefined, req.signal));
       return json({ error: "接口不存在" }, 404);
     } catch (e) {
-      if (e instanceof MailError) return json({ error: e.message }, e.status);
+      if (e instanceof MailError || e instanceof GoogleError) return json({ error: e.message }, e.status || 400);
       throw e;
     }
   }

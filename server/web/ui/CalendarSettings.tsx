@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { Trash2 } from "lucide-react";
 import { CalAPI, type CalAccount, type CalCalendar, type CalPrefs, type CalSetup } from "../lib/calendar";
 import { useStore } from "../lib/store";
+import { takeGoogleResult } from "../lib/google";
 import { Toggle, errorText, formatTime, useConfirm } from "./common";
 
 const colorOf = (c?: CalCalendar | null) => c?.color || "#1078C3";
@@ -32,15 +33,11 @@ export function CalendarSection() {
   const load = useCallback(() => { CalAPI.setup().then(setS).catch((e) => setError(errorText(e))); }, []);
   useEffect(load, [load, version]);
 
-  // 从日历页点进来（/settings#calendar），或 Google 授权回来（/settings?google=ok 或错误信息）：滚到这一节
+  // 从日历页点进来（/settings#calendar），或 Google 授权回来：滚到这一节
   useEffect(() => {
-    const q = new URLSearchParams(location.search);
-    const g = q.get("google");
-    if (g !== null) {
-      if (g === "ok") setNotice("已连接 Google 日历"); else setError(`连接 Google 失败：${g}`);
-      history.replaceState(null, "", location.pathname + "#calendar");
-    }
-    if (g !== null || location.hash === "#calendar") jump.current = true;
+    const g = takeGoogleResult("calendar");
+    if (g) { if (g.ok) setNotice(g.message); else setError(g.message); }
+    if (g || location.hash === "#calendar") jump.current = true;
   }, []);
   const jump = useRef(false);
   useEffect(() => {
@@ -49,9 +46,6 @@ export function CalendarSection() {
   const act = async (f: () => Promise<unknown>) => { setError(null); try { await f(); load(); } catch (e) { setError(errorText(e)); } };
   const setPrefs = (p: Partial<CalPrefs>) => { if (s) setS({ ...s, prefs: { ...s.prefs, ...p } }); void act(() => CalAPI.setPrefs(p)); };
 
-  const google = async () => {
-    try { const { url } = await CalAPI.googleStart(); location.href = url; } catch (e) { setError(errorText(e)); }
-  };
 
   return (
     <div className="section" id="calendar" ref={ref}>
@@ -60,7 +54,14 @@ export function CalendarSection() {
       <div className="list cal-settings-box">
       {error && <p className="error-text">{error}</p>}
       {notice && <p className="cal-notice" onClick={() => setNotice(null)}>{notice}</p>}
-      {!s ? <p className="cal-hint">正在加载…</p> : adding ? (
+      {!s ? <p className="cal-hint">正在加载…</p> : adding === "google" ? (
+        <GoogleConnect
+          title="连接 Google 日历"
+          body="跳到 Google 登录并授权「查看和编辑日历」。Google Workspace 的账号也可以。"
+          also="同时连接这个账号的 Gmail（把客户询价、该回复的邮件等整理成待办，只读）"
+          onCancel={() => setAdding(null)}
+          start={(also) => CalAPI.googleStart(also)} />
+      ) : adding ? (
         <AddAccount preset={adding} onCancel={() => setAdding(null)} onAdded={() => { setAdding(null); load(); }} />
       ) : (
         <div className="cal-settings">
@@ -74,7 +75,7 @@ export function CalendarSection() {
           <div className="cal-add">
             <button className="btn sm" onClick={() => setAdding("icloud")}>+ iCloud</button>
             <button className="btn sm" onClick={() => setAdding("feishu")}>+ 飞书</button>
-            <button className="btn sm" onClick={google} disabled={!s.google} title={s.google ? "" : "服务器还没有配置 Google 应用（GOOGLE_CLIENT_ID、GOOGLE_CLIENT_SECRET）"}>+ Google</button>
+            <button className="btn sm" onClick={() => setAdding("google")} disabled={!s.google} title={s.google ? "" : "服务器还没有配置 Google 应用（GOOGLE_CLIENT_ID、GOOGLE_CLIENT_SECRET）"}>+ Google</button>
             <button className="btn sm" onClick={() => setAdding("other")}>+ 其他 CalDAV</button>
           </div>
 
@@ -191,6 +192,33 @@ function AddAccount({ preset, onCancel, onAdded }: { preset: string; onCancel: (
       <div className="modal-actions">
         <button className="btn ghost" onClick={onCancel} disabled={busy}>返回</button>
         <button className="btn primary" onClick={submit} disabled={busy || !username || !password}>{busy ? "正在连接…" : "连接"}</button>
+      </div>
+    </div>
+  );
+}
+
+/// 用 Google 账号连接（日历和 Gmail 共用一次授权，可以顺便连另一个）
+export function GoogleConnect({ title, body, also, start, onCancel, alt }: {
+  title: string; body: string; also: string; start: (also: boolean) => Promise<{ url: string }>; onCancel: () => void; alt?: ReactNode;
+}) {
+  const [both, setBoth] = useState(true);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const go = async () => {
+    setBusy(true); setError(null);
+    try { location.href = (await start(both)).url; } catch (e) { setError(errorText(e)); setBusy(false); }
+  };
+  return (
+    <div>
+      <h4>{title}</h4>
+      <p className="cal-hint">{body}</p>
+      <label className="cal-check"><input type="checkbox" checked={both} onChange={(e) => setBoth(e.target.checked)} /> {also}</label>
+      <p className="cal-hint">授权页上请勾选列出的全部权限。授权保存在服务器上（加密），随时可以在这里断开，或在 Google 账号的「第三方应用和服务」里撤销。</p>
+      {alt && <p className="cal-hint">{alt}</p>}
+      {error && <p className="error-text">{error}</p>}
+      <div className="modal-actions">
+        <button className="btn ghost" onClick={onCancel} disabled={busy}>返回</button>
+        <button className="btn primary" onClick={go} disabled={busy}>{busy ? "正在跳转…" : "用 Google 账号连接"}</button>
       </div>
     </div>
   );

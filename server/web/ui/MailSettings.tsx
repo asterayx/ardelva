@@ -1,12 +1,14 @@
-// 设置页的「邮件」：连接 Gmail、QQ、163、企业邮箱等（IMAP），补充说明、每天分析上限、立即检查、最近的处理记录。
+// 设置页的「邮件」：连接 Gmail（Google 账号授权，或应用专用密码）、QQ、163、企业邮箱等（IMAP），补充说明、每天分析上限、立即检查、最近的处理记录。
 // 需要跟踪的邮件会变成「邮件/邮件待办.md」里的待办，每条链到一篇详情笔记（摘要、建议回复、原邮件）。
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { navigate } from "wouter/use-browser-location";
 import { RefreshCw, Trash2 } from "lucide-react";
 import { MailAPI, type MailAccount, type MailSetup } from "../lib/mail";
 import { useNotes } from "../lib/notes";
 import { useStore } from "../lib/store";
 import { Toggle, errorText, formatTime, useConfirm } from "./common";
+import { GoogleConnect } from "./CalendarSettings";
+import { takeGoogleResult } from "../lib/google";
 
 const HINTS: Record<string, { pass: string; hint: ReactNode }> = {
   gmail: {
@@ -43,6 +45,17 @@ export function MailSection() {
   const confirm = useConfirm();
   const load = useCallback(() => { MailAPI.setup().then(setS).catch((e) => setError(errorText(e))); }, []);
   useEffect(load, [load, version]);
+  // Google 授权回来（/settings?google=…#mail）：显示结果，滚到这一节
+  const ref = useRef<HTMLDivElement>(null);
+  const jump = useRef(false);
+  useEffect(() => {
+    const g = takeGoogleResult("mail");
+    if (g) { if (g.ok) setNotice(g.message.includes("Gmail") ? `${g.message}。正在检查最近 3 天的邮件…` : g.message); else setError(g.message); }
+    if (g || location.hash === "#mail") jump.current = true;
+  }, []);
+  useEffect(() => {
+    if (s && jump.current) { jump.current = false; requestAnimationFrame(() => ref.current?.scrollIntoView({ block: "start" })); }
+  }, [s]);
   const act = async (f: () => Promise<unknown>) => { setError(null); try { await f(); load(); } catch (e) { setError(errorText(e)); } };
 
   const check = async () => {
@@ -60,7 +73,7 @@ export function MailSection() {
     : null;
 
   return (
-    <div className="section" id="mail">
+    <div className="section" id="mail" ref={ref}>
       <div className="section-head"><h2>邮件</h2></div>
       <p className="page-sub" style={{ marginTop: 0 }}>
         每 10 分钟检查一次收件箱（只读，不会改动邮件）。报价要求、项目需求、该回复的外部邮件、账单、安全事件等会变成「{s?.prefs.folder ?? "邮件"}/邮件待办」里的待办，
@@ -69,8 +82,16 @@ export function MailSection() {
       <div className="list cal-settings-box">
         {error && <p className="error-text">{error}</p>}
         {notice && <p className="cal-notice" onClick={() => setNotice(null)}>{notice}</p>}
-        {!s ? <p className="cal-hint">正在加载…</p> : adding ? (
-          <AddMailAccount preset={adding} presets={s.presets} onCancel={() => setAdding(null)}
+        {!s ? <p className="cal-hint">正在加载…</p> : adding === "gmail" && s.google ? (
+          <GoogleConnect
+            title="连接 Gmail"
+            body="跳到 Google 登录并授权「查看您的电子邮件」（只读，不能发信、删信）。Google Workspace 的账号也可以，不用开两步验证、不用应用专用密码。"
+            also="同时连接这个账号的 Google 日历"
+            onCancel={() => setAdding(null)}
+            start={(also) => MailAPI.googleStart(also)}
+            alt={<>或者 <a href="#" onClick={(e) => { e.preventDefault(); setAdding("gmail-password"); }}>用应用专用密码连接（IMAP）</a></>} />
+        ) : adding ? (
+          <AddMailAccount preset={adding === "gmail-password" ? "gmail" : adding} presets={s.presets} onCancel={() => setAdding(null)}
             onAdded={() => { setAdding(null); setNotice("已连接，正在检查最近 3 天的邮件…"); load(); }} />
         ) : (
           <div className="cal-settings">
@@ -143,7 +164,7 @@ function MailAccountRow({ a, onRemove }: { a: MailAccount; onRemove: () => void 
       <div className="cal-account-head">
         <div>
           <div className="name">{a.name}</div>
-          <div className="sub">{a.host}{a.checkedAt ? ` · ${formatTime(a.checkedAt)} 检查` : " · 等待第一次检查"}</div>
+          <div className="sub">{a.auth === "google" ? "Google 账号授权" : a.host}{a.checkedAt ? ` · ${formatTime(a.checkedAt)} 检查` : " · 等待第一次检查"}</div>
           {a.error && <div className="error-text">{a.error}</div>}
         </div>
         <button className="icon-btn" title="断开" onClick={onRemove}><Trash2 size={15} /></button>

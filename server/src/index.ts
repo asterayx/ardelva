@@ -37,7 +37,7 @@ export default {
   },
 } satisfies ExportedHandler<Env>;
 
-/// Google 日历授权回来：state = <用户的 Durable Object ID>.<一次性随机串>，转给那个用户的 DO 换 refresh token，再跳回网页
+/// Google 授权回来（日历、Gmail）：state = <用户的 Durable Object ID>.<一次性随机串>，转给那个用户的 DO 换 refresh token，再跳回网页
 async function googleCallback(env: Env, url: URL): Promise<Response> {
   const m = /^([0-9a-f]{64})\.([A-Za-z0-9_-]{8,64})$/.exec(url.searchParams.get("state") ?? "");
   const code = url.searchParams.get("code");
@@ -46,10 +46,13 @@ async function googleCallback(env: Env, url: URL): Promise<Response> {
   let stub: DurableObjectStub;
   try { stub = env.USER.get(env.USER.idFromString(m[1])); } catch { return authError("授权链接无效"); }
   const r = await stub.fetch("https://do/internal/google-callback", { method: "POST", body: JSON.stringify({ nonce: m[2], code }) });
-  const j = await r.json().catch(() => ({ ok: false, message: "授权失败", origin: "" })) as { ok: boolean; message: string; origin: string };
+  const j = await r.json().catch(() => ({ ok: false, message: "授权失败", origin: "" })) as { ok: boolean; message: string; origin: string; section?: string };
   if (!j.ok && !j.origin) return authError(j.message);
   const back = new URL("/settings", j.origin || url.origin);
-  back.searchParams.set("google", j.ok ? "ok" : j.message);
+  // 回到设置页里发起连接的那一节（日历 / 邮件），带上结果说明
+  back.searchParams.set("google", j.ok ? "ok" : "error");
+  back.searchParams.set("msg", j.message);
+  if (j.section === "mail" || j.section === "calendar") back.hash = j.section;
   return new Response(null, { status: 302, headers: { location: back.toString() } });
 }
 

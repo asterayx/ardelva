@@ -69,7 +69,7 @@ Ardelva 的服务端有两种部署方式，用的是**同一份代码、同一�
 
 **日历聚合**（`src/calendar`）：服务器用 CalDAV 连 iCloud、飞书等，用 Google Calendar API 连 Google，定时同步到同一个 SQLite（`cal_*` 表），忙闲和空档在服务器上算。网页上的修改直接写回原日历（带 ETag 防止覆盖别处的修改）。CalDAV 密码和 Google 授权加密保存。Google 授权回调走 `/auth/google/callback`（用 `PUBLIC_URL` 拼地址）。私有化部署时服务器要能访问这些日历服务，数据从客户自己的服务器直接到日历服务商，不经过我们。
 
-**邮件待办**（`src/mail`）：服务器用 IMAP（Workers 的 TCP sockets，`cloudflare:sockets`，私有化部署里 workerd 同样支持）只读检查用户的邮箱，规则先筛掉群发和通知，其余交给用户配置的模型判断，要跟踪的写成待办和详情笔记，由 alarm 每 10 分钟触发。邮箱密码加密保存。邮件从客户自己的服务器直接连邮箱服务商，内容只发给客户选的模型。
+**邮件待办**（`src/mail`）：服务器用 IMAP（Workers 的 TCP sockets，`cloudflare:sockets`，私有化部署里 workerd 同样支持）或 Gmail API（用 Google 账号授权，只读，和 Google 日历共用 `src/google/auth.ts` 里的授权）只读检查用户的邮箱，规则先筛掉群发和通知，其余交给用户配置的模型判断，要跟踪的写成待办和详情笔记，由 alarm 每 10 分钟触发。邮箱密码加密保存。邮件从客户自己的服务器直接连邮箱服务商，内容只发给客户选的模型。
 
 **会议笔记**（`src/meetings`）：客户端每 30 秒切一段录音上传，服务器存进 R2、用用户配置的语音识别服务按顺序转写，按时间插进转写稿（普通笔记）；失败的段由 alarm 退避重试，录音按用户设置的保留期由 alarm 删除。「整理笔记」把会议笔记和转写稿交给用户配置的模型生成纪要，客户端预览后保存。录音和转写都只经过客户自己的服务器和客户自己选的识别服务。
 
@@ -80,7 +80,7 @@ Ardelva 的服务端有两种部署方式，用的是**同一份代码、同一�
 - `MASTER_KEY`：加密用户保存在服务器上的 API Key；
 - `OIDC_CLIENT_SECRET`：Logto 应用密钥；
 - APNs 推送密钥；
-- 可选的 `GOOGLE_CLIENT_SECRET`：连接 Google 日历用的 OAuth 应用密钥；
+- 可选的 `GOOGLE_CLIENT_SECRET`：用 Google 账号连日历和 Gmail 的 OAuth 应用密钥（两者共用一份授权）；
 - 可选的 `AUTH_TOKENS`：访问令牌，供没有账号登录的场景使用。
 
 ### 2.2 一次对话的处理流程
