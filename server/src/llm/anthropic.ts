@@ -1,7 +1,7 @@
 import type { Attachment, ChatMessage, Provider, ToolCall } from "../types";
 import {
   type AttachmentCache, type CompleteOptions, type LLMClient, type LLMResult, LLMError,
-  emptyAttachmentCache, imageMimeOf, fetchWithRetry, isOfficialAnthropic, parseJSONObject, withContext, providerHeaders, readSSE, rootBase, shortId,
+  effortOf, emptyAttachmentCache, imageMimeOf, fetchWithRetry, isOfficialAnthropic, parseJSONObject, withContext, providerHeaders, readSSE, rootBase, shortId,
 } from "./core";
 
 /// 支持服务端 fallbacks: "default"（拒答时自动换模型）的模型
@@ -35,7 +35,8 @@ export class AnthropicClient implements LLMClient {
     if (official) markLastForCache(messages);
 
     if (p.thinkingSummary) body.thinking = { type: "adaptive", display: "summarized" };
-    if (p.effort) body.output_config = { effort: p.effort };
+    const effort = effortOf(p, o);
+    if (effort) body.output_config = { effort };
     const betas: string[] = [];
     if (p.refusalFallback && official && FALLBACK_MODELS.has(p.model)) {
       body.fallbacks = "default";

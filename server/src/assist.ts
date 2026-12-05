@@ -8,6 +8,7 @@ import { withApiLabel } from "./apilog";
 import { activeService, applyHeaderLines, baseOf, doFetch, extractMessage, sendJSON } from "./tools/util";
 import { bytesToBase64 } from "./secure";
 import { RetrievalHTTP } from "./memory/retrieval";
+import { autoEffort, classifyEffort, resolveEffort } from "./llm/effort";
 
 export class AssistError extends Error {
   constructor(message: string, readonly status = 400) { super(message); }
@@ -106,6 +107,8 @@ export async function translate(
     if (body.document) emit({ progress: [i, chunks.length] });
     const r = await client.complete({
       system: translatePrompt(target), messages: [userMessage(c)], tools: [], signal,
+      // 翻译不需要推理：自动模式下用 low，译得更快
+      effort: autoEffort(p) ? "low" : undefined,
       onDelta: (d) => { if (d.kind === "text") emit({ delta: d.text }); },
     });
     if (!r.text && r.notice) throw new AssistError(r.notice, 502);
@@ -132,6 +135,7 @@ export async function ask(
   const system = `你是 Ardelva，用户的助理。用简洁的中文回答，可以使用 Markdown。当前时间：${now}`;
   const r = await client.complete({
     system, messages: [userMessage(prompt, atts)], tools: [], signal,
+    effort: resolveEffort(p, () => classifyEffort({ text: prompt, attachments: atts })),
     attachments: await attachmentCache(deps, atts),
     onDelta: (d) => { if (d.kind === "text") emit({ delta: d.text }); },
   });

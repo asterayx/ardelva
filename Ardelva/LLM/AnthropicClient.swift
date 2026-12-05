@@ -39,7 +39,8 @@ struct AnthropicClient: LLMClient {
         if provider.thinkingSummary {
             body["thinking"] = ["type": "adaptive", "display": "summarized"]
         }
-        if !provider.effort.isEmpty {
+        // auto（按问题自动）由云端服务器判断；本机模式不指定，用模型默认
+        if !provider.effort.isEmpty && provider.effort != "auto" {
             body["output_config"] = ["effort": provider.effort]
         }
         var betas: [String] = []

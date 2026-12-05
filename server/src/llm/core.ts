@@ -41,6 +41,14 @@ export interface CompleteOptions {
   signal?: AbortSignal;
   /// 不要流式（例如记忆整理），即使服务商开了流式
   noStream?: boolean;
+  /// 这次请求的思考强度（见 effort.ts）。不传时用服务商里固定的值（auto 不传）；null 表示不传
+  effort?: string | null;
+}
+
+/// 实际发给模型的 effort
+export function effortOf(p: { effort: string }, o: CompleteOptions): string | null {
+  if (o.effort !== undefined) return o.effort;
+  return p.effort && p.effort !== "auto" ? p.effort : null;
 }
 
 export interface LLMClient { complete(opts: CompleteOptions): Promise<LLMResult> }

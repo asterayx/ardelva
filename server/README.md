@@ -133,6 +133,18 @@ npm run deploy                     # = vite build（网页 + Worker）&& wrangle
 
 同一份代码、同一份构建产物也可以装到客户自己的服务器上（网页、Agent、记忆、对话、文件、代码沙盒全部在本地），不需要改代码。见 [selfhost/README.md](selfhost/README.md)。两套部署架构的完整说明（含架构图）见 [docs/architecture](../docs/architecture/README.md)。开发时请遵守那里的「保持云端版和私有化版一致」约定；私有化部署的测试不随每次推送运行，需要时在 GitHub Actions 里手动运行 `selfhost` 工作流。
 
+## 思考强度
+
+推理模型不指定思考强度时通常按 high 思考（Inkling 2 Small 默认就是 high），连「你好」也要想很久。服务商的「思考强度」设为「按问题自动」时（Inkling 没设时也是自动），服务器每一轮按触发它的用户消息选一档，只用规则判断，不额外请求模型（`src/llm/effort.ts`）：
+
+| 档位 | 什么时候 |
+|---|---|
+| low | 问候、确认、简短的事实问题和简单指令（30 字以内）；用户说「简单说」「一句话」 |
+| medium | 一般的问题、带图片、只问文档「讲了什么」、「继续」、定时任务 |
+| high | 分析、比较、规划、写作、代码、数学、调试等任务；带代码块或公式；超过 300 字；带文档并提出具体要求；用户说「仔细想想」「一步一步」 |
+
+同一轮里处理工具结果的后续各步沿用同一档。翻译用 low，长对话的工作摘要用 low，记忆整理、文档摘要等后台任务用 medium。OpenAI 格式发送 `reasoning_effort`，Anthropic 格式发送 `output_config.effort`。每一步用的档位记在运行记录里（网页「运行统计」的运行详情可以看到）。
+
 ## 网页版
 
 `web/` 是网页客户端，构建后作为 Workers 静态资源和 Agent 放在同一个 Worker 里：同一个域名、同一份 wrangler 配置、一次部署，没有跨域问题。部署后直接打开 `https://agent.ardelva.ai`，登录即可。

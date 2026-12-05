@@ -211,6 +211,14 @@ function ProviderModal({ provider, hasKey, onClose, onSave }: { provider: Provid
       <Text label="最大输出 tokens" type="number" value={p.maxTokens} onChange={(v) => set("maxTokens", Number(v) || 0)} />
       <Switch label="流式输出" checked={p.stream} onChange={(v) => set("stream", v)} />
       <Switch label="支持图片输入" checked={p.visionInput ?? true} onChange={(v) => set("visionInput", v)} hint="关闭后图片附件只发送文字说明" />
+      <label className="field"><span>思考强度（effort）</span>
+        <select className="select" value={p.effort} onChange={(e) => set("effort", e.target.value)}>
+          <option value="">默认{/inkling/i.test(p.model) ? "（Inkling：按问题自动）" : "（不指定）"}</option>
+          <option value="auto">按问题自动</option>
+          {["low", "medium", "high", "xhigh", "max"].map((x) => <option key={x} value={x}>{x}</option>)}
+        </select>
+        <span className="hint">按问题自动：简单的问题少想、复杂的任务多想（low / medium / high），回答更快。推理模型不指定时通常按 high 思考。OpenAI 格式发送 reasoning_effort，Anthropic 格式发送 output_config.effort；不支持的服务可能报 400，改回默认即可。</span>
+      </label>
       <Area label="额外请求头" rows={2} value={p.extraHeaders} onChange={(v) => set("extraHeaders", v)} placeholder="每行一个 Header-Name: value" />
       {anthropic && <>
         <Text label="anthropic-version" mono value={p.anthropicVersion} onChange={(v) => set("anthropicVersion", v)} />
@@ -220,16 +228,10 @@ function ProviderModal({ provider, hasKey, onClose, onSave }: { provider: Provid
             <button className={p.authStyle === "bearer" ? "on" : ""} onClick={() => set("authStyle", "bearer")}>Authorization: Bearer</button>
           </div>
         </div>
-        <label className="field"><span>effort</span>
-          <select className="select" value={p.effort} onChange={(e) => set("effort", e.target.value)}>
-            <option value="">默认</option>
-            {["low", "medium", "high", "xhigh", "max"].map((x) => <option key={x} value={x}>{x}</option>)}
-          </select>
-        </label>
         <Switch label="显示思考摘要（adaptive thinking）" checked={p.thinkingSummary} onChange={(v) => set("thinkingSummary", v)} />
         <Switch label="拒答时自动回退模型（仅官方 API）" checked={p.refusalFallback} onChange={(v) => set("refusalFallback", v)} />
         <Switch label="服务端网页搜索 web_search" checked={p.serverWebSearch} onChange={(v) => set("serverWebSearch", v)} />
-        <p className="hint">第三方 Anthropic 兼容服务或旧模型可能不支持思考摘要、effort、web_search 等参数，若报 400 错误请关闭。</p>
+        <p className="hint">第三方 Anthropic 兼容服务或旧模型可能不支持思考摘要、web_search 等参数，若报 400 错误请关闭。</p>
       </>}
     </EditModal>
   );

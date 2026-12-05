@@ -1,3 +1,4 @@
+import { autoEffort } from "./effort";
 import type { Provider } from "../types";
 import { flushDeferred, withApiLabel, type ApiLabel } from "../apilog";
 import { AnthropicClient } from "./anthropic";
@@ -26,13 +27,16 @@ export function llmClient(p: Provider, apiKey: string, note = "对话"): LLMClie
 }
 
 /// 无工具的一次性补全（记忆整理、摘要、标题），返回纯文本
-export async function completeText(p: Provider, apiKey: string, system: string, user: string, signal?: AbortSignal): Promise<string> {
+/// effort：自动模式下用的思考强度。后台的记忆整理、文档摘要不赶时间但要准，默认 medium；
+/// 长对话的工作摘要会卡住当前这一轮，用 low
+export async function completeText(p: Provider, apiKey: string, system: string, user: string, signal?: AbortSignal, effort: "low" | "medium" = "medium"): Promise<string> {
   const r = await llmClient(p, apiKey, "辅助").complete({
     system,
     messages: [{ id: crypto.randomUUID(), role: "user", text: user, toolCalls: [], isError: false, isNote: false, createdAt: Date.now() }],
     tools: [],
     noStream: true,
     signal,
+    effort: autoEffort(p) ? effort : undefined,
   });
   return r.text;
 }

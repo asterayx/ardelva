@@ -1,7 +1,7 @@
 import type { Attachment, ChatMessage, Provider } from "../types";
 import {
   type AttachmentCache, type CompleteOptions, type LLMClient, type LLMResult, LLMError,
-  emptyAttachmentCache, imageMimeOf, fetchWithRetry, parseJSONObject, withContext, providerHeaders, readSSE, rootBase, shortId,
+  effortOf, emptyAttachmentCache, imageMimeOf, fetchWithRetry, parseJSONObject, withContext, providerHeaders, readSSE, rootBase, shortId,
 } from "./core";
 
 /// OpenAI Chat Completions 格式客户端：OpenAI、Inkling（vLLM）、DeepSeek、OpenRouter、通义、Kimi 等
@@ -17,6 +17,9 @@ export class OpenAIClient implements LLMClient {
 
     const body: Record<string, any> = { model: p.model, messages: msgs };
     if (p.maxTokens) body.max_tokens = p.maxTokens;
+    // 推理模型的思考强度（Inkling、OpenAI o 系列、DeepSeek 等兼容 reasoning_effort 的服务）
+    const effort = effortOf(p, o);
+    if (effort) body.reasoning_effort = effort;
     if (o.tools.length) {
       body.tools = o.tools.map((t) => ({ type: "function", function: { name: t.name, description: t.description, parameters: t.schema } }));
     }

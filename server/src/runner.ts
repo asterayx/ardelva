@@ -7,6 +7,7 @@ import type {
 import { newMessage } from "./types";
 import type { Store } from "./store";
 import { type AttachmentCache, type LLMResult, completeText, llmClient, parseJSONObject } from "./llm";
+import { classifyEffort, resolveEffort } from "./llm/effort";
 import type { MemoryService } from "./memory";
 import { loadMCPTools, serverTools } from "./tools";
 import { bytesToBase64 } from "./secure";
@@ -285,6 +286,11 @@ export class Runner {
       const history = await this.context(convId, provider, signal);
       const system = this.systemPrompt(convId, tools.length > 0);
       const attachments = await this.attachmentCache(history);
+      // 思考强度：按触发这一轮的用户消息判断（插话后按插话的那条）；之后处理工具结果的各步沿用同一档
+      const effort = resolveEffort(provider, () => {
+        const u = this.lastUserMessage(convId);
+        return classifyEffort({ text: u?.text ?? "", attachments: u?.attachments, scheduled: u?.origin === "scheduled" });
+      });
 
       const placeholder = newMessage("assistant", { sourceFormat: provider.format });
       this.store.upsertMessage(convId, placeholder);
@@ -296,7 +302,7 @@ export class Runner {
       let firstToken: number | null = null;
       try {
         result = await client.complete({
-          system, messages: history, tools: specs, attachments, signal,
+          system, messages: history, tools: specs, attachments, signal, effort,
           onDelta: (d) => {
             if (firstToken === null) firstToken = Date.now() - t0;
             if (d.kind === "text") streamed += d.text;
@@ -314,11 +320,11 @@ export class Runner {
           this.h.emit({ type: "message_deleted", convId, messageId: placeholder.id });
         }
         if (signal.aborted) return;
-        this.logStep(convId, provider.model, t0, firstToken, null);
+        this.logStep(convId, provider.model, t0, firstToken, null, effort);
         this.note(convId, `请求失败：${(e as Error)?.message ?? e}`);
         return this.finish(convId, "error", String((e as Error)?.message ?? e));
       }
-      this.logStep(convId, provider.model, t0, firstToken ?? (Date.now() - t0), result);
+      this.logStep(convId, provider.model, t0, firstToken ?? (Date.now() - t0), result, effort);
 
       const msg: ChatMessage = {
         ...placeholder,
@@ -551,7 +557,7 @@ export class Runner {
   }
 
   /// 记录一次模型请求
-  private logStep(convId: string, model: string, t0: number, firstToken: number | null, r: LLMResult | null) {
+  private logStep(convId: string, model: string, t0: number, firstToken: number | null, r: LLMResult | null, effort: string | null) {
     const run = this.store.run(convId);
     this.updateLog(run?.logId, (l) => {
       const dur = Date.now() - t0;
@@ -560,6 +566,7 @@ export class Runner {
         index: steps.length + 1, startedAt: t0, firstTokenMs: firstToken, durationMs: dur,
         inputTokens: r?.usage?.input ?? 0, outputTokens: r?.usage?.output ?? 0, cacheReadTokens: r?.usage?.cacheRead ?? 0,
         stopReason: r ? (r.stopReason ?? (r.toolCalls.length ? "tool_calls" : "end")) : "error", tools: [],
+        ...(effort ? { effort } : {}),
       });
       l.model = model;
       l.steps = steps.length;
@@ -756,7 +763,8 @@ export class Runner {
     }).join("\n\n");
     const system = "你在为一段长对话写工作摘要，供助理在后续对话中参考。保留：用户的目标和要求、已确认的事实和数字、做过的决定、已完成和未完成的事项、生成过的文件名、重要的工具结果。用中文，条目式，尽量精炼（不超过 800 字）。只输出摘要。";
     const user = (previous ? `## 之前的摘要\n${previous}\n\n` : "") + `## 需要并入摘要的对话\n${transcript.slice(0, 60000)}`;
-    return (await completeText(p, await this.h.secret(`provider.${p.id}`), system, user, signal)).trim();
+    // 摘要在这一轮开始前同步生成，用户在等：用 low
+    return (await completeText(p, await this.h.secret(`provider.${p.id}`), system, user, signal, "low")).trim();
   }
 
   private memoryProvider(): Provider | undefined {

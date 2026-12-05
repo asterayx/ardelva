@@ -15,6 +15,7 @@ export interface Provider {
   anthropicVersion: string;
   authStyle: "xApiKey" | "bearer";
   thinkingSummary: boolean;
+  /// 思考强度：low / medium / high / xhigh / max；auto = 按问题自动选择（见 llm/effort.ts）；空 = 不传（模型默认）
   effort: string;
   refusalFallback: boolean;
   serverWebSearch: boolean;
@@ -230,6 +231,8 @@ export interface RunStepLog {
   cacheReadTokens: number;
   stopReason: string | null;
   tools: RunToolLog[];
+  /// 这一步请求模型时的思考强度（low / medium / high…；没有指定时不记）
+  effort?: string;
 }
 export interface RunLog {
   id: string;

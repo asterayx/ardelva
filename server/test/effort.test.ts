@@ -1,0 +1,81 @@
+// 按问题自动选择思考强度
+// 运行：npx tsx --test test/effort.test.ts
+import { test, afterEach } from "node:test";
+import assert from "node:assert/strict";
+import { autoEffort, classifyEffort, resolveEffort } from "../src/llm/effort";
+import { OpenAIClient } from "../src/llm/openai";
+import { AnthropicClient } from "../src/llm/anthropic";
+import type { Provider } from "../src/protocol";
+
+const cases: [string, string, ("image" | "pdf")[]?][] = [
+  // 简单：low
+  ["你好", "low"], ["谢谢！", "low"], ["好的", "low"], ["现在几点了", "low"], ["北京今天天气怎么样", "low"],
+  ["帮我设个明天早上 8 点的闹钟", "low"], ["法国的首都是哪里？", "low"], ["What's the capital of Japan?", "low"],
+  ["简单说一下量子计算是什么", "low"], ["一句话解释通货膨胀", "low"],
+  // 一般：medium
+  ["继续", "medium"], ["分析一下", "medium"], ["这张图里是什么", "medium", ["image"]],
+  ["我下周要去东京出差三天，住在新宿附近，你觉得晚上有什么值得去的地方，最好离地铁站近一点，人不要太多", "medium"],
+  ["这份文件讲了什么", "medium", ["pdf"]],
+  // 复杂：high
+  ["帮我分析一下这两家公司的财报，哪家更值得投资", "high"], ["写一个 Python 脚本，批量重命名文件夹里的照片", "high"],
+  ["证明根号 2 是无理数", "high"], ["帮我规划一下下个月去日本的 10 天行程，预算 2 万", "high"],
+  ["这段代码为什么报错\n```js\nconst a = b.c;\n```", "high"], ["仔细想想，这个方案有什么问题", "high"],
+  ["Compare PostgreSQL and MySQL for a high-write workload", "high"], ["把 $\\int_0^1 x^2 dx$ 算出来", "high"],
+  ["请根据这份合同，逐条列出对我方不利的条款，并给出修改建议和理由", "high", ["pdf"]],
+];
+
+test("按问题选择思考强度", () => {
+  const wrong = cases.map(([text, want, kinds]) => [text, want, classifyEffort({ text, attachments: kinds?.map((kind) => ({ kind })) })])
+    .filter(([, want, got]) => want !== got);
+  assert.deepEqual(wrong, [], "判断不符：" + wrong.map(([t, w, g]) => `「${t.slice(0, 20)}」期望 ${w} 实际 ${g}`).join("；"));
+});
+
+test("定时任务至少 medium", () => {
+  assert.equal(classifyEffort({ text: "今天的新闻", scheduled: true }), "medium");
+});
+
+const provider = (p: Partial<Provider>): Provider => ({
+  id: "P", name: "x", format: "openai", baseURL: "https://api.example.com/v1", model: "m", maxTokens: 100, stream: false,
+  extraHeaders: "", anthropicVersion: "2023-06-01", authStyle: "bearer", thinkingSummary: false, effort: "",
+  refusalFallback: false, serverWebSearch: false, ...p,
+});
+
+test("哪些服务商自动选择", () => {
+  assert.equal(autoEffort(provider({ effort: "auto" })), true);
+  assert.equal(autoEffort(provider({ model: "inkling-2-small" })), true, "Inkling 没设时自动（它默认按 high 思考）");
+  assert.equal(autoEffort(provider({ model: "accounts/fireworks/models/inkling-2-small", effort: "high" })), false, "设了固定值就用固定值");
+  assert.equal(autoEffort(provider({ model: "gpt-x" })), false, "其他模型没设时不传");
+  assert.equal(resolveEffort(provider({ effort: "auto" }), () => "low"), "low");
+  assert.equal(resolveEffort(provider({ effort: "max" }), () => "low"), "max");
+  assert.equal(resolveEffort(provider({}), () => "low"), null);
+});
+
+// 请求体：OpenAI 格式发 reasoning_effort，Anthropic 格式发 output_config.effort
+const realFetch = globalThis.fetch;
+afterEach(() => { globalThis.fetch = realFetch; });
+function capture(reply: unknown) {
+  const bodies: any[] = [];
+  globalThis.fetch = (async (_u: string, init: RequestInit) => {
+    bodies.push(JSON.parse(String(init.body)));
+    return new Response(JSON.stringify(reply), { headers: { "content-type": "application/json" } });
+  }) as typeof fetch;
+  return bodies;
+}
+const msg = [{ id: "1", role: "user" as const, text: "hi", toolCalls: [], isError: false, isNote: false, createdAt: 0 }];
+
+test("OpenAI 格式：reasoning_effort", async () => {
+  const bodies = capture({ choices: [{ message: { role: "assistant", content: "ok" }, finish_reason: "stop" }] });
+  const c = new OpenAIClient(provider({ model: "inkling-2-small" }), "k");
+  await c.complete({ system: "", messages: msg, tools: [], effort: "low" });
+  await c.complete({ system: "", messages: msg, tools: [] });
+  await new OpenAIClient(provider({ effort: "high" }), "k").complete({ system: "", messages: msg, tools: [] });
+  await new OpenAIClient(provider({ effort: "auto" }), "k").complete({ system: "", messages: msg, tools: [] });
+  assert.deepEqual(bodies.map((b) => b.reasoning_effort), ["low", undefined, "high", undefined]);
+});
+
+test("Anthropic 格式：output_config.effort", async () => {
+  const bodies = capture({ content: [{ type: "text", text: "ok" }], stop_reason: "end_turn", usage: {} });
+  await new AnthropicClient(provider({ format: "anthropic", effort: "auto" }), "k").complete({ system: "", messages: msg, tools: [], effort: "medium" });
+  await new AnthropicClient(provider({ format: "anthropic", effort: "auto" }), "k").complete({ system: "", messages: msg, tools: [] });
+  assert.deepEqual(bodies.map((b) => b.output_config), [{ effort: "medium" }, undefined]);
+});

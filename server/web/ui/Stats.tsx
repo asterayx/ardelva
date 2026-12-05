@@ -158,11 +158,11 @@ function RunDetail({ r, onClose }: { r: RunLog; onClose: () => void }) {
       {r.error && <p className="error-text">{r.error}</p>}
       <div className="list">
         <table className="plain">
-          <thead><tr><th>步</th><th>首字</th><th>耗时</th><th>用量</th><th>工具</th></tr></thead>
+          <thead><tr><th>步</th><th>思考</th><th>首字</th><th>耗时</th><th>用量</th><th>工具</th></tr></thead>
           <tbody>
             {r.stepDetails?.map((s) => (
               <tr key={s.index}>
-                <td>{s.index}</td><td>{ms(s.firstTokenMs)}</td><td>{ms(s.durationMs)}</td>
+                <td>{s.index}</td><td>{s.effort ?? "—"}</td><td>{ms(s.firstTokenMs)}</td><td>{ms(s.durationMs)}</td>
                 <td>{num(s.inputTokens)} / {num(s.outputTokens)}{s.cacheReadTokens ? <span className="muted">（缓存 {num(s.cacheReadTokens)}）</span> : null}</td>
                 <td>{s.tools.map((x, i) => <div key={i} style={{ color: x.isError ? "var(--danger)" : undefined }}>{toolTitle(x.name)}{x.where === "client" ? "（手机）" : ""} · {ms(x.durationMs)}</div>)}</td>
               </tr>

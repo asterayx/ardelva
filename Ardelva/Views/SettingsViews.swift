@@ -214,6 +214,16 @@ struct ProviderEditView: View {
                 }
             }
 
+            Section {
+                Picker("思考强度", selection: $draft.effort) {
+                    Text(draft.model.localizedCaseInsensitiveContains("inkling") ? "默认（按问题自动）" : "默认（不指定）").tag("")
+                    Text("按问题自动").tag("auto")
+                    ForEach(["low", "medium", "high", "xhigh", "max"], id: \.self) { Text($0).tag($0) }
+                }
+            } footer: {
+                Text("云端模式下，「按问题自动」由服务器根据每个问题选择：简单的问题少想、复杂的任务多想，回答更快。推理模型不指定时通常按 high 思考。不支持该参数的服务可能报 400，改回默认即可。").appFont(.footnote)
+            }
+
             if draft.format == .anthropic {
                 Section {
                     TextField("anthropic-version", text: $draft.anthropicVersion)
@@ -223,16 +233,12 @@ struct ProviderEditView: View {
                         Text("Authorization: Bearer").tag(AnthropicAuthStyle.bearer)
                     }
                     Toggle("显示思考摘要（adaptive thinking）", isOn: $draft.thinkingSummary)
-                    Picker("effort", selection: $draft.effort) {
-                        Text("默认").tag("")
-                        ForEach(["low", "medium", "high", "xhigh", "max"], id: \.self) { Text($0).tag($0) }
-                    }
                     Toggle("拒答时自动回退模型（仅官方 API）", isOn: $draft.refusalFallback)
                     Toggle("服务端网页搜索 web_search", isOn: $draft.serverWebSearch)
                 } header: {
                     Text("Anthropic 选项").appFont(.footnote)
                 } footer: {
-                    Text("第三方 Anthropic 兼容服务或旧模型可能不支持思考摘要、effort、web_search 等参数，若报 400 错误请关闭。").appFont(.footnote)
+                    Text("第三方 Anthropic 兼容服务或旧模型可能不支持思考摘要、web_search 等参数，若报 400 错误请关闭。").appFont(.footnote)
                 }
             }
 

@@ -71,7 +71,8 @@
     - Deepgram 用 `keyterm`（nova-3）或 `keywords`。
   - **降级**：Embedding 或 Rerank 服务不可用时，自动退回关键词检索，或跳过精排。
 - **敏感操作确认**：会弹出确认框，先给你看完整参数，再决定允许还是拒绝。
-- **Anthropic 专属选项**：adaptive thinking 摘要、effort、拒答时自动回退模型、服务端 `web_search`。助理的回复（包括 thinking 块）会原样回传，保证多轮工具调用正确。
+- **思考强度（effort）**：两种格式都可以设。选「按问题自动」时，云端服务器按每个问题挑 low / medium / high（简单的少想、复杂的多想，回答更快），规则见 `server/src/llm/effort.ts`；Inkling 没设时默认就是自动（它不指定时按 high 思考）。本机模式下「自动」等于不指定。
+- **Anthropic 专属选项**：adaptive thinking 摘要、拒答时自动回退模型、服务端 `web_search`。助理的回复（包括 thinking 块）会原样回传，保证多轮工具调用正确。
 
 ## 云端模式
 
