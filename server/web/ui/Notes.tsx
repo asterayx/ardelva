@@ -582,11 +582,16 @@ function Backlinks({ note, onOpen }: { note: NoteMeta; onOpen: (n: NoteMeta) => 
     const t = setTimeout(() => NotesAPI.backlinks(note.path).then(setList).catch(() => setList([])), 400);
     return () => clearTimeout(t);
   }, [note.path, seq]);
+  // 默认收起成一个小按钮，点了才展开；换一篇笔记重新收起
+  const [open, setOpen] = useState(false);
+  useEffect(() => setOpen(false), [note.path]);
   if (!list) return null;
   return (
-    <section className="backlinks">
-      <h3><Link2 size={14} />反向链接 <span>{list.length}</span></h3>
-      {list.length === 0 ? <p className="muted">还没有其他笔记链接到这里。在别的笔记里写 [[{baseName(note.path)}]] 就会出现在这里。</p> : list.map((b) => (
+    <section className={`backlinks ${open ? "open" : ""}`}>
+      <button className="backlinks-toggle" onClick={() => setOpen(!open)} aria-expanded={open} title={open ? "收起反向链接" : "查看哪些笔记链接到这里"}>
+        <Link2 size={13} />反向链接 <span>{list.length}</span>{open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+      </button>
+      {!open ? null : list.length === 0 ? <p className="muted">还没有其他笔记链接到这里。在别的笔记里写 [[{baseName(note.path)}]] 就会出现在这里。</p> : list.map((b) => (
         <button key={b.note.id} className="backlink" onClick={() => onOpen(b.note)}>
           <b>{b.note.title || baseName(b.note.path)}</b>
           {b.lines.map((l, i) => <span key={i}>{l}</span>)}

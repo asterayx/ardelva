@@ -517,9 +517,12 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .save-badge.error { color: var(--danger); }
 .format-bar { display: flex; gap: 2px; padding: 4px 12px; border-bottom: 1px solid var(--hairline); justify-content: center; flex-wrap: wrap; }
 .format-bar .icon-btn { width: 32px; height: 30px; }
-.backlinks { margin-top: 48px; padding-top: 14px; border-top: 1px solid var(--hairline); }
-.backlinks h3 { display: flex; align-items: center; gap: 6px; font-size: 13px; font-weight: 550; color: var(--ink-2); margin: 0 0 8px; }
-.backlinks h3 span { color: var(--ink-3); font-weight: 400; }
+.backlinks { margin-top: 32px; }
+.backlinks.open { padding-top: 10px; border-top: 1px solid var(--hairline); }
+.backlinks-toggle { display: inline-flex; align-items: center; gap: 5px; border: 0; background: none; padding: 3px 8px; margin-left: -8px; border-radius: 6px; font: inherit; font-size: 12.5px; color: var(--ink-3); cursor: pointer; }
+.backlinks-toggle:hover { background: rgba(127, 120, 105, 0.1); color: var(--ink-2); }
+.backlinks-toggle span { font-variant-numeric: tabular-nums; }
+.backlinks.open .backlinks-toggle { margin-bottom: 8px; color: var(--ink-2); }
 .backlinks .muted { font-size: 13px; color: var(--ink-3); margin: 0; }
 .backlink { display: flex; flex-direction: column; gap: 3px; width: 100%; text-align: left; border: 1px solid var(--hairline); background: var(--card); border-radius: 10px; padding: 9px 12px; margin-bottom: 8px; cursor: pointer; font: inherit; color: var(--ink); }
 .backlink:hover { border-color: var(--hairline-strong); }
