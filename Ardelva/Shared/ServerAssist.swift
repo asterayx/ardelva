@@ -51,6 +51,14 @@ struct ServerAssist: Sendable {
         return try await stream("/ask", body: ["prompt": prompt, "attachments": atts], progress: { _, _ in }, onDelta: onDelta)
     }
 
+    /// 笔记 AI 编辑：返回 JSON {content, summary, failed}（见 PROTOCOL.md）
+    func noteEdit(content: String, instruction: String, from: Int, to: Int, path: String?,
+                  onDelta: @escaping (String) async -> Void) async throws -> String {
+        var body: [String: Any] = ["content": content, "instruction": instruction, "from": from, "to": to]
+        if let path { body["path"] = path }
+        return try await stream("/notes/ai-edit", body: body, progress: { _, _ in }, onDelta: onDelta)
+    }
+
     func attach(_ data: Data, filename: String, mimeType: String) async throws -> Any {
         var q = URLComponents()
         q.queryItems = [URLQueryItem(name: "filename", value: filename.isEmpty ? "file" : filename)]

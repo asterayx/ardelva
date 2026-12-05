@@ -914,7 +914,8 @@ final class NoteUITextView: UITextView {
 /// 编辑器跳转：到「标题 / ^块ID」或某个位置（UTF-16 偏移）
 struct NoteJump: Equatable {
     /// cursor：把光标放到这里并开始编辑（新建自模板时 {{cursor}} 的位置）
-    enum Target: Equatable { case sub(String), offset(Int), cursor(Int) }
+    /// apply：AI 编辑接受后，整篇换成新内容（只替换变了的部分，可以撤销，选中改过的地方）
+    enum Target: Equatable { case sub(String), offset(Int), cursor(Int), apply(String) }
     var target: Target
     var n: Int
 }
@@ -941,8 +942,10 @@ struct NoteTextEditor: UIViewRepresentable {
     var onTag: (String) -> Void = { _ in }
     /// 点了开头的属性卡片
     var onProps: () -> Void = {}
-    /// 光标位置变了（插入模板用）
-    var onSelection: (Int) -> Void = { _ in }
+    /// 选区变了（插入模板、AI 编辑用）
+    var onSelection: (NSRange) -> Void = { _ in }
+    /// AI 编辑：当前选区；instruction 是「@ai 指令」回车时直接执行的指令
+    var onAI: (NSRange, String?) -> Void = { _, _ in }
     @AppStorage(ReadingFont.storageKey) private var readingFont: ReadingFont = .serif
     @Environment(\.dynamicTypeSize) private var dynamicType
 
@@ -1060,7 +1063,7 @@ struct NoteTextEditor: UIViewRepresentable {
 
         func textViewDidChangeSelection(_ tv: UITextView) {
             guard tv.markedTextRange == nil else { return }
-            parent.onSelection(tv.selectedRange.location)
+            parent.onSelection(tv.selectedRange)
             let now = (tv.text as NSString).paragraphRange(for: tv.selectedRange)
             if now != activeRange { restyle() }
             updateSuggestions()
@@ -1071,8 +1074,28 @@ struct NoteTextEditor: UIViewRepresentable {
 
         /// 回车时延续列表 / 待办 / 引用
         func textView(_ tv: UITextView, shouldChangeTextIn range: NSRange, replacementText t: String) -> Bool {
-            guard t == "\n", tv.markedTextRange == nil else { return true }
+            guard t == "\n", tv.markedTextRange == nil, !applying else { return true }
             let ns = tv.text as NSString
+            // 「@ai 指令」回车：去掉这行文字，在这里执行指令
+            let full = ns.lineRange(for: NSRange(location: range.location, length: 0))
+            var lineEnd = full.upperBound
+            if lineEnd > full.location && ns.character(at: lineEnd - 1) == 10 { lineEnd -= 1 }
+            if range.length == 0, range.location == lineEnd {
+                let lineText = ns.substring(with: NSRange(location: full.location, length: lineEnd - full.location))
+                if let m = Self.aiLine.firstMatch(in: lineText, range: NSRange(location: 0, length: (lineText as NSString).length)) {
+                    let instruction = (lineText as NSString).substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
+                    let lr = NSRange(location: full.location, length: lineEnd - full.location)
+                    if let s = tv.position(from: tv.beginningOfDocument, offset: lr.location),
+                       let e = tv.position(from: tv.beginningOfDocument, offset: lr.upperBound),
+                       let r = tv.textRange(from: s, to: e) {
+                        tv.replace(r, withText: "")
+                        textViewDidChange(tv)
+                    }
+                    tv.selectedRange = NSRange(location: full.location, length: 0)
+                    parent.onAI(tv.selectedRange, instruction)
+                    return false
+                }
+            }
             let line = ns.substring(with: NSRange(location: ns.lineRange(for: NSRange(location: range.location, length: 0)).location,
                                                   length: range.location - ns.lineRange(for: NSRange(location: range.location, length: 0)).location))
             let lr = NSRange(location: 0, length: (line as NSString).length)
@@ -1095,6 +1118,19 @@ struct NoteTextEditor: UIViewRepresentable {
             guard let prefix else { return true }
             insert("\n" + prefix)
             return false
+        }
+
+        static let aiLine = try! NSRegularExpression(pattern: #"^\s*[@＠][aA][iI][\s:：]+(.+)$"#)
+        /// 正在套用 AI 编辑（不要触发回车延续列表）
+        var applying = false
+
+        /// 选中文字后的菜单里加「AI 编辑」
+        func textView(_ tv: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
+            guard range.length > 0 else { return nil }
+            let ai = UIAction(title: "AI 编辑", image: UIImage(systemName: "sparkles")) { [weak self] _ in
+                self?.parent.onAI(range, nil)
+            }
+            return UIMenu(children: [ai] + suggestedActions)
         }
 
         // MARK: 点链接、勾选框
@@ -1182,6 +1218,9 @@ struct NoteTextEditor: UIViewRepresentable {
                 tv.selectedRange = NSRange(location: loc, length: 0)
                 tv.scrollRangeToVisible(tv.selectedRange)
                 return
+            case .apply(let new):
+                applyText(new)
+                return
             case .offset(let o): pos = o
             case .sub(let sub):
                 guard let p = NoteStructure.position(tv.text, sub: sub) else { return }
@@ -1209,6 +1248,31 @@ struct NoteTextEditor: UIViewRepresentable {
         }
 
         // MARK: 编辑命令
+
+        /// 整篇换成 new：只替换前后不同的中间一段（撤销管理器记录这一步），然后选中改过的部分
+        func applyText(_ new: String) {
+            guard let tv = textView else { return }
+            let old = tv.text as NSString
+            let nw = new as NSString
+            var a = 0
+            while a < old.length && a < nw.length && old.character(at: a) == nw.character(at: a) { a += 1 }
+            var b = 0
+            while b < old.length - a && b < nw.length - a && old.character(at: old.length - 1 - b) == nw.character(at: nw.length - 1 - b) { b += 1 }
+            // 不要切开代理对（emoji 等）
+            while a > 0 && UTF16.isTrailSurrogate(old.character(at: a)) { a -= 1 }
+            while b > 0 && UTF16.isLeadSurrogate(old.character(at: old.length - b - 1)) { b -= 1 }
+            let insert = nw.substring(with: NSRange(location: a, length: nw.length - b - a))
+            guard let start = tv.position(from: tv.beginningOfDocument, offset: a),
+                  let end = tv.position(from: tv.beginningOfDocument, offset: old.length - b),
+                  let range = tv.textRange(from: start, to: end) else { return }
+            tv.becomeFirstResponder()
+            applying = true
+            tv.replace(range, withText: insert)
+            applying = false
+            textViewDidChange(tv)
+            tv.selectedRange = NSRange(location: a, length: (insert as NSString).length)
+            tv.scrollRangeToVisible(tv.selectedRange)
+        }
 
         func insert(_ s: String, select: NSRange? = nil) {
             guard let tv = textView else { return }
@@ -1284,6 +1348,10 @@ struct NoteTextEditor: UIViewRepresentable {
             tools.axis = .horizontal
             tools.spacing = 2
             let items: [(String, String, () -> Void)] = [
+                ("sparkles", "AI 编辑", { [weak self] in
+                    guard let self, let tv = self.textView else { return }
+                    self.parent.onAI(tv.selectedRange, nil)
+                }),
                 ("number", "标题", { [weak self] in self?.linePrefix("## ") }),
                 ("bold", "加粗", { [weak self] in self?.wrap("**", "**") }),
                 ("italic", "斜体", { [weak self] in self?.wrap("*", "*") }),

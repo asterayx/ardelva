@@ -1,0 +1,34 @@
+{
+  "_说明": "笔记 AI 编辑：把替换块套用到带标记的笔记上。server/src/notes/aiedit.ts 和 Ardelva/Notes/NoteAIEdit.swift 共用。from/to 是 UTF-16 偏移（null 表示没有光标）",
+  "apply": [
+    { "name": "光标处插入表格（在空行上，前后补空行）", "content": "# 标题\n\n\n\n结尾", "from": 6, "to": 6,
+      "edits": [{ "search": "⟦光标⟧", "replace": "| 名称 | 数量 |\n| --- | --- |\n| 苹果 | 3 |" }],
+      "expected": "# 标题\n\n| 名称 | 数量 |\n| --- | --- |\n| 苹果 | 3 |\n\n结尾" },
+    { "name": "原文留空也插在光标处", "content": "# 标题\n\n\n\n结尾", "from": 6, "to": 6,
+      "edits": [{ "search": "", "replace": "X" }], "expected": "# 标题\n\nX\n\n结尾" },
+    { "name": "空行在两个块之间：补齐两边的空行", "content": "段落。\n\n| a |\n| - |\n| 1 |", "from": 4, "to": 4,
+      "edits": [{ "search": "⟦光标⟧", "replace": "| x |\n| - |\n| 2 |" }], "expected": "段落。\n\n| x |\n| - |\n| 2 |\n\n| a |\n| - |\n| 1 |" },
+    { "name": "行内的光标不补空行", "content": "ab", "from": 1, "to": 1,
+      "edits": [{ "search": "⟦光标⟧", "replace": "X" }], "expected": "aXb" },
+    { "name": "改写选区（原文带标记）", "content": "第一段。\n\n第二段很长。", "from": 6, "to": 12,
+      "edits": [{ "search": "⟦选中⟧第二段很长。⟦/选中⟧", "replace": "第二段。" }], "expected": "第一段。\n\n第二段。" },
+    { "name": "改写选区（原文没写标记）", "content": "第一段。\n\n第二段很长。", "from": 6, "to": 12,
+      "edits": [{ "search": "第二段很长。", "replace": "第二段。" }], "expected": "第一段。\n\n第二段。" },
+    { "name": "多处相同取离光标最近的", "content": "苹果\n\n香蕉\n\n苹果", "from": 8, "to": 8,
+      "edits": [{ "search": "苹果", "replace": "梨" }], "expected": "苹果\n\n香蕉\n\n梨" },
+    { "name": "行尾空白不一致按行匹配", "content": "| 名称 | 数量 |  \n| --- | --- |\n| 苹果 | 3 |\n| 香蕉 | =B2*2 |", "from": null, "to": null,
+      "edits": [{ "search": "| 名称 | 数量 |\n| --- | --- |\n| 苹果 | 3 |\n", "replace": "| 名称 | 数量 |\n| --- | --- |\n| 苹果 | 5 |\n" }],
+      "expected": "| 名称 | 数量 |\n| --- | --- |\n| 苹果 | 5 |\n| 香蕉 | =B2*2 |" },
+    { "name": "对不上的跳过，其余照样套用", "content": "甲方和乙方", "from": null, "to": null,
+      "edits": [{ "search": "丙方", "replace": "x" }, { "search": "乙方", "replace": "供应商" }], "expected": "甲方和供应商", "failed": ["丙方"] },
+    { "name": "改后文字里的标记去掉", "content": "ab", "from": 1, "to": 1,
+      "edits": [{ "search": "⟦光标⟧", "replace": "x⟦光标⟧" }], "expected": "axb" },
+    { "name": "没有光标时原文留空接在末尾", "content": "正文\n", "from": null, "to": null,
+      "edits": [{ "search": "", "replace": "新段落" }], "expected": "正文\n\n新段落\n" }
+  ],
+  "parse": [
+    { "output": "```\n<<<<<<< 原文\n甲方\n=======\n客户\n>>>>>>> 修改\n\n<<<<<<< 原文\n=======\n>>>>>>> 修改\n```\n把甲方换成了客户。",
+      "edits": [{ "search": "甲方", "replace": "客户" }, { "search": "", "replace": "" }], "summary": "把甲方换成了客户。" },
+    { "output": "<<<<<<< 原文\na\nb\n=======\n\n>>>>>>> 修改", "edits": [{ "search": "a\nb", "replace": "" }], "summary": "" }
+  ]
+}

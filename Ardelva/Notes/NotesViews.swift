@@ -269,7 +269,23 @@ struct NoteDetailView: View {
     @State private var showProps = false
     @State private var pickTemplate = false
     @State private var cursor = 0
+    @State private var selection = NSRange(location: 0, length: 0)
+    @State private var aiRequest: AIRequest?
     @Environment(AppStore.self) private var store
+
+    struct AIRequest: Identifiable {
+        let id = UUID()
+        let content: String
+        let range: NSRange
+        let instruction: String?
+    }
+
+    private func openAI(_ r: NSRange, _ instruction: String?) {
+        save()
+        let len = (text as NSString).length
+        let loc = min(r.location, len)
+        aiRequest = AIRequest(content: text, range: NSRange(location: loc, length: min(r.length, len - loc)), instruction: instruction)
+    }
 
     var body: some View {
         Group {
@@ -301,7 +317,8 @@ struct NoteDetailView: View {
                                embedContent: embedContent,
                                onTag: { t in save(); nav.append(.tags(t)) },
                                onProps: { save(); showProps = true },
-                               onSelection: { cursor = $0 })
+                               onSelection: { cursor = $0.location; selection = $0 },
+                               onAI: { r, instruction in openAI(r, instruction) })
                     .ignoresSafeArea(.container, edges: .bottom)
             }
         }
@@ -316,6 +333,7 @@ struct NoteDetailView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("大纲", systemImage: "list.bullet.indent") { save(); showOutline = true }
+                    Button("AI 编辑", systemImage: "sparkles") { reading = false; openAI(selection, nil) }
                     Button("属性", systemImage: "list.bullet.rectangle") { save(); showProps = true }
                     Button("插入模板", systemImage: "doc.on.doc") { save(); pickTemplate = true }
                     Button("快速打开", systemImage: "doc.text.magnifyingglass") { save(); showQuickOpen = true }
@@ -328,6 +346,13 @@ struct NoteDetailView: View {
                         do { try notes.delete(path); deleted = true; dismiss() } catch { errorText = error.localizedDescription }
                     }
                 } label: { Image(systemName: "ellipsis.circle") }
+            }
+        }
+        .sheet(item: $aiRequest) { req in
+            AIEditSheet(content: req.content, range: req.range, path: path, initialInstruction: req.instruction) { new in
+                guard text == req.content else { errorText = "笔记在 AI 修改期间变了，请重新生成"; return }
+                reading = false
+                jump = NoteJump(target: .apply(new), n: (jump?.n ?? 0) + 1)
             }
         }
         .sheet(isPresented: $showProps) {
