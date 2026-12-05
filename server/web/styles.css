@@ -196,6 +196,8 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
 .row-actions { display: flex; gap: 2px; flex: none; opacity: 0.6; }
 .row:hover .row-actions { opacity: 1; }
 .empty { padding: 28px 16px; text-align: center; color: var(--ink-3); font-size: 13.5px; }
+.page-loading { flex: 1; padding-top: 80px; }
+.page-loading .btn { margin-left: 8px; }
 .tabs { display: flex; gap: 18px; border-bottom: 1px solid var(--hairline); margin: 4px 0 18px; }
 .tabs button { border: 0; background: none; padding: 8px 0; font-size: 14px; color: var(--ink-3); cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; }
 .tabs button.on { color: var(--ink); border-bottom-color: var(--ink); }

@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useState, type FormEvent } from "react";
+import { Component, Suspense, lazy, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Route, Switch, useLocation } from "wouter";
 import { Menu } from "lucide-react";
 import { API, auth, unauthorized } from "./lib/api";
@@ -13,8 +13,33 @@ import { SettingsPage } from "./ui/Settings";
 import { TranslatePage } from "./ui/Translate";
 import symbol from "./symbol.svg";
 
-// 笔记页带着编辑器（CodeMirror），用到时再加载
-const NotesPage = lazy(() => import("./ui/Notes").then((m) => ({ default: m.NotesPage })));
+// 笔记页带着编辑器（CodeMirror），用到时再加载。
+// 部署后文件名会变：开着的旧页面再去加载旧文件会失败，这时自动刷新一次换成新版本（10 秒内只刷一次，免得反复刷新）。
+const RELOAD_KEY = "ardelva.chunkReload";
+function reloadForNewVersion(): boolean {
+  const last = Number(sessionStorage.getItem(RELOAD_KEY) ?? 0);
+  if (Date.now() - last < 10_000) return false;
+  sessionStorage.setItem(RELOAD_KEY, String(Date.now()));
+  location.reload();
+  return true;
+}
+window.addEventListener("vite:preloadError", (e) => { if (reloadForNewVersion()) e.preventDefault(); });
+const NotesPage = lazy(() => import("./ui/Notes").then((m) => ({ default: m.NotesPage })).catch((e) => {
+  if (reloadForNewVersion()) return new Promise<never>(() => undefined); // 等刷新
+  throw e;
+}));
+
+/// 按需加载的页面：加载中显示提示，加载失败显示「刷新」
+class PageBoundary extends Component<{ children: ReactNode; label: string }, { failed: boolean }> {
+  state = { failed: false };
+  static getDerivedStateFromError() { return { failed: true }; }
+  render() {
+    if (this.state.failed) {
+      return <div className="empty page-loading">{this.props.label}没能载入（可能刚更新了版本或网络断了）。<button className="btn sm" onClick={() => location.reload()}>刷新</button></div>;
+    }
+    return <Suspense fallback={<div className="empty page-loading">正在载入{this.props.label}…</div>}>{this.props.children}</Suspense>;
+  }
+}
 
 type AuthState = "checking" | "in" | "out";
 
@@ -114,7 +139,7 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
       {open && <div className="scrim mobile-only" onClick={() => setOpen(false)} />}
       <main className="main">
         <Switch>
-          <Route path="/notes/:id?">{(p) => <Suspense fallback={null}><NotesPage id={p.id?.toUpperCase()} menu={menu} /></Suspense>}</Route>
+          <Route path="/notes/:id?">{(p) => <PageBoundary label="笔记"><NotesPage id={p.id?.toUpperCase()} menu={menu} /></PageBoundary>}</Route>
           <Route path="/translate"><TranslatePage menu={menu} /></Route>
           <Route path="/memory"><MemoryPage menu={menu} /></Route>
           <Route path="/calendar"><CalendarPage menu={menu} /></Route>
