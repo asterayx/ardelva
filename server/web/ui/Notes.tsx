@@ -584,10 +584,13 @@ function Backlinks({ note, onOpen }: { note: NoteMeta; onOpen: (n: NoteMeta) => 
   }, [note.path, seq]);
   // 默认收起成一个小按钮，点了才展开；换一篇笔记重新收起
   const [open, setOpen] = useState(false);
+  const box = useRef<HTMLElement>(null);
   useEffect(() => setOpen(false), [note.path]);
+  // 展开后滚到能看见列表
+  useEffect(() => { if (open) box.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }); }, [open]);
   if (!list) return null;
   return (
-    <section className={`backlinks ${open ? "open" : ""}`}>
+    <section ref={box} className={`backlinks ${open ? "open" : ""}`}>
       <button className="backlinks-toggle" onClick={() => setOpen(!open)} aria-expanded={open} title={open ? "收起反向链接" : "查看哪些笔记链接到这里"}>
         <Link2 size={13} />反向链接 <span>{list.length}</span>{open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
       </button>

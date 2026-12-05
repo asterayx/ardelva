@@ -507,7 +507,9 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .palette-foot { display: flex; gap: 14px; padding: 7px 14px; border-top: 1px solid var(--hairline); color: var(--ink-3); font-size: 12px; }
 .palette-foot kbd { font-family: var(--mono); font-size: 11px; border: 1px solid var(--hairline); border-radius: 4px; padding: 0 4px; }
 .palette-dot { width: 15px; height: 15px; flex-shrink: 0; }
-.notes-page { max-width: 760px; margin: 0 auto; padding: 18px 28px 80px; }
+/* 笔记页至少占满一屏：正文撑开，反向链接按钮沉到最底下，不占正文的位置 */
+.notes-page { max-width: 760px; margin: 0 auto; padding: 18px 28px 10px; min-height: 100%; box-sizing: border-box; display: flex; flex-direction: column; }
+.notes-page > .note-editor { flex: 1 0 auto; }
 .notes-crumb span { color: var(--ink-3); }
 .notes-error { margin: 10px 16px 0; padding: 8px 12px; border-radius: 9px; background: var(--danger-soft); color: var(--danger); font-size: 13px; display: flex; align-items: center; gap: 8px; justify-content: space-between; }
 .notes-mobile-back { display: none; }
@@ -517,8 +519,8 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .save-badge.error { color: var(--danger); }
 .format-bar { display: flex; gap: 2px; padding: 4px 12px; border-bottom: 1px solid var(--hairline); justify-content: center; flex-wrap: wrap; }
 .format-bar .icon-btn { width: 32px; height: 30px; }
-.backlinks { margin-top: 32px; }
-.backlinks.open { padding-top: 10px; border-top: 1px solid var(--hairline); }
+.backlinks { margin-top: auto; padding-top: 24px; }
+.backlinks.open { margin-top: 24px; padding: 10px 0 40px; border-top: 1px solid var(--hairline); }
 .backlinks-toggle { display: inline-flex; align-items: center; gap: 5px; border: 0; background: none; padding: 3px 8px; margin-left: -8px; border-radius: 6px; font: inherit; font-size: 12.5px; color: var(--ink-3); cursor: pointer; }
 .backlinks-toggle:hover { background: rgba(127, 120, 105, 0.1); color: var(--ink-2); }
 .backlinks-toggle span { font-variant-numeric: tabular-nums; }
@@ -592,7 +594,8 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
   .notes.has-note .notes-side { display: none; }
   .notes:not(.has-note) .notes-main { display: none; }
   .notes-mobile-back { display: block; padding: 4px 6px 0; }
-  .notes-page { padding: 10px 18px 60px; }
+  .notes-page { padding: 10px 18px 6px; }
+  .backlinks { padding-top: 12px; }
   .tree-row { height: 38px; font-size: 15px; }
   .row-menu { opacity: 1; }
   .note-editor .cm-editor { font-size: 17px; }
