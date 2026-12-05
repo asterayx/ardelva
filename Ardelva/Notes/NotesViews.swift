@@ -6,6 +6,8 @@ import SwiftUI
 enum NotesRoute: Hashable {
     case folder(String)
     case note(String)
+    /// 标签浏览：nil 为全部标签，否则是这个标签下的笔记
+    case tags(String?)
 }
 
 struct NotesHomeView: View {
@@ -19,6 +21,7 @@ struct NotesHomeView: View {
                     switch r {
                     case .folder(let f): NotesFolderView(folder: f, path: $path)
                     case .note(let p): NoteDetailView(path: p, nav: $path)
+                    case .tags(let t): TagsView(tag: t, path: $path)
                     }
                 }
         }
@@ -38,9 +41,12 @@ struct NotesFolderView: View {
     @State private var errorText: String?
     @State private var confirmDelete: NotesStore.Item?
     @State private var showQuickOpen = false
+    @State private var pickTemplate = false
+    @State private var showSettings = false
+    @Environment(AppStore.self) private var store
 
     struct NamePrompt: Identifiable {
-        enum Kind { case note, folder, rename(NotesStore.Item) }
+        enum Kind { case note(template: String?), folder, rename(NotesStore.Item) }
         let id = UUID()
         var kind: Kind
         var value = ""
@@ -111,9 +117,17 @@ struct NotesFolderView: View {
                     .keyboardShortcut("o", modifiers: .command)
             }
             ToolbarItem(placement: .topBarTrailing) {
+                Button { openDaily() } label: { Image(systemName: "calendar") }
+                    .accessibilityLabel("今天的日记")
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("新建笔记", systemImage: "square.and.pencil") { newNote() }
+                    Button("用模板新建…", systemImage: "doc.on.doc") { pickTemplate = true }
                     Button("新建文件夹", systemImage: "folder.badge.plus") { prompt = NamePrompt(kind: .folder) }
+                    Divider()
+                    Button("浏览标签", systemImage: "number") { path.append(.tags(nil)) }
+                    Button("笔记设置", systemImage: "gearshape") { showSettings = true }
                 } label: { Image(systemName: "plus") }
                 .accessibilityLabel("新建")
             }
@@ -137,7 +151,19 @@ struct NotesFolderView: View {
         .sheet(isPresented: $showQuickOpen) {
             QuickOpenSheet { p in showQuickOpen = false; path.append(.note(p)) }
         }
-        .task { if folder.isEmpty { notes.reload(); notes.scheduleSync() } }
+        .sheet(isPresented: $pickTemplate) {
+            TemplatePickerSheet(title: "用模板新建") { t in
+                pickTemplate = false
+                prompt = NamePrompt(kind: .note(template: t))
+            }
+        }
+        .sheet(isPresented: $showSettings) { NoteSettingsSheet() }
+        .task {
+            guard folder.isEmpty else { return }
+            notes.reload()
+            notes.scheduleSync()
+            await notes.seedTemplatesIfNeeded(NoteTemplates.settings(store.settings))
+        }
     }
 
     @ViewBuilder private func row(_ it: NotesStore.Item) -> some View {
@@ -171,6 +197,14 @@ struct NotesFolderView: View {
 
     private func open(_ p: String) { path.append(.note(p)) }
 
+    private func openDaily() {
+        act {
+            let r = try notes.openDaily(NoteTemplates.settings(store.settings))
+            if let c = r.cursor { notes.pendingCursor[r.path] = c }
+            self.open(r.path)
+        }
+    }
+
     private func newNote() {
         act {
             let p = try notes.create(in: folder, title: "未命名")
@@ -189,7 +223,10 @@ struct NotesFolderView: View {
         guard !v.isEmpty else { return }
         act {
             switch p.kind {
-            case .note: open(try notes.create(in: folder, title: v))
+            case .note(let template):
+                let r = try notes.create(in: folder, title: v, template: template)
+                if let c = r.cursor { notes.pendingCursor[r.path] = c }
+                self.open(r.path)
             case .folder: try notes.mkdir(NotePaths.join(folder, NotePaths.safeFileName(v)))
             case .rename(let it):
                 var name = NotePaths.safeFileName(v)
@@ -229,6 +266,10 @@ struct NoteDetailView: View {
     @State private var jump: NoteJump?
     @State private var showOutline = false
     @State private var showQuickOpen = false
+    @State private var showProps = false
+    @State private var pickTemplate = false
+    @State private var cursor = 0
+    @Environment(AppStore.self) private var store
 
     var body: some View {
         Group {
@@ -257,7 +298,10 @@ struct NoteDetailView: View {
                                jump: jump,
                                linkedContent: linkedContent,
                                onAddBlockId: { p, line, id in notes.addBlockId(p, line: line, id: id) },
-                               embedContent: embedContent)
+                               embedContent: embedContent,
+                               onTag: { t in save(); nav.append(.tags(t)) },
+                               onProps: { save(); showProps = true },
+                               onSelection: { cursor = $0 })
                     .ignoresSafeArea(.container, edges: .bottom)
             }
         }
@@ -272,6 +316,8 @@ struct NoteDetailView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("大纲", systemImage: "list.bullet.indent") { save(); showOutline = true }
+                    Button("属性", systemImage: "list.bullet.rectangle") { save(); showProps = true }
+                    Button("插入模板", systemImage: "doc.on.doc") { save(); pickTemplate = true }
                     Button("快速打开", systemImage: "doc.text.magnifyingglass") { save(); showQuickOpen = true }
                     Button("反向链接", systemImage: "link") { save(); showBacklinks = true }
                     Button("重命名", systemImage: "pencil") { renaming = NotePaths.baseName(path) }
@@ -282,6 +328,26 @@ struct NoteDetailView: View {
                         do { try notes.delete(path); deleted = true; dismiss() } catch { errorText = error.localizedDescription }
                     }
                 } label: { Image(systemName: "ellipsis.circle") }
+            }
+        }
+        .sheet(isPresented: $showProps) {
+            PropertiesSheet(text: text) { new in
+                text = new
+                reloadToken += 1
+                save()
+            }
+        }
+        .sheet(isPresented: $pickTemplate) {
+            TemplatePickerSheet(title: "插入模板") { t in
+                pickTemplate = false
+                guard let t else { return }
+                let rendered = NoteTemplates.render(notes.read(t), title: NotePaths.baseName(path), date: NoteTemplates.now())
+                let r = NoteTemplates.insert(into: text, at: min(cursor, (text as NSString).length), rendered: rendered)
+                reading = false
+                text = r.text
+                reloadToken += 1
+                save()
+                jump = NoteJump(target: .cursor(r.cursor), n: (jump?.n ?? 0) + 1)
             }
         }
         .sheet(isPresented: $showOutline) {
@@ -318,6 +384,10 @@ struct NoteDetailView: View {
             if let sub = notes.pendingJump.removeValue(forKey: path) {
                 reading = false
                 jump = NoteJump(target: .sub(sub), n: (jump?.n ?? 0) + 1)
+            }
+            if let c = notes.pendingCursor.removeValue(forKey: path) {
+                reading = false
+                jump = NoteJump(target: .cursor(c), n: (jump?.n ?? 0) + 1)
             }
             guard !loaded else { return }
             text = notes.read(path)
@@ -539,6 +609,7 @@ struct NoteDetailView: View {
             t = String(t[end.upperBound...]).trimmingCharacters(in: .newlines)
         }
         t = expandExtensions(t, embed: embed)
+        t = TableFormula.computeTables(in: t)
         let ns = t as NSString
         var out = ""
         var last = 0

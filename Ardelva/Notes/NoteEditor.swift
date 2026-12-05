@@ -24,6 +24,10 @@ extension NSAttributedString.Key {
     static let mdCallout = NSAttributedString.Key("ardelva.mdCallout")
     /// 脚注引用 [^1]：值是脚注名
     static let mdFootnote = NSAttributedString.Key("ardelva.mdFootnote")
+    /// #标签：值是标签名
+    static let mdTag = NSAttributedString.Key("ardelva.mdTag")
+    /// 开头的属性卡片（点一下编辑属性）
+    static let mdProps = NSAttributedString.Key("ardelva.mdProps")
 }
 
 /// 嵌入块：画在第一个字符的位置上，那一行其余文字隐藏
@@ -153,7 +157,19 @@ struct MarkdownStyler {
             let off = lineRange.location
             func R(_ r: NSRange) -> NSRange { NSRange(location: r.location + off, length: r.length) }
 
-            // 开头的 YAML 属性
+            // 开头的 YAML 属性：光标不在里面、写法支持时画成属性卡片（点一下编辑）
+            if lineNo == 0 && line == "---", let close = findLine(after: 0, { $0.trimmingCharacters(in: .whitespaces) == "---" }) {
+                let block = NSUnionRange(lineRange, lines[close].range)
+                let fm = close > 1 ? text.substring(with: NSUnionRange(lines[1].range, lines[close - 1].range)) : ""
+                if !isActive(block), let props = NoteProperties.parse(fm),
+                   let img = MDPropsRenderer.image(props: props, width: width, base: baseSize, traits: traits) {
+                    embed(MDEmbed(image: img, size: img.size, rounded: false), line: lineRange)
+                    ts.addAttribute(.mdProps, value: true, range: NSRange(location: lineRange.location, length: 1))
+                    for i in 1...close { collapse(lines[i].enclosing) }
+                    skipTo = close
+                    continue
+                }
+            }
             if lineNo == 0 && line == "---" { inFrontmatter = true }
             if inFrontmatter {
                 ts.addAttributes([.font: font(scale: 0.8, family: .mono), .foregroundColor: dim], range: enclosing)
@@ -448,7 +464,7 @@ struct MarkdownStyler {
             for m in Self.tag.matches(in: line, range: lr) where !inCode(m.range) {
                 let t = (line as NSString).substring(with: m.range)
                 if t.dropFirst().allSatisfy(\.isNumber) { continue }
-                ts.addAttributes([.foregroundColor: accent, .backgroundColor: accent.withAlphaComponent(0.1)], range: R(m.range))
+                ts.addAttributes([.foregroundColor: accent, .backgroundColor: accent.withAlphaComponent(0.1), .mdTag: String(t.drop(while: { $0 == "#" || $0.isWhitespace }))], range: R(m.range))
             }
         }
         ts.endEditing()
@@ -606,6 +622,70 @@ enum MDSnippetRenderer {
     }
 }
 
+/// 开头的属性画成卡片：左边属性名，右边值
+enum MDPropsRenderer {
+    private static let cache = NSCache<NSString, UIImage>()
+
+    static func valueText(_ v: NoteProperties.Value) -> String {
+        switch v {
+        case .text(let t): return t ?? ""
+        case .list(let l): return l.joined(separator: " · ")
+        case .number(let n): return n.map(NoteProperties.number) ?? ""
+        case .checkbox(let b): return b ? "☑︎" : "☐"
+        case .date(let d): return (d ?? "").replacingOccurrences(of: "T", with: " ")
+        }
+    }
+
+    static func image(props: [NoteProperties.Prop], width: CGFloat, base: CGFloat, traits: UITraitCollection) -> UIImage? {
+        guard width > 80 else { return nil }
+        let dark = traits.userInterfaceStyle == .dark
+        let rows = props.map { ($0.key, valueText($0.value)) }
+        let sig = rows.map { $0.0 + "=" + $0.1 }.joined(separator: "\n")
+        let key = "\(sig)#\(Int(width))#\(base)#\(dark)" as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        let size = base * 0.8
+        let keyFont = UIFont.systemFont(ofSize: size), valFont = UIFont.systemFont(ofSize: size)
+        let keyColor = UIColor(Theme.secondaryInk).resolvedColor(with: traits)
+        let valColor = UIColor(Theme.ink).resolvedColor(with: traits)
+        let dim = UIColor(Theme.tertiaryInk).resolvedColor(with: traits)
+        let padX: CGFloat = 12, padY: CGFloat = 8, gap: CGFloat = 6
+        let keyW = min(width * 0.32, 130)
+        let valW = width - padX * 2 - keyW - 8
+        let para = NSMutableParagraphStyle()
+        para.lineBreakMode = .byWordWrapping
+        func attr(_ s: String, _ f: UIFont, _ c: UIColor) -> NSAttributedString {
+            NSAttributedString(string: s, attributes: [.font: f, .foregroundColor: c, .paragraphStyle: para])
+        }
+        let title = attr(props.isEmpty ? "属性（点一下添加）" : "属性", .systemFont(ofSize: size * 0.85, weight: .medium), dim)
+        let titleH = ceil(title.size().height)
+        var heights: [CGFloat] = []
+        for (k, v) in rows {
+            let hk = attr(k, keyFont, keyColor).boundingRect(with: CGSize(width: keyW, height: 1000), options: .usesLineFragmentOrigin, context: nil).height
+            let hv = attr(v.isEmpty ? "—" : v, valFont, valColor).boundingRect(with: CGSize(width: valW, height: 1000), options: .usesLineFragmentOrigin, context: nil).height
+            heights.append(ceil(max(hk, hv)))
+        }
+        let h = padY * 2 + titleH + gap + heights.reduce(0) { $0 + $1 + gap }
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = UIScreen.main.scale
+        let img = UIGraphicsImageRenderer(size: CGSize(width: width, height: ceil(h)), format: fmt).image { _ in
+            let box = UIBezierPath(roundedRect: CGRect(x: 0.5, y: 0.5, width: width - 1, height: ceil(h) - 1), cornerRadius: 10)
+            UIColor(Theme.card).resolvedColor(with: traits).setFill()
+            box.fill()
+            UIColor(Theme.hairline).resolvedColor(with: traits).setStroke()
+            box.stroke()
+            title.draw(at: CGPoint(x: padX, y: padY))
+            var y = padY + titleH + gap
+            for (i, (k, v)) in rows.enumerated() {
+                attr(k, keyFont, keyColor).draw(with: CGRect(x: padX, y: y, width: keyW, height: heights[i]), options: .usesLineFragmentOrigin, context: nil)
+                attr(v.isEmpty ? "—" : v, valFont, v.isEmpty ? dim : valColor).draw(with: CGRect(x: padX + keyW + 8, y: y, width: valW, height: heights[i]), options: .usesLineFragmentOrigin, context: nil)
+                y += heights[i] + gap
+            }
+        }
+        cache.setObject(img, forKey: key)
+        return img
+    }
+}
+
 /// 把 Markdown 表格画成图片
 enum MDTableRenderer {
     private static let cache = NSCache<NSString, UIImage>()
@@ -671,10 +751,24 @@ enum MDTableRenderer {
             let l = c.hasPrefix(":"), r = c.hasSuffix(":")
             return l && r ? .center : (r ? .right : .left)
         }
-        let head = cells(rows[0])
-        let body = rows.dropFirst(2).map(cells)
+        var head = cells(rows[0])
+        var body = Array(rows.dropFirst(2).map(cells))
         let cols = max(head.count, aligns.count)
         guard cols > 0 else { return nil }
+        // 以「=」开头的单元格是公式：显示计算结果（蓝色，出错红色）
+        var formulaCells = Set<Int>(), errorCells = Set<Int>()
+        let rawGrid = [head] + body
+        if TableFormula.hasFormula(rawGrid) {
+            let vals = TableFormula.evaluate(rawGrid)
+            for (r, row) in rawGrid.enumerated() {
+                for (c, cell) in row.enumerated() where TableFormula.isFormula(cell) {
+                    formulaCells.insert(r * 1000 + c)
+                    if TableFormula.errors.contains(vals[r][c]) { errorCells.insert(r * 1000 + c) }
+                }
+            }
+            head = vals[0]
+            body = Array(vals.dropFirst())
+        }
 
         let size = base * 0.88
         let font = Typography.uiFont(family, .regular, italic: false, size: size)
@@ -686,16 +780,21 @@ enum MDTableRenderer {
         let headBG = UIColor(Theme.codeBackground).resolvedColor(with: traits)
         let padX: CGFloat = 10, padY: CGFloat = 7
 
-        func attr(_ s: String, header: Bool, col: Int) -> NSAttributedString {
-            let a = NSMutableAttributedString(attributedString: cellText(s, font: header ? bold : font, bold: bold, mono: mono, color: ink, accent: accent))
+        func attr(_ s: String, header: Bool, col: Int, row: Int) -> NSAttributedString {
+            let isF = formulaCells.contains(row * 1000 + col)
+            let color = errorCells.contains(row * 1000 + col) ? UIColor.systemRed : isF ? accent : ink
+            let a = NSMutableAttributedString(attributedString: isF
+                ? NSAttributedString(string: s, attributes: [.font: header ? bold : font, .foregroundColor: color])
+                : cellText(s, font: header ? bold : font, bold: bold, mono: mono, color: ink, accent: accent))
             let p = NSMutableParagraphStyle()
             p.alignment = col < aligns.count ? aligns[col] : .left
+            if isF, col >= aligns.count || aligns[col] == .left, Double(s) != nil { p.alignment = .right }
             p.lineBreakMode = .byWordWrapping
             a.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: a.length))
             return a
         }
-        let grid: [[NSAttributedString]] = [(0..<cols).map { attr($0 < head.count ? head[$0] : "", header: true, col: $0) }]
-            + body.map { r in (0..<cols).map { attr($0 < r.count ? r[$0] : "", header: false, col: $0) } }
+        let grid: [[NSAttributedString]] = [(0..<cols).map { attr($0 < head.count ? head[$0] : "", header: true, col: $0, row: 0) }]
+            + body.enumerated().map { ri, r in (0..<cols).map { attr($0 < r.count ? r[$0] : "", header: false, col: $0, row: ri + 1) } }
         func measure(_ a: NSAttributedString, _ w: CGFloat) -> CGSize {
             a.boundingRect(with: CGSize(width: w, height: 100_000), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).size
         }
@@ -814,7 +913,8 @@ final class NoteUITextView: UITextView {
 
 /// 编辑器跳转：到「标题 / ^块ID」或某个位置（UTF-16 偏移）
 struct NoteJump: Equatable {
-    enum Target: Equatable { case sub(String), offset(Int) }
+    /// cursor：把光标放到这里并开始编辑（新建自模板时 {{cursor}} 的位置）
+    enum Target: Equatable { case sub(String), offset(Int), cursor(Int) }
     var target: Target
     var n: Int
 }
@@ -837,6 +937,12 @@ struct NoteTextEditor: UIViewRepresentable {
     var onAddBlockId: (String, Int, String) -> Void = { _, _, _ in }
     /// ![[笔记#标题]] → （标题栏文字, 要显示的内容）；不是笔记返回 nil
     var embedContent: (String) -> (title: String, markdown: String)? = { _ in nil }
+    /// 点了 #标签
+    var onTag: (String) -> Void = { _ in }
+    /// 点了开头的属性卡片
+    var onProps: () -> Void = {}
+    /// 光标位置变了（插入模板用）
+    var onSelection: (Int) -> Void = { _ in }
     @AppStorage(ReadingFont.storageKey) private var readingFont: ReadingFont = .serif
     @Environment(\.dynamicTypeSize) private var dynamicType
 
@@ -954,6 +1060,7 @@ struct NoteTextEditor: UIViewRepresentable {
 
         func textViewDidChangeSelection(_ tv: UITextView) {
             guard tv.markedTextRange == nil else { return }
+            parent.onSelection(tv.selectedRange.location)
             let now = (tv.text as NSString).paragraphRange(for: tv.selectedRange)
             if now != activeRange { restyle() }
             updateSuggestions()
@@ -1018,6 +1125,16 @@ struct NoteTextEditor: UIViewRepresentable {
                 return
             }
             guard !wasActive else { return }
+            if tv.textStorage.attribute(.mdProps, at: ci, effectiveRange: nil) != nil {
+                tv.resignFirstResponder()
+                parent.onProps()
+                return
+            }
+            if let tag = tv.textStorage.attribute(.mdTag, at: ci, effectiveRange: nil) as? String, !tag.isEmpty {
+                tv.resignFirstResponder()
+                parent.onTag(tag)
+                return
+            }
             if let name = tv.textStorage.attribute(.mdFootnote, at: ci, effectiveRange: nil) as? String {
                 showFootnote(name, in: tv)
                 return
@@ -1059,6 +1176,12 @@ struct NoteTextEditor: UIViewRepresentable {
             guard let tv = textView else { return }
             let pos: Int
             switch target {
+            case .cursor(let o):
+                let loc = min(max(o, 0), (tv.text as NSString).length)
+                tv.becomeFirstResponder()
+                tv.selectedRange = NSRange(location: loc, length: 0)
+                tv.scrollRangeToVisible(tv.selectedRange)
+                return
             case .offset(let o): pos = o
             case .sub(let sub):
                 guard let p = NoteStructure.position(tv.text, sub: sub) else { return }

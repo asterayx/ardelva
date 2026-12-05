@@ -126,6 +126,99 @@ final class NotesStore {
         UserDefaults.standard.set(Array(list.prefix(50)), forKey: Self.recentKey)
     }
 
+    // MARK: 标签
+
+    @ObservationIgnored private var tagCache: [String: (Date, [String])] = [:]
+
+    /// 一篇笔记的标签（按修改时间缓存）
+    func tags(_ path: String) -> [String] {
+        guard let it = items.first(where: { $0.path == path }), it.isMarkdown else { return [] }
+        if let c = tagCache[path], c.0 == it.modified { return c.1 }
+        let list = NotePaths.tags(read(path))
+        tagCache[path] = (it.modified, list)
+        return list
+    }
+
+    /// 全部标签和用到的篇数（「项目/甲」也算「项目」一篇）
+    func allTags() -> [String: Int] {
+        var count: [String: Int] = [:]
+        var display: [String: String] = [:]
+        for p in markdownPaths {
+            var seen = Set<String>()
+            for t in tags(p) {
+                let parts = t.split(separator: "/").map(String.init)
+                for i in parts.indices {
+                    let full = parts[...i].joined(separator: "/")
+                    let k = full.lowercased()
+                    if display[k] == nil { display[k] = full }
+                    if seen.insert(k).inserted { count[k, default: 0] += 1 }
+                }
+            }
+        }
+        return Dictionary(uniqueKeysWithValues: count.map { (display[$0.key]!, $0.value) })
+    }
+
+    /// 带这个标签（或下级标签）的笔记，最近修改的在前
+    func notes(withTag tag: String) -> [Item] {
+        let t = tag.lowercased()
+        return items.filter { $0.isMarkdown && tags($0.path).contains { $0.lowercased() == t || $0.lowercased().hasPrefix(t + "/") } }
+            .sorted { $0.modified > $1.modified }
+    }
+
+    // MARK: 模板和日记
+
+    func templates(_ s: NoteTemplates.Settings) -> [Item] {
+        let prefix = NotePaths.key(s.templateFolder) + "/"
+        return items.filter { $0.isMarkdown && NotePaths.key($0.path).hasPrefix(prefix) }
+            .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+    }
+
+    /// 用模板新建笔记，返回路径和 {{cursor}} 的位置
+    func create(in folder: String, title: String, template: String?) throws -> (path: String, cursor: Int?) {
+        guard let template else { return (try create(in: folder, title: title), nil) }
+        let r = NoteTemplates.render(read(template), title: title, date: NoteTemplates.now())
+        return (try create(in: folder, title: title, content: r.text), r.cursor)
+    }
+
+    /// 今天的日记：有就返回路径，没有就按日记模板新建
+    func openDaily(_ s: NoteTemplates.Settings) throws -> (path: String, cursor: Int?) {
+        let d = NoteTemplates.now()
+        guard let path = NotePaths.normalize(NoteTemplates.dailyPath(s, d)) else { throw NotesError.badPath }
+        if let hit = items.first(where: { NotePaths.key($0.path) == NotePaths.key(path) }) { return (hit.path, nil) }
+        let tpl = NoteTemplates.templatePath(s, s.dailyTemplate)
+        var text = "", cursor: Int?
+        if exists(tpl) { (text, cursor) = NoteTemplates.render(read(tpl), title: NotePaths.baseName(path), date: d) }
+        try write(path, text)
+        return (path, cursor)
+    }
+
+    /// 新建笔记后光标放到哪里（按路径，打开时取走）
+    @ObservationIgnored var pendingCursor: [String: Int] = [:]
+
+    /// 第一次用时放进默认模板：云端模式由服务器放（只放一次，同步下来）；本机模式在模板文件夹不存在时放
+    func seedTemplatesIfNeeded(_ s: NoteTemplates.Settings) async {
+        if let cloud, cloud.isActive, let api = cloud.api {
+            let key = "notes.templatesSeeded." + api.base
+            guard !UserDefaults.standard.bool(forKey: key) else { return }
+            await sync()
+            do {
+                try await api.perform("POST", "/notes/seed-templates")
+                UserDefaults.standard.set(true, forKey: key)
+                await sync()
+            } catch {}
+            return
+        }
+        let key = "notes.templatesSeeded.local"
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        let folder = NotePaths.key(s.templateFolder)
+        guard !items.contains(where: { NotePaths.key($0.path) == folder || NotePaths.key($0.path).hasPrefix(folder + "/") }) else { return }
+        for t in NoteTemplates.defaults {
+            let p = NoteTemplates.templatePath(s, t.name)
+            if !exists(p) { try? write(p, t.content, sync: false) }
+        }
+    }
+
     /// 给另一篇笔记第 line 行所在的段落加上块 ID（[[笔记#^ 补全时用）
     func addBlockId(_ path: String, line: Int, id: String) {
         let text = read(path)

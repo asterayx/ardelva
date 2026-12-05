@@ -208,6 +208,36 @@ enum NotePaths {
         return (frontmatterList(fm, key: "aliases") + frontmatterList(fm, key: "alias")).filter { seen.insert($0).inserted }
     }
 
+    private static let tagRegex = try! NSRegularExpression(pattern: #"(?:^|[\s(（，,。])#([\p{L}\p{N}_][\p{L}\p{N}_\-/]*)"#, options: [.anchorsMatchLines])
+
+    /// 标签：正文里的 #标签（支持中文和 a/b 层级）+ frontmatter 的 tags（和服务器 parseTags 一致）
+    static func tags(_ text: String) -> [String] {
+        var out: [String] = []
+        var seen = Set<String>()
+        func add(_ t: String) {
+            var v = t.trimmingCharacters(in: .whitespaces)
+            while let f = v.first, "\"'#".contains(f) { v.removeFirst() }
+            while let l = v.last, "\"'".contains(l) { v.removeLast() }
+            if !v.isEmpty, !v.allSatisfy(\.isNumber), seen.insert(v).inserted { out.append(v) }
+        }
+        var body = text
+        if let fm = frontmatter(text) {
+            for t in frontmatterList(fm, key: "tags") {
+                // 「tags: a b」这种单行写法按空白和逗号分开
+                t.components(separatedBy: CharacterSet(charactersIn: ", \t")).forEach(add)
+            }
+            if let p = NoteProperties.split(text) { body = (text as NSString).substring(from: p.end) }
+        }
+        let ns = body as NSString
+        let code = codeRanges(body)
+        for m in tagRegex.matches(in: body, range: NSRange(location: 0, length: ns.length)) {
+            let r = m.range(at: 1)
+            if code.contains(where: { NSIntersectionRange($0, r).length > 0 }) { continue }
+            add(ns.substring(with: r))
+        }
+        return out
+    }
+
     static func isImage(_ p: String) -> Bool {
         ["png", "jpg", "jpeg", "gif", "webp", "heic", "bmp"].contains((p as NSString).pathExtension.lowercased())
     }

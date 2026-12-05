@@ -1,0 +1,343 @@
+import SwiftUI
+
+// 标签浏览、选模板、属性编辑、笔记设置。
+
+// MARK: - 标签
+
+struct TagsView: View {
+    let tag: String?
+    @Binding var path: [NotesRoute]
+    @Environment(NotesStore.self) private var notes
+
+    var body: some View {
+        List {
+            if let tag {
+                let children = childTags(of: tag)
+                if !children.isEmpty {
+                    Section("下级标签") {
+                        ForEach(children, id: \.0) { t, n in tagRow(t, count: n, label: String(t.dropFirst(tag.count + 1))) }
+                    }
+                }
+                let list = notes.notes(withTag: tag)
+                Section("\(list.count) 篇笔记") {
+                    ForEach(list) { it in
+                        NavigationLink(value: NotesRoute.note(it.path)) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(it.displayName).appFont(.body, weight: .medium).foregroundStyle(Theme.ink)
+                                Text(notes.tags(it.path).map { "#\($0)" }.joined(separator: " "))
+                                    .appFont(.caption).foregroundStyle(Theme.tertiaryInk).lineLimit(1)
+                            }
+                        }
+                    }
+                }
+            } else {
+                let top = childTags(of: nil)
+                if top.isEmpty {
+                    Text("还没有标签。在笔记里写 #标签，或在属性里加 tags，就会出现在这里；用「项目/甲」这样的写法可以分层。")
+                        .appFont(.subheadline).foregroundStyle(Theme.secondaryInk)
+                }
+                ForEach(top, id: \.0) { t, n in tagRow(t, count: n, label: t) }
+            }
+        }
+        .navigationTitle(tag.map { "#\($0)" } ?? "标签")
+    }
+
+    private func tagRow(_ t: String, count: Int, label: String) -> some View {
+        NavigationLink(value: NotesRoute.tags(t)) {
+            HStack {
+                Label(label, systemImage: "number").appFont(.body)
+                Spacer()
+                Text("\(count)").appFont(.footnote).foregroundStyle(Theme.tertiaryInk)
+            }
+        }
+    }
+
+    /// 直接下级标签（nil 为最上层），按篇数排
+    private func childTags(of parent: String?) -> [(String, Int)] {
+        let all = notes.allTags()
+        let depth = parent.map { $0.split(separator: "/").count + 1 } ?? 1
+        return all.filter { t, _ in
+            t.split(separator: "/").count == depth && (parent == nil || t.lowercased().hasPrefix(parent!.lowercased() + "/"))
+        }
+        .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.localizedStandardCompare($1.0) == .orderedAscending }
+    }
+}
+
+// MARK: - 选模板
+
+struct TemplatePickerSheet: View {
+    let title: String
+    /// 选中的模板路径；「空白」为 nil（只有新建时有这一项）
+    var onPick: (String?) -> Void
+    @Environment(NotesStore.self) private var notes
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let s = NoteTemplates.settings(store.settings)
+        let list = notes.templates(s)
+        NavigationStack {
+            List {
+                if title.contains("新建") {
+                    Button { onPick(nil) } label: { Label("空白", systemImage: "doc") }
+                }
+                if list.isEmpty {
+                    Text("「\(s.templateFolder)」文件夹里还没有模板。在那里新建笔记就是模板，可以用 {{title}}、{{date}}、{{time}}、{{cursor}} 等变量。")
+                        .appFont(.subheadline).foregroundStyle(Theme.secondaryInk)
+                }
+                ForEach(list) { it in
+                    Button { onPick(it.path) } label: {
+                        Label(String(it.path.dropFirst(s.templateFolder.count + 1)).replacingOccurrences(of: ".md", with: ""), systemImage: "doc.on.doc")
+                            .foregroundStyle(Theme.ink)
+                    }
+                }
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
+        }
+        .presentationDetents([.medium, .large])
+    }
+}
+
+// MARK: - 属性
+
+struct PropertiesSheet: View {
+    let text: String
+    var onSave: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var props: [NoteProperties.Prop] = []
+    @State private var raw = ""
+    @State private var unsupported = false
+    @State private var rawMode = false
+    @State private var newKey = ""
+    @State private var listInput: [UUID: String] = [:]
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if rawMode || unsupported {
+                    Section {
+                        TextEditor(text: $raw)
+                            .font(.system(.footnote, design: .monospaced))
+                            .frame(minHeight: 220)
+                            .autocorrectionDisabled()
+                            .textInputAutocapitalization(.never)
+                    } footer: {
+                        Text(unsupported ? "这些属性用了表单不支持的写法（嵌套、多行文本等），直接改 YAML。" : "直接改 YAML 原文（不含 --- 行）。")
+                    }
+                } else {
+                    Section {
+                        ForEach($props) { $p in row($p) }
+                            .onDelete { props.remove(atOffsets: $0) }
+                    }
+                    Section {
+                        HStack {
+                            TextField("添加属性（名字）", text: $newKey)
+                                .textInputAutocapitalization(.never)
+                                .autocorrectionDisabled()
+                                .onSubmit(add)
+                            Button("添加", action: add).disabled(newKey.trimmingCharacters(in: .whitespaces).isEmpty)
+                        }
+                    } footer: { Text("tags、aliases 默认是列表，date、due 等默认是日期；点左边的图标可以改类型。左滑删除。") }
+                }
+            }
+            .navigationTitle("属性")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { save() } }
+                if !unsupported {
+                    ToolbarItem(placement: .bottomBar) {
+                        Button(rawMode ? "用表单编辑" : "编辑 YAML 原文") { toggleRaw() }
+                    }
+                }
+            }
+        }
+        .onAppear(perform: load)
+    }
+
+    @ViewBuilder private func row(_ p: Binding<NoteProperties.Prop>) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 10) {
+            Menu {
+                ForEach(NoteProperties.PropType.allCases) { t in
+                    Button { p.wrappedValue.value = NoteProperties.convert(p.wrappedValue.value, to: t); p.wrappedValue.type = t; p.wrappedValue.raw = nil } label: {
+                        Label(t.label, systemImage: t.icon)
+                    }
+                }
+            } label: { Image(systemName: p.wrappedValue.type.icon).foregroundStyle(Theme.secondaryInk).frame(width: 22) }
+            Text(p.wrappedValue.key).foregroundStyle(Theme.secondaryInk).frame(width: 90, alignment: .leading).lineLimit(1)
+            editor(p)
+        }
+    }
+
+    @ViewBuilder private func editor(_ p: Binding<NoteProperties.Prop>) -> some View {
+        let set: (NoteProperties.Value) -> Void = { v in p.wrappedValue.value = v; p.wrappedValue.raw = nil }
+        switch p.wrappedValue.value {
+        case .checkbox(let b):
+            Toggle("", isOn: Binding(get: { b }, set: { set(.checkbox($0)) })).labelsHidden()
+        case .number(let n):
+            TextField("数字", text: Binding(get: { n.map(NoteProperties.number) ?? "" }, set: { set(.number(Double($0))) }))
+                .keyboardType(.decimalPad)
+        case .date(let d):
+            dateEditor(d, time: p.wrappedValue.type == .datetime, set: set)
+        case .list(let items):
+            VStack(alignment: .leading, spacing: 6) {
+                if !items.isEmpty {
+                    FlowChips(items: items) { i in set(.list(items.enumerated().filter { $0.offset != i }.map(\.element))) }
+                }
+                TextField("添加一项", text: Binding(get: { listInput[p.wrappedValue.id] ?? "" }, set: { listInput[p.wrappedValue.id] = $0 }))
+                    .textInputAutocapitalization(.never)
+                    .onSubmit {
+                        let add = (listInput[p.wrappedValue.id] ?? "").components(separatedBy: CharacterSet(charactersIn: ",，"))
+                            .map { $0.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "#")) }
+                            .filter { !$0.isEmpty && !items.contains($0) }
+                        listInput[p.wrappedValue.id] = ""
+                        if !add.isEmpty { set(.list(items + add)) }
+                    }
+            }
+        case .text(let t):
+            TextField("空", text: Binding(get: { t ?? "" }, set: { set(.text($0.isEmpty ? nil : $0)) }), axis: .vertical)
+        }
+    }
+
+    private static func formatter(time: Bool) -> DateFormatter {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = time ? "yyyy-MM-dd'T'HH:mm" : "yyyy-MM-dd"
+        return f
+    }
+
+    @ViewBuilder private func dateEditor(_ d: String?, time: Bool, set: @escaping (NoteProperties.Value) -> Void) -> some View {
+        let f = Self.formatter(time: time)
+        if let d, let date = f.date(from: String(d.prefix(time ? 16 : 10))) {
+            HStack {
+                DatePicker("", selection: Binding(get: { date }, set: { set(.date(f.string(from: $0))) }), displayedComponents: time ? [.date, .hourAndMinute] : [.date])
+                    .labelsHidden()
+                Button { set(.date(nil)) } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.tertiaryInk) }.buttonStyle(.plain)
+            }
+        } else {
+            Button("选择日期") { set(.date(f.string(from: Date()))) }
+        }
+    }
+
+    private func load() {
+        let fm = NoteProperties.split(text)?.fm ?? ""
+        raw = fm
+        if let p = NoteProperties.parse(fm) { props = p } else { unsupported = true }
+    }
+
+    private func add() {
+        let k = newKey.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: ":", with: "")
+        guard !k.isEmpty, !props.contains(where: { $0.key == k }) else { return }
+        let t: NoteProperties.PropType = ["tags", "aliases", "cssclasses"].contains(k.lowercased()) ? .list
+            : ["date", "created", "updated", "start", "due", "日期"].contains(k.lowercased()) ? .date : .text
+        props.append(NoteProperties.Prop(key: k, type: t, value: NoteProperties.emptyValue(t)))
+        newKey = ""
+    }
+
+    private func toggleRaw() {
+        if rawMode {
+            if let p = NoteProperties.parse(raw) { props = p; rawMode = false } else { unsupported = true }
+        } else {
+            raw = props.map(NoteProperties.serialize).joined(separator: "\n")
+            rawMode = true
+        }
+    }
+
+    private func save() {
+        let out: String
+        if rawMode || unsupported {
+            let body = NoteProperties.split(text).map { (text as NSString).substring(from: $0.end) } ?? (text.isEmpty ? "" : "\n" + text)
+            let trimmed = raw.trimmingCharacters(in: .newlines)
+            out = trimmed.isEmpty ? String(body.drop(while: { $0 == "\n" })) : "---\n\(trimmed)\n---\n" + body
+        } else {
+            out = NoteProperties.setFrontmatter(text, props)
+        }
+        if out != text { onSave(out) }
+        dismiss()
+    }
+}
+
+/// 列表属性的一排小标签（点 × 删除）
+struct FlowChips: View {
+    let items: [String]
+    var onRemove: (Int) -> Void
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 6) {
+                ForEach(Array(items.enumerated()), id: \.offset) { i, x in
+                    HStack(spacing: 3) {
+                        Text(x).appFont(.footnote)
+                        Button { onRemove(i) } label: { Image(systemName: "xmark").font(.system(size: 9, weight: .bold)) }
+                            .buttonStyle(.plain).foregroundStyle(Theme.tertiaryInk)
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Capsule().fill(Theme.codeBackground))
+                }
+            }
+        }
+    }
+}
+
+// MARK: - 笔记设置
+
+struct NoteSettingsSheet: View {
+    @Environment(AppStore.self) private var store
+    @Environment(\.dismiss) private var dismiss
+    @State private var templateFolder = ""
+    @State private var dailyFolder = ""
+    @State private var dailyFormat = ""
+    @State private var dailyTemplate = ""
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section("模板") {
+                    LabeledContent("模板文件夹") { TextField(NoteTemplates.defaultTemplateFolder, text: $templateFolder).multilineTextAlignment(.trailing) }
+                }
+                Section {
+                    LabeledContent("文件夹") { TextField("留空放在最外层", text: $dailyFolder).multilineTextAlignment(.trailing) }
+                    LabeledContent("文件名格式") { TextField(NoteTemplates.defaultDailyFormat, text: $dailyFormat).multilineTextAlignment(.trailing) }
+                    LabeledContent("模板") { TextField(NoteTemplates.defaultDailyTemplate, text: $dailyTemplate).multilineTextAlignment(.trailing) }
+                } header: { Text("日记") } footer: {
+                    Text("今天的日记：\(NoteTemplates.dailyPath(current, NoteTemplates.now()))\n格式里可以用 YYYY（年）MM / M（月）DD / D（日）dddd（星期六）ddd（周六）WW（周数），方括号里的原样保留；用斜杠可以按年、月分文件夹。")
+                }
+            }
+            .textInputAutocapitalization(.never)
+            .autocorrectionDisabled()
+            .navigationTitle("笔记设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("保存") { save() } }
+            }
+            .onAppear {
+                let s = store.settings
+                templateFolder = s.notesTemplateFolder ?? ""
+                dailyFolder = s.notesDailyFolder ?? NoteTemplates.defaultDailyFolder
+                dailyFormat = s.notesDailyFormat ?? ""
+                dailyTemplate = s.notesDailyTemplate ?? ""
+            }
+        }
+    }
+
+    private var current: NoteTemplates.Settings {
+        var s = store.settings
+        s.notesTemplateFolder = templateFolder
+        s.notesDailyFolder = dailyFolder
+        s.notesDailyFormat = dailyFormat
+        s.notesDailyTemplate = dailyTemplate
+        return NoteTemplates.settings(s)
+    }
+
+    private func save() {
+        func opt(_ v: String) -> String? { let t = v.trimmingCharacters(in: .whitespaces); return t.isEmpty ? nil : t }
+        store.settings.notesTemplateFolder = opt(templateFolder)
+        store.settings.notesDailyFolder = dailyFolder.trimmingCharacters(in: .whitespaces)
+        store.settings.notesDailyFormat = opt(dailyFormat)
+        store.settings.notesDailyTemplate = opt(dailyTemplate)
+        store.save()
+        dismiss()
+    }
+}

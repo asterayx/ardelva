@@ -288,6 +288,11 @@ struct AppSettings: Codable, Hashable {
     var timeZone: String?
     /// 自动朗读助理的回复（边生成边读）
     var ttsAutoRead: Bool?
+    /// 笔记：模板文件夹、日记文件夹（空字符串为最外层）、日记文件名格式、日记用的模板名（各设备同步，见 NoteTemplates）
+    var notesTemplateFolder: String?
+    var notesDailyFolder: String?
+    var notesDailyFormat: String?
+    var notesDailyTemplate: String?
 
     var autoMemory: Bool { memoryAuto ?? true }
     var confirmMemory: Bool { memoryConfirm ?? false }
