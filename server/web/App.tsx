@@ -12,9 +12,7 @@ import { StatsPage } from "./ui/Stats";
 import { SettingsPage } from "./ui/Settings";
 import { TranslatePage } from "./ui/Translate";
 import { ChatsPage } from "./ui/Chats";
-import { JotDialog } from "./ui/notes/Jot";
-import { useJot } from "./lib/jot";
-import type { NoteMeta } from "./lib/notes";
+import { HomePage } from "./ui/Home";
 import symbol from "./symbol.svg";
 
 // 笔记页带着编辑器（CodeMirror），用到时再加载。
@@ -141,10 +139,7 @@ function Login({ mode, onDone }: { mode: "oidc" | "token"; onDone: () => void })
 
 function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
   const [open, setOpen] = useState(false);
-  const [location, navigate] = useLocation();
-  const jotOpen = useJot((s) => s.open);
-  const [jotted, setJotted] = useState<NoteMeta | null>(null);
-  useEffect(() => { if (!jotted) return; const t = setTimeout(() => setJotted(null), 4000); return () => clearTimeout(t); }, [jotted]);
+  const [location] = useLocation();
   useEffect(() => setOpen(false), [location]);
   const menu = (
     <button className="icon-btn mobile-only" onClick={() => setOpen(true)} aria-label="打开侧边栏"><Menu size={18} /></button>
@@ -158,7 +153,7 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
         <Switch>
           <Route path="/notes/:id?">{(p) => <PageBoundary label="笔记"><NotesPage id={p.id?.toUpperCase()} menu={menu} /></PageBoundary>}</Route>
           <Route path="/chats"><ChatsPage menu={menu} /></Route>
-          <Route path="/chat"><ChatPage key="new" menu={menu} /></Route>
+          <Route path="/chat"><HomePage key="fresh" fresh menu={menu} /></Route>
           <Route path="/translate"><TranslatePage menu={menu} /></Route>
           <Route path="/memory"><MemoryPage menu={menu} /></Route>
           <Route path="/calendar"><CalendarPage menu={menu} /></Route>
@@ -166,11 +161,9 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
           <Route path="/stats"><StatsPage menu={menu} /></Route>
           <Route path="/settings"><SettingsPage menu={menu} onLogout={onLogout} /></Route>
           <Route path="/c/:id">{(p) => <ChatPage key={p.id} id={p.id.toUpperCase()} menu={menu} />}</Route>
-          <Route><PageBoundary label="今日手帐"><NotesPage key="today" today menu={menu} /></PageBoundary></Route>
+          <Route><HomePage key="home" menu={menu} /></Route>
         </Switch>
       </main>
-      {jotOpen && <JotDialog onClose={() => useJot.getState().hide()} onDone={(n) => { if (location !== "/" && location !== `/notes/${n.id}`) setJotted(n); }} />}
-      {jotted && <div className="jot-toast" role="status">已记到今日手帐<button onClick={() => { navigate("/"); setJotted(null); }}>打开</button></div>}
     </div>
   );
 }

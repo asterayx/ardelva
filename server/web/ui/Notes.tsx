@@ -5,7 +5,7 @@ import { useLocation } from "wouter";
 import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, Folder, FolderOpen, FolderPlus, History, Image as ImageIcon,
   Link2, MoreHorizontal, Paperclip, Pencil, Search, Trash2, Download, Bold, Italic, Heading, List, ListChecks, Hash, Brackets, X,
-  ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, StickyNote, CornerDownRight, Plus,
+  ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus,
 } from "lucide-react";
 import { NotesAPI, baseName, cachedRaw, normalizePath, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
 import { saveBlob } from "../lib/api";
@@ -23,7 +23,6 @@ import { AgentPanel } from "./AgentPanel";
 import { TrashModal } from "./notes/Trash";
 import { usePagesSync } from "../lib/pages";
 import { useAgentRequest } from "../lib/agentRequest";
-import { useJot } from "../lib/jot";
 import { NewPageDialog, type NewPageInit } from "./notes/NewPage";
 import { parentKey, parentTarget, withParent, type PageEntry } from "../../src/notes/pages";
 import { linkKey } from "../../src/notes/paths";
@@ -64,18 +63,8 @@ function buildTree(notes: NoteMeta[]): TreeNode {
   return root;
 }
 
-export function NotesPage({ menu, id: routeId, today }: { menu: ReactNode; id?: string; today?: boolean }) {
+export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const [, navigate] = useLocation();
-  // 首页（/）：打开今天的手帐（没有就新建），地址栏保持 /
-  const [todayId, setTodayId] = useState<string | undefined>();
-  const [todayErr, setTodayErr] = useState<string | null>(null);
-  useEffect(() => {
-    if (!today) return;
-    let live = true;
-    NotesAPI.today().then((n) => live && setTodayId(n.id)).catch((e) => live && setTodayErr(errorText(e)));
-    return () => { live = false; };
-  }, [today]);
-  const id = routeId ?? (today ? todayId : undefined);
   const notesMap = useNotes((s) => s.notes);
   const loaded = useNotes((s) => s.loaded);
   const loadError = useNotes((s) => s.error);
@@ -356,7 +345,6 @@ export function NotesPage({ menu, id: routeId, today }: { menu: ReactNode; id?: 
       { id: "folder", label: "新建文件夹", icon: <FolderPlus size={15} />, run: () => setDialog({ kind: "folder", dir: "", value: "" }) },
       { id: "search", label: "全文搜索", icon: <Search size={15} />, run: () => setTimeout(() => searchBox.current?.focus(), 0) },
       { id: "daily", label: "打开今日手帐", icon: <CalendarDays size={15} />, run: () => void openDaily() },
-      { id: "jot", label: "记一笔到今日手帐", hint: "⌘⇧J", icon: <StickyNote size={15} />, run: () => useJot.getState().show() },
       { id: "todo", label: "查看待办", icon: <ListTodo size={15} />, run: () => setSideTab("todo") },
       { id: "agenda", label: "查看日程（会议记笔记）", icon: <CalendarDays size={15} />, run: () => setSideTab("agenda") },
       { id: "tags", label: "浏览标签", icon: <Tags size={15} />, run: () => { setSideTab("tags"); setTag(null); } },
@@ -404,7 +392,6 @@ export function NotesPage({ menu, id: routeId, today }: { menu: ReactNode; id?: 
       <div className="notes-actions">
         <button className="btn ghost sm" onClick={() => setNewPage({ name: "", dir: note ? parentDir(note.path) : "" })}><FilePlus size={15} />新建页面</button>
         <button className="icon-btn" title="今日手帐" aria-label="今日手帐" onClick={() => void openDaily()}><CalendarDays size={16} /></button>
-        <button className="icon-btn" title="记一笔到今日手帐（⌘⇧J）" aria-label="记一笔" onClick={() => useJot.getState().show()}><StickyNote size={16} /></button>
         <button className="icon-btn" title="新建文件夹" aria-label="新建文件夹" onClick={() => setDialog({ kind: "folder", dir: "", value: "" })}><FolderPlus size={16} /></button>
         <button className="icon-btn" title="回收站" aria-label="回收站" onClick={() => setShowTrash(true)}><Trash2 size={16} /></button>
       </div>
@@ -510,8 +497,6 @@ export function NotesPage({ menu, id: routeId, today }: { menu: ReactNode; id?: 
             </>
           ) : note && note.kind === "file" ? (
             <FilePreview note={note} />
-          ) : today && !id ? (
-            <div className="welcome"><div>{todayErr ? <><h2>打不开今日手帐</h2><p>{todayErr}</p></> : <p className="muted">正在打开今日手帐…</p>}</div></div>
           ) : id && loaded ? (
             <div className="welcome"><div><h2>笔记不存在</h2><p>它可能已经在其他设备上删除或改名了。</p></div></div>
           ) : (

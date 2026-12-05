@@ -200,7 +200,7 @@ struct NotesFolderView: View {
             }
         }
         .sheet(isPresented: $showSettings) { NoteSettingsSheet() }
-        .sheet(isPresented: $showTrash) { NoteTrashSheet { p in path.append(.note(p)) } }
+        .sheet(isPresented: $showTrash) { NoteTrashSheet(onOpen: { p in path.append(.note(p)) }) }
         .task {
             guard folder.isEmpty else { return }
             notes.reload()

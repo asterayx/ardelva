@@ -238,7 +238,7 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 
 笔记有变化时服务端通过 WebSocket 发 `{"type":"notes_changed","notesSeq":N}`（不持久化，不带 `seq`），客户端收到后用 `since` 增量拉取。
 
-模板和日记：`POST /api/notes/seed-templates` 在模板文件夹里放进默认模板（日记、待办、会议记录、读书笔记、项目、周回顾），返回 `{ seeded: [路径] }`；服务器记着放过哪些名字，每个只放一次（删掉后不再补，以后新加的默认模板会补放一次）。设置在用户配置的 `settings` 里：`notesTemplateFolder`（默认「模板」）、`notesDailyFolder`（默认「日记」，空字符串为最外层）、`notesDailyFormat`（默认 `YYYY-MM-DD`，可以带 `/` 分文件夹）、`notesDailyTemplate`（默认「日记」）。模板变量、日期格式、插入时合并属性的规则见 `src/notes/template.ts`，用例 `test/fixtures/note-template.json`（iOS 对照同一组）。
+模板和日记：`POST /api/notes/seed-templates` 在模板文件夹里放进默认模板（日记、会议、人、组织、项目、文档、博客、回顾、视图，每种类型一个），返回 `{ seeded: [路径] }`；服务器记着放过哪些名字，每个只放一次（删掉后不再补，以后新加的默认模板会补放一次）。设置在用户配置的 `settings` 里：`notesTemplateFolder`（默认「模板」）、`notesDailyFolder`（默认「日记」，空字符串为最外层）、`notesDailyFormat`（默认 `YYYY-MM-DD`，可以带 `/` 分文件夹）、`notesDailyTemplate`（默认「日记」）。模板变量、日期格式、插入时合并属性的规则见 `src/notes/template.ts`，用例 `test/fixtures/note-template.json`（iOS 对照同一组）。
 
 属性（frontmatter）的解析和写回规则见 `src/notes/properties.ts`，用例 `test/fixtures/note-properties.json`：只支持一层的键值和列表，类型按值推断（文字、列表、数字、勾选、日期、日期时间），没改过的属性按原文写回。
 
@@ -262,7 +262,7 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 
 附件作为助理输入：`MessageContext.files`（笔记库附件的 id 列表）随侧栏消息发来时，服务器用对话附件的同一套解析（PDF、Office、文本、图片）把它们变成这条消息的附件发给模型；解析结果按附件内容 hash 缓存在 `note_extracts` 表，文件放在 R2 的 `u/<用户>/notes-x/` 下（删除对话时不删）。`note_read` 也能读附件，返回其中的文字；PDF、Office、文本类附件的文字进知识库（最多前 6 万字），图片不进。
 
-今日手帐的随手记（`src/notes/journal.ts`）：今天的日记（按日记设置的文件夹和文件名，类型「手帐」）里「## 随手记」一节，每条一行 `- HH:MM 内容`（多行的后续行缩进两格）。`POST /api/notes/journal {text}` → `SaveResult`：在这一节末尾加一条（时间按请求设备的时区；今天的日记不存在就按日记模板新建；没有这一节就在「## 明天」前面或文末新建）。助理工具 `note_jot {text}` 同样（不需要确认）。网页编辑器在这一节的每条后面（悬停时）显示「转成页面 / 并入… / 写成博客」，点了把对应的话发给这篇旁边的助理侧栏（带上这一条作为选中文字、结果放「写进这篇」）。默认模板第三版：日记加 `type: 手帐` 和「随手记」，「文章」拆成「文档」「博客」（没改过的 `模板/文章.md` 移到 `模板/文档.md`），读书笔记是博客，组织、项目页加了列出提到它的待办的 ` ```tasks ` 块；用户没改过的上一版模板自动升级（`OLD_TEMPLATES` / `RENAMED_TEMPLATES`，iPhone 本机模式同样处理）。助理侧栏的消息带上笔记时，服务器把这篇的类型、所属大类的规矩、页面里查询块的结果一起给模型。用户没改过的旧默认模板（会议记录、读书笔记、项目）自动升级成带类型的新版。
+今日手帐的随手记（`src/notes/journal.ts`）：今天的日记（按日记设置的文件夹和文件名，类型「手帐」）里「## 随手记」一节，每条一行 `- HH:MM 内容`（多行的后续行缩进两格）。`POST /api/notes/journal {text}` → `SaveResult`：在这一节末尾加一条（时间按请求设备的时区；今天的日记不存在就按日记模板新建；没有这一节就在「## 明天」前面或文末新建）。助理工具 `note_jot {text}` 同样（不需要确认）。网页首页（`/`）是对话式的今日手帐：每条消息先 `POST /api/notes/journal` 记一条（客气话不记），再发给助理，对话的 `subject` 是今天的手帐，消息的 `context` 为 `{ note, output: "answer", source: "home" }`——服务器不附手帐全文，只告诉模型这条已经记进随手记、不要再 note_jot。网页编辑器在这一节的每条后面（悬停时）显示「转成页面 / 并入… / 写成博客」，点了把对应的话发给这篇旁边的助理侧栏（带上这一条作为选中文字、结果放「写进这篇」）。过时的默认模板（`OBSOLETE_TEMPLATES`：待办、会议记录、读书笔记、周回顾、文章）在放模板时一次性移进回收站，不再自动升级旧版模板。助理侧栏的消息带上笔记时，服务器把这篇的类型、所属大类的规矩、页面里查询块的结果一起给模型。
 
 页面查询块：笔记里的 ` ```pages ` 代码块列出符合条件的页面，每行一个条件（中英文键都可以）：`type|类型`（多个是「或」）、`folder|文件夹`、`tag|标签`、`links|链接到`（`this` = 这篇）、`where|条件`（`属性 = 值`，运算 `= != > < >= <= 包含`，可多行）、`from|从` / `to|到`（日期，值可以写 `this.属性`）、`days|最近`、`sort|排序`（`date` / `updated` / `created` / `title` / 属性名，`asc` / `desc`）、`limit|数量`（默认 50）、`view|显示`（`list|cards|timeline|table`）、`fields|列`（表格的列）。页面的日期是属性 `date` / `日期` / `start`，没有就用创建日期；模板文件夹不参与查询，也不列出查询块所在的这篇。`GET /api/notes/pages` → `{today, exclude, pages: PageEntry[]}`（id、path、title、type、props、tags、links、date、mtime、created、excerpt），网页拉一次在本地算（`src/notes/pages.ts` 的 `parsePageQuery` / `runPageQuery`，服务器给助理用同一套）；助理工具 `note_pages` 按同样的写法查询。
 

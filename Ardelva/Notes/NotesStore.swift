@@ -201,8 +201,8 @@ final class NotesStore {
     /// 第一次用时模板文件夹已经存在就不放（用户有自己的模板）
     func seedTemplatesIfNeeded(_ s: NoteTemplates.Settings) async {
         if let cloud, cloud.isActive, let api = cloud.api {
-            // v4：服务器会把没改过的旧默认模板升级（手帐的随手记、文章改名文档、新加的文档和博客），再调用一次
-            let key = "notes.templatesSeeded.v4." + api.base
+            // v5：服务器把过时的默认模板（待办、会议记录、读书笔记、周回顾、文章）移进回收站，补上新的默认模板，再调用一次
+            let key = "notes.templatesSeeded.v5." + api.base
             guard !UserDefaults.standard.bool(forKey: key) else { return }
             await sync()
             do {
@@ -212,30 +212,9 @@ final class NotesStore {
             } catch {}
             return
         }
-        // 没改过的旧默认模板升级成现在的（和服务器的规则一样，只做一次）
-        let upgradeKey = "notes.templatesV3.local"
-        if !UserDefaults.standard.bool(forKey: upgradeKey) {
-            UserDefaults.standard.set(true, forKey: upgradeKey)
-            for (name, olds) in NoteTemplates.oldTemplates {
-                let p = NoteTemplates.templatePath(s, name)
-                if exists(p), olds.contains(read(p)), let next = NoteTemplates.defaults.first(where: { $0.name == name })?.content {
-                    try? write(p, next, sync: false)
-                }
-            }
-            for (name, r) in NoteTemplates.renamedTemplates {
-                let p = NoteTemplates.templatePath(s, name), q = NoteTemplates.templatePath(s, r.to)
-                if exists(p), !exists(q), r.olds.contains(read(p)), let next = NoteTemplates.defaults.first(where: { $0.name == r.to })?.content {
-                    try? move(p, to: q)
-                    try? write(q, next, sync: false)
-                }
-            }
-        }
         let namesKey = "notes.templatesSeededNames.local"
         let all = NoteTemplates.defaults.map(\.name)
-        var seeded = UserDefaults.standard.stringArray(forKey: namesKey)
-        if seeded == nil, UserDefaults.standard.bool(forKey: "notes.templatesSeeded.local") {
-            seeded = ["日记", "会议记录", "读书笔记", "项目", "周回顾"] // 旧版放过的
-        }
+        let seeded = UserDefaults.standard.stringArray(forKey: namesKey)
         if seeded == nil {
             let folder = NotePaths.key(s.templateFolder)
             if items.contains(where: { NotePaths.key($0.path) == folder || NotePaths.key($0.path).hasPrefix(folder + "/") }) {

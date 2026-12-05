@@ -19,7 +19,7 @@ import { extractSubpath, headingRename, parseSubpath, rewriteHeadingLinks } from
 import type { NoteKind, NoteMeta, SaveResult, TrashEntry } from "./types";
 import { computeTablesInMarkdown, formulaTableResults } from "./formula";
 import { GROUP_LABEL, GROUP_ORDER, compareTasks, parseTaskLine, parseTasks, runTaskQuery, setTaskDateInNote, taskGroup, todoCalendar, toggleTask, type DateField, type NoteTask } from "./todo";
-import { DEFAULT_TEMPLATES, OLD_DAILY_TEMPLATES, OLD_TEMPLATES, RENAMED_TEMPLATES, dailyPath, noteSettings, nowParts, renderTemplate, templatePath, type NoteSettings } from "./template";
+import { DEFAULT_TEMPLATES, OBSOLETE_TEMPLATES, dailyPath, noteSettings, nowParts, renderTemplate, templatePath, type NoteSettings } from "./template";
 export type { NoteKind, NoteMeta, SaveResult, TrashEntry, TrashItem } from "./types";
 import {
   MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, baseName, conflictPath, isMarkdown, linkKey, noteTitle, normalizePath,
@@ -68,8 +68,6 @@ export type NoteTaskItem = NoteTask & { noteId: string; path: string; rev: numbe
 
 const KEEP_REVS = 50;
 const BUILTIN_TYPE_NAMES = BUILTIN_TYPES.map((t) => `${t.type}（${t.category}）`).join("、");
-/// 加「待办」模板之前就放过的默认模板
-const LEGACY_TEMPLATES = ["日记", "会议记录", "读书笔记", "项目", "周回顾"];
 const UUID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/;
 const enc = new TextEncoder();
 
@@ -143,6 +141,14 @@ export class NotesService {
     const ref = ctx.note;
     const r = ref ? this.find({ id: ref.id }) ?? this.find({ path: ref.path }) : null;
     const live = r && !r.deleted ? r : null;
+    // 首页：每条消息都会记进今天的手帐，整篇内容每次都变，不附全文，只说明在哪
+    if (ctx.source === "home") {
+      const where = live?.kind === "md" ? live.path : ref?.path;
+      return [
+        `用户是在首页发的这条消息。首页就是今天的手帐${where ? `「${where}」` : ""}：用户发的每条消息都已经带上时间记进了它的「随手记」，不要再用 note_jot 记一遍。`,
+        "是问题或请求就直接回答、去做；只是记下一件事、一个想法时，用一句话确认就好，必要时顺手提醒相关的待办或日程。需要看今天已经记了什么时用 note_read 读这篇手帐。",
+      ].join("\n");
+    }
     if (ref && !live) out.push(`用户是在笔记「${ref.path}」旁边发的这条消息，但这篇笔记已经不存在了（可能被删除或移动）。`);
     if (live && live.kind === "md") {
       const mark = `〔笔记 ${live.id} 第 ${live.rev} 版〕`;
@@ -257,19 +263,14 @@ export class NotesService {
   private noteSettings(): NoteSettings { return this.d.settings?.() ?? noteSettings(null); }
   private today(): string { const d = nowParts(this.d.timeZone()); return `${d.year}-${String(d.month).padStart(2, "0")}-${String(d.day).padStart(2, "0")}`; }
 
-  /// 第一次用时放进默认模板（模板文件夹不存在时；只放一次，删掉不会再补回来）
+  /// 放进默认模板：第一次用时（模板文件夹还不存在）全部放进去；以后新加的默认模板补放一次。放过的删掉不会再补回来
   async seedTemplates(device: string | null): Promise<{ seeded: string[] }> {
-    // 记下放过哪些模板：以后新增的默认模板（如「待办」）给老用户补一次，删掉的不会再补
+    await this.dropObsoleteTemplates(device);
     const done = this.d.sql.exec<{ v: string }>("SELECT v FROM notes_meta WHERE k = 'templates_seeded'").toArray()[0];
     const names = DEFAULT_TEMPLATES.map((t) => t.name);
-    let seededNames: string[] = [];
-    await this.upgradeDailyTemplate(device);
-    await this.upgradeTemplates(device);
-    if (done) {
-      seededNames = done.v.startsWith("[") ? safeJSON<string[]>(done.v, []) : LEGACY_TEMPLATES;
-      if (names.every((n) => seededNames.includes(n))) return { seeded: [] };
-    }
-    this.d.sql.exec("INSERT OR REPLACE INTO notes_meta (k, v) VALUES ('templates_seeded', ?)", JSON.stringify(names));
+    const seededNames = done ? safeJSON<string[]>(done.v, []) : [];
+    if (done && names.every((n) => seededNames.includes(n))) return { seeded: [] };
+    this.d.sql.exec("INSERT OR REPLACE INTO notes_meta (k, v) VALUES ('templates_seeded', ?)", JSON.stringify([...new Set([...seededNames, ...names])]));
     const s = this.noteSettings();
     const folder = normalizePath(s.templateFolder);
     if (!folder) return { seeded: [] };
@@ -287,42 +288,16 @@ export class NotesService {
     return { seeded: out };
   }
 
-  /// 默认「日记」模板加了日程块：用户没改过的旧模板换成新的（改过的不动）。只做一次
-  private async upgradeDailyTemplate(device: string | null) {
-    if (this.d.sql.exec("SELECT 1 FROM notes_meta WHERE k = 'daily_template_v2'").toArray().length) return;
-    this.d.sql.exec("INSERT OR REPLACE INTO notes_meta (k, v) VALUES ('daily_template_v2', '1')");
-    const p = normalizePath(templatePath(this.noteSettings(), "日记"));
-    const r = p ? this.byPath(p) : null;
-    if (!r || r.deleted || r.kind !== "md" || !OLD_DAILY_TEMPLATES.includes(r.content ?? "")) return;
-    const next = DEFAULT_TEMPLATES.find((t) => t.name === "日记")!.content;
-    await this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: next }, device);
-    this.notify();
-  }
-
-  /// 默认模板更新了（加页面类型、手帐的随手记、文章分成文档和博客）：用户没改过的旧模板换成新的（改过的不动）。每版只做一次
-  private async upgradeTemplates(device: string | null) {
-    if (this.d.sql.exec("SELECT 1 FROM notes_meta WHERE k = 'templates_v3'").toArray().length) return;
-    this.d.sql.exec("INSERT OR REPLACE INTO notes_meta (k, v) VALUES ('templates_v3', '1')");
+  /// 以前放过、现在不用的默认模板（待办、会议记录、读书笔记、周回顾、文章）移进回收站。只做一次
+  private async dropObsoleteTemplates(device: string | null) {
+    if (this.d.sql.exec("SELECT 1 FROM notes_meta WHERE k = 'templates_v4'").toArray().length) return;
+    this.d.sql.exec("INSERT OR REPLACE INTO notes_meta (k, v) VALUES ('templates_v4', '1')");
     const s = this.noteSettings();
-    let n = 0;
-    for (const [name, olds] of Object.entries(OLD_TEMPLATES)) {
+    for (const name of OBSOLETE_TEMPLATES) {
       const p = normalizePath(templatePath(s, name));
       const r = p ? this.byPath(p) : null;
-      if (!r || r.deleted || r.kind !== "md" || !olds.includes(r.content ?? "")) continue;
-      const next = DEFAULT_TEMPLATES.find((t) => t.name === name)?.content;
-      if (!next) continue;
-      await this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: next }, device);
-      n++;
+      if (r && !r.deleted && r.kind === "md") await this.remove({ id: r.id }, null, device);
     }
-    for (const [name, { to, olds }] of Object.entries(RENAMED_TEMPLATES)) {
-      const p = normalizePath(templatePath(s, name)), q = normalizePath(templatePath(s, to));
-      const r = p ? this.byPath(p) : null;
-      const next = DEFAULT_TEMPLATES.find((t) => t.name === to)?.content;
-      if (!r || r.deleted || r.kind !== "md" || !olds.includes(r.content ?? "") || !q || !next || this.occupied(q)) continue;
-      await this.saveMd({ id: r.id, path: q, baseRev: r.rev, content: next }, device);
-      n++;
-    }
-    if (n) this.notify();
   }
 
   /// 记一条随手记到今天的手帐（没有今天的手帐就按日记模板新建）

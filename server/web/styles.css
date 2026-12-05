@@ -240,6 +240,7 @@ table.plain .num { text-align: right; }
 .chat-inner { max-width: 760px; margin: 0 auto; padding: 12px 24px 32px; display: flex; flex-direction: column; gap: 22px; }
 .welcome { flex: 1; display: grid; place-items: center; text-align: center; color: var(--ink-3); padding: 12vh 24px 0; }
 .welcome img { width: 44px; height: 44px; opacity: 0.9; }
+.home-welcome p a { color: var(--accent); }
 .welcome h2 { font-family: var(--serif); font-weight: 600; color: var(--ink); font-size: 24px; margin: 14px 0 6px; }
 
 .msg-user { align-self: flex-end; max-width: min(82%, 600px); display: flex; flex-direction: column; align-items: flex-end; gap: 6px; }
@@ -1047,7 +1048,6 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .cm-jot-actions button:hover { background: var(--accent-soft); }
 /* 触屏没有悬停：放在这一条后面一直显示 */
 @media (hover: none) { .cm-jot-actions { position: static; transform: none; display: inline-flex; margin-left: 8px; box-shadow: none; background: none; padding: 0; } }
-.jot-input { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; line-height: 1.6; }
 .jot-done { margin: 0 12px 6px; font-size: 12.5px; color: var(--ink-2); }
 .jot-done button { all: unset; cursor: pointer; color: var(--accent); }
 .agent-quick { display: flex; gap: 6px; overflow-x: auto; padding: 2px 2px 6px; scrollbar-width: none; }
@@ -1084,5 +1084,3 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .chats-item .conv-title small { margin-left: auto; color: var(--ink-3); font-weight: 400; font-size: 12px; flex: none; }
 .chats-subject { display: inline-flex; align-items: center; gap: 4px; margin-top: 4px; font-size: 12px; color: var(--accent); cursor: pointer; }
 .chats-subject:hover { text-decoration: underline; }
-.jot-toast { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); z-index: 60; background: var(--ink); color: var(--bg); border-radius: 10px; padding: 8px 14px; font-size: 13px; box-shadow: var(--shadow); }
-.jot-toast button { all: unset; cursor: pointer; margin-left: 10px; color: var(--accent-soft); text-decoration: underline; }

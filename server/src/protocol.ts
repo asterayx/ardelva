@@ -204,6 +204,8 @@ export interface MessageContext {
   output?: "answer" | "note" | "new_note" | null;
   /// 一起交给助理的笔记附件（笔记库里附件的 id）：服务器解析后作为这条消息的附件发给模型
   files?: string[] | null;
+  /// 从哪里发的：home = 首页（今日手帐），消息已经作为随手记记进了 note
+  source?: "home" | null;
 }
 
 export interface Conversation { id: string; title: string; createdAt: number; updatedAt: number; subject?: ConversationSubject | null }

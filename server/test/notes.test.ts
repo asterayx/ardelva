@@ -7,7 +7,7 @@ import {
 } from "../src/notes/paths";
 import { NotesService, type NotesDeps } from "../src/notes/index";
 import { fakeSql } from "./memory-helpers";
-import { DEFAULT_TEMPLATES, OLD_DAILY_TEMPLATES, OLD_TEMPLATES, RENAMED_TEMPLATES, noteSettings } from "../src/notes/template";
+import { DEFAULT_TEMPLATES, noteSettings } from "../src/notes/template";
 
 test("diffLines：随机输入应用改动后等于目标", () => {
   const apply = (a: string[], hs: { start: number; end: number; lines: string[] }[]) => {
@@ -310,37 +310,24 @@ test("默认模板只放一次；今天的日记；note_read 带公式结果", a
   assert.match(out.text, /\| 和 \| 3 \|/);
 });
 
-test("老用户补放新加的默认模板（只补一次）", async () => {
+test("模板：每种类型一个；新加的默认模板补放一次；过时的旧模板一次性进回收站", async () => {
   const { s } = service();
   const sql = (s as any).d.sql as SqlStorage;
-  sql.exec("INSERT INTO notes_meta (k, v) VALUES ('templates_seeded', '1700000000000')"); // 旧版只记了时间
+  sql.exec("INSERT INTO notes_meta (k, v) VALUES ('templates_seeded', ?)", JSON.stringify(["日记", "待办", "会议记录", "读书笔记", "项目", "周回顾"]));
   await s.saveMd({ path: "模板/日记.md", content: "我改过的日记模板", baseRev: 0 }, "Mac");
-  assert.deepEqual((await s.seedTemplates("Mac")).seeded, ["模板/待办.md", "模板/人.md", "模板/组织.md", "模板/文档.md", "模板/博客.md", "模板/回顾.md", "模板/视图.md"]);
+  for (const n of ["待办", "会议记录", "读书笔记", "周回顾", "文章"]) await s.saveMd({ path: `模板/${n}.md`, content: `旧的${n}`, baseRev: 0 }, "Mac");
+  assert.deepEqual((await s.seedTemplates("Mac")).seeded, ["模板/会议.md", "模板/人.md", "模板/组织.md", "模板/文档.md", "模板/博客.md", "模板/回顾.md", "模板/视图.md"]);
   assert.equal(s.read({ path: "模板/日记.md" }).content, "我改过的日记模板");
-  await s.remove({ path: "模板/待办.md" });
+  assert.throws(() => s.read({ path: "模板/周回顾.md" }), /不存在/);
+  assert.deepEqual(s.trash().entries.map((e) => e.path).sort(), ["模板/会议记录.md", "模板/周回顾.md", "模板/待办.md", "模板/文章.md", "模板/读书笔记.md"].sort());
+  // 只清一次：恢复回来的不再删；删掉的默认模板不再补
+  await s.restore(s.trash().entries.filter((e) => e.path === "模板/待办.md").map((e) => e.id), null);
+  await s.remove({ path: "模板/人.md" });
   assert.deepEqual((await s.seedTemplates("Mac")).seeded, []);
-});
-
-test("没改过的旧日记模板升级成带日程块的，只升级一次", async () => {
-  const { s } = service();
-  const sql = (s as any).d.sql as SqlStorage;
-  sql.exec("INSERT INTO notes_meta (k, v) VALUES ('templates_seeded', ?)", JSON.stringify(DEFAULT_TEMPLATES.map((t) => t.name)));
-  await s.saveMd({ path: "模板/日记.md", content: OLD_DAILY_TEMPLATES[0], baseRev: 0 }, "Mac");
-  assert.deepEqual((await s.seedTemplates("Mac")).seeded, []);
-  const c = s.read({ path: "模板/日记.md" }).content!;
-  assert.equal(c, DEFAULT_TEMPLATES.find((t) => t.name === "日记")!.content);
-  assert.match(c, /## 日程\n\n```calendar\n\{\{date\}\}\n```/);
-  // 更早版本（还没有待办块）的默认模板也升级
-  const { s: s3 } = service();
-  ((s3 as any).d.sql as SqlStorage).exec("INSERT INTO notes_meta (k, v) VALUES ('templates_seeded', ?)", JSON.stringify(DEFAULT_TEMPLATES.map((t) => t.name)));
-  await s3.saveMd({ path: "模板/日记.md", content: OLD_DAILY_TEMPLATES[1], baseRev: 0 }, "Mac");
-  await s3.seedTemplates("Mac");
-  assert.match(s3.read({ path: "模板/日记.md" }).content!, /```calendar/);
-  // 用户又改回旧的：不再动
-  const r = s.read({ path: "模板/日记.md" });
-  await s.saveMd({ path: "模板/日记.md", content: OLD_DAILY_TEMPLATES[0], baseRev: r.note.rev }, "Mac");
-  await s.seedTemplates("Mac");
-  assert.equal(s.read({ path: "模板/日记.md" }).content, OLD_DAILY_TEMPLATES[0]);
+  assert.equal(s.read({ path: "模板/待办.md" }).content, "旧的待办");
+  assert.deepEqual(DEFAULT_TEMPLATES.map((t) => t.name), ["日记", "会议", "人", "组织", "项目", "文档", "博客", "回顾", "视图"]);
+  const types = s.pageTypes();
+  assert.equal(types.find((t) => t.type === "会议")!.template, "模板/会议.md");
 });
 
 test("待办：汇总、勾选（重复）、改日期、工具、日历订阅", async () => {
@@ -409,44 +396,14 @@ test("Agent 侧栏的页面上下文：附上笔记内容（同一版本不重�
   assert.match(s.contextFor({ note: { id: "NOPE", path: "x.md" } }, []), /已经不存在/);
 });
 
-test("没改过的旧默认模板加上页面类型（改过的不动），只升级一次", async () => {
+test("首页发的消息：说明已记进今日手帐，不附全文", async () => {
   const { s } = service();
-  const sql = (s as any).d.sql as SqlStorage;
-  sql.exec("INSERT INTO notes_meta (k, v) VALUES ('templates_seeded', ?)", JSON.stringify(["日记", "待办", "会议记录", "读书笔记", "项目", "周回顾"]));
-  await s.saveMd({ path: "模板/会议记录.md", content: OLD_TEMPLATES["会议记录"][0], baseRev: 0 }, "Mac");
-  await s.saveMd({ path: "模板/项目.md", content: "我改过的项目模板", baseRev: 0 }, "Mac");
-  await s.seedTemplates("Mac");
-  assert.match(s.read({ path: "模板/会议记录.md" }).content!, /^---\ntype: 会议\n/);
-  assert.equal(s.read({ path: "模板/项目.md" }).content, "我改过的项目模板");
-  // 类型：内置的 + 模板定义的
-  const types = s.pageTypes();
-  assert.equal(types.find((t) => t.type === "会议")!.template, "模板/会议记录.md");
-  assert.ok(types.find((t) => t.type === "人")!.actions.length);
-});
-
-test("上一版默认模板升级：手帐加随手记、文章改名文档、读书笔记改成博客；改过的不动", async () => {
-  const { s } = service();
-  const sql = (s as any).d.sql as SqlStorage;
-  sql.exec("INSERT INTO notes_meta (k, v) VALUES ('templates_seeded', ?)", JSON.stringify(["日记", "待办", "会议记录", "人", "组织", "项目", "文章", "读书笔记", "回顾", "视图"]));
-  sql.exec("INSERT INTO notes_meta (k, v) VALUES ('daily_template_v2', '1')");
-  sql.exec("INSERT INTO notes_meta (k, v) VALUES ('templates_typed', '1')");
-  const art = await s.saveMd({ path: "模板/文章.md", content: RENAMED_TEMPLATES["文章"].olds[0], baseRev: 0 }, "Mac");
-  await s.saveMd({ path: "模板/日记.md", content: OLD_TEMPLATES["日记"].at(-1)!, baseRev: 0 }, "Mac");
-  await s.saveMd({ path: "模板/读书笔记.md", content: OLD_TEMPLATES["读书笔记"].at(-1)!, baseRev: 0 }, "Mac");
-  await s.saveMd({ path: "模板/组织.md", content: "我改过的", baseRev: 0 }, "Mac");
-  const r = await s.seedTemplates("Mac");
-  assert.deepEqual(r.seeded, ["模板/博客.md"]);
-  const doc = s.read({ path: "模板/文档.md" });
-  assert.equal(doc.note.id, art.note.id);
-  assert.match(doc.content!, /^---\ntype: 文档\n/);
-  assert.throws(() => s.read({ path: "模板/文章.md" }), /笔记不存在/);
-  assert.match(s.read({ path: "模板/日记.md" }).content!, /^---\ntype: 手帐\n[\s\S]*## 随手记\n/);
-  assert.match(s.read({ path: "模板/读书笔记.md" }).content!, /^---\ntype: 博客\n/);
-  assert.equal(s.read({ path: "模板/组织.md" }).content, "我改过的");
-  // 旧页面写的 type: 文章 按文档处理，查询 type: 文章 也找得到
-  await s.saveMd({ path: "旧/方案.md", content: "---\ntype: 文章\n---\n# 方案", baseRev: 0 }, null);
-  assert.equal(s.queryPages("type: 文章").pages[0]?.type, "文档");
-  assert.equal(s.queryPages("type: 文档").pages.length, 1);
+  const r = await s.jot("下午三点和王总通话", null);
+  const t = s.contextFor({ note: { id: r.note.id, path: r.note.path }, output: "answer", source: "home" }, []);
+  assert.match(t, new RegExp(`首页就是今天的手帐「${r.note.path.replace(/[.\/]/g, "\\$&")}」`));
+  assert.match(t, /不要再用 note_jot/);
+  assert.doesNotMatch(t, /<note /);
+  assert.doesNotMatch(t, /王总/);
 });
 
 test("随手记：记到今天的手帐（没有就按模板新建），日记文件夹里没写 type 的按手帐", async () => {

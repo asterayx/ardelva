@@ -29,7 +29,7 @@ export interface PageType {
 /// 各大类的默认行为
 export const CATEGORY_RULES: Record<PageCategory, { instructions: string; output: PageOutput }> = {
   记录: {
-    instructions: "这是一条记录（某个时间发生了什么）。原始内容保持原样，不要改写；整理、摘要、提取的待办加在后面。有价值的内容可以建议转成正式页面，或者并入相关的人、组织、项目、文章页面。",
+    instructions: "这是一条记录（某个时间发生了什么）。原始内容保持原样，不要改写；整理、摘要、提取的待办加在后面。有价值的内容可以建议转成正式页面，或者并入相关的人、组织、项目、文档页面。",
     output: "note",
   },
   实体: {
@@ -61,9 +61,6 @@ export const BUILTIN_TYPES: Omit<PageType, "template" | "builtin" | "folder">[] 
   { type: "回顾", category: "视图", output: "note", instructions: "这是一篇回顾：属性 从 / 到 是回顾的时间范围，查询块列出了这段时间的记录、完成的待办和新写的页面。按 完成了什么 / 学到什么 / 问题 / 下一步 起草回顾，写进这篇。", actions: ["起草这段时间的回顾", "列出没完成的事"] },
 ];
 
-/// 类型的旧名字：「文章」现在按「文档」处理（旧页面不用改）
-export const TYPE_ALIASES: Record<string, string> = { 文章: "文档" };
-export const canonicalType = (t: string) => TYPE_ALIASES[t.trim()] ?? t.trim();
 
 /// 内置类型新建时默认放的文件夹（模板写了「文件夹」就用模板的）
 export const BUILTIN_FOLDERS: Record<string, string> = { 会议: "会议", 人: "人", 组织: "组织", 项目: "项目", 文档: "文档", 博客: "博客", 视图: "视图", 回顾: "回顾" };
@@ -103,7 +100,7 @@ export function rawProp(md: string, key: string): string | string[] | null {
 
 /// 笔记的类型名（属性 type，没有为空串）
 export function noteType(md: string): string {
-  return canonicalType(str(rawProp(md, "type")));
+  return str(rawProp(md, "type")).trim();
 }
 
 /// 从模板（路径 → 内容）和内置类型得到全部类型；同名时模板里写了的项覆盖内置的
@@ -112,7 +109,7 @@ export function pageTypes(templates: { path: string; content: string }[]): PageT
   for (const b of BUILTIN_TYPES) out.set(b.type, { ...b, folder: BUILTIN_FOLDERS[b.type] ?? null, template: null, builtin: true });
   for (const t of templates) {
     const get = (k: string) => rawProp(t.content, k);
-    const type = canonicalType(str(get("type")));
+    const type = str(get("type")).trim();
     if (!type) continue;
     const base = out.get(type);
     const cat = str(get("大类")) as PageCategory;

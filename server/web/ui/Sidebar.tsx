@@ -1,10 +1,9 @@
-// 侧栏：上面是主要去处（今日手帐、笔记、日历、对话），中间是最近几个对话，下面是工具和设置。
+// 侧栏：上面是主要去处（首页 = 对话式的今日手帐、笔记、日历、对话），中间是最近几个对话，下面是工具和设置。
 // 问答的结论落在页面里，对话本身只是历史索引：全部对话在「对话」页。
-import { useEffect, useMemo } from "react";
+import { useMemo } from "react";
 import { Link, useLocation } from "wouter";
-import { SquarePen, Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarDays, FileText, NotebookTabs, MessagesSquare, StickyNote } from "lucide-react";
+import { SquarePen, Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarDays, FileText, NotebookTabs, MessagesSquare } from "lucide-react";
 import { useStore } from "../lib/store";
-import { useJot } from "../lib/jot";
 import { groupConversations } from "./Chats";
 import symbol from "../symbol.svg";
 
@@ -17,20 +16,12 @@ export function Sidebar({ open }: { open: boolean }) {
   const [location, navigate] = useLocation();
   const groups = useMemo(() => groupConversations(conversations.slice(0, RECENT)), [conversations]);
 
-  // ⌘⇧J 在哪个页面都能记一笔
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "j") { e.preventDefault(); useJot.getState().show(); }
-    };
-    window.addEventListener("keydown", k);
-    return () => window.removeEventListener("keydown", k);
-  }, []);
 
   const main = [
-    { href: "/", label: "今日手帐", icon: NotebookTabs, active: location === "/" },
+    { href: "/", label: "今日手帐", icon: NotebookTabs, active: location === "/" || location === "/chat" },
     { href: "/notes", label: "笔记", icon: NotebookPen, active: location.startsWith("/notes") },
     { href: "/calendar", label: "日历", icon: CalendarDays, active: location.startsWith("/calendar") },
-    { href: "/chats", label: "对话", icon: MessagesSquare, active: location === "/chats" || location === "/chat" || location.startsWith("/c/") },
+    { href: "/chats", label: "对话", icon: MessagesSquare, active: location === "/chats" || location.startsWith("/c/") },
   ];
   const tools = [
     { href: "/translate", label: "翻译", icon: Languages },
@@ -45,8 +36,7 @@ export function Sidebar({ open }: { open: boolean }) {
       <div className="sidebar-head">
         <div className="brand"><img src={symbol} alt="" />Ardelva</div>
         <div className="spacer" />
-        <button className="icon-btn" onClick={() => useJot.getState().show()} aria-label="记一笔" title="记一笔到今日手帐（⌘⇧J）"><StickyNote size={17} /></button>
-        <button className="icon-btn" onClick={() => navigate("/chat")} aria-label="新对话" title="新对话"><SquarePen size={17} /></button>
+        <button className="icon-btn" onClick={() => navigate("/chat")} aria-label="新话题" title="新话题（记进今日手帐）"><SquarePen size={17} /></button>
       </div>
       <nav className="sidebar-main">
         {main.map(({ href, label, icon: Icon, active }) => (
