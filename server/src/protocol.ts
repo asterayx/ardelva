@@ -376,3 +376,49 @@ export const TRANSLATE_LANGUAGES: { code: string; name: string }[] = [
   { code: "ru", name: "Русский" }, { code: "ar", name: "العربية" }, { code: "it", name: "Italiano" },
   { code: "vi", name: "Tiếng Việt" }, { code: "th", name: "ไทย" },
 ];
+
+// MARK: 笔记库（/api/notes，见 src/notes）
+
+export type NoteKind = "md" | "file" | "dir";
+
+/// 同步清单里的一项（不含内容）
+export interface NoteMeta {
+  id: string;
+  path: string;
+  kind: NoteKind;
+  rev: number;
+  seq: number;
+  hash: string;
+  size: number;
+  mtime: number;
+  deleted: boolean;
+  title: string;
+  tags: string[];
+}
+
+/// 保存一篇 Markdown 的结果
+export interface NoteSaveResult {
+  note: NoteMeta;
+  /// 最终内容和提交的不一样时返回（自动合并了别处的修改，或发生冲突时服务器上的版本）
+  content?: string;
+  merged?: boolean;
+  /// 冲突：提交的内容存成了这个副本
+  conflict?: NoteMeta;
+}
+
+/// GET /api/notes?since=<seq>：seq 之后的全部变化（含删除的墓碑）
+export interface NoteChanges {
+  seq: number;
+  changes: NoteMeta[];
+}
+
+/// PUT /api/notes/file
+export interface NoteSaveBody {
+  /// 笔记 id；新建时可以由客户端生成（大写 UUID），便于离线新建后跟踪
+  id?: string | null;
+  path: string;
+  /// 客户端改之前的版本（新建为 0）。和服务器不一致时服务器做三方合并
+  baseRev: number;
+  content: string;
+  mtime?: number;
+}

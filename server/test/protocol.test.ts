@@ -84,6 +84,10 @@ const PAIRS: Record<string, string> = {
   ClientToolSpec: "ClientToolSpec",
   CloudHello: "HelloMessage",
   "CloudHello.Device": "DeviceInfo",
+  CloudNoteMeta: "NoteMeta",
+  CloudNoteChanges: "NoteChanges",
+  CloudNoteSaveBody: "NoteSaveBody",
+  CloudNoteSaveResult: "NoteSaveResult",
 };
 
 const T = tsTypes();

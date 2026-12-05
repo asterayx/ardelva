@@ -116,6 +116,7 @@ struct ChatView: View {
     /// 思考强度选择，记在本机，下次沿用
     @AppStorage("effortChoice") private var effortRaw = EffortChoice.auto.rawValue
     @State private var pending: [Attachment] = []
+    @State private var savingNote: NoteDraft?
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var showPhotoPicker = false
     @State private var showFileImporter = false
@@ -156,7 +157,8 @@ struct ChatView: View {
                                        onTranslate: { translating = TranslateText(text: $0) },
                                        onExport: export,
                                        onPreview: { previewURL = $0 },
-                                       onSpeak: { tts.speak($0) })
+                                       onSpeak: { tts.speak($0) },
+                                       onSaveNote: { savingNote = NoteDraft(text: $0 ?? conversationMarkdown()) })
                                 .id(m.id)
                         }
                         if isRunningHere {
@@ -187,6 +189,9 @@ struct ChatView: View {
             ToolbarItem(placement: .topBarTrailing) { providerMenu }
         }
         .sheet(item: $translating) { TranslateSheet(text: $0.text) }
+        .sheet(item: $savingNote) { d in
+            SaveToNoteSheet(text: d.text, conversationTitle: conversation?.title ?? "对话", conversationID: conversationID)
+        }
         .quickLookPreview($previewURL)
         .sheet(item: approvalBinding) { req in
             ApprovalView(request: req) { ok in runner.answerApproval(ok) }
@@ -435,6 +440,14 @@ struct ChatView: View {
     }
 
     /// 把一条回复导出成文件并预览（预览界面里可以分享、存到「文件」）
+    /// 整段对话转成 Markdown（用户 / 助理分节）
+    private func conversationMarkdown() -> String {
+        (conversation?.messages ?? [])
+            .filter { ($0.role == .user || $0.role == .assistant) && !$0.isNote && !$0.text.isEmpty }
+            .map { "## \($0.role == .user ? "我" : "助理")\n\n\($0.text)" }
+            .joined(separator: "\n\n")
+    }
+
     private func export(_ text: String, _ format: ExportFormat) {
         let title = conversation?.title ?? "导出"
         do {
@@ -588,6 +601,11 @@ struct AttachmentThumb: View {
 
 // MARK: - 单条消息
 
+struct NoteDraft: Identifiable {
+    let id = UUID()
+    let text: String
+}
+
 struct TranslateText: Identifiable {
     let id = UUID()
     let text: String
@@ -601,6 +619,8 @@ struct MessageRow: View {
     var onExport: (String, ExportFormat) -> Void = { _, _ in }
     var onPreview: (URL) -> Void = { _ in }
     var onSpeak: (String) -> Void = { _ in }
+    /// 存为笔记：这条 / 整段对话
+    var onSaveNote: (String?) -> Void = { _ in }
 
     var body: some View {
         switch message.role {
@@ -669,6 +689,10 @@ struct MessageRow: View {
                         Button("复制", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }
                         Button("翻译", systemImage: "character.bubble") { onTranslate(message.text) }
                         Button("朗读", systemImage: "speaker.wave.2") { onSpeak(message.text) }
+                        Menu("存为笔记", systemImage: "note.text.badge.plus") {
+                            Button("这条回答", systemImage: "text.quote") { onSaveNote(message.text) }
+                            Button("整段对话", systemImage: "bubble.left.and.bubble.right") { onSaveNote(nil) }
+                        }
                         ShareLink(item: message.text) { Label("分享文字", systemImage: "square.and.arrow.up") }
                         Menu("导出为文件", systemImage: "arrow.down.doc") {
                             ForEach([ExportFormat.docx, .pdf, .pptx, .xlsx, .md]) { f in

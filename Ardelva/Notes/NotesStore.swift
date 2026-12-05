@@ -1,0 +1,520 @@
+import CryptoKit
+import Foundation
+import Observation
+
+/// 本地笔记库：App 文稿目录下的「笔记」文件夹（「文件」App > 我的 iPhone > Ardelva > 笔记 可见，也可以用别的编辑器改）。
+///
+/// 云端模式下和服务器双向同步（网页、其他设备）：
+/// - 按 id 跟踪每个文件：上次同步时的路径、版本（rev）、内容哈希
+/// - 拉取：GET /notes?since=<seq>，本地没改过的直接覆盖 / 移动 / 删除；本地也改了的留给上传时由服务器三方合并
+/// - 上传：扫描文件夹，哈希变了的带 baseRev 上传；新文件带新 id 上传；消失的文件如果有同内容的新文件就当成改名，否则删除
+/// - 冲突（两边改了同一处）：服务器上的版本留在原处，本机这次的内容另存为「冲突副本」，两份都在
+@MainActor
+@Observable
+final class NotesStore {
+    struct Item: Identifiable, Hashable {
+        /// 相对「笔记」文件夹的路径
+        var path: String
+        var isDir: Bool
+        var size: Int
+        var modified: Date
+        var id: String { path }
+        var name: String { NotePaths.fileName(path) }
+        var isMarkdown: Bool { !isDir && NotePaths.isMarkdown(path) }
+        var displayName: String { isMarkdown ? NotePaths.baseName(path) : name }
+    }
+
+    /// 同步状态里的一项：上次和服务器一致时的样子
+    struct Entry: Codable, Hashable {
+        var id: String
+        var path: String
+        var kind: String
+        var rev: Int
+        var hash: String
+    }
+
+    private struct SyncState: Codable {
+        var seq = 0
+        var entries: [String: Entry] = [:]
+        /// 同步状态属于哪个服务器 / 账号（换了就从头同步）
+        var account = ""
+    }
+
+    @ObservationIgnored weak var cloud: CloudSession?
+
+    /// 文件夹里的全部条目（按路径排序）
+    private(set) var items: [Item] = []
+    /// 笔记内容被同步改写时加一（打开的编辑器据此重新载入）
+    private(set) var contentVersion: [String: Int] = [:]
+    private(set) var isSyncing = false
+    /// 要打开的笔记（存为笔记后点「打开」）
+    var openPath: String?
+    private(set) var lastSync: Date?
+    var syncError: String?
+
+    @ObservationIgnored private var state = SyncState()
+    @ObservationIgnored private var again = false
+    @ObservationIgnored private var syncTask: Task<Void, Never>?
+    @ObservationIgnored private var hashCache: [String: (size: Int, mtime: Date, hash: String)] = [:]
+
+    let root: URL
+    private let stateURL: URL
+    private let fm = FileManager.default
+
+    init() {
+        let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
+        root = docs.appendingPathComponent("笔记", isDirectory: true)
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        stateURL = support.appendingPathComponent("notes-sync.json")
+        try? fm.createDirectory(at: root, withIntermediateDirectories: true)
+        if let d = try? Data(contentsOf: stateURL), let s = try? JSONDecoder().decode(SyncState.self, from: d) { state = s }
+        reload()
+    }
+
+    // MARK: 本地文件
+
+    func url(_ path: String) -> URL { root.appendingPathComponent(path) }
+
+    /// 重新扫描文件夹
+    func reload() {
+        items = scan().values.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+    }
+
+    private func scan() -> [String: Item] {
+        var out: [String: Item] = [:]
+        let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
+        guard let e = fm.enumerator(at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return out }
+        let base = root.standardizedFileURL.path
+        for case let u as URL in e {
+            let full = u.standardizedFileURL.path
+            guard full.hasPrefix(base) else { continue }
+            let rel = String(full.dropFirst(base.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/")).precomposedStringWithCanonicalMapping
+            guard let path = NotePaths.normalize(rel) else { continue }
+            let v = try? u.resourceValues(forKeys: Set(keys))
+            out[path] = Item(path: path, isDir: v?.isDirectory ?? false, size: v?.fileSize ?? 0, modified: v?.contentModificationDate ?? .distantPast)
+        }
+        return out
+    }
+
+    var markdownPaths: [String] { items.filter(\.isMarkdown).map(\.path) }
+
+    func children(of folder: String) -> [Item] {
+        items.filter { NotePaths.parent($0.path) == folder }
+            .sorted { a, b in a.isDir != b.isDir ? a.isDir : a.name.localizedStandardCompare(b.name) == .orderedAscending }
+    }
+
+    var folders: [String] { items.filter(\.isDir).map(\.path) }
+
+    func exists(_ path: String) -> Bool { items.contains { NotePaths.key($0.path) == NotePaths.key(path) } }
+
+    func read(_ path: String) -> String {
+        (try? String(contentsOf: url(path), encoding: .utf8)) ?? ""
+    }
+
+    /// 保存一篇笔记（编辑器自动保存、存为笔记）。之后安排同步
+    func write(_ path: String, _ content: String, sync: Bool = true) throws {
+        let u = url(path)
+        try fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data(content.utf8).write(to: u, options: .atomic)
+        reload()
+        if sync { scheduleSync(after: 2) }
+    }
+
+    /// 在 folder 下新建笔记，名字重复时加 2、3…，返回路径
+    @discardableResult
+    func create(in folder: String, title: String, content: String = "") throws -> String {
+        let name = NotePaths.safeFileName(title)
+        var path = NotePaths.join(folder, name + ".md")
+        var i = 2
+        while exists(path) { path = NotePaths.join(folder, "\(name) \(i).md"); i += 1 }
+        try write(path, content)
+        return path
+    }
+
+    func mkdir(_ path: String) throws {
+        guard let p = NotePaths.normalize(path) else { throw NotesError.badPath }
+        try fm.createDirectory(at: url(p), withIntermediateDirectories: true)
+        reload()
+        scheduleSync(after: 1)
+    }
+
+    /// 改名 / 移动。笔记改名后，其他笔记里指向它的 [[链接]] 一并更新
+    func move(_ from: String, to rawTo: String) throws {
+        guard let to = NotePaths.normalize(rawTo) else { throw NotesError.badPath }
+        guard NotePaths.key(from) != NotePaths.key(to) || from != to else { return }
+        if exists(to) && NotePaths.key(from) != NotePaths.key(to) { throw NotesError.exists(to) }
+        let isDir = items.first { $0.path == from }?.isDir ?? false
+        let moved: [(String, String)] = isDir
+            ? items.filter { $0.isMarkdown && $0.path.hasPrefix(from + "/") }.map { ($0.path, to + $0.path.dropFirst(from.count)) }
+            : (NotePaths.isMarkdown(from) ? [(from, to)] : [])
+        try fm.createDirectory(at: url(to).deletingLastPathComponent(), withIntermediateDirectories: true)
+        try fm.moveItem(at: url(from), to: url(to))
+        reload()
+        for (o, n) in moved { try? relink(old: o, new: n) }
+        scheduleSync(after: 1)
+    }
+
+    private func relink(old: String, new: String) throws {
+        for p in markdownPaths where p != new {
+            let text = read(p)
+            guard text.contains("[["), let out = NotePaths.rewriteLinks(text, old: old, new: new) else { continue }
+            try write(p, out, sync: false)
+            bump(p)
+        }
+    }
+
+    func delete(_ path: String) throws {
+        try fm.removeItem(at: url(path))
+        reload()
+        scheduleSync(after: 1)
+    }
+
+    /// 存附件（粘贴 / 选择的图片），返回文件名（用于 ![[名字]]）
+    func saveAttachment(_ data: Data, preferredName: String) throws -> String {
+        let ext = (preferredName as NSString).pathExtension.lowercased()
+        let stem = NotePaths.safeFileName((preferredName as NSString).deletingPathExtension, fallback: "图片")
+        var name = ext.isEmpty ? stem : "\(stem).\(ext)"
+        if items.contains(where: { $0.name.lowercased() == name.lowercased() }) {
+            name = "\(stem)-\(String(Int(Date().timeIntervalSince1970), radix: 36))" + (ext.isEmpty ? "" : ".\(ext)")
+        }
+        let path = "附件/\(name)"
+        try fm.createDirectory(at: url("附件"), withIntermediateDirectories: true)
+        try data.write(to: url(path), options: .atomic)
+        reload()
+        scheduleSync(after: 1)
+        return name
+    }
+
+    /// 按 [[链接]] 的写法找附件
+    func attachment(for target: String) -> Item? {
+        let k = target.lowercased()
+        let files = items.filter { !$0.isDir && !$0.isMarkdown }
+        return files.first { $0.path.lowercased() == k } ?? files.first { $0.name.lowercased() == NotePaths.fileName(k) }
+    }
+
+    private func bump(_ path: String) { contentVersion[path, default: 0] += 1 }
+
+    // MARK: 链接、搜索
+
+    struct Backlink: Identifiable {
+        var path: String
+        var lines: [String]
+        var id: String { path }
+    }
+
+    /// 哪些笔记链接到了 path
+    func backlinks(to path: String) -> [Backlink] {
+        let paths = markdownPaths
+        let key = NotePaths.linkKey(path)
+        var out: [Backlink] = []
+        for p in paths where p != path {
+            let text = read(p)
+            guard text.contains("[[") else { continue }
+            let hits = NotePaths.parseLinks(text).filter { NotePaths.linkKey($0.target) == key && NotePaths.resolve($0.target, in: paths, from: p) == path }
+            guard !hits.isEmpty else { continue }
+            let lines = text.split(separator: "\n").map(String.init).filter { l in hits.contains { l.contains($0.target) } }
+            out.append(Backlink(path: p, lines: Array(lines.map { $0.trimmingCharacters(in: .whitespaces) }.prefix(3))))
+        }
+        return out
+    }
+
+    struct SearchHit: Identifiable {
+        var path: String
+        var snippet: String
+        var id: String { path }
+    }
+
+    func search(_ query: String) -> [SearchHit] {
+        let words = query.lowercased().split(whereSeparator: { $0.isWhitespace }).map(String.init)
+        guard !words.isEmpty else { return [] }
+        var out: [(SearchHit, Int)] = []
+        for it in items where !it.isDir {
+            let text = it.isMarkdown ? read(it.path) : ""
+            let hay = (it.path + "\n" + text).lowercased()
+            guard words.allSatisfy({ hay.contains($0) }) else { continue }
+            let score = words.reduce(0) { $0 + (it.path.lowercased().contains($1) ? 10 : 1) }
+            var snippet = String(text.prefix(100))
+            if let r = text.range(of: words[0], options: .caseInsensitive) {
+                let start = text.index(r.lowerBound, offsetBy: -30, limitedBy: text.startIndex) ?? text.startIndex
+                let end = text.index(r.upperBound, offsetBy: 70, limitedBy: text.endIndex) ?? text.endIndex
+                snippet = (start > text.startIndex ? "…" : "") + text[start..<end]
+            }
+            out.append((SearchHit(path: it.path, snippet: snippet.replacingOccurrences(of: "\n", with: " ")), score))
+        }
+        return out.sorted { $0.1 > $1.1 }.map(\.0).prefix(50).map { $0 }
+    }
+
+    // MARK: 存为笔记（对话 → Markdown）
+
+    /// 新建一篇来自对话的笔记，返回路径
+    func saveFromChat(text: String, title: String, folder: String, conversationTitle: String, conversationID: UUID?) throws -> String {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        let date = f.string(from: Date())
+        var head = "---\ntitle: \(NotePaths.yamlString(title))\ncreated: \(date)\nsource: \(NotePaths.yamlString("对话「\(conversationTitle)」"))\n"
+        if let conversationID { head += "conversation: \(conversationID.uuidString)\n" }
+        head += "tags: [AI对话]\n---\n\n"
+        let folder = NotePaths.normalize(folder) ?? ""
+        return try create(in: folder, title: title, content: "\(head)# \(title)\n\n\(text.trimmingCharacters(in: .whitespacesAndNewlines))\n")
+    }
+
+    /// 追加到已有笔记末尾
+    func append(to path: String, text: String, conversationTitle: String) throws {
+        var cur = read(path)
+        if !cur.isEmpty && !cur.hasSuffix("\n") { cur += "\n" }
+        let date = Date().formatted(date: .numeric, time: .shortened)
+        cur += (cur.isEmpty ? "" : "\n") + "---\n\n> 来自对话「\(conversationTitle)」· \(date)\n\n\(text.trimmingCharacters(in: .whitespacesAndNewlines))\n"
+        try write(path, cur)
+        bump(path)
+    }
+
+    // MARK: 同步
+
+    func scheduleSync(after seconds: Double = 0) {
+        guard cloud?.isActive == true else { return }
+        syncTask?.cancel()
+        syncTask = Task { [weak self] in
+            if seconds > 0 { try? await Task.sleep(for: .seconds(seconds)) }
+            guard !Task.isCancelled else { return }
+            await self?.sync()
+        }
+    }
+
+    func sync() async {
+        guard let cloud, cloud.isActive, let api = cloud.api else { return }
+        if isSyncing { again = true; return }
+        isSyncing = true
+        defer { isSyncing = false }
+        // 换了服务器或账号：从头同步（不删除本地文件，按路径对上）
+        let account = api.base + "|" + (cloud.token.split(separator: "~").first.map(String.init) ?? "")
+        if state.account != account {
+            state = SyncState(seq: 0, entries: [:], account: account)
+        }
+        repeat {
+            again = false
+            do {
+                try await pull(api)
+                try await push(api)
+                syncError = nil
+                lastSync = Date()
+            } catch is CancellationError {
+                break
+            } catch {
+                syncError = "笔记同步失败：\(error.localizedDescription)"
+                break
+            }
+            saveState()
+        } while again
+        saveState()
+        reload()
+    }
+
+    private func saveState() {
+        if let d = try? JSONEncoder().encode(state) { try? d.write(to: stateURL, options: .atomic) }
+    }
+
+    private func hash(_ path: String, _ item: Item) -> String? {
+        if let c = hashCache[path], c.size == item.size, c.mtime == item.modified { return c.hash }
+        guard let d = try? Data(contentsOf: url(path)) else { return nil }
+        let h = Self.sha256(d)
+        hashCache[path] = (item.size, item.modified, h)
+        return h
+    }
+
+    static func sha256(_ d: Data) -> String { SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined() }
+
+    private func setEntry(_ m: CloudNoteMeta) {
+        state.entries[m.id] = Entry(id: m.id, path: m.path, kind: m.kind, rev: m.rev, hash: m.hash)
+    }
+
+    private func writeLocal(_ path: String, data: Data) throws {
+        let u = url(path)
+        try fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: u, options: .atomic)
+        hashCache[path] = nil
+        bump(path)
+    }
+
+    // MARK: 拉取
+
+    private func pull(_ api: CloudAPI) async throws {
+        let ch: CloudNoteChanges = try await api.request("GET", "/notes?since=\(state.seq)")
+        var local = scan()
+        for m in ch.changes {
+            try Task.checkCancellation()
+            let e = state.entries[m.id]
+            if m.deleted {
+                guard let e else { continue }
+                if let it = local[e.path] {
+                    if it.isDir {
+                        if (try? fm.contentsOfDirectory(atPath: url(e.path).path))?.isEmpty == true { try? fm.removeItem(at: url(e.path)) }
+                    } else if hash(e.path, it) == e.hash {
+                        try? fm.removeItem(at: url(e.path))   // 本机没改过：跟着删除
+                        local[e.path] = nil
+                    }
+                    // 本机改过：保留，之后当作新笔记上传
+                }
+                state.entries[m.id] = nil
+                continue
+            }
+            // 别处改了名 / 移动：本机文件跟着移动
+            if let e, e.path != m.path, local[e.path] != nil, local[m.path] == nil {
+                try? fm.createDirectory(at: url(m.path).deletingLastPathComponent(), withIntermediateDirectories: true)
+                if (try? fm.moveItem(at: url(e.path), to: url(m.path))) != nil {
+                    local[m.path] = local[e.path].map { var x = $0; x.path = m.path; return x }
+                    local[e.path] = nil
+                    hashCache[e.path] = nil
+                    state.entries[m.id]?.path = m.path
+                }
+            }
+            if m.kind == "dir" {
+                try? fm.createDirectory(at: url(m.path), withIntermediateDirectories: true)
+                setEntry(m)
+                continue
+            }
+            let cur = state.entries[m.id]
+            if let cur, cur.rev == m.rev, cur.path == m.path, local[m.path] != nil { continue }
+            let it = local[m.path]
+            let localHash = it.flatMap { hash(m.path, $0) }
+            let unchanged = it == nil || localHash == m.hash || (cur != nil && localHash == cur!.hash)
+            if unchanged {
+                if localHash != m.hash { try await download(m, api) }
+                setEntry(m)
+            } else if cur == nil {
+                // 本机同一路径有一个没同步过的文件，内容不一样：上传时由服务器合并或另存副本
+            }
+            // 否则本机也改了：保留旧的 rev，上传时服务器做三方合并
+        }
+        state.seq = ch.seq
+    }
+
+    private func download(_ m: CloudNoteMeta, _ api: CloudAPI) async throws {
+        if m.kind == "md" {
+            struct R: Decodable { var content: String? }
+            let r: R = try await api.request("GET", "/notes/file?id=\(m.id)")
+            try writeLocal(m.path, data: Data((r.content ?? "").utf8))
+        } else {
+            let d = try await api.raw("GET", "/notes/raw?id=\(m.id)&download=1", timeout: 300)
+            try writeLocal(m.path, data: d)
+        }
+    }
+
+    // MARK: 上传
+
+    private struct MoveResult: Decodable { var moved: [CloudNoteMeta]; var relinked: [CloudNoteMeta] }
+    private struct DeleteResult: Decodable { var deleted: [CloudNoteMeta] }
+    private struct BlobResult: Decodable { var note: CloudNoteMeta }
+
+    private func push(_ api: CloudAPI) async throws {
+        let local = scan()
+        var hashes: [String: String] = [:]
+        for (p, it) in local where !it.isDir {
+            if let h = hash(p, it) { hashes[p] = h }
+        }
+        let trackedKeys = Set(state.entries.values.map { NotePaths.key($0.path) })
+        var newFiles = local.values.filter { !trackedKeys.contains(NotePaths.key($0.path)) }
+        let localKeys = Set(local.keys.map(NotePaths.key))
+        let missing = state.entries.values.filter { !localKeys.contains(NotePaths.key($0.path)) }
+
+        // 消失的文件：有内容相同的新文件 → 改名；否则删除
+        for e in missing {
+            try Task.checkCancellation()
+            if e.kind != "dir", let i = newFiles.firstIndex(where: { !$0.isDir && hashes[$0.path] == e.hash }) {
+                let to = newFiles[i].path
+                newFiles.remove(at: i)
+                struct Body: Encodable { var id: String; var to: String }
+                let r: MoveResult = try await api.request("POST", "/notes/move", body: Body(id: e.id, to: to))
+                for m in r.moved { setEntry(m) }
+                if !r.relinked.isEmpty { again = true }   // 服务器改了别的笔记里的链接，再拉一次
+                continue
+            }
+            do {
+                let q = e.kind == "dir" ? "id=\(e.id)" : "id=\(e.id)&baseRev=\(e.rev)"
+                let _: DeleteResult = try await api.request("DELETE", "/notes/file?\(q)")
+                state.entries[e.id] = nil
+            } catch let err as CloudError where err.statusCode == 409 {
+                // 别处刚改过：不删，取回最新内容
+                struct R: Decodable { var note: CloudNoteMeta; var content: String? }
+                let r: R = try await api.request("GET", "/notes/file?id=\(e.id)")
+                if r.note.kind == "md" { try writeLocal(r.note.path, data: Data((r.content ?? "").utf8)) } else { try await download(r.note, api) }
+                setEntry(r.note)
+            } catch let err as CloudError where err.statusCode == 404 {
+                state.entries[e.id] = nil
+            }
+        }
+
+        // 改过的文件
+        var byPath: [String: Entry] = [:]
+        for e in state.entries.values { byPath[NotePaths.key(e.path)] = e }
+        for (p, it) in local where !it.isDir {
+            guard let e = byPath[NotePaths.key(p)], let h = hashes[p], h != e.hash else { continue }
+            try Task.checkCancellation()
+            if e.kind == "md" { try await uploadMarkdown(p, id: e.id, baseRev: e.rev, sentHash: h, api) }
+            else { try await uploadFile(p, id: e.id, api) }
+        }
+
+        // 新文件、新的空文件夹
+        for it in newFiles.sorted(by: { $0.path < $1.path }) {
+            try Task.checkCancellation()
+            if it.isDir {
+                let empty = (try? fm.contentsOfDirectory(atPath: url(it.path).path))?.isEmpty ?? false
+                guard empty else { continue }
+                struct Body: Encodable { var path: String }
+                let r: BlobResult = try await api.request("POST", "/notes/dir", body: Body(path: it.path))
+                setEntry(r.note)
+            } else if it.isMarkdown {
+                guard let h = hashes[it.path] else { continue }
+                try await uploadMarkdown(it.path, id: UUID().uuidString, baseRev: 0, sentHash: h, api)
+            } else {
+                try await uploadFile(it.path, id: nil, api)
+            }
+        }
+    }
+
+    private func uploadMarkdown(_ path: String, id: String, baseRev: Int, sentHash: String, _ api: CloudAPI) async throws {
+        guard let data = try? Data(contentsOf: url(path)) else { return }
+        guard data.count <= NotePaths.maxNoteBytes else { syncError = "「\(path)」超过 1 MB，没有同步"; return }
+        guard let content = String(data: data, encoding: .utf8) else { syncError = "「\(path)」不是 UTF-8 文本，没有同步"; return }
+        let r: CloudNoteSaveResult = try await api.request("PUT", "/notes/file",
+            body: CloudNoteSaveBody(id: id, path: path, baseRev: baseRev, content: content, mtime: Date().timeIntervalSince1970 * 1000))
+        // 上传期间本机又改了：先不覆盖，保留旧的 baseRev，下次上传时再合并
+        let changedMeanwhile = (try? Data(contentsOf: url(path))).map { Self.sha256($0) } != sentHash
+        if changedMeanwhile {
+            if r.content == nil && r.conflict == nil { setEntry(r.note) }
+            again = true
+            return
+        }
+        if let c = r.content, r.note.path == path || r.conflict != nil {
+            try writeLocal(r.note.path, data: Data(c.utf8))   // 合并后的内容，或冲突时服务器上的版本
+        }
+        setEntry(r.note)
+        if let cf = r.conflict {
+            try writeLocal(cf.path, data: Data(content.utf8))
+            setEntry(cf)
+            syncError = "「\(NotePaths.baseName(path))」在别处也改了同一处，你的版本另存为「\(NotePaths.baseName(cf.path))」"
+        }
+    }
+
+    private func uploadFile(_ path: String, id: String?, _ api: CloudAPI) async throws {
+        guard let data = try? Data(contentsOf: url(path)) else { return }
+        guard data.count <= NotePaths.maxAttachmentBytes else { syncError = "「\(path)」超过 20 MB，没有同步"; return }
+        var q = URLComponents()
+        q.queryItems = [URLQueryItem(name: "path", value: path)] + (id.map { [URLQueryItem(name: "id", value: $0)] } ?? [])
+        let type = NotePaths.isImage(path) ? "image/\((path as NSString).pathExtension.lowercased().replacingOccurrences(of: "jpg", with: "jpeg"))" : "application/octet-stream"
+        let d = try await api.raw("PUT", "/notes/blob?" + (q.percentEncodedQuery ?? ""), body: data, contentType: type, timeout: 300)
+        setEntry(try CloudAPI.decoder().decode(BlobResult.self, from: d).note)
+    }
+}
+
+enum NotesError: LocalizedError {
+    case badPath
+    case exists(String)
+    var errorDescription: String? {
+        switch self {
+        case .badPath: return "名字不合法：不能以 . 开头，不能包含 / \\ : * ? \" < > | 等字符"
+        case .exists(let p): return "「\(NotePaths.fileName(p))」已经存在"
+        }
+    }
+}

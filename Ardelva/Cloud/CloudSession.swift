@@ -30,6 +30,8 @@ final class CloudSession {
     let store: AppStore
     @ObservationIgnored weak var runner: AgentRunner?
     @ObservationIgnored weak var memory: MemoryManager?
+    /// 笔记库：收到 notes_changed、连上服务器时同步
+    @ObservationIgnored weak var notes: NotesStore?
     /// 朗读助理回复（自动朗读、语音对话）
     @ObservationIgnored weak var tts: TTSPlayer?
 
@@ -373,6 +375,8 @@ final class CloudSession {
                 Task { await self.syncConfig(force: true) }
             case "tasks_changed":
                 tasksVersion += 1
+            case "notes_changed":
+                notes?.scheduleSync(after: 0.5)
             case "memory_changed":
                 let m = memory
                 Task { await m?.refreshFromCloud() }
@@ -391,6 +395,7 @@ final class CloudSession {
 
     private func helloAcknowledged(_ ack: CloudHelloAck) async {
         sessionID = ack.sessionId
+        notes?.scheduleSync(after: 1)
         connection = .connected
         backoff = 1
         lastError = nil

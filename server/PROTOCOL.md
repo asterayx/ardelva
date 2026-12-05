@@ -196,6 +196,38 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 `/api/memory/...`，见 `MEMORY_API.md`。另有：
 - `GET /api/speech-hints` → `{ "hints": ["词1", ...] }`（自定义热词 + 记忆热词，已去重，最多 100 个）
 
+## 笔记库
+
+用户的 Markdown 知识库，网页和 iOS 都能编辑，服务器汇总同步（`src/notes`）。每篇笔记有固定的 `id`（改名、移动不变）和递增的 `rev`（内容版本）；每次变化分配一个全局 `seq`。数据结构见 `protocol.ts` 的 `NoteMeta`、`NoteSaveBody`、`NoteSaveResult`。
+
+路径规则：`/` 分隔，不以 `/` 开头，NFC，不含 `.` / `..` / 空段 / 以 `.` 开头的段，不含 `< > : " | ? *`；大小写不敏感地唯一（iOS 文件系统不区分大小写）。Markdown 以 `.md` 结尾，单篇不超过 1 MB；附件（图片等）不超过 20 MB。
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/notes?since=<seq>` | `{ seq, changes: [NoteMeta] }`：`seq` 之后的全部变化，删除的带 `deleted: true`（墓碑）。第一次用 0 |
+| `GET /api/notes/file?id=` 或 `?path=` | `{ note, content }` |
+| `PUT /api/notes/file` | 保存 Markdown，body 是 `NoteSaveBody`。返回 `NoteSaveResult`，见下 |
+| `DELETE /api/notes/file?id=&baseRev=` | 删除；`baseRev` 和服务器不一致（别处刚改过）返回 409。`?path=<文件夹>` 删除整个文件夹 |
+| `PUT /api/notes/blob?path=&id=` | 上传附件，body 是文件内容，`Content-Type` 是文件类型。同路径覆盖 |
+| `GET /api/notes/raw?id=` | 附件原文（图片、PDF 内联显示，带 `download=1` 作为下载；一律 `CSP: sandbox`） |
+| `POST /api/notes/dir` | `{ path }` 新建空文件夹（有内容的文件夹不用建，由文件路径隐含） |
+| `POST /api/notes/move` | `{ id 或 from, to }` 改名 / 移动笔记、附件或文件夹，返回 `{ moved, relinked }`。Markdown 改名后，其他笔记里指向它的 `[[链接]]` 一并改写（`relinked` 是被改写的笔记） |
+| `GET /api/notes/backlinks?path=` | `[{ note, lines }]`：链接到这篇的笔记和链接所在的行 |
+| `GET /api/notes/search?q=` | `[{ note, snippet }]`：路径、标题、正文包含全部关键词 |
+| `GET /api/notes/tags` | `[{ tag, count }]` |
+| `GET /api/notes/revisions?id=`（`&rev=`） | 历史版本列表 / 某个版本的内容（保留最近 50 个） |
+| `POST /api/notes/from-chat` | `{ convId, messageIds?, title?, folder?, path?, appendTo? }`：把几条消息（不给就是整段对话）存成新笔记（默认放在「AI 对话」文件夹，带 frontmatter），或追加到 `appendTo` 那篇的末尾 |
+
+保存（`PUT /api/notes/file`）：
+- 客户端带上 `baseRev`（改之前的版本，新建为 0）。和服务器一致就直接保存，`rev + 1`。
+- 不一致（别处已经改过）：用 `baseRev` 那一版做三方合并。改的是不同段落就自动合并，返回 `merged: true` 和合并后的 `content`，客户端换成这份内容。
+- 改到同一处（或紧挨着）：服务器上的版本不动，提交的内容另存为「名字（冲突副本 设备 MM-DD HHmm）.md」，返回 `conflict`（副本的 `NoteMeta`）和服务器版本的 `content`。
+- 新建时 `id` 可以由客户端生成（大写 UUID），离线新建的文件也能跟踪；路径上已有别的笔记时按上面的规则合并或另存副本。
+
+笔记有变化时服务端通过 WebSocket 发 `{"type":"notes_changed","notesSeq":N}`（不持久化，不带 `seq`），客户端收到后用 `since` 增量拉取。
+
+Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 `search_memory` 的 documents 范围都包含笔记。助理的笔记工具：`note_search`、`note_list`、`note_read`、`note_create` 直接执行；`note_append`、`note_edit`、`note_move`、`note_delete` 改动已有笔记，需要用户确认。
+
 ## WebSocket
 
 网页客户端连接时带 `?client=web`（iOS 不带，按手机处理）。服务端只在没有**手机**连接时才为「需要手机执行的工具」发推送；确认（approval）和任务完成只要有任意客户端在线就不推送。
@@ -230,6 +262,7 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 | `client_call` | `convId`, `call` (PendingCall) | 需要手机执行工具或用户确认（也包含在 `run.pending` 里，客户端按 callId 去重） |
 | `memory_changed` | | 记忆数据有变化，记忆页面应刷新 |
 | `config_changed` | `rev` | 账号配置有变化，重新 `GET /api/config` |
+| `notes_changed` | `notesSeq` | 笔记库有变化（不持久化），`GET /api/notes?since=` 增量拉取 |
 | `error` | `message` | |
 
 ### 客户端处理手机端工具的流程

@@ -459,3 +459,40 @@ struct CloudList<T: Decodable>: Decodable {
         items = []
     }
 }
+
+// MARK: - 笔记库（/api/notes，对应 server/src/protocol.ts 的 NoteMeta 等）
+
+struct CloudNoteMeta: Codable, Hashable, Sendable {
+    var id: String
+    var path: String
+    /// md / file / dir
+    var kind: String
+    var rev: Int
+    var seq: Int
+    var hash: String
+    var size: Int
+    var mtime: Double
+    var deleted: Bool
+    var title: String
+    var tags: [String]
+}
+
+struct CloudNoteChanges: Decodable, Sendable {
+    var seq: Int
+    var changes: [CloudNoteMeta]
+}
+
+struct CloudNoteSaveBody: Encodable, Sendable {
+    var id: String?
+    var path: String
+    var baseRev: Int
+    var content: String
+    var mtime: Double?
+}
+
+struct CloudNoteSaveResult: Decodable, Sendable {
+    var note: CloudNoteMeta
+    var content: String?
+    var merged: Bool?
+    var conflict: CloudNoteMeta?
+}

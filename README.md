@@ -70,6 +70,11 @@
     - OpenAI 兼容接口用 `prompt`。
     - Deepgram 用 `keyterm`（nova-3）或 `keywords`。
   - **降级**：Embedding 或 Rerank 服务不可用时，自动退回关键词检索，或跳过精排。
+- **笔记（本地 Markdown 知识库）**：「笔记」标签页。
+  - 文件就在「文件」App → 我的 iPhone → Ardelva → 笔记，普通的 `.md` 文件，也可以用其他编辑器改（回到 App 时自动发现）。
+  - 编辑器是实时预览：光标不在的行隐藏 `#`、`**`、`[[ ]]` 等标记，显示成排好版的样子；光标所在行显示原文。点 `[[双链]]` 打开笔记（不存在就新建），点 `[ ]` 勾选待办，菜单里看反向链接。键盘上方有标题、加粗、列表、待办、双链、标签、图片、缩进按钮，输入 `[[` 时显示笔记名补全。右上角可以切换到阅读模式。
+  - 长按助理的回答 →「存为笔记」：这条回答或整段对话，新建一篇或追加到已有笔记。
+  - 云端模式下和网页、其他设备双向同步：按 id 跟踪每个文件，改名、移动、删除都会同步；两边改了不同段落自动合并，改到同一处时另存「冲突副本」，不会丢内容。笔记进入助理的知识库，助理可以搜索、阅读、新建笔记，修改已有笔记前会请你确认。
 - **敏感操作确认**：会弹出确认框，先给你看完整参数，再决定允许还是拒绝。
 - **思考强度（effort）**：两种格式都可以设。选「按问题自动」时，云端服务器按每个问题挑 low / medium / high（简单的少想、复杂的多想，回答更快），规则见 `server/src/llm/effort.ts`；Inkling 没设时默认就是自动（它不指定时按 high 思考）。本机模式下「自动」等于不指定。输入框里麦克风左边可以按条选择：自动 / 快速 / 均衡 / 深度思考，手动选的档位云端和本机模式都生效（服务商支持思考强度时才显示）。
 - **Anthropic 专属选项**：adaptive thinking 摘要、拒答时自动回退模型、服务端 `web_search`。助理的回复（包括 thinking 块）会原样回传，保证多轮工具调用正确。
@@ -184,6 +189,7 @@ Ardelva/
     BuiltinTools.swift        内置工具（EventKit、通知、剪贴板等）
     MCPClient.swift           MCP 客户端（initialize / tools/list / tools/call）
     SpeechInput.swift         语音输入（AVAudioEngine + Speech）
+  Notes/                      笔记：本地 Markdown 文件夹（NotesStore，含和服务器的同步）、实时预览编辑器（TextKit）、界面
   Memory/
     MemoryDB.swift            SQLite（记忆、日志、待确认、知识块）
     MemoryManager.swift       召回、提取、整理、索引、撤销

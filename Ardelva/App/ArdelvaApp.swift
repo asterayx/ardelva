@@ -9,6 +9,7 @@ struct ArdelvaApp: App {
     @State private var memory: MemoryManager
     @State private var cloud: CloudSession
     @State private var tts: TTSPlayer
+    @State private var notes: NotesStore
 
     init() {
         // 导航栏、标签栏等 UIKit 部分的字体（Noto Sans / Noto Serif + 中文 CJK）
@@ -24,6 +25,10 @@ struct ArdelvaApp: App {
         t.store = s
         r.tts = t
         c.tts = t
+        let n = NotesStore()
+        n.cloud = c
+        c.notes = n
+        _notes = State(initialValue: n)
         CloudPush.shared.attach(store: s, cloud: c)
         _store = State(initialValue: s)
         _memory = State(initialValue: m)
@@ -40,6 +45,7 @@ struct ArdelvaApp: App {
                 .environment(memory)
                 .environment(cloud)
                 .environment(tts)
+                .environment(notes)
                 .task {
                     cloud.start()
                     await memory.load()
@@ -62,6 +68,7 @@ struct ContentView: View {
     @Environment(AgentRunner.self) private var runner
     @Environment(MemoryManager.self) private var memory
     @Environment(CloudSession.self) private var cloud
+    @Environment(NotesStore.self) private var notes
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -70,6 +77,9 @@ struct ContentView: View {
             ConversationListView()
                 .tabItem { Label("对话", systemImage: "bubble.left.and.bubble.right") }
                 .tag(AppTab.chats)
+            NotesHomeView()
+                .tabItem { Label("笔记", systemImage: "note.text") }
+                .tag(AppTab.notes)
             NavigationStack { TranslateView() }
                 .tabItem { Label("翻译", systemImage: "character.bubble") }
                 .tag(AppTab.translate)
@@ -87,6 +97,9 @@ struct ContentView: View {
             if scenePhase == .active {
                 runner.importInbox()
                 memory.consolidateIfDue()
+                // 笔记可能在「文件」App 或其他编辑器里改过
+                notes.reload()
+                notes.scheduleSync(after: 1)
             } else {
                 store.save()
             }
