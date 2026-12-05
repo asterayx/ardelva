@@ -19,6 +19,8 @@ export interface PageType {
   /// 快捷指令（侧栏里点一下就发）
   actions: string[];
   output: PageOutput;
+  /// 新建这类页面默认放在哪个文件夹（模板属性「文件夹」；没有为 null）
+  folder: string | null;
   /// 定义这个类型的模板路径（没有为 null）
   template: string | null;
   builtin: boolean;
@@ -45,7 +47,7 @@ export const CATEGORY_RULES: Record<PageCategory, { instructions: string; output
 };
 
 /// 内置类型（没有同名模板时用这里的说明和快捷指令）
-export const BUILTIN_TYPES: Omit<PageType, "template" | "builtin">[] = [
+export const BUILTIN_TYPES: Omit<PageType, "template" | "builtin" | "folder">[] = [
   { type: "手帐", category: "记录", output: "note", instructions: "这是一天的手帐：当天的日程、待办和「随手记」。问答的结论、用户让你记下的事，追加到「随手记」一节末尾，每条一行：「- HH:MM 内容」（用 note_jot）。随手记是原始记录，不要改写已有的条目。" +
     "用户说「整理今天」时：逐条看今天的随手记，按 1) 可以转成正式页面的（说明建议的类型和标题）2) 应该并入已有页面的（先用 note_search 找到那篇）3) 值得写成博客的 4) 是待办的（改成 - [ ] 并加日期）5) 留在手帐就好的 分组列出建议，等用户确认后再动手；动手时原条目后面加上 → [[新页面]]，不删除原文。", actions: ["整理今天", "规划今天", "写今天的日报"] },
   { type: "会议", category: "记录", output: "note", instructions: "这是会议记录。纪要按 议题 / 结论 / 行动项（谁、什么、何时）整理，行动项写成待办。", actions: ["整理成纪要", "列出行动项", "起草会后跟进邮件"] },
@@ -63,8 +65,11 @@ export const BUILTIN_TYPES: Omit<PageType, "template" | "builtin">[] = [
 export const TYPE_ALIASES: Record<string, string> = { 文章: "文档" };
 export const canonicalType = (t: string) => TYPE_ALIASES[t.trim()] ?? t.trim();
 
+/// 内置类型新建时默认放的文件夹（模板写了「文件夹」就用模板的）
+export const BUILTIN_FOLDERS: Record<string, string> = { 会议: "会议", 人: "人", 组织: "组织", 项目: "项目", 文档: "文档", 博客: "博客", 视图: "视图", 回顾: "回顾" };
+
 /// 模板里定义类型用的属性：新建笔记时不带过去（type 照常带上）
-export const TYPE_DEF_KEYS = ["大类", "助理", "快捷指令", "输出"];
+export const TYPE_DEF_KEYS = ["大类", "助理", "快捷指令", "输出", "文件夹"];
 
 const OUTPUT_WORDS: Record<string, PageOutput> = { 回答: "answer", answer: "answer", 写进这篇: "note", note: "note", 新建笔记: "new_note", new_note: "new_note" };
 
@@ -104,7 +109,7 @@ export function noteType(md: string): string {
 /// 从模板（路径 → 内容）和内置类型得到全部类型；同名时模板里写了的项覆盖内置的
 export function pageTypes(templates: { path: string; content: string }[]): PageType[] {
   const out = new Map<string, PageType>();
-  for (const b of BUILTIN_TYPES) out.set(b.type, { ...b, template: null, builtin: true });
+  for (const b of BUILTIN_TYPES) out.set(b.type, { ...b, folder: BUILTIN_FOLDERS[b.type] ?? null, template: null, builtin: true });
   for (const t of templates) {
     const get = (k: string) => rawProp(t.content, k);
     const type = canonicalType(str(get("type")));
@@ -115,9 +120,10 @@ export function pageTypes(templates: { path: string; content: string }[]): PageT
     const instr = str(get("助理"));
     const actions = list(get("快捷指令"));
     const output = OUTPUT_WORDS[str(get("输出"))] ?? base?.output ?? (category ? CATEGORY_RULES[category].output : "note");
+    const folder = str(get("文件夹")).replace(/^\/+|\/+$/g, "") || base?.folder || null;
     if (base?.template) continue; // 同一个类型有多个模板：用第一个
     out.set(type, {
-      type, category, output,
+      type, category, output, folder,
       instructions: instr || base?.instructions || "",
       actions: actions.length ? actions : base?.actions ?? [],
       template: t.path, builtin: !!base?.builtin,
@@ -130,7 +136,7 @@ export function pageTypes(templates: { path: string; content: string }[]): PageT
 /// fallback：没写 type 时按这个类型（例如日记文件夹里的按「手帐」）
 export function typeOf(md: string, types: PageType[], fallback = ""): PageType {
   const t = noteType(md) || fallback;
-  return types.find((x) => x.type === t) ?? { type: t, category: null, instructions: "", actions: [], output: "note", template: null, builtin: false };
+  return types.find((x) => x.type === t) ?? { type: t, category: null, instructions: "", actions: [], output: "note", folder: null, template: null, builtin: false };
 }
 
 /// 模板原文去掉定义类型用的属性（大类、助理、快捷指令、输出，连同它们下面缩进的列表项）

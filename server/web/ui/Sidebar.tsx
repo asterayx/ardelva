@@ -1,41 +1,38 @@
-import { useMemo } from "react";
+// 侧栏：上面是主要去处（今日手帐、笔记、日历、对话），中间是最近几个对话，下面是工具和设置。
+// 问答的结论落在页面里，对话本身只是历史索引：全部对话在「对话」页。
+import { useEffect, useMemo } from "react";
 import { Link, useLocation } from "wouter";
-import { SquarePen, Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarDays , FileText } from "lucide-react";
+import { SquarePen, Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarDays, FileText, NotebookTabs, MessagesSquare, StickyNote } from "lucide-react";
 import { useStore } from "../lib/store";
-import type { ConversationSummary } from "../lib/api";
+import { useJot } from "../lib/jot";
+import { groupConversations } from "./Chats";
 import symbol from "../symbol.svg";
 
-function groupOf(ts: number): string {
-  const d = new Date(ts);
-  const today = new Date();
-  today.setHours(0, 0, 0, 0);
-  const day = 86_400_000;
-  if (ts >= today.getTime()) return "今天";
-  if (ts >= today.getTime() - day) return "昨天";
-  if (ts >= today.getTime() - 6 * day) return "最近 7 天";
-  if (d.getFullYear() === today.getFullYear()) return `${d.getMonth() + 1} 月`;
-  return `${d.getFullYear()} 年`;
-}
+const RECENT = 8;
 
 export function Sidebar({ open }: { open: boolean }) {
   const conversations = useStore((s) => s.conversations);
   const loaded = useStore((s) => s.listLoaded);
   const connection = useStore((s) => s.connection);
   const [location, navigate] = useLocation();
+  const groups = useMemo(() => groupConversations(conversations.slice(0, RECENT)), [conversations]);
 
-  const groups = useMemo(() => {
-    const out: { label: string; items: ConversationSummary[] }[] = [];
-    for (const c of conversations) {
-      const g = groupOf(c.updatedAt);
-      if (out[out.length - 1]?.label !== g) out.push({ label: g, items: [] });
-      out[out.length - 1].items.push(c);
-    }
-    return out;
-  }, [conversations]);
+  // ⌘⇧J 在哪个页面都能记一笔
+  useEffect(() => {
+    const k = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "j") { e.preventDefault(); useJot.getState().show(); }
+    };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, []);
 
-  const nav = [
-    { href: "/notes", label: "笔记", icon: NotebookPen },
-    { href: "/calendar", label: "日历", icon: CalendarDays },
+  const main = [
+    { href: "/", label: "今日手帐", icon: NotebookTabs, active: location === "/" },
+    { href: "/notes", label: "笔记", icon: NotebookPen, active: location.startsWith("/notes") },
+    { href: "/calendar", label: "日历", icon: CalendarDays, active: location.startsWith("/calendar") },
+    { href: "/chats", label: "对话", icon: MessagesSquare, active: location === "/chats" || location === "/chat" || location.startsWith("/c/") },
+  ];
+  const tools = [
     { href: "/translate", label: "翻译", icon: Languages },
     { href: "/memory", label: "记忆", icon: Brain },
     { href: "/tasks", label: "定时任务", icon: AlarmClock },
@@ -48,24 +45,26 @@ export function Sidebar({ open }: { open: boolean }) {
       <div className="sidebar-head">
         <div className="brand"><img src={symbol} alt="" />Ardelva</div>
         <div className="spacer" />
-        <button className="icon-btn" onClick={() => navigate("/")} aria-label="新对话" title="新对话"><SquarePen size={17} /></button>
+        <button className="icon-btn" onClick={() => useJot.getState().show()} aria-label="记一笔" title="记一笔到今日手帐（⌘⇧J）"><StickyNote size={17} /></button>
+        <button className="icon-btn" onClick={() => navigate("/chat")} aria-label="新对话" title="新对话"><SquarePen size={17} /></button>
       </div>
-      <div className="conv-list">
-        {loaded && conversations.length === 0 && <div className="empty">还没有对话</div>}
-        {groups.map((g) => (
-          <div key={g.label}>
-            <div className="conv-group">{g.label}</div>
-            {g.items.map((c) => (
-              <Link key={c.id} href={`/c/${c.id}`} className={`conv-item ${location === `/c/${c.id}` ? "active" : ""}`}>
-                <div className="conv-title">{c.run && <i className="live-dot" title="正在运行" />}{c.subject && <FileText size={12} className="conv-subject" aria-label="笔记里的对话" />}<span>{c.title || "新对话"}</span></div>
-                {c.preview && <div className="conv-preview">{c.preview}</div>}
-              </Link>
-            ))}
-          </div>
+      <nav className="sidebar-main">
+        {main.map(({ href, label, icon: Icon, active }) => (
+          <Link key={href} href={href} className={`nav-item ${active ? "active" : ""}`}><Icon size={16} strokeWidth={1.75} />{label}</Link>
         ))}
+      </nav>
+      <div className="conv-list">
+        <div className="conv-group">最近对话</div>
+        {loaded && conversations.length === 0 && <div className="empty">还没有对话</div>}
+        {groups.flatMap((g) => g.items).map((c) => (
+          <Link key={c.id} href={`/c/${c.id}`} className={`conv-item ${location === `/c/${c.id}` ? "active" : ""}`}>
+            <div className="conv-title">{c.run && <i className="live-dot" title="正在运行" />}{c.subject && <FileText size={12} className="conv-subject" aria-label="笔记里的对话" />}<span>{c.title || "新对话"}</span></div>
+          </Link>
+        ))}
+        {conversations.length > RECENT && <Link href="/chats" className="conv-more">全部 {conversations.length} 个对话 →</Link>}
       </div>
       <nav className="sidebar-nav">
-        {nav.map(({ href, label, icon: Icon }) => (
+        {tools.map(({ href, label, icon: Icon }) => (
           <Link key={href} href={href} className={`nav-item ${location.startsWith(href) ? "active" : ""}`}>
             <Icon size={16} strokeWidth={1.75} />{label}
           </Link>

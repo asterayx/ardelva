@@ -1,7 +1,7 @@
 // 页面查询块 ```pages 和页面类型：解析条件、筛选排序、this 引用、模板定义类型
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { excerptOf, pageResultText, parsePageQuery, runPageQuery, type PageEntry } from "../src/notes/pages";
+import { excerptOf, pageResultText, parentTarget, parsePageQuery, runPageQuery, withParent, type PageEntry } from "../src/notes/pages";
 import { pageTypes, stripTypeKeys, typeOf } from "../src/notes/pagetypes";
 import { appendJot, jotSection } from "../src/notes/journal";
 
@@ -85,4 +85,26 @@ test("随手记：加在「随手记」一节末尾；没有这一节就在「�
   assert.equal(appendJot("# x", "a", "1"), "# x\n\n## 随手记\n\n- 1 a\n");
   assert.equal(appendJot("## 随手记\n```\n# 不是标题\n```\n\n### 小节\n- 1 x\n", "a", "2"), "## 随手记\n```\n# 不是标题\n```\n\n### 小节\n- 1 x\n- 2 a\n");
   assert.deepEqual(jotSection("没有"), null);
+});
+
+test("子页面：属性「上级」指向这篇（children: this），写上级、读上级；类型的默认文件夹", () => {
+  const pages = [
+    page("项目/华东机械改造.md", { type: "项目" }),
+    page("文档/方案 v1.md", { type: "文档", props: { 上级: "[[华东机械改造]]" } }),
+    page("会议/启动会.md", { type: "会议", props: { 上级: ["[[项目/华东机械改造|改造]]"] }, links: ["华东机械改造"] }),
+    page("会议/别的.md", { type: "会议", links: ["华东机械改造"] }),
+  ];
+  const self = { path: "项目/华东机械改造.md", props: {} };
+  const r = runPageQuery(pages, parsePageQuery("子页面: this\nsort: title asc"), { self, today: "2026-12-05" });
+  assert.deepEqual(r.pages.map((p) => p.path), ["文档/方案 v1.md", "会议/启动会.md"]); // 按拼音：方 < 启
+  assert.equal(runPageQuery(pages, parsePageQuery("children: [[华东机械改造]]\ntype: 文档"), { today: "2026-12-05" }).pages.length, 1);
+  assert.equal(parentTarget({ 上级: "[[a/b#x|y]]" }), "a/b");
+  assert.equal(parentTarget({}), null);
+  assert.equal(withParent("# x\n", "甲"), '---\n上级: "[[甲]]"\n---\n# x\n');
+  assert.equal(withParent("---\ntype: 人\n上级: 乙\n---\n正文", "甲"), '---\ntype: 人\n上级: "[[甲]]"\n---\n正文');
+  const types = pageTypes([{ path: "模板/客户.md", content: "---\ntype: 客户\n文件夹: /客户/\n---\n" }]);
+  assert.equal(types.find((t) => t.type === "客户")!.folder, "客户");
+  assert.equal(types.find((t) => t.type === "人")!.folder, "人");
+  assert.equal(types.find((t) => t.type === "手帐")!.folder, null);
+  assert.equal(stripTypeKeys("---\ntype: 客户\n文件夹: 客户\n---\n"), "---\ntype: 客户\n---\n");
 });

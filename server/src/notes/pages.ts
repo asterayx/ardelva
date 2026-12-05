@@ -7,6 +7,7 @@
 //   folder: 客户                在这个文件夹里（含子文件夹）          文件夹: …
 //   tag: 重要                   带这个标签                          标签: …
 //   links: this                 链接到这篇（或 [[某篇]]）            链接到: …
+//   children: this              属性「上级」是这篇的页面（子页面）      子页面: …
 //   where: 状态 = 草稿          属性条件（= != > < >= <= 包含），可以写多行   条件: …
 //   from: 2026-11-01 / to: …    日期范围（含），值可以是 this.属性      从: / 到: …
 //   days: 30                    最近 N 天                            最近: …
@@ -45,6 +46,7 @@ export interface PageQuery {
   folders: string[];
   tags: string[];
   links: string[];
+  children: string[];
   where: WhereCond[];
   from: string | null;
   to: string | null;
@@ -58,7 +60,7 @@ export interface PageQuery {
 
 const KEYS: Record<string, string> = {
   type: "type", 类型: "type", folder: "folder", 文件夹: "folder", path: "folder", tag: "tag", 标签: "tag",
-  links: "links", 链接到: "links", where: "where", 条件: "where", from: "from", 从: "from", to: "to", 到: "to",
+  links: "links", 链接到: "links", children: "children", 子页面: "children", 下级: "children", where: "where", 条件: "where", from: "from", 从: "from", to: "to", 到: "to",
   days: "days", 最近: "days", sort: "sort", 排序: "sort", limit: "limit", 数量: "limit", view: "view", 显示: "view", fields: "fields", 列: "fields",
 };
 const VIEWS: Record<string, PageView> = { list: "list", 列表: "list", cards: "cards", 卡片: "cards", timeline: "timeline", 时间线: "timeline", table: "table", 表格: "table" };
@@ -68,7 +70,7 @@ const OPS = ["!=", ">=", "<=", "=", ">", "<", " 包含 ", " contains "];
 const splitList = (v: string) => v.split(/[,，、]|\s+或\s+|\s+or\s+/i).map((s) => s.trim().replace(/^\[\[|\]\]$/g, "").replace(/^#/, "")).filter(Boolean);
 
 export function parsePageQuery(src: string): PageQuery {
-  const q: PageQuery = { types: [], folders: [], tags: [], links: [], where: [], from: null, to: null, days: null, sort: { key: "date", desc: true }, limit: 50, view: "list", fields: [], errors: [] };
+  const q: PageQuery = { types: [], folders: [], tags: [], links: [], children: [], where: [], from: null, to: null, days: null, sort: { key: "date", desc: true }, limit: 50, view: "list", fields: [], errors: [] };
   for (const raw of src.split("\n")) {
     const line = raw.trim();
     if (!line || line.startsWith("#") && !line.includes(":")) continue;
@@ -81,6 +83,7 @@ export function parsePageQuery(src: string): PageQuery {
       case "folder": q.folders.push(...splitList(v).map((f) => f.replace(/^\/+|\/+$/g, ""))); break;
       case "tag": q.tags.push(...splitList(v)); break;
       case "links": q.links.push(...splitList(v)); break;
+      case "children": q.children.push(...splitList(v)); break;
       case "from": q.from = v || null; break;
       case "to": q.to = v || null; break;
       case "days": { const n = parseInt(v, 10); if (n > 0) q.days = n; else q.errors.push(line); break; }
@@ -155,11 +158,36 @@ function matchWhere(e: PageEntry, w: WhereCond, ctx: PageQueryContext): boolean 
   return w.op === ">" ? cmp > 0 : w.op === "<" ? cmp < 0 : w.op === ">=" ? cmp >= 0 : cmp <= 0;
 }
 
+/// 页面的上级（属性「上级」，写成 [[某篇]]）：本地链接表示的父子关系，和文件放在哪个文件夹无关
+export const PARENT_KEY = "上级";
+
+/// 「上级」属性里的链接目标（去掉 [[ ]]、别名和 #小节）；没有为 null
+export function parentTarget(props: Record<string, PropValue>): string | null {
+  const v = props[PARENT_KEY];
+  const s = Array.isArray(v) ? v[0] : v;
+  if (typeof s !== "string") return null;
+  const t = s.trim().replace(/^\[\[|\]\]$/g, "").split("|")[0].split("#")[0].trim();
+  return t || null;
+}
+export const parentKey = (e: Pick<PageEntry, "props">): string | null => { const t = parentTarget(e.props); return t ? linkKey(t) : null; };
+
+/// 给一篇笔记写上「上级: "[[name]]"」（已经有就替换）
+export function withParent(md: string, name: string): string {
+  const line = `${PARENT_KEY}: "[[${name}]]"`;
+  const m = /^---[ \t]*\r?\n([\s\S]*?\r?\n)?---[ \t]*(\r?\n|$)/.exec(md);
+  if (!m) return `---\n${line}\n---\n` + md;
+  const fm = m[1] ?? "";
+  const re = new RegExp(`^${PARENT_KEY}[ \\t]*:.*$`, "m");
+  const next = re.test(fm) ? fm.replace(re, line) : line + "\n" + fm;
+  return "---\n" + next + md.slice(m[0].length - m[2].length - 3);
+}
+
 export interface PageQueryResult { pages: PageEntry[]; total: number; errors: string[] }
 
 export function runPageQuery(entries: PageEntry[], q: PageQuery, ctx: PageQueryContext): PageQueryResult {
   const selfKey = ctx.self ? pathKey(ctx.self.path) : null;
   const linkTargets = q.links.map((l) => (/^this$/i.test(l) ? (ctx.self ? linkKey(ctx.self.path) : "") : linkKey(l))).filter(Boolean);
+  const parents = q.children.map((l) => (/^this$/i.test(l) ? (ctx.self ? linkKey(ctx.self.path) : "") : linkKey(l))).filter(Boolean);
   const types = q.types.map((t) => canonicalType(resolveThis(t, ctx))).filter(Boolean);
   const from = q.from ? resolveThis(q.from, ctx) : null;
   const to = q.to ? resolveThis(q.to, ctx) : null;
@@ -173,6 +201,7 @@ export function runPageQuery(entries: PageEntry[], q: PageQuery, ctx: PageQueryC
     if (q.folders.length && !q.folders.some((f) => pk.startsWith(pathKey(f) + "/"))) return false;
     if (q.tags.length && !q.tags.some((t) => e.tags.some((x) => x === t || x.startsWith(t + "/")))) return false;
     if (linkTargets.length && !linkTargets.some((k) => e.links.includes(k))) return false;
+    if (q.children.length) { const pk2 = parentKey(e); if (!pk2 || !parents.includes(pk2)) return false; }
     if (from && /^\d{4}-\d{2}-\d{2}/.test(from) && e.date < from.slice(0, 10)) return false;
     if (to && /^\d{4}-\d{2}-\d{2}/.test(to) && e.date > to.slice(0, 10)) return false;
     if (since && e.date < since) return false;

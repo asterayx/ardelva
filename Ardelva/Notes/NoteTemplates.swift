@@ -102,7 +102,7 @@ enum NoteTemplates {
     private static let varRe = try! NSRegularExpression(pattern: #"\{\{\s*(title|date|time|yesterday|tomorrow|cursor)\s*(?:([+-])\s*(\d+))?\s*(?::([^}]*))?\}\}"#)
 
     /// 模板里定义页面类型用的属性（和 server/src/notes/pagetypes.ts 的 TYPE_DEF_KEYS 一致）
-    static let typeDefKeys: Set<String> = ["大类", "助理", "快捷指令", "输出"]
+    static let typeDefKeys: Set<String> = ["大类", "助理", "快捷指令", "输出", "文件夹"]
     private static let keyRe = try! NSRegularExpression(pattern: #"^([^\s:#][^:]*?)\s*:"#)
 
     /// 模板原文去掉定义类型用的属性（连同它们下面缩进的列表项）

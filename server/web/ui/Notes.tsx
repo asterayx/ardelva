@@ -5,7 +5,7 @@ import { useLocation } from "wouter";
 import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, Folder, FolderOpen, FolderPlus, History, Image as ImageIcon,
   Link2, MoreHorizontal, Paperclip, Pencil, Search, Trash2, Download, Bold, Italic, Heading, List, ListChecks, Hash, Brackets, X,
-  ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, PenLine,
+  ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, StickyNote, CornerDownRight, Plus,
 } from "lucide-react";
 import { NotesAPI, baseName, cachedRaw, normalizePath, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
 import { saveBlob } from "../lib/api";
@@ -22,7 +22,10 @@ import { Outline, type OutlineItem } from "./notes/Outline";
 import { AgentPanel } from "./AgentPanel";
 import { usePagesSync } from "../lib/pages";
 import { useAgentRequest } from "../lib/agentRequest";
-import { JotDialog } from "./notes/Jot";
+import { useJot } from "../lib/jot";
+import { NewPageDialog, type NewPageInit } from "./notes/NewPage";
+import { parentKey, parentTarget, withParent, type PageEntry } from "../../src/notes/pages";
+import { linkKey } from "../../src/notes/paths";
 import {
   NoteSettingsModal, TagsPanel, TemplatePicker, insertFromTemplate, notesWithTag, renderFromTemplate, setPendingCursor, setPendingLine,
   templatesIn, todayPath, useNoteSettings,
@@ -60,8 +63,18 @@ function buildTree(notes: NoteMeta[]): TreeNode {
   return root;
 }
 
-export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
+export function NotesPage({ menu, id: routeId, today }: { menu: ReactNode; id?: string; today?: boolean }) {
   const [, navigate] = useLocation();
+  // 首页（/）：打开今天的手帐（没有就新建），地址栏保持 /
+  const [todayId, setTodayId] = useState<string | undefined>();
+  const [todayErr, setTodayErr] = useState<string | null>(null);
+  useEffect(() => {
+    if (!today) return;
+    let live = true;
+    NotesAPI.today().then((n) => live && setTodayId(n.id)).catch((e) => live && setTodayErr(errorText(e)));
+    return () => { live = false; };
+  }, [today]);
+  const id = routeId ?? (today ? todayId : undefined);
   const notesMap = useNotes((s) => s.notes);
   const loaded = useNotes((s) => s.loaded);
   const loadError = useNotes((s) => s.error);
@@ -70,7 +83,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<{ note: NoteMeta; snippet: string }[] | null>(null);
   const [saveState, setSaveState] = useState<{ s: SaveState; msg?: string }>({ s: "saved" });
-  const [dialog, setDialog] = useState<null | { kind: "new" | "folder" | "rename"; dir?: string; target?: NoteMeta | string; value: string; template?: string }>(null);
+  const [dialog, setDialog] = useState<null | { kind: "folder" | "rename"; dir?: string; target?: NoteMeta | string; value: string }>(null);
   const [nset] = useNoteSettings();
   const [sideTab, setSideTab] = useState<"files" | "tags" | "todo" | "agenda">(() => (localStorage.getItem("ardelva.notesTab") as "files" | "tags" | "todo" | "agenda") ?? "files");
   const meetings = useMeetings((s) => s.list);
@@ -114,9 +127,31 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   // 页面里的按钮请助理做事（随手记的「转成页面」等）：打开侧栏
   const agentReq = useAgentRequest((st) => st.req);
   useEffect(() => { if (agentReq) { localStorage.setItem(AGENT_KEY, "1"); setAgentOpen(true); } }, [agentReq]);
-  const [jotOpen, setJotOpen] = useState(false);
-  const [jotted, setJotted] = useState<NoteMeta | null>(null);
-  useEffect(() => { if (!jotted) return; const t = setTimeout(() => setJotted(null), 4000); return () => clearTimeout(t); }, [jotted]);
+  const [newPage, setNewPage] = useState<NewPageInit | null>(null);
+  // 上级链（面包屑）：顺着属性「上级」往上找，最多 6 层，遇到循环就停
+  const parents = useMemo(() => {
+    if (!note || note.kind !== "md") return [];
+    const byPath = new Map(pagesIdx.pages.map((p) => [p.path, p]));
+    const paths = pagesIdx.pages.map((p) => p.path);
+    const out: string[] = [];
+    let cur = byPath.get(note.path);
+    const seen = new Set([note.path]);
+    while (cur && out.length < 6) {
+      const t = parentTarget(cur.props);
+      const hit = t ? resolveLink(t, paths, cur.path) : null;
+      if (!hit || seen.has(hit)) break;
+      seen.add(hit);
+      out.unshift(hit);
+      cur = byPath.get(hit);
+    }
+    return out;
+  }, [note, pagesIdx.pages]);
+  const children = useMemo(() => {
+    if (!note || note.kind !== "md") return [];
+    const k = linkKey(note.path);
+    return pagesIdx.pages.filter((p) => p.id !== note.id && parentKey(p) === k).sort((a, b) => b.date.localeCompare(a.date) || a.title.localeCompare(b.title, "zh-CN"));
+  }, [note, pagesIdx.pages]);
+
   const [selection, setSelection] = useState("");
   useEffect(() => {
     if (!agentOpen) return;
@@ -136,10 +171,9 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   }, [agentOpen]);
   useEffect(() => setSelection(""), [id]);
 
-  // ⌘O 快速切换，⌘P 命令面板，⌘L 助理，⌘⇧J 记一笔
+  // ⌘O 快速切换，⌘P 命令面板，⌘L 助理（⌘⇧J 记一笔在侧栏里，哪个页面都能用）
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "j") { e.preventDefault(); setJotOpen(true); return; }
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
       const k = e.key.toLowerCase();
       if (k === "o") { e.preventDefault(); setPalette("switch"); }
@@ -176,12 +210,17 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     try { await f(); } catch (e) { setError(errorText(e)); }
   };
 
-  const createNote = async (dir: string, title: string, content?: string, template?: NoteMeta) => {
+  const createNote = async (dir: string, title: string, content?: string, template?: NoteMeta, parent?: string) => {
     const name = safeFileName(title || "未命名");
     let path = dir ? `${dir}/${name}.md` : `${name}.md`;
     for (let i = 2; notes.some((n) => n.path.toLowerCase() === path.toLowerCase()); i++) path = dir ? `${dir}/${name} ${i}.md` : `${name} ${i}.md`;
     let cursor: number | null = null;
     if (template) { const r = await renderFromTemplate(template, title); content = r.text; cursor = r.cursor; }
+    if (parent) {
+      const before = content ?? "";
+      content = withParent(before, parent);
+      if (cursor !== null) cursor += content.length - before.length;
+    }
     const r = await NotesAPI.save({ path, baseRev: 0, content: content ?? "" });
     if (cursor !== null) setPendingCursor(r.note.id, cursor);
     open(r.note);
@@ -227,7 +266,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     if (file) { void cachedRaw(file).then((u) => window.open(u, "_blank")); return; }
     const p = normalizePath(target);
     if (!p) return;
-    void act(() => createNote(parentDir(p), baseName(p), `# ${baseName(p)}\n\n`));
+    setNewPage({ name: baseName(p), dir: note ? parentDir(note.path) : "", linkDir: parentDir(p) || null, parent: note?.kind === "md" ? note : null });
   };
 
   const upload = async (file: File): Promise<string | null> => {
@@ -266,8 +305,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     const v = dialog.value.trim();
     if (!v) return;
     await act(async () => {
-      if (dialog.kind === "new") await createNote(dialog.dir ?? "", v, undefined, dialog.template ? notes.find((n) => n.id === dialog.template) : undefined);
-      else if (dialog.kind === "folder") {
+      if (dialog.kind === "folder") {
         const p = normalizePath(dialog.dir ? `${dialog.dir}/${v}` : v);
         if (!p) throw new Error("文件夹名不合法");
         await NotesAPI.mkdir(p);
@@ -304,11 +342,11 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const commands = (): Command[] => {
     const list: Command[] = [
       { id: "switch", label: "快速打开笔记", hint: "⌘O", icon: <Search size={15} />, run: () => setPalette("switch") },
-      { id: "new", label: "新建笔记", icon: <FilePlus size={15} />, run: () => setDialog({ kind: "new", dir: note ? parentDir(note.path) : "", value: "" }) },
+      { id: "new", label: "新建页面", icon: <FilePlus size={15} />, run: () => setNewPage({ name: "", dir: note ? parentDir(note.path) : "" }) },
       { id: "folder", label: "新建文件夹", icon: <FolderPlus size={15} />, run: () => setDialog({ kind: "folder", dir: "", value: "" }) },
       { id: "search", label: "全文搜索", icon: <Search size={15} />, run: () => setTimeout(() => searchBox.current?.focus(), 0) },
       { id: "daily", label: "打开今日手帐", icon: <CalendarDays size={15} />, run: () => void openDaily() },
-      { id: "jot", label: "记一笔到今日手帐", hint: "⌘⇧J", icon: <PenLine size={15} />, run: () => setJotOpen(true) },
+      { id: "jot", label: "记一笔到今日手帐", hint: "⌘⇧J", icon: <StickyNote size={15} />, run: () => useJot.getState().show() },
       { id: "todo", label: "查看待办", icon: <ListTodo size={15} />, run: () => setSideTab("todo") },
       { id: "agenda", label: "查看日程（会议记笔记）", icon: <CalendarDays size={15} />, run: () => setSideTab("agenda") },
       { id: "tags", label: "浏览标签", icon: <Tags size={15} />, run: () => { setSideTab("tags"); setTag(null); } },
@@ -353,12 +391,11 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
         {query && <button className="icon-btn sm" onClick={() => setQuery("")} aria-label="清除"><X size={14} /></button>}
       </div>
       <div className="notes-actions">
-        <button className="btn ghost sm" onClick={() => setDialog({ kind: "new", dir: note ? parentDir(note.path) : "", value: "" })}><FilePlus size={15} />新建笔记</button>
+        <button className="btn ghost sm" onClick={() => setNewPage({ name: "", dir: note ? parentDir(note.path) : "" })}><FilePlus size={15} />新建页面</button>
         <button className="icon-btn" title="今日手帐" aria-label="今日手帐" onClick={() => void openDaily()}><CalendarDays size={16} /></button>
-        <button className="icon-btn" title="记一笔到今日手帐（⌘⇧J）" aria-label="记一笔" onClick={() => setJotOpen(true)}><PenLine size={16} /></button>
+        <button className="icon-btn" title="记一笔到今日手帐（⌘⇧J）" aria-label="记一笔" onClick={() => useJot.getState().show()}><StickyNote size={16} /></button>
         <button className="icon-btn" title="新建文件夹" aria-label="新建文件夹" onClick={() => setDialog({ kind: "folder", dir: "", value: "" })}><FolderPlus size={16} /></button>
       </div>
-      {jotted && <div className="jot-done">已记到今日手帐 · <button onClick={() => { open(jotted); setJotted(null); }}>打开</button></div>}
       <RecordingPill />
       {!query && (
         <div className="notes-tabs">
@@ -401,7 +438,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           ))
         ) : (
           <TreeView node={tree} depth={0} activeId={id} filter={filter} onOpen={open}
-            onNew={(dir) => setDialog({ kind: "new", dir, value: "" })}
+            onNew={(dir) => setNewPage({ name: "", dir, linkDir: dir || null })}
             onFolder={(dir) => setDialog({ kind: "folder", dir, value: "" })}
             onRename={(t) => setDialog({ kind: "rename", target: t, value: typeof t === "string" ? t.split("/").pop()! : baseName(t.path) })}
             onDelete={remove} onMove={move} notes={notes} />
@@ -412,7 +449,10 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
 
   return (
     <>
-      <TopBar menu={menu} title={note ? <span className="notes-crumb">{parentDir(note.path) && <span>{parentDir(note.path)} / </span>}{baseName(note.path)}</span> : "笔记"} bordered>
+      <TopBar menu={menu} title={note ? <span className="notes-crumb" title={note.path}>{parents.length ? parents.map((p) => {
+        const n = notes.find((x) => x.path === p);
+        return <span key={p}><button className="crumb-link" onClick={() => n && open(n)}>{baseName(p)}</button> › </span>;
+      }) : parentDir(note.path) && <span>{parentDir(note.path)} / </span>}{baseName(note.path)}</span> : "笔记"} bordered>
         {note && <SaveBadge state={saveState} />}
         {note?.kind === "md" && <button className="icon-btn" title="大纲" aria-label="大纲" onClick={toggleOutline}><ListTree size={16} /></button>}
         {note?.kind === "md" && <button className={`btn sm agent-toggle ${agentOpen ? "on" : ""}`} title="助理（⌘L）" aria-pressed={agentOpen} onClick={toggleAgent}><Sparkles size={14} />助理</button>}
@@ -441,7 +481,11 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
                     jump={jump?.id === note.id ? jump : undefined}
                     onOutline={(items, active) => setOutline({ items, active })}
                     onState={(s, msg) => setSaveState({ s, msg })} handle={(h) => { editor.current = h; }} />
-                  <Backlinks note={note} onOpen={open} />
+                  <div className="note-foot">
+                    <ChildPages note={note} list={children} onOpen={(p) => { const n = notes.find((x) => x.id === p.id); if (n) open(n); }}
+                      onNew={() => setNewPage({ name: "", dir: parentDir(note.path), parent: note })} />
+                    <Backlinks note={note} onOpen={open} />
+                  </div>
                 </div>
               </div>
               {showOutline && !agentOpen && <aside className="notes-outline"><Outline items={outline.items} active={outline.active} onJump={(p) => editor.current?.jumpTo(p)} /></aside>}
@@ -454,6 +498,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             </>
           ) : note && note.kind === "file" ? (
             <FilePreview note={note} />
+          ) : today && !id ? (
+            <div className="welcome"><div>{todayErr ? <><h2>打不开今日手帐</h2><p>{todayErr}</p></> : <p className="muted">正在打开今日手帐…</p>}</div></div>
           ) : id && loaded ? (
             <div className="welcome"><div><h2>笔记不存在</h2><p>它可能已经在其他设备上删除或改名了。</p></div></div>
           ) : (
@@ -465,9 +511,10 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             onClose={toggleAgent} onInsert={(t) => editor.current?.insert(t)} pageType={pageType} />
         )}
       </div>
-      {jotOpen && <JotDialog onClose={() => setJotOpen(false)} onDone={(n) => { if (n.id !== note?.id) setJotted(n); }} />}
+      {newPage && <NewPageDialog init={newPage} notes={notes} settings={nset} types={pagesIdx.types} onClose={() => setNewPage(null)}
+        onCreate={(r) => act(async () => { await createNote(r.dir, r.name, r.template ? undefined : `# ${r.name}\n\n`, r.template, r.parent); setNewPage(null); })} />}
       {dialog && (
-        <Modal title={dialog.kind === "new" ? "新建笔记" : dialog.kind === "folder" ? "新建文件夹" : "重命名"} onClose={() => setDialog(null)} actions={<>
+        <Modal title={dialog.kind === "folder" ? "新建文件夹" : "重命名"} onClose={() => setDialog(null)} actions={<>
           <button className="btn ghost" onClick={() => setDialog(null)}>取消</button>
           <button className="btn primary" disabled={!dialog.value.trim()} onClick={submitDialog}>{dialog.kind === "rename" ? "保存" : "新建"}</button>
         </>}>
@@ -475,14 +522,6 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           <input className="input" autoFocus value={dialog.value} placeholder={dialog.kind === "folder" ? "文件夹名" : "标题"}
             onChange={(e) => setDialog({ ...dialog, value: e.target.value })}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void submitDialog(); }} />
-          {dialog.kind === "new" && templatesIn(notes, nset).length > 0 && (
-            <label className="template-select">模板
-              <select className="input" value={dialog.template ?? ""} onChange={(e) => setDialog({ ...dialog, template: e.target.value || undefined })}>
-                <option value="">空白</option>
-                {templatesIn(notes, nset).map((t) => <option key={t.id} value={t.id}>{t.path.slice(nset.templateFolder.length + 1).replace(/\.md$/i, "")}</option>)}
-              </select>
-            </label>
-          )}
           {dialog.kind === "rename" && typeof dialog.target !== "string" && dialog.target?.kind === "md" && <p className="page-sub" style={{ margin: "8px 0 0" }}>其他笔记里指向它的 [[链接]] 会自动更新。</p>}
         </Modal>
       )}
@@ -490,7 +529,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       {picker && <TemplatePicker notes={notes} settings={nset} onPick={applyTemplate} onClose={() => setPicker(false)} />}
       {showSettings && <NoteSettingsModal onClose={() => setShowSettings(false)} />}
       {palette === "switch" && <QuickSwitcher notes={notes} onOpen={open} onClose={() => setPalette(null)}
-        onCreate={(name) => { const p = normalizePath(name); if (p) void act(() => createNote(parentDir(p), baseName(p))); }} />}
+        onCreate={(name) => { const p = normalizePath(name); if (p) setNewPage({ name: baseName(p), dir: note ? parentDir(note.path) : "", linkDir: parentDir(p) || null }); }} />}
       {palette === "command" && <CommandPalette onClose={() => setPalette(null)} commands={commands()} />}
       {aiReq && note && <AIEditPanel key={aiReq.id} req={aiReq} onClose={() => setAIReq(null)} />}
       {confirm.node}
@@ -638,6 +677,31 @@ function pickFile(cb: (f: File) => void) {
   input.type = "file";
   input.onchange = () => { const f = input.files?.[0]; if (f) cb(f); };
   input.click();
+}
+
+/// 子页面：属性「上级」指向这篇的页面（本地链接表示的父子关系，放在哪个文件夹都行）
+function ChildPages({ note, list, onOpen, onNew }: { note: NoteMeta; list: PageEntry[]; onOpen: (p: PageEntry) => void; onNew: () => void }) {
+  const [open, setOpen] = useState(false);
+  useEffect(() => setOpen(false), [note.path]);
+  return (
+    <section className={`backlinks child-pages ${open ? "open" : ""}`}>
+      <button className="backlinks-toggle" onClick={() => setOpen(!open)} aria-expanded={open} title={open ? "收起子页面" : "查看这篇的子页面"}>
+        <CornerDownRight size={13} />子页面 <span>{list.length}</span>{open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+      </button>
+      {open && (
+        <>
+          {list.length === 0 && <p className="muted">还没有子页面。在这篇里写 [[新页面]] 再点它，或者点下面的「新建子页面」；新页面的属性里会写上「上级: [[{baseName(note.path)}]]」。</p>}
+          {list.map((p) => (
+            <button key={p.id} className="backlink child" onClick={() => onOpen(p)}>
+              <b>{p.title || baseName(p.path)}{p.type && <em>{p.type}</em>}<small>{p.date}</small></b>
+              {p.excerpt && <span>{p.excerpt}</span>}
+            </button>
+          ))}
+          <button className="btn ghost sm" onClick={onNew}><Plus size={14} />新建子页面</button>
+        </>
+      )}
+    </section>
+  );
 }
 
 function Backlinks({ note, onOpen }: { note: NoteMeta; onOpen: (n: NoteMeta) => void }) {

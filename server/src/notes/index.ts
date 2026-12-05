@@ -11,7 +11,7 @@ import { ToolError, argString, truncate } from "../tool";
 import type { ChatMessage, Conversation, MessageContext } from "../protocol";
 import { merge3 } from "./merge";
 import { appendJot } from "./journal";
-import { excerptOf, pageResultText, parsePageQuery, runPageQuery, type PageEntry } from "./pages";
+import { parentKey, parentTarget, withParent, excerptOf, pageResultText, parsePageQuery, runPageQuery, type PageEntry } from "./pages";
 import { BUILTIN_TYPES, CATEGORY_RULES, noteProps, noteType, pageTypes, typeOf, type PageType } from "./pagetypes";
 
 import type { PropValue } from "./properties";
@@ -134,6 +134,12 @@ export class NotesService {
       if (t.type || t.category) {
         const rules = [t.category ? CATEGORY_RULES[t.category].instructions : "", t.instructions].filter(Boolean).join("\n");
         out.push(`这篇的类型是「${t.type || "（未命名）"}」${t.category ? `，属于「${t.category}」类` : ""}。${rules ? `这类页面的规矩：\n${rules}` : ""}`);
+      }
+      const up = parentTarget(Object.fromEntries((noteProps(live.content ?? "") ?? []).map((p) => [p.key, p.value])));
+      const key = linkKey(live.path);
+      const kids = this.pageIndex().filter((e) => e.id !== live.id && parentKey(e) === key);
+      if (up || kids.length) {
+        out.push([up ? `这篇的上级页面是 [[${up}]]。` : "", kids.length ? `它的子页面（属性「上级」指向它）：${kids.slice(0, 40).map((k) => `[[${k.path.replace(/\.md$/i, "")}]]`).join("、")}${kids.length > 40 ? ` 等 ${kids.length} 篇` : ""}。` : ""].join(""));
       }
       if (seen) out.push("笔记内容和这个对话前面给过的一样，没有改动。");
       else {
@@ -265,6 +271,17 @@ export class NotesService {
     const r = this.byPath(p);
     if (r && !r.deleted && r.kind === "md") return this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: appendJot(r.content ?? "", t, time) }, device);
     return this.saveMd({ path: p, baseRev: 0, content: appendJot(this.renderDaily(p), t, time) }, device);
+  }
+
+  /// 今天的手帐：有就返回，没有就按日记模板新建（首页打开它）
+  async ensureToday(device: string | null): Promise<NoteMeta> {
+    const p = this.dailyNotePath();
+    if (!p) throw new NoteError("日记的文件夹或文件名格式设置不合法");
+    const r = this.byPath(p);
+    if (r && !r.deleted && r.kind === "md") return this.meta(r);
+    const saved = await this.saveMd({ path: p, baseRev: 0, content: this.renderDaily(p) }, device);
+    this.notify();
+    return saved.note;
   }
 
   /// 按日记模板生成今天的手帐（模板不在时用空白）
@@ -852,6 +869,7 @@ export class NotesService {
       if (sub === "backlinks" && m === "GET") return json(this.backlinks(q.get("path") ?? ""));
       if (sub === "search" && m === "GET") return json(this.search(q.get("q") ?? "", Math.min(Number(q.get("limit")) || 20, 100)));
       if (sub === "tags" && m === "GET") return json(this.tags());
+      if (sub === "today" && m === "POST") return json({ note: await this.ensureToday(device) });
       if (sub === "journal" && m === "POST") {
         const b = await req.json<{ text?: string }>();
         const res = await this.jot(String(b.text ?? ""), device);
@@ -997,6 +1015,7 @@ export class NotesService {
           properties: {
             path: { type: "string", description: "路径，可带文件夹，例如「旅行/京都行程.md」" },
             content: { type: "string", description: "Markdown 正文" },
+            parent: { type: "string", description: "可选：上级页面的名字（写进属性「上级」，这篇就成了它的子页面）。从某篇页面里拆出、展开出来的新页面填那一篇" },
           },
           required: ["path", "content"],
         },
@@ -1004,7 +1023,9 @@ export class NotesService {
         run: async (a) => {
           const p = fixPath(argString(a, "path") ?? "");
           if (this.occupied(p)) throw new ToolError(`「${p}」已经存在。换一个名字，或用 note_append 追加`);
-          return done(await this.saveMd({ path: p, baseRev: 0, content: argString(a, "content") ?? "" }, "助理"), "已新建");
+          const parent = (argString(a, "parent") ?? "").trim().replace(/^\[\[|\]\]$/g, "").replace(/\.md$/i, "");
+          const content = argString(a, "content") ?? "";
+          return done(await this.saveMd({ path: p, baseRev: 0, content: parent ? withParent(content, parent) : content }, "助理"), "已新建");
         },
       },
       {

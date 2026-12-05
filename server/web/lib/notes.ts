@@ -62,6 +62,12 @@ export const NotesAPI = {
     useNotes.getState().apply([r.note, ...(r.conflict ? [r.conflict] : [])]);
     return r;
   },
+  /// 今天的手帐：有就返回，没有就按日记模板新建
+  today: async () => {
+    const r = await api<{ note: NoteMeta }>("POST", "/notes/today");
+    useNotes.getState().apply([r.note]);
+    return r.note;
+  },
   /// 记一条随手记到今天的手帐（没有就按日记模板新建）
   jot: async (text: string) => {
     const r = await api<SaveResult>("POST", "/notes/journal", { text });

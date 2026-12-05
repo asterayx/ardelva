@@ -114,7 +114,7 @@ function ConversationMenu({ id, title }: { id: string; title: string }) {
     if (!(await confirm.ask("删除这个对话？", { body: "对话里的附件和生成的文件也会一起删除，无法恢复。", confirm: "删除", danger: true }))) return;
     await API.remove(id);
     useStore.getState().removeConversation(id);
-    navigate("/", { replace: true });
+    navigate("/chats", { replace: true });
   };
 
   return (

@@ -482,3 +482,26 @@ test("页面类型：模板定义新类型（大类、助理、快捷指令、�
   // 模板文件夹里的页面不出现在查询结果里
   assert.equal(s.queryPages("type: 客户档案").pages.map((p) => p.path).join(), "客户/华东机械.md");
 });
+
+test("子页面：note_create 带 parent 写上级；助理侧栏带上上级和子页面", async () => {
+  const { s } = service();
+  const proj = await s.saveMd({ path: "项目/华东机械改造.md", baseRev: 0, content: "---\ntype: 项目\n---\n# 改造" }, null);
+  const t = Object.fromEntries(s.tools().map((x) => [x.name, x]));
+  await t.note_create.run!({ path: "文档/方案 v1.md", content: "---\ntype: 文档\n---\n# 方案", parent: "[[华东机械改造]]" }, {} as never);
+  const doc = s.read({ path: "文档/方案 v1.md" });
+  assert.equal(doc.content, '---\n上级: "[[华东机械改造]]"\ntype: 文档\n---\n# 方案');
+  assert.match(s.contextFor({ note: { id: proj.note.id, path: proj.note.path } }, []), /子页面（属性「上级」指向它）：\[\[文档\/方案 v1\]\]/);
+  assert.match(s.contextFor({ note: { id: doc.note.id, path: doc.note.path } }, []), /上级页面是 \[\[华东机械改造\]\]/);
+  assert.equal(s.queryPages("children: this", { path: proj.note.path, content: "" }).pages.length, 1);
+});
+
+test("首页打开今天的手帐：没有就按日记模板新建，有就直接返回", async () => {
+  const { s } = service();
+  await s.seedTemplates("Mac");
+  const call = async () => (await (await s.handleHTTP(new Request("https://x.test/api/notes/today", { method: "POST" }), ["notes", "today"], new URL("https://x.test/api/notes/today"), "web")).json()) as { note: { id: string; path: string } };
+  const a = await call();
+  assert.equal(a.note.path, s.dailyNotePath());
+  assert.match(s.read({ id: a.note.id }).content!, /^---\ntype: 手帐\n/);
+  const b = await call();
+  assert.equal(b.note.id, a.note.id);
+});
