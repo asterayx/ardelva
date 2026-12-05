@@ -234,7 +234,7 @@ struct NoteDetailView: View {
         Group {
             if reading {
                 ScrollView {
-                    MarkdownView(Self.readable(text, imageURL: imageURL))
+                    MarkdownView(Self.readable(text, imageURL: imageURL, embed: embedContent))
                         .padding(.horizontal, 20)
                         .padding(.vertical, 16)
                 }
@@ -256,7 +256,8 @@ struct NoteDetailView: View {
                                reloadToken: reloadToken,
                                jump: jump,
                                linkedContent: linkedContent,
-                               onAddBlockId: { p, line, id in notes.addBlockId(p, line: line, id: id) })
+                               onAddBlockId: { p, line, id in notes.addBlockId(p, line: line, id: id) },
+                               embedContent: embedContent)
                     .ignoresSafeArea(.container, edges: .bottom)
             }
         }
@@ -416,6 +417,18 @@ struct NoteDetailView: View {
         return (notes.read(p), p, false)
     }
 
+    /// ![[笔记#标题]] 嵌入的内容：整篇（去掉属性）、某一节或某一段
+    private func embedContent(_ target: String) -> (title: String, markdown: String)? {
+        let parts = target.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        let name = parts[0].trimmingCharacters(in: .whitespaces)
+        let sub = parts.count > 1 ? parts[1] : nil
+        guard !NotePaths.isImage(name), let src = linkedContent(name) else { return nil }
+        if src.isSelf && sub == nil { return nil }   // 不嵌入自己整篇
+        let title = NotePaths.baseName(src.path) + (sub.map { " › " + $0 } ?? "")
+        guard let body = NoteStructure.extract(src.text, sub: sub) else { return (title, "找不到「\(sub ?? "")」。") }
+        return (title, body)
+    }
+
     private func insertPhoto() {
         guard let item = photoItem else { return }
         photoItem = nil
@@ -435,11 +448,97 @@ struct NoteDetailView: View {
     private static let blockIdLine = try! NSRegularExpression(pattern: #"(?:^|[ \t])\^[A-Za-z0-9-]+[ \t]*$"#, options: [.anchorsMatchLines])
     private static let mdImage = try! NSRegularExpression(pattern: #"!\[([^\]\n]*)\]\(<?([^)\s>]+)>?\)"#)
 
-    static func readable(_ text: String, imageURL: (String) -> URL? = { _ in nil }) -> String {
+    private static let calloutLine = try! NSRegularExpression(pattern: #"^(\s*>[ \t]?)\[!([A-Za-z-]+)\][+-]?[ \t]*(.*)$"#)
+    private static let noteEmbedLine = try! NSRegularExpression(pattern: #"^\s*!\[\[([^\[\]\n|]+?)(?:\|[^\[\]\n]*)?\]\]\s*$"#)
+    private static let highlightRe = try! NSRegularExpression(pattern: #"==(?=\S)(.+?)(?<=\S)=="#)
+    private static let commentRe = try! NSRegularExpression(pattern: #"%%.*?%%"#)
+    private static let footRefRe = try! NSRegularExpression(pattern: #"\[\^([^\]\s]+)\](?!:)"#)
+    private static let footDefRe = try! NSRegularExpression(pattern: #"^\[\^([^\]\s]+)\]:[ \t]*(.*)$"#)
+
+    private static func calloutIcon(_ type: String) -> String {
+        switch type.lowercased() {
+        case "tip", "hint", "important": return "💡"
+        case "success", "check", "done": return "✅"
+        case "question", "help", "faq": return "❓"
+        case "warning", "caution", "attention": return "⚠️"
+        case "failure", "fail", "missing", "danger", "error", "bug": return "⛔️"
+        case "example": return "🧪"
+        case "quote", "cite": return "❝"
+        case "abstract", "summary", "tldr": return "📋"
+        case "todo": return "☑️"
+        default: return "ℹ️"
+        }
+    }
+
+    private static func sub(_ re: NSRegularExpression, _ s: String, _ tpl: String) -> String {
+        re.stringByReplacingMatches(in: s, range: NSRange(location: 0, length: (s as NSString).length), withTemplate: tpl)
+    }
+
+    /// 阅读模式的扩展语法：注释去掉、提示框、==高亮==、脚注挪到文末、嵌入笔记展开成引用（最多两层）
+    static func expandExtensions(_ text: String, embed: (String) -> (title: String, markdown: String)?, depth: Int = 0) -> String {
+        var out: [String] = []
+        var notes: [(String, String)] = []
+        var fence: String?
+        var inComment = false
+        for raw in text.components(separatedBy: "\n") {
+            var line = raw
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if let f = fence {
+                if trimmed.hasPrefix(f) { fence = nil }
+                out.append(line); continue
+            }
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") { fence = String(trimmed.prefix(3)); out.append(line); continue }
+            // 注释
+            if inComment {
+                if let r = line.range(of: "%%") { inComment = false; line = String(line[r.upperBound...]); if line.trimmingCharacters(in: .whitespaces).isEmpty { continue } }
+                else { continue }
+            }
+            line = sub(commentRe, line, "")
+            if let r = line.range(of: "%%") { inComment = true; line = String(line[..<r.lowerBound]); if line.trimmingCharacters(in: .whitespaces).isEmpty { continue } }
+            let lr = NSRange(location: 0, length: (line as NSString).length)
+            // 脚注定义：挪到文末
+            if let m = footDefRe.firstMatch(in: line, range: lr) {
+                let ns = line as NSString
+                notes.append((ns.substring(with: m.range(at: 1)), ns.substring(with: m.range(at: 2))))
+                continue
+            }
+            // 嵌入笔记
+            if depth < 2, line.contains("![["), let m = noteEmbedLine.firstMatch(in: line, range: lr) {
+                let target = (line as NSString).substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
+                if let c = embed(target) {
+                    let inner = expandExtensions(c.markdown, embed: embed, depth: depth + 1)
+                    out.append("> **\(c.title)**")
+                    out.append(">")
+                    out.append(contentsOf: inner.components(separatedBy: "\n").map { $0.isEmpty ? ">" : "> " + $0 })
+                    out.append("")
+                    continue
+                }
+            }
+            // 提示框
+            if let m = calloutLine.firstMatch(in: line, range: lr) {
+                let ns = line as NSString
+                let type = ns.substring(with: m.range(at: 2))
+                var title = ns.substring(with: m.range(at: 3))
+                if title.isEmpty { title = type.prefix(1).uppercased() + type.dropFirst().lowercased() }
+                line = ns.substring(with: m.range(at: 1)) + "**\(calloutIcon(type)) \(title)**"
+            }
+            line = sub(highlightRe, line, "<mark>$1</mark>")
+            line = sub(footRefRe, line, "<sup>[$1]</sup>")
+            out.append(line)
+        }
+        if !notes.isEmpty {
+            out.append(contentsOf: ["", "---", "", "**脚注**", ""])
+            for (k, v) in notes { out.append("- **[\(k)]** \(v)") }
+        }
+        return out.joined(separator: "\n")
+    }
+
+    static func readable(_ text: String, imageURL: (String) -> URL? = { _ in nil }, embed: (String) -> (title: String, markdown: String)? = { _ in nil }) -> String {
         var t = Self.blockIdLine.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: "")
         if t.hasPrefix("---\n"), let end = t.range(of: "\n---", range: t.index(t.startIndex, offsetBy: 4)..<t.endIndex) {
             t = String(t[end.upperBound...]).trimmingCharacters(in: .newlines)
         }
+        t = expandExtensions(t, embed: embed)
         let ns = t as NSString
         var out = ""
         var last = 0

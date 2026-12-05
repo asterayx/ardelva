@@ -20,6 +20,10 @@ extension NSAttributedString.Key {
     static let mdTask = NSAttributedString.Key("ardelva.mdTask")
     /// 嵌入的图片 / 表格（放在那一行的第一个字符上，值是 MDEmbed）
     static let mdEmbed = NSAttributedString.Key("ardelva.mdEmbed")
+    /// 提示框（> [!note]）的整行底色：值是 UIColor
+    static let mdCallout = NSAttributedString.Key("ardelva.mdCallout")
+    /// 脚注引用 [^1]：值是脚注名
+    static let mdFootnote = NSAttributedString.Key("ardelva.mdFootnote")
 }
 
 /// 嵌入块：画在第一个字符的位置上，那一行其余文字隐藏
@@ -27,7 +31,11 @@ final class MDEmbed: NSObject {
     let image: UIImage
     let size: CGSize
     let rounded: Bool
-    init(image: UIImage, size: CGSize, rounded: Bool) { self.image = image; self.size = size; self.rounded = rounded }
+    /// 行内公式：图片底边在基线下面多少
+    let descent: CGFloat
+    init(image: UIImage, size: CGSize, rounded: Bool, descent: CGFloat = 0) {
+        self.image = image; self.size = size; self.rounded = rounded; self.descent = descent
+    }
 }
 
 /// 按 Markdown 给文字上样式
@@ -55,13 +63,37 @@ struct MarkdownStyler {
     /// 单独一行的图片：![[图.png]] / ![[图.png|300]] / ![说明](地址)
     static let imageLine = re(#"^\s*(?:!\[\[([^\[\]\n|]+?)(?:\|(\d+)(?:x\d+)?)?\]\]|!\[[^\]\n]*\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\))\s*$"#)
     static let tableDelimiter = re(#"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$"#)
+    static let callout = re(#"^(\s*>[ \t]?)(\[!([A-Za-z-]+)\]([+-]?)[ \t]*)(.*)$"#)
+    static let highlight = re(#"(==)(?=\S)(.+?)(?<=\S)=="#)
+    static let inlineMath = re(#"(?<![\\$])\$(?=[^\s$])([^$\n]+?)(?<=\S)\$(?![\d$])"#)
+    static let footnoteRef = re(#"\[\^([^\]\s]+)\](?!:)"#)
+    static let footnoteDef = re(#"^(\[\^([^\]\s]+)\]:)[ \t]*"#)
+    static let comment = re(#"%%(.+?)%%"#)
+    static let noteEmbedLine = re(#"^\s*!\[\[([^\[\]\n|]+?)(?:\|[^\[\]\n]*)?\]\]\s*$"#)
+
+    /// 提示框类型 → 颜色（和网页一致）
+    static func calloutColor(_ type: String) -> UIColor {
+        switch type.lowercased() {
+        case "tip", "hint", "important": return .systemTeal
+        case "success", "check", "done": return .systemGreen
+        case "question", "help", "faq": return .systemYellow
+        case "warning", "caution", "attention": return .systemOrange
+        case "failure", "fail", "missing", "danger", "error", "bug": return .systemRed
+        case "example": return .systemPurple
+        case "quote", "cite": return .systemGray
+        case "abstract", "summary", "tldr": return .systemCyan
+        default: return .systemBlue
+        }
+    }
 
     func font(_ weight: FontWeight = .regular, italic: Bool = false, scale: CGFloat = 1, family f: FontFamily? = nil) -> UIFont {
         Typography.uiFont(f ?? family, weight, italic: italic, size: baseSize * scale)
     }
 
     /// 给整篇文字上样式。active：光标所在的行（这些行显示原文）
-    func apply(to ts: NSTextStorage, active: NSRange, exists: (String) -> Bool, image: (String) -> UIImage? = { _ in nil }) {
+    /// image：图片地址 → 图片；embed：![[笔记#标题]] → （标题栏文字, 要显示的 Markdown），不是笔记返回 nil
+    func apply(to ts: NSTextStorage, active: NSRange, exists: (String) -> Bool, image: (String) -> UIImage? = { _ in nil },
+               embed noteEmbed: (String) -> (title: String, markdown: String)? = { _ in nil }) {
         let text = ts.string as NSString
         let full = NSRange(location: 0, length: text.length)
         let ink = UIColor(Theme.ink), dim = UIColor(Theme.tertiaryInk), second = UIColor(Theme.secondaryInk)
@@ -101,10 +133,19 @@ struct MarkdownStyler {
         var lines: [(range: NSRange, enclosing: NSRange)] = []
         text.enumerateSubstrings(in: full, options: [.byParagraphs, .substringNotRequired]) { _, r, e, _ in lines.append((r, e)) }
 
-        var inFence = false
         var inFrontmatter = false
         var tableEnd = -1          // 正在处理的表格（已整体排好）到第几行为止
         var tableRaw = false       // 这张表格显示原文
+        var skipTo = -1            // 多行块（代码、公式、注释）已整体排好，跳到这一行之后
+        var callout: (end: Int, color: UIColor, folded: Bool)?
+        let dark = traits.userInterfaceStyle == .dark
+        let resolvedInk = ink.resolvedColor(with: traits)
+        /// 从 start 往后找第一行满足 cond 的行号
+        func findLine(after start: Int, _ cond: (String) -> Bool) -> Int? {
+            var i = start + 1
+            while i < lines.count { if cond(text.substring(with: lines[i].range)) { return i }; i += 1 }
+            return nil
+        }
         for lineNo in lines.indices {
             let (lineRange, enclosing) = lines[lineNo]
             let line = text.substring(with: lineRange)
@@ -119,14 +160,72 @@ struct MarkdownStyler {
                 if lineNo > 0 && line == "---" { inFrontmatter = false }
                 continue
             }
-            // 代码块
-            if line.hasPrefix("```") || line.hasPrefix("~~~") {
-                inFence.toggle()
-                ts.addAttributes([.font: font(scale: 0.85, family: .mono), .foregroundColor: dim, .backgroundColor: UIColor(Theme.codeBackground)], range: enclosing)
+            if lineNo <= skipTo { continue }
+            // 代码块（整块一起处理）：Mermaid 画成图，其他语言上色
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
+                let mark = String(trimmed.prefix(3))
+                let lang = trimmed.dropFirst(3).trimmingCharacters(in: .whitespaces).split(separator: " ").first.map { String($0).lowercased() }
+                let close = findLine(after: lineNo) { $0.trimmingCharacters(in: .whitespaces).hasPrefix(mark) } ?? (lines.count - 1)
+                skipTo = close
+                let block = NSUnionRange(enclosing, lines[close].enclosing)
+                let bodyRange = close > lineNo + 1 ? NSUnionRange(lines[lineNo + 1].range, lines[close - 1].range) : NSRange(location: lines[lineNo].enclosing.upperBound, length: 0)
+                let body = text.substring(with: bodyRange)
+                if lang == "mermaid", close > lineNo, !isActive(block), !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    if let img = MermaidRenderer.shared.cached(body, dark: dark) {
+                        var size = img.size
+                        if size.width > width { size = CGSize(width: width, height: size.height * width / size.width) }
+                        embed(MDEmbed(image: img, size: size, rounded: false), line: lineRange)
+                        for i in (lineNo + 1)...close { collapse(lines[i].enclosing) }
+                        continue
+                    } else if !MermaidRenderer.shared.hasFailed(body, dark: dark) {
+                        MermaidRenderer.shared.request(body, dark: dark)
+                    }
+                }
+                ts.addAttributes([.font: font(scale: 0.85, family: .mono), .backgroundColor: UIColor(Theme.codeBackground)], range: block)
+                ts.addAttribute(.foregroundColor, value: dim, range: lines[lineNo].range)
+                if close > lineNo { ts.addAttribute(.foregroundColor, value: dim, range: lines[close].range) }
+                if bodyRange.length > 0, lang != "mermaid" {
+                    let colored = CodeHighlighter.highlight(body, language: lang)
+                    for run in colored.runs {
+                        guard let c = run[AttributeScopes.SwiftUIAttributes.ForegroundColorAttribute.self] else { continue }
+                        let r = NSRange(run.range, in: colored)
+                        guard r.location != NSNotFound, r.upperBound <= bodyRange.length else { continue }
+                        ts.addAttribute(.foregroundColor, value: UIColor(c), range: NSRange(location: bodyRange.location + r.location, length: r.length))
+                    }
+                }
                 continue
             }
-            if inFence {
-                ts.addAttributes([.font: font(scale: 0.85, family: .mono), .backgroundColor: UIColor(Theme.codeBackground)], range: enclosing)
+            // 公式块 $$ … $$：不在编辑时画成公式
+            if trimmed.hasPrefix("$$") {
+                let oneLine = trimmed.count > 4 && trimmed.hasSuffix("$$")
+                let close = oneLine ? lineNo : findLine(after: lineNo) { $0.trimmingCharacters(in: .whitespaces).hasSuffix("$$") }
+                if let close {
+                    skipTo = close
+                    let block = NSUnionRange(lineRange, lines[close].range)
+                    var tex = text.substring(with: block).trimmingCharacters(in: .whitespacesAndNewlines)
+                    tex = String(tex.dropFirst(2).dropLast(2))
+                    if !isActive(block), let m = MathRenderer.render(tex, fontSize: baseSize * 1.05, color: resolvedInk, display: true, serif: true) {
+                        var size = m.image.size
+                        if size.width > width { size = CGSize(width: width, height: size.height * width / size.width) }
+                        embed(MDEmbed(image: m.image, size: size, rounded: false), line: lineRange)
+                        if close > lineNo { for i in (lineNo + 1)...close { collapse(lines[i].enclosing) } }
+                    } else {
+                        ts.addAttributes([.font: font(scale: 0.88, family: .mono), .foregroundColor: second], range: block)
+                    }
+                    continue
+                }
+            }
+            // 多行注释 %% … %%：不在编辑时只留一行淡淡的「%%」
+            if trimmed.hasPrefix("%%"), !(trimmed.count > 4 && trimmed.dropFirst(2).contains("%%")),
+               let close = findLine(after: lineNo, { $0.contains("%%") }) {
+                skipTo = close
+                let block = NSUnionRange(enclosing, lines[close].enclosing)
+                ts.addAttributes([.foregroundColor: dim, .font: font(scale: 0.85)], range: block)
+                if !isActive(block) {
+                    for i in (lineNo + 1)...close { collapse(lines[i].enclosing) }
+                    if lineRange.length > 2 { ts.addAttribute(.mdHidden, value: true, range: NSRange(location: lineRange.location + 2, length: lineRange.length - 2)) }
+                }
                 continue
             }
             // 表格：光标不在表格里时整张画成一张图
@@ -171,6 +270,16 @@ struct MarkdownStyler {
                     continue
                 }
             }
+            // 单独一行的嵌入笔记 ![[笔记#标题]]
+            if line.contains("![["), let m = Self.noteEmbedLine.firstMatch(in: line, range: lr), !isActive(lineRange) {
+                let target = (line as NSString).substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
+                if let c = noteEmbed(target),
+                   let img = MDSnippetRenderer.image(title: c.title, markdown: c.markdown, width: width, styler: self, traits: traits, image: { _ in nil }) {
+                    embed(MDEmbed(image: img, size: img.size, rounded: false), line: lineRange)
+                    ts.addAttribute(.mdLink, value: target, range: NSRange(location: lineRange.location, length: 1))
+                    continue
+                }
+            }
             if let m = Self.heading.firstMatch(in: line, range: lr) {
                 let level = m.range(at: 1).length
                 let scale: CGFloat = [1.75, 1.4, 1.2, 1.08, 1.0, 1.0][level - 1]
@@ -184,6 +293,39 @@ struct MarkdownStyler {
                 ts.addAttributes([.foregroundColor: dim, .strikethroughStyle: NSUnderlineStyle.single.rawValue, .strikethroughColor: UIColor(Theme.hairline)], range: lineRange)
                 continue
             } else if let m = Self.quote.firstMatch(in: line, range: lr) {
+                // 提示框 > [!note] 标题：第一行定下颜色，后面连着的引用行都算
+                if let c = Self.callout.firstMatch(in: line, range: lr) {
+                    let type = (line as NSString).substring(with: c.range(at: 3))
+                    let end = (findLine(after: lineNo) { Self.quote.firstMatch(in: $0, range: NSRange(location: 0, length: ($0 as NSString).length)) == nil } ?? lines.count) - 1
+                    let block = NSUnionRange(lineRange, lines[end].range)
+                    let folded = (line as NSString).substring(with: c.range(at: 4)) == "-" && !isActive(block)
+                    callout = (end, Self.calloutColor(type), folded)
+                    let color = Self.calloutColor(type)
+                    ts.addAttributes([.foregroundColor: color, .font: font(.semibold)], range: lineRange)
+                    ts.addAttribute(.mdCallout, value: color, range: enclosing)
+                    let p = NSMutableParagraphStyle()
+                    p.firstLineHeadIndent = baseSize * 0.6
+                    p.headIndent = baseSize * 0.6
+                    p.paragraphSpacingBefore = baseSize * 0.3
+                    ts.addAttribute(.paragraphStyle, value: p, range: lineRange)
+                    hide(R(c.range(at: 1)), in: lineRange)
+                    if c.range(at: 5).length > 0 { hide(R(c.range(at: 2)), in: lineRange) }
+                    else {
+                        // 没写标题：显示类型名（藏掉 [! 和 ]）
+                        hide(R(NSRange(location: c.range(at: 2).location, length: 2)), in: lineRange)
+                        hide(R(NSRange(location: c.range(at: 3).upperBound, length: c.range(at: 2).upperBound - c.range(at: 3).upperBound)), in: lineRange)
+                    }
+                    if folded { ts.addAttribute(.foregroundColor, value: color, range: lineRange) }
+                } else if let co = callout, lineNo <= co.end {
+                    if co.folded { collapse(enclosing); continue }
+                    ts.addAttribute(.mdCallout, value: co.color, range: enclosing)
+                    let p = NSMutableParagraphStyle()
+                    p.lineSpacing = para.lineSpacing
+                    p.firstLineHeadIndent = baseSize * 0.6
+                    p.headIndent = baseSize * 0.6
+                    ts.addAttribute(.paragraphStyle, value: p, range: lineRange)
+                    hide(R(m.range(at: 1)), in: lineRange)
+                } else {
                 ts.addAttribute(.foregroundColor, value: second, range: lineRange)
                 let p = NSMutableParagraphStyle()
                 p.lineSpacing = para.lineSpacing
@@ -191,6 +333,7 @@ struct MarkdownStyler {
                 p.headIndent = baseSize
                 ts.addAttribute(.paragraphStyle, value: p, range: lineRange)
                 hide(R(m.range(at: 1)), in: lineRange)
+                }
             } else if let m = Self.list.firstMatch(in: line, range: lr) {
                 let marker = R(m.range(at: 2))
                 ts.addAttributes([.foregroundColor: dim, .font: font(.semibold)], range: marker)
@@ -265,6 +408,43 @@ struct MarkdownStyler {
                 if isActive(lineRange) { ts.addAttributes([.foregroundColor: dim, .font: font(scale: 0.85)], range: R(m.range)) }
                 else { ts.addAttribute(.mdHidden, value: true, range: R(m.range)) }
             }
+            for m in Self.highlight.matches(in: line, range: lr) where !inCode(m.range) {
+                ts.addAttribute(.backgroundColor, value: UIColor.systemYellow.withAlphaComponent(dark ? 0.35 : 0.4), range: R(m.range(at: 2)))
+                hide(R(NSRange(location: m.range.location, length: 2)), in: lineRange)
+                hide(R(NSRange(location: m.range.upperBound - 2, length: 2)), in: lineRange)
+            }
+            // 脚注定义 [^1]: …
+            if line.hasPrefix("[^"), let m = Self.footnoteDef.firstMatch(in: line, range: lr) {
+                ts.addAttributes([.foregroundColor: second, .font: font(scale: 0.88)], range: lineRange)
+                ts.addAttributes([.foregroundColor: accent, .font: font(.semibold, scale: 0.8)], range: R(m.range(at: 1)))
+            }
+            for m in Self.footnoteRef.matches(in: line, range: lr) where !inCode(m.range) {
+                if m.range.location == 0 && line.hasPrefix("[^") && Self.footnoteDef.firstMatch(in: line, range: lr) != nil { continue }
+                let name = (line as NSString).substring(with: m.range(at: 1))
+                ts.addAttributes([.foregroundColor: accent, .font: font(.semibold, scale: 0.7), .baselineOffset: baseSize * 0.35, .mdFootnote: name], range: R(m.range))
+                hide(R(NSRange(location: m.range.location, length: 2)), in: lineRange)
+                hide(R(NSRange(location: m.range.upperBound - 1, length: 1)), in: lineRange)
+            }
+            if line.contains("%%") {
+                for m in Self.comment.matches(in: line, range: lr) where !inCode(m.range) {
+                    if isActive(lineRange) { ts.addAttributes([.foregroundColor: dim, .font: font(scale: 0.88)], range: R(m.range)) }
+                    else { ts.addAttribute(.mdHidden, value: true, range: R(m.range)) }
+                }
+            }
+            // 行内公式 $…$：不在编辑时画成公式
+            if line.contains("$") {
+                let editing = isActive(lineRange)
+                for m in Self.inlineMath.matches(in: line, range: lr) where !inCode(m.range) {
+                    let tex = (line as NSString).substring(with: m.range(at: 1))
+                    if !editing, let r = MathRenderer.render(tex, fontSize: baseSize, color: resolvedInk, display: false, serif: true) {
+                        let full = R(m.range)
+                        ts.addAttribute(.mdEmbed, value: MDEmbed(image: r.image, size: r.image.size, rounded: false, descent: r.descent), range: NSRange(location: full.location, length: 1))
+                        ts.addAttribute(.mdHidden, value: true, range: NSRange(location: full.location + 1, length: full.length - 1))
+                    } else {
+                        ts.addAttributes([.font: font(scale: 0.9, family: .mono), .foregroundColor: second], range: R(m.range))
+                    }
+                }
+            }
             for m in Self.tag.matches(in: line, range: lr) where !inCode(m.range) {
                 let t = (line as NSString).substring(with: m.range)
                 if t.dropFirst().allSatisfy(\.isNumber) { continue }
@@ -311,12 +491,32 @@ final class HidingLayoutDelegate: NSObject, NSLayoutManagerDelegate {
         guard let ts = layoutManager.textStorage, charIndex < ts.length,
               let e = ts.attribute(.mdEmbed, at: charIndex, effectiveRange: nil) as? MDEmbed else { return .zero }
         let w = min(e.size.width, max(proposedRect.width - 1, 1))
-        return CGRect(x: 0, y: 0, width: w, height: e.size.height * w / max(e.size.width, 1))
+        let k = w / max(e.size.width, 1)
+        return CGRect(x: 0, y: 0, width: w, height: (e.size.height - e.descent) * k)
     }
 }
 
-/// 在占位字形的位置画嵌入的图片 / 表格
+/// 在占位字形的位置画嵌入的图片 / 表格；提示框画整行底色和左边竖条
 final class EmbedLayoutManager: NSLayoutManager {
+    override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
+        if let ts = textStorage, let ctx = UIGraphicsGetCurrentContext() {
+            let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+            ts.enumerateAttribute(.mdCallout, in: chars) { value, range, _ in
+                guard let color = value as? UIColor else { return }
+                let glyphs = glyphRange(forCharacterRange: range, actualCharacterRange: nil)
+                enumerateLineFragments(forGlyphRange: glyphs) { rect, _, _, _, _ in
+                    guard rect.height > 0.5 else { return }
+                    let r = rect.offsetBy(dx: origin.x, dy: origin.y)
+                    ctx.setFillColor(color.withAlphaComponent(0.1).cgColor)
+                    ctx.fill(r)
+                    ctx.setFillColor(color.withAlphaComponent(0.8).cgColor)
+                    ctx.fill(CGRect(x: r.minX, y: r.minY, width: 3, height: r.height))
+                }
+            }
+        }
+        super.drawBackground(forGlyphRange: glyphsToShow, at: origin)
+    }
+
     override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
         super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
         guard let ts = textStorage else { return }
@@ -328,14 +528,81 @@ final class EmbedLayoutManager: NSLayoutManager {
             let line = lineFragmentRect(forGlyphAt: g, effectiveRange: nil)
             let loc = location(forGlyphAt: g)
             let w = min(e.size.width, line.width)
-            let h = e.size.height * w / max(e.size.width, 1)
-            let rect = CGRect(x: origin.x + line.minX + loc.x, y: origin.y + line.minY + loc.y - h, width: w, height: h)
+            let k = w / max(e.size.width, 1)
+            let h = e.size.height * k
+            let rect = CGRect(x: origin.x + line.minX + loc.x, y: origin.y + line.minY + loc.y - h + e.descent * k, width: w, height: h)
             guard let ctx = UIGraphicsGetCurrentContext() else { e.image.draw(in: rect); return }
             ctx.saveGState()
             if e.rounded { UIBezierPath(roundedRect: rect, cornerRadius: 8).addClip() }
             e.image.draw(in: rect)
             ctx.restoreGState()
         }
+    }
+}
+
+/// 嵌入的笔记（![[笔记#标题]]）画成图片：用同一套排版（MarkdownStyler + 隐藏标记）排好，加上标题栏
+enum MDSnippetRenderer {
+    private static let cache = NSCache<NSString, UIImage>()
+
+    static func image(title: String, markdown: String, width: CGFloat, styler: MarkdownStyler, traits: UITraitCollection,
+                      image: @escaping (String) -> UIImage?) -> UIImage? {
+        guard width > 80 else { return nil }
+        let dark = traits.userInterfaceStyle == .dark
+        let key = "\(title)|\(Int(width))|\(styler.baseSize)|\(styler.family)|\(dark)|\(markdown)" as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+        let padX: CGFloat = 14, headH: CGFloat = 30, maxH: CGFloat = 640
+        var st = styler
+        st.baseSize = styler.baseSize * 0.94
+        st.width = width - padX * 2
+        st.traits = traits
+        let ts = NSTextStorage(string: markdown.trimmingCharacters(in: .whitespacesAndNewlines))
+        let lm = EmbedLayoutManager()
+        let hider = HidingLayoutDelegate()
+        lm.delegate = hider
+        let tc = NSTextContainer(size: CGSize(width: st.width, height: .greatestFiniteMagnitude))
+        tc.lineFragmentPadding = 0
+        ts.addLayoutManager(lm)
+        lm.addTextContainer(tc)
+        var out: UIImage?
+        traits.performAsCurrent {
+            // 嵌入里的嵌入不再展开（只显示链接）
+            st.apply(to: ts, active: NSRange(location: NSNotFound, length: 0), exists: { _ in true }, image: image, embed: { _ in nil })
+            lm.ensureLayout(for: tc)
+            let used = lm.usedRect(for: tc)
+            let bodyH = min(ceil(used.height) + 12, maxH)
+            let size = CGSize(width: width, height: headH + bodyH)
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = UIScreen.main.scale
+            out = UIGraphicsImageRenderer(size: size, format: fmt).image { ctx in
+                let g = ctx.cgContext
+                let box = CGRect(origin: .zero, size: size).insetBy(dx: 0.5, dy: 0.5)
+                let path = UIBezierPath(roundedRect: box, cornerRadius: 8)
+                UIColor(Theme.card).resolvedColor(with: traits).setFill()
+                path.fill()
+                UIColor(Theme.hairline).resolvedColor(with: traits).setStroke()
+                path.lineWidth = 1
+                path.stroke()
+                g.saveGState()
+                path.addClip()
+                UIColor.tintColor.resolvedColor(with: traits).setFill()
+                g.fill(CGRect(x: 0, y: 0, width: 3, height: size.height))
+                UIColor(Theme.hairline).resolvedColor(with: traits).setFill()
+                g.fill(CGRect(x: 0, y: headH, width: size.width, height: 1 / fmt.scale))
+                let t = NSAttributedString(string: title, attributes: [
+                    .font: UIFont.systemFont(ofSize: styler.baseSize * 0.78, weight: .semibold),
+                    .foregroundColor: UIColor.tintColor.resolvedColor(with: traits),
+                ])
+                t.draw(with: CGRect(x: padX, y: (headH - t.size().height) / 2, width: width - padX * 2, height: headH), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
+                g.clip(to: CGRect(x: 0, y: headH, width: size.width, height: bodyH))
+                let range = lm.glyphRange(for: tc)
+                let origin = CGPoint(x: padX, y: headH + 6)
+                lm.drawBackground(forGlyphRange: range, at: origin)
+                lm.drawGlyphs(forGlyphRange: range, at: origin)
+                g.restoreGState()
+            }
+        }
+        if let out { cache.setObject(out, forKey: key) }
+        return out
     }
 }
 
@@ -568,6 +835,8 @@ struct NoteTextEditor: UIViewRepresentable {
     var linkedContent: (String) -> (text: String, path: String, isSelf: Bool)? = { _ in nil }
     /// 给另一篇笔记的某一行所在段落加块 ID（路径、行号、ID）
     var onAddBlockId: (String, Int, String) -> Void = { _, _, _ in }
+    /// ![[笔记#标题]] → （标题栏文字, 要显示的内容）；不是笔记返回 nil
+    var embedContent: (String) -> (title: String, markdown: String)? = { _ in nil }
     @AppStorage(ReadingFont.storageKey) private var readingFont: ReadingFont = .serif
     @Environment(\.dynamicTypeSize) private var dynamicType
 
@@ -652,6 +921,7 @@ struct NoteTextEditor: UIViewRepresentable {
         /// 网络图片下载完：重排
         func observeImages() {
             NotificationCenter.default.addObserver(self, selector: #selector(imageLoaded), name: EmbedImages.didLoad, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(imageLoaded), name: MermaidRenderer.didRender, object: nil)
         }
         @objc private func imageLoaded() { restyle() }
 
@@ -670,7 +940,7 @@ struct NoteTextEditor: UIViewRepresentable {
             let w = tv.textContainer.size.width - tv.textContainer.lineFragmentPadding * 2
             styler.width = w > 40 ? w : max(tv.bounds.width - 40, 280)
             styler.traits = tv.traitCollection
-            styler.apply(to: tv.textStorage, active: activeRange, exists: parent.exists, image: image)
+            styler.apply(to: tv.textStorage, active: activeRange, exists: parent.exists, image: image, embed: parent.embedContent)
             tv.layoutManager.invalidateGlyphs(forCharacterRange: NSRange(location: 0, length: ns.length), changeInLength: 0, actualCharacterRange: nil)
             tv.selectedRange = sel
             tv.typingAttributes = [.font: styler.font(), .foregroundColor: UIColor(Theme.ink)]
@@ -748,6 +1018,10 @@ struct NoteTextEditor: UIViewRepresentable {
                 return
             }
             guard !wasActive else { return }
+            if let name = tv.textStorage.attribute(.mdFootnote, at: ci, effectiveRange: nil) as? String {
+                showFootnote(name, in: tv)
+                return
+            }
             if let target = tv.textStorage.attribute(.mdLink, at: ci, effectiveRange: nil) as? String, !target.isEmpty {
                 tv.resignFirstResponder()
                 parent.onOpenLink(target)
@@ -755,6 +1029,28 @@ struct NoteTextEditor: UIViewRepresentable {
                 if let u = URL(string: url), u.scheme?.hasPrefix("http") == true { UIApplication.shared.open(u) }
                 else { tv.resignFirstResponder(); parent.onOpenLink(url.removingPercentEncoding ?? url) }
             }
+        }
+
+        /// 点脚注引用：弹出脚注内容
+        private func showFootnote(_ name: String, in tv: UITextView) {
+            let esc = NSRegularExpression.escapedPattern(for: name)
+            let re = try? NSRegularExpression(pattern: "^\\[\\^\(esc)\\]:[ \\t]*(.*)$", options: [.anchorsMatchLines])
+            let ns = tv.text as NSString
+            let m = re?.firstMatch(in: tv.text, range: NSRange(location: 0, length: ns.length))
+            let body = m.map { ns.substring(with: $0.range(at: 1)) } ?? "还没有写这条脚注。在文末加一行 [^\(name)]: 内容"
+            let alert = UIAlertController(title: "脚注 \(name)", message: body, preferredStyle: .alert)
+            if let m {
+                alert.addAction(UIAlertAction(title: "去编辑", style: .default) { [weak tv] _ in
+                    guard let tv else { return }
+                    tv.becomeFirstResponder()
+                    tv.selectedRange = NSRange(location: m.range.upperBound, length: 0)
+                    tv.scrollRangeToVisible(m.range)
+                })
+            }
+            alert.addAction(UIAlertAction(title: "好", style: .cancel))
+            var top = tv.window?.rootViewController
+            while let next = top?.presentedViewController { top = next }
+            top?.present(alert, animated: true)
         }
 
         // MARK: 跳转

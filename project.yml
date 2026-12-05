@@ -42,6 +42,11 @@ targets:
     platform: iOS
     sources:
       - path: Ardelva
+        excludes:
+          - "Resources/mermaid.min.js"
+      # 笔记 / 聊天里的 Mermaid 图（本地渲染，不联网）
+      - path: Ardelva/Resources/mermaid.min.js
+        buildPhase: resources
     dependencies:
       - target: ShareExtension
       - target: TranslateExtension

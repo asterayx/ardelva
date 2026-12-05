@@ -100,7 +100,8 @@ struct MDBlockView: View {
                 .padding(.top, level <= 2 ? style.size * 0.5 : style.size * 0.2)
                 .accessibilityAddTraits(.isHeader)
         case .code(let language, let code):
-            MDCodeBlockView(language: language, code: code, style: style)
+            if language == "mermaid" { MermaidView(code: code, style: style) }
+            else { MDCodeBlockView(language: language, code: code, style: style) }
         case .math(let tex):
             MDMathBlockView(tex: tex, style: style)
         case .quote(let blocks):
@@ -170,6 +171,7 @@ final class MDInlineRenderer {
         var bold = false
         var italic = false
         var strike = false
+        var highlight = false
         var link: URL? = nil
     }
 
@@ -221,6 +223,9 @@ final class MDInlineRenderer {
             case .strikethrough(let children):
                 var t2 = t; t2.strike = true
                 walk(children, t2)
+            case .highlight(let children):
+                var t2 = t; t2.highlight = true
+                walk(children, t2)
             case .code(let s):
                 addCode(s, t)
             case .link(let children, let url):
@@ -245,6 +250,7 @@ final class MDInlineRenderer {
             a.strikethroughStyle = Text.LineStyle.single
             a.foregroundColor = Theme.secondaryInk
         }
+        if t.highlight { a.backgroundColor = Color(red: 1, green: 0.84, blue: 0).opacity(0.38) }
         if let url = t.link {
             a.link = url
             a.foregroundColor = Color.accentColor

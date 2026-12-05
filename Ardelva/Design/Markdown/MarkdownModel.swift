@@ -11,6 +11,8 @@ indirect enum MDInline: Hashable {
     case emphasis([MDInline])
     case strong([MDInline])
     case strikethrough([MDInline])
+    /// ==高亮==（笔记里写成 <mark>…</mark> 传进来）
+    case highlight([MDInline])
     case code(String)
     case link([MDInline], URL?)
     case image(alt: String, source: String)
@@ -136,10 +138,29 @@ enum MarkdownParser {
                 let tag = h.rawHTML.lowercased().replacingOccurrences(of: " ", with: "")
                 // <br> 换行；其他标签（<sup>、<span> 等）去掉标签本身，里面的文字是单独的节点，照常显示
                 if tag == "<br>" || tag == "<br/>" { out.append(.lineBreak) }
+                else if tag == "<mark>" { out.append(.text(markOpen)) }
+                else if tag == "</mark>" { out.append(.text(markClose)) }
             default:
                 out.append(.text(c.format()))
             }
         }
+        return groupMarks(out)
+    }
+
+    private static let markOpen = "\u{E001}", markClose = "\u{E002}"
+
+    /// <mark> … </mark> 之间的内容收成 .highlight
+    private static func groupMarks(_ list: [MDInline]) -> [MDInline] {
+        guard list.contains(.text(markOpen)) else { return list }
+        var out: [MDInline] = []
+        var inner: [MDInline]?
+        for x in list {
+            if x == .text(markOpen) { inner = [] }
+            else if x == .text(markClose) { if let i = inner { out.append(.highlight(i)) }; inner = nil }
+            else if inner != nil { inner!.append(x) }
+            else { out.append(x) }
+        }
+        if let i = inner { out += i }
         return out
     }
 
@@ -314,7 +335,7 @@ extension MDInline {
         switch self {
         case .text(let s), .code(let s): return s
         case .math(let s): return s
-        case .emphasis(let c), .strong(let c), .strikethrough(let c), .link(let c, _): return c.map(\.plainText).joined()
+        case .emphasis(let c), .strong(let c), .strikethrough(let c), .highlight(let c), .link(let c, _): return c.map(\.plainText).joined()
         case .image(let alt, _): return alt
         case .softBreak, .lineBreak: return "\n"
         }
