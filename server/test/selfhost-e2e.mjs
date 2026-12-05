@@ -257,7 +257,8 @@ async function main() {
     const again = (await api("GET", `/api/conversations/${conv1}`)).data;
     assert.match(again.messages.at(-1).text, /私有化/, "重启后对话仍在");
     assert.equal((await api("GET", "/api/config")).data.config.providers[0].name, "Mock", "重启后配置仍在");
-    assert.deepEqual((await api("GET", "/api/config")).data.secretKeys, [`provider.${pid}`], "重启后密钥仍在");
+    const keys = (await api("GET", "/api/config")).data.secretKeys;
+    assert.ok(keys.includes(`provider.${pid}`) && keys.some((k) => k.startsWith("mail.")), "重启后密钥仍在：" + JSON.stringify(keys));
     if (svgKey) {
       const blob = await fetch(`${BASE}/api/blobs/${svgKey.split("/").map(encodeURIComponent).join("/")}`, { headers: { authorization: `Bearer ${TOKEN}` } });
       assert.equal(blob.status, 200, "重启后文件仍在");
