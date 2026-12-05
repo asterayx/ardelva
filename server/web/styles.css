@@ -430,3 +430,21 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 @media (pointer: coarse) {
   input, textarea, select, .input, .textarea, .select, .composer textarea, .tr-input { font-size: 16px; }
 }
+
+/* 思考强度选择 */
+.effort { position: relative; }
+.effort-btn { display: inline-flex; align-items: center; gap: 5px; height: 32px; padding: 0 10px; border-radius: 16px; border: 1px solid transparent;
+  background: none; color: var(--ink-2); font-size: 13px; cursor: pointer; white-space: nowrap; }
+.effort-btn:hover { background: rgba(127, 120, 105, 0.1); color: var(--ink); }
+.effort-btn.on { color: var(--accent); background: var(--accent-soft); }
+.effort-btn svg:last-child { opacity: 0.6; }
+.effort-menu { position: absolute; bottom: calc(100% + 8px); left: 0; z-index: 30; width: 260px; padding: 6px; border-radius: 14px;
+  background: var(--card); border: 1px solid var(--hairline-strong); box-shadow: 0 10px 30px rgba(0, 0, 0, 0.16); }
+.effort-menu-title { font-size: 12px; color: var(--ink-3); padding: 6px 10px 4px; }
+.effort-item { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 0; border-radius: 9px; background: none;
+  color: var(--ink); text-align: left; cursor: pointer; }
+.effort-item:hover { background: rgba(127, 120, 105, 0.1); }
+.effort-item .t { flex: 1; display: grid; gap: 1px; }
+.effort-item b { font-weight: 500; font-size: 14px; }
+.effort-item small { font-size: 12px; color: var(--ink-3); }
+.effort-item .ck { color: var(--accent); }

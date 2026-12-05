@@ -287,10 +287,10 @@ export class Runner {
       const system = this.systemPrompt(convId, tools.length > 0);
       const attachments = await this.attachmentCache(history);
       // 思考强度：按触发这一轮的用户消息判断（插话后按插话的那条）；之后处理工具结果的各步沿用同一档
-      const effort = resolveEffort(provider, () => {
-        const u = this.lastUserMessage(convId);
-        return classifyEffort({ text: u?.text ?? "", attachments: u?.attachments, scheduled: u?.origin === "scheduled" });
-      });
+      const trig = this.lastUserMessage(convId);
+      const effort = resolveEffort(provider,
+        () => classifyEffort({ text: trig?.text ?? "", attachments: trig?.attachments, scheduled: trig?.origin === "scheduled" }),
+        trig?.effort);
 
       const placeholder = newMessage("assistant", { sourceFormat: provider.format });
       this.store.upsertMessage(convId, placeholder);

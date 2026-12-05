@@ -79,3 +79,14 @@ test("Anthropic 格式：output_config.effort", async () => {
   await new AnthropicClient(provider({ format: "anthropic", effort: "auto" }), "k").complete({ system: "", messages: msg, tools: [] });
   assert.deepEqual(bodies.map((b) => b.output_config), [{ effort: "medium" }, undefined]);
 });
+
+test("用户手动选的档位优先；服务商不支持思考强度时忽略", async () => {
+  const { effortSelectable } = await import("../src/llm/effort");
+  assert.equal(resolveEffort(provider({ model: "inkling-2-small" }), () => "low", "high"), "high");
+  assert.equal(resolveEffort(provider({ effort: "max" }), () => "low", "low"), "low", "固定档位的服务商也可以临时改");
+  assert.equal(resolveEffort(provider({}), () => "low", "high"), null, "非推理模型不传，免得 400");
+  assert.equal(resolveEffort(provider({ effort: "auto" }), () => "medium", "xhigh"), "medium", "只接受 low / medium / high");
+  assert.equal(resolveEffort(provider({ effort: "auto" }), () => "medium", null), "medium");
+  assert.equal(effortSelectable(provider({ model: "inkling-2-small" })), true);
+  assert.equal(effortSelectable(provider({})), false);
+});

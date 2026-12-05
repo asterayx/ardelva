@@ -5,6 +5,7 @@ import {
   MoreHorizontal, Pencil, Trash2, ShieldCheck, Smartphone,
 } from "lucide-react";
 import { MicButton, voiceStatus } from "./Voice";
+import { EffortPicker, effortLabel, useEffortChoice, useEffortSupported } from "./Effort";
 import { API, newID, saveBlob, type ChatMessage, type PendingCall, type RunRecord, type OutputFile, type Attachment } from "../lib/api";
 import { useStore } from "../lib/store";
 import { sync } from "../lib/sync";
@@ -30,11 +31,11 @@ export function ChatPage({ id, menu }: { id?: string; menu: ReactNode }) {
     useStore.getState().loadConversation(id).catch(() => setMissing(true));
   }, [id]);
 
-  const send = useCallback(async (text: string, attachments: Attachment[]) => {
+  const send = useCallback(async (text: string, attachments: Attachment[], effort: ChatMessage["effort"]) => {
     const convId = id ?? newID();
     const msg: ChatMessage = {
       id: newID(), role: "user", text, toolCalls: [], isError: false, isNote: false, createdAt: Date.now(),
-      attachments: attachments.length ? attachments : null,
+      attachments: attachments.length ? attachments : null, effort: effort ?? null,
     };
     const st = useStore.getState();
     if (!id) {
@@ -192,6 +193,7 @@ const MessageRow = memo(function MessageRow({ m, results, onImage }: { m: ChatMe
     return (
       <div className="msg-user">
         {m.origin === "scheduled" && <div className="msg-label"><AlarmClock size={12} />定时任务</div>}
+        {effortLabel(m.effort) && <div className="msg-label">{effortLabel(m.effort)}</div>}
         {images.length > 0 && <div className="thumbs">{images.map((a) => <AuthImage key={a.id} k={a.fileKey!} className="thumb" alt={a.filename} onClick={onImage} />)}</div>}
         {others.length > 0 && <div className="files" style={{ justifyContent: "flex-end" }}>{others.map((a) => <AttachmentCard key={a.id} a={a} />)}</div>}
         {m.text && <div className="bubble">{m.text}</div>}
@@ -373,7 +375,9 @@ function ClientCallCard({ convId, p }: { convId: string; p: PendingCall }) {
 
 // MARK: 输入框
 
-function Composer({ running, onSend, onStop }: { running: boolean; onSend: (text: string, atts: Attachment[]) => Promise<void>; onStop: () => void }) {
+function Composer({ running, onSend, onStop }: { running: boolean; onSend: (text: string, atts: Attachment[], effort: ChatMessage["effort"]) => Promise<void>; onStop: () => void }) {
+  const [effort, setEffort] = useEffortChoice();
+  const effortOK = useEffortSupported();
   const [text, setText] = useState("");
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [drag, setDrag] = useState(false);
@@ -431,7 +435,7 @@ function Composer({ running, onSend, onStop }: { running: boolean; onSend: (text
     drafts.forEach((d) => d.previewURL && URL.revokeObjectURL(d.previewURL));
     setDrafts([]);
     setNotice(null);
-    await onSend(t, atts);
+    await onSend(t, atts, effortOK && effort !== "auto" ? effort : null);
   };
 
   const showStop = running && !canSend;
@@ -478,6 +482,7 @@ function Composer({ running, onSend, onStop }: { running: boolean; onSend: (text
         <div className="composer-bar">
           <button className="circle plain" onClick={() => file.current?.click()} aria-label="添加附件" title="添加图片或文件"><Plus size={19} /></button>
           <input ref={file} type="file" multiple hidden onChange={(e) => { add([...(e.target.files ?? [])]); e.target.value = ""; }} />
+          {effortOK && <EffortPicker value={effort} onChange={setEffort} />}
           <div className="spacer" />
           <MicButton onText={insertText} onError={setNotice} onState={setVoice} />
           {showStop

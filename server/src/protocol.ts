@@ -172,6 +172,8 @@ export interface ChatMessage {
   origin?: "scheduled" | null;
   /// 用户消息：从哪台设备发出（设备会话 id，服务端填写）。设备工具默认交给这台设备执行
   deviceId?: string | null;
+  /// 用户消息：用户手动指定的思考强度（输入框旁的选择）。不填 = 按问题自动（见 llm/effort.ts）
+  effort?: "low" | "medium" | "high" | null;
   /// 仅服务端使用：发送时附在这条用户消息前面的动态上下文（当时的时间、召回的记忆）。
   /// 固定保存在消息里，之后每次请求原样发送，保证请求前缀不变、模型服务的前缀缓存能命中
   contextBlock?: string | null;

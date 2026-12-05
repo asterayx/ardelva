@@ -138,6 +138,8 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 ```
 对话不存在时自动创建。已有任务在跑时返回 409。响应 `{ "ok": true }`，之后的进展都通过 WebSocket 推送（同时也可以轮询 `GET /api/conversations/:id`）。
 
+用户消息可以带 `effort`（`low` / `medium` / `high`）：用户手动选的思考强度，优先于服务器按问题的自动判断；不带或 null 表示自动。服务商不支持思考强度时忽略。
+
 ### `POST /api/conversations/:id/tool-results`
 ```json
 { "callId": "call_x", "text": "工具输出", "isError": false,

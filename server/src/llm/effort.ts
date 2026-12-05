@@ -2,7 +2,7 @@
 // 推理模型不指定时通常按 high 思考（Inkling 2 Small 默认就是 high），连「你好」也要想很久。
 // 服务商的 effort 设为 auto 时，每一轮按用户这条消息的内容挑一档：简单的 low、一般的 medium、复杂的 high。
 // 只用规则判断，不额外请求模型，不增加延迟。放在服务器上做，网页、iOS、定时任务都用同一套判断。
-import type { Attachment, Provider } from "../types";
+import type { Attachment, Provider } from "../protocol";
 
 export type EffortLevel = "low" | "medium" | "high";
 
@@ -66,8 +66,20 @@ export function autoEffort(p: Provider): boolean {
   return !p.effort && /inkling/i.test(p.model);
 }
 
-/// 一次请求实际使用的 effort：auto 时用 pick() 的结果，否则用服务商里固定的值（空表示不传）
-export function resolveEffort(p: Provider, pick: () => EffortLevel): string | null {
+export const EFFORT_LEVELS: readonly EffortLevel[] = ["low", "medium", "high"];
+
+/// 一次请求实际使用的 effort：
+/// - 用户在输入框旁手动选了档位（override）：服务商支持思考强度（自动或设了固定值）时以用户选的为准
+/// - 服务商是自动：用 pick() 的结果
+/// - 否则用服务商里固定的值（空表示不传）
+export function resolveEffort(p: Provider, pick: () => EffortLevel, override?: string | null): string | null {
+  const supported = autoEffort(p) || !!p.effort;
+  if (override && supported && (EFFORT_LEVELS as readonly string[]).includes(override)) return override;
   if (autoEffort(p)) return pick();
   return p.effort || null;
+}
+
+/// 客户端能否在输入框旁手动选档：服务商支持思考强度时才显示
+export function effortSelectable(p: Provider | undefined | null): boolean {
+  return !!p && (autoEffort(p) || !!p.effort);
 }

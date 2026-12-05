@@ -565,6 +565,7 @@ export class UserAgent extends DurableObject<Env> {
             if (!body.message) return fail("缺少 message");
             const msg: ChatMessage = { ...newMessage("user"), ...body.message, role: "user", deviceId: sid && sid !== "legacy" ? sid : null };
             msg.id = (msg.id || crypto.randomUUID()).toUpperCase();
+            if (msg.effort && !["low", "medium", "high"].includes(msg.effort)) msg.effort = null;
             const r = this.runner.start(id, msg);
             return "error" in r ? fail(r.error, 409) : json(r);
           }
