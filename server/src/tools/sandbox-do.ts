@@ -14,6 +14,7 @@ const RUNS_DIR = `${WORKDIR}/.runs`;
 const STDOUT_BYTES = 64 * 1024;
 const STDERR_BYTES = 16 * 1024;
 const MAX_LIST = 500;
+const WRITE_CHUNK = 64 * 1024;
 
 /// exec 不继承 start() 的环境变量，每次都显式传
 const EXEC_ENV: Record<string, string> = {
@@ -57,7 +58,16 @@ export class Sandbox extends DurableObject<Env> implements SandboxHandle {
     // 上级目录不存在时先建好（附件处理用 /workspace/.att/<任务>/ 这样的临时目录）
     const dir = p.slice(0, p.lastIndexOf("/"));
     if (dir && dir !== WORKDIR) await files.mkdir(dir, { recursive: true });
-    await files.writeFile(p, data);
+    // 分块写入：整块数据一次塞进 stdin 时，本机（wrangler dev / 私有化部署）的容器在几 MB 的文件上会卡住
+    let off = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(c) {
+        if (off >= data.byteLength) { c.close(); return; }
+        c.enqueue(data.slice(off, off + WRITE_CHUNK));
+        off += WRITE_CHUNK;
+      },
+    });
+    await files.writeFile(p, stream);
   }
 
   async readFile(path: string): Promise<Uint8Array> {

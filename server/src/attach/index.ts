@@ -275,6 +275,12 @@ json.dump({"image": path, "text": text}, open(f"{job['dir']}/result.json", "w"),
 
 interface SandboxJob { dir: string; src: string; side: number; lang: string; pages?: number[] }
 
+function withTimeout<T>(p: Promise<T>, ms: number, msg: string): Promise<T> {
+  let t: ReturnType<typeof setTimeout> | null = null;
+  return Promise.race([p, new Promise<never>((_, bad) => { t = setTimeout(() => bad(new Error(msg)), ms); })])
+    .finally(() => { if (t) clearTimeout(t); });
+}
+
 /// 在沙盒里运行一段处理脚本，返回 result.json；没有沙盒或失败时返回 null
 async function inSandbox<T>(deps: AttachmentDeps, data: Uint8Array, srcName: string, script: string, extra: Partial<SandboxJob>, timeoutSec: number):
   Promise<{ result: T; box: SandboxHandle; cleanup(): Promise<void> } | null> {
@@ -287,8 +293,9 @@ async function inSandbox<T>(deps: AttachmentDeps, data: Uint8Array, srcName: str
   try {
     stat.cold = (await box.prepare()) ?? undefined;
     stat.prepMs = Date.now() - stat.start;
-    await box.writeFile(job.src, data);
-    await box.writeFile(`${dir}/job.json`, new TextEncoder().encode(JSON.stringify(job)));
+    // 写文件卡住时不要拖住整个上传请求
+    await withTimeout(box.writeFile(job.src, data), 60_000, "写入沙盒超时");
+    await withTimeout(box.writeFile(`${dir}/job.json`, new TextEncoder().encode(JSON.stringify(job))), 20_000, "写入沙盒超时");
     const code = `import os\nos.environ["JOB"] = ${JSON.stringify(`${dir}/job.json`)}\n${script}`;
     const r = await box.runPython(runId, code, timeoutSec);
     stat.status = r.timedOut ? 504 : r.exitCode === 0 ? 200 : 500;
