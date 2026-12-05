@@ -1,7 +1,7 @@
 import SwiftUI
 
 // 首页：对话式的今日手帐（和网页首页一致）。说的每句话都带上时间记进今天手帐的「随手记」（客气话不记），同时交给助理；
-// 对话挂在今天的手帐上，默认接着当天最近的对话；右上角「新话题」另起一个、「手帐」打开今天的手帐；过了零点换到新一天。
+// 对话挂在今天的手帐上，默认接着当天最近的对话；左上角「新话题」另起一个、「手帐」打开今天的手帐，右上角「＋」新建页面；过了零点换到新一天。
 
 struct HomeView: View {
     @Environment(AppStore.self) private var store
@@ -14,6 +14,7 @@ struct HomeView: View {
     @State private var convID = UUID()
     @State private var picked = false
     @State private var errorText: String?
+    @State private var newPage = false
 
     private var settings: NoteTemplates.Settings { NoteTemplates.settings(store.settings) }
 
@@ -36,6 +37,13 @@ struct HomeView: View {
                                 .accessibilityLabel("打开今天的手帐")
                         }
                     }
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { newPage = true } label: { Image(systemName: "plus") }
+                            .accessibilityLabel("新建页面")
+                    }
+                }
+                .sheet(isPresented: $newPage) {
+                    NewPageSheet(parent: nil, initialFolder: "", onDaily: openToday, onCreated: openJournal)
                 }
                 .safeAreaInset(edge: .top) {
                     if let errorText {
@@ -80,6 +88,15 @@ struct HomeView: View {
     private func newTopic() {
         picked = true
         convID = UUID()
+    }
+
+    /// 新建框里选了「今日手帐」
+    private func openToday() {
+        Task {
+            guard let n = try? await notes.today(settings) else { return }
+            note = n
+            openJournal(n.path)
+        }
     }
 
     private func openJournal(_ path: String) {

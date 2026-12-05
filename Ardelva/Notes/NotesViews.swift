@@ -145,10 +145,6 @@ struct NotesFolderView: View {
                     .keyboardShortcut("o", modifiers: .command)
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button { openDaily() } label: { Image(systemName: "calendar") }
-                    .accessibilityLabel("今天的日记")
-            }
-            ToolbarItem(placement: .topBarTrailing) {
                 Button { path.append(.todos) } label: { Image(systemName: "checklist") }
                     .accessibilityLabel("待办")
             }
@@ -160,8 +156,7 @@ struct NotesFolderView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button("新建笔记", systemImage: "square.and.pencil") { newNote() }
-                    Button("新建页面…（选类型）", systemImage: "doc.badge.plus") { pickTemplate = true }
+                    Button("新建页面…", systemImage: "doc.badge.plus") { pickTemplate = true }
                     Button("新建文件夹", systemImage: "folder.badge.plus") { prompt = NamePrompt(kind: .folder) }
                     Divider()
                     Button("浏览标签", systemImage: "number") { path.append(.tags(nil)) }
@@ -194,7 +189,7 @@ struct NotesFolderView: View {
             QuickOpenSheet { p in showQuickOpen = false; path.append(.note(p)) }
         }
         .sheet(isPresented: $pickTemplate) {
-            NewPageSheet(parent: nil, initialFolder: folder) { p in path.append(.note(p)) }
+            NewPageSheet(parent: nil, initialFolder: folder, onDaily: openDaily) { p in path.append(.note(p)) }
         }
         .sheet(isPresented: $showSettings) { NoteSettingsSheet() }
         .sheet(isPresented: $showTrash) { NoteTrashSheet(onOpen: { p in path.append(.note(p)) }) }
@@ -242,13 +237,6 @@ struct NotesFolderView: View {
             let r = try notes.openDaily(NoteTemplates.settings(store.settings))
             if let c = r.cursor { notes.pendingCursor[r.path] = c }
             self.open(r.path)
-        }
-    }
-
-    private func newNote() {
-        act {
-            let p = try notes.create(in: folder, title: "未命名")
-            open(p)
         }
     }
 

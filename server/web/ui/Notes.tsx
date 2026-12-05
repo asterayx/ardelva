@@ -24,6 +24,7 @@ import { TrashModal } from "./notes/Trash";
 import { usePagesSync } from "../lib/pages";
 import { useAgentRequest } from "../lib/agentRequest";
 import { NewPageDialog, type NewPageInit } from "./notes/NewPage";
+import { useNewPageRequest } from "../lib/newPage";
 import { parentKey, parentTarget, withParent, type PageEntry } from "../../src/notes/pages";
 import { linkKey } from "../../src/notes/paths";
 import {
@@ -184,6 +185,13 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   }, []);
 
   useEffect(() => { void useNotes.getState().refresh(); }, []);
+  // 侧栏「＋ 新建」或 ⌥N 发来的请求
+  const newRequest = useNewPageRequest((s) => s.pending);
+  useEffect(() => {
+    if (!newRequest) return;
+    useNewPageRequest.getState().take();
+    setNewPage({ name: "", dir: note ? parentDir(note.path) : "" });
+  }, [newRequest]);
   // 第一次用时放进默认模板（服务器记着只放一次）
   useEffect(() => {
     if (!loaded || sessionStorage.getItem("ardelva.notes.seeded")) return;
@@ -391,7 +399,6 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       </div>
       <div className="notes-actions">
         <button className="btn ghost sm" onClick={() => setNewPage({ name: "", dir: note ? parentDir(note.path) : "" })}><FilePlus size={15} />新建页面</button>
-        <button className="icon-btn" title="今日手帐" aria-label="今日手帐" onClick={() => void openDaily()}><CalendarDays size={16} /></button>
         <button className="icon-btn" title="新建文件夹" aria-label="新建文件夹" onClick={() => setDialog({ kind: "folder", dir: "", value: "" })}><FolderPlus size={16} /></button>
         <button className="icon-btn" title="回收站" aria-label="回收站" onClick={() => setShowTrash(true)}><Trash2 size={16} /></button>
       </div>
@@ -509,6 +516,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
         )}
       </div>
       {newPage && <NewPageDialog init={newPage} notes={notes} settings={nset} types={pagesIdx.types} onClose={() => setNewPage(null)}
+        onDaily={() => { setNewPage(null); void openDaily(); }}
         onCreate={(r) => act(async () => { await createNote(r.dir, r.name, r.template ? undefined : `# ${r.name}\n\n`, r.template, r.parent); setNewPage(null); })} />}
       {dialog && (
         <Modal title={dialog.kind === "folder" ? "新建文件夹" : "重命名"} onClose={() => setDialog(null)} actions={<>

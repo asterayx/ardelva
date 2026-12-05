@@ -473,7 +473,8 @@ struct ChildPagesSheet: View {
     }
 }
 
-/// 新建页面：名字、模板（类型）、放在哪；从某篇点出来时可以写上「上级」
+/// 新建页面：上面一排类型卡片（今日手帐 / 各模板类型 / 空白页），下面是名字、放在哪；从某篇点出来时可以写上「上级」。
+/// 笔记页的「＋」、今天页的「＋」、子页面和缺失链接都用它（和网页的新建页面框一致）。
 struct NewPageSheet: View {
     /// 从哪篇点出来的（写进「上级」）；nil = 不设上级
     var parent: String?
@@ -481,6 +482,8 @@ struct NewPageSheet: View {
     var initialFolder: String
     /// 链接里写了文件夹：换模板时不改放在哪
     var lockFolder = false
+    /// 选了「今日手帐」卡片：打开（没有就新建）今天的手帐；nil = 不显示这张卡片
+    var onDaily: (() -> Void)? = nil
     var onCreated: (String) -> Void
     @Environment(NotesStore.self) private var notes
     @Environment(AppStore.self) private var store
@@ -497,17 +500,22 @@ struct NewPageSheet: View {
         let tpls = notes.templates(s)
         NavigationStack {
             Form {
+                Section("类型") {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 8)], spacing: 8) {
+                        if let onDaily {
+                            typeCard("今日手帐", icon: "calendar", on: false) { dismiss(); onDaily() }
+                        }
+                        ForEach(cards(tpls, s), id: \.path) { t in
+                            let n = Self.templateName(t.path, s)
+                            typeCard(n, icon: Self.icons[n] ?? "doc.text", on: template == t.path) { template = t.path }
+                        }
+                        typeCard("空白页", icon: "doc", on: template.isEmpty) { template = "" }
+                    }
+                    .padding(.vertical, 4)
+                }
                 Section("名字") {
                     TextField("页面名字", text: $name)
                     if exists(s) { Text("这个文件夹里已经有同名页面，会自动加上编号。").appFont(.caption).foregroundStyle(.orange) }
-                }
-                Section("类型 / 模板") {
-                    Picker("模板", selection: $template) {
-                        Text("空白").tag("")
-                        ForEach(tpls) { t in
-                            Text(String(t.path.dropFirst(s.templateFolder.count + 1)).replacingOccurrences(of: ".md", with: "")).tag(t.path)
-                        }
-                    }
                 }
                 Section {
                     TextField("（最外层）", text: $folder)
@@ -540,6 +548,39 @@ struct NewPageSheet: View {
                 DispatchQueue.main.async { folderTouched = lockFolder }
             }
         }
+    }
+
+    /// 常用的类型在前，其余模板按名字排在后面；日记模板由「今日手帐」卡片代表
+    private static let order = ["会议", "人", "组织", "项目", "文档", "博客"]
+    private static let icons = ["会议": "person.2", "人": "person", "组织": "building.2", "项目": "folder", "文档": "doc.text",
+                                "博客": "pencil.line", "回顾": "arrow.counterclockwise", "视图": "tablecells"]
+
+    static func templateName(_ path: String, _ s: NoteTemplates.Settings) -> String {
+        String(path.dropFirst(s.templateFolder.count + 1)).replacingOccurrences(of: ".md", with: "")
+    }
+
+    private func cards(_ tpls: [NotesStore.Item], _ s: NoteTemplates.Settings) -> [NotesStore.Item] {
+        let daily = NotePaths.key(NoteTemplates.templatePath(s, s.dailyTemplate))
+        func rank(_ t: NotesStore.Item) -> Int { Self.order.firstIndex(of: Self.templateName(t.path, s)) ?? Self.order.count }
+        return tpls.filter { NotePaths.key($0.path) != daily }.sorted {
+            rank($0) != rank($1) ? rank($0) < rank($1) : Self.templateName($0.path, s) < Self.templateName($1.path, s)
+        }
+    }
+
+    private func typeCard(_ label: String, icon: String, on: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            VStack(spacing: 5) {
+                Image(systemName: icon).font(.system(size: 18, weight: .light))
+                Text(label).appFont(.caption).lineLimit(1)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 10)
+            .foregroundStyle(on ? Color.accentColor : Theme.secondaryInk)
+            .background(on ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
+            .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(on ? Color.accentColor : Theme.secondaryInk.opacity(0.25), lineWidth: on ? 1 : 0.5))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 
     private func exists(_ s: NoteTemplates.Settings) -> Bool {

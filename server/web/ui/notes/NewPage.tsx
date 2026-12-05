@@ -1,7 +1,8 @@
-// 新建页面：标题、模板（类型）、放在哪个文件夹、上级。
+// 新建页面：上面一排类型卡片（今日手帐 / 各模板类型 / 空白页），下面是标题、放在哪个文件夹、上级。
+// 侧栏「＋ 新建」、⌥N、笔记页「新建页面」、页面树和缺失链接都打开这个框。
 // 父子关系由「上级」属性（本地链接）表示，和文件放在哪个文件夹无关；位置默认：链接里写的路径 > 模板类型的默认文件夹 > 当前页面所在的文件夹。
 import { useMemo, useState } from "react";
-import { CornerLeftUp, X } from "lucide-react";
+import { Building2, CalendarDays, CornerLeftUp, File, FileText, FolderKanban, LayoutTemplate, PenLine, RotateCcw, Table2, UserRound, Users, X, type LucideIcon } from "lucide-react";
 import { baseName, parentDir, type NoteMeta } from "../../lib/notes";
 import { linkKey } from "../../../src/notes/paths";
 import type { NoteSettings } from "../../../src/notes/template";
@@ -21,15 +22,27 @@ export interface NewPageInit {
 
 export interface NewPageResult { dir: string; name: string; template?: NoteMeta; parent?: string }
 
-export function NewPageDialog({ init, notes, settings, types, onCreate, onClose }: {
+/// 卡片顺序：常用的类型在前，其余模板按名字排在后面
+const ORDER = ["会议", "人", "组织", "项目", "文档", "博客"];
+const ICONS: Record<string, LucideIcon> = { 会议: Users, 人: UserRound, 组织: Building2, 项目: FolderKanban, 文档: FileText, 博客: PenLine, 回顾: RotateCcw, 视图: Table2 };
+
+export function NewPageDialog({ init, notes, settings, types, onCreate, onClose, onDaily }: {
   init: NewPageInit;
   notes: NoteMeta[];
   settings: NoteSettings;
   types: PageType[];
   onCreate: (r: NewPageResult) => Promise<void>;
   onClose: () => void;
+  /// 选了「今日手帐」：打开（没有就新建）今天的手帐
+  onDaily?: () => void;
 }) {
-  const templates = useMemo(() => templatesIn(notes, settings), [notes, settings]);
+  const dailyTpl = `${settings.templateFolder}/${settings.dailyTemplate}.md`.toLowerCase();
+  const tplName = (t: NoteMeta) => t.path.slice(settings.templateFolder.length + 1).replace(/\.md$/i, "");
+  const templates = useMemo(() => {
+    const rank = (t: NoteMeta) => { const i = ORDER.indexOf(tplName(t)); return i < 0 ? ORDER.length : i; };
+    return templatesIn(notes, settings).filter((t) => t.path.toLowerCase() !== dailyTpl)
+      .sort((a, b) => rank(a) - rank(b) || tplName(a).localeCompare(tplName(b), "zh-CN"));
+  }, [notes, settings, dailyTpl]);
   const typeOfTpl = (t: NoteMeta | undefined) => (t ? types.find((x) => x.template?.toLowerCase() === t.path.toLowerCase()) : undefined);
   // 链接里的文件夹正好是某个类型的默认文件夹：预先选好那个类型的模板
   const preset = useMemo(() => {
@@ -76,17 +89,18 @@ export function NewPageDialog({ init, notes, settings, types, onCreate, onClose 
       <button className="btn primary" disabled={!name.trim() || busy} onClick={() => void submit()}>新建</button>
     </>}>
       <div className="newpage">
+        <div className="newpage-types" role="radiogroup" aria-label="类型">
+          {onDaily && <button className="newpage-type" onClick={onDaily} title="打开今天的手帐（没有就按日记模板新建）"><CalendarDays size={18} strokeWidth={1.6} />今日手帐</button>}
+          {templates.map((t) => {
+            const n = tplName(t); const Icon = ICONS[n] ?? LayoutTemplate; const ty = typeOfTpl(t);
+            return <button key={t.id} role="radio" aria-checked={tplId === t.id} className={`newpage-type ${tplId === t.id ? "on" : ""}`} onClick={() => pick(t.id)}
+              title={ty?.folder ? `默认放在「${ty.folder}」` : undefined}><Icon size={18} strokeWidth={1.6} />{n}</button>;
+          })}
+          <button role="radio" aria-checked={!tplId} className={`newpage-type ${!tplId ? "on" : ""}`} onClick={() => pick("")}><File size={18} strokeWidth={1.6} />空白页</button>
+        </div>
         <input className="input" autoFocus value={name} placeholder="标题" onChange={(e) => setName(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void submit(); }} />
         {same.length > 0 && <p className="newpage-warn">已经有同名页面「{same[0].path.replace(/\.md$/i, "")}」{same.length > 1 ? ` 等 ${same.length} 篇` : ""}。[[{name.trim()}]] 会优先指向离得近的那篇，换个名字更稳妥。</p>}
-        {templates.length > 0 && (
-          <label>类型 / 模板
-            <select className="input" value={tplId} onChange={(e) => pick(e.target.value)}>
-              <option value="">空白</option>
-              {templates.map((t) => { const ty = typeOfTpl(t); return <option key={t.id} value={t.id}>{t.path.slice(settings.templateFolder.length + 1).replace(/\.md$/i, "")}{ty?.type ? `（${ty.type}）` : ""}</option>; })}
-            </select>
-          </label>
-        )}
         <label>放在
           <input className="input" list="newpage-folders" value={folder} placeholder="（最外层）" onChange={(e) => { setFolder(e.target.value); setTouched(true); }}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void submit(); }} />
