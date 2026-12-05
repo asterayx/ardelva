@@ -5,7 +5,7 @@ import { API } from "../../lib/api";
 import { NotesAPI, baseName, type NoteMeta } from "../../lib/notes";
 import { Modal, errorText } from "../common";
 import {
-  DEFAULT_DAILY_FOLDER, DEFAULT_DAILY_FORMAT, DEFAULT_DAILY_TEMPLATE, DEFAULT_TEMPLATE_FOLDER,
+  DEFAULT_DAILY_FOLDER, DEFAULT_DAILY_FORMAT, DEFAULT_DAILY_TEMPLATE, DEFAULT_MEETING_FOLDER, DEFAULT_TEMPLATE_FOLDER,
   dailyPath, formatDate, insertTemplate, noteSettings, nowParts, renderTemplate, type NoteSettings,
 } from "../../../src/notes/template";
 
@@ -26,11 +26,13 @@ export function useNoteSettings(): [NoteSettings, (patch: Partial<NoteSettings>)
     return () => { listeners.delete(setS); };
   }, []);
   const save = async (patch: Partial<NoteSettings>) => {
-    const p: Record<string, string> = {};
+    const p: Record<string, string | number> = {};
     if (patch.templateFolder !== undefined) p.notesTemplateFolder = patch.templateFolder;
     if (patch.dailyFolder !== undefined) p.notesDailyFolder = patch.dailyFolder;
     if (patch.dailyFormat !== undefined) p.notesDailyFormat = patch.dailyFormat;
     if (patch.dailyTemplate !== undefined) p.notesDailyTemplate = patch.dailyTemplate;
+    if (patch.meetingFolder !== undefined) p.notesMeetingFolder = patch.meetingFolder;
+    if (patch.audioRetention !== undefined) p.meetingAudioRetention = patch.audioRetention;
     const r = await API.configOps([{ op: "settings", patch: p }]);
     cached = noteSettings(r.config.settings);
     listeners.forEach((f) => f(cached!));
@@ -116,7 +118,17 @@ export function NoteSettingsModal({ onClose }: { onClose: () => void }) {
         <label>日记文件夹<input className="input" value={form.dailyFolder} placeholder={`${DEFAULT_DAILY_FOLDER}（留空放在最外层）`} onChange={(e) => setForm({ ...form, dailyFolder: e.target.value })} /></label>
         <label>日记文件名格式<input className="input" value={form.dailyFormat} placeholder={DEFAULT_DAILY_FORMAT} onChange={(e) => setForm({ ...form, dailyFormat: e.target.value })} /></label>
         <label>日记用的模板<input className="input" value={form.dailyTemplate} placeholder={DEFAULT_DAILY_TEMPLATE} onChange={(e) => setForm({ ...form, dailyTemplate: e.target.value })} /></label>
+        <label>会议笔记文件夹<input className="input" value={form.meetingFolder} placeholder={DEFAULT_MEETING_FOLDER} onChange={(e) => setForm({ ...form, meetingFolder: e.target.value })} /></label>
+        <label>会议录音保留
+          <select className="input" value={form.audioRetention} onChange={(e) => setForm({ ...form, audioRetention: Number(e.target.value) })}>
+            <option value={0}>转写完就删</option>
+            <option value={7}>保留 7 天</option>
+            <option value={30}>保留 30 天</option>
+            <option value={-1}>永久保留</option>
+          </select>
+        </label>
       </div>
+      <p className="page-sub">会议的转写稿放在「{form.meetingFolder || DEFAULT_MEETING_FOLDER}/转写」里。录音只用来转写，保留期过后自动删除；转写稿和笔记不受影响。</p>
       <p className="page-sub">今天的日记：{preview}</p>
       <p className="page-sub">格式里可以用 YYYY（年）MM / M（月）DD / D（日）dddd（星期六）ddd（周六）WW（周数），方括号里的原样保留，例如 {formatDate("YYYY/[第]WW[周]", today())} 写成 YYYY/[第]WW[周]。用斜杠可以按年、月分文件夹。</p>
     </Modal>

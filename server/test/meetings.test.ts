@@ -1,0 +1,236 @@
+// 会议笔记：转写稿格式、导入解析、时间引用链接、建会议（去重）、分段转写、重试、录音保留、整理笔记
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { NotesService } from "../src/notes/index";
+import { MeetingService, type MeetingDeps } from "../src/meetings/index";
+import {
+  clock, insertLines, linkCitations, originalCallout, parseEntries, parseImport, shortClock, splitMeetingNote,
+} from "../src/meetings/transcript";
+import { noteSettings } from "../src/notes/template";
+import { fakeSql } from "./memory-helpers";
+
+test("时间格式", () => {
+  assert.equal(clock(192_000), "00:03:12");
+  assert.equal(shortClock(192_000), "03:12");
+  assert.equal(shortClock(3_792_000), "1:03:12");
+});
+
+test("转写稿：按时间插入，块 ID 不重复，用户改过的行不动", () => {
+  let md = "---\ntype: 会议转写\n---\n\n# 周会 · 转写\n\n> 说明\n";
+  md = insertLines(md, [{ ms: 60_000, speaker: "我", text: "第二段" }]);
+  md = insertLines(md, [{ ms: 0, speaker: "我", text: "第一段" }]);
+  md = insertLines(md, [{ ms: 60_000, speaker: "对方", text: "同一时间\n另一轨" }]);
+  md = md.replace("第二段", "第二段（我改过）");
+  md = insertLines(md, [{ ms: 120_000, speaker: null, text: "第三段" }]);
+  const e = parseEntries(md);
+  assert.deepEqual(e.map((x) => [x.ms, x.speaker, x.text, x.id]), [
+    [0, "我", "第一段", "t000000"],
+    [60_000, "我", "第二段（我改过）", "t000100"],
+    [60_000, "对方", "同一时间 另一轨", "t000100-2"],
+    [120_000, null, "第三段", "t000200"],
+  ]);
+  assert.ok(md.startsWith("---\ntype: 会议转写\n---\n\n# 周会 · 转写\n\n> 说明\n\n**[00:00:00] 我**：第一段 ^t000000\n\n**[00:01:00] 我**"));
+  assert.ok(!/\n{3,}/.test(md));
+});
+
+test("导入：WebVTT（说话人标签、连续合并）", () => {
+  const vtt = "WEBVTT\n\n1\n00:00:01.000 --> 00:00:04.000\n<v 张三>大家好</v>\n\n2\n00:00:04.500 --> 00:00:06.000\n<v 张三>开始吧\n\n3\n00:01:02.000 --> 00:01:05.000\n李四: 我先说进度\n";
+  assert.deepEqual(parseImport(vtt), [
+    { ms: 1000, speaker: "张三", text: "大家好 开始吧" },
+    { ms: 62_000, speaker: "李四", text: "我先说进度" },
+  ]);
+});
+
+test("导入：SRT", () => {
+  const srt = "1\n00:00:01,000 --> 00:00:03,000\nHello everyone\n\n2\n00:00:03,500 --> 00:00:05,000\nLet's start\n";
+  assert.deepEqual(parseImport(srt).map((l) => [l.ms, l.speaker, l.text]), [[1000, null, "Hello everyone"], [3000, null, "Let's start"]]);
+});
+
+test("导入：会议软件导出的文字", () => {
+  // 飞书 / 腾讯会议：说话人 时间，下一行是内容
+  assert.deepEqual(parseImport("张三 00:00:05\n大家好，今天说一下排期。\n\n李四(01:02:03)\n好的。\n"), [
+    { ms: 5000, speaker: "张三", text: "大家好，今天说一下排期。" },
+    { ms: 3_723_000, speaker: "李四", text: "好的。" },
+  ]);
+  // [时间] 说话人：内容
+  assert.deepEqual(parseImport("[00:01:23] 王五：我同意\n00:02:00 Alice: sounds good"), [
+    { ms: 83_000, speaker: "王五", text: "我同意" },
+    { ms: 120_000, speaker: "Alice", text: "sounds good" },
+  ]);
+  // 只有说话人
+  assert.deepEqual(parseImport("张三：第一句\n接着说\n李四：第二句"), [
+    { ms: null, speaker: "张三", text: "第一句 接着说" },
+    { ms: null, speaker: "李四", text: "第二句" },
+  ]);
+  // 什么都没有：一行一段
+  assert.deepEqual(parseImport("第一行。\n第二行。").map((l) => l.text), ["第一行。", "第二行。"]);
+});
+
+test("时间引用换成链接", () => {
+  const md = insertLines("# 转写\n", [{ ms: 0, speaker: "我", text: "a" }, { ms: 190_000, speaker: "对方", text: "b" }]);
+  const out = linkCitations("- 定了方案 [03:12]\n- [ ] 任务\n- 开头 [00:00:01]\n- 太远 [59:00]\n- [[已经是链接#^x|03:12]] [03:12](http://x)", "会议/转写/a", parseEntries(md));
+  assert.equal(out, "- 定了方案 [[会议/转写/a#^t000310|03:12]]\n- [ ] 任务\n- 开头 [[会议/转写/a#^t000000|00:01]]\n- 太远 [59:00]\n- [[已经是链接#^x|03:12]] [03:12](http://x)");
+});
+
+test("拆出「我的原始记录」", () => {
+  const md = `---\na: 1\n---\n\n# 周会\n\n整理后\n\n${originalCallout("- 要点\n\n- 第二条")}\n`;
+  const s = splitMeetingNote(md);
+  assert.equal(s.fm, "---\na: 1\n---\n");
+  assert.equal(s.body, "\n# 周会\n\n整理后");
+  assert.equal(s.original, "> [!note]- 我的原始记录\n> - 要点\n>\n> - 第二条");
+  assert.equal(splitMeetingNote("# x\n\n正文").original, null);
+});
+
+// MARK: 服务
+
+function fakeBucket() {
+  const m = new Map<string, Uint8Array>();
+  const bucket = {
+    put: async (k: string, data: Uint8Array) => { m.set(k, data); },
+    get: async (k: string) => { const v = m.get(k); return v ? { arrayBuffer: async () => v.buffer, body: new Blob([v as BlobPart]).stream() } : null; },
+    delete: async (k: string | string[]) => { for (const x of Array.isArray(k) ? k : [k]) m.delete(x); },
+  } as unknown as R2Bucket;
+  return { m, bucket };
+}
+
+function setup(over: Partial<MeetingDeps> = {}, settings: Record<string, unknown> = {}) {
+  const sql = fakeSql();
+  const b = fakeBucket();
+  const notes = new NotesService({
+    sql, bucket: b.bucket, blobPrefix: () => "u/U/notes/", changed: () => undefined, index: async () => undefined, unindex: () => undefined,
+    timeZone: () => "Asia/Shanghai", conversation: () => null,
+  });
+  notes.init();
+  const calls = { transcribe: [] as { hints: string[]; type: string }[], wake: [] as number[], prompts: [] as string[] };
+  let reply: (audio: Uint8Array) => string = (a) => new TextDecoder().decode(a);
+  const m = new MeetingService({
+    sql, bucket: b.bucket, blobPrefix: () => "u/U/meetings/", notes,
+    settings: () => noteSettings(settings), timeZone: () => "Asia/Shanghai",
+    transcribe: async (audio, type, hints) => { calls.transcribe.push({ hints, type }); return reply(audio); },
+    complete: async (system, user, emit) => { calls.prompts.push(user); emit({ delta: "x" }); return "## 结论\n\n- 用新方案 [00:31]\n\n## 待办\n\n- [ ] 张三：发邮件 📅 2026-12-08"; },
+    fileText: async () => "张三：docx 里的话",
+    wakeAt: (at) => { calls.wake.push(at); },
+    changed: () => undefined,
+    ...over,
+  });
+  m.init();
+  return { m, notes, b, calls, setReply: (f: typeof reply) => { reply = f; } };
+}
+
+const T0 = Date.UTC(2026, 11, 7, 2, 0); // 北京时间 12 月 7 日 10:00
+const enc = new TextEncoder();
+
+test("建会议：两篇笔记互相链接，同一日程只建一次", async () => {
+  const { m, notes } = setup();
+  const input = { eventKey: "cal:E1", title: "产品周会", start: T0, end: T0 + 3600_000, calendar: "工作", attendees: ["张三", "李四"], location: "3 楼" };
+  const a = await m.open(input, "网页");
+  assert.equal(a.created, true);
+  assert.equal(a.meeting.notePath, "会议/2026-12-07 产品周会.md");
+  assert.equal(a.meeting.transcriptPath, "会议/转写/2026-12-07 产品周会 · 转写.md");
+  const note = notes.read({ id: a.meeting.noteId }).content!;
+  assert.equal(note, '---\ntype: 会议\ndate: 2026-12-07\ntime: "10:00–11:00"\nevent: "产品周会"\ncalendar: "工作"\nlocation: "3 楼"\nattendees: [张三, 李四]\ntranscript: "[[会议/转写/2026-12-07 产品周会 · 转写]]"\ntags: [会议]\n---\n\n# 产品周会\n\n');
+  assert.match(notes.read({ id: a.meeting.transcriptId }).content!, /meeting: "\[\[会议\/2026-12-07 产品周会\]\]"/);
+  // 再点一次「记笔记」
+  const b = await m.open(input, "网页");
+  assert.equal(b.created, false);
+  assert.equal(b.meeting.id, a.meeting.id);
+  // 手机上同一场会（日程 ID 不同，但标题和时间一样）
+  const c = await m.open({ ...input, eventKey: "ek:X:1" }, "iPhone");
+  assert.equal(c.meeting.id, a.meeting.id);
+  // 没有日程的临时会议；文件夹可以设置
+  const d = await setup({}, { notesMeetingFolder: "工作/会议" }).m.open({ title: "", start: null }, null);
+  assert.match(d.meeting.notePath!, /^工作\/会议\/\d{4}-\d{2}-\d{2} 会议 \d{2}\.\d{2}\.md$/);
+});
+
+test("已有的笔记开会议记录：frontmatter 加上转写稿链接", async () => {
+  const { m, notes } = setup();
+  const n = await notes.saveMd({ path: "随手记.md", baseRev: 0, content: "# 讨论\n\n- 一点想法\n" }, null);
+  const r = await m.open({ noteId: n.note.id }, null);
+  assert.equal(r.meeting.noteId, n.note.id);
+  assert.equal(notes.read({ id: n.note.id }).content, '---\ntranscript: "[[会议/转写/' + r.meeting.transcriptPath!.split("/").pop()!.replace(".md", "") + ']]"\n---\n\n# 讨论\n\n- 一点想法\n');
+  assert.equal((await m.open({ noteId: n.note.id }, null)).meeting.id, r.meeting.id);
+});
+
+test("分段转写：按时间进转写稿，重传不重复，转写完删录音", async () => {
+  const { m, notes, b, calls } = setup();
+  const { meeting } = await m.open({ eventKey: "k", title: "周会", start: T0, attendees: ["张三"] }, null);
+  const up = (track: string, seq: number, offset: number, text: string) =>
+    m.addChunk(meeting.id, { session: "s1", track, seq, at: T0 + offset, start: T0, duration: 30_000 }, enc.encode(text), "audio/webm");
+  // 第二段先到
+  await up("me", 1, 30_000, "第二段");
+  await up("me", 0, 0, "第一段");
+  await up("others", 0, 1000, "对方说的");
+  assert.deepEqual(await up("me", 0, 0, "第一段"), { status: "pending" });
+  await m.pump();
+  assert.deepEqual(calls.transcribe[0], { hints: ["周会", "张三"], type: "audio/webm" });
+  assert.equal(calls.transcribe.length, 3);
+  const tr = notes.read({ id: meeting.transcriptId }).content!;
+  assert.deepEqual(parseEntries(tr).map((e) => `${clock(e.ms)} ${e.speaker} ${e.text}`), ["00:00:00 我 第一段", "00:00:01 对方 对方说的", "00:00:30 我 第二段"]);
+  assert.equal(b.m.size, 0);
+  assert.deepEqual(m.get(meeting.id).chunks, { pending: 0, done: 2, failed: 0, recordedMs: 60_000 });
+});
+
+test("转写失败：退避重试，五次后在转写稿里留一行", async () => {
+  let fail = true;
+  const { m, notes, calls } = setup({ transcribe: async () => { if (fail) throw new Error("服务挂了"); return "好了"; } });
+  const { meeting } = await m.open({ title: "会", start: T0 }, null);
+  await m.addChunk(meeting.id, { session: "s", track: "room", seq: 0, at: T0, start: T0, duration: 30_000 }, enc.encode("x"), "audio/mp4");
+  await m.pump();
+  assert.equal(m.get(meeting.id).chunks.pending, 1);
+  assert.ok(calls.wake.at(-1)! > Date.now() + 20_000);
+  assert.equal(m.nextDueAt(), calls.wake.at(-1));
+  // 到点重试，还失败
+  const sql = (m as unknown as { d: MeetingDeps }).d.sql;
+  for (let i = 0; i < 4; i++) { sql.exec("UPDATE meeting_chunks SET next_try = 0"); await m.pump(); }
+  assert.equal(m.get(meeting.id).chunks.failed, 1);
+  assert.match(notes.read({ id: meeting.transcriptId }).content!, /\*\*\[00:00:00\]\*\*：（这一段没能转写：服务挂了） \^t000000/);
+  fail = false;
+});
+
+test("录音保留：7 天后删除，永久不删", async () => {
+  for (const [days, left] of [[7, 0], [-1, 1]] as const) {
+    const { m, b } = setup({}, { meetingAudioRetention: days });
+    const { meeting } = await m.open({ title: "会", start: T0 }, null);
+    await m.addChunk(meeting.id, { session: "s", track: "room", seq: 0, at: T0, start: T0, duration: 1 }, enc.encode("话"), "audio/mp4");
+    await m.pump();
+    assert.equal(b.m.size, 1);
+    assert.equal(await m.cleanup(Date.now() + 6 * 86400_000), 0);
+    await m.cleanup(Date.now() + 8 * 86400_000);
+    assert.equal(b.m.size, left);
+  }
+});
+
+test("导入转写稿：粘贴文字和 docx", async () => {
+  const { m, notes } = setup();
+  const { meeting } = await m.open({ title: "会", start: T0 }, null);
+  assert.deepEqual(await m.importTranscript(meeting.id, { text: "[00:00:05] 张三：开始\n[00:00:31] 李四：用新方案" }), { lines: 2 });
+  await m.importTranscript(meeting.id, { data: new Uint8Array([1]), name: "a.docx" });
+  const e = parseEntries(notes.read({ id: meeting.transcriptId }).content!);
+  assert.deepEqual(e.map((x) => x.text), ["开始", "用新方案"]);
+  assert.match(notes.read({ id: meeting.transcriptId }).content!, /\*\*张三\*\*：docx 里的话\n$/);
+  await assert.rejects(m.importTranscript(meeting.id, { data: new Uint8Array([1]), name: "a.pdf" }), /支持 txt/);
+});
+
+test("整理笔记：保留原始记录，时间引用变成链接，再整理不重复原始记录", async () => {
+  const { m, notes, calls } = setup();
+  const { meeting } = await m.open({ eventKey: "k", title: "周会", start: T0 }, null);
+  await assert.rejects(m.enhance(meeting.id, () => undefined, new AbortController().signal), /都是空的/);
+  await m.importTranscript(meeting.id, { text: "[00:00:05] 张三：开始\n[00:00:31] 李四：用新方案" });
+  const n = notes.read({ id: meeting.noteId });
+  await notes.saveMd({ id: n.note.id, path: n.note.path, baseRev: n.note.rev, content: n.content + "- 新方案？\n" }, null);
+  const r1 = JSON.parse(await m.enhance(meeting.id, () => undefined, new AbortController().signal));
+  assert.match(calls.prompts[0], /<用户的笔记>\n- 新方案？\n<\/用户的笔记>/);
+  assert.match(calls.prompts[0], /\[00:05\] 张三：开始\n\[00:31\] 李四：用新方案/);
+  const tr = meeting.transcriptPath!.replace(/\.md$/, "");
+  assert.ok(r1.content.includes(`- 用新方案 [[${tr}#^t000031|00:31]]`));
+  assert.ok(r1.content.startsWith("---\ntype: 会议\n"));
+  assert.ok(r1.content.includes("\n\n# 周会\n\n## 结论"));
+  assert.ok(r1.content.endsWith("\n\n> [!note]- 我的原始记录\n> - 新方案？\n"));
+  assert.equal(r1.baseRev, n.note.rev + 1);
+  // 接受后再整理一次：模型看到的是还原成 [00:31] 的正文，原始记录不变
+  await notes.saveMd({ id: n.note.id, path: n.note.path, baseRev: r1.baseRev, content: r1.content }, null);
+  const r2 = JSON.parse(await m.enhance(meeting.id, () => undefined, new AbortController().signal));
+  assert.match(calls.prompts[1], /- 用新方案 \[00:31\]/);
+  assert.doesNotMatch(calls.prompts[1], /原始记录/);
+  assert.equal(r2.content.match(/我的原始记录/g).length, 1);
+});

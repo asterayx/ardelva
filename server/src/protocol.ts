@@ -90,6 +90,9 @@ export interface AppSettings {
   notesDailyFolder?: string | null;
   notesDailyFormat?: string | null;
   notesDailyTemplate?: string | null;
+  /// 会议笔记：文件夹（默认「会议」），录音保留天数（0 = 转写完就删（默认），7、30，-1 = 永久）
+  notesMeetingFolder?: string | null;
+  meetingAudioRetention?: number | null;
 }
 
 /// 客户端同步上来的全部配置（不含密钥）

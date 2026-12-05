@@ -5,7 +5,7 @@ import { useLocation } from "wouter";
 import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, Folder, FolderOpen, FolderPlus, History, Image as ImageIcon,
   Link2, MoreHorizontal, Paperclip, Pencil, Search, Trash2, Download, Bold, Italic, Heading, List, ListChecks, Hash, Brackets, X,
-  ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, CalendarPlus,
+  ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, CalendarPlus, NotebookPen,
 } from "lucide-react";
 import { NotesAPI, baseName, cachedRaw, normalizePath, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
 import { saveBlob } from "../lib/api";
@@ -13,6 +13,9 @@ import { Modal, TopBar, errorText, formatSize, formatTime, useConfirm } from "./
 import { NoteEditor, type EditorHandle, type SaveState } from "./notes/NoteEditor";
 import { AIEditPanel, type AIEditRequest } from "./notes/AIEdit";
 import { FeedModal, TodoPanel } from "./notes/Todos";
+import { AgendaPanel, MeetingBar, RecordingPill } from "./notes/Meeting";
+import { MeetingsAPI, meetingOfNote, useMeetings } from "../lib/meetings";
+import { useStore } from "../lib/store";
 import type { TaskItem } from "../lib/todo";
 import { CommandPalette, QuickSwitcher, touchRecent, type Command } from "./notes/Palette";
 import { Outline, type OutlineItem } from "./notes/Outline";
@@ -64,7 +67,15 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const [saveState, setSaveState] = useState<{ s: SaveState; msg?: string }>({ s: "saved" });
   const [dialog, setDialog] = useState<null | { kind: "new" | "folder" | "rename"; dir?: string; target?: NoteMeta | string; value: string; template?: string }>(null);
   const [nset] = useNoteSettings();
-  const [sideTab, setSideTab] = useState<"files" | "tags" | "todo">(() => (localStorage.getItem("ardelva.notesTab") as "files" | "tags" | "todo") ?? "files");
+  const [sideTab, setSideTab] = useState<"files" | "tags" | "todo" | "agenda">(() => (localStorage.getItem("ardelva.notesTab") as "files" | "tags" | "todo" | "agenda") ?? "files");
+  const meetings = useMeetings((s) => s.list);
+  const meetingsVersion = useStore((s) => s.meetingsVersion);
+  const notesSeq = useNotes((s) => s.seq);
+  // 会议列表：别的设备新建了会议、转写有进度时刷新
+  useEffect(() => {
+    const t = setTimeout(() => void useMeetings.getState().refresh(), 300);
+    return () => clearTimeout(t);
+  }, [meetingsVersion, notesSeq]);
   useEffect(() => { localStorage.setItem("ardelva.notesTab", sideTab); }, [sideTab]);
   const [showFeed, setShowFeed] = useState(false);
   const [tag, setTag] = useState<string | null>(null);
@@ -260,6 +271,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       { id: "daily", label: "打开今天的日记", icon: <CalendarDays size={15} />, run: () => void openDaily() },
       { id: "todo", label: "查看待办", icon: <ListTodo size={15} />, run: () => setSideTab("todo") },
       { id: "feed", label: "在日历里显示待办的到期日（订阅地址）", icon: <CalendarPlus size={15} />, run: () => setShowFeed(true) },
+      { id: "agenda", label: "查看日程（会议记笔记）", icon: <CalendarDays size={15} />, run: () => setSideTab("agenda") },
       { id: "tags", label: "浏览标签", icon: <Tags size={15} />, run: () => { setSideTab("tags"); setTag(null); } },
       { id: "settings", label: "笔记设置（模板、日记）", icon: <Settings2 size={15} />, run: () => setShowSettings(true) },
     ];
@@ -269,6 +281,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           { id: "outline", label: "显示 / 隐藏大纲", icon: <ListTree size={15} />, run: toggleOutline },
           { id: "ai", label: "AI 编辑（改选中的文字，或在光标处添加）", hint: "⌘J", icon: <Sparkles size={15} />, run: () => setTimeout(() => openAI(), 0) },
           { id: "due", label: "设置到期日（光标所在的待办）", icon: <CalendarClock size={15} />, run: () => setTimeout(() => { const b = document.querySelector<HTMLElement>(".format-bar .due-btn"); if (b) editor.current?.setDue(b); }, 0) },
+          ...(!meetingOfNote(meetings, note.id) ? [{ id: "meeting", label: "开始会议记录（录音、转写、整理笔记）", icon: <NotebookPen size={15} />, run: () => void act(() => MeetingsAPI.open({ noteId: note.id })) }] : []),
           { id: "template", label: "插入模板", icon: <LayoutTemplate size={15} />, run: () => setPicker(true) },
           { id: "props", label: "添加属性", icon: <Hash size={15} />, run: () => {
             const v = editor.current?.view;
@@ -304,11 +317,13 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
         <button className="icon-btn" title="今天的日记" aria-label="今天的日记" onClick={() => void openDaily()}><CalendarDays size={16} /></button>
         <button className="icon-btn" title="新建文件夹" aria-label="新建文件夹" onClick={() => setDialog({ kind: "folder", dir: "", value: "" })}><FolderPlus size={16} /></button>
       </div>
+      <RecordingPill />
       {!query && (
         <div className="notes-tabs">
           <button className={sideTab === "files" ? "active" : ""} onClick={() => setSideTab("files")}><Folder size={14} />文件</button>
           <button className={sideTab === "tags" ? "active" : ""} onClick={() => { setSideTab("tags"); }}><Tags size={14} />标签</button>
           <button className={sideTab === "todo" ? "active" : ""} onClick={() => { setSideTab("todo"); }}><ListTodo size={14} />待办</button>
+          <button className={sideTab === "agenda" ? "active" : ""} onClick={() => { setSideTab("agenda"); }}><CalendarDays size={14} />日程</button>
         </div>
       )}
       <div className="notes-tree" onDragOver={(e) => e.preventDefault()} onDrop={(e) => onDropTo(e, "", notes, move)}>
@@ -328,6 +343,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
               <span>{(n.tags ?? []).map((t) => `#${t}`).join(" ")}</span>
             </button>
           ))
+        ) : !query && sideTab === "agenda" ? (
+          <AgendaPanel activeId={id} />
         ) : !query && sideTab === "todo" ? (
           <TodoPanel onOpen={openTask} />
         ) : !query && sideTab === "tags" ? (
@@ -371,6 +388,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             <>
               <div className="notes-mobile-back"><button className="btn ghost sm" onClick={() => navigate("/notes")}><ChevronLeft size={15} />全部笔记</button></div>
               <FormatBar get={() => editor.current} onAI={() => openAI()} onTemplate={() => setPicker(true)} onAttach={() => pickFile(async (f) => { const n = await upload(f); if (n) editor.current?.insert(`${f.type.startsWith("image/") ? "!" : ""}[[${n}]]`); })} />
+              <MeetingBar key={note.id} note={note} editor={() => editor.current} onError={setError} />
               <div className="notes-body">
               <div className="notes-scroll">
                 <div className="notes-page">

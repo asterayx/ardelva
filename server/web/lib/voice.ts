@@ -64,6 +64,11 @@ export class Recorder {
 
 /// 录音 → 16 kHz 单声道 16 位 WAV
 export async function toWav(blob: Blob): Promise<Blob> {
+  return (await toWavWithLevel(blob)).wav;
+}
+
+/// 同上，另外给出最响的 50 毫秒的音量（均方根，0–1），用来跳过整段静音
+export async function toWavWithLevel(blob: Blob): Promise<{ wav: Blob; peak: number; seconds: number }> {
   const Ctx = window.AudioContext ?? (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
   const ctx = new Ctx();
   let decoded: AudioBuffer;
@@ -91,7 +96,15 @@ export async function toWav(blob: Blob): Promise<Blob> {
     const s = Math.max(-1, Math.min(1, pcm[i]));
     v.setInt16(44 + i * 2, s < 0 ? s * 0x8000 : s * 0x7fff, true);
   }
-  return new Blob([buf], { type: "audio/wav" });
+  let peak = 0;
+  const win = SAMPLE_RATE / 20;
+  for (let i = 0; i < pcm.length; i += win) {
+    let sum = 0;
+    const end = Math.min(pcm.length, i + win);
+    for (let j = i; j < end; j++) sum += pcm[j] * pcm[j];
+    peak = Math.max(peak, Math.sqrt(sum / Math.max(1, end - i)));
+  }
+  return { wav: new Blob([buf], { type: "audio/wav" }), peak, seconds: pcm.length / SAMPLE_RATE };
 }
 
 /// 识别一段录音，返回文字（服务器用账号设置里当前的语音识别服务和热词）

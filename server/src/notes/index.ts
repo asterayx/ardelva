@@ -632,7 +632,7 @@ export class NotesService {
     }
   }
 
-  private notify() { this.d.changed(this.seq()); }
+  notify() { this.d.changed(this.seq()); }
 
   // MARK: HTTP：/notes…
 

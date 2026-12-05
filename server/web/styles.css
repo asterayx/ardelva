@@ -903,3 +903,40 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .cal-q-row .tag { font-size: 11px; color: var(--ink-3); flex: none; }
 .cal-q-row .tag.warn { color: var(--warn); }
 .cal-q-row.declined .what { text-decoration: line-through; color: var(--ink-3); }
+
+/* 会议笔记 */
+.agenda-panel { padding: 0 6px 12px; }
+.agenda-adhoc { width: calc(100% - 4px); margin: 2px 2px 8px; justify-content: center; }
+.agenda-none { font-size: 12px; color: var(--ink-3); padding: 2px 8px 6px; }
+.agenda-row { display: flex; align-items: center; gap: 8px; padding: 6px 6px; border-radius: 8px; }
+.agenda-row:hover, .agenda-row.active { background: rgba(127, 120, 105, 0.08); }
+.agenda-row > i { width: 3px; align-self: stretch; border-radius: 2px; flex-shrink: 0; }
+.agenda-row.declined .agenda-title { color: var(--ink-3); text-decoration: line-through; }
+.agenda-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
+.agenda-title { font-size: 13.5px; color: var(--ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agenda-main small { font-size: 11.5px; color: var(--ink-3); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.agenda-row .btn { flex-shrink: 0; gap: 4px; }
+.meeting-bar { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px; padding: 6px 14px; border-bottom: 1px solid var(--hairline); font-size: 12.5px; background: var(--bg); }
+.meeting-bar.recording { background: rgba(194, 56, 47, 0.05); }
+.meeting-bar .btn { gap: 5px; }
+.meeting-bar .grow { flex: 1; }
+.meeting-bar .warn, .cal-meeting .warn { color: var(--warn); }
+.meeting-stat { display: inline-flex; align-items: center; gap: 4px; color: var(--ink-3); }
+.btn.danger-soft { background: var(--danger-soft); color: var(--danger); border-color: transparent; }
+.rec-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); animation: rec-blink 1.2s ease-in-out infinite; flex-shrink: 0; }
+@keyframes rec-blink { 50% { opacity: 0.3; } }
+.rec-time { font-variant-numeric: tabular-nums; font-weight: 600; color: var(--ink); }
+.rec-level { width: 60px; height: 5px; border-radius: 3px; background: var(--hairline); overflow: hidden; }
+.rec-level i { display: block; height: 100%; background: var(--ok); transition: width 0.1s; }
+.rec-start { position: relative; }
+.rec-menu { position: absolute; z-index: 30; top: calc(100% + 4px); left: 0; width: 320px; background: var(--card); border: 1px solid var(--hairline); border-radius: 10px; box-shadow: 0 8px 28px rgba(0, 0, 0, 0.14); padding: 4px; }
+.rec-menu button { display: flex; gap: 10px; align-items: flex-start; width: 100%; text-align: left; border: 0; background: none; padding: 8px 10px; border-radius: 8px; font: inherit; color: var(--ink); cursor: pointer; }
+.rec-menu button:hover { background: rgba(127, 120, 105, 0.1); }
+.rec-menu svg { margin-top: 2px; flex-shrink: 0; color: var(--accent); }
+.rec-menu span { display: flex; flex-direction: column; gap: 2px; }
+.rec-menu small { color: var(--ink-3); font-size: 11.5px; line-height: 1.4; }
+.rec-pill { display: flex; align-items: center; gap: 6px; margin: 0 8px 6px; padding: 5px 10px; border: 1px solid rgba(194, 56, 47, 0.25); border-radius: 8px; background: rgba(194, 56, 47, 0.06); font: inherit; font-size: 12px; color: var(--ink-2); cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.modal:has(.enhance-modal) { width: min(780px, 100%); }
+.enhance-diff { max-height: min(60vh, 560px); }
+.cal-meeting { display: flex; align-items: center; gap: 10px; color: var(--ink-2); font-size: 13px; }
+.cal-meeting a { color: var(--accent); }

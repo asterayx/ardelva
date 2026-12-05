@@ -13,11 +13,13 @@ import type { ClientToolSpec } from "./types";
 import { ApiLog, installApiTracking, withApiSink } from "./apilog";
 import type { ApprovalBody, DeviceInfo, HelloAck, SandboxStats, ToolResultBody } from "./protocol";
 import { AttachmentError, processAttachment } from "./attach";
-import { AssistError, ask, ndjsonStream, noteEdit, speak, transcribe, translate, type AssistDeps } from "./assist";
+import { AssistError, ask, complete, ndjsonStream, noteEdit, speak, transcribe, translate, type AssistDeps } from "./assist";
 import { defaultSandboxGetter } from "./tools/sandbox";
 import { pickDevice } from "./devicetools";
 import { noteSettings } from "./notes/template";
 import { NotesService } from "./notes";
+import { MeetingService } from "./meetings";
+import { officeToMarkdown } from "./attach/office";
 import { CalendarService } from "./calendar";
 
 installApiTracking();
@@ -36,6 +38,7 @@ export class UserAgent extends DurableObject<Env> {
   private runner: Runner;
   private tasks: TaskService;
   private notes: NotesService;
+  private meetings: MeetingService;
   private calendar: CalendarService;
   private userId = "";
   /// alarm 正在驱动任务时，用它唤醒去接手新任务
@@ -110,6 +113,23 @@ export class UserAgent extends DurableObject<Env> {
       },
     });
     this.notes.init();
+    this.meetings = new MeetingService({
+      sql: ctx.storage.sql,
+      bucket: env.FILES,
+      blobPrefix: () => `u/${this.userId}/meetings/`,
+      notes: this.notes,
+      settings: () => noteSettings(this.store.config().settings),
+      timeZone: () => this.timeZone(),
+      transcribe: (audio, type, hints, signal) => {
+        const deps = this.assistDeps();
+        return transcribe({ ...deps, speechHints: () => [...hints.filter(Boolean), ...deps.speechHints()] }, audio, type, null, signal);
+      },
+      complete: (system, user, emit, signal) => complete(this.assistDeps(), { system, user, label: "会议纪要", effort: "medium" }, emit, signal),
+      fileText: async (data) => (await officeToMarkdown(data, "docx")).out.markdown,
+      wakeAt: (at) => { this.ctx.waitUntil(this.wakeAt(at)); },
+      changed: (id) => this.emit({ type: "meeting_changed", meetingId: id }, false),
+    });
+    this.meetings.init();
     this.calendar = new CalendarService({
       sql: ctx.storage.sql,
       timeZone: () => this.timeZone(),
@@ -218,6 +238,13 @@ export class UserAgent extends DurableObject<Env> {
     this.ctx.waitUntil(this.ctx.storage.setAlarm(Date.now()));
   }
 
+  /// 让 alarm 不晚于 at（会议录音转写重试等）
+  private async wakeAt(at: number) {
+    if (this.pumping) return; // 跑完任务后会按 nextDueAt 重新安排
+    const cur = await this.ctx.storage.getAlarm();
+    if (cur == null || at < cur) await this.ctx.storage.setAlarm(Math.max(at, Date.now()));
+  }
+
   /// 定时任务时间变了：alarm 提前到下一个任务
   private async rescheduleAlarm() {
     if (this.pumping) { this.wake?.(); return; }
@@ -268,9 +295,11 @@ export class UserAgent extends DurableObject<Env> {
     } else {
       try { await this.memory.consolidateIfDue(); } catch (e) { console.error("consolidate", e); }
       try { await this.calendar.syncIfDue(); } catch (e) { console.error("calendar", e); }
+      try { await this.meetings.runDue(); } catch (e) { console.error("meetings", e); }
       const nextTask = this.store.nextTaskTime();
       const nextCal = this.calendar.nextSyncAt();
-      await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, Math.min(nextTask ?? Infinity, nextCal ?? Infinity, Date.now() + 3600_000)));
+      const nextMeeting = this.meetings.nextDueAt();
+      await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, Math.min(nextTask ?? Infinity, nextCal ?? Infinity, nextMeeting ?? Infinity, Date.now() + 3600_000)));
     }
   }
 
@@ -728,6 +757,10 @@ export class UserAgent extends DurableObject<Env> {
     if (path === "/speech-hints" && m === "GET") return json({ hints: this.memory.speechHints(100) });
 
     if (seg[0] === "calendar") return this.calendar.handleHTTP(req, seg[1] ?? "", url, this.ctx.id.toString());
+    if (seg[0] === "meetings") {
+      return this.meetings.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null,
+        (work) => ndjsonStream(req.signal, work), (p) => this.ctx.waitUntil(p));
+    }
     if (seg[0] === "notes") return this.notes.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null);
 
     if (seg[0] === "memory") return this.memory.handleHTTP(req, path.replace(/^\/memory/, ""));

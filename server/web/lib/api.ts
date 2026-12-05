@@ -68,7 +68,7 @@ export interface StreamHandlers {
 }
 
 /// NDJSON 流：每行 {"delta"} / {"progress":[已完成,总数]}，最后一行 {"done":true,"text"} 或 {"error"}
-async function ndjson(path: string, body: unknown, h: StreamHandlers): Promise<string> {
+export async function ndjson(path: string, body: unknown, h: StreamHandlers): Promise<string> {
   const headers = new Headers({ "content-type": "application/json" });
   auth.headers(headers);
   const res = await fetch(`/api${path}`, { method: "POST", headers, body: JSON.stringify(body), signal: h.signal });

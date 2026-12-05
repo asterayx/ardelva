@@ -1,4 +1,5 @@
 // 日历页：服务器同步的各个日历合在一起看（周 / 日），点空白处新建，点事件查看、修改、回复邀请；右上角齿轮进设置
+import { EventMeetingLinks } from "./notes/Meeting";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, Plus, RefreshCw, Settings2, Trash2, MapPin, Users, Repeat, Bot, ExternalLink } from "lucide-react";
 import {
@@ -324,6 +325,7 @@ function EventDialog({ value, setup, onClose, onDone }: {
           <div className="cal-when">{when}</div>
           <div className="cal-meta"><i style={{ background: colorOf(cal) }} />{cal?.name}{account ? ` · ${account.name}` : ""}</div>
           {ev.location && <div className="cal-meta"><MapPin size={14} />{ev.location}</div>}
+          <EventMeetingLinks event={ev} calendar={cal} />
           {ev.recurring && <div className="cal-meta"><Repeat size={14} />重复事件</div>}
           {ev.agent && <div className="cal-meta"><Bot size={14} />助理建的</div>}
           {ev.attendees.length > 0 && (

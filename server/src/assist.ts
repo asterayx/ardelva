@@ -173,6 +173,22 @@ export async function noteEdit(
   return JSON.stringify({ content: res.content, summary, failed: res.failed });
 }
 
+/// 一次简单的文字生成（会议纪要等）：流式输出，返回全文
+export async function complete(
+  deps: AssistDeps, req: { system: string; user: string; label: string; effort?: "low" | "medium" | "high"; providerId?: string },
+  emit: (e: StreamEvent) => void, signal: AbortSignal,
+): Promise<string> {
+  const p = providerFor(deps.config(), req.providerId);
+  const client = llmClient(p, await deps.secret(`provider.${p.id}`), req.label);
+  const r = await client.complete({
+    system: req.system, messages: [userMessage(req.user)], tools: [], signal,
+    effort: resolveEffort(p, () => req.effort ?? "medium"),
+    onDelta: (d) => { if (d.kind === "text") emit({ delta: d.text }); },
+  });
+  if (!r.text && r.notice) throw new AssistError(r.notice, 502);
+  return r.text;
+}
+
 async function attachmentCache(deps: AssistDeps, atts: Attachment[]): Promise<AttachmentCache> {
   const text = new Map<string, string>();
   const b64 = new Map<string, string>();

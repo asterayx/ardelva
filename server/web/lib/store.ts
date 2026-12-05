@@ -13,6 +13,8 @@ interface State {
   memoryVersion: number;
   tasksVersion: number;
   calendarVersion: number;
+  /// 会议转写进度变了（meeting_changed）
+  meetingsVersion: number;
   configVersion: number;
   /// 已经在这台设备上处理过的 callId（避免重复提交）
   handled: Record<string, true>;
@@ -53,6 +55,7 @@ export const useStore = create<State>((set, get) => ({
   memoryVersion: 0,
   tasksVersion: 0,
   calendarVersion: 0,
+  meetingsVersion: 0,
   configVersion: 0,
   handled: {},
 

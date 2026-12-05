@@ -1,0 +1,270 @@
+// 会议笔记用到的纯函数：转写稿的行格式、按时间插入、导入的转写文件解析、整理笔记时把 [03:12] 换成指向转写稿的链接。
+// 转写稿每段一行（段之间空一行，各自是一个段落，可以用块 ID 引用）：
+//   **[00:03:12] 我**：这一段说的话 ^t000312
+// 时间是从这场会议第一次开始录音算起的偏移；导入的转写稿用它自己的时间。
+
+import { splitFrontmatterBlock } from "../notes/properties";
+
+export interface TranscriptLine {
+  /// 从会议开始算起的毫秒；没有时间为 null
+  ms: number | null;
+  speaker: string | null;
+  text: string;
+}
+
+export interface TranscriptEntry {
+  ms: number;
+  id: string | null;
+  line: number;
+  speaker: string | null;
+  text: string;
+}
+
+const pad = (n: number) => String(n).padStart(2, "0");
+
+/// 00:03:12
+export function clock(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`;
+}
+
+/// 03:12；一小时以上 1:03:12
+export function shortClock(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const h = Math.floor(s / 3600);
+  return h ? `${h}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}` : `${pad(Math.floor(s / 60))}:${pad(s % 60)}`;
+}
+
+export const blockIdFor = (ms: number) => `t${clock(ms).replace(/:/g, "")}`;
+
+const ENTRY = /^\*\*\[(\d+):(\d{2}):(\d{2})\](?:[ \t]+([^*\n]*?))?\*\*[:：]?[ \t]*(.*?)(?:[ \t]+\^([A-Za-z0-9-]+))?[ \t]*$/;
+const PLAIN = /^\*\*([^*\n\[]+?)\*\*[:：][ \t]*(.*)$/;
+
+/// 转写稿里带时间的行
+export function parseEntries(md: string): TranscriptEntry[] {
+  const out: TranscriptEntry[] = [];
+  md.split("\n").forEach((raw, i) => {
+    const m = ENTRY.exec(raw);
+    if (!m) return;
+    out.push({ ms: ((+m[1]) * 3600 + (+m[2]) * 60 + (+m[3])) * 1000, id: m[6] ?? null, line: i, speaker: m[4]?.trim() || null, text: m[5] });
+  });
+  return out;
+}
+
+/// 一行转写稿；id 为空时不带块 ID
+export function formatLine(l: TranscriptLine, id: string | null): string {
+  const text = l.text.replace(/\s*\n\s*/g, " ").trim();
+  if (l.ms == null) return l.speaker ? `**${l.speaker}**：${text}` : text;
+  return `**[${clock(l.ms)}]${l.speaker ? ` ${l.speaker}` : ""}**：${text}${id ? ` ^${id}` : ""}`;
+}
+
+/// 把几行按时间插进转写稿：放在时间不晚于它的最后一行后面（录音分段可能乱序到达；用户改过的地方不动）。
+/// 没有时间的行接在最后
+export function insertLines(md: string, add: TranscriptLine[]): string {
+  const used = new Set(parseEntries(md).map((e) => e.id).filter(Boolean) as string[]);
+  const lines = md.replace(/\s+$/, "").split("\n");
+  for (const l of add) {
+    if (!l.text.trim()) continue;
+    let id: string | null = null;
+    if (l.ms != null) {
+      const base = blockIdFor(l.ms);
+      id = base;
+      for (let i = 2; used.has(id); i++) id = `${base}-${i}`;
+      used.add(id);
+    }
+    const text = formatLine(l, id);
+    const entries = l.ms != null ? parseEntries(lines.join("\n")) : [];
+    const after = entries.filter((e) => e.ms <= l.ms!).pop();
+    if (after) {
+      // 跳过紧跟在这一行后面、属于同一段的续行
+      let j = after.line + 1;
+      while (j < lines.length && lines[j].trim() && !ENTRY.test(lines[j])) j++;
+      lines.splice(j, 0, "", text);
+    } else if (entries.length) lines.splice(entries[0].line, 0, text, "");
+    else lines.push("", text);
+  }
+  return lines.join("\n").replace(/\n{3,}/g, "\n\n") + "\n";
+}
+
+// MARK: 导入
+
+const TS = String.raw`(?:(\d{1,2}):)?(\d{1,2}):(\d{2})(?:[.,]\d{1,3})?`;
+const toMs = (h: string | undefined, m: string, s: string) => ((+(h ?? 0)) * 3600 + (+m) * 60 + (+s)) * 1000;
+
+/// 导入的转写：WebVTT、SRT，或者各家会议软件导出的文字（飞书、腾讯会议、Zoom、Teams 常见的几种写法）
+export function parseImport(input: string): TranscriptLine[] {
+  const text = input.replace(/^﻿/, "").replace(/\r\n?/g, "\n");
+  const cue = new RegExp(String.raw`^${TS}\s*-->\s*${TS}`);
+  if (/^WEBVTT/.test(text) || /^\d+\n\d{1,2}:\d{2}:\d{2}[,.]\d{3}\s*-->/m.test(text)) return parseCues(text, cue);
+  return parseText(text);
+}
+
+function parseCues(text: string, cue: RegExp): TranscriptLine[] {
+  const out: TranscriptLine[] = [];
+  for (const block of text.split(/\n{2,}/)) {
+    const lines = block.split("\n").map((l) => l.trim()).filter(Boolean);
+    const i = lines.findIndex((l) => cue.test(l));
+    if (i < 0) continue;
+    const m = cue.exec(lines[i])!;
+    const ms = toMs(m[1], m[2], m[3]);
+    let speaker: string | null = null;
+    const body = lines.slice(i + 1).map((l) => {
+      const v = /^<v(?:\.[^ >]*)?\s+([^>]+)>(.*)$/.exec(l);
+      if (v) { speaker = v[1].trim(); l = v[2]; }
+      return l.replace(/<\/?[^>]+>/g, "");
+    }).join(" ").trim();
+    if (!body) continue;
+    let s = speaker as string | null, t = body;
+    if (!s) { const sp = speakerPrefix(body); if (sp) { s = sp.speaker; t = sp.text; } }
+    const prev = out[out.length - 1];
+    // 同一人连续的字幕合成一段（字幕常把一句话切成好几条）
+    if (prev && prev.speaker === s && s && prev.ms != null && ms - prev.ms < 60_000 && prev.text.length < 400) prev.text += ` ${t}`;
+    else out.push({ ms, speaker: s, text: t });
+  }
+  return out;
+}
+
+/// 「张三：内容」「张三: 内容」（名字不长、不含句子标点）
+function speakerPrefix(s: string): { speaker: string; text: string } | null {
+  const m = /^([^\s:：,，。.!?！？]{1,20}(?: [^\s:：,，。.!?！？]{1,20})?)[:：]\s*(.+)$/.exec(s);
+  return m && !/^\d+$/.test(m[1]) && !/^https?$/i.test(m[1]) ? { speaker: m[1], text: m[2] } : null;
+}
+
+function parseText(text: string): TranscriptLine[] {
+  const out: TranscriptLine[] = [];
+  // 「[00:01:23] 张三：内容」「00:01:23 张三: 内容」「张三 00:01:23」（下一行是内容）「张三(00:01:23): 内容」「说话人 1  01:23」
+  const inline = new RegExp(String.raw`^\[?${TS}\]?\s+(?:([^:：\n]{1,30}?)\s*[:：]\s*)?(.+)$`);
+  const header = new RegExp(String.raw`^(.{1,30}?)\s*[(（\[]?${TS}[)）\]]?\s*[:：]?\s*(.*)$`);
+  let cur: TranscriptLine | null = null;
+  const flush = () => { if (cur && cur.text.trim()) out.push(cur); cur = null; };
+  for (const raw of text.split("\n")) {
+    const l = raw.trim();
+    if (!l) continue;
+    let m = inline.exec(l);
+    if (m) {
+      flush();
+      cur = { ms: toMs(m[1], m[2], m[3]), speaker: m[4]?.trim() || null, text: m[5].trim() };
+      if (!cur.speaker) { const sp = speakerPrefix(cur.text); if (sp) { cur.speaker = sp.speaker; cur.text = sp.text; } }
+      continue;
+    }
+    m = header.exec(l);
+    if (m && !/[。.!?！？]/.test(m[1]) && !/[:：]/.test(m[1])) {
+      flush();
+      cur = { ms: toMs(m[2], m[3], m[4]), speaker: m[1].trim() || null, text: m[5].trim() };
+      continue;
+    }
+    const sp = speakerPrefix(l);
+    if (sp) { flush(); cur = { ms: null, speaker: sp.speaker, text: sp.text }; continue; }
+    if (cur) cur.text += (cur.text ? " " : "") + l;
+    else cur = { ms: null, speaker: null, text: l };
+    if (!cur.speaker && cur.ms == null) flush(); // 没有说话人和时间的一行就是一段
+  }
+  flush();
+  return out;
+}
+
+// MARK: 整理笔记
+
+export const ORIGINAL_CALLOUT = "> [!note]- 我的原始记录";
+
+/// 把笔记分成：frontmatter、正文、结尾「我的原始记录」折叠块（没有为 null）
+export function splitMeetingNote(md: string): { fm: string; body: string; original: string | null } {
+  const f = splitFrontmatterBlock(md);
+  const fm = f ? md.slice(0, f.end) : "";
+  const rest = md.slice(fm.length);
+  const i = rest.lastIndexOf(ORIGINAL_CALLOUT);
+  if (i >= 0 && (i === 0 || rest[i - 1] === "\n")) {
+    const tail = rest.slice(i).split("\n");
+    let n = 1;
+    while (n < tail.length && tail[n].startsWith(">")) n++;
+    if (tail.slice(n).every((l) => !l.trim())) return { fm, body: rest.slice(0, i).replace(/\s+$/, ""), original: tail.slice(0, n).join("\n") };
+  }
+  return { fm, body: rest.replace(/\s+$/, ""), original: null };
+}
+
+/// 去掉开头的 # 标题
+export function stripTitle(body: string): { title: string | null; rest: string } {
+  const m = /^\s*#[ \t]+(.+)\n?/.exec(body);
+  return m ? { title: m[1].trim(), rest: body.slice(m[0].length).replace(/^\s*\n/, "") } : { title: null, rest: body.replace(/^\s*\n/, "") };
+}
+
+export function originalCallout(notes: string): string {
+  const lines = notes.replace(/\s+$/, "").split("\n").map((l) => (l ? `> ${l}` : ">"));
+  return [ORIGINAL_CALLOUT, ...lines].join("\n");
+}
+
+/// 正文里的 [03:12] / [1:03:12] / [00:03:12] 换成指向转写稿那一段的链接（取不晚于这个时间的最后一段）
+export function linkCitations(body: string, target: string, entries: TranscriptEntry[]): string {
+  const timed = entries.filter((e) => e.id).sort((a, b) => a.ms - b.ms);
+  if (!timed.length) return body;
+  return body.replace(/(?<![\[\w])\[(?:(\d{1,2}):)?(\d{1,2}):(\d{2})\](?![(\[\]])/g, (all, h, m, s) => {
+    const ms = toMs(h, m, s);
+    let hit = timed[0];
+    for (const e of timed) { if (e.ms <= ms) hit = e; else break; }
+    // 转写稿里没有这个时间附近的内容（模型写错了）：不链接
+    if (hit.ms > ms + 30_000 || ms > timed[timed.length - 1].ms + 300_000) return all;
+    return `[[${target}#^${hit.id}|${shortClock(ms)}]]`;
+  });
+}
+
+/// 给模型看的转写稿：[03:12] 我：……
+export function transcriptForPrompt(entries: TranscriptEntry[], md: string): string {
+  if (entries.length) return entries.map((e) => `[${shortClock(e.ms)}] ${e.speaker ? `${e.speaker}：` : ""}${e.text}`).join("\n");
+  const f = splitFrontmatterBlock(md);
+  return (f ? md.slice(f.end) : md).trim();
+}
+
+const yamlStr = (s: string) => JSON.stringify(s);
+const yamlList = (xs: string[]) => `[${xs.map((x) => (/^[\p{L}\p{N}_ .@-]+$/u.test(x) && !/^[-\d ]/.test(x) ? x.trim() : yamlStr(x))).join(", ")}]`;
+
+export interface MeetingInfo {
+  title: string;
+  date: string;
+  time: string | null;
+  event: string | null;
+  calendar: string | null;
+  location: string | null;
+  attendees: string[];
+}
+
+export function meetingNoteContent(i: MeetingInfo, transcriptLink: string): string {
+  const fm = [
+    "---", "type: 会议", `date: ${i.date}`,
+    ...(i.time ? [`time: ${yamlStr(i.time)}`] : []),
+    ...(i.event ? [`event: ${yamlStr(i.event)}`] : []),
+    ...(i.calendar ? [`calendar: ${yamlStr(i.calendar)}`] : []),
+    ...(i.location ? [`location: ${yamlStr(i.location)}`] : []),
+    `attendees: ${yamlList(i.attendees)}`,
+    `transcript: ${yamlStr(`[[${transcriptLink}]]`)}`,
+    "tags: [会议]", "---",
+  ];
+  return `${fm.join("\n")}\n\n# ${i.title}\n\n`;
+}
+
+export function transcriptNoteContent(i: MeetingInfo, meetingLink: string): string {
+  return `---\ntype: 会议转写\ndate: ${i.date}\nmeeting: ${yamlStr(`[[${meetingLink}]]`)}\ntags: [会议转写]\n---\n\n# ${i.title} · 转写\n\n` +
+    `> 会议笔记：[[${meetingLink}]]。录音时每 30 秒转写一段；「我」是麦克风，「对方」是共享的会议声音。\n`;
+}
+
+export function enhancePrompt(): string {
+  return `你是会议纪要助手。用户开会时随手记了一些笔记，同时有会议的转写稿。你要把用户的笔记整理成一份完整的会议纪要。
+
+原则：
+- 用户写下的每一条都要保留（可以改正错别字、补全半句话、调整到合适的小节里），在它周围补充转写稿里的细节和上下文。用户记下的就是他认为重要的，以它为主线。
+- 转写稿里重要但用户没记的（决定、数字、分工、截止时间、风险、分歧），也要补上。
+- 只写转写稿和笔记里有的内容，不要编造。转写稿里听不清、明显识别错、或者前后矛盾的地方，写「（录音里没听清）」，不要猜。
+- 引用转写稿时在句末标出时间，格式是方括号里的时间，和转写稿一样，例如 [03:12]。每个要点最多标一两个时间。
+- 待办写成任务列表：「- [ ] 负责人：事情」，会上说了日期的在后面加「 📅 YYYY-MM-DD」（按会议日期推算出具体日期），没说日期的不要加。负责人不明确的不写负责人。
+- 只有笔记没有转写稿时，只整理笔记，不添加笔记里没有的事实。
+- 用户的笔记几乎是空的时候，按这个结构写：## 议题、## 讨论、## 结论、## 待办（某一节没有内容就省略）。用户的笔记有自己的结构时，沿用他的结构。
+- 用中文写（转写稿和笔记主要是别的语言时，用那种语言），简洁，用 Markdown 的标题、列表；不要表格，除非笔记里本来就有。
+
+只输出纪要正文：不要 frontmatter，不要一级标题（# 标题），不要「以下是纪要」之类的开场白和结尾说明。`;
+}
+
+export function enhanceUserMessage(i: MeetingInfo, notes: string, transcript: string): string {
+  const head = [`会议：${i.title}`, `日期：${i.date}${i.time ? ` ${i.time}` : ""}`];
+  if (i.attendees.length) head.push(`参会人：${i.attendees.join("、")}`);
+  if (i.location) head.push(`地点：${i.location}`);
+  return `${head.join("\n")}\n\n<用户的笔记>\n${notes.trim() || "（没有记）"}\n</用户的笔记>\n\n<转写稿>\n${transcript.trim() || "（没有转写稿）"}\n</转写稿>`;
+}
