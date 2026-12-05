@@ -316,7 +316,19 @@ struct NoteDetailView: View {
     @State private var selection = NSRange(location: 0, length: 0)
     @State private var aiRequest: AIRequest?
     @State private var agent: AgentRequest?
+    /// 面包屑：顺着「上级」往上的页面
+    @State private var crumbs: [String] = []
+    @State private var showChildren = false
+    @State private var newPage: NewPageInit?
+    @State private var childCount = 0
     @Environment(AppStore.self) private var store
+
+    struct NewPageInit: Identifiable {
+        let id = UUID()
+        let name: String
+        let folder: String
+        let lockFolder: Bool
+    }
 
     struct AgentRequest: Identifiable {
         let id = UUID()
@@ -349,7 +361,7 @@ struct NoteDetailView: View {
         Group {
             if reading {
                 ScrollView {
-                    MarkdownView(Self.readable(CalendarQueryRender.expand(TodoQueryRender.expand(text) { notes.allTasks(excluding: NoteTemplates.settings(store.settings).templateFolder) }),
+                    MarkdownView(Self.readable(CalendarQueryRender.expand(TodoQueryRender.expand(pagesExpanded) { notes.allTasks(excluding: NoteTemplates.settings(store.settings).templateFolder) }),
                                                imageURL: imageURL, embed: embedContent))
                         .padding(.horizontal, 20)
                         .padding(.vertical, 16)
@@ -382,6 +394,7 @@ struct NoteDetailView: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
+            if !crumbs.isEmpty { breadcrumb }
             if let m = MeetingStore.shared.meeting(forPath: path) {
                 MeetingBar(meeting: m, path: path, currentText: { save(); return text },
                            onOpen: { p in save(); if p != path { nav.append(.note(p)) } },
@@ -409,6 +422,7 @@ struct NoteDetailView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("大纲", systemImage: "list.bullet.indent") { save(); showOutline = true }
+                    Button(childCount > 0 ? "子页面（\(childCount)）" : "子页面", systemImage: "list.bullet.below.rectangle") { save(); showChildren = true }
                     Button("AI 编辑", systemImage: "sparkles") { reading = false; openAI(selection, nil) }
                     if MeetingStore.shared.meeting(forPath: path) == nil, MeetingStore.shared.api != nil {
                         Button("开始会议记录", systemImage: "waveform") { startMeeting() }
@@ -429,6 +443,16 @@ struct NoteDetailView: View {
                     }
                 } label: { Image(systemName: "ellipsis.circle") }
             }
+        }
+        .sheet(item: $newPage) { n in
+            NewPageSheet(parent: path, initialName: n.name, initialFolder: n.folder, lockFolder: n.lockFolder) { p in
+                refreshTree()
+                nav.append(.note(p))
+            }
+        }
+        .sheet(isPresented: $showChildren) {
+            ChildPagesSheet(path: path) { p in showChildren = false; nav.append(.note(p)) }
+                .presentationDetents([.medium, .large])
         }
         .sheet(item: $agent) { a in
             NoteAgentSheet(path: path, selection: a.selection, text: a.text)
@@ -512,6 +536,7 @@ struct NoteDetailView: View {
                 reading = false
                 jump = NoteJump(target: .offset(o), n: (jump?.n ?? 0) + 1)
             }
+            refreshTree()
             guard !loaded else { return }
             text = notes.read(path)
             lastSaved = text
@@ -556,7 +581,40 @@ struct NoteDetailView: View {
         do {
             try notes.write(path, text)
             lastSaved = text
+            refreshTree()
         } catch { errorText = "保存失败：\(error.localizedDescription)" }
+    }
+
+    /// 面包屑和子页面数（属性「上级」决定父子关系）
+    private func refreshTree() {
+        crumbs = notes.ancestors(of: path)
+        childCount = notes.childPages(of: path, NoteTemplates.settings(store.settings)).count
+    }
+
+    /// 阅读模式：```pages 查询块换成查询结果
+    private var pagesExpanded: String {
+        let s = NoteTemplates.settings(store.settings)
+        return NotePages.expand(text, path: path, entries: { notes.pageIndex(s) }) { t in
+            NotePages.Context(selfPath: path, selfProps: NotePages.props(t), today: NoteTodo.today(), exclude: [s.templateFolder])
+        }
+    }
+
+    private var breadcrumb: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 4) {
+                ForEach(crumbs, id: \.self) { p in
+                    Button(NotePaths.baseName(p)) { save(); nav.append(.note(p)) }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.accentColor)
+                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(Theme.tertiaryInk)
+                }
+                Text(NotePaths.baseName(path)).foregroundStyle(Theme.secondaryInk)
+            }
+            .appFont(.caption)
+            .padding(.horizontal, 16)
+            .padding(.vertical, 6)
+        }
+        .background(Color(.systemBackground))
     }
 
     private func rename() {
@@ -594,12 +652,10 @@ struct NoteDetailView: View {
             return
         }
         if let f = notes.attachment(for: target) { UIApplication.shared.open(notes.url(f.path)); return }
-        // 不存在：新建（写了文件夹就建在那个文件夹里）
+        // 不存在：弹出新建页面（写了文件夹就放那里，否则按模板类型或当前文件夹），上级默认是这篇
         guard let norm = NotePaths.normalize(target) else { return }
-        do {
-            let p = try notes.create(in: NotePaths.parent(norm), title: NotePaths.baseName(norm), content: "# \(NotePaths.baseName(norm))\n\n")
-            nav.append(.note(p))
-        } catch { errorText = error.localizedDescription }
+        let dir = NotePaths.parent(norm)
+        newPage = NewPageInit(name: NotePaths.baseName(norm), folder: dir.isEmpty ? NotePaths.parent(path) : dir, lockFolder: !dir.isEmpty)
     }
 
     /// 图片引用 → 地址：网址原样；否则先按附件名找，再按相对这篇笔记的路径找
