@@ -24,6 +24,12 @@ export interface AttachmentCache {
   text(key: string): string | undefined;
 }
 
+/// 派生图片（扫描页、文档内嵌图）的类型：按 key 的扩展名，默认 JPEG
+export function imageMimeOf(key: string): string {
+  const ext = key.slice(key.lastIndexOf(".") + 1).toLowerCase();
+  return ext === "png" ? "image/png" : ext === "gif" ? "image/gif" : ext === "webp" ? "image/webp" : "image/jpeg";
+}
+
 export const emptyAttachmentCache: AttachmentCache = { base64: () => undefined, text: () => undefined };
 
 export interface CompleteOptions {

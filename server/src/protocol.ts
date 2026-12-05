@@ -318,7 +318,8 @@ export interface SandboxStats {
   avgColdStartMs: number;
   days: { date: string; runs: number; totalMs: number }[];
   /// 最近的运行（最新在前，最多 50 条）
-  recent: { ts: number; durationMs: number; prepMs: number; cold: boolean | null; ok: boolean; status: number; error: string | null }[];
+  /// purpose：run_python（对话里的代码）或 attachment（附件处理：扫描页渲染、OCR、图片转换）
+  recent: { ts: number; durationMs: number; prepMs: number; cold: boolean | null; ok: boolean; status: number; error: string | null; purpose?: "run_python" | "attachment" }[];
 }
 
 /// 按服务汇总（GET /api/api-calls/summary）

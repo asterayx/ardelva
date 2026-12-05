@@ -1,5 +1,6 @@
 // 端到端测试：本地 wrangler dev + 模拟的 OpenAI 兼容模型服务
 // 用法：node test/e2e.mjs（会自己启动开发服务器（vite + workerd） 和模拟服务）
+import { makePDF } from "./fixtures.mjs";
 import http from "node:http";
 import { spawn } from "node:child_process";
 import { writeFileSync, rmSync } from "node:fs";
@@ -136,6 +137,7 @@ class Client {
 }
 
 const uuid = () => crypto.randomUUID().toUpperCase();
+
 const userMsg = (text) => ({ id: uuid(), role: "user", text, toolCalls: [], isError: false, isNote: false, createdAt: Date.now() });
 
 // MARK: 测试流程
@@ -248,6 +250,31 @@ async function main() {
     assert.equal(dl.status, 200);
     const bytes = new Uint8Array(await dl.arrayBuffer());
     assert.equal(bytes[0], 0x50); assert.equal(bytes[1], 0x4b); // PK
+
+    // 4b. 附件由服务器解析：把刚生成的 Word 当附件上传；再上传一个 PDF（在 workerd 里跑 pdf.js）
+    const attach = async (data, name, type) => {
+      const r = await fetch(`${BASE}/api/attachments?filename=${encodeURIComponent(name)}`, {
+        method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": type }, body: data,
+      });
+      const j = await r.json();
+      assert.equal(r.status, 200, JSON.stringify(j));
+      return j;
+    };
+    const readKey = async (key) => (await fetch(`${BASE}/api/blobs/${key.split("/").map(encodeURIComponent).join("/")}`, { headers: { authorization: `Bearer ${TOKEN}` } })).text();
+    const docAtt = await attach(bytes, "报告.docx", "application/octet-stream");
+    assert.equal(docAtt.kind, "office");
+    assert.match(docAtt.summary, /^Word · /);
+    assert.ok(docAtt.fileKey.startsWith("u/tester/att/") && docAtt.textKey.endsWith(".md"));
+    assert.ok((await readKey(docAtt.textKey)).length > 0);
+    const pdfAtt = await attach(makePDF(["This is the first page of the e2e test document", ""]), "测试.pdf", "application/pdf");
+    assert.equal(pdfAtt.kind, "pdf");
+    assert.match(pdfAtt.summary, /^PDF · 2 页/);
+    const pdfText = await readKey(pdfAtt.textKey);
+    assert.match(pdfText, /first page of the e2e test/);
+    assert.match(pdfText, /第 2 页 ---\n\[扫描页，服务器没有启用沙盒/);
+    const bad = await fetch(`${BASE}/api/attachments?filename=a.doc`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}` }, body: "x" });
+    assert.equal(bad.status, 415);
+    log("server-side attachments ok:", docAtt.summary, "|", pdfAtt.summary);
     assert.equal(bytes.length, f.size);
     log("docx generated:", f.filename, f.size, "bytes");
 
@@ -453,12 +480,13 @@ async function main() {
     const recent = (await api("GET", "/api/api-calls?limit=5&kind=llm")).data;
     assert.equal(recent.length, 5);
     assert.ok(recent[0].ttfbMs >= 0 && recent[0].durationMs >= recent[0].ttfbMs && recent[0].bytesIn > 0);
-    // 代码沙盒统计（本地没有容器：0 次，但结构完整）
+    // 代码沙盒统计：本地没有启用容器，只有上传 PDF 扫描页时那一次失败的附件处理
     const sb = (await api("GET", "/api/sandbox-stats?days=7")).data;
     assert.equal(sb.days.length, 7);
-    assert.equal(sb.runs, 0);
-    assert.equal(sb.totalMs, 0);
-    assert.deepEqual(sb.recent, []);
+    assert.equal(sb.runs, 1);
+    assert.equal(sb.errors, 1);
+    assert.equal(sb.recent[0].purpose, "attachment");
+    assert.equal(sb.recent[0].ok, false);
     log("api calls ok:", llm.map((a) => `${a.service}/${a.note ?? ""}:${a.calls}`).join(" "), apis.map((a) => a.kind).join(","));
 
     // 19. 定时任务：REST 创建、立即运行、到点自动运行、模型工具创建

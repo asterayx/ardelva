@@ -118,6 +118,15 @@ struct CloudAPI: Sendable {
         return try Self.decoder().decode(CloudBlobKey.self, from: d).key
     }
 
+    /// 上传附件原文件，服务器解析（文字、OCR、扫描页、内嵌图片）后返回附件。处理扫描件可能要几十秒
+    func attach(_ data: Data, filename: String, mimeType: String) async throws -> CloudAttachment {
+        let name = filename.isEmpty ? "file" : filename
+        var q = URLComponents()
+        q.queryItems = [URLQueryItem(name: "filename", value: name)]
+        let d = try await raw("POST", "/attachments?" + (q.percentEncodedQuery ?? ""), body: data, contentType: mimeType, timeout: 300)
+        return try Self.decoder().decode(CloudAttachment.self, from: d)
+    }
+
     /// 下载 R2 里的文件（key 形如 u/<用户>/files/<uuid>/<文件名>）
     func downloadBlob(_ key: String) async throws -> Data {
         let path = key.split(separator: "/", omittingEmptySubsequences: false).map { Self.segment(String($0)) }.joined(separator: "/")

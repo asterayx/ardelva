@@ -56,10 +56,12 @@ Ardelva 的服务端有两种部署方式，用的是**同一份代码、同一�
   - 执行定时任务；
   - 每天整理记忆。
 - **服务端工具**：搜索、读取网页、HTTP 请求、地图、MCP、自定义 API、生成 Office 文件。
+- **附件解析**（`src/attach`）：客户端只上传原文件（`POST /api/attachments`），Word/Excel/PPT 转 Markdown、PDF 提取文字层都在 Worker 里做；扫描页渲染、OCR、大图片和 HEIC 转换交给沙盒。所有客户端共用同一套规则。
 
-**Sandbox（Durable Object + Cloudflare Container，每个对话一个）**：
+**Sandbox（Durable Object + Cloudflare Container，每个对话一个；另外每个用户一个处理附件用）**：
 
-- 运行 `run_python`。镜像里装好了 pandas、matplotlib、中文字体等。
+- 运行 `run_python`。镜像里装好了 pandas、matplotlib、PyMuPDF、tesseract（中英文 OCR）、中文字体等。
+- 处理附件：渲染 PDF 扫描页、识别文字、转换图片格式。
 - 容器不联网，大约 10 分钟没有操作就回收。
 - 对话里的附件会复制到 `input/`；`output/` 里新生成的文件在运行结束后存进 R2，作为文件发到对话里。
 

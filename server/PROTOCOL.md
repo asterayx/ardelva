@@ -19,7 +19,7 @@ iOS App（云端模式）、网页版与 Cloudflare Worker 之间的接口。服
 与 iOS 模型相同，区别如下（完整定义见 `src/types.ts`）：
 
 - `ChatMessage`：`createdAt` 为毫秒；`anthropicContent` 为任意 JSON；`attachments` 用下面的云端附件结构；`files` 里的 `OutputFile` 多一个 `remoteKey`。
-- `Attachment`（云端）：`{ id, kind: "image"|"pdf"|"text"|"office", filename, mimeType, summary?, fileKey?, textKey?, imageKeys? }`。`*Key` 是通过 `PUT /api/blobs` 上传后得到的 R2 key。
+- `Attachment`（云端）：`{ id, kind: "image"|"pdf"|"text"|"office", filename, mimeType, summary?, fileKey?, textKey?, imageKeys? }`。`*Key` 是 R2 key，由 `POST /api/attachments` 生成（见下面「附件」）。
   - image：`fileKey` = 原图（JPEG/PNG），可选 `textKey` = OCR 文字
   - pdf：`fileKey` = 原 PDF，`textKey` = 文字层 + OCR，`imageKeys` = 扫描页渲染图
   - office / text：`textKey` = 转换出的 Markdown / 原文，`imageKeys` = 内嵌图片
@@ -124,9 +124,26 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 ### `POST /api/conversations/:id/approvals`
 `{ "callId": "call_x", "approved": true }`
 
+## 附件
+
+`POST /api/attachments?filename=<文件名>`：请求体是原文件的字节，`Content-Type` 写真实类型（不知道就用 `application/octet-stream`）。服务器解析后返回云端附件结构 `Attachment`，客户端原样放进消息的 `attachments`。**客户端不需要自己提取文字**，所有平台的规则都在服务器上（`src/attach`）：
+
+| 类型 | 判断 | 服务器做什么 |
+|---|---|---|
+| `office` | .docx .xlsx .pptx | 转 Markdown（`textKey`）；内嵌的 JPEG/PNG/GIF/WebP 图片放进 `imageKeys`（最多 8 张） |
+| `pdf` | .pdf | 文字层（`textKey`）；几乎没有文字的页（扫描件）在沙盒里渲染成图片（`imageKeys`，最多 8 张）并 OCR（最多 30 页） |
+| `image` | 图片 | JPEG/PNG/GIF/WebP 且不超过 3.75 MB 时原样保存；更大的、或 HEIC 等格式在沙盒里转成长边 1568 的 JPEG，并 OCR（`textKey`） |
+| `text` | 其他 | 按 UTF-8 / UTF-16 / GB18030 解码（`textKey`）；二进制文件返回 415 |
+
+所有类型都保存原文件（`fileKey`，给模型看图片和 PDF、给 `run_python` 读取）。上限 30 MB（413）；旧版 Office 格式（.doc .xls .ppt）和 Pages/Numbers/Keynote 返回 415；文件损坏、有密码返回 422。错误体是 `{ "error": "给用户看的说明" }`。
+
+客户端可以先把图片缩小（长边 1568 的 JPEG）再上传，省流量。扫描件要启动沙盒，可能需要几十秒，超时时间设长一些。服务器没有沙盒（私有化部署 `--no-sandbox`）时跳过渲染、OCR 和图片转换，扫描页在文字里注明「无法识别」。
+
+`imageKeys` 的图片类型按 key 的扩展名判断（`.png` `.gif` `.webp`，其余是 JPEG）。
+
 ## 文件（R2）
 
-- `PUT /api/blobs/att/<文件名>`：上传附件相关的文件，请求体是原始字节，`Content-Type` 写真实类型。返回 `{ "key": "u/<用户>/att/<uuid>/<文件名>" }`。
+- `PUT /api/blobs/att/<文件名>`：上传附件相关的文件（旧接口：客户端自己解析附件时用，新客户端用 `POST /api/attachments`），请求体是原始字节，`Content-Type` 写真实类型。返回 `{ "key": "u/<用户>/att/<uuid>/<文件名>" }`。
 - `GET /api/blobs/<key>`：下载（只能下载自己的 key）。生成的文件 key 形如 `u/<用户>/files/<uuid>/<文件名>`。
 
 ## 设备与推送
@@ -273,27 +290,23 @@ RunLog {
   ```
   `kind`：`llm` `embedding` `rerank` `speech` `search` `extract` `maps` `mcp` `custom` `http` `push` `auth` `sandbox` `other`。
 
-`sandbox` 是每次 `run_python`：service 为「Cloudflare 沙盒」，note 为「冷启动」或「热启动」（容器原本是否在运行），`ttfbMs` 是容器准备好（含冷启动）的时间，`durationMs` 是整次调用（含复制附件、运行、取回文件），`bytesOut` 是复制进去的附件，`bytesIn` 是取回的生成文件；`status` 200 成功、500 Python 出错（`error` 里是退出码和最后一行 stderr）、504 超时、499 被取消、0 容器启动失败。`status` 为 0 表示网络错误或超时。`note` 是用途：模型调用为「对话」「辅助」（标题、记忆整理等），工具里发出的请求为工具名。路径不含查询参数，不记录请求头和请求体。
+`sandbox` 是每次 `run_python`（`path` 为 `/run_python`）或附件处理（`/attachment`）：service 为「Cloudflare 沙盒」，note 为「冷启动」或「热启动」（容器原本是否在运行），`ttfbMs` 是容器准备好（含冷启动）的时间，`durationMs` 是整次调用（含复制附件、运行、取回文件），`bytesOut` 是复制进去的附件，`bytesIn` 是取回的生成文件；`status` 200 成功、500 Python 出错（`error` 里是退出码和最后一行 stderr）、504 超时、499 被取消、0 容器启动失败。`status` 为 0 表示网络错误或超时。`note` 是用途：模型调用为「对话」「辅助」（标题、记忆整理等），工具里发出的请求为工具名。路径不含查询参数，不记录请求头和请求体。
 
 ### 代码沙盒的次数和时长
 
-`GET /api/sandbox-stats?days=7`（1–30）→ 按用户本地日期统计 `run_python`：
+`GET /api/sandbox-stats?days=7`（1–30）→ 按用户本地日期统计沙盒的使用（`run_python` 和附件处理）：
 
 ```json
 { "runs": 12, "errors": 1, "coldStarts": 3, "totalMs": 84210, "avgMs": 7018, "maxMs": 21500, "avgColdStartMs": 4200,
   "days": [{ "date": "2026-12-04", "runs": 5, "totalMs": 30120 }],
-  "recent": [{ "ts": 1764800000000, "durationMs": 6400, "prepMs": 120, "cold": false, "ok": true, "status": 200, "error": null }] }
+  "recent": [{ "ts": 1764800000000, "durationMs": 6400, "prepMs": 120, "cold": false, "ok": true, "status": 200, "error": null, "purpose": "run_python" }] }
 ```
 
-每次时长从准备容器算到取回生成文件；累计时长是它们相加。Cloudflare 按容器在线时间计费（最后一次运行后还会空闲保留约 10 分钟），所以计费时长更长。`recent` 最多 50 条。
+`purpose` 是 `run_python` 或 `attachment`。每次时长从准备容器算到取回生成文件；累计时长是它们相加。Cloudflare 按容器在线时间计费（最后一次运行后还会空闲保留约 10 分钟），所以计费时长更长。`recent` 最多 50 条。
 
 ## 搜索结果格式
 
 `search_web` 的结果每条是 Markdown 链接 `1. [标题](URL)` 加摘要；系统提示要求模型引用来源时照抄这些链接。客户端显示工具结果时把 Markdown 链接和裸网址渲染成可点的链接。
-
-## 附件原件
-
-为了让代码沙箱（`run_python`）能读取原始文件，office 和 text 类附件也上传原文件，写在 `fileKey` 里（之前只有 image、pdf 有）。
 
 ## 删除对话
 

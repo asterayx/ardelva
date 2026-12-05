@@ -385,7 +385,6 @@ function Composer({ running, onSend, onStop }: { running: boolean; onSend: (text
   const add = (files: File[]) => {
     for (const f of files) {
       const kind = kindOf(f);
-      if (!kind) { setNotice(`不支持这种文件：${f.name}`); continue; }
       const d: Draft = { id: newID(), file: f, kind, status: "processing", previewURL: kind === "image" ? URL.createObjectURL(f) : undefined };
       setDrafts((x) => [...x, d]);
       process(d)

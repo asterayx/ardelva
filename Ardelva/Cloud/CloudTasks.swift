@@ -263,6 +263,8 @@ struct CloudSandboxStats: Decodable {
     struct Day: Decodable, Identifiable { var date: String; var runs: Double; var totalMs: Double; var id: String { date } }
     struct Run: Decodable, Identifiable {
         var ts: Double; var durationMs: Double; var prepMs: Double; var cold: Bool?; var ok: Bool; var status: Int; var error: String?
+        /// run_python 或 attachment（附件处理）；旧服务器没有
+        var purpose: String?
         var id: Double { ts }
         var date: Date { Date(timeIntervalSince1970: ts / 1000) }
         var resultText: String {

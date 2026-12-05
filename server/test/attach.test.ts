@@ -1,0 +1,195 @@
+// 服务器端附件解析测试：Office 用自己的导出代码生成再读回来；PDF 手写一个最小文件；沙盒用假的。
+// 运行：npx tsx --test test/attach.test.ts
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { processAttachment, kindOf, AttachmentError, type AttachmentDeps } from "../src/attach";
+import { walkXML } from "../src/attach/office";
+import { makeFile } from "../src/export";
+import type { RunResult, SandboxHandle } from "../src/tools/sandbox";
+
+function deps(box: SandboxHandle | null = null) {
+  const store = new Map<string, { data: Uint8Array | string; type: string }>();
+  const sandboxRuns: { ok: boolean; error: string | null }[] = [];
+  let n = 0;
+  const d: AttachmentDeps = {
+    put: async (name, data, type) => { const k = `u/test/att/x/${name}`; store.set(k, { data, type }); return k; },
+    sandbox: () => box,
+    recordSandbox: (r) => sandboxRuns.push({ ok: r.ok, error: r.error }),
+    newId: () => `ID${++n}`,
+  };
+  const text = (k: string | null | undefined) => {
+    const v = k ? store.get(k)?.data : undefined;
+    return typeof v === "string" ? v : v ? new TextDecoder().decode(v) : undefined;
+  };
+  return { d, store, text, sandboxRuns };
+}
+
+/// 最小的 PDF：每页一段文字（空字符串 = 没有文字层的「扫描页」）
+function makePDF(pages: string[]): Uint8Array {
+  const objs: string[] = ["<< /Type /Catalog /Pages 2 0 R >>"];
+  objs.push(`<< /Type /Pages /Kids [${pages.map((_, i) => `${3 + i * 2} 0 R`).join(" ")}] /Count ${pages.length} >>`);
+  const fontId = 3 + pages.length * 2;
+  pages.forEach((t, i) => {
+    objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents ${4 + i * 2} 0 R /Resources << /Font << /F1 ${fontId} 0 R >> >> >>`);
+    const s = t ? `BT /F1 12 Tf 20 100 Td (${t}) Tj ET` : "";
+    objs.push(`<< /Length ${s.length} >>\nstream\n${s}\nendstream`);
+  });
+  objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+  let out = "%PDF-1.4\n";
+  const offs: number[] = [];
+  objs.forEach((o, i) => { offs.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+  const x = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` + offs.map((o) => String(o).padStart(10, "0") + " 00000 n \n").join("");
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${x}\n%%EOF\n`;
+  return new TextEncoder().encode(out);
+}
+
+/// 假沙箱：runPython 时按 job.json 写出 result.json 和图片
+class FakeBox implements SandboxHandle {
+  files = new Map<string, Uint8Array>();
+  runs: string[] = [];
+  constructor(private fail = false) {}
+  async prepare() { return true; }
+  async writeFile(p: string, d: Uint8Array) { this.files.set(p, d); }
+  async listFiles() { return []; }
+  async readFile(p: string) {
+    const f = this.files.get(p);
+    if (!f) throw new Error(`no file ${p}`);
+    return f;
+  }
+  async runPython(runId: string, code: string): Promise<RunResult> {
+    this.runs.push(runId);
+    const base: RunResult = { exitCode: 0, stdout: "", stderr: "", stdoutBytes: 0, stderrBytes: 0, timedOut: false, durationMs: 5 };
+    if (code.includes("rmtree")) return base;
+    if (this.fail) return { ...base, exitCode: 1, stderr: "Traceback\nModuleNotFoundError: No module named 'fitz'" };
+    const jobPath = /os\.environ\["JOB"\] = "([^"]+)"/.exec(code)![1];
+    const job = JSON.parse(new TextDecoder().decode(this.files.get(jobPath)!));
+    const enc = new TextEncoder();
+    if (job.pages) {
+      const pages = job.pages.map((n: number) => {
+        this.files.set(`${job.dir}/p${n}.jpg`, enc.encode(`jpeg${n}`));
+        return { page: n, image: `${job.dir}/p${n}.jpg`, text: `扫描第${n}页的文字` };
+      });
+      this.files.set(`${job.dir}/result.json`, enc.encode(JSON.stringify({ pages, ocr: true })));
+    } else {
+      this.files.set(`${job.dir}/out.jpg`, enc.encode("jpeg-small"));
+      this.files.set(`${job.dir}/result.json`, enc.encode(JSON.stringify({ image: `${job.dir}/out.jpg`, text: "图片里的一段文字内容" })));
+    }
+    return base;
+  }
+  async abort() {}
+}
+
+test("XML 扫描器：属性、实体、自闭合、CDATA", () => {
+  const ev: string[] = [];
+  walkXML(`<?xml version="1.0"?><a x="1 &amp; 2"><b/>A&lt;B<![CDATA[<raw>]]><!-- c --></a>`, {
+    start: (n, a) => ev.push(`+${n}${a.x ? `(${a.x})` : ""}`),
+    end: (n) => ev.push(`-${n}`),
+    text: (s) => ev.push(`"${s}"`),
+  });
+  assert.deepEqual(ev, ["+a(1 & 2)", "+b", "-b", "\"A<B\"", "\"<raw>\"", "-a"]);
+});
+
+test("类型判断", () => {
+  assert.equal(kindOf("a.docx", "application/octet-stream"), "office");
+  assert.equal(kindOf("a.PDF", ""), "pdf");
+  assert.equal(kindOf("a.heic", ""), "image");
+  assert.equal(kindOf("a.py", ""), "text");
+  assert.throws(() => kindOf("a.doc", ""), AttachmentError);
+});
+
+test("文本文件：UTF-8 和 GB18030", async () => {
+  const { d, text } = deps();
+  const a = await processAttachment(new TextEncoder().encode("你好，世界"), "a.txt", "text/plain", d);
+  assert.equal(a.kind, "text");
+  assert.equal(text(a.textKey), "你好，世界");
+  assert.equal(a.summary, "文本 · 5 字");
+  // 「中文」的 GBK 编码
+  const gbk = new Uint8Array([0xd6, 0xd0, 0xce, 0xc4]);
+  const b = await processAttachment(gbk, "b.csv", "", d);
+  assert.equal(text(b.textKey), "中文");
+  await assert.rejects(processAttachment(new Uint8Array([0, 1, 2, 0xff, 0xfe, 0, 0]), "c.bin", "application/octet-stream", d), AttachmentError);
+});
+
+test("Word：标题、段落、表格", async () => {
+  const { bytes } = makeFile("docx", { title: "报告", content: "# 第一章\n\n正文一段。\n\n| 名称 | 数量 |\n|---|---|\n| 苹果 | 3 |\n\n- 列表项" });
+  const { d, text } = deps();
+  const a = await processAttachment(bytes, "报告.docx", "", d);
+  assert.equal(a.kind, "office");
+  const md = text(a.textKey)!;
+  assert.match(md, /^#+ 第一章/m);
+  assert.match(md, /正文一段。/);
+  assert.match(md, /\| 名称 \| 数量 \|\n\| --- \| --- \|\n\| 苹果 \| 3 \|/);
+  assert.match(md, /列表项/);
+  assert.match(a.summary!, /^Word · \d+ 段 · 1 个表格 · 0 张图片$/);
+});
+
+test("Excel：工作表、数字", async () => {
+  const { bytes } = makeFile("xlsx", { title: "表", content: "", sheets: [{ name: "销售", rows: [["月份", "金额"], ["一月", 1200], ["二月", 3.5]] }] });
+  const { d, text } = deps();
+  const a = await processAttachment(bytes, "表.xlsx", "", d);
+  const md = text(a.textKey)!;
+  assert.match(md, /## 工作表：销售（3 行 × 2 列）/);
+  assert.match(md, /\| 一月 \| 1200 \|/);
+  assert.match(md, /\| 二月 \| 3\.5 \|/);
+  assert.equal(a.summary, "Excel · 1 个工作表");
+});
+
+test("PowerPoint：按顺序的幻灯片", async () => {
+  const { bytes } = makeFile("pptx", { title: "汇报", content: "", slides: [{ title: "开场", bullets: ["第一点"] }, { title: "结尾", bullets: ["谢谢"] }] });
+  const { d, text } = deps();
+  const a = await processAttachment(bytes, "汇报.pptx", "", d);
+  const md = text(a.textKey)!;
+  assert.ok(md.indexOf("开场") < md.indexOf("结尾"));
+  assert.match(md, /## 第 \d+ 页\n[\s\S]*第一点/);
+  assert.match(a.summary!, /^PPT · \d+ 页 · 0 张图片$/);
+});
+
+test("PDF：文字层；扫描页交给沙盒渲染和 OCR", async () => {
+  const box = new FakeBox();
+  const { d, text, store, sandboxRuns } = deps(box);
+  const a = await processAttachment(makePDF(["This page has a real text layer with enough characters", ""]), "合同.pdf", "application/pdf", d);
+  assert.equal(a.kind, "pdf");
+  const t = text(a.textKey)!;
+  assert.match(t, /--- 第 1 页 ---\nThis page has a real text layer/);
+  assert.match(t, /--- 第 2 页（扫描页，OCR 识别）---\n扫描第2页的文字/);
+  assert.equal(a.imageKeys?.length, 1);
+  assert.equal(store.get(a.imageKeys![0])!.type, "image/jpeg");
+  assert.equal(a.summary, "PDF · 2 页 · 1 页扫描件已 OCR");
+  assert.deepEqual(sandboxRuns, [{ ok: true, error: null }]);
+  assert.ok(box.runs.some((r) => r.endsWith("-rm")), "处理完删除临时目录");
+});
+
+test("PDF：没有沙盒时照样提取文字，扫描页标注出来", async () => {
+  const { d, text } = deps(null);
+  const a = await processAttachment(makePDF(["", "Second page text layer is long enough to keep"]), "x.pdf", "", d);
+  assert.match(text(a.textKey)!, /第 1 页 ---\n\[扫描页，服务器没有启用沙盒，无法识别\]/);
+  assert.equal(a.imageKeys, null);
+  assert.equal(a.summary, "PDF · 2 页");
+});
+
+test("PDF：沙盒出错时退回到只有文字", async () => {
+  const { d, text, sandboxRuns } = deps(new FakeBox(true));
+  const a = await processAttachment(makePDF(["", "Second page text layer is long enough to keep"]), "x.pdf", "", d);
+  assert.match(text(a.textKey)!, /Second page/);
+  assert.equal(sandboxRuns[0].ok, false);
+  assert.match(sandboxRuns[0].error!, /No module named/);
+});
+
+test("图片：小的原样保存；大的或 HEIC 交给沙盒转换", async () => {
+  const { d, store, text } = deps(new FakeBox());
+  const small = await processAttachment(new Uint8Array(1000), "a.png", "image/png", d);
+  assert.equal(small.mimeType, "image/png");
+  assert.equal(small.textKey, undefined);
+
+  const heic = await processAttachment(new Uint8Array(1000), "IMG_1.HEIC", "image/heic", d);
+  assert.equal(heic.filename, "IMG_1.jpg");
+  assert.equal(heic.mimeType, "image/jpeg");
+  assert.equal(store.get(heic.fileKey!)!.type, "image/jpeg");
+  assert.equal(text(heic.textKey), "图片里的一段文字内容");
+  assert.equal(heic.summary, "图片 · 含文字");
+
+  const { d: noBox } = deps(null);
+  await assert.rejects(processAttachment(new Uint8Array(1000), "b.heic", "", noBox), /无法转换/);
+  await assert.rejects(processAttachment(new Uint8Array(5_000_000), "c.jpg", "image/jpeg", noBox), /图片太大/);
+});

@@ -247,10 +247,11 @@ function SandboxSection({ s, days }: { s: SandboxStats; days: number }) {
       </div>
       <div className="list" style={{ marginTop: 10, overflowX: "auto" }}>
         <table className="plain">
-          <thead><tr><th>时间</th><th className="num">时长</th><th className="num">容器准备</th><th>启动</th><th>结果</th></tr></thead>
+          <thead><tr><th>时间</th><th>用途</th><th className="num">时长</th><th className="num">容器准备</th><th>启动</th><th>结果</th></tr></thead>
           <tbody>{s.recent.map((r) => (
             <tr key={r.ts}>
               <td>{formatTime(r.ts)}</td>
+              <td>{r.purpose === "attachment" ? "处理附件" : "运行代码"}</td>
               <td className="num">{dur(r.durationMs)}</td>
               <td className="num">{dur(r.prepMs)}</td>
               <td>{r.cold == null ? "—" : r.cold ? "冷" : "热"}</td>
@@ -261,7 +262,7 @@ function SandboxSection({ s, days }: { s: SandboxStats; days: number }) {
           ))}</tbody>
         </table>
       </div>
-      <p className="hint">每次时长 = 从准备容器、复制附件、运行 Python 到取回生成文件的总时间；累计时长是这些时间相加。冷启动是容器原本没在运行、需要先启动的那几次。Cloudflare 按容器在线时间计费，容器在最后一次运行后还会空闲保留约 10 分钟，所以计费时长会比这里的累计时长长。</p>
+      <p className="hint">每次时长 = 从准备容器、复制附件、运行 Python 到取回生成文件的总时间；「处理附件」是上传扫描版 PDF、大图片或 HEIC 时在沙盒里渲染页面、识别文字、转换格式。累计时长是这些时间相加。冷启动是容器原本没在运行、需要先启动的那几次。Cloudflare 按容器在线时间计费，容器在最后一次运行后还会空闲保留约 10 分钟，所以计费时长会比这里的累计时长长。</p>
     </div>
   );
 }

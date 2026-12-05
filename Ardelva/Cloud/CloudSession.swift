@@ -986,9 +986,38 @@ final class CloudSession {
 // MARK: - 附件上传
 
 enum CloudUploader {
-    /// 上传附件的原文件、提取的文字、派生图片，返回带上 key 的附件。已经上传过的部分跳过。
-    /// 所有类型都上传原文件（fileKey）：图片、PDF 给模型看，Office、文本给代码沙箱 run_python 读取
+    /// 上传附件：把原文件交给服务器解析（POST /attachments），用服务器给出的文字、派生图片和说明。
+    /// 服务器版本较旧（没有这个接口）时退回到旧做法：本机解析，再分别上传原文件、文字和派生图片。
     static func upload(_ a: Attachment, api: CloudAPI) async throws -> Attachment {
+        guard a.isLocal, a.fileKey == nil, let data = AttachmentStore.data(a) else { return try await legacyUpload(a, api: api) }
+        do {
+            let r = try await api.attach(data, filename: a.filename, mimeType: a.mimeType)
+            var out = a
+            // 保留本机的 id 和文件（预览用），其余以服务器为准
+            out.kind = Attachment.Kind(rawValue: r.kind) ?? a.kind
+            out.filename = r.filename
+            out.mimeType = r.mimeType
+            out.summary = r.summary
+            out.fileKey = r.fileKey
+            out.textKey = r.textKey
+            out.imageKeys = r.imageKeys
+            return out
+        } catch CloudError.http(404, _) {
+            return try await legacyUpload(await parsedIfNeeded(a), api: api)
+        }
+    }
+
+    /// 旧服务器需要本机解析好的文字：云端模式导入时没解析过的，这里补上
+    private static func parsedIfNeeded(_ a: Attachment) async -> Attachment {
+        guard a.textStoredName == nil, a.kind != .image else { return a }
+        guard let parsed = try? await AttachmentStore.importFile(AttachmentStore.url(a), parse: true) else { return a }
+        var out = parsed
+        out.id = a.id
+        out.filename = a.filename
+        return out
+    }
+
+    private static func legacyUpload(_ a: Attachment, api: CloudAPI) async throws -> Attachment {
         var out = a
         guard a.isLocal else { return out }
         let base = (a.filename as NSString).deletingPathExtension.isEmpty ? "file" : (a.filename as NSString).deletingPathExtension

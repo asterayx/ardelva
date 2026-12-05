@@ -12,6 +12,8 @@ import { applyOps, publicConfig, type ConfigOp } from "./configsync";
 import type { ClientToolSpec } from "./types";
 import { ApiLog, installApiTracking, withApiSink } from "./apilog";
 import type { SandboxStats } from "./protocol";
+import { AttachmentError, processAttachment } from "./attach";
+import { defaultSandboxGetter } from "./tools/sandbox";
 
 installApiTracking();
 
@@ -241,6 +243,28 @@ export class UserAgent extends DurableObject<Env> {
     }
   }
 
+  private attachmentDeps() {
+    const prefix = `u/${this.userId}/att/${crypto.randomUUID()}/`;
+    return {
+      put: async (name: string, data: Uint8Array | string, contentType: string) => {
+        const key = prefix + name.replace(/[\/\\]/g, "_").slice(0, 200);
+        await this.env.FILES.put(key, data, { httpMetadata: { contentType } });
+        return key;
+      },
+      // 每个用户一个处理附件用的沙盒，和对话里 run_python 的沙盒分开
+      sandbox: () => this.env.SANDBOX ? defaultSandboxGetter(this.env, `att:${this.userId}`) : null,
+      recordSandbox: (r: { start: number; prepMs: number; cold?: boolean; ok: boolean; status: number; error: string | null; bytesIn: number; bytesOut: number }) => {
+        this.apiLog.record({
+          ts: r.start, kind: "sandbox", service: "Cloudflare 沙盒", model: null, method: "RUN", host: "sandbox", path: "/attachment",
+          status: r.status, ok: r.ok, ttfbMs: r.prepMs, durationMs: Date.now() - r.start,
+          bytesIn: r.bytesIn, bytesOut: r.bytesOut, error: r.error, inputTokens: null, outputTokens: null, cacheReadTokens: null,
+          note: r.cold === undefined ? "附件处理" : r.cold ? "冷启动" : "热启动",
+        });
+      },
+      newId: () => crypto.randomUUID().toUpperCase(),
+    };
+  }
+
   // MARK: 运行记录与统计
 
   /// 代码沙盒：次数、每次和累计时长，按用户本地日期分天
@@ -269,7 +293,7 @@ export class UserAgent extends DurableObject<Env> {
       days: dates.map((d) => byDay.get(d)!),
       recent: calls.slice(0, 50).map((c) => ({
         ts: c.ts, durationMs: c.durationMs, prepMs: c.ttfbMs, cold: c.note === "冷启动" ? true : c.note === "热启动" ? false : null,
-        ok: c.ok, status: c.status, error: c.error,
+        ok: c.ok, status: c.status, error: c.error, purpose: c.path === "/attachment" ? "attachment" as const : "run_python" as const,
       })),
     };
   }
@@ -534,6 +558,19 @@ export class UserAgent extends DurableObject<Env> {
             return json({ ok: true });
           }
         }
+      }
+    }
+
+    // 上传附件：客户端只传原文件，服务器解析（文字、扫描页、内嵌图片），返回 Attachment
+    if (seg[0] === "attachments" && seg.length === 1 && m === "POST") {
+      const filename = url.searchParams.get("filename") ?? req.headers.get("x-filename") ?? "file";
+      const type = (req.headers.get("content-type") ?? "application/octet-stream").split(";")[0].trim().toLowerCase();
+      try {
+        const data = new Uint8Array(await req.arrayBuffer());
+        return json(await processAttachment(data, filename, type, this.attachmentDeps()));
+      } catch (e) {
+        if (e instanceof AttachmentError) return fail(e.message, e.status);
+        throw e;
       }
     }
 

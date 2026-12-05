@@ -247,7 +247,8 @@ struct SandboxRunsView: View {
                     Spacer()
                     Text(r.date.formatted(date: .abbreviated, time: .standard)).appFont(.caption).foregroundStyle(.secondary)
                 }
-                Text([r.cold == true ? "冷启动" : r.cold == false ? "热启动" : nil,
+                Text([r.purpose == "attachment" ? "处理附件" : "运行代码",
+                      r.cold == true ? "冷启动" : r.cold == false ? "热启动" : nil,
                       "容器准备 \(StatFormat.ms(r.prepMs))", r.resultText].compactMap { $0 }.joined(separator: " · "))
                     .appFont(.caption).foregroundStyle(.secondary)
                 if let e = r.error, !e.isEmpty {

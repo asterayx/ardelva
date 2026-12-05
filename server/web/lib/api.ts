@@ -90,6 +90,11 @@ export const API = {
     const r = await api<{ key: string }>("PUT", `/blobs/att/${name}`, file, { headers: { "content-type": file.type || "application/octet-stream" } });
     return r.key;
   },
+  /// 上传附件原文件，服务器解析后返回 Attachment（处理扫描件可能要几十秒）
+  attach: (file: Blob, filename: string): Promise<AttachmentT> => {
+    const name = encodeURIComponent(filename.replace(/[\/\\]/g, "_").slice(0, 200) || "file");
+    return api<AttachmentT>("POST", `/attachments?filename=${name}`, file, { headers: { "content-type": file.type || "application/octet-stream" } });
+  },
   /// 下载 R2 里的文件（需要令牌，所以不能直接用 <a href>）
   blob: async (key: string): Promise<Blob> => {
     const h = new Headers();
@@ -120,7 +125,7 @@ export const API = {
   },
 };
 
-import type { ApiCall, ApiServiceStats, SandboxStats } from "../../src/protocol";
+import type { ApiCall, ApiServiceStats, SandboxStats, Attachment as AttachmentT } from "../../src/protocol";
 export type { ApiCall, ApiServiceStats, SandboxStats };
 
 export interface StatsDay {

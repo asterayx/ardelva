@@ -57,17 +57,18 @@ enum AttachmentStore {
 
     // MARK: 导入入口（在后台线程执行）
 
-    static func importImage(_ data: Data, filename: String = "photo.jpg") async throws -> Attachment {
-        try await Task.detached(priority: .userInitiated) { try importImageSync(data, filename: filename) }.value
+    /// parse = false：云端模式，只保存原文件（图片仍在本机缩小，省流量），文字提取、OCR、扫描页渲染由服务器做
+    static func importImage(_ data: Data, filename: String = "photo.jpg", parse: Bool = true) async throws -> Attachment {
+        try await Task.detached(priority: .userInitiated) { try importImageSync(data, filename: filename, ocr: parse) }.value
     }
 
-    static func importFile(_ url: URL) async throws -> Attachment {
-        try await Task.detached(priority: .userInitiated) { try importFileSync(url) }.value
+    static func importFile(_ url: URL, parse: Bool = true) async throws -> Attachment {
+        try await Task.detached(priority: .userInitiated) { try importFileSync(url, parse: parse) }.value
     }
 
     static let officeTypes: [UTType] = ["docx", "xlsx", "pptx"].compactMap { UTType(filenameExtension: $0) }
 
-    private static func importFileSync(_ url: URL) throws -> Attachment {
+    private static func importFileSync(_ url: URL, parse: Bool) throws -> Attachment {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let data = try Data(contentsOf: url)
@@ -81,15 +82,20 @@ enum AttachmentStore {
         case "pages", "numbers", "key":
             throw ToolError.message("「\(name)」请先在对应的 Apple App 中导出为 Word / Excel / PowerPoint 或 PDF。")
         case "docx", "xlsx", "pptx":
+            if !parse { return try importRaw(data, filename: name, kind: .office, mimeType: UTType(filenameExtension: ext)?.preferredMIMEType) }
             return try importOffice(data, filename: name, ext: ext)
         case "pdf":
+            if !parse { return try importRaw(data, filename: name, kind: .pdf, mimeType: "application/pdf") }
             return try importPDF(data, filename: name)
         default:
             break
         }
         if let t = UTType(filenameExtension: ext), t.conforms(to: .image) {
-            return try importImageSync(data, filename: name)
+            // HEIC 等格式本机就能转成 JPEG；解不开的交给服务器
+            if !parse, UIImage(data: data) == nil { return try importRaw(data, filename: name, kind: .image, mimeType: t.preferredMIMEType) }
+            return try importImageSync(data, filename: name, ocr: parse)
         }
+        if !parse { return try importRaw(data, filename: name, kind: .text, mimeType: UTType(filenameExtension: ext)?.preferredMIMEType) }
         guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) else {
             throw ToolError.message("不支持的文件类型：\(name)")
         }
@@ -116,11 +122,19 @@ enum AttachmentStore {
         return (jpeg, resized)
     }
 
-    private static func importImageSync(_ data: Data, filename: String) throws -> Attachment {
+    /// 只保存原文件，不解析（云端模式：上传后由服务器解析）
+    private static func importRaw(_ data: Data, filename: String, kind: Attachment.Kind, mimeType: String?) throws -> Attachment {
+        let ext = (filename as NSString).pathExtension.lowercased()
+        let stored = try write(data, ext: ext.isEmpty ? "bin" : ext)
+        return Attachment(kind: kind, filename: filename, mimeType: mimeType ?? "application/octet-stream", storedName: stored)
+    }
+
+    private static func importImageSync(_ data: Data, filename: String, ocr runOCR: Bool = true) throws -> Attachment {
         let (jpeg, image) = try resizedJPEG(data)
         let stored = try write(jpeg, ext: "jpg")
         var a = Attachment(kind: .image, filename: (filename as NSString).deletingPathExtension + ".jpg",
                            mimeType: "image/jpeg", storedName: stored)
+        guard runOCR else { return a }
         // OCR 结果给不支持图片输入的模型用
         let text = image.cgImage.map(ocr) ?? ""
         if text.count >= 10 {

@@ -1,7 +1,7 @@
 import type { Attachment, ChatMessage, Provider } from "../types";
 import {
   type AttachmentCache, type CompleteOptions, type LLMClient, type LLMResult, LLMError,
-  emptyAttachmentCache, fetchWithRetry, parseJSONObject, withContext, providerHeaders, readSSE, rootBase, shortId,
+  emptyAttachmentCache, imageMimeOf, fetchWithRetry, parseJSONObject, withContext, providerHeaders, readSSE, rootBase, shortId,
 } from "./core";
 
 /// OpenAI Chat Completions 格式客户端：OpenAI、Inkling（vLLM）、DeepSeek、OpenRouter、通义、Kimi 等
@@ -116,7 +116,7 @@ function userParts(text: string, atts: Attachment[], c: AttachmentCache, vision:
       let header = `<file name="${a.filename}"`;
       if (a.summary) header += ` info="${a.summary}"`;
       inlined += `${header}>\n${body}\n</file>\n\n`;
-      if (vision) for (const k of a.imageKeys ?? []) { const d = c.base64(k); if (d) addImage(d); }
+      if (vision) for (const k of a.imageKeys ?? []) { const d = c.base64(k); if (d) addImage(d, imageMimeOf(k)); }
     }
   }
   const parts: any[] = [];

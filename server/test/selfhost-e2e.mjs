@@ -3,6 +3,7 @@
 // 调试接口不对外、重启后数据仍在。
 // 用法：npm run build && node selfhost/prepare.mjs && node test/selfhost-e2e.mjs
 //   SANDBOX=off：机器上没有 Docker 时跳过沙盒部分（prepare.mjs 也要用 SANDBOX=off 生成）
+import { makeNoisePNG, makePDF } from "./fixtures.mjs";
 import http from "node:http";
 import { spawn } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
@@ -180,6 +181,30 @@ async function main() {
       assert.equal(sb.coldStarts, 1);
       assert.ok(sb.totalMs > 0);
       log("sandbox ok:", f.filename, `${sb.totalMs} ms（冷启动等待 ${sb.avgColdStartMs} ms）`);
+
+      // 附件处理：扫描页在沙盒里渲染 + OCR；大图片在沙盒里缩小成 JPEG
+      const attach = async (data, name, type) => {
+        const r = await fetch(`${BASE}/api/attachments?filename=${encodeURIComponent(name)}`, {
+          method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": type }, body: data,
+        });
+        const j = await r.json();
+        assert.equal(r.status, 200, JSON.stringify(j));
+        return j;
+      };
+      const scan = await attach(makePDF(["The first page has a normal text layer in it", ""]), "scan.pdf", "application/pdf");
+      assert.equal(scan.summary, "PDF · 2 页 · 1 页扫描件已 OCR", JSON.stringify(scan));
+      assert.equal(scan.imageKeys?.length, 1);
+      const page = await fetch(`${BASE}/api/blobs/${scan.imageKeys[0].split("/").map(encodeURIComponent).join("/")}`, { headers: { authorization: `Bearer ${TOKEN}` } });
+      const jpeg = new Uint8Array(await page.arrayBuffer());
+      assert.ok(jpeg[0] === 0xff && jpeg[1] === 0xd8, "扫描页应渲染成 JPEG");
+      const png = makeNoisePNG(1300);
+      assert.ok(png.byteLength > 4_000_000);
+      const big = await attach(png, "big.png", "image/png");
+      assert.equal(big.mimeType, "image/jpeg");
+      assert.equal(big.filename, "big.jpg");
+      const sb2 = (await api("GET", "/api/sandbox-stats?days=1")).data;
+      assert.equal(sb2.recent.filter((r) => r.purpose === "attachment" && r.ok).length, 2, JSON.stringify(sb2.recent));
+      log("attachments in sandbox ok:", scan.summary, "| big png →", big.filename);
     }
 
     // 重启后数据仍在（数据库、文件都在 DATA_DIR/state）

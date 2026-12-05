@@ -1,7 +1,7 @@
 import type { Attachment, ChatMessage, Provider, ToolCall } from "../types";
 import {
   type AttachmentCache, type CompleteOptions, type LLMClient, type LLMResult, LLMError,
-  emptyAttachmentCache, fetchWithRetry, isOfficialAnthropic, parseJSONObject, withContext, providerHeaders, readSSE, rootBase, shortId,
+  emptyAttachmentCache, imageMimeOf, fetchWithRetry, isOfficialAnthropic, parseJSONObject, withContext, providerHeaders, readSSE, rootBase, shortId,
 } from "./core";
 
 /// 支持服务端 fallbacks: "default"（拒答时自动换模型）的模型
@@ -206,7 +206,7 @@ function attachmentBlocks(a: Attachment, c: AttachmentCache): Block[] {
       const blocks: Block[] = [{ type: "document", title: a.filename, source: { type: "text", media_type: "text/plain", data: t } }];
       for (const k of a.imageKeys ?? []) {
         const d = c.base64(k);
-        if (d) blocks.push({ type: "image", source: { type: "base64", media_type: "image/jpeg", data: d } });
+        if (d) blocks.push({ type: "image", source: { type: "base64", media_type: imageMimeOf(k), data: d } });
       }
       return blocks;
     }

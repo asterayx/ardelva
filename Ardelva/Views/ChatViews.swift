@@ -418,7 +418,7 @@ struct ChatView: View {
                     guard let data = try await item.loadTransferable(type: Data.self) else { continue }
                     processing += 1
                     defer { processing -= 1 }
-                    pending.append(try await AttachmentStore.importImage(data))
+                    pending.append(try await AttachmentStore.importImage(data, parse: !cloud.isActive))
                 } catch {
                     errorText = "图片读取失败：\(error.localizedDescription)"
                 }
@@ -432,7 +432,7 @@ struct ChatView: View {
             processing += urls.count
             Task {
                 for url in urls {
-                    do { pending.append(try await AttachmentStore.importFile(url)) }
+                    do { pending.append(try await AttachmentStore.importFile(url, parse: !cloud.isActive)) }
                     catch { errorText = error.localizedDescription }
                     processing -= 1
                 }
