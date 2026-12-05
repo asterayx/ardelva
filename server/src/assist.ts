@@ -8,6 +8,7 @@ import { withApiLabel } from "./apilog";
 import { activeService, applyHeaderLines, baseOf, doFetch, extractMessage, sendJSON } from "./tools/util";
 import { bytesToBase64 } from "./secure";
 import { RetrievalHTTP } from "./memory/retrieval";
+import { MAX_NOTE_CHARS, aiEditPrompt, aiEditUserMessage, applyAIEdits, markedNote, parseAIEdits } from "./notes/aiedit";
 import { autoEffort, classifyEffort, resolveEffort } from "./llm/effort";
 
 export class AssistError extends Error {
@@ -141,6 +142,35 @@ export async function ask(
   });
   if (!r.text && r.notice) throw new AssistError(r.notice, 502);
   return r.text;
+}
+
+// MARK: 笔记 AI 编辑
+
+/// 按指令修改笔记：返回 JSON {content 新全文, summary 一句说明, failed 没套上的原文片段}
+export async function noteEdit(
+  deps: AssistDeps, body: { content?: string; instruction?: string; from?: number; to?: number; path?: string; providerId?: string },
+  emit: (e: StreamEvent) => void, signal: AbortSignal,
+): Promise<string> {
+  const content = body.content ?? "";
+  const instruction = (body.instruction ?? "").trim();
+  if (!instruction) throw new AssistError("指令是空的");
+  if (content.length > MAX_NOTE_CHARS) throw new AssistError("笔记太长了，选一段再改");
+  const cfg = deps.config();
+  const p = providerFor(cfg, body.providerId);
+  const client = llmClient(p, await deps.secret(`provider.${p.id}`), "笔记编辑");
+  const marked = markedNote(content, body.from, body.to);
+  const title = body.path ? `（笔记：${body.path.replace(/\.md$/i, "")}）` : "";
+  const r = await client.complete({
+    system: aiEditPrompt(), messages: [userMessage(aiEditUserMessage(marked, instruction) + (title ? `\n\n${title}` : ""))], tools: [], signal,
+    effort: resolveEffort(p, () => classifyEffort({ text: instruction, attachments: [] })),
+    onDelta: (d) => { if (d.kind === "text") emit({ delta: d.text }); },
+  });
+  if (!r.text && r.notice) throw new AssistError(r.notice, 502);
+  const { edits, summary } = parseAIEdits(r.text);
+  if (!edits.length) throw new AssistError(summary ? `没有改动：${summary}` : "AI 没有给出修改", 422);
+  const res = applyAIEdits(marked, edits);
+  if (!res.applied) throw new AssistError("AI 给出的修改对不上笔记原文，换个说法再试一次", 422);
+  return JSON.stringify({ content: res.content, summary, failed: res.failed });
 }
 
 async function attachmentCache(deps: AssistDeps, atts: Attachment[]): Promise<AttachmentCache> {

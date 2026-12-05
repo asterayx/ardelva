@@ -698,3 +698,29 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 /* 表格公式 */
 .cm-table-w td.cm-formula, .cm-table-w th.cm-formula { font-variant-numeric: tabular-nums; color: var(--accent); }
 .cm-table-w .cm-formula.error { color: var(--danger); }
+
+/* 笔记 AI 编辑 */
+.ai-edit { position: fixed; z-index: 60; width: min(560px, calc(100vw - 24px)); background: var(--card); border: 1px solid var(--hairline-strong); border-radius: var(--radius); box-shadow: 0 8px 32px rgba(30, 28, 24, 0.16); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; font-family: var(--sans); }
+.ai-edit-head { display: flex; align-items: center; gap: 6px; font-size: 12.5px; color: var(--accent); }
+.ai-edit-head span { flex: 1; }
+.ai-edit-head .icon-btn { color: var(--ink-3); }
+.ai-edit-input { width: 100%; resize: none; border: 1px solid var(--hairline); border-radius: 8px; background: var(--bg); color: var(--ink); font: 14px/1.5 var(--sans); padding: 7px 9px; outline: none; }
+.ai-edit-input:focus { border-color: var(--accent); }
+.ai-edit-chips { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.ai-edit-chips .chip { cursor: pointer; border: 0; }
+.ai-edit-chips .chip:hover { color: var(--accent); background: var(--accent-soft); }
+.ai-edit-chips .grow { flex: 1; }
+.ai-edit-chips .btn svg { margin-right: 3px; }
+.ai-edit-running { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--ink-2); }
+.ai-edit-running span { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ai-edit-error { font-size: 12.5px; color: var(--danger); }
+.ai-edit-summary { font-size: 13px; color: var(--ink-2); }
+.ai-diff { max-height: min(46vh, 380px); overflow: auto; border: 1px solid var(--hairline); border-radius: 8px; background: var(--code-bg); font: 12.5px/1.55 var(--mono); padding: 4px 0; }
+.ai-diff-line { white-space: pre-wrap; word-break: break-word; padding: 0 10px 0 26px; text-indent: -16px; }
+.ai-diff-line span { display: inline-block; width: 16px; text-indent: 0; color: var(--ink-3); user-select: none; }
+.ai-diff-line.add { background: rgba(47, 125, 79, 0.12); }
+.ai-diff-line.add span { color: var(--ok); }
+.ai-diff-line.del { background: var(--danger-soft); text-decoration: line-through; text-decoration-color: rgba(194, 56, 47, 0.45); color: var(--ink-2); }
+.ai-diff-line.del span { color: var(--danger); }
+.ai-diff-skip { color: var(--ink-3); font-family: var(--sans); font-size: 12px; padding: 2px 10px; }
+.format-bar .ai-btn { color: var(--accent); }

@@ -97,7 +97,9 @@ export interface EditorHandle {
   replaceAll(text: string, cursor: number): void;
 }
 
-export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline, jump, onTag }: {
+export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline, jump, onTag, onAI }: {
+  /// ⌘J，或单独一行写「@ai 指令」回车：AI 编辑（instruction 是直接执行的指令）
+  onAI?: (view: EditorView, instruction?: string) => void;
   /// 点了 #标签
   onTag?: (tag: string) => void;
   note: NoteMeta;
@@ -119,8 +121,8 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
   const sinceSave = useRef<ChangeSet | null>(null); // 保存请求发出后用户又做的修改
   const [loadError, setLoadError] = useState<string | null>(null);
   const live = useNotes((s) => s.notes[note.id]);
-  const cb = useRef({ onOpen, onState, onUpload, onOutline, onTag });
-  cb.current = { onOpen, onState, onUpload, onOutline, onTag };
+  const cb = useRef({ onOpen, onState, onUpload, onOutline, onTag, onAI });
+  cb.current = { onOpen, onState, onUpload, onOutline, onTag, onAI };
   const outlineTimer = useRef<number | null>(null);
   const pushOutline = (view: EditorView) => {
     if (outlineTimer.current) clearTimeout(outlineTimer.current);
@@ -299,7 +301,7 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
         closeBrackets(),
         autocompletion({ override: [completeSub, complete], icons: false }),
         search({ top: true }),
-        placeholder("开始写… 用 [[ 链接其他笔记，# 加标签"),
+        placeholder("开始写… 用 [[ 链接其他笔记，# 加标签；⌘J 或「@ai 指令」让 AI 帮你改"),
         livePreview({
           openLink: (target) => cb.current.onOpen(target),
           exists: (target) => !!resolveLink(target, mdPaths(), note.path) || !!fileByTarget(target),
@@ -314,7 +316,19 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
           { key: "Mod-i", run: wrap("*") },
           { key: "Mod-e", run: wrap("`") },
           { key: "Mod-s", run: () => { void save(); return true; } },
+          { key: "Mod-j", run: (v) => { if (!cb.current.onAI) return false; cb.current.onAI(v); return true; } },
         ])),
+        // 「@ai 指令」回车：去掉这行文字，在这里执行指令
+        Prec.highest(keymap.of([{ key: "Enter", run: (v) => {
+          const sel = v.state.selection.main;
+          if (!cb.current.onAI || !sel.empty) return false;
+          const line = v.state.doc.lineAt(sel.head);
+          const m = /^\s*[@＠]ai[\s:：]+(.+)$/i.exec(line.text);
+          if (!m || sel.head !== line.to) return false;
+          v.dispatch({ changes: { from: line.from, to: line.to }, selection: { anchor: line.from } });
+          cb.current.onAI(v, m[1].trim());
+          return true;
+        } }])),
         keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
         EditorView.updateListener.of((u) => {
           if (u.docChanged || u.selectionSet) pushOutline(u.view);

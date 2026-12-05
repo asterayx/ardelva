@@ -5,12 +5,13 @@ import { useLocation } from "wouter";
 import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, Folder, FolderOpen, FolderPlus, History, Image as ImageIcon,
   Link2, MoreHorizontal, Paperclip, Pencil, Search, Trash2, Download, Bold, Italic, Heading, List, ListChecks, Hash, Brackets, X,
-  ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2,
+  ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles,
 } from "lucide-react";
 import { NotesAPI, baseName, cachedRaw, normalizePath, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
 import { saveBlob } from "../lib/api";
 import { Modal, TopBar, errorText, formatSize, formatTime, useConfirm } from "./common";
 import { NoteEditor, type EditorHandle, type SaveState } from "./notes/NoteEditor";
+import { AIEditPanel, type AIEditRequest } from "./notes/AIEdit";
 import { CommandPalette, QuickSwitcher, touchRecent, type Command } from "./notes/Palette";
 import { Outline, type OutlineItem } from "./notes/Outline";
 import {
@@ -229,6 +230,11 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     });
   };
 
+  const [aiReq, setAIReq] = useState<AIEditRequest | null>(null);
+  const openAI = (instruction?: string) => {
+    const v = editor.current?.view;
+    if (v && note) setAIReq({ id: Date.now(), view: v, path: note.path, instruction });
+  };
   const commands = (): Command[] => {
     const list: Command[] = [
       { id: "switch", label: "快速打开笔记", hint: "⌘O", icon: <Search size={15} />, run: () => setPalette("switch") },
@@ -243,6 +249,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       if (note.kind === "md") {
         list.push(
           { id: "outline", label: "显示 / 隐藏大纲", icon: <ListTree size={15} />, run: toggleOutline },
+          { id: "ai", label: "AI 编辑（改选中的文字，或在光标处添加）", hint: "⌘J", icon: <Sparkles size={15} />, run: () => setTimeout(() => openAI(), 0) },
           { id: "template", label: "插入模板", icon: <LayoutTemplate size={15} />, run: () => setPicker(true) },
           { id: "props", label: "添加属性", icon: <Hash size={15} />, run: () => {
             const v = editor.current?.view;
@@ -341,12 +348,13 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           {note && note.kind === "md" ? (
             <>
               <div className="notes-mobile-back"><button className="btn ghost sm" onClick={() => navigate("/notes")}><ChevronLeft size={15} />全部笔记</button></div>
-              <FormatBar get={() => editor.current} onTemplate={() => setPicker(true)} onAttach={() => pickFile(async (f) => { const n = await upload(f); if (n) editor.current?.insert(`${f.type.startsWith("image/") ? "!" : ""}[[${n}]]`); })} />
+              <FormatBar get={() => editor.current} onAI={() => openAI()} onTemplate={() => setPicker(true)} onAttach={() => pickFile(async (f) => { const n = await upload(f); if (n) editor.current?.insert(`${f.type.startsWith("image/") ? "!" : ""}[[${n}]]`); })} />
               <div className="notes-body">
               <div className="notes-scroll">
                 <div className="notes-page">
                   <NoteEditor key={note.id} note={note} onOpen={openLink} onUpload={upload}
                     onTag={(t) => { setQuery(""); setSideTab("tags"); setTag(t); }}
+                    onAI={(view, instruction) => setAIReq({ id: Date.now(), view, path: note.path, instruction })}
                     jump={jump?.id === note.id ? jump : undefined}
                     onOutline={(items, active) => setOutline({ items, active })}
                     onState={(s, msg) => setSaveState({ s, msg })} handle={(h) => { editor.current = h; }} />
@@ -396,6 +404,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       {palette === "switch" && <QuickSwitcher notes={notes} onOpen={open} onClose={() => setPalette(null)}
         onCreate={(name) => { const p = normalizePath(name); if (p) void act(() => createNote(parentDir(p), baseName(p))); }} />}
       {palette === "command" && <CommandPalette onClose={() => setPalette(null)} commands={commands()} />}
+      {aiReq && note && <AIEditPanel key={aiReq.id} req={aiReq} onClose={() => setAIReq(null)} />}
       {confirm.node}
     </>
   );
@@ -515,7 +524,7 @@ function SaveBadge({ state }: { state: { s: SaveState; msg?: string } }) {
   return <span className={`save-badge ${state.s}`} title={state.msg}>{text}</span>;
 }
 
-function FormatBar({ get, onAttach, onTemplate }: { get: () => EditorHandle | null; onAttach: () => void; onTemplate: () => void }) {
+function FormatBar({ get, onAttach, onTemplate, onAI }: { get: () => EditorHandle | null; onAttach: () => void; onTemplate: () => void; onAI: () => void }) {
   const b = (label: string, icon: ReactNode, run: (h: EditorHandle) => void) => (
     <button className="icon-btn sm" title={label} aria-label={label} onMouseDown={(e) => e.preventDefault()} onClick={() => { const h = get(); if (h) run(h); }}>{icon}</button>
   );
@@ -530,6 +539,7 @@ function FormatBar({ get, onAttach, onTemplate }: { get: () => EditorHandle | nu
       {b("标签", <Hash size={15} />, (h) => h.insert("#"))}
       <button className="icon-btn sm" title="插入图片或文件" aria-label="插入图片或文件" onMouseDown={(e) => e.preventDefault()} onClick={onAttach}><Paperclip size={15} /></button>
       <button className="icon-btn sm" title="插入模板" aria-label="插入模板" onMouseDown={(e) => e.preventDefault()} onClick={onTemplate}><LayoutTemplate size={15} /></button>
+      <button className="icon-btn sm ai-btn" title="AI 编辑（⌘J）：改选中的文字，或在光标处添加" aria-label="AI 编辑" onMouseDown={(e) => e.preventDefault()} onClick={onAI}><Sparkles size={15} /></button>
     </div>
   );
 }

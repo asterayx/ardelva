@@ -13,7 +13,7 @@ import type { ClientToolSpec } from "./types";
 import { ApiLog, installApiTracking, withApiSink } from "./apilog";
 import type { ApprovalBody, DeviceInfo, HelloAck, SandboxStats, ToolResultBody } from "./protocol";
 import { AttachmentError, processAttachment } from "./attach";
-import { AssistError, ask, ndjsonStream, speak, transcribe, translate, type AssistDeps } from "./assist";
+import { AssistError, ask, ndjsonStream, noteEdit, speak, transcribe, translate, type AssistDeps } from "./assist";
 import { defaultSandboxGetter } from "./tools/sandbox";
 import { pickDevice } from "./devicetools";
 import { noteSettings } from "./notes/template";
@@ -610,6 +610,10 @@ export class UserAgent extends DurableObject<Env> {
       const body = await req.json<Record<string, any>>().catch(() => ({}));
       const deps = this.assistDeps();
       return ndjsonStream(req.signal, (emit, signal) => path === "/translate" ? translate(deps, body, emit, signal) : ask(deps, body, emit, signal));
+    }
+    if (m === "POST" && path === "/notes/ai-edit") {
+      const body = await req.json<Record<string, any>>().catch(() => ({}));
+      return ndjsonStream(req.signal, (emit, signal) => noteEdit(this.assistDeps(), body, emit, signal));
     }
     if (m === "POST" && (path === "/speech/transcribe" || path === "/tts")) {
       try {

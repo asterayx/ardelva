@@ -173,6 +173,7 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 
 - `POST /api/translate`：`{ "text", "target"?: "auto"|"zh-Hans"|"en"|…, "document"?: bool, "providerId"? }`。`target` 默认用设置里的 `translateTarget`，模型默认用 `translateProviderID`。`document: true` 时按段落切成约 3000 字的块逐块翻译，块之间输出 `\n\n`。
 - `POST /api/ask`：`{ "prompt", "attachments"?: Attachment[], "providerId"? }`。不带工具的一次性问答（快捷指令、分享扩展）。附件先用 `POST /api/attachments` 上传。
+- `POST /api/notes/ai-edit`：`{ "content": 笔记全文, "instruction": 指令, "from", "to": 选区（UTF-16 偏移，相等表示光标）, "path"?, "providerId"? }`。按指令修改笔记：选区和光标用 `⟦选中⟧…⟦/选中⟧`、`⟦光标⟧` 标给模型，模型只输出「原文 → 改后」替换块（`<<<<<<< 原文` / `=======` / `>>>>>>> 修改`），服务器套用（对不上时忽略标记、行尾空白再找；多处相同取离选区最近的；空行上插入自动补空行）。流式事件同上（delta 是模型的原始输出），最后 `done.text` 是 JSON `{ "content": 新全文, "summary": 一句说明, "failed": 没对上的原文片段[] }`；一处都没改成时返回 `error`。不保存，客户端预览后自己保存。
 
 两者都返回 NDJSON 流（`application/x-ndjson`），每行一个事件：`{"delta":"…"}`（文字增量）、`{"progress":[已完成,总数]}`（只有 document），最后一行是 `{"done":true,"text":"完整结果"}` 或 `{"error":"说明"}`。客户端断开连接即取消。
 
