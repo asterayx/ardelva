@@ -56,6 +56,10 @@ enum Translator {
 
     static func translate(_ text: String, target: TranslateLanguage, provider: Provider, apiKey: String,
                           onDelta: @escaping (String) async -> Void = { _ in }) async throws -> String {
+        // 云端模式：交给服务器（用服务器上的 Key），apiKey 不用
+        if let server = ServerAssist.current() {
+            return try await server.translate(text, target: target.code, providerID: provider.id, document: false, onDelta: onDelta)
+        }
         let targetName = target.resolvedName(for: text)
         let client = LLMFactory.client(for: provider, apiKey: apiKey)
         let msg = ChatMessage(role: .user, text: text)
@@ -70,6 +74,10 @@ enum Translator {
     static func translateDocument(_ text: String, target: TranslateLanguage, provider: Provider, apiKey: String,
                                   progress: @escaping (Int, Int) async -> Void,
                                   onDelta: @escaping (String) async -> Void = { _ in }) async throws -> String {
+        if let server = ServerAssist.current() {
+            return try await server.translate(text, target: target.code, providerID: provider.id, document: true,
+                                              progress: progress, onDelta: onDelta)
+        }
         let chunks = split(text)
         // 整篇统一判断目标语言，避免「自动」模式下各块方向不一致
         let fixed = target.code == "auto"
@@ -114,6 +122,9 @@ enum Translator {
 enum QuickAsk {
     static func ask(_ prompt: String, attachments: [Attachment] = [], provider: Provider, apiKey: String,
                     onDelta: @escaping (String) async -> Void = { _ in }) async throws -> String {
+        if let server = ServerAssist.current() {
+            return try await server.ask(prompt, attachments: attachments, onDelta: onDelta)
+        }
         let client = LLMFactory.client(for: provider, apiKey: apiKey)
         let msg = ChatMessage(role: .user, text: prompt, attachments: attachments.isEmpty ? nil : attachments)
         let system = "你是 Ardelva，用户 iPhone 上的助理。用简洁的中文回答，可以使用 Markdown。当前时间：\(Date().formatted(date: .complete, time: .shortened))"

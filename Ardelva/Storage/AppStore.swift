@@ -63,7 +63,8 @@ final class AppStore {
         }
         // 旧版本的密钥搬到共享钥匙串组，扩展才能用
         Keychain.migrateToShared(keys: providers.map(\.keychainKey) + services.map(\.keychainKey)
-                                 + customTools.map(\.keychainKey) + mcpServers.map(\.keychainKey))
+                                 + customTools.map(\.keychainKey) + mcpServers.map(\.keychainKey)
+                                 + ["cloud.token"])   // 云端登录令牌：扩展里的翻译、问答走服务器时要用
     }
 
     var translateProvider: Provider? {

@@ -243,6 +243,7 @@ async function main() {
     const call = await c.wait((e) => e.type === "client_call" && e.convId === conv3);
     assert.equal(call.call.name, "calendar_create_event");
     assert.equal(call.call.kind, "client_tool");
+    assert.equal(call.call.deviceId ?? null, null, "旧令牌上报的工具不属于某台设备，任何设备都可以执行");
     const runWaiting = (await api("GET", `/api/conversations/${conv3}`)).data.run;
     assert.equal(runWaiting.state, "waiting_client");
     await api("POST", `/api/conversations/${conv3}/tool-results`, { callId: call.call.callId, text: "已创建事件「开会」", isError: false });

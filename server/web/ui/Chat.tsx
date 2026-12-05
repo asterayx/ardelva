@@ -333,6 +333,12 @@ function ApprovalCard({ convId, p }: { convId: string; p: PendingCall }) {
   );
 }
 
+/// 服务器把设备工具交给了哪台设备（deviceName）；旧数据没有时按手机说
+function callHint(p: PendingCall, canRun: boolean): string {
+  const where = p.deviceName ? `「${p.deviceName}」` : "手机";
+  return canRun ? `这一步原本由${where}执行，也可以在这台设备上完成。` : `这一步需要在${where}上完成：打开那台设备上的 Ardelva 就会继续。`;
+}
+
 function ClientCallCard({ convId, p }: { convId: string; p: PendingCall }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -353,7 +359,7 @@ function ClientCallCard({ convId, p }: { convId: string; p: PendingCall }) {
   return (
     <div className="call-card">
       <h4><Smartphone size={17} strokeWidth={1.75} />{toolTitle(p.name)}</h4>
-      <div className="hint">{canRun ? "这一步原本由手机执行，也可以在这台设备上完成。" : "这一步需要在手机上完成：打开 iPhone 上的 Ardelva 就会继续。"}</div>
+      <div className="hint">{callHint(p, canRun)}</div>
       <div className="detail">{p.detail || p.arguments}</div>
       {error && <div className="error-text" style={{ marginBottom: 10 }}>{error}</div>}
       <div className="actions">

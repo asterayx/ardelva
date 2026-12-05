@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import type { ChatMessage, Env, OutputFile, Provider, RunLog, ScheduledTask, UserConfig } from "./types";
+import type { ChatMessage, DeviceRef, Env, OutputFile, Provider, RunLog, ScheduledTask, UserConfig } from "./types";
 import { emptyConfig, newMessage } from "./types";
 import { Store } from "./store";
 import { Runner } from "./runner";
@@ -11,10 +11,11 @@ import { Sessions, type Profile } from "./sessions";
 import { applyOps, publicConfig, type ConfigOp } from "./configsync";
 import type { ClientToolSpec } from "./types";
 import { ApiLog, installApiTracking, withApiSink } from "./apilog";
-import type { SandboxStats } from "./protocol";
+import type { ApprovalBody, DeviceInfo, HelloAck, SandboxStats, ToolResultBody } from "./protocol";
 import { AttachmentError, processAttachment } from "./attach";
 import { AssistError, ask, ndjsonStream, speak, transcribe, translate, type AssistDeps } from "./assist";
 import { defaultSandboxGetter } from "./tools/sandbox";
+import { pickDevice } from "./devicetools";
 
 installApiTracking();
 
@@ -73,9 +74,10 @@ export class UserAgent extends DurableObject<Env> {
       saveFile: (b, f, m) => this.saveFile(b, f, m),
       readBlob: (k) => this.readBlob(k),
       emit: (ev, persist) => this.emit(ev, persist),
-      // phone：只算手机（App）连接；网页连接时带 ?client=web
-      hasClients: (kind) => this.ctx.getWebSockets(kind).length > 0,
-      push: (convId, kind, title, body) => { this.ctx.waitUntil(this.push(convId, kind, title, body)); },
+      hasClients: () => this.ctx.getWebSockets().length > 0,
+      isOnline: (id) => this.ctx.getWebSockets(`s:${id}`).length > 0,
+      pickDevice: (tool, origin) => this.pickDevice(tool, origin),
+      push: (convId, kind, title, body, deviceId) => { this.ctx.waitUntil(this.push(convId, kind, title, body, deviceId)); },
       schedule: () => this.schedule(),
       extraTools: () => this.tasks.tools(),
       finished: (run, status, lastText) => {
@@ -150,10 +152,22 @@ export class UserAgent extends DurableObject<Env> {
     }
   }
 
-  private async push(convId: string, kind: "done" | "client_call", title: string, body: string) {
+  /// 设备工具交给哪台设备执行：
+  /// - 在线的优先；都不在线时选一台（之后推送给它）
+  /// - 定位类工具优先手机；其他工具优先发出这轮消息的设备
+  /// - 其余按最近活跃
+  private pickDevice(tool: string, origin: string | null): DeviceRef | null {
+    const cands = (this.store.config().clientTools ?? []).find((t) => t.name === tool)?.devices ?? [];
+    return pickDevice(cands, tool, origin, (id) => this.ctx.getWebSockets(`s:${id}`).length > 0);
+  }
+
+  private async push(convId: string, kind: "done" | "client_call", title: string, body: string, deviceId?: string | null) {
     const cfg = { key: this.env.APNS_KEY, keyId: this.env.APNS_KEY_ID, teamId: this.env.APNS_TEAM_ID, topic: this.env.APNS_TOPIC };
     if (!cfg.key) return;
-    for (const d of this.store.devices()) {
+    const all = this.store.devices();
+    // 指定了设备：只推给它；它没有登记推送时推给所有设备
+    const targets = deviceId && all.some((d) => d.sessionId === deviceId) ? all.filter((d) => d.sessionId === deviceId) : all;
+    for (const d of targets) {
       try {
         const ok = await sendPush(cfg, d, title, body, { convId, kind });
         if (!ok) this.store.removeDevice(d.token);
@@ -549,7 +563,7 @@ export class UserAgent extends DurableObject<Env> {
           case "send": {
             const body = await req.json<{ message?: ChatMessage }>();
             if (!body.message) return fail("缺少 message");
-            const msg: ChatMessage = { ...newMessage("user"), ...body.message, role: "user" };
+            const msg: ChatMessage = { ...newMessage("user"), ...body.message, role: "user", deviceId: sid && sid !== "legacy" ? sid : null };
             msg.id = (msg.id || crypto.randomUUID()).toUpperCase();
             const r = this.runner.start(id, msg);
             return "error" in r ? fail(r.error, 409) : json(r);
@@ -558,12 +572,12 @@ export class UserAgent extends DurableObject<Env> {
             this.runner.cancel(id);
             return json({ ok: true });
           case "tool-results": {
-            const b = await req.json<{ callId: string; text: string; isError?: boolean; files?: OutputFile[] }>();
+            const b = await req.json<ToolResultBody>();
             const r = this.runner.toolResult(id, b.callId, { text: b.text ?? "", isError: !!b.isError, files: b.files ?? null });
             return "error" in r ? fail(r.error, 409) : json(r);
           }
           case "approvals": {
-            const b = await req.json<{ callId: string; approved: boolean }>();
+            const b = await req.json<ApprovalBody>();
             // 确认后执行工具可能较慢，在后台完成
             this.ctx.waitUntil(this.runner.approval(id, b.callId, !!b.approved).catch((e) => console.error(e)));
             return json({ ok: true });
@@ -687,14 +701,16 @@ export class UserAgent extends DurableObject<Env> {
     try { msg = JSON.parse(message); } catch { return; }
     if (msg.type === "ping") { ws.send(JSON.stringify({ type: "pong" })); return; }
     // 设备报告自己能执行的工具和时区：连接时放在 hello 里，之后有变化（比如关掉了某个内置工具）单独发 device
-    if (msg.type === "device") { this.applyDevice(ws, msg as { tools?: ClientToolSpec[]; timeZone?: string }); return; }
+    if (msg.type === "device") { this.applyDevice(ws, msg as DeviceInfo); return; }
     if (msg.type === "hello") {
-      if (msg.device) this.applyDevice(ws, msg.device as { tools?: ClientToolSpec[]; timeZone?: string });
+      if (msg.device) this.applyDevice(ws, msg.device as DeviceInfo);
       const last = Number(msg.lastSeq) || 0;
       const latest = this.store.latestSeq();
       const oldest = this.store.oldestSeq();
       const resync = last === 0 || last < oldest - 1 || last > latest;
-      ws.send(JSON.stringify({ type: "hello_ack", seq: latest, runs: this.store.runs(), resync }));
+      const sessionId = this.ctx.getTags(ws).find((t) => t.startsWith("s:"))?.slice(2) ?? null;
+      const ack: HelloAck = { type: "hello_ack", seq: latest, runs: this.store.runs(), resync, sessionId };
+      ws.send(JSON.stringify(ack));
       if (!resync) {
         for (const e of this.store.eventsAfter(last)) {
           ws.send(JSON.stringify({ ...JSON.parse(e.json), seq: e.seq }));
@@ -703,7 +719,7 @@ export class UserAgent extends DurableObject<Env> {
     }
   }
 
-  private applyDevice(ws: WebSocket, device: { tools?: ClientToolSpec[]; timeZone?: string }) {
+  private applyDevice(ws: WebSocket, device: DeviceInfo) {
     const sid = this.ctx.getTags(ws).find((t) => t.startsWith("s:"))?.slice(2);
     const tools = Array.isArray(device.tools) ? device.tools.filter((t) => t && typeof t.name === "string") : null;
     if (sid && sid !== "legacy") this.sessions.setDevice(sid, tools, device.timeZone ?? null);

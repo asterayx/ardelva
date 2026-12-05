@@ -213,8 +213,8 @@ export class Store {
   removeDevicesOfSession(sessionId: string) {
     this.sql.exec("DELETE FROM devices WHERE session_id = ?", sessionId);
   }
-  devices(): { token: string; environment: string }[] {
-    return this.sql.exec<any>("SELECT token, environment FROM devices").toArray();
+  devices(): { token: string; environment: string; sessionId: string | null }[] {
+    return this.sql.exec<any>("SELECT token, environment, session_id AS sessionId FROM devices").toArray();
   }
   removeDevice(token: string) {
     this.sql.exec("DELETE FROM devices WHERE token = ?", token);

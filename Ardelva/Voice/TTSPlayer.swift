@@ -356,6 +356,8 @@ private final class TTSDelegate: NSObject, AVSpeechSynthesizerDelegate, AVAudioP
 
 enum TTSClient {
     static func fetch(_ text: String, cfg: ServiceConfig, key: String) async throws -> Data {
+        // 云端模式：交给服务器（用服务器上的 Key）
+        if let server = ServerAssist.current() { return try await server.speak(text, serviceID: cfg.id) }
         var base = cfg.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         while base.hasSuffix("/") { base.removeLast() }
         let suffix = "/audio/speech"

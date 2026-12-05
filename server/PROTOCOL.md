@@ -87,12 +87,36 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 `{ "config": UserConfig, "secrets": {...} }` 整体替换配置（时区和设备工具除外），新客户端不要使用。
 
 ### 设备工具与时区
-手机能执行的工具（`clientTools`）和设备时区不属于账号配置，由每台设备在 WebSocket `hello` 里上报（见下）。服务端把最近 90 天活跃设备的工具合并后提供给模型，调用时转交给手机。
+日历、提醒、定位、通知、剪贴板、打开链接这些只能在用户设备上做的事（`clientTools`），以及设备时区，不属于账号配置，由每台设备在 WebSocket `hello` 里上报（见下）。服务端把最近 90 天活跃设备的工具合并后提供给模型，调用时转交给其中**一台**设备执行（见「按设备路由」）。
 ```json
 [{ "name": "calendar_create_event", "description": "...", "schema": { JSON Schema },
    "sideEffect": true, "requiresApproval": false }]
 ```
-手机应上报：calendar_*, reminders_*, schedule_notification, clipboard_read/write, open_url, get_current_location, travel_time，以及当前地图服务是 Apple 地图时的 search_places / geocode，还有 `create_file`（服务端遇到 PDF 时转交手机生成；手机只需支持 format=pdf，也可以全部支持）。尊重 `settings.disabledBuiltins`。
+
+**设备工具标准**（`src/devicetools.ts` 的 `STANDARD_DEVICE_TOOLS`）：
+
+| 工具 | 作用 | 副作用 |
+|---|---|---|
+| `calendar_list_events` / `calendar_create_event` | 列出 / 创建日历事件 | 创建有 |
+| `reminders_list` / `reminders_create` / `reminders_complete` | 提醒事项（没有系统提醒库的平台不上报） | 后两个有 |
+| `schedule_notification` | 本地通知 | 有 |
+| `clipboard_read` / `clipboard_write` | 剪贴板 | 写有 |
+| `open_url` | 在设备上打开链接（网页、tel:、sms:、mailto:、地图），需要用户确认 | 有 |
+| `get_current_location` | 当前位置 | |
+| `search_places` / `geocode` / `travel_time` | 用设备自带地图搜索地点、地理编码、估算路程；只有当前地图服务是设备地图（Apple 地图）时才上报，其他地图服务由服务器直接调用 | |
+
+- 各平台（iOS、将来的安卓、Mac、Linux 桌面）用同样的名字上报。**标准工具的说明、参数、副作用以服务器为准**，设备上报的 description / schema 会被替换；设备上报只表示「这台设备能做」。参数格式（例如时间都用本地时间 `yyyy-MM-dd HH:mm` 或 ISO8601）各平台要按标准实现。
+- 不在标准里的工具原样使用，例如 `create_file`（服务端遇到 PDF 时转交设备生成；设备只需支持 format=pdf，也可以全部支持）。
+- 尊重 `settings.disabledBuiltins`：用户关掉的工具不上报。
+- 改标准时先改 `devicetools.ts`，再改各平台实现和这张表。
+
+**按设备路由**：服务器合并工具时记下每个工具有哪些设备（`ClientToolSpec.devices`，最近活跃的在前），模型调用时选一台：
+1. 只在在线（有 WebSocket 连接）的设备里选；都不在线时同样按下面的顺序选一台，并给它发推送（它没有登记推送时推给所有设备）。
+2. 定位类工具（`get_current_location`、`travel_time`、`search_places`）优先手机（`platform` 为 ios / android），因为手机随身携带。
+3. 其他工具优先发出这条消息的设备（用户消息的 `deviceId`，服务端在 `send` 时填写）。
+4. 再退到最近活跃的那台。
+
+选中的设备写在 `PendingCall.deviceId` / `deviceName` 里。客户端从 `hello_ack.sessionId` 得知自己的会话 id：`deviceId` 不为空且不等于自己时**不执行**（还没收到 `hello_ack` 时也先不执行，`hello_ack.runs` 里会再给一次）。`deviceId` 为空（旧版访问令牌上报的工具、`approval`）时任何设备都可以处理。网页版可以显示「这一步在某某设备上完成」，用户主动选择时也可以代为执行或跳过（服务器接受任何已登录设备的结果，先到为准）。
 
 ## 对话
 
@@ -141,6 +165,20 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 
 `imageKeys` 的图片类型按 key 的扩展名判断（`.png` `.gif` `.webp`，其余是 JPEG）。
 
+## 翻译、问答、语音
+
+这些单次能力不经过 Agent 循环，也由服务器用**服务器上保存的密钥**调用第三方服务。客户端（云端模式）不需要持有任何 API Key，新设备登录后马上能用；调用也计入「外部 API 调用」统计。
+
+- `POST /api/translate`：`{ "text", "target"?: "auto"|"zh-Hans"|"en"|…, "document"?: bool, "providerId"? }`。`target` 默认用设置里的 `translateTarget`，模型默认用 `translateProviderID`。`document: true` 时按段落切成约 3000 字的块逐块翻译，块之间输出 `\n\n`。
+- `POST /api/ask`：`{ "prompt", "attachments"?: Attachment[], "providerId"? }`。不带工具的一次性问答（快捷指令、分享扩展）。附件先用 `POST /api/attachments` 上传。
+
+两者都返回 NDJSON 流（`application/x-ndjson`），每行一个事件：`{"delta":"…"}`（文字增量）、`{"progress":[已完成,总数]}`（只有 document），最后一行是 `{"done":true,"text":"完整结果"}` 或 `{"error":"说明"}`。客户端断开连接即取消。
+
+- `POST /api/speech/transcribe?serviceId=<可选>`：请求体是录音（`Content-Type` 如 `audio/m4a`、`audio/webm`，最大 25 MB），返回 `{ "text" }`。用指定的或当前选中的语音识别服务（OpenAI 兼容转写、Deepgram）；热词（自定义热词 + 记忆里的人名地名）由服务器加上。
+- `POST /api/tts`：`{ "text", "serviceId"? }`（最多 4000 字），返回音频（`audio/mpeg`）。用指定的或当前选中的朗读服务（OpenAI 兼容）。
+
+Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（服务器返回 409）。语音和朗读服务自己没填 Key 时，借用同一主机上的模型服务商的 Key。没有配置对应服务时返回 409，`{ "error" }` 是给用户看的说明。
+
 ## 文件（R2）
 
 - `PUT /api/blobs/att/<文件名>`：上传附件相关的文件（旧接口：客户端自己解析附件时用，新客户端用 `POST /api/attachments`），请求体是原始字节，`Content-Type` 写真实类型。返回 `{ "key": "u/<用户>/att/<uuid>/<文件名>" }`。
@@ -169,7 +207,7 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 
 服务端回复：
 ```json
-{ "type": "hello_ack", "seq": 1234, "runs": [RunRecord], "resync": false }
+{ "type": "hello_ack", "seq": 1234, "runs": [RunRecord], "resync": false, "sessionId": "本设备的会话 id" }
 ```
 随后补发 `seq > lastSeq` 的已持久化事件。如果客户端落后太多（事件已被清理），`resync` 为 true：客户端应重新拉取 `GET /api/conversations` 和当前打开对话的消息，然后把 `lastSeq` 记为 `hello_ack.seq`。
 
@@ -195,9 +233,11 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 ### 客户端处理手机端工具的流程
 
 1. 收到 `client_call`（或连接时 `hello_ack.runs[].pending` 里有未处理的调用）。
-2. `kind == client_tool`：按 `name` 找到本地工具，用 `arguments` 执行（`confirm` 为 true 先确认）；结果 `POST tool-results`。
+2. `kind == client_tool`：`deviceId` 指定了别的设备时跳过（见「按设备路由」）；否则按 `name` 找到本地工具，用 `arguments` 执行（`confirm` 为 true 先确认）；结果 `POST tool-results`。
 3. `kind == approval`：弹确认框，结果 `POST approvals`。
 4. 同一个 `callId` 只处理一次（本地记一下已处理的 callId）。
+
+消息和回传的类型定义在 `src/protocol.ts`（`HelloMessage`、`HelloAck`、`RunEvent`、`ClientCallEvent`、`PendingCall`、`ToolResultBody`、`ApprovalBody` 等）。iOS 的对应结构在 `Ardelva/Cloud/CloudModels.swift`，`test/protocol.test.ts` 检查两边字段一致（Swift 的字段 TS 里都有；Swift 解码时不可选的字段 TS 里必有且不为 null）。改协议时两边一起改，新平台的客户端照 `protocol.ts` 实现。
 
 ---
 

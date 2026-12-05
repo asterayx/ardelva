@@ -7,6 +7,7 @@ import type { AttachmentCache } from "./llm/core";
 import { withApiLabel } from "./apilog";
 import { activeService, applyHeaderLines, baseOf, doFetch, extractMessage, sendJSON } from "./tools/util";
 import { bytesToBase64 } from "./secure";
+import { RetrievalHTTP } from "./memory/retrieval";
 
 export class AssistError extends Error {
   constructor(message: string, readonly status = 400) { super(message); }
@@ -181,8 +182,10 @@ export function hintPrompt(hints: string[]): string | null {
 export async function transcribe(deps: AssistDeps, audio: Uint8Array, contentType: string, serviceId: string | null, signal: AbortSignal): Promise<string> {
   if (!audio.byteLength) throw new AssistError("录音是空的");
   if (audio.byteLength > 25 * 1024 * 1024) throw new AssistError("录音超过 25 MB", 413);
-  const cfg = speechService(deps.config(), serviceId);
-  const key = await deps.secret(`service.${cfg.id}`).catch(() => "");
+  const config = deps.config();
+  const cfg = speechService(config, serviceId);
+  // 服务自己没填 Key 时，借用同一主机上的模型服务商的 Key（与 iOS 一致）
+  const key = await RetrievalHTTP.key(cfg, config, deps.secret);
   const hints = deps.speechHints();
   const headers = new Headers();
   applyHeaderLines(headers, cfg.extraHeaders);
@@ -235,7 +238,7 @@ export async function speak(deps: AssistDeps, body: { text?: string; serviceId?:
   const cfg = body.serviceId ? c.services.find((x) => x.id === body.serviceId) : activeService(c, "tts");
   if (!cfg) throw new AssistError("还没有配置朗读服务", 409);
   if (cfg.kind !== "openaiTTS") throw new AssistError(`「${cfg.name}」在设备上朗读，不经过服务器`, 409);
-  const key = await deps.secret(`service.${cfg.id}`).catch(() => "");
+  const key = await RetrievalHTTP.key(cfg, c, deps.secret);
   const base = baseOf(cfg, "https://api.openai.com/v1").replace(/\/audio\/speech$/, "");
   const headers = new Headers({ "content-type": "application/json" });
   if (key) headers.set("authorization", `Bearer ${key}`);

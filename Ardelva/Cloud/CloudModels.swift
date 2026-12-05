@@ -146,6 +146,9 @@ struct PendingCall: Codable, Hashable {
     var kind: String
     var confirm: Bool?
     var detail: String?
+    /// 服务器指定由哪台设备执行（设备会话 id）；nil 表示任何设备都可以（旧令牌、审批）
+    var deviceId: String?
+    var deviceName: String?
 
     var isApproval: Bool { kind == "approval" }
 }
@@ -192,6 +195,8 @@ struct CloudHelloAck: Decodable {
     var seq: Int
     var runs: [CloudRunRecord]?
     var resync: Bool?
+    /// 本设备的会话 id（用旧令牌登录时没有）
+    var sessionId: String?
 }
 
 struct CloudConversationEvent: Decodable { var conversation: CloudConversation }

@@ -105,7 +105,12 @@ export interface ClientToolSpec {
   schema: Record<string, unknown>;
   sideEffect?: boolean;
   requiresApproval?: boolean;
+  /// 服务端填写：哪些设备能执行（最近活跃的在前）。设备上报时不用填
+  devices?: DeviceRef[] | null;
 }
+
+/// 一台登录过的设备（设备会话）
+export interface DeviceRef { id: string; name: string; platform: string }
 
 export const emptyConfig = (): UserConfig => ({
   providers: [],
@@ -164,6 +169,8 @@ export interface ChatMessage {
   files?: OutputFile[] | null;
   /// 消息来源：scheduled = 定时任务自动发出的
   origin?: "scheduled" | null;
+  /// 用户消息：从哪台设备发出（设备会话 id，服务端填写）。设备工具默认交给这台设备执行
+  deviceId?: string | null;
   /// 仅服务端使用：发送时附在这条用户消息前面的动态上下文（当时的时间、召回的记忆）。
   /// 固定保存在消息里，之后每次请求原样发送，保证请求前缀不变、模型服务的前缀缓存能命中
   contextBlock?: string | null;
@@ -257,7 +264,33 @@ export interface PendingCall {
   confirm?: boolean;
   /// 发给用户看的说明
   detail?: string;
+  /// client_tool：服务器选定由哪台设备执行（设备会话 id）。为空时任何能执行的设备都可以（旧版访问令牌）
+  deviceId?: string | null;
+  deviceName?: string | null;
 }
+
+// MARK: WebSocket 消息与回传（iOS 的对应结构在 Ardelva/Cloud/CloudModels.swift，test/protocol.test.ts 检查两边一致）
+
+/// 设备报告：能执行的工具（名字遵循 devicetools.ts 的标准）和时区
+export interface DeviceInfo { tools?: ClientToolSpec[]; timeZone?: string }
+/// 客户端 → 服务器：连接后的第一条
+export interface HelloMessage { type: "hello"; lastSeq: number; device?: DeviceInfo | null }
+/// 服务器 → 客户端
+export interface HelloAck {
+  type: "hello_ack";
+  seq: number;
+  runs: RunRecord[];
+  /// true：客户端的 lastSeq 太旧或无效，需要重新拉取对话列表
+  resync: boolean;
+  /// 这条连接所属的设备会话 id；PendingCall.deviceId 等于它时才由这台设备执行
+  sessionId: string | null;
+}
+export interface ClientCallEvent { type: "client_call"; convId: string; call: PendingCall }
+export interface RunEvent { type: "run"; convId: string; run: RunRecord | null }
+/// POST /conversations/:id/tool-results
+export interface ToolResultBody { callId: string; text: string; isError?: boolean; files?: OutputFile[] | null }
+/// POST /conversations/:id/approvals
+export interface ApprovalBody { callId: string; approved: boolean }
 
 export interface ToolResultRecord { text: string; isError: boolean; files?: OutputFile[] | null }
 

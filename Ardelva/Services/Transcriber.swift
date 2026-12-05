@@ -5,6 +5,10 @@ enum Transcriber {
     /// hints：热词。OpenAI 兼容接口放进 prompt；Deepgram nova-3 用 keyterm，旧模型用 keywords
     static func transcribe(_ file: URL, cfg: ServiceConfig, key: String, hints: [String] = []) async throws -> String {
         let audio = try Data(contentsOf: file)
+        // 云端模式：交给服务器识别（Key 和热词都在服务器上）
+        if let server = ServerAssist.current() {
+            return try await server.transcribe(audio, contentType: "audio/m4a", serviceID: cfg.id)
+        }
         var req: URLRequest
 
         switch cfg.kind {

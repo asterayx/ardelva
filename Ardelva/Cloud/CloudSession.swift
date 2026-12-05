@@ -39,6 +39,8 @@ final class CloudSession {
     /// 正在上传 / 发送的对话 → 状态文字
     private(set) var sending: [UUID: String] = [:]
     var lastError: String?
+    /// 本设备在服务器上的会话 id（hello_ack 告知）
+    private(set) var sessionID: String?
     private(set) var lastConfigSync: Date?
     /// 语音识别热词（GET /api/speech-hints）
     private(set) var speechHints: [String] = []
@@ -388,6 +390,7 @@ final class CloudSession {
     }
 
     private func helloAcknowledged(_ ack: CloudHelloAck) async {
+        sessionID = ack.sessionId
         connection = .connected
         backoff = 1
         lastError = nil
@@ -664,6 +667,9 @@ final class CloudSession {
     }
 
     func handleCall(_ call: PendingCall, convID: UUID) {
+        // 服务器把设备工具交给某一台设备（见 PROTOCOL.md「设备工具」）：不是给自己的就不执行。
+        // 还没收到 hello_ack 时不知道自己是谁，先不处理，hello_ack 带回的运行状态里会再给一次
+        if let target = call.deviceId, !call.isApproval, target != sessionID { return }
         guard !inFlight.contains(call.callId) else { return }
         if unsent[call.callId] != nil {
             // 执行过但没送达：只补发结果，不重复执行

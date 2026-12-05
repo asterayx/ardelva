@@ -2,7 +2,7 @@ import type { AgentToolDef, ToolContext, ToolOutput } from "./tool";
 import { withApiLabel, type ApiLabel } from "./apilog";
 import { DelegateToClient, truncate } from "./tool";
 import type {
-  ChatMessage, ClientToolSpec, Env, OutputFile, PendingCall, Provider, RunLog, RunRecord, ToolCall, ToolResultRecord, UserConfig,
+  ChatMessage, ClientToolSpec, DeviceRef, Env, OutputFile, PendingCall, Provider, RunLog, RunRecord, ToolCall, ToolResultRecord, UserConfig,
 } from "./types";
 import { newMessage } from "./types";
 import type { Store } from "./store";
@@ -22,9 +22,14 @@ export interface RunHost {
   readBlob(key: string): Promise<Uint8Array | null>;
   /// 广播事件；persist 为 false 的事件（流式增量）不写入事件表
   emit(ev: Record<string, unknown>, persist?: boolean): void;
-  /// 有没有在线的客户端；kind = "phone" 时只算手机（手机端工具只有手机能执行）
-  hasClients(kind?: "phone" | "web"): boolean;
-  push(convId: string, kind: "done" | "client_call", title: string, body: string): void;
+  /// 有没有在线的客户端（任何设备）
+  hasClients(): boolean;
+  /// 某台设备（设备会话）是否在线
+  isOnline(deviceId: string): boolean;
+  /// 设备工具交给哪台设备执行；origin 是发出这轮消息的设备。没有登记设备（旧版访问令牌）时返回 null
+  pickDevice(tool: string, origin: string | null): DeviceRef | null;
+  /// 推送；deviceId 给出时只推给这台设备（它没有登记推送时推给所有设备）
+  push(convId: string, kind: "done" | "client_call", title: string, body: string, deviceId?: string | null): void;
   /// 请求尽快驱动等待执行的任务（安排 alarm）
   schedule(): void;
   /// 宿主额外提供的服务端工具（定时任务等）
@@ -349,12 +354,13 @@ export class Runner {
       if (!run) return;
       if (run.pending.length) {
         this.afterPendingChange(run);
-        // 需要手机处理：没有在线的客户端就发推送。手机端工具只有手机能执行，所以只有网页在线时也推送
-        const needsPhone = run.pending.some((p) => p.kind === "client_tool");
-        if (!this.h.hasClients(needsPhone ? "phone" : undefined)) {
-          const p = run.pending[0];
+        // 需要用户处理时，执行的设备不在线就推送给它；确认只要有任何设备在线就行
+        const tool = run.pending.find((p) => p.kind === "client_tool");
+        if (tool && (tool.deviceId ? !this.h.isOnline(tool.deviceId) : !this.h.hasClients())) {
           this.h.push(convId, "client_call", "Ardelva 需要你处理",
-            p.kind === "approval" ? `确认是否执行「${p.name}」` : `需要在手机上执行「${p.name}」，点开继续`);
+            `需要在${tool.deviceName ? `「${tool.deviceName}」` : "设备"}上执行「${tool.name}」，点开继续`, tool.deviceId);
+        } else if (!tool && !this.h.hasClients()) {
+          this.h.push(convId, "client_call", "Ardelva 需要你处理", `确认是否执行「${run.pending[0].name}」`);
         }
         return;
       }
@@ -392,7 +398,7 @@ export class Runner {
         + prettyArgs(call.arguments);
 
       if (tool.where === "client") {
-        run.pending.push({ callId: call.id, name: call.name, arguments: call.arguments, kind: "client_tool", confirm, detail });
+        run.pending.push({ callId: call.id, name: call.name, arguments: call.arguments, kind: "client_tool", confirm, detail, ...this.device(call.name, run.convId) });
         continue;
       }
       if (confirm) {
@@ -405,7 +411,7 @@ export class Runner {
         const out = await this.runServerTool(tool, call, run.convId, signal);
         if (out !== DELEGATE) this.logTool(run, call.name, "server", Date.now() - t0, !!out.isError, false);
         if (out === DELEGATE) {
-          run.pending.push({ callId: call.id, name: call.name, arguments: call.arguments, kind: "client_tool", confirm: false, detail: prettyArgs(call.arguments) });
+          run.pending.push({ callId: call.id, name: call.name, arguments: call.arguments, kind: "client_tool", confirm: false, detail: prettyArgs(call.arguments), ...this.device(call.name, run.convId) });
           return;
         }
         run.results[call.id] = { text: truncate(out.text), isError: !!out.isError, files: out.files ?? null };
@@ -423,6 +429,13 @@ export class Runner {
     this.flushToolLogs(run);
   }
 
+  /// 设备工具交给哪台设备：默认是发出最近一条用户消息的那台（定位类优先手机），见 agent.ts pickDevice
+  private device(tool: string, convId: string): { deviceId: string | null; deviceName: string | null } {
+    const origin = this.lastUserMessage(convId)?.deviceId ?? null;
+    const d = this.h.pickDevice(tool, origin);
+    return { deviceId: d?.id ?? null, deviceName: d?.name ?? null };
+  }
+
   private async runServerTool(tool: AgentToolDef, call: ToolCall, convId: string, signal: AbortSignal): Promise<ToolOutput | typeof DELEGATE> {
     const args = parseJSONObject(call.arguments) ?? {};
     try {
@@ -435,7 +448,7 @@ export class Runner {
     } catch (e) {
       if (e instanceof DelegateToClient) {
         const canDelegate = (this.config.clientTools ?? []).some((t) => t.name === call.name);
-        return canDelegate ? DELEGATE : { text: `这个操作需要在手机上完成，但手机端没有提供 ${call.name}。`, isError: true };
+        return canDelegate ? DELEGATE : { text: `这个操作需要在用户的设备上完成，但没有设备提供 ${call.name}。`, isError: true };
       }
       return { text: `执行出错：${(e as Error)?.message ?? e}`, isError: true };
     }
@@ -793,8 +806,11 @@ export class Runner {
 const DELEGATE = Symbol("delegate");
 
 function clientTool(spec: ClientToolSpec): AgentToolDef {
+  // 告诉模型在哪台设备上执行（例如只有 Mac 在线时定位不准、手机不在身边时要等用户打开）
+  const names = (spec.devices ?? []).map((d) => d.name).filter(Boolean);
+  const where = names.length ? `\n（在用户的设备上执行：${names.join("、")}）` : "";
   return {
-    name: spec.name, description: spec.description, schema: spec.schema, where: "client",
+    name: spec.name, description: spec.description + where, schema: spec.schema, where: "client",
     sideEffect: !!spec.sideEffect,
     needsApproval: () => !!spec.requiresApproval,
   };

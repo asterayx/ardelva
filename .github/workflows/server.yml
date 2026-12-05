@@ -1,5 +1,6 @@
 # 服务端（Worker + 网页版）：PR 和推送时测试；推送到 master 且测试通过后自动部署到 Cloudflare。
 # 私有化部署的测试在 selfhost.yml，需要时手动运行。
+# iOS 的协议结构（CloudModels.swift）改动时也跑：test/protocol.test.ts 检查它与 src/protocol.ts 一致。
 # 需要在仓库 Settings > Secrets and variables > Actions 里配置：
 #   CLOUDFLARE_API_TOKEN   Cloudflare API 令牌（模板「Edit Cloudflare Workers」，另加 R2 编辑、容器编辑权限）
 #   CLOUDFLARE_ACCOUNT_ID  Cloudflare 账号 ID
@@ -9,9 +10,9 @@ name: server
 on:
   push:
     branches: [master]
-    paths: ["server/**", ".github/workflows/server.yml"]
+    paths: ["server/**", "Ardelva/Cloud/CloudModels.swift", ".github/workflows/server.yml"]
   pull_request:
-    paths: ["server/**", ".github/workflows/server.yml"]
+    paths: ["server/**", "Ardelva/Cloud/CloudModels.swift", ".github/workflows/server.yml"]
   workflow_dispatch:
 
 concurrency:

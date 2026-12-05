@@ -1,7 +1,8 @@
 // 用户的设备会话（保存在用户自己的 Durable Object 里）：每台登录的设备一条。
 // 令牌 = <用户ID>~<会话ID>~<密钥>，这里只存密钥的 SHA-256。
 // 设备还会在 WebSocket hello 里报告自己能执行的工具和时区。
-import type { ClientToolSpec } from "./types";
+import { normalizeDeviceTool } from "./devicetools";
+import type { ClientToolSpec, DeviceRef } from "./types";
 import { randomToken, sha256 } from "./oidc";
 
 export interface SessionInfo {
@@ -91,13 +92,23 @@ export class Sessions {
       tools ? JSON.stringify(tools) : null, timeZone, Date.now(), id);
   }
 
-  /// 所有设备能执行的工具（同名取最近活跃那台的定义）。90 天没出现的设备不算
+  /// 所有设备能执行的工具，每个工具带上能执行它的设备（最近活跃的在前）。
+  /// 标准设备工具用 devicetools.ts 里的统一定义；其他同名工具取最近活跃那台的定义。90 天没出现的设备不算
   deviceTools(): ClientToolSpec[] {
     const cutoff = Date.now() - 90 * 86400_000;
-    const rows = this.sql.exec<{ tools: string }>("SELECT tools FROM sessions WHERE tools IS NOT NULL AND last_seen > ? ORDER BY last_seen DESC", cutoff).toArray();
+    const rows = this.sql.exec<{ id: string; name: string; platform: string; tools: string }>(
+      "SELECT id, name, platform, tools FROM sessions WHERE tools IS NOT NULL AND last_seen > ? ORDER BY last_seen DESC", cutoff).toArray();
     const out = new Map<string, ClientToolSpec>();
     for (const r of rows) {
-      try { for (const t of JSON.parse(r.tools) as ClientToolSpec[]) if (t?.name && !out.has(t.name)) out.set(t.name, t); } catch { /* 坏数据 */ }
+      let tools: ClientToolSpec[];
+      try { tools = JSON.parse(r.tools) as ClientToolSpec[]; } catch { continue; } // 坏数据
+      const device: DeviceRef = { id: r.id, name: r.name, platform: r.platform };
+      for (const t of tools) {
+        if (!t?.name) continue;
+        const cur = out.get(t.name) ?? { ...normalizeDeviceTool(t), devices: [] };
+        if (!cur.devices!.some((d) => d.id === device.id)) cur.devices!.push(device);
+        out.set(t.name, cur);
+      }
     }
     return [...out.values()];
   }

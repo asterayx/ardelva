@@ -273,6 +273,8 @@ async function main() {
     assert.equal((await web.api("POST", "/config/ops", { ops: [{ op: "nope" }] }, H)).status, 400);
     const devs = await (await web.api("GET", "/sessions")).json();
     assert.deepEqual(devs.find((s) => s.platform === "ios").tools, ["calendar_create_event"]);
+    // hello_ack 带上设备自己的会话 id：工具调用指定了 deviceId 时，设备据此判断是不是给自己的
+    assert.equal(wsPhone.events.find((e) => e.type === "hello_ack").sessionId, devs.find((s) => s.platform === "ios").id);
     // 连接中途工具有变化：单独发 device
     wsPhone.ws.send(JSON.stringify({ type: "device", timeZone: "Europe/Berlin", tools: [
       { name: "clipboard_read", description: "剪贴板", schema: { type: "object", properties: {} } }] }));
