@@ -1,4 +1,4 @@
-// 日历页：服务器同步的各个日历合在一起看（周 / 日），点空白处新建，点事件查看、修改、回复邀请；右上角齿轮进设置。
+// 日历页：服务器同步的各个日历合在一起看（周 / 日），点空白处新建，点事件查看、修改、回复邀请；账户和偏好在「设置 → 日历」（web/ui/CalendarSettings.tsx）。
 // 笔记里有到期日、没完成的待办也显示在「全天」一栏（可以直接勾掉，点文字打开所在笔记）。
 import { EventMeetingLinks } from "./notes/Meeting";
 import { navigate } from "wouter/use-browser-location";
@@ -7,11 +7,11 @@ import { setPendingLine } from "./notes/Templates";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ChevronLeft, ChevronRight, Plus, RefreshCw, Settings2, Trash2, MapPin, Users, Repeat, Bot, ExternalLink } from "lucide-react";
 import {
-  CalAPI, type CalAccount, type CalCalendar, type CalEvent, type CalPrefs, type CalSetup, type EventInput, type Scope,
+  CalAPI, type CalCalendar, type CalEvent, type CalSetup, type EventInput, type Scope,
   DAY, addDays, at, fromYmd, hm, layoutDay, startOfDay, startOfWeek, statusName, WEEKDAY, ymd,
 } from "../lib/calendar";
 import { useStore } from "../lib/store";
-import { Modal, TopBar, Toggle, errorText, formatTime, useConfirm } from "./common";
+import { Modal, TopBar, errorText, formatTime, useConfirm } from "./common";
 
 const HOUR = 48;
 const narrow = () => window.matchMedia("(max-width: 820px)").matches;
@@ -30,7 +30,6 @@ export function CalendarPage({ menu }: { menu: ReactNode }) {
   const [syncedAt, setSyncedAt] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
-  const [settings, setSettings] = useState(false);
   const [open, setOpen] = useState<CalEvent | { new: true; start: number; end: number; allDay?: boolean } | null>(null);
   const [syncing, setSyncing] = useState(false);
 
@@ -46,15 +45,8 @@ export function CalendarPage({ menu }: { menu: ReactNode }) {
   useEffect(loadSetup, [loadSetup, version]);
   useEffect(loadEvents, [loadEvents, version]);
 
-  // Google 授权回来：/calendar?google=ok 或错误信息
   useEffect(() => {
-    const q = new URLSearchParams(location.search);
-    const g = q.get("google");
-    if (q.has("date")) history.replaceState(null, "", location.pathname);
-    if (g === null) return;
-    if (g === "ok") setNotice("已连接 Google 日历"); else setError(`连接 Google 失败：${g}`);
-    history.replaceState(null, "", location.pathname);
-    setSettings(true);
+    if (new URLSearchParams(location.search).has("date")) history.replaceState(null, "", location.pathname);
   }, []);
 
   const calendars = setup?.calendars ?? [];
@@ -96,7 +88,7 @@ export function CalendarPage({ menu }: { menu: ReactNode }) {
           <button className="icon-btn" title={syncedAt ? `上次同步 ${formatTime(syncedAt)}` : "同步"} onClick={sync} disabled={syncing || !accounts.length}>
             <RefreshCw size={16} className={syncing ? "spin" : ""} />
           </button>
-          <button className="icon-btn" title="日历设置" onClick={() => setSettings(true)}><Settings2 size={17} /></button>
+          <button className="icon-btn" title="日历设置" onClick={() => navigate("/settings#calendar")}><Settings2 size={17} /></button>
           {writable.length > 0 && (
             <button className="btn sm primary" onClick={() => { const s = Math.ceil(Date.now() / 1800_000) * 1800_000; setOpen({ new: true, start: view === "day" && anchor !== startOfDay(Date.now()) ? at(ymd(anchor), "09:00") : s, end: 0 }); }}>
               <Plus size={14} />新建
@@ -109,7 +101,7 @@ export function CalendarPage({ menu }: { menu: ReactNode }) {
         {setup && !accounts.length && (
           <div className="cal-empty">
             <p>还没有连接日历。连接 iCloud、飞书或 Google 日历后，可以在这里统一查看和修改，助理也能帮你查空档、安排日程。</p>
-            <button className="btn primary" onClick={() => setSettings(true)}>连接日历</button>
+            <button className="btn primary" onClick={() => navigate("/settings#calendar")}>到设置里连接</button>
           </div>
         )}
         {(!setup || accounts.length > 0 || dues.length > 0) && (
@@ -122,7 +114,6 @@ export function CalendarPage({ menu }: { menu: ReactNode }) {
         <EventDialog value={open} setup={setup} onClose={() => setOpen(null)}
           onDone={(msg) => { setOpen(null); if (msg) setNotice(msg); loadEvents(); loadSetup(); }} />
       )}
-      {settings && <CalendarSettings onClose={() => { setSettings(false); loadSetup(); loadEvents(); }} />}
     </>
   );
 }
@@ -416,173 +407,5 @@ function EventDialog({ value, setup, onClose, onDone }: {
       )}
       {error && <p className="error-text">{error}</p>}
     </Modal>
-  );
-}
-
-// MARK: 设置
-
-const PRESETS: Record<string, { label: string; hint: ReactNode; url?: string; user: string; pass: string }> = {
-  icloud: {
-    label: "iCloud",
-    hint: <>用 Apple ID 和 <a href="https://account.apple.com/account/manage" target="_blank" rel="noreferrer">App 专用密码</a>（在 Apple 账户的「登录与安全 → App 专用密码」里生成，不是 Apple ID 密码）。</>,
-    user: "Apple ID（邮箱）", pass: "App 专用密码",
-  },
-  feishu: {
-    label: "飞书",
-    hint: <>在飞书「设置 → 日历 → CalDAV 同步」里生成，把那里给出的服务器地址、用户名和密码填到这里。</>,
-    url: "https://caldav.feishu.cn", user: "用户名", pass: "密码",
-  },
-  other: { label: "其他 CalDAV", hint: <>填 CalDAV 服务器地址（例如 https://dav.example.com/），能自动找到日历。</>, url: "", user: "用户名", pass: "密码" },
-};
-
-function CalendarSettings({ onClose }: { onClose: () => void }) {
-  const [s, setS] = useState<CalSetup | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [adding, setAdding] = useState<string | null>(null);
-  const confirm = useConfirm();
-  const load = useCallback(() => { CalAPI.setup().then(setS).catch((e) => setError(errorText(e))); }, []);
-  useEffect(load, [load]);
-  const act = async (f: () => Promise<unknown>) => { setError(null); try { await f(); load(); } catch (e) { setError(errorText(e)); } };
-  const setPrefs = (p: Partial<CalPrefs>) => { if (s) setS({ ...s, prefs: { ...s.prefs, ...p } }); void act(() => CalAPI.setPrefs(p)); };
-
-  const google = async () => {
-    try { const { url } = await CalAPI.googleStart(); location.href = url; } catch (e) { setError(errorText(e)); }
-  };
-
-  return (
-    <Modal title="日历设置" onClose={onClose} actions={<button className="btn primary" onClick={onClose}>完成</button>}>
-      {error && <p className="error-text">{error}</p>}
-      {!s ? <p className="cal-hint">正在加载…</p> : adding ? (
-        <AddAccount preset={adding} onCancel={() => setAdding(null)} onAdded={() => { setAdding(null); load(); }} />
-      ) : (
-        <div className="cal-settings">
-          <h4>账户</h4>
-          {s.accounts.length === 0 && <p className="cal-hint">还没有连接日历。</p>}
-          {s.accounts.map((a) => (
-            <AccountRow key={a.id} a={a} calendars={s.calendars.filter((c) => c.account === a.id)}
-              onRemove={async () => { if (await confirm.ask(`断开「${a.name}」？`, { body: "只是不再同步到这里，原日历里的事件不受影响。", confirm: "断开", danger: true })) void act(() => CalAPI.removeAccount(a.id)); }}
-              onCalendar={(id, p) => act(() => CalAPI.setCalendar(id, p))} />
-          ))}
-          <div className="cal-add">
-            <button className="btn sm" onClick={() => setAdding("icloud")}>+ iCloud</button>
-            <button className="btn sm" onClick={() => setAdding("feishu")}>+ 飞书</button>
-            <button className="btn sm" onClick={google} disabled={!s.google} title={s.google ? "" : "服务器还没有配置 Google 应用（GOOGLE_CLIENT_ID、GOOGLE_CLIENT_SECRET）"}>+ Google</button>
-            <button className="btn sm" onClick={() => setAdding("other")}>+ 其他 CalDAV</button>
-          </div>
-
-          {s.accounts.length > 0 && <>
-            <h4>助理</h4>
-            <div className="cal-pref-row">
-              <span>允许助理写日历<small>每次新建、修改、删除都要你确认；只能改它自己建的事件</small></span>
-              <Toggle checked={s.prefs.agentWrite} onChange={(v) => setPrefs({ agentWrite: v })} />
-            </div>
-            <div className="cal-pref-row">
-              <span>助理写入的日历</span>
-              <select className="select" value={s.prefs.agentCalendar ?? ""} onChange={(e) => setPrefs({ agentCalendar: e.target.value || null })}>
-                <option value="">默认（{s.calendars.find((c) => c.id === s.agentCalendar)?.name ?? "主日历"}）</option>
-                {s.calendars.filter((c) => c.writable).map((c) => <option key={c.id} value={c.id}>{c.name}（{s.accounts.find((a) => a.id === c.account)?.name}）</option>)}
-              </select>
-            </div>
-
-            <h4>工作时间</h4>
-            <p className="cal-hint">助理找空档时只在工作时间里找，避开午休，会议前后留出间隔。</p>
-            <div className="cal-pref-row">
-              <span>工作日</span>
-              <div className="cal-days-pick">
-                {[1, 2, 3, 4, 5, 6, 7].map((d) => (
-                  <button key={d} className={s.prefs.workDays.includes(d) ? "on" : ""}
-                    onClick={() => setPrefs({ workDays: s.prefs.workDays.includes(d) ? s.prefs.workDays.filter((x) => x !== d) : [...s.prefs.workDays, d].sort() })}>
-                    {"一二三四五六日"[d - 1]}
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="cal-pref-row">
-              <span>工作时间</span>
-              <div className="cal-range">
-                <input className="input" type="time" value={s.prefs.workStart} onChange={(e) => e.target.value && setPrefs({ workStart: e.target.value })} />–
-                <input className="input" type="time" value={s.prefs.workEnd} onChange={(e) => e.target.value && setPrefs({ workEnd: e.target.value })} />
-              </div>
-            </div>
-            <div className="cal-pref-row">
-              <span>午休</span>
-              <div className="cal-range">
-                <input className="input" type="time" value={s.prefs.lunchStart} onChange={(e) => setPrefs({ lunchStart: e.target.value })} />–
-                <input className="input" type="time" value={s.prefs.lunchEnd} onChange={(e) => setPrefs({ lunchEnd: e.target.value })} />
-              </div>
-            </div>
-            <div className="cal-pref-row">
-              <span>会议前后留出</span>
-              <select className="select" value={s.prefs.buffer} onChange={(e) => setPrefs({ buffer: Number(e.target.value) })}>
-                {[0, 5, 10, 15, 30].map((m) => <option key={m} value={m}>{m ? `${m} 分钟` : "不留"}</option>)}
-              </select>
-            </div>
-
-            {s.logs.length > 0 && <>
-              <h4>最近的修改</h4>
-              <div className="cal-log">
-                {s.logs.map((l) => (
-                  <div key={l.id}><span className={l.who === "助理" ? "agent" : ""}>{l.who}</span>{l.action}「{l.title}」{l.detail && <small>{l.detail}</small>}<time>{formatTime(l.ts)}</time></div>
-                ))}
-              </div>
-            </>}
-          </>}
-        </div>
-      )}
-      {confirm.node}
-    </Modal>
-  );
-}
-
-function AccountRow({ a, calendars, onRemove, onCalendar }: {
-  a: CalAccount; calendars: CalCalendar[]; onRemove: () => void; onCalendar: (id: string, p: { enabled?: boolean; busy?: boolean }) => void;
-}) {
-  return (
-    <div className="cal-account">
-      <div className="cal-account-head">
-        <div>
-          <div className="name">{a.name}</div>
-          <div className="sub">{a.username ?? a.emails[0] ?? ""}{a.syncedAt ? ` · ${formatTime(a.syncedAt)} 同步` : ""}</div>
-          {a.error && <div className="error-text">{a.error}</div>}
-        </div>
-        <button className="icon-btn" title="断开" onClick={onRemove}><Trash2 size={15} /></button>
-      </div>
-      {calendars.map((c) => (
-        <div key={c.id} className="cal-cal">
-          <i style={{ background: colorOf(c) }} />
-          <span className="n">{c.name}{!c.writable && <small>只读</small>}</span>
-          <label title="在日历里显示，并同步"><input type="checkbox" checked={c.enabled} onChange={(e) => onCalendar(c.id, { enabled: e.target.checked })} />显示</label>
-          <label title="助理找空档时把这个日历里的事件算作忙"><input type="checkbox" checked={c.busy} disabled={!c.enabled} onChange={(e) => onCalendar(c.id, { busy: e.target.checked })} />算忙</label>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-function AddAccount({ preset, onCancel, onAdded }: { preset: string; onCancel: () => void; onAdded: () => void }) {
-  const p = PRESETS[preset];
-  const [url, setURL] = useState(p.url ?? "");
-  const [username, setUser] = useState("");
-  const [password, setPass] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const submit = async () => {
-    setBusy(true); setError(null);
-    try { await CalAPI.addCalDAV({ preset, url: preset === "icloud" ? undefined : url, username, password }); onAdded(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
-  };
-  return (
-    <div>
-      <h4>连接{p.label}</h4>
-      <p className="cal-hint">{p.hint}</p>
-      {preset !== "icloud" && <label className="field"><span>服务器地址</span><input className="input" value={url} onChange={(e) => setURL(e.target.value)} placeholder="https://" /></label>}
-      <label className="field"><span>{p.user}</span><input className="input" autoFocus value={username} onChange={(e) => setUser(e.target.value)} autoComplete="off" /></label>
-      <label className="field"><span>{p.pass}</span><input className="input" type="password" value={password} onChange={(e) => setPass(e.target.value)} autoComplete="new-password" onKeyDown={(e) => e.key === "Enter" && submit()} /></label>
-      <p className="cal-hint">密码加密保存在服务器上，只用来同步和写入你的日历。</p>
-      {error && <p className="error-text">{error}</p>}
-      <div className="modal-actions">
-        <button className="btn ghost" onClick={onCancel} disabled={busy}>返回</button>
-        <button className="btn primary" onClick={submit} disabled={busy || !username || !password}>{busy ? "正在连接…" : "连接"}</button>
-      </div>
-    </div>
   );
 }

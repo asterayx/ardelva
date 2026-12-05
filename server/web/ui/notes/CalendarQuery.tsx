@@ -52,7 +52,7 @@ export function CalendarQueryView({ query }: { query: string }) {
       </div>
       {error ? <div className="todo-err">{error}</div>
         : !data ? <div className="muted">正在载入…</div>
-        : data.calendars.length === 0 ? <div className="muted">还没有连接日历，<a href="/calendar" onClick={(e) => { e.preventDefault(); navigate("/calendar"); }}>去连接</a>。</div>
+        : data.calendars.length === 0 ? <div className="muted">还没有连接日历，<a href="/settings#calendar" onClick={(e) => { e.preventDefault(); navigate("/settings#calendar"); }}>到设置里连接</a>。</div>
         : days.length === 0 ? <div className="muted">没有日程</div>
         : days.map((g) => (
           <div key={g.date}>

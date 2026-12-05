@@ -3,6 +3,7 @@ import { LogOut, Monitor, Smartphone, X } from "lucide-react";
 import { API, type Me, type Session } from "../lib/api";
 import { useStore } from "../lib/store";
 import { ConfigSections } from "./ConfigEditors";
+import { CalendarSection } from "./CalendarSettings";
 import { prefs, usePrefs, type ReadingFont, type ThemePref } from "../lib/prefs";
 import { Markdown } from "../markdown/Markdown";
 import { TopBar, errorText, formatTime, useConfirm } from "./common";
@@ -42,6 +43,7 @@ export function SettingsPage({ menu, onLogout }: { menu: ReactNode; onLogout: ()
           </div>
 
           <AccountSection onLogout={onLogout} />
+          <CalendarSection />
           <ConfigSections />
         </div>
       </div>

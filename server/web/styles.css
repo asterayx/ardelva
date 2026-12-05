@@ -847,6 +847,8 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .cal-times { display: grid; grid-template-columns: 1.4fr 1fr 1fr; gap: 10px; }
 .cal-times:has(> :nth-child(2):last-child) { grid-template-columns: 1fr 1fr; }
 
+.cal-settings-box { padding: 16px; }
+.cal-settings-box .modal-actions { margin-top: 12px; }
 .cal-settings h4 { font-size: 13px; font-weight: 600; color: var(--ink-2); margin: 18px 0 8px; }
 .cal-settings h4:first-child { margin-top: 0; }
 .cal-account { border: 1px solid var(--hairline); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; }

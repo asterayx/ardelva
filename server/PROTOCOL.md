@@ -263,7 +263,7 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 | `GET /api/calendar/accounts` | `{ accounts, calendars, prefs, agentCalendar, google, logs }`：账户（`id, kind: caldav/google, preset: icloud/feishu/other/google, name, username, emails, error, syncedAt`）、日历（`id, account, name, color, writable, enabled` 显示并同步、`busy` 计入忙闲、`primary`）、偏好、助理实际写入的日历 id、服务器是否配置了 Google 应用、最近 30 条修改记录 |
 | `POST /api/calendar/accounts` | 添加 CalDAV：`{ preset: icloud\|feishu\|other, url?, username, password, name? }`，iCloud 固定 `https://caldav.icloud.com/`（要用 App 专用密码）；先连一次，能找到日历才保存。节假日类日历默认不计入忙闲 |
 | `DELETE /api/calendar/accounts?id=` | 断开（只删本地同步的数据，不动原日历） |
-| `POST /api/calendar/google` | `{ url }`：Google 授权地址。授权后回到 `/auth/google/callback?state=<用户 DO ID>.<一次性随机串>&code=`，Worker 转给用户的 DO 换 refresh token，再跳回 `/calendar?google=ok`（失败时 `google=错误信息`） |
+| `POST /api/calendar/google` | `{ url }`：Google 授权地址。授权后回到 `/auth/google/callback?state=<用户 DO ID>.<一次性随机串>&code=`，Worker 转给用户的 DO 换 refresh token，再跳回 `/settings?google=ok`（失败时 `google=错误信息`） |
 | `PATCH /api/calendar/calendars` | `{ id, enabled?, busy? }` |
 | `PUT /api/calendar/prefs` | `{ workDays: [1..7], workStart, workEnd, lunchStart, lunchEnd, buffer: 0–60 分钟, agentCalendar: 日历 id 或 null（默认主日历：Google 主日历，或名叫「日历 / Calendar / Home」的）, agentWrite }` |
 | `POST /api/calendar/sync` | 立刻同步全部 |

@@ -48,7 +48,7 @@ async function googleCallback(env: Env, url: URL): Promise<Response> {
   const r = await stub.fetch("https://do/internal/google-callback", { method: "POST", body: JSON.stringify({ nonce: m[2], code }) });
   const j = await r.json().catch(() => ({ ok: false, message: "授权失败", origin: "" })) as { ok: boolean; message: string; origin: string };
   if (!j.ok && !j.origin) return authError(j.message);
-  const back = new URL("/calendar", j.origin || url.origin);
+  const back = new URL("/settings", j.origin || url.origin);
   back.searchParams.set("google", j.ok ? "ok" : j.message);
   return new Response(null, { status: 302, headers: { location: back.toString() } });
 }

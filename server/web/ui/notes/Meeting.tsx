@@ -88,7 +88,7 @@ export function AgendaPanel({ activeId }: { activeId?: string }) {
       <button className="btn ghost sm agenda-adhoc" disabled={busy === "adhoc"} onClick={() => void adHoc()}><Plus size={14} />临时会议（不在日历里）</button>
       {err && <div className="todo-err">{err}</div>}
       {!data ? <div className="empty">{err ? "" : "正在载入日程…"}</div>
-        : data.calendars.length === 0 ? <div className="empty">还没有连接日历。<a href="/calendar" onClick={(e) => { e.preventDefault(); navigate("/calendar"); }}>去连接</a>后，这里会列出最近的日程，点「记笔记」就能开始会议记录。</div>
+        : data.calendars.length === 0 ? <div className="empty">还没有连接日历。<a href="/settings#calendar" onClick={(e) => { e.preventDefault(); navigate("/settings#calendar"); }}>到设置里连接</a>后，这里会列出最近的日程，点「记笔记」就能开始会议记录。</div>
         : days.map((g) => (
           <div key={g.day} className="todo-group">
             <div className="todo-group-head"><span>{dayName(g.day, today)}</span><small>{g.items.length || ""}</small></div>
