@@ -19,7 +19,11 @@ struct HomeView: View {
 
     var body: some View {
         NavigationStack {
-            ChatView(conversationID: convID, home: HomeChat(title: title, notePath: note?.path, onSend: send))
+            ChatView(conversationID: convID, host: ChatHost(
+                title: title,
+                welcomeText: "说的每句话都会带上时间记进今天的手帐（\(title)），问题和要办的事交给助理。",
+                placeholder: "问点什么，或者随手记一笔…",
+                onSend: send))
                 .id(convID)
                 .toolbar {
                     ToolbarItemGroup(placement: .topBarLeading) {

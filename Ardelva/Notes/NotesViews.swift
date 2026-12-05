@@ -315,7 +315,21 @@ struct NoteDetailView: View {
     @State private var cursor = 0
     @State private var selection = NSRange(location: 0, length: 0)
     @State private var aiRequest: AIRequest?
+    @State private var agent: AgentRequest?
     @Environment(AppStore.self) private var store
+
+    struct AgentRequest: Identifiable {
+        let id = UUID()
+        let selection: String
+        let text: String
+    }
+
+    private func openAgent() {
+        save()
+        let ns = text as NSString
+        let r = NSIntersectionRange(selection, NSRange(location: 0, length: ns.length))
+        agent = AgentRequest(selection: reading || r.length == 0 ? "" : ns.substring(with: r), text: text)
+    }
 
     struct AIRequest: Identifiable {
         let id = UUID()
@@ -384,6 +398,11 @@ struct NoteDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
+                Button { openAgent() } label: { Image(systemName: "sparkles.rectangle.stack") }
+                    .accessibilityLabel("助理")
+                    .keyboardShortcut("l", modifiers: .command)
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 Button { save(); reading.toggle() } label: { Image(systemName: reading ? "pencil" : "book") }
                     .accessibilityLabel(reading ? "编辑" : "阅读")
             }
@@ -410,6 +429,11 @@ struct NoteDetailView: View {
                     }
                 } label: { Image(systemName: "ellipsis.circle") }
             }
+        }
+        .sheet(item: $agent) { a in
+            NoteAgentSheet(path: path, selection: a.selection, text: a.text)
+                .presentationDetents([.medium, .large])
+                .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
         .sheet(item: $aiRequest) { req in
             AIEditSheet(content: req.content, range: req.range, path: path, initialInstruction: req.instruction) { new in

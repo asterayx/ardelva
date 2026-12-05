@@ -105,20 +105,24 @@ private struct ConversationRow: View {
 
 // MARK: - 聊天页
 
-/// 首页（今日手帐）用聊天页时的设置：标题、空白时的欢迎语、发送由首页处理（先记进随手记再交给助理）
-struct HomeChat {
+/// 别的页面借用聊天页时的设置（首页的今日手帐、笔记的助理）：标题、空白时的欢迎语、输入框上方的附加控件，发送由宿主处理
+struct ChatHost {
     var title: String
-    var notePath: String?
+    var welcomeTitle = "有什么可以帮你？"
+    var welcomeText: String
+    var placeholder: String
+    /// 输入框上方（笔记助理放选中的文字、附件、结果去向）
+    var accessory: AnyView?
     var onSend: (_ text: String, _ attachments: [Attachment], _ effort: String?) -> Void
 }
 
 struct ChatView: View {
     let conversationID: UUID
-    var home: HomeChat?
+    var host: ChatHost?
 
-    init(conversationID: UUID, home: HomeChat? = nil) {
+    init(conversationID: UUID, host: ChatHost? = nil) {
         self.conversationID = conversationID
-        self.home = home
+        self.host = host
     }
     @Environment(AppStore.self) private var store
     @Environment(AgentRunner.self) private var runner
@@ -164,8 +168,8 @@ struct ChatView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 22) {
-                        if let home, (conversation?.messages ?? []).isEmpty, !isRunningHere {
-                            homeWelcome(home)
+                        if let host, (conversation?.messages ?? []).isEmpty, !isRunningHere {
+                            hostWelcome(host)
                         }
                         ForEach(conversation?.messages ?? []) { m in
                             MessageRow(message: m,
@@ -193,7 +197,7 @@ struct ChatView: View {
             composer
         }
         .background(Color(.systemBackground))
-        .navigationTitle(home?.title ?? conversation?.title ?? "对话")
+        .navigationTitle(host?.title ?? conversation?.title ?? "对话")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if tts.isSpeaking && !showVoice {
@@ -245,6 +249,7 @@ struct ChatView: View {
 
     private var composer: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if let a = host?.accessory { a }
             if !pending.isEmpty || processing > 0 { pendingStrip }
             if let msg = errorText ?? speech.errorMessage {
                 Text(msg)
@@ -411,7 +416,7 @@ struct ChatView: View {
         if speech.isRecording { return "正在听…" }
         if speech.isTranscribing { return "识别中…" }
         if willQueue { return "补充说明，助理下一步会看到" }
-        return home != nil ? "问点什么，或者随手记一笔…" : "问点什么，或让 Ardelva 帮你做事"
+        return host?.placeholder ?? "问点什么，或让 Ardelva 帮你做事"
     }
 
     private var providerMenu: some View {
@@ -451,29 +456,24 @@ struct ChatView: View {
         let atts = pending
         pending = []
         let e = store.currentProvider?.supportsEffort == true ? effort.messageValue : nil
-        if let home {
-            home.onSend(t, atts, e)
+        if let host {
+            host.onSend(t, atts, e)
         } else {
             runner.send(t, attachments: atts, effort: e, in: conversationID)
         }
     }
 
-    private static func noteLabel(_ path: String?) -> String {
-        guard let path else { return "" }
-        return "（" + NotePaths.baseName(path).replacingOccurrences(of: ".md", with: "") + "）"
-    }
-
-    private func homeWelcome(_ home: HomeChat) -> some View {
+    private func hostWelcome(_ host: ChatHost) -> some View {
         VStack(spacing: 10) {
             Image("ArdelvaSymbol").resizable().scaledToFit().frame(width: 52, height: 52)
-            Text("有什么可以帮你？").appFont(.title3, .serif, weight: .semibold).foregroundStyle(Theme.ink)
-            Text("说的每句话都会带上时间记进今天的手帐\(Self.noteLabel(home.notePath))，问题和要办的事交给助理。")
+            Text(host.welcomeTitle).appFont(.title3, .serif, weight: .semibold).foregroundStyle(Theme.ink)
+            Text(host.welcomeText)
                 .appFont(.subheadline)
                 .foregroundStyle(Theme.secondaryInk)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 100)
+        .padding(.top, 80)
         .padding(.horizontal, 12)
     }
 
