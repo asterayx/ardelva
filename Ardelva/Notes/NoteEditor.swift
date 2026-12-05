@@ -1177,6 +1177,7 @@ struct NoteTextEditor: UIViewRepresentable {
                 toggleTask(at: box)
                 return
             }
+            guard !wasActive else { return }
             var dateRange = NSRange(location: 0, length: 0)
             if let f = tv.textStorage.attribute(.mdTaskDate, at: ci, effectiveRange: &dateRange) as? String,
                let field = NoteTodo.DateField(rawValue: f), [.due, .scheduled, .start].contains(field) {
@@ -1186,7 +1187,6 @@ struct NoteTextEditor: UIViewRepresentable {
                 pickDate(field, current: current, line: line.location)
                 return
             }
-            guard !wasActive else { return }
             if tv.textStorage.attribute(.mdProps, at: ci, effectiveRange: nil) != nil {
                 tv.resignFirstResponder()
                 parent.onProps()
@@ -1292,19 +1292,15 @@ struct NoteTextEditor: UIViewRepresentable {
             }
         }
 
-        /// 换掉一行（可以撤销），光标留在原处
+        /// 换掉一行，光标留在原处（和原来点勾选框一样直接改文字存储，不弹出键盘）
         private func replaceLine(_ line: NSRange, with text: String) {
-            guard let tv = textView,
-                  let start = tv.position(from: tv.beginningOfDocument, offset: line.location),
-                  let end = tv.position(from: start, offset: line.length),
-                  let range = tv.textRange(from: start, to: end) else { return }
+            guard let tv = textView else { return }
             let sel = tv.selectedRange
             let delta = (text as NSString).length - line.length
-            applying = true
-            tv.replace(range, withText: text)
-            applying = false
+            tv.textStorage.replaceCharacters(in: line, with: text)
+            let loc = sel.location >= line.upperBound ? sel.location + delta : min(sel.location, (tv.text as NSString).length)
+            tv.selectedRange = NSRange(location: max(0, loc), length: 0)
             textViewDidChange(tv)
-            tv.selectedRange = NSRange(location: sel.location >= line.upperBound ? max(0, sel.location + delta) : sel.location, length: 0)
         }
 
         /// 设置或去掉光标所在待办（或 lineStart 那一行）的日期；不是待办的行先变成待办
