@@ -224,9 +224,14 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 - 改到同一处（或紧挨着）：服务器上的版本不动，提交的内容另存为「名字（冲突副本 设备 MM-DD HHmm）.md」，返回 `conflict`（副本的 `NoteMeta`）和服务器版本的 `content`。
 - 新建时 `id` 可以由客户端生成（大写 UUID），离线新建的文件也能跟踪；路径上已有别的笔记时按上面的规则合并或另存副本。
 
+链接和笔记结构（`src/notes/structure.ts`，iOS 的 `NoteStructure.swift` 同一套规则，用例在 `test/fixtures/note-structure.json`）：
+- `[[笔记#标题]]` 指向一节（从这个标题到下一个同级或更高级的标题），`[[笔记#上级#标题]]` 按最后一段匹配；`[[笔记#^abc123]]` 指向段落末尾写了 ` ^abc123` 的那一段（表格的 ID 单独放在表格下一行）；`[[#标题]]` 指向本篇。标题按「去掉 `# | ^ : [ ]`、合并空白、不区分大小写」匹配。
+- 保存时如果同一位置只有一个标题改了文字，其他笔记里的 `[[这篇#旧标题]]` 自动改成新标题（以保存者的设备名改写）；增删标题、一次改多个不处理。
+- `NoteMeta.aliases`：frontmatter 的 `aliases` / `alias`（快速切换、`[[` 补全时也按别名找），没有时省略。
+
 笔记有变化时服务端通过 WebSocket 发 `{"type":"notes_changed","notesSeq":N}`（不持久化，不带 `seq`），客户端收到后用 `since` 增量拉取。
 
-Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 `search_memory` 的 documents 范围都包含笔记。助理的笔记工具：`note_search`、`note_list`、`note_read`、`note_create` 直接执行；`note_append`、`note_edit`、`note_move`、`note_delete` 改动已有笔记，需要用户确认。
+Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 `search_memory` 的 documents 范围都包含笔记。助理的笔记工具：`note_search`、`note_list`、`note_read`（路径后加 `#标题` / `#^块ID` 只读那一节 / 那一段）、`note_create` 直接执行；`note_append`、`note_edit`、`note_move`、`note_delete` 改动已有笔记，需要用户确认。
 
 ## WebSocket
 

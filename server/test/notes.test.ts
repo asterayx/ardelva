@@ -179,6 +179,27 @@ test("移动更新链接；删除检查版本；反向链接；文件夹移动",
   assert.notEqual(again.note.id, a.note.id);
 });
 
+test("改标题：其他笔记里的 [[笔记#标题]] 跟着改；note_read 读一节", async () => {
+  const { s } = service();
+  const t = await s.saveMd({ path: "概念/复利.md", content: "# 复利\n## 定义\n利滚利 ^def\n## 例子\n存钱", baseRev: 0 }, null);
+  const a = await s.saveMd({ path: "a.md", content: "[[复利#定义]] [[概念/复利#复利#定义|别名]] [[复利#例子]] [[复利#^def]]", baseRev: 0 }, null);
+  const b = await s.saveMd({ path: "b.md", content: "无关 [[别的#定义]]", baseRev: 0 }, null);
+  await s.saveMd({ id: t.note.id, path: "概念/复利.md", content: "# 复利\n## 含义\n利滚利 ^def\n## 例子\n存钱", baseRev: t.note.rev }, null);
+  assert.equal(s.read({ id: a.note.id }).content, "[[复利#含义]] [[概念/复利#复利#含义|别名]] [[复利#例子]] [[复利#^def]]");
+  assert.equal(s.read({ id: b.note.id }).note.rev, 1);
+  // 加标题不算改名
+  const cur = s.read({ id: t.note.id }).note;
+  await s.saveMd({ id: t.note.id, path: "概念/复利.md", content: "# 复利\n## 新的\n## 含义2\n利滚利 ^def\n## 例子\n存钱", baseRev: cur.rev }, null);
+  assert.match(s.read({ id: a.note.id }).content ?? "", /复利#含义\]\]/);
+
+  const read = s.tools().find((x) => x.name === "note_read")!;
+  const r1 = await read.run({ path: "复利#例子" }, {} as never);
+  assert.match((r1 as { text: string }).text, /## 例子\n存钱$/);
+  const r2 = await read.run({ path: "概念/复利.md#^def" }, {} as never);
+  assert.match((r2 as { text: string }).text, /利滚利$/);
+  await assert.rejects(read.run({ path: "复利#没有" }, {} as never), /没有「没有」/);
+});
+
 test("附件、文件夹、搜索、标签", async () => {
   const { s, b } = service();
   const img = await s.saveBlob("附件/图.png", new Uint8Array([1, 2, 3]), "image/png", null);

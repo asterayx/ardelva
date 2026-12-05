@@ -232,8 +232,16 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
         continue;
       }
       if (cursorIn) { decos.push(Decoration.mark({ class: "cm-wikilink" }).range(a, b)); continue; }
-      const label = alias?.trim() || raw.replace("#", " › ").trim();
-      decos.push(Decoration.replace({ widget: new LinkWidget(label, target || raw, !!target && !o.exists(target), o.openLink) }).range(a, b));
+      const label = alias?.trim() || raw.replace(/#\^/g, " › ^").replace(/#/g, " › ").replace(/^ › /, "").trim();
+      // 点击时把「目标#标题」整个传出去，打开后跳到那一节 / 那一段
+      decos.push(Decoration.replace({ widget: new LinkWidget(label, raw.trim(), !!target && !o.exists(target), o.openLink) }).range(a, b));
+    }
+    // 段落末尾的块 ID（^abc123）：不在编辑时隐藏
+    for (const m of text.matchAll(/(^|[ \t])(\^[A-Za-z0-9-]+)[ \t]*$/gm)) {
+      const a = from + (m.index ?? 0) + m[1].length, b = a + m[2].length;
+      if (inCode(a)) continue;
+      if (isActive(a)) decos.push(Decoration.mark({ class: "cm-blockid" }).range(a, b));
+      else decos.push(hidden.range(m[1] ? a - m[1].length : a, b));
     }
     for (const m of text.matchAll(/(^|[\s(（，,。])#([\p{L}\p{N}_][\p{L}\p{N}_\-/]*)/gu)) {
       const a = from + (m.index ?? 0) + m[1].length;

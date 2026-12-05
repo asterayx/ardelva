@@ -37,6 +37,7 @@ struct NotesFolderView: View {
     @State private var prompt: NamePrompt?
     @State private var errorText: String?
     @State private var confirmDelete: NotesStore.Item?
+    @State private var showQuickOpen = false
 
     struct NamePrompt: Identifiable {
         enum Kind { case note, folder, rename(NotesStore.Item) }
@@ -105,6 +106,11 @@ struct NotesFolderView: View {
                 ToolbarItem(placement: .topBarTrailing) { ProgressView() }
             }
             ToolbarItem(placement: .topBarTrailing) {
+                Button { showQuickOpen = true } label: { Image(systemName: "doc.text.magnifyingglass") }
+                    .accessibilityLabel("快速打开")
+                    .keyboardShortcut("o", modifiers: .command)
+            }
+            ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("新建笔记", systemImage: "square.and.pencil") { newNote() }
                     Button("新建文件夹", systemImage: "folder.badge.plus") { prompt = NamePrompt(kind: .folder) }
@@ -128,6 +134,9 @@ struct NotesFolderView: View {
         .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("好", role: .cancel) {}
         } message: { Text(errorText ?? "") }
+        .sheet(isPresented: $showQuickOpen) {
+            QuickOpenSheet { p in showQuickOpen = false; path.append(.note(p)) }
+        }
         .task { if folder.isEmpty { notes.reload(); notes.scheduleSync() } }
     }
 
@@ -217,6 +226,9 @@ struct NoteDetailView: View {
     @State private var photoItem: PhotosPickerItem?
     @State private var showPhotoPicker = false
     @State private var deleted = false
+    @State private var jump: NoteJump?
+    @State private var showOutline = false
+    @State private var showQuickOpen = false
 
     var body: some View {
         Group {
@@ -241,7 +253,10 @@ struct NoteDetailView: View {
                                onOpenLink: openLink,
                                onPickImage: { showPhotoPicker = true },
                                imageURL: imageURL,
-                               reloadToken: reloadToken)
+                               reloadToken: reloadToken,
+                               jump: jump,
+                               linkedContent: linkedContent,
+                               onAddBlockId: { p, line, id in notes.addBlockId(p, line: line, id: id) })
                     .ignoresSafeArea(.container, edges: .bottom)
             }
         }
@@ -255,6 +270,8 @@ struct NoteDetailView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
+                    Button("大纲", systemImage: "list.bullet.indent") { save(); showOutline = true }
+                    Button("快速打开", systemImage: "doc.text.magnifyingglass") { save(); showQuickOpen = true }
                     Button("反向链接", systemImage: "link") { save(); showBacklinks = true }
                     Button("重命名", systemImage: "pencil") { renaming = NotePaths.baseName(path) }
                     ShareLink(item: text) { Label("分享文字", systemImage: "square.and.arrow.up") }
@@ -265,6 +282,21 @@ struct NoteDetailView: View {
                     }
                 } label: { Image(systemName: "ellipsis.circle") }
             }
+        }
+        .sheet(isPresented: $showOutline) {
+            OutlineSheet(text: text) { from in
+                showOutline = false
+                reading = false
+                jump = NoteJump(target: .offset(from), n: (jump?.n ?? 0) + 1)
+            }
+            .presentationDetents([.medium, .large])
+        }
+        .sheet(isPresented: $showQuickOpen) {
+            QuickOpenSheet { p in showQuickOpen = false; if p != path { nav.append(.note(p)) } }
+        }
+        .background {
+            // iPad 外接键盘：⌘O 快速打开
+            Button("") { save(); showQuickOpen = true }.keyboardShortcut("o", modifiers: .command).opacity(0).accessibilityHidden(true)
         }
         .sheet(isPresented: $showBacklinks) {
             BacklinksSheet(path: path) { p in showBacklinks = false; nav.append(.note(p)) }
@@ -281,6 +313,11 @@ struct NoteDetailView: View {
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
         .onChange(of: photoItem) { insertPhoto() }
         .onAppear {
+            notes.touchRecent(path)
+            if let sub = notes.pendingJump.removeValue(forKey: path) {
+                reading = false
+                jump = NoteJump(target: .sub(sub), n: (jump?.n ?? 0) + 1)
+            }
             guard !loaded else { return }
             text = notes.read(path)
             lastSaved = text
@@ -325,9 +362,29 @@ struct NoteDetailView: View {
         } catch { errorText = error.localizedDescription }
     }
 
-    private func openLink(_ target: String) {
+    /// [[目标#子目标]]：子目标是「标题」或「^块ID」
+    private func openLink(_ full: String) {
         save()
-        if let p = NotePaths.resolve(target, in: notes.markdownPaths, from: path) { nav.append(.note(p)); return }
+        let parts = full.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        let target = parts[0].trimmingCharacters(in: .whitespaces)
+        let sub = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
+        if target.isEmpty {
+            if !sub.isEmpty {
+                if NoteStructure.position(text, sub: sub) == nil { errorText = "这篇里没有「\(sub)」"; return }
+                reading = false
+                jump = NoteJump(target: .sub(sub), n: (jump?.n ?? 0) + 1)
+            }
+            return
+        }
+        if let p = NotePaths.resolve(target, in: notes.markdownPaths, from: path) {
+            if p == path {
+                if !sub.isEmpty { reading = false; jump = NoteJump(target: .sub(sub), n: (jump?.n ?? 0) + 1) }
+                return
+            }
+            if !sub.isEmpty { notes.pendingJump[p] = sub }
+            nav.append(.note(p))
+            return
+        }
         if let f = notes.attachment(for: target) { UIApplication.shared.open(notes.url(f.path)); return }
         // 不存在：新建（写了文件夹就建在那个文件夹里）
         guard let norm = NotePaths.normalize(target) else { return }
@@ -351,6 +408,14 @@ struct NoteDetailView: View {
         return nil
     }
 
+    /// 「[[目标#」补全用：目标笔记的内容
+    private func linkedContent(_ target: String) -> (text: String, path: String, isSelf: Bool)? {
+        if target.isEmpty { return (text, path, true) }
+        guard let p = NotePaths.resolve(target, in: notes.markdownPaths, from: path) else { return nil }
+        if p == path { return (text, path, true) }
+        return (notes.read(p), p, false)
+    }
+
     private func insertPhoto() {
         guard let item = photoItem else { return }
         photoItem = nil
@@ -366,10 +431,12 @@ struct NoteDetailView: View {
     }
 
     /// 阅读模式：[[双链]] 变成可点的链接，![[图片]] 和相对路径的图片换成文件地址，去掉开头的属性
+    /// 行尾的块 ID（阅读时不显示）
+    private static let blockIdLine = try! NSRegularExpression(pattern: #"(?:^|[ \t])\^[A-Za-z0-9-]+[ \t]*$"#, options: [.anchorsMatchLines])
     private static let mdImage = try! NSRegularExpression(pattern: #"!\[([^\]\n]*)\]\(<?([^)\s>]+)>?\)"#)
 
     static func readable(_ text: String, imageURL: (String) -> URL? = { _ in nil }) -> String {
-        var t = text
+        var t = Self.blockIdLine.stringByReplacingMatches(in: text, range: NSRange(location: 0, length: (text as NSString).length), withTemplate: "")
         if t.hasPrefix("---\n"), let end = t.range(of: "\n---", range: t.index(t.startIndex, offsetBy: 4)..<t.endIndex) {
             t = String(t[end.upperBound...]).trimmingCharacters(in: .newlines)
         }
@@ -380,9 +447,10 @@ struct NoteDetailView: View {
             out += ns.substring(with: NSRange(location: last, length: m.range.location - last))
             let inner = ns.substring(with: m.range(at: 2))
             let parts = inner.split(separator: "|", maxSplits: 1).map(String.init)
-            let target = parts[0].split(separator: "#").first.map(String.init) ?? parts[0]
-            let label = parts.count > 1 ? parts[1] : parts[0]
-            let enc = target.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? target
+            let target = parts[0].split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? parts[0]
+            let label = parts.count > 1 ? parts[1] : parts[0].replacingOccurrences(of: "#^", with: " › ^").replacingOccurrences(of: "#", with: " › ")
+            // 链接里保留「#标题」，点了跳过去
+            let enc = parts[0].addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? parts[0]
             if ns.substring(with: m.range(at: 1)) == "!" {
                 if let u = imageURL(target.trimmingCharacters(in: .whitespaces)) {
                     let alt = parts.count > 1 && Int(parts[1]) == nil ? parts[1] : ""
@@ -531,6 +599,155 @@ struct SaveToNoteSheet: View {
                 try notes.append(to: target, text: text, conversationTitle: conversationTitle)
                 saved = target
             }
+        } catch { errorText = error.localizedDescription }
+    }
+}
+
+// MARK: - 大纲
+
+struct OutlineSheet: View {
+    let text: String
+    var onJump: (Int) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        let hs = NoteStructure.parse(text).headings
+        let minLevel = hs.map(\.level).min() ?? 1
+        NavigationStack {
+            List {
+                if hs.isEmpty {
+                    Text("这篇还没有标题。用 # 开头的行写标题，就会出现在这里。").appFont(.footnote).foregroundStyle(Theme.tertiaryInk)
+                }
+                ForEach(Array(hs.enumerated()), id: \.offset) { _, h in
+                    Button { onJump(h.from) } label: {
+                        Text(h.text.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: ""))
+                            .appFont(.body, weight: h.level <= minLevel ? .semibold : .regular)
+                            .foregroundStyle(h.level <= minLevel ? Theme.ink : Theme.secondaryInk)
+                            .lineLimit(2)
+                            .padding(.leading, CGFloat(h.level - minLevel) * 16)
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .navigationTitle("大纲")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+        }
+    }
+}
+
+// MARK: - 快速打开
+
+/// 模糊匹配打分（和网页的 fuzzyScore 一致）：连续命中、命中开头、命中词首分高；没命中返回 -1
+func fuzzyScore(_ query: String, _ text: String) -> Int {
+    let t = Array(text.lowercased())
+    var total = 0
+    for term in query.lowercased().split(whereSeparator: { $0.isWhitespace }) {
+        let tl = text.lowercased()
+        if let r = tl.range(of: term) {
+            let at = tl.distance(from: tl.startIndex, to: r.lowerBound)
+            total += 100 - min(at, 50) + (at == 0 ? 50 : 0) + term.count * 4
+            continue
+        }
+        var i = 0, score = 0, last = -2
+        for ch in term {
+            guard let j = t[i...].firstIndex(of: ch) else { return -1 }
+            score += j == last + 1 ? 6 : 1
+            if j == 0 || " /_-（(".contains(t[j - 1]) { score += 4 }
+            last = j
+            i = j + 1
+            if i > t.count { return -1 }
+        }
+        total += score
+    }
+    return total
+}
+
+struct QuickOpenSheet: View {
+    var onOpen: (String) -> Void
+    @Environment(NotesStore.self) private var notes
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var errorText: String?
+    @FocusState private var focused: Bool
+
+    private struct Hit: Identifiable { var path: String; var title: String; var sub: String?; var id: String { path + (sub ?? "") } }
+
+    private var hits: [Hit] {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        let files = notes.items.filter { !$0.isDir }
+        let recent = notes.recent
+        let rank = Dictionary(recent.enumerated().map { ($1, $0) }, uniquingKeysWith: { a, _ in a })
+        if q.isEmpty {
+            let byRecent = files.sorted { a, b in
+                let ra = rank[a.path], rb = rank[b.path]
+                if ra != nil || rb != nil { return (ra ?? .max) < (rb ?? .max) }
+                return a.modified > b.modified
+            }
+            return byRecent.prefix(60).map { Hit(path: $0.path, title: $0.displayName, sub: NotePaths.parent($0.path).isEmpty ? nil : $0.path) }
+        }
+        var scored: [(Hit, Int)] = []
+        for f in files {
+            var best = fuzzyScore(q, f.displayName) * 2
+            var alias: String?
+            if f.isMarkdown {
+                for a in notes.aliases(f.path) { let s = fuzzyScore(q, a) * 2; if s > best { best = s; alias = a } }
+            }
+            best = max(best, fuzzyScore(q, f.path))
+            guard best >= 0 else { continue }
+            best += rank[f.path].map { 30 - min($0, 30) } ?? 0
+            best += f.isMarkdown ? 5 : 0
+            scored.append((Hit(path: f.path, title: alias ?? f.displayName, sub: alias.map { "别名 · \(f.path)" } ?? (NotePaths.parent(f.path).isEmpty ? nil : f.path)), best))
+        }
+        return scored.sorted { $0.1 > $1.1 }.prefix(60).map(\.0)
+    }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                let q = query.trimmingCharacters(in: .whitespaces)
+                ForEach(hits) { h in
+                    Button { open(h.path) } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label(h.title, systemImage: NotePaths.isMarkdown(h.path) ? "doc.text" : "paperclip").appFont(.body).foregroundStyle(Theme.ink)
+                            if let s = h.sub { Text(s).appFont(.caption).foregroundStyle(Theme.tertiaryInk) }
+                        }
+                    }
+                }
+                if !q.isEmpty && !notes.markdownPaths.contains(where: { NotePaths.baseName($0).lowercased() == q.lowercased() }) {
+                    Button { create(q) } label: { Label("新建「\(q)」", systemImage: "square.and.pencil") }
+                }
+            }
+            .listStyle(.plain)
+            .safeAreaInset(edge: .top) {
+                TextField("查找或新建笔记…", text: $query)
+                    .textFieldStyle(.roundedBorder)
+                    .focused($focused)
+                    .submitLabel(.go)
+                    .onSubmit { if let h = hits.first { open(h.path) } else if !query.isEmpty { create(query) } }
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .background(.bar)
+            }
+            .navigationTitle("快速打开")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
+            .onAppear { focused = true }
+            .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
+                Button("好", role: .cancel) {}
+            } message: { Text(errorText ?? "") }
+        }
+    }
+
+    private func open(_ p: String) {
+        if NotePaths.isMarkdown(p) { onOpen(p) }
+        else { UIApplication.shared.open(notes.url(p)); dismiss() }
+    }
+
+    private func create(_ name: String) {
+        guard let norm = NotePaths.normalize(name.trimmingCharacters(in: .whitespaces)) else { return }
+        do {
+            let p = try notes.create(in: NotePaths.parent(norm), title: NotePaths.baseName(norm), content: "# \(NotePaths.baseName(norm))\n\n")
+            onOpen(p)
         } catch { errorText = error.localizedDescription }
     }
 }

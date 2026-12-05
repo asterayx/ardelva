@@ -5,11 +5,16 @@ import { useLocation } from "wouter";
 import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, Folder, FolderOpen, FolderPlus, History, Image as ImageIcon,
   Link2, MoreHorizontal, Paperclip, Pencil, Search, Trash2, Download, Bold, Italic, Heading, List, ListChecks, Hash, Brackets, X,
+  ListTree, Command as CommandIcon, Copy,
 } from "lucide-react";
 import { NotesAPI, baseName, cachedRaw, normalizePath, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
 import { saveBlob } from "../lib/api";
 import { Modal, TopBar, errorText, formatSize, formatTime, useConfirm } from "./common";
 import { NoteEditor, type EditorHandle, type SaveState } from "./notes/NoteEditor";
+import { CommandPalette, QuickSwitcher, touchRecent, type Command } from "./notes/Palette";
+import { Outline, type OutlineItem } from "./notes/Outline";
+
+const OUTLINE_KEY = "ardelva.notes.outline";
 
 const OPEN_KEY = "ardelva.notes.open";
 
@@ -55,6 +60,31 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const [error, setError] = useState<string | null>(null);
   const editor = useRef<EditorHandle | null>(null);
   const confirm = useConfirm();
+  const [jump, setJump] = useState<{ id: string; sub: string; n: number } | null>(null);
+  const [outline, setOutline] = useState<{ items: OutlineItem[]; active: number }>({ items: [], active: -1 });
+  const [showOutline, setShowOutline] = useState(() => localStorage.getItem(OUTLINE_KEY) !== "0");
+  const [outlinePop, setOutlinePop] = useState(false);
+  const [palette, setPalette] = useState<null | "switch" | "command">(null);
+  const searchBox = useRef<HTMLInputElement>(null);
+
+  useEffect(() => { if (id) touchRecent(id); }, [id]);
+  const toggleOutline = () => {
+    // 宽屏切换右侧栏，窄屏弹出
+    if (window.matchMedia("(max-width: 1180px)").matches) { setOutlinePop((v) => !v); return; }
+    setShowOutline((v) => { localStorage.setItem(OUTLINE_KEY, v ? "0" : "1"); return !v; });
+  };
+
+  // ⌘O 快速切换，⌘P 命令面板
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
+      const k = e.key.toLowerCase();
+      if (k === "o") { e.preventDefault(); setPalette("switch"); }
+      else if (k === "p") { e.preventDefault(); setPalette("command"); }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, []);
 
   useEffect(() => { void useNotes.getState().refresh(); }, []);
 
@@ -82,10 +112,20 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     open(r.note);
   };
 
-  /// 点了 [[链接]]：存在就打开，不存在就新建
-  const openLink = (target: string) => {
+  /// 点了 [[链接]]：存在就打开（带 #标题 / #^块ID 的跳过去），不存在就新建
+  const openLink = (full: string) => {
+    const hash = full.indexOf("#");
+    const target = (hash >= 0 ? full.slice(0, hash) : full).trim();
+    const sub = hash >= 0 ? full.slice(hash + 1).trim() : "";
+    if (!target) { if (sub && !editor.current?.jumpToSub(sub)) setError(`这篇里没有「${sub}」`); return; }
     const hit = resolveLink(target, mdPaths(), note?.path);
-    if (hit) { const n = notes.find((x) => x.path === hit); if (n) open(n); return; }
+    if (hit) {
+      const n = notes.find((x) => x.path === hit);
+      if (!n) return;
+      if (sub) setJump((j) => ({ id: n.id, sub, n: (j?.n ?? 0) + 1 }));
+      if (n.id !== id) open(n);
+      return;
+    }
     const file = notes.find((x) => x.kind === "file" && (x.path === target || baseName(x.path) === target.split("/").pop()));
     if (file) { void cachedRaw(file).then((u) => window.open(u, "_blank")); return; }
     const p = normalizePath(target);
@@ -147,6 +187,30 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     });
   };
 
+  const commands = (): Command[] => {
+    const list: Command[] = [
+      { id: "switch", label: "快速打开笔记", hint: "⌘O", icon: <Search size={15} />, run: () => setPalette("switch") },
+      { id: "new", label: "新建笔记", icon: <FilePlus size={15} />, run: () => setDialog({ kind: "new", dir: note ? parentDir(note.path) : "", value: "" }) },
+      { id: "folder", label: "新建文件夹", icon: <FolderPlus size={15} />, run: () => setDialog({ kind: "folder", dir: "", value: "" }) },
+      { id: "search", label: "全文搜索", icon: <Search size={15} />, run: () => setTimeout(() => searchBox.current?.focus(), 0) },
+    ];
+    if (note) {
+      if (note.kind === "md") {
+        list.push(
+          { id: "outline", label: "显示 / 隐藏大纲", icon: <ListTree size={15} />, run: toggleOutline },
+          { id: "copylink", label: "复制这篇的 [[链接]]", icon: <Copy size={15} />, run: () => void navigator.clipboard?.writeText(`[[${baseName(note.path)}]]`) },
+          { id: "history", label: "历史版本", icon: <History size={15} />, run: () => setHistory(note) },
+          { id: "download", label: "下载 .md", icon: <Download size={15} />, run: () => { void NotesAPI.read(note.id).then((r) => saveBlob(new Blob([r.content ?? ""], { type: "text/markdown" }), note.path.split("/").pop()!)); } },
+        );
+      }
+      list.push(
+        { id: "rename", label: "重命名", icon: <Pencil size={15} />, run: () => setDialog({ kind: "rename", target: note, value: baseName(note.path) }) },
+        { id: "delete", label: "删除这篇", icon: <Trash2 size={15} />, run: () => void remove(note) },
+      );
+    }
+    return list;
+  };
+
   const tree = useMemo(() => buildTree(notes), [notes]);
   const filter = query.trim().toLowerCase();
 
@@ -154,7 +218,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     <div className="notes-side">
       <div className="notes-search">
         <Search size={15} />
-        <input placeholder="搜索笔记" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <input ref={searchBox} placeholder="搜索笔记" value={query} onChange={(e) => setQuery(e.target.value)} />
         {query && <button className="icon-btn sm" onClick={() => setQuery("")} aria-label="清除"><X size={14} /></button>}
       </div>
       <div className="notes-actions">
@@ -193,12 +257,14 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     <>
       <TopBar menu={menu} title={note ? <span className="notes-crumb">{parentDir(note.path) && <span>{parentDir(note.path)} / </span>}{baseName(note.path)}</span> : "笔记"} bordered>
         {note && <SaveBadge state={saveState} />}
+        {note?.kind === "md" && <button className="icon-btn" title="大纲" aria-label="大纲" onClick={toggleOutline}><ListTree size={16} /></button>}
+        <button className="icon-btn hide-mobile" title="命令（⌘P）" aria-label="命令" onClick={() => setPalette("command")}><CommandIcon size={15} /></button>
         {note && <NoteMenu note={note}
           onRename={() => setDialog({ kind: "rename", target: note, value: baseName(note.path) })}
           onHistory={() => setHistory(note)}
           onDelete={() => remove(note)} />}
       </TopBar>
-      <div className={`notes ${note ? "has-note" : ""}`}>
+      <div className={`notes ${note ? "has-note" : ""} ${note?.kind === "md" && showOutline ? "with-outline" : ""}`}>
         {side}
         <div className="notes-main">
           {error && <div className="notes-error">{error}<button className="icon-btn sm" onClick={() => setError(null)}><X size={14} /></button></div>}
@@ -207,13 +273,23 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             <>
               <div className="notes-mobile-back"><button className="btn ghost sm" onClick={() => navigate("/notes")}><ChevronLeft size={15} />全部笔记</button></div>
               <FormatBar get={() => editor.current} onAttach={() => pickFile(async (f) => { const n = await upload(f); if (n) editor.current?.insert(`${f.type.startsWith("image/") ? "!" : ""}[[${n}]]`); })} />
+              <div className="notes-body">
               <div className="notes-scroll">
                 <div className="notes-page">
                   <NoteEditor key={note.id} note={note} onOpen={openLink} onUpload={upload}
+                    jump={jump?.id === note.id ? jump : undefined}
+                    onOutline={(items, active) => setOutline({ items, active })}
                     onState={(s, msg) => setSaveState({ s, msg })} handle={(h) => { editor.current = h; }} />
                   <Backlinks note={note} onOpen={open} />
                 </div>
               </div>
+              {showOutline && <aside className="notes-outline"><Outline items={outline.items} active={outline.active} onJump={(p) => editor.current?.jumpTo(p)} /></aside>}
+              </div>
+              {outlinePop && (
+                <Modal title="大纲" onClose={() => setOutlinePop(false)}>
+                  <Outline compact items={outline.items} active={outline.active} onJump={(p) => { setOutlinePop(false); editor.current?.jumpTo(p); }} />
+                </Modal>
+              )}
             </>
           ) : note && note.kind === "file" ? (
             <FilePreview note={note} />
@@ -237,6 +313,9 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
         </Modal>
       )}
       {history && <HistoryModal note={history} onClose={() => setHistory(null)} />}
+      {palette === "switch" && <QuickSwitcher notes={notes} onOpen={open} onClose={() => setPalette(null)}
+        onCreate={(name) => { const p = normalizePath(name); if (p) void act(() => createNote(parentDir(p), baseName(p))); }} />}
+      {palette === "command" && <CommandPalette onClose={() => setPalette(null)} commands={commands()} />}
       {confirm.node}
     </>
   );

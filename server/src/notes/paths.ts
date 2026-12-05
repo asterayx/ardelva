@@ -56,7 +56,9 @@ export function parseLinks(md: string): WikiLink[] {
   const out: WikiLink[] = [];
   for (const m of body.matchAll(/(!?)\[\[([^\[\]\n]+?)\]\]/g)) {
     const [raw, alias] = m[2].split("|", 2);
-    const [target, heading] = raw.split("#", 2);
+    const hash = raw.indexOf("#");
+    const target = hash >= 0 ? raw.slice(0, hash) : raw;
+    const heading = hash >= 0 ? raw.slice(hash + 1) : undefined;
     if (!target.trim() && !heading) continue;
     out.push({ target: target.trim(), heading: heading?.trim() || undefined, alias: alias?.trim() || undefined, embed: m[1] === "!" });
   }
@@ -103,6 +105,26 @@ export function noteTitle(md: string, path: string): string {
   return h?.trim() || baseName(path);
 }
 
+/// frontmatter 里的列表属性：「key: [a, b]」「key:\n  - a」「key: a」三种写法
+export function frontmatterList(fm: string, key: string): string[] {
+  const out: string[] = [];
+  const k = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const inline = new RegExp(`^${k}:\\s*\\[(.*)\\]\\s*$`, "m").exec(fm)?.[1];
+  if (inline !== undefined) inline.split(",").forEach((t) => out.push(t));
+  const block = new RegExp(`^${k}:[ \\t]*\\n((?:[ \\t]*-[ \\t]*.+\\n?)+)`, "m").exec(fm)?.[1];
+  if (block) block.split("\n").forEach((l) => out.push(l.replace(/^\s*-\s*/, "")));
+  const single = new RegExp(`^${k}:[ \\t]*([^\\[\\s].*)$`, "m").exec(fm)?.[1];
+  if (single) out.push(single);
+  return out.map((t) => t.trim().replace(/^["']+|["']+$/g, "").trim()).filter(Boolean);
+}
+
+/// 别名：frontmatter 的 aliases（或 alias）
+export function parseAliases(md: string): string[] {
+  if (!md.startsWith("---")) return [];
+  const [fm] = splitFrontmatter(md);
+  return [...new Set([...frontmatterList(fm, "aliases"), ...frontmatterList(fm, "alias")])];
+}
+
 /// 标签：正文里的 #标签（支持中文和 a/b 层级）+ frontmatter 的 tags
 export function parseTags(md: string): string[] {
   const [fm, body] = splitFrontmatter(md);
@@ -129,8 +151,12 @@ export function rewriteLinks(md: string, oldPath: string, newPath: string): stri
   const oldNoExt = oldPath.replace(/\.(md|markdown)$/i, "").toLowerCase();
   let changed = false;
   const out = md.replace(/(!?)\[\[([^\[\]\n]+?)\]\]/g, (all, bang: string, inner: string) => {
-    const [raw, alias] = inner.split("|", 2);
-    const [target, heading] = raw.split("#", 2);
+    const bar = inner.indexOf("|");
+    const raw = bar >= 0 ? inner.slice(0, bar) : inner;
+    const alias = bar >= 0 ? inner.slice(bar + 1) : undefined;
+    const hash = raw.indexOf("#");
+    const target = hash >= 0 ? raw.slice(0, hash) : raw;
+    const heading = hash >= 0 ? raw.slice(hash + 1) : undefined;
     const t = target.trim();
     if (!t) return all;
     // 写了路径的必须路径一致；只写文件名的按文件名

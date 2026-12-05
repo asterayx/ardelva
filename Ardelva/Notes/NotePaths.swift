@@ -172,6 +172,42 @@ enum NotePaths {
         return baseName(path)
     }
 
+    /// frontmatter 原文（不含 --- 行），没有返回 nil
+    static func frontmatter(_ text: String) -> String? {
+        guard text.hasPrefix("---\n") || text.hasPrefix("---\r\n") else { return nil }
+        let lines = text.components(separatedBy: "\n")
+        guard let end = lines.dropFirst().firstIndex(where: { $0.trimmingCharacters(in: .whitespaces) == "---" }) else { return nil }
+        return lines[1..<end].joined(separator: "\n")
+    }
+
+    /// frontmatter 里的列表属性：「key: [a, b]」「key:\n  - a」「key: a」三种写法（和服务器 frontmatterList 一致）
+    static func frontmatterList(_ fm: String, key: String) -> [String] {
+        var out: [String] = []
+        let lines = fm.components(separatedBy: "\n")
+        for (i, line) in lines.enumerated() where line.hasPrefix(key + ":") {
+            let v = line.dropFirst(key.count + 1).trimmingCharacters(in: .whitespaces)
+            if v.hasPrefix("[") && v.hasSuffix("]") {
+                out += v.dropFirst().dropLast().split(separator: ",").map(String.init)
+            } else if v.isEmpty {
+                for l in lines[(i + 1)...] {
+                    let t = l.trimmingCharacters(in: .whitespaces)
+                    guard t.hasPrefix("-") else { break }
+                    out.append(String(t.dropFirst()))
+                }
+            } else {
+                out.append(v)
+            }
+        }
+        return out.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " \t\"'")) }.filter { !$0.isEmpty }
+    }
+
+    /// 别名：frontmatter 的 aliases（或 alias）
+    static func aliases(_ text: String) -> [String] {
+        guard let fm = frontmatter(text) else { return [] }
+        var seen = Set<String>()
+        return (frontmatterList(fm, key: "aliases") + frontmatterList(fm, key: "alias")).filter { seen.insert($0).inserted }
+    }
+
     static func isImage(_ p: String) -> Bool {
         ["png", "jpg", "jpeg", "gif", "webp", "heic", "bmp"].contains((p as NSString).pathExtension.lowercased())
     }

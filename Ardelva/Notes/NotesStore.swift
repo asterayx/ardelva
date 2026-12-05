@@ -99,6 +99,41 @@ final class NotesStore {
 
     var markdownPaths: [String] { items.filter(\.isMarkdown).map(\.path) }
 
+    // MARK: 别名、最近打开、跳转
+
+    @ObservationIgnored private var aliasCache: [String: (Date, [String])] = [:]
+    /// 打开笔记后要跳到的「标题」或「^块ID」（按路径，打开时取走）
+    @ObservationIgnored var pendingJump: [String: String] = [:]
+
+    /// frontmatter 里的别名（按修改时间缓存，只读文件开头）
+    func aliases(_ path: String) -> [String] {
+        guard let it = items.first(where: { $0.path == path }), it.isMarkdown else { return [] }
+        if let c = aliasCache[path], c.0 == it.modified { return c.1 }
+        var list: [String] = []
+        if let h = try? FileHandle(forReadingFrom: url(path)) {
+            defer { try? h.close() }
+            if let d = try? h.read(upToCount: 4096) { list = NotePaths.aliases(String(decoding: d, as: UTF8.self)) }
+        }
+        aliasCache[path] = (it.modified, list)
+        return list
+    }
+
+    private static let recentKey = "notes.recent"
+    /// 最近打开的笔记路径（最新的在前）
+    var recent: [String] { UserDefaults.standard.stringArray(forKey: Self.recentKey) ?? [] }
+    func touchRecent(_ path: String) {
+        let list = [path] + recent.filter { $0 != path }
+        UserDefaults.standard.set(Array(list.prefix(50)), forKey: Self.recentKey)
+    }
+
+    /// 给另一篇笔记第 line 行所在的段落加上块 ID（[[笔记#^ 补全时用）
+    func addBlockId(_ path: String, line: Int, id: String) {
+        let text = read(path)
+        guard let r = NoteStructure.ensureBlockId(text, line: line, id: id), r.text != text else { return }
+        try? write(path, r.text)
+        bump(path)
+    }
+
     func children(of folder: String) -> [Item] {
         items.filter { NotePaths.parent($0.path) == folder }
             .sorted { a, b in a.isDir != b.isDir ? a.isDir : a.name.localizedStandardCompare(b.name) == .orderedAscending }

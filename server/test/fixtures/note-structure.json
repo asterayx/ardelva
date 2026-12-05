@@ -1,0 +1,64 @@
+{
+  "structure": [
+    {
+      "name": "标题、段落、列表、块 ID，跳过属性和代码块",
+      "md": "---\ntitle: x\n# 不是标题\n---\n# 一级 #\n\n第一段第一行\n第一段第二行 ^p1\n\n## 二级\n- 甲 ^li1\n  续行\n- 乙\n\n```\n# 代码里\n^nope\n```\n> 引用一\n> 引用二 ^q\n\n| a | b |\n| - | - |\n| 1 | 2 |\n\n^tbl\n### 三级:冒号",
+      "headings": [
+        { "level": 1, "text": "一级", "line": 4 },
+        { "level": 2, "text": "二级", "line": 9 },
+        { "level": 3, "text": "三级:冒号", "line": 26 }
+      ],
+      "blocks": [
+        { "kind": "paragraph", "id": "p1", "text": "第一段第一行\n第一段第二行", "startLine": 6, "endLine": 7 },
+        { "kind": "list", "id": "li1", "text": "- 甲", "startLine": 10, "endLine": 10 },
+        { "kind": "paragraph", "text": "  续行", "startLine": 11, "endLine": 11 },
+        { "kind": "list", "text": "- 乙", "startLine": 12, "endLine": 12 },
+        { "kind": "quote", "id": "q", "text": "> 引用一\n> 引用二", "startLine": 18, "endLine": 19 },
+        { "kind": "table", "text": "| a | b |\n| - | - |\n| 1 | 2 |", "startLine": 21, "endLine": 23 },
+        { "kind": "paragraph", "id": "tbl", "text": "", "startLine": 25, "endLine": 25 }
+      ]
+    },
+    {
+      "name": "列表续行",
+      "md": "- 一\n  接着\n  - 子项\n- 二 ^b",
+      "headings": [],
+      "blocks": [
+        { "kind": "list", "text": "- 一\n  接着", "startLine": 0, "endLine": 1 },
+        { "kind": "list", "text": "  - 子项", "startLine": 2, "endLine": 2 },
+        { "kind": "list", "id": "b", "text": "- 二", "startLine": 3, "endLine": 3 }
+      ]
+    }
+  ],
+  "headingKey": [
+    ["三级:冒号", "三级 冒号"],
+    ["  A  [b]  C# ", "a b c"],
+    ["Ｆｕｌｌ", "ｆｕｌｌ"]
+  ],
+  "section": [
+    { "md": "# A\na\n## B\nb\n### C\nc\n## D\nd", "heading": "b", "text": "## B\nb\n### C\nc" },
+    { "md": "# A\na\n## B\nb", "heading": "A", "text": "# A\na\n## B\nb" },
+    { "md": "# A", "heading": "Z", "text": null }
+  ],
+  "subpath": [
+    { "md": "---\nx: 1\n---\n\n正文 ^k", "sub": null, "text": "正文 ^k" },
+    { "md": "---\nx: 1\n---\n\n正文 ^k", "sub": "^k", "text": "正文" },
+    { "md": "# 上\n## 下\n内容", "sub": "上#下", "text": "## 下\n内容" }
+  ],
+  "ensureBlockId": [
+    { "md": "甲\n乙  \n\n丙", "line": 0, "id": "abc123", "text": "甲\n乙 ^abc123\n\n丙", "result": "abc123" },
+    { "md": "甲 ^old\n\n丙", "line": 0, "id": "abc123", "text": "甲 ^old\n\n丙", "result": "old" },
+    { "md": "| a |\n| - |\n| 1 |\n后面", "line": 2, "id": "t1", "text": "| a |\n| - |\n| 1 |\n\n^t1\n后面", "result": "t1" },
+    { "md": "# 标题\n", "line": 0, "id": "x", "text": null, "result": null }
+  ],
+  "headingRename": [
+    { "before": "# A\n## B\n## C", "after": "# A\n## B2\n## C", "result": ["B", "B2"] },
+    { "before": "# A\n## B", "after": "# A\n## B\n## C", "result": null },
+    { "before": "# A\n## B", "after": "# A2\n## B2", "result": null },
+    { "before": "# A\n## B", "after": "# A\n### B2", "result": null },
+    { "before": "# A", "after": "# a", "result": null }
+  ],
+  "rewriteHeadingLinks": [
+    { "md": "见 [[笔记#B]]、[[笔记#A#b|别名]]、![[笔记#B]]、[[别的#B]]、[[笔记#^B]]、[[笔记]]", "target": "笔记", "old": "B", "new": "新:标题", "text": "见 [[笔记#新 标题]]、[[笔记#A#新 标题|别名]]、![[笔记#新 标题]]、[[别的#B]]、[[笔记#^B]]、[[笔记]]" },
+    { "md": "[[笔记#C]]", "target": "笔记", "old": "B", "new": "X", "text": null }
+  ]
+}

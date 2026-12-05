@@ -1,8 +1,8 @@
 // 笔记编辑器：CodeMirror 6 + 实时预览。停止输入 0.8 秒后自动保存（带 baseRev）；
 // 别处改了同一篇：没有未保存的修改时直接换成新内容，有的话下一次保存由服务器三方合并。
 import { useEffect, useRef, useState } from "react";
-import { ChangeSet, EditorState, Prec, type Extension } from "@codemirror/state";
-import { EditorView, keymap, placeholder, drawSelection, highlightActiveLine } from "@codemirror/view";
+import { ChangeSet, EditorState, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
+import { Decoration, EditorView, keymap, placeholder, drawSelection, highlightActiveLine } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { syntaxHighlighting, HighlightStyle, indentUnit } from "@codemirror/language";
@@ -10,6 +10,8 @@ import { autocompletion, closeBrackets, type CompletionContext, type CompletionR
 import { search, searchKeymap } from "@codemirror/search";
 import { tags as t } from "@lezer/highlight";
 import { livePreview } from "./livePreview";
+import type { OutlineItem } from "./Outline";
+import { findBlock, findHeading, headingLinkText, newBlockId, ensureBlockId, parseStructure, parseSubpath } from "../../../src/notes/structure";
 import { NotesAPI, baseName, cachedRaw, resolveLink, useNotes, type NoteMeta } from "../../lib/notes";
 import { errorText } from "../common";
 
@@ -53,15 +55,50 @@ function wrapRange(view: EditorView, before: string, after: string) {
   view.focus();
 }
 
+/// 跳转后短暂高亮目标所在的行
+const flashEffect = StateEffect.define<number | null>();
+const flashField = StateField.define({
+  create: () => Decoration.none,
+  update(v, tr) {
+    v = v.map(tr.changes);
+    for (const e of tr.effects) {
+      if (e.is(flashEffect)) v = e.value === null ? Decoration.none : Decoration.set([Decoration.line({ class: "cm-flash" }).range(tr.state.doc.lineAt(e.value).from)]);
+    }
+    return v;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+/// 「标题」「^块ID」在文中的位置
+export function subpathPos(doc: string, sub: string): number | null {
+  const { heading, block } = parseSubpath(sub);
+  if (block) return findBlock(doc, block)?.from ?? null;
+  if (heading) return findHeading(doc, heading)?.from ?? null;
+  return null;
+}
+
+function scrollToPos(view: EditorView, pos: number) {
+  view.dispatch({ effects: [EditorView.scrollIntoView(pos, { y: "start", yMargin: 80 }), flashEffect.of(pos)] });
+  window.setTimeout(() => { if (view.dom.isConnected) view.dispatch({ effects: flashEffect.of(null) }); }, 1400);
+}
+
 export interface EditorHandle {
   view: EditorView | null;
+  /// 滚动到某个位置并闪一下
+  jumpTo(pos: number): void;
+  /// 跳到「标题」或「^块ID」，找不到返回 false
+  jumpToSub(sub: string): boolean;
   insert(text: string): void;
   wrap(before: string, after: string): void;
   linePrefix(prefix: string): void;
 }
 
-export function NoteEditor({ note, onOpen, onState, handle, onUpload }: {
+export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline, jump }: {
   note: NoteMeta;
+  /// 打开后跳到哪里（「标题」或「^块ID」），n 变了就再跳一次
+  jump?: { sub: string; n: number };
+  /// 标题列表和光标所在的章节（大纲用）
+  onOutline?: (items: OutlineItem[], active: number) => void;
   onOpen: (target: string) => void;
   onState: (s: SaveState, msg?: string) => void;
   handle?: (h: EditorHandle) => void;
@@ -76,8 +113,20 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload }: {
   const sinceSave = useRef<ChangeSet | null>(null); // 保存请求发出后用户又做的修改
   const [loadError, setLoadError] = useState<string | null>(null);
   const live = useNotes((s) => s.notes[note.id]);
-  const cb = useRef({ onOpen, onState, onUpload });
-  cb.current = { onOpen, onState, onUpload };
+  const cb = useRef({ onOpen, onState, onUpload, onOutline });
+  cb.current = { onOpen, onState, onUpload, onOutline };
+  const outlineTimer = useRef<number | null>(null);
+  const pushOutline = (view: EditorView) => {
+    if (outlineTimer.current) clearTimeout(outlineTimer.current);
+    outlineTimer.current = window.setTimeout(() => {
+      if (!cb.current.onOutline || !view.dom.isConnected) return;
+      const items = parseStructure(view.state.doc.toString()).headings.map((h) => ({ level: h.level, text: h.text, from: h.from }));
+      const head = view.state.selection.main.head;
+      let active = -1;
+      items.forEach((h, i) => { if (h.from <= head) active = i; });
+      cb.current.onOutline(items, active);
+    }, 150);
+  };
 
   const save = async (): Promise<void> => {
     const view = viewRef.current;
@@ -150,17 +199,98 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload }: {
                 view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + label.length + 2 } });
               },
             };
-          }),
+          }).concat(notes().filter((x) => x.kind === "md" && x.id !== note.id && x.aliases?.length).flatMap((x) => x.aliases!.map((alias) => {
+            const name = (names.get(baseName(x.path).toLowerCase()) ?? 0) > 1 ? x.path.replace(/\.md$/i, "") : baseName(x.path);
+            return {
+              label: alias, detail: `别名 → ${baseName(x.path)}`, type: "text", boost: x.mtime / 1e13 - 0.1,
+              apply: (view: EditorView, _c: unknown, from: number, to: number) => {
+                const close = view.state.sliceDoc(to, to + 2) === "]]";
+                const insert = `${name}|${alias}` + (close ? "" : "]]");
+                view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + name.length + alias.length + 3 } });
+              },
+            };
+          }))),
           validFor: /^[^\[\]\n|#]*$/,
         };
       };
+      /// 「[[笔记#」补全标题，「[[笔记#^」补全段落（选中没有 ID 的段落时给它加上 ^ID）
+      const contentCache = new Map<string, { rev: number; content: string }>();
+      const targetContent = async (target: string): Promise<{ note: NoteMeta | null; content: string } | null> => {
+        if (!target) return { note: null, content: view.state.doc.toString() };
+        const hit = resolveLink(target, mdPaths(), note.path);
+        const n = hit ? notes().find((x) => x.path === hit) : undefined;
+        if (!n) return null;
+        if (n.id === note.id) return { note: null, content: view.state.doc.toString() };
+        const c = contentCache.get(n.id);
+        if (c && c.rev === n.rev) return { note: n, content: c.content };
+        const r = await NotesAPI.read(n.id);
+        contentCache.set(n.id, { rev: r.note.rev, content: r.content ?? "" });
+        return { note: r.note, content: r.content ?? "" };
+      };
+      const completeSub = async (ctx: CompletionContext): Promise<CompletionResult | null> => {
+        const m = ctx.matchBefore(/\[\[([^\[\]\n|#]*)#(\^?)([^\[\]\n|]*)$/);
+        if (!m) return null;
+        const [, target, caret, query] = /\[\[([^\[\]\n|#]*)#(\^?)([^\[\]\n|]*)$/.exec(m.text)!;
+        const src = await targetContent(target.trim());
+        if (!src) return null;
+        const from = ctx.pos - query.length - caret.length;
+        const q = query.toLowerCase();
+        const close = (v: EditorView, to: number) => v.state.sliceDoc(to, to + 2) === "]]";
+        const st = parseStructure(src.content);
+        if (!caret) {
+          const last = query.split("#").pop()!.toLowerCase();
+          return {
+            from: ctx.pos - query.split("#").pop()!.length, filter: false,
+            options: st.headings.filter((h) => h.text.toLowerCase().includes(last)).map((h) => ({
+              label: headingLinkText(h.text), detail: "#".repeat(h.level), type: "keyword",
+              apply: (v: EditorView, _c: unknown, f: number, to: number) => {
+                const ins = headingLinkText(h.text) + (close(v, to) ? "" : "]]");
+                v.dispatch({ changes: { from: f, to, insert: ins }, selection: { anchor: f + headingLinkText(h.text).length + 2 } });
+              },
+            })),
+          };
+        }
+        const blocks = st.blocks.filter((b) => b.text.trim() && (b.text.toLowerCase().includes(q) || b.id?.toLowerCase().includes(q))).slice(0, 80);
+        return {
+          from, filter: false,
+          options: blocks.map((b) => ({
+            label: b.text.replace(/\s+/g, " ").slice(0, 80), detail: b.id ? `^${b.id}` : undefined, type: "text",
+            apply: (v: EditorView, _c: unknown, f: number, to: number) => {
+              const id = b.id ?? newBlockId();
+              const ins = `^${id}` + (close(v, to) ? "" : "]]");
+              const sel = { anchor: f + id.length + 3 };
+              if (b.id) { v.dispatch({ changes: { from: f, to, insert: ins }, selection: sel }); return; }
+              if (!src.note) {
+                // 当前这篇：同一次修改里在段落末尾加 ID
+                const cur = v.state.doc.toString();
+                const nb = parseStructure(cur).blocks.find((x) => x.startLine === b.startLine && x.text === b.text);
+                if (!nb) return;
+                const tail = b.kind === "table" ? `\n\n^${id}` : ` ^${id}`;
+                const changes = [{ from: f, to, insert: ins }, { from: nb.to, insert: tail }].sort((x, y) => x.from - y.from);
+                v.dispatch({ changes, selection: { anchor: nb.to < f ? f + tail.length + id.length + 3 : sel.anchor } });
+                return;
+              }
+              v.dispatch({ changes: { from: f, to, insert: ins }, selection: sel });
+              // 别的笔记：读最新内容加 ID 后保存（服务器会和别处的修改合并）
+              const tn = src.note;
+              void NotesAPI.read(tn.id).then(async (r) => {
+                const res = ensureBlockId(r.content ?? "", b.startLine, id);
+                if (!res || res.text === r.content) return;
+                await NotesAPI.save({ id: tn.id, path: r.note.path, baseRev: r.note.rev, content: res.text });
+                contentCache.delete(tn.id);
+              }).catch((e) => cb.current.onState("error", `给「${baseName(tn.path)}」加段落 ID 失败：${errorText(e)}`));
+            },
+          })),
+        };
+      };
       const extensions: Extension[] = [
+        flashField,
         history(), drawSelection(), highlightActiveLine(), indentUnit.of("  "),
         EditorView.lineWrapping,
         markdown({ base: markdownLanguage, addKeymap: true }),
         syntaxHighlighting(highlight),
         closeBrackets(),
-        autocompletion({ override: [complete], icons: false }),
+        autocompletion({ override: [completeSub, complete], icons: false }),
         search({ top: true }),
         placeholder("开始写… 用 [[ 链接其他笔记，# 加标签"),
         livePreview({
@@ -179,6 +309,7 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload }: {
         ])),
         keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
         EditorView.updateListener.of((u) => {
+          if (u.docChanged || u.selectionSet) pushOutline(u.view);
           if (!u.docChanged) return;
           if (sinceSave.current) sinceSave.current = sinceSave.current.compose(u.changes);
           cb.current.onState("dirty");
@@ -195,10 +326,20 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload }: {
         }),
         EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "sentences" }),
       ];
-      const view = new EditorView({ state: EditorState.create({ doc: saved.current, extensions }), parent: host.current });
+      const view: EditorView = new EditorView({ state: EditorState.create({ doc: saved.current, extensions }), parent: host.current });
       viewRef.current = view;
+      pushOutline(view);
+      const jumpToSub = (sub: string) => {
+        const pos = subpathPos(view.state.doc.toString(), sub);
+        if (pos === null) return false;
+        scrollToPos(view, pos);
+        return true;
+      };
+      if (jumpRef.current) { const sub = jumpRef.current.sub; requestAnimationFrame(() => jumpToSub(sub)); }
       handle?.({
         view,
+        jumpTo: (pos) => scrollToPos(view, Math.min(pos, view.state.doc.length)),
+        jumpToSub,
         insert: (text) => { view.dispatch(view.state.replaceSelection(text)); view.focus(); },
         wrap: (a, b) => wrapRange(view, a, b),
         linePrefix: (prefix) => {
@@ -234,6 +375,16 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload }: {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [note.id]);
+
+  // 打开后（或再次点同一篇的链接）跳到指定的标题 / 段落
+  const jumpRef = useRef(jump);
+  jumpRef.current = jump;
+  useEffect(() => {
+    const view = viewRef.current;
+    if (!view || !jump) return;
+    const pos = subpathPos(view.state.doc.toString(), jump.sub);
+    if (pos !== null) scrollToPos(view, pos);
+  }, [jump?.n]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 别处修改了这篇：没有未保存的修改就重新载入
   useEffect(() => {

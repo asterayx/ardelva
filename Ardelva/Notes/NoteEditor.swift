@@ -248,9 +248,10 @@ struct MarkdownStyler {
             for m in Self.wiki.matches(in: line, range: lr) where !inCode(m.range) {
                 let inner = (line as NSString).substring(with: m.range(at: 2))
                 let parts = inner.split(separator: "|", maxSplits: 1).map(String.init)
-                let target = parts[0].split(separator: "#", maxSplits: 1).first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
+                let target = parts[0].split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map { String($0).trimmingCharacters(in: .whitespaces) } ?? ""
                 let ok = target.isEmpty || exists(target)
-                ts.addAttributes([.foregroundColor: ok ? accent : second, .mdLink: target], range: R(m.range(at: 2)))
+                // 点击时传「目标#标题」整个，打开后跳到那一节 / 那一段
+                ts.addAttributes([.foregroundColor: ok ? accent : second, .mdLink: parts[0].trimmingCharacters(in: .whitespaces)], range: R(m.range(at: 2)))
                 if !ok { ts.addAttributes([.underlineStyle: NSUnderlineStyle.single.union(.patternDot).rawValue, .underlineColor: dim], range: R(m.range(at: 2))) }
                 hide(R(m.range(at: 1)), in: lineRange); hide(R(m.range(at: 3)), in: lineRange)
                 // [[目标|别名]]：不在编辑时只显示别名
@@ -258,6 +259,11 @@ struct MarkdownStyler {
                     let aliasStart = m.range(at: 2).location + (parts[0] as NSString).length + 1
                     hide(R(NSRange(location: m.range(at: 2).location, length: aliasStart - m.range(at: 2).location)), in: lineRange)
                 }
+            }
+            // 段落末尾的块 ID（^abc123）：不在编辑时隐藏
+            if line.contains("^"), let m = NoteStructure.blockIdRe.firstMatch(in: line, range: lr), !inCode(m.range) {
+                if isActive(lineRange) { ts.addAttributes([.foregroundColor: dim, .font: font(scale: 0.85)], range: R(m.range)) }
+                else { ts.addAttribute(.mdHidden, value: true, range: R(m.range)) }
             }
             for m in Self.tag.matches(in: line, range: lr) where !inCode(m.range) {
                 let t = (line as NSString).substring(with: m.range)
@@ -539,6 +545,13 @@ final class NoteUITextView: UITextView {
     }
 }
 
+/// 编辑器跳转：到「标题 / ^块ID」或某个位置（UTF-16 偏移）
+struct NoteJump: Equatable {
+    enum Target: Equatable { case sub(String), offset(Int) }
+    var target: Target
+    var n: Int
+}
+
 struct NoteTextEditor: UIViewRepresentable {
     @Binding var text: String
     var names: () -> [String]
@@ -549,6 +562,12 @@ struct NoteTextEditor: UIViewRepresentable {
     var imageURL: (String) -> URL? = { _ in nil }
     /// 外部（同步）改了内容时加一：重新载入
     var reloadToken: Int
+    /// 跳到某个标题 / 段落 / 位置（n 变了就跳一次）
+    var jump: NoteJump? = nil
+    /// 「[[目标#」补全用：目标笔记的内容；isSelf = 就是正在编辑的这篇
+    var linkedContent: (String) -> (text: String, path: String, isSelf: Bool)? = { _ in nil }
+    /// 给另一篇笔记的某一行所在段落加块 ID（路径、行号、ID）
+    var onAddBlockId: (String, Int, String) -> Void = { _, _, _ in }
     @AppStorage(ReadingFont.storageKey) private var readingFont: ReadingFont = .serif
     @Environment(\.dynamicTypeSize) private var dynamicType
 
@@ -598,6 +617,10 @@ struct NoteTextEditor: UIViewRepresentable {
                 c.restyle()
             }
         }
+        if let j = jump, j.n != c.lastJump {
+            c.lastJump = j.n
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { c.perform(j.target) }
+        }
         let size = Typography.scaledSize(.body, dynamicType) * 1.06
         if c.styler.baseSize != size || c.styler.family != readingFont.family {
             c.styler.baseSize = size
@@ -612,6 +635,7 @@ struct NoteTextEditor: UIViewRepresentable {
         let hider = HidingLayoutDelegate()
         var styler: MarkdownStyler
         var lastReload: Int
+        var lastJump: Int?
         private var activeRange = NSRange(location: 0, length: 0)
         private var activeAtTouch = NSRange(location: NSNotFound, length: 0)
         private var suggestBar = UIStackView()
@@ -731,6 +755,38 @@ struct NoteTextEditor: UIViewRepresentable {
                 if let u = URL(string: url), u.scheme?.hasPrefix("http") == true { UIApplication.shared.open(u) }
                 else { tv.resignFirstResponder(); parent.onOpenLink(url.removingPercentEncoding ?? url) }
             }
+        }
+
+        // MARK: 跳转
+
+        func perform(_ target: NoteJump.Target) {
+            guard let tv = textView else { return }
+            let pos: Int
+            switch target {
+            case .offset(let o): pos = o
+            case .sub(let sub):
+                guard let p = NoteStructure.position(tv.text, sub: sub) else { return }
+                pos = p
+            }
+            let ns = tv.text as NSString
+            let loc = min(max(pos, 0), ns.length)
+            let lm = tv.layoutManager
+            lm.ensureLayout(for: tv.textContainer)
+            let glyph = lm.glyphIndexForCharacter(at: min(loc, max(ns.length - 1, 0)))
+            var rect = ns.length == 0 ? .zero : lm.lineFragmentRect(forGlyphAt: glyph, effectiveRange: nil)
+            rect.origin.x = tv.textContainerInset.left
+            rect.origin.y += tv.textContainerInset.top
+            rect.size.width = tv.textContainer.size.width
+            let maxY = max(tv.contentSize.height - tv.bounds.height + tv.adjustedContentInset.bottom, -tv.adjustedContentInset.top)
+            let y = min(max(rect.minY - 16 - tv.adjustedContentInset.top, -tv.adjustedContentInset.top), maxY)
+            tv.setContentOffset(CGPoint(x: 0, y: y), animated: true)
+            // 闪一下目标所在的行
+            let flash = UIView(frame: rect.insetBy(dx: -8, dy: -2))
+            flash.backgroundColor = UIColor.tintColor.withAlphaComponent(0.18)
+            flash.layer.cornerRadius = 6
+            flash.isUserInteractionEnabled = false
+            tv.insertSubview(flash, at: 0)
+            UIView.animate(withDuration: 1.2, delay: 0.4, options: [.curveEaseOut]) { flash.alpha = 0 } completion: { _ in flash.removeFromSuperview() }
         }
 
         // MARK: 编辑命令
@@ -869,11 +925,16 @@ struct NoteTextEditor: UIViewRepresentable {
             let lineStart = ns.lineRange(for: NSRange(location: loc, length: 0)).location
             let before = ns.substring(with: NSRange(location: lineStart, length: loc - lineStart))
             var query: String?
+            var subQuery: (target: String, sub: String)?
             if tv.isFirstResponder, let r = before.range(of: "[[", options: .backwards) {
                 let q = String(before[r.upperBound...])
-                if !q.contains("]") && !q.contains("|") && !q.contains("#") { query = q }
+                if !q.contains("]") && !q.contains("|") {
+                    if let h = q.firstIndex(of: "#") { subQuery = (String(q[..<h]), String(q[q.index(after: h)...])) }
+                    else { query = q }
+                }
             }
             suggestBar.arrangedSubviews.forEach { $0.removeFromSuperview() }
+            if let sq = subQuery { showSubSuggestions(sq.target, sq.sub); return }
             guard let query else { setSuggestHidden(true); return }
             let names = parent.names()
             let q = query.lowercased()
@@ -889,6 +950,64 @@ struct NoteTextEditor: UIViewRepresentable {
                 suggestBar.addArrangedSubview(b)
             }
             setSuggestHidden(false)
+        }
+
+        private func chip(_ title: String, subtitle: String? = nil, _ run: @escaping () -> Void) -> UIButton {
+            var cfg = UIButton.Configuration.tinted()
+            cfg.title = title.count > 28 ? String(title.prefix(28)) + "…" : title
+            cfg.subtitle = subtitle
+            cfg.cornerStyle = .capsule
+            cfg.buttonSize = .small
+            return UIButton(configuration: cfg, primaryAction: UIAction { _ in run() })
+        }
+
+        /// 「[[笔记#」列出那篇的标题，「[[笔记#^」列出段落（选了没有 ID 的段落就给它加上）
+        private func showSubSuggestions(_ target: String, _ sub: String) {
+            guard let src = parent.linkedContent(target.trimmingCharacters(in: .whitespaces)) else { setSuggestHidden(true); return }
+            let st = NoteStructure.parse(src.text)
+            if sub.hasPrefix("^") {
+                let q = String(sub.dropFirst()).lowercased()
+                let blocks = st.blocks.filter { !$0.text.trimmingCharacters(in: .whitespaces).isEmpty && (q.isEmpty || $0.text.lowercased().contains(q) || ($0.id?.lowercased().contains(q) ?? false)) }.prefix(30)
+                for b in blocks {
+                    let preview = b.text.split(whereSeparator: \.isNewline).joined(separator: " ")
+                    suggestBar.addArrangedSubview(chip(preview, subtitle: b.id.map { "^\($0)" }) { [weak self] in
+                        self?.completeBlock(b, src: src, replacing: (sub as NSString).length)
+                    })
+                }
+            } else {
+                let q = (sub.split(separator: "#", omittingEmptySubsequences: false).last.map(String.init) ?? "").lowercased()
+                for h in st.headings where q.isEmpty || h.text.lowercased().contains(q) {
+                    let text = NoteStructure.headingLinkText(h.text)
+                    suggestBar.addArrangedSubview(chip(text, subtitle: String(repeating: "#", count: h.level)) { [weak self] in
+                        self?.complete(text, replacing: (q as NSString).length)
+                    })
+                }
+            }
+            setSuggestHidden(suggestBar.arrangedSubviews.isEmpty)
+        }
+
+        private func completeBlock(_ b: NoteStructure.Block, src: (text: String, path: String, isSelf: Bool), replacing n: Int) {
+            guard let tv = textView else { return }
+            if let id = b.id { complete("^" + id, replacing: n); return }
+            let id = NoteStructure.newBlockId()
+            if src.isSelf {
+                // 这一篇：先在光标处补全，再在段落末尾加 ID（段落在光标前面时位置要跟着移）
+                let loc = tv.selectedRange.location
+                let cur = NoteStructure.parse(tv.text).blocks.first { $0.startLine == b.startLine && $0.text == b.text }
+                let lenBefore = (tv.text as NSString).length
+                complete("^" + id, replacing: n)
+                guard let blk = cur else { return }
+                let delta = (tv.text as NSString).length - lenBefore
+                let tail = b.kind == .table ? "\n\n^\(id)" : " ^\(id)"
+                let insertAt = blk.to <= loc - n ? blk.to : blk.to + delta
+                let sel = tv.selectedRange
+                tv.textStorage.replaceCharacters(in: NSRange(location: insertAt, length: 0), with: tail)
+                tv.selectedRange = insertAt <= sel.location ? NSRange(location: sel.location + (tail as NSString).length, length: 0) : sel
+                textViewDidChange(tv)
+            } else {
+                complete("^" + id, replacing: n)
+                parent.onAddBlockId(src.path, b.startLine, id)
+            }
         }
 
         private func setSuggestHidden(_ h: Bool) {

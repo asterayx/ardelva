@@ -394,6 +394,8 @@ export interface NoteMeta {
   deleted: boolean;
   title: string;
   tags: string[];
+  /// frontmatter 里的别名（快速切换、[[ 补全时也按别名找）；没有时省略
+  aliases?: string[];
 }
 
 /// 保存一篇 Markdown 的结果

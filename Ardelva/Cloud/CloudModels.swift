@@ -475,6 +475,8 @@ struct CloudNoteMeta: Codable, Hashable, Sendable {
     var deleted: Bool
     var title: String
     var tags: [String]
+    /// frontmatter 里的别名；没有时为 nil
+    var aliases: [String]?
 }
 
 struct CloudNoteChanges: Decodable, Sendable {

@@ -10,11 +10,12 @@ import type { AgentToolDef } from "../tool";
 import { ToolError, argString, truncate } from "../tool";
 import type { ChatMessage, Conversation } from "../protocol";
 import { merge3 } from "./merge";
+import { extractSubpath, headingRename, parseSubpath, rewriteHeadingLinks } from "./structure";
 import type { NoteKind, NoteMeta, SaveResult } from "./types";
 export type { NoteKind, NoteMeta, SaveResult } from "./types";
 import {
   MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, baseName, conflictPath, isMarkdown, linkKey, noteTitle, normalizePath,
-  parentDir, parseLinks, parseTags, pathKey, resolveLink, rewriteLinks, safeFileName, sha256Hex,
+  parentDir, parseAliases, parseLinks, parseTags, pathKey, resolveLink, rewriteLinks, safeFileName, sha256Hex,
 } from "./paths";
 
 type Row = {
@@ -89,6 +90,7 @@ export class NotesService {
     return {
       id: r.id, path: r.path, kind: r.kind as NoteKind, rev: r.rev, seq: r.seq, hash: r.hash, size: r.size,
       mtime: r.mtime, deleted: !!r.deleted, title: r.title, tags: safeJSON<string[]>(r.tags, []),
+      ...(r.kind === "md" && r.content?.startsWith("---") ? { aliases: parseAliases(r.content) } : {}),
     };
   }
 
@@ -197,7 +199,9 @@ export class NotesService {
       return { note: this.meta(this.writeMd(cur.id, target, content, hash, cur.rev + 1, mtime, device, cur.created)) };
     }
     if (baseRev === cur.rev) {
-      return { note: this.meta(this.writeMd(cur.id, target, content, hash, cur.rev + 1, mtime, device, cur.created)) };
+      const r = this.writeMd(cur.id, target, content, hash, cur.rev + 1, mtime, device, cur.created);
+      await this.relinkHeading(r.path, cur.content ?? "", content, device);
+      return { note: this.meta(this.byId(cur.id)!) };
     }
 
     // 服务器上已经被别处改过：三方合并
@@ -210,7 +214,8 @@ export class NotesService {
       const latest = this.byId(cur.id)!; // sha256 期间可能又有修改
       if (latest.rev === cur.rev) {
         const r = this.writeMd(cur.id, target, m.text, mh, cur.rev + 1, Date.now(), device, cur.created);
-        return { note: this.meta(r), content: m.text, merged: true };
+        await this.relinkHeading(r.path, cur.content ?? "", m.text, device);
+        return { note: this.meta(this.byId(cur.id)!), content: m.text, merged: true };
       }
       return this.saveMd(input, device);
     }
@@ -218,6 +223,22 @@ export class NotesService {
     const copyPath = conflictPath(cur.path, device ?? "", new Date(), this.d.timeZone(), (p) => this.occupied(p));
     const copy = this.writeMd(crypto.randomUUID().toUpperCase(), copyPath, content, hash, 1, mtime, device);
     return { note: this.meta(this.byId(cur.id)!), content: cur.content ?? "", conflict: this.meta(copy) };
+  }
+
+  /// 改了一个标题的文字：把其他笔记里的 [[这篇#旧标题]] 改成新标题（只处理「同一位置只改了一个标题」这种明确的情况）
+  private async relinkHeading(path: string, before: string, after: string, device: string | null) {
+    const ren = headingRename(before, after);
+    if (!ren) return;
+    const key = linkKey(path);
+    const live = this.live();
+    const paths = live.filter((n) => n.kind === "md").map((n) => n.path);
+    for (const n of live) {
+      if (n.kind !== "md" || !n.content || n.path === path) continue;
+      if (!safeJSON<string[]>(n.links, []).includes(key)) continue;
+      const text = rewriteHeadingLinks(n.content, (t) => resolveLink(t, paths, n.path) === path, ren[0], ren[1]);
+      if (text === null) continue;
+      await this.saveMd({ id: n.id, path: n.path, baseRev: n.rev, content: text }, device);
+    }
   }
 
   /// 保存附件（图片、PDF 等）。同路径已存在时覆盖（附件不做合并，以最后一次为准）
@@ -606,11 +627,14 @@ export class NotesService {
       },
       {
         name: "note_read",
-        description: "读取一篇笔记的全文。",
-        schema: { type: "object", properties: { path: { type: "string", description: "笔记路径，例如「读书/思考快与慢.md」" } }, required: ["path"] },
+        description: "读取一篇笔记的全文；路径后面加「#标题」只读那一节，加「#^块ID」只读那一段。",
+        schema: { type: "object", properties: { path: { type: "string", description: "笔记路径，例如「读书/思考快与慢.md」「读书/思考快与慢#要点」" } }, required: ["path"] },
         where: "server",
         run: async (a) => {
-          const raw = argString(a, "path") ?? "";
+          const full = argString(a, "path") ?? "";
+          const hash = full.indexOf("#");
+          const raw = hash >= 0 ? full.slice(0, hash) : full;
+          const sub = hash >= 0 ? full.slice(hash + 1) : undefined;
           let r = this.find({ path: raw }) ?? this.find({ path: raw + ".md" });
           if (!r || r.deleted) {
             const hit = resolveLink(raw, this.mdPaths());
@@ -618,6 +642,11 @@ export class NotesService {
           }
           if (!r || r.deleted) throw new ToolError(`没有找到笔记「${raw}」`);
           if (r.kind !== "md") return { text: `「${r.path}」是附件（${r.size} 字节），不能作为文本读取。` };
+          if (sub && (parseSubpath(sub).heading || parseSubpath(sub).block)) {
+            const part = extractSubpath(r.content ?? "", sub);
+            if (part === null) throw new ToolError(`「${r.path}」里没有「${sub}」`);
+            return { text: `# ${r.path}#${sub}\n\n${truncate(part, 30000)}` };
+          }
           return { text: `# ${r.path}\n\n${truncate(r.content ?? "", 30000)}` };
         },
       },
