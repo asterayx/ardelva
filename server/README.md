@@ -129,6 +129,10 @@ npm run deploy                     # = vite build（网页 + Worker）&& wrangle
 
 限制：单次运行默认 60 秒，最长 300 秒（超时先 TERM、5 秒后 KILL）；最多复制 10 个附件；最多回传 10 个文件，每个不超过 20 MB；stdout 只保留开头约 1.2 万字，stderr 只保留结尾约 6 千字。用户取消任务时会终止正在运行的进程。
 
+## 私有化部署
+
+同一份代码、同一份构建产物也可以装到客户自己的服务器上（网页、Agent、记忆、对话、文件、代码沙盒全部在本地），不需要改代码。见 [selfhost/README.md](selfhost/README.md)。开发时请遵守那里的「保持云端版和私有化版一致」约定；CI 每次都会用私有化方式跑一遍端到端测试。
+
 ## 网页版
 
 `web/` 是网页客户端，构建后作为 Workers 静态资源和 Agent 放在同一个 Worker 里：同一个域名、同一份 wrangler 配置、一次部署，没有跨域问题。部署后直接打开 `https://agent.ardelva.ai`，登录即可。

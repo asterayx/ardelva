@@ -1,4 +1,4 @@
-# 服务端（Worker + 网页版）：PR 和推送时测试；推送到 master 且测试通过后自动部署到 Cloudflare。
+# 服务端（Worker + 网页版）：PR 和推送时测试云端版和私有化版；推送到 master 且都通过后自动部署到 Cloudflare。
 # 需要在仓库 Settings > Secrets and variables > Actions 里配置：
 #   CLOUDFLARE_API_TOKEN   Cloudflare API 令牌（模板「Edit Cloudflare Workers」，另加 R2 编辑、容器编辑权限）
 #   CLOUDFLARE_ACCOUNT_ID  Cloudflare 账号 ID
@@ -44,8 +44,28 @@ jobs:
         run: npm run test:e2e
       - run: npm run build
 
+  # 私有化版：同一份构建产物用 selfhost/server.mjs 在本机运行（runner 自带 Docker，沙盒是真的容器）。
+  # 和云端版共用代码，这一步保证两边一直能跑：云端能用的功能，私有化部署也能用
+  selfhost:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - run: npm run selfhost:prepare
+      - name: 私有化部署端到端测试（本机 workerd + 本地存储 + Docker 沙盒）
+        run: npm run test:selfhost
+      - name: 安装脚本语法检查
+        run: bash -n selfhost/install.sh && bash -n selfhost/backup.sh
+
   deploy:
-    needs: test
+    needs: [test, selfhost]
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 30

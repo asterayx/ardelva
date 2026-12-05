@@ -19,3 +19,6 @@ node_modules/
 .env*
 *.log
 dist/
+
+# 私有化部署的本地数据
+server/data/

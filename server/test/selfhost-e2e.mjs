@@ -1,0 +1,209 @@
+// 私有化部署的端到端测试：用 selfhost/server.mjs（和客户机器上完全相同的启动方式）运行同一份构建产物，
+// 验证：令牌登录、对话、run_python 沙盒（本机 Docker）生成 SVG、文件下载、WebSocket、
+// 调试接口不对外、重启后数据仍在。
+// 用法：npm run build && node selfhost/prepare.mjs && node test/selfhost-e2e.mjs
+//   SANDBOX=off：机器上没有 Docker 时跳过沙盒部分（prepare.mjs 也要用 SANDBOX=off 生成）
+import http from "node:http";
+import { spawn } from "node:child_process";
+import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve, dirname } from "node:path";
+import { fileURLToPath } from "node:url";
+import assert from "node:assert/strict";
+
+const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const LLM_PORT = 18941;
+const PORT = 18810;
+const BASE = `http://127.0.0.1:${PORT}`;
+const TOKEN = "selfhost-token-1";
+const withSandbox = process.env.SANDBOX !== "off";
+const log = (...a) => console.log("[selfhost-e2e]", ...a);
+
+// MARK: 模拟模型：「画图」时调用 run_python 画一张 SVG，工具结果回来后给出最终回复
+
+const sse = (res, chunks) => {
+  res.writeHead(200, { "content-type": "text/event-stream" });
+  for (const c of chunks) res.write(`data: ${JSON.stringify(c)}\n\n`);
+  res.write(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 50, completion_tokens: 5 } })}\n\n`);
+  res.end("data: [DONE]\n\n");
+};
+const text = (t) => [{ choices: [{ delta: { content: t } }] }, { choices: [{ delta: {}, finish_reason: "stop" }] }];
+const PLOT = [
+  "import matplotlib.pyplot as plt",
+  "plt.plot([1, 2, 3], [2, 4, 1])",
+  "plt.title('selfhost')",
+  "plt.savefig('output/chart.svg')",
+  "print('saved')",
+].join("\n");
+
+const llm = http.createServer((req, res) => {
+  let body = "";
+  req.setEncoding("utf8");
+  req.on("data", (d) => (body += d));
+  req.on("end", () => {
+    const j = JSON.parse(body);
+    if (!j.stream) {
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "{\"operations\": []}" }, finish_reason: "stop" }] }));
+      return;
+    }
+    const msgs = j.messages.filter((m) => m.role !== "system");
+    const last = msgs.at(-1);
+    const hasPython = (j.tools ?? []).some((t) => t.function?.name === "run_python");
+    if (last.role === "user" && JSON.stringify(last.content).includes("画图") && hasPython) {
+      return sse(res, [
+        { choices: [{ delta: { tool_calls: [{ index: 0, id: "call_py", function: { name: "run_python", arguments: JSON.stringify({ code: PLOT, timeout_seconds: 120 }) } }] } }] },
+        { choices: [{ delta: {}, finish_reason: "tool_calls" }] },
+      ]);
+    }
+    if (last.role === "tool") return sse(res, text(`画好了：${last.content.slice(0, 40)}`));
+    return sse(res, text("你好，这里是私有化部署。"));
+  });
+});
+
+// MARK: 辅助
+
+const api = async (method, path, body) => {
+  const r = await fetch(BASE + path, {
+    method, headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  const t = await r.text();
+  let data; try { data = JSON.parse(t); } catch { data = t; }
+  return { status: r.status, data };
+};
+const uuid = () => crypto.randomUUID().toUpperCase();
+const userMsg = (t) => ({ id: uuid(), role: "user", text: t, toolCalls: [], isError: false, isNote: false, createdAt: Date.now() });
+
+async function waitRunDone(convId, ms) {
+  const end = Date.now() + ms;
+  while (Date.now() < end) {
+    const c = (await api("GET", `/api/conversations/${convId}`)).data;
+    if (c?.conversation && !c.run && c.messages.some((m) => m.role === "assistant" && !m.isNote && m.text)) return c;
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  throw new Error("等待回复超时");
+}
+
+function startServer(dataDir) {
+  let out = "";
+  const p = spawn("node", [join(root, "selfhost/server.mjs")], {
+    env: { ...process.env, DATA_DIR: dataDir, PORT: String(PORT), HOST: "127.0.0.1" }, stdio: ["ignore", "pipe", "pipe"], detached: true,
+  });
+  p.stdout.on("data", (d) => (out += d));
+  p.stderr.on("data", (d) => (out += d));
+  return { p, output: () => out };
+}
+const stopServer = async (s) => {
+  try { process.kill(-s.p.pid, "SIGTERM"); } catch { /* 已退出 */ }
+  await new Promise((r) => setTimeout(r, 4000));
+};
+async function waitUp(s) {
+  for (let i = 0; i < 300; i++) {
+    try { if ((await fetch(BASE + "/api/health")).ok) return; } catch { /* 还没启动 */ }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  throw new Error("服务没有启动：\n" + s.output().slice(-3000));
+}
+
+// MARK: 测试
+
+async function main() {
+  await new Promise((r) => llm.listen(LLM_PORT, "127.0.0.1", r));
+  const dataDir = mkdtempSync(join(tmpdir(), "ardelva-selfhost-"));
+  writeFileSync(join(dataDir, "ardelva.env"),
+    `MASTER_KEY=${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64")}\n` +
+    `PUBLIC_URL=https://agent.example.test\nAUTH_TOKENS={"${TOKEN}":"owner"}\n`);
+  let s = startServer(dataDir);
+  try {
+    await waitUp(s);
+    log("server up");
+
+    // 登录、调试接口
+    assert.equal((await api("GET", "/api/me")).data.userId, "owner");
+    assert.equal((await fetch(BASE + "/api/me")).status, 401);
+    for (const p of ["/cdn-cgi/local/explorer/api/r2/buckets", "/cdn-cgi/local/explorer/api/workers/durable_objects/namespaces"]) {
+      assert.equal((await fetch(BASE + p)).status, 404, `${p} 不能对外`);
+    }
+    // 网页
+    assert.match(await (await fetch(BASE + "/")).text(), /<div id="root">/);
+    log("auth + web + debug endpoints blocked ok");
+
+    // 默认配置 + 换成模拟模型
+    const cfg = (await api("GET", "/api/config")).data;
+    assert.equal(cfg.config.providers[0].name, "Inkling 2 Small", "新账号带默认配置");
+    const pid = uuid();
+    const provider = { id: pid, name: "Mock", format: "openai", baseURL: `http://127.0.0.1:${LLM_PORT}/v1`, model: "mock",
+      maxTokens: 1000, stream: true, extraHeaders: "", anthropicVersion: "", authStyle: "xApiKey", thinkingSummary: false,
+      effort: "", refusalFallback: false, serverWebSearch: false };
+    const put = await api("PUT", "/api/config", {
+      config: { ...cfg.config, providers: [provider], selectedProviderID: pid }, secrets: { [`provider.${pid}`]: "sk-local" },
+    });
+    assert.equal(put.status, 200, JSON.stringify(put.data));
+
+    // WebSocket（经过启动器的转发）
+    const ws = new WebSocket(`ws://127.0.0.1:${PORT}/api/ws?token=${TOKEN}`);
+    const events = [];
+    ws.onmessage = (e) => events.push(JSON.parse(e.data));
+    await new Promise((ok, bad) => { ws.onopen = ok; ws.onerror = bad; });
+    ws.send(JSON.stringify({ type: "hello", lastSeq: 0 }));
+
+    // 普通对话
+    const conv1 = uuid();
+    await api("POST", `/api/conversations/${conv1}/send`, { message: userMsg("你好") });
+    const c1 = await waitRunDone(conv1, 30_000);
+    assert.match(c1.messages.at(-1).text, /私有化/);
+    for (let i = 0; i < 20 && !events.some((e) => e.type === "delta"); i++) await new Promise((r) => setTimeout(r, 250));
+    assert.ok(events.some((e) => e.type === "hello_ack"), "WebSocket 握手");
+    assert.ok(events.some((e) => e.type === "delta" && e.convId === conv1), "WebSocket 收到流式输出");
+    ws.close();
+    log("chat + websocket ok");
+
+    // 沙盒：run_python 用 matplotlib 画 SVG，文件存进本地存储，能下载
+    let svgKey = null;
+    if (withSandbox) {
+      const conv2 = uuid();
+      await api("POST", `/api/conversations/${conv2}/send`, { message: userMsg("帮我画图") });
+      const c2 = await waitRunDone(conv2, 600_000);
+      const tool = c2.messages.find((m) => m.role === "tool");
+      assert.ok(tool, "应有工具结果：" + JSON.stringify(c2.messages.map((m) => [m.role, m.text?.slice(0, 200)])));
+      assert.ok(!tool.isError, "run_python 出错：" + tool.text);
+      assert.match(tool.text, /退出码：0/);
+      const f = tool.files?.find((x) => x.filename === "chart.svg");
+      assert.ok(f, "应生成 chart.svg：" + tool.text);
+      svgKey = f.remoteKey;
+      const blob = await fetch(`${BASE}/api/blobs/${svgKey.split("/").map(encodeURIComponent).join("/")}`, { headers: { authorization: `Bearer ${TOKEN}` } });
+      assert.equal(blob.status, 200);
+      assert.match(await blob.text(), /<svg[\s\S]*selfhost/);
+      const sb = (await api("GET", "/api/sandbox-stats?days=1")).data;
+      assert.equal(sb.runs, 1);
+      assert.equal(sb.coldStarts, 1);
+      assert.ok(sb.totalMs > 0);
+      log("sandbox ok:", f.filename, `${sb.totalMs} ms（冷启动等待 ${sb.avgColdStartMs} ms）`);
+    }
+
+    // 重启后数据仍在（数据库、文件都在 DATA_DIR/state）
+    await stopServer(s);
+    s = startServer(dataDir);
+    await waitUp(s);
+    const again = (await api("GET", `/api/conversations/${conv1}`)).data;
+    assert.match(again.messages.at(-1).text, /私有化/, "重启后对话仍在");
+    assert.equal((await api("GET", "/api/config")).data.config.providers[0].name, "Mock", "重启后配置仍在");
+    assert.deepEqual((await api("GET", "/api/config")).data.secretKeys, [`provider.${pid}`], "重启后密钥仍在");
+    if (svgKey) {
+      const blob = await fetch(`${BASE}/api/blobs/${svgKey.split("/").map(encodeURIComponent).join("/")}`, { headers: { authorization: `Bearer ${TOKEN}` } });
+      assert.equal(blob.status, 200, "重启后文件仍在");
+    }
+    log("restart persistence ok");
+    log("ALL PASSED");
+  } catch (e) {
+    console.error(s.output().slice(-4000));
+    throw e;
+  } finally {
+    await stopServer(s);
+    llm.close();
+    rmSync(dataDir, { recursive: true, force: true });
+  }
+}
+
+main().then(() => process.exit(0), (e) => { console.error(e); process.exit(1); });

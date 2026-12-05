@@ -819,11 +819,11 @@ final class CloudSession {
             if let base = configBase {
                 ops = local.ops(since: base)
                 if force && ops.isEmpty { state = try await api.request("GET", "/config", as: CloudConfigResponse.self) }
-            } else if Self.explicitlySignedOut {
+            } else if Self.explicitlySignedOut(from: syncKey) {
                 // 退出后重新登录（可能是另一个账号）：直接采用服务端的配置，不上传本机的配置和密钥
                 let s = try await api.request("GET", "/config", as: CloudConfigResponse.self)
                 applyServerConfig(s, unlessChangedFrom: local)
-                Self.explicitlySignedOut = false
+                Self.setExplicitlySignedOut(false, from: syncKey)
                 lastConfigSync = Date()
                 sendDeviceIfChanged()
                 return
@@ -925,16 +925,26 @@ final class CloudSession {
         lastConfigSync = nil
         lastError = nil
         signedOut = false
-        Self.explicitlySignedOut = true
+        Self.setExplicitlySignedOut(true, from: syncKey)
         store.clearCloudConversations()
         try? FileManager.default.removeItem(at: ExportStore.dir.appendingPathComponent("云端", isDirectory: true))
         if isActive { connection = .failed("请先登录") }
     }
 
-    /// 用户主动退出过：下次登录要求重新输入账号，第一次同步配置时以服务端为准
-    static var explicitlySignedOut: Bool {
-        get { UserDefaults.standard.bool(forKey: "cloud.explicitlySignedOut") }
-        set { UserDefaults.standard.set(newValue, forKey: "cloud.explicitlySignedOut") }
+    /// 用户在这台服务器上主动退出过：再登录这台服务器时要求重新输入账号，第一次同步配置时以服务端为准。
+    /// 按服务器地址分开记：换到另一台服务器（例如从云端版换到私有化部署）时照常把本机配置合并上去
+    static func explicitlySignedOut(from server: String?) -> Bool {
+        UserDefaults.standard.bool(forKey: "cloud.explicitlySignedOut." + normalizedServer(server))
+    }
+
+    static func setExplicitlySignedOut(_ on: Bool, from server: String?) {
+        UserDefaults.standard.set(on, forKey: "cloud.explicitlySignedOut." + normalizedServer(server))
+    }
+
+    private static func normalizedServer(_ s: String?) -> String {
+        var t = (s ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        while t.hasSuffix("/") { t.removeLast() }
+        return t
     }
 
     // MARK: 推送 / 热词 / 文件

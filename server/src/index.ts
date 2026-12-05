@@ -9,7 +9,7 @@ export { Sandbox } from "./tools/sandbox-do";
 /// - 其余路径由静态资源（网页）处理，不会进到这里
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
-    const url = new URL(req.url);
+    const url = publicURL(req, env);
     if (url.pathname === "/api/health") return Response.json({ ok: true, service: "ardelva-agent", login: oidcEnabled(env) ? "oidc" : "token" });
     if (url.pathname.startsWith("/auth/")) return handleAuth(req, env, url).catch((e) => authError((e as Error).message));
     if (!url.pathname.startsWith("/api/")) return new Response("Ardelva agent", { status: 404 });
@@ -27,6 +27,20 @@ export default {
     return userStub(env, auth.userId).fetch(new Request(url.toString(), { method: req.method, headers, body: req.body, redirect: "manual" }));
   },
 } satisfies ExportedHandler<Env>;
+
+/// 请求的对外地址。私有化部署放在反向代理（Caddy 等）后面时，Worker 收到的是内网地址，
+/// 用 PUBLIC_URL（例如 https://agent.example.com）换成用户实际访问的地址：登录回调、Cookie 的 Secure、同源检查都靠它
+function publicURL(req: Request, env: Env): URL {
+  const url = new URL(req.url);
+  if (env.PUBLIC_URL) {
+    try {
+      const pub = new URL(env.PUBLIC_URL);
+      url.protocol = pub.protocol;
+      url.host = pub.host;
+    } catch { /* 配置错误：按原地址处理 */ }
+  }
+  return url;
+}
 
 const userStub = (env: Env, userId: string) => env.USER.get(env.USER.idFromName(userId));
 
