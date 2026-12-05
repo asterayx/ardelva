@@ -3,6 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { excerptOf, pageResultText, parsePageQuery, runPageQuery, type PageEntry } from "../src/notes/pages";
 import { pageTypes, stripTypeKeys, typeOf } from "../src/notes/pagetypes";
+import { appendJot, jotSection } from "../src/notes/journal";
 
 const page = (path: string, o: Partial<PageEntry> = {}): PageEntry => ({
   id: path, path, title: path.replace(/\.md$/, "").split("/").pop()!, type: "", props: {}, tags: [], links: [],
@@ -74,4 +75,14 @@ test("模板定义类型：覆盖内置、自定义类型、去掉定义用的�
   assert.equal(typeOf("---\ntype: 拜访\n---\n", types).instructions, "按拜访记录整理");
   assert.equal(typeOf("没有属性", types).type, "");
   assert.equal(stripTypeKeys("---\ntype: 拜访\n大类: 记录\n快捷指令:\n  - a\n标签: x\n---\n正文"), "---\ntype: 拜访\n标签: x\n---\n正文");
+});
+
+test("随手记：加在「随手记」一节末尾；没有这一节就在「明天」前面新建；代码块里的 # 不算标题", () => {
+  assert.equal(appendJot("# 今天\n\n## 随手记\n\n## 明天\n", "想法", "09:10"), "# 今天\n\n## 随手记\n\n- 09:10 想法\n\n## 明天\n");
+  assert.equal(appendJot("## 随手记\n- 08:00 旧\n\n## 明天\n", "a\nb", "10:00"), "## 随手记\n- 08:00 旧\n- 10:00 a\n  b\n\n## 明天\n");
+  assert.equal(appendJot("## 随手记\n说明文字\n", "a", "1"), "## 随手记\n说明文字\n\n- 1 a\n");
+  assert.equal(appendJot("# x\n\n## 明天\n", "a", "1"), "# x\n\n## 随手记\n\n- 1 a\n\n## 明天\n");
+  assert.equal(appendJot("# x", "a", "1"), "# x\n\n## 随手记\n\n- 1 a\n");
+  assert.equal(appendJot("## 随手记\n```\n# 不是标题\n```\n\n### 小节\n- 1 x\n", "a", "2"), "## 随手记\n```\n# 不是标题\n```\n\n### 小节\n- 1 x\n- 2 a\n");
+  assert.deepEqual(jotSection("没有"), null);
 });

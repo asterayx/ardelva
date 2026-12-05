@@ -10,6 +10,7 @@ import type { AgentToolDef } from "../tool";
 import { ToolError, argString, truncate } from "../tool";
 import type { ChatMessage, Conversation, MessageContext } from "../protocol";
 import { merge3 } from "./merge";
+import { appendJot } from "./journal";
 import { excerptOf, pageResultText, parsePageQuery, runPageQuery, type PageEntry } from "./pages";
 import { BUILTIN_TYPES, CATEGORY_RULES, noteProps, noteType, pageTypes, typeOf, type PageType } from "./pagetypes";
 
@@ -18,7 +19,7 @@ import { extractSubpath, headingRename, parseSubpath, rewriteHeadingLinks } from
 import type { NoteKind, NoteMeta, SaveResult } from "./types";
 import { computeTablesInMarkdown, formulaTableResults } from "./formula";
 import { GROUP_LABEL, GROUP_ORDER, compareTasks, parseTaskLine, parseTasks, runTaskQuery, setTaskDateInNote, taskGroup, todoCalendar, toggleTask, type DateField, type NoteTask } from "./todo";
-import { DEFAULT_TEMPLATES, OLD_DAILY_TEMPLATES, OLD_TEMPLATES, dailyPath, noteSettings, nowParts, renderTemplate, templatePath, type NoteSettings } from "./template";
+import { DEFAULT_TEMPLATES, OLD_DAILY_TEMPLATES, OLD_TEMPLATES, RENAMED_TEMPLATES, dailyPath, noteSettings, nowParts, renderTemplate, templatePath, type NoteSettings } from "./template";
 export type { NoteKind, NoteMeta, SaveResult } from "./types";
 import {
   MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, baseName, conflictPath, isMarkdown, linkKey, noteTitle, normalizePath,
@@ -129,7 +130,7 @@ export class NotesService {
       const mark = `〔笔记 ${live.id} 第 ${live.rev} 版〕`;
       const seen = history.some((m) => m.contextBlock?.includes(mark));
       out.push(`用户正在看笔记「${live.path}」，这条消息是在它旁边的助理侧栏里发的。说「这篇」「这里」「上面」时指的就是它。${mark}`);
-      const t = typeOf(live.content ?? "", this.pageTypes());
+      const t = typeOf(live.content ?? "", this.pageTypes(), this.defaultType(live.path));
       if (t.type || t.category) {
         const rules = [t.category ? CATEGORY_RULES[t.category].instructions : "", t.instructions].filter(Boolean).join("\n");
         out.push(`这篇的类型是「${t.type || "（未命名）"}」${t.category ? `，属于「${t.category}」类` : ""}。${rules ? `这类页面的规矩：\n${rules}` : ""}`);
@@ -226,13 +227,14 @@ export class NotesService {
     this.notify();
   }
 
-  /// 默认模板加了页面类型（type）：用户没改过的旧模板换成新的（改过的不动）。只做一次
+  /// 默认模板更新了（加页面类型、手帐的随手记、文章分成文档和博客）：用户没改过的旧模板换成新的（改过的不动）。每版只做一次
   private async upgradeTemplates(device: string | null) {
-    if (this.d.sql.exec("SELECT 1 FROM notes_meta WHERE k = 'templates_typed'").toArray().length) return;
-    this.d.sql.exec("INSERT OR REPLACE INTO notes_meta (k, v) VALUES ('templates_typed', '1')");
+    if (this.d.sql.exec("SELECT 1 FROM notes_meta WHERE k = 'templates_v3'").toArray().length) return;
+    this.d.sql.exec("INSERT OR REPLACE INTO notes_meta (k, v) VALUES ('templates_v3', '1')");
+    const s = this.noteSettings();
     let n = 0;
     for (const [name, olds] of Object.entries(OLD_TEMPLATES)) {
-      const p = normalizePath(templatePath(this.noteSettings(), name));
+      const p = normalizePath(templatePath(s, name));
       const r = p ? this.byPath(p) : null;
       if (!r || r.deleted || r.kind !== "md" || !olds.includes(r.content ?? "")) continue;
       const next = DEFAULT_TEMPLATES.find((t) => t.name === name)?.content;
@@ -240,7 +242,35 @@ export class NotesService {
       await this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: next }, device);
       n++;
     }
+    for (const [name, { to, olds }] of Object.entries(RENAMED_TEMPLATES)) {
+      const p = normalizePath(templatePath(s, name)), q = normalizePath(templatePath(s, to));
+      const r = p ? this.byPath(p) : null;
+      const next = DEFAULT_TEMPLATES.find((t) => t.name === to)?.content;
+      if (!r || r.deleted || r.kind !== "md" || !olds.includes(r.content ?? "") || !q || !next || this.occupied(q)) continue;
+      await this.saveMd({ id: r.id, path: q, baseRev: r.rev, content: next }, device);
+      n++;
+    }
     if (n) this.notify();
+  }
+
+  /// 记一条随手记到今天的手帐（没有今天的手帐就按日记模板新建）
+  async jot(text: string, device: string | null): Promise<SaveResult> {
+    const t = text.trim();
+    if (!t) throw new NoteError("内容是空的");
+    if (t.length > 20000) throw new NoteError("太长了：随手记一条不超过 2 万字，长内容请新建笔记");
+    const p = this.dailyNotePath();
+    if (!p) throw new NoteError("日记的文件夹或文件名格式设置不合法");
+    const now = nowParts(this.d.timeZone());
+    const time = `${String(now.hour).padStart(2, "0")}:${String(now.minute).padStart(2, "0")}`;
+    const r = this.byPath(p);
+    if (r && !r.deleted && r.kind === "md") return this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: appendJot(r.content ?? "", t, time) }, device);
+    return this.saveMd({ path: p, baseRev: 0, content: appendJot(this.renderDaily(p), t, time) }, device);
+  }
+
+  /// 按日记模板生成今天的手帐（模板不在时用空白）
+  private renderDaily(p: string): string {
+    const tpl = this.byPath(normalizePath(templatePath(this.noteSettings(), this.noteSettings().dailyTemplate)) ?? "");
+    return tpl && !tpl.deleted && tpl.kind === "md" ? renderTemplate(tpl.content ?? "", { title: baseName(p), date: nowParts(this.d.timeZone()) }).text : "";
   }
 
   /// 今天日记的路径（按用户的日记设置）
@@ -274,12 +304,18 @@ export class NotesService {
       for (const p of noteProps(content) ?? []) props[p.key] = p.value;
       const pd = [props.date, props["日期"], props.start].map((v) => (typeof v === "string" ? v : "")).find((v) => /^\d{4}-\d{2}-\d{2}/.test(v));
       out.push({
-        id: r.id, path: r.path, title: r.title, type: typeof props.type === "string" ? props.type.trim() : noteType(content), props,
+        id: r.id, path: r.path, title: r.title, type: noteType(content) || this.defaultType(r.path), props,
         tags: safeJSON<string[]>(r.tags, []), links: safeJSON<string[]>(r.links, []),
         date: pd ? pd.slice(0, 10) : day(r.created), mtime: r.mtime, created: r.created, excerpt: excerptOf(content),
       });
     }
     return out;
+  }
+
+  /// 没写 type 的页面按所在位置推断：日记文件夹里的是「手帐」
+  defaultType(path: string): string {
+    const df = normalizePath(this.noteSettings().dailyFolder);
+    return df && pathKey(path).startsWith(pathKey(df) + "/") && !pathKey(path).slice(pathKey(df).length + 1).includes("/") ? "手帐" : "";
   }
 
   /// 页面类型：内置的 + 模板文件夹里写了 type 的模板
@@ -816,6 +852,12 @@ export class NotesService {
       if (sub === "backlinks" && m === "GET") return json(this.backlinks(q.get("path") ?? ""));
       if (sub === "search" && m === "GET") return json(this.search(q.get("q") ?? "", Math.min(Number(q.get("limit")) || 20, 100)));
       if (sub === "tags" && m === "GET") return json(this.tags());
+      if (sub === "journal" && m === "POST") {
+        const b = await req.json<{ text?: string }>();
+        const res = await this.jot(String(b.text ?? ""), device);
+        this.notify();
+        return json(res);
+      }
       if (sub === "seed-templates" && m === "POST") return json(await this.seedTemplates(device));
       if (sub === "pages" && m === "GET") return json({ today: this.today(), exclude: [this.noteSettings().templateFolder], pages: this.pageIndex() });
       if (sub === "types" && m === "GET") return json({ types: this.pageTypes() });
@@ -981,6 +1023,14 @@ export class NotesService {
         },
       },
       {
+        name: "note_jot",
+        description: "记一条随手记到用户今天的手帐（日记）的「随手记」一节，自动加上当前时间；没有今天的手帐就新建。用户说「记一下」「记到手帐」，或者在手帐旁边问答得出值得留下的结论时用。一条讲一件事，简短；长内容用 note_create 新建页面，再记一条链接过去。",
+        schema: { type: "object", properties: { text: { type: "string", description: "这一条的内容（Markdown，可以带 [[链接]]、#标签）" } }, required: ["text"] },
+        where: "server",
+        sideEffect: true,
+        run: async (a) => done(await this.jot(argString(a, "text") ?? "", "助理"), "已记到"),
+      },
+      {
         name: "note_daily_append",
         description: "把内容记到用户今天的日记里（没有就按日记模板新建；今天的日记已经存在时需要用户确认）。用户说「记到今天的日记」「写进日记」时用。",
         schema: { type: "object", properties: { content: { type: "string", description: "追加的 Markdown" } }, required: ["content"] },
@@ -997,9 +1047,7 @@ export class NotesService {
             const text = cur + (cur && !cur.endsWith("\n") ? "\n\n" : cur ? "\n" : "") + add + (add.endsWith("\n") ? "" : "\n");
             return done(await this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: text }, "助理"), "已追加到");
           }
-          const tpl = this.byPath(templatePath(this.noteSettings(), this.noteSettings().dailyTemplate));
-          const date = nowParts(this.d.timeZone());
-          const base = tpl && !tpl.deleted && tpl.kind === "md" ? renderTemplate(tpl.content ?? "", { title: baseName(p), date }).text : "";
+          const base = this.renderDaily(p);
           const text = base + (base && !base.endsWith("\n") ? "\n\n" : base ? "\n" : "") + add + (add.endsWith("\n") ? "" : "\n");
           return done(await this.saveMd({ path: p, baseRev: 0, content: text }, "助理"), "已新建今天的日记");
         },

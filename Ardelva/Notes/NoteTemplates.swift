@@ -210,7 +210,7 @@ enum NoteTemplates {
 
     static func templatePath(_ s: Settings, _ name: String) -> String { "\(s.templateFolder)/\(name).md" }
 
-    /// 以前版本的默认「日记」模板：用户没改过的话升级成现在的（加上日程块），和服务器 OLD_DAILY_TEMPLATES 一致
+    /// 以前版本的默认「日记」模板：用户没改过的话升级成现在的，和服务器 OLD_DAILY_TEMPLATES 一致
     static let oldDailyTemplates: [String] = ["""
         ---
         date: {{date}}
@@ -256,10 +256,326 @@ enum NoteTemplates {
 
         """]
 
-    /// 第一次用时放进「模板/」的默认模板（和服务器一致）
+    /// 以前版本的默认模板（按名字）：用户没改过的升级成现在的，和服务器 OLD_TEMPLATES 一致
+    static let oldTemplates: [String: [String]] = [
+        "会议记录": ["""
+            ---
+            date: {{date}}
+            attendees: []
+            tags: [会议]
+            ---
+
+            # {{title}}
+
+            ## 议题
+
+            - {{cursor}}
+
+            ## 讨论
+
+            ## 结论
+
+            ## 待办
+
+            - [ ]
+
+            """],
+        "读书笔记": ["""
+            ---
+            title: {{title}}
+            author:
+            status: 在读
+            rating:
+            tags: [读书]
+            ---
+
+            # {{title}}
+
+            ## 摘录
+
+            > {{cursor}}
+
+            ## 想法
+
+            """, """
+            ---
+            type: 文章
+            title: {{title}}
+            来源: 书
+            author:
+            状态: 在读
+            rating:
+            tags: [读书]
+            ---
+
+            # {{title}}
+
+            ## 摘录
+
+            > {{cursor}}
+
+            ## 想法
+
+            """],
+        "项目": ["""
+            ---
+            status: 进行中
+            start: {{date}}
+            due:
+            tags: [项目]
+            ---
+
+            # {{title}}
+
+            ## 目标
+
+            {{cursor}}
+
+            ## 任务
+
+            - [ ]
+
+            ## 进展记录
+
+            - {{date}}：
+
+            """, """
+            ---
+            type: 项目
+            status: 进行中
+            start: {{date}}
+            due:
+            tags: [项目]
+            ---
+
+            # {{title}}
+
+            ## 目标
+
+            {{cursor}}
+
+            ## 任务
+
+            - [ ]
+
+            ## 风险
+
+            ## 进展记录
+
+            - {{date}}：
+
+            ## 相关页面
+
+            ```pages
+            links: this
+            sort: date desc
+            view: timeline
+            limit: 30
+            ```
+
+            """],
+        "组织": ["""
+            ---
+            type: 组织
+            关系: 客户
+            行业:
+            网站:
+            tags: [组织]
+            ---
+
+            # {{title}}
+
+            > 关系写 客户 / 供应商 / 合作伙伴 / 竞争对手（可以写多个）。
+
+            ## 基本情况
+
+            {{cursor}}
+
+            ## 联系人
+
+            ```pages
+            type: 人
+            where: 组织 包含 {{title}}
+            view: list
+            ```
+
+            ## 没解决的问题
+
+            - [ ]
+
+            ## 往来记录
+
+            ```pages
+            links: this
+            sort: date desc
+            view: timeline
+            limit: 30
+            ```
+
+            """],
+        "回顾": ["""
+            ---
+            type: 回顾
+            从: {{date-6}}
+            到: {{date}}
+            tags: [回顾]
+            ---
+
+            # 回顾：{{date-6:M月D日}}–{{date:M月D日}}
+
+            > 改上面的「从」「到」就能换成任意一段时间（一周、一个月、一个项目阶段）。打开右边的助理，点「起草这段时间的回顾」。
+
+            ## 完成了什么
+
+            {{cursor}}
+
+            ## 学到什么
+
+            ## 问题
+
+            ## 下一步
+
+            - [ ]
+
+            ---
+
+            ## 这段时间的记录
+
+            ```pages
+            type: 手帐, 会议, 邮件
+            from: this.从
+            to: this.到
+            sort: date asc
+            view: timeline
+            ```
+
+            ## 这段时间新写或更新的页面
+
+            ```pages
+            type: 文章, 项目, 人, 组织
+            from: this.从
+            to: this.到
+            view: table
+            fields: type, 状态
+            ```
+
+            """],
+        "视图": ["""
+            ---
+            type: 视图
+            tags: [视图]
+            ---
+
+            # {{title}}
+
+            > 视图页的内容由下面的查询块生成。改条件：点进查询块直接改（每行一个条件，例如 type: 文章 / folder: 博客 / where: 状态 = 草稿 / days: 30 / view: 卡片）。
+
+            ```pages
+            type: 文章
+            sort: date desc
+            view: cards
+            ```
+
+            """],
+        "日记": ["""
+            ---
+            date: {{date}}
+            tags: [日记]
+            ---
+
+            # {{date:YYYY年M月D日 dddd}}
+
+            ← [[{{yesterday}}]] · [[{{tomorrow}}]] →
+
+            ## 今日要事
+
+            - [ ] {{cursor}}
+
+            ## 到期和计划
+
+            ```tasks
+            not done
+            due on or before {{date}}
+            ```
+
+            ## 记录
+
+            ## 明天
+
+            """, """
+            ---
+            date: {{date}}
+            tags: [日记]
+            ---
+
+            # {{date:YYYY年M月D日 dddd}}
+
+            ← [[{{yesterday}}]] · [[{{tomorrow}}]] →
+
+            ## 今日要事
+
+            - [ ] {{cursor}}
+
+            ## 记录
+
+            ## 明天
+
+            """, """
+            ---
+            date: {{date}}
+            tags: [日记]
+            ---
+
+            # {{date:YYYY年M月D日 dddd}}
+
+            ← [[{{yesterday}}]] · [[{{tomorrow}}]] →
+
+            ## 日程
+
+            ```calendar
+            {{date}}
+            ```
+
+            ## 今日要事
+
+            - [ ] {{cursor}}
+
+            ## 到期和计划
+
+            ```tasks
+            not done
+            due on or before {{date}}
+            ```
+
+            ## 记录
+
+            ## 明天
+
+            """],
+    ]
+
+    /// 改了名字的默认模板：用户没改过的旧模板移到新名字（和服务器 RENAMED_TEMPLATES 一致）
+    static let renamedTemplates: [String: (to: String, olds: [String])] = [
+        "文章": (to: "文档", olds: ["""
+            ---
+            type: 文章
+            状态: 草稿
+            来源:
+            tags: [文章]
+            ---
+
+            # {{title}}
+
+            {{cursor}}
+
+            """]),
+    ]
+
+    /// 第一次用时放进「模板/」的默认模板（和服务器 DEFAULT_TEMPLATES 一致）
     static let defaults: [(name: String, content: String)] = [
         ("日记", """
         ---
+        type: 手帐
         date: {{date}}
         tags: [日记]
         ---
@@ -285,7 +601,7 @@ enum NoteTemplates {
         due on or before {{date}}
         ```
 
-        ## 记录
+        ## 随手记
 
         ## 明天
 
@@ -304,6 +620,7 @@ enum NoteTemplates {
         """),
         ("会议记录", """
         ---
+        type: 会议
         date: {{date}}
         attendees: []
         tags: [会议]
@@ -324,26 +641,81 @@ enum NoteTemplates {
         - [ ]
 
         """),
-        ("读书笔记", """
+        ("人", """
         ---
-        title: {{title}}
-        author:
-        status: 在读
-        rating:
-        tags: [读书]
+        type: 人
+        组织:
+        职位:
+        电话:
+        邮箱:
+        tags: [人]
         ---
 
         # {{title}}
 
-        ## 摘录
+        ## 基本情况
 
-        > {{cursor}}
+        {{cursor}}
 
-        ## 想法
+        ## 往来记录
+
+        > 提到这个人的会议、邮件、手帐和其他页面会自动列在下面（在那些页面里写 [[{{title}}]] 就行）。
+
+        ```pages
+        links: this
+        sort: date desc
+        view: timeline
+        limit: 30
+        ```
+
+        """),
+        ("组织", """
+        ---
+        type: 组织
+        关系: 客户
+        行业:
+        网站:
+        tags: [组织]
+        ---
+
+        # {{title}}
+
+        > 关系写 客户 / 供应商 / 合作伙伴 / 竞争对手（可以写多个）。
+
+        ## 基本情况
+
+        {{cursor}}
+
+        ## 联系人
+
+        ```pages
+        type: 人
+        where: 组织 包含 {{title}}
+        view: list
+        ```
+
+        ## 没解决的问题
+
+        - [ ]
+
+        ```tasks
+        not done
+        description includes {{title}}
+        ```
+
+        ## 往来记录
+
+        ```pages
+        links: this
+        sort: date desc
+        view: timeline
+        limit: 30
+        ```
 
         """),
         ("项目", """
         ---
+        type: 项目
         status: 进行中
         start: {{date}}
         due:
@@ -360,28 +732,144 @@ enum NoteTemplates {
 
         - [ ]
 
+        > 其他页面里提到这个项目的待办（写成 - [ ] 某事 [[{{title}}]]）：
+
+        ```tasks
+        not done
+        description includes {{title}}
+        ```
+
+        ## 风险
+
         ## 进展记录
 
         - {{date}}：
 
+        ## 相关页面
+
+        ```pages
+        links: this
+        sort: date desc
+        view: timeline
+        limit: 30
+        ```
+
         """),
-        ("周回顾", """
+        ("文档", """
         ---
-        week: {{date:YYYY-[W]WW}}
-        tags: [周回顾]
+        type: 文档
+        状态: 草稿
+        读者:
+        来源:
+        tags: [文档]
         ---
 
-        # {{date:YYYY年}}第 {{date:W}} 周回顾
+        # {{title}}
 
-        ## 本周完成
+        ## 背景
 
-        - {{cursor}}
+        {{cursor}}
+
+        ## 内容
+
+        ## 结论
+
+        """),
+        ("博客", """
+        ---
+        type: 博客
+        date: {{date}}
+        来源:
+        tags: [博客]
+        ---
+
+        # {{title}}
+
+        {{cursor}}
+
+        """),
+        ("读书笔记", """
+        ---
+        type: 博客
+        title: {{title}}
+        来源: 书
+        author:
+        状态: 在读
+        rating:
+        tags: [读书]
+        ---
+
+        # {{title}}
+
+        ## 摘录
+
+        > {{cursor}}
+
+        ## 想法
+
+        """),
+        ("回顾", """
+        ---
+        type: 回顾
+        从: {{date-6}}
+        到: {{date}}
+        tags: [回顾]
+        ---
+
+        # 回顾：{{date-6:M月D日}}–{{date:M月D日}}
+
+        > 改上面的「从」「到」就能换成任意一段时间（一周、一个月、一个项目阶段）。打开右边的助理，点「起草这段时间的回顾」。
+
+        ## 完成了什么
+
+        {{cursor}}
+
+        ## 学到什么
 
         ## 问题
 
-        ## 下周计划
+        ## 下一步
 
         - [ ]
+
+        ---
+
+        ## 这段时间的记录
+
+        ```pages
+        type: 手帐, 会议, 邮件
+        from: this.从
+        to: this.到
+        sort: date asc
+        view: timeline
+        ```
+
+        ## 这段时间新写或更新的页面
+
+        ```pages
+        type: 文档, 博客, 项目, 人, 组织
+        from: this.从
+        to: this.到
+        view: table
+        fields: type, 状态
+        ```
+
+        """),
+        ("视图", """
+        ---
+        type: 视图
+        tags: [视图]
+        ---
+
+        # {{title}}
+
+        > 视图页的内容由下面的查询块生成。改条件：点进查询块直接改（每行一个条件，例如 type: 博客 / folder: 客户 / where: 状态 = 草稿 / days: 30 / view: 卡片）。
+
+        ```pages
+        type: 博客
+        sort: date desc
+        view: cards
+        ```
 
         """),
     ]

@@ -62,6 +62,12 @@ export const NotesAPI = {
     useNotes.getState().apply([r.note, ...(r.conflict ? [r.conflict] : [])]);
     return r;
   },
+  /// 记一条随手记到今天的手帐（没有就按日记模板新建）
+  jot: async (text: string) => {
+    const r = await api<SaveResult>("POST", "/notes/journal", { text });
+    useNotes.getState().apply([r.note, ...(r.conflict ? [r.conflict] : [])]);
+    return r;
+  },
   remove: async (ref: { id?: string; path?: string }, baseRev?: number) => {
     const r = await api<{ deleted: NoteMeta[] }>("DELETE", `/notes/file?${q({ ...ref, baseRev })}`);
     useNotes.getState().apply(r.deleted);

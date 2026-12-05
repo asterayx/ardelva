@@ -16,6 +16,7 @@
 //   fields: 状态, 来源           表格的列（属性名）                     列: …
 import { linkKey, pathKey } from "./paths";
 import type { PropValue } from "./properties";
+import { canonicalType } from "./pagetypes";
 
 export type PageView = "list" | "cards" | "timeline" | "table";
 
@@ -159,7 +160,7 @@ export interface PageQueryResult { pages: PageEntry[]; total: number; errors: st
 export function runPageQuery(entries: PageEntry[], q: PageQuery, ctx: PageQueryContext): PageQueryResult {
   const selfKey = ctx.self ? pathKey(ctx.self.path) : null;
   const linkTargets = q.links.map((l) => (/^this$/i.test(l) ? (ctx.self ? linkKey(ctx.self.path) : "") : linkKey(l))).filter(Boolean);
-  const types = q.types.map((t) => resolveThis(t, ctx)).filter(Boolean);
+  const types = q.types.map((t) => canonicalType(resolveThis(t, ctx))).filter(Boolean);
   const from = q.from ? resolveThis(q.from, ctx) : null;
   const to = q.to ? resolveThis(q.to, ctx) : null;
   const since = q.days ? addDays(ctx.today, -(q.days - 1)) : null;

@@ -9,6 +9,7 @@ import { useStore } from "../lib/store";
 import { Composer, MessageList, selectionLabel, sendChat } from "./Chat";
 import { Lightbox } from "./common";
 import type { PageType } from "../lib/pages";
+import { useAgentRequest } from "../lib/agentRequest";
 
 export type AgentOutput = NonNullable<MessageContext["output"]>;
 
@@ -82,11 +83,13 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType }: 
   }, [convId, subject.id]);
 
   const sel = withSel ? selection.trim() : "";
-  const send = async (text: string, attachments: Attachment[], effort: ChatMessage["effort"]) => {
+  const send = async (text: string, attachments: Attachment[], effort: ChatMessage["effort"], over?: { selection?: string; output?: AgentOutput }) => {
+    const useSel = over?.selection ?? sel;
+    const out = over?.output ?? output;
     const context: MessageContext = {
-      note: withNote ? { id: subject.id, path: subject.path } : null,
-      selection: sel ? sel.slice(0, 8000) : null,
-      output: withNote ? output : output === "new_note" ? "new_note" : "answer",
+      note: withNote || over ? { id: subject.id, path: subject.path } : null,
+      selection: useSel ? useSel.slice(0, 8000) : null,
+      output: withNote || over ? out : out === "new_note" ? "new_note" : "answer",
     };
     const id = await sendChat({
       id: convId, text, attachments, effort, context,
@@ -96,9 +99,22 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType }: 
     rememberConv(subject.id, id);
   };
 
+  // 页面里的按钮（随手记的「转成页面」等）请侧栏做的事
+  const req = useAgentRequest((st) => st.req);
+  useEffect(() => {
+    if (!req || req.noteId !== subject.id || run) return;
+    if (!useAgentRequest.getState().take(req.seq)) return;
+    void send(req.prompt, [], null, { selection: req.selection, output: req.output });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [req, subject.id, run]);
+
   const newChat = () => { setConvId(undefined); rememberConv(subject.id, undefined); setShowList(false); };
   const conv = related.find((c) => c.id === convId);
 
+  // 对话已经开始后，这类页面的快捷指令收在输入框上面
+  const quick = messages?.length && pageType?.actions.length ? (
+    <div className="agent-quick">{pageType.actions.map((a) => <button key={a} disabled={!!run} onClick={() => void send(a, [], null)}>{a}</button>)}</div>
+  ) : null;
   const chips: ReactNode = (withNote || sel) ? (
     <div className="agent-chips">
       {withNote && <span className="agent-chip" title={subject.path}><FileText size={13} />{subject.title}<button onClick={() => setWithNote(false)} aria-label="不带这篇笔记"><X size={11} /></button></span>}
@@ -153,7 +169,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType }: 
       )}
       <MessageList id={convId} messages={messages ?? EMPTY} run={run} loading={!!convId && !messages} onImage={setLightbox} empty={empty} onInsert={onInsert} />
       <Composer key={`${subject.id}:${convId ?? "new"}`} running={!!run} onSend={send} onStop={() => convId && void API.cancel(convId)}
-        placeholder={sel ? "针对选中的文字提问或下指令" : `问问关于这篇的…`} top={chips} bottom={outputPicker} autoFocus={false} />
+        placeholder={sel ? "针对选中的文字提问或下指令" : `问问关于这篇的…`} top={<>{quick}{chips}</>} bottom={outputPicker} autoFocus={false} />
       {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
     </aside>
   );

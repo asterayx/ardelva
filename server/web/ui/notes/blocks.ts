@@ -11,6 +11,8 @@ import { Markdown } from "../../markdown/Markdown";
 import { TaskQueryView } from "./Todos";
 import { CalendarQueryView } from "./CalendarQuery";
 import { PagesQueryView } from "./PagesQuery";
+import { JOT_HEADING } from "../../../src/notes/journal";
+import { JOT_ACTIONS, jotPrompt, useAgentRequest } from "../../lib/agentRequest";
 import type { TaskItem } from "../../lib/todo";
 import { NotesAPI, baseName, cachedRaw, resolveLink, useNotes, type NoteMeta } from "../../lib/notes";
 import { extractSubpath } from "../../../src/notes/structure";
@@ -540,7 +542,46 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
     }
     ln++;
   }
+  // 「## 随手记」里的每一条：行末（鼠标移上去时）显示 转成页面 / 并入… / 写成博客
+  const hostNote = host();
+  if (hostNote) {
+    let level = 0;
+    for (let i = 1; i <= doc.lines; i++) {
+      const line = doc.line(i);
+      const h = /^(#{1,6})[ \t]+(.*?)[ \t]*$/.exec(line.text);
+      if (h) { if (level && h[1].length <= level) level = 0; if (!level && h[2] === JOT_HEADING) level = h[1].length; continue; }
+      if (!level) continue;
+      const item = /^[-*+][ \t]+(?!\[[ xX]\])(\S.*)$/.exec(line.text);
+      if (!item) continue;
+      let text = item[1];
+      for (let j = i + 1; j <= doc.lines && /^[ \t]+\S/.test(doc.line(j).text); j++) text += "\n" + doc.line(j).text.trim();
+      decos.push(Decoration.widget({ widget: new JotActionsWidget(text, hostNote.id), side: 1 }).range(line.to));
+    }
+  }
   return Decoration.set(decos, true);
+}
+
+/// 随手记一条后面的操作按钮：交给助理侧栏去做
+class JotActionsWidget extends WidgetType {
+  constructor(readonly text: string, readonly noteId: string) { super(); }
+  eq(o: JotActionsWidget) { return o.text === this.text && o.noteId === this.noteId; }
+  toDOM() {
+    const box = document.createElement("span");
+    box.className = "cm-jot-actions";
+    for (const a of JOT_ACTIONS) {
+      const b = document.createElement("button");
+      b.textContent = a.label;
+      b.title = a.hint;
+      b.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); });
+      b.addEventListener("click", (e) => {
+        e.preventDefault();
+        useAgentRequest.getState().send({ noteId: this.noteId, prompt: jotPrompt(a.kind, this.text), selection: this.text, output: "note" });
+      });
+      box.append(b);
+    }
+    return box;
+  }
+  ignoreEvent() { return true; }
 }
 
 export function blockPreview(o: LiveOptions, host: () => NoteMeta | null) {

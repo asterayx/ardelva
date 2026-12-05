@@ -223,6 +223,199 @@ tags: [日记]
 ## 明天
 `];
 
+/// 上一版（刚加上页面类型时）的默认模板：用户没改过的升级成现在的
+const TYPED_V1: Record<string, string> = {
+  "日记": `---
+date: {{date}}
+tags: [日记]
+---
+
+# {{date:YYYY年M月D日 dddd}}
+
+← [[{{yesterday}}]] · [[{{tomorrow}}]] →
+
+## 日程
+
+\`\`\`calendar
+{{date}}
+\`\`\`
+
+## 今日要事
+
+- [ ] {{cursor}}
+
+## 到期和计划
+
+\`\`\`tasks
+not done
+due on or before {{date}}
+\`\`\`
+
+## 记录
+
+## 明天
+`,
+  "组织": `---
+type: 组织
+关系: 客户
+行业:
+网站:
+tags: [组织]
+---
+
+# {{title}}
+
+> 关系写 客户 / 供应商 / 合作伙伴 / 竞争对手（可以写多个）。
+
+## 基本情况
+
+{{cursor}}
+
+## 联系人
+
+\`\`\`pages
+type: 人
+where: 组织 包含 {{title}}
+view: list
+\`\`\`
+
+## 没解决的问题
+
+- [ ]
+
+## 往来记录
+
+\`\`\`pages
+links: this
+sort: date desc
+view: timeline
+limit: 30
+\`\`\`
+`,
+  "项目": `---
+type: 项目
+status: 进行中
+start: {{date}}
+due:
+tags: [项目]
+---
+
+# {{title}}
+
+## 目标
+
+{{cursor}}
+
+## 任务
+
+- [ ]
+
+## 风险
+
+## 进展记录
+
+- {{date}}：
+
+## 相关页面
+
+\`\`\`pages
+links: this
+sort: date desc
+view: timeline
+limit: 30
+\`\`\`
+`,
+  "文章": `---
+type: 文章
+状态: 草稿
+来源:
+tags: [文章]
+---
+
+# {{title}}
+
+{{cursor}}
+`,
+  "读书笔记": `---
+type: 文章
+title: {{title}}
+来源: 书
+author:
+状态: 在读
+rating:
+tags: [读书]
+---
+
+# {{title}}
+
+## 摘录
+
+> {{cursor}}
+
+## 想法
+`,
+  "回顾": `---
+type: 回顾
+从: {{date-6}}
+到: {{date}}
+tags: [回顾]
+---
+
+# 回顾：{{date-6:M月D日}}–{{date:M月D日}}
+
+> 改上面的「从」「到」就能换成任意一段时间（一周、一个月、一个项目阶段）。打开右边的助理，点「起草这段时间的回顾」。
+
+## 完成了什么
+
+{{cursor}}
+
+## 学到什么
+
+## 问题
+
+## 下一步
+
+- [ ]
+
+---
+
+## 这段时间的记录
+
+\`\`\`pages
+type: 手帐, 会议, 邮件
+from: this.从
+to: this.到
+sort: date asc
+view: timeline
+\`\`\`
+
+## 这段时间新写或更新的页面
+
+\`\`\`pages
+type: 文章, 项目, 人, 组织
+from: this.从
+to: this.到
+view: table
+fields: type, 状态
+\`\`\`
+`,
+  "视图": `---
+type: 视图
+tags: [视图]
+---
+
+# {{title}}
+
+> 视图页的内容由下面的查询块生成。改条件：点进查询块直接改（每行一个条件，例如 type: 文章 / folder: 博客 / where: 状态 = 草稿 / days: 30 / view: 卡片）。
+
+\`\`\`pages
+type: 文章
+sort: date desc
+view: cards
+\`\`\`
+`,
+};
+
 /// 以前版本的默认模板（还没有 type）：用户没改过的升级成现在的
 export const OLD_TEMPLATES: Record<string, string[]> = {
   "会议记录": [`---
@@ -284,11 +477,20 @@ tags: [项目]
 `],
 };
 
+for (const n of ["组织", "项目", "回顾", "视图", "读书笔记"]) (OLD_TEMPLATES[n] ??= []).push(TYPED_V1[n]);
+OLD_TEMPLATES["日记"] = [...OLD_DAILY_TEMPLATES, TYPED_V1["日记"]];
+
+/// 改了名字的默认模板：用户没改过的旧模板移到新名字并换成新内容
+export const RENAMED_TEMPLATES: Record<string, { to: string; olds: string[] }> = {
+  文章: { to: "文档", olds: [TYPED_V1["文章"]] },
+};
+
 /// 第一次用时放进「模板/」的默认模板
 export const DEFAULT_TEMPLATES: { name: string; content: string }[] = [
   {
     name: "日记",
     content: `---
+type: 手帐
 date: {{date}}
 tags: [日记]
 ---
@@ -314,7 +516,7 @@ not done
 due on or before {{date}}
 \`\`\`
 
-## 记录
+## 随手记
 
 ## 明天
 `,
@@ -415,6 +617,11 @@ view: list
 
 - [ ]
 
+\`\`\`tasks
+not done
+description includes {{title}}
+\`\`\`
+
 ## 往来记录
 
 \`\`\`pages
@@ -445,6 +652,13 @@ tags: [项目]
 
 - [ ]
 
+> 其他页面里提到这个项目的待办（写成 - [ ] 某事 [[{{title}}]]）：
+
+\`\`\`tasks
+not done
+description includes {{title}}
+\`\`\`
+
 ## 风险
 
 ## 进展记录
@@ -462,12 +676,33 @@ limit: 30
 `,
   },
   {
-    name: "文章",
+    name: "文档",
     content: `---
-type: 文章
+type: 文档
 状态: 草稿
+读者:
 来源:
-tags: [文章]
+tags: [文档]
+---
+
+# {{title}}
+
+## 背景
+
+{{cursor}}
+
+## 内容
+
+## 结论
+`,
+  },
+  {
+    name: "博客",
+    content: `---
+type: 博客
+date: {{date}}
+来源:
+tags: [博客]
 ---
 
 # {{title}}
@@ -478,7 +713,7 @@ tags: [文章]
   {
     name: "读书笔记",
     content: `---
-type: 文章
+type: 博客
 title: {{title}}
 来源: 书
 author:
@@ -536,7 +771,7 @@ view: timeline
 ## 这段时间新写或更新的页面
 
 \`\`\`pages
-type: 文章, 项目, 人, 组织
+type: 文档, 博客, 项目, 人, 组织
 from: this.从
 to: this.到
 view: table
@@ -553,10 +788,10 @@ tags: [视图]
 
 # {{title}}
 
-> 视图页的内容由下面的查询块生成。改条件：点进查询块直接改（每行一个条件，例如 type: 文章 / folder: 博客 / where: 状态 = 草稿 / days: 30 / view: 卡片）。
+> 视图页的内容由下面的查询块生成。改条件：点进查询块直接改（每行一个条件，例如 type: 博客 / folder: 客户 / where: 状态 = 草稿 / days: 30 / view: 卡片）。
 
 \`\`\`pages
-type: 文章
+type: 博客
 sort: date desc
 view: cards
 \`\`\`

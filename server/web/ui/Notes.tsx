@@ -5,7 +5,7 @@ import { useLocation } from "wouter";
 import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, Folder, FolderOpen, FolderPlus, History, Image as ImageIcon,
   Link2, MoreHorizontal, Paperclip, Pencil, Search, Trash2, Download, Bold, Italic, Heading, List, ListChecks, Hash, Brackets, X,
-  ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen,
+  ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, PenLine,
 } from "lucide-react";
 import { NotesAPI, baseName, cachedRaw, normalizePath, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
 import { saveBlob } from "../lib/api";
@@ -21,6 +21,8 @@ import { CommandPalette, QuickSwitcher, touchRecent, type Command } from "./note
 import { Outline, type OutlineItem } from "./notes/Outline";
 import { AgentPanel } from "./AgentPanel";
 import { usePagesSync } from "../lib/pages";
+import { useAgentRequest } from "../lib/agentRequest";
+import { JotDialog } from "./notes/Jot";
 import {
   NoteSettingsModal, TagsPanel, TemplatePicker, insertFromTemplate, notesWithTag, renderFromTemplate, setPendingCursor, setPendingLine,
   templatesIn, todayPath, useNoteSettings,
@@ -109,6 +111,12 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     return t ? pagesIdx.types.find((x) => x.type === t) ?? null : null;
   }, [pagesIdx.pages, pagesIdx.types, note?.id]);
   const toggleAgent = () => setAgentOpen((v) => { localStorage.setItem(AGENT_KEY, v ? "0" : "1"); return !v; });
+  // 页面里的按钮请助理做事（随手记的「转成页面」等）：打开侧栏
+  const agentReq = useAgentRequest((st) => st.req);
+  useEffect(() => { if (agentReq) { localStorage.setItem(AGENT_KEY, "1"); setAgentOpen(true); } }, [agentReq]);
+  const [jotOpen, setJotOpen] = useState(false);
+  const [jotted, setJotted] = useState<NoteMeta | null>(null);
+  useEffect(() => { if (!jotted) return; const t = setTimeout(() => setJotted(null), 4000); return () => clearTimeout(t); }, [jotted]);
   const [selection, setSelection] = useState("");
   useEffect(() => {
     if (!agentOpen) return;
@@ -128,9 +136,10 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   }, [agentOpen]);
   useEffect(() => setSelection(""), [id]);
 
-  // ⌘O 快速切换，⌘P 命令面板，⌘L 助理
+  // ⌘O 快速切换，⌘P 命令面板，⌘L 助理，⌘⇧J 记一笔
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "j") { e.preventDefault(); setJotOpen(true); return; }
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
       const k = e.key.toLowerCase();
       if (k === "o") { e.preventDefault(); setPalette("switch"); }
@@ -178,7 +187,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     open(r.note);
   };
 
-  /// 今天的日记：有就打开，没有就用日记模板新建
+  /// 今日手帐（今天的日记）：有就打开，没有就用日记模板新建
   const openDaily = () => act(async () => {
     const path = todayPath(nset);
     const hit = notes.find((n) => n.kind === "md" && n.path.toLowerCase() === path.toLowerCase());
@@ -298,7 +307,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       { id: "new", label: "新建笔记", icon: <FilePlus size={15} />, run: () => setDialog({ kind: "new", dir: note ? parentDir(note.path) : "", value: "" }) },
       { id: "folder", label: "新建文件夹", icon: <FolderPlus size={15} />, run: () => setDialog({ kind: "folder", dir: "", value: "" }) },
       { id: "search", label: "全文搜索", icon: <Search size={15} />, run: () => setTimeout(() => searchBox.current?.focus(), 0) },
-      { id: "daily", label: "打开今天的日记", icon: <CalendarDays size={15} />, run: () => void openDaily() },
+      { id: "daily", label: "打开今日手帐", icon: <CalendarDays size={15} />, run: () => void openDaily() },
+      { id: "jot", label: "记一笔到今日手帐", hint: "⌘⇧J", icon: <PenLine size={15} />, run: () => setJotOpen(true) },
       { id: "todo", label: "查看待办", icon: <ListTodo size={15} />, run: () => setSideTab("todo") },
       { id: "agenda", label: "查看日程（会议记笔记）", icon: <CalendarDays size={15} />, run: () => setSideTab("agenda") },
       { id: "tags", label: "浏览标签", icon: <Tags size={15} />, run: () => { setSideTab("tags"); setTag(null); } },
@@ -344,9 +354,11 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       </div>
       <div className="notes-actions">
         <button className="btn ghost sm" onClick={() => setDialog({ kind: "new", dir: note ? parentDir(note.path) : "", value: "" })}><FilePlus size={15} />新建笔记</button>
-        <button className="icon-btn" title="今天的日记" aria-label="今天的日记" onClick={() => void openDaily()}><CalendarDays size={16} /></button>
+        <button className="icon-btn" title="今日手帐" aria-label="今日手帐" onClick={() => void openDaily()}><CalendarDays size={16} /></button>
+        <button className="icon-btn" title="记一笔到今日手帐（⌘⇧J）" aria-label="记一笔" onClick={() => setJotOpen(true)}><PenLine size={16} /></button>
         <button className="icon-btn" title="新建文件夹" aria-label="新建文件夹" onClick={() => setDialog({ kind: "folder", dir: "", value: "" })}><FolderPlus size={16} /></button>
       </div>
+      {jotted && <div className="jot-done">已记到今日手帐 · <button onClick={() => { open(jotted); setJotted(null); }}>打开</button></div>}
       <RecordingPill />
       {!query && (
         <div className="notes-tabs">
@@ -453,6 +465,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             onClose={toggleAgent} onInsert={(t) => editor.current?.insert(t)} pageType={pageType} />
         )}
       </div>
+      {jotOpen && <JotDialog onClose={() => setJotOpen(false)} onDone={(n) => { if (n.id !== note?.id) setJotted(n); }} />}
       {dialog && (
         <Modal title={dialog.kind === "new" ? "新建笔记" : dialog.kind === "folder" ? "新建文件夹" : "重命名"} onClose={() => setDialog(null)} actions={<>
           <button className="btn ghost" onClick={() => setDialog(null)}>取消</button>
