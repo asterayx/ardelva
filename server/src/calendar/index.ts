@@ -1,0 +1,909 @@
+// 日历聚合：连接 iCloud / 飞书 / 其他 CalDAV 和 Google 日历，定期同步到本地（展开成每一次），
+// 给助理查忙闲、找空档；网页上手动增删改直接写回源头；助理只能写「助理写入的日历」、只能改自己建的事件，每次都要用户确认。
+
+import type { AgentToolDef, ToolOutput } from "../tool";
+import { ToolError, argString } from "../tool";
+import { localParts, parseLocalDateTime } from "../tasks";
+import { CalDAVClient, CalDAVError, eventHref, type Fetcher } from "./caldav";
+import { GoogleClient, GoogleError, authorizeURL, exchangeCode, type GEvent, type GoogleApp } from "./google";
+import {
+  addDaysStr, deleteOccurrence, editOccurrence, editWhole, newEventICS, occurrences, parseICS, setPartstat,
+  type CalTime, type EventFields,
+} from "./ics";
+import { type CalPrefs, type Interval, findSlots, freeBusy, normalizePrefs } from "./slots";
+
+export interface CalendarDeps {
+  sql: SqlStorage;
+  timeZone(): string;
+  secret(key: string): Promise<string>;
+  setSecret(key: string, value: string | null): Promise<void>;
+  google(): GoogleApp | null;
+  changed(): void;
+  fetcher?: Fetcher;
+  now?(): number;
+}
+
+export interface CalAccount {
+  id: string;
+  kind: "caldav" | "google";
+  /// icloud / feishu / other / google
+  preset: string;
+  name: string;
+  url: string | null;
+  username: string | null;
+  emails: string[];
+  error: string | null;
+  syncedAt: number | null;
+}
+
+export interface CalCalendar {
+  id: string;
+  account: string;
+  remoteId: string;
+  name: string;
+  color: string | null;
+  writable: boolean;
+  /// 显示并同步
+  enabled: boolean;
+  /// 计入忙闲
+  busy: boolean;
+  primary: boolean;
+}
+
+export interface CalEvent {
+  id: string;
+  calendar: string;
+  start: number;
+  end: number;
+  allDay: boolean;
+  /// 全天事件的日期（结束日期不含）
+  startDate: string | null;
+  endDate: string | null;
+  title: string;
+  location: string;
+  description: string;
+  status: string;
+  transparent: boolean;
+  organizer: string | null;
+  isOrganizer: boolean;
+  /// 自己的回复：ACCEPTED / DECLINED / TENTATIVE / NEEDS-ACTION；不是邀请为 null
+  selfStatus: string | null;
+  attendees: { email: string; name: string | null; status: string }[];
+  recurring: boolean;
+  agent: boolean;
+  url: string | null;
+}
+
+const SYNC_INTERVAL = 10 * 60_000;
+const PAST = 30 * 86400_000, FUTURE = 120 * 86400_000;
+const HOLIDAY = /节假日|假期|holiday|birthday|生日|week numbers|周数/i;
+
+const json = (data: unknown, status = 200) =>
+  new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8" } });
+
+async function shortHash(s: string): Promise<string> {
+  const h = new Uint8Array(await crypto.subtle.digest("SHA-1", new TextEncoder().encode(s)));
+  return [...h.slice(0, 8)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+const newId = () => crypto.randomUUID().toUpperCase();
+
+export class CalendarError extends Error {
+  constructor(message: string, public status = 400) { super(message); }
+}
+
+type EventRow = {
+  id: string; calendar: string; ref: string; uid: string; occ_key: string; series_ref: string | null;
+  start: number; end: number; all_day: number; start_date: string | null; end_date: string | null;
+  title: string; location: string; description: string; status: string; transparent: number;
+  organizer: string | null; is_organizer: number; self_status: string | null; attendees: string;
+  recurring: number; agent: number; etag: string | null; url: string | null;
+};
+
+/// 写入的内容：时刻用毫秒，全天用日期（结束日期不含）
+export interface EventInput {
+  title?: string;
+  start?: number;
+  end?: number;
+  allDay?: boolean;
+  startDate?: string;
+  endDate?: string;
+  location?: string;
+  description?: string;
+}
+
+export class CalendarService {
+  private google = new Map<string, GoogleClient>();
+  private syncing: Promise<void> | null = null;
+  constructor(private d: CalendarDeps) {}
+
+  private now() { return this.d.now?.() ?? Date.now(); }
+  private get sql() { return this.d.sql; }
+
+  init() {
+    for (const q of [
+      `CREATE TABLE IF NOT EXISTS cal_accounts (
+        id TEXT PRIMARY KEY, kind TEXT NOT NULL, preset TEXT NOT NULL, name TEXT NOT NULL, url TEXT, username TEXT,
+        emails TEXT NOT NULL DEFAULT '[]', error TEXT, synced_at INTEGER, created INTEGER NOT NULL
+      )`,
+      `CREATE TABLE IF NOT EXISTS cal_calendars (
+        id TEXT PRIMARY KEY, account TEXT NOT NULL, remote_id TEXT NOT NULL, name TEXT NOT NULL, color TEXT,
+        writable INTEGER NOT NULL, enabled INTEGER NOT NULL, busy INTEGER NOT NULL, is_primary INTEGER NOT NULL DEFAULT 0,
+        ctag TEXT, synced_at INTEGER, ord INTEGER NOT NULL DEFAULT 0
+      )`,
+      `CREATE TABLE IF NOT EXISTS cal_resources (
+        calendar TEXT NOT NULL, href TEXT NOT NULL, etag TEXT, ics TEXT NOT NULL, PRIMARY KEY (calendar, href)
+      )`,
+      `CREATE TABLE IF NOT EXISTS cal_events (
+        id TEXT PRIMARY KEY, calendar TEXT NOT NULL, ref TEXT NOT NULL, uid TEXT NOT NULL, occ_key TEXT NOT NULL, series_ref TEXT,
+        start INTEGER NOT NULL, end INTEGER NOT NULL, all_day INTEGER NOT NULL, start_date TEXT, end_date TEXT,
+        title TEXT NOT NULL, location TEXT NOT NULL, description TEXT NOT NULL, status TEXT NOT NULL, transparent INTEGER NOT NULL,
+        organizer TEXT, is_organizer INTEGER NOT NULL, self_status TEXT, attendees TEXT NOT NULL,
+        recurring INTEGER NOT NULL, agent INTEGER NOT NULL, etag TEXT, url TEXT
+      )`,
+      `CREATE INDEX IF NOT EXISTS cal_events_time ON cal_events (start, end)`,
+      `CREATE TABLE IF NOT EXISTS cal_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)`,
+      `CREATE TABLE IF NOT EXISTS cal_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT, ts INTEGER NOT NULL, who TEXT NOT NULL, action TEXT NOT NULL, calendar TEXT, title TEXT, detail TEXT
+      )`,
+    ]) this.sql.exec(q);
+  }
+
+  // MARK: 账户和设置
+
+  accounts(): CalAccount[] {
+    return this.sql.exec<any>("SELECT * FROM cal_accounts ORDER BY created").toArray().map((r) => ({
+      id: r.id, kind: r.kind, preset: r.preset, name: r.name, url: r.url, username: r.username,
+      emails: JSON.parse(r.emails), error: r.error, syncedAt: r.synced_at,
+    }));
+  }
+
+  calendars(): CalCalendar[] {
+    return this.sql.exec<any>("SELECT c.* FROM cal_calendars c JOIN cal_accounts a ON a.id = c.account ORDER BY a.created, c.ord").toArray().map((r) => ({
+      id: r.id, account: r.account, remoteId: r.remote_id, name: r.name, color: r.color,
+      writable: !!r.writable, enabled: !!r.enabled, busy: !!r.busy, primary: !!r.is_primary,
+    }));
+  }
+
+  hasAccounts(): boolean {
+    return this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM cal_accounts").one().n > 0;
+  }
+
+  prefs(): CalPrefs {
+    const v = this.sql.exec<{ v: string }>("SELECT v FROM cal_meta WHERE k = 'prefs'").toArray()[0]?.v;
+    return normalizePrefs(v ? JSON.parse(v) : {});
+  }
+
+  setPrefs(raw: unknown): CalPrefs {
+    const p = normalizePrefs({ ...this.prefs(), ...(raw as object) });
+    if (p.agentCalendar && !this.calendars().some((c) => c.id === p.agentCalendar && c.writable)) throw new CalendarError("这个日历不能写入");
+    this.sql.exec("INSERT OR REPLACE INTO cal_meta (k, v) VALUES ('prefs', ?)", JSON.stringify(p));
+    return p;
+  }
+
+  /// 助理写入的日历：设置里选的；没选就用第一个账户的主日历
+  agentCalendar(): CalCalendar | null {
+    const cals = this.calendars().filter((c) => c.writable);
+    const want = this.prefs().agentCalendar;
+    return cals.find((c) => c.id === want)
+      ?? cals.find((c) => c.primary)
+      ?? cals.find((c) => /^(日历|calendar|home|个人|personal|工作|work)$/i.test(c.name))
+      ?? cals[0] ?? null;
+  }
+
+  setCalendar(id: string, patch: { enabled?: boolean; busy?: boolean }) {
+    const c = this.calendars().find((x) => x.id === id);
+    if (!c) throw new CalendarError("没有这个日历", 404);
+    if (typeof patch.enabled === "boolean") this.sql.exec("UPDATE cal_calendars SET enabled = ?, ctag = NULL WHERE id = ?", patch.enabled ? 1 : 0, id);
+    if (typeof patch.busy === "boolean") this.sql.exec("UPDATE cal_calendars SET busy = ? WHERE id = ?", patch.busy ? 1 : 0, id);
+    if (patch.enabled === false) this.dropCalendarData(id);
+  }
+
+  private dropCalendarData(id: string) {
+    this.sql.exec("DELETE FROM cal_events WHERE calendar = ?", id);
+    this.sql.exec("DELETE FROM cal_resources WHERE calendar = ?", id);
+  }
+
+  /// 添加 CalDAV 账户：先连一次，能找到日历才保存
+  async addCalDAV(b: { preset?: string; url?: string; username?: string; password?: string; name?: string }): Promise<CalAccount> {
+    const preset = b.preset === "icloud" || b.preset === "feishu" ? b.preset : "other";
+    const url = (preset === "icloud" ? "https://caldav.icloud.com/" : String(b.url ?? "").trim());
+    const username = String(b.username ?? "").trim(), password = String(b.password ?? "");
+    if (!/^https:\/\//i.test(url)) throw new CalendarError("请填写以 https:// 开头的 CalDAV 服务器地址");
+    if (!username || !password) throw new CalendarError("请填写用户名和密码");
+    const client = new CalDAVClient({ username, password }, this.d.fetcher);
+    let home: string, emails: string[], cals: Awaited<ReturnType<CalDAVClient["calendars"]>>;
+    try {
+      ({ home, emails } = await client.discover(url));
+      cals = await client.calendars(home);
+    } catch (e) {
+      throw new CalendarError(`连接失败：${(e as Error).message}`);
+    }
+    if (!cals.length) throw new CalendarError("连上了，但没有找到日历");
+    const id = newId();
+    const name = String(b.name ?? "").trim() || (preset === "icloud" ? "iCloud" : preset === "feishu" ? "飞书" : new URL(url).hostname);
+    if (!emails.includes(username.toLowerCase()) && username.includes("@")) emails.push(username.toLowerCase());
+    this.sql.exec("INSERT INTO cal_accounts (id, kind, preset, name, url, username, emails, created) VALUES (?, 'caldav', ?, ?, ?, ?, ?, ?)",
+      id, preset, name, home, username, JSON.stringify(emails), this.now());
+    await this.d.setSecret(`calendar.${id}`, password);
+    this.upsertCalendars(id, cals.map((c) => ({ remoteId: c.url, name: c.name, color: c.color, writable: c.writable, primary: false, ctag: null })));
+    await this.syncAccount(id).catch(() => undefined);
+    this.d.changed();
+    return this.accounts().find((a) => a.id === id)!;
+  }
+
+  removeAccount(id: string) {
+    for (const c of this.calendars().filter((c) => c.account === id)) this.dropCalendarData(c.id);
+    this.sql.exec("DELETE FROM cal_calendars WHERE account = ?", id);
+    this.sql.exec("DELETE FROM cal_accounts WHERE id = ?", id);
+    this.google.delete(id);
+    void this.d.setSecret(`calendar.${id}`, null);
+    const p = this.prefs();
+    if (p.agentCalendar && !this.calendars().some((c) => c.id === p.agentCalendar)) this.setPrefs({ agentCalendar: null });
+    this.d.changed();
+  }
+
+  // MARK: Google 授权
+
+  /// 网页点「连接 Google」：返回授权地址。state = DO ID.随机串（回调时 Worker 靠它找到这个用户）
+  googleStart(origin: string, objectId: string): string {
+    const app = this.d.google();
+    if (!app) throw new CalendarError("服务器还没有配置 Google 应用（GOOGLE_CLIENT_ID、GOOGLE_CLIENT_SECRET）");
+    const nonce = newId().replace(/-/g, "");
+    this.sql.exec("INSERT OR REPLACE INTO cal_meta (k, v) VALUES ('google_state', ?)", JSON.stringify({ nonce, at: this.now(), origin }));
+    return authorizeURL(app, `${origin}/auth/google/callback`, `${objectId}.${nonce}`);
+  }
+
+  /// Google 回调（Worker 转进来，不经过登录，凭 state 校验）
+  async googleCallback(nonce: string, code: string): Promise<{ ok: boolean; message: string; origin: string }> {
+    const raw = this.sql.exec<{ v: string }>("SELECT v FROM cal_meta WHERE k = 'google_state'").toArray()[0]?.v;
+    const st = raw ? JSON.parse(raw) as { nonce: string; at: number; origin: string } : null;
+    this.sql.exec("DELETE FROM cal_meta WHERE k = 'google_state'");
+    const origin = st?.origin ?? "";
+    if (!st || st.nonce !== nonce || this.now() - st.at > 15 * 60_000) return { ok: false, message: "授权已过期，请重新连接", origin };
+    const app = this.d.google();
+    if (!app) return { ok: false, message: "服务器没有配置 Google 应用", origin };
+    try {
+      const { refreshToken, email } = await exchangeCode(app, code, `${origin}/auth/google/callback`, this.d.fetcher);
+      const existing = this.accounts().find((a) => a.kind === "google" && a.emails.includes(email.toLowerCase()));
+      const id = existing?.id ?? newId();
+      if (!existing) {
+        this.sql.exec("INSERT INTO cal_accounts (id, kind, preset, name, url, username, emails, created) VALUES (?, 'google', 'google', ?, NULL, ?, ?, ?)",
+          id, email ? `Google（${email}）` : "Google", email, JSON.stringify(email ? [email.toLowerCase()] : []), this.now());
+      }
+      await this.d.setSecret(`calendar.${id}`, refreshToken);
+      this.google.delete(id);
+      this.sql.exec("UPDATE cal_accounts SET error = NULL WHERE id = ?", id);
+      await this.syncAccount(id).catch(() => undefined);
+      this.d.changed();
+      return { ok: true, message: "已连接 Google 日历", origin };
+    } catch (e) {
+      return { ok: false, message: (e as Error).message, origin };
+    }
+  }
+
+  private async googleClient(accountId: string): Promise<GoogleClient> {
+    let c = this.google.get(accountId);
+    if (!c) {
+      const app = this.d.google();
+      if (!app) throw new CalendarError("服务器没有配置 Google 应用（GOOGLE_CLIENT_ID、GOOGLE_CLIENT_SECRET）");
+      c = new GoogleClient(app, await this.d.secret(`calendar.${accountId}`), this.d.fetcher);
+      this.google.set(accountId, c);
+    }
+    return c;
+  }
+
+  private async davClient(a: CalAccount): Promise<CalDAVClient> {
+    return new CalDAVClient({ username: a.username ?? "", password: await this.d.secret(`calendar.${a.id}`) }, this.d.fetcher);
+  }
+
+  // MARK: 同步
+
+  private upsertCalendars(account: string, list: { remoteId: string; name: string; color: string | null; writable: boolean; primary: boolean; ctag: string | null }[]) {
+    const have = new Map(this.calendars().filter((c) => c.account === account).map((c) => [c.remoteId, c]));
+    list.forEach((c, i) => {
+      const cur = have.get(c.remoteId);
+      if (cur) {
+        this.sql.exec("UPDATE cal_calendars SET name = ?, color = ?, writable = ?, is_primary = ?, ord = ? WHERE id = ?",
+          c.name, c.color, c.writable ? 1 : 0, c.primary ? 1 : 0, i, cur.id);
+        have.delete(c.remoteId);
+      } else {
+        const holiday = HOLIDAY.test(c.name);
+        this.sql.exec("INSERT INTO cal_calendars (id, account, remote_id, name, color, writable, enabled, busy, is_primary, ord) VALUES (?, ?, ?, ?, ?, ?, 1, ?, ?, ?)",
+          newId(), account, c.remoteId, c.name, c.color, c.writable ? 1 : 0, holiday ? 0 : 1, c.primary ? 1 : 0, i);
+      }
+    });
+    // 服务器上已经没有的日历
+    for (const gone of have.values()) {
+      this.dropCalendarData(gone.id);
+      this.sql.exec("DELETE FROM cal_calendars WHERE id = ?", gone.id);
+    }
+  }
+
+  lastSync(): number | null {
+    return this.sql.exec<{ t: number | null }>("SELECT MIN(synced_at) AS t FROM cal_accounts").one().t;
+  }
+
+  nextSyncAt(): number | null {
+    if (!this.hasAccounts()) return null;
+    return (this.lastSync() ?? 0) + SYNC_INTERVAL;
+  }
+
+  /// 到时间了就同步（alarm 调用）；maxAge 内同步过的跳过
+  async syncIfDue(maxAge = SYNC_INTERVAL - 30_000): Promise<void> {
+    if (!this.hasAccounts()) return;
+    const last = this.lastSync();
+    if (last && this.now() - last < maxAge) return;
+    await this.syncAll();
+  }
+
+  async syncAll(): Promise<void> {
+    if (this.syncing) return this.syncing;
+    this.syncing = (async () => {
+      let changed = false;
+      for (const a of this.accounts()) {
+        try { changed = (await this.syncAccount(a.id)) || changed; } catch (e) { console.error("calendar sync", e); }
+      }
+      if (changed) this.d.changed();
+    })().finally(() => { this.syncing = null; });
+    return this.syncing;
+  }
+
+  /// 同步一个账户：刷新日历列表，取变了的日历里的事件。返回有没有变化
+  async syncAccount(id: string, onlyCalendar?: string): Promise<boolean> {
+    const a = this.accounts().find((x) => x.id === id);
+    if (!a) return false;
+    const from = this.now() - PAST, to = this.now() + FUTURE;
+    let changed = false;
+    try {
+      if (a.kind === "caldav") {
+        const client = await this.davClient(a);
+        if (!onlyCalendar) {
+          const cals = await client.calendars(a.url!);
+          this.upsertCalendars(a.id, cals.map((c) => ({ remoteId: c.url, name: c.name, color: c.color, writable: c.writable, primary: false, ctag: c.ctag })));
+        }
+        for (const c of this.calendars().filter((c) => c.account === a.id && c.enabled && (!onlyCalendar || c.id === onlyCalendar))) {
+          const row = this.sql.exec<{ ctag: string | null; synced_at: number | null }>("SELECT ctag, synced_at FROM cal_calendars WHERE id = ?", c.id).one();
+          const ctag = await client.ctag(c.remoteId).catch(() => null);
+          // ctag 没变、而且最近 6 小时内按窗口取过：跳过（窗口每天在往前挪，隔一阵还是要重新展开）
+          if (!onlyCalendar && ctag && row.ctag === ctag && row.synced_at && this.now() - row.synced_at < 6 * 3600_000) continue;
+          const res = await client.events(c.remoteId, from, to);
+          this.sql.exec("DELETE FROM cal_resources WHERE calendar = ?", c.id);
+          for (const r of res) this.sql.exec("INSERT OR REPLACE INTO cal_resources (calendar, href, etag, ics) VALUES (?, ?, ?, ?)", c.id, r.href, r.etag, r.ics);
+          await this.rebuildCalDAV(c.id, a.emails, from, to);
+          this.sql.exec("UPDATE cal_calendars SET ctag = ?, synced_at = ? WHERE id = ?", ctag, this.now(), c.id);
+          changed = true;
+        }
+      } else {
+        const g = await this.googleClient(a.id);
+        if (!onlyCalendar) {
+          const cals = await g.calendars();
+          this.upsertCalendars(a.id, cals.map((c) => ({ remoteId: c.id, name: c.name, color: c.color, writable: c.writable, primary: c.primary, ctag: null })));
+        }
+        for (const c of this.calendars().filter((c) => c.account === a.id && c.enabled && (!onlyCalendar || c.id === onlyCalendar))) {
+          const evs = await g.events(c.remoteId, from, to);
+          await this.rebuildGoogle(c.id, evs, a.emails);
+          this.sql.exec("UPDATE cal_calendars SET synced_at = ? WHERE id = ?", this.now(), c.id);
+          changed = true;
+        }
+      }
+      this.sql.exec("UPDATE cal_accounts SET error = NULL, synced_at = ? WHERE id = ?", this.now(), a.id);
+    } catch (e) {
+      const msg = (e as Error).message;
+      this.sql.exec("UPDATE cal_accounts SET error = ?, synced_at = ? WHERE id = ?", msg, this.now(), a.id);
+      if (e instanceof CalDAVError || e instanceof GoogleError) return true;
+      throw e;
+    }
+    return changed;
+  }
+
+  /// CalDAV：把存下来的 .ics 展开成每一次
+  private async rebuildCalDAV(calId: string, emails: string[], from: number, to: number) {
+    const tz = this.d.timeZone();
+    this.sql.exec("DELETE FROM cal_events WHERE calendar = ?", calId);
+    const mine = new Set(emails);
+    for (const r of this.sql.exec<{ href: string; etag: string | null; ics: string }>("SELECT href, etag, ics FROM cal_resources WHERE calendar = ?", calId).toArray()) {
+      const cal = parseICS(r.ics);
+      if (!cal) continue;
+      for (const o of occurrences(cal, from, to, tz)) {
+        const e = o.event;
+        const self = e.attendees.find((x) => mine.has(x.email));
+        const isOrganizer = !e.organizer || mine.has(e.organizer);
+        const allDay = "date" in o.start;
+        await this.insertEvent({
+          id: `${calId.slice(0, 8)}${await shortHash(`${r.href}|${o.key}`)}`,
+          calendar: calId, ref: r.href, uid: e.uid, occ_key: o.key, series_ref: null,
+          start: timeOf(o.start, tz), end: timeOf(o.end, tz), all_day: allDay ? 1 : 0,
+          start_date: "date" in o.start ? o.start.date : null, end_date: "date" in o.end ? o.end.date : null,
+          title: e.title, location: e.location, description: e.description, status: e.status, transparent: e.transparent ? 1 : 0,
+          organizer: e.organizer, is_organizer: isOrganizer ? 1 : 0, self_status: !isOrganizer && self ? self.status : null,
+          attendees: JSON.stringify(e.attendees.map((x) => ({ email: x.email, name: x.name, status: x.status }))),
+          recurring: o.recurring ? 1 : 0, agent: e.agent ? 1 : 0, etag: r.etag, url: e.url,
+        });
+      }
+    }
+  }
+
+  private async rebuildGoogle(calId: string, evs: GEvent[], emails: string[]) {
+    const tz = this.d.timeZone();
+    this.sql.exec("DELETE FROM cal_events WHERE calendar = ?", calId);
+    const mine = new Set(emails);
+    for (const e of evs) {
+      if (e.status === "cancelled" || !e.start || !e.end) continue;
+      const allDay = !!e.start.date;
+      const start = allDay ? timeOf({ date: e.start.date! }, tz) : Date.parse(e.start.dateTime!);
+      const end = allDay ? timeOf({ date: e.end.date! }, tz) : Date.parse(e.end.dateTime!);
+      const self = e.attendees?.find((x) => x.self || (x.email && mine.has(x.email.toLowerCase())));
+      const isOrganizer = e.organizer?.self ?? (!e.organizer || mine.has((e.organizer.email ?? "").toLowerCase()));
+      await this.insertEvent({
+        id: `${calId.slice(0, 8)}${await shortHash(e.id)}`,
+        calendar: calId, ref: e.id, uid: e.id, occ_key: e.originalStartTime?.dateTime ?? e.originalStartTime?.date ?? "", series_ref: e.recurringEventId ?? null,
+        start, end, all_day: allDay ? 1 : 0, start_date: e.start.date ?? null, end_date: e.end.date ?? null,
+        title: e.summary ?? "", location: e.location ?? "", description: e.description ?? "", status: (e.status ?? "confirmed").toUpperCase(),
+        transparent: e.transparency === "transparent" ? 1 : 0,
+        organizer: e.organizer?.email?.toLowerCase() ?? null, is_organizer: isOrganizer ? 1 : 0,
+        self_status: !isOrganizer && self ? googleStatus(self.responseStatus) : null,
+        attendees: JSON.stringify((e.attendees ?? []).map((x) => ({ email: (x.email ?? "").toLowerCase(), name: x.displayName ?? null, status: googleStatus(x.responseStatus) }))),
+        recurring: e.recurringEventId ? 1 : 0, agent: e.extendedProperties?.private?.ardelva === "agent" ? 1 : 0, etag: e.etag ?? null, url: e.htmlLink ?? null,
+      });
+    }
+  }
+
+  private async insertEvent(r: EventRow) {
+    this.sql.exec(`INSERT OR REPLACE INTO cal_events (id, calendar, ref, uid, occ_key, series_ref, start, end, all_day, start_date, end_date, title, location,
+      description, status, transparent, organizer, is_organizer, self_status, attendees, recurring, agent, etag, url)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      r.id, r.calendar, r.ref, r.uid, r.occ_key, r.series_ref, r.start, r.end, r.all_day, r.start_date, r.end_date, r.title, r.location,
+      r.description, r.status, r.transparent, r.organizer, r.is_organizer, r.self_status, r.attendees, r.recurring, r.agent, r.etag, r.url);
+  }
+
+  // MARK: 查询
+
+  events(from: number, to: number): CalEvent[] {
+    const enabled = new Set(this.calendars().filter((c) => c.enabled).map((c) => c.id));
+    return this.sql.exec<EventRow>("SELECT * FROM cal_events WHERE start < ? AND end > ? ORDER BY start", to, from).toArray()
+      .filter((r) => enabled.has(r.calendar)).map(toEvent);
+  }
+
+  private row(id: string): EventRow {
+    const r = this.sql.exec<EventRow>("SELECT * FROM cal_events WHERE id = ?", id).toArray()[0];
+    if (!r) throw new CalendarError("没有找到这个事件，可能已经被删除或改过了，请刷新", 404);
+    return r;
+  }
+
+  /// 计入忙闲的时间段：不透明、没取消、没拒绝、不是全天
+  busy(from: number, to: number): Interval[] {
+    const busyCals = new Set(this.calendars().filter((c) => c.enabled && c.busy).map((c) => c.id));
+    return this.sql.exec<EventRow>("SELECT * FROM cal_events WHERE start < ? AND end > ?", to, from).toArray()
+      .filter((r) => busyCals.has(r.calendar) && !r.all_day && !r.transparent && r.status !== "CANCELLED" && r.self_status !== "DECLINED")
+      .map((r) => ({ start: r.start, end: r.end }));
+  }
+
+  // MARK: 写入
+
+  private calendarOf(id: string): { cal: CalCalendar; account: CalAccount } {
+    const cal = this.calendars().find((c) => c.id === id);
+    const account = cal && this.accounts().find((a) => a.id === cal.account);
+    if (!cal || !account) throw new CalendarError("没有这个日历", 404);
+    return { cal, account };
+  }
+
+  private toTimes(i: EventInput, tz: string): { start: CalTime; end: CalTime } | null {
+    if (i.allDay) {
+      const s = i.startDate, e = i.endDate ?? (s ? addDaysStr(s, 1) : undefined);
+      if (!s || !/^\d{4}-\d{2}-\d{2}$/.test(s) || !e || e <= s) throw new CalendarError("全天事件要给出开始和结束日期");
+      return { start: { date: s }, end: { date: e } };
+    }
+    if (i.start === undefined && i.end === undefined) return null;
+    if (!Number.isFinite(i.start) || !Number.isFinite(i.end) || i.end! <= i.start!) throw new CalendarError("结束时间要晚于开始时间");
+    const mk = (ms: number): CalTime => ({ ms, tz, local: { ...localParts(ms, tz), s: 0 } });
+    return { start: mk(i.start!), end: mk(i.end!) };
+  }
+
+  private log(who: string, action: string, calendar: string | null, title: string, detail = "") {
+    this.sql.exec("INSERT INTO cal_log (ts, who, action, calendar, title, detail) VALUES (?, ?, ?, ?, ?, ?)", this.now(), who, action, calendar, title, detail);
+    this.sql.exec("DELETE FROM cal_log WHERE id <= (SELECT MAX(id) - 500 FROM cal_log)");
+  }
+
+  logs(limit = 100) {
+    return this.sql.exec("SELECT * FROM cal_log ORDER BY id DESC LIMIT ?", limit).toArray();
+  }
+
+  /// 新建事件。agent = 助理建的（只能写到助理的日历，打上标记）
+  async create(calendarId: string, input: EventInput, opt: { agent?: boolean } = {}): Promise<CalEvent | null> {
+    const { cal, account } = this.calendarOf(calendarId);
+    if (!cal.writable) throw new CalendarError("这个日历是只读的");
+    const tz = this.d.timeZone();
+    const t = this.toTimes(input, tz);
+    const title = (input.title ?? "").trim();
+    if (!t || !title) throw new CalendarError("要给出标题和时间");
+    const fields = { title, start: t.start, end: t.end, location: input.location, description: input.description };
+    let ref: string;
+    if (account.kind === "caldav") {
+      const uid = `${newId()}@ardelva`;
+      ref = eventHref(cal.remoteId, uid);
+      await (await this.davClient(account)).put(ref, newEventICS(uid, fields, !!opt.agent), null);
+    } else {
+      const g = await this.googleClient(account.id);
+      const ev = await g.insert(cal.remoteId, {
+        summary: title, location: input.location || undefined, description: input.description || undefined,
+        start: "date" in t.start ? { date: t.start.date } : { dateTime: new Date(t.start.ms).toISOString(), timeZone: tz },
+        end: "date" in t.end ? { date: t.end.date } : { dateTime: new Date(t.end.ms).toISOString(), timeZone: tz },
+        ...(input.allDay ? { transparency: "transparent" } : {}),
+        ...(opt.agent ? { extendedProperties: { private: { ardelva: "agent" } } } : {}),
+      });
+      ref = ev.id;
+    }
+    this.log(opt.agent ? "助理" : "我", "新建", cal.id, title, describeTimes(t, tz));
+    await this.syncAccount(account.id, cal.id);
+    this.d.changed();
+    const r = this.sql.exec<EventRow>("SELECT * FROM cal_events WHERE calendar = ? AND ref = ? ORDER BY start LIMIT 1", cal.id, ref).toArray()[0];
+    return r ? toEvent(r) : null;
+  }
+
+  /// 修改：scope single = 这一次（不重复的就是整个），series = 整个系列（不能改时间）
+  async update(id: string, input: EventInput, opt: { scope?: "single" | "series"; agent?: boolean; notify?: boolean } = {}): Promise<void> {
+    const r = this.row(id);
+    const { cal, account } = this.calendarOf(r.calendar);
+    this.checkWrite(r, cal, opt.agent);
+    const tz = this.d.timeZone();
+    const t = this.toTimes(input, tz);
+    const scope = r.recurring ? opt.scope ?? "single" : "single";
+    if (scope === "series" && t) throw new CalendarError("整个系列改时间请在原来的日历 App 里改；这里可以只改这一次");
+    const f: EventFields = { title: input.title?.trim(), location: input.location, description: input.description, ...(t ? { start: t.start, end: t.end } : {}) };
+    if (account.kind === "caldav") {
+      const dav = await this.davClient(account);
+      const res = this.sql.exec<{ etag: string | null; ics: string }>("SELECT etag, ics FROM cal_resources WHERE calendar = ? AND href = ?", cal.id, r.ref).toArray()[0];
+      if (!res) throw new CalendarError("事件已经变了，请刷新后再改", 409);
+      const isOverrideOnly = !!r.occ_key && !/RRULE/.test(res.ics);
+      const out = !r.recurring || scope === "series" || isOverrideOnly ? editWhole(res.ics, r.uid, f) ?? (isOverrideOnly ? editOccurrence(res.ics, r.uid, r.occ_key, f, tz) : null)
+        : editOccurrence(res.ics, r.uid, r.occ_key, f, tz);
+      if (!out) throw new CalendarError("这个事件的格式看不懂，请在原来的日历 App 里改");
+      await dav.put(r.ref, out, res.etag);
+    } else {
+      const g = await this.googleClient(account.id);
+      const patch: Partial<GEvent> = {};
+      if (f.title !== undefined) patch.summary = f.title;
+      if (f.location !== undefined) patch.location = f.location;
+      if (f.description !== undefined) patch.description = f.description;
+      if (t) {
+        patch.start = "date" in t.start ? { date: t.start.date } : { dateTime: new Date(t.start.ms).toISOString(), timeZone: tz };
+        patch.end = "date" in t.end ? { date: t.end.date } : { dateTime: new Date(t.end.ms).toISOString(), timeZone: tz };
+      }
+      const target = scope === "series" && r.series_ref ? r.series_ref : r.ref;
+      await g.patch(cal.remoteId, target, patch, target === r.ref ? r.etag : null, !!opt.notify);
+    }
+    this.log(opt.agent ? "助理" : "我", scope === "series" ? "修改整个系列" : "修改", cal.id, f.title ?? r.title, t ? describeTimes(t, tz) : "");
+    await this.syncAccount(account.id, cal.id);
+    this.d.changed();
+  }
+
+  async remove(id: string, opt: { scope?: "single" | "series"; agent?: boolean; notify?: boolean } = {}): Promise<void> {
+    const r = this.row(id);
+    const { cal, account } = this.calendarOf(r.calendar);
+    this.checkWrite(r, cal, opt.agent, true);
+    const scope = r.recurring ? opt.scope ?? "single" : "series";
+    if (account.kind === "caldav") {
+      const dav = await this.davClient(account);
+      const res = this.sql.exec<{ etag: string | null; ics: string }>("SELECT etag, ics FROM cal_resources WHERE calendar = ? AND href = ?", cal.id, r.ref).toArray()[0];
+      if (!res) throw new CalendarError("事件已经变了，请刷新后再删", 409);
+      if (scope === "series" || !/RRULE|RDATE/.test(res.ics)) await dav.delete(r.ref, res.etag);
+      else {
+        const out = deleteOccurrence(res.ics, r.uid, r.occ_key, this.d.timeZone());
+        if (!out) throw new CalendarError("这个事件的格式看不懂，请在原来的日历 App 里删");
+        await dav.put(r.ref, out, res.etag);
+      }
+    } else {
+      const g = await this.googleClient(account.id);
+      const target = scope === "series" && r.series_ref ? r.series_ref : r.ref;
+      await g.delete(cal.remoteId, target, target === r.ref ? r.etag : null, !!opt.notify);
+    }
+    this.log(opt.agent ? "助理" : "我", scope === "series" && r.recurring ? "删除整个系列" : "删除", cal.id, r.title);
+    await this.syncAccount(account.id, cal.id);
+    this.d.changed();
+  }
+
+  /// 回复邀请
+  async rsvp(id: string, status: "ACCEPTED" | "DECLINED" | "TENTATIVE"): Promise<void> {
+    const r = this.row(id);
+    const { cal, account } = this.calendarOf(r.calendar);
+    if (r.is_organizer || !r.self_status) throw new CalendarError("这不是别人发来的邀请");
+    if (account.kind === "caldav") {
+      const res = this.sql.exec<{ etag: string | null; ics: string }>("SELECT etag, ics FROM cal_resources WHERE calendar = ? AND href = ?", cal.id, r.ref).toArray()[0];
+      const out = res && setPartstat(res.ics, account.emails, status);
+      if (!res || !out) throw new CalendarError("在邀请里没有找到你的邮箱，请在原来的日历 App 里回复");
+      await (await this.davClient(account)).put(r.ref, out, res.etag);
+    } else {
+      const g = await this.googleClient(account.id);
+      const target = r.series_ref ?? r.ref;
+      const ev = await g.get(cal.remoteId, target);
+      const mine = new Set(account.emails);
+      const attendees = (ev.attendees ?? []).map((x) => (x.self || mine.has((x.email ?? "").toLowerCase()) ? { ...x, responseStatus: status === "ACCEPTED" ? "accepted" : status === "DECLINED" ? "declined" : "tentative" } : x));
+      await g.patch(cal.remoteId, target, { attendees }, null, true);
+    }
+    this.log("我", "回复邀请", cal.id, r.title, status);
+    await this.syncAccount(account.id, cal.id);
+    this.d.changed();
+  }
+
+  /// 写入前的检查：只读日历、别人的邀请、助理的限制
+  private checkWrite(r: EventRow, cal: CalCalendar, agent?: boolean, deleting = false) {
+    if (!cal.writable) throw new CalendarError("这个日历是只读的");
+    if (agent) {
+      if (!this.prefs().agentWrite) throw new CalendarError("用户关闭了助理写日历");
+      if (!r.agent) throw new CalendarError("助理只能修改或删除自己建的事件；这个事件请用户自己改");
+      return;
+    }
+    if (!r.is_organizer && JSON.parse(r.attendees).length && !deleting) throw new CalendarError("这是别人发来的邀请，只能接受、拒绝或待定");
+  }
+
+  // MARK: 接口
+
+  async handleHTTP(req: Request, sub: string, url: URL, objectId: string): Promise<Response> {
+    const m = req.method;
+    const q = url.searchParams;
+    const body = async () => (await req.json().catch(() => ({}))) as any;
+    try {
+      if (sub === "accounts" && m === "GET") {
+        if (this.hasAccounts()) void this.syncIfDue(2 * 60_000).catch(() => undefined);
+        return json({ accounts: this.accounts(), calendars: this.calendars(), prefs: this.prefs(), agentCalendar: this.agentCalendar()?.id ?? null, google: !!this.d.google(), logs: this.logs(30) });
+      }
+      if (sub === "accounts" && m === "POST") return json({ account: await this.addCalDAV(await body()) });
+      if (sub === "accounts" && m === "DELETE") { this.removeAccount(q.get("id") ?? ""); return json({ ok: true }); }
+      if (sub === "google" && m === "POST") return json({ url: this.googleStart(url.origin, objectId) });
+      if (sub === "calendars" && m === "PATCH") { const b = await body(); this.setCalendar(String(b.id ?? ""), b); this.d.changed(); return json({ calendars: this.calendars() }); }
+      if (sub === "prefs" && m === "PUT") { const p = this.setPrefs(await body()); this.d.changed(); return json({ prefs: p, agentCalendar: this.agentCalendar()?.id ?? null }); }
+      if (sub === "sync" && m === "POST") { await this.syncAll(); return json({ accounts: this.accounts() }); }
+      if (sub === "events" && m === "GET") {
+        const from = Number(q.get("from")), to = Number(q.get("to"));
+        if (!Number.isFinite(from) || !Number.isFinite(to) || to <= from || to - from > 100 * 86400_000) throw new CalendarError("时间范围不对");
+        if (this.hasAccounts()) void this.syncIfDue(2 * 60_000).catch(() => undefined);
+        return json({ events: this.events(from, to), calendars: this.calendars(), syncedAt: this.lastSync() });
+      }
+      if (sub === "events" && m === "POST") {
+        const b = await body();
+        return json({ event: await this.create(String(b.calendar ?? this.agentCalendar()?.id ?? ""), b) });
+      }
+      if (sub === "events" && m === "PATCH") {
+        const b = await body();
+        await this.update(String(b.id ?? ""), b, { scope: b.scope === "series" ? "series" : "single", notify: !!b.notify });
+        return json({ ok: true });
+      }
+      if (sub === "events" && m === "DELETE") {
+        await this.remove(q.get("id") ?? "", { scope: q.get("scope") === "series" ? "series" : "single", notify: q.get("notify") === "1" });
+        return json({ ok: true });
+      }
+      if (sub === "rsvp" && m === "POST") {
+        const b = await body();
+        const s = String(b.status ?? "").toUpperCase();
+        if (!["ACCEPTED", "DECLINED", "TENTATIVE"].includes(s)) throw new CalendarError("回复只能是接受、拒绝或待定");
+        await this.rsvp(String(b.id ?? ""), s as "ACCEPTED");
+        return json({ ok: true });
+      }
+      if (sub === "freebusy" && m === "GET") {
+        const from = Number(q.get("from")), to = Number(q.get("to"));
+        return json({ days: freeBusy(this.busy(from, to), from, to, this.prefs(), this.d.timeZone()) });
+      }
+    } catch (e) {
+      if (e instanceof CalendarError) return json({ error: e.message }, e.status);
+      if (e instanceof CalDAVError || e instanceof GoogleError) return json({ error: e.message }, e.status === 412 ? 409 : 502);
+      throw e;
+    }
+    return json({ error: "not found" }, 404);
+  }
+
+  // MARK: 助理工具
+
+  tools(): AgentToolDef[] {
+    if (!this.hasAccounts()) return [];
+    const tz = () => this.d.timeZone();
+    const fmt = (ms: number) => { const p = localParts(ms, tz()); return `${p.y}-${pad(p.m)}-${pad(p.d)} ${pad(p.h)}:${pad(p.min)}`; };
+    const hhmm = (ms: number) => { const p = localParts(ms, tz()); return `${pad(p.h)}:${pad(p.min)}`; };
+    const range = (a: Record<string, unknown>, defDays: number) => {
+      const fromS = argString(a, "from"), toS = argString(a, "to");
+      const from = fromS ? parseDay(fromS, tz(), false) : this.now();
+      const to = toS ? parseDay(toS, tz(), true) : from + defDays * 86400_000;
+      if (to <= from) throw new ToolError("结束要晚于开始");
+      if (to - from > 62 * 86400_000) throw new ToolError("一次最多查 62 天");
+      return { from, to };
+    };
+    const fresh = async () => { await this.syncIfDue(5 * 60_000).catch(() => undefined); };
+    const calName = (id: string) => this.calendars().find((c) => c.id === id)?.name ?? "";
+    const line = (e: CalEvent) => {
+      const when = e.allDay ? `${e.startDate}${e.endDate && e.endDate !== addDaysStr(e.startDate!, 1) ? ` ~ ${addDaysStr(e.endDate, -1)}` : ""}（全天）` : `${fmt(e.start)}–${hhmm(e.end)}`;
+      const tags = [
+        calName(e.calendar),
+        e.selfStatus ? `邀请：${statusName(e.selfStatus)}` : e.attendees.length ? `${e.attendees.length} 人参加` : "",
+        e.recurring ? "重复" : "", e.transparent ? "不占用时间" : "", e.agent ? "助理建的" : "",
+      ].filter(Boolean).join("，");
+      return `- ${when} ${e.title || "（无标题）"}${e.location ? ` @${e.location}` : ""}（${tags}）id: ${e.id}`;
+    };
+    const agentCal = () => {
+      const c = this.agentCalendar();
+      if (!c) throw new ToolError("没有可以写入的日历");
+      if (!this.prefs().agentWrite) throw new ToolError("用户在日历设置里关闭了助理写日历");
+      return c;
+    };
+    const timesArg = (a: Record<string, unknown>): EventInput => {
+      if (a.all_day === true || a.all_day === "true") {
+        const s = argString(a, "start")?.slice(0, 10), e = argString(a, "end")?.slice(0, 10);
+        return { allDay: true, startDate: s, endDate: e ? addDaysStr(e, 1) : undefined };
+      }
+      const s = argString(a, "start"), e = argString(a, "end");
+      if (!s) return {};
+      const start = parseLocalDateTime(s, tz());
+      const dur = Number(a.duration_minutes);
+      const end = e ? parseLocalDateTime(e, tz()) : start + (Number.isFinite(dur) && dur > 0 ? dur : 60) * 60_000;
+      return { start, end };
+    };
+    const wrap = async (f: () => Promise<string>): Promise<ToolOutput> => {
+      try { return { text: await f() }; } catch (e) {
+        if (e instanceof CalendarError || e instanceof CalDAVError || e instanceof GoogleError) throw new ToolError(e.message);
+        throw e;
+      }
+    };
+    const dateDesc = "YYYY-MM-DD（或 YYYY-MM-DD HH:MM），按用户时区";
+    return [
+      {
+        name: "calendar_agenda",
+        description: "列出用户日历（服务器同步的 iCloud、Google、飞书等全部日历）里某段时间的事件，带每个事件的 id、所在日历、是否是邀请、是否助理建的。默认从现在起 7 天。",
+        schema: { type: "object", properties: { from: { type: "string", description: dateDesc }, to: { type: "string", description: `${dateDesc}，包含这一天` }, query: { type: "string", description: "只看标题、地点包含这些文字的" } } },
+        where: "server",
+        run: (a) => wrap(async () => {
+          await fresh();
+          const { from, to } = range(a, 7);
+          const qs = argString(a, "query")?.trim().toLowerCase();
+          const list = this.events(from, to).filter((e) => e.status !== "CANCELLED" && (!qs || `${e.title} ${e.location}`.toLowerCase().includes(qs)));
+          if (!list.length) return `${fmt(from)} 到 ${fmt(to)} 没有事件。`;
+          return `${fmt(from)} 到 ${fmt(to)}，共 ${list.length} 个事件（时区 ${tz()}）：\n` + list.slice(0, 200).map(line).join("\n");
+        }),
+      },
+      {
+        name: "calendar_free_busy",
+        description: "查用户每天的忙闲：忙的时间段，以及工作时间里空着的时间段（按用户设置的工作时间、午休，已经合并了所有计入忙闲的日历，拒绝的邀请和全天事件不算忙）。安排日程前先用它或 calendar_find_slots，不要自己推算。",
+        schema: { type: "object", properties: { from: { type: "string", description: dateDesc }, to: { type: "string", description: `${dateDesc}，包含这一天` } } },
+        where: "server",
+        run: (a) => wrap(async () => {
+          await fresh();
+          const { from, to } = range(a, 7);
+          const p = this.prefs();
+          const out = freeBusy(this.busy(from, to), from, to, p, tz()).map((d) =>
+            `${d.date} ${WEEK[d.weekday]}：忙 ${d.busy.map((b) => `${hhmm(b.start)}–${hhmm(b.end)}`).join("、") || "无"}；工作时间空闲 ${d.free.map((b) => `${hhmm(b.start)}–${hhmm(b.end)}`).join("、") || (p.workDays.includes(d.weekday) ? "无" : "（非工作日）")}`);
+          return `工作时间 ${p.workStart}–${p.workEnd}${p.lunchStart ? `，午休 ${p.lunchStart}–${p.lunchEnd}` : ""}，会议前后留 ${p.buffer} 分钟。\n` + out.join("\n");
+        }),
+      },
+      {
+        name: "calendar_find_slots",
+        description: "在用户日历里找能放下一段时长的空档（代码按忙闲、工作时间、午休、会议间隔算好），返回候选时间。给用户建议日程时用它。",
+        schema: {
+          type: "object",
+          properties: {
+            duration_minutes: { type: "integer", description: "需要多少分钟" },
+            from: { type: "string", description: `${dateDesc}，默认现在` },
+            to: { type: "string", description: `${dateDesc}，默认 7 天后` },
+            earliest: { type: "string", description: "每天最早几点开始，例如 14:00" },
+            latest: { type: "string", description: "每天最晚几点结束，例如 17:00" },
+            any_time: { type: "boolean", description: "不限工作时间（8:00–22:00，含周末）" },
+            limit: { type: "integer", description: "最多给几个，默认 8" },
+          },
+          required: ["duration_minutes"],
+        },
+        where: "server",
+        run: (a) => wrap(async () => {
+          await fresh();
+          const { from, to } = range(a, 7);
+          const slots = findSlots(this.busy(from, to), {
+            from, to, duration: Number(a.duration_minutes) || 30, earliest: argString(a, "earliest"), latest: argString(a, "latest"),
+            anyTime: a.any_time === true, limit: Math.min(Number(a.limit) || 8, 30), now: this.now(),
+          }, this.prefs(), tz());
+          if (!slots.length) return "这段时间里没有合适的空档，可以放宽时间范围、缩短时长，或者不限工作时间再找。";
+          return "可以安排的时间：\n" + slots.map((s) => `- ${fmt(s.start)}–${hhmm(s.end)}（${WEEK[weekdayOf(s.start, tz())]}）`).join("\n");
+        }),
+      },
+      {
+        name: "calendar_add_event",
+        description: "在用户的日历里新建一个事件（需要用户确认）。只能写到用户指定给助理的日历（一般是主日历），会标记为助理建的。不能邀请别人。先用 calendar_find_slots 确认时间是空的。",
+        schema: {
+          type: "object",
+          properties: {
+            title: { type: "string", description: "标题" },
+            start: { type: "string", description: "开始 YYYY-MM-DD HH:MM（全天事件只写 YYYY-MM-DD）" },
+            end: { type: "string", description: "结束 YYYY-MM-DD HH:MM；不给就用 duration_minutes（默认 60）。全天事件写最后一天" },
+            duration_minutes: { type: "integer", description: "时长（分钟），没给 end 时用" },
+            all_day: { type: "boolean", description: "全天事件" },
+            location: { type: "string", description: "地点" },
+            notes: { type: "string", description: "备注" },
+          },
+          required: ["title", "start"],
+        },
+        where: "server",
+        sideEffect: true,
+        needsApproval: () => true,
+        run: (a) => wrap(async () => {
+          const c = agentCal();
+          const ev = await this.create(c.id, { ...timesArg(a), title: argString(a, "title"), location: argString(a, "location"), description: argString(a, "notes") }, { agent: true });
+          return ev ? `已加到「${c.name}」：\n${line(ev)}` : `已加到「${c.name}」。`;
+        }),
+      },
+      {
+        name: "calendar_update_event",
+        description: "修改助理自己建的事件（需要用户确认）：改标题、时间、地点、备注。用户自己的事件和别人的邀请不能改。id 从 calendar_agenda 得到。",
+        schema: {
+          type: "object",
+          properties: {
+            id: { type: "string", description: "事件 id" },
+            title: { type: "string", description: "新标题" },
+            start: { type: "string", description: "新开始 YYYY-MM-DD HH:MM" },
+            end: { type: "string", description: "新结束 YYYY-MM-DD HH:MM" },
+            duration_minutes: { type: "integer", description: "改了开始没给结束时的时长" },
+            location: { type: "string", description: "地点" },
+            notes: { type: "string", description: "备注" },
+          },
+          required: ["id"],
+        },
+        where: "server",
+        sideEffect: true,
+        needsApproval: () => true,
+        run: (a) => wrap(async () => {
+          const id = argString(a, "id") ?? "";
+          const before = toEvent(this.row(id));
+          let t = timesArg(a);
+          if (t.start !== undefined && argString(a, "end") === undefined && !Number(a.duration_minutes)) t = { start: t.start, end: t.start + (before.end - before.start) };
+          await this.update(id, { ...t, title: argString(a, "title"), location: argString(a, "location"), description: argString(a, "notes") }, { agent: true });
+          return `已修改「${argString(a, "title") ?? before.title}」。`;
+        }),
+      },
+      {
+        name: "calendar_delete_event",
+        description: "删除助理自己建的事件（需要用户确认）。用户自己的事件和别人的邀请不能删。",
+        schema: { type: "object", properties: { id: { type: "string", description: "事件 id" } }, required: ["id"] },
+        where: "server",
+        sideEffect: true,
+        needsApproval: () => true,
+        run: (a) => wrap(async () => {
+          const id = argString(a, "id") ?? "";
+          const title = this.row(id).title;
+          await this.remove(id, { agent: true });
+          return `已删除「${title}」。`;
+        }),
+      },
+    ];
+  }
+}
+
+const WEEK = ["", "周一", "周二", "周三", "周四", "周五", "周六", "周日"];
+const pad = (n: number) => String(n).padStart(2, "0");
+/// 1 = 周一 … 7 = 周日
+const weekdayOf = (ms: number, tz: string) => { const p = localParts(ms, tz); return new Date(Date.UTC(p.y, p.m - 1, p.d)).getUTCDay() || 7; };
+
+function timeOf(t: CalTime, tz: string): number {
+  return "ms" in t ? t.ms : parseLocalDateTime(`${t.date} 00:00`, tz);
+}
+
+function parseDay(s: string, tz: string, endOfDay: boolean): number {
+  const t = s.trim();
+  if (/^\d{4}-\d{1,2}-\d{1,2}$/.test(t)) {
+    const [y, m, d] = t.split("-").map(Number);
+    const day = `${y}-${pad(m)}-${pad(d)}`;
+    return parseLocalDateTime(`${endOfDay ? addDaysStr(day, 1) : day} 00:00`, tz);
+  }
+  return parseLocalDateTime(t, tz);
+}
+
+function describeTimes(t: { start: CalTime; end: CalTime }, tz: string): string {
+  if ("date" in t.start && "date" in t.end) return `${t.start.date}（全天）`;
+  const f = (x: CalTime) => { const p = localParts(timeOf(x, tz), tz); return `${p.y}-${pad(p.m)}-${pad(p.d)} ${pad(p.h)}:${pad(p.min)}`; };
+  return `${f(t.start)} – ${f(t.end)}`;
+}
+
+const googleStatus = (s?: string) => (s === "accepted" ? "ACCEPTED" : s === "declined" ? "DECLINED" : s === "tentative" ? "TENTATIVE" : "NEEDS-ACTION");
+const statusName = (s: string) => ({ ACCEPTED: "已接受", DECLINED: "已拒绝", TENTATIVE: "待定" } as Record<string, string>)[s] ?? "未回复";
+
+function toEvent(r: EventRow): CalEvent {
+  return {
+    id: r.id, calendar: r.calendar, start: r.start, end: r.end, allDay: !!r.all_day, startDate: r.start_date, endDate: r.end_date,
+    title: r.title, location: r.location, description: r.description, status: r.status, transparent: !!r.transparent,
+    organizer: r.organizer, isOrganizer: !!r.is_organizer, selfStatus: r.self_status, attendees: JSON.parse(r.attendees),
+    recurring: !!r.recurring, agent: !!r.agent, url: r.url,
+  };
+}

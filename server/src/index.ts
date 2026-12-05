@@ -11,6 +11,7 @@ export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     const url = publicURL(req, env);
     if (url.pathname === "/api/health") return Response.json({ ok: true, service: "ardelva-agent", login: oidcEnabled(env) ? "oidc" : "token" });
+    if (url.pathname === "/auth/google/callback") return googleCallback(env, url);
     if (url.pathname.startsWith("/auth/")) return handleAuth(req, env, url).catch((e) => authError((e as Error).message));
     if (!url.pathname.startsWith("/api/")) return new Response("Ardelva agent", { status: 404 });
 
@@ -35,6 +36,22 @@ export default {
     return userStub(env, auth.userId).fetch(new Request(url.toString(), { method: req.method, headers, body: req.body, redirect: "manual" }));
   },
 } satisfies ExportedHandler<Env>;
+
+/// Google 日历授权回来：state = <用户的 Durable Object ID>.<一次性随机串>，转给那个用户的 DO 换 refresh token，再跳回网页
+async function googleCallback(env: Env, url: URL): Promise<Response> {
+  const m = /^([0-9a-f]{64})\.([A-Za-z0-9_-]{8,64})$/.exec(url.searchParams.get("state") ?? "");
+  const code = url.searchParams.get("code");
+  if (!m) return authError("授权链接无效");
+  if (!code) return authError(`Google 没有完成授权：${url.searchParams.get("error") ?? "已取消"}`);
+  let stub: DurableObjectStub;
+  try { stub = env.USER.get(env.USER.idFromString(m[1])); } catch { return authError("授权链接无效"); }
+  const r = await stub.fetch("https://do/internal/google-callback", { method: "POST", body: JSON.stringify({ nonce: m[2], code }) });
+  const j = await r.json().catch(() => ({ ok: false, message: "授权失败", origin: "" })) as { ok: boolean; message: string; origin: string };
+  if (!j.ok && !j.origin) return authError(j.message);
+  const back = new URL("/calendar", j.origin || url.origin);
+  back.searchParams.set("google", j.ok ? "ok" : j.message);
+  return new Response(null, { status: 302, headers: { location: back.toString() } });
+}
 
 /// 请求的对外地址。私有化部署放在反向代理（Caddy 等）后面时，Worker 收到的是内网地址，
 /// 用 PUBLIC_URL（例如 https://agent.example.com）换成用户实际访问的地址：登录回调、Cookie 的 Secure、同源检查都靠它

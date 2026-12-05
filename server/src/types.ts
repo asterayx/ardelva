@@ -20,6 +20,9 @@ export interface Env {
   APNS_KEY_ID?: string;
   APNS_TEAM_ID?: string;
   APNS_TOPIC?: string;
+  /// 可选：连接 Google 日历用的 OAuth 应用（Google Cloud 里建的 Web 应用，回调地址 <PUBLIC_URL>/auth/google/callback）
+  GOOGLE_CLIENT_ID?: string;
+  GOOGLE_CLIENT_SECRET?: string;
   /// 可选：run_python 的代码沙箱（Cloudflare Containers）。没配置时不提供这个工具
   SANDBOX?: DurableObjectNamespace<import("./tools/sandbox-do").Sandbox>;
 }

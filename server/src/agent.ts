@@ -18,6 +18,7 @@ import { defaultSandboxGetter } from "./tools/sandbox";
 import { pickDevice } from "./devicetools";
 import { noteSettings } from "./notes/template";
 import { NotesService } from "./notes";
+import { CalendarService } from "./calendar";
 
 installApiTracking();
 
@@ -35,6 +36,7 @@ export class UserAgent extends DurableObject<Env> {
   private runner: Runner;
   private tasks: TaskService;
   private notes: NotesService;
+  private calendar: CalendarService;
   private userId = "";
   /// alarm 正在驱动任务时，用它唤醒去接手新任务
   private pumping = false;
@@ -82,7 +84,7 @@ export class UserAgent extends DurableObject<Env> {
       pickDevice: (tool, origin) => this.pickDevice(tool, origin),
       push: (convId, kind, title, body, deviceId) => { this.ctx.waitUntil(this.push(convId, kind, title, body, deviceId)); },
       schedule: () => this.schedule(),
-      extraTools: () => [...this.tasks.tools(), ...this.notes.tools()],
+      extraTools: () => [...this.tasks.tools(), ...this.notes.tools(), ...this.calendar.tools()],
       finished: (run, status, lastText) => {
         if (run.trigger !== "scheduled") return;
         const t = this.tasks.finished(run.convId, status);
@@ -108,6 +110,15 @@ export class UserAgent extends DurableObject<Env> {
       },
     });
     this.notes.init();
+    this.calendar = new CalendarService({
+      sql: ctx.storage.sql,
+      timeZone: () => this.timeZone(),
+      secret: (k) => this.secret(k),
+      setSecret: async (k, v) => { this.store.setSecretRaw(k, v ? await this.box.seal(v) : null); },
+      google: () => (env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET ? { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET } : null),
+      changed: () => this.emit({ type: "calendar_changed" }, false),
+    });
+    this.calendar.init();
     this.tasks = new TaskService({
       store: this.store,
       timeZone: () => this.timeZone(),
@@ -256,8 +267,10 @@ export class UserAgent extends DurableObject<Env> {
       await this.ctx.storage.setAlarm(Date.now() + 500);
     } else {
       try { await this.memory.consolidateIfDue(); } catch (e) { console.error("consolidate", e); }
+      try { await this.calendar.syncIfDue(); } catch (e) { console.error("calendar", e); }
       const nextTask = this.store.nextTaskTime();
-      await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, Math.min(nextTask ?? Infinity, Date.now() + 3600_000)));
+      const nextCal = this.calendar.nextSyncAt();
+      await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, Math.min(nextTask ?? Infinity, nextCal ?? Infinity, Date.now() + 3600_000)));
     }
   }
 
@@ -446,6 +459,10 @@ export class UserAgent extends DurableObject<Env> {
         const ics = await this.notes.feedICS(String(b.token ?? ""));
         if (ics === null) return new Response("Not found", { status: 404 });
         return new Response(ics, { headers: { "content-type": "text/calendar; charset=utf-8", "cache-control": "private, max-age=300" } });
+      }
+      case "/internal/google-callback": {
+        // Google 日历授权回调（Worker 按 state 里的 DO ID 转进来）
+        return json(await this.calendar.googleCallback(String(b.nonce ?? ""), String(b.code ?? "")));
       }
       case "/internal/logout": {
         if (await this.sessions.verify(String(b.sessionId ?? ""), String(b.secret ?? ""))) this.revokeSession(String(b.sessionId));
@@ -710,6 +727,7 @@ export class UserAgent extends DurableObject<Env> {
 
     if (path === "/speech-hints" && m === "GET") return json({ hints: this.memory.speechHints(100) });
 
+    if (seg[0] === "calendar") return this.calendar.handleHTTP(req, seg[1] ?? "", url, this.ctx.id.toString());
     if (seg[0] === "notes") return this.notes.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null);
 
     if (seg[0] === "memory") return this.memory.handleHTTP(req, path.replace(/^\/memory/, ""));
