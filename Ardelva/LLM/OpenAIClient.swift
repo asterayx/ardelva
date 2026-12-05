@@ -24,6 +24,8 @@ struct OpenAIClient: LLMClient {
             }
         }
         if provider.stream { body["stream"] = true }
+        // 推理模型的思考强度；auto 由云端服务器判断，本机不指定
+        if !provider.effort.isEmpty && provider.effort != "auto" { body["reasoning_effort"] = provider.effort }
 
         var req = URLRequest(url: url)
         req.httpMethod = "POST"

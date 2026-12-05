@@ -58,6 +58,8 @@ struct CloudMessage: Codable {
     var files: [OutputFile]?
     /// "scheduled"：定时任务自动发出的消息
     var origin: String?
+    /// 用户手动指定的思考强度（low / medium / high），nil = 服务器按问题自动判断
+    var effort: String?
 
     init(_ m: ChatMessage) {
         id = m.id
@@ -75,6 +77,7 @@ struct CloudMessage: Codable {
         attachments = m.attachments?.map { CloudAttachment($0) }
         files = m.files
         origin = m.origin
+        effort = m.effort
     }
 
     /// 转成本机消息。existing 是本机已有的同 id 消息：如果它带着本机附件（有原文件），保留本机附件，只补上云端 key
@@ -93,6 +96,7 @@ struct CloudMessage: Codable {
         m.createdAt = createdAt
         m.files = files
         m.origin = origin
+        m.effort = effort
         let remote = attachments ?? []
         if let localAtts = existing?.attachments, localAtts.contains(where: \.isLocal) {
             m.attachments = localAtts.map { orig in

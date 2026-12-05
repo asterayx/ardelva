@@ -113,6 +113,8 @@ struct ChatView: View {
     @Environment(CloudSession.self) private var cloud
     @Environment(TTSPlayer.self) private var tts
     @State private var input = ""
+    /// 思考强度选择，记在本机，下次沿用
+    @AppStorage("effortChoice") private var effortRaw = EffortChoice.auto.rawValue
     @State private var pending: [Attachment] = []
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var showPhotoPicker = false
@@ -238,6 +240,10 @@ struct ChatView: View {
                         .focused($inputFocused)
                         .padding(.vertical, 9)
                         .padding(.leading, 14)
+                    if store.currentProvider?.supportsEffort == true {
+                        effortMenu
+                            .padding(.bottom, 3)
+                    }
                     fieldTrailingButton
                         .padding(.trailing, 4)
                         .padding(.bottom, 3)
@@ -262,6 +268,35 @@ struct ChatView: View {
         }
         .accessibilityLabel("添加附件")
         .disabled(isRunningHere && !willQueue)
+    }
+
+    private var effort: EffortChoice { EffortChoice(rawValue: effortRaw) ?? .auto }
+
+    /// 输入框里：思考强度（自动 / 快速 / 均衡 / 深度思考）。手动选了档位时图标变成强调色
+    private var effortMenu: some View {
+        Menu {
+            Picker("思考强度", selection: $effortRaw) {
+                ForEach(EffortChoice.allCases) { c in
+                    Label {
+                        Text(c.label)
+                        Text(c.hint)
+                    } icon: {
+                        Image(systemName: c.symbol)
+                    }
+                    .tag(c.rawValue)
+                }
+            }
+            .pickerStyle(.inline)
+        } label: {
+            Image(systemName: effort.symbol)
+                .font(.system(size: 15, weight: .regular))
+                .foregroundStyle(effort == .auto ? Theme.secondaryInk : Color.accentColor)
+                .frame(width: 30, height: 30)
+                .background(effort == .auto ? Color.clear : Color.accentColor.opacity(0.12), in: Circle())
+                .contentShape(Rectangle())
+        }
+        .menuOrder(.fixed)
+        .accessibilityLabel("思考强度：\(effort.label)")
     }
 
     /// 输入框里右侧：语音输入（听写）
@@ -394,7 +429,9 @@ struct ChatView: View {
         errorText = nil
         let atts = pending
         pending = []
-        runner.send(t, attachments: atts, in: conversationID)
+        runner.send(t, attachments: atts,
+                    effort: store.currentProvider?.supportsEffort == true ? effort.messageValue : nil,
+                    in: conversationID)
     }
 
     /// 把一条回复导出成文件并预览（预览界面里可以分享、存到「文件」）
@@ -579,6 +616,11 @@ struct MessageRow: View {
         VStack(alignment: .trailing, spacing: 6) {
             if message.origin == "scheduled" {
                 Label("定时任务", systemImage: "alarm")
+                    .appFont(.caption, weight: .medium)
+                    .foregroundStyle(Theme.tertiaryInk)
+            }
+            if let e = EffortChoice.label(for: message.effort) {
+                Text(e)
                     .appFont(.caption, weight: .medium)
                     .foregroundStyle(Theme.tertiaryInk)
             }

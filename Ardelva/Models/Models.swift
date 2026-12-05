@@ -39,6 +39,10 @@ struct Provider: Codable, Identifiable, Hashable {
 
     var supportsVision: Bool { visionInput ?? true }
 
+    /// 是否支持思考强度：设了 effort（含 auto），或者是 Inkling（不指定时按 high 思考）。
+    /// 与服务器 llm/effort.ts 的 effortSelectable 一致；支持时输入框旁显示思考强度选择
+    var supportsEffort: Bool { !effort.isEmpty || model.localizedCaseInsensitiveContains("inkling") }
+
     var keychainKey: String { "provider.\(id.uuidString)" }
 
     static var presets: [Provider] {
@@ -104,6 +108,41 @@ struct ChatMessage: Codable, Identifiable, Hashable {
     var files: [OutputFile]?
     /// 消息来源（云端）："scheduled" 表示定时任务自动发出的。可选类型，兼容旧数据
     var origin: String?
+    /// 用户消息：手动指定的思考强度（low / medium / high），nil = 自动
+    var effort: String?
+}
+
+/// 输入框旁的思考强度选择（与网页版一致）
+enum EffortChoice: String, CaseIterable, Identifiable {
+    case auto, low, medium, high
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .auto: "自动"
+        case .low: "快速"
+        case .medium: "均衡"
+        case .high: "深度思考"
+        }
+    }
+    var hint: String {
+        switch self {
+        case .auto: "按问题自动选择，简单的少想、复杂的多想"
+        case .low: "少思考，回答最快"
+        case .medium: "适度思考"
+        case .high: "复杂任务，想得更久更周全"
+        }
+    }
+    var symbol: String {
+        switch self {
+        case .auto: "sparkles"
+        case .low: "bolt"
+        case .medium: "gauge.with.dots.needle.50percent"
+        case .high: "brain"
+        }
+    }
+    /// 随消息发送的值：自动时不带
+    var messageValue: String? { self == .auto ? nil : rawValue }
+    static func label(for value: String?) -> String? { value.flatMap { EffortChoice(rawValue: $0) }?.label }
 }
 
 /// App 生成的文件，保存在 Documents/导出/ 下，在「文件」App 里也能看到

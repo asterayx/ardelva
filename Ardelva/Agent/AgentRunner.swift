@@ -75,19 +75,21 @@ final class AgentRunner {
         self.cloud = cloud
     }
 
-    func send(_ text: String, attachments: [Attachment] = [], in convID: UUID) {
+    func send(_ text: String, attachments: [Attachment] = [], effort: String? = nil, in convID: UUID) {
         if cloud.isActive {
             // 任务进行中也可以发送（插话），服务端排队到下一步
             guard !cloud.isSending(convID) else { return }
-            let m = ChatMessage(role: .user, text: text, attachments: attachments.isEmpty ? nil : attachments)
+            var m = ChatMessage(role: .user, text: text, attachments: attachments.isEmpty ? nil : attachments)
+            m.effort = effort
             store.append(m, to: convID)
             store.save()
             cloud.send(m, in: convID)
             return
         }
         guard !localRunning else { return }
-        store.append(ChatMessage(role: .user, text: text,
-                                 attachments: attachments.isEmpty ? nil : attachments), to: convID)
+        var userMsg = ChatMessage(role: .user, text: text, attachments: attachments.isEmpty ? nil : attachments)
+        userMsg.effort = effort
+        store.append(userMsg, to: convID)
         isRunning = true
         runningConversationID = convID
         task = Task {
@@ -178,13 +180,18 @@ final class AgentRunner {
     }
 
     private func loop(_ convID: UUID) async {
-        guard let provider = store.currentProvider else {
+        guard var provider = store.currentProvider else {
             note("请先在 设置 > 模型服务 中添加服务商。", convID)
             return
         }
         guard !provider.model.isEmpty else {
             note("服务商「\(provider.name)」还没有填写模型 ID。", convID)
             return
+        }
+        // 用户在输入框旁手动选了思考强度：这一轮按它请求（本机模式没有自动判断，「自动」= 服务商设置）
+        if provider.supportsEffort,
+           let e = store.messages(convID).last(where: { $0.role == .user })?.effort, !e.isEmpty {
+            provider.effort = e
         }
         let client = LLMFactory.client(for: provider, apiKey: Keychain.get(provider.keychainKey) ?? "")
         status = "回忆中…"
