@@ -99,10 +99,35 @@ enum NoteTemplates {
         return out + ns.substring(from: last)
     }
 
-    private static let varRe = try! NSRegularExpression(pattern: #"\{\{\s*(title|date|time|yesterday|tomorrow|cursor)\s*(?::([^}]*))?\}\}"#)
+    private static let varRe = try! NSRegularExpression(pattern: #"\{\{\s*(title|date|time|yesterday|tomorrow|cursor)\s*(?:([+-])\s*(\d+))?\s*(?::([^}]*))?\}\}"#)
+
+    /// 模板里定义页面类型用的属性（和 server/src/notes/pagetypes.ts 的 TYPE_DEF_KEYS 一致）
+    static let typeDefKeys: Set<String> = ["大类", "助理", "快捷指令", "输出"]
+    private static let keyRe = try! NSRegularExpression(pattern: #"^([^\s:#][^:]*?)\s*:"#)
+
+    /// 模板原文去掉定义类型用的属性（连同它们下面缩进的列表项）
+    static func stripTypeKeys(_ tpl: String) -> String {
+        guard let b = NoteProperties.split(tpl) else { return tpl }
+        let lines = b.fm.components(separatedBy: "\n")
+        var keep: [String] = []
+        var skipping = false
+        for l in lines {
+            let ns = l as NSString
+            if let m = keyRe.firstMatch(in: l, range: NSRange(location: 0, length: ns.length)) {
+                skipping = typeDefKeys.contains(ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces))
+            } else if !(l.first?.isWhitespace ?? false) {
+                skipping = false
+            }
+            if !skipping { keep.append(l) }
+        }
+        if keep.count == lines.count { return tpl }
+        let fm = keep.joined(separator: "\n")
+        return "---\n" + fm + (fm.isEmpty ? "" : "\n") + "---\n" + (tpl as NSString).substring(from: b.end)
+    }
 
     /// 替换模板变量。cursor：{{cursor}} 的位置（UTF-16 偏移）
-    static func render(_ tpl: String, title: String, date d: DateParts) -> (text: String, cursor: Int?) {
+    static func render(_ template: String, title: String, date d: DateParts) -> (text: String, cursor: Int?) {
+        let tpl = stripTypeKeys(template) // 定义类型用的属性（助理、快捷指令等）不带进新笔记
         let ns = tpl as NSString
         var out = ""
         var cursor: Int?
@@ -110,10 +135,15 @@ enum NoteTemplates {
         for m in varRe.matches(in: tpl, range: NSRange(location: 0, length: ns.length)) {
             out += ns.substring(with: NSRange(location: last, length: m.range.location - last))
             last = m.range.upperBound
-            let fmt = m.range(at: 2).location == NSNotFound ? "" : ns.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespaces)
+            let fmt = m.range(at: 4).location == NSNotFound ? "" : ns.substring(with: m.range(at: 4)).trimmingCharacters(in: .whitespaces)
+            // {{date-6}} {{date+1:M-D}}：往前 / 往后几天
+            var off = 0
+            if m.range(at: 2).location != NSNotFound {
+                off = (Int(ns.substring(with: m.range(at: 3))) ?? 0) * (ns.substring(with: m.range(at: 2)) == "-" ? -1 : 1)
+            }
             switch ns.substring(with: m.range(at: 1)) {
             case "title": out += title
-            case "date": out += format(fmt.isEmpty ? "YYYY-MM-DD" : fmt, d)
+            case "date": out += format(fmt.isEmpty ? "YYYY-MM-DD" : fmt, addDays(d, off))
             case "time": out += format(fmt.isEmpty ? "HH:mm" : fmt, d)
             case "yesterday": out += format(fmt.isEmpty ? "YYYY-MM-DD" : fmt, addDays(d, -1))
             case "tomorrow": out += format(fmt.isEmpty ? "YYYY-MM-DD" : fmt, addDays(d, 1))

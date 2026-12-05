@@ -20,6 +20,7 @@ import type { TaskItem } from "../lib/todo";
 import { CommandPalette, QuickSwitcher, touchRecent, type Command } from "./notes/Palette";
 import { Outline, type OutlineItem } from "./notes/Outline";
 import { AgentPanel } from "./AgentPanel";
+import { usePagesSync } from "../lib/pages";
 import {
   NoteSettingsModal, TagsPanel, TemplatePicker, insertFromTemplate, notesWithTag, renderFromTemplate, setPendingCursor, setPendingLine,
   templatesIn, todayPath, useNoteSettings,
@@ -102,6 +103,11 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
 
   // 右侧的助理侧栏（记住开关）；选中的文字跟着编辑器的选区走
   const [agentOpen, setAgentOpen] = useState(() => localStorage.getItem(AGENT_KEY) === "1");
+  const pagesIdx = usePagesSync();
+  const pageType = useMemo(() => {
+    const t = pagesIdx.pages.find((p) => p.id === note?.id)?.type;
+    return t ? pagesIdx.types.find((x) => x.type === t) ?? null : null;
+  }, [pagesIdx.pages, pagesIdx.types, note?.id]);
   const toggleAgent = () => setAgentOpen((v) => { localStorage.setItem(AGENT_KEY, v ? "0" : "1"); return !v; });
   const [selection, setSelection] = useState("");
   useEffect(() => {
@@ -444,8 +450,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
         </div>
         {note?.kind === "md" && agentOpen && (
           <AgentPanel subject={{ kind: "note", id: note.id, path: note.path, title: baseName(note.path) }} selection={selection}
-            onClose={toggleAgent} onInsert={(t) => editor.current?.insert(t)}
-            examples={["总结这篇的要点", "这篇还缺什么？列出要补充的问题", "根据这篇起草一封回复邮件"]} />
+            onClose={toggleAgent} onInsert={(t) => editor.current?.insert(t)} pageType={pageType} />
         )}
       </div>
       {dialog && (

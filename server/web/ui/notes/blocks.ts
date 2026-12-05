@@ -10,11 +10,12 @@ import { createElement } from "react";
 import { Markdown } from "../../markdown/Markdown";
 import { TaskQueryView } from "./Todos";
 import { CalendarQueryView } from "./CalendarQuery";
+import { PagesQueryView } from "./PagesQuery";
 import type { TaskItem } from "../../lib/todo";
 import { NotesAPI, baseName, cachedRaw, resolveLink, useNotes, type NoteMeta } from "../../lib/notes";
 import { extractSubpath } from "../../../src/notes/structure";
 import { evaluateTable, isFormula, FORMULA_ERRORS } from "../../../src/notes/formula";
-import { parseProperties, setFrontmatter, splitFrontmatterBlock, type Prop } from "../../../src/notes/properties";
+import { parseProperties, setFrontmatter, splitFrontmatterBlock, type Prop, type PropValue } from "../../../src/notes/properties";
 import { PropertiesPanel } from "./Properties";
 import type { LiveOptions } from "./livePreview";
 
@@ -357,6 +358,26 @@ class CalendarQueryWidget extends WidgetType {
   ignoreEvent() { return true; }
 }
 
+/// ```pages 查询块：按类型、链接、属性、日期列出页面（点一篇打开）
+type PageSelf = { path: string; props: Record<string, PropValue> } | null;
+class PagesQueryWidget extends WidgetType {
+  private root: Root | null = null;
+  private readonly selfKey: string;
+  constructor(readonly query: string, readonly self: PageSelf, readonly open: (target: string) => void) { super(); this.selfKey = JSON.stringify(self); }
+  eq(o: PagesQueryWidget) { return o.query === this.query && o.selfKey === this.selfKey; }
+  toDOM(view: EditorView) {
+    const dom = document.createElement("div");
+    dom.className = "cm-tasks-query";
+    dom.addEventListener("mousedown", (e) => e.stopPropagation());
+    this.root = createRoot(dom);
+    this.root.render(createElement(PagesQueryView, { query: this.query, self: this.self, onOpen: this.open }));
+    setTimeout(() => view.requestMeasure(), 50);
+    return dom;
+  }
+  destroy() { const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
+  ignoreEvent() { return true; }
+}
+
 class PropertiesWidget extends WidgetType {
   private root: Root | null = null;
   constructor(readonly fm: string, readonly props: Prop[]) { super(); }
@@ -427,6 +448,7 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
 
   // 其他按行扫描
   let ln = 1;
+  let pageProps: Record<string, PropValue> = {};
   // 开头的属性：光标不在里面时显示成属性面板（不支持的写法显示原文）
   if (doc.lines > 1 && doc.line(1).text === "---") {
     for (let i = 2; i <= doc.lines; i++) if (doc.line(i).text.trim() === "---") { ln = i + 1; break; }
@@ -434,6 +456,7 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
     const block = ln > 1 ? splitFrontmatterBlock(doc.sliceString(0, to) + "\n") : null;
     const props = block ? parseProperties(block.fm) : null;
     const inside = sel.some((r) => r.from > 0 && r.from < to);
+    if (props) pageProps = Object.fromEntries(props.map((p) => [p.key, p.value]));
     if (block && props && !inside) decos.push(Decoration.replace({ widget: new PropertiesWidget(block.fm, props), block: true }).range(0, to));
   }
   while (ln <= doc.lines) {
@@ -451,6 +474,12 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
       if (fence[2].toLowerCase() === "tasks" && end <= doc.lines && !touched(line.from, last.to)) {
         const code = end > ln + 1 ? doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to) : "";
         decos.push(Decoration.replace({ widget: new TasksQueryWidget(code, o.openLink), block: true }).range(line.from, last.to));
+      }
+      if (fence[2].toLowerCase() === "pages" && end <= doc.lines && !touched(line.from, last.to)) {
+        const code = end > ln + 1 ? doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to) : "";
+        const host = o.host?.();
+        const self = host ? { path: host.path, props: pageProps } : null;
+        decos.push(Decoration.replace({ widget: new PagesQueryWidget(code, self, o.openLink), block: true }).range(line.from, last.to));
       }
       if (fence[2].toLowerCase() === "calendar" && end <= doc.lines && !touched(line.from, last.to)) {
         const code = end > ln + 1 ? doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to) : "";

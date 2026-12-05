@@ -8,6 +8,7 @@ import type { MessageContext } from "../../src/protocol";
 import { useStore } from "../lib/store";
 import { Composer, MessageList, selectionLabel, sendChat } from "./Chat";
 import { Lightbox } from "./common";
+import type { PageType } from "../lib/pages";
 
 export type AgentOutput = NonNullable<MessageContext["output"]>;
 
@@ -41,22 +42,27 @@ const rememberConv = (subjectId: string, convId: string | undefined) => {
 
 const EMPTY: ChatMessage[] = [];
 
-export function AgentPanel({ subject, selection, onClose, onInsert, examples }: {
+const GENERIC_EXAMPLES = ["总结这篇的要点", "这篇还缺什么？列出要补充的问题", "根据这篇起草一封回复邮件"];
+
+export function AgentPanel({ subject, selection, onClose, onInsert, pageType }: {
   subject: AgentSubject;
   /// 编辑器里当前选中的文字（没有为空）
   selection: string;
   onClose: () => void;
   /// 把回答插到笔记光标处
   onInsert?: (text: string) => void;
-  examples?: string[];
+  /// 这篇的类型（决定快捷指令和结果默认放哪）
+  pageType?: PageType | null;
 }) {
+  const examples = pageType?.actions.length ? pageType.actions : GENERIC_EXAMPLES;
+  const defaultOutput: AgentOutput = pageType?.type ? pageType.output : "answer";
   const conversations = useStore((s) => s.conversations);
   const related = useMemo(() => conversations.filter((c) => c.subject?.id === subject.id), [conversations, subject.id]);
   const [convId, setConvId] = useState<string | undefined>(() => pickConv(subject.id, related));
   const [showList, setShowList] = useState(false);
   const [withNote, setWithNote] = useState(true);
   const [withSel, setWithSel] = useState(true);
-  const [output, setOutput] = useState<AgentOutput>("answer");
+  const [output, setOutput] = useState<AgentOutput>(defaultOutput);
   const [lightbox, setLightbox] = useState<string | null>(null);
   const messages = useStore((s) => (convId ? s.messages[convId] : undefined));
   const run = useStore((s) => (convId ? s.runs[convId] ?? null : null));
@@ -66,8 +72,8 @@ export function AgentPanel({ subject, selection, onClose, onInsert, examples }: 
     setConvId(pickConv(subject.id, useStore.getState().conversations.filter((c) => c.subject?.id === subject.id)));
     setShowList(false);
     setWithNote(true);
-    setOutput("answer");
-  }, [subject.id]);
+    setOutput(defaultOutput);
+  }, [subject.id, defaultOutput]);
   // 选中的文字变了：默认带上
   useEffect(() => { setWithSel(true); }, [selection]);
   useEffect(() => {
@@ -113,10 +119,11 @@ export function AgentPanel({ subject, selection, onClose, onInsert, examples }: 
   const empty = (
     <div className="agent-empty">
       <Sparkles size={22} strokeWidth={1.5} />
+      {pageType?.type && <span className="agent-type">{pageType.type}{pageType.category ? ` · ${pageType.category}` : ""}</span>}
       <p>问关于「{subject.title}」的任何事，或者让助理帮你改写、补充、整理。选中一段文字再问，就只针对那一段。</p>
-      {(examples ?? []).length > 0 && (
+      {examples.length > 0 && (
         <div className="agent-examples">
-          {examples!.map((e) => <button key={e} onClick={() => void send(e, [], null)}>{e}</button>)}
+          {examples.map((e) => <button key={e} onClick={() => void send(e, [], null)}>{e}</button>)}
         </div>
       )}
     </div>
@@ -127,7 +134,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, examples }: 
       <div className="agent-head">
         <Sparkles size={15} strokeWidth={1.75} />
         <button className="agent-title" onClick={() => setShowList((v) => !v)} title="这篇笔记的对话">
-          <span>{conv ? conv.title : "助理"}</span>
+          <span>{conv ? conv.title : pageType?.type ? `${pageType.type}助理` : "助理"}</span>
           {related.length > 0 && <small>{related.length} 个对话<History size={12} /></small>}
         </button>
         {convId && <Link className="icon-btn sm" href={`/c/${convId}`} title="在对话页打开" aria-label="在对话页打开"><FileText size={14} /></Link>}

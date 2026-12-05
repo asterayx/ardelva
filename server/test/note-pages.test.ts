@@ -1,0 +1,77 @@
+// 页面查询块 ```pages 和页面类型：解析条件、筛选排序、this 引用、模板定义类型
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { excerptOf, pageResultText, parsePageQuery, runPageQuery, type PageEntry } from "../src/notes/pages";
+import { pageTypes, stripTypeKeys, typeOf } from "../src/notes/pagetypes";
+
+const page = (path: string, o: Partial<PageEntry> = {}): PageEntry => ({
+  id: path, path, title: path.replace(/\.md$/, "").split("/").pop()!, type: "", props: {}, tags: [], links: [],
+  date: "2026-12-01", mtime: 0, created: 0, excerpt: "", ...o,
+});
+
+test("parsePageQuery：中英文键、列表、条件、排序、显示", () => {
+  const q = parsePageQuery("类型: 会议, 邮件\nfolder: /客户/\ntag: #重要\nlinks: [[甲公司]]\nwhere: 状态 = 草稿\n条件: 来源 包含 书\nsort: title asc\n数量: 5\n显示: 时间线\n列: 状态, 来源\n乱写一行");
+  assert.deepEqual(q.types, ["会议", "邮件"]);
+  assert.deepEqual(q.folders, ["客户"]);
+  assert.deepEqual(q.tags, ["重要"]);
+  assert.deepEqual(q.links, ["甲公司"]);
+  assert.deepEqual(q.where, [{ key: "状态", op: "=", value: "草稿" }, { key: "来源", op: "包含", value: "书" }]);
+  assert.deepEqual(q.sort, { key: "title", desc: false });
+  assert.equal(q.limit, 5);
+  assert.equal(q.view, "timeline");
+  assert.deepEqual(q.fields, ["状态", "来源"]);
+  assert.deepEqual(q.errors, ["乱写一行"]);
+});
+
+test("runPageQuery：类型、链接到 this、日期范围、排除模板和自己", () => {
+  const pages = [
+    page("会议/周会.md", { type: "会议", links: ["甲公司"], date: "2026-12-03" }),
+    page("会议/旧会.md", { type: "会议", links: ["甲公司"], date: "2026-10-01" }),
+    page("邮件/报价.md", { type: "邮件", links: ["甲公司"], date: "2026-12-04" }),
+    page("日记/2026-12-02.md", { type: "手帐", links: ["乙公司"], date: "2026-12-02" }),
+    page("模板/会议记录.md", { type: "会议", links: ["甲公司"] }),
+    page("组织/甲公司.md", { type: "组织", props: { 从: "2026-11-01" }, links: ["甲公司"] }),
+  ];
+  const self = { path: "组织/甲公司.md", props: { 从: "2026-11-01" } };
+  const r = runPageQuery(pages, parsePageQuery("links: this\nfrom: this.从"), { self, today: "2026-12-05", exclude: ["模板"] });
+  assert.deepEqual(r.pages.map((p) => p.path), ["邮件/报价.md", "会议/周会.md"]);
+  const r2 = runPageQuery(pages, parsePageQuery("type: 会议\ndays: 7"), { today: "2026-12-05", exclude: ["模板"] });
+  assert.deepEqual(r2.pages.map((p) => p.path), ["会议/周会.md"]);
+  assert.match(pageResultText(r2), /2026-12-03 \[\[会议\/周会\]\]（会议）/);
+  assert.equal(pageResultText(runPageQuery(pages, parsePageQuery("type: 不存在"), { today: "2026-12-05" })), "（没有符合条件的页面）");
+});
+
+test("runPageQuery：属性条件、列表属性包含、按属性排序、数量", () => {
+  const pages = [
+    page("a.md", { type: "人", props: { 组织: ["甲公司"], 级别: 3 } }),
+    page("b.md", { type: "人", props: { 组织: ["乙公司", "甲公司"], 级别: 5 } }),
+    page("c.md", { type: "人", props: { 组织: ["乙公司"], 级别: 1 } }),
+  ];
+  const r = runPageQuery(pages, parsePageQuery("where: 组织 包含 甲公司\nsort: 级别 desc"), { today: "2026-12-05" });
+  assert.deepEqual(r.pages.map((p) => p.path), ["b.md", "a.md"]);
+  const r2 = runPageQuery(pages, parsePageQuery("where: 级别 >= 3\nsort: 级别 asc\nlimit: 1"), { today: "2026-12-05" });
+  assert.deepEqual(r2.pages.map((p) => p.path), ["a.md"]);
+  assert.equal(r2.total, 2);
+});
+
+test("excerptOf 去掉属性、标题、代码块和标记", () => {
+  assert.equal(excerptOf("---\ntype: 文章\n---\n# 标题\n\n```pages\ntype: 会议\n```\n**重点**是 [[甲公司|甲]] 的 [报价](http://x)。"), "重点是 甲 的 报价。");
+});
+
+test("模板定义类型：覆盖内置、自定义类型、去掉定义用的属性", () => {
+  const types = pageTypes([
+    { path: "模板/客户拜访.md", content: "---\ntype: 拜访\n大类: 记录\n助理: 按拜访记录整理\n快捷指令:\n  - 整理要点\n  - 写跟进\n输出: 回答\ndate: {{date}}\n---\n" },
+    { path: "模板/项目.md", content: "---\ntype: 项目\n快捷指令: [看进展]\n---\n" },
+  ]);
+  const visit = types.find((t) => t.type === "拜访")!;
+  assert.equal(visit.category, "记录");
+  assert.deepEqual(visit.actions, ["整理要点", "写跟进"]);
+  assert.equal(visit.output, "answer");
+  const proj = types.find((t) => t.type === "项目")!;
+  assert.deepEqual(proj.actions, ["看进展"]);
+  assert.equal(proj.category, "实体");
+  assert.equal(proj.template, "模板/项目.md");
+  assert.equal(typeOf("---\ntype: 拜访\n---\n", types).instructions, "按拜访记录整理");
+  assert.equal(typeOf("没有属性", types).type, "");
+  assert.equal(stripTypeKeys("---\ntype: 拜访\n大类: 记录\n快捷指令:\n  - a\n标签: x\n---\n正文"), "---\ntype: 拜访\n标签: x\n---\n正文");
+});

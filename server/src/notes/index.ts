@@ -10,11 +10,15 @@ import type { AgentToolDef } from "../tool";
 import { ToolError, argString, truncate } from "../tool";
 import type { ChatMessage, Conversation, MessageContext } from "../protocol";
 import { merge3 } from "./merge";
+import { excerptOf, pageResultText, parsePageQuery, runPageQuery, type PageEntry } from "./pages";
+import { BUILTIN_TYPES, CATEGORY_RULES, noteProps, noteType, pageTypes, typeOf, type PageType } from "./pagetypes";
+
+import type { PropValue } from "./properties";
 import { extractSubpath, headingRename, parseSubpath, rewriteHeadingLinks } from "./structure";
 import type { NoteKind, NoteMeta, SaveResult } from "./types";
 import { computeTablesInMarkdown, formulaTableResults } from "./formula";
 import { GROUP_LABEL, GROUP_ORDER, compareTasks, parseTaskLine, parseTasks, runTaskQuery, setTaskDateInNote, taskGroup, todoCalendar, toggleTask, type DateField, type NoteTask } from "./todo";
-import { DEFAULT_TEMPLATES, OLD_DAILY_TEMPLATES, dailyPath, noteSettings, nowParts, renderTemplate, templatePath, type NoteSettings } from "./template";
+import { DEFAULT_TEMPLATES, OLD_DAILY_TEMPLATES, OLD_TEMPLATES, dailyPath, noteSettings, nowParts, renderTemplate, templatePath, type NoteSettings } from "./template";
 export type { NoteKind, NoteMeta, SaveResult } from "./types";
 import {
   MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, baseName, conflictPath, isMarkdown, linkKey, noteTitle, normalizePath,
@@ -53,6 +57,7 @@ export interface NotesDeps {
 export type NoteTaskItem = NoteTask & { noteId: string; path: string; rev: number };
 
 const KEEP_REVS = 50;
+const BUILTIN_TYPE_NAMES = BUILTIN_TYPES.map((t) => `${t.type}（${t.category}）`).join("、");
 /// 加「待办」模板之前就放过的默认模板
 const LEGACY_TEMPLATES = ["日记", "会议记录", "读书笔记", "项目", "周回顾"];
 const UUID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/;
@@ -124,12 +129,19 @@ export class NotesService {
       const mark = `〔笔记 ${live.id} 第 ${live.rev} 版〕`;
       const seen = history.some((m) => m.contextBlock?.includes(mark));
       out.push(`用户正在看笔记「${live.path}」，这条消息是在它旁边的助理侧栏里发的。说「这篇」「这里」「上面」时指的就是它。${mark}`);
+      const t = typeOf(live.content ?? "", this.pageTypes());
+      if (t.type || t.category) {
+        const rules = [t.category ? CATEGORY_RULES[t.category].instructions : "", t.instructions].filter(Boolean).join("\n");
+        out.push(`这篇的类型是「${t.type || "（未命名）"}」${t.category ? `，属于「${t.category}」类` : ""}。${rules ? `这类页面的规矩：\n${rules}` : ""}`);
+      }
       if (seen) out.push("笔记内容和这个对话前面给过的一样，没有改动。");
       else {
         const text = live.content ?? "";
         out.push(`<note path="${live.path}">\n${truncate(text, 24000)}\n</note>`);
         if (text.length > 24000) out.push("（笔记太长，后面省略了；需要时用 note_read 按标题读某一节）");
       }
+      const qr = this.queryResultsIn(live.path, live.content ?? "");
+      if (qr) out.push(qr);
       const files = this.attachmentsOf(live);
       if (files.length) out.push(`这篇引用的附件：${files.map((f) => `「${f.path}」（${f.size} 字节）`).join("、")}。需要附件内容时告诉用户先在对话里上传，或者说明你看不到附件内容。`);
     } else if (live) {
@@ -179,6 +191,7 @@ export class NotesService {
     const names = DEFAULT_TEMPLATES.map((t) => t.name);
     let seededNames: string[] = [];
     await this.upgradeDailyTemplate(device);
+    await this.upgradeTemplates(device);
     if (done) {
       seededNames = done.v.startsWith("[") ? safeJSON<string[]>(done.v, []) : LEGACY_TEMPLATES;
       if (names.every((n) => seededNames.includes(n))) return { seeded: [] };
@@ -213,6 +226,23 @@ export class NotesService {
     this.notify();
   }
 
+  /// 默认模板加了页面类型（type）：用户没改过的旧模板换成新的（改过的不动）。只做一次
+  private async upgradeTemplates(device: string | null) {
+    if (this.d.sql.exec("SELECT 1 FROM notes_meta WHERE k = 'templates_typed'").toArray().length) return;
+    this.d.sql.exec("INSERT OR REPLACE INTO notes_meta (k, v) VALUES ('templates_typed', '1')");
+    let n = 0;
+    for (const [name, olds] of Object.entries(OLD_TEMPLATES)) {
+      const p = normalizePath(templatePath(this.noteSettings(), name));
+      const r = p ? this.byPath(p) : null;
+      if (!r || r.deleted || r.kind !== "md" || !olds.includes(r.content ?? "")) continue;
+      const next = DEFAULT_TEMPLATES.find((t) => t.name === name)?.content;
+      if (!next) continue;
+      await this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: next }, device);
+      n++;
+    }
+    if (n) this.notify();
+  }
+
   /// 今天日记的路径（按用户的日记设置）
   dailyNotePath(): string | null {
     return normalizePath(dailyPath(this.noteSettings(), nowParts(this.d.timeZone())));
@@ -230,6 +260,56 @@ export class NotesService {
       for (const t of parseTasks(r.content)) out.push({ ...t, noteId: r.id, path: r.path, rev: r.rev });
     }
     return out;
+  }
+
+  /// 页面查询用的索引（全部 Markdown 笔记的类型、属性、链接、日期、开头一段）
+  pageIndex(): PageEntry[] {
+    const tz = this.d.timeZone();
+    const day = (ms: number) => { const d = nowParts(tz, new Date(ms)); return `${d.year}-${String(d.month).padStart(2, "0")}-${String(d.day).padStart(2, "0")}`; };
+    const out: PageEntry[] = [];
+    for (const r of this.live()) {
+      if (r.kind !== "md") continue;
+      const content = r.content ?? "";
+      const props: Record<string, PropValue> = {};
+      for (const p of noteProps(content) ?? []) props[p.key] = p.value;
+      const pd = [props.date, props["日期"], props.start].map((v) => (typeof v === "string" ? v : "")).find((v) => /^\d{4}-\d{2}-\d{2}/.test(v));
+      out.push({
+        id: r.id, path: r.path, title: r.title, type: typeof props.type === "string" ? props.type.trim() : noteType(content), props,
+        tags: safeJSON<string[]>(r.tags, []), links: safeJSON<string[]>(r.links, []),
+        date: pd ? pd.slice(0, 10) : day(r.created), mtime: r.mtime, created: r.created, excerpt: excerptOf(content),
+      });
+    }
+    return out;
+  }
+
+  /// 页面类型：内置的 + 模板文件夹里写了 type 的模板
+  pageTypes(): PageType[] {
+    const tf = normalizePath(this.noteSettings().templateFolder);
+    const tpls = tf ? this.live().filter((r) => r.kind === "md" && pathKey(r.path).startsWith(pathKey(tf) + "/")).map((r) => ({ path: r.path, content: r.content ?? "" })) : [];
+    return pageTypes(tpls);
+  }
+
+  /// 运行一个 ```pages 查询（self：查询块所在的页面）
+  queryPages(src: string, self?: { path: string; content: string } | null) {
+    const props: Record<string, PropValue> = {};
+    for (const p of (self ? noteProps(self.content) : null) ?? []) props[p.key] = p.value;
+    return runPageQuery(this.pageIndex(), parsePageQuery(src), { self: self ? { path: self.path, props } : null, today: this.today(), exclude: [this.noteSettings().templateFolder] });
+  }
+
+  /// 笔记里查询块（```pages、```tasks）的结果，给助理看
+  private queryResultsIn(path: string, content: string): string {
+    const out: string[] = [];
+    for (const m of content.matchAll(/^\s*(```|~~~)\s*(pages|tasks)\s*\n([\s\S]*?)^\s*\1/gm)) {
+      if (out.length >= 6) break;
+      const src = m[3].trim();
+      if (m[2] === "pages") out.push(`查询块 \`pages\`（${src.replace(/\n/g, "；")}）的结果：\n${pageResultText(this.queryPages(src, { path, content }))}`);
+      else {
+        const r = runTaskQuery(this.allTasks(), src, this.today());
+        const lines = r.tasks.slice(0, 40).map((t) => `- [${t.status}] ${t.text}${t.due ? ` 📅 ${t.due}` : ""} —「${t.path}」`);
+        out.push(`查询块 \`tasks\`（${src.replace(/\n/g, "；") || "全部"}）的结果（共 ${r.total} 条）：\n${lines.join("\n") || "（没有）"}`);
+      }
+    }
+    return out.join("\n\n");
   }
 
   /// 找到要改的那一行：行号对得上就用；否则按原文找（别处刚改过这篇时行号可能变了）
@@ -737,6 +817,8 @@ export class NotesService {
       if (sub === "search" && m === "GET") return json(this.search(q.get("q") ?? "", Math.min(Number(q.get("limit")) || 20, 100)));
       if (sub === "tags" && m === "GET") return json(this.tags());
       if (sub === "seed-templates" && m === "POST") return json(await this.seedTemplates(device));
+      if (sub === "pages" && m === "GET") return json({ today: this.today(), exclude: [this.noteSettings().templateFolder], pages: this.pageIndex() });
+      if (sub === "types" && m === "GET") return json({ types: this.pageTypes() });
       if (sub === "tasks") {
         const act = seg[2] ?? "";
         if (!act && m === "GET") {
@@ -822,6 +904,21 @@ export class NotesService {
           if (!all.length) return { text: "笔记库是空的。" };
           const lines = all.slice(0, 300).map((r) => r.kind === "dir" ? `- ${r.path}/` : `- ${r.path}${r.kind === "md" && r.title !== baseName(r.path) ? `（${r.title}）` : ""}${r.tags !== "[]" ? ` ${safeJSON<string[]>(r.tags, []).map((t) => "#" + t).join(" ")}` : ""}`);
           return { text: lines.join("\n") + (all.length > 300 ? `\n…共 ${all.length} 项` : "") };
+        },
+      },
+      {
+        name: "note_pages",
+        description: [
+          "按条件查找笔记页面（按类型、文件夹、标签、链接、属性、日期），返回日期、路径、类型和开头一段。适合「最近的会议记录」「华东机械相关的页面」「状态是草稿的文章」这类问题；按内容搜索用 note_search。",
+          "条件每行一个：type: 会议, 邮件 / folder: 客户 / tag: 重要 / links: [[华东机械]]（链接到某篇）/ where: 状态 = 草稿（= != > < >= <= 包含）/ from: 2026-11-01 / to: 2026-11-30 / days: 30 / sort: date desc / limit: 20。",
+          `页面的类型（属性 type）：${BUILTIN_TYPE_NAMES}，以及用户在模板里定义的类型。`,
+        ].join("\n"),
+        schema: { type: "object", properties: { query: { type: "string", description: "查询条件，每行一个" } }, required: ["query"] },
+        where: "server",
+        run: async (a) => {
+          const src = argString(a, "query") ?? "";
+          const r = this.queryPages(src);
+          return { text: `今天是 ${this.today()}。${r.errors.length ? `（看不懂的条件已忽略：${r.errors.join("；")}）\n` : ""}${pageResultText(r)}` };
         },
       },
       {

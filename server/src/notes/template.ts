@@ -2,8 +2,10 @@
 // 网页和服务器共用，iOS 的 NoteTemplates.swift 按同样的规则实现，用例见 test/fixtures/note-template.json。
 //
 // 变量：{{title}} {{date}} {{time}} {{date:格式}} {{time:格式}} {{yesterday}} {{tomorrow}}（也可带「:格式」）{{cursor}}
+// {{date-6}} {{date+1:M-D}}：今天往前 / 往后几天
 // 格式：YYYY YY MM M DD D HH H mm ss dddd（星期六）ddd（周六）WW W（ISO 周数），[方括号] 里的原样输出
 import { setFrontmatter, parseProperties, splitFrontmatterBlock, type Prop } from "./properties";
+import { stripTypeKeys } from "./pagetypes";
 
 export const DEFAULT_TEMPLATE_FOLDER = "模板";
 export const DEFAULT_DAILY_FOLDER = "日记";
@@ -100,16 +102,19 @@ export function formatDate(fmt: string, d: DateParts): string {
 
 /// 替换模板变量。cursor：{{cursor}} 的位置（UTF-16 偏移），没有为 null
 export function renderTemplate(tpl: string, v: { title: string; date: DateParts }): { text: string; cursor: number | null } {
+  tpl = stripTypeKeys(tpl); // 定义类型用的属性（助理、快捷指令等）不带进新笔记
   let cursor: number | null = null;
   let out = "";
   let last = 0;
-  for (const m of tpl.matchAll(/\{\{\s*(title|date|time|yesterday|tomorrow|cursor)\s*(?::([^}]*))?\}\}/g)) {
+  for (const m of tpl.matchAll(/\{\{\s*(title|date|time|yesterday|tomorrow|cursor)\s*(?:([+-])\s*(\d+))?\s*(?::([^}]*))?\}\}/g)) {
     out += tpl.slice(last, m.index);
     last = m.index! + m[0].length;
-    const fmt = m[2]?.trim();
+    const fmt = m[4]?.trim();
+    // {{date-6}} {{date+1:M-D}}：往前 / 往后几天
+    const off = m[2] ? (m[2] === "-" ? -1 : 1) * Number(m[3]) : 0;
     switch (m[1]) {
       case "title": out += v.title; break;
-      case "date": out += formatDate(fmt || "YYYY-MM-DD", v.date); break;
+      case "date": out += formatDate(fmt || "YYYY-MM-DD", addDays(v.date, off)); break;
       case "time": out += formatDate(fmt || "HH:mm", v.date); break;
       case "yesterday": out += formatDate(fmt || "YYYY-MM-DD", addDays(v.date, -1)); break;
       case "tomorrow": out += formatDate(fmt || "YYYY-MM-DD", addDays(v.date, 1)); break;
@@ -218,6 +223,67 @@ tags: [日记]
 ## 明天
 `];
 
+/// 以前版本的默认模板（还没有 type）：用户没改过的升级成现在的
+export const OLD_TEMPLATES: Record<string, string[]> = {
+  "会议记录": [`---
+date: {{date}}
+attendees: []
+tags: [会议]
+---
+
+# {{title}}
+
+## 议题
+
+- {{cursor}}
+
+## 讨论
+
+## 结论
+
+## 待办
+
+- [ ]
+`],
+  "读书笔记": [`---
+title: {{title}}
+author:
+status: 在读
+rating:
+tags: [读书]
+---
+
+# {{title}}
+
+## 摘录
+
+> {{cursor}}
+
+## 想法
+`],
+  "项目": [`---
+status: 进行中
+start: {{date}}
+due:
+tags: [项目]
+---
+
+# {{title}}
+
+## 目标
+
+{{cursor}}
+
+## 任务
+
+- [ ]
+
+## 进展记录
+
+- {{date}}：
+`],
+};
+
 /// 第一次用时放进「模板/」的默认模板
 export const DEFAULT_TEMPLATES: { name: string; content: string }[] = [
   {
@@ -269,6 +335,7 @@ tags: [待办]
   {
     name: "会议记录",
     content: `---
+type: 会议
 date: {{date}}
 attendees: []
 tags: [会议]
@@ -290,27 +357,78 @@ tags: [会议]
 `,
   },
   {
-    name: "读书笔记",
+    name: "人",
     content: `---
-title: {{title}}
-author:
-status: 在读
-rating:
-tags: [读书]
+type: 人
+组织:
+职位:
+电话:
+邮箱:
+tags: [人]
 ---
 
 # {{title}}
 
-## 摘录
+## 基本情况
 
-> {{cursor}}
+{{cursor}}
 
-## 想法
+## 往来记录
+
+> 提到这个人的会议、邮件、手帐和其他页面会自动列在下面（在那些页面里写 [[{{title}}]] 就行）。
+
+\`\`\`pages
+links: this
+sort: date desc
+view: timeline
+limit: 30
+\`\`\`
+`,
+  },
+  {
+    name: "组织",
+    content: `---
+type: 组织
+关系: 客户
+行业:
+网站:
+tags: [组织]
+---
+
+# {{title}}
+
+> 关系写 客户 / 供应商 / 合作伙伴 / 竞争对手（可以写多个）。
+
+## 基本情况
+
+{{cursor}}
+
+## 联系人
+
+\`\`\`pages
+type: 人
+where: 组织 包含 {{title}}
+view: list
+\`\`\`
+
+## 没解决的问题
+
+- [ ]
+
+## 往来记录
+
+\`\`\`pages
+links: this
+sort: date desc
+view: timeline
+limit: 30
+\`\`\`
 `,
   },
   {
     name: "项目",
     content: `---
+type: 项目
 status: 进行中
 start: {{date}}
 due:
@@ -327,29 +445,121 @@ tags: [项目]
 
 - [ ]
 
+## 风险
+
 ## 进展记录
 
 - {{date}}：
+
+## 相关页面
+
+\`\`\`pages
+links: this
+sort: date desc
+view: timeline
+limit: 30
+\`\`\`
 `,
   },
   {
-    name: "周回顾",
+    name: "文章",
     content: `---
-week: {{date:YYYY-[W]WW}}
-tags: [周回顾]
+type: 文章
+状态: 草稿
+来源:
+tags: [文章]
 ---
 
-# {{date:YYYY年}}第 {{date:W}} 周回顾
+# {{title}}
 
-## 本周完成
+{{cursor}}
+`,
+  },
+  {
+    name: "读书笔记",
+    content: `---
+type: 文章
+title: {{title}}
+来源: 书
+author:
+状态: 在读
+rating:
+tags: [读书]
+---
 
-- {{cursor}}
+# {{title}}
+
+## 摘录
+
+> {{cursor}}
+
+## 想法
+`,
+  },
+  {
+    name: "回顾",
+    content: `---
+type: 回顾
+从: {{date-6}}
+到: {{date}}
+tags: [回顾]
+---
+
+# 回顾：{{date-6:M月D日}}–{{date:M月D日}}
+
+> 改上面的「从」「到」就能换成任意一段时间（一周、一个月、一个项目阶段）。打开右边的助理，点「起草这段时间的回顾」。
+
+## 完成了什么
+
+{{cursor}}
+
+## 学到什么
 
 ## 问题
 
-## 下周计划
+## 下一步
 
 - [ ]
+
+---
+
+## 这段时间的记录
+
+\`\`\`pages
+type: 手帐, 会议, 邮件
+from: this.从
+to: this.到
+sort: date asc
+view: timeline
+\`\`\`
+
+## 这段时间新写或更新的页面
+
+\`\`\`pages
+type: 文章, 项目, 人, 组织
+from: this.从
+to: this.到
+view: table
+fields: type, 状态
+\`\`\`
+`,
+  },
+  {
+    name: "视图",
+    content: `---
+type: 视图
+tags: [视图]
+---
+
+# {{title}}
+
+> 视图页的内容由下面的查询块生成。改条件：点进查询块直接改（每行一个条件，例如 type: 文章 / folder: 博客 / where: 状态 = 草稿 / days: 30 / view: 卡片）。
+
+\`\`\`pages
+type: 文章
+sort: date desc
+view: cards
+\`\`\`
 `,
   },
 ];

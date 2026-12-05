@@ -8,6 +8,8 @@
     ["[第]W[周] H点", "第49周 9点"]
   ],
   "render": [
+    {"tpl": "{{date-6}}–{{date+1:M-D}} {{date - 30:YYYY-MM-DD}}", "title": "", "text": "2026-11-29–12-6 2026-11-05", "cursor": null},
+    {"tpl": "---\ntype: 客户\n大类: 实体\n助理: 新进展追加到「往来」\n快捷指令:\n  - 汇总进展\n  - 起草邮件\ntags: [客户]\n---\n# {{title}}\n{{cursor}}", "title": "华东机械", "text": "---\ntype: 客户\ntags: [客户]\n---\n# 华东机械\n", "cursor": 35},
     {"tpl": "# {{title}}\n{{date}} {{time}}", "title": "会议", "text": "# 会议\n2026-12-05 09:07", "cursor": null},
     {"tpl": "[[{{yesterday}}]] [[{{tomorrow:M-D}}]]", "title": "", "text": "[[2026-12-04]] [[12-6]]", "cursor": null},
     {"tpl": "- [ ] {{cursor}}\n{{ date:YYYY }}", "title": "", "text": "- [ ] \n2026", "cursor": 6},

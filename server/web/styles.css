@@ -992,3 +992,25 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 }
 .conv-subject { color: var(--ink-3); flex: none; margin-right: 4px; vertical-align: -1px; }
 .subject-link { max-width: 220px; gap: 5px; color: var(--ink-2); }
+
+/* ```pages 查询块 */
+.pages-query .pq-list, .pages-query .pq-timeline { display: flex; flex-direction: column; }
+.pages-query .pq-row, .pages-query .pq-entry, .pages-query .pq-card { all: unset; box-sizing: border-box; cursor: pointer; border-radius: 6px; }
+.pages-query .pq-row { display: flex; align-items: center; gap: 8px; padding: 4px 6px; }
+.pages-query .pq-row:hover, .pages-query .pq-entry:hover, .pages-query .pq-card:hover { background: var(--accent-soft); }
+.pages-query .pq-row small { margin-left: auto; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.pages-query .tag { font-size: 11px; font-weight: 400; color: var(--ink-3); border: 1px solid var(--hairline); border-radius: 8px; padding: 0 6px; }
+.pages-query .pq-name { font-weight: 500; font-size: 14px; display: inline-flex; gap: 6px; align-items: center; }
+.pages-query .pq-excerpt { color: var(--ink-3); font-size: 12.5px; line-height: 1.5; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.pages-query .pq-day { position: relative; padding: 2px 0 8px 16px; border-left: 2px solid var(--hairline); margin-left: 4px; }
+.pages-query .pq-day::before { content: ""; position: absolute; left: -5px; top: 7px; width: 8px; height: 8px; border-radius: 50%; background: var(--accent); }
+.pages-query .pq-date { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--ink-3); margin-bottom: 2px; }
+.pages-query .pq-entry { display: flex; flex-direction: column; gap: 2px; padding: 4px 6px; }
+.pages-query .pq-cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(190px, 1fr)); gap: 8px; }
+.pages-query .pq-card { display: flex; flex-direction: column; gap: 4px; padding: 10px 12px; border: 1px solid var(--hairline); }
+.pages-query .pq-card small { font-size: 12px; color: var(--ink-3); display: flex; gap: 6px; align-items: center; margin-top: auto; }
+.pages-query .pq-table-wrap { overflow-x: auto; }
+.pages-query .pq-table { border-collapse: collapse; width: 100%; font-size: 13px; }
+.pages-query .pq-table th, .pages-query .pq-table td { text-align: left; padding: 4px 8px; border-bottom: 1px solid var(--hairline); white-space: nowrap; }
+.pages-query .pq-table th { color: var(--ink-3); font-weight: 500; }
+.agent-type { font-size: 12px; color: var(--accent); border: 1px solid var(--hairline); border-radius: 10px; padding: 1px 8px; }
