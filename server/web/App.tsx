@@ -7,6 +7,7 @@ import { Sidebar } from "./ui/Sidebar";
 import { ChatPage } from "./ui/Chat";
 import { MemoryPage } from "./ui/Memory";
 import { TasksPage } from "./ui/Tasks";
+import { CalendarPage } from "./ui/Calendar";
 import { StatsPage } from "./ui/Stats";
 import { SettingsPage } from "./ui/Settings";
 import { TranslatePage } from "./ui/Translate";
@@ -116,6 +117,7 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
           <Route path="/notes/:id?">{(p) => <Suspense fallback={null}><NotesPage id={p.id?.toUpperCase()} menu={menu} /></Suspense>}</Route>
           <Route path="/translate"><TranslatePage menu={menu} /></Route>
           <Route path="/memory"><MemoryPage menu={menu} /></Route>
+          <Route path="/calendar"><CalendarPage menu={menu} /></Route>
           <Route path="/tasks"><TasksPage menu={menu} /></Route>
           <Route path="/stats"><StatsPage menu={menu} /></Route>
           <Route path="/settings"><SettingsPage menu={menu} onLogout={onLogout} /></Route>

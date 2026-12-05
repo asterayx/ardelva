@@ -209,7 +209,8 @@ export class CalendarService {
     const preset = b.preset === "icloud" || b.preset === "feishu" ? b.preset : "other";
     const url = (preset === "icloud" ? "https://caldav.icloud.com/" : String(b.url ?? "").trim());
     const username = String(b.username ?? "").trim(), password = String(b.password ?? "");
-    if (!/^https:\/\//i.test(url)) throw new CalendarError("请填写以 https:// 开头的 CalDAV 服务器地址");
+    // 只接受 https（密码用 Basic 认证发出去）；本机调试的 http://localhost 例外
+    if (!/^https:\/\//i.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//i.test(url)) throw new CalendarError("请填写以 https:// 开头的 CalDAV 服务器地址");
     if (!username || !password) throw new CalendarError("请填写用户名和密码");
     const client = new CalDAVClient({ username, password }, this.d.fetcher);
     let home: string, emails: string[], cals: Awaited<ReturnType<CalDAVClient["calendars"]>>;
