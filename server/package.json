@@ -54,5 +54,8 @@
     "unpdf": "^2.2.3",
     "wouter": "^3.13.0",
     "zustand": "^5.1.0"
+  },
+  "overrides": {
+    "katex": "$katex"
   }
 }

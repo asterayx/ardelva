@@ -24,7 +24,8 @@ function reloadForNewVersion(): boolean {
   return true;
 }
 window.addEventListener("vite:preloadError", (e) => { if (reloadForNewVersion()) e.preventDefault(); });
-const NotesPage = lazy(() => import("./ui/Notes").then((m) => ({ default: m.NotesPage })).catch((e) => {
+const loadNotes = () => import("./ui/Notes");
+const NotesPage = lazy(() => loadNotes().then((m) => ({ default: m.NotesPage })).catch((e) => {
   if (reloadForNewVersion()) return new Promise<never>(() => undefined); // 等刷新
   throw e;
 }));
@@ -55,6 +56,15 @@ export function App() {
     unauthorized.addEventListener("401", off);
     return () => unauthorized.removeEventListener("401", off);
   }, []);
+
+  // 登录后空闲时先把笔记页的代码下载好（省流量模式不下），点「笔记」时直接显示
+  useEffect(() => {
+    if (state !== "in" || (navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return;
+    const run = () => void loadNotes().catch(() => undefined);
+    const ric = (window as { requestIdleCallback?: (f: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
+    const t = ric ? ric(run, { timeout: 8000 }) : window.setTimeout(run, 3000);
+    return () => { if (ric) (window as unknown as { cancelIdleCallback: (n: number) => void }).cancelIdleCallback(t); else clearTimeout(t); };
+  }, [state]);
 
   useEffect(() => {
     if (state !== "in") return;
