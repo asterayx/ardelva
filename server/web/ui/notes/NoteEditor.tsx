@@ -5,6 +5,7 @@ import { ChangeSet, EditorState, Prec, StateEffect, StateField, type Extension }
 import { Decoration, EditorView, keymap, placeholder, drawSelection, highlightActiveLine } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { languages } from "@codemirror/language-data";
 import { syntaxHighlighting, HighlightStyle, indentUnit } from "@codemirror/language";
 import { autocompletion, closeBrackets, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { search, searchKeymap } from "@codemirror/search";
@@ -287,7 +288,8 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
         flashField,
         history(), drawSelection(), highlightActiveLine(), indentUnit.of("  "),
         EditorView.lineWrapping,
-        markdown({ base: markdownLanguage, addKeymap: true }),
+        // 代码块按语言高亮（语言包用到时才加载）
+        markdown({ base: markdownLanguage, addKeymap: true, codeLanguages: languages }),
         syntaxHighlighting(highlight),
         closeBrackets(),
         autocompletion({ override: [completeSub, complete], icons: false }),
@@ -296,6 +298,7 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
         livePreview({
           openLink: (target) => cb.current.onOpen(target),
           exists: (target) => !!resolveLink(target, mdPaths(), note.path) || !!fileByTarget(target),
+          host: () => useNotes.getState().notes[note.id] ?? note,
           imageURL: (target) => {
             const f = fileByTarget(target.replace(/^\.\//, ""));
             return f ? cachedRaw(f) : null;

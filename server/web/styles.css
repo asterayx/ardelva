@@ -616,3 +616,39 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .note-editor .cm-frontmatter { font-family: var(--mono); font-size: 0.78em; line-height: 1.7; color: var(--ink-3); background: var(--panel); padding: 0 12px !important; }
 .note-editor .cm-fm-edge { color: var(--hairline-strong); }
 @media (max-width: 820px) { .hide-mobile { display: none !important; } }
+
+/* 笔记编辑器：提示框、高亮、公式、脚注、注释、嵌入、Mermaid */
+.note-editor .cm-callout { --c: 59, 130, 246; background: rgba(var(--c), .07); border-left: 3px solid rgba(var(--c), .7); padding-left: 12px !important; padding-right: 10px !important; }
+.note-editor .cm-callout-first { border-top-right-radius: 6px; padding-top: 4px !important; }
+.note-editor .cm-callout-last { border-bottom-right-radius: 6px; padding-bottom: 4px !important; margin-bottom: 4px; }
+.note-editor .cm-callout-first.cm-callout-folded { border-bottom-right-radius: 6px; padding-bottom: 4px !important; }
+.note-editor .cm-callout-blue { --c: 59, 130, 246; } .note-editor .cm-callout-teal { --c: 20, 160, 160; } .note-editor .cm-callout-cyan { --c: 8, 145, 178; }
+.note-editor .cm-callout-green { --c: 22, 163, 74; } .note-editor .cm-callout-yellow { --c: 202, 138, 4; } .note-editor .cm-callout-orange { --c: 234, 108, 0; }
+.note-editor .cm-callout-red { --c: 220, 38, 38; } .note-editor .cm-callout-purple { --c: 147, 51, 234; } .note-editor .cm-callout-gray { --c: 120, 113, 108; }
+.note-editor .cm-callout-title-w, .note-editor .cm-callout-title { font-weight: 600; color: rgb(var(--c)); }
+.note-editor .cm-callout-icon { display: inline-block; width: 1.3em; }
+.note-editor .cm-callout-fold { border: 0; background: none; color: rgb(var(--c)); cursor: pointer; padding: 0 4px 0 0; font: inherit; }
+.note-editor .cm-hl { background: rgba(255, 214, 0, .38); border-radius: 2px; }
+.note-editor .cm-math { cursor: text; }
+.note-editor .cm-math-src, .note-editor .cm-footnote-src { color: var(--ink-2); font-family: var(--mono); font-size: .9em; }
+.note-editor .cm-math-block { text-align: center; padding: 6px 0; overflow-x: auto; cursor: text; }
+.note-editor .cm-footnote { color: var(--accent); font-size: .72em; margin: 0 1px; cursor: help; }
+.note-editor .cm-footnote.missing { color: var(--ink-3); }
+.note-editor .cm-footnote-def { font-size: .9em; color: var(--ink-2); }
+.note-editor .cm-footnote-label { color: var(--accent); }
+.note-editor .cm-comment { color: var(--ink-3); font-style: italic; }
+.note-editor .cm-comment-block { color: var(--ink-3); font-size: 12.5px; padding: 2px 0; cursor: text; }
+.note-editor .cm-mermaid { padding: 8px 0; text-align: center; overflow-x: auto; color: var(--ink-3); font-size: 13px; cursor: text; }
+.note-editor .cm-mermaid svg { max-width: 100%; height: auto; }
+.note-editor .cm-mermaid.error { color: #c0392b; text-align: left; font-family: var(--mono); font-size: 12px; }
+.note-editor .cm-embed { border: 1px solid var(--hairline); border-left: 3px solid var(--accent); border-radius: 8px; margin: 6px 0; background: rgba(127, 120, 105, .04); }
+.note-editor .cm-embed-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 6px 12px; border-bottom: 1px solid var(--hairline); font-size: 13px; }
+.note-editor .cm-embed-head a { color: var(--accent); cursor: pointer; font-weight: 550; }
+.note-editor .cm-embed-edit { border: 0; background: none; color: var(--ink-3); font: inherit; font-size: 12px; cursor: pointer; }
+.note-editor .cm-embed-body { padding: 4px 14px 8px; font-size: .95em; max-height: 520px; overflow-y: auto; cursor: default; }
+.note-editor .cm-embed-body.missing { color: var(--ink-3); padding: 8px 14px; }
+.note-editor .cm-embed-body .md > :first-child { margin-top: 6px; }
+.cm-table-w mark, .md mark { background: rgba(255, 214, 0, .38); color: inherit; }
+.note-editor .embed-md h1, .note-editor .embed-md h2, .note-editor .embed-md h3, .note-editor .embed-md h4 { margin: .7em 0 .3em; }
+.note-editor .embed-md h1 { font-size: 1.35em; } .note-editor .embed-md h2 { font-size: 1.2em; } .note-editor .embed-md h3 { font-size: 1.08em; }
+.note-editor .embed-md p { margin: .4em 0; }
