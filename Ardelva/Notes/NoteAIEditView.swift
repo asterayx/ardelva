@@ -17,11 +17,12 @@ struct AIEditSheet: View {
     @State private var task: Task<Void, Never>?
     @State private var chars = 0
     @FocusState private var focused: Bool
+    @AppStorage("notes.aiEditView") private var mode = "render"
 
     enum Phase {
         case input
         case running
-        case result(NoteAIEdit.Result, [LineDiff.Chunk])
+        case result(NoteAIEdit.Result)
         case error(String)
     }
 
@@ -45,8 +46,8 @@ struct AIEditSheet: View {
                         Button("停止") { task?.cancel(); phase = .input }
                     }
                     Spacer()
-                case .result(let r, let chunks):
-                    resultView(r, chunks)
+                case .result(let r):
+                    resultView(r)
                 }
             }
             .padding(16)
@@ -56,7 +57,7 @@ struct AIEditSheet: View {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("取消") { task?.cancel(); dismiss() }
                 }
-                if case .result(let r, _) = phase {
+                if case .result(let r) = phase {
                     ToolbarItem(placement: .confirmationAction) {
                         Button("接受") { onAccept(r.content); dismiss() }.bold()
                     }
@@ -107,11 +108,80 @@ struct AIEditSheet: View {
         }
     }
 
-    private func resultView(_ r: NoteAIEdit.Result, _ chunks: [LineDiff.Chunk]) -> some View {
+    private func resultView(_ r: NoteAIEdit.Result) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             if !r.summary.isEmpty {
                 Text(r.summary).font(.subheadline).foregroundStyle(Theme.secondaryInk)
             }
+            Picker("显示", selection: $mode) {
+                Text("效果").tag("render")
+                Text("源码").tag("source")
+            }
+            .pickerStyle(.segmented)
+            if mode == "render" {
+                renderedDiff(LineDiff.blocks(content, r.content))
+            } else {
+                sourceDiff(LineDiff.compact(content, r.content))
+            }
+            if !r.failed.isEmpty {
+                Text("有 \(r.failed.count) 处修改没对上原文，已跳过：\(r.failed.joined(separator: "、"))")
+                    .font(.footnote).foregroundStyle(.red)
+            }
+            HStack {
+                Button("调整指令", systemImage: "arrow.counterclockwise") { phase = .input; focused = true }
+                Spacer()
+                Button("放弃", role: .cancel) { dismiss() }
+                Button("接受") { onAccept(r.content); dismiss() }
+                    .buttonStyle(.borderedProminent)
+            }
+        }
+    }
+
+    /// 渲染后的样子：改动的块左边画色条（绿 = 新，红 = 删掉），没变的块淡一些
+    private func renderedDiff(_ chunks: [LineDiff.Chunk]) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(chunks) { c in
+                    switch c {
+                    case .skip(_, let n):
+                        Text("⋯ \(n) 段没变").font(.caption).foregroundStyle(Theme.tertiaryInk).padding(.horizontal, 10)
+                    case .line(let l):
+                        HStack(spacing: 0) {
+                            Rectangle()
+                                .fill(l.kind == .add ? Color.green : l.kind == .del ? Color.red : Color.clear)
+                                .frame(width: 3)
+                            MarkdownView(Self.renderable(l.text))
+                                .strikethrough(l.kind == .del, color: .red.opacity(0.5))
+                                .padding(.horizontal, 10).padding(.vertical, 6)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .background(l.kind == .add ? Color.green.opacity(0.08) : l.kind == .del ? Color.red.opacity(0.06) : Color.clear,
+                                    in: RoundedRectangle(cornerRadius: 6))
+                        .opacity(l.kind == .same ? 0.55 : l.kind == .del ? 0.75 : 1)
+                        .overlay(alignment: .topTrailing) {
+                            if l.kind != .same {
+                                Text(l.kind == .add ? "新" : "删").font(.caption2).foregroundStyle(Theme.tertiaryInk).padding(4)
+                            }
+                        }
+                    }
+                }
+            }
+            .padding(6)
+        }
+        .background(Color(.systemBackground), in: RoundedRectangle(cornerRadius: 10))
+        .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.hairline))
+    }
+
+    /// 预览用：开头的属性显示成代码块，其余和阅读模式一样（公式表格算出结果、双链显示成文字）
+    static func renderable(_ block: String) -> String {
+        if block.hasPrefix("---\n") && block.hasSuffix("\n---") {
+            return "```yaml\n" + String(block.dropFirst(4).dropLast(4)) + "\n```"
+        }
+        return NoteDetailView.readable(block)
+    }
+
+    private func sourceDiff(_ chunks: [LineDiff.Chunk]) -> some View {
+        Group {
             ScrollView {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(chunks) { c in
@@ -139,17 +209,6 @@ struct AIEditSheet: View {
                 .textSelection(.enabled)
             }
             .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: 10))
-            if !r.failed.isEmpty {
-                Text("有 \(r.failed.count) 处修改没对上原文，已跳过：\(r.failed.joined(separator: "、"))")
-                    .font(.footnote).foregroundStyle(.red)
-            }
-            HStack {
-                Button("调整指令", systemImage: "arrow.counterclockwise") { phase = .input; focused = true }
-                Spacer()
-                Button("放弃", role: .cancel) { dismiss() }
-                Button("接受") { onAccept(r.content); dismiss() }
-                    .buttonStyle(.borderedProminent)
-            }
         }
     }
 
@@ -172,7 +231,7 @@ struct AIEditSheet: View {
                 if r.content == content {
                     phase = .error(r.summary.isEmpty ? "没有改动" : "没有改动：\(r.summary)")
                 } else {
-                    phase = .result(r, LineDiff.compact(content, r.content))
+                    phase = .result(r)
                 }
             } catch {
                 guard !Task.isCancelled else { return }

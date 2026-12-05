@@ -46,3 +46,54 @@ export function compactDiff(lines: DiffLine[], context = 2): DiffChunk[] {
   if (skipped) out.push({ kind: "skip", count: skipped });
   return out;
 }
+
+/// 按 Markdown 块（空行分隔；代码块、开头的属性整块）切开，给「效果」预览用
+export function mdBlocks(text: string): string[] {
+  const lines = text.split("\n");
+  const out: string[] = [];
+  let cur: string[] = [];
+  let fence: string | null = null;
+  const flush = () => { if (cur.length) out.push(cur.join("\n")); cur = []; };
+  let i = 0;
+  if (lines[0] === "---") {
+    const end = lines.indexOf("---", 1);
+    if (end > 0) { out.push(lines.slice(0, end + 1).join("\n")); i = end + 1; }
+  }
+  for (; i < lines.length; i++) {
+    const l = lines[i];
+    const f = /^\s*(```+|~~~+)/.exec(l)?.[1];
+    if (fence) { cur.push(l); if (f && f[0] === fence[0] && f.length >= fence.length) { fence = null; flush(); } continue; }
+    if (f) { flush(); fence = f; cur.push(l); continue; }
+    if (!l.trim()) { flush(); continue; }
+    cur.push(l);
+  }
+  flush();
+  return out;
+}
+
+/// 按块比较；改动前后各留 context 块
+export function blockDiff(a: string, b: string, context = 1): DiffChunk[] {
+  const enc = (blocks: string[]) => blocks.map((x) => x.replace(/\n/g, "\u0000")).join("\n");
+  const lines = lineDiff(enc(mdBlocks(a)), enc(mdBlocks(b))).map((l) => ({ ...l, text: l.text.replace(/\u0000/g, "\n") }));
+  return compactDiff(pairUp(lines), context);
+}
+
+/// 连续的一段改动里，删掉的块和新的块一对一交替排列（旧的紧跟着新的，方便对照）
+export function pairUp(lines: DiffLine[]): DiffLine[] {
+  const out: DiffLine[] = [];
+  let dels: DiffLine[] = [], adds: DiffLine[] = [];
+  const flush = () => {
+    for (let i = 0; i < Math.max(dels.length, adds.length); i++) {
+      if (dels[i]) out.push(dels[i]);
+      if (adds[i]) out.push(adds[i]);
+    }
+    dels = []; adds = [];
+  };
+  for (const l of lines) {
+    if (l.kind === "del") dels.push(l);
+    else if (l.kind === "add") adds.push(l);
+    else { flush(); out.push(l); }
+  }
+  flush();
+  return out;
+}

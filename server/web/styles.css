@@ -724,3 +724,16 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .ai-diff-line.del span { color: var(--danger); }
 .ai-diff-skip { color: var(--ink-3); font-family: var(--sans); font-size: 12px; padding: 2px 10px; }
 .format-bar .ai-btn { color: var(--accent); }
+.ai-edit-bar { display: flex; align-items: center; gap: 8px; }
+.ai-edit-bar .ai-edit-summary { flex: 1; }
+.ai-edit-bar .seg button { padding: 3px 10px; font-size: 12.5px; }
+.ai-render { font-family: var(--reading); font-size: 14.5px; padding: 6px; background: var(--bg); }
+.ai-block { position: relative; padding: 4px 10px 4px 12px; border-radius: 6px; border-left: 3px solid transparent; }
+.ai-block + .ai-block { margin-top: 4px; }
+.ai-block .md > :first-child { margin-top: 0; }
+.ai-block .md > :last-child { margin-bottom: 0; }
+.ai-block.add { background: rgba(47, 125, 79, 0.08); border-left-color: var(--ok); }
+.ai-block.del { background: var(--danger-soft); border-left-color: var(--danger); opacity: 0.7; }
+.ai-block.del .md { text-decoration: line-through; text-decoration-color: rgba(194, 56, 47, 0.5); }
+.ai-block.same { opacity: 0.55; }
+.ai-block-tag { position: absolute; top: 4px; right: 6px; font: 11px var(--sans); color: var(--ink-3); }

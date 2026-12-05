@@ -5,7 +5,9 @@ import { createPortal } from "react-dom";
 import type { EditorView } from "@codemirror/view";
 import { Check, Loader2, RotateCcw, Sparkles, X } from "lucide-react";
 import { API } from "../../lib/api";
-import { compactDiff, lineDiff } from "../../lib/linediff";
+import { blockDiff, compactDiff, lineDiff } from "../../lib/linediff";
+import { Markdown } from "../../markdown/Markdown";
+import { computeTablesInMarkdown } from "../../../src/notes/formula";
 import { errorText } from "../common";
 
 export interface AIEditRequest {
@@ -113,7 +115,10 @@ export function AIEditPanel({ req, onClose }: { req: AIEditRequest; onClose: () 
     return () => window.removeEventListener("keydown", k, true);
   });
 
-  const diff = useMemo(() => phase.k === "result" ? compactDiff(lineDiff(snap.content, phase.content)) : [], [phase, snap.content]);
+  const [mode, setMode] = useState<"render" | "source">(() => localStorage.getItem("ardelva.aiEditView") === "source" ? "source" : "render");
+  const switchView = (v: "render" | "source") => { setMode(v); localStorage.setItem("ardelva.aiEditView", v); };
+  const diff = useMemo(() => phase.k !== "result" ? []
+    : mode === "source" ? compactDiff(lineDiff(snap.content, phase.content)) : blockDiff(snap.content, phase.content), [phase, snap.content, mode]);
   const chips = selected ? SEL_CHIPS : CURSOR_CHIPS;
 
   return createPortal(
@@ -146,12 +151,29 @@ export function AIEditPanel({ req, onClose }: { req: AIEditRequest; onClose: () 
       )}
       {phase.k === "result" && (
         <>
-          {phase.summary && <div className="ai-edit-summary">{phase.summary}</div>}
-          <div className="ai-diff">
-            {diff.map((d, i) => d.kind === "skip"
-              ? <div key={i} className="ai-diff-skip">⋯ {d.count} 行没变</div>
-              : <div key={i} className={`ai-diff-line ${d.kind}`}><span>{d.kind === "add" ? "+" : d.kind === "del" ? "−" : " "}</span>{d.text || " "}</div>)}
+          <div className="ai-edit-bar">
+            <span className="ai-edit-summary">{phase.summary}</span>
+            <div className="seg">
+              <button className={mode === "render" ? "on" : ""} onClick={() => switchView("render")}>效果</button>
+              <button className={mode === "source" ? "on" : ""} onClick={() => switchView("source")}>源码</button>
+            </div>
           </div>
+          {mode === "render" ? (
+            <div className="ai-diff ai-render">
+              {diff.map((d, i) => d.kind === "skip"
+                ? <div key={i} className="ai-diff-skip">⋯ {d.count} 段没变</div>
+                : <div key={i} className={`ai-block ${d.kind}`}>
+                    {d.kind !== "same" && <span className="ai-block-tag">{d.kind === "add" ? "新" : "删"}</span>}
+                    <Markdown text={renderable(d.text)} />
+                  </div>)}
+            </div>
+          ) : (
+            <div className="ai-diff">
+              {diff.map((d, i) => d.kind === "skip"
+                ? <div key={i} className="ai-diff-skip">⋯ {d.count} 行没变</div>
+                : <div key={i} className={`ai-diff-line ${d.kind}`}><span>{d.kind === "add" ? "+" : d.kind === "del" ? "−" : " "}</span>{d.text || " "}</div>)}
+            </div>
+          )}
           {phase.failed.length > 0 && <div className="ai-edit-error">有 {phase.failed.length} 处修改没对上原文，已跳过：{phase.failed.join("、")}</div>}
           <div className="ai-edit-chips">
             <button className="btn ghost sm" onClick={() => setPhase({ k: "input" })}><RotateCcw size={13} />调整指令</button>
@@ -164,4 +186,12 @@ export function AIEditPanel({ req, onClose }: { req: AIEditRequest; onClose: () 
     </div>,
     document.body,
   );
+}
+
+/// 预览用：公式表格算出结果，[[双链]] 显示成文字，开头的属性显示成代码块
+function renderable(block: string): string {
+  if (/^---\n[\s\S]*\n---$/.test(block)) return "```yaml\n" + block.slice(4, -4) + "\n```";
+  return computeTablesInMarkdown(block)
+    .replace(/!?\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2")
+    .replace(/!?\[\[([^\]]+)\]\]/g, "$1");
 }
