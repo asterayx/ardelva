@@ -185,9 +185,24 @@ export interface ChatMessage {
   /// 仅服务端使用：发送时附在这条用户消息前面的动态上下文（当时的时间、召回的记忆）。
   /// 固定保存在消息里，之后每次请求原样发送，保证请求前缀不变、模型服务的前缀缓存能命中
   contextBlock?: string | null;
+  /// 用户消息：在哪个页面发出的（Agent 侧栏自动带上的当前内容和输出位置），服务端据此附上内容
+  context?: MessageContext | null;
 }
 
-export interface Conversation { id: string; title: string; createdAt: number; updatedAt: number }
+/// 对话关联的对象（在笔记的 Agent 侧栏里开始的对话）
+export interface ConversationSubject { kind: "note"; id: string; path: string }
+
+/// Agent 侧栏随消息带上的上下文
+export interface MessageContext {
+  /// 当前打开的笔记（服务端读最新内容附上，列出它引用的附件）
+  note?: { id: string; path: string } | null;
+  /// 用户选中的文字
+  selection?: string | null;
+  /// 结果放哪：answer = 只回答；note = 写进当前笔记；new_note = 存成新笔记
+  output?: "answer" | "note" | "new_note" | null;
+}
+
+export interface Conversation { id: string; title: string; createdAt: number; updatedAt: number; subject?: ConversationSubject | null }
 
 export const newMessage = (role: Role, init: Partial<ChatMessage> = {}): ChatMessage => ({
   id: crypto.randomUUID().toUpperCase(),

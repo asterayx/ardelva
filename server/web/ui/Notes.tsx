@@ -19,12 +19,14 @@ import { useStore } from "../lib/store";
 import type { TaskItem } from "../lib/todo";
 import { CommandPalette, QuickSwitcher, touchRecent, type Command } from "./notes/Palette";
 import { Outline, type OutlineItem } from "./notes/Outline";
+import { AgentPanel } from "./AgentPanel";
 import {
   NoteSettingsModal, TagsPanel, TemplatePicker, insertFromTemplate, notesWithTag, renderFromTemplate, setPendingCursor, setPendingLine,
   templatesIn, todayPath, useNoteSettings,
 } from "./notes/Templates";
 
 const OUTLINE_KEY = "ardelva.notes.outline";
+const AGENT_KEY = "ardelva.notes.agent";
 
 const OPEN_KEY = "ardelva.notes.open";
 
@@ -98,13 +100,36 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     setShowOutline((v) => { localStorage.setItem(OUTLINE_KEY, v ? "0" : "1"); return !v; });
   };
 
-  // ⌘O 快速切换，⌘P 命令面板
+  // 右侧的助理侧栏（记住开关）；选中的文字跟着编辑器的选区走
+  const [agentOpen, setAgentOpen] = useState(() => localStorage.getItem(AGENT_KEY) === "1");
+  const toggleAgent = () => setAgentOpen((v) => { localStorage.setItem(AGENT_KEY, v ? "0" : "1"); return !v; });
+  const [selection, setSelection] = useState("");
+  useEffect(() => {
+    if (!agentOpen) return;
+    let t = 0;
+    const read = () => {
+      clearTimeout(t);
+      t = window.setTimeout(() => {
+        const v = editor.current?.view;
+        if (!v || !v.dom.contains(document.activeElement)) return; // 焦点到了侧栏：保持刚才的选区
+        const r = v.state.selection.main;
+        setSelection(r.empty ? "" : v.state.sliceDoc(r.from, r.to));
+      }, 120);
+    };
+    document.addEventListener("selectionchange", read);
+    document.addEventListener("keyup", read);
+    return () => { clearTimeout(t); document.removeEventListener("selectionchange", read); document.removeEventListener("keyup", read); };
+  }, [agentOpen]);
+  useEffect(() => setSelection(""), [id]);
+
+  // ⌘O 快速切换，⌘P 命令面板，⌘L 助理
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return;
       const k = e.key.toLowerCase();
       if (k === "o") { e.preventDefault(); setPalette("switch"); }
       else if (k === "p") { e.preventDefault(); setPalette("command"); }
+      else if (k === "l") { e.preventDefault(); toggleAgent(); }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
@@ -277,6 +302,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       if (note.kind === "md") {
         list.push(
           { id: "outline", label: "显示 / 隐藏大纲", icon: <ListTree size={15} />, run: toggleOutline },
+          { id: "agent", label: "打开 / 关闭助理侧栏（问这篇、改这篇、存成新笔记）", hint: "⌘L", icon: <Sparkles size={15} />, run: toggleAgent },
           { id: "ai", label: "AI 编辑（改选中的文字，或在光标处添加）", hint: "⌘J", icon: <Sparkles size={15} />, run: () => setTimeout(() => openAI(), 0) },
           { id: "due", label: "设置到期日（光标所在的待办）", icon: <CalendarClock size={15} />, run: () => setTimeout(() => { const b = document.querySelector<HTMLElement>(".format-bar .due-btn"); if (b) editor.current?.setDue(b); }, 0) },
           ...(!meetingOfNote(meetings, note.id) ? [{ id: "meeting", label: "开始会议记录（录音、转写、整理笔记）", icon: <NotebookPen size={15} />, run: () => void act(() => MeetingsAPI.open({ noteId: note.id })) }] : []),
@@ -371,13 +397,14 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       <TopBar menu={menu} title={note ? <span className="notes-crumb">{parentDir(note.path) && <span>{parentDir(note.path)} / </span>}{baseName(note.path)}</span> : "笔记"} bordered>
         {note && <SaveBadge state={saveState} />}
         {note?.kind === "md" && <button className="icon-btn" title="大纲" aria-label="大纲" onClick={toggleOutline}><ListTree size={16} /></button>}
+        {note?.kind === "md" && <button className={`btn sm agent-toggle ${agentOpen ? "on" : ""}`} title="助理（⌘L）" aria-pressed={agentOpen} onClick={toggleAgent}><Sparkles size={14} />助理</button>}
         <button className="icon-btn hide-mobile" title="命令（⌘P）" aria-label="命令" onClick={() => setPalette("command")}><CommandIcon size={15} /></button>
         {note && <NoteMenu note={note}
           onRename={() => setDialog({ kind: "rename", target: note, value: baseName(note.path) })}
           onHistory={() => setHistory(note)}
           onDelete={() => remove(note)} />}
       </TopBar>
-      <div className={`notes ${note ? "has-note" : ""} ${note?.kind === "md" && showOutline ? "with-outline" : ""}`}>
+      <div className={`notes ${note ? "has-note" : ""} ${note?.kind === "md" && showOutline ? "with-outline" : ""} ${note?.kind === "md" && agentOpen ? "with-agent" : ""}`}>
         {side}
         <div className="notes-main">
           {error && <div className="notes-error">{error}<button className="icon-btn sm" onClick={() => setError(null)}><X size={14} /></button></div>}
@@ -399,7 +426,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
                   <Backlinks note={note} onOpen={open} />
                 </div>
               </div>
-              {showOutline && <aside className="notes-outline"><Outline items={outline.items} active={outline.active} onJump={(p) => editor.current?.jumpTo(p)} /></aside>}
+              {showOutline && !agentOpen && <aside className="notes-outline"><Outline items={outline.items} active={outline.active} onJump={(p) => editor.current?.jumpTo(p)} /></aside>}
               </div>
               {outlinePop && (
                 <Modal title="大纲" onClose={() => setOutlinePop(false)}>
@@ -415,6 +442,11 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             <div className="welcome notes-welcome"><div><FileText size={30} strokeWidth={1.4} /><h2>选一篇笔记，或者新建一篇</h2><p>支持 [[双链]]、#标签、勾选清单、图片；在网页和 iOS 上都能编辑，自动同步。</p></div></div>
           )}
         </div>
+        {note?.kind === "md" && agentOpen && (
+          <AgentPanel subject={{ kind: "note", id: note.id, path: note.path, title: baseName(note.path) }} selection={selection}
+            onClose={toggleAgent} onInsert={(t) => editor.current?.insert(t)}
+            examples={["总结这篇的要点", "这篇还缺什么？列出要补充的问题", "根据这篇起草一封回复邮件"]} />
+        )}
       </div>
       {dialog && (
         <Modal title={dialog.kind === "new" ? "新建笔记" : dialog.kind === "folder" ? "新建文件夹" : "重命名"} onClose={() => setDialog(null)} actions={<>

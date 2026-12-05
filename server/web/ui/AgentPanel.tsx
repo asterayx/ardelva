@@ -1,0 +1,160 @@
+// Agent 侧栏：每个页面都可以带的同一个助理输入框。自动带上「当前在看的内容」（现在是笔记和选中的文字），
+// 可以选结果放哪（只回答 / 写进这篇 / 新建笔记）；在这里开始的对话关联到这篇笔记，下次打开接着聊。
+import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { Link } from "wouter";
+import { FileText, History, Plus, Sparkles, TextSelect, X } from "lucide-react";
+import { API, type Attachment, type ChatMessage } from "../lib/api";
+import type { MessageContext } from "../../src/protocol";
+import { useStore } from "../lib/store";
+import { Composer, MessageList, selectionLabel, sendChat } from "./Chat";
+import { Lightbox } from "./common";
+
+export type AgentOutput = NonNullable<MessageContext["output"]>;
+
+export interface AgentSubject {
+  kind: "note";
+  id: string;
+  path: string;
+  /// 显示用的名字
+  title: string;
+}
+
+const OUTPUTS: { v: AgentOutput; label: string; hint: string }[] = [
+  { v: "answer", label: "回答", hint: "只在这里回答，不改笔记" },
+  { v: "note", label: "写进这篇", hint: "让助理直接修改这篇笔记（每次修改前会请你确认）" },
+  { v: "new_note", label: "新建笔记", hint: "结果存成一篇新笔记，注明来源" },
+];
+
+const LAST_KEY = "ardelva.agentConv";
+const lastConv = (subjectId: string): string | undefined => {
+  try { return (JSON.parse(localStorage.getItem(LAST_KEY) ?? "{}") as Record<string, string>)[subjectId]; } catch { return undefined; }
+};
+const rememberConv = (subjectId: string, convId: string | undefined) => {
+  let m: Record<string, string> = {};
+  try { m = JSON.parse(localStorage.getItem(LAST_KEY) ?? "{}"); } catch { /* 坏数据 */ }
+  if (convId) m[subjectId] = convId; else delete m[subjectId];
+  // 只留最近 200 篇
+  const keys = Object.keys(m);
+  for (const k of keys.slice(0, Math.max(0, keys.length - 200))) delete m[k];
+  localStorage.setItem(LAST_KEY, JSON.stringify(m));
+};
+
+const EMPTY: ChatMessage[] = [];
+
+export function AgentPanel({ subject, selection, onClose, onInsert, examples }: {
+  subject: AgentSubject;
+  /// 编辑器里当前选中的文字（没有为空）
+  selection: string;
+  onClose: () => void;
+  /// 把回答插到笔记光标处
+  onInsert?: (text: string) => void;
+  examples?: string[];
+}) {
+  const conversations = useStore((s) => s.conversations);
+  const related = useMemo(() => conversations.filter((c) => c.subject?.id === subject.id), [conversations, subject.id]);
+  const [convId, setConvId] = useState<string | undefined>(() => pickConv(subject.id, related));
+  const [showList, setShowList] = useState(false);
+  const [withNote, setWithNote] = useState(true);
+  const [withSel, setWithSel] = useState(true);
+  const [output, setOutput] = useState<AgentOutput>("answer");
+  const [lightbox, setLightbox] = useState<string | null>(null);
+  const messages = useStore((s) => (convId ? s.messages[convId] : undefined));
+  const run = useStore((s) => (convId ? s.runs[convId] ?? null : null));
+
+  // 换了一篇笔记：接着这篇上次的对话
+  useEffect(() => {
+    setConvId(pickConv(subject.id, useStore.getState().conversations.filter((c) => c.subject?.id === subject.id)));
+    setShowList(false);
+    setWithNote(true);
+    setOutput("answer");
+  }, [subject.id]);
+  // 选中的文字变了：默认带上
+  useEffect(() => { setWithSel(true); }, [selection]);
+  useEffect(() => {
+    if (!convId || useStore.getState().messages[convId]) return;
+    useStore.getState().loadConversation(convId).catch(() => { rememberConv(subject.id, undefined); setConvId(undefined); });
+  }, [convId, subject.id]);
+
+  const sel = withSel ? selection.trim() : "";
+  const send = async (text: string, attachments: Attachment[], effort: ChatMessage["effort"]) => {
+    const context: MessageContext = {
+      note: withNote ? { id: subject.id, path: subject.path } : null,
+      selection: sel ? sel.slice(0, 8000) : null,
+      output: withNote ? output : output === "new_note" ? "new_note" : "answer",
+    };
+    const id = await sendChat({
+      id: convId, text, attachments, effort, context,
+      subject: { kind: "note", id: subject.id, path: subject.path },
+      onCreated: (newId) => { setConvId(newId); rememberConv(subject.id, newId); },
+    });
+    rememberConv(subject.id, id);
+  };
+
+  const newChat = () => { setConvId(undefined); rememberConv(subject.id, undefined); setShowList(false); };
+  const conv = related.find((c) => c.id === convId);
+
+  const chips: ReactNode = (withNote || sel) ? (
+    <div className="agent-chips">
+      {withNote && <span className="agent-chip" title={subject.path}><FileText size={13} />{subject.title}<button onClick={() => setWithNote(false)} aria-label="不带这篇笔记"><X size={11} /></button></span>}
+      {sel && <span className="agent-chip" title={sel}><TextSelect size={13} />选中的「{selectionLabel(sel, 18)}」<button onClick={() => setWithSel(false)} aria-label="不带选中的文字"><X size={11} /></button></span>}
+    </div>
+  ) : (
+    <div className="agent-chips"><button className="agent-chip add" onClick={() => setWithNote(true)}><Plus size={12} />带上「{subject.title}」</button></div>
+  );
+
+  const outputPicker = (
+    <div className="agent-output" role="radiogroup" aria-label="结果放哪">
+      {OUTPUTS.filter((o) => withNote || o.v !== "note").map((o) => (
+        <button key={o.v} role="radio" aria-checked={output === o.v} className={output === o.v ? "on" : ""} title={o.hint} onClick={() => setOutput(o.v)}>{o.label}</button>
+      ))}
+    </div>
+  );
+
+  const empty = (
+    <div className="agent-empty">
+      <Sparkles size={22} strokeWidth={1.5} />
+      <p>问关于「{subject.title}」的任何事，或者让助理帮你改写、补充、整理。选中一段文字再问，就只针对那一段。</p>
+      {(examples ?? []).length > 0 && (
+        <div className="agent-examples">
+          {examples!.map((e) => <button key={e} onClick={() => void send(e, [], null)}>{e}</button>)}
+        </div>
+      )}
+    </div>
+  );
+
+  return (
+    <aside className="agent-panel">
+      <div className="agent-head">
+        <Sparkles size={15} strokeWidth={1.75} />
+        <button className="agent-title" onClick={() => setShowList((v) => !v)} title="这篇笔记的对话">
+          <span>{conv ? conv.title : "助理"}</span>
+          {related.length > 0 && <small>{related.length} 个对话<History size={12} /></small>}
+        </button>
+        {convId && <Link className="icon-btn sm" href={`/c/${convId}`} title="在对话页打开" aria-label="在对话页打开"><FileText size={14} /></Link>}
+        <button className="icon-btn sm" onClick={newChat} title="新对话" aria-label="新对话"><Plus size={15} /></button>
+        <button className="icon-btn sm" onClick={onClose} title="关闭（⌘L）" aria-label="关闭助理"><X size={15} /></button>
+      </div>
+      {showList && (
+        <div className="agent-list">
+          <button className={!convId ? "active" : ""} onClick={newChat}><Plus size={13} />新对话</button>
+          {related.map((c) => (
+            <button key={c.id} className={c.id === convId ? "active" : ""} onClick={() => { setConvId(c.id); rememberConv(subject.id, c.id); setShowList(false); }}>
+              <span>{c.title}</span><small>{new Date(c.updatedAt).toLocaleDateString()}</small>
+            </button>
+          ))}
+        </div>
+      )}
+      <MessageList id={convId} messages={messages ?? EMPTY} run={run} loading={!!convId && !messages} onImage={setLightbox} empty={empty} onInsert={onInsert} />
+      <Composer key={`${subject.id}:${convId ?? "new"}`} running={!!run} onSend={send} onStop={() => convId && void API.cancel(convId)}
+        placeholder={sel ? "针对选中的文字提问或下指令" : `问问关于这篇的…`} top={chips} bottom={outputPicker} autoFocus={false} />
+      {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
+    </aside>
+  );
+}
+
+/// 打开时接着哪个对话：上次在这篇用的（还在的话），否则最近的一个
+function pickConv(subjectId: string, related: { id: string }[]): string | undefined {
+  const last = lastConv(subjectId);
+  if (last && related.some((c) => c.id === last)) return last;
+  return related[0]?.id;
+}

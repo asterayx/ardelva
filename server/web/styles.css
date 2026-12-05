@@ -948,3 +948,47 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .enhance-diff { max-height: min(60vh, 560px); }
 .cal-meeting { display: flex; align-items: center; gap: 10px; color: var(--ink-2); font-size: 13px; }
 .cal-meeting a { color: var(--accent); }
+
+/* MARK: Agent 侧栏（每个页面都可以带的助理） */
+.agent-toggle { gap: 5px; }
+.agent-toggle.on { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+.agent-panel { width: 400px; flex: none; border-left: 1px solid var(--hairline); display: flex; flex-direction: column; min-height: 0; background: var(--panel); position: relative; }
+@media (min-width: 1500px) { .agent-panel { width: 440px; } }
+.agent-head { display: flex; align-items: center; gap: 4px; height: 44px; padding: 0 6px 0 12px; border-bottom: 1px solid var(--hairline); color: var(--accent); flex: none; }
+.agent-title { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; border: 0; background: none; font: inherit; color: var(--ink); cursor: pointer; padding: 4px 6px; border-radius: 7px; text-align: left; }
+.agent-title:hover { background: rgba(127, 120, 105, 0.09); }
+.agent-title span { font-size: 13.5px; font-weight: 550; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent-title small { display: inline-flex; align-items: center; gap: 3px; font-size: 11.5px; color: var(--ink-3); flex: none; }
+.agent-list { position: absolute; top: 44px; left: 8px; right: 8px; z-index: 25; background: var(--card); border: 1px solid var(--hairline); border-radius: 10px; box-shadow: var(--shadow); padding: 4px; max-height: 50%; overflow-y: auto; }
+.agent-list button { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; padding: 7px 10px; border-radius: 7px; font: inherit; font-size: 13px; color: var(--ink); cursor: pointer; text-align: left; }
+.agent-list button span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.agent-list button small { color: var(--ink-3); font-size: 11.5px; }
+.agent-list button:hover { background: rgba(127, 120, 105, 0.1); }
+.agent-list button.active { color: var(--accent); }
+.agent-panel .chat-inner { padding: 12px 14px 24px; gap: 16px; }
+.agent-panel .md { font-size: 14.5px; line-height: 1.68; }
+.agent-panel .bubble { font-size: 14px; }
+.agent-panel .composer-wrap { padding: 0 10px 10px; }
+.agent-panel .composer { border-radius: 14px; padding: 6px 6px 6px 10px; }
+.agent-panel .composer textarea { font-size: 14px; }
+.agent-panel .composer-foot { display: none; }
+.agent-chips { display: flex; flex-wrap: wrap; gap: 5px; padding: 2px 0 2px; }
+.agent-chip { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; height: 24px; padding: 0 4px 0 7px; border-radius: 7px; background: var(--accent-soft); color: var(--accent); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; border: 0; font-family: inherit; }
+.agent-chip button { border: 0; background: none; color: inherit; cursor: pointer; display: inline-flex; padding: 2px; border-radius: 4px; opacity: 0.7; }
+.agent-chip button:hover { opacity: 1; background: rgba(127, 120, 105, 0.15); }
+.agent-chip.add { background: none; border: 1px dashed var(--hairline-strong); color: var(--ink-3); cursor: pointer; padding: 0 7px; }
+.agent-output { display: inline-flex; border: 1px solid var(--hairline); border-radius: 8px; padding: 2px; gap: 1px; margin-left: 2px; }
+.agent-output button { border: 0; background: none; font: inherit; font-size: 12px; color: var(--ink-3); padding: 3px 7px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
+.agent-output button.on { background: var(--ink); color: var(--bg); }
+.agent-empty { padding: 36px 22px 10px; color: var(--ink-3); text-align: center; font-size: 13.5px; line-height: 1.65; }
+.agent-empty svg { color: var(--accent); }
+.agent-empty p { margin: 10px 0 16px; }
+.agent-examples { display: flex; flex-direction: column; gap: 6px; align-items: stretch; }
+.agent-examples button { border: 1px solid var(--hairline); background: var(--card); color: var(--ink-2); font: inherit; font-size: 13px; padding: 8px 12px; border-radius: 10px; cursor: pointer; text-align: left; }
+.agent-examples button:hover { border-color: var(--hairline-strong); color: var(--ink); }
+/* 窄屏：助理盖住整个页面 */
+@media (max-width: 1080px) {
+  .agent-panel { position: fixed; inset: 0 0 0 auto; width: min(440px, 100vw); z-index: 45; box-shadow: var(--shadow); }
+}
+.conv-subject { color: var(--ink-3); flex: none; margin-right: 4px; vertical-align: -1px; }
+.subject-link { max-width: 220px; gap: 5px; color: var(--ink-2); }

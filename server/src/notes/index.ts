@@ -8,7 +8,7 @@
 // - Markdown 笔记进知识库（记忆召回、search_memory 的 documents 范围），助理也能用 note_* 工具读写。
 import type { AgentToolDef } from "../tool";
 import { ToolError, argString, truncate } from "../tool";
-import type { ChatMessage, Conversation } from "../protocol";
+import type { ChatMessage, Conversation, MessageContext } from "../protocol";
 import { merge3 } from "./merge";
 import { extractSubpath, headingRename, parseSubpath, rewriteHeadingLinks } from "./structure";
 import type { NoteKind, NoteMeta, SaveResult } from "./types";
@@ -111,6 +111,50 @@ export class NotesService {
   changes(since: number): { seq: number; changes: NoteMeta[] } {
     this.scheduleIndex(); // 重启后补上没进知识库的修改
     return { seq: this.seq(), changes: this.rows("SELECT * FROM notes WHERE seq > ? ORDER BY seq", since).map((r) => this.meta(r)) };
+  }
+
+  /// Agent 侧栏发来的消息：当前笔记的最新内容（这个对话里已经给过同一版本的就不重复）、它引用的附件、选中的文字、结果放哪
+  contextFor(ctx: MessageContext, history: ChatMessage[]): string {
+    const out: string[] = [];
+    const ref = ctx.note;
+    const r = ref ? this.find({ id: ref.id }) ?? this.find({ path: ref.path }) : null;
+    const live = r && !r.deleted ? r : null;
+    if (ref && !live) out.push(`用户是在笔记「${ref.path}」旁边发的这条消息，但这篇笔记已经不存在了（可能被删除或移动）。`);
+    if (live && live.kind === "md") {
+      const mark = `〔笔记 ${live.id} 第 ${live.rev} 版〕`;
+      const seen = history.some((m) => m.contextBlock?.includes(mark));
+      out.push(`用户正在看笔记「${live.path}」，这条消息是在它旁边的助理侧栏里发的。说「这篇」「这里」「上面」时指的就是它。${mark}`);
+      if (seen) out.push("笔记内容和这个对话前面给过的一样，没有改动。");
+      else {
+        const text = live.content ?? "";
+        out.push(`<note path="${live.path}">\n${truncate(text, 24000)}\n</note>`);
+        if (text.length > 24000) out.push("（笔记太长，后面省略了；需要时用 note_read 按标题读某一节）");
+      }
+      const files = this.attachmentsOf(live);
+      if (files.length) out.push(`这篇引用的附件：${files.map((f) => `「${f.path}」（${f.size} 字节）`).join("、")}。需要附件内容时告诉用户先在对话里上传，或者说明你看不到附件内容。`);
+    } else if (live) {
+      out.push(`用户正在看附件「${live.path}」（${live.size} 字节）。`);
+    }
+    const sel = ctx.selection?.trim();
+    if (sel) out.push(`用户选中了下面这段文字，问题多半是针对它的：\n<selection>\n${truncate(sel, 8000)}\n</selection>`);
+    const where = live?.kind === "md" ? live.path : null;
+    if (ctx.output === "note" && where) out.push(`用户希望把结果写进这篇笔记：用 note_edit 改「${where}」（选中了文字时改那一段，否则放在合适的位置），不要只在回答里给出；改完用一两句话说明改了什么。`);
+    else if (ctx.output === "new_note") out.push(`用户希望把结果存成一篇新笔记：用 note_create 新建${where ? `（放在「${parentDir(where) || "根目录"}」，正文开头注明「来源：[[${baseName(where)}]]」）` : ""}，完成后告诉用户新笔记的路径；回答里只简要概括。`);
+    else if (where) out.push("默认只在侧栏里回答，不要改笔记；用户明确要求修改时再用 note_edit。");
+    return out.join("\n\n");
+  }
+
+  /// 笔记里 [[附件]] / ![[附件]] 引用的、库里确实存在的附件
+  private attachmentsOf(r: Row): Row[] {
+    const files = this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'file'");
+    if (!files.length) return [];
+    const paths = files.map((f) => f.path);
+    const seen = new Map<string, Row>();
+    for (const m of (r.content ?? "").matchAll(/!?\[\[([^\]|#^]+)/g)) {
+      const hit = resolveLink(m[1].trim(), paths, r.path);
+      if (hit && !seen.has(hit)) seen.set(hit, files.find((f) => f.path === hit)!);
+    }
+    return [...seen.values()];
   }
 
   find(ref: { id?: string | null; path?: string | null }): Row | null {

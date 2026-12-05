@@ -2,11 +2,12 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { useLocation } from "wouter";
 import {
   ArrowUp, Square, Plus, ChevronRight, ChevronDown, Info, AlarmClock, FileText, Download, X, Loader2,
-  MoreHorizontal, Pencil, Trash2, ShieldCheck, Smartphone, NotebookPen, Copy, Check,
+  MoreHorizontal, Pencil, Trash2, ShieldCheck, Smartphone, NotebookPen, Copy, Check, TextCursorInput,
 } from "lucide-react";
 import { MicButton, voiceStatus } from "./Voice";
 import { EffortPicker, effortLabel, useEffortChoice, useEffortSupported } from "./Effort";
 import { API, newID, saveBlob, type ChatMessage, type PendingCall, type RunRecord, type OutputFile, type Attachment } from "../lib/api";
+import type { ConversationSubject, MessageContext } from "../../src/protocol";
 import { useStore } from "../lib/store";
 import { sync } from "../lib/sync";
 import { toolIcon, toolSubject, toolTitle, webExecutable, runWebTool } from "../lib/tools";
@@ -33,30 +34,7 @@ export function ChatPage({ id, menu }: { id?: string; menu: ReactNode }) {
   }, [id]);
 
   const send = useCallback(async (text: string, attachments: Attachment[], effort: ChatMessage["effort"]) => {
-    const convId = id ?? newID();
-    const msg: ChatMessage = {
-      id: newID(), role: "user", text, toolCalls: [], isError: false, isNote: false, createdAt: Date.now(),
-      attachments: attachments.length ? attachments : null, effort: effort ?? null,
-    };
-    const st = useStore.getState();
-    if (!id) {
-      useStore.setState((s) => ({ messages: { ...s.messages, [convId]: [msg] } }));
-      st.upsertConversation({ id: convId, title: "新对话", createdAt: msg.createdAt, updatedAt: msg.createdAt });
-      navigate(`/c/${convId}`, { replace: true });
-    } else if (!st.runs[convId]) {
-      // 没有任务在跑：直接显示；有任务在跑时是插话，等服务端插入后再显示（先放在「等待插入」里）
-      st.upsertMessage(convId, msg);
-    } else {
-      const r = st.runs[convId]!;
-      st.setRun(convId, { ...r, queued: [...(r.queued ?? []), msg] });
-    }
-    try {
-      await API.send(convId, msg);
-    } catch (e) {
-      useStore.getState().upsertMessage(convId, {
-        ...msg, id: newID(), role: "assistant", text: `发送失败：${errorText(e)}`, isError: true, attachments: null, createdAt: Date.now(),
-      });
-    }
+    await sendChat({ id, text, attachments, effort, onCreated: (convId) => navigate(`/c/${convId}`, { replace: true }) });
   }, [id, navigate]);
 
   if (missing) {
@@ -69,6 +47,7 @@ export function ChatPage({ id, menu }: { id?: string; menu: ReactNode }) {
   return (
     <>
       <TopBar menu={menu} title={conv?.title ?? (id ? "" : "")} bordered={!!id}>
+        {conv?.subject && <a className="btn ghost sm subject-link" href={`/notes/${conv.subject.id}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${conv.subject!.id}`); }} title={`在「${conv.subject.path}」的助理侧栏里开始的对话`}><FileText size={14} />{conv.subject.path.split("/").pop()!.replace(/\.md$/i, "")}</a>}
         {id && conv && <ConversationMenu id={id} title={conv.title} />}
       </TopBar>
       <MessageList id={id} messages={messages ?? EMPTY} run={run} loading={!!id && !messages} onImage={setLightbox} />
@@ -76,6 +55,44 @@ export function ChatPage({ id, menu }: { id?: string; menu: ReactNode }) {
       {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
     </>
   );
+}
+
+/// 选中文字的简短显示：去掉列表、待办、标题标记，过长截断
+export function selectionLabel(t: string, n: number): string {
+  const s = t.replace(/^\s*(#{1,6}\s+|[-*+]\s+(\[.\]\s+)?|\d+[.)]\s+|>\s*)/gm, "").replace(/\s+/g, " ").trim();
+  return s.length > n ? s.slice(0, n) + "…" : s;
+}
+
+/// 发一条用户消息（对话页和 Agent 侧栏共用）。id 为空时新建对话，onCreated 收到新对话的 id
+export async function sendChat(o: {
+  id?: string; text: string; attachments: Attachment[]; effort: ChatMessage["effort"];
+  context?: MessageContext | null; subject?: ConversationSubject | null; onCreated?: (id: string) => void;
+}): Promise<string> {
+  const convId = o.id ?? newID();
+  const msg: ChatMessage = {
+    id: newID(), role: "user", text: o.text, toolCalls: [], isError: false, isNote: false, createdAt: Date.now(),
+    attachments: o.attachments.length ? o.attachments : null, effort: o.effort ?? null, context: o.context ?? null,
+  };
+  const st = useStore.getState();
+  if (!o.id) {
+    useStore.setState((s) => ({ messages: { ...s.messages, [convId]: [msg] } }));
+    st.upsertConversation({ id: convId, title: "新对话", createdAt: msg.createdAt, updatedAt: msg.createdAt, subject: o.subject ?? null });
+    o.onCreated?.(convId);
+  } else if (!st.runs[convId]) {
+    // 没有任务在跑：直接显示；有任务在跑时是插话，等服务端插入后再显示（先放在「等待插入」里）
+    st.upsertMessage(convId, msg);
+  } else {
+    const r = st.runs[convId]!;
+    st.setRun(convId, { ...r, queued: [...(r.queued ?? []), msg] });
+  }
+  try {
+    await API.send(convId, msg);
+  } catch (e) {
+    useStore.getState().upsertMessage(convId, {
+      ...msg, id: newID(), role: "assistant", text: `发送失败：${errorText(e)}`, isError: true, attachments: null, createdAt: Date.now(),
+    });
+  }
+  return convId;
 }
 
 function ConversationMenu({ id, title }: { id: string; title: string }) {
@@ -126,8 +143,12 @@ function ConversationMenu({ id, title }: { id: string; title: string }) {
 
 // MARK: 消息列表
 
-function MessageList({ id, messages, run, loading, onImage }: {
+export function MessageList({ id, messages, run, loading, onImage, empty, onInsert }: {
   id?: string; messages: ChatMessage[]; run: RunRecord | null; loading: boolean; onImage: (url: string) => void;
+  /// 新对话时显示的内容（默认是欢迎语）
+  empty?: ReactNode;
+  /// 回答下面加「插入到笔记」（Agent 侧栏用）
+  onInsert?: (text: string) => void;
 }) {
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
@@ -159,6 +180,7 @@ function MessageList({ id, messages, run, loading, onImage }: {
   }, [lastUser]);
 
   if (!id && !messages.length) {
+    if (empty) return <div className="chat">{empty}</div>;
     return (
       <div className="chat">
         <div className="welcome"><div><img src={symbol} alt="" /><h2>有什么可以帮你？</h2><p>任务在云端运行，关掉网页也会继续。</p></div></div>
@@ -172,7 +194,7 @@ function MessageList({ id, messages, run, loading, onImage }: {
         {loading && <div className="working"><i />正在加载…</div>}
         {messages.map((m) => {
           if (m.role === "tool" && m.toolCallId && callIds.has(m.toolCallId)) return null;
-          return <MessageRow key={m.id} m={m} convId={id} results={results} onImage={onImage} />;
+          return <MessageRow key={m.id} m={m} convId={id} results={results} onImage={onImage} onInsert={onInsert} />;
         })}
         {queued.map((q) => (
           <div key={q.id} className="msg-user">
@@ -186,7 +208,7 @@ function MessageList({ id, messages, run, loading, onImage }: {
   );
 }
 
-const MessageRow = memo(function MessageRow({ m, convId, results, onImage }: { m: ChatMessage; convId?: string; results: Map<string, ChatMessage>; onImage: (url: string) => void }) {
+const MessageRow = memo(function MessageRow({ m, convId, results, onImage, onInsert }: { m: ChatMessage; convId?: string; results: Map<string, ChatMessage>; onImage: (url: string) => void; onInsert?: (text: string) => void }) {
   if (m.isNote) {
     return <div className="msg-note"><Info size={14} /><Markdown text={m.text} className="note-md" /></div>;
   }
@@ -201,6 +223,7 @@ const MessageRow = memo(function MessageRow({ m, convId, results, onImage }: { m
         {images.length > 0 && <div className="thumbs">{images.map((a) => <AuthImage key={a.id} k={a.fileKey!} className="thumb" alt={a.filename} onClick={onImage} />)}</div>}
         {others.length > 0 && <div className="files" style={{ justifyContent: "flex-end" }}>{others.map((a) => <AttachmentCard key={a.id} a={a} />)}</div>}
         {m.text && <div className="bubble">{m.text}</div>}
+        {m.context?.selection && <div className="msg-label" title={m.context.selection}>针对选中的「{selectionLabel(m.context.selection, 24)}」</div>}
       </div>
     );
   }
@@ -214,13 +237,13 @@ const MessageRow = memo(function MessageRow({ m, convId, results, onImage }: { m
         : m.text && <Markdown text={m.text} />}
       {m.toolCalls.map((c) => <ToolLine key={c.id} name={c.name} args={c.arguments} result={results.get(c.id)} />)}
       {(m.files?.length ?? 0) > 0 && <div className="files">{m.files!.map((f) => <FileCard key={f.id} f={f} />)}</div>}
-      {convId && m.text && !m.isError && <MessageTools convId={convId} m={m} />}
+      {convId && m.text && !m.isError && <MessageTools convId={convId} m={m} onInsert={onInsert} />}
     </div>
   );
 });
 
 /// 回答下面的小工具：复制、存为笔记
-function MessageTools({ convId, m }: { convId: string; m: ChatMessage }) {
+function MessageTools({ convId, m, onInsert }: { convId: string; m: ChatMessage; onInsert?: (text: string) => void }) {
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
   const title = m.text.replace(/^#+\s*/gm, "").split("\n").map((l) => l.trim()).find(Boolean)?.slice(0, 40) ?? "";
@@ -229,6 +252,7 @@ function MessageTools({ convId, m }: { convId: string; m: ChatMessage }) {
       <button className="icon-btn" title="复制 Markdown" aria-label="复制" onClick={() => { void navigator.clipboard.writeText(m.text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }); }}>
         {copied ? <Check size={14} /> : <Copy size={14} />}
       </button>
+      {onInsert && <button className="icon-btn" title="插入到笔记光标处" aria-label="插入到笔记" onClick={() => onInsert(m.text)}><TextCursorInput size={14} /></button>}
       <button className="icon-btn" title="存为笔记" aria-label="存为笔记" onClick={() => setSaving(true)}><NotebookPen size={14} /></button>
       {saving && <SaveToNote convId={convId} messageIds={[m.id]} defaultTitle={title} onClose={() => setSaving(false)} />}
     </div>
@@ -396,7 +420,15 @@ function ClientCallCard({ convId, p }: { convId: string; p: PendingCall }) {
 
 // MARK: 输入框
 
-function Composer({ running, onSend, onStop }: { running: boolean; onSend: (text: string, atts: Attachment[], effort: ChatMessage["effort"]) => Promise<void>; onStop: () => void }) {
+export function Composer({ running, onSend, onStop, placeholder, top, bottom, autoFocus = true }: {
+  running: boolean; onSend: (text: string, atts: Attachment[], effort: ChatMessage["effort"]) => Promise<void>; onStop: () => void;
+  placeholder?: string;
+  /// 输入框上方（Agent 侧栏放带上的内容）
+  top?: ReactNode;
+  /// 工具条左侧附加的控件（Agent 侧栏放输出位置）
+  bottom?: ReactNode;
+  autoFocus?: boolean;
+}) {
   const [effort, setEffort] = useEffortChoice();
   const effortOK = useEffortSupported();
   const [text, setText] = useState("");
@@ -431,7 +463,7 @@ function Composer({ running, onSend, onStop }: { running: boolean; onSend: (text
     el.style.height = Math.min(el.scrollHeight, 240) + "px";
   }, [text]);
   // 有键盘的设备打开就能打字；触屏设备不自动聚焦，否则一打开就弹出键盘
-  useEffect(() => { if (!matchMedia("(pointer: coarse)").matches) ta.current?.focus(); }, []);
+  useEffect(() => { if (autoFocus && !matchMedia("(pointer: coarse)").matches) ta.current?.focus(); }, [autoFocus]);
 
   const add = (files: File[]) => {
     for (const f of files) {
@@ -469,6 +501,7 @@ function Composer({ running, onSend, onStop }: { running: boolean; onSend: (text
         onDragLeave={() => setDrag(false)}
         onDrop={(e) => { e.preventDefault(); setDrag(false); add([...e.dataTransfer.files]); }}
       >
+        {top}
         {drafts.length > 0 && (
           <div className="drafts">
             {drafts.map((d) => (
@@ -485,7 +518,7 @@ function Composer({ running, onSend, onStop }: { running: boolean; onSend: (text
           ref={ta}
           rows={1}
           value={text}
-          placeholder={running ? "补充说明，助理会在下一步看到…" : "给 Ardelva 发消息"}
+          placeholder={running ? "补充说明，助理会在下一步看到…" : placeholder ?? "给 Ardelva 发消息"}
           onChange={(e) => setText(e.target.value)}
           onCompositionStart={() => (composing.current = true)}
           onCompositionEnd={() => (composing.current = false)}
@@ -504,6 +537,7 @@ function Composer({ running, onSend, onStop }: { running: boolean; onSend: (text
           <button className="circle plain" onClick={() => file.current?.click()} aria-label="添加附件" title="添加图片或文件"><Plus size={19} /></button>
           <input ref={file} type="file" multiple hidden onChange={(e) => { add([...(e.target.files ?? [])]); e.target.value = ""; }} />
           {effortOK && <EffortPicker value={effort} onChange={setEffort} />}
+          {bottom}
           <div className="spacer" />
           <MicButton onText={insertText} onError={setNotice} onState={setVoice} />
           {showStop

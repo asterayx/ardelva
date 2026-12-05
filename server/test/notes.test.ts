@@ -381,3 +381,27 @@ test("待办：汇总、勾选（重复）、改日期、工具、日历订阅",
   s.resetFeed("https://agent.test");
   assert.equal(await s.feedICS(tok1), null);
 });
+
+test("Agent 侧栏的页面上下文：附上笔记内容（同一版本不重复）、引用的附件、选中的文字、输出位置", async () => {
+  const { s } = service();
+  await s.saveBlob("客户/规格.pdf", new Uint8Array([1, 2, 3]), "application/pdf", null);
+  const a = await s.saveMd({ path: "客户/需求.md", content: "# A 客户需求\n50 套，见 ![[规格.pdf]] 和 [[不存在.pdf]]", baseRev: 0 }, null);
+  const ctx = { note: { id: a.note.id, path: a.note.path }, selection: "50 套", output: "note" as const };
+  const t1 = s.contextFor(ctx, []);
+  assert.match(t1, /用户正在看笔记「客户\/需求\.md」/);
+  assert.match(t1, /<note path="客户\/需求\.md">\n# A 客户需求\n50 套/);
+  assert.match(t1, /引用的附件：「客户\/规格\.pdf」（3 字节）/);
+  assert.doesNotMatch(t1, /「不存在/);
+  assert.match(t1, /<selection>\n50 套\n<\/selection>/);
+  assert.match(t1, /用 note_edit 改「客户\/需求\.md」/);
+  // 同一版本第二次：不重复内容
+  const t2 = s.contextFor({ ...ctx, selection: null, output: "answer" }, [{ contextBlock: t1 } as never]);
+  assert.match(t2, /没有改动/);
+  assert.doesNotMatch(t2, /<note /);
+  assert.match(t2, /默认只在侧栏里回答/);
+  // 改过之后再给
+  await s.saveMd({ id: a.note.id, path: a.note.path, content: "# A 客户需求\n80 套", baseRev: a.note.rev }, null);
+  assert.match(s.contextFor(ctx, [{ contextBlock: t1 } as never]), /80 套/);
+  assert.match(s.contextFor({ ...ctx, output: "new_note" }, []), /note_create 新建（放在「客户」，正文开头注明「来源：\[\[需求\]\]」）/);
+  assert.match(s.contextFor({ note: { id: "NOPE", path: "x.md" } }, []), /已经不存在/);
+});

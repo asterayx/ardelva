@@ -1,6 +1,6 @@
 import { useMemo } from "react";
 import { Link, useLocation } from "wouter";
-import { SquarePen, Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarDays } from "lucide-react";
+import { SquarePen, Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarDays , FileText } from "lucide-react";
 import { useStore } from "../lib/store";
 import type { ConversationSummary } from "../lib/api";
 import symbol from "../symbol.svg";
@@ -57,7 +57,7 @@ export function Sidebar({ open }: { open: boolean }) {
             <div className="conv-group">{g.label}</div>
             {g.items.map((c) => (
               <Link key={c.id} href={`/c/${c.id}`} className={`conv-item ${location === `/c/${c.id}` ? "active" : ""}`}>
-                <div className="conv-title">{c.run && <i className="live-dot" title="正在运行" />}<span>{c.title || "新对话"}</span></div>
+                <div className="conv-title">{c.run && <i className="live-dot" title="正在运行" />}{c.subject && <FileText size={12} className="conv-subject" aria-label="笔记里的对话" />}<span>{c.title || "新对话"}</span></div>
                 {c.preview && <div className="conv-preview">{c.preview}</div>}
               </Link>
             ))}

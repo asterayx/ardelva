@@ -93,6 +93,7 @@ export class UserAgent extends DurableObject<Env> {
       push: (convId, kind, title, body, deviceId) => { this.ctx.waitUntil(this.push(convId, kind, title, body, deviceId)); },
       schedule: () => this.schedule(),
       extraTools: () => [...this.tasks.tools(), ...this.notes.tools(), ...this.calendar.tools(), ...this.mail.tools()],
+      pageContext: async (c, history) => this.notes.contextFor(c, history),
       finished: (run, status, lastText) => {
         if (run.trigger !== "scheduled") return;
         const t = this.tasks.finished(run.convId, status);

@@ -1,4 +1,4 @@
-import type { ChatMessage, Conversation, RunLog, RunRecord, ScheduledTask, UserConfig } from "./types";
+import type { ChatMessage, Conversation, ConversationSubject, RunLog, RunRecord, ScheduledTask, UserConfig } from "./types";
 import { emptyConfig } from "./types";
 import { defaultConfig } from "./defaults";
 
@@ -28,6 +28,8 @@ export class Store {
     `);
     // 推送设备绑定到登录会话（会话被吊销时一起删除）
     try { this.sql.exec("ALTER TABLE devices ADD COLUMN session_id TEXT"); } catch { /* 已有这一列 */ }
+    // 对话关联的对象（JSON：ConversationSubject）
+    try { this.sql.exec("ALTER TABLE conversations ADD COLUMN subject TEXT"); } catch { /* 已有这一列 */ }
   }
 
   // MARK: 键值
@@ -80,18 +82,26 @@ export class Store {
 
   // MARK: 对话
 
+  private convRow(r: any): Conversation {
+    const c: Conversation = { id: r.id, title: r.title, createdAt: r.created, updatedAt: r.updated };
+    if (r.subject) { try { c.subject = JSON.parse(r.subject); } catch { /* 坏数据忽略 */ } }
+    return c;
+  }
   conversations(): Conversation[] {
-    return this.sql.exec<any>("SELECT id, title, created, updated FROM conversations ORDER BY updated DESC").toArray()
-      .map((r) => ({ id: r.id, title: r.title, createdAt: r.created, updatedAt: r.updated }));
+    return this.sql.exec<any>("SELECT id, title, created, updated, subject FROM conversations ORDER BY updated DESC").toArray().map((r) => this.convRow(r));
   }
   conversation(id: string): Conversation | null {
-    const rows = this.sql.exec<any>("SELECT id, title, created, updated FROM conversations WHERE id = ?", id).toArray();
-    return rows.length ? { id: rows[0].id, title: rows[0].title, createdAt: rows[0].created, updatedAt: rows[0].updated } : null;
+    const rows = this.sql.exec<any>("SELECT id, title, created, updated, subject FROM conversations WHERE id = ?", id).toArray();
+    return rows.length ? this.convRow(rows[0]) : null;
   }
-  createConversation(id: string, title = "新对话"): Conversation {
+  createConversation(id: string, title = "新对话", subject?: ConversationSubject | null): Conversation {
     const now = Date.now();
-    this.sql.exec("INSERT OR IGNORE INTO conversations (id, title, created, updated) VALUES (?, ?, ?, ?)", id, title, now, now);
+    this.sql.exec("INSERT OR IGNORE INTO conversations (id, title, created, updated, subject) VALUES (?, ?, ?, ?, ?)", id, title, now, now, subject ? JSON.stringify(subject) : null);
     return this.conversation(id)!;
+  }
+  /// 关联的笔记改名 / 移动后更新路径
+  setConversationSubject(id: string, subject: ConversationSubject | null) {
+    this.sql.exec("UPDATE conversations SET subject = ? WHERE id = ?", subject ? JSON.stringify(subject) : null, id);
   }
   renameConversation(id: string, title: string) {
     this.sql.exec("UPDATE conversations SET title = ? WHERE id = ?", title, id);
