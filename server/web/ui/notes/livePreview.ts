@@ -1,8 +1,9 @@
 // CodeMirror 6 的「实时预览」（类似 Obsidian）：光标不在的那几行隐藏 Markdown 标记，
 // 显示成排好版的样子（标题变大、粗体斜体、链接、引用、列表圆点、勾选框、分隔线、图片）；
-// 光标移到哪一行，那一行就露出原文可以直接改。[[双链]] 显示成可点的链接，![[图片]] 直接显示图片。
+// 光标移到哪一行，那一行就露出原文可以直接改。[[双链]] 显示成可点的链接，![[图片]] 直接显示图片，
+// 表格（光标不在表格里时）显示成真正的表格。
 import { syntaxTree } from "@codemirror/language";
-import { type EditorState, type Range } from "@codemirror/state";
+import { type EditorState, type Range, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
 
 export interface LiveOptions {
@@ -151,6 +152,11 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
             }
             return false;
           }
+          case "Table": {
+            // 光标在表格里时显示原文（表格本身由 tablePreview 渲染），等宽字体方便对齐
+            for (let p = n.from; p <= n.to;) { const l = doc.lineAt(p); line(l.from, "cm-table-raw"); p = l.to + 1; }
+            return;
+          }
           case "Blockquote": {
             for (let p = n.from; p <= n.to;) { const l = doc.lineAt(p); line(l.from, "cm-quote"); p = l.to + 1; }
             return;
@@ -239,10 +245,133 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
   return Decoration.set(decos, true);
 }
 
+// ---- 表格：跨行的块级替换只能放在 StateField 里 ----
+
+/// 一行表格 → 单元格（去掉首尾的 |，\| 不算分隔，行内代码里的 | 也不算）
+export function tableCells(row: string): string[] {
+  let s = row.trim();
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
+  const out: string[] = [];
+  let cur = "", code = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === "\\" && s[i + 1] === "|") { cur += "|"; i++; continue; }
+    if (c === "`") code = !code;
+    if (c === "|" && !code) { out.push(cur.trim()); cur = ""; continue; }
+    cur += c;
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+/// 单元格里的行内 Markdown：加粗、斜体、删除线、行内代码、[[双链]]、[链接](地址)
+function renderInline(text: string, into: HTMLElement, o: LiveOptions) {
+  const re = /(`[^`]+`)|(\*\*|__)(.+?)\2|(~~)(.+?)~~|(?<![*\w])([*_])([^*_]+?)\6(?![*\w])|(!?)\[\[([^\[\]]+?)\]\]|\[([^\]]*)\]\(([^)\s]+)\)|<br\s*\/?>/g;
+  let last = 0;
+  for (const m of text.matchAll(re)) {
+    const i = m.index ?? 0;
+    if (i > last) into.append(text.slice(last, i));
+    last = i + m[0].length;
+    if (m[1]) { const c = document.createElement("code"); c.textContent = m[1].slice(1, -1); into.append(c); }
+    else if (m[2]) { const b = document.createElement("strong"); renderInline(m[3], b, o); into.append(b); }
+    else if (m[4]) { const d = document.createElement("s"); renderInline(m[5], d, o); into.append(d); }
+    else if (m[6]) { const e = document.createElement("em"); renderInline(m[7], e, o); into.append(e); }
+    else if (m[9] !== undefined) {
+      const [raw, alias] = m[9].split("|", 2);
+      const target = raw.split("#")[0].trim();
+      const a = document.createElement("a");
+      a.className = `cm-wikilink-w${target && !o.exists(target) ? " missing" : ""}`;
+      a.textContent = alias?.trim() || raw.trim();
+      a.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); });
+      a.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); o.openLink(target || raw); });
+      into.append(a);
+    } else if (m[10] !== undefined) {
+      const a = document.createElement("a");
+      a.className = "cm-link";
+      a.textContent = m[10];
+      const href = m[11];
+      a.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); });
+      a.addEventListener("click", (e) => {
+        e.preventDefault(); e.stopPropagation();
+        if (/^[a-z][a-z0-9+.-]*:/i.test(href)) window.open(href, "_blank", "noopener,noreferrer");
+        else o.openLink(decodeSafe(href).replace(/^\.\//, "").replace(/#.*$/, ""));
+      });
+      into.append(a);
+    } else into.append(document.createElement("br"));
+  }
+  if (last < text.length) into.append(text.slice(last));
+}
+
+class TableWidget extends WidgetType {
+  constructor(readonly source: string, readonly o: LiveOptions) { super(); }
+  eq(other: TableWidget) { return other.source === this.source; }
+  toDOM(view: EditorView) {
+    const rows = this.source.split("\n");
+    const aligns = tableCells(rows[1] ?? "").map((c) => (c.startsWith(":") && c.endsWith(":") ? "center" : c.endsWith(":") ? "right" : "left"));
+    const cols = Math.max(aligns.length, 1);
+    const wrap = document.createElement("div");
+    wrap.className = "cm-table-w";
+    const table = document.createElement("table");
+    const add = (parent: HTMLElement, cells: string[], tag: "th" | "td") => {
+      const tr = document.createElement("tr");
+      for (let c = 0; c < cols; c++) {
+        const cell = document.createElement(tag);
+        cell.style.textAlign = aligns[c] ?? "left";
+        renderInline(cells[c] ?? "", cell, this.o);
+        tr.append(cell);
+      }
+      parent.append(tr);
+    };
+    const thead = document.createElement("thead");
+    add(thead, tableCells(rows[0]), "th");
+    const tbody = document.createElement("tbody");
+    for (const r of rows.slice(2)) add(tbody, tableCells(r), "td");
+    table.append(thead, tbody);
+    wrap.append(table);
+    // 点表格：光标放进表格开头，露出原文编辑
+    wrap.addEventListener("mousedown", (e) => {
+      e.preventDefault();
+      const pos = view.posAtDOM(wrap);
+      view.dispatch({ selection: { anchor: pos } });
+      view.focus();
+    });
+    return wrap;
+  }
+  ignoreEvent() { return true; }
+}
+
+function buildTables(state: EditorState, o: LiveOptions): DecorationSet {
+  const decos: Range<Decoration>[] = [];
+  const sel = state.selection.ranges;
+  syntaxTree(state).iterate({
+    enter: (n) => {
+      if (n.name !== "Table") return;
+      const from = state.doc.lineAt(n.from).from, to = state.doc.lineAt(n.to).to;
+      if (sel.some((r) => r.from <= to && r.to >= from)) return false;
+      decos.push(Decoration.replace({ widget: new TableWidget(state.doc.sliceString(from, to), o), block: true }).range(from, to));
+      return false;
+    },
+  });
+  return Decoration.set(decos, true);
+}
+
+function tablePreview(o: LiveOptions) {
+  return StateField.define<DecorationSet>({
+    create: (state) => buildTables(state, o),
+    update(value, tr) {
+      if (tr.docChanged || tr.selection || syntaxTree(tr.startState) !== syntaxTree(tr.state)) return buildTables(tr.state, o);
+      return value;
+    },
+    provide: (f) => EditorView.decorations.from(f),
+  });
+}
+
 function decodeSafe(s: string) { try { return decodeURIComponent(s); } catch { return s; } }
 
 export function livePreview(o: LiveOptions) {
   return [
+    tablePreview(o),
     ViewPlugin.fromClass(class {
       decorations: DecorationSet;
       constructor(view: EditorView) { this.decorations = build(view, o); }

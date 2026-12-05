@@ -222,7 +222,7 @@ struct NoteDetailView: View {
         Group {
             if reading {
                 ScrollView {
-                    MarkdownView(Self.readable(text))
+                    MarkdownView(Self.readable(text, imageURL: imageURL))
                         .padding(.horizontal, 20)
                         .padding(.vertical, 16)
                 }
@@ -240,6 +240,7 @@ struct NoteDetailView: View {
                                exists: { t in NotePaths.resolve(t, in: notes.markdownPaths, from: path) != nil || notes.attachment(for: t) != nil },
                                onOpenLink: openLink,
                                onPickImage: { showPhotoPicker = true },
+                               imageURL: imageURL,
                                reloadToken: reloadToken)
                     .ignoresSafeArea(.container, edges: .bottom)
             }
@@ -336,6 +337,20 @@ struct NoteDetailView: View {
         } catch { errorText = error.localizedDescription }
     }
 
+    /// 图片引用 → 地址：网址原样；否则先按附件名找，再按相对这篇笔记的路径找
+    private func imageURL(_ src: String) -> URL? {
+        if let u = URL(string: src), let scheme = u.scheme?.lowercased() {
+            return scheme == "http" || scheme == "https" ? u : nil
+        }
+        let raw = src.removingPercentEncoding ?? src
+        guard NotePaths.isImage(raw) else { return nil }
+        if let f = notes.attachment(for: raw) { return notes.url(f.path) }
+        if let p = NotePaths.normalize(NotePaths.join(NotePaths.parent(path), raw)), notes.items.contains(where: { $0.path == p }) {
+            return notes.url(p)
+        }
+        return nil
+    }
+
     private func insertPhoto() {
         guard let item = photoItem else { return }
         photoItem = nil
@@ -350,8 +365,10 @@ struct NoteDetailView: View {
         }
     }
 
-    /// 阅读模式：[[双链]] 变成可点的链接，去掉开头的属性
-    static func readable(_ text: String) -> String {
+    /// 阅读模式：[[双链]] 变成可点的链接，![[图片]] 和相对路径的图片换成文件地址，去掉开头的属性
+    private static let mdImage = try! NSRegularExpression(pattern: #"!\[([^\]\n]*)\]\(<?([^)\s>]+)>?\)"#)
+
+    static func readable(_ text: String, imageURL: (String) -> URL? = { _ in nil }) -> String {
         var t = text
         if t.hasPrefix("---\n"), let end = t.range(of: "\n---", range: t.index(t.startIndex, offsetBy: 4)..<t.endIndex) {
             t = String(t[end.upperBound...]).trimmingCharacters(in: .newlines)
@@ -366,10 +383,31 @@ struct NoteDetailView: View {
             let target = parts[0].split(separator: "#").first.map(String.init) ?? parts[0]
             let label = parts.count > 1 ? parts[1] : parts[0]
             let enc = target.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? target
-            out += ns.substring(with: m.range(at: 1)) == "!" ? "🖼 \(label)" : "[\(label)](ardelva-note:\(enc))"
+            if ns.substring(with: m.range(at: 1)) == "!" {
+                if let u = imageURL(target.trimmingCharacters(in: .whitespaces)) {
+                    let alt = parts.count > 1 && Int(parts[1]) == nil ? parts[1] : ""
+                    out += "![\(alt)](<\(u.absoluteString)>)"
+                } else {
+                    out += "[\(label)](ardelva-note:\(enc))"
+                }
+            } else {
+                out += "[\(label)](ardelva-note:\(enc))"
+            }
             last = m.range.location + m.range.length
         }
-        return out + ns.substring(from: last)
+        out += ns.substring(from: last)
+        // ![说明](相对路径) → 文件地址
+        let o = out as NSString
+        var result = ""
+        last = 0
+        for m in Self.mdImage.matches(in: out, range: NSRange(location: 0, length: o.length)) {
+            let src = o.substring(with: m.range(at: 2))
+            guard URL(string: src)?.scheme == nil, let u = imageURL(src) else { continue }
+            result += o.substring(with: NSRange(location: last, length: m.range.location - last))
+            result += "![\(o.substring(with: m.range(at: 1)))](<\(u.absoluteString)>)"
+            last = m.range.location + m.range.length
+        }
+        return result + o.substring(from: last)
     }
 }
 

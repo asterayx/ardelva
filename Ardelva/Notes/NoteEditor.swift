@@ -1,9 +1,12 @@
 import SwiftUI
 import UIKit
+import ImageIO
 
 // 笔记编辑器：UITextView（TextKit 1）+ 实时预览排版。
 // 光标不在的那几行隐藏 Markdown 标记（# ** ` [[ ]] 等，用 NSLayoutManager 把这些字形设为 null），
 // 显示成排好版的样子；光标进入哪一行，那一行就露出原文。点 [[双链]] 打开笔记，点 [ ] 勾选待办。
+// 单独一行的图片（![[图.png]]、![](地址)）和表格画成嵌入块：那一行第一个字符变成占位字形（大小 = 图片），
+// 由 EmbedLayoutManager 画出来，其余字符隐藏；光标移进去露出原文。表格先画成一张图（MDTableRenderer）。
 // 键盘上方有工具条：标题、加粗、列表、待办、双链、标签、缩进、收起键盘；输入 [[ 时显示笔记名补全。
 
 extension NSAttributedString.Key {
@@ -15,12 +18,26 @@ extension NSAttributedString.Key {
     static let mdURL = NSAttributedString.Key("ardelva.mdURL")
     /// 待办勾选框「[ ]」的位置
     static let mdTask = NSAttributedString.Key("ardelva.mdTask")
+    /// 嵌入的图片 / 表格（放在那一行的第一个字符上，值是 MDEmbed）
+    static let mdEmbed = NSAttributedString.Key("ardelva.mdEmbed")
+}
+
+/// 嵌入块：画在第一个字符的位置上，那一行其余文字隐藏
+final class MDEmbed: NSObject {
+    let image: UIImage
+    let size: CGSize
+    let rounded: Bool
+    init(image: UIImage, size: CGSize, rounded: Bool) { self.image = image; self.size = size; self.rounded = rounded }
 }
 
 /// 按 Markdown 给文字上样式
 struct MarkdownStyler {
     var baseSize: CGFloat
     var family: FontFamily
+    /// 可用的排版宽度（嵌入块按它缩放）
+    var width: CGFloat = 320
+    /// 深色 / 浅色（表格画成图片时用）
+    var traits: UITraitCollection = .current
 
     private static func re(_ p: String, _ o: NSRegularExpression.Options = []) -> NSRegularExpression { try! NSRegularExpression(pattern: p, options: o) }
     static let heading = re(#"^(#{1,6})[ \t]+"#)
@@ -35,13 +52,16 @@ struct MarkdownStyler {
     static let wiki = re(#"(!?\[\[)([^\[\]\n]+?)(\]\])"#)
     static let tag = re(#"(?:^|(?<=[\s(（，,。]))#[\p{L}\p{N}_][\p{L}\p{N}_\-/]*"#)
     static let bareURL = re(#"https?://[^\s<>()（）]+[^\s<>()（）.,;:!?，。；：！？]"#)
+    /// 单独一行的图片：![[图.png]] / ![[图.png|300]] / ![说明](地址)
+    static let imageLine = re(#"^\s*(?:!\[\[([^\[\]\n|]+?)(?:\|(\d+)(?:x\d+)?)?\]\]|!\[[^\]\n]*\]\(<?([^)\s>]+)>?(?:\s+"[^"]*")?\))\s*$"#)
+    static let tableDelimiter = re(#"^\s*\|?\s*:?-+:?\s*(\|\s*:?-+:?\s*)*\|?\s*$"#)
 
     func font(_ weight: FontWeight = .regular, italic: Bool = false, scale: CGFloat = 1, family f: FontFamily? = nil) -> UIFont {
         Typography.uiFont(f ?? family, weight, italic: italic, size: baseSize * scale)
     }
 
     /// 给整篇文字上样式。active：光标所在的行（这些行显示原文）
-    func apply(to ts: NSTextStorage, active: NSRange, exists: (String) -> Bool) {
+    func apply(to ts: NSTextStorage, active: NSRange, exists: (String) -> Bool, image: (String) -> UIImage? = { _ in nil }) {
         let text = ts.string as NSString
         let full = NSRange(location: 0, length: text.length)
         let ink = UIColor(Theme.ink), dim = UIColor(Theme.tertiaryInk), second = UIColor(Theme.secondaryInk)
@@ -60,12 +80,33 @@ struct MarkdownStyler {
             if isActive(line) { ts.addAttribute(.foregroundColor, value: dim, range: r) }
             else { ts.addAttribute(.mdHidden, value: true, range: r) }
         }
+        /// 整行换成嵌入块：第一个字符画图，其余隐藏
+        func embed(_ e: MDEmbed, line: NSRange) {
+            guard line.length > 0 else { return }
+            let p = NSMutableParagraphStyle()
+            p.paragraphSpacingBefore = baseSize * 0.3
+            p.paragraphSpacing = baseSize * 0.5
+            ts.addAttributes([.mdEmbed: e, .paragraphStyle: p], range: NSRange(location: line.location, length: 1))
+            ts.addAttribute(.paragraphStyle, value: p, range: line)
+            if line.length > 1 { ts.addAttribute(.mdHidden, value: true, range: NSRange(location: line.location + 1, length: line.length - 1)) }
+        }
+        /// 把一行压成几乎零高度并隐藏（表格除第一行外的行）
+        func collapse(_ r: NSRange) {
+            let p = NSMutableParagraphStyle()
+            p.minimumLineHeight = 0
+            p.maximumLineHeight = 0.01
+            ts.addAttributes([.mdHidden: true, .paragraphStyle: p, .font: font(scale: 0.05)], range: r)
+        }
+
+        var lines: [(range: NSRange, enclosing: NSRange)] = []
+        text.enumerateSubstrings(in: full, options: [.byParagraphs, .substringNotRequired]) { _, r, e, _ in lines.append((r, e)) }
 
         var inFence = false
         var inFrontmatter = false
-        var lineNo = 0
-        text.enumerateSubstrings(in: full, options: [.byParagraphs, .substringNotRequired]) { _, lineRange, enclosing, _ in
-            defer { lineNo += 1 }
+        var tableEnd = -1          // 正在处理的表格（已整体排好）到第几行为止
+        var tableRaw = false       // 这张表格显示原文
+        for lineNo in lines.indices {
+            let (lineRange, enclosing) = lines[lineNo]
             let line = text.substring(with: lineRange)
             let lr = NSRange(location: 0, length: (line as NSString).length)
             let off = lineRange.location
@@ -76,17 +117,59 @@ struct MarkdownStyler {
             if inFrontmatter {
                 ts.addAttributes([.font: font(scale: 0.8, family: .mono), .foregroundColor: dim], range: enclosing)
                 if lineNo > 0 && line == "---" { inFrontmatter = false }
-                return
+                continue
             }
             // 代码块
             if line.hasPrefix("```") || line.hasPrefix("~~~") {
                 inFence.toggle()
                 ts.addAttributes([.font: font(scale: 0.85, family: .mono), .foregroundColor: dim, .backgroundColor: UIColor(Theme.codeBackground)], range: enclosing)
-                return
+                continue
             }
             if inFence {
                 ts.addAttributes([.font: font(scale: 0.85, family: .mono), .backgroundColor: UIColor(Theme.codeBackground)], range: enclosing)
-                return
+                continue
+            }
+            // 表格：光标不在表格里时整张画成一张图
+            if lineNo <= tableEnd {
+                if tableRaw { ts.addAttribute(.font, value: font(scale: 0.88, family: .mono), range: lineRange) }
+                else { collapse(enclosing) }
+                continue
+            }
+            if line.contains("|"), lineNo + 1 < lines.count {
+                let next = text.substring(with: lines[lineNo + 1].range)
+                if next.contains("-"), Self.tableDelimiter.firstMatch(in: next, range: NSRange(location: 0, length: (next as NSString).length)) != nil,
+                   MDTableRenderer.cells(next).count == MDTableRenderer.cells(line).count {
+                    var end = lineNo + 1
+                    while end + 1 < lines.count {
+                        let l = text.substring(with: lines[end + 1].range)
+                        guard l.contains("|"), !l.trimmingCharacters(in: .whitespaces).isEmpty else { break }
+                        end += 1
+                    }
+                    tableEnd = end
+                    let block = NSUnionRange(lineRange, lines[end].range)
+                    let rows = (lineNo...end).map { text.substring(with: lines[$0].range) }
+                    if !isActive(block), let img = MDTableRenderer.image(rows: rows, width: width, base: baseSize, family: family, traits: traits) {
+                        tableRaw = false
+                        embed(MDEmbed(image: img, size: img.size, rounded: false), line: lineRange)
+                    } else {
+                        tableRaw = true
+                        ts.addAttribute(.font, value: font(scale: 0.88, family: .mono), range: lineRange)
+                    }
+                    continue
+                }
+            }
+            // 单独一行的图片
+            if line.contains("!["), let m = Self.imageLine.firstMatch(in: line, range: lr), !isActive(lineRange) {
+                let ns = line as NSString
+                let src = m.range(at: 1).location != NSNotFound ? ns.substring(with: m.range(at: 1)) : ns.substring(with: m.range(at: 3))
+                if let img = image(src.trimmingCharacters(in: .whitespaces)) {
+                    var w = min(width, img.size.width)
+                    if m.range(at: 2).location != NSNotFound, let want = Double(ns.substring(with: m.range(at: 2))) { w = min(width, CGFloat(want)) }
+                    var h = img.size.height * w / max(img.size.width, 1)
+                    if h > 420 { w *= 420 / h; h = 420 }
+                    embed(MDEmbed(image: img, size: CGSize(width: floor(w), height: floor(h)), rounded: true), line: lineRange)
+                    continue
+                }
             }
             if let m = Self.heading.firstMatch(in: line, range: lr) {
                 let level = m.range(at: 1).length
@@ -99,7 +182,7 @@ struct MarkdownStyler {
                 hide(R(m.range), in: lineRange)
             } else if Self.hr.firstMatch(in: line, range: lr) != nil {
                 ts.addAttributes([.foregroundColor: dim, .strikethroughStyle: NSUnderlineStyle.single.rawValue, .strikethroughColor: UIColor(Theme.hairline)], range: lineRange)
-                return
+                continue
             } else if let m = Self.quote.firstMatch(in: line, range: lr) {
                 ts.addAttribute(.foregroundColor, value: second, range: lineRange)
                 let p = NSMutableParagraphStyle()
@@ -186,7 +269,7 @@ struct MarkdownStyler {
     }
 }
 
-/// 隐藏带 mdHidden 的字形
+/// 隐藏带 mdHidden 的字形；带 mdEmbed 的字符变成占位（大小 = 嵌入块大小），由 EmbedLayoutManager 画出来
 final class HidingLayoutDelegate: NSObject, NSLayoutManagerDelegate {
     func layoutManager(_ layoutManager: NSLayoutManager, shouldGenerateGlyphs glyphs: UnsafePointer<CGGlyph>,
                        properties props: UnsafePointer<NSLayoutManager.GlyphProperty>, characterIndexes charIndexes: UnsafePointer<Int>,
@@ -198,16 +281,263 @@ final class HidingLayoutDelegate: NSObject, NSLayoutManagerDelegate {
         for i in 0..<n {
             var p = props[i]
             let ci = charIndexes[i]
-            if ci < ts.length, ts.attribute(.mdHidden, at: ci, effectiveRange: nil) != nil { p.insert(.null); any = true }
+            if ci < ts.length {
+                if ts.attribute(.mdEmbed, at: ci, effectiveRange: nil) != nil { p = .controlCharacter; any = true }
+                else if ts.attribute(.mdHidden, at: ci, effectiveRange: nil) != nil { p.insert(.null); any = true }
+            }
             out[i] = p
         }
         guard any else { return 0 }
         out.withUnsafeBufferPointer { layoutManager.setGlyphs(glyphs, properties: $0.baseAddress!, characterIndexes: charIndexes, font: aFont, forGlyphRange: glyphRange) }
         return n
     }
+
+    func layoutManager(_ layoutManager: NSLayoutManager, shouldUse action: NSLayoutManager.ControlCharacterAction,
+                       forControlCharacterAt charIndex: Int) -> NSLayoutManager.ControlCharacterAction {
+        if let ts = layoutManager.textStorage, charIndex < ts.length, ts.attribute(.mdEmbed, at: charIndex, effectiveRange: nil) != nil {
+            return .whitespace
+        }
+        return action
+    }
+
+    func layoutManager(_ layoutManager: NSLayoutManager, boundingBoxForControlGlyphAt glyphIndex: Int, for textContainer: NSTextContainer,
+                       proposedLineFragment proposedRect: CGRect, glyphPosition: CGPoint, characterIndex charIndex: Int) -> CGRect {
+        guard let ts = layoutManager.textStorage, charIndex < ts.length,
+              let e = ts.attribute(.mdEmbed, at: charIndex, effectiveRange: nil) as? MDEmbed else { return .zero }
+        let w = min(e.size.width, max(proposedRect.width - 1, 1))
+        return CGRect(x: 0, y: 0, width: w, height: e.size.height * w / max(e.size.width, 1))
+    }
+}
+
+/// 在占位字形的位置画嵌入的图片 / 表格
+final class EmbedLayoutManager: NSLayoutManager {
+    override func drawGlyphs(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
+        super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
+        guard let ts = textStorage else { return }
+        let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        ts.enumerateAttribute(.mdEmbed, in: chars) { value, range, _ in
+            guard let e = value as? MDEmbed else { return }
+            let g = glyphIndexForCharacter(at: range.location)
+            guard g < numberOfGlyphs else { return }
+            let line = lineFragmentRect(forGlyphAt: g, effectiveRange: nil)
+            let loc = location(forGlyphAt: g)
+            let w = min(e.size.width, line.width)
+            let h = e.size.height * w / max(e.size.width, 1)
+            let rect = CGRect(x: origin.x + line.minX + loc.x, y: origin.y + line.minY + loc.y - h, width: w, height: h)
+            guard let ctx = UIGraphicsGetCurrentContext() else { e.image.draw(in: rect); return }
+            ctx.saveGState()
+            if e.rounded { UIBezierPath(roundedRect: rect, cornerRadius: 8).addClip() }
+            e.image.draw(in: rect)
+            ctx.restoreGState()
+        }
+    }
+}
+
+/// 把 Markdown 表格画成图片
+enum MDTableRenderer {
+    private static let cache = NSCache<NSString, UIImage>()
+    /// 单元格里链接文字的标记（替换后再按它切分）
+    private static let mark: Character = "\u{1}"
+
+    static func cells(_ row: String) -> [String] {
+        var s = row.trimmingCharacters(in: .whitespaces)
+        if s.hasPrefix("|") { s.removeFirst() }
+        if s.hasSuffix("|") && !s.hasSuffix("\\|") { s.removeLast() }
+        var out: [String] = []
+        var cur = ""
+        var escaped = false
+        var inCode = false
+        for ch in s {
+            if escaped { if ch != "|" { cur.append("\\") }; cur.append(ch); escaped = false; continue }
+            if ch == "\\" { escaped = true; continue }
+            if ch == "`" { inCode.toggle() }
+            if ch == "|" && !inCode { out.append(cur); cur = ""; continue }
+            cur.append(ch)
+        }
+        out.append(cur)
+        return out.map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
+    /// 去掉单元格里的行内标记（加粗、行内代码、链接），返回带样式的文字
+    static func cellText(_ raw: String, font: UIFont, bold: UIFont, mono: UIFont, color: UIColor, accent: UIColor) -> NSAttributedString {
+        let out = NSMutableAttributedString()
+        let m = String(mark)
+        var s = raw.replacingOccurrences(of: "<br>", with: "\n").replacingOccurrences(of: "<br/>", with: "\n")
+        // [[目标|别名]] → 别名，[文字](地址) → 文字
+        s = MarkdownStyler.wiki.stringByReplacingMatches(in: s, range: NSRange(location: 0, length: (s as NSString).length), withTemplate: m + "$2" + m)
+        s = MarkdownStyler.link.stringByReplacingMatches(in: s, range: NSRange(location: 0, length: (s as NSString).length), withTemplate: m + "$2" + m)
+        var bolding = false, coding = false, linking = false
+        var buf = ""
+        func flush() {
+            guard !buf.isEmpty else { return }
+            var t = buf
+            if linking, let bar = t.firstIndex(of: "|") { t = String(t[t.index(after: bar)...]) }
+            out.append(NSAttributedString(string: t, attributes: [.font: coding ? mono : (bolding ? bold : font), .foregroundColor: linking ? accent : color]))
+            buf = ""
+        }
+        var i = s.startIndex
+        while i < s.endIndex {
+            let rest = s[i...]
+            if s[i] == mark { flush(); linking.toggle(); i = s.index(after: i); continue }
+            if !coding && (rest.hasPrefix("**") || rest.hasPrefix("__")) { flush(); bolding.toggle(); i = s.index(i, offsetBy: 2); continue }
+            if s[i] == "`" { flush(); coding.toggle(); i = s.index(after: i); continue }
+            buf.append(s[i])
+            i = s.index(after: i)
+        }
+        flush()
+        return out
+    }
+
+    static func image(rows: [String], width: CGFloat, base: CGFloat, family: FontFamily, traits: UITraitCollection) -> UIImage? {
+        guard rows.count >= 2, width > 40 else { return nil }
+        let dark = traits.userInterfaceStyle == .dark
+        let key = "\(rows.joined(separator: "\n"))#\(Int(width))#\(base)#\(family)#\(dark)" as NSString
+        if let img = cache.object(forKey: key) { return img }
+
+        let aligns: [NSTextAlignment] = cells(rows[1]).map { c in
+            let l = c.hasPrefix(":"), r = c.hasSuffix(":")
+            return l && r ? .center : (r ? .right : .left)
+        }
+        let head = cells(rows[0])
+        let body = rows.dropFirst(2).map(cells)
+        let cols = max(head.count, aligns.count)
+        guard cols > 0 else { return nil }
+
+        let size = base * 0.88
+        let font = Typography.uiFont(family, .regular, italic: false, size: size)
+        let bold = Typography.uiFont(family, .semibold, italic: false, size: size)
+        let mono = Typography.uiFont(.mono, .regular, italic: false, size: size * 0.92)
+        let ink = UIColor(Theme.ink).resolvedColor(with: traits)
+        let accent = UIColor.tintColor.resolvedColor(with: traits)
+        let gridColor = UIColor(Theme.hairline).resolvedColor(with: traits)
+        let headBG = UIColor(Theme.codeBackground).resolvedColor(with: traits)
+        let padX: CGFloat = 10, padY: CGFloat = 7
+
+        func attr(_ s: String, header: Bool, col: Int) -> NSAttributedString {
+            let a = NSMutableAttributedString(attributedString: cellText(s, font: header ? bold : font, bold: bold, mono: mono, color: ink, accent: accent))
+            let p = NSMutableParagraphStyle()
+            p.alignment = col < aligns.count ? aligns[col] : .left
+            p.lineBreakMode = .byWordWrapping
+            a.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: a.length))
+            return a
+        }
+        let grid: [[NSAttributedString]] = [(0..<cols).map { attr($0 < head.count ? head[$0] : "", header: true, col: $0) }]
+            + body.map { r in (0..<cols).map { attr($0 < r.count ? r[$0] : "", header: false, col: $0) } }
+        func measure(_ a: NSAttributedString, _ w: CGFloat) -> CGSize {
+            a.boundingRect(with: CGSize(width: w, height: 100_000), options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil).size
+        }
+
+        // 列宽：自然宽度；总宽超出时把超出 56 的部分按比例压缩（文字换行）
+        var natural = [CGFloat](repeating: 24, count: cols)
+        for r in grid { for c in 0..<cols { natural[c] = max(natural[c], ceil(measure(r[c], 100_000).width) + padX * 2) } }
+        var widths = natural
+        if natural.reduce(0, +) > width {
+            let minW: CGFloat = 56
+            let floorSum = natural.map { min($0, minW) }.reduce(0, +)
+            let extra = max(width - floorSum, 0)
+            let over = natural.map { max($0 - minW, 0) }.reduce(0, +)
+            widths = natural.map { min($0, minW) + (over > 0 ? max($0 - minW, 0) * extra / over : 0) }
+        }
+        let heights: [CGFloat] = grid.map { r in
+            max((0..<cols).map { ceil(measure(r[$0], widths[$0] - padX * 2).height) }.max() ?? 0, font.lineHeight) + padY * 2
+        }
+        let tableW = widths.reduce(0, +), tableH = heights.reduce(0, +)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = UIScreen.main.scale
+        let rendered = UIGraphicsImageRenderer(size: CGSize(width: ceil(tableW) + 1, height: ceil(tableH) + 1), format: fmt).image { ctx in
+            let g = ctx.cgContext
+            headBG.setFill()
+            g.fill(CGRect(x: 0.5, y: 0.5, width: tableW, height: heights[0]))
+            var y: CGFloat = 0.5
+            for (ri, r) in grid.enumerated() {
+                var x: CGFloat = 0.5
+                for c in 0..<cols {
+                    r[c].draw(with: CGRect(x: x + padX, y: y + padY, width: widths[c] - padX * 2, height: heights[ri] - padY * 2),
+                              options: [.usesLineFragmentOrigin, .usesFontLeading], context: nil)
+                    x += widths[c]
+                }
+                y += heights[ri]
+            }
+            // 网格线
+            gridColor.setStroke()
+            g.setLineWidth(1)
+            g.stroke(CGRect(x: 0.5, y: 0.5, width: tableW, height: tableH))
+            var yy: CGFloat = 0.5
+            for h in heights.dropLast() { yy += h; g.move(to: CGPoint(x: 0.5, y: yy)); g.addLine(to: CGPoint(x: tableW + 0.5, y: yy)) }
+            var xx: CGFloat = 0.5
+            for w in widths.dropLast() { xx += w; g.move(to: CGPoint(x: xx, y: 0.5)); g.addLine(to: CGPoint(x: xx, y: tableH + 0.5)) }
+            g.strokePath()
+        }
+        // 列太多、压缩后仍放不下：整体缩小（EmbedLayoutManager 按可用宽度等比画）
+        cache.setObject(rendered, forKey: key)
+        return rendered
+    }
+}
+
+/// 编辑器里显示的图片：本地文件同步读缩略图，网络图片异步下载，下载完发通知让编辑器重排
+final class EmbedImages {
+    static let shared = EmbedImages()
+    static let didLoad = Notification.Name("ardelva.embedImageLoaded")
+    private let cache = NSCache<NSString, UIImage>()
+    private var loading = Set<String>()
+    private var failed = Set<String>()
+
+    func image(_ url: URL, maxWidth: CGFloat) -> UIImage? {
+        let px = max(maxWidth, 420) * UIScreen.main.scale
+        let key = "\(url.absoluteString)#\(Int(px))"
+        if let i = cache.object(forKey: key as NSString) { return i }
+        if url.isFileURL {
+            guard let i = Self.thumbnail(CGImageSourceCreateWithURL(url as CFURL, nil), maxPixel: px) else { return nil }
+            cache.setObject(i, forKey: key as NSString)
+            return i
+        }
+        guard !loading.contains(key), !failed.contains(key) else { return nil }
+        loading.insert(key)
+        Task { @MainActor [weak self] in
+            let data = try? await URLSession.shared.data(from: url).0
+            let img = data.flatMap { Self.thumbnail(CGImageSourceCreateWithData($0 as CFData, nil), maxPixel: px) }
+            guard let self else { return }
+            self.loading.remove(key)
+            if let img {
+                self.cache.setObject(img, forKey: key as NSString)
+                NotificationCenter.default.post(name: Self.didLoad, object: nil)
+            } else {
+                self.failed.insert(key)
+            }
+        }
+        return nil
+    }
+
+    /// 本地图片按显示宽度解码（大照片不整张进内存）
+    static func thumbnail(_ src: CGImageSource?, maxPixel: CGFloat) -> UIImage? {
+        guard let src else { return nil }
+        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                     kCGImageSourceThumbnailMaxPixelSize: max(Int(maxPixel), 64), kCGImageSourceShouldCacheImmediately: true]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        return UIImage(cgImage: cg, scale: UIScreen.main.scale, orientation: .up)
+    }
 }
 
 // MARK: - SwiftUI 包装
+
+/// 宽度或深浅色变了要重排（嵌入块按宽度缩放、表格按配色画）
+final class NoteUITextView: UITextView {
+    var onLayoutChange: (() -> Void)?
+    private var lastWidth: CGFloat = 0
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        if abs(bounds.width - lastWidth) > 0.5 {
+            lastWidth = bounds.width
+            DispatchQueue.main.async { [weak self] in self?.onLayoutChange?() }
+        }
+    }
+
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        if previous?.hasDifferentColorAppearance(comparedTo: traitCollection) == true { onLayoutChange?() }
+    }
+}
 
 struct NoteTextEditor: UIViewRepresentable {
     @Binding var text: String
@@ -215,6 +545,8 @@ struct NoteTextEditor: UIViewRepresentable {
     var exists: (String) -> Bool
     var onOpenLink: (String) -> Void
     var onPickImage: () -> Void
+    /// 图片地址（![[名字]] 的名字、![](地址) 的地址）→ 本地文件或网址；找不到返回 nil
+    var imageURL: (String) -> URL? = { _ in nil }
     /// 外部（同步）改了内容时加一：重新载入
     var reloadToken: Int
     @AppStorage(ReadingFont.storageKey) private var readingFont: ReadingFont = .serif
@@ -223,8 +555,16 @@ struct NoteTextEditor: UIViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeUIView(context: Context) -> UITextView {
-        let tv = UITextView(usingTextLayoutManager: false)
+        // 自己搭 TextKit 1：EmbedLayoutManager 负责画嵌入的图片和表格
+        let storage = NSTextStorage()
+        let layout = EmbedLayoutManager()
+        storage.addLayoutManager(layout)
+        let container = NSTextContainer(size: CGSize(width: 0, height: CGFloat.greatestFiniteMagnitude))
+        container.widthTracksTextView = true
+        layout.addTextContainer(container)
+        let tv = NoteUITextView(frame: .zero, textContainer: container)
         tv.layoutManager.delegate = context.coordinator.hider
+        tv.onLayoutChange = { [weak c = context.coordinator] in c?.restyle() }
         tv.delegate = context.coordinator
         tv.backgroundColor = .clear
         tv.textContainerInset = UIEdgeInsets(top: 12, left: 20, bottom: 120, right: 20)
@@ -240,6 +580,7 @@ struct NoteTextEditor: UIViewRepresentable {
         tap.delegate = context.coordinator
         tv.addGestureRecognizer(tap)
         context.coordinator.textView = tv
+        context.coordinator.observeImages()
         context.coordinator.restyle()
         if text.count < 40 { DispatchQueue.main.async { tv.becomeFirstResponder() } }
         return tv
@@ -259,7 +600,8 @@ struct NoteTextEditor: UIViewRepresentable {
         }
         let size = Typography.scaledSize(.body, dynamicType) * 1.06
         if c.styler.baseSize != size || c.styler.family != readingFont.family {
-            c.styler = MarkdownStyler(baseSize: size, family: readingFont.family)
+            c.styler.baseSize = size
+            c.styler.family = readingFont.family
             c.restyle()
         }
     }
@@ -281,6 +623,19 @@ struct NoteTextEditor: UIViewRepresentable {
             lastReload = p.reloadToken
         }
 
+        deinit { NotificationCenter.default.removeObserver(self) }
+
+        /// 网络图片下载完：重排
+        func observeImages() {
+            NotificationCenter.default.addObserver(self, selector: #selector(imageLoaded), name: EmbedImages.didLoad, object: nil)
+        }
+        @objc private func imageLoaded() { restyle() }
+
+        private func image(_ src: String) -> UIImage? {
+            guard let url = parent.imageURL(src) else { return nil }
+            return EmbedImages.shared.image(url, maxWidth: styler.width)
+        }
+
         // MARK: 样式
 
         func restyle() {
@@ -288,7 +643,10 @@ struct NoteTextEditor: UIViewRepresentable {
             let ns = tv.text as NSString
             activeRange = tv.isFirstResponder ? ns.paragraphRange(for: tv.selectedRange) : NSRange(location: NSNotFound, length: 0)
             let sel = tv.selectedRange
-            styler.apply(to: tv.textStorage, active: activeRange, exists: parent.exists)
+            let w = tv.textContainer.size.width - tv.textContainer.lineFragmentPadding * 2
+            styler.width = w > 40 ? w : max(tv.bounds.width - 40, 280)
+            styler.traits = tv.traitCollection
+            styler.apply(to: tv.textStorage, active: activeRange, exists: parent.exists, image: image)
             tv.layoutManager.invalidateGlyphs(forCharacterRange: NSRange(location: 0, length: ns.length), changeInLength: 0, actualCharacterRange: nil)
             tv.selectedRange = sel
             tv.typingAttributes = [.font: styler.font(), .foregroundColor: UIColor(Theme.ink)]

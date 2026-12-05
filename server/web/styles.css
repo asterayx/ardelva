@@ -544,6 +544,12 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .note-editor .cm-image { display: block; margin: 6px 0; }
 .note-editor .cm-image img { max-width: 100%; max-height: 480px; border-radius: 8px; display: block; }
 .note-editor .cm-image.missing { color: var(--ink-3); font-size: 0.9em; }
+.note-editor .cm-table-raw { font-family: var(--mono); font-size: 0.88em; }
+.note-editor .cm-table-w { overflow-x: auto; margin: 6px 0; cursor: text; }
+.note-editor .cm-table-w table { border-collapse: collapse; font-size: 0.92em; line-height: 1.5; }
+.note-editor .cm-table-w th, .note-editor .cm-table-w td { border: 1px solid var(--hairline); padding: 5px 10px; vertical-align: top; }
+.note-editor .cm-table-w th { background: var(--code-bg); font-weight: 600; }
+.note-editor .cm-table-w code { font-family: var(--mono); font-size: 0.9em; background: var(--code-bg); padding: 0 4px; border-radius: 4px; }
 .note-editor .cm-tooltip-autocomplete { border: 1px solid var(--hairline); border-radius: 10px; background: var(--card); box-shadow: var(--shadow); font-family: var(--sans); font-size: 13.5px; overflow: hidden; }
 .note-editor .cm-tooltip-autocomplete > ul > li { padding: 5px 10px !important; }
 .note-editor .cm-tooltip-autocomplete > ul > li[aria-selected] { background: var(--accent-soft); color: var(--ink); }

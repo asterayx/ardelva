@@ -1,4 +1,5 @@
 import SwiftUI
+import ImageIO
 import UIKit
 
 // MARK: - Markdown 渲染
@@ -492,6 +493,20 @@ struct MDImageView: View {
     let source: String
     let style: MDStyle
 
+    private static let cache = NSCache<NSURL, UIImage>()
+
+    /// 本地图片按屏幕宽度解码并缓存
+    static func local(_ url: URL) -> UIImage? {
+        if let i = cache.object(forKey: url as NSURL) { return i }
+        let opts: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
+                                     kCGImageSourceThumbnailMaxPixelSize: 2048]
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        let i = UIImage(cgImage: cg)
+        cache.setObject(i, forKey: url as NSURL)
+        return i
+    }
+
     var body: some View {
         if let url = URL(string: source), let scheme = url.scheme, scheme == "https" || scheme == "http" {
             AsyncImage(url: url) { phase in
@@ -513,6 +528,14 @@ struct MDImageView: View {
                         .overlay(ProgressView())
                 }
             }
+        } else if let url = URL(string: source), url.isFileURL, let image = Self.local(url) {
+            // 本地图片（笔记附件）
+            Image(uiImage: image)
+                .resizable()
+                .scaledToFit()
+                .frame(maxHeight: 420)
+                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                .accessibilityLabel(alt)
         } else {
             Text(verbatim: alt)
                 .font(style.font(italic: true))
