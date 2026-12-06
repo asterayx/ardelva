@@ -2,7 +2,7 @@
 // 可以选结果放哪（只回答 / 写进这篇 / 新建笔记）；在这里开始的对话关联到这篇笔记，下次打开接着聊。
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "wouter";
-import { FileText, History, Paperclip, Plus, Sparkles, TextCursorInput, TextSelect, X } from "lucide-react";
+import { FileText, History, Maximize2, Minimize2, Paperclip, Plus, Sparkles, TextCursorInput, TextSelect, X } from "lucide-react";
 import { API, type Attachment, type ChatMessage } from "../lib/api";
 import type { MessageContext } from "../../src/protocol";
 import { useStore } from "../lib/store";
@@ -86,6 +86,8 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   /// 勾选为输入的附件；看的就是附件时默认带上它
   const [picked, setPicked] = useState<Set<string>>(() => new Set(isFile ? [subject.id] : []));
   const [lightbox, setLightbox] = useState<string | null>(null);
+  /// 手机上：半屏（默认）或全屏
+  const [full, setFull] = useState(false);
   const messages = useStore((s) => (convId ? s.messages[convId] : undefined));
   const run = useStore((s) => (convId ? s.runs[convId] ?? null : null));
 
@@ -211,7 +213,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   );
 
   return (
-    <aside className="agent-panel">
+    <aside className={`agent-panel ${full ? "full" : ""}`}>
       <div className="agent-head">
         <Sparkles size={15} strokeWidth={1.75} />
         <button className="agent-title" onClick={() => setShowList((v) => !v)} title="这篇笔记的对话">
@@ -220,6 +222,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
         </button>
         {convId && <Link className="icon-btn sm" href={`/c/${convId}`} title="在对话页打开" aria-label="在对话页打开"><FileText size={14} /></Link>}
         <button className="icon-btn sm" onClick={newChat} title="新对话" aria-label="新对话"><Plus size={15} /></button>
+        <button className="icon-btn sm mobile-only" onClick={() => setFull((v) => !v)} title={full ? "收成半屏" : "展开"} aria-label={full ? "收成半屏" : "展开"}>{full ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</button>
         <button className="icon-btn sm" onClick={onClose} title="关闭（⌘L）" aria-label="关闭助理"><X size={15} /></button>
       </div>
       {showList && (

@@ -1,5 +1,6 @@
 // 笔记页：左边文件树（搜索、新建、拖动移动），右边实时预览编辑器 + 反向链接。
 // 手机上两栏变成两页：先看文件列表，点开笔记再编辑。
+import { EditorView } from "@codemirror/view";
 import { OPEN_EVENT as PROPS_OPEN_EVENT } from "./notes/Properties";
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { useLocation } from "wouter";
@@ -123,7 +124,11 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const [ask, setAsk] = useState<{ seq: number; text?: string } | null>(null);
   const openAgent = (instruction?: string) => {
     const v = editor.current?.view;
-    if (v) { const a = captureAnchor(v); setAnchor(a); setSelection(a.text); }
+    if (v) {
+      const a = captureAnchor(v); setAnchor(a); setSelection(a.text);
+      // 手机上助理从底部弹出：把要写的地方滚到上半屏
+      setTimeout(() => v.dispatch({ effects: EditorView.scrollIntoView(a.from, { y: "start", yMargin: 90 }) }), 60);
+    }
     localStorage.setItem(AGENT_KEY, "1");
     setAgentOpen(true);
     setAsk({ seq: Date.now(), text: instruction });
