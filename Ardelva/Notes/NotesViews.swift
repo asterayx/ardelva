@@ -511,6 +511,17 @@ struct NoteDetailView: View {
                                reading = false
                                jump = NoteJump(target: .apply(new), n: (jump?.n ?? 0) + 1)
                            })
+            } else if MeetingStore.shared.api != nil, isMeetingPage {
+                // 会议类型的页面（比如从会议模板新建的）：还没开始会议记录时也能直接录音，点了再登记成会议
+                HStack(spacing: 10) {
+                    Button { startMeeting(record: true) } label: { Label("录音", systemImage: "mic.fill") }
+                        .buttonStyle(.borderedProminent).controlSize(.small)
+                        .disabled(MeetingRecorder.shared.meetingID != nil)
+                    Text("录音、导入转写后可以「整理笔记」").appFont(.caption).foregroundStyle(Theme.secondaryInk).lineLimit(1)
+                    Spacer(minLength: 0)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 8)
+                .background(.bar)
             }
         }
         .task(id: path) { await MeetingStore.shared.refresh() }
@@ -692,7 +703,14 @@ struct NoteDetailView: View {
     }
 
     /// 给这篇笔记开会议记录（录音、转写稿、整理笔记）：先同步到服务器，再建会议
-    private func startMeeting() {
+    /// 属性 type 是「会议」
+    private var isMeetingPage: Bool {
+        if case .s(let t)? = NotePages.props(text)["type"] { return t == "会议" }
+        return false
+    }
+
+    /// 登记成会议（建转写稿、写进属性）；record：登记后马上开始录音
+    private func startMeeting(record: Bool = false) {
         save()
         Task {
             await notes.sync()
@@ -700,6 +718,7 @@ struct NoteDetailView: View {
             do {
                 let r = try await MeetingAPI.open(api, .init(notePath: path))
                 MeetingStore.shared.upsert(r.meeting)
+                if record { try await MeetingRecorder.shared.start(r.meeting) }
                 await notes.sync()
             } catch { errorText = error.localizedDescription }
         }
