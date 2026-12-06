@@ -340,8 +340,17 @@ private struct ResetTemplateDialog: ViewModifier {
 private struct PDFShare: Identifiable { let id = UUID(); let url: URL }
 private struct PDFShareSheet: ViewModifier {
     @Binding var item: PDFShare?
+    var busy: Bool
     func body(content: Content) -> some View {
-        content.sheet(item: $item) { s in ShareFileSheet(url: s.url).presentationDetents([.medium, .large]) }
+        content
+            .sheet(item: $item) { s in ShareFileSheet(url: s.url).presentationDetents([.medium, .large]) }
+            .overlay {
+                if busy {
+                    ProgressView("正在生成 PDF…")
+                        .padding(.horizontal, 20).padding(.vertical, 14)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                }
+            }
     }
 }
 
@@ -357,6 +366,7 @@ struct NoteDetailView: View {
     @State private var renaming: String?
     @State private var confirmReset = false
     @State private var pdf: PDFShare?
+    @State private var exportingPDF = false
     @State private var errorText: String?
     @State private var saveTask: Task<Void, Never>?
     @State private var lastSaved = ""
@@ -631,7 +641,7 @@ struct NoteDetailView: View {
             BacklinksSheet(path: path) { p in showBacklinks = false; nav.append(.note(p)) }
                 .presentationDetents([.medium, .large])
         }
-        .modifier(PDFShareSheet(item: $pdf))
+        .modifier(PDFShareSheet(item: $pdf, busy: exportingPDF))
         .modifier(ResetTemplateDialog(name: defaultTemplate?.name, isPresented: $confirmReset) {
             guard let t = defaultTemplate else { return }
             reading = false
@@ -760,9 +770,23 @@ struct NoteDetailView: View {
     }
 
     /// 导出 PDF（A4，带页眉页脚），然后弹出分享面板
+    /// 云端模式由服务器生成（和网页一致）；本机模式、离线、服务器没有启用沙盒时在手机上排版
     private func exportPDF() {
-        do { pdf = PDFShare(url: try NotePDF.make(path: path, text: text, notes: notes)) }
-        catch { errorText = "导出 PDF 失败：\(error.localizedDescription)" }
+        guard !exportingPDF else { return }
+        exportingPDF = true
+        Task {
+            defer { exportingPDF = false }
+            do {
+                if let url = try await notes.serverPDF(path) { pdf = PDFShare(url: url); return }
+            } catch let CloudError.http(code, msg) where code != 503 {
+                errorText = "导出 PDF 失败：\(msg)"
+                return
+            } catch {
+                // 离线或服务器没有沙盒：退回手机上排版
+            }
+            do { pdf = PDFShare(url: try NotePDF.make(path: path, text: text, notes: notes)) }
+            catch { errorText = "导出 PDF 失败：\(error.localizedDescription)" }
+        }
     }
 
     /// 移到别的文件夹：文件名不变，别的笔记里的 [[链接]] 照常能找到
