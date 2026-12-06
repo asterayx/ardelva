@@ -902,9 +902,13 @@ struct BacklinksSheet: View {
 
 struct SaveToNoteSheet: View {
     let text: String
+    /// 一起存进笔记「附件」并嵌入的生成文件（图表、网页…）
+    var files: [OutputFile] = []
     let conversationTitle: String
     let conversationID: UUID?
     @Environment(NotesStore.self) private var notes
+    @Environment(CloudSession.self) private var cloud
+    @State private var busy = false
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var mode = 0
@@ -951,6 +955,9 @@ struct SaveToNoteSheet: View {
                 }
                 Section("内容预览") {
                     Text(text).appFont(.footnote).foregroundStyle(Theme.secondaryInk).lineLimit(6)
+                    ForEach(files) { f in
+                        Label(f.filename, systemImage: "paperclip").appFont(.footnote).foregroundStyle(Theme.secondaryInk)
+                    }
                 }
             }
             .navigationTitle("存为笔记")
@@ -958,7 +965,8 @@ struct SaveToNoteSheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("保存") { save() }.disabled(mode == 0 ? title.trimmingCharacters(in: .whitespaces).isEmpty : target == nil)
+                    if busy { ProgressView() }
+                    else { Button("保存") { save() }.disabled(mode == 0 ? title.trimmingCharacters(in: .whitespaces).isEmpty : target == nil) }
                 }
             }
             .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
@@ -982,15 +990,39 @@ struct SaveToNoteSheet: View {
     }
 
     private func save() {
-        do {
-            if mode == 0 {
-                saved = try notes.saveFromChat(text: text, title: title.trimmingCharacters(in: .whitespaces), folder: folder,
-                                               conversationTitle: conversationTitle, conversationID: conversationID)
-            } else if let target {
-                try notes.append(to: target, text: text, conversationTitle: conversationTitle)
-                saved = target
+        busy = true
+        Task { @MainActor in
+            defer { busy = false }
+            // 生成的文件复制进「附件」，正文后面写 ![[文件名]] 嵌入
+            var body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            for name in await attachFiles() { body += "\n\n![[\(name)]]" }
+            do {
+                if mode == 0 {
+                    saved = try notes.saveFromChat(text: body, title: title.trimmingCharacters(in: .whitespaces), folder: folder,
+                                                   conversationTitle: conversationTitle, conversationID: conversationID)
+                } else if let target {
+                    try notes.append(to: target, text: body, conversationTitle: conversationTitle)
+                    saved = target
+                }
+            } catch { errorText = error.localizedDescription }
+        }
+    }
+
+    /// 把生成的文件存进笔记附件（云端的先下载），返回附件名
+    private func attachFiles() async -> [String] {
+        var names: [String] = []
+        for f in files {
+            var url = f.url
+            if !FileManager.default.fileExists(atPath: url.path), f.remoteKey != nil {
+                do { url = try await cloud.download(f) } catch { continue }
             }
-        } catch { errorText = error.localizedDescription }
+            guard let data = try? Data(contentsOf: url) else { continue }
+            do {
+                let name = try notes.saveAttachment(data, preferredName: f.filename)
+                if !names.contains(name) { names.append(name) }
+            } catch { continue }
+        }
+        return names
     }
 }
 

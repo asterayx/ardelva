@@ -182,7 +182,7 @@ struct ChatView: View {
                                        onExport: export,
                                        onPreview: { previewURL = $0 },
                                        onSpeak: { tts.speak($0) },
-                                       onSaveNote: { savingNote = NoteDraft(text: $0 ?? conversationMarkdown()) })
+                                       onSaveNote: { savingNote = NoteDraft(text: $0 ?? conversationMarkdown(), files: $0 == nil ? allFiles() : turnFiles(of: m.id)) })
                                 .id(m.id)
                         }
                         if isRunningHere {
@@ -221,7 +221,7 @@ struct ChatView: View {
         }
         .sheet(item: $translating) { TranslateSheet(text: $0.text) }
         .sheet(item: $savingNote) { d in
-            SaveToNoteSheet(text: d.text, conversationTitle: conversation?.title ?? "对话", conversationID: conversationID)
+            SaveToNoteSheet(text: d.text, files: d.files, conversationTitle: conversation?.title ?? "对话", conversationID: conversationID)
         }
         .quickLookPreview($previewURL)
         .sheet(item: approvalBinding) { req in
@@ -490,6 +490,25 @@ struct ChatView: View {
 
     /// 把一条回复导出成文件并预览（预览界面里可以分享、存到「文件」）
     /// 整段对话转成 Markdown（用户 / 助理分节）
+    /// 一条回答所在那一轮生成的文件（挂在工具结果消息上，不在回答那条上）
+    private func turnFiles(of id: UUID) -> [OutputFile] {
+        let msgs = conversation?.messages ?? []
+        guard let i = msgs.firstIndex(where: { $0.id == id }) else { return [] }
+        var start = i, end = i
+        while start > 0, msgs[start - 1].role != .user { start -= 1 }
+        while end + 1 < msgs.count, msgs[end + 1].role != .user { end += 1 }
+        return Self.unique(msgs[start...end].flatMap { $0.files ?? [] })
+    }
+
+    private func allFiles() -> [OutputFile] {
+        Self.unique((conversation?.messages ?? []).filter { $0.role != .user }.flatMap { $0.files ?? [] })
+    }
+
+    private static func unique(_ files: [OutputFile]) -> [OutputFile] {
+        var seen = Set<UUID>()
+        return files.filter { seen.insert($0.id).inserted }
+    }
+
     private func conversationMarkdown() -> String {
         (conversation?.messages ?? [])
             .filter { ($0.role == .user || $0.role == .assistant) && !$0.isNote && !$0.text.isEmpty }
@@ -653,6 +672,8 @@ struct AttachmentThumb: View {
 struct NoteDraft: Identifiable {
     let id = UUID()
     let text: String
+    /// 这次要一起存进笔记附件的生成文件
+    var files: [OutputFile] = []
 }
 
 struct TranslateText: Identifiable {
