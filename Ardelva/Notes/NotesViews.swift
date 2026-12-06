@@ -478,7 +478,7 @@ struct NoteDetailView: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if !crumbs.isEmpty { breadcrumb }
+            if !crumbs.isEmpty || !NotePaths.parent(path).isEmpty { breadcrumb }
             if let m = MeetingStore.shared.meeting(forPath: path) {
                 MeetingBar(meeting: m, path: path, currentText: { save(); return text },
                            onOpen: { p in save(); if p != path { nav.append(.note(p)) } },
@@ -721,11 +721,22 @@ struct NoteDetailView: View {
     private var breadcrumb: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 4) {
-                ForEach(crumbs, id: \.self) { p in
-                    Button(NotePaths.baseName(p)) { save(); nav.append(.note(p)) }
-                        .buttonStyle(.plain)
-                        .foregroundStyle(Color.accentColor)
-                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(Theme.tertiaryInk)
+                if crumbs.isEmpty {
+                    // 没有「上级」：显示所在的文件夹，每一层点了打开那个文件夹
+                    let parts = NotePaths.parent(path).split(separator: "/").map(String.init)
+                    ForEach(parts.indices, id: \.self) { i in
+                        Button(parts[i]) { save(); nav.append(.folder(parts[0...i].joined(separator: "/"))) }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Color.accentColor)
+                        Text("/").foregroundStyle(Theme.tertiaryInk)
+                    }
+                } else {
+                    ForEach(crumbs, id: \.self) { p in
+                        Button(NotePaths.baseName(p)) { save(); nav.append(.note(p)) }
+                            .buttonStyle(.plain)
+                            .foregroundStyle(Color.accentColor)
+                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(Theme.tertiaryInk)
+                    }
                 }
                 Text(NotePaths.baseName(path)).foregroundStyle(Theme.secondaryInk)
             }
