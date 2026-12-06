@@ -263,7 +263,7 @@ function MessageTools({ convId, m, onInsert }: { convId: string; m: ChatMessage;
       <button className="icon-btn" title="复制 Markdown" aria-label="复制" onClick={() => { void navigator.clipboard.writeText(m.text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }); }}>
         {copied ? <Check size={14} /> : <Copy size={14} />}
       </button>
-      {onInsert && <button className="icon-btn" title="插入到笔记光标处" aria-label="插入到笔记" onClick={() => void insert()}><TextCursorInput size={14} /></button>}
+      {onInsert && <button className="icon-btn" title="写到笔记（选中处或光标处，先显示改动）" aria-label="写到笔记" onClick={() => void insert()}><TextCursorInput size={14} /></button>}
       <button className="icon-btn" title="存为笔记" aria-label="存为笔记" onClick={() => setSaving(true)}><NotebookPen size={14} /></button>
       {saving && <SaveToNote convId={convId} messageIds={[m.id]} defaultTitle={title} onClose={() => setSaving(false)} />}
     </div>
