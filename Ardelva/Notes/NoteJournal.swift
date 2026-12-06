@@ -1,10 +1,14 @@
 import Foundation
 
-// 今日手帐的「随手记」：今天的日记里「## 随手记」一节，每条一行 `- HH:MM 内容`（多行的后续行缩进两格）。
+// 今日手帐里两节原始记录，每条一行 `- HH:MM 内容`（多行的后续行缩进两格）：
+// 「随手记」是用户自己随手写的；「对话记」是在首页和助理说的话，自动记下（笔记助理面板里的对话不记）。
 // 规则和服务器 server/src/notes/journal.ts 一致。云端模式由服务器记（POST /api/notes/journal），本机模式直接改文件。
 
 enum NoteJournal {
     static let heading = "随手记"
+    static let chatHeading = "对话记"
+    /// 这两节里的条目都可以转成页面、并入、写成博客
+    static let headings: Set<String> = [heading, chatHeading]
 
     /// 只是客气话、不值得记的短回复（和网页首页一致）
     private static let trivial = try! NSRegularExpression(
@@ -17,8 +21,8 @@ enum NoteJournal {
         return trivial.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)) == nil
     }
 
-    /// 「## 随手记」这一节：标题行之后到下一个同级或更高级标题之前（按行号，end 不含）
-    private static func section(_ lines: [String]) -> (start: Int, end: Int)? {
+    /// 「## 随手记」（或别的标题）这一节：标题行之后到下一个同级或更高级标题之前（按行号，end 不含）
+    private static func section(_ lines: [String], _ name: String) -> (start: Int, end: Int)? {
         var fence = false
         var found: (level: Int, start: Int)?
         for (i, line) in lines.enumerated() {
@@ -30,7 +34,7 @@ enum NoteJournal {
                 if level <= f.level { return (f.start, i) }
                 continue
             }
-            if title == heading { found = (level, i + 1) }
+            if title == name { found = (level, i + 1) }
         }
         return found.map { ($0.start, lines.count) }
     }
@@ -57,11 +61,11 @@ enum NoteJournal {
         s.range(of: "^([-*+]|\\d+\\.)[ \\t]|^[ \\t]+\\S", options: .regularExpression) != nil
     }
 
-    /// 在随手记这一节末尾加一条（没有这一节就在「## 明天」之前或文末新建）
-    static func append(_ md: String, text: String, time: String) -> String {
+    /// 在随手记（或对话记）这一节末尾加一条。没有这一节就新建：对话记放在随手记后面，否则在「## 明天」之前或文末
+    static func append(_ md: String, text: String, time: String, heading name: String = heading) -> String {
         let item = line(text, time: time)
         var lines = md.components(separatedBy: "\n")
-        if let sec = section(lines) {
+        if let sec = section(lines, name) {
             // 这一节里最后一个非空行之后
             var last = sec.end - 1
             while last >= sec.start, lines[last].trimmingCharacters(in: .whitespaces).isEmpty { last -= 1 }
@@ -76,7 +80,14 @@ enum NoteJournal {
             }
             return lines.joined(separator: "\n")
         }
-        let block = ["## \(heading)", ""] + item + [""]
+        let block = ["## \(name)", ""] + item + [""]
+        if name != heading, let jots = section(lines, heading) {
+            // 放在随手记这一节后面
+            var last = jots.end - 1
+            while last >= jots.start - 1, last >= 0, lines[last].trimmingCharacters(in: .whitespaces).isEmpty { last -= 1 }
+            let rest = Array(lines[jots.end...]).drop { $0.trimmingCharacters(in: .whitespaces).isEmpty }
+            return (Array(lines[...last]) + [""] + block + (rest.isEmpty ? [] : Array(rest))).joined(separator: "\n")
+        }
         if let i = lines.firstIndex(where: { $0.range(of: "^##[ \\t]+明天[ \\t]*$", options: .regularExpression) != nil }) {
             return (Array(lines[..<i]) + block + Array(lines[i...])).joined(separator: "\n")
         }

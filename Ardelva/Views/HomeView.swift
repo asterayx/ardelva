@@ -1,6 +1,6 @@
 import SwiftUI
 
-// 首页：对话式的今日手帐（和网页首页一致）。说的每句话都带上时间记进今天手帐的「随手记」（客气话不记），同时交给助理；
+// 首页：对话式的今日手帐（和网页首页一致）。说的每句话都带上时间记进今天手帐的「对话记」（客气话不记；「随手记」留给自己写），同时交给助理；
 // 对话挂在今天的手帐上，默认接着当天最近的对话；左上角「新话题」另起一个、「手帐」打开今天的手帐，右上角「＋」新建页面；过了零点换到新一天。
 
 struct HomeView: View {
@@ -23,7 +23,7 @@ struct HomeView: View {
             ChatView(conversationID: convID, host: ChatHost(
                 title: title,
                 welcomeText: "说的每句话都会带上时间记进今天的手帐（\(title)），问题和要办的事交给助理。",
-                placeholder: "问点什么，或者随手记一笔…",
+                placeholder: "问点什么，或者记一笔…",
                 onSend: send))
                 .id(convID)
                 .toolbar {
@@ -77,7 +77,7 @@ struct HomeView: View {
     /// 第一次打开：接着今天最近的对话
     private func pickIfNeeded() {
         guard !picked, let note else { return }
-        if let c = store.conversations.filter({ $0.subject?.id == note.id }).max(by: { $0.updatedAt < $1.updatedAt }) {
+        if let c = store.conversations.filter({ $0.subject?.id == note.id && $0.subject?.via != "note" }).max(by: { $0.updatedAt < $1.updatedAt }) {
             convID = c.id
             picked = true
         } else if !cloud.isActive || cloud.connection == .connected {
@@ -128,7 +128,7 @@ struct HomeView: View {
             if store.conversation(target) == nil {
                 var c = Conversation()
                 c.id = target
-                c.subject = ref.map { ConversationSubject(id: $0.id, path: $0.path) }
+                c.subject = ref.map { ConversationSubject(id: $0.id, path: $0.path, via: "home") }
                 store.conversations.append(c)
             }
             runner.send(text, attachments: attachments, effort: effort,

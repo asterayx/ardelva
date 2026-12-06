@@ -242,6 +242,8 @@ enum NoteTemplates {
 
         ## 随手记
 
+        ## 对话记
+
         ## 明天
 
         """),

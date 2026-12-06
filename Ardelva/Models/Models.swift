@@ -123,7 +123,7 @@ struct MessageContext: Codable, Hashable {
     var output: String?
     /// 一起交给助理的笔记附件 id
     var files: [String]?
-    /// home = 在首页（今日手帐）发的，消息已经记进了随手记
+    /// home = 在首页（今日手帐）发的，消息已经记进了「对话记」
     var source: String?
     /// 只在本机模式用：这类页面给助理的规矩（云端由服务器按页面类型加）
     var localRules: String?
@@ -145,7 +145,7 @@ struct MessageContext: Codable, Hashable {
     /// 本机模式：没有服务器读笔记，只给模型一段说明（笔记本身作为附件随消息发送）
     var localInstruction: String? {
         if source == "home" {
-            return "（用户是在首页发的这条消息。首页就是今天的手帐\(note.map { "「\($0.path)」" } ?? "")，这句话已经带上时间记进了它的「随手记」。是问题或请求就直接回答、去做；只是记下一件事、一个想法时，用一句话确认就好。）"
+            return "（用户是在首页发的这条消息。首页就是今天的手帐\(note.map { "「\($0.path)」" } ?? "")，这句话已经带上时间记进了它的「对话记」，不要再用 note_jot 记一遍。是问题或请求就直接回答、去做；只是记下一件事、一个想法时，用一句话确认就好。）"
         }
         guard let note else { return nil }
         var out = "（用户正在看笔记「\(note.path)」，这条消息是在它旁边的助理面板里发的，附件里的同名文件就是这篇笔记现在的内容。说「这篇」「这里」时指的就是它。只在这里回答，不会改动笔记。）"
@@ -163,6 +163,8 @@ struct ConversationSubject: Codable, Hashable {
     var kind: String = "note"
     var id: String
     var path: String
+    /// 从哪里开始的：home = 首页（今日手帐）的对话；note = 在笔记的助理面板里开始的。首页只接着 home 的对话
+    var via: String?
 }
 
 /// 输入框旁的思考强度选择（与网页版一致）

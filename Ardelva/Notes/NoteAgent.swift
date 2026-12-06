@@ -214,7 +214,7 @@ struct NoteAgentSheet: View {
             if store.conversation(target) == nil {
                 var c = Conversation()
                 c.id = target
-                c.subject = ConversationSubject(id: ref.id, path: ref.path)
+                c.subject = ConversationSubject(id: ref.id, path: ref.path, via: "note")
                 store.conversations.append(c)
             }
             if here != nil { pendingFrom = store.conversation(target)?.messages.count ?? 0 }
