@@ -418,6 +418,8 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .page-inner.wide { max-width: 1120px; }
 .tr-bar { display: flex; align-items: center; gap: 8px; margin-bottom: 12px; color: var(--ink-2); }
 .tr-bar .select { width: auto; min-width: 150px; }
+/* 语言下拉框和旁边的「译成」一样大（iOS 上靠 viewport 的 maximum-scale=1 防止聚焦时放大，见 main.tsx） */
+.tr-bar .select { font-size: 14px; height: 34px; }
 .tr-bar .spacer, .tr-tools .spacer { flex: 1; }
 .tr-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 @media (max-width: 820px) { .tr-grid { grid-template-columns: 1fr; } .tr-pane { min-height: 220px; } .tr-input { min-height: 180px; } .tr-doc-body { max-height: 30vh; } }
