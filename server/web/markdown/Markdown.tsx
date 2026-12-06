@@ -4,7 +4,7 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import { Check, Copy, Maximize2 } from "lucide-react";
-import { HtmlFrame, HtmlViewer, looksLikeHtml } from "../ui/HtmlPreview";
+import { HtmlFrame, HtmlViewer, SvgImage, looksLikeHtml, looksLikeSvg, svgPage } from "../ui/HtmlPreview";
 import { preprocessMath } from "./math";
 import { highlight, cachedHighlight } from "./highlight";
 
@@ -48,8 +48,9 @@ const components: Components = {
 function CodeBlock({ code, lang }: { code: string; lang?: string }) {
   const [html, setHtml] = useState<string | null>(() => cachedHighlight(code, lang));
   const [copied, setCopied] = useState(false);
-  // 网页代码：可以切到「预览」直接看效果，也可以全屏
-  const page = looksLikeHtml(code, lang);
+  // 网页 / SVG 代码：可以切到「预览」直接看效果，也可以全屏
+  const svg = !looksLikeHtml(code, lang) && looksLikeSvg(code, lang);
+  const page = svg || looksLikeHtml(code, lang);
   const [view, setView] = useState<"code" | "preview">("code");
   const [full, setFull] = useState(false);
 
@@ -75,7 +76,7 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
       <div className="md-code-head">
         {page
           ? <span className="md-code-tabs">
-              <button type="button" className={view === "code" ? "on" : ""} onClick={() => setView("code")}>{lang ? displayLang(lang) : "HTML"}</button>
+              <button type="button" className={view === "code" ? "on" : ""} onClick={() => setView("code")}>{lang ? displayLang(lang) : svg ? "SVG" : "HTML"}</button>
               <button type="button" className={view === "preview" ? "on" : ""} onClick={() => setView("preview")}>预览</button>
             </span>
           : <span>{lang ? displayLang(lang) : "代码"}</span>}
@@ -87,11 +88,11 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
         </span>
       </div>
       {page && view === "preview"
-        ? <HtmlFrame html={code} title="网页预览" />
+        ? svg ? <SvgImage svg={code} title="SVG 预览" /> : <HtmlFrame html={code} title="网页预览" />
         : html
           ? <div className="md-code-body" dangerouslySetInnerHTML={{ __html: html }} />
           : <pre className="md-code-body"><code>{code}</code></pre>}
-      {full && <HtmlViewer html={code} title="网页预览" onClose={() => setFull(false)} />}
+      {full && <HtmlViewer html={svg ? svgPage(code) : code} title={svg ? "SVG 预览" : "网页预览"} onClose={() => setFull(false)} />}
     </div>
   );
 }

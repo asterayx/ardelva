@@ -14,6 +14,7 @@ export default {
     if (url.pathname === "/auth/google/callback") return googleCallback(env, url);
     if (url.pathname.startsWith("/auth/")) return handleAuth(req, env, url).catch((e) => authError((e as Error).message));
     if (!url.pathname.startsWith("/api/")) return new Response("Ardelva agent", { status: 404 });
+    if (url.pathname === "/api/preview" && req.method === "GET") return previewShell();
 
     // 待办的日历订阅地址：/api/cal/<用户的 Durable Object ID>/<令牌>.ics（日历 App 订阅时带不了登录信息，凭令牌）
     const cal = /^\/api\/cal\/([0-9a-f]{64})\/([A-Za-z0-9_-]{16,64})\.ics$/.exec(url.pathname);
@@ -36,6 +37,24 @@ export default {
     return userStub(env, auth.userId).fetch(new Request(url.toString(), { method: req.method, headers, body: req.body, redirect: "manual" }));
   },
 } satisfies ExportedHandler<Env>;
+
+/// 网页预览的外壳页：网页把助理生成的 HTML 用 postMessage 发进来，这里 document.write 显示。
+/// 它自己的 CSP 带 sandbox：页面处在独立的空白来源里，读不到本站的 cookie、localStorage 和接口；
+/// 同时放开脚本、外部库、图片、字体（不受主页面 CSP 的限制，模型生成的图表页才能跑）。不需要登录。
+const PREVIEW_SHELL = `<!doctype html><meta charset="utf-8"><script>
+addEventListener("message", function (e) {
+  if (e.source !== parent || typeof e.data !== "object" || !e.data || e.data.type !== "ardelva-preview") return;
+  document.open(); document.write(String(e.data.html)); document.close();
+}, { once: false });
+parent.postMessage({ type: "ardelva-preview-ready" }, "*");
+</script>`;
+function previewShell(): Response {
+  return new Response(PREVIEW_SHELL, { headers: {
+    "content-type": "text/html; charset=utf-8",
+    "content-security-policy": "sandbox allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox; default-src * data: blob: 'unsafe-inline' 'unsafe-eval'; frame-ancestors 'self'",
+    "x-content-type-options": "nosniff", "referrer-policy": "no-referrer", "cache-control": "public, max-age=3600",
+  } });
+}
 
 /// Google 授权回来（日历、Gmail）：state = <用户的 Durable Object ID>.<一次性随机串>，转给那个用户的 DO 换 refresh token，再跳回网页
 async function googleCallback(env: Env, url: URL): Promise<Response> {
