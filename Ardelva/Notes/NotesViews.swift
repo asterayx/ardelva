@@ -904,6 +904,8 @@ struct SaveToNoteSheet: View {
     let text: String
     /// 一起存进笔记「附件」并嵌入的生成文件（图表、网页…）
     var files: [OutputFile] = []
+    /// 单个代码块 / 文件：附件（和预览截图）在保存时生成，text 只用来预览
+    var clip: NoteClip? = nil
     let conversationTitle: String
     let conversationID: UUID?
     @Environment(NotesStore.self) private var notes
@@ -918,6 +920,8 @@ struct SaveToNoteSheet: View {
     @State private var filter = ""
     @State private var errorText: String?
     @State private var saved: String?
+    /// 追加时附件叫什么（新建时用标题）
+    @State private var clipName = ""
 
     var body: some View {
         NavigationStack {
@@ -937,6 +941,9 @@ struct SaveToNoteSheet: View {
                         }
                     }
                 } else {
+                    if clip != nil {
+                        Section("附件名称") { TextField("附件名称", text: $clipName) }
+                    }
                     Section {
                         TextField("搜索笔记", text: $filter)
                         ForEach(notes.markdownPaths.filter { filter.isEmpty || $0.localizedCaseInsensitiveContains(filter) }.prefix(50), id: \.self) { p in
@@ -953,14 +960,14 @@ struct SaveToNoteSheet: View {
                         }
                     }
                 }
-                Section("内容预览") {
-                    Text(text).appFont(.footnote).foregroundStyle(Theme.secondaryInk).lineLimit(6)
+                Section {
+                    Text(text).appFont(clip == nil ? .footnote : .caption).foregroundStyle(Theme.secondaryInk).lineLimit(6)
                     ForEach(files) { f in
                         Label(f.filename, systemImage: "paperclip").appFont(.footnote).foregroundStyle(Theme.secondaryInk)
                     }
-                }
+                } header: { Text("内容预览") } footer: { if let clip { Text(clip.label) } }
             }
-            .navigationTitle("存为笔记")
+            .navigationTitle(clip == nil ? "存为笔记" : "存到笔记")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
@@ -981,6 +988,10 @@ struct SaveToNoteSheet: View {
                 Button("好", role: .cancel) { saved = nil; dismiss() }
             } message: { Text("保存在「\(saved ?? "")」，也会进入助理的知识库。") }
             .onAppear {
+                if let clip, title.isEmpty {
+                    title = clip.defaultName
+                    clipName = clip.defaultName
+                }
                 if title.isEmpty {
                     title = text.replacingOccurrences(of: #"^#+\s*"#, with: "", options: .regularExpression)
                         .split(separator: "\n").map { $0.trimmingCharacters(in: .whitespaces) }.first { !$0.isEmpty }.map { String($0.prefix(40)) } ?? conversationTitle
@@ -995,8 +1006,12 @@ struct SaveToNoteSheet: View {
             defer { busy = false }
             // 生成的文件复制进「附件」，正文后面写 ![[文件名]] 嵌入
             var body = text.trimmingCharacters(in: .whitespacesAndNewlines)
-            for name in await attachFiles() { body += "\n\n![[\(name)]]" }
             do {
+                if let clip {
+                    body = try await clip.build(name: mode == 0 ? title : clipName, notes: notes, cloud: cloud)
+                } else {
+                    for name in await attachFiles() { body += "\n\n![[\(name)]]" }
+                }
                 if mode == 0 {
                     saved = try notes.saveFromChat(text: body, title: title.trimmingCharacters(in: .whitespaces), folder: folder,
                                                    conversationTitle: conversationTitle, conversationID: conversationID)

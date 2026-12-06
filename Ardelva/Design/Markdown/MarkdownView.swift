@@ -337,6 +337,8 @@ struct MDCodeBlockView: View {
     let language: String?
     let code: String
     let style: MDStyle
+    /// 显示「存到笔记」（只在对话里有）；网页 / SVG 代码块外面那层自己显示，这里关掉
+    var clippable = true
     @State private var copied = false
 
     private var highlighted: AttributedString {
@@ -352,6 +354,10 @@ struct MDCodeBlockView: View {
                     .font(style.font(.medium, scale: 0.75, family: .sans))
                     .foregroundStyle(Theme.tertiaryInk)
                 Spacer()
+                if clippable {
+                    ClipToNoteButton(source: .code(code, language: language), font: style.font(scale: 0.75, family: .sans))
+                        .padding(.trailing, 8)
+                }
                 Button {
                     UIPasteboard.general.string = code
                     copied = true

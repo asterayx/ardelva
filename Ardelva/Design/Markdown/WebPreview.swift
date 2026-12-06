@@ -177,6 +177,7 @@ struct MDWebCodeBlockView: View {
                 .pickerStyle(.segmented)
                 .fixedSize()
                 Spacer()
+                ClipToNoteButton(source: .code(code, language: language), font: style.font(scale: 0.75, family: .sans))
                 Button { full = true } label: {
                     Label("全屏", systemImage: "arrow.up.left.and.arrow.down.right")
                         .font(style.font(scale: 0.75, family: .sans))
@@ -190,7 +191,7 @@ struct MDWebCodeBlockView: View {
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
             } else {
-                MDCodeBlockView(language: language, code: code, style: style)
+                MDCodeBlockView(language: language, code: code, style: style, clippable: false)
             }
         }
         .fullScreenCover(isPresented: $full) { WebPreviewScreen(html: page, title: title) }
@@ -232,8 +233,22 @@ final class WebSnapshotRenderer: NSObject, WKNavigationDelegate {
         }
     }
 
-    private func snapshot(_ html: String, width: CGFloat) async -> UIImage? {
-        let height = Self.pageHeight(width)
+    /// 存到笔记用：按内容高度截整页（最高 1600），返回 2 倍分辨率的 PNG
+    func png(_ html: String, width: CGFloat = 1024) async -> Data? {
+        let prev = chain
+        let job = Task { @MainActor () -> Data? in
+            await prev?.value
+            return await self.snapshot(html, width: width, fit: true)?.pngData()
+        }
+        chain = Task { _ = await job.value }
+        return await job.value
+    }
+
+    /// 内容实际的高度（页面比窗口矮时不留大片空白）
+    private static let contentHeightJS = "(function(){var b=document.body,m=0;if(b)for(var i=0;i<b.children.length;i++){var r=b.children[i].getBoundingClientRect();if(r.height)m=Math.max(m,r.bottom+scrollY)}return m?Math.ceil(m+16):document.documentElement.scrollHeight})()"
+
+    private func snapshot(_ html: String, width: CGFloat, fit: Bool = false) async -> UIImage? {
+        var height = fit ? 760 : Self.pageHeight(width)
         let w = WKWebView(frame: CGRect(x: -6000, y: 0, width: width, height: height), configuration: WebPreview.configuration())
         w.navigationDelegate = self
         w.isUserInteractionEnabled = false
@@ -246,8 +261,16 @@ final class WebSnapshotRenderer: NSObject, WKNavigationDelegate {
             finished = c
             w.loadHTMLString(html, baseURL: nil)
         }
-        try? await Task.sleep(for: .milliseconds(700))   // 等脚本、外部库把图表画出来
+        try? await Task.sleep(for: .milliseconds(fit ? 900 : 700))   // 等脚本、外部库把图表画出来
         let cfg = WKSnapshotConfiguration()
+        if fit {
+            if let h = (try? await w.evaluateJavaScript(Self.contentHeightJS)) as? Double, h > 0 {
+                height = min(1600, max(120, CGFloat(h)))
+                w.frame.size.height = height
+                try? await Task.sleep(for: .milliseconds(150))
+            }
+            cfg.snapshotWidth = NSNumber(value: Double(width * 2 / max(1, UIScreen.main.scale)))   // 存成 2 倍图，不管屏幕是几倍
+        }
         cfg.rect = CGRect(x: 0, y: 0, width: width, height: height)
         return try? await w.takeSnapshot(configuration: cfg)
     }

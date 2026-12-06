@@ -138,6 +138,8 @@ struct ChatView: View {
     @AppStorage("effortChoice") private var effortRaw = EffortChoice.auto.rawValue
     @State private var pending: [Attachment] = []
     @State private var savingNote: NoteDraft?
+    /// 单个代码块 / 文件「存到笔记」
+    @State private var clipping: NoteClip?
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var showPhotoPicker = false
     @State private var showFileImporter = false
@@ -193,6 +195,7 @@ struct ChatView: View {
                     .padding(.horizontal, 20)
                     .padding(.top, 16)
                     .padding(.bottom, 12)
+                    .environment(\.clipToNote, startClip)
                 }
                 .scrollDismissesKeyboard(.interactively)
                 .onChange(of: scrollKey) { proxy.scrollTo("bottom", anchor: .bottom) }
@@ -222,6 +225,9 @@ struct ChatView: View {
         .sheet(item: $translating) { TranslateSheet(text: $0.text) }
         .sheet(item: $savingNote) { d in
             SaveToNoteSheet(text: d.text, files: d.files, conversationTitle: conversation?.title ?? "对话", conversationID: conversationID)
+        }
+        .sheet(item: $clipping) { c in
+            SaveToNoteSheet(text: c.previewText, clip: c, conversationTitle: conversation?.title ?? "对话", conversationID: conversationID)
         }
         .quickLookPreview($previewURL)
         .sheet(item: approvalBinding) { req in
@@ -499,6 +505,8 @@ struct ChatView: View {
         while end + 1 < msgs.count, msgs[end + 1].role != .user { end += 1 }
         return Self.unique(msgs[start...end].flatMap { $0.files ?? [] })
     }
+
+    private func startClip(_ source: NoteClip.Source) { clipping = NoteClip(source: source) }
 
     private func allFiles() -> [OutputFile] {
         Self.unique((conversation?.messages ?? []).filter { $0.role != .user }.flatMap { $0.files ?? [] })
@@ -1103,6 +1111,11 @@ struct FileCard: View {
             .buttonStyle(.plain)
             .disabled(!exists && !isRemote)
             .accessibilityHint("预览文件")
+            if !downloading && (exists || isRemote) {
+                ClipToNoteButton(source: .file(file), font: .system(size: 15))
+                    .labelStyle(.iconOnly)
+                    .accessibilityLabel("把 \(file.filename) 存到笔记")
+            }
             if downloading {
                 ProgressView().controlSize(.small)
             } else if exists {
