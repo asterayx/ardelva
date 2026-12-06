@@ -28,15 +28,32 @@ export function SvgImage({ svg, title }: { svg: string; title: string }) {
 
 /// 全屏看 SVG：包成一个居中的网页（在沙盒外壳页里显示）
 export const svgPage = (svg: string) =>
-  `<!doctype html><meta charset="utf-8"><style>html,body{margin:0;height:100%}body{display:grid;place-items:center;background:#fff}svg{max-width:100vw;max-height:100vh;width:auto;height:auto}</style>${svg}`;
+  `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><style>html,body{margin:0;height:100%}body{display:grid;place-items:center;background:#fff}svg{max-width:100vw;max-height:100vh;width:auto;height:auto}</style>${svg}`;
 
 export function HtmlFrame({ html, title, height = 420 }: { html: string; title: string; height?: number | string }) {
   // 外壳页只接一次内容（document.write 之后监听就没了），内容变了换一个新的 iframe
   return <ShellFrame key={html} html={html} title={title} height={height} />;
 }
 
+/// 没有适配手机的页面按这个宽度排版（和存到笔记时的截图一样）
+const DESKTOP_WIDTH = 1024;
+/// 页面自己声明了适配手机（viewport 写了 width=device-width）
+export const isResponsive = (html: string) => /<meta[^>]+name\s*=\s*["']?viewport["']?[^>]*width\s*=\s*device-width/i.test(html) || /<meta[^>]+width\s*=\s*device-width[^>]*name\s*=\s*["']?viewport/i.test(html);
+
 function ShellFrame({ html, title, height }: { html: string; title: string; height: number | string }) {
   const ref = useRef<HTMLIFrameElement>(null);
+  const box = useRef<HTMLDivElement>(null);
+  // 框比电脑窄（手机）时：没适配手机的页面按电脑宽度排版再缩小显示，和手机浏览器打开普通网页一样，
+  // 不然为电脑设计的页面（固定宽度的面板 + 3D 画布）挤在窄框里，内容被挤掉或盖住
+  const responsive = useMemo(() => isResponsive(html), [html]);
+  const [size, setSize] = useState<{ w: number; h: number } | null>(null);
+  useEffect(() => {
+    const el = box.current;
+    if (!el || responsive) return;
+    const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [responsive]);
   useEffect(() => {
     const onMsg = (e: MessageEvent) => {
       const w = ref.current?.contentWindow;
@@ -46,7 +63,16 @@ function ShellFrame({ html, title, height }: { html: string; title: string; heig
     window.addEventListener("message", onMsg);
     return () => window.removeEventListener("message", onMsg);
   }, [html]);
-  return <iframe ref={ref} className="html-frame" title={title} sandbox={SANDBOX} referrerPolicy="no-referrer" src="/api/preview" style={{ height }} />;
+  const k = !responsive && size && size.w > 0 && size.w < DESKTOP_WIDTH ? size.w / DESKTOP_WIDTH : 1;
+  const style = k < 1 && size
+    ? { position: "absolute" as const, left: 0, top: 0, width: DESKTOP_WIDTH, height: size.h / k, transform: `scale(${k})`, transformOrigin: "0 0" }
+    : { width: "100%", height: "100%" };
+  return (
+    <div ref={box} className="html-frame-box" style={{ height }}>
+      {/* 尺寸量出来之前先不加载：页面脚本一开始就按窗口大小建画布 */}
+      {(responsive || size) && <iframe ref={ref} className="html-frame" title={title} sandbox={SANDBOX} referrerPolicy="no-referrer" src="/api/preview" style={style} />}
+    </div>
+  );
 }
 
 /// 全屏查看
