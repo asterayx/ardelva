@@ -4,8 +4,11 @@ import { Link } from "wouter";
 import { NotesAPI, baseName, useNotes, type NoteMeta } from "../../lib/notes";
 import { Modal, errorText } from "../common";
 
-export function SaveToNote({ convId, messageIds, defaultTitle, onClose }: {
-  convId: string; messageIds?: string[]; defaultTitle: string; onClose: () => void;
+/// clip：单独存一段内容（一个代码块 / 一个文件）。build 先存附件（和预览截图），返回要写进笔记的 Markdown
+export interface ClipSource { build: (name: string) => Promise<string>; note: string }
+
+export function SaveToNote({ convId, messageIds, defaultTitle, onClose, clip }: {
+  convId: string; messageIds?: string[]; defaultTitle: string; onClose: () => void; clip?: ClipSource;
 }) {
   const notesMap = useNotes((s) => s.notes);
   const [mode, setMode] = useState<"new" | "append">("new");
@@ -35,6 +38,14 @@ export function SaveToNote({ convId, messageIds, defaultTitle, onClose }: {
     setBusy(true);
     setError(null);
     try {
+      if (clip) {
+        const markdown = await clip.build(title.trim());
+        const r = mode === "append"
+          ? await NotesAPI.clip({ convId, markdown, appendTo: target!.path })
+          : await NotesAPI.clip({ convId, markdown, title: title.trim(), folder: folder.trim() });
+        setDone(r.note);
+        return;
+      }
       const r = mode === "append"
         ? await NotesAPI.fromChat({ convId, messageIds, appendTo: target!.path })
         : await NotesAPI.fromChat({ convId, messageIds, title: title.trim(), folder: folder.trim() });
@@ -54,10 +65,11 @@ export function SaveToNote({ convId, messageIds, defaultTitle, onClose }: {
   }
 
   return (
-    <Modal title={messageIds ? "存为笔记" : "整段对话存为笔记"} onClose={onClose} actions={<>
+    <Modal title={clip ? "存到笔记" : messageIds ? "存为笔记" : "整段对话存为笔记"} onClose={onClose} actions={<>
       <button className="btn ghost" onClick={onClose}>取消</button>
-      <button className="btn primary" disabled={busy || (mode === "new" ? !title.trim() : !target)} onClick={submit}>{busy ? "正在保存…" : "保存"}</button>
+      <button className="btn primary" disabled={busy || (mode === "new" || clip ? !title.trim() : !target) || (mode === "append" && !target)} onClick={submit}>{busy ? (clip ? "正在存附件和截图…" : "正在保存…") : "保存"}</button>
     </>}>
+      {clip && <p className="muted" style={{ marginTop: 0 }}>{clip.note}</p>}
       <div className="seg" role="tablist" style={{ marginBottom: 14 }}>
         <button className={mode === "new" ? "on" : ""} onClick={() => setMode("new")}>新建笔记</button>
         <button className={mode === "append" ? "on" : ""} onClick={() => setMode("append")} disabled={!mds.length}>追加到已有笔记</button>
@@ -65,7 +77,7 @@ export function SaveToNote({ convId, messageIds, defaultTitle, onClose }: {
       {error && <p className="error-text">{error}</p>}
       {mode === "new" ? (
         <>
-          <label className="field-label">标题</label>
+          <label className="field-label">{clip ? "标题（也是附件的名称）" : "标题"}</label>
           <input className="input" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} />
           <label className="field-label" style={{ marginTop: 12 }}>文件夹</label>
           <input className="input" list="note-folders" value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="留空放在最外层" />
@@ -73,6 +85,10 @@ export function SaveToNote({ convId, messageIds, defaultTitle, onClose }: {
         </>
       ) : (
         <>
+          {clip && <>
+            <label className="field-label">附件名称</label>
+            <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} style={{ marginBottom: 12 }} />
+          </>}
           <input className="input" autoFocus placeholder="搜索笔记" value={filter} onChange={(e) => setFilter(e.target.value)} />
           <div className="pick-list">
             {shown.map((n) => (

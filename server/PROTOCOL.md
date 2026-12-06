@@ -45,7 +45,7 @@ iOS App（云端模式）、网页版与 Cloudflare Worker 之间的接口。服
 
 Worker 是唯一的 OIDC 客户端（Logto「传统网页应用」，client secret 只在服务端），浏览器和 App 不接触 IdP 的令牌。
 
-- `GET /api/preview`（无需鉴权）：网页预览的外壳页。网页把它放进沙箱 iframe，收到 `{type:"ardelva-preview-ready"}` 后 postMessage `{type:"ardelva-preview", html}`，外壳页 document.write 显示。响应头 `Content-Security-Policy: sandbox allow-scripts …; default-src * data: blob: 'unsafe-inline' 'unsafe-eval'`：脚本和外部资源能用，但页面是空白来源，读不到本站数据。
+- `GET /api/preview`（无需鉴权）：网页预览的外壳页。网页把它放进沙箱 iframe，收到 `{type:"ardelva-preview-ready"}` 后 postMessage `{type:"ardelva-preview", html}`，外壳页 document.write 显示；消息里带 `snapshot: true` 时外壳页加载 `/vendor/html-to-image.js`，页面画好后截图，回 `{type:"ardelva-snapshot", png}`（data URL）或 `{type:"ardelva-snapshot", error}`。响应头 `Content-Security-Policy: sandbox allow-scripts …; default-src * data: blob: 'unsafe-inline' 'unsafe-eval'`：脚本和外部资源能用，但页面是空白来源，读不到本站数据。
 - `GET /api/health`（无需鉴权）→ `{ "ok": true, "login": "oidc" | "token" }`：服务端是否配置了账号登录。
 - `GET /auth/login?return=/路径`：网页登录。跳到 IdP，回到 `/auth/callback` 后设置会话 cookie，再跳回 `return`（只接受本站路径）。可加 `prompt=login` 强制重新输入账号。
 - `GET /auth/login?client=ios|mac&challenge=<S256(verifier)，base64url 43 位>&device=<设备名>`：iOS 和 Mac 录音助手登录。完成后跳到 `ardelva://auth?code=<一次性兑换码>`。
@@ -226,6 +226,8 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 | `POST /api/notes/trash/purge` `{ids}` / `DELETE /api/notes/trash` | 彻底删除选中的 / 清空回收站 |
 | `POST /api/notes/from-chat` | `{ convId, messageIds?, title?, folder?, path?, appendTo? }`：把几条消息（不给就是整段对话）存成新笔记（默认放在「AI 对话」文件夹，带 frontmatter），或追加到 `appendTo` 那篇的末尾。那一轮生成的文件（挂在工具结果消息上）复制进「附件」，写成 `![[文件名]]` |
 | `POST /api/notes/chat-files` | `{ convId, messageId }` → `{ names }`：把这条回答那一轮生成的文件复制进「附件」（同样内容不重复存），返回附件名，网页「插入到笔记」用 |
+| `POST /api/notes/attach` | 存一个附件：JSON `{ key, filename }`（对话生成的文件，`key` 必须是自己的文件）或原始内容 + `?filename=` → `{ name }`。按内容去重（同样内容返回已有的名字），重名自动加序号，`.md` 存成 `.md.txt` |
+| `POST /api/notes/clip` | `{ convId?, markdown, title?, folder?, appendTo? }` → `SaveResult`：对话里单独一段内容（附件先用 attach 存好）存成新笔记（带来源对话属性）或追加到 `appendTo` |
 
 保存（`PUT /api/notes/file`）：
 - 客户端带上 `baseRev`（改之前的版本，新建为 0）。和服务器一致就直接保存，`rev + 1`。

@@ -115,6 +115,17 @@ export const NotesAPI = {
     useNotes.getState().apply([r.note]);
     return r;
   },
+  /// 存一个附件（服务器起不重复的名字，同样内容不重复存），返回文件名
+  attach: async (file: Blob, filename: string) =>
+    (await api<{ name: string }>("POST", `/notes/attach?${q({ filename })}`, file, { headers: { "content-type": file.type || "application/octet-stream" } })).name,
+  /// 对话里生成的文件复制进「附件」，返回文件名
+  attachFile: async (key: string, filename: string) => (await api<{ name: string }>("POST", "/notes/attach", { key, filename })).name,
+  /// 对话里单独的一段内容（附件已经存好）存成新笔记，或追加到 appendTo
+  clip: async (body: { convId?: string; markdown: string; title?: string; folder?: string; appendTo?: string }) => {
+    const r = await api<SaveResult>("POST", "/notes/clip", body);
+    useNotes.getState().apply([r.note]);
+    return r;
+  },
   /// 一条回答那一轮生成的文件复制进「附件」，返回文件名
   chatFiles: async (convId: string, messageId: string) => (await api<{ names: string[] }>("POST", "/notes/chat-files", { convId, messageId })).names,
   /// 附件（图片等）的本地地址：带上登录信息下载后转成 object URL

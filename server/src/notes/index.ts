@@ -1008,17 +1008,42 @@ export class NotesService {
     if (!key.startsWith(this.d.blobPrefix().replace(/notes\/$/, ""))) return null; // 只复制本用户的文件（u/<uid>/…）
     const obj = await this.d.bucket.get(key);
     if (!obj || obj.size > MAX_ATTACHMENT_BYTES) return null;
-    const data = new Uint8Array(await obj.arrayBuffer());
+    return this.storeAttachment(new Uint8Array(await obj.arrayBuffer()), filename, obj.httpMetadata?.contentType ?? "application/octet-stream", device);
+  }
+
+  /// 存一个附件到「附件」文件夹，返回文件名。同样内容的附件已经有了就用那个；和已有的文件名重了就加后缀（链接按文件名找）
+  async storeAttachment(data: Uint8Array, filename: string, contentType: string, device: string | null): Promise<string> {
+    if (data.byteLength > MAX_ATTACHMENT_BYTES) throw new NoteError("附件超过 20 MB");
     const hash = await sha256Hex(data);
-    const live = this.live().filter((r) => r.kind === "file");
-    const same = live.find((r) => r.hash === hash);
+    const same = this.live().find((r) => r.kind === "file" && r.hash === hash);
     if (same) return baseName(same.path);
-    const m = /^(.*?)(\.[^.]*)?$/.exec(safeFileName(filename) || "文件")!;
+    let clean = safeFileName(filename) || "文件";
+    if (isMarkdown(clean)) clean = clean.replace(/\.md$/i, ".md.txt"); // .md 会变成笔记
+    const m = /^(.*?)(\.[^.]*)?$/.exec(clean)!;
     const taken = new Set(this.live().map((r) => baseName(r.path).toLowerCase()));
     let name = `${m[1]}${m[2] ?? ""}`;
     for (let i = 2; taken.has(name.toLowerCase()); i++) name = `${m[1]} ${i}${m[2] ?? ""}`;
-    await this.saveBlob(`附件/${name}`, data, obj.httpMetadata?.contentType ?? "application/octet-stream", device);
+    await this.saveBlob(`附件/${name}`, data, contentType, device);
     return name;
+  }
+
+  /// 把对话里单独的一段内容（一个代码块、一个文件和它的预览截图，附件已经先存好）存成新笔记或追加到已有笔记
+  async clip(input: { convId?: string; markdown: string; title?: string; folder?: string; appendTo?: string }, device: string | null): Promise<SaveResult> {
+    const c = input.convId ? this.d.conversation(String(input.convId).toUpperCase()) : null;
+    const body = String(input.markdown ?? "").trim();
+    if (!body) throw new NoteError("没有内容");
+    const date = fmtDate(Date.now(), this.d.timeZone());
+    const source = c ? `对话「${c.conv.title}」` : "对话";
+    if (input.appendTo) {
+      const r = this.find({ path: input.appendTo });
+      if (!r || r.deleted || r.kind !== "md") throw new NoteError("要追加的笔记不存在", 404);
+      const sep = r.content && !r.content.endsWith("\n") ? "\n\n" : r.content ? "\n" : "";
+      return this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: `${r.content ?? ""}${sep}---\n\n> 来自${source} · ${date}\n\n${body}\n` }, device);
+    }
+    const title = (input.title?.trim() || "对话里的内容").slice(0, 80);
+    const path = this.freePath(normalizePath(input.folder ?? "") ?? "AI 对话", title);
+    const fm = `---\ntitle: ${yamlStr(title)}\ncreated: ${date}\nsource: ${yamlStr(source)}\n${c ? `conversation: ${c.conv.id}\n` : ""}tags: [AI对话]\n---\n\n`;
+    return this.saveMd({ path, baseRev: 0, content: `${fm}# ${title}\n\n${body}\n` }, device);
   }
 
   /// 一条回答所在那一轮生成的文件复制进「附件」，返回文件名（插入到笔记时写成 ![[文件名]]）
@@ -1219,6 +1244,21 @@ export class NotesService {
           return c === null ? json({ error: "这个版本不存在" }, 404) : json({ rev, content: c });
         }
         return json(this.revisions(id));
+      }
+      // 存一个附件（自动起不重复的名字，同样内容不重复存）：?filename= + 文件内容；或 JSON { key, filename } 复制对话里生成的文件
+      if (sub === "attach" && m === "POST") {
+        const type = (req.headers.get("content-type") ?? "application/octet-stream").split(";")[0].trim();
+        if (type === "application/json") {
+          const b = await req.json<{ key?: string; filename?: string }>();
+          const name = await this.copyChatFile(String(b.key ?? ""), String(b.filename ?? "文件"), device);
+          if (!name) throw new NoteError("文件不存在", 404);
+          return json({ name });
+        }
+        return json({ name: await this.storeAttachment(new Uint8Array(await req.arrayBuffer()), q.get("filename") ?? "文件", type, device) });
+      }
+      if (sub === "clip" && m === "POST") {
+        const b = await req.json<{ convId?: string; markdown?: string; title?: string; folder?: string; appendTo?: string }>();
+        return json(await this.clip({ ...b, markdown: String(b.markdown ?? "") }, device));
       }
       if (sub === "chat-files" && m === "POST") {
         const b = await req.json<{ convId?: string; messageId?: string }>();

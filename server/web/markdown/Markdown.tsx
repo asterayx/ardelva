@@ -1,10 +1,13 @@
-import { isValidElement, memo, useEffect, useMemo, useState, type ReactElement, type ReactNode } from "react";
+import { isValidElement, memo, useContext, useEffect, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
-import { Check, Copy, Maximize2 } from "lucide-react";
+import { Check, Copy, Maximize2, NotebookPen } from "lucide-react";
 import { HtmlFrame, HtmlViewer, SvgImage, looksLikeHtml, looksLikeSvg, svgPage } from "../ui/HtmlPreview";
+import { ClipContext } from "../lib/clipContext";
+import { clipCode, clipLabel, defaultClipName } from "../lib/clip";
+import { SaveToNote } from "../ui/notes/SaveToNote";
 import { preprocessMath } from "./math";
 import { highlight, cachedHighlight } from "./highlight";
 
@@ -53,6 +56,10 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
   const page = svg || looksLikeHtml(code, lang);
   const [view, setView] = useState<"code" | "preview">("code");
   const [full, setFull] = useState(false);
+  // 对话里：这个代码块可以单独存到笔记（代码存成附件，网页 / SVG 带预览截图）
+  const convId = useContext(ClipContext);
+  const [clipping, setClipping] = useState(false);
+  const kind = svg ? "svg" : page ? "html" : "code";
 
   useEffect(() => {
     let live = true;
@@ -82,6 +89,7 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
           : <span>{lang ? displayLang(lang) : "代码"}</span>}
         <span>
           {page && <button type="button" className="md-code-copy" onClick={() => setFull(true)} aria-label="全屏预览"><Maximize2 size={13} /> 全屏</button>}
+          {convId && <button type="button" className="md-code-copy" onClick={() => setClipping(true)} aria-label="存到笔记"><NotebookPen size={13} /> 存到笔记</button>}
           <button type="button" className="md-code-copy" onClick={copy} aria-label="复制代码">
             {copied ? <><Check size={13} /> 已复制</> : <><Copy size={13} /> 复制</>}
           </button>
@@ -92,6 +100,8 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
         : html
           ? <div className="md-code-body" dangerouslySetInnerHTML={{ __html: html }} />
           : <pre className="md-code-body"><code>{code}</code></pre>}
+      {clipping && convId && <SaveToNote convId={convId} defaultTitle={defaultClipName(code, kind)} onClose={() => setClipping(false)}
+        clip={{ note: clipLabel(kind), build: (name) => clipCode(code, lang, kind, name) }} />}
       {full && <HtmlViewer html={svg ? svgPage(code) : code} title={svg ? "SVG 预览" : "网页预览"} onClose={() => setFull(false)} />}
     </div>
   );

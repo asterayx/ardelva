@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { HtmlCard, isHtmlFile } from "./HtmlPreview";
 import { useLocation } from "wouter";
 import {
@@ -16,6 +16,8 @@ import { kindOf, process, type Draft } from "../lib/attachments";
 import { Markdown } from "../markdown/Markdown";
 import { SaveToNote } from "./notes/SaveToNote";
 import { NotesAPI } from "../lib/notes";
+import { ClipContext } from "../lib/clipContext";
+import { clipFile, clipLabel } from "../lib/clip";
 import { AuthImage, Lightbox, Modal, TopBar, errorText, formatSize, useConfirm } from "./common";
 import symbol from "../symbol.svg";
 
@@ -230,8 +232,9 @@ const MessageRow = memo(function MessageRow({ m, convId, results, onImage, onIns
     );
   }
   if (m.role === "tool") return <ToolLine name={m.toolName ?? "工具"} args="" result={m} />;
-  // assistant
+  // assistant（里面的代码块、文件可以单独存到笔记）
   return (
+    <ClipContext.Provider value={convId ?? null}>
     <div className="msg-assistant">
       {m.reasoning && <Reasoning text={m.reasoning} streaming={!m.text && !m.toolCalls.length} />}
       {m.isError
@@ -241,6 +244,7 @@ const MessageRow = memo(function MessageRow({ m, convId, results, onImage, onIns
       {(m.files?.length ?? 0) > 0 && <div className="files">{m.files!.map((f) => <FileCard key={f.id} f={f} />)}</div>}
       {convId && m.text && !m.isError && <MessageTools convId={convId} m={m} onInsert={onInsert} />}
     </div>
+    </ClipContext.Provider>
   );
 });
 
@@ -327,6 +331,16 @@ const loadText = (key: string) => {
 
 /// 生成的文件：图片（SVG、PNG 等）直接显示在对话里，点开放大；网页（.html）显示成预览，可以全屏；下面仍然有下载卡片
 function FileCard({ f }: { f: OutputFile }) {
+  const convId = useContext(ClipContext);
+  const [clipping, setClipping] = useState(false);
+  const clipKind = /\.(html?|svg)$/i.test(f.filename) ? (/\.svg$/i.test(f.filename) ? "svg" : "html") : "file";
+  const clipButton = convId && f.remoteKey ? (
+    <button className="btn ghost sm file-clip" onClick={() => setClipping(true)} title="存到笔记"><NotebookPen size={14} />存到笔记</button>
+  ) : null;
+  const clipModal = clipping && convId ? (
+    <SaveToNote convId={convId} defaultTitle={f.filename.replace(/\.[^.]+$/, "")} onClose={() => setClipping(false)}
+      clip={{ note: clipLabel(clipKind), build: () => clipFile(f) }} />
+  ) : null;
   const [busy, setBusy] = useState(false);
   const [zoom, setZoom] = useState<string | null>(null);
   const download = async () => {
@@ -342,20 +356,22 @@ function FileCard({ f }: { f: OutputFile }) {
       {f.remoteKey && (busy ? <Loader2 size={14} className="spin" /> : <Download size={14} />)}
     </button>
   );
+  // 文件卡片 + 「存到笔记」
+  const row = clipButton ? <div className="file-row">{card}{clipButton}{clipModal}</div> : card;
   if (f.remoteKey && isHtmlFile(f.filename) && f.size <= 5_000_000) {
     const key = f.remoteKey;
     return (
       <div className="file-image file-html">
         <HtmlCard load={loadText(key)} title={f.filename} onDownload={() => void download()} />
-        {card}
+        {row}
       </div>
     );
   }
-  if (!f.remoteKey || !IMAGE_EXT.test(f.filename)) return card;
+  if (!f.remoteKey || !IMAGE_EXT.test(f.filename)) return row;
   return (
     <div className="file-image">
       <AuthImage k={f.remoteKey} className="file-preview" alt={f.filename} onClick={setZoom} />
-      {card}
+      {row}
       {zoom && <Lightbox url={zoom} onClose={() => setZoom(null)} />}
     </div>
   );

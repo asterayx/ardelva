@@ -1113,3 +1113,5 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .cm-html-block { padding: 6px 0; }
 .cm-html-block .html-card { max-width: 100%; }
 .html-card-head > span:last-child { display: inline-flex; gap: 4px; }
+.file-row { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.file-clip { white-space: nowrap; }

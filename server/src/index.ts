@@ -41,10 +41,26 @@ export default {
 /// 网页预览的外壳页：网页把助理生成的 HTML 用 postMessage 发进来，这里 document.write 显示。
 /// 它自己的 CSP 带 sandbox：页面处在独立的空白来源里，读不到本站的 cookie、localStorage 和接口；
 /// 同时放开脚本、外部库、图片、字体（不受主页面 CSP 的限制，模型生成的图表页才能跑）。不需要登录。
+/// snapshot: true 时（存到笔记要预览截图）在页面后面加上截图脚本（本站静态文件 /vendor/html-to-image.js，不用 iframe，沙盒里能用），
+/// 等页面画好后截成 PNG，postMessage { type: "ardelva-snapshot", png } 发回去。
+const SNAPSHOT_SCRIPT = `<script src="/vendor/html-to-image.js"><\/script><script>(function () {
+  function done(m) { parent.postMessage(Object.assign({ type: "ardelva-snapshot" }, m), "*"); }
+  function go() { setTimeout(function () {
+    var el = document.documentElement, b = document.body;
+    // 按内容实际高度截（页面内容比窗口矮时不留大片空白）
+    var bottom = 0; if (b) for (var i = 0; i < b.children.length; i++) { var r = b.children[i].getBoundingClientRect(); if (r.height) bottom = Math.max(bottom, r.bottom + scrollY); }
+    var h = Math.min(Math.max(bottom ? Math.ceil(bottom + 16) : el.scrollHeight, 120), 1600);
+    if (!window.htmlToImage) return done({ error: "截图脚本没有加载" });
+    htmlToImage.toPng(b || el, { width: innerWidth, height: h, pixelRatio: 2, backgroundColor: getComputedStyle(el).backgroundColor !== "rgba(0, 0, 0, 0)" ? getComputedStyle(el).backgroundColor : "#ffffff", skipFonts: true })
+      .then(function (png) { done({ png: png }); }, function (e) { done({ error: String(e && e.message || e) }); });
+  }, 900); }
+  if (document.readyState === "complete") go(); else addEventListener("load", go);
+})();<\/script>`;
 const PREVIEW_SHELL = `<!doctype html><meta charset="utf-8"><script>
+var SNAP = ${JSON.stringify(SNAPSHOT_SCRIPT).replace(/<\//g, "<\\/")};
 addEventListener("message", function (e) {
   if (e.source !== parent || typeof e.data !== "object" || !e.data || e.data.type !== "ardelva-preview") return;
-  document.open(); document.write(String(e.data.html)); document.close();
+  document.open(); document.write(String(e.data.html) + (e.data.snapshot ? SNAP : "")); document.close();
 }, { once: false });
 parent.postMessage({ type: "ardelva-preview-ready" }, "*");
 </script>`;

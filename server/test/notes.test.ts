@@ -678,3 +678,20 @@ test("存为笔记：工具结果上的文件算到这一轮的回答；助理�
   assert.equal(md, "看图：\n\n![[chart.png]]\n\n![x](https://e.com/chart.png)\n\n![[别的.png]]");
   assert.equal(s.changes(0).changes.filter((n) => n.path.startsWith("附件/")).length, 1);
 });
+
+test("单独存一段：附件起不重复的名字、同样内容复用；clip 新建或追加", async () => {
+  const { s } = service({ conversation: (() => ({ conv: { id: "C3", title: "做图" }, messages: [] })) as never });
+  const enc = (t: string) => new TextEncoder().encode(t);
+  const a = await s.storeAttachment(enc("<svg/>"), "图.svg", "image/svg+xml", null);
+  const b = await s.storeAttachment(enc("<svg/>"), "别名.svg", "image/svg+xml", null);
+  const c = await s.storeAttachment(enc("<svg><g/></svg>"), "图.svg", "image/svg+xml", null);
+  assert.deepEqual([a, b, c], ["图.svg", "图.svg", "图 2.svg"]);
+  assert.equal(await s.storeAttachment(enc("# x"), "说明.md", "text/markdown", null), "说明.md.txt");
+  const r = await s.clip({ convId: "C3", title: "柱状图", markdown: "![[图 预览.png]]\n\n📎 [[图.svg]]" }, null);
+  assert.equal(r.note.path, "AI 对话/柱状图.md");
+  const md = s.read({ path: r.note.path }).content ?? "";
+  assert.match(md, /source: "对话「做图」"/);
+  assert.match(md, /# 柱状图\n\n!\[\[图 预览\.png\]\]/);
+  const r2 = await s.clip({ convId: "C3", appendTo: r.note.path, markdown: "再来一段" }, null);
+  assert.match(s.read({ path: r2.note.path }).content ?? "", /> 来自对话「做图」 · .*\n\n再来一段\n$/);
+});
