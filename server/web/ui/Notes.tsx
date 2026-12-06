@@ -10,7 +10,7 @@ import {
   ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput,
 } from "lucide-react";
 import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
-import { HtmlCard, isHtmlFile } from "./HtmlPreview";
+import { HtmlCard, HtmlViewer, isHtmlFile } from "./HtmlPreview";
 import { saveBlob } from "../lib/api";
 import { Modal, TopBar, errorText, formatSize, formatTime, useConfirm } from "./common";
 import { NoteEditor, type EditorHandle, type SaveState } from "./notes/NoteEditor";
@@ -80,6 +80,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const [hits, setHits] = useState<{ note: NoteMeta; snippet: string }[] | null>(null);
   const [saveState, setSaveState] = useState<{ s: SaveState; msg?: string }>({ s: "saved" });
   const [moving, setMoving] = useState<NoteMeta | string | null>(null);
+  /// 笔记里点了网页附件的链接：在全屏网页预览里打开（脚本能运行）
+  const [webFile, setWebFile] = useState<{ note: NoteMeta; html: string } | null>(null);
   const [dialog, setDialog] = useState<null | { kind: "folder" | "rename"; dir?: string; target?: NoteMeta | string; value: string }>(null);
   const [nset] = useNoteSettings();
   const [sideTab, setSideTab] = useState<"files" | "tags" | "todo" | "agenda">(() => (localStorage.getItem("ardelva.notesTab") as "files" | "tags" | "todo" | "agenda") ?? "files");
@@ -291,6 +293,11 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       return;
     }
     const file = notes.find((x) => x.kind === "file" && (x.path === target || baseName(x.path) === target.split("/").pop()));
+    if (file && isHtmlFile(file.path)) {
+      // 网页不能直接在新标签页打开原文件：那个地址为了安全不运行脚本（只剩静态文字，3D、图表都是空的）
+      void cachedText(file).then((html) => setWebFile({ note: file, html })).catch((e) => setError(`打不开：${errorText(e)}`));
+      return;
+    }
     if (file) { void cachedRaw(file).then((u) => window.open(u, "_blank")); return; }
     const p = normalizePath(target);
     if (!p) return;
@@ -587,6 +594,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           if (ok && v && anchor) { const a = captureAnchor(v); setAnchor(a); setSelection(a.text); }
         }}
         onAdjust={() => { setAgentOpen(true); setTimeout(() => document.querySelector<HTMLTextAreaElement>(".agent-panel textarea")?.focus(), 0); }} />}
+      {webFile && <HtmlViewer html={webFile.html} title={webFile.note.path.split("/").pop()!} onClose={() => setWebFile(null)} onDownload={() => downloadFile(webFile.note)} />}
       {moving && <MoveToDialog target={moving} notes={notes} onClose={() => setMoving(null)} onMove={(dir) => { const t = moving; setMoving(null); void move(t, dir); }} />}
       {confirm.node}
     </>
