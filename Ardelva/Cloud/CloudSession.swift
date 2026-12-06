@@ -121,6 +121,8 @@ final class CloudSession {
     /// 插话消息下面显示的提示，例如「已排队，下一步会看到」
     func hint(for messageID: UUID) -> String? { queuedHints[messageID]?.text }
     var isAnyRunning: Bool { !sending.isEmpty || !runs.isEmpty }
+    /// 正在运行（或正在发送）的对话
+    var runningIDs: Set<UUID> { Set(sending.keys).union(runs.keys) }
 
     /// 优先返回正在显示的对话
     var anyRunningConversationID: UUID? {

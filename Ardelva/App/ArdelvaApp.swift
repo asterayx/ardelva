@@ -70,14 +70,12 @@ struct ContentView: View {
     @Environment(CloudSession.self) private var cloud
     @Environment(NotesStore.self) private var notes
     @Environment(\.scenePhase) private var scenePhase
+    @State private var watch = RunWatch()
 
     var body: some View {
         @Bindable var store = store
         TabView(selection: $store.selectedTab) {
-            HomeView()
-                .tabItem { Label("今天", systemImage: "sun.max") }
-                .tag(AppTab.today)
-            ConversationListView()
+            ConversationsView()
                 .tabItem { Label("对话", systemImage: "bubble.left.and.bubble.right") }
                 .tag(AppTab.chats)
             NotesHomeView()
@@ -93,6 +91,10 @@ struct ContentView: View {
                 .tabItem { Label("设置", systemImage: "gearshape") }
                 .tag(AppTab.settings)
         }
+        .overlay(alignment: .top) { RunNoticeBanner().animation(.snappy, value: watch.notice) }
+        // 多个对话同时运行：别的对话跑完时提示（未读点、顶部横幅）
+        .onChange(of: runner.busyConversationIDs, initial: true) { watch.update(runner.busyConversationIDs, store: store) }
+        .environment(watch)
         // 全局默认字体：Noto Sans（中文 Noto Sans SC），跟随动态字体
         .appFont(.body)
         .onChange(of: scenePhase, initial: true) {

@@ -47,6 +47,12 @@ final class AgentRunner {
     /// 本地模式正在执行（切换模式时不允许）
     var isLocalBusy: Bool { localRunning }
 
+    /// 正在跑任务的对话（本地模式最多一个）
+    var busyConversationIDs: Set<UUID> {
+        if cloud.isActive { return cloud.runningIDs }
+        return localRunning ? Set([localConversationID].compactMap { $0 }) : []
+    }
+
     /// 这个对话是否有任务在跑
     func isBusy(in convID: UUID) -> Bool {
         cloud.isActive ? cloud.isRunning(convID) : (localRunning && localConversationID == convID)

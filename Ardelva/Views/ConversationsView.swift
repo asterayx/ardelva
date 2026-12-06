@@ -1,0 +1,345 @@
+import SwiftUI
+
+// 「对话」（和网页一致）：全部对话按时间分组，可以搜索、按 全部 / 随心聊 / 笔记里 筛选；正在运行的带转圈，跑完没看的带未读点。
+// 打开 App 直接进上次打开的对话（没有就进最近的随心聊，再没有就是新对话），左上角返回列表。
+// 新对话和随心聊里说的每句话都带上时间记进今天手帐的「随心聊」（客气话不记），同时交给助理；在笔记助理面板里开始的对话照常发送。
+// 云端模式多个对话可以同时运行；别的对话跑完时顶部弹出「“标题”已完成」（RunWatch，挂在 ContentView 上，哪个标签页都看得到）。
+
+/// 在笔记的助理面板里开始的对话（其余都算随心聊）
+private func inNote(_ c: Conversation?) -> Bool {
+    guard let s = c?.subject else { return false }
+    return s.via != "home"
+}
+
+struct ConversationsView: View {
+    @Environment(AppStore.self) private var store
+    @Environment(AgentRunner.self) private var runner
+    @Environment(CloudSession.self) private var cloud
+    @Environment(RunWatch.self) private var watch
+    @State private var path: [UUID] = []
+    @State private var query = ""
+    @AppStorage("conversationFilter") private var filter = "all"
+    @AppStorage("lastConversation") private var last = ""
+    @State private var openedRecent = false
+
+    private var sorted: [Conversation] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        return store.conversations
+            .filter { filter == "all" || (filter == "note") == inNote($0) }
+            .filter { c in
+                q.isEmpty || "\(c.title) \(ConversationRow.preview(c) ?? "") \(c.subject?.path ?? "")".lowercased().contains(q)
+            }
+            .sorted { $0.updatedAt > $1.updatedAt }
+    }
+
+    private var groups: [(label: String, items: [Conversation])] {
+        var out: [(label: String, items: [Conversation])] = []
+        for c in sorted {
+            let g = Self.groupOf(c.updatedAt)
+            if out.last?.label == g { out[out.count - 1].items.append(c) } else { out.append((g, [c])) }
+        }
+        return out
+    }
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            List {
+                Picker("筛选", selection: $filter) {
+                    Text("全部").tag("all")
+                    Text("随心聊").tag("home")
+                    Text("笔记里").tag("note")
+                }
+                .pickerStyle(.segmented)
+                .listRowSeparator(.hidden)
+                .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 6, trailing: 16))
+                ForEach(groups, id: \.label) { g in
+                    Section {
+                        ForEach(g.items) { c in
+                            NavigationLink(value: c.id) {
+                                ConversationRow(conversation: c, running: runner.isBusy(in: c.id), unread: watch.unread.contains(c.id))
+                            }
+                            .listRowInsets(EdgeInsets(top: 10, leading: 20, bottom: 10, trailing: 16))
+                        }
+                        .onDelete { offsets in
+                            offsets.map { g.items[$0].id }.forEach { store.deleteConversation($0) }
+                        }
+                    } header: {
+                        Text(g.label).appFont(.caption).foregroundStyle(Theme.tertiaryInk)
+                    }
+                }
+            }
+            .listStyle(.plain)
+            .searchable(text: $query, prompt: "搜标题、内容或笔记名")
+            .overlay {
+                if store.conversations.isEmpty {
+                    ContentUnavailableView {
+                        Label {
+                            Text("还没有对话").appFont(.title3, .serif, weight: .semibold)
+                        } icon: {
+                            Image("ArdelvaSymbol").resizable().scaledToFit().frame(width: 64, height: 64)
+                        }
+                    } description: {
+                        Text("点右上角开始，让 Ardelva 帮你做事")
+                            .appFont(.subheadline)
+                            .foregroundStyle(Theme.secondaryInk)
+                    }
+                } else if sorted.isEmpty {
+                    ContentUnavailableView.search
+                }
+            }
+            .navigationTitle(title)
+            .refreshable { if cloud.isActive { await cloud.syncConversations() } }
+            .toolbar {
+                Button { path = [UUID()] } label: { Image(systemName: "square.and.pencil") }
+                    .accessibilityLabel("新对话")
+            }
+            .navigationDestination(for: UUID.self) { id in
+                ConversationScreen(id: id, onNew: { path = [UUID()] })
+                    .onAppear { last = id.uuidString }
+            }
+        }
+        // 打开 App：进上次打开的对话，没有就进最近的随心聊，再没有就是新对话
+        .task {
+            guard !openedRecent else { return }
+            openedRecent = true
+            guard path.isEmpty, store.openConversationID == nil else { return }
+            let pick = store.conversations.first { $0.id.uuidString == last }
+                ?? store.conversations.filter { !inNote($0) }.max { $0.updatedAt < $1.updatedAt }
+            path = [pick?.id ?? UUID()]
+        }
+        // 分享扩展、快捷指令、推送、完成提示进来时直接打开对应对话
+        .onChange(of: store.openConversationID, initial: true) {
+            if let id = store.openConversationID {
+                openedRecent = true
+                path = [id]
+                store.openConversationID = nil
+            }
+        }
+    }
+
+    private var title: String {
+        let n = store.conversations.filter { runner.isBusy(in: $0.id) }.count
+        return n > 0 ? "对话 · \(n) 个在运行" : "对话"
+    }
+
+    static func groupOf(_ date: Date) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(date) { return "今天" }
+        if cal.isDateInYesterday(date) { return "昨天" }
+        if let d = cal.dateComponents([.day], from: cal.startOfDay(for: date), to: cal.startOfDay(for: .now)).day, d < 7 { return "最近 7 天" }
+        if cal.isDate(date, equalTo: .now, toGranularity: .year) { return "\(cal.component(.month, from: date)) 月" }
+        return "\(cal.component(.year, from: date)) 年"
+    }
+}
+
+private struct ConversationRow: View {
+    let conversation: Conversation
+    var running = false
+    var unread = false
+
+    /// 最后一条有文字的消息（云端模式下未打开过的对话可能没有）
+    static func preview(_ c: Conversation) -> String? {
+        c.messages.last { !$0.isNote && !$0.text.isEmpty && $0.role != .tool }?
+            .text.replacingOccurrences(of: "\n", with: " ")
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if running {
+                    ProgressView().controlSize(.mini).accessibilityLabel("正在运行")
+                } else if unread {
+                    Circle().fill(Color.accentColor).frame(width: 8, height: 8).accessibilityLabel("有新回复")
+                }
+                Text(conversation.title)
+                    .appFont(.body, weight: .medium)
+                    .foregroundStyle(Theme.ink)
+                    .lineLimit(1)
+                Spacer(minLength: 8)
+                Text(Self.shortDate(conversation.updatedAt))
+                    .appFont(.caption)
+                    .foregroundStyle(Theme.tertiaryInk)
+            }
+            HStack(spacing: 6) {
+                if inNote(conversation), let s = conversation.subject {
+                    Label(NotePaths.baseName(s.path).replacingOccurrences(of: ".md", with: ""), systemImage: "doc.text")
+                        .labelStyle(.titleAndIcon)
+                        .appFont(.caption)
+                        .foregroundStyle(Theme.secondaryInk)
+                        .lineLimit(1)
+                        .fixedSize()
+                }
+                if let preview = Self.preview(conversation) {
+                    Text(preview)
+                        .appFont(.subheadline)
+                        .foregroundStyle(Theme.secondaryInk)
+                        .lineLimit(1)
+                }
+            }
+        }
+    }
+
+    /// 今天显示时间，今年显示月日，更早显示年月日
+    static func shortDate(_ date: Date) -> String {
+        let cal = Calendar.current
+        if cal.isDateInToday(date) { return date.formatted(.dateTime.hour().minute()) }
+        if cal.isDateInYesterday(date) { return "昨天" }
+        if cal.isDate(date, equalTo: .now, toGranularity: .year) { return date.formatted(.dateTime.month().day()) }
+        return date.formatted(.dateTime.year().month().day())
+    }
+}
+
+/// 一个对话：随心聊（新对话、从这里开始的对话）记进今日手帐；笔记里开始的对话照常发送
+private struct ConversationScreen: View {
+    let id: UUID
+    var onNew: () -> Void
+    @Environment(AppStore.self) private var store
+    @Environment(AgentRunner.self) private var runner
+    @Environment(NotesStore.self) private var notes
+    @Environment(RunWatch.self) private var watch
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var note: MessageContext.NoteRef?
+    @State private var errorText: String?
+
+    private var settings: NoteTemplates.Settings { NoteTemplates.settings(store.settings) }
+    private var conversation: Conversation? { store.conversation(id) }
+    private var noteTitle: String { note.map { NotePaths.baseName($0.path).replacingOccurrences(of: ".md", with: "") } ?? "今天" }
+
+    var body: some View {
+        ChatView(conversationID: id, host: inNote(conversation) ? nil : ChatHost(
+            title: conversation?.title ?? "新对话",
+            welcomeText: "说的每句话都会带上时间记进今天的手帐（\(noteTitle)），问题和要办的事交给助理。",
+            placeholder: "问点什么，或者记一笔…",
+            onSend: send))
+            .id(id)
+            .toolbar {
+                if !inNote(conversation), let note {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button { openJournal(note.path) } label: { Image(systemName: "book.pages") }
+                            .accessibilityLabel("打开今天的手帐")
+                    }
+                }
+                if conversation?.messages.isEmpty == false {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Button(action: onNew) { Image(systemName: "square.and.pencil") }
+                            .accessibilityLabel("新对话")
+                    }
+                }
+            }
+            .safeAreaInset(edge: .top) {
+                if let errorText {
+                    Text(errorText).appFont(.caption).foregroundStyle(.red).padding(.horizontal)
+                }
+            }
+            .task { await refresh() }
+            .onChange(of: scenePhase) { if scenePhase == .active { Task { await refresh() } } }
+            .onAppear { watch.markRead(id) }
+            .onChange(of: runner.isBusy(in: id)) { watch.markRead(id) }
+    }
+
+    private func refresh() async {
+        guard !inNote(conversation) else { return }
+        if let n = try? await notes.today(settings) { note = n; errorText = nil }
+    }
+
+    private func openJournal(_ path: String) {
+        notes.openPath = path
+        store.selectedTab = .notes
+    }
+
+    private func send(_ text: String, _ attachments: [Attachment], _ effort: String?) {
+        let s = settings
+        let cur = note
+        // 消息先显示出来；记进手帐、拿今天的手帐在后台做，做完再发给助理
+        if store.conversation(id) == nil {
+            var c = Conversation()
+            c.id = id
+            c.subject = cur.map { ConversationSubject(id: $0.id, path: $0.path, via: "home") }
+            store.conversations.append(c)
+        }
+        let target = id
+        runner.send(text, attachments: attachments, effort: effort,
+                    context: cur.map { MessageContext(note: $0, output: "answer", source: "home") }, in: target) {
+            var ref = cur
+            if NoteJournal.worthJotting(text) {
+                do {
+                    ref = try await notes.jot(text, s)
+                    note = ref
+                } catch {
+                    errorText = "没能记进手帐：\(error.localizedDescription)"
+                }
+            }
+            if ref == nil { ref = try? await notes.today(s) }
+            if let ref, let i = store.conversations.firstIndex(where: { $0.id == target }), store.conversations[i].subject == nil {
+                store.conversations[i].subject = ConversationSubject(id: ref.id, path: ref.path, via: "home")
+            }
+            return (ref.map { MessageContext(note: $0, output: "answer", source: "home") }, nil)
+        }
+    }
+}
+
+// MARK: - 运行完成提示
+
+/// 别的对话跑完了：记为未读，顶部弹出「“标题”已完成」，点一下打开。正在看的对话跑完不提示
+@Observable
+final class RunWatch {
+    struct Notice: Identifiable, Equatable { let id: UUID; let title: String; let error: Bool }
+    private(set) var unread: Set<UUID> = []
+    private(set) var notice: Notice?
+    @ObservationIgnored private var previous: Set<UUID> = []
+
+    func update(_ busy: Set<UUID>, store: AppStore) {
+        for id in previous.subtracting(busy) where id != store.visibleConversationID {
+            guard let c = store.conversation(id) else { continue }
+            unread.insert(id)
+            let n = Notice(id: id, title: c.title, error: c.messages.last?.isError == true)
+            notice = n
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(for: .seconds(6))
+                if self?.notice == n { self?.notice = nil }
+            }
+        }
+        previous = busy
+    }
+
+    func markRead(_ id: UUID) {
+        unread.remove(id)
+        if notice?.id == id { notice = nil }
+    }
+
+    func dismiss() { notice = nil }
+}
+
+struct RunNoticeBanner: View {
+    @Environment(RunWatch.self) private var watch
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        if let n = watch.notice {
+            HStack(spacing: 10) {
+                Image(systemName: n.error ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
+                    .foregroundStyle(n.error ? .red : Color.accentColor)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("“\(n.title)”\(n.error ? "出错了" : "已完成")").appFont(.subheadline, weight: .semibold).lineLimit(1)
+                    Text("点一下查看").appFont(.caption).foregroundStyle(Theme.secondaryInk)
+                }
+                Spacer(minLength: 0)
+                Button { watch.dismiss() } label: { Image(systemName: "xmark").font(.caption.weight(.semibold)) }
+                    .foregroundStyle(Theme.tertiaryInk)
+                    .accessibilityLabel("关闭")
+            }
+            .padding(.horizontal, 14)
+            .padding(.vertical, 10)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 14))
+            .shadow(color: .black.opacity(0.12), radius: 10, y: 3)
+            .padding(.horizontal, 16)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                watch.markRead(n.id)
+                store.selectedTab = .chats
+                store.openConversationID = n.id
+            }
+            .transition(.move(edge: .top).combined(with: .opacity))
+        }
+    }
+}
