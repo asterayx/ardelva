@@ -191,14 +191,15 @@ struct MarkdownStyler {
                 let bodyRange = close > lineNo + 1 ? NSUnionRange(lines[lineNo + 1].range, lines[close - 1].range) : NSRange(location: lines[lineNo].enclosing.upperBound, length: 0)
                 let body = text.substring(with: bodyRange)
                 if lang == "mermaid", close > lineNo, !isActive(block), !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    if let img = MermaidRenderer.shared.cached(body, dark: dark) {
+                    // 排版总在主线程（文本视图里）
+                    if let img = MainActor.assumeIsolated({ MermaidRenderer.shared.cached(body, dark: dark) }) {
                         var size = img.size
                         if size.width > width { size = CGSize(width: width, height: size.height * width / size.width) }
                         embed(MDEmbed(image: img, size: size, rounded: false), line: lineRange)
                         for i in (lineNo + 1)...close { collapse(lines[i].enclosing) }
                         continue
-                    } else if !MermaidRenderer.shared.hasFailed(body, dark: dark) {
-                        MermaidRenderer.shared.request(body, dark: dark)
+                    } else if !MainActor.assumeIsolated({ MermaidRenderer.shared.hasFailed(body, dark: dark) }) {
+                        MainActor.assumeIsolated { MermaidRenderer.shared.request(body, dark: dark) }
                     }
                 }
                 ts.addAttributes([.font: font(scale: 0.85, family: .mono), .backgroundColor: UIColor(Theme.codeBackground)], range: block)
