@@ -453,6 +453,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     <div className="notes-side">
       {/* 搜索和新建放在一行：「新建页面」直接点，新建文件夹、回收站、笔记设置在「⋯」里 */}
       <div className="notes-head">
+        {menu}
         <div className="notes-search">
           <Search size={15} />
           <input ref={searchBox} placeholder="搜索笔记" value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -512,32 +513,31 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
 
   return (
     <>
-      <TopBar menu={menu} title={note ? <span className="notes-crumb" title={note.path}>{parents.length ? parents.map((p) => {
-        const n = notes.find((x) => x.path === p);
-        return <span key={p}><button className="crumb-link" onClick={() => n && open(n)}>{baseName(p)}</button> › </span>;
-      }) : parentDir(note.path) && parentDir(note.path)!.split("/").map((seg, i, all) => {
-        const dir = all.slice(0, i + 1).join("/");
-        return <span key={dir}><button className="crumb-link" title={`在文件树里打开「${dir}」`} onClick={() => { revealFolder(dir); if (matchMedia("(max-width: 820px)").matches) navigate("/notes"); }}>{seg}</button> / </span>;
-      })}{baseName(note.path)}</span> : "笔记"} bordered>
-        {note && <SaveBadge state={saveState} />}
-        {note?.kind === "md" && <button className="icon-btn" title="大纲" aria-label="大纲" onClick={toggleOutline}><ListTree size={16} /></button>}
-        {note?.kind === "file" && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title="问助理（⌘L）" aria-label="问助理" aria-pressed={agentOpen} onClick={toggleAgent}><Sparkles size={16} /></button>}
-        <button className="icon-btn hide-mobile" title="命令（⌘P）" aria-label="命令" onClick={() => setPalette("command")}><CommandIcon size={15} /></button>
-        {note && <NoteMenu note={note}
-          onRename={() => setDialog({ kind: "rename", target: note, value: baseName(note.path) })}
-          onHistory={() => setHistory(note)}
-          onMove={() => setMoving(note)}
-          onReset={defaultTemplateOf(note) ? () => void resetTemplate(note) : undefined}
-          onDelete={() => remove(note)} />}
-      </TopBar>
       <div className={`notes ${note ? "has-note" : ""} ${note?.kind === "md" && showOutline ? "with-outline" : ""} ${canAgent && agentOpen ? "with-agent" : ""} ${change ? "previewing" : ""}`}>
         {side}
         <div className="notes-main">
+          <TopBar menu={<>{menu}{note && <button className="icon-btn mobile-only" onClick={() => navigate("/notes")} aria-label="全部笔记"><ChevronLeft size={19} /></button>}</>} title={note ? <span className="notes-crumb" title={note.path}>{parents.length ? parents.map((p) => {
+            const n = notes.find((x) => x.path === p);
+            return <span key={p}><button className="crumb-link" onClick={() => n && open(n)}>{baseName(p)}</button> › </span>;
+          }) : parentDir(note.path) && parentDir(note.path)!.split("/").map((seg, i, all) => {
+            const dir = all.slice(0, i + 1).join("/");
+            return <span key={dir}><button className="crumb-link" title={`在文件树里打开「${dir}」`} onClick={() => { revealFolder(dir); if (matchMedia("(max-width: 820px)").matches) navigate("/notes"); }}>{seg}</button> / </span>;
+          })}{baseName(note.path)}</span> : "笔记"} bordered>
+            {note && <SaveBadge state={saveState} />}
+            {note?.kind === "md" && <button className="icon-btn" title="大纲" aria-label="大纲" onClick={toggleOutline}><ListTree size={16} /></button>}
+            {note?.kind === "file" && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title="问助理（⌘L）" aria-label="问助理" aria-pressed={agentOpen} onClick={toggleAgent}><Sparkles size={16} /></button>}
+            <button className="icon-btn hide-mobile" title="命令（⌘P）" aria-label="命令" onClick={() => setPalette("command")}><CommandIcon size={15} /></button>
+            {note && <NoteMenu note={note}
+              onRename={() => setDialog({ kind: "rename", target: note, value: baseName(note.path) })}
+              onHistory={() => setHistory(note)}
+              onMove={() => setMoving(note)}
+              onReset={defaultTemplateOf(note) ? () => void resetTemplate(note) : undefined}
+              onDelete={() => remove(note)} />}
+          </TopBar>
           {error && <div className="notes-error">{error}<button className="icon-btn sm" onClick={() => setError(null)}><X size={14} /></button></div>}
           {saveState.s === "error" && saveState.msg && <div className="notes-error">{saveState.msg}</div>}
           {note && note.kind === "md" ? (
             <>
-              <div className="notes-mobile-back"><button className="btn ghost sm" onClick={() => navigate("/notes")}><ChevronLeft size={15} />全部笔记</button></div>
               <FormatBar get={() => editor.current} onAI={() => openAgent()} onTemplate={() => setPicker(true)} onAttach={() => pickFile(async (f) => { const n = await upload(f); if (n) editor.current?.insert(`${f.type.startsWith("image/") ? "!" : ""}[[${n}]]`); })} />
               <MeetingBar key={note.id} note={note} editor={() => editor.current} onError={setError} meetingPage={pageType?.type === "会议"} />
               <div className="notes-body">
