@@ -63,6 +63,8 @@ struct NotesFolderView: View {
     @State private var showTrash = false
     /// 点了网页 / SVG 附件：全屏打开
     @State private var webPage: NoteDetailView.WebPage?
+    /// 附件的反向链接：哪些页面引用了它
+    @State private var backlinksOf: String?
     @Environment(AppStore.self) private var store
 
     struct NamePrompt: Identifiable {
@@ -177,6 +179,10 @@ struct NotesFolderView: View {
         .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("好", role: .cancel) {}
         } message: { Text(errorText ?? "") }
+        .sheet(item: Binding(get: { backlinksOf.map { BacklinkTarget(path: $0) } }, set: { backlinksOf = $0?.path })) { t in
+            BacklinksSheet(path: t.path) { p in backlinksOf = nil; path.append(.note(p)) }
+                .presentationDetents([.medium, .large])
+        }
         .sheet(isPresented: $showQuickOpen) {
             QuickOpenSheet { p in showQuickOpen = false; path.append(.note(p)) }
         }
@@ -204,6 +210,7 @@ struct NotesFolderView: View {
             }
         }
         if !it.isDir { ShareLink(item: notes.url(it.path)) { Label("分享", systemImage: "square.and.arrow.up") } }
+        if !it.isDir { Button("反向链接", systemImage: "link") { backlinksOf = it.path } }
         Button(it.isDir || it.isMarkdown ? "删除" : "删除附件", systemImage: "trash", role: .destructive) { confirmDelete = it }
     }
 
@@ -986,6 +993,9 @@ struct NoteDetailView: View {
     }
 }
 
+/// 反向链接框要看的那一项（sheet(item:) 用）
+struct BacklinkTarget: Identifiable { var path: String; var id: String { path } }
+
 struct BacklinksSheet: View {
     let path: String
     var onOpen: (String) -> Void
@@ -996,7 +1006,9 @@ struct BacklinksSheet: View {
             let links = notes.backlinks(to: path)
             List {
                 if links.isEmpty {
-                    Text("还没有其他笔记链接到这里。在别的笔记里写 [[\(NotePaths.baseName(path))]] 就会出现在这里。")
+                    Text(path.lowercased().hasSuffix(".md")
+                         ? "还没有其他笔记链接到这里。在别的笔记里写 [[\(NotePaths.baseName(path))]] 就会出现在这里。"
+                         : "还没有笔记引用这个附件。在笔记里写 [[\((path as NSString).lastPathComponent)]] 或 ![[\((path as NSString).lastPathComponent)]] 就会出现在这里。")
                         .appFont(.subheadline).foregroundStyle(Theme.secondaryInk)
                 }
                 ForEach(links) { b in

@@ -446,11 +446,14 @@ final class NotesStore {
     func backlinks(to path: String) -> [Backlink] {
         let paths = markdownPaths
         let key = NotePaths.linkKey(path)
+        // 附件：按全部附件的路径解析链接（[[x.html]]、![[图.png]]）
+        let isNote = path.lowercased().hasSuffix(".md")
+        let targets = isNote ? paths : items.filter { !$0.isDir && !$0.isMarkdown }.map(\.path)
         var out: [Backlink] = []
         for p in paths where p != path {
             let text = read(p)
             guard text.contains("[[") else { continue }
-            let hits = NotePaths.parseLinks(text).filter { NotePaths.linkKey($0.target) == key && NotePaths.resolve($0.target, in: paths, from: p) == path }
+            let hits = NotePaths.parseLinks(text).filter { NotePaths.linkKey($0.target) == key && NotePaths.resolve($0.target, in: targets, from: p) == path }
             guard !hits.isEmpty else { continue }
             let lines = text.split(separator: "\n").map(String.init).filter { l in hits.contains { l.contains($0.target) } }
             out.append(Backlink(path: p, lines: Array(lines.map { $0.trimmingCharacters(in: .whitespaces) }.prefix(3))))
