@@ -41,6 +41,8 @@ final class NotesStore {
     }
 
     @ObservationIgnored weak var cloud: CloudSession?
+    /// 笔记内容的语言（账号的 language，App 启动和切换语言时设置）：新写进笔记的默认内容、默认文件夹名用它（见 NoteLang）
+    @ObservationIgnored var lang: NoteLang = .zh
 
     /// 文件夹里的全部条目（按路径排序）
     private(set) var items: [Item] = []
@@ -214,7 +216,7 @@ final class NotesStore {
             return .init(id: r.note.id, path: r.note.path)
         }
         let p = try openDaily(s).path
-        try write(p, NoteJournal.append(read(p), text: text, time: NoteJournal.time(), heading: NoteJournal.chatHeading))
+        try write(p, NoteJournal.append(read(p), text: text, time: NoteJournal.time(), heading: NoteJournal.chatHeading, lang: s.lang))
         return .init(id: p, path: p)
     }
 
@@ -250,8 +252,12 @@ final class NotesStore {
             }
         }
         let namesKey = "notes.templatesSeededNames.local"
-        let all = NoteTemplates.defaults.map(\.name)
         let seeded = UserDefaults.standard.stringArray(forKey: namesKey)
+        // 一个笔记库只放一种语言的默认模板：以前放过哪种语言的就接着用那种（切换语言后不会再放一套另一种语言的）
+        let zhNames = NoteTemplates.defaults.map(\.name), enNames = NoteTemplates.defaultsEn.map(\.name)
+        let chosen = (seeded ?? []).contains(where: { zhNames.contains($0) }) ? NoteTemplates.defaults
+            : (seeded ?? []).contains(where: { enNames.contains($0) }) ? NoteTemplates.defaultsEn : NoteTemplates.defaultSet(s.lang)
+        let all = chosen.map(\.name)
         if seeded == nil {
             let folder = NotePaths.key(s.templateFolder)
             if items.contains(where: { NotePaths.key($0.path) == folder || NotePaths.key($0.path).hasPrefix(folder + "/") }) {
@@ -261,11 +267,11 @@ final class NotesStore {
         }
         let done = Set(seeded ?? [])
         guard all.contains(where: { !done.contains($0) }) else { return }
-        for t in NoteTemplates.defaults where !done.contains(t.name) {
+        for t in chosen where !done.contains(t.name) {
             let p = NoteTemplates.templatePath(s, t.name)
             if !exists(p) { try? write(p, t.content, sync: false) }
         }
-        UserDefaults.standard.set(all, forKey: namesKey)
+        UserDefaults.standard.set(Array(done.union(all)), forKey: namesKey)
     }
 
     // MARK: 待办
@@ -421,7 +427,7 @@ final class NotesStore {
     /// 存附件（粘贴 / 选择的图片），返回文件名（用于 ![[名字]]）
     func saveAttachment(_ data: Data, preferredName: String) throws -> String {
         let ext = (preferredName as NSString).pathExtension.lowercased()
-        let stem = NotePaths.safeFileName((preferredName as NSString).deletingPathExtension, fallback: "图片")
+        let stem = NotePaths.safeFileName((preferredName as NSString).deletingPathExtension, fallback: lang == .en ? "Image" : "图片")
         var name = ext.isEmpty ? stem : "\(stem).\(ext)"
         // 同名、同内容的附件已经有了：直接用它（同一个生成的文件存两次不重复）
         if let same = items.first(where: { !$0.isDir && $0.name.lowercased() == name.lowercased() }),
@@ -431,8 +437,9 @@ final class NotesStore {
         if items.contains(where: { $0.name.lowercased() == name.lowercased() }) {
             name = "\(stem)-\(String(Int(Date().timeIntervalSince1970), radix: 36))" + (ext.isEmpty ? "" : ".\(ext)")
         }
-        let path = "附件/\(name)"
-        try fm.createDirectory(at: url("附件"), withIntermediateDirectories: true)
+        let dir = folder(.attachments)
+        let path = "\(dir)/\(name)"
+        try fm.createDirectory(at: url(dir), withIntermediateDirectories: true)
         try data.write(to: url(path), options: .atomic)
         reload()
         scheduleSync(after: 1)
@@ -509,9 +516,11 @@ final class NotesStore {
         f.locale = Locale(identifier: "en_US_POSIX")
         f.dateFormat = "yyyy-MM-dd HH:mm"
         let date = f.string(from: Date())
-        var head = "---\ntitle: \(NotePaths.yamlString(title))\ncreated: \(date)\nsource: \(NotePaths.yamlString("对话「\(conversationTitle)」"))\n"
+        let en = lang == .en
+        let source = en ? "Conversation “\(conversationTitle)”" : "对话「\(conversationTitle)」"
+        var head = "---\ntitle: \(NotePaths.yamlString(title))\ncreated: \(date)\nsource: \(NotePaths.yamlString(source))\n"
         if let conversationID { head += "conversation: \(conversationID.uuidString)\n" }
-        head += "tags: [AI对话]\n---\n\n"
+        head += en ? "tags: [ai-chat]\n---\n\n" : "tags: [AI对话]\n---\n\n"
         let folder = NotePaths.normalize(folder) ?? ""
         return try create(in: folder, title: title, content: "\(head)# \(title)\n\n\(text.trimmingCharacters(in: .whitespacesAndNewlines))\n")
     }
@@ -521,7 +530,8 @@ final class NotesStore {
         var cur = read(path)
         if !cur.isEmpty && !cur.hasSuffix("\n") { cur += "\n" }
         let date = Date().formatted(date: .numeric, time: .shortened)
-        cur += (cur.isEmpty ? "" : "\n") + "---\n\n> 来自对话「\(conversationTitle)」· \(date)\n\n\(text.trimmingCharacters(in: .whitespacesAndNewlines))\n"
+        let from = lang == .en ? "From the conversation “\(conversationTitle)” " : "来自对话「\(conversationTitle)」"
+        cur += (cur.isEmpty ? "" : "\n") + "---\n\n> \(from)· \(date)\n\n\(text.trimmingCharacters(in: .whitespacesAndNewlines))\n"
         try write(path, cur)
         bump(path)
     }

@@ -119,7 +119,7 @@
 "90 天" = "90 days";
 "永久" = "Forever";
 "会议笔记" = "Meeting notes";
-"转写稿放在「%@/转写」里。录音只用来转写，保留期过后服务器自动删除；转写稿和笔记不受影响。" = "Transcripts are saved in \"%@/转写\". Recordings are only used for transcription and are deleted from the server after the retention period; transcripts and notes are not affected.";
+"转写稿放在「%@」里。录音只用来转写，保留期过后服务器自动删除；转写稿和笔记不受影响。" = "Transcripts are saved in \"%@\". Recordings are only used for transcription and are deleted from the server after the retention period; transcripts and notes are not affected.";
 "保留" = "Keep";
 "一直保留" = "Keep forever";
 "登录云端时，删掉的笔记、附件和文件夹先放进服务器的回收站，保留期内可以恢复（笔记列表右上角的 + 菜单 → 回收站）。" = "When signed in to the cloud, deleted notes, attachments and folders go to the server's Trash first and can be restored during the retention period (+ menu at the top right of the notes list → Trash).";

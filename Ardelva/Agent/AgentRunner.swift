@@ -401,6 +401,8 @@ final class AgentRunner {
 enum SystemPrompt {
     @MainActor
     static func build(store: AppStore, tools: [any AgentTool], recall: Recall = Recall()) -> String {
+        // 英文账号用英文的系统提示（和服务器 runner.ts 的 systemPromptEN 同样的规则）
+        if store.settings.language == "en" { return buildEn(store: store, tools: tools, recall: recall) }
         var s = """
         你是 Ardelva，运行在用户 iPhone 上的个人助理 agent，帮助用户完成日常任务：查询信息、安排日程、管理提醒、调用各种在线服务等。
 
@@ -420,6 +422,32 @@ enum SystemPrompt {
         s += MemoryManager.promptSection(recall)
         let custom = store.settings.systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
         if !custom.isEmpty { s += "\n\n用户的额外指令：\n\(custom)" }
+        return s
+    }
+
+    @MainActor
+    private static func buildEn(store: AppStore, tools: [any AgentTool], recall: Recall) -> String {
+        var s = """
+        You are Ardelva, a personal assistant agent running on the user's iPhone. You help with everyday work: looking things up, planning the schedule, managing reminders and using online services.
+
+        How to work:
+        - When you need current or external information, get it with tools. Never make it up.
+        - When a task needs several steps, call tools until it is done, then summarize the result briefly.
+        - Reply in English unless the user writes in another language, then reply in that language.
+        - Interpret "today", "tomorrow", "next week" etc. in local time.
+        - Ask the user only when information is missing and no tool can provide it.
+        - Memory is updated automatically after each turn; when the user explicitly asks you to remember, change or forget something, use memory_save / memory_update / memory_delete.
+        - When the user wants a Word, Excel, PowerPoint or PDF file, create it with create_file. The file shows up in the chat, so just describe it briefly instead of repeating the content.
+        - For questions like "nearby" or "how long to get there", get real data from the location and map tools first.
+        - When citing search results or web pages, mark the source with a Markdown link such as [Title](https://…), copying the URL exactly from the tool result. Do not write bare URLs or site names.
+        - The user's notes may be partly in Chinese (folder names, page types, property names). Keep those names exactly as they are.
+
+        Current local time: \(DateParse.display(Date())) (time zone \(TimeZone.current.identifier))
+        """
+        if tools.isEmpty { s += "\n\nNo tools are enabled right now." }
+        s += MemoryManager.promptSection(recall, en: true)
+        let custom = store.settings.systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !custom.isEmpty { s += "\n\nAdditional instructions from the user:\n\(custom)" }
         return s
     }
 }

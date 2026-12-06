@@ -100,7 +100,7 @@ struct NoteClip: Identifiable {
     @MainActor
     private func withPreview(page: String, file: String, stem: String, notes: NotesStore) async -> String {
         guard let png = await WebSnapshotRenderer.shared.png(page),
-              let shot = try? notes.saveAttachment(png, preferredName: "\(stem) 预览.png") else { return "![[\(file)]]" }
+              let shot = try? notes.saveAttachment(png, preferredName: notes.lang == .en ? "\(stem) preview.png" : "\(stem) 预览.png") else { return "![[\(file)]]" }
         return "![[\(shot)]]\n\n📎 [[\(file)]]"
     }
 

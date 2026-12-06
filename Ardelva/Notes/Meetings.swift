@@ -23,7 +23,8 @@ struct CloudMeeting: Codable, Identifiable, Hashable {
 }
 
 enum MeetingAPI {
-    static let defaultFolder = "会议"
+    /// 中文的默认会议文件夹（各语言的默认名见 NoteLang.name(.meetings)）
+    static let defaultFolder = NoteLang.zh.name(.meetings)
 
     struct Input: Encodable {
         var eventKey: String?
@@ -70,7 +71,7 @@ enum MeetingAPI {
             let s = p.url.absoluteString.replacingOccurrences(of: "mailto:", with: "")
             return s.split(separator: "@").first.map(String.init)
         }
-        return Input(eventKey: "ek:\(e.calendarItemIdentifier):\(Int64(start))", title: e.title ?? "会议",
+        return Input(eventKey: "ek:\(e.calendarItemIdentifier):\(Int64(start))", title: e.title ?? (AppLanguage.current == .en ? "Meeting" : "会议"),
                      start: e.isAllDay ? nil : start, end: e.isAllDay ? nil : e.endDate.timeIntervalSince1970 * 1000,
                      allDay: e.isAllDay, calendar: e.calendar?.title, location: e.location, attendees: attendees)
     }

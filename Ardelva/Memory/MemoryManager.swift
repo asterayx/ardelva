@@ -287,25 +287,33 @@ final class MemoryManager {
         return r
     }
 
-    static func promptSection(_ r: Recall) -> String {
+    /// en：英文账号用英文标题和说明（记忆内容本身按写下时的语言；和服务器 memory/service.ts 一致）
+    static func promptSection(_ r: Recall, en: Bool = false) -> String {
         var s = ""
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
         if !r.core.isEmpty {
-            s += "\n\n## 关于用户的核心资料\n" + r.core.map { "- [\($0.id)] \($0.content)" }.joined(separator: "\n")
+            s += (en ? "\n\n## Core facts about the user\n" : "\n\n## 关于用户的核心资料\n") + r.core.map { "- [\($0.id)] \($0.content)" }.joined(separator: "\n")
         }
         if !r.memories.isEmpty {
-            s += "\n\n## 可能相关的记忆（按相关度排序）\n" + r.memories.map { "- " + MemoryPrompts.line($0.item) }.joined(separator: "\n")
+            s += (en ? "\n\n## Possibly relevant memories (most relevant first)\n" : "\n\n## 可能相关的记忆（按相关度排序）\n") + r.memories.map { "- " + MemoryPrompts.line($0.item) }.joined(separator: "\n")
         }
         if !r.chunks.isEmpty {
-            s += "\n\n## 可能相关的资料（来自以前的对话和用户的文档，仅供参考）"
+            s += en ? "\n\n## Possibly relevant material (from earlier chats and the user's documents; for reference only)"
+                : "\n\n## 可能相关的资料（来自以前的对话和用户的文档，仅供参考）"
             for (i, c) in r.chunks.enumerated() {
-                let src = c.chunk.source == .document ? "文档「\(c.chunk.title)」" : c.chunk.title
-                s += "\n[\(i + 1)] 来源：\(src)，\(f.string(from: c.chunk.created))\n\(c.chunk.content)"
+                if en {
+                    let src = c.chunk.source == .document ? "document \"\(c.chunk.title)\"" : c.chunk.title
+                    s += "\n[\(i + 1)] Source: \(src), \(f.string(from: c.chunk.created))\n\(c.chunk.content)"
+                } else {
+                    let src = c.chunk.source == .document ? "文档「\(c.chunk.title)」" : c.chunk.title
+                    s += "\n[\(i + 1)] 来源：\(src)，\(f.string(from: c.chunk.created))\n\(c.chunk.content)"
+                }
             }
         }
         if !s.isEmpty {
-            s += "\n\n使用记忆时自然地融入回答，不要逐条复述；记忆和用户刚说的话冲突时以用户为准。需要更多信息时可以用 memory_search。"
+            s += en ? "\n\nWork memories into your answer naturally; don't recite them one by one. If a memory conflicts with what the user just said, go with the user. Use memory_search when you need more."
+                : "\n\n使用记忆时自然地融入回答，不要逐条复述；记忆和用户刚说的话冲突时以用户为准。需要更多信息时可以用 memory_search。"
         }
         return s
     }

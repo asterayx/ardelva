@@ -53,7 +53,8 @@ struct NoteAgentSheet: View {
             let write = anchor == nil ? "" : String(localized: "，也可以写到选中处或光标处（写入前请你确认）")
             s = String(localized: "助理看得到这篇笔记\(sel)，可以回答问题\(write)。")
         }
-        if let type = pageType?.type, !type.isEmpty {
+        if let t = pageType?.type, !t.isEmpty {
+            let type = NotePageType.typeName(t, AppLanguage.current == .en ? .en : .zh)
             s += "\n" + String(localized: "这是一篇「\(type)」，上面有这类页面的快捷指令。")
         }
         return s
@@ -214,7 +215,7 @@ struct NoteAgentSheet: View {
             // 本机模式只能回答，写到这里时由这里写回笔记
             var ctx = MessageContext(note: ref, selection: sel, output: isFile ? "answer" : here != nil ? "note" : cloudMode ? output : "answer")
             ctx.anchor = here?.context
-            if !cloudMode, let r = pageType?.rules, !r.isEmpty { ctx.localRules = r }
+            if !cloudMode, let r = pageType?.rules(NoteLang(store.settings)), !r.isEmpty { ctx.localRules = r }
             if cloudMode {
                 // 云端：服务器按 id 读笔记附件
                 let ids = chosen.compactMap { notes.serverId(for: $0.path) }

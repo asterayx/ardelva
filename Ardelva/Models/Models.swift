@@ -134,6 +134,15 @@ struct MessageContext: Codable, Hashable {
     /// 写到这里时给模型的要求（服务器 src/notes/index.ts 同样的说法）
     var anchorInstruction: String? {
         guard let anchor, output == "note" else { return nil }
+        if AppLanguage.current == .en {
+            // 英文账号（和服务器 contextForEn 同样的说法）
+            let around = String(anchor.before.suffix(800)) + "⟨here⟩" + String(anchor.after.prefix(800))
+            return [
+                anchor.selected ? "The user selected the text above and wants the result written there (replacing the selection)." : "The user put the cursor somewhere in the note and wants the result written there (inserted at the cursor).",
+                "The text around the cursor (⟨here⟩ marks the \(anchor.selected ? "selection" : "cursor")):\n<around>\n\(around)\n</around>",
+                "Your answer this time is exactly the content to put there: \(anchor.selected ? "output the whole replaced passage (copy the parts that don't need changing)" : "output only the content to insert"), in Markdown, flowing with the surrounding text; no preamble, explanation or summary, and don't wrap the whole answer in a code block. The user will see a diff and confirm before it's written into the note.",
+            ].joined(separator: "\n")
+        }
         let around = String(anchor.before.suffix(800)) + "⟨这里⟩" + String(anchor.after.prefix(800))
         return [
             anchor.selected ? "用户选中了上面那段文字，要把结果写在那里（替换选中的文字）。" : "用户把光标放在了笔记里的某个位置，要把结果写在那里（插入到光标处）。",
@@ -144,6 +153,8 @@ struct MessageContext: Codable, Hashable {
 
     /// 本机模式：没有服务器读笔记，只给模型一段说明（笔记本身作为附件随消息发送）
     var localInstruction: String? {
+        // 界面语言就是账号语言（切换后重新打开 App 生效）
+        if AppLanguage.current == .en { return localInstructionEn }
         if source == "home" {
             return "（用户是在首页发的这条消息。首页就是今天的手帐\(note.map { "「\($0.path)」" } ?? "")，这句话已经带上时间记进了它的「随心聊」，不要再用 note_jot 记一遍。是问题或请求就直接回答、去做；只是记下一件事、一个想法时，用一句话确认就好。）"
         }
@@ -152,6 +163,25 @@ struct MessageContext: Codable, Hashable {
         if let r = localRules, !r.isEmpty { out += "\n这类页面的规矩：\n\(r)" }
         if let sel = selection?.trimmingCharacters(in: .whitespacesAndNewlines), !sel.isEmpty {
             out += "\n用户选中了下面这段文字，问题多半是针对它的：\n<selection>\n\(sel.prefix(8000))\n</selection>"
+        }
+        if let a = anchorInstruction { out += "\n" + a }
+        return out
+    }
+}
+
+extension MessageContext {
+    /// localInstruction 的英文版
+    var localInstructionEn: String? {
+        if source == "home" {
+            let q = "\""
+            let where_ = note.map { " " + q + $0.path + q } ?? ""
+            return "(The user sent this message from the home page. The home page is today's journal\(where_); this message has already been recorded with the time in its \"Quick chat\" section, so don't record it again with note_jot. If it's a question or request, answer it or do it directly; if the user is just noting something down or a thought, confirm in one sentence.)"
+        }
+        guard let note else { return nil }
+        var out = "(The user is looking at the note \"\(note.path)\"; this message was sent from the assistant panel next to it, and the attached file with the same name is the note's current content. \"This page\" and \"here\" refer to it. Only answer here; the note won't be changed.)"
+        if let r = localRules, !r.isEmpty { out += "\nRules for this kind of page:\n\(r)" }
+        if let sel = selection?.trimmingCharacters(in: .whitespacesAndNewlines), !sel.isEmpty {
+            out += "\nThe user selected the text below; the question is most likely about it:\n<selection>\n\(sel.prefix(8000))\n</selection>"
         }
         if let a = anchorInstruction { out += "\n" + a }
         return out

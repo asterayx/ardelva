@@ -840,7 +840,7 @@
 "每 %lld 小时 %lld 分钟" = "Every %lld h %lld min";
 "每 1 天" = "Every day";
 "每 1 小时" = "Every hour";
-"每 10 分钟检查一次收件箱（只读，不会改动邮件）。报价要求、项目需求、该回复的外部邮件、账单、安全事件等会变成「%@/邮件待办」里的待办，每条附摘要、建议回复和原邮件链接；回复了对方的会自动勾掉。左滑断开。" = "Your inbox is checked every 10 minutes (read-only; mail is never changed). Quote requests, project requirements, external mail that needs a reply, bills, security events and so on become tasks in \"%@/邮件待办\", each with a summary, a suggested reply and a link to the original email. Ones you've replied to are checked off automatically. Swipe left to disconnect.";
+"每 10 分钟检查一次收件箱（只读，不会改动邮件）。报价要求、项目需求、该回复的外部邮件、账单、安全事件等会变成「%@」里的待办，每条附摘要、建议回复和原邮件链接；回复了对方的会自动勾掉。左滑断开。" = "Your inbox is checked every 10 minutes (read-only; mail is never changed). Quote requests, project requirements, external mail that needs a reply, bills, security events and so on become tasks in \"%@\", each with a summary, a suggested reply and a link to the original email. Ones you've replied to are checked off automatically. Swipe left to disconnect.";
 "每个周末 %@" = "Every weekend at %@";
 "每个工作日 %@" = "Every weekday at %@";
 "每周%@ %@" = "Every %1$@ at %2$@";
@@ -1153,7 +1153,7 @@
 "转写中 %lld 段" = "Transcribing %lld segments";
 "转写完就删" = "Delete after transcription";
 "转写稿" = "Transcript";
-"转写稿放在「%@/转写」里。录音只用来转写，保留期过后服务器自动删除；转写稿和笔记不受影响。" = "Transcripts are saved in \"%@/转写\". Recordings are only used for transcription and are deleted from the server after the retention period; transcripts and notes are not affected.";
+"转写稿放在「%@」里。录音只用来转写，保留期过后服务器自动删除；转写稿和笔记不受影响。" = "Transcripts are saved in \"%@\". Recordings are only used for transcription and are deleted from the server after the retention period; transcripts and notes are not affected.";
 "转成页面" = "Turn into page";
 "轻点建了待办的邮件，到「笔记」里看详情。" = "Tap an email that became a task to see details in Notes.";
 "轻点选择当前使用的服务商，左滑编辑或删除。右上角 + 可从模板添加：任何兼容 OpenAI 或 Anthropic 格式的服务都可以接入。" = "Tap a provider to use it; swipe left to edit or delete. Use + in the top-right corner to add one from a template: any OpenAI- or Anthropic-compatible service works.";

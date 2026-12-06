@@ -6,6 +6,8 @@ import SwiftUI
 //   from: / to: / days: 30 / sort: date desc / limit: 20 / view: list|cards|timeline|table / fields: 状态, 来源
 // 父子关系由属性「上级: "[[某篇]]"」决定，和文件放在哪个文件夹无关。
 // iPhone 上笔记文件都在本机，索引直接从文件算（云端模式和网页看到的是同一批笔记）。
+// 属性名两种语言都认：条件、排序、列、this.属性 里写的属性名在页面上找不到时，按 propAliases 找另一种语言的写法
+// （where: organization contains X 也能查到写了「组织」的页面）。类型名按 NotePageType.canonicalType 统一。
 
 enum NotePages {
     enum PV: Equatable {
@@ -49,6 +51,25 @@ enum NotePages {
     }
 
     static let parentKeyName = "上级"
+    static let parentKeyNameEn = "parent"
+    static let parentKeys = [parentKeyName, parentKeyNameEn]
+
+    /// app 自己读写的属性名：中文 ↔ 英文（英文账号新写的笔记用英文；和服务器 PROP_NAMES_EN 一致）
+    static let propNamesEn: [String: String] = [
+        "上级": "parent", "读者": "audience", "来源": "source", "状态": "status", "从": "from", "到": "to", "组织": "organization", "职位": "role",
+        "电话": "phone", "邮箱": "email", "关系": "relationship", "行业": "industry", "网站": "website", "日期": "date",
+    ]
+    private static let propAliases: [String: String] = {
+        var m: [String: String] = [:]
+        for (zh, en) in propNamesEn { m[zh] = en; m[en] = zh }
+        return m
+    }()
+    /// 读属性：key 没有时试另一种语言的写法
+    static func propAlias(_ props: [String: PV], _ key: String) -> PV? {
+        if let v = props[key] { return v }
+        guard let alt = propAliases[key] ?? propAliases[key.lowercased()] else { return nil }
+        return props[alt]
+    }
 
     // MARK: 属性
 
@@ -70,7 +91,7 @@ enum NotePages {
     /// 「上级」属性里的链接目标（去掉 [[ ]]、别名和 #小节）
     static func parentTarget(_ props: [String: PV]) -> String? {
         let raw: String?
-        switch props[parentKeyName] {
+        switch props[parentKeyName] ?? props[parentKeyNameEn] {
         case .s(let x): raw = x
         case .l(let a): raw = a.first
         case nil: raw = nil
@@ -86,12 +107,15 @@ enum NotePages {
 
     static func parentKey(_ e: Entry) -> String? { parentTarget(e.props).map(NotePaths.linkKey) }
 
-    /// 给一篇笔记写上「上级: "[[name]]"」（已经有就替换）
-    static func withParent(_ md: String, name: String) -> String {
-        let line = "\(parentKeyName): \"[[\(name)]]\""
-        guard let (fm, end) = NoteProperties.split(md) else { return "---\n\(line)\n---\n" + md }
-        var lines = fm.isEmpty ? [] : fm.components(separatedBy: "\n")
-        if let i = lines.firstIndex(where: { $0.range(of: "^\(parentKeyName)[ \\t]*:", options: .regularExpression) != nil }) {
+    /// 给一篇笔记写上「上级: "[[name]]"」（已经有就替换，沿用这篇已经用的键：上级 或 parent；没有时按 lang 选）
+    static func withParent(_ md: String, name: String, lang: NoteLang = .zh) -> String {
+        let fmLines: [String] = NoteProperties.split(md).map { b -> [String] in b.fm.isEmpty ? [] : b.fm.components(separatedBy: "\n") } ?? []
+        let has = parentKeys.first { k in fmLines.contains { $0.range(of: "^\(k)[ \\t]*:", options: .regularExpression) != nil } }
+        let key = has ?? (lang == .en ? parentKeyNameEn : parentKeyName)
+        let line = "\(key): \"[[\(name)]]\""
+        guard let (_, end) = NoteProperties.split(md) else { return "---\n\(line)\n---\n" + md }
+        var lines = fmLines
+        if let i = lines.firstIndex(where: { $0.range(of: "^\(key)[ \\t]*:", options: .regularExpression) != nil }) {
             lines[i] = line
         } else {
             lines.insert(line, at: 0)
@@ -104,7 +128,7 @@ enum NotePages {
 
     private static let keys: [String: String] = [
         "type": "type", "类型": "type", "folder": "folder", "文件夹": "folder", "path": "folder", "tag": "tag", "标签": "tag",
-        "links": "links", "链接到": "links", "children": "children", "子页面": "children", "下级": "children",
+        "links": "links", "链接到": "links", "children": "children", "subpages": "children", "子页面": "children", "下级": "children",
         "where": "where", "条件": "where", "from": "from", "从": "from", "to": "to", "到": "to",
         "days": "days", "最近": "days", "sort": "sort", "排序": "sort", "limit": "limit", "数量": "limit",
         "view": "view", "显示": "view", "fields": "fields", "列": "fields",
@@ -180,7 +204,7 @@ enum NotePages {
         let t = v.trimmingCharacters(in: .whitespaces)
         if t.lowercased().hasPrefix("this.") {
             let key = String(t.dropFirst(5)).trimmingCharacters(in: .whitespaces)
-            return String((ctx.selfProps[key]?.text ?? "").prefix(10))
+            return String((propAlias(ctx.selfProps, key)?.text ?? "").prefix(10))
         }
         return v
     }
@@ -198,7 +222,7 @@ enum NotePages {
         case "type": return .s(e.type)
         case "path": return .s(e.path)
         case "tags": return .l(e.tags)
-        default: return e.props[key]
+        default: return propAlias(e.props, key)
         }
     }
 
@@ -236,7 +260,7 @@ enum NotePages {
         }
         let linkTargets = q.links.map(target).filter { !$0.isEmpty }
         let parents = q.children.map(target).filter { !$0.isEmpty }
-        let types = q.types.map { resolveThis($0, ctx).trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        let types = q.types.map { NotePageType.canonicalType(resolveThis($0, ctx)) }.filter { !$0.isEmpty }
         let from = q.from.map { resolveThis($0, ctx) }
         let to = q.to.map { resolveThis($0, ctx) }
         let since = q.days.map { addDays(ctx.today, -($0 - 1)) }
@@ -246,7 +270,7 @@ enum NotePages {
             let pk = NotePaths.key(e.path)
             if pk == selfKey { return false }
             if excl.contains(where: { pk.hasPrefix($0) }) { return false }
-            if !types.isEmpty && !types.contains(e.type) { return false }
+            if !types.isEmpty && !types.contains(NotePageType.canonicalType(e.type)) { return false }
             if !q.folders.isEmpty && !q.folders.contains(where: { pk.hasPrefix(NotePaths.key($0) + "/") }) { return false }
             if !q.tags.isEmpty && !q.tags.contains(where: { t in e.tags.contains { $0 == t || $0.hasPrefix(t + "/") } }) { return false }
             if !linkTargets.isEmpty && !linkTargets.contains(where: { e.links.contains($0) }) { return false }
@@ -322,6 +346,11 @@ enum NotePages {
         s.replacingOccurrences(of: "|", with: "\\|").replacingOccurrences(of: "\n", with: " ")
     }
 
+    /// 显示用的类型名（界面是英文时内置类型显示英文名）
+    private static func shownType(_ t: String) -> String {
+        NotePageType.typeName(t, AppLanguage.current == .en ? .en : .zh)
+    }
+
     static func render(_ r: (pages: [Entry], total: Int, errors: [String]), _ q: Query) -> String {
         var lines = ["> " + (r.pages.count < r.total ? String(localized: "**页面查询** · \(r.total) 篇，显示 \(r.pages.count) 篇") : String(localized: "**页面查询** · \(r.total) 篇")), ">"]
         if !r.errors.isEmpty { lines.append("> " + String(localized: "看不懂的条件：\(r.errors.joined(separator: String(localized: "；")))")) }
@@ -335,7 +364,7 @@ enum NotePages {
             for e in r.pages {
                 let vals = cols.map { c -> String in
                     if c == "日期" && q.fields.isEmpty { return e.date }
-                    if c == "类型" && q.fields.isEmpty { return e.type }
+                    if c == "类型" && q.fields.isEmpty { return shownType(e.type) }
                     return cell(propOf(e, c)?.text ?? "")
                 }
                 lines.append("> | \(link(e)) | " + vals.joined(separator: " | ") + " |")
@@ -344,15 +373,15 @@ enum NotePages {
             var day = ""
             for e in r.pages {
                 if e.date != day { day = e.date; lines.append("> **\(day)**") }
-                lines.append("> - \(link(e))\(e.type.isEmpty ? "" : " · \(e.type)")")
+                lines.append("> - \(link(e))\(e.type.isEmpty ? "" : " · \(shownType(e.type))")")
             }
         case .cards:
             for e in r.pages {
-                lines.append("> - **\(link(e))**\(e.type.isEmpty ? "" : " · \(e.type)") · \(e.date)")
+                lines.append("> - **\(link(e))**\(e.type.isEmpty ? "" : " · \(shownType(e.type))") · \(e.date)")
                 if !e.excerpt.isEmpty { lines.append(">   \(e.excerpt)") }
             }
         default:
-            for e in r.pages { lines.append("> - \(link(e)) · \(e.date)\(e.type.isEmpty ? "" : " · \(e.type)")") }
+            for e in r.pages { lines.append("> - \(link(e)) · \(e.date)\(e.type.isEmpty ? "" : " · \(shownType(e.type))")") }
         }
         return lines.joined(separator: "\n")
     }
@@ -373,7 +402,7 @@ extension NotesStore {
         let created = (try? FileManager.default.attributesOfItem(atPath: url(it.path).path)[.creationDate] as? Date) ?? it.modified
         let c = Calendar.current.dateComponents([.year, .month, .day], from: created)
         var type = ""
-        if case .s(let t)? = props["type"] { type = t.trimmingCharacters(in: .whitespaces) }
+        if case .s(let t)? = props["type"] { type = NotePageType.canonicalType(t) }
         if type.isEmpty { type = Self.defaultType(it.path, s) }
         return NotePages.Entry(
             path: it.path, title: NotePaths.title(content, path: it.path), type: type, props: props,
@@ -418,13 +447,17 @@ extension NotesStore {
 
 extension NotePages {
     static let builtinFolders: [String: String] = ["会议": "会议", "人": "人", "组织": "组织", "项目": "项目", "文档": "文档", "博客": "博客", "视图": "视图", "回顾": "回顾"]
+    /// 英文账号的默认文件夹（「会议」和会议笔记文件夹的英文默认名一样）
+    static let builtinFoldersEn: [String: String] = ["会议": "Meetings", "人": "People", "组织": "Organizations", "项目": "Projects", "文档": "Docs", "博客": "Blog", "视图": "Views", "回顾": "Reviews"]
 
-    /// 用这个模板新建的页面默认放哪：模板属性「文件夹」，否则内置类型的同名文件夹；都没有为 nil
-    static func defaultFolder(templateContent: String) -> String? {
+    /// 用这个模板新建的页面默认放哪：模板属性「文件夹」（folder），否则内置类型的默认文件夹；都没有为 nil。
+    /// 英文账号用英文名，中文名的文件夹已经存在时接着用它（规则同 NoteLang.localName）
+    static func defaultFolder(templateContent: String, lang: NoteLang = .zh, exists: (String) -> Bool = { _ in false }) -> String? {
         let p = props(templateContent)
-        if let f = p["文件夹"]?.text.trimmingCharacters(in: CharacterSet(charactersIn: " /")), !f.isEmpty { return f }
-        if case .s(let t)? = p["type"] { return builtinFolders[t.trimmingCharacters(in: .whitespaces)] }
-        return nil
+        if let f = NotePageType.defProp(p, "文件夹")?.text.trimmingCharacters(in: CharacterSet(charactersIn: " /")), !f.isEmpty { return f }
+        guard case .s(let t)? = p["type"], let zh = builtinFolders[NotePageType.canonicalType(t)] else { return nil }
+        if lang == .en && !exists(zh) { return builtinFoldersEn[NotePageType.canonicalType(t)] ?? zh }
+        return zh
     }
 }
 
@@ -447,7 +480,7 @@ struct ChildPagesSheet: View {
                         Button { onOpen(e.path) } label: {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(e.title).foregroundStyle(Theme.ink)
-                                Text([e.type, e.date, e.excerpt].filter { !$0.isEmpty }.joined(separator: " · "))
+                                Text([NotePageType.typeName(e.type, AppLanguage.current == .en ? .en : .zh), e.date, e.excerpt].filter { !$0.isEmpty }.joined(separator: " · "))
                                     .appFont(.caption).foregroundStyle(Theme.secondaryInk).lineLimit(1)
                             }
                         }
@@ -508,7 +541,7 @@ struct NewPageSheet: View {
                         }
                         ForEach(cards(tpls, s), id: \.path) { t in
                             let n = Self.templateName(t.path, s)
-                            typeCard(n, icon: Self.icons[n] ?? "doc.text", on: template == t.path) { template = t.path }
+                            typeCard(n, icon: Self.icons[NotePageType.canonicalType(n)] ?? "doc.text", on: template == t.path) { template = t.path }
                         }
                         typeCard(String(localized: "空白页"), icon: "doc", on: template.isEmpty) { template = "" }
                     }
@@ -544,7 +577,8 @@ struct NewPageSheet: View {
             }
             .onChange(of: template) {
                 guard !folderTouched else { return }
-                let f = template.isEmpty ? nil : NotePages.defaultFolder(templateContent: notes.read(template))
+                let f = template.isEmpty ? nil : NotePages.defaultFolder(templateContent: notes.read(template), lang: NoteLang(store.settings),
+                                                                         exists: { notes.existsUnder($0) })
                 folder = f ?? initialFolder
                 DispatchQueue.main.async { folderTouched = lockFolder }
             }
@@ -562,7 +596,7 @@ struct NewPageSheet: View {
 
     private func cards(_ tpls: [NotesStore.Item], _ s: NoteTemplates.Settings) -> [NotesStore.Item] {
         let daily = NotePaths.key(NoteTemplates.templatePath(s, s.dailyTemplate))
-        func rank(_ t: NotesStore.Item) -> Int { Self.order.firstIndex(of: Self.templateName(t.path, s)) ?? Self.order.count }
+        func rank(_ t: NotesStore.Item) -> Int { Self.order.firstIndex(of: NotePageType.canonicalType(Self.templateName(t.path, s))) ?? Self.order.count }
         return tpls.filter { NotePaths.key($0.path) != daily }.sorted {
             rank($0) != rank($1) ? rank($0) < rank($1) : Self.templateName($0.path, s) < Self.templateName($1.path, s)
         }
@@ -598,7 +632,7 @@ struct NewPageSheet: View {
             if !template.isEmpty { (text, cursor) = NoteTemplates.render(notes.read(template), title: title, date: NoteTemplates.now()) }
             if let parent, withParent {
                 let before = (text as NSString).length
-                text = NotePages.withParent(text, name: NotePaths.baseName(parent))
+                text = NotePages.withParent(text, name: NotePaths.baseName(parent), lang: s.lang)
                 if let c = cursor { cursor = c + (text as NSString).length - before }
             }
             let p = try notes.create(in: cleanFolder, title: title, content: text)

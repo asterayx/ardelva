@@ -459,7 +459,7 @@ struct NoteDetailView: View {
     private func jotAction(_ a: JotAction, _ item: String) {
         save()
         showJots = false
-        agent = AgentRequest(selection: item, text: text, prompt: a.prompt(item), output: "note")
+        agent = AgentRequest(selection: item, text: text, prompt: a.prompt(item, lang: notes.lang, blogFolder: NotePages.defaultFolder(templateContent: "---\ntype: 博客\n---\n", lang: notes.lang, exists: { notes.existsUnder($0) }) ?? "Blog"), output: "note")
     }
 
 
@@ -705,7 +705,7 @@ struct NoteDetailView: View {
     /// 给这篇笔记开会议记录（录音、转写稿、整理笔记）：先同步到服务器，再建会议
     /// 属性 type 是「会议」
     private var isMeetingPage: Bool {
-        if case .s(let t)? = NotePages.props(text)["type"] { return t == "会议" }
+        if case .s(let t)? = NotePages.props(text)["type"] { return NotePageType.canonicalType(t) == "会议" }
         return false
     }
 
@@ -736,7 +736,7 @@ struct NoteDetailView: View {
     /// 这篇是某个默认模板（模板文件夹里同名的那篇）时，它的默认内容
     private var defaultTemplate: (name: String, content: String)? {
         let s = NoteTemplates.settings(store.settings)
-        return NoteTemplates.defaults.first { NotePaths.key(NoteTemplates.templatePath(s, $0.name)) == NotePaths.key(path) }
+        return (NoteTemplates.defaults + NoteTemplates.defaultsEn).first { NotePaths.key(NoteTemplates.templatePath(s, $0.name)) == NotePaths.key(path) }
     }
 
     private func save() {
@@ -926,7 +926,7 @@ struct NoteDetailView: View {
             do {
                 guard let data = try await item.loadTransferable(type: Data.self) else { return }
                 let jpeg = UIImage(data: data)?.jpegData(compressionQuality: 0.85) ?? data
-                let name = try notes.saveAttachment(jpeg, preferredName: "图片 \(Date().formatted(.dateTime.year().month().day().hour().minute())).jpg")
+                let name = try notes.saveAttachment(jpeg, preferredName: "\(notes.lang == .en ? "Image" : "图片") \(Date().formatted(.dateTime.year().month().day().hour().minute())).jpg")
                 text += (text.hasSuffix("\n") || text.isEmpty ? "" : "\n") + "![[\(name)]]\n"
                 reloadToken += 1
             } catch { errorText = String(localized: "插入图片失败：\(error.localizedDescription)") }
@@ -1141,7 +1141,7 @@ struct SaveToNoteSheet: View {
                     Section("文件夹") {
                         Picker("文件夹", selection: $folder) {
                             Text("最外层").tag("")
-                            ForEach(Array(Set(notes.folders + ["AI 对话"])).sorted(), id: \.self) { Text($0).tag($0) }
+                            ForEach(Array(Set(notes.folders + [notes.folder(.aiChats)])).sorted(), id: \.self) { Text($0).tag($0) }
                         }
                     }
                 } else {
@@ -1192,6 +1192,8 @@ struct SaveToNoteSheet: View {
                 Button("好", role: .cancel) { saved = nil; dismiss() }
             } message: { Text("保存在「\(saved ?? "")」，也会进入助理的知识库。") }
             .onAppear {
+                // 默认文件夹按笔记内容的语言（英文账号是 AI chats，已有「AI 对话」时接着用它）
+                if folder == "AI 对话" { folder = notes.folder(.aiChats) }
                 if let clip, title.isEmpty {
                     title = clip.defaultName
                     clipName = clip.defaultName

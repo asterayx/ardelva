@@ -1870,8 +1870,10 @@ struct NoteTextEditor: UIViewRepresentable {
             guard NoteTodo.parseLine(before) != nil,
                   let at = before.range(of: "@", options: .backwards) else { return false }
             let q = String(before[at.upperBound...])
-            guard q.count <= 8, !q.contains(" "), at.lowerBound == before.startIndex || before[before.index(before: at.lowerBound)].isWhitespace else { return false }
-            let items = NoteTodo.suggestions(q, today: NoteTodo.today())
+            // 补全的词跟着界面语言（和网页一样）；英文的词长一些（scheduled、tomorrow）
+            let en = AppLanguage.current == .en
+            guard q.count <= (en ? 16 : 8), !q.contains(" "), at.lowerBound == before.startIndex || before[before.index(before: at.lowerBound)].isWhitespace else { return false }
+            let items = NoteTodo.suggestions(q, today: NoteTodo.today(), lang: en ? .en : .zh)
             guard !items.isEmpty else { return false }
             let n = (q as NSString).length + 1
             for s in items {

@@ -684,9 +684,23 @@ enum NoteTodo {
     static func dateFromWord(_ w: String, today: String) -> String? {
         let s = w.lowercased().filter { !$0.isWhitespace }
         if s.isEmpty { return nil }
-        let fixed: [String: Int] = ["今天": 0, "today": 0, "明天": 1, "tomorrow": 1, "后天": 2, "大后天": 3, "昨天": -1]
+        let fixed: [String: Int] = ["今天": 0, "today": 0, "明天": 1, "tomorrow": 1, "后天": 2, "dayaftertomorrow": 2, "大后天": 3, "昨天": -1, "yesterday": -1]
         if let n = fixed[s] { return addDays(today, n) }
         let wd = weekday(today)
+        // 英文：mon / monday / next mon / next monday / next week / next month / in 3 days / 2 weeks
+        if let e = matches(#"^(next)?(sun|mon|tue|wed|thu|fri|sat)[a-z]*$"#, s), let abbr = e[2],
+           let target = enDays.firstIndex(where: { $0.hasPrefix(abbr) }),
+           enDays[target].hasPrefix(s.hasPrefix("next") ? String(s.dropFirst(4)) : s) {
+            if e[1] != nil { return addDays(addDays(today, 7 - ((wd + 6) % 7)), (target + 6) % 7) }
+            return addDays(today, (target - wd + 7) % 7)
+        }
+        if s == "nextweek" { return addDays(today, 7 - ((wd + 6) % 7)) }
+        if s == "nextmonth" { return nextDate(Recurrence(unit: .month, interval: 1, whenDone: false), from: today) }
+        if let e = matches(#"^(?:in)?(\d{1,3})(days?|weeks?|months?)(?:later)?$"#, s), let n = Int(e[1] ?? ""), let unit = e[2] {
+            if unit.hasPrefix("week") { return addDays(today, 7 * n) }
+            if unit.hasPrefix("month") { return nextDate(Recurrence(unit: .month, interval: n, whenDone: false), from: today) }
+            return addDays(today, n)
+        }
         if let m = matches(#"^(下)?(?:周|星期|礼拜)([一二三四五六日天])$"#, s), let c = m[2]?.first, let target = zhDays[c] {
             if m[1] != nil {
                 let mon = addDays(today, 7 - ((wd + 6) % 7)) // 下周一
@@ -762,8 +776,36 @@ enum NoteTodo {
     }
     private static let dateWords = ["今天", "明天", "后天", "周一", "周二", "周三", "周四", "周五", "周六", "周日", "下周一", "下周五", "下周", "下个月"]
 
-    /// 「@」后面输入的内容 → 补全列表（到期日、「计划…」「开始…」、优先级、重复）
-    static func suggestions(_ query: String, today: String) -> [Suggestion] {
+    /// 英文的「@」补全（标签就是要输入的词；解析两种语言都认）。和服务器 todo.ts 的 EXTRA_EN / DATE_WORDS_EN 一致
+    private static let extraEn: [(keys: [String], label: String, insert: String)] = [
+        (["high", "priority"], "high priority", "⏫"),
+        (["highest", "urgent"], "highest priority", "🔺"),
+        (["medium"], "medium priority", "🔼"),
+        (["low"], "low priority", "🔽"),
+        (["daily", "every", "repeat"], "every day", "🔁 every day"),
+        (["weekly", "every", "repeat"], "every week", "🔁 every week"),
+        (["weekday", "every", "repeat"], "every weekday", "🔁 every weekday"),
+        (["monthly", "every", "repeat"], "every month", "🔁 every month"),
+        (["yearly", "every", "repeat"], "every year", "🔁 every year"),
+    ]
+    private static let dateWordsEn = ["today", "tomorrow", "mon", "tue", "wed", "thu", "fri", "sat", "sun", "next mon", "next fri", "next week", "next month"]
+    private static let monthEn = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    private static let weekEn = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"]
+
+    /// 英文的短日期：「Sat, Dec 6」，不是今年的加年份「Sat, Dec 6, 2027」
+    static func shortDateEn(_ d: String, today: String? = nil) -> String {
+        let y = String(d.prefix(4))
+        let mo = Int(String(d.dropFirst(5).prefix(2))) ?? 1
+        let day = Int(String(d.dropFirst(8).prefix(2))) ?? 1
+        var out = "\(weekEn[weekday(d)]), \(monthEn[max(0, min(11, mo - 1))]) \(day)"
+        if let today, String(today.prefix(4)) != y { out += ", \(y)" }
+        return out
+    }
+
+    /// 「@」后面输入的内容 → 补全列表（到期日、「计划…」「开始…」、优先级、重复）。
+    /// lang = en 时给英文的词（today、next mon、scheduled tomorrow、high priority、every week…）
+    static func suggestions(_ query: String, today: String, lang: NoteLang = .zh) -> [Suggestion] {
+        if lang == .en { return suggestionsEn(query, today: today) }
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         var out: [Suggestion] = []
         func add(_ word: String, _ field: DateField, _ d: String) {
@@ -787,6 +829,37 @@ enum NoteTodo {
             for e in extra {
                 let ok = q.isEmpty ? ["高优先级", "每周重复"].contains(e.label) : e.keys.contains { $0.hasPrefix(q) }
                 if ok { out.append(Suggestion(label: displayWord(e.label), detail: e.insert, insert: e.insert)) }
+            }
+        }
+        return Array(out.prefix(12))
+    }
+
+    private static func suggestionsEn(_ query: String, today: String) -> [Suggestion] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased().replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        var out: [Suggestion] = []
+        func add(_ label: String, _ field: DateField, _ d: String) {
+            let insert = "\(fieldSign[field]!) \(d)"
+            if !out.contains(where: { $0.insert == insert }) {
+                out.append(Suggestion(label: label, detail: "\(fieldSign[field]!) \(shortDateEn(d, today: today))", insert: insert))
+            }
+        }
+        let prefix = ["scheduled", "start", "due"].first { q.hasPrefix($0) }
+        let field: DateField = prefix == "scheduled" ? .scheduled : prefix == "start" ? .start : .due
+        let word = prefix.map { String(q.dropFirst($0.count)).trimmingCharacters(in: .whitespaces) } ?? q
+        func label(_ w: String) -> String {
+            if let p = prefix, p != "due" { return "\(p) \(w)" }
+            return w
+        }
+        if !word.isEmpty, let exact = dateFromWord(word, today: today) { add(label(word), field, exact) }
+        for w in dateWordsEn {
+            if !word.isEmpty && !w.hasPrefix(word) { continue }
+            if word.isEmpty && !["today", "tomorrow", "next mon"].contains(w) { continue }
+            if let d = dateFromWord(w, today: today) { add(label(w), field, d) }
+        }
+        if prefix == nil {
+            for e in extraEn {
+                let ok = q.isEmpty ? ["high priority", "every week"].contains(e.label) : (e.keys.contains { $0.hasPrefix(q) } || e.label.hasPrefix(q))
+                if ok { out.append(Suggestion(label: e.label, detail: e.insert, insert: e.insert)) }
             }
         }
         return Array(out.prefix(12))

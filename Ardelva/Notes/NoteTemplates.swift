@@ -3,12 +3,14 @@ import Foundation
 // 模板和日记。和服务器 server/src/notes/template.ts 同一套规则，用例见 server/test/fixtures/note-template.json。
 // 变量：{{title}} {{date}} {{time}} {{date:格式}} {{time:格式}} {{yesterday}} {{tomorrow}}（也可带「:格式」）{{cursor}}
 // 格式：YYYY YY MM M DD D HH H mm ss dddd（星期六）ddd（周六）WW W（ISO 周数），[方括号] 里的原样输出
+// 英文：MMMM（December）MMM（Dec）EEEE（Saturday）EEE（Sat）。星期和月份名的语言由格式里写的记号决定、不跟账号语言走
 
 enum NoteTemplates {
-    static let defaultTemplateFolder = "模板"
-    static let defaultDailyFolder = "日记"
+    /// 中文的默认名（各语言的默认名见 NoteLang.name）
+    static let defaultTemplateFolder = NoteLang.zh.name(.templates)
+    static let defaultDailyFolder = NoteLang.zh.name(.daily)
     static let defaultDailyFormat = "YYYY-MM-DD"
-    static let defaultDailyTemplate = "日记"
+    static let defaultDailyTemplate = NoteLang.zh.name(.dailyTemplate)
 
     struct DateParts: Equatable { var year, month, day, hour, minute, second: Int }
 
@@ -17,6 +19,8 @@ enum NoteTemplates {
         var dailyFolder: String
         var dailyFormat: String
         var dailyTemplate: String
+        /// 笔记内容的语言（账号的 language）：新写进笔记的默认内容、默认文件夹名用它
+        var lang: NoteLang = .zh
     }
 
     static func settings(_ s: AppSettings) -> Settings {
@@ -24,11 +28,13 @@ enum NoteTemplates {
             let t = (v ?? "").trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
             return t.isEmpty ? d : t
         }
+        let lang = NoteLang(s)
         return Settings(
-            templateFolder: clean(s.notesTemplateFolder, defaultTemplateFolder),
-            dailyFolder: (s.notesDailyFolder ?? defaultDailyFolder).trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "/")),
+            templateFolder: clean(s.notesTemplateFolder, lang.name(.templates)),
+            dailyFolder: (s.notesDailyFolder ?? lang.name(.daily)).trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "/")),
             dailyFormat: clean(s.notesDailyFormat, defaultDailyFormat),
-            dailyTemplate: clean(s.notesDailyTemplate, defaultDailyTemplate))
+            dailyTemplate: clean(s.notesDailyTemplate, lang.name(.dailyTemplate)),
+            lang: lang)
     }
 
     static func now(_ date: Date = Date(), tz: TimeZone = .current) -> DateParts {
@@ -58,6 +64,8 @@ enum NoteTemplates {
 
     private static let weekLong = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"]
     private static let weekShort = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
+    static let weekLongEn = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"]
+    static let monthLongEn = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
 
     private static func weekday(_ d: DateParts) -> Int { utc.component(.weekday, from: date(d)) - 1 }
 
@@ -67,7 +75,7 @@ enum NoteTemplates {
         return c.component(.weekOfYear, from: date(d))
     }
 
-    private static let tokenRe = try! NSRegularExpression(pattern: #"\[([^\]]*)\]|YYYY|YY|MM|M|DD|D|dddd|ddd|HH|H|mm|ss|WW|W"#)
+    private static let tokenRe = try! NSRegularExpression(pattern: #"\[([^\]]*)\]|YYYY|YY|MMMM|MMM|MM|M|DD|D|dddd|ddd|EEEE|EEE|HH|H|mm|ss|WW|W"#)
 
     static func format(_ fmt: String, _ d: DateParts) -> String {
         let ns = fmt as NSString
@@ -79,6 +87,10 @@ enum NoteTemplates {
             last = m.range.upperBound
             if m.range(at: 1).location != NSNotFound { out += ns.substring(with: m.range(at: 1)); continue }
             switch ns.substring(with: m.range) {
+            case "MMMM": out += monthLongEn[max(0, min(11, d.month - 1))]
+            case "MMM": out += String(monthLongEn[max(0, min(11, d.month - 1))].prefix(3))
+            case "EEEE": out += weekLongEn[weekday(d)]
+            case "EEE": out += String(weekLongEn[weekday(d)].prefix(3))
             case "YYYY": out += pad(d.year, 4)
             case "YY": out += pad(d.year % 100)
             case "MM": out += pad(d.month)
@@ -101,8 +113,10 @@ enum NoteTemplates {
 
     private static let varRe = try! NSRegularExpression(pattern: #"\{\{\s*(title|date|time|yesterday|tomorrow|cursor)\s*(?:([+-])\s*(\d+))?\s*(?::([^}]*))?\}\}"#)
 
-    /// 模板里定义页面类型用的属性（和 server/src/notes/pagetypes.ts 的 TYPE_DEF_KEYS 一致）
-    static let typeDefKeys: Set<String> = ["大类", "助理", "快捷指令", "输出", "文件夹"]
+    /// 模板里定义页面类型用的属性，中文键 → 英文键（和 server/src/notes/pagetypes.ts 的 TYPE_DEF_KEY_NAMES 一致）
+    static let typeDefKeyNames: [String: String] = ["大类": "category", "助理": "assistant", "快捷指令": "actions", "输出": "output", "文件夹": "folder"]
+    /// 中英文键都算（英文的不分大小写，比较时转小写）
+    static let typeDefKeys: Set<String> = Set(typeDefKeyNames.keys).union(typeDefKeyNames.values)
     private static let keyRe = try! NSRegularExpression(pattern: #"^([^\s:#][^:]*?)\s*:"#)
 
     /// 模板原文去掉定义类型用的属性（连同它们下面缩进的列表项）
@@ -114,7 +128,7 @@ enum NoteTemplates {
         for l in lines {
             let ns = l as NSString
             if let m = keyRe.firstMatch(in: l, range: NSRange(location: 0, length: ns.length)) {
-                skipping = typeDefKeys.contains(ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces))
+                skipping = typeDefKeys.contains(ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces).lowercased())
             } else if !(l.first?.isWhitespace ?? false) {
                 skipping = false
             }
@@ -210,7 +224,10 @@ enum NoteTemplates {
 
     static func templatePath(_ s: Settings, _ name: String) -> String { "\(s.templateFolder)/\(name).md" }
 
-    /// 默认模板：每种页面类型一个（和服务器 DEFAULT_TEMPLATES 一致）
+    /// 某种语言的默认模板
+    static func defaultSet(_ lang: NoteLang) -> [(name: String, content: String)] { lang == .en ? defaultsEn : defaults }
+
+    /// 默认模板：每种页面类型一个（和服务器 DEFAULT_TEMPLATES 一致）。英文账号用 defaultsEn
     static let defaults: [(name: String, content: String)] = [
         ("日记", """
         ---
@@ -476,6 +493,279 @@ enum NoteTemplates {
 
         ```pages
         type: 博客
+        sort: date desc
+        view: cards
+        ```
+
+        """),
+    ]
+
+    /// 英文账号的默认模板（和服务器 DEFAULT_TEMPLATES_EN 一致；属性名、类型名、小节标题用英文，读的时候两种语言都认）
+    static let defaultsEn: [(name: String, content: String)] = [
+        ("Journal", """
+        ---
+        type: Journal
+        date: {{date}}
+        tags: [journal]
+        ---
+
+        # {{date:EEEE, MMMM D, YYYY}}
+
+        ← [[{{yesterday}}]] · [[{{tomorrow}}]] →
+
+        ## Schedule
+
+        ```calendar
+        {{date}}
+        ```
+
+        ## Top priorities
+
+        - [ ] {{cursor}}
+
+        ## Due and planned
+
+        ```tasks
+        not done
+        due on or before {{date}}
+        ```
+
+        ## Jottings
+
+        ## Quick chat
+
+        ## Tomorrow
+
+        """),
+        ("Meeting", """
+        ---
+        type: Meeting
+        date: {{date}}
+        attendees: []
+        tags: [meeting]
+        ---
+
+        # {{title}}
+
+        ## Agenda
+
+        - {{cursor}}
+
+        ## Discussion
+
+        ## Decisions
+
+        ## Action items
+
+        - [ ]
+
+        """),
+        ("Person", """
+        ---
+        type: Person
+        organization:
+        role:
+        phone:
+        email:
+        tags: [person]
+        ---
+
+        # {{title}}
+
+        ## About
+
+        {{cursor}}
+
+        ## Interactions
+
+        > Meetings, emails, journal entries and other pages that mention this person are listed below automatically (just write [[{{title}}]] in those pages).
+
+        ```pages
+        links: this
+        sort: date desc
+        view: timeline
+        limit: 30
+        ```
+
+        """),
+        ("Organization", """
+        ---
+        type: Organization
+        relationship: Customer
+        industry:
+        website:
+        tags: [organization]
+        ---
+
+        # {{title}}
+
+        > Relationship: Customer / Supplier / Partner / Competitor (more than one is fine).
+
+        ## About
+
+        {{cursor}}
+
+        ## Contacts
+
+        ```pages
+        type: Person
+        where: organization contains {{title}}
+        view: list
+        ```
+
+        ## Open issues
+
+        - [ ]
+
+        ```tasks
+        not done
+        description includes {{title}}
+        ```
+
+        ## Interactions
+
+        ```pages
+        links: this
+        sort: date desc
+        view: timeline
+        limit: 30
+        ```
+
+        """),
+        ("Project", """
+        ---
+        type: Project
+        status: Active
+        start: {{date}}
+        due:
+        tags: [project]
+        ---
+
+        # {{title}}
+
+        ## Goals
+
+        {{cursor}}
+
+        ## Tasks
+
+        - [ ]
+
+        > Tasks elsewhere that mention this project (write them as - [ ] something [[{{title}}]]):
+
+        ```tasks
+        not done
+        description includes {{title}}
+        ```
+
+        ## Risks
+
+        ## Progress log
+
+        - {{date}}:
+
+        ## Related pages
+
+        ```pages
+        links: this
+        sort: date desc
+        view: timeline
+        limit: 30
+        ```
+
+        """),
+        ("Doc", """
+        ---
+        type: Doc
+        status: Draft
+        audience:
+        source:
+        tags: [doc]
+        ---
+
+        # {{title}}
+
+        ## Background
+
+        {{cursor}}
+
+        ## Content
+
+        ## Conclusion
+
+        """),
+        ("Blog", """
+        ---
+        type: Blog
+        date: {{date}}
+        source:
+        tags: [blog]
+        ---
+
+        # {{title}}
+
+        {{cursor}}
+
+        """),
+        ("Review", """
+        ---
+        type: Review
+        from: {{date-6}}
+        to: {{date}}
+        tags: [review]
+        ---
+
+        # Review: {{date-6:MMM D}} – {{date:MMM D}}
+
+        > Change "from" and "to" above to review any period (a week, a month, a project phase). Open the assistant on the right and click "Draft a review of this period".
+
+        ## What got done
+
+        {{cursor}}
+
+        ## What I learned
+
+        ## Problems
+
+        ## Next steps
+
+        - [ ]
+
+        ---
+
+        ## Records from this period
+
+        ```pages
+        type: Journal, Meeting, Email
+        from: this.from
+        to: this.to
+        sort: date asc
+        view: timeline
+        ```
+
+        ## Pages written or updated in this period
+
+        ```pages
+        type: Doc, Blog, Project, Person, Organization
+        from: this.from
+        to: this.to
+        view: table
+        fields: type, status
+        ```
+
+        """),
+        ("View", """
+        ---
+        type: View
+        tags: [view]
+        ---
+
+        # {{title}}
+
+        > This page is generated by the query block below. To change the conditions, edit the query block directly (one condition per line, e.g. type: Blog / folder: Clients / where: status = Draft / days: 30 / view: cards).
+
+        ```pages
+        type: Blog
         sort: date desc
         view: cards
         ```

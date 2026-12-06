@@ -6,6 +6,7 @@ import AVFoundation
 /// 语言：属于账号（云端模式下各设备同步）；iOS 的界面语言要重新打开 App 才生效
 private struct LanguageSection: View {
     @Environment(AppStore.self) private var store
+    @Environment(NotesStore.self) private var notes
     @State private var restart = false
 
     var body: some View {
@@ -13,7 +14,11 @@ private struct LanguageSection: View {
             Picker("语言", selection: Binding(
                 get: { AppLanguage(rawValue: store.settings.language ?? "") ?? AppLanguage.current },
                 set: { l in
+                    let old = NoteLang(store.settings)
                     store.settings.language = l.rawValue
+                    // 还没设置过的笔记文件夹：旧语言的默认文件夹已经存在就固定成它（见 NoteLang.pinFolderSettings）
+                    NoteLang.pinFolderSettings(&store.settings, from: old, exists: { notes.existsUnder($0) })
+                    notes.lang = NoteLang(store.settings)
                     store.save()
                     restart = AppLanguage.apply(l.rawValue)
                 })) {

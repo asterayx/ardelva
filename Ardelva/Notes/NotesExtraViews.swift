@@ -302,6 +302,7 @@ struct FlowChips: View {
 
 struct NoteSettingsSheet: View {
     @Environment(AppStore.self) private var store
+    @Environment(NotesStore.self) private var notes
     @Environment(\.dismiss) private var dismiss
     @State private var templateFolder = ""
     @State private var dailyFolder = ""
@@ -315,17 +316,17 @@ struct NoteSettingsSheet: View {
         NavigationStack {
             Form {
                 Section("模板") {
-                    LabeledContent("模板文件夹") { TextField(NoteTemplates.defaultTemplateFolder, text: $templateFolder).multilineTextAlignment(.trailing) }
+                    LabeledContent("模板文件夹") { TextField(lang.name(.templates), text: $templateFolder).multilineTextAlignment(.trailing) }
                 }
                 Section {
                     LabeledContent("文件夹") { TextField("留空放在最外层", text: $dailyFolder).multilineTextAlignment(.trailing) }
                     LabeledContent("文件名格式") { TextField(NoteTemplates.defaultDailyFormat, text: $dailyFormat).multilineTextAlignment(.trailing) }
-                    LabeledContent("模板") { TextField(NoteTemplates.defaultDailyTemplate, text: $dailyTemplate).multilineTextAlignment(.trailing) }
+                    LabeledContent("模板") { TextField(lang.name(.dailyTemplate), text: $dailyTemplate).multilineTextAlignment(.trailing) }
                 } header: { Text("日记") } footer: {
                     Text("今天的日记：\(NoteTemplates.dailyPath(current, NoteTemplates.now()))\n格式里可以用 YYYY（年）MM / M（月）DD / D（日）dddd（星期六）ddd（周六）WW（周数），方括号里的原样保留；用斜杠可以按年、月分文件夹。")
                 }
                 Section {
-                    LabeledContent("文件夹") { TextField(MeetingAPI.defaultFolder, text: $meetingFolder).multilineTextAlignment(.trailing) }
+                    LabeledContent("文件夹") { TextField(lang.name(.meetings), text: $meetingFolder).multilineTextAlignment(.trailing) }
                     Picker("录音保留", selection: $retention) {
                         Text("转写完就删").tag(0)
                         Text("7 天").tag(7)
@@ -333,7 +334,7 @@ struct NoteSettingsSheet: View {
                         Text("永久").tag(-1)
                     }
                 } header: { Text("会议笔记") } footer: {
-                    Text("转写稿放在「\(meetingFolder.isEmpty ? MeetingAPI.defaultFolder : meetingFolder)/转写」里。录音只用来转写，保留期过后服务器自动删除；转写稿和笔记不受影响。")
+                    Text("转写稿放在「\(transcriptsPath)」里。录音只用来转写，保留期过后服务器自动删除；转写稿和笔记不受影响。")
                 }
                 Section {
                     Picker("保留", selection: $trashDays) {
@@ -357,7 +358,7 @@ struct NoteSettingsSheet: View {
             .onAppear {
                 let s = store.settings
                 templateFolder = s.notesTemplateFolder ?? ""
-                dailyFolder = s.notesDailyFolder ?? NoteTemplates.defaultDailyFolder
+                dailyFolder = s.notesDailyFolder ?? lang.name(.daily)
                 dailyFormat = s.notesDailyFormat ?? ""
                 dailyTemplate = s.notesDailyTemplate ?? ""
                 meetingFolder = s.notesMeetingFolder ?? ""
@@ -365,6 +366,16 @@ struct NoteSettingsSheet: View {
                 trashDays = s.notesTrashDays ?? 30
             }
         }
+    }
+
+    /// 笔记内容的语言（默认文件夹名用它）
+    private var lang: NoteLang { NoteLang(store.settings) }
+
+    /// 会议转写稿放在哪（会议文件夹下的「转写」，英文账号是 Transcripts，已有「转写」时接着用它）
+    private var transcriptsPath: String {
+        let mf = meetingFolder.trimmingCharacters(in: CharacterSet(charactersIn: " /"))
+        let folder = mf.isEmpty ? lang.name(.meetings) : mf
+        return "\(folder)/\(notes.folder(.transcripts, parent: folder))"
     }
 
     private var current: NoteTemplates.Settings {

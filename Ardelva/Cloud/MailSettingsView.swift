@@ -83,6 +83,7 @@ private struct MailAddItem: Identifiable {
 
 struct MailSettingsView: View {
     @Environment(CloudSession.self) private var cloud
+    @Environment(NotesStore.self) private var notes
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @State private var setup: MailSetup?
@@ -184,9 +185,14 @@ struct MailSettingsView: View {
         } header: {
             Text("账户").appFont(.footnote)
         } footer: {
-            Text("每 10 分钟检查一次收件箱（只读，不会改动邮件）。报价要求、项目需求、该回复的外部邮件、账单、安全事件等会变成「\(s.prefs.folder)/邮件待办」里的待办，每条附摘要、建议回复和原邮件链接；回复了对方的会自动勾掉。左滑断开。")
+            Text("每 10 分钟检查一次收件箱（只读，不会改动邮件）。报价要求、项目需求、该回复的外部邮件、账单、安全事件等会变成「\(todoPath(s.prefs.folder))」里的待办，每条附摘要、建议回复和原邮件链接；回复了对方的会自动勾掉。左滑断开。")
                 .appFont(.footnote)
         }
+    }
+
+    /// 邮件待办那篇笔记（英文账号是「Mail tasks」，文件夹里已经有「邮件待办」时接着用它；规则见 NoteLang.localName）
+    private func todoPath(_ folder: String) -> String {
+        "\(folder)/" + notes.lang.localName(.mailTodo, exists: { notes.existsUnder($0 + ".md") }, parent: folder)
     }
 
     private func checkSection(_ s: MailSetup) -> some View {

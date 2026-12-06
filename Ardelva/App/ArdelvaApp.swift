@@ -27,6 +27,7 @@ struct ArdelvaApp: App {
         c.tts = t
         let n = NotesStore()
         n.cloud = c
+        n.lang = NoteLang(s.settings)
         c.notes = n
         _notes = State(initialValue: n)
         CloudPush.shared.attach(store: s, cloud: c, notes: n)
@@ -96,7 +97,10 @@ struct ContentView: View {
         .onChange(of: runner.busyConversationIDs, initial: true) { watch.update(runner.busyConversationIDs, store: store) }
         .environment(watch)
         // 界面语言属于账号：别的设备改了时，下次打开 App 用新的语言
-        .onChange(of: store.settings.language, initial: true) { AppLanguage.apply(store.settings.language) }
+        .onChange(of: store.settings.language, initial: true) {
+            AppLanguage.apply(store.settings.language)
+            notes.lang = NoteLang(store.settings)
+        }
         // 全局默认字体：Noto Sans（中文 Noto Sans SC），跟随动态字体
         .appFont(.body)
         .onChange(of: scenePhase, initial: true) {
