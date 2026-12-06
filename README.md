@@ -155,6 +155,14 @@ open Ardelva.xcodeproj
 2. 如果修改了 Bundle ID 前缀，把 `project.yml` 里的 `group.com.ardelva.app` 和 `Ardelva/Shared/AppGroup.swift` 里的 `AppGroup.id` 改成同一个新的 App Group，然后重新 `xcodegen generate`。
 3. App Group 配不上时主 App 仍能用（退回自己的 Documents 目录），但扩展会提示「还没有可用的模型服务」。
 
+**上传 TestFlight**：`.github/workflows/testflight.yml` 在 GitHub 上归档 iOS App 并直接上传到 TestFlight（手动运行，或推送 `ios-v*` 标签）。签名用 App Store Connect API 密钥做自动签名，不用导出证书；构建号每次自动加一。第一次用之前：
+
+1. App Store Connect 里新建 App（Bundle ID `com.ardelva.app`），并在 developer.apple.com 确认 App Group `group.com.ardelva.app` 已建好（自动签名一般会自己建，建不了就手动建）。
+2. App Store Connect → 用户和访问 → 集成 → App Store Connect API 新建密钥，角色选「管理」，下载 `.p8`。
+3. 仓库 Settings → Secrets and variables → Actions 加四个密钥：`APPLE_TEAM_ID`、`ASC_KEY_ID`、`ASC_ISSUER_ID`、`ASC_KEY_P8`（`.p8` 文件全文）。
+
+上传后 App Store Connect 处理 10–30 分钟，内部测试员就能在 TestFlight 里装；外部测试员的第一版要过一次 Beta 审核。Mac 录音助手不走 TestFlight（没用 App Sandbox，Mac App Store 和 TestFlight 都要求沙盒），用 Developer ID 签名、公证后直接分发。
+
 旧版本的数据（state.json、附件、钥匙串里的密钥）会在第一次启动新版本时自动搬到共享容器。
 
 ## 使用

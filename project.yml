@@ -91,6 +91,8 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         # 生成的文件出现在「文件」App > 我的 iPhone > Ardelva
+        # 只用 HTTPS 等系统加密，上传 TestFlight 时不用每次回答出口合规问题
+        ITSAppUsesNonExemptEncryption: false
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         CFBundleURLTypes:
