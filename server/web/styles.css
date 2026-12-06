@@ -518,6 +518,8 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 /* 笔记页至少占满一屏：正文撑开，反向链接按钮沉到最底下，不占正文的位置 */
 .notes-page { max-width: 760px; margin: 0 auto; padding: 18px 28px 10px; min-height: 100%; box-sizing: border-box; display: flex; flex-direction: column; }
 .notes-page > .note-editor { flex: 1 0 auto; }
+.notes-crumb { display: block; overflow-x: auto; scrollbar-width: none; }
+.notes-crumb::-webkit-scrollbar { display: none; }
 .notes-crumb span { color: var(--ink-3); }
 .notes-error { margin: 10px 16px 0; padding: 8px 12px; border-radius: 9px; background: var(--danger-soft); color: var(--danger); font-size: 13px; display: flex; align-items: center; gap: 8px; justify-content: space-between; }
 .notes-mobile-back { display: none; }
@@ -1103,6 +1105,7 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .child-pages .btn { margin-top: 6px; }
 .crumb-link { all: unset; cursor: pointer; color: var(--ink-3); }
 .crumb-link:hover { color: var(--accent); text-decoration: underline; }
+.tree-row.flash { background: var(--accent-soft); transition: background .3s; }
 .newpage { display: flex; flex-direction: column; gap: 10px; }
 .newpage label { display: flex; flex-direction: column; gap: 4px; font-size: 12.5px; color: var(--ink-2); }
 .newpage-warn { margin: 0; font-size: 12.5px; color: var(--warn); }

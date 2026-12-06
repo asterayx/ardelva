@@ -517,7 +517,10 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       <TopBar menu={menu} title={note ? <span className="notes-crumb" title={note.path}>{parents.length ? parents.map((p) => {
         const n = notes.find((x) => x.path === p);
         return <span key={p}><button className="crumb-link" onClick={() => n && open(n)}>{baseName(p)}</button> › </span>;
-      }) : parentDir(note.path) && <span>{parentDir(note.path)} / </span>}{baseName(note.path)}</span> : "笔记"} bordered>
+      }) : parentDir(note.path) && parentDir(note.path)!.split("/").map((seg, i, all) => {
+        const dir = all.slice(0, i + 1).join("/");
+        return <span key={dir}><button className="crumb-link" title={`在文件树里打开「${dir}」`} onClick={() => { revealFolder(dir); if (matchMedia("(max-width: 820px)").matches) navigate("/notes"); }}>{seg}</button> / </span>;
+      })}{baseName(note.path)}</span> : "笔记"} bordered>
         {note && <SaveBadge state={saveState} />}
         {note?.kind === "md" && <button className="icon-btn" title="大纲" aria-label="大纲" onClick={toggleOutline}><ListTree size={16} /></button>}
         {note?.kind === "file" && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title="问助理（⌘L）" aria-label="问助理" aria-pressed={agentOpen} onClick={toggleAgent}><Sparkles size={16} /></button>}
@@ -624,8 +627,25 @@ function onDropTo(e: DragEvent, dir: string, notes: NoteMeta[], move: (from: Not
   move(n && n.kind !== "dir" ? n : raw.startsWith("dir:") ? raw.slice(4) : (n?.path ?? raw), dir);
 }
 
+const OPEN_EVENT = "ardelva:notes-open-dirs";
+let revealTarget: string | null = null;
+/// 面包屑里点文件夹：展开它和上面各层，滚到它那里并闪一下（手机上由调用方切回文件树）
+function revealFolder(dir: string) {
+  const n = new Set(JSON.parse(localStorage.getItem(OPEN_KEY) ?? "[]") as string[]);
+  const parts = dir.split("/");
+  parts.forEach((_, i) => n.add(parts.slice(0, i + 1).join("/").toLowerCase()));
+  localStorage.setItem(OPEN_KEY, JSON.stringify([...n]));
+  revealTarget = dir.toLowerCase();
+  window.dispatchEvent(new Event(OPEN_EVENT));
+}
+
 function useOpenDirs(): [Set<string>, (p: string) => void] {
   const [s, set] = useState<Set<string>>(() => new Set(JSON.parse(localStorage.getItem(OPEN_KEY) ?? "[]") as string[]));
+  useEffect(() => {
+    const reload = () => set(new Set(JSON.parse(localStorage.getItem(OPEN_KEY) ?? "[]") as string[]));
+    window.addEventListener(OPEN_EVENT, reload);
+    return () => window.removeEventListener(OPEN_EVENT, reload);
+  }, []);
   return [s, (p) => {
     const n = new Set(s);
     if (n.has(p)) n.delete(p); else n.add(p);
@@ -655,10 +675,21 @@ function TreeRow(p: Parameters<typeof TreeView>[0] & { openDirs: Set<string>; to
   const [menu, setMenu] = useState(false);
   const isOpen = !!p.filter || p.openDirs.has(node.path.toLowerCase());
   const pad = { paddingLeft: 8 + depth * 14 };
+  const rowRef = useRef<HTMLDivElement>(null);
+  const reveal = node.dir && revealTarget === node.path.toLowerCase();
+  useEffect(() => {
+    const el = rowRef.current;
+    if (!reveal || !el) return;
+    revealTarget = null;
+    el.scrollIntoView({ block: "center" });
+    el.classList.add("flash");
+    const t = setTimeout(() => el.classList.remove("flash"), 1600);
+    return () => clearTimeout(t);
+  });
   if (node.dir) {
     return (
       <div>
-        <div className={`tree-row dir ${over ? "drop" : ""}`} style={pad} draggable
+        <div ref={rowRef} className={`tree-row dir ${over ? "drop" : ""}`} style={pad} draggable
           onDragStart={(e) => e.dataTransfer.setData("application/x-note", `dir:${node.path}`)}
           onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
           onDrop={(e) => { setOver(false); onDropTo(e, node.path, p.notes, p.onMove); }}
