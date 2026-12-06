@@ -9,6 +9,8 @@ enum WebExtractClient {
     }
 
     static func extract(_ url: URL, cfg: ServiceConfig?, key: String) async throws -> Page {
+        // 网上的 PDF 一律在本机解析（和附件同一套流程），不交给第三方服务
+        if url.pathExtension.lowercased() == "pdf" { return try await local(url) }
         guard let cfg else { return try await local(url) }
         switch cfg.kind {
         case .jinaReader: return try await jina(url, cfg: cfg, key: key)
@@ -16,6 +18,37 @@ enum WebExtractClient {
         case .tavilyExtract: return try await tavily(url, cfg: cfg, key: key)
         default: return try await local(url)
         }
+    }
+
+    // MARK: 分段读取（和服务器 tools/web.ts 的 pageSlice 一致）
+
+    /// 一次最多返回多少字（工具结果总上限 20000 字，留出标题行的位置）
+    static let pageChunk = 18_000
+
+    /// 读过的网页 / PDF 留 30 分钟，往后翻页时不用重新下载和解析
+    @MainActor private static var cache: [String: (page: Page, at: Date)] = [:]
+
+    @MainActor
+    static func cached(_ key: String, load: () async throws -> Page) async throws -> Page {
+        let now = Date()
+        cache = cache.filter { now.timeIntervalSince($0.value.at) < 30 * 60 }
+        if let hit = cache[key] { return hit.page }
+        let page = try await load()
+        if cache.count >= 12, let oldest = cache.min(by: { $0.value.at < $1.value.at })?.key { cache[oldest] = nil }
+        cache[key] = (page, now)
+        return page
+    }
+
+    /// 从 offset 开始取一段，尽量在换行处断开；没读完时结尾给出下一段的 offset
+    static func slice(_ content: String, offset: Int, limit: Int) -> String {
+        let chars = Array(content)
+        let total = chars.count
+        let start = min(max(0, offset), total)
+        var end = min(total, start + limit)
+        if end < total, let nl = chars[start..<end].lastIndex(of: "\n"), nl > start + limit * 6 / 10 { end = nl + 1 }
+        let head = start > 0 || end < total ? "（全文 \(total) 字，这一段是第 \(start)–\(end) 字）\n" : ""
+        let tail = end < total ? "\n…[后面还有 \(total - end) 字没读，需要时用 offset=\(end) 继续读]" : start > 0 ? "\n[已读到结尾]" : ""
+        return head + "\n" + String(chars[start..<end]) + tail
     }
 
     static func local(_ url: URL) async throws -> Page {
@@ -29,7 +62,7 @@ enum WebExtractClient {
         let code = http?.statusCode ?? 0
         guard (200..<400).contains(code) else { throw ToolError.message("网页返回 HTTP \(code)") }
         let ctype = http?.value(forHTTPHeaderField: "Content-Type") ?? ""
-        if ctype.contains("pdf") || url.pathExtension.lowercased() == "pdf" {
+        if ctype.contains("pdf") || url.pathExtension.lowercased() == "pdf" || data.starts(with: [0x25, 0x50, 0x44, 0x46]) {
             // 网上的 PDF：走附件同样的解析流程
             let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).pdf")
             try data.write(to: tmp)

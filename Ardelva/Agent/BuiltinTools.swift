@@ -93,14 +93,15 @@ enum BuiltinTools {
         let names = store.servicesOf(.extract).map(\.name)
         var props: [String: [String: Any]] = [
             "url": Schema.string("完整的 http(s) 地址"),
-            "max_chars": Schema.number("最多返回多少字，默认 20000"),
+            "offset": Schema.number("从全文的第几个字开始读，默认 0。内容较长时结果末尾会给出下一段的 offset"),
+            "max_chars": Schema.number("这一段最多返回多少字，默认也是上限 \(WebExtractClient.pageChunk)"),
         ]
         if names.count > 1 {
             props["engine"] = Schema.enumString(names, "使用哪个提取服务，默认用当前选中的；某个服务失败时可以换一个再试")
         }
         return FunctionTool(
             name: "fetch_webpage",
-            description: "读取网页（或网上的 PDF）的正文，返回 Markdown/纯文本。适合阅读文章、文档、搜索结果链接。",
+            description: "读取网页或网上 PDF 的正文，返回 Markdown/纯文本（PDF 按页标出页码）。内容长时分段返回：要读完整原文，按结果末尾给出的 offset 接着读，不要只凭开头下结论。",
             schema: Schema.object(props, required: ["url"]),
             handler: { args in
                 guard let s = args.string("url"), let url = URL(string: s), url.scheme?.hasPrefix("http") == true else {
@@ -111,11 +112,13 @@ enum BuiltinTools {
                     store.servicesOf(.extract).first { $0.name == engine } ?? store.activeService(.extract)
                 }
                 let key = cfg.flatMap { Keychain.get($0.keychainKey) } ?? ""
-                let page = try await WebExtractClient.extract(url, cfg: cfg, key: key)
-                let limit = Int(args.number("max_chars") ?? 20000)
+                let page = try await WebExtractClient.cached("\(cfg?.id.uuidString ?? "local")|\(url.absoluteString)") {
+                    try await WebExtractClient.extract(url, cfg: cfg, key: key)
+                }
+                let limit = max(1000, min(Int(args.number("max_chars") ?? Double(WebExtractClient.pageChunk)), WebExtractClient.pageChunk))
                 var out = "来源：\(url.absoluteString)（\(page.source)）\n"
                 if let t = page.title { out += "标题：\(t)\n" }
-                return out + "\n" + TextUtil.truncate(page.content, max: max(1000, min(limit, 100_000)))
+                return out + WebExtractClient.slice(page.content, offset: Int(args.number("offset") ?? 0), limit: limit)
             })
     }
 
