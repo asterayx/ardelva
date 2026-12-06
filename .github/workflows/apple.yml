@@ -1,0 +1,58 @@
+# iOS App（含分享、翻译扩展）和 Mac 录音助手：PR 和推送时在 macOS 上用 XcodeGen 生成工程、编译（不签名、不跑测试）。
+# 只为尽早发现 Swift 编译错误；真机运行、签名和上架仍在本地 Xcode 里做。
+name: apple
+
+on:
+  push:
+    branches: [master]
+    paths: ["Ardelva/**", "Extensions/**", "Mac/**", "project.yml", ".github/workflows/apple.yml"]
+  pull_request:
+    paths: ["Ardelva/**", "Extensions/**", "Mac/**", "project.yml", ".github/workflows/apple.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: apple-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: macos-26
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: iOS（Ardelva + 扩展）
+            scheme: Ardelva
+            destination: generic/platform=iOS Simulator
+          - name: Mac 录音助手
+            scheme: ArdelvaRecorder
+            destination: generic/platform=macOS
+    steps:
+      - uses: actions/checkout@v5
+      # swift-markdown 的包清单要求 Swift 6.2（Xcode 26）
+      - uses: maxim-lobanov/setup-xcode@v1
+        with:
+          xcode-version: latest-stable
+      - name: XcodeGen
+        run: |
+          brew install xcodegen
+          xcodegen generate
+      - uses: actions/cache@v4
+        with:
+          path: .spm
+          key: spm-${{ runner.os }}-${{ hashFiles('project.yml') }}
+          restore-keys: spm-${{ runner.os }}-
+      - name: 编译
+        run: |
+          set -o pipefail
+          xcodebuild build \
+            -project Ardelva.xcodeproj -scheme "${{ matrix.scheme }}" -destination "${{ matrix.destination }}" \
+            -clonedSourcePackagesDirPath .spm -skipPackagePluginValidation -skipMacroValidation \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            2>&1 | tee build.log | grep -E "error:|warning: .*(deprecated|unused)|BUILD (SUCCEEDED|FAILED)" || true
+          grep -q "BUILD SUCCEEDED" build.log
+      - name: 编译错误
+        if: failure()
+        run: grep -E "error:" build.log | sort -u | head -100

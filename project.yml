@@ -41,6 +41,8 @@ targets:
   Ardelva:
     type: application
     platform: iOS
+    # 共享 scheme（CI 用 xcodebuild -scheme 编译）
+    scheme: {}
     sources:
       - path: Ardelva
         excludes:
@@ -181,6 +183,7 @@ targets:
     type: application
     platform: macOS
     deploymentTarget: "14.4"
+    scheme: {}
     sources:
       - Mac
     entitlements:
