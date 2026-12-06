@@ -325,6 +325,7 @@ struct NoteDetailView: View {
     @State private var reading = false
     @State private var showBacklinks = false
     @State private var renaming: String?
+    @State private var confirmReset = false
     @State private var errorText: String?
     @State private var saveTask: Task<Void, Never>?
     @State private var lastSaved = ""
@@ -494,6 +495,9 @@ struct NoteDetailView: View {
                     if notes.cloudAPI != nil {
                         Button("历史版本", systemImage: "clock.arrow.circlepath") { save(); showHistory = true }
                     }
+                    if defaultTemplate != nil {
+                        Button("恢复成默认模板", systemImage: "arrow.counterclockwise") { save(); confirmReset = true }
+                    }
                     Button("重命名", systemImage: "pencil") { renaming = NotePaths.baseName(path) }
                     Menu("移动到", systemImage: "folder") {
                         Button("笔记（最外层）") { moveTo("") }
@@ -595,6 +599,14 @@ struct NoteDetailView: View {
             BacklinksSheet(path: path) { p in showBacklinks = false; nav.append(.note(p)) }
                 .presentationDetents([.medium, .large])
         }
+        .confirmationDialog("把「\(defaultTemplate?.name ?? "")」模板恢复成默认？", isPresented: $confirmReset, titleVisibility: .visible) {
+            Button("恢复默认") {
+                guard let t = defaultTemplate else { return }
+                reading = false
+                jump = NoteJump(target: .apply(t.content), n: (jump?.n ?? 0) + 1)
+            }
+            Button("取消", role: .cancel) {}
+        } message: { Text("你对这个模板的修改会被替换成默认内容；之后可以在历史版本里找回。") }
         .alert("重命名", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("名字", text: Binding(get: { renaming ?? "" }, set: { renaming = $0 }))
             Button("取消", role: .cancel) { renaming = nil }
@@ -656,6 +668,12 @@ struct NoteDetailView: View {
             guard !Task.isCancelled else { return }
             save()
         }
+    }
+
+    /// 这篇是某个默认模板（模板文件夹里同名的那篇）时，它的默认内容
+    private var defaultTemplate: (name: String, content: String)? {
+        let s = NoteTemplates.settings(store.settings)
+        return NoteTemplates.defaults.first { NotePaths.key(NoteTemplates.templatePath(s, $0.name)) == NotePaths.key(path) }
     }
 
     private func save() {
