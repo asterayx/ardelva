@@ -54,7 +54,7 @@ enum MarkdownParser {
         let key = text as NSString
         if let hit = cache.object(forKey: key) { return hit.blocks }
         let doc = Document(parsing: preprocessMath(text))
-        let blocks = doc.blockChildren.compactMap { convertBlock($0) }
+        let blocks = Array(doc.blockChildren).compactMap { convertBlock($0) }
         cache.setObject(BlocksBox(blocks), forKey: key, cost: text.utf8.count)
         return blocks
     }
@@ -76,11 +76,11 @@ enum MarkdownParser {
             if lang == "math" || (lang == "latex" && looksLikeFormula(code)) { return .math(code) }
             return .code(language: (lang?.isEmpty ?? true) ? nil : lang, code: code)
         case let q as BlockQuote:
-            return .quote(q.blockChildren.compactMap { convertBlock($0) })
+            return .quote(Array(q.blockChildren).compactMap { convertBlock($0) })
         case let l as UnorderedList:
-            return .list(ordered: false, start: 1, items: l.listItems.map { convertItem($0) })
+            return .list(ordered: false, start: 1, items: Array(l.listItems).map { convertItem($0) })
         case let l as OrderedList:
-            return .list(ordered: true, start: Int(l.startIndex), items: l.listItems.map { convertItem($0) })
+            return .list(ordered: true, start: Int(l.startIndex), items: Array(l.listItems).map { convertItem($0) })
         case let t as Markdown.Table:
             let aligns: [MDAlignment] = t.columnAlignments.map { (a: Markdown.Table.ColumnAlignment?) -> MDAlignment in
                 switch a {
@@ -89,8 +89,8 @@ enum MarkdownParser {
                 default: return .leading
                 }
             }
-            let head = t.head.cells.map { convertInlines($0.children) }
-            let rows = t.body.rows.map { row in row.cells.map { convertInlines($0.children) } }
+            let head: [[MDInline]] = Array(t.head.cells).map { convertInlines($0.children) }
+            let rows: [[[MDInline]]] = Array(t.body.rows).map { row in Array(row.cells).map { convertInlines($0.children) } }
             let n = max(aligns.count, head.count, rows.map(\.count).max() ?? 0)
             func pad<T>(_ a: [T], _ filler: T) -> [T] { a.count >= n ? a : a + Array(repeating: filler, count: n - a.count) }
             return .table(alignments: pad(aligns, .leading), head: pad(head, []), rows: rows.map { pad($0, []) })
@@ -113,7 +113,7 @@ enum MarkdownParser {
         case .unchecked?: checkbox = false
         case nil: checkbox = nil
         }
-        return MDListItem(checkbox: checkbox, blocks: item.blockChildren.compactMap { convertBlock($0) })
+        return MDListItem(checkbox: checkbox, blocks: Array(item.blockChildren).compactMap { convertBlock($0) })
     }
 
     private static func convertInlines(_ children: MarkupChildren) -> [MDInline] {

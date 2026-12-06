@@ -71,7 +71,7 @@ final class LocationService: NSObject, CLLocationManagerDelegate {
         return format(p)
     }
 
-    static func format(_ p: CLPlacemark) -> String {
+    nonisolated static func format(_ p: CLPlacemark) -> String {
         var parts: [String] = []
         for s in [p.country, p.administrativeArea, p.locality, p.subLocality, p.thoroughfare, p.subThoroughfare, p.name] {
             if let s, !s.isEmpty, !parts.contains(s) { parts.append(s) }
