@@ -136,6 +136,20 @@ export const NotesAPI = {
   },
   /// 一条回答那一轮生成的文件复制进「附件」，返回文件名
   chatFiles: async (convId: string, messageId: string) => (await api<{ names: string[] }>("POST", "/notes/chat-files", { convId, messageId })).names,
+  /// 服务器生成的 PDF（各端同一套排版）。服务器没有启用沙盒时返回 null（网页退回浏览器打印）
+  pdf: async (id: string): Promise<{ blob: Blob; name: string } | null> => {
+    const h = new Headers();
+    auth.headers(h);
+    const res = await fetch(`/api/notes/pdf?${q({ id })}`, { headers: h });
+    if (res.status === 503) return null;
+    if (!res.ok) {
+      const msg = await res.json().then((b: { error?: string }) => b.error).catch(() => null);
+      throw new APIError(msg || `生成 PDF 失败（${res.status}）`, res.status);
+    }
+    const cd = res.headers.get("content-disposition") ?? "";
+    const name = decodeURIComponent(/filename\*=UTF-8''([^;]+)/i.exec(cd)?.[1] ?? "note.pdf");
+    return { blob: await res.blob(), name };
+  },
   /// 附件（图片等）的本地地址：带上登录信息下载后转成 object URL
   rawURL: async (id: string): Promise<string> => {
     const h = new Headers();

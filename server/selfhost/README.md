@@ -15,7 +15,7 @@ Cloudflare Workers 的运行时 workerd 是开源的，wrangler 能在本机完�
 | Worker（Cloudflare 边缘节点） | workerd，在服务器本机运行 |
 | Durable Object（每个用户一个 SQLite） | 同样每个用户一个 SQLite，文件在 `DATA_DIR/state` |
 | R2（附件、生成的文件） | 本地磁盘，也在 `DATA_DIR/state` |
-| Cloudflare Containers（run_python 沙盒） | 本机 Docker，同一个镜像（`sandbox/Dockerfile`） |
+| Cloudflare Containers（run_python 沙盒、附件 OCR、导出 PDF） | 本机 Docker，同一个镜像（`sandbox/Dockerfile`） |
 | Durable Object 闹钟（定时任务） | 同样支持 |
 | 自定义域名 + HTTPS | Caddy 自动申请证书 |
 | `wrangler secret put` 设置的密钥 | `DATA_DIR/ardelva.env` |
@@ -25,7 +25,7 @@ Cloudflare Workers 的运行时 workerd 是开源的，wrangler 能在本机完�
 ## 服务器要求
 
 - Ubuntu 22.04 / 24.04 或 Debian 12，有 root 权限
-- 建议 2 核 4 GB 内存以上（沙盒跑 pandas、matplotlib 比较占内存），磁盘 20 GB 以上（沙盒镜像约 1.5 GB）
+- 建议 2 核 4 GB 内存以上（沙盒跑 pandas、matplotlib 比较占内存），磁盘 20 GB 以上（沙盒镜像约 2 GB，含导出 PDF 用的无界面 Chromium）
 - 一个已解析到这台服务器的域名（用于 HTTPS）；开放 80、443 端口
 - 机器最好只用来跑 Ardelva：沙盒需要 Docker 权限，而 Docker 权限等同于 root
 
@@ -41,7 +41,7 @@ sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com
 
 安装完会显示访问地址和访问令牌（只显示一次）。网页登录页选「使用访问令牌」；iPhone 在「设置 > 云端 Agent」里填服务器地址，再用访问令牌登录。
 
-其他选项：`--no-caddy`（已经有 Nginx 等反向代理，把它转发到 `127.0.0.1:8787` 即可，WebSocket 要开）、`--no-sandbox`（不装 Docker，不提供代码沙盒）、`--data`、`--port`。
+其他选项：`--no-caddy`（已经有 Nginx 等反向代理，把它转发到 `127.0.0.1:8787` 即可，WebSocket 要开）、`--no-sandbox`（不装 Docker，不提供代码沙盒；笔记导出 PDF 退回浏览器打印）、`--data`、`--port`。
 
 ## 登录方式
 

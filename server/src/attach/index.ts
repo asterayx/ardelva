@@ -289,7 +289,10 @@ if shutil.which("tesseract"):
 json.dump({"image": path, "text": text}, open(f"{job['dir']}/result.json", "w"), ensure_ascii=False)
 `;
 
-interface SandboxJob { dir: string; src: string; side: number; lang: string; pages?: number[] }
+interface SandboxJob { dir: string; src: string; side: number; lang: string; pages?: number[]; [k: string]: unknown }
+
+/// 用沙盒做处理时需要的依赖（附件解析、导出 PDF）
+export type SandboxDeps = Pick<AttachmentDeps, "sandbox" | "recordSandbox" | "newId">;
 
 function withTimeout<T>(p: Promise<T>, ms: number, msg: string): Promise<T> {
   let t: ReturnType<typeof setTimeout> | null = null;
@@ -298,7 +301,9 @@ function withTimeout<T>(p: Promise<T>, ms: number, msg: string): Promise<T> {
 }
 
 /// 在沙盒里运行一段处理脚本，返回 result.json；没有沙盒或失败时返回 null
-async function inSandbox<T>(deps: Pick<AttachmentDeps, "sandbox" | "recordSandbox" | "newId">, data: Uint8Array, srcName: string, script: string, extra: Partial<SandboxJob>, timeoutSec: number):
+/// 在沙盒里运行一段处理脚本：data 写成 srcName，more 里的文件一起写进这次的临时目录；返回 result.json
+export async function inSandbox<T>(deps: SandboxDeps, data: Uint8Array, srcName: string, script: string, extra: Partial<SandboxJob>, timeoutSec: number,
+  more: { name: string; data: Uint8Array }[] = []):
   Promise<{ result: T; box: SandboxHandle; cleanup(): Promise<void> } | null> {
   const box = deps.sandbox();
   if (!box) return null;
@@ -311,6 +316,7 @@ async function inSandbox<T>(deps: Pick<AttachmentDeps, "sandbox" | "recordSandbo
     stat.prepMs = Date.now() - stat.start;
     // 写文件卡住时不要拖住整个上传请求
     await withTimeout(box.writeFile(job.src, data), 60_000, "写入沙盒超时");
+    for (const f of more) await withTimeout(box.writeFile(`${dir}/${f.name}`, f.data), 60_000, "写入沙盒超时");
     await withTimeout(box.writeFile(`${dir}/job.json`, new TextEncoder().encode(JSON.stringify(job))), 20_000, "写入沙盒超时");
     const code = `import os\nos.environ["JOB"] = ${JSON.stringify(`${dir}/job.json`)}\n${script}`;
     const r = await box.runPython(runId, code, timeoutSec);

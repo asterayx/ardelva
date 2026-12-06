@@ -4,9 +4,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && node sandbox/copy-web.mjs",
     "preview": "vite preview",
-    "deploy": "vite build && wrangler deploy",
+    "deploy": "npm run build && wrangler deploy",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.web.json",
     "test": "tsx --test test/*.test.ts",
     "test:e2e": "node test/e2e.mjs && node test/auth-e2e.mjs",

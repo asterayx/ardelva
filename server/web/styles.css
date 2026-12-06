@@ -1200,3 +1200,8 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
   .print-pages { padding: 0; zoom: 1; }
   .print-pages .pagedjs_page { margin: 0; box-shadow: none; }
 }
+
+/* 页面底部的临时提示（导出 PDF 等） */
+.float-tip { position: fixed; left: 50%; bottom: calc(28px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 1000;
+  background: var(--text); color: var(--bg); font-size: 13px; padding: 8px 14px; border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.18); max-width: 86vw; }
+.float-tip.error { background: var(--danger, #b3261e); color: #fff; }

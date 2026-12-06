@@ -6,12 +6,18 @@ import rehypeKatex from "rehype-katex";
 import { ArrowLeft, FileDown } from "lucide-react";
 import { api } from "../lib/api";
 import { NotesAPI, type NoteMeta } from "../lib/notes";
-import { printableMarkdown, withTitle } from "../lib/printMd";
+import { printableMarkdown, withTitle } from "../../src/notes/print";
 import { preprocessMath } from "../markdown/math";
 import { highlight } from "../markdown/highlight";
 
 // 导出 PDF：把一篇笔记排成 A4 页面（paged.js 分页，页眉是标题和日期，页脚是页码），再用浏览器的「打印 → 存储为 PDF」。
 // 浏览器自己的页眉页脚（网址、日期）要在打印窗口里关掉（Chrome：「更多设置 → 页眉和页脚」；Safari 默认没有）。
+// 服务器导出 PDF 也用这一页：容器里的 Chromium 打开它，window.__ARDELVA_PRINT__ 直接给出整理好的 Markdown（PrintJob，
+// 见 src/notes/pdf.ts），不登录、不访问网络；排完后 window.__PRINT_STATE__ 变成 "done"（出错时是 "error: …"），再由 Chromium 存成 PDF。
+
+/// 服务器导出时注入的数据
+export interface PrintJob { md: string; title: string; path: string; updated: number; today: string }
+const markState = (s: string) => { (window as { __PRINT_STATE__?: string }).__PRINT_STATE__ = s; };
 
 const today = () => {
   const d = new Date();
@@ -29,7 +35,7 @@ async function mermaidSvg(code: string): Promise<string> {
 }
 
 /// 打印页的样式（交给 paged.js：@page 规则生成页眉页脚，其余是正文排版）
-function pageCSS(title: string, path: string) {
+function pageCSS(title: string, path: string, date: string) {
   const folder = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
   const meta = "font-family: 'Noto Sans Variable', 'Noto Sans SC Variable', sans-serif; font-size: 8pt; color: #8a867e;";
   return `
@@ -38,7 +44,7 @@ function pageCSS(title: string, path: string) {
   margin: 22mm 19mm 20mm 19mm;
   @top-left { content: ${cssString(title)}; ${meta} vertical-align: bottom; padding-bottom: 3mm; border-bottom: 0.5pt solid #d8d4cc; }
   @top-center { content: ""; vertical-align: bottom; padding-bottom: 3mm; border-bottom: 0.5pt solid #d8d4cc; }
-  @top-right { content: ${cssString(today())}; ${meta} vertical-align: bottom; padding-bottom: 3mm; border-bottom: 0.5pt solid #d8d4cc; }
+  @top-right { content: ${cssString(date)}; ${meta} vertical-align: bottom; padding-bottom: 3mm; border-bottom: 0.5pt solid #d8d4cc; }
   @bottom-left { content: ${cssString(folder)}; ${meta} vertical-align: top; padding-top: 3mm; }
   @bottom-right { content: counter(page) " / " counter(pages); ${meta} vertical-align: top; padding-top: 3mm; }
 }
@@ -87,8 +93,24 @@ function pageCSS(title: string, path: string) {
 `;
 }
 
-export function PrintNote({ id }: { id: string }) {
-  const [state, setState] = useState<{ md: string; title: string; path: string; updated: number } | null>(null);
+/// 网页里打开时：读笔记和全部笔记的列表，整理成通用 Markdown
+async function loadNote(id: string): Promise<{ md: string; title: string; path: string; updated: number }> {
+  const { note, content } = await NotesAPI.read(id);
+  if (content == null) throw new Error("这不是一篇笔记");
+  const all = (await api<{ changes: NoteMeta[] }>("GET", "/notes?since=0")).changes.filter((n) => !n.deleted);
+  const byPath = new Map(all.map((n) => [n.path, n]));
+  const md = await printableMarkdown(content, note.path, {
+    paths: all.map((n) => n.path),
+    today: today(),
+    read: async (p) => { const n = byPath.get(p); return n ? (await NotesAPI.read(n.id)).content : null; },
+    image: async (p) => { const n = byPath.get(p); return n ? NotesAPI.rawURL(n.id).catch(() => null) : null; },
+  });
+  const t = withTitle(md, note.path);
+  return { md: t.md, title: t.title, path: note.path, updated: note.mtime };
+}
+
+export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
+  const [state, setState] = useState<{ md: string; title: string; path: string; updated: number; today: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [blocks, setBlocks] = useState<Map<string, string>>(new Map());
   const [paged, setPaged] = useState(false);
@@ -104,17 +126,7 @@ export function PrintNote({ id }: { id: string }) {
   useEffect(() => {
     let live = true;
     (async () => {
-      const { note, content } = await NotesAPI.read(id);
-      if (content == null) throw new Error("这不是一篇笔记");
-      const all = (await api<{ changes: NoteMeta[] }>("GET", "/notes?since=0")).changes.filter((n) => !n.deleted);
-      const byPath = new Map(all.map((n) => [n.path, n]));
-      const md = await printableMarkdown(content, note.path, {
-        paths: all.map((n) => n.path),
-        today: today(),
-        read: async (p) => { const n = byPath.get(p); return n ? (await NotesAPI.read(n.id)).content : null; },
-        image: async (p) => { const n = byPath.get(p); return n ? NotesAPI.rawURL(n.id).catch(() => null) : null; },
-      });
-      const t = withTitle(md, note.path);
+      const t = job ?? await loadNote(id!);
       const pre = new Map<string, string>();
       for (const m of t.md.matchAll(/^(```|~~~)[ \t]*([^\s`]*)[^\n]*\n([\s\S]*?)^\1[ \t]*$/gm)) {
         const lang = m[2].toLowerCase(), code = m[3].replace(/\n$/, "");
@@ -126,10 +138,10 @@ export function PrintNote({ id }: { id: string }) {
       if (!live) return;
       document.title = t.title;
       setBlocks(pre);
-      setState({ md: preprocessMath(t.md), title: t.title, path: note.path, updated: note.mtime });
-    })().catch((e) => live && setError(e instanceof Error ? e.message : String(e)));
+      setState({ md: preprocessMath(t.md), title: t.title, path: t.path, updated: t.updated, today: job?.today ?? today() });
+    })().catch((e) => { if (!live) return; setError(e instanceof Error ? e.message : String(e)); markState(`error: ${e}`); });
     return () => { live = false; };
-  }, [id]);
+  }, [id, job]);
 
   const components: Components = useMemo(() => ({
     pre: ({ children }) => {
@@ -175,10 +187,11 @@ export function PrintNote({ id }: { id: string }) {
       }
       const frag = document.createDocumentFragment();
       frag.appendChild(content);
-      await new Previewer().preview(frag, [{ [location.href]: pageCSS(state.title, state.path) }], pages.current!);
+      await new Previewer().preview(frag, [{ [location.href]: pageCSS(state.title, state.path, state.today) }], pages.current!);
       if (!live) return;
       setPaged(true);
-    })().catch((e) => live && setError(`排版失败：${e instanceof Error ? e.message : String(e)}`));
+      markState("done");
+    })().catch((e) => { if (!live) return; setError(`排版失败：${e instanceof Error ? e.message : String(e)}`); markState(`error: ${e}`); });
     return () => { live = false; };
   }, [state, paged]);
 

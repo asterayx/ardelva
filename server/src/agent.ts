@@ -14,6 +14,7 @@ import type { ClientToolSpec } from "./types";
 import { ApiLog, installApiTracking, withApiSink } from "./apilog";
 import type { ApprovalBody, DeviceInfo, HelloAck, SandboxStats, ToolResultBody } from "./protocol";
 import { AttachmentError, processAttachment } from "./attach";
+import { renderPDF } from "./notes/pdf";
 import { AssistError, ask, complete, ndjsonStream, noteEdit, speak, transcribe, translate, type AssistDeps } from "./assist";
 import { defaultSandboxGetter } from "./tools/sandbox";
 import { pickDevice } from "./devicetools";
@@ -116,6 +117,7 @@ export class UserAgent extends DurableObject<Env> {
       settings: () => noteSettings(this.store.config().settings),
       objectId: () => this.ctx.id.toString(),
       // 笔记附件的解析结果单独放在 notes-x/ 下：引用它的对话被删除时不跟着删
+      pdf: env.SANDBOX ? (job, files) => renderPDF(this.attachmentDeps(`u/${this.userId}/tmp/`), job, files, this.timeZone()) : undefined,
       extract: (data, filename, type) => processAttachment(data, filename, type, this.attachmentDeps(`u/${this.userId}/notes-x/${crypto.randomUUID()}/`)),
       conversation: (id) => {
         const conv = this.store.conversation(id);

@@ -753,6 +753,28 @@ function RowMenu({ items, ...ctl }: { items: { label: string; icon: typeof Penci
   );
 }
 
+/// 导出 PDF：服务器生成（各端一致）后下载；服务器没有沙盒时打开浏览器打印用的排版页
+async function exportPDF(note: NoteMeta) {
+  const tip = document.createElement("div");
+  tip.className = "float-tip";
+  tip.textContent = "正在生成 PDF…";
+  document.body.appendChild(tip);
+  try {
+    const r = await NotesAPI.pdf(note.id);
+    if (!r) {
+      if (!window.open(`/print/${note.id}`, "_blank")) location.assign(`/print/${note.id}`);
+      return;
+    }
+    saveBlob(r.blob, r.name);
+  } catch (e) {
+    tip.textContent = errorText(e);
+    tip.classList.add("error");
+    await new Promise((ok) => setTimeout(ok, 4000));
+  } finally {
+    tip.remove();
+  }
+}
+
 function NoteMenu({ note, onRename, onHistory, onMove, onReset, onDelete }: { note: NoteMeta; onRename: () => void; onHistory: () => void; onMove: () => void; onReset?: () => void; onDelete: () => void }) {
   const md = note.kind === "md";
   return <RowMenu items={[
@@ -761,7 +783,7 @@ function NoteMenu({ note, onRename, onHistory, onMove, onReset, onDelete }: { no
     ...(md ? [
       { label: "历史版本", icon: History, run: onHistory },
       ...(onReset ? [{ label: "恢复成默认模板", icon: RotateCcw, run: onReset }] : []),
-      { label: "导出 PDF", icon: FileDown, run: () => { if (!window.open(`/print/${note.id}`, "_blank")) location.assign(`/print/${note.id}`); } },
+      { label: "导出 PDF", icon: FileDown, run: () => void exportPDF(note) },
       { label: "下载 .md", icon: Download, run: () => { void NotesAPI.read(note.id).then((r) => saveBlob(new Blob([r.content ?? ""], { type: "text/markdown" }), note.path.split("/").pop()!)); } },
     ] : [
       { label: "下载", icon: Download, run: () => downloadFile(note) },

@@ -25,7 +25,18 @@ COPY matplotlibrc /opt/mplconfig/matplotlibrc
 RUN python3 -c "import matplotlib.pyplot as plt, matplotlib.font_manager as fm; print(fm.findfont('Noto Sans CJK SC'))" \
     && chmod -R a+rwX /opt/mplconfig
 
+# 导出 PDF：Playwright 自带的无界面 Chromium 打开网页端的排版页生成 PDF（src/notes/pdf.ts）
+ENV PLAYWRIGHT_BROWSERS_PATH=/opt/pw-browsers
+RUN --mount=type=secret,id=extra_ca \
+    if [ -s /run/secrets/extra_ca ]; then export PIP_CERT=/run/secrets/extra_ca NODE_EXTRA_CA_CERTS=/run/secrets/extra_ca; fi; \
+    pip install --no-cache-dir playwright==1.63.0 \
+    && playwright install --with-deps --only-shell chromium \
+    && rm -rf /var/lib/apt/lists/* \
+    && chmod -R a+rX /opt/pw-browsers
+
 COPY --from=sandbox-tools /usr/local/bin/sandbox-shim /usr/local/bin/sandbox-shim
 RUN mkdir -p /workspace/input /workspace/output
 WORKDIR /workspace
+# 网页端的构建结果（npm run build 时从 dist/client 复制到 sandbox/print-web）：排版页、字体、脚本。放最后，网页改动只重建这一层
+COPY print-web /opt/print-web
 CMD ["sleep", "infinity"]

@@ -20,5 +20,9 @@ node_modules/
 *.log
 dist/
 
+# 沙盒镜像里的网页（npm run build 时从 dist/client 复制，见 server/sandbox/copy-web.mjs）
+server/sandbox/print-web/*
+!server/sandbox/print-web/.keep
+
 # 私有化部署的本地数据
 server/data/

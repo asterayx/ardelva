@@ -10,6 +10,7 @@ import type { AgentToolDef } from "../tool";
 import { ToolError, argString, truncate } from "../tool";
 import type { Attachment, ChatMessage, Conversation, MessageContext, OutputFile } from "../protocol";
 import { merge3 } from "./merge";
+import { buildPrintJob, pdfFileName, type PrintJob } from "./pdf";
 import { CHAT_HEADING, JOT_HEADING, appendJot, withChatSection, withChats } from "./journal";
 import { parentKey, parentTarget, withParent, excerptOf, pageResultText, parsePageQuery, runPageQuery, type PageEntry } from "./pages";
 import { BUILTIN_TYPES, CATEGORY_RULES, noteProps, noteType, pageTypes, typeOf, type PageType } from "./pagetypes";
@@ -56,6 +57,8 @@ export interface NotesDeps {
   objectId?: () => string;
   /// 解析附件（和对话附件同一套：PDF、Office、文本、图片），结果的文件存在 R2，不随对话删除
   extract?: (data: Uint8Array, filename: string, mimeType: string) => Promise<Attachment>;
+  /// 在沙盒里把排好的笔记生成 PDF（没有沙盒时不提供，网页退回浏览器打印）；失败返回 null
+  pdf?: (job: PrintJob, files: { name: string; data: Uint8Array }[]) => Promise<Uint8Array | null>;
 }
 
 
@@ -1232,6 +1235,30 @@ export class NotesService {
             "content-security-policy": "sandbox", "x-content-type-options": "nosniff",
             "cache-control": "private, max-age=31536000, immutable",
             etag: `"${r.note.hash}"`,
+          },
+        });
+      }
+      if (sub === "pdf" && m === "GET") {
+        const r = this.read(ref());
+        if (r.note.kind !== "md" || r.content == null) throw new NoteError("只能导出 Markdown 笔记");
+        if (!this.d.pdf) throw new NoteError("服务器没有启用沙盒，不能生成 PDF", 503);
+        const all = this.live();
+        const byPath = new Map(all.map((x) => [x.path, x]));
+        const { job, files } = await buildPrintJob({
+          content: r.content, path: r.note.path, updated: r.note.mtime, today: this.today(), paths: all.map((x) => x.path),
+          read: async (p) => byPath.get(p)?.content ?? null,
+          readBlob: async (p) => {
+            const key = byPath.get(p)?.blob_key;
+            const obj = key ? await this.d.bucket.get(key) : null;
+            return obj ? new Uint8Array(await obj.arrayBuffer()) : null;
+          },
+        });
+        const pdf = await this.d.pdf(job, files);
+        if (!pdf) throw new NoteError("生成 PDF 失败，请稍后再试", 502);
+        return new Response(pdf, {
+          headers: {
+            "content-type": "application/pdf", "cache-control": "no-store",
+            "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(pdfFileName(job.title, r.note.path))}`,
           },
         });
       }

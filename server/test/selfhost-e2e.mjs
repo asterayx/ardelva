@@ -248,6 +248,29 @@ async function main() {
       const sb2 = (await api("GET", "/api/sandbox-stats?days=1")).data;
       assert.equal(sb2.recent.filter((r) => r.purpose === "attachment" && r.ok).length, 2, JSON.stringify(sb2.recent));
       log("attachments in sandbox ok:", scan.summary, "| big png →", big.filename);
+
+      // 导出 PDF：容器里的 Chromium 打开网页端的排版页（镜像里的 /opt/print-web），A4 分页，图片附件、公式、Mermaid 都排进去
+      const putFile = async (path, body) => {
+        const r = await fetch(`${BASE}/api/notes/blob?path=${encodeURIComponent(path)}`, { method: "PUT", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "image/png" }, body });
+        assert.equal(r.status, 200, await r.text());
+      };
+      await putFile("附件/图.png", makeNoisePNG(40));
+      const md = "# 导出测试\n\n" + Array.from({ length: 40 }, (_, i) => `第 ${i + 1} 段：私有化部署导出 PDF。`).join("\n\n")
+        + "\n\n![[图.png]]\n\n| a | b |\n| - | - |\n| 1 | =A2*2 |\n\n$$E=mc^2$$\n\n```mermaid\ngraph LR\n  A-->B\n```\n";
+      const note = (await api("PUT", "/api/notes/file", { path: "测试/导出.md", baseRev: 0, content: md })).data.note;
+      const t0 = Date.now();
+      const pdf = await fetch(`${BASE}/api/notes/pdf?id=${note.id}`, { headers: { authorization: `Bearer ${TOKEN}` } });
+      const bytes = new Uint8Array(await pdf.arrayBuffer());
+      assert.equal(pdf.status, 200, new TextDecoder().decode(bytes.slice(0, 500)));
+      assert.equal(pdf.headers.get("content-type"), "application/pdf");
+      assert.match(pdf.headers.get("content-disposition") ?? "", /filename\*=UTF-8''%E5%AF%BC%E5%87%BA%E6%B5%8B%E8%AF%95\.pdf/);
+      const raw = new TextDecoder("latin1").decode(bytes);
+      assert.ok(raw.startsWith("%PDF"), "应是 PDF");
+      const pages = (raw.match(/\/Type\s*\/Page[^s]/g) ?? []).length;
+      assert.ok(pages >= 2, `应有至少 2 页，实际 ${pages}`);
+      assert.match(raw, /\/MediaBox\s*\[\s*0 0 59[45](\.\d+)? 84[12]/, "A4");
+      assert.match(raw, /\/Subtype\s*\/Image/, "图片附件应排进去");
+      log("note pdf ok:", `${pages} 页，${bytes.byteLength} 字节，${Date.now() - t0} ms`);
     }
 
     // 重启后数据仍在（数据库、文件都在 DATA_DIR/state）
