@@ -1,0 +1,236 @@
+import AVFoundation
+import AppKit
+import Foundation
+
+// 录音：麦克风（「我」）和系统声音（「对方」）各一路，各自 30 秒一段上传。
+// 系统声音录不了（系统太旧、没给权限）时只录麦克风，这一路记成「现场」（不分说话人）。
+// 戴耳机开会最好；用外放时打开「回声消除」，免得对方的话从麦克风再录一遍、记成「我」说的。
+
+@MainActor @Observable
+final class Recorder {
+    static let shared = Recorder()
+
+    private(set) var meeting: Meeting?
+    private(set) var startedAt = Date()
+    private(set) var now = Date()
+    private(set) var micLevel: Float = 0
+    private(set) var systemLevel: Float = 0
+    /// 这次在录系统声音
+    private(set) var withSystem = false
+    /// 一直没收到系统声音（多半是没给权限）
+    private(set) var systemSilent = false
+    var error: String?
+    var busy = false
+
+    var isRecording: Bool { meeting != nil }
+    var elapsedText: String { Self.elapsed(now.timeIntervalSince(startedAt)) }
+
+    /// 回声消除（用外放时打开）
+    var echoCancellation: Bool {
+        get { access(keyPath: \.echoCancellation); return UserDefaults.standard.object(forKey: "echoCancellation") as? Bool ?? true }
+        set { withMutation(keyPath: \.echoCancellation) { UserDefaults.standard.set(newValue, forKey: "echoCancellation") } }
+    }
+
+    @ObservationIgnored private let engine = AVAudioEngine()
+    @ObservationIgnored private let tap = SystemAudioTap()
+    @ObservationIgnored private var mic: TrackWriter?
+    @ObservationIgnored private var system: TrackWriter?
+    @ObservationIgnored private var session = ""
+    @ObservationIgnored private var timer: Timer?
+    @ObservationIgnored private var engineObserver: NSObjectProtocol?
+    @ObservationIgnored private var sleepObserver: NSObjectProtocol?
+    @ObservationIgnored private var voiceProcessing = false
+
+    // MARK: 开始 / 停止
+
+    /// 给日程开始录（没有会议就建一个）
+    func start(event: CalEvent) async {
+        await begin { try await MeetingStore.shared.openMeeting(MeetingInput(event: event, calendarName: MeetingStore.shared.calendarNames[event.calendar])) }
+    }
+
+    /// 临时会议
+    func start(title: String) async {
+        let t = title.trimmingCharacters(in: .whitespaces)
+        await begin { try await MeetingStore.shared.openMeeting(MeetingInput(title: t.isEmpty ? Self.defaultTitle(nil) : t)) }
+    }
+
+    /// 接着录已有的会议
+    func start(meeting: Meeting) async {
+        await begin { meeting }
+    }
+
+    /// 「检测到会议」通知里点了开始：正在进行的日程优先，否则建一场临时会议
+    func startDetected(appName: String?) async {
+        guard !isRecording else { return }
+        await MeetingStore.shared.refresh()
+        if let e = MeetingStore.shared.current { await start(event: e) } else { await start(title: Self.defaultTitle(appName)) }
+    }
+
+    private func begin(_ meeting: () async throws -> Meeting) async {
+        guard !isRecording, !busy else { return }
+        guard Account.shared.signedIn else { error = "请先登录"; return }
+        busy = true
+        error = nil
+        defer { busy = false }
+        guard await AVCaptureDevice.requestAccess(for: .audio) else {
+            error = "没有麦克风权限：请在「系统设置 → 隐私与安全性 → 麦克风」里允许 Ardelva 录音助手"
+            return
+        }
+        do {
+            let m = try await meeting()
+            try startCapture(m)
+        } catch {
+            stopCapture()
+            self.error = error.localizedDescription
+        }
+    }
+
+    private func startCapture(_ m: Meeting) throws {
+        session = String(UUID().uuidString.prefix(8)).lowercased()
+        startedAt = Date()
+        now = startedAt
+        systemSilent = false
+        let dir = Uploader.shared.directory
+        let start = Int64(startedAt.timeIntervalSince1970 * 1000)
+        let meetingId = m.id, session = session
+        let make = { (track: String) in
+            TrackWriter(track: track, directory: dir) { seg in
+                Task { @MainActor in
+                    // 整段都很安静（低于约 -50 dB）或太短的不传
+                    if seg.peak < 0.003 || seg.duration < 0.5 { Uploader.shared.discard(seg.url); return }
+                    Uploader.shared.enqueue(seg.url, .init(meetingId: meetingId, session: session, track: track, seq: seg.seq,
+                                                           at: Int64(seg.at.timeIntervalSince1970 * 1000), start: start,
+                                                           duration: Int(seg.duration * 1000)))
+                }
+            }
+        }
+
+        // 系统声音：录不了就只录麦克风
+        let sys = make("others")
+        do {
+            try tap.start { buffer in sys.append(buffer) }
+            system = sys
+            withSystem = true
+            tap.onOutputChange { [weak self] in Task { @MainActor in self?.restartTap() } }
+        } catch {
+            system = nil
+            withSystem = false
+            self.error = "录不了电脑播放的声音，这次只录麦克风：\(error.localizedDescription)"
+        }
+
+        let micWriter = make(withSystem ? "me" : "room")
+        mic = micWriter
+        try startEngine()
+        meeting = m
+        timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
+            Task { @MainActor in Recorder.shared.tick() }
+        }
+        // 麦克风换了（插拔耳机）：重启引擎
+        engineObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { _ in
+            Task { @MainActor in Recorder.shared.restartEngine() }
+        }
+        // 合上盖子：先停（醒来时会议多半已经结束）
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in
+            Task { @MainActor in Recorder.shared.stop() }
+        }
+    }
+
+    func stop() {
+        guard isRecording else { return }
+        stopCapture()
+        Task { await MeetingStore.shared.refresh() }
+    }
+
+    private func stopCapture() {
+        timer?.invalidate(); timer = nil
+        if let o = engineObserver { NotificationCenter.default.removeObserver(o) }
+        if let o = sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(o) }
+        engineObserver = nil
+        sleepObserver = nil
+        tap.removeOutputListener()
+        tap.stop()
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        mic?.finish()
+        system?.finish()
+        mic = nil
+        system = nil
+        meeting = nil
+        micLevel = 0
+        systemLevel = 0
+        withSystem = false
+        systemSilent = false
+    }
+
+    // MARK: 麦克风
+
+    private func startEngine() throws {
+        let input = engine.inputNode
+        input.removeTap(onBus: 0)
+        let wantVP = echoCancellation && withSystem
+        if input.isVoiceProcessingEnabled != wantVP {
+            try? input.setVoiceProcessingEnabled(wantVP)
+        }
+        voiceProcessing = input.isVoiceProcessingEnabled
+        if voiceProcessing {
+            // 不要把会议的声音压低
+            input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+        }
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0 else {
+            throw SystemAudioTap.Failure(message: "没有找到麦克风")
+        }
+        let writer = mic
+        let firstOnly = voiceProcessing
+        input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in
+            writer?.append(buffer, firstChannelOnly: firstOnly)
+        }
+        engine.prepare()
+        do { try engine.start() } catch {
+            input.removeTap(onBus: 0)
+            throw SystemAudioTap.Failure(message: "无法开始录音（麦克风可能正被其他 App 独占）：\(error.localizedDescription)")
+        }
+    }
+
+    private func restartEngine() {
+        guard isRecording else { return }
+        engine.stop()
+        do { try startEngine() } catch {
+            self.error = error.localizedDescription
+            stop()
+        }
+    }
+
+    private func restartTap() {
+        guard isRecording, let sys = system else { return }
+        do { try tap.start { buffer in sys.append(buffer) } } catch {
+            self.error = "换了声音输出设备后录不了电脑的声音：\(error.localizedDescription)"
+        }
+    }
+
+    // MARK: 状态
+
+    private func tick() {
+        now = Date()
+        micLevel = mic?.level ?? 0
+        systemLevel = system?.level ?? 0
+        // 录了 20 秒还一点系统声音都没有：多半是没给「系统录音」权限（没权限时系统只给静音，不报错）
+        if let system, now.timeIntervalSince(startedAt) > 20 { systemSilent = !system.heardAnything }
+    }
+
+    static func defaultTitle(_ app: String?) -> String {
+        let f = DateFormatter()
+        f.dateFormat = "M月d日 HH:mm"
+        return "\(app.map { "\($0) " } ?? "")会议 \(f.string(from: Date()))"
+    }
+
+    static func elapsed(_ s: TimeInterval) -> String {
+        let t = max(0, Int(s))
+        return t >= 3600 ? String(format: "%d:%02d:%02d", t / 3600, t / 60 % 60, t % 60) : String(format: "%02d:%02d", t / 60, t % 60)
+    }
+
+    /// 打开系统设置的「屏幕与系统录音」
+    static func openPrivacySettings() {
+        if let u = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") { NSWorkspace.shared.open(u) }
+    }
+}

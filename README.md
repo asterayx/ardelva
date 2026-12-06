@@ -93,6 +93,20 @@
 - **思考强度（effort）**：两种格式都可以设。选「按问题自动」时，云端服务器按每个问题挑 low / medium / high（简单的少想、复杂的多想，回答更快），规则见 `server/src/llm/effort.ts`；Inkling 没设时默认就是自动（它不指定时按 high 思考）。本机模式下「自动」等于不指定。输入框里麦克风左边可以按条选择：自动 / 快速 / 均衡 / 深度思考，手动选的档位云端和本机模式都生效（服务商支持思考强度时才显示）。
 - **Anthropic 专属选项**：adaptive thinking 摘要、拒答时自动回退模型、服务端 `web_search`。助理的回复（包括 thinking 块）会原样回传，保证多轮工具调用正确。
 
+## Mac 录音助手
+
+`Mac/` 里是一个菜单栏小工具「Ardelva 录音助手」（macOS 14.4 及以上），给在 Mac 上用桌面版飞书、腾讯会议、Zoom、Teams、钉钉等开会时用：
+
+- **两路分开录**：麦克风记成「我」，电脑正在播放的声音（Core Audio 系统音频旁路，不影响正常播放，也不用装虚拟声卡）记成「对方」。和网页、iPhone 一样每 30 秒一段上传，服务器转写后按时间写进那场会议的转写稿，在网页或 iPhone 上看、点「整理笔记」。整段很安静的不上传。
+- **开始录音**：菜单栏面板里列出今天和明天的日程（来自网页「设置 → 日历」连接的日历，和网页是同一场会议），点「录音」；也可以开「临时会议」，或「接着录」最近的会议。录音时菜单栏显示红点和时长，面板里有两路音量条和「停止录音」，旁边的文档按钮在网页里打开会议笔记。
+- **检测到会议时提醒**：会议 App 开着、而且麦克风正被别的 App 用着，就发一条通知「在开飞书会议？」，点「开始录音」就开始（有正在进行的日程就记到那场日程上）。只看进程名和麦克风是否在用，可以关掉。
+- **断网不丢**：录好的段先存在 `~/Library/Application Support/Ardelva Recorder/Queue`，有网再按顺序传，退出后下次打开接着传；合上盖子时自动停止录音。
+- **回声消除**：戴耳机开会最好；用外放时打开「回声消除」（默认开），免得对方的话从麦克风再录一遍、记成「我」说的。
+- **权限**：第一次录音时系统会问麦克风和「录制系统音频」两个权限。没给系统音频权限时系统不报错、只给静音，录了 20 秒还一点电脑的声音都没有，面板会提示去「系统设置 → 隐私与安全性 → 屏幕与系统录音」的「仅系统录音」里打开。系统音频旁路建不起来时（系统太旧等）这次只录麦克风，记成「现场」。
+- **登录**：和 iPhone 一样用系统的网页登录窗口（`/auth/login?client=mac`），网页「设置 → 账号」的设备列表里显示为这台 Mac，可以随时吊销；私有化部署用访问令牌的，可以直接填令牌。
+
+构建：`xcodegen generate` 后选 `ArdelvaRecorder` target（macOS），在 Signing & Capabilities 里选 Team。它不用 App Sandbox（系统音频旁路要建聚合设备），开了 Hardened Runtime（带麦克风权限），对外分发时用 Developer ID 签名并公证。
+
 ## 云端模式
 
 服务端（`server/`）同时提供网页版：用浏览器打开 Worker 的地址、登录账号即可使用，说明见 `server/README.md` 的「网页版」。
@@ -131,11 +145,11 @@ xcodegen generate
 open Ardelva.xcodeproj
 ```
 
-项目包含三个 target：主 App `Ardelva`、分享扩展 `ShareExtension`、翻译操作扩展 `TranslateExtension`。三者通过 App Group `group.com.ardelva.app` 共享配置、附件和钥匙串里的 API Key。
+项目包含四个 target：主 App `Ardelva`、分享扩展 `ShareExtension`、翻译操作扩展 `TranslateExtension`（iOS），以及 Mac 录音助手 `ArdelvaRecorder`（macOS，见上面「Mac 录音助手」）。三者通过 App Group `group.com.ardelva.app` 共享配置、附件和钥匙串里的 API Key。
 
 签名时：
 
-1. 三个 target 都在 Signing & Capabilities 里选择你的 Team。
+1. 每个 target 都在 Signing & Capabilities 里选择你的 Team。
 2. 如果修改了 Bundle ID 前缀，把 `project.yml` 里的 `group.com.ardelva.app` 和 `Ardelva/Shared/AppGroup.swift` 里的 `AppGroup.id` 改成同一个新的 App Group，然后重新 `xcodegen generate`。
 3. App Group 配不上时主 App 仍能用（退回自己的 Documents 目录），但扩展会提示「还没有可用的模型服务」。
 

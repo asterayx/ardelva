@@ -47,8 +47,8 @@ Worker 是唯一的 OIDC 客户端（Logto「传统网页应用」，client secr
 
 - `GET /api/health`（无需鉴权）→ `{ "ok": true, "login": "oidc" | "token" }`：服务端是否配置了账号登录。
 - `GET /auth/login?return=/路径`：网页登录。跳到 IdP，回到 `/auth/callback` 后设置会话 cookie，再跳回 `return`（只接受本站路径）。可加 `prompt=login` 强制重新输入账号。
-- `GET /auth/login?client=ios&challenge=<S256(verifier)，base64url 43 位>&device=<设备名>`：iOS 登录。完成后跳到 `ardelva://auth?code=<一次性兑换码>`。
-- `POST /auth/redeem` `{ "code", "verifier", "name" }` → `{ "token" }`：iOS 用 PKCE verifier 兑换设备令牌。兑换码 5 分钟有效、只能用一次。
+- `GET /auth/login?client=ios|mac&challenge=<S256(verifier)，base64url 43 位>&device=<设备名>`：iOS 和 Mac 录音助手登录。完成后跳到 `ardelva://auth?code=<一次性兑换码>`。
+- `POST /auth/redeem` `{ "code", "verifier", "name", "platform"? }` → `{ "token" }`：App 用 PKCE verifier 兑换设备令牌（`platform` 是 `ios`（默认）或 `mac`，设备列表里据此显示图标）。兑换码 5 分钟有效、只能用一次。
 - `POST /auth/logout`：作废当前设备的会话（Bearer 或 cookie；cookie 需带 `x-ardelva: 1`），并清除 cookie。
 - `GET /api/me` → `{ "userId", "sessionId", "email", "name" }`（旧版令牌的 `sessionId` 是 `legacy`）
 - `GET /api/sessions` → `[{ "id", "platform": "web"|"ios", "name", "created", "lastSeen", "timeZone", "tools": ["工具名"], "current": bool }]`
@@ -313,7 +313,7 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 
 ## 会议笔记
 
-一场会议 = 一篇**会议笔记**（用户自己记）+ 一篇**转写稿**（录音逐段转写或导入的转写），两篇都是普通笔记、互相链接、进知识库（`src/meetings`）。会议笔记在「会议」文件夹（设置 `notesMeetingFolder`），frontmatter 有 `type: 会议`、`date`、`time`、`event`、`calendar`、`location`、`attendees`、`transcript: "[[转写稿]]"`、`tags: [会议]`；转写稿在「会议/转写」，每段一行：`**[00:03:12] 我**：这一段说的话 ^t000312`（时间从这场会议第一次开始录音算起；「我」= 麦克风，「对方」= 共享的会议声音，只录现场时不写说话人；块 ID 供纪要引用）。不往原日历里写任何东西。
+一场会议 = 一篇**会议笔记**（用户自己记）+ 一篇**转写稿**（录音逐段转写或导入的转写），两篇都是普通笔记、互相链接、进知识库（`src/meetings`）。会议笔记在「会议」文件夹（设置 `notesMeetingFolder`），frontmatter 有 `type: 会议`、`date`、`time`、`event`、`calendar`、`location`、`attendees`、`transcript: "[[转写稿]]"`、`tags: [会议]`；转写稿在「会议/转写」，每段一行：`**[00:03:12] 我**：这一段说的话 ^t000312`（时间从这场会议第一次开始录音算起；「我」= 麦克风，「对方」= 共享的会议声音（网页共享标签页，或 Mac 录音助手录的电脑播放的声音），只录现场时不写说话人；块 ID 供纪要引用）。不往原日历里写任何东西。
 
 | 接口 | 说明 |
 |---|---|

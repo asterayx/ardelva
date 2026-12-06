@@ -180,7 +180,7 @@ export const useRecorder = create<RecorderState>((set, get) => ({
       if (!sys.getAudioTracks().length) {
         sys.getTracks().forEach((t) => t.stop());
         mic.getTracks().forEach((t) => t.stop());
-        throw new Error("共享里没有声音：请选择会议所在的标签页，并打开「同时分享标签页音频」。Mac 上的 Chrome 只能分享标签页的声音；桌面版飞书、腾讯会议、Zoom 请只录麦克风，或用之后的 Mac 录音助手");
+        throw new Error("共享里没有声音：请选择会议所在的标签页，并打开「同时分享标签页音频」。Mac 上的 Chrome 只能分享标签页的声音；用桌面版飞书、腾讯会议、Zoom 开会时请用 Mac 录音助手，或者只录麦克风");
       }
     }
     session = Math.random().toString(36).slice(2, 10);

@@ -119,15 +119,15 @@ const bearer = (token) => ({
   }),
 });
 
-async function iosLogin(name = "测试 iPhone", verifierOverride) {
+async function iosLogin(name = "测试 iPhone", verifierOverride, client = "ios") {
   const verifier = b64url(randomBytes(32));
   const challenge = b64url(createHash("sha256").update(verifier).digest());
   const b = new Browser(); // ASWebAuthenticationSession 自己的 cookie
-  const r = await b.login(`/auth/login?client=ios&challenge=${challenge}&device=${encodeURIComponent(name)}`);
+  const r = await b.login(`/auth/login?client=${client}&challenge=${challenge}&device=${encodeURIComponent(name)}`);
   const loc = r.headers.get("location");
   assert.match(loc, /^ardelva:\/\/auth\?code=/);
   const code = new URL(loc).searchParams.get("code");
-  const red = await fetch(BASE + "/auth/redeem", { method: "POST", body: JSON.stringify({ code, verifier: verifierOverride ?? verifier, name }) });
+  const red = await fetch(BASE + "/auth/redeem", { method: "POST", body: JSON.stringify({ code, verifier: verifierOverride ?? verifier, name, ...(client === "mac" ? { platform: "mac" } : {}) }) });
   return { status: red.status, body: await red.json() };
 }
 
@@ -210,6 +210,14 @@ async function main() {
     assert.deepEqual(sessions.map((s) => s.platform).sort(), ["ios", "web", "web"]);
     assert.ok(sessions.find((s) => s.platform === "ios").current);
     log("ios login ok");
+
+    // Mac 录音助手：同一套 PKCE 兑换，设备列表里是 mac
+    const mac = await iosLogin("测试 Mac", undefined, "mac");
+    assert.equal(mac.status, 200);
+    const macSessions = await (await bearer(mac.body.token).api("GET", "/sessions")).json();
+    assert.equal(macSessions.find((s) => s.current).platform, "mac");
+    assert.equal(macSessions.find((s) => s.current).name, "测试 Mac");
+    log("mac login ok");
 
     // 3. 另一个用户：数据隔离
     currentUser = { sub: "bob02", email: "bob@example.com", name: "Bob" };

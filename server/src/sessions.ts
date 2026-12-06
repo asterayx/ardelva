@@ -7,7 +7,7 @@ import { randomToken, sha256 } from "./oidc";
 
 export interface SessionInfo {
   id: string;
-  platform: "web" | "ios" | string;
+  platform: "web" | "ios" | "mac" | string;
   name: string;
   created: number;
   lastSeen: number;
@@ -118,7 +118,7 @@ export class Sessions {
     return new Set(this.get(id)?.tools ?? []);
   }
 
-  // MARK: iOS 一次性兑换码（PKCE）
+  // MARK: App（iOS、Mac 录音助手）一次性兑换码（PKCE）
 
   async createCode(challenge: string, name: string): Promise<string> {
     this.sql.exec("DELETE FROM auth_codes WHERE expires < ?", Date.now());
@@ -130,13 +130,13 @@ export class Sessions {
   }
 
   /// 兑换：码只能用一次，过期或 verifier 不对都失败
-  async redeem(id: string, secret: string, challenge: string, name?: string): Promise<{ token: string } | { error: string }> {
+  async redeem(id: string, secret: string, challenge: string, name?: string, platform: "ios" | "mac" = "ios"): Promise<{ token: string } | { error: string }> {
     const r = this.sql.exec<{ secret_hash: string; challenge: string; name: string; expires: number }>(
       "SELECT secret_hash, challenge, name, expires FROM auth_codes WHERE id = ?", id).toArray()[0];
     this.sql.exec("DELETE FROM auth_codes WHERE id = ?", id);
     if (!r || r.expires < Date.now()) return { error: "兑换码已失效，请重新登录" };
     if (r.secret_hash !== await sha256(secret) || r.challenge !== challenge) return { error: "兑换码校验失败" };
-    const { token } = await this.create("ios", name || r.name);
+    const { token } = await this.create(platform, name || r.name);
     return { token };
   }
 }

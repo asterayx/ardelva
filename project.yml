@@ -3,6 +3,7 @@ options:
   bundleIdPrefix: com.ardelva
   deploymentTarget:
     iOS: "17.0"
+    macOS: "14.4"
 
 # Markdown 解析（cmark-gfm）和 LaTeX 公式排版
 packages:
@@ -172,3 +173,33 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ardelva.app.translate
         APPLICATION_EXTENSION_API_ONLY: YES
+
+  # Mac 录音助手（菜单栏小工具，macOS 14.4+）：桌面版会议软件开会时，麦克风记成「我」、电脑播放的声音
+  # （Core Audio 系统音频旁路）记成「对方」，分段上传转写进会议笔记。不用 App Sandbox（系统音频旁路、
+  # 聚合设备），开启 Hardened Runtime，用 Developer ID 签名、公证后分发。
+  ArdelvaRecorder:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.4"
+    sources:
+      - Mac
+    entitlements:
+      path: Mac/ArdelvaRecorder.entitlements
+      properties:
+        # Hardened Runtime 下用麦克风
+        com.apple.security.device.audio-input: true
+    info:
+      path: Mac/Info.plist
+      properties:
+        CFBundleDisplayName: Ardelva 录音助手
+        # 只在菜单栏，不进程序坞
+        LSUIElement: true
+        LSApplicationCategoryType: public.app-category.productivity
+        NSMicrophoneUsageDescription: 录下你在会议里说的话（记成「我」），转写进会议笔记。
+        NSAudioCaptureUsageDescription: 录下电脑播放的会议声音（记成「对方」），转写进会议笔记。只在你开始录音时使用。
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.ardelva.recorder
+        PRODUCT_NAME: Ardelva Recorder
+        ENABLE_HARDENED_RUNTIME: YES
+        TARGETED_DEVICE_FAMILY: ""
