@@ -63,6 +63,7 @@ Ardelva 的服务端有两种部署方式，用的是**同一份代码、同一�
 
 - 运行 `run_python`。镜像里装好了 pandas、matplotlib、seaborn、scipy、openpyxl、PyMuPDF、tesseract（中英文 OCR）、Playwright + Chromium、中文字体等。
 - 处理附件：渲染 PDF 扫描页、识别文字、转换图片格式。
+- 技能：助理加载技能（`skill_load`）时，把笔记库「技能」文件夹里那个技能的脚本、模板等文件复制到 `skills/<文件夹>/`，`run_python` 直接用。
 - 导出笔记 PDF：用镜像里的无界面 Chromium 打开网页端的排版页（`/opt/print-web`，paged.js 按 A4 分页），存成 PDF。
 - 容器不联网，大约 10 分钟没有操作就回收。
 - 对话里的附件会复制到 `input/`；`output/` 里新生成的文件在运行结束后存进 R2，作为文件发到对话里。
@@ -242,6 +243,7 @@ sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com
 | 语音识别、朗读、翻译、快捷问答 | 服务器（云端模式下手机把录音、文字交给服务器，`/api/speech/transcribe`、`/api/tts`、`/api/translate`、`/api/ask`）；本机模式下是手机 | 是（录音、文字） | **语音识别默认是 `tg.asteraix.com` 的 Qwen3-ASR**。改成内部服务，或用 Apple 系统识别（在手机上完成）；朗读默认是 Apple 系统朗读，在手机上完成 |
 | 搜索、网页读取、HTTP 请求、地图 | 服务器 | 搜索词、网址 | 需要上网能力时才开；不需要就在「工具」里关闭搜索、网页、HTTP 请求 |
 | MCP、自定义 API | 服务器 | 是 | 只配置内部服务 |
+| 从 GitHub 导入技能 | 服务器（用户点「从 GitHub 导入」时） | 否（只下载仓库的 zip） | 不用这个功能，或改用上传 zip |
 | 账号登录 | 服务器、浏览器 | 账号信息 | 用访问令牌，或对接内部的 OIDC 身份系统 |
 | 推送通知 | 服务器 → Apple | 通知标题 | 默认不启用（没有 APNs 密钥就不发） |
 | `https://workers.cloudflare.com/cf.json` | wrangler 启动时 | 否（只下载请求元数据的默认值） | 拿不到时自动用默认值，可以在防火墙上拦掉 |

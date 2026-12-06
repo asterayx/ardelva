@@ -17,7 +17,7 @@ RUN --mount=type=secret,id=extra_ca \
 RUN --mount=type=secret,id=extra_ca \
     if [ -s /run/secrets/extra_ca ]; then export PIP_CERT=/run/secrets/extra_ca; fi; \
     pip install --no-cache-dir \
-      numpy pandas matplotlib openpyxl xlrd seaborn scipy tabulate pymupdf pillow-heif
+      numpy pandas matplotlib openpyxl xlrd seaborn scipy tabulate pymupdf pillow-heif python-pptx python-docx pyyaml
 
 # matplotlib 配置：无界面后端 + 中文字体；构建时预先生成字体缓存，避免每次运行都重新扫描
 ENV MPLCONFIGDIR=/opt/mplconfig MPLBACKEND=Agg PYTHONIOENCODING=utf-8 LANG=C.UTF-8

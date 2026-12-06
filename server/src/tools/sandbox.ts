@@ -67,9 +67,10 @@ export const defaultSandboxGetter: SandboxGetter = (env, name) => {
 const DESCRIPTION = `在隔离的 Python 3 沙箱（Linux 容器）里运行代码，用于数据分析、统计计算、画图表、读写 Excel/CSV 等文件。
 - 工作目录是 /workspace。对话里用户发的附件会复制到 input/（例如 pd.read_excel('input/销售.xlsx')）；默认复制最近的附件（最多 10 个），也可以用 files 指定文件名。只有提取文字、没有原文件的附件保存为「文件名.txt」。
 - 要交给用户的文件（图表、表格、报告）保存到 output/，例如 plt.savefig('output/chart.png')、df.to_excel('output/结果.xlsx', index=False)。运行结束后 output/ 里新增或修改的文件会自动发给用户（最多 10 个，每个不超过 20 MB）。
-- 已安装 numpy、pandas、matplotlib、seaborn、scipy、openpyxl、xlrd、tabulate、pymupdf（读写 PDF）、Pillow。matplotlib 已配置中文字体（Noto Sans CJK），可以直接用中文标题和坐标轴标签，不需要再设置字体。
+- 已安装 numpy、pandas、matplotlib、seaborn、scipy、openpyxl、xlrd、tabulate、pymupdf（读写 PDF）、Pillow、python-pptx（读写 PPT）、python-docx（读写 Word）、PyYAML。matplotlib 已配置中文字体（Noto Sans CJK），可以直接用中文标题和坐标轴标签，不需要再设置字体。
 - 用 print 输出需要看的结果；输出过长会被截断，大表格请先汇总，或只打印 head() / describe()。
 - 每次调用都是新的 Python 进程，变量不会保留；同一对话里的文件会保留一段时间（沙箱约 10 分钟无操作后回收，文件随之清空），需要在后续调用里复用的中间结果请写到文件。
+- 用 skill_load 加载的技能，文件在 skills/<技能文件夹>/ 下，可以直接运行里面的脚本（subprocess 调 python3）、读模板和 Logo。
 - 沙箱不能联网，不能 pip install。`;
 
 export function sandboxTool(env: Env, getSandbox: SandboxGetter = defaultSandboxGetter): AgentToolDef | null {

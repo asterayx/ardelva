@@ -716,6 +716,11 @@ export class NotesService {
     return out;
   }
 
+  /// 文件夹下的全部条目（技能等按文件夹组织的内容用）
+  entriesUnder(dir: string): { id: string; path: string; kind: string; rev: number; size: number; content: string | null; blobKey: string | null; mtime: number }[] {
+    return this.under(dir).map((r) => ({ id: r.id, path: r.path, kind: r.kind, rev: r.rev, size: r.size, content: r.content, blobKey: r.blob_key, mtime: r.mtime }));
+  }
+
   private under(dir: string): Row[] {
     const k = pathKey(dir) + "/";
     return this.live().filter((x) => pathKey(x.path).startsWith(k));

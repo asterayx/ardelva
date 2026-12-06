@@ -38,6 +38,8 @@ export interface RunHost {
   schedule(): void;
   /// 宿主额外提供的服务端工具（定时任务等）
   extraTools(): AgentToolDef[];
+  /// 系统提示里的技能列表（没有技能时为空）
+  skillsSection?(): string;
   /// 用户消息带的页面上下文（当前笔记、选中的文字、输出位置）→ 附给模型的说明；history 是这个对话之前的消息（判断笔记内容是否已经给过）
   pageContext?(ctx: MessageContext, history: ChatMessage[]): Promise<string>;
   /// 用户在侧栏里勾选为输入的笔记附件 → 解析好的附件（加到这条消息上发给模型）
@@ -698,6 +700,7 @@ export class Runner {
 时区：${this.timeZone()}`;
     if (!hasTools) s += "\n\n当前没有启用任何工具。";
     s += this.h.memory.coreSection();
+    s += this.h.skillsSection?.() ?? "";
     const custom = (this.config.settings.systemPrompt || "").trim();
     if (custom) s += `\n\n用户的额外指令：\n${custom}`;
     // 摘要放在最后：压缩时才变化

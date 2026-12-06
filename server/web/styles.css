@@ -1260,3 +1260,14 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
   .plan-single { padding: 8px 10px 32px; }
   .plan-tabs a { padding: 4px 10px; }
 }
+
+/* 设置 → 技能 */
+.skill-row { display: flex; gap: 10px; align-items: flex-start; padding: 10px 0; border-bottom: 1px solid var(--hairline); }
+.skill-main { flex: 1; min-width: 0; }
+.skill-name { font-weight: 600; }
+.skill-name small { margin-left: 8px; font-weight: 400; color: var(--ink-3); font-size: 12px; }
+.skill-desc { color: var(--ink-2); font-size: 13px; margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.skill-meta { color: var(--ink-3); font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; }
+.skill-actions { display: flex; gap: 2px; flex-shrink: 0; }
+.skill-url { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.skill-url .modal-actions { margin-top: 0; }

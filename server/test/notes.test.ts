@@ -289,8 +289,8 @@ test("HTTP 接口和助理工具", async () => {
 test("今天的手帐删掉重建：今天在首页说过的话补回随心聊（客气话、昨天的不补，不重复）", async () => {
   const now = Date.now();
   const msgs = [
-    { text: "下午三点约了王总", createdAt: now - 60_000 },
-    { text: "好的", createdAt: now - 30_000 },
+    { text: "下午三点约了王总", createdAt: now - 2_000 },
+    { text: "好的", createdAt: now - 1_000 },
     { text: "昨天的事", createdAt: now - 30 * 3600_000 },
   ];
   const { s } = service({ homeMessages: () => msgs });

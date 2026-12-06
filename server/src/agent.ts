@@ -20,6 +20,7 @@ import { defaultSandboxGetter } from "./tools/sandbox";
 import { pickDevice } from "./devicetools";
 import { noteSettings } from "./notes/template";
 import { NotesService } from "./notes";
+import { SkillsService } from "./skills";
 import { MeetingService } from "./meetings";
 import { officeToMarkdown } from "./attach/office";
 import { CalendarService } from "./calendar";
@@ -42,6 +43,7 @@ export class UserAgent extends DurableObject<Env> {
   private runner: Runner;
   private tasks: TaskService;
   private notes: NotesService;
+  private skills: SkillsService;
   private meetings: MeetingService;
   private calendar: CalendarService;
   private mail: MailService;
@@ -94,7 +96,8 @@ export class UserAgent extends DurableObject<Env> {
       pickDevice: (tool, origin) => this.pickDevice(tool, origin),
       push: (convId, kind, title, body, deviceId) => { this.ctx.waitUntil(this.push(convId, kind, title, body, deviceId)); },
       schedule: () => this.schedule(),
-      extraTools: () => [...this.tasks.tools(), ...this.notes.tools(), ...this.calendar.tools(), ...this.mail.tools()],
+      extraTools: () => [...this.tasks.tools(), ...this.notes.tools(), ...this.skills.tools(), ...this.calendar.tools(), ...this.mail.tools()],
+      skillsSection: () => this.skills.section(),
       pageContext: async (c, history) => this.notes.contextFor(c, history),
       pageFiles: (c) => this.notes.filesFor(c),
       finished: (run, status, lastText) => {
@@ -126,6 +129,8 @@ export class UserAgent extends DurableObject<Env> {
       homeMessages: (since) => this.store.homeMessages(since),
     });
     this.notes.init();
+    this.skills = new SkillsService({ sql: ctx.storage.sql, bucket: env.FILES, notes: this.notes, sandbox: env.SANDBOX ? defaultSandboxGetter : null });
+    this.skills.init();
     this.meetings = new MeetingService({
       sql: ctx.storage.sql,
       bucket: env.FILES,
@@ -833,6 +838,7 @@ export class UserAgent extends DurableObject<Env> {
       return this.meetings.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null,
         (work) => ndjsonStream(req.signal, work), (p) => this.ctx.waitUntil(p));
     }
+    if (seg[0] === "skills") return this.skills.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null);
     if (seg[0] === "notes") return this.notes.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null);
 
     if (seg[0] === "memory") return this.memory.handleHTTP(req, path.replace(/^\/memory/, ""));

@@ -1,0 +1,396 @@
+// 技能（Agent Skills）：笔记库「技能」文件夹里每个子文件夹是一个技能，里面的 SKILL.md 是说明
+// （和 Anthropic Agent Skills 同一个格式：开头 YAML 写 name、description，正文是做法；同一个文件夹里可以有脚本、模板、Logo 等文件）。
+// - 系统提示里只放每个技能的名字和一句说明；做相关的事之前助理调用 skill_load 读完整的 SKILL.md，
+//   同时把这个技能的全部文件复制进对话的代码沙盒（/workspace/skills/<文件夹>/），run_python 可以直接用里面的脚本和模板。
+// - 导入：上传 zip，或者填 GitHub 地址（公开仓库，可以指到仓库里的某个文件夹）。一个包里有几个 SKILL.md 就装几个技能，
+//   同名的技能整个替换（技能文件夹里多出来的旧文件删掉）。来源记在 skill_sources 表里，「更新」时按原来的地址重新导入。
+import { readZip } from "../attach/zip";
+import { ToolError, argString, Schema, type AgentToolDef, type ToolContext } from "../tool";
+import type { NotesService } from "../notes";
+import { isMarkdown, normalizePath, pathKey, MAX_ATTACHMENT_BYTES } from "../notes/paths";
+import { sandboxName, WORKDIR, type SandboxGetter } from "../tools/sandbox";
+
+export const SKILLS_DIR = "技能";
+const SKILL_FILE = "SKILL.md";
+const MAX_SKILLS_PER_IMPORT = 50;
+const MAX_FILES_PER_SKILL = 300;
+const MAX_IMPORT_BYTES = 60 * 1024 * 1024;
+const MAX_SKILL_BYTES = 50 * 1024 * 1024;
+const MAX_DESCRIPTION = 1024;
+const MAX_READ_CHARS = 60_000;
+
+export interface SkillInfo {
+  /// 技能文件夹名（「技能/」下面那一层）
+  folder: string;
+  name: string;
+  description: string;
+  /// SKILL.md 的路径和 id（打开用）
+  path: string;
+  id: string;
+  files: number;
+  size: number;
+  mtime: number;
+  /// 从哪里导入的（zip 文件名或 GitHub 地址）；自己写的没有
+  source: string | null;
+}
+
+export interface ImportResult { imported: SkillInfo[]; errors: string[] }
+
+export class SkillError extends Error {
+  constructor(message: string, public status = 400) { super(message); }
+}
+
+interface Deps {
+  sql: SqlStorage;
+  bucket: R2Bucket;
+  notes: NotesService;
+  /// 沙盒（没部署沙盒时不提供）
+  sandbox?: SandboxGetter | null;
+  fetch?: typeof fetch;
+}
+
+/// SKILL.md 开头的 name、description（支持引号、`>` / `|` 多行写法）
+export function parseSkillHeader(md: string): { name: string; description: string; body: string } {
+  const m = /^﻿?---[ \t]*\r?\n([\s\S]*?)\r?\n---[ \t]*(?:\r?\n|$)/.exec(md);
+  if (!m) return { name: "", description: "", body: md };
+  const lines = m[1].split(/\r?\n/);
+  const fields: Record<string, string> = {};
+  for (let i = 0; i < lines.length; i++) {
+    const km = /^([A-Za-z_][\w-]*):[ \t]*(.*)$/.exec(lines[i]);
+    if (!km) continue;
+    let v = km[2].trim();
+    if (/^[>|][+-]?$/.test(v)) {
+      const folded = v.startsWith(">");
+      const block: string[] = [];
+      while (i + 1 < lines.length && (/^\s/.test(lines[i + 1]) || lines[i + 1].trim() === "")) block.push(lines[++i].trim());
+      v = folded ? block.filter(Boolean).join(" ") : block.join("\n").trim();
+    } else {
+      // 普通标量后面缩进的续行
+      while (i + 1 < lines.length && /^\s+\S/.test(lines[i + 1]) && !/^\s*-/.test(lines[i + 1])) v += " " + lines[++i].trim();
+      if ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'"))) {
+        v = v.startsWith('"') ? v.slice(1, -1).replace(/\\"/g, '"').replace(/\\n/g, "\n") : v.slice(1, -1).replace(/''/g, "'");
+      }
+    }
+    fields[km[1].toLowerCase()] = v;
+  }
+  return { name: fields.name ?? "", description: fields.description ?? "", body: md.slice(m[0].length) };
+}
+
+/// 技能文件夹名：用 name（去掉不能当路径的字符），没有时用原来的文件夹名
+export function skillFolderName(name: string, fallback: string): string {
+  const clean = (s: string) => s.normalize("NFC").replace(/[\u0000-\u001f<>:"|?*\\/]/g, "-").replace(/^\.+/, "").trim().slice(0, 80);
+  return clean(name) || clean(fallback) || "skill";
+}
+
+/// GitHub 地址 → 下载 zip 的地址和仓库里的子路径。支持
+/// github.com/o/r、github.com/o/r/tree/<分支>/<路径>、github.com/o/r/blob/<分支>/<路径>/SKILL.md、o/r
+export function parseGitHubURL(raw: string): { owner: string; repo: string; ref: string | null; sub: string; zip: string; display: string } | null {
+  let s = raw.trim().replace(/\.git$/, "").replace(/\/+$/, "");
+  if (/^[\w.-]+\/[\w.-]+$/.test(s)) s = `https://github.com/${s}`;
+  let u: URL;
+  try { u = new URL(s.startsWith("http") ? s : `https://${s}`); } catch { return null; }
+  if (!/^(www\.)?github\.com$/i.test(u.hostname)) return null;
+  const seg = u.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+  if (seg.length < 2) return null;
+  const [owner, repo] = seg;
+  let ref: string | null = null;
+  let sub = "";
+  if ((seg[2] === "tree" || seg[2] === "blob") && seg[3]) {
+    ref = seg[3];
+    const rest = seg.slice(4);
+    if (seg[2] === "blob" && rest.length && /\.md$/i.test(rest[rest.length - 1])) rest.pop();
+    sub = rest.join("/");
+  }
+  if (!/^[\w.-]+$/.test(owner) || !/^[\w.-]+$/.test(repo)) return null;
+  const zip = `https://codeload.github.com/${owner}/${repo}/zip/${ref ? encodeURIComponent(ref) : "HEAD"}`;
+  return { owner, repo, ref, sub, zip, display: `https://github.com/${owner}/${repo}${ref ? `/tree/${ref}${sub ? `/${sub}` : ""}` : ""}` };
+}
+
+/// zip 里的技能：每个 SKILL.md 所在的文件夹是一个技能（嵌在别的技能里面的不算单独的技能）
+export function findSkillRoots(names: string[], sub = ""): string[] {
+  const prefix = sub ? sub.replace(/^\/|\/$/g, "") + "/" : "";
+  const roots = names
+    .filter((n) => !n.endsWith("/") && !n.startsWith("__MACOSX/") && n.split("/").pop()!.toUpperCase() === SKILL_FILE.toUpperCase())
+    .map((n) => n.slice(0, n.length - SKILL_FILE.length).replace(/\/$/, ""))
+    .filter((r) => !prefix || (r + "/").startsWith(prefix) || r + "/" === prefix);
+  roots.sort((a, b) => a.length - b.length);
+  const out: string[] = [];
+  for (const r of roots) if (!out.some((o) => o === "" || (r + "/").startsWith(o + "/"))) out.push(r);
+  return out;
+}
+
+export class SkillsService {
+  constructor(private d: Deps) {}
+
+  init() {
+    this.d.sql.exec(`CREATE TABLE IF NOT EXISTS skill_sources (folder_key TEXT PRIMARY KEY, folder TEXT NOT NULL, source TEXT NOT NULL, imported_at INTEGER NOT NULL)`);
+  }
+
+  private sources(): Map<string, string> {
+    const m = new Map<string, string>();
+    for (const r of this.d.sql.exec("SELECT folder_key, source FROM skill_sources").toArray()) m.set(String(r.folder_key), String(r.source));
+    return m;
+  }
+
+  /// 装好的技能（「技能/<文件夹>/SKILL.md」）
+  list(): SkillInfo[] {
+    const entries = this.d.notes.entriesUnder(SKILLS_DIR);
+    const src = this.sources();
+    const out: SkillInfo[] = [];
+    for (const e of entries) {
+      const rel = e.path.slice(SKILLS_DIR.length + 1).split("/");
+      if (rel.length !== 2 || e.kind !== "md" || rel[1].toUpperCase() !== SKILL_FILE.toUpperCase()) continue;
+      const folder = rel[0];
+      const h = parseSkillHeader(e.content ?? "");
+      const inside = entries.filter((x) => x.kind !== "dir" && pathKey(x.path).startsWith(pathKey(`${SKILLS_DIR}/${folder}/`)));
+      out.push({
+        folder, name: h.name || folder, description: h.description.slice(0, MAX_DESCRIPTION), path: e.path, id: e.id,
+        files: inside.length, size: inside.reduce((a, x) => a + (x.size || 0), 0), mtime: Math.max(...inside.map((x) => x.mtime)),
+        source: src.get(pathKey(folder)) ?? null,
+      });
+    }
+    return out.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  private find(name: string): SkillInfo | undefined {
+    const k = name.trim().toLowerCase();
+    const all = this.list();
+    return all.find((s) => s.name.toLowerCase() === k) ?? all.find((s) => s.folder.toLowerCase() === k);
+  }
+
+  /// 系统提示里的技能列表（只在有技能时出现）
+  section(): string {
+    const all = this.list();
+    if (!all.length) return "";
+    const lines = all.map((s) => `- ${s.name}：${s.description.replace(/\s+/g, " ").slice(0, 600) || "（没有说明）"}`);
+    return `\n\n## 技能\n用户装了下面这些技能（笔记库「${SKILLS_DIR}」文件夹）。要做的事和某个技能的说明对得上时，先调用 skill_load 读它的完整说明，再按说明做；说明里提到的脚本、模板等文件会复制到代码沙盒的 skills/<技能文件夹>/ 下，用 run_python 运行或读取。用不上的技能不要加载。\n${lines.join("\n")}`;
+  }
+
+  tools(): AgentToolDef[] {
+    if (!this.list().length) return [];
+    return [{
+      name: "skill_load",
+      description: `加载一个技能：返回它的 SKILL.md 全文和技能文件夹里的文件列表，并把这些文件复制到代码沙盒的 ${WORKDIR}/skills/<技能文件夹>/（有沙盒时）。传 file 时只读技能里的那个文件（文本），用于说明里让你「再看某某文件」的情况。`,
+      schema: Schema.object({
+        name: Schema.string("技能名（系统提示「技能」一节里的名字）"),
+        file: Schema.string("可选：只读技能文件夹里的这个文件（相对路径，例如 reference.md、scripts/build.py）"),
+      }, ["name"]),
+      where: "server",
+      sideEffect: false,
+      untrusted: false,
+      run: (args, ctx) => this.load(argString(args, "name") ?? "", argString(args, "file"), ctx),
+    }];
+  }
+
+  private async bytesOf(e: { kind: string; content: string | null; blobKey: string | null }): Promise<Uint8Array | null> {
+    if (e.kind === "md") return new TextEncoder().encode(e.content ?? "");
+    if (!e.blobKey) return null;
+    const obj = await this.d.bucket.get(e.blobKey);
+    return obj ? new Uint8Array(await obj.arrayBuffer()) : null;
+  }
+
+  private async load(name: string, file: string | undefined, ctx: ToolContext) {
+    const s = this.find(name);
+    if (!s) throw new ToolError(`没有叫「${name}」的技能。已装的：${this.list().map((x) => x.name).join("、") || "无"}`);
+    const base = `${SKILLS_DIR}/${s.folder}/`;
+    const files = this.d.notes.entriesUnder(`${SKILLS_DIR}/${s.folder}`).filter((e) => e.kind !== "dir");
+    if (file) {
+      const want = pathKey(base + file.replace(/^\/+/, "").replace(/^skills\/[^/]+\//, ""));
+      const e = files.find((x) => pathKey(x.path) === want);
+      if (!e) throw new ToolError(`技能「${s.name}」里没有 ${file}。有这些文件：${files.map((x) => x.path.slice(base.length)).join("、")}`);
+      const b = await this.bytesOf(e);
+      if (!b) throw new ToolError("文件内容读不到");
+      let text: string;
+      try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(b); } catch { return { text: `${file} 不是文本文件（${b.byteLength} 字节），请在沙盒里用 run_python 处理：${WORKDIR}/skills/${s.folder}/${file}` }; }
+      return { text: text.length > MAX_READ_CHARS ? text.slice(0, MAX_READ_CHARS) + `\n…（只显示了前 ${MAX_READ_CHARS} 字）` : text };
+    }
+    const skill = files.find((x) => pathKey(x.path) === pathKey(s.path));
+    const md = skill?.content ?? "";
+    const lines = [`# 技能：${s.name}`, "", md.length > MAX_READ_CHARS ? md.slice(0, MAX_READ_CHARS) + "\n…（后面省略）" : md];
+    const others = files.filter((x) => x !== skill);
+    if (others.length) lines.push("", "## 技能里的其他文件", ...others.map((x) => `- ${x.path.slice(base.length)}（${x.size} 字节）`));
+    const getter = this.d.sandbox;
+    if (getter && ctx.env?.SANDBOX) {
+      try {
+        const box = getter(ctx.env, sandboxName(ctx.userId, ctx.convId));
+        await box.prepare();
+        const dir = `${WORKDIR}/skills/${s.folder}`;
+        const have = new Map((await box.listFiles(dir)).map((e) => [e.path, e.size]));
+        for (const e of files) {
+          ctx.signal.throwIfAborted();
+          const rel = e.path.slice(base.length);
+          const b = await this.bytesOf(e);
+          if (!b || have.get(rel) === b.byteLength) continue;
+          await box.writeFile(`${dir}/${rel}`, b);
+        }
+        lines.push("", `技能文件已复制到沙盒：${dir}/（run_python 的工作目录是 ${WORKDIR}，所以相对路径是 skills/${s.folder}/…）。说明里写的脚本路径按这个目录理解；要交给用户的文件照常存到 output/。`);
+      } catch (e) {
+        if (ctx.signal.aborted) throw e;
+        lines.push("", `注意：技能文件没能复制进沙盒（${(e as Error).message}），需要脚本时可以用 skill_load 的 file 参数读出来再在 run_python 里写出。`);
+      }
+    } else if (others.length) {
+      lines.push("", "注意：这里没有代码沙盒，技能里的脚本不能运行；需要时用 file 参数读文件内容。");
+    }
+    return { text: lines.join("\n") };
+  }
+
+  // MARK: 导入
+
+  /// 从 zip 导入（一个包里可以有多个技能）
+  async importZip(data: Uint8Array, source: string, device: string | null, sub = "", sourceFor?: (root: string) => string): Promise<ImportResult> {
+    if (data.byteLength > MAX_IMPORT_BYTES) throw new SkillError(`压缩包太大（超过 ${MAX_IMPORT_BYTES / 1024 / 1024} MB）`);
+    let zip;
+    try { zip = readZip(data); } catch { throw new SkillError("不是有效的 zip 文件"); }
+    let names = zip.names();
+    // GitHub 下载的包外面套一层「仓库名-分支/」
+    const tops = new Set(names.map((n) => n.split("/")[0]));
+    const strip = tops.size === 1 && names.every((n) => n.includes("/")) && !names.some((n) => n.toUpperCase() === SKILL_FILE.toUpperCase()) ? [...tops][0] + "/" : "";
+    const rel = (n: string) => (strip && n.startsWith(strip) ? n.slice(strip.length) : n);
+    const all = names.map((n) => ({ raw: n, rel: rel(n) })).filter((x) => x.rel);
+    names = all.map((x) => x.rel);
+    let roots = findSkillRoots(names, sub);
+    if (!roots.length) throw new SkillError(sub ? `「${sub}」下面没有找到 SKILL.md` : "包里没有找到 SKILL.md（每个技能是一个带 SKILL.md 的文件夹）");
+    const errors: string[] = [];
+    if (roots.length > MAX_SKILLS_PER_IMPORT) {
+      errors.push(`包里有 ${roots.length} 个技能，只导入了前 ${MAX_SKILLS_PER_IMPORT} 个`);
+      roots = roots.slice(0, MAX_SKILLS_PER_IMPORT);
+    }
+    const imported: SkillInfo[] = [];
+    const used = new Set<string>();
+    for (const root of roots) {
+      const pre = root ? root + "/" : "";
+      const mine = all.filter((x) => !x.rel.endsWith("/") && x.rel.startsWith(pre) && !roots.some((o) => o !== root && o.length > root.length && x.rel.startsWith(o + "/")));
+      const skillEntry = mine.find((x) => x.rel.slice(pre.length).toUpperCase() === SKILL_FILE.toUpperCase())!;
+      const md = (await zip.text(skillEntry.raw)) ?? "";
+      const h = parseSkillHeader(md);
+      const fallback = root.split("/").pop() || source.replace(/\.zip$/i, "").split("/").pop() || "skill";
+      let folder = skillFolderName(h.name, fallback);
+      if (used.has(folder.toLowerCase())) folder = skillFolderName(`${folder}-${fallback}`, fallback);
+      used.add(folder.toLowerCase());
+      try {
+        const files: { path: string; data: Uint8Array }[] = [];
+        let total = 0;
+        for (const x of mine) {
+          const r = x.rel.slice(pre.length);
+          if (r.split("/").some((s) => s.startsWith(".") || s === "__MACOSX")) continue;
+          const name = r.toUpperCase() === SKILL_FILE.toUpperCase() ? SKILL_FILE : r;
+          const path = normalizePath(`${SKILLS_DIR}/${folder}/${name}`);
+          if (!path) { errors.push(`${folder}：跳过了不能当路径的文件 ${r}`); continue; }
+          if (zip.size(x.raw) > MAX_ATTACHMENT_BYTES) { errors.push(`${folder}：${r} 超过 20 MB，跳过`); continue; }
+          if (files.length >= MAX_FILES_PER_SKILL) { errors.push(`${folder}：文件超过 ${MAX_FILES_PER_SKILL} 个，其余跳过`); break; }
+          const b = await zip.bytes(x.raw);
+          if (!b) continue;
+          total += b.byteLength;
+          if (total > MAX_SKILL_BYTES) throw new SkillError(`技能「${folder}」超过 ${MAX_SKILL_BYTES / 1024 / 1024} MB`);
+          files.push({ path, data: b });
+        }
+        await this.write(folder, files, device);
+        this.d.sql.exec(`INSERT INTO skill_sources (folder_key, folder, source, imported_at) VALUES (?, ?, ?, ?)
+          ON CONFLICT(folder_key) DO UPDATE SET folder = excluded.folder, source = excluded.source, imported_at = excluded.imported_at`,
+          pathKey(folder), folder, sourceFor ? sourceFor(root) : source, Date.now());
+        const info = this.list().find((s) => s.folder.toLowerCase() === folder.toLowerCase());
+        if (info) imported.push(info);
+      } catch (e) {
+        errors.push(`${folder}：${(e as Error).message}`);
+      }
+    }
+    if (!imported.length && errors.length) throw new SkillError(errors.join("；"));
+    return { imported, errors };
+  }
+
+  /// 写进笔记库：同名技能整个替换（文件内容没变的不动，多出来的旧文件删掉）
+  private async write(folder: string, files: { path: string; data: Uint8Array }[], device: string | null) {
+    const existing = this.d.notes.entriesUnder(`${SKILLS_DIR}/${folder}`).filter((e) => e.kind !== "dir");
+    const keep = new Set(files.map((f) => pathKey(f.path)));
+    const dec = new TextDecoder();
+    for (const f of files) {
+      const cur = existing.find((e) => pathKey(e.path) === pathKey(f.path));
+      if (isMarkdown(f.path)) {
+        const content = dec.decode(f.data);
+        if (cur?.kind === "md" && cur.content === content) continue;
+        await this.d.notes.saveMd({ id: cur?.kind === "md" ? cur.id : undefined, path: cur?.path ?? f.path, baseRev: cur?.kind === "md" ? cur.rev : 0, content }, device);
+      } else {
+        await this.d.notes.saveBlob(cur?.path ?? f.path, f.data, contentTypeOf(f.path), device);
+      }
+    }
+    for (const e of existing) if (!keep.has(pathKey(e.path))) await this.d.notes.remove({ id: e.id }, null, device).catch(() => undefined);
+  }
+
+  /// 从 GitHub 导入（公开仓库）
+  async importGitHub(url: string, device: string | null): Promise<ImportResult> {
+    const g = parseGitHubURL(url);
+    if (!g) throw new SkillError("看不懂这个地址。请填 GitHub 仓库地址，例如 https://github.com/anthropics/skills 或 …/tree/main/skills/pptx");
+    const f = this.d.fetch ?? fetch;
+    let res: Response;
+    try { res = await f(g.zip, { headers: { "user-agent": "Ardelva-Skills" } }); } catch (e) { throw new SkillError(`连不上 GitHub：${(e as Error).message}`, 502); }
+    if (res.status === 404) throw new SkillError("找不到这个仓库或分支（只支持公开仓库）", 404);
+    if (!res.ok) throw new SkillError(`GitHub 返回 ${res.status}`, 502);
+    const len = Number(res.headers.get("content-length") ?? 0);
+    if (len > MAX_IMPORT_BYTES) throw new SkillError(`仓库压缩包太大（${Math.round(len / 1024 / 1024)} MB），请指到具体的技能文件夹`);
+    const data = new Uint8Array(await res.arrayBuffer());
+    const ref = g.ref ?? "HEAD";
+    return this.importZip(data, g.display, device, g.sub, (root) => `https://github.com/${g.owner}/${g.repo}/tree/${ref}${root ? `/${root}` : ""}`);
+  }
+
+  /// 按原来的来源重新导入
+  async update(folder: string, device: string | null): Promise<ImportResult> {
+    const src = this.sources().get(pathKey(folder));
+    if (!src || !src.startsWith("https://github.com/")) throw new SkillError("这个技能不是从 GitHub 导入的，请重新上传");
+    return this.importGitHub(src, device);
+  }
+
+  async remove(folder: string, device: string | null) {
+    const p = normalizePath(`${SKILLS_DIR}/${folder}`);
+    if (!p || p.split("/").length !== 2) throw new SkillError("技能不存在", 404);
+    await this.d.notes.remove({ path: p }, null, device);
+    this.d.sql.exec("DELETE FROM skill_sources WHERE folder_key = ?", pathKey(folder));
+  }
+
+  async handleHTTP(req: Request, seg: string[], url: URL, device: string | null): Promise<Response> {
+    const json = (v: unknown, status = 200) => Response.json(v, { status });
+    try {
+      const m = req.method;
+      if (m === "GET" && seg.length === 1) return json({ dir: SKILLS_DIR, skills: this.list() });
+      if (m === "POST" && seg[1] === "import") {
+        const type = req.headers.get("content-type") ?? "";
+        if (type.includes("application/json")) {
+          const body = (await req.json().catch(() => ({}))) as { url?: string };
+          if (!body.url) throw new SkillError("缺少 url");
+          return json(await this.importGitHub(String(body.url), device));
+        }
+        const data = new Uint8Array(await req.arrayBuffer());
+        if (!data.byteLength) throw new SkillError("没有文件");
+        return json(await this.importZip(data, url.searchParams.get("filename") || "skill.zip", device));
+      }
+      if (m === "POST" && seg[1] === "update") {
+        const body = (await req.json().catch(() => ({}))) as { folder?: string };
+        return json(await this.update(String(body.folder ?? ""), device));
+      }
+      if (m === "DELETE" && seg.length === 1) {
+        await this.remove(url.searchParams.get("folder") ?? "", device);
+        return json({ ok: true });
+      }
+      return json({ error: "not found" }, 404);
+    } catch (e) {
+      const status = e instanceof SkillError ? e.status : (e as { status?: number }).status ?? 500;
+      return json({ error: (e as Error).message }, status);
+    }
+  }
+}
+
+function contentTypeOf(path: string): string {
+  const ext = path.split(".").pop()?.toLowerCase() ?? "";
+  const map: Record<string, string> = {
+    png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", gif: "image/gif", svg: "image/svg+xml", webp: "image/webp",
+    pdf: "application/pdf", json: "application/json", txt: "text/plain", py: "text/x-python", js: "text/javascript", ts: "text/plain",
+    sh: "text/x-shellscript", html: "text/html", css: "text/css", csv: "text/csv", yaml: "text/yaml", yml: "text/yaml", xml: "application/xml",
+    pptx: "application/vnd.openxmlformats-officedocument.presentationml.presentation",
+    potx: "application/vnd.openxmlformats-officedocument.presentationml.template",
+    docx: "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    dotx: "application/vnd.openxmlformats-officedocument.wordprocessingml.template",
+    xlsx: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    ttf: "font/ttf", otf: "font/otf", woff2: "font/woff2",
+  };
+  return map[ext] ?? "application/octet-stream";
+}
+

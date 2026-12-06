@@ -5,6 +5,7 @@ import { useStore } from "../lib/store";
 import { ConfigSections } from "./ConfigEditors";
 import { CalendarSection } from "./CalendarSettings";
 import { MailSection } from "./MailSettings";
+import { SkillsSection } from "./SkillsSettings";
 import { prefs, usePrefs, type ReadingFont, type ThemePref } from "../lib/prefs";
 import { Markdown } from "../markdown/Markdown";
 import { TopBar, errorText, formatTime, useConfirm } from "./common";
@@ -46,6 +47,7 @@ export function SettingsPage({ menu, onLogout }: { menu: ReactNode; onLogout: ()
           <AccountSection onLogout={onLogout} />
           <CalendarSection />
           <MailSection />
+          <SkillsSection />
           <ConfigSections />
         </div>
       </div>
