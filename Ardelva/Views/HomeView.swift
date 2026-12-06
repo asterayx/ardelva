@@ -107,16 +107,23 @@ struct HomeView: View {
     private func send(_ text: String, _ attachments: [Attachment], _ effort: String?) {
         picked = true
         let s = settings
-        Task {
-            var ref = note
-            var target = convID
+        let target = convID
+        let cur = note
+        // 消息先显示出来；记进手帐、拿今天的手帐在后台做，做完再发给助理
+        ensureConversation(target, ref: cur)
+        runner.send(text, attachments: attachments, effort: effort,
+                    context: cur.map { MessageContext(note: $0, output: "answer", source: "home") }, in: target) {
+            var ref = cur
+            var moveTo: UUID?
             if NoteJournal.worthJotting(text) {
                 do {
                     let r = try await notes.jot(text, s)
                     // 记到了另一篇：已经是新的一天，换成新对话
-                    if let old = ref, old.id != r.id, store.conversation(target)?.messages.isEmpty == false {
-                        target = UUID()
-                        convID = target
+                    if let old = cur, old.id != r.id, (store.conversation(target)?.messages.count ?? 0) > 1 {
+                        let next = UUID()
+                        convID = next
+                        ensureConversation(next, ref: r)
+                        moveTo = next
                     }
                     ref = r
                     note = r
@@ -125,14 +132,18 @@ struct HomeView: View {
                 }
             }
             if ref == nil { ref = try? await notes.today(s) }
-            if store.conversation(target) == nil {
-                var c = Conversation()
-                c.id = target
-                c.subject = ref.map { ConversationSubject(id: $0.id, path: $0.path, via: "home") }
-                store.conversations.append(c)
+            if let ref, let i = store.conversations.firstIndex(where: { $0.id == (moveTo ?? target) }), store.conversations[i].subject == nil {
+                store.conversations[i].subject = ConversationSubject(id: ref.id, path: ref.path, via: "home")
             }
-            runner.send(text, attachments: attachments, effort: effort,
-                        context: MessageContext(note: ref, output: "answer", source: "home"), in: target)
+            return (ref.map { MessageContext(note: $0, output: "answer", source: "home") }, moveTo)
         }
+    }
+
+    private func ensureConversation(_ id: UUID, ref: MessageContext.NoteRef?) {
+        guard store.conversation(id) == nil else { return }
+        var c = Conversation()
+        c.id = id
+        c.subject = ref.map { ConversationSubject(id: $0.id, path: $0.path, via: "home") }
+        store.conversations.append(c)
     }
 }

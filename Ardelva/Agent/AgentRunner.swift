@@ -107,6 +107,39 @@ final class AgentRunner {
         }
     }
 
+    /// 先把消息显示出来，再做 prepare（首页要先记进手帐、拿到最新的手帐），做完再发出去。
+    /// prepare 返回新的上下文；moveTo 不为空时把消息挪到那个对话（首页过了零点换新对话，对话由 prepare 建好）
+    func send(_ text: String, attachments: [Attachment] = [], effort: String? = nil, context: MessageContext? = nil, in convID: UUID,
+              prepare: @escaping @MainActor () async -> (context: MessageContext?, moveTo: UUID?)) {
+        guard cloud.isActive else {
+            // 本机模式：记手帐只是写本地文件，很快，做完再照常发送
+            Task {
+                let p = await prepare()
+                self.send(text, attachments: attachments, effort: effort, context: p.context ?? context, in: p.moveTo ?? convID)
+            }
+            return
+        }
+        guard !cloud.isSending(convID) else { return }
+        var m = ChatMessage(role: .user, text: text, attachments: attachments.isEmpty ? nil : attachments)
+        m.effort = effort
+        m.context = context
+        store.append(m, to: convID)
+        Task {
+            let p = await prepare()
+            if let c = p.context { m.context = c }
+            var target = convID
+            if let next = p.moveTo, next != convID {
+                store.removeMessage(m.id, in: convID)
+                store.append(m, to: next)
+                target = next
+            } else {
+                store.update(m.id, in: convID) { $0.context = m.context }
+            }
+            store.save()
+            cloud.send(m, in: target)
+        }
+    }
+
     /// 取出分享扩展放进来的内容，各建一个对话；最新的一条直接开始处理
     func importInbox() {
         let items = Inbox.takeAll()
