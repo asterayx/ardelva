@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { excerptOf, pageResultText, parentTarget, parsePageQuery, runPageQuery, withParent, type PageEntry } from "../src/notes/pages";
 import { pageTypes, stripTypeKeys, typeOf } from "../src/notes/pagetypes";
-import { appendJot, jotSection } from "../src/notes/journal";
+import { CHAT_HEADING, appendJot, jotSection } from "../src/notes/journal";
 
 const page = (path: string, o: Partial<PageEntry> = {}): PageEntry => ({
   id: path, path, title: path.replace(/\.md$/, "").split("/").pop()!, type: "", props: {}, tags: [], links: [],
@@ -85,6 +85,14 @@ test("随手记：加在「随手记」一节末尾；没有这一节就在「�
   assert.equal(appendJot("# x", "a", "1"), "# x\n\n## 随手记\n\n- 1 a\n");
   assert.equal(appendJot("## 随手记\n```\n# 不是标题\n```\n\n### 小节\n- 1 x\n", "a", "2"), "## 随手记\n```\n# 不是标题\n```\n\n### 小节\n- 1 x\n- 2 a\n");
   assert.deepEqual(jotSection("没有"), null);
+});
+
+test("对话记：首页的对话记在「对话记」，不动「随手记」；没有这一节就放在随手记后面", () => {
+  const day = "# 今天\n\n## 随手记\n\n自己写的\n\n## 对话记\n\n## 明天\n";
+  assert.equal(appendJot(day, "问天气", "09:10", CHAT_HEADING), "# 今天\n\n## 随手记\n\n自己写的\n\n## 对话记\n\n- 09:10 问天气\n\n## 明天\n");
+  assert.equal(appendJot("# 今天\n\n## 随手记\n\n- 08:00 旧\n\n## 明天\n", "问", "1", CHAT_HEADING), "# 今天\n\n## 随手记\n\n- 08:00 旧\n\n## 对话记\n\n- 1 问\n\n## 明天\n");
+  assert.equal(appendJot("# 今天\n\n## 随手记\n", "问", "1", CHAT_HEADING), "# 今天\n\n## 随手记\n\n## 对话记\n\n- 1 问\n");
+  assert.equal(appendJot("# x\n\n## 明天\n", "问", "1", CHAT_HEADING), "# x\n\n## 对话记\n\n- 1 问\n\n## 明天\n");
 });
 
 test("子页面：属性「上级」指向这篇（children: this），写上级、读上级；类型的默认文件夹", () => {

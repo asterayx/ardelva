@@ -10,7 +10,7 @@ import type { AgentToolDef } from "../tool";
 import { ToolError, argString, truncate } from "../tool";
 import type { Attachment, ChatMessage, Conversation, MessageContext, OutputFile } from "../protocol";
 import { merge3 } from "./merge";
-import { appendJot } from "./journal";
+import { CHAT_HEADING, JOT_HEADING, appendJot } from "./journal";
 import { parentKey, parentTarget, withParent, excerptOf, pageResultText, parsePageQuery, runPageQuery, type PageEntry } from "./pages";
 import { BUILTIN_TYPES, CATEGORY_RULES, noteProps, noteType, pageTypes, typeOf, type PageType } from "./pagetypes";
 
@@ -145,7 +145,7 @@ export class NotesService {
     if (ctx.source === "home") {
       const where = live?.kind === "md" ? live.path : ref?.path;
       return [
-        `用户是在首页发的这条消息。首页就是今天的手帐${where ? `「${where}」` : ""}：用户发的每条消息都已经带上时间记进了它的「随手记」，不要再用 note_jot 记一遍。`,
+        `用户是在首页发的这条消息。首页就是今天的手帐${where ? `「${where}」` : ""}：用户发的每条消息都已经带上时间记进了它的「对话记」，不要再用 note_jot 记一遍（用户明确说「记到随手记」时除外）。`,
         "是问题或请求就直接回答、去做；只是记下一件事、一个想法时，用一句话确认就好，必要时顺手提醒相关的待办或日程。需要看今天已经记了什么时用 note_read 读这篇手帐。",
       ].join("\n");
     }
@@ -307,8 +307,8 @@ export class NotesService {
     }
   }
 
-  /// 记一条随手记到今天的手帐（没有今天的手帐就按日记模板新建）
-  async jot(text: string, device: string | null): Promise<SaveResult> {
+  /// 记一条到今天的手帐（没有今天的手帐就按日记模板新建）：首页的话记进「对话记」，用户让助理记的记进「随手记」
+  async jot(text: string, device: string | null, heading = JOT_HEADING): Promise<SaveResult> {
     const t = text.trim();
     if (!t) throw new NoteError("内容是空的");
     if (t.length > 20000) throw new NoteError("太长了：随手记一条不超过 2 万字，长内容请新建笔记");
@@ -317,8 +317,8 @@ export class NotesService {
     const now = nowParts(this.d.timeZone());
     const time = `${String(now.hour).padStart(2, "0")}:${String(now.minute).padStart(2, "0")}`;
     const r = this.byPath(p);
-    if (r && !r.deleted && r.kind === "md") return this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: appendJot(r.content ?? "", t, time) }, device);
-    return this.saveMd({ path: p, baseRev: 0, content: appendJot(this.renderDaily(p), t, time) }, device);
+    if (r && !r.deleted && r.kind === "md") return this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: appendJot(r.content ?? "", t, time, heading) }, device);
+    return this.saveMd({ path: p, baseRev: 0, content: appendJot(this.renderDaily(p), t, time, heading) }, device);
   }
 
   /// 今天的手帐：有就返回，没有就按日记模板新建（首页打开它）
@@ -1214,7 +1214,8 @@ export class NotesService {
       if (sub === "today" && m === "POST") return json({ note: await this.ensureToday(device) });
       if (sub === "journal" && m === "POST") {
         const b = await req.json<{ text?: string }>();
-        const res = await this.jot(String(b.text ?? ""), device);
+        // 首页说的话：记进「对话记」（「随手记」留给用户自己写）
+        const res = await this.jot(String(b.text ?? ""), device, CHAT_HEADING);
         this.notify();
         return json(res);
       }
@@ -1412,7 +1413,7 @@ export class NotesService {
       },
       {
         name: "note_jot",
-        description: "记一条随手记到用户今天的手帐（日记）的「随手记」一节，自动加上当前时间；没有今天的手帐就新建。用户说「记一下」「记到手帐」，或者在手帐旁边问答得出值得留下的结论时用。一条讲一件事，简短；长内容用 note_create 新建页面，再记一条链接过去。",
+        description: "记一条随手记到用户今天的手帐（日记）的「随手记」一节，自动加上当前时间；没有今天的手帐就新建。只在用户明确让你记下一件事时用（「记一下…」「记到手帐」）；不要自己把问答的结论、改笔记的过程记进去。一条讲一件事，简短；长内容用 note_create 新建页面，再记一条链接过去。",
         schema: { type: "object", properties: { text: { type: "string", description: "这一条的内容（Markdown，可以带 [[链接]]、#标签）" } }, required: ["text"] },
         where: "server",
         sideEffect: true,

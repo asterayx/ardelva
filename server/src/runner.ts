@@ -90,7 +90,7 @@ export class Runner {
     let conv = this.store.conversation(convId);
     if (!conv) {
       const n = user.context?.note;
-      conv = this.store.createConversation(convId, "新对话", n?.id && n.path ? { kind: "note", id: n.id, path: n.path } : null);
+      conv = this.store.createConversation(convId, "新对话", n?.id && n.path ? { kind: "note", id: n.id, path: n.path, via: user.context?.source === "home" ? "home" : "note" } : null);
       this.h.emit({ type: "conversation", conversation: conv });
     }
     user.role = "user";

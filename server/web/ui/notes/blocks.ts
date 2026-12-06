@@ -11,7 +11,7 @@ import { Markdown } from "../../markdown/Markdown";
 import { TaskQueryView } from "./Todos";
 import { CalendarQueryView } from "./CalendarQuery";
 import { PagesQueryView } from "./PagesQuery";
-import { JOT_HEADING } from "../../../src/notes/journal";
+import { JOURNAL_HEADINGS } from "../../../src/notes/journal";
 import { JOT_ACTIONS, jotPrompt, useAgentRequest } from "../../lib/agentRequest";
 import type { TaskItem } from "../../lib/todo";
 import { NotesAPI, baseName, cachedRaw, cachedText, resolveLink, useNotes, type NoteMeta } from "../../lib/notes";
@@ -601,14 +601,14 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
     }
     ln++;
   }
-  // 「## 随手记」里的每一条：行末（鼠标移上去时）显示 转成页面 / 并入… / 写成博客
+  // 「## 随手记」「## 对话记」里的每一条：行末（鼠标移上去时）显示 转成页面 / 并入… / 写成博客
   const hostNote = host();
   if (hostNote) {
     let level = 0;
     for (let i = 1; i <= doc.lines; i++) {
       const line = doc.line(i);
       const h = /^(#{1,6})[ \t]+(.*?)[ \t]*$/.exec(line.text);
-      if (h) { if (level && h[1].length <= level) level = 0; if (!level && h[2] === JOT_HEADING) level = h[1].length; continue; }
+      if (h) { if (level && h[1].length <= level) level = 0; if (!level && JOURNAL_HEADINGS.includes(h[2])) level = h[1].length; continue; }
       if (!level) continue;
       const item = /^[-*+][ \t]+(?!\[[ xX]\])(\S.*)$/.exec(line.text);
       if (!item) continue;

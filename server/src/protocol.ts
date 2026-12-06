@@ -192,7 +192,11 @@ export interface ChatMessage {
 }
 
 /// 对话关联的对象（在笔记的 Agent 侧栏里开始的对话）
-export interface ConversationSubject { kind: "note"; id: string; path: string }
+export interface ConversationSubject {
+  kind: "note"; id: string; path: string;
+  /// 从哪里开始的：home = 首页（今日手帐）的对话；note = 在笔记的助理面板里开始的。首页只接着 home 的对话
+  via?: "home" | "note" | null;
+}
 
 /// Agent 侧栏随消息带上的上下文
 export interface MessageContext {
