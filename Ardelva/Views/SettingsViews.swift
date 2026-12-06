@@ -29,6 +29,9 @@ struct SettingsView: View {
                     NavigationLink { MailSettingsView() } label: {
                         Label("邮件", systemImage: "envelope")
                     }
+                    NavigationLink { SkillsSettingsView() } label: {
+                        Label("技能", systemImage: "puzzlepiece.extension")
+                    }
                     NavigationLink { RunStatsView() } label: {
                         Label("运行统计", systemImage: "chart.bar")
                     }
