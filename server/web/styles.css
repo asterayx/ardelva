@@ -732,12 +732,13 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .form-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: var(--ink-2); }
 
 /* 属性面板 */
-.cm-props-w { padding: 4px 0 10px; }
+/* 属性摘要很长（存为笔记时的标题、来源）也不能把编辑器撑宽：手机上整篇会不换行、要横着拖 */
+.cm-props-w { padding: 4px 0 10px; contain: inline-size; }
 .props { border: 1px solid var(--hairline); border-radius: 10px; padding: 6px 8px 4px; font-family: var(--font-sans, system-ui); font-size: 13.5px; background: rgba(127, 120, 105, 0.035); }
 .props-head { display: flex; align-items: center; justify-content: space-between; font-size: 12px; color: var(--ink-3); padding: 0 2px 4px 8px; }
 .props-collapsed { display: flex; align-items: center; gap: 10px; min-width: 0; font-family: var(--font-sans, system-ui); }
 .props-collapsed .backlinks-toggle { flex: none; }
-.props-summary { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--ink-3); }
+.props-summary { flex: 1 1 auto; width: 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12.5px; color: var(--ink-3); }
 .props-row { display: flex; align-items: flex-start; gap: 6px; padding: 2px 0; min-height: 30px; }
 .props-type-wrap { position: relative; }
 .props-type { display: inline-flex; align-items: center; justify-content: center; width: 24px; height: 28px; border: 0; background: none; color: var(--ink-3); border-radius: 6px; cursor: pointer; }
