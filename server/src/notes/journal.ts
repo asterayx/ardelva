@@ -63,3 +63,12 @@ export function appendJot(md: string, text: string, time: string, heading = JOT_
   if (tomorrow) return md.slice(0, tomorrow.index) + block + "\n" + md.slice(tomorrow.index);
   return md + (md && !md.endsWith("\n") ? "\n\n" : md ? "\n" : "") + block;
 }
+
+/// 日记模板加上「## 随心聊」一节（放在随手记后面）：有随手记、还没有随心聊（或旧名对话记）时才加，否则原样返回
+export function withChatSection(md: string): string {
+  const jots = jotSection(md, JOT_HEADING);
+  if (!jots || jotSection(md, CHAT_HEADING) || jotSection(md, CHAT_OLD)) return md;
+  const before = md.slice(0, jots.end).replace(/\s+$/, "");
+  const after = md.slice(jots.end).replace(/^\n*/, "");
+  return before + "\n\n## " + CHAT_HEADING + "\n" + (after ? "\n" + after : "");
+}

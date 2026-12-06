@@ -52,6 +52,14 @@ export const useNotes = create<NotesState>((set, get) => ({
   },
 }));
 
+/// 对话关联的那篇笔记现在的 id：笔记删掉后又在同一路径新建了（比如今天的手帐），按路径找到新的那篇
+export function subjectNoteId(subject: { id: string; path: string }): string {
+  const notes = useNotes.getState().notes;
+  if (notes[subject.id]) return subject.id;
+  const k = subject.path.toLowerCase();
+  return Object.values(notes).find((n) => n.path.toLowerCase() === k)?.id ?? subject.id;
+}
+
 const q = (o: Record<string, string | number | undefined | null>) =>
   new URLSearchParams(Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== "").map(([k, v]) => [k, String(v)])).toString();
 

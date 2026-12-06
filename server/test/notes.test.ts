@@ -275,6 +275,19 @@ test("HTTP 接口和助理工具", async () => {
   assert.match((await tools.note_search.run!({ query: "充电器" }, ctx)).text, /旅行\/清单\.md/);
 });
 
+test("以前放进去的日记模板补上「随心聊」，只补一次", async () => {
+  const { s } = service();
+  await s.saveMd({ path: "模板/日记.md", baseRev: 0, content: "# {{date}}\n\n## 随手记\n\n## 明天\n" }, null);
+  const day = await s.ensureToday(null);
+  assert.equal(s.read({ path: "模板/日记.md" }).content, "# {{date}}\n\n## 随手记\n\n## 随心聊\n\n## 明天\n");
+  assert.match(s.read({ id: day.id }).content!, /## 随手记\n\n## 随心聊\n\n## 明天/);
+  // 用户自己删掉后不再加回
+  const tpl = s.read({ path: "模板/日记.md" }).note;
+  await s.saveMd({ id: tpl.id, path: tpl.path, baseRev: tpl.rev, content: "# {{date}}\n\n## 随手记\n" }, null);
+  await s.seedTemplates(null);
+  assert.equal(s.read({ path: "模板/日记.md" }).content, "# {{date}}\n\n## 随手记\n");
+});
+
 test("默认模板只放一次；今天的日记；note_read 带公式结果", async () => {
   const { s } = service();
   const r = await s.seedTemplates("Mac");

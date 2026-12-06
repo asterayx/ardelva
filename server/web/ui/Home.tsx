@@ -48,7 +48,7 @@ export function HomePage({ menu, fresh }: { menu: ReactNode; fresh?: boolean }) 
   }, []);
 
   // 默认接着今天最近的对话（只算在首页聊的；在手帐的助理面板里改笔记的对话不算）
-  const related = useMemo(() => note ? conversations.filter((c) => c.subject?.id === note.id && c.subject.via !== "note") : [], [conversations, note]);
+  const related = useMemo(() => note ? conversations.filter((c) => (c.subject?.id === note.id || c.subject?.path === note.path) && c.subject.via !== "note") : [], [conversations, note]);
   useEffect(() => {
     if (convId !== undefined || !note || !listLoaded) return;
     setConvId(related.length ? [...related].sort((a, b) => b.updatedAt - a.updatedAt)[0].id : null);

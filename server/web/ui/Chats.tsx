@@ -4,6 +4,7 @@ import { useMemo, useState, type ReactNode } from "react";
 import { Link, useLocation } from "wouter";
 import { FileText, Search, SquarePen } from "lucide-react";
 import { useStore } from "../lib/store";
+import { subjectNoteId } from "../lib/notes";
 import type { ConversationSummary } from "../lib/api";
 import { TopBar } from "./common";
 
@@ -58,7 +59,7 @@ export function ChatsPage({ menu }: { menu: ReactNode }) {
                 <div className="conv-title">{c.run && <i className="live-dot" title="正在运行" />}<span>{c.title || "新对话"}</span>
                   <small>{new Date(c.updatedAt).toLocaleString(undefined, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}</small></div>
                 {c.preview && <div className="conv-preview">{c.preview}</div>}
-                {c.subject && <span className="chats-subject" onClick={(e) => { e.preventDefault(); navigate(`/notes/${c.subject!.id}`); }} title="在这篇笔记旁边开始的对话"><FileText size={12} />{c.subject.path.split("/").pop()!.replace(/\.md$/i, "")}</span>}
+                {c.subject && <span className="chats-subject" onClick={(e) => { e.preventDefault(); navigate(`/notes/${subjectNoteId(c.subject!)}`); }} title="在这篇笔记旁边开始的对话"><FileText size={12} />{c.subject.path.split("/").pop()!.replace(/\.md$/i, "")}</span>}
               </Link>
             ))}
           </section>

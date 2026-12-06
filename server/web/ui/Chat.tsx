@@ -15,7 +15,7 @@ import { toolIcon, toolSubject, toolTitle, webExecutable, runWebTool } from "../
 import { kindOf, process, type Draft } from "../lib/attachments";
 import { Markdown } from "../markdown/Markdown";
 import { SaveToNote } from "./notes/SaveToNote";
-import { NotesAPI } from "../lib/notes";
+import { NotesAPI, subjectNoteId } from "../lib/notes";
 import { ClipContext } from "../lib/clipContext";
 import { clipFile, clipLabel } from "../lib/clip";
 import { AuthImage, Lightbox, Modal, TopBar, errorText, formatSize, useConfirm } from "./common";
@@ -51,7 +51,7 @@ export function ChatPage({ id, menu }: { id?: string; menu: ReactNode }) {
   return (
     <>
       <TopBar menu={menu} title={conv?.title ?? (id ? "" : "")} bordered={!!id}>
-        {conv?.subject && <a className="btn ghost sm subject-link" href={`/notes/${conv.subject.id}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${conv.subject!.id}`); }} title={`在「${conv.subject.path}」的助理侧栏里开始的对话`}><FileText size={14} />{conv.subject.path.split("/").pop()!.replace(/\.md$/i, "")}</a>}
+        {conv?.subject && <a className="btn ghost sm subject-link" href={`/notes/${conv.subject.id}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${subjectNoteId(conv.subject!)}`); }} title={`在「${conv.subject.path}」的助理侧栏里开始的对话`}><FileText size={14} />{conv.subject.path.split("/").pop()!.replace(/\.md$/i, "")}</a>}
         {id && conv && <ConversationMenu id={id} title={conv.title} />}
       </TopBar>
       <MessageList id={id} messages={messages ?? EMPTY} run={run} loading={!!id && !messages} onImage={setLightbox} />

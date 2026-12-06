@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { excerptOf, pageResultText, parentTarget, parsePageQuery, runPageQuery, withParent, type PageEntry } from "../src/notes/pages";
 import { pageTypes, stripTypeKeys, typeOf } from "../src/notes/pagetypes";
-import { CHAT_HEADING, appendJot, jotSection } from "../src/notes/journal";
+import { CHAT_HEADING, appendJot, jotSection, withChatSection } from "../src/notes/journal";
 
 const page = (path: string, o: Partial<PageEntry> = {}): PageEntry => ({
   id: path, path, title: path.replace(/\.md$/, "").split("/").pop()!, type: "", props: {}, tags: [], links: [],
@@ -117,4 +117,10 @@ test("子页面：属性「上级」指向这篇（children: this），写上级
   assert.equal(types.find((t) => t.type === "人")!.folder, "人");
   assert.equal(types.find((t) => t.type === "手帐")!.folder, null);
   assert.equal(stripTypeKeys("---\ntype: 客户\n文件夹: 客户\n---\n"), "---\ntype: 客户\n---\n");
+});
+
+test("旧的日记模板补上「随心聊」：放在随手记后面；已经有了（或旧名对话记）、没有随手记都不动", () => {
+  assert.equal(withChatSection("# {{date}}\n\n## 随手记\n\n## 明天\n"), "# {{date}}\n\n## 随手记\n\n## 随心聊\n\n## 明天\n");
+  assert.equal(withChatSection("# x\n\n## 随手记\n"), "# x\n\n## 随手记\n\n## 随心聊\n");
+  for (const md of ["# x\n\n## 随手记\n\n## 随心聊\n", "# x\n\n## 随手记\n\n## 对话记\n", "# x\n\n## 明天\n"]) assert.equal(withChatSection(md), md);
 });

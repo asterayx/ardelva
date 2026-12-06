@@ -10,7 +10,7 @@ import type { AgentToolDef } from "../tool";
 import { ToolError, argString, truncate } from "../tool";
 import type { Attachment, ChatMessage, Conversation, MessageContext, OutputFile } from "../protocol";
 import { merge3 } from "./merge";
-import { CHAT_HEADING, JOT_HEADING, appendJot } from "./journal";
+import { CHAT_HEADING, JOT_HEADING, appendJot, withChatSection } from "./journal";
 import { parentKey, parentTarget, withParent, excerptOf, pageResultText, parsePageQuery, runPageQuery, type PageEntry } from "./pages";
 import { BUILTIN_TYPES, CATEGORY_RULES, noteProps, noteType, pageTypes, typeOf, type PageType } from "./pagetypes";
 
@@ -273,6 +273,7 @@ export class NotesService {
   /// 放进默认模板：第一次用时（模板文件夹还不存在）全部放进去；以后新加的默认模板补放一次。放过的删掉不会再补回来
   async seedTemplates(device: string | null): Promise<{ seeded: string[] }> {
     await this.dropObsoleteTemplates(device);
+    await this.upgradeDailyTemplate(device);
     const done = this.d.sql.exec<{ v: string }>("SELECT v FROM notes_meta WHERE k = 'templates_seeded'").toArray()[0];
     const names = DEFAULT_TEMPLATES.map((t) => t.name);
     const seededNames = done ? safeJSON<string[]>(done.v, []) : [];
@@ -293,6 +294,19 @@ export class NotesService {
     }
     if (out.length) this.notify();
     return { seeded: out };
+  }
+
+  /// 以前放进去的日记模板只有「随手记」：补上「随心聊」一节（只做一次；用户之后自己删掉就不再加）
+  private async upgradeDailyTemplate(device: string | null) {
+    if (this.d.sql.exec("SELECT 1 FROM notes_meta WHERE k = 'daily_chat_v1'").toArray().length) return;
+    this.d.sql.exec("INSERT OR REPLACE INTO notes_meta (k, v) VALUES ('daily_chat_v1', '1')");
+    const p = normalizePath(templatePath(this.noteSettings(), this.noteSettings().dailyTemplate));
+    const r = p ? this.byPath(p) : null;
+    if (!r || r.deleted || r.kind !== "md") return;
+    const next = withChatSection(r.content ?? "");
+    if (next === (r.content ?? "")) return;
+    await this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: next }, device);
+    this.notify();
   }
 
   /// 以前放过、现在不用的默认模板（待办、会议记录、读书笔记、周回顾、文章）移进回收站。只做一次
@@ -317,6 +331,7 @@ export class NotesService {
     const now = nowParts(this.d.timeZone());
     const time = `${String(now.hour).padStart(2, "0")}:${String(now.minute).padStart(2, "0")}`;
     const r = this.byPath(p);
+    if (!r || r.deleted) await this.upgradeDailyTemplate(device);
     if (r && !r.deleted && r.kind === "md") return this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: appendJot(r.content ?? "", t, time, heading) }, device);
     return this.saveMd({ path: p, baseRev: 0, content: appendJot(this.renderDaily(p), t, time, heading) }, device);
   }
@@ -327,6 +342,7 @@ export class NotesService {
     if (!p) throw new NoteError("日记的文件夹或文件名格式设置不合法");
     const r = this.byPath(p);
     if (r && !r.deleted && r.kind === "md") return this.meta(r);
+    await this.upgradeDailyTemplate(device);
     const saved = await this.saveMd({ path: p, baseRev: 0, content: this.renderDaily(p) }, device);
     this.notify();
     return saved.note;
