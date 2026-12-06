@@ -1,12 +1,14 @@
 // 今日手帐里两节原始记录，之后可以把一条转成正式页面、并入已有页面、写成博客，晚上「整理今天」：
 // - 「随手记」：用户自己随手写的；用户让助理「记一下…」时助理也记在这里
-// - 「对话记」：在首页和助理说的话，自动带上时间记下（在笔记的助理面板里改笔记的对话不记）
+// - 「随心聊」：在首页和助理说的话，自动带上时间记下（在笔记的助理面板里改笔记的对话不记）
 // 网页和服务器共用（iOS 按同样的规则）。
 
 export const JOT_HEADING = "随手记";
-export const CHAT_HEADING = "对话记";
+export const CHAT_HEADING = "随心聊";
 /// 这两节里的条目都可以转成页面、并入、写成博客
-export const JOURNAL_HEADINGS = [JOT_HEADING, CHAT_HEADING];
+export const JOURNAL_HEADINGS = [JOT_HEADING, CHAT_HEADING, "对话记"];
+/// 随心聊以前叫「对话记」：已经有这一节的日记接着往里记
+const CHAT_OLD = "对话记";
 
 /// 「## 随手记」（或别的标题）这一节的范围（标题行的下一行到下一个同级或更高级标题之前）；没有这一节为 null。偏移是字符下标
 export function jotSection(md: string, heading = JOT_HEADING): { headingEnd: number; end: number } | null {
@@ -34,10 +36,10 @@ export function jotLine(text: string, time: string): string {
   return `- ${time} ${first}` + rest.map((l) => "\n" + (l.trim() ? "  " + l : "")).join("");
 }
 
-/// 在随手记（或对话记）这一节的末尾加一条。没有这一节就新建：对话记放在随手记后面，否则在「明天」之前或文末
+/// 在随手记（或随心聊）这一节的末尾加一条。没有这一节就新建：随心聊放在随手记后面，否则在「明天」之前或文末
 export function appendJot(md: string, text: string, time: string, heading = JOT_HEADING): string {
   const item = jotLine(text, time);
-  const sec = jotSection(md, heading);
+  const sec = jotSection(md, heading) ?? (heading === CHAT_HEADING ? jotSection(md, CHAT_OLD) : null);
   if (sec) {
     // 这一节里最后一个非空行之后（%%注释%% 和空行之前的内容保持不动）
     const body = md.slice(sec.headingEnd, sec.end);

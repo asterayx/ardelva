@@ -413,7 +413,7 @@ test("首页发的消息：说明已记进今日手帐，不附全文", async ()
   assert.doesNotMatch(t, /王总/);
 });
 
-test("随手记 / 对话记：助理记的进随手记、首页说的话进对话记（没有手帐就按模板新建），日记文件夹里没写 type 的按手帐", async () => {
+test("随手记 / 随心聊：助理记的进随手记、首页说的话进随心聊（没有手帐就按模板新建），日记文件夹里没写 type 的按手帐", async () => {
   const { s } = service();
   await s.seedTemplates("Mac");
   const t = Object.fromEntries(s.tools().map((x) => [x.name, x]));
@@ -425,7 +425,7 @@ test("随手记 / 对话记：助理记的进随手记、首页说的话进对�
   assert.equal(saved.note.path, p);
   const c = s.read({ path: p }).content!;
   assert.match(c, /^---\ntype: 手帐\n/);
-  assert.match(c, /## 随手记\n\n- \d\d:\d\d 客户说下周要样品\n\n## 对话记\n\n- \d\d:\d\d 想到一个标题\n  第二行\n\n## 明天\n/);
+  assert.match(c, /## 随手记\n\n- \d\d:\d\d 客户说下周要样品\n\n## 随心聊\n\n- \d\d:\d\d 想到一个标题\n  第二行\n\n## 明天\n/);
   const bad = await s.handleHTTP(new Request("https://x.test/api/notes/journal", { method: "POST", body: JSON.stringify({ text: "  " }) }), ["notes", "journal"], new URL("https://x.test/api/notes/journal"), "web");
   assert.equal(bad.status, 400);
   const old = await s.saveMd({ path: "日记/2026-01-01.md", content: "# 老日记", baseRev: 0 }, null);

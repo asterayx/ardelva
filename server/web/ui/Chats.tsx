@@ -47,7 +47,7 @@ export function ChatsPage({ menu }: { menu: ReactNode }) {
       <div className="page"><div className="page-inner chats">
         <h1 className="page-title">对话</h1>
         <label className="chats-search"><Search size={15} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜对话标题、内容摘要或笔记名" autoFocus /></label>
-        <p className="page-sub">首页说的话记在今日手帐的「对话记」，问答的结论落在各篇笔记里；这里列出全部对话，方便找回来接着聊。</p>
+        <p className="page-sub">首页说的话记在今日手帐的「随心聊」，问答的结论落在各篇笔记里；这里列出全部对话，方便找回来接着聊。</p>
         {loaded && conversations.length === 0 && <div className="empty">还没有对话</div>}
         {loaded && conversations.length > 0 && groups.length === 0 && <div className="empty">没有找到</div>}
         {groups.map((g) => (

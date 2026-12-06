@@ -601,7 +601,7 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
     }
     ln++;
   }
-  // 「## 随手记」「## 对话记」里的每一条：行末（鼠标移上去时）显示 转成页面 / 并入… / 写成博客
+  // 「## 随手记」「## 随心聊」里的每一条：行末（鼠标移上去时）显示 转成页面 / 并入… / 写成博客
   const hostNote = host();
   if (hostNote) {
     let level = 0;

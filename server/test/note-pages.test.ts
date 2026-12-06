@@ -87,12 +87,14 @@ test("随手记：加在「随手记」一节末尾；没有这一节就在「�
   assert.deepEqual(jotSection("没有"), null);
 });
 
-test("对话记：首页的对话记在「对话记」，不动「随手记」；没有这一节就放在随手记后面", () => {
-  const day = "# 今天\n\n## 随手记\n\n自己写的\n\n## 对话记\n\n## 明天\n";
-  assert.equal(appendJot(day, "问天气", "09:10", CHAT_HEADING), "# 今天\n\n## 随手记\n\n自己写的\n\n## 对话记\n\n- 09:10 问天气\n\n## 明天\n");
-  assert.equal(appendJot("# 今天\n\n## 随手记\n\n- 08:00 旧\n\n## 明天\n", "问", "1", CHAT_HEADING), "# 今天\n\n## 随手记\n\n- 08:00 旧\n\n## 对话记\n\n- 1 问\n\n## 明天\n");
-  assert.equal(appendJot("# 今天\n\n## 随手记\n", "问", "1", CHAT_HEADING), "# 今天\n\n## 随手记\n\n## 对话记\n\n- 1 问\n");
-  assert.equal(appendJot("# x\n\n## 明天\n", "问", "1", CHAT_HEADING), "# x\n\n## 对话记\n\n- 1 问\n\n## 明天\n");
+test("随心聊：首页的随心聊在「随心聊」，不动「随手记」；没有这一节就放在随手记后面", () => {
+  const day = "# 今天\n\n## 随手记\n\n自己写的\n\n## 随心聊\n\n## 明天\n";
+  assert.equal(appendJot(day, "问天气", "09:10", CHAT_HEADING), "# 今天\n\n## 随手记\n\n自己写的\n\n## 随心聊\n\n- 09:10 问天气\n\n## 明天\n");
+  assert.equal(appendJot("# 今天\n\n## 随手记\n\n- 08:00 旧\n\n## 明天\n", "问", "1", CHAT_HEADING), "# 今天\n\n## 随手记\n\n- 08:00 旧\n\n## 随心聊\n\n- 1 问\n\n## 明天\n");
+  assert.equal(appendJot("# 今天\n\n## 随手记\n", "问", "1", CHAT_HEADING), "# 今天\n\n## 随手记\n\n## 随心聊\n\n- 1 问\n");
+  assert.equal(appendJot("# x\n\n## 明天\n", "问", "1", CHAT_HEADING), "# x\n\n## 随心聊\n\n- 1 问\n\n## 明天\n");
+  // 以前叫「对话记」：接着往里记，不再新建一节
+  assert.equal(appendJot("## 随手记\n\n## 对话记\n\n- 1 旧\n", "新", "2", CHAT_HEADING), "## 随手记\n\n## 对话记\n\n- 1 旧\n- 2 新\n");
 });
 
 test("子页面：属性「上级」指向这篇（children: this），写上级、读上级；类型的默认文件夹", () => {

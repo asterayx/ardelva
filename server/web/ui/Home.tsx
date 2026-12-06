@@ -1,4 +1,4 @@
-// 首页：对话式的今日手帐。在这里说的每句话都带上时间记进今天手帐的「对话记」（「随手记」留给自己写），同时交给助理回答或去做；
+// 首页：对话式的今日手帐。在这里说的每句话都带上时间记进今天手帐的「随心聊」（「随手记」留给自己写），同时交给助理回答或去做；
 // 对话挂在今天的手帐上（subject = 手帐），一天一篇手帐、默认接着当天最近的对话。过了零点自动换到新一天的手帐和新对话。
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation } from "wouter";
@@ -91,7 +91,7 @@ export function HomePage({ menu, fresh }: { menu: ReactNode; fresh?: boolean }) 
       <img src={symbol} alt="" />
       <h2>有什么可以帮你？</h2>
       {err ? <p className="error-text">打不开今日手帐：{err}</p>
-        : <p>说的每句话都会带上时间记进今天手帐的「对话记」{note ? <span className="nowrap">（<a href={`/notes/${note.id}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${note.id}`); }}>{title(note)}</a>），</span> : "，"}<br />问题和要办的事交给助理。</p>}
+        : <p>说的每句话都会带上时间记进今天手帐的「随心聊」{note ? <span className="nowrap">（<a href={`/notes/${note.id}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${note.id}`); }}>{title(note)}</a>），</span> : "，"}<br />问题和要办的事交给助理。</p>}
     </div></div>
   );
 

@@ -145,7 +145,7 @@ export class NotesService {
     if (ctx.source === "home") {
       const where = live?.kind === "md" ? live.path : ref?.path;
       return [
-        `用户是在首页发的这条消息。首页就是今天的手帐${where ? `「${where}」` : ""}：用户发的每条消息都已经带上时间记进了它的「对话记」，不要再用 note_jot 记一遍（用户明确说「记到随手记」时除外）。`,
+        `用户是在首页发的这条消息。首页就是今天的手帐${where ? `「${where}」` : ""}：用户发的每条消息都已经带上时间记进了它的「随心聊」，不要再用 note_jot 记一遍（用户明确说「记到随手记」时除外）。`,
         "是问题或请求就直接回答、去做；只是记下一件事、一个想法时，用一句话确认就好，必要时顺手提醒相关的待办或日程。需要看今天已经记了什么时用 note_read 读这篇手帐。",
       ].join("\n");
     }
@@ -307,7 +307,7 @@ export class NotesService {
     }
   }
 
-  /// 记一条到今天的手帐（没有今天的手帐就按日记模板新建）：首页的话记进「对话记」，用户让助理记的记进「随手记」
+  /// 记一条到今天的手帐（没有今天的手帐就按日记模板新建）：首页的话记进「随心聊」，用户让助理记的记进「随手记」
   async jot(text: string, device: string | null, heading = JOT_HEADING): Promise<SaveResult> {
     const t = text.trim();
     if (!t) throw new NoteError("内容是空的");
@@ -1214,7 +1214,7 @@ export class NotesService {
       if (sub === "today" && m === "POST") return json({ note: await this.ensureToday(device) });
       if (sub === "journal" && m === "POST") {
         const b = await req.json<{ text?: string }>();
-        // 首页说的话：记进「对话记」（「随手记」留给用户自己写）
+        // 首页说的话：记进「随心聊」（「随手记」留给用户自己写）
         const res = await this.jot(String(b.text ?? ""), device, CHAT_HEADING);
         this.notify();
         return json(res);
