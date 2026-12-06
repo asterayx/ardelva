@@ -145,6 +145,8 @@ xcodegen generate
 open Ardelva.xcodeproj
 ```
 
+每次推送改到 `Ardelva/`、`Extensions/`、`Mac/` 或 `project.yml` 时，GitHub Actions（`.github/workflows/apple.yml`，macOS 26 + 最新 Xcode）会生成工程并编译 iOS App（含两个扩展）和 Mac 录音助手，不签名、不运行，只为尽早发现编译错误。
+
 项目包含四个 target：主 App `Ardelva`、分享扩展 `ShareExtension`、翻译操作扩展 `TranslateExtension`（iOS），以及 Mac 录音助手 `ArdelvaRecorder`（macOS，见上面「Mac 录音助手」）。三者通过 App Group `group.com.ardelva.app` 共享配置、附件和钥匙串里的 API Key。
 
 签名时：
