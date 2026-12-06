@@ -281,7 +281,7 @@ private struct ConversationScreen: View {
 // MARK: - 运行完成提示
 
 /// 别的对话跑完了：记为未读，顶部弹出「“标题”已完成」，点一下打开。正在看的对话跑完不提示
-@Observable
+@MainActor @Observable
 final class RunWatch {
     struct Notice: Identifiable, Equatable { let id: UUID; let title: String; let error: Bool }
     private(set) var unread: Set<UUID> = []
