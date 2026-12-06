@@ -32,6 +32,10 @@ extension NSAttributedString.Key {
     static let mdTaskDate = NSAttributedString.Key("ardelva.mdTaskDate")
     /// 网页 / SVG 预览（截图）：值是 WebEmbedRef，点了全屏打开
     static let mdWeb = NSAttributedString.Key("ardelva.mdWeb")
+    /// 画成图的表格（放在表格第一行的第一个字符上），点了打开表格编辑器
+    static let mdTable = NSAttributedString.Key("ardelva.mdTable")
+    /// 代码块第一行画成的「语言 ⌄ … 复制」
+    static let mdCodeHead = NSAttributedString.Key("ardelva.mdCodeHead")
 }
 
 /// 编辑器里一块网页预览：要打开的网页和标题
@@ -237,6 +241,19 @@ struct MarkdownStyler {
                 ts.addAttributes([.font: font(scale: 0.85, family: .mono), .backgroundColor: UIColor(Theme.codeBackground)], range: block)
                 ts.addAttribute(.foregroundColor, value: dim, range: lines[lineNo].range)
                 if close > lineNo { ts.addAttribute(.foregroundColor, value: dim, range: lines[close].range) }
+                // 光标不在代码块里：第一行显示成「语言 ⌄ … 复制」，结尾的 ``` 隐藏
+                if !isActive(block), lineRange.length > 0 {
+                    let langRaw = trimmed.dropFirst(3).drop(while: { $0 == "`" || $0 == "~" }).trimmingCharacters(in: .whitespaces).split(separator: " ").first.map(String.init) ?? ""
+                    let head = MDCodeHeadRenderer.image(lang: langRaw, width: width, base: baseSize, traits: traits)
+                    embed(MDEmbed(image: head, size: head.size, rounded: false), line: lineRange)
+                    let hp = NSMutableParagraphStyle()
+                    hp.paragraphSpacingBefore = baseSize * 0.3
+                    ts.addAttribute(.paragraphStyle, value: hp, range: lineRange)
+                    ts.addAttribute(.mdCodeHead, value: true, range: NSRange(location: lineRange.location, length: 1))
+                    if close > lineNo, text.substring(with: lines[close].range).trimmingCharacters(in: .whitespaces).hasPrefix(mark) {
+                        collapse(lines[close].enclosing)
+                    }
+                }
                 if bodyRange.length > 0, lang != "mermaid" {
                     let colored = CodeHighlighter.highlight(body, language: lang)
                     for run in colored.runs {
@@ -302,6 +319,7 @@ struct MarkdownStyler {
                     if !isActive(block), let img = MDTableRenderer.image(rows: rows, width: width, base: baseSize, family: family, traits: traits) {
                         tableRaw = false
                         embed(MDEmbed(image: img, size: img.size, rounded: false), line: lineRange)
+                        ts.addAttribute(.mdTable, value: true, range: NSRange(location: lineRange.location, length: 1))
                     } else {
                         tableRaw = true
                         ts.addAttribute(.font, value: font(scale: 0.88, family: .mono), range: lineRange)
@@ -896,6 +914,7 @@ enum MDTableRenderer {
             g.strokePath()
         }
         // 列太多、压缩后仍放不下：整体缩小（EmbedLayoutManager 按可用宽度等比画）
+        TableGeometry.set(TableGeometry(widths: widths, heights: heights), for: rendered)
         cache.setObject(rendered, forKey: key)
         return rendered
     }
@@ -1068,7 +1087,7 @@ struct NoteTextEditor: UIViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate {
+    final class Coordinator: NSObject, UITextViewDelegate, UIGestureRecognizerDelegate, UIAdaptivePresentationControllerDelegate {
         var parent: NoteTextEditor
         weak var textView: UITextView?
         let hider = HidingLayoutDelegate()
@@ -1208,6 +1227,7 @@ struct NoteTextEditor: UIViewRepresentable {
             p.x -= tv.textContainerInset.left
             p.y -= tv.textContainerInset.top
             let lm = tv.layoutManager
+            if embedTap(at: p, in: tv) { return }
             let glyph = lm.glyphIndex(for: p, in: tv.textContainer)
             guard lm.boundingRect(forGlyphRange: NSRange(location: glyph, length: 1), in: tv.textContainer).insetBy(dx: -6, dy: -4).contains(p) else { return }
             let ci = lm.characterIndexForGlyph(at: glyph)
@@ -1255,6 +1275,190 @@ struct NoteTextEditor: UIViewRepresentable {
                 if let u = URL(string: url), u.scheme?.hasPrefix("http") == true { UIApplication.shared.open(u) }
                 else { tv.resignFirstResponder(); parent.onOpenLink(url.removingPercentEncoding ?? url) }
             }
+        }
+
+        /// 点在画成图的表格 / 代码块第一行上：打开表格编辑器，或换语言 / 复制代码。处理了返回 true
+        private func embedTap(at p: CGPoint, in tv: UITextView) -> Bool {
+            let lm = tv.layoutManager
+            let ns = tv.text as NSString
+            guard ns.length > 0 else { return false }
+            let ci = min(lm.characterIndex(for: p, in: tv.textContainer, fractionOfDistanceBetweenInsertionPoints: nil), ns.length - 1)
+            let start = ns.paragraphRange(for: NSRange(location: ci, length: 0)).location
+            guard start < tv.textStorage.length,
+                  let e = tv.textStorage.attribute(.mdEmbed, at: start, effectiveRange: nil) as? MDEmbed else { return false }
+            let isTable = tv.textStorage.attribute(.mdTable, at: start, effectiveRange: nil) != nil
+            let isCode = tv.textStorage.attribute(.mdCodeHead, at: start, effectiveRange: nil) != nil
+            guard isTable || isCode else { return false }
+            // 和 EmbedLayoutManager 画图时一样算出图片的位置
+            let g = lm.glyphIndexForCharacter(at: start)
+            guard g < lm.numberOfGlyphs else { return false }
+            let line = lm.lineFragmentRect(forGlyphAt: g, effectiveRange: nil)
+            let loc = lm.location(forGlyphAt: g)
+            let w = min(e.size.width, line.width)
+            let k = w / max(e.size.width, 1)
+            let h = e.size.height * k
+            let rect = CGRect(x: line.minX + loc.x, y: line.minY + loc.y - h + e.descent * k, width: w, height: h)
+            guard rect.insetBy(dx: -2, dy: -4).contains(p) else { return false }
+            let inImage = CGPoint(x: (p.x - rect.minX) / max(k, 0.01), y: (p.y - rect.minY) / max(k, 0.01))
+            if isTable {
+                let cell = TableGeometry.of(e.image)?.cell(at: inImage) ?? (0, 0)
+                openTableEditor(at: start, cell: cell)
+            } else if inImage.x >= e.size.width - MDCodeHeadRenderer.copyWidth {
+                copyCode(at: start, in: tv, near: CGPoint(x: rect.maxX + tv.textContainerInset.left, y: rect.minY + tv.textContainerInset.top))
+            } else {
+                pickCodeLanguage(at: start, in: tv, anchor: CGRect(x: rect.minX + tv.textContainerInset.left, y: rect.minY + tv.textContainerInset.top, width: 120, height: rect.height))
+            }
+            return true
+        }
+
+        // MARK: 表格编辑器
+
+        /// 从 start（表格第一行的开头）往下数出整张表格的范围
+        private func tableRange(at start: Int, in ns: NSString) -> NSRange {
+            var end = start, at = start, first = true
+            while at < ns.length {
+                let lr = ns.lineRange(for: NSRange(location: at, length: 0))
+                let text = ns.substring(with: lr).trimmingCharacters(in: .newlines)
+                if !first && (!text.contains("|") || text.trimmingCharacters(in: .whitespaces).isEmpty) { break }
+                first = false
+                end = lr.location + (text as NSString).length
+                at = lr.upperBound
+            }
+            return NSRange(location: start, length: end - start)
+        }
+
+        private var tableEdit: (model: TableEditModel, range: NSRange, source: String, host: UIViewController)?
+        private var selectAllObserver: NSObjectProtocol?
+
+        func openTableEditor(at start: Int, cell: (Int, Int)) {
+            guard let tv = textView, tableEdit == nil else { return }
+            let ns = tv.text as NSString
+            let range = tableRange(at: start, in: ns)
+            let source = ns.substring(with: range)
+            let model = TableEditModel(MDTable.parse(source), start: cell)
+            tv.resignFirstResponder()
+            let host = UIHostingController(rootView: TableEditorView(model: model, close: {}))
+            host.rootView = TableEditorView(model: model) { [weak self, weak host] in
+                host?.dismiss(animated: true) { self?.finishTableEdit() }
+            }
+            host.modalPresentationStyle = .pageSheet
+            if let sheet = host.sheetPresentationController {
+                sheet.detents = [.medium(), .large()]
+                sheet.prefersGrabberVisible = true
+                sheet.prefersScrollingExpandsWhenScrolledToEdge = false
+            }
+            host.presentationController?.delegate = self
+            tableEdit = (model, range, source, host)
+            // 进入一格时选中整格内容（和网页一样：直接打字就是替换）
+            selectAllObserver = NotificationCenter.default.addObserver(forName: UITextField.textDidBeginEditingNotification, object: nil, queue: .main) { [weak host] n in
+                guard let f = n.object as? UITextField, let v = host?.view, f.isDescendant(of: v) else { return }
+                DispatchQueue.main.async { f.selectAll(nil) }
+            }
+            var top = tv.window?.rootViewController
+            while let next = top?.presentedViewController { top = next }
+            top?.present(host, animated: true)
+        }
+
+        /// 下拉关掉表格编辑器：和点「完成」一样写回
+        func presentationControllerDidDismiss(_ pc: UIPresentationController) {
+            if pc.presentedViewController === tableEdit?.host { finishTableEdit() }
+        }
+
+        private func finishTableEdit() {
+            guard let edit = tableEdit, let tv = textView else { tableEdit = nil; return }
+            tableEdit = nil
+            if let o = selectAllObserver { NotificationCenter.default.removeObserver(o); selectAllObserver = nil }
+            let ns = tv.text as NSString
+            // 编辑期间原文被别处改了（同步）：按原文重新找；找不到就不写，免得写错地方
+            var range = edit.range
+            if range.upperBound > ns.length || ns.substring(with: range) != edit.source {
+                range = ns.range(of: edit.source)
+                guard range.location != NSNotFound else { return }
+            }
+            let md = edit.model.table.markdown
+            if !edit.model.cancelled, md != edit.source {
+                replace(range, with: md, in: tv)
+                range.length = (md as NSString).length
+            }
+            if edit.model.wantsRaw {
+                tv.becomeFirstResponder()
+                tv.selectedRange = NSRange(location: range.location, length: 0)
+                tv.scrollRangeToVisible(range)
+            }
+        }
+
+        /// 替换一段文字（可以撤销），然后保存、重排
+        private func replace(_ range: NSRange, with text: String, in tv: UITextView) {
+            if let a = tv.position(from: tv.beginningOfDocument, offset: range.location),
+               let b = tv.position(from: a, offset: range.length), let r = tv.textRange(from: a, to: b) {
+                tv.replace(r, withText: text)
+            } else {
+                tv.textStorage.replaceCharacters(in: range, with: text)
+            }
+            textViewDidChange(tv)
+        }
+
+        // MARK: 代码块
+
+        /// 代码块正文（start 是开头 ``` 那一行的开头）
+        private func codeBody(at start: Int, in ns: NSString) -> (fence: NSRange, body: String) {
+            let fence = ns.lineRange(for: NSRange(location: start, length: 0))
+            let first = ns.substring(with: fence).trimmingCharacters(in: .whitespacesAndNewlines)
+            let mark = String(first.prefix(3))
+            var lines: [String] = []
+            var at = fence.upperBound
+            while at < ns.length {
+                let lr = ns.lineRange(for: NSRange(location: at, length: 0))
+                let l = ns.substring(with: lr).trimmingCharacters(in: .newlines)
+                if l.trimmingCharacters(in: .whitespaces).hasPrefix(mark) { break }
+                lines.append(l)
+                at = lr.upperBound
+            }
+            return (fence, lines.joined(separator: "\n"))
+        }
+
+        private func copyCode(at start: Int, in tv: UITextView, near p: CGPoint) {
+            UIPasteboard.general.string = codeBody(at: start, in: tv.text as NSString).body
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            let toast = UILabel()
+            toast.text = "  已复制  "
+            toast.font = .systemFont(ofSize: 13, weight: .medium)
+            toast.textColor = .white
+            toast.backgroundColor = UIColor.black.withAlphaComponent(0.75)
+            toast.layer.cornerRadius = 8
+            toast.clipsToBounds = true
+            toast.sizeToFit()
+            toast.frame.size.height += 8
+            toast.center = CGPoint(x: min(p.x - toast.bounds.width / 2 - 4, tv.bounds.width - toast.bounds.width / 2 - 8), y: p.y - 18)
+            tv.addSubview(toast)
+            UIView.animate(withDuration: 0.3, delay: 1.0, options: []) { toast.alpha = 0 } completion: { _ in toast.removeFromSuperview() }
+        }
+
+        private func pickCodeLanguage(at start: Int, in tv: UITextView, anchor: CGRect) {
+            let ns = tv.text as NSString
+            let fence = ns.lineRange(for: NSRange(location: start, length: 0))
+            let line = ns.substring(with: fence).trimmingCharacters(in: .newlines)
+            guard let re = try? NSRegularExpression(pattern: "^(\\s*)(`{3,}|~{3,})[ \\t]*([^\\s`]*)"),
+                  let m = re.firstMatch(in: line, range: NSRange(location: 0, length: (line as NSString).length)) else { return }
+            let current = (line as NSString).substring(with: m.range(at: 3)).lowercased()
+            let sheet = UIAlertController(title: "代码语言", message: nil, preferredStyle: .actionSheet)
+            for (v, label) in MDCodeHeadRenderer.languages {
+                sheet.addAction(UIAlertAction(title: v == current ? "✓ \(label)" : label, style: .default) { [weak self, weak tv] _ in
+                    guard let self, let tv, v != current else { return }
+                    // 只换 ``` 后面的语言：从「行首到语言结束」整段换掉
+                    let head = (line as NSString).substring(with: m.range(at: 1)) + (line as NSString).substring(with: m.range(at: 2)) + v
+                    let now = tv.text as NSString
+                    guard fence.location + m.range.length <= now.length,
+                          now.substring(with: NSRange(location: fence.location, length: m.range.length)) == (line as NSString).substring(with: m.range) else { return }
+                    self.replace(NSRange(location: fence.location, length: m.range.length), with: head, in: tv)
+                })
+            }
+            sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+            sheet.popoverPresentationController?.sourceView = tv
+            sheet.popoverPresentationController?.sourceRect = anchor
+            var top = tv.window?.rootViewController
+            while let next = top?.presentedViewController { top = next }
+            top?.present(sheet, animated: true)
         }
 
         /// 点脚注引用：弹出脚注内容
@@ -1433,14 +1637,17 @@ struct NoteTextEditor: UIViewRepresentable {
             let lineText = ns.substring(with: line).trimmingCharacters(in: .newlines)
             let hasText = !lineText.trimmingCharacters(in: .whitespaces).isEmpty
             let lineEnd = line.location + (lineText as NSString).length
-            let table = "| 列 1 | 列 2 | 列 3 |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |"
+            let table = MDTable.blank()
             let at = hasText ? lineEnd : line.location
             var before = hasText ? "\n\n" : ""
             if !hasText, at > 1, ns.substring(with: NSRange(location: at - 2, length: 2)) != "\n\n" { before = "\n" }
             let next = at + (hasText ? 0 : (lineText as NSString).length)
             let after = next < ns.length && ns.character(at: next) == 10 ? "\n" : "\n\n"
             tv.selectedRange = NSRange(location: at, length: hasText ? 0 : (lineText as NSString).length)
-            insert(before + table + after, select: NSRange(location: (before as NSString).length + 2, length: 3))
+            insert(before + table + after, select: NSRange(location: (before as NSString).length + (table as NSString).length + 1, length: 0))
+            // 插好后直接打开表格编辑器，第一个表头格选中
+            let start = at + (before as NSString).length
+            DispatchQueue.main.async { [weak self] in self?.openTableEditor(at: start, cell: (0, 0)) }
         }
 
         /// 选中的几行放进代码块；没选中就插一个空代码块，光标放进去
