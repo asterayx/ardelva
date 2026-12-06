@@ -32,6 +32,8 @@ const NotesPage = lazy(() => loadNotes().then((m) => ({ default: m.NotesPage }))
   throw e;
 }));
 
+const PrintNote = lazy(() => import("./ui/PrintNote").then((m) => ({ default: m.PrintNote })));
+
 /// 按需加载的页面：加载中显示提示，加载失败显示「刷新」
 class PageBoundary extends Component<{ children: ReactNode; label: string }, { failed: boolean }> {
   state = { failed: false };
@@ -76,6 +78,9 @@ export function App() {
 
   if (state === "checking") return <div className="login" />;
   if (state === "out") return <Login mode={mode} onDone={() => { auth.signedIn(); setState("in"); }} />;
+  // 导出 PDF：单独的 A4 排版页（不带侧栏），见 ui/PrintNote.tsx
+  const print = /^\/print\/([0-9A-Fa-f-]{36})$/.exec(location.pathname);
+  if (print) return <PageBoundary label="导出页"><PrintNote id={print[1].toUpperCase()} /></PageBoundary>;
   return <Shell onLogout={async () => {
     sync.stop();
     await auth.logout();

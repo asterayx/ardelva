@@ -1182,3 +1182,21 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .move-list b { display: flex; align-items: center; gap: 7px; }
 .move-list small { padding-left: 21px; }
 .move-list button:disabled { cursor: default; opacity: .6; }
+
+/* 导出 PDF 的排版页（ui/PrintNote.tsx）：屏幕上像预览，打印时只留页面 */
+html.print-page { color-scheme: light; }
+html.print-page, html.print-page body, html.print-page #root { height: auto; min-height: 100%; overflow: visible; background: #e8e6e1; color: #1d1c1a; }
+.print-shell { min-height: 100vh; }
+.print-bar { position: sticky; top: 0; z-index: 10; display: flex; align-items: center; gap: 10px; padding: 10px 16px; padding-top: max(10px, env(safe-area-inset-top)); background: rgba(250, 249, 246, 0.94); border-bottom: 1px solid #dcd8d0; backdrop-filter: blur(8px); }
+.print-bar-title { flex: 1; min-width: 0; font-weight: 600; font-size: 14px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; text-align: center; }
+.print-hint { max-width: 794px; margin: 12px auto; padding: 0 16px; font-size: 12.5px; color: #75716a; line-height: 1.6; }
+.print-source { position: absolute; left: -10000px; top: 0; width: 172mm; }
+.print-pages { padding: 0 0 40px; }
+.print-pages .pagedjs_page { background: #fff; margin: 0 auto 18px; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08), 0 6px 24px rgba(0, 0, 0, 0.08); }
+@media screen and (max-width: 820px) { .print-pages { zoom: 0.47; } .print-hint { font-size: 12px; } }
+@media print {
+  .print-bar, .print-hint { display: none !important; }
+  html.print-page, html.print-page body, html.print-page #root { background: #fff; }
+  .print-pages { padding: 0; zoom: 1; }
+  .print-pages .pagedjs_page { margin: 0; box-shadow: none; }
+}
