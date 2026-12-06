@@ -1,14 +1,16 @@
 import Foundation
 
 // 今日手帐里两节原始记录，每条一行 `- HH:MM 内容`（多行的后续行缩进两格）：
-// 「随手记」是用户自己随手写的；「对话记」是在首页和助理说的话，自动记下（笔记助理面板里的对话不记）。
+// 「随手记」是用户自己随手写的；「随心聊」是在首页和助理说的话，自动记下（笔记助理面板里的对话不记）。
 // 规则和服务器 server/src/notes/journal.ts 一致。云端模式由服务器记（POST /api/notes/journal），本机模式直接改文件。
 
 enum NoteJournal {
     static let heading = "随手记"
-    static let chatHeading = "对话记"
+    static let chatHeading = "随心聊"
     /// 这两节里的条目都可以转成页面、并入、写成博客
-    static let headings: Set<String> = [heading, chatHeading]
+    static let headings: Set<String> = [heading, chatHeading, chatOld]
+    /// 随心聊以前叫「对话记」：已经有这一节的日记接着往里记
+    static let chatOld = "对话记"
 
     /// 只是客气话、不值得记的短回复（和网页首页一致）
     private static let trivial = try! NSRegularExpression(
@@ -61,11 +63,11 @@ enum NoteJournal {
         s.range(of: "^([-*+]|\\d+\\.)[ \\t]|^[ \\t]+\\S", options: .regularExpression) != nil
     }
 
-    /// 在随手记（或对话记）这一节末尾加一条。没有这一节就新建：对话记放在随手记后面，否则在「## 明天」之前或文末
+    /// 在随手记（或随心聊）这一节末尾加一条。没有这一节就新建：随心聊放在随手记后面，否则在「## 明天」之前或文末
     static func append(_ md: String, text: String, time: String, heading name: String = heading) -> String {
         let item = line(text, time: time)
         var lines = md.components(separatedBy: "\n")
-        if let sec = section(lines, name) {
+        if let sec = section(lines, name) ?? (name == chatHeading ? section(lines, chatOld) : nil) {
             // 这一节里最后一个非空行之后
             var last = sec.end - 1
             while last >= sec.start, lines[last].trimmingCharacters(in: .whitespaces).isEmpty { last -= 1 }

@@ -242,7 +242,7 @@ enum NoteTemplates {
 
         ## 随手记
 
-        ## 对话记
+        ## 随心聊
 
         ## 明天
 

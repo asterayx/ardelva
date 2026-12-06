@@ -204,7 +204,7 @@ final class NotesStore {
         return .init(id: p, path: p)
     }
 
-    /// 首页说的话记进今天手帐的「对话记」，返回记到的那篇
+    /// 首页说的话记进今天手帐的「随心聊」，返回记到的那篇
     func jot(_ text: String, _ s: NoteTemplates.Settings) async throws -> MessageContext.NoteRef {
         if let api = cloudAPI {
             struct B: Encodable { var text: String }

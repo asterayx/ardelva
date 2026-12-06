@@ -480,7 +480,7 @@ struct NoteDetailView: View {
                 Menu {
                     Button("大纲", systemImage: "list.bullet.indent") { save(); showOutline = true }
                     if notes.cloudAPI != nil, !NoteJournal.items(text).isEmpty {
-                        Button("处理随手记和对话记", systemImage: "tray.full") { save(); showJots = true }
+                        Button("处理随手记和随心聊", systemImage: "tray.full") { save(); showJots = true }
                     }
                     Button(childCount > 0 ? "子页面（\(childCount)）" : "子页面", systemImage: "list.bullet.below.rectangle") { save(); showChildren = true }
                     Button("助理", systemImage: "sparkles") { openAgent() }
