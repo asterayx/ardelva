@@ -3,7 +3,8 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, Maximize2 } from "lucide-react";
+import { HtmlFrame, HtmlViewer, looksLikeHtml } from "../ui/HtmlPreview";
 import { preprocessMath } from "./math";
 import { highlight, cachedHighlight } from "./highlight";
 
@@ -47,6 +48,10 @@ const components: Components = {
 function CodeBlock({ code, lang }: { code: string; lang?: string }) {
   const [html, setHtml] = useState<string | null>(() => cachedHighlight(code, lang));
   const [copied, setCopied] = useState(false);
+  // 网页代码：可以切到「预览」直接看效果，也可以全屏
+  const page = looksLikeHtml(code, lang);
+  const [view, setView] = useState<"code" | "preview">("code");
+  const [full, setFull] = useState(false);
 
   useEffect(() => {
     let live = true;
@@ -68,14 +73,25 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
   return (
     <div className="md-code">
       <div className="md-code-head">
-        <span>{lang ? displayLang(lang) : "代码"}</span>
-        <button type="button" className="md-code-copy" onClick={copy} aria-label="复制代码">
-          {copied ? <><Check size={13} /> 已复制</> : <><Copy size={13} /> 复制</>}
-        </button>
+        {page
+          ? <span className="md-code-tabs">
+              <button type="button" className={view === "code" ? "on" : ""} onClick={() => setView("code")}>{lang ? displayLang(lang) : "HTML"}</button>
+              <button type="button" className={view === "preview" ? "on" : ""} onClick={() => setView("preview")}>预览</button>
+            </span>
+          : <span>{lang ? displayLang(lang) : "代码"}</span>}
+        <span>
+          {page && <button type="button" className="md-code-copy" onClick={() => setFull(true)} aria-label="全屏预览"><Maximize2 size={13} /> 全屏</button>}
+          <button type="button" className="md-code-copy" onClick={copy} aria-label="复制代码">
+            {copied ? <><Check size={13} /> 已复制</> : <><Copy size={13} /> 复制</>}
+          </button>
+        </span>
       </div>
-      {html
-        ? <div className="md-code-body" dangerouslySetInnerHTML={{ __html: html }} />
-        : <pre className="md-code-body"><code>{code}</code></pre>}
+      {page && view === "preview"
+        ? <HtmlFrame html={code} title="网页预览" />
+        : html
+          ? <div className="md-code-body" dangerouslySetInnerHTML={{ __html: html }} />
+          : <pre className="md-code-body"><code>{code}</code></pre>}
+      {full && <HtmlViewer html={code} title="网页预览" onClose={() => setFull(false)} />}
     </div>
   );
 }

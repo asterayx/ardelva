@@ -1,4 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { HtmlCard, isHtmlFile } from "./HtmlPreview";
 import { useLocation } from "wouter";
 import {
   ArrowUp, Square, Plus, ChevronRight, ChevronDown, Info, AlarmClock, FileText, Download, X, Loader2,
@@ -306,7 +307,19 @@ function Linkified({ text }: { text: string }) {
 
 const IMAGE_EXT = /\.(svg|png|jpe?g|gif|webp|bmp)$/i;
 
-/// 生成的文件：图片（SVG、PNG 等）直接显示在对话里，点开放大；下面仍然有下载卡片
+/// 文件内容按文字读（同一个 key 只下载一次）
+const textCache = new Map<string, () => Promise<string>>();
+const loadText = (key: string) => {
+  let f = textCache.get(key);
+  if (!f) {
+    let p: Promise<string> | null = null;
+    f = () => (p ??= API.blob(key).then((b) => b.text()).catch((e) => { p = null; throw e; }));
+    textCache.set(key, f);
+  }
+  return f;
+};
+
+/// 生成的文件：图片（SVG、PNG 等）直接显示在对话里，点开放大；网页（.html）显示成预览，可以全屏；下面仍然有下载卡片
 function FileCard({ f }: { f: OutputFile }) {
   const [busy, setBusy] = useState(false);
   const [zoom, setZoom] = useState<string | null>(null);
@@ -323,6 +336,15 @@ function FileCard({ f }: { f: OutputFile }) {
       {f.remoteKey && (busy ? <Loader2 size={14} className="spin" /> : <Download size={14} />)}
     </button>
   );
+  if (f.remoteKey && isHtmlFile(f.filename) && f.size <= 5_000_000) {
+    const key = f.remoteKey;
+    return (
+      <div className="file-image file-html">
+        <HtmlCard load={loadText(key)} title={f.filename} onDownload={() => void download()} />
+        {card}
+      </div>
+    );
+  }
   if (!f.remoteKey || !IMAGE_EXT.test(f.filename)) return card;
   return (
     <div className="file-image">

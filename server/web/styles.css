@@ -1092,3 +1092,19 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .newpage-type.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
 .newpage-type:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 @media (max-width: 640px) { .newpage-types { grid-template-columns: repeat(4, 1fr); } .newpage-type { padding: 8px 2px 6px; font-size: 12px; gap: 3px; } }
+
+/* HTML 预览（对话里的网页文件、```html 代码块） */
+.html-frame { display: block; width: 100%; border: 0; background: #fff; }
+.html-card { border: 1px solid var(--hairline-strong); border-radius: var(--radius); overflow: hidden; background: var(--card); max-width: 760px; }
+.html-card-head { display: flex; align-items: center; justify-content: space-between; padding: 6px 10px; font-size: 12px; color: var(--ink-2); border-bottom: 1px solid var(--hairline); }
+.html-card-loading { padding: 40px; text-align: center; font-size: 13px; color: var(--ink-3); }
+.html-card.error-text { padding: 10px 12px; font-size: 13px; }
+.html-viewer { position: fixed; inset: 0; z-index: 1000; display: flex; flex-direction: column; background: var(--bg); }
+.html-viewer-head { display: flex; align-items: center; gap: 8px; padding: 8px 12px; border-bottom: 1px solid var(--hairline); }
+.html-viewer-head .title { flex: 1; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.html-viewer .html-frame { flex: 1; }
+.md-code-tabs { display: inline-flex; gap: 2px; }
+.md-code-tabs button { all: unset; cursor: pointer; padding: 1px 7px; border-radius: 6px; font-size: 12px; color: var(--ink-3); }
+.md-code-tabs button.on { background: var(--hairline); color: var(--ink); }
+.file-html { width: 100%; max-width: 760px; }
+.file-html .html-card { width: 100%; }
