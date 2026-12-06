@@ -71,7 +71,7 @@ struct WebPreviewView: UIViewRepresentable {
     var scrollable = true
 
     func makeUIView(context: Context) -> WKWebView {
-        let web = WKWebView(frame: .zero, configuration: WebPreview.configuration())
+        let web = SizedWebView(frame: .zero, configuration: WebPreview.configuration())
         web.navigationDelegate = context.coordinator
         web.uiDelegate = context.coordinator
         web.isOpaque = false
@@ -83,7 +83,29 @@ struct WebPreviewView: UIViewRepresentable {
     func updateUIView(_ web: WKWebView, context: Context) {
         guard context.coordinator.loaded != html else { return }
         context.coordinator.loaded = html
-        web.loadHTMLString(html, baseURL: nil)
+        (web as? SizedWebView)?.load(html: html)
+    }
+
+    /// 等有了尺寸再加载：刚创建时视图是 0×0，页面脚本这时读到的 innerWidth / innerHeight 都是 0，
+    /// three.js 之类按窗口大小建画布的页面就画在 0×0 的画布上（文字浮层还在，3D 区域一片空白）
+    final class SizedWebView: WKWebView {
+        private var pending: String?
+
+        func load(html: String) {
+            pending = html
+            loadIfSized()
+        }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            loadIfSized()
+        }
+
+        private func loadIfSized() {
+            guard let html = pending, bounds.width > 1, bounds.height > 1 else { return }
+            pending = nil
+            loadHTMLString(html, baseURL: nil)
+        }
     }
 
     func makeCoordinator() -> Coordinator { Coordinator() }

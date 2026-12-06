@@ -115,8 +115,8 @@ struct NotesFolderView: View {
                                     Button(f) { move(it, to: f) }
                                 }
                             }
-                            if it.isMarkdown { ShareLink(item: notes.url(it.path)) { Label("分享", systemImage: "square.and.arrow.up") } }
-                            Button("删除", systemImage: "trash", role: .destructive) { confirmDelete = it }
+                            if !it.isDir { ShareLink(item: notes.url(it.path)) { Label("分享", systemImage: "square.and.arrow.up") } }
+                            Button(it.isDir || it.isMarkdown ? "删除" : "删除附件", systemImage: "trash", role: .destructive) { confirmDelete = it }
                         }
                 }
             }
@@ -182,7 +182,7 @@ struct NotesFolderView: View {
                 confirmDelete = nil
             }
         } message: {
-            Text(cloud.isActive ? "其他设备上也会删除。删掉的内容放进回收站，可以恢复。" : (confirmDelete?.isDir == true ? "文件夹里的全部内容都会删除。" : ""))
+            Text(deleteMessage)
         }
         .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("好", role: .cancel) {}
@@ -221,13 +221,19 @@ struct NotesFolderView: View {
             Button { if let page = WebPreview.page(forFile: notes.url(it.path)) { webPage = NoteDetailView.WebPage(html: page, title: it.name) } } label: {
                 Label(it.name, systemImage: "globe").appFont(.body).foregroundStyle(Theme.secondaryInk)
             }
-            .contextMenu { ShareLink(item: notes.url(it.path)) { Label("分享", systemImage: "square.and.arrow.up") } }
         } else {
             ShareLink(item: notes.url(it.path)) {
                 Label(it.name, systemImage: NotePaths.isImage(it.path) ? "photo" : "paperclip")
                     .appFont(.body).foregroundStyle(Theme.secondaryInk)
             }
         }
+    }
+
+    private var deleteMessage: String {
+        guard let it = confirmDelete else { return "" }
+        var m = it.isDir ? "文件夹里的全部内容都会删除。" : it.isMarkdown ? "" : "引用它的笔记里会显示成找不到。"
+        if cloud.isActive { m += "其他设备上也会删除。删掉的内容放进回收站，可以恢复。" }
+        return m
     }
 
     private var promptTitle: String {
@@ -463,6 +469,14 @@ struct NoteDetailView: View {
                         Button("历史版本", systemImage: "clock.arrow.circlepath") { save(); showHistory = true }
                     }
                     Button("重命名", systemImage: "pencil") { renaming = NotePaths.baseName(path) }
+                    Menu("移动到", systemImage: "folder") {
+                        Button("笔记（最外层）") { moveTo("") }
+                            .disabled(NotePaths.parent(path).isEmpty)
+                        ForEach(notes.folders, id: \.self) { f in
+                            Button(f) { moveTo(f) }
+                                .disabled(NotePaths.key(f) == NotePaths.key(NotePaths.parent(path)))
+                        }
+                    }
                     ShareLink(item: text) { Label("分享文字", systemImage: "square.and.arrow.up") }
                     ShareLink(item: notes.url(path)) { Label("分享文件", systemImage: "doc") }
                     Button("删除", systemImage: "trash", role: .destructive) {
@@ -658,6 +672,17 @@ struct NoteDetailView: View {
             .padding(.vertical, 6)
         }
         .background(Color(.systemBackground))
+    }
+
+    /// 移到别的文件夹：文件名不变，别的笔记里的 [[链接]] 照常能找到
+    private func moveTo(_ dir: String) {
+        save()
+        let to = NotePaths.join(dir, NotePaths.fileName(path))
+        guard NotePaths.key(to) != NotePaths.key(path) else { return }
+        do {
+            try notes.move(path, to: to)
+            path = to
+        } catch { errorText = error.localizedDescription }
     }
 
     private func rename() {
