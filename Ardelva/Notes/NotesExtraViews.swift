@@ -31,12 +31,7 @@ struct TagsView: View {
                     }
                 }
             } else {
-                let top = childTags(of: nil)
-                if top.isEmpty {
-                    Text("还没有标签。在笔记里写 #标签，或在属性里加 tags，就会出现在这里；用「项目/甲」这样的写法可以分层。")
-                        .appFont(.subheadline).foregroundStyle(Theme.secondaryInk)
-                }
-                ForEach(top, id: \.0) { t, n in tagRow(t, count: n, label: t) }
+                TopTagRows()
             }
         }
         .navigationTitle(tag.map { "#\($0)" } ?? "标签")
@@ -60,6 +55,29 @@ struct TagsView: View {
             t.split(separator: "/").count == depth && (parent == nil || t.lowercased().hasPrefix(parent!.lowercased() + "/"))
         }
         .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.localizedStandardCompare($1.0) == .orderedAscending }
+    }
+}
+
+/// 最上层的标签（笔记页「标签」和标签页共用，放在 List 里）
+struct TopTagRows: View {
+    @Environment(NotesStore.self) private var notes
+
+    var body: some View {
+        let top = notes.allTags().filter { t, _ in !t.contains("/") }
+            .sorted { $0.1 != $1.1 ? $0.1 > $1.1 : $0.0.localizedStandardCompare($1.0) == .orderedAscending }
+        if top.isEmpty {
+            Text("还没有标签。在笔记里写 #标签，或在属性里加 tags，就会出现在这里；用「项目/甲」这样的写法可以分层。")
+                .appFont(.subheadline).foregroundStyle(Theme.secondaryInk)
+        }
+        ForEach(top, id: \.0) { t, n in
+            NavigationLink(value: NotesRoute.tags(t)) {
+                HStack {
+                    Label(t, systemImage: "number").appFont(.body)
+                    Spacer()
+                    Text("\(n)").appFont(.footnote).foregroundStyle(Theme.tertiaryInk)
+                }
+            }
+        }
     }
 }
 

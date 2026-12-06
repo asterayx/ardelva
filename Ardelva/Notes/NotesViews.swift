@@ -66,6 +66,8 @@ struct NotesFolderView: View {
     /// 附件的反向链接：哪些页面引用了它
     @State private var backlinksOf: String?
     @Environment(AppStore.self) private var store
+    /// 笔记页最上层：文件 / 标签（和网页一致）
+    @AppStorage("notes.sideTab") private var sideTab = "files"
 
     struct NamePrompt: Identifiable {
         enum Kind { case note(template: String?), folder, rename(NotesStore.Item) }
@@ -102,6 +104,18 @@ struct NotesFolderView: View {
                             .appFont(.subheadline).foregroundStyle(.red)
                     }
                 }
+                if folder.isEmpty {
+                    Picker("显示", selection: $sideTab) {
+                        Text("文件").tag("files")
+                        Text("标签").tag("tags")
+                    }
+                    .pickerStyle(.segmented)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 6, trailing: 16))
+                }
+                if folder.isEmpty && sideTab == "tags" {
+                    TopTagRows()
+                } else {
                 ForEach(notes.children(of: folder)) { it in
                     row(it)
                         .swipeActions {
@@ -110,6 +124,7 @@ struct NotesFolderView: View {
                                 .tint(.gray)
                         }
                         .contextMenu { itemMenu(it) }
+                }
                 }
             }
         }
@@ -133,23 +148,23 @@ struct NotesFolderView: View {
             if notes.isSyncing {
                 ToolbarItem(placement: .topBarTrailing) { ProgressView() }
             }
+            // 和网页一样：「新建页面」直接点，其余收进「⋯」
             ToolbarItem(placement: .topBarTrailing) {
-                Button { showQuickOpen = true } label: { Image(systemName: "doc.text.magnifyingglass") }
-                    .accessibilityLabel("快速打开")
-                    .keyboardShortcut("o", modifiers: .command)
+                Button { pickTemplate = true } label: { Image(systemName: "square.and.pencil") }
+                    .accessibilityLabel("新建页面")
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    Button("新建页面…", systemImage: "doc.badge.plus") { pickTemplate = true }
                     Button("新建文件夹", systemImage: "folder.badge.plus") { prompt = NamePrompt(kind: .folder) }
+                    Button("快速打开", systemImage: "doc.text.magnifyingglass") { showQuickOpen = true }
+                        .keyboardShortcut("o", modifiers: .command)
                     Divider()
-                    Button("浏览标签", systemImage: "number") { path.append(.tags(nil)) }
-                    Button("笔记设置", systemImage: "gearshape") { showSettings = true }
                     if cloud.isActive {
                         Button("回收站", systemImage: "trash") { showTrash = true }
                     }
-                } label: { Image(systemName: "plus") }
-                .accessibilityLabel("新建")
+                    Button("笔记设置", systemImage: "gearshape") { showSettings = true }
+                } label: { Image(systemName: "ellipsis.circle") }
+                .accessibilityLabel("更多")
             }
         }
         .alert(promptTitle, isPresented: Binding(get: { prompt != nil }, set: { if !$0 { prompt = nil } })) {
