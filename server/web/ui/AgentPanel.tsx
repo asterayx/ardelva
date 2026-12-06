@@ -29,20 +29,6 @@ const OUTPUTS: { v: AgentOutput; label: string; hint: string }[] = [
   { v: "new_note", label: "新建笔记", hint: "结果存成一篇新笔记，注明来源" },
 ];
 
-const LAST_KEY = "ardelva.agentConv";
-const lastConv = (subjectId: string): string | undefined => {
-  try { return (JSON.parse(localStorage.getItem(LAST_KEY) ?? "{}") as Record<string, string>)[subjectId]; } catch { return undefined; }
-};
-const rememberConv = (subjectId: string, convId: string | undefined) => {
-  let m: Record<string, string> = {};
-  try { m = JSON.parse(localStorage.getItem(LAST_KEY) ?? "{}"); } catch { /* 坏数据 */ }
-  if (convId) m[subjectId] = convId; else delete m[subjectId];
-  // 只留最近 200 篇
-  const keys = Object.keys(m);
-  for (const k of keys.slice(0, Math.max(0, keys.length - 200))) delete m[k];
-  localStorage.setItem(LAST_KEY, JSON.stringify(m));
-};
-
 const EMPTY: ChatMessage[] = [];
 
 const FILE_EXAMPLES = ["总结这份文件的要点", "列出里面的关键数字和日期", "整理成一篇笔记"];
@@ -78,7 +64,8 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   const defaultOutput: AgentOutput = pageType?.type ? pageType.output : "answer";
   const conversations = useStore((s) => s.conversations);
   const related = useMemo(() => conversations.filter((c) => c.subject?.id === subject.id), [conversations, subject.id]);
-  const [convId, setConvId] = useState<string | undefined>(() => pickConv(subject.id, related));
+  // 每次打开都是新对话（上下文就是这篇）；面板开着时一直接着这个对话。以前的对话在标题旁的列表里
+  const [convId, setConvId] = useState<string | undefined>(undefined);
   const [showList, setShowList] = useState(false);
   const [withNote, setWithNote] = useState(true);
   const [withSel, setWithSel] = useState(true);
@@ -91,9 +78,9 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   const messages = useStore((s) => (convId ? s.messages[convId] : undefined));
   const run = useStore((s) => (convId ? s.runs[convId] ?? null : null));
 
-  // 换了一篇笔记：最近在这篇聊过就接着聊，否则新对话
+  // 换了一篇笔记：开新对话
   useEffect(() => {
-    setConvId(pickConv(subject.id, useStore.getState().conversations.filter((c) => c.subject?.id === subject.id)));
+    setConvId(undefined);
     setShowList(false);
     setWithNote(true);
     setOutput(defaultOutput);
@@ -103,7 +90,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   useEffect(() => { setWithSel(true); }, [selection]);
   useEffect(() => {
     if (!convId || useStore.getState().messages[convId]) return;
-    useStore.getState().loadConversation(convId).catch(() => { rememberConv(subject.id, undefined); setConvId(undefined); });
+    useStore.getState().loadConversation(convId).catch(() => setConvId(undefined));
   }, [convId, subject.id]);
 
   const sel = withSel ? selection.trim() : "";
@@ -125,9 +112,9 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
     const id = await sendChat({
       id: convId, text, attachments, effort, context,
       subject: { kind: "note", id: subject.id, path: subject.path },
-      onCreated: (newId) => { setConvId(newId); rememberConv(subject.id, newId); },
+      onCreated: (newId) => setConvId(newId),
     });
-    rememberConv(subject.id, id);
+    setConvId(id);
     // 附件已经随这条消息交给助理，留在对话里；后面的消息不再重复发
     if (fileIds.length) setPicked(new Set());
   };
@@ -164,7 +151,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ask?.seq]);
 
-  const newChat = () => { setConvId(undefined); rememberConv(subject.id, undefined); setShowList(false); };
+  const newChat = () => { setConvId(undefined); setShowList(false); };
   const conv = related.find((c) => c.id === convId);
 
   // 对话已经开始后，这类页面的快捷指令收在输入框上面
@@ -229,7 +216,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
         <div className="agent-list">
           <button className={!convId ? "active" : ""} onClick={newChat}><Plus size={13} />新对话</button>
           {related.map((c) => (
-            <button key={c.id} className={c.id === convId ? "active" : ""} onClick={() => { setConvId(c.id); rememberConv(subject.id, c.id); setShowList(false); }}>
+            <button key={c.id} className={c.id === convId ? "active" : ""} onClick={() => { setConvId(c.id); setShowList(false); }}>
               <span>{c.title}</span><small>{new Date(c.updatedAt).toLocaleDateString()}</small>
             </button>
           ))}
@@ -243,14 +230,3 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   );
 }
 
-/// 几个小时内再打开接着聊，否则开新对话
-const RESUME_MS = 6 * 3600_000;
-
-/// 打开时接着哪个对话：只接着上次在这篇的助理面板里用的、最近还在聊的那个。
-/// 首页、对话页关联过来的对话（在首页聊的会关联到今天的日记）不自动接上：一打开就是别处的上下文很奇怪，
-/// 它们在标题旁的「N 个对话」列表里
-function pickConv(subjectId: string, related: { id: string; updatedAt: number }[]): string | undefined {
-  const last = lastConv(subjectId);
-  const c = last ? related.find((x) => x.id === last) : undefined;
-  return c && Date.now() - c.updatedAt < RESUME_MS ? c.id : undefined;
-}
