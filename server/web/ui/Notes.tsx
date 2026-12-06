@@ -451,15 +451,19 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
 
   const side = (
     <div className="notes-side">
-      <div className="notes-search">
-        <Search size={15} />
-        <input ref={searchBox} placeholder="搜索笔记" value={query} onChange={(e) => setQuery(e.target.value)} />
-        {query && <button className="icon-btn sm" onClick={() => setQuery("")} aria-label="清除"><X size={14} /></button>}
-      </div>
-      <div className="notes-actions">
-        <button className="btn ghost sm" onClick={() => setNewPage({ name: "", dir: note ? parentDir(note.path) : "" })}><FilePlus size={15} />新建页面</button>
-        <button className="icon-btn" title="新建文件夹" aria-label="新建文件夹" onClick={() => setDialog({ kind: "folder", dir: "", value: "" })}><FolderPlus size={16} /></button>
-        <button className="icon-btn" title="回收站" aria-label="回收站" onClick={() => setShowTrash(true)}><Trash2 size={16} /></button>
+      {/* 搜索和新建放在一行：「新建页面」直接点，新建文件夹、回收站、笔记设置在「⋯」里 */}
+      <div className="notes-head">
+        <div className="notes-search">
+          <Search size={15} />
+          <input ref={searchBox} placeholder="搜索笔记" value={query} onChange={(e) => setQuery(e.target.value)} />
+          {query && <button className="icon-btn sm" onClick={() => setQuery("")} aria-label="清除"><X size={14} /></button>}
+        </div>
+        <button className="icon-btn" title="新建页面（⌥N）" aria-label="新建页面" onClick={() => setNewPage({ name: "", dir: note ? parentDir(note.path) : "" })}><FilePlus size={17} /></button>
+        <RowMenu items={[
+          { label: "新建文件夹", icon: FolderPlus, run: () => setDialog({ kind: "folder", dir: "", value: "" }) },
+          { label: "回收站", icon: Trash2, run: () => setShowTrash(true) },
+          { label: "笔记设置", icon: Settings2, run: () => setShowSettings(true) },
+        ]} />
       </div>
       <RecordingPill />
       {!query && (
