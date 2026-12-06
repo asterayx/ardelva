@@ -275,6 +275,31 @@ test("HTTP 接口和助理工具", async () => {
   assert.match((await tools.note_search.run!({ query: "充电器" }, ctx)).text, /旅行\/清单\.md/);
 });
 
+test("今天的手帐删掉重建：今天在首页说过的话补回随心聊（客气话、昨天的不补，不重复）", async () => {
+  const now = Date.now();
+  const msgs = [
+    { text: "下午三点约了王总", createdAt: now - 60_000 },
+    { text: "好的", createdAt: now - 30_000 },
+    { text: "昨天的事", createdAt: now - 30 * 3600_000 },
+  ];
+  const { s } = service({ homeMessages: () => msgs });
+  const p = s.dailyNotePath()!;
+  // 客户端（网页、iOS）自己按模板新建：服务器补上，并把内容返回
+  const r = await s.saveMd({ path: p, baseRev: 0, content: "# 今天\n\n## 随手记\n\n## 随心聊\n\n## 明天\n" }, null);
+  assert.equal(r.merged, true);
+  assert.match(r.content!, /## 随心聊\n\n- \d\d:\d\d 下午三点约了王总\n\n## 明天/);
+  assert.doesNotMatch(r.content!, /好的|昨天的事/);
+  // 删掉后首页再记一条：先补以前的，再记这一条
+  await s.remove({ id: r.note.id });
+  await s.jot("再记一条", null, "随心聊");
+  const c = s.read({ path: p }).content!;
+  assert.match(c, /王总\n- \d\d:\d\d 再记一条/);
+  assert.equal(c.match(/王总/g)!.length, 1);
+  // 别的笔记不补
+  const o = await s.saveMd({ path: "别的.md", baseRev: 0, content: "x" }, null);
+  assert.equal(o.content, undefined);
+});
+
 test("以前放进去的日记模板补上「随心聊」，只补一次", async () => {
   const { s } = service();
   await s.saveMd({ path: "模板/日记.md", baseRev: 0, content: "# {{date}}\n\n## 随手记\n\n## 明天\n" }, null);

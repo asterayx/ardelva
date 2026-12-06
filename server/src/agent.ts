@@ -120,6 +120,7 @@ export class UserAgent extends DurableObject<Env> {
         const conv = this.store.conversation(id);
         return conv ? { conv, messages: this.store.messages(id) } : null;
       },
+      homeMessages: (since) => this.store.homeMessages(since),
     });
     this.notes.init();
     this.meetings = new MeetingService({

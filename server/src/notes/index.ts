@@ -10,7 +10,7 @@ import type { AgentToolDef } from "../tool";
 import { ToolError, argString, truncate } from "../tool";
 import type { Attachment, ChatMessage, Conversation, MessageContext, OutputFile } from "../protocol";
 import { merge3 } from "./merge";
-import { CHAT_HEADING, JOT_HEADING, appendJot, withChatSection } from "./journal";
+import { CHAT_HEADING, JOT_HEADING, appendJot, withChatSection, withChats } from "./journal";
 import { parentKey, parentTarget, withParent, excerptOf, pageResultText, parsePageQuery, runPageQuery, type PageEntry } from "./pages";
 import { BUILTIN_TYPES, CATEGORY_RULES, noteProps, noteType, pageTypes, typeOf, type PageType } from "./pagetypes";
 
@@ -50,6 +50,8 @@ export interface NotesDeps {
   /// 用户的笔记设置（模板文件夹、日记文件夹和文件名格式）
   settings?: () => NoteSettings;
   conversation: (id: string) => { conv: Conversation; messages: ChatMessage[] } | null;
+  /// 从 since（毫秒）以来在首页发的用户消息（context.source = home），按时间排序：今天的手帐重建时补回随心聊
+  homeMessages?: (since: number) => { text: string; createdAt: number }[];
   /// 本用户 Durable Object 的 ID（日历订阅地址里用，Worker 凭它找到用户）
   objectId?: () => string;
   /// 解析附件（和对话附件同一套：PDF、Office、文本、图片），结果的文件存在 R2，不随对话删除
@@ -333,7 +335,7 @@ export class NotesService {
     const r = this.byPath(p);
     if (!r || r.deleted) await this.upgradeDailyTemplate(device);
     if (r && !r.deleted && r.kind === "md") return this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: appendJot(r.content ?? "", t, time, heading) }, device);
-    return this.saveMd({ path: p, baseRev: 0, content: appendJot(this.renderDaily(p), t, time, heading) }, device);
+    return this.saveMd({ path: p, baseRev: 0, content: appendJot(this.withTodayChats(this.renderDaily(p)), t, time, heading) }, device);
   }
 
   /// 今天的手帐：有就返回，没有就按日记模板新建（首页打开它）
@@ -346,6 +348,20 @@ export class NotesService {
     const saved = await this.saveMd({ path: p, baseRev: 0, content: this.renderDaily(p) }, device);
     this.notify();
     return saved.note;
+  }
+
+  /// 今天在首页说过的话补进随心聊（今天的手帐是新建的，比如删掉后重建）
+  private withTodayChats(md: string): string {
+    const tz = this.d.timeZone();
+    const now = Date.now();
+    const today = nowParts(tz, new Date(now));
+    const same = (d: { year: number; month: number; day: number }) => d.year === today.year && d.month === today.month && d.day === today.day;
+    const since = now - ((today.hour * 60 + today.minute) * 60 + today.second + 3600) * 1000;
+    const items = (this.d.homeMessages?.(since) ?? []).flatMap((m) => {
+      const d = nowParts(tz, new Date(m.createdAt));
+      return same(d) ? [{ text: m.text, time: `${String(d.hour).padStart(2, "0")}:${String(d.minute).padStart(2, "0")}` }] : [];
+    });
+    return items.length ? withChats(md, items) : md;
   }
 
   /// 按日记模板生成今天的手帐（模板不在时用空白）
@@ -555,9 +571,12 @@ export class NotesService {
     if (!cur || cur.deleted) {
       if (this.occupied(path, cur?.id)) throw new NoteError("这个路径已被占用", 409);
       const id = cur?.id ?? reqId ?? crypto.randomUUID().toUpperCase();
-      const r = this.writeMd(id, path, content, hash, (cur?.rev ?? 0) + 1, mtime, device, cur?.created);
+      // 新建的是今天的手帐（比如删掉后重建）：今天在首页说过的话补回随心聊，补了就把内容返回给客户端
+      const today = pathKey(path) === pathKey(this.dailyNotePath() ?? "");
+      const full = today ? this.withTodayChats(content) : content;
+      const r = this.writeMd(id, path, full, full === content ? hash : await sha256Hex(full), (cur?.rev ?? 0) + 1, mtime, device, cur?.created);
       if (cur?.deleted) await this.forgetTrash(id);
-      return { note: this.meta(r) };
+      return full === content ? { note: this.meta(r) } : { note: this.meta(r), content: full, merged: true };
     }
 
     // 路径变了（客户端那边改了名）：按新路径

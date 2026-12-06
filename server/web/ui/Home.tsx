@@ -10,12 +10,10 @@ import { NotesAPI, type NoteMeta } from "../lib/notes";
 import { Composer, MessageList, sendChat } from "./Chat";
 import { Lightbox, TopBar, errorText } from "./common";
 import symbol from "../symbol.svg";
+import { worthJotting } from "../../src/notes/journal";
 
 const EMPTY: ChatMessage[] = [];
 
-/// 只是客气话、不值得记的短回复
-const TRIVIAL = /^(好的?|好吧|嗯+|哦+|噢+|行|可以|收到|知道了|明白了?|谢谢(你|啦)?|多谢|辛苦了|ok(ay)?|thanks?( you)?|thx|👍|🙏)[\s!！。.~～]*$/i;
-export const worthJotting = (t: string) => !!t.trim() && !TRIVIAL.test(t.trim());
 
 const title = (n: NoteMeta) => n.path.split("/").pop()!.replace(/\.md$/i, "");
 

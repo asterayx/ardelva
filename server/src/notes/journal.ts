@@ -7,6 +7,10 @@ export const JOT_HEADING = "随手记";
 export const CHAT_HEADING = "随心聊";
 /// 这两节里的条目都可以转成页面、并入、写成博客
 export const JOURNAL_HEADINGS = [JOT_HEADING, CHAT_HEADING, "对话记"];
+/// 只是客气话、不值得记的短回复（首页的这些话不记进随心聊；网页、服务器共用，iOS 同样的规则）
+const TRIVIAL = /^(好的?|好吧|嗯+|哦+|噢+|行|可以|收到|知道了|明白了?|谢谢(你|啦)?|多谢|辛苦了|ok(ay)?|thanks?( you)?|thx|👍|🙏)[\s!！。.~～]*$/i;
+export const worthJotting = (t: string) => !!t.trim() && !TRIVIAL.test(t.trim());
+
 /// 随心聊以前叫「对话记」：已经有这一节的日记接着往里记
 const CHAT_OLD = "对话记";
 
@@ -71,4 +75,15 @@ export function withChatSection(md: string): string {
   const before = md.slice(0, jots.end).replace(/\s+$/, "");
   const after = md.slice(jots.end).replace(/^\n*/, "");
   return before + "\n\n## " + CHAT_HEADING + "\n" + (after ? "\n" + after : "");
+}
+
+/// 把今天已经在首页说过的话补进随心聊（今天的手帐删掉重建时用）：按时间顺序，已经有的（同一时间、同样的话）不重复
+export function withChats(md: string, items: { text: string; time: string }[]): string {
+  let out = md;
+  for (const it of items) {
+    if (!worthJotting(it.text)) continue;
+    if (out.includes(jotLine(it.text, it.time))) continue;
+    out = appendJot(out, it.text, it.time, CHAT_HEADING);
+  }
+  return out;
 }
