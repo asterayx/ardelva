@@ -7,6 +7,7 @@ import type { AppSettings, CustomToolDef, CustomToolParam, MCPServer, Provider, 
 import { useStore } from "../lib/store";
 import { builtinCatalog, categories, kindCategory, kindFlags, kinds, providerPresets, servicePresets } from "../lib/presets";
 import { Modal, Toggle, errorText, useConfirm } from "./common";
+import { t } from "../lib/i18n";
 
 type Op = Record<string, unknown>;
 type Apply = (ops: Op[], secrets?: Record<string, string>) => Promise<void>;
@@ -27,7 +28,7 @@ export function useConfigState() {
 export function ConfigSections() {
   const { state, error, apply } = useConfigState();
   if (error) return <div className="section"><p className="error-text">{error}</p></div>;
-  if (!state) return <div className="section"><p className="hint">正在载入配置…</p></div>;
+  if (!state) return <div className="section"><p className="hint">{t("正在载入配置…")}</p></div>;
   return (
     <>
       <ProvidersSection state={state} apply={apply} />
@@ -48,9 +49,9 @@ function SecretField({ label, saved, value, onChange, hint }: { label: string; s
       <span>{label}</span>
       <div style={{ display: "flex", gap: 8 }}>
         <input className="input" type="password" autoComplete="new-password"
-          placeholder={value === "" ? "将清除已保存的密钥" : saved ? "已保存，留空则不修改" : "未设置"}
+          placeholder={value === "" ? t("将清除已保存的密钥") : saved ? t("已保存，留空则不修改") : t("未设置")}
           value={value ?? ""} onChange={(e) => onChange(e.target.value || null)} />
-        {saved && <button type="button" className="btn ghost sm" style={{ height: 36 }} onClick={() => onChange(value === "" ? null : "")}>{value === "" ? "撤销" : "清除"}</button>}
+        {saved && <button type="button" className="btn ghost sm" style={{ height: 36 }} onClick={() => onChange(value === "" ? null : "")}>{value === "" ? t("撤销") : t("清除")}</button>}
       </div>
       {hint && <div className="hint">{hint}</div>}
     </label>
@@ -97,8 +98,8 @@ function EditModal({ title, onClose, onSave, children, disabled }: { title: stri
   return (
     <Modal title={title} onClose={onClose} actions={<>
       {error && <span className="error-text" style={{ marginRight: "auto" }}>{error}</span>}
-      <button className="btn ghost" onClick={onClose}>取消</button>
-      <button className="btn primary" disabled={busy || disabled} onClick={save}>{busy ? "正在保存…" : "保存"}</button>
+      <button className="btn ghost" onClick={onClose}>{t("取消")}</button>
+      <button className="btn primary" disabled={busy || disabled} onClick={save}>{busy ? t("正在保存…") : t("保存")}</button>
     </>}>
       <div className="modal-scroll">{children}</div>
     </Modal>
@@ -149,27 +150,27 @@ function ProvidersSection({ state, apply }: { state: ConfigState; apply: Apply }
 
   return (
     <div className="section">
-      <div className="section-head"><h2>模型服务商</h2><button className="btn sm" onClick={() => setPicking(true)}><Plus size={14} />添加</button></div>
+      <div className="section-head"><h2>{t("模型服务商")}</h2><button className="btn sm" onClick={() => setPicking(true)}><Plus size={14} />{t("添加")}</button></div>
       <div className="list">
-        {config.providers.length === 0 && <div className="empty">还没有模型服务商</div>}
+        {config.providers.length === 0 && <div className="empty">{t("还没有模型服务商")}</div>}
         {config.providers.map((p, i) => (
           <div className="row" key={p.id} style={{ alignItems: "center" }}>
-            <button className={`radio${p.id === selected ? " on" : ""}`} title="设为当前模型" aria-label="设为当前模型"
+            <button className={`radio${p.id === selected ? " on" : ""}`} title={t("设为当前模型")} aria-label={t("设为当前模型")}
               onClick={() => act(() => apply([{ op: "select", providerID: p.id }]))}>{p.id === selected && <Check size={12} strokeWidth={3} />}</button>
             <div className="row-main">
               <div className="row-title">{p.name}</div>
               <div className="row-meta">
-                <span className="mono">{p.model || "未填写模型"}</span>
+                <span className="mono">{p.model || t("未填写模型")}</span>
                 <span className="chip">{p.format === "anthropic" ? "Anthropic" : "OpenAI"}</span>
-                {!secretKeys.includes(`provider.${p.id}`) && <span className="chip">无 API Key</span>}
+                {!secretKeys.includes(`provider.${p.id}`) && <span className="chip">{t("无 API Key")}</span>}
               </div>
             </div>
             <div className="row-actions">
-              <button className="icon-btn" title="上移" disabled={i === 0} onClick={() => act(() => apply([moveOp("providers", ids, i, -1)!]))}><ChevronUp size={15} /></button>
-              <button className="icon-btn" title="下移" disabled={i === ids.length - 1} onClick={() => act(() => apply([moveOp("providers", ids, i, 1)!]))}><ChevronDown size={15} /></button>
-              <button className="icon-btn" title="编辑" onClick={() => setEditing(p)}><Pencil size={15} /></button>
-              <button className="icon-btn" title="删除" onClick={async () => {
-                if (await ask(`删除「${p.name}」？`, { body: "它的 API Key 也会一起删除，所有设备同步生效。", confirm: "删除", danger: true }))
+              <button className="icon-btn" title={t("上移")} disabled={i === 0} onClick={() => act(() => apply([moveOp("providers", ids, i, -1)!]))}><ChevronUp size={15} /></button>
+              <button className="icon-btn" title={t("下移")} disabled={i === ids.length - 1} onClick={() => act(() => apply([moveOp("providers", ids, i, 1)!]))}><ChevronDown size={15} /></button>
+              <button className="icon-btn" title={t("编辑")} onClick={() => setEditing(p)}><Pencil size={15} /></button>
+              <button className="icon-btn" title={t("删除")} onClick={async () => {
+                if (await ask(t("删除「{name}」？", { name: p.name }), { body: t("它的 API Key 也会一起删除，所有设备同步生效。"), confirm: t("删除"), danger: true }))
                   void act(() => apply([{ op: "delete", coll: "providers", id: p.id }]));
               }}><Trash2 size={15} /></button>
             </div>
@@ -177,7 +178,7 @@ function ProvidersSection({ state, apply }: { state: ConfigState; apply: Apply }
         ))}
       </div>
       {error && <p className="error-text">{error}</p>}
-      {picking && <PresetPicker title="添加模型服务商" presets={providerPresets} describe={(p) => p.baseURL === "https://" ? "填写自己的地址" : `${p.baseURL}${p.model ? " · " + p.model : ""}`}
+      {picking && <PresetPicker title={t("添加模型服务商")} presets={providerPresets} describe={(p) => p.baseURL === "https://" ? t("填写自己的地址") : `${p.baseURL}${p.model ? " · " + p.model : ""}`}
         onClose={() => setPicking(false)} onPick={(p) => { setPicking(false); setEditing({ ...p, id: "" }); }} />}
       {editing && <ProviderModal provider={editing} hasKey={secretKeys.includes(`provider.${editing.id}`)} onClose={() => setEditing(null)}
         onSave={async (p, key) => {
@@ -197,41 +198,41 @@ function ProviderModal({ provider, hasKey, onClose, onSave }: { provider: Provid
   const set = <K extends keyof Provider>(k: K, v: Provider[K]) => setP((x) => ({ ...x, [k]: v }));
   const anthropic = p.format === "anthropic";
   return (
-    <EditModal title={provider.id ? "编辑服务商" : "添加服务商"} onClose={onClose} onSave={() => onSave(p, key)} disabled={!p.name.trim() || !p.baseURL.trim()}>
-      <Text label="名称" value={p.name} onChange={(v) => set("name", v)} />
-      <div className="field"><span>接口格式</span>
+    <EditModal title={provider.id ? t("编辑服务商") : t("添加服务商")} onClose={onClose} onSave={() => onSave(p, key)} disabled={!p.name.trim() || !p.baseURL.trim()}>
+      <Text label={t("名称")} value={p.name} onChange={(v) => set("name", v)} />
+      <div className="field"><span>{t("接口格式")}</span>
         <div className="segmented" style={{ justifySelf: "start" }}>
-          <button className={!anthropic ? "on" : ""} onClick={() => set("format", "openai")}>OpenAI（Chat Completions）</button>
-          <button className={anthropic ? "on" : ""} onClick={() => set("format", "anthropic")}>Anthropic（Messages）</button>
+          <button className={!anthropic ? "on" : ""} onClick={() => set("format", "openai")}>{t("OpenAI（Chat Completions）")}</button>
+          <button className={anthropic ? "on" : ""} onClick={() => set("format", "anthropic")}>{t("Anthropic（Messages）")}</button>
         </div>
       </div>
-      <Text label="Base URL" mono value={p.baseURL} onChange={(v) => set("baseURL", v)} placeholder="https://api.example.com/v1" hint="也可以直接填完整的 …/chat/completions 或 …/messages 地址" />
-      <Text label="模型" mono value={p.model} onChange={(v) => set("model", v)} />
-      <SecretField label="API Key" saved={hasKey} value={key} onChange={setKey} hint="密钥加密保存在服务端，任何设备都读不回明文。" />
-      <Text label="最大输出 tokens" type="number" value={p.maxTokens} onChange={(v) => set("maxTokens", Number(v) || 0)} />
-      <Switch label="流式输出" checked={p.stream} onChange={(v) => set("stream", v)} />
-      <Switch label="支持图片输入" checked={p.visionInput ?? true} onChange={(v) => set("visionInput", v)} hint="关闭后图片附件只发送文字说明" />
-      <label className="field"><span>思考强度（effort）</span>
+      <Text label="Base URL" mono value={p.baseURL} onChange={(v) => set("baseURL", v)} placeholder="https://api.example.com/v1" hint={t("也可以直接填完整的 …/chat/completions 或 …/messages 地址")} />
+      <Text label={t("模型")} mono value={p.model} onChange={(v) => set("model", v)} />
+      <SecretField label="API Key" saved={hasKey} value={key} onChange={setKey} hint={t("密钥加密保存在服务端，任何设备都读不回明文。")} />
+      <Text label={t("最大输出 tokens")} type="number" value={p.maxTokens} onChange={(v) => set("maxTokens", Number(v) || 0)} />
+      <Switch label={t("流式输出")} checked={p.stream} onChange={(v) => set("stream", v)} />
+      <Switch label={t("支持图片输入")} checked={p.visionInput ?? true} onChange={(v) => set("visionInput", v)} hint={t("关闭后图片附件只发送文字说明")} />
+      <label className="field"><span>{t("思考强度（effort）")}</span>
         <select className="select" value={p.effort} onChange={(e) => set("effort", e.target.value)}>
-          <option value="">默认{/inkling/i.test(p.model) ? "（Inkling：按问题自动）" : "（不指定）"}</option>
-          <option value="auto">按问题自动</option>
+          <option value="">{/inkling/i.test(p.model) ? t("默认（Inkling：按问题自动）") : t("默认（不指定）")}</option>
+          <option value="auto">{t("按问题自动")}</option>
           {["low", "medium", "high", "xhigh", "max"].map((x) => <option key={x} value={x}>{x}</option>)}
         </select>
-        <span className="hint">按问题自动：简单的问题少想、复杂的任务多想（low / medium / high），回答更快。推理模型不指定时通常按 high 思考。OpenAI 格式发送 reasoning_effort，Anthropic 格式发送 output_config.effort；不支持的服务可能报 400，改回默认即可。</span>
+        <span className="hint">{t("按问题自动：简单的问题少想、复杂的任务多想（low / medium / high），回答更快。推理模型不指定时通常按 high 思考。OpenAI 格式发送 reasoning_effort，Anthropic 格式发送 output_config.effort；不支持的服务可能报 400，改回默认即可。")}</span>
       </label>
-      <Area label="额外请求头" rows={2} value={p.extraHeaders} onChange={(v) => set("extraHeaders", v)} placeholder="每行一个 Header-Name: value" />
+      <Area label={t("额外请求头")} rows={2} value={p.extraHeaders} onChange={(v) => set("extraHeaders", v)} placeholder={t("每行一个 Header-Name: value")} />
       {anthropic && <>
         <Text label="anthropic-version" mono value={p.anthropicVersion} onChange={(v) => set("anthropicVersion", v)} />
-        <div className="field"><span>认证方式</span>
+        <div className="field"><span>{t("认证方式")}</span>
           <div className="segmented" style={{ justifySelf: "start" }}>
             <button className={p.authStyle === "xApiKey" ? "on" : ""} onClick={() => set("authStyle", "xApiKey")}>x-api-key</button>
             <button className={p.authStyle === "bearer" ? "on" : ""} onClick={() => set("authStyle", "bearer")}>Authorization: Bearer</button>
           </div>
         </div>
-        <Switch label="显示思考摘要（adaptive thinking）" checked={p.thinkingSummary} onChange={(v) => set("thinkingSummary", v)} />
-        <Switch label="拒答时自动回退模型（仅官方 API）" checked={p.refusalFallback} onChange={(v) => set("refusalFallback", v)} />
-        <Switch label="服务端网页搜索 web_search" checked={p.serverWebSearch} onChange={(v) => set("serverWebSearch", v)} />
-        <p className="hint">第三方 Anthropic 兼容服务或旧模型可能不支持思考摘要、web_search 等参数，若报 400 错误请关闭。</p>
+        <Switch label={t("显示思考摘要（adaptive thinking）")} checked={p.thinkingSummary} onChange={(v) => set("thinkingSummary", v)} />
+        <Switch label={t("拒答时自动回退模型（仅官方 API）")} checked={p.refusalFallback} onChange={(v) => set("refusalFallback", v)} />
+        <Switch label={t("服务端网页搜索 web_search")} checked={p.serverWebSearch} onChange={(v) => set("serverWebSearch", v)} />
+        <p className="hint">{t("第三方 Anthropic 兼容服务或旧模型可能不支持思考摘要、web_search 等参数，若报 400 错误请关闭。")}</p>
       </>}
     </EditModal>
   );
@@ -251,35 +252,35 @@ function ServicesSection({ state, apply }: { state: ConfigState; apply: Apply })
 
   return (
     <div className="section">
-      <div className="section-head"><h2>外部服务</h2><button className="btn sm" onClick={() => setPicking(true)}><Plus size={14} />添加</button></div>
+      <div className="section-head"><h2>{t("外部服务")}</h2><button className="btn sm" onClick={() => setPicking(true)}><Plus size={14} />{t("添加")}</button></div>
       <div className="tabs" style={{ flexWrap: "wrap", rowGap: 0 }}>
         {categories.map((c) => <button key={c.id} className={cat === c.id ? "on" : ""} onClick={() => setCat(c.id)}>{c.title}</button>)}
       </div>
       <div className="list">
-        {list.length === 0 && <div className="empty">这一类还没有配置</div>}
+        {list.length === 0 && <div className="empty">{t("这一类还没有配置")}</div>}
         {list.map((s) => (
           <div className="row" key={s.id} style={{ alignItems: "center" }}>
-            <button className={`radio${s.id === active ? " on" : ""}`} title={s.id === active ? "停用" : "设为当前使用"} aria-label="设为当前使用"
+            <button className={`radio${s.id === active ? " on" : ""}`} title={s.id === active ? t("停用") : t("设为当前使用")} aria-label={t("设为当前使用")}
               onClick={() => act(() => apply([{ op: "active", category: cat, serviceID: s.id === active ? null : s.id }]))}>{s.id === active && <Check size={12} strokeWidth={3} />}</button>
             <div className="row-main">
               <div className="row-title">{s.name}</div>
               <div className="row-meta">
                 <span>{kinds[s.kind as ServiceKind]?.label ?? s.kind}</span>
                 {s.model && <span className="mono">{s.model}</span>}
-                {kindFlags.needsKey(s.kind as ServiceKind) && !secretKeys.includes(`service.${s.id}`) && <span className="chip danger">缺少 API Key</span>}
+                {kindFlags.needsKey(s.kind as ServiceKind) && !secretKeys.includes(`service.${s.id}`) && <span className="chip danger">{t("缺少 API Key")}</span>}
               </div>
             </div>
             <div className="row-actions">
-              <button className="icon-btn" title="编辑" onClick={() => setEditing(s)}><Pencil size={15} /></button>
-              <button className="icon-btn" title="删除" onClick={async () => {
-                if (await ask(`删除「${s.name}」？`, { confirm: "删除", danger: true })) void act(() => apply([{ op: "delete", coll: "services", id: s.id }]));
+              <button className="icon-btn" title={t("编辑")} onClick={() => setEditing(s)}><Pencil size={15} /></button>
+              <button className="icon-btn" title={t("删除")} onClick={async () => {
+                if (await ask(t("删除「{name}」？", { name: s.name }), { confirm: t("删除"), danger: true })) void act(() => apply([{ op: "delete", coll: "services", id: s.id }]));
               }}><Trash2 size={15} /></button>
             </div>
           </div>
         ))}
       </div>
       {error && <p className="error-text">{error}</p>}
-      {picking && <PresetPicker title={`添加${categories.find((c) => c.id === cat)!.title}服务`} presets={servicePresets[cat]} describe={(p) => kinds[p.kind].label}
+      {picking && <PresetPicker title={t("添加{category}服务", { category: categories.find((c) => c.id === cat)!.title })} presets={servicePresets[cat]} describe={(p) => kinds[p.kind].label}
         onClose={() => setPicking(false)} onPick={(p) => { setPicking(false); setEditing({ ...p, id: "" }); }} />}
       {editing && <ServiceModal service={editing} hasKey={secretKeys.includes(`service.${editing.id}`)} onClose={() => setEditing(null)}
         onSave={async (s, key) => {
@@ -302,17 +303,17 @@ function ServiceModal({ service, hasKey, onClose, onSave }: { service: ServiceCo
   const k = s.kind as ServiceKind;
   const cat = kindCategory[k];
   return (
-    <EditModal title={service.id ? "编辑服务" : "添加服务"} onClose={onClose} onSave={() => onSave(s, key)} disabled={!s.name.trim()}>
+    <EditModal title={service.id ? t("编辑服务") : t("添加服务")} onClose={onClose} onSave={() => onSave(s, key)} disabled={!s.name.trim()}>
       <p className="hint" style={{ marginTop: 0 }}>{kinds[k]?.hint}</p>
-      <Text label="名称" value={s.name} onChange={(v) => set("name", v)} />
+      <Text label={t("名称")} value={s.name} onChange={(v) => set("name", v)} />
       {kindFlags.usesBaseURL(k) && <Text label="Base URL" mono value={s.baseURL} onChange={(v) => set("baseURL", v)} />}
-      {kindFlags.usesModel(k) && <Text label="模型" mono value={s.model} onChange={(v) => set("model", v)} />}
-      {kindFlags.usesVoice(k) && <Text label="声音" mono value={s.voice ?? ""} onChange={(v) => set("voice", v)} placeholder="alloy" />}
-      {kindFlags.usesLanguage(k) && <Text label="语言" mono value={s.language} onChange={(v) => set("language", v)} placeholder="留空自动" />}
-      {kindFlags.acceptsKey(k) && <SecretField label={kindFlags.needsKey(k) ? "API Key" : "API Key（可选）"} saved={hasKey} value={key} onChange={setKey} />}
-      {cat === "embedding" && <Text label="截断维度" type="number" value={s.dimensions ?? ""} onChange={(v) => set("dimensions", Number(v) || null)} placeholder="不截断" hint="Qwen3-Embedding 支持 MRL 截断，例如 1024" />}
-      {(cat === "embedding" || cat === "rerank") && <Switch label="套用 Qwen3 检索指令模板" checked={!!s.qwenTemplate} onChange={(v) => set("qwenTemplate", v)} />}
-      {kindFlags.usesBaseURL(k) && <Area label="额外请求头" rows={2} value={s.extraHeaders} onChange={(v) => set("extraHeaders", v)} placeholder="每行一个 Header-Name: value" />}
+      {kindFlags.usesModel(k) && <Text label={t("模型")} mono value={s.model} onChange={(v) => set("model", v)} />}
+      {kindFlags.usesVoice(k) && <Text label={t("声音")} mono value={s.voice ?? ""} onChange={(v) => set("voice", v)} placeholder="alloy" />}
+      {kindFlags.usesLanguage(k) && <Text label={t("语言")} mono value={s.language} onChange={(v) => set("language", v)} placeholder={t("留空自动")} />}
+      {kindFlags.acceptsKey(k) && <SecretField label={kindFlags.needsKey(k) ? "API Key" : t("API Key（可选）")} saved={hasKey} value={key} onChange={setKey} />}
+      {cat === "embedding" && <Text label={t("截断维度")} type="number" value={s.dimensions ?? ""} onChange={(v) => set("dimensions", Number(v) || null)} placeholder={t("不截断")} hint={t("Qwen3-Embedding 支持 MRL 截断，例如 1024")} />}
+      {(cat === "embedding" || cat === "rerank") && <Switch label={t("套用 Qwen3 检索指令模板")} checked={!!s.qwenTemplate} onChange={(v) => set("qwenTemplate", v)} />}
+      {kindFlags.usesBaseURL(k) && <Area label={t("额外请求头")} rows={2} value={s.extraHeaders} onChange={(v) => set("extraHeaders", v)} placeholder={t("每行一个 Header-Name: value")} />}
     </EditModal>
   );
 }
@@ -328,74 +329,74 @@ function ToolsSection({ state, apply }: { state: ConfigState; apply: Apply }) {
   const { error, act } = useAct();
   return (
     <div className="section">
-      <div className="section-head"><h2>自定义工具</h2><button className="btn sm" onClick={() => setEditing(emptyTool())}><Plus size={14} />添加</button></div>
+      <div className="section-head"><h2>{t("自定义工具")}</h2><button className="btn sm" onClick={() => setEditing(emptyTool())}><Plus size={14} />{t("添加")}</button></div>
       <div className="list">
-        {config.customTools.length === 0 && <div className="empty">把任意 HTTP API 包装成助理可调用的工具</div>}
-        {config.customTools.map((t) => (
-          <div className="row" key={t.id} style={{ alignItems: "center" }}>
+        {config.customTools.length === 0 && <div className="empty">{t("把任意 HTTP API 包装成助理可调用的工具")}</div>}
+        {config.customTools.map((tl) => (
+          <div className="row" key={tl.id} style={{ alignItems: "center" }}>
             <div className="row-main">
-              <div className="row-title mono" style={{ color: t.enabled ? undefined : "var(--ink-3)" }}>{t.name}</div>
-              <div className="row-meta"><span className="chip">{t.method}</span><span>{t.description || "无描述"}</span>{t.requiresApproval && <span className="chip">需确认</span>}</div>
+              <div className="row-title mono" style={{ color: tl.enabled ? undefined : "var(--ink-3)" }}>{tl.name}</div>
+              <div className="row-meta"><span className="chip">{tl.method}</span><span>{tl.description || t("无描述")}</span>{tl.requiresApproval && <span className="chip">{t("需确认")}</span>}</div>
             </div>
             <div className="row-actions" style={{ alignItems: "center" }}>
-              <button className="icon-btn" title="编辑" onClick={() => setEditing(t)}><Pencil size={15} /></button>
-              <button className="icon-btn" title="删除" onClick={async () => {
-                if (await ask(`删除工具「${t.name}」？`, { confirm: "删除", danger: true })) void act(() => apply([{ op: "delete", coll: "customTools", id: t.id }]));
+              <button className="icon-btn" title={t("编辑")} onClick={() => setEditing(tl)}><Pencil size={15} /></button>
+              <button className="icon-btn" title={t("删除")} onClick={async () => {
+                if (await ask(t("删除工具「{name}」？", { name: tl.name }), { confirm: t("删除"), danger: true })) void act(() => apply([{ op: "delete", coll: "customTools", id: tl.id }]));
               }}><Trash2 size={15} /></button>
             </div>
-            <Toggle checked={t.enabled} onChange={(v) => act(() => apply([{ op: "put", coll: "customTools", item: { ...t, enabled: v } }]))} />
+            <Toggle checked={tl.enabled} onChange={(v) => act(() => apply([{ op: "put", coll: "customTools", item: { ...tl, enabled: v } }]))} />
           </div>
         ))}
       </div>
       {error && <p className="error-text">{error}</p>}
       {editing && <ToolModal tool={editing} hasKey={secretKeys.includes(`tool.${editing.id}`)} onClose={() => setEditing(null)}
-        onSave={async (t, key) => {
-          const id = t.id || newID();
-          await apply([{ op: "put", coll: "customTools", item: { ...t, id } }], secretsOf(`tool.${id}`, key));
+        onSave={async (tl, key) => {
+          const id = tl.id || newID();
+          await apply([{ op: "put", coll: "customTools", item: { ...tl, id } }], secretsOf(`tool.${id}`, key));
         }} />}
       {node}
     </div>
   );
 }
 
-function ToolModal({ tool, hasKey, onClose, onSave }: { tool: CustomToolDef; hasKey: boolean; onClose: () => void; onSave: (t: CustomToolDef, key: string | null) => Promise<void> }) {
-  const [t, setT] = useState(tool);
+function ToolModal({ tool, hasKey, onClose, onSave }: { tool: CustomToolDef; hasKey: boolean; onClose: () => void; onSave: (tool: CustomToolDef, key: string | null) => Promise<void> }) {
+  const [tl, setT] = useState(tool);
   const [key, setKey] = useState<string | null>(null);
   const set = <K extends keyof CustomToolDef>(k: K, v: CustomToolDef[K]) => setT((x) => ({ ...x, [k]: v }));
-  const setParam = (i: number, patch: Partial<CustomToolParam>) => set("params", t.params.map((p, j) => (j === i ? { ...p, ...patch } : p)));
-  const validName = /^[a-zA-Z0-9_-]{1,64}$/.test(t.name);
+  const setParam = (i: number, patch: Partial<CustomToolParam>) => set("params", tl.params.map((p, j) => (j === i ? { ...p, ...patch } : p)));
+  const validName = /^[a-zA-Z0-9_-]{1,64}$/.test(tl.name);
   return (
-    <EditModal title={tool.id ? "编辑工具" : "添加工具"} onClose={onClose} onSave={() => onSave(t, key)} disabled={!validName || !t.urlTemplate.trim()}>
-      <Text label="工具名" mono value={t.name} onChange={(v) => set("name", v)} placeholder="get_weather" hint="字母、数字、下划线，模型按这个名字调用" />
-      <Area label="描述（告诉模型什么时候用它）" rows={2} value={t.description} onChange={(v) => set("description", v)} />
+    <EditModal title={tool.id ? t("编辑工具") : t("添加工具")} onClose={onClose} onSave={() => onSave(tl, key)} disabled={!validName || !tl.urlTemplate.trim()}>
+      <Text label={t("工具名")} mono value={tl.name} onChange={(v) => set("name", v)} placeholder="get_weather" hint={t("字母、数字、下划线，模型按这个名字调用")} />
+      <Area label={t("描述（告诉模型什么时候用它）")} rows={2} value={tl.description} onChange={(v) => set("description", v)} />
       <div style={{ display: "grid", gridTemplateColumns: "110px 1fr", gap: 10 }}>
-        <label className="field"><span>方法</span>
-          <select className="select" value={t.method} onChange={(e) => set("method", e.target.value)}>
+        <label className="field"><span>{t("方法")}</span>
+          <select className="select" value={tl.method} onChange={(e) => set("method", e.target.value)}>
             {["GET", "POST", "PUT", "PATCH", "DELETE"].map((m) => <option key={m}>{m}</option>)}
           </select>
         </label>
-        <Text label="URL 模板" mono value={t.urlTemplate} onChange={(v) => set("urlTemplate", v)} placeholder="https://api.example.com/weather?city={{city}}" />
+        <Text label={t("URL 模板")} mono value={tl.urlTemplate} onChange={(v) => set("urlTemplate", v)} placeholder="https://api.example.com/weather?city={{city}}" />
       </div>
-      <Area label="请求头" rows={2} value={t.headers} onChange={(v) => set("headers", v)} placeholder={"Authorization: Bearer {{SECRET}}"} />
-      {t.method !== "GET" && <Area label="请求体模板" rows={3} value={t.bodyTemplate} onChange={(v) => set("bodyTemplate", v)} placeholder={'{"q": "{{query}}"}'} />}
-      <SecretField label="密钥（可选）" saved={hasKey} value={key} onChange={setKey} hint="在 URL、请求头或请求体中用 {{SECRET}} 引用" />
-      <div className="field"><span>参数（用 {"{{参数名}}"} 引用）</span>
-        {t.params.map((p, i) => (
+      <Area label={t("请求头")} rows={2} value={tl.headers} onChange={(v) => set("headers", v)} placeholder={"Authorization: Bearer {{SECRET}}"} />
+      {tl.method !== "GET" && <Area label={t("请求体模板")} rows={3} value={tl.bodyTemplate} onChange={(v) => set("bodyTemplate", v)} placeholder={'{"q": "{{query}}"}'} />}
+      <SecretField label={t("密钥（可选）")} saved={hasKey} value={key} onChange={setKey} hint={t("在 URL、请求头或请求体中用 {{SECRET}} 引用")} />
+      <div className="field"><span>{t("参数（用 {ref} 引用）", { ref: "{{" + t("参数名") + "}}" })}</span>
+        {tl.params.map((p, i) => (
           <div key={p.id} style={{ display: "grid", gridTemplateColumns: "1fr 100px 1.4fr auto auto", gap: 6, alignItems: "center" }}>
-            <input className="input mono" placeholder="名称" value={p.name} onChange={(e) => setParam(i, { name: e.target.value })} />
+            <input className="input mono" placeholder={t("名称")} value={p.name} onChange={(e) => setParam(i, { name: e.target.value })} />
             <select className="select" value={p.type} onChange={(e) => setParam(i, { type: e.target.value })}>
               {["string", "number", "integer", "boolean"].map((x) => <option key={x}>{x}</option>)}
             </select>
-            <input className="input" placeholder="说明" value={p.description} onChange={(e) => setParam(i, { description: e.target.value })} />
+            <input className="input" placeholder={t("说明")} value={p.description} onChange={(e) => setParam(i, { description: e.target.value })} />
             <label className="hint" style={{ display: "flex", gap: 4, alignItems: "center", whiteSpace: "nowrap" }}>
-              <input type="checkbox" checked={p.required} onChange={(e) => setParam(i, { required: e.target.checked })} />必填
+              <input type="checkbox" checked={p.required} onChange={(e) => setParam(i, { required: e.target.checked })} />{t("必填")}
             </label>
-            <button className="icon-btn" title="移除" onClick={() => set("params", t.params.filter((_, j) => j !== i))}><Trash2 size={14} /></button>
+            <button className="icon-btn" title={t("移除")} onClick={() => set("params", tl.params.filter((_, j) => j !== i))}><Trash2 size={14} /></button>
           </div>
         ))}
-        <button className="btn sm" style={{ justifySelf: "start" }} onClick={() => set("params", [...t.params, { id: newID(), name: "", type: "string", description: "", required: true }])}><Plus size={13} />添加参数</button>
+        <button className="btn sm" style={{ justifySelf: "start" }} onClick={() => set("params", [...tl.params, { id: newID(), name: "", type: "string", description: "", required: true }])}><Plus size={13} />{t("添加参数")}</button>
       </div>
-      <Switch label="调用前需要确认" checked={t.requiresApproval} onChange={(v) => set("requiresApproval", v)} />
+      <Switch label={t("调用前需要确认")} checked={tl.requiresApproval} onChange={(v) => set("requiresApproval", v)} />
     </EditModal>
   );
 }
@@ -411,19 +412,19 @@ function MCPSection({ state, apply }: { state: ConfigState; apply: Apply }) {
   const { error, act } = useAct();
   return (
     <div className="section">
-      <div className="section-head"><h2>MCP 服务器</h2><button className="btn sm" onClick={() => setEditing(emptyMCP())}><Plus size={14} />添加</button></div>
+      <div className="section-head"><h2>{t("MCP 服务器")}</h2><button className="btn sm" onClick={() => setEditing(emptyMCP())}><Plus size={14} />{t("添加")}</button></div>
       <div className="list">
-        {config.mcpServers.length === 0 && <div className="empty">连接远程 MCP 服务器（Streamable HTTP）</div>}
+        {config.mcpServers.length === 0 && <div className="empty">{t("连接远程 MCP 服务器（Streamable HTTP）")}</div>}
         {config.mcpServers.map((s) => (
           <div className="row" key={s.id} style={{ alignItems: "center" }}>
             <div className="row-main">
               <div className="row-title" style={{ color: s.enabled ? undefined : "var(--ink-3)" }}>{s.name}</div>
-              <div className="row-meta"><span className="mono">{s.url}</span>{s.requiresApproval && <span className="chip">需确认</span>}</div>
+              <div className="row-meta"><span className="mono">{s.url}</span>{s.requiresApproval && <span className="chip">{t("需确认")}</span>}</div>
             </div>
             <div className="row-actions">
-              <button className="icon-btn" title="编辑" onClick={() => setEditing(s)}><Pencil size={15} /></button>
-              <button className="icon-btn" title="删除" onClick={async () => {
-                if (await ask(`删除「${s.name}」？`, { confirm: "删除", danger: true })) void act(() => apply([{ op: "delete", coll: "mcpServers", id: s.id }]));
+              <button className="icon-btn" title={t("编辑")} onClick={() => setEditing(s)}><Pencil size={15} /></button>
+              <button className="icon-btn" title={t("删除")} onClick={async () => {
+                if (await ask(t("删除「{name}」？", { name: s.name }), { confirm: t("删除"), danger: true })) void act(() => apply([{ op: "delete", coll: "mcpServers", id: s.id }]));
               }}><Trash2 size={15} /></button>
             </div>
             <Toggle checked={s.enabled} onChange={(v) => act(() => apply([{ op: "put", coll: "mcpServers", item: { ...s, enabled: v } }]))} />
@@ -446,12 +447,12 @@ function MCPModal({ server, hasKey, onClose, onSave }: { server: MCPServer; hasK
   const [key, setKey] = useState<string | null>(null);
   const set = <K extends keyof MCPServer>(k: K, v: MCPServer[K]) => setS((x) => ({ ...x, [k]: v }));
   return (
-    <EditModal title={server.id ? "编辑 MCP 服务器" : "添加 MCP 服务器"} onClose={onClose} onSave={() => onSave(s, key)} disabled={!s.name.trim() || !/^https?:\/\/.+/.test(s.url)}>
-      <Text label="名称" value={s.name} onChange={(v) => set("name", v)} />
+    <EditModal title={server.id ? t("编辑 MCP 服务器") : t("添加 MCP 服务器")} onClose={onClose} onSave={() => onSave(s, key)} disabled={!s.name.trim() || !/^https?:\/\/.+/.test(s.url)}>
+      <Text label={t("名称")} value={s.name} onChange={(v) => set("name", v)} />
       <Text label="URL" mono value={s.url} onChange={(v) => set("url", v)} placeholder="https://mcp.example.com/mcp" />
-      <SecretField label="访问令牌（可选）" saved={hasKey} value={key} onChange={setKey} hint="作为 Authorization: Bearer 发送" />
-      <Area label="额外请求头" rows={2} value={s.headers} onChange={(v) => set("headers", v)} placeholder="每行一个 Header-Name: value" />
-      <Switch label="调用前需要确认" checked={s.requiresApproval} onChange={(v) => set("requiresApproval", v)} />
+      <SecretField label={t("访问令牌（可选）")} saved={hasKey} value={key} onChange={setKey} hint={t("作为 Authorization: Bearer 发送")} />
+      <Area label={t("额外请求头")} rows={2} value={s.headers} onChange={(v) => set("headers", v)} placeholder={t("每行一个 Header-Name: value")} />
+      <Switch label={t("调用前需要确认")} checked={s.requiresApproval} onChange={(v) => set("requiresApproval", v)} />
     </EditModal>
   );
 }
@@ -483,15 +484,15 @@ function AssistantSection({ state, apply }: { state: ConfigState; apply: Apply }
 
   return (
     <div className="section">
-      <div className="section-head"><h2>助理</h2></div>
+      <div className="section-head"><h2>{t("助理")}</h2></div>
       <div className="list" style={{ padding: "16px 16px 2px" }}>
-        <Area label="系统提示词" rows={4} value={draft.systemPrompt} onChange={(v) => set("systemPrompt", v)} placeholder="留空使用默认" />
+        <Area label={t("系统提示词")} rows={4} value={draft.systemPrompt} onChange={(v) => set("systemPrompt", v)} placeholder={t("留空使用默认")} />
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12 }}>
-          <Text label="每次回复最多工具轮数" type="number" value={draft.maxSteps} onChange={(v) => set("maxSteps", Math.max(1, Number(v) || 1))} />
-          <Text label="上下文上限（tokens）" type="number" value={draft.contextTokens ?? ""} onChange={(v) => set("contextTokens", Number(v) || null)} placeholder="60000" />
+          <Text label={t("每次回复最多工具轮数")} type="number" value={draft.maxSteps} onChange={(v) => set("maxSteps", Math.max(1, Number(v) || 1))} />
+          <Text label={t("上下文上限（tokens）")} type="number" value={draft.contextTokens ?? ""} onChange={(v) => set("contextTokens", Number(v) || null)} placeholder="60000" />
         </div>
-        <Switch label="所有工具调用都需要确认" checked={draft.confirmAllTools} onChange={(v) => set("confirmAllTools", v)} />
-        <div className="field"><span>内置工具</span>
+        <Switch label={t("所有工具调用都需要确认")} checked={draft.confirmAllTools} onChange={(v) => set("confirmAllTools", v)} />
+        <div className="field"><span>{t("内置工具")}</span>
           <div className="builtin-grid">
             {builtinCatalog.map((b) => (
               <label key={b.id} className="builtin" title={b.detail}>
@@ -501,30 +502,30 @@ function AssistantSection({ state, apply }: { state: ConfigState; apply: Apply }
             ))}
           </div>
         </div>
-        <div className="field"><span>记忆</span></div>
-        <Switch label="自动记住对话中的要点" checked={draft.memoryAuto ?? true} onChange={(v) => set("memoryAuto", v)} />
-        <Switch label="新记忆需要我确认" checked={draft.memoryConfirm ?? false} onChange={(v) => set("memoryConfirm", v)} />
-        <Switch label="在对话里提示记住了什么" checked={draft.memoryNotifyInChat ?? true} onChange={(v) => set("memoryNotifyInChat", v)} />
-        <Switch label="每天整理一次记忆" checked={draft.memoryDailyConsolidate ?? true} onChange={(v) => set("memoryDailyConsolidate", v)} />
-        <Switch label="检索以前的对话" checked={draft.memoryIndexConversations ?? true} onChange={(v) => set("memoryIndexConversations", v)} />
+        <div className="field"><span>{t("记忆")}</span></div>
+        <Switch label={t("自动记住对话中的要点")} checked={draft.memoryAuto ?? true} onChange={(v) => set("memoryAuto", v)} />
+        <Switch label={t("新记忆需要我确认")} checked={draft.memoryConfirm ?? false} onChange={(v) => set("memoryConfirm", v)} />
+        <Switch label={t("在对话里提示记住了什么")} checked={draft.memoryNotifyInChat ?? true} onChange={(v) => set("memoryNotifyInChat", v)} />
+        <Switch label={t("每天整理一次记忆")} checked={draft.memoryDailyConsolidate ?? true} onChange={(v) => set("memoryDailyConsolidate", v)} />
+        <Switch label={t("检索以前的对话")} checked={draft.memoryIndexConversations ?? true} onChange={(v) => set("memoryIndexConversations", v)} />
         <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr 1fr", gap: 12 }}>
-          <Text label="记忆条数" type="number" value={draft.memoryTopK ?? ""} onChange={(v) => set("memoryTopK", Number(v) || null)} placeholder="默认" />
-          <Text label="知识库片段数" type="number" value={draft.knowledgeTopK ?? ""} onChange={(v) => set("knowledgeTopK", Number(v) || null)} placeholder="默认" />
-          <label className="field"><span>整理记忆用的模型</span>
+          <Text label={t("记忆条数")} type="number" value={draft.memoryTopK ?? ""} onChange={(v) => set("memoryTopK", Number(v) || null)} placeholder={t("默认")} />
+          <Text label={t("知识库片段数")} type="number" value={draft.knowledgeTopK ?? ""} onChange={(v) => set("knowledgeTopK", Number(v) || null)} placeholder={t("默认")} />
+          <label className="field"><span>{t("整理记忆用的模型")}</span>
             <select className="select" value={draft.memoryProviderID ?? ""} onChange={(e) => set("memoryProviderID", e.target.value || null)}>
-              <option value="">跟随当前模型</option>
+              <option value="">{t("跟随当前模型")}</option>
               {providers.map((p) => <option key={p.id} value={p.id}>{p.name}</option>)}
             </select>
           </label>
         </div>
       </div>
       <div style={{ display: "flex", gap: 10, alignItems: "center", marginTop: 10 }}>
-        <button className="btn primary" disabled={!dirty} onClick={() => act(async () => { await apply([{ op: "settings", patch }]); setSaved(true); })}>保存助理设置</button>
-        {dirty && <button className="btn ghost" onClick={() => setDraft(base)}>放弃修改</button>}
-        {saved && !dirty && <span className="hint">已保存，所有设备同步生效</span>}
+        <button className="btn primary" disabled={!dirty} onClick={() => act(async () => { await apply([{ op: "settings", patch }]); setSaved(true); })}>{t("保存助理设置")}</button>
+        {dirty && <button className="btn ghost" onClick={() => setDraft(base)}>{t("放弃修改")}</button>}
+        {saved && !dirty && <span className="hint">{t("已保存，所有设备同步生效")}</span>}
         {error && <span className="error-text">{error}</span>}
       </div>
-      <p className="hint">时区由各设备自动上报：{state.config.settings.timeZone ?? "—"}</p>
+      <p className="hint">{t("时区由各设备自动上报：{tz}", { tz: state.config.settings.timeZone ?? "—" })}</p>
     </div>
   );
 }

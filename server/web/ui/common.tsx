@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { API } from "../lib/api";
+import { locale, t } from "../lib/i18n";
 
 export function Modal({ title, children, onClose, actions }: { title: string; children: ReactNode; onClose: () => void; actions?: ReactNode }) {
   useEffect(() => {
@@ -24,11 +25,11 @@ export function Modal({ title, children, onClose, actions }: { title: string; ch
 export function useConfirm() {
   const [state, setState] = useState<{ title: string; body?: ReactNode; confirm: string; danger?: boolean; resolve: (ok: boolean) => void } | null>(null);
   const ask = (title: string, opts: { body?: ReactNode; confirm?: string; danger?: boolean } = {}) =>
-    new Promise<boolean>((resolve) => setState({ title, body: opts.body, confirm: opts.confirm ?? "确定", danger: opts.danger, resolve }));
+    new Promise<boolean>((resolve) => setState({ title, body: opts.body, confirm: opts.confirm ?? t("确定"), danger: opts.danger, resolve }));
   const close = (ok: boolean) => { state?.resolve(ok); setState(null); };
   const node = state && (
     <Modal title={state.title} onClose={() => close(false)} actions={<>
-      <button className="btn ghost" onClick={() => close(false)}>取消</button>
+      <button className="btn ghost" onClick={() => close(false)}>{t("取消")}</button>
       <button className={`btn ${state.danger ? "danger" : "primary"}`} autoFocus onClick={() => close(true)}>{state.confirm}</button>
     </>}>
       {state.body && <div className="hint" style={{ fontSize: 14 }}>{state.body}</div>}
@@ -96,8 +97,8 @@ export const formatTime = (ts: number) => {
   const now = new Date();
   const sameDay = d.toDateString() === now.toDateString();
   return sameDay
-    ? d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
-    : d.toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
+    ? d.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })
+    : d.toLocaleString(locale, { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" });
 };
 
 export const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));

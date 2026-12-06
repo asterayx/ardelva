@@ -95,6 +95,8 @@ export interface AppSettings {
   meetingAudioRetention?: number | null;
   /// 删除的笔记在回收站里保留几天（7、30（默认）、90，-1 = 一直保留）
   notesTrashDays?: number | null;
+  /// 界面和助理的语言：zh（默认）/ en。界面、模板、默认文件夹名、系统提示跟着它
+  language?: "zh" | "en" | null;
 }
 
 /// 客户端同步上来的全部配置（不含密钥）

@@ -1,4 +1,5 @@
 // 网页端的笔记库：清单按 seq 增量同步（收到 notes_changed 就拉一次），内容按需读取。
+import { t } from "./i18n";
 import { create } from "zustand";
 import { api, auth, APIError } from "./api";
 import type { NoteMeta, SaveResult, TrashEntry } from "../../src/notes/types";
@@ -144,7 +145,7 @@ export const NotesAPI = {
     if (res.status === 503) return null;
     if (!res.ok) {
       const msg = await res.json().then((b: { error?: string }) => b.error).catch(() => null);
-      throw new APIError(msg || `生成 PDF 失败（${res.status}）`, res.status);
+      throw new APIError(msg || t("生成 PDF 失败（{status}）", { status: res.status }), res.status);
     }
     const cd = res.headers.get("content-disposition") ?? "";
     const name = decodeURIComponent(/filename\*=UTF-8''([^;]+)/i.exec(cd)?.[1] ?? "note.pdf");
@@ -155,7 +156,7 @@ export const NotesAPI = {
     const h = new Headers();
     auth.headers(h);
     const res = await fetch(`/api/notes/raw?${q({ id })}`, { headers: h });
-    if (!res.ok) throw new APIError(`读取失败（${res.status}）`, res.status);
+    if (!res.ok) throw new APIError(t("读取失败（{status}）", { status: res.status }), res.status);
     return URL.createObjectURL(await res.blob());
   },
 };
@@ -169,7 +170,7 @@ export function cachedText(n: NoteMeta): Promise<string> {
     const h = new Headers();
     auth.headers(h);
     p = fetch(`/api/notes/raw?${q({ id: n.id })}`, { headers: h }).then((r) => {
-      if (!r.ok) throw new APIError(`读取失败（${r.status}）`, r.status);
+      if (!r.ok) throw new APIError(t("读取失败（{status}）", { status: r.status }), r.status);
       return r.text();
     });
     textCache.set(k, p);

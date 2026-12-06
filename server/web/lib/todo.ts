@@ -3,7 +3,27 @@ import { useEffect } from "react";
 import { create } from "zustand";
 import { api } from "./api";
 import { useNotes } from "./notes";
-import type { NoteTask, DateField } from "../../src/notes/todo";
+import { shortDate, type NoteTask, type DateField } from "../../src/notes/todo";
+import { lang, locale, t } from "./i18n";
+
+const addDay = (d: string, n: number) => new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10) + n)).toISOString().slice(0, 10);
+
+/// 日期标签：「12月10日 周四」/「Thu, Dec 10」（不同年份带年份）
+export function shortDateLabel(d: string, today?: string): string {
+  if (lang === "zh") return shortDate(d, today);
+  const dt = new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10)));
+  if (isNaN(dt.getTime())) return d;
+  const year = today && d.slice(0, 4) !== today.slice(0, 4);
+  return dt.toLocaleDateString(locale, { weekday: "short", month: "short", day: "numeric", ...(year ? { year: "numeric" } : {}), timeZone: "UTC" });
+}
+
+/// 今天 / 明天 / 昨天，其余用 shortDateLabel
+export function relDateLabel(d: string, today: string): string {
+  if (d === today) return t("今天");
+  if (d === addDay(today, 1)) return t("明天");
+  if (d === addDay(today, -1)) return t("昨天");
+  return shortDateLabel(d, today);
+}
 
 export type TaskItem = NoteTask & { noteId: string; path: string; rev: number };
 

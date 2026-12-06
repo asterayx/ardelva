@@ -1,6 +1,7 @@
 // 页面里的按钮（比如随手记的「转成页面」）请助理侧栏做事：放一个请求，笔记页打开侧栏，侧栏发出去。
 import { create } from "zustand";
 import type { MessageContext } from "../../src/protocol";
+import { t } from "./i18n";
 
 export interface AgentRequest {
   seq: number;
@@ -23,19 +24,19 @@ export const useAgentRequest = create<{ req: AgentRequest | null; send(r: Omit<A
 /// 随手记一条的几种处理（发给助理的话）
 export type JotAction = "page" | "merge" | "blog";
 export const JOT_ACTIONS: { kind: JotAction; label: string; hint: string }[] = [
-  { kind: "page", label: "转成页面", hint: "整理成一篇独立页面（会议、人、项目、文档……），这里留下链接" },
-  { kind: "merge", label: "并入…", hint: "并入一篇已有页面（助理先找到那篇，请你确认）" },
-  { kind: "blog", label: "写成博客", hint: "保留你的口吻扩写成一篇博客" },
+  { kind: "page", label: t("转成页面"), hint: t("整理成一篇独立页面（会议、人、项目、文档……），这里留下链接") },
+  { kind: "merge", label: t("并入…"), hint: t("并入一篇已有页面（助理先找到那篇，请你确认）") },
+  { kind: "blog", label: t("写成博客"), hint: t("保留你的口吻扩写成一篇博客") },
 ];
 
 export function jotPrompt(kind: JotAction, text: string): string {
-  const item = `「${text.replace(/\s+/g, " ").slice(0, 400)}」`;
+  const item = t("「{text}」", { text: text.replace(/\s+/g, " ").slice(0, 400) });
   switch (kind) {
     case "page":
-      return `把手帐里这条记录转成一篇独立页面：${item}\n按内容选合适的类型和模板（会议、人、组织、项目、文档、博客等），把能确定的信息整理进去，不确定的留空或标出来，不要编造；用 note_create 新建。然后用 note_edit 在手帐里这一条的末尾加上「→ [[新页面]]」，原文不删。`;
+      return t("把手帐里这条记录转成一篇独立页面：{item}\n按内容选合适的类型和模板（会议、人、组织、项目、文档、博客等），把能确定的信息整理进去，不确定的留空或标出来，不要编造；用 note_create 新建。然后用 note_edit 在手帐里这一条的末尾加上「→ [[新页面]]」，原文不删。", { item });
     case "merge":
-      return `把手帐里这条记录并入一篇已有页面：${item}\n先用 note_search 找最相关的页面（人、组织、项目、文档等），告诉我打算并入哪篇、放在哪一节、写成什么样，等我确认。确认后用 note_edit 写进去（注明日期和来源：今天的手帐），再在手帐里这一条的末尾加上「→ [[那篇]]」，原文不删。`;
+      return t("把手帐里这条记录并入一篇已有页面：{item}\n先用 note_search 找最相关的页面（人、组织、项目、文档等），告诉我打算并入哪篇、放在哪一节、写成什么样，等我确认。确认后用 note_edit 写进去（注明日期和来源：今天的手帐），再在手帐里这一条的末尾加上「→ [[那篇]]」，原文不删。", { item });
     case "blog":
-      return `把手帐里这条记录写成一篇博客：${item}\n保留我的口吻和观点，只扩写和理顺，不要编造事实，需要我补充的地方用「（待补：…）」标出来。用 note_create 新建在「博客」文件夹，属性写 type: 博客、date: 今天；然后在手帐里这一条的末尾加上「→ [[新页面]]」。`;
+      return t("把手帐里这条记录写成一篇博客：{item}\n保留我的口吻和观点，只扩写和理顺，不要编造事实，需要我补充的地方用「（待补：…）」标出来。用 note_create 新建在「博客」文件夹，属性写 type: 博客、date: 今天；然后在手帐里这一条的末尾加上「→ [[新页面]]」。", { item });
   }
 }

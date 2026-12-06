@@ -11,6 +11,7 @@ import { Lightbox } from "./common";
 import type { PageType } from "../lib/pages";
 import { useAgentRequest } from "../lib/agentRequest";
 import type { NoteAnchor } from "../lib/noteAnchor";
+import { locale, t } from "../lib/i18n";
 
 export type AgentOutput = NonNullable<MessageContext["output"]>;
 
@@ -24,15 +25,15 @@ export interface AgentSubject {
 }
 
 const OUTPUTS: { v: AgentOutput; label: string; hint: string }[] = [
-  { v: "answer", label: "回答", hint: "只在这里回答，不改笔记" },
-  { v: "note", label: "写进这篇", hint: "让助理写进这篇笔记（点了 ✨ 就写到选中处或光标处；写入前都会请你确认）" },
-  { v: "new_note", label: "新建笔记", hint: "结果存成一篇新笔记，注明来源" },
+  { v: "answer", label: t("回答"), hint: t("只在这里回答，不改笔记") },
+  { v: "note", label: t("写进这篇"), hint: t("让助理写进这篇笔记（点了 ✨ 就写到选中处或光标处；写入前都会请你确认）") },
+  { v: "new_note", label: t("新建笔记"), hint: t("结果存成一篇新笔记，注明来源") },
 ];
 
 const EMPTY: ChatMessage[] = [];
 
-const FILE_EXAMPLES = ["总结这份文件的要点", "列出里面的关键数字和日期", "整理成一篇笔记"];
-const GENERIC_EXAMPLES = ["总结这篇的要点", "这篇还缺什么？列出要补充的问题", "根据这篇起草一封回复邮件"];
+const FILE_EXAMPLES = [t("总结这份文件的要点"), t("列出里面的关键数字和日期"), t("整理成一篇笔记")];
+const GENERIC_EXAMPLES = [t("总结这篇的要点"), t("这篇还缺什么？列出要补充的问题"), t("根据这篇起草一封回复邮件")];
 
 /// 可以一起交给助理的附件
 export interface AgentFile { id: string; path: string; size: number }
@@ -60,7 +61,8 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   ask?: { seq: number; text?: string } | null;
 }) {
   const isFile = subject.kind === "file";
-  const examples = pageType?.actions.length ? pageType.actions : GENERIC_EXAMPLES;
+  // 页面类型的快捷指令来自服务器（中文）；按界面语言显示和发送
+  const examples = pageType?.actions.length ? pageType.actions.map((a) => t(a)) : GENERIC_EXAMPLES;
   const defaultOutput: AgentOutput = pageType?.type ? pageType.output : "answer";
   const conversations = useStore((s) => s.conversations);
   const related = useMemo(() => conversations.filter((c) => c.subject?.id === subject.id), [conversations, subject.id]);
@@ -156,30 +158,30 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
 
   // 对话已经开始后，这类页面的快捷指令收在输入框上面
   const quick = messages?.length && pageType?.actions.length ? (
-    <div className="agent-quick">{pageType.actions.map((a) => <button key={a} disabled={!!run} onClick={() => void send(a, [], null)}>{a}</button>)}</div>
+    <div className="agent-quick">{pageType.actions.map((a) => <button key={a} disabled={!!run} onClick={() => void send(t(a), [], null)}>{t(a)}</button>)}</div>
   ) : null;
   const toggleFile = (id: string) => setPicked((p) => { const n = new Set(p); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const allFiles: AgentFile[] = isFile ? [{ id: subject.id, path: subject.path, size: 0 }] : files;
   const fileChips = allFiles.map((f) => picked.has(f.id) ? (
-    <span key={f.id} className="agent-chip file" title={`${f.path}（服务器解析后交给助理）`}><Paperclip size={12} />{fileName(f.path)}<button onClick={() => toggleFile(f.id)} aria-label={`不带 ${fileName(f.path)}`}><X size={11} /></button></span>
+    <span key={f.id} className="agent-chip file" title={t("{path}（服务器解析后交给助理）", { path: f.path })}><Paperclip size={12} />{fileName(f.path)}<button onClick={() => toggleFile(f.id)} aria-label={t("不带 {name}", { name: fileName(f.path) })}><X size={11} /></button></span>
   ) : (
-    <button key={f.id} className="agent-chip add" title={`把附件「${f.path}」一起交给助理`} onClick={() => toggleFile(f.id)}><Paperclip size={12} />{fileName(f.path)}</button>
+    <button key={f.id} className="agent-chip add" title={t("把附件「{path}」一起交给助理", { path: f.path })} onClick={() => toggleFile(f.id)}><Paperclip size={12} />{fileName(f.path)}</button>
   ));
   const chips: ReactNode = isFile ? <div className="agent-chips">{fileChips}</div> : (withNote || sel || anchor) ? (
     <div className="agent-chips">
-      {withNote && <span className="agent-chip" title={subject.path}><FileText size={13} />{subject.title}<button onClick={() => setWithNote(false)} aria-label="不带这篇笔记"><X size={11} /></button></span>}
-      {anchor && output === "note" && <span className="agent-chip here" title="回答写到这里，确认后才写进笔记"><TextCursorInput size={13} />写到{anchorLabel}<button onClick={onClearAnchor} aria-label="不写到这里，让助理自己决定改哪里"><X size={11} /></button></span>}
-      {sel && !(anchor && output === "note" && anchor.text.trim() === sel) && <span className="agent-chip" title={sel}><TextSelect size={13} />选中的「{selectionLabel(sel, 18)}」<button onClick={() => setWithSel(false)} aria-label="不带选中的文字"><X size={11} /></button></span>}
+      {withNote && <span className="agent-chip" title={subject.path}><FileText size={13} />{subject.title}<button onClick={() => setWithNote(false)} aria-label={t("不带这篇笔记")}><X size={11} /></button></span>}
+      {anchor && output === "note" && <span className="agent-chip here" title={t("回答写到这里，确认后才写进笔记")}><TextCursorInput size={13} />{t("写到{place}", { place: anchorLabel })}<button onClick={onClearAnchor} aria-label={t("不写到这里，让助理自己决定改哪里")}><X size={11} /></button></span>}
+      {sel && !(anchor && output === "note" && anchor.text.trim() === sel) && <span className="agent-chip" title={sel}><TextSelect size={13} />{t("选中的「{text}」", { text: selectionLabel(sel, 18) })}<button onClick={() => setWithSel(false)} aria-label={t("不带选中的文字")}><X size={11} /></button></span>}
       {fileChips}
     </div>
   ) : (
-    <div className="agent-chips"><button className="agent-chip add" onClick={() => setWithNote(true)}><Plus size={12} />带上「{subject.title}」</button>{fileChips}</div>
+    <div className="agent-chips"><button className="agent-chip add" onClick={() => setWithNote(true)}><Plus size={12} />{t("带上「{title}」", { title: subject.title })}</button>{fileChips}</div>
   );
 
   const outputPicker = (
-    <div className="agent-output" role="radiogroup" aria-label="结果放哪">
+    <div className="agent-output" role="radiogroup" aria-label={t("结果放哪")}>
       {OUTPUTS.filter((o) => (withNote && !isFile) || o.v !== "note").map((o) => (
-        <button key={o.v} role="radio" aria-checked={output === o.v} className={output === o.v ? "on" : ""} title={o.hint} onClick={() => setOutput(o.v)}>{o.v === "note" && anchor ? "写到这里" : o.label}</button>
+        <button key={o.v} role="radio" aria-checked={output === o.v} className={output === o.v ? "on" : ""} title={o.hint} onClick={() => setOutput(o.v)}>{o.v === "note" && anchor ? t("写到这里") : o.label}</button>
       ))}
     </div>
   );
@@ -187,10 +189,12 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   const empty = (
     <div className="agent-empty">
       <Sparkles size={22} strokeWidth={1.5} />
-      {pageType?.type && <span className="agent-type">{pageType.type}{pageType.category ? ` · ${pageType.category}` : ""}</span>}
+      {pageType?.type && <span className="agent-type">{t(pageType.type)}{pageType.category ? ` · ${t(pageType.category)}` : ""}</span>}
       <p>{isFile
-        ? `问关于「${subject.title}」的任何事：总结、提取要点、对照笔记写方案。服务器会读出里面的文字（PDF、Word、Excel、PPT），图片直接交给模型看。`
-        : `问关于「${subject.title}」的任何事，或者让助理帮你改写、补充、整理。选中一段文字再问，就只针对那一段。${files.length ? "下面的附件点一下就会一起交给助理。" : ""}`}</p>
+        ? t("问关于「{title}」的任何事：总结、提取要点、对照笔记写方案。服务器会读出里面的文字（PDF、Word、Excel、PPT），图片直接交给模型看。", { title: subject.title })
+        : files.length
+          ? t("问关于「{title}」的任何事，或者让助理帮你改写、补充、整理。选中一段文字再问，就只针对那一段。下面的附件点一下就会一起交给助理。", { title: subject.title })
+          : t("问关于「{title}」的任何事，或者让助理帮你改写、补充、整理。选中一段文字再问，就只针对那一段。", { title: subject.title })}</p>
       {examples.length > 0 && (
         <div className="agent-examples">
           {(isFile ? FILE_EXAMPLES : examples).map((e) => <button key={e} onClick={() => void send(e, [], null)}>{e}</button>)}
@@ -203,28 +207,28 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
     <aside className={`agent-panel ${full ? "full" : ""}`}>
       <div className="agent-head">
         <Sparkles size={15} strokeWidth={1.75} />
-        <button className="agent-title" onClick={() => setShowList((v) => !v)} title="这篇笔记的对话">
-          <span>{conv ? conv.title : pageType?.type ? `${pageType.type}助理` : "助理"}</span>
-          {related.length > 0 && <small>{related.length} 个对话<History size={12} /></small>}
+        <button className="agent-title" onClick={() => setShowList((v) => !v)} title={t("这篇笔记的对话")}>
+          <span>{conv ? conv.title : pageType?.type ? t("{type}助理", { type: t(pageType.type) }) : t("助理")}</span>
+          {related.length > 0 && <small>{t("{n} 个对话", { n: related.length })}<History size={12} /></small>}
         </button>
-        {convId && <Link className="icon-btn sm" href={`/c/${convId}`} title="在对话页打开" aria-label="在对话页打开"><FileText size={14} /></Link>}
-        <button className="icon-btn sm" onClick={newChat} title="新对话" aria-label="新对话"><Plus size={15} /></button>
-        <button className="icon-btn sm mobile-only" onClick={() => setFull((v) => !v)} title={full ? "收成半屏" : "展开"} aria-label={full ? "收成半屏" : "展开"}>{full ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</button>
-        <button className="icon-btn sm" onClick={onClose} title="关闭（⌘L）" aria-label="关闭助理"><X size={15} /></button>
+        {convId && <Link className="icon-btn sm" href={`/c/${convId}`} title={t("在对话页打开")} aria-label={t("在对话页打开")}><FileText size={14} /></Link>}
+        <button className="icon-btn sm" onClick={newChat} title={t("新对话")} aria-label={t("新对话")}><Plus size={15} /></button>
+        <button className="icon-btn sm mobile-only" onClick={() => setFull((v) => !v)} title={full ? t("收成半屏") : t("展开")} aria-label={full ? t("收成半屏") : t("展开")}>{full ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</button>
+        <button className="icon-btn sm" onClick={onClose} title={t("关闭（⌘L）")} aria-label={t("关闭助理")}><X size={15} /></button>
       </div>
       {showList && (
         <div className="agent-list">
-          <button className={!convId ? "active" : ""} onClick={newChat}><Plus size={13} />新对话</button>
+          <button className={!convId ? "active" : ""} onClick={newChat}><Plus size={13} />{t("新对话")}</button>
           {related.map((c) => (
             <button key={c.id} className={c.id === convId ? "active" : ""} onClick={() => { setConvId(c.id); setShowList(false); }}>
-              <span>{c.title}</span><small>{new Date(c.updatedAt).toLocaleDateString()}</small>
+              <span>{c.title}</span><small>{new Date(c.updatedAt).toLocaleDateString(locale)}</small>
             </button>
           ))}
         </div>
       )}
       <MessageList id={convId} messages={messages ?? EMPTY} run={run} loading={!!convId && !messages} onImage={setLightbox} empty={empty} onInsert={onInsert} />
       <Composer key={`${subject.id}:${convId ?? "new"}`} running={!!run} onSend={send} onStop={() => convId && void API.cancel(convId)}
-        placeholder={anchor && output === "note" ? (anchor.text ? "要怎么改这段？例如：改成正式语气、变成表格" : "要在这里写什么？例如：续写一段、插入预算表、把刚才的方案写进来") : sel ? "针对选中的文字提问或下指令" : `问问关于这篇的…`} top={<>{quick}{chips}</>} bottom={outputPicker} autoFocus={false} />
+        placeholder={anchor && output === "note" ? (anchor.text ? t("要怎么改这段？例如：改成正式语气、变成表格") : t("要在这里写什么？例如：续写一段、插入预算表、把刚才的方案写进来")) : sel ? t("针对选中的文字提问或下指令") : t("问问关于这篇的…")} top={<>{quick}{chips}</>} bottom={outputPicker} autoFocus={false} />
       {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
     </aside>
   );

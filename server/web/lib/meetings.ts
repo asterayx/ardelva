@@ -5,6 +5,7 @@
 import { create } from "zustand";
 import { api, ndjson, type StreamHandlers } from "./api";
 import { toWavWithLevel } from "./voice";
+import { t } from "./i18n";
 
 export interface Meeting {
   id: string;
@@ -159,15 +160,15 @@ export const useRecorder = create<RecorderState>((set, get) => ({
   start: async (m, withSystem) => {
     if (get().meetingId) return;
     set({ error: null });
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") throw new Error("这个浏览器不能录音");
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") throw new Error(t("这个浏览器不能录音"));
     let mic: MediaStream;
     try {
       mic = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     } catch (e) {
       const name = (e as DOMException)?.name;
-      if (name === "NotAllowedError" || name === "SecurityError") throw new Error("没有麦克风权限：请在浏览器地址栏旁允许本网站使用麦克风");
-      if (name === "NotFoundError") throw new Error("没有找到麦克风");
-      throw new Error("无法打开麦克风" + (window.isSecureContext ? "" : "（需要 HTTPS 访问）"));
+      if (name === "NotAllowedError" || name === "SecurityError") throw new Error(t("没有麦克风权限：请在浏览器地址栏旁允许本网站使用麦克风"));
+      if (name === "NotFoundError") throw new Error(t("没有找到麦克风"));
+      throw new Error(window.isSecureContext ? t("无法打开麦克风") : t("无法打开麦克风（需要 HTTPS 访问）"));
     }
     let sys: MediaStream | null = null;
     if (withSystem) {
@@ -175,12 +176,12 @@ export const useRecorder = create<RecorderState>((set, get) => ({
         sys = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, systemAudio: "include" } as DisplayMediaStreamOptions);
       } catch {
         mic.getTracks().forEach((t) => t.stop());
-        throw new Error("没有共享会议声音（取消了共享）");
+        throw new Error(t("没有共享会议声音（取消了共享）"));
       }
       if (!sys.getAudioTracks().length) {
         sys.getTracks().forEach((t) => t.stop());
         mic.getTracks().forEach((t) => t.stop());
-        throw new Error("共享里没有声音：请选择会议所在的标签页，并打开「同时分享标签页音频」。Mac 上的 Chrome 只能分享标签页的声音；用桌面版飞书、腾讯会议、Zoom 开会时请用 Mac 录音助手，或者只录麦克风");
+        throw new Error(t("共享里没有声音：请选择会议所在的标签页，并打开「同时分享标签页音频」。Mac 上的 Chrome 只能分享标签页的声音；用桌面版飞书、腾讯会议、Zoom 开会时请用 Mac 录音助手，或者只录麦克风"));
       }
     }
     session = Math.random().toString(36).slice(2, 10);
@@ -195,7 +196,7 @@ export const useRecorder = create<RecorderState>((set, get) => ({
     tracks.forEach((t) => t.start());
     // 停止共享（浏览器的「停止共享」按钮）：只停对方那一轨
     sys?.getAudioTracks()[0]?.addEventListener("ended", () => { void tracks.find((t) => t.track === "others")?.stop(); set({ mixed: false }); });
-    mic.getAudioTracks()[0]?.addEventListener("ended", () => { void get().stop(); set({ error: "麦克风断开了，录音已停止" }); });
+    mic.getAudioTracks()[0]?.addEventListener("ended", () => { void get().stop(); set({ error: t("麦克风断开了，录音已停止") }); });
     startMeter(mic, (level) => set({ level }));
     set({ meetingId: m.id, title: m.title, startedAt: sessionStart, mixed: !!sys, level: 0 });
     window.addEventListener("beforeunload", warnUnload);
@@ -273,7 +274,7 @@ async function pump() {
           continue;
         }
         p.tries++;
-        useRecorder.setState({ uploadError: navigator.onLine ? "上传失败，正在重试" : "网络断了，恢复后自动补传" });
+        useRecorder.setState({ uploadError: navigator.onLine ? t("上传失败，正在重试") : t("网络断了，恢复后自动补传") });
         await new Promise((r) => setTimeout(r, Math.min(30_000, 2000 * 2 ** Math.min(p.tries, 4))));
       }
     }

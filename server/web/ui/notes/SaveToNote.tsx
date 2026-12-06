@@ -1,4 +1,5 @@
 // 「存为笔记」：把一条回答（或整段对话）存成一篇新笔记，或者追加到已有笔记末尾。
+import { t } from "../../lib/i18n";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "wouter";
 import { NotesAPI, baseName, useNotes, type NoteMeta } from "../../lib/notes";
@@ -55,41 +56,41 @@ export function SaveToNote({ convId, messageIds, defaultTitle, onClose, clip }: 
 
   if (done) {
     return (
-      <Modal title="已存为笔记" onClose={onClose} actions={<>
-        <button className="btn ghost" onClick={onClose}>关闭</button>
-        <Link href={`/notes/${done.id}`} className="btn primary" onClick={onClose}>打开笔记</Link>
+      <Modal title={t("已存为笔记")} onClose={onClose} actions={<>
+        <button className="btn ghost" onClick={onClose}>{t("关闭")}</button>
+        <Link href={`/notes/${done.id}`} className="btn primary" onClick={onClose}>{t("打开笔记")}</Link>
       </>}>
-        <p style={{ margin: 0 }}>{mode === "append" ? "已追加到" : "已保存到"}「{done.path}」，会同步到你的其他设备，也会进入助理的知识库。</p>
+        <p style={{ margin: 0 }}>{mode === "append" ? t("已追加到「{path}」，会同步到你的其他设备，也会进入助理的知识库。", { path: done.path }) : t("已保存到「{path}」，会同步到你的其他设备，也会进入助理的知识库。", { path: done.path })}</p>
       </Modal>
     );
   }
 
   return (
-    <Modal title={clip ? "存到笔记" : messageIds ? "存为笔记" : "整段对话存为笔记"} onClose={onClose} actions={<>
-      <button className="btn ghost" onClick={onClose}>取消</button>
-      <button className="btn primary" disabled={busy || (mode === "new" || clip ? !title.trim() : !target) || (mode === "append" && !target)} onClick={submit}>{busy ? (clip ? "正在存附件和截图…" : "正在保存…") : "保存"}</button>
+    <Modal title={clip ? t("存到笔记") : messageIds ? t("存为笔记") : t("整段对话存为笔记")} onClose={onClose} actions={<>
+      <button className="btn ghost" onClick={onClose}>{t("取消")}</button>
+      <button className="btn primary" disabled={busy || (mode === "new" || clip ? !title.trim() : !target) || (mode === "append" && !target)} onClick={submit}>{busy ? (clip ? t("正在存附件和截图…") : t("正在保存…")) : t("保存")}</button>
     </>}>
       {clip && <p className="muted" style={{ marginTop: 0 }}>{clip.note}</p>}
       <div className="seg" role="tablist" style={{ marginBottom: 14 }}>
-        <button className={mode === "new" ? "on" : ""} onClick={() => setMode("new")}>新建笔记</button>
-        <button className={mode === "append" ? "on" : ""} onClick={() => setMode("append")} disabled={!mds.length}>追加到已有笔记</button>
+        <button className={mode === "new" ? "on" : ""} onClick={() => setMode("new")}>{t("新建笔记")}</button>
+        <button className={mode === "append" ? "on" : ""} onClick={() => setMode("append")} disabled={!mds.length}>{t("追加到已有笔记")}</button>
       </div>
       {error && <p className="error-text">{error}</p>}
       {mode === "new" ? (
         <>
-          <label className="field-label">{clip ? "标题（也是附件的名称）" : "标题"}</label>
+          <label className="field-label">{clip ? t("标题（也是附件的名称）") : t("标题")}</label>
           <input className="input" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} />
-          <label className="field-label" style={{ marginTop: 12 }}>文件夹</label>
-          <input className="input" list="note-folders" value={folder} onChange={(e) => setFolder(e.target.value)} placeholder="留空放在最外层" />
+          <label className="field-label" style={{ marginTop: 12 }}>{t("文件夹")}</label>
+          <input className="input" list="note-folders" value={folder} onChange={(e) => setFolder(e.target.value)} placeholder={t("留空放在最外层")} />
           <datalist id="note-folders">{folders.map((f) => <option key={f} value={f} />)}</datalist>
         </>
       ) : (
         <>
           {clip && <>
-            <label className="field-label">附件名称</label>
+            <label className="field-label">{t("附件名称")}</label>
             <input className="input" value={title} onChange={(e) => setTitle(e.target.value)} style={{ marginBottom: 12 }} />
           </>}
-          <input className="input" autoFocus placeholder="搜索笔记" value={filter} onChange={(e) => setFilter(e.target.value)} />
+          <input className="input" autoFocus placeholder={t("搜索笔记")} value={filter} onChange={(e) => setFilter(e.target.value)} />
           <div className="pick-list">
             {shown.map((n) => (
               <button key={n.id} className={target?.id === n.id ? "active" : ""} onClick={() => setTarget(n)}>

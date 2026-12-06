@@ -19,6 +19,7 @@ import { NotesAPI, subjectNoteId } from "../lib/notes";
 import { ClipContext } from "../lib/clipContext";
 import { clipFile, clipLabel } from "../lib/clip";
 import { AuthImage, Lightbox, Modal, TopBar, errorText, formatSize, useConfirm } from "./common";
+import { t } from "../lib/i18n";
 import symbol from "../symbol.svg";
 
 const EMPTY: ChatMessage[] = [];
@@ -45,7 +46,7 @@ export async function sendChat(o: {
   let shown: "new" | "direct" | "queued";
   const showNew = (subject: ConversationSubject | null) => {
     useStore.setState((s) => ({ messages: { ...s.messages, [convId]: [msg] } }));
-    useStore.getState().upsertConversation({ id: convId, title: "新对话", createdAt: msg.createdAt, updatedAt: msg.createdAt, subject });
+    useStore.getState().upsertConversation({ id: convId, title: t("新对话"), createdAt: msg.createdAt, updatedAt: msg.createdAt, subject });
     o.onCreated?.(convId);
   };
   if (!o.id) {
@@ -87,7 +88,7 @@ export async function sendChat(o: {
     await API.send(convId, msg);
   } catch (e) {
     useStore.getState().upsertMessage(convId, {
-      ...msg, id: newID(), role: "assistant", text: `发送失败：${errorText(e)}`, isError: true, attachments: null, createdAt: Date.now(),
+      ...msg, id: newID(), role: "assistant", text: t("发送失败：{error}", { error: errorText(e) }), isError: true, attachments: null, createdAt: Date.now(),
     });
   }
   return convId;
@@ -109,7 +110,7 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
 
   const remove = async () => {
     setOpen(false);
-    if (!(await confirm.ask("删除这个对话？", { body: "对话里的附件和生成的文件也会一起删除，无法恢复。", confirm: "删除", danger: true }))) return;
+    if (!(await confirm.ask(t("删除这个对话？"), { body: t("对话里的附件和生成的文件也会一起删除，无法恢复。"), confirm: t("删除"), danger: true }))) return;
     await API.remove(id);
     useStore.getState().removeConversation(id);
     navigate("/", { replace: true });
@@ -117,18 +118,18 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
 
   return (
     <div ref={ref} style={{ position: "relative" }}>
-      <button className="icon-btn" onClick={() => setOpen(!open)} aria-label="更多"><MoreHorizontal size={18} /></button>
+      <button className="icon-btn" onClick={() => setOpen(!open)} aria-label={t("更多")}><MoreHorizontal size={18} /></button>
       {open && (
         <div className="list" style={{ position: "absolute", right: 0, top: 36, zIndex: 20, minWidth: 140, boxShadow: "var(--shadow)", padding: 4 }}>
-          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); setRenaming(title); }}><Pencil size={14} />重命名</button>
-          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); setExporting(true); }}><NotebookPen size={14} />存为笔记</button>
-          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start", color: "var(--danger)" }} onClick={remove}><Trash2 size={14} />删除</button>
+          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); setRenaming(title); }}><Pencil size={14} />{t("重命名")}</button>
+          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); setExporting(true); }}><NotebookPen size={14} />{t("存为笔记")}</button>
+          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start", color: "var(--danger)" }} onClick={remove}><Trash2 size={14} />{t("删除")}</button>
         </div>
       )}
       {renaming !== null && (
-        <Modal title="重命名" onClose={() => setRenaming(null)} actions={<>
-          <button className="btn ghost" onClick={() => setRenaming(null)}>取消</button>
-          <button className="btn primary" disabled={!renaming.trim()} onClick={async () => { await API.rename(id, renaming.trim()); setRenaming(null); }}>保存</button>
+        <Modal title={t("重命名")} onClose={() => setRenaming(null)} actions={<>
+          <button className="btn ghost" onClick={() => setRenaming(null)}>{t("取消")}</button>
+          <button className="btn primary" disabled={!renaming.trim()} onClick={async () => { await API.rename(id, renaming.trim()); setRenaming(null); }}>{t("保存")}</button>
         </>}>
           <input className="input" autoFocus value={renaming} onChange={(e) => setRenaming(e.target.value)} />
         </Modal>
@@ -181,7 +182,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
     if (empty) return <div className="chat">{empty}</div>;
     return (
       <div className="chat">
-        <div className="welcome"><div><img src={symbol} alt="" /><h2>有什么可以帮你？</h2><p>任务在云端运行，关掉网页也会继续。</p></div></div>
+        <div className="welcome"><div><img src={symbol} alt="" /><h2>{t("有什么可以帮你？")}</h2><p>{t("任务在云端运行，关掉网页也会继续。")}</p></div></div>
       </div>
     );
   }
@@ -189,7 +190,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   return (
     <div className="chat" ref={scroller} onScroll={onScroll}>
       <div className="chat-inner">
-        {loading && <div className="working"><i />正在加载…</div>}
+        {loading && <div className="working"><i />{t("正在加载…")}</div>}
         {messages.map((m) => {
           if (m.role === "tool" && m.toolCallId && callIds.has(m.toolCallId)) return null;
           return <MessageRow key={m.id} m={m} convId={id} results={results} onImage={onImage} onInsert={onInsert} />;
@@ -197,7 +198,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
         {queued.map((q) => (
           <div key={q.id} className="msg-user">
             <div className="bubble" style={{ opacity: 0.7 }}>{q.text}</div>
-            <div className="msg-label">等助理这一步做完后插入</div>
+            <div className="msg-label">{t("等助理这一步做完后插入")}</div>
           </div>
         ))}
         {id && run && <RunFooter convId={id} run={run} />}
@@ -216,16 +217,16 @@ const MessageRow = memo(function MessageRow({ m, convId, results, onImage, onIns
     const others = atts.filter((a) => !(a.kind === "image" && a.fileKey));
     return (
       <div className="msg-user">
-        {m.origin === "scheduled" && <div className="msg-label"><AlarmClock size={12} />定时任务</div>}
+        {m.origin === "scheduled" && <div className="msg-label"><AlarmClock size={12} />{t("定时任务")}</div>}
         {effortLabel(m.effort) && <div className="msg-label">{effortLabel(m.effort)}</div>}
         {images.length > 0 && <div className="thumbs">{images.map((a) => <AuthImage key={a.id} k={a.fileKey!} className="thumb" alt={a.filename} onClick={onImage} />)}</div>}
         {others.length > 0 && <div className="files" style={{ justifyContent: "flex-end" }}>{others.map((a) => <AttachmentCard key={a.id} a={a} />)}</div>}
         {m.text && <div className="bubble">{m.text}</div>}
-        {m.context?.selection && <div className="msg-label" title={m.context.selection}>针对选中的「{selectionLabel(m.context.selection, 24)}」</div>}
+        {m.context?.selection && <div className="msg-label" title={m.context.selection}>{t("针对选中的「{text}」", { text: selectionLabel(m.context.selection, 24) })}</div>}
       </div>
     );
   }
-  if (m.role === "tool") return <ToolLine name={m.toolName ?? "工具"} args="" result={m} />;
+  if (m.role === "tool") return <ToolLine name={m.toolName ?? t("工具")} args="" result={m} />;
   // assistant（里面的代码块、文件可以单独存到笔记）
   return (
     <ClipContext.Provider value={convId ?? null}>
@@ -254,11 +255,11 @@ function MessageTools({ convId, m, onInsert }: { convId: string; m: ChatMessage;
   };
   return (
     <div className="msg-tools">
-      <button className="icon-btn" title="复制 Markdown" aria-label="复制" onClick={() => { void navigator.clipboard.writeText(m.text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }); }}>
+      <button className="icon-btn" title={t("复制 Markdown")} aria-label={t("复制")} onClick={() => { void navigator.clipboard.writeText(m.text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }); }}>
         {copied ? <Check size={14} /> : <Copy size={14} />}
       </button>
-      {onInsert && <button className="icon-btn" title="写到笔记（选中处或光标处，先显示改动）" aria-label="写到笔记" onClick={() => void insert()}><TextCursorInput size={14} /></button>}
-      <button className="icon-btn" title="存为笔记" aria-label="存为笔记" onClick={() => setSaving(true)}><NotebookPen size={14} /></button>
+      {onInsert && <button className="icon-btn" title={t("写到笔记（选中处或光标处，先显示改动）")} aria-label={t("写到笔记")} onClick={() => void insert()}><TextCursorInput size={14} /></button>}
+      <button className="icon-btn" title={t("存为笔记")} aria-label={t("存为笔记")} onClick={() => setSaving(true)}><NotebookPen size={14} /></button>
       {saving && <SaveToNote convId={convId} messageIds={[m.id]} defaultTitle={title} onClose={() => setSaving(false)} />}
     </div>
   );
@@ -267,7 +268,7 @@ function MessageTools({ convId, m, onInsert }: { convId: string; m: ChatMessage;
 function Reasoning({ text, streaming }: { text: string; streaming: boolean }) {
   return (
     <details className="reasoning" open={streaming || undefined}>
-      <summary><ChevronRight size={14} className="chev" />{streaming ? "正在思考…" : "思考过程"}</summary>
+      <summary><ChevronRight size={14} className="chev" />{streaming ? t("正在思考…") : t("思考过程")}</summary>
       <div className="reasoning-body">{text}</div>
     </details>
   );
@@ -283,10 +284,10 @@ function ToolLine({ name, args, result }: { name: string; args: string; result?:
         {result ? <Icon size={14} strokeWidth={1.75} /> : <Loader2 size={14} className="spin" />}
         <span>{toolTitle(name)}</span>
         {subject && <span className="subject">{subject}</span>}
-        {result?.isError && <span className="err">出错</span>}
+        {result?.isError && <span className="err">{t("出错")}</span>}
         {result && (open ? <ChevronDown size={13} /> : <ChevronRight size={13} />)}
       </button>
-      {open && result && <div className={`tool-result ${result.isError ? "error" : ""}`}>{result.text ? <Linkified text={result.text} /> : "（没有输出）"}</div>}
+      {open && result && <div className={`tool-result ${result.isError ? "error" : ""}`}>{result.text ? <Linkified text={result.text} /> : t("（没有输出）")}</div>}
       {result?.files && result.files.length > 0 && <div className="files" style={{ marginTop: 6 }}>{result.files.map((f) => <FileCard key={f.id} f={f} />)}</div>}
     </div>
   );
@@ -329,7 +330,7 @@ function FileCard({ f }: { f: OutputFile }) {
   const [clipping, setClipping] = useState(false);
   const clipKind = /\.(html?|svg)$/i.test(f.filename) ? (/\.svg$/i.test(f.filename) ? "svg" : "html") : "file";
   const clipButton = convId && f.remoteKey ? (
-    <button className="btn ghost sm file-clip" onClick={() => setClipping(true)} title="存到笔记"><NotebookPen size={14} />存到笔记</button>
+    <button className="btn ghost sm file-clip" onClick={() => setClipping(true)} title={t("存到笔记")}><NotebookPen size={14} />{t("存到笔记")}</button>
   ) : null;
   const clipModal = clipping && convId ? (
     <SaveToNote convId={convId} defaultTitle={f.filename.replace(/\.[^.]+$/, "")} onClose={() => setClipping(false)}
@@ -343,10 +344,10 @@ function FileCard({ f }: { f: OutputFile }) {
     try { saveBlob(await API.blob(f.remoteKey), f.filename); } catch (e) { alert(errorText(e)); } finally { setBusy(false); }
   };
   const card = (
-    <button className="file-card" onClick={download} disabled={!f.remoteKey} title={f.remoteKey ? "下载" : "这个文件只在手机上"}>
+    <button className="file-card" onClick={download} disabled={!f.remoteKey} title={f.remoteKey ? t("下载") : t("这个文件只在手机上")}>
       <FileText size={18} strokeWidth={1.6} />
       <span className="name">{f.filename}</span>
-      <span className="size">{f.remoteKey ? formatSize(f.size) : "仅手机"}</span>
+      <span className="size">{f.remoteKey ? formatSize(f.size) : t("仅手机")}</span>
       {f.remoteKey && (busy ? <Loader2 size={14} className="spin" /> : <Download size={14} />)}
     </button>
   );
@@ -392,7 +393,7 @@ function RunFooter({ convId, run }: { convId: string; run: RunRecord }) {
       {pending.map((p) => p.kind === "approval"
         ? <ApprovalCard key={p.callId} convId={convId} p={p} />
         : <ClientCallCard key={p.callId} convId={convId} p={p} />)}
-      {pending.length === 0 && <div className="working"><i />{run.status || "思考中…"}</div>}
+      {pending.length === 0 && <div className="working"><i />{run.status || t("思考中…")}</div>}
     </>
   );
 }
@@ -408,12 +409,12 @@ function ApprovalCard({ convId, p }: { convId: string; p: PendingCall }) {
   };
   return (
     <div className="call-card">
-      <h4><ShieldCheck size={17} strokeWidth={1.75} />允许{toolTitle(p.name)}？</h4>
-      <div className="hint">助理想执行下面的操作，需要你确认。</div>
+      <h4><ShieldCheck size={17} strokeWidth={1.75} />{t("允许{tool}？", { tool: toolTitle(p.name) })}</h4>
+      <div className="hint">{t("助理想执行下面的操作，需要你确认。")}</div>
       {p.detail && <div className="detail">{p.detail}</div>}
       <div className="actions">
-        <button className="btn" disabled={busy} onClick={() => answer(false)}>拒绝</button>
-        <button className="btn primary" disabled={busy} onClick={() => answer(true)}>允许</button>
+        <button className="btn" disabled={busy} onClick={() => answer(false)}>{t("拒绝")}</button>
+        <button className="btn primary" disabled={busy} onClick={() => answer(true)}>{t("允许")}</button>
       </div>
     </div>
   );
@@ -421,8 +422,9 @@ function ApprovalCard({ convId, p }: { convId: string; p: PendingCall }) {
 
 /// 服务器把设备工具交给了哪台设备（deviceName）；旧数据没有时按手机说
 function callHint(p: PendingCall, canRun: boolean): string {
-  const where = p.deviceName ? `「${p.deviceName}」` : "手机";
-  return canRun ? `这一步原本由${where}执行，也可以在这台设备上完成。` : `这一步需要在${where}上完成：打开那台设备上的 Ardelva 就会继续。`;
+  const device = p.deviceName;
+  if (canRun) return device ? t("这一步原本由「{device}」执行，也可以在这台设备上完成。", { device }) : t("这一步原本由手机执行，也可以在这台设备上完成。");
+  return device ? t("这一步需要在「{device}」上完成：打开那台设备上的 Ardelva 就会继续。", { device }) : t("这一步需要在手机上完成：打开那台设备上的 Ardelva 就会继续。");
 }
 
 function ClientCallCard({ convId, p }: { convId: string; p: PendingCall }) {
@@ -440,7 +442,7 @@ function ClientCallCard({ convId, p }: { convId: string; p: PendingCall }) {
   };
   const skip = async () => {
     setBusy(true);
-    try { await finish("用户在网页上，没有执行这项需要手机完成的操作。请换一种方式完成，或者告诉用户稍后在手机上处理。", true); } finally { setBusy(false); }
+    try { await finish(t("用户在网页上，没有执行这项需要手机完成的操作。请换一种方式完成，或者告诉用户稍后在手机上处理。"), true); } finally { setBusy(false); }
   };
   return (
     <div className="call-card">
@@ -449,8 +451,8 @@ function ClientCallCard({ convId, p }: { convId: string; p: PendingCall }) {
       <div className="detail">{p.detail || p.arguments}</div>
       {error && <div className="error-text" style={{ marginBottom: 10 }}>{error}</div>}
       <div className="actions">
-        <button className="btn" disabled={busy} onClick={skip}>跳过</button>
-        {canRun && <button className="btn primary" disabled={busy} onClick={runHere}>在此设备执行</button>}
+        <button className="btn" disabled={busy} onClick={skip}>{t("跳过")}</button>
+        {canRun && <button className="btn primary" disabled={busy} onClick={runHere}>{t("在此设备执行")}</button>}
       </div>
     </div>
   );
@@ -547,7 +549,7 @@ export function Composer({ running, onSend, onStop, placeholder, top, bottom, au
                 {d.previewURL ? <img src={d.previewURL} alt="" /> : <FileText size={15} />}
                 <span className="n">{d.file.name}</span>
                 {d.status === "processing" && <Loader2 size={13} className="spin" />}
-                <button className="icon-btn" style={{ width: 20, height: 20 }} onClick={() => setDrafts((x) => x.filter((y) => y.id !== d.id))} aria-label="移除"><X size={12} /></button>
+                <button className="icon-btn" style={{ width: 20, height: 20 }} onClick={() => setDrafts((x) => x.filter((y) => y.id !== d.id))} aria-label={t("移除")}><X size={12} /></button>
               </span>
             ))}
           </div>
@@ -556,7 +558,7 @@ export function Composer({ running, onSend, onStop, placeholder, top, bottom, au
           ref={ta}
           rows={1}
           value={text}
-          placeholder={running ? "补充说明，助理会在下一步看到…" : placeholder ?? "给 Ardelva 发消息"}
+          placeholder={running ? t("补充说明，助理会在下一步看到…") : placeholder ?? t("给 Ardelva 发消息")}
           onChange={(e) => setText(e.target.value)}
           onCompositionStart={() => (composing.current = true)}
           onCompositionEnd={() => (composing.current = false)}
@@ -572,18 +574,18 @@ export function Composer({ running, onSend, onStop, placeholder, top, bottom, au
           }}
         />
         <div className="composer-bar">
-          <button className="circle plain" onClick={() => file.current?.click()} aria-label="添加附件" title="添加图片或文件"><Plus size={19} /></button>
+          <button className="circle plain" onClick={() => file.current?.click()} aria-label={t("添加附件")} title={t("添加图片或文件")}><Plus size={19} /></button>
           <input ref={file} type="file" multiple hidden onChange={(e) => { add([...(e.target.files ?? [])]); e.target.value = ""; }} />
           {effortOK && <EffortPicker value={effort} onChange={setEffort} />}
           {bottom}
           <div className="spacer" />
           <MicButton onText={insertText} onError={setNotice} onState={setVoice} />
           {showStop
-            ? <button className="circle primary" onClick={onStop} aria-label="停止" title="停止"><Square size={13} fill="currentColor" /></button>
-            : <button className="circle primary" onClick={submit} disabled={!canSend} aria-label="发送" title="发送（Enter）"><ArrowUp size={18} /></button>}
+            ? <button className="circle primary" onClick={onStop} aria-label={t("停止")} title={t("停止")}><Square size={13} fill="currentColor" /></button>
+            : <button className="circle primary" onClick={submit} disabled={!canSend} aria-label={t("发送")} title={t("发送（Enter）")}><ArrowUp size={18} /></button>}
         </div>
       </div>
-      <div className={`composer-foot ${notice && voice === null ? "warn" : ""}`}>{voiceStatus(voice) ?? notice ?? (drag ? "松开即可添加" : "")}</div>
+      <div className={`composer-foot ${notice && voice === null ? "warn" : ""}`}>{voiceStatus(voice) ?? notice ?? (drag ? t("松开即可添加") : "")}</div>
     </div>
   );
 }

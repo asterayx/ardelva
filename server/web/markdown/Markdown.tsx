@@ -10,6 +10,7 @@ import { clipCode, clipLabel, defaultClipName } from "../lib/clip";
 import { SaveToNote } from "../ui/notes/SaveToNote";
 import { preprocessMath } from "./math";
 import { highlight, cachedHighlight } from "./highlight";
+import { t } from "../lib/i18n";
 
 /// Markdown 渲染：GFM（表格、任务列表、删除线、自动链接）+ 公式（KaTeX）+ 代码高亮（Shiki，按需加载）。
 /// 不渲染原始 HTML（react-markdown 默认行为），链接只允许 http(s)/mailto 等安全协议。
@@ -84,25 +85,25 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
         {page
           ? <span className="md-code-tabs">
               <button type="button" className={view === "code" ? "on" : ""} onClick={() => setView("code")}>{lang ? displayLang(lang) : svg ? "SVG" : "HTML"}</button>
-              <button type="button" className={view === "preview" ? "on" : ""} onClick={() => setView("preview")}>预览</button>
+              <button type="button" className={view === "preview" ? "on" : ""} onClick={() => setView("preview")}>{t("预览")}</button>
             </span>
-          : <span>{lang ? displayLang(lang) : "代码"}</span>}
+          : <span>{lang ? displayLang(lang) : t("代码")}</span>}
         <span>
-          {page && <button type="button" className="md-code-copy" onClick={() => setFull(true)} aria-label="全屏预览"><Maximize2 size={13} /> 全屏</button>}
-          {convId && <button type="button" className="md-code-copy" onClick={() => setClipping(true)} aria-label="存到笔记"><NotebookPen size={13} /> 存到笔记</button>}
-          <button type="button" className="md-code-copy" onClick={copy} aria-label="复制代码">
-            {copied ? <><Check size={13} /> 已复制</> : <><Copy size={13} /> 复制</>}
+          {page && <button type="button" className="md-code-copy" onClick={() => setFull(true)} aria-label={t("全屏预览")}><Maximize2 size={13} /> {t("全屏")}</button>}
+          {convId && <button type="button" className="md-code-copy" onClick={() => setClipping(true)} aria-label={t("存到笔记")}><NotebookPen size={13} /> {t("存到笔记")}</button>}
+          <button type="button" className="md-code-copy" onClick={copy} aria-label={t("复制代码")}>
+            {copied ? <><Check size={13} /> {t("已复制")}</> : <><Copy size={13} /> {t("复制")}</>}
           </button>
         </span>
       </div>
       {page && view === "preview"
-        ? svg ? <SvgImage svg={code} title="SVG 预览" /> : <HtmlFrame html={code} title="网页预览" />
+        ? svg ? <SvgImage svg={code} title={t("SVG 预览")} /> : <HtmlFrame html={code} title={t("网页预览")} />
         : html
           ? <div className="md-code-body" dangerouslySetInnerHTML={{ __html: html }} />
           : <pre className="md-code-body"><code>{code}</code></pre>}
       {clipping && convId && <SaveToNote convId={convId} defaultTitle={defaultClipName(code, kind)} onClose={() => setClipping(false)}
         clip={{ note: clipLabel(kind), build: (name) => clipCode(code, lang, kind, name) }} />}
-      {full && <HtmlViewer html={svg ? svgPage(code) : code} title={svg ? "SVG 预览" : "网页预览"} onClose={() => setFull(false)} />}
+      {full && <HtmlViewer html={svg ? svgPage(code) : code} title={svg ? t("SVG 预览") : t("网页预览")} onClose={() => setFull(false)} />}
     </div>
   );
 }
@@ -115,5 +116,6 @@ function displayLang(l: string): ReactNode {
     java: "Java", kotlin: "Kotlin", c: "C", cpp: "C++", "c++": "C++", csharp: "C#", cs: "C#", md: "Markdown",
     markdown: "Markdown", text: "文本", plaintext: "文本", diff: "Diff", toml: "TOML", xml: "XML", ruby: "Ruby", php: "PHP",
   };
-  return map[l.toLowerCase()] ?? l;
+  const name = map[l.toLowerCase()];
+  return name ? t(name) : l;
 }

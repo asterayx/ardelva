@@ -1,5 +1,6 @@
 // 「写到这里」：点 ✨（或 ⌘J）时记下选中的文字或光标位置，助理的回答回来后写回这个位置。
 // 中间笔记可能被改过（自己继续写、同步进来别处的修改），写回前按原文和前后文重新找位置。
+import { t } from "./i18n";
 import type { EditorView } from "@codemirror/view";
 
 export interface NoteAnchor {
@@ -81,7 +82,7 @@ export function unwrapAnswer(text: string): string {
 
 /// 侧栏里显示「写到哪里」
 export const anchorLabel = (a: NoteAnchor) => {
-  if (!a.text) return `第 ${a.line} 行光标处`;
-  const t = a.text.replace(/\s+/g, " ").trim();
-  return `选中的「${t.length > 16 ? t.slice(0, 16) + "…" : t}」`;
+  if (!a.text) return t("第 {line} 行光标处", { line: a.line });
+  const s = a.text.replace(/\s+/g, " ").trim();
+  return t("选中的「{text}」", { text: s.length > 16 ? s.slice(0, 16) + "…" : s });
 };

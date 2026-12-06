@@ -1,5 +1,6 @@
 // 日历接口（/api/calendar/*）：服务器同步的 iCloud、飞书、Google 等日历
 import { api } from "./api";
+import { lang, locale, t } from "./i18n";
 
 export interface CalAccount {
   id: string;
@@ -110,8 +111,23 @@ export const ymd = (t: number) => { const d = new Date(t); return `${d.getFullYe
 export const hm = (t: number) => { const d = new Date(t); return `${p2(d.getHours())}:${p2(d.getMinutes())}`; };
 export const fromYmd = (s: string) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d).getTime(); };
 export const at = (date: string, time: string) => { const [h, m] = time.split(":").map(Number); const d = new Date(fromYmd(date)); d.setHours(h, m, 0, 0); return d.getTime(); };
-export const WEEKDAY = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
-export const statusName = (s: string | null) => (s === "ACCEPTED" ? "已接受" : s === "DECLINED" ? "已拒绝" : s === "TENTATIVE" ? "待定" : "未回复");
+/// 周几（按界面语言：周日…周六 / Sun…Sat），下标是 Date.getDay()
+const wdFmt = new Intl.DateTimeFormat(locale, { weekday: "short" });
+export const WEEKDAY = Array.from({ length: 7 }, (_, i) => wdFmt.format(new Date(2026, 0, 4 + i)));
+export const statusName = (s: string | null) => (s === "ACCEPTED" ? t("已接受") : s === "DECLINED" ? t("已拒绝") : s === "TENTATIVE" ? t("待定") : t("未回复"));
+
+// MARK: 显示用的日期、时间（按界面语言；hm / ymd 是数据格式，不要用来显示）
+
+/// 12月10日周四 / Thu, Dec 10
+export const fmtDay = (ts: number) => new Date(ts).toLocaleDateString(locale, { month: "short", day: "numeric", weekday: "short" });
+/// 2026年12月 / December 2026
+export const fmtMonth = (ts: number) => new Date(ts).toLocaleDateString(locale, { year: "numeric", month: "long" });
+/// 12月 / Dec
+export const fmtMonthShort = (ts: number) => new Date(ts).toLocaleDateString(locale, { month: "short" });
+/// 09:00 / 9:00 AM
+export const fmtTime = (ts: number) => (lang === "zh" ? hm(ts) : new Date(ts).toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" }));
+/// 时间轴上的整点：9:00 / 9 AM
+export const fmtHour = (h: number) => (lang === "zh" ? `${h}:00` : new Date(2026, 0, 1, h).toLocaleTimeString(locale, { hour: "numeric" }));
 
 /// 同一天里重叠的事件分列：返回每个事件的列号和这一组的列数
 export function layoutDay<T extends { start: number; end: number }>(list: T[]): { item: T; col: number; cols: number }[] {

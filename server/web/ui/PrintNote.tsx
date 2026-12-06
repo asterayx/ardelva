@@ -9,6 +9,7 @@ import { NotesAPI, type NoteMeta } from "../lib/notes";
 import { printableMarkdown, withTitle } from "../../src/notes/print";
 import { preprocessMath } from "../markdown/math";
 import { highlight } from "../markdown/highlight";
+import { locale, t as tr } from "../lib/i18n";
 
 // 导出 PDF：把一篇笔记排成 A4 页面（paged.js 分页，页眉是标题和日期，页脚是页码），再用浏览器的「打印 → 存储为 PDF」。
 // 浏览器自己的页眉页脚（网址、日期）要在打印窗口里关掉（Chrome：「更多设置 → 页眉和页脚」；Safari 默认没有）。
@@ -96,7 +97,7 @@ function pageCSS(title: string, path: string, date: string) {
 /// 网页里打开时：读笔记和全部笔记的列表，整理成通用 Markdown
 async function loadNote(id: string): Promise<{ md: string; title: string; path: string; updated: number }> {
   const { note, content } = await NotesAPI.read(id);
-  if (content == null) throw new Error("这不是一篇笔记");
+  if (content == null) throw new Error(tr("这不是一篇笔记"));
   const all = (await api<{ changes: NoteMeta[] }>("GET", "/notes?since=0")).changes.filter((n) => !n.deleted);
   const byPath = new Map(all.map((n) => [n.path, n]));
   const md = await printableMarkdown(content, note.path, {
@@ -182,7 +183,7 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
         meta.className = "doc-meta";
         const d = new Date(state.updated);
         const folder = state.path.includes("/") ? state.path.slice(0, state.path.lastIndexOf("/")) : "";
-        meta.textContent = [folder, `最后修改 ${d.getFullYear()} 年 ${d.getMonth() + 1} 月 ${d.getDate()} 日`].filter(Boolean).join(" · ");
+        meta.textContent = [folder, tr("最后修改 {date}", { date: d.toLocaleDateString(locale, { year: "numeric", month: "long", day: "numeric" }) })].filter(Boolean).join(" · ");
         h1.after(meta);
       }
       const frag = document.createDocumentFragment();
@@ -191,21 +192,21 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
       if (!live) return;
       setPaged(true);
       markState("done");
-    })().catch((e) => { if (!live) return; setError(`排版失败：${e instanceof Error ? e.message : String(e)}`); markState(`error: ${e}`); });
+    })().catch((e) => { if (!live) return; setError(tr("排版失败：{error}", { error: e instanceof Error ? e.message : String(e) })); markState(`error: ${e}`); });
     return () => { live = false; };
   }, [state, paged]);
 
   return (
     <div className="print-shell">
       <div className="print-bar">
-        <button className="btn ghost sm" onClick={() => (history.length > 1 ? history.back() : location.assign(`/notes/${id}`))}><ArrowLeft size={15} />返回</button>
-        <div className="print-bar-title">{state?.title ?? "导出 PDF"}</div>
-        <button className="btn primary sm" disabled={!paged} onClick={() => window.print()}><FileDown size={15} />存为 PDF</button>
+        <button className="btn ghost sm" onClick={() => (history.length > 1 ? history.back() : location.assign(`/notes/${id}`))}><ArrowLeft size={15} />{tr("返回")}</button>
+        <div className="print-bar-title">{state?.title ?? tr("导出 PDF")}</div>
+        <button className="btn primary sm" disabled={!paged} onClick={() => window.print()}><FileDown size={15} />{tr("存为 PDF")}</button>
       </div>
       <div className="print-hint">
         {error ? <span className="error-text">{error}</span>
-          : paged ? <>点「存为 PDF」，在打印窗口里选「存储为 PDF」（手机上在打印预览里点分享 → 存储到「文件」）。电脑上的 Chrome 请在「更多设置」里关掉「页眉和页脚」，以免多出网址。</>
-          : "正在排版…"}
+          : paged ? tr("点「存为 PDF」，在打印窗口里选「存储为 PDF」（手机上在打印预览里点分享 → 存储到「文件」）。电脑上的 Chrome 请在「更多设置」里关掉「页眉和页脚」，以免多出网址。")
+          : tr("正在排版…")}
       </div>
       {/* 先按普通网页排好（看不见），再交给 paged.js 分页 */}
       {state && !paged && (

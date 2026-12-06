@@ -6,8 +6,12 @@ import { filterCalEvents, parseCalQuery } from "../../../src/notes/calquery";
 import { CalAPI, WEEKDAY, addDays, fromYmd, hm, statusName, ymd, type CalCalendar, type CalEvent } from "../../lib/calendar";
 import { useStore } from "../../lib/store";
 import { errorText } from "../common";
+import { lang, locale, t as tr, tx } from "../../lib/i18n";
 
-const dayLabel = (d: string) => { const t = new Date(fromYmd(d)); return `${t.getMonth() + 1}月${t.getDate()}日 ${WEEKDAY[t.getDay()]}`; };
+const dayLabel = (d: string) => {
+  const t = new Date(fromYmd(d));
+  return lang === "zh" ? `${t.getMonth() + 1}月${t.getDate()}日 ${WEEKDAY[t.getDay()]}` : t.toLocaleDateString(locale, { weekday: "short", month: "short", day: "numeric" });
+};
 
 export function CalendarQueryView({ query }: { query: string }) {
   const version = useStore((s) => s.calendarVersion);
@@ -46,34 +50,34 @@ export function CalendarQueryView({ query }: { query: string }) {
   return (
     <div className="todo-query cal-query">
       <div className="todo-query-head">
-        <CalendarDays size={13} />日程<small>{title}</small>
+        <CalendarDays size={13} />{tr("日程")}<small>{title}</small>
         <span className="spacer" />
-        <a href={`/plan/calendar?date=${q.from}`} onClick={(e) => { e.preventDefault(); open(q.from); }}>打开日历</a>
+        <a href={`/plan/calendar?date=${q.from}`} onClick={(e) => { e.preventDefault(); open(q.from); }}>{tr("打开日历")}</a>
       </div>
       {error ? <div className="todo-err">{error}</div>
-        : !data ? <div className="muted">正在载入…</div>
-        : data.calendars.length === 0 ? <div className="muted">还没有连接日历，<a href="/settings#calendar" onClick={(e) => { e.preventDefault(); navigate("/settings#calendar"); }}>到设置里连接</a>。</div>
-        : days.length === 0 ? <div className="muted">没有日程</div>
+        : !data ? <div className="muted">{tr("正在载入…")}</div>
+        : data.calendars.length === 0 ? <div className="muted">{tx("还没有连接日历，{link}。", { link: <a href="/settings#calendar" onClick={(e) => { e.preventDefault(); navigate("/settings#calendar"); }}>{tr("到设置里连接")}</a> })}</div>
+        : days.length === 0 ? <div className="muted">{tr("没有日程")}</div>
         : days.map((g) => (
           <div key={g.date}>
-            {!single && <div className="cal-q-day">{dayLabel(g.date)}{g.date === today ? " · 今天" : ""}</div>}
+            {!single && <div className="cal-q-day">{dayLabel(g.date)}{g.date === today ? ` · ${tr("今天")}` : ""}</div>}
             {g.items.map((e) => {
               const c = cal.get(e.calendarId);
               const declined = e.selfStatus === "DECLINED";
               const s = fromYmd(g.date), end = addDays(s, 1);
-              const when = e.allDay ? "全天" : `${e.start < s ? "…" : hm(e.start)}–${e.end > end ? "…" : hm(e.end)}`;
+              const when = e.allDay ? tr("全天") : `${e.start < s ? "…" : hm(e.start)}–${e.end > end ? "…" : hm(e.end)}`;
               return (
                 <button key={`${g.date}:${e.id}`} className={`cal-q-row ${declined ? "declined" : ""}`} onClick={() => open(g.date)} title={e.calendar}>
                   <span className="when">{when}</span>
                   <i style={{ background: c?.color || "var(--accent)" }} />
-                  <span className="what">{e.title || "（无标题）"}{e.location && <small> · {e.location}</small>}</span>
-                  {e.selfStatus && <span className={`tag ${e.selfStatus === "NEEDS-ACTION" ? "warn" : ""}`}>{statusName(e.selfStatus)}</span>}
+                  <span className="what">{e.title || tr("（无标题）")}{e.location && <small> · {e.location}</small>}</span>
+                  {e.selfStatus && <span className={`tag ${e.selfStatus === "NEEDS-ACTION" ? "warn" : ""}`}>{tr(statusName(e.selfStatus))}</span>}
                 </button>
               );
             })}
           </div>
         ))}
-      {q.errors.length > 0 && <div className="todo-err">看不懂的条件（已忽略）：{q.errors.join("；")}</div>}
+      {q.errors.length > 0 && <div className="todo-err">{tr("看不懂的条件（已忽略）：{list}", { list: q.errors.join(tr("；")) })}</div>}
     </div>
   );
 }

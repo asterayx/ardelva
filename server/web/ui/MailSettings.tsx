@@ -9,22 +9,23 @@ import { useStore } from "../lib/store";
 import { Toggle, errorText, formatTime, useConfirm } from "./common";
 import { GoogleConnect } from "./CalendarSettings";
 import { takeGoogleResult } from "../lib/google";
+import { t, tx } from "../lib/i18n";
 
 const HINTS: Record<string, { pass: string; hint: ReactNode }> = {
   gmail: {
-    pass: "应用专用密码",
-    hint: <>先在 Google 账号里开启两步验证，再到 <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noreferrer">应用专用密码</a> 生成一个 16 位密码填在这里（不是 Google 账号密码）。Gmail 默认开着 IMAP。</>,
+    pass: t("应用专用密码"),
+    hint: tx("先在 Google 账号里开启两步验证，再到 {link} 生成一个 16 位密码填在这里（不是 Google 账号密码）。Gmail 默认开着 IMAP。", { link: <a href="https://myaccount.google.com/apppasswords" target="_blank" rel="noreferrer">{t("应用专用密码")}</a> }),
   },
-  qq: { pass: "授权码", hint: <>QQ 邮箱网页版：设置 → 账户 → 开启「IMAP/SMTP 服务」，按提示生成授权码。</> },
-  "163": { pass: "授权码", hint: <>163 邮箱网页版：设置 → POP3/SMTP/IMAP → 开启 IMAP，按提示生成授权码。</> },
-  "126": { pass: "授权码", hint: <>126 邮箱网页版：设置 → POP3/SMTP/IMAP → 开启 IMAP，按提示生成授权码。</> },
-  exmail: { pass: "密码或客户端专用密码", hint: <>腾讯企业邮：设置 → 客户端设置 里开启 IMAP；开了微信安全登录的要生成客户端专用密码。</> },
-  aliyun: { pass: "密码或三方客户端安全密码", hint: <>阿里企业邮：需要管理员开启 IMAP；开了二次验证的要用「三方客户端安全密码」。</> },
-  feishu: { pass: "IMAP 专用密码", hint: <>飞书邮箱：设置 → 第三方客户端 里开启 IMAP 并生成专用密码。</> },
-  other: { pass: "密码", hint: <>填邮箱的 IMAP 服务器地址和 SSL 端口（一般是 993）。Outlook / Microsoft 365 已经不支持密码登录 IMAP，暂时连不了。</> },
+  qq: { pass: t("授权码"), hint: t("QQ 邮箱网页版：设置 → 账户 → 开启「IMAP/SMTP 服务」，按提示生成授权码。") },
+  "163": { pass: t("授权码"), hint: t("163 邮箱网页版：设置 → POP3/SMTP/IMAP → 开启 IMAP，按提示生成授权码。") },
+  "126": { pass: t("授权码"), hint: t("126 邮箱网页版：设置 → POP3/SMTP/IMAP → 开启 IMAP，按提示生成授权码。") },
+  exmail: { pass: t("密码或客户端专用密码"), hint: t("腾讯企业邮：设置 → 客户端设置 里开启 IMAP；开了微信安全登录的要生成客户端专用密码。") },
+  aliyun: { pass: t("密码或三方客户端安全密码"), hint: t("阿里企业邮：需要管理员开启 IMAP；开了二次验证的要用「三方客户端安全密码」。") },
+  feishu: { pass: t("IMAP 专用密码"), hint: t("飞书邮箱：设置 → 第三方客户端 里开启 IMAP 并生成专用密码。") },
+  other: { pass: t("密码"), hint: t("填邮箱的 IMAP 服务器地址和 SSL 端口（一般是 993）。Outlook / Microsoft 365 已经不支持密码登录 IMAP，暂时连不了。") },
 };
 
-const VERDICT: Record<string, string> = { todo: "建了待办", followup: "补进原来的待办", ignored: "不用跟踪", limit: "超过每天上限，没分析", failed: "分析失败" };
+const VERDICT: Record<string, string> = { todo: t("建了待办"), followup: t("补进原来的待办"), ignored: t("不用跟踪"), limit: t("超过每天上限，没分析"), failed: t("分析失败") };
 
 /// 按路径打开笔记（笔记清单还没载入时先载入）
 async function openNotePath(path: string) {
@@ -50,7 +51,7 @@ export function MailSection() {
   const jump = useRef(false);
   useEffect(() => {
     const g = takeGoogleResult("mail");
-    if (g) { if (g.ok) setNotice(g.message.includes("Gmail") ? `${g.message}。正在检查最近 3 天的邮件…` : g.message); else setError(g.message); }
+    if (g) { if (g.ok) setNotice(g.message.includes("Gmail") ? t("{message}。正在检查最近 3 天的邮件…", { message: g.message }) : g.message); else setError(g.message); }
     if (g || location.hash === "#mail") jump.current = true;
   }, []);
   useEffect(() => {
@@ -62,90 +63,89 @@ export function MailSection() {
     setChecking(true); setError(null); setNotice(null);
     try {
       const r = await MailAPI.check();
-      setNotice(r.processed ? `检查了 ${r.processed} 封新邮件，${r.todos ? `新建 ${r.todos} 条待办` : "没有需要跟踪的"}` : "没有新邮件");
+      setNotice(r.processed ? (r.todos ? t("检查了 {n} 封新邮件，新建 {todos} 条待办", { n: r.processed, todos: r.todos }) : t("检查了 {n} 封新邮件，没有需要跟踪的", { n: r.processed })) : t("没有新邮件"));
       load();
     } catch (e) { setError(errorText(e)); } finally { setChecking(false); }
   };
 
   const today = s?.today ?? {};
   const todayText = s && Object.keys(today).length
-    ? `今天：${Object.values(today).reduce((a, b) => a + b, 0)} 封新邮件，${(today.todo ?? 0) + (today.followup ?? 0)} 封变成待办，${today.skipped ?? 0} 封群发 / 通知直接跳过`
+    ? t("今天：{total} 封新邮件，{todos} 封变成待办，{skipped} 封群发 / 通知直接跳过", { total: Object.values(today).reduce((a, b) => a + b, 0), todos: (today.todo ?? 0) + (today.followup ?? 0), skipped: today.skipped ?? 0 })
     : null;
 
   return (
     <div className="section" id="mail" ref={ref}>
-      <div className="section-head"><h2>邮件</h2></div>
+      <div className="section-head"><h2>{t("邮件")}</h2></div>
       <p className="page-sub" style={{ marginTop: 0 }}>
-        每 10 分钟检查一次收件箱（只读，不会改动邮件）。报价要求、项目需求、该回复的外部邮件、账单、安全事件等会变成「{s?.prefs.folder ?? "邮件"}/邮件待办」里的待办，
-        每条附摘要、建议回复和原邮件链接。判断用的是你在下面「模型服务商」里设置的模型。
+        {t("每 10 分钟检查一次收件箱（只读，不会改动邮件）。报价要求、项目需求、该回复的外部邮件、账单、安全事件等会变成「{folder}/邮件待办」里的待办，每条附摘要、建议回复和原邮件链接。判断用的是你在下面「模型服务商」里设置的模型。", { folder: s?.prefs.folder ?? "邮件" })}
       </p>
       <div className="list cal-settings-box">
         {error && <p className="error-text">{error}</p>}
         {notice && <p className="cal-notice" onClick={() => setNotice(null)}>{notice}</p>}
-        {!s ? <p className="cal-hint">正在加载…</p> : adding === "gmail" && s.google ? (
+        {!s ? <p className="cal-hint">{t("正在加载…")}</p> : adding === "gmail" && s.google ? (
           <GoogleConnect
-            title="连接 Gmail"
-            body="跳到 Google 登录并授权「查看您的电子邮件」（只读，不能发信、删信）。Google Workspace 的账号也可以，不用开两步验证、不用应用专用密码。"
-            also="同时连接这个账号的 Google 日历"
+            title={t("连接 Gmail")}
+            body={t("跳到 Google 登录并授权「查看您的电子邮件」（只读，不能发信、删信）。Google Workspace 的账号也可以，不用开两步验证、不用应用专用密码。")}
+            also={t("同时连接这个账号的 Google 日历")}
             onCancel={() => setAdding(null)}
             start={(also) => MailAPI.googleStart(also)}
-            alt={<>或者 <a href="#" onClick={(e) => { e.preventDefault(); setAdding("gmail-password"); }}>用应用专用密码连接（IMAP）</a></>} />
+            alt={tx("或者 {link}", { link: <a href="#" onClick={(e) => { e.preventDefault(); setAdding("gmail-password"); }}>{t("用应用专用密码连接（IMAP）")}</a> })} />
         ) : adding ? (
           <AddMailAccount preset={adding === "gmail-password" ? "gmail" : adding} presets={s.presets} onCancel={() => setAdding(null)}
-            onAdded={() => { setAdding(null); setNotice("已连接，正在检查最近 3 天的邮件…"); load(); }} />
+            onAdded={() => { setAdding(null); setNotice(t("已连接，正在检查最近 3 天的邮件…")); load(); }} />
         ) : (
           <div className="cal-settings">
-            <h4>账户</h4>
-            {s.accounts.length === 0 && <p className="cal-hint">还没有连接邮箱。</p>}
+            <h4>{t("账户")}</h4>
+            {s.accounts.length === 0 && <p className="cal-hint">{t("还没有连接邮箱。")}</p>}
             {s.accounts.map((a) => (
               <MailAccountRow key={a.id} a={a} onRemove={async () => {
-                if (await confirm.ask(`断开「${a.name}」？`, { body: "不再检查这个邮箱。已经生成的待办和笔记保留。", confirm: "断开", danger: true })) void act(() => MailAPI.remove(a.id));
+                if (await confirm.ask(t("断开「{name}」？", { name: a.name }), { body: t("不再检查这个邮箱。已经生成的待办和笔记保留。"), confirm: t("断开"), danger: true })) void act(() => MailAPI.remove(a.id));
               }} />
             ))}
             <div className="cal-add">
               {s.presets.map((p) => <button key={p.id} className="btn sm" onClick={() => setAdding(p.id)}>+ {p.name}</button>)}
-              <button className="btn sm" onClick={() => setAdding("other")}>+ 其他 IMAP</button>
+              <button className="btn sm" onClick={() => setAdding("other")}>+ {t("其他 IMAP")}</button>
             </div>
 
             {s.accounts.length > 0 && <>
-              <h4>检查</h4>
+              <h4>{t("检查")}</h4>
               <div className="cal-pref-row">
-                <span>自动检查<small>每 10 分钟</small></span>
+                <span>{t("自动检查")}<small>{t("每 10 分钟")}</small></span>
                 <Toggle checked={s.prefs.enabled} onChange={(v) => void act(() => MailAPI.setPrefs({ enabled: v }))} />
               </div>
               <div className="cal-pref-row">
-                <span>紧急邮件推送到手机<small>安全事件和高优先级的邮件，推送到登录了云端模式的 iPhone，点开看详情</small></span>
+                <span>{t("紧急邮件推送到手机")}<small>{t("安全事件和高优先级的邮件，推送到登录了云端模式的 iPhone，点开看详情")}</small></span>
                 <Toggle checked={s.prefs.push} onChange={(v) => void act(() => MailAPI.setPrefs({ push: v }))} />
               </div>
               <div className="cal-pref-row">
-                <span>每天最多分析<small>交给模型的邮件数，群发和通知不算</small></span>
+                <span>{t("每天最多分析")}<small>{t("交给模型的邮件数，群发和通知不算")}</small></span>
                 <select className="select" value={s.prefs.dailyLimit} onChange={(e) => void act(() => MailAPI.setPrefs({ dailyLimit: Number(e.target.value) }))}>
-                  {[50, 100, 200, 500, 1000].map((n) => <option key={n} value={n}>{n} 封</option>)}
+                  {[50, 100, 200, 500, 1000].map((n) => <option key={n} value={n}>{t("{n} 封", { n })}</option>)}
                 </select>
               </div>
               <div className="cal-pref-row">
-                <span>{todayText ?? "今天还没有新邮件"}</span>
-                <button className="btn sm" onClick={() => void check()} disabled={checking}><RefreshCw size={13} className={checking ? "spin" : ""} />{checking ? "正在检查…" : "立即检查"}</button>
+                <span>{todayText ?? t("今天还没有新邮件")}</span>
+                <button className="btn sm" onClick={() => void check()} disabled={checking}><RefreshCw size={13} className={checking ? "spin" : ""} />{checking ? t("正在检查…") : t("立即检查")}</button>
               </div>
 
-              <h4>补充说明</h4>
-              <p className="cal-hint">告诉模型你是做什么的、哪些邮件重要、哪些不用管，例如「我是做工业软件销售的；招聘和猎头邮件不用管；来自 @bigclient.com 的都算重要」。</p>
-              <textarea className="textarea" rows={3} value={instructions ?? s.prefs.instructions} onChange={(e) => setInstructions(e.target.value)} placeholder="（可以不填）" />
+              <h4>{t("补充说明")}</h4>
+              <p className="cal-hint">{t("告诉模型你是做什么的、哪些邮件重要、哪些不用管，例如「我是做工业软件销售的；招聘和猎头邮件不用管；来自 @bigclient.com 的都算重要」。")}</p>
+              <textarea className="textarea" rows={3} value={instructions ?? s.prefs.instructions} onChange={(e) => setInstructions(e.target.value)} placeholder={t("（可以不填）")} />
               {instructions !== null && instructions !== s.prefs.instructions && (
                 <div className="modal-actions" style={{ marginTop: 8 }}>
-                  <button className="btn ghost sm" onClick={() => setInstructions(null)}>取消</button>
-                  <button className="btn primary sm" onClick={() => void act(async () => { await MailAPI.setPrefs({ instructions }); setInstructions(null); })}>保存</button>
+                  <button className="btn ghost sm" onClick={() => setInstructions(null)}>{t("取消")}</button>
+                  <button className="btn primary sm" onClick={() => void act(async () => { await MailAPI.setPrefs({ instructions }); setInstructions(null); })}>{t("保存")}</button>
                 </div>
               )}
 
               {s.log.length > 0 && <>
-                <h4>最近处理的邮件</h4>
+                <h4>{t("最近处理的邮件")}</h4>
                 <div className="cal-log mail-log">
                   {s.log.map((l) => (
                     <div key={l.id} className={l.verdict}>
                       <span className="v">{VERDICT[l.verdict] ?? l.verdict}</span>
                       <span className="t" title={`${l.from}\n${l.reason ?? ""}`}>
-                        {l.notePath ? <a href="#" onClick={(e) => { e.preventDefault(); void openNotePath(l.notePath!); }}>{l.subject || "（无主题）"}</a> : (l.subject || "（无主题）")}
+                        {l.notePath ? <a href="#" onClick={(e) => { e.preventDefault(); void openNotePath(l.notePath!); }}>{l.subject || t("（无主题）")}</a> : (l.subject || t("（无主题）"))}
                         <small>{l.from.replace(/\s*<.*>$/, "")}{l.reason ? ` · ${l.reason}` : ""}</small>
                       </span>
                       <time>{formatTime(l.at)}</time>
@@ -168,10 +168,10 @@ function MailAccountRow({ a, onRemove }: { a: MailAccount; onRemove: () => void 
       <div className="cal-account-head">
         <div>
           <div className="name">{a.name}</div>
-          <div className="sub">{a.auth === "google" ? "Google 账号授权" : a.host}{a.checkedAt ? ` · ${formatTime(a.checkedAt)} 检查` : " · 等待第一次检查"}</div>
+          <div className="sub">{a.auth === "google" ? t("Google 账号授权") : a.host} · {a.checkedAt ? t("{time} 检查", { time: formatTime(a.checkedAt) }) : t("等待第一次检查")}</div>
           {a.error && <div className="error-text">{a.error}</div>}
         </div>
-        <button className="icon-btn" title="断开" onClick={onRemove}><Trash2 size={15} /></button>
+        <button className="icon-btn" title={t("断开")} onClick={onRemove}><Trash2 size={15} /></button>
       </div>
     </div>
   );
@@ -197,21 +197,21 @@ function AddMailAccount({ preset, presets, onCancel, onAdded }: {
   };
   return (
     <div>
-      <h4>连接{p?.name ?? "其他 IMAP 邮箱"}</h4>
+      <h4>{t("连接{name}", { name: p?.name ?? t("其他 IMAP 邮箱") })}</h4>
       <p className="cal-hint">{h.hint}</p>
       {!p && (
         <div className="cal-times">
-          <label className="field"><span>IMAP 服务器</span><input className="input" value={host} onChange={(e) => setHost(e.target.value)} placeholder="imap.example.com" /></label>
-          <label className="field"><span>端口（SSL）</span><input className="input" value={port} onChange={(e) => setPort(e.target.value)} inputMode="numeric" /></label>
+          <label className="field"><span>{t("IMAP 服务器")}</span><input className="input" value={host} onChange={(e) => setHost(e.target.value)} placeholder="imap.example.com" /></label>
+          <label className="field"><span>{t("端口（SSL）")}</span><input className="input" value={port} onChange={(e) => setPort(e.target.value)} inputMode="numeric" /></label>
         </div>
       )}
-      <label className="field"><span>邮箱地址</span><input className="input" autoFocus value={username} onChange={(e) => setUser(e.target.value)} autoComplete="off" placeholder="name@example.com" /></label>
+      <label className="field"><span>{t("邮箱地址")}</span><input className="input" autoFocus value={username} onChange={(e) => setUser(e.target.value)} autoComplete="off" placeholder="name@example.com" /></label>
       <label className="field"><span>{h.pass}</span><input className="input" type="password" value={password} onChange={(e) => setPass(e.target.value)} autoComplete="new-password" onKeyDown={(e) => e.key === "Enter" && submit()} /></label>
-      <p className="cal-hint">密码加密保存在服务器上，只用来读取收件箱；邮件内容只发给你设置的模型服务商。第一次连接只看最近 3 天的邮件。</p>
+      <p className="cal-hint">{t("密码加密保存在服务器上，只用来读取收件箱；邮件内容只发给你设置的模型服务商。第一次连接只看最近 3 天的邮件。")}</p>
       {error && <p className="error-text">{error}</p>}
       <div className="modal-actions">
-        <button className="btn ghost" onClick={onCancel} disabled={busy}>返回</button>
-        <button className="btn primary" onClick={submit} disabled={busy || !username || !password || (!p && !host)}>{busy ? "正在连接…" : "连接"}</button>
+        <button className="btn ghost" onClick={onCancel} disabled={busy}>{t("返回")}</button>
+        <button className="btn primary" onClick={submit} disabled={busy || !username || !password || (!p && !host)}>{busy ? t("正在连接…") : t("连接")}</button>
       </div>
     </div>
   );

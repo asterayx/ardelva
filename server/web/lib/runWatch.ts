@@ -3,6 +3,7 @@
 import { create } from "zustand";
 import { useStore } from "./store";
 import { sync } from "./sync";
+import { t } from "./i18n";
 
 interface Notice { convId: string; title: string; error: boolean; at: number }
 
@@ -39,7 +40,7 @@ export function watchRuns() {
       const conv = s.conversations.find((c) => c.id === id);
       if (!conv) continue;
       const last = s.messages[id]?.at(-1);
-      const notice: Notice = { convId: id, title: conv.title || "新对话", error: !!last?.isError, at: Date.now() };
+      const notice: Notice = { convId: id, title: conv.title || t("新对话"), error: !!last?.isError, at: Date.now() };
       useRunWatch.setState((w) => ({
         unread: { ...w.unread, [id]: true },
         notices: [...w.notices.filter((n) => n.convId !== id), notice].slice(-3),

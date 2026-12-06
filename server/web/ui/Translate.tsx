@@ -8,6 +8,7 @@ import { Markdown } from "../markdown/Markdown";
 import { useStore } from "../lib/store";
 import { TopBar, errorText } from "./common";
 import { MicButton, voiceStatus } from "./Voice";
+import { locale, t } from "../lib/i18n";
 
 const TARGET_KEY = "ardelva.translateTarget";
 /// 超过这个长度按文档翻译（分块、显示进度）
@@ -68,10 +69,10 @@ export function TranslatePage({ menu }: { menu: ReactNode }) {
     setError(null);
     try {
       const a = await API.attach(f, f.name);
-      if (!a.textKey) throw new Error(a.kind === "image" ? "图片里没有识别出文字" : "没有从文件里读出文字");
-      const t = await (await API.blob(a.textKey)).text();
-      if (!t.trim()) throw new Error("没有从文件里读出文字");
-      setDoc({ name: f.name, text: t });
+      if (!a.textKey) throw new Error(a.kind === "image" ? t("图片里没有识别出文字") : t("没有从文件里读出文字"));
+      const txt = await (await API.blob(a.textKey)).text();
+      if (!txt.trim()) throw new Error(t("没有从文件里读出文字"));
+      setDoc({ name: f.name, text: txt });
       setOut("");
     } catch (e) {
       setError(errorText(e));
@@ -86,33 +87,33 @@ export function TranslatePage({ menu }: { menu: ReactNode }) {
     setTimeout(() => setCopied(false), 1500);
   };
   const download = () => {
-    const base = (doc?.name ?? "翻译").replace(/\.[^.]+$/, "");
-    saveBlob(new Blob([out], { type: "text/markdown;charset=utf-8" }), `${base}（译文）.md`);
+    const base = doc ? t("{name}（译文）", { name: doc.name.replace(/\.[^.]+$/, "") }) : t("翻译（译文）");
+    saveBlob(new Blob([out], { type: "text/markdown;charset=utf-8" }), `${base}.md`);
   };
 
   const source = doc?.text ?? text;
   const status = voiceStatus(voice)
-    ?? (busy === "reading" ? "正在读取文件…" : progress ? `正在翻译第 ${Math.min(progress[0] + 1, progress[1])} / ${progress[1]} 段…` : null);
+    ?? (busy === "reading" ? t("正在读取文件…") : progress ? t("正在翻译第 {i} / {n} 段…", { i: Math.min(progress[0] + 1, progress[1]), n: progress[1] }) : null);
 
   return (
     <>
       <TopBar menu={menu} title="" />
       <div className="page">
         <div className="page-inner wide">
-          <h1 className="page-title">翻译</h1>
-          <p className="page-sub">输入、粘贴、说一段话，或上传文档（PDF、Word、Excel、PPT、文本）。用设置里的翻译模型，保留原文格式。</p>
+          <h1 className="page-title">{t("翻译")}</h1>
+          <p className="page-sub">{t("输入、粘贴、说一段话，或上传文档（PDF、Word、Excel、PPT、文本）。用设置里的翻译模型，保留原文格式。")}</p>
 
           <div className="tr-bar">
             <Languages size={16} strokeWidth={1.75} />
-            <span className="hint" style={{ fontSize: 13.5 }}>译成</span>
-            <select className="select" value={lang} onChange={(e) => chooseTarget(e.target.value)} aria-label="目标语言">
-              {TRANSLATE_LANGUAGES.map((l) => <option key={l.code} value={l.code}>{l.name}</option>)}
+            <span className="hint" style={{ fontSize: 13.5 }}>{t("译成")}</span>
+            <select className="select" value={lang} onChange={(e) => chooseTarget(e.target.value)} aria-label={t("目标语言")}>
+              {TRANSLATE_LANGUAGES.map((l) => <option key={l.code} value={l.code}>{t(l.name)}</option>)}
             </select>
             <div className="spacer" />
             {busy === "translating"
-              ? <button className="btn" onClick={() => ac.current?.abort()}><Square size={12} fill="currentColor" />停止</button>
+              ? <button className="btn" onClick={() => ac.current?.abort()}><Square size={12} fill="currentColor" />{t("停止")}</button>
               : <button className="btn primary" disabled={!source.trim() || !!busy} onClick={() => void run()}>
-                  <ArrowRightLeft size={15} />翻译
+                  <ArrowRightLeft size={15} />{t("翻译")}
                 </button>}
           </div>
 
@@ -122,20 +123,20 @@ export function TranslatePage({ menu }: { menu: ReactNode }) {
                 <div className="tr-doc">
                   <div className="tr-doc-head">
                     <FileUp size={15} /><span className="n">{doc.name}</span>
-                    <span className="hint">{doc.text.length.toLocaleString()} 字</span>
-                    <button className="icon-btn" onClick={() => { setDoc(null); setOut(""); }} aria-label="移除文档"><X size={14} /></button>
+                    <span className="hint">{t("{n} 字", { n: doc.text.length.toLocaleString(locale) })}</span>
+                    <button className="icon-btn" onClick={() => { setDoc(null); setOut(""); }} aria-label={t("移除文档")}><X size={14} /></button>
                   </div>
                   <pre className="tr-doc-body">{doc.text.slice(0, 20_000)}{doc.text.length > 20_000 ? "\n…" : ""}</pre>
                 </div>
               ) : (
                 <textarea
-                  className="tr-input" value={text} placeholder="要翻译的内容（⌘/Ctrl + Enter 翻译）"
+                  className="tr-input" value={text} placeholder={t("要翻译的内容（⌘/Ctrl + Enter 翻译）")}
                   onChange={(e) => setText(e.target.value)}
                   onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void run(); } }}
                 />
               )}
               <div className="tr-tools">
-                <button className="circle plain" disabled={!!busy} onClick={() => file.current?.click()} aria-label="上传文档" title="上传文档">
+                <button className="circle plain" disabled={!!busy} onClick={() => file.current?.click()} aria-label={t("上传文档")} title={t("上传文档")}>
                   {busy === "reading" ? <Loader2 size={17} className="spin" /> : <FileUp size={17} />}
                 </button>
                 <input ref={file} type="file" hidden
@@ -143,20 +144,20 @@ export function TranslatePage({ menu }: { menu: ReactNode }) {
                   onChange={(e) => { const f = e.target.files?.[0]; if (f) void openFile(f); e.target.value = ""; }} />
                 {!doc && <MicButton disabled={!!busy} onText={(t) => setText((x) => (x ? x + (/\s$/.test(x) ? "" : "\n") : "") + t)} onError={setError} onState={setVoice} />}
                 <div className="spacer" />
-                {(text || doc) && !busy && <button className="btn ghost sm" onClick={() => { setText(""); setDoc(null); setOut(""); setError(null); }}>清空</button>}
+                {(text || doc) && !busy && <button className="btn ghost sm" onClick={() => { setText(""); setDoc(null); setOut(""); setError(null); }}>{t("清空")}</button>}
               </div>
             </div>
 
             <div className="tr-pane out">
               <div className="tr-output">
-                {out ? <Markdown text={out} /> : <span className="hint">{busy === "translating" ? "正在翻译…" : "译文会显示在这里"}</span>}
+                {out ? <Markdown text={out} /> : <span className="hint">{busy === "translating" ? t("正在翻译…") : t("译文会显示在这里")}</span>}
               </div>
               <div className="tr-tools">
                 <span className="hint">{status}</span>
                 <div className="spacer" />
                 {out && !busy && <>
-                  <button className="btn ghost sm" onClick={() => void copy()}>{copied ? <><Check size={13} />已复制</> : <><Copy size={13} />复制</>}</button>
-                  <button className="btn ghost sm" onClick={download}><Download size={13} />下载</button>
+                  <button className="btn ghost sm" onClick={() => void copy()}>{copied ? <><Check size={13} />{t("已复制")}</> : <><Copy size={13} />{t("复制")}</>}</button>
+                  <button className="btn ghost sm" onClick={download}><Download size={13} />{t("下载")}</button>
                 </>}
               </div>
             </div>

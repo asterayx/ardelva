@@ -4,21 +4,24 @@ import { Plus, Play, Pencil, Trash2 } from "lucide-react";
 import { API, type ScheduledTask, type Schedule } from "../lib/api";
 import { useStore } from "../lib/store";
 import { Modal, TopBar, Toggle, errorText, formatTime, useConfirm } from "./common";
+import { t, tx, lang, locale } from "../lib/i18n";
 
-const WEEK = ["一", "二", "三", "四", "五", "六", "日"];
+/// 周一到周日的短名（2024-01-01 是周一）
+const WEEK = lang === "zh" ? ["一", "二", "三", "四", "五", "六", "日"]
+  : Array.from({ length: 7 }, (_, i) => new Date(2024, 0, 1 + i).toLocaleDateString(locale, { weekday: "short" }));
 
 export function describe(s: Schedule): string {
   switch (s.type) {
-    case "once": return `${new Date(s.at).toLocaleString("zh-CN", { month: "numeric", day: "numeric", hour: "2-digit", minute: "2-digit" })}（一次）`;
+    case "once": return t("{when}（一次）", { when: new Date(s.at).toLocaleString(locale, { month: lang === "zh" ? "numeric" : "short", day: "numeric", hour: "2-digit", minute: "2-digit" }) });
     case "daily": {
       const w = s.weekdays;
-      if (!w || w.length === 7) return `每天 ${s.time}`;
-      if (w.join() === "1,2,3,4,5") return `工作日 ${s.time}`;
-      if (w.join() === "6,7") return `周末 ${s.time}`;
-      return `每周${w.map((d) => WEEK[d - 1]).join("、")} ${s.time}`;
+      if (!w || w.length === 7) return t("每天 {time}", { time: s.time });
+      if (w.join() === "1,2,3,4,5") return t("工作日 {time}", { time: s.time });
+      if (w.join() === "6,7") return t("周末 {time}", { time: s.time });
+      return t("每周{days} {time}", { days: w.map((d) => WEEK[d - 1]).join(lang === "zh" ? "、" : ", "), time: s.time });
     }
-    case "monthly": return `每月 ${s.day} 日 ${s.time}`;
-    case "interval": return s.minutes % 60 === 0 ? `每 ${s.minutes / 60} 小时` : `每 ${s.minutes} 分钟`;
+    case "monthly": return t("每月 {day} 日 {time}", { day: s.day, time: s.time });
+    case "interval": return s.minutes % 60 === 0 ? t("每 {n} 小时", { n: s.minutes / 60 }) : t("每 {n} 分钟", { n: s.minutes });
   }
 }
 
@@ -39,36 +42,36 @@ export function TasksPage({ menu }: { menu: ReactNode }) {
         <div className="page-inner">
           <div style={{ display: "flex", alignItems: "flex-end", gap: 12 }}>
             <div style={{ flex: 1 }}>
-              <h1 className="page-title">定时任务</h1>
-              <p className="page-sub">到点后服务端自动把内容发给助理，结果追加在任务自己的对话里。也可以直接在对话里说「每天早上 8 点……」。</p>
+              <h1 className="page-title">{t("定时任务")}</h1>
+              <p className="page-sub">{t("到点后服务端自动把内容发给助理，结果追加在任务自己的对话里。也可以直接在对话里说「每天早上 8 点……」。")}</p>
             </div>
-            <button className="btn" style={{ marginBottom: 22 }} onClick={() => setEditing("new")}><Plus size={15} />新建</button>
+            <button className="btn" style={{ marginBottom: 22 }} onClick={() => setEditing("new")}><Plus size={15} />{t("新建")}</button>
           </div>
           {error && <p className="error-text">{error}</p>}
           <div className="list">
-            {tasks && tasks.length === 0 && <div className="empty">还没有定时任务</div>}
-            {tasks?.map((t) => (
-              <div className="row" key={t.id}>
+            {tasks && tasks.length === 0 && <div className="empty">{t("还没有定时任务")}</div>}
+            {tasks?.map((task) => (
+              <div className="row" key={task.id}>
                 <div className="row-main">
-                  <div className="row-title" style={{ color: t.enabled ? undefined : "var(--ink-3)" }}>
-                    <Link href={`/c/${t.convId}`} style={{ color: "inherit" }}>{t.title}</Link>
+                  <div className="row-title" style={{ color: task.enabled ? undefined : "var(--ink-3)" }}>
+                    <Link href={`/c/${task.convId}`} style={{ color: "inherit" }}>{task.title}</Link>
                   </div>
                   <div className="row-meta">
-                    <span>{describe(t.schedule)}</span>
-                    {t.enabled && t.nextRunAt && <span>下次 {formatTime(t.nextRunAt)}</span>}
-                    {t.lastStatus && <span className={`chip ${t.lastStatus === "ok" ? "ok" : t.lastStatus === "error" ? "danger" : ""}`}>
-                      上次{t.lastStatus === "ok" ? "成功" : t.lastStatus === "error" ? "出错" : "跳过"}
+                    <span>{describe(task.schedule)}</span>
+                    {task.enabled && task.nextRunAt && <span>{t("下次 {time}", { time: formatTime(task.nextRunAt) })}</span>}
+                    {task.lastStatus && <span className={`chip ${task.lastStatus === "ok" ? "ok" : task.lastStatus === "error" ? "danger" : ""}`}>
+                      {task.lastStatus === "ok" ? t("上次成功") : task.lastStatus === "error" ? t("上次出错") : t("上次跳过")}
                     </span>}
                   </div>
                 </div>
                 <div className="row-actions" style={{ alignItems: "center" }}>
-                  <button className="icon-btn" title="立即运行" onClick={() => act(() => API.runTask(t.id))}><Play size={15} /></button>
-                  <button className="icon-btn" title="编辑" onClick={() => setEditing(t)}><Pencil size={15} /></button>
-                  <button className="icon-btn" title="删除" onClick={async () => {
-                    if (await confirm.ask(`删除「${t.title}」？`, { body: "任务的对话会保留。", confirm: "删除", danger: true })) act(() => API.deleteTask(t.id));
+                  <button className="icon-btn" title={t("立即运行")} onClick={() => act(() => API.runTask(task.id))}><Play size={15} /></button>
+                  <button className="icon-btn" title={t("编辑")} onClick={() => setEditing(task)}><Pencil size={15} /></button>
+                  <button className="icon-btn" title={t("删除")} onClick={async () => {
+                    if (await confirm.ask(t("删除「{title}」？", { title: task.title }), { body: t("任务的对话会保留。"), confirm: t("删除"), danger: true })) act(() => API.deleteTask(task.id));
                   }}><Trash2 size={15} /></button>
                   <span style={{ width: 6 }} />
-                  <Toggle checked={t.enabled} onChange={(v) => act(() => API.updateTask(t.id, { enabled: v }))} />
+                  <Toggle checked={task.enabled} onChange={(v) => act(() => API.updateTask(task.id, { enabled: v }))} />
                 </div>
               </div>
             ))}
@@ -114,21 +117,21 @@ function TaskEditor({ task, onClose, onSaved }: { task: ScheduledTask | null; on
   };
 
   return (
-    <Modal title={task ? "编辑定时任务" : "新建定时任务"} onClose={onClose} actions={<>
-      <button className="btn ghost" onClick={onClose}>取消</button>
-      <button className="btn primary" disabled={!title.trim() || !prompt.trim() || (type === "daily" && !weekdays.length)} onClick={save}>保存</button>
+    <Modal title={task ? t("编辑定时任务") : t("新建定时任务")} onClose={onClose} actions={<>
+      <button className="btn ghost" onClick={onClose}>{t("取消")}</button>
+      <button className="btn primary" disabled={!title.trim() || !prompt.trim() || (type === "daily" && !weekdays.length)} onClick={save}>{t("保存")}</button>
     </>}>
-      <label className="field"><span>名称</span><input className="input" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} placeholder="早间新闻" /></label>
-      <label className="field"><span>每次发给助理的内容</span><textarea className="textarea" value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder="汇总今天的科技新闻，三条以内" /></label>
-      <div className="field"><span>时间</span>
+      <label className="field"><span>{t("名称")}</span><input className="input" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t("早间新闻")} /></label>
+      <label className="field"><span>{t("每次发给助理的内容")}</span><textarea className="textarea" value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder={t("汇总今天的科技新闻，三条以内")} /></label>
+      <div className="field"><span>{t("时间")}</span>
         <div className="segmented" style={{ justifySelf: "start" }}>
-          {([["daily", "每天/每周"], ["monthly", "每月"], ["interval", "间隔"], ["once", "一次"]] as const).map(([k, l]) =>
+          {([["daily", t("每天/每周")], ["monthly", t("每月")], ["interval", t("间隔")], ["once", t("一次")]] as const).map(([k, l]) =>
             <button key={k} type="button" className={type === k ? "on" : ""} onClick={() => setType(k)}>{l}</button>)}
         </div>
       </div>
       {(type === "daily" || type === "monthly") && (
         <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 14, flexWrap: "wrap" }}>
-          {type === "monthly" && <><input className="input" type="number" min={1} max={31} value={day} onChange={(e) => setDay(Number(e.target.value))} style={{ width: 80 }} /><span>日</span></>}
+          {type === "monthly" && tx("{input} 日", { input: <input className="input" type="number" min={1} max={31} value={day} onChange={(e) => setDay(Number(e.target.value))} style={{ width: 80 }} /> })}
           <input className="input" type="time" value={time} onChange={(e) => setTime(e.target.value)} style={{ width: 130 }} />
           {type === "daily" && (
             <div className="segmented">
@@ -142,11 +145,11 @@ function TaskEditor({ task, onClose, onSaved }: { task: ScheduledTask | null; on
       )}
       {type === "interval" && (
         <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 14 }}>
-          <span>每</span><input className="input" type="number" min={30} step={30} value={minutes} onChange={(e) => setMinutes(Number(e.target.value))} style={{ width: 100 }} /><span>分钟（最少 30）</span>
+          {tx("每 {input} 分钟（最少 30）", { input: <input className="input" type="number" min={30} step={30} value={minutes} onChange={(e) => setMinutes(Number(e.target.value))} style={{ width: 100 }} /> })}
         </div>
       )}
       {type === "once" && <input className="input" type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} style={{ width: 240, marginBottom: 14 }} />}
-      <div style={{ display: "flex", alignItems: "center", gap: 10 }}><Toggle checked={notify} onChange={setNotify} /><span>完成后推送到手机</span></div>
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}><Toggle checked={notify} onChange={setNotify} /><span>{t("完成后推送到手机")}</span></div>
       {error && <p className="error-text">{error}</p>}
     </Modal>
   );

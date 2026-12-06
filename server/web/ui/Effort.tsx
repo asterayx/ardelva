@@ -5,14 +5,15 @@ import { Brain, Check, ChevronDown, Gauge, Sparkles, Zap, type LucideIcon } from
 import { API, type UserConfig } from "../lib/api";
 import { useStore } from "../lib/store";
 import { effortSelectable } from "../../src/llm/effort";
+import { t } from "../lib/i18n";
 
 export type EffortChoice = "auto" | "low" | "medium" | "high";
 
 export const EFFORT_OPTIONS: { value: EffortChoice; label: string; hint: string; icon: LucideIcon }[] = [
-  { value: "auto", label: "自动", hint: "按问题自动选择，简单的少想、复杂的多想", icon: Sparkles },
-  { value: "low", label: "快速", hint: "少思考，回答最快", icon: Zap },
-  { value: "medium", label: "均衡", hint: "适度思考", icon: Gauge },
-  { value: "high", label: "深度思考", hint: "复杂任务，想得更久更周全", icon: Brain },
+  { value: "auto", label: t("自动"), hint: t("按问题自动选择，简单的少想、复杂的多想"), icon: Sparkles },
+  { value: "low", label: t("快速"), hint: t("少思考，回答最快"), icon: Zap },
+  { value: "medium", label: t("均衡"), hint: t("适度思考"), icon: Gauge },
+  { value: "high", label: t("深度思考"), hint: t("复杂任务，想得更久更周全"), icon: Brain },
 ];
 
 const KEY = "ardelva.effort";
@@ -56,12 +57,12 @@ export function EffortPicker({ value, onChange }: { value: EffortChoice; onChang
   return (
     <div className="effort" ref={box}>
       <button className={`effort-btn ${value !== "auto" ? "on" : ""}`} onClick={() => setOpen((x) => !x)}
-        aria-haspopup="menu" aria-expanded={open} title={`思考强度：${cur.label}（${cur.hint}）`}>
-        <cur.icon size={15} strokeWidth={1.9} /><span>{value === "auto" ? "思考：自动" : cur.label}</span><ChevronDown size={13} />
+        aria-haspopup="menu" aria-expanded={open} title={t("思考强度：{label}（{hint}）", { label: cur.label, hint: cur.hint })}>
+        <cur.icon size={15} strokeWidth={1.9} /><span>{value === "auto" ? t("思考：自动") : cur.label}</span><ChevronDown size={13} />
       </button>
       {open && (
         <div className="effort-menu" role="menu">
-          <div className="effort-menu-title">思考强度</div>
+          <div className="effort-menu-title">{t("思考强度")}</div>
           {EFFORT_OPTIONS.map((o) => (
             <button key={o.value} role="menuitemradio" aria-checked={o.value === value} className="effort-item"
               onClick={() => { onChange(o.value); setOpen(false); }}>

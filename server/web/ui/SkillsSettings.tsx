@@ -6,6 +6,7 @@ import { FileText, Link2, RefreshCw, Trash2, Upload } from "lucide-react";
 import { api } from "../lib/api";
 import { useNotes } from "../lib/notes";
 import { errorText, formatSize, useConfirm } from "./common";
+import { lang, t, tx } from "../lib/i18n";
 
 export interface SkillInfo {
   folder: string; name: string; description: string; path: string; id: string;
@@ -38,7 +39,8 @@ export function SkillsSection() {
     try {
       const r = await f() as ImportResult | undefined;
       if (r && Array.isArray(r.imported)) {
-        setNotice(`已导入 ${r.imported.map((s) => `「${s.name}」`).join("")}${r.errors.length ? `。${r.errors.join("；")}` : ""}`);
+        const names = r.imported.map((s) => t("「{name}」", { name: s.name })).join(lang === "zh" ? "" : ", ");
+        setNotice(r.errors.length ? t("已导入 {names}。{errors}", { names, errors: r.errors.join(t("；")) }) : t("已导入 {names}", { names }));
       }
       load();
       return true;
@@ -53,34 +55,32 @@ export function SkillsSection() {
 
   return (
     <div className="section" id="skills">
-      <div className="section-head"><h2>技能</h2></div>
+      <div className="section-head"><h2>{t("技能")}</h2></div>
       <p className="page-sub" style={{ marginTop: 0 }}>
-        技能是一套做事的方法，加上要用到的文件：比如「按公司模板做 PPT」带上模板、Logo 和配色说明。
-        助理做相关的事时自己加载，脚本和模板会放进代码沙盒里用。技能放在笔记库的「{data?.dir ?? "技能"}」文件夹，每个子文件夹一个，里面的 SKILL.md 写名字、什么时候用和怎么做（Anthropic Agent Skills 格式），
-        可以在笔记里直接改，也可以导入别人写好的。
+        {t("技能是一套做事的方法，加上要用到的文件：比如「按公司模板做 PPT」带上模板、Logo 和配色说明。助理做相关的事时自己加载，脚本和模板会放进代码沙盒里用。技能放在笔记库的「{dir}」文件夹，每个子文件夹一个，里面的 SKILL.md 写名字、什么时候用和怎么做（Anthropic Agent Skills 格式），可以在笔记里直接改，也可以导入别人写好的。", { dir: data?.dir ?? "技能" })}
       </p>
       <div className="list cal-settings-box">
         {error && <p className="error-text">{error}</p>}
         {notice && <p className="cal-notice" onClick={() => setNotice(null)}>{notice}</p>}
-        {!data ? <p className="cal-hint">正在加载…</p> : (
+        {!data ? <p className="cal-hint">{t("正在加载…")}</p> : (
           <div className="cal-settings">
-            {data.skills.length === 0 && <p className="cal-hint">还没有技能。</p>}
+            {data.skills.length === 0 && <p className="cal-hint">{t("还没有技能。")}</p>}
             {data.skills.map((s) => (
               <div key={s.folder} className="skill-row">
                 <div className="skill-main">
                   <div className="skill-name">{s.name}{s.name !== s.folder && <small>{data.dir}/{s.folder}</small>}</div>
                   {s.description && <div className="skill-desc">{s.description}</div>}
-                  <div className="skill-meta">{s.files} 个文件 · {formatSize(s.size)}{s.source && <> · 来自 {s.source.startsWith("http") ? <a href={s.source} target="_blank" rel="noreferrer">{s.source.replace(/^https:\/\/github\.com\//, "")}</a> : s.source}</>}</div>
+                  <div className="skill-meta">{t("{n} 个文件", { n: s.files })} · {formatSize(s.size)}{s.source && <> · {tx("来自 {source}", { source: s.source.startsWith("http") ? <a href={s.source} target="_blank" rel="noreferrer">{s.source.replace(/^https:\/\/github\.com\//, "")}</a> : s.source })}</>}</div>
                 </div>
                 <div className="skill-actions">
-                  <button className="icon-btn" title="打开 SKILL.md" onClick={() => navigate(`/notes/${s.id}`)}><FileText size={15} /></button>
+                  <button className="icon-btn" title={t("打开 SKILL.md")} onClick={() => navigate(`/notes/${s.id}`)}><FileText size={15} /></button>
                   {s.source?.startsWith("https://github.com/") && (
-                    <button className="icon-btn" title="从 GitHub 更新" disabled={!!busy} onClick={() => void run(`u:${s.folder}`, () => SkillsAPI.update(s.folder))}>
+                    <button className="icon-btn" title={t("从 GitHub 更新")} disabled={!!busy} onClick={() => void run(`u:${s.folder}`, () => SkillsAPI.update(s.folder))}>
                       <RefreshCw size={15} className={busy === `u:${s.folder}` ? "spin" : ""} />
                     </button>
                   )}
-                  <button className="icon-btn" title="删除" disabled={!!busy} onClick={async () => {
-                    if (await confirm.ask(`删除技能「${s.name}」？`, { body: `「${data.dir}/${s.folder}」整个文件夹移进笔记回收站，可以恢复。`, confirm: "删除", danger: true })) void run("rm", () => SkillsAPI.remove(s.folder));
+                  <button className="icon-btn" title={t("删除")} disabled={!!busy} onClick={async () => {
+                    if (await confirm.ask(t("删除技能「{name}」？", { name: s.name }), { body: t("「{path}」整个文件夹移进笔记回收站，可以恢复。", { path: `${data.dir}/${s.folder}` }), confirm: t("删除"), danger: true })) void run("rm", () => SkillsAPI.remove(s.folder));
                   }}><Trash2 size={15} /></button>
                 </div>
               </div>
@@ -91,16 +91,16 @@ export function SkillsSection() {
                 if (url.trim() && await run("url", () => SkillsAPI.importURL(url.trim()))) setUrl(null);
               }}>
                 <input className="input" autoFocus value={url} onChange={(e) => setUrl(e.target.value)} placeholder="https://github.com/anthropics/skills/tree/main/skills/pptx" />
-                <p className="cal-hint">公开仓库的地址。指到仓库时导入里面所有带 SKILL.md 的文件夹，也可以指到某一个技能的文件夹。</p>
+                <p className="cal-hint">{t("公开仓库的地址。指到仓库时导入里面所有带 SKILL.md 的文件夹，也可以指到某一个技能的文件夹。")}</p>
                 <div className="modal-actions">
-                  <button type="button" className="btn ghost sm" onClick={() => setUrl(null)}>取消</button>
-                  <button className="btn primary sm" disabled={!url.trim() || !!busy}>{busy === "url" ? "正在导入…" : "导入"}</button>
+                  <button type="button" className="btn ghost sm" onClick={() => setUrl(null)}>{t("取消")}</button>
+                  <button className="btn primary sm" disabled={!url.trim() || !!busy}>{busy === "url" ? t("正在导入…") : t("导入")}</button>
                 </div>
               </form>
             ) : (
               <div className="cal-add">
-                <button className="btn sm" disabled={!!busy} onClick={() => fileRef.current?.click()}><Upload size={13} />{busy === "zip" ? "正在导入…" : "上传 zip"}</button>
-                <button className="btn sm" disabled={!!busy} onClick={() => setUrl("")}><Link2 size={13} />从 GitHub 导入</button>
+                <button className="btn sm" disabled={!!busy} onClick={() => fileRef.current?.click()}><Upload size={13} />{busy === "zip" ? t("正在导入…") : t("上传 zip")}</button>
+                <button className="btn sm" disabled={!!busy} onClick={() => setUrl("")}><Link2 size={13} />{t("从 GitHub 导入")}</button>
                 <input ref={fileRef} type="file" accept=".zip,application/zip" hidden onChange={(e) => onFile(e.target.files?.[0])} />
               </div>
             )}

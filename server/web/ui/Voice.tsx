@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Mic, Loader2, Square } from "lucide-react";
 import { Recorder, transcribe, voiceSupported, MAX_RECORD_SECONDS } from "../lib/voice";
 import { APIError } from "../lib/api";
+import { t } from "../lib/i18n";
 
 type State = "idle" | "recording" | "transcribing";
 
@@ -45,13 +46,13 @@ export function MicButton({ onText, onError, onState, disabled }: {
     setState("transcribing");
     try {
       const blob = await r.stop();
-      if (Date.now() - started.current < 600 || blob.size < 1000) { onError("录音太短了"); return; }
+      if (Date.now() - started.current < 600 || blob.size < 1000) { onError(t("录音太短了")); return; }
       const text = await transcribe(blob);
-      if (text) onText(text); else onError("没有识别出文字");
+      if (text) onText(text); else onError(t("没有识别出文字"));
     } catch (e) {
       // 409：选中的识别服务只能在 iPhone 上用（Apple 系统识别），或者还没配置
       const msg = e instanceof APIError && e.status === 409
-        ? `${e.message}。网页版需要服务器端的识别服务，请在 设置 > 外部服务 > 语音识别 里选一个`
+        ? t("{error}。网页版需要服务器端的识别服务，请在 设置 > 外部服务 > 语音识别 里选一个", { error: e.message })
         : e instanceof Error ? e.message : String(e);
       onError(msg);
     } finally {
@@ -75,18 +76,18 @@ export function MicButton({ onText, onError, onState, disabled }: {
   };
 
   if (state === "transcribing") {
-    return <button className="circle plain" disabled aria-label="正在识别"><Loader2 size={17} className="spin" /></button>;
+    return <button className="circle plain" disabled aria-label={t("正在识别")}><Loader2 size={17} className="spin" /></button>;
   }
   if (state === "recording") {
     return (
-      <button className="circle mic-on" onClick={() => void stop()} aria-label="停止录音" title="停止并识别（Esc 取消）">
+      <button className="circle mic-on" onClick={() => void stop()} aria-label={t("停止录音")} title={t("停止并识别（Esc 取消）")}>
         <Square size={12} fill="currentColor" />
       </button>
     );
   }
   return (
-    <button className="circle plain" disabled={disabled} onClick={() => void start()} aria-label="语音输入"
-      title={`语音输入（最长 ${MAX_RECORD_SECONDS / 60} 分钟）`}>
+    <button className="circle plain" disabled={disabled} onClick={() => void start()} aria-label={t("语音输入")}
+      title={t("语音输入（最长 {n} 分钟）", { n: MAX_RECORD_SECONDS / 60 })}>
       <Mic size={18} />
     </button>
   );
@@ -95,6 +96,6 @@ export function MicButton({ onText, onError, onState, disabled }: {
 /// 输入框底部的状态文字
 export function voiceStatus(s: number | null): string | null {
   if (s === null) return null;
-  if (s < 0) return "正在识别…";
-  return `正在录音 ${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")} · 再点一下结束，Esc 取消`;
+  if (s < 0) return t("正在识别…");
+  return t("正在录音 {time} · 再点一下结束，Esc 取消", { time: `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` });
 }

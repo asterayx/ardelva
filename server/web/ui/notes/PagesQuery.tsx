@@ -4,15 +4,17 @@ import { Files } from "lucide-react";
 import { parsePageQuery, runPageQuery, type PageEntry } from "../../../src/notes/pages";
 import type { PropValue } from "../../../src/notes/properties";
 import { usePagesSync } from "../../lib/pages";
+import { lang, locale, t as tr } from "../../lib/i18n";
 
 const name = (p: PageEntry) => p.title || p.path.replace(/\.md$/i, "").split("/").pop()!;
-const show = (v: PropValue | undefined) => (v === null || v === undefined ? "" : Array.isArray(v) ? v.join("、") : typeof v === "boolean" ? (v ? "✓" : "") : String(v));
+const show = (v: PropValue | undefined) => (v === null || v === undefined ? "" : Array.isArray(v) ? v.join(tr("、")) : typeof v === "boolean" ? (v ? "✓" : "") : String(v));
 const field = (p: PageEntry, k: string): PropValue | undefined =>
   k === "date" || k === "日期" ? p.date : k === "type" || k === "类型" ? p.type : k === "path" || k === "路径" ? p.path : k === "tags" || k === "标签" ? p.tags : p.props[k];
 
 const dayLabel = (d: string) => {
   const t = new Date(d + "T00:00:00");
-  return isNaN(t.getTime()) ? d : `${t.getFullYear()}年${t.getMonth() + 1}月${t.getDate()}日 周${"日一二三四五六"[t.getDay()]}`;
+  if (isNaN(t.getTime())) return d;
+  return lang === "zh" ? `${t.getFullYear()}年${t.getMonth() + 1}月${t.getDate()}日 周${"日一二三四五六"[t.getDay()]}` : t.toLocaleDateString(locale, { weekday: "short", year: "numeric", month: "short", day: "numeric" });
 };
 
 export function PagesQueryView({ query, self, onOpen }: {
@@ -25,12 +27,12 @@ export function PagesQueryView({ query, self, onOpen }: {
   const q = useMemo(() => parsePageQuery(query), [query]);
   const r = useMemo(() => runPageQuery(pages, q, { self, today, exclude }), [pages, q, self, today, exclude]);
   const open = (p: PageEntry) => onOpen(p.path.replace(/\.md$/i, ""));
-  const desc = [q.types.join(" / "), q.folders.map((f) => f + "/").join(" "), q.tags.map((t) => "#" + t).join(" "), q.links.length ? "链接到" + q.links.map((l) => (/^this$/i.test(l) ? "这篇" : l)).join("、") : ""].filter(Boolean).join(" · ");
+  const desc = [q.types.join(" / "), q.folders.map((f) => f + "/").join(" "), q.tags.map((t) => "#" + t).join(" "), q.links.length ? tr("链接到{list}", { list: q.links.map((l) => (/^this$/i.test(l) ? tr("这篇") : l)).join(tr("、")) }) : ""].filter(Boolean).join(" · ");
   const typeTag = (p: PageEntry) => p.type && !(q.types.length === 1) ? <span className="tag">{p.type}</span> : null;
 
   let body;
-  if (!loaded) body = <div className="muted">正在载入…</div>;
-  else if (!r.pages.length) body = <div className="muted">没有符合条件的页面</div>;
+  if (!loaded) body = <div className="muted">{tr("正在载入…")}</div>;
+  else if (!r.pages.length) body = <div className="muted">{tr("没有符合条件的页面")}</div>;
   else if (q.view === "cards") {
     body = (
       <div className="pq-cards">
@@ -53,7 +55,7 @@ export function PagesQueryView({ query, self, onOpen }: {
       <div className="pq-timeline">
         {groups.map((g) => (
           <div key={g.date} className="pq-day">
-            <div className="pq-date">{dayLabel(g.date)}{g.date === today ? " · 今天" : ""}</div>
+            <div className="pq-date">{dayLabel(g.date)}{g.date === today ? ` · ${tr("今天")}` : ""}</div>
             {g.items.map((p) => (
               <button key={p.id} className="pq-entry" onClick={() => open(p)}>
                 <span className="pq-name">{name(p)}{typeTag(p)}</span>
@@ -66,11 +68,11 @@ export function PagesQueryView({ query, self, onOpen }: {
     );
   } else if (q.view === "table") {
     const cols = q.fields.length ? q.fields : ["date", ...(q.types.length === 1 ? [] : ["type"])];
-    const head = (k: string) => (k === "date" ? "日期" : k === "type" ? "类型" : k);
+    const head = (k: string) => (k === "date" ? tr("日期") : k === "type" ? tr("类型") : k);
     body = (
       <div className="pq-table-wrap">
         <table className="pq-table">
-          <thead><tr><th>页面</th>{cols.map((c) => <th key={c}>{head(c)}</th>)}</tr></thead>
+          <thead><tr><th>{tr("页面")}</th>{cols.map((c) => <th key={c}>{head(c)}</th>)}</tr></thead>
           <tbody>
             {r.pages.map((p) => (
               <tr key={p.id}>
@@ -98,12 +100,12 @@ export function PagesQueryView({ query, self, onOpen }: {
   return (
     <div className="todo-query pages-query">
       <div className="todo-query-head">
-        <Files size={13} />页面<small>{desc}</small>
+        <Files size={13} />{tr("页面")}<small>{desc}</small>
         <span className="spacer" />
-        {loaded && <small>{r.total} 篇{r.total > r.pages.length ? `，显示前 ${r.pages.length} 篇` : ""}</small>}
+        {loaded && <small>{r.total > r.pages.length ? tr("{total} 篇，显示前 {n} 篇", { total: r.total, n: r.pages.length }) : tr("{total} 篇", { total: r.total })}</small>}
       </div>
       {body}
-      {r.errors.length > 0 && <div className="todo-err">看不懂的条件（已忽略）：{r.errors.join("；")}</div>}
+      {r.errors.length > 0 && <div className="todo-err">{tr("看不懂的条件（已忽略）：{list}", { list: r.errors.join(tr("；")) })}</div>}
     </div>
   );
 }

@@ -3,7 +3,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "wouter/use-browser-location";
 import { Check, FileText, FileUp, Loader2, Mic, MonitorSpeaker, NotebookPen, Plus, RotateCcw, Sparkles, Square } from "lucide-react";
-import { CalAPI, WEEKDAY, addDays, hm, startOfDay, ymd, type CalCalendar, type CalEvent } from "../../lib/calendar";
+import { CalAPI, addDays, fmtDay, fmtTime, startOfDay, ymd, type CalCalendar, type CalEvent } from "../../lib/calendar";
+import { t, tx } from "../../lib/i18n";
 import { MeetingsAPI, elapsed, meetingOfNote, useMeetings, useRecorder, type Meeting, type MeetingInput } from "../../lib/meetings";
 import { blockDiff, compactDiff, lineDiff } from "../../lib/linediff";
 import { useStore } from "../../lib/store";
@@ -37,11 +38,10 @@ export async function openEventNote(e: CalEvent, calendar?: CalCalendar) {
   await goToMeeting(await MeetingsAPI.open(eventMeetingInput(e, calendar)));
 }
 
-const dayName = (t: number, today: number) => {
-  if (t === today) return "今天";
-  if (t === addDays(today, 1)) return "明天";
-  const d = new Date(t);
-  return `${d.getMonth() + 1}月${d.getDate()}日 ${WEEKDAY[d.getDay()]}`;
+const dayName = (day: number, today: number) => {
+  if (day === today) return t("今天");
+  if (day === addDays(today, 1)) return t("明天");
+  return fmtDay(day);
 };
 
 // MARK: 侧栏「日程」
@@ -85,14 +85,14 @@ export function AgendaPanel({ activeId }: { activeId?: string }) {
 
   return (
     <div className="agenda-panel">
-      <button className="btn ghost sm agenda-adhoc" disabled={busy === "adhoc"} onClick={() => void adHoc()}><Plus size={14} />临时会议（不在日历里）</button>
+      <button className="btn ghost sm agenda-adhoc" disabled={busy === "adhoc"} onClick={() => void adHoc()}><Plus size={14} />{t("临时会议（不在日历里）")}</button>
       {err && <div className="todo-err">{err}</div>}
-      {!data ? <div className="empty">{err ? "" : "正在载入日程…"}</div>
-        : data.calendars.length === 0 ? <div className="empty">还没有连接日历。<a href="/settings#calendar" onClick={(e) => { e.preventDefault(); navigate("/settings#calendar"); }}>到设置里连接</a>后，这里会列出最近的日程，点「记笔记」就能开始会议记录。</div>
+      {!data ? <div className="empty">{err ? "" : t("正在载入日程…")}</div>
+        : data.calendars.length === 0 ? <div className="empty">{tx("还没有连接日历。{link}后，这里会列出最近的日程，点「记笔记」就能开始会议记录。", { link: <a href="/settings#calendar" onClick={(e) => { e.preventDefault(); navigate("/settings#calendar"); }}>{t("到设置里连接")}</a> })}</div>
         : days.map((g) => (
           <div key={g.day} className="todo-group">
             <div className="todo-group-head"><span>{dayName(g.day, today)}</span><small>{g.items.length || ""}</small></div>
-            {g.items.length === 0 && <div className="agenda-none">没有日程</div>}
+            {g.items.length === 0 && <div className="agenda-none">{t("没有日程")}</div>}
             {g.items.map((e) => {
               const m = meetingForEvent(meetings, e);
               const c = cal.get(e.calendar);
@@ -102,14 +102,14 @@ export function AgendaPanel({ activeId }: { activeId?: string }) {
                 <div key={e.id} className={`agenda-row ${e.selfStatus === "DECLINED" ? "declined" : ""} ${m && m.noteId === activeId ? "active" : ""}`}>
                   <i style={{ background: c?.color || "var(--accent)" }} />
                   <div className="agenda-main">
-                    <span className="agenda-title">{e.title || "（无标题）"}</span>
-                    <small>{e.allDay ? "全天" : `${hm(e.start)}–${hm(e.end)}`}{e.location ? ` · ${e.location}` : ""}{live ? " · 进行中" : ""}</small>
+                    <span className="agenda-title">{e.title || t("（无标题）")}</span>
+                    <small>{e.allDay ? t("全天") : `${fmtTime(e.start)}–${fmtTime(e.end)}`}{e.location ? ` · ${e.location}` : ""}{live ? ` · ${t("进行中")}` : ""}</small>
                   </div>
                   {m ? (
-                    <button className="btn ghost sm" onClick={() => navigate(`/notes/${m.noteId}`)} title={m.notePath ?? ""}><FileText size={13} />笔记</button>
+                    <button className="btn ghost sm" onClick={() => navigate(`/notes/${m.noteId}`)} title={m.notePath ?? ""}><FileText size={13} />{t("笔记")}</button>
                   ) : (
                     <button className={`btn sm ${live ? "primary" : "ghost"}`} disabled={busy === e.id} onClick={() => void go(e.id, () => openEventNote(e, c))}>
-                      {busy === e.id ? <Loader2 size={13} className="spin" /> : <NotebookPen size={13} />}记笔记
+                      {busy === e.id ? <Loader2 size={13} className="spin" /> : <NotebookPen size={13} />}{t("记笔记")}
                     </button>
                   )}
                 </div>
@@ -165,13 +165,13 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
   };
   const startButton = (
     <div className="rec-start">
-      <button className="btn sm primary" disabled={!!other} onClick={() => (canShare ? setMenu((v) => !v) : void start(false))} title={other ? `正在录「${rec.title}」` : ""}>
-        <Mic size={13} />{m && m.chunks.done + m.chunks.pending + m.chunks.failed ? "继续录音" : "开始录音"}
+      <button className="btn sm primary" disabled={!!other} onClick={() => (canShare ? setMenu((v) => !v) : void start(false))} title={other ? t("正在录「{title}」", { title: rec.title }) : ""}>
+        <Mic size={13} />{m && m.chunks.done + m.chunks.pending + m.chunks.failed ? t("继续录音") : t("开始录音")}
       </button>
       {menu && (
         <div className="rec-menu" onMouseLeave={() => setMenu(false)}>
-          <button onClick={() => void start(false)}><Mic size={15} /><span><b>只录麦克风</b><small>现场开会，或者会议声音从扬声器外放</small></span></button>
-          <button onClick={() => void start(true)}><MonitorSpeaker size={15} /><span><b>麦克风 + 会议声音</b><small>网页版会议（Google Meet、Teams、飞书网页版等）：共享会议所在的标签页，勾选「分享标签页音频」</small></span></button>
+          <button onClick={() => void start(false)}><Mic size={15} /><span><b>{t("只录麦克风")}</b><small>{t("现场开会，或者会议声音从扬声器外放")}</small></span></button>
+          <button onClick={() => void start(true)}><MonitorSpeaker size={15} /><span><b>{t("麦克风 + 会议声音")}</b><small>{t("网页版会议（Google Meet、Teams、飞书网页版等）：共享会议所在的标签页，勾选「分享标签页音频」")}</small></span></button>
         </div>
       )}
     </div>
@@ -180,10 +180,10 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
     return (
       <div className="meeting-bar">
         {startButton}
-        {other && <span className="muted">正在录「{rec.title}」</span>}
-        <span className="meeting-stat">录音、导入转写后可以「整理笔记」</span>
+        {other && <span className="muted">{t("正在录「{title}」", { title: rec.title })}</span>}
+        <span className="meeting-stat">{t("录音、导入转写后可以「整理笔记」")}</span>
         <span className="grow" />
-        <button className="btn ghost sm" onClick={() => void ensure().then(() => setImporting(true)).catch((e) => onError(errorText(e)))}><FileUp size={13} />导入转写</button>
+        <button className="btn ghost sm" onClick={() => void ensure().then(() => setImporting(true)).catch((e) => onError(errorText(e)))}><FileUp size={13} />{t("导入转写")}</button>
       </div>
     );
   }
@@ -193,27 +193,27 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
     <div className={`meeting-bar ${mine ? "recording" : ""}`}>
       {mine ? (
         <>
-          <button className="btn sm danger-soft" onClick={() => void rec.stop()}><Square size={12} fill="currentColor" />停止</button>
+          <button className="btn sm danger-soft" onClick={() => void rec.stop()}><Square size={12} fill="currentColor" />{t("停止")}</button>
           <span className="rec-dot" />
           <span className="rec-time">{elapsed(Date.now() - rec.startedAt)}</span>
           <span className="rec-level"><i style={{ width: `${Math.round(rec.level * 100)}%` }} /></span>
-          <span className="muted">{rec.mixed ? "麦克风 + 会议声音" : "麦克风"}</span>
+          <span className="muted">{rec.mixed ? t("麦克风 + 会议声音") : t("麦克风")}</span>
         </>
       ) : startButton}
-      {other && <span className="muted">正在录「{rec.title}」</span>}
+      {other && <span className="muted">{t("正在录「{title}」", { title: rec.title })}</span>}
       <span className="meeting-stat">
-        {c.pending > 0 && <><Loader2 size={12} className="spin" />转写中 {c.pending} 段 · </>}
-        {mine && rec.queued > 0 && <>待上传 {rec.queued} 段 · </>}
-        {c.done > 0 && <>已转写 {elapsed(c.recordedMs)}</>}
-        {c.failed > 0 && <span className="warn"> · {c.failed} 段失败</span>}
+        {c.pending > 0 && <><Loader2 size={12} className="spin" />{t("转写中 {n} 段", { n: c.pending })} · </>}
+        {mine && rec.queued > 0 && <>{t("待上传 {n} 段", { n: rec.queued })} · </>}
+        {c.done > 0 && <>{t("已转写 {time}", { time: elapsed(c.recordedMs) })}</>}
+        {c.failed > 0 && <span className="warn"> · {t("{n} 段失败", { n: c.failed })}</span>}
       </span>
       {mine && rec.uploadError && <span className="warn">{rec.uploadError}</span>}
       <span className="grow" />
       {isTranscript
-        ? m.notePath && <button className="btn ghost sm" onClick={() => navigate(`/notes/${m.noteId}`)}><NotebookPen size={13} />会议笔记</button>
-        : m.transcriptPath && <button className="btn ghost sm" onClick={() => navigate(`/notes/${m.transcriptId}`)}><FileText size={13} />转写稿</button>}
-      <button className="btn ghost sm" onClick={() => setImporting(true)}><FileUp size={13} />导入转写</button>
-      {!isTranscript && <button className="btn ghost sm ai-btn" onClick={() => setEnhancing(true)}><Sparkles size={13} />整理笔记</button>}
+        ? m.notePath && <button className="btn ghost sm" onClick={() => navigate(`/notes/${m.noteId}`)}><NotebookPen size={13} />{t("会议笔记")}</button>
+        : m.transcriptPath && <button className="btn ghost sm" onClick={() => navigate(`/notes/${m.transcriptId}`)}><FileText size={13} />{t("转写稿")}</button>}
+      <button className="btn ghost sm" onClick={() => setImporting(true)}><FileUp size={13} />{t("导入转写")}</button>
+      {!isTranscript && <button className="btn ghost sm ai-btn" onClick={() => setEnhancing(true)}><Sparkles size={13} />{t("整理笔记")}</button>}
       {importing && <ImportModal meeting={m} onClose={() => setImporting(false)} />}
       {enhancing && <EnhanceModal meeting={m} editor={editor} onClose={() => setEnhancing(false)} />}
     </div>
@@ -234,7 +234,7 @@ export function RecordingPill() {
   const m = meetings.find((x) => x.id === rec.meetingId);
   return (
     <button className="rec-pill" onClick={() => m && navigate(`/notes/${m.noteId}`)}>
-      <span className="rec-dot" />录音中 {elapsed(Date.now() - rec.startedAt)} · {rec.title}
+      <span className="rec-dot" />{t("录音中 {time}", { time: elapsed(Date.now() - rec.startedAt) })} · {rec.title}
     </button>
   );
 }
@@ -256,16 +256,16 @@ function ImportModal({ meeting, onClose }: { meeting: Meeting; onClose: () => vo
     } catch (e) { setErr(errorText(e)); } finally { setBusy(false); }
   };
   return (
-    <Modal title="导入转写" onClose={onClose} actions={<>
-      <button className="btn ghost" onClick={onClose}>取消</button>
-      <button className="btn ghost" disabled={busy} onClick={() => file.current?.click()}><FileUp size={14} />选文件…</button>
-      <button className="btn primary" disabled={busy || !text.trim()} onClick={() => void run(() => MeetingsAPI.importText(meeting.id, text))}>导入</button>
+    <Modal title={t("导入转写")} onClose={onClose} actions={<>
+      <button className="btn ghost" onClick={onClose}>{t("取消")}</button>
+      <button className="btn ghost" disabled={busy} onClick={() => file.current?.click()}><FileUp size={14} />{t("选文件…")}</button>
+      <button className="btn primary" disabled={busy || !text.trim()} onClick={() => void run(() => MeetingsAPI.importText(meeting.id, text))}>{t("导入")}</button>
     </>}>
-      <p className="page-sub" style={{ marginTop: 0 }}>把飞书妙记、腾讯会议、Zoom、Teams 导出的转写（txt、docx、vtt、srt）导入到这场会议的转写稿，说话人和时间会尽量保留。也可以直接粘贴文字：</p>
-      <textarea className="input" rows={10} value={text} onChange={(e) => setText(e.target.value)} placeholder={"张三 00:00:05\n大家好，今天说一下排期。\n\n李四 00:00:12\n好的……"} />
+      <p className="page-sub" style={{ marginTop: 0 }}>{t("把飞书妙记、腾讯会议、Zoom、Teams 导出的转写（txt、docx、vtt、srt）导入到这场会议的转写稿，说话人和时间会尽量保留。也可以直接粘贴文字：")}</p>
+      <textarea className="input" rows={10} value={text} onChange={(e) => setText(e.target.value)} placeholder={t("张三 00:00:05\n大家好，今天说一下排期。\n\n李四 00:00:12\n好的……")} />
       <input ref={file} type="file" hidden accept=".txt,.docx,.vtt,.srt,.md,text/plain,text/vtt"
         onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void run(() => MeetingsAPI.importFile(meeting.id, f)); }} />
-      {busy && <p className="muted"><Loader2 size={13} className="spin" /> 正在导入…</p>}
+      {busy && <p className="muted"><Loader2 size={13} className="spin" /> {t("正在导入…")}</p>}
       {err && <div className="todo-err">{err}</div>}
     </Modal>
   );
@@ -281,7 +281,7 @@ function EnhanceModal({ meeting, editor, onClose }: { meeting: Meeting; editor: 
 
   const run = async () => {
     const v = editor()?.view;
-    if (!v) { setPhase({ k: "error", msg: "请先打开会议笔记" }); return; }
+    if (!v) { setPhase({ k: "error", msg: t("请先打开会议笔记") }); return; }
     snap.current = v.state.doc.toString();
     abort.current?.abort();
     const ac = new AbortController();
@@ -302,7 +302,7 @@ function EnhanceModal({ meeting, editor, onClose }: { meeting: Meeting; editor: 
     const h = editor();
     const v = h?.view;
     if (!h || !v) return;
-    if (v.state.doc.toString() !== snap.current) { setPhase({ k: "error", msg: "整理期间笔记又改过了，请重新生成" }); return; }
+    if (v.state.doc.toString() !== snap.current) { setPhase({ k: "error", msg: t("整理期间笔记又改过了，请重新生成") }); return; }
     h.replaceAll(phase.content, 0);
     onClose();
   };
@@ -311,38 +311,38 @@ function EnhanceModal({ meeting, editor, onClose }: { meeting: Meeting; editor: 
   const close = () => { abort.current?.abort(); onClose(); };
 
   return (
-    <Modal title="整理笔记" onClose={close} actions={<>
-      <button className="btn ghost" onClick={close}>{phase.k === "result" ? "放弃" : "取消"}</button>
-      {phase.k !== "running" && <button className="btn ghost" onClick={() => void run()}><RotateCcw size={13} />重新生成</button>}
-      {phase.k === "result" && <button className="btn primary" onClick={accept}><Check size={14} />接受</button>}
+    <Modal title={t("整理笔记")} onClose={close} actions={<>
+      <button className="btn ghost" onClick={close}>{phase.k === "result" ? t("放弃") : t("取消")}</button>
+      {phase.k !== "running" && <button className="btn ghost" onClick={() => void run()}><RotateCcw size={13} />{t("重新生成")}</button>}
+      {phase.k === "result" && <button className="btn primary" onClick={accept}><Check size={14} />{t("接受")}</button>}
     </>}>
       <div className="enhance-modal">
         {phase.k === "running" && (
-          <p className="muted"><Loader2 size={14} className="spin" /> 正在结合转写稿整理你的笔记{phase.chars ? `（${phase.chars} 字）` : "…"}</p>
+          <p className="muted"><Loader2 size={14} className="spin" /> {phase.chars ? t("正在结合转写稿整理你的笔记（{n} 字）", { n: phase.chars }) : t("正在结合转写稿整理你的笔记…")}</p>
         )}
         {phase.k === "error" && <div className="todo-err">{phase.msg}</div>}
         {phase.k === "result" && (
           <>
             <div className="ai-edit-bar">
-              <span className="ai-edit-summary">你写的每一条都保留了；原始记录放在最后的折叠块里。时间点可以点开转写稿对应的段落。</span>
+              <span className="ai-edit-summary">{t("你写的每一条都保留了；原始记录放在最后的折叠块里。时间点可以点开转写稿对应的段落。")}</span>
               <div className="seg">
-                <button className={mode === "render" ? "on" : ""} onClick={() => { setMode("render"); localStorage.setItem("ardelva.aiEditView", "render"); }}>效果</button>
-                <button className={mode === "source" ? "on" : ""} onClick={() => { setMode("source"); localStorage.setItem("ardelva.aiEditView", "source"); }}>源码</button>
+                <button className={mode === "render" ? "on" : ""} onClick={() => { setMode("render"); localStorage.setItem("ardelva.aiEditView", "render"); }}>{t("效果")}</button>
+                <button className={mode === "source" ? "on" : ""} onClick={() => { setMode("source"); localStorage.setItem("ardelva.aiEditView", "source"); }}>{t("源码")}</button>
               </div>
             </div>
             {mode === "render" ? (
               <div className="ai-diff ai-render enhance-diff">
                 {diff.map((d, i) => d.kind === "skip"
-                  ? <div key={i} className="ai-diff-skip">⋯ {d.count} 段没变</div>
+                  ? <div key={i} className="ai-diff-skip">⋯ {t("{n} 段没变", { n: d.count })}</div>
                   : <div key={i} className={`ai-block ${d.kind}`}>
-                      {d.kind !== "same" && <span className="ai-block-tag">{d.kind === "add" ? "新" : "删"}</span>}
+                      {d.kind !== "same" && <span className="ai-block-tag">{d.kind === "add" ? t("新") : t("删")}</span>}
                       <Markdown text={renderable(d.text)} />
                     </div>)}
               </div>
             ) : (
               <div className="ai-diff enhance-diff">
                 {diff.map((d, i) => d.kind === "skip"
-                  ? <div key={i} className="ai-diff-skip">⋯ {d.count} 行没变</div>
+                  ? <div key={i} className="ai-diff-skip">⋯ {t("{n} 行没变", { n: d.count })}</div>
                   : <div key={i} className={`ai-diff-line ${d.kind}`}><span>{d.kind === "add" ? "+" : d.kind === "del" ? "−" : " "}</span>{d.text || " "}</div>)}
               </div>
             )}
@@ -371,12 +371,12 @@ export function EventMeetingLinks({ event, calendar }: { event: CalEvent; calend
       <NotebookPen size={14} />
       {m ? (
         <>
-          {m.notePath && <a href={`/notes/${m.noteId}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${m.noteId}`); }}>会议笔记</a>}
-          {m.transcriptPath && <a href={`/notes/${m.transcriptId}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${m.transcriptId}`); }}>转写稿</a>}
+          {m.notePath && <a href={`/notes/${m.noteId}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${m.noteId}`); }}>{t("会议笔记")}</a>}
+          {m.transcriptPath && <a href={`/notes/${m.transcriptId}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${m.transcriptId}`); }}>{t("转写稿")}</a>}
         </>
       ) : (
         <button className="btn ghost sm" disabled={busy} onClick={() => { setBusy(true); openEventNote(event, calendar).catch((e) => { setErr(errorText(e)); setBusy(false); }); }}>
-          <NotebookPen size={13} />记笔记
+          <NotebookPen size={13} />{t("记笔记")}
         </button>
       )}
       {err && <span className="warn">{err}</span>}

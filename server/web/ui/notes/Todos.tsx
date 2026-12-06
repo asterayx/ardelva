@@ -1,25 +1,19 @@
 // 待办：侧栏的「待办」汇总（已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期）、笔记里的 ```tasks 查询块。到期日显示在日历页。
 import { useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, Repeat } from "lucide-react";
-import { GROUP_LABEL, GROUP_ORDER, PRIORITY_SIGN, compareTasks, runTaskQuery, shortDate, taskGroup, type TaskGroup } from "../../../src/notes/todo";
-import { pickDate, useTodoSync, useTodos, type TaskItem } from "../../lib/todo";
+import { GROUP_LABEL, GROUP_ORDER, PRIORITY_SIGN, compareTasks, runTaskQuery, taskGroup, type TaskGroup } from "../../../src/notes/todo";
+import { pickDate, relDateLabel, useTodoSync, useTodos, type TaskItem } from "../../lib/todo";
+import { t as tr, tx } from "../../lib/i18n";
 import { baseName } from "../../lib/notes";
 import { errorText } from "../common";
 
-const addDay = (d: string, n: number) => new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10) + n)).toISOString().slice(0, 10);
-
-export function relDate(d: string, today: string): string {
-  if (d === today) return "今天";
-  if (d === addDay(today, 1)) return "明天";
-  if (d === addDay(today, -1)) return "昨天";
-  return shortDate(d, today);
-}
+export const relDate = relDateLabel;
 
 /// 描述里的 [[链接]] 显示成文字，#标签 显示成标签色
 function TaskText({ text }: { text: string }) {
   const clean = text.replace(/!?\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2").replace(/!?\[\[([^\]]+)\]\]/g, "$1");
   const parts = clean.split(/((?:^|\s)#[\p{L}\p{N}_][\p{L}\p{N}_\-/]*)/u);
-  return <>{parts.map((p, i) => /^\s?#/.test(p) ? <span key={i} className="todo-tag">{p}</span> : p || null)}{!clean && <span className="muted">（空）</span>}</>;
+  return <>{parts.map((p, i) => /^\s?#/.test(p) ? <span key={i} className="todo-tag">{p}</span> : p || null)}{!clean && <span className="muted">{tr("（空）")}</span>}</>;
 }
 
 export function TaskRow({ t, today, onOpen, showPath = true }: { t: TaskItem; today: string; onOpen?: (t: TaskItem) => void; showPath?: boolean }) {
@@ -35,7 +29,7 @@ export function TaskRow({ t, today, onOpen, showPath = true }: { t: TaskItem; to
         <span className="todo-text">{t.priority && <span className="todo-prio">{PRIORITY_SIGN[t.priority]}</span>}<TaskText text={t.text} /></span>
         <span className="todo-meta">
           {t.due && (
-            <button className={`todo-date ${late ? "late" : ""} ${!done && t.due === today ? "now" : ""}`} title="修改到期日"
+            <button className={`todo-date ${late ? "late" : ""} ${!done && t.due === today ? "now" : ""}`} title={tr("修改到期日")}
               onClick={(e) => { e.stopPropagation(); pickDate(e.currentTarget, t.due, (v) => setDate(t, "due", v).catch((x) => setErr(errorText(x)))); }}>
               📅 {relDate(t.due, today)}
             </button>
@@ -73,7 +67,7 @@ export function TodoPanel({ onOpen }: { onOpen: (t: TaskItem) => void }) {
     setClosed(n);
     localStorage.setItem("ardelva.todoClosed", JSON.stringify([...n]));
   };
-  if (!loaded) return <div className="empty">正在载入待办…</div>;
+  if (!loaded) return <div className="empty">{tr("正在载入待办…")}</div>;
   const section = (k: string, label: string, list: TaskItem[], cls = "") => (
     <div key={k} className={`todo-group ${cls}`}>
       <button className="todo-group-head" onClick={() => toggleGroup(k)}>
@@ -84,10 +78,10 @@ export function TodoPanel({ onOpen }: { onOpen: (t: TaskItem) => void }) {
   );
   return (
     <div className="todo-panel">
-      {groups.size === 0 && <div className="empty">没有未完成的待办。在笔记里写 <code>- [ ] 事项 📅 2026-12-10</code>，或者输入 <code>@明天</code> 选日期，就会出现在这里。</div>}
-      {GROUP_ORDER.filter((k) => groups.has(k)).map((k) => section(k, GROUP_LABEL[k], groups.get(k)!, k))}
-      {doneToday.length > 0 && section("done", "今天完成", doneToday, "done")}
-      {hidden > 0 && <p className="todo-hidden">另有 {hidden} 条还没到开始日期（🛫）</p>}
+      {groups.size === 0 && <div className="empty">{tx("没有未完成的待办。在笔记里写 {example}，或者输入 {shortcut} 选日期，就会出现在这里。", { example: <code>{tr("- [ ] 事项 📅 2026-12-10")}</code>, shortcut: <code>@明天</code> })}</div>}
+      {GROUP_ORDER.filter((k) => groups.has(k)).map((k) => section(k, tr(GROUP_LABEL[k]), groups.get(k)!, k))}
+      {doneToday.length > 0 && section("done", tr("今天完成"), doneToday, "done")}
+      {hidden > 0 && <p className="todo-hidden">{tr("另有 {n} 条还没到开始日期（🛫）", { n: hidden })}</p>}
     </div>
   );
 }
@@ -99,11 +93,11 @@ export function TaskQueryView({ query, onOpen }: { query: string; onOpen?: (t: T
   const r = useMemo(() => runTaskQuery(tasks, query, today), [tasks, query, today]);
   return (
     <div className="todo-query">
-      <div className="todo-query-head">待办查询{loaded && <small>{r.total} 条{r.tasks.length < r.total ? `，显示 ${r.tasks.length} 条` : ""}</small>}</div>
-      {!loaded ? <div className="muted">正在载入…</div>
+      <div className="todo-query-head">{tr("待办查询")}{loaded && <small>{r.tasks.length < r.total ? tr("{total} 条，显示 {n} 条", { total: r.total, n: r.tasks.length }) : tr("{total} 条", { total: r.total })}</small>}</div>
+      {!loaded ? <div className="muted">{tr("正在载入…")}</div>
         : r.tasks.length ? r.tasks.map((t) => <TaskRow key={`${t.noteId}:${t.line}`} t={t} today={today} onOpen={onOpen} />)
-        : <div className="muted">没有符合条件的待办</div>}
-      {r.errors.length > 0 && <div className="todo-err">看不懂的条件（已忽略）：{r.errors.join("；")}</div>}
+        : <div className="muted">{tr("没有符合条件的待办")}</div>}
+      {r.errors.length > 0 && <div className="todo-err">{tr("看不懂的条件（已忽略）：{list}", { list: r.errors.join(tr("；")) })}</div>}
     </div>
   );
 }

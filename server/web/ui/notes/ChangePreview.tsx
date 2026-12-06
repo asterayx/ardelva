@@ -7,6 +7,7 @@ import { Check, MessageSquare, Sparkles, X } from "lucide-react";
 import { blockDiff, compactDiff, lineDiff } from "../../lib/linediff";
 import { Markdown } from "../../markdown/Markdown";
 import { computeTablesInMarkdown } from "../../../src/notes/formula";
+import { t } from "../../lib/i18n";
 
 export interface ChangeRequest {
   id: number;
@@ -50,7 +51,7 @@ export function ChangePreview({ req, onClose, onAdjust }: { req: ChangeRequest; 
 
   const accept = () => {
     const cur = view.state.doc.toString();
-    if (cur !== req.before) { setError("笔记在这期间变了，请回侧栏再写一次"); return; }
+    if (cur !== req.before) { setError(t("笔记在这期间变了，请回侧栏再写一次")); return; }
     const next = req.after;
     let a = 0;
     while (a < cur.length && a < next.length && cur[a] === next[a]) a++;
@@ -81,41 +82,41 @@ export function ChangePreview({ req, onClose, onAdjust }: { req: ChangeRequest; 
   const diff = useMemo(() => mode === "source" ? compactDiff(lineDiff(req.before, req.after)) : blockDiff(req.before, req.after), [req, mode]);
 
   return createPortal(
-    <div ref={box} className="ai-edit" style={pos ? { left: pos.left, top: pos.top } : { visibility: "hidden" }} role="dialog" aria-label="确认助理的修改">
+    <div ref={box} className="ai-edit" style={pos ? { left: pos.left, top: pos.top } : { visibility: "hidden" }} role="dialog" aria-label={t("确认助理的修改")}>
       <div className="ai-edit-head">
         <Sparkles size={14} />
         <span>{req.summary}</span>
-        <button className="icon-btn sm" aria-label="关闭" onClick={close}><X size={14} /></button>
+        <button className="icon-btn sm" aria-label={t("关闭")} onClick={close}><X size={14} /></button>
       </div>
       <div className="ai-edit-bar">
-        <span className="ai-edit-summary">确认后写进笔记，⌘Z 可以撤销</span>
+        <span className="ai-edit-summary">{t("确认后写进笔记，⌘Z 可以撤销")}</span>
         <div className="seg">
-          <button className={mode === "render" ? "on" : ""} onClick={() => switchView("render")}>效果</button>
-          <button className={mode === "source" ? "on" : ""} onClick={() => switchView("source")}>源码</button>
+          <button className={mode === "render" ? "on" : ""} onClick={() => switchView("render")}>{t("效果")}</button>
+          <button className={mode === "source" ? "on" : ""} onClick={() => switchView("source")}>{t("源码")}</button>
         </div>
       </div>
       {mode === "render" ? (
         <div className="ai-diff ai-render">
           {diff.map((d, i) => d.kind === "skip"
-            ? <div key={i} className="ai-diff-skip">⋯ {d.count} 段没变</div>
+            ? <div key={i} className="ai-diff-skip">⋯ {t("{n} 段没变", { n: d.count })}</div>
             : <div key={i} className={`ai-block ${d.kind}`}>
-                {d.kind !== "same" && <span className="ai-block-tag">{d.kind === "add" ? "新" : "删"}</span>}
+                {d.kind !== "same" && <span className="ai-block-tag">{d.kind === "add" ? t("新") : t("删")}</span>}
                 <Markdown text={renderable(d.text)} />
               </div>)}
         </div>
       ) : (
         <div className="ai-diff">
           {diff.map((d, i) => d.kind === "skip"
-            ? <div key={i} className="ai-diff-skip">⋯ {d.count} 行没变</div>
+            ? <div key={i} className="ai-diff-skip">⋯ {t("{n} 行没变", { n: d.count })}</div>
             : <div key={i} className={`ai-diff-line ${d.kind}`}><span>{d.kind === "add" ? "+" : d.kind === "del" ? "−" : " "}</span>{d.text || " "}</div>)}
         </div>
       )}
       {error && <div className="ai-edit-error">{error}</div>}
       <div className="ai-edit-chips">
-        {onAdjust && <button className="btn ghost sm" onClick={() => { onClose(false); onAdjust(); }} title="回侧栏告诉助理怎么改"><MessageSquare size={13} />接着调整</button>}
+        {onAdjust && <button className="btn ghost sm" onClick={() => { onClose(false); onAdjust(); }} title={t("回侧栏告诉助理怎么改")}><MessageSquare size={13} />{t("接着调整")}</button>}
         <span className="grow" />
-        <button className="btn ghost sm" onClick={close}>放弃</button>
-        <button className="btn primary sm" onClick={accept} title="⌘↩"><Check size={13} />接受</button>
+        <button className="btn ghost sm" onClick={close}>{t("放弃")}</button>
+        <button className="btn primary sm" onClick={accept} title="⌘↩"><Check size={13} />{t("接受")}</button>
       </div>
     </div>,
     document.body,

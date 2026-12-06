@@ -7,6 +7,7 @@ import { useStore } from "../lib/store";
 import { useRecent } from "../lib/recent";
 import { useNotes } from "../lib/notes";
 import { useNewPageRequest } from "../lib/newPage";
+import { t } from "../lib/i18n";
 import symbol from "../symbol.svg";
 
 const RECENT = 10;
@@ -30,7 +31,7 @@ export function Sidebar({ open }: { open: boolean }) {
         if (n && !n.deleted) out.push({ key: `n:${n.id}`, href: `/notes/${n.id}`, title: n.path.split("/").pop()!.replace(/\.md$/i, ""), tip: n.path, kind: "note", id: n.id });
       } else {
         const c = byId.get(it.id);
-        if (c) out.push({ key: `c:${c.id}`, href: `/c/${c.id}`, title: c.title || "新对话", tip: `对话：${c.title || "新对话"}`, kind: "conv", id: c.id });
+        if (c) out.push({ key: `c:${c.id}`, href: `/c/${c.id}`, title: c.title || t("新对话"), tip: t("对话：{title}", { title: c.title || t("新对话") }), kind: "conv", id: c.id });
       }
       if (out.length >= RECENT) break;
     }
@@ -55,16 +56,16 @@ export function Sidebar({ open }: { open: boolean }) {
 
   const running = useStore((s) => Object.values(s.runs).filter(Boolean).length);
   const main = [
-    { href: "/", label: "对话", icon: MessagesSquare, active: location === "/" || location === "/chat" || location === "/chats" || location.startsWith("/c/"), badge: running },
-    { href: "/notes", label: "笔记", icon: NotebookPen, active: location.startsWith("/notes") },
-    { href: "/plan", label: "计划", icon: CalendarCheck, active: location.startsWith("/plan") || location.startsWith("/calendar") },
+    { href: "/", label: t("对话"), icon: MessagesSquare, active: location === "/" || location === "/chat" || location === "/chats" || location.startsWith("/c/"), badge: running },
+    { href: "/notes", label: t("笔记"), icon: NotebookPen, active: location.startsWith("/notes") },
+    { href: "/plan", label: t("计划"), icon: CalendarCheck, active: location.startsWith("/plan") || location.startsWith("/calendar") },
   ];
   const tools = [
-    { href: "/translate", label: "翻译", icon: Languages, active: location.startsWith("/translate") },
-    { href: "/memory", label: "记忆", icon: Brain, active: location.startsWith("/memory") },
-    { href: "/tasks", label: "定时任务", icon: AlarmClock, active: location.startsWith("/tasks") },
-    { href: "/stats", label: "运行统计", icon: BarChart3, active: location.startsWith("/stats") },
-    { href: "/settings", label: "设置", icon: Settings, active: location.startsWith("/settings") },
+    { href: "/translate", label: t("翻译"), icon: Languages, active: location.startsWith("/translate") },
+    { href: "/memory", label: t("记忆"), icon: Brain, active: location.startsWith("/memory") },
+    { href: "/tasks", label: t("定时任务"), icon: AlarmClock, active: location.startsWith("/tasks") },
+    { href: "/stats", label: t("运行统计"), icon: BarChart3, active: location.startsWith("/stats") },
+    { href: "/settings", label: t("设置"), icon: Settings, active: location.startsWith("/settings") },
   ];
 
   return (
@@ -75,20 +76,20 @@ export function Sidebar({ open }: { open: boolean }) {
       <nav className="sidebar-main">
         {main.map(({ href, label, icon: Icon, active, badge }) => (
           <Link key={href} href={href} className={`nav-item ${active ? "active" : ""}`}><Icon size={16} strokeWidth={1.75} />{label}
-            {!!badge && <span className="nav-badge" title={`${badge} 个对话在运行`}><i className="live-dot" />{badge}</span>}</Link>
+            {!!badge && <span className="nav-badge" title={t("{n} 个对话在运行", { n: badge })}><i className="live-dot" />{badge}</span>}</Link>
         ))}
       </nav>
       <div className="conv-list">
-        <div className="conv-group">最近打开</div>
-        {notesLoaded && recent.length === 0 && <div className="empty">打开过的笔记和对话会列在这里</div>}
+        <div className="conv-group">{t("最近打开")}</div>
+        {notesLoaded && recent.length === 0 && <div className="empty">{t("打开过的笔记和对话会列在这里")}</div>}
         {recent.map((r) => (
           <Link key={r.key} href={r.href} className={`conv-item recent-item ${location === r.href ? "active" : ""}`} title={r.tip}>
             <div className="conv-title">
               {r.kind === "note"
-                ? <FileText size={13} className="recent-icon" aria-label="笔记" />
-                : <MessageSquare size={13} className="recent-icon conv" aria-label="对话" />}
+                ? <FileText size={13} className="recent-icon" aria-label={t("笔记")} />
+                : <MessageSquare size={13} className="recent-icon conv" aria-label={t("对话")} />}
               <span>{r.title}</span>
-              {r.kind === "conv" && runs[r.id] && <i className="live-dot" title="正在运行" />}
+              {r.kind === "conv" && runs[r.id] && <i className="live-dot" title={t("正在运行")} />}
             </div>
           </Link>
         ))}
@@ -101,7 +102,7 @@ export function Sidebar({ open }: { open: boolean }) {
         ))}
       </nav>
       <div className={`conn ${connection}`}>
-        <i />{connection === "online" ? "已连接" : connection === "connecting" ? "正在连接…" : "连接已断开，正在重试"}
+        <i />{connection === "online" ? t("已连接") : connection === "connecting" ? t("正在连接…") : t("连接已断开，正在重试")}
       </div>
     </aside>
   );

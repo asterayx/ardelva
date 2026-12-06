@@ -4,6 +4,7 @@ import {
   Search, Globe, Clock, MapPin, Calendar, Bell, ListChecks, ClipboardCopy, FileText, ArrowUpDown, Brain,
   Code2, AlarmClock, Puzzle,
 } from "lucide-react";
+import { locale, t } from "./i18n";
 
 const titles: Record<string, string> = {
   search_web: "搜索", fetch_webpage: "阅读网页", get_current_datetime: "查看时间", get_current_location: "获取位置",
@@ -17,7 +18,7 @@ const titles: Record<string, string> = {
 };
 
 export function toolTitle(name: string): string {
-  if (titles[name]) return titles[name];
+  if (titles[name]) return t(titles[name]);
   if (name.startsWith("mcp_") || name.includes("__")) return name.replaceAll("__", " · ");
   return name;
 }
@@ -62,26 +63,28 @@ export async function runWebTool(name: string, args: string): Promise<string> {
   const a = JSON.parse(args || "{}") as Record<string, unknown>;
   switch (name) {
     case "clipboard_write": {
-      const t = String(a.text ?? "");
-      await navigator.clipboard.writeText(t);
-      return `已复制 ${[...t].length} 个字符。`;
+      const txt = String(a.text ?? "");
+      await navigator.clipboard.writeText(txt);
+      return t("已复制 {n} 个字符。", { n: [...txt].length });
     }
     case "clipboard_read": {
-      const t = await navigator.clipboard.readText();
-      return t ? (t.length > 20000 ? t.slice(0, 20000) + "\n…（已截断）" : t) : "剪贴板为空。";
+      const txt = await navigator.clipboard.readText();
+      return txt ? (txt.length > 20000 ? txt.slice(0, 20000) + "\n" + t("…（已截断）") : txt) : t("剪贴板为空。");
     }
     case "open_url": {
       const u = new URL(String(a.url ?? ""));
-      if (!["http:", "https:", "mailto:", "tel:", "sms:"].includes(u.protocol)) throw new Error(`不支持在网页上打开 ${u.protocol} 链接`);
+      if (!["http:", "https:", "mailto:", "tel:", "sms:"].includes(u.protocol)) throw new Error(t("不支持在网页上打开 {protocol} 链接", { protocol: u.protocol }));
       window.open(u.toString(), "_blank", "noopener,noreferrer");
-      return `已在浏览器打开：${u.toString()}`;
+      return t("已在浏览器打开：{url}", { url: u.toString() });
     }
     case "get_current_location": {
       const pos = await new Promise<GeolocationPosition>((ok, fail) =>
-        navigator.geolocation.getCurrentPosition(ok, (e) => fail(new Error(`定位失败：${e.message}`)), { enableHighAccuracy: true, timeout: 15000 }));
+        navigator.geolocation.getCurrentPosition(ok, (e) => fail(new Error(t("定位失败：{error}", { error: e.message }))), { enableHighAccuracy: true, timeout: 15000 }));
       const c = pos.coords;
-      return `地址：（网页端无法解析地址）\n坐标（WGS84）：${c.latitude.toFixed(6)}, ${c.longitude.toFixed(6)}\n精度：约 ${Math.round(c.accuracy)} 米\n定位时间：${new Date(pos.timestamp).toLocaleString("zh-CN")}`;
+      return t("地址：（网页端无法解析地址）\n坐标（WGS84）：{lat}, {lng}\n精度：约 {accuracy} 米\n定位时间：{time}", {
+        lat: c.latitude.toFixed(6), lng: c.longitude.toFixed(6), accuracy: Math.round(c.accuracy), time: new Date(pos.timestamp).toLocaleString(locale),
+      });
     }
   }
-  throw new Error("网页上不能执行这个工具");
+  throw new Error(t("网页上不能执行这个工具"));
 }

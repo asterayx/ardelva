@@ -12,23 +12,24 @@ import { TaskRow, TodoPanel } from "./notes/Todos";
 import { setPendingLine } from "./notes/Templates";
 import { CalendarPage } from "./Calendar";
 import { TopBar } from "./common";
+import { t, tx } from "../lib/i18n";
 
 export type PlanView = "today" | "calendar" | "todo";
 const VIEWS: { key: PlanView; href: string; label: string; icon: typeof Sun }[] = [
-  { key: "today", href: "/plan", label: "今天", icon: Sun },
-  { key: "calendar", href: "/plan/calendar", label: "日历", icon: CalendarDays },
-  { key: "todo", href: "/plan/todo", label: "待办", icon: ListTodo },
+  { key: "today", href: "/plan", label: t("今天"), icon: Sun },
+  { key: "calendar", href: "/plan/calendar", label: t("日历"), icon: CalendarDays },
+  { key: "todo", href: "/plan/todo", label: t("待办"), icon: ListTodo },
 ];
 
 /// 打开待办所在的笔记，光标放到那一行
-export function openTask(navigate: (to: string) => void, t: TaskItem) {
-  setPendingLine(t.noteId, t.line);
-  navigate(`/notes/${t.noteId}`);
+export function openTask(navigate: (to: string) => void, task: TaskItem) {
+  setPendingLine(task.noteId, task.line);
+  navigate(`/notes/${task.noteId}`);
 }
 
 export function PlanPage({ view, menu }: { view: PlanView; menu: ReactNode }) {
   const tabs = (
-    <nav className="plan-tabs" aria-label="计划">
+    <nav className="plan-tabs" aria-label={t("计划")}>
       {VIEWS.map(({ key, href, label, icon: Icon }) => (
         <Link key={key} href={href} className={view === key ? "active" : ""}><Icon size={14} />{label}</Link>
       ))}
@@ -51,12 +52,12 @@ function PlanToday() {
   return (
     <div className="plan-today">
       <section className="plan-col">
-        <h2 className="plan-h">日程</h2>
+        <h2 className="plan-h">{t("日程")}</h2>
         <AgendaPanel />
       </section>
       <section className="plan-col">
-        <h2 className="plan-h">待办<Link href="/plan/todo" className="plan-more">全部待办<ChevronRight size={13} /></Link></h2>
-        <SoonTodos onOpen={(t) => openTask(navigate, t)} />
+        <h2 className="plan-h">{t("待办")}<Link href="/plan/todo" className="plan-more">{t("全部待办")}<ChevronRight size={13} /></Link></h2>
+        <SoonTodos onOpen={(task) => openTask(navigate, task)} />
       </section>
     </div>
   );
@@ -77,19 +78,19 @@ function SoonTodos({ onOpen }: { onOpen: (t: TaskItem) => void }) {
     for (const list of g.values()) list.sort(compareTasks);
     return { groups: g, later, doneToday: tasks.filter((t) => t.done && t.doneDate === today) };
   }, [tasks, today]);
-  if (!loaded) return <div className="empty">正在载入待办…</div>;
+  if (!loaded) return <div className="empty">{t("正在载入待办…")}</div>;
   const section = (k: string, label: string, list: TaskItem[]) => (
     <div key={k} className={`todo-group ${k}`}>
       <div className="todo-group-head"><span>{label}</span><small>{list.length}</small></div>
-      {list.map((t) => <TaskRow key={`${t.noteId}:${t.line}`} t={t} today={today} onOpen={onOpen} />)}
+      {list.map((task) => <TaskRow key={`${task.noteId}:${task.line}`} t={task} today={today} onOpen={onOpen} />)}
     </div>
   );
   return (
     <div className="todo-panel">
-      {groups.size === 0 && <div className="empty">今天和明天没有要办的事。{later > 0 ? `之后还有 ${later} 条，见「全部待办」。` : <>在笔记里写 <code>- [ ] 事项 📅 2026-12-10</code>，或者输入 <code>@明天</code> 选日期，就会出现在这里。</>}</div>}
-      {(["overdue", "today", "tomorrow"] as const).filter((k) => groups.has(k)).map((k) => section(k, GROUP_LABEL[k], groups.get(k)!))}
-      {doneToday.length > 0 && section("done", "今天完成", doneToday)}
-      {groups.size > 0 && later > 0 && <p className="todo-hidden">之后还有 {later} 条</p>}
+      {groups.size === 0 && <div className="empty">{later > 0 ? t("今天和明天没有要办的事。之后还有 {n} 条，见「全部待办」。", { n: later }) : tx("今天和明天没有要办的事。在笔记里写 {example}，或者输入 {at} 选日期，就会出现在这里。", { example: <code>{t("- [ ] 事项 📅 2026-12-10")}</code>, at: <code>@明天</code> })}</div>}
+      {(["overdue", "today", "tomorrow"] as const).filter((k) => groups.has(k)).map((k) => section(k, t(GROUP_LABEL[k]), groups.get(k)!))}
+      {doneToday.length > 0 && section("done", t("今天完成"), doneToday)}
+      {groups.size > 0 && later > 0 && <p className="todo-hidden">{t("之后还有 {n} 条", { n: later })}</p>}
     </div>
   );
 }
@@ -98,7 +99,7 @@ function PlanTodo() {
   const [, navigate] = useLocation();
   return (
     <div className="plan-single">
-      <TodoPanel onOpen={(t) => openTask(navigate, t)} />
+      <TodoPanel onOpen={(task) => openTask(navigate, task)} />
     </div>
   );
 }

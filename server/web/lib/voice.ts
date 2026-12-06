@@ -2,6 +2,7 @@
 // 各浏览器录出的格式不同（Chrome webm/opus、Safari mp4），不是每个识别服务都收 webm，
 // 所以统一在浏览器里转成 WAV：哪家服务都认，16 kHz 单声道一分钟不到 2 MB。
 import { API } from "./api";
+import { t } from "./i18n";
 
 /// 最长录音时间，到时自动停止
 export const MAX_RECORD_SECONDS = 5 * 60;
@@ -25,9 +26,9 @@ export class Recorder {
       this.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true } });
     } catch (e) {
       const name = (e as DOMException)?.name;
-      if (name === "NotAllowedError" || name === "SecurityError") throw new Error("没有麦克风权限：请在浏览器地址栏旁允许本网站使用麦克风");
-      if (name === "NotFoundError") throw new Error("没有找到麦克风");
-      throw new Error("无法打开麦克风" + (window.isSecureContext ? "" : "（需要 HTTPS 访问）"));
+      if (name === "NotAllowedError" || name === "SecurityError") throw new Error(t("没有麦克风权限：请在浏览器地址栏旁允许本网站使用麦克风"));
+      if (name === "NotFoundError") throw new Error(t("没有找到麦克风"));
+      throw new Error(window.isSecureContext ? t("无法打开麦克风") : t("无法打开麦克风（需要 HTTPS 访问）"));
     }
     this.chunks = [];
     const rec = new MediaRecorder(this.stream);

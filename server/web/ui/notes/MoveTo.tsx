@@ -1,4 +1,5 @@
 // 「移动到…」：选一个文件夹，把笔记、附件或文件夹移过去（手机上没法拖动，桌面也可以用）
+import { t } from "../../lib/i18n";
 import { useMemo, useState } from "react";
 import { Folder, Home } from "lucide-react";
 import { Modal } from "../common";
@@ -32,16 +33,16 @@ export function MoveToDialog({ target, notes, onMove, onClose }: {
   const shown = ["", ...folders].filter((d) => !f || d.toLowerCase().includes(f));
   const name = typeof target === "string" ? baseName(target) : target.kind === "md" ? baseName(target.path) : path.split("/").pop()!;
   return (
-    <Modal title={`把「${name}」移动到`} onClose={onClose} actions={<button className="btn ghost" onClick={onClose}>取消</button>}>
-      <input className="input" autoFocus placeholder="搜索文件夹" value={filter} onChange={(e) => setFilter(e.target.value)} />
+    <Modal title={t("把「{name}」移动到", { name })} onClose={onClose} actions={<button className="btn ghost" onClick={onClose}>{t("取消")}</button>}>
+      <input className="input" autoFocus placeholder={t("搜索文件夹")} value={filter} onChange={(e) => setFilter(e.target.value)} />
       <div className="pick-list move-list">
         {shown.map((d) => (
           <button key={d || "/"} className={d === from ? "active" : ""} disabled={d === from} onClick={() => onMove(d)}>
-            <b>{d ? <Folder size={14} /> : <Home size={14} />}{d ? baseName(d) : "最外层"}{d === from ? "（现在在这里）" : ""}</b>
+            <b>{d ? <Folder size={14} /> : <Home size={14} />}{d ? baseName(d) : t("最外层")}{d === from ? t("（现在在这里）") : ""}</b>
             {d && d.includes("/") && <small>{d}</small>}
           </button>
         ))}
-        {!shown.length && <p className="muted">没有找到文件夹</p>}
+        {!shown.length && <p className="muted">{t("没有找到文件夹")}</p>}
       </div>
     </Modal>
   );

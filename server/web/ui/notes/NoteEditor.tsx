@@ -20,7 +20,8 @@ import { findBlock, findHeading, headingLinkText, newBlockId, ensureBlockId, par
 import { NotesAPI, baseName, cachedRaw, resolveLink, useNotes, type NoteMeta } from "../../lib/notes";
 import { errorText } from "../common";
 import { TASK_LINE, parseTaskLine, setTaskDate, todoSuggestions } from "../../../src/notes/todo";
-import { localToday, pickDate, useTodos } from "../../lib/todo";
+import { localToday, pickDate, shortDateLabel, useTodos } from "../../lib/todo";
+import { t as tr } from "../../lib/i18n";
 
 /// 正文从哪里开始：开头有属性（--- 块）时是它之后，否则是 0
 const bodyStart = (md: string) => Math.min(splitFrontmatterBlock(md)?.end ?? 0, md.length);
@@ -170,12 +171,12 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
         } else if (r.conflict) {
           saved.current = r.content ?? "";
           applyServer(view, content, saved.current, sinceSave.current);
-          cb.current.onState("error", `和别处的修改冲突：你刚才的内容已另存为「${baseName(r.conflict.path)}」`);
+          cb.current.onState("error", tr("和别处的修改冲突：你刚才的内容已另存为「{name}」", { name: baseName(r.conflict.path) }));
           return;
         } else saved.current = content;
         cb.current.onState(view.state.doc.toString() === saved.current ? "saved" : "dirty");
       } catch (e) {
-        cb.current.onState("error", `保存失败：${errorText(e)}`);
+        cb.current.onState("error", tr("保存失败：{error}", { error: errorText(e) }));
       } finally {
         saving.current = null;
         sinceSave.current = null;
@@ -224,7 +225,7 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
           }).concat(notes().filter((x) => x.kind === "md" && x.id !== note.id && x.aliases?.length).flatMap((x) => x.aliases!.map((alias) => {
             const name = (names.get(baseName(x.path).toLowerCase()) ?? 0) > 1 ? x.path.replace(/\.md$/i, "") : baseName(x.path);
             return {
-              label: alias, detail: `别名 → ${baseName(x.path)}`, type: "text", boost: x.mtime / 1e13 - 0.1,
+              label: alias, detail: tr("别名 → {name}", { name: baseName(x.path) }), type: "text", boost: x.mtime / 1e13 - 0.1,
               apply: (view: EditorView, _c: unknown, from: number, to: number) => {
                 const close = view.state.sliceDoc(to, to + 2) === "]]";
                 const insert = `${name}|${alias}` + (close ? "" : "]]");
@@ -261,7 +262,11 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
         if (!list.length) return null;
         return {
           from: at, filter: false,
-          options: list.map((x, i) => ({ label: "@" + x.label, detail: x.detail, apply: x.insert, boost: -i, type: "keyword" })),
+          options: list.map((x, i) => {
+            // 日期的说明按界面语言显示（插入的内容不变）
+            const dm = /^(\S+) (\d{4}-\d{2}-\d{2})$/.exec(x.insert);
+            return { label: "@" + x.label, detail: dm ? `${dm[1]} ${shortDateLabel(dm[2], today)}` : x.detail, apply: x.insert, boost: -i, type: "keyword" };
+          }),
         };
       };
       const completeSub = async (ctx: CompletionContext): Promise<CompletionResult | null> => {
@@ -315,7 +320,7 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
                 if (!res || res.text === r.content) return;
                 await NotesAPI.save({ id: tn.id, path: r.note.path, baseRev: r.note.rev, content: res.text });
                 contentCache.delete(tn.id);
-              }).catch((e) => cb.current.onState("error", `给「${baseName(tn.path)}」加段落 ID 失败：${errorText(e)}`));
+              }).catch((e) => cb.current.onState("error", tr("给「{name}」加段落 ID 失败：{error}", { name: baseName(tn.path), error: errorText(e) })));
             },
           })),
         };
@@ -330,7 +335,7 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
         closeBrackets(),
         autocompletion({ override: [completeTodo, completeSub, complete], icons: false }),
         search({ top: true }),
-        placeholder("开始写… 用 [[ 链接其他笔记，# 加标签；⌘J 或「@ai 指令」让 AI 帮你改"),
+        placeholder(tr("开始写… 用 [[ 链接其他笔记，# 加标签；⌘J 或「@ai 指令」让 AI 帮你改")),
         livePreview({
           openLink: (target) => cb.current.onOpen(target),
           exists: (target) => !!resolveLink(target, mdPaths(), note.path) || !!fileByTarget(target),

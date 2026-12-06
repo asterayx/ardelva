@@ -22,6 +22,7 @@ import { deleteCol, deleteRow, insertCol, insertRow, parseTable, setAlign, setCe
 import { parseProperties, setFrontmatter, splitFrontmatterBlock, type Prop, type PropValue } from "../../../src/notes/properties";
 import { PropertiesPanel } from "./Properties";
 import type { LiveOptions } from "./livePreview";
+import { t as tl } from "../../lib/i18n";
 
 export const IMG_EXT = /\.(png|jpe?g|gif|webp|svg|bmp|heic|avif)$/i;
 
@@ -80,9 +81,9 @@ class MermaidWidget extends WidgetType {
   toDOM(view: EditorView) {
     const d = document.createElement("div");
     d.className = "cm-mermaid";
-    d.textContent = "正在绘制图表…";
+    d.textContent = tl("正在绘制图表…");
     renderMermaid(this.code).then((svg) => { d.innerHTML = svg; view.requestMeasure(); })
-      .catch((e) => { d.classList.add("error"); d.textContent = `Mermaid 图有错误：${e instanceof Error ? e.message.split("\n")[0] : String(e)}`; });
+      .catch((e) => { d.classList.add("error"); d.textContent = tl("Mermaid 图有错误：{error}", { error: e instanceof Error ? e.message.split("\n")[0] : String(e) }); });
     d.addEventListener("mousedown", (e) => { e.preventDefault(); enter(view, d); });
     return d;
   }
@@ -144,7 +145,7 @@ class CommentWidget extends WidgetType {
   toDOM(view: EditorView) {
     const d = document.createElement("div");
     d.className = "cm-comment-block";
-    d.textContent = `%% 注释（${this.lines} 行，阅读时不显示）`;
+    d.textContent = tl("%% 注释（{n} 行，阅读时不显示）", { n: this.lines });
     d.addEventListener("mousedown", (e) => { e.preventDefault(); enter(view, d); });
     return d;
   }
@@ -211,12 +212,12 @@ class EmbedWidget extends WidgetType {
     title.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); this.o.openLink(this.link); });
     const edit = document.createElement("button");
     edit.className = "cm-embed-edit";
-    edit.textContent = "编辑链接";
+    edit.textContent = tl("编辑链接");
     edit.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); enter(view, wrap); });
     head.append(title, edit);
     const body = document.createElement("div");
     body.className = "cm-embed-body";
-    body.textContent = "正在载入…";
+    body.textContent = tl("正在载入…");
     wrap.append(head, body);
     // 嵌入内容里的链接在应用里打开
     body.addEventListener("click", (e) => {
@@ -230,13 +231,13 @@ class EmbedWidget extends WidgetType {
     const load = () => {
       embedContent(this.link, this.host, 0).then((r) => {
         if (!wrap.isConnected && lastRev !== -1) return;
-        if (!r) { body.textContent = `找不到「${this.link}」`; body.classList.add("missing"); return; }
+        if (!r) { body.textContent = tl("找不到「{name}」", { name: this.link }); body.classList.add("missing"); return; }
         lastRev = r.note.rev;
         body.textContent = "";
         this.root ??= createRoot(body);
         this.root.render(createElement(Markdown, { text: r.text, className: "embed-md" }));
         setTimeout(() => view.requestMeasure(), 50);
-      }).catch(() => { body.textContent = "载入失败"; });
+      }).catch(() => { body.textContent = tl("载入失败"); });
     };
     load();
     // 被嵌入的笔记改了：重新载入
@@ -313,7 +314,7 @@ export function decodeSafe(s: string) { try { return decodeURIComponent(s); } ca
 let pendingCell: { source: string; r: number; c: number; select?: boolean } | null = null;
 export function focusTableCell(source: string, r: number, c: number, select = false) { pendingCell = { source, r, c, select }; }
 
-const ALIGN_LABEL: Record<"left" | "center" | "right", string> = { left: "左对齐", center: "居中", right: "右对齐" };
+const ALIGN_TITLE: Record<"left" | "center" | "right", string> = { left: "这一列左对齐", center: "这一列居中", right: "这一列右对齐" };
 
 /// 表格：所见即所得。点单元格直接改（Tab / Shift+Tab 左右换格，Enter 到下一行，最后一格再按会加一行，Esc 离开），
 /// 上方工具条插入 / 删除行列、改这一列的对齐，「原文」进入 Markdown 编辑。改完（离开表格或改结构时）整张表写回原文，可以撤销。
@@ -478,18 +479,18 @@ class TableWidget extends WidgetType {
       const focus = f(p);
       commit(focus);
     };
-    btn("＋行", "在下面插入一行", () => structural(({ r, c }) => { const nr = Math.max(1, r + 1); model = insertRow(model, nr); return { r: nr, c }; }));
-    btn("＋列", "在右边插入一列", () => structural(({ r, c }) => { model = insertCol(model, c + 1); return { r, c: c + 1 }; }));
-    const delRow = btn("删行", "删除这一行", () => structural(({ r, c }) => { model = deleteRow(model, r); return { r: Math.min(r, model.rows.length - 1), c }; }), "danger");
-    const delCol = btn("删列", "删除这一列", () => structural(({ r, c }) => { model = deleteCol(model, c); return { r, c: Math.min(c, model.aligns.length - 1) }; }), "danger");
+    btn(tl("＋行"), tl("在下面插入一行"), () => structural(({ r, c }) => { const nr = Math.max(1, r + 1); model = insertRow(model, nr); return { r: nr, c }; }));
+    btn(tl("＋列"), tl("在右边插入一列"), () => structural(({ r, c }) => { model = insertCol(model, c + 1); return { r, c: c + 1 }; }));
+    const delRow = btn(tl("删行"), tl("删除这一行"), () => structural(({ r, c }) => { model = deleteRow(model, r); return { r: Math.min(r, model.rows.length - 1), c }; }), "danger");
+    const delCol = btn(tl("删列"), tl("删除这一列"), () => structural(({ r, c }) => { model = deleteCol(model, c); return { r, c: Math.min(c, model.aligns.length - 1) }; }), "danger");
     const sep = document.createElement("span");
     sep.className = "sep";
     bar.append(sep);
-    const alignBtns = (["left", "center", "right"] as const).map((a) => btn(a === "left" ? "⇤" : a === "center" ? "⇔" : "⇥", `这一列${ALIGN_LABEL[a]}`, () => structural(({ r, c }) => { model = setAlign(model, c, model.aligns[c] === a ? null : a); return { r, c }; })));
+    const alignBtns = (["left", "center", "right"] as const).map((a) => btn(a === "left" ? "⇤" : a === "center" ? "⇔" : "⇥", tl(ALIGN_TITLE[a]), () => structural(({ r, c }) => { model = setAlign(model, c, model.aligns[c] === a ? null : a); return { r, c }; })));
     const sep2 = document.createElement("span");
     sep2.className = "sep";
     bar.append(sep2);
-    btn("原文", "编辑表格的 Markdown 原文", () => { finish(); commit(); let from: number; try { from = view.posAtDOM(wrap); } catch { return; } view.dispatch({ selection: { anchor: from } }); view.focus(); });
+    btn(tl("原文"), tl("编辑表格的 Markdown 原文"), () => { finish(); commit(); let from: number; try { from = view.posAtDOM(wrap); } catch { return; } view.dispatch({ selection: { anchor: from } }); view.focus(); });
     const updateBar = () => {
       const { r, c } = at();
       delRow.disabled = r < 1;
@@ -768,8 +769,8 @@ class JotActionsWidget extends WidgetType {
     box.className = "cm-jot-actions";
     for (const a of JOT_ACTIONS) {
       const b = document.createElement("button");
-      b.textContent = a.label;
-      b.title = a.hint;
+      b.textContent = tl(a.label);
+      b.title = tl(a.hint);
       b.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); });
       b.addEventListener("click", (e) => {
         e.preventDefault();

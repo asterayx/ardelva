@@ -1,6 +1,7 @@
 // 把对话里单独的一段内容存到笔记：一个代码块，或者一个生成的文件。
 // 原文件存进笔记的「附件」；网页（HTML）和 SVG 还会截一张预览图（PNG）一起存，
 // 笔记里写成「预览截图 + 附件链接」，在不支持网页预览的地方（导出、别的 Markdown 软件、iOS 编辑模式）也看得到。
+import { t } from "./i18n";
 import { API } from "./api";
 import { NotesAPI } from "./notes";
 import { svgPage } from "../ui/HtmlPreview";
@@ -20,11 +21,11 @@ export const codeExt = (lang?: string) => EXT[(lang ?? "").toLowerCase()] ?? "tx
 /// 代码块默认的名字：网页用 <title>，否则按类型
 export function defaultClipName(code: string, kind: "html" | "svg" | "code"): string {
   if (kind === "html") {
-    const t = /<title[^>]*>([^<]{1,60})<\/title>/i.exec(code)?.[1]?.trim();
-    if (t) return t;
-    return "网页";
+    const title = /<title[^>]*>([^<]{1,60})<\/title>/i.exec(code)?.[1]?.trim();
+    if (title) return title;
+    return t("网页");
   }
-  return kind === "svg" ? "SVG 图" : "代码";
+  return kind === "svg" ? t("SVG 图") : t("代码");
 }
 
 const stamp = () => {
@@ -77,7 +78,7 @@ export async function snapshotSvg(svg: string): Promise<Blob | null> {
   const url = URL.createObjectURL(new Blob([svg], { type: "image/svg+xml" }));
   try {
     const img = new Image();
-    await new Promise<void>((ok, bad) => { img.onload = () => ok(); img.onerror = () => bad(new Error("SVG 打不开")); img.src = url; });
+    await new Promise<void>((ok, bad) => { img.onload = () => ok(); img.onerror = () => bad(new Error(t("SVG 打不开"))); img.src = url; });
     let w = img.naturalWidth || 800, h = img.naturalHeight || 600;
     const k = Math.min(2, 2000 / Math.max(w, h)) || 1; // 小图放大到 2 倍，大图限制在 2000 像素
     w = Math.max(1, Math.round(w * k)); h = Math.max(1, Math.round(h * k));
@@ -101,7 +102,7 @@ const preview = (kind: "html" | "svg", text: string) => (kind === "html" ? snaps
 async function withPreview(kind: "html" | "svg", text: string, file: string, stem: string): Promise<string> {
   const shot = await preview(kind, text);
   if (!shot) return `![[${file}]]`; // 截不了图：直接嵌入（网页里显示网页预览，SVG 显示成图）
-  const png = await NotesAPI.attach(shot, `${stem} 预览.png`);
+  const png = await NotesAPI.attach(shot, t("{name} 预览.png", { name: stem }));
   return `![[${png}]]\n\n📎 [[${file}]]`;
 }
 
@@ -120,7 +121,7 @@ const IMAGE = /\.(png|jpe?g|gif|webp|bmp|avif)$/i;
 
 /// 存一个生成的文件：复制进附件；图片直接嵌入，网页 / SVG 加预览截图，其他文件写成附件链接
 export async function clipFile(f: { filename: string; remoteKey?: string | null }): Promise<string> {
-  if (!f.remoteKey) throw new Error("这个文件只在手机上，网页里存不了");
+  if (!f.remoteKey) throw new Error(t("这个文件只在手机上，网页里存不了"));
   const name = await NotesAPI.attachFile(f.remoteKey, f.filename);
   const stem = name.replace(/\.[^.]+$/, "");
   if (IMAGE.test(name)) return `![[${name}]]`;
@@ -133,4 +134,4 @@ export async function clipFile(f: { filename: string; remoteKey?: string | null 
 
 /// 对话里打开「存到笔记」时给弹框的说明
 export const clipLabel = (kind: "html" | "svg" | "code" | "file") =>
-  kind === "html" || kind === "svg" ? "会把源文件存进笔记附件，并截一张预览图放进笔记。" : kind === "file" ? "会把这个文件复制进笔记附件。" : "会把代码写进笔记，并存一份代码文件到附件。";
+  kind === "html" || kind === "svg" ? t("会把源文件存进笔记附件，并截一张预览图放进笔记。") : kind === "file" ? t("会把这个文件复制进笔记附件。") : t("会把代码写进笔记，并存一份代码文件到附件。");

@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Download, Maximize2, X } from "lucide-react";
+import { t } from "../lib/i18n";
 
 const SANDBOX = "allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox";
 
@@ -86,8 +87,8 @@ export function HtmlViewer({ html, title, onClose, onDownload }: { html: string;
     <div className="html-viewer" role="dialog" aria-modal="true" aria-label={title}>
       <div className="html-viewer-head">
         <span className="title">{title}</span>
-        {onDownload && <button className="btn ghost sm" onClick={onDownload}><Download size={14} />下载</button>}
-        <button className="icon-btn" onClick={onClose} aria-label="关闭"><X size={18} /></button>
+        {onDownload && <button className="btn ghost sm" onClick={onDownload}><Download size={14} />{t("下载")}</button>}
+        <button className="icon-btn" onClick={onClose} aria-label={t("关闭")}><X size={18} /></button>
       </div>
       <HtmlFrame html={html} title={title} height="100%" />
     </div>,
@@ -105,17 +106,17 @@ export function HtmlCard({ load, title, onDownload, onEdit }: { load: () => Prom
     load().then((h) => live && setHtml(h)).catch((e) => live && setErr(String(e?.message ?? e)));
     return () => { live = false; };
   }, [load]);
-  if (err) return <div className="html-card error-text">网页预览加载失败：{err}</div>;
+  if (err) return <div className="html-card error-text">{t("网页预览加载失败：{error}", { error: err })}</div>;
   return (
     <div className="html-card">
       <div className="html-card-head">
-        <span>{onEdit ? title : "网页预览"}</span>
+        <span>{onEdit ? title : t("网页预览")}</span>
         <span>
-          {onEdit && <button className="md-code-copy" onClick={onEdit}>编辑链接</button>}
-          <button className="md-code-copy" onClick={() => setFull(true)} disabled={!html}><Maximize2 size={13} /> 全屏</button>
+          {onEdit && <button className="md-code-copy" onClick={onEdit}>{t("编辑链接")}</button>}
+          <button className="md-code-copy" onClick={() => setFull(true)} disabled={!html}><Maximize2 size={13} /> {t("全屏")}</button>
         </span>
       </div>
-      {html === null ? <div className="html-card-loading">正在加载…</div> : <HtmlFrame html={html} title={title} />}
+      {html === null ? <div className="html-card-loading">{t("正在加载…")}</div> : <HtmlFrame html={html} title={title} />}
       {full && html !== null && <HtmlViewer html={html} title={title} onClose={() => setFull(false)} onDownload={onDownload} />}
     </div>
   );
@@ -124,14 +125,14 @@ export function HtmlCard({ load, title, onDownload, onEdit }: { load: () => Prom
 /// 笔记里的 ```html / ```svg 代码块：光标不在里面时显示预览，「编辑代码」进入原文
 export function CodePreviewCard({ code, svg, onEdit }: { code: string; svg: boolean; onEdit: () => void }) {
   const [full, setFull] = useState(false);
-  const title = svg ? "SVG 预览" : "网页预览";
+  const title = svg ? t("SVG 预览") : t("网页预览");
   return (
     <div className="html-card">
       <div className="html-card-head">
         <span>{title}</span>
         <span>
-          <button className="md-code-copy" onClick={onEdit}>编辑代码</button>
-          <button className="md-code-copy" onClick={() => setFull(true)}><Maximize2 size={13} /> 全屏</button>
+          <button className="md-code-copy" onClick={onEdit}>{t("编辑代码")}</button>
+          <button className="md-code-copy" onClick={() => setFull(true)}><Maximize2 size={13} /> {t("全屏")}</button>
         </span>
       </div>
       {svg ? <SvgImage svg={code} title={title} /> : <HtmlFrame html={code} title={title} />}

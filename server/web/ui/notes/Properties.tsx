@@ -1,17 +1,18 @@
 // 属性面板：笔记开头的 YAML 属性显示成表单（文字、列表、数字、勾选、日期），改完写回 YAML。
 // 编辑器里由 blocks.ts 的 PropertiesWidget 放在笔记开头；面板不支持的写法直接显示 YAML 原文。
+import { t } from "../../lib/i18n";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AlignLeft, Calendar, CalendarClock, CheckSquare, ChevronDown, ChevronRight, Code2, Hash, List, Plus, SlidersHorizontal, Trash2, X } from "lucide-react";
 import { convertValue, type Prop, type PropType, type PropValue } from "../../../src/notes/properties";
 import { useNotes } from "../../lib/notes";
 
 const TYPES: { type: PropType; label: string; icon: ReactNode }[] = [
-  { type: "text", label: "文字", icon: <AlignLeft size={13} /> },
-  { type: "list", label: "列表", icon: <List size={13} /> },
-  { type: "number", label: "数字", icon: <Hash size={13} /> },
-  { type: "checkbox", label: "勾选", icon: <CheckSquare size={13} /> },
-  { type: "date", label: "日期", icon: <Calendar size={13} /> },
-  { type: "datetime", label: "日期和时间", icon: <CalendarClock size={13} /> },
+  { type: "text", label: t("文字"), icon: <AlignLeft size={13} /> },
+  { type: "list", label: t("列表"), icon: <List size={13} /> },
+  { type: "number", label: t("数字"), icon: <Hash size={13} /> },
+  { type: "checkbox", label: t("勾选"), icon: <CheckSquare size={13} /> },
+  { type: "date", label: t("日期"), icon: <Calendar size={13} /> },
+  { type: "datetime", label: t("日期和时间"), icon: <CalendarClock size={13} /> },
 ];
 
 // 默认收起成一行（和反向链接一样，点了才展开）；展开 / 收起记在本机，所有笔记一样。
@@ -50,8 +51,8 @@ export function PropertiesPanel({ props, onChange, onRaw }: { props: Prop[]; onC
   if (!open) {
     return (
       <div className="props-collapsed" onMouseDown={(e) => e.stopPropagation()}>
-        <button className="backlinks-toggle" onClick={() => setOpen(true)} aria-expanded={false} title="查看和修改属性">
-          <SlidersHorizontal size={13} />属性 <span>{props.length}</span><ChevronRight size={13} />
+        <button className="backlinks-toggle" onClick={() => setOpen(true)} aria-expanded={false} title={t("查看和修改属性")}>
+          <SlidersHorizontal size={13} />{t("属性")} <span>{props.length}</span><ChevronRight size={13} />
         </button>
         <span className="props-summary">{summary(props)}</span>
       </div>
@@ -60,10 +61,10 @@ export function PropertiesPanel({ props, onChange, onRaw }: { props: Prop[]; onC
   return (
     <div className="props" onMouseDown={(e) => e.stopPropagation()}>
       <div className="props-head">
-        <button className="backlinks-toggle" onClick={() => setOpen(false)} aria-expanded title="收起属性">
-          <SlidersHorizontal size={13} />属性 <span>{props.length}</span><ChevronDown size={13} />
+        <button className="backlinks-toggle" onClick={() => setOpen(false)} aria-expanded title={t("收起属性")}>
+          <SlidersHorizontal size={13} />{t("属性")} <span>{props.length}</span><ChevronDown size={13} />
         </button>
-        <button className="icon-btn sm" title="编辑 YAML 原文" aria-label="编辑 YAML 原文" onClick={onRaw}><Code2 size={13} /></button>
+        <button className="icon-btn sm" title={t("编辑 YAML 原文")} aria-label={t("编辑 YAML 原文")} onClick={onRaw}><Code2 size={13} /></button>
       </div>
       {props.map((p, i) => (
         <PropRow key={`${p.key}-${i}`} prop={p} tags={allTags} onChange={(np) => set(i, np)} taken={(k) => props.some((x, j) => j !== i && x.key === k)} />
@@ -76,7 +77,7 @@ export function PropertiesPanel({ props, onChange, onRaw }: { props: Prop[]; onC
             onChange([...props, { key, type, value: type === "list" ? [] : null }]);
           }} />
       ) : (
-        <button className="props-add" onClick={() => setAdding(true)}><Plus size={13} />添加属性</button>
+        <button className="props-add" onClick={() => setAdding(true)}><Plus size={13} />{t("添加属性")}</button>
       )}
     </div>
   );
@@ -93,11 +94,11 @@ function NewProp({ onAdd, onCancel, taken }: { onAdd: (key: string) => void; onC
   return (
     <div className="props-row">
       <span className="props-type"><AlignLeft size={13} /></span>
-      <input className="props-key" autoFocus placeholder="属性名" value={key} list="props-keys"
+      <input className="props-key" autoFocus placeholder={t("属性名")} value={key} list="props-keys"
         onChange={(e) => setKey(e.target.value)} onBlur={done}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) done(); if (e.key === "Escape") onCancel(); }} />
       <datalist id="props-keys">{["tags", "aliases", "date", "status", "author", "due", "rating"].map((k) => <option key={k} value={k} />)}</datalist>
-      {taken(key.trim()) && <span className="props-warn">已有这个属性</span>}
+      {taken(key.trim()) && <span className="props-warn">{t("已有这个属性")}</span>}
     </div>
   );
 }
@@ -105,7 +106,7 @@ function NewProp({ onAdd, onCancel, taken }: { onAdd: (key: string) => void; onC
 function PropRow({ prop, onChange, taken, tags }: { prop: Prop; onChange: (p: Prop | null) => void; taken: (k: string) => boolean; tags: string[] }) {
   const [menu, setMenu] = useState(false);
   const [key, setKey] = useState(prop.key);
-  const t = TYPES.find((x) => x.type === prop.type) ?? TYPES[0];
+  const ty = TYPES.find((x) => x.type === prop.type) ?? TYPES[0];
   const update = (value: PropValue, type = prop.type) => onChange({ key: prop.key, type, value });
   const commitKey = () => {
     const k = key.trim().replace(/:/g, "");
@@ -115,13 +116,13 @@ function PropRow({ prop, onChange, taken, tags }: { prop: Prop; onChange: (p: Pr
   return (
     <div className="props-row">
       <span className="props-type-wrap">
-        <button className="props-type" title={`类型：${t.label}（点击更改）`} onClick={() => setMenu(!menu)}>{t.icon}</button>
+        <button className="props-type" title={t("类型：{type}（点击更改）", { type: ty.label })} onClick={() => setMenu(!menu)}>{ty.icon}</button>
         {menu && (
           <div className="pop-menu props-menu" onMouseLeave={() => setMenu(false)}>
             {TYPES.map((x) => (
               <button key={x.type} className={x.type === prop.type ? "active" : ""} onClick={() => { setMenu(false); if (x.type !== prop.type) update(convertValue(prop.value, x.type), x.type); }}>{x.icon}{x.label}</button>
             ))}
-            <button className="danger" onClick={() => { setMenu(false); onChange(null); }}><Trash2 size={13} />删除属性</button>
+            <button className="danger" onClick={() => { setMenu(false); onChange(null); }}><Trash2 size={13} />{t("删除属性")}</button>
           </div>
         )}
       </span>
@@ -146,10 +147,10 @@ function ValueEditor({ prop, update, tags }: { prop: Prop; update: (v: PropValue
     case "datetime":
       return <input className="props-input" type="datetime-local" value={typeof v === "string" ? v.slice(0, 16) : ""} onChange={(e) => update(e.target.value || null)} />;
     case "number":
-      return <TextInput value={typeof v === "number" ? String(v) : ""} placeholder="数字" numeric
+      return <TextInput value={typeof v === "number" ? String(v) : ""} placeholder={t("数字")} numeric
         onCommit={(s) => { const n = Number(s); update(s.trim() && Number.isFinite(n) ? n : null); }} />;
     default:
-      return <TextInput value={typeof v === "string" ? v : v === null ? "" : String(v)} placeholder="空" onCommit={(s) => update(s === "" ? null : s)} />;
+      return <TextInput value={typeof v === "string" ? v : v === null ? "" : String(v)} placeholder={t("空")} onCommit={(s) => update(s === "" ? null : s)} />;
   }
 }
 
@@ -176,9 +177,9 @@ function ListEditor({ items, onChange, suggest }: { items: string[]; onChange: (
   return (
     <div className="props-list">
       {items.map((x, i) => (
-        <span key={`${x}-${i}`} className="props-chip">{x}<button aria-label={`删除 ${x}`} onClick={() => onChange(items.filter((_, j) => j !== i))}><X size={11} /></button></span>
+        <span key={`${x}-${i}`} className="props-chip">{x}<button aria-label={t("删除 {name}", { name: x })} onClick={() => onChange(items.filter((_, j) => j !== i))}><X size={11} /></button></span>
       ))}
-      <input className="props-input" value={s} placeholder={items.length ? "" : "添加…"} list={suggest.length ? id : undefined}
+      <input className="props-input" value={s} placeholder={items.length ? "" : t("添加…")} list={suggest.length ? id : undefined}
         onChange={(e) => setS(e.target.value)} onBlur={add}
         onKeyDown={(e) => {
           if ((e.key === "Enter" || e.key === ",") && !e.nativeEvent.isComposing) { e.preventDefault(); add(); }

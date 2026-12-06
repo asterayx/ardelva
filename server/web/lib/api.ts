@@ -3,6 +3,7 @@ import type {
   ChatMessage, Conversation, RunRecord, UserConfig, ScheduledTask, Schedule, RunLog, OutputFile,
 } from "../../src/protocol";
 import type { MemoryItem, KnowledgeChunk } from "../../src/memory/model";
+import { t } from "./i18n";
 
 export type { ChatMessage, Conversation, RunRecord, UserConfig, ScheduledTask, Schedule, RunLog, OutputFile, MemoryItem, KnowledgeChunk };
 export type { PendingCall, Attachment, ToolCall, RunStepLog } from "../../src/protocol";
@@ -97,7 +98,7 @@ export async function ndjson(path: string, body: unknown, h: StreamHandlers): Pr
       else if (e.done) return e.text ?? "";
     }
   }
-  throw new APIError("和服务器的连接中断了", 0);
+  throw new APIError(t("和服务器的连接中断了"), 0);
 }
 
 export type ConversationSummary = Conversation & { preview: string; run: RunRecord | null };
@@ -144,7 +145,7 @@ export const API = {
     const h = new Headers();
     auth.headers(h);
     const res = await fetch(`/api/blobs/${key.split("/").map(encodeURIComponent).join("/")}`, { headers: h });
-    if (!res.ok) throw new APIError(`下载失败（${res.status}）`, res.status);
+    if (!res.ok) throw new APIError(t("下载失败（{status}）", { status: res.status }), res.status);
     return await res.blob();
   },
 

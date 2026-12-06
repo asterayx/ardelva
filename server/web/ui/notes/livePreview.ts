@@ -8,8 +8,9 @@ import { type EditorState, type Range } from "@codemirror/state";
 import type { NoteMeta } from "../../lib/notes";
 import { blockPreview, CALLOUT, decodeSafe, IMG_EXT, renderMath, toggleCallout, calloutToggled } from "./blocks";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
-import { FIELD_SIGN, parseTaskLine, shortDate, toggleTask, type DateField } from "../../../src/notes/todo";
-import { localToday, pickDate, useTodos } from "../../lib/todo";
+import { FIELD_SIGN, parseTaskLine, toggleTask, type DateField } from "../../../src/notes/todo";
+import { localToday, pickDate, relDateLabel, useTodos } from "../../lib/todo";
+import { lang, t as tr } from "../../lib/i18n";
 
 export interface LiveOptions {
   /// 点了 [[双链]] 或指向笔记的链接
@@ -26,10 +27,10 @@ const hidden = Decoration.replace({});
 
 /// 代码块顶栏里可选的语言（空 = 纯文本）；原文里写的别的语言也保留显示
 export const CODE_LANGS: [string, string][] = [
-  ["", "纯文本"], ["js", "JavaScript"], ["ts", "TypeScript"], ["python", "Python"], ["java", "Java"], ["go", "Go"], ["rust", "Rust"],
+  ["", tr("纯文本")], ["js", "JavaScript"], ["ts", "TypeScript"], ["python", "Python"], ["java", "Java"], ["go", "Go"], ["rust", "Rust"],
   ["c", "C"], ["cpp", "C++"], ["csharp", "C#"], ["swift", "Swift"], ["kotlin", "Kotlin"], ["php", "PHP"], ["ruby", "Ruby"],
   ["sql", "SQL"], ["bash", "Shell"], ["json", "JSON"], ["yaml", "YAML"], ["xml", "XML"], ["html", "HTML"], ["css", "CSS"],
-  ["svg", "SVG"], ["markdown", "Markdown"], ["mermaid", "Mermaid 图"],
+  ["svg", "SVG"], ["markdown", "Markdown"], ["mermaid", tr("Mermaid 图")],
 ];
 const FENCE = /^(\s*)(`{3,}|~{3,})[ \t]*([^\s`]*)/;
 
@@ -42,7 +43,7 @@ class CodeHeaderWidget extends WidgetType {
     d.className = "cm-code-head";
     const fenceLine = () => { try { return view.state.doc.lineAt(view.posAtDOM(d)); } catch { return null; } };
     const sel = document.createElement("select");
-    sel.title = "代码的语言（决定高亮）";
+    sel.title = tr("代码的语言（决定高亮）");
     const known = CODE_LANGS.some(([v]) => v === this.lang.toLowerCase());
     for (const [v, label] of known ? CODE_LANGS : [...CODE_LANGS, [this.lang, this.lang] as [string, string]]) {
       const op = document.createElement("option");
@@ -61,8 +62,8 @@ class CodeHeaderWidget extends WidgetType {
     });
     const copy = document.createElement("button");
     copy.type = "button";
-    copy.textContent = "复制";
-    copy.title = "复制这段代码";
+    copy.textContent = tr("复制");
+    copy.title = tr("复制这段代码");
     copy.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); });
     copy.addEventListener("click", (e) => {
       e.preventDefault(); e.stopPropagation();
@@ -76,7 +77,7 @@ class CodeHeaderWidget extends WidgetType {
         if (t.trimStart().startsWith(m[2])) break;
         lines.push(t);
       }
-      void navigator.clipboard?.writeText(lines.join("\n")).then(() => { copy.textContent = "已复制"; setTimeout(() => { copy.textContent = "复制"; }, 1500); });
+      void navigator.clipboard?.writeText(lines.join("\n")).then(() => { copy.textContent = tr("已复制"); setTimeout(() => { copy.textContent = tr("复制"); }, 1500); });
     });
     d.append(sel, copy);
     return d;
@@ -114,7 +115,7 @@ class CheckboxWidget extends WidgetType {
 
 const todayStr = () => (useTodos.getState().loaded ? useTodos.getState().today : localToday());
 const SIGN_FIELD: Record<string, DateField> = { "📅": "due", "📆": "due", "🗓": "due", "⏳": "scheduled", "⌛": "scheduled", "🛫": "start", "✅": "done", "➕": "created", "❌": "cancelled" };
-const FIELD_NAME: Record<DateField, string> = { due: "到期", scheduled: "计划", start: "开始", done: "完成", created: "创建", cancelled: "取消" };
+const FIELD_TITLE: Record<DateField, string> = { due: "到期：{date}", scheduled: "计划：{date}", start: "开始：{date}", done: "完成：{date}", created: "创建：{date}", cancelled: "取消：{date}" };
 
 /// 待办里的日期：显示成小标签（今天 / 明天 / 12月10日 周四），过期标红；点到期、计划、开始日期弹出日期选择器
 class TaskDateWidget extends WidgetType {
@@ -123,15 +124,15 @@ class TaskDateWidget extends WidgetType {
   toDOM(view: EditorView) {
     const today = todayStr();
     const el = document.createElement("span");
-    const rel = this.date === today ? "今天" : this.date === addDay(today, 1) ? "明天" : this.date === addDay(today, -1) ? "昨天" : shortDate(this.date, today);
+    const rel = relDateLabel(this.date, today);
     const late = !this.done && (this.field === "due" ? this.date < today : false);
     const now = !this.done && this.field === "due" && this.date === today;
     el.className = `cm-task-date f-${this.field}${late ? " late" : ""}${now ? " now" : ""}`;
     el.textContent = `${FIELD_SIGN[this.field]} ${rel}`;
-    el.title = `${FIELD_NAME[this.field]}：${this.date}`;
+    el.title = tr(FIELD_TITLE[this.field], { date: this.date });
     if (["due", "scheduled", "start"].includes(this.field)) {
       el.classList.add("editable");
-      el.title += "（点击修改）";
+      el.title += tr("（点击修改）");
       el.addEventListener("mousedown", (e) => e.preventDefault());
       el.addEventListener("click", (e) => {
         e.preventDefault();
@@ -146,7 +147,6 @@ class TaskDateWidget extends WidgetType {
   }
   ignoreEvent() { return false; }
 }
-const addDay = (d: string, n: number) => new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10) + n)).toISOString().slice(0, 10);
 
 class LinkWidget extends WidgetType {
   constructor(readonly label: string, readonly target: string, readonly missing: boolean, readonly open: (t: string) => void) { super(); }
@@ -155,7 +155,7 @@ class LinkWidget extends WidgetType {
     const a = document.createElement("a");
     a.className = `cm-wikilink-w${this.missing ? " missing" : ""}`;
     a.textContent = this.label;
-    a.title = this.missing ? `「${this.target}」还不存在，点击新建` : this.target;
+    a.title = this.missing ? tr("「{name}」还不存在，点击新建", { name: this.target }) : this.target;
     a.addEventListener("mousedown", (e) => e.preventDefault());
     a.addEventListener("click", (e) => { e.preventDefault(); this.open(this.target); });
     return a;
@@ -169,11 +169,11 @@ class ImageWidget extends WidgetType {
   toDOM() {
     const wrap = document.createElement("span");
     wrap.className = "cm-image";
-    if (!this.src) { wrap.textContent = `🖼 ${this.alt || this.target}（找不到）`; wrap.classList.add("missing"); return wrap; }
+    if (!this.src) { wrap.textContent = `🖼 ${tr("{name}（找不到）", { name: this.alt || this.target })}`; wrap.classList.add("missing"); return wrap; }
     const img = document.createElement("img");
     img.alt = this.alt;
     wrap.appendChild(img);
-    void this.src.then((u) => { if (u) img.src = u; else { wrap.textContent = `🖼 ${this.target}（找不到）`; wrap.classList.add("missing"); } }).catch(() => undefined);
+    void this.src.then((u) => { if (u) img.src = u; else { wrap.textContent = `🖼 ${tr("{name}（找不到）", { name: this.target })}`; wrap.classList.add("missing"); } }).catch(() => undefined);
     return wrap;
   }
   ignoreEvent() { return true; }
@@ -208,7 +208,7 @@ class FootnoteWidget extends WidgetType {
     const s = document.createElement("sup");
     s.className = `cm-footnote${this.text === null ? " missing" : ""}`;
     s.textContent = this.label;
-    s.title = this.text ?? "没有找到这条脚注的内容（在文末写「[^" + this.label + "]: 内容」）";
+    s.title = this.text ?? tr("没有找到这条脚注的内容（在文末写「[^{label}]: 内容」）", { label: this.label });
     return s;
   }
   ignoreEvent() { return false; }
@@ -232,7 +232,7 @@ const CALLOUT_NAME: Record<string, string> = {
 export function calloutStyle(type: string): { icon: string; color: string; name: string } {
   const t = type.toLowerCase();
   const [icon, color] = CALLOUT_ICON[t] ?? ["✎", "blue"];
-  return { icon, color, name: CALLOUT_NAME[t] ?? type };
+  return { icon, color, name: lang === "zh" ? CALLOUT_NAME[t] ?? type : type.charAt(0).toUpperCase() + type.slice(1) };
 }
 
 class CalloutTitleWidget extends WidgetType {
@@ -250,7 +250,7 @@ class CalloutTitleWidget extends WidgetType {
       const b = document.createElement("button");
       b.className = "cm-callout-fold";
       b.textContent = this.fold === "closed" ? "▸" : "▾";
-      b.title = this.fold === "closed" ? "展开" : "收起";
+      b.title = this.fold === "closed" ? tr("展开") : tr("收起");
       b.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); view.dispatch({ effects: toggleCallout.of(this.pos) }); });
       s.prepend(b);
     }

@@ -1,4 +1,5 @@
 // 模板、日记、标签浏览、笔记设置。
+import { t } from "../../lib/i18n";
 import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, FileText, Hash } from "lucide-react";
 import { API } from "../../lib/api";
@@ -79,14 +80,14 @@ export const todayPath = (s: NoteSettings) => dailyPath(s, today());
 
 // MARK: 选模板
 
-export function TemplatePicker({ notes, settings, onPick, onClose, title = "插入模板" }: {
+export function TemplatePicker({ notes, settings, onPick, onClose, title = t("插入模板") }: {
   notes: NoteMeta[]; settings: NoteSettings; onPick: (t: NoteMeta) => void; onClose: () => void; title?: string;
 }) {
   const list = templatesIn(notes, settings);
   return (
     <Modal title={title} onClose={onClose}>
       {list.length === 0 ? (
-        <p className="muted">「{settings.templateFolder}」文件夹里还没有模板。在那里新建笔记就是模板，可以用 {"{{title}}"}、{"{{date}}"}、{"{{time}}"}、{"{{cursor}}"} 等变量。</p>
+        <p className="muted">{t("「{folder}」文件夹里还没有模板。在那里新建笔记就是模板，可以用 {vars} 等变量。", { folder: settings.templateFolder, vars: t("{{title}}、{{date}}、{{time}}、{{cursor}}") })}</p>
       ) : (
         <div className="template-list">
           {list.map((t) => (
@@ -109,37 +110,37 @@ export function NoteSettingsModal({ onClose }: { onClose: () => void }) {
   useEffect(() => setForm(s), [s]);
   const preview = (() => { try { return dailyPath(form, today()); } catch { return ""; } })();
   return (
-    <Modal title="笔记设置" onClose={onClose} actions={<>
-      <button className="btn ghost" onClick={onClose}>取消</button>
-      <button className="btn primary" onClick={() => save(form).then(onClose).catch((e) => setError(errorText(e)))}>保存</button>
+    <Modal title={t("笔记设置")} onClose={onClose} actions={<>
+      <button className="btn ghost" onClick={onClose}>{t("取消")}</button>
+      <button className="btn primary" onClick={() => save(form).then(onClose).catch((e) => setError(errorText(e)))}>{t("保存")}</button>
     </>}>
       {error && <p className="error-text">{error}</p>}
       <div className="form-grid">
-        <label>模板文件夹<input className="input" value={form.templateFolder} placeholder={DEFAULT_TEMPLATE_FOLDER} onChange={(e) => setForm({ ...form, templateFolder: e.target.value })} /></label>
-        <label>日记文件夹<input className="input" value={form.dailyFolder} placeholder={`${DEFAULT_DAILY_FOLDER}（留空放在最外层）`} onChange={(e) => setForm({ ...form, dailyFolder: e.target.value })} /></label>
-        <label>日记文件名格式<input className="input" value={form.dailyFormat} placeholder={DEFAULT_DAILY_FORMAT} onChange={(e) => setForm({ ...form, dailyFormat: e.target.value })} /></label>
-        <label>日记用的模板<input className="input" value={form.dailyTemplate} placeholder={DEFAULT_DAILY_TEMPLATE} onChange={(e) => setForm({ ...form, dailyTemplate: e.target.value })} /></label>
-        <label>会议笔记文件夹<input className="input" value={form.meetingFolder} placeholder={DEFAULT_MEETING_FOLDER} onChange={(e) => setForm({ ...form, meetingFolder: e.target.value })} /></label>
-        <label>会议录音保留
+        <label>{t("模板文件夹")}<input className="input" value={form.templateFolder} placeholder={DEFAULT_TEMPLATE_FOLDER} onChange={(e) => setForm({ ...form, templateFolder: e.target.value })} /></label>
+        <label>{t("日记文件夹")}<input className="input" value={form.dailyFolder} placeholder={t("{folder}（留空放在最外层）", { folder: DEFAULT_DAILY_FOLDER })} onChange={(e) => setForm({ ...form, dailyFolder: e.target.value })} /></label>
+        <label>{t("日记文件名格式")}<input className="input" value={form.dailyFormat} placeholder={DEFAULT_DAILY_FORMAT} onChange={(e) => setForm({ ...form, dailyFormat: e.target.value })} /></label>
+        <label>{t("日记用的模板")}<input className="input" value={form.dailyTemplate} placeholder={DEFAULT_DAILY_TEMPLATE} onChange={(e) => setForm({ ...form, dailyTemplate: e.target.value })} /></label>
+        <label>{t("会议笔记文件夹")}<input className="input" value={form.meetingFolder} placeholder={DEFAULT_MEETING_FOLDER} onChange={(e) => setForm({ ...form, meetingFolder: e.target.value })} /></label>
+        <label>{t("会议录音保留")}
           <select className="input" value={form.audioRetention} onChange={(e) => setForm({ ...form, audioRetention: Number(e.target.value) })}>
-            <option value={0}>转写完就删</option>
-            <option value={7}>保留 7 天</option>
-            <option value={30}>保留 30 天</option>
-            <option value={-1}>永久保留</option>
+            <option value={0}>{t("转写完就删")}</option>
+            <option value={7}>{t("保留 {n} 天", { n: 7 })}</option>
+            <option value={30}>{t("保留 {n} 天", { n: 30 })}</option>
+            <option value={-1}>{t("永久保留")}</option>
           </select>
         </label>
-        <label>回收站保留
+        <label>{t("回收站保留")}
           <select className="input" value={form.trashDays} onChange={(e) => setForm({ ...form, trashDays: Number(e.target.value) })}>
-            <option value={7}>7 天</option>
-            <option value={30}>30 天</option>
-            <option value={90}>90 天</option>
-            <option value={-1}>一直保留，直到清空</option>
+            <option value={7}>{t("{n} 天", { n: 7 })}</option>
+            <option value={30}>{t("{n} 天", { n: 30 })}</option>
+            <option value={90}>{t("{n} 天", { n: 90 })}</option>
+            <option value={-1}>{t("一直保留，直到清空")}</option>
           </select>
         </label>
       </div>
-      <p className="page-sub">会议的转写稿放在「{form.meetingFolder || DEFAULT_MEETING_FOLDER}/转写」里。录音只用来转写，保留期过后自动删除；转写稿和笔记不受影响。</p>
-      <p className="page-sub">今天的日记：{preview}</p>
-      <p className="page-sub">格式里可以用 YYYY（年）MM / M（月）DD / D（日）dddd（星期六）ddd（周六）WW（周数），方括号里的原样保留，例如 {formatDate("YYYY/[第]WW[周]", today())} 写成 YYYY/[第]WW[周]。用斜杠可以按年、月分文件夹。</p>
+      <p className="page-sub">{t("会议的转写稿放在「{path}」里。录音只用来转写，保留期过后自动删除；转写稿和笔记不受影响。", { path: `${form.meetingFolder || DEFAULT_MEETING_FOLDER}/转写` })}</p>
+      <p className="page-sub">{t("今天的日记：{path}", { path: preview })}</p>
+      <p className="page-sub">{t("格式里可以用 YYYY（年）MM / M（月）DD / D（日）dddd（星期六）ddd（周六）WW（周数），方括号里的原样保留，例如 {example} 写成 {format}。用斜杠可以按年、月分文件夹。", { example: formatDate(t("YYYY/[第]WW[周]"), today()), format: t("YYYY/[第]WW[周]") })}</p>
     </Modal>
   );
 }
@@ -187,8 +188,8 @@ export function TagsPanel({ notes, active, onTag, onOpen, activeId }: {
     return (
       <div className="tag-view">
         <div className="tag-crumb">
-          <button className="btn ghost sm" onClick={() => onTag(null)}>全部标签</button>
-          <span>#{active}</span><small>{list.length} 篇</small>
+          <button className="btn ghost sm" onClick={() => onTag(null)}>{t("全部标签")}</button>
+          <span>#{active}</span><small>{t("{n} 篇", { n: list.length })}</small>
         </div>
         {list.map((n) => (
           <button key={n.id} className={`notes-hit ${n.id === activeId ? "active" : ""}`} onClick={() => onOpen(n)}>
@@ -200,7 +201,7 @@ export function TagsPanel({ notes, active, onTag, onOpen, activeId }: {
       </div>
     );
   }
-  if (!tree.length) return <div className="empty">还没有标签。在笔记里写 #标签，或在属性里加 tags，就会出现在这里；用「项目/甲」这样的写法可以分层。</div>;
+  if (!tree.length) return <div className="empty">{t("还没有标签。在笔记里写 #标签，或在属性里加 tags，就会出现在这里；用「项目/甲」这样的写法可以分层。")}</div>;
   return <div className="tag-tree">{tree.map((t) => <TagRow key={t.full} node={t} depth={0} onTag={onTag} />)}</div>;
 }
 

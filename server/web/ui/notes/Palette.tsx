@@ -1,5 +1,6 @@
 // 快速切换（⌘O：按名字、路径、别名模糊查找笔记，Enter 打开，Shift+Enter 用输入的名字新建）
 // 和命令面板（⌘P：笔记相关的操作）。
+import { t } from "../../lib/i18n";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { FilePlus, FileText, Search } from "lucide-react";
 import { baseName, type NoteMeta } from "../../lib/notes";
@@ -53,7 +54,7 @@ function PaletteShell({ placeholder, items, onClose, footer, onQuery }: {
       <div className="palette" onMouseDown={(e) => e.stopPropagation()} role="dialog">
         <div className="palette-input"><Search size={16} /><input autoFocus placeholder={placeholder} value={q} onChange={(e) => setQ(e.target.value)} onKeyDown={key} /></div>
         <div className="palette-list" ref={box}>
-          {list.length === 0 && <div className="palette-empty">没有匹配的结果</div>}
+          {list.length === 0 && <div className="palette-empty">{t("没有匹配的结果")}</div>}
           {list.map((it, i) => (
             <button key={it.key} className={i === sel ? "active" : ""} onMouseEnter={() => setSel(i)} onClick={(e) => { onClose(); it.run(e.shiftKey); }}>
               {it.icon}<span className="t">{it.title}</span>{it.sub && <small>{it.sub}</small>}
@@ -94,17 +95,17 @@ export function QuickSwitcher({ notes, onOpen, onCreate, onClose }: {
       const out: Item[] = list.slice(0, 60).map(({ n, alias }) => ({
         key: n.id,
         title: alias ? `${alias}` : n.kind === "md" ? baseName(n.path) : n.path.split("/").pop()!,
-        sub: alias ? `别名 · ${n.path}` : n.path.includes("/") ? n.path : undefined,
+        sub: alias ? t("别名 · {path}", { path: n.path }) : n.path.includes("/") ? n.path : undefined,
         icon: <FileText size={15} />,
         run: (shift) => (shift && query ? onCreate(query) : onOpen(n)),
       }));
       const exact = files.some((n) => n.kind === "md" && baseName(n.path).toLowerCase() === query.toLowerCase());
-      if (query && !exact) out.push({ key: "__new", title: `新建「${query}」`, icon: <FilePlus size={15} />, run: () => onCreate(query) });
+      if (query && !exact) out.push({ key: "__new", title: t("新建「{name}」", { name: query }), icon: <FilePlus size={15} />, run: () => onCreate(query) });
       return out;
     };
   }, [notes, onOpen, onCreate]);
-  return <PaletteShell placeholder="查找或新建笔记…" items={items} onClose={onClose}
-    footer={<><span><kbd>↑↓</kbd> 选择</span><span><kbd>Enter</kbd> 打开</span><span><kbd>Shift</kbd>+<kbd>Enter</kbd> 新建</span><span><kbd>Esc</kbd> 关闭</span></>} />;
+  return <PaletteShell placeholder={t("查找或新建笔记…")} items={items} onClose={onClose}
+    footer={<><span><kbd>↑↓</kbd> {t("选择")}</span><span><kbd>Enter</kbd> {t("打开")}</span><span><kbd>Shift</kbd>+<kbd>Enter</kbd> {t("新建")}</span><span><kbd>Esc</kbd> {t("关闭")}</span></>} />;
 }
 
 export function CommandPalette({ commands, onClose }: { commands: Command[]; onClose: () => void }) {
@@ -113,5 +114,5 @@ export function CommandPalette({ commands, onClose }: { commands: Command[]; onC
     const list = query ? commands.map((c) => ({ c, s: fuzzyScore(query, c.label) })).filter((x) => x.s >= 0).sort((a, b) => b.s - a.s).map((x) => x.c) : commands;
     return list.map((c) => ({ key: c.id, title: c.label, sub: c.hint, icon: c.icon ?? <span className="palette-dot" />, run: () => c.run() }));
   }, [commands]);
-  return <PaletteShell placeholder="输入命令…" items={items} onClose={onClose} />;
+  return <PaletteShell placeholder={t("输入命令…")} items={items} onClose={onClose} />;
 }

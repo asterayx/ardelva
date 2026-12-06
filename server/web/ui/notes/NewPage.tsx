@@ -1,6 +1,7 @@
 // 新建页面：上面一排类型卡片（今日手帐 / 各模板类型 / 空白页），下面是标题、放在哪个文件夹、上级。
 // 侧栏「＋ 新建」、⌥N、笔记页「新建页面」、页面树和缺失链接都打开这个框。
 // 父子关系由「上级」属性（本地链接）表示，和文件放在哪个文件夹无关；位置默认：链接里写的路径 > 模板类型的默认文件夹 > 当前页面所在的文件夹。
+import { t } from "../../lib/i18n";
 import { useMemo, useState } from "react";
 import { Building2, CalendarDays, CornerLeftUp, File, FileText, FolderKanban, LayoutTemplate, PenLine, RotateCcw, Table2, UserRound, Users, X, type LucideIcon } from "lucide-react";
 import { baseName, parentDir, type NoteMeta } from "../../lib/notes";
@@ -84,35 +85,37 @@ export function NewPageDialog({ init, notes, settings, types, onCreate, onClose,
   };
 
   return (
-    <Modal title="新建页面" onClose={onClose} actions={<>
-      <button className="btn ghost" onClick={onClose}>取消</button>
-      <button className="btn primary" disabled={!name.trim() || busy} onClick={() => void submit()}>新建</button>
+    <Modal title={t("新建页面")} onClose={onClose} actions={<>
+      <button className="btn ghost" onClick={onClose}>{t("取消")}</button>
+      <button className="btn primary" disabled={!name.trim() || busy} onClick={() => void submit()}>{t("新建")}</button>
     </>}>
       <div className="newpage">
-        <div className="newpage-types" role="radiogroup" aria-label="类型">
-          {onDaily && <button className="newpage-type" onClick={onDaily} title="打开今天的手帐（没有就按日记模板新建）"><CalendarDays size={18} strokeWidth={1.6} />今日手帐</button>}
-          {templates.map((t) => {
-            const n = tplName(t); const Icon = ICONS[n] ?? LayoutTemplate; const ty = typeOfTpl(t);
-            return <button key={t.id} role="radio" aria-checked={tplId === t.id} className={`newpage-type ${tplId === t.id ? "on" : ""}`} onClick={() => pick(t.id)}
-              title={ty?.folder ? `默认放在「${ty.folder}」` : undefined}><Icon size={18} strokeWidth={1.6} />{n}</button>;
+        <div className="newpage-types" role="radiogroup" aria-label={t("类型")}>
+          {onDaily && <button className="newpage-type" onClick={onDaily} title={t("打开今天的手帐（没有就按日记模板新建）")}><CalendarDays size={18} strokeWidth={1.6} />{t("今日手帐")}</button>}
+          {templates.map((tp) => {
+            const n = tplName(tp); const Icon = ICONS[n] ?? LayoutTemplate; const ty = typeOfTpl(tp);
+            return <button key={tp.id} role="radio" aria-checked={tplId === tp.id} className={`newpage-type ${tplId === tp.id ? "on" : ""}`} onClick={() => pick(tp.id)}
+              title={ty?.folder ? t("默认放在「{folder}」", { folder: ty.folder }) : undefined}><Icon size={18} strokeWidth={1.6} />{t(n)}</button>;
           })}
-          <button role="radio" aria-checked={!tplId} className={`newpage-type ${!tplId ? "on" : ""}`} onClick={() => pick("")}><File size={18} strokeWidth={1.6} />空白页</button>
+          <button role="radio" aria-checked={!tplId} className={`newpage-type ${!tplId ? "on" : ""}`} onClick={() => pick("")}><File size={18} strokeWidth={1.6} />{t("空白页")}</button>
         </div>
-        <input className="input" autoFocus value={name} placeholder="标题" onChange={(e) => setName(e.target.value)}
+        <input className="input" autoFocus value={name} placeholder={t("标题")} onChange={(e) => setName(e.target.value)}
           onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void submit(); }} />
-        {same.length > 0 && <p className="newpage-warn">已经有同名页面「{same[0].path.replace(/\.md$/i, "")}」{same.length > 1 ? ` 等 ${same.length} 篇` : ""}。[[{name.trim()}]] 会优先指向离得近的那篇，换个名字更稳妥。</p>}
-        <label>放在
-          <input className="input" list="newpage-folders" value={folder} placeholder="（最外层）" onChange={(e) => { setFolder(e.target.value); setTouched(true); }}
+        {same.length > 0 && <p className="newpage-warn">{same.length > 1
+          ? t("已经有同名页面「{path}」等 {n} 篇。[[{name}]] 会优先指向离得近的那篇，换个名字更稳妥。", { path: same[0].path.replace(/\.md$/i, ""), n: same.length, name: name.trim() })
+          : t("已经有同名页面「{path}」。[[{name}]] 会优先指向离得近的那篇，换个名字更稳妥。", { path: same[0].path.replace(/\.md$/i, ""), name: name.trim() })}</p>}
+        <label>{t("放在")}
+          <input className="input" list="newpage-folders" value={folder} placeholder={t("（最外层）")} onChange={(e) => { setFolder(e.target.value); setTouched(true); }}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void submit(); }} />
           <datalist id="newpage-folders">{folders.map((f) => <option key={f} value={f} />)}</datalist>
         </label>
         {init.parent && (withParent ? (
-          <span className="newpage-parent" title="新页面的属性里会写上「上级」，它就成了这篇的子页面（和放在哪个文件夹无关）">
-            <CornerLeftUp size={13} />上级：{baseName(init.parent.path)}
-            <button onClick={() => setWithParent(false)} aria-label="不设上级"><X size={12} /></button>
+          <span className="newpage-parent" title={t("新页面的属性里会写上「上级」，它就成了这篇的子页面（和放在哪个文件夹无关）")}>
+            <CornerLeftUp size={13} />{t("上级：{name}", { name: baseName(init.parent.path) })}
+            <button onClick={() => setWithParent(false)} aria-label={t("不设上级")}><X size={12} /></button>
           </span>
         ) : (
-          <button className="newpage-parent off" onClick={() => setWithParent(true)}><CornerLeftUp size={13} />设为「{baseName(init.parent.path)}」的子页面</button>
+          <button className="newpage-parent off" onClick={() => setWithParent(true)}><CornerLeftUp size={13} />{t("设为「{name}」的子页面", { name: baseName(init.parent.path) })}</button>
         ))}
       </div>
     </Modal>

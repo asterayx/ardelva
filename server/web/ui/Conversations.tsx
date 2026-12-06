@@ -14,12 +14,13 @@ import { NotesAPI, subjectNoteId, type NoteMeta } from "../lib/notes";
 import { Composer, ConversationMenu, MessageList, sendChat } from "./Chat";
 import { Lightbox, TopBar, errorText } from "./common";
 import { worthJotting } from "../../src/notes/journal";
+import { lang, locale, t, tx } from "../lib/i18n";
 import symbol from "../symbol.svg";
 
 const EMPTY: ChatMessage[] = [];
 const LAST = "ardelva.lastConversation";
 type Filter = "all" | "home" | "note";
-const FILTERS: { key: Filter; label: string }[] = [{ key: "all", label: "全部" }, { key: "home", label: "随心聊" }, { key: "note", label: "笔记里" }];
+const FILTERS: { key: Filter; label: string }[] = [{ key: "all", label: t("全部") }, { key: "home", label: t("随心聊") }, { key: "note", label: t("笔记里") }];
 
 const noteTitle = (p: string) => p.split("/").pop()!.replace(/\.md$/i, "");
 /// 在笔记的助理面板里开始的对话（其余都算随心聊）
@@ -30,11 +31,11 @@ export function groupOf(ts: number): string {
   const today = new Date();
   today.setHours(0, 0, 0, 0);
   const day = 86_400_000;
-  if (ts >= today.getTime()) return "今天";
-  if (ts >= today.getTime() - day) return "昨天";
-  if (ts >= today.getTime() - 6 * day) return "最近 7 天";
-  if (d.getFullYear() === today.getFullYear()) return `${d.getMonth() + 1} 月`;
-  return `${d.getFullYear()} 年`;
+  if (ts >= today.getTime()) return t("今天");
+  if (ts >= today.getTime() - day) return t("昨天");
+  if (ts >= today.getTime() - 6 * day) return t("最近 7 天");
+  if (d.getFullYear() === today.getFullYear()) return lang === "zh" ? `${d.getMonth() + 1} 月` : d.toLocaleDateString(locale, { month: "long" });
+  return t("{year} 年", { year: d.getFullYear() });
 }
 
 export function groupConversations(list: ConversationSummary[]) {
@@ -50,8 +51,8 @@ export function groupConversations(list: ConversationSummary[]) {
 const timeOf = (ts: number) => {
   const d = new Date(ts);
   return d.toDateString() === new Date().toDateString()
-    ? d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
-    : d.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
+    ? d.toLocaleTimeString(locale, { hour: "2-digit", minute: "2-digit" })
+    : d.toLocaleDateString(locale, lang === "zh" ? { month: "numeric", day: "numeric" } : { month: "short", day: "numeric" });
 };
 
 /// 今天的手帐：打开时、回到页面时、每 5 分钟看一次
@@ -119,28 +120,28 @@ function ConversationList({ id, menu }: { id?: string; menu: ReactNode }) {
     <aside className="convs-side">
       <div className="convs-head">
         {menu}
-        <h2>对话{running > 0 && <small className="convs-running"><i className="live-dot" />{running} 个在运行</small>}</h2>
-        <button className="icon-btn" onClick={() => navigate("/chat")} title="新对话" aria-label="新对话"><SquarePen size={17} /></button>
+        <h2>{t("对话")}{running > 0 && <small className="convs-running"><i className="live-dot" />{t("{n} 个在运行", { n: running })}</small>}</h2>
+        <button className="icon-btn" onClick={() => navigate("/chat")} title={t("新对话")} aria-label={t("新对话")}><SquarePen size={17} /></button>
       </div>
-      <label className="notes-search"><Search size={14} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜标题、内容或笔记名" />
-        {q && <button className="icon-btn xs" onClick={() => setQ("")} aria-label="清除"><X size={13} /></button>}</label>
+      <label className="notes-search"><Search size={14} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder={t("搜标题、内容或笔记名")} />
+        {q && <button className="icon-btn xs" onClick={() => setQ("")} aria-label={t("清除")}><X size={13} /></button>}</label>
       <div className="notes-tabs convs-filter">
         {FILTERS.map((f) => <button key={f.key} className={filter === f.key ? "active" : ""} onClick={() => setFilter(f.key)}>{f.label}</button>)}
       </div>
       <div className="convs-list">
-        {loaded && conversations.length === 0 && <div className="notes-empty">还没有对话。在右边说点什么就开始了。</div>}
-        {loaded && conversations.length > 0 && groups.length === 0 && <div className="notes-empty">没有找到</div>}
+        {loaded && conversations.length === 0 && <div className="notes-empty">{t("还没有对话。在右边说点什么就开始了。")}</div>}
+        {loaded && conversations.length > 0 && groups.length === 0 && <div className="notes-empty">{t("没有找到")}</div>}
         {groups.map((g) => (
           <section key={g.label}>
             <div className="conv-group">{g.label}</div>
             {g.items.map((c) => (
               <Link key={c.id} href={`/c/${c.id}`} className={`conv-item ${c.id === id ? "active" : ""}`}>
                 <div className="conv-title">
-                  {runs[c.id] ? <i className="live-dot" title="正在运行" /> : unread[c.id] ? <i className="unread-dot" title="有新回复" /> : null}
-                  <span>{c.title || "新对话"}</span><small>{timeOf(c.updatedAt)}</small>
+                  {runs[c.id] ? <i className="live-dot" title={t("正在运行")} /> : unread[c.id] ? <i className="unread-dot" title={t("有新回复")} /> : null}
+                  <span>{c.title || t("新对话")}</span><small>{timeOf(c.updatedAt)}</small>
                 </div>
                 <div className="conv-preview">
-                  {inNote(c) && <span className="conv-note" title={`在「${c.subject!.path}」的助理面板里开始的对话`}><FileText size={11} />{noteTitle(c.subject!.path)}</span>}
+                  {inNote(c) && <span className="conv-note" title={t("在「{path}」的助理面板里开始的对话", { path: c.subject!.path })}><FileText size={11} />{noteTitle(c.subject!.path)}</span>}
                   {c.preview}
                 </div>
               </Link>
@@ -204,33 +205,38 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
     });
   }, [id, navigate, setNote]);
 
-  const back = <>{menu}<button className="icon-btn mobile-only" onClick={() => navigate("/chats")} aria-label="全部对话"><ChevronLeft size={19} /></button></>;
+  const back = <>{menu}<button className="icon-btn mobile-only" onClick={() => navigate("/chats")} aria-label={t("全部对话")}><ChevronLeft size={19} /></button></>;
   if (missing) {
     return <>
       <TopBar menu={back} title="" />
-      <div className="welcome"><div><h2>对话不存在</h2><p>它可能已经在其他设备上删除了。</p></div></div>
+      <div className="welcome"><div><h2>{t("对话不存在")}</h2><p>{t("它可能已经在其他设备上删除了。")}</p></div></div>
     </>;
   }
 
   const empty = (
     <div className="welcome home-welcome"><div>
       <img src={symbol} alt="" />
-      <h2>有什么可以帮你？</h2>
-      {err ? <p className="error-text">打不开今日手帐：{err}</p>
-        : <p>说的每句话都会带上时间记进今天手帐的「随心聊」{note ? <span className="nowrap">（<a href={`/notes/${note.id}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${note.id}`); }}>{noteTitle(note.path)}</a>），</span> : "，"}<br />问题和要办的事交给助理。</p>}
+      <h2>{t("有什么可以帮你？")}</h2>
+      {err ? <p className="error-text">{t("打不开今日手帐：{error}", { error: err })}</p>
+        : <p>{note
+          ? tx("说的每句话都会带上时间记进今天手帐的「随心聊」（{note}），{br}问题和要办的事交给助理。", {
+            note: <a className="nowrap" href={`/notes/${note.id}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${note.id}`); }}>{noteTitle(note.path)}</a>,
+            br: <br />,
+          })
+          : tx("说的每句话都会带上时间记进今天手帐的「随心聊」，{br}问题和要办的事交给助理。", { br: <br /> })}</p>}
     </div></div>
   );
 
   return (
     <>
       <TopBar menu={back} title={id ? conv?.title ?? "" : ""} bordered={!!id}>
-        {conv?.subject && inNote(conv) && <a className="btn ghost sm subject-link" href={`/notes/${conv.subject.id}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${subjectNoteId(conv.subject!)}`); }} title={`在「${conv.subject.path}」的助理面板里开始的对话`}><FileText size={14} />{noteTitle(conv.subject.path)}</a>}
-        {(!conv || !inNote(conv)) && note && <button className="btn ghost sm" onClick={() => navigate(`/notes/${note.id}`)} title="打开今天的手帐"><NotebookTabs size={14} /><span className="hide-mobile">手帐</span></button>}
-        {id && <button className="btn ghost sm" onClick={() => navigate("/chat")} title="新对话"><SquarePen size={14} /><span className="hide-mobile">新对话</span></button>}
+        {conv?.subject && inNote(conv) && <a className="btn ghost sm subject-link" href={`/notes/${conv.subject.id}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${subjectNoteId(conv.subject!)}`); }} title={t("在「{path}」的助理面板里开始的对话", { path: conv.subject.path })}><FileText size={14} />{noteTitle(conv.subject.path)}</a>}
+        {(!conv || !inNote(conv)) && note && <button className="btn ghost sm" onClick={() => navigate(`/notes/${note.id}`)} title={t("打开今天的手帐")}><NotebookTabs size={14} /><span className="hide-mobile">{t("手帐")}</span></button>}
+        {id && <button className="btn ghost sm" onClick={() => navigate("/chat")} title={t("新对话")}><SquarePen size={14} /><span className="hide-mobile">{t("新对话")}</span></button>}
         {id && conv && <ConversationMenu id={id} title={conv.title} />}
       </TopBar>
       <MessageList id={id} messages={messages ?? EMPTY} run={run} loading={!!id && !messages} onImage={setLightbox} empty={id ? undefined : empty} />
-      <Composer key={id ?? "new"} running={!!run} onSend={send} onStop={() => id && API.cancel(id)} placeholder="问点什么，或者记一笔…" />
+      <Composer key={id ?? "new"} running={!!run} onSend={send} onStop={() => id && API.cancel(id)} placeholder={t("问点什么，或者记一笔…")} />
       {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
     </>
   );
@@ -246,9 +252,9 @@ export function RunNotices() {
       {notices.map((n) => (
         <div key={n.convId} className={`run-notice ${n.error ? "error" : ""}`}>
           <button className="run-notice-body" onClick={() => { useRunWatch.getState().dismiss(n.convId); navigate(`/c/${n.convId}`); }}>
-            <b>“{n.title}”{n.error ? "出错了" : "已完成"}</b><span>点击查看</span>
+            <b>{n.error ? t("“{title}”出错了", { title: n.title }) : t("“{title}”已完成", { title: n.title })}</b><span>{t("点击查看")}</span>
           </button>
-          <button className="icon-btn xs" onClick={() => useRunWatch.getState().dismiss(n.convId)} aria-label="关闭"><X size={13} /></button>
+          <button className="icon-btn xs" onClick={() => useRunWatch.getState().dismiss(n.convId)} aria-label={t("关闭")}><X size={13} /></button>
         </div>
       ))}
     </div>

@@ -3,20 +3,21 @@ import { Link } from "wouter";
 import { API, type ApiCall, type ApiServiceStats, type RunLog, type SandboxStats, type Stats } from "../lib/api";
 import { toolTitle } from "../lib/tools";
 import { Modal, TopBar, errorText, formatTime } from "./common";
+import { t, locale } from "../lib/i18n";
 
-const num = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${(n / 1e3).toFixed(0)}K` : n.toLocaleString("zh-CN"));
-const ms = (n: number | null | undefined) => (n == null ? "—" : n >= 1000 ? `${(n / 1000).toFixed(1)} 秒` : `${Math.round(n)} 毫秒`);
+const num = (n: number) => (n >= 1e6 ? `${(n / 1e6).toFixed(1)}M` : n >= 1e4 ? `${(n / 1e3).toFixed(0)}K` : n.toLocaleString(locale));
+const ms = (n: number | null | undefined) => (n == null ? "—" : n >= 1000 ? t("{n} 秒", { n: (n / 1000).toFixed(1) }) : t("{n} 毫秒", { n: Math.round(n) }));
 /// 累计时长：「850 毫秒」「12.3 秒」「4 分 05 秒」「2 小时 03 分」
 const dur = (n: number) => {
-  if (n < 1000) return `${Math.round(n)} 毫秒`;
-  if (n < 60_000) return `${(n / 1000).toFixed(1)} 秒`;
+  if (n < 1000) return t("{n} 毫秒", { n: Math.round(n) });
+  if (n < 60_000) return t("{n} 秒", { n: (n / 1000).toFixed(1) });
   const s = Math.round(n / 1000);
-  if (s < 3600) return `${Math.floor(s / 60)} 分 ${String(s % 60).padStart(2, "0")} 秒`;
-  return `${Math.floor(s / 3600)} 小时 ${String(Math.floor((s % 3600) / 60)).padStart(2, "0")} 分`;
+  if (s < 3600) return t("{m} 分 {s} 秒", { m: Math.floor(s / 60), s: String(s % 60).padStart(2, "0") });
+  return t("{h} 小时 {m} 分", { h: Math.floor(s / 3600), m: String(Math.floor((s % 3600) / 60)).padStart(2, "0") });
 };
 const statusLabel: Record<string, [string, string]> = {
-  running: ["进行中", "accent"], ok: ["完成", "ok"], error: ["出错", "danger"], cancelled: ["已停止", ""],
-  max_steps: ["步数用完", ""], refused: ["被拒绝", "danger"],
+  running: [t("进行中"), "accent"], ok: [t("完成"), "ok"], error: [t("出错"), "danger"], cancelled: [t("已停止"), ""],
+  max_steps: [t("步数用完"), ""], refused: [t("被拒绝"), "danger"],
 };
 
 export function StatsPage({ menu }: { menu: ReactNode }) {
@@ -34,7 +35,7 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
   const [sandbox, setSandbox] = useState<SandboxStats | null>(null);
   useEffect(() => { API.sandboxStats(days).then(setSandbox).catch(() => setSandbox(null)); }, [days]);
 
-  const t = stats?.totals;
+  const tot = stats?.totals;
   const max = Math.max(1, ...(stats?.days.map((d) => d.runs) ?? [1]));
 
   return (
@@ -43,28 +44,28 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
       <div className="page">
         <div className="page-inner">
           <div style={{ display: "flex", alignItems: "flex-end", gap: 12 }}>
-            <div style={{ flex: 1 }}><h1 className="page-title">运行统计</h1><p className="page-sub">每次任务的步数、用量和耗时。</p></div>
+            <div style={{ flex: 1 }}><h1 className="page-title">{t("运行统计")}</h1><p className="page-sub">{t("每次任务的步数、用量和耗时。")}</p></div>
             <div className="segmented" style={{ marginBottom: 22 }}>
-              {[7, 30].map((d) => <button key={d} className={days === d ? "on" : ""} onClick={() => setDays(d)}>{d} 天</button>)}
+              {[7, 30].map((d) => <button key={d} className={days === d ? "on" : ""} onClick={() => setDays(d)}>{t("{n} 天", { n: d })}</button>)}
             </div>
           </div>
           {error && <p className="error-text">{error}</p>}
-          {t && (
+          {tot && (
             <>
               <div className="stat-grid">
-                <div className="stat"><div className="label">任务</div><div className="value">{t.runs}</div><div className="sub">{t.errors ? `${t.errors} 次出错` : "没有出错"}</div></div>
-                <div className="stat"><div className="label">首字延迟</div><div className="value">{ms(t.avgFirstTokenMs)}</div><div className="sub">平均</div></div>
-                <div className="stat"><div className="label">任务耗时</div><div className="value">{ms(t.avgDurationMs)}</div><div className="sub">平均</div></div>
-                <div className="stat"><div className="label">输入 / 输出</div><div className="value">{num(t.inputTokens)}</div><div className="sub">输出 {num(t.outputTokens)} tokens</div></div>
-                <div className="stat"><div className="label">缓存命中</div><div className="value">{(t.cacheHitRate * 100).toFixed(0)}%</div><div className="sub">{num(t.cacheReadTokens)} tokens</div></div>
-                <div className="stat"><div className="label">工具调用</div><div className="value">{t.toolCalls}</div><div className="sub">{t.toolErrors ? `${t.toolErrors} 次出错` : "没有出错"}</div></div>
+                <div className="stat"><div className="label">{t("任务")}</div><div className="value">{tot.runs}</div><div className="sub">{tot.errors ? t("{n} 次出错", { n: tot.errors }) : t("没有出错")}</div></div>
+                <div className="stat"><div className="label">{t("首字延迟")}</div><div className="value">{ms(tot.avgFirstTokenMs)}</div><div className="sub">{t("平均")}</div></div>
+                <div className="stat"><div className="label">{t("任务耗时")}</div><div className="value">{ms(tot.avgDurationMs)}</div><div className="sub">{t("平均")}</div></div>
+                <div className="stat"><div className="label">{t("输入 / 输出")}</div><div className="value">{num(tot.inputTokens)}</div><div className="sub">{t("输出 {n} tokens", { n: num(tot.outputTokens) })}</div></div>
+                <div className="stat"><div className="label">{t("缓存命中")}</div><div className="value">{(tot.cacheHitRate * 100).toFixed(0)}%</div><div className="sub">{num(tot.cacheReadTokens)} tokens</div></div>
+                <div className="stat"><div className="label">{t("工具调用")}</div><div className="value">{tot.toolCalls}</div><div className="sub">{tot.toolErrors ? t("{n} 次出错", { n: tot.toolErrors }) : t("没有出错")}</div></div>
               </div>
               <div className="section">
-                <div className="section-head"><h2>每天的任务数</h2></div>
+                <div className="section-head"><h2>{t("每天的任务数")}</h2></div>
                 <div className="list">
                   <div className="bars">
                     {stats!.days.map((d) => (
-                      <div className="bar" key={d.date} title={`${d.date}：${d.runs} 次，出错 ${d.errors}`}>
+                      <div className="bar" key={d.date} title={t("{date}：{runs} 次，出错 {errors}", { date: d.date, runs: d.runs, errors: d.errors })}>
                         <i style={{ height: `${((d.runs - d.errors) / max) * 100}%` }} />
                         {d.errors > 0 && <i className="err" style={{ height: `${(d.errors / max) * 100}%`, marginTop: -4 }} />}
                       </div>
@@ -75,10 +76,10 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
               </div>
               {stats!.topTools.length > 0 && (
                 <div className="section">
-                  <div className="section-head"><h2>常用工具</h2></div>
+                  <div className="section-head"><h2>{t("常用工具")}</h2></div>
                   <div className="list">
                     <table className="plain">
-                      <thead><tr><th>工具</th><th className="num">次数</th><th className="num">出错</th><th className="num">平均耗时</th></tr></thead>
+                      <thead><tr><th>{t("工具")}</th><th className="num">{t("次数")}</th><th className="num">{t("出错")}</th><th className="num">{t("平均耗时")}</th></tr></thead>
                       <tbody>{stats!.topTools.map((x) => <tr key={x.name}><td>{toolTitle(x.name)}</td><td className="num">{x.count}</td><td className="num">{x.errors || "—"}</td><td className="num">{ms(x.avgMs)}</td></tr>)}</tbody>
                     </table>
                   </div>
@@ -89,14 +90,14 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
           {apis && apis.length > 0 && (
             <div className="section">
               <div className="section-head">
-                <h2>外部 API 调用</h2>
-                {apis.some((a) => a.errors > 0) && <button className="btn ghost sm" onClick={() => setApiDetail("errors")}>最近出错</button>}
+                <h2>{t("外部 API 调用")}</h2>
+                {apis.some((a) => a.errors > 0) && <button className="btn ghost sm" onClick={() => setApiDetail("errors")}>{t("最近出错")}</button>}
               </div>
               <div className="list" style={{ overflowX: "auto" }}>
                 <table className="plain">
                   <thead><tr>
-                    <th>服务</th><th className="num">次数</th><th className="num">出错</th><th className="num">平均</th><th className="num">P95</th>
-                    <th className="num">首字节</th><th className="num">用量</th>
+                    <th>{t("服务")}</th><th className="num">{t("次数")}</th><th className="num">{t("出错")}</th><th className="num">{t("平均")}</th><th className="num">P95</th>
+                    <th className="num">{t("首字节")}</th><th className="num">{t("用量")}</th>
                   </tr></thead>
                   <tbody>{apis.map((a, i) => (
                     <tr key={i} className="clickable" onClick={() => setApiDetail(a)}>
@@ -105,32 +106,32 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
                         <div className="muted" style={{ fontSize: 12 }}>{[kindLabel[a.kind] ?? a.kind, a.model, a.note && a.note !== a.service ? toolTitle(a.note) : null].filter(Boolean).join(" · ")}</div>
                       </td>
                       <td className="num">{num(a.calls)}</td>
-                      <td className="num" style={{ color: a.errors ? "var(--danger)" : undefined }}>{a.errors ? `${a.errors}（${Math.round((a.errors / a.calls) * 100)}%）` : "—"}</td>
+                      <td className="num" style={{ color: a.errors ? "var(--danger)" : undefined }}>{a.errors ? t("{n}（{pct}%）", { n: a.errors, pct: Math.round((a.errors / a.calls) * 100) }) : "—"}</td>
                       <td className="num">{ms(a.avgMs)}</td><td className="num">{ms(a.p95Ms)}</td><td className="num">{ms(a.avgTtfbMs)}</td>
                       <td className="num">{a.inputTokens || a.outputTokens ? `${num(a.inputTokens)} / ${num(a.outputTokens)} tok` : bytes(a.bytesIn)}</td>
                     </tr>
                   ))}</tbody>
                 </table>
               </div>
-              <p className="hint">服务端发出的每个请求：模型、向量化、重排、搜索、网页提取、地图、MCP、自定义工具、推送等，以及每次 run_python 的 Cloudflare 沙盒（按冷启动 / 热启动分开统计，首字节是容器准备好的时间，用量是生成文件的大小）。首字节是拿到响应头的时间；云端模式下的语音识别、朗读、翻译也经过服务端，记录在这里；本机模式下手机直接调用的服务、Apple 系统识别和朗读不在这里。保留 30 天。</p>
+              <p className="hint">{t("服务端发出的每个请求：模型、向量化、重排、搜索、网页提取、地图、MCP、自定义工具、推送等，以及每次 run_python 的 Cloudflare 沙盒（按冷启动 / 热启动分开统计，首字节是容器准备好的时间，用量是生成文件的大小）。首字节是拿到响应头的时间；云端模式下的语音识别、朗读、翻译也经过服务端，记录在这里；本机模式下手机直接调用的服务、Apple 系统识别和朗读不在这里。保留 30 天。")}</p>
             </div>
           )}
           {sandbox && sandbox.runs > 0 && <SandboxSection s={sandbox} days={days} />}
           <div className="section">
-            <div className="section-head"><h2>最近的任务</h2></div>
+            <div className="section-head"><h2>{t("最近的任务")}</h2></div>
             <div className="list">
-              {runs && runs.length === 0 && <div className="empty">还没有运行记录</div>}
+              {runs && runs.length === 0 && <div className="empty">{t("还没有运行记录")}</div>}
               {runs?.map((r) => {
                 const [label, tone] = statusLabel[r.status] ?? [r.status, ""];
                 return (
                   <div className="row" key={r.id} style={{ cursor: "pointer" }} onClick={() => API.run(r.id).then(setDetail)}>
                     <div className="row-main">
                       <div className="row-title" style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                        <span className={`chip ${tone}`}>{label}</span>{formatTime(r.startedAt)}{r.trigger === "scheduled" && <span className="chip">定时</span>}
+                        <span className={`chip ${tone}`}>{label}</span>{formatTime(r.startedAt)}{r.trigger === "scheduled" && <span className="chip">{t("定时")}</span>}
                       </div>
                       <div className="row-meta">
-                        <span>{r.model}</span><span>{r.steps} 步</span><span>首字 {ms(r.firstTokenMs)}</span>
-                        <span>共 {ms(r.endedAt ? r.endedAt - r.startedAt : null)}</span><span>{num(r.inputTokens)} / {num(r.outputTokens)} tokens</span>
+                        <span>{r.model}</span><span>{t("{n} 步", { n: r.steps })}</span><span>{t("首字 {t}", { t: ms(r.firstTokenMs) })}</span>
+                        <span>{t("共 {t}", { t: ms(r.endedAt ? r.endedAt - r.startedAt : null) })}</span><span>{num(r.inputTokens)} / {num(r.outputTokens)} tokens</span>
                       </div>
                     </div>
                   </div>
@@ -148,23 +149,23 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
 
 function RunDetail({ r, onClose }: { r: RunLog; onClose: () => void }) {
   return (
-    <Modal title="运行详情" onClose={onClose} actions={<>
-      <Link href={`/c/${r.convId}`} className="btn ghost" onClick={onClose}>打开对话</Link>
-      <button className="btn primary" onClick={onClose}>完成</button>
+    <Modal title={t("运行详情")} onClose={onClose} actions={<>
+      <Link href={`/c/${r.convId}`} className="btn ghost" onClick={onClose}>{t("打开对话")}</Link>
+      <button className="btn primary" onClick={onClose}>{t("完成")}</button>
     </>}>
       <div className="row-meta" style={{ marginBottom: 12 }}>
-        <span>{formatTime(r.startedAt)}</span><span>{r.model}</span><span>大模型 {ms(r.llmMs)}</span><span>工具 {ms(r.toolMs)}</span>
+        <span>{formatTime(r.startedAt)}</span><span>{r.model}</span><span>{t("大模型 {t}", { t: ms(r.llmMs) })}</span><span>{t("工具 {t}", { t: ms(r.toolMs) })}</span>
       </div>
       {r.error && <p className="error-text">{r.error}</p>}
       <div className="list">
         <table className="plain">
-          <thead><tr><th>步</th><th>思考</th><th>首字</th><th>耗时</th><th>用量</th><th>工具</th></tr></thead>
+          <thead><tr><th>{t("步")}</th><th>{t("思考")}</th><th>{t("首字")}</th><th>{t("耗时")}</th><th>{t("用量")}</th><th>{t("工具")}</th></tr></thead>
           <tbody>
             {r.stepDetails?.map((s) => (
               <tr key={s.index}>
                 <td>{s.index}</td><td>{s.effort ?? "—"}</td><td>{ms(s.firstTokenMs)}</td><td>{ms(s.durationMs)}</td>
-                <td>{num(s.inputTokens)} / {num(s.outputTokens)}{s.cacheReadTokens ? <span className="muted">（缓存 {num(s.cacheReadTokens)}）</span> : null}</td>
-                <td>{s.tools.map((x, i) => <div key={i} style={{ color: x.isError ? "var(--danger)" : undefined }}>{toolTitle(x.name)}{x.where === "client" ? "（手机）" : ""} · {ms(x.durationMs)}</div>)}</td>
+                <td>{num(s.inputTokens)} / {num(s.outputTokens)}{s.cacheReadTokens ? <span className="muted">{t("（缓存 {n}）", { n: num(s.cacheReadTokens) })}</span> : null}</td>
+                <td>{s.tools.map((x, i) => <div key={i} style={{ color: x.isError ? "var(--danger)" : undefined }}>{toolTitle(x.name)}{x.where === "client" ? t("（手机）") : ""} · {ms(x.durationMs)}</div>)}</td>
               </tr>
             ))}
           </tbody>
@@ -175,8 +176,8 @@ function RunDetail({ r, onClose }: { r: RunLog; onClose: () => void }) {
 }
 
 const kindLabel: Record<string, string> = {
-  llm: "模型", embedding: "向量化", rerank: "重排", speech: "语音识别", search: "搜索", extract: "网页提取", maps: "地图",
-  mcp: "MCP", custom: "自定义工具", http: "HTTP 请求", push: "推送", auth: "登录", sandbox: "代码沙盒", other: "其他",
+  llm: t("模型"), embedding: t("向量化"), rerank: t("重排"), speech: t("语音识别"), search: t("搜索"), extract: t("网页提取"), maps: t("地图"),
+  mcp: "MCP", custom: t("自定义工具"), http: t("HTTP 请求"), push: t("推送"), auth: t("登录"), sandbox: t("代码沙盒"), other: t("其他"),
 };
 const bytes = (n: number) => (n >= 1 << 20 ? `${(n / (1 << 20)).toFixed(1)} MB` : n >= 1024 ? `${Math.round(n / 1024)} KB` : `${n} B`);
 
@@ -190,17 +191,17 @@ function ApiCalls({ of, onClose }: { of: ApiServiceStats | "errors"; onClose: ()
       .catch((e) => setError(errorText(e)));
   }, [of]);
   return (
-    <Modal title={of === "errors" ? "最近出错的 API 调用" : `${of.service} 的最近请求`} onClose={onClose}
-      actions={<button className="btn primary" onClick={onClose}>完成</button>}>
+    <Modal title={of === "errors" ? t("最近出错的 API 调用") : t("{service} 的最近请求", { service: of.service })} onClose={onClose}
+      actions={<button className="btn primary" onClick={onClose}>{t("完成")}</button>}>
       <div className="modal-scroll">
         {error && <p className="error-text">{error}</p>}
-        {list && list.length === 0 && <div className="empty">没有记录</div>}
+        {list && list.length === 0 && <div className="empty">{t("没有记录")}</div>}
         <div className="list">
           {list?.map((c, i) => (
             <div className="row" key={i}>
               <div className="row-main">
                 <div className="row-title" style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13.5 }}>
-                  <span className={`chip ${c.ok ? "ok" : "danger"}`}>{c.status || "失败"}</span>
+                  <span className={`chip ${c.ok ? "ok" : "danger"}`}>{c.status || t("失败")}</span>
                   <span>{formatTime(c.ts)}</span>
                   {of === "errors" && <span className="muted">{c.service}</span>}
                 </div>
@@ -208,9 +209,9 @@ function ApiCalls({ of, onClose }: { of: ApiServiceStats | "errors"; onClose: ()
                   <span className="mono">{c.method} {c.host}{c.path}</span>
                 </div>
                 <div className="row-meta">
-                  <span>首字节 {ms(c.ttfbMs)}</span><span>共 {ms(c.durationMs)}</span>
+                  <span>{t("首字节 {t}", { t: ms(c.ttfbMs) })}</span><span>{t("共 {t}", { t: ms(c.durationMs) })}</span>
                   <span>↑ {bytes(c.bytesOut)} ↓ {bytes(c.bytesIn)}</span>
-                  {c.inputTokens != null && <span>{num(c.inputTokens)} / {num(c.outputTokens ?? 0)} tokens{c.cacheReadTokens ? `（缓存 ${num(c.cacheReadTokens)}）` : ""}</span>}
+                  {c.inputTokens != null && <span>{num(c.inputTokens)} / {num(c.outputTokens ?? 0)} tokens{c.cacheReadTokens ? t("（缓存 {n}）", { n: num(c.cacheReadTokens) }) : ""}</span>}
                   {c.note && <span>{toolTitle(c.note)}</span>}
                 </div>
                 {c.error && <div className="error-text" style={{ marginTop: 4, fontSize: 12.5 }}>{c.error}</div>}
@@ -228,17 +229,17 @@ function SandboxSection({ s, days }: { s: SandboxStats; days: number }) {
   const max = Math.max(1, ...s.days.map((d) => d.totalMs));
   return (
     <div className="section">
-      <div className="section-head"><h2>代码沙盒</h2></div>
+      <div className="section-head"><h2>{t("代码沙盒")}</h2></div>
       <div className="stat-grid">
-        <div className="stat"><div className="label">运行次数</div><div className="value">{s.runs}</div><div className="sub">{s.errors ? `${s.errors} 次出错` : "没有出错"}</div></div>
-        <div className="stat"><div className="label">累计时长</div><div className="value">{dur(s.totalMs)}</div><div className="sub">{days} 天内</div></div>
-        <div className="stat"><div className="label">每次时长</div><div className="value">{dur(s.avgMs)}</div><div className="sub">平均 · 最长 {dur(s.maxMs)}</div></div>
-        <div className="stat"><div className="label">冷启动</div><div className="value">{s.coldStarts}</div><div className="sub">{s.coldStarts ? `平均等待 ${dur(s.avgColdStartMs)}` : "—"}</div></div>
+        <div className="stat"><div className="label">{t("运行次数")}</div><div className="value">{s.runs}</div><div className="sub">{s.errors ? t("{n} 次出错", { n: s.errors }) : t("没有出错")}</div></div>
+        <div className="stat"><div className="label">{t("累计时长")}</div><div className="value">{dur(s.totalMs)}</div><div className="sub">{t("{n} 天内", { n: days })}</div></div>
+        <div className="stat"><div className="label">{t("每次时长")}</div><div className="value">{dur(s.avgMs)}</div><div className="sub">{t("平均 · 最长 {t}", { t: dur(s.maxMs) })}</div></div>
+        <div className="stat"><div className="label">{t("冷启动")}</div><div className="value">{s.coldStarts}</div><div className="sub">{s.coldStarts ? t("平均等待 {t}", { t: dur(s.avgColdStartMs) }) : "—"}</div></div>
       </div>
       <div className="list" style={{ marginTop: 10 }}>
         <div className="bars">
           {s.days.map((d) => (
-            <div className="bar" key={d.date} title={`${d.date}：${d.runs} 次，累计 ${dur(d.totalMs)}`}>
+            <div className="bar" key={d.date} title={t("{date}：{runs} 次，累计 {t}", { date: d.date, runs: d.runs, t: dur(d.totalMs) })}>
               <i style={{ height: `${(d.totalMs / max) * 100}%` }} />
             </div>
           ))}
@@ -247,22 +248,22 @@ function SandboxSection({ s, days }: { s: SandboxStats; days: number }) {
       </div>
       <div className="list" style={{ marginTop: 10, overflowX: "auto" }}>
         <table className="plain">
-          <thead><tr><th>时间</th><th>用途</th><th className="num">时长</th><th className="num">容器准备</th><th>启动</th><th>结果</th></tr></thead>
+          <thead><tr><th>{t("时间")}</th><th>{t("用途")}</th><th className="num">{t("时长")}</th><th className="num">{t("容器准备")}</th><th>{t("启动")}</th><th>{t("结果")}</th></tr></thead>
           <tbody>{s.recent.map((r) => (
             <tr key={r.ts}>
               <td>{formatTime(r.ts)}</td>
-              <td>{r.purpose === "attachment" ? "处理附件" : "运行代码"}</td>
+              <td>{r.purpose === "attachment" ? t("处理附件") : t("运行代码")}</td>
               <td className="num">{dur(r.durationMs)}</td>
               <td className="num">{dur(r.prepMs)}</td>
-              <td>{r.cold == null ? "—" : r.cold ? "冷" : "热"}</td>
+              <td>{r.cold == null ? "—" : r.cold ? t("冷") : t("热")}</td>
               <td style={{ color: r.ok ? undefined : "var(--danger)" }} title={r.error ?? undefined}>
-                {r.ok ? "成功" : r.status === 504 ? "超时" : r.status === 499 ? "已取消" : r.status === 0 ? "启动失败" : "出错"}
+                {r.ok ? t("成功") : r.status === 504 ? t("超时") : r.status === 499 ? t("已取消") : r.status === 0 ? t("启动失败") : t("出错")}
               </td>
             </tr>
           ))}</tbody>
         </table>
       </div>
-      <p className="hint">每次时长 = 从准备容器、复制附件、运行 Python 到取回生成文件的总时间；「处理附件」是上传扫描版 PDF、大图片或 HEIC 时在沙盒里渲染页面、识别文字、转换格式。累计时长是这些时间相加。冷启动是容器原本没在运行、需要先启动的那几次。Cloudflare 按容器在线时间计费，容器在最后一次运行后还会空闲保留约 10 分钟，所以计费时长会比这里的累计时长长。</p>
+      <p className="hint">{t("每次时长 = 从准备容器、复制附件、运行 Python 到取回生成文件的总时间；「处理附件」是上传扫描版 PDF、大图片或 HEIC 时在沙盒里渲染页面、识别文字、转换格式。累计时长是这些时间相加。冷启动是容器原本没在运行、需要先启动的那几次。Cloudflare 按容器在线时间计费，容器在最后一次运行后还会空闲保留约 10 分钟，所以计费时长会比这里的累计时长长。")}</p>
     </div>
   );
 }
