@@ -1,8 +1,8 @@
 // 侧栏：上面是主要去处（对话、笔记、计划；对话旁边显示正在运行的个数），中间是最近打开的笔记和对话（图标区分），下面是工具和设置。
-// 右上角「＋ 新建」（⌥N，哪个页面都能用）打开新建页面框，类型里包括今日手帐。
+// ⌥N（哪个页面都能用）打开新建页面框；新建对话、新建页面各在对话页和笔记页里。
 import { useCallback, useEffect, useMemo } from "react";
 import { Link, useLocation } from "wouter";
-import { Plus, Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarCheck, FileText, MessagesSquare, MessageSquare } from "lucide-react";
+import { Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarCheck, FileText, MessagesSquare, MessageSquare } from "lucide-react";
 import { useStore } from "../lib/store";
 import { useRecent } from "../lib/recent";
 import { useNotes } from "../lib/notes";
@@ -71,8 +71,6 @@ export function Sidebar({ open }: { open: boolean }) {
     <aside className={`sidebar ${open ? "open" : ""}`}>
       <div className="sidebar-head">
         <div className="brand"><img src={symbol} alt="" />Ardelva</div>
-        <div className="spacer" />
-        <button className="btn ghost sm" onClick={newPage} title="新建页面（⌥N）"><Plus size={15} />新建</button>
       </div>
       <nav className="sidebar-main">
         {main.map(({ href, label, icon: Icon, active, badge }) => (

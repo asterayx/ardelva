@@ -539,7 +539,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             <>
               <div className="notes-mobile-back"><button className="btn ghost sm" onClick={() => navigate("/notes")}><ChevronLeft size={15} />全部笔记</button></div>
               <FormatBar get={() => editor.current} onAI={() => openAgent()} onTemplate={() => setPicker(true)} onAttach={() => pickFile(async (f) => { const n = await upload(f); if (n) editor.current?.insert(`${f.type.startsWith("image/") ? "!" : ""}[[${n}]]`); })} />
-              <MeetingBar key={note.id} note={note} editor={() => editor.current} onError={setError} />
+              <MeetingBar key={note.id} note={note} editor={() => editor.current} onError={setError} meetingPage={pageType?.type === "会议"} />
               <div className="notes-body">
               <div className="notes-scroll">
                 <div className="notes-page">

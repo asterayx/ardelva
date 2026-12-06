@@ -123,7 +123,8 @@ export function AgendaPanel({ activeId }: { activeId?: string }) {
 
 // MARK: 录音条
 
-export function MeetingBar({ note, editor, onError }: { note: NoteMeta; editor: () => EditorHandle | null; onError: (msg: string) => void }) {
+/// meetingPage：这篇是「会议」类型（比如从会议模板新建的），还没开始会议记录时也显示录音条，点「开始录音」/「导入转写」时再登记成会议
+export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteMeta; editor: () => EditorHandle | null; onError: (msg: string) => void; meetingPage?: boolean }) {
   const meetings = useMeetings((s) => s.list);
   const version = useStore((s) => s.meetingsVersion);
   const rec = useRecorder();
@@ -147,15 +148,46 @@ export function MeetingBar({ note, editor, onError }: { note: NoteMeta; editor: 
     return () => clearInterval(t);
   }, [rec.meetingId]);
 
-  if (!m) return null;
-  const isTranscript = m.transcriptId === note.id;
-  const mine = rec.meetingId === m.id;
+  if (!m && !meetingPage) return null;
+  const mine = !!m && rec.meetingId === m.id;
   const other = rec.meetingId && !mine;
   const canShare = typeof navigator !== "undefined" && !!navigator.mediaDevices?.getDisplayMedia && !/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
+  /// 还不是会议：先登记（建转写稿、写进属性），再录音或导入
+  const ensure = async (): Promise<Meeting> => {
+    if (m) return m;
+    const r = await MeetingsAPI.open({ noteId: note.id });
+    setM(r.meeting);
+    return r.meeting;
+  };
   const start = async (sys: boolean) => {
     setMenu(false);
-    try { await rec.start(m, sys); } catch (e) { onError(errorText(e)); }
+    try { await rec.start(await ensure(), sys); } catch (e) { onError(errorText(e)); }
   };
+  const startButton = (
+    <div className="rec-start">
+      <button className="btn sm primary" disabled={!!other} onClick={() => (canShare ? setMenu((v) => !v) : void start(false))} title={other ? `正在录「${rec.title}」` : ""}>
+        <Mic size={13} />{m && m.chunks.done + m.chunks.pending + m.chunks.failed ? "继续录音" : "开始录音"}
+      </button>
+      {menu && (
+        <div className="rec-menu" onMouseLeave={() => setMenu(false)}>
+          <button onClick={() => void start(false)}><Mic size={15} /><span><b>只录麦克风</b><small>现场开会，或者会议声音从扬声器外放</small></span></button>
+          <button onClick={() => void start(true)}><MonitorSpeaker size={15} /><span><b>麦克风 + 会议声音</b><small>网页版会议（Google Meet、Teams、飞书网页版等）：共享会议所在的标签页，勾选「分享标签页音频」</small></span></button>
+        </div>
+      )}
+    </div>
+  );
+  if (!m) {
+    return (
+      <div className="meeting-bar">
+        {startButton}
+        {other && <span className="muted">正在录「{rec.title}」</span>}
+        <span className="meeting-stat">录音、导入转写后可以「整理笔记」</span>
+        <span className="grow" />
+        <button className="btn ghost sm" onClick={() => void ensure().then(() => setImporting(true)).catch((e) => onError(errorText(e)))}><FileUp size={13} />导入转写</button>
+      </div>
+    );
+  }
+  const isTranscript = m.transcriptId === note.id;
   const c = m.chunks;
   return (
     <div className={`meeting-bar ${mine ? "recording" : ""}`}>
@@ -167,19 +199,7 @@ export function MeetingBar({ note, editor, onError }: { note: NoteMeta; editor: 
           <span className="rec-level"><i style={{ width: `${Math.round(rec.level * 100)}%` }} /></span>
           <span className="muted">{rec.mixed ? "麦克风 + 会议声音" : "麦克风"}</span>
         </>
-      ) : (
-        <div className="rec-start">
-          <button className="btn sm primary" disabled={!!other} onClick={() => (canShare ? setMenu((v) => !v) : void start(false))} title={other ? `正在录「${rec.title}」` : ""}>
-            <Mic size={13} />{c.done + c.pending + c.failed ? "继续录音" : "开始录音"}
-          </button>
-          {menu && (
-            <div className="rec-menu" onMouseLeave={() => setMenu(false)}>
-              <button onClick={() => void start(false)}><Mic size={15} /><span><b>只录麦克风</b><small>现场开会，或者会议声音从扬声器外放</small></span></button>
-              <button onClick={() => void start(true)}><MonitorSpeaker size={15} /><span><b>麦克风 + 会议声音</b><small>网页版会议（Google Meet、Teams、飞书网页版等）：共享会议所在的标签页，勾选「分享标签页音频」</small></span></button>
-            </div>
-          )}
-        </div>
-      )}
+      ) : startButton}
       {other && <span className="muted">正在录「{rec.title}」</span>}
       <span className="meeting-stat">
         {c.pending > 0 && <><Loader2 size={12} className="spin" />转写中 {c.pending} 段 · </>}
