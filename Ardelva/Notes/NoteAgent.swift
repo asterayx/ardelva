@@ -74,12 +74,12 @@ struct NoteAgentSheet: View {
                 ToolbarItem(placement: .topBarLeading) { Button("完成") { dismiss() } }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
-                        Button("新话题", systemImage: "square.and.pencil") { convID = UUID() }
+                        Button("新话题", systemImage: "square.and.pencil") { convID = UUID(); PanelConversation.remember(nil, for: subjectId) }
                         let others = related.filter { $0.id != convID }
                         if !others.isEmpty {
                             Section("这篇的对话") {
                                 ForEach(others.prefix(10)) { c in
-                                    Button(c.title) { convID = c.id }
+                                    Button(c.title) { convID = c.id; PanelConversation.remember(c.id, for: subjectId) }
                                 }
                             }
                         }
@@ -90,7 +90,11 @@ struct NoteAgentSheet: View {
         }
         .onChange(of: runner.isBusy(in: convID)) { _, busy in if !busy { answerFinished() } }
         .onAppear {
-            if let c = related.first { convID = c.id }
+            // 只接着在这篇的助理面板里最近聊过的对话；首页、对话页关联过来的对话（比如在首页聊的会关联到今天的日记）
+            // 不自动接上，免得一打开看到的是别处的上下文。它们在右上角的对话列表里
+            if let id = PanelConversation.recent(for: subjectId), related.contains(where: { $0.id == id && Date().timeIntervalSince($0.updatedAt) < PanelConversation.resumeWindow }) {
+                convID = id
+            }
             if isFile { picked = [path] }
             let t = notes.pageType(of: path, content: text, NoteTemplates.settings(store.settings))
             pageType = t
@@ -189,6 +193,7 @@ struct NoteAgentSheet: View {
         let here = self.here
         let sel = here.map { $0.text.isEmpty ? nil : $0.text } ?? (withSelection && !selection.isEmpty ? selection : nil)
         let target = convID
+        PanelConversation.remember(target, for: subjectId)
         let ref = MessageContext.NoteRef(id: subjectId, path: path)
         let chosen = files.filter { picked.contains($0.path) }
         Task {
@@ -220,5 +225,22 @@ struct NoteAgentSheet: View {
             if here != nil { pendingFrom = store.conversation(target)?.messages.count ?? 0 }
             runner.send(text, attachments: atts, effort: effort, context: ctx, in: target)
         }
+    }
+}
+
+/// 每篇笔记上次在助理面板里用的对话（本机记住）：几个小时内再打开接着聊，否则开新对话
+enum PanelConversation {
+    static let resumeWindow: TimeInterval = 6 * 3600
+    private static let key = "ardelva.noteAgentConv"
+
+    static func recent(for subject: String) -> UUID? {
+        (UserDefaults.standard.dictionary(forKey: key)?[subject] as? String).flatMap(UUID.init(uuidString:))
+    }
+
+    static func remember(_ id: UUID?, for subject: String) {
+        var m = UserDefaults.standard.dictionary(forKey: key) as? [String: String] ?? [:]
+        m[subject] = id?.uuidString
+        if m.count > 200 { for k in m.keys.prefix(m.count - 200) { m[k] = nil } }
+        UserDefaults.standard.set(m, forKey: key)
     }
 }
