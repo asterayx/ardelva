@@ -336,6 +336,15 @@ private struct ResetTemplateDialog: ViewModifier {
     }
 }
 
+/// 导出的 PDF：生成好后弹出系统分享面板（存到「文件」、发给别人、打印）
+private struct PDFShare: Identifiable { let id = UUID(); let url: URL }
+private struct PDFShareSheet: ViewModifier {
+    @Binding var item: PDFShare?
+    func body(content: Content) -> some View {
+        content.sheet(item: $item) { s in ShareFileSheet(url: s.url).presentationDetents([.medium, .large]) }
+    }
+}
+
 struct NoteDetailView: View {
     @State var path: String
     @Binding var nav: [NotesRoute]
@@ -347,6 +356,7 @@ struct NoteDetailView: View {
     @State private var showBacklinks = false
     @State private var renaming: String?
     @State private var confirmReset = false
+    @State private var pdf: PDFShare?
     @State private var errorText: String?
     @State private var saveTask: Task<Void, Never>?
     @State private var lastSaved = ""
@@ -528,6 +538,7 @@ struct NoteDetailView: View {
                                 .disabled(NotePaths.key(f) == NotePaths.key(NotePaths.parent(path)))
                         }
                     }
+                    Button("导出 PDF", systemImage: "doc.richtext") { save(); exportPDF() }
                     ShareLink(item: text) { Label("分享文字", systemImage: "square.and.arrow.up") }
                     ShareLink(item: notes.url(path)) { Label("分享文件", systemImage: "doc") }
                     Button("删除", systemImage: "trash", role: .destructive) {
@@ -620,6 +631,7 @@ struct NoteDetailView: View {
             BacklinksSheet(path: path) { p in showBacklinks = false; nav.append(.note(p)) }
                 .presentationDetents([.medium, .large])
         }
+        .modifier(PDFShareSheet(item: $pdf))
         .modifier(ResetTemplateDialog(name: defaultTemplate?.name, isPresented: $confirmReset) {
             guard let t = defaultTemplate else { return }
             reading = false
@@ -745,6 +757,12 @@ struct NoteDetailView: View {
             .padding(.vertical, 6)
         }
         .background(Color(.systemBackground))
+    }
+
+    /// 导出 PDF（A4，带页眉页脚），然后弹出分享面板
+    private func exportPDF() {
+        do { pdf = PDFShare(url: try NotePDF.make(path: path, text: text, notes: notes)) }
+        catch { errorText = "导出 PDF 失败：\(error.localizedDescription)" }
     }
 
     /// 移到别的文件夹：文件名不变，别的笔记里的 [[链接]] 照常能找到
