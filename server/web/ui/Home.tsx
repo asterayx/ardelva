@@ -62,24 +62,30 @@ export function HomePage({ menu, fresh }: { menu: ReactNode; fresh?: boolean }) 
   }, [id]);
 
   const send = useCallback(async (text: string, attachments: Attachment[], effort: ChatMessage["effort"]) => {
-    let n = noteRef.current;
-    let target = id;
-    if (worthJotting(text)) {
-      try {
-        const r = await NotesAPI.jot(text);
-        // 记到的是另一篇：已经是新的一天了，换成新手帐和新对话
-        if (n && r.note.id !== n.id) target = undefined;
-        n = r.note;
-        setNote(r.note);
-      } catch { /* 没记上也照样问 */ }
-    }
-    if (!n) n = await NotesAPI.today();
-    const ref = { id: n.id, path: n.path };
+    const cur = noteRef.current;
+    const refOf = (n: NoteMeta) => ({ id: n.id, path: n.path });
+    const contextOf = (n: NoteMeta | null) => n ? { note: refOf(n), output: "answer" as const, source: "home" as const } : null;
+    // 消息先显示；记进手帐、拿今天的手帐在后台做，做完再发给助理
     await sendChat({
-      id: target, text, attachments, effort,
-      context: { note: ref, output: "answer", source: "home" },
-      subject: { kind: "note", ...ref },
+      id, text, attachments, effort,
+      context: contextOf(cur),
+      subject: cur ? { kind: "note", ...refOf(cur) } : null,
       onCreated: (c) => setConvId(c),
+      prepare: async () => {
+        let n = noteRef.current;
+        if (worthJotting(text)) {
+          try {
+            n = (await NotesAPI.jot(text)).note;
+            setNote(n);
+          } catch { /* 没记上也照样问 */ }
+        }
+        if (!n) n = await NotesAPI.today();
+        return {
+          context: contextOf(n), subject: { kind: "note", ...refOf(n) },
+          // 记到的是另一篇：已经是新的一天了，换成新手帐和新对话
+          newConversation: !!(id && cur && n.id !== cur.id),
+        };
+      },
     });
     if (fresh) navigate("/", { replace: true });
   }, [id, fresh, navigate]);

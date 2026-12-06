@@ -67,29 +67,61 @@ export function selectionLabel(t: string, n: number): string {
   return s.length > n ? s.slice(0, n) + "…" : s;
 }
 
-/// 发一条用户消息（对话页和 Agent 侧栏共用）。id 为空时新建对话，onCreated 收到新对话的 id
+/// 发一条用户消息（对话页、首页和 Agent 侧栏共用）。id 为空时新建对话，onCreated 收到新对话的 id。
+/// 消息先显示出来，再做 prepare（首页要先记进手帐，拿到最新的手帐）和发送，用户按下发送马上能看到自己的话
 export async function sendChat(o: {
   id?: string; text: string; attachments: Attachment[]; effort: ChatMessage["effort"];
   context?: MessageContext | null; subject?: ConversationSubject | null; onCreated?: (id: string) => void;
+  prepare?: () => Promise<{ context?: MessageContext | null; subject?: ConversationSubject | null; newConversation?: boolean } | void>;
 }): Promise<string> {
-  const convId = o.id ?? newID();
-  const msg: ChatMessage = {
+  let convId = o.id ?? newID();
+  let msg: ChatMessage = {
     id: newID(), role: "user", text: o.text, toolCalls: [], isError: false, isNote: false, createdAt: Date.now(),
     attachments: o.attachments.length ? o.attachments : null, effort: o.effort ?? null, context: o.context ?? null,
   };
   const st = useStore.getState();
-  if (!o.id) {
+  let shown: "new" | "direct" | "queued";
+  const showNew = (subject: ConversationSubject | null) => {
     useStore.setState((s) => ({ messages: { ...s.messages, [convId]: [msg] } }));
-    st.upsertConversation({ id: convId, title: "新对话", createdAt: msg.createdAt, updatedAt: msg.createdAt, subject: o.subject ?? null });
+    useStore.getState().upsertConversation({ id: convId, title: "新对话", createdAt: msg.createdAt, updatedAt: msg.createdAt, subject });
     o.onCreated?.(convId);
+  };
+  if (!o.id) {
+    shown = "new";
+    showNew(o.subject ?? null);
   } else if (!st.runs[convId]) {
     // 没有任务在跑：直接显示；有任务在跑时是插话，等服务端插入后再显示（先放在「等待插入」里）
+    shown = "direct";
     st.upsertMessage(convId, msg);
   } else {
+    shown = "queued";
     const r = st.runs[convId]!;
     st.setRun(convId, { ...r, queued: [...(r.queued ?? []), msg] });
   }
   try {
+    const p = o.prepare ? await o.prepare() : undefined;
+    if (p) {
+      const prev = msg;
+      msg = { ...msg, context: p.context !== undefined ? p.context : msg.context };
+      const s = useStore.getState();
+      if (p.newConversation && shown !== "new") {
+        // 换到新对话（首页过了零点）：把刚显示的消息挪过去
+        if (shown === "direct") s.removeMessage(convId, prev.id);
+        else { const r = s.runs[convId]; if (r) s.setRun(convId, { ...r, queued: (r.queued ?? []).filter((m) => m.id !== prev.id) }); }
+        convId = newID();
+        shown = "new";
+        showNew(p.subject ?? o.subject ?? null);
+      } else if (shown === "queued") {
+        const r = s.runs[convId];
+        if (r) s.setRun(convId, { ...r, queued: (r.queued ?? []).map((m) => (m.id === msg.id ? msg : m)) });
+      } else {
+        s.upsertMessage(convId, msg);
+        if (shown === "new" && p.subject !== undefined) {
+          const c = s.conversations.find((x) => x.id === convId);
+          if (c) s.upsertConversation({ ...c, subject: p.subject });
+        }
+      }
+    }
     await API.send(convId, msg);
   } catch (e) {
     useStore.getState().upsertMessage(convId, {
