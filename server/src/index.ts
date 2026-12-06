@@ -45,7 +45,23 @@ export default {
 /// 等页面画好后截成 PNG，postMessage { type: "ardelva-snapshot", png } 发回去。
 const SNAPSHOT_SCRIPT = `<script src="/vendor/html-to-image.js"><\/script><script>(function () {
   function done(m) { parent.postMessage(Object.assign({ type: "ardelva-snapshot" }, m), "*"); }
-  function go() { setTimeout(function () {
+  // 等页面画完：加载后先等 1.2 秒，再每 0.4 秒看一次页面和画布有没有变化，连续两次没变（最多 8 秒）就截
+  function sig() {
+    var s = document.body ? document.body.innerHTML.length : 0;
+    var cs = document.querySelectorAll("canvas");
+    for (var i = 0; i < cs.length && i < 6; i++) { try { s += ":" + cs[i].toDataURL().length; } catch (e) { s += ":x"; } }
+    return String(s);
+  }
+  function go() {
+    var t0 = Date.now(), last = null, same = 0;
+    setTimeout(function poll() {
+      var cur = sig();
+      same = cur === last ? same + 1 : 0;
+      last = cur;
+      if (same >= 2 || Date.now() - t0 > 8000) shot(); else setTimeout(poll, 400);
+    }, 1200);
+  }
+  function shot() {
     var el = document.documentElement, b = document.body;
     // 按内容实际高度截（页面内容比窗口矮时不留大片空白）
     var bottom = 0; if (b) for (var i = 0; i < b.children.length; i++) { var r = b.children[i].getBoundingClientRect(); if (r.height) bottom = Math.max(bottom, r.bottom + scrollY); }
@@ -53,10 +69,14 @@ const SNAPSHOT_SCRIPT = `<script src="/vendor/html-to-image.js"><\/script><scrip
     if (!window.htmlToImage) return done({ error: "截图脚本没有加载" });
     htmlToImage.toPng(b || el, { width: innerWidth, height: h, pixelRatio: 2, backgroundColor: getComputedStyle(el).backgroundColor !== "rgba(0, 0, 0, 0)" ? getComputedStyle(el).backgroundColor : "#ffffff", skipFonts: true })
       .then(function (png) { done({ png: png }); }, function (e) { done({ error: String(e && e.message || e) }); });
-  }, 900); }
+  }
   if (document.readyState === "complete") go(); else addEventListener("load", go);
 })();<\/script>`;
+// 沙盒页面是空白来源，读 localStorage / sessionStorage 会直接报错，生成的页面常常因此整段脚本跑不起来：
+// 换成只在内存里的版本（关掉就没了）。document.open 不会换掉 window，所以在写入页面前装好就行
+const STORAGE_SHIM = `(function(){function S(){var d=Object.create(null);return{getItem:function(k){k=String(k);return k in d?d[k]:null},setItem:function(k,v){d[String(k)]=String(v)},removeItem:function(k){delete d[String(k)]},clear:function(){d=Object.create(null)},key:function(i){return Object.keys(d)[i]||null},get length(){return Object.keys(d).length}}}["localStorage","sessionStorage"].forEach(function(n){try{window[n].length}catch(e){try{Object.defineProperty(window,n,{value:S(),configurable:true})}catch(_){}}})})();`;
 const PREVIEW_SHELL = `<!doctype html><meta charset="utf-8"><script>
+${STORAGE_SHIM}
 var SNAP = ${JSON.stringify(SNAPSHOT_SCRIPT).replace(/<\//g, "<\\/")};
 addEventListener("message", function (e) {
   if (e.source !== parent || typeof e.data !== "object" || !e.data || e.data.type !== "ardelva-preview") return;
