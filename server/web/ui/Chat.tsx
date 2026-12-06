@@ -15,6 +15,7 @@ import { toolIcon, toolSubject, toolTitle, webExecutable, runWebTool } from "../
 import { kindOf, process, type Draft } from "../lib/attachments";
 import { Markdown } from "../markdown/Markdown";
 import { SaveToNote } from "./notes/SaveToNote";
+import { NotesAPI } from "../lib/notes";
 import { AuthImage, Lightbox, Modal, TopBar, errorText, formatSize, useConfirm } from "./common";
 import symbol from "../symbol.svg";
 
@@ -248,12 +249,17 @@ function MessageTools({ convId, m, onInsert }: { convId: string; m: ChatMessage;
   const [saving, setSaving] = useState(false);
   const [copied, setCopied] = useState(false);
   const title = m.text.replace(/^#+\s*/gm, "").split("\n").map((l) => l.trim()).find(Boolean)?.slice(0, 40) ?? "";
+  // 插入到笔记：这一轮生成的文件（图表、网页…）先复制进笔记附件，一起插入
+  const insert = async () => {
+    const names = await NotesAPI.chatFiles(convId, m.id).catch(() => [] as string[]);
+    onInsert?.(m.text + names.map((n) => `\n\n![[${n}]]`).join(""));
+  };
   return (
     <div className="msg-tools">
       <button className="icon-btn" title="复制 Markdown" aria-label="复制" onClick={() => { void navigator.clipboard.writeText(m.text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }); }}>
         {copied ? <Check size={14} /> : <Copy size={14} />}
       </button>
-      {onInsert && <button className="icon-btn" title="插入到笔记光标处" aria-label="插入到笔记" onClick={() => onInsert(m.text)}><TextCursorInput size={14} /></button>}
+      {onInsert && <button className="icon-btn" title="插入到笔记光标处" aria-label="插入到笔记" onClick={() => void insert()}><TextCursorInput size={14} /></button>}
       <button className="icon-btn" title="存为笔记" aria-label="存为笔记" onClick={() => setSaving(true)}><NotebookPen size={14} /></button>
       {saving && <SaveToNote convId={convId} messageIds={[m.id]} defaultTitle={title} onClose={() => setSaving(false)} />}
     </div>

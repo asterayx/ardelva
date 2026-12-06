@@ -224,7 +224,8 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 | `GET /api/notes/trash/file?id=` | 回收站里一篇笔记删除前的内容 `{path, content}` |
 | `POST /api/notes/trash/restore` `{ids}` | 恢复（`ids` 是回收站条目的 id）→ `{restored: [NoteMeta]}`；用原来的 id 复活，原位置被占时改名「名字 (恢复).md」 |
 | `POST /api/notes/trash/purge` `{ids}` / `DELETE /api/notes/trash` | 彻底删除选中的 / 清空回收站 |
-| `POST /api/notes/from-chat` | `{ convId, messageIds?, title?, folder?, path?, appendTo? }`：把几条消息（不给就是整段对话）存成新笔记（默认放在「AI 对话」文件夹，带 frontmatter），或追加到 `appendTo` 那篇的末尾 |
+| `POST /api/notes/from-chat` | `{ convId, messageIds?, title?, folder?, path?, appendTo? }`：把几条消息（不给就是整段对话）存成新笔记（默认放在「AI 对话」文件夹，带 frontmatter），或追加到 `appendTo` 那篇的末尾。那一轮生成的文件（挂在工具结果消息上）复制进「附件」，写成 `![[文件名]]` |
+| `POST /api/notes/chat-files` | `{ convId, messageId }` → `{ names }`：把这条回答那一轮生成的文件复制进「附件」（同样内容不重复存），返回附件名，网页「插入到笔记」用 |
 
 保存（`PUT /api/notes/file`）：
 - 客户端带上 `baseRev`（改之前的版本，新建为 0）。和服务器一致就直接保存，`rev + 1`。

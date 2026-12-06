@@ -8,7 +8,7 @@
 // - Markdown 笔记进知识库（记忆召回、search_memory 的 documents 范围），助理也能用 note_* 工具读写。
 import type { AgentToolDef } from "../tool";
 import { ToolError, argString, truncate } from "../tool";
-import type { Attachment, ChatMessage, Conversation, MessageContext } from "../protocol";
+import type { Attachment, ChatMessage, Conversation, MessageContext, OutputFile } from "../protocol";
 import { merge3 } from "./merge";
 import { appendJot } from "./journal";
 import { parentKey, parentTarget, withParent, excerptOf, pageResultText, parsePageQuery, runPageQuery, type PageEntry } from "./pages";
@@ -966,16 +966,25 @@ export class NotesService {
     const whole = !ids || msgs.length > 1;
     const tz = this.d.timeZone();
     const date = fmtDate(msgs[0].createdAt, tz);
+    // 生成的文件挂在同一轮的工具结果消息上（不在回答正文那条）：按轮次找出来，算到这一轮的回答上。
+    // 整段导出时只算到这一轮最后一条回答，避免重复
+    const turn = turnFiles(c.messages);
+    const withFiles = msgs.map((m) => {
+      const t = turn.get(m.id);
+      const extra = t && (!whole || t.last) ? t.files : [];
+      const files = [...(m.files ?? []), ...extra.filter((f) => !(m.files ?? []).some((x) => x.id === f.id))];
+      return { ...m, files };
+    });
     // 生成的文件复制一份进「附件」，笔记里嵌入：文件归笔记所有，删了对话也还在，并随笔记同步到各设备
     const embeds = new Map<string, string>();
-    for (const m of msgs) for (const f of m.files ?? []) {
+    for (const m of withFiles) for (const f of m.files ?? []) {
       if (!f.remoteKey || embeds.has(f.remoteKey)) continue;
       const name = await this.copyChatFile(f.remoteKey, f.filename, device).catch(() => null);
       if (name) embeds.set(f.remoteKey, name);
     }
     const body = whole
-      ? msgs.map((m) => `## ${m.role === "user" ? "我" : "助理"}\n\n${messageMarkdown(m, embeds)}`).join("\n\n")
-      : messageMarkdown(msgs[0], embeds);
+      ? withFiles.map((m) => `## ${m.role === "user" ? "我" : "助理"}\n\n${messageMarkdown(m, embeds)}`).join("\n\n")
+      : messageMarkdown(withFiles[0], embeds);
 
     if (input.appendTo) {
       const r = this.find({ path: input.appendTo });
@@ -1010,6 +1019,50 @@ export class NotesService {
     for (let i = 2; taken.has(name.toLowerCase()); i++) name = `${m[1]} ${i}${m[2] ?? ""}`;
     await this.saveBlob(`附件/${name}`, data, obj.httpMetadata?.contentType ?? "application/octet-stream", device);
     return name;
+  }
+
+  /// 一条回答所在那一轮生成的文件复制进「附件」，返回文件名（插入到笔记时写成 ![[文件名]]）
+  async chatFilesToNotes(convId: string, messageId: string, device: string | null): Promise<string[]> {
+    const c = this.d.conversation(convId.toUpperCase());
+    if (!c) throw new NoteError("对话不存在", 404);
+    const m = c.messages.find((x) => x.id === messageId.toUpperCase());
+    const files = [...(m?.files ?? []), ...(turnFiles(c.messages).get(messageId.toUpperCase())?.files ?? [])];
+    const names: string[] = [];
+    for (const f of files) {
+      if (!f.remoteKey) continue;
+      const n = await this.copyChatFile(f.remoteKey, f.filename, device).catch(() => null);
+      if (n && !names.includes(n)) names.push(n);
+    }
+    return names;
+  }
+
+  /// 助理写进笔记的内容里，![[文件名]] / ![说明](文件名) 指向这个对话里生成的文件（图表图片、网页、SVG…）时，
+  /// 把文件复制进「附件」，写成 ![[附件里的名字]]（重名时改了名也跟着改）。不是生成的文件原样不动
+  async embedChatFiles(content: string, ctx?: { convId?: string }): Promise<string> {
+    if (!ctx?.convId || !content.includes("![")) return content;
+    const c = this.d.conversation(ctx.convId.toUpperCase());
+    const files = (c?.messages ?? []).flatMap((m) => m.files ?? []).filter((f) => f.remoteKey).reverse(); // 新的在前
+    if (!files.length) return content;
+    const find = (raw: string) => {
+      if (/^[a-z][a-z0-9+.-]*:/i.test(raw.trim().replace(/^</, ""))) return undefined; // 网址、data: 不管
+      const name = baseName(decodeURIComponentSafe(raw.trim()).replace(/^<|>$/g, "")).toLowerCase();
+      return files.find((f) => f.filename.toLowerCase() === name);
+    };
+    const saved = new Map<string, string | null>();
+    const copy = async (f: OutputFile) => {
+      if (!saved.has(f.remoteKey!)) saved.set(f.remoteKey!, await this.copyChatFile(f.remoteKey!, f.filename, "助理").catch(() => null));
+      return saved.get(f.remoteKey!) ?? null;
+    };
+    let out = "";
+    let last = 0;
+    for (const m of content.matchAll(/!\[\[([^\[\]\n|#]+?)((?:#[^\[\]\n|]*)?(?:\|[^\[\]\n]*)?)\]\]|!\[([^\]\n]*)\]\(([^)\n]+)\)/g)) {
+      const f = find(m[1] ?? m[4] ?? "");
+      const name = f ? await copy(f) : null;
+      if (!name) continue;
+      out += content.slice(last, m.index) + (m[1] !== undefined ? `![[${name}${m[2] ?? ""}]]` : `![[${name}]]`);
+      last = (m.index ?? 0) + m[0].length;
+    }
+    return out + content.slice(last);
   }
 
   // MARK: 知识库索引（30 秒内的连续修改合并成一次）
@@ -1167,6 +1220,10 @@ export class NotesService {
         }
         return json(this.revisions(id));
       }
+      if (sub === "chat-files" && m === "POST") {
+        const b = await req.json<{ convId?: string; messageId?: string }>();
+        return json({ names: await this.chatFilesToNotes(String(b.convId ?? ""), String(b.messageId ?? ""), device) });
+      }
       if (sub === "from-chat" && m === "POST") {
         const res = await this.fromChat(await req.json(), device);
         this.notify();
@@ -1272,7 +1329,7 @@ export class NotesService {
       },
       {
         name: "note_create",
-        description: "在用户的笔记库里新建一篇 Markdown 笔记，用于把对话中的结论、整理的资料、清单等保存下来。可以用 [[笔记名]] 链接其他笔记、用 #标签 分类。路径已存在时会失败（改已有笔记用 note_append / note_edit）。",
+        description: "在用户的笔记库里新建一篇 Markdown 笔记，用于把对话中的结论、整理的资料、清单等保存下来。可以用 [[笔记名]] 链接其他笔记、用 #标签 分类。路径已存在时会失败（改已有笔记用 note_append / note_edit）。对话里生成的文件（代码沙盒画的图表图片、网页 .html、.svg 等）要放进笔记时，在内容里单独一行写 ![[文件名]]（生成时的文件名），会自动复制进笔记的「附件」并嵌入显示。",
         schema: {
           type: "object",
           properties: {
@@ -1283,25 +1340,25 @@ export class NotesService {
           required: ["path", "content"],
         },
         where: "server",
-        run: async (a) => {
+        run: async (a, ctx) => {
           const p = fixPath(argString(a, "path") ?? "");
           if (this.occupied(p)) throw new ToolError(`「${p}」已经存在。换一个名字，或用 note_append 追加`);
           const parent = (argString(a, "parent") ?? "").trim().replace(/^\[\[|\]\]$/g, "").replace(/\.md$/i, "");
-          const content = argString(a, "content") ?? "";
+          const content = await this.embedChatFiles(argString(a, "content") ?? "", ctx);
           return done(await this.saveMd({ path: p, baseRev: 0, content: parent ? withParent(content, parent) : content }, "助理"), "已新建");
         },
       },
       {
         name: "note_append",
-        description: "在已有笔记末尾追加内容（需要用户确认）。",
+        description: "在已有笔记末尾追加内容（需要用户确认）。对话里生成的文件（代码沙盒画的图表图片、网页 .html、.svg 等）要放进笔记时，在内容里单独一行写 ![[文件名]]（生成时的文件名），会自动复制进笔记的「附件」并嵌入显示。",
         schema: { type: "object", properties: { path: { type: "string" }, content: { type: "string", description: "追加的 Markdown" } }, required: ["path", "content"] },
         where: "server",
         sideEffect: true,
         needsApproval: () => true,
-        run: async (a) => {
+        run: async (a, ctx) => {
           const r = need(argString(a, "path"));
           const cur = r.content ?? "";
-          const add = argString(a, "content") ?? "";
+          const add = await this.embedChatFiles(argString(a, "content") ?? "", ctx);
           const text = cur + (cur && !cur.endsWith("\n") ? "\n\n" : cur ? "\n" : "") + add + (add.endsWith("\n") ? "" : "\n");
           return done(await this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: text }, "助理"), "已追加到");
         },
@@ -1321,10 +1378,10 @@ export class NotesService {
         where: "server",
         sideEffect: true,
         needsApproval: () => { const p = this.dailyNotePath(); return !!p && !!this.byPath(p) && !this.byPath(p)!.deleted; },
-        run: async (a) => {
+        run: async (a, ctx) => {
           const p = this.dailyNotePath();
           if (!p) throw new ToolError("日记的文件夹或文件名格式设置不合法");
-          const add = argString(a, "content") ?? "";
+          const add = await this.embedChatFiles(argString(a, "content") ?? "", ctx);
           const r = this.byPath(p);
           if (r && !r.deleted) {
             const cur = r.content ?? "";
@@ -1397,7 +1454,7 @@ export class NotesService {
       },
       {
         name: "note_edit",
-        description: "修改已有笔记（需要用户确认）。给 old_text + new_text 替换其中一段（old_text 必须在笔记里只出现一次）；或给 content 整篇替换。",
+        description: "修改已有笔记（需要用户确认）。给 old_text + new_text 替换其中一段（old_text 必须在笔记里只出现一次）；或给 content 整篇替换。对话里生成的文件（代码沙盒画的图表图片、网页 .html、.svg 等）要放进笔记时，在内容里单独一行写 ![[文件名]]（生成时的文件名），会自动复制进笔记的「附件」并嵌入显示。",
         schema: {
           type: "object",
           properties: {
@@ -1411,7 +1468,7 @@ export class NotesService {
         where: "server",
         sideEffect: true,
         needsApproval: () => true,
-        run: async (a) => {
+        run: async (a, ctx) => {
           const r = need(argString(a, "path"));
           const cur = r.content ?? "";
           let text: string;
@@ -1419,8 +1476,9 @@ export class NotesService {
           if (old !== undefined && old !== "") {
             const n = cur.split(old).length - 1;
             if (n !== 1) throw new ToolError(n ? `old_text 出现了 ${n} 次，请包含更多上下文` : "笔记里没有找到 old_text，请先用 note_read 读取原文");
-            text = cur.replace(old, () => argString(a, "new_text") ?? "");
-          } else if (typeof a.content === "string") text = a.content;
+            const nt = await this.embedChatFiles(argString(a, "new_text") ?? "", ctx);
+            text = cur.replace(old, () => nt);
+          } else if (typeof a.content === "string") text = await this.embedChatFiles(a.content, ctx);
           else throw new ToolError("请给出 old_text + new_text，或 content");
           return done(await this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: text }, "助理"), "已修改");
         },
@@ -1474,6 +1532,25 @@ const firstLine = (s: string) => s.replace(/^#+\s*/gm, "").split("\n").map((l) =
 const yamlStr = (s: string) => JSON.stringify(s);
 
 /// 一条消息转成 Markdown：正文 + 附件、生成文件的名字
+/// 每条回答（有正文的助理消息）所在的那一轮里生成的文件（工具结果、助理消息上的）；last = 这一轮最后一条回答
+export function turnFiles(messages: ChatMessage[]): Map<string, { files: OutputFile[]; last: boolean }> {
+  const out = new Map<string, { files: OutputFile[]; last: boolean }>();
+  let turn: ChatMessage[] = [];
+  const flush = () => {
+    const files: OutputFile[] = [];
+    for (const m of turn) for (const f of m.files ?? []) if (!files.some((x) => x.id === f.id)) files.push(f);
+    const texts = turn.filter((m) => m.role === "assistant" && !m.isNote && m.text.trim());
+    texts.forEach((m, i) => out.set(m.id, { files, last: i === texts.length - 1 }));
+    turn = [];
+  };
+  for (const m of messages) {
+    if (m.role === "user") flush();
+    else turn.push(m);
+  }
+  flush();
+  return out;
+}
+
 /// 一条消息导出成 Markdown。embeds：生成的文件（R2 key）→ 已复制进笔记附件的文件名，写成 ![[文件名]] 嵌入
 export function messageMarkdown(m: ChatMessage, embeds?: Map<string, string>): string {
   let s = m.text.trim();
@@ -1488,6 +1565,8 @@ export function messageMarkdown(m: ChatMessage, embeds?: Map<string, string>): s
 }
 
 export { normalizePath, pathKey } from "./paths";
+
+function decodeURIComponentSafe(s: string): string { try { return decodeURIComponent(s); } catch { return s; } }
 
 /// 常量时间比较
 async function sameText(a: string, b: string): Promise<boolean> {

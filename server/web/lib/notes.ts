@@ -115,6 +115,8 @@ export const NotesAPI = {
     useNotes.getState().apply([r.note]);
     return r;
   },
+  /// 一条回答那一轮生成的文件复制进「附件」，返回文件名
+  chatFiles: async (convId: string, messageId: string) => (await api<{ names: string[] }>("POST", "/notes/chat-files", { convId, messageId })).names,
   /// 附件（图片等）的本地地址：带上登录信息下载后转成 object URL
   rawURL: async (id: string): Promise<string> => {
     const h = new Headers();

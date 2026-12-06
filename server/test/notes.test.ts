@@ -651,3 +651,30 @@ test("存为笔记：生成的文件复制进附件并嵌入，同样内容不�
   assert.match(s.read({ path: r2.note.path }).content ?? "", /!\[\[dashboard 2\.html\]\]/);
   assert.equal(s.changes(0).changes.filter((n) => n.path.startsWith("附件/")).length, 1);
 });
+
+test("存为笔记：工具结果上的文件算到这一轮的回答；助理写 ![[文件名]] 时复制生成的文件", async () => {
+  const png = new Uint8Array([137, 80, 78, 71, 1, 2, 3]);
+  const conv = {
+    conv: { id: "C2", title: "画图" },
+    messages: [
+      { id: "U1", role: "user", text: "画个柱状图", createdAt: Date.UTC(2026, 11, 6) },
+      { id: "A0", role: "assistant", text: "", createdAt: Date.UTC(2026, 11, 6) },
+      { id: "T1", role: "tool", text: "已生成 chart.png", toolName: "run_python", createdAt: Date.UTC(2026, 11, 6),
+        files: [{ id: "F9", filename: "chart.png", size: png.length, remoteKey: "u/U/files/F9/chart.png" }] },
+      { id: "A1", role: "assistant", text: "图画好了", createdAt: Date.UTC(2026, 11, 6) },
+      { id: "U2", role: "user", text: "谢谢", createdAt: Date.UTC(2026, 11, 6) },
+      { id: "A2", role: "assistant", text: "不客气", createdAt: Date.UTC(2026, 11, 6) },
+    ],
+  };
+  const { s, b } = service({ conversation: (() => conv) as never });
+  await b.bucket.put("u/U/files/F9/chart.png", png, { httpMetadata: { contentType: "image/png" } });
+  const r = await s.fromChat({ convId: "C2", messageIds: ["A1"], title: "图" }, null);
+  assert.match(s.read({ path: r.note.path }).content ?? "", /图画好了\n\n!\[\[chart\.png\]\]/);
+  // 整段导出：只在那一轮出现一次
+  const all = await s.fromChat({ convId: "C2", title: "整段" }, null);
+  assert.equal((s.read({ path: all.note.path }).content ?? "").split("![[chart.png]]").length - 1, 1);
+  // 助理用笔记工具写：![说明](chart.png) 也认，网址不动
+  const md = await s.embedChatFiles("看图：\n\n![柱状图](chart.png)\n\n![x](https://e.com/chart.png)\n\n![[别的.png]]", { convId: "C2" });
+  assert.equal(md, "看图：\n\n![[chart.png]]\n\n![x](https://e.com/chart.png)\n\n![[别的.png]]");
+  assert.equal(s.changes(0).changes.filter((n) => n.path.startsWith("附件/")).length, 1);
+});
