@@ -64,3 +64,8 @@ test("「@明天」补全", () => {
   for (const c of fx.dateWords) assert.equal(dateFromWord(c.word, today), c.expected, c.word);
   for (const c of fx.suggest) assert.deepEqual(todoSuggestions(c.query, today), c.expected, c.query);
 });
+
+test("「@」补全：英文（解析两种语言都认，lang = en 时给英文的词）", () => {
+  for (const c of fx.dateWordsEn) assert.equal(dateFromWord(c.word, today), c.expected, c.word);
+  for (const c of fx.suggestEn) assert.deepEqual(todoSuggestions(c.query, today, "en"), c.expected, c.query);
+});

@@ -1,12 +1,13 @@
 // 模板、日记、标签浏览、笔记设置。
-import { t } from "../../lib/i18n";
+import { lang, t } from "../../lib/i18n";
+import { FOLDER_NAMES, existsIn, localName } from "../../../src/notes/lang";
 import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, FileText, Hash } from "lucide-react";
 import { API } from "../../lib/api";
-import { NotesAPI, baseName, type NoteMeta } from "../../lib/notes";
+import { NotesAPI, baseName, useNotes, type NoteMeta } from "../../lib/notes";
 import { Modal, errorText } from "../common";
 import {
-  DEFAULT_DAILY_FOLDER, DEFAULT_DAILY_FORMAT, DEFAULT_DAILY_TEMPLATE, DEFAULT_MEETING_FOLDER, DEFAULT_TEMPLATE_FOLDER,
+  DEFAULT_DAILY_FORMAT,
   dailyPath, formatDate, insertTemplate, noteSettings, nowParts, renderTemplate, type NoteSettings,
 } from "../../../src/notes/template";
 
@@ -20,7 +21,7 @@ const listeners = new Set<(s: NoteSettings) => void>();
 
 /// 笔记设置（存在用户配置里，各设备同步）
 export function useNoteSettings(): [NoteSettings, (patch: Partial<NoteSettings>) => Promise<void>] {
-  const [s, setS] = useState<NoteSettings>(cached ?? noteSettings(null));
+  const [s, setS] = useState<NoteSettings>(cached ?? noteSettings({ language: lang }));
   useEffect(() => {
     listeners.add(setS);
     if (!cached) API.config().then((c) => { cached = noteSettings(c.config.settings); listeners.forEach((f) => f(cached!)); }).catch(() => undefined);
@@ -116,11 +117,11 @@ export function NoteSettingsModal({ onClose }: { onClose: () => void }) {
     </>}>
       {error && <p className="error-text">{error}</p>}
       <div className="form-grid">
-        <label>{t("模板文件夹")}<input className="input" value={form.templateFolder} placeholder={DEFAULT_TEMPLATE_FOLDER} onChange={(e) => setForm({ ...form, templateFolder: e.target.value })} /></label>
-        <label>{t("日记文件夹")}<input className="input" value={form.dailyFolder} placeholder={t("{folder}（留空放在最外层）", { folder: DEFAULT_DAILY_FOLDER })} onChange={(e) => setForm({ ...form, dailyFolder: e.target.value })} /></label>
+        <label>{t("模板文件夹")}<input className="input" value={form.templateFolder} placeholder={FOLDER_NAMES[form.lang ?? lang].templates} onChange={(e) => setForm({ ...form, templateFolder: e.target.value })} /></label>
+        <label>{t("日记文件夹")}<input className="input" value={form.dailyFolder} placeholder={t("{folder}（留空放在最外层）", { folder: FOLDER_NAMES[form.lang ?? lang].daily })} onChange={(e) => setForm({ ...form, dailyFolder: e.target.value })} /></label>
         <label>{t("日记文件名格式")}<input className="input" value={form.dailyFormat} placeholder={DEFAULT_DAILY_FORMAT} onChange={(e) => setForm({ ...form, dailyFormat: e.target.value })} /></label>
-        <label>{t("日记用的模板")}<input className="input" value={form.dailyTemplate} placeholder={DEFAULT_DAILY_TEMPLATE} onChange={(e) => setForm({ ...form, dailyTemplate: e.target.value })} /></label>
-        <label>{t("会议笔记文件夹")}<input className="input" value={form.meetingFolder} placeholder={DEFAULT_MEETING_FOLDER} onChange={(e) => setForm({ ...form, meetingFolder: e.target.value })} /></label>
+        <label>{t("日记用的模板")}<input className="input" value={form.dailyTemplate} placeholder={FOLDER_NAMES[form.lang ?? lang].dailyTemplate} onChange={(e) => setForm({ ...form, dailyTemplate: e.target.value })} /></label>
+        <label>{t("会议笔记文件夹")}<input className="input" value={form.meetingFolder} placeholder={FOLDER_NAMES[form.lang ?? lang].meetings} onChange={(e) => setForm({ ...form, meetingFolder: e.target.value })} /></label>
         <label>{t("会议录音保留")}
           <select className="input" value={form.audioRetention} onChange={(e) => setForm({ ...form, audioRetention: Number(e.target.value) })}>
             <option value={0}>{t("转写完就删")}</option>
@@ -138,7 +139,7 @@ export function NoteSettingsModal({ onClose }: { onClose: () => void }) {
           </select>
         </label>
       </div>
-      <p className="page-sub">{t("会议的转写稿放在「{path}」里。录音只用来转写，保留期过后自动删除；转写稿和笔记不受影响。", { path: `${form.meetingFolder || DEFAULT_MEETING_FOLDER}/转写` })}</p>
+      <p className="page-sub">{t("会议的转写稿放在「{path}」里。录音只用来转写，保留期过后自动删除；转写稿和笔记不受影响。", { path: `${form.meetingFolder || FOLDER_NAMES[form.lang ?? lang].meetings}/${localName("transcripts", form.lang ?? lang, existsIn(Object.values(useNotes.getState().notes).filter((n) => !n.deleted).map((n) => n.path)), form.meetingFolder || FOLDER_NAMES[form.lang ?? lang].meetings)}` })}</p>
       <p className="page-sub">{t("今天的日记：{path}", { path: preview })}</p>
       <p className="page-sub">{t("格式里可以用 YYYY（年）MM / M（月）DD / D（日）dddd（星期六）ddd（周六）WW（周数），方括号里的原样保留，例如 {example} 写成 {format}。用斜杠可以按年、月分文件夹。", { example: formatDate(t("YYYY/[第]WW[周]"), today()), format: t("YYYY/[第]WW[周]") })}</p>
     </Modal>

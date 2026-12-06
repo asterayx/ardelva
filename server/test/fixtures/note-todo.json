@@ -1047,5 +1047,32 @@
    "query": "xyz",
    "expected": []
   }
+ ],
+ "dateWordsEn": [
+  {"word": "today", "expected": "2026-12-05"},
+  {"word": "tomorrow", "expected": "2026-12-06"},
+  {"word": "day after tomorrow", "expected": "2026-12-07"},
+  {"word": "yesterday", "expected": "2026-12-04"},
+  {"word": "mon", "expected": "2026-12-07"},
+  {"word": "Friday", "expected": "2026-12-11"},
+  {"word": "sat", "expected": "2026-12-05"},
+  {"word": "next mon", "expected": "2026-12-07"},
+  {"word": "next friday", "expected": "2026-12-11"},
+  {"word": "next week", "expected": "2026-12-07"},
+  {"word": "next month", "expected": "2027-01-05"},
+  {"word": "in 3 days", "expected": "2026-12-08"},
+  {"word": "2 weeks", "expected": "2026-12-19"},
+  {"word": "1 month", "expected": "2027-01-05"},
+  {"word": "monx", "expected": null}
+ ],
+ "suggestEn": [
+  {"query": "", "expected": [{"label": "today", "detail": "📅 Sat, Dec 5", "insert": "📅 2026-12-05"}, {"label": "tomorrow", "detail": "📅 Sun, Dec 6", "insert": "📅 2026-12-06"}, {"label": "next mon", "detail": "📅 Mon, Dec 7", "insert": "📅 2026-12-07"}, {"label": "high priority", "detail": "⏫", "insert": "⏫"}, {"label": "every week", "detail": "🔁 every week", "insert": "🔁 every week"}]},
+  {"query": "to", "expected": [{"label": "today", "detail": "📅 Sat, Dec 5", "insert": "📅 2026-12-05"}, {"label": "tomorrow", "detail": "📅 Sun, Dec 6", "insert": "📅 2026-12-06"}]},
+  {"query": "next", "expected": [{"label": "next mon", "detail": "📅 Mon, Dec 7", "insert": "📅 2026-12-07"}, {"label": "next fri", "detail": "📅 Fri, Dec 11", "insert": "📅 2026-12-11"}, {"label": "next month", "detail": "📅 Tue, Jan 5, 2027", "insert": "📅 2027-01-05"}]},
+  {"query": "scheduled tom", "expected": [{"label": "scheduled tomorrow", "detail": "⏳ Sun, Dec 6", "insert": "⏳ 2026-12-06"}]},
+  {"query": "start", "expected": [{"label": "start today", "detail": "🛫 Sat, Dec 5", "insert": "🛫 2026-12-05"}, {"label": "start tomorrow", "detail": "🛫 Sun, Dec 6", "insert": "🛫 2026-12-06"}, {"label": "start next mon", "detail": "🛫 Mon, Dec 7", "insert": "🛫 2026-12-07"}]},
+  {"query": "high", "expected": [{"label": "high priority", "detail": "⏫", "insert": "⏫"}, {"label": "highest priority", "detail": "🔺", "insert": "🔺"}]},
+  {"query": "every", "expected": [{"label": "every day", "detail": "🔁 every day", "insert": "🔁 every day"}, {"label": "every week", "detail": "🔁 every week", "insert": "🔁 every week"}, {"label": "every weekday", "detail": "🔁 every weekday", "insert": "🔁 every weekday"}, {"label": "every month", "detail": "🔁 every month", "insert": "🔁 every month"}, {"label": "every year", "detail": "🔁 every year", "insert": "🔁 every year"}]},
+  {"query": "wee", "expected": [{"label": "every week", "detail": "🔁 every week", "insert": "🔁 every week"}, {"label": "every weekday", "detail": "🔁 every weekday", "insert": "🔁 every weekday"}]}
  ]
 }

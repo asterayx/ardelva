@@ -25,6 +25,8 @@ export interface NewPageResult { dir: string; name: string; template?: NoteMeta;
 
 /// 卡片顺序：常用的类型在前，其余模板按名字排在后面
 const ORDER = ["会议", "人", "组织", "项目", "文档", "博客"];
+/// 英文的默认模板名（和 ORDER 一一对应）
+const ORDER_EN = ["Meeting", "Person", "Organization", "Project", "Doc", "Blog"];
 const ICONS: Record<string, LucideIcon> = { 会议: Users, 人: UserRound, 组织: Building2, 项目: FolderKanban, 文档: FileText, 博客: PenLine, 回顾: RotateCcw, 视图: Table2 };
 
 export function NewPageDialog({ init, notes, settings, types, onCreate, onClose, onDaily }: {
@@ -40,7 +42,7 @@ export function NewPageDialog({ init, notes, settings, types, onCreate, onClose,
   const dailyTpl = `${settings.templateFolder}/${settings.dailyTemplate}.md`.toLowerCase();
   const tplName = (t: NoteMeta) => t.path.slice(settings.templateFolder.length + 1).replace(/\.md$/i, "");
   const templates = useMemo(() => {
-    const rank = (t: NoteMeta) => { const i = ORDER.indexOf(tplName(t)); return i < 0 ? ORDER.length : i; };
+    const rank = (t: NoteMeta) => { const i = Math.max(ORDER.indexOf(tplName(t)), ORDER_EN.indexOf(tplName(t))); return i < 0 ? ORDER.length : i; };
     return templatesIn(notes, settings).filter((t) => t.path.toLowerCase() !== dailyTpl)
       .sort((a, b) => rank(a) - rank(b) || tplName(a).localeCompare(tplName(b), "zh-CN"));
   }, [notes, settings, dailyTpl]);

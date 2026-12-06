@@ -4,18 +4,22 @@
 // 变量：{{title}} {{date}} {{time}} {{date:格式}} {{time:格式}} {{yesterday}} {{tomorrow}}（也可带「:格式」）{{cursor}}
 // {{date-6}} {{date+1:M-D}}：今天往前 / 往后几天
 // 格式：YYYY YY MM M DD D HH H mm ss dddd（星期六）ddd（周六）WW W（ISO 周数），[方括号] 里的原样输出
+// 英文：MMMM（December）MMM（Dec）EEEE（Saturday）EEE（Sat）。星期和月份名的语言由格式里写的记号决定、不跟账号语言走：
+// 同一个模板在中文、英文账号里渲染出来一样（模板是用哪种语言写的，就输出哪种）
 import { setFrontmatter, parseProperties, splitFrontmatterBlock, type Prop } from "./properties";
 import { stripTypeKeys } from "./pagetypes";
+import { FOLDER_NAMES, noteLang, type NoteLang } from "./lang";
 
-export const DEFAULT_TEMPLATE_FOLDER = "模板";
-export const DEFAULT_DAILY_FOLDER = "日记";
+/// 中文的默认名（各语言的默认名见 lang.ts 的 FOLDER_NAMES）
+export const DEFAULT_TEMPLATE_FOLDER = FOLDER_NAMES.zh.templates;
+export const DEFAULT_DAILY_FOLDER = FOLDER_NAMES.zh.daily;
 export const DEFAULT_DAILY_FORMAT = "YYYY-MM-DD";
-export const DEFAULT_DAILY_TEMPLATE = "日记";
+export const DEFAULT_DAILY_TEMPLATE = FOLDER_NAMES.zh.dailyTemplate;
 
 /// 某一天某一刻（用户所在时区的本地时间）
 export interface DateParts { year: number; month: number; day: number; hour: number; minute: number; second: number }
 
-export const DEFAULT_MEETING_FOLDER = "会议";
+export const DEFAULT_MEETING_FOLDER = FOLDER_NAMES.zh.meetings;
 /// 会议录音保留几天：0 = 转写完就删，-1 = 永久
 export const AUDIO_RETENTION_CHOICES = [0, 7, 30, -1] as const;
 /// 回收站保留天数（-1 = 一直保留，直到手动清空）
@@ -30,20 +34,25 @@ export interface NoteSettings {
   audioRetention: number;
   /// 删除的笔记在回收站里保留几天（-1 = 一直保留）
   trashDays: number;
+  /// 笔记内容的语言（账号的 language）：新写进笔记的默认内容、默认文件夹名用它
+  lang: NoteLang;
 }
 
 /// 用户设置（AppSettings 里的 notes* 字段）→ 带默认值的笔记设置
 export function noteSettings(s: {
   notesTemplateFolder?: string | null; notesDailyFolder?: string | null; notesDailyFormat?: string | null; notesDailyTemplate?: string | null;
-  notesMeetingFolder?: string | null; meetingAudioRetention?: number | null; notesTrashDays?: number | null;
+  notesMeetingFolder?: string | null; meetingAudioRetention?: number | null; notesTrashDays?: number | null; language?: string | null;
 } | null | undefined): NoteSettings {
   const clean = (v: string | null | undefined, d: string) => (v ?? "").trim().replace(/^\/+|\/+$/g, "") || d;
+  const lang = noteLang(s);
+  const F = FOLDER_NAMES[lang];
   return {
-    templateFolder: clean(s?.notesTemplateFolder, DEFAULT_TEMPLATE_FOLDER),
-    dailyFolder: (s?.notesDailyFolder ?? DEFAULT_DAILY_FOLDER).trim().replace(/^\/+|\/+$/g, ""),
+    templateFolder: clean(s?.notesTemplateFolder, F.templates),
+    dailyFolder: (s?.notesDailyFolder ?? F.daily).trim().replace(/^\/+|\/+$/g, ""),
     dailyFormat: clean(s?.notesDailyFormat, DEFAULT_DAILY_FORMAT),
-    dailyTemplate: clean(s?.notesDailyTemplate, DEFAULT_DAILY_TEMPLATE),
-    meetingFolder: clean(s?.notesMeetingFolder, DEFAULT_MEETING_FOLDER),
+    dailyTemplate: clean(s?.notesDailyTemplate, F.dailyTemplate),
+    meetingFolder: clean(s?.notesMeetingFolder, F.meetings),
+    lang,
     audioRetention: (AUDIO_RETENTION_CHOICES as readonly number[]).includes(Number(s?.meetingAudioRetention)) ? Number(s?.meetingAudioRetention) : 0,
     trashDays: (TRASH_DAYS_CHOICES as readonly number[]).includes(Number(s?.notesTrashDays)) ? Number(s?.notesTrashDays) : DEFAULT_TRASH_DAYS,
   };
@@ -69,6 +78,8 @@ export function addDays(d: DateParts, n: number): DateParts {
 
 const WEEK_LONG = ["星期日", "星期一", "星期二", "星期三", "星期四", "星期五", "星期六"];
 const WEEK_SHORT = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+export const WEEK_LONG_EN = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+export const MONTH_LONG_EN = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
 
 function weekday(d: DateParts): number { return new Date(Date.UTC(d.year, d.month - 1, d.day)).getUTCDay(); }
 
@@ -84,9 +95,13 @@ function isoWeek(d: DateParts): number {
 const pad = (n: number, w = 2) => String(n).padStart(w, "0");
 
 export function formatDate(fmt: string, d: DateParts): string {
-  return fmt.replace(/\[([^\]]*)\]|YYYY|YY|MM|M|DD|D|dddd|ddd|HH|H|mm|ss|WW|W/g, (t, lit: string | undefined) => {
+  return fmt.replace(/\[([^\]]*)\]|YYYY|YY|MMMM|MMM|MM|M|DD|D|dddd|ddd|EEEE|EEE|HH|H|mm|ss|WW|W/g, (t, lit: string | undefined) => {
     if (lit !== undefined) return lit;
     switch (t) {
+      case "MMMM": return MONTH_LONG_EN[d.month - 1];
+      case "MMM": return MONTH_LONG_EN[d.month - 1].slice(0, 3);
+      case "EEEE": return WEEK_LONG_EN[weekday(d)];
+      case "EEE": return WEEK_LONG_EN[weekday(d)].slice(0, 3);
       case "YYYY": return pad(d.year, 4);
       case "YY": return pad(d.year % 100);
       case "MM": return pad(d.month);
@@ -190,7 +205,7 @@ export function templatePath(s: NoteSettings, name: string): string {
 /// 以前放过、现在不用的默认模板：一次性移进回收站（可以从回收站恢复）
 export const OBSOLETE_TEMPLATES = ["待办", "会议记录", "读书笔记", "周回顾", "文章"];
 
-/// 默认模板：每种页面类型一个，名字就是类型名（日记是手帐）
+/// 默认模板：每种页面类型一个，名字就是类型名（日记是手帐）。英文账号用 DEFAULT_TEMPLATES_EN（defaultTemplates）
 export const DEFAULT_TEMPLATES: { name: string; content: string }[] = [
   {
     name: "日记",
@@ -471,3 +486,288 @@ view: cards
 `,
   },
 ];
+
+/// 英文账号的默认模板（和中文的一一对应；属性名、类型名、小节标题用英文，读的时候两种语言都认）
+export const DEFAULT_TEMPLATES_EN: { name: string; content: string }[] = [
+  {
+    name: "Journal",
+    content: `---
+type: Journal
+date: {{date}}
+tags: [journal]
+---
+
+# {{date:EEEE, MMMM D, YYYY}}
+
+← [[{{yesterday}}]] · [[{{tomorrow}}]] →
+
+## Schedule
+
+\`\`\`calendar
+{{date}}
+\`\`\`
+
+## Top priorities
+
+- [ ] {{cursor}}
+
+## Due and planned
+
+\`\`\`tasks
+not done
+due on or before {{date}}
+\`\`\`
+
+## Jottings
+
+## Quick chat
+
+## Tomorrow
+`,
+  },
+  {
+    name: "Meeting",
+    content: `---
+type: Meeting
+date: {{date}}
+attendees: []
+tags: [meeting]
+---
+
+# {{title}}
+
+## Agenda
+
+- {{cursor}}
+
+## Discussion
+
+## Decisions
+
+## Action items
+
+- [ ]
+`,
+  },
+  {
+    name: "Person",
+    content: `---
+type: Person
+organization:
+role:
+phone:
+email:
+tags: [person]
+---
+
+# {{title}}
+
+## About
+
+{{cursor}}
+
+## Interactions
+
+> Meetings, emails, journal entries and other pages that mention this person are listed below automatically (just write [[{{title}}]] in those pages).
+
+\`\`\`pages
+links: this
+sort: date desc
+view: timeline
+limit: 30
+\`\`\`
+`,
+  },
+  {
+    name: "Organization",
+    content: `---
+type: Organization
+relationship: Customer
+industry:
+website:
+tags: [organization]
+---
+
+# {{title}}
+
+> Relationship: Customer / Supplier / Partner / Competitor (more than one is fine).
+
+## About
+
+{{cursor}}
+
+## Contacts
+
+\`\`\`pages
+type: Person
+where: organization contains {{title}}
+view: list
+\`\`\`
+
+## Open issues
+
+- [ ]
+
+\`\`\`tasks
+not done
+description includes {{title}}
+\`\`\`
+
+## Interactions
+
+\`\`\`pages
+links: this
+sort: date desc
+view: timeline
+limit: 30
+\`\`\`
+`,
+  },
+  {
+    name: "Project",
+    content: `---
+type: Project
+status: Active
+start: {{date}}
+due:
+tags: [project]
+---
+
+# {{title}}
+
+## Goals
+
+{{cursor}}
+
+## Tasks
+
+- [ ]
+
+> Tasks elsewhere that mention this project (write them as - [ ] something [[{{title}}]]):
+
+\`\`\`tasks
+not done
+description includes {{title}}
+\`\`\`
+
+## Risks
+
+## Progress log
+
+- {{date}}:
+
+## Related pages
+
+\`\`\`pages
+links: this
+sort: date desc
+view: timeline
+limit: 30
+\`\`\`
+`,
+  },
+  {
+    name: "Doc",
+    content: `---
+type: Doc
+status: Draft
+audience:
+source:
+tags: [doc]
+---
+
+# {{title}}
+
+## Background
+
+{{cursor}}
+
+## Content
+
+## Conclusion
+`,
+  },
+  {
+    name: "Blog",
+    content: `---
+type: Blog
+date: {{date}}
+source:
+tags: [blog]
+---
+
+# {{title}}
+
+{{cursor}}
+`,
+  },
+  {
+    name: "Review",
+    content: `---
+type: Review
+from: {{date-6}}
+to: {{date}}
+tags: [review]
+---
+
+# Review: {{date-6:MMM D}} – {{date:MMM D}}
+
+> Change "from" and "to" above to review any period (a week, a month, a project phase). Open the assistant on the right and click "Draft a review of this period".
+
+## What got done
+
+{{cursor}}
+
+## What I learned
+
+## Problems
+
+## Next steps
+
+- [ ]
+
+---
+
+## Records from this period
+
+\`\`\`pages
+type: Journal, Meeting, Email
+from: this.from
+to: this.to
+sort: date asc
+view: timeline
+\`\`\`
+
+## Pages written or updated in this period
+
+\`\`\`pages
+type: Doc, Blog, Project, Person, Organization
+from: this.from
+to: this.to
+view: table
+fields: type, status
+\`\`\`
+`,
+  },
+  {
+    name: "View",
+    content: `---
+type: View
+tags: [view]
+---
+
+# {{title}}
+
+> This page is generated by the query block below. To change the conditions, edit the query block directly (one condition per line, e.g. type: Blog / folder: Clients / where: status = Draft / days: 30 / view: cards).
+
+\`\`\`pages
+type: Blog
+sort: date desc
+view: cards
+\`\`\`
+`,
+  },
+];
+
+/// 某种语言的默认模板
+export const defaultTemplates = (lang: NoteLang) => (lang === "en" ? DEFAULT_TEMPLATES_EN : DEFAULT_TEMPLATES);

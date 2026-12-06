@@ -10,6 +10,7 @@ import type { NotesService } from "../notes";
 import { isMarkdown, normalizePath, pathKey, MAX_ATTACHMENT_BYTES } from "../notes/paths";
 import { sandboxName, WORKDIR, type SandboxGetter } from "../tools/sandbox";
 
+/// 中文的技能文件夹名；实际用哪个见 SkillsService.dir()（英文账号是 Skills，已有「技能」文件夹时接着用它，见 notes/lang.ts 的 localName）
 export const SKILLS_DIR = "技能";
 const SKILL_FILE = "SKILL.md";
 const MAX_SKILLS_PER_IMPORT = 50;
@@ -133,16 +134,20 @@ export class SkillsService {
   }
 
   /// 装好的技能（「技能/<文件夹>/SKILL.md」）
+  /// 技能文件夹（按账号语言；规则见 notes/lang.ts 的 localName）
+  dir(): string { return this.d.notes.folder?.("skills") ?? SKILLS_DIR; }
+
   list(): SkillInfo[] {
-    const entries = this.d.notes.entriesUnder(SKILLS_DIR);
+    const dir = this.dir();
+    const entries = this.d.notes.entriesUnder(dir);
     const src = this.sources();
     const out: SkillInfo[] = [];
     for (const e of entries) {
-      const rel = e.path.slice(SKILLS_DIR.length + 1).split("/");
+      const rel = e.path.slice(dir.length + 1).split("/");
       if (rel.length !== 2 || e.kind !== "md" || rel[1].toUpperCase() !== SKILL_FILE.toUpperCase()) continue;
       const folder = rel[0];
       const h = parseSkillHeader(e.content ?? "");
-      const inside = entries.filter((x) => x.kind !== "dir" && pathKey(x.path).startsWith(pathKey(`${SKILLS_DIR}/${folder}/`)));
+      const inside = entries.filter((x) => x.kind !== "dir" && pathKey(x.path).startsWith(pathKey(`${dir}/${folder}/`)));
       out.push({
         folder, name: h.name || folder, description: h.description.slice(0, MAX_DESCRIPTION), path: e.path, id: e.id,
         files: inside.length, size: inside.reduce((a, x) => a + (x.size || 0), 0), mtime: Math.max(...inside.map((x) => x.mtime)),
@@ -159,11 +164,16 @@ export class SkillsService {
   }
 
   /// 系统提示里的技能列表（只在有技能时出现）
-  section(): string {
+  section(lang: "zh" | "en" = "zh"): string {
     const all = this.list();
     if (!all.length) return "";
+    if (lang === "en") {
+      // 英文账号的系统提示（English system prompt）
+      const lines = all.map((s) => `- ${s.name}: ${s.description.replace(/\s+/g, " ").slice(0, 600) || "(no description)"}`);
+      return `\n\n## Skills\nThe user has installed the skills below (the "${this.dir()}" folder in their notes). When the task matches a skill's description, call skill_load first to read its full instructions, then follow them; scripts, templates and other files mentioned there are copied into the code sandbox under skills/<skill folder>/, where run_python can run or read them. Don't load skills you don't need.\n${lines.join("\n")}`;
+    }
     const lines = all.map((s) => `- ${s.name}：${s.description.replace(/\s+/g, " ").slice(0, 600) || "（没有说明）"}`);
-    return `\n\n## 技能\n用户装了下面这些技能（笔记库「${SKILLS_DIR}」文件夹）。要做的事和某个技能的说明对得上时，先调用 skill_load 读它的完整说明，再按说明做；说明里提到的脚本、模板等文件会复制到代码沙盒的 skills/<技能文件夹>/ 下，用 run_python 运行或读取。用不上的技能不要加载。\n${lines.join("\n")}`;
+    return `\n\n## 技能\n用户装了下面这些技能（笔记库「${this.dir()}」文件夹）。要做的事和某个技能的说明对得上时，先调用 skill_load 读它的完整说明，再按说明做；说明里提到的脚本、模板等文件会复制到代码沙盒的 skills/<技能文件夹>/ 下，用 run_python 运行或读取。用不上的技能不要加载。\n${lines.join("\n")}`;
   }
 
   tools(): AgentToolDef[] {
@@ -192,8 +202,8 @@ export class SkillsService {
   private async load(name: string, file: string | undefined, ctx: ToolContext) {
     const s = this.find(name);
     if (!s) throw new ToolError(`没有叫「${name}」的技能。已装的：${this.list().map((x) => x.name).join("、") || "无"}`);
-    const base = `${SKILLS_DIR}/${s.folder}/`;
-    const files = this.d.notes.entriesUnder(`${SKILLS_DIR}/${s.folder}`).filter((e) => e.kind !== "dir");
+    const base = `${this.dir()}/${s.folder}/`;
+    const files = this.d.notes.entriesUnder(`${this.dir()}/${s.folder}`).filter((e) => e.kind !== "dir");
     if (file) {
       const want = pathKey(base + file.replace(/^\/+/, "").replace(/^skills\/[^/]+\//, ""));
       const e = files.find((x) => pathKey(x.path) === want);
@@ -274,7 +284,7 @@ export class SkillsService {
           const r = x.rel.slice(pre.length);
           if (r.split("/").some((s) => s.startsWith(".") || s === "__MACOSX")) continue;
           const name = r.toUpperCase() === SKILL_FILE.toUpperCase() ? SKILL_FILE : r;
-          const path = normalizePath(`${SKILLS_DIR}/${folder}/${name}`);
+          const path = normalizePath(`${this.dir()}/${folder}/${name}`);
           if (!path) { errors.push(`${folder}：跳过了不能当路径的文件 ${r}`); continue; }
           if (zip.size(x.raw) > MAX_ATTACHMENT_BYTES) { errors.push(`${folder}：${r} 超过 20 MB，跳过`); continue; }
           if (files.length >= MAX_FILES_PER_SKILL) { errors.push(`${folder}：文件超过 ${MAX_FILES_PER_SKILL} 个，其余跳过`); break; }
@@ -300,7 +310,7 @@ export class SkillsService {
 
   /// 写进笔记库：同名技能整个替换（文件内容没变的不动，多出来的旧文件删掉）
   private async write(folder: string, files: { path: string; data: Uint8Array }[], device: string | null) {
-    const existing = this.d.notes.entriesUnder(`${SKILLS_DIR}/${folder}`).filter((e) => e.kind !== "dir");
+    const existing = this.d.notes.entriesUnder(`${this.dir()}/${folder}`).filter((e) => e.kind !== "dir");
     const keep = new Set(files.map((f) => pathKey(f.path)));
     const dec = new TextDecoder();
     for (const f of files) {
@@ -340,7 +350,7 @@ export class SkillsService {
   }
 
   async remove(folder: string, device: string | null) {
-    const p = normalizePath(`${SKILLS_DIR}/${folder}`);
+    const p = normalizePath(`${this.dir()}/${folder}`);
     if (!p || p.split("/").length !== 2) throw new SkillError("技能不存在", 404);
     await this.d.notes.remove({ path: p }, null, device);
     this.d.sql.exec("DELETE FROM skill_sources WHERE folder_key = ?", pathKey(folder));
@@ -350,7 +360,7 @@ export class SkillsService {
     const json = (v: unknown, status = 200) => Response.json(v, { status });
     try {
       const m = req.method;
-      if (m === "GET" && seg.length === 1) return json({ dir: SKILLS_DIR, skills: this.list() });
+      if (m === "GET" && seg.length === 1) return json({ dir: this.dir(), skills: this.list() });
       if (m === "POST" && seg[1] === "import") {
         const type = req.headers.get("content-type") ?? "";
         if (type.includes("application/json")) {

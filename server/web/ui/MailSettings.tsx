@@ -9,7 +9,8 @@ import { useStore } from "../lib/store";
 import { Toggle, errorText, formatTime, useConfirm } from "./common";
 import { GoogleConnect } from "./CalendarSettings";
 import { takeGoogleResult } from "../lib/google";
-import { t, tx } from "../lib/i18n";
+import { lang, t, tx } from "../lib/i18n";
+import { FOLDER_NAMES } from "../../src/notes/lang";
 
 const HINTS: Record<string, { pass: string; hint: ReactNode }> = {
   gmail: {
@@ -77,7 +78,7 @@ export function MailSection() {
     <div className="section" id="mail" ref={ref}>
       <div className="section-head"><h2>{t("邮件")}</h2></div>
       <p className="page-sub" style={{ marginTop: 0 }}>
-        {t("每 10 分钟检查一次收件箱（只读，不会改动邮件）。报价要求、项目需求、该回复的外部邮件、账单、安全事件等会变成「{folder}/邮件待办」里的待办，每条附摘要、建议回复和原邮件链接。判断用的是你在下面「模型服务商」里设置的模型。", { folder: s?.prefs.folder ?? "邮件" })}
+        {t("每 10 分钟检查一次收件箱（只读，不会改动邮件）。报价要求、项目需求、该回复的外部邮件、账单、安全事件等会变成「{folder}/邮件待办」里的待办，每条附摘要、建议回复和原邮件链接。判断用的是你在下面「模型服务商」里设置的模型。", { folder: s?.prefs.folder ?? FOLDER_NAMES[lang].mail })}
       </p>
       <div className="list cal-settings-box">
         {error && <p className="error-text">{error}</p>}

@@ -132,8 +132,10 @@ export async function ask(
   const cfg = deps.config();
   const p = providerFor(cfg, body.providerId);
   const client = llmClient(p, await deps.secret(`provider.${p.id}`), "问答");
-  const now = new Intl.DateTimeFormat("zh-CN", { dateStyle: "full", timeStyle: "short", timeZone: deps.timeZone() }).format(new Date());
-  const system = `你是 Ardelva，用户的助理。用简洁的中文回答，可以使用 Markdown。当前时间：${now}`;
+  const now = new Intl.DateTimeFormat(cfg.settings.language === "en" ? "en-US" : "zh-CN", { dateStyle: "full", timeStyle: "short", timeZone: deps.timeZone() }).format(new Date());
+  const system = cfg.settings.language === "en"
+    ? `You are Ardelva, the user's assistant. Answer concisely in English (or in the language the user writes in). Markdown is fine. Current time: ${now}`
+    : `你是 Ardelva，用户的助理。用简洁的中文回答，可以使用 Markdown。当前时间：${now}`;
   const r = await client.complete({
     system, messages: [userMessage(prompt, atts)], tools: [], signal,
     effort: resolveEffort(p, () => classifyEffort({ text: prompt, attachments: atts })),
@@ -303,7 +305,8 @@ export async function speak(deps: AssistDeps, body: { text?: string; serviceId?:
 // MARK: 流式响应
 
 /// NDJSON：每行一个事件（delta / progress），最后一行是 done 或 error。客户端断开时取消
-export function ndjsonStream(signal: AbortSignal, work: (emit: (e: StreamEvent) => void, signal: AbortSignal) => Promise<string>): Response {
+/// tr：把出错消息翻译成用户的语言（见 i18n.ts 的 trError）
+export function ndjsonStream(signal: AbortSignal, work: (emit: (e: StreamEvent) => void, signal: AbortSignal) => Promise<string>, tr: (s: string) => string = (s) => s): Response {
   const ts = new TransformStream<Uint8Array, Uint8Array>();
   const w = ts.writable.getWriter();
   const enc = new TextEncoder();
@@ -318,7 +321,7 @@ export function ndjsonStream(signal: AbortSignal, work: (emit: (e: StreamEvent) 
     try {
       write({ done: true, text: await work(write, ac.signal) });
     } catch (e) {
-      write({ error: e instanceof Error ? e.message : String(e) });
+      write({ error: tr(e instanceof Error ? e.message : String(e)) });
     } finally {
       closed = true;
       await w.close().catch(() => undefined);

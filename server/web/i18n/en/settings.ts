@@ -79,7 +79,7 @@ export const settings: Record<string, string> = {
   "今天：{total} 封新邮件，{todos} 封变成待办，{skipped} 封群发 / 通知直接跳过": "Today: {total} new {total:email:emails}, {todos} turned into tasks, {skipped} newsletters / notifications skipped",
   "邮件": "Email",
   "每 10 分钟检查一次收件箱（只读，不会改动邮件）。报价要求、项目需求、该回复的外部邮件、账单、安全事件等会变成「{folder}/邮件待办」里的待办，每条附摘要、建议回复和原邮件链接。判断用的是你在下面「模型服务商」里设置的模型。":
-    "Checks your inbox every 10 minutes (read-only; your email is never changed). Quote requests, project requirements, external emails that need a reply, bills, security alerts and the like become tasks in \"{folder}/邮件待办\", each with a summary, a suggested reply and a link to the original email. Decisions are made by the model you set under \"Model providers\" below.",
+    "Checks your inbox every 10 minutes (read-only; your email is never changed). Quote requests, project requirements, external emails that need a reply, bills, security alerts and the like become tasks in \"{folder}/Mail tasks\", each with a summary, a suggested reply and a link to the original email. Decisions are made by the model you set under \"Model providers\" below.",
   "连接 Gmail": "Connect Gmail",
   "跳到 Google 登录并授权「查看您的电子邮件」（只读，不能发信、删信）。Google Workspace 的账号也可以，不用开两步验证、不用应用专用密码。": "Sign in with Google and grant \"View your email messages\" (read-only; can't send or delete email). Google Workspace accounts work too, with no 2-Step Verification or app password needed.",
   "同时连接这个账号的 Google 日历": "Also connect this account's Google Calendar",

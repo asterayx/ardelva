@@ -7,6 +7,7 @@ import { api } from "../lib/api";
 import { useNotes } from "../lib/notes";
 import { errorText, formatSize, useConfirm } from "./common";
 import { lang, t, tx } from "../lib/i18n";
+import { FOLDER_NAMES } from "../../src/notes/lang";
 
 export interface SkillInfo {
   folder: string; name: string; description: string; path: string; id: string;
@@ -57,7 +58,7 @@ export function SkillsSection() {
     <div className="section" id="skills">
       <div className="section-head"><h2>{t("技能")}</h2></div>
       <p className="page-sub" style={{ marginTop: 0 }}>
-        {t("技能是一套做事的方法，加上要用到的文件：比如「按公司模板做 PPT」带上模板、Logo 和配色说明。助理做相关的事时自己加载，脚本和模板会放进代码沙盒里用。技能放在笔记库的「{dir}」文件夹，每个子文件夹一个，里面的 SKILL.md 写名字、什么时候用和怎么做（Anthropic Agent Skills 格式），可以在笔记里直接改，也可以导入别人写好的。", { dir: data?.dir ?? "技能" })}
+        {t("技能是一套做事的方法，加上要用到的文件：比如「按公司模板做 PPT」带上模板、Logo 和配色说明。助理做相关的事时自己加载，脚本和模板会放进代码沙盒里用。技能放在笔记库的「{dir}」文件夹，每个子文件夹一个，里面的 SKILL.md 写名字、什么时候用和怎么做（Anthropic Agent Skills 格式），可以在笔记里直接改，也可以导入别人写好的。", { dir: data?.dir ?? FOLDER_NAMES[lang].skills })}
       </p>
       <div className="list cal-settings-box">
         {error && <p className="error-text">{error}</p>}

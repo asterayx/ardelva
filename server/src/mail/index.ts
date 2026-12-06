@@ -9,8 +9,9 @@ import { ImapClient, ImapError, imapDate, type Connector, type FetchedMessage } 
 import { parseMail, type ParsedMail } from "./mime";
 import { GMAIL_SKIP_LABELS, GmailClient, gmailFetched, gmailToRaw } from "./gmail";
 import { GoogleError, type Fetcher, type GoogleAuth } from "../google/auth";
+import { localName } from "../notes/lang";
 import {
-  CATEGORIES, TODO_HEADER, defaultDue, detailNote, gmailThreadURL, mailSection, parseVerdicts, prefilter, taskLine,
+  CATEGORIES, TODO_HEADER, TODO_HEADER_EN, defaultDue, followupHeading, detailNote, gmailThreadURL, mailSection, parseVerdicts, prefilter, taskLine,
   triagePrompt, triageUser, type MailNoteInput, type TriageInput, type Verdict,
 } from "./triage";
 import { safeFileName } from "../notes/paths";
@@ -87,6 +88,7 @@ export interface MailLogItem {
   notePath: string | null;
 }
 
+/// folder 的默认值按账号语言（见 defaultFolder()）；这里是中文的
 const DEFAULT_PREFS: MailPrefs = { enabled: true, instructions: "", dailyLimit: 200, folder: "邮件", push: true };
 const CHECK_INTERVAL = 10 * 60_000;
 /// 第一次连接看最近几天
@@ -167,6 +169,17 @@ export class MailService {
     return this.rows<AccountRow>("SELECT * FROM mail_accounts WHERE id = ?", id)[0] ?? null;
   }
 
+  /// 没设置时的邮件文件夹：按账号语言（规则见 notes/lang.ts 的 localName：英文账号已有「邮件」文件夹时接着用它）
+  private defaultFolder(): string { return this.d.notes.folder?.("mail") ?? DEFAULT_PREFS.folder; }
+  /// 笔记内容的语言
+  private lang(): "zh" | "en" { return this.d.notes.lang?.() ?? "zh"; }
+  /// 邮件待办那篇笔记的路径（英文账号是「Mail tasks.md」，文件夹里已经有「邮件待办.md」时接着用它）
+  private todoPath(folder: string): string {
+    const n = this.d.notes;
+    const name = localName("mailTodo", this.lang(), (p) => !!n.exists?.(`${p}.md`), folder);
+    return `${folder}/${name}.md`;
+  }
+
   prefs(): MailPrefs {
     const p: Record<string, unknown> = {};
     for (const r of this.rows<{ k: string; v: string }>("SELECT k, v FROM mail_prefs")) { try { p[r.k] = JSON.parse(r.v); } catch { /* 坏值忽略 */ } }
@@ -174,7 +187,7 @@ export class MailService {
       enabled: typeof p.enabled === "boolean" ? p.enabled : DEFAULT_PREFS.enabled,
       instructions: typeof p.instructions === "string" ? p.instructions : DEFAULT_PREFS.instructions,
       dailyLimit: typeof p.dailyLimit === "number" && p.dailyLimit >= 0 ? Math.min(2000, Math.round(p.dailyLimit)) : DEFAULT_PREFS.dailyLimit,
-      folder: typeof p.folder === "string" && p.folder.trim() ? p.folder.trim().replace(/^\/+|\/+$/g, "") : DEFAULT_PREFS.folder,
+      folder: typeof p.folder === "string" && p.folder.trim() ? p.folder.trim().replace(/^\/+|\/+$/g, "") : this.defaultFolder(),
       push: typeof p.push === "boolean" ? p.push : DEFAULT_PREFS.push,
     };
   }
@@ -185,7 +198,7 @@ export class MailService {
       enabled: typeof patch.enabled === "boolean" ? patch.enabled : cur.enabled,
       instructions: typeof patch.instructions === "string" ? patch.instructions.slice(0, 4000) : cur.instructions,
       dailyLimit: typeof patch.dailyLimit === "number" && patch.dailyLimit >= 0 ? Math.min(2000, Math.round(patch.dailyLimit)) : cur.dailyLimit,
-      folder: typeof patch.folder === "string" ? (patch.folder.trim().replace(/^\/+|\/+$/g, "") || DEFAULT_PREFS.folder) : cur.folder,
+      folder: typeof patch.folder === "string" ? (patch.folder.trim().replace(/^\/+|\/+$/g, "") || this.defaultFolder()) : cur.folder,
       push: typeof patch.push === "boolean" ? patch.push : cur.push,
     };
     for (const [k, v] of Object.entries(next)) this.sql.exec("INSERT OR REPLACE INTO mail_prefs (k, v) VALUES (?, ?)", k, JSON.stringify(v));
@@ -447,7 +460,7 @@ export class MailService {
 
   /// 把邮件待办里链到这篇详情的、还没完成的待办勾掉
   private async tickTasks(link: string, today: string): Promise<number> {
-    const todoPath = `${this.prefs().folder}/邮件待办.md`;
+    const todoPath = this.todoPath(this.prefs().folder);
     const n = this.d.notes.find({ path: todoPath });
     if (!n || n.deleted) return 0;
     let count = 0;
@@ -588,7 +601,7 @@ export class MailService {
         const u = urgent[0];
         this.d.notify(`${u.v.category === "安全事件" ? "安全事件" : "紧急邮件"}：${u.v.title}`, u.v.summary.slice(0, 120), u.path);
       } else {
-        this.d.notify(`${urgent.length} 封紧急邮件`, urgent.map((u) => u.v.title).join("；").slice(0, 160), `${prefs.folder}/邮件待办.md`);
+        this.d.notify(`${urgent.length} 封紧急邮件`, urgent.map((u) => u.v.title).join("；").slice(0, 160), this.todoPath(prefs.folder));
       }
     }
     // 全部处理完：最后一封的 UID（含筛掉的）
@@ -613,41 +626,41 @@ export class MailService {
     const date = fmtDate(m.date ?? f.internalDate ?? this.now(), tz);
     const input: MailNoteInput = {
       m, v, account: a.email, accountName: a.name, gmail: !!a.gmail, date,
-      threadURL: a.gmail && f.thrid ? gmailThreadURL(a.email, f.thrid) : null,
+      threadURL: a.gmail && f.thrid ? gmailThreadURL(a.email, f.thrid) : null, lang: this.lang(),
     };
     const notes = this.d.notes;
-    const todoPath = `${folder}/邮件待办.md`;
+    const todoPath = this.todoPath(folder);
     const due = defaultDue(v, today);
 
     // 同一会话已经有详情笔记：补一节，原来的待办做完了就再加一条
     const th = this.rows<{ note_id: string }>("SELECT note_id FROM mail_threads WHERE thread_key = ?", key)[0];
     const existing = th ? notes.find({ id: th.note_id }) : null;
     if (existing && !existing.deleted) {
-      const section = mailSection(input, `后续邮件 · ${date}`);
+      const section = mailSection(input, followupHeading(date, input.lang));
       await this.save(existing.id, existing.path, (cur) => `${cur.replace(/\s+$/, "")}\n\n${section}\n`);
       const link = existing.path.replace(/\.md$/i, "");
       const todo = notes.find({ path: todoPath });
       const open = todo && !todo.deleted && (todo.content ?? "").split("\n").some((l) => /^\s*- \[ \]/.test(l) && l.includes(`[[${link}|`));
       let newTask = false;
-      if (!open) { await this.appendTask(todoPath, taskLine(v, link, due)); newTask = true; }
+      if (!open) { await this.appendTask(todoPath, taskLine(v, link, due, input.lang)); newTask = true; }
       this.sql.exec("UPDATE mail_threads SET updated = ? WHERE thread_key = ?", this.now(), key);
       return { path: existing.path, followup: true, newTask };
     }
 
-    const who = m.from?.name || m.from?.email.split("@")[0] || "邮件";
+    const who = m.from?.name || m.from?.email.split("@")[0] || (input.lang === "en" ? "Email" : "邮件");
     const base = safeFileName(`${date.slice(0, 10)} ${who} ${m.subject || v.title}`).slice(0, 70).trim();
     let path = `${folder}/${base}.md`;
     for (let n = 2; notes.find({ path }) && !notes.find({ path })!.deleted; n++) path = `${folder}/${base} ${n}.md`;
     const res = await notes.saveMd({ path, baseRev: 0, content: detailNote(input) }, "邮件");
     const saved = res.note;
     this.sql.exec("INSERT OR REPLACE INTO mail_threads (thread_key, note_id, updated) VALUES (?, ?, ?)", key, saved.id, this.now());
-    await this.appendTask(todoPath, taskLine(v, saved.path.replace(/\.md$/i, ""), due));
+    await this.appendTask(todoPath, taskLine(v, saved.path.replace(/\.md$/i, ""), due, input.lang));
     return { path: saved.path, followup: false, newTask: true };
   }
 
   private async appendTask(todoPath: string, line: string) {
     const n = this.d.notes.find({ path: todoPath });
-    if (!n || n.deleted) { await this.d.notes.saveMd({ path: todoPath, baseRev: 0, content: `${TODO_HEADER}\n${line}\n` }, "邮件"); return; }
+    if (!n || n.deleted) { await this.d.notes.saveMd({ path: todoPath, baseRev: 0, content: `${this.lang() === "en" ? TODO_HEADER_EN : TODO_HEADER}\n${line}\n` }, "邮件"); return; }
     await this.save(n.id, n.path, (cur) => `${cur.replace(/\s+$/, "")}\n${line}\n`);
   }
 

@@ -751,3 +751,36 @@ test("单独存一段：附件起不重复的名字、同样内容复用；clip 
   const r2 = await s.clip({ convId: "C3", appendTo: r.note.path, markdown: "再来一段" }, null);
   assert.match(s.read({ path: r2.note.path }).content ?? "", /> 来自对话「做图」 · .*\n\n再来一段\n$/);
 });
+
+test("英文账号：默认模板、手帐、附件和 AI 对话文件夹用英文；切换语言后接着用已有的中文文件夹和模板", async () => {
+  let language: "zh" | "en" = "en";
+  const conv = { conv: { id: "C9", title: "Trip" } as never, messages: [{ id: "M1", role: "user", text: "hello", createdAt: Date.now() }] as never };
+  const { s } = service({ settings: () => noteSettings({ language }), conversation: () => conv });
+  assert.equal(s.lang(), "en");
+  const r = await s.seedTemplates(null);
+  assert.ok(r.seeded.includes("Templates/Journal.md") && r.seeded.includes("Templates/Meeting.md"));
+  assert.ok(!r.seeded.some((p) => p.startsWith("模板/")));
+  await s.jot("call Ann", null);
+  const day = s.read({ path: s.dailyNotePath()! });
+  assert.match(day.note.path, /^Journal\//);
+  assert.match(day.content!, /^---\ntype: Journal\n/);
+  assert.match(day.content!, /## Jottings\n\n- \d\d:\d\d call Ann\n/);
+  assert.equal(s.pageIndex().find((p) => p.id === day.note.id)!.type, "手帐");
+  const ctx = s.contextFor({ note: { id: day.note.id, path: day.note.path } } as never, []);
+  assert.match(ctx, /^The user is looking at the note "Journal\//);
+  assert.match(ctx, /This page's type is "Journal", in the "Record" category\. Rules for this kind of page:\nThis is a record/);
+  assert.equal(await s.storeAttachment(new TextEncoder().encode("x"), "a.txt", "text/plain", null), "a.txt");
+  assert.ok(s.exists("Attachments/a.txt"));
+  const c = await s.fromChat({ convId: "C9", messageIds: ["M1"] }, null);
+  assert.match(c.note.path, /^AI chats\//);
+  assert.match(s.read({ id: c.note.id }).content!, /source: "Conversation “Trip”"\n[\s\S]*tags: \[ai-chat\]/);
+  // 切回中文：已经放过英文模板，不再放一套中文的；没有设置项的文件夹用中文名
+  language = "zh";
+  assert.deepEqual((await s.seedTemplates(null)).seeded, []);
+  assert.equal(s.folder("attachments"), "附件");
+  // 中文的「附件」已经存在时，英文账号接着用它
+  await s.saveBlob("附件/b.png", new Uint8Array([1]), "image/png", null);
+  language = "en";
+  assert.equal(s.folder("attachments"), "附件");
+  assert.equal(s.folder("skills"), "Skills");
+});

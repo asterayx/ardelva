@@ -507,9 +507,25 @@ export const shortDate = (d: string, today?: string) => {
 export function dateFromWord(w: string, today: string): string | null {
   const s = w.trim().toLowerCase().replace(/\s+/g, "");
   if (!s) return null;
-  const fixed: Record<string, number> = { 今天: 0, today: 0, 明天: 1, tomorrow: 1, 后天: 2, 大后天: 3, 昨天: -1 };
+  const fixed: Record<string, number> = { 今天: 0, today: 0, 明天: 1, tomorrow: 1, 后天: 2, dayaftertomorrow: 2, 大后天: 3, 昨天: -1, yesterday: -1 };
   if (s in fixed) return addDays(today, fixed[s]);
   const wd = weekday(today);
+  // 英文：mon / monday / next mon / next monday / next week / next month / in 3 days / 2 weeks
+  let e = /^(next)?(sun|mon|tue|wed|thu|fri|sat)[a-z]*$/.exec(s);
+  if (e && EN_DAYS[EN_DAYS.findIndex((x) => x.startsWith(e![2]))].startsWith(s.replace(/^next/, ""))) {
+    const target = EN_DAYS.findIndex((x) => x.startsWith(e![2]));
+    if (e[1]) return addDays(addDays(today, 7 - ((wd + 6) % 7)), (target + 6) % 7);
+    return addDays(today, (target - wd + 7) % 7);
+  }
+  if (s === "nextweek") return addDays(today, 7 - ((wd + 6) % 7));
+  if (s === "nextmonth") return nextDate({ unit: "month", interval: 1, weekdays: null, monthDay: null, whenDone: false }, today);
+  e = /^(?:in)?(\d{1,3})(days?|weeks?|months?)(?:later)?$/.exec(s);
+  if (e) {
+    const n = +e[1];
+    if (e[2].startsWith("week")) return addDays(today, 7 * n);
+    if (e[2].startsWith("month")) return nextDate({ unit: "month", interval: n, weekdays: null, monthDay: null, whenDone: false }, today);
+    return addDays(today, n);
+  }
   let m = /^(下)?(?:周|星期|礼拜)([一二三四五六日天])$/.exec(s);
   if (m) {
     const target = ZH_DAYS[m[2]];
@@ -555,9 +571,29 @@ const EXTRA: { keys: string[]; label: string; insert: string; detail: string }[]
   { keys: ["每年", "重复", "yearly"], label: "每年重复", insert: "🔁 every year", detail: "🔁 every year" },
 ];
 const DATE_WORDS = ["今天", "明天", "后天", "周一", "周二", "周三", "周四", "周五", "周六", "周日", "下周一", "下周五", "下周", "下个月"];
+/// 英文账号的「@」补全（标签就是要输入的词；解析两种语言都认）
+const EXTRA_EN: typeof EXTRA = [
+  { keys: ["high", "priority"], label: "high priority", insert: "⏫", detail: "⏫" },
+  { keys: ["highest", "urgent"], label: "highest priority", insert: "🔺", detail: "🔺" },
+  { keys: ["medium"], label: "medium priority", insert: "🔼", detail: "🔼" },
+  { keys: ["low"], label: "low priority", insert: "🔽", detail: "🔽" },
+  { keys: ["daily", "every", "repeat"], label: "every day", insert: "🔁 every day", detail: "🔁 every day" },
+  { keys: ["weekly", "every", "repeat"], label: "every week", insert: "🔁 every week", detail: "🔁 every week" },
+  { keys: ["weekday", "every", "repeat"], label: "every weekday", insert: "🔁 every weekday", detail: "🔁 every weekday" },
+  { keys: ["monthly", "every", "repeat"], label: "every month", insert: "🔁 every month", detail: "🔁 every month" },
+  { keys: ["yearly", "every", "repeat"], label: "every year", insert: "🔁 every year", detail: "🔁 every year" },
+];
+const DATE_WORDS_EN = ["today", "tomorrow", "mon", "tue", "wed", "thu", "fri", "sat", "sun", "next mon", "next fri", "next week", "next month"];
+const MONTH_EN = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const WEEK_EN = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+/// 英文的短日期：「Sat, Dec 6」，不是今年的加年份「Sat, Dec 6, 2027」
+export const shortDateEn = (d: string, today?: string) =>
+  `${WEEK_EN[weekday(d)]}, ${MONTH_EN[+d.slice(5, 7) - 1]} ${+d.slice(8, 10)}${today && d.slice(0, 4) !== today.slice(0, 4) ? `, ${d.slice(0, 4)}` : ""}`;
 
-/// 「@」后面输入的内容 → 补全列表（到期日、「计划…」「开始…」、优先级、重复）
-export function todoSuggestions(query: string, today: string): TodoSuggestion[] {
+/// 「@」后面输入的内容 → 补全列表（到期日、「计划…」「开始…」、优先级、重复）。
+/// lang = en 时给英文的词（today、next mon、scheduled tomorrow、high priority、every week…）
+export function todoSuggestions(query: string, today: string, lang: "zh" | "en" = "zh"): TodoSuggestion[] {
+  if (lang === "en") return todoSuggestionsEn(query, today);
   const q = query.trim().toLowerCase();
   const out: TodoSuggestion[] = [];
   const add = (label: string, field: "due" | "scheduled" | "start", d: string) => {
@@ -576,6 +612,30 @@ export function todoSuggestions(query: string, today: string): TodoSuggestion[] 
   }
   if (!prefix) for (const e of EXTRA) {
     if (q ? e.keys.some((k) => k.startsWith(q)) : ["高优先级", "每周重复"].includes(e.label)) out.push({ label: e.label, detail: e.detail, insert: e.insert });
+  }
+  return out.slice(0, 12);
+}
+
+function todoSuggestionsEn(query: string, today: string): TodoSuggestion[] {
+  const q = query.trim().toLowerCase().replace(/\s+/g, " ");
+  const out: TodoSuggestion[] = [];
+  const add = (label: string, field: "due" | "scheduled" | "start", d: string) => {
+    const insert = `${FIELD_SIGN[field]} ${d}`;
+    if (!out.some((x) => x.insert === insert)) out.push({ label, detail: `${FIELD_SIGN[field]} ${shortDateEn(d, today)}`, insert });
+  };
+  const prefix = /^(scheduled|start|due) ?/.exec(q)?.[1];
+  const field = prefix === "scheduled" ? "scheduled" : prefix === "start" ? "start" : "due";
+  const word = prefix ? q.slice(prefix.length).trim() : q;
+  const label = (w: string) => (prefix && prefix !== "due" ? `${prefix} ${w}` : w);
+  const exact = word ? dateFromWord(word, today) : null;
+  if (exact) add(label(word), field, exact);
+  for (const w of DATE_WORDS_EN) {
+    if (word && !w.startsWith(word)) continue;
+    if (!word && !["today", "tomorrow", "next mon"].includes(w)) continue;
+    add(label(w), field, dateFromWord(w, today)!);
+  }
+  if (!prefix) for (const e of EXTRA_EN) {
+    if (q ? e.keys.some((k) => k.startsWith(q)) || e.label.startsWith(q) : ["high priority", "every week"].includes(e.label)) out.push({ label: e.label, detail: e.detail, insert: e.insert });
   }
   return out.slice(0, 12);
 }

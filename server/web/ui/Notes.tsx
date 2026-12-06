@@ -32,7 +32,8 @@ import { NewPageDialog, type NewPageInit } from "./notes/NewPage";
 import { useNewPageRequest } from "../lib/newPage";
 import { parentKey, parentTarget, withParent, type PageEntry } from "../../src/notes/pages";
 import { linkKey } from "../../src/notes/paths";
-import { DEFAULT_TEMPLATES } from "../../src/notes/template";
+import { DEFAULT_TEMPLATES, DEFAULT_TEMPLATES_EN } from "../../src/notes/template";
+import { existsIn, localName } from "../../src/notes/lang";
 import {
   NoteSettingsModal, TagsPanel, TemplatePicker, insertFromTemplate, notesWithTag, renderFromTemplate, setPendingCursor, setPendingLine,
   templatesIn, todayPath, useNoteSettings,
@@ -250,7 +251,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     if (template) { const r = await renderFromTemplate(template, title); content = r.text; cursor = r.cursor; }
     if (parent) {
       const before = content ?? "";
-      content = withParent(before, parent);
+      content = withParent(before, parent, lang);
       if (cursor !== null) cursor += content.length - before.length;
     }
     const r = await NotesAPI.save({ path, baseRev: 0, content: content ?? "" });
@@ -312,7 +313,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     let name = `${clean}${ext}`;
     if (notes.some((n) => n.path.split("/").pop()?.toLowerCase() === name.toLowerCase())) name = `${clean}-${Date.now().toString(36)}${ext}`;
     try {
-      await NotesAPI.upload(`附件/${name}`, file);
+      await NotesAPI.upload(`${localName("attachments", lang, existsIn(notes.filter((n) => !n.deleted).map((n) => n.path)))}/${name}`, file);
       return name;
     } catch (e) {
       setError(t("上传失败：{error}", { error: errorText(e) }));
@@ -321,7 +322,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   };
 
   /// 这篇是某个默认模板（模板文件夹里同名的那篇）时，它的默认内容
-  const defaultTemplateOf = (n: NoteMeta | null) => n?.kind === "md" ? DEFAULT_TEMPLATES.find((t) => `${nset.templateFolder}/${t.name}.md`.toLowerCase() === n.path.toLowerCase()) ?? null : null;
+  const defaultTemplateOf = (n: NoteMeta | null) => n?.kind === "md" ? [...DEFAULT_TEMPLATES, ...DEFAULT_TEMPLATES_EN].find((t) => `${nset.templateFolder}/${t.name}.md`.toLowerCase() === n.path.toLowerCase()) ?? null : null;
   /// 恢复成默认模板：替换编辑器里的全文（照常自动保存，⌘Z 或历史版本可以找回）
   const resetTemplate = async (n: NoteMeta) => {
     const tpl = defaultTemplateOf(n);

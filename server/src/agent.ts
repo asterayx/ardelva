@@ -19,6 +19,7 @@ import { AssistError, ask, complete, ndjsonStream, noteEdit, speak, transcribe, 
 import { defaultSandboxGetter } from "./tools/sandbox";
 import { pickDevice } from "./devicetools";
 import { noteSettings } from "./notes/template";
+import { pinFolderSettings } from "./notes/lang";
 import { NotesService } from "./notes";
 import { SkillsService } from "./skills";
 import { MeetingService } from "./meetings";
@@ -26,6 +27,7 @@ import { officeToMarkdown } from "./attach/office";
 import { CalendarService } from "./calendar";
 import { MailService } from "./mail";
 import { GoogleAuth, type GoogleFeature } from "./google/auth";
+import { langOf, localizeJSON, tr, trError, type Lang } from "./i18n";
 
 installApiTracking();
 
@@ -97,14 +99,14 @@ export class UserAgent extends DurableObject<Env> {
       push: (convId, kind, title, body, deviceId) => { this.ctx.waitUntil(this.push(convId, kind, title, body, deviceId)); },
       schedule: () => this.schedule(),
       extraTools: () => [...this.tasks.tools(), ...this.notes.tools(), ...this.skills.tools(), ...this.calendar.tools(), ...this.mail.tools()],
-      skillsSection: () => this.skills.section(),
+      skillsSection: () => this.skills.section(this.lang),
       pageContext: async (c, history) => this.notes.contextFor(c, history),
       pageFiles: (c) => this.notes.filesFor(c),
       finished: (run, status, lastText) => {
         if (run.trigger !== "scheduled") return;
         const t = this.tasks.finished(run.convId, status);
         if (t?.notify) {
-          const body = status === "ok" ? (lastText.slice(0, 150) || "已完成") : "这次没有完成，点开查看";
+          const body = status === "ok" ? (lastText.slice(0, 150) || tr(this.lang, "已完成")) : tr(this.lang, "这次没有完成，点开查看");
           this.ctx.waitUntil(this.push(run.convId, "done", `⏰ ${t.title}`, body));
         }
       },
@@ -177,7 +179,7 @@ export class UserAgent extends DurableObject<Env> {
       setSecret: async (k, v) => { this.store.setSecretRaw(k, v ? await this.box.seal(v) : null); },
       complete: (system, user, signal) => complete(this.assistDeps(), { system, user, label: "邮件", effort: "low" }, () => undefined, signal),
       changed: () => this.emit({ type: "mail_changed" }, false),
-      notify: (title, body, notePath) => { this.ctx.waitUntil(this.pushNote(title, body, notePath)); },
+      notify: (title, body, notePath) => { this.ctx.waitUntil(this.pushNote(this.trError(title), body, notePath)); },
       google: this.google,
     });
     this.mail.init();
@@ -297,15 +299,17 @@ export class UserAgent extends DurableObject<Env> {
   private async googleConnected(email: string, wanted: GoogleFeature[], granted: GoogleFeature[]): Promise<string> {
     const done: string[] = [], missing: string[] = [];
     for (const f of wanted) {
-      if (!granted.includes(f)) { missing.push(f === "mail" ? "查看您的电子邮件" : "查看和编辑日历"); continue; }
-      done.push(f === "mail" ? await this.mail.connectGoogle(email) : await this.calendar.connectGoogle(email));
+      // 列出的是 Google 授权页上勾选项的文字（按用户的语言显示）
+      if (!granted.includes(f)) { missing.push(tr(this.lang, f === "mail" ? "查看您的电子邮件" : "查看和编辑日历")); continue; }
+      done.push(trError(this.lang, f === "mail" ? await this.mail.connectGoogle(email) : await this.calendar.connectGoogle(email)));
     }
     // 新连了 Gmail：马上检查一次
     if (granted.includes("mail") && wanted.includes("mail")) this.ctx.waitUntil(this.wakeAt(Date.now()));
     const parts = [];
-    if (done.length) parts.push(`已连接 ${done.join(" 和 ")}（${email}）`);
-    if (missing.length) parts.push(`授权时没有勾选「${missing.join("」「")}」，请重新连接并勾选`);
-    return parts.join("。");
+    const en = this.lang === "en";
+    if (done.length) parts.push(tr(this.lang, "已连接 {what}（{email}）", { what: done.join(en ? " and " : " 和 "), email }));
+    if (missing.length) parts.push(tr(this.lang, "授权时没有勾选「{items}」，请重新连接并勾选", { items: missing.join(en ? "\", \"" : "」「") }));
+    return parts.join(en ? ". " : "。");
   }
 
   private async wakeAt(at: number) {
@@ -528,11 +532,31 @@ export class UserAgent extends DurableObject<Env> {
       }
       const path = url.pathname.replace(/^\/api/, "");
       if (path === "/ws") return this.acceptSocket(req, sid);
-      return await this.route(req, path, url, sid);
+      return await this.localized(await this.route(req, path, url, sid));
     } catch (e) {
       console.error(e);
-      return fail((e as Error)?.message ?? String(e), 500);
+      return this.localized(fail((e as Error)?.message ?? String(e), 500));
     }
+  }
+
+  // MARK: 语言
+
+  private get lang(): Lang { return langOf(this.store.config().settings); }
+  /// 服务内部的中文消息 → 用户的语言（见 i18n.ts）
+  private trError = (s: string) => trError(this.lang, s);
+
+  /// 出口翻译：英文账号的 JSON 返回里，error 字段（出错消息，以及日历、邮箱、会议、运行记录里保存的出错原因）翻译成英文。
+  /// 服务里照常写中文；中文账号原样返回
+  private async localized(res: Response): Promise<Response> {
+    const lang = this.lang;
+    if (lang === "zh" || !(res.headers.get("content-type") ?? "").startsWith("application/json")) return res;
+    const text = await res.text();
+    if (!/"(error|errors|notice|lastError|degraded|reason)":/.test(text)) return new Response(text, res);
+    let data: unknown;
+    try { data = JSON.parse(text); } catch { return new Response(text, res); }
+    const headers = new Headers(res.headers);
+    headers.delete("content-length");
+    return new Response(JSON.stringify(localizeJSON(lang, data)), { status: res.status, statusText: res.statusText, headers });
   }
 
   // MARK: 登录（Worker 调用）
@@ -562,7 +586,8 @@ export class UserAgent extends DurableObject<Env> {
       }
       case "/internal/google-callback": {
         // Google 授权回调（日历、Gmail；Worker 按 state 里的 DO ID 转进来）
-        return json(await this.google.callback(String(b.nonce ?? ""), String(b.code ?? "")));
+        const r = await this.google.callback(String(b.nonce ?? ""), String(b.code ?? ""));
+        return json({ ...r, message: this.trError(r.message) });
       }
       case "/internal/logout": {
         if (await this.sessions.verify(String(b.sessionId ?? ""), String(b.secret ?? ""))) this.revokeSession(String(b.sessionId));
@@ -638,7 +663,8 @@ export class UserAgent extends DurableObject<Env> {
           if (clientTools) this.store.setKV("legacyClientTools", JSON.stringify(clientTools));
           const tz = rest.settings?.timeZone ?? null;
           const cur = this.store.config();
-          this.store.setConfig({ ...emptyConfig(), ...rest, settings: { ...rest.settings, timeZone: cur.settings.timeZone }, clientTools: cur.clientTools });
+          const settings = { ...rest.settings, timeZone: cur.settings.timeZone };
+          this.store.setConfig({ ...emptyConfig(), ...rest, settings: { ...settings, ...pinFolderSettings(cur.settings, settings, (p) => this.notes.exists(p)) }, clientTools: cur.clientTools });
           this.setTimeZone(tz);
           this.refreshDeviceTools();
         }
@@ -651,6 +677,8 @@ export class UserAgent extends DurableObject<Env> {
       const body = await req.json<{ ops?: ConfigOp[]; secrets?: Record<string, string> }>();
       const r = applyOps(this.store.config(), Array.isArray(body.ops) ? body.ops : []);
       if (r.errors.length) return fail(r.errors.join("；"));
+      // 切换语言：还没设置过的笔记文件夹，旧语言的默认文件夹已经存在就固定下来（见 notes/lang.ts）
+      Object.assign(r.config.settings, pinFolderSettings(this.store.config().settings, r.config.settings, (p) => this.notes.exists(p)));
       this.store.setConfig(r.config);
       for (const k of r.deletedSecrets) this.store.setSecretRaw(k, null);
       await this.saveSecrets(body.secrets);
@@ -669,7 +697,7 @@ export class UserAgent extends DurableObject<Env> {
         }
         if (m === "POST") {
           const body = await req.json<{ id?: string; title?: string }>().catch(() => ({} as { id?: string; title?: string }));
-          const c = this.store.createConversation((body.id || crypto.randomUUID()).toUpperCase(), body.title || "新对话");
+          const c = this.store.createConversation((body.id || crypto.randomUUID()).toUpperCase(), body.title || tr(this.lang, "新对话"));
           this.emit({ type: "conversation", conversation: c });
           return json(c);
         }
@@ -733,11 +761,11 @@ export class UserAgent extends DurableObject<Env> {
     if (m === "POST" && (path === "/translate" || path === "/ask")) {
       const body = await req.json<Record<string, any>>().catch(() => ({}));
       const deps = this.assistDeps();
-      return ndjsonStream(req.signal, (emit, signal) => path === "/translate" ? translate(deps, body, emit, signal) : ask(deps, body, emit, signal));
+      return ndjsonStream(req.signal, (emit, signal) => path === "/translate" ? translate(deps, body, emit, signal) : ask(deps, body, emit, signal), this.trError);
     }
     if (m === "POST" && path === "/notes/ai-edit") {
       const body = await req.json<Record<string, any>>().catch(() => ({}));
-      return ndjsonStream(req.signal, (emit, signal) => noteEdit(this.assistDeps(), body, emit, signal));
+      return ndjsonStream(req.signal, (emit, signal) => noteEdit(this.assistDeps(), body, emit, signal), this.trError);
     }
     if (m === "POST" && (path === "/speech/transcribe" || path === "/tts")) {
       try {
@@ -757,7 +785,9 @@ export class UserAgent extends DurableObject<Env> {
       const type = (req.headers.get("content-type") ?? "application/octet-stream").split(";")[0].trim().toLowerCase();
       try {
         const data = new Uint8Array(await req.arrayBuffer());
-        return json(await processAttachment(data, filename, type, this.attachmentDeps()));
+        const att = await processAttachment(data, filename, type, this.attachmentDeps());
+        // 附件下面的一行说明（「PDF · 3 页」）按用户的语言
+        return json({ ...att, summary: att.summary && this.trError(att.summary) });
       } catch (e) {
         if (e instanceof AttachmentError) return fail(e.message, e.status);
         throw e;
@@ -836,7 +866,7 @@ export class UserAgent extends DurableObject<Env> {
     }
     if (seg[0] === "meetings") {
       return this.meetings.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null,
-        (work) => ndjsonStream(req.signal, work), (p) => this.ctx.waitUntil(p));
+        (work) => ndjsonStream(req.signal, work, this.trError), (p) => this.ctx.waitUntil(p));
     }
     if (seg[0] === "skills") return this.skills.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null);
     if (seg[0] === "notes") return this.notes.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null);

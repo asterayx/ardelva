@@ -163,6 +163,8 @@ export interface MailNoteInput {
   gmail: boolean;
   threadURL: string | null;
   date: string;
+  /// 写进笔记用的语言（账号语言，没有为中文）
+  lang?: "zh" | "en";
 }
 
 const quoteBlock = (s: string) => s.split("\n").map((l) => (l ? `> ${l}` : ">")).join("\n");
@@ -171,6 +173,7 @@ const fence = (s: string) => s.replace(/```/g, "ˋˋˋ");
 
 /// 一封邮件的一节（新建的详情笔记和后续邮件共用）
 export function mailSection(o: MailNoteInput, heading: string | null): string {
+  if (o.lang === "en") return mailSectionEn(o, heading);
   const { m, v } = o;
   const to = (m.replyTo ?? m.from)?.email ?? "";
   const lines: string[] = [];
@@ -189,23 +192,49 @@ export function mailSection(o: MailNoteInput, heading: string | null): string {
   return lines.join("\n");
 }
 
+/// mailSection 的英文版（英文账号新写的详情页）
+function mailSectionEn(o: MailNoteInput, heading: string | null): string {
+  const { m, v } = o;
+  const to = (m.replyTo ?? m.from)?.email ?? "";
+  const lines: string[] = [];
+  if (heading) lines.push(`## ${heading}`, "");
+  const sender = m.from ? (m.from.name ? `${m.from.name} (${m.from.email})` : m.from.email) : "(unknown)";
+  lines.push(`**From**: ${sender}  `, `**Date**: ${o.date}  `, `**Subject**: ${m.subject || "(no subject)"}`, "");
+  lines.push("> [!summary] Summary", quoteBlock(v.summary || "(no summary)"), "");
+  if (v.actions) lines.push("> [!todo] Suggested actions", quoteBlock(v.actions), "");
+  if (v.reply) {
+    lines.push(heading ? "### Suggested reply" : "## Suggested reply", "", "```text", fence(v.reply), "```", "");
+    lines.push(`[${o.gmail ? "Reply in Gmail" : "Reply in Mail app"}](${replyLink({ gmail: o.gmail, account: o.account, to, subject: m.subject, body: v.reply })})` + (o.threadURL ? ` · [Open original email](${o.threadURL})` : ""), "");
+  } else if (o.threadURL) lines.push(`[Open original email](${o.threadURL})`, "");
+  const body = m.text.length > 8000 ? m.text.slice(0, 8000) + "\n…(rest omitted)" : m.text;
+  lines.push("> [!quote]- Original", quoteBlock(body || "(no body)"));
+  if (m.attachments.length) lines.push(">", `> Attachments: ${m.attachments.join(", ")}`);
+  return lines.join("\n");
+}
+
+/// 后续邮件那一节的标题
+export const followupHeading = (date: string, lang?: "zh" | "en") => (lang === "en" ? `Follow-up email · ${date}` : `后续邮件 · ${date}`);
+
 export function detailNote(o: MailNoteInput): string {
+  const en = o.lang === "en";
   const fm = [
     "---",
-    "type: 邮件",
+    en ? "type: Email" : "type: 邮件",
     `from: "${addr(o.m.from).replace(/"/g, "'")}"`,
     `date: ${o.date}`,
     `category: ${o.v.category}`,
     `account: ${o.accountName}`,
-    "tags: [邮件]",
+    en ? "tags: [email]" : "tags: [邮件]",
     "---",
   ].join("\n");
-  return `${fm}\n\n# ${o.v.title || o.m.subject || "邮件"}\n\n${mailSection(o, null)}\n`;
+  return `${fm}\n\n# ${o.v.title || o.m.subject || (en ? "Email" : "邮件")}\n\n${mailSection(o, null)}\n`;
 }
 
-export function taskLine(v: Verdict, link: string, due: string): string {
+export function taskLine(v: Verdict, link: string, due: string, lang?: "zh" | "en"): string {
   const prio = v.priority === "high" ? ` ${PRIORITY_SIGN.high}` : v.priority === "medium" ? ` ${PRIORITY_SIGN.medium}` : "";
+  if (lang === "en") return `- [ ] ${v.title || "Handle email"} [[${link}|details]] 📅 ${due}${prio}`;
   return `- [ ] ${v.title || "处理邮件"} [[${link}|详情]] 📅 ${due}${prio}`;
 }
 
+export const TODO_HEADER_EN = "# Mail tasks\n\n> Tasks extracted automatically from your email. Click \"details\" for the summary, suggested reply and original. Tick them off when done; later emails in the same thread are added to the same details page.\n";
 export const TODO_HEADER = "# 邮件待办\n\n> 从邮件里自动整理出来的待办，点「详情」看摘要、建议回复和原文。处理完勾掉就行；同一个会话后来的邮件会补进原来那篇详情。\n";

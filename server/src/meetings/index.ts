@@ -11,7 +11,7 @@ import { safeFileName } from "../notes/paths";
 import type { StreamEvent } from "../assist";
 import {
   enhancePrompt, enhanceUserMessage, insertLines, linkCitations, meetingNoteContent, originalCallout, parseEntries, parseImport,
-  splitMeetingNote, stripTitle, transcriptForPrompt, transcriptNoteContent, type MeetingInfo, type TranscriptLine,
+  TRANSCRIPT_INTRO, speakerNames, splitMeetingNote, stripTitle, transcriptForPrompt, transcriptNoteContent, type MeetingInfo, type TranscriptLine,
 } from "./transcript";
 
 export interface MeetingDeps {
@@ -172,7 +172,8 @@ export class MeetingService {
     const time = start && !input.allDay ? `${this.hm(start)}${input.end ? `–${this.hm(Number(input.end))}` : ""}` : null;
     const existing = input.noteId ? this.d.notes.find({ id: input.noteId }) : null;
     if (input.noteId && (!existing || existing.deleted || existing.kind !== "md")) throw new MeetingError("笔记不存在", 404);
-    const name = title || existing?.title || `会议 ${this.hm(when)}`;
+    const lang = s.lang ?? "zh";
+    const name = title || existing?.title || `${lang === "en" ? "Meeting" : "会议"} ${this.hm(when)}`;
     const info: MeetingInfo = {
       title: name, date, time, event: key ? name : null,
       calendar: input.calendar?.trim() || null, location: input.location?.trim() || null,
@@ -180,17 +181,17 @@ export class MeetingService {
     };
     const folder = s.meetingFolder;
     const notePath = existing ? existing.path : this.d.notes.freePath(folder, `${date} ${fileName(name)}`);
-    const trPath = this.d.notes.freePath(`${folder}/转写`, `${date} ${fileName(name)} · 转写`);
+    const trPath = this.d.notes.freePath(`${folder}/${this.transcriptsDir(folder)}`, `${date} ${fileName(name)} · ${lang === "en" ? "Transcript" : "转写"}`);
     const link = (p: string) => p.replace(/\.md$/i, "");
 
-    const tr = await this.d.notes.saveMd({ path: trPath, baseRev: 0, content: transcriptNoteContent(info, link(notePath)) }, device);
+    const tr = await this.d.notes.saveMd({ path: trPath, baseRev: 0, content: transcriptNoteContent(info, link(notePath), lang) }, device);
     let noteId: string;
     if (existing) {
       noteId = existing.id;
       const content = addTranscriptProp(existing.content ?? "", link(trPath));
       if (content !== existing.content) await this.d.notes.saveMd({ id: existing.id, path: existing.path, baseRev: existing.rev, content }, device);
     } else {
-      noteId = (await this.d.notes.saveMd({ path: notePath, baseRev: 0, content: meetingNoteContent(info, link(trPath)) }, device)).note.id;
+      noteId = (await this.d.notes.saveMd({ path: notePath, baseRev: 0, content: meetingNoteContent(info, link(trPath), lang) }, device)).note.id;
     }
     const id = crypto.randomUUID().toUpperCase();
     this.d.sql.exec(
@@ -199,6 +200,17 @@ export class MeetingService {
     );
     this.d.notes.notify();
     return { meeting: this.view(this.row(id)!), created: true };
+  }
+
+  /// 会议文件夹下放转写稿的子文件夹：英文账号是 Transcripts，已有「转写」时接着用它（notes/lang.ts 的 localName）
+  private transcriptsDir(meetingFolder: string): string {
+    return this.d.notes.folder?.("transcripts", meetingFolder) ?? "转写";
+  }
+
+  /// 转写稿里的说话人（按账号语言：我 / 对方，Me / Others）
+  private speaker(track: string): string | null {
+    const n = speakerNames(this.d.settings().lang ?? "zh");
+    return track === "me" ? n.me : track === "others" ? n.others : null;
   }
 
   private alive(r: MeetingRow): boolean {
@@ -212,8 +224,10 @@ export class MeetingService {
     if (tr && !tr.deleted) return this.view(r);
     const info = this.info(r);
     const note = this.d.notes.find({ id: r.note_id });
-    const path = this.d.notes.freePath(`${this.d.settings().meetingFolder}/转写`, `${info.date} ${fileName(info.title)} · 转写`);
-    const res = await this.d.notes.saveMd({ path, baseRev: 0, content: transcriptNoteContent(info, (note?.path ?? "").replace(/\.md$/i, "")) }, device);
+    const s = this.d.settings();
+    const lang = s.lang ?? "zh";
+    const path = this.d.notes.freePath(`${s.meetingFolder}/${this.transcriptsDir(s.meetingFolder)}`, `${info.date} ${fileName(info.title)} · ${lang === "en" ? "Transcript" : "转写"}`);
+    const res = await this.d.notes.saveMd({ path, baseRev: 0, content: transcriptNoteContent(info, (note?.path ?? "").replace(/\.md$/i, ""), lang) }, device);
     this.d.sql.exec("UPDATE meetings SET transcript_id = ? WHERE id = ?", res.note.id, r.id);
     return this.view(this.row(r.id)!);
   }
@@ -284,14 +298,14 @@ export class MeetingService {
         this.d.sql.exec(`UPDATE meeting_chunks SET attempts = ?, error = ?, next_try = ? WHERE ${where}`, attempts, msg, Date.now() + 30_000 * 2 ** (attempts - 1), ...ids);
       } else {
         this.d.sql.exec(`UPDATE meeting_chunks SET status = 'failed', attempts = ?, error = ?, done_at = ? WHERE ${where}`, attempts, msg, Date.now(), ...ids);
-        await this.appendLines(r, [{ ms: Math.max(0, c.at - (r.rec_start ?? c.at)), speaker: TRACKS[c.track], text: `（这一段没能转写：${msg.slice(0, 120)}）` }]);
+        await this.appendLines(r, [{ ms: Math.max(0, c.at - (r.rec_start ?? c.at)), speaker: this.speaker(c.track), text: this.d.settings().lang === "en" ? `(This segment couldn't be transcribed: ${msg.slice(0, 120)})` : `（这一段没能转写：${msg.slice(0, 120)}）` }]);
         await this.dropAudio(c);
       }
       this.d.changed(r.id);
       return;
     }
     this.d.sql.exec(`UPDATE meeting_chunks SET status = 'done', text = ?, error = NULL, done_at = ? WHERE ${where}`, text, Date.now(), ...ids);
-    if (text && !isNoise(text)) await this.appendLines(r, [{ ms: Math.max(0, c.at - (r.rec_start ?? c.at)), speaker: TRACKS[c.track], text }]);
+    if (text && !isNoise(text)) await this.appendLines(r, [{ ms: Math.max(0, c.at - (r.rec_start ?? c.at)), speaker: this.speaker(c.track), text }]);
     if (this.d.settings().audioRetention === 0) await this.dropAudio(c);
     this.d.changed(r.id);
   }
@@ -378,15 +392,16 @@ export class MeetingService {
     const { title, rest } = stripTitle(body);
     // 再次整理时：之前换成链接的时间引用还原成 [03:12]
     const notes = rest.replace(/\[\[[^\]|\n]*#\^[\w-]+\|(\d{1,2}(?::\d{2}){1,2})\]\]/g, "[$1]");
-    const transcript = transcriptForPrompt(entries, trMd.replace(/^[\s\S]*?\n> 会议笔记：.*\n/, ""));
+    const transcript = transcriptForPrompt(entries, trMd.replace(TRANSCRIPT_INTRO, ""));
     const hasTranscript = entries.length > 0 || transcript.replace(/^#.*$/m, "").trim().length > 0;
     if (!notes.trim() && !hasTranscript) throw new MeetingError("笔记和转写稿都是空的，先记一点或者录一段");
     const info = { ...this.info(r), title: title ?? this.info(r).title };
-    const out = await this.d.complete(enhancePrompt(), enhanceUserMessage(info, notes, hasTranscript ? transcript : ""), emit, signal);
+    const lang = this.d.settings().lang ?? "zh";
+    const out = await this.d.complete(enhancePrompt(lang), enhanceUserMessage(info, notes, hasTranscript ? transcript : "", lang), emit, signal);
     let gen = out.trim().replace(/^```(?:markdown|md)?\n([\s\S]*?)\n```$/, "$1").replace(/^#[ \t]+.+\n+/, "").trim();
     if (!gen) throw new MeetingError("模型没有给出内容", 502);
     if (tr && !tr.deleted) gen = linkCitations(gen, tr.path.replace(/\.md$/i, ""), entries);
-    const keep = original ?? (notes.trim() ? originalCallout(notes) : null);
+    const keep = original ?? (notes.trim() ? originalCallout(notes, lang) : null);
     const out2 = `${fm}${fm && !fm.endsWith("\n") ? "\n" : ""}${fm ? "\n" : ""}# ${info.title}\n\n${gen}\n${keep ? `\n${keep}\n` : ""}`;
     return JSON.stringify({ content: out2, noteId: note.id, path: note.path, baseRev: note.rev });
   }

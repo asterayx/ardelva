@@ -166,13 +166,15 @@ function parseText(text: string): TranscriptLine[] {
 // MARK: 整理笔记
 
 export const ORIGINAL_CALLOUT = "> [!note]- 我的原始记录";
+/// 英文账号写的折叠块标题；拆分时两种都认
+export const ORIGINAL_CALLOUT_EN = "> [!note]- My original notes";
 
 /// 把笔记分成：frontmatter、正文、结尾「我的原始记录」折叠块（没有为 null）
 export function splitMeetingNote(md: string): { fm: string; body: string; original: string | null } {
   const f = splitFrontmatterBlock(md);
   const fm = f ? md.slice(0, f.end) : "";
   const rest = md.slice(fm.length);
-  const i = rest.lastIndexOf(ORIGINAL_CALLOUT);
+  const i = Math.max(rest.lastIndexOf(ORIGINAL_CALLOUT), rest.lastIndexOf(ORIGINAL_CALLOUT_EN));
   if (i >= 0 && (i === 0 || rest[i - 1] === "\n")) {
     const tail = rest.slice(i).split("\n");
     let n = 1;
@@ -188,9 +190,9 @@ export function stripTitle(body: string): { title: string | null; rest: string }
   return m ? { title: m[1].trim(), rest: body.slice(m[0].length).replace(/^\s*\n/, "") } : { title: null, rest: body.replace(/^\s*\n/, "") };
 }
 
-export function originalCallout(notes: string): string {
+export function originalCallout(notes: string, lang: "zh" | "en" = "zh"): string {
   const lines = notes.replace(/\s+$/, "").split("\n").map((l) => (l ? `> ${l}` : ">"));
-  return [ORIGINAL_CALLOUT, ...lines].join("\n");
+  return [lang === "en" ? ORIGINAL_CALLOUT_EN : ORIGINAL_CALLOUT, ...lines].join("\n");
 }
 
 /// 正文里的 [03:12] / [1:03:12] / [00:03:12] 换成指向转写稿那一段的链接（取不晚于这个时间的最后一段）
@@ -227,26 +229,50 @@ export interface MeetingInfo {
   attendees: string[];
 }
 
-export function meetingNoteContent(i: MeetingInfo, transcriptLink: string): string {
+/// lang：写进笔记用的语言（英文账号：type: Meeting、tags: [meeting]）
+export function meetingNoteContent(i: MeetingInfo, transcriptLink: string, lang: "zh" | "en" = "zh"): string {
+  const en = lang === "en";
   const fm = [
-    "---", "type: 会议", `date: ${i.date}`,
+    "---", en ? "type: Meeting" : "type: 会议", `date: ${i.date}`,
     ...(i.time ? [`time: ${yamlStr(i.time)}`] : []),
     ...(i.event ? [`event: ${yamlStr(i.event)}`] : []),
     ...(i.calendar ? [`calendar: ${yamlStr(i.calendar)}`] : []),
     ...(i.location ? [`location: ${yamlStr(i.location)}`] : []),
     `attendees: ${yamlList(i.attendees)}`,
     `transcript: ${yamlStr(`[[${transcriptLink}]]`)}`,
-    "tags: [会议]", "---",
+    en ? "tags: [meeting]" : "tags: [会议]", "---",
   ];
   return `${fm.join("\n")}\n\n# ${i.title}\n\n`;
 }
 
-export function transcriptNoteContent(i: MeetingInfo, meetingLink: string): string {
+/// 转写稿开头说明那一行的前缀（整理纪要时去掉这一行；两种语言都认）
+export const TRANSCRIPT_INTRO = /^[\s\S]*?\n> (?:会议笔记：|Meeting notes: ).*\n/;
+/// 「我」（麦克风）和「对方」（共享的会议声音）在转写稿里的名字
+export const speakerNames = (lang: "zh" | "en" = "zh") => (lang === "en" ? { me: "Me", others: "Others" } : { me: "我", others: "对方" });
+
+export function transcriptNoteContent(i: MeetingInfo, meetingLink: string, lang: "zh" | "en" = "zh"): string {
+  if (lang === "en") {
+    return `---\ntype: Meeting transcript\ndate: ${i.date}\nmeeting: ${yamlStr(`[[${meetingLink}]]`)}\ntags: [meeting-transcript]\n---\n\n# ${i.title} · Transcript\n\n` +
+      `> Meeting notes: [[${meetingLink}]]. While recording, a segment is transcribed every 30 seconds; "Me" is the microphone, "Others" is the shared meeting audio.\n`;
+  }
   return `---\ntype: 会议转写\ndate: ${i.date}\nmeeting: ${yamlStr(`[[${meetingLink}]]`)}\ntags: [会议转写]\n---\n\n# ${i.title} · 转写\n\n` +
     `> 会议笔记：[[${meetingLink}]]。录音时每 30 秒转写一段；「我」是麦克风，「对方」是共享的会议声音。\n`;
 }
 
-export function enhancePrompt(): string {
+export function enhancePrompt(lang: "zh" | "en" = "zh"): string {
+  if (lang === "en") return `You are a meeting-minutes assistant. During the meeting the user jotted down some notes, and there is also a transcript of the meeting. Turn the user's notes into complete meeting minutes.
+
+Principles:
+- Keep every point the user wrote (you may fix typos, complete half sentences, move it into a suitable section), and add details and context from the transcript around it. What the user wrote down is what they consider important: use it as the backbone.
+- Also add important things from the transcript the user didn't write down (decisions, numbers, assignments, deadlines, risks, disagreements).
+- Only write what is in the transcript and notes; don't make things up. Where the transcript is inaudible, obviously misrecognized or contradictory, write "(unclear in the recording)" instead of guessing.
+- When citing the transcript, put the time at the end of the sentence in square brackets, as in the transcript, e.g. [03:12]. At most one or two times per point.
+- Write action items as a task list: "- [ ] Owner: task"; if a date was mentioned, append " 📅 YYYY-MM-DD" (work out the actual date from the meeting date); don't add a date if none was mentioned. Leave out the owner if it's unclear.
+- With notes but no transcript, only organize the notes; don't add facts that aren't in them.
+- If the user's notes are nearly empty, use this structure: ## Agenda, ## Discussion, ## Decisions, ## Action items (omit a section with nothing in it). If the user's notes have their own structure, keep it.
+- Write in English (if the transcript and notes are mainly in another language, use that language), concisely, with Markdown headings and lists; no tables unless the notes already have them.
+
+Output only the minutes: no frontmatter, no top-level heading (# Title), no opening line like "Here are the minutes" and no closing remarks.`;
   return `你是会议纪要助手。用户开会时随手记了一些笔记，同时有会议的转写稿。你要把用户的笔记整理成一份完整的会议纪要。
 
 原则：
@@ -262,7 +288,13 @@ export function enhancePrompt(): string {
 只输出纪要正文：不要 frontmatter，不要一级标题（# 标题），不要「以下是纪要」之类的开场白和结尾说明。`;
 }
 
-export function enhanceUserMessage(i: MeetingInfo, notes: string, transcript: string): string {
+export function enhanceUserMessage(i: MeetingInfo, notes: string, transcript: string, lang: "zh" | "en" = "zh"): string {
+  if (lang === "en") {
+    const head = [`Meeting: ${i.title}`, `Date: ${i.date}${i.time ? ` ${i.time}` : ""}`];
+    if (i.attendees.length) head.push(`Attendees: ${i.attendees.join(", ")}`);
+    if (i.location) head.push(`Location: ${i.location}`);
+    return `${head.join("\n")}\n\n<user_notes>\n${notes.trim() || "(none)"}\n</user_notes>\n\n<transcript>\n${transcript.trim() || "(no transcript)"}\n</transcript>`;
+  }
   const head = [`会议：${i.title}`, `日期：${i.date}${i.time ? ` ${i.time}` : ""}`];
   if (i.attendees.length) head.push(`参会人：${i.attendees.join("、")}`);
   if (i.location) head.push(`地点：${i.location}`);

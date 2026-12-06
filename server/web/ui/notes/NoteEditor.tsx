@@ -21,7 +21,7 @@ import { NotesAPI, baseName, cachedRaw, resolveLink, useNotes, type NoteMeta } f
 import { errorText } from "../common";
 import { TASK_LINE, parseTaskLine, setTaskDate, todoSuggestions } from "../../../src/notes/todo";
 import { localToday, pickDate, shortDateLabel, useTodos } from "../../lib/todo";
-import { t as tr } from "../../lib/i18n";
+import { lang, t as tr } from "../../lib/i18n";
 
 /// 正文从哪里开始：开头有属性（--- 块）时是它之后，否则是 0
 const bodyStart = (md: string) => Math.min(splitFrontmatterBlock(md)?.end ?? 0, md.length);
@@ -258,7 +258,7 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
         if (!TASK_LINE.test(line.text)) return null;
         const at = m.from + m.text.indexOf("@");
         const today = useTodos.getState().loaded ? useTodos.getState().today : localToday();
-        const list = todoSuggestions(ctx.state.sliceDoc(at + 1, ctx.pos), today);
+        const list = todoSuggestions(ctx.state.sliceDoc(at + 1, ctx.pos), today, lang);
         if (!list.length) return null;
         return {
           from: at, filter: false,

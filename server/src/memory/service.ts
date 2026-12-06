@@ -14,6 +14,7 @@ import {
   EmbeddingClient, KeywordScorer, RerankClient, RetrievalHTTP, VectorMath, activeService, embeddingSignature,
 } from "./retrieval";
 import { handleMemoryHTTP } from "./routes";
+import { langOf, tr, trError, type Lang } from "../i18n";
 
 export interface MemoryDeps {
   sql: SqlStorage;
@@ -127,6 +128,14 @@ export class MemoryService {
 
   init(): void {
     this.db.init();
+  }
+
+  /// 给用户看的文字（对话里的提示、修改记录、状态）按账号语言；记忆内容是数据，按写下时的语言
+  private get lang(): Lang { return langOf(this.deps.config().settings); }
+  private t(zh: string, vars?: Record<string, string | number>) { return tr(this.lang, zh, vars); }
+  /// 英文账号：新记下的记忆用英文写（提示本身保持中文，只追加这一条）
+  private contentLanguage(): string {
+    return this.lang === "en" ? "\n\nLanguage: write every new or updated memory in English, in the third person (\"The user …\"). Category names must still be exactly one of the Chinese categories listed above." : "";
   }
 
   get status(): string | null {
@@ -403,7 +412,7 @@ export class MemoryService {
     this.ensureLoaded();
     const core = this.memories.filter((m) => m.core);
     if (!core.length) return "";
-    return "\n\n## 关于用户的核心资料\n" + core.map((m) => `- [${m.id}] ${m.content}`).join("\n");
+    return `\n\n## ${this.lang === "en" ? "Core facts about the user" : "关于用户的核心资料"}\n` + core.map((m) => `- [${m.id}] ${m.content}`).join("\n");
   }
 
   /// 本轮相关的记忆和资料（不含核心资料），附在用户消息前面
@@ -413,22 +422,29 @@ export class MemoryService {
 
   promptSection(r: Recall): string {
     const tz = this.tz;
+    // 英文账号用英文标题和说明（记忆内容本身按写下时的语言）
+    const en = this.lang === "en";
     let s = "";
     if (r.core.length > 0) {
-      s += "\n\n## 关于用户的核心资料\n" + r.core.map((m) => `- [${m.id}] ${m.content}`).join("\n");
+      s += `\n\n## ${en ? "Core facts about the user" : "关于用户的核心资料"}\n` + r.core.map((m) => `- [${m.id}] ${m.content}`).join("\n");
     }
     if (r.memories.length > 0) {
-      s += "\n\n## 可能相关的记忆（按相关度排序）\n" + r.memories.map((m) => "- " + line(m.item, tz)).join("\n");
+      s += `\n\n## ${en ? "Possibly relevant memories (most relevant first)" : "可能相关的记忆（按相关度排序）"}\n` + r.memories.map((m) => "- " + line(m.item, tz)).join("\n");
     }
     if (r.chunks.length > 0) {
-      s += "\n\n## 可能相关的资料（来自以前的对话、用户的文档和笔记，仅供参考）";
+      s += en ? "\n\n## Possibly relevant material (from earlier chats and the user's documents and notes; for reference only)"
+        : "\n\n## 可能相关的资料（来自以前的对话、用户的文档和笔记，仅供参考）";
       r.chunks.forEach((c, i) => {
-        const src = c.chunk.source === "document" ? `文档「${c.chunk.title}」` : c.chunk.source === "note" ? `笔记「${c.chunk.title}」` : c.chunk.title;
-        s += `\n[${i + 1}] 来源：${src}，${ymd(c.chunk.created, tz)}\n${c.chunk.content}`;
+        const src = en
+          ? (c.chunk.source === "document" ? `document "${c.chunk.title}"` : c.chunk.source === "note" ? `note "${c.chunk.title}"` : c.chunk.title)
+          : (c.chunk.source === "document" ? `文档「${c.chunk.title}」` : c.chunk.source === "note" ? `笔记「${c.chunk.title}」` : c.chunk.title);
+        s += en ? `\n[${i + 1}] Source: ${src}, ${ymd(c.chunk.created, tz)}\n${c.chunk.content}`
+          : `\n[${i + 1}] 来源：${src}，${ymd(c.chunk.created, tz)}\n${c.chunk.content}`;
       });
     }
     if (s) {
-      s += "\n\n使用记忆时自然地融入回答，不要逐条复述；记忆和用户刚说的话冲突时以用户为准。需要更多信息时可以用 memory_search。";
+      s += en ? "\n\nWork memories into your answer naturally; don't recite them one by one. If a memory conflicts with what the user just said, go with the user. Use memory_search when you need more."
+        : "\n\n使用记忆时自然地融入回答，不要逐条复述；记忆和用户刚说的话冲突时以用户为准。需要更多信息时可以用 memory_search。";
     }
     return s;
   }
@@ -438,6 +454,7 @@ export class MemoryService {
   /// 执行一批修改并记录，返回给用户看的摘要
   async apply(ops: MemoryOp[], batch: string = newBatch(), conv: string | null, note: string): Promise<string[]> {
     this.ensureLoaded();
+    note = trError(this.lang, note); // 修改记录里的说明（「手动添加」「从对话「…」中提取」等）
     const summary: string[] = [];
     const e = await this.embedder();
     const sig = e?.signature ?? null;
@@ -465,7 +482,7 @@ export class MemoryService {
           this.db.log(batch, "add", m.id, null, m, note);
           this.memories.unshift(m);
           if (v) this.memoryVectors.set(m.id, v);
-          summary.push(`新增「${content}」`);
+          summary.push(this.t("新增「{content}」", { content }));
           break;
         }
         case "update": {
@@ -491,7 +508,7 @@ export class MemoryService {
           this.db.log(batch, "update", id, before, m, note);
           this.memories[cur] = m;
           if (v) this.memoryVectors.set(id, v); else this.memoryVectors.delete(id);
-          summary.push(m.content !== before.content ? `修改「${before.content}」→「${m.content}」` : `调整「${m.content}」`);
+          summary.push(m.content !== before.content ? this.t("修改「{before}」→「{after}」", { before: before.content, after: m.content }) : this.t("调整「{content}」", { content: m.content }));
           break;
         }
         case "delete": {
@@ -500,10 +517,10 @@ export class MemoryService {
           if (!id || i < 0) continue;
           const before = this.memories[i];
           this.db.deleteMemory(id);
-          this.db.log(batch, "delete", id, before, null, note + (op.reason ? `：${op.reason}` : ""));
+          this.db.log(batch, "delete", id, before, null, note + (op.reason ? `${this.lang === "en" ? ": " : "："}${op.reason}` : ""));
           this.memories.splice(i, 1);
           this.memoryVectors.delete(id);
-          summary.push(`删除「${before.content}」`);
+          summary.push(this.t("删除「{content}」", { content: before.content }));
           break;
         }
         default:
@@ -651,7 +668,7 @@ export class MemoryService {
     input += `\n助理：${cpPrefix(reply, 3000)}`;
 
     try {
-      const out = await this.complete(extractSystem, input);
+      const out = await this.complete(extractSystem + this.contentLanguage(), input);
       const ops = parseOps(out);
       if (!ops || ops.length === 0) return;
       const batch = newBatch();
@@ -660,14 +677,14 @@ export class MemoryService {
         this.db.addPending(ops, batch, convId);
         if (st.notifyMemoryInChat || untrusted) {
           this.deps.note(convId, untrusted
-            ? `这一轮读取过网页等外部内容，为防止其中夹带的信息被直接写进记忆，有 ${ops.length} 条记忆等待你确认（设置 > 记忆）。`
-            : `有 ${ops.length} 条记忆等待确认，到 设置 > 记忆 中查看。`);
+            ? this.t("这一轮读取过网页等外部内容，为防止其中夹带的信息被直接写进记忆，有 {n} 条记忆等待你确认（设置 > 记忆）。", { n: ops.length })
+            : this.t("有 {n} 条记忆等待确认，到 设置 > 记忆 中查看。", { n: ops.length }));
         }
         this.deps.changed();
       } else {
         const summary = await this.apply(ops, batch, convId, `从对话「${title}」中提取`);
         if (summary.length > 0 && st.notifyMemoryInChat) {
-          this.deps.note(convId, "已更新记忆：" + summary.join("；") + "（可在 设置 > 记忆 > 修改记录 中撤销）");
+          this.deps.note(convId, this.t("已更新记忆：{summary}（可在 设置 > 记忆 > 修改记录 中撤销）", { summary: summary.join(this.lang === "en" ? "; " : "；") }));
         }
       }
       this.lastError = null;
@@ -902,7 +919,7 @@ export class MemoryService {
         const input = `当前时间：${displayDate(Date.now(), tz)}\n\n## 当前的核心资料（供参考）\n${coreList}\n\n## 待整理的记忆\n`
           + g.map((m) => line(m, tz)).join("\n");
         try {
-          const out = await this.complete(consolidateSystem, input);
+          const out = await this.complete(consolidateSystem + this.contentLanguage(), input);
           const ops = parseOps(out);
           if (!ops || ops.length === 0) continue;
           if (this.settings.confirmMemory) {
@@ -1019,8 +1036,8 @@ export class MemoryService {
       conversationChunks: this.chunks.filter((c) => c.source === "conversation").length,
       indexed: this.indexedRatio(),
       vocabulary: [...this.speechVocabulary],
-      status: this.status,
-      lastError: this.lastError,
+      status: this.status && trError(this.lang, this.status),
+      lastError: this.lastError && trError(this.lang, this.lastError),
       lastConsolidation: this.lastConsolidation(),
     };
   }

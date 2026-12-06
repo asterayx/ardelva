@@ -1,5 +1,6 @@
 // 「存为笔记」：把一条回答（或整段对话）存成一篇新笔记，或者追加到已有笔记末尾。
-import { t } from "../../lib/i18n";
+import { lang, t } from "../../lib/i18n";
+import { existsIn, localName } from "../../../src/notes/lang";
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "wouter";
 import { NotesAPI, baseName, useNotes, type NoteMeta } from "../../lib/notes";
@@ -14,7 +15,9 @@ export function SaveToNote({ convId, messageIds, defaultTitle, onClose, clip }: 
   const notesMap = useNotes((s) => s.notes);
   const [mode, setMode] = useState<"new" | "append">("new");
   const [title, setTitle] = useState(defaultTitle);
-  const [folder, setFolder] = useState("AI 对话");
+  // 默认文件夹：AI 对话（英文账号 AI chats，已有「AI 对话」时接着用它）
+  const defaultFolder = useMemo(() => localName("aiChats", lang, existsIn(Object.values(useNotes.getState().notes).filter((n) => !n.deleted).map((n) => n.path))), []);
+  const [folder, setFolder] = useState(defaultFolder);
   const [filter, setFilter] = useState("");
   const [target, setTarget] = useState<NoteMeta | null>(null);
   const [busy, setBusy] = useState(false);
@@ -25,7 +28,7 @@ export function SaveToNote({ convId, messageIds, defaultTitle, onClose, clip }: 
 
   const mds = useMemo(() => Object.values(notesMap).filter((n) => n.kind === "md").sort((a, b) => b.mtime - a.mtime), [notesMap]);
   const folders = useMemo(() => {
-    const s = new Set<string>(["AI 对话"]);
+    const s = new Set<string>([defaultFolder]);
     for (const n of Object.values(notesMap)) {
       if (n.kind === "dir") s.add(n.path);
       const parts = n.path.split("/");

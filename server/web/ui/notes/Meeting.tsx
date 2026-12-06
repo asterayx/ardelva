@@ -4,7 +4,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "wouter/use-browser-location";
 import { Check, FileText, FileUp, Loader2, Mic, MonitorSpeaker, NotebookPen, Plus, RotateCcw, Sparkles, Square } from "lucide-react";
 import { CalAPI, addDays, fmtDay, fmtTime, startOfDay, ymd, type CalCalendar, type CalEvent } from "../../lib/calendar";
-import { t, tx } from "../../lib/i18n";
+import { lang, t, tx } from "../../lib/i18n";
 import { MeetingsAPI, elapsed, meetingOfNote, useMeetings, useRecorder, type Meeting, type MeetingInput } from "../../lib/meetings";
 import { blockDiff, compactDiff, lineDiff } from "../../lib/linediff";
 import { useStore } from "../../lib/store";
@@ -17,7 +17,7 @@ import type { EditorHandle } from "./NoteEditor";
 /// 日程对应的会议输入（网页上的日程来自服务器同步的日历）
 export function eventMeetingInput(e: CalEvent, calendar?: CalCalendar): MeetingInput {
   return {
-    eventKey: `cal:${e.id}`, title: e.title || "会议", start: e.allDay ? null : e.start, end: e.allDay ? null : e.end, allDay: e.allDay,
+    eventKey: `cal:${e.id}`, title: e.title || (lang === "en" ? "Meeting" : "会议"), start: e.allDay ? null : e.start, end: e.allDay ? null : e.end, allDay: e.allDay,
     calendar: calendar?.name ?? null, location: e.location || null,
     attendees: e.attendees.map((a) => a.name || a.email.split("@")[0]).filter(Boolean),
   };

@@ -12,6 +12,7 @@ import { classifyEffort, resolveEffort } from "./llm/effort";
 import type { MemoryService } from "./memory";
 import { loadMCPTools, serverTools } from "./tools";
 import { bytesToBase64 } from "./secure";
+import { langOf, tr, trError } from "./i18n";
 
 /// 运行器需要的宿主能力（由 Durable Object 提供）
 export interface RunHost {
@@ -74,6 +75,9 @@ export class Runner {
 
   private get store() { return this.h.store; }
   private get config(): UserConfig { return this.store.config(); }
+  /// 给用户看的文字（运行状态、对话里的提示、推送）按账号语言；给模型的文字保持中文
+  private t(zh: string, vars?: Record<string, string | number>) { return tr(langOf(this.config.settings), zh, vars); }
+  private trE(s: string) { return trError(langOf(this.config.settings), s); }
 
   isActive(convId: string) { return this.active.has(convId); }
 
@@ -95,7 +99,7 @@ export class Runner {
     let conv = this.store.conversation(convId);
     if (!conv) {
       const n = user.context?.note;
-      conv = this.store.createConversation(convId, "新对话", n?.id && n.path ? { kind: "note", id: n.id, path: n.path, via: user.context?.source === "home" ? "home" : "note" } : null);
+      conv = this.store.createConversation(convId, this.t("新对话"), n?.id && n.path ? { kind: "note", id: n.id, path: n.path, via: user.context?.source === "home" ? "home" : "note" } : null);
       this.h.emit({ type: "conversation", conversation: conv });
     }
     user.role = "user";
@@ -104,14 +108,14 @@ export class Runner {
     if (trigger === "scheduled") user.origin = "scheduled";
     this.store.upsertMessage(convId, user);
     this.h.emit({ type: "message", convId, message: user });
-    if (conv.title === "新对话" && user.text.trim()) {
+    if ((conv.title === "新对话" || conv.title === tr("en", "新对话")) && user.text.trim()) {
       const title = user.text.trim().replace(/\s+/g, " ").slice(0, 24);
       this.store.renameConversation(convId, title);
       this.h.emit({ type: "conversation", conversation: this.store.conversation(convId) });
     }
     const logId = crypto.randomUUID().toUpperCase();
     const run: RunRecord = {
-      convId, state: "running", step: 0, tainted: false, status: "准备中…",
+      convId, state: "running", step: 0, tainted: false, status: this.t("准备中…"),
       pending: [], calls: [], results: {}, updatedAt: Date.now(), logId, trigger,
     };
     this.store.saveRun(run);
@@ -168,7 +172,7 @@ export class Runner {
       return { ok: true };
     }
     // 确认后在后台执行（可能耗时），先把状态改回运行中
-    run.status = `调用工具 ${p.name}…`;
+    run.status = this.t("调用工具 {name}…", { name: p.name });
     this.store.saveRun(run);
     this.h.emit({ type: "run", convId, run });
     const tools = await this.tools(convId, run);
@@ -191,7 +195,7 @@ export class Runner {
     if (run.pending.length === 0) {
       this.flushResults(run);
       run.state = "running";
-      run.status = "思考中…";
+      run.status = this.t("思考中…");
       this.store.saveRun(run);
       this.h.emit({ type: "run", convId: run.convId, run });
       this.h.schedule();
@@ -390,10 +394,11 @@ export class Runner {
         // 需要用户处理时，执行的设备不在线就推送给它；确认只要有任何设备在线就行
         const tool = run.pending.find((p) => p.kind === "client_tool");
         if (tool && (tool.deviceId ? !this.h.isOnline(tool.deviceId) : !this.h.hasClients())) {
-          this.h.push(convId, "client_call", "Ardelva 需要你处理",
-            `需要在${tool.deviceName ? `「${tool.deviceName}」` : "设备"}上执行「${tool.name}」，点开继续`, tool.deviceId);
+          this.h.push(convId, "client_call", this.t("Ardelva 需要你处理"),
+            tool.deviceName ? this.t("需要在「{device}」上执行「{tool}」，点开继续", { device: tool.deviceName, tool: tool.name })
+              : this.t("需要在设备上执行「{tool}」，点开继续", { tool: tool.name }), tool.deviceId);
         } else if (!tool && !this.h.hasClients()) {
-          this.h.push(convId, "client_call", "Ardelva 需要你处理", `确认是否执行「${run.pending[0].name}」`);
+          this.h.push(convId, "client_call", this.t("Ardelva 需要你处理"), this.t("确认是否执行「{tool}」", { tool: run.pending[0].name }));
         }
         return;
       }
@@ -426,8 +431,8 @@ export class Runner {
         exfil = exfilRisk(String(args.url ?? ""), knownHosts);
       }
       const confirm = s.confirmAllTools || guarded || !!exfil || !!tool.needsApproval?.(args);
-      const detail = (guarded ? "⚠️ 这一轮读取过网页或外部内容，为防止其中夹带的指令，有副作用的操作需要你确认。\n\n" : "")
-        + (exfil ? `⚠️ 这一轮读取过网页或外部内容。这个网址${exfil}，可能把对话内容带给第三方，请确认。\n\n` : "")
+      const detail = (guarded ? this.t("⚠️ 这一轮读取过网页或外部内容，为防止其中夹带的指令，有副作用的操作需要你确认。") + "\n\n" : "")
+        + (exfil ? this.t("⚠️ 这一轮读取过网页或外部内容。这个网址{reason}，可能把对话内容带给第三方，请确认。", { reason: this.trE(exfil) }) + "\n\n" : "")
         + prettyArgs(call.arguments);
 
       if (tool.where === "client") {
@@ -532,7 +537,7 @@ export class Runner {
     // 定时任务的推送由宿主负责（无论手机是否在线）
     if (run.trigger !== "scheduled" && !this.h.hasClients()) {
       const title = this.store.conversation(convId)?.title ?? "Ardelva";
-      this.h.push(convId, "done", title, ok ? (last?.text.slice(0, 120) || "任务完成") : "任务没有完成，点开查看");
+      this.h.push(convId, "done", title, ok ? (last?.text.slice(0, 120) || this.t("任务完成")) : this.t("任务没有完成，点开查看"));
     }
     this.h.finished(run, status, last?.text ?? "");
     // 后台提取记忆、更新知识库。读过外部内容的轮次，提取结果只进待确认（防止网页内容污染记忆）
@@ -850,14 +855,16 @@ Time zone: ${this.timeZone()}`;
   // MARK: 小工具
 
   private setStatus(run: RunRecord, status: string) {
+    status = this.trE(status);
     if (run.status === status) return;
     run.status = status;
     this.store.saveRun(run);
     this.h.emit({ type: "run", convId: run.convId, run }, false);
   }
 
+  /// 对话里的提示（存进历史，按写入时的语言）
   private note(convId: string, text: string) {
-    const m = newMessage("assistant", { text, isNote: true });
+    const m = newMessage("assistant", { text: this.trE(text), isNote: true });
     this.store.upsertMessage(convId, m);
     this.h.emit({ type: "message", convId, message: m });
   }

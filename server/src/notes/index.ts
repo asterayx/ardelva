@@ -13,14 +13,15 @@ import { merge3 } from "./merge";
 import { buildPrintJob, pdfFileName, type PrintJob } from "./pdf";
 import { CHAT_HEADING, JOT_HEADING, appendJot, withChatSection, withChats } from "./journal";
 import { parentKey, parentTarget, withParent, excerptOf, pageResultText, parsePageQuery, runPageQuery, type PageEntry } from "./pages";
-import { BUILTIN_TYPES, CATEGORY_RULES, noteProps, noteType, pageTypes, typeOf, type PageType } from "./pagetypes";
+import { BUILTIN_TYPES, categoryInstructions, noteProps, noteType, pageTypes, typeName, typeOf, CATEGORY_NAMES_EN, type PageType } from "./pagetypes";
+import { localName, type FolderKind, type NoteLang } from "./lang";
 
 import type { PropValue } from "./properties";
 import { extractSubpath, headingRename, parseSubpath, rewriteHeadingLinks } from "./structure";
 import type { NoteKind, NoteMeta, SaveResult, TrashEntry } from "./types";
 import { computeTablesInMarkdown, formulaTableResults } from "./formula";
 import { GROUP_LABEL, GROUP_ORDER, compareTasks, parseTaskLine, parseTasks, runTaskQuery, setTaskDateInNote, taskGroup, todoCalendar, toggleTask, type DateField, type NoteTask } from "./todo";
-import { DEFAULT_TEMPLATES, OBSOLETE_TEMPLATES, dailyPath, noteSettings, nowParts, renderTemplate, templatePath, type NoteSettings } from "./template";
+import { DEFAULT_TEMPLATES, DEFAULT_TEMPLATES_EN, OBSOLETE_TEMPLATES, dailyPath, defaultTemplates, noteSettings, nowParts, renderTemplate, templatePath, type NoteSettings } from "./template";
 export type { NoteKind, NoteMeta, SaveResult, TrashEntry, TrashItem } from "./types";
 import {
   MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, baseName, conflictPath, isMarkdown, linkKey, noteTitle, normalizePath,
@@ -146,6 +147,7 @@ export class NotesService {
     const ref = ctx.note;
     const r = ref ? this.find({ id: ref.id }) ?? this.find({ path: ref.path }) : null;
     const live = r && !r.deleted ? r : null;
+    if (this.lang() === "en") return this.contextForEn(ctx, history, ref, live);
     // 首页：每条消息都会记进今天的手帐，整篇内容每次都变，不附全文，只说明在哪
     if (ctx.source === "home") {
       const where = live?.kind === "md" ? live.path : ref?.path;
@@ -161,7 +163,7 @@ export class NotesService {
       out.push(`用户正在看笔记「${live.path}」，这条消息是在它旁边的助理侧栏里发的。说「这篇」「这里」「上面」时指的就是它。${mark}`);
       const t = typeOf(live.content ?? "", this.pageTypes(), this.defaultType(live.path));
       if (t.type || t.category) {
-        const rules = [t.category ? CATEGORY_RULES[t.category].instructions : "", t.instructions].filter(Boolean).join("\n");
+        const rules = [t.category ? categoryInstructions(t.category) : "", t.instructions].filter(Boolean).join("\n");
         out.push(`这篇的类型是「${t.type || "（未命名）"}」${t.category ? `，属于「${t.category}」类` : ""}。${rules ? `这类页面的规矩：\n${rules}` : ""}`);
       }
       const up = parentTarget(Object.fromEntries((noteProps(live.content ?? "") ?? []).map((p) => [p.key, p.value])));
@@ -199,6 +201,64 @@ export class NotesService {
     } else if (ctx.output === "note" && where) out.push(`用户希望把结果写进这篇笔记：用 note_edit 改「${where}」（选中了文字时改那一段，否则放在合适的位置），不要只在回答里给出；改完用一两句话说明改了什么。`);
     else if (ctx.output === "new_note") out.push(`用户希望把结果存成一篇新笔记：用 note_create 新建${where ? `（放在「${parentDir(where) || "根目录"}」，正文开头注明「来源：[[${baseName(where)}]]」）` : ""}，完成后告诉用户新笔记的路径；回答里只简要概括。`);
     else if (where) out.push("默认只在侧栏里回答，不要改笔记；用户明确要求修改时再用 note_edit。");
+    return out.join("\n\n");
+  }
+
+  /// contextFor 的英文版（账号语言是英文时）：内容和中文版一一对应
+  private contextForEn(ctx: MessageContext, history: ChatMessage[], ref: MessageContext["note"], live: Row | null): string {
+    const out: string[] = [];
+    if (ctx.source === "home") {
+      const where = live?.kind === "md" ? live.path : ref?.path;
+      return [
+        `The user sent this message from the home page. The home page is today's journal${where ? ` "${where}"` : ""}: every message the user sends there has already been recorded with the time in its "Quick chat" section, so don't record it again with note_jot (unless the user explicitly says to add it to Jottings).`,
+        "If it's a question or request, answer it or do it directly; if the user is just noting something down or a thought, confirm in one sentence, and mention related tasks or events if useful. Use note_read on this journal when you need to see what has been recorded today.",
+      ].join("\n");
+    }
+    if (ref && !live) out.push(`The user sent this message next to the note "${ref.path}", but that note no longer exists (it may have been deleted or moved).`);
+    if (live && live.kind === "md") {
+      const mark = `〔note ${live.id} rev ${live.rev}〕`;
+      const seen = history.some((m) => m.contextBlock?.includes(mark));
+      out.push(`The user is looking at the note "${live.path}"; this message was sent from the assistant sidebar next to it. "This page", "here" and "above" refer to it. ${mark}`);
+      const t = typeOf(live.content ?? "", this.pageTypes(), this.defaultType(live.path));
+      if (t.type || t.category) {
+        const rules = [t.category ? categoryInstructions(t.category, "en") : "", t.instructions].filter(Boolean).join("\n");
+        out.push(`This page's type is "${t.type ? typeName(t.type, "en") : "(unnamed)"}"${t.category ? `, in the "${CATEGORY_NAMES_EN[t.category]}" category` : ""}.${rules ? ` Rules for this kind of page:\n${rules}` : ""}`);
+      }
+      const up = parentTarget(Object.fromEntries((noteProps(live.content ?? "") ?? []).map((p) => [p.key, p.value])));
+      const key = linkKey(live.path);
+      const kids = this.pageIndex().filter((e) => e.id !== live.id && parentKey(e) === key);
+      if (up || kids.length) {
+        out.push([up ? `This page's parent page is [[${up}]]. ` : "", kids.length ? `Its child pages (property "parent" points to it): ${kids.slice(0, 40).map((k) => `[[${k.path.replace(/\.md$/i, "")}]]`).join(", ")}${kids.length > 40 ? ` and more (${kids.length} in total)` : ""}.` : ""].join("").trim());
+      }
+      if (seen) out.push("The note content is the same as given earlier in this conversation; it hasn't changed.");
+      else {
+        const text = live.content ?? "";
+        out.push(`<note path="${live.path}">\n${truncate(text, 24000)}\n</note>`);
+        if (text.length > 24000) out.push("(The note is too long; the rest is omitted. Use note_read to read a section by heading when needed.)");
+      }
+      const qr = this.queryResultsIn(live.path, live.content ?? "");
+      if (qr) out.push(qr);
+      const files = this.attachmentsOf(live);
+      const given = new Set((ctx.files ?? []).map((f) => f.toUpperCase()));
+      const rest = files.filter((f) => !given.has(f.id));
+      if (rest.length) out.push(`Attachments referenced by this page: ${rest.map((f) => `"${f.path}" (${fmtSize(f.size)})`).join(", ")}. Use note_read to read the text in an attachment when needed (images can't be seen; you can ask the user to tick it as input in the sidebar).`);
+    } else if (live) {
+      out.push(`The user is looking at the attachment "${live.path}" (${fmtSize(live.size)}).${(ctx.files ?? []).some((f) => f.toUpperCase() === live.id) ? "" : " Use note_read to read it when you need its content."}`);
+    }
+    if (ctx.files?.length) out.push("The user selected this message's attachments as input; they come from the notes library and are files referenced by this note.");
+    const sel = ctx.selection?.trim();
+    if (sel) out.push(`The user selected the text below; the question is most likely about it:\n<selection>\n${truncate(sel, 8000)}\n</selection>`);
+    const where = live?.kind === "md" ? live.path : null;
+    const anchor = ctx.anchor;
+    if (ctx.output === "note" && where && anchor) {
+      out.push([
+        sel ? "The user selected the text above and wants the result written there (replacing the selection)." : "The user put the cursor somewhere in the note and wants the result written there (inserted at the cursor).",
+        `The text around the cursor (⟨here⟩ marks the ${sel ? "selection" : "cursor"}):\n<around>\n${String(anchor.before ?? "").slice(-800)}⟨here⟩${String(anchor.after ?? "").slice(0, 800)}\n</around>`,
+        `Your answer this time is exactly the content to put there: ${sel ? "output the whole replaced passage (copy the parts that don't need changing)" : "output only the content to insert"}, in Markdown, flowing with the surrounding text; no preamble, explanation or summary, don't wrap the whole answer in a code block, and don't call note_edit. The user will see a diff and confirm before it's written into the note.`,
+      ].join("\n"));
+    } else if (ctx.output === "note" && where) out.push(`The user wants the result written into this note: use note_edit on "${where}" (change the selected passage if there is one, otherwise put it in a suitable place); don't only give it in your answer. After editing, say in a sentence or two what you changed.`);
+    else if (ctx.output === "new_note") out.push(`The user wants the result saved as a new note: create it with note_create${where ? ` (put it in "${parentDir(where) || "the top level"}" and start the body with "Source: [[${baseName(where)}]]")` : ""}, then tell the user the new note's path; keep your answer to a brief summary.`);
+    else if (where) out.push("By default only answer in the sidebar; don't change the note. Use note_edit only when the user explicitly asks for changes.");
     return out.join("\n\n");
   }
 
@@ -273,6 +333,17 @@ export class NotesService {
   }
 
   private noteSettings(): NoteSettings { return this.d.settings?.() ?? noteSettings(null); }
+  /// 笔记内容的语言（账号的 language）
+  lang(): NoteLang { return this.noteSettings().lang ?? "zh"; }
+  /// 笔记库里有没有这个文件夹或文件（没删除的；文件夹可以只是某些笔记路径的前缀）
+  exists(path: string): boolean {
+    const p = normalizePath(path);
+    if (!p) return false;
+    const k = pathKey(p);
+    return this.d.sql.exec("SELECT 1 FROM notes WHERE deleted = 0 AND (path_key = ? OR substr(path_key, 1, ?) = ?) LIMIT 1", k, k.length + 1, k + "/").toArray().length > 0;
+  }
+  /// 没有设置项的默认文件夹（附件、技能、AI 对话…）：规则见 lang.ts 的 localName
+  folder(kind: FolderKind, parent = ""): string { return localName(kind, this.lang(), (p) => this.exists(p), parent); }
   private today(): string { const d = nowParts(this.d.timeZone()); return `${d.year}-${String(d.month).padStart(2, "0")}-${String(d.day).padStart(2, "0")}`; }
 
   /// 放进默认模板：第一次用时（模板文件夹还不存在）全部放进去；以后新加的默认模板补放一次。放过的删掉不会再补回来
@@ -280,8 +351,11 @@ export class NotesService {
     await this.dropObsoleteTemplates(device);
     await this.upgradeDailyTemplate(device);
     const done = this.d.sql.exec<{ v: string }>("SELECT v FROM notes_meta WHERE k = 'templates_seeded'").toArray()[0];
-    const names = DEFAULT_TEMPLATES.map((t) => t.name);
     const seededNames = done ? safeJSON<string[]>(done.v, []) : [];
+    // 一个笔记库只放一种语言的默认模板：以前放过哪种语言的就接着用那种（切换语言后不会再放一套另一种语言的）
+    const set = seededNames.some((n) => DEFAULT_TEMPLATES.some((t) => t.name === n)) ? DEFAULT_TEMPLATES
+      : seededNames.some((n) => DEFAULT_TEMPLATES_EN.some((t) => t.name === n)) ? DEFAULT_TEMPLATES_EN : defaultTemplates(this.lang());
+    const names = set.map((t) => t.name);
     if (done && names.every((n) => seededNames.includes(n))) return { seeded: [] };
     this.d.sql.exec("INSERT OR REPLACE INTO notes_meta (k, v) VALUES ('templates_seeded', ?)", JSON.stringify([...new Set([...seededNames, ...names])]));
     const s = this.noteSettings();
@@ -290,7 +364,7 @@ export class NotesService {
     // 第一次：模板文件夹已经存在（用户自己建的）就不放
     if (!done && (this.byPath(folder) && !this.byPath(folder)!.deleted || this.live().some((r) => pathKey(r.path).startsWith(pathKey(folder) + "/")))) return { seeded: [] };
     const out: string[] = [];
-    for (const t of DEFAULT_TEMPLATES) {
+    for (const t of set) {
       if (seededNames.includes(t.name)) continue;
       const p = normalizePath(templatePath(s, t.name));
       if (!p || this.occupied(p)) continue;
@@ -337,8 +411,8 @@ export class NotesService {
     const time = `${String(now.hour).padStart(2, "0")}:${String(now.minute).padStart(2, "0")}`;
     const r = this.byPath(p);
     if (!r || r.deleted) await this.upgradeDailyTemplate(device);
-    if (r && !r.deleted && r.kind === "md") return this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: appendJot(r.content ?? "", t, time, heading) }, device);
-    return this.saveMd({ path: p, baseRev: 0, content: appendJot(this.withTodayChats(this.renderDaily(p)), t, time, heading) }, device);
+    if (r && !r.deleted && r.kind === "md") return this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: appendJot(r.content ?? "", t, time, heading, this.lang()) }, device);
+    return this.saveMd({ path: p, baseRev: 0, content: appendJot(this.withTodayChats(this.renderDaily(p)), t, time, heading, this.lang()) }, device);
   }
 
   /// 今天的手帐：有就返回，没有就按日记模板新建（首页打开它）
@@ -364,7 +438,7 @@ export class NotesService {
       const d = nowParts(tz, new Date(m.createdAt));
       return same(d) ? [{ text: m.text, time: `${String(d.hour).padStart(2, "0")}:${String(d.minute).padStart(2, "0")}` }] : [];
     });
-    return items.length ? withChats(md, items) : md;
+    return items.length ? withChats(md, items, this.lang()) : md;
   }
 
   /// 按日记模板生成今天的手帐（模板不在时用空白）
@@ -422,7 +496,7 @@ export class NotesService {
   pageTypes(): PageType[] {
     const tf = normalizePath(this.noteSettings().templateFolder);
     const tpls = tf ? this.live().filter((r) => r.kind === "md" && pathKey(r.path).startsWith(pathKey(tf) + "/")).map((r) => ({ path: r.path, content: r.content ?? "" })) : [];
-    return pageTypes(tpls);
+    return pageTypes(tpls, this.lang(), (p) => this.exists(p));
   }
 
   /// 运行一个 ```pages 查询（self：查询块所在的页面）
@@ -438,11 +512,16 @@ export class NotesService {
     for (const m of content.matchAll(/^\s*(```|~~~)\s*(pages|tasks)\s*\n([\s\S]*?)^\s*\1/gm)) {
       if (out.length >= 6) break;
       const src = m[3].trim();
-      if (m[2] === "pages") out.push(`查询块 \`pages\`（${src.replace(/\n/g, "；")}）的结果：\n${pageResultText(this.queryPages(src, { path, content }))}`);
+      const en = this.lang() === "en";
+      if (m[2] === "pages") out.push(en
+        ? `Results of the \`pages\` query block (${src.replace(/\n/g, "; ")}):\n${pageResultText(this.queryPages(src, { path, content }), "en")}`
+        : `查询块 \`pages\`（${src.replace(/\n/g, "；")}）的结果：\n${pageResultText(this.queryPages(src, { path, content }))}`);
       else {
         const r = runTaskQuery(this.allTasks(), src, this.today());
-        const lines = r.tasks.slice(0, 40).map((t) => `- [${t.status}] ${t.text}${t.due ? ` 📅 ${t.due}` : ""} —「${t.path}」`);
-        out.push(`查询块 \`tasks\`（${src.replace(/\n/g, "；") || "全部"}）的结果（共 ${r.total} 条）：\n${lines.join("\n") || "（没有）"}`);
+        const lines = r.tasks.slice(0, 40).map((t) => `- [${t.status}] ${t.text}${t.due ? ` 📅 ${t.due}` : ""} —${en ? ` "${t.path}"` : `「${t.path}」`}`);
+        out.push(en
+          ? `Results of the \`tasks\` query block (${src.replace(/\n/g, "; ") || "all"}; ${r.total} in total):\n${lines.join("\n") || "(none)"}`
+          : `查询块 \`tasks\`（${src.replace(/\n/g, "；") || "全部"}）的结果（共 ${r.total} 条）：\n${lines.join("\n") || "（没有）"}`);
       }
     }
     return out.join("\n\n");
@@ -1028,6 +1107,7 @@ export class NotesService {
     const msgs = c.messages.filter((m) => (ids ? ids.has(m.id) : true) && (m.role === "user" || m.role === "assistant") && !m.isNote && m.text.trim());
     if (!msgs.length) throw new NoteError("没有可以导出的内容");
     const whole = !ids || msgs.length > 1;
+    const en = this.lang() === "en";
     const tz = this.d.timeZone();
     const date = fmtDate(msgs[0].createdAt, tz);
     // 生成的文件挂在同一轮的工具结果消息上（不在回答正文那条）：按轮次找出来，算到这一轮的回答上。
@@ -1047,22 +1127,22 @@ export class NotesService {
       if (name) embeds.set(f.remoteKey, name);
     }
     const body = whole
-      ? withFiles.map((m) => `## ${m.role === "user" ? "我" : "助理"}\n\n${messageMarkdown(m, embeds)}`).join("\n\n")
-      : messageMarkdown(withFiles[0], embeds);
+      ? withFiles.map((m) => `## ${m.role === "user" ? (en ? "Me" : "我") : en ? "Assistant" : "助理"}\n\n${messageMarkdown(m, embeds, this.lang())}`).join("\n\n")
+      : messageMarkdown(withFiles[0], embeds, this.lang());
 
     if (input.appendTo) {
       const r = this.find({ path: input.appendTo });
       if (!r || r.deleted || r.kind !== "md") throw new NoteError("要追加的笔记不存在", 404);
       const sep = r.content && !r.content.endsWith("\n") ? "\n\n" : r.content ? "\n" : "";
-      const section = `${sep}---\n\n> 来自对话「${c.conv.title}」· ${date}\n\n${body}\n`;
+      const section = `${sep}---\n\n> ${en ? `From the conversation “${c.conv.title}” ` : `来自对话「${c.conv.title}」`}· ${date}\n\n${body}\n`;
       return this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: (r.content ?? "") + section }, device);
     }
 
-    const title = (input.title?.trim() || (whole ? c.conv.title : firstLine(msgs[0].text)) || "AI 对话").slice(0, 80);
-    const path = input.path ? this.requirePath(input.path) : this.freePath(normalizePath(input.folder ?? "") ?? "AI 对话", title);
+    const title = (input.title?.trim() || (whole ? c.conv.title : firstLine(msgs[0].text)) || (en ? "AI chat" : "AI 对话")).slice(0, 80);
+    const path = input.path ? this.requirePath(input.path) : this.freePath(normalizePath(input.folder ?? "") ?? this.folder("aiChats"), title);
     if (!isMarkdown(path)) throw new NoteError("笔记文件要以 .md 结尾");
     if (this.occupied(path)) throw new NoteError("这个路径已被占用", 409);
-    const fm = `---\ntitle: ${yamlStr(title)}\ncreated: ${date}\nsource: ${yamlStr(`对话「${c.conv.title}」`)}\nconversation: ${c.conv.id}\ntags: [AI对话]\n---\n\n`;
+    const fm = `---\ntitle: ${yamlStr(title)}\ncreated: ${date}\nsource: ${yamlStr(en ? `Conversation “${c.conv.title}”` : `对话「${c.conv.title}」`)}\nconversation: ${c.conv.id}\ntags: [${en ? "ai-chat" : "AI对话"}]\n---\n\n`;
     return this.saveMd({ path, baseRev: 0, content: `${fm}# ${title}\n\n${body}\n` }, device);
   }
 
@@ -1087,7 +1167,7 @@ export class NotesService {
     const taken = new Set(this.live().map((r) => baseName(r.path).toLowerCase()));
     let name = `${m[1]}${m[2] ?? ""}`;
     for (let i = 2; taken.has(name.toLowerCase()); i++) name = `${m[1]} ${i}${m[2] ?? ""}`;
-    await this.saveBlob(`附件/${name}`, data, contentType, device);
+    await this.saveBlob(`${this.folder("attachments")}/${name}`, data, contentType, device);
     return name;
   }
 
@@ -1097,16 +1177,18 @@ export class NotesService {
     const body = String(input.markdown ?? "").trim();
     if (!body) throw new NoteError("没有内容");
     const date = fmtDate(Date.now(), this.d.timeZone());
-    const source = c ? `对话「${c.conv.title}」` : "对话";
+    const en = this.lang() === "en";
+    const source = en ? (c ? `Conversation “${c.conv.title}”` : "Conversation") : c ? `对话「${c.conv.title}」` : "对话";
+    const from = en ? (c ? `From the conversation “${c.conv.title}”` : "From a conversation") : `来自${source}`;
     if (input.appendTo) {
       const r = this.find({ path: input.appendTo });
       if (!r || r.deleted || r.kind !== "md") throw new NoteError("要追加的笔记不存在", 404);
       const sep = r.content && !r.content.endsWith("\n") ? "\n\n" : r.content ? "\n" : "";
-      return this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: `${r.content ?? ""}${sep}---\n\n> 来自${source} · ${date}\n\n${body}\n` }, device);
+      return this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: `${r.content ?? ""}${sep}---\n\n> ${from} · ${date}\n\n${body}\n` }, device);
     }
-    const title = (input.title?.trim() || "对话里的内容").slice(0, 80);
-    const path = this.freePath(normalizePath(input.folder ?? "") ?? "AI 对话", title);
-    const fm = `---\ntitle: ${yamlStr(title)}\ncreated: ${date}\nsource: ${yamlStr(source)}\n${c ? `conversation: ${c.conv.id}\n` : ""}tags: [AI对话]\n---\n\n`;
+    const title = (input.title?.trim() || (en ? "From a conversation" : "对话里的内容")).slice(0, 80);
+    const path = this.freePath(normalizePath(input.folder ?? "") ?? this.folder("aiChats"), title);
+    const fm = `---\ntitle: ${yamlStr(title)}\ncreated: ${date}\nsource: ${yamlStr(source)}\n${c ? `conversation: ${c.conv.id}\n` : ""}tags: [${en ? "ai-chat" : "AI对话"}]\n---\n\n`;
     return this.saveMd({ path, baseRev: 0, content: `${fm}# ${title}\n\n${body}\n` }, device);
   }
 
@@ -1474,7 +1556,7 @@ export class NotesService {
           if (this.occupied(p)) throw new ToolError(`「${p}」已经存在。换一个名字，或用 note_append 追加`);
           const parent = (argString(a, "parent") ?? "").trim().replace(/^\[\[|\]\]$/g, "").replace(/\.md$/i, "");
           const content = await this.embedChatFiles(argString(a, "content") ?? "", ctx);
-          return done(await this.saveMd({ path: p, baseRev: 0, content: parent ? withParent(content, parent) : content }, "助理"), "已新建");
+          return done(await this.saveMd({ path: p, baseRev: 0, content: parent ? withParent(content, parent, this.lang()) : content }, "助理"), "已新建");
         },
       },
       {
@@ -1681,15 +1763,16 @@ export function turnFiles(messages: ChatMessage[]): Map<string, { files: OutputF
 }
 
 /// 一条消息导出成 Markdown。embeds：生成的文件（R2 key）→ 已复制进笔记附件的文件名，写成 ![[文件名]] 嵌入
-export function messageMarkdown(m: ChatMessage, embeds?: Map<string, string>): string {
+export function messageMarkdown(m: ChatMessage, embeds?: Map<string, string>, lang: NoteLang = "zh"): string {
+  const en = lang === "en";
   let s = m.text.trim();
   const att = (m.attachments ?? []).map((a) => a.filename).filter(Boolean);
   const files = (m.files ?? []).filter((f) => f.filename);
   const copied = files.flatMap((f) => { const n = f.remoteKey ? embeds?.get(f.remoteKey) : undefined; return n ? [n] : []; });
   const rest = files.filter((f) => !(f.remoteKey && embeds?.has(f.remoteKey))).map((f) => f.filename);
-  if (att.length) s += `\n\n> 附件：${att.join("、")}`;
+  if (att.length) s += en ? `\n\n> Attachments: ${att.join(", ")}` : `\n\n> 附件：${att.join("、")}`;
   for (const n of copied) s += `\n\n![[${n}]]`;
-  if (rest.length) s += `\n\n> 生成的文件：${rest.join("、")}`;
+  if (rest.length) s += en ? `\n\n> Generated files: ${rest.join(", ")}` : `\n\n> 生成的文件：${rest.join("、")}`;
   return s;
 }
 
