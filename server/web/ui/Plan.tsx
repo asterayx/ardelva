@@ -1,0 +1,104 @@
+// 「计划」：今天（默认）/ 日历 / 待办。
+// 今天：左边是今天和之后 7 天的日程（会议点「记笔记」开始会议记录，「临时会议」不在日历里），右边是已过期、今天、明天的待办和今天完成的；
+// 日历：周 / 日视图（Calendar.tsx）；待办：全部笔记的待办按 已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期 汇总。
+// 待办和日程以前在笔记页侧栏，现在都在这里；笔记里的 ```tasks / ```calendar 查询块照旧。
+import { useMemo, type ReactNode } from "react";
+import { Link, useLocation } from "wouter";
+import { CalendarDays, ChevronRight, ListTodo, Sun } from "lucide-react";
+import { GROUP_LABEL, compareTasks, taskGroup, type TaskGroup } from "../../src/notes/todo";
+import { useTodoSync, type TaskItem } from "../lib/todo";
+import { AgendaPanel } from "./notes/Meeting";
+import { TaskRow, TodoPanel } from "./notes/Todos";
+import { setPendingLine } from "./notes/Templates";
+import { CalendarPage } from "./Calendar";
+import { TopBar } from "./common";
+
+export type PlanView = "today" | "calendar" | "todo";
+const VIEWS: { key: PlanView; href: string; label: string; icon: typeof Sun }[] = [
+  { key: "today", href: "/plan", label: "今天", icon: Sun },
+  { key: "calendar", href: "/plan/calendar", label: "日历", icon: CalendarDays },
+  { key: "todo", href: "/plan/todo", label: "待办", icon: ListTodo },
+];
+
+/// 打开待办所在的笔记，光标放到那一行
+export function openTask(navigate: (to: string) => void, t: TaskItem) {
+  setPendingLine(t.noteId, t.line);
+  navigate(`/notes/${t.noteId}`);
+}
+
+export function PlanPage({ view, menu }: { view: PlanView; menu: ReactNode }) {
+  const tabs = (
+    <nav className="plan-tabs" aria-label="计划">
+      {VIEWS.map(({ key, href, label, icon: Icon }) => (
+        <Link key={key} href={href} className={view === key ? "active" : ""}><Icon size={14} />{label}</Link>
+      ))}
+    </nav>
+  );
+  const top = <TopBar menu={menu} title={tabs} />;
+  if (view === "calendar") return <CalendarPage menu={menu} top={top} />;
+  return (
+    <>
+      {top}
+      <div className="page plan-page">
+        {view === "today" ? <PlanToday /> : <PlanTodo />}
+      </div>
+    </>
+  );
+}
+
+function PlanToday() {
+  const [, navigate] = useLocation();
+  return (
+    <div className="plan-today">
+      <section className="plan-col">
+        <h2 className="plan-h">日程</h2>
+        <AgendaPanel />
+      </section>
+      <section className="plan-col">
+        <h2 className="plan-h">待办<Link href="/plan/todo" className="plan-more">全部待办<ChevronRight size={13} /></Link></h2>
+        <SoonTodos onOpen={(t) => openTask(navigate, t)} />
+      </section>
+    </div>
+  );
+}
+
+/// 已过期、今天、明天的待办和今天完成的
+function SoonTodos({ onOpen }: { onOpen: (t: TaskItem) => void }) {
+  const { tasks, today, loaded } = useTodoSync();
+  const { groups, doneToday, later } = useMemo(() => {
+    const g = new Map<TaskGroup, TaskItem[]>();
+    let later = 0;
+    for (const t of tasks) {
+      const k = taskGroup(t, today);
+      if (!k) continue;
+      if (k !== "overdue" && k !== "today" && k !== "tomorrow") { later++; continue; }
+      g.set(k, [...(g.get(k) ?? []), t]);
+    }
+    for (const list of g.values()) list.sort(compareTasks);
+    return { groups: g, later, doneToday: tasks.filter((t) => t.done && t.doneDate === today) };
+  }, [tasks, today]);
+  if (!loaded) return <div className="empty">正在载入待办…</div>;
+  const section = (k: string, label: string, list: TaskItem[]) => (
+    <div key={k} className={`todo-group ${k}`}>
+      <div className="todo-group-head"><span>{label}</span><small>{list.length}</small></div>
+      {list.map((t) => <TaskRow key={`${t.noteId}:${t.line}`} t={t} today={today} onOpen={onOpen} />)}
+    </div>
+  );
+  return (
+    <div className="todo-panel">
+      {groups.size === 0 && <div className="empty">今天和明天没有要办的事。{later > 0 ? `之后还有 ${later} 条，见「全部待办」。` : <>在笔记里写 <code>- [ ] 事项 📅 2026-12-10</code>，或者输入 <code>@明天</code> 选日期，就会出现在这里。</>}</div>}
+      {(["overdue", "today", "tomorrow"] as const).filter((k) => groups.has(k)).map((k) => section(k, GROUP_LABEL[k], groups.get(k)!))}
+      {doneToday.length > 0 && section("done", "今天完成", doneToday)}
+      {groups.size > 0 && later > 0 && <p className="todo-hidden">之后还有 {later} 条</p>}
+    </div>
+  );
+}
+
+function PlanTodo() {
+  const [, navigate] = useLocation();
+  return (
+    <div className="plan-single">
+      <TodoPanel onOpen={(t) => openTask(navigate, t)} />
+    </div>
+  );
+}

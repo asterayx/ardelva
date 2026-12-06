@@ -1241,3 +1241,20 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
 .recent-item .conv-title { font-weight: 450; font-size: 13.5px; }
 .recent-icon { flex: none; color: var(--ink-3); }
 .recent-icon.conv { color: var(--accent); opacity: 0.85; }
+
+/* 「计划」：今天 / 日历 / 待办 */
+.plan-tabs { display: inline-flex; gap: 2px; padding: 2px; border-radius: 9px; background: rgba(127, 120, 105, 0.1); }
+.plan-tabs a { display: inline-flex; align-items: center; gap: 5px; padding: 4px 12px; border-radius: 7px; font-size: 13.5px; font-weight: 500; color: var(--ink-2); }
+.plan-tabs a:hover { text-decoration: none; color: var(--ink); }
+.plan-tabs a.active { background: var(--card); color: var(--ink); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
+.plan-page { overflow-y: auto; }
+.plan-today { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 28px; max-width: 1100px; margin: 0 auto; padding: 14px 24px 40px; }
+.plan-single { max-width: 760px; margin: 0 auto; padding: 14px 18px 40px; }
+.plan-h { display: flex; align-items: center; font-family: var(--serif); font-size: 19px; font-weight: 600; margin: 0 0 8px; padding: 0 8px; }
+.plan-more { margin-left: auto; display: inline-flex; align-items: center; gap: 2px; font-family: var(--sans); font-size: 12.5px; font-weight: 400; color: var(--ink-3); }
+.plan-col .agenda-panel, .plan-col .todo-panel, .plan-single .todo-panel { padding: 0; }
+@media (max-width: 820px) {
+  .plan-today { grid-template-columns: 1fr; gap: 18px; padding: 8px 12px 32px; }
+  .plan-single { padding: 8px 10px 32px; }
+  .plan-tabs a { padding: 4px 10px; }
+}

@@ -41,14 +41,14 @@ export function CalendarQueryView({ query }: { query: string }) {
   }
   const single = ymd(addDays(fromYmd(q.from), 1)) === q.to;
   const title = single ? dayLabel(q.from) : `${dayLabel(q.from)} – ${dayLabel(ymd(addDays(fromYmd(q.to), -1)))}`;
-  const open = (d: string) => navigate(`/calendar?date=${d}`);
+  const open = (d: string) => navigate(`/plan/calendar?date=${d}`);
 
   return (
     <div className="todo-query cal-query">
       <div className="todo-query-head">
         <CalendarDays size={13} />日程<small>{title}</small>
         <span className="spacer" />
-        <a href={`/calendar?date=${q.from}`} onClick={(e) => { e.preventDefault(); open(q.from); }}>打开日历</a>
+        <a href={`/plan/calendar?date=${q.from}`} onClick={(e) => { e.preventDefault(); open(q.from); }}>打开日历</a>
       </div>
       {error ? <div className="todo-err">{error}</div>
         : !data ? <div className="muted">正在载入…</div>

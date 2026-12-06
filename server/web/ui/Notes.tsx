@@ -16,8 +16,7 @@ import { Modal, TopBar, errorText, formatSize, formatTime, useConfirm } from "./
 import { NoteEditor, type EditorHandle, type SaveState } from "./notes/NoteEditor";
 import { ChangePreview, type ChangeRequest } from "./notes/ChangePreview";
 import { anchorLabel, captureAnchor, placeText, resolveAnchor, unwrapAnswer, type NoteAnchor } from "../lib/noteAnchor";
-import { TodoPanel } from "./notes/Todos";
-import { AgendaPanel, MeetingBar, RecordingPill } from "./notes/Meeting";
+import { MeetingBar, RecordingPill } from "./notes/Meeting";
 import { MeetingsAPI, meetingOfNote, useMeetings } from "../lib/meetings";
 import { useStore } from "../lib/store";
 import type { TaskItem } from "../lib/todo";
@@ -85,7 +84,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const [webFile, setWebFile] = useState<{ note: NoteMeta; html: string } | null>(null);
   const [dialog, setDialog] = useState<null | { kind: "folder" | "rename"; dir?: string; target?: NoteMeta | string; value: string }>(null);
   const [nset] = useNoteSettings();
-  const [sideTab, setSideTab] = useState<"files" | "tags" | "todo" | "agenda">(() => (localStorage.getItem("ardelva.notesTab") as "files" | "tags" | "todo" | "agenda") ?? "files");
+  // 待办和日程搬到了「计划」页，侧栏只剩 文件 / 标签
+  const [sideTab, setSideTab] = useState<"files" | "tags">(() => (localStorage.getItem("ardelva.notesTab") === "tags" ? "tags" : "files"));
   const meetings = useMeetings((s) => s.list);
   const meetingsVersion = useStore((s) => s.meetingsVersion);
   const notesSeq = useNotes((s) => s.seq);
@@ -410,8 +410,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       { id: "folder", label: "新建文件夹", icon: <FolderPlus size={15} />, run: () => setDialog({ kind: "folder", dir: "", value: "" }) },
       { id: "search", label: "全文搜索", icon: <Search size={15} />, run: () => setTimeout(() => searchBox.current?.focus(), 0) },
       { id: "daily", label: "打开今日手帐", icon: <CalendarDays size={15} />, run: () => void openDaily() },
-      { id: "todo", label: "查看待办", icon: <ListTodo size={15} />, run: () => setSideTab("todo") },
-      { id: "agenda", label: "查看日程（会议记笔记）", icon: <CalendarDays size={15} />, run: () => setSideTab("agenda") },
+      { id: "todo", label: "查看待办", icon: <ListTodo size={15} />, run: () => navigate("/plan/todo") },
+      { id: "agenda", label: "查看日程（会议记笔记）", icon: <CalendarDays size={15} />, run: () => navigate("/plan") },
       { id: "tags", label: "浏览标签", icon: <Tags size={15} />, run: () => { setSideTab("tags"); setTag(null); } },
       { id: "settings", label: "笔记设置（模板、日记）", icon: <Settings2 size={15} />, run: () => setShowSettings(true) },
       { id: "trash", label: "回收站（恢复删掉的笔记）", icon: <Trash2 size={15} />, run: () => setShowTrash(true) },
@@ -466,8 +466,6 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
         <div className="notes-tabs">
           <button className={sideTab === "files" ? "active" : ""} onClick={() => setSideTab("files")}><Folder size={14} />文件</button>
           <button className={sideTab === "tags" ? "active" : ""} onClick={() => { setSideTab("tags"); }}><Tags size={14} />标签</button>
-          <button className={sideTab === "todo" ? "active" : ""} onClick={() => { setSideTab("todo"); }}><ListTodo size={14} />待办</button>
-          <button className={sideTab === "agenda" ? "active" : ""} onClick={() => { setSideTab("agenda"); }}><CalendarDays size={14} />日程</button>
         </div>
       )}
       <div className="notes-tree" onDragOver={(e) => e.preventDefault()} onDrop={(e) => onDropTo(e, "", notes, move)}>
@@ -487,10 +485,6 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
               <span>{(n.tags ?? []).map((t) => `#${t}`).join(" ")}</span>
             </button>
           ))
-        ) : !query && sideTab === "agenda" ? (
-          <AgendaPanel activeId={id} />
-        ) : !query && sideTab === "todo" ? (
-          <TodoPanel onOpen={openTask} />
         ) : !query && sideTab === "tags" ? (
           <TagsPanel notes={notes} active={tag} onTag={setTag} onOpen={open} activeId={id} />
         ) : hits ? (

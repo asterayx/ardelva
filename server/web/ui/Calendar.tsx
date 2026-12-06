@@ -17,10 +17,11 @@ const HOUR = 48;
 const narrow = () => window.matchMedia("(max-width: 820px)").matches;
 const colorOf = (c?: CalCalendar | null) => c?.color || "#1078C3";
 
-export function CalendarPage({ menu }: { menu: ReactNode }) {
+/// top：放在「计划」里时由计划页给出顶栏（带 今天 / 日历 / 待办 切换）
+export function CalendarPage({ menu, top }: { menu: ReactNode; top?: ReactNode }) {
   const version = useStore((s) => s.calendarVersion);
   const [view, setView] = useState<"week" | "day">(() => (narrow() ? "day" : "week"));
-  // 从笔记里的日程块点进来：/calendar?date=2026-12-10
+  // 从笔记里的日程块点进来：/plan/calendar?date=2026-12-10
   const [anchor, setAnchor] = useState(() => {
     const d = new URLSearchParams(location.search).get("date");
     return d && /^\d{4}-\d{2}-\d{2}$/.test(d) ? fromYmd(d) : startOfDay(Date.now());
@@ -71,7 +72,7 @@ export function CalendarPage({ menu }: { menu: ReactNode }) {
 
   return (
     <>
-      <TopBar menu={menu} title="" />
+      {top ?? <TopBar menu={menu} title="" />}
       <div className="cal-page">
         <div className="cal-head">
           <h1 className="cal-title">{title}</h1>

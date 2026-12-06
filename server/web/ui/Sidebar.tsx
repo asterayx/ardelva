@@ -1,8 +1,8 @@
-// 侧栏：上面是主要去处（对话、笔记、日历；对话旁边显示正在运行的个数），中间是最近打开的笔记和对话（图标区分），下面是工具和设置。
+// 侧栏：上面是主要去处（对话、笔记、计划；对话旁边显示正在运行的个数），中间是最近打开的笔记和对话（图标区分），下面是工具和设置。
 // 右上角「＋ 新建」（⌥N，哪个页面都能用）打开新建页面框，类型里包括今日手帐。
 import { useCallback, useEffect, useMemo } from "react";
 import { Link, useLocation } from "wouter";
-import { Plus, Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarDays, FileText, MessagesSquare, MessageSquare } from "lucide-react";
+import { Plus, Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarCheck, FileText, MessagesSquare, MessageSquare } from "lucide-react";
 import { useStore } from "../lib/store";
 import { useRecent } from "../lib/recent";
 import { useNotes } from "../lib/notes";
@@ -57,7 +57,7 @@ export function Sidebar({ open }: { open: boolean }) {
   const main = [
     { href: "/", label: "对话", icon: MessagesSquare, active: location === "/" || location === "/chat" || location === "/chats" || location.startsWith("/c/"), badge: running },
     { href: "/notes", label: "笔记", icon: NotebookPen, active: location.startsWith("/notes") },
-    { href: "/calendar", label: "日历", icon: CalendarDays, active: location.startsWith("/calendar") },
+    { href: "/plan", label: "计划", icon: CalendarCheck, active: location.startsWith("/plan") || location.startsWith("/calendar") },
   ];
   const tools = [
     { href: "/translate", label: "翻译", icon: Languages, active: location.startsWith("/translate") },

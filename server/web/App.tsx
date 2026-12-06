@@ -1,12 +1,12 @@
 import { Component, Suspense, lazy, useEffect, useState, type FormEvent, type ReactNode } from "react";
-import { Route, Switch, useLocation } from "wouter";
+import { Redirect, Route, Switch, useLocation } from "wouter";
 import { Menu } from "lucide-react";
 import { API, auth, unauthorized } from "./lib/api";
 import { sync } from "./lib/sync";
 import { Sidebar } from "./ui/Sidebar";
 import { MemoryPage } from "./ui/Memory";
 import { TasksPage } from "./ui/Tasks";
-import { CalendarPage } from "./ui/Calendar";
+import { PlanPage } from "./ui/Plan";
 import { StatsPage } from "./ui/Stats";
 import { SettingsPage } from "./ui/Settings";
 import { TranslatePage } from "./ui/Translate";
@@ -161,7 +161,10 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
           <Route path="/chat"><ConversationsPage mode="new" menu={menu} /></Route>
           <Route path="/translate"><TranslatePage menu={menu} /></Route>
           <Route path="/memory"><MemoryPage menu={menu} /></Route>
-          <Route path="/calendar"><CalendarPage menu={menu} /></Route>
+          <Route path="/plan"><PlanPage view="today" menu={menu} /></Route>
+          <Route path="/plan/calendar"><PlanPage view="calendar" menu={menu} /></Route>
+          <Route path="/plan/todo"><PlanPage view="todo" menu={menu} /></Route>
+          <Route path="/calendar"><Redirect to={`/plan/calendar${window.location.search}`} replace /></Route>
           <Route path="/tasks"><TasksPage menu={menu} /></Route>
           <Route path="/stats"><StatsPage menu={menu} /></Route>
           <Route path="/settings"><SettingsPage menu={menu} onLogout={onLogout} /></Route>
