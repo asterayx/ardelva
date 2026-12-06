@@ -630,6 +630,7 @@ function TreeView(p: {
 function TreeRow(p: Parameters<typeof TreeView>[0] & { openDirs: Set<string>; toggle: (p: string) => void }) {
   const { node, depth } = p;
   const [over, setOver] = useState(false);
+  const [menu, setMenu] = useState(false);
   const isOpen = !!p.filter || p.openDirs.has(node.path.toLowerCase());
   const pad = { paddingLeft: 8 + depth * 14 };
   if (node.dir) {
@@ -660,21 +661,24 @@ function TreeRow(p: Parameters<typeof TreeView>[0] & { openDirs: Set<string>; to
   return (
     <div className={`tree-row ${n.id === p.activeId ? "active" : ""}`} style={pad} draggable
       onDragStart={(e) => e.dataTransfer.setData("application/x-note", n.id)}
+      onContextMenu={(e) => { e.preventDefault(); setMenu(true); }}
       onClick={() => p.onOpen(n)}>
       <span className="chev-space" />
       <Icon size={15} />
       <span className="name">{n.kind === "md" ? baseName(n.path) : node.name}</span>
-      <RowMenu items={[
+      <RowMenu open={menu} setOpen={setMenu} items={[
         { label: "重命名", icon: Pencil, run: () => p.onRename(n) },
         { label: "移动到…", icon: FolderInput, run: () => p.onMoveTo(n) },
-        { label: "删除", icon: Trash2, run: () => p.onDelete(n), danger: true },
+        { label: n.kind === "md" ? "删除" : "删除附件", icon: Trash2, run: () => p.onDelete(n), danger: true },
       ]} />
     </div>
   );
 }
 
-function RowMenu({ items }: { items: { label: string; icon: typeof Pencil; run: () => void; danger?: boolean }[] }) {
-  const [open, setOpen] = useState(false);
+function RowMenu({ items, ...ctl }: { items: { label: string; icon: typeof Pencil; run: () => void; danger?: boolean }[]; open?: boolean; setOpen?: (v: boolean) => void }) {
+  const [own, setOwn] = useState(false);
+  // 文件树的一行右键时由外面打开
+  const open = ctl.open ?? own, setOpen = ctl.setOpen ?? setOwn;
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
