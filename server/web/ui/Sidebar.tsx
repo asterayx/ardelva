@@ -1,9 +1,8 @@
-// 侧栏：上面是主要去处（首页 = 对话式的今日手帐、笔记、日历），中间是最近打开的页面，下面是工具和设置。
-// 问答的结论落在页面里，对话本身只是历史索引：全部对话在工具区的「对话记录」，首页和笔记旁边的对话跟着各自的页面。
+// 侧栏：上面是主要去处（对话、笔记、日历；对话旁边显示正在运行的个数），中间是最近打开的页面，下面是工具和设置。
 // 右上角「＋ 新建」（⌥N，哪个页面都能用）打开新建页面框，类型里包括今日手帐。
 import { useCallback, useEffect, useMemo } from "react";
 import { Link, useLocation } from "wouter";
-import { Plus, Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarDays, FileText, NotebookTabs, MessagesSquare } from "lucide-react";
+import { Plus, Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarDays, FileText, MessagesSquare } from "lucide-react";
 import { useStore } from "../lib/store";
 import { useRecent } from "../lib/recent";
 import { useNotes } from "../lib/notes";
@@ -37,13 +36,13 @@ export function Sidebar({ open }: { open: boolean }) {
     return () => window.removeEventListener("keydown", onKey);
   }, [newPage]);
 
+  const running = useStore((s) => Object.values(s.runs).filter(Boolean).length);
   const main = [
-    { href: "/", label: "今天", icon: NotebookTabs, active: location === "/" || location === "/chat" },
+    { href: "/", label: "对话", icon: MessagesSquare, active: location === "/" || location === "/chat" || location === "/chats" || location.startsWith("/c/"), badge: running },
     { href: "/notes", label: "笔记", icon: NotebookPen, active: location.startsWith("/notes") },
     { href: "/calendar", label: "日历", icon: CalendarDays, active: location.startsWith("/calendar") },
   ];
   const tools = [
-    { href: "/chats", label: "对话记录", icon: MessagesSquare, active: location === "/chats" || location.startsWith("/c/") },
     { href: "/translate", label: "翻译", icon: Languages, active: location.startsWith("/translate") },
     { href: "/memory", label: "记忆", icon: Brain, active: location.startsWith("/memory") },
     { href: "/tasks", label: "定时任务", icon: AlarmClock, active: location.startsWith("/tasks") },
@@ -59,8 +58,9 @@ export function Sidebar({ open }: { open: boolean }) {
         <button className="btn ghost sm" onClick={newPage} title="新建页面（⌥N）"><Plus size={15} />新建</button>
       </div>
       <nav className="sidebar-main">
-        {main.map(({ href, label, icon: Icon, active }) => (
-          <Link key={href} href={href} className={`nav-item ${active ? "active" : ""}`}><Icon size={16} strokeWidth={1.75} />{label}</Link>
+        {main.map(({ href, label, icon: Icon, active, badge }) => (
+          <Link key={href} href={href} className={`nav-item ${active ? "active" : ""}`}><Icon size={16} strokeWidth={1.75} />{label}
+            {!!badge && <span className="nav-badge" title={`${badge} 个对话在运行`}><i className="live-dot" />{badge}</span>}</Link>
         ))}
       </nav>
       <div className="conv-list">

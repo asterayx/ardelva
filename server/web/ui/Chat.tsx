@@ -23,44 +23,6 @@ import symbol from "../symbol.svg";
 
 const EMPTY: ChatMessage[] = [];
 
-export function ChatPage({ id, menu }: { id?: string; menu: ReactNode }) {
-  const [, navigate] = useLocation();
-  const messages = useStore((s) => (id ? s.messages[id] : undefined));
-  const run = useStore((s) => (id ? s.runs[id] ?? null : null));
-  const conv = useStore((s) => s.conversations.find((c) => c.id === id));
-  const [missing, setMissing] = useState(false);
-  const [lightbox, setLightbox] = useState<string | null>(null);
-
-  useEffect(() => {
-    sync.openConversation = id;
-    if (!id || useStore.getState().messages[id]) return;
-    useStore.getState().loadConversation(id).catch(() => setMissing(true));
-  }, [id]);
-
-  const send = useCallback(async (text: string, attachments: Attachment[], effort: ChatMessage["effort"]) => {
-    await sendChat({ id, text, attachments, effort, onCreated: (convId) => navigate(`/c/${convId}`, { replace: true }) });
-  }, [id, navigate]);
-
-  if (missing) {
-    return <>
-      <TopBar menu={menu} title="" />
-      <div className="welcome"><div><h2>对话不存在</h2><p>它可能已经在其他设备上删除了。</p></div></div>
-    </>;
-  }
-
-  return (
-    <>
-      <TopBar menu={menu} title={conv?.title ?? (id ? "" : "")} bordered={!!id}>
-        {conv?.subject && <a className="btn ghost sm subject-link" href={`/notes/${conv.subject.id}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${subjectNoteId(conv.subject!)}`); }} title={`在「${conv.subject.path}」的助理侧栏里开始的对话`}><FileText size={14} />{conv.subject.path.split("/").pop()!.replace(/\.md$/i, "")}</a>}
-        {id && conv && <ConversationMenu id={id} title={conv.title} />}
-      </TopBar>
-      <MessageList id={id} messages={messages ?? EMPTY} run={run} loading={!!id && !messages} onImage={setLightbox} />
-      <Composer key={id ?? "new"} running={!!run} onSend={send} onStop={() => id && API.cancel(id)} />
-      {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
-    </>
-  );
-}
-
 /// 选中文字的简短显示：去掉列表、待办、标题标记，过长截断
 export function selectionLabel(t: string, n: number): string {
   const s = t.replace(/^\s*(#{1,6}\s+|[-*+]\s+(\[.\]\s+)?|\d+[.)]\s+|>\s*)/gm, "").replace(/\s+/g, " ").trim();
@@ -131,7 +93,7 @@ export async function sendChat(o: {
   return convId;
 }
 
-function ConversationMenu({ id, title }: { id: string; title: string }) {
+export function ConversationMenu({ id, title }: { id: string; title: string }) {
   const [open, setOpen] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
@@ -150,7 +112,7 @@ function ConversationMenu({ id, title }: { id: string; title: string }) {
     if (!(await confirm.ask("删除这个对话？", { body: "对话里的附件和生成的文件也会一起删除，无法恢复。", confirm: "删除", danger: true }))) return;
     await API.remove(id);
     useStore.getState().removeConversation(id);
-    navigate("/chats", { replace: true });
+    navigate("/", { replace: true });
   };
 
   return (

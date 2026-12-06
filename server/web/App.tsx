@@ -4,15 +4,14 @@ import { Menu } from "lucide-react";
 import { API, auth, unauthorized } from "./lib/api";
 import { sync } from "./lib/sync";
 import { Sidebar } from "./ui/Sidebar";
-import { ChatPage } from "./ui/Chat";
 import { MemoryPage } from "./ui/Memory";
 import { TasksPage } from "./ui/Tasks";
 import { CalendarPage } from "./ui/Calendar";
 import { StatsPage } from "./ui/Stats";
 import { SettingsPage } from "./ui/Settings";
 import { TranslatePage } from "./ui/Translate";
-import { ChatsPage } from "./ui/Chats";
-import { HomePage } from "./ui/Home";
+import { ConversationsPage, RunNotices } from "./ui/Conversations";
+import { watchRuns } from "./lib/runWatch";
 import symbol from "./symbol.svg";
 
 // 笔记页带着编辑器（CodeMirror），用到时再加载。
@@ -146,6 +145,7 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
   const [open, setOpen] = useState(false);
   const [location] = useLocation();
   useEffect(() => setOpen(false), [location]);
+  useEffect(() => watchRuns(), []);
   const menu = (
     <button className="icon-btn mobile-only" onClick={() => setOpen(true)} aria-label="打开侧边栏"><Menu size={18} /></button>
   );
@@ -157,18 +157,19 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
       <main className="main">
         <Switch>
           <Route path="/notes/:id?">{(p) => <PageBoundary label="笔记"><NotesPage id={p.id?.toUpperCase()} menu={menu} /></PageBoundary>}</Route>
-          <Route path="/chats"><ChatsPage menu={menu} /></Route>
-          <Route path="/chat"><HomePage key="fresh" fresh menu={menu} /></Route>
+          <Route path="/chats"><ConversationsPage mode="list" menu={menu} /></Route>
+          <Route path="/chat"><ConversationsPage mode="new" menu={menu} /></Route>
           <Route path="/translate"><TranslatePage menu={menu} /></Route>
           <Route path="/memory"><MemoryPage menu={menu} /></Route>
           <Route path="/calendar"><CalendarPage menu={menu} /></Route>
           <Route path="/tasks"><TasksPage menu={menu} /></Route>
           <Route path="/stats"><StatsPage menu={menu} /></Route>
           <Route path="/settings"><SettingsPage menu={menu} onLogout={onLogout} /></Route>
-          <Route path="/c/:id">{(p) => <ChatPage key={p.id} id={p.id.toUpperCase()} menu={menu} />}</Route>
-          <Route><HomePage key="home" menu={menu} /></Route>
+          <Route path="/c/:id">{(p) => <ConversationsPage mode="open" id={p.id.toUpperCase()} menu={menu} />}</Route>
+          <Route><ConversationsPage mode="home" menu={menu} /></Route>
         </Switch>
       </main>
+      <RunNotices />
     </div>
   );
 }

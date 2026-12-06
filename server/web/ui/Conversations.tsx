@@ -1,0 +1,255 @@
+// 「对话」：左边是全部对话（按时间分组，可搜索、按来源筛选，正在运行的带脉冲点、跑完没看的带未读点），右边是打开的对话。
+// 打开网页（/）直接进上次打开的对话，没有就进最近的随心聊；/chat 是新对话；/chats 只看列表（手机）；/c/:id 打开某个对话。
+// 新对话和从这里开始的对话（subject.via = home）说的话都记进今天手帐的「随心聊」；在笔记助理面板里开始的对话照常发送。
+// 多个对话可以同时运行，切走不影响；别的对话跑完了会弹出「“标题”已完成」（见 lib/runWatch.ts）。
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Link, useLocation } from "wouter";
+import { ChevronLeft, FileText, NotebookTabs, Search, SquarePen, X } from "lucide-react";
+import { API, type Attachment, type ChatMessage, type ConversationSummary } from "../lib/api";
+import { useStore } from "../lib/store";
+import { sync } from "../lib/sync";
+import { useRunWatch } from "../lib/runWatch";
+import { NotesAPI, subjectNoteId, type NoteMeta } from "../lib/notes";
+import { Composer, ConversationMenu, MessageList, sendChat } from "./Chat";
+import { Lightbox, TopBar, errorText } from "./common";
+import { worthJotting } from "../../src/notes/journal";
+import symbol from "../symbol.svg";
+
+const EMPTY: ChatMessage[] = [];
+const LAST = "ardelva.lastConversation";
+type Filter = "all" | "home" | "note";
+const FILTERS: { key: Filter; label: string }[] = [{ key: "all", label: "全部" }, { key: "home", label: "随心聊" }, { key: "note", label: "笔记里" }];
+
+const noteTitle = (p: string) => p.split("/").pop()!.replace(/\.md$/i, "");
+/// 在笔记的助理面板里开始的对话（其余都算随心聊）
+const inNote = (c: Pick<ConversationSummary, "subject">) => !!c.subject && c.subject.via !== "home";
+
+export function groupOf(ts: number): string {
+  const d = new Date(ts);
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const day = 86_400_000;
+  if (ts >= today.getTime()) return "今天";
+  if (ts >= today.getTime() - day) return "昨天";
+  if (ts >= today.getTime() - 6 * day) return "最近 7 天";
+  if (d.getFullYear() === today.getFullYear()) return `${d.getMonth() + 1} 月`;
+  return `${d.getFullYear()} 年`;
+}
+
+export function groupConversations(list: ConversationSummary[]) {
+  const out: { label: string; items: ConversationSummary[] }[] = [];
+  for (const c of list) {
+    const g = groupOf(c.updatedAt);
+    if (out[out.length - 1]?.label !== g) out.push({ label: g, items: [] });
+    out[out.length - 1].items.push(c);
+  }
+  return out;
+}
+
+const timeOf = (ts: number) => {
+  const d = new Date(ts);
+  return d.toDateString() === new Date().toDateString()
+    ? d.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit" })
+    : d.toLocaleDateString("zh-CN", { month: "numeric", day: "numeric" });
+};
+
+/// 今天的手帐：打开时、回到页面时、每 5 分钟看一次
+function useToday() {
+  const [note, setNote] = useState<NoteMeta | null>(null);
+  const [err, setErr] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    const load = () => NotesAPI.today().then((n) => { if (live) { setErr(null); setNote(n); } }).catch((e) => live && setErr(errorText(e)));
+    void load();
+    const vis = () => { if (document.visibilityState === "visible") void load(); };
+    document.addEventListener("visibilitychange", vis);
+    const t = window.setInterval(load, 5 * 60_000);
+    return () => { live = false; document.removeEventListener("visibilitychange", vis); clearInterval(t); };
+  }, []);
+  return { note, setNote, err };
+}
+
+/// mode：home = 打开网页时（跳到最近的对话）；new = 新对话；list = 只看列表（手机）；open = 打开 id
+export function ConversationsPage({ id, mode, menu }: { id?: string; mode: "home" | "new" | "list" | "open"; menu: ReactNode }) {
+  const [, navigate] = useLocation();
+  const conversations = useStore((s) => s.conversations);
+  const loaded = useStore((s) => s.listLoaded);
+
+  // 打开网页：进上次打开的对话，没有就进最近的随心聊，再没有就是新对话
+  useEffect(() => {
+    if (mode !== "home" || !loaded) return;
+    const last = localStorage.getItem(LAST);
+    const pick = conversations.find((c) => c.id === last) ?? conversations.find((c) => !inNote(c));
+    navigate(pick ? `/c/${pick.id}` : "/chat", { replace: true });
+  }, [mode, loaded, conversations, navigate]);
+  useEffect(() => { if (id) localStorage.setItem(LAST, id); }, [id]);
+
+  const showing = mode === "open" || mode === "new";
+  return (
+    <div className={`convs ${showing ? "has-conv" : ""}`}>
+      <ConversationList id={id} menu={menu} />
+      <div className="convs-main">
+        {mode === "home" ? null : <ConversationPane key={id ?? "new"} id={id} menu={menu} />}
+      </div>
+    </div>
+  );
+}
+
+function ConversationList({ id, menu }: { id?: string; menu: ReactNode }) {
+  const [, navigate] = useLocation();
+  const conversations = useStore((s) => s.conversations);
+  const loaded = useStore((s) => s.listLoaded);
+  const runs = useStore((s) => s.runs);
+  const unread = useRunWatch((s) => s.unread);
+  const [q, setQ] = useState("");
+  const [filter, setFilter] = useState<Filter>(() => (localStorage.getItem("ardelva.convFilter") as Filter) || "all");
+  useEffect(() => localStorage.setItem("ardelva.convFilter", filter), [filter]);
+
+  const groups = useMemo(() => {
+    const k = q.trim().toLowerCase();
+    const list = conversations.filter((c) =>
+      (filter === "all" || (filter === "note") === inNote(c)) &&
+      (!k || `${c.title} ${c.preview ?? ""} ${c.subject?.path ?? ""}`.toLowerCase().includes(k)));
+    return groupConversations(list);
+  }, [conversations, q, filter]);
+  const running = conversations.filter((c) => runs[c.id]).length;
+
+  return (
+    <aside className="convs-side">
+      <div className="convs-head">
+        {menu}
+        <h2>对话{running > 0 && <small className="convs-running"><i className="live-dot" />{running} 个在运行</small>}</h2>
+        <button className="icon-btn" onClick={() => navigate("/chat")} title="新对话" aria-label="新对话"><SquarePen size={17} /></button>
+      </div>
+      <label className="notes-search"><Search size={14} /><input value={q} onChange={(e) => setQ(e.target.value)} placeholder="搜标题、内容或笔记名" />
+        {q && <button className="icon-btn xs" onClick={() => setQ("")} aria-label="清除"><X size={13} /></button>}</label>
+      <div className="notes-tabs convs-filter">
+        {FILTERS.map((f) => <button key={f.key} className={filter === f.key ? "active" : ""} onClick={() => setFilter(f.key)}>{f.label}</button>)}
+      </div>
+      <div className="convs-list">
+        {loaded && conversations.length === 0 && <div className="notes-empty">还没有对话。在右边说点什么就开始了。</div>}
+        {loaded && conversations.length > 0 && groups.length === 0 && <div className="notes-empty">没有找到</div>}
+        {groups.map((g) => (
+          <section key={g.label}>
+            <div className="conv-group">{g.label}</div>
+            {g.items.map((c) => (
+              <Link key={c.id} href={`/c/${c.id}`} className={`conv-item ${c.id === id ? "active" : ""}`}>
+                <div className="conv-title">
+                  {runs[c.id] ? <i className="live-dot" title="正在运行" /> : unread[c.id] ? <i className="unread-dot" title="有新回复" /> : null}
+                  <span>{c.title || "新对话"}</span><small>{timeOf(c.updatedAt)}</small>
+                </div>
+                <div className="conv-preview">
+                  {inNote(c) && <span className="conv-note" title={`在「${c.subject!.path}」的助理面板里开始的对话`}><FileText size={11} />{noteTitle(c.subject!.path)}</span>}
+                  {c.preview}
+                </div>
+              </Link>
+            ))}
+          </section>
+        ))}
+      </div>
+    </aside>
+  );
+}
+
+function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
+  const [, navigate] = useLocation();
+  const messages = useStore((s) => (id ? s.messages[id] : undefined));
+  const run = useStore((s) => (id ? s.runs[id] ?? null : null));
+  const conv = useStore((s) => s.conversations.find((c) => c.id === id));
+  const [missing, setMissing] = useState(false);
+  const [lightbox, setLightbox] = useState<string | null>(null);
+  const { note, setNote, err } = useToday();
+  const noteRef = useRef<NoteMeta | null>(null);
+  noteRef.current = note;
+  const convRef = useRef(conv);
+  convRef.current = conv;
+
+  useEffect(() => {
+    sync.openConversation = id;
+    if (id) useRunWatch.getState().markRead(id);
+    if (!id || useStore.getState().messages[id]) return;
+    useStore.getState().loadConversation(id).catch(() => setMissing(true));
+  }, [id]);
+  // 正在看的对话跑完了不算未读
+  useEffect(() => { if (id && !run) useRunWatch.getState().markRead(id); }, [id, run]);
+
+  const send = useCallback(async (text: string, attachments: Attachment[], effort: ChatMessage["effort"]) => {
+    const onCreated = (c: string) => navigate(`/c/${c}`, { replace: true });
+    const c = convRef.current;
+    // 在笔记助理面板里开始的对话：照常发送
+    if (id && c && inNote(c)) {
+      await sendChat({ id, text, attachments, effort, onCreated });
+      return;
+    }
+    // 随心聊：消息先显示；记进手帐、拿今天的手帐在后台做，做完再发给助理
+    const refOf = (n: NoteMeta) => ({ id: n.id, path: n.path });
+    const contextOf = (n: NoteMeta | null) => n ? { note: refOf(n), output: "answer" as const, source: "home" as const } : null;
+    const cur = noteRef.current;
+    await sendChat({
+      id, text, attachments, effort, onCreated,
+      context: contextOf(cur),
+      subject: cur ? { kind: "note", ...refOf(cur), via: "home" } : null,
+      prepare: async () => {
+        let n = noteRef.current;
+        if (worthJotting(text)) {
+          try {
+            n = (await NotesAPI.jot(text)).note;
+            setNote(n);
+          } catch { /* 没记上也照样问 */ }
+        }
+        if (!n) n = await NotesAPI.today().catch(() => null);
+        return n ? { context: contextOf(n), subject: { kind: "note", ...refOf(n), via: "home" } } : undefined;
+      },
+    });
+  }, [id, navigate, setNote]);
+
+  const back = <>{menu}<button className="icon-btn mobile-only" onClick={() => navigate("/chats")} aria-label="全部对话"><ChevronLeft size={19} /></button></>;
+  if (missing) {
+    return <>
+      <TopBar menu={back} title="" />
+      <div className="welcome"><div><h2>对话不存在</h2><p>它可能已经在其他设备上删除了。</p></div></div>
+    </>;
+  }
+
+  const empty = (
+    <div className="welcome home-welcome"><div>
+      <img src={symbol} alt="" />
+      <h2>有什么可以帮你？</h2>
+      {err ? <p className="error-text">打不开今日手帐：{err}</p>
+        : <p>说的每句话都会带上时间记进今天手帐的「随心聊」{note ? <span className="nowrap">（<a href={`/notes/${note.id}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${note.id}`); }}>{noteTitle(note.path)}</a>），</span> : "，"}<br />问题和要办的事交给助理。</p>}
+    </div></div>
+  );
+
+  return (
+    <>
+      <TopBar menu={back} title={id ? conv?.title ?? "" : ""} bordered={!!id}>
+        {conv?.subject && inNote(conv) && <a className="btn ghost sm subject-link" href={`/notes/${conv.subject.id}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${subjectNoteId(conv.subject!)}`); }} title={`在「${conv.subject.path}」的助理面板里开始的对话`}><FileText size={14} />{noteTitle(conv.subject.path)}</a>}
+        {(!conv || !inNote(conv)) && note && <button className="btn ghost sm" onClick={() => navigate(`/notes/${note.id}`)} title="打开今天的手帐"><NotebookTabs size={14} /><span className="hide-mobile">手帐</span></button>}
+        {id && <button className="btn ghost sm" onClick={() => navigate("/chat")} title="新对话"><SquarePen size={14} /><span className="hide-mobile">新对话</span></button>}
+        {id && conv && <ConversationMenu id={id} title={conv.title} />}
+      </TopBar>
+      <MessageList id={id} messages={messages ?? EMPTY} run={run} loading={!!id && !messages} onImage={setLightbox} empty={id ? undefined : empty} />
+      <Composer key={id ?? "new"} running={!!run} onSend={send} onStop={() => id && API.cancel(id)} placeholder="问点什么，或者记一笔…" />
+      {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
+    </>
+  );
+}
+
+/// 别的对话跑完时的提示（放在 Shell 里，哪个页面都能看到），点一下打开那个对话
+export function RunNotices() {
+  const notices = useRunWatch((s) => s.notices);
+  const [, navigate] = useLocation();
+  if (!notices.length) return null;
+  return (
+    <div className="run-notices">
+      {notices.map((n) => (
+        <div key={n.convId} className={`run-notice ${n.error ? "error" : ""}`}>
+          <button className="run-notice-body" onClick={() => { useRunWatch.getState().dismiss(n.convId); navigate(`/c/${n.convId}`); }}>
+            <b>“{n.title}”{n.error ? "出错了" : "已完成"}</b><span>点击查看</span>
+          </button>
+          <button className="icon-btn xs" onClick={() => useRunWatch.getState().dismiss(n.convId)} aria-label="关闭"><X size={13} /></button>
+        </div>
+      ))}
+    </div>
+  );
+}
