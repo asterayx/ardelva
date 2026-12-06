@@ -1,8 +1,44 @@
-# Ardelva：iOS 个人助理 Agent
+# Ardelva：个人助理 Agent
 
-一个 SwiftUI 写的 iOS 应用，主要用作 **Inkling 2 Small** 的客户端（默认服务地址 `https://tg.asteraix.com/v1`，另预置 Fireworks、AI/ML API 两家托管服务），同时支持 **OpenAI 格式**（`/chat/completions`）和 **Anthropic 格式**（`/messages`）两种接口。任何兼容这两种格式的服务都能接入，例如 OpenAI、Claude、DeepSeek、OpenRouter、通义千问、Kimi、智谱、Groq、Ollama 或自建代理。它会自动调用工具来完成日常任务。
+Ardelva 是一个会动手做事的个人助理，把**对话、笔记、计划**放在一起：你和助理聊天、让它查资料、写文档、算数据、排日程；它的结果和你自己的记录都落在一个 Markdown 笔记库里；待办、日程、会议纪要从笔记里长出来，又回到笔记里。
 
-## 功能
+它由四部分组成，用同一个账号实时同步：
+
+| 部分 | 说明 | 代码 |
+| --- | --- | --- |
+| iPhone / iPad App | SwiftUI。**本机模式**直接从手机调用模型；**云端模式**把 Agent 交给服务器，锁屏后任务继续 | `Ardelva/`、`Extensions/` |
+| 网页版 | React 单页应用，和 App 功能对齐，由服务器一起提供 | `server/web/` |
+| 服务器 | Agent 主循环、记忆、笔记库、日历和邮件聚合、会议转写、代码沙盒。跑在 Cloudflare Workers 上（云端版），也能原样装到客户自己的服务器（私有化版，数据不出域） | `server/` |
+| Mac 录音助手 | 菜单栏小工具，录线上会议的双方声音交给服务器转写 | `Mac/` |
+
+模型服务可以任选：默认是 **Inkling 2 Small**（`https://tg.asteraix.com/v1`，另预置 Fireworks、AI/ML API），也支持任何 **OpenAI 格式**（`/chat/completions`）或 **Anthropic 格式**（`/messages`）的服务，例如 OpenAI、Claude、DeepSeek、OpenRouter、通义千问、Kimi、智谱、Groq、Ollama 或自建 vLLM。
+
+文档导航：
+
+- 本文：功能、App 构建与使用、代码结构。
+- [server/README.md](server/README.md)：服务器架构、部署、网页版功能、开发与测试。
+- [server/selfhost/README.md](server/selfhost/README.md)：私有化部署（安装、升级、备份）。
+- [docs/architecture/README.md](docs/architecture/README.md)：云端版和私有化版的部署架构（含架构图）、数据不出域检查清单。
+- [server/PROTOCOL.md](server/PROTOCOL.md)：客户端与服务器的接口协议；[server/MEMORY_API.md](server/MEMORY_API.md)：记忆接口。
+
+## 界面组织
+
+App 和网页是同一套结构（App 底部五个标签页，网页左侧栏）：
+
+| 页面 | 做什么 |
+| --- | --- |
+| **对话** | 全部对话（按日期分组、搜索、按「全部 / 随心聊 / 笔记里」筛选）。打开就进上次的对话；随心聊说的话带时间记进今天手帐。多个对话可以同时运行，跑完弹通知、列表带未读点 |
+| **笔记** | Markdown 笔记库：实时预览编辑器、双链、子页面、页面类型和模板、查询块、表格公式、附件、历史版本和回收站、导出 PDF。每篇笔记右上角 ✨ 打开笔记助理（带着这篇和选中的文字） |
+| **计划** | 今天（到期待办 + 之后 7 天的日程，会议点「记笔记」开始会议记录）/ 日历 / 待办（全部笔记的待办汇总） |
+| **翻译** | 文字和整篇文档翻译 |
+| **更多** | 工具（内置工具开关、自定义 API、MCP、定时任务）和设置（网页版是侧栏下方的记忆、定时任务、运行统计、设置） |
+
+网页侧栏还有「最近打开」，笔记和对话混在一起按时间排，用不同图标区分。
+
+## 功能（iPhone App）
+
+网页版的功能和这里基本一致，按页面写在 [server/README.md 的「网页版」](server/README.md#网页版)。
+
 
 - **多服务商**：每个服务商可以单独设置 Base URL、API Key（存在钥匙串里）、模型、流式输出和额外请求头，还能从服务器获取模型列表。聊天页右上角可以随时切换。
 - **Agent 循环**：模型调用工具 → 执行 → 把结果交回模型 → 重复，直到给出最终答复。可以设置最大步数，也可以随时中断。
@@ -80,7 +116,7 @@
   - `[[笔记#标题]]` 跳到那一节，`[[笔记#^段落ID]]` 跳到那一段（输入 `[[笔记#` 时补全标题，`[[笔记#^` 时补全段落并自动加上 ID）；改了标题，其他笔记里指向它的链接自动更新（云端模式）。菜单里有「大纲」（点标题跳转）和「快速打开」（按名字、路径、frontmatter 的 `aliases` 模糊查找，最近打开的排前面；iPad 键盘 ⌘O）。
   - 和 Obsidian 一样的扩展语法：`> [!note] 标题` 提示框（按类型配色，`-` 默认折叠）、`==高亮==`、`$公式$` 和 `$$ … $$` 公式块、` ```mermaid ` 流程图 / 时序图等（App 内置 Mermaid，本地渲染、不联网，阅读模式和聊天里也能显示）、`[^1]` 脚注（点一下看内容）、`%%注释%%`（不显示）、代码块按语言上色。单独一行的 `![[笔记]]` / `![[笔记#标题]]` / `![[笔记#^段落ID]]` 把那篇 / 那一节 / 那一段嵌进来显示，点一下打开。
   - 日记和模板：右上角的新建按钮→「今日手帐」打开今天的日记（没有就按「日记」模板新建在「日记/2026-12-05.md」），选其他类型卡片就是用那个模板新建；笔记菜单 →「插入模板」在光标处插入（模板的属性合并进当前笔记）。模板是「模板」文件夹里的普通笔记，第一次使用时自动放进日记、会议、人、组织、项目、文档、博客、回顾、视图 9 个（每种类型一个）；打开其中一个，菜单 →「恢复成默认模板」把改过的内容换回默认（历史版本里可以找回）；变量 `{{title}}` `{{date}}` `{{time}}` `{{date:YYYY年M月D日 dddd}}` `{{yesterday}}` `{{tomorrow}}` `{{cursor}}`。「⋯」→「笔记设置」改模板文件夹、日记文件夹和文件名格式（和网页同步）。
-  - 待办：和 Obsidian Tasks 写法一样，`- [ ] 交报价单 📅 2026-12-10`（⏳ 计划、🛫 开始、⏫ 优先级、🔁 every week 重复）。日期显示成带颜色的小标签（过期红、今天橙），点一下弹出日期选择；在待办后面输入 `@明天`、`@周五`、`@计划下周一`、`@高`、`@每周`，键盘上方出现补全；键盘工具条的日历按钮给当前行加到期日。勾选时自动记完成日期，重复的待办在上面生成下一次。「计划」标签页的「待办」：按 已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期 汇总全部笔记，可以勾选、改日期（左滑或点日期）、点击跳到原文；菜单里可以打开到期提醒（到期那天上午 9 点本机通知）；到期日也列在「工具 → 日历」的当天，可以直接勾掉或点开原文。阅读模式下 ` ```tasks ` 查询块显示查询结果，` ```calendar ` 日程块（`today`、`this week`、`2026-12-10` 等）显示手机日历里那段时间的日程；日记模板里自带一个，显示那天的日程。
+  - 待办：和 Obsidian Tasks 写法一样，`- [ ] 交报价单 📅 2026-12-10`（⏳ 计划、🛫 开始、⏫ 优先级、🔁 every week 重复）。日期显示成带颜色的小标签（过期红、今天橙），点一下弹出日期选择；在待办后面输入 `@明天`、`@周五`、`@计划下周一`、`@高`、`@每周`，键盘上方出现补全；键盘工具条的日历按钮给当前行加到期日。勾选时自动记完成日期，重复的待办在上面生成下一次。「计划」标签页的「待办」：按 已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期 汇总全部笔记，可以勾选、改日期（左滑或点日期）、点击跳到原文；菜单里可以打开到期提醒（到期那天上午 9 点本机通知）；到期日也列在「计划 → 日历」的当天，可以直接勾掉或点开原文。阅读模式下 ` ```tasks ` 查询块显示查询结果，` ```calendar ` 日程块（`today`、`this week`、`2026-12-10` 等）显示手机日历里那段时间的日程；日记模板里自带一个，显示那天的日程。
   - 会议笔记（云端模式）：「计划 → 今天」列出今天、明天和之后 7 天的日程，点「记笔记」新建这场会议的笔记（和网页同一篇，同一场只建一次），也可以「临时会议」，或在笔记菜单里「开始会议记录」；会议类型的页面（「新建页面…」选「会议」建的）打开就有「录音」按钮，点了自动登记成会议并开始录音。会议笔记上方的录音条可以录音：录的是现场的声音（用手机开线上会议时 iOS 不允许同时录会议声音，请用电脑网页录或会后导入），锁屏、切到别的 App 时继续录；每 30 秒一段先存在手机上再上传，断网或被打断不丢，来电打断时会通知你回来「继续录音」。转写稿、导入转写（文件或粘贴）、「整理笔记」（预览差异后接受）和网页一样。「⋯」→「笔记设置」可以改会议文件夹和录音保留时间。
   - 附件：附件行的「⋯」→「反向链接」列出引用了它的页面（`[[附件]]` 或 `![[附件]]`），点一下打开。
   - 属性：打开笔记时光标在属性之后（不会落在属性里）；笔记开头的 YAML 属性显示成一张卡片，点一下用表单编辑（文字、列表、数字、勾选、日期，可以改类型；不支持的写法直接改 YAML）。
@@ -185,7 +221,7 @@ open Ardelva.xcodeproj
 
 ```
 Ardelva/
-  App/Ardelva.swift          App 入口、Tab 布局、通知代理
+  App/ArdelvaApp.swift       App 入口、五个标签页、运行完成通知、通知代理
   Models/                     数据模型、JSONValue
   Shared/                     主 App 和扩展共用：App Group、翻译、收件箱、只读配置、导出目录
   Storage/                    AppStore（JSON 持久化）、Keychain、AttachmentStore（附件导入、OCR）
@@ -230,7 +266,16 @@ Ardelva/
     BuiltinTools.swift        内置工具（EventKit、通知、剪贴板等）
     MCPClient.swift           MCP 客户端（initialize / tools/list / tools/call）
     SpeechInput.swift         语音输入（AVAudioEngine + Speech）
-  Notes/                      笔记：本地 Markdown 文件夹（NotesStore，含和服务器的同步）、实时预览编辑器（TextKit 1，图片 / 表格 / 公式 / Mermaid / 嵌入笔记由自定义 NSLayoutManager 绘制；Mermaid 用看不见的 WKWebView 加载内置的 mermaid.min.js 画图）、界面
+  Notes/
+    NotesStore.swift          本地 Markdown 文件夹、和服务器的同步（按 id、三方合并、冲突副本）
+    NotesViews.swift          笔记首页（文件 / 标签）、文件夹、笔记页
+    NoteEditor.swift          实时预览编辑器（TextKit 1，自定义 NSLayoutManager 画图片、表格、公式、Mermaid、嵌入）
+    NoteAgent.swift           笔记助理面板；NoteChangeSheet / LineDiff 改动预览
+    NoteTodo*.swift           待办规则和视图；NoteCalendarQuery 日程块；NotePages 页面查询块
+    NoteTemplates / NotePageTypes / NoteJournal   模板、页面类型、今日手帐
+    Meetings.swift、MeetingViews.swift            会议记录、录音上传、计划 → 今天
+    NotePDF.swift             导出 PDF（服务器生成，离线时本机排版）
+                              其余：属性、路径、表格编辑器和公式、回收站、剪藏等（Mermaid 用看不见的 WKWebView 加载内置的 mermaid.min.js 画图）
   Memory/
     MemoryDB.swift            SQLite（记忆、日志、待确认、知识块）
     MemoryManager.swift       召回、提取、整理、索引、撤销
@@ -247,12 +292,27 @@ Ardelva/
       MathRenderer.swift      SwiftMath 公式转图片（带缓存）
   Resources/Fonts/            Noto 字体（OFL 授权，见 OFL.txt）；中文字体只保留了常用汉字区
   Intents/AppIntents.swift    快捷指令：翻译文本、问助理
-  Views/                      SwiftUI 界面（含翻译页）
+  Views/
+    ConversationsView.swift   「对话」：对话列表、对话页、多对话运行状态（RunWatch）和完成通知
+    ChatViews.swift           聊天界面：消息、输入框、附件、工具卡片
+    PlanView.swift            「计划」（今天 / 日历 / 待办）和「更多」
+    CalendarViews.swift       手机日历的日程页（EventKit）
+    TranslateView.swift       「翻译」
+    ToolsViews.swift          工具开关、自定义工具、MCP
+    SettingsViews.swift       设置；MemoryViews.swift 记忆设置
   Assets.xcassets             App 图标（浅色 / 深色 / 着色三种外观）、Logo 图形、主题色
 Extensions/
   Common/                     扩展共用：读取分享内容、界面嵌入
   Share/                      分享扩展
   Translate/                  「AI 翻译」操作扩展
+Mac/                          Mac 录音助手（菜单栏 App）
+server/
+  src/                        Worker 和 Durable Object：Agent、工具、记忆、笔记、日历、邮件、会议（见 server/README.md「架构」）
+  web/                        网页版（Vite + React）
+  sandbox/                    代码沙盒镜像（Python、OCR、导出 PDF 用的 Chromium）
+  selfhost/                   私有化部署：安装脚本、启动器、备份
+  test/                       单元测试和端到端测试
+docs/architecture/            部署架构说明和架构图
 ```
 
 **添加一个新的内置工具**：在 `BuiltinTools.swift` 里用 `FunctionTool(name:description:schema:handler:)` 定义，再加进 `catalog` 和 `make(_:store:memory:)`。

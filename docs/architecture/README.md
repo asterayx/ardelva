@@ -24,6 +24,7 @@ Ardelva 的服务端有两种部署方式，用的是**同一份代码、同一�
 |---|---|---|
 | iPhone App | 两种模式：**本机模式**直接从手机调用模型，数据存在手机上；**云端模式**把对话交给服务器，手机锁屏后任务继续运行。日历、提醒、定位、剪贴板这类只有手机能做的事，服务器会交给手机执行 | `Ardelva/` |
 | 网页版 | React 单页应用，由服务器作为静态资源提供，和 iPhone 实时同步 | `server/web/` |
+| Mac 录音助手 | 菜单栏 App，录线上会议的麦克风和系统声音，分段上传给服务器转写 | `Mac/` |
 | Worker | 入口：提供网页、处理登录、校验会话，把 `/api/*` 转给对应用户的 Durable Object | `server/src/index.ts` |
 | UserAgent | 每个用户一个 Durable Object：SQLite 数据库、Agent 主循环、WebSocket、定时任务、记忆 | `server/src/agent.ts`、`runner.ts`、`store.ts`、`memory/` |
 | Sandbox | 每个对话一个代码沙盒容器，运行 `run_python`（数据分析、画图） | `server/src/tools/sandbox*.ts`、`server/sandbox/` |
@@ -60,8 +61,9 @@ Ardelva 的服务端有两种部署方式，用的是**同一份代码、同一�
 
 **Sandbox（Durable Object + Cloudflare Container，每个对话一个；另外每个用户一个处理附件用）**：
 
-- 运行 `run_python`。镜像里装好了 pandas、matplotlib、PyMuPDF、tesseract（中英文 OCR）、中文字体等。
+- 运行 `run_python`。镜像里装好了 pandas、matplotlib、seaborn、scipy、openpyxl、PyMuPDF、tesseract（中英文 OCR）、Playwright + Chromium、中文字体等。
 - 处理附件：渲染 PDF 扫描页、识别文字、转换图片格式。
+- 导出笔记 PDF：用镜像里的无界面 Chromium 打开网页端的排版页（`/opt/print-web`，paged.js 按 A4 分页），存成 PDF。
 - 容器不联网，大约 10 分钟没有操作就回收。
 - 对话里的附件会复制到 `input/`；`output/` 里新生成的文件在运行结束后存进 R2，作为文件发到对话里。
 
