@@ -1425,6 +1425,44 @@ struct NoteTextEditor: UIViewRepresentable {
             textViewDidChange(tv)
         }
 
+        /// 插入 3 列 2 行的空表格（单独成段），选中第一个表头格，直接打字就是改表头
+        func insertTable() {
+            guard let tv = textView else { return }
+            let ns = tv.text as NSString
+            let line = ns.lineRange(for: NSRange(location: tv.selectedRange.location, length: 0))
+            let lineText = ns.substring(with: line).trimmingCharacters(in: .newlines)
+            let hasText = !lineText.trimmingCharacters(in: .whitespaces).isEmpty
+            let lineEnd = line.location + (lineText as NSString).length
+            let table = "| 列 1 | 列 2 | 列 3 |\n| --- | --- | --- |\n|  |  |  |\n|  |  |  |"
+            let at = hasText ? lineEnd : line.location
+            var before = hasText ? "\n\n" : ""
+            if !hasText, at > 1, ns.substring(with: NSRange(location: at - 2, length: 2)) != "\n\n" { before = "\n" }
+            let next = at + (hasText ? 0 : (lineText as NSString).length)
+            let after = next < ns.length && ns.character(at: next) == 10 ? "\n" : "\n\n"
+            tv.selectedRange = NSRange(location: at, length: hasText ? 0 : (lineText as NSString).length)
+            insert(before + table + after, select: NSRange(location: (before as NSString).length + 2, length: 3))
+        }
+
+        /// 选中的几行放进代码块；没选中就插一个空代码块，光标放进去
+        func insertCode() {
+            guard let tv = textView else { return }
+            let ns = tv.text as NSString
+            let sel = tv.selectedRange
+            if sel.length > 0 {
+                let lines = ns.lineRange(for: sel)
+                let body = ns.substring(with: lines).trimmingCharacters(in: .newlines)
+                tv.selectedRange = NSRange(location: lines.location, length: (body as NSString).length)
+                insert("```\n" + body + "\n```", select: NSRange(location: 4, length: (body as NSString).length))
+            } else {
+                let line = ns.lineRange(for: NSRange(location: sel.location, length: 0))
+                let lineText = ns.substring(with: line).trimmingCharacters(in: .newlines)
+                let prefix = lineText.trimmingCharacters(in: .whitespaces).isEmpty ? "" : "\n"
+                if prefix.isEmpty { tv.selectedRange = NSRange(location: line.location, length: (lineText as NSString).length) }
+                else { tv.selectedRange = NSRange(location: line.location + (lineText as NSString).length, length: 0) }
+                insert(prefix + "```\n\n```", select: NSRange(location: (prefix as NSString).length + 4, length: 0))
+            }
+        }
+
         func wrap(_ a: String, _ b: String) {
             guard let tv = textView else { return }
             let r = tv.selectedRange
@@ -1503,6 +1541,8 @@ struct NoteTextEditor: UIViewRepresentable {
                 ("calendar.badge.clock", "到期日", { [weak self] in self?.pickDueForCurrentLine() }),
                 ("link", "链接笔记", { [weak self] in self?.wrap("[[", "]]") }),
                 ("tag", "标签", { [weak self] in self?.insert("#") }),
+                ("tablecells", "插入表格", { [weak self] in self?.insertTable() }),
+                ("curlybraces.square", "代码块", { [weak self] in self?.insertCode() }),
                 ("photo", "插入图片", { [weak self] in self?.parent.onPickImage() }),
                 ("increase.indent", "缩进", { [weak self] in self?.indent(true) }),
                 ("decrease.indent", "减少缩进", { [weak self] in self?.indent(false) }),
