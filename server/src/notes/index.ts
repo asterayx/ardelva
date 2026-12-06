@@ -966,9 +966,16 @@ export class NotesService {
     const whole = !ids || msgs.length > 1;
     const tz = this.d.timeZone();
     const date = fmtDate(msgs[0].createdAt, tz);
+    // 生成的文件复制一份进「附件」，笔记里嵌入：文件归笔记所有，删了对话也还在，并随笔记同步到各设备
+    const embeds = new Map<string, string>();
+    for (const m of msgs) for (const f of m.files ?? []) {
+      if (!f.remoteKey || embeds.has(f.remoteKey)) continue;
+      const name = await this.copyChatFile(f.remoteKey, f.filename, device).catch(() => null);
+      if (name) embeds.set(f.remoteKey, name);
+    }
     const body = whole
-      ? msgs.map((m) => `## ${m.role === "user" ? "我" : "助理"}\n\n${messageMarkdown(m)}`).join("\n\n")
-      : messageMarkdown(msgs[0]);
+      ? msgs.map((m) => `## ${m.role === "user" ? "我" : "助理"}\n\n${messageMarkdown(m, embeds)}`).join("\n\n")
+      : messageMarkdown(msgs[0], embeds);
 
     if (input.appendTo) {
       const r = this.find({ path: input.appendTo });
@@ -984,6 +991,25 @@ export class NotesService {
     if (this.occupied(path)) throw new NoteError("这个路径已被占用", 409);
     const fm = `---\ntitle: ${yamlStr(title)}\ncreated: ${date}\nsource: ${yamlStr(`对话「${c.conv.title}」`)}\nconversation: ${c.conv.id}\ntags: [AI对话]\n---\n\n`;
     return this.saveMd({ path, baseRev: 0, content: `${fm}# ${title}\n\n${body}\n` }, device);
+  }
+
+  /// 把对话里生成的文件（R2）存进笔记库的「附件」文件夹，返回文件名（用来写 ![[文件名]]）。
+  /// 同样内容的附件已经有了就直接用那个；文件名和已有的重了就加后缀（链接按文件名找）。
+  private async copyChatFile(key: string, filename: string, device: string | null): Promise<string | null> {
+    if (!key.startsWith(this.d.blobPrefix().replace(/notes\/$/, ""))) return null; // 只复制本用户的文件（u/<uid>/…）
+    const obj = await this.d.bucket.get(key);
+    if (!obj || obj.size > MAX_ATTACHMENT_BYTES) return null;
+    const data = new Uint8Array(await obj.arrayBuffer());
+    const hash = await sha256Hex(data);
+    const live = this.live().filter((r) => r.kind === "file");
+    const same = live.find((r) => r.hash === hash);
+    if (same) return baseName(same.path);
+    const m = /^(.*?)(\.[^.]*)?$/.exec(safeFileName(filename) || "文件")!;
+    const taken = new Set(this.live().map((r) => baseName(r.path).toLowerCase()));
+    let name = `${m[1]}${m[2] ?? ""}`;
+    for (let i = 2; taken.has(name.toLowerCase()); i++) name = `${m[1]} ${i}${m[2] ?? ""}`;
+    await this.saveBlob(`附件/${name}`, data, obj.httpMetadata?.contentType ?? "application/octet-stream", device);
+    return name;
   }
 
   // MARK: 知识库索引（30 秒内的连续修改合并成一次）
@@ -1448,12 +1474,16 @@ const firstLine = (s: string) => s.replace(/^#+\s*/gm, "").split("\n").map((l) =
 const yamlStr = (s: string) => JSON.stringify(s);
 
 /// 一条消息转成 Markdown：正文 + 附件、生成文件的名字
-export function messageMarkdown(m: ChatMessage): string {
+/// 一条消息导出成 Markdown。embeds：生成的文件（R2 key）→ 已复制进笔记附件的文件名，写成 ![[文件名]] 嵌入
+export function messageMarkdown(m: ChatMessage, embeds?: Map<string, string>): string {
   let s = m.text.trim();
   const att = (m.attachments ?? []).map((a) => a.filename).filter(Boolean);
-  const files = (m.files ?? []).map((f) => f.filename).filter(Boolean);
+  const files = (m.files ?? []).filter((f) => f.filename);
+  const copied = files.flatMap((f) => { const n = f.remoteKey ? embeds?.get(f.remoteKey) : undefined; return n ? [n] : []; });
+  const rest = files.filter((f) => !(f.remoteKey && embeds?.has(f.remoteKey))).map((f) => f.filename);
   if (att.length) s += `\n\n> 附件：${att.join("、")}`;
-  if (files.length) s += `\n\n> 生成的文件：${files.join("、")}`;
+  for (const n of copied) s += `\n\n![[${n}]]`;
+  if (rest.length) s += `\n\n> 生成的文件：${rest.join("、")}`;
   return s;
 }
 

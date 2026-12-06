@@ -623,3 +623,31 @@ test("附件作为助理输入：解析一次缓存、note_read 读文字、勾�
   assert.equal(indexedText["客户/现场.jpg"], undefined);
   assert.match(indexedText["客户/需求.md"] ?? "", /规格/);
 });
+
+test("存为笔记：生成的文件复制进附件并嵌入，同样内容不重复存", async () => {
+  const html = new TextEncoder().encode("<!doctype html><h1>看板</h1>");
+  const conv = {
+    conv: { id: "C1", title: "做看板" },
+    messages: [
+      { id: "M1", role: "user", text: "做个看板", createdAt: Date.UTC(2026, 11, 6) },
+      { id: "M2", role: "assistant", text: "做好了", createdAt: Date.UTC(2026, 11, 6), files: [
+        { id: "F1", filename: "dashboard.html", size: html.length, remoteKey: "u/U/files/F1/dashboard.html" },
+        { id: "F2", filename: "别人的.svg", size: 3, remoteKey: "u/OTHER/files/F2/x.svg" },
+      ] },
+    ],
+  };
+  const { s, b } = service({ conversation: (() => conv) as never });
+  await b.bucket.put("u/U/files/F1/dashboard.html", html, { httpMetadata: { contentType: "text/html" } });
+  await b.bucket.put("u/OTHER/files/F2/x.svg", new Uint8Array([1, 2, 3]));
+  await s.saveMd({ path: "旧/dashboard.html.md", content: "占位", baseRev: 0 }, null);
+  const r = await s.fromChat({ convId: "C1", messageIds: ["M2"], title: "看板" }, null);
+  const md = s.read({ path: r.note.path }).content ?? "";
+  assert.match(md, /!\[\[dashboard 2\.html\]\]/); // 和笔记「dashboard.html」重名，加后缀
+  assert.match(md, /> 生成的文件：别人的\.svg/); // 别的用户的 key 不复制
+  const att = s.read({ path: "附件/dashboard 2.html" });
+  assert.equal(att.note.kind, "file");
+  // 再存一次：复用同一个附件
+  const r2 = await s.fromChat({ convId: "C1", messageIds: ["M2"], title: "看板二" }, null);
+  assert.match(s.read({ path: r2.note.path }).content ?? "", /!\[\[dashboard 2\.html\]\]/);
+  assert.equal(s.changes(0).changes.filter((n) => n.path.startsWith("附件/")).length, 1);
+});

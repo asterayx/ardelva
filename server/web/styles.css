@@ -1110,3 +1110,6 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .file-html .html-card { width: 100%; }
 .svg-preview { padding: 12px; background: #fff; display: flex; justify-content: center; border-top: 1px solid var(--border, #e5e5e5); }
 .svg-preview img { max-width: 100%; max-height: 480px; }
+.cm-html-block { padding: 6px 0; }
+.cm-html-block .html-card { max-width: 100%; }
+.html-card-head > span:last-child { display: inline-flex; gap: 4px; }

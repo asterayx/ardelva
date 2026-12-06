@@ -125,6 +125,24 @@ export const NotesAPI = {
   },
 };
 
+const textCache = new Map<string, Promise<string>>();
+/// 文本附件（.html 等）的内容，同一个版本只下载一次
+export function cachedText(n: NoteMeta): Promise<string> {
+  const k = `${n.id}:${n.rev}`;
+  let p = textCache.get(k);
+  if (!p) {
+    const h = new Headers();
+    auth.headers(h);
+    p = fetch(`/api/notes/raw?${q({ id: n.id })}`, { headers: h }).then((r) => {
+      if (!r.ok) throw new APIError(`读取失败（${r.status}）`, r.status);
+      return r.text();
+    });
+    textCache.set(k, p);
+    p.catch(() => textCache.delete(k));
+  }
+  return p;
+}
+
 // MARK: 路径工具（和服务器 src/notes/paths.ts 同一套规则）
 
 export { normalizePath, baseName, parentDir, isMarkdown, resolveLink, parseLinks, safeFileName, linkKey } from "../../src/notes/paths";

@@ -70,7 +70,7 @@ export function HtmlViewer({ html, title, onClose, onDownload }: { html: string;
 }
 
 /// 对话里的网页预览：上面是缩小的页面，点「全屏」放大
-export function HtmlCard({ load, title, onDownload }: { load: () => Promise<string>; title: string; onDownload?: () => void }) {
+export function HtmlCard({ load, title, onDownload, onEdit }: { load: () => Promise<string>; title: string; onDownload?: () => void; onEdit?: () => void }) {
   const [html, setHtml] = useState<string | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [full, setFull] = useState(false);
@@ -83,11 +83,33 @@ export function HtmlCard({ load, title, onDownload }: { load: () => Promise<stri
   return (
     <div className="html-card">
       <div className="html-card-head">
-        <span>网页预览</span>
-        <button className="md-code-copy" onClick={() => setFull(true)} disabled={!html}><Maximize2 size={13} /> 全屏</button>
+        <span>{onEdit ? title : "网页预览"}</span>
+        <span>
+          {onEdit && <button className="md-code-copy" onClick={onEdit}>编辑链接</button>}
+          <button className="md-code-copy" onClick={() => setFull(true)} disabled={!html}><Maximize2 size={13} /> 全屏</button>
+        </span>
       </div>
       {html === null ? <div className="html-card-loading">正在加载…</div> : <HtmlFrame html={html} title={title} />}
       {full && html !== null && <HtmlViewer html={html} title={title} onClose={() => setFull(false)} onDownload={onDownload} />}
+    </div>
+  );
+}
+
+/// 笔记里的 ```html / ```svg 代码块：光标不在里面时显示预览，「编辑代码」进入原文
+export function CodePreviewCard({ code, svg, onEdit }: { code: string; svg: boolean; onEdit: () => void }) {
+  const [full, setFull] = useState(false);
+  const title = svg ? "SVG 预览" : "网页预览";
+  return (
+    <div className="html-card">
+      <div className="html-card-head">
+        <span>{title}</span>
+        <span>
+          <button className="md-code-copy" onClick={onEdit}>编辑代码</button>
+          <button className="md-code-copy" onClick={() => setFull(true)}><Maximize2 size={13} /> 全屏</button>
+        </span>
+      </div>
+      {svg ? <SvgImage svg={code} title={title} /> : <HtmlFrame html={code} title={title} />}
+      {full && <HtmlViewer html={svg ? svgPage(code) : code} title={title} onClose={() => setFull(false)} />}
     </div>
   );
 }

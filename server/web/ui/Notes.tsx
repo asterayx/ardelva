@@ -7,7 +7,8 @@ import {
   Link2, MoreHorizontal, Paperclip, Pencil, Search, Trash2, Download, Bold, Italic, Heading, List, ListChecks, Hash, Brackets, X,
   ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus,
 } from "lucide-react";
-import { NotesAPI, baseName, cachedRaw, normalizePath, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
+import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
+import { HtmlCard, isHtmlFile } from "./HtmlPreview";
 import { saveBlob } from "../lib/api";
 import { Modal, TopBar, errorText, formatSize, formatTime, useConfirm } from "./common";
 import { NoteEditor, type EditorHandle, type SaveState } from "./notes/NoteEditor";
@@ -748,6 +749,7 @@ function FilePreview({ note }: { note: NoteMeta }) {
       <h2>{note.path.split("/").pop()}</h2>
       <p className="muted">{formatSize(note.size)} · {formatTime(note.mtime)}</p>
       {image && url && <img src={url} alt="" />}
+      {isHtmlFile(note.path) && <div className="file-html"><HtmlCard key={`${note.id}:${note.rev}`} load={() => cachedText(note)} title={baseName(note.path)} /></div>}
       <button className="btn" onClick={() => void cachedRaw(note).then((u) => { const a = document.createElement("a"); a.href = u; a.download = note.path.split("/").pop()!; a.click(); })}><Download size={15} />下载</button>
     </div></div>
   );

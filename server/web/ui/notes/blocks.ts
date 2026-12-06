@@ -14,7 +14,8 @@ import { PagesQueryView } from "./PagesQuery";
 import { JOT_HEADING } from "../../../src/notes/journal";
 import { JOT_ACTIONS, jotPrompt, useAgentRequest } from "../../lib/agentRequest";
 import type { TaskItem } from "../../lib/todo";
-import { NotesAPI, baseName, cachedRaw, resolveLink, useNotes, type NoteMeta } from "../../lib/notes";
+import { NotesAPI, baseName, cachedRaw, cachedText, resolveLink, useNotes, type NoteMeta } from "../../lib/notes";
+import { CodePreviewCard, HtmlCard, isHtmlFile } from "../HtmlPreview";
 import { extractSubpath } from "../../../src/notes/structure";
 import { evaluateTable, isFormula, FORMULA_ERRORS } from "../../../src/notes/formula";
 import { parseProperties, setFrontmatter, splitFrontmatterBlock, type Prop, type PropValue } from "../../../src/notes/properties";
@@ -85,6 +86,53 @@ class MermaidWidget extends WidgetType {
     return d;
   }
   ignoreEvent() { return true; }
+}
+
+// MARK: 网页 / SVG
+
+/// ```html / ```svg 代码块：显示预览（网页在沙盒外壳页里运行），「编辑代码」进入原文
+class CodePreviewWidget extends WidgetType {
+  root: Root | null = null;
+  constructor(readonly code: string, readonly svg: boolean) { super(); }
+  eq(o: CodePreviewWidget) { return o.code === this.code && o.svg === this.svg; }
+  toDOM(view: EditorView) {
+    const d = document.createElement("div");
+    d.className = "cm-html-block";
+    d.addEventListener("mousedown", (e) => e.stopPropagation());
+    this.root = createRoot(d);
+    this.root.render(createElement(CodePreviewCard, { code: this.code, svg: this.svg, onEdit: () => enter(view, d) }));
+    setTimeout(() => view.requestMeasure(), 50);
+    return d;
+  }
+  destroy() { const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
+  ignoreEvent() { return true; }
+}
+
+/// 整行的 ![[页面.html]]：附件里的网页直接显示
+class HtmlEmbedWidget extends WidgetType {
+  root: Root | null = null;
+  constructor(readonly note: NoteMeta) { super(); }
+  eq(o: HtmlEmbedWidget) { return o.note.id === this.note.id && o.note.rev === this.note.rev; }
+  toDOM(view: EditorView) {
+    const d = document.createElement("div");
+    d.className = "cm-html-block";
+    d.addEventListener("mousedown", (e) => e.stopPropagation());
+    const n = this.note;
+    const download = () => void cachedRaw(n).then((u) => { const a = document.createElement("a"); a.href = u; a.download = baseName(n.path); a.click(); });
+    this.root = createRoot(d);
+    this.root.render(createElement(HtmlCard, { load: () => cachedText(n), title: baseName(n.path), onDownload: download, onEdit: () => enter(view, d) }));
+    setTimeout(() => view.requestMeasure(), 50);
+    return d;
+  }
+  destroy() { const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
+  ignoreEvent() { return true; }
+}
+
+/// ![[文件名]] 指向的附件
+function fileByName(target: string, from: string | undefined): NoteMeta | undefined {
+  const notes = Object.values(useNotes.getState().notes).filter((n) => n.kind === "file" && !n.deleted);
+  const hit = resolveLink(target, notes.map((n) => n.path), from);
+  return hit ? notes.find((n) => n.path === hit) : undefined;
 }
 
 // MARK: 注释
@@ -473,6 +521,11 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
         const code = doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to);
         if (code.trim()) decos.push(Decoration.replace({ widget: new MermaidWidget(code), block: true }).range(line.from, last.to));
       }
+      const flang = fence[2].toLowerCase();
+      if ((flang === "html" || flang === "htm" || flang === "svg") && end <= doc.lines && end > ln + 1 && !touched(line.from, last.to)) {
+        const code = doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to);
+        if (code.trim()) decos.push(Decoration.replace({ widget: new CodePreviewWidget(code, flang === "svg"), block: true }).range(line.from, last.to));
+      }
       if (fence[2].toLowerCase() === "tasks" && end <= doc.lines && !touched(line.from, last.to)) {
         const code = end > ln + 1 ? doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to) : "";
         decos.push(Decoration.replace({ widget: new TasksQueryWidget(code, o.openLink), block: true }).range(line.from, last.to));
@@ -522,6 +575,12 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
     }
     // 整行的嵌入 ![[笔记]]（图片由行内处理）
     const em = /^\s*!\[\[([^\[\]\n|]+?)(?:\|[^\[\]\n]*)?\]\]\s*$/.exec(t);
+    const emFile = em && isHtmlFile(em[1].split("#")[0].trim()) ? fileByName(em[1].split("#")[0].trim(), host()?.path) : undefined;
+    if (emFile && !touched(line.from, line.to)) {
+      decos.push(Decoration.replace({ widget: new HtmlEmbedWidget(emFile), block: true }).range(line.from, line.to));
+      ln++;
+      continue;
+    }
     if (em && !IMG_EXT.test(em[1].split("#")[0].trim()) && !touched(line.from, line.to)) {
       decos.push(Decoration.replace({ widget: new EmbedWidget(em[1].trim(), host(), o), block: true }).range(line.from, line.to));
       ln++;
