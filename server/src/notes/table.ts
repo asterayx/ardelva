@@ -1,0 +1,111 @@
+// Markdown 表格（GFM）的解析、生成和行列操作：笔记编辑器里所见即所得地改表格时用（网页；规则和 iOS 一致）。
+// 单元格里的「|」写成「\|」；单元格不能换行，换行变成空格。
+
+export type Align = "left" | "center" | "right" | null;
+
+export interface MdTable {
+  /// 每列的对齐（null = 没写冒号，默认左对齐）
+  aligns: Align[];
+  /// 第 0 行是表头；每行的列数和 aligns 一样多
+  rows: string[][];
+}
+
+/// 一行拆成单元格：去掉两头的「|」，「\|」还原成「|」，行内代码里的「|」不算分隔
+export function splitRow(row: string): string[] {
+  let s = row.trim();
+  if (s.startsWith("|")) s = s.slice(1);
+  if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
+  const out: string[] = [];
+  let cur = "", code = false;
+  for (let i = 0; i < s.length; i++) {
+    const c = s[i];
+    if (c === "\\" && s[i + 1] === "|") { cur += "|"; i++; continue; }
+    if (c === "`") code = !code;
+    if (c === "|" && !code) { out.push(cur.trim()); cur = ""; continue; }
+    cur += c;
+  }
+  out.push(cur.trim());
+  return out;
+}
+
+const alignOf = (c: string): Align => {
+  const t = c.trim();
+  const l = t.startsWith(":"), r = t.endsWith(":");
+  return l && r ? "center" : r ? "right" : l ? "left" : null;
+};
+
+export function parseTable(src: string): MdTable {
+  const lines = src.split("\n").filter((l) => l.trim());
+  const header = splitRow(lines[0] ?? "");
+  const aligns = splitRow(lines[1] ?? "").map(alignOf);
+  const cols = Math.max(header.length, aligns.length, 1);
+  const fit = (r: string[]) => Array.from({ length: cols }, (_, i) => r[i] ?? "");
+  return {
+    aligns: Array.from({ length: cols }, (_, i) => aligns[i] ?? null),
+    rows: [fit(header), ...lines.slice(2).map((l) => fit(splitRow(l)))],
+  };
+}
+
+/// 单元格文字写回 Markdown：换行变空格，「|」转义
+export function escapeCell(s: string): string {
+  return s.replace(/\r?\n/g, " ").replace(/(?<!\\)\|/g, "\\|").trim();
+}
+
+export function tableMarkdown(t: MdTable): string {
+  const sep = t.aligns.map((a) => (a === "center" ? ":---:" : a === "right" ? "---:" : a === "left" ? ":---" : "---"));
+  const line = (cells: string[]) => `| ${cells.map((c) => escapeCell(c)).join(" | ")} |`;
+  return [line(t.rows[0]), `| ${sep.join(" | ")} |`, ...t.rows.slice(1).map(line)].join("\n");
+}
+
+const clone = (t: MdTable): MdTable => ({ aligns: [...t.aligns], rows: t.rows.map((r) => [...r]) });
+
+/// 在第 at 行之前插入空行（at 至少是 1：表头上面不能插）
+export function insertRow(t: MdTable, at: number): MdTable {
+  const n = clone(t);
+  n.rows.splice(Math.max(1, Math.min(at, n.rows.length)), 0, n.aligns.map(() => ""));
+  return n;
+}
+
+/// 删第 r 行（表头不能删；删到只剩表头时留一个空行）
+export function deleteRow(t: MdTable, r: number): MdTable {
+  if (r < 1 || r >= t.rows.length) return t;
+  const n = clone(t);
+  n.rows.splice(r, 1);
+  if (n.rows.length === 1) n.rows.push(n.aligns.map(() => ""));
+  return n;
+}
+
+/// 在第 at 列之前插入空列
+export function insertCol(t: MdTable, at: number): MdTable {
+  const n = clone(t);
+  const i = Math.max(0, Math.min(at, n.aligns.length));
+  n.aligns.splice(i, 0, null);
+  n.rows.forEach((r) => r.splice(i, 0, ""));
+  return n;
+}
+
+/// 删第 c 列（至少留一列）
+export function deleteCol(t: MdTable, c: number): MdTable {
+  if (t.aligns.length <= 1 || c < 0 || c >= t.aligns.length) return t;
+  const n = clone(t);
+  n.aligns.splice(c, 1);
+  n.rows.forEach((r) => r.splice(c, 1));
+  return n;
+}
+
+export function setAlign(t: MdTable, c: number, a: Align): MdTable {
+  const n = clone(t);
+  if (c >= 0 && c < n.aligns.length) n.aligns[c] = a;
+  return n;
+}
+
+export function setCell(t: MdTable, r: number, c: number, text: string): MdTable {
+  const n = clone(t);
+  if (n.rows[r] && c >= 0 && c < n.aligns.length) n.rows[r][c] = text.replace(/\r?\n/g, " ");
+  return n;
+}
+
+/// 新插入的空表格：cols 列、rows 行数据（不算表头）
+export function newTable(cols = 3, rows = 2): string {
+  return tableMarkdown({ aligns: Array(cols).fill(null), rows: [Array.from({ length: cols }, (_, i) => `列 ${i + 1}`), ...Array.from({ length: rows }, () => Array(cols).fill(""))] });
+}

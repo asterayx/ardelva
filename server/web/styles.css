@@ -608,7 +608,29 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .note-editor .cm-image img { max-width: 100%; max-height: 480px; border-radius: 8px; display: block; }
 .note-editor .cm-image.missing { color: var(--ink-3); font-size: 0.9em; }
 .note-editor .cm-table-raw { font-family: var(--mono); font-size: 0.88em; }
-.note-editor .cm-table-w { overflow-x: auto; margin: 6px 0; cursor: text; }
+.note-editor .cm-table-w { margin: 6px 0; cursor: text; position: relative; }
+.note-editor .cm-table-scroll { overflow-x: auto; }
+/* 表格工具条：鼠标移上去或正在编辑某一格时显示 */
+.note-editor .cm-table-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-bottom: 4px; visibility: hidden; height: 26px; font-family: var(--sans); }
+.note-editor .cm-table-w:hover .cm-table-bar, .note-editor .cm-table-w.active .cm-table-bar { visibility: visible; }
+@media (hover: none) { .note-editor .cm-table-bar { display: none; } .note-editor .cm-table-w.active .cm-table-bar { display: flex; } }
+.note-editor .cm-table-bar button { border: 1px solid var(--hairline); background: var(--card); color: var(--ink-2); font: inherit; font-size: 12px; line-height: 1; padding: 5px 8px; border-radius: 6px; cursor: pointer; }
+.note-editor .cm-table-bar button:hover:not(:disabled) { background: var(--accent-soft); color: var(--ink); }
+.note-editor .cm-table-bar button.on { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.note-editor .cm-table-bar button.danger:hover:not(:disabled) { color: var(--danger); }
+.note-editor .cm-table-bar button:disabled { opacity: 0.35; cursor: default; }
+.note-editor .cm-table-bar .sep { width: 1px; height: 16px; background: var(--hairline); margin: 0 4px; }
+.note-editor .cm-table-w th, .note-editor .cm-table-w td { min-width: 3em; }
+.note-editor .cm-table-w td:empty::after, .note-editor .cm-table-w th:empty::after { content: "\200b"; }
+.note-editor .cm-table-w .editing { padding: 0 !important; outline: 2px solid var(--accent); outline-offset: -2px; }
+.note-editor .cm-cell-input { display: block; width: 100%; min-width: 6em; border: 0; outline: none; resize: none; overflow: hidden; background: var(--card);
+  font: inherit; color: inherit; text-align: inherit; padding: 5px 10px; margin: 0; line-height: 1.5; box-sizing: border-box; }
+.note-editor th .cm-cell-input { font-weight: 600; background: var(--code-bg); }
+/* 代码块顶栏：语言、复制 */
+.note-editor .cm-code-head { display: inline-flex; align-items: center; gap: 6px; font-family: var(--sans); font-size: 12px; }
+.note-editor .cm-code-head select { border: 1px solid var(--hairline); background: var(--card); color: var(--ink-2); font: inherit; border-radius: 6px; padding: 2px 4px; cursor: pointer; }
+.note-editor .cm-code-head button { border: 0; background: none; color: var(--ink-3); font: inherit; cursor: pointer; padding: 2px 6px; border-radius: 6px; }
+.note-editor .cm-code-head button:hover { background: rgba(127, 120, 105, 0.12); color: var(--ink); }
 .note-editor .cm-table-w table { border-collapse: collapse; font-size: 0.92em; line-height: 1.5; }
 .note-editor .cm-table-w th, .note-editor .cm-table-w td { border: 1px solid var(--hairline); padding: 5px 10px; vertical-align: top; }
 .note-editor .cm-table-w th { background: var(--code-bg); font-weight: 600; }

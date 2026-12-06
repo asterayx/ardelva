@@ -24,6 +24,66 @@ export interface LiveOptions {
 
 const hidden = Decoration.replace({});
 
+/// 代码块顶栏里可选的语言（空 = 纯文本）；原文里写的别的语言也保留显示
+export const CODE_LANGS: [string, string][] = [
+  ["", "纯文本"], ["js", "JavaScript"], ["ts", "TypeScript"], ["python", "Python"], ["java", "Java"], ["go", "Go"], ["rust", "Rust"],
+  ["c", "C"], ["cpp", "C++"], ["csharp", "C#"], ["swift", "Swift"], ["kotlin", "Kotlin"], ["php", "PHP"], ["ruby", "Ruby"],
+  ["sql", "SQL"], ["bash", "Shell"], ["json", "JSON"], ["yaml", "YAML"], ["xml", "XML"], ["html", "HTML"], ["css", "CSS"],
+  ["svg", "SVG"], ["markdown", "Markdown"], ["mermaid", "Mermaid 图"],
+];
+const FENCE = /^(\s*)(`{3,}|~{3,})[ \t]*([^\s`]*)/;
+
+/// 代码块的顶栏（光标不在开头那行 ``` 时代替它显示）：选语言（改的是 ``` 后面的语言名）、复制代码
+class CodeHeaderWidget extends WidgetType {
+  constructor(readonly lang: string) { super(); }
+  eq(o: CodeHeaderWidget) { return o.lang === this.lang; }
+  toDOM(view: EditorView) {
+    const d = document.createElement("span");
+    d.className = "cm-code-head";
+    const fenceLine = () => { try { return view.state.doc.lineAt(view.posAtDOM(d)); } catch { return null; } };
+    const sel = document.createElement("select");
+    sel.title = "代码的语言（决定高亮）";
+    const known = CODE_LANGS.some(([v]) => v === this.lang.toLowerCase());
+    for (const [v, label] of known ? CODE_LANGS : [...CODE_LANGS, [this.lang, this.lang] as [string, string]]) {
+      const op = document.createElement("option");
+      op.value = v;
+      op.textContent = label;
+      sel.append(op);
+    }
+    sel.value = known ? this.lang.toLowerCase() : this.lang;
+    sel.addEventListener("mousedown", (e) => e.stopPropagation());
+    sel.addEventListener("change", () => {
+      const l = fenceLine();
+      const m = l && FENCE.exec(l.text);
+      if (!l || !m) return;
+      const from = l.from + m[1].length + m[2].length;
+      view.dispatch({ changes: { from, to: l.from + m[0].length, insert: sel.value } });
+    });
+    const copy = document.createElement("button");
+    copy.type = "button";
+    copy.textContent = "复制";
+    copy.title = "复制这段代码";
+    copy.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); });
+    copy.addEventListener("click", (e) => {
+      e.preventDefault(); e.stopPropagation();
+      const l = fenceLine();
+      const m = l && FENCE.exec(l.text);
+      if (!l || !m) return;
+      const doc = view.state.doc;
+      const lines: string[] = [];
+      for (let n = l.number + 1; n <= doc.lines; n++) {
+        const t = doc.line(n).text;
+        if (t.trimStart().startsWith(m[2])) break;
+        lines.push(t);
+      }
+      void navigator.clipboard?.writeText(lines.join("\n")).then(() => { copy.textContent = "已复制"; setTimeout(() => { copy.textContent = "复制"; }, 1500); });
+    });
+    d.append(sel, copy);
+    return d;
+  }
+  ignoreEvent() { return true; }
+}
+
 class BulletWidget extends WidgetType {
   eq() { return true; }
   toDOM() { const s = document.createElement("span"); s.className = "cm-bullet"; s.textContent = "•"; return s; }
@@ -266,6 +326,13 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
           }
           case "FencedCode": case "CodeBlock": {
             codeRanges.push([n.from, n.to]);
+            if (name === "FencedCode") {
+              // 光标不在 ``` 那两行时：开头一行换成顶栏（语言、复制），结尾一行隐藏
+              const first = doc.lineAt(n.from), lastL = doc.lineAt(n.to);
+              const m = FENCE.exec(first.text);
+              if (m && !isActive(first.from)) decos.push(Decoration.replace({ widget: new CodeHeaderWidget(m[3]) }).range(first.from, first.to));
+              if (lastL.number > first.number && FENCE.test(lastL.text) && !isActive(lastL.from) && lastL.to > lastL.from) decos.push(hidden.range(lastL.from, lastL.to));
+            }
             for (let p = n.from; p <= n.to;) {
               const l = doc.lineAt(p);
               const edge = name === "FencedCode" && (l.from === doc.lineAt(n.from).from || l.to === doc.lineAt(n.to).to);

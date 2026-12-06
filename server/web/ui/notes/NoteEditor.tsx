@@ -12,6 +12,8 @@ import { search, searchKeymap } from "@codemirror/search";
 import { tags as t } from "@lezer/highlight";
 import { takePendingCursor, takePendingLine } from "./Templates";
 import { splitFrontmatterBlock } from "../../../src/notes/properties";
+import { newTable } from "../../../src/notes/table";
+import { focusTableCell } from "./blocks";
 import { livePreview } from "./livePreview";
 import type { OutlineItem } from "./Outline";
 import { findBlock, findHeading, headingLinkText, newBlockId, ensureBlockId, parseStructure, parseSubpath } from "../../../src/notes/structure";
@@ -99,6 +101,10 @@ export interface EditorHandle {
   insert(text: string): void;
   wrap(before: string, after: string): void;
   linePrefix(prefix: string): void;
+  /// 在光标处（单独成段）插入一张空表格，直接编辑第一格
+  insertTable(): void;
+  /// 在光标处插入代码块（选中了文字就把它放进代码块），光标放进去
+  insertCode(): void;
   /// 整篇换成 text，光标放到 cursor（插入模板用；可以撤销）
   replaceAll(text: string, cursor: number): void;
   /// 给光标所在行的待办设到期日（不是待办先变成待办），在 anchor 旁边弹出日期选择器
@@ -397,6 +403,33 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
         jumpToSub,
         insert: (text) => { view.dispatch(view.state.replaceSelection(text)); view.focus(); },
         wrap: (a, b) => wrapRange(view, a, b),
+        insertTable: () => {
+          const st = view.state;
+          const l = st.doc.lineAt(st.selection.main.head);
+          const md = newTable();
+          // 单独成段：前后各空一行；表格后面放光标（表格本身显示成可编辑的样子，第一格进入编辑）
+          const at = l.text.trim() ? l.to : l.from;
+          const before = l.text.trim() ? "\n\n" : at > 0 && st.doc.sliceString(at - 2, at) !== "\n\n" && at > 1 ? "\n" : "";
+          const after = st.doc.sliceString(at, at + 1) === "\n" ? "\n" : "\n\n";
+          const insert = before + md + after;
+          focusTableCell(md, 0, 0, true);
+          view.dispatch({ changes: { from: at, to: l.text.trim() ? at : l.to, insert }, selection: { anchor: at + insert.length }, scrollIntoView: true, userEvent: "input.table" });
+        },
+        insertCode: () => {
+          const st = view.state;
+          const r = st.selection.main;
+          if (!r.empty) {
+            const a = st.doc.lineAt(r.from), b = st.doc.lineAt(r.to);
+            const body = st.doc.sliceString(a.from, b.to);
+            view.dispatch({ changes: { from: a.from, to: b.to, insert: "```\n" + body + "\n```" }, selection: { anchor: a.from + 4 + body.length }, scrollIntoView: true });
+          } else {
+            const l = st.doc.lineAt(r.head);
+            const pre = l.text.trim() ? "\n" : "";
+            const at = l.text.trim() ? l.to : l.from;
+            view.dispatch({ changes: { from: at, to: l.text.trim() ? at : l.to, insert: pre + "```\n\n```" }, selection: { anchor: at + pre.length + 4 }, scrollIntoView: true });
+          }
+          view.focus();
+        },
         linePrefix: (prefix) => {
           const l = view.state.doc.lineAt(view.state.selection.main.head);
           const has = l.text.startsWith(prefix);

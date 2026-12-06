@@ -7,7 +7,7 @@ import { useLocation } from "wouter";
 import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, Folder, FolderOpen, FolderPlus, History, Image as ImageIcon,
   Link2, MoreHorizontal, Paperclip, Pencil, Search, Trash2, Download, Bold, Italic, Heading, List, ListChecks, Hash, Brackets, X,
-  ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput, RotateCcw,
+  ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput, RotateCcw, Table2, SquareCode,
 } from "lucide-react";
 import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
 import { HtmlCard, HtmlViewer, isHtmlFile } from "./HtmlPreview";
@@ -758,6 +758,8 @@ function FormatBar({ get, onAttach, onTemplate, onAI }: { get: () => EditorHandl
       {b("待办", <ListChecks size={15} />, (h) => h.linePrefix("- [ ] "))}
       <button className="icon-btn sm due-btn" title="到期日（也可以在待办里输入 @明天）" aria-label="到期日" onMouseDown={(e) => e.preventDefault()} onClick={(e) => get()?.setDue(e.currentTarget)}><CalendarClock size={15} /></button>
       {b("链接笔记", <Brackets size={15} />, (h) => h.wrap("[[", "]]"))}
+      {b("表格", <Table2 size={15} />, (h) => h.insertTable())}
+      {b("代码块", <SquareCode size={15} />, (h) => h.insertCode())}
       {b("标签", <Hash size={15} />, (h) => h.insert("#"))}
       <button className="icon-btn sm" title="插入图片或文件" aria-label="插入图片或文件" onMouseDown={(e) => e.preventDefault()} onClick={onAttach}><Paperclip size={15} /></button>
       <button className="icon-btn sm" title="插入模板" aria-label="插入模板" onMouseDown={(e) => e.preventDefault()} onClick={onTemplate}><LayoutTemplate size={15} /></button>

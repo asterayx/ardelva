@@ -18,6 +18,7 @@ import { NotesAPI, baseName, cachedRaw, cachedText, resolveLink, useNotes, type 
 import { CodePreviewCard, HtmlCard, isHtmlFile } from "../HtmlPreview";
 import { extractSubpath } from "../../../src/notes/structure";
 import { evaluateTable, isFormula, FORMULA_ERRORS } from "../../../src/notes/formula";
+import { deleteCol, deleteRow, insertCol, insertRow, parseTable, setAlign, setCell, splitRow, tableMarkdown } from "../../../src/notes/table";
 import { parseProperties, setFrontmatter, splitFrontmatterBlock, type Prop, type PropValue } from "../../../src/notes/properties";
 import { PropertiesPanel } from "./Properties";
 import type { LiveOptions } from "./livePreview";
@@ -261,22 +262,7 @@ class EmbedWidget extends WidgetType {
 // MARK: 表格
 
 /// 一行表格 → 单元格（去掉首尾的 |，\| 不算分隔，行内代码里的 | 也不算）
-export function tableCells(row: string): string[] {
-  let s = row.trim();
-  if (s.startsWith("|")) s = s.slice(1);
-  if (s.endsWith("|") && !s.endsWith("\\|")) s = s.slice(0, -1);
-  const out: string[] = [];
-  let cur = "", code = false;
-  for (let i = 0; i < s.length; i++) {
-    const c = s[i];
-    if (c === "\\" && s[i + 1] === "|") { cur += "|"; i++; continue; }
-    if (c === "`") code = !code;
-    if (c === "|" && !code) { out.push(cur.trim()); cur = ""; continue; }
-    cur += c;
-  }
-  out.push(cur.trim());
-  return out;
-}
+export const tableCells = splitRow;
 
 /// 单元格里的行内 Markdown：加粗、斜体、删除线、高亮、行内代码、公式、[[双链]]、[链接](地址)
 export function renderInline(text: string, into: HTMLElement, o: LiveOptions) {
@@ -323,48 +309,201 @@ export function renderInline(text: string, into: HTMLElement, o: LiveOptions) {
 
 export function decodeSafe(s: string) { try { return decodeURIComponent(s); } catch { return s; } }
 
+/// 正在新建 / 改结构的表格：重新渲染后接着编辑哪一格（按表格的新原文认）
+let pendingCell: { source: string; r: number; c: number; select?: boolean } | null = null;
+export function focusTableCell(source: string, r: number, c: number, select = false) { pendingCell = { source, r, c, select }; }
+
+const ALIGN_LABEL: Record<"left" | "center" | "right", string> = { left: "左对齐", center: "居中", right: "右对齐" };
+
+/// 表格：所见即所得。点单元格直接改（Tab / Shift+Tab 左右换格，Enter 到下一行，最后一格再按会加一行，Esc 离开），
+/// 上方工具条插入 / 删除行列、改这一列的对齐，「原文」进入 Markdown 编辑。改完（离开表格或改结构时）整张表写回原文，可以撤销。
 class TableWidget extends WidgetType {
   constructor(readonly source: string, readonly o: LiveOptions) { super(); }
   eq(other: TableWidget) { return other.source === this.source; }
   toDOM(view: EditorView) {
-    const rows = this.source.split("\n");
-    const aligns = tableCells(rows[1] ?? "").map((c) => (c.startsWith(":") && c.endsWith(":") ? "center" : c.endsWith(":") ? "right" : "left"));
-    const cols = Math.max(aligns.length, 1);
+    const source = this.source, o = this.o;
+    let model = parseTable(source);
+    let cur: { r: number; c: number } | null = null;
+    let last = { r: 1, c: 0 };
     const wrap = document.createElement("div");
     wrap.className = "cm-table-w";
+    const bar = document.createElement("div");
+    bar.className = "cm-table-bar";
+    const scroll = document.createElement("div");
+    scroll.className = "cm-table-scroll";
     const table = document.createElement("table");
-    const add = (parent: HTMLElement, cells: string[], tag: "th" | "td") => {
-      const tr = document.createElement("tr");
-      for (let c = 0; c < cols; c++) {
-        const cell = document.createElement(tag);
-        cell.style.textAlign = aligns[c] ?? "left";
-        renderInline(cells[c] ?? "", cell, this.o);
-        tr.append(cell);
-      }
-      parent.append(tr);
-    };
-    // 以「=」开头的单元格是公式：显示计算结果，鼠标停留看公式
-    const raw = [rows[0], ...rows.slice(2)].map(tableCells);
-    const values = raw.some((r) => r.some(isFormula)) ? evaluateTable(raw) : raw;
-    const decorate = (tr: HTMLElement, r: number) => {
-      raw[r].forEach((cell, c) => {
-        if (!isFormula(cell) || c >= cols) return;
-        const td = tr.children[c] as HTMLElement;
-        td.textContent = values[r][c];
+    scroll.append(table);
+    wrap.append(bar, scroll);
+    const cellEl = (r: number, c: number) => (table.rows[r]?.cells[c] ?? null) as HTMLTableCellElement | null;
+
+    // 显示：行内 Markdown 排好版；「=」开头的公式显示计算结果，鼠标停留看公式
+    const show = (td: HTMLElement, r: number, c: number, values: string[][]) => {
+      const raw = model.rows[r][c];
+      td.textContent = "";
+      td.className = "";
+      td.removeAttribute("title");
+      const a = model.aligns[c] ?? "left";
+      td.style.textAlign = a;
+      if (isFormula(raw)) {
+        const v = values[r][c];
+        td.textContent = v;
         td.classList.add("cm-formula");
-        if (FORMULA_ERRORS.includes(values[r][c])) td.classList.add("error");
-        if (td.style.textAlign === "left" && !FORMULA_ERRORS.includes(values[r][c]) && /^-?[\d.]+(e[-+]?\d+)?$/.test(values[r][c])) td.style.textAlign = "right";
-        td.title = cell.trim();
-      });
+        if (FORMULA_ERRORS.includes(v)) td.classList.add("error");
+        else if (a === "left" && /^-?[\d.]+(e[-+]?\d+)?$/.test(v)) td.style.textAlign = "right";
+        td.title = raw.trim();
+      } else renderInline(raw, td, o);
     };
-    const thead = document.createElement("thead");
-    add(thead, raw[0], "th");
-    decorate(thead.lastElementChild as HTMLElement, 0);
-    const tbody = document.createElement("tbody");
-    raw.slice(1).forEach((cells, i) => { add(tbody, cells, "td"); decorate(tbody.lastElementChild as HTMLElement, i + 1); });
-    table.append(thead, tbody);
-    wrap.append(table);
-    wrap.addEventListener("mousedown", (e) => { e.preventDefault(); enter(view, wrap); });
+    const values = () => (model.rows.some((r) => r.some(isFormula)) ? evaluateTable(model.rows) : model.rows);
+    const showAll = () => { const v = values(); model.rows.forEach((row, r) => row.forEach((_, c) => { if (!(cur && cur.r === r && cur.c === c)) { const td = cellEl(r, c); if (td) show(td, r, c, v); } })); };
+
+    const render = () => {
+      table.textContent = "";
+      const thead = document.createElement("thead"), tbody = document.createElement("tbody");
+      model.rows.forEach((row, r) => {
+        const tr = document.createElement("tr");
+        row.forEach((_, c) => {
+          const td = document.createElement(r === 0 ? "th" : "td");
+          td.addEventListener("mousedown", (e) => {
+            e.stopPropagation();
+            if (cur && cur.r === r && cur.c === c) return;
+            e.preventDefault();
+            edit(r, c);
+          });
+          tr.append(td);
+        });
+        (r === 0 ? thead : tbody).append(tr);
+      });
+      table.append(thead, tbody);
+      showAll();
+    };
+
+    // 把正在编辑的格写回 model（不改原文）
+    const finish = () => {
+      if (!cur) return;
+      const td = cellEl(cur.r, cur.c);
+      const ta = td?.querySelector("textarea");
+      if (ta) model = setCell(model, cur.r, cur.c, ta.value);
+      cur = null;
+      wrap.classList.remove("active");
+      showAll();
+    };
+    // 整张表写回原文；focus：重新渲染后接着编辑的格
+    const commit = (focus?: { r: number; c: number; select?: boolean }) => {
+      const md = tableMarkdown(model);
+      if (md === source) { if (focus) edit(focus.r, focus.c, focus.select); return; }
+      let from: number;
+      try { from = view.posAtDOM(wrap); } catch { return; }
+      if (view.state.doc.sliceString(from, from + source.length) !== source) return;
+      if (focus) focusTableCell(md, focus.r, focus.c, focus.select);
+      view.dispatch({ changes: { from, to: from + source.length, insert: md }, userEvent: "input.table" });
+    };
+    // 离开表格：光标放到表格后面
+    const leave = (before = false) => {
+      finish();
+      let from: number;
+      try { from = view.posAtDOM(wrap); } catch { return; }
+      const md = tableMarkdown(model);
+      commit();
+      const doc = view.state.doc;
+      const end = from + (doc.sliceString(from, from + md.length) === md ? md.length : source.length);
+      if (before) view.dispatch({ selection: { anchor: Math.max(0, from - 1) }, scrollIntoView: true });
+      else {
+        // 表格后面要隔一个空行，光标放在空行下面那一行：接着写的字不会被当成表格的一行
+        let k = 0;
+        while (k < 3 && doc.sliceString(end + k, end + k + 1) === "\n") k++;
+        const insert = k >= 3 ? "" : "\n".repeat(2 - k) + (end + k < doc.length ? "\n" : "");
+        view.dispatch({ changes: insert ? { from: end + k, insert } : undefined, selection: { anchor: end + 2 }, scrollIntoView: true, userEvent: "input.table" });
+      }
+      view.focus();
+    };
+
+    const edit = (r: number, c: number, select = false) => {
+      finish();
+      const td = cellEl(r, c);
+      if (!td) return;
+      cur = { r, c };
+      last = { r, c };
+      wrap.classList.add("active");
+      updateBar();
+      td.textContent = "";
+      td.classList.add("editing");
+      const ta = document.createElement("textarea");
+      ta.className = "cm-cell-input";
+      ta.rows = 1;
+      ta.value = model.rows[r][c];
+      ta.spellcheck = false;
+      const fit = () => { ta.style.height = "auto"; ta.style.height = `${ta.scrollHeight}px`; };
+      ta.addEventListener("input", () => { ta.value = ta.value.replace(/\r?\n/g, " "); fit(); });
+      ta.addEventListener("mousedown", (e) => e.stopPropagation());
+      ta.addEventListener("keydown", (e) => {
+        e.stopPropagation();
+        if (e.isComposing || e.keyCode === 229) return; // 输入法选字时的回车不算
+        const rows = model.rows.length, cols = model.aligns.length;
+        const go = (nr: number, nc: number) => { e.preventDefault(); edit(nr, nc, true); };
+        const grow = (nr: number, nc: number) => { e.preventDefault(); finish(); model = insertRow(model, rows); commit({ r: nr, c: nc, select: true }); };
+        if (e.key === "Tab" && !e.shiftKey) { if (c + 1 < cols) go(r, c + 1); else if (r + 1 < rows) go(r + 1, 0); else grow(r + 1, 0); }
+        else if (e.key === "Tab" && e.shiftKey) { if (c > 0) go(r, c - 1); else if (r > 0) go(r - 1, cols - 1); else e.preventDefault(); }
+        else if (e.key === "Enter" && !e.shiftKey) { if (r + 1 < rows) go(r + 1, c); else grow(r + 1, c); }
+        else if (e.key === "Enter") e.preventDefault();
+        else if (e.key === "Escape") { e.preventDefault(); leave(); }
+        else if (e.key === "ArrowUp" && !ta.value.slice(0, ta.selectionStart).includes("\n") && ta.selectionStart === ta.selectionEnd && ta.scrollHeight <= 40) { if (r > 0) go(r - 1, c); else { e.preventDefault(); leave(true); } }
+        else if (e.key === "ArrowDown" && ta.selectionStart === ta.selectionEnd && ta.scrollHeight <= 40) { if (r + 1 < rows) go(r + 1, c); else { e.preventDefault(); leave(); } }
+      });
+      // 焦点离开整张表：写回原文
+      ta.addEventListener("blur", () => setTimeout(() => {
+        if (wrap.isConnected && !wrap.contains(document.activeElement) && cur?.r === r && cur?.c === c) { finish(); commit(); }
+      }, 0));
+      td.append(ta);
+      fit();
+      ta.focus();
+      if (select) ta.select(); else ta.setSelectionRange(ta.value.length, ta.value.length);
+    };
+
+    // 工具条
+    const btn = (label: string, title: string, run: () => void, cls = "") => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = label;
+      b.title = title;
+      if (cls) b.className = cls;
+      b.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); });
+      b.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); run(); });
+      bar.append(b);
+      return b;
+    };
+    const at = () => cur ?? last;
+    const structural = (f: (p: { r: number; c: number }) => { r: number; c: number }) => {
+      const p = at();
+      finish();
+      const focus = f(p);
+      commit(focus);
+    };
+    btn("＋行", "在下面插入一行", () => structural(({ r, c }) => { const nr = Math.max(1, r + 1); model = insertRow(model, nr); return { r: nr, c }; }));
+    btn("＋列", "在右边插入一列", () => structural(({ r, c }) => { model = insertCol(model, c + 1); return { r, c: c + 1 }; }));
+    const delRow = btn("删行", "删除这一行", () => structural(({ r, c }) => { model = deleteRow(model, r); return { r: Math.min(r, model.rows.length - 1), c }; }), "danger");
+    const delCol = btn("删列", "删除这一列", () => structural(({ r, c }) => { model = deleteCol(model, c); return { r, c: Math.min(c, model.aligns.length - 1) }; }), "danger");
+    const sep = document.createElement("span");
+    sep.className = "sep";
+    bar.append(sep);
+    const alignBtns = (["left", "center", "right"] as const).map((a) => btn(a === "left" ? "⇤" : a === "center" ? "⇔" : "⇥", `这一列${ALIGN_LABEL[a]}`, () => structural(({ r, c }) => { model = setAlign(model, c, model.aligns[c] === a ? null : a); return { r, c }; })));
+    const sep2 = document.createElement("span");
+    sep2.className = "sep";
+    bar.append(sep2);
+    btn("原文", "编辑表格的 Markdown 原文", () => { finish(); commit(); let from: number; try { from = view.posAtDOM(wrap); } catch { return; } view.dispatch({ selection: { anchor: from } }); view.focus(); });
+    const updateBar = () => {
+      const { r, c } = at();
+      delRow.disabled = r < 1;
+      delCol.disabled = model.aligns.length <= 1;
+      alignBtns.forEach((b, i) => b.classList.toggle("on", model.aligns[c] === (["left", "center", "right"] as const)[i]));
+    };
+
+    render();
+    updateBar();
+    if (pendingCell && pendingCell.source === source) {
+      const p = pendingCell;
+      pendingCell = null;
+      requestAnimationFrame(() => { if (wrap.isConnected) edit(Math.min(p.r, model.rows.length - 1), Math.min(p.c, model.aligns.length - 1), p.select); });
+    }
     return wrap;
   }
   ignoreEvent() { return true; }
