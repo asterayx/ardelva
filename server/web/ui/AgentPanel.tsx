@@ -1,8 +1,8 @@
 // Agent 侧栏：每个页面都可以带的同一个助理输入框。自动带上「当前在看的内容」（现在是笔记和选中的文字），
 // 可以选结果放哪（只回答 / 写进这篇 / 新建笔记）；在这里开始的对话关联到这篇笔记，下次打开接着聊。
-import { useEffect, useMemo, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "wouter";
-import { FileText, History, Paperclip, Plus, Sparkles, TextSelect, X } from "lucide-react";
+import { FileText, History, Paperclip, Plus, Sparkles, TextCursorInput, TextSelect, X } from "lucide-react";
 import { API, type Attachment, type ChatMessage } from "../lib/api";
 import type { MessageContext } from "../../src/protocol";
 import { useStore } from "../lib/store";
@@ -10,6 +10,7 @@ import { Composer, MessageList, selectionLabel, sendChat } from "./Chat";
 import { Lightbox } from "./common";
 import type { PageType } from "../lib/pages";
 import { useAgentRequest } from "../lib/agentRequest";
+import type { NoteAnchor } from "../lib/noteAnchor";
 
 export type AgentOutput = NonNullable<MessageContext["output"]>;
 
@@ -24,7 +25,7 @@ export interface AgentSubject {
 
 const OUTPUTS: { v: AgentOutput; label: string; hint: string }[] = [
   { v: "answer", label: "回答", hint: "只在这里回答，不改笔记" },
-  { v: "note", label: "写进这篇", hint: "让助理直接修改这篇笔记（每次修改前会请你确认）" },
+  { v: "note", label: "写进这篇", hint: "让助理写进这篇笔记（点了 ✨ 就写到选中处或光标处；写入前都会请你确认）" },
   { v: "new_note", label: "新建笔记", hint: "结果存成一篇新笔记，注明来源" },
 ];
 
@@ -52,7 +53,7 @@ export interface AgentFile { id: string; path: string; size: number }
 
 const fileName = (p: string) => p.split("/").pop() ?? p;
 
-export function AgentPanel({ subject, selection, onClose, onInsert, pageType, files = [] }: {
+export function AgentPanel({ subject, selection, onClose, onInsert, pageType, files = [], anchor = null, anchorLabel = "", onClearAnchor, onAnswer, ask }: {
   subject: AgentSubject;
   /// 编辑器里当前选中的文字（没有为空）
   selection: string;
@@ -63,6 +64,14 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   pageType?: PageType | null;
   /// 这篇引用的附件：点一下勾选，随消息交给助理（服务器解析 PDF、Office、图片后发给模型）
   files?: AgentFile[];
+  /// 点 ✨ 时记下的位置（选中的文字或光标）：「写进这篇」时回答就写到这里
+  anchor?: NoteAnchor | null;
+  anchorLabel?: string;
+  onClearAnchor?: () => void;
+  /// 写到这里的回答出来了：显示改动让用户确认
+  onAnswer?: (text: string) => void;
+  /// 点了 ✨：输入框拿到焦点（text 是「@ai 指令」带来的、直接发送的指令）
+  ask?: { seq: number; text?: string } | null;
 }) {
   const isFile = subject.kind === "file";
   const examples = pageType?.actions.length ? pageType.actions : GENERIC_EXAMPLES;
@@ -96,16 +105,21 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   }, [convId, subject.id]);
 
   const sel = withSel ? selection.trim() : "";
+  /// 写到这里：等这次回答结束，把最后的回答交给 onAnswer
+  const pending = useRef<{ after: number; sawRun: boolean } | null>(null);
   const send = async (text: string, attachments: Attachment[], effort: ChatMessage["effort"], over?: { selection?: string; output?: AgentOutput }) => {
-    const useSel = over?.selection ?? sel;
     const out = over?.output ?? output;
+    const here = !over && !isFile && out === "note" && anchor && onAnswer ? anchor : null;
+    const useSel = here ? here.text.trim() : over?.selection ?? sel;
     const fileIds = [...picked].filter((id) => id === subject.id || files.some((f) => f.id === id));
     const context: MessageContext = {
       note: withNote || over || isFile ? { id: subject.id, path: subject.path } : null,
       selection: useSel ? useSel.slice(0, 8000) : null,
       output: isFile ? (out === "new_note" ? "new_note" : "answer") : withNote || over ? out : out === "new_note" ? "new_note" : "answer",
       files: fileIds.length ? fileIds : null,
+      anchor: here ? { selected: !!here.text, before: here.before, after: here.after } : null,
     };
+    if (here) pending.current = { after: useStore.getState().messages[convId ?? ""]?.length ?? 0, sawRun: false };
     const id = await sendChat({
       id: convId, text, attachments, effort, context,
       subject: { kind: "note", id: subject.id, path: subject.path },
@@ -125,6 +139,29 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [req, subject.id, run]);
 
+  // 写到这里的回答结束了：交给笔记页显示改动
+  useEffect(() => {
+    const p = pending.current;
+    if (!p) return;
+    if (run) { p.sawRun = true; return; }
+    if (!p.sawRun) return;
+    pending.current = null;
+    const last = (messages ?? []).slice(p.after).filter((m) => m.role === "assistant" && m.text.trim()).pop();
+    if (last && !last.isError) onAnswer?.(last.text);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [run, messages]);
+
+  // 点了 ✨：切到「写到这里」，输入框拿到焦点；「@ai 指令」直接发送
+  useEffect(() => {
+    if (!ask) return;
+    if (anchor && !isFile) setOutput("note");
+    if (ask.text) {
+      if (run) return;
+      void send(ask.text, [], null);
+    } else setTimeout(() => document.querySelector<HTMLTextAreaElement>(".agent-panel textarea")?.focus(), 0);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ask?.seq]);
+
   const newChat = () => { setConvId(undefined); rememberConv(subject.id, undefined); setShowList(false); };
   const conv = related.find((c) => c.id === convId);
 
@@ -139,10 +176,11 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   ) : (
     <button key={f.id} className="agent-chip add" title={`把附件「${f.path}」一起交给助理`} onClick={() => toggleFile(f.id)}><Paperclip size={12} />{fileName(f.path)}</button>
   ));
-  const chips: ReactNode = isFile ? <div className="agent-chips">{fileChips}</div> : (withNote || sel) ? (
+  const chips: ReactNode = isFile ? <div className="agent-chips">{fileChips}</div> : (withNote || sel || anchor) ? (
     <div className="agent-chips">
       {withNote && <span className="agent-chip" title={subject.path}><FileText size={13} />{subject.title}<button onClick={() => setWithNote(false)} aria-label="不带这篇笔记"><X size={11} /></button></span>}
-      {sel && <span className="agent-chip" title={sel}><TextSelect size={13} />选中的「{selectionLabel(sel, 18)}」<button onClick={() => setWithSel(false)} aria-label="不带选中的文字"><X size={11} /></button></span>}
+      {anchor && output === "note" && <span className="agent-chip here" title="回答写到这里，确认后才写进笔记"><TextCursorInput size={13} />写到{anchorLabel}<button onClick={onClearAnchor} aria-label="不写到这里，让助理自己决定改哪里"><X size={11} /></button></span>}
+      {sel && !(anchor && output === "note" && anchor.text.trim() === sel) && <span className="agent-chip" title={sel}><TextSelect size={13} />选中的「{selectionLabel(sel, 18)}」<button onClick={() => setWithSel(false)} aria-label="不带选中的文字"><X size={11} /></button></span>}
       {fileChips}
     </div>
   ) : (
@@ -152,7 +190,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   const outputPicker = (
     <div className="agent-output" role="radiogroup" aria-label="结果放哪">
       {OUTPUTS.filter((o) => (withNote && !isFile) || o.v !== "note").map((o) => (
-        <button key={o.v} role="radio" aria-checked={output === o.v} className={output === o.v ? "on" : ""} title={o.hint} onClick={() => setOutput(o.v)}>{o.label}</button>
+        <button key={o.v} role="radio" aria-checked={output === o.v} className={output === o.v ? "on" : ""} title={o.hint} onClick={() => setOutput(o.v)}>{o.v === "note" && anchor ? "写到这里" : o.label}</button>
       ))}
     </div>
   );
@@ -196,7 +234,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
       )}
       <MessageList id={convId} messages={messages ?? EMPTY} run={run} loading={!!convId && !messages} onImage={setLightbox} empty={empty} onInsert={onInsert} />
       <Composer key={`${subject.id}:${convId ?? "new"}`} running={!!run} onSend={send} onStop={() => convId && void API.cancel(convId)}
-        placeholder={sel ? "针对选中的文字提问或下指令" : `问问关于这篇的…`} top={<>{quick}{chips}</>} bottom={outputPicker} autoFocus={false} />
+        placeholder={anchor && output === "note" ? (anchor.text ? "要怎么改这段？例如：改成正式语气、变成表格" : "要在这里写什么？例如：续写一段、插入预算表、把刚才的方案写进来") : sel ? "针对选中的文字提问或下指令" : `问问关于这篇的…`} top={<>{quick}{chips}</>} bottom={outputPicker} autoFocus={false} />
       {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
     </aside>
   );

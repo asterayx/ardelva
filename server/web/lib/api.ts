@@ -139,8 +139,6 @@ export const API = {
   /// 翻译（流式）：document 为 true 时按段落分块并报告进度
   translate: (body: { text: string; target: string; document?: boolean }, h: StreamHandlers) => ndjson("/translate", body, h),
   /// 笔记 AI 编辑（流式）：from/to 是选区（UTF-16 偏移），返回新的全文
-  noteEdit: async (body: { content: string; instruction: string; from: number; to: number; path?: string }, h: StreamHandlers) =>
-    JSON.parse(await ndjson("/notes/ai-edit", body, h)) as { content: string; summary: string; failed: string[] },
   /// 下载 R2 里的文件（需要令牌，所以不能直接用 <a href>）
   blob: async (key: string): Promise<Blob> => {
     const h = new Headers();

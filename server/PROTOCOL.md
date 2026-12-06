@@ -141,7 +141,7 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 
 用户消息可以带 `effort`（`low` / `medium` / `high`）：用户手动选的思考强度，优先于服务器按问题的自动判断；不带或 null 表示自动。服务商不支持思考强度时忽略。
 
-用户消息可以带 `context`（`MessageContext`，Agent 侧栏用）：`{ note?: { id, path }, selection?: 选中的文字, output?: "answer" | "note" | "new_note" }`。服务端在这一轮的动态上下文里附上：这篇笔记的最新内容（这个对话里已经给过同一版本的只说「没有改动」，最多 2.4 万字）、它 `[[引用]]` 的附件清单、选中的文字，以及结果放哪的要求（`answer` 只回答不改笔记；`note` 用 `note_edit` 改这篇，照常需要用户确认；`new_note` 用 `note_create` 新建并注明来源）。带 `context.note` 新建的对话记下 `subject: { kind: "note", id, path }`（`Conversation.subject`），笔记页的侧栏据此列出这篇的对话。
+用户消息可以带 `context`（`MessageContext`，Agent 侧栏用）：`{ note?: { id, path }, selection?: 选中的文字, output?: "answer" | "note" | "new_note", anchor?: { selected, before, after } }`。服务端在这一轮的动态上下文里附上：这篇笔记的最新内容（这个对话里已经给过同一版本的只说「没有改动」，最多 2.4 万字）、它 `[[引用]]` 的附件清单、选中的文字，以及结果放哪的要求（`answer` 只回答不改笔记；`note` 用 `note_edit` 改这篇，照常需要用户确认；`note` 且带 `anchor`（网页点 ✨ 时记下的选区或光标，`before` / `after` 是前后各几百字原文）时，模型的回答本身就是要写在那个位置的内容（选中时是替换后的整段），不调用 note_edit，客户端按原文和前后文重新定位后显示改动、用户确认后写入；`new_note` 用 `note_create` 新建并注明来源）。带 `context.note` 新建的对话记下 `subject: { kind: "note", id, path }`（`Conversation.subject`），笔记页的侧栏据此列出这篇的对话。
 
 ### `POST /api/conversations/:id/tool-results`
 ```json

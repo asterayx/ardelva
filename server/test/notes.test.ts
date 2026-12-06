@@ -394,6 +394,13 @@ test("Agent 侧栏的页面上下文：附上笔记内容（同一版本不重�
   assert.match(s.contextFor(ctx, [{ contextBlock: t1 } as never]), /80 套/);
   assert.match(s.contextFor({ ...ctx, output: "new_note" }, []), /note_create 新建（放在「客户」，正文开头注明「来源：\[\[需求\]\]」）/);
   assert.match(s.contextFor({ note: { id: "NOPE", path: "x.md" } }, []), /已经不存在/);
+  // 点 ✨ 时带上的位置：回答就是要放在那里的内容，不用 note_edit
+  const here = s.contextFor({ ...ctx, anchor: { selected: true, before: "# A 客户需求\n", after: "" } }, []);
+  assert.match(here, /替换选中的文字/);
+  assert.match(here, /<around>\n# A 客户需求\n⟨这里⟩\n<\/around>/);
+  assert.match(here, /不要调用 note_edit/);
+  assert.doesNotMatch(here, /用 note_edit 改/);
+  assert.match(s.contextFor({ ...ctx, selection: null, anchor: { selected: false, before: "a", after: "b" } }, []), /插入到光标处[\s\S]*a⟨这里⟩b/);
 });
 
 test("首页发的消息：说明已记进今日手帐，不附全文", async () => {

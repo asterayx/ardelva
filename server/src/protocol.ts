@@ -202,6 +202,9 @@ export interface MessageContext {
   selection?: string | null;
   /// 结果放哪：answer = 只回答；note = 写进当前笔记；new_note = 存成新笔记
   output?: "answer" | "note" | "new_note" | null;
+  /// 写到哪里（点 ✨ 时的选区或光标）：有它且 output = note 时，回答本身就是要放在那里的内容，
+  /// 由客户端显示改动、用户确认后写进笔记（不用 note_edit）。before / after 是光标前后的原文（各几百字）
+  anchor?: { selected: boolean; before: string; after: string } | null;
   /// 一起交给助理的笔记附件（笔记库里附件的 id）：服务器解析后作为这条消息的附件发给模型
   files?: string[] | null;
   /// 从哪里发的：home = 首页（今日手帐），消息已经作为随手记记进了 note

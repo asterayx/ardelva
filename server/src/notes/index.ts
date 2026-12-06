@@ -184,7 +184,14 @@ export class NotesService {
     const sel = ctx.selection?.trim();
     if (sel) out.push(`用户选中了下面这段文字，问题多半是针对它的：\n<selection>\n${truncate(sel, 8000)}\n</selection>`);
     const where = live?.kind === "md" ? live.path : null;
-    if (ctx.output === "note" && where) out.push(`用户希望把结果写进这篇笔记：用 note_edit 改「${where}」（选中了文字时改那一段，否则放在合适的位置），不要只在回答里给出；改完用一两句话说明改了什么。`);
+    const anchor = ctx.anchor;
+    if (ctx.output === "note" && where && anchor) {
+      out.push([
+        sel ? "用户选中了上面那段文字，要把结果写在那里（替换选中的文字）。" : "用户把光标放在了笔记里的某个位置，要把结果写在那里（插入到光标处）。",
+        `光标前后的原文（⟨这里⟩ 是${sel ? "选中的文字" : "光标"}的位置）：\n<around>\n${String(anchor.before ?? "").slice(-800)}⟨这里⟩${String(anchor.after ?? "").slice(0, 800)}\n</around>`,
+        `这次的回答就是要放在那里的内容本身：${sel ? "输出替换后的整段文字（不需要改的部分照抄）" : "只输出要插入的内容"}，用 Markdown，和前后文衔接；不要加开场白、解释或总结，不要用代码块把整个回答包起来，也不要调用 note_edit。用户会看到改动对比，确认后才写进笔记。`,
+      ].join("\n"));
+    } else if (ctx.output === "note" && where) out.push(`用户希望把结果写进这篇笔记：用 note_edit 改「${where}」（选中了文字时改那一段，否则放在合适的位置），不要只在回答里给出；改完用一两句话说明改了什么。`);
     else if (ctx.output === "new_note") out.push(`用户希望把结果存成一篇新笔记：用 note_create 新建${where ? `（放在「${parentDir(where) || "根目录"}」，正文开头注明「来源：[[${baseName(where)}]]」）` : ""}，完成后告诉用户新笔记的路径；回答里只简要概括。`);
     else if (where) out.push("默认只在侧栏里回答，不要改笔记；用户明确要求修改时再用 note_edit。");
     return out.join("\n\n");
