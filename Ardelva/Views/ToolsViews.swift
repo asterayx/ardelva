@@ -8,13 +8,6 @@ struct ToolsView: View {
 
     var body: some View {
         List {
-            Section {
-                NavigationLink { CalendarAgendaView() } label: {
-                    Label("日历", systemImage: "calendar")
-                }
-            } footer: {
-                Text("手机上的所有日历（iCloud，以及在系统设置里添加的 Google、飞书等），还有笔记里待办的到期日。助理用的服务器日历在网页的「设置 → 日历」里连接。").appFont(.footnote)
-            }
             if cloud.isActive {
                 Section {
                     NavigationLink { ScheduledTasksView() } label: {

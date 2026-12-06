@@ -301,5 +301,5 @@ final class AppStore {
 }
 
 enum AppTab: Hashable {
-    case chats, notes, translate, tools, settings
+    case chats, notes, plan, translate, more
 }

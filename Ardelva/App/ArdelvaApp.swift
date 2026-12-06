@@ -81,15 +81,15 @@ struct ContentView: View {
             NotesHomeView()
                 .tabItem { Label("笔记", systemImage: "note.text") }
                 .tag(AppTab.notes)
+            PlanView()
+                .tabItem { Label("计划", systemImage: "calendar.badge.checkmark") }
+                .tag(AppTab.plan)
             NavigationStack { TranslateView() }
                 .tabItem { Label("翻译", systemImage: "character.bubble") }
                 .tag(AppTab.translate)
-            NavigationStack { ToolsView() }
-                .tabItem { Label("工具", systemImage: "wrench.and.screwdriver") }
-                .tag(AppTab.tools)
-            NavigationStack { SettingsView() }
-                .tabItem { Label("设置", systemImage: "gearshape") }
-                .tag(AppTab.settings)
+            MoreView()
+                .tabItem { Label("更多", systemImage: "ellipsis.circle") }
+                .tag(AppTab.more)
         }
         .overlay(alignment: .top) { RunNoticeBanner().animation(.snappy, value: watch.notice) }
         // 多个对话同时运行：别的对话跑完时提示（未读点、顶部横幅）

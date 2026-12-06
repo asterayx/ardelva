@@ -3,7 +3,7 @@ import UIKit
 import UserNotifications
 
 // 待办：汇总页（已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期）、日期选择、阅读模式里的 ```tasks 查询块、
-// 本机到期提醒。到期日也显示在「日历」页（Views/CalendarViews.swift）。和网页 web/ui/notes/Todos.tsx 一致。
+// 本机到期提醒。汇总页在「计划」标签页里（待办；今天只看近期的），到期日也显示在「计划 → 日历」（Views/CalendarViews.swift）。和网页 web/ui/notes/Todos.tsx 一致。
 
 // MARK: - 汇总页
 
@@ -12,13 +12,39 @@ struct TodosView: View {
     @Environment(NotesStore.self) private var notes
     @Environment(AppStore.self) private var store
     @Environment(CloudSession.self) private var cloud
-    @AppStorage("notes.todoClosed") private var closedRaw = "later,nodate"
     @AppStorage(TodoReminders.enabledKey) private var reminders = false
+
+    var body: some View {
+        List { TodoSections(path: $path) }
+            .listStyle(.insetGrouped)
+            .navigationTitle("待办")
+            .refreshable { if cloud.isActive { await notes.sync() } else { notes.reload() } }
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Toggle(isOn: $reminders) { Label("到期提醒（上午 9 点）", systemImage: "bell") }
+                    } label: { Image(systemName: "ellipsis.circle") }
+                }
+            }
+            .onChange(of: reminders) {
+                if reminders { TodoReminders.requestAuthorization() }
+                TodoReminders.reschedule(notes.allTasks(excluding: NoteTemplates.settings(store.settings).templateFolder))
+            }
+    }
+}
+
+/// 待办分组（放在 List 里）。only 为空时是全部分组（「计划 → 待办」）；「计划 → 今天」只给 已过期 / 今天 / 明天，不能折叠
+struct TodoSections: View {
+    @Binding var path: [NotesRoute]
+    var only: Set<NoteTodo.Group>?
+    @Environment(NotesStore.self) private var notes
+    @Environment(AppStore.self) private var store
+    @AppStorage("notes.todoClosed") private var closedRaw = "later,nodate"
     @State private var errorText: String?
     @State private var editing: (NoteTodo.Task, NoteTodo.DateField)?
 
     private var today: String { NoteTodo.today() }
-    private var closed: Set<String> { Set(closedRaw.split(separator: ",").map(String.init)) }
+    private var closed: Set<String> { only == nil ? Set(closedRaw.split(separator: ",").map(String.init)) : [] }
 
     var body: some View {
         let all = notes.allTasks(excluding: NoteTemplates.settings(store.settings).templateFolder)
@@ -26,34 +52,28 @@ struct TodosView: View {
         let open = all.filter { !$0.done && !$0.cancelled }
         let grouped = Dictionary(grouping: open.compactMap { t in NoteTodo.group(t, today: today).map { ($0, t) } }, by: \.0)
             .mapValues { $0.map(\.1).sorted(by: NoteTodo.compare) }
+        let shown = grouped.filter { only?.contains($0.key) ?? true }
+        let rest = grouped.filter { !(only?.contains($0.key) ?? true) }.values.reduce(0) { $0 + $1.count }
         let hidden = open.count - grouped.values.reduce(0) { $0 + $1.count }
         let doneToday = all.filter { $0.done && $0.doneDate == today }
-        List {
-            if grouped.isEmpty {
-                Text("没有未完成的待办。在笔记里写「- [ ] 事项 📅 2026-12-10」，或者在待办后面输入 @明天 选日期，就会出现在这里。")
-                    .appFont(.subheadline).foregroundStyle(Theme.secondaryInk)
+        Group {
+            if shown.isEmpty {
+                Section {
+                    Text(only == nil || rest == 0
+                         ? "没有\(only == nil ? "未完成的" : "近期的")待办。在笔记里写「- [ ] 事项 📅 2026-12-10」，或者在待办后面输入 @明天 选日期，就会出现在这里。"
+                         : "今天和明天没有要办的事。之后还有 \(rest) 条，见「待办」。")
+                        .appFont(.subheadline).foregroundStyle(Theme.secondaryInk)
+                } header: {
+                    if only != nil { Text("待办") }
+                }
             }
             ForEach(NoteTodo.Group.allCases, id: \.self) { g in
-                if let list = grouped[g] { section(g.rawValue, g.label, list, color: g == .overdue ? .red : g == .today ? .orange : nil) }
+                if let list = shown[g] { section(g.rawValue, (only == nil ? "" : "待办 · ") + g.label, list, color: g == .overdue ? .red : g == .today ? .orange : nil) }
             }
-            if !doneToday.isEmpty { section("done", "今天完成", doneToday, color: nil) }
-            if hidden > 0 {
+            if !doneToday.isEmpty { section("done", (only == nil ? "" : "待办 · ") + "今天完成", doneToday, color: nil) }
+            if only == nil, hidden > 0 {
                 Text("另有 \(hidden) 条还没到开始日期（🛫）").appFont(.footnote).foregroundStyle(Theme.tertiaryInk)
             }
-        }
-        .listStyle(.insetGrouped)
-        .navigationTitle("待办")
-        .refreshable { if cloud.isActive { await notes.sync() } else { notes.reload() } }
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                Menu {
-                    Toggle(isOn: $reminders) { Label("到期提醒（上午 9 点）", systemImage: "bell") }
-                } label: { Image(systemName: "ellipsis.circle") }
-            }
-        }
-        .onChange(of: reminders) {
-            if reminders { TodoReminders.requestAuthorization() }
-            TodoReminders.reschedule(all)
         }
         .sheet(isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
             if let e = editing {
@@ -82,12 +102,13 @@ struct TodosView: View {
             }
         } header: {
             Button {
+                guard only == nil else { return }
                 var c = closed
                 if c.contains(key) { c.remove(key) } else { c.insert(key) }
                 closedRaw = c.sorted().joined(separator: ",")
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: isClosed ? "chevron.right" : "chevron.down").font(.caption2.weight(.semibold))
+                    if only == nil { Image(systemName: isClosed ? "chevron.right" : "chevron.down").font(.caption2.weight(.semibold)) }
                     Text(label).foregroundStyle(color ?? Theme.secondaryInk)
                     Spacer()
                     Text("\(list.count)").foregroundStyle(Theme.tertiaryInk)

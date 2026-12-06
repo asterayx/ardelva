@@ -23,8 +23,10 @@ func openMeetingNote(_ r: MeetingAPI.Opened, notes: NotesStore, open: (String) -
 
 // MARK: - 日程
 
+/// 今天和之后 7 天的日程，会议点「记笔记」（云端）。showTodos：「计划 → 今天」在上面加已过期、今天、明天的待办，本机模式也能用（没有记笔记）
 struct MeetingAgendaView: View {
     @Binding var path: [NotesRoute]
+    var showTodos = false
     @Environment(NotesStore.self) private var notes
     @Environment(CloudSession.self) private var cloud
     @State private var model = CalendarAgendaModel()
@@ -41,7 +43,7 @@ struct MeetingAgendaView: View {
 
     var body: some View {
         Group {
-            if !cloud.isActive {
+            if !cloud.isActive && !showTodos {
                 ContentUnavailableView("会议记录需要云端", systemImage: "icloud.slash",
                                        description: Text("录音转写、整理笔记在服务器上完成。请先在「设置 > 云端 Agent」登录。"))
             } else if model.status == .notDetermined {
@@ -50,12 +52,12 @@ struct MeetingAgendaView: View {
                 list
             }
         }
-        .navigationTitle("日程")
+        .navigationTitle(showTodos ? "今天" : "日程")
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await model.start()
             load()
-            await meetings.refresh()
+            if cloud.isActive { await meetings.refresh() }
         }
         .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)) { _ in load() }
         .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
@@ -65,6 +67,8 @@ struct MeetingAgendaView: View {
 
     private var list: some View {
         List {
+            if showTodos { TodoSections(path: $path, only: [.overdue, .today, .tomorrow]) }
+            if cloud.isActive {
             Section {
                 Button {
                     go("adhoc") { try await MeetingAPI.open($0, .init(title: "", start: Date().timeIntervalSince1970 * 1000)) }
@@ -75,18 +79,23 @@ struct MeetingAgendaView: View {
             } footer: {
                 Text("在手机上录的是现场的声音。用手机开线上会议时，iOS 不允许别的 App 同时录会议声音，请用电脑上的网页录，或会后导入会议软件的转写。")
             }
+            }
             if !model.authorized {
                 Text("没有日历权限：在「设置 > Ardelva > 日历」里允许「完全访问」后，这里会列出最近的日程。")
                     .appFont(.footnote).foregroundStyle(Theme.secondaryInk)
             }
             ForEach(days) { d in
-                Section(dayName(d.day)) {
+                Section((showTodos ? "日程 · " : "") + dayName(d.day)) {
                     if d.events.isEmpty { Text("没有日程").appFont(.footnote).foregroundStyle(Theme.tertiaryInk) }
                     ForEach(d.events, id: \.self) { e in row(e) }
                 }
             }
         }
-        .refreshable { load(); await meetings.refresh() }
+        .refreshable {
+            load()
+            if cloud.isActive { await meetings.refresh() }
+            if showTodos { if cloud.isActive { await notes.sync() } else { notes.reload() } }
+        }
     }
 
     private func row(_ e: EKEvent) -> some View {
@@ -102,7 +111,9 @@ struct MeetingAgendaView: View {
                     .appFont(.caption).foregroundStyle(Theme.secondaryInk).lineLimit(1)
             }
             Spacer()
-            if let m, let p = m.notePath {
+            if !cloud.isActive {
+                EmptyView()
+            } else if let m, let p = m.notePath {
                 Button { path.append(.note(p)) } label: { Label("笔记", systemImage: "doc.text") }
                     .buttonStyle(.bordered).controlSize(.small)
             } else if busy == key {

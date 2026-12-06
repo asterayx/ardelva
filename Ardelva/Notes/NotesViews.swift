@@ -139,22 +139,11 @@ struct NotesFolderView: View {
                     .keyboardShortcut("o", modifiers: .command)
             }
             ToolbarItem(placement: .topBarTrailing) {
-                Button { path.append(.todos) } label: { Image(systemName: "checklist") }
-                    .accessibilityLabel("待办")
-            }
-            if cloud.isActive {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { path.append(.agenda) } label: { Image(systemName: "calendar.badge.clock") }
-                        .accessibilityLabel("日程")
-                }
-            }
-            ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("新建页面…", systemImage: "doc.badge.plus") { pickTemplate = true }
                     Button("新建文件夹", systemImage: "folder.badge.plus") { prompt = NamePrompt(kind: .folder) }
                     Divider()
                     Button("浏览标签", systemImage: "number") { path.append(.tags(nil)) }
-                    Button("全部待办", systemImage: "checklist") { path.append(.todos) }
                     Button("笔记设置", systemImage: "gearshape") { showSettings = true }
                     if cloud.isActive {
                         Button("回收站", systemImage: "trash") { showTrash = true }
