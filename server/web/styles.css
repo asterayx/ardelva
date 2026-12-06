@@ -1136,3 +1136,10 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
   .agent-panel .agent-empty > svg, .agent-panel .agent-empty p { display: none; }
   .notes.with-agent .notes-scroll { padding-bottom: min(56vh, 520px); }
 }
+
+/* 附件页的按钮、「移动到…」的文件夹列表 */
+.file-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 4px; }
+.move-list { max-height: min(50vh, 360px); }
+.move-list b { display: flex; align-items: center; gap: 7px; }
+.move-list small { padding-left: 21px; }
+.move-list button:disabled { cursor: default; opacity: .6; }

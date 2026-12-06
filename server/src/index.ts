@@ -67,7 +67,10 @@ const SNAPSHOT_SCRIPT = `<script src="/vendor/html-to-image.js"><\/script><scrip
     var bottom = 0; if (b) for (var i = 0; i < b.children.length; i++) { var r = b.children[i].getBoundingClientRect(); if (r.height) bottom = Math.max(bottom, r.bottom + scrollY); }
     var h = Math.min(Math.max(bottom ? Math.ceil(bottom + 16) : el.scrollHeight, 120), 1600);
     if (!window.htmlToImage) return done({ error: "截图脚本没有加载" });
-    htmlToImage.toPng(b || el, { width: innerWidth, height: h, pixelRatio: 2, backgroundColor: getComputedStyle(el).backgroundColor !== "rgba(0, 0, 0, 0)" ? getComputedStyle(el).backgroundColor : "#ffffff", skipFonts: true })
+    var opts = { width: innerWidth, height: h, pixelRatio: 2, backgroundColor: getComputedStyle(el).backgroundColor !== "rgba(0, 0, 0, 0)" ? getComputedStyle(el).backgroundColor : "#ffffff", skipFonts: true };
+    // Safari 第一次画时嵌进去的图片（包括 three.js、图表这些画布转成的图片）常常还没解码，画出来是空白：先空跑一次
+    htmlToImage.toCanvas(b || el, opts).catch(function () {})
+      .then(function () { return htmlToImage.toPng(b || el, opts); })
       .then(function (png) { done({ png: png }); }, function (e) { done({ error: String(e && e.message || e) }); });
   }
   if (document.readyState === "complete") go(); else addEventListener("load", go);
@@ -77,9 +80,18 @@ const SNAPSHOT_SCRIPT = `<script src="/vendor/html-to-image.js"><\/script><scrip
 const STORAGE_SHIM = `(function(){function S(){var d=Object.create(null);return{getItem:function(k){k=String(k);return k in d?d[k]:null},setItem:function(k,v){d[String(k)]=String(v)},removeItem:function(k){delete d[String(k)]},clear:function(){d=Object.create(null)},key:function(i){return Object.keys(d)[i]||null},get length(){return Object.keys(d).length}}}["localStorage","sessionStorage"].forEach(function(n){try{window[n].length}catch(e){try{Object.defineProperty(window,n,{value:S(),configurable:true})}catch(_){}}})})();`;
 const PREVIEW_SHELL = `<!doctype html><meta charset="utf-8"><script>
 ${STORAGE_SHIM}
+// 截图时 WebGL 画布要保留画好的内容（默认画完一帧就清空，截出来是空白）
+function keepWebGL() {
+  var get = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (t, o) {
+    if (/^(webgl2?|experimental-webgl)$/.test(t)) o = Object.assign({}, o, { preserveDrawingBuffer: true });
+    return get.call(this, t, o);
+  };
+}
 var SNAP = ${JSON.stringify(SNAPSHOT_SCRIPT).replace(/<\//g, "<\\/")};
 addEventListener("message", function (e) {
   if (e.source !== parent || typeof e.data !== "object" || !e.data || e.data.type !== "ardelva-preview") return;
+  if (e.data.snapshot) keepWebGL();
   document.open(); document.write(String(e.data.html) + (e.data.snapshot ? SNAP : "")); document.close();
 }, { once: false });
 parent.postMessage({ type: "ardelva-preview-ready" }, "*");

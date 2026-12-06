@@ -7,7 +7,7 @@ import { useLocation } from "wouter";
 import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, Folder, FolderOpen, FolderPlus, History, Image as ImageIcon,
   Link2, MoreHorizontal, Paperclip, Pencil, Search, Trash2, Download, Bold, Italic, Heading, List, ListChecks, Hash, Brackets, X,
-  ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus,
+  ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput,
 } from "lucide-react";
 import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
 import { HtmlCard, isHtmlFile } from "./HtmlPreview";
@@ -25,6 +25,7 @@ import { CommandPalette, QuickSwitcher, touchRecent, type Command } from "./note
 import { Outline, type OutlineItem } from "./notes/Outline";
 import { AgentPanel } from "./AgentPanel";
 import { TrashModal } from "./notes/Trash";
+import { MoveToDialog } from "./notes/MoveTo";
 import { usePagesSync } from "../lib/pages";
 import { useAgentRequest } from "../lib/agentRequest";
 import { NewPageDialog, type NewPageInit } from "./notes/NewPage";
@@ -78,6 +79,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<{ note: NoteMeta; snippet: string }[] | null>(null);
   const [saveState, setSaveState] = useState<{ s: SaveState; msg?: string }>({ s: "saved" });
+  const [moving, setMoving] = useState<NoteMeta | string | null>(null);
   const [dialog, setDialog] = useState<null | { kind: "folder" | "rename"; dir?: string; target?: NoteMeta | string; value: string }>(null);
   const [nset] = useNoteSettings();
   const [sideTab, setSideTab] = useState<"files" | "tags" | "todo" | "agenda">(() => (localStorage.getItem("ardelva.notesTab") as "files" | "tags" | "todo" | "agenda") ?? "files");
@@ -311,7 +313,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
 
   const remove = async (t: NoteMeta | string) => {
     const label = typeof t === "string" ? `文件夹「${t}」和里面的全部内容` : `「${baseName(t.path)}」`;
-    if (!(await confirm.ask(`删除${label}？`, { body: `各设备上都会删除。删掉的内容放进回收站，${nset.trashDays < 0 ? "随时" : `${nset.trashDays} 天内`}可以恢复。`, confirm: "删除", danger: true }))) return;
+    const refNote = typeof t !== "string" && t.kind === "file" ? "引用它的笔记里会显示成找不到。" : "";
+    if (!(await confirm.ask(`删除${label}？`, { body: `${refNote}各设备上都会删除。删掉的内容放进回收站，${nset.trashDays < 0 ? "随时" : `${nset.trashDays} 天内`}可以恢复。`, confirm: "删除", danger: true }))) return;
     await act(async () => {
       await NotesAPI.remove(typeof t === "string" ? { path: t } : { id: t.id });
       if (typeof t !== "string" ? t.id === id : note && note.path.toLowerCase().startsWith(t.toLowerCase() + "/")) navigate("/notes", { replace: true });
@@ -416,7 +419,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       }
       list.push(
         { id: "rename", label: "重命名", icon: <Pencil size={15} />, run: () => setDialog({ kind: "rename", target: note, value: baseName(note.path) }) },
-        { id: "delete", label: "删除这篇", icon: <Trash2 size={15} />, run: () => void remove(note) },
+        { id: "move", label: "移动到文件夹…", icon: <FolderInput size={15} />, run: () => setMoving(note) },
+        { id: "delete", label: note.kind === "md" ? "删除这篇" : "删除这个附件", icon: <Trash2 size={15} />, run: () => void remove(note) },
       );
     }
     return list;
@@ -482,7 +486,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             onNew={(dir) => setNewPage({ name: "", dir, linkDir: dir || null })}
             onFolder={(dir) => setDialog({ kind: "folder", dir, value: "" })}
             onRename={(t) => setDialog({ kind: "rename", target: t, value: typeof t === "string" ? t.split("/").pop()! : baseName(t.path) })}
-            onDelete={remove} onMove={move} notes={notes} />
+            onDelete={remove} onMove={move} onMoveTo={setMoving} notes={notes} />
         )}
       </div>
     </div>
@@ -501,6 +505,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
         {note && <NoteMenu note={note}
           onRename={() => setDialog({ kind: "rename", target: note, value: baseName(note.path) })}
           onHistory={() => setHistory(note)}
+          onMove={() => setMoving(note)}
           onDelete={() => remove(note)} />}
       </TopBar>
       <div className={`notes ${note ? "has-note" : ""} ${note?.kind === "md" && showOutline ? "with-outline" : ""} ${canAgent && agentOpen ? "with-agent" : ""} ${change ? "previewing" : ""}`}>
@@ -538,7 +543,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
               )}
             </>
           ) : note && note.kind === "file" ? (
-            <FilePreview note={note} />
+            <FilePreview note={note} onMove={() => setMoving(note)} onDelete={() => void remove(note)} />
           ) : id && loaded ? (
             <div className="welcome"><div><h2>笔记不存在</h2><p>它可能已经在其他设备上删除或改名了。</p></div></div>
           ) : (
@@ -582,6 +587,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           if (ok && v && anchor) { const a = captureAnchor(v); setAnchor(a); setSelection(a.text); }
         }}
         onAdjust={() => { setAgentOpen(true); setTimeout(() => document.querySelector<HTMLTextAreaElement>(".agent-panel textarea")?.focus(), 0); }} />}
+      {moving && <MoveToDialog target={moving} notes={notes} onClose={() => setMoving(null)} onMove={(dir) => { const t = moving; setMoving(null); void move(t, dir); }} />}
       {confirm.node}
     </>
   );
@@ -615,6 +621,7 @@ function TreeView(p: {
   node: TreeNode; depth: number; activeId?: string; filter: string; notes: NoteMeta[];
   onOpen: (n: NoteMeta) => void; onNew: (dir: string) => void; onFolder: (dir: string) => void;
   onRename: (t: NoteMeta | string) => void; onDelete: (t: NoteMeta | string) => void; onMove: (from: NoteMeta | string, toDir: string) => void;
+  onMoveTo: (t: NoteMeta | string) => void;
 }) {
   const [openDirs, toggle] = useOpenDirs();
   return <>{p.node.children.filter((c) => matches(c, p.filter)).map((c) => <TreeRow key={c.path} {...p} node={c} openDirs={openDirs} toggle={toggle} />)}</>;
@@ -640,6 +647,7 @@ function TreeRow(p: Parameters<typeof TreeView>[0] & { openDirs: Set<string>; to
             { label: "新建笔记", icon: FilePlus, run: () => p.onNew(node.path) },
             { label: "新建文件夹", icon: FolderPlus, run: () => p.onFolder(node.path) },
             { label: "重命名", icon: Pencil, run: () => p.onRename(node.path) },
+            { label: "移动到…", icon: FolderInput, run: () => p.onMoveTo(node.path) },
             { label: "删除", icon: Trash2, run: () => p.onDelete(node.path), danger: true },
           ]} />
         </div>
@@ -658,6 +666,7 @@ function TreeRow(p: Parameters<typeof TreeView>[0] & { openDirs: Set<string>; to
       <span className="name">{n.kind === "md" ? baseName(n.path) : node.name}</span>
       <RowMenu items={[
         { label: "重命名", icon: Pencil, run: () => p.onRename(n) },
+        { label: "移动到…", icon: FolderInput, run: () => p.onMoveTo(n) },
         { label: "删除", icon: Trash2, run: () => p.onDelete(n), danger: true },
       ]} />
     </div>
@@ -687,14 +696,22 @@ function RowMenu({ items }: { items: { label: string; icon: typeof Pencil; run: 
   );
 }
 
-function NoteMenu({ note, onRename, onHistory, onDelete }: { note: NoteMeta; onRename: () => void; onHistory: () => void; onDelete: () => void }) {
+function NoteMenu({ note, onRename, onHistory, onMove, onDelete }: { note: NoteMeta; onRename: () => void; onHistory: () => void; onMove: () => void; onDelete: () => void }) {
+  const md = note.kind === "md";
   return <RowMenu items={[
     { label: "重命名", icon: Pencil, run: onRename },
-    { label: "历史版本", icon: History, run: onHistory },
-    { label: "下载 .md", icon: Download, run: () => { void NotesAPI.read(note.id).then((r) => saveBlob(new Blob([r.content ?? ""], { type: "text/markdown" }), note.path.split("/").pop()!)); } },
-    { label: "删除", icon: Trash2, run: onDelete, danger: true },
+    { label: "移动到…", icon: FolderInput, run: onMove },
+    ...(md ? [
+      { label: "历史版本", icon: History, run: onHistory },
+      { label: "下载 .md", icon: Download, run: () => { void NotesAPI.read(note.id).then((r) => saveBlob(new Blob([r.content ?? ""], { type: "text/markdown" }), note.path.split("/").pop()!)); } },
+    ] : [
+      { label: "下载", icon: Download, run: () => downloadFile(note) },
+    ]),
+    { label: md ? "删除" : "删除附件", icon: Trash2, run: onDelete, danger: true },
   ]} />;
 }
+
+const downloadFile = (note: NoteMeta) => void cachedRaw(note).then((u) => { const a = document.createElement("a"); a.href = u; a.download = note.path.split("/").pop()!; a.click(); });
 
 function SaveBadge({ state }: { state: { s: SaveState; msg?: string } }) {
   const text = { saved: "已同步", dirty: "编辑中", saving: "正在保存…", error: "未保存" }[state.s];
@@ -783,7 +800,7 @@ function Backlinks({ note, onOpen }: { note: NoteMeta; onOpen: (n: NoteMeta) => 
   );
 }
 
-function FilePreview({ note }: { note: NoteMeta }) {
+function FilePreview({ note, onMove, onDelete }: { note: NoteMeta; onMove: () => void; onDelete: () => void }) {
   const [url, setUrl] = useState<string | null>(null);
   const image = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(note.path);
   useEffect(() => { if (image) void cachedRaw(note).then(setUrl).catch(() => undefined); }, [note, image]);
@@ -793,7 +810,11 @@ function FilePreview({ note }: { note: NoteMeta }) {
       <p className="muted">{formatSize(note.size)} · {formatTime(note.mtime)}</p>
       {image && url && <img src={url} alt="" />}
       {isHtmlFile(note.path) && <div className="file-html"><HtmlCard key={`${note.id}:${note.rev}`} load={() => cachedText(note)} title={baseName(note.path)} /></div>}
-      <button className="btn" onClick={() => void cachedRaw(note).then((u) => { const a = document.createElement("a"); a.href = u; a.download = note.path.split("/").pop()!; a.click(); })}><Download size={15} />下载</button>
+      <div className="file-actions">
+        <button className="btn" onClick={() => downloadFile(note)}><Download size={15} />下载</button>
+        <button className="btn ghost" onClick={onMove}><FolderInput size={15} />移动到…</button>
+        <button className="btn ghost danger" onClick={onDelete}><Trash2 size={15} />删除</button>
+      </div>
     </div></div>
   );
 }
