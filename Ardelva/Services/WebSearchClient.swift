@@ -1,6 +1,6 @@
 import Foundation
 
-struct SearchHit {
+struct WebSearchHit {
     let title: String
     let url: String
     let snippet: String
@@ -8,7 +8,7 @@ struct SearchHit {
 
 struct SearchResponse {
     var answer: String?
-    var hits: [SearchHit]
+    var hits: [WebSearchHit]
 
     /// Markdown 链接 [标题](URL)，转义标题里的方括号和 URL 里的括号、空格
     static func mdLink(_ title: String, _ url: String) -> String {
@@ -96,9 +96,9 @@ enum WebSearchClient {
     }
 
     private static func parse(_ kind: ServiceKind, _ obj: [String: Any], limit: Int) -> SearchResponse {
-        func hits(_ arr: Any?, title: String = "title", url: String = "url", snippet: String) -> [SearchHit] {
+        func hits(_ arr: Any?, title: String = "title", url: String = "url", snippet: String) -> [WebSearchHit] {
             (arr as? [[String: Any]] ?? []).prefix(limit).map {
-                SearchHit(title: $0[title] as? String ?? "",
+                WebSearchHit(title: $0[title] as? String ?? "",
                           url: $0[url] as? String ?? "",
                           snippet: TextUtil.htmlToText($0[snippet] as? String ?? ""))
             }
