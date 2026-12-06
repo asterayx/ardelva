@@ -1,5 +1,6 @@
 // 笔记页：左边文件树（搜索、新建、拖动移动），右边实时预览编辑器 + 反向链接。
 // 手机上两栏变成两页：先看文件列表，点开笔记再编辑。
+import { OPEN_EVENT as PROPS_OPEN_EVENT } from "./notes/Properties";
 import { useEffect, useMemo, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { useLocation } from "wouter";
 import {
@@ -374,6 +375,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             if (!v) return;
             if (!v.state.doc.toString().startsWith("---")) v.dispatch({ changes: { from: 0, insert: "---\n---\n" + (v.state.doc.length ? "\n" : "") } });
             v.scrollDOM.scrollTop = 0;
+            setTimeout(() => window.dispatchEvent(new Event(PROPS_OPEN_EVENT)), 0);
           } },
           { id: "copylink", label: "复制这篇的 [[链接]]", icon: <Copy size={15} />, run: () => void navigator.clipboard?.writeText(`[[${baseName(note.path)}]]`) },
           { id: "history", label: "历史版本", icon: <History size={15} />, run: () => setHistory(note) },

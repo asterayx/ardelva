@@ -1,7 +1,7 @@
 // 属性面板：笔记开头的 YAML 属性显示成表单（文字、列表、数字、勾选、日期），改完写回 YAML。
 // 编辑器里由 blocks.ts 的 PropertiesWidget 放在笔记开头；面板不支持的写法直接显示 YAML 原文。
-import { useMemo, useRef, useState, type ReactNode } from "react";
-import { AlignLeft, Calendar, CalendarClock, CheckSquare, Code2, Hash, List, Plus, Trash2, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { AlignLeft, Calendar, CalendarClock, CheckSquare, ChevronDown, ChevronRight, Code2, Hash, List, Plus, SlidersHorizontal, Trash2, X } from "lucide-react";
 import { convertValue, type Prop, type PropType, type PropValue } from "../../../src/notes/properties";
 import { useNotes } from "../../lib/notes";
 
@@ -14,8 +14,32 @@ const TYPES: { type: PropType; label: string; icon: ReactNode }[] = [
   { type: "datetime", label: "日期和时间", icon: <CalendarClock size={13} /> },
 ];
 
+// 默认收起成一行（和反向链接一样，点了才展开）；展开 / 收起记在本机，所有笔记一样。
+// 改属性时编辑器会重建面板，所以不能放在组件状态里
+const OPEN_KEY = "notes.propsOpen";
+export const OPEN_EVENT = "ardelva-props-open";
+const readOpen = () => { try { return localStorage.getItem(OPEN_KEY) === "1"; } catch { return false; } };
+
+/// 收起时的一行摘要：属性值连起来（标签带 #）
+const summary = (props: Prop[]) =>
+  props.flatMap((p) => {
+    const v = p.value;
+    if (v === null || v === "" || (Array.isArray(v) && !v.length)) return [];
+    if (Array.isArray(v)) return v.map((x) => (/^tags$/i.test(p.key) ? `#${x}` : String(x)));
+    if (typeof v === "boolean") return v ? [p.key] : [];
+    return [String(v)];
+  }).join(" · ");
+
 export function PropertiesPanel({ props, onChange, onRaw }: { props: Prop[]; onChange: (props: Prop[]) => void; onRaw: () => void }) {
+  const [open, setOpenState] = useState(() => props.length === 0 || readOpen());
+  const setOpen = (v: boolean) => { setOpenState(v); try { localStorage.setItem(OPEN_KEY, v ? "1" : "0"); } catch { /* 无痕模式 */ } };
   const [adding, setAdding] = useState(props.length === 0);
+  // ⌘P →「添加属性」：展开并开始添加
+  useEffect(() => {
+    const h = () => { setOpen(true); setAdding(true); };
+    window.addEventListener(OPEN_EVENT, h);
+    return () => window.removeEventListener(OPEN_EVENT, h);
+  });
   const notes = useNotes((s) => s.notes);
   const allTags = useMemo(() => [...new Set(Object.values(notes).flatMap((n) => n.tags ?? []))].sort(), [notes]);
   const set = (i: number, p: Prop | null) => {
@@ -23,10 +47,22 @@ export function PropertiesPanel({ props, onChange, onRaw }: { props: Prop[]; onC
     if (p) next[i] = p; else next.splice(i, 1);
     onChange(next);
   };
+  if (!open) {
+    return (
+      <div className="props-collapsed" onMouseDown={(e) => e.stopPropagation()}>
+        <button className="backlinks-toggle" onClick={() => setOpen(true)} aria-expanded={false} title="查看和修改属性">
+          <SlidersHorizontal size={13} />属性 <span>{props.length}</span><ChevronRight size={13} />
+        </button>
+        <span className="props-summary">{summary(props)}</span>
+      </div>
+    );
+  }
   return (
     <div className="props" onMouseDown={(e) => e.stopPropagation()}>
       <div className="props-head">
-        <span>属性</span>
+        <button className="backlinks-toggle" onClick={() => setOpen(false)} aria-expanded title="收起属性">
+          <SlidersHorizontal size={13} />属性 <span>{props.length}</span><ChevronDown size={13} />
+        </button>
         <button className="icon-btn sm" title="编辑 YAML 原文" aria-label="编辑 YAML 原文" onClick={onRaw}><Code2 size={13} /></button>
       </div>
       {props.map((p, i) => (
