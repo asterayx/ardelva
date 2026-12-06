@@ -107,17 +107,7 @@ struct NotesFolderView: View {
                             Button { prompt = NamePrompt(kind: .rename(it), value: it.displayName) } label: { Label("重命名", systemImage: "pencil") }
                                 .tint(.gray)
                         }
-                        .contextMenu {
-                            Button("重命名", systemImage: "pencil") { prompt = NamePrompt(kind: .rename(it), value: it.displayName) }
-                            Menu("移动到", systemImage: "folder") {
-                                Button("笔记（最外层）") { move(it, to: "") }
-                                ForEach(notes.folders.filter { $0 != it.path && !$0.hasPrefix(it.path + "/") }, id: \.self) { f in
-                                    Button(f) { move(it, to: f) }
-                                }
-                            }
-                            if !it.isDir { ShareLink(item: notes.url(it.path)) { Label("分享", systemImage: "square.and.arrow.up") } }
-                            Button(it.isDir || it.isMarkdown ? "删除" : "删除附件", systemImage: "trash", role: .destructive) { confirmDelete = it }
-                        }
+                        .contextMenu { itemMenu(it) }
                 }
             }
         }
@@ -204,6 +194,28 @@ struct NotesFolderView: View {
         }
     }
 
+    /// 一项的操作：长按菜单和附件行右边的「⋯」共用
+    @ViewBuilder private func itemMenu(_ it: NotesStore.Item) -> some View {
+        Button("重命名", systemImage: "pencil") { prompt = NamePrompt(kind: .rename(it), value: it.displayName) }
+        Menu("移动到", systemImage: "folder") {
+            Button("笔记（最外层）") { move(it, to: "") }
+            ForEach(notes.folders.filter { $0 != it.path && !$0.hasPrefix(it.path + "/") }, id: \.self) { f in
+                Button(f) { move(it, to: f) }
+            }
+        }
+        if !it.isDir { ShareLink(item: notes.url(it.path)) { Label("分享", systemImage: "square.and.arrow.up") } }
+        Button(it.isDir || it.isMarkdown ? "删除" : "删除附件", systemImage: "trash", role: .destructive) { confirmDelete = it }
+    }
+
+    /// 附件行右边的「⋯」（附件点了是打开 / 分享，删除、移动不放在这里就不好找）
+    private func moreButton(_ it: NotesStore.Item) -> some View {
+        Menu { itemMenu(it) } label: {
+            Image(systemName: "ellipsis.circle").foregroundStyle(Theme.tertiaryInk).frame(width: 32, height: 32)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("更多操作")
+    }
+
     @ViewBuilder private func row(_ it: NotesStore.Item) -> some View {
         if it.isDir {
             NavigationLink(value: NotesRoute.folder(it.path)) {
@@ -218,13 +230,23 @@ struct NotesFolderView: View {
             }
         } else if WebPreview.isWebFile(it.path) {
             // 网页 / SVG：在 App 里打开（脚本能运行），长按可以分享
-            Button { if let page = WebPreview.page(forFile: notes.url(it.path)) { webPage = NoteDetailView.WebPage(html: page, title: it.name) } } label: {
-                Label(it.name, systemImage: "globe").appFont(.body).foregroundStyle(Theme.secondaryInk)
+            HStack {
+                Button { openWeb(it) } label: {
+                    Label(it.name, systemImage: "globe").appFont(.body).foregroundStyle(Theme.secondaryInk)
+                }
+                .buttonStyle(.borderless)
+                Spacer(minLength: 8)
+                moreButton(it)
             }
         } else {
-            ShareLink(item: notes.url(it.path)) {
-                Label(it.name, systemImage: NotePaths.isImage(it.path) ? "photo" : "paperclip")
-                    .appFont(.body).foregroundStyle(Theme.secondaryInk)
+            HStack {
+                ShareLink(item: notes.url(it.path)) {
+                    Label(it.name, systemImage: NotePaths.isImage(it.path) ? "photo" : "paperclip")
+                        .appFont(.body).foregroundStyle(Theme.secondaryInk)
+                }
+                .buttonStyle(.borderless)
+                Spacer(minLength: 8)
+                moreButton(it)
             }
         }
     }
@@ -246,6 +268,10 @@ struct NotesFolderView: View {
     }
 
     private func open(_ p: String) { path.append(.note(p)) }
+
+    private func openWeb(_ it: NotesStore.Item) {
+        if let page = WebPreview.page(forFile: notes.url(it.path)) { webPage = NoteDetailView.WebPage(html: page, title: it.name) }
+    }
 
     private func openDaily() {
         act {
