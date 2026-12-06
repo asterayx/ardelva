@@ -11,6 +11,7 @@ import { autocompletion, closeBrackets, type CompletionContext, type CompletionR
 import { search, searchKeymap } from "@codemirror/search";
 import { tags as t } from "@lezer/highlight";
 import { takePendingCursor, takePendingLine } from "./Templates";
+import { splitFrontmatterBlock } from "../../../src/notes/properties";
 import { livePreview } from "./livePreview";
 import type { OutlineItem } from "./Outline";
 import { findBlock, findHeading, headingLinkText, newBlockId, ensureBlockId, parseStructure, parseSubpath } from "../../../src/notes/structure";
@@ -18,6 +19,9 @@ import { NotesAPI, baseName, cachedRaw, resolveLink, useNotes, type NoteMeta } f
 import { errorText } from "../common";
 import { TASK_LINE, parseTaskLine, setTaskDate, todoSuggestions } from "../../../src/notes/todo";
 import { localToday, pickDate, useTodos } from "../../lib/todo";
+
+/// 正文从哪里开始：开头有属性（--- 块）时是它之后，否则是 0
+const bodyStart = (md: string) => Math.min(splitFrontmatterBlock(md)?.end ?? 0, md.length);
 
 export type SaveState = "saved" | "dirty" | "saving" | "error";
 
@@ -376,7 +380,8 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
         }),
         EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "sentences" }),
       ];
-      const view: EditorView = new EditorView({ state: EditorState.create({ doc: saved.current, extensions }), parent: host.current });
+      // 起始光标放在属性（开头的 --- 块）之后，不落在属性里
+      const view: EditorView = new EditorView({ state: EditorState.create({ doc: saved.current, extensions, selection: { anchor: bodyStart(saved.current) } }), parent: host.current });
       viewRef.current = view;
       pushOutline(view);
       const jumpToSub = (sub: string) => {
@@ -433,7 +438,7 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
         requestAnimationFrame(() => { scrollToPos(view, l.from); view.dispatch({ selection: { anchor: l.to } }); });
       }
       const pc = takePendingCursor(note.id);
-      if (pc !== undefined) { view.dispatch({ selection: { anchor: Math.min(pc, view.state.doc.length) }, scrollIntoView: true }); view.focus(); }
+      if (pc !== undefined) { view.dispatch({ selection: { anchor: Math.min(Math.max(pc, bodyStart(view.state.doc.toString())), view.state.doc.length) }, scrollIntoView: true }); view.focus(); }
       // 新建的空笔记直接进入编辑
       if (!saved.current || saved.current.length < 40) view.focus();
       cb.current.onState("saved");
