@@ -38,7 +38,7 @@ export function Sidebar({ open }: { open: boolean }) {
   }, [newPage]);
 
   const main = [
-    { href: "/", label: "今日手帐", icon: NotebookTabs, active: location === "/" || location === "/chat" },
+    { href: "/", label: "今天", icon: NotebookTabs, active: location === "/" || location === "/chat" },
     { href: "/notes", label: "笔记", icon: NotebookPen, active: location.startsWith("/notes") },
     { href: "/calendar", label: "日历", icon: CalendarDays, active: location.startsWith("/calendar") },
   ];

@@ -7,7 +7,7 @@ import { useLocation } from "wouter";
 import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, Folder, FolderOpen, FolderPlus, History, Image as ImageIcon,
   Link2, MoreHorizontal, Paperclip, Pencil, Search, Trash2, Download, Bold, Italic, Heading, List, ListChecks, Hash, Brackets, X,
-  ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput,
+  ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput, RotateCcw,
 } from "lucide-react";
 import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
 import { HtmlCard, HtmlViewer, isHtmlFile } from "./HtmlPreview";
@@ -32,6 +32,7 @@ import { NewPageDialog, type NewPageInit } from "./notes/NewPage";
 import { useNewPageRequest } from "../lib/newPage";
 import { parentKey, parentTarget, withParent, type PageEntry } from "../../src/notes/pages";
 import { linkKey } from "../../src/notes/paths";
+import { DEFAULT_TEMPLATES } from "../../src/notes/template";
 import {
   NoteSettingsModal, TagsPanel, TemplatePicker, insertFromTemplate, notesWithTag, renderFromTemplate, setPendingCursor, setPendingLine,
   templatesIn, todayPath, useNoteSettings,
@@ -318,6 +319,18 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     }
   };
 
+  /// 这篇是某个默认模板（模板文件夹里同名的那篇）时，它的默认内容
+  const defaultTemplateOf = (n: NoteMeta | null) => n?.kind === "md" ? DEFAULT_TEMPLATES.find((t) => `${nset.templateFolder}/${t.name}.md`.toLowerCase() === n.path.toLowerCase()) ?? null : null;
+  /// 恢复成默认模板：替换编辑器里的全文（照常自动保存，⌘Z 或历史版本可以找回）
+  const resetTemplate = async (n: NoteMeta) => {
+    const t = defaultTemplateOf(n);
+    if (!t) return;
+    if (!(await confirm.ask(`把「${t.name}」模板恢复成默认？`, { body: "你对这个模板的修改会被替换成默认内容；之后可以在历史版本里找回。", confirm: "恢复默认" }))) return;
+    const h = editor.current;
+    if (h && n.id === id) h.replaceAll(t.content, 0);
+    else await NotesAPI.save({ id: n.id, path: n.path, baseRev: n.rev, content: t.content });
+  };
+
   const remove = async (t: NoteMeta | string) => {
     const label = typeof t === "string" ? `文件夹「${t}」和里面的全部内容` : `「${baseName(t.path)}」`;
     const refNote = typeof t !== "string" && t.kind === "file" ? "引用它的笔记里会显示成找不到。" : "";
@@ -513,6 +526,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           onRename={() => setDialog({ kind: "rename", target: note, value: baseName(note.path) })}
           onHistory={() => setHistory(note)}
           onMove={() => setMoving(note)}
+          onReset={defaultTemplateOf(note) ? () => void resetTemplate(note) : undefined}
           onDelete={() => remove(note)} />}
       </TopBar>
       <div className={`notes ${note ? "has-note" : ""} ${note?.kind === "md" && showOutline ? "with-outline" : ""} ${canAgent && agentOpen ? "with-agent" : ""} ${change ? "previewing" : ""}`}>
@@ -708,13 +722,14 @@ function RowMenu({ items, ...ctl }: { items: { label: string; icon: typeof Penci
   );
 }
 
-function NoteMenu({ note, onRename, onHistory, onMove, onDelete }: { note: NoteMeta; onRename: () => void; onHistory: () => void; onMove: () => void; onDelete: () => void }) {
+function NoteMenu({ note, onRename, onHistory, onMove, onReset, onDelete }: { note: NoteMeta; onRename: () => void; onHistory: () => void; onMove: () => void; onReset?: () => void; onDelete: () => void }) {
   const md = note.kind === "md";
   return <RowMenu items={[
     { label: "重命名", icon: Pencil, run: onRename },
     { label: "移动到…", icon: FolderInput, run: onMove },
     ...(md ? [
       { label: "历史版本", icon: History, run: onHistory },
+      ...(onReset ? [{ label: "恢复成默认模板", icon: RotateCcw, run: onReset }] : []),
       { label: "下载 .md", icon: Download, run: () => { void NotesAPI.read(note.id).then((r) => saveBlob(new Blob([r.content ?? ""], { type: "text/markdown" }), note.path.split("/").pop()!)); } },
     ] : [
       { label: "下载", icon: Download, run: () => downloadFile(note) },
