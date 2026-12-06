@@ -315,6 +315,20 @@ struct NotesFolderView: View {
 
 // MARK: - 笔记详情
 
+/// 「恢复成默认模板」的确认框（单独拆出来，笔记页的修饰链太长时编译器检查不过来）
+private struct ResetTemplateDialog: ViewModifier {
+    var name: String?
+    @Binding var isPresented: Bool
+    var onReset: () -> Void
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog("把「\(name ?? "")」模板恢复成默认？", isPresented: $isPresented, titleVisibility: .visible) {
+            Button("恢复默认", action: onReset)
+            Button("取消", role: .cancel) {}
+        } message: { Text("你对这个模板的修改会被替换成默认内容；之后可以在历史版本里找回。") }
+    }
+}
+
 struct NoteDetailView: View {
     @State var path: String
     @Binding var nav: [NotesRoute]
@@ -599,14 +613,11 @@ struct NoteDetailView: View {
             BacklinksSheet(path: path) { p in showBacklinks = false; nav.append(.note(p)) }
                 .presentationDetents([.medium, .large])
         }
-        .confirmationDialog("把「\(defaultTemplate?.name ?? "")」模板恢复成默认？", isPresented: $confirmReset, titleVisibility: .visible) {
-            Button("恢复默认") {
-                guard let t = defaultTemplate else { return }
-                reading = false
-                jump = NoteJump(target: .apply(t.content), n: (jump?.n ?? 0) + 1)
-            }
-            Button("取消", role: .cancel) {}
-        } message: { Text("你对这个模板的修改会被替换成默认内容；之后可以在历史版本里找回。") }
+        .modifier(ResetTemplateDialog(name: defaultTemplate?.name, isPresented: $confirmReset) {
+            guard let t = defaultTemplate else { return }
+            reading = false
+            jump = NoteJump(target: .apply(t.content), n: (jump?.n ?? 0) + 1)
+        })
         .alert("重命名", isPresented: Binding(get: { renaming != nil }, set: { if !$0 { renaming = nil } })) {
             TextField("名字", text: Binding(get: { renaming ?? "" }, set: { renaming = $0 }))
             Button("取消", role: .cancel) { renaming = nil }
