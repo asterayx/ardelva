@@ -16,6 +16,10 @@ struct NoteAgentSheet: View {
     var initialPrompt: String? = nil
     /// 结果放哪（nil = 按页面类型的默认）
     var initialOutput: String? = nil
+    /// 点 ✨ 时记下的位置（选中的文字或光标）：结果放「写到这里」时，回答就是要写在那里的内容
+    var anchor: NoteAnchor? = nil
+    /// 写到这里的回答出来了：交给笔记页显示改动（会先关掉这个面板）
+    var onAnswer: ((String) -> Void)? = nil
     @Environment(AppStore.self) private var store
     @Environment(AgentRunner.self) private var runner
     @Environment(NotesStore.self) private var notes
@@ -28,6 +32,11 @@ struct NoteAgentSheet: View {
     @State private var errorText: String?
     @State private var pageType: NotePageType?
     @State private var sentInitial = false
+    @State private var useAnchor = true
+    /// 写到这里：等这次回答结束，取这条之后最后的回答
+    @State private var pendingFrom: Int?
+
+    private var here: NoteAnchor? { useAnchor && output == "note" && onAnswer != nil ? anchor : nil }
 
     private var cloudMode: Bool { notes.cloudAPI != nil }
     /// 关联对话用的 id：云端是服务器的笔记 id（和网页同一个），本机用路径
@@ -54,10 +63,10 @@ struct NoteAgentSheet: View {
                 title: "助理 · \(name)",
                 welcomeTitle: isFile ? "关于这个文件" : "关于这篇",
                 welcomeText: (cloudMode
-                    ? "助理看得到这篇笔记\(selection.isEmpty ? "" : "和你选中的文字")，可以回答问题、写进这篇或存成新笔记（改动前会请你确认）。"
-                    : "助理看得到这篇笔记\(selection.isEmpty ? "" : "和你选中的文字")，可以回答问题。（本机模式不会改动笔记）")
+                    ? "助理看得到这篇笔记\(selection.isEmpty ? "" : "和你选中的文字")，可以回答问题、写到选中处或光标处、写进这篇或存成新笔记（写入前都会请你确认）。"
+                    : "助理看得到这篇笔记\(selection.isEmpty ? "" : "和你选中的文字")，可以回答问题\(anchor == nil ? "" : "，也可以写到选中处或光标处（写入前请你确认）")。")
                     + (pageType?.type.isEmpty == false ? "\n这是一篇「\(pageType!.type)」，上面有这类页面的快捷指令。" : ""),
-                placeholder: isFile ? "问这个文件…" : "问这篇笔记…",
+                placeholder: isFile ? "问这个文件…" : here.map { $0.text.isEmpty ? "要在这里写什么？" : "要怎么改这段？" } ?? "问这篇笔记…",
                 accessory: AnyView(accessory),
                 onSend: send))
             .id(convID)
@@ -79,17 +88,29 @@ struct NoteAgentSheet: View {
                 }
             }
         }
+        .onChange(of: runner.isBusy(in: convID)) { _, busy in if !busy { answerFinished() } }
         .onAppear {
             if let c = related.first { convID = c.id }
             if isFile { picked = [path] }
             let t = notes.pageType(of: path, content: text, NoteTemplates.settings(store.settings))
             pageType = t
-            output = initialOutput ?? (cloudMode && !isFile ? t.output : "answer")
+            output = initialOutput ?? (anchor != nil && !isFile ? "note" : cloudMode && !isFile ? t.output : "answer")
             if let p = initialPrompt, !sentInitial {
                 sentInitial = true
                 send(p, [], nil)
             }
         }
+    }
+
+    /// 写到这里的回答结束了：交给笔记页
+    private func answerFinished() {
+        guard let from = pendingFrom, !runner.isBusy(in: convID) else { return }
+        pendingFrom = nil
+        let msgs = store.conversation(convID)?.messages ?? []
+        guard from < msgs.count,
+              let last = msgs[from...].last(where: { $0.role == .assistant && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
+              !last.isError else { return }
+        onAnswer?(last.text)
     }
 
     private var related: [Conversation] {
@@ -113,7 +134,10 @@ struct NoteAgentSheet: View {
                     .buttonStyle(.plain)
                     .disabled(runner.isBusy(in: convID))
                 }
-                if !selection.isEmpty && withSelection {
+                if let a = anchor, output == "note", onAnswer != nil {
+                    chip("写到\(a.label)", system: "text.insert", on: useAnchor) { useAnchor.toggle() }
+                }
+                if !selection.isEmpty && withSelection && here?.text != selection {
                     chip("选中：\(Self.short(selection))", system: "text.cursor", on: true) { withSelection = false }
                 }
                 ForEach(files) { f in
@@ -121,15 +145,16 @@ struct NoteAgentSheet: View {
                         if picked.contains(f.path) { picked.remove(f.path) } else { picked.insert(f.path) }
                     }
                 }
-                if cloudMode && !isFile {
+                if !isFile && (cloudMode || anchor != nil) {
+                    let noteLabel = anchor != nil && useAnchor ? "写到这里" : "写进这篇"
                     Menu {
                         Picker("结果", selection: $output) {
                             Text("只回答").tag("answer")
-                            Text("写进这篇").tag("note")
-                            Text("新建笔记").tag("new_note")
+                            Text(noteLabel).tag("note")
+                            if cloudMode { Text("新建笔记").tag("new_note") }
                         }
                     } label: {
-                        Label(output == "note" ? "写进这篇" : output == "new_note" ? "新建笔记" : "只回答", systemImage: "arrow.turn.down.right")
+                        Label(output == "note" ? noteLabel : output == "new_note" ? "新建笔记" : "只回答", systemImage: "arrow.turn.down.right")
                             .appFont(.caption)
                             .padding(.horizontal, 10).padding(.vertical, 5)
                             .background(Theme.composer, in: Capsule())
@@ -161,13 +186,16 @@ struct NoteAgentSheet: View {
     // MARK: 发送
 
     private func send(_ text: String, _ attachments: [Attachment], _ effort: String?) {
-        let sel = withSelection && !selection.isEmpty ? selection : nil
+        let here = self.here
+        let sel = here.map { $0.text.isEmpty ? nil : $0.text } ?? (withSelection && !selection.isEmpty ? selection : nil)
         let target = convID
         let ref = MessageContext.NoteRef(id: subjectId, path: path)
         let chosen = files.filter { picked.contains($0.path) }
         Task {
             var atts = attachments
-            var ctx = MessageContext(note: ref, selection: sel, output: cloudMode && !isFile ? output : "answer")
+            // 本机模式只能回答，写到这里时由这里写回笔记
+            var ctx = MessageContext(note: ref, selection: sel, output: isFile ? "answer" : here != nil ? "note" : cloudMode ? output : "answer")
+            ctx.anchor = here?.context
             if !cloudMode, let r = pageType?.rules, !r.isEmpty { ctx.localRules = r }
             if cloudMode {
                 // 云端：服务器按 id 读笔记附件
@@ -189,6 +217,7 @@ struct NoteAgentSheet: View {
                 c.subject = ConversationSubject(id: ref.id, path: ref.path)
                 store.conversations.append(c)
             }
+            if here != nil { pendingFrom = store.conversation(target)?.messages.count ?? 0 }
             runner.send(text, attachments: atts, effort: effort, context: ctx, in: target)
         }
     }

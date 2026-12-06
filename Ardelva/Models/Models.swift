@@ -127,6 +127,20 @@ struct MessageContext: Codable, Hashable {
     var source: String?
     /// 只在本机模式用：这类页面给助理的规矩（云端由服务器按页面类型加）
     var localRules: String?
+    /// 写到哪里（点 ✨ 时的选区或光标）：有它且 output = note 时，回答本身就是要放在那里的内容，用户确认后由客户端写进笔记
+    struct Anchor: Codable, Hashable { var selected: Bool; var before: String; var after: String }
+    var anchor: Anchor?
+
+    /// 写到这里时给模型的要求（服务器 src/notes/index.ts 同样的说法）
+    var anchorInstruction: String? {
+        guard let anchor, output == "note" else { return nil }
+        let around = String(anchor.before.suffix(800)) + "⟨这里⟩" + String(anchor.after.prefix(800))
+        return [
+            anchor.selected ? "用户选中了上面那段文字，要把结果写在那里（替换选中的文字）。" : "用户把光标放在了笔记里的某个位置，要把结果写在那里（插入到光标处）。",
+            "光标前后的原文（⟨这里⟩ 是\(anchor.selected ? "选中的文字" : "光标")的位置）：\n<around>\n\(around)\n</around>",
+            "这次的回答就是要放在那里的内容本身：\(anchor.selected ? "输出替换后的整段文字（不需要改的部分照抄）" : "只输出要插入的内容")，用 Markdown，和前后文衔接；不要加开场白、解释或总结，不要用代码块把整个回答包起来。用户会看到改动对比，确认后才写进笔记。",
+        ].joined(separator: "\n")
+    }
 
     /// 本机模式：没有服务器读笔记，只给模型一段说明（笔记本身作为附件随消息发送）
     var localInstruction: String? {
@@ -139,6 +153,7 @@ struct MessageContext: Codable, Hashable {
         if let sel = selection?.trimmingCharacters(in: .whitespacesAndNewlines), !sel.isEmpty {
             out += "\n用户选中了下面这段文字，问题多半是针对它的：\n<selection>\n\(sel.prefix(8000))\n</selection>"
         }
+        if let a = anchorInstruction { out += "\n" + a }
         return out
     }
 }

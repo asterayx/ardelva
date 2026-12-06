@@ -969,7 +969,7 @@ final class NoteUITextView: UITextView {
 /// 编辑器跳转：到「标题 / ^块ID」或某个位置（UTF-16 偏移）
 struct NoteJump: Equatable {
     /// cursor：把光标放到这里并开始编辑（新建自模板时 {{cursor}} 的位置）
-    /// apply：AI 编辑接受后，整篇换成新内容（只替换变了的部分，可以撤销，选中改过的地方）
+    /// apply：助理写回的改动接受后，整篇换成新内容（只替换变了的部分，可以撤销，选中改过的地方）
     enum Target: Equatable { case sub(String), offset(Int), cursor(Int), apply(String) }
     var target: Target
     var n: Int
@@ -1001,9 +1001,9 @@ struct NoteTextEditor: UIViewRepresentable {
     var onTag: (String) -> Void = { _ in }
     /// 点了开头的属性卡片
     var onProps: () -> Void = {}
-    /// 选区变了（插入模板、AI 编辑用）
+    /// 选区变了（插入模板、助理写到这里用）
     var onSelection: (NSRange) -> Void = { _ in }
-    /// AI 编辑：当前选区；instruction 是「@ai 指令」回车时直接执行的指令
+    /// 点 ✨：打开笔记助理（当前选区记成「写到这里」）；instruction 是「@ai 指令」回车时直接发送的话
     var onAI: (NSRange, String?) -> Void = { _, _ in }
     @AppStorage(ReadingFont.storageKey) private var readingFont: ReadingFont = .serif
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -1180,13 +1180,13 @@ struct NoteTextEditor: UIViewRepresentable {
         }
 
         static let aiLine = try! NSRegularExpression(pattern: #"^\s*[@＠][aA][iI][\s:：]+(.+)$"#)
-        /// 正在套用 AI 编辑（不要触发回车延续列表）
+        /// 正在套用助理写回的改动（不要触发回车延续列表）
         var applying = false
 
-        /// 选中文字后的菜单里加「AI 编辑」
+        /// 选中文字后的菜单里加「助理」（打开笔记助理，回答写回选中处）
         func textView(_ tv: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
             guard range.length > 0 else { return nil }
-            let ai = UIAction(title: "AI 编辑", image: UIImage(systemName: "sparkles")) { [weak self] _ in
+            let ai = UIAction(title: "助理", image: UIImage(systemName: "sparkles")) { [weak self] _ in
                 self?.parent.onAI(range, nil)
             }
             return UIMenu(children: [ai] + suggestedActions)
@@ -1489,7 +1489,7 @@ struct NoteTextEditor: UIViewRepresentable {
             tools.axis = .horizontal
             tools.spacing = 2
             let items: [(String, String, () -> Void)] = [
-                ("sparkles", "AI 编辑", { [weak self] in
+                ("sparkles", "助理（写到这里）", { [weak self] in
                     guard let self, let tv = self.textView else { return }
                     self.parent.onAI(tv.selectedRange, nil)
                 }),

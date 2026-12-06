@@ -299,7 +299,19 @@ struct NoteDetailView: View {
     @State private var pickTemplate = false
     @State private var cursor = 0
     @State private var selection = NSRange(location: 0, length: 0)
-    @State private var aiRequest: AIRequest?
+    /// 助理写回来的内容：确认改动
+    @State private var change: NoteChange?
+    /// 面板关掉后再弹改动确认（两个弹框不能同时出现）
+    @State private var pendingChange: NoteChange?
+    /// 改动确认里点了「接着调整」：关掉后再打开助理
+    @State private var pendingAgent: AgentRequest?
+    struct NoteChange: Identifiable {
+        let id = UUID()
+        let before: String
+        let after: String
+        let summary: String
+        let anchor: NoteAnchor?
+    }
     /// 笔记里点了网页 / SVG 预览：全屏打开
     @State private var webPage: WebPage?
     struct WebPage: Identifiable {
@@ -329,13 +341,31 @@ struct NoteDetailView: View {
         let text: String
         var prompt: String? = nil
         var output: String? = nil
+        var anchor: NoteAnchor? = nil
     }
 
-    private func openAgent() {
+    /// 点 ✨（选中文字的菜单、键盘上方的工具条，或单独一行写「@ai 指令」回车）：打开助理，记下选区 / 光标，回答写回这里
+    private func openAgent(_ range: NSRange? = nil, instruction: String? = nil) {
         save()
         let ns = text as NSString
-        let r = NSIntersectionRange(selection, NSRange(location: 0, length: ns.length))
-        agent = AgentRequest(selection: reading || r.length == 0 ? "" : ns.substring(with: r), text: text)
+        let r = NSIntersectionRange(range ?? selection, NSRange(location: 0, length: ns.length))
+        let a: NoteAnchor? = reading ? nil : NoteAnchor(doc: text, range: r)
+        agent = AgentRequest(selection: reading || r.length == 0 ? "" : ns.substring(with: r), text: text, prompt: instruction, anchor: a)
+    }
+
+    /// 助理的内容写到记下的位置：先显示改动，确认后才写进笔记
+    private func answered(_ raw: String, anchor: NoteAnchor?) {
+        save()
+        let doc = text
+        guard let anchor, let at = anchor.resolve(in: doc) else {
+            errorText = "找不到当时选中的位置了（那段文字可能被改过），请重新选中再点 ✨"
+            return
+        }
+        let after = NoteAnchor.place(doc, at: at, text: NoteAnchor.unwrap(raw))
+        guard after != doc else { return }
+        let line = (doc as NSString).substring(to: at.location).components(separatedBy: "\n").count
+        pendingChange = NoteChange(before: doc, after: after, summary: at.length > 0 ? "替换选中的 \(at.length) 个字" : "写到第 \(line) 行", anchor: anchor)
+        agent = nil
     }
 
     /// 随手记的一条交给助理（转成页面 / 并入 / 写成博客）
@@ -345,19 +375,6 @@ struct NoteDetailView: View {
         agent = AgentRequest(selection: item, text: text, prompt: a.prompt(item), output: "note")
     }
 
-    struct AIRequest: Identifiable {
-        let id = UUID()
-        let content: String
-        let range: NSRange
-        let instruction: String?
-    }
-
-    private func openAI(_ r: NSRange, _ instruction: String?) {
-        save()
-        let len = (text as NSString).length
-        let loc = min(r.location, len)
-        aiRequest = AIRequest(content: text, range: NSRange(location: loc, length: min(r.length, len - loc)), instruction: instruction)
-    }
 
     var body: some View {
         Group {
@@ -393,7 +410,7 @@ struct NoteDetailView: View {
                                onTag: { t in save(); nav.append(.tags(t)) },
                                onProps: { save(); showProps = true },
                                onSelection: { cursor = $0.location; selection = $0 },
-                               onAI: { r, instruction in openAI(r, instruction) })
+                               onAI: { r, instruction in openAgent(r, instruction: instruction) })
                     .ignoresSafeArea(.container, edges: .bottom)
             }
         }
@@ -415,11 +432,6 @@ struct NoteDetailView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                Button { openAgent() } label: { Image(systemName: "sparkles.rectangle.stack") }
-                    .accessibilityLabel("助理")
-                    .keyboardShortcut("l", modifiers: .command)
-            }
-            ToolbarItem(placement: .topBarTrailing) {
                 Button { save(); reading.toggle() } label: { Image(systemName: reading ? "pencil" : "book") }
                     .accessibilityLabel(reading ? "编辑" : "阅读")
             }
@@ -430,7 +442,7 @@ struct NoteDetailView: View {
                         Button("处理随手记", systemImage: "tray.full") { save(); showJots = true }
                     }
                     Button(childCount > 0 ? "子页面（\(childCount)）" : "子页面", systemImage: "list.bullet.below.rectangle") { save(); showChildren = true }
-                    Button("AI 编辑", systemImage: "sparkles") { reading = false; openAI(selection, nil) }
+                    Button("助理", systemImage: "sparkles") { openAgent() }
                     if MeetingStore.shared.meeting(forPath: path) == nil, MeetingStore.shared.api != nil {
                         Button("开始会议记录", systemImage: "waveform") { startMeeting() }
                     }
@@ -465,18 +477,28 @@ struct NoteDetailView: View {
             ChildPagesSheet(path: path) { p in showChildren = false; nav.append(.note(p)) }
                 .presentationDetents([.medium, .large])
         }
-        .sheet(item: $agent) { a in
-            NoteAgentSheet(path: path, selection: a.selection, text: a.text, initialPrompt: a.prompt, initialOutput: a.output)
+        .sheet(item: $agent, onDismiss: {
+            if let c = pendingChange { pendingChange = nil; change = c }
+        }) { a in
+            NoteAgentSheet(path: path, selection: a.selection, text: a.text, initialPrompt: a.prompt, initialOutput: a.output,
+                           anchor: a.anchor, onAnswer: a.anchor == nil ? nil : { t in answered(t, anchor: a.anchor) })
                 .presentationDetents([.medium, .large])
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
         .fullScreenCover(item: $webPage) { p in WebPreviewScreen(html: p.html, title: p.title) }
-        .sheet(item: $aiRequest) { req in
-            AIEditSheet(content: req.content, range: req.range, path: path, initialInstruction: req.instruction) { new in
-                guard text == req.content else { errorText = "笔记在 AI 修改期间变了，请重新生成"; return }
-                reading = false
-                jump = NoteJump(target: .apply(new), n: (jump?.n ?? 0) + 1)
-            }
+        .sheet(item: $change, onDismiss: {
+            if let a = pendingAgent { pendingAgent = nil; agent = a }
+        }) { c in
+            NoteChangeSheet(before: c.before, after: c.after, summary: c.summary,
+                            onAccept: {
+                                guard text == c.before else { errorText = "笔记在这期间变了，请回助理再写一次"; return }
+                                reading = false
+                                jump = NoteJump(target: .apply(c.after), n: (jump?.n ?? 0) + 1)
+                            },
+                            onAdjust: {
+                                // 回助理接着说（同一个对话、同一个位置）
+                                pendingAgent = AgentRequest(selection: c.anchor?.text ?? "", text: text, anchor: c.anchor)
+                            })
         }
         .sheet(isPresented: $showProps) {
             PropertiesSheet(text: text) { new in
