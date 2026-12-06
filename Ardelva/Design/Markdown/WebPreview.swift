@@ -48,8 +48,15 @@ enum WebPreview {
     }
 
     /// 预览用的 WKWebView 配置：不保存任何数据
+    /// 预览页面是空白来源，读 localStorage / sessionStorage 可能直接报错，生成的页面常常因此整段脚本跑不起来：
+    /// 换成只在内存里的版本（和服务器 /api/preview 外壳页一样）
+    static let storageShim = #"(function(){function S(){var d=Object.create(null);return{getItem:function(k){k=String(k);return k in d?d[k]:null},setItem:function(k,v){d[String(k)]=String(v)},removeItem:function(k){delete d[String(k)]},clear:function(){d=Object.create(null)},key:function(i){return Object.keys(d)[i]||null},get length(){return Object.keys(d).length}}}["localStorage","sessionStorage"].forEach(function(n){try{window[n].length}catch(e){try{Object.defineProperty(window,n,{value:S(),configurable:true})}catch(_){}}})})();"#
+
     static func configuration(javaScript: Bool = true) -> WKWebViewConfiguration {
         let cfg = WKWebViewConfiguration()
+        if javaScript {
+            cfg.userContentController.addUserScript(WKUserScript(source: storageShim, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        }
         cfg.websiteDataStore = .nonPersistent()
         cfg.defaultWebpagePreferences.allowsContentJavaScript = javaScript
         cfg.preferences.javaScriptCanOpenWindowsAutomatically = false
@@ -249,19 +256,20 @@ final class WebSnapshotRenderer: NSObject, WKNavigationDelegate {
 
     private func snapshot(_ html: String, width: CGFloat, fit: Bool = false) async -> UIImage? {
         var height = fit ? 760 : Self.pageHeight(width)
-        let w = WKWebView(frame: CGRect(x: -6000, y: 0, width: width, height: height), configuration: WebPreview.configuration())
+        // 放在窗口最底层（被 App 的界面盖住）：放到屏幕外的话，动画和图表库可能不往下画
+        let w = WKWebView(frame: CGRect(x: 0, y: 0, width: width, height: height), configuration: WebPreview.configuration())
         w.navigationDelegate = self
         w.isUserInteractionEnabled = false
         w.backgroundColor = .white
-        // 截图需要在窗口里（放在屏幕外）
+        // 截图需要在窗口里
         guard let win = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { return nil }
-        win.addSubview(w)
+        win.insertSubview(w, at: 0)
         defer { w.removeFromSuperview() }
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
             finished = c
             w.loadHTMLString(html, baseURL: nil)
         }
-        try? await Task.sleep(for: .milliseconds(fit ? 900 : 700))   // 等脚本、外部库把图表画出来
+        await settle(w, limit: fit ? 8 : 5)   // 等脚本、外部库把图表画出来
         let cfg = WKSnapshotConfiguration()
         if fit {
             if let h = (try? await w.evaluateJavaScript(Self.contentHeightJS)) as? Double, h > 0 {
@@ -273,6 +281,24 @@ final class WebSnapshotRenderer: NSObject, WKNavigationDelegate {
         }
         cfg.rect = CGRect(x: 0, y: 0, width: width, height: height)
         return try? await w.takeSnapshot(configuration: cfg)
+    }
+
+    /// 页面和画布的指纹：连续两次一样就算画完了
+    private static let signatureJS = "(function(){var s=document.body?document.body.innerHTML.length:0;var cs=document.querySelectorAll('canvas');for(var i=0;i<cs.length&&i<6;i++){try{s+=':'+cs[i].toDataURL().length}catch(e){s+=':x'}}return String(s)})()"
+
+    /// 加载完先等 1.2 秒，再每 0.4 秒看一次有没有变化，连续两次没变（最多 limit 秒）就截
+    private func settle(_ w: WKWebView, limit: Double) async {
+        try? await Task.sleep(for: .milliseconds(1200))
+        let start = Date()
+        var last: String?
+        var same = 0
+        while Date().timeIntervalSince(start) < limit {
+            let cur = (try? await w.evaluateJavaScript(Self.signatureJS)) as? String
+            same = cur != nil && cur == last ? same + 1 : 0
+            last = cur
+            if same >= 2 { return }
+            try? await Task.sleep(for: .milliseconds(400))
+        }
     }
 
     nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {

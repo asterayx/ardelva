@@ -61,6 +61,8 @@ struct NotesFolderView: View {
     @State private var pickTemplate = false
     @State private var showSettings = false
     @State private var showTrash = false
+    /// 点了网页 / SVG 附件：全屏打开
+    @State private var webPage: NoteDetailView.WebPage?
     @Environment(AppStore.self) private var store
 
     struct NamePrompt: Identifiable {
@@ -193,6 +195,7 @@ struct NotesFolderView: View {
         }
         .sheet(isPresented: $showSettings) { NoteSettingsSheet() }
         .sheet(isPresented: $showTrash) { NoteTrashSheet(onOpen: { p in path.append(.note(p)) }) }
+        .fullScreenCover(item: $webPage) { p in WebPreviewScreen(html: p.html, title: p.title) }
         .task {
             guard folder.isEmpty else { return }
             notes.reload()
@@ -213,6 +216,12 @@ struct NotesFolderView: View {
                     Text(it.modified.formatted(date: .abbreviated, time: .shortened)).appFont(.caption).foregroundStyle(Theme.tertiaryInk)
                 }
             }
+        } else if WebPreview.isWebFile(it.path) {
+            // 网页 / SVG：在 App 里打开（脚本能运行），长按可以分享
+            Button { if let page = WebPreview.page(forFile: notes.url(it.path)) { webPage = NoteDetailView.WebPage(html: page, title: it.name) } } label: {
+                Label(it.name, systemImage: "globe").appFont(.body).foregroundStyle(Theme.secondaryInk)
+            }
+            .contextMenu { ShareLink(item: notes.url(it.path)) { Label("分享", systemImage: "square.and.arrow.up") } }
         } else {
             ShareLink(item: notes.url(it.path)) {
                 Label(it.name, systemImage: NotePaths.isImage(it.path) ? "photo" : "paperclip")
@@ -685,7 +694,12 @@ struct NoteDetailView: View {
             nav.append(.note(p))
             return
         }
-        if let f = notes.attachment(for: target) { UIApplication.shared.open(notes.url(f.path)); return }
+        if let f = notes.attachment(for: target) {
+            // 网页 / SVG 在 App 里打开（脚本能运行）；其他附件交给系统
+            if WebPreview.isWebFile(f.path), let page = WebPreview.page(forFile: notes.url(f.path)) { webPage = WebPage(html: page, title: f.name) }
+            else { UIApplication.shared.open(notes.url(f.path)) }
+            return
+        }
         // 不存在：弹出新建页面（写了文件夹就放那里，否则按模板类型或当前文件夹），上级默认是这篇
         guard let norm = NotePaths.normalize(target) else { return }
         let dir = NotePaths.parent(norm)
@@ -1128,6 +1142,7 @@ struct QuickOpenSheet: View {
     @Environment(NotesStore.self) private var notes
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
+    @State private var webPage: NoteDetailView.WebPage?
     @State private var errorText: String?
     @FocusState private var focused: Bool
 
@@ -1188,6 +1203,7 @@ struct QuickOpenSheet: View {
                     .padding(.horizontal, 16).padding(.vertical, 8)
                     .background(.bar)
             }
+            .fullScreenCover(item: $webPage, onDismiss: { dismiss() }) { p in WebPreviewScreen(html: p.html, title: p.title) }
             .navigationTitle("快速打开")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
@@ -1200,6 +1216,7 @@ struct QuickOpenSheet: View {
 
     private func open(_ p: String) {
         if NotePaths.isMarkdown(p) { onOpen(p) }
+        else if WebPreview.isWebFile(p), let page = WebPreview.page(forFile: notes.url(p)) { webPage = NoteDetailView.WebPage(html: page, title: NotePaths.baseName(p)) }
         else { UIApplication.shared.open(notes.url(p)); dismiss() }
     }
 
