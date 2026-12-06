@@ -1097,6 +1097,9 @@ struct NoteTextEditor: UIViewRepresentable {
         private var activeRange = NSRange(location: 0, length: 0)
         private var activeAtTouch = NSRange(location: NSNotFound, length: 0)
         private var suggestBar = UIStackView()
+        /// 键盘上方工具条右侧的撤销 / 重做（不随工具条滚动，能不能用随撤销记录变化）
+        private weak var undoButton: UIButton?
+        private weak var redoButton: UIButton?
         private var suggestScroll = UIScrollView()
 
         init(_ p: NoteTextEditor) {
@@ -1136,6 +1139,8 @@ struct NoteTextEditor: UIViewRepresentable {
         }
 
         func textViewDidChange(_ tv: UITextView) {
+            // 撤销记录在这次改动之后才更新，下一轮再刷新按钮
+            DispatchQueue.main.async { [weak self] in self?.refreshUndo() }
             parent.text = tv.text
             restyle()
             updateSuggestions()
@@ -1149,7 +1154,7 @@ struct NoteTextEditor: UIViewRepresentable {
             updateSuggestions()
         }
 
-        func textViewDidBeginEditing(_ tv: UITextView) { restyle() }
+        func textViewDidBeginEditing(_ tv: UITextView) { restyle(); refreshUndo() }
         func textViewDidEndEditing(_ tv: UITextView) { restyle(); updateSuggestions() }
 
         /// 回车时延续列表 / 待办 / 引用
@@ -1775,9 +1780,31 @@ struct NoteTextEditor: UIViewRepresentable {
             let done = UIButton(type: .system, primaryAction: UIAction(image: UIImage(systemName: "keyboard.chevron.compact.down")) { [weak tv] _ in tv?.resignFirstResponder() })
             done.accessibilityLabel = "收起键盘"
             done.tintColor = UIColor(Theme.ink)
-            let row = UIStackView(arrangedSubviews: [toolScroll, done])
+            let undo = UIButton(type: .system, primaryAction: UIAction(image: UIImage(systemName: "arrow.uturn.backward")) { [weak self, weak tv] _ in
+                tv?.undoManager?.undo()
+                self?.refreshUndo()
+            })
+            undo.accessibilityLabel = "撤销"
+            let redo = UIButton(type: .system, primaryAction: UIAction(image: UIImage(systemName: "arrow.uturn.forward")) { [weak self, weak tv] _ in
+                tv?.undoManager?.redo()
+                self?.refreshUndo()
+            })
+            redo.accessibilityLabel = "重做"
+            for b in [undo, redo] {
+                b.tintColor = UIColor(Theme.ink)
+                b.widthAnchor.constraint(equalToConstant: 38).isActive = true
+            }
+            undoButton = undo
+            redoButton = redo
+            // 和左边滚动的工具隔开一条细线
+            let sep = UIView()
+            sep.backgroundColor = .separator
+            sep.widthAnchor.constraint(equalToConstant: 1 / UIScreen.main.scale).isActive = true
+            let row = UIStackView(arrangedSubviews: [toolScroll, sep, undo, redo, done])
             row.axis = .horizontal
+            row.alignment = .fill
             done.widthAnchor.constraint(equalToConstant: 44).isActive = true
+            refreshUndo()
 
             let col = UIStackView(arrangedSubviews: [suggestScroll, row])
             col.axis = .vertical
@@ -1793,6 +1820,13 @@ struct NoteTextEditor: UIViewRepresentable {
             ])
             suggestScroll.isHidden = true
             return bar
+        }
+
+        /// 撤销 / 重做按钮：没有可撤销（重做）的改动时变灰
+        func refreshUndo() {
+            let um = textView?.undoManager
+            undoButton?.isEnabled = um?.canUndo ?? false
+            redoButton?.isEnabled = um?.canRedo ?? false
         }
 
         /// 光标前是「[[xxx」时显示匹配的笔记名
