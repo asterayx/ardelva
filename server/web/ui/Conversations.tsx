@@ -9,6 +9,7 @@ import { API, type Attachment, type ChatMessage, type ConversationSummary } from
 import { useStore } from "../lib/store";
 import { sync } from "../lib/sync";
 import { useRunWatch } from "../lib/runWatch";
+import { useRecent } from "../lib/recent";
 import { NotesAPI, subjectNoteId, type NoteMeta } from "../lib/notes";
 import { Composer, ConversationMenu, MessageList, sendChat } from "./Chat";
 import { Lightbox, TopBar, errorText } from "./common";
@@ -82,7 +83,7 @@ export function ConversationsPage({ id, mode, menu }: { id?: string; mode: "home
     const pick = conversations.find((c) => c.id === last) ?? conversations.find((c) => !inNote(c));
     navigate(pick ? `/c/${pick.id}` : "/chat", { replace: true });
   }, [mode, loaded, conversations, navigate]);
-  useEffect(() => { if (id) localStorage.setItem(LAST, id); }, [id]);
+  useEffect(() => { if (id) { localStorage.setItem(LAST, id); useRecent.getState().touchConversation(id); } }, [id]);
 
   const showing = mode === "open" || mode === "new";
   return (

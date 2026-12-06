@@ -1,24 +1,41 @@
-// 侧栏：上面是主要去处（对话、笔记、日历；对话旁边显示正在运行的个数），中间是最近打开的页面，下面是工具和设置。
+// 侧栏：上面是主要去处（对话、笔记、日历；对话旁边显示正在运行的个数），中间是最近打开的笔记和对话（图标区分），下面是工具和设置。
 // 右上角「＋ 新建」（⌥N，哪个页面都能用）打开新建页面框，类型里包括今日手帐。
 import { useCallback, useEffect, useMemo } from "react";
 import { Link, useLocation } from "wouter";
-import { Plus, Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarDays, FileText, MessagesSquare } from "lucide-react";
+import { Plus, Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarDays, FileText, MessagesSquare, MessageSquare } from "lucide-react";
 import { useStore } from "../lib/store";
 import { useRecent } from "../lib/recent";
 import { useNotes } from "../lib/notes";
 import { useNewPageRequest } from "../lib/newPage";
 import symbol from "../symbol.svg";
 
-const RECENT = 8;
+const RECENT = 10;
 
 export function Sidebar({ open }: { open: boolean }) {
   const connection = useStore((s) => s.connection);
   const [location, navigate] = useLocation();
-  const recentIds = useRecent((s) => s.ids);
+  const recentItems = useRecent((s) => s.items);
+  const conversations = useStore((s) => s.conversations);
+  const runs = useStore((s) => s.runs);
   const notes = useNotes((s) => s.notes);
   const notesLoaded = useNotes((s) => s.loaded);
   useEffect(() => { if (!useNotes.getState().loaded) void useNotes.getState().refresh(); }, []);
-  const recent = useMemo(() => recentIds.map((id) => notes[id]).filter((n) => n && !n.deleted).slice(0, RECENT), [recentIds, notes]);
+  // 笔记和对话按打开时间混排；删掉的不显示
+  const recent = useMemo(() => {
+    const byId = new Map(conversations.map((c) => [c.id, c]));
+    const out: { key: string; href: string; title: string; tip: string; kind: "note" | "conv"; id: string }[] = [];
+    for (const it of recentItems) {
+      if (it.kind === "note") {
+        const n = notes[it.id];
+        if (n && !n.deleted) out.push({ key: `n:${n.id}`, href: `/notes/${n.id}`, title: n.path.split("/").pop()!.replace(/\.md$/i, ""), tip: n.path, kind: "note", id: n.id });
+      } else {
+        const c = byId.get(it.id);
+        if (c) out.push({ key: `c:${c.id}`, href: `/c/${c.id}`, title: c.title || "新对话", tip: `对话：${c.title || "新对话"}`, kind: "conv", id: c.id });
+      }
+      if (out.length >= RECENT) break;
+    }
+    return out;
+  }, [recentItems, notes, conversations]);
 
 
   const newPage = useCallback(() => {
@@ -65,10 +82,16 @@ export function Sidebar({ open }: { open: boolean }) {
       </nav>
       <div className="conv-list">
         <div className="conv-group">最近打开</div>
-        {notesLoaded && recent.length === 0 && <div className="empty">打开过的页面会列在这里</div>}
-        {recent.map((n) => (
-          <Link key={n.id} href={`/notes/${n.id}`} className={`conv-item ${location === `/notes/${n.id}` ? "active" : ""}`} title={n.path}>
-            <div className="conv-title"><FileText size={12} className="conv-subject" aria-hidden /><span>{n.path.split("/").pop()!.replace(/\.md$/i, "")}</span></div>
+        {notesLoaded && recent.length === 0 && <div className="empty">打开过的笔记和对话会列在这里</div>}
+        {recent.map((r) => (
+          <Link key={r.key} href={r.href} className={`conv-item recent-item ${location === r.href ? "active" : ""}`} title={r.tip}>
+            <div className="conv-title">
+              {r.kind === "note"
+                ? <FileText size={13} className="recent-icon" aria-label="笔记" />
+                : <MessageSquare size={13} className="recent-icon conv" aria-label="对话" />}
+              <span>{r.title}</span>
+              {r.kind === "conv" && runs[r.id] && <i className="live-dot" title="正在运行" />}
+            </div>
           </Link>
         ))}
       </div>
