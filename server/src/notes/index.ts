@@ -947,6 +947,20 @@ export class NotesService {
   /// 反向链接：哪些笔记链接到了这一篇，带上链接所在的那一行
   backlinks(rawPath: string): { note: NoteMeta; lines: string[] }[] {
     const path = this.requirePath(rawPath);
+    const self = this.byPath(path);
+    // 附件：哪些笔记用 [[附件]] / ![[附件]] 引用了它
+    if (self && !self.deleted && self.kind === "file") {
+      const files = this.rows("SELECT path FROM notes WHERE deleted = 0 AND kind = 'file'").map((f) => f.path);
+      const res: { note: NoteMeta; lines: string[] }[] = [];
+      for (const n of this.live()) {
+        if (n.kind !== "md" || !n.content?.includes("[[")) continue;
+        const targets = [...n.content.matchAll(/!?\[\[([^\]|#^]+)/g)].map((m) => m[1].trim()).filter((t) => resolveLink(t, files, n.path) === self.path);
+        if (!targets.length) continue;
+        const lines = n.content.split("\n").filter((l) => targets.some((t) => l.includes(t))).map((l) => l.trim()).slice(0, 5);
+        res.push({ note: this.meta(n), lines });
+      }
+      return res;
+    }
     const key = linkKey(path);
     const paths = this.mdPaths();
     const out: { note: NoteMeta; lines: string[] }[] = [];

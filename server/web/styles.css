@@ -1009,7 +1009,15 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .agent-chip button { border: 0; background: none; color: inherit; cursor: pointer; display: inline-flex; padding: 2px; border-radius: 4px; opacity: 0.7; }
 .agent-chip button:hover { opacity: 1; background: rgba(127, 120, 105, 0.15); }
 .agent-chip.add { background: none; border: 1px dashed var(--hairline-strong); color: var(--ink-3); cursor: pointer; padding: 0 7px; }
-.agent-output { display: inline-flex; border: 1px solid var(--hairline); border-radius: 8px; padding: 2px; gap: 1px; margin-left: 2px; }
+/* 侧栏窄（手机上的半屏助理）时工具条放不下：思考强度只留图标，结果去向可以横向滚动，不把输入框撑出屏幕 */
+.agent-panel .composer { container-type: inline-size; min-width: 0; max-width: 100%; box-sizing: border-box; }
+.agent-panel .composer-bar { min-width: 0; }
+@container (max-width: 400px) {
+  .agent-panel .effort-btn span, .agent-panel .effort-btn svg:last-child { display: none; }
+  .agent-panel .effort-btn { padding: 0 8px; }
+  .agent-panel .composer-bar { gap: 2px; }
+}
+.agent-output { display: inline-flex; border: 1px solid var(--hairline); border-radius: 8px; padding: 2px; gap: 1px; margin-left: 2px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
 .agent-output button { border: 0; background: none; font: inherit; font-size: 12px; color: var(--ink-3); padding: 3px 7px; border-radius: 6px; cursor: pointer; white-space: nowrap; }
 .agent-output button.on { background: var(--ink); color: var(--bg); }
 .agent-empty { padding: 36px 22px 10px; color: var(--ink-3); text-align: center; font-size: 13.5px; line-height: 1.65; }

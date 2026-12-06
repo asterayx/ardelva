@@ -204,6 +204,17 @@ test("改标题：其他笔记里的 [[笔记#标题]] 跟着改；note_read 读
   await assert.rejects(read.run({ path: "复利#没有" }, {} as never), /没有「没有」/);
 });
 
+test("附件的反向链接：哪些笔记引用了它", async () => {
+  const { s } = service();
+  await s.saveBlob("附件/看板.html", new Uint8Array([60]), "text/html", null);
+  await s.saveMd({ path: "项目/方案.md", baseRev: 0, content: "# 方案\n\n![[看板.html]]\n" }, null);
+  await s.saveMd({ path: "周报.md", baseRev: 0, content: "见 [[附件/看板.html|看板]]\n" }, null);
+  await s.saveMd({ path: "无关.md", baseRev: 0, content: "[[看板]]\n" }, null);
+  const r = s.backlinks("附件/看板.html");
+  assert.deepEqual(r.map((x) => x.note.path).sort(), ["周报.md", "项目/方案.md"]);
+  assert.deepEqual(r.find((x) => x.note.path === "项目/方案.md")!.lines, ["![[看板.html]]"]);
+});
+
 test("附件、文件夹、搜索、标签", async () => {
   const { s, b } = service();
   const img = await s.saveBlob("附件/图.png", new Uint8Array([1, 2, 3]), "image/png", null);

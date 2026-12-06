@@ -216,7 +216,7 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 | `GET /api/notes/raw?id=` | 附件原文（图片、PDF 内联显示，带 `download=1` 作为下载；一律 `CSP: sandbox`） |
 | `POST /api/notes/dir` | `{ path }` 新建空文件夹（有内容的文件夹不用建，由文件路径隐含） |
 | `POST /api/notes/move` | `{ id 或 from, to }` 改名 / 移动笔记、附件或文件夹，返回 `{ moved, relinked }`。Markdown 改名后，其他笔记里指向它的 `[[链接]]` 一并改写（`relinked` 是被改写的笔记） |
-| `GET /api/notes/backlinks?path=` | `[{ note, lines }]`：链接到这篇的笔记和链接所在的行 |
+| `GET /api/notes/backlinks?path=` | `[{ note, lines }]`：链接到这篇的笔记和链接所在的行；`path` 是附件时，列出用 `[[附件]]` / `![[附件]]` 引用它的笔记 |
 | `GET /api/notes/search?q=` | `[{ note, snippet }]`：路径、标题、正文包含全部关键词 |
 | `GET /api/notes/tags` | `[{ tag, count }]` |
 | `GET /api/notes/revisions?id=`（`&rev=`） | 历史版本列表 / 某个版本的内容（保留最近 50 个） |

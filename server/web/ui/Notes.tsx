@@ -564,7 +564,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
               )}
             </>
           ) : note && note.kind === "file" ? (
-            <FilePreview note={note} onMove={() => setMoving(note)} onDelete={() => void remove(note)} />
+            <FilePreview note={note} onMove={() => setMoving(note)} onDelete={() => void remove(note)} onOpen={open} />
           ) : id && loaded ? (
             <div className="welcome"><div><h2>笔记不存在</h2><p>它可能已经在其他设备上删除或改名了。</p></div></div>
           ) : (
@@ -798,7 +798,7 @@ function ChildPages({ note, list, onOpen, onNew }: { note: NoteMeta; list: PageE
   );
 }
 
-function Backlinks({ note, onOpen }: { note: NoteMeta; onOpen: (n: NoteMeta) => void }) {
+function Backlinks({ note, onOpen, startOpen = false }: { note: NoteMeta; onOpen: (n: NoteMeta) => void; startOpen?: boolean }) {
   const [list, setList] = useState<{ note: NoteMeta; lines: string[] }[] | null>(null);
   const seq = useNotes((s) => s.seq);
   useEffect(() => {
@@ -806,18 +806,18 @@ function Backlinks({ note, onOpen }: { note: NoteMeta; onOpen: (n: NoteMeta) => 
     return () => clearTimeout(t);
   }, [note.path, seq]);
   // 默认收起成一个小按钮，点了才展开；换一篇笔记重新收起
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(startOpen);
   const box = useRef<HTMLElement>(null);
-  useEffect(() => setOpen(false), [note.path]);
+  useEffect(() => setOpen(startOpen), [note.path, startOpen]);
   // 展开后滚到能看见列表
-  useEffect(() => { if (open) box.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }); }, [open]);
+  useEffect(() => { if (open && !startOpen) box.current?.scrollIntoView({ block: "nearest", behavior: "smooth" }); }, [open, startOpen]);
   if (!list) return null;
   return (
     <section ref={box} className={`backlinks ${open ? "open" : ""}`}>
-      <button className="backlinks-toggle" onClick={() => setOpen(!open)} aria-expanded={open} title={open ? "收起反向链接" : "查看哪些笔记链接到这里"}>
+      <button className="backlinks-toggle" onClick={() => setOpen(!open)} aria-expanded={open} title={open ? "收起反向链接" : note.kind === "file" ? "查看哪些笔记引用了这个附件" : "查看哪些笔记链接到这里"}>
         <Link2 size={13} />反向链接 <span>{list.length}</span>{open ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
       </button>
-      {!open ? null : list.length === 0 ? <p className="muted">还没有其他笔记链接到这里。在别的笔记里写 [[{baseName(note.path)}]] 就会出现在这里。</p> : list.map((b) => (
+      {!open ? null : list.length === 0 ? <p className="muted">{note.kind === "file" ? `还没有笔记引用这个附件。在笔记里写 [[${note.path.split("/").pop()}]] 或 ![[${note.path.split("/").pop()}]] 就会出现在这里。` : `还没有其他笔记链接到这里。在别的笔记里写 [[${baseName(note.path)}]] 就会出现在这里。`}</p> : list.map((b) => (
         <button key={b.note.id} className="backlink" onClick={() => onOpen(b.note)}>
           <b>{b.note.title || baseName(b.note.path)}</b>
           {b.lines.map((l, i) => <span key={i}>{l}</span>)}
@@ -827,7 +827,7 @@ function Backlinks({ note, onOpen }: { note: NoteMeta; onOpen: (n: NoteMeta) => 
   );
 }
 
-function FilePreview({ note, onMove, onDelete }: { note: NoteMeta; onMove: () => void; onDelete: () => void }) {
+function FilePreview({ note, onMove, onDelete, onOpen }: { note: NoteMeta; onMove: () => void; onDelete: () => void; onOpen: (n: NoteMeta) => void }) {
   const [url, setUrl] = useState<string | null>(null);
   const image = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i.test(note.path);
   useEffect(() => { if (image) void cachedRaw(note).then(setUrl).catch(() => undefined); }, [note, image]);
@@ -842,6 +842,7 @@ function FilePreview({ note, onMove, onDelete }: { note: NoteMeta; onMove: () =>
         <button className="btn ghost" onClick={onMove}><FolderInput size={15} />移动到…</button>
         <button className="btn ghost danger" onClick={onDelete}><Trash2 size={15} />删除</button>
       </div>
+      <Backlinks note={note} onOpen={onOpen} startOpen />
     </div></div>
   );
 }
