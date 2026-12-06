@@ -1,0 +1,293 @@
+import SwiftUI
+import UIKit
+import WebKit
+
+/// 网页 / SVG 预览：对话里的 ```html / ```svg 代码块、生成的 .html 文件、笔记里嵌入的 ![[页面.html]]。
+/// 用不保存数据的 WKWebView（nonPersistent），页面从 about:blank 加载：脚本、CDN 上的库能运行，
+/// 但碰不到 App 的文件、钥匙串和登录信息；点页面里的链接用系统浏览器打开。
+enum WebPreview {
+    static func isHTMLFile(_ name: String) -> Bool { ["html", "htm"].contains((name as NSString).pathExtension.lowercased()) }
+    static func isSVGFile(_ name: String) -> Bool { (name as NSString).pathExtension.lowercased() == "svg" }
+    static func isWebFile(_ name: String) -> Bool { isHTMLFile(name) || isSVGFile(name) }
+
+    private static let htmlStart = try! NSRegularExpression(pattern: #"^\s*(<!doctype html|<html[\s>])"#, options: [.caseInsensitive])
+    private static let svgStart = try! NSRegularExpression(pattern: #"^\s*(<\?xml[^>]*>\s*)?(<!--[\s\S]*?-->\s*)*<svg[\s>]"#, options: [.caseInsensitive])
+
+    private static func starts(_ re: NSRegularExpression, _ code: String) -> Bool {
+        re.firstMatch(in: code, range: NSRange(location: 0, length: min((code as NSString).length, 4000))) != nil
+    }
+
+    /// 代码块是一整个网页（或者语言标的是 html）
+    static func isHTMLCode(language: String?, code: String) -> Bool {
+        let l = language?.lowercased() ?? ""
+        return ["html", "htm", "xhtml"].contains(l) || (l.isEmpty && starts(htmlStart, code))
+    }
+
+    /// 代码块是一张 SVG 图
+    static func isSVGCode(language: String?, code: String) -> Bool {
+        let l = language?.lowercased() ?? ""
+        return (l == "svg" || l.isEmpty || l == "xml") && starts(svgStart, code)
+    }
+
+    /// SVG 包成一个居中的网页（当图片显示：<img> 里的 SVG 不运行脚本）
+    static func svgPage(_ svg: String) -> String {
+        let b64 = Data(svg.utf8).base64EncodedString()
+        return """
+        <!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>html,body{margin:0;height:100%;background:#fff}body{display:flex;align-items:center;justify-content:center}
+        img{max-width:100%;max-height:100%;object-fit:contain}</style>
+        <img src="data:image/svg+xml;base64,\(b64)">
+        """
+    }
+
+    /// 文件内容 → 要显示的网页（SVG 包一层）
+    static func page(forFile url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url), data.count <= 5_000_000 else { return nil }
+        let text = String(decoding: data, as: UTF8.self)
+        return isSVGFile(url.lastPathComponent) ? svgPage(text) : text
+    }
+
+    /// 预览用的 WKWebView 配置：不保存任何数据
+    static func configuration(javaScript: Bool = true) -> WKWebViewConfiguration {
+        let cfg = WKWebViewConfiguration()
+        cfg.websiteDataStore = .nonPersistent()
+        cfg.defaultWebpagePreferences.allowsContentJavaScript = javaScript
+        cfg.preferences.javaScriptCanOpenWindowsAutomatically = false
+        cfg.mediaTypesRequiringUserActionForPlayback = .all
+        return cfg
+    }
+}
+
+/// 显示一段 HTML 的网页视图
+struct WebPreviewView: UIViewRepresentable {
+    let html: String
+    var scrollable = true
+
+    func makeUIView(context: Context) -> WKWebView {
+        let web = WKWebView(frame: .zero, configuration: WebPreview.configuration())
+        web.navigationDelegate = context.coordinator
+        web.uiDelegate = context.coordinator
+        web.isOpaque = false
+        web.backgroundColor = .white
+        web.scrollView.isScrollEnabled = scrollable
+        return web
+    }
+
+    func updateUIView(_ web: WKWebView, context: Context) {
+        guard context.coordinator.loaded != html else { return }
+        context.coordinator.loaded = html
+        web.loadHTMLString(html, baseURL: nil)
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    @MainActor
+    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate {
+        var loaded: String?
+
+        /// 页面里点的链接：网址交给系统浏览器，其余不跳转（页面本身、iframe 照常加载）
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+            if action.navigationType == .linkActivated, action.targetFrame?.isMainFrame != false {
+                if let url = action.request.url, let s = url.scheme?.lowercased(), s == "http" || s == "https" { await UIApplication.shared.open(url) }
+                return .cancel
+            }
+            return .allow
+        }
+
+        /// window.open / target=_blank：用系统浏览器打开
+        func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+            if let url = action.request.url, let s = url.scheme?.lowercased(), s == "http" || s == "https" { UIApplication.shared.open(url) }
+            return nil
+        }
+    }
+}
+
+/// 全屏查看
+struct WebPreviewScreen: View {
+    let html: String
+    let title: String
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            WebPreviewView(html: html)
+                .ignoresSafeArea(edges: .bottom)
+                .navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+                }
+        }
+    }
+}
+
+/// 对话、阅读模式里的网页预览卡片：上面是缩小的页面，点「全屏」放大
+struct WebPreviewCard: View {
+    let html: String
+    let title: String
+    var height: CGFloat = 360
+    @State private var full = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text(title)
+                    .appFont(.caption, weight: .medium)
+                    .foregroundStyle(Theme.tertiaryInk)
+                    .lineLimit(1)
+                Spacer()
+                Button { full = true } label: {
+                    Label("全屏", systemImage: "arrow.up.left.and.arrow.down.right")
+                        .appFont(.caption)
+                        .foregroundStyle(Theme.secondaryInk)
+                }
+                .buttonStyle(.plain)
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
+            .background(Theme.codeBackground)
+            WebPreviewView(html: html)
+                .frame(height: height)
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
+        .fullScreenCover(isPresented: $full) { WebPreviewScreen(html: html, title: title) }
+    }
+}
+
+/// 回答里的 ```html / ```svg 代码块：可以在「代码」和「预览」之间切换，也可以全屏
+struct MDWebCodeBlockView: View {
+    let language: String?
+    let code: String
+    let svg: Bool
+    let style: MDStyle
+    @State private var preview = false
+    @State private var full = false
+
+    private var page: String { svg ? WebPreview.svgPage(code) : code }
+    private var title: String { svg ? "SVG 预览" : "网页预览" }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
+                Picker("", selection: $preview) {
+                    Text(svg ? "SVG" : "HTML").tag(false)
+                    Text("预览").tag(true)
+                }
+                .pickerStyle(.segmented)
+                .fixedSize()
+                Spacer()
+                Button { full = true } label: {
+                    Label("全屏", systemImage: "arrow.up.left.and.arrow.down.right")
+                        .font(style.font(scale: 0.75, family: .sans))
+                        .foregroundStyle(Theme.secondaryInk)
+                }
+                .buttonStyle(.plain)
+            }
+            if preview {
+                WebPreviewView(html: page)
+                    .frame(height: svg ? 260 : 380)
+                    .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+                    .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
+            } else {
+                MDCodeBlockView(language: language, code: code, style: style)
+            }
+        }
+        .fullScreenCover(isPresented: $full) { WebPreviewScreen(html: page, title: title) }
+    }
+}
+
+/// 笔记编辑器里的网页预览：在屏幕外的 WKWebView 里打开页面，等它画好后截图（编辑器里只能放图片），
+/// 截图上面加一条「网页预览 · 点按打开」，点了打开可以操作的全屏预览。按「内容 + 宽度 + 深浅色」缓存。
+@MainActor
+final class WebSnapshotRenderer: NSObject, WKNavigationDelegate {
+    static let shared = WebSnapshotRenderer()
+
+    private let cache = NSCache<NSString, UIImage>()
+    private var failed = Set<String>()
+    private var pending = Set<String>()
+    private var chain: Task<Void, Never>?
+    private var finished: CheckedContinuation<Void, Never>?
+
+    private func key(_ html: String, width: CGFloat, dark: Bool) -> String { "\(Int(width))|\(dark ? "d" : "l")|\(html.hashValue)|\(html.count)" }
+
+    func cached(_ html: String, width: CGFloat, dark: Bool) -> UIImage? { cache.object(forKey: key(html, width: width, dark: dark) as NSString) }
+
+    /// 没画过就排队画，画好后发 MermaidRenderer.didRender（编辑器收到后重排）
+    func request(_ html: String, title: String, width: CGFloat, dark: Bool) {
+        let k = key(html, width: width, dark: dark)
+        guard cache.object(forKey: k as NSString) == nil, !failed.contains(k), !pending.contains(k) else { return }
+        pending.insert(k)
+        let prev = chain
+        chain = Task { @MainActor in
+            await prev?.value
+            let shot = await self.snapshot(html, width: width)
+            self.pending.remove(k)
+            if let img = Self.card(shot, title: title, width: width, dark: dark) {
+                self.cache.setObject(img, forKey: k as NSString)
+            } else {
+                self.failed.insert(k)
+            }
+            NotificationCenter.default.post(name: MermaidRenderer.didRender, object: nil)
+        }
+    }
+
+    private func snapshot(_ html: String, width: CGFloat) async -> UIImage? {
+        let height = Self.pageHeight(width)
+        let w = WKWebView(frame: CGRect(x: -6000, y: 0, width: width, height: height), configuration: WebPreview.configuration())
+        w.navigationDelegate = self
+        w.isUserInteractionEnabled = false
+        w.backgroundColor = .white
+        // 截图需要在窗口里（放在屏幕外）
+        guard let win = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { return nil }
+        win.addSubview(w)
+        defer { w.removeFromSuperview() }
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            finished = c
+            w.loadHTMLString(html, baseURL: nil)
+        }
+        try? await Task.sleep(for: .milliseconds(700))   // 等脚本、外部库把图表画出来
+        let cfg = WKSnapshotConfiguration()
+        cfg.rect = CGRect(x: 0, y: 0, width: width, height: height)
+        return try? await w.takeSnapshot(configuration: cfg)
+    }
+
+    nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        Task { @MainActor in self.finished?.resume(); self.finished = nil }
+    }
+
+    nonisolated func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        Task { @MainActor in self.finished?.resume(); self.finished = nil }
+    }
+
+    nonisolated func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        Task { @MainActor in self.finished?.resume(); self.finished = nil }
+    }
+
+    static func pageHeight(_ width: CGFloat) -> CGFloat { min(420, max(200, width * 0.62)) }
+
+    /// 截图 + 标题栏 + 圆角边框
+    private static func card(_ shot: UIImage?, title: String, width: CGFloat, dark: Bool) -> UIImage? {
+        guard let shot else { return nil }
+        let bar: CGFloat = 30
+        let size = CGSize(width: width, height: pageHeight(width) + bar)
+        let fmt = UIGraphicsImageRendererFormat()
+        fmt.scale = UIScreen.main.scale
+        return UIGraphicsImageRenderer(size: size, format: fmt).image { _ in
+            let rect = CGRect(origin: .zero, size: size).insetBy(dx: 0.5, dy: 0.5)
+            let path = UIBezierPath(roundedRect: rect, cornerRadius: 10)
+            path.addClip()
+            (dark ? UIColor(white: 0.16, alpha: 1) : UIColor(white: 0.95, alpha: 1)).setFill()
+            UIRectFill(CGRect(x: 0, y: 0, width: size.width, height: bar))
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: UIFont.systemFont(ofSize: 12, weight: .medium),
+                .foregroundColor: dark ? UIColor(white: 0.7, alpha: 1) : UIColor(white: 0.4, alpha: 1),
+            ]
+            ("\(title) · 点按打开" as NSString).draw(at: CGPoint(x: 12, y: 8), withAttributes: attrs)
+            shot.draw(in: CGRect(x: 0, y: bar, width: size.width, height: size.height - bar))
+            (dark ? UIColor(white: 0.3, alpha: 1) : UIColor(white: 0.82, alpha: 1)).setStroke()
+            path.lineWidth = 1
+            path.stroke()
+        }
+    }
+}

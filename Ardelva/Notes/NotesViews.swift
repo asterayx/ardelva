@@ -300,6 +300,13 @@ struct NoteDetailView: View {
     @State private var cursor = 0
     @State private var selection = NSRange(location: 0, length: 0)
     @State private var aiRequest: AIRequest?
+    /// 笔记里点了网页 / SVG 预览：全屏打开
+    @State private var webPage: WebPage?
+    struct WebPage: Identifiable {
+        let id = UUID()
+        let html: String
+        let title: String
+    }
     @State private var agent: AgentRequest?
     /// 面包屑：顺着「上级」往上的页面
     @State private var crumbs: [String] = []
@@ -357,7 +364,7 @@ struct NoteDetailView: View {
             if reading {
                 ScrollView {
                     MarkdownView(Self.readable(CalendarQueryRender.expand(TodoQueryRender.expand(pagesExpanded) { notes.allTasks(excluding: NoteTemplates.settings(store.settings).templateFolder) }),
-                                               imageURL: imageURL, embed: embedContent))
+                                               imageURL: readableURL, embed: embedContent))
                         .padding(.horizontal, 20)
                         .padding(.vertical, 16)
                 }
@@ -381,6 +388,8 @@ struct NoteDetailView: View {
                                linkedContent: linkedContent,
                                onAddBlockId: { p, line, id in notes.addBlockId(p, line: line, id: id) },
                                embedContent: embedContent,
+                               webContent: webContent,
+                               onOpenWeb: { html, title in webPage = WebPage(html: html, title: title) },
                                onTag: { t in save(); nav.append(.tags(t)) },
                                onProps: { save(); showProps = true },
                                onSelection: { cursor = $0.location; selection = $0 },
@@ -461,6 +470,7 @@ struct NoteDetailView: View {
                 .presentationDetents([.medium, .large])
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
+        .fullScreenCover(item: $webPage) { p in WebPreviewScreen(html: p.html, title: p.title) }
         .sheet(item: $aiRequest) { req in
             AIEditSheet(content: req.content, range: req.range, path: path, initialInstruction: req.instruction) { new in
                 guard text == req.content else { errorText = "笔记在 AI 修改期间变了，请重新生成"; return }
@@ -672,6 +682,22 @@ struct NoteDetailView: View {
             return notes.url(p)
         }
         return nil
+    }
+
+    /// 阅读模式里的嵌入：图片或网页 / SVG 附件
+    private func readableURL(_ src: String) -> URL? { imageURL(src) ?? webURL(src) }
+
+    /// ![[页面.html]] / ![[图.svg]] → 附件的文件地址（阅读模式里显示成网页预览）
+    private func webURL(_ src: String) -> URL? {
+        let raw = src.removingPercentEncoding ?? src
+        guard WebPreview.isWebFile(raw), let f = notes.attachment(for: raw) else { return nil }
+        return notes.url(f.path)
+    }
+
+    /// 编辑器里的 ![[页面.html]] / ![[图.svg]]：要显示的网页和标题
+    private func webContent(_ target: String) -> (html: String, title: String)? {
+        guard let u = webURL(target), let page = WebPreview.page(forFile: u) else { return nil }
+        return (page, u.lastPathComponent)
     }
 
     /// 「[[目标#」补全用：目标笔记的内容

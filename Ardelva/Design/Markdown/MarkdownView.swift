@@ -101,6 +101,8 @@ struct MDBlockView: View {
                 .accessibilityAddTraits(.isHeader)
         case .code(let language, let code):
             if language == "mermaid" { MermaidView(code: code, style: style) }
+            else if WebPreview.isHTMLCode(language: language, code: code) { MDWebCodeBlockView(language: language, code: code, svg: false, style: style) }
+            else if WebPreview.isSVGCode(language: language, code: code) { MDWebCodeBlockView(language: language, code: code, svg: true, style: style) }
             else { MDCodeBlockView(language: language, code: code, style: style) }
         case .math(let tex):
             MDMathBlockView(tex: tex, style: style)
@@ -514,7 +516,16 @@ struct MDImageView: View {
     }
 
     var body: some View {
-        if let url = URL(string: source), let scheme = url.scheme, scheme == "https" || scheme == "http" {
+        // 笔记里嵌入的本地网页 / SVG（阅读模式把 ![[页面.html]] 换成了文件地址）
+        if let url = URL(string: source), url.isFileURL, WebPreview.isWebFile(url.lastPathComponent) {
+            if let page = WebPreview.page(forFile: url) {
+                WebPreviewCard(html: page, title: alt.isEmpty ? url.lastPathComponent : alt, height: WebPreview.isSVGFile(url.lastPathComponent) ? 260 : 360)
+            } else {
+                Label(url.lastPathComponent, systemImage: "doc")
+                    .font(style.font(scale: 0.9))
+                    .foregroundStyle(Theme.secondaryInk)
+            }
+        } else if let url = URL(string: source), let scheme = url.scheme, scheme == "https" || scheme == "http" {
             AsyncImage(url: url) { phase in
                 switch phase {
                 case .success(let image):

@@ -30,6 +30,15 @@ extension NSAttributedString.Key {
     static let mdProps = NSAttributedString.Key("ardelva.mdProps")
     /// 待办里的日期（📅 2026-12-10）：值是字段名（due / scheduled / start …）
     static let mdTaskDate = NSAttributedString.Key("ardelva.mdTaskDate")
+    /// 网页 / SVG 预览（截图）：值是 WebEmbedRef，点了全屏打开
+    static let mdWeb = NSAttributedString.Key("ardelva.mdWeb")
+}
+
+/// 编辑器里一块网页预览：要打开的网页和标题
+final class WebEmbedRef: NSObject {
+    let html: String
+    let title: String
+    init(html: String, title: String) { self.html = html; self.title = title }
 }
 
 /// 嵌入块：画在第一个字符的位置上，那一行其余文字隐藏
@@ -98,8 +107,10 @@ struct MarkdownStyler {
 
     /// 给整篇文字上样式。active：光标所在的行（这些行显示原文）
     /// image：图片地址 → 图片；embed：![[笔记#标题]] → （标题栏文字, 要显示的 Markdown），不是笔记返回 nil
+    /// web：![[页面.html]] / ![[图.svg]] → （要显示的网页, 标题），不是网页附件返回 nil
     func apply(to ts: NSTextStorage, active: NSRange, exists: (String) -> Bool, image: (String) -> UIImage? = { _ in nil },
-               embed noteEmbed: (String) -> (title: String, markdown: String)? = { _ in nil }) {
+               embed noteEmbed: (String) -> (title: String, markdown: String)? = { _ in nil },
+               web: (String) -> (html: String, title: String)? = { _ in nil }) {
         let text = ts.string as NSString
         let full = NSRange(location: 0, length: text.length)
         let ink = UIColor(Theme.ink), dim = UIColor(Theme.tertiaryInk), second = UIColor(Theme.secondaryInk)
@@ -128,6 +139,18 @@ struct MarkdownStyler {
             ts.addAttributes([.mdEmbed: e, .paragraphStyle: p], range: NSRange(location: line.location, length: 1))
             ts.addAttribute(.paragraphStyle, value: p, range: line)
             if line.length > 1 { ts.addAttribute(.mdHidden, value: true, range: NSRange(location: line.location + 1, length: line.length - 1)) }
+        }
+        /// 整行换成网页预览的截图（还没截好就排队，截好后重排）；返回是否已经换上
+        func webEmbed(_ page: String, title: String, line: NSRange) -> Bool {
+            let w = min(width, 640)
+            let isDark = traits.userInterfaceStyle == .dark
+            guard let img = MainActor.assumeIsolated({ WebSnapshotRenderer.shared.cached(page, width: w, dark: isDark) }) else {
+                MainActor.assumeIsolated { WebSnapshotRenderer.shared.request(page, title: title, width: w, dark: isDark) }
+                return false
+            }
+            embed(MDEmbed(image: img, size: img.size, rounded: false), line: line)
+            ts.addAttribute(.mdWeb, value: WebEmbedRef(html: page, title: title), range: NSRange(location: line.location, length: 1))
+            return true
         }
         /// 把一行压成几乎零高度并隐藏（表格除第一行外的行）
         func collapse(_ r: NSRange) {
@@ -190,6 +213,15 @@ struct MarkdownStyler {
                 let block = NSUnionRange(enclosing, lines[close].enclosing)
                 let bodyRange = close > lineNo + 1 ? NSUnionRange(lines[lineNo + 1].range, lines[close - 1].range) : NSRange(location: lines[lineNo].enclosing.upperBound, length: 0)
                 let body = text.substring(with: bodyRange)
+                // ```html / ```svg：不在编辑时显示网页预览的截图，点了全屏打开
+                if let lang, ["html", "htm", "svg"].contains(lang), close > lineNo + 1, !isActive(block),
+                   !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let svg = lang == "svg"
+                    if webEmbed(svg ? WebPreview.svgPage(body) : body, title: svg ? "SVG 预览" : "网页预览", line: lineRange) {
+                        for i in (lineNo + 1)...close { collapse(lines[i].enclosing) }
+                        continue
+                    }
+                }
                 if lang == "mermaid", close > lineNo, !isActive(block), !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     // 排版总在主线程（文本视图里）
                     if let img = MainActor.assumeIsolated({ MermaidRenderer.shared.cached(body, dark: dark) }) {
@@ -293,6 +325,9 @@ struct MarkdownStyler {
             // 单独一行的嵌入笔记 ![[笔记#标题]]
             if line.contains("![["), let m = Self.noteEmbedLine.firstMatch(in: line, range: lr), !isActive(lineRange) {
                 let target = (line as NSString).substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
+                if WebPreview.isWebFile(target), let page = web(target) {
+                    if webEmbed(page.html, title: page.title, line: lineRange) { continue }
+                }
                 if let c = noteEmbed(target),
                    let img = MDSnippetRenderer.image(title: c.title, markdown: c.markdown, width: width, styler: self, traits: traits, image: { _ in nil }) {
                     embed(MDEmbed(image: img, size: img.size, rounded: false), line: lineRange)
@@ -958,6 +993,10 @@ struct NoteTextEditor: UIViewRepresentable {
     var onAddBlockId: (String, Int, String) -> Void = { _, _, _ in }
     /// ![[笔记#标题]] → （标题栏文字, 要显示的内容）；不是笔记返回 nil
     var embedContent: (String) -> (title: String, markdown: String)? = { _ in nil }
+    /// ![[页面.html]] / ![[图.svg]] → （要显示的网页, 标题）
+    var webContent: (String) -> (html: String, title: String)? = { _ in nil }
+    /// 点了网页预览：全屏打开（网页, 标题）
+    var onOpenWeb: (String, String) -> Void = { _, _ in }
     /// 点了 #标签
     var onTag: (String) -> Void = { _ in }
     /// 点了开头的属性卡片
@@ -1069,7 +1108,7 @@ struct NoteTextEditor: UIViewRepresentable {
             let w = tv.textContainer.size.width - tv.textContainer.lineFragmentPadding * 2
             styler.width = w > 40 ? w : max(tv.bounds.width - 40, 280)
             styler.traits = tv.traitCollection
-            styler.apply(to: tv.textStorage, active: activeRange, exists: parent.exists, image: image, embed: parent.embedContent)
+            styler.apply(to: tv.textStorage, active: activeRange, exists: parent.exists, image: image, embed: parent.embedContent, web: parent.webContent)
             tv.layoutManager.invalidateGlyphs(forCharacterRange: NSRange(location: 0, length: ns.length), changeInLength: 0, actualCharacterRange: nil)
             tv.selectedRange = sel
             tv.typingAttributes = [.font: styler.font(), .foregroundColor: UIColor(Theme.ink)]
@@ -1179,6 +1218,11 @@ struct NoteTextEditor: UIViewRepresentable {
                 return
             }
             guard !wasActive else { return }
+            if let web = tv.textStorage.attribute(.mdWeb, at: ci, effectiveRange: nil) as? WebEmbedRef {
+                tv.resignFirstResponder()
+                parent.onOpenWeb(web.html, web.title)
+                return
+            }
             var dateRange = NSRange(location: 0, length: 0)
             if let f = tv.textStorage.attribute(.mdTaskDate, at: ci, effectiveRange: &dateRange) as? String,
                let field = NoteTodo.DateField(rawValue: f), [.due, .scheduled, .start].contains(field) {

@@ -1015,6 +1015,7 @@ struct FileCard: View {
     }
 
     private var isImage: Bool { FileImagePreview.supports(file.fileExtension) }
+    private var isHTML: Bool { WebPreview.isHTMLFile(file.filename) && file.size <= 5_000_000 }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -1024,6 +1025,20 @@ struct FileCard: View {
                         // 图片（SVG、PNG 等）自动下载，直接显示在对话里
                         if !exists && isRemote && !downloading && file.size <= 8_000_000 { await autoDownload() }
                     }
+            } else if isHTML {
+                // 生成的网页直接显示（可以全屏）
+                Group {
+                    if exists, let page = WebPreview.page(forFile: file.url) {
+                        WebPreviewCard(html: page, title: file.filename)
+                    } else {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .fill(Theme.codeBackground)
+                            .frame(height: 160)
+                            .overlay(ProgressView())
+                    }
+                }
+                .frame(maxWidth: 560, alignment: .leading)
+                .task { if !exists && isRemote && !downloading { await autoDownload() } }
             }
             card
         }
