@@ -14,10 +14,10 @@ actor MCPClient {
         case invalidURL(String), http(Int, String), rpc(String), protocolError(String)
         var errorDescription: String? {
             switch self {
-            case .invalidURL(let u): return "MCP 地址无效：\(u)"
-            case .http(let c, let b): return "MCP HTTP \(c)：\(b.prefix(300))"
-            case .rpc(let m): return "MCP 错误：\(m)"
-            case .protocolError(let m): return "MCP 协议错误：\(m)"
+            case .invalidURL(let u): return String(localized: "MCP 地址无效：\(u)")
+            case .http(let c, let b): return String(localized: "MCP HTTP \(c)：\(String(b.prefix(300)))")
+            case .rpc(let m): return String(localized: "MCP 错误：\(m)")
+            case .protocolError(let m): return String(localized: "MCP 协议错误：\(m)")
             }
         }
     }
@@ -147,7 +147,7 @@ actor MCPClient {
                 if text.count > 2000 { break }
             }
             if code == 401 || code == 403 {
-                throw MCPError.http(code, "认证失败，请检查访问令牌。\(text)")
+                throw MCPError.http(code, String(localized: "认证失败，请检查访问令牌。") + text)
             }
             throw MCPError.http(code, text)
         }
@@ -162,7 +162,7 @@ actor MCPClient {
                       Self.matches(obj["id"], id) else { continue } // 忽略服务器发来的其他通知/请求
                 return try Self.result(obj)
             }
-            throw MCPError.protocolError("事件流结束，但没有收到响应")
+            throw MCPError.protocolError(String(localized: "事件流结束，但没有收到响应"))
         }
 
         var data = Data()
@@ -172,7 +172,7 @@ actor MCPClient {
         if let arr = any as? [[String: Any]], let obj = arr.first(where: { Self.matches($0["id"], id) }) {
             return try Self.result(obj)
         }
-        throw MCPError.protocolError(String(data: data, encoding: .utf8)?.prefix(300).description ?? "空响应")
+        throw MCPError.protocolError(String(data: data, encoding: .utf8)?.prefix(300).description ?? String(localized: "空响应"))
     }
 
     private static func matches(_ raw: Any?, _ id: Int) -> Bool {
@@ -234,7 +234,7 @@ struct MCPTool: AgentTool, @unchecked Sendable {
                         }
                         return (tools, nil)
                     } catch {
-                        return ([], "MCP 服务器「\(s.name)」连接失败：\(error.localizedDescription)")
+                        return ([], String(localized: "MCP 服务器「\(s.name)」连接失败：\(error.localizedDescription)"))
                     }
                 }
             }

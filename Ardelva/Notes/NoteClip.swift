@@ -39,9 +39,9 @@ struct NoteClip: Identifiable {
                         .trimmingCharacters(in: .whitespacesAndNewlines)
                     if !t.isEmpty { return t }
                 }
-                return "网页"
-            case .svg: return "SVG 图"
-            default: return "代码"
+                return String(localized: "网页")
+            case .svg: return String(localized: "SVG 图")
+            default: return String(localized: "代码")
             }
         }
     }
@@ -56,9 +56,9 @@ struct NoteClip: Identifiable {
 
     var label: String {
         switch kind {
-        case .html, .svg: return "会把源文件存进笔记附件，并截一张预览图放进笔记。"
-        case .code: return "会把代码写进笔记，并存一份代码文件到附件。"
-        case .image, .file: return "会把这个文件复制进笔记附件。"
+        case .html, .svg: return String(localized: "会把源文件存进笔记附件，并截一张预览图放进笔记。")
+        case .code: return String(localized: "会把代码写进笔记，并存一份代码文件到附件。")
+        case .image, .file: return String(localized: "会把这个文件复制进笔记附件。")
         }
     }
 

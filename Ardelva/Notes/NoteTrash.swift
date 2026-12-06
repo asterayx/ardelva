@@ -25,9 +25,9 @@ struct CloudTrashEntry: Decodable, Identifiable, Hashable {
     var name: String { NotePaths.baseName(path) }
     var deletedDate: Date { Date(timeIntervalSince1970: deletedAt / 1000) }
     var leftText: String {
-        guard let e = expiresAt else { return "一直保留" }
+        guard let e = expiresAt else { return String(localized: "一直保留") }
         let d = Int(ceil((e / 1000 - Date().timeIntervalSince1970) / 86_400))
-        return d <= 1 ? "今天到期" : "还剩 \(d) 天"
+        return d <= 1 ? String(localized: "今天到期") : String(localized: "还剩 \(d) 天")
     }
     var icon: String { kind == "dir" ? "folder" : kind == "md" ? "doc.text" : "paperclip" }
 }
@@ -56,7 +56,7 @@ struct NoteTrashSheet: View {
                 if notes.cloudAPI == nil {
                     ContentUnavailableView("回收站需要登录云端", systemImage: "icloud.slash", description: Text("只在本机的笔记删除后不能恢复。"))
                 } else if let entries, entries.isEmpty {
-                    ContentUnavailableView("回收站是空的", systemImage: "trash", description: Text("删掉的笔记会在这里保留 \(days < 0 ? "到你清空为止" : "\(days) 天")。"))
+                    ContentUnavailableView("回收站是空的", systemImage: "trash", description: Text(days < 0 ? String(localized: "删掉的笔记会在这里保留到你清空为止。") : String(localized: "删掉的笔记会在这里保留 \(days) 天。")))
                 } else if let entries {
                     List {
                         Section {
@@ -70,7 +70,7 @@ struct NoteTrashSheet: View {
                                     }
                             }
                         } footer: {
-                            Text(days < 0 ? "删掉的笔记、附件和文件夹一直保留，直到你清空。" : "删掉的笔记、附件和文件夹保留 \(days) 天，过期自动彻底删除。天数在 笔记设置 里改。")
+                            Text(days < 0 ? String(localized: "删掉的笔记、附件和文件夹一直保留，直到你清空。") : String(localized: "删掉的笔记、附件和文件夹保留 \(days) 天，过期自动彻底删除。天数在 笔记设置 里改。"))
                         }
                     }
                     .navigationDestination(for: CloudTrashEntry.self) { e in
@@ -110,7 +110,7 @@ struct NoteTrashSheet: View {
             Image(systemName: e.icon).foregroundStyle(.secondary).frame(width: 22)
             VStack(alignment: .leading, spacing: 2) {
                 Text(e.name.replacingOccurrences(of: ".md", with: "")).lineLimit(1)
-                Text(e.kind == "dir" ? "\(e.path) · \(e.count) 个文件" : e.path).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(e.kind == "dir" ? String(localized: "\(e.path) · \(e.count) 个文件") : e.path).font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 2) {
@@ -191,7 +191,7 @@ private struct TrashEntryView: View {
             var q = URLComponents()
             q.queryItems = [URLQueryItem(name: "id", value: id)]
             let r: TrashContent? = try? await api.request("GET", "/notes/trash/file?" + (q.percentEncodedQuery ?? ""))
-            content = r?.content ?? "（读不到内容）"
+            content = r?.content ?? String(localized: "（读不到内容）")
         }
     }
 }
@@ -228,8 +228,8 @@ struct NoteHistorySheet: View {
                     List(revs) { r in
                         NavigationLink(value: r) {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(r.date, format: .dateTime.month().day().hour().minute()) + Text(r.rev == revs.first?.rev ? "（最新）" : "")
-                                Text("\(r.device ?? "未知设备") · \(ByteCountFormatter.string(fromByteCount: Int64(r.size), countStyle: .file))").font(.caption).foregroundStyle(.secondary)
+                                Text(r.date, format: .dateTime.month().day().hour().minute()) + Text(r.rev == revs.first?.rev ? String(localized: "（最新）") : "")
+                                Text("\(r.device ?? String(localized: "未知设备")) · \(ByteCountFormatter.string(fromByteCount: Int64(r.size), countStyle: .file))").font(.caption).foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -279,7 +279,7 @@ private struct RevisionView: View {
         .task {
             guard let api = notes.cloudAPI else { return }
             let r: CloudRevisionContent? = try? await api.request("GET", "/notes/revisions?id=\(id)&rev=\(rev.rev)")
-            content = r?.content ?? "（读不到这个版本）"
+            content = r?.content ?? String(localized: "（读不到这个版本）")
         }
     }
 }

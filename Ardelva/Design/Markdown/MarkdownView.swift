@@ -13,7 +13,7 @@ import UIKit
 enum ReadingFont: String, CaseIterable, Identifiable {
     case serif, sans
     var id: String { rawValue }
-    var label: String { self == .serif ? "衬线（Noto Serif）" : "无衬线（Noto Sans）" }
+    var label: String { self == .serif ? String(localized: "衬线（Noto Serif）") : String(localized: "无衬线（Noto Sans）") }
     var family: FontFamily { self == .serif ? .serif : .sans }
     static let storageKey = "ardelva.readingFont"
 }
@@ -235,7 +235,7 @@ final class MDInlineRenderer {
                 walk(children, t2)
             case .image(let alt, let source):
                 var t2 = t; t2.link = URL(string: source)
-                add(alt.isEmpty ? "图片" : alt, t2)
+                add(alt.isEmpty ? String(localized: "图片") : alt, t2)
             case .math(let tex):
                 addMath(tex, t)
             case .softBreak, .lineBreak:
@@ -350,7 +350,7 @@ struct MDCodeBlockView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(verbatim: language ?? "代码")
+                Text(verbatim: language ?? String(localized: "代码"))
                     .font(style.font(.medium, scale: 0.75, family: .sans))
                     .foregroundStyle(Theme.tertiaryInk)
                 Spacer()
@@ -366,7 +366,7 @@ struct MDCodeBlockView: View {
                         copied = false
                     }
                 } label: {
-                    Label(copied ? "已复制" : "复制", systemImage: copied ? "checkmark" : "doc.on.doc")
+                    Label(copied ? String(localized: "已复制") : String(localized: "复制"), systemImage: copied ? "checkmark" : "doc.on.doc")
                         .font(style.font(scale: 0.75, family: .sans))
                         .foregroundStyle(Theme.secondaryInk)
                         .contentTransition(.symbolEffect(.replace))
@@ -541,7 +541,7 @@ struct MDImageView: View {
                         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                         .accessibilityLabel(alt)
                 case .failure:
-                    Label(alt.isEmpty ? "图片加载失败" : alt, systemImage: "photo")
+                    Label(alt.isEmpty ? String(localized: "图片加载失败") : alt, systemImage: "photo")
                         .font(style.font(scale: 0.85, family: .sans))
                         .foregroundStyle(Theme.secondaryInk)
                 default:

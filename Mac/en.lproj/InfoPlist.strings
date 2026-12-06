@@ -1,0 +1,3 @@
+/* Permission prompts (English). Chinese is in project.yml. */
+"NSMicrophoneUsageDescription" = "Records what you say in meetings (as \"Me\") and transcribes it into the meeting notes.";
+"NSAudioCaptureUsageDescription" = "Records the meeting audio your Mac plays (as \"Others\") and transcribes it into the meeting notes. Only used while you are recording.";

@@ -3,6 +3,33 @@ import AVFoundation
 
 // MARK: - 设置
 
+/// 语言：属于账号（云端模式下各设备同步）；iOS 的界面语言要重新打开 App 才生效
+private struct LanguageSection: View {
+    @Environment(AppStore.self) private var store
+    @State private var restart = false
+
+    var body: some View {
+        Section {
+            Picker("语言", selection: Binding(
+                get: { AppLanguage(rawValue: store.settings.language ?? "") ?? AppLanguage.current },
+                set: { l in
+                    store.settings.language = l.rawValue
+                    store.save()
+                    restart = AppLanguage.apply(l.rawValue)
+                })) {
+                ForEach(AppLanguage.allCases) { Text(verbatim: $0.label).tag($0) }
+            }
+        } footer: {
+            Text("界面、新建笔记用的模板和助理的回答都用这种语言，在所有设备上生效。").appFont(.footnote)
+        }
+        .alert("重新打开 App 后切换语言", isPresented: $restart) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text("从多任务界面上滑关掉 Ardelva，再打开就是新的语言。")
+        }
+    }
+}
+
 struct SettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(MemoryManager.self) private var memory
@@ -12,12 +39,13 @@ struct SettingsView: View {
     var body: some View {
         @Bindable var store = store
         Form {
+            LanguageSection()
             Section {
                 NavigationLink {
                     CloudSettingsView()
                 } label: {
                     Label {
-                        LabeledContent("云端 Agent", value: cloud.isActive ? cloud.connection.label : "关闭")
+                        LabeledContent("云端 Agent", value: cloud.isActive ? cloud.connection.label : String(localized: "已关闭"))
                     } icon: {
                         Image(systemName: "cloud")
                     }
@@ -43,7 +71,7 @@ struct SettingsView: View {
                 NavigationLink {
                     ProviderListView()
                 } label: {
-                    LabeledContent("当前服务商", value: store.currentProvider?.name ?? "未设置")
+                    LabeledContent("当前服务商", value: store.currentProvider?.name ?? String(localized: "未设置"))
                 }
             } header: {
                 Text("模型服务").appFont(.footnote)
@@ -54,7 +82,7 @@ struct SettingsView: View {
                         ServiceListView(category: c)
                     } label: {
                         Label {
-                            LabeledContent(c.title, value: store.activeService(c)?.name ?? "未设置")
+                            LabeledContent(c.title, value: store.activeService(c)?.name ?? String(localized: "未设置"))
                         } icon: {
                             Image(systemName: c.icon)
                         }
@@ -83,10 +111,10 @@ struct SettingsView: View {
                 Picker("回复正文", selection: $readingFont) {
                     ForEach(ReadingFont.allCases) { Text($0.label).tag($0) }
                 }
-                MarkdownView("**Ardelva** 会把回复排成适合阅读的样子：标题、列表、表格、`代码`和公式 $e^{i\\pi}+1=0$ 都能正确显示。")
+                MarkdownView(String(localized: "**Ardelva** 会把回复排成适合阅读的样子：标题、列表、表格、`代码`和公式 $e^{i\\pi}+1=0$ 都能正确显示。"))
                     .padding(.vertical, 6)
             } header: {
-                Text("阅读").appFont(.footnote)
+                Text(String(localized: "settings.reading", defaultValue: "阅读")).appFont(.footnote)
             } footer: {
                 Text("界面使用 Noto Sans，中文对应 Noto Sans SC；回复正文可选 Noto Serif（中文 Noto Serif SC）。字号跟随系统的「文字大小」设置。").appFont(.footnote)
             }
@@ -100,7 +128,7 @@ struct SettingsView: View {
             }
             Section {
                 NavigationLink { MemoryView() } label: {
-                    LabeledContent("记忆", value: "\(memory.memories.count) 条")
+                    LabeledContent("记忆", value: String(localized: "\(memory.memories.count) 条"))
                 }
             } header: {
                 Text("记忆").appFont(.footnote)
@@ -124,7 +152,7 @@ struct ProviderListView: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(p.name)
-                            Text("\(p.format.shortLabel) · \(p.model.isEmpty ? "未设置模型" : p.model)")
+                            Text("\(p.format.shortLabel) · \(p.model.isEmpty ? String(localized: "未设置模型") : p.model)")
                                 .appFont(.caption).foregroundStyle(.secondary)
                         }
                         Spacer()
@@ -222,7 +250,7 @@ struct ProviderEditView: View {
 
             Section {
                 Picker("思考强度", selection: $draft.effort) {
-                    Text(draft.model.localizedCaseInsensitiveContains("inkling") ? "默认（按问题自动）" : "默认（不指定）").tag("")
+                    Text(draft.model.localizedCaseInsensitiveContains("inkling") ? LocalizedStringKey("默认（按问题自动）") : LocalizedStringKey("默认（不指定）")).tag("")
                     Text("按问题自动").tag("auto")
                     ForEach(["low", "medium", "high", "xhigh", "max"], id: \.self) { Text($0).tag($0) }
                 }
@@ -260,7 +288,7 @@ struct ProviderEditView: View {
                 Text("每行一个，格式：Header-Name: value。例如 OpenRouter 的 HTTP-Referer。").appFont(.footnote)
             }
         }
-        .navigationTitle(draft.name.isEmpty ? "服务商" : draft.name)
+        .navigationTitle(draft.name.isEmpty ? String(localized: "服务商") : draft.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
@@ -278,10 +306,10 @@ struct ProviderEditView: View {
         defer { loadingModels = false }
         do {
             models = try await ModelLister.list(draft, key: apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
-            message = "获取到 \(models.count) 个模型（连接正常）"
+            message = String(localized: "获取到 \(models.count) 个模型（连接正常）")
             if draft.model.isEmpty, let first = models.first { draft.model = first }
         } catch {
-            message = "获取失败：\(error.localizedDescription)"
+            message = String(localized: "获取失败：\(error.localizedDescription)")
         }
     }
 }
@@ -342,13 +370,13 @@ struct ServiceListView: View {
 
     private var footer: String {
         switch category {
-        case .speech: return "Apple 系统识别免费且边说边出字；云端服务录完后上传，通常更准，尤其是中英混说和专业词汇。"
-        case .search: return "助理通过 search_web 工具搜索；保存多个时，助理也可以指定用哪一个。"
-        case .extract: return "助理通过 fetch_webpage 读取网页。本机提取免费；遇到需要 JavaScript 的页面或反爬网站时，换用 Jina、Firecrawl 等服务效果更好。"
-        case .maps: return "用于搜索附近地点和查询地址。当前位置始终由手机定位获取；路程时间始终用 Apple 地图计算。"
-        case .embedding: return "把记忆、对话和文档变成向量，用于语义检索。更换后到 设置 > 记忆 > 记忆设置 中重建索引。"
-        case .rerank: return "对检索出的候选内容精排，决定最终放进对话的是哪几条。不配置也能用，但准确度会下降。"
-        case .tts: return "用于朗读回复和语音对话。Apple 系统朗读免费、不联网；OpenAI 兼容服务声音更自然，逐句请求音频。"
+        case .speech: return String(localized: "Apple 系统识别免费且边说边出字；云端服务录完后上传，通常更准，尤其是中英混说和专业词汇。")
+        case .search: return String(localized: "助理通过 search_web 工具搜索；保存多个时，助理也可以指定用哪一个。")
+        case .extract: return String(localized: "助理通过 fetch_webpage 读取网页。本机提取免费；遇到需要 JavaScript 的页面或反爬网站时，换用 Jina、Firecrawl 等服务效果更好。")
+        case .maps: return String(localized: "用于搜索附近地点和查询地址。当前位置始终由手机定位获取；路程时间始终用 Apple 地图计算。")
+        case .embedding: return String(localized: "把记忆、对话和文档变成向量，用于语义检索。更换后到 设置 > 记忆 > 记忆设置 中重建索引。")
+        case .rerank: return String(localized: "对检索出的候选内容精排，决定最终放进对话的是哪几条。不配置也能用，但准确度会下降。")
+        case .tts: return String(localized: "用于朗读回复和语音对话。Apple 系统朗读免费、不联网；OpenAI 兼容服务声音更自然，逐句请求音频。")
         }
     }
 }
@@ -384,7 +412,7 @@ struct ServiceEditView: View {
                         .autocorrectionDisabled()
                 }
                 if draft.kind.acceptsKey {
-                    SecureField(draft.kind.needsKey ? "API Key" : "API Key（可选）", text: $key)
+                    SecureField(draft.kind.needsKey ? LocalizedStringKey("API Key") : LocalizedStringKey("API Key（可选）"), text: $key)
                 }
                 if draft.kind.usesModel {
                     TextField("模型", text: $draft.model)
@@ -394,7 +422,7 @@ struct ServiceEditView: View {
                 if draft.kind.category == .embedding {
                     Stepper(value: Binding(get: { draft.dimensions ?? 0 }, set: { draft.dimensions = $0 == 0 ? nil : $0 }),
                             in: 0...4096, step: 256) {
-                        LabeledContent("保留维度", value: (draft.dimensions ?? 0) == 0 ? "不截断" : "\(draft.dimensions!)")
+                        LabeledContent("保留维度", value: (draft.dimensions ?? 0) == 0 ? String(localized: "不截断") : "\(draft.dimensions!)")
                     }
                 }
                 if draft.kind.category == .embedding || draft.kind.category == .rerank {
@@ -443,7 +471,7 @@ struct ServiceEditView: View {
                     Button {
                         Task { await testSearch() }
                     } label: {
-                        if testing { ProgressView() } else { Text(draft.kind.category == .tts ? "试听" : "测试") }
+                        if testing { ProgressView() } else { Text(draft.kind.category == .tts ? LocalizedStringKey("试听") : LocalizedStringKey("测试")) }
                     }
                     .disabled(testing || (testQuery.isEmpty && draft.kind.category != .tts))
                     if draft.kind.category == .tts && tts.isSpeaking {
@@ -488,8 +516,8 @@ struct ServiceEditView: View {
     static func voiceLabel(_ v: AVSpeechSynthesisVoice) -> String {
         var s = "\(v.name)（\(v.language)）"
         switch v.quality {
-        case .enhanced: s += " · 增强"
-        case .premium: s += " · 高级"
+        case .enhanced: s += String(localized: " · 增强")
+        case .premium: s += String(localized: " · 高级")
         default: break
         }
         return s
@@ -497,12 +525,12 @@ struct ServiceEditView: View {
 
     private var testPlaceholder: String {
         switch draft.kind.category {
-        case .extract: return "网址，例如 https://example.com"
-        case .maps: return "地点，例如 天安门 或 咖啡"
-        case .embedding: return "任意一句话，例如 我住在哪里"
-        case .rerank: return "问题，例如 用户住在哪个城市"
-        case .tts: return "朗读内容（留空读示例句）"
-        default: return "关键词，例如 今天的科技新闻"
+        case .extract: return String(localized: "网址，例如 https://example.com")
+        case .maps: return String(localized: "地点，例如 天安门 或 咖啡")
+        case .embedding: return String(localized: "任意一句话，例如 我住在哪里")
+        case .rerank: return String(localized: "问题，例如 用户住在哪个城市")
+        case .tts: return String(localized: "朗读内容（留空读示例句）")
+        default: return String(localized: "关键词，例如 今天的科技新闻")
         }
     }
 
@@ -515,15 +543,16 @@ struct ServiceEditView: View {
             case .extract:
                 var s = testQuery.trimmingCharacters(in: .whitespaces)
                 if !s.hasPrefix("http") { s = "https://" + s }
-                guard let url = URL(string: s) else { testResult = "网址无效"; return }
+                guard let url = URL(string: s) else { testResult = String(localized: "网址无效"); return }
                 let page = try await WebExtractClient.extract(url, cfg: draft, key: k)
-                testResult = "成功，\(page.content.count) 字\n标题：\(page.title ?? "无")\n\n" + String(page.content.prefix(300))
+                let pageTitle = page.title ?? String(localized: "无")
+                testResult = String(localized: "成功，\(page.content.count) 字\n标题：\(pageTitle)") + "\n\n" + String(page.content.prefix(300))
             case .embedding:
                 let t0 = Date()
                 let e = EmbeddingClient(cfg: draft, key: k.isEmpty ? RetrievalHTTP.key(for: draft, store: store) : k)
                 let vs = try await e.embed([testQuery, "用户住在上海", "今天股市大涨"], query: false)
                 let q = try await e.embedOne(testQuery, query: true)
-                testResult = String(format: "成功，%d 维，用时 %.0f 毫秒\n与「用户住在上海」相似度 %.3f\n与「今天股市大涨」相似度 %.3f",
+                testResult = String(format: NSLocalizedString("成功，%d 维，用时 %.0f 毫秒\n与「用户住在上海」相似度 %.3f\n与「今天股市大涨」相似度 %.3f", comment: ""),
                                     vs.first?.count ?? 0, Date().timeIntervalSince(t0) * 1000,
                                     VectorMath.dot(q, vs[1]), VectorMath.dot(q, vs[2]))
             case .rerank:
@@ -531,22 +560,22 @@ struct ServiceEditView: View {
                 let r = RerankClient(cfg: draft, key: k.isEmpty ? RetrievalHTTP.key(for: draft, store: store) : k)
                 let docs = ["用户住在上海浦东，在陆家嘴上班。", "用户喜欢喝冰美式。", "今天的股市大涨。"]
                 let ranked = try await r.rerank(query: testQuery, documents: docs)
-                testResult = String(format: "成功，用时 %.0f 毫秒\n", Date().timeIntervalSince(t0) * 1000)
+                testResult = String(format: NSLocalizedString("成功，用时 %.0f 毫秒\n", comment: ""), Date().timeIntervalSince(t0) * 1000)
                     + ranked.map { String(format: "%.3f  ", $0.score) + docs[$0.index] }.joined(separator: "\n")
-                    + "\n\n相关内容的分数应明显高于无关内容；如果分数都接近或都很低，试着切换「套用 Qwen3 检索指令模板」。"
+                    + "\n\n" + String(localized: "相关内容的分数应明显高于无关内容；如果分数都接近或都很低，试着切换「套用 Qwen3 检索指令模板」。")
             case .tts:
                 let q = testQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-                let text = q.isEmpty ? "你好，我是 Ardelva。今天有什么可以帮你的？" : q
+                let text = q.isEmpty ? String(localized: "你好，我是 Ardelva。今天有什么可以帮你的？") : q
                 testResult = try await tts.test(text, config: draft, key: k)
             case .maps:
                 let places = try await MapsClient.geocode(testQuery, cfg: draft, key: k)
-                testResult = places.isEmpty ? "没有结果" : "成功：\n" + places.prefix(3).enumerated().map { $1.line($0 + 1) }.joined(separator: "\n")
+                testResult = places.isEmpty ? String(localized: "没有结果") : String(localized: "成功：") + "\n" + places.prefix(3).enumerated().map { $1.line($0 + 1) }.joined(separator: "\n")
             default:
                 let res = try await WebSearchClient.search(draft, key: k, query: testQuery, count: 3)
-                testResult = "成功，返回 \(res.hits.count) 条：\n" + res.hits.map { "• \($0.title)" }.joined(separator: "\n")
+                testResult = String(localized: "成功，返回 \(res.hits.count) 条：") + "\n" + res.hits.map { "• \($0.title)" }.joined(separator: "\n")
             }
         } catch {
-            testResult = "失败：\(error.localizedDescription)"
+            testResult = String(localized: "失败：\(error.localizedDescription)")
         }
     }
 }

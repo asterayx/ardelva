@@ -23,7 +23,7 @@ struct EmbeddingClient {
     }
 
     func embedOne(_ text: String, query: Bool = false) async throws -> [Float] {
-        guard let v = try await embed([text], query: query).first else { throw ToolError.message("向量化返回为空") }
+        guard let v = try await embed([text], query: query).first else { throw ToolError.message(String(localized: "向量化返回为空")) }
         return v
     }
 
@@ -35,7 +35,7 @@ struct EmbeddingClient {
     }
 
     private func request(_ input: [String]) async throws -> [[Float]] {
-        guard let url = RetrievalHTTP.endpoint(cfg, "/embeddings") else { throw ToolError.message("向量化服务地址无效") }
+        guard let url = RetrievalHTTP.endpoint(cfg, "/embeddings") else { throw ToolError.message(String(localized: "向量化服务地址无效")) }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
         req.timeoutInterval = 60
@@ -68,7 +68,7 @@ struct RerankClient {
     /// 返回 (原下标, 相关度)，按相关度从高到低
     func rerank(query: String, documents: [String], topN: Int? = nil) async throws -> [(index: Int, score: Double)] {
         guard !documents.isEmpty else { return [] }
-        guard let url = RetrievalHTTP.endpoint(cfg, "/rerank") else { throw ToolError.message("重排服务地址无效") }
+        guard let url = RetrievalHTTP.endpoint(cfg, "/rerank") else { throw ToolError.message(String(localized: "重排服务地址无效")) }
         let useTemplate = cfg.qwenTemplate ?? false
         let q = useTemplate ? "\(Self.prefix)<Instruct>: \(Self.instruction)\n<Query>: \(query)\n" : query
         let docs = documents.map { d -> String in

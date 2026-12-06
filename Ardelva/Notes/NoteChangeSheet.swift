@@ -79,7 +79,7 @@ struct NoteDiffView: View {
                         .opacity(l.kind == .same ? 0.55 : l.kind == .del ? 0.75 : 1)
                         .overlay(alignment: .topTrailing) {
                             if l.kind != .same {
-                                Text(l.kind == .add ? "新" : "删").font(.caption2).foregroundStyle(Theme.tertiaryInk).padding(4)
+                                Text(l.kind == .add ? String(localized: "新") : String(localized: "删")).font(.caption2).foregroundStyle(Theme.tertiaryInk).padding(4)
                             }
                         }
                     }

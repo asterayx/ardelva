@@ -38,7 +38,7 @@ final class Account: NSObject, ASWebAuthenticationPresentationContextProviding {
 
     func login(base newBase: String) async {
         let api = API(base: newBase, token: "")
-        guard !api.base.isEmpty else { error = "请填写服务器地址"; return }
+        guard !api.base.isEmpty else { error = String(localized: "请填写服务器地址"); return }
         busy = true
         error = nil
         defer { busy = false }
@@ -58,17 +58,17 @@ final class Account: NSObject, ASWebAuthenticationPresentationContextProviding {
                 let s = ASWebAuthenticationSession(url: url, callbackURLScheme: "ardelva") { url, error in
                     if let url { cont.resume(returning: url) }
                     else if let e = error as? ASWebAuthenticationSessionError, e.code == .canceledLogin { cont.resume(throwing: CancellationError()) }
-                    else { cont.resume(throwing: error ?? API.Failure.http(0, "登录没有完成")) }
+                    else { cont.resume(throwing: error ?? API.Failure.http(0, String(localized: "登录没有完成"))) }
                 }
                 s.presentationContextProvider = self
                 s.prefersEphemeralWebBrowserSession = false
                 session = s
-                if !s.start() { cont.resume(throwing: API.Failure.http(0, "无法打开登录页面")) }
+                if !s.start() { cont.resume(throwing: API.Failure.http(0, String(localized: "无法打开登录页面"))) }
             }
             session = nil
             guard let code = URLComponents(url: callback, resolvingAgainstBaseURL: false)?
                 .queryItems?.first(where: { $0.name == "code" })?.value else {
-                throw API.Failure.http(0, "登录回调缺少兑换码")
+                throw API.Failure.http(0, String(localized: "登录回调缺少兑换码"))
             }
             struct Redeem: Encodable { var code: String; var verifier: String; var name: String; var platform = "mac" }
             struct Token: Decodable { var token: String }
@@ -93,7 +93,7 @@ final class Account: NSObject, ASWebAuthenticationPresentationContextProviding {
             _ = try await api.raw("GET", "/meetings")
             save(base: api.base, token: api.token)
         } catch {
-            self.error = "连不上或令牌不对：\(error.localizedDescription)"
+            self.error = String(localized: "连不上或令牌不对：\(error.localizedDescription)")
         }
     }
 
@@ -145,8 +145,8 @@ struct API: Sendable {
         case http(Int, String)
         var errorDescription: String? {
             switch self {
-            case .badURL(let s): return "地址无效：\(s)"
-            case .http(let code, let msg): return msg.isEmpty ? "服务器返回 HTTP \(code)" : (code == 0 ? msg : "\(msg)（HTTP \(code)）")
+            case .badURL(let s): return String(localized: "地址无效：\(s)")
+            case .http(let code, let msg): return msg.isEmpty ? String(localized: "服务器返回 HTTP \(code)") : (code == 0 ? msg : String(localized: "\(msg)（HTTP \(code)）"))
             }
         }
         var statusCode: Int? { if case .http(let c, _) = self { return c } else { return nil } }

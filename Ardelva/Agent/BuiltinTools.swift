@@ -13,18 +13,18 @@ struct BuiltinToolInfo: Identifiable {
 
 enum BuiltinTools {
     static let catalog: [BuiltinToolInfo] = [
-        .init(id: "time", title: "日期时间", detail: "获取当前日期、时间和时区"),
-        .init(id: "search", title: "网页搜索", detail: "用你在设置中配置的搜索 API 查找实时信息"),
-        .init(id: "web", title: "读取网页", detail: "用你配置的网页提取服务读取正文"),
-        .init(id: "files", title: "生成文件", detail: "生成 Word、Excel、PPT、PDF 等文件"),
-        .init(id: "location", title: "位置与地图", detail: "当前位置、附近地点、地址查询、路程时间"),
-        .init(id: "http", title: "HTTP 请求", detail: "调用任意 HTTP API（非 GET 请求需确认）"),
-        .init(id: "calendar", title: "日历", detail: "查询和创建日历事件"),
-        .init(id: "reminders", title: "提醒事项", detail: "查询、创建、完成提醒事项"),
-        .init(id: "notify", title: "本地通知", detail: "定时推送一条通知"),
-        .init(id: "clipboard", title: "剪贴板", detail: "读取和写入剪贴板"),
-        .init(id: "open_url", title: "打开链接/App", detail: "打开网页、地图、电话等（需确认）"),
-        .init(id: "memory", title: "记忆", detail: "搜索和管理记忆，检索以前的对话和文档"),
+        .init(id: "time", title: String(localized: "日期时间"), detail: String(localized: "获取当前日期、时间和时区")),
+        .init(id: "search", title: String(localized: "网页搜索"), detail: String(localized: "用你在设置中配置的搜索 API 查找实时信息")),
+        .init(id: "web", title: String(localized: "读取网页"), detail: String(localized: "用你配置的网页提取服务读取正文")),
+        .init(id: "files", title: String(localized: "生成文件"), detail: String(localized: "生成 Word、Excel、PPT、PDF 等文件")),
+        .init(id: "location", title: String(localized: "位置与地图"), detail: String(localized: "当前位置、附近地点、地址查询、路程时间")),
+        .init(id: "http", title: String(localized: "HTTP 请求"), detail: String(localized: "调用任意 HTTP API（非 GET 请求需确认）")),
+        .init(id: "calendar", title: String(localized: "日历"), detail: String(localized: "查询和创建日历事件")),
+        .init(id: "reminders", title: String(localized: "提醒事项"), detail: String(localized: "查询、创建、完成提醒事项")),
+        .init(id: "notify", title: String(localized: "本地通知"), detail: String(localized: "定时推送一条通知")),
+        .init(id: "clipboard", title: String(localized: "剪贴板"), detail: String(localized: "读取和写入剪贴板")),
+        .init(id: "open_url", title: String(localized: "打开链接/App"), detail: String(localized: "打开网页、地图、电话等（需确认）")),
+        .init(id: "memory", title: String(localized: "记忆"), detail: String(localized: "搜索和管理记忆，检索以前的对话和文档")),
     ]
 
     @MainActor
@@ -366,7 +366,7 @@ enum BuiltinTools {
                     let store = try await EventKitService.shared.events()
                     guard let start = DateParse.parse(args.string("start")) else { throw ToolError.message("无法解析 start") }
                     let e = EKEvent(eventStore: store)
-                    e.title = args.string("title") ?? "新事件"
+                    e.title = args.string("title") ?? String(localized: "新事件")
                     e.startDate = start
                     e.endDate = DateParse.parse(args.string("end")) ?? start.addingTimeInterval(3600)
                     e.isAllDay = args.bool("all_day") ?? false
@@ -418,7 +418,7 @@ enum BuiltinTools {
                 handler: { args in
                     let store = try await EventKitService.shared.reminders()
                     let r = EKReminder(eventStore: store)
-                    r.title = args.string("title") ?? "提醒"
+                    r.title = args.string("title") ?? String(localized: "提醒")
                     r.notes = args.string("notes")
                     if let due = DateParse.parse(args.string("due")) {
                         r.dueDateComponents = Calendar.current.dateComponents([.year, .month, .day, .hour, .minute], from: due)
@@ -462,7 +462,7 @@ enum BuiltinTools {
             let granted = try await center.requestAuthorization(options: [.alert, .sound, .badge])
             guard granted else { throw ToolError.message("用户未允许通知") }
             let content = UNMutableNotificationContent()
-            content.title = args.string("title") ?? "提醒"
+            content.title = args.string("title") ?? String(localized: "提醒")
             content.body = args.string("body") ?? ""
             content.sound = .default
             let trigger: UNNotificationTrigger

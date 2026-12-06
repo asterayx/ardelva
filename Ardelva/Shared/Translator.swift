@@ -6,7 +6,7 @@ struct TranslateLanguage: Identifiable, Hashable {
     var id: String { code }
 
     /// auto：中文译成英文，其他语言译成简体中文
-    static let auto = TranslateLanguage(code: "auto", name: "自动（中↔英）")
+    static let auto = TranslateLanguage(code: "auto", name: String(localized: "自动（中↔英）"))
     static let all: [TranslateLanguage] = [
         .auto,
         .init(code: "zh-Hans", name: "简体中文"),

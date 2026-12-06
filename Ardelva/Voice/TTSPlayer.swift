@@ -113,10 +113,10 @@ final class TTSPlayer {
             item.audio = Task<Data, Error> { data }
             queue.append(item)
             playNext()
-            return "成功：\(data.count / 1024) KB 音频，用时 \(ms) 毫秒，正在播放"
+            return String(localized: "成功：\(data.count / 1024) KB 音频，用时 \(ms) 毫秒，正在播放")
         }
         speak(text, config: config, key: key)
-        return "正在朗读"
+        return String(localized: "正在朗读")
     }
 
     // MARK: 回复（由 AgentRunner / CloudSession 调用）
@@ -185,7 +185,7 @@ final class TTSPlayer {
     private func resolvedConfig(_ override: ServiceConfig?) -> ServiceConfig {
         if let override { return override }
         if let s = store?.activeService(.tts) { return s }
-        return ServiceConfig(name: "Apple 系统朗读", kind: .appleTTS)
+        return ServiceConfig(name: String(localized: "Apple 系统朗读"), kind: .appleTTS)
     }
 
     private func enqueue(_ sentences: [String], config: ServiceConfig? = nil, key: String? = nil) {
@@ -251,17 +251,17 @@ final class TTSPlayer {
                 currentPlayerID = ObjectIdentifier(p)
                 p.prepareToPlay()
                 if !p.play() {
-                    lastError = "无法播放朗读音频"
+                    lastError = String(localized: "无法播放朗读音频")
                     advance()
                 }
             } catch {
-                lastError = "无法播放朗读音频：\(error.localizedDescription)"
+                lastError = String(localized: "无法播放朗读音频：\(error.localizedDescription)")
                 speakApple(fallback.text, cfg: fallback.cfg)
             }
         case .failure(let error):
             if error is CancellationError { advance(); return }
             // 网络或密钥问题：这一句改用系统声音读，不让对话卡住
-            lastError = "「\(fallback.cfg.name)」朗读失败，已改用系统声音：\(error.localizedDescription)"
+            lastError = String(localized: "「\(fallback.cfg.name)」朗读失败，已改用系统声音：\(error.localizedDescription)")
             speakApple(fallback.text, cfg: fallback.cfg)
         }
     }
@@ -318,7 +318,7 @@ final class TTSPlayer {
             try s.setActive(true)
             sessionActive = true
         } catch {
-            lastError = "无法开始朗读：\(error.localizedDescription)"
+            lastError = String(localized: "无法开始朗读：\(error.localizedDescription)")
         }
     }
 
@@ -363,7 +363,7 @@ enum TTSClient {
         let suffix = "/audio/speech"
         if base.hasSuffix(suffix) { base.removeLast(suffix.count) }
         guard let url = URL(string: base + suffix), url.scheme?.hasPrefix("http") == true else {
-            throw ToolError.message("Base URL 无效：\(cfg.baseURL)")
+            throw ToolError.message(String(localized: "Base URL 无效：\(cfg.baseURL)"))
         }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
@@ -385,7 +385,7 @@ enum TTSClient {
             let msg = String(data: data.prefix(300), encoding: .utf8) ?? ""
             throw ToolError.message("HTTP \(code)：\(msg)")
         }
-        guard !data.isEmpty else { throw ToolError.message("服务返回了空的音频") }
+        guard !data.isEmpty else { throw ToolError.message(String(localized: "服务返回了空的音频")) }
         return data
     }
 }
@@ -441,7 +441,7 @@ struct SentenceSplitter {
                 if let s = SpeechText.clean(before) { out.append(s) }
                 buffer = String(buffer[fence.upperBound...])
                 inCode = true
-                out.append("（代码略）")
+                out.append(String(localized: "（代码略）"))
                 continue
             }
             if let stop {

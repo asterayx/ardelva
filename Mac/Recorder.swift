@@ -68,12 +68,12 @@ final class Recorder {
 
     private func begin(_ meeting: () async throws -> Meeting) async {
         guard !isRecording, !busy else { return }
-        guard Account.shared.signedIn else { error = "请先登录"; return }
+        guard Account.shared.signedIn else { error = String(localized: "请先登录"); return }
         busy = true
         error = nil
         defer { busy = false }
         guard await AVCaptureDevice.requestAccess(for: .audio) else {
-            error = "没有麦克风权限：请在「系统设置 → 隐私与安全性 → 麦克风」里允许 Ardelva 录音助手"
+            error = String(localized: "没有麦克风权限：请在「系统设置 → 隐私与安全性 → 麦克风」里允许 Ardelva 录音助手")
             return
         }
         do {
@@ -115,7 +115,7 @@ final class Recorder {
         } catch {
             system = nil
             withSystem = false
-            self.error = "录不了电脑播放的声音，这次只录麦克风：\(error.localizedDescription)"
+            self.error = String(localized: "录不了电脑播放的声音，这次只录麦克风：\(error.localizedDescription)")
         }
 
         let micWriter = make(withSystem ? "me" : "room")
@@ -178,7 +178,7 @@ final class Recorder {
         }
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
-            throw SystemAudioTap.Failure(message: "没有找到麦克风")
+            throw SystemAudioTap.Failure(message: String(localized: "没有找到麦克风"))
         }
         let writer = mic
         let firstOnly = voiceProcessing
@@ -188,7 +188,7 @@ final class Recorder {
         engine.prepare()
         do { try engine.start() } catch {
             input.removeTap(onBus: 0)
-            throw SystemAudioTap.Failure(message: "无法开始录音（麦克风可能正被其他 App 独占）：\(error.localizedDescription)")
+            throw SystemAudioTap.Failure(message: String(localized: "无法开始录音（麦克风可能正被其他 App 独占）：\(error.localizedDescription)"))
         }
     }
 
@@ -204,7 +204,7 @@ final class Recorder {
     private func restartTap() {
         guard isRecording, let sys = system else { return }
         do { try tap.start { buffer in sys.append(buffer) } } catch {
-            self.error = "换了声音输出设备后录不了电脑的声音：\(error.localizedDescription)"
+            self.error = String(localized: "换了声音输出设备后录不了电脑的声音：\(error.localizedDescription)")
         }
     }
 
@@ -220,8 +220,10 @@ final class Recorder {
 
     static func defaultTitle(_ app: String?) -> String {
         let f = DateFormatter()
-        f.dateFormat = "M月d日 HH:mm"
-        return "\(app.map { "\($0) " } ?? "")会议 \(f.string(from: Date()))"
+        f.setLocalizedDateFormatFromTemplate("MMMdHHmm")
+        let date = f.string(from: Date())
+        if let app { return String(localized: "\(app) 会议 \(date)") }
+        return String(localized: "会议 \(date)")
     }
 
     static func elapsed(_ s: TimeInterval) -> String {

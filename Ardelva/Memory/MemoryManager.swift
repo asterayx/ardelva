@@ -89,7 +89,7 @@ final class MemoryManager {
     }
 
     private func complete(system: String, _ user: String) async throws -> String {
-        guard let p = provider, !p.model.isEmpty else { throw ToolError.message("没有可用的模型服务") }
+        guard let p = provider, !p.model.isEmpty else { throw ToolError.message(String(localized: "没有可用的模型服务")) }
         let client = LLMFactory.client(for: p, apiKey: Keychain.get(p.keychainKey) ?? "")
         let r = try await client.complete(system: system, messages: [ChatMessage(role: .user, text: user)], tools: []) { _ in }
         return r.text
@@ -161,7 +161,7 @@ final class MemoryManager {
         var done = 0
         do {
             for batch in stride(from: 0, to: missingMem.count, by: 64).map({ Array(missingMem[$0..<min($0 + 64, missingMem.count)]) }) {
-                status = "正在建立索引 \(done)/\(total)"
+                status = String(localized: "正在建立索引 \(done)/\(total)")
                 let vs = try await e.embed(batch.map(\.content))
                 for (m, v) in zip(batch, vs) {
                     memoryVectors[m.id] = v
@@ -170,7 +170,7 @@ final class MemoryManager {
                 done += batch.count
             }
             for batch in stride(from: 0, to: missingChunks.count, by: 32).map({ Array(missingChunks[$0..<min($0 + 32, missingChunks.count)]) }) {
-                status = "正在建立索引 \(done)/\(total)"
+                status = String(localized: "正在建立索引 \(done)/\(total)")
                 let vs = try await e.embed(batch.map(\.embedText))
                 for (c, v) in zip(batch, vs) {
                     chunkVectors[c.id] = v
@@ -180,14 +180,14 @@ final class MemoryManager {
             }
             lastError = nil
         } catch {
-            lastError = "建立索引失败：\(error.localizedDescription)"
+            lastError = String(localized: "建立索引失败：\(error.localizedDescription)")
         }
         status = nil
     }
 
     /// 更换向量模型或维度后：清空内存里的向量，全部重算
     func rebuildIndex() {
-        if isCloud { cloudAction("/memory/rebuild", status: "正在重建索引…"); return }
+        if isCloud { cloudAction("/memory/rebuild", status: String(localized: "正在重建索引…")); return }
         memoryVectors = [:]
         chunkVectors = [:]
         enqueue { await self.ensureEmbeddings() }
@@ -203,9 +203,9 @@ final class MemoryManager {
         var qvec: [Float]?
         if let e = embedder {
             do { qvec = try await e.embedOne(query, query: true) }
-            catch { degraded = "向量服务不可用，已退回关键词检索（\(error.localizedDescription)）" }
+            catch { degraded = String(localized: "向量服务不可用，已退回关键词检索（\(error.localizedDescription)）") }
         } else {
-            degraded = "未配置向量服务，只用关键词检索"
+            degraded = String(localized: "未配置向量服务，只用关键词检索")
         }
 
         var cands: [SearchHit] = []
@@ -255,7 +255,7 @@ final class MemoryManager {
                 for (idx, s) in ranked where idx < top.count { top[idx].rerank = s }
                 top.sort { ($0.rerank ?? 0) > ($1.rerank ?? 0) }
             } catch {
-                degraded = (degraded.map { $0 + "；" } ?? "") + "重排服务不可用（\(error.localizedDescription)）"
+                degraded = (degraded.map { $0 + String(localized: "；") } ?? "") + String(localized: "重排服务不可用（\(error.localizedDescription)）")
             }
         }
         return (Array(top.prefix(limit)), degraded)
@@ -333,7 +333,7 @@ final class MemoryManager {
                 await db.log(batch: batch, action: "add", memoryID: m.id, before: nil, after: m, note: note)
                 memories.insert(m, at: 0)
                 if let v { memoryVectors[m.id] = v }
-                summary.append("新增「\(content)」")
+                summary.append(String(localized: "新增「\(content)」"))
             case "update":
                 guard let id = op.id, let i = memories.firstIndex(where: { $0.id == id }) else { continue }
                 let before = memories[i]
@@ -353,8 +353,8 @@ final class MemoryManager {
                 await db.log(batch: batch, action: "update", memoryID: id, before: before, after: m, note: note)
                 memories[i] = m
                 memoryVectors[id] = v
-                summary.append(m.content != before.content ? "修改「\(before.content)」→「\(m.content)」"
-                                                           : "调整「\(m.content)」")
+                summary.append(m.content != before.content ? String(localized: "修改「\(before.content)」→「\(m.content)」")
+                                                           : String(localized: "调整「\(m.content)」"))
             case "delete":
                 guard let id = op.id, let i = memories.firstIndex(where: { $0.id == id }) else { continue }
                 let before = memories[i]
@@ -363,7 +363,7 @@ final class MemoryManager {
                              note: note + (op.reason.map { "：\($0)" } ?? ""))
                 memories.remove(at: i)
                 memoryVectors[id] = nil
-                summary.append("删除「\(before.content)」")
+                summary.append(String(localized: "删除「\(before.content)」"))
             default:
                 continue
             }
@@ -371,7 +371,7 @@ final class MemoryManager {
         return summary
     }
 
-    func add(_ content: String, category: String = "其他", core: Bool = false, conv: UUID? = nil, note: String = "手动添加") async -> MemoryItem? {
+    func add(_ content: String, category: String = "其他", core: Bool = false, conv: UUID? = nil, note: String = String(localized: "手动添加")) async -> MemoryItem? {
         if isCloud {
             guard let api = cloud?.api else { return nil }
             let body: [String: JSONValue] = ["content": .string(content), "category": .string(category), "core": .bool(core)]
@@ -381,7 +381,7 @@ final class MemoryManager {
                 return item.local
             } catch {
                 // 409：和已有记忆几乎一样，不重复保存
-                if (error as? CloudError)?.statusCode != 409 { lastError = "云端记忆操作失败：\(error.localizedDescription)" }
+                if (error as? CloudError)?.statusCode != 409 { lastError = String(localized: "云端记忆操作失败：\(error.localizedDescription)") }
                 return nil
             }
         }
@@ -389,7 +389,7 @@ final class MemoryManager {
         return memories.first { $0.content == content }
     }
 
-    func update(_ id: String, content: String? = nil, category: String? = nil, core: Bool? = nil, note: String = "手动修改") async -> Bool {
+    func update(_ id: String, content: String? = nil, category: String? = nil, core: Bool? = nil, note: String = String(localized: "手动修改")) async -> Bool {
         if isCloud {
             var body: [String: JSONValue] = [:]
             if let content { body["content"] = .string(content) }
@@ -400,7 +400,7 @@ final class MemoryManager {
         return !(await apply([MemoryOp(op: "update", id: id, content: content, category: category, core: core)], conv: nil, note: note)).isEmpty
     }
 
-    func delete(_ id: String, note: String = "手动删除") async -> Bool {
+    func delete(_ id: String, note: String = String(localized: "手动删除")) async -> Bool {
         if isCloud { return await cloudCall("DELETE", "/memory/" + CloudAPI.segment(id)) }
         return !(await apply([MemoryOp(op: "delete", id: id)], conv: nil, note: note)).isEmpty
     }
@@ -436,7 +436,7 @@ final class MemoryManager {
             do {
                 return try await api.request("GET", "/memory/logs", as: CloudList<CloudMemoryLogEntry>.self).items.map(\.local)
             } catch {
-                lastError = "读取云端修改记录失败：\(error.localizedDescription)"
+                lastError = String(localized: "读取云端修改记录失败：\(error.localizedDescription)")
                 return []
             }
         }
@@ -445,7 +445,7 @@ final class MemoryManager {
 
     func approve(_ p: PendingOp) async {
         if isCloud { _ = await cloudCall("POST", "/memory/pending/\(CloudAPI.segment(p.id))/approve"); return }
-        await apply([p.op], batch: p.batch, conv: p.convID, note: "确认后保存")
+        await apply([p.op], batch: p.batch, conv: p.convID, note: String(localized: "确认后保存"))
         await db.removePending(p.id)
         await refreshLists()
     }
@@ -464,11 +464,11 @@ final class MemoryManager {
 
     /// 待确认条目的说明（update / delete 显示原内容）
     func describe(_ op: MemoryOp) -> String {
-        let old = op.id.flatMap { id in memories.first { $0.id == id }?.content } ?? "（已不存在）"
+        let old = op.id.flatMap { id in memories.first { $0.id == id }?.content } ?? String(localized: "（已不存在）")
         switch op.op {
-        case "add": return "新增：\(op.content ?? "")"
-        case "update": return "修改：\(old)\n→ \(op.content ?? old)"
-        default: return "删除：\(old)" + (op.reason.map { "\n原因：\($0)" } ?? "")
+        case "add": return String(localized: "新增：\(op.content ?? "")")
+        case "update": return String(localized: "修改：\(old)\n→ \(op.content ?? old)")
+        default: return String(localized: "删除：\(old)") + (op.reason.map { String(localized: "\n原因：\($0)") } ?? "")
         }
     }
 
@@ -522,17 +522,17 @@ final class MemoryManager {
             if store.settings.confirmMemory {
                 await db.addPending(ops, batch: batch, conv: conv.id)
                 if store.settings.notifyMemoryInChat {
-                    note("有 \(ops.count) 条记忆等待确认，到 设置 > 记忆 中查看。", conv.id)
+                    note(String(localized: "有 \(ops.count) 条记忆等待确认，到 设置 > 记忆 中查看。"), conv.id)
                 }
             } else {
-                let summary = await apply(ops, batch: batch, conv: conv.id, note: "从对话「\(conv.title)」中提取")
+                let summary = await apply(ops, batch: batch, conv: conv.id, note: String(localized: "从对话「\(conv.title)」中提取"))
                 if !summary.isEmpty && store.settings.notifyMemoryInChat {
-                    note("已更新记忆：" + summary.joined(separator: "；") + "（可在 设置 > 记忆 > 修改记录 中撤销）", conv.id)
+                    note(String(localized: "已更新记忆：\(summary.joined(separator: String(localized: "；")))（可在 设置 > 记忆 > 修改记录 中撤销）"), conv.id)
                 }
             }
             lastError = nil
         } catch {
-            lastError = "提取记忆失败：\(error.localizedDescription)"
+            lastError = String(localized: "提取记忆失败：\(error.localizedDescription)")
         }
     }
 
@@ -574,7 +574,7 @@ final class MemoryManager {
                     if let c = self.exchangeChunk(conv, user: m, reply: reply) { all.append(c) }
                 }
             }
-            self.status = "正在整理历史对话（\(all.count) 段）"
+            self.status = String(localized: "正在整理历史对话（\(all.count) 段）")
             for batch in stride(from: 0, to: all.count, by: 64).map({ Array(all[$0..<min($0 + 64, all.count)]) }) {
                 await self.insert(batch)
             }
@@ -589,7 +589,7 @@ final class MemoryManager {
         var vectors: [[Float]?] = Array(repeating: nil, count: cs.count)
         if let e = embedder {
             do { vectors = try await e.embed(cs.map(\.embedText)).map { Optional($0) } }
-            catch { lastError = "向量化失败，稍后会自动补上：\(error.localizedDescription)" }
+            catch { lastError = String(localized: "向量化失败，稍后会自动补上：\(error.localizedDescription)") }
         }
         await db.insertChunks(cs, vectors: vectors, sig: embedder?.signature)
         let ids = Set(cs.map(\.id))
@@ -611,7 +611,7 @@ final class MemoryManager {
     func indexDocument(_ a: Attachment, conv: UUID?) async {
         guard let text = AttachmentStore.text(a), text.count >= 50 else { return }
         let pieces = MemoryPrompts.chunk(text)
-        status = "正在把「\(a.filename)」加入知识库"
+        status = String(localized: "正在把「\(a.filename)」加入知识库")
         var cs = pieces.enumerated().map { i, p in
             KnowledgeChunk(source: .document, sourceID: a.id.uuidString, convID: conv, title: a.filename, content: p, ord: i)
         }
@@ -622,7 +622,7 @@ final class MemoryManager {
             var contexts = Array(repeating: "", count: cs.count)
             let snapshot = cs
             for start in stride(from: 0, to: snapshot.count, by: 4) {
-                status = "正在分析「\(a.filename)」\(start)/\(snapshot.count)"
+                status = String(localized: "正在分析「\(a.filename)」\(start)/\(snapshot.count)")
                 await withTaskGroup(of: (Int, String).self) { group in
                     for i in start..<min(start + 4, snapshot.count) {
                         let prev = i > 0 ? String(snapshot[i - 1].content.suffix(300)) : ""
@@ -669,10 +669,10 @@ final class MemoryManager {
     }
 
     func consolidate() {
-        if isCloud { cloudAction("/memory/consolidate", status: "正在整理记忆…"); return }
+        if isCloud { cloudAction("/memory/consolidate", status: String(localized: "正在整理记忆…")); return }
         enqueue {
             guard !self.memories.isEmpty else { return }
-            self.status = "正在整理记忆…"
+            self.status = String(localized: "正在整理记忆…")
             let batch = UUID().uuidString
             // 按类别分组，每组最多 150 条，避免单次输入过长
             let groups = Dictionary(grouping: self.memories, by: \.category).values
@@ -688,18 +688,19 @@ final class MemoryManager {
                     if self.store.settings.confirmMemory {
                         await self.db.addPending(ops, batch: batch, conv: nil)
                     } else {
-                        all += await self.apply(ops, batch: batch, conv: nil, note: "定期整理")
+                        all += await self.apply(ops, batch: batch, conv: nil, note: String(localized: "定期整理"))
                     }
                 } catch {
-                    self.lastError = "整理记忆失败：\(error.localizedDescription)"
+                    self.lastError = String(localized: "整理记忆失败：\(error.localizedDescription)")
                 }
             }
             self.store.settings.memoryLastConsolidation = Date()
             self.store.save()
-            self.status = all.isEmpty ? nil : "整理完成：\(all.count) 处修改"
+            let doneText: String? = all.isEmpty ? nil : String(localized: "整理完成：\(all.count) 处修改")
+            self.status = doneText
             await self.refreshLists()
             try? await Task.sleep(for: .seconds(4))
-            if self.status?.hasPrefix("整理完成") == true { self.status = nil }
+            if let doneText, self.status == doneText { self.status = nil }
         }
     }
 
@@ -744,7 +745,7 @@ final class MemoryManager {
     }
 
     func refreshVocabulary() {
-        if isCloud { cloudAction("/memory/vocabulary/refresh", status: "正在生成热词…"); return }
+        if isCloud { cloudAction("/memory/vocabulary/refresh", status: String(localized: "正在生成热词…")); return }
         enqueue {
             guard !self.memories.isEmpty else { await self.saveVocabulary([]); return }
             // 核心资料优先，其余按更新时间，最多 400 条
@@ -754,12 +755,12 @@ final class MemoryManager {
             do {
                 let out = try await self.complete(system: MemoryPrompts.vocabSystem, input)
                 guard let terms = MemoryPrompts.parseTerms(out) else {
-                    self.lastError = "生成语音热词失败：模型输出无法解析"
+                    self.lastError = String(localized: "生成语音热词失败：模型输出无法解析")
                     return
                 }
                 await self.saveVocabulary(terms)
             } catch {
-                self.lastError = "生成语音热词失败：\(error.localizedDescription)"
+                self.lastError = String(localized: "生成语音热词失败：\(error.localizedDescription)")
             }
         }
     }
@@ -825,7 +826,7 @@ final class MemoryManager {
             status = s.status
             lastError = s.lastError
         } catch {
-            lastError = "读取云端记忆失败：\(error.localizedDescription)"
+            lastError = String(localized: "读取云端记忆失败：\(error.localizedDescription)")
         }
     }
 
@@ -833,7 +834,7 @@ final class MemoryManager {
     @discardableResult
     private func cloudCall(_ method: String, _ path: String, body: (any Encodable)? = nil) async -> Bool {
         guard let api = cloud?.api else {
-            lastError = "云端未连接"
+            lastError = String(localized: "云端未连接")
             return false
         }
         do {
@@ -841,7 +842,7 @@ final class MemoryManager {
             await refreshFromCloud()
             return true
         } catch {
-            lastError = "云端记忆操作失败：\(error.localizedDescription)"
+            lastError = String(localized: "云端记忆操作失败：\(error.localizedDescription)")
             return false
         }
     }
@@ -856,13 +857,13 @@ final class MemoryManager {
     }
 
     private func cloudSearch(_ query: String, scope: SearchScope, limit: Int) async -> (hits: [SearchHit], degraded: String?) {
-        guard let api = cloud?.api else { return ([], "云端未连接") }
+        guard let api = cloud?.api else { return ([], String(localized: "云端未连接")) }
         let body: [String: JSONValue] = ["query": .string(query), "scope": .string(scope.rawValue), "limit": .number(Double(limit))]
         do {
             let r = try await api.request("POST", "/memory/search", body: body, as: CloudSearchResult.self)
             return (r.hits.compactMap(\.local), r.degraded)
         } catch {
-            return ([], "云端检索失败：\(error.localizedDescription)")
+            return ([], String(localized: "云端检索失败：\(error.localizedDescription)"))
         }
     }
 }

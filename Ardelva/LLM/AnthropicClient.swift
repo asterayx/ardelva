@@ -162,7 +162,7 @@ struct AnthropicClient: LLMClient {
                 r.toolCalls.append(ToolCall(id: id, name: b["name"] as? String ?? "", arguments: args))
             case "server_tool_use":
                 let input = JSONText.string(b["input"] ?? [String: Any]())
-                r.reasoning += "\n[服务端工具 \(b["name"] as? String ?? "")] \(input)\n"
+                r.reasoning += "\n" + String(localized: "[服务端工具 \(b["name"] as? String ?? "")]") + " \(input)\n"
             default:
                 break
             }
@@ -175,9 +175,9 @@ struct AnthropicClient: LLMClient {
         switch stopReason {
         case "refusal":
             let exp = (details as? [String: Any])?["explanation"] as? String
-            return "模型拒绝了这个请求" + (exp.map { "：\($0)" } ?? "。")
+            return exp.map { String(localized: "模型拒绝了这个请求：\($0)") } ?? String(localized: "模型拒绝了这个请求。")
         case "max_tokens":
-            return "输出达到 max_tokens 上限被截断，可在服务商设置中调大。"
+            return String(localized: "输出达到 max_tokens 上限被截断，可在服务商设置中调大。")
         default:
             return nil
         }

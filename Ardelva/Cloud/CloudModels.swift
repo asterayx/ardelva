@@ -186,9 +186,9 @@ struct CloudRunRecord: Decodable, Hashable {
     var displayStatus: String {
         if let s = status, !s.isEmpty { return s }
         switch state {
-        case "waiting_client": return "等待手机处理…"
-        case "waiting_approval": return "等待你的确认…"
-        default: return "思考中…"
+        case "waiting_client": return String(localized: "等待手机处理…")
+        case "waiting_approval": return String(localized: "等待你的确认…")
+        default: return String(localized: "思考中…")
         }
     }
 }
@@ -392,7 +392,7 @@ struct CloudMemoryState: Decodable {
         switch indexed {
         case .string(let s): return s
         case .number(let n): return "\(Int(n))"
-        case .bool(let b): return b ? "已完成" : "未完成"
+        case .bool(let b): return b ? String(localized: "已完成") : String(localized: "未完成")
         case .object(let o):
             if case .number(let d)? = o["done"], case .number(let t)? = o["total"] {
                 return t == 0 ? "—" : "\(Int(d))/\(Int(t))"

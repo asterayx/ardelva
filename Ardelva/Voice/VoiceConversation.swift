@@ -91,14 +91,14 @@ final class VoiceConversation {
         let micOK = await AVAudioApplication.requestRecordPermission()
         guard !closed else { return }
         guard speechOK, micOK else {
-            errorMessage = "语音对话需要麦克风和语音识别权限，请到 设置 > 隐私与安全性 中允许 Ardelva。"
+            errorMessage = String(localized: "语音对话需要麦克风和语音识别权限，请到 设置 > 隐私与安全性 中允许 Ardelva。")
             return
         }
         let lang = language.trimmingCharacters(in: .whitespaces)
         let locale = lang.isEmpty ? Locale.current : Locale(identifier: lang)
         guard let r = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")),
               r.isAvailable else {
-            errorMessage = "语音识别暂时不可用，请检查网络或在系统设置中下载听写语言。"
+            errorMessage = String(localized: "语音识别暂时不可用，请检查网络或在系统设置中下载听写语言。")
             return
         }
         recognizer = r
@@ -108,7 +108,7 @@ final class VoiceConversation {
         do {
             try startAudio()
         } catch {
-            errorMessage = "无法打开麦克风：\(error.localizedDescription)"
+            errorMessage = String(localized: "无法打开麦克风：\(error.localizedDescription)")
             stopAudio()
             tts.followConversationID = nil
             tts.managesSession = true
@@ -162,7 +162,7 @@ final class VoiceConversation {
 
     private func installTapAndStart(_ input: AVAudioInputNode) throws {
         let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0 else { throw ToolError.message("没有可用的麦克风") }
+        guard format.sampleRate > 0, format.channelCount > 0 else { throw ToolError.message(String(localized: "没有可用的麦克风")) }
         input.installTap(onBus: 0, bufferSize: 1024, format: format, block: Self.makeTap(box))
         tapInstalled = true
         engine.prepare()
@@ -217,7 +217,7 @@ final class VoiceConversation {
             try installTapAndStart(engine.inputNode)
             refreshListening()
         } catch {
-            errorMessage = "麦克风中断：\(error.localizedDescription)"
+            errorMessage = String(localized: "麦克风中断：\(error.localizedDescription)")
         }
     }
 
@@ -335,7 +335,7 @@ final class VoiceConversation {
         restartTask?.cancel()
         // 连续出错时逐渐放慢重试（例如长时间没人说话、识别服务暂时不可用）
         let delay = min(5.0, 0.3 * Double(max(1, consecutiveErrors)))
-        if consecutiveErrors >= 8 { errorMessage = "语音识别连续出错，正在重试…" }
+        if consecutiveErrors >= 8 { errorMessage = String(localized: "语音识别连续出错，正在重试…") }
         let gen = recogGen
         restartTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
@@ -383,7 +383,7 @@ final class VoiceConversation {
                     }
                 }
                 guard !self.runner.isRunning else {
-                    self.errorMessage = "上一个任务还没停下来，请稍后再说一次。"
+                    self.errorMessage = String(localized: "上一个任务还没停下来，请稍后再说一次。")
                     return
                 }
                 self.runner.send(text, in: convID)

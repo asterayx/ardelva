@@ -24,9 +24,9 @@ final class MeetingWatcher {
     private static let apps: [(match: [String], name: String)] = [
         (["us.zoom.", "zoom.us"], "Zoom"),
         (["com.microsoft.teams", "Microsoft Teams"], "Teams"),
-        (["com.tencent.meeting", "腾讯会议", "TencentMeeting", "VooV"], "腾讯会议"),
-        (["com.bytedance.lark", "com.bytedance.macos.feishu", "com.electron.lark", "飞书", "Feishu", "Lark"], "飞书"),
-        (["com.alibaba.DingTalkMac", "钉钉", "DingTalk"], "钉钉"),
+        (["com.tencent.meeting", "腾讯会议", "TencentMeeting", "VooV"], String(localized: "腾讯会议")),
+        (["com.bytedance.lark", "com.bytedance.macos.feishu", "com.electron.lark", "飞书", "Feishu", "Lark"], String(localized: "飞书")),
+        (["com.alibaba.DingTalkMac", "钉钉", "DingTalk"], String(localized: "钉钉")),
         (["com.cisco.webex", "Webex"], "Webex"),
         (["com.tinyspeck.slackmacgap"], "Slack"),
     ]
@@ -45,11 +45,11 @@ final class MeetingWatcher {
         guard !notified, let app = Self.runningMeetingApp() else { return }
         notified = true
         let c = UNMutableNotificationContent()
-        c.title = "在开\(app)会议？"
+        c.title = String(localized: "在开\(app)会议？")
         if let e = MeetingStore.shared.current {
-            c.body = "录下来记进「\(e.title)」的会议笔记：你说的记成「我」，电脑里传出的声音记成「对方」。"
+            c.body = String(localized: "录下来记进「\(e.title)」的会议笔记：你说的记成「我」，电脑里传出的声音记成「对方」。")
         } else {
-            c.body = "录下来记进会议笔记：你说的记成「我」，电脑里传出的声音记成「对方」。"
+            c.body = String(localized: "录下来记进会议笔记：你说的记成「我」，电脑里传出的声音记成「对方」。")
         }
         c.categoryIdentifier = Self.category
         c.userInfo = ["app": app]

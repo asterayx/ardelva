@@ -38,7 +38,7 @@ struct ToolsView: View {
                     Button { editingMCP = srv } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(srv.name.isEmpty ? "未命名" : srv.name).foregroundStyle(.primary)
+                                Text(srv.name.isEmpty ? String(localized: "未命名") : srv.name).foregroundStyle(.primary)
                                 Text(srv.url).appFont(.caption).foregroundStyle(.secondary).lineLimit(1)
                             }
                             Spacer()
@@ -180,7 +180,7 @@ struct CustomToolEditView: View {
                 Text("参数").appFont(.footnote)
             }
         }
-        .navigationTitle(draft.name.isEmpty ? "API 工具" : draft.name)
+        .navigationTitle(draft.name.isEmpty ? String(localized: "API 工具") : draft.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
@@ -191,11 +191,11 @@ struct CustomToolEditView: View {
     private func save() {
         let valid = draft.name.range(of: "^[a-zA-Z0-9_-]{1,64}$", options: .regularExpression) != nil
         guard valid else {
-            error = "工具名只能包含英文字母、数字、下划线和连字符，最长 64 个字符。"
+            error = String(localized: "工具名只能包含英文字母、数字、下划线和连字符，最长 64 个字符。")
             return
         }
         guard !draft.urlTemplate.isEmpty else {
-            error = "请填写 URL。"
+            error = String(localized: "请填写 URL。")
             return
         }
         store.upsertCustomTool(draft, secret: secret)
@@ -260,7 +260,7 @@ struct MCPServerEditView: View {
                 if let message { Text(message) }
             }
         }
-        .navigationTitle(draft.name.isEmpty ? "MCP 服务器" : draft.name)
+        .navigationTitle(draft.name.isEmpty ? String(localized: "MCP 服务器") : draft.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
@@ -281,10 +281,10 @@ struct MCPServerEditView: View {
         do {
             let tools = try await client.listTools()
             toolNames = tools.map(\.name)
-            message = "连接成功，共 \(tools.count) 个工具"
+            message = String(localized: "连接成功，共 \(tools.count) 个工具")
         } catch {
             toolNames = []
-            message = "连接失败：\(error.localizedDescription)"
+            message = String(localized: "连接失败：\(error.localizedDescription)")
         }
     }
 }

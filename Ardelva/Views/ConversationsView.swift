@@ -119,16 +119,16 @@ struct ConversationsView: View {
 
     private var title: String {
         let n = store.conversations.filter { runner.isBusy(in: $0.id) }.count
-        return n > 0 ? "对话 · \(n) 个在运行" : "对话"
+        return n > 0 ? String(localized: "对话 · \(n) 个在运行") : String(localized: "对话")
     }
 
     static func groupOf(_ date: Date) -> String {
         let cal = Calendar.current
-        if cal.isDateInToday(date) { return "今天" }
-        if cal.isDateInYesterday(date) { return "昨天" }
-        if let d = cal.dateComponents([.day], from: cal.startOfDay(for: date), to: cal.startOfDay(for: .now)).day, d < 7 { return "最近 7 天" }
-        if cal.isDate(date, equalTo: .now, toGranularity: .year) { return "\(cal.component(.month, from: date)) 月" }
-        return "\(cal.component(.year, from: date)) 年"
+        if cal.isDateInToday(date) { return String(localized: "今天") }
+        if cal.isDateInYesterday(date) { return String(localized: "昨天") }
+        if let d = cal.dateComponents([.day], from: cal.startOfDay(for: date), to: cal.startOfDay(for: .now)).day, d < 7 { return String(localized: "最近 7 天") }
+        if cal.isDate(date, equalTo: .now, toGranularity: .year) { return date.formatted(.dateTime.month(.wide)) }
+        return date.formatted(.dateTime.year())
     }
 }
 
@@ -183,7 +183,7 @@ private struct ConversationRow: View {
     static func shortDate(_ date: Date) -> String {
         let cal = Calendar.current
         if cal.isDateInToday(date) { return date.formatted(.dateTime.hour().minute()) }
-        if cal.isDateInYesterday(date) { return "昨天" }
+        if cal.isDateInYesterday(date) { return String(localized: "昨天") }
         if cal.isDate(date, equalTo: .now, toGranularity: .year) { return date.formatted(.dateTime.month().day()) }
         return date.formatted(.dateTime.year().month().day())
     }
@@ -203,13 +203,13 @@ private struct ConversationScreen: View {
 
     private var settings: NoteTemplates.Settings { NoteTemplates.settings(store.settings) }
     private var conversation: Conversation? { store.conversation(id) }
-    private var noteTitle: String { note.map { NotePaths.baseName($0.path).replacingOccurrences(of: ".md", with: "") } ?? "今天" }
+    private var noteTitle: String { note.map { NotePaths.baseName($0.path).replacingOccurrences(of: ".md", with: "") } ?? String(localized: "今天") }
 
     var body: some View {
         ChatView(conversationID: id, host: inNote(conversation) ? nil : ChatHost(
-            title: conversation?.title ?? "新对话",
-            welcomeText: "说的每句话都会带上时间记进今天的手帐（\(noteTitle)），问题和要办的事交给助理。",
-            placeholder: "问点什么，或者记一笔…",
+            title: conversation?.title ?? String(localized: "新对话"),
+            welcomeText: String(localized: "说的每句话都会带上时间记进今天的手帐（\(noteTitle)），问题和要办的事交给助理。"),
+            placeholder: String(localized: "问点什么，或者记一笔…"),
             onSend: send))
             .id(id)
             .toolbar {
@@ -266,7 +266,7 @@ private struct ConversationScreen: View {
                     ref = try await notes.jot(text, s)
                     note = ref
                 } catch {
-                    errorText = "没能记进手帐：\(error.localizedDescription)"
+                    errorText = String(localized: "没能记进手帐：\(error.localizedDescription)")
                 }
             }
             if ref == nil { ref = try? await notes.today(s) }
@@ -320,7 +320,7 @@ struct RunNoticeBanner: View {
                 Image(systemName: n.error ? "exclamationmark.circle.fill" : "checkmark.circle.fill")
                     .foregroundStyle(n.error ? .red : Color.accentColor)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("“\(n.title)”\(n.error ? "出错了" : "已完成")").appFont(.subheadline, weight: .semibold).lineLimit(1)
+                    Text(n.error ? String(localized: "“\(n.title)”出错了") : String(localized: "“\(n.title)”已完成")).appFont(.subheadline, weight: .semibold).lineLimit(1)
                     Text("点一下查看").appFont(.caption).foregroundStyle(Theme.secondaryInk)
                 }
                 Spacer(minLength: 0)

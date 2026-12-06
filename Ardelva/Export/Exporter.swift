@@ -11,9 +11,9 @@ enum ExportFormat: String, CaseIterable, Identifiable {
         case .pptx: return "PowerPoint"
         case .pdf: return "PDF"
         case .md: return "Markdown"
-        case .html: return "网页 HTML"
+        case .html: return String(localized: "网页 HTML")
         case .csv: return "CSV"
-        case .txt: return "纯文本"
+        case .txt: return String(localized: "纯文本")
         case .json: return "JSON"
         }
     }

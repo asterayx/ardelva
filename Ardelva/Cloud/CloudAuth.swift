@@ -27,18 +27,18 @@ final class CloudLogin: NSObject, ASWebAuthenticationPresentationContextProvidin
             let s = ASWebAuthenticationSession(url: url, callbackURLScheme: "ardelva") { url, error in
                 if let url { cont.resume(returning: url) }
                 else if let e = error as? ASWebAuthenticationSessionError, e.code == .canceledLogin { cont.resume(throwing: CancellationError()) }
-                else { cont.resume(throwing: error ?? CloudError.http(0, "登录没有完成")) }
+                else { cont.resume(throwing: error ?? CloudError.http(0, String(localized: "登录没有完成"))) }
             }
             s.presentationContextProvider = self
             // 共用 Safari 的登录状态：已经在浏览器里登录过 Logto 时不用再输密码
             s.prefersEphemeralWebBrowserSession = false
             session = s
-            if !s.start() { cont.resume(throwing: CloudError.http(0, "无法打开登录页面")) }
+            if !s.start() { cont.resume(throwing: CloudError.http(0, String(localized: "无法打开登录页面"))) }
         }
         session = nil
         guard let code = URLComponents(url: callback, resolvingAgainstBaseURL: false)?
             .queryItems?.first(where: { $0.name == "code" })?.value else {
-            throw CloudError.http(0, "登录回调缺少兑换码")
+            throw CloudError.http(0, String(localized: "登录回调缺少兑换码"))
         }
         struct Redeem: Encodable { var code: String; var verifier: String; var name: String }
         struct Token: Decodable { var token: String }

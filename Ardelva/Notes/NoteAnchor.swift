@@ -31,9 +31,10 @@ struct NoteAnchor: Equatable {
     var context: MessageContext.Anchor { .init(selected: !text.isEmpty, before: before, after: after) }
 
     var label: String {
-        if text.isEmpty { return "第 \(line) 行光标处" }
+        if text.isEmpty { return String(localized: "第 \(line) 行光标处") }
         let t = text.replacingOccurrences(of: #"\s+"#, with: " ", options: .regularExpression).trimmingCharacters(in: .whitespaces)
-        return "选中的「\(t.count > 16 ? String(t.prefix(16)) + "…" : t)」"
+        let shown = t.count > 16 ? String(t.prefix(16)) + "…" : t
+        return String(localized: "选中的「\(shown)」")
     }
 
     private static func unique(_ hay: NSString, _ needle: String) -> Int? {

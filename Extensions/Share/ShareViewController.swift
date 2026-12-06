@@ -21,10 +21,10 @@ final class ShareModel {
         var id: String { rawValue }
         var title: String {
             switch self {
-            case .summarize: return "总结"
-            case .translate: return "翻译"
-            case .todo: return "提取待办"
-            case .ask: return "提问"
+            case .summarize: return String(localized: "总结")
+            case .translate: return String(localized: "翻译")
+            case .todo: return String(localized: "提取待办")
+            case .ask: return String(localized: "提问")
             }
         }
         var icon: String {
@@ -98,7 +98,7 @@ final class ShareModel {
                     guard let p = cfg.translateProvider else { throw SharedConfigError.notConfigured }
                     let source = ([loaded.text, pageText ?? ""] + loaded.attachments.compactMap(AttachmentStore.text))
                         .filter { !$0.isEmpty }.joined(separator: "\n\n")
-                    guard !source.isEmpty else { throw ToolError.message("没有可翻译的文字。") }
+                    guard !source.isEmpty else { throw ToolError.message(String(localized: "没有可翻译的文字。")) }
                     answer = try await Translator.translateDocument(
                         source, target: TranslateLanguage.find(cfg.settings?.translateTarget),
                         provider: p, apiKey: Keychain.get(p.keychainKey) ?? "",
@@ -124,8 +124,8 @@ final class ShareModel {
             if action == .todo { p = p.replacingOccurrences(of: Action.todo.prompt, with: "请从这些内容中提取待办事项和时间节点，并加到我的提醒事项里。") }
             try Inbox.put(InboxItem(prompt: p, attachments: loaded.attachments))
             let content = UNMutableNotificationContent()
-            content.title = "已发送到 Ardelva"
-            content.body = "点按打开，继续处理：\(prompt.prefix(40))"
+            content.title = String(localized: "已发送到 Ardelva")
+            content.body = String(localized: "点按打开，继续处理：\(String(prompt.prefix(40)))")
             content.userInfo = ["url": "ardelva://inbox"]
             UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil))
             sentToApp = true
@@ -133,7 +133,7 @@ final class ShareModel {
             loaded.attachments = []
             finish()
         } catch {
-            self.error = "发送失败：\(error.localizedDescription)"
+            self.error = String(localized: "发送失败：\(error.localizedDescription)")
         }
     }
 
@@ -197,7 +197,11 @@ struct ShareView: View {
                         model.run()
                     } label: {
                         HStack {
-                            Label("在这里\(model.action == .translate ? "翻译" : "回答")", systemImage: "sparkles")
+                            if model.action == .translate {
+                                Label("在这里翻译", systemImage: "sparkles")
+                            } else {
+                                Label("在这里回答", systemImage: "sparkles")
+                            }
                             Spacer()
                             if model.running { ProgressView() }
                         }

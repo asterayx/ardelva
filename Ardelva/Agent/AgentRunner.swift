@@ -159,7 +159,7 @@ final class AgentRunner {
             } else {
                 store.append(ChatMessage(role: .user, text: item.prompt,
                                          attachments: item.attachments.isEmpty ? nil : item.attachments), to: id)
-                store.append(ChatMessage(role: .assistant, text: "来自分享的内容，回复任意文字即可开始处理。", isNote: true), to: id)
+                store.append(ChatMessage(role: .assistant, text: String(localized: "来自分享的内容，回复任意文字即可开始处理。"), isNote: true), to: id)
             }
             lastID = id
         }
@@ -191,7 +191,7 @@ final class AgentRunner {
         var tools = activeTools()
         let servers = store.mcpServers.filter { $0.enabled && !$0.url.isEmpty }
         guard !servers.isEmpty else { return tools }
-        status = "连接 MCP 服务器…"
+        status = String(localized: "连接 MCP 服务器…")
         let (mcp, errors) = await MCPTool.loadAll(servers)
         errors.forEach { note($0, convID) }
         var names = Set(tools.map(\.name))
@@ -222,11 +222,11 @@ final class AgentRunner {
 
     private func loop(_ convID: UUID) async {
         guard var provider = store.currentProvider else {
-            note("请先在 设置 > 模型服务 中添加服务商。", convID)
+            note(String(localized: "请先在 设置 > 模型服务 中添加服务商。"), convID)
             return
         }
         guard !provider.model.isEmpty else {
-            note("服务商「\(provider.name)」还没有填写模型 ID。", convID)
+            note(String(localized: "服务商「\(provider.name)」还没有填写模型 ID。"), convID)
             return
         }
         // 用户在输入框旁手动选了思考强度：这一轮按它请求（本机模式没有自动判断，「自动」= 服务商设置）
@@ -235,7 +235,7 @@ final class AgentRunner {
             provider.effort = e
         }
         let client = LLMFactory.client(for: provider, apiKey: Keychain.get(provider.keychainKey) ?? "")
-        status = "回忆中…"
+        status = String(localized: "回忆中…")
         // 记忆检索和 MCP 连接同时进行
         let query = recallQuery(convID)
         let mem = memory
@@ -247,7 +247,7 @@ final class AgentRunner {
 
         for _ in 0..<max(1, store.settings.maxSteps) {
             if Task.isCancelled { return }
-            status = "思考中…"
+            status = String(localized: "思考中…")
             let system = SystemPrompt.build(store: store, tools: tools, recall: recall)
             let history = Self.prepare(store.messages(convID))
 
@@ -278,7 +278,7 @@ final class AgentRunner {
                 } else {
                     store.update(msgID, in: convID) { $0.sourceFormat = nil; $0.anthropicContent = nil }
                 }
-                if !cancelled { note("请求失败：\(error.localizedDescription)", convID) }
+                if !cancelled { note(String(localized: "请求失败：\(error.localizedDescription)"), convID) }
                 return
             }
 
@@ -299,7 +299,7 @@ final class AgentRunner {
 
             for call in result.toolCalls {
                 if Task.isCancelled { return }
-                status = "调用工具 \(call.name)…"
+                status = String(localized: "调用工具 \(call.name)…")
                 let (output, isError, files) = await execute(call, tools: tools)
                 store.append(ChatMessage(role: .tool, text: output, toolCallId: call.id,
                                          toolName: call.name, isError: isError,
@@ -307,7 +307,7 @@ final class AgentRunner {
             }
             store.save()
         }
-        note("已达到最大步数（\(store.settings.maxSteps)），任务暂停。可以回复“继续”。", convID)
+        note(String(localized: "已达到最大步数（\(store.settings.maxSteps)），任务暂停。可以回复“继续”。"), convID)
     }
 
     /// 检索用的查询：用户最新一句（含附件名）加上助理上一句的开头，帮助理解「它」「那个」之类的指代
@@ -355,7 +355,7 @@ final class AgentRunner {
 
     private func requestApproval(tool: String, detail: String) async -> Bool {
         if Task.isCancelled { return false }
-        status = "等待你的确认…"
+        status = String(localized: "等待你的确认…")
         return await withCheckedContinuation { cont in
             pendingApproval = ApprovalRequest(toolName: tool, detail: detail, continuation: cont)
         }

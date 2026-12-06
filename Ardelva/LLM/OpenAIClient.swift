@@ -107,8 +107,8 @@ struct OpenAIClient: LLMClient {
 
     private static func notice(_ finish: String?) -> String? {
         switch finish {
-        case "length": return "输出达到长度上限被截断。"
-        case "content_filter": return "回复被服务商的内容过滤拦截。"
+        case "length": return String(localized: "输出达到长度上限被截断。")
+        case "content_filter": return String(localized: "回复被服务商的内容过滤拦截。")
         default: return nil
         }
     }

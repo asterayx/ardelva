@@ -57,13 +57,13 @@ final class SpeechInput {
             SFSpeechRecognizer.requestAuthorization { c.resume(returning: $0 == .authorized) }
         }
         guard speechOK, await micPermission() else {
-            errorMessage = "需要麦克风和语音识别权限，请到 设置 > 隐私与安全性 中允许。"
+            errorMessage = String(localized: "需要麦克风和语音识别权限，请到 设置 > 隐私与安全性 中允许。")
             return
         }
         let locale = language.isEmpty ? Locale.current : Locale(identifier: language)
         guard let recognizer = SFSpeechRecognizer(locale: locale) ?? SFSpeechRecognizer(locale: Locale(identifier: "zh-CN")),
               recognizer.isAvailable else {
-            errorMessage = "语音识别暂时不可用。"
+            errorMessage = String(localized: "语音识别暂时不可用。")
             return
         }
 
@@ -97,7 +97,7 @@ final class SpeechInput {
                 }
             }
         } catch {
-            errorMessage = "无法开始录音：\(error.localizedDescription)"
+            errorMessage = String(localized: "无法开始录音：\(error.localizedDescription)")
             stopApple()
         }
     }
@@ -120,7 +120,7 @@ final class SpeechInput {
     private func startRecording(_ cfg: ServiceConfig) async {
         errorMessage = nil
         guard await micPermission() else {
-            errorMessage = "需要麦克风权限，请到 设置 > 隐私与安全性 > 麦克风 中允许。"
+            errorMessage = String(localized: "需要麦克风权限，请到 设置 > 隐私与安全性 > 麦克风 中允许。")
             return
         }
         do {
@@ -135,13 +135,13 @@ final class SpeechInput {
                 AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue,
             ]
             let r = try AVAudioRecorder(url: url, settings: settings)
-            guard r.record() else { throw ToolError.message("录音启动失败") }
+            guard r.record() else { throw ToolError.message(String(localized: "录音启动失败")) }
             recorder = r
             remoteConfig = cfg
             transcript = ""
             isRecording = true
         } catch {
-            errorMessage = "无法开始录音：\(error.localizedDescription)"
+            errorMessage = String(localized: "无法开始录音：\(error.localizedDescription)")
         }
     }
 
@@ -163,9 +163,9 @@ final class SpeechInput {
             do {
                 let text = try await Transcriber.transcribe(file, cfg: cfg, key: remoteKey, hints: hints)
                 transcript = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                if transcript.isEmpty { errorMessage = "没有识别到内容。" }
+                if transcript.isEmpty { errorMessage = String(localized: "没有识别到内容。") }
             } catch {
-                errorMessage = "「\(cfg.name)」识别失败：\(error.localizedDescription)"
+                errorMessage = String(localized: "「\(cfg.name)」识别失败：\(error.localizedDescription)")
             }
         }
     }

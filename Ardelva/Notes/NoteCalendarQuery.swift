@@ -120,7 +120,7 @@ enum NoteCalendarQuery {
             let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
             if line.isEmpty || line.hasPrefix("#") || line.hasPrefix("//") { continue }
             if let r = range(line, today: today) {
-                if ranged { q.errors.append("时间只能写一个：\(line)") } else { q.from = r.0; q.to = r.1; ranged = true }
+                if ranged { q.errors.append(String(localized: "时间只能写一个：\(line)")) } else { q.from = r.0; q.to = r.1; ranged = true }
                 continue
             }
             if let m = match(#"^(?:calendar (?:includes|is)|日历 ?(?:包含|是)) ?[:：]? ?(.+)$"#, line, caseInsensitive: true) {
@@ -138,7 +138,7 @@ enum NoteCalendarQuery {
         }
         if dayNumber(q.to) - dayNumber(q.from) > maxDays {
             q.to = addDays(q.from, maxDays)
-            q.errors.append("一次最多显示 \(maxDays) 天")
+            q.errors.append(String(localized: "一次最多显示 \(maxDays) 天"))
         }
         return q
     }
@@ -163,7 +163,6 @@ enum NoteCalendarQuery {
 
 enum CalendarQueryRender {
     private static let fence = try! NSRegularExpression(pattern: #"^```calendar[ \t]*\n([\s\S]*?)\n?^```[ \t]*$"#, options: [.anchorsMatchLines])
-    private static let week = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
 
     /// 把 ```calendar 代码块换成日程列表（Markdown 引用块）
     static func expand(_ text: String) -> String {
@@ -182,8 +181,9 @@ enum CalendarQueryRender {
 
     private static func dayLabel(_ s: String) -> String {
         guard let d = NoteTodo.localDate(s) else { return s }
-        let c = Calendar.current
-        return "\(c.component(.month, from: d))月\(c.component(.day, from: d))日 \(week[c.component(.weekday, from: d) - 1])"
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate("MMMdEEE")
+        return f.string(from: d)
     }
 
     /// 别人发来的邀请里自己的回复；不是邀请为 nil
@@ -200,10 +200,10 @@ enum CalendarQueryRender {
 
     private static func statusName(_ s: String) -> String {
         switch s {
-        case "ACCEPTED": return "已接受"
-        case "DECLINED": return "已拒绝"
-        case "TENTATIVE": return "待定"
-        default: return "未回复"
+        case "ACCEPTED": return String(localized: "已接受")
+        case "DECLINED": return String(localized: "已拒绝")
+        case "TENTATIVE": return String(localized: "待定")
+        default: return String(localized: "未回复")
         }
     }
 
@@ -211,9 +211,9 @@ enum CalendarQueryRender {
         let q = NoteCalendarQuery.parse(src, today: today)
         let single = NoteCalendarQuery.addDays(q.from, 1) == q.to
         let title = single ? dayLabel(q.from) : "\(dayLabel(q.from)) – \(dayLabel(NoteCalendarQuery.addDays(q.to, -1)))"
-        var lines = ["> **📅 日程** · \(title)", ">"]
+        var lines = ["> " + String(localized: "**📅 日程** · \(title)"), ">"]
         if EKEventStore.authorizationStatus(for: .event) != .fullAccess {
-            lines.append("> 没有日历权限：在「工具 → 日历」里允许访问后，这里会显示手机上的日程。")
+            lines.append("> " + String(localized: "没有日历权限：在「工具 → 日历」里允许访问后，这里会显示手机上的日程。"))
         } else if let start = NoteTodo.localDate(q.from), let end = NoteTodo.localDate(q.to) {
             let store = EventKitService.shared.store
             let all = store.events(matching: store.predicateForEvents(withStart: start, end: end, calendars: nil))
@@ -222,23 +222,23 @@ enum CalendarQueryRender {
             let list = NoteCalendarQuery.filter(all, q) { e in
                 .init(title: e.title ?? "", location: e.location ?? "", calendar: e.calendar.title, allDay: e.isAllDay, selfStatus: selfStatus(e))
             }
-            let hm = Date.FormatStyle.dateTime.hour(.twoDigits(amPM: .omitted)).minute()
+            let hm = Date.FormatStyle.dateTime.hour().minute()
             var any = false
             var day = q.from
             while day < q.to {
                 guard let s = NoteTodo.localDate(day), let e = NoteTodo.localDate(NoteCalendarQuery.addDays(day, 1)) else { break }
                 let items = list.filter { $0.startDate < e && $0.endDate > s }
                 if !items.isEmpty {
-                    if !single { lines.append(">"); lines.append("> **\(dayLabel(day))**\(day == today ? " · 今天" : "")") }
+                    if !single { lines.append(">"); lines.append("> **\(dayLabel(day))**\(day == today ? " · " + String(localized: "今天") : "")") }
                     for ev in items {
-                        let when = ev.isAllDay ? "全天" : "\(ev.startDate < s ? "…" : ev.startDate.formatted(hm))–\(ev.endDate > e ? "…" : ev.endDate.formatted(hm))"
-                        let name = (ev.title?.isEmpty == false ? ev.title! : "（无标题）")
+                        let when = ev.isAllDay ? String(localized: "全天") : "\(ev.startDate < s ? "…" : ev.startDate.formatted(hm))–\(ev.endDate > e ? "…" : ev.endDate.formatted(hm))"
+                        let name = (ev.title?.isEmpty == false ? ev.title! : String(localized: "（无标题）"))
                             .replacingOccurrences(of: "*", with: "\\*").replacingOccurrences(of: "~", with: "\\~")
                         let st = selfStatus(ev)
                         var meta: [String] = []
                         if let loc = ev.location, !loc.isEmpty { meta.append(loc) }
                         meta.append(ev.calendar.title)
-                        if let st { meta.append("邀请：\(statusName(st))") }
+                        if let st { meta.append(String(localized: "邀请：\(statusName(st))")) }
                         let shown = st == "DECLINED" ? "~~\(name)~~" : "**\(name)**"
                         lines.append("> - \(when) \(shown) · " + meta.joined(separator: " · "))
                     }
@@ -246,9 +246,9 @@ enum CalendarQueryRender {
                 }
                 day = NoteCalendarQuery.addDays(day, 1)
             }
-            if !any { lines.append("> 没有日程") }
+            if !any { lines.append("> " + String(localized: "没有日程")) }
         }
-        if !q.errors.isEmpty { lines += [">", "> 看不懂的条件（已忽略）：" + q.errors.joined(separator: "；")] }
+        if !q.errors.isEmpty { lines += [">", "> " + String(localized: "看不懂的条件（已忽略）：") + q.errors.joined(separator: String(localized: "；"))] }
         return lines.joined(separator: "\n")
     }
 }

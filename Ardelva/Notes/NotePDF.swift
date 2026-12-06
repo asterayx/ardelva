@@ -27,7 +27,7 @@ enum NotePDF {
         }
         let folder = NotePaths.parent(path)
         let modified = notes.items.first { $0.path == path }?.modified ?? Date()
-        let meta = [folder, "最后修改 " + dateText(modified, long: true)].filter { !$0.isEmpty }.joined(separator: " · ")
+        let meta = [folder, String(localized: "最后修改 \(dateText(modified, long: true))")].filter { !$0.isEmpty }.joined(separator: " · ")
         let html = """
         <!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>\(css)</style></head><body>
         <h1 class="doc-title">\(MarkdownHTML.esc(title))</h1><div class="doc-meta">\(MarkdownHTML.esc(meta))</div>
@@ -45,16 +45,16 @@ enum NotePDF {
     private static func dateText(_ d: Date, long: Bool = false) -> String {
         let c = Calendar.current.dateComponents([.year, .month, .day], from: d)
         let y = c.year ?? 0, m = c.month ?? 0, day = c.day ?? 0
-        return long ? "\(y) 年 \(m) 月 \(day) 日" : String(format: "%04d-%02d-%02d", y, m, day)
+        return long ? d.formatted(date: .long, time: .omitted) : String(format: "%04d-%02d-%02d", y, m, day)
     }
 
     // MARK: 整理 Markdown
 
     private static let calloutNames: [String: String] = [
-        "note": "注意", "info": "信息", "tip": "提示", "hint": "提示", "important": "重要", "success": "完成", "check": "完成",
-        "done": "完成", "question": "问题", "faq": "问题", "warning": "警告", "caution": "警告", "attention": "警告",
-        "failure": "失败", "danger": "危险", "error": "错误", "bug": "缺陷", "example": "示例", "quote": "引用",
-        "abstract": "摘要", "summary": "摘要", "tldr": "摘要", "todo": "待办",
+        "note": String(localized: "注意"), "info": String(localized: "信息"), "tip": String(localized: "提示"), "hint": String(localized: "提示"), "important": String(localized: "重要"), "success": String(localized: "完成"), "check": String(localized: "完成"),
+        "done": String(localized: "完成"), "question": String(localized: "问题"), "faq": String(localized: "问题"), "warning": String(localized: "警告"), "caution": String(localized: "警告"), "attention": String(localized: "警告"),
+        "failure": String(localized: "失败"), "danger": String(localized: "危险"), "error": String(localized: "错误"), "bug": String(localized: "缺陷"), "example": String(localized: "示例"), "quote": String(localized: "引用"),
+        "abstract": String(localized: "摘要"), "summary": String(localized: "摘要"), "tldr": String(localized: "摘要"), "todo": String(localized: "待办"),
     ]
 
     private static func re(_ p: String) -> NSRegularExpression { try! NSRegularExpression(pattern: p, options: [.anchorsMatchLines]) }

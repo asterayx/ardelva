@@ -78,7 +78,7 @@ struct ServerAssist: Sendable {
         var body: [String: Any] = ["text": text]
         if let serviceID { body["serviceId"] = serviceID.uuidString }
         let data = try await send("/tts", body: try JSONSerialization.data(withJSONObject: body), contentType: "application/json", timeout: 60)
-        guard !data.isEmpty else { throw Failure(message: "服务器返回了空的音频") }
+        guard !data.isEmpty else { throw Failure(message: String(localized: "服务器返回了空的音频")) }
         return data
     }
 
@@ -86,7 +86,7 @@ struct ServerAssist: Sendable {
 
     private func request(_ path: String, body: Data, contentType: String, timeout: TimeInterval) throws -> URLRequest {
         guard let url = URL(string: base + "/api" + path), url.scheme?.hasPrefix("http") == true else {
-            throw Failure(message: "云端服务器地址无效：\(base)")
+            throw Failure(message: String(localized: "云端服务器地址无效：\(base)"))
         }
         var req = URLRequest(url: url)
         req.httpMethod = "POST"
@@ -122,12 +122,12 @@ struct ServerAssist: Sendable {
             else if let e = obj["error"] as? String { throw Failure(message: e) }
             else if obj["done"] as? Bool == true { return obj["text"] as? String ?? "" }
         }
-        throw Failure(message: "和服务器的连接中断了")
+        throw Failure(message: String(localized: "和服务器的连接中断了"))
     }
 
     private static func failure(_ code: Int, _ data: Data) -> Failure {
         let msg = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["error"] as? String
-        if code == 401 { return Failure(message: "云端登录已失效，请在 设置 > 云端 Agent 里重新登录") }
-        return Failure(message: msg ?? "服务器返回 HTTP \(code)")
+        if code == 401 { return Failure(message: String(localized: "云端登录已失效，请在 设置 > 云端 Agent 里重新登录")) }
+        return Failure(message: msg ?? String(localized: "服务器返回 HTTP \(code)"))
     }
 }

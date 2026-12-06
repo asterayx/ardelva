@@ -1,0 +1,170 @@
+// Notes: tasks view, task dates, query blocks, page creation, meetings (notes-model)
+
+// 待办汇总
+"到期提醒（上午 9 点）" = "Due reminders (9 AM)";
+"没有未完成的待办。在笔记里写「- [ ] 事项 📅 2026-12-10」，或者在待办后面输入 @明天 选日期，就会出现在这里。" = "No open tasks. Write “- [ ] Something 📅 2026-12-10” in a note, or type @明天 after a task to pick a date, and it will show up here.";
+"没有近期的待办。在笔记里写「- [ ] 事项 📅 2026-12-10」，或者在待办后面输入 @明天 选日期，就会出现在这里。" = "No upcoming tasks. Write “- [ ] Something 📅 2026-12-10” in a note, or type @明天 after a task to pick a date, and it will show up here.";
+"今天和明天没有要办的事。之后还有 %lld 条，见「待办」。" = "Nothing due today or tomorrow. %lld more later — see Tasks.";
+"待办 · %@" = "Tasks · %@";
+"今天完成" = "Completed today";
+"待办 · 今天完成" = "Tasks · Completed today";
+"另有 %lld 条还没到开始日期（🛫）" = "%lld more not started yet (🛫)";
+"出错了" = "Something went wrong";
+"好" = "OK";
+"取消完成" = "Mark as not done";
+"完成" = "Done";
+"到期日" = "Due date";
+"（空）" = "(Empty)";
+"已过期" = "Overdue";
+"今天" = "Today";
+"明天" = "Tomorrow";
+"昨天" = "Yesterday";
+"后天" = "In 2 days";
+"7 天内" = "Next 7 days";
+"以后" = "Later";
+"无日期" = "No date";
+"今天到期：%@" = "Due today: %@";
+
+// 选日期
+"到期日期" = "Due date";
+"计划日期" = "Scheduled date";
+"开始日期" = "Start date";
+"完成日期" = "Done date";
+"创建日期" = "Created date";
+"取消日期" = "Cancelled date";
+"周一" = "Monday";
+"周二" = "Tuesday";
+"周三" = "Wednesday";
+"周四" = "Thursday";
+"周五" = "Friday";
+"周六" = "Saturday";
+"周日" = "Sunday";
+"下周一" = "Next Monday";
+"下周五" = "Next Friday";
+"下周" = "Next week";
+"下个月" = "Next month";
+"计划%@" = "Scheduled %@";
+"开始%@" = "Start %@";
+"高优先级" = "High priority";
+"最高优先级" = "Highest priority";
+"中优先级" = "Medium priority";
+"低优先级" = "Low priority";
+"每天重复" = "Repeat daily";
+"每周重复" = "Repeat weekly";
+"工作日重复" = "Repeat on weekdays";
+"每月重复" = "Repeat monthly";
+"每年重复" = "Repeat yearly";
+"取消" = "Cancel";
+"确定" = "OK";
+"去掉日期" = "Remove date";
+
+// 查询块
+"**待办查询** · %lld 条" = "**Task query** · %lld";
+"**待办查询** · %lld 条，显示 %lld 条" = "**Task query** · %1$lld, showing %2$lld";
+"没有符合条件的待办" = "No matching tasks";
+"看不懂的条件（已忽略）：" = "Unrecognized conditions (ignored): ";
+"；" = "; ";
+"**页面查询** · %lld 篇" = "**Page query** · %lld";
+"**页面查询** · %lld 篇，显示 %lld 篇" = "**Page query** · %1$lld, showing %2$lld";
+"看不懂的条件：%@" = "Unrecognized conditions: %@";
+"没有符合条件的页面" = "No matching pages";
+"日期" = "Date";
+"类型" = "Type";
+"页面" = "Page";
+"时间只能写一个：%@" = "Only one time range is allowed: %@";
+"一次最多显示 %lld 天" = "At most %lld days can be shown at once";
+"已接受" = "Accepted";
+"已拒绝" = "Declined";
+"待定" = "Maybe";
+"未回复" = "Not responded";
+"**📅 日程** · %@" = "**📅 Events** · %@";
+"没有日历权限：在「工具 → 日历」里允许访问后，这里会显示手机上的日程。" = "No calendar access. Allow access in Tools → Calendar to see your phone's events here.";
+"全天" = "All day";
+"（无标题）" = "(Untitled)";
+"邀请：%@" = "Invitation: %@";
+"没有日程" = "No events";
+
+// 子页面、新建页面
+"还没有子页面。子页面的属性里写着「上级: \"[[%@]]\"」，和放在哪个文件夹无关。" = "No subpages yet. A page is a subpage when its properties say 上级: \"[[%@]]\" (Parent), whichever folder it's in.";
+"父子关系由子页面属性里的「上级」决定，和放在哪个文件夹无关。" = "Subpages are set by the Parent (上级) property on the subpage, not by folders.";
+"子页面" = "Subpages";
+"新建子页面" = "New subpage";
+"今日手帐" = "Today's journal";
+"空白页" = "Blank page";
+"名字" = "Name";
+"页面名字" = "Page name";
+"这个文件夹里已经有同名页面，会自动加上编号。" = "A page with this name already exists in this folder; a number will be added.";
+"（最外层）" = "(Top level)";
+"放在" = "Location";
+"默认放在模板类型的文件夹（人、组织、项目、会议、文档、博客等），否则和当前页面放在一起。" = "By default, pages go into the folder for their template type (people, organizations, projects, meetings, documents, blog, etc.); otherwise next to the current page.";
+"上级是「%@」" = "Parent: “%@”";
+"新建页面" = "New page";
+"新建" = "Create";
+
+// 随手记处理
+"转成页面" = "Turn into page";
+"并入…" = "Merge into…";
+"写成博客" = "Write a blog post";
+"整理成一篇独立页面（会议、人、项目、文档……），这里留下链接" = "Turn it into its own page (meeting, person, project, document…) and leave a link here";
+"并入一篇已有页面（助理先找到那篇，请你确认）" = "Merge into an existing page (the assistant finds it first and asks you to confirm)";
+"保留你的口吻扩写成一篇博客" = "Expand into a blog post in your own voice";
+"交给助理去做：转成独立页面、并入已有页面或写成博客。改动前会请你确认，原条目后面留下 → [[链接]]。也可以在助理里点「整理今天」一次看全部建议。" = "Let the assistant handle it: turn into its own page, merge into an existing page, or write a blog post. It asks before making changes and leaves → [[link]] after the original item. You can also tap “整理今天” in the assistant to see all suggestions at once.";
+"处理随手记和随心聊" = "Process jottings and quick chats";
+
+// 属性类型
+"文字" = "Text";
+"列表" = "List";
+"数字" = "Number";
+"勾选" = "Checkbox";
+"日期和时间" = "Date & time";
+
+// 光标位置（接在「写到…」后面）
+"第 %lld 行光标处" = "the cursor on line %lld";
+"选中的「%@」" = "the selection “%@”";
+
+// 会议
+"会议笔记不见了" = "The meeting notes are missing";
+"会议笔记还没同步下来，下拉刷新后再试" = "The meeting notes haven't synced yet. Pull to refresh and try again.";
+"会议记录需要云端" = "Meeting notes need the cloud";
+"录音转写、整理笔记在服务器上完成。请先在「设置 > 云端 Agent」登录。" = "Transcription and note tidy-up run on the server. Sign in under Settings > Cloud agent first.";
+"日程" = "Events";
+"临时会议（不在日历里）" = "Ad-hoc meeting (not in calendar)";
+"在手机上录的是现场的声音。用手机开线上会议时，iOS 不允许别的 App 同时录会议声音，请用电脑上的网页录，或会后导入会议软件的转写。" = "Recording on the phone captures the sound in the room. iOS doesn't let other apps record an online meeting held on the phone — record from the web app on a computer, or import the meeting app's transcript afterwards.";
+"没有日历权限：在「设置 > Ardelva > 日历」里允许「完全访问」后，这里会列出最近的日程。" = "No calendar access. Allow “Full Access” in Settings > Ardelva > Calendars to list upcoming events here.";
+"日程 · %@" = "Events · %@";
+"正在进行" = "Happening now";
+"笔记" = "Notes";
+"记笔记" = "Take notes";
+"没有登录云端" = "Not signed in to the cloud";
+"停止" = "Stop";
+"继续录音" = "Resume recording";
+"录音被打断了" = "Recording was interrupted";
+"录音" = "Record";
+"会议笔记" = "Meeting notes";
+"转写稿" = "Transcript";
+"导入转写文件…" = "Import transcript file…";
+"粘贴转写…" = "Paste transcript…";
+"整理笔记" = "Tidy up notes";
+"转写中 %lld 段" = "Transcribing %lld segments";
+"待上传 %lld 段" = "%lld segments to upload";
+"已转写 %@" = "Transcribed %@";
+"%lld 段失败" = "%lld segments failed";
+"读不了这个文件" = "Can't read this file";
+"把飞书妙记、腾讯会议、Zoom、Teams 导出的转写粘贴到这里，说话人和时间会尽量保留。" = "Paste a transcript exported from Feishu Minutes, Tencent Meeting, Zoom or Teams here. Speakers and timestamps are kept where possible.";
+"粘贴转写" = "Paste transcript";
+"导入" = "Import";
+"正在结合转写稿整理你的笔记（%lld 字）" = "Tidying up your notes with the transcript (%lld characters)";
+"正在结合转写稿整理你的笔记…" = "Tidying up your notes with the transcript…";
+"服务器返回的内容无法识别" = "Couldn't understand the server's response";
+"重新生成" = "Regenerate";
+"你写的每一条都保留了；原始记录放在最后的折叠块里。时间点可以点开转写稿对应的段落。" = "Everything you wrote is kept; the original notes are in a collapsed block at the end. Tap a timestamp to open that part of the transcript.";
+"显示" = "Show";
+"效果" = "Preview";
+"源码" = "Source";
+"放弃" = "Discard";
+"接受" = "Accept";
+"没有麦克风权限：请在「设置 > Ardelva」里允许使用麦克风" = "No microphone access. Allow the microphone in Settings > Ardelva.";
+"无法开始录音（麦克风可能正被其他 App 占用）" = "Couldn't start recording (another app may be using the microphone)";
+"「%@」的录音已暂停，回到 Ardelva 点「继续录音」。" = "Recording of “%@” is paused. Go back to Ardelva and tap Resume recording.";
+"没有登录云端，录音先存在手机上" = "Not signed in to the cloud; recordings are kept on the phone for now";
+"上传失败，稍后自动重试" = "Upload failed; retrying automatically";

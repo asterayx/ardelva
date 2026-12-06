@@ -61,7 +61,7 @@ private struct LoginView: View {
                 Button { Task { await account.login(base: base) } } label: { Text("登录").frame(maxWidth: .infinity) }
                     .buttonStyle(.borderedProminent).disabled(account.busy)
             }
-            Button(useToken ? "用账号登录" : "私有化部署：用访问令牌登录") { useToken.toggle() }
+            Button(useToken ? String(localized: "用账号登录") : String(localized: "私有化部署：用访问令牌登录")) { useToken.toggle() }
                 .buttonStyle(.link).font(.caption)
             if let e = account.error { Text(e).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true) }
         }
@@ -118,23 +118,23 @@ private struct EventRow: View {
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
             VStack(alignment: .leading, spacing: 2) {
-                Text(event.title.isEmpty ? "（无标题）" : event.title).lineLimit(1).fontWeight(current ? .semibold : .regular)
+                Text(event.title.isEmpty ? String(localized: "（无标题）") : event.title).lineLimit(1).fontWeight(current ? .semibold : .regular)
                 Text(timeText).font(.caption).foregroundStyle(current ? Color.accentColor : .secondary)
             }
             Spacer()
             if let meeting { NoteLink(meeting: meeting) }
-            Button(meeting == nil ? "录音" : "接着录") { Task { await recorder.start(event: event) } }
+            Button(meeting == nil ? String(localized: "录音") : String(localized: "接着录")) { Task { await recorder.start(event: event) } }
                 .disabled(recorder.busy)
         }
         .font(.callout)
     }
 
     private var timeText: String {
-        let f = DateFormatter()
-        f.dateFormat = Calendar.current.isDateInToday(event.startDate) ? "HH:mm" : "明天 HH:mm"
-        let e = DateFormatter()
-        e.dateFormat = "HH:mm"
-        return (current ? "正在进行 · " : "") + f.string(from: event.startDate) + "–" + e.string(from: event.endDate)
+        let start = event.startDate.formatted(date: .omitted, time: .shortened)
+        let end = event.endDate.formatted(date: .omitted, time: .shortened)
+        let day = Calendar.current.isDateInToday(event.startDate) ? start : String(localized: "明天 \(start)")
+        let range = day + "–" + end
+        return current ? String(localized: "正在进行 · \(range)") : range
     }
 }
 
@@ -164,8 +164,8 @@ private struct RecordingView: View {
                 Spacer()
                 Text(recorder.elapsedText).monospacedDigit().foregroundStyle(.secondary)
             }
-            Meter(label: recorder.withSystem ? "我" : "现场", level: recorder.micLevel)
-            if recorder.withSystem { Meter(label: "对方", level: recorder.systemLevel) }
+            Meter(label: recorder.withSystem ? String(localized: "我") : String(localized: "现场"), level: recorder.micLevel)
+            if recorder.withSystem { Meter(label: String(localized: "对方"), level: recorder.systemLevel) }
             if recorder.systemSilent {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("还没收到电脑播放的声音。会议里已经有人说话的话，请在「系统设置 → 隐私与安全性 → 屏幕与系统录音」的「仅系统录音」里打开 Ardelva 录音助手，然后停止再重新开始录音。")
@@ -192,7 +192,7 @@ private struct Meter: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Text(label).font(.caption).foregroundStyle(.secondary).frame(width: 28, alignment: .leading)
+            Text(label).font(.caption).foregroundStyle(.secondary).frame(width: 44, alignment: .leading)
             GeometryReader { g in
                 ZStack(alignment: .leading) {
                     Capsule().fill(.quaternary)
@@ -221,7 +221,7 @@ private struct FooterView: View {
             if uploader.pending > 0 || uploader.lastError != nil {
                 HStack(spacing: 6) {
                     Image(systemName: "arrow.up.circle")
-                    Text(uploader.pending > 0 ? "还有 \(uploader.pending) 段在上传" : "")
+                    if uploader.pending > 0 { Text("还有 \(uploader.pending) 段在上传") }
                     if let e = uploader.lastError { Text(e).foregroundStyle(.orange).lineLimit(2) }
                 }
                 .font(.caption)
@@ -233,7 +233,7 @@ private struct FooterView: View {
                     do {
                         if launchAtLogin { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
                     } catch {
-                        recorder.error = "设置开机打开失败：\(error.localizedDescription)"
+                        recorder.error = String(localized: "设置开机打开失败：\(error.localizedDescription)")
                     }
                 }
             HStack {

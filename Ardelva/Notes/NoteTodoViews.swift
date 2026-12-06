@@ -59,18 +59,20 @@ struct TodoSections: View {
         Group {
             if shown.isEmpty {
                 Section {
-                    Text(only == nil || rest == 0
-                         ? "没有\(only == nil ? "未完成的" : "近期的")待办。在笔记里写「- [ ] 事项 📅 2026-12-10」，或者在待办后面输入 @明天 选日期，就会出现在这里。"
-                         : "今天和明天没有要办的事。之后还有 \(rest) 条，见「待办」。")
+                    Text(only == nil
+                         ? String(localized: "没有未完成的待办。在笔记里写「- [ ] 事项 📅 2026-12-10」，或者在待办后面输入 @明天 选日期，就会出现在这里。")
+                         : rest == 0
+                         ? String(localized: "没有近期的待办。在笔记里写「- [ ] 事项 📅 2026-12-10」，或者在待办后面输入 @明天 选日期，就会出现在这里。")
+                         : String(localized: "今天和明天没有要办的事。之后还有 \(rest) 条，见「待办」。"))
                         .appFont(.subheadline).foregroundStyle(Theme.secondaryInk)
                 } header: {
                     if only != nil { Text("待办") }
                 }
             }
             ForEach(NoteTodo.Group.allCases, id: \.self) { g in
-                if let list = shown[g] { section(g.rawValue, (only == nil ? "" : "待办 · ") + g.label, list, color: g == .overdue ? .red : g == .today ? .orange : nil) }
+                if let list = shown[g] { section(g.rawValue, only == nil ? g.label : String(localized: "待办 · \(g.label)"), list, color: g == .overdue ? .red : g == .today ? .orange : nil) }
             }
-            if !doneToday.isEmpty { section("done", (only == nil ? "" : "待办 · ") + "今天完成", doneToday, color: nil) }
+            if !doneToday.isEmpty { section("done", only == nil ? String(localized: "今天完成") : String(localized: "待办 · 今天完成"), doneToday, color: nil) }
             if only == nil, hidden > 0 {
                 Text("另有 \(hidden) 条还没到开始日期（🛫）").appFont(.footnote).foregroundStyle(Theme.tertiaryInk)
             }
@@ -78,7 +80,7 @@ struct TodoSections: View {
         .sheet(isPresented: Binding(get: { editing != nil }, set: { if !$0 { editing = nil } })) {
             if let e = editing {
                 let t = e.0, f = e.1
-                TaskDateSheet(title: (NoteTodo.fieldName[f] ?? "到期") + "日期", date: t.date(f), canClear: t.date(f) != nil) { v in
+                TaskDateSheet(title: NoteTodo.dateTitle(f), date: t.date(f), canClear: t.date(f) != nil) { v in
                     act { try notes.setTaskDate(t, f, v) }
                 }
             }
@@ -146,7 +148,7 @@ struct TodoRow: View {
                     .foregroundStyle(t.done ? Color.accentColor : Theme.tertiaryInk)
             }
             .buttonStyle(.borderless)
-            .accessibilityLabel(t.done ? "取消完成" : "完成")
+            .accessibilityLabel(t.done ? String(localized: "取消完成") : String(localized: "完成"))
             VStack(alignment: .leading, spacing: 4) {
                 Text((t.priority.flatMap { NoteTodo.prioritySign[$0] }.map { $0 + " " } ?? "") + TodoRow.plain(t.text))
                     .appFont(.body)
@@ -182,7 +184,7 @@ struct TodoRow: View {
     static func plain(_ text: String) -> String {
         var s = text.replacingOccurrences(of: #"!?\[\[([^\]|]+)\|([^\]]+)\]\]"#, with: "$2", options: .regularExpression)
         s = s.replacingOccurrences(of: #"!?\[\[([^\]]+)\]\]"#, with: "$1", options: .regularExpression)
-        return s.isEmpty ? "（空）" : s
+        return s.isEmpty ? String(localized: "（空）") : s
     }
 }
 
@@ -202,7 +204,7 @@ struct TaskDateSheet: View {
             VStack(spacing: 12) {
                 HStack {
                     ForEach(["今天", "明天", "周五", "下周一"], id: \.self) { w in
-                        Button(w) {
+                        Button(NoteTodo.displayWord(w)) {
                             if let d = NoteTodo.dateFromWord(w, today: NoteTodo.today()) { onPick(d); dismiss() }
                         }
                         .buttonStyle(.bordered)
@@ -210,7 +212,6 @@ struct TaskDateSheet: View {
                 }
                 DatePicker(title, selection: $value, displayedComponents: .date)
                     .datePickerStyle(.graphical)
-                    .environment(\.locale, Locale(identifier: "zh_CN"))
                 Spacer(minLength: 0)
             }
             .padding()
@@ -268,8 +269,8 @@ enum TodoQueryRender {
     }
 
     static func render(_ r: (tasks: [NoteTodo.Task], total: Int, errors: [String]), today: String) -> String {
-        var lines = ["> **待办查询** · \(r.total) 条" + (r.tasks.count < r.total ? "，显示 \(r.tasks.count) 条" : ""), ">"]
-        if r.tasks.isEmpty { lines.append("> 没有符合条件的待办") }
+        var lines = ["> " + (r.tasks.count < r.total ? String(localized: "**待办查询** · \(r.total) 条，显示 \(r.tasks.count) 条") : String(localized: "**待办查询** · \(r.total) 条")), ">"]
+        if r.tasks.isEmpty { lines.append("> " + String(localized: "没有符合条件的待办")) }
         for t in r.tasks {
             var meta: [String] = []
             if let d = t.due {
@@ -285,7 +286,7 @@ enum TodoQueryRender {
             let prio = t.priority.flatMap { NoteTodo.prioritySign[$0] }.map { $0 + " " } ?? ""
             lines.append("> - \(box) \(prio)\(TodoRow.plain(t.text)) · " + meta.joined(separator: " · "))
         }
-        if !r.errors.isEmpty { lines += [">", "> 看不懂的条件（已忽略）：" + r.errors.joined(separator: "；")] }
+        if !r.errors.isEmpty { lines += [">", "> " + String(localized: "看不懂的条件（已忽略）：") + r.errors.joined(separator: String(localized: "；"))] }
         return lines.joined(separator: "\n")
     }
 }
@@ -329,7 +330,7 @@ enum TodoReminders {
                 .prefix(50)
             for (t, at) in upcoming {
                 let c = UNMutableNotificationContent()
-                c.title = "今天到期：" + TodoRow.plain(t.text)
+                c.title = String(localized: "今天到期：\(TodoRow.plain(t.text))")
                 c.body = NotePaths.baseName(t.path) + (t.recurrence.map { " · 🔁 \($0)" } ?? "")
                 c.sound = .default
                 c.userInfo = ["notePath": t.path]

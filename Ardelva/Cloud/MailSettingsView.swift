@@ -58,18 +58,18 @@ struct MailSetup: Codable {
 
 /// 各家邮箱的密码叫法和开启 IMAP 的说明（和网页一致）
 private let mailHints: [String: (pass: String, hint: String)] = [
-    "gmail": ("应用专用密码", "先在 Google 账号里开启两步验证，再到 myaccount.google.com/apppasswords 生成一个 16 位密码填在这里（不是 Google 账号密码）。Gmail 默认开着 IMAP。"),
-    "qq": ("授权码", "QQ 邮箱网页版：设置 → 账户 → 开启「IMAP/SMTP 服务」，按提示生成授权码。"),
-    "163": ("授权码", "163 邮箱网页版：设置 → POP3/SMTP/IMAP → 开启 IMAP，按提示生成授权码。"),
-    "126": ("授权码", "126 邮箱网页版：设置 → POP3/SMTP/IMAP → 开启 IMAP，按提示生成授权码。"),
-    "exmail": ("密码或客户端专用密码", "腾讯企业邮：设置 → 客户端设置 里开启 IMAP；开了微信安全登录的要生成客户端专用密码。"),
-    "aliyun": ("密码或三方客户端安全密码", "阿里企业邮：需要管理员开启 IMAP；开了二次验证的要用「三方客户端安全密码」。"),
-    "feishu": ("IMAP 专用密码", "飞书邮箱：设置 → 第三方客户端 里开启 IMAP 并生成专用密码。"),
-    "other": ("密码", "填邮箱的 IMAP 服务器地址和 SSL 端口（一般是 993）。Outlook / Microsoft 365 已经不支持密码登录 IMAP，暂时连不了。"),
+    "gmail": (String(localized: "应用专用密码"), String(localized: "先在 Google 账号里开启两步验证，再到 myaccount.google.com/apppasswords 生成一个 16 位密码填在这里（不是 Google 账号密码）。Gmail 默认开着 IMAP。")),
+    "qq": (String(localized: "授权码"), String(localized: "QQ 邮箱网页版：设置 → 账户 → 开启「IMAP/SMTP 服务」，按提示生成授权码。")),
+    "163": (String(localized: "授权码"), String(localized: "163 邮箱网页版：设置 → POP3/SMTP/IMAP → 开启 IMAP，按提示生成授权码。")),
+    "126": (String(localized: "授权码"), String(localized: "126 邮箱网页版：设置 → POP3/SMTP/IMAP → 开启 IMAP，按提示生成授权码。")),
+    "exmail": (String(localized: "密码或客户端专用密码"), String(localized: "腾讯企业邮：设置 → 客户端设置 里开启 IMAP；开了微信安全登录的要生成客户端专用密码。")),
+    "aliyun": (String(localized: "密码或三方客户端安全密码"), String(localized: "阿里企业邮：需要管理员开启 IMAP；开了二次验证的要用「三方客户端安全密码」。")),
+    "feishu": (String(localized: "IMAP 专用密码"), String(localized: "飞书邮箱：设置 → 第三方客户端 里开启 IMAP 并生成专用密码。")),
+    "other": (String(localized: "密码"), String(localized: "填邮箱的 IMAP 服务器地址和 SSL 端口（一般是 993）。Outlook / Microsoft 365 已经不支持密码登录 IMAP，暂时连不了。")),
 ]
 
 private let verdictText: [String: String] = [
-    "todo": "建了待办", "followup": "补进原来的待办", "ignored": "不用跟踪", "limit": "超过每天上限，没分析", "failed": "分析失败",
+    "todo": String(localized: "建了待办"), "followup": String(localized: "补进原来的待办"), "ignored": String(localized: "不用跟踪"), "limit": String(localized: "超过每天上限，没分析"), "failed": String(localized: "分析失败"),
 ]
 
 /// 要添加的账户（sheet 用）
@@ -134,7 +134,7 @@ struct MailSettingsView: View {
                     }
                 } else {
                     MailAddAccountView(preset: item.preset, presets: setup?.presets ?? []) { account in
-                        notice = "已连接 \(account.email)，正在检查最近 3 天的邮件…"
+                        notice = String(localized: "已连接 \(account.email)，正在检查最近 3 天的邮件…")
                         Task { await load() }
                     }
                 }
@@ -160,12 +160,12 @@ struct MailSettingsView: View {
                         Spacer()
                         if a.error != nil { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
                     }
-                    Text(a.auth == "google" ? "\(a.email) · Google 账号授权" : a.email)
+                    Text(a.auth == "google" ? String(localized: "\(a.email) · Google 账号授权") : a.email)
                         .appFont(.footnote).foregroundStyle(.secondary)
                     if let e = a.error {
                         Text(e).appFont(.footnote).foregroundStyle(.red)
                     } else if let t = a.checkedAt {
-                        Text("上次检查 " + Date(timeIntervalSince1970: t / 1000).formatted(.relative(presentation: .named)))
+                        Text("上次检查 \(Date(timeIntervalSince1970: t / 1000).formatted(.relative(presentation: .named)))")
                             .appFont(.footnote).foregroundStyle(.secondary)
                     }
                 }
@@ -205,7 +205,7 @@ struct MailSettingsView: View {
                 Task { await check() }
             } label: {
                 HStack {
-                    Text(checking ? "正在检查…" : "立即检查")
+                    Text(checking ? String(localized: "正在检查…") : String(localized: "立即检查"))
                     if checking { Spacer(); ProgressView() }
                 }
             }
@@ -213,7 +213,7 @@ struct MailSettingsView: View {
         } header: {
             Text("检查").appFont(.footnote)
         } footer: {
-            Text(todayText(s.today) + "「每天最多分析」是交给模型的邮件数，群发和通知不算。").appFont(.footnote)
+            Text(todayText(s.today) + String(localized: "「每天最多分析」是交给模型的邮件数，群发和通知不算。")).appFont(.footnote)
         }
     }
 
@@ -249,7 +249,7 @@ struct MailSettingsView: View {
                     if let p = item.notePath { CloudPush.shared.openNote(p) }
                 } label: {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text(item.subject.isEmpty ? "（无主题）" : item.subject).lineLimit(1)
+                        Text(item.subject.isEmpty ? String(localized: "（无主题）") : item.subject).lineLimit(1)
                             .foregroundStyle(.primary)
                         Text(item.from).appFont(.footnote).foregroundStyle(.secondary).lineLimit(1)
                         HStack(spacing: 6) {
@@ -275,16 +275,18 @@ struct MailSettingsView: View {
     }
 
     private func todayText(_ t: [String: Int]) -> String {
-        guard !t.isEmpty else { return "今天还没有新邮件。" }
+        guard !t.isEmpty else { return String(localized: "今天还没有新邮件。") }
         let total = t.values.reduce(0, +)
-        return "今天：\(total) 封新邮件，\((t["todo"] ?? 0) + (t["followup"] ?? 0)) 封变成待办，\(t["skipped"] ?? 0) 封群发 / 通知直接跳过。"
+        let todos = (t["todo"] ?? 0) + (t["followup"] ?? 0)
+        let skipped = t["skipped"] ?? 0
+        return String(localized: "今天：\(total) 封新邮件，\(todos) 封变成待办，\(skipped) 封群发 / 通知直接跳过。")
     }
 
     // MARK: 操作
 
     private func load() async {
         guard cloud.isActive, let api = cloud.api else {
-            errorText = "邮件待办需要开启云端模式（设置 → 云端 Agent）。"
+            errorText = String(localized: "邮件待办需要开启云端模式（设置 → 云端 Agent）。")
             return
         }
         do {
@@ -317,7 +319,13 @@ struct MailSettingsView: View {
         do {
             struct R: Decodable { var todos: Int; var processed: Int }
             let r = try await api.request("POST", "/mail/check", as: R.self, timeout: 300)
-            notice = r.processed > 0 ? "检查了 \(r.processed) 封新邮件，" + (r.todos > 0 ? "新建 \(r.todos) 条待办" : "没有需要跟踪的") : "没有新邮件"
+            if r.processed == 0 {
+                notice = String(localized: "没有新邮件")
+            } else if r.todos > 0 {
+                notice = String(localized: "检查了 \(r.processed) 封新邮件，新建 \(r.todos) 条待办")
+            } else {
+                notice = String(localized: "检查了 \(r.processed) 封新邮件，没有需要跟踪的")
+            }
             errorText = nil
             await load()
         } catch {
@@ -344,7 +352,7 @@ struct MailSettingsView: View {
         guard let u = URL(string: r.url) else { return }
         adding = nil
         awaitingGoogle = true
-        notice = "在浏览器里完成 Google 授权后回到这里，账户会出现在上面（下拉刷新）。"
+        notice = String(localized: "在浏览器里完成 Google 授权后回到这里，账户会出现在上面（下拉刷新）。")
         openURL(u)
     }
 }
@@ -443,14 +451,14 @@ private struct MailAddAccountView: View {
                     .keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
                 SecureField(hint.pass, text: $password)
             } footer: {
-                Text(hint.hint + "\n\n密码加密保存在服务器上，只用来读取收件箱；邮件内容只发给你设置的模型服务商。第一次连接只看最近 3 天的邮件。")
+                Text(hint.hint + "\n\n" + String(localized: "密码加密保存在服务器上，只用来读取收件箱；邮件内容只发给你设置的模型服务商。第一次连接只看最近 3 天的邮件。"))
                     .appFont(.footnote)
             }
             if let errorText {
                 Section { Text(errorText).appFont(.footnote).foregroundStyle(.red).textSelection(.enabled) }
             }
         }
-        .navigationTitle("连接\(p?.name ?? "其他邮箱")")
+        .navigationTitle("连接\(p?.name ?? String(localized: "其他邮箱"))")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(busy) }

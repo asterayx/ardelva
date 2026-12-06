@@ -4,33 +4,33 @@ import Foundation
 enum ToolPresentation {
     static func title(_ name: String) -> String {
         switch name {
-        case "search_web": return "搜索"
-        case "fetch_webpage": return "阅读网页"
-        case "get_current_datetime": return "查看时间"
-        case "get_current_location": return "获取位置"
-        case "calendar_create_event": return "添加日程"
-        case "calendar_list_events": return "查看日程"
-        case "reminders_create": return "添加提醒事项"
-        case "reminders_list": return "查看提醒事项"
-        case "reminders_complete": return "完成提醒事项"
-        case "schedule_notification": return "设置通知"
-        case "clipboard_read": return "读取剪贴板"
-        case "clipboard_write": return "写入剪贴板"
-        case "open_url": return "打开链接"
-        case "create_file": return "生成文件"
-        case "http_request": return "发送请求"
-        case "search_places": return "搜索地点"
-        case "geocode": return "查找地址"
-        case "travel_time": return "估算路程"
-        case "memory_search": return "查找记忆"
-        case "memory_save": return "记住"
-        case "memory_update": return "更新记忆"
-        case "memory_delete": return "删除记忆"
-        case "run_python": return "运行代码"
-        case "schedule_task": return "创建定时任务"
-        case "list_scheduled_tasks": return "查看定时任务"
-        case "update_scheduled_task": return "修改定时任务"
-        case "delete_scheduled_task": return "删除定时任务"
+        case "search_web": return String(localized: "搜索")
+        case "fetch_webpage": return String(localized: "阅读网页")
+        case "get_current_datetime": return String(localized: "查看时间")
+        case "get_current_location": return String(localized: "获取位置")
+        case "calendar_create_event": return String(localized: "添加日程")
+        case "calendar_list_events": return String(localized: "查看日程")
+        case "reminders_create": return String(localized: "添加提醒事项")
+        case "reminders_list": return String(localized: "查看提醒事项")
+        case "reminders_complete": return String(localized: "完成提醒事项")
+        case "schedule_notification": return String(localized: "设置通知")
+        case "clipboard_read": return String(localized: "读取剪贴板")
+        case "clipboard_write": return String(localized: "写入剪贴板")
+        case "open_url": return String(localized: "打开链接")
+        case "create_file": return String(localized: "生成文件")
+        case "http_request": return String(localized: "发送请求")
+        case "search_places": return String(localized: "搜索地点")
+        case "geocode": return String(localized: "查找地址")
+        case "travel_time": return String(localized: "估算路程")
+        case "memory_search": return String(localized: "查找记忆")
+        case "memory_save": return String(localized: "记住")
+        case "memory_update": return String(localized: "更新记忆")
+        case "memory_delete": return String(localized: "删除记忆")
+        case "run_python": return String(localized: "运行代码")
+        case "schedule_task": return String(localized: "创建定时任务")
+        case "list_scheduled_tasks": return String(localized: "查看定时任务")
+        case "update_scheduled_task": return String(localized: "修改定时任务")
+        case "delete_scheduled_task": return String(localized: "删除定时任务")
         default:
             if name.hasPrefix("mcp_") || name.contains("__") { return name.replacingOccurrences(of: "__", with: " · ") }
             return name

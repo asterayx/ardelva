@@ -73,7 +73,7 @@ final class Uploader {
         var tries = 0
         while let item = items().first {
             let (file, m) = item
-            guard let api = Account.shared.api else { lastError = "没有登录，录音先存在这台 Mac 上"; return }
+            guard let api = Account.shared.api else { lastError = String(localized: "没有登录，录音先存在这台 Mac 上"); return }
             guard let data = try? Data(contentsOf: file) else { remove(file); continue }
             var q = URLComponents()
             q.queryItems = [
@@ -93,7 +93,7 @@ final class Uploader {
                     lastError = error.localizedDescription
                 } else {
                     tries += 1
-                    lastError = (error as? API.Failure)?.statusCode == 401 ? "登录已失效，请重新登录（录音先存在这台 Mac 上）" : "上传失败，稍后自动重试"
+                    lastError = (error as? API.Failure)?.statusCode == 401 ? String(localized: "登录已失效，请重新登录（录音先存在这台 Mac 上）") : String(localized: "上传失败，稍后自动重试")
                     if tries >= 6 { pending = items().count; scheduleRetry(); return }
                     try? await Task.sleep(for: .seconds(min(60, 3 * pow(2, Double(tries)))))
                 }

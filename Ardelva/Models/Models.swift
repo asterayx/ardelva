@@ -5,7 +5,7 @@ import Foundation
 enum APIFormat: String, Codable, CaseIterable, Identifiable {
     case openai, anthropic
     var id: String { rawValue }
-    var label: String { self == .openai ? "OpenAI 格式 (Chat Completions)" : "Anthropic 格式 (Messages)" }
+    var label: String { self == .openai ? String(localized: "OpenAI 格式 (Chat Completions)") : String(localized: "Anthropic 格式 (Messages)") }
     var shortLabel: String { self == .openai ? "OpenAI" : "Anthropic" }
 }
 
@@ -67,9 +67,9 @@ struct Provider: Codable, Identifiable, Hashable {
                      baseURL: "https://api.deepseek.com/v1", model: "deepseek-chat", maxTokens: 8000),
             Provider(name: "OpenRouter", format: .openai,
                      baseURL: "https://openrouter.ai/api/v1", model: ""),
-            Provider(name: "自定义 OpenAI 兼容", format: .openai,
+            Provider(name: String(localized: "自定义 OpenAI 兼容"), format: .openai,
                      baseURL: "https://", model: ""),
-            Provider(name: "自定义 Anthropic 兼容", format: .anthropic,
+            Provider(name: String(localized: "自定义 Anthropic 兼容"), format: .anthropic,
                      baseURL: "https://", model: "", anthropicVersion: "2023-06-01"),
         ]
     }
@@ -173,18 +173,18 @@ enum EffortChoice: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .auto: "自动"
-        case .low: "快速"
-        case .medium: "均衡"
-        case .high: "深度思考"
+        case .auto: String(localized: "自动")
+        case .low: String(localized: "快速")
+        case .medium: String(localized: "均衡")
+        case .high: String(localized: "深度思考")
         }
     }
     var hint: String {
         switch self {
-        case .auto: "按问题自动选择，简单的少想、复杂的多想"
-        case .low: "少思考，回答最快"
-        case .medium: "适度思考"
-        case .high: "复杂任务，想得更久更周全"
+        case .auto: String(localized: "按问题自动选择，简单的少想、复杂的多想")
+        case .low: String(localized: "少思考，回答最快")
+        case .medium: String(localized: "适度思考")
+        case .high: String(localized: "复杂任务，想得更久更周全")
         }
     }
     var symbol: String {
@@ -260,7 +260,7 @@ struct MCPServer: Codable, Identifiable, Hashable {
 
 struct Conversation: Codable, Identifiable, Hashable {
     var id = UUID()
-    var title: String = "新对话"
+    var title: String = String(localized: "新对话")
     var messages: [ChatMessage] = []
     var createdAt = Date()
     var updatedAt = Date()
@@ -355,6 +355,8 @@ struct AppSettings: Codable, Hashable {
     var meetingAudioRetention: Int?
     /// 删除的笔记在服务器回收站里保留几天：7、30（默认）、90，-1 = 一直保留
     var notesTrashDays: Int?
+    /// 界面和助理的语言：zh / en（各设备同步，见 AppLanguage）
+    var language: String?
 
     var autoMemory: Bool { memoryAuto ?? true }
     var confirmMemory: Bool { memoryConfirm ?? false }

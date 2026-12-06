@@ -1,6 +1,8 @@
 name: Ardelva
 options:
   bundleIdPrefix: com.ardelva
+  # 界面文字用中文写，英文在各 target 的 en.lproj/Localizable.strings（由 i18n/ios/build.py 生成）
+  developmentLanguage: zh-Hans
   deploymentTarget:
     iOS: "17.0"
     macOS: "14.4"

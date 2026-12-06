@@ -72,7 +72,7 @@ struct ScheduledTasksView: View {
 
     private func load() async {
         guard cloud.isActive else {
-            errorText = "定时任务需要开启云端模式。"
+            errorText = String(localized: "定时任务需要开启云端模式。")
             return
         }
         loading = true
@@ -84,7 +84,7 @@ struct ScheduledTasksView: View {
             }
             errorText = nil
         } catch {
-            errorText = "加载失败：\(error.localizedDescription)"
+            errorText = String(localized: "加载失败：\(error.localizedDescription)")
         }
         loaded = true
     }
@@ -94,7 +94,7 @@ struct ScheduledTasksView: View {
             let saved = try await cloud.updateTask(t.id, ScheduledTaskBody(enabled: on))
             if let i = tasks.firstIndex(where: { $0.id == t.id }) { tasks[i] = saved }
         } catch {
-            errorText = "修改失败：\(error.localizedDescription)"
+            errorText = String(localized: "修改失败：\(error.localizedDescription)")
         }
     }
 
@@ -102,18 +102,18 @@ struct ScheduledTasksView: View {
         do {
             try await cloud.deleteTask(t.id)
             tasks.removeAll { $0.id == t.id }
-            info = "已删除「\(t.title)」，它的对话仍然保留。"
+            info = String(localized: "已删除「\(t.title)」，它的对话仍然保留。")
         } catch {
-            errorText = "删除失败：\(error.localizedDescription)"
+            errorText = String(localized: "删除失败：\(error.localizedDescription)")
         }
     }
 
     private func runNow(_ t: ScheduledTask) async {
         do {
             try await cloud.runTaskNow(t.id)
-            info = "「\(t.title)」已开始运行，结果会出现在它的对话里。"
+            info = String(localized: "「\(t.title)」已开始运行，结果会出现在它的对话里。")
         } catch {
-            errorText = "运行失败：\(error.localizedDescription)"
+            errorText = String(localized: "运行失败：\(error.localizedDescription)")
         }
     }
 }
@@ -131,11 +131,11 @@ private struct TaskRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(task.title.isEmpty ? "未命名任务" : task.title)
+                Text(task.title.isEmpty ? String(localized: "未命名任务") : task.title)
                     .foregroundStyle(task.isEnabled ? Color.primary : Color.secondary)
                 Text(task.schedule.description).appFont(.subheadline).foregroundStyle(.secondary)
                 if task.isEnabled, let next = task.nextRunAt {
-                    Text("下次：" + next.formatted(date: .abbreviated, time: .shortened))
+                    Text("下次：\(next.formatted(date: .abbreviated, time: .shortened))")
                         .appFont(.caption).foregroundStyle(.secondary)
                 } else if !task.isEnabled {
                     Text("已暂停").appFont(.caption).foregroundStyle(.secondary)
@@ -180,10 +180,10 @@ private enum ScheduleKind: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .daily: return "每天 / 每周"
-        case .monthly: return "每月"
-        case .interval: return "间隔"
-        case .once: return "一次"
+        case .daily: return String(localized: "每天 / 每周")
+        case .monthly: return String(localized: "每月")
+        case .interval: return String(localized: "间隔")
+        case .once: return String(localized: "一次")
         }
     }
 }
@@ -270,7 +270,7 @@ struct TaskEditView: View {
                     Stepper("每月 \(day) 日", value: $day, in: 1...31)
                     DatePicker("时间", selection: $time, displayedComponents: .hourAndMinute)
                 case .interval:
-                    Stepper("每 \(TaskSchedule.durationText(minutes: minutes))", value: $minutes, in: 30...(7 * 1440), step: 30)
+                    Stepper(TaskSchedule.everyText(minutes: minutes), value: $minutes, in: 30...(7 * 1440), step: 30)
                 case .once:
                     DatePicker("时间", selection: $onceAt, in: Date()..., displayedComponents: [.date, .hourAndMinute])
                 }
@@ -288,7 +288,7 @@ struct TaskEditView: View {
                 Section { Text(errorText).appFont(.footnote).foregroundStyle(.red) }
             }
         }
-        .navigationTitle(original == nil ? "新建定时任务" : "编辑定时任务")
+        .navigationTitle(original == nil ? String(localized: "新建定时任务") : String(localized: "编辑定时任务"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
@@ -312,7 +312,7 @@ struct TaskEditView: View {
                     Button {
                         if on { weekdays.remove(d) } else { weekdays.insert(d) }
                     } label: {
-                        Text(TaskSchedule.weekdayName(d) ?? "")
+                        Text(TaskSchedule.weekdayInitial(d) ?? "")
                             .appFont(.subheadline)
                             .frame(maxWidth: .infinity, minHeight: 32)
                             .background(on ? Color.accentColor : Color(.secondarySystemBackground),
@@ -320,7 +320,7 @@ struct TaskEditView: View {
                             .foregroundStyle(on ? Color.white : Color.primary)
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("周" + (TaskSchedule.weekdayName(d) ?? ""))
+                    .accessibilityLabel(TaskSchedule.weekdayName(d) ?? "")
                     .accessibilityAddTraits(on ? .isSelected : [])
                 }
             }
@@ -367,7 +367,7 @@ struct TaskEditView: View {
             onSaved(saved)
             dismiss()
         } catch {
-            errorText = "保存失败：\(error.localizedDescription)"
+            errorText = String(localized: "保存失败：\(error.localizedDescription)")
         }
     }
 

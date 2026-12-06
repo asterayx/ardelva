@@ -9,9 +9,9 @@ enum PlanTab: String, CaseIterable {
     case today, calendar, todo
     var label: String {
         switch self {
-        case .today: return "今天"
-        case .calendar: return "日历"
-        case .todo: return "待办"
+        case .today: return String(localized: "今天")
+        case .calendar: return String(localized: "日历")
+        case .todo: return String(localized: "待办")
         }
     }
 }

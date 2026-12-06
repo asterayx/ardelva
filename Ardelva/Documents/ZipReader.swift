@@ -19,7 +19,7 @@ struct ZipReader {
     init(data: Data) throws {
         bytes = [UInt8](data)
         let b = bytes
-        guard b.count >= 22 else { throw ToolError.message("文件太小，不是有效的 Office 文档") }
+        guard b.count >= 22 else { throw ToolError.message(String(localized: "文件太小，不是有效的 Office 文档")) }
 
         // 从末尾找 End of Central Directory 记录
         var eocd = -1
@@ -29,7 +29,7 @@ struct ZipReader {
             if b[i] == 0x50 && b[i + 1] == 0x4B && b[i + 2] == 0x05 && b[i + 3] == 0x06 { eocd = i; break }
             i -= 1
         }
-        guard eocd >= 0 else { throw ToolError.message("文件已损坏或不是 Office 文档（找不到 ZIP 目录）") }
+        guard eocd >= 0 else { throw ToolError.message(String(localized: "文件已损坏或不是 Office 文档（找不到 ZIP 目录）")) }
 
         let count = Int(Self.u16(b, eocd + 10))
         var p = Int(Self.u32(b, eocd + 16))
@@ -50,7 +50,7 @@ struct ZipReader {
             }
             p += 46 + nameLen + extraLen + commentLen
         }
-        guard !entries.isEmpty else { throw ToolError.message("ZIP 包为空或格式不受支持") }
+        guard !entries.isEmpty else { throw ToolError.message(String(localized: "ZIP 包为空或格式不受支持")) }
     }
 
     func read(_ name: String) -> Data? {

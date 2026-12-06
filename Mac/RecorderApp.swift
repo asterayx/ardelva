@@ -41,7 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         c.delegate = self
         c.setNotificationCategories([
             UNNotificationCategory(identifier: MeetingWatcher.category, actions: [
-                UNNotificationAction(identifier: MeetingWatcher.startAction, title: "开始录音", options: []),
+                UNNotificationAction(identifier: MeetingWatcher.startAction, title: String(localized: "开始录音"), options: []),
             ], intentIdentifiers: []),
         ])
         c.requestAuthorization(options: [.alert, .sound]) { _, _ in }

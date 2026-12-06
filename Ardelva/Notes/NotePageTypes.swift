@@ -90,16 +90,16 @@ enum JotAction: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var label: String {
         switch self {
-        case .page: return "转成页面"
-        case .merge: return "并入…"
-        case .blog: return "写成博客"
+        case .page: return String(localized: "转成页面")
+        case .merge: return String(localized: "并入…")
+        case .blog: return String(localized: "写成博客")
         }
     }
     var hint: String {
         switch self {
-        case .page: return "整理成一篇独立页面（会议、人、项目、文档……），这里留下链接"
-        case .merge: return "并入一篇已有页面（助理先找到那篇，请你确认）"
-        case .blog: return "保留你的口吻扩写成一篇博客"
+        case .page: return String(localized: "整理成一篇独立页面（会议、人、项目、文档……），这里留下链接")
+        case .merge: return String(localized: "并入一篇已有页面（助理先找到那篇，请你确认）")
+        case .blog: return String(localized: "保留你的口吻扩写成一篇博客")
         }
     }
     var icon: String {

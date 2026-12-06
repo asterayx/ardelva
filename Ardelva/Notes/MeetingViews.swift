@@ -9,14 +9,14 @@ import UniformTypeIdentifiers
 @MainActor
 func openMeetingNote(_ r: MeetingAPI.Opened, notes: NotesStore, open: (String) -> Void) async throws {
     MeetingStore.shared.upsert(r.meeting)
-    guard let p = r.meeting.notePath else { throw MeetingRecorder.Failure(message: "会议笔记不见了") }
+    guard let p = r.meeting.notePath else { throw MeetingRecorder.Failure(message: String(localized: "会议笔记不见了")) }
     for _ in 0..<20 {
         if notes.markdownPaths.contains(p) { break }
         await notes.sync()
         if notes.markdownPaths.contains(p) { break }
         try? await Task.sleep(for: .milliseconds(300))
     }
-    guard notes.markdownPaths.contains(p) else { throw MeetingRecorder.Failure(message: "会议笔记还没同步下来，下拉刷新后再试") }
+    guard notes.markdownPaths.contains(p) else { throw MeetingRecorder.Failure(message: String(localized: "会议笔记还没同步下来，下拉刷新后再试")) }
     if r.created { notes.pendingCursor[p] = (notes.read(p) as NSString).length }
     open(p)
 }
@@ -85,7 +85,7 @@ struct MeetingAgendaView: View {
                     .appFont(.footnote).foregroundStyle(Theme.secondaryInk)
             }
             ForEach(days) { d in
-                Section((showTodos ? "日程 · " : "") + dayName(d.day)) {
+                Section(showTodos ? String(localized: "日程 · \(dayName(d.day))") : dayName(d.day)) {
                     if d.events.isEmpty { Text("没有日程").appFont(.footnote).foregroundStyle(Theme.tertiaryInk) }
                     ForEach(d.events, id: \.self) { e in row(e) }
                 }
@@ -106,8 +106,8 @@ struct MeetingAgendaView: View {
         return HStack(spacing: 10) {
             RoundedRectangle(cornerRadius: 2).fill(Color(cgColor: e.calendar?.cgColor ?? UIColor.systemBlue.cgColor)).frame(width: 3)
             VStack(alignment: .leading, spacing: 2) {
-                Text(e.title ?? "（无标题）").appFont(.body).foregroundStyle(e.isDeclined ? Theme.tertiaryInk : Theme.ink).lineLimit(1)
-                Text(timeText(e) + (e.location.map { $0.isEmpty ? "" : " · \($0)" } ?? "") + (live ? " · 进行中" : ""))
+                Text(e.title ?? String(localized: "（无标题）")).appFont(.body).foregroundStyle(e.isDeclined ? Theme.tertiaryInk : Theme.ink).lineLimit(1)
+                Text(timeText(e) + (e.location.map { $0.isEmpty ? "" : " · \($0)" } ?? "") + (live ? " · " + String(localized: "正在进行") : ""))
                     .appFont(.caption).foregroundStyle(Theme.secondaryInk).lineLimit(1)
             }
             Spacer()
@@ -128,7 +128,7 @@ struct MeetingAgendaView: View {
     }
 
     private func go(_ key: String, _ f: @escaping (CloudAPI) async throws -> MeetingAPI.Opened) {
-        guard let api = cloud.api else { errorText = "没有登录云端"; return }
+        guard let api = cloud.api else { errorText = String(localized: "没有登录云端"); return }
         busy = key
         Task {
             defer { busy = nil }
@@ -158,19 +158,16 @@ struct MeetingAgendaView: View {
 
     private func dayName(_ d: Date) -> String {
         let cal = Calendar.current
-        if cal.isDateInToday(d) { return "今天" }
-        if cal.isDateInTomorrow(d) { return "明天" }
+        if cal.isDateInToday(d) { return String(localized: "今天") }
+        if cal.isDateInTomorrow(d) { return String(localized: "明天") }
         let f = DateFormatter()
-        f.locale = Locale(identifier: "zh_CN")
-        f.dateFormat = "M月d日 EEE"
+        f.setLocalizedDateFormatFromTemplate("MMMdEEE")
         return f.string(from: d)
     }
 
     private func timeText(_ e: EKEvent) -> String {
-        if e.isAllDay { return "全天" }
-        let f = DateFormatter()
-        f.dateFormat = "HH:mm"
-        return "\(f.string(from: e.startDate))–\(f.string(from: e.endDate))"
+        if e.isAllDay { return String(localized: "全天") }
+        return "\(e.startDate.formatted(date: .omitted, time: .shortened))–\(e.endDate.formatted(date: .omitted, time: .shortened))"
     }
 }
 
@@ -217,7 +214,7 @@ struct MeetingBar: View {
                     .buttonStyle(.borderedProminent).controlSize(.small)
                 Text("录音被打断了").appFont(.caption).foregroundStyle(.orange)
             } else {
-                Button { start() } label: { Label((stats?.done ?? 0) + (stats?.pending ?? 0) > 0 ? "继续录音" : "录音", systemImage: "mic.fill") }
+                Button { start() } label: { Label((stats?.done ?? 0) + (stats?.pending ?? 0) > 0 ? String(localized: "继续录音") : String(localized: "录音"), systemImage: "mic.fill") }
                     .buttonStyle(.borderedProminent).controlSize(.small)
                     .disabled(rec.state != .idle)
             }
@@ -273,10 +270,10 @@ struct MeetingBar: View {
     @ViewBuilder private var statusText: some View {
         let c = stats ?? meeting.chunks
         let parts: [String] = [
-            c.pending > 0 ? "转写中 \(c.pending) 段" : nil,
-            mine && uploader.pending > 0 ? "待上传 \(uploader.pending) 段" : nil,
-            c.done > 0 ? "已转写 \(meetingElapsed(Double(c.recordedMs) / 1000))" : nil,
-            c.failed > 0 ? "\(c.failed) 段失败" : nil,
+            c.pending > 0 ? String(localized: "转写中 \(c.pending) 段") : nil,
+            mine && uploader.pending > 0 ? String(localized: "待上传 \(uploader.pending) 段") : nil,
+            c.done > 0 ? String(localized: "已转写 \(meetingElapsed(Double(c.recordedMs) / 1000))") : nil,
+            c.failed > 0 ? String(localized: "\(c.failed) 段失败") : nil,
         ].compactMap { $0 }
         if !parts.isEmpty {
             Text(parts.joined(separator: " · ")).appFont(.caption).foregroundStyle(c.failed > 0 ? .orange : Theme.secondaryInk).lineLimit(1)
@@ -299,11 +296,11 @@ struct MeetingBar: View {
     private func importFile(_ url: URL) {
         let ok = url.startAccessingSecurityScopedResource()
         defer { if ok { url.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: url) else { errorText = "读不了这个文件"; return }
+        guard let data = try? Data(contentsOf: url) else { errorText = String(localized: "读不了这个文件"); return }
         let name = url.lastPathComponent
         Task {
             do {
-                guard let api = MeetingStore.shared.api else { throw MeetingRecorder.Failure(message: "没有登录云端") }
+                guard let api = MeetingStore.shared.api else { throw MeetingRecorder.Failure(message: String(localized: "没有登录云端")) }
                 _ = try await MeetingAPI.importFile(api, meeting.id, data: data, name: name)
                 await afterImport()
             } catch { errorText = error.localizedDescription }
@@ -311,7 +308,7 @@ struct MeetingBar: View {
     }
 
     private func importText(_ text: String) async throws {
-        guard let api = MeetingStore.shared.api else { throw MeetingRecorder.Failure(message: "没有登录云端") }
+        guard let api = MeetingStore.shared.api else { throw MeetingRecorder.Failure(message: String(localized: "没有登录云端")) }
         _ = try await MeetingAPI.importText(api, meeting.id, text: text)
         await afterImport()
     }
@@ -387,7 +384,7 @@ struct MeetingEnhanceSheet: View {
                 case .running:
                     HStack(spacing: 10) {
                         ProgressView()
-                        Text("正在结合转写稿整理你的笔记" + (chars > 0 ? "（\(chars) 字）" : "…")).appFont(.subheadline).foregroundStyle(Theme.secondaryInk)
+                        Text(chars > 0 ? String(localized: "正在结合转写稿整理你的笔记（\(chars) 字）") : String(localized: "正在结合转写稿整理你的笔记…")).appFont(.subheadline).foregroundStyle(Theme.secondaryInk)
                     }
                     Spacer()
                 case .error(let e):
@@ -426,14 +423,14 @@ struct MeetingEnhanceSheet: View {
         chars = 0
         let id = meeting.id, content = self.content
         task = Task {
-            guard let server = ServerAssist.current() else { phase = .error("没有登录云端"); return }
+            guard let server = ServerAssist.current() else { phase = .error(String(localized: "没有登录云端")); return }
             do {
                 let raw = try await server.meetingEnhance(id: id, content: content) { d in
                     await MainActor.run { chars += d.count }
                 }
                 guard !Task.isCancelled else { return }
                 guard let obj = (try? JSONSerialization.jsonObject(with: Data(raw.utf8))) as? [String: Any],
-                      let c = obj["content"] as? String else { phase = .error("服务器返回的内容无法识别"); return }
+                      let c = obj["content"] as? String else { phase = .error(String(localized: "服务器返回的内容无法识别")); return }
                 phase = .result(c)
             } catch {
                 guard !Task.isCancelled else { return }

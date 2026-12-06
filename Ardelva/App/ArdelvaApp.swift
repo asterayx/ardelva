@@ -95,6 +95,8 @@ struct ContentView: View {
         // 多个对话同时运行：别的对话跑完时提示（未读点、顶部横幅）
         .onChange(of: runner.busyConversationIDs, initial: true) { watch.update(runner.busyConversationIDs, store: store) }
         .environment(watch)
+        // 界面语言属于账号：别的设备改了时，下次打开 App 用新的语言
+        .onChange(of: store.settings.language, initial: true) { AppLanguage.apply(store.settings.language) }
         // 全局默认字体：Noto Sans（中文 Noto Sans SC），跟随动态字体
         .appFont(.body)
         .onChange(of: scenePhase, initial: true) {
@@ -145,6 +147,6 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
         let message = error.localizedDescription
-        Task { @MainActor in CloudPush.shared.cloud?.lastError = "无法注册推送通知：\(message)" }
+        Task { @MainActor in CloudPush.shared.cloud?.lastError = String(localized: "无法注册推送通知：\(message)") }
     }
 }

@@ -17,10 +17,10 @@ final class CloudSession {
 
         var label: String {
             switch self {
-            case .off: return "未连接"
-            case .connecting: return "连接中…"
-            case .connected: return "已连接"
-            case .failed(let e): return "连接失败：\(e)"
+            case .off: return String(localized: "未连接")
+            case .connecting: return String(localized: "连接中…")
+            case .connected: return String(localized: "已连接")
+            case .failed(let e): return String(localized: "连接失败：\(e)")
             }
         }
     }
@@ -215,9 +215,9 @@ final class CloudSession {
         closeSocket()
         guard isActive else { connection = .off; return }
         guard isForeground else { return }
-        guard !signedOut else { connection = .failed("登录已失效，请重新登录"); return }
+        guard !signedOut else { connection = .failed(String(localized: "登录已失效，请重新登录")); return }
         guard let api = self.api else {
-            connection = .failed("请先登录")
+            connection = .failed(String(localized: "请先登录"))
             return
         }
         let req: URLRequest
@@ -387,12 +387,12 @@ final class CloudSession {
                 Task { await self.refreshSpeechHints() }
             case "error":
                 let e = try? dec.decode(CloudErrorEvent.self, from: data)
-                lastError = e?.message ?? "服务端错误"
+                lastError = e?.message ?? String(localized: "服务端错误")
             default:
                 break   // pong 等
             }
         } catch {
-            lastError = "无法解析服务端事件（\(header.type)）：\(error.localizedDescription)"
+            lastError = String(localized: "无法解析服务端事件（\(header.type)）：\(error.localizedDescription)")
         }
         if let seq = header.seq, seq > lastSeq { lastSeq = seq }
     }
@@ -446,7 +446,7 @@ final class CloudSession {
         }
     }
 
-    static let queuedText = "已排队，下一步会看到"
+    static let queuedText = String(localized: "已排队，下一步会看到")
 
 
     /// 任务结束或取消时，关掉这个对话还在等待的确认框
@@ -514,7 +514,7 @@ final class CloudSession {
             }
             if let open = store.visibleConversationID { await loadConversation(open) }
         } catch {
-            lastError = "同步对话失败：\(error.localizedDescription)"
+            lastError = String(localized: "同步对话失败：\(error.localizedDescription)")
         }
     }
 
@@ -559,7 +559,7 @@ final class CloudSession {
         } catch CloudError.http(404, _) {
             // 刚新建、还没发过消息的对话服务端还没有
         } catch {
-            lastError = "加载对话失败：\(error.localizedDescription)"
+            lastError = String(localized: "加载对话失败：\(error.localizedDescription)")
         }
     }
 
@@ -569,7 +569,7 @@ final class CloudSession {
         Task {
             do { try await api.perform("DELETE", "/conversations/" + id.uuidString) }
             catch CloudError.http(404, _) {}
-            catch { self.lastError = "删除云端对话失败：\(error.localizedDescription)" }
+            catch { self.lastError = String(localized: "删除云端对话失败：\(error.localizedDescription)") }
         }
     }
 
@@ -592,9 +592,9 @@ final class CloudSession {
         let msgID = message.id
         inflightSends.insert(msgID)
         if steering {
-            queuedHints[msgID] = QueuedHint(convID: convID, text: hasAttachments ? "上传附件…" : "发送中…")
+            queuedHints[msgID] = QueuedHint(convID: convID, text: hasAttachments ? String(localized: "上传附件…") : String(localized: "发送中…"))
         } else {
-            sending[convID] = hasAttachments ? "上传附件…" : "发送中…"
+            sending[convID] = hasAttachments ? String(localized: "上传附件…") : String(localized: "发送中…")
         }
         Task {
             do {
@@ -609,9 +609,9 @@ final class CloudSession {
                     self.store.update(msgID, in: convID) { $0.attachments = atts }
                     self.store.save()
                     if steering {
-                        if self.queuedHints[msgID] != nil { self.queuedHints[msgID]?.text = "发送中…" }
+                        if self.queuedHints[msgID] != nil { self.queuedHints[msgID]?.text = String(localized: "发送中…") }
                     } else {
-                        self.sending[convID] = "发送中…"
+                        self.sending[convID] = String(localized: "发送中…")
                     }
                 }
                 let body = try CloudAPI.encoder().encode(CloudSendBody(message: CloudMessage(m)))
@@ -626,16 +626,16 @@ final class CloudSession {
                     self.queuedHints[msgID] = nil
                     // WebSocket 没连上、收不到 run 事件时先显示「思考中」，重连后以服务端为准
                     if self.connection != .connected && self.runs[convID] == nil {
-                        self.runs[convID] = CloudRunRecord(convId: convID.uuidString, state: "running", status: "思考中…")
+                        self.runs[convID] = CloudRunRecord(convId: convID.uuidString, state: "running", status: String(localized: "思考中…"))
                     }
                 }
             } catch {
                 self.queuedHints[msgID] = nil
                 let text: String
                 if (error as? CloudError)?.statusCode == 409 {
-                    text = "这个对话已有任务在云端进行，请等它完成或先停止。"
+                    text = String(localized: "这个对话已有任务在云端进行，请等它完成或先停止。")
                 } else {
-                    text = "发送到云端失败：\(error.localizedDescription)"
+                    text = String(localized: "发送到云端失败：\(error.localizedDescription)")
                 }
                 self.store.append(ChatMessage(role: .assistant, text: text, isNote: true), to: convID)
                 self.store.save()
@@ -654,7 +654,7 @@ final class CloudSession {
             do {
                 try await api.perform("POST", "/conversations/\(convID.uuidString)/cancel")
             } catch {
-                self.lastError = "停止失败：\(error.localizedDescription)"
+                self.lastError = String(localized: "停止失败：\(error.localizedDescription)")
             }
             // 服务端会推送 run: null；没连上时直接清掉
             if self.connection != .connected { self.runs[convID] = nil }
@@ -722,9 +722,9 @@ final class CloudSession {
         } catch let CloudError.http(code, msg) where (400..<500).contains(code) {
             // 调用已经不在等待（任务取消、超时等），不再重发
             unsent[callID] = nil
-            if code != 404 && code != 409 { lastError = "回传工具结果失败：\(msg)" }
+            if code != 404 && code != 409 { lastError = String(localized: "回传工具结果失败：\(msg)") }
         } catch {
-            lastError = "回传工具结果失败，重连后重试：\(error.localizedDescription)"
+            lastError = String(localized: "回传工具结果失败，重连后重试：\(error.localizedDescription)")
         }
     }
 
@@ -865,7 +865,7 @@ final class CloudSession {
             if code == 401 { sessionExpired(); return }
             // 改动被服务端拒绝（比如条目格式不对）：下次重新和服务端对齐，不再反复提交同一批
             if code == 400 { configBase = nil }
-            lastError = "同步配置失败：\(error.localizedDescription)"
+            lastError = String(localized: "同步配置失败：\(error.localizedDescription)")
         }
         sendDeviceIfChanged()
     }
@@ -925,7 +925,7 @@ final class CloudSession {
     func sessionExpired() {
         signedOut = true
         disconnect()
-        connection = .failed("登录已失效，请重新登录")
+        connection = .failed(String(localized: "登录已失效，请重新登录"))
     }
 
     /// 退出登录：服务端作废这台设备的令牌；本机删除令牌、云端对话缓存和下载的云端文件。
@@ -946,7 +946,7 @@ final class CloudSession {
         Self.setExplicitlySignedOut(true, from: syncKey)
         store.clearCloudConversations()
         try? FileManager.default.removeItem(at: ExportStore.dir.appendingPathComponent("云端", isDirectory: true))
-        if isActive { connection = .failed("请先登录") }
+        if isActive { connection = .failed(String(localized: "请先登录")) }
     }
 
     /// 用户在这台服务器上主动退出过：再登录这台服务器时要求重新输入账号，第一次同步配置时以服务端为准。
@@ -978,7 +978,7 @@ final class CloudSession {
             let body: [String: String] = ["token": token, "environment": env]
             try await api.perform("POST", "/devices", body: body)
         } catch {
-            lastError = "注册推送失败：\(error.localizedDescription)"
+            lastError = String(localized: "注册推送失败：\(error.localizedDescription)")
         }
     }
 

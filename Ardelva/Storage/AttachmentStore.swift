@@ -73,14 +73,14 @@ enum AttachmentStore {
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         let data = try Data(contentsOf: url)
         let name = url.lastPathComponent
-        guard data.count <= maxFileBytes else { throw ToolError.message("文件超过 30MB：\(name)") }
+        guard data.count <= maxFileBytes else { throw ToolError.message(String(localized: "文件超过 30MB：\(name)")) }
         let ext = url.pathExtension.lowercased()
 
         switch ext {
         case "doc", "xls", "ppt":
-            throw ToolError.message("「\(name)」是旧版 Office 格式，请在 Office 或 WPS 中另存为 .\(ext)x 后再试。")
+            throw ToolError.message(String(localized: "「\(name)」是旧版 Office 格式，请在 Office 或 WPS 中另存为 .\(ext)x 后再试。"))
         case "pages", "numbers", "key":
-            throw ToolError.message("「\(name)」请先在对应的 Apple App 中导出为 Word / Excel / PowerPoint 或 PDF。")
+            throw ToolError.message(String(localized: "「\(name)」请先在对应的 Apple App 中导出为 Word / Excel / PowerPoint 或 PDF。"))
         case "docx", "xlsx", "pptx":
             if !parse { return try importRaw(data, filename: name, kind: .office, mimeType: UTType(filenameExtension: ext)?.preferredMIMEType) }
             return try importOffice(data, filename: name, ext: ext)
@@ -97,17 +97,17 @@ enum AttachmentStore {
         }
         if !parse { return try importRaw(data, filename: name, kind: .text, mimeType: UTType(filenameExtension: ext)?.preferredMIMEType) }
         guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) else {
-            throw ToolError.message("不支持的文件类型：\(name)")
+            throw ToolError.message(String(localized: "不支持的文件类型：\(name)"))
         }
         let stored = try write(Data(clip(text).utf8), ext: "txt")
         return Attachment(kind: .text, filename: name, mimeType: "text/plain", storedName: stored,
-                          summary: "文本 · \(text.count) 字")
+                          summary: String(localized: "文本 · \(text.count) 字"))
     }
 
     // MARK: 图片
 
     private static func resizedJPEG(_ data: Data) throws -> (jpeg: Data, image: UIImage) {
-        guard let img = UIImage(data: data) else { throw ToolError.message("无法读取图片") }
+        guard let img = UIImage(data: data) else { throw ToolError.message(String(localized: "无法读取图片")) }
         let scale = min(1, maxImageSide / max(img.size.width, img.size.height))
         let size = CGSize(width: max(1, floor(img.size.width * scale)), height: max(1, floor(img.size.height * scale)))
         let format = UIGraphicsImageRendererFormat()
@@ -118,7 +118,7 @@ enum AttachmentStore {
             ctx.fill(CGRect(origin: .zero, size: size))
             img.draw(in: CGRect(origin: .zero, size: size))
         }
-        guard let jpeg = resized.jpegData(compressionQuality: 0.85) else { throw ToolError.message("图片编码失败") }
+        guard let jpeg = resized.jpegData(compressionQuality: 0.85) else { throw ToolError.message(String(localized: "图片编码失败")) }
         return (jpeg, resized)
     }
 
@@ -139,7 +139,7 @@ enum AttachmentStore {
         let text = image.cgImage.map(ocr) ?? ""
         if text.count >= 10 {
             a.textStoredName = try write(Data(text.utf8), ext: "txt")
-            a.summary = "图片 · 含文字"
+            a.summary = String(localized: "图片 · 含文字")
         }
         return a
     }
@@ -147,8 +147,8 @@ enum AttachmentStore {
     // MARK: PDF
 
     private static func importPDF(_ data: Data, filename: String) throws -> Attachment {
-        guard let doc = PDFDocument(data: data) else { throw ToolError.message("无法打开 PDF：\(filename)") }
-        if doc.isLocked { throw ToolError.message("「\(filename)」有密码保护，请先解除密码。") }
+        guard let doc = PDFDocument(data: data) else { throw ToolError.message(String(localized: "无法打开 PDF：\(filename)")) }
+        if doc.isLocked { throw ToolError.message(String(localized: "「\(filename)」有密码保护，请先解除密码。")) }
 
         var text = ""
         var images: [String] = []
@@ -176,8 +176,8 @@ enum AttachmentStore {
         }
 
         let stored = try write(data, ext: "pdf")
-        var summary = "PDF · \(doc.pageCount) 页"
-        if ocrPages > 0 { summary += " · \(ocrPages) 页扫描件已 OCR" }
+        var summary = String(localized: "PDF · \(doc.pageCount) 页")
+        if ocrPages > 0 { summary += String(localized: " · \(ocrPages) 页扫描件已 OCR") }
         return Attachment(kind: .pdf, filename: filename, mimeType: "application/pdf", storedName: stored,
                           textStoredName: try write(Data(clip(text).utf8), ext: "txt"),
                           imageStoredNames: images, summary: summary)
@@ -212,7 +212,7 @@ enum AttachmentStore {
             if let r = try? resizedJPEG(img.data) { images.append(try write(r.jpeg, ext: "jpg")) }
         }
         var summary = out.summary
-        if out.images.count > images.count && !images.isEmpty { summary += "（发送前 \(images.count) 张）" }
+        if out.images.count > images.count && !images.isEmpty { summary += String(localized: "（发送前 \(images.count) 张）") }
         let mime: String
         switch ext {
         case "docx": mime = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"

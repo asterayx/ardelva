@@ -9,7 +9,7 @@ import QuickLook
 /// 别的页面借用聊天页时的设置（随心聊记进今日手帐、笔记的助理）：标题、空白时的欢迎语、输入框上方的附加控件，发送由宿主处理
 struct ChatHost {
     var title: String
-    var welcomeTitle = "有什么可以帮你？"
+    var welcomeTitle = String(localized: "有什么可以帮你？")
     var welcomeText: String
     var placeholder: String
     /// 输入框上方（笔记助理放选中的文字、附件、结果去向）
@@ -102,7 +102,7 @@ struct ChatView: View {
             composer
         }
         .background(Color(.systemBackground))
-        .navigationTitle(host?.title ?? conversation?.title ?? "对话")
+        .navigationTitle(host?.title ?? conversation?.title ?? String(localized: "对话"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if tts.isSpeaking && !showVoice {
@@ -122,10 +122,10 @@ struct ChatView: View {
         }
         .sheet(item: $translating) { TranslateSheet(text: $0.text) }
         .sheet(item: $savingNote) { d in
-            SaveToNoteSheet(text: d.text, files: d.files, conversationTitle: conversation?.title ?? "对话", conversationID: conversationID)
+            SaveToNoteSheet(text: d.text, files: d.files, conversationTitle: conversation?.title ?? String(localized: "对话"), conversationID: conversationID)
         }
         .sheet(item: $clipping) { c in
-            SaveToNoteSheet(text: c.previewText, clip: c, conversationTitle: conversation?.title ?? "对话", conversationID: conversationID)
+            SaveToNoteSheet(text: c.previewText, clip: c, conversationTitle: conversation?.title ?? String(localized: "对话"), conversationID: conversationID)
         }
         .quickLookPreview($previewURL)
         .sheet(item: approvalBinding) { req in
@@ -260,7 +260,7 @@ struct ChatView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel(speech.isRecording ? "停止语音输入" : "语音输入")
+            .accessibilityLabel(speech.isRecording ? LocalizedStringKey("停止语音输入") : LocalizedStringKey("语音输入"))
         }
     }
 
@@ -272,7 +272,7 @@ struct ChatView: View {
                 CircleIcon(systemName: "arrow.up", style: canSend ? .prominent : .disabled)
             }
             .disabled(!canSend)
-            .accessibilityLabel(willQueue ? "插话（助理下一步会看到）" : "发送")
+            .accessibilityLabel(willQueue ? LocalizedStringKey("插话（助理下一步会看到）") : LocalizedStringKey("发送"))
         } else if isRunningHere {
             Button { runner.stop(conversationID) } label: {
                 CircleIcon(systemName: "stop.fill", style: .ink)
@@ -328,10 +328,10 @@ struct ChatView: View {
     }
 
     private var placeholder: String {
-        if speech.isRecording { return "正在听…" }
-        if speech.isTranscribing { return "识别中…" }
-        if willQueue { return "补充说明，助理下一步会看到" }
-        return host?.placeholder ?? "问点什么，或让 Ardelva 帮你做事"
+        if speech.isRecording { return String(localized: "正在听…") }
+        if speech.isTranscribing { return String(localized: "识别中…") }
+        if willQueue { return String(localized: "补充说明，助理下一步会看到") }
+        return host?.placeholder ?? String(localized: "问点什么，或让 Ardelva 帮你做事")
     }
 
     private var providerMenu: some View {
@@ -350,7 +350,7 @@ struct ChatView: View {
             }
         } label: {
             HStack(spacing: 3) {
-                Text(store.currentProvider?.model.isEmpty == false ? store.currentProvider!.model : "选择模型")
+                Text(store.currentProvider?.model.isEmpty == false ? store.currentProvider!.model : String(localized: "选择模型"))
                     .appFont(.footnote, weight: .medium)
                     .lineLimit(1)
                 Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
@@ -418,17 +418,17 @@ struct ChatView: View {
     private func conversationMarkdown() -> String {
         (conversation?.messages ?? [])
             .filter { ($0.role == .user || $0.role == .assistant) && !$0.isNote && !$0.text.isEmpty }
-            .map { "## \($0.role == .user ? "我" : "助理")\n\n\($0.text)" }
+            .map { "## \($0.role == .user ? String(localized: "我") : String(localized: "助理"))\n\n\($0.text)" }
             .joined(separator: "\n\n")
     }
 
     private func export(_ text: String, _ format: ExportFormat) {
-        let title = conversation?.title ?? "导出"
+        let title = conversation?.title ?? String(localized: "导出")
         do {
             let data = try Exporter.make(format, title: title, content: text)
             previewURL = try ExportStore.save(data, filename: "\(title).\(format.rawValue)").url
         } catch {
-            errorText = "导出失败：\(error.localizedDescription)"
+            errorText = String(localized: "导出失败：\(error.localizedDescription)")
         }
     }
 
@@ -444,7 +444,7 @@ struct ChatView: View {
                     defer { processing -= 1 }
                     pending.append(try await AttachmentStore.importImage(data, parse: !cloud.isActive))
                 } catch {
-                    errorText = "图片读取失败：\(error.localizedDescription)"
+                    errorText = String(localized: "图片读取失败：\(error.localizedDescription)")
                 }
             }
         }
@@ -774,7 +774,7 @@ private struct ToolResultView: View {
                     Image(systemName: message.isError ? "exclamationmark.circle" : "checkmark")
                         .font(.system(size: 10, weight: .semibold))
                         .frame(width: 14)
-                    Text(message.isError ? "\(ToolPresentation.title(message.toolName ?? "工具"))没有成功" : "查看结果")
+                    Text(message.isError ? String(localized: "\(ToolPresentation.title(message.toolName ?? String(localized: "工具")))没有成功") : String(localized: "查看结果"))
                         .appFont(.caption)
                     Image(systemName: "chevron.right")
                         .font(.system(size: 8, weight: .semibold))
@@ -918,9 +918,9 @@ struct FileCard: View {
     private var subtitle: String {
         let size = ByteCountFormatter.string(fromByteCount: Int64(file.size), countStyle: .file)
         if exists { return "\(format?.label ?? file.fileExtension.uppercased()) · \(size)" }
-        guard isRemote else { return "文件已被删除" }
-        if downloading { return "正在下载…" }
-        return downloadError ?? "云端文件 · \(size) · 轻点下载"
+        guard isRemote else { return String(localized: "文件已被删除") }
+        if downloading { return String(localized: "正在下载…") }
+        return downloadError ?? String(localized: "云端文件 · \(size) · 轻点下载")
     }
 
     private func tap() {
@@ -936,7 +936,7 @@ struct FileCard: View {
                 open()
             } catch {
                 downloading = false
-                downloadError = "下载失败：\(error.localizedDescription)"
+                downloadError = String(localized: "下载失败：\(error.localizedDescription)")
             }
         }
     }
@@ -978,7 +978,7 @@ struct FileCard: View {
             _ = try await cloud.download(file)
             downloaded = true
         } catch {
-            downloadError = "下载失败：\(error.localizedDescription)"
+            downloadError = String(localized: "下载失败：\(error.localizedDescription)")
         }
     }
 

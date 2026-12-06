@@ -24,14 +24,14 @@ struct VoiceModeView: View {
     private var phase: VoiceConversation.Phase { voice?.phase ?? .idle }
 
     private var stateLabel: String {
-        guard let voice else { return "准备中…" }
-        if runner.pendingApproval != nil { return "等待你的确认" }
-        if voice.micMuted && phase == .listening { return "麦克风已静音" }
+        guard let voice else { return String(localized: "准备中…") }
+        if runner.pendingApproval != nil { return String(localized: "等待你的确认") }
+        if voice.micMuted && phase == .listening { return String(localized: "麦克风已静音") }
         switch phase {
-        case .idle: return voice.errorMessage == nil ? "准备中…" : "无法开始"
-        case .listening: return "正在听"
-        case .thinking: return "思考中"
-        case .speaking: return "正在说"
+        case .idle: return voice.errorMessage == nil ? String(localized: "准备中…") : String(localized: "无法开始")
+        case .listening: return String(localized: "正在听")
+        case .thinking: return String(localized: "思考中")
+        case .speaking: return String(localized: "正在说")
         }
     }
 
@@ -39,13 +39,13 @@ struct VoiceModeView: View {
         guard let voice else { return "" }
         switch phase {
         case .listening:
-            return voice.transcript.isEmpty ? "说吧，说完停一下就会发送" : voice.transcript
+            return voice.transcript.isEmpty ? String(localized: "说吧，说完停一下就会发送") : voice.transcript
         case .thinking:
             if !voice.transcript.isEmpty { return voice.transcript }
             let s = runner.statusText(in: conversationID)
             return s.isEmpty ? voice.lastUtterance : s
         case .speaking:
-            return voice.transcript.isEmpty ? "直接说话可以打断" : voice.transcript
+            return voice.transcript.isEmpty ? String(localized: "直接说话可以打断") : voice.transcript
         case .idle:
             return ""
         }
@@ -58,7 +58,7 @@ struct VoiceModeView: View {
                 .ignoresSafeArea()
             VStack(spacing: 20) {
                 HStack {
-                    Text(store.conversation(conversationID)?.title ?? "语音对话")
+                    Text(store.conversation(conversationID)?.title ?? String(localized: "语音对话"))
                         .appFont(.headline)
                         .lineLimit(1)
                     Spacer()
@@ -114,15 +114,15 @@ struct VoiceModeView: View {
 
                 HStack(spacing: 36) {
                     controlButton(voice?.micMuted == true ? "mic.slash.fill" : "mic.fill",
-                                  label: voice?.micMuted == true ? "取消静音" : "静音麦克风",
+                                  label: voice?.micMuted == true ? String(localized: "取消静音") : String(localized: "静音麦克风"),
                                   tint: voice?.micMuted == true ? Color.orange : Color.white.opacity(0.25)) {
                         voice?.toggleMute()
                     }
-                    controlButton("hand.raised.fill", label: "打断", tint: Color.white.opacity(0.25)) {
+                    controlButton("hand.raised.fill", label: String(localized: "打断"), tint: Color.white.opacity(0.25)) {
                         voice?.interrupt()
                     }
                     .disabled(phase != .speaking && phase != .thinking)
-                    controlButton("xmark", label: "结束", tint: Color.red) {
+                    controlButton("xmark", label: String(localized: "结束"), tint: Color.red) {
                         voice?.stop()
                         dismiss()
                     }

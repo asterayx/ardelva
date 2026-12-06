@@ -34,7 +34,7 @@ struct TagsView: View {
                 TopTagRows()
             }
         }
-        .navigationTitle(tag.map { "#\($0)" } ?? "标签")
+        .navigationTitle(tag.map { "#\($0)" } ?? String(localized: "标签"))
     }
 
     private func tagRow(_ t: String, count: Int, label: String) -> some View {
@@ -142,7 +142,7 @@ struct PropertiesSheet: View {
                             .autocorrectionDisabled()
                             .textInputAutocapitalization(.never)
                     } footer: {
-                        Text(unsupported ? "这些属性用了表单不支持的写法（嵌套、多行文本等），直接改 YAML。" : "直接改 YAML 原文（不含 --- 行）。")
+                        Text(unsupported ? String(localized: "这些属性用了表单不支持的写法（嵌套、多行文本等），直接改 YAML。") : String(localized: "直接改 YAML 原文（不含 --- 行）。"))
                     }
                 } else {
                     Section {
@@ -167,7 +167,7 @@ struct PropertiesSheet: View {
                 ToolbarItem(placement: .confirmationAction) { Button("完成") { save() } }
                 if !unsupported {
                     ToolbarItem(placement: .bottomBar) {
-                        Button(rawMode ? "用表单编辑" : "编辑 YAML 原文") { toggleRaw() }
+                        Button(rawMode ? String(localized: "用表单编辑") : String(localized: "编辑 YAML 原文")) { toggleRaw() }
                     }
                 }
             }

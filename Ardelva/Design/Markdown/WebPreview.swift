@@ -194,7 +194,7 @@ struct MDWebCodeBlockView: View {
     @State private var full = false
 
     private var page: String { svg ? WebPreview.svgPage(code) : code }
-    private var title: String { svg ? "SVG 预览" : "网页预览" }
+    private var title: String { svg ? String(localized: "SVG 预览") : String(localized: "网页预览") }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -354,7 +354,7 @@ final class WebSnapshotRenderer: NSObject, WKNavigationDelegate {
                 .font: UIFont.systemFont(ofSize: 12, weight: .medium),
                 .foregroundColor: dark ? UIColor(white: 0.7, alpha: 1) : UIColor(white: 0.4, alpha: 1),
             ]
-            ("\(title) · 点按打开" as NSString).draw(at: CGPoint(x: 12, y: 8), withAttributes: attrs)
+            (String(localized: "\(title) · 点按打开") as NSString).draw(at: CGPoint(x: 12, y: 8), withAttributes: attrs)
             shot.draw(in: CGRect(x: 0, y: bar, width: size.width, height: size.height - bar))
             (dark ? UIColor(white: 0.3, alpha: 1) : UIColor(white: 0.82, alpha: 1)).setStroke()
             path.lineWidth = 1

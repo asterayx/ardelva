@@ -127,20 +127,20 @@ struct TableEditorView: View {
     private var actions: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 6) {
-                bar("＋行", "在这一行下面加一行") { addRow() }
-                bar("＋列", "在这一列右边加一列") { model.table.insertCol(at: cur.c + 1); refocus(TableCell(r: cur.r, c: cur.c + 1)) }
-                bar("删行", "删掉这一行", danger: true, disabled: cur.r == 0) {
+                bar(String(localized: "＋行"), String(localized: "在这一行下面加一行")) { addRow() }
+                bar(String(localized: "＋列"), String(localized: "在这一列右边加一列")) { model.table.insertCol(at: cur.c + 1); refocus(TableCell(r: cur.r, c: cur.c + 1)) }
+                bar(String(localized: "删行"), String(localized: "删掉这一行"), danger: true, disabled: cur.r == 0) {
                     model.table.deleteRow(cur.r); refocus(TableCell(r: min(cur.r, t.rows.count - 1), c: cur.c))
                 }
-                bar("删列", "删掉这一列", danger: true, disabled: t.cols <= 1) {
+                bar(String(localized: "删列"), String(localized: "删掉这一列"), danger: true, disabled: t.cols <= 1) {
                     model.table.deleteCol(cur.c); refocus(TableCell(r: cur.r, c: min(cur.c, t.cols - 1)))
                 }
                 Divider().frame(height: 18)
-                align(.left, "text.alignleft", "这一列左对齐")
-                align(.center, "text.aligncenter", "这一列居中")
-                align(.right, "text.alignright", "这一列右对齐")
+                align(.left, "text.alignleft", String(localized: "这一列左对齐"))
+                align(.center, "text.aligncenter", String(localized: "这一列居中"))
+                align(.right, "text.alignright", String(localized: "这一列右对齐"))
                 Divider().frame(height: 18)
-                bar("原文", "编辑表格的 Markdown 原文") { model.wantsRaw = true; close() }
+                bar(String(localized: "原文"), String(localized: "编辑表格的 Markdown 原文")) { model.wantsRaw = true; close() }
             }
             .padding(.horizontal, 16)
             .padding(.vertical, 8)
@@ -183,7 +183,7 @@ struct TableEditorView: View {
     private func cell(_ r: Int, _ c: Int) -> some View {
         let id = TableCell(r: r, c: c)
         let a = t.aligns[c]
-        return TextField(r == 0 ? "表头" : "", text: Binding(
+        return TextField(r == 0 ? String(localized: "表头") : "", text: Binding(
             get: { r < model.table.rows.count && c < model.table.cols ? model.table.rows[r][c] : "" },
             set: { v in
                 guard r < model.table.rows.count, c < model.table.cols else { return }
@@ -227,10 +227,10 @@ struct TableEditorView: View {
 /// 代码块第一行：「语言 ⌄」和「复制」（画成一张图，点哪一边由编辑器判断）
 enum MDCodeHeadRenderer {
     static let languages: [(String, String)] = [
-        ("", "纯文本"), ("js", "JavaScript"), ("ts", "TypeScript"), ("python", "Python"), ("java", "Java"), ("go", "Go"), ("rust", "Rust"),
+        ("", String(localized: "纯文本")), ("js", "JavaScript"), ("ts", "TypeScript"), ("python", "Python"), ("java", "Java"), ("go", "Go"), ("rust", "Rust"),
         ("c", "C"), ("cpp", "C++"), ("csharp", "C#"), ("swift", "Swift"), ("kotlin", "Kotlin"), ("php", "PHP"), ("ruby", "Ruby"),
         ("sql", "SQL"), ("bash", "Shell"), ("json", "JSON"), ("yaml", "YAML"), ("xml", "XML"), ("html", "HTML"), ("css", "CSS"),
-        ("svg", "SVG"), ("markdown", "Markdown"), ("mermaid", "Mermaid 图"),
+        ("svg", "SVG"), ("markdown", "Markdown"), ("mermaid", String(localized: "Mermaid 图")),
     ]
     /// 右边「复制」的宽度（点在这一段算复制）
     static let copyWidth: CGFloat = 64
@@ -265,7 +265,7 @@ enum MDCodeHeadRenderer {
             path.lineWidth = 1
             path.stroke()
             name.draw(at: CGPoint(x: pill.minX + 8, y: pill.minY + 4))
-            let copy = NSAttributedString(string: "复制", attributes: [.font: font, .foregroundColor: ink])
+            let copy = NSAttributedString(string: String(localized: "复制"), attributes: [.font: font, .foregroundColor: ink])
             let cs = copy.size()
             copy.draw(at: CGPoint(x: width - copyWidth + (copyWidth - cs.width) / 2, y: (h - cs.height) / 2))
         }

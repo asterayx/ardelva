@@ -79,7 +79,7 @@ struct SkillsSettingsView: View {
         } message: {
             Text("公开仓库的地址，例如 github.com/anthropics/skills/tree/main/skills/pptx。指到仓库时导入里面所有的技能。")
         }
-        .confirmationDialog(removing.map { "删除技能「\($0.name)」？" } ?? "", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
+        .confirmationDialog(removing.map { String(localized: "删除技能「\($0.name)」？") } ?? "", isPresented: Binding(get: { removing != nil }, set: { if !$0 { removing = nil } }), titleVisibility: .visible) {
             Button("删除", role: .destructive) {
                 if let s = removing { Task { await run { try await $0.perform("DELETE", "/skills?folder=" + CloudAPI.segment(s.folder)); return nil } } }
             }
@@ -94,21 +94,33 @@ struct SkillsSettingsView: View {
             if !s.description.isEmpty {
                 Text(s.description).appFont(.footnote).foregroundStyle(.secondary).lineLimit(3)
             }
-            Text("\(s.files) 个文件 · \(ByteCountFormatter.string(fromByteCount: Int64(s.size), countStyle: .file))" + (s.source.map { " · 来自 " + $0.replacingOccurrences(of: "https://github.com/", with: "") } ?? ""))
+            Text(meta(s))
                 .appFont(.caption).foregroundStyle(.tertiary)
         }
         .swipeActions {
             Button(role: .destructive) { removing = s } label: { Label("删除", systemImage: "trash") }
             if s.source?.hasPrefix("https://github.com/") == true {
                 Button { Task { await run { try await $0.request("POST", "/skills/update", body: SkillFolderBody(folder: s.folder), as: SkillImportResult.self, timeout: 180) } } } label: {
-                    Label("更新", systemImage: "arrow.clockwise")
+                    // 「更新」在别处是「更新时间」的意思，这里用独立的键
+                    Label(String(localized: "skills.update", defaultValue: "更新"), systemImage: "arrow.clockwise")
                 }.tint(.blue)
             }
         }
     }
 
+    /// 「3 个文件 · 12 KB · 来自 anthropics/skills/…」
+    private func meta(_ s: SkillInfo) -> String {
+        let size = ByteCountFormatter.string(fromByteCount: Int64(s.size), countStyle: .file)
+        var t = String(localized: "\(s.files) 个文件 · \(size)")
+        if let src = s.source {
+            let repo = src.replacingOccurrences(of: "https://github.com/", with: "")
+            t += String(localized: " · 来自 \(repo)")
+        }
+        return t
+    }
+
     private func load() async {
-        guard let api = cloud.api else { errorText = "请先开启云端模式"; return }
+        guard let api = cloud.api else { errorText = String(localized: "请先开启云端模式"); return }
         do { list = try await api.request("GET", "/skills", as: SkillList.self) } catch { errorText = error.localizedDescription }
     }
 
@@ -119,7 +131,13 @@ struct SkillsSettingsView: View {
         defer { busy = false }
         do {
             if let r = try await f(api) {
-                notice = "已导入" + r.imported.map { "「\($0.name)」" }.joined() + (r.errors.isEmpty ? "" : "。" + r.errors.joined(separator: "；"))
+                let names = r.imported.map(\.name).joined(separator: String(localized: "、"))
+                var text = String(localized: "已导入「\(names)」")
+                if !r.errors.isEmpty {
+                    let errs = r.errors.joined(separator: "；")
+                    text += String(localized: "。\(errs)")
+                }
+                notice = text
             }
             await load()
         } catch {
@@ -130,7 +148,7 @@ struct SkillsSettingsView: View {
     private func importZip(_ u: URL) async {
         let ok = u.startAccessingSecurityScopedResource()
         defer { if ok { u.stopAccessingSecurityScopedResource() } }
-        guard let data = try? Data(contentsOf: u) else { errorText = "读不了这个文件"; return }
+        guard let data = try? Data(contentsOf: u) else { errorText = String(localized: "读不了这个文件"); return }
         let name = u.lastPathComponent
         await run { api in
             let d = try await api.raw("POST", "/skills/import?filename=" + CloudAPI.segment(name), body: data, contentType: "application/zip", timeout: 180)

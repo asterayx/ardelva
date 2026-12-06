@@ -195,9 +195,9 @@ final class AppStore {
         guard let i = conversations.firstIndex(where: { $0.id == convID }) else { return }
         conversations[i].messages.append(m)
         conversations[i].updatedAt = Date()
-        if m.role == .user && conversations[i].title == "新对话" {
+        if m.role == .user && (conversations[i].title == "新对话" || conversations[i].title == String(localized: "新对话")) {
             let t = m.text.trimmingCharacters(in: .whitespacesAndNewlines)
-            conversations[i].title = t.isEmpty ? "附件：\(m.attachments?.first?.filename ?? "")" : String(t.prefix(30))
+            conversations[i].title = t.isEmpty ? String(localized: "附件：\(m.attachments?.first?.filename ?? "")") : String(t.prefix(30))
         }
     }
 

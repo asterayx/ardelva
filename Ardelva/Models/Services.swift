@@ -6,13 +6,13 @@ enum ServiceCategory: String, Codable, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .speech: return "语音识别"
-        case .search: return "网页搜索"
-        case .extract: return "网页提取"
-        case .maps: return "地图与位置"
-        case .embedding: return "向量化"
-        case .rerank: return "重排"
-        case .tts: return "朗读"
+        case .speech: return String(localized: "语音识别")
+        case .search: return String(localized: "网页搜索")
+        case .extract: return String(localized: "网页提取")
+        case .maps: return String(localized: "地图与位置")
+        case .embedding: return String(localized: "向量化")
+        case .rerank: return String(localized: "重排")
+        case .tts: return String(localized: "朗读")
         }
     }
     var icon: String {
@@ -58,25 +58,25 @@ enum ServiceKind: String, Codable, CaseIterable, Identifiable {
 
     var label: String {
         switch self {
-        case .appleSpeech: return "Apple 系统识别（免费）"
-        case .openaiTranscription: return "OpenAI 兼容转写接口"
+        case .appleSpeech: return String(localized: "Apple 系统识别（免费）")
+        case .openaiTranscription: return String(localized: "OpenAI 兼容转写接口")
         case .deepgram: return "Deepgram"
         case .tavily: return "Tavily"
         case .brave: return "Brave Search"
-        case .serper: return "Serper（Google 结果）"
+        case .serper: return String(localized: "Serper（Google 结果）")
         case .exa: return "Exa"
-        case .searxng: return "SearXNG（自建）"
-        case .localExtract: return "本机提取（免费）"
+        case .searxng: return String(localized: "SearXNG（自建）")
+        case .localExtract: return String(localized: "本机提取（免费）")
         case .jinaReader: return "Jina Reader"
         case .firecrawl: return "Firecrawl"
         case .tavilyExtract: return "Tavily Extract"
-        case .appleMaps: return "Apple 地图（免费）"
-        case .amap: return "高德地图 Web 服务"
+        case .appleMaps: return String(localized: "Apple 地图（免费）")
+        case .amap: return String(localized: "高德地图 Web 服务")
         case .googleMaps: return "Google Maps Platform"
-        case .openaiEmbedding: return "OpenAI 兼容 /embeddings"
-        case .rerankAPI: return "/rerank 接口（vLLM、TEI、Jina 格式）"
-        case .appleTTS: return "Apple 系统朗读（免费）"
-        case .openaiTTS: return "OpenAI 兼容 /audio/speech"
+        case .openaiEmbedding: return String(localized: "OpenAI 兼容 /embeddings")
+        case .rerankAPI: return String(localized: "/rerank 接口（vLLM、TEI、Jina 格式）")
+        case .appleTTS: return String(localized: "Apple 系统朗读（免费）")
+        case .openaiTTS: return String(localized: "OpenAI 兼容 /audio/speech")
         }
     }
 
@@ -97,25 +97,25 @@ enum ServiceKind: String, Codable, CaseIterable, Identifiable {
 
     var hint: String {
         switch self {
-        case .appleSpeech: return "实时显示识别结果，无需 API Key。语言填地区代码，如 zh-CN、en-US，留空跟随系统。"
-        case .openaiTranscription: return "兼容 POST {Base URL}/audio/transcriptions 的服务：OpenAI、Groq、硅基流动、自建 Whisper 等。录完后上传识别。语言填 zh、en 等，留空自动识别。API Key 留空时，自动使用同一地址的模型服务商的 Key。"
-        case .deepgram: return "录完后上传识别。语言填 zh、en 等，留空自动检测。"
-        case .tavily: return "专为 AI 设计的搜索，会附带答案摘要。"
-        case .brave: return "独立索引的搜索引擎，有免费额度。"
-        case .serper: return "返回 Google 搜索结果。"
-        case .exa: return "语义搜索，会返回网页正文片段。"
-        case .searxng: return "自建的元搜索引擎，需要在 settings.yml 中开启 json 格式。密钥可选（作为 Bearer 发送）。"
-        case .localExtract: return "在手机上直接下载网页并去掉标签。不需要密钥，但读不了需要 JavaScript 渲染的页面。"
-        case .jinaReader: return "把网页转成干净的 Markdown，能处理 JavaScript 页面和 PDF。密钥可选，有密钥额度更高。"
-        case .firecrawl: return "抓取并渲染网页，输出 Markdown。Base URL 可改成自建实例。"
-        case .tavilyExtract: return "Tavily 的正文提取接口，可以和 Tavily 搜索共用同一个 API Key。"
-        case .appleMaps: return "用 Apple 地图搜索地点和地址，不需要密钥。国内数据由高德提供。"
-        case .amap: return "需要在高德开放平台申请「Web 服务」类型的 Key。国内地点更全，坐标为 GCJ-02。"
-        case .googleMaps: return "需要开通 Places API (New) 和 Geocoding API。适合国外地点。"
-        case .openaiEmbedding: return "用于记忆和知识库的语义检索。Base URL 写到 /v1。API Key 留空时，自动使用同一地址的模型服务商的 Key。更换模型或维度后需要重建索引。"
-        case .rerankAPI: return "对检索结果精排，决定最终放进对话的记忆。Qwen3-Reranker 在 vLLM 上通常需要套用官方指令模板；用「测试」看相关和无关内容的分数是否拉得开。"
-        case .appleTTS: return "用 iOS 自带的声音朗读，不联网、无需 API Key。语言填 zh-CN、en-US 等，留空时按内容自动选择；可以在下面选一个具体的声音（在 系统设置 > 辅助功能 > 朗读内容 > 声音 中可下载更自然的「增强」声音）。"
-        case .openaiTTS: return "兼容 POST {Base URL}/audio/speech 的服务（OpenAI 等），返回 mp3。逐句请求并提前加载下一句。「声音」填 alloy、nova、shimmer 等。"
+        case .appleSpeech: return String(localized: "实时显示识别结果，无需 API Key。语言填地区代码，如 zh-CN、en-US，留空跟随系统。")
+        case .openaiTranscription: return String(localized: "兼容 POST {Base URL}/audio/transcriptions 的服务：OpenAI、Groq、硅基流动、自建 Whisper 等。录完后上传识别。语言填 zh、en 等，留空自动识别。API Key 留空时，自动使用同一地址的模型服务商的 Key。")
+        case .deepgram: return String(localized: "录完后上传识别。语言填 zh、en 等，留空自动检测。")
+        case .tavily: return String(localized: "专为 AI 设计的搜索，会附带答案摘要。")
+        case .brave: return String(localized: "独立索引的搜索引擎，有免费额度。")
+        case .serper: return String(localized: "返回 Google 搜索结果。")
+        case .exa: return String(localized: "语义搜索，会返回网页正文片段。")
+        case .searxng: return String(localized: "自建的元搜索引擎，需要在 settings.yml 中开启 json 格式。密钥可选（作为 Bearer 发送）。")
+        case .localExtract: return String(localized: "在手机上直接下载网页并去掉标签。不需要密钥，但读不了需要 JavaScript 渲染的页面。")
+        case .jinaReader: return String(localized: "把网页转成干净的 Markdown，能处理 JavaScript 页面和 PDF。密钥可选，有密钥额度更高。")
+        case .firecrawl: return String(localized: "抓取并渲染网页，输出 Markdown。Base URL 可改成自建实例。")
+        case .tavilyExtract: return String(localized: "Tavily 的正文提取接口，可以和 Tavily 搜索共用同一个 API Key。")
+        case .appleMaps: return String(localized: "用 Apple 地图搜索地点和地址，不需要密钥。国内数据由高德提供。")
+        case .amap: return String(localized: "需要在高德开放平台申请「Web 服务」类型的 Key。国内地点更全，坐标为 GCJ-02。")
+        case .googleMaps: return String(localized: "需要开通 Places API (New) 和 Geocoding API。适合国外地点。")
+        case .openaiEmbedding: return String(localized: "用于记忆和知识库的语义检索。Base URL 写到 /v1。API Key 留空时，自动使用同一地址的模型服务商的 Key。更换模型或维度后需要重建索引。")
+        case .rerankAPI: return String(localized: "对检索结果精排，决定最终放进对话的记忆。Qwen3-Reranker 在 vLLM 上通常需要套用官方指令模板；用「测试」看相关和无关内容的分数是否拉得开。")
+        case .appleTTS: return String(localized: "用 iOS 自带的声音朗读，不联网、无需 API Key。语言填 zh-CN、en-US 等，留空时按内容自动选择；可以在下面选一个具体的声音（在 系统设置 > 辅助功能 > 朗读内容 > 声音 中可下载更自然的「增强」声音）。")
+        case .openaiTTS: return String(localized: "兼容 POST {Base URL}/audio/speech 的服务（OpenAI 等），返回 mp3。逐句请求并提前加载下一句。「声音」填 alloy、nova、shimmer 等。")
         }
     }
 }
@@ -146,12 +146,12 @@ struct ServiceConfig: Codable, Identifiable, Hashable {
                 // 默认：和默认模型服务商同一台服务器
                 ServiceConfig(name: "Qwen3-ASR", kind: .openaiTranscription,
                               baseURL: "https://tg.asteraix.com/v1", model: "Qwen3-ASR-1.7B"),
-                ServiceConfig(name: "Apple 系统识别", kind: .appleSpeech),
-                ServiceConfig(name: "OpenAI 转写", kind: .openaiTranscription,
+                ServiceConfig(name: String(localized: "Apple 系统识别"), kind: .appleSpeech),
+                ServiceConfig(name: String(localized: "OpenAI 转写"), kind: .openaiTranscription,
                               baseURL: "https://api.openai.com/v1", model: "whisper-1"),
                 ServiceConfig(name: "Groq Whisper", kind: .openaiTranscription,
                               baseURL: "https://api.groq.com/openai/v1", model: "whisper-large-v3-turbo"),
-                ServiceConfig(name: "硅基流动 SenseVoice", kind: .openaiTranscription,
+                ServiceConfig(name: String(localized: "硅基流动 SenseVoice"), kind: .openaiTranscription,
                               baseURL: "https://api.siliconflow.cn/v1", model: "FunAudioLLM/SenseVoiceSmall"),
                 ServiceConfig(name: "Deepgram", kind: .deepgram, model: "nova-3"),
             ]
@@ -165,15 +165,15 @@ struct ServiceConfig: Codable, Identifiable, Hashable {
             ]
         case .extract:
             return [
-                ServiceConfig(name: "本机提取", kind: .localExtract),
+                ServiceConfig(name: String(localized: "本机提取"), kind: .localExtract),
                 ServiceConfig(name: "Jina Reader", kind: .jinaReader, baseURL: "https://r.jina.ai"),
                 ServiceConfig(name: "Firecrawl", kind: .firecrawl, baseURL: "https://api.firecrawl.dev/v2"),
                 ServiceConfig(name: "Tavily Extract", kind: .tavilyExtract),
             ]
         case .maps:
             return [
-                ServiceConfig(name: "Apple 地图", kind: .appleMaps),
-                ServiceConfig(name: "高德地图", kind: .amap),
+                ServiceConfig(name: String(localized: "Apple 地图"), kind: .appleMaps),
+                ServiceConfig(name: String(localized: "高德地图"), kind: .amap),
                 ServiceConfig(name: "Google Maps", kind: .googleMaps),
             ]
         case .embedding:
@@ -181,20 +181,20 @@ struct ServiceConfig: Codable, Identifiable, Hashable {
                 ServiceConfig(name: "Qwen3-Embedding-8B", kind: .openaiEmbedding,
                               baseURL: "https://tg.asteraix.com/v1", model: "Qwen3-Embedding-8B",
                               dimensions: 1024, qwenTemplate: true),
-                ServiceConfig(name: "自定义向量模型", kind: .openaiEmbedding, baseURL: "https://", model: ""),
+                ServiceConfig(name: String(localized: "自定义向量模型"), kind: .openaiEmbedding, baseURL: "https://", model: ""),
             ]
         case .rerank:
             return [
                 ServiceConfig(name: "Qwen3-Reranker-4B", kind: .rerankAPI,
                               baseURL: "https://tg.asteraix.com/v1", model: "Qwen3-Reranker-4B", qwenTemplate: true),
-                ServiceConfig(name: "自定义重排模型", kind: .rerankAPI, baseURL: "https://", model: ""),
+                ServiceConfig(name: String(localized: "自定义重排模型"), kind: .rerankAPI, baseURL: "https://", model: ""),
             ]
         case .tts:
             return [
-                ServiceConfig(name: "Apple 系统朗读", kind: .appleTTS),
+                ServiceConfig(name: String(localized: "Apple 系统朗读"), kind: .appleTTS),
                 ServiceConfig(name: "OpenAI TTS", kind: .openaiTTS,
                               baseURL: "https://api.openai.com/v1", model: "gpt-4o-mini-tts", voice: "alloy"),
-                ServiceConfig(name: "自定义 OpenAI 兼容朗读", kind: .openaiTTS, baseURL: "https://", model: "", voice: ""),
+                ServiceConfig(name: String(localized: "自定义 OpenAI 兼容朗读"), kind: .openaiTTS, baseURL: "https://", model: "", voice: ""),
             ]
         }
     }

@@ -53,7 +53,7 @@ enum ItemLoader {
     private static func loadData(_ p: NSItemProvider, _ type: UTType) async throws -> Data {
         try await withCheckedThrowingContinuation { c in
             _ = p.loadDataRepresentation(forTypeIdentifier: type.identifier) { data, err in
-                if let data { c.resume(returning: data) } else { c.resume(throwing: err ?? ToolError.message("无法读取图片")) }
+                if let data { c.resume(returning: data) } else { c.resume(throwing: err ?? ToolError.message(String(localized: "无法读取图片"))) }
             }
         }
     }
@@ -62,7 +62,7 @@ enum ItemLoader {
     private static func copyFile(_ p: NSItemProvider, _ type: UTType) async throws -> URL {
         try await withCheckedThrowingContinuation { c in
             _ = p.loadFileRepresentation(forTypeIdentifier: type.identifier) { url, err in
-                guard let url else { c.resume(throwing: err ?? ToolError.message("无法读取文件")); return }
+                guard let url else { c.resume(throwing: err ?? ToolError.message(String(localized: "无法读取文件"))); return }
                 let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
                 var name = p.suggestedName ?? url.lastPathComponent
                 if (name as NSString).pathExtension.isEmpty, let ext = type.preferredFilenameExtension {

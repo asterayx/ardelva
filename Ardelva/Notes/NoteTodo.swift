@@ -68,6 +68,17 @@ enum NoteTodo {
         }
     }
     static let fieldName: [DateField: String] = [.due: "到期", .scheduled: "计划", .start: "开始", .done: "完成", .created: "创建", .cancelled: "取消"]
+    /// 选日期弹窗的标题（界面文字）
+    static func dateTitle(_ f: DateField) -> String {
+        switch f {
+        case .due: return String(localized: "到期日期")
+        case .scheduled: return String(localized: "计划日期")
+        case .start: return String(localized: "开始日期")
+        case .done: return String(localized: "完成日期")
+        case .created: return String(localized: "创建日期")
+        case .cancelled: return String(localized: "取消日期")
+        }
+    }
 
     // MARK: 正则
 
@@ -486,12 +497,12 @@ enum NoteTodo {
         case overdue, today, tomorrow, week, later, nodate
         var label: String {
             switch self {
-            case .overdue: return "已过期"
-            case .today: return "今天"
-            case .tomorrow: return "明天"
-            case .week: return "7 天内"
-            case .later: return "以后"
-            case .nodate: return "无日期"
+            case .overdue: return String(localized: "已过期")
+            case .today: return String(localized: "今天")
+            case .tomorrow: return String(localized: "明天")
+            case .week: return String(localized: "7 天内")
+            case .later: return String(localized: "以后")
+            case .nodate: return String(localized: "无日期")
             }
         }
     }
@@ -653,19 +664,19 @@ enum NoteTodo {
         var insert: String
     }
 
-    private static let weekZh = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
-
+    /// 显示用：按系统语言格式化（中文是「12月10日 周四」），不是今年的带上年份
     static func shortDate(_ d: String, today: String? = nil) -> String {
-        let (y, m, day) = ymd(d)
-        let year = today.map { d.prefix(4) != $0.prefix(4) } == true ? "\(y)年" : ""
-        return "\(year)\(m)月\(day)日 \(weekZh[weekday(d)])"
+        guard let date = localDate(d) else { return d }
+        let f = DateFormatter()
+        f.setLocalizedDateFormatFromTemplate(today.map { d.prefix(4) != $0.prefix(4) } == true ? "yMMMdEEE" : "MMMdEEE")
+        return f.string(from: date)
     }
 
     /// 今天 / 明天 / 昨天 / 12月10日 周四
     static func relDate(_ d: String, today: String) -> String {
-        if d == today { return "今天" }
-        if d == addDays(today, 1) { return "明天" }
-        if d == addDays(today, -1) { return "昨天" }
+        if d == today { return String(localized: "今天") }
+        if d == addDays(today, 1) { return String(localized: "明天") }
+        if d == addDays(today, -1) { return String(localized: "昨天") }
         return shortDate(d, today: today)
     }
 
@@ -719,13 +730,45 @@ enum NoteTodo {
         (["每月", "重复", "monthly"], "每月重复", "🔁 every month"),
         (["每年", "重复", "yearly"], "每年重复", "🔁 every year"),
     ]
+    /// 日期关键字、补全项的显示文字（关键字本身是语法，不翻译）
+    static func displayWord(_ w: String) -> String {
+        switch w {
+        case "今天": return String(localized: "今天")
+        case "明天": return String(localized: "明天")
+        case "后天": return String(localized: "后天")
+        case "昨天": return String(localized: "昨天")
+        case "周一": return String(localized: "周一")
+        case "周二": return String(localized: "周二")
+        case "周三": return String(localized: "周三")
+        case "周四": return String(localized: "周四")
+        case "周五": return String(localized: "周五")
+        case "周六": return String(localized: "周六")
+        case "周日": return String(localized: "周日")
+        case "下周一": return String(localized: "下周一")
+        case "下周五": return String(localized: "下周五")
+        case "下周": return String(localized: "下周")
+        case "下个月": return String(localized: "下个月")
+        case "高优先级": return String(localized: "高优先级")
+        case "最高优先级": return String(localized: "最高优先级")
+        case "中优先级": return String(localized: "中优先级")
+        case "低优先级": return String(localized: "低优先级")
+        case "每天重复": return String(localized: "每天重复")
+        case "每周重复": return String(localized: "每周重复")
+        case "工作日重复": return String(localized: "工作日重复")
+        case "每月重复": return String(localized: "每月重复")
+        case "每年重复": return String(localized: "每年重复")
+        default: return w
+        }
+    }
     private static let dateWords = ["今天", "明天", "后天", "周一", "周二", "周三", "周四", "周五", "周六", "周日", "下周一", "下周五", "下周", "下个月"]
 
     /// 「@」后面输入的内容 → 补全列表（到期日、「计划…」「开始…」、优先级、重复）
     static func suggestions(_ query: String, today: String) -> [Suggestion] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         var out: [Suggestion] = []
-        func add(_ label: String, _ field: DateField, _ d: String) {
+        func add(_ word: String, _ field: DateField, _ d: String) {
+            let w = displayWord(word)
+            let label = field == .scheduled ? String(localized: "计划\(w)") : field == .start ? String(localized: "开始\(w)") : w
             let insert = "\(fieldSign[field]!) \(d)"
             if !out.contains(where: { $0.insert == insert }) {
                 out.append(Suggestion(label: label, detail: "\(fieldSign[field]!) \(shortDate(d, today: today))", insert: insert))
@@ -734,17 +777,16 @@ enum NoteTodo {
         let prefix = ["计划", "开始", "到期"].first { q.hasPrefix($0) }
         let field: DateField = prefix == "计划" ? .scheduled : prefix == "开始" ? .start : .due
         let word = prefix.map { String(q.dropFirst($0.count)) } ?? q
-        let shown = prefix != nil && prefix != "到期" ? prefix! : ""
-        if let exact = dateFromWord(word, today: today) { add(shown + word, field, exact) }
+        if let exact = dateFromWord(word, today: today) { add(word, field, exact) }
         for w in dateWords {
             if !word.isEmpty && !w.hasPrefix(word) { continue }
             if word.isEmpty && !["今天", "明天", "后天", "下周一"].contains(w) { continue }
-            if let d = dateFromWord(w, today: today) { add(shown + w, field, d) }
+            if let d = dateFromWord(w, today: today) { add(w, field, d) }
         }
         if prefix == nil {
             for e in extra {
                 let ok = q.isEmpty ? ["高优先级", "每周重复"].contains(e.label) : e.keys.contains { $0.hasPrefix(q) }
-                if ok { out.append(Suggestion(label: e.label, detail: e.insert, insert: e.insert)) }
+                if ok { out.append(Suggestion(label: displayWord(e.label), detail: e.insert, insert: e.insert)) }
             }
         }
         return Array(out.prefix(12))

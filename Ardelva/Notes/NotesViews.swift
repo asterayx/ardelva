@@ -99,7 +99,7 @@ struct NotesFolderView: View {
                     Button {
                         if let p = MeetingStore.shared.meetings.first(where: { $0.id == id })?.notePath { open(p) }
                     } label: {
-                        Label(MeetingRecorder.shared.state == .interrupted ? "录音被打断了 · \(MeetingRecorder.shared.title)" : "录音中 · \(MeetingRecorder.shared.title)",
+                        Label(MeetingRecorder.shared.state == .interrupted ? String(localized: "录音被打断了 · \(MeetingRecorder.shared.title)") : String(localized: "录音中 · \(MeetingRecorder.shared.title)"),
                               systemImage: "record.circle")
                             .appFont(.subheadline).foregroundStyle(.red)
                     }
@@ -134,13 +134,13 @@ struct NotesFolderView: View {
                 ContentUnavailableView {
                     Label("还没有笔记", systemImage: "note.text")
                 } description: {
-                    Text("用 Markdown 记录想法，[[双链]] 连接笔记。\n对话里的回答长按可以「存为笔记」，助理也能读写你的笔记。\n\(cloud.isActive ? "笔记会和网页、其他设备同步。" : "文件在「文件」App > 我的 iPhone > Ardelva > 笔记。")")
+                    Text("用 Markdown 记录想法，[[双链]] 连接笔记。\n对话里的回答长按可以「存为笔记」，助理也能读写你的笔记。\n\(cloud.isActive ? String(localized: "笔记会和网页、其他设备同步。") : String(localized: "文件在「文件」App > 我的 iPhone > Ardelva > 笔记。"))")
                         .appFont(.subheadline)
                 }
             }
         }
         .searchable(text: $query, prompt: "搜索笔记")
-        .navigationTitle(folder.isEmpty ? "笔记" : NotePaths.fileName(folder))
+        .navigationTitle(folder.isEmpty ? String(localized: "笔记") : NotePaths.fileName(folder))
         .refreshable {
             if cloud.isActive { await notes.sync() } else { notes.reload() }
         }
@@ -215,7 +215,7 @@ struct NotesFolderView: View {
         }
         if !it.isDir { ShareLink(item: notes.url(it.path)) { Label("分享", systemImage: "square.and.arrow.up") } }
         if !it.isDir { Button("反向链接", systemImage: "link") { backlinksOf = it.path } }
-        Button(it.isDir || it.isMarkdown ? "删除" : "删除附件", systemImage: "trash", role: .destructive) { confirmDelete = it }
+        Button(it.isDir || it.isMarkdown ? String(localized: "删除") : String(localized: "删除附件"), systemImage: "trash", role: .destructive) { confirmDelete = it }
     }
 
     /// 附件行右边的「⋯」（附件点了是打开 / 分享，删除、移动不放在这里就不好找）
@@ -264,16 +264,16 @@ struct NotesFolderView: View {
 
     private var deleteMessage: String {
         guard let it = confirmDelete else { return "" }
-        var m = it.isDir ? "文件夹里的全部内容都会删除。" : it.isMarkdown ? "" : "引用它的笔记里会显示成找不到。"
-        if cloud.isActive { m += "其他设备上也会删除。删掉的内容放进回收站，可以恢复。" }
+        var m = it.isDir ? String(localized: "文件夹里的全部内容都会删除。") : it.isMarkdown ? "" : String(localized: "引用它的笔记里会显示成找不到。")
+        if cloud.isActive { m += String(localized: "其他设备上也会删除。删掉的内容放进回收站，可以恢复。") }
         return m
     }
 
     private var promptTitle: String {
         switch prompt?.kind {
-        case .note: return "新建笔记"
-        case .folder: return "新建文件夹"
-        case .rename: return "重命名"
+        case .note: return String(localized: "新建笔记")
+        case .folder: return String(localized: "新建文件夹")
+        case .rename: return String(localized: "重命名")
         case nil: return ""
         }
     }
@@ -445,13 +445,13 @@ struct NoteDetailView: View {
         save()
         let doc = text
         guard let anchor, let at = anchor.resolve(in: doc) else {
-            errorText = "找不到当时选中的位置了（那段文字可能被改过），请重新选中再点 ✨"
+            errorText = String(localized: "找不到当时选中的位置了（那段文字可能被改过），请重新选中再点 ✨")
             return
         }
         let after = NoteAnchor.place(doc, at: at, text: NoteAnchor.unwrap(raw))
         guard after != doc else { return }
         let line = (doc as NSString).substring(to: at.location).components(separatedBy: "\n").count
-        pendingChange = NoteChange(before: doc, after: after, summary: at.length > 0 ? "替换选中的 \(at.length) 个字" : "写到第 \(line) 行", anchor: anchor)
+        pendingChange = NoteChange(before: doc, after: after, summary: at.length > 0 ? String(localized: "替换选中的 \(at.length) 个字") : String(localized: "写到第 \(line) 行"), anchor: anchor)
         agent = nil
     }
 
@@ -507,7 +507,7 @@ struct NoteDetailView: View {
                 MeetingBar(meeting: m, path: path, currentText: { save(); return text },
                            onOpen: { p in save(); if p != path { nav.append(.note(p)) } },
                            onEnhanced: { old, new in
-                               guard text == old else { errorText = "整理期间笔记又改过了，请重新生成"; return }
+                               guard text == old else { errorText = String(localized: "整理期间笔记又改过了，请重新生成"); return }
                                reading = false
                                jump = NoteJump(target: .apply(new), n: (jump?.n ?? 0) + 1)
                            })
@@ -531,7 +531,7 @@ struct NoteDetailView: View {
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { save(); reading.toggle() } label: { Image(systemName: reading ? "pencil" : "book") }
-                    .accessibilityLabel(reading ? "编辑" : "阅读")
+                    .accessibilityLabel(reading ? String(localized: "编辑") : String(localized: "阅读"))
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -539,7 +539,7 @@ struct NoteDetailView: View {
                     if notes.cloudAPI != nil, !NoteJournal.items(text).isEmpty {
                         Button("处理随手记和随心聊", systemImage: "tray.full") { save(); showJots = true }
                     }
-                    Button(childCount > 0 ? "子页面（\(childCount)）" : "子页面", systemImage: "list.bullet.below.rectangle") { save(); showChildren = true }
+                    Button(childCount > 0 ? String(localized: "子页面（\(childCount)）") : String(localized: "子页面"), systemImage: "list.bullet.below.rectangle") { save(); showChildren = true }
                     Button("助理", systemImage: "sparkles") { openAgent() }
                     if MeetingStore.shared.meeting(forPath: path) == nil, MeetingStore.shared.api != nil {
                         Button("开始会议记录", systemImage: "waveform") { startMeeting() }
@@ -601,7 +601,7 @@ struct NoteDetailView: View {
         }) { c in
             NoteChangeSheet(before: c.before, after: c.after, summary: c.summary,
                             onAccept: {
-                                guard text == c.before else { errorText = "笔记在这期间变了，请回助理再写一次"; return }
+                                guard text == c.before else { errorText = String(localized: "笔记在这期间变了，请回助理再写一次"); return }
                                 reading = false
                                 jump = NoteJump(target: .apply(c.after), n: (jump?.n ?? 0) + 1)
                             },
@@ -618,7 +618,7 @@ struct NoteDetailView: View {
             }
         }
         .sheet(isPresented: $pickTemplate) {
-            TemplatePickerSheet(title: "插入模板") { t in
+            TemplatePickerSheet(title: String(localized: "插入模板")) { t in
                 pickTemplate = false
                 guard let t else { return }
                 let rendered = NoteTemplates.render(notes.read(t), title: NotePaths.baseName(path), date: NoteTemplates.now())
@@ -746,7 +746,7 @@ struct NoteDetailView: View {
             try notes.write(path, text)
             lastSaved = text
             refreshTree()
-        } catch { errorText = "保存失败：\(error.localizedDescription)" }
+        } catch { errorText = String(localized: "保存失败：\(error.localizedDescription)") }
     }
 
     /// 面包屑和子页面数（属性「上级」决定父子关系）
@@ -802,13 +802,13 @@ struct NoteDetailView: View {
             do {
                 if let url = try await notes.serverPDF(path) { pdf = PDFShare(url: url); return }
             } catch let CloudError.http(code, msg) where code != 503 {
-                errorText = "导出 PDF 失败：\(msg)"
+                errorText = String(localized: "导出 PDF 失败：\(msg)")
                 return
             } catch {
                 // 离线或服务器没有沙盒：退回手机上排版
             }
             do { pdf = PDFShare(url: try NotePDF.make(path: path, text: text, notes: notes)) }
-            catch { errorText = "导出 PDF 失败：\(error.localizedDescription)" }
+            catch { errorText = String(localized: "导出 PDF 失败：\(error.localizedDescription)") }
         }
     }
 
@@ -842,7 +842,7 @@ struct NoteDetailView: View {
         let sub = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespaces) : ""
         if target.isEmpty {
             if !sub.isEmpty {
-                if NoteStructure.position(text, sub: sub) == nil { errorText = "这篇里没有「\(sub)」"; return }
+                if NoteStructure.position(text, sub: sub) == nil { errorText = String(localized: "这篇里没有「\(sub)」"); return }
                 reading = false
                 jump = NoteJump(target: .sub(sub), n: (jump?.n ?? 0) + 1)
             }
@@ -915,7 +915,7 @@ struct NoteDetailView: View {
         guard !NotePaths.isImage(name), let src = linkedContent(name) else { return nil }
         if src.isSelf && sub == nil { return nil }   // 不嵌入自己整篇
         let title = NotePaths.baseName(src.path) + (sub.map { " › " + $0 } ?? "")
-        guard let body = NoteStructure.extract(src.text, sub: sub) else { return (title, "找不到「\(sub ?? "")」。") }
+        guard let body = NoteStructure.extract(src.text, sub: sub) else { return (title, String(localized: "找不到「\(sub ?? "")」。")) }
         return (title, body)
     }
 
@@ -929,7 +929,7 @@ struct NoteDetailView: View {
                 let name = try notes.saveAttachment(jpeg, preferredName: "图片 \(Date().formatted(.dateTime.year().month().day().hour().minute())).jpg")
                 text += (text.hasSuffix("\n") || text.isEmpty ? "" : "\n") + "![[\(name)]]\n"
                 reloadToken += 1
-            } catch { errorText = "插入图片失败：\(error.localizedDescription)" }
+            } catch { errorText = String(localized: "插入图片失败：\(error.localizedDescription)") }
         }
     }
 
@@ -1017,7 +1017,7 @@ struct NoteDetailView: View {
             out.append(line)
         }
         if !notes.isEmpty {
-            out.append(contentsOf: ["", "---", "", "**脚注**", ""])
+            out.append(contentsOf: ["", "---", "", "**\(String(localized: "脚注"))**", ""])
             for (k, v) in notes { out.append("- **[\(k)]** \(v)") }
         }
         return out.joined(separator: "\n")
@@ -1083,8 +1083,8 @@ struct BacklinksSheet: View {
             List {
                 if links.isEmpty {
                     Text(path.lowercased().hasSuffix(".md")
-                         ? "还没有其他笔记链接到这里。在别的笔记里写 [[\(NotePaths.baseName(path))]] 就会出现在这里。"
-                         : "还没有笔记引用这个附件。在笔记里写 [[\((path as NSString).lastPathComponent)]] 或 ![[\((path as NSString).lastPathComponent)]] 就会出现在这里。")
+                         ? String(localized: "还没有其他笔记链接到这里。在别的笔记里写 [[\(NotePaths.baseName(path))]] 就会出现在这里。")
+                         : String(localized: "还没有笔记引用这个附件。在笔记里写 [[\((path as NSString).lastPathComponent)]] 或 ![[\((path as NSString).lastPathComponent)]] 就会出现在这里。"))
                         .appFont(.subheadline).foregroundStyle(Theme.secondaryInk)
                 }
                 ForEach(links) { b in
@@ -1171,7 +1171,7 @@ struct SaveToNoteSheet: View {
                     }
                 } header: { Text("内容预览") } footer: { if let clip { Text(clip.label) } }
             }
-            .navigationTitle(clip == nil ? "存为笔记" : "存到笔记")
+            .navigationTitle(clip == nil ? String(localized: "存为笔记") : String(localized: "存到笔记"))
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
@@ -1340,7 +1340,7 @@ struct QuickOpenSheet: View {
             guard best >= 0 else { continue }
             best += rank[f.path].map { 30 - min($0, 30) } ?? 0
             best += f.isMarkdown ? 5 : 0
-            scored.append((Hit(path: f.path, title: alias ?? f.displayName, sub: alias.map { _ in "别名 · \(f.path)" } ?? (NotePaths.parent(f.path).isEmpty ? nil : f.path)), best))
+            scored.append((Hit(path: f.path, title: alias ?? f.displayName, sub: alias.map { _ in String(localized: "别名 · \(f.path)") } ?? (NotePaths.parent(f.path).isEmpty ? nil : f.path)), best))
         }
         return scored.sorted { $0.1 > $1.1 }.prefix(60).map(\.0)
     }

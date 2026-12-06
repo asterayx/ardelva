@@ -558,7 +558,7 @@ final class NotesStore {
             } catch is CancellationError {
                 break
             } catch {
-                syncError = "笔记同步失败：\(error.localizedDescription)"
+                syncError = String(localized: "笔记同步失败：\(error.localizedDescription)")
                 break
             }
             saveState()
@@ -731,8 +731,8 @@ final class NotesStore {
 
     private func uploadMarkdown(_ path: String, id: String, baseRev: Int, sentHash: String, _ api: CloudAPI) async throws {
         guard let data = try? Data(contentsOf: url(path)) else { return }
-        guard data.count <= NotePaths.maxNoteBytes else { syncError = "「\(path)」超过 1 MB，没有同步"; return }
-        guard let content = String(data: data, encoding: .utf8) else { syncError = "「\(path)」不是 UTF-8 文本，没有同步"; return }
+        guard data.count <= NotePaths.maxNoteBytes else { syncError = String(localized: "「\(path)」超过 1 MB，没有同步"); return }
+        guard let content = String(data: data, encoding: .utf8) else { syncError = String(localized: "「\(path)」不是 UTF-8 文本，没有同步"); return }
         let r: CloudNoteSaveResult = try await api.request("PUT", "/notes/file",
             body: CloudNoteSaveBody(id: id, path: path, baseRev: baseRev, content: content, mtime: Date().timeIntervalSince1970 * 1000))
         // 上传期间本机又改了：先不覆盖，保留旧的 baseRev，下次上传时再合并
@@ -749,13 +749,13 @@ final class NotesStore {
         if let cf = r.conflict {
             try writeLocal(cf.path, data: Data(content.utf8))
             setEntry(cf)
-            syncError = "「\(NotePaths.baseName(path))」在别处也改了同一处，你的版本另存为「\(NotePaths.baseName(cf.path))」"
+            syncError = String(localized: "「\(NotePaths.baseName(path))」在别处也改了同一处，你的版本另存为「\(NotePaths.baseName(cf.path))」")
         }
     }
 
     private func uploadFile(_ path: String, id: String?, _ api: CloudAPI) async throws {
         guard let data = try? Data(contentsOf: url(path)) else { return }
-        guard data.count <= NotePaths.maxAttachmentBytes else { syncError = "「\(path)」超过 20 MB，没有同步"; return }
+        guard data.count <= NotePaths.maxAttachmentBytes else { syncError = String(localized: "「\(path)」超过 20 MB，没有同步"); return }
         var q = URLComponents()
         q.queryItems = [URLQueryItem(name: "path", value: path)] + (id.map { [URLQueryItem(name: "id", value: $0)] } ?? [])
         let type = NotePaths.isImage(path) ? "image/\((path as NSString).pathExtension.lowercased().replacingOccurrences(of: "jpg", with: "jpeg"))" : "application/octet-stream"
@@ -770,9 +770,9 @@ enum NotesError: LocalizedError {
     case taskMoved
     var errorDescription: String? {
         switch self {
-        case .taskMoved: return "这条待办在别处被改过了，刷新后再试"
-        case .badPath: return "名字不合法：不能以 . 开头，不能包含 / \\ : * ? \" < > | 等字符"
-        case .exists(let p): return "「\(NotePaths.fileName(p))」已经存在"
+        case .taskMoved: return String(localized: "这条待办在别处被改过了，刷新后再试")
+        case .badPath: return String(localized: "名字不合法：不能以 . 开头，不能包含 / \\ : * ? \" < > | 等字符")
+        case .exists(let p): return String(localized: "「\(NotePaths.fileName(p))」已经存在")
         }
     }
 }

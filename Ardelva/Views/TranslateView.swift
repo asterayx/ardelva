@@ -13,7 +13,7 @@ final class TranslateJob {
     private var task: Task<Void, Never>?
 
     func start(_ text: String, target: TranslateLanguage, provider: Provider?, document: Bool) {
-        guard let provider else { error = "请先在 设置 > 模型服务 中添加服务商。"; return }
+        guard let provider else { error = String(localized: "请先在 设置 > 模型服务 中添加服务商。"); return }
         let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty else { return }
         stop()
@@ -67,7 +67,7 @@ struct TranslateView: View {
             Section {
                 Picker("译成", selection: Binding(get: { store.settings.translateTarget ?? "auto" },
                                                 set: { store.settings.translateTarget = $0; store.save() })) {
-                    ForEach(TranslateLanguage.all) { Text($0.name).tag($0.code) }
+                    ForEach(TranslateLanguage.all) { Text(LocalizedStringKey($0.name)).tag($0.code) }
                 }
                 Picker("模型", selection: Binding(get: { store.settings.translateProviderID },
                                                 set: { store.settings.translateProviderID = $0; store.save() })) {
@@ -106,13 +106,13 @@ struct TranslateView: View {
                         .buttonStyle(.borderless)
                         Spacer()
                     }
-                    Button(importing ? "解析中…" : "翻译文档", systemImage: "doc.badge.arrow.up") { showImporter = true }
+                    Button(importing ? LocalizedStringKey("解析中…") : LocalizedStringKey("翻译文档"), systemImage: "doc.badge.arrow.up") { showImporter = true }
                         .buttonStyle(.borderless)
                         .disabled(importing)
                     if document != nil { Spacer() }
                 }
             } header: {
-                Text(document == nil ? "原文" : "原文档").appFont(.footnote)
+                Text(document == nil ? LocalizedStringKey("原文") : LocalizedStringKey("原文档")).appFont(.footnote)
             } footer: {
                 if document != nil {
                     Text("支持 Word、Excel、PPT、PDF、图片和文本。长文档会分段翻译，译文可以导出为 Word / PDF。")
@@ -197,7 +197,10 @@ struct TranslateView: View {
     }
 
     private func export(_ f: ExportFormat) {
-        let base = document.map { ($0.filename as NSString).deletingPathExtension + " 译文" } ?? "译文"
+        let base = document.map { doc -> String in
+            let name = (doc.filename as NSString).deletingPathExtension
+            return String(localized: "\(name) 译文")
+        } ?? String(localized: "译文")
         do {
             let data = try Exporter.make(f, title: base, content: job.output)
             let file = try ExportStore.save(data, filename: "\(base).\(f.rawValue)")
@@ -238,7 +241,7 @@ struct TranslateSheet: View {
                 ToolbarItem(placement: .primaryAction) {
                     Menu {
                         ForEach(TranslateLanguage.all) { lang in
-                            Button(lang.name) {
+                            Button(LocalizedStringKey(lang.name)) {
                                 job.start(text, target: lang, provider: store.translateProvider, document: false)
                             }
                         }

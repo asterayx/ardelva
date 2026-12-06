@@ -30,7 +30,7 @@ final class SystemAudioTap: @unchecked Sendable {
         desc.isPrivate = true
         desc.muteBehavior = .unmuted
         var tap = AudioObjectID(kAudioObjectUnknown)
-        try Self.check(AudioHardwareCreateProcessTap(desc, &tap), "创建系统音频旁路")
+        try Self.check(AudioHardwareCreateProcessTap(desc, &tap), String(localized: "创建系统音频旁路"))
         tapID = tap
 
         var asbd = AudioStreamBasicDescription()
@@ -38,8 +38,8 @@ final class SystemAudioTap: @unchecked Sendable {
         var addr = AudioObjectPropertyAddress(mSelector: kAudioTapPropertyFormat, mScope: kAudioObjectPropertyScopeGlobal,
                                               mElement: kAudioObjectPropertyElementMain)
         do {
-            try Self.check(AudioObjectGetPropertyData(tap, &addr, 0, nil, &size, &asbd), "读取系统声音的格式")
-            guard let format = AVAudioFormat(streamDescription: &asbd) else { throw Failure(message: "系统声音的格式不支持") }
+            try Self.check(AudioObjectGetPropertyData(tap, &addr, 0, nil, &size, &asbd), String(localized: "读取系统声音的格式"))
+            guard let format = AVAudioFormat(streamDescription: &asbd) else { throw Failure(message: String(localized: "系统声音的格式不支持")) }
 
             let outputUID = try Self.defaultOutputUID()
             let description: [String: Any] = [
@@ -53,16 +53,16 @@ final class SystemAudioTap: @unchecked Sendable {
                 kAudioAggregateDeviceTapListKey: [[kAudioSubTapDriftCompensationKey: true, kAudioSubTapUIDKey: desc.uuid.uuidString]],
             ]
             var agg = AudioObjectID(kAudioObjectUnknown)
-            try Self.check(AudioHardwareCreateAggregateDevice(description as CFDictionary, &agg), "创建录音用的聚合设备")
+            try Self.check(AudioHardwareCreateAggregateDevice(description as CFDictionary, &agg), String(localized: "创建录音用的聚合设备"))
             aggregateID = agg
 
             var proc: AudioDeviceIOProcID?
             try Self.check(AudioDeviceCreateIOProcIDWithBlock(&proc, agg, queue) { _, input, _, _, _ in
                 guard let buffer = AVAudioPCMBuffer(pcmFormat: format, bufferListNoCopy: input, deallocator: nil) else { return }
                 handler(buffer)
-            }, "接收系统声音")
+            }, String(localized: "接收系统声音"))
             procID = proc
-            try Self.check(AudioDeviceStart(agg, proc), "开始录系统声音")
+            try Self.check(AudioDeviceStart(agg, proc), String(localized: "开始录系统声音"))
         } catch {
             stop()
             throw error
@@ -112,13 +112,13 @@ final class SystemAudioTap: @unchecked Sendable {
         var device = AudioObjectID(kAudioObjectUnknown)
         var size = UInt32(MemoryLayout<AudioObjectID>.size)
         var addr = defaultOutputAddress
-        try check(AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &device), "找默认的声音输出设备")
+        try check(AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &device), String(localized: "找默认的声音输出设备"))
         var uid: Unmanaged<CFString>?
         size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
         var uidAddr = AudioObjectPropertyAddress(mSelector: kAudioDevicePropertyDeviceUID, mScope: kAudioObjectPropertyScopeGlobal,
                                                  mElement: kAudioObjectPropertyElementMain)
-        try check(AudioObjectGetPropertyData(device, &uidAddr, 0, nil, &size, &uid), "读取输出设备")
-        guard let s = uid?.takeRetainedValue() else { throw Failure(message: "找不到声音输出设备") }
+        try check(AudioObjectGetPropertyData(device, &uidAddr, 0, nil, &size, &uid), String(localized: "读取输出设备"))
+        guard let s = uid?.takeRetainedValue() else { throw Failure(message: String(localized: "找不到声音输出设备")) }
         return s as String
     }
 
@@ -140,6 +140,6 @@ final class SystemAudioTap: @unchecked Sendable {
 
     private static func check(_ status: OSStatus, _ what: String) throws {
         guard status != noErr else { return }
-        throw Failure(message: "\(what)失败（错误 \(status)）。需要 macOS 14.4 或更新的系统")
+        throw Failure(message: String(localized: "\(what)失败（错误 \(Int(status))）。需要 macOS 14.4 或更新的系统"))
     }
 }

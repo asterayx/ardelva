@@ -221,7 +221,7 @@ struct MarkdownStyler {
                 if let lang, ["html", "htm", "svg"].contains(lang), close > lineNo + 1, !isActive(block),
                    !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                     let svg = lang == "svg"
-                    if webEmbed(svg ? WebPreview.svgPage(body) : body, title: svg ? "SVG 预览" : "网页预览", line: lineRange) {
+                    if webEmbed(svg ? WebPreview.svgPage(body) : body, title: svg ? String(localized: "SVG 预览") : String(localized: "网页预览"), line: lineRange) {
                         for i in (lineNo + 1)...close { collapse(lines[i].enclosing) }
                         continue
                     }
@@ -729,7 +729,7 @@ enum MDPropsRenderer {
         func attr(_ s: String, _ f: UIFont, _ c: UIColor) -> NSAttributedString {
             NSAttributedString(string: s, attributes: [.font: f, .foregroundColor: c, .paragraphStyle: para])
         }
-        let title = attr(props.isEmpty ? "属性（点一下添加）" : "属性", .systemFont(ofSize: size * 0.85, weight: .medium), dim)
+        let title = attr(props.isEmpty ? String(localized: "属性（点一下添加）") : String(localized: "属性"), .systemFont(ofSize: size * 0.85, weight: .medium), dim)
         let titleH = ceil(title.size().height)
         var heights: [CGFloat] = []
         for (k, v) in rows {
@@ -1212,7 +1212,7 @@ struct NoteTextEditor: UIViewRepresentable {
         /// 选中文字后的菜单里加「助理」（打开笔记助理，回答写回选中处）
         func textView(_ tv: UITextView, editMenuForTextIn range: NSRange, suggestedActions: [UIMenuElement]) -> UIMenu? {
             guard range.length > 0 else { return nil }
-            let ai = UIAction(title: "助理", image: UIImage(systemName: "sparkles")) { [weak self] _ in
+            let ai = UIAction(title: String(localized: "助理"), image: UIImage(systemName: "sparkles")) { [weak self] _ in
                 self?.parent.onAI(range, nil)
             }
             return UIMenu(children: [ai] + suggestedActions)
@@ -1426,7 +1426,7 @@ struct NoteTextEditor: UIViewRepresentable {
             UIPasteboard.general.string = codeBody(at: start, in: tv.text as NSString).body
             UINotificationFeedbackGenerator().notificationOccurred(.success)
             let toast = UILabel()
-            toast.text = "  已复制  "
+            toast.text = "  " + String(localized: "已复制") + "  "
             toast.font = .systemFont(ofSize: 13, weight: .medium)
             toast.textColor = .white
             toast.backgroundColor = UIColor.black.withAlphaComponent(0.75)
@@ -1446,7 +1446,7 @@ struct NoteTextEditor: UIViewRepresentable {
             guard let re = try? NSRegularExpression(pattern: "^(\\s*)(`{3,}|~{3,})[ \\t]*([^\\s`]*)"),
                   let m = re.firstMatch(in: line, range: NSRange(location: 0, length: (line as NSString).length)) else { return }
             let current = (line as NSString).substring(with: m.range(at: 3)).lowercased()
-            let sheet = UIAlertController(title: "代码语言", message: nil, preferredStyle: .actionSheet)
+            let sheet = UIAlertController(title: String(localized: "代码语言"), message: nil, preferredStyle: .actionSheet)
             for (v, label) in MDCodeHeadRenderer.languages {
                 sheet.addAction(UIAlertAction(title: v == current ? "✓ \(label)" : label, style: .default) { [weak self, weak tv] _ in
                     guard let self, let tv, v != current else { return }
@@ -1458,7 +1458,7 @@ struct NoteTextEditor: UIViewRepresentable {
                     self.replace(NSRange(location: fence.location, length: m.range.length), with: head, in: tv)
                 })
             }
-            sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+            sheet.addAction(UIAlertAction(title: String(localized: "取消"), style: .cancel))
             sheet.popoverPresentationController?.sourceView = tv
             sheet.popoverPresentationController?.sourceRect = anchor
             var top = tv.window?.rootViewController
@@ -1472,17 +1472,17 @@ struct NoteTextEditor: UIViewRepresentable {
             let re = try? NSRegularExpression(pattern: "^\\[\\^\(esc)\\]:[ \\t]*(.*)$", options: [.anchorsMatchLines])
             let ns = tv.text as NSString
             let m = re?.firstMatch(in: tv.text, range: NSRange(location: 0, length: ns.length))
-            let body = m.map { ns.substring(with: $0.range(at: 1)) } ?? "还没有写这条脚注。在文末加一行 [^\(name)]: 内容"
-            let alert = UIAlertController(title: "脚注 \(name)", message: body, preferredStyle: .alert)
+            let body = m.map { ns.substring(with: $0.range(at: 1)) } ?? String(localized: "还没有写这条脚注。在文末加一行 [^\(name)]: 内容")
+            let alert = UIAlertController(title: String(localized: "脚注 \(name)"), message: body, preferredStyle: .alert)
             if let m {
-                alert.addAction(UIAlertAction(title: "去编辑", style: .default) { [weak tv] _ in
+                alert.addAction(UIAlertAction(title: String(localized: "去编辑"), style: .default) { [weak tv] _ in
                     guard let tv else { return }
                     tv.becomeFirstResponder()
                     tv.selectedRange = NSRange(location: m.range.upperBound, length: 0)
                     tv.scrollRangeToVisible(m.range)
                 })
             }
-            alert.addAction(UIAlertAction(title: "好", style: .cancel))
+            alert.addAction(UIAlertAction(title: String(localized: "好"), style: .cancel))
             var top = tv.window?.rootViewController
             while let next = top?.presentedViewController { top = next }
             top?.present(alert, animated: true)
@@ -1580,7 +1580,7 @@ struct NoteTextEditor: UIViewRepresentable {
         /// 弹出日期选择：选好写回那一行；「去掉」删除这个日期
         func pickDate(_ field: NoteTodo.DateField, current: String?, line: Int? = nil) {
             guard let tv = textView else { return }
-            let vc = TaskDatePickerController(title: (NoteTodo.fieldName[field] ?? "到期") + "日期",
+            let vc = TaskDatePickerController(title: taskDateTitle(field),
                                               date: current.flatMap { NoteTodo.localDate($0) } ?? Date(),
                                               canClear: current != nil) { [weak self] picked in
                 self?.setTaskDate(field, picked.map { NoteTodo.today($0) }, line: line)
@@ -1741,23 +1741,23 @@ struct NoteTextEditor: UIViewRepresentable {
             tools.axis = .horizontal
             tools.spacing = 2
             let items: [(String, String, () -> Void)] = [
-                ("sparkles", "助理（写到这里）", { [weak self] in
+                ("sparkles", String(localized: "助理（写到这里）"), { [weak self] in
                     guard let self, let tv = self.textView else { return }
                     self.parent.onAI(tv.selectedRange, nil)
                 }),
-                ("number", "标题", { [weak self] in self?.linePrefix("## ") }),
-                ("bold", "加粗", { [weak self] in self?.wrap("**", "**") }),
-                ("italic", "斜体", { [weak self] in self?.wrap("*", "*") }),
-                ("list.bullet", "列表", { [weak self] in self?.linePrefix("- ") }),
-                ("checklist", "待办", { [weak self] in self?.linePrefix("- [ ] ") }),
-                ("calendar.badge.clock", "到期日", { [weak self] in self?.pickDueForCurrentLine() }),
-                ("link", "链接笔记", { [weak self] in self?.wrap("[[", "]]") }),
-                ("tag", "标签", { [weak self] in self?.insert("#") }),
-                ("tablecells", "插入表格", { [weak self] in self?.insertTable() }),
-                ("curlybraces.square", "代码块", { [weak self] in self?.insertCode() }),
-                ("photo", "插入图片", { [weak self] in self?.parent.onPickImage() }),
-                ("increase.indent", "缩进", { [weak self] in self?.indent(true) }),
-                ("decrease.indent", "减少缩进", { [weak self] in self?.indent(false) }),
+                ("number", String(localized: "标题"), { [weak self] in self?.linePrefix("## ") }),
+                ("bold", String(localized: "加粗"), { [weak self] in self?.wrap("**", "**") }),
+                ("italic", String(localized: "斜体"), { [weak self] in self?.wrap("*", "*") }),
+                ("list.bullet", String(localized: "列表"), { [weak self] in self?.linePrefix("- ") }),
+                ("checklist", String(localized: "toolbar.todo", defaultValue: "待办"), { [weak self] in self?.linePrefix("- [ ] ") }),
+                ("calendar.badge.clock", String(localized: "到期日"), { [weak self] in self?.pickDueForCurrentLine() }),
+                ("link", String(localized: "链接笔记"), { [weak self] in self?.wrap("[[", "]]") }),
+                ("tag", String(localized: "标签"), { [weak self] in self?.insert("#") }),
+                ("tablecells", String(localized: "插入表格"), { [weak self] in self?.insertTable() }),
+                ("curlybraces.square", String(localized: "代码块"), { [weak self] in self?.insertCode() }),
+                ("photo", String(localized: "插入图片"), { [weak self] in self?.parent.onPickImage() }),
+                ("increase.indent", String(localized: "缩进"), { [weak self] in self?.indent(true) }),
+                ("decrease.indent", String(localized: "减少缩进"), { [weak self] in self?.indent(false) }),
             ]
             for (icon, label, run) in items {
                 let b = UIButton(type: .system, primaryAction: UIAction(image: UIImage(systemName: icon)) { _ in run() })
@@ -1778,18 +1778,18 @@ struct NoteTextEditor: UIViewRepresentable {
                 tools.heightAnchor.constraint(equalTo: toolScroll.frameLayoutGuide.heightAnchor),
             ])
             let done = UIButton(type: .system, primaryAction: UIAction(image: UIImage(systemName: "keyboard.chevron.compact.down")) { [weak tv] _ in tv?.resignFirstResponder() })
-            done.accessibilityLabel = "收起键盘"
+            done.accessibilityLabel = String(localized: "收起键盘")
             done.tintColor = UIColor(Theme.ink)
             let undo = UIButton(type: .system, primaryAction: UIAction(image: UIImage(systemName: "arrow.uturn.backward")) { [weak self, weak tv] _ in
                 tv?.undoManager?.undo()
                 self?.refreshUndo()
             })
-            undo.accessibilityLabel = "撤销"
+            undo.accessibilityLabel = String(localized: "撤销")
             let redo = UIButton(type: .system, primaryAction: UIAction(image: UIImage(systemName: "arrow.uturn.forward")) { [weak self, weak tv] _ in
                 tv?.undoManager?.redo()
                 self?.refreshUndo()
             })
-            redo.accessibilityLabel = "重做"
+            redo.accessibilityLabel = String(localized: "重做")
             for b in [undo, redo] {
                 b.tintColor = UIColor(Theme.ink)
                 b.widthAnchor.constraint(equalToConstant: 38).isActive = true
@@ -1960,5 +1960,17 @@ struct NoteTextEditor: UIViewRepresentable {
             tv.selectedRange = NSRange(location: loc - n + (name as NSString).length + 2, length: 0)
             textViewDidChange(tv)
         }
+    }
+}
+
+/// 任务日期选择器的标题（界面文字，和 NoteTodo.fieldName 里写进笔记的词分开）
+fileprivate func taskDateTitle(_ field: NoteTodo.DateField) -> String {
+    switch field {
+    case .due: return String(localized: "到期日期")
+    case .scheduled: return String(localized: "计划日期")
+    case .start: return String(localized: "开始日期")
+    case .done: return String(localized: "完成日期")
+    case .created: return String(localized: "创建日期")
+    case .cancelled: return String(localized: "取消日期")
     }
 }

@@ -1,0 +1,6 @@
+// 设置 → 语言、标签页
+"语言" = "Language";
+"界面、新建笔记用的模板和助理的回答都用这种语言，在所有设备上生效。" = "Used for the interface, new-note templates and the assistant's replies, on all your devices.";
+"重新打开 App 后切换语言" = "Restart the app to switch language";
+"从多任务界面上滑关掉 Ardelva，再打开就是新的语言。" = "Swipe Ardelva away in the app switcher and open it again to use the new language.";
+"好" = "OK";

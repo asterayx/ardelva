@@ -46,7 +46,7 @@ struct MemoryView: View {
 
             Section {
                 NavigationLink { KnowledgeView() } label: {
-                    LabeledContent("知识库", value: "\(memory.documents.count) 个文档 · \(memory.conversationChunks) 段对话")
+                    LabeledContent("知识库", value: String(localized: "\(memory.documents.count) 个文档 · \(memory.conversationChunks) 段对话"))
                 }
                 NavigationLink { MemoryLogView() } label: { Text("修改记录") }
                 NavigationLink { RecallTestView() } label: { Text("检索测试") }
@@ -84,13 +84,13 @@ struct MemoryView: View {
         Button { editing = m } label: {
             VStack(alignment: .leading, spacing: 3) {
                 Text(m.content).foregroundStyle(.primary)
-                Text("\(m.category) · \(m.updated.formatted(date: .abbreviated, time: .omitted))")
+                Text(verbatim: "\(NSLocalizedString(m.category, comment: "")) · \(m.updated.formatted(date: .abbreviated, time: .omitted))")
                     .appFont(.caption).foregroundStyle(.secondary)
             }
         }
         .swipeActions {
             Button("删除", role: .destructive) { Task { _ = await memory.delete(m.id) } }
-            Button(m.core ? "取消核心" : "设为核心") { Task { _ = await memory.update(m.id, core: !m.core) } }
+            Button(m.core ? LocalizedStringKey("取消核心") : LocalizedStringKey("设为核心")) { Task { _ = await memory.update(m.id, core: !m.core) } }
                 .tint(.indigo)
         }
     }
@@ -119,7 +119,7 @@ struct MemoryEditView: View {
                 TextField("例如：用户住在上海浦东，在一家咨询公司做产品经理", text: $content, axis: .vertical)
                     .lineLimit(3...8)
                 Picker("类别", selection: $category) {
-                    ForEach(MemoryItem.categories, id: \.self) { Text($0) }
+                    ForEach(MemoryItem.categories, id: \.self) { Text(LocalizedStringKey($0)).tag($0) }
                 }
                 Toggle("核心资料（每次对话都带上）", isOn: $core)
             }
@@ -134,7 +134,7 @@ struct MemoryEditView: View {
                 }
             }
         }
-        .navigationTitle(original == nil ? "添加记忆" : "编辑记忆")
+        .navigationTitle(original == nil ? LocalizedStringKey("添加记忆") : LocalizedStringKey("编辑记忆"))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
@@ -171,8 +171,8 @@ struct KnowledgeView: View {
                     Button("重新导入全部历史对话") { memory.indexAllConversations() }
                 }
             } footer: {
-                Text(memory.isCloud ? "云端模式：每轮对话结束后由服务端自动存入，删除对话时一并删除。"
-                                    : "每轮对话结束后自动存入，检索时会排除当前正在进行的对话。删除对话时一并删除。").appFont(.footnote)
+                Text(memory.isCloud ? LocalizedStringKey("云端模式：每轮对话结束后由服务端自动存入，删除对话时一并删除。")
+                                    : LocalizedStringKey("每轮对话结束后自动存入，检索时会排除当前正在进行的对话。删除对话时一并删除。")).appFont(.footnote)
             }
             Section {
                 if memory.documents.isEmpty {
@@ -192,8 +192,8 @@ struct KnowledgeView: View {
                 Text("文档（\(memory.documents.count)）").appFont(.footnote)
             } footer: {
                 Text(store.settings.contextualDocs
-                     ? "入库时会先让模型概括全文，再给每一段写一句说明后一起向量化，检索更准，但大文档入库要多花一些时间。"
-                     : "已关闭上下文增强，文档按原文切段入库。").appFont(.footnote)
+                     ? LocalizedStringKey("入库时会先让模型概括全文，再给每一段写一句说明后一起向量化，检索更准，但大文档入库要多花一些时间。")
+                     : LocalizedStringKey("已关闭上下文增强，文档按原文切段入库。")).appFont(.footnote)
             }
         }
         .navigationTitle("知识库")
@@ -247,7 +247,7 @@ struct MemoryLogView: View {
         case "delete": return "－ \(e.before?.content ?? "")"
         default:
             let b = e.before?.content ?? "", a = e.after?.content ?? ""
-            return b == a ? "～ \(a)（调整类别或核心）" : "～ \(b)\n→ \(a)"
+            return b == a ? String(localized: "～ \(a)（调整类别或核心）") : "～ \(b)\n→ \(a)"
         }
     }
 }
@@ -282,7 +282,7 @@ struct RecallTestView: View {
                 }
                 .disabled(query.isEmpty || running)
             } footer: {
-                if let elapsed { Text(String(format: "用时 %.0f 毫秒", elapsed * 1000)) }
+                if let elapsed { Text("用时 \(Int((elapsed * 1000).rounded())) 毫秒") }
             }
             if let degraded { Section { Label(degraded, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) } }
             Section {
@@ -300,14 +300,16 @@ struct RecallTestView: View {
 
     private func label(_ h: SearchHit) -> String {
         switch h.kind {
-        case .memory(let m): return "记忆 · \(m.category)\(m.core ? " · 核心" : "")"
-        case .chunk(let c): return c.source == .document ? "文档 · \(c.title)" : c.title
+        case .memory(let m):
+            let category = NSLocalizedString(m.category, comment: "")
+            return m.core ? String(localized: "记忆 · \(category) · 核心") : String(localized: "记忆 · \(category)")
+        case .chunk(let c): return c.source == .document ? String(localized: "文档 · \(c.title)") : c.title
         }
     }
 
     private func scores(_ h: SearchHit) -> String {
-        var s = String(format: "向量 %.3f  关键词 %.2f  融合 %.4f", h.vector, h.keyword, h.fused)
-        if let r = h.rerank { s += String(format: "  重排 %.3f", r) }
+        var s = String(format: NSLocalizedString("向量 %.3f  关键词 %.2f  融合 %.4f", comment: ""), h.vector, h.keyword, h.fused)
+        if let r = h.rerank { s += String(format: NSLocalizedString("  重排 %.3f", comment: ""), r) }
         return s
     }
 }
@@ -372,10 +374,10 @@ struct MemorySettingsView: View {
 
             Section {
                 NavigationLink { ServiceListView(category: .embedding) } label: {
-                    LabeledContent("向量化", value: store.activeService(.embedding)?.name ?? "未设置")
+                    LabeledContent("向量化", value: store.activeService(.embedding)?.name ?? String(localized: "未设置"))
                 }
                 NavigationLink { ServiceListView(category: .rerank) } label: {
-                    LabeledContent("重排", value: store.activeService(.rerank)?.name ?? "未设置")
+                    LabeledContent("重排", value: store.activeService(.rerank)?.name ?? String(localized: "未设置"))
                 }
                 LabeledContent("已建立索引", value: memory.indexedRatio)
                 Button("重建向量索引") { memory.rebuildIndex() }
@@ -391,7 +393,7 @@ struct MemorySettingsView: View {
                     set: { store.settings.speechMemoryHints = $0; store.save(); if $0 { memory.refreshVocabularyIfNeeded() } }))
                 if store.settings.speechUseMemory {
                     DisclosureGroup("记忆热词 · \(memory.speechVocabulary.count) 个") {
-                        Text(memory.speechVocabulary.isEmpty ? "还没有生成" : memory.speechVocabulary.joined(separator: "、"))
+                        Text(memory.speechVocabulary.isEmpty ? String(localized: "还没有生成") : memory.speechVocabulary.joined(separator: "、"))
                             .appFont(.footnote).foregroundStyle(.secondary).textSelection(.enabled)
                     }
                     Button("重新生成热词") { memory.refreshVocabulary() }
@@ -414,7 +416,7 @@ struct MemorySettingsView: View {
         .navigationTitle("记忆设置")
         .confirmationDialog("确定清空吗？此操作无法撤销。", isPresented: Binding(get: { confirmWipe != nil }, set: { if !$0 { confirmWipe = nil } }),
                             titleVisibility: .visible, presenting: confirmWipe) { t in
-            Button(t == .memories ? "清空所有记忆" : "清空知识库", role: .destructive) {
+            Button(t == .memories ? LocalizedStringKey("清空所有记忆") : LocalizedStringKey("清空知识库"), role: .destructive) {
                 Task { await memory.wipe(memories: t == .memories, knowledge: t == .knowledge) }
             }
         }

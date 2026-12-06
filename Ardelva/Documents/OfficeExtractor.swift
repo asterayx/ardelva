@@ -16,14 +16,14 @@ enum OfficeExtractor {
         case "docx": return try docx(zip)
         case "xlsx": return try xlsx(zip)
         case "pptx": return try pptx(zip)
-        default: throw ToolError.message("不支持的 Office 格式：\(ext)")
+        default: throw ToolError.message(String(localized: "不支持的 Office 格式：\(ext)"))
         }
     }
 
     // MARK: - Word
 
     static func docx(_ zip: ZipReader) throws -> Output {
-        guard let xml = zip.read("word/document.xml") else { throw ToolError.message("不是有效的 Word 文档") }
+        guard let xml = zip.read("word/document.xml") else { throw ToolError.message(String(localized: "不是有效的 Word 文档")) }
         var out: [String] = []
         var para = "", style = "", isList = false, inText = false
         var tableDepth = 0
@@ -74,7 +74,7 @@ enum OfficeExtractor {
         let images = mediaFiles(zip, prefix: "word/media/")
         return Output(markdown: out.joined(separator: "\n\n"),
                       images: images,
-                      summary: "Word · \(paraCount) 段 · \(tableCount) 个表格 · \(images.count) 张图片")
+                      summary: String(localized: "Word · \(paraCount) 段 · \(tableCount) 个表格 · \(images.count) 张图片"))
     }
 
     /// Word 样式 → Markdown 标题。英文模板是 Heading1，中文模板常是 "1"、"2"
@@ -90,7 +90,7 @@ enum OfficeExtractor {
 
     static func pptx(_ zip: ZipReader) throws -> Output {
         let slides = slideOrder(zip)
-        guard !slides.isEmpty else { throw ToolError.message("不是有效的 PowerPoint 文档") }
+        guard !slides.isEmpty else { throw ToolError.message(String(localized: "不是有效的 PowerPoint 文档")) }
         var out: [String] = []
         var images: [(name: String, data: Data)] = []
 
@@ -117,7 +117,7 @@ enum OfficeExtractor {
         }
         return Output(markdown: out.joined(separator: "\n\n"),
                       images: images,
-                      summary: "PPT · \(slides.count) 页 · \(images.count) 张图片")
+                      summary: String(localized: "PPT · \(slides.count) 页 · \(images.count) 张图片"))
     }
 
     /// 按 presentation.xml 中的实际顺序排列幻灯片（文件名编号不代表播放顺序）
@@ -141,7 +141,7 @@ enum OfficeExtractor {
     // MARK: - Excel
 
     static func xlsx(_ zip: ZipReader) throws -> Output {
-        guard let workbook = zip.read("xl/workbook.xml") else { throw ToolError.message("不是有效的 Excel 文档") }
+        guard let workbook = zip.read("xl/workbook.xml") else { throw ToolError.message(String(localized: "不是有效的 Excel 文档")) }
         let shared = sharedStrings(zip)
         let dateStyles = dateStyleIndexes(zip)
 
@@ -168,7 +168,7 @@ enum OfficeExtractor {
         }
         return Output(markdown: out.joined(separator: "\n\n"),
                       images: mediaFiles(zip, prefix: "xl/media/"),
-                      summary: "Excel · \(sheets.count) 个工作表")
+                      summary: String(localized: "Excel · \(sheets.count) 个工作表"))
     }
 
     private static func sharedStrings(_ zip: ZipReader) -> [String] {

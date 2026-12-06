@@ -7,9 +7,9 @@ enum CloudError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .notConfigured: return "还没有填写云端服务器地址或访问令牌"
-        case .badURL(let s): return "地址无效：\(s)"
-        case .http(let code, let msg): return msg.isEmpty ? "服务器返回 HTTP \(code)" : "\(msg)（HTTP \(code)）"
+        case .notConfigured: return String(localized: "还没有填写云端服务器地址或访问令牌")
+        case .badURL(let s): return String(localized: "地址无效：\(s)")
+        case .http(let code, let msg): return msg.isEmpty ? String(localized: "服务器返回 HTTP \(code)") : String(localized: "\(msg)（HTTP \(code)）")
         }
     }
 

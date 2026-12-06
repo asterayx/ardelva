@@ -29,10 +29,10 @@ enum LLMError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .invalidURL(let u): return "无效的地址：\(u)"
-        case .http(let code, let body): return "HTTP \(code)：\(Self.extractMessage(body))"
-        case .badResponse(let s): return "无法解析响应：\(s.prefix(300))"
-        case .api(let s): return "API 错误：\(s)"
+        case .invalidURL(let u): return String(localized: "无效的地址：\(u)")
+        case .http(let code, let body): return String(localized: "HTTP \(code)：\(Self.extractMessage(body))")
+        case .badResponse(let s): return String(localized: "无法解析响应：\(String(s.prefix(300)))")
+        case .api(let s): return String(localized: "API 错误：\(s)")
         }
     }
 

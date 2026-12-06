@@ -158,7 +158,7 @@ final class MeetingRecorder {
     func start(_ m: CloudMeeting) async throws {
         if state == .recording { return }
         guard await AVAudioApplication.requestRecordPermission() else {
-            throw Failure(message: "没有麦克风权限：请在「设置 > Ardelva」里允许使用麦克风")
+            throw Failure(message: String(localized: "没有麦克风权限：请在「设置 > Ardelva」里允许使用麦克风"))
         }
         let s = AVAudioSession.sharedInstance()
         try s.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .allowBluetooth, .defaultToSpeaker])
@@ -215,7 +215,7 @@ final class MeetingRecorder {
         ]
         let r = try AVAudioRecorder(url: url, settings: settings)
         r.isMeteringEnabled = true
-        guard r.record() else { throw Failure(message: "无法开始录音（麦克风可能正被其他 App 占用）") }
+        guard r.record() else { throw Failure(message: String(localized: "无法开始录音（麦克风可能正被其他 App 占用）")) }
         recorder = r
         segmentStart = Date()
         segmentPeak = -160
@@ -277,7 +277,7 @@ final class MeetingRecorder {
             meterTimer?.invalidate(); meterTimer = nil
             level = 0
             state = .interrupted
-            Self.notify("录音被打断了", "「\(title)」的录音已暂停，回到 Ardelva 点「继续录音」。")
+            Self.notify(String(localized: "录音被打断了"), String(localized: "「\(title)」的录音已暂停，回到 Ardelva 点「继续录音」。"))
         case .ended:
             if state == .interrupted && resume { Task { await self.resume() } }
         default:
@@ -365,7 +365,7 @@ final class MeetingUploader {
         var tries = 0
         while let item = items().first {
             let (file, m) = item
-            guard let api = MeetingStore.shared.api else { lastError = "没有登录云端，录音先存在手机上"; return }
+            guard let api = MeetingStore.shared.api else { lastError = String(localized: "没有登录云端，录音先存在手机上"); return }
             guard let data = try? Data(contentsOf: file) else { remove(file); continue }
             var q = URLComponents()
             q.queryItems = [
@@ -385,7 +385,7 @@ final class MeetingUploader {
                     lastError = error.localizedDescription
                 } else {
                     tries += 1
-                    lastError = "上传失败，稍后自动重试"
+                    lastError = String(localized: "上传失败，稍后自动重试")
                     if tries >= 6 { pending = items().count; return }   // 等网络恢复或下次打开再传
                     try? await Task.sleep(for: .seconds(min(60, 3 * pow(2, Double(tries)))))
                 }

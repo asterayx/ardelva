@@ -323,13 +323,14 @@ enum NotePages {
     }
 
     static func render(_ r: (pages: [Entry], total: Int, errors: [String]), _ q: Query) -> String {
-        var lines = ["> **页面查询** · \(r.total) 篇" + (r.pages.count < r.total ? "，显示 \(r.pages.count) 篇" : ""), ">"]
-        if !r.errors.isEmpty { lines.append("> 看不懂的条件：\(r.errors.joined(separator: "；"))") }
-        if r.pages.isEmpty { lines.append("> 没有符合条件的页面") }
+        var lines = ["> " + (r.pages.count < r.total ? String(localized: "**页面查询** · \(r.total) 篇，显示 \(r.pages.count) 篇") : String(localized: "**页面查询** · \(r.total) 篇")), ">"]
+        if !r.errors.isEmpty { lines.append("> " + String(localized: "看不懂的条件：\(r.errors.joined(separator: String(localized: "；")))")) }
+        if r.pages.isEmpty { lines.append("> " + String(localized: "没有符合条件的页面")) }
         switch q.view {
         case .table where !r.pages.isEmpty:
             let cols = q.fields.isEmpty ? ["日期", "类型"] : q.fields
-            lines.append("> | 页面 | " + cols.map(cell).joined(separator: " | ") + " |")
+            let heads = q.fields.isEmpty ? [String(localized: "日期"), String(localized: "类型")] : cols.map(cell)
+            lines.append("> | " + String(localized: "页面") + " | " + heads.joined(separator: " | ") + " |")
             lines.append("> |" + String(repeating: " --- |", count: cols.count + 1))
             for e in r.pages {
                 let vals = cols.map { c -> String in
@@ -452,7 +453,7 @@ struct ChildPagesSheet: View {
                         }
                     }
                 } footer: {
-                    Text(kids.isEmpty ? "还没有子页面。子页面的属性里写着「上级: \"[[\(NotePaths.baseName(path))]]\"」，和放在哪个文件夹无关。" : "父子关系由子页面属性里的「上级」决定，和放在哪个文件夹无关。")
+                    Text(kids.isEmpty ? String(localized: "还没有子页面。子页面的属性里写着「上级: \"[[\(NotePaths.baseName(path))]]\"」，和放在哪个文件夹无关。") : String(localized: "父子关系由子页面属性里的「上级」决定，和放在哪个文件夹无关。"))
                 }
             }
             .navigationTitle("子页面")
@@ -503,13 +504,13 @@ struct NewPageSheet: View {
                 Section("类型") {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 8)], spacing: 8) {
                         if let onDaily {
-                            typeCard("今日手帐", icon: "calendar", on: false) { dismiss(); onDaily() }
+                            typeCard(String(localized: "今日手帐"), icon: "calendar", on: false) { dismiss(); onDaily() }
                         }
                         ForEach(cards(tpls, s), id: \.path) { t in
                             let n = Self.templateName(t.path, s)
                             typeCard(n, icon: Self.icons[n] ?? "doc.text", on: template == t.path) { template = t.path }
                         }
-                        typeCard("空白页", icon: "doc", on: template.isEmpty) { template = "" }
+                        typeCard(String(localized: "空白页"), icon: "doc", on: template.isEmpty) { template = "" }
                     }
                     .padding(.vertical, 4)
                 }

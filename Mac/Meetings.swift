@@ -51,7 +51,7 @@ struct MeetingInput: Encodable {
 
     init(event e: CalEvent, calendarName: String?) {
         eventKey = "cal:\(e.id)"
-        title = e.title.isEmpty ? "会议" : e.title
+        title = e.title.isEmpty ? String(localized: "会议") : e.title
         start = e.allDay ? nil : e.start
         end = e.allDay ? nil : e.end
         allDay = e.allDay
@@ -116,7 +116,7 @@ final class MeetingStore {
     }
 
     func openMeeting(_ input: MeetingInput) async throws -> Meeting {
-        guard let api = Account.shared.api else { throw API.Failure.http(0, "请先登录") }
+        guard let api = Account.shared.api else { throw API.Failure.http(0, String(localized: "请先登录")) }
         struct Opened: Decodable { var meeting: Meeting }
         let m = try await api.post("/meetings", input, as: Opened.self).meeting
         if let i = meetings.firstIndex(where: { $0.id == m.id }) { meetings[i] = m } else { meetings.insert(m, at: 0) }

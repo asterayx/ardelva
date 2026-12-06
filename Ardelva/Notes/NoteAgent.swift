@@ -44,6 +44,27 @@ struct NoteAgentSheet: View {
     private var name: String { NotePaths.baseName(path).replacingOccurrences(of: ".md", with: "") }
     private var isFile: Bool { !NotePaths.isMarkdown(path) }
 
+    private var welcomeText: String {
+        let sel = selection.isEmpty ? "" : String(localized: "和你选中的文字")
+        var s: String
+        if cloudMode {
+            s = String(localized: "助理看得到这篇笔记\(sel)，可以回答问题、写到选中处或光标处、写进这篇或存成新笔记（写入前都会请你确认）。")
+        } else {
+            let write = anchor == nil ? "" : String(localized: "，也可以写到选中处或光标处（写入前请你确认）")
+            s = String(localized: "助理看得到这篇笔记\(sel)，可以回答问题\(write)。")
+        }
+        if let type = pageType?.type, !type.isEmpty {
+            s += "\n" + String(localized: "这是一篇「\(type)」，上面有这类页面的快捷指令。")
+        }
+        return s
+    }
+
+    private var placeholder: String {
+        if isFile { return String(localized: "问这个文件…") }
+        guard let h = here else { return String(localized: "问这篇笔记…") }
+        return h.text.isEmpty ? String(localized: "要在这里写什么？") : String(localized: "要怎么改这段？")
+    }
+
     /// 这篇引用的、库里确实存在的附件
     private var files: [NotesStore.Item] {
         if isFile { return notes.items.filter { $0.path == path } }
@@ -60,13 +81,10 @@ struct NoteAgentSheet: View {
     var body: some View {
         NavigationStack {
             ChatView(conversationID: convID, host: ChatHost(
-                title: "助理 · \(name)",
-                welcomeTitle: isFile ? "关于这个文件" : "关于这篇",
-                welcomeText: (cloudMode
-                    ? "助理看得到这篇笔记\(selection.isEmpty ? "" : "和你选中的文字")，可以回答问题、写到选中处或光标处、写进这篇或存成新笔记（写入前都会请你确认）。"
-                    : "助理看得到这篇笔记\(selection.isEmpty ? "" : "和你选中的文字")，可以回答问题\(anchor == nil ? "" : "，也可以写到选中处或光标处（写入前请你确认）")。")
-                    + (pageType?.type.isEmpty == false ? "\n这是一篇「\(pageType!.type)」，上面有这类页面的快捷指令。" : ""),
-                placeholder: isFile ? "问这个文件…" : here.map { $0.text.isEmpty ? "要在这里写什么？" : "要怎么改这段？" } ?? "问这篇笔记…",
+                title: String(localized: "助理 · \(name)"),
+                welcomeTitle: isFile ? String(localized: "关于这个文件") : String(localized: "关于这篇"),
+                welcomeText: welcomeText,
+                placeholder: placeholder,
                 accessory: AnyView(accessory),
                 onSend: send))
             .id(convID)
@@ -135,10 +153,10 @@ struct NoteAgentSheet: View {
                     .disabled(runner.isBusy(in: convID))
                 }
                 if let a = anchor, output == "note", onAnswer != nil {
-                    chip("写到\(a.label)", system: "text.insert", on: useAnchor) { useAnchor.toggle() }
+                    chip(String(localized: "写到\(a.label)"), system: "text.insert", on: useAnchor) { useAnchor.toggle() }
                 }
                 if !selection.isEmpty && withSelection && here?.text != selection {
-                    chip("选中：\(Self.short(selection))", system: "text.cursor", on: true) { withSelection = false }
+                    chip(String(localized: "选中：\(Self.short(selection))"), system: "text.cursor", on: true) { withSelection = false }
                 }
                 ForEach(files) { f in
                     chip(f.name, system: "paperclip", on: picked.contains(f.path)) {
@@ -146,7 +164,7 @@ struct NoteAgentSheet: View {
                     }
                 }
                 if !isFile && (cloudMode || anchor != nil) {
-                    let noteLabel = anchor != nil && useAnchor ? "写到这里" : "写进这篇"
+                    let noteLabel = anchor != nil && useAnchor ? String(localized: "写到这里") : String(localized: "写进这篇")
                     Menu {
                         Picker("结果", selection: $output) {
                             Text("只回答").tag("answer")
@@ -154,7 +172,7 @@ struct NoteAgentSheet: View {
                             if cloudMode { Text("新建笔记").tag("new_note") }
                         }
                     } label: {
-                        Label(output == "note" ? noteLabel : output == "new_note" ? "新建笔记" : "只回答", systemImage: "arrow.turn.down.right")
+                        Label(output == "note" ? noteLabel : output == "new_note" ? String(localized: "新建笔记") : String(localized: "只回答"), systemImage: "arrow.turn.down.right")
                             .appFont(.caption)
                             .padding(.horizontal, 10).padding(.vertical, 5)
                             .background(Theme.composer, in: Capsule())
@@ -200,7 +218,7 @@ struct NoteAgentSheet: View {
             if cloudMode {
                 // 云端：服务器按 id 读笔记附件
                 let ids = chosen.compactMap { notes.serverId(for: $0.path) }
-                if ids.count < chosen.count { errorText = "有附件还没同步到云端，先不带上它" }
+                if ids.count < chosen.count { errorText = String(localized: "有附件还没同步到云端，先不带上它") }
                 ctx.files = ids.isEmpty ? nil : ids
             } else {
                 // 本机：笔记本身和勾选的附件作为附件发送
@@ -208,7 +226,7 @@ struct NoteAgentSheet: View {
                     if !isFile { atts.insert(try await AttachmentStore.importFile(notes.url(path)), at: 0) }
                     for f in chosen { atts.append(try await AttachmentStore.importFile(notes.url(f.path))) }
                 } catch {
-                    errorText = "读不了附件：\(error.localizedDescription)"
+                    errorText = String(localized: "读不了附件：\(error.localizedDescription)")
                 }
             }
             if store.conversation(target) == nil {

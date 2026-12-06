@@ -37,7 +37,7 @@ struct CloudSettingsView: View {
                 if signedIn {
                     LabeledContent("账号") {
                         VStack(alignment: .trailing, spacing: 2) {
-                            Text(me?.name ?? me?.email ?? (me?.sessionId == "legacy" ? "访问令牌" : "…"))
+                            Text(me?.name ?? me?.email ?? (me?.sessionId == "legacy" ? String(localized: "访问令牌") : "…"))
                             if let e = me?.email, me?.name != nil { Text(e).appFont(.footnote).foregroundStyle(.secondary) }
                         }
                     }
@@ -54,7 +54,7 @@ struct CloudSettingsView: View {
                         Task { await signIn() }
                     } label: {
                         HStack {
-                            Text(cloud.signedOut ? "重新登录" : "登录 / 注册")
+                            Text(cloud.signedOut ? String(localized: "重新登录") : String(localized: "登录 / 注册"))
                             if busy { Spacer(); ProgressView() }
                         }
                     }
@@ -79,8 +79,8 @@ struct CloudSettingsView: View {
                 Text("账号").appFont(.footnote)
             } footer: {
                 Text(loginMode == "token"
-                     ? "这台服务器没有配置账号登录，请使用访问令牌。"
-                     : "用 Ardelva 账号登录（首次登录自动注册）。对话、记忆、模型服务、外部服务、工具和助理设置都跟着账号走，在 iPhone 和网页上修改会互相同步。设备令牌只保存在钥匙串中。")
+                     ? String(localized: "这台服务器没有配置账号登录，请使用访问令牌。")
+                     : String(localized: "用 Ardelva 账号登录（首次登录自动注册）。对话、记忆、模型服务、外部服务、工具和助理设置都跟着账号走，在 iPhone 和网页上修改会互相同步。设备令牌只保存在钥匙串中。"))
                     .appFont(.footnote)
             }
 
@@ -129,7 +129,7 @@ struct CloudSettingsView: View {
                                     Text(s.name)
                                     if s.current { Text("本机").appFont(.caption).foregroundStyle(.tint) }
                                 }
-                                Text("最近活跃 " + s.lastSeen.formatted(.relative(presentation: .named)))
+                                Text("最近活跃 \(s.lastSeen.formatted(.relative(presentation: .named)))")
                                     .appFont(.footnote).foregroundStyle(.secondary)
                             }
                         }
@@ -183,12 +183,12 @@ struct CloudSettingsView: View {
             let token = try await login.login(base: url, fresh: cloud.signedOut || CloudSession.explicitlySignedOut(from: url))
             cloud.updateCredentials(url: url, token: token)
             await refresh()
-            show("已登录" + (me?.email.map { "：\($0)" } ?? ""), ok: true)
+            show(me?.email.map { String(localized: "已登录：\($0)") } ?? String(localized: "已登录"), ok: true)
             if cloud.isActive { cloud.reconnectNow() }
         } catch is CancellationError {
             // 用户关掉了登录窗口
         } catch {
-            show("登录失败：\(error.localizedDescription)", ok: false)
+            show(String(localized: "登录失败：\(error.localizedDescription)"), ok: false)
         }
     }
 
@@ -202,9 +202,9 @@ struct CloudSettingsView: View {
             legacyToken = ""
             showLegacy = false
             await refresh()
-            show("令牌有效", ok: true)
+            show(String(localized: "令牌有效"), ok: true)
         } catch {
-            show("令牌无效：\(error.localizedDescription)", ok: false)
+            show(String(localized: "令牌无效：\(error.localizedDescription)"), ok: false)
         }
     }
 

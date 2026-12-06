@@ -100,7 +100,7 @@ struct CalendarAgendaView: View {
         }
         .task { await model.start() }
         .sheet(item: $editingDue) { t in
-            TaskDateSheet(title: "到期日期", date: t.due, canClear: true) { v in
+            TaskDateSheet(title: String(localized: "到期日期"), date: t.due, canClear: true) { v in
                 act { try notes.setTaskDate(t, .due, v) }
             }
         }
@@ -196,7 +196,7 @@ private struct WeekStrip: View {
             HStack {
                 Button { if let d = cal.date(byAdding: .day, value: -7, to: selected) { onSelect(d) } } label: { Image(systemName: "chevron.left") }
                 Spacer()
-                Text(selected.formatted(.dateTime.year().month(.wide).day().weekday(.wide).locale(Locale(identifier: "zh_CN"))))
+                Text(selected.formatted(.dateTime.year().month(.wide).day().weekday(.wide)))
                     .appFont(.subheadline, weight: .medium)
                 Spacer()
                 Button { if let d = cal.date(byAdding: .day, value: 7, to: selected) { onSelect(d) } } label: { Image(systemName: "chevron.right") }
@@ -226,7 +226,7 @@ private struct WeekStrip: View {
     }
 
     static func weekday(_ d: Date) -> String {
-        ["日", "一", "二", "三", "四", "五", "六"][Calendar.current.component(.weekday, from: d) - 1]
+        d.formatted(.dateTime.weekday(.narrow))
     }
 }
 
@@ -235,7 +235,7 @@ private struct EventRow: View {
     let day: Date
 
     private var timeText: String {
-        if event.isAllDay { return "全天" }
+        if event.isAllDay { return String(localized: "全天") }
         let f = Date.FormatStyle.dateTime.hour(.twoDigits(amPM: .omitted)).minute()
         let cal = Calendar.current
         // 跨天的事件：这一天之前开始的显示「…」
@@ -245,15 +245,26 @@ private struct EventRow: View {
     }
 
     /// 别人发来的邀请：自己的回复状态
-    private var inviteStatus: String? {
+    private var myStatus: EKParticipantStatus? {
         guard event.hasAttendees, event.organizer?.isCurrentUser == false,
               let me = event.attendees?.first(where: { $0.isCurrentUser }) else { return nil }
-        switch me.participantStatus {
-        case .accepted: return "已接受"
-        case .declined: return "已拒绝"
-        case .tentative: return "待定"
-        default: return "未回复"
+        return me.participantStatus
+    }
+
+    private var inviteStatus: String? {
+        guard let status = myStatus else { return nil }
+        switch status {
+        case .accepted: return String(localized: "已接受")
+        case .declined: return String(localized: "已拒绝")
+        case .tentative: return String(localized: "待定")
+        default: return String(localized: "未回复")
         }
+    }
+
+    private var declined: Bool { myStatus == .declined }
+    private var unanswered: Bool {
+        guard let status = myStatus else { return false }
+        return status != .accepted && status != .declined && status != .tentative
     }
 
     var body: some View {
@@ -265,17 +276,17 @@ private struct EventRow: View {
                 .fill(Color(cgColor: event.calendar.cgColor))
                 .frame(width: 4)
             VStack(alignment: .leading, spacing: 3) {
-                Text(event.title?.isEmpty == false ? event.title! : "（无标题）")
+                Text(event.title?.isEmpty == false ? event.title! : String(localized: "（无标题）"))
                     .appFont(.body, weight: .medium)
-                    .strikethrough(inviteStatus == "已拒绝")
-                    .foregroundStyle(inviteStatus == "已拒绝" ? .secondary : .primary)
+                    .strikethrough(declined)
+                    .foregroundStyle(declined ? .secondary : .primary)
                 if let loc = event.location, !loc.isEmpty {
                     Label(loc, systemImage: "mappin").appFont(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 HStack(spacing: 6) {
                     Text(event.calendar.title)
                     if event.hasRecurrenceRules { Image(systemName: "repeat") }
-                    if let s = inviteStatus { Text("邀请 · \(s)").foregroundStyle(s == "未回复" ? Color.orange : .secondary) }
+                    if let s = inviteStatus { Text("邀请 · \(s)").foregroundStyle(unanswered ? Color.orange : .secondary) }
                 }
                 .appFont(.caption).foregroundStyle(.secondary)
             }

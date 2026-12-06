@@ -1,0 +1,7 @@
+/* Permission prompts (English). Chinese is in project.yml. */
+"NSCalendarsFullAccessUsageDescription" = "The assistant reads and creates calendar events to help you plan your schedule.";
+"NSRemindersFullAccessUsageDescription" = "The assistant reads and creates reminders to help you manage your tasks.";
+"NSMicrophoneUsageDescription" = "Used for voice input and meeting recording, turning speech into text.";
+"NSSpeechRecognitionUsageDescription" = "Used to turn your speech into text to send to the assistant.";
+"NSLocationWhenInUseUsageDescription" = "Used to find places near you and estimate travel time, only when your question needs your location.";
+"NSLocalNetworkUsageDescription" = "Used to connect to model services on your local network (for example Ollama).";

@@ -62,35 +62,63 @@ enum TaskSchedule: Codable, Hashable {
         switch self {
         case .once(let at):
             let f = DateFormatter()
-            f.locale = Locale(identifier: "zh_CN")
             let sameYear = Calendar.current.component(.year, from: at) == Calendar.current.component(.year, from: Date())
-            f.dateFormat = sameYear ? "M月d日 HH:mm" : "yyyy年M月d日 HH:mm"
-            return "一次 " + f.string(from: at)
+            f.setLocalizedDateFormatFromTemplate(sameYear ? "MMMdHHmm" : "yyyyMMMdHHmm")
+            let when = f.string(from: at)
+            return String(localized: "一次 \(when)")
         case .daily(let time, let weekdays):
             let days = Set(weekdays ?? [])
-            if days.isEmpty || days.count == 7 { return "每天 \(time)" }
-            if days == [1, 2, 3, 4, 5] { return "每个工作日 \(time)" }
-            if days == [6, 7] { return "每个周末 \(time)" }
+            if days.isEmpty || days.count == 7 { return String(localized: "每天 \(time)") }
+            if days == [1, 2, 3, 4, 5] { return String(localized: "每个工作日 \(time)") }
+            if days == [6, 7] { return String(localized: "每个周末 \(time)") }
             let names = days.sorted().compactMap { TaskSchedule.weekdayName($0) }
-            return "每周" + names.joined(separator: "、") + " \(time)"
+            let list = names.joined(separator: String(localized: "、"))
+            return String(localized: "每周\(list) \(time)")
         case .monthly(let day, let time):
-            return "每月 \(day) 日 \(time)"
+            return String(localized: "每月 \(day) 日 \(time)")
         case .interval(let minutes):
-            return "每 " + TaskSchedule.durationText(minutes: minutes)
+            return TaskSchedule.everyText(minutes: minutes)
         }
     }
 
-    static func weekdayName(_ d: Int) -> String? {
-        let names = ["一", "二", "三", "四", "五", "六", "日"]
-        guard (1...7).contains(d) else { return nil }
-        return names[d - 1]
+    /// 界面语言的日历（周几的名字跟着 App 的语言，而不是系统地区）
+    private static var uiCalendar: Calendar {
+        var c = Calendar(identifier: .gregorian)
+        c.locale = Locale(identifier: Bundle.main.preferredLocalizations.first ?? "zh-Hans")
+        return c
     }
 
-    static func durationText(minutes: Int) -> String {
-        if minutes % 1440 == 0 { return "\(minutes / 1440) 天" }
-        if minutes % 60 == 0 { return "\(minutes / 60) 小时" }
-        if minutes > 60 { return "\(minutes / 60) 小时 \(minutes % 60) 分钟" }
-        return "\(minutes) 分钟"
+    /// 1=周一 … 7=周日 →「周一」/ "Mon"
+    static func weekdayName(_ d: Int) -> String? {
+        guard (1...7).contains(d) else { return nil }
+        let symbols = uiCalendar.shortStandaloneWeekdaySymbols   // 从周日开始
+        guard symbols.count == 7 else { return nil }
+        return symbols[d % 7]
+    }
+
+    /// 1=周一 … 7=周日 →「一」/ "M"（选择按钮上用）
+    static func weekdayInitial(_ d: Int) -> String? {
+        guard (1...7).contains(d) else { return nil }
+        let symbols = uiCalendar.veryShortStandaloneWeekdaySymbols
+        guard symbols.count == 7 else { return nil }
+        return symbols[d % 7]
+    }
+
+    /// 「每 2 小时」「每 1 天」「每 1 小时 30 分钟」
+    static func everyText(minutes: Int) -> String {
+        if minutes % 1440 == 0 {
+            let n = minutes / 1440
+            return n == 1 ? String(localized: "每 1 天") : String(localized: "每 \(n) 天")
+        }
+        if minutes % 60 == 0 {
+            let n = minutes / 60
+            return n == 1 ? String(localized: "每 1 小时") : String(localized: "每 \(n) 小时")
+        }
+        if minutes > 60 {
+            let h = minutes / 60, m = minutes % 60
+            return String(localized: "每 \(h) 小时 \(m) 分钟")
+        }
+        return String(localized: "每 \(minutes) 分钟")
     }
 }
 
@@ -113,9 +141,9 @@ struct ScheduledTask: Decodable, Identifiable, Hashable {
 
     var lastStatusText: String? {
         switch lastStatus {
-        case "ok"?: return "成功"
-        case "error"?: return "出错"
-        case "skipped"?: return "已跳过（上次还没跑完）"
+        case "ok"?: return String(localized: "成功")
+        case "error"?: return String(localized: "出错")
+        case "skipped"?: return String(localized: "已跳过（上次还没跑完）")
         case let s?: return s
         case nil: return nil
         }
@@ -186,14 +214,14 @@ struct RunLog: Decodable, Identifiable, Hashable {
 
     var statusText: String {
         switch status {
-        case "running"?: return "进行中"
-        case "ok"?: return "完成"
-        case "error"?: return "出错"
-        case "cancelled"?: return "已停止"
-        case "max_steps"?: return "达到最大步数"
-        case "refused"?: return "模型拒答"
+        case "running"?: return String(localized: "进行中")
+        case "ok"?: return String(localized: "完成")
+        case "error"?: return String(localized: "出错")
+        case "cancelled"?: return String(localized: "已停止")
+        case "max_steps"?: return String(localized: "达到最大步数")
+        case "refused"?: return String(localized: "模型拒答")
         case let s?: return s
-        case nil: return "未知"
+        case nil: return String(localized: "未知")
         }
     }
 
@@ -268,8 +296,13 @@ struct CloudSandboxStats: Decodable {
         var id: Double { ts }
         var date: Date { Date(timeIntervalSince1970: ts / 1000) }
         var resultText: String {
-            if ok { return "成功" }
-            switch status { case 504: return "超时"; case 499: return "已取消"; case 0: return "启动失败"; default: return "出错" }
+            if ok { return String(localized: "成功") }
+            switch status {
+            case 504: return String(localized: "超时")
+            case 499: return String(localized: "已取消")
+            case 0: return String(localized: "启动失败")
+            default: return String(localized: "出错")
+            }
         }
     }
     var runs: Double
@@ -305,7 +338,8 @@ struct CloudApiServiceStats: Decodable, Hashable, Identifiable {
     var kindLabel: String { CloudApiCall.kindLabel(kind) }
     var usage: String {
         if (inputTokens ?? 0) > 0 || (outputTokens ?? 0) > 0 {
-            return "tokens 入 \(StatFormat.count(inputTokens)) · 出 \(StatFormat.count(outputTokens))"
+            let inText = StatFormat.count(inputTokens), outText = StatFormat.count(outputTokens)
+            return String(localized: "tokens 入 \(inText) · 出 \(outText)")
         }
         return StatFormat.bytes(bytesIn)
     }
@@ -336,20 +370,20 @@ struct CloudApiCall: Decodable, Hashable, Identifiable {
 
     static func kindLabel(_ k: String) -> String {
         switch k {
-        case "llm": return "模型"
-        case "embedding": return "向量"
-        case "rerank": return "重排"
-        case "speech": return "语音"
-        case "search": return "搜索"
-        case "extract": return "网页提取"
-        case "maps": return "地图"
+        case "llm": return String(localized: "模型")
+        case "embedding": return String(localized: "向量")
+        case "rerank": return String(localized: "重排")
+        case "speech": return String(localized: "语音")
+        case "search": return String(localized: "搜索")
+        case "extract": return String(localized: "网页提取")
+        case "maps": return String(localized: "地图")
         case "mcp": return "MCP"
-        case "custom": return "自定义工具"
-        case "http": return "HTTP 请求"
-        case "push": return "推送"
-        case "auth": return "登录"
-        case "sandbox": return "代码沙盒"
-        default: return "其他"
+        case "custom": return String(localized: "自定义工具")
+        case "http": return String(localized: "HTTP 请求")
+        case "push": return String(localized: "推送")
+        case "auth": return String(localized: "登录")
+        case "sandbox": return String(localized: "代码沙盒")
+        default: return String(localized: "其他")
         }
     }
 }
@@ -360,19 +394,32 @@ enum StatFormat {
     /// 毫秒 → 「820 毫秒」「1.2 秒」「2 分 5 秒」
     static func ms(_ v: Double?) -> String {
         guard let v, v.isFinite else { return "—" }
-        if v < 1000 { return "\(Int(v.rounded())) 毫秒" }
+        if v < 1000 {
+            let n = Int(v.rounded())
+            return String(localized: "\(n) 毫秒")
+        }
         let s = v / 1000
-        if s < 60 { return String(format: "%.1f 秒", s) }
+        if s < 60 {
+            let secText = String(format: "%.1f", s)
+            return String(localized: "\(secText) 秒")
+        }
         let total = Int(s.rounded())
-        if total >= 3600 { return "\(total / 3600) 小时 \((total % 3600) / 60) 分" }
-        return "\(total / 60) 分 \(total % 60) 秒"
+        if total >= 3600 {
+            let h = total / 3600, m = (total % 3600) / 60
+            return String(localized: "\(h) 小时 \(m) 分")
+        }
+        let m = total / 60, sec = total % 60
+        return String(localized: "\(m) 分 \(sec) 秒")
     }
 
     /// 12345 → 「1.2 万」，999 → 「999」
     static func count(_ v: Double?) -> String {
         guard let v, v.isFinite else { return "—" }
-        if v >= 100_000_000 { return String(format: "%.1f 亿", v / 100_000_000) }
-        if v >= 10_000 { return String(format: "%.1f 万", v / 10_000) }
+        // 中文「1.2万」「3.4亿」，英文 "12K" "340M"（跟着界面语言）
+        if v >= 10_000 {
+            let locale = Locale(identifier: Bundle.main.preferredLocalizations.first ?? "zh-Hans")
+            return v.formatted(.number.notation(.compactName).precision(.fractionLength(0...1)).locale(locale))
+        }
         return "\(Int(v.rounded()))"
     }
 

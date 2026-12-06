@@ -44,11 +44,11 @@ struct RunStatsView: View {
                 Section {
                     Chart(list) { d in
                         BarMark(x: .value("日期", d.shortLabel), y: .value("成功", d.ok ?? 0))
-                            .foregroundStyle(by: .value("结果", "成功"))
+                            .foregroundStyle(by: .value("结果", Self.okSeries))
                         BarMark(x: .value("日期", d.shortLabel), y: .value("出错", d.errors ?? 0))
-                            .foregroundStyle(by: .value("结果", "出错"))
+                            .foregroundStyle(by: .value("结果", Self.errorSeries))
                     }
-                    .chartForegroundStyleScale(["成功": Color.green, "出错": Color.red])
+                    .chartForegroundStyleScale([Self.okSeries: Color.green, Self.errorSeries: Color.red])
                     .frame(height: 160)
                     .padding(.vertical, 4)
                     ForEach(Array(list.reversed())) { d in
@@ -89,7 +89,7 @@ struct RunStatsView: View {
                     LabeledContent("累计时长", value: StatFormat.ms(sb.totalMs))
                     LabeledContent("每次平均", value: StatFormat.ms(sb.avgMs))
                     LabeledContent("最长一次", value: StatFormat.ms(sb.maxMs))
-                    LabeledContent("冷启动", value: sb.coldStarts > 0 ? "\(StatFormat.count(sb.coldStarts)) 次 · 平均等待 \(StatFormat.ms(sb.avgColdStartMs))" : "0 次")
+                    LabeledContent("冷启动", value: sb.coldStarts > 0 ? String(localized: "\(StatFormat.count(sb.coldStarts)) 次 · 平均等待 \(StatFormat.ms(sb.avgColdStartMs))") : String(localized: "0 次"))
                     if sb.errors > 0 { LabeledContent("出错", value: StatFormat.count(sb.errors)) }
                     Chart(sb.days) { d in
                         BarMark(x: .value("日期", String(d.date.suffix(5))), y: .value("秒", d.totalMs / 1000))
@@ -122,7 +122,7 @@ struct RunStatsView: View {
                         }
                     }
                     NavigationLink {
-                        ApiCallsView(title: "最近出错", errorsOnly: true)
+                        ApiCallsView(title: String(localized: "最近出错"), errorsOnly: true)
                     } label: {
                         Label("最近出错的调用", systemImage: "exclamationmark.triangle")
                     }
@@ -151,14 +151,18 @@ struct RunStatsView: View {
         .task(id: days) { await load() }
     }
 
+    /// 图例里的两个系列名
+    private static let okSeries = String(localized: "成功")
+    private static let errorSeries = String(localized: "出错")
+
     private func apiSubtitle(_ a: CloudApiServiceStats) -> String {
         var parts = [a.kindLabel]
         if let n = a.note, !n.isEmpty, n != a.service { parts.append(n) }
         if let m = a.model, !m.isEmpty { parts.append(m) }
-        if (a.errors ?? 0) > 0 { parts.append("出错 \(StatFormat.count(a.errors))") }
-        parts.append("平均 \(StatFormat.ms(a.avgMs))")
+        if (a.errors ?? 0) > 0 { parts.append(String(localized: "出错 \(StatFormat.count(a.errors))")) }
+        parts.append(String(localized: "平均 \(StatFormat.ms(a.avgMs))"))
         parts.append("P95 \(StatFormat.ms(a.p95Ms))")
-        parts.append("首字节 \(StatFormat.ms(a.avgTtfbMs))")
+        parts.append(String(localized: "首字节 \(StatFormat.ms(a.avgTtfbMs))"))
         parts.append(a.usage)
         return parts.joined(separator: " · ")
     }
@@ -170,7 +174,7 @@ struct RunStatsView: View {
 
     private func load() async {
         guard cloud.isActive else {
-            errorText = "运行统计需要开启云端模式。"
+            errorText = String(localized: "运行统计需要开启云端模式。")
             return
         }
         loading = true
@@ -182,7 +186,7 @@ struct RunStatsView: View {
             sandbox = try? await cloud.fetchSandboxStats(days: days)
             errorText = nil
         } catch {
-            errorText = "加载失败：\(error.localizedDescription)"
+            errorText = String(localized: "加载失败：\(error.localizedDescription)")
         }
     }
 }
@@ -193,7 +197,7 @@ private struct RunRow: View {
 
     private var title: String {
         if let id = run.conversationID, let c = store.conversation(id) { return c.title }
-        return run.trigger == "scheduled" ? "定时任务" : "对话"
+        return run.trigger == "scheduled" ? String(localized: "定时任务") : String(localized: "对话")
     }
 
     var body: some View {
@@ -216,7 +220,10 @@ private struct RunRow: View {
         if let d = run.startedAt { parts.append(d.formatted(date: .abbreviated, time: .shortened)) }
         parts.append(run.statusText)
         if let ms = run.durationMs { parts.append(StatFormat.ms(ms)) }
-        if let s = run.steps { parts.append("\(Int(s)) 步") }
+        if let s = run.steps {
+            let n = Int(s)
+            parts.append(String(localized: "\(n) 步"))
+        }
         if run.inputTokens != nil || run.outputTokens != nil {
             parts.append("tokens \(StatFormat.count(run.inputTokens))/\(StatFormat.count(run.outputTokens))")
         }
@@ -247,9 +254,7 @@ struct SandboxRunsView: View {
                     Spacer()
                     Text(r.date.formatted(date: .abbreviated, time: .standard)).appFont(.caption).foregroundStyle(.secondary)
                 }
-                Text([r.purpose == "attachment" ? "处理附件" : "运行代码",
-                      r.cold == true ? "冷启动" : r.cold == false ? "热启动" : nil,
-                      "容器准备 \(StatFormat.ms(r.prepMs))", r.resultText].compactMap { $0 }.joined(separator: " · "))
+                Text(sandboxSummary(r))
                     .appFont(.caption).foregroundStyle(.secondary)
                 if let e = r.error, !e.isEmpty {
                     Text(e).appFont(.caption).foregroundStyle(.red).lineLimit(3)
@@ -258,6 +263,15 @@ struct SandboxRunsView: View {
         }
         .navigationTitle("每次运行")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func sandboxSummary(_ r: CloudSandboxStats.Run) -> String {
+        var parts: [String] = [r.purpose == "attachment" ? String(localized: "处理附件") : String(localized: "运行代码")]
+        if r.cold == true { parts.append(String(localized: "冷启动")) } else if r.cold == false { parts.append(String(localized: "热启动")) }
+        let prep = StatFormat.ms(r.prepMs)
+        parts.append(String(localized: "容器准备 \(prep)"))
+        parts.append(r.resultText)
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -278,14 +292,14 @@ struct ApiCallsView: View {
                 Section { Text(errorText).appFont(.footnote).foregroundStyle(.red) }
             }
             if loaded && calls.isEmpty {
-                Text(errorsOnly ? "最近没有出错的调用" : "没有记录").foregroundStyle(.secondary)
+                Text(errorsOnly ? String(localized: "最近没有出错的调用") : String(localized: "没有记录")).foregroundStyle(.secondary)
             }
             ForEach(calls) { c in
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Image(systemName: c.ok ? "checkmark.circle" : "xmark.octagon")
                             .foregroundStyle(c.ok ? Color.green : Color.red)
-                        Text(c.status == 0 ? "网络错误" : "\(c.status)").appFont(.callout, .mono)
+                        Text(c.status == 0 ? String(localized: "网络错误") : "\(c.status)").appFont(.callout, .mono)
                         if errorsOnly { Text(c.service).lineLimit(1) }
                         Spacer()
                         Text(c.date.formatted(date: .abbreviated, time: .standard))
@@ -311,8 +325,8 @@ struct ApiCallsView: View {
         var parts: [String] = []
         if let n = c.note, !n.isEmpty { parts.append(n) }
         if let m = c.model, !m.isEmpty { parts.append(m) }
-        parts.append("首字节 \(StatFormat.ms(c.ttfbMs))")
-        parts.append("耗时 \(StatFormat.ms(c.durationMs))")
+        parts.append(String(localized: "首字节 \(StatFormat.ms(c.ttfbMs))"))
+        parts.append(String(localized: "耗时 \(StatFormat.ms(c.durationMs))"))
         if c.inputTokens != nil || c.outputTokens != nil {
             parts.append("tokens \(StatFormat.count(c.inputTokens))/\(StatFormat.count(c.outputTokens))")
         }
@@ -326,7 +340,7 @@ struct ApiCallsView: View {
             calls = try await cloud.fetchApiCalls(kind: kind, service: service, errorsOnly: errorsOnly)
             errorText = nil
         } catch {
-            errorText = "加载失败：\(error.localizedDescription)"
+            errorText = String(localized: "加载失败：\(error.localizedDescription)")
         }
         loaded = true
     }
@@ -344,14 +358,14 @@ struct RunDetailView: View {
 
     static func stepTitle(_ step: RunStepDetail, fallback: Int) -> String {
         let n = step.index.map { Int($0) } ?? fallback
-        return "第 \(n) 步"
+        return String(localized: "第 \(n) 步")
     }
 
     var body: some View {
         List {
             Section {
                 LabeledContent("状态", value: shown.statusText)
-                LabeledContent("触发", value: shown.trigger == "scheduled" ? "定时任务" : "用户")
+                LabeledContent("触发", value: shown.trigger == "scheduled" ? String(localized: "定时任务") : String(localized: "用户"))
                 if let m = shown.model, !m.isEmpty { LabeledContent("模型", value: m) }
                 if let d = shown.startedAt {
                     LabeledContent("开始", value: d.formatted(date: .abbreviated, time: .standard))
@@ -362,7 +376,7 @@ struct RunDetailView: View {
                 LabeledContent("模型耗时", value: StatFormat.ms(shown.llmMs))
                 LabeledContent("工具耗时", value: StatFormat.ms(shown.toolMs))
                 LabeledContent("输入 tokens", value: StatFormat.count(shown.inputTokens))
-                LabeledContent("缓存命中", value: "\(StatFormat.count(shown.cacheReadTokens))（\(StatFormat.ratio(shown.cacheReadTokens, shown.inputTokens))）")
+                LabeledContent("缓存命中", value: String(localized: "\(StatFormat.count(shown.cacheReadTokens))（\(StatFormat.ratio(shown.cacheReadTokens, shown.inputTokens))）"))
                 LabeledContent("输出 tokens", value: StatFormat.count(shown.outputTokens))
                 if let e = shown.error, !e.isEmpty {
                     Text(e).appFont(.footnote).foregroundStyle(.red).textSelection(.enabled)
@@ -381,8 +395,8 @@ struct RunDetailView: View {
                 Section(header: Text(Self.stepTitle(step, fallback: i + 1))) {
                     LabeledContent("首字延迟", value: StatFormat.ms(step.firstTokenMs))
                     LabeledContent("耗时", value: StatFormat.ms(step.durationMs))
-                    LabeledContent("tokens", value: "入 \(StatFormat.count(step.inputTokens)) · 出 \(StatFormat.count(step.outputTokens))")
-                    LabeledContent("缓存命中", value: "\(StatFormat.count(step.cacheReadTokens))（\(StatFormat.ratio(step.cacheReadTokens, step.inputTokens))）")
+                    LabeledContent("tokens", value: String(localized: "入 \(StatFormat.count(step.inputTokens)) · 出 \(StatFormat.count(step.outputTokens))"))
+                    LabeledContent("缓存命中", value: String(localized: "\(StatFormat.count(step.cacheReadTokens))（\(StatFormat.ratio(step.cacheReadTokens, step.inputTokens))）"))
                     if let r = step.stopReason, !r.isEmpty { LabeledContent("停止原因", value: r) }
                     ForEach(Array((step.tools ?? []).enumerated()), id: \.offset) { _, tool in
                         let failed = tool.isError?.value ?? false
@@ -391,7 +405,7 @@ struct RunDetailView: View {
                                 .appFont(.callout, .mono)
                                 .foregroundStyle(failed ? Color.red : Color.primary)
                             Spacer()
-                            Text("\(tool.location == "client" ? "手机" : "服务器") · \(StatFormat.ms(tool.durationMs))")
+                            Text("\(tool.location == "client" ? String(localized: "手机") : String(localized: "服务器")) · \(StatFormat.ms(tool.durationMs))")
                                 .appFont(.caption).foregroundStyle(.secondary)
                         }
                     }
@@ -401,7 +415,7 @@ struct RunDetailView: View {
         .navigationTitle("运行详情")
         .navigationBarTitleDisplayMode(.inline)
         .task {
-            do { run = try await cloud.fetchRun(runID) } catch { errorText = "加载详情失败：\(error.localizedDescription)" }
+            do { run = try await cloud.fetchRun(runID) } catch { errorText = String(localized: "加载详情失败：\(error.localizedDescription)") }
         }
     }
 }

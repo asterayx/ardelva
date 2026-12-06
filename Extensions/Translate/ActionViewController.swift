@@ -31,7 +31,7 @@ final class TranslateActionModel {
     func load() async {
         let l = await ItemLoader.load(context, importFiles: false)
         source = l.text.isEmpty ? (l.url?.absoluteString ?? "") : l.text
-        if source.isEmpty { error = "没有收到文字。请先选中一段文字再使用翻译。" } else { run() }
+        if source.isEmpty { error = String(localized: "没有收到文字。请先选中一段文字再使用翻译。") } else { run() }
     }
 
     func run() {

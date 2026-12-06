@@ -10,12 +10,12 @@ enum NoteProperties {
         var id: String { rawValue }
         var label: String {
             switch self {
-            case .text: return "文字"
-            case .list: return "列表"
-            case .number: return "数字"
-            case .checkbox: return "勾选"
-            case .date: return "日期"
-            case .datetime: return "日期和时间"
+            case .text: return String(localized: "文字")
+            case .list: return String(localized: "列表")
+            case .number: return String(localized: "数字")
+            case .checkbox: return String(localized: "勾选")
+            case .date: return String(localized: "日期")
+            case .datetime: return String(localized: "日期和时间")
             }
         }
         var icon: String {

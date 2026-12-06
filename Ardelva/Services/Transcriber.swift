@@ -49,7 +49,7 @@ enum Transcriber {
             req.httpBody = audio
 
         default:
-            throw ToolError.message("「\(cfg.name)」不是云端语音识别服务")
+            throw ToolError.message(String(localized: "「\(cfg.name)」不是云端语音识别服务"))
         }
 
         req.timeoutInterval = 120
