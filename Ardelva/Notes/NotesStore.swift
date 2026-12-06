@@ -227,8 +227,9 @@ final class NotesStore {
     /// 第一次用时模板文件夹已经存在就不放（用户有自己的模板）
     func seedTemplatesIfNeeded(_ s: NoteTemplates.Settings) async {
         if let cloud, cloud.isActive, let api = cloud.api {
-            // v5：服务器把过时的默认模板（待办、会议记录、读书笔记、周回顾、文章）移进回收站，补上新的默认模板，再调用一次
-            let key = "notes.templatesSeeded.v5." + api.base
+            // v6：服务器把过时的默认模板（待办、会议记录、读书笔记、周回顾、文章）移进回收站，补上新的默认模板，
+            // 日记模板补上「随心聊」一节，再调用一次
+            let key = "notes.templatesSeeded.v6." + api.base
             guard !UserDefaults.standard.bool(forKey: key) else { return }
             await sync()
             do {
@@ -237,6 +238,16 @@ final class NotesStore {
                 await sync()
             } catch {}
             return
+        }
+        // 以前放进去的日记模板只有「随手记」：补上「随心聊」（只做一次）
+        let chatKey = "notes.dailyChatSection.local"
+        if !UserDefaults.standard.bool(forKey: chatKey) {
+            UserDefaults.standard.set(true, forKey: chatKey)
+            let p = NoteTemplates.templatePath(s, s.dailyTemplate)
+            if exists(p) {
+                let old = read(p), next = NoteJournal.withChatSection(old)
+                if next != old { try? write(p, next, sync: false) }
+            }
         }
         let namesKey = "notes.templatesSeededNames.local"
         let all = NoteTemplates.defaults.map(\.name)

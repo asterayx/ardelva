@@ -98,6 +98,16 @@ enum NoteJournal {
         return out + block.joined(separator: "\n")
     }
 
+    /// 日记模板加上「## 随心聊」一节（放在随手记后面）：有随手记、还没有随心聊（或旧名对话记）时才加，否则原样返回
+    static func withChatSection(_ md: String) -> String {
+        let lines = md.components(separatedBy: "\n")
+        guard let jots = section(lines, heading), section(lines, chatHeading) == nil, section(lines, chatOld) == nil else { return md }
+        var last = jots.end - 1
+        while last >= jots.start - 1, last >= 0, lines[last].trimmingCharacters(in: .whitespaces).isEmpty { last -= 1 }
+        let rest = Array(lines[jots.end...]).drop { $0.trimmingCharacters(in: .whitespaces).isEmpty }
+        return (Array(lines[...last]) + ["", "## \(chatHeading)", ""] + Array(rest)).joined(separator: "\n")
+    }
+
     static func time(_ d: NoteTemplates.DateParts = NoteTemplates.now()) -> String {
         String(format: "%02d:%02d", d.hour, d.minute)
     }

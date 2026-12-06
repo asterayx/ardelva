@@ -77,7 +77,7 @@ struct HomeView: View {
     /// 第一次打开：接着今天最近的对话
     private func pickIfNeeded() {
         guard !picked, let note else { return }
-        if let c = store.conversations.filter({ $0.subject?.id == note.id && $0.subject?.via != "note" }).max(by: { $0.updatedAt < $1.updatedAt }) {
+        if let c = store.conversations.filter({ ($0.subject?.id == note.id || $0.subject?.path == note.path) && $0.subject?.via != "note" }).max(by: { $0.updatedAt < $1.updatedAt }) {
             convID = c.id
             picked = true
         } else if !cloud.isActive || cloud.connection == .connected {
