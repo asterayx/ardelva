@@ -91,7 +91,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   const messages = useStore((s) => (convId ? s.messages[convId] : undefined));
   const run = useStore((s) => (convId ? s.runs[convId] ?? null : null));
 
-  // 换了一篇笔记：接着这篇上次的对话
+  // 换了一篇笔记：最近在这篇聊过就接着聊，否则新对话
   useEffect(() => {
     setConvId(pickConv(subject.id, useStore.getState().conversations.filter((c) => c.subject?.id === subject.id)));
     setShowList(false);
@@ -243,9 +243,14 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   );
 }
 
-/// 打开时接着哪个对话：上次在这篇用的（还在的话），否则最近的一个
-function pickConv(subjectId: string, related: { id: string }[]): string | undefined {
+/// 几个小时内再打开接着聊，否则开新对话
+const RESUME_MS = 6 * 3600_000;
+
+/// 打开时接着哪个对话：只接着上次在这篇的助理面板里用的、最近还在聊的那个。
+/// 首页、对话页关联过来的对话（在首页聊的会关联到今天的日记）不自动接上：一打开就是别处的上下文很奇怪，
+/// 它们在标题旁的「N 个对话」列表里
+function pickConv(subjectId: string, related: { id: string; updatedAt: number }[]): string | undefined {
   const last = lastConv(subjectId);
-  if (last && related.some((c) => c.id === last)) return last;
-  return related[0]?.id;
+  const c = last ? related.find((x) => x.id === last) : undefined;
+  return c && Date.now() - c.updatedAt < RESUME_MS ? c.id : undefined;
 }
