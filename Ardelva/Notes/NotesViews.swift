@@ -1062,7 +1062,7 @@ struct QuickOpenSheet: View {
             guard best >= 0 else { continue }
             best += rank[f.path].map { 30 - min($0, 30) } ?? 0
             best += f.isMarkdown ? 5 : 0
-            scored.append((Hit(path: f.path, title: alias ?? f.displayName, sub: alias.map { "别名 · \(f.path)" } ?? (NotePaths.parent(f.path).isEmpty ? nil : f.path)), best))
+            scored.append((Hit(path: f.path, title: alias ?? f.displayName, sub: alias.map { _ in "别名 · \(f.path)" } ?? (NotePaths.parent(f.path).isEmpty ? nil : f.path)), best))
         }
         return scored.sorted { $0.1 > $1.1 }.prefix(60).map(\.0)
     }
