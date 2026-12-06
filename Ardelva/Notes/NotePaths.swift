@@ -172,6 +172,19 @@ enum NotePaths {
         return baseName(path)
     }
 
+    /// 正文从哪里开始（UTF-16 偏移）：开头有属性（--- 块）时是结束的 --- 行之后，否则是 0。起始光标放在这里，不落在属性里
+    static func bodyStart(_ text: String) -> Int {
+        guard text.hasPrefix("---\n") || text.hasPrefix("---\r\n") else { return 0 }
+        let ns = text as NSString
+        var loc = ns.lineRange(for: NSRange(location: 0, length: 0)).upperBound
+        while loc < ns.length {
+            let r = ns.lineRange(for: NSRange(location: loc, length: 0))
+            if ns.substring(with: r).trimmingCharacters(in: .whitespacesAndNewlines) == "---" { return r.upperBound }
+            loc = r.upperBound
+        }
+        return 0
+    }
+
     /// frontmatter 原文（不含 --- 行），没有返回 nil
     static func frontmatter(_ text: String) -> String? {
         guard text.hasPrefix("---\n") || text.hasPrefix("---\r\n") else { return nil }

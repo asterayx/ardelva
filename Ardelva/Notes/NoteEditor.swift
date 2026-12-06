@@ -1031,6 +1031,8 @@ struct NoteTextEditor: UIViewRepresentable {
         tv.smartDashesType = .no
         tv.smartQuotesType = .no
         tv.text = text
+        // 起始光标放在属性（开头的 --- 块）之后
+        tv.selectedRange = NSRange(location: NotePaths.bodyStart(text), length: 0)
         tv.inputAccessoryView = context.coordinator.makeAccessory(for: tv)
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
         tap.delegate = context.coordinator
@@ -1284,7 +1286,7 @@ struct NoteTextEditor: UIViewRepresentable {
             let pos: Int
             switch target {
             case .cursor(let o):
-                let loc = min(max(o, 0), (tv.text as NSString).length)
+                let loc = min(max(o, NotePaths.bodyStart(tv.text)), (tv.text as NSString).length)
                 tv.becomeFirstResponder()
                 tv.selectedRange = NSRange(location: loc, length: 0)
                 tv.scrollRangeToVisible(tv.selectedRange)
