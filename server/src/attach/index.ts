@@ -133,22 +133,41 @@ async function office(id: string, data: Uint8Array, name: string, deps: Attachme
 
 async function pdf(id: string, data: Uint8Array, name: string, deps: AttachmentDeps): Promise<Attachment> {
   const fileKey = await deps.put(name, data, "application/pdf");
-  let pages: string[];
+  let doc: PDFText;
   try {
-    pages = await pdfPageTexts(data);
+    doc = await pdfText(data, deps, MAX_DERIVED_IMAGES);
   } catch (e) {
     const msg = errMsg(e);
     if (/password/i.test(msg)) throw new AttachmentError(`「${name}」有密码保护，请先解除密码。`, 422);
     throw new AttachmentError(`无法打开 PDF：${name}（${msg}）`, 422);
   }
+  const imageKeys: string[] = [];
+  for (const [n, img] of doc.images) imageKeys.push(await deps.put(`${stem(name)}-p${n}.jpg`, img, "image/jpeg"));
+  let summary = `PDF · ${doc.pages} 页`;
+  if (doc.ocrPages) summary += ` · ${doc.ocrPages} 页扫描件已 OCR`;
+  const textKey = doc.text ? await deps.put(name + ".txt", clip(doc.text), "text/plain;charset=utf-8") : null;
+  return { id, kind: "pdf", filename: name, mimeType: "application/pdf", fileKey, textKey, imageKeys: imageKeys.length ? imageKeys : null, summary };
+}
 
-  // 几乎没有文字层的页：扫描件或纯图片页，交给沙盒渲染 + OCR
+export interface PDFText {
+  /// 按页标出页码的全文（「--- 第 n 页 ---」）
+  text: string;
+  pages: number;
+  ocrPages: number;
+  /// 扫描页渲染出的图片（页码 → JPEG），最多 maxImages 张
+  images: Map<number, Uint8Array>;
+}
+
+/// PDF 全文：文字层用 pdf.js；几乎没有文字的页（扫描件）在沙盒里渲染 + OCR（没有沙盒时注明无法识别）。
+/// 附件和 fetch_webpage 读网上的 PDF 共用；密码保护、损坏的文件会抛错
+export async function pdfText(data: Uint8Array, deps: Pick<AttachmentDeps, "sandbox" | "recordSandbox" | "newId">, maxImages = 0): Promise<PDFText> {
+  const pages = await pdfPageTexts(data);
   const scanned = pages.map((t, i) => ({ t, n: i + 1 })).filter((p) => p.t.length < 30).map((p) => p.n);
   const ocrPages = scanned.slice(0, MAX_OCR_PAGES);
-  const rendered = ocrPages.length ? await renderPages(data, ocrPages, deps) : null;
+  const rendered = ocrPages.length ? await renderPages(data, ocrPages, deps, maxImages) : null;
 
   let textOut = "";
-  const imageKeys: string[] = [];
+  const images = new Map<number, Uint8Array>();
   let ocrDone = 0;
   for (const [i, t] of pages.entries()) {
     const n = i + 1;
@@ -157,15 +176,12 @@ async function pdf(id: string, data: Uint8Array, name: string, deps: AttachmentD
     else if (r) {
       ocrDone++;
       textOut += `\n\n--- 第 ${n} 页（扫描页，OCR 识别）---\n` + (r.text.trim() || "[本页没有识别到文字]");
-      if (imageKeys.length < MAX_DERIVED_IMAGES && r.image) imageKeys.push(await deps.put(`${stem(name)}-p${n}.jpg`, r.image, "image/jpeg"));
+      if (images.size < maxImages && r.image) images.set(n, r.image);
     } else if (!t) textOut += `\n\n--- 第 ${n} 页 ---\n[扫描页，${rendered ? "超出 OCR 页数上限" : "服务器没有启用沙盒，无法识别"}]`;
     else textOut += `\n\n--- 第 ${n} 页 ---\n${t}`;
     if (textOut.length > MAX_TEXT_CHARS) { textOut += `\n…[超出长度上限，第 ${n + 1} 页之后已省略]`; break; }
   }
-  let summary = `PDF · ${pages.length} 页`;
-  if (ocrDone) summary += ` · ${ocrDone} 页扫描件已 OCR`;
-  const textKey = textOut.trim() ? await deps.put(name + ".txt", clip(textOut.trim()), "text/plain;charset=utf-8") : null;
-  return { id, kind: "pdf", filename: name, mimeType: "application/pdf", fileKey, textKey, imageKeys: imageKeys.length ? imageKeys : null, summary };
+  return { text: textOut.trim(), pages: pages.length, ocrPages: ocrDone, images };
 }
 
 /// 每页的文字层（pdf.js）
@@ -282,7 +298,7 @@ function withTimeout<T>(p: Promise<T>, ms: number, msg: string): Promise<T> {
 }
 
 /// 在沙盒里运行一段处理脚本，返回 result.json；没有沙盒或失败时返回 null
-async function inSandbox<T>(deps: AttachmentDeps, data: Uint8Array, srcName: string, script: string, extra: Partial<SandboxJob>, timeoutSec: number):
+async function inSandbox<T>(deps: Pick<AttachmentDeps, "sandbox" | "recordSandbox" | "newId">, data: Uint8Array, srcName: string, script: string, extra: Partial<SandboxJob>, timeoutSec: number):
   Promise<{ result: T; box: SandboxHandle; cleanup(): Promise<void> } | null> {
   const box = deps.sandbox();
   if (!box) return null;
@@ -319,13 +335,13 @@ async function inSandbox<T>(deps: AttachmentDeps, data: Uint8Array, srcName: str
   }
 }
 
-async function renderPages(data: Uint8Array, pages: number[], deps: AttachmentDeps): Promise<Map<number, { image: Uint8Array | null; text: string }> | null> {
+async function renderPages(data: Uint8Array, pages: number[], deps: Pick<AttachmentDeps, "sandbox" | "recordSandbox" | "newId">, maxImages: number): Promise<Map<number, { image: Uint8Array | null; text: string }> | null> {
   const res = await inSandbox<{ pages: { page: number; image: string; text: string }[] }>(deps, data, "src.pdf", RENDER_PDF, { pages }, 240);
   if (!res) return null;
   const out = new Map<number, { image: Uint8Array | null; text: string }>();
   for (const [i, p] of res.result.pages.entries()) {
     // 只取需要发给模型的图片，其余只要文字
-    const image = i < MAX_DERIVED_IMAGES ? await res.box.readFile(p.image).catch(() => null) : null;
+    const image = i < maxImages ? await res.box.readFile(p.image).catch(() => null) : null;
     out.set(p.page, { image, text: p.text ?? "" });
   }
   await res.cleanup();

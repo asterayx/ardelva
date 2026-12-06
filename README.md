@@ -47,7 +47,7 @@
 - **可配置的外部服务**：在「设置 → 外部服务」里，每类可以保存多个服务，轻点选择当前使用的，并可直接测试。
   - 语音识别支持三种：任何 OpenAI 兼容的 `/audio/transcriptions` 接口（默认 Qwen3-ASR，另有 OpenAI、Groq、硅基流动、自建 Whisper 预设）、Apple 系统识别（免费，边说边出字），以及 Deepgram。
   - 网页搜索支持 Tavily、Brave、Serper（Google 结果）、Exa、自建 SearXNG。助理用 `search_web` 工具搜索，保存了多个服务时，助理也可以指定用哪一个。
-  - 网页提取支持本机提取（免费，默认）、Jina Reader、Firecrawl（可填自建地址）、Tavily Extract。助理用 `fetch_webpage` 读取网页，网上的 PDF 也能读。
+  - 网页提取支持本机提取（免费，默认）、Jina Reader、Firecrawl（可填自建地址）、Tavily Extract。助理用 `fetch_webpage` 读取网页和网上的 PDF：PDF 不管选了哪个提取服务都在本机（云端模式是服务器）解析，按页标出页码，扫描页自动 OCR；内容长时分段返回（每段最多 1.8 万字），结尾告诉助理下一段从哪里接着读，读过的页面缓存 30 分钟，翻页不用重新下载。
   - 地图与位置支持 Apple 地图（免费，默认）、高德地图 Web 服务、Google Maps Platform。当前位置始终来自手机定位；高德查询时会自动把 GPS 坐标转换成 GCJ-02。
   - 朗读支持 Apple 系统朗读（免费，默认）和 OpenAI 兼容 `/audio/speech`，可以直接试听。
 - **MCP 服务器**：在「工具」页添加远程 MCP 服务器（Streamable HTTP 传输）。

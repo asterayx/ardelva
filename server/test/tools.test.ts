@@ -191,8 +191,9 @@ test("fetch_webpage：本机提取（article 正文、标题、截断）", async
   const ua = lastTo("/page").headers["user-agent"] ?? "";
   assert.match(ua, /iPhone/);
 
+  // 一段最少 1000 字；没读完时给出下一段的 offset
   const short = await t.run!({ url: base + "/page", max_chars: 10 }, ctx(cfg));
-  assert.match(short.text, /内容过长，已截断/);
+  assert.match(short.text, /这一段是第 0–1000 字[\s\S]*用 offset=1000 继续读/);
 
   const plain = await t.run!({ url: base + "/plain" }, ctx(cfg));
   assert.equal(plain.text, `来源：${base}/plain（本机）\n\n<b>原样</b>`);
@@ -218,6 +219,68 @@ test("fetch_webpage：Jina Reader", async () => {
   assert.equal(req.headers.authorization, "Bearer jina-key");
   assert.equal(req.headers["x-return-format"], "markdown");
   assert.equal(req.headers.accept, "application/json");
+});
+
+function makePDF(pages: string[]): Uint8Array {
+  const objs: string[] = ["<< /Type /Catalog /Pages 2 0 R >>"];
+  objs.push(`<< /Type /Pages /Kids [${pages.map((_, i) => `${3 + i * 2} 0 R`).join(" ")}] /Count ${pages.length} >>`);
+  const fontId = 3 + pages.length * 2;
+  pages.forEach((t, i) => {
+    objs.push(`<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents ${4 + i * 2} 0 R /Resources << /Font << /F1 ${fontId} 0 R >> >> >>`);
+    const s = t ? `BT /F1 12 Tf 20 100 Td (${t}) Tj ET` : "";
+    objs.push(`<< /Length ${s.length} >>\nstream\n${s}\nendstream`);
+  });
+  objs.push("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+  let out = "%PDF-1.4\n";
+  const offs: number[] = [];
+  objs.forEach((o, i) => { offs.push(out.length); out += `${i + 1} 0 obj\n${o}\nendobj\n`; });
+  const x = out.length;
+  out += `xref\n0 ${objs.length + 1}\n0000000000 65535 f \n` + offs.map((o) => String(o).padStart(10, "0") + " 00000 n \n").join("");
+  out += `trailer\n<< /Size ${objs.length + 1} /Root 1 0 R >>\nstartxref\n${x}\n%%EOF\n`;
+  return new TextEncoder().encode(out);
+}
+
+test("fetch_webpage：网上的 PDF 在服务器上解析全文（即使选了 Jina），按页标页码", async () => {
+  const pdf = makePDF(["First page of the policy document text", "Second page explains the job differences"]);
+  routes.set("/policy.pdf", (_req, res) => { res.writeHead(200, { "Content-Type": "application/pdf" }); res.end(Buffer.from(pdf)); });
+  // 地址不以 .pdf 结尾、类型也没写对：按文件头识别
+  routes.set("/download", (_req, res) => { res.writeHead(200, { "Content-Type": "application/octet-stream" }); res.end(Buffer.from(pdf)); });
+  const jina = configWith({ services: [svc("e2", "jinaReader", "Jina Reader", base + "/")], activeServiceIDs: { extract: "e2" } });
+  const before = log.length;
+  const out = await tool(serverTools(jina), "fetch_webpage").run!({ url: base + "/policy.pdf" }, ctx(jina));
+  assert.match(out.text, /本机解析 PDF · 2 页/);
+  assert.match(out.text, /--- 第 1 页 ---\nFirst page[\s\S]*--- 第 2 页 ---\nSecond page explains the job differences/);
+  assert.ok(!log.slice(before).some((l) => l.url.startsWith("/http")), "PDF 不交给 Jina");
+  const local = configWith({});
+  const out2 = await tool(serverTools(local), "fetch_webpage").run!({ url: base + "/download" }, ctx(local));
+  assert.match(out2.text, /Second page explains/);
+});
+
+test("fetch_webpage：长内容分段读，offset 接着读，翻页不重新下载", async () => {
+  const para = (i: number) => `第 ${i} 段：` + "内容".repeat(200);
+  const html = `<html><body><article>${Array.from({ length: 120 }, (_, i) => `<p>${para(i)}</p>`).join("")}</article></body></html>`;
+  routes.set("/long", (_req, res) => { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }); res.end(html); });
+  const cfg = configWith({});
+  const t = tool(serverTools(cfg), "fetch_webpage");
+  const hits = () => log.filter((l) => l.url === "/long").length;
+  const first = await t.run!({ url: base + "/long" }, ctx(cfg));
+  assert.ok(first.text.length <= 20_000, "不超过运行器的上限");
+  const next = /用 offset=(\d+) 继续读/.exec(first.text);
+  assert.ok(next, first.text.slice(-200));
+  assert.match(first.text, /全文 \d+ 字，这一段是第 0–\d+ 字/);
+  assert.match(first.text, /第 0 段/);
+  let offset = Number(next![1]);
+  let last = "";
+  for (let i = 0; i < 10 && offset >= 0; i++) {
+    last = (await t.run!({ url: base + "/long", offset }, ctx(cfg))).text;
+    const m = /用 offset=(\d+) 继续读/.exec(last);
+    offset = m ? Number(m[1]) : -1;
+  }
+  assert.match(last, /第 119 段/);
+  assert.match(last, /已读到结尾/);
+  assert.equal(hits(), 1, "翻页用缓存");
+  // max_chars 不能超过一段的上限
+  assert.ok((await t.run!({ url: base + "/long", max_chars: 100000 }, ctx(cfg))).text.length <= 20_000);
 });
 
 // MARK: HTTP

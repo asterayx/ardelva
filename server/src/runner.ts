@@ -1,6 +1,7 @@
 import type { AgentToolDef, ToolContext, ToolOutput } from "./tool";
 import { withApiLabel, type ApiLabel } from "./apilog";
 import { DelegateToClient, truncate } from "./tool";
+import type { AttachmentDeps } from "./attach";
 import type {
   Attachment, ChatMessage, ClientToolSpec, DeviceRef, Env, MessageContext, OutputFile, PendingCall, Provider, RunLog, RunRecord, ToolCall, ToolResultRecord, UserConfig,
 } from "./types";
@@ -21,6 +22,8 @@ export interface RunHost {
   secret(key: string): Promise<string>;
   saveFile(bytes: Uint8Array, filename: string, mimeType: string): Promise<OutputFile>;
   readBlob(key: string): Promise<Uint8Array | null>;
+  /// 解析文档用的沙盒（fetch_webpage 读网上的扫描版 PDF）
+  docDeps?(): Pick<AttachmentDeps, "sandbox" | "recordSandbox" | "newId">;
   /// 广播事件；persist 为 false 的事件（流式增量）不写入事件表
   emit(ev: Record<string, unknown>, persist?: boolean): void;
   /// 有没有在线的客户端（任何设备）
@@ -490,6 +493,7 @@ export class Runner {
       signal,
       timeZone: this.timeZone(),
       readBlob: (k) => this.h.readBlob(k),
+      docDeps: this.h.docDeps && (() => this.h.docDeps!()),
       attachments: () => this.store.messages(convId).flatMap((m) => m.attachments ?? []),
     };
   }

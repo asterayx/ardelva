@@ -86,6 +86,7 @@ export class UserAgent extends DurableObject<Env> {
       secret: (k) => this.secret(k),
       saveFile: (b, f, m) => this.saveFile(b, f, m),
       readBlob: (k) => this.readBlob(k),
+      docDeps: () => this.attachmentDeps(),
       emit: (ev, persist) => this.emit(ev, persist),
       hasClients: () => this.ctx.getWebSockets().length > 0,
       isOnline: (id) => this.ctx.getWebSockets(`s:${id}`).length > 0,

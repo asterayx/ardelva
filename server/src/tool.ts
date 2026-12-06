@@ -1,4 +1,5 @@
 import type { Attachment, Env, OutputFile, UserConfig } from "./types";
+import type { AttachmentDeps } from "./attach";
 
 /// 工具运行时可用的上下文
 export interface ToolContext {
@@ -17,6 +18,8 @@ export interface ToolContext {
   readBlob(key: string): Promise<Uint8Array | null>;
   /// 当前对话里出现过的全部附件（最新的在后）
   attachments(): Attachment[];
+  /// 解析文档（PDF 扫描页 OCR）用的沙盒；没有时只取文字层
+  docDeps?(): Pick<AttachmentDeps, "sandbox" | "recordSandbox" | "newId">;
 }
 
 export interface ToolOutput {
