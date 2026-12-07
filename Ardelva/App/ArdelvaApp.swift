@@ -77,10 +77,10 @@ struct ContentView: View {
         @Bindable var store = store
         TabView(selection: $store.selectedTab) {
             ConversationsView()
-                .tabItem { Label("对话", systemImage: "bubble.left.and.bubble.right") }
+                .tabItem { Label("助理", systemImage: "bubble.left.and.bubble.right") }
                 .tag(AppTab.chats)
             NotesHomeView()
-                .tabItem { Label("笔记", systemImage: "note.text") }
+                .tabItem { Label("知识库", systemImage: "note.text") }
                 .tag(AppTab.notes)
             PlanView()
                 .tabItem { Label("计划", systemImage: "calendar.badge.checkmark") }

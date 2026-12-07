@@ -322,6 +322,7 @@
 "加载详情失败：%@" = "Couldn't load details: %@";
 "助理" = "Assistant";
 "助理 · %@" = "Assistant · %@";
+"助理 · %lld 个在运行" = "Assistant · %lld running";
 "助理看得到这篇笔记%@，可以回答问题%@。" = "The assistant can see this note%@ and can answer questions%@.";
 "助理看得到这篇笔记%@，可以回答问题、写到选中处或光标处、写进这篇或存成新笔记（写入前都会请你确认）。" = "The assistant can see this note%@. It can answer questions, write at the selection or cursor, write into this note or save a new note (it always asks you to confirm before writing).";
 "助理通过 fetch_webpage 读取网页。本机提取免费；遇到需要 JavaScript 的页面或反爬网站时，换用 Jina、Firecrawl 等服务效果更好。" = "The assistant reads web pages with fetch_webpage. On-device extraction is free; for pages that need JavaScript or block scrapers, services like Jina or Firecrawl work better.";
@@ -599,7 +600,7 @@
 "把 %@ 存到笔记" = "Save %@ to notes";
 "把「%@」模板恢复成默认？" = "Reset the \"%@\" template to the default?";
 "把任何第三方 HTTP API 包装成工具，模型会按需调用。示例已预填一个天气查询。" = "Wrap any third-party HTTP API as a tool for the model to call when needed. The example comes pre-filled with a weather lookup.";
-"把对话存入知识库" = "Save chats to the knowledge base";
+"把对话存入资料索引" = "Add chats to the search index";
 "把网页转成干净的 Markdown，能处理 JavaScript 页面和 PDF。密钥可选，有密钥额度更高。" = "Turns web pages into clean Markdown and handles JavaScript pages and PDFs. The key is optional; with a key you get a higher quota.";
 "把记忆、对话和文档变成向量，用于语义检索。更换后到 设置 > 记忆 > 记忆设置 中重建索引。" = "Turns memories, chats and documents into vectors for semantic search. After changing it, rebuild the index in Settings > Memory > Memory settings.";
 "把飞书妙记、腾讯会议、Zoom、Teams 导出的转写粘贴到这里，说话人和时间会尽量保留。" = "Paste a transcript exported from Feishu Minutes, Tencent Meeting, Zoom or Teams here. Speakers and timestamps are kept where possible.";
@@ -914,7 +915,7 @@
 "清空" = "Empty";
 "清空回收站？" = "Empty Trash?";
 "清空所有记忆" = "Erase all memories";
-"清空知识库" = "Erase knowledge base";
+"清空资料索引" = "Erase search index";
 "源码" = "Source";
 "点一下查看" = "Tap to view";
 "点右上角 + 从模板添加" = "Tap + in the top-right corner to add one from a template";
@@ -968,7 +969,7 @@
 "相关内容的分数应明显高于无关内容；如果分数都接近或都很低，试着切换「套用 Qwen3 检索指令模板」。" = "Relevant passages should score clearly higher than unrelated ones. If the scores are all close or all low, try toggling “Use the Qwen3 retrieval instruction template”.";
 "看不懂的条件（已忽略）：" = "Unrecognized conditions (ignored): ";
 "看不懂的条件：%@" = "Unrecognized conditions: %@";
-"知识库" = "Knowledge base";
+"知识库" = "Knowledge";
 "硅基流动 SenseVoice" = "SiliconFlow SenseVoice";
 "确定" = "OK";
 "确定清空吗？此操作无法撤销。" = "Erase everything? This can't be undone.";
@@ -1146,6 +1147,7 @@
 "调用工具前需要我确认" = "Ask me before calling tools";
 "账号" = "Account";
 "账户" = "Accounts";
+"资料索引" = "Search index";
 "超时" = "Timed out";
 "超过每天上限，没分析" = "Over daily limit, not analyzed";
 "跟随当前服务商" = "Same as current provider";

@@ -119,7 +119,7 @@ struct ConversationsView: View {
 
     private var title: String {
         let n = store.conversations.filter { runner.isBusy(in: $0.id) }.count
-        return n > 0 ? String(localized: "对话 · \(n) 个在运行") : String(localized: "对话")
+        return n > 0 ? String(localized: "助理 · \(n) 个在运行") : String(localized: "助理")
     }
 
     static func groupOf(_ date: Date) -> String {

@@ -46,7 +46,7 @@ struct MemoryView: View {
 
             Section {
                 NavigationLink { KnowledgeView() } label: {
-                    LabeledContent("知识库", value: String(localized: "\(memory.documents.count) 个文档 · \(memory.conversationChunks) 段对话"))
+                    LabeledContent("资料索引", value: String(localized: "\(memory.documents.count) 个文档 · \(memory.conversationChunks) 段对话"))
                 }
                 NavigationLink { MemoryLogView() } label: { Text("修改记录") }
                 NavigationLink { RecallTestView() } label: { Text("检索测试") }
@@ -196,7 +196,7 @@ struct KnowledgeView: View {
                      : LocalizedStringKey("已关闭上下文增强，文档按原文切段入库。")).appFont(.footnote)
             }
         }
-        .navigationTitle("知识库")
+        .navigationTitle("资料索引")
     }
 }
 
@@ -366,7 +366,7 @@ struct MemorySettingsView: View {
                 Stepper("每轮带上 \(store.settings.recallChunks) 段相关资料",
                         value: Binding(get: { store.settings.recallChunks }, set: { store.settings.knowledgeTopK = $0; store.save() }),
                         in: 0...20)
-                Toggle("把对话存入知识库", isOn: bind(\.memoryIndexConversations, default: true))
+                Toggle("把对话存入资料索引", isOn: bind(\.memoryIndexConversations, default: true))
                 Toggle("文档上下文增强", isOn: bind(\.memoryContextualDocs, default: true))
             } header: {
                 Text("检索").appFont(.footnote)
@@ -410,13 +410,13 @@ struct MemorySettingsView: View {
 
             Section {
                 Button("清空所有记忆", role: .destructive) { confirmWipe = .memories }
-                Button("清空知识库", role: .destructive) { confirmWipe = .knowledge }
+                Button("清空资料索引", role: .destructive) { confirmWipe = .knowledge }
             }
         }
         .navigationTitle("记忆设置")
         .confirmationDialog("确定清空吗？此操作无法撤销。", isPresented: Binding(get: { confirmWipe != nil }, set: { if !$0 { confirmWipe = nil } }),
                             titleVisibility: .visible, presenting: confirmWipe) { t in
-            Button(t == .memories ? LocalizedStringKey("清空所有记忆") : LocalizedStringKey("清空知识库"), role: .destructive) {
+            Button(t == .memories ? LocalizedStringKey("清空所有记忆") : LocalizedStringKey("清空资料索引"), role: .destructive) {
                 Task { await memory.wipe(memories: t == .memories, knowledge: t == .knowledge) }
             }
         }

@@ -140,7 +140,7 @@ struct NotesFolderView: View {
             }
         }
         .searchable(text: $query, prompt: "搜索笔记")
-        .navigationTitle(folder.isEmpty ? String(localized: "笔记") : NotePaths.fileName(folder))
+        .navigationTitle(folder.isEmpty ? String(localized: "知识库") : NotePaths.fileName(folder))
         .refreshable {
             if cloud.isActive { await notes.sync() } else { notes.reload() }
         }
