@@ -10,6 +10,7 @@ import { clipCode, clipLabel, defaultClipName } from "../lib/clip";
 import { SaveToNote } from "../ui/notes/SaveToNote";
 import { preprocessMath } from "./math";
 import { highlight, cachedHighlight } from "./highlight";
+import { rehypeListNumbers } from "./listNumbers";
 import { t } from "../lib/i18n";
 
 /// Markdown 渲染：GFM（表格、任务列表、删除线、自动链接）+ 公式（KaTeX）+ 代码高亮（Shiki，按需加载）。
@@ -20,7 +21,7 @@ export const Markdown = memo(function Markdown({ text, className }: { text: stri
     <div className={`md ${className ?? ""}`}>
       <ReactMarkdown
         remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: true }]]}
-        rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: "ignore", trust: false, output: "htmlAndMathml" }]]}
+        rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: "ignore", trust: false, output: "htmlAndMathml" }], rehypeListNumbers]}
         components={components}
       >
         {source}

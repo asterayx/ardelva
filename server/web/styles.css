@@ -356,8 +356,14 @@ table.plain .num { text-align: right; }
 .md li > p { margin: 0 0 0.4em; }
 .md li::marker { color: var(--ink-3); }
 .md ol > li::marker { font-variant-numeric: tabular-nums; }
-.md ul ul { list-style-type: circle; }
-.md ul ul ul { list-style-type: square; }
+/* 圆点按层级 ● ○ ■ 循环（外面套的是有序列表也算一层）；嵌套在有序列表里的编号显示成 1.1、1.2.1（data-n 由 markdown/listNumbers.ts 标上） */
+.md ul { list-style-type: disc; }
+.md :is(ul, ol) ul { list-style-type: circle; }
+.md :is(ul, ol) :is(ul, ol) ul { list-style-type: square; }
+.md :is(ul, ol) :is(ul, ol) :is(ul, ol) ul { list-style-type: disc; }
+.md :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul { list-style-type: circle; }
+.md :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul { list-style-type: square; }
+.md li[data-n]::marker { content: attr(data-n) "  "; }
 .md li.task-list-item { list-style: none; margin-left: -1.4em; }
 .md li.task-list-item input { margin: 0 0.5em 0 0; vertical-align: -1px; accent-color: var(--accent); }
 .md blockquote { margin: 0 0 1em; padding: 0.1em 0 0.1em 1em; border-left: 3px solid var(--hairline-strong); color: var(--ink-2); }
@@ -487,6 +493,7 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .pop-menu button { display: flex; align-items: center; gap: 8px; width: 100%; border: 0; background: none; padding: 7px 10px; border-radius: 7px; font: inherit; font-size: 13.5px; color: var(--ink); cursor: pointer; text-align: left; }
 .pop-menu button:hover { background: rgba(127, 120, 105, 0.1); }
 .pop-menu button.danger { color: var(--danger); }
+.pop-menu button:disabled { color: var(--ink-3); cursor: default; background: none; }
 .notes-hit { display: flex; flex-direction: column; gap: 2px; width: 100%; text-align: left; border: 0; background: none; padding: 8px 10px; border-radius: 8px; cursor: pointer; font: inherit; color: var(--ink); }
 .notes-hit:hover, .notes-hit.active { background: rgba(127, 120, 105, 0.12); }
 .notes-hit b { font-size: 13.5px; font-weight: 550; }
@@ -606,7 +613,11 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .note-editor .cm-wikilink-w:hover { background: var(--accent-soft); border-radius: 3px; }
 .note-editor .cm-wikilink-w.missing { color: var(--ink-2); border-bottom-style: dashed; border-bottom-color: var(--ink-3); }
 .note-editor .cm-tag { color: var(--accent); background: var(--accent-soft); border-radius: 5px; padding: 0 4px; font-size: 0.9em; }
-.note-editor .cm-bullet { display: inline-block; width: 0.9em; color: var(--ink-3); font-weight: 700; }
+/* 圆点按层级 ● ○ ■ 循环（字形本身大小不一，分别调到看起来一样大） */
+.note-editor .cm-bullet { display: inline-block; width: 1.5em; font-size: 0.6em; line-height: 1; text-align: center; vertical-align: 0.18em; color: var(--ink-3); }
+.note-editor .cm-bullet-2 { font-size: 0.62em; }
+.note-editor .cm-bullet-3 { font-size: 0.5em; width: 1.8em; vertical-align: 0.26em; }
+.note-editor .cm-olnum { color: var(--ink-2); font-variant-numeric: tabular-nums; }
 .note-editor .cm-task { width: 15px; height: 15px; margin: 0 6px 0 0; vertical-align: -2px; accent-color: var(--accent); cursor: pointer; }
 .note-editor .cm-task-done { color: var(--ink-3); text-decoration: line-through; }
 .note-editor .cm-hr-w { display: inline-block; width: 100%; height: 1px; background: var(--hairline-strong); vertical-align: middle; }
@@ -1202,8 +1213,16 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
 
 /* 页面底部的临时提示（导出 PDF 等） */
 .float-tip { position: fixed; left: 50%; bottom: calc(28px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 1000;
-  background: var(--text); color: var(--bg); font-size: 13px; padding: 8px 14px; border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.18); max-width: 86vw; }
+  background: var(--ink); color: var(--bg); font-size: 13px; padding: 8px 14px; border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.18); max-width: 86vw; }
 .float-tip.error { background: var(--danger, #b3261e); color: #fff; }
+/* 导出 PDF 期间这篇笔记锁住：编辑器只读、格式栏不能点，顶上一条提示 */
+.save-badge.exporting { display: inline-flex; align-items: center; gap: 5px; color: var(--accent); }
+.note-lock-banner { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 20; display: flex; align-items: center; gap: 8px;
+  background: var(--panel); color: var(--ink-2); border: 1px solid var(--hairline); border-radius: 999px; padding: 6px 14px; font-size: 13px;
+  box-shadow: 0 4px 16px rgba(0,0,0,.12); white-space: nowrap; max-width: 92%; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
+.note-locked .format-bar, .note-locked .meeting-bar { opacity: 0.45; pointer-events: none; }
+.note-locked .notes-body { position: relative; cursor: progress; }
+.note-locked .notes-page { opacity: 0.6; transition: opacity .2s; pointer-events: none; user-select: none; }
 
 /* 对话页：左边对话列表，右边对话 */
 .convs { flex: 1; min-height: 0; display: flex; }

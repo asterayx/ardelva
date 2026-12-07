@@ -7,8 +7,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation } from "wouter";
 import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, FolderPlus, History, FolderTree,
-  Link2, Paperclip, Pencil, Search, Trash2, Download, Bold, Italic, Heading, List, ListChecks, Hash, Brackets, X,
-  ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput, RotateCcw, Table2, SquareCode, FileDown,
+  Link2, Paperclip, Pencil, Search, Trash2, Download, Bold, Italic, Heading, List, ListChecks, ListOrdered, Hash, Brackets, X,
+  ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput, RotateCcw, Table2, SquareCode, FileDown, Loader2,
 } from "lucide-react";
 import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
 import { HtmlCard, HtmlViewer, isHtmlFile } from "./HtmlPreview";
@@ -69,6 +69,24 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const [history, setHistory] = useState<NoteMeta | null>(null);
   const [error, setError] = useState<string | null>(null);
   const editor = useRef<EditorHandle | null>(null);
+  // 导出 PDF：一次只导出一篇；先保存，导出的是保存好的版本；导出期间这篇锁住不能改（完成或失败后解锁）
+  const [exporting, setExporting] = useState<string | null>(null);
+  const exportBusy = useRef(false);
+  const runExport = async (n: NoteMeta) => {
+    if (exportBusy.current) return;
+    exportBusy.current = true;
+    setExporting(n.id);
+    const h = n.id === note?.id ? editor.current : null;
+    h?.setLocked(true);
+    try {
+      await exportPDF(n, h);
+    } finally {
+      h?.setLocked(false);
+      exportBusy.current = false;
+      setExporting(null);
+    }
+  };
+  const locked = !!note && exporting === note.id;
   const confirm = useConfirm();
   const [jump, setJump] = useState<{ id: string; sub: string; n: number } | null>(null);
   const [outline, setOutline] = useState<{ items: OutlineItem[]; active: number }>({ items: [], active: -1 });
@@ -433,7 +451,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
 
   return (
     <>
-      <div className={`notes ${note ? "has-note" : ""} ${note?.kind === "md" && showOutline ? "with-outline" : ""} ${canAgent && agentOpen ? "with-agent" : ""} ${change ? "previewing" : ""}`}>
+      <div className={`notes ${note ? "has-note" : ""} ${locked ? "note-locked" : ""} ${note?.kind === "md" && showOutline ? "with-outline" : ""} ${canAgent && agentOpen ? "with-agent" : ""} ${change ? "previewing" : ""}`}>
         <div className="notes-main">
           <TopBar menu={<>{menu}{note && <button className="icon-btn mobile-only" onClick={() => navigate("/notes")} aria-label={t("全部笔记")}><ChevronLeft size={19} /></button>}</>} title={note ? <span className="notes-crumb" title={note.path}>{parents.length ? parents.map((p) => {
             const n = notes.find((x) => x.path === p);
@@ -442,11 +460,11 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             const dir = all.slice(0, i + 1).join("/");
             return <span key={dir}><button className="crumb-link" title={t("在文件树里打开「{name}」", { name: dir })} onClick={() => revealFolder(dir)}>{seg}</button> / </span>;
           })}{baseName(note.path)}</span> : t("知识库")} bordered>
-            {note && <SaveBadge state={saveState} />}
+            {note && (locked ? <span className="save-badge exporting" role="status"><Loader2 size={13} className="spin" />{t("正在生成 PDF…")}</span> : <SaveBadge state={saveState} />)}
             {note?.kind === "md" && <button className="icon-btn" title={t("大纲")} aria-label={t("大纲")} onClick={toggleOutline}><ListTree size={16} /></button>}
             {note?.kind === "file" && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title={t("问助理（⌘L）")} aria-label={t("问助理")} aria-pressed={agentOpen} onClick={toggleAgent}><Sparkles size={16} /></button>}
             <button className="icon-btn hide-mobile" title={t("命令（⌘P）")} aria-label={t("命令")} onClick={() => setPalette("command")}><CommandIcon size={15} /></button>
-            {note && <NoteMenu note={note}
+            {note && <NoteMenu note={note} exporting={locked} onExport={() => void runExport(note)}
               onRename={() => treeActions.rename(note)}
               onHistory={() => setHistory(note)}
               onMove={() => treeActions.moveTo(note)}
@@ -461,6 +479,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
               <FormatBar get={() => editor.current} onAI={() => openAgent()} onTemplate={() => setPicker(true)} onAttach={() => pickFile(async (f) => { const n = await upload(f); if (n) editor.current?.insert(`${f.type.startsWith("image/") ? "!" : ""}[[${n}]]`); })} />
               <MeetingBar key={note.id} note={note} editor={() => editor.current} onError={setError} meetingPage={pageType?.type === "会议"} />
               <div className="notes-body">
+              {locked && <div className="note-lock-banner" role="status" aria-live="polite"><Loader2 size={14} className="spin" />{t("正在生成 PDF…导出完成前不能编辑这篇笔记")}</div>}
               <div className="notes-scroll">
                 <div className="notes-page">
                   <NoteEditor key={note.id} note={note} onOpen={openLink} onUpload={upload}
@@ -519,29 +538,33 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   );
 }
 
-/// 导出 PDF：服务器生成（各端一致）后下载；服务器没有沙盒时打开浏览器打印用的排版页
-async function exportPDF(note: NoteMeta) {
+/// 导出 PDF：先保存编辑器里没保存的修改，服务器生成（各端一致）后下载；服务器没有沙盒时打开浏览器打印用的排版页
+async function exportPDF(note: NoteMeta, editor: EditorHandle | null) {
   const tip = document.createElement("div");
   tip.className = "float-tip";
+  tip.setAttribute("role", "status");
   tip.textContent = t("正在生成 PDF…");
   document.body.appendChild(tip);
   try {
+    if (editor && !(await editor.saveNow())) throw new Error(t("笔记还没保存好，没有导出。请稍后再试"));
     const r = await NotesAPI.pdf(note.id);
+    tip.remove();
     if (!r) {
       if (!window.open(`/print/${note.id}`, "_blank")) location.assign(`/print/${note.id}`);
       return;
     }
     saveBlob(r.blob, r.name);
   } catch (e) {
-    tip.textContent = errorText(e);
+    // 出错马上解锁，提示留 5 秒（点一下关掉）
+    tip.textContent = t("导出 PDF 失败：{error}", { error: errorText(e) });
+    tip.setAttribute("role", "alert");
     tip.classList.add("error");
-    await new Promise((ok) => setTimeout(ok, 4000));
-  } finally {
-    tip.remove();
+    tip.onclick = () => tip.remove();
+    setTimeout(() => tip.remove(), 5000);
   }
 }
 
-function NoteMenu({ note, onRename, onHistory, onMove, onReset, onDelete }: { note: NoteMeta; onRename: () => void; onHistory: () => void; onMove: () => void; onReset?: () => void; onDelete: () => void }) {
+function NoteMenu({ note, exporting, onExport, onRename, onHistory, onMove, onReset, onDelete }: { note: NoteMeta; exporting: boolean; onExport: () => void; onRename: () => void; onHistory: () => void; onMove: () => void; onReset?: () => void; onDelete: () => void }) {
   const md = note.kind === "md";
   return <RowMenu items={[
     { label: t("重命名"), icon: Pencil, run: onRename },
@@ -549,7 +572,7 @@ function NoteMenu({ note, onRename, onHistory, onMove, onReset, onDelete }: { no
     ...(md ? [
       { label: t("历史版本"), icon: History, run: onHistory },
       ...(onReset ? [{ label: t("恢复成默认模板"), icon: RotateCcw, run: onReset }] : []),
-      { label: t("导出 PDF"), icon: FileDown, run: () => void exportPDF(note) },
+      exporting ? { label: t("正在生成 PDF…"), icon: Loader2, run: () => undefined, disabled: true, busy: true } : { label: t("导出 PDF"), icon: FileDown, run: onExport },
       { label: t("下载 .md"), icon: Download, run: () => { void NotesAPI.read(note.id).then((r) => saveBlob(new Blob([r.content ?? ""], { type: "text/markdown" }), note.path.split("/").pop()!)); } },
     ] : [
       { label: t("下载"), icon: Download, run: () => downloadFile(note) },
@@ -574,8 +597,9 @@ function FormatBar({ get, onAttach, onTemplate, onAI }: { get: () => EditorHandl
       {b(t("标题"), <Heading size={15} />, (h) => h.linePrefix("## "))}
       {b(t("加粗（⌘B）"), <Bold size={15} />, (h) => h.wrap("**", "**"))}
       {b(t("斜体（⌘I）"), <Italic size={15} />, (h) => h.wrap("*", "*"))}
-      {b(t("列表"), <List size={15} />, (h) => h.linePrefix("- "))}
-      {b(t("待办"), <ListChecks size={15} />, (h) => h.linePrefix("- [ ] "))}
+      {b(t("列表"), <List size={15} />, (h) => h.list("bullet"))}
+      {b(t("编号列表"), <ListOrdered size={15} />, (h) => h.list("ordered"))}
+      {b(t("待办"), <ListChecks size={15} />, (h) => h.list("todo"))}
       <button className="icon-btn sm due-btn" title={t("到期日（也可以在待办里输入 @明天）")} aria-label={t("到期日")} onMouseDown={(e) => e.preventDefault()} onClick={(e) => get()?.setDue(e.currentTarget)}><CalendarClock size={15} /></button>
       {b(t("链接笔记"), <Brackets size={15} />, (h) => h.wrap("[[", "]]"))}
       {b(t("表格"), <Table2 size={15} />, (h) => h.insertTable())}

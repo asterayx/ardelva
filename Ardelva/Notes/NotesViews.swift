@@ -367,10 +367,23 @@ private struct PDFShareSheet: ViewModifier {
         content
             .sheet(item: $item) { s in ShareFileSheet(url: s.url).presentationDetents([.medium, .large]) }
             .overlay {
+                // 导出期间整页锁住：盖一层接住点按（编辑器、顶上的会议条都点不了），中间显示进度
                 if busy {
-                    ProgressView("正在生成 PDF…")
-                        .padding(.horizontal, 20).padding(.vertical, 14)
+                    ZStack {
+                        Color.black.opacity(0.12)
+                            .ignoresSafeArea()
+                            .contentShape(Rectangle())
+                            .onTapGesture {}
+                        VStack(spacing: 8) {
+                            ProgressView()
+                            Text("正在生成 PDF…").appFont(.subheadline)
+                            Text("导出完成前不能编辑这篇笔记").appFont(.caption).foregroundStyle(Theme.secondaryInk)
+                        }
+                        .padding(.horizontal, 22).padding(.vertical, 16)
                         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                    }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityAddTraits(.updatesFrequently)
                 }
             }
     }
@@ -562,6 +575,7 @@ struct NoteDetailView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Button { save(); reading.toggle() } label: { Image(systemName: reading ? "pencil" : "book") }
                     .accessibilityLabel(reading ? String(localized: "编辑") : String(localized: "阅读"))
+                    .disabled(exportingPDF)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -601,8 +615,11 @@ struct NoteDetailView: View {
                         do { try notes.delete(path); deleted = true; dismiss() } catch { errorText = error.localizedDescription }
                     }
                 } label: { Image(systemName: "ellipsis.circle") }
+                .disabled(exportingPDF)
             }
         }
+        // 导出 PDF 期间不能离开、不能改（完成或失败后恢复）
+        .navigationBarBackButtonHidden(exportingPDF)
         .sheet(item: $newPage) { n in
             NewPageSheet(parent: path, initialName: n.name, initialFolder: n.folder, lockFolder: n.lockFolder) { p in
                 refreshTree()
@@ -681,6 +698,7 @@ struct NoteDetailView: View {
         .background {
             // iPad 外接键盘：⌘O 快速打开
             Button("") { save(); showQuickOpen = true }.keyboardShortcut("o", modifiers: .command).opacity(0).accessibilityHidden(true)
+                .disabled(exportingPDF)
         }
         .sheet(isPresented: $showBacklinks) {
             BacklinksSheet(path: path) { p in showBacklinks = false; nav.append(.note(p)) }
@@ -839,6 +857,9 @@ struct NoteDetailView: View {
     /// 云端模式由服务器生成（和网页一致）；本机模式、离线、服务器没有启用沙盒时在手机上排版
     private func exportPDF() {
         guard !exportingPDF else { return }
+        // 先存好，导出的是保存的版本；收起键盘，导出期间编辑器不接收输入
+        save()
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
         exportingPDF = true
         Task {
             defer { exportingPDF = false }
@@ -1073,6 +1094,8 @@ struct NoteDetailView: View {
         }
         t = expandExtensions(t, embed: embed)
         t = TableFormula.computeTables(in: t)
+        // 段落后面缩进的待办 / 列表各占一行（不然 CommonMark 把它们当成段落的续行，挤成一行）
+        t = NotePDF.listLines(t)
         let ns = t as NSString
         var out = ""
         var last = 0

@@ -39,6 +39,7 @@
 "恢复默认" = "Reset to default";
 "你对这个模板的修改会被替换成默认内容；之后可以在历史版本里找回。" = "Your changes to this template will be replaced with the default content; you can get them back from version history.";
 "正在生成 PDF…" = "Creating PDF…";
+"导出完成前不能编辑这篇笔记" = "You can't edit this note until the export finishes";
 "找不到当时选中的位置了（那段文字可能被改过），请重新选中再点 ✨" = "Couldn't find the selected position anymore (the text may have changed). Select it again and tap ✨.";
 "替换选中的 %lld 个字" = "Replace %lld selected characters";
 "写到第 %lld 行" = "Write at line %lld";
@@ -143,6 +144,7 @@
 "加粗" = "Bold";
 "斜体" = "Italic";
 "列表" = "List";
+"编号列表" = "Numbered list";
 "toolbar.todo" = "Task";
 "到期日" = "Due date";
 "链接笔记" = "Link note";

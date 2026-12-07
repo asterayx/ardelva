@@ -7,7 +7,8 @@ import ImageIO
 // 显示成排好版的样子；光标进入哪一行，那一行就露出原文。点 [[双链]] 打开笔记，点 [ ] 勾选待办。
 // 单独一行的图片（![[图.png]]、![](地址)）和表格画成嵌入块：那一行第一个字符变成占位字形（大小 = 图片），
 // 由 EmbedLayoutManager 画出来，其余字符隐藏；光标移进去露出原文。表格先画成一张图（MDTableRenderer）。
-// 键盘上方有工具条：标题、加粗、列表、待办、双链、标签、缩进、收起键盘；输入 [[ 时显示笔记名补全。
+// 键盘上方有工具条：标题、加粗、列表、编号、待办、双链、标签、缩进、收起键盘；输入 [[ 时显示笔记名补全。
+// 列表：多行一起切换、缩进 / 退回（Tab / Shift+Tab）、有序列表自动重新编号、按层级显示 ● ○ ■ 和 1.2.1，规则见 NoteLists.swift。
 
 extension NSAttributedString.Key {
     /// 隐藏的 Markdown 标记
@@ -36,6 +37,16 @@ extension NSAttributedString.Key {
     static let mdTable = NSAttributedString.Key("ardelva.mdTable")
     /// 代码块第一行画成的「语言 ⌄ … 复制」
     static let mdCodeHead = NSAttributedString.Key("ardelva.mdCodeHead")
+    /// 列表标记换成的显示（● ○ ■ / 1.2）：放在标记的第一个字符上，值是 MDListMark；原来的标记透明、加宽到显示的宽度
+    static let mdListMark = NSAttributedString.Key("ardelva.mdListMark")
+}
+
+/// 列表标记在实时预览里显示的文字（按层级的圆点、层级编号），由 EmbedLayoutManager 画在原标记的位置
+final class MDListMark: NSObject {
+    let text: NSAttributedString
+    /// 文字的基线比正文基线高多少（小号的圆点往上挪到正文中间）
+    let raise: CGFloat
+    init(text: NSAttributedString, raise: CGFloat) { self.text = text; self.raise = raise }
 }
 
 /// 编辑器里一块网页预览：要打开的网页和标题
@@ -166,6 +177,8 @@ struct MarkdownStyler {
 
         var lines: [(range: NSRange, enclosing: NSRange)] = []
         text.enumerateSubstrings(in: full, options: [.byParagraphs, .substringNotRequired]) { _, r, e, _ in lines.append((r, e)) }
+        // 列表标记按层级显示成 ● ○ ■ / 1.2.1（见 NoteLists.marks）
+        let listMarks = NoteLists.marks(lines.map { text.substring(with: $0.range) })
 
         var inFrontmatter = false
         var tableEnd = -1          // 正在处理的表格（已整体排好）到第几行为止
@@ -410,6 +423,20 @@ struct MarkdownStyler {
             } else if let m = Self.list.firstMatch(in: line, range: lr) {
                 let marker = R(m.range(at: 2))
                 ts.addAttributes([.foregroundColor: dim, .font: font(.semibold)], range: marker)
+                // 光标不在这一行时：标记画成按层级的圆点 / 层级编号（原文透明，加宽到显示的宽度）
+                var markExtra: CGFloat = 0
+                if m.range(at: 3).location == NSNotFound, !isActive(lineRange), marker.length > 0,
+                   lineNo < listMarks.count, let mk = listMarks[lineNo] {
+                    let f = mk.bullet ? font(scale: mk.label == "■" ? 0.5 : 0.62, family: .sans) : font(.semibold)
+                    let shown = NSAttributedString(string: mk.label, attributes: [.font: f, .foregroundColor: dim])
+                    let shownW = ceil(shown.size().width) + (mk.bullet ? baseSize * 0.25 : 0)
+                    let markW = (text.substring(with: marker) as NSString).size(withAttributes: [.font: font(.semibold)]).width
+                    markExtra = shownW - markW
+                    ts.addAttribute(.foregroundColor, value: UIColor.clear, range: marker)
+                    ts.addAttribute(.kern, value: markExtra, range: NSRange(location: marker.upperBound - 1, length: 1))
+                    let raise = mk.bullet ? max(0, baseSize * 0.34 - f.pointSize * 0.36) : 0
+                    ts.addAttribute(.mdListMark, value: MDListMark(text: shown, raise: raise), range: NSRange(location: marker.location, length: 1))
+                }
                 if m.range(at: 3).location != NSNotFound {
                     let box = R(NSRange(location: m.range(at: 3).location, length: 3))
                     let checked = (text.substring(with: box).lowercased() == "[x]")
@@ -440,7 +467,7 @@ struct MarkdownStyler {
                 p.lineSpacing = para.lineSpacing
                 p.paragraphSpacing = baseSize * 0.1
                 let indentWidth = (text.substring(with: R(m.range)) as NSString).size(withAttributes: [.font: font()]).width
-                p.headIndent = indentWidth
+                p.headIndent = max(0, indentWidth + markExtra)
                 ts.addAttribute(.paragraphStyle, value: p, range: lineRange)
             }
 
@@ -610,6 +637,17 @@ final class EmbedLayoutManager: NSLayoutManager {
         super.drawGlyphs(forGlyphRange: glyphsToShow, at: origin)
         guard let ts = textStorage else { return }
         let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
+        // 列表标记：画在原标记（透明）的位置，基线对齐正文
+        ts.enumerateAttribute(.mdListMark, in: chars) { value, range, _ in
+            guard let mk = value as? MDListMark else { return }
+            let g = glyphIndexForCharacter(at: range.location)
+            guard g < numberOfGlyphs else { return }
+            let line = lineFragmentRect(forGlyphAt: g, effectiveRange: nil)
+            let loc = location(forGlyphAt: g)
+            let f = mk.text.attribute(.font, at: 0, effectiveRange: nil) as? UIFont
+            let baseline = origin.y + line.minY + loc.y
+            mk.text.draw(at: CGPoint(x: origin.x + line.minX + loc.x, y: baseline - mk.raise - (f?.ascender ?? 0)))
+        }
         ts.enumerateAttribute(.mdEmbed, in: chars) { value, range, _ in
             guard let e = value as? MDEmbed else { return }
             let g = glyphIndexForCharacter(at: range.location)
@@ -969,7 +1007,26 @@ final class EmbedImages {
 /// 宽度或深浅色变了要重排（嵌入块按宽度缩放、表格按配色画）
 final class NoteUITextView: UITextView {
     var onLayoutChange: (() -> Void)?
+    /// 硬件键盘 Tab / Shift+Tab：列表项缩进 / 退回一级；返回 false 表示不是列表（Tab 照旧输入制表符）
+    var onIndentKey: ((Bool) -> Bool)?
     private var lastWidth: CGFloat = 0
+
+    override var keyCommands: [UIKeyCommand]? {
+        let tab = UIKeyCommand(input: "\t", modifierFlags: [], action: #selector(tabKey))
+        let back = UIKeyCommand(input: "\t", modifierFlags: .shift, action: #selector(shiftTabKey))
+        for c in [tab, back] { c.wantsPriorityOverSystemBehavior = true }
+        return (super.keyCommands ?? []) + [tab, back]
+    }
+
+    @objc private func tabKey() {
+        if markedTextRange == nil, onIndentKey?(true) == true { return }
+        insertText("\t")
+    }
+
+    @objc private func shiftTabKey() {
+        guard markedTextRange == nil else { return }
+        _ = onIndentKey?(false)
+    }
 
     override func layoutSubviews() {
         super.layoutSubviews()
@@ -1040,6 +1097,7 @@ struct NoteTextEditor: UIViewRepresentable {
         let tv = NoteUITextView(frame: .zero, textContainer: container)
         tv.layoutManager.delegate = context.coordinator.hider
         tv.onLayoutChange = { [weak c = context.coordinator] in c?.restyle() }
+        tv.onIndentKey = { [weak c = context.coordinator] inward in c?.indentList(inward) ?? false }
         tv.delegate = context.coordinator
         tv.backgroundColor = .clear
         tv.textContainerInset = UIEdgeInsets(top: 12, left: 20, bottom: 120, right: 20)
@@ -1159,6 +1217,23 @@ struct NoteTextEditor: UIViewRepresentable {
 
         /// 回车时延续列表 / 待办 / 引用
         func textView(_ tv: UITextView, shouldChangeTextIn range: NSRange, replacementText t: String) -> Bool {
+            if !listEditing, !applying, tv.markedTextRange == nil {
+                // Tab（硬件键盘）：列表项缩进一级，不是列表照旧输入制表符
+                if t == "\t" { return !indentList(true) }
+                // 删除：删掉了换行或者在有序列表项里删，删完后附近的有序列表重新编号
+                if t.isEmpty, range.length > 0 {
+                    let ns = tv.text as NSString
+                    let lineText = ns.substring(with: ns.lineRange(for: NSRange(location: range.location, length: 0)))
+                    if ns.substring(with: range).contains("\n") || NoteLists.parse(lineText.trimmingCharacters(in: .newlines))?.num != nil {
+                        let old = tv.text ?? ""
+                        let lineNo = Self.lineIndex(of: range.location, in: ns)
+                        DispatchQueue.main.async { [weak self, weak tv] in
+                            guard let self, let tv, tv.text != old, tv.markedTextRange == nil else { return }
+                            self.renumberAfter(tv, old: old, line: lineNo)
+                        }
+                    }
+                }
+            }
             guard t == "\n", tv.markedTextRange == nil, !applying else { return true }
             let ns = tv.text as NSString
             // 「@ai 指令」回车：去掉这行文字，在这里执行指令
@@ -1187,7 +1262,8 @@ struct NoteTextEditor: UIViewRepresentable {
             var prefix: String?
             if let m = MarkdownStyler.list.firstMatch(in: line, range: lr) {
                 let all = (line as NSString).substring(with: m.range)
-                if all.count == line.count {   // 空的列表项：回车结束列表
+                if all.count == line.count {   // 空的列表项：嵌套的退回一级，顶层的回车结束列表
+                    if m.range(at: 1).length > 0, range.length == 0, indentList(false) { return false }
                     tv.textStorage.replaceCharacters(in: NSRange(location: range.location - lr.length, length: lr.length), with: "")
                     tv.selectedRange = NSRange(location: range.location - lr.length, length: 0)
                     textViewDidChange(tv)
@@ -1195,7 +1271,15 @@ struct NoteTextEditor: UIViewRepresentable {
                 }
                 let indent = (line as NSString).substring(with: m.range(at: 1))
                 var marker = (line as NSString).substring(with: m.range(at: 2))
-                if let n = Int(marker.dropLast()) { marker = "\(n + 1)\(marker.last!)" }
+                if let n = Int(marker.dropLast()) {
+                    // 有序列表：新的一项编号 +1，后面的项跟着重新编号
+                    marker = "\(n + 1)\(marker.last!)"
+                    let old = tv.text ?? ""
+                    let lineNo = Self.lineIndex(of: range.location, in: ns)
+                    insert("\n" + indent + marker + " " + (m.range(at: 3).location != NSNotFound ? "[ ] " : ""))
+                    renumberAfter(tv, old: old, line: lineNo)
+                    return false
+                }
                 prefix = indent + marker + " " + (m.range(at: 3).location != NSNotFound ? "[ ] " : "")
             } else if let m = MarkdownStyler.quote.firstMatch(in: line, range: lr) {
                 prefix = (line as NSString).substring(with: m.range(at: 1))
@@ -1206,6 +1290,8 @@ struct NoteTextEditor: UIViewRepresentable {
         }
 
         static let aiLine = try! NSRegularExpression(pattern: #"^\s*[@＠][aA][iI][\s:：]+(.+)$"#)
+        /// 正在改列表（缩进、切换、重新编号），不要再触发列表处理
+        private var listEditing = false
         /// 正在套用助理写回的改动（不要触发回车延续列表）
         var applying = false
 
@@ -1703,6 +1789,82 @@ struct NoteTextEditor: UIViewRepresentable {
             textViewDidChange(tv)
         }
 
+        // MARK: 列表（规则在 NoteLists.swift）
+
+        /// 第几行（从 0 数）
+        static func lineIndex(of loc: Int, in ns: NSString) -> Int {
+            var n = 0, i = 0
+            let end = min(loc, ns.length)
+            while i < end { if ns.character(at: i) == 10 { n += 1 }; i += 1 }
+            return n
+        }
+
+        /// 全文按行拆开，和选区覆盖的行（选区结束在某行开头时不算那一行）
+        private func selectedLines(_ tv: UITextView) -> (lines: [String], a: Int, b: Int) {
+            let ns = tv.text as NSString
+            let sel = tv.selectedRange
+            let a = Self.lineIndex(of: sel.location, in: ns)
+            var b = Self.lineIndex(of: sel.upperBound, in: ns)
+            if b > a, sel.upperBound > 0, sel.upperBound <= ns.length, ns.character(at: sel.upperBound - 1) == 10 { b -= 1 }
+            return ((tv.text ?? "").components(separatedBy: "\n"), a, b)
+        }
+
+        /// 把新的行写回（只替换变了的那几行，可以撤销）；选区按行跟着移动（光标在新加的标记前面时移到它后面）
+        private func applyLines(_ tv: UITextView, old: [String], new: [String]) {
+            guard old.count == new.count, old != new,
+                  let first = old.indices.first(where: { old[$0] != new[$0] }),
+                  let last = old.indices.last(where: { old[$0] != new[$0] }) else { return }
+            var starts: [Int] = []
+            var off = 0
+            for l in old { starts.append(off); off += (l as NSString).length + 1 }
+            func map(_ loc: Int) -> Int {
+                var k = starts.count - 1
+                while k > 0 && starts[k] > loc { k -= 1 }
+                let col = loc - starts[k]
+                var newStart = starts[k]
+                for i in 0..<k { newStart += (new[i] as NSString).length - (old[i] as NSString).length }
+                if old[k] == new[k] { return newStart + col }
+                let o = old[k] as NSString, n = new[k] as NSString
+                var pre = 0
+                while pre < o.length && pre < n.length && o.character(at: pre) == n.character(at: pre) { pre += 1 }
+                let c = col < pre ? col : max(pre, col + n.length - o.length)
+                return newStart + min(max(c, 0), n.length)
+            }
+            let sel = tv.selectedRange
+            let a = map(sel.location), b = map(sel.upperBound)
+            let span = NSRange(location: starts[first], length: (old[first...last].joined(separator: "\n") as NSString).length)
+            listEditing = true
+            replace(span, with: new[first...last].joined(separator: "\n"), in: tv)
+            listEditing = false
+            tv.selectedRange = NSRange(location: a, length: max(0, b - a))
+        }
+
+        /// 工具条「列表 / 编号列表 / 待办」：选中的每一行都变成这种列表；全部已经是时变回普通文字
+        func toggleList(_ kind: NoteLists.Kind) {
+            guard let tv = textView else { return }
+            let (lines, a, b) = selectedLines(tv)
+            guard let next = NoteLists.toggle(lines, a, b, kind: kind) else { return }
+            applyLines(tv, old: lines, new: next)
+        }
+
+        /// 缩进 / 减少缩进（工具条、Tab / Shift+Tab）：选中的列表项连同子项移动一级，重新编号。
+        /// 选区里没有列表项时返回 false（调用方照旧处理）
+        @discardableResult
+        func indentList(_ inward: Bool) -> Bool {
+            guard let tv = textView else { return false }
+            let (lines, a, b) = selectedLines(tv)
+            guard let next = NoteLists.indent(lines, a, b, inward: inward) else { return false }
+            applyLines(tv, old: lines, new: next)
+            return true
+        }
+
+        /// 回车、删除之后：附近的有序列表重新编号（old 是改之前的全文，line 是改动所在的行）
+        private func renumberAfter(_ tv: UITextView, old: String, line: Int) {
+            let o = old.components(separatedBy: "\n"), n = (tv.text ?? "").components(separatedBy: "\n")
+            guard let next = NoteLists.renumberAfterEdit(old: o, new: n, line: line) else { return }
+            applyLines(tv, old: n, new: next)
+        }
+
         func indent(_ inward: Bool) {
             guard let tv = textView else { return }
             let ns = tv.text as NSString
@@ -1748,16 +1910,17 @@ struct NoteTextEditor: UIViewRepresentable {
                 ("number", String(localized: "标题"), { [weak self] in self?.linePrefix("## ") }),
                 ("bold", String(localized: "加粗"), { [weak self] in self?.wrap("**", "**") }),
                 ("italic", String(localized: "斜体"), { [weak self] in self?.wrap("*", "*") }),
-                ("list.bullet", String(localized: "列表"), { [weak self] in self?.linePrefix("- ") }),
-                ("checklist", String(localized: "toolbar.todo", defaultValue: "待办"), { [weak self] in self?.linePrefix("- [ ] ") }),
+                ("list.bullet", String(localized: "列表"), { [weak self] in self?.toggleList(.bullet) }),
+                ("list.number", String(localized: "编号列表"), { [weak self] in self?.toggleList(.ordered) }),
+                ("checklist", String(localized: "toolbar.todo", defaultValue: "待办"), { [weak self] in self?.toggleList(.todo) }),
                 ("calendar.badge.clock", String(localized: "到期日"), { [weak self] in self?.pickDueForCurrentLine() }),
                 ("link", String(localized: "链接笔记"), { [weak self] in self?.wrap("[[", "]]") }),
                 ("tag", String(localized: "标签"), { [weak self] in self?.insert("#") }),
                 ("tablecells", String(localized: "插入表格"), { [weak self] in self?.insertTable() }),
                 ("curlybraces.square", String(localized: "代码块"), { [weak self] in self?.insertCode() }),
                 ("photo", String(localized: "插入图片"), { [weak self] in self?.parent.onPickImage() }),
-                ("increase.indent", String(localized: "缩进"), { [weak self] in self?.indent(true) }),
-                ("decrease.indent", String(localized: "减少缩进"), { [weak self] in self?.indent(false) }),
+                ("increase.indent", String(localized: "缩进"), { [weak self] in if self?.indentList(true) == false { self?.indent(true) } }),
+                ("decrease.indent", String(localized: "减少缩进"), { [weak self] in if self?.indentList(false) == false { self?.indent(false) } }),
             ]
             for (icon, label, run) in items {
                 let b = UIButton(type: .system, primaryAction: UIAction(image: UIImage(systemName: icon)) { _ in run() })

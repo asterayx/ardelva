@@ -494,6 +494,7 @@
 "导出 PDF 失败：%@" = "Couldn't export PDF: %@";
 "导出为文件" = "Export as file";
 "导出失败：%@" = "Export failed: %@";
+"导出完成前不能编辑这篇笔记" = "You can't edit this note until the export finishes";
 "小节已不在" = "Section gone";
 "少思考，回答最快" = "Minimal thinking, fastest answers";
 "展开" = "Expand";
@@ -1085,6 +1086,7 @@
 "缓存命中" = "Cache hits";
 "缓存命中率" = "Cache hit rate";
 "缓存命中率 = 命中缓存的输入 tokens ÷ 全部输入 tokens，只有服务商在用量里返回缓存命中数时才有意义（vLLM 需开启前缀缓存）。" = "Cache hit rate = cached input tokens ÷ all input tokens. Only meaningful when the provider reports cache hits in its usage data (vLLM needs prefix caching enabled).";
+"编号列表" = "Numbered list";
 "编辑" = "Edit";
 "编辑 YAML 原文" = "Edit raw YAML";
 "编辑定时任务" = "Edit scheduled task";

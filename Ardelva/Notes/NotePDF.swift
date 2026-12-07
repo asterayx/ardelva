@@ -22,6 +22,8 @@ enum NotePDF {
             md = String(trimmed.dropFirst(first.count))
         }
         var body = MarkdownHTML.body(md)
+        // 待办不要列表圆点（和网页排版页一样）
+        for box in ["☐", "☑", "☒"] { body = body.replacingOccurrences(of: "<li>\(box) ", with: "<li class=\"task\">\(box) ") }
         for (token, html) in images {
             body = body.replacingOccurrences(of: "<p>\(token)</p>", with: html).replacingOccurrences(of: token, with: html)
         }
@@ -128,7 +130,7 @@ enum NotePDF {
             lines.append(all[i])
             i += 1
         }
-        md = lines.joined(separator: "\n")
+        md = listLines(lines.joined(separator: "\n"))
 
         md = outsideCode(md) { t in
             var s = t
@@ -140,8 +142,11 @@ enum NotePDF {
             // 提示框没写标题：用类型的中文名
             for (k, v) in calloutNames { s = s.replacingOccurrences(of: "[[CALLOUT:\(k)]]", with: v, options: .caseInsensitive) }
             s = sub(s, #"\[\[CALLOUT:(\w+)\]\]"#, "$1")
-            s = sub(s, #"^(\s*[-*+]\s+)\[ \]\s"#, "$1☐ ")
-            s = sub(s, #"^(\s*[-*+]\s+)\[[xX]\]\s"#, "$1☑ ")
+            // 待办：[x] 完成、[-] 取消、其他（[ ]、[/] 进行中…）未完成；有序列表、空待办、[ ] 后面是不换行空格的也认
+            let item = #"^([ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)"#, end = #"(?:[ \t\x{00A0}]+|$)"#
+            s = sub(s, item + #"\[[xX]\]"# + end, "$1☑ ")
+            s = sub(s, item + #"\[-\]"# + end, "$1☒ ")
+            s = sub(s, item + #"\[[^\]xX-]\]"# + end, "$1☐ ")
             return s
         }
 
@@ -183,6 +188,81 @@ enum NotePDF {
         }
     }
 
+    /// 列表、待办按编辑器里看到的那样一行一项（和 server/src/notes/print.ts 的 listLines 同一套规则，阅读模式也用）：
+    /// 不在列表里时，列表前面是段落就补一个空行，整段列表去掉多余的缩进（段落后面按 Tab 缩进的待办不会变成第三层列表）。
+    nonisolated static func listLines(_ md: String) -> String {
+        let r = { (p: String) in try! NSRegularExpression(pattern: p) }
+        let listItem = r(#"^([ \t]*)(?:[-*+]|\d{1,9}[.)])[ \t]+\S"#)
+        let rule = r(#"^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$"#)
+        let otherBlock = r(#"^ {0,3}(?:#{1,6}(?:[ \t]|$)|>|\||<)"#)
+        func match(_ x: NSRegularExpression, _ s: String) -> NSTextCheckingResult? {
+            x.firstMatch(in: s, range: NSRange(location: 0, length: (s as NSString).length))
+        }
+        func width(_ s: String) -> Int {
+            var w = 0
+            for c in s {
+                if c == "\t" { w += 4 - w % 4 } else if c == " " { w += 1 } else { break }
+            }
+            return w
+        }
+        func dedent(_ line: String, _ n: Int) -> String {
+            var w = 0
+            var i = line.startIndex
+            while i < line.endIndex, w < n, line[i] == " " || line[i] == "\t" {
+                w += line[i] == "\t" ? 4 - w % 4 : 1
+                i = line.index(after: i)
+            }
+            return String(repeating: " ", count: max(0, w - n)) + String(line[i...])
+        }
+        var out: [String] = []
+        var fence: String?
+        var prev = "blank"
+        var inList = false
+        var shift = 0
+        for raw in md.components(separatedBy: "\n") {
+            var line = raw
+            let t = line.trimmingCharacters(in: .whitespaces)
+            let mark: String? = t.hasPrefix("```") || t.hasPrefix("~~~") ? String(t.prefix(3)) : nil
+            if let f = fence {
+                out.append(shift > 0 ? dedent(line, shift) : line)
+                if t.hasPrefix(f) { fence = nil }
+                continue
+            }
+            if t.isEmpty { out.append(line); prev = "blank"; continue }
+            if match(rule, line) == nil, let m = match(listItem, line) {
+                if !inList {
+                    if prev == "para" { out.append("") }
+                    inList = true
+                    shift = width((line as NSString).substring(with: m.range(at: 1)))
+                }
+                if shift > 0 { line = dedent(line, shift) }
+                out.append(line)
+                prev = "list"
+                continue
+            }
+            if inList {
+                // 列表里的续行（缩进的，或者紧跟着的续行）；空行后面顶格写的才算列表结束
+                let d = dedent(line, shift)
+                if width(line) > shift || (prev != "blank" && match(otherBlock, d) == nil && match(rule, d) == nil) {
+                    if mark != nil { fence = mark }
+                    out.append(d)
+                    prev = "list"
+                    continue
+                }
+                inList = false
+                shift = 0
+            }
+            out.append(line)
+            if let f = mark {
+                fence = f
+                prev = "other"
+            } else {
+                prev = match(otherBlock, line) != nil || match(rule, line) != nil ? "other" : "para"
+            }
+        }
+        return out.joined(separator: "\n")
+    }
+
     /// 图片换成占位符（单独一段），最后换成 <img>
     private static func placeholder(_ img: UIImage, width: CGFloat?, images: inout [String: String], center: Bool = false) -> String {
         let token = "ARDPDFIMG\(images.count)X"
@@ -218,6 +298,7 @@ enum NotePDF {
     p { margin: 0 0 9pt; text-align: justify; }
     ul, ol { margin: 0 0 9pt; padding-left: 18pt; }
     li { margin: 2pt 0; }
+    li.task { list-style: none; margin-left: -13pt; }
     strong { font-weight: 700; color: #000; }
     a { color: #1f5d99; text-decoration: none; }
     blockquote { margin: 0 0 10pt; padding: 6pt 12pt; border-left: 2.4pt solid #c9c2b4; background: #f7f5f1; color: #3d3b37; }

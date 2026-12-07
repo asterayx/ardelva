@@ -78,7 +78,81 @@ export async function printableMarkdown(md: string, path: string, src: PrintSour
     // [[链接|别名]] → 别名；[[笔记#标题]] → 笔记 › 标题
     .replace(/\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g, (_a, target: string, alias?: string) => linkText(target, alias)));
 
-  return computeTablesInMarkdown(body, { today: src.today });
+  return computeTablesInMarkdown(listLines(body), { today: src.today });
+}
+
+const LIST_ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+\S/;
+const RULE = /^ {0,3}([-*_])(?:[ \t]*\1){2,}[ \t]*$/;
+/// 段落以外的块：标题、分隔线、引用、表格、HTML
+const OTHER_BLOCK = /^ {0,3}(?:#{1,6}(?:[ \t]|$)|>|\||<)/;
+const TASK_ITEM = /^([ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+)\[(.)\](?:[ \t\u00a0]+(.*))?$/;
+const indentWidth = (ws: string) => [...ws].reduce((w, c) => w + (c === "\t" ? 4 - (w % 4) : 1), 0);
+/// 去掉行首 n 列缩进（tab 按 4 列算）
+function dedent(line: string, n: number): string {
+  let w = 0, i = 0;
+  while (i < line.length && w < n && (line[i] === " " || line[i] === "\t")) { w += line[i] === "\t" ? 4 - (w % 4) : 1; i++; }
+  return " ".repeat(Math.max(0, w - n)) + line.slice(i);
+}
+
+/// 列表、待办按编辑器里看到的那样一行一项（编辑器、iOS 都是逐行显示的，CommonMark 不是）：
+/// - 紧跟在段落后面、缩进了（Tab 或 4 个空格）的列表行会被当成段落的续行，几个待办挤成一行；
+///   开头缩进 4 列以上、前面是空行或标题时又会变成代码块。不在列表里时，列表前面补空行，整段列表去掉多余的缩进。
+/// - 段落后面从 2. 开始的有序列表不能打断段落：同样补空行。
+/// - Obsidian Tasks 的其他状态：[-] 取消写成划掉的已完成，[/] 进行中等写成未完成；只有 [ ] 的空待办和
+///   [ ] 后面是不换行空格的也认成待办。
+export function listLines(md: string): string {
+  const out: string[] = [];
+  let fence: string | null = null, math = false;
+  let prev: "blank" | "para" | "list" | "other" = "blank";
+  let inList = false, shift = 0;
+  for (const raw of md.split("\n")) {
+    let line = raw;
+    const f = /^[ \t]*(`{3,}|~{3,})/.exec(line);
+    if (fence) {
+      out.push(shift ? dedent(line, shift) : line);
+      if (f && f[1][0] === fence[0] && f[1].length >= fence.length && !line.trim().slice(f[1].length).trim()) fence = null;
+      continue;
+    }
+    if (math) { out.push(line); if (line.trim().endsWith("$$")) math = false; continue; }
+    if (!line.trim()) { out.push(line); prev = "blank"; continue; }
+    const m = RULE.test(line) ? null : LIST_ITEM.exec(line);
+    if (m) {
+      if (!inList) {
+        if (prev === "para") out.push("");
+        inList = true;
+        shift = indentWidth(m[1]);
+      }
+      if (shift) line = dedent(line, shift);
+      const t = TASK_ITEM.exec(line);
+      if (t) {
+        const [, head, st] = t, text = t[3] ?? "";
+        if (st === "-") line = `${head}[x] ${text.trim() ? `~~${text.trim()}~~` : "\u00a0"}`;
+        else line = `${head}[${st === "x" || st === "X" ? "x" : " "}] ${text || "\u00a0"}`;
+      }
+      out.push(line);
+      prev = "list";
+      continue;
+    }
+    if (inList) {
+      // 列表里的续行（缩进的，或者紧跟着的「懒」续行）；空行后面顶格写的才算列表结束
+      const deeper = indentWidth(/^[ \t]*/.exec(line)![0]) > shift;
+      if (deeper || (prev !== "blank" && !OTHER_BLOCK.test(dedent(line, shift)) && !RULE.test(dedent(line, shift)))) {
+        line = shift ? dedent(line, shift) : line;
+        if (f) fence = f[1];
+        out.push(line);
+        prev = "list";
+        continue;
+      }
+      inList = false;
+      shift = 0;
+    }
+    out.push(line);
+    const t = line.trim();
+    if (f) { fence = f[1]; prev = "other"; }
+    else if (t.startsWith("$$") && !(t.length > 4 && t.endsWith("$$"))) { math = true; prev = "other"; }
+    else prev = OTHER_BLOCK.test(line) || RULE.test(line) ? "other" : "para";
+  }
+  return out.join("\n");
 }
 
 /// 正文开头没有一级标题时，用文件名当标题

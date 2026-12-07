@@ -11,6 +11,7 @@ import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate
 import { FIELD_SIGN, parseTaskLine, toggleTask, type DateField } from "../../../src/notes/todo";
 import { localToday, pickDate, relDateLabel, useTodos } from "../../lib/todo";
 import { lang, t as tr } from "../../lib/i18n";
+import { bulletGlyph, hierarchicalLabel } from "../../../src/notes/lists";
 
 export interface LiveOptions {
   /// 点了 [[双链]] 或指向笔记的链接
@@ -85,9 +86,46 @@ class CodeHeaderWidget extends WidgetType {
   ignoreEvent() { return true; }
 }
 
+/// 无序列表的圆点：按嵌套层级 ● ○ ■ 循环
 class BulletWidget extends WidgetType {
-  eq() { return true; }
-  toDOM() { const s = document.createElement("span"); s.className = "cm-bullet"; s.textContent = "•"; return s; }
+  constructor(readonly level: number) { super(); }
+  eq(o: BulletWidget) { return o.level === this.level; }
+  toDOM() {
+    const s = document.createElement("span");
+    s.className = `cm-bullet cm-bullet-${((this.level - 1) % 3) + 1}`;
+    s.textContent = bulletGlyph(this.level);
+    return s;
+  }
+}
+
+/// 有序列表的编号：同一级 1. 2. 3.，嵌套在有序列表里的显示成 1.1、1.2.1（原文仍是「1.」）
+class OrderedWidget extends WidgetType {
+  constructor(readonly label: string) { super(); }
+  eq(o: OrderedWidget) { return o.label === this.label; }
+  toDOM() { const s = document.createElement("span"); s.className = "cm-olnum"; s.textContent = this.label; return s; }
+}
+
+type TreeNode = NonNullable<ReturnType<ReturnType<typeof syntaxTree>["resolve"]>>;
+/// 列表项的嵌套层级（外面套了几层列表）
+function listDepth(item: TreeNode | null): number {
+  let n = 0;
+  for (let p = item?.parent ?? null; p; p = p.parent) if (p.name === "BulletList" || p.name === "OrderedList") n++;
+  return n;
+}
+/// 有序列表项的编号 = 这组第一项的编号 + 前面有几项（和阅读视图一致）
+function itemNumber(item: TreeNode, doc: EditorState["doc"]): number {
+  let i = 0, first: TreeNode = item;
+  for (let p = item.prevSibling; p; p = p.prevSibling) if (p.name === "ListItem") { i++; first = p; }
+  const m = /^\s*(\d+)/.exec(doc.sliceString(first.from, Math.min(first.to, first.from + 12)));
+  return (m ? Number(m[1]) : 1) + i;
+}
+/// 从外到内各层有序列表的编号（中间隔着无序列表的跳过）：[1, 2, 1] → 1.2.1
+function orderedPath(item: TreeNode, doc: EditorState["doc"]): number[] {
+  const path: number[] = [];
+  for (let it: TreeNode | null = item; it; it = it.parent) {
+    if (it.name === "ListItem" && it.parent?.name === "OrderedList") path.unshift(itemNumber(it, doc));
+  }
+  return path;
 }
 
 class CheckboxWidget extends WidgetType {
@@ -386,7 +424,12 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
               if (!isActive(n.from)) decos.push(hidden.range(n.from, Math.min(n.to + 1, task.from)));
               return;
             }
-            if (/^[-*+]$/.test(text) && !isActive(n.from)) decos.push(Decoration.replace({ widget: new BulletWidget() }).range(n.from, n.to));
+            if (isActive(n.from) || !item) return;
+            if (/^[-*+]$/.test(text)) decos.push(Decoration.replace({ widget: new BulletWidget(listDepth(item)) }).range(n.from, n.to));
+            else if (item.parent?.name === "OrderedList") {
+              const delim = text.slice(-1) === ")" ? ")" : ".";
+              decos.push(Decoration.replace({ widget: new OrderedWidget(hierarchicalLabel(orderedPath(item, doc), delim)) }).range(n.from, n.to));
+            }
             return;
           }
           case "TaskMarker": {

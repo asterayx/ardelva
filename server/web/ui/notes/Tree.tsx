@@ -391,7 +391,7 @@ function NewPageSuggestions({ onOpen }: { onOpen: (noteId: string) => void }) {
 }
 
 export function RowMenu({ items, label, icon, ...ctl }: {
-  items: { label: string; icon: typeof Pencil; run: () => void; danger?: boolean }[];
+  items: { label: string; icon: typeof Pencil; run: () => void; danger?: boolean; disabled?: boolean; busy?: boolean }[];
   open?: boolean; setOpen?: (v: boolean) => void; label?: string; icon?: typeof Pencil;
 }) {
   const [own, setOwn] = useState(false);
@@ -411,7 +411,7 @@ export function RowMenu({ items, label, icon, ...ctl }: {
       {open && (
         <div className="pop-menu">
           {items.map((it) => (
-            <button key={it.label} className={it.danger ? "danger" : ""} onClick={() => { setOpen(false); it.run(); }}><it.icon size={14} />{it.label}</button>
+            <button key={it.label} className={it.danger ? "danger" : ""} disabled={it.disabled} onClick={() => { setOpen(false); it.run(); }}><it.icon size={14} className={it.busy ? "spin" : undefined} />{it.label}</button>
           ))}
         </div>
       )}

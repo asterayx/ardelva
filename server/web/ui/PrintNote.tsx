@@ -9,6 +9,7 @@ import { NotesAPI, type NoteMeta } from "../lib/notes";
 import { printableMarkdown, withTitle } from "../../src/notes/print";
 import { preprocessMath } from "../markdown/math";
 import { highlight } from "../markdown/highlight";
+import { rehypeListNumbers } from "../markdown/listNumbers";
 import { locale, t as tr } from "../lib/i18n";
 
 // 导出 PDF：把一篇笔记排成 A4 页面（paged.js 分页，页眉是标题和日期，页脚是页码），再用浏览器的「打印 → 存储为 PDF」。
@@ -70,6 +71,14 @@ function pageCSS(title: string, path: string, date: string) {
 .print-doc li { margin: 0.8mm 0; }
 .print-doc li > p { margin: 0; }
 .print-doc li.task-list-item { list-style: none; margin-left: -5mm; }
+/* 圆点按层级 ● ○ ■ 循环；嵌套在有序列表里的编号显示成 1.1、1.2.1（data-n 见 markdown/listNumbers.ts） */
+.print-doc ul { list-style-type: disc; }
+.print-doc :is(ul, ol) ul { list-style-type: circle; }
+.print-doc :is(ul, ol) :is(ul, ol) ul { list-style-type: square; }
+.print-doc :is(ul, ol) :is(ul, ol) :is(ul, ol) ul { list-style-type: disc; }
+.print-doc :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul { list-style-type: circle; }
+.print-doc :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) :is(ul, ol) ul { list-style-type: square; }
+.print-doc li[data-n]::marker { content: attr(data-n) "  "; }
 .print-doc li.task-list-item input { margin: 0 2mm 0 0; vertical-align: -0.5pt; }
 .print-doc strong { font-weight: 700; color: #000; }
 .print-doc a { color: #1f5d99; text-decoration: none; }
@@ -213,7 +222,7 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
         <div ref={source} className="print-doc print-source" aria-hidden>
           <ReactMarkdown
             remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: true }]]}
-            rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: "ignore", trust: false, output: "htmlAndMathml" }]]}
+            rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: "ignore", trust: false, output: "htmlAndMathml" }], rehypeListNumbers]}
             components={components}
             urlTransform={(url) => (url.startsWith("blob:") ? url : defaultUrlTransform(url))}
           >

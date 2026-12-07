@@ -117,6 +117,7 @@ export const notes: Record<string, string> = {
   // Properties
   "文字": "Text",
   "列表": "List",
+  "编号列表": "Numbered list",
   "数字": "Number",
   "勾选": "Checkbox",
   "日期": "Date",
@@ -227,6 +228,9 @@ export const notes: Record<string, string> = {
   "删除附件": "Delete attachment",
   "更多": "More",
   "正在生成 PDF…": "Generating PDF…",
+  "正在生成 PDF…导出完成前不能编辑这篇笔记": "Generating PDF… This note can't be edited until the export finishes",
+  "笔记还没保存好，没有导出。请稍后再试": "The note hasn't been saved yet, so it wasn't exported. Please try again shortly",
+  "导出 PDF 失败：{error}": "Couldn't export PDF: {error}",
   "恢复成默认模板": "Reset to default template",
   "导出 PDF": "Export PDF",
   "下载": "Download",

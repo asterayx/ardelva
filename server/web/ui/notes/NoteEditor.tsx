@@ -1,7 +1,7 @@
 // 笔记编辑器：CodeMirror 6 + 实时预览。停止输入 0.8 秒后自动保存（带 baseRev）；
 // 别处改了同一篇：没有未保存的修改时直接换成新内容，有的话下一次保存由服务器三方合并。
 import { useEffect, useRef, useState } from "react";
-import { ChangeSet, EditorState, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
+import { Annotation, ChangeSet, Compartment, EditorState, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, keymap, placeholder, drawSelection, highlightActiveLine } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
@@ -15,6 +15,8 @@ import { splitFrontmatterBlock } from "../../../src/notes/properties";
 import { newTable } from "../../../src/notes/table";
 import { focusTableCell } from "./blocks";
 import { livePreview } from "./livePreview";
+import { listExtensions, toggleListCommand } from "./listCommands";
+import type { ListKind } from "../../../src/notes/lists";
 import { setSuggestions, suggestionsExtension, type SuggestionActions } from "./Suggestions";
 import { SuggestionsAPI, useSuggestions, type PendingOp } from "../../lib/suggestions";
 import type { OutlineItem } from "./Outline";
@@ -104,6 +106,8 @@ export interface EditorHandle {
   insert(text: string): void;
   wrap(before: string, after: string): void;
   linePrefix(prefix: string): void;
+  /// 选中的每一行变成 kind 列表（全部已经是时变回普通文字），有序列表重新编号
+  list(kind: ListKind): void;
   /// 在光标处（单独成段）插入一张空表格，直接编辑第一格
   insertTable(): void;
   /// 在光标处插入代码块（选中了文字就把它放进代码块），光标放进去
@@ -112,7 +116,21 @@ export interface EditorHandle {
   replaceAll(text: string, cursor: number): void;
   /// 给光标所在行的待办设到期日（不是待办先变成待办），在 anchor 旁边弹出日期选择器
   setDue(anchor: HTMLElement): void;
+  /// 马上保存没保存的修改；编辑器内容和服务器一致时返回 true（导出 PDF 前用）
+  saveNow(): Promise<boolean>;
+  /// 锁住（只读，不能改）或解锁：导出 PDF 期间锁住
+  setLocked(locked: boolean): void;
 }
+
+/// 服务器那边来的修改（保存时合并、别处改了这篇）：锁住时也照常写进编辑器
+const fromServer = Annotation.define<boolean>();
+/// 锁住：只读、不能获得输入焦点，复选框、日期这些直接改文档的操作也拦下
+const locked: Extension = [
+  EditorState.readOnly.of(true),
+  EditorView.editable.of(false),
+  EditorState.transactionFilter.of((tr) => (tr.docChanged && !tr.annotation(fromServer) ? [] : tr)),
+  EditorView.editorAttributes.of({ class: "cm-locked" }),
+];
 
 export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline, jump, onTag, onAI }: {
   /// ⌘J，或单独一行写「@ai 指令」回车：AI 编辑（instruction 是直接执行的指令）
@@ -348,7 +366,9 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
           })),
         };
       };
+      const lock = new Compartment();
       const extensions: Extension[] = [
+        lock.of([]),
         flashField,
         suggestionsExtension({
           accept: (id) => suggestActions.current.accept(id),
@@ -391,6 +411,8 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
           cb.current.onAI(v, m[1].trim());
           return true;
         } }])),
+        // 列表项 Tab / Shift+Tab 缩进、删除 / 回车后重新编号（不在列表里时 Tab 照旧）
+        listExtensions(),
         keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap, indentWithTab]),
         EditorView.updateListener.of((u) => {
           if (u.docChanged || u.selectionSet) pushOutline(u.view);
@@ -435,6 +457,12 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
       if (ps) requestAnimationFrame(() => jumpToSub(ps));
       handle?.({
         view,
+        saveNow: async () => {
+          if (timer.current) { clearTimeout(timer.current); timer.current = null; }
+          await save();
+          return !!viewRef.current && view.state.doc.toString() === saved.current;
+        },
+        setLocked: (on) => { if (view.dom.isConnected) view.dispatch({ effects: lock.reconfigure(on ? locked : []) }); },
         jumpTo: (pos) => scrollToPos(view, Math.min(pos, view.state.doc.length)),
         jumpToSub,
         insert: (text) => { view.dispatch(view.state.replaceSelection(text)); view.focus(); },
@@ -472,6 +500,7 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
           view.dispatch({ changes: has ? { from: l.from, to: l.from + prefix.length } : { from: l.from, insert: prefix } });
           view.focus();
         },
+        list: (kind) => { toggleListCommand(view, kind); view.focus(); },
         setDue: (anchor) => {
           let l = view.state.doc.lineAt(view.state.selection.main.head);
           if (!parseTaskLine(l.text)) {
@@ -589,7 +618,7 @@ function applyServer(view: EditorView, sent: string, server: string, since: Chan
   let b = 0;
   while (b < sent.length - a && b < server.length - a && sent[sent.length - 1 - b] === server[server.length - 1 - b]) b++;
   const change = ChangeSet.of([{ from: a, to: sent.length - b, insert: server.slice(a, server.length - b) }], sent.length);
-  view.dispatch({ changes: since ? change.map(since) : change });
+  view.dispatch({ changes: since ? change.map(since) : change, annotations: fromServer.of(true) });
 }
 
 /// 把编辑器内容换成 next，尽量让光标留在原来的地方（按差异前后缀映射）
@@ -599,5 +628,5 @@ function replaceDoc(view: EditorView, next: string, prev: string) {
   while (a < prev.length && a < next.length && prev[a] === next[a]) a++;
   let b = 0;
   while (b < prev.length - a && b < next.length - a && prev[prev.length - 1 - b] === next[next.length - 1 - b]) b++;
-  view.dispatch({ changes: { from: a, to: prev.length - b, insert: next.slice(a, next.length - b) } });
+  view.dispatch({ changes: { from: a, to: prev.length - b, insert: next.slice(a, next.length - b) }, annotations: fromServer.of(true) });
 }
