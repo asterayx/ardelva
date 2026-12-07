@@ -612,7 +612,55 @@ struct MarkdownStyler {
                 ts.addAttributes([.foregroundColor: accent, .backgroundColor: accent.withAlphaComponent(0.1), .mdTag: String(t.drop(while: { $0 == "#" || $0.isWhitespace }))], range: R(m.range))
             }
         }
+        CJKTypesetting.apply(to: ts)
         ts.endEditing()
+    }
+}
+
+/// 中文排版收尾（编辑器和嵌入卡片共用）：
+/// - 正文两端对齐（代码等宽字体除外；段落最后一行不拉伸，标题这类单行不受影响）
+/// - 换行时避免最后一行只剩一两个字（lineBreakStrategy .pushOut）
+/// - 标点挤压：两个全角标点挨在一起时，前一个收掉半个字宽（「」，」→ 不再空出一整格）
+enum CJKTypesetting {
+    /// 字面右半边是空白的标点（收尾的）和左半边是空白的（开头的）
+    private static let closing: Set<Character> = ["，", "。", "、", "；", "：", "！", "？", "」", "』", "）", "》", "〉", "】", "〕", "〗", "”", "’"]
+    private static let opening: Set<Character> = ["「", "『", "（", "《", "〈", "【", "〔", "〖", "“", "‘"]
+
+    static func apply(to ts: NSTextStorage) {
+        let ns = ts.string as NSString
+        let full = NSRange(location: 0, length: ns.length)
+        guard full.length > 0 else { return }
+
+        // 段落样式：没有的补一个默认的，再统一加上对齐和换行策略
+        var spans: [(NSRange, NSParagraphStyle?)] = []
+        ts.enumerateAttribute(.paragraphStyle, in: full) { v, r, _ in spans.append((r, v as? NSParagraphStyle)) }
+        for (r, v) in spans {
+            let p = (v ?? NSParagraphStyle.default).mutableCopy() as! NSMutableParagraphStyle
+            p.lineBreakStrategy = .pushOut
+            if (p.alignment == .natural || p.alignment == .left), !isMono(ts, at: r.location) {
+                p.alignment = .justified
+            }
+            ts.addAttribute(.paragraphStyle, value: p, range: r)
+        }
+
+        // 标点挤压
+        var prev: (Character, Int)?
+        var i = 0
+        for ch in ts.string {
+            let len = String(ch).utf16.count
+            if let (pc, pi) = prev, closing.contains(pc) || opening.contains(pc), closing.contains(ch) || opening.contains(ch),
+               !isMono(ts, at: pi), ts.attribute(.mdHidden, at: pi, effectiveRange: nil) == nil {
+                let size = (ts.attribute(.font, at: pi, effectiveRange: nil) as? UIFont)?.pointSize ?? 16
+                ts.addAttribute(.kern, value: -size * 0.5, range: NSRange(location: pi, length: 1))
+            }
+            prev = (ch, i)
+            i += len
+        }
+    }
+
+    private static func isMono(_ ts: NSTextStorage, at i: Int) -> Bool {
+        guard i < ts.length, let f = ts.attribute(.font, at: i, effectiveRange: nil) as? UIFont else { return false }
+        return f.fontDescriptor.symbolicTraits.contains(.traitMonoSpace)
     }
 }
 
@@ -1095,6 +1143,7 @@ struct NoteTextEditor: UIViewRepresentable {
     /// 点 ✨：打开笔记助理（当前选区记成「写到这里」）；instruction 是「@ai 指令」回车时直接发送的话
     var onAI: (NSRange, String?) -> Void = { _, _ in }
     @AppStorage(ReadingFont.storageKey) private var readingFont: ReadingFont = .serif
+    @AppStorage(LatinSerif.storageKey) private var latinSerif: LatinSerif = .noto
     @Environment(\.dynamicTypeSize) private var dynamicType
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -1152,7 +1201,8 @@ struct NoteTextEditor: UIViewRepresentable {
         }
         // 字号和对话里的正文一样（MarkdownView 用 .body）
         let size = Typography.scaledSize(.body, dynamicType)
-        if c.styler.baseSize != size || c.styler.family != readingFont.family {
+        if c.styler.baseSize != size || c.styler.family != readingFont.family || c.lastLatin != latinSerif {
+            c.lastLatin = latinSerif
             c.styler.baseSize = size
             c.styler.family = readingFont.family
             c.restyle()
@@ -1166,6 +1216,8 @@ struct NoteTextEditor: UIViewRepresentable {
         var styler: MarkdownStyler
         var lastReload: Int
         var lastJump: Int?
+        /// 上次排版用的西文字体（设置里换了要重排）
+        var lastLatin: LatinSerif = LatinSerif.current
         private var activeRange = NSRange(location: 0, length: 0)
         private var activeAtTouch = NSRange(location: NSNotFound, length: 0)
         private var suggestBar = UIStackView()

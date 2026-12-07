@@ -62,3 +62,7 @@
 
 // 编辑器里的查询块结果（NoteEditor 查询块）
 "（没有）" = "(None)";
+
+// 设置 → 阅读：衬线正文的西文字体（Design/Typography.swift LatinSerif）
+"衬线正文的西文字体" = "Latin font for serif text";
+"Noto Serif（默认）" = "Noto Serif (default)";

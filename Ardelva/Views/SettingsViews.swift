@@ -48,6 +48,7 @@ struct SettingsView: View {
     @Environment(MemoryManager.self) private var memory
     @Environment(CloudSession.self) private var cloud
     @AppStorage(ReadingFont.storageKey) private var readingFont: ReadingFont = .serif
+    @AppStorage(LatinSerif.storageKey) private var latinSerif: LatinSerif = .noto
 
     var body: some View {
         @Bindable var store = store
@@ -126,6 +127,9 @@ struct SettingsView: View {
             Section {
                 Picker("回复正文", selection: $readingFont) {
                     ForEach(ReadingFont.allCases) { Text($0.label).tag($0) }
+                }
+                Picker("衬线正文的西文字体", selection: $latinSerif) {
+                    ForEach(LatinSerif.allCases) { Text($0.label).tag($0) }
                 }
                 MarkdownView(String(localized: "**Ardelva** 会把回复排成适合阅读的样子：标题、列表、表格、`代码`和公式 $e^{i\\pi}+1=0$ 都能正确显示。"))
                     .padding(.vertical, 6)

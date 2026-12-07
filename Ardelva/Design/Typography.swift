@@ -21,6 +21,43 @@ enum FontWeight: Sendable {
     case regular, medium, semibold
 }
 
+/// 正文衬线体里的西文字体（设置 → 外观）。中文照旧是 Noto Serif SC；Noto Serif 的西文 x 高度大，
+/// 和中文放在一起显得大一号、偏黑，可以换成字面小一些的系统字体
+enum LatinSerif: String, CaseIterable, Identifiable, Sendable {
+    case noto, charter, georgia, iowan, palatino, baskerville, times
+    var id: String { rawValue }
+    static let storageKey = "ardelva.latinSerif"
+
+    var label: String {
+        switch self {
+        case .noto: return String(localized: "Noto Serif（默认）")
+        case .charter: return "Charter"
+        case .georgia: return "Georgia"
+        case .iowan: return "Iowan Old Style"
+        case .palatino: return "Palatino"
+        case .baskerville: return "Baskerville"
+        case .times: return "Times New Roman"
+        }
+    }
+
+    /// 系统字体的家族名；Noto 用自带的字体文件
+    var family: String? {
+        switch self {
+        case .noto: return nil
+        case .charter: return "Charter"
+        case .georgia: return "Georgia"
+        case .iowan: return "Iowan Old Style"
+        case .palatino: return "Palatino"
+        case .baskerville: return "Baskerville"
+        case .times: return "Times New Roman"
+        }
+    }
+
+    static var current: LatinSerif {
+        LatinSerif(rawValue: UserDefaults.standard.string(forKey: storageKey) ?? "") ?? .noto
+    }
+}
+
 enum Typography {
     // MARK: 字号
 
@@ -138,16 +175,17 @@ enum Typography {
 
     static func uiFont(_ family: FontFamily, _ weight: FontWeight = .regular, italic: Bool = false, size: CGFloat) -> UIFont {
         let size = (size * 2).rounded() / 2
-        let key = "\(family)-\(weight)-\(italic)-\(size)"
+        let latin = family == .serif ? LatinSerif.current : .noto
+        let key = "\(family)-\(weight)-\(italic)-\(size)-\(latin.rawValue)"
         lock.lock()
         defer { lock.unlock() }
         if let f = cache[key] { return f }
-        let font = makeFont(family, weight, italic: italic, size: size)
+        let font = makeFont(family, weight, italic: italic, size: size, latin: latin)
         cache[key] = font
         return font
     }
 
-    private static func makeFont(_ family: FontFamily, _ weight: FontWeight, italic: Bool, size: CGFloat) -> UIFont {
+    private static func makeFont(_ family: FontFamily, _ weight: FontWeight, italic: Bool, size: CGFloat, latin: LatinSerif) -> UIFont {
         let systemWeight: UIFont.Weight = weight == .regular ? .regular : weight == .medium ? .medium : .semibold
         let cjk = UIFontDescriptor(fontAttributes: [.name: cjkName(family, weight)])
 
@@ -162,11 +200,20 @@ enum Typography {
             if italic, let d = f.fontDescriptor.withSymbolicTraits(.traitItalic) { f = UIFont(descriptor: d, size: size) }
             return f
         }
-        let latin = UIFontDescriptor(fontAttributes: [
+        // 衬线体换了西文字体：按家族名取系统字体，加粗 / 斜体用字体特征，汉字照旧回落到 Noto Serif SC
+        if let name = latin.family {
+            var d = UIFontDescriptor(fontAttributes: [.family: name])
+            var traits: UIFontDescriptor.SymbolicTraits = []
+            if weight != .regular { traits.insert(.traitBold) }
+            if italic { traits.insert(.traitItalic) }
+            if !traits.isEmpty, let t = d.withSymbolicTraits(traits) { d = t }
+            return UIFont(descriptor: d.addingAttributes([.cascadeList: [cjk]]), size: size)
+        }
+        let latinDesc = UIFontDescriptor(fontAttributes: [
             .name: latinName(family, weight, italic: italic),
             .cascadeList: [cjk],
         ])
-        return UIFont(descriptor: latin, size: size)
+        return UIFont(descriptor: latinDesc, size: size)
     }
 
     /// SwiftUI 字体。dynamicType 传当前环境的 \.dynamicTypeSize

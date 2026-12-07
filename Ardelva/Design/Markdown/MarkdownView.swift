@@ -41,6 +41,8 @@ struct MarkdownView: View {
     var family: FontFamily? = nil
     var textStyle: Font.TextStyle = .body
     @AppStorage(ReadingFont.storageKey) private var readingFont: ReadingFont = .serif
+    /// 换了西文字体时重画
+    @AppStorage(LatinSerif.storageKey) private var latinSerif: LatinSerif = .noto
     @Environment(\.dynamicTypeSize) private var dynamicType
     @Environment(\.colorScheme) private var colorScheme
 

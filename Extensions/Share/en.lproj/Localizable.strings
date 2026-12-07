@@ -81,6 +81,7 @@
 "MCP 服务器「%@」连接失败：%@" = "Couldn't connect to MCP server \"%1$@\": %2$@";
 "MCP 错误：%@" = "MCP error: %@";
 "Mermaid 图" = "Mermaid diagram";
+"Noto Serif（默认）" = "Noto Serif (default)";
 "OpenAI 兼容 /audio/speech" = "OpenAI-compatible /audio/speech";
 "OpenAI 兼容 /embeddings" = "OpenAI-compatible /embeddings";
 "OpenAI 兼容转写接口" = "OpenAI-compatible transcription API";
@@ -1203,6 +1204,7 @@
 "补充说明，助理下一步会看到" = "Add details; the assistant sees them at its next step";
 "补进原来的待办" = "Added to existing task";
 "表头" = "Header";
+"衬线正文的西文字体" = "Latin font for serif text";
 "衬线（Noto Serif）" = "Serif (Noto Serif)";
 "西班牙语" = "Spanish";
 "要写进页面的文字" = "Text to add to the page";
