@@ -66,6 +66,13 @@ final class MDEmbed: NSObject {
     init(image: UIImage, size: CGSize, rounded: Bool, descent: CGFloat = 0) {
         self.image = image; self.size = size; self.rounded = rounded; self.descent = descent
     }
+
+    /// 占位的宽度：不超过一行除去缩进后实际能放的宽度（排版、绘制、点按判断用同一个算法）
+    func fittedWidth(lineWidth: CGFloat, style p: NSParagraphStyle?) -> CGFloat {
+        let indent = max(p?.headIndent ?? 0, p?.firstLineHeadIndent ?? 0, 0)
+        let tail = (p?.tailIndent ?? 0) < 0 ? -(p?.tailIndent ?? 0) : 0
+        return min(size.width, max(lineWidth - indent - tail - 2, 1))
+    }
 }
 
 /// 按 Markdown 给文字上样式
@@ -774,10 +781,7 @@ final class HidingLayoutDelegate: NSObject, NSLayoutManagerDelegate {
         guard let ts = layoutManager.textStorage, charIndex < ts.length,
               let e = ts.attribute(.mdEmbed, at: charIndex, effectiveRange: nil) as? MDEmbed else { return .zero }
         // 宽度不能超过一行实际能放的宽度：列表项等有缩进时，按整行宽度给会永远放不下，排版器一直换行重试（卡死）
-        let p = ts.attribute(.paragraphStyle, at: charIndex, effectiveRange: nil) as? NSParagraphStyle
-        let indent = max(p?.headIndent ?? 0, p?.firstLineHeadIndent ?? 0, 0)
-        let tail = (p?.tailIndent ?? 0) < 0 ? -(p?.tailIndent ?? 0) : 0
-        let w = min(e.size.width, max(proposedRect.width - indent - tail - 2, 1))
+        let w = e.fittedWidth(lineWidth: proposedRect.width, style: ts.attribute(.paragraphStyle, at: charIndex, effectiveRange: nil) as? NSParagraphStyle)
         let k = w / max(e.size.width, 1)
         return CGRect(x: 0, y: 0, width: w, height: (e.size.height - e.descent) * k)
     }
@@ -848,7 +852,7 @@ final class EmbedLayoutManager: NSLayoutManager {
             guard g < numberOfGlyphs else { return }
             let line = lineFragmentRect(forGlyphAt: g, effectiveRange: nil)
             let loc = location(forGlyphAt: g)
-            let w = min(e.size.width, line.width)
+            let w = e.fittedWidth(lineWidth: line.width, style: ts.attribute(.paragraphStyle, at: range.location, effectiveRange: nil) as? NSParagraphStyle)
             let k = w / max(e.size.width, 1)
             let h = e.size.height * k
             let rect = CGRect(x: origin.x + line.minX + loc.x, y: origin.y + line.minY + loc.y - h + e.descent * k, width: w, height: h)
@@ -1665,7 +1669,7 @@ struct NoteTextEditor: UIViewRepresentable {
             guard g < lm.numberOfGlyphs else { return false }
             let line = lm.lineFragmentRect(forGlyphAt: g, effectiveRange: nil)
             let loc = lm.location(forGlyphAt: g)
-            let w = min(e.size.width, line.width)
+            let w = e.fittedWidth(lineWidth: line.width, style: tv.textStorage.attribute(.paragraphStyle, at: start, effectiveRange: nil) as? NSParagraphStyle)
             let k = w / max(e.size.width, 1)
             let h = e.size.height * k
             let rect = CGRect(x: line.minX + loc.x, y: line.minY + loc.y - h + e.descent * k, width: w, height: h)
