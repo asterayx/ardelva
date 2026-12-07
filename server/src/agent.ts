@@ -445,7 +445,11 @@ export class UserAgent extends DurableObject<Env> {
       const nextMeeting = this.meetings.nextDueAt();
       const nextMail = this.mail.nextCheckAt();
       const nextMemory = this.memory.nextDueAt();
-      await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, Math.min(nextTask ?? Infinity, nextCal ?? Infinity, nextMeeting ?? Infinity, nextMail ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity, Date.now() + 3600_000)));
+      // 上面这些做的时候可能来了新消息（schedule() 把 alarm 设成了现在）：不能把它推后，否则对话一直停在「准备中」
+      if (this.store.runs().some((r) => r.state === "running")) { await this.ctx.storage.setAlarm(Date.now()); return; }
+      const next = Math.max(Date.now() + 1000, Math.min(nextTask ?? Infinity, nextCal ?? Infinity, nextMeeting ?? Infinity, nextMail ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity, Date.now() + 3600_000));
+      const cur = await this.ctx.storage.getAlarm();
+      await this.ctx.storage.setAlarm(cur != null && cur < next ? Math.max(cur, Date.now()) : next);
     }
   }
 

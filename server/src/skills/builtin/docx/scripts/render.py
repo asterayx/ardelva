@@ -65,18 +65,25 @@ BORDER_STYLE = {"single": "solid", "thick": "solid", "double": "double", "dotted
                 "thinThickSmallGap": "double", "thickThinSmallGap": "double", "thinThickMediumGap": "double"}
 
 
+if os.path.isdir("/opt/pw-browsers"):
+    os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", "/opt/pw-browsers")
+
+
 def launch(p):
+    # 容器里：不用 Chromium 自己的沙盒，/dev/shm 很小时用磁盘
+    args = ["--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu"]
     try:
-        return p.chromium.launch()
+        return p.chromium.launch(args=args)
     except Exception as first:
-        for cand in ("/opt/pw-browsers", os.environ.get("PLAYWRIGHT_BROWSERS_PATH", "")):
+        # 浏览器装在别处（环境变量没传进来）：按文件名找。只装了 headless shell 时可执行文件叫 chrome-headless-shell
+        for cand in ("/opt/pw-browsers", os.environ.get("PLAYWRIGHT_BROWSERS_PATH", ""), os.path.expanduser("~/.cache/ms-playwright")):
             if not cand or not os.path.isdir(cand):
                 continue
             for root, _, files in os.walk(cand):
-                for exe in ("headless_shell", "chrome", "chromium"):
+                for exe in ("chrome-headless-shell", "headless_shell", "chrome", "chromium"):
                     if exe in files:
                         try:
-                            return p.chromium.launch(executable_path=os.path.join(root, exe))
+                            return p.chromium.launch(executable_path=os.path.join(root, exe), args=args)
                         except Exception:
                             pass
         raise first

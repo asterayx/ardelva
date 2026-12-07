@@ -25,6 +25,8 @@ const EXEC_ENV: Record<string, string> = {
   PYTHONDONTWRITEBYTECODE: "1",
   MPLBACKEND: "Agg",
   MPLCONFIGDIR: "/opt/mplconfig",
+  // 镜像里 Playwright 的浏览器装在这里（sandbox/Dockerfile）；不给的话技能里的 render.py 找不到浏览器
+  PLAYWRIGHT_BROWSERS_PATH: "/opt/pw-browsers",
 };
 
 // $0 = 超时秒数，$1 = 代码文件，$2 = 输出文件前缀。后台启动后记下 pid，取消时用它终止；
