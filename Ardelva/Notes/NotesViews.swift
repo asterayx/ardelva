@@ -149,7 +149,7 @@ struct NotesFolderView: View {
         }
         .searchable(text: $query, prompt: "搜索笔记")
         .navigationTitle(folder.isEmpty ? String(localized: "知识库") : NotePaths.fileName(folder))
-        .mainMenuButton(folder.isEmpty)
+        .mainMenuButton(title: String(localized: "知识库"), folder.isEmpty)
         .refreshable {
             if cloud.isActive { await notes.sync() } else { notes.reload() }
             await NoteSuggestionStore.shared.refresh()
@@ -860,30 +860,7 @@ struct NoteDetailView: View {
         return NotePaths.parent(path)
     }
 
-    @ViewBuilder private var titleCapsule: some View {
-        let label = VStack(spacing: 1) {
-            Text(NotePaths.baseName(path))
-                .appFont(.subheadline, weight: .semibold)
-                .foregroundStyle(Theme.ink)
-            if !subtitle.isEmpty {
-                Text(subtitle)
-                    .appFont(.caption2)
-                    .foregroundStyle(Theme.secondaryInk)
-            }
-        }
-        .lineLimit(1)
-        .truncationMode(.tail)
-        .padding(.horizontal, 18)
-        .padding(.vertical, subtitle.isEmpty ? 10 : 5)
-        .frame(maxWidth: 230)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
-        if #available(iOS 26.0, *) {
-            label.glassEffect(.regular, in: Capsule())
-        } else {
-            label.background(.regularMaterial, in: Capsule())
-        }
-    }
+    private var titleCapsule: some View { TitleCapsule(title: NotePaths.baseName(path), subtitle: subtitle) }
 
     /// 这篇笔记最近一次在服务器上的导出
     private var pdfJob: PdfExport? {

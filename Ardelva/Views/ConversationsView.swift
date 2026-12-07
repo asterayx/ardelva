@@ -98,7 +98,7 @@ struct ConversationsView: View {
                 Button { path = [UUID()] } label: { Image(systemName: "square.and.pencil") }
                     .accessibilityLabel("新对话")
             }
-            .mainMenuButton()
+            .mainMenuButton(title: title)
             .navigationDestination(for: UUID.self) { id in
                 ConversationScreen(id: id, onNew: { path = [UUID()] })
                     .onAppear { last = id.uuidString }

@@ -39,7 +39,7 @@ struct PlanView: View {
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
-            .mainMenuButton()
+            .mainMenuButton(title: nil)
             .navigationDestination(for: NotesRoute.self) { r in
                 switch r {
                 case .folder(let f): NotesFolderView(folder: f, path: $path)

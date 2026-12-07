@@ -78,12 +78,12 @@ struct SidebarDetail: View {
         case .chats: ConversationsView()
         case .notes: NotesHomeView()
         case .plan: PlanView()
-        case .translate: NavigationStack { TranslateView().mainMenuButton() }
-        case .memory: NavigationStack { MemoryView().mainMenuButton() }
-        case .tasks: NavigationStack { ScheduledTasksView().mainMenuButton() }
-        case .stats: NavigationStack { RunStatsView().mainMenuButton() }
-        case .tools: NavigationStack { ToolsView().mainMenuButton() }
-        case .settings: NavigationStack { SettingsView().mainMenuButton() }
+        case .translate: NavigationStack { TranslateView().mainMenuButton(title: String(localized: "翻译")) }
+        case .memory: NavigationStack { MemoryView().mainMenuButton(title: String(localized: "记忆")) }
+        case .tasks: NavigationStack { ScheduledTasksView().mainMenuButton(title: String(localized: "定时任务")) }
+        case .stats: NavigationStack { RunStatsView().mainMenuButton(title: String(localized: "运行统计")) }
+        case .tools: NavigationStack { ToolsView().mainMenuButton(title: String(localized: "工具")) }
+        case .settings: NavigationStack { SettingsView().mainMenuButton(title: String(localized: "设置")) }
         }
     }
 }
@@ -709,13 +709,50 @@ extension EnvironmentValues {
     }
 }
 
+/// 顶栏中间的磨砂胶囊标题（和 Claude App 一样）：上面标题，下面可选一行小字
+struct TitleCapsule: View {
+    let title: String
+    var subtitle: String = ""
+
+    var body: some View {
+        let label = VStack(spacing: 1) {
+            Text(title)
+                .appFont(.subheadline, weight: .semibold)
+                .foregroundStyle(Theme.ink)
+            if !subtitle.isEmpty {
+                Text(subtitle)
+                    .appFont(.caption2)
+                    .foregroundStyle(Theme.secondaryInk)
+            }
+        }
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .padding(.horizontal, 18)
+        .padding(.vertical, subtitle.isEmpty ? 10 : 5)
+        .frame(maxWidth: 230)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+        if #available(iOS 26.0, *) {
+            label.glassEffect(.regular, in: Capsule())
+        } else {
+            label.background(.regularMaterial, in: Capsule())
+        }
+    }
+}
+
 private struct MainMenuButton: ViewModifier {
+    let title: String?
     let enabled: Bool
     @Environment(\.mainMenu) private var menu
 
     func body(content: Content) -> some View {
         if enabled, let menu {
-            content.toolbar {
+            content
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                if let title {
+                    ToolbarItem(placement: .principal) { TitleCapsule(title: title) }
+                }
                 ToolbarItem(placement: .topBarLeading) {
                     Button { menu.open() } label: {
                         Image("ArdelvaSymbol").resizable().scaledToFit().frame(width: 26, height: 26)
@@ -731,7 +768,8 @@ private struct MainMenuButton: ViewModifier {
 
 extension View {
     /// 各页面导航栈的根页面加上这个：手机上左上角出现菜单按钮
-    func mainMenuButton(_ enabled: Bool = true) -> some View { modifier(MainMenuButton(enabled: enabled)) }
+    /// title：手机上标题放进顶栏中间的磨砂胶囊（nil 表示页面自己在中间放了东西，比如计划页的分段选择）
+    func mainMenuButton(title: String?, _ enabled: Bool = true) -> some View { modifier(MainMenuButton(title: title, enabled: enabled)) }
 }
 
 /// 手机的根：页面在上面，主菜单在下面；点左上角的 Ardelva 图标，页面整体右移露出主菜单（和 Claude iOS 一样）
