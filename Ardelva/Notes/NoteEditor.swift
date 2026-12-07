@@ -773,7 +773,11 @@ final class HidingLayoutDelegate: NSObject, NSLayoutManagerDelegate {
                        proposedLineFragment proposedRect: CGRect, glyphPosition: CGPoint, characterIndex charIndex: Int) -> CGRect {
         guard let ts = layoutManager.textStorage, charIndex < ts.length,
               let e = ts.attribute(.mdEmbed, at: charIndex, effectiveRange: nil) as? MDEmbed else { return .zero }
-        let w = min(e.size.width, max(proposedRect.width - 1, 1))
+        // 宽度不能超过一行实际能放的宽度：列表项等有缩进时，按整行宽度给会永远放不下，排版器一直换行重试（卡死）
+        let p = ts.attribute(.paragraphStyle, at: charIndex, effectiveRange: nil) as? NSParagraphStyle
+        let indent = max(p?.headIndent ?? 0, p?.firstLineHeadIndent ?? 0, 0)
+        let tail = (p?.tailIndent ?? 0) < 0 ? -(p?.tailIndent ?? 0) : 0
+        let w = min(e.size.width, max(proposedRect.width - indent - tail - 2, 1))
         let k = w / max(e.size.width, 1)
         return CGRect(x: 0, y: 0, width: w, height: (e.size.height - e.descent) * k)
     }
