@@ -70,6 +70,14 @@ export function takePendingLine(id: string): number | undefined {
   pendingLine.delete(id);
   return v;
 }
+/// 打开后跳到哪一节（#标题 或 #^块ID；记忆页的来源链接用）
+const pendingSub = new Map<string, string>();
+export const setPendingSub = (id: string, sub: string) => pendingSub.set(id, sub);
+export function takePendingSub(id: string): string | undefined {
+  const v = pendingSub.get(id);
+  pendingSub.delete(id);
+  return v;
+}
 export function takePendingCursor(id: string): number | undefined {
   const v = pendingCursor.get(id);
   pendingCursor.delete(id);

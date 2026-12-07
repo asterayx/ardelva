@@ -1,39 +1,78 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
-import { Plus, Pencil, Trash2, Star, Undo2, Check, X, Search, RefreshCw, FileText } from "lucide-react";
+import { useLocation } from "wouter";
+import { Plus, Pencil, Trash2, Star, Undo2, Check, X, Search, RefreshCw, FileText, Sparkles } from "lucide-react";
 import { api, type MemoryItem, type KnowledgeChunk } from "../lib/api";
+import type { PendingOp, PageSuggestion } from "../../src/memory/model";
 import { useStore } from "../lib/store";
+import { compactDiff, lineDiff } from "../lib/linediff";
 import { Modal, TopBar, Toggle, errorText, formatTime, useConfirm } from "./common";
-import { t } from "../lib/i18n";
+import { setPendingSub } from "./notes/Templates";
+import { locale, t } from "../lib/i18n";
 
 // 类别是数据（存进记忆、发给服务端），只在显示时翻译
-const CATEGORIES = ["个人信息", "偏好", "工作", "人际关系", "计划日程", "健康", "习惯", "其他"];
+const CATEGORIES = ["个人信息", "偏好", "对助理的要求", "工作", "人际关系", "计划日程", "近期状态", "健康", "习惯", "其他"];
+/// 有到期时间的类别
+const RECENT = "近期状态";
 const catLabel = (c: string | undefined) => (c && CATEGORIES.includes(c) ? t(c) : c);
+/// 常驻（核心资料）超过这么多字时提醒精简
+const CORE_CHARS_LIMIT = 1500;
+const MIGRATION_DISMISS_KEY = "ardelva.memoryMigrationDismissed";
 
-interface PendingOp { id: string; batch: string; ts: number; detail?: string; op: { op: string } }
 interface LogEntry { seq: number; ts: number; batch: string; action: string; note: string; undone: boolean; before: MemoryItem | null; after: MemoryItem | null }
 interface DocumentSummary { id: string; title: string; chunks: number; created: number }
+interface KnowledgeStats { items: number; stale: number; max: number; queued: number; available: boolean }
+interface MigrationState { state: "none" | "running" | "done"; done: number; total: number; suggestions: number; at: number | null }
 interface MemoryState {
   memories: MemoryItem[]; pending: PendingOp[]; documents: DocumentSummary[]; conversationChunks: number;
   indexed: string; status: string | null; lastError: string | null; lastConsolidation: number | null;
+  knowledge?: KnowledgeStats; coreChars?: number; migration?: MigrationState;
 }
 interface SearchHit { id: string; kind: "memory" | "chunk"; memory?: MemoryItem; chunk?: KnowledgeChunk; score: number }
+
+const isKnowledge = (m: MemoryItem) => m.kind === "knowledge";
+const pageName = (path: string) => (path.split("/").pop() ?? path).replace(/\.md$/i, "");
+const linkText = (path: string, anchor: string) => `${pageName(path)}${anchor ? `#${anchor}` : ""}`;
+/// 毫秒 → 本地日期 YYYY-MM-DD（到期时间是那一天结束时）
+const dateInput = (ms: number) => {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+};
+const formatDate = (ms: number) => new Date(ms).toLocaleDateString(locale, { month: "numeric", day: "numeric" });
+
+/// 打开笔记，跳到那一节（anchor 为空 = 整篇）
+function useOpenNote() {
+  const [, navigate] = useLocation();
+  return (noteId: string, anchor = "") => {
+    if (anchor) setPendingSub(noteId, anchor);
+    navigate(`/notes/${noteId}`);
+  };
+}
 
 export function MemoryPage({ menu }: { menu: ReactNode }) {
   const version = useStore((s) => s.memoryVersion);
   const [state, setState] = useState<MemoryState | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<"memories" | "knowledge" | "log">("memories");
+  const [tab, setTab] = useState<"personal" | "knowledge" | "log">("personal");
   const [editing, setEditing] = useState<Partial<MemoryItem> | null>(null);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<{ hits: SearchHit[]; degraded: string | null } | null>(null);
+  const [migrationDismissed, setMigrationDismissed] = useState(() => localStorage.getItem(MIGRATION_DISMISS_KEY) === "1");
   const confirm = useConfirm();
 
   const load = useCallback(() => {
     api<MemoryState>("GET", "/memory").then(setState).catch((e) => setError(errorText(e)));
   }, []);
   useEffect(load, [load, version]);
+  // 迁移进行中：服务端每处理一批会广播 memory_changed；再加一个慢轮询兜底
+  const migrating = state?.migration?.state === "running";
+  useEffect(() => {
+    if (!migrating) return;
+    const timer = setInterval(load, 5000);
+    return () => clearInterval(timer);
+  }, [migrating, load]);
 
   const act = async (f: () => Promise<unknown>) => {
+    setError(null);
     try { await f(); load(); } catch (e) { setError(errorText(e)); }
   };
 
@@ -42,11 +81,11 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
     try { setHits(await api("POST", "/memory/search", { query: query.trim(), scope: "all", limit: 20 })); } catch (e) { setError(errorText(e)); }
   };
 
-  const grouped = useMemo(() => {
-    const core = state?.memories.filter((m) => m.core) ?? [];
-    const rest = state?.memories.filter((m) => !m.core) ?? [];
-    return { core, rest };
-  }, [state]);
+  const personal = useMemo(() => state?.memories.filter((m) => !isKnowledge(m)) ?? [], [state]);
+  const knowledge = useMemo(() => state?.memories.filter(isKnowledge) ?? [], [state]);
+  const grouped = useMemo(() => ({ core: personal.filter((m) => m.core), rest: personal.filter((m) => !m.core) }), [personal]);
+  const migration = state?.migration;
+  const showMigration = !!migration && ((migration.state === "none" && personal.length > 0 && !migrationDismissed) || migration.state === "running");
 
   return (
     <>
@@ -55,7 +94,7 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
         <div className="page-inner">
           <h1 className="page-title">{t("记忆")}</h1>
           <p className="page-sub">
-            {t("助理从对话里记下的关于你的事。核心资料每次对话都会带上，其余的按需召回。")}
+            {t("助理从对话里记下的关于你的事，以及从知识库里提炼的常用工作知识。核心资料每次对话都会带上，其余的按需召回。")}
             {state && <> {state.lastConsolidation
               ? t("已索引 {n}，上次整理 {time}。", { n: state.indexed, time: formatTime(state.lastConsolidation) })
               : t("已索引 {n}。", { n: state.indexed })}</>}
@@ -64,6 +103,20 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
           {state?.status && <p className="hint">{state.status}</p>}
           {state?.lastError && <p className="error-text">{state.lastError}</p>}
 
+          {showMigration && migration && (
+            <div className="memory-banner">
+              {migration.state === "running" ? <>
+                <RefreshCw size={15} className="spin" />
+                <div className="grow">{t("正在整理旧记忆（{done}/{total}）。关于人、组织、项目的事实会变成页面修改建议，出现在下面的待确认列表里。", { done: migration.done, total: migration.total })}</div>
+              </> : <>
+                <Sparkles size={15} />
+                <div className="grow">{t("关于人、组织、项目的事实现在写进知识库页面。可以把旧记忆整理一遍：关于你的留在记忆里，工作上的事实生成页面修改建议，确认后才写进页面。")}</div>
+                <button className="btn ghost sm" onClick={() => { localStorage.setItem(MIGRATION_DISMISS_KEY, "1"); setMigrationDismissed(true); }}>{t("以后再说")}</button>
+                <button className="btn sm" onClick={() => act(() => api("POST", "/memory/migrate"))}>{t("整理旧记忆")}</button>
+              </>}
+            </div>
+          )}
+
           <div style={{ display: "flex", gap: 8, margin: "4px 0 6px" }}>
             <div style={{ position: "relative", flex: 1 }}>
               <Search size={15} style={{ position: "absolute", left: 11, top: 11, color: "var(--ink-3)" }} />
@@ -71,7 +124,7 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
                 onChange={(e) => { setQuery(e.target.value); if (!e.target.value) setHits(null); }}
                 onKeyDown={(e) => e.key === "Enter" && search()} />
             </div>
-            <button className="btn" onClick={() => setEditing({ category: "其他", core: false, content: "" })}><Plus size={15} />{t("添加")}</button>
+            <button className="btn" onClick={() => { setTab("personal"); setEditing({ category: "其他", core: false, content: "" }); }}><Plus size={15} />{t("添加")}</button>
           </div>
 
           {hits && (
@@ -85,7 +138,9 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
                     <div className="row-main">
                       <div className="row-title">{h.memory?.content ?? h.chunk?.content.slice(0, 220)}</div>
                       <div className="row-meta">
-                        <span className="chip">{h.kind === "memory" ? catLabel(h.memory?.category) : h.chunk?.title}</span>
+                        <span className="chip">{h.kind === "memory"
+                          ? (h.memory && isKnowledge(h.memory) && h.memory.source ? linkText(h.memory.source.path, h.memory.source.anchor) : catLabel(h.memory?.category))
+                          : h.chunk?.title}</span>
                         <span>{t("相关度 {n}", { n: h.score.toFixed(2) })}</span>
                       </div>
                     </div>
@@ -99,27 +154,24 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
             <div className="section">
               <div className="section-head"><h2>{t("待确认（{n}）", { n: state!.pending.length })}</h2></div>
               <div className="list">
-                {state!.pending.map((p) => (
-                  <div className="row" key={p.id}>
-                    <div className="row-main"><div className="row-title" style={{ whiteSpace: "pre-wrap" }}>{p.detail ?? p.op.op}</div><div className="row-meta">{formatTime(p.ts)}</div></div>
-                    <div className="row-actions" style={{ opacity: 1 }}>
-                      <button className="icon-btn" title={t("丢弃")} onClick={() => act(() => api("POST", `/memory/pending/${p.id}/reject`))}><X size={16} /></button>
-                      <button className="icon-btn" title={t("保存")} style={{ color: "var(--accent)" }} onClick={() => act(() => api("POST", `/memory/pending/${p.id}/approve`))}><Check size={16} /></button>
-                    </div>
-                  </div>
-                ))}
+                {state!.pending.map((p) => p.kind === "page" && p.page
+                  ? <PendingPageRow key={p.id} p={p} page={p.page} onChanged={load} />
+                  : <PendingMemoryRow key={p.id} p={p} onChanged={load} />)}
               </div>
             </div>
           )}
 
           <div className="tabs">
-            <button className={tab === "memories" ? "on" : ""} onClick={() => setTab("memories")}>{t("记忆")}{state ? ` ${state.memories.length}` : ""}</button>
-            <button className={tab === "knowledge" ? "on" : ""} onClick={() => setTab("knowledge")}>{t("资料索引")}</button>
+            <button className={tab === "personal" ? "on" : ""} onClick={() => setTab("personal")}>{t("关于你")}{state ? ` ${personal.length}` : ""}</button>
+            <button className={tab === "knowledge" ? "on" : ""} onClick={() => setTab("knowledge")}>{t("工作知识")}{state ? ` ${knowledge.length}` : ""}</button>
             <button className={tab === "log" ? "on" : ""} onClick={() => setTab("log")}>{t("修改记录")}</button>
           </div>
 
-          {tab === "memories" && state && (
+          {tab === "personal" && state && (
             <>
+              {(state.coreChars ?? 0) > CORE_CHARS_LIMIT && (
+                <p className="hint" style={{ color: "var(--danger)" }}>{t("核心资料共 {n} 字，每次对话都会带上。建议精简到 {max} 字以内：合并相近的条目，或取消不常用的核心资料。", { n: state.coreChars!, max: CORE_CHARS_LIMIT })}</p>
+              )}
               {([["core", t("核心资料"), grouped.core], ["rest", t("其他记忆"), grouped.rest]] as const).map(([key, label, list]) => (
                 <div className="section" key={key}>
                   <div className="section-head"><h2>{label}</h2></div>
@@ -129,7 +181,11 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
                       <div className="row" key={m.id}>
                         <div className="row-main">
                           <div className="row-title">{m.content}</div>
-                          <div className="row-meta"><span className="chip">{catLabel(m.category)}</span><span>{formatTime(m.updated)}</span></div>
+                          <div className="row-meta">
+                            <span className="chip">{catLabel(m.category)}</span>
+                            {m.expires != null && <span className={m.expires < Date.now() ? "chip danger" : "chip accent"}>{t("到期 {date}", { date: formatDate(m.expires) })}</span>}
+                            <span>{formatTime(m.updated)}</span>
+                          </div>
                         </div>
                         <div className="row-actions">
                           <button className="icon-btn" title={m.core ? t("取消核心资料") : t("设为核心资料")} style={m.core ? { color: "var(--accent)" } : undefined}
@@ -146,29 +202,24 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
               ))}
               <div className="section" style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
                 <button className="btn sm" onClick={() => act(() => api("POST", "/memory/consolidate"))}><RefreshCw size={14} />{t("立即整理")}</button>
+                {migration?.state === "done" && personal.length > 0 && (
+                  <button className="btn sm" onClick={() => act(() => api("POST", "/memory/migrate", { force: true }))}><Sparkles size={14} />{t("整理旧记忆")}</button>
+                )}
+                {migration?.state === "none" && migrationDismissed && personal.length > 0 && (
+                  <button className="btn sm" onClick={() => act(() => api("POST", "/memory/migrate"))}><Sparkles size={14} />{t("整理旧记忆")}</button>
+                )}
                 <button className="btn sm danger" onClick={async () => {
-                  if (await confirm.ask(t("清空全部记忆？"), { body: t("所有记忆、修改记录和待确认条目都会被删除，无法恢复。"), confirm: t("清空"), danger: true })) act(() => api("POST", "/memory/wipe", { memories: true, knowledge: false }));
+                  if (await confirm.ask(t("清空全部记忆？"), { body: t("所有记忆（包括工作知识）、修改记录和待确认条目都会被删除，无法恢复。"), confirm: t("清空"), danger: true })) act(() => api("POST", "/memory/wipe", { memories: true, knowledge: false }));
                 }}>{t("清空记忆")}</button>
               </div>
             </>
           )}
 
           {tab === "knowledge" && state && (
-            <div className="section">
-              <p className="hint" style={{ marginTop: 0 }}>{t("聊天里发过的文件会自动加入资料索引；对话本身也会切成片段（{n} 段），之后可以被检索到。", { n: state.conversationChunks })}</p>
-              <div className="list">
-                {state.documents.length === 0 && <div className="empty">{t("还没有文档")}</div>}
-                {state.documents.map((d) => (
-                  <div className="row" key={d.id}>
-                    <FileText size={17} strokeWidth={1.6} style={{ marginTop: 3, color: "var(--ink-3)" }} />
-                    <div className="row-main"><div className="row-title">{d.title}</div><div className="row-meta">{t("{n} 段", { n: d.chunks })} · {formatTime(d.created)}</div></div>
-                    <div className="row-actions">
-                      <button className="icon-btn" title={t("从资料索引删除")} onClick={() => act(() => api("DELETE", `/memory/documents/${encodeURIComponent(d.id)}`))}><Trash2 size={15} /></button>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
+            <KnowledgeTab items={knowledge} stats={state.knowledge} onRebuild={async () => {
+              if (await confirm.ask(t("重建工作知识？"), { body: t("清空现有的工作知识，从知识库里人、组织、项目的页面重新提炼一遍。页面本身不会改动。"), confirm: t("重建") }))
+                act(() => api("POST", "/memory/knowledge/rebuild"));
+            }} />
           )}
 
           {tab === "log" && <MemoryLog version={version} onUndo={load} />}
@@ -180,15 +231,201 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
   );
 }
 
+// MARK: - 工作知识（只读，按来源页面分组）
+
+function KnowledgeTab({ items, stats, onRebuild }: { items: MemoryItem[]; stats?: KnowledgeStats; onRebuild: () => void }) {
+  const openNote = useOpenNote();
+  const groups = useMemo(() => {
+    const map = new Map<string, { noteId: string; path: string; category: string; items: MemoryItem[] }>();
+    for (const m of items) {
+      const key = m.source?.noteId ?? "";
+      let g = map.get(key);
+      if (!g) map.set(key, g = { noteId: key, path: m.source?.path ?? "", category: m.category, items: [] });
+      g.items.push(m);
+    }
+    for (const g of map.values()) {
+      // 同一节的放在一起（按第一次出现的顺序）
+      const order = new Map<string, number>();
+      g.items.forEach((m) => { const a = m.source?.anchor ?? ""; if (!order.has(a)) order.set(a, order.size); });
+      g.items.sort((a, b) => order.get(a.source?.anchor ?? "")! - order.get(b.source?.anchor ?? "")!);
+    }
+    return [...map.values()].sort((a, b) => pageName(a.path).localeCompare(pageName(b.path), locale));
+  }, [items]);
+
+  return (
+    <>
+      <div className="section" style={{ marginTop: 0 }}>
+        <p className="hint" style={{ marginTop: 0 }}>{t("从知识库里人、组织、项目的页面提炼的常用事实，助理对话时按需带上。这里只读：要修改就打开来源页面去改，页面改了以后这里会自动更新。")}</p>
+        <div style={{ display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          {stats && <span className="hint grow">
+            {t("{n} / {max} 条", { n: stats.items, max: stats.max })}
+            {stats.stale > 0 && <> · {t("{n} 条更新中", { n: stats.stale })}</>}
+            {stats.queued > 0 && <> · {t("{n} 个页面等待提炼", { n: stats.queued })}</>}
+          </span>}
+          <button className="btn sm" disabled={stats ? !stats.available : false} title={stats && !stats.available ? t("服务器现在访问不了知识库") : undefined} onClick={onRebuild}>
+            <RefreshCw size={14} />{t("重建")}
+          </button>
+        </div>
+      </div>
+      {groups.length === 0 && <div className="list"><div className="empty">{t("还没有工作知识。在知识库里写人、组织、项目的页面，或者在对话里确认页面修改建议，这里就会出现提炼出的事实。")}</div></div>}
+      {groups.map((g) => (
+        <div className="section" key={g.noteId || "_"}>
+          <div className="section-head">
+            <h2>
+              {g.noteId
+                ? <a href={`/notes/${g.noteId}`} onClick={(e) => { e.preventDefault(); openNote(g.noteId); }} title={g.path}>{pageName(g.path)}</a>
+                : t("没有来源")}
+            </h2>
+            {g.category && <span className="chip">{g.category}</span>}
+          </div>
+          <div className="list">
+            {g.items.map((m) => (
+              <div className="row" key={m.id} style={m.stale ? { opacity: 0.7 } : undefined}>
+                <div className="row-main">
+                  <div className="row-title">{m.content}</div>
+                  <div className="row-meta">
+                    {m.source && <a href={`/notes/${m.source.noteId}`} title={t("打开来源")} onClick={(e) => { e.preventDefault(); openNote(m.source!.noteId, m.source!.anchor); }}>
+                      [[{linkText(m.source.path, m.source.anchor)}]]{m.source.rev ? ` · v${m.source.rev}` : ""}
+                    </a>}
+                    {m.stale && <span className="chip accent">{t("更新中")}</span>}
+                    {(m.hits ?? 0) > 0 && <span>{t("用过 {n} 次", { n: m.hits! })}{m.lastUsed ? ` · ${t("最近 {time}", { time: formatTime(m.lastUsed) })}` : ""}</span>}
+                  </div>
+                </div>
+                {m.source && <div className="row-actions">
+                  <button className="icon-btn" title={t("到来源页面修改")} onClick={() => openNote(m.source!.noteId, m.source!.anchor)}><Pencil size={15} /></button>
+                </div>}
+              </div>
+            ))}
+          </div>
+        </div>
+      ))}
+    </>
+  );
+}
+
+// MARK: - 待确认
+
+function PendingMemoryRow({ p, onChanged }: { p: PendingOp; onChanged: () => void }) {
+  const [error, setError] = useState<string | null>(null);
+  const run = async (action: "approve" | "reject") => {
+    setError(null);
+    try { await api("POST", `/memory/pending/${p.id}/${action}`); } catch (e) { setError(errorText(e)); }
+    onChanged();
+  };
+  return (
+    <div className="row">
+      <div className="row-main">
+        <div className="row-title" style={{ whiteSpace: "pre-wrap" }}>{p.detail ?? p.op.op}</div>
+        <div className="row-meta">
+          {p.op.category && <span className="chip">{catLabel(p.op.category)}</span>}
+          {p.op.expires != null && <span className="chip accent">{t("到期 {date}", { date: formatDate(p.op.expires) })}</span>}
+          <span>{formatTime(p.ts)}</span>
+        </div>
+        {error && <p className="error-text" style={{ margin: "6px 0 0" }}>{error}</p>}
+      </div>
+      <div className="row-actions" style={{ opacity: 1 }}>
+        <button className="icon-btn" title={t("丢弃")} onClick={() => run("reject")}><X size={16} /></button>
+        <button className="icon-btn" title={t("保存")} style={{ color: "var(--accent)" }} onClick={() => run("approve")}><Check size={16} /></button>
+      </div>
+    </div>
+  );
+}
+
+function PendingPageRow({ p, page, onChanged }: { p: PendingOp; page: PageSuggestion; onChanged: () => void }) {
+  const openNote = useOpenNote();
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [draft, setDraft] = useState<{ text: string; anchor: string; action: "append" | "replace" } | null>(null);
+  const pv = p.preview;
+  const diff = useMemo(() => pv ? compactDiff(lineDiff(pv.before, pv.after), 3) : [], [pv]);
+  const target = linkText(pv?.path ?? page.page, pv?.anchor ?? page.anchor);
+
+  const run = async (f: () => Promise<unknown>) => {
+    setBusy(true); setError(null);
+    try { await f(); } catch (e) { setError(errorText(e)); }
+    setBusy(false);
+    onChanged();
+  };
+  const saveDraft = () => run(async () => {
+    await api("PATCH", `/memory/pending/${p.id}`, draft);
+    setDraft(null);
+  });
+
+  return (
+    <div className="row" style={{ display: "block" }}>
+      <div style={{ display: "flex", gap: 12, alignItems: "flex-start" }}>
+        <FileText size={17} strokeWidth={1.6} style={{ marginTop: 3, color: "var(--ink-3)", flexShrink: 0 }} />
+        <div className="row-main">
+          <div className="row-title">
+            {page.action === "replace" ? t("改写页面") : t("写进页面")}{" "}
+            {pv?.noteId
+              ? <a href={`/notes/${pv.noteId}`} onClick={(e) => { e.preventDefault(); openNote(pv.noteId!, pv.anchor); }}>[[{target}]]</a>
+              : <span>[[{target}]]</span>}
+          </div>
+          <div className="row-meta">
+            {pv?.newPage && <span className="chip accent">{page.newPage?.type ? t("新建{type}页面", { type: page.newPage.type }) : t("新建页面")}</span>}
+            {page.from && <span>{t("来自对话「{title}」", { title: page.from })}</span>}
+            {!page.from && page.sourceIds?.length ? <span>{t("来自 {n} 条旧记忆", { n: page.sourceIds.length })}</span> : null}
+            <span>{formatTime(p.ts)}</span>
+          </div>
+          {page.reason && <div className="hint" style={{ marginTop: 4 }}>{page.reason}</div>}
+        </div>
+        {!draft && <div className="row-actions" style={{ opacity: 1 }}>
+          <button className="icon-btn" title={t("修改这条建议")} disabled={busy} onClick={() => setDraft({ text: page.text, anchor: page.anchor, action: page.action })}><Pencil size={15} /></button>
+          <button className="icon-btn" title={t("丢弃")} disabled={busy} onClick={() => run(() => api("POST", `/memory/pending/${p.id}/reject`))}><X size={16} /></button>
+          <button className="icon-btn" title={t("写进页面")} disabled={busy || !!pv?.error} style={{ color: "var(--accent)" }}
+            onClick={() => run(() => api("POST", `/memory/pending/${p.id}/approve`))}><Check size={16} /></button>
+        </div>}
+      </div>
+
+      <div style={{ marginTop: 10 }}>
+        {draft ? <>
+          <div style={{ display: "grid", gridTemplateColumns: "1fr auto", gap: 10 }}>
+            <label className="field"><span>{t("小节")}</span>
+              <input className="input" value={draft.anchor} placeholder={t("留空 = 页面末尾")} onChange={(e) => setDraft({ ...draft, anchor: e.target.value })} />
+            </label>
+            <label className="field"><span>{t("方式")}</span>
+              <select className="select" value={draft.action} onChange={(e) => setDraft({ ...draft, action: e.target.value as "append" | "replace" })}>
+                <option value="append">{t("追加到这一节末尾")}</option>
+                <option value="replace">{t("替换这一节的正文")}</option>
+              </select>
+            </label>
+          </div>
+          <label className="field"><span>{t("写进页面的文字")}</span>
+            <textarea className="textarea mono" autoFocus value={draft.text} onChange={(e) => setDraft({ ...draft, text: e.target.value })} />
+          </label>
+          <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+            <button className="btn ghost sm" onClick={() => setDraft(null)}>{t("取消")}</button>
+            <button className="btn primary sm" disabled={busy || !draft.text.trim()} onClick={saveDraft}>{t("更新预览")}</button>
+          </div>
+        </> : pv && !pv.error && (
+          <div className="ai-diff">
+            {diff.map((d, i) => d.kind === "skip"
+              ? <div key={i} className="ai-diff-skip">⋯ {t("{n} 行没变", { n: d.count })}</div>
+              : <div key={i} className={`ai-diff-line ${d.kind}`}><span>{d.kind === "add" ? "+" : d.kind === "del" ? "−" : " "}</span>{d.text || " "}</div>)}
+          </div>
+        )}
+        {pv?.error && <p className="error-text" style={{ margin: "6px 0 0" }}>{pv.error}</p>}
+        {error && <p className="error-text" style={{ margin: "6px 0 0" }}>{error}</p>}
+      </div>
+    </div>
+  );
+}
+
+// MARK: - 编辑个人记忆
+
 function MemoryEditor({ item, onClose, onSaved }: { item: Partial<MemoryItem>; onClose: () => void; onSaved: () => void }) {
   const [content, setContent] = useState(item.content ?? "");
   const [category, setCategory] = useState(item.category ?? "其他");
   const [core, setCore] = useState(!!item.core);
+  const [expires, setExpires] = useState(item.expires != null ? dateInput(item.expires) : "");
   const [error, setError] = useState<string | null>(null);
+  const showExpires = category === RECENT || item.expires != null;
   const save = async () => {
     try {
-      if (item.id) await api("PATCH", `/memory/${item.id}`, { content, category, core });
-      else await api("POST", "/memory", { content, category, core });
+      const exp = showExpires && expires ? expires : null;
+      if (item.id) await api("PATCH", `/memory/${item.id}`, { content, category, core, ...(exp !== (item.expires != null ? dateInput(item.expires) : null) ? { expires: exp } : {}) });
+      else await api("POST", "/memory", { content, category, core, expires: exp });
       onSaved();
     } catch (e) { setError(errorText(e)); }
   };
@@ -199,13 +436,22 @@ function MemoryEditor({ item, onClose, onSaved }: { item: Partial<MemoryItem>; o
     </>}>
       <label className="field"><span>{t("内容")}</span><textarea className="textarea" autoFocus value={content} onChange={(e) => setContent(e.target.value)} /></label>
       <label className="field"><span>{t("类别")}</span>
-        <select className="select" value={category} onChange={(e) => setCategory(e.target.value)}>{CATEGORIES.map((c) => <option key={c} value={c}>{t(c)}</option>)}</select>
+        <select className="select" value={category} onChange={(e) => setCategory(e.target.value)}>
+          {(CATEGORIES.includes(category) ? CATEGORIES : [...CATEGORIES, category]).map((c) => <option key={c} value={c}>{catLabel(c)}</option>)}
+        </select>
       </label>
+      {showExpires && (
+        <label className="field"><span>{t("到期日期（那一天结束后自动删除；留空 = 不过期）")}</span>
+          <input className="input" type="date" value={expires} onChange={(e) => setExpires(e.target.value)} />
+        </label>
+      )}
       <div style={{ display: "flex", alignItems: "center", gap: 10 }}><Toggle checked={core} onChange={setCore} /><span>{t("核心资料（每次对话都带上，最多 20 条）")}</span></div>
       {error && <p className="error-text">{error}</p>}
     </Modal>
   );
 }
+
+// MARK: - 修改记录
 
 function MemoryLog({ version, onUndo }: { version: number; onUndo: () => void }) {
   const [logs, setLogs] = useState<LogEntry[] | null>(null);
@@ -246,6 +492,43 @@ function MemoryLog({ version, onUndo }: { version: number; onUndo: () => void })
           );
         })}
       </div>
+    </div>
+  );
+}
+
+// MARK: - 资料索引（设置 → 记忆 → 高级）
+
+/// 聊天里发过的文件和对话片段；从记忆页挪到了设置里
+export function SearchIndexPanel() {
+  const version = useStore((s) => s.memoryVersion);
+  const [state, setState] = useState<Pick<MemoryState, "documents" | "conversationChunks"> | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const load = useCallback(() => {
+    api<MemoryState>("GET", "/memory").then(setState).catch((e) => setError(errorText(e)));
+  }, []);
+  useEffect(load, [load, version]);
+  const remove = async (id: string) => {
+    try { await api("DELETE", `/memory/documents/${encodeURIComponent(id)}`); load(); } catch (e) { setError(errorText(e)); }
+  };
+  return (
+    <div style={{ margin: "4px 0 14px" }}>
+      <div style={{ fontSize: 14 }}>{t("资料索引")}</div>
+      <p className="hint" style={{ margin: "2px 0 8px" }}>{state
+        ? t("聊天里发过的文件会自动加入资料索引；对话本身也会切成片段（{n} 段），之后可以被检索到。", { n: state.conversationChunks })
+        : "…"}</p>
+      {error && <p className="error-text">{error}</p>}
+      {state && <div className="list">
+        {state.documents.length === 0 && <div className="empty">{t("还没有文档")}</div>}
+        {state.documents.map((d) => (
+          <div className="row" key={d.id}>
+            <FileText size={17} strokeWidth={1.6} style={{ marginTop: 3, color: "var(--ink-3)" }} />
+            <div className="row-main"><div className="row-title">{d.title}</div><div className="row-meta">{t("{n} 段", { n: d.chunks })} · {formatTime(d.created)}</div></div>
+            <div className="row-actions">
+              <button className="icon-btn" title={t("从资料索引删除")} onClick={() => void remove(d.id)}><Trash2 size={15} /></button>
+            </div>
+          </div>
+        ))}
+      </div>}
     </div>
   );
 }

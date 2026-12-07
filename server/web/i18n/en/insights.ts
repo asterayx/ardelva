@@ -153,6 +153,57 @@ export const insights: Record<string, string> = {
   "计划日程": "Plans & schedule",
   "健康": "Health",
   "习惯": "Habits",
+  "对助理的要求": "Instructions for the assistant",
+  "近期状态": "Current status",
+
+  // Memory: two tabs, work knowledge, page suggestions, migration
+  "助理从对话里记下的关于你的事，以及从知识库里提炼的常用工作知识。核心资料每次对话都会带上，其余的按需召回。":
+    "What the assistant has learned about you from your chats, plus frequently used work knowledge drawn from your knowledge base. Your core profile is included in every chat; the rest is recalled when relevant.",
+  "正在整理旧记忆（{done}/{total}）。关于人、组织、项目的事实会变成页面修改建议，出现在下面的待确认列表里。":
+    "Organizing older memories ({done}/{total}). Facts about people, organizations and projects become page suggestions in the pending list below.",
+  "关于人、组织、项目的事实现在写进知识库页面。可以把旧记忆整理一遍：关于你的留在记忆里，工作上的事实生成页面修改建议，确认后才写进页面。":
+    "Facts about people, organizations and projects now go into knowledge base pages. You can organize your older memories: things about you stay in memory, and work facts become page suggestions that are only written after you confirm them.",
+  "以后再说": "Not now",
+  "整理旧记忆": "Organize older memories",
+  "关于你": "About you",
+  "工作知识": "Work knowledge",
+  "核心资料共 {n} 字，每次对话都会带上。建议精简到 {max} 字以内：合并相近的条目，或取消不常用的核心资料。":
+    "Your core profile is {n} characters and is included in every chat. Try to keep it under {max}: merge similar entries or remove ones you rarely need from the core profile.",
+  "到期 {date}": "Expires {date}",
+  "所有记忆（包括工作知识）、修改记录和待确认条目都会被删除，无法恢复。":
+    "All memories (including work knowledge), the change log and pending items will be deleted. This can't be undone.",
+  "重建工作知识？": "Rebuild work knowledge?",
+  "清空现有的工作知识，从知识库里人、组织、项目的页面重新提炼一遍。页面本身不会改动。":
+    "Clears the current work knowledge and extracts it again from the people, organization and project pages in your knowledge base. The pages themselves aren't changed.",
+  "重建": "Rebuild",
+  "从知识库里人、组织、项目的页面提炼的常用事实，助理对话时按需带上。这里只读：要修改就打开来源页面去改，页面改了以后这里会自动更新。":
+    "Frequently used facts drawn from the people, organization and project pages in your knowledge base, recalled in chats when relevant. This list is read-only: to change something, edit the source page and it updates here automatically.",
+  "{n} / {max} 条": "{n} / {max} {max:item:items}",
+  "{n} 条更新中": "{n} updating",
+  "{n} 个页面等待提炼": "{n} {n:page:pages} waiting to be processed",
+  "服务器现在访问不了知识库": "The server can't access the knowledge base right now",
+  "还没有工作知识。在知识库里写人、组织、项目的页面，或者在对话里确认页面修改建议，这里就会出现提炼出的事实。":
+    "No work knowledge yet. Write pages about people, organizations and projects in your knowledge base, or confirm page suggestions from your chats, and the extracted facts will appear here.",
+  "没有来源": "No source",
+  "打开来源": "Open source",
+  "更新中": "Updating",
+  "用过 {n} 次": "Used {n} {n:time:times}",
+  "最近 {time}": "last {time}",
+  "到来源页面修改": "Edit in the source page",
+  "改写页面": "Rewrite in page",
+  "写进页面": "Add to page",
+  "新建{type}页面": "New {type} page",
+  "来自对话「{title}」": "From chat “{title}”",
+  "来自 {n} 条旧记忆": "From {n} older {n:memory:memories}",
+  "修改这条建议": "Edit this suggestion",
+  "小节": "Section",
+  "留空 = 页面末尾": "Blank = end of page",
+  "方式": "Mode",
+  "追加到这一节末尾": "Append to the end of the section",
+  "替换这一节的正文": "Replace the section's text",
+  "写进页面的文字": "Text to write to the page",
+  "更新预览": "Update preview",
+  "到期日期（那一天结束后自动删除；留空 = 不过期）": "Expiry date (deleted automatically after that day; blank = never expires)",
 
   // Scheduled tasks
   "{when}（一次）": "{when} (once)",

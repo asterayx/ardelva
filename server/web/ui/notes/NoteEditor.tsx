@@ -10,7 +10,7 @@ import { syntaxHighlighting, HighlightStyle, indentUnit } from "@codemirror/lang
 import { autocompletion, closeBrackets, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { search, searchKeymap } from "@codemirror/search";
 import { tags as t } from "@lezer/highlight";
-import { takePendingCursor, takePendingLine } from "./Templates";
+import { takePendingCursor, takePendingLine, takePendingSub } from "./Templates";
 import { splitFrontmatterBlock } from "../../../src/notes/properties";
 import { newTable } from "../../../src/notes/table";
 import { focusTableCell } from "./blocks";
@@ -402,6 +402,8 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
         return true;
       };
       if (jumpRef.current) { const sub = jumpRef.current.sub; requestAnimationFrame(() => jumpToSub(sub)); }
+      const ps = takePendingSub(note.id);
+      if (ps) requestAnimationFrame(() => jumpToSub(ps));
       handle?.({
         view,
         jumpTo: (pos) => scrollToPos(view, Math.min(pos, view.state.doc.length)),

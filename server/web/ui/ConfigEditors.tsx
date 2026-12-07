@@ -1,13 +1,14 @@
 // 账号下的配置编辑：服务商、外部服务、自定义工具、MCP、助理设置。
 // 每次修改只把「改动」发给服务端（POST /api/config/ops），其他设备收到 config_changed 后自己拉取。
 import { useCallback, useEffect, useState, type ReactNode } from "react";
-import { Check, ChevronDown, ChevronUp, Pencil, Plus, Trash2 } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, ChevronUp, Pencil, Plus, Trash2 } from "lucide-react";
 import { API, newID, type ConfigState } from "../lib/api";
 import type { AppSettings, CustomToolDef, CustomToolParam, MCPServer, Provider, ServiceCategory, ServiceConfig, ServiceKind } from "../../src/protocol";
 import { useStore } from "../lib/store";
 import { builtinCatalog, categories, kindCategory, kindFlags, kinds, providerPresets, servicePresets } from "../lib/presets";
 import { Modal, Toggle, errorText, useConfirm } from "./common";
 import { t } from "../lib/i18n";
+import { SearchIndexPanel } from "./Memory";
 
 type Op = Record<string, unknown>;
 type Apply = (ops: Op[], secrets?: Record<string, string>) => Promise<void>;
@@ -505,6 +506,8 @@ function AssistantSection({ state, apply }: { state: ConfigState; apply: Apply }
         <div className="field"><span>{t("记忆")}</span></div>
         <Switch label={t("自动记住对话中的要点")} checked={draft.memoryAuto ?? true} onChange={(v) => set("memoryAuto", v)} />
         <Switch label={t("新记忆需要我确认")} checked={draft.memoryConfirm ?? false} onChange={(v) => set("memoryConfirm", v)} />
+        <Switch label={t("页面修改建议直接写入（不确认）")} hint={t("关于人、组织、项目的事实会写进知识库页面。默认先放进记忆页的待确认列表；打开后直接写入（页面有历史版本，可以退回）。读过网页等外部内容的对话总是先确认。")}
+          checked={draft.memoryPageEditsDirect ?? false} onChange={(v) => set("memoryPageEditsDirect", v)} />
         <Switch label={t("在对话里提示记住了什么")} checked={draft.memoryNotifyInChat ?? true} onChange={(v) => set("memoryNotifyInChat", v)} />
         <Switch label={t("每天整理一次记忆")} checked={draft.memoryDailyConsolidate ?? true} onChange={(v) => set("memoryDailyConsolidate", v)} />
         <Switch label={t("检索以前的对话")} checked={draft.memoryIndexConversations ?? true} onChange={(v) => set("memoryIndexConversations", v)} />
@@ -518,6 +521,10 @@ function AssistantSection({ state, apply }: { state: ConfigState; apply: Apply }
             </select>
           </label>
         </div>
+        <details className="reasoning" style={{ margin: "0 0 14px" }}>
+          <summary><ChevronRight size={14} className="chev" />{t("高级")}</summary>
+          <div style={{ marginTop: 10 }}><SearchIndexPanel /></div>
+        </details>
       </div>
       <div style={{ display: "flex", gap: 10, alignItems: "center", marginTop: 10 }}>
         <button className="btn primary" disabled={!dirty} onClick={() => act(async () => { await apply([{ op: "settings", patch }]); setSaved(true); })}>{t("保存助理设置")}</button>

@@ -226,6 +226,10 @@ export const settings: Record<string, string> = {
   "记忆": "Memory",
   "自动记住对话中的要点": "Automatically remember key points from chats",
   "新记忆需要我确认": "Ask me before saving new memories",
+  "页面修改建议直接写入（不确认）": "Write page suggestions directly (without confirming)",
+  "关于人、组织、项目的事实会写进知识库页面。默认先放进记忆页的待确认列表；打开后直接写入（页面有历史版本，可以退回）。读过网页等外部内容的对话总是先确认。":
+    "Facts about people, organizations and projects are written to knowledge base pages. By default they wait in the pending list on the Memory page; turn this on to write them directly (pages keep version history, so you can roll back). Chats that read web pages or other external content always ask first.",
+  "高级": "Advanced",
   "在对话里提示记住了什么": "Show what was remembered in the chat",
   "每天整理一次记忆": "Consolidate memory daily",
   "检索以前的对话": "Search past chats",
