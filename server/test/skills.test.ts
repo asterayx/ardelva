@@ -135,3 +135,22 @@ test("GitHub 导入：去掉外层目录、只要子文件夹、来源记到每�
   await skills.remove("pptx", null);
   assert.deepEqual(skills.list().map((s) => s.name), ["docx"]);
 });
+
+test("skill_load：SKILL.md 里的 [[链接]] 带上知识库页面和附件", async () => {
+  const { notes, skills, written } = setup();
+  await notes.saveMd({ path: "资料/品牌规范.md", baseRev: 0, content: "# 品牌规范\n\n主色 #1078C3。" }, "web");
+  await notes.saveBlob("附件/公司模板.pptx", new TextEncoder().encode("PPTX"), "application/octet-stream", "web");
+  await skills.importZip(zip({
+    "b/SKILL.md": SKILL("公司PPT", "做公司风格的 PPT") + "\n配色见 [[品牌规范]]，模板用 ![[公司模板.pptx]]，细节见 [[reference.md]] 和 [[没有这篇]]。\n[参考](reference.md)\n",
+    "b/reference.md": "细节",
+  }), "b.zip", null);
+  const [tool] = skills.tools();
+  const ctx = { env: { SANDBOX: {} }, userId: "U", convId: "C", signal: new AbortController().signal } as unknown as ToolContext;
+  const out = await tool.run!({ name: "公司PPT" }, ctx);
+  assert.match(out.text, /## 引用的知识库页面：资料\/品牌规范[\s\S]*主色 #1078C3/);
+  assert.match(out.text, /附件\/公司模板\.pptx.*skills\/公司PPT\/refs\/公司模板\.pptx/);
+  assert.match(out.text, /找不到：\[\[没有这篇\]\]/);
+  assert.doesNotMatch(out.text, /引用的知识库页面：技能/);
+  assert.ok(written.has("/workspace/skills/公司PPT/refs/公司模板.pptx"));
+  assert.ok(written.has("/workspace/skills/公司PPT/reference.md"));
+});

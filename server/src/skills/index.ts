@@ -7,7 +7,7 @@
 import { readZip } from "../attach/zip";
 import { ToolError, argString, Schema, type AgentToolDef, type ToolContext } from "../tool";
 import type { NotesService } from "../notes";
-import { isMarkdown, normalizePath, pathKey, MAX_ATTACHMENT_BYTES } from "../notes/paths";
+import { isMarkdown, normalizePath, parseLinks, pathKey, MAX_ATTACHMENT_BYTES } from "../notes/paths";
 import { sandboxName, WORKDIR, type SandboxGetter } from "../tools/sandbox";
 
 /// 中文的技能文件夹名；实际用哪个见 SkillsService.dir()（英文账号是 Skills，已有「技能」文件夹时接着用它，见 notes/lang.ts 的 localName）
@@ -19,6 +19,9 @@ const MAX_IMPORT_BYTES = 60 * 1024 * 1024;
 const MAX_SKILL_BYTES = 50 * 1024 * 1024;
 const MAX_DESCRIPTION = 1024;
 const MAX_READ_CHARS = 60_000;
+/// SKILL.md 里 [[链接]] 引用的知识库页面：最多带几篇、总共多少字
+const MAX_REFS = 20;
+const MAX_REF_CHARS = 40_000;
 
 export interface SkillInfo {
   /// 技能文件夹名（「技能/」下面那一层）
@@ -219,6 +222,23 @@ export class SkillsService {
     const lines = [`# 技能：${s.name}`, "", md.length > MAX_READ_CHARS ? md.slice(0, MAX_READ_CHARS) + "\n…（后面省略）" : md];
     const others = files.filter((x) => x !== skill);
     if (others.length) lines.push("", "## 技能里的其他文件", ...others.map((x) => `- ${x.path.slice(base.length)}（${x.size} 字节）`));
+    // SKILL.md 里的 [[链接]]：引用知识库里的页面（品牌规范、产品介绍等）和附件（模板、Logo），资料只在知识库放一份
+    const refs = this.refsOf(md, s.path, base);
+    let budget = MAX_REF_CHARS;
+    const refFiles: { rel: string; e: (typeof files)[number] }[] = [];
+    for (const r of refs.found) {
+      if (r.kind === "md") {
+        const text = r.content ?? "";
+        const shown = budget > 0 ? (text.length > budget ? text.slice(0, budget) + "\n…（后面省略，需要时用 note_read 读全文）" : text) : "（篇幅超了，需要时用 note_read 读）";
+        budget -= Math.min(text.length, Math.max(budget, 0));
+        lines.push("", `## 引用的知识库页面：${r.path.replace(/\.md$/i, "")}`, "", shown);
+      } else {
+        refFiles.push({ rel: `refs/${r.path.split("/").pop()}`, e: r });
+      }
+    }
+    if (refFiles.length) lines.push("", "## 引用的知识库附件", ...refFiles.map((f) => `- ${f.e.path}（${f.e.size} 字节）→ 沙盒里是 skills/${s.folder}/${f.rel}`));
+    if (refs.missing.length) lines.push("", `注意：SKILL.md 里这些链接在知识库里找不到：${refs.missing.map((t) => `[[${t}]]`).join("、")}`);
+    const copies = [...files.map((e) => ({ rel: e.path.slice(base.length), e })), ...refFiles];
     const getter = this.d.sandbox;
     if (getter && ctx.env?.SANDBOX) {
       try {
@@ -226,9 +246,8 @@ export class SkillsService {
         await box.prepare();
         const dir = `${WORKDIR}/skills/${s.folder}`;
         const have = new Map((await box.listFiles(dir)).map((e) => [e.path, e.size]));
-        for (const e of files) {
+        for (const { rel, e } of copies) {
           ctx.signal.throwIfAborted();
-          const rel = e.path.slice(base.length);
           const b = await this.bytesOf(e);
           if (!b || have.get(rel) === b.byteLength) continue;
           await box.writeFile(`${dir}/${rel}`, b);
@@ -238,10 +257,28 @@ export class SkillsService {
         if (ctx.signal.aborted) throw e;
         lines.push("", `注意：技能文件没能复制进沙盒（${(e as Error).message}），需要脚本时可以用 skill_load 的 file 参数读出来再在 run_python 里写出。`);
       }
-    } else if (others.length) {
+    } else if (others.length || refFiles.length) {
       lines.push("", "注意：这里没有代码沙盒，技能里的脚本不能运行；需要时用 file 参数读文件内容。");
     }
     return { text: lines.join("\n") };
+  }
+
+  /// SKILL.md 里 [[链接]] 指向技能文件夹以外的知识库页面和附件（技能自己的文件已经在列表里）
+  private refsOf(md: string, from: string, base: string) {
+    const found: NonNullable<ReturnType<NotesService["linkedEntry"]>>[] = [];
+    const missing: string[] = [];
+    const seen = new Set<string>();
+    // 只看 [[链接]]：导入的技能里常有指向自己文件的普通 Markdown 链接（reference.md），不当成知识库引用
+    for (const l of parseLinks(md).filter((x) => md.includes(`[[${x.target}`))) {
+      const t = l.target.trim();
+      if (!t || seen.has(t.toLowerCase())) continue;
+      seen.add(t.toLowerCase());
+      const e = this.d.notes.linkedEntry(t, from);
+      if (!e) { missing.push(t); continue; }
+      if (pathKey(e.path).startsWith(pathKey(base)) || found.some((x) => x.id === e.id)) continue;
+      if (found.length < MAX_REFS) found.push(e);
+    }
+    return { found, missing };
   }
 
   // MARK: 导入

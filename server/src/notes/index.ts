@@ -800,6 +800,14 @@ export class NotesService {
     return this.under(dir).map((r) => ({ id: r.id, path: r.path, kind: r.kind, rev: r.rev, size: r.size, content: r.content, blobKey: r.blob_key, mtime: r.mtime }));
   }
 
+  /// [[链接]] 指向的笔记或附件（按笔记里的链接规则解析；技能引用知识库页面用）；找不到为 null
+  linkedEntry(target: string, from?: string): { id: string; path: string; kind: string; rev: number; size: number; content: string | null; blobKey: string | null; mtime: number } | null {
+    const rows = this.live().filter((r) => r.kind !== "dir");
+    const p = resolveLink(target, rows.map((r) => r.path), from);
+    const r = p ? rows.find((x) => x.path === p) : null;
+    return r ? { id: r.id, path: r.path, kind: r.kind, rev: r.rev, size: r.size, content: r.content, blobKey: r.blob_key, mtime: r.mtime } : null;
+  }
+
   private under(dir: string): Row[] {
     const k = pathKey(dir) + "/";
     return this.live().filter((x) => pathKey(x.path).startsWith(k));

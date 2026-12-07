@@ -311,4 +311,5 @@ export const settings: Record<string, string> = {
   "打开链接/App": "Open links/apps",
   "打开网页、地图、电话等（需确认）": "Open web pages, maps, phone numbers, etc. (needs approval)",
   "搜索和管理记忆，检索以前的对话和文档": "Search and manage memory, search past chats and documents",
+  "SKILL.md 里可以用 [[页面]] 引用知识库里已有的资料（品牌规范、产品介绍、模板文件等），助理加载技能时一起读进来，附件放进沙盒。资料只在知识库放一份，改了下次就用新的。": "SKILL.md can link pages already in your knowledge base with [[page]] (brand guidelines, product sheets, template files…). The assistant reads them when it loads the skill, and attachments go into the sandbox. Keep one copy in your knowledge base; edits are picked up next time.",
 };

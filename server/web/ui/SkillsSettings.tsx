@@ -60,6 +60,7 @@ export function SkillsSection() {
       <p className="page-sub" style={{ marginTop: 0 }}>
         {t("技能是一套做事的方法，加上要用到的文件：比如「按公司模板做 PPT」带上模板、Logo 和配色说明。助理做相关的事时自己加载，脚本和模板会放进代码沙盒里用。技能放在笔记库的「{dir}」文件夹，每个子文件夹一个，里面的 SKILL.md 写名字、什么时候用和怎么做（Anthropic Agent Skills 格式），可以在笔记里直接改，也可以导入别人写好的。", { dir: data?.dir ?? FOLDER_NAMES[lang].skills })}
       </p>
+      <p className="page-sub" style={{ marginTop: 0 }}>{t("SKILL.md 里可以用 [[页面]] 引用知识库里已有的资料（品牌规范、产品介绍、模板文件等），助理加载技能时一起读进来，附件放进沙盒。资料只在知识库放一份，改了下次就用新的。")}</p>
       <div className="list cal-settings-box">
         {error && <p className="error-text">{error}</p>}
         {notice && <p className="cal-notice" onClick={() => setNotice(null)}>{notice}</p>}
