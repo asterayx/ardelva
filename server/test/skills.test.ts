@@ -7,6 +7,8 @@ import { ZipWriter } from "../src/export/zip";
 import type { SandboxHandle } from "../src/tools/sandbox";
 import type { ToolContext } from "../src/tool";
 import { fakeSql } from "./memory-helpers";
+import { noteSettings } from "../src/notes/template";
+import { BUILTIN_FILES } from "../src/skills/builtin/files.gen";
 
 function fakeBucket() {
   const m = new Map<string, Uint8Array>();
@@ -18,12 +20,12 @@ function fakeBucket() {
   return { m, bucket };
 }
 
-function setup(fetchImpl?: typeof fetch) {
+function setup(fetchImpl?: typeof fetch, language?: "en") {
   const sql = fakeSql();
   const b = fakeBucket();
   const notes = new NotesService({
     sql, bucket: b.bucket, blobPrefix: () => "u/U/notes/", changed: () => undefined, index: async () => undefined, unindex: () => undefined,
-    timeZone: () => "Asia/Shanghai", conversation: () => null,
+    timeZone: () => "Asia/Shanghai", conversation: () => null, settings: language ? () => noteSettings({ language }) : undefined,
   });
   notes.init();
   const written = new Map<string, Uint8Array>();
@@ -153,4 +155,90 @@ test("skill_load：SKILL.md 里的 [[链接]] 带上知识库页面和附件", a
   assert.doesNotMatch(out.text, /引用的知识库页面：技能/);
   assert.ok(written.has("/workspace/skills/公司PPT/refs/公司模板.pptx"));
   assert.ok(written.has("/workspace/skills/公司PPT/reference.md"));
+});
+
+// MARK: 内置技能
+
+const api = (skills: SkillsService, method: string, path: string, body?: unknown) => {
+  const url = new URL(`https://x/api/${path}`);
+  const req = new Request(url, { method, body: body ? JSON.stringify(body) : undefined, headers: body ? { "content-type": "application/json" } : undefined });
+  return skills.handleHTTP(req, url.pathname.split("/").filter(Boolean).slice(1), url, "web");
+};
+
+test("内置技能：打包的文件是最新的（改了 src/skills/builtin/ 要运行 npm run skills:bundle）", async () => {
+  // @ts-ignore 构建脚本是 .mjs
+  const { collect } = await import("../src/skills/builtin/bundle.mjs");
+  assert.deepEqual(BUILTIN_FILES, collect());
+  for (const f of ["pptx/SKILL.md", "pptx/LICENSE.txt", "pptx/NOTICE.txt", "pptx/scripts/render.py", "pptx/scripts/check_deck.py", "pptx/scripts/apply_theme.py", "brand/zh/SKILL.md", "brand/en/SKILL.md"]) assert.ok(BUILTIN_FILES[f]?.text, f);
+  assert.ok(!Object.keys(BUILTIN_FILES).some((k) => k.includes("__pycache__")));
+});
+
+test("内置技能：列表、一键添加 pptx、更新恢复成内置版本", async () => {
+  const { notes, skills } = setup();
+  let r = await api(skills, "GET", "skills");
+  let body = await r.json() as { builtin: { id: string; installed: boolean; folder: string; page: string | null }[] };
+  assert.deepEqual(body.builtin.map((b) => [b.id, b.installed, b.folder, b.page]), [["pptx", false, "pptx", null], ["brand", false, "品牌", "品牌规范"]]);
+
+  r = await api(skills, "POST", "skills/builtin", { id: "pptx" });
+  assert.equal(r.status, 200);
+  const res = await r.json() as { imported: { name: string; source: string }[]; created: string[] };
+  assert.equal(res.imported[0].name, "pptx");
+  assert.equal(res.imported[0].source, "builtin:pptx");
+  assert.deepEqual(res.created, []);
+  const paths = notes.entriesUnder("技能/pptx").filter((e) => e.kind !== "dir").map((e) => e.path).sort();
+  assert.ok(paths.includes("技能/pptx/SKILL.md") && paths.includes("技能/pptx/scripts/render.py") && paths.includes("技能/pptx/LICENSE.txt"), paths.join());
+  body = await (await api(skills, "GET", "skills")).json() as typeof body;
+  assert.equal(body.builtin.find((b) => b.id === "pptx")?.installed, true);
+  assert.match(skills.section(), /- pptx：Use this skill any time a \.pptx/);
+
+  // 用户改坏了脚本、删了一个文件：「更新」恢复成内置版本
+  const script = notes.entriesUnder("技能/pptx").find((e) => e.path === "技能/pptx/scripts/render.py")!;
+  await notes.remove({ id: script.id }, null, "web");
+  const md = notes.entriesUnder("技能/pptx").find((e) => e.path === "技能/pptx/SKILL.md")!;
+  await notes.saveMd({ id: md.id, path: md.path, baseRev: md.rev, content: "改坏了" }, "web");
+  r = await api(skills, "POST", "skills/update", { folder: "pptx" });
+  assert.equal(r.status, 200);
+  const after = notes.entriesUnder("技能/pptx");
+  assert.ok(after.some((e) => e.path === "技能/pptx/scripts/render.py"));
+  assert.equal(after.find((e) => e.path === "技能/pptx/SKILL.md")?.content, BUILTIN_FILES["pptx/SKILL.md"].text);
+
+  r = await api(skills, "POST", "skills/builtin", { id: "nope" });
+  assert.equal(r.status, 404);
+  r = await api(skills, "POST", "skills/builtin", {});
+  assert.equal(r.status, 400);
+});
+
+test("内置技能：品牌——没有品牌规范页时建模板，已有的不覆盖；页面里的附件随技能进沙盒", async () => {
+  const { notes, skills, written } = setup();
+  let res = await (await api(skills, "POST", "skills/builtin", { id: "brand" })).json() as { imported: { name: string; folder: string }[]; created: string[] };
+  assert.equal(res.imported[0].name, "品牌");
+  assert.deepEqual(res.created, ["品牌规范.md"]);
+  const page = notes.linkedEntry("品牌规范")!;
+  assert.match(page.content ?? "", /\| accent1 \|/);
+  assert.deepEqual(notes.entriesUnder("技能/品牌").filter((e) => e.kind !== "dir").map((e) => e.path).sort(), ["技能/品牌/LICENSE.txt", "技能/品牌/NOTICE.txt", "技能/品牌/SKILL.md"]);
+
+  // 用户填好了规范、拖进了 Logo；再添加一次不会覆盖
+  await notes.saveBlob("附件/logo.png", new TextEncoder().encode("PNG"), "image/png", "web");
+  await notes.saveMd({ id: page.id, path: page.path, baseRev: page.rev, content: "# 品牌规范\n\n主色 accent1 = 1078C3\n\n![[logo.png]]\n" }, "web");
+  res = await (await api(skills, "POST", "skills/builtin", { id: "brand" })).json() as typeof res;
+  assert.deepEqual(res.created, []);
+  assert.match(notes.linkedEntry("品牌规范")!.content ?? "", /1078C3/);
+
+  const [tool] = skills.tools();
+  const ctx = { env: { SANDBOX: {} }, userId: "U", convId: "C", signal: new AbortController().signal } as unknown as ToolContext;
+  const out = await tool.run!({ name: "品牌" }, ctx);
+  assert.match(out.text, /## 引用的知识库页面：品牌规范[\s\S]*1078C3/);
+  assert.match(out.text, /附件\/logo\.png.*skills\/品牌\/refs\/logo\.png/);
+  assert.ok(written.has("/workspace/skills/品牌/refs/logo.png"));
+});
+
+test("内置技能：英文账号装英文版，页面叫 Brand Guidelines", async () => {
+  const { notes, skills } = setup(undefined, "en");
+  const body = await (await api(skills, "GET", "skills")).json() as { dir: string; builtin: { id: string; name: string; folder: string; page: string | null }[] };
+  assert.equal(body.dir, "Skills");
+  assert.deepEqual(body.builtin.find((b) => b.id === "brand"), { id: "brand", name: "Brand guidelines", description: body.builtin[1].description, folder: "brand", installed: false, page: "Brand Guidelines" });
+  const res = await (await api(skills, "POST", "skills/builtin", { id: "brand" })).json() as { imported: { name: string }[]; created: string[] };
+  assert.equal(res.imported[0].name, "brand");
+  assert.deepEqual(res.created, ["Brand Guidelines.md"]);
+  assert.match(notes.entriesUnder("Skills/brand").find((e) => e.path.endsWith("SKILL.md"))?.content ?? "", /\[\[Brand Guidelines\]\]/);
 });

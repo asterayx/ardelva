@@ -1,0 +1,7 @@
+Ardelva brand skill
+Modeled on the "brand-guidelines" skill in https://github.com/anthropics/skills (skills/brand-guidelines),
+Copyright 2026 Anthropic, PBC, licensed under the Apache License, Version 2.0 (see LICENSE.txt).
+
+Changes by Ardelva: rewritten to be organisation-agnostic. Brand colors, fonts, logo rules and
+templates come from a page in the user's knowledge base instead of being written into the skill;
+instructions cover PowerPoint (with the pptx skill), Word (python-docx), charts and HTML/PDF.

@@ -1,0 +1,9 @@
+Ardelva pptx skill
+Modified from the "pptx" skill in https://github.com/anthropics/skills (skills/pptx),
+Copyright Anthropic, PBC, licensed under the Apache License, Version 2.0 (see LICENSE.txt).
+
+Changes by Ardelva: the build path uses python-pptx instead of pptxgenjs; LibreOffice-based
+conversion, thumbnails and .ppt conversion were removed; added apply_theme.py (a Python port
+of apply_theme.js), pptx_helpers.py, deckmodel.py, check_deck.py (deterministic lint) and
+render.py (HTML + headless Chromium renderer for visual QA). scripts/slide_text.py is
+unchanged from upstream.

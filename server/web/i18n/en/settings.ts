@@ -51,6 +51,15 @@ export const settings: Record<string, string> = {
   "导入": "Import",
   "上传 zip": "Upload zip",
   "从 GitHub 导入": "Import from GitHub",
+  "已添加 {names}": "Added {names}",
+  "已更新 {names}": "Updated {names}",
+  "已在笔记里新建「{pages}」，请打开填写（颜色、字体、Logo 和模板文件）。": "Created \"{pages}\" in your notes. Open it and fill in your colors and fonts, and add your logo and template files.",
+  "内置技能": "Built-in skills",
+  "恢复成内置版本": "Restore built-in version",
+  "把「{name}」恢复成内置版本？": "Restore \"{name}\" to the built-in version?",
+  "技能文件夹里的文件换成应用自带的最新版本，你对这些文件的修改会丢失（引用的知识库页面不受影响）。": "The files in the skill's folder are replaced with the latest version that comes with the app. Your changes to those files are lost (pages it links to in your notes are not touched).",
+  "资料写在笔记的「{page}」页面，没有时添加会新建一篇模板": "Uses the \"{page}\" page in your notes; adding the skill creates it from a template if it doesn't exist",
+  "正在添加…": "Adding…",
 
   // MailSettings.tsx
   "应用专用密码": "App password",

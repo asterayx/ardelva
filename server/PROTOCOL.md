@@ -333,14 +333,15 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 
 ## 技能
 
-技能放在笔记库的「技能」文件夹（`技能/<文件夹>/SKILL.md` + 同一文件夹里的其他文件，Anthropic Agent Skills 格式：SKILL.md 开头 YAML 的 `name`、`description`，正文是做法）。文件本身就是笔记库里的笔记和附件，照常同步；下面的接口只是列出和导入。SKILL.md 里的 `[[链接]]` 引用技能文件夹以外的知识库页面和附件：`skill_load` 把引用的页面正文一起返回（最多 20 篇、共 4 万字），附件复制到沙盒的 `skills/<文件夹>/refs/`。
+技能放在笔记库的「技能」文件夹（`技能/<文件夹>/SKILL.md` + 同一文件夹里的其他文件，Anthropic Agent Skills 格式：SKILL.md 开头 YAML 的 `name`、`description`，正文是做法）。文件本身就是笔记库里的笔记和附件，照常同步；下面的接口只是列出和导入。SKILL.md 里的 `[[链接]]` 引用技能文件夹以外的知识库页面和附件：`skill_load` 把引用的页面正文一起返回（最多 20 篇、共 4 万字），附件复制到沙盒的 `skills/<文件夹>/refs/`；引用的页面里再链到的附件（比如品牌规范页里的 Logo、模板）也一起复制。
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/skills` | `{dir, skills: [{folder, name, description, path, id, files, size, mtime, source}]}`，`source` 是导入来源（zip 文件名或 GitHub 地址），自己写的为 null |
+| GET | `/api/skills` | `{dir, skills: [{folder, name, description, path, id, files, size, mtime, source}], builtin: [{id, name, description, folder, installed, page}]}`，`source` 是导入来源（zip 文件名、GitHub 地址，内置技能是 `builtin:<id>`），自己写的为 null；`builtin` 是随应用发布的技能（名字和说明按账号语言），`page` 是它需要的知识库页面 |
+| POST | `/api/skills/builtin` | `{id}`：添加内置技能（文件复制进技能文件夹，已有的整个换成内置版本）；技能需要的知识库页面（`page`）不存在时用模板新建，已有的不动。返回 `{imported, errors, created: [新建的页面路径]}` |
 | POST | `/api/skills/import?filename=x.zip` | 请求体是 zip（`application/zip`）。包里每个带 SKILL.md 的文件夹装成一个技能，同名的整个替换（多出来的旧文件进回收站）。返回 `{imported: [技能], errors: [说明]}` |
 | POST | `/api/skills/import` | JSON `{url}`：GitHub 公开仓库地址（`github.com/o/r`、`…/tree/<分支>/<路径>`、`…/blob/<分支>/<路径>/SKILL.md`、`o/r`），服务器从 codeload.github.com 下载 zip 后同上 |
-| POST | `/api/skills/update` | `{folder}`：从 GitHub 导入的技能按原地址重新导入 |
+| POST | `/api/skills/update` | `{folder}`：从 GitHub 导入的技能按原地址重新导入；内置技能恢复成内置版本 |
 | DELETE | `/api/skills?folder=` | 整个技能文件夹移进回收站 |
 
 助理这边：系统提示里列出每个技能的名字和说明；工具 `skill_load({name, file?})` 返回 SKILL.md 全文和文件列表，并把技能文件复制到这个对话的沙盒 `/workspace/skills/<文件夹>/`（`run_python` 里可以直接运行脚本、读模板）；传 `file` 时只读那个文件的文字。

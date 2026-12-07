@@ -2,7 +2,7 @@
 // 上传 zip 或填 GitHub 地址导入，从 GitHub 导入的可以「更新」，删除进回收站。助理需要时自己加载（skill_load）。
 import { useCallback, useEffect, useRef, useState } from "react";
 import { navigate } from "wouter/use-browser-location";
-import { FileText, Link2, RefreshCw, Trash2, Upload } from "lucide-react";
+import { FileText, Link2, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
 import { api } from "../lib/api";
 import { useNotes } from "../lib/notes";
 import { errorText, formatSize, useConfirm } from "./common";
@@ -13,10 +13,14 @@ export interface SkillInfo {
   folder: string; name: string; description: string; path: string; id: string;
   files: number; size: number; mtime: number; source: string | null;
 }
-interface ImportResult { imported: SkillInfo[]; errors: string[] }
+interface ImportResult { imported: SkillInfo[]; errors: string[]; created?: string[] }
+/// 随应用发布的技能（server/src/skills/builtin），一键复制进技能文件夹
+export interface BuiltinSkillInfo { id: string; name: string; description: string; folder: string; installed: boolean; page: string | null }
+type SkillList = { dir: string; skills: SkillInfo[]; builtin?: BuiltinSkillInfo[] };
 
 export const SkillsAPI = {
-  list: () => api<{ dir: string; skills: SkillInfo[] }>("GET", "/skills"),
+  list: () => api<SkillList>("GET", "/skills"),
+  addBuiltin: (id: string) => api<ImportResult>("POST", "/skills/builtin", { id }),
   importZip: (file: File) => api<ImportResult>("POST", `/skills/import?filename=${encodeURIComponent(file.name)}`, file, { headers: { "content-type": "application/zip" } }),
   importURL: (url: string) => api<ImportResult>("POST", "/skills/import", { url }),
   update: (folder: string) => api<ImportResult>("POST", "/skills/update", { folder }),
@@ -24,7 +28,7 @@ export const SkillsAPI = {
 };
 
 export function SkillsSection() {
-  const [data, setData] = useState<{ dir: string; skills: SkillInfo[] } | null>(null);
+  const [data, setData] = useState<SkillList | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
@@ -41,7 +45,10 @@ export function SkillsSection() {
       const r = await f() as ImportResult | undefined;
       if (r && Array.isArray(r.imported)) {
         const names = r.imported.map((s) => t("「{name}」", { name: s.name })).join(lang === "zh" ? "" : ", ");
-        setNotice(r.errors.length ? t("已导入 {names}。{errors}", { names, errors: r.errors.join(t("；")) }) : t("已导入 {names}", { names }));
+        let text = r.errors.length ? t("已导入 {names}。{errors}", { names, errors: r.errors.join(t("；")) })
+          : label.startsWith("b:") ? t("已添加 {names}", { names }) : label.startsWith("u:") ? t("已更新 {names}", { names }) : t("已导入 {names}", { names });
+        if (r.created?.length) text += " " + t("已在笔记里新建「{pages}」，请打开填写（颜色、字体、Logo 和模板文件）。", { pages: r.created.map((p) => p.replace(/\.md$/i, "")).join(t("、")) });
+        setNotice(text);
       }
       load();
       return true;
@@ -72,10 +79,17 @@ export function SkillsSection() {
                 <div className="skill-main">
                   <div className="skill-name">{s.name}{s.name !== s.folder && <small>{data.dir}/{s.folder}</small>}</div>
                   {s.description && <div className="skill-desc">{s.description}</div>}
-                  <div className="skill-meta">{t("{n} 个文件", { n: s.files })} · {formatSize(s.size)}{s.source && <> · {tx("来自 {source}", { source: s.source.startsWith("http") ? <a href={s.source} target="_blank" rel="noreferrer">{s.source.replace(/^https:\/\/github\.com\//, "")}</a> : s.source })}</>}</div>
+                  <div className="skill-meta">{t("{n} 个文件", { n: s.files })} · {formatSize(s.size)}{s.source?.startsWith("builtin:") ? <> · {t("内置技能")}</> : s.source && <> · {tx("来自 {source}", { source: s.source.startsWith("http") ? <a href={s.source} target="_blank" rel="noreferrer">{s.source.replace(/^https:\/\/github\.com\//, "")}</a> : s.source })}</>}</div>
                 </div>
                 <div className="skill-actions">
                   <button className="icon-btn" title={t("打开 SKILL.md")} onClick={() => navigate(`/notes/${s.id}`)}><FileText size={15} /></button>
+                  {s.source?.startsWith("builtin:") && (
+                    <button className="icon-btn" title={t("恢复成内置版本")} disabled={!!busy} onClick={async () => {
+                      if (await confirm.ask(t("把「{name}」恢复成内置版本？", { name: s.name }), { body: t("技能文件夹里的文件换成应用自带的最新版本，你对这些文件的修改会丢失（引用的知识库页面不受影响）。"), confirm: t("恢复") })) void run(`u:${s.folder}`, () => SkillsAPI.update(s.folder));
+                    }}>
+                      <RefreshCw size={15} className={busy === `u:${s.folder}` ? "spin" : ""} />
+                    </button>
+                  )}
                   {s.source?.startsWith("https://github.com/") && (
                     <button className="icon-btn" title={t("从 GitHub 更新")} disabled={!!busy} onClick={() => void run(`u:${s.folder}`, () => SkillsAPI.update(s.folder))}>
                       <RefreshCw size={15} className={busy === `u:${s.folder}` ? "spin" : ""} />
@@ -87,6 +101,25 @@ export function SkillsSection() {
                 </div>
               </div>
             ))}
+            {data.builtin && data.builtin.some((b) => !b.installed) && (
+              <div className="skill-builtin">
+                <div className="skill-builtin-head">{t("内置技能")}</div>
+                {data.builtin.filter((b) => !b.installed).map((b) => (
+                  <div key={b.id} className="skill-row">
+                    <div className="skill-main">
+                      <div className="skill-name">{b.name}<small>{data.dir}/{b.folder}</small></div>
+                      <div className="skill-desc">{b.description}</div>
+                      {b.page && <div className="skill-meta">{t("资料写在笔记的「{page}」页面，没有时添加会新建一篇模板", { page: b.page })}</div>}
+                    </div>
+                    <div className="skill-actions">
+                      <button className="btn sm" disabled={!!busy} onClick={() => void run(`b:${b.id}`, () => SkillsAPI.addBuiltin(b.id))}>
+                        <Plus size={13} />{busy === `b:${b.id}` ? t("正在添加…") : t("添加")}
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
             {url !== null ? (
               <form className="skill-url" onSubmit={async (e) => {
                 e.preventDefault();

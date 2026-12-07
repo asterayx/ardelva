@@ -1275,5 +1275,7 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
 .skill-desc { color: var(--ink-2); font-size: 13px; margin-top: 2px; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
 .skill-meta { color: var(--ink-3); font-size: 12px; margin-top: 4px; overflow-wrap: anywhere; }
 .skill-actions { display: flex; gap: 2px; flex-shrink: 0; }
+.skill-builtin { margin-top: 6px; }
+.skill-builtin-head { color: var(--ink-3); font-size: 12px; font-weight: 600; padding-top: 10px; }
 .skill-url { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
 .skill-url .modal-actions { margin-top: 0; }

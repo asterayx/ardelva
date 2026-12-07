@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 // 设置 > 技能（仅云端模式）：和网页的「设置 → 技能」一样，接口 /api/skills（server/src/skills/index.ts）。
 // 技能在笔记库「技能」文件夹里，每个子文件夹一个（SKILL.md + 脚本、模板、Logo）；助理需要时自己加载。
 // 可以上传 zip（从「文件」选）或填 GitHub 地址导入，从 GitHub 导入的可以更新。
+// 「内置技能」是随应用发布的技能（PPT、品牌规范），一键复制进技能文件夹，之后可以恢复成内置版本。
 
 struct SkillInfo: Codable, Identifiable, Hashable {
     var folder: String
@@ -17,8 +18,19 @@ struct SkillInfo: Codable, Identifiable, Hashable {
     var source: String?
 }
 
-private struct SkillList: Codable { var dir: String; var skills: [SkillInfo] }
-private struct SkillImportResult: Codable { var imported: [SkillInfo]; var errors: [String] }
+/// 随应用发布的技能（server/src/skills/builtin）
+struct BuiltinSkillInfo: Codable, Identifiable, Hashable {
+    var id: String
+    var name: String
+    var description: String
+    var folder: String
+    var installed: Bool
+    var page: String?
+}
+
+private struct SkillList: Codable { var dir: String; var skills: [SkillInfo]; var builtin: [BuiltinSkillInfo]? }
+private struct SkillImportResult: Codable { var imported: [SkillInfo]; var errors: [String]; var created: [String]? }
+private struct SkillBuiltinBody: Encodable { var id: String }
 private struct SkillURLBody: Encodable { var url: String }
 private struct SkillFolderBody: Encodable { var folder: String }
 
@@ -32,6 +44,7 @@ struct SkillsSettingsView: View {
     @State private var askingURL = false
     @State private var url = ""
     @State private var removing: SkillInfo?
+    @State private var restoring: SkillInfo?
 
     var body: some View {
         Form {
@@ -50,6 +63,13 @@ struct SkillsSettingsView: View {
                 Text("已装的技能")
             } footer: {
                 Text("技能是一套做事的方法，加上要用到的文件（比如按公司模板做 PPT 的模板、Logo 和配色说明）。助理做相关的事时自己加载，脚本和模板放进代码沙盒里用。技能在笔记的「\(list?.dir ?? "技能")」文件夹里，每个子文件夹一个，可以直接打开 SKILL.md 修改。").appFont(.footnote)
+            }
+            if let builtin = list?.builtin?.filter({ !$0.installed }), !builtin.isEmpty {
+                Section {
+                    ForEach(builtin) { b in builtinRow(b) }
+                } header: {
+                    Text("内置技能")
+                }
             }
             Section {
                 Button { pickingZip = true } label: { Label("上传 zip", systemImage: "doc.zipper") }
@@ -86,6 +106,31 @@ struct SkillsSettingsView: View {
         } message: {
             Text("整个技能文件夹移进笔记回收站，可以恢复。")
         }
+        .confirmationDialog(restoring.map { String(localized: "把「\($0.name)」恢复成内置版本？") } ?? "", isPresented: Binding(get: { restoring != nil }, set: { if !$0 { restoring = nil } }), titleVisibility: .visible) {
+            Button(String(localized: "skills.restore", defaultValue: "恢复")) {
+                if let s = restoring { Task { await run(added: true) { try await $0.request("POST", "/skills/update", body: SkillFolderBody(folder: s.folder), as: SkillImportResult.self, timeout: 60) } } }
+            }
+        } message: {
+            Text("技能文件夹里的文件换成应用自带的最新版本，你对这些文件的修改会丢失（引用的知识库页面不受影响）。")
+        }
+    }
+
+    private func builtinRow(_ b: BuiltinSkillInfo) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(b.name).appFont(.body, weight: .semibold)
+                Text(b.description).appFont(.footnote).foregroundStyle(.secondary).lineLimit(4)
+                if let page = b.page {
+                    Text("资料写在笔记的「\(page)」页面，没有时添加会新建一篇模板").appFont(.caption).foregroundStyle(.tertiary)
+                }
+            }
+            Spacer(minLength: 4)
+            Button(String(localized: "skills.add", defaultValue: "添加")) {
+                Task { await run(added: true) { try await $0.request("POST", "/skills/builtin", body: SkillBuiltinBody(id: b.id), as: SkillImportResult.self, timeout: 60) } }
+            }
+            .buttonStyle(.bordered)
+            .disabled(busy)
+        }
     }
 
     private func row(_ s: SkillInfo) -> some View {
@@ -99,6 +144,11 @@ struct SkillsSettingsView: View {
         }
         .swipeActions {
             Button(role: .destructive) { removing = s } label: { Label("删除", systemImage: "trash") }
+            if s.source?.hasPrefix("builtin:") == true {
+                Button { restoring = s } label: {
+                    Label(String(localized: "skills.restore", defaultValue: "恢复"), systemImage: "arrow.uturn.backward")
+                }.tint(.blue)
+            }
             if s.source?.hasPrefix("https://github.com/") == true {
                 Button { Task { await run { try await $0.request("POST", "/skills/update", body: SkillFolderBody(folder: s.folder), as: SkillImportResult.self, timeout: 180) } } } label: {
                     // 「更新」在别处是「更新时间」的意思，这里用独立的键
@@ -112,7 +162,9 @@ struct SkillsSettingsView: View {
     private func meta(_ s: SkillInfo) -> String {
         let size = ByteCountFormatter.string(fromByteCount: Int64(s.size), countStyle: .file)
         var t = String(localized: "\(s.files) 个文件 · \(size)")
-        if let src = s.source {
+        if s.source?.hasPrefix("builtin:") == true {
+            t += String(localized: " · 内置技能")
+        } else if let src = s.source {
             let repo = src.replacingOccurrences(of: "https://github.com/", with: "")
             t += String(localized: " · 来自 \(repo)")
         }
@@ -125,17 +177,21 @@ struct SkillsSettingsView: View {
     }
 
     /// 执行一个操作；返回导入结果时显示导入了哪些
-    private func run(_ f: @escaping (CloudAPI) async throws -> SkillImportResult?) async {
+    private func run(added: Bool = false, _ f: @escaping (CloudAPI) async throws -> SkillImportResult?) async {
         guard let api = cloud.api else { return }
         busy = true; errorText = nil; notice = nil
         defer { busy = false }
         do {
             if let r = try await f(api) {
                 let names = r.imported.map(\.name).joined(separator: String(localized: "、"))
-                var text = String(localized: "已导入「\(names)」")
+                var text = added ? String(localized: "已添加「\(names)」") : String(localized: "已导入「\(names)」")
                 if !r.errors.isEmpty {
                     let errs = r.errors.joined(separator: "；")
                     text += String(localized: "。\(errs)")
+                }
+                if let created = r.created, !created.isEmpty {
+                    let pages = created.map { $0.hasSuffix(".md") ? String($0.dropLast(3)) : $0 }.joined(separator: String(localized: "、"))
+                    text += " " + String(localized: "已在笔记里新建「\(pages)」，请打开填写（颜色、字体、Logo 和模板文件）。")
                 }
                 notice = text
             }

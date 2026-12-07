@@ -2,6 +2,7 @@
 
 "  重排 %.3f" = "  Rerank %.3f";
 " · %lld 页扫描件已 OCR" = " · %lld scanned pages OCR'd";
+" · 内置技能" = " · built-in";
 " · 增强" = " · Enhanced";
 " · 来自 %@" = " · from %@";
 " · 高级" = " · Premium";
@@ -98,6 +99,8 @@
 "\n原因：%@" = "\nReason: %@";
 "max_tokens：%lld" = "max_tokens: %lld";
 "settings.reading" = "Reading";
+"skills.add" = "Add";
+"skills.restore" = "Restore";
 "skills.update" = "Update";
 "tags、aliases 默认是列表，date、due 等默认是日期；点左边的图标可以改类型。左滑删除。" = "tags and aliases are lists by default; date, due and similar are dates. Tap the icon on the left to change the type. Swipe left to delete.";
 "tokens 入 %@ · 出 %@" = "tokens in %@ · out %@";
@@ -271,6 +274,7 @@
 "兼容 POST {Base URL}/audio/transcriptions 的服务：OpenAI、Groq、硅基流动、自建 Whisper 等。录完后上传识别。语言填 zh、en 等，留空自动识别。API Key 留空时，自动使用同一地址的模型服务商的 Key。" = "Any service compatible with POST {Base URL}/audio/transcriptions: OpenAI, Groq, SiliconFlow, self-hosted Whisper and more. Audio is uploaded after recording. Enter a language such as zh or en, or leave empty to detect automatically. If the API key is empty, the key of the model provider at the same address is used.";
 "内容预览" = "Preview";
 "内置工具" = "Built-in tools";
+"内置技能" = "Built-in skills";
 "写入剪贴板" = "Write to clipboard";
 "写入方式" = "How to write";
 "写入时会在后面注明日期和来源对话。" = "The date and source chat are noted after the text when it's written.";
@@ -504,6 +508,7 @@
 "已删除「%@」，它的对话仍然保留。" = "Deleted \"%@\". Its chat is kept.";
 "已发送到 Ardelva" = "Sent to Ardelva";
 "已取消" = "Cancelled";
+"已在笔记里新建「%@」，请打开填写（颜色、字体、Logo 和模板文件）。" = "Created \"%@\" in your notes. Open it and fill in your colors and fonts, and add your logo and template files.";
 "已复制" = "Copied";
 "已存为笔记" = "Saved to notes";
 "已完成" = "Done";
@@ -515,6 +520,7 @@
 "已接受" = "Accepted";
 "已暂停" = "Paused";
 "已更新记忆：%@（可在 设置 > 记忆 > 修改记录 中撤销）" = "Memory updated: %@ (undo in Settings > Memory > Change log)";
+"已添加「%@」" = "Added \"%@\"";
 "已登录" = "Signed in";
 "已登录的设备" = "Signed-in devices";
 "已登录：%@" = "Signed in: %@";
@@ -615,9 +621,11 @@
 "找不到当时选中的位置了（那段文字可能被改过），请重新选中再点 ✨" = "Couldn't find the selected position anymore (the text may have changed). Select it again and tap ✨.";
 "找默认的声音输出设备" = "Finding the default output device";
 "技能" = "Skills";
+"技能文件夹里的文件换成应用自带的最新版本，你对这些文件的修改会丢失（引用的知识库页面不受影响）。" = "The files in the skill's folder are replaced with the latest version that comes with the app. Your changes to those files are lost (pages it links to in your notes are not touched).";
 "技能是一套做事的方法，加上要用到的文件（比如按公司模板做 PPT 的模板、Logo 和配色说明）。助理做相关的事时自己加载，脚本和模板放进代码沙盒里用。技能在笔记的「%@」文件夹里，每个子文件夹一个，可以直接打开 SKILL.md 修改。" = "A skill is a way of doing something, plus the files it needs (for example the template, logo and color guide for making slides in your company style). The assistant loads it on its own when doing related work, and scripts and templates are used in the code sandbox. Skills live in the \"%@\" folder of your notes, one subfolder each; you can open SKILL.md directly to edit.";
 "把 ${text} 翻译成 ${target}" = "Translate ${text} into ${target}";
 "把 %@ 存到笔记" = "Save %@ to notes";
+"把「%@」恢复成内置版本？" = "Restore \"%@\" to the built-in version?";
 "把「%@」模板恢复成默认？" = "Reset the \"%@\" template to the default?";
 "把任何第三方 HTTP API 包装成工具，模型会按需调用。示例已预填一个天气查询。" = "Wrap any third-party HTTP API as a tool for the model to call when needed. The example comes pre-filled with a weather lookup.";
 "把对话存入资料索引" = "Add chats to the search index";
@@ -1183,6 +1191,7 @@
 "调用工具前需要我确认" = "Ask me before calling tools";
 "账号" = "Account";
 "账户" = "Accounts";
+"资料写在笔记的「%@」页面，没有时添加会新建一篇模板" = "Uses the \"%@\" page in your notes; adding the skill creates it from a template if it doesn't exist";
 "资料索引" = "Search index";
 "资料索引是对话、文档的检索片段，按问题召回。" = "The search index holds passages from chats and documents, retrieved by relevance to each question.";
 "超时" = "Timed out";

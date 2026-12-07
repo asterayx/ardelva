@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "vite build && node sandbox/copy-web.mjs",
+    "build": "node src/skills/builtin/bundle.mjs && vite build && node sandbox/copy-web.mjs",
+    "skills:bundle": "node src/skills/builtin/bundle.mjs",
     "preview": "vite preview",
     "deploy": "npm run build && wrangler deploy",
     "typecheck": "tsc --noEmit && tsc --noEmit -p tsconfig.web.json",

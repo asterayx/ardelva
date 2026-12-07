@@ -9,6 +9,7 @@ import { ToolError, argString, Schema, type AgentToolDef, type ToolContext } fro
 import type { NotesService } from "../notes";
 import { isMarkdown, normalizePath, parseLinks, pathKey, MAX_ATTACHMENT_BYTES } from "../notes/paths";
 import { sandboxName, WORKDIR, type SandboxGetter } from "../tools/sandbox";
+import { BUILTIN_SKILLS, builtinFiles, builtinSkill, builtinText, type BuiltinLang } from "./builtin";
 
 /// 中文的技能文件夹名；实际用哪个见 SkillsService.dir()（英文账号是 Skills，已有「技能」文件夹时接着用它，见 notes/lang.ts 的 localName）
 export const SKILLS_DIR = "技能";
@@ -38,7 +39,22 @@ export interface SkillInfo {
   source: string | null;
 }
 
-export interface ImportResult { imported: SkillInfo[]; errors: string[] }
+export interface ImportResult { imported: SkillInfo[]; errors: string[]; /** 新建的知识库页面（内置技能需要的资料页，例如品牌规范） */ created?: string[] }
+
+/// 「设置 → 技能」里的内置技能（随应用发布，一键添加）
+export interface BuiltinSkillInfo {
+  id: string;
+  name: string;
+  description: string;
+  /// 装到「技能/」下的哪个文件夹
+  folder: string;
+  installed: boolean;
+  /// 需要的知识库页面（[[名字]]），没有时添加会新建模板
+  page: string | null;
+}
+
+/// skill_sources 里内置技能的来源写法
+const BUILTIN_PREFIX = "builtin:";
 
 export class SkillError extends Error {
   constructor(message: string, public status = 400) { super(message); }
@@ -226,6 +242,14 @@ export class SkillsService {
     const refs = this.refsOf(md, s.path, base);
     let budget = MAX_REF_CHARS;
     const refFiles: { rel: string; e: (typeof files)[number] }[] = [];
+    // 引用的页面里再链到的附件（品牌规范页里的 Logo、模板）也一起放进沙盒
+    for (const r of [...refs.found]) {
+      if (r.kind !== "md") continue;
+      for (const l of parseLinks(r.content ?? "")) {
+        const e = this.d.notes.linkedEntry(l.target, r.path);
+        if (e && e.kind !== "md" && !pathKey(e.path).startsWith(pathKey(base)) && !refs.found.some((x) => x.id === e.id) && refs.found.length < MAX_REFS * 2) refs.found.push(e);
+      }
+    }
     for (const r of refs.found) {
       if (r.kind === "md") {
         const text = r.content ?? "";
@@ -382,8 +406,67 @@ export class SkillsService {
   /// 按原来的来源重新导入
   async update(folder: string, device: string | null): Promise<ImportResult> {
     const src = this.sources().get(pathKey(folder));
+    if (src?.startsWith(BUILTIN_PREFIX)) return this.addBuiltin(src.slice(BUILTIN_PREFIX.length), device);
     if (!src || !src.startsWith("https://github.com/")) throw new SkillError("这个技能不是从 GitHub 导入的，请重新上传");
     return this.importGitHub(src, device);
+  }
+
+  // MARK: 内置技能
+
+  private lang(): BuiltinLang { return this.d.notes.lang?.() === "en" ? "en" : "zh"; }
+
+  /// 已经装过的内置技能在哪个文件夹（按来源记录找；没有记录时看同名文件夹）
+  private builtinFolder(id: string): string | null {
+    const skill = builtinSkill(id);
+    if (!skill) return null;
+    const have = this.list();
+    const bySource = have.find((s) => s.source === BUILTIN_PREFIX + id);
+    if (bySource) return bySource.folder;
+    const names = new Set(Object.values(skill.folder).map((f) => pathKey(f)));
+    return have.find((s) => names.has(pathKey(s.folder)))?.folder ?? null;
+  }
+
+  builtin(): BuiltinSkillInfo[] {
+    const lang = this.lang();
+    return BUILTIN_SKILLS.map((s) => {
+      const folder = this.builtinFolder(s.id);
+      return { id: s.id, name: s.title[lang], description: s.description[lang], folder: folder ?? s.folder[lang], installed: !!folder, page: s.starter?.[lang].name ?? null };
+    });
+  }
+
+  /// 添加（或恢复成内置版本）：文件复制进技能文件夹，技能需要的知识库页面没有时用模板新建（已有的不动）
+  async addBuiltin(id: string, device: string | null): Promise<ImportResult> {
+    const skill = builtinSkill(id);
+    if (!skill) throw new SkillError("没有这个内置技能", 404);
+    const existing = this.builtinFolder(id);
+    // 装过的接着用原来的文件夹，文件的语言跟着文件夹走（中文账号装的「品牌」切到英文后更新仍是中文版）
+    let lang = this.lang();
+    if (existing && pathKey(existing) !== pathKey(skill.folder[lang])) {
+      if (pathKey(existing) === pathKey(skill.folder.zh)) lang = "zh";
+      else if (pathKey(existing) === pathKey(skill.folder.en)) lang = "en";
+    }
+    const folder = existing ?? skill.folder[lang];
+    const files: { path: string; data: Uint8Array }[] = [];
+    for (const f of builtinFiles(skill, lang)) {
+      const path = normalizePath(`${this.dir()}/${folder}/${f.rel}`);
+      if (path) files.push({ path, data: f.data });
+    }
+    await this.write(folder, files, device);
+    this.d.sql.exec(`INSERT INTO skill_sources (folder_key, folder, source, imported_at) VALUES (?, ?, ?, ?)
+      ON CONFLICT(folder_key) DO UPDATE SET folder = excluded.folder, source = excluded.source, imported_at = excluded.imported_at`,
+      pathKey(folder), folder, BUILTIN_PREFIX + id, Date.now());
+    const created: string[] = [];
+    const starter = skill.starter?.[lang];
+    if (starter && !this.d.notes.linkedEntry(starter.name)) {
+      const content = builtinText(starter.src);
+      const path = normalizePath(`${starter.name}.md`);
+      if (content !== null && path && !this.d.notes.exists(path)) {
+        await this.d.notes.saveMd({ path, baseRev: 0, content }, device);
+        created.push(path);
+      }
+    }
+    const info = this.list().find((s) => pathKey(s.folder) === pathKey(folder));
+    return { imported: info ? [info] : [], errors: [], created };
   }
 
   async remove(folder: string, device: string | null) {
@@ -397,7 +480,12 @@ export class SkillsService {
     const json = (v: unknown, status = 200) => Response.json(v, { status });
     try {
       const m = req.method;
-      if (m === "GET" && seg.length === 1) return json({ dir: this.dir(), skills: this.list() });
+      if (m === "GET" && seg.length === 1) return json({ dir: this.dir(), skills: this.list(), builtin: this.builtin() });
+      if (m === "POST" && seg[1] === "builtin") {
+        const body = (await req.json().catch(() => ({}))) as { id?: string };
+        if (!body.id) throw new SkillError("缺少 id");
+        return json(await this.addBuiltin(String(body.id), device));
+      }
       if (m === "POST" && seg[1] === "import") {
         const type = req.headers.get("content-type") ?? "";
         if (type.includes("application/json")) {

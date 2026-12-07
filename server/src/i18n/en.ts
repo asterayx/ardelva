@@ -324,6 +324,8 @@ const skills: Record<string, string> = {
   "技能不存在": "Skill not found",
   "缺少 url": "Missing url",
   "没有文件": "No file",
+  "没有这个内置技能": "No such built-in skill",
+  "缺少 id": "Missing id",
 };
 
 const memory: Record<string, string> = {
