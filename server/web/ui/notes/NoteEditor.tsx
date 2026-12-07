@@ -6,7 +6,8 @@ import { Decoration, EditorView, keymap, placeholder, drawSelection, highlightAc
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { languages } from "@codemirror/language-data";
-import { syntaxHighlighting, HighlightStyle, indentUnit } from "@codemirror/language";
+import { syntaxHighlighting, HighlightStyle, indentUnit, syntaxTree } from "@codemirror/language";
+import { htmlToMarkdown } from "./pasteHtml";
 import { autocompletion, closeBrackets, type CompletionContext, type CompletionResult } from "@codemirror/autocomplete";
 import { search, searchKeymap } from "@codemirror/search";
 import { tags as t } from "@lezer/highlight";
@@ -432,7 +433,7 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
             cb.current.onTag(t);
             return true;
           },
-          paste: (e, view) => pasteFiles(e.clipboardData?.files, view),
+          paste: (e, view) => pasteFiles(e.clipboardData?.files, view) || pasteHtml(e.clipboardData, view, e),
           drop: (e, view) => {
             const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
             if (pos !== null) view.dispatch({ selection: { anchor: pos } });
@@ -593,6 +594,22 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
       replaceDoc(view, saved.current, view.state.doc.toString());
     }).catch(() => undefined);
   }, [live?.rev, note.id, live]);
+
+  /// 粘贴网页内容（对话里选中复制的回答等）：HTML 转成 Markdown，列表、粗体、标题、链接不丢；在代码里照常粘纯文字
+  function pasteHtml(data: DataTransfer | null, view: EditorView, e: ClipboardEvent): boolean {
+    const html = data?.getData("text/html");
+    if (!html) return false;
+    const pos = view.state.selection.main.from;
+    for (let n: ReturnType<ReturnType<typeof syntaxTree>["resolveInner"]> | null = syntaxTree(view.state).resolveInner(pos, -1); n; n = n.parent) {
+      if (/^(FencedCode|CodeBlock|InlineCode|CodeText)$/.test(n.name)) return false;
+    }
+    let md: string | null = null;
+    try { md = htmlToMarkdown(html); } catch { return false; }
+    if (!md) return false;
+    e.preventDefault();
+    view.dispatch(view.state.replaceSelection(md), { userEvent: "input.paste", scrollIntoView: true });
+    return true;
+  }
 
   function pasteFiles(files: FileList | undefined, view: EditorView): boolean {
     const list = [...(files ?? [])];

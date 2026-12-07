@@ -586,7 +586,8 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 @media (max-width: 640px) { .trash { flex-direction: column; height: auto; } .trash-list { width: auto; max-height: 40vh; } }
 
 /* 编辑器（CodeMirror）：实时预览排版 */
-.note-editor .cm-editor { font-family: var(--reading); font-size: 16.5px; line-height: 1.75; color: var(--ink); background: none; }
+/* 字号、行距、标题和对话里的回答（.md）一致 */
+.note-editor .cm-editor { font-family: var(--reading); font-size: 16px; line-height: 1.78; color: var(--ink); background: none; }
 .note-editor .cm-editor.cm-focused { outline: none; }
 .note-editor .cm-scroller { font-family: inherit; overflow: visible; }
 .note-editor .cm-content { padding: 4px 0 24px; caret-color: var(--accent); min-height: 50vh; }
@@ -595,11 +596,13 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .note-editor .cm-cursor { border-left: 2px solid var(--accent); }
 .note-editor .cm-selectionBackground, .note-editor .cm-focused .cm-selectionBackground { background: var(--accent-soft) !important; }
 .note-editor .cm-placeholder { color: var(--ink-3); }
-.note-editor .cm-h { font-family: var(--serif); font-weight: 650; line-height: 1.35; }
-.note-editor .cm-h1 { font-size: 1.85em; padding-top: 0.5em; padding-bottom: 0.15em; }
-.note-editor .cm-h2 { font-size: 1.45em; padding-top: 0.6em; padding-bottom: 0.1em; }
-.note-editor .cm-h3 { font-size: 1.22em; padding-top: 0.5em; }
-.note-editor .cm-h4, .note-editor .cm-h5, .note-editor .cm-h6 { font-size: 1.05em; padding-top: 0.4em; }
+.note-editor .cm-h { font-weight: 600; line-height: 1.35; letter-spacing: 0.005em; }
+/* 空行（段落之间）：约一个段距高 */
+.note-editor .cm-line.cm-blank { line-height: 0.85em; }
+.note-editor .cm-h1 { font-size: 1.5em; padding-top: 0.45em; padding-bottom: 0.1em; }
+.note-editor .cm-h2 { font-size: 1.26em; padding-top: 0.5em; padding-bottom: 0.05em; }
+.note-editor .cm-h3 { font-size: 1.1em; padding-top: 0.4em; }
+.note-editor .cm-h4, .note-editor .cm-h5, .note-editor .cm-h6 { font-size: 1em; padding-top: 0.3em; }
 .note-editor .cm-strong { font-weight: 650; }
 .note-editor .cm-em { font-style: italic; }
 .note-editor .cm-strike { text-decoration: line-through; color: var(--ink-3); }
@@ -614,6 +617,9 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .note-editor .cm-wikilink-w.missing { color: var(--ink-2); border-bottom-style: dashed; border-bottom-color: var(--ink-3); }
 .note-editor .cm-tag { color: var(--accent); background: var(--accent-soft); border-radius: 5px; padding: 0 4px; font-size: 0.9em; }
 /* 圆点按层级 ● ○ ■ 循环（字形本身大小不一，分别调到看起来一样大） */
+/* 列表行开头：固定宽度，圆点 / 编号靠右放，和后面的文字隔一点 */
+.note-editor .cm-list-lead { display: inline-block; text-indent: 0; text-align: right; padding-right: 0.45em; box-sizing: border-box; white-space: nowrap; }
+.note-editor .cm-list-lead .cm-bullet { width: auto; }
 .note-editor .cm-bullet { display: inline-block; width: 1.5em; font-size: 0.6em; line-height: 1; text-align: center; vertical-align: 0.18em; color: var(--ink-3); }
 .note-editor .cm-bullet-2 { font-size: 0.62em; }
 .note-editor .cm-bullet-3 { font-size: 0.5em; width: 1.8em; vertical-align: 0.26em; }
@@ -665,7 +671,6 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
   .backlinks { padding-top: 12px; }
   .tree-row { height: 38px; font-size: 15px; }
   .row-menu { opacity: 1; }
-  .note-editor .cm-editor { font-size: 17px; }
   .format-bar { order: 10; border-bottom: 0; border-top: 1px solid var(--hairline); padding-bottom: calc(4px + env(safe-area-inset-bottom)); background: var(--bg); }
 }
 

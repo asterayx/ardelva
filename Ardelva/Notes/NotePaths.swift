@@ -221,7 +221,7 @@ enum NotePaths {
         return (frontmatterList(fm, key: "aliases") + frontmatterList(fm, key: "alias")).filter { seen.insert($0).inserted }
     }
 
-    private static let tagRegex = try! NSRegularExpression(pattern: #"(?:^|[\s(（，,。])#([\p{L}\p{N}_][\p{L}\p{N}_\-/]*)"#, options: [.anchorsMatchLines])
+    private static let tagRegex = try! NSRegularExpression(pattern: #"(?:^|[\s(（，,。])#(?!(?=[0-9A-Fa-f]{0,7}\d)(?:[0-9A-Fa-f]{8}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{3})(?![\p{L}\p{N}_\-/]))([\p{L}\p{N}_][\p{L}\p{N}_\-/]*)"#, options: [.anchorsMatchLines])
 
     /// 标签：正文里的 #标签（支持中文和 a/b 层级）+ frontmatter 的 tags（和服务器 parseTags 一致）
     static func tags(_ text: String) -> [String] {

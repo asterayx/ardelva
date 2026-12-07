@@ -105,6 +105,26 @@ class OrderedWidget extends WidgetType {
   toDOM() { const s = document.createElement("span"); s.className = "cm-olnum"; s.textContent = this.label; return s; }
 }
 
+/// 列表行开头（缩进 + 圆点 / 编号 + 空格）换成一块固定宽度：整行再用同样宽度做悬挂缩进，折行后的文字和第一行的文字对齐
+class ListLeadWidget extends WidgetType {
+  constructor(readonly width: number, readonly inner: WidgetType) { super(); }
+  eq(o: ListLeadWidget) { return o.width === this.width && o.inner.eq(this.inner as never); }
+  toDOM(view: EditorView) {
+    const s = document.createElement("span");
+    s.className = "cm-list-lead";
+    s.style.width = `${this.width}em`;
+    s.appendChild(this.inner.toDOM(view));
+    return s;
+  }
+}
+/// 每层缩进的宽度（em）
+const LIST_STEP = 1.5;
+/// 列表开头那块的宽度（em）：前面几层缩进 + 圆点或编号
+function listLeadWidth(depth: number, label: string | null): number {
+  const mark = label === null ? 1.5 : Math.max(1.5, Math.round((label.length * 0.56 + 0.5) * 100) / 100);
+  return Math.max(0, depth - 1) * LIST_STEP + mark;
+}
+
 type TreeNode = NonNullable<ReturnType<ReturnType<typeof syntaxTree>["resolve"]>>;
 /// 列表项的嵌套层级（外面套了几层列表）
 function listDepth(item: TreeNode | null): number {
@@ -425,10 +445,24 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
               return;
             }
             if (isActive(n.from) || !item) return;
-            if (/^[-*+]$/.test(text)) decos.push(Decoration.replace({ widget: new BulletWidget(listDepth(item)) }).range(n.from, n.to));
+            const depth = listDepth(item);
+            let inner: WidgetType | null = null, label: string | null = null;
+            if (/^[-*+]$/.test(text)) inner = new BulletWidget(depth);
             else if (item.parent?.name === "OrderedList") {
               const delim = text.slice(-1) === ")" ? ")" : ".";
-              decos.push(Decoration.replace({ widget: new OrderedWidget(hierarchicalLabel(orderedPath(item, doc), delim)) }).range(n.from, n.to));
+              label = hierarchicalLabel(orderedPath(item, doc), delim);
+              inner = new OrderedWidget(label);
+            }
+            if (!inner) return;
+            const l = doc.lineAt(n.from);
+            const lead = doc.sliceString(l.from, n.from);
+            // 列表标记在行首（只有缩进在前面）时：缩进、标记和后面的空格合成一块，整行悬挂缩进
+            if (/^[ \t]*$/.test(lead) && doc.sliceString(n.to, n.to + 1) === " ") {
+              const w = listLeadWidth(depth, label);
+              decos.push(Decoration.replace({ widget: new ListLeadWidget(w, inner) }).range(l.from, n.to + 1));
+              decos.push(Decoration.line({ attributes: { style: `padding-left: ${w}em; text-indent: -${w}em` } }).range(l.from));
+            } else {
+              decos.push(Decoration.replace({ widget: inner }).range(n.from, n.to));
             }
             return;
           }
@@ -544,11 +578,20 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
       if (inCode(a) || !parseTaskLine(doc.lineAt(a).text)) continue;
       decos.push(Decoration.mark({ class: "cm-task-recur" }).range(a, b));
     }
-    for (const m of text.matchAll(/(^|[\s(（，,。])#([\p{L}\p{N}_][\p{L}\p{N}_\-/]*)/gu)) {
+    for (const m of text.matchAll(/(^|[\s(（，,。])#(?!(?=[0-9A-Fa-f]{0,7}\d)(?:[0-9A-Fa-f]{8}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{3})(?![\p{L}\p{N}_\-/]))([\p{L}\p{N}_][\p{L}\p{N}_\-/]*)/gu)) {
       const a = from + (m.index ?? 0) + m[1].length;
       if (inCode(a) || /^\d+$/.test(m[2])) continue;
       // 标题的 # 后面有空格，不会匹配到这里
       decos.push(Decoration.mark({ class: "cm-tag" }).range(a, a + m[2].length + 1));
+    }
+  }
+  // 段落之间的空行矮一些（和对话里的段距差不多），光标在空行上时恢复一整行高，方便打字
+  const inCode = (pos: number) => codeRanges.some(([a, b]) => pos >= a && pos <= b);
+  for (const { from, to } of view.visibleRanges) {
+    for (let p = from; p <= to;) {
+      const l = doc.lineAt(p);
+      if (l.length === 0 && l.number > 1 && !isActive(l.from) && !inCode(l.from)) line(l.from, "cm-blank");
+      p = l.to + 1;
     }
   }
   return Decoration.set(decos, true);
