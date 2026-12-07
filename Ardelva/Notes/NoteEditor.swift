@@ -1261,7 +1261,9 @@ struct NoteTextEditor: UIViewRepresentable {
 
         func textViewDidChangeSelection(_ tv: UITextView) {
             guard tv.markedTextRange == nil else { return }
-            parent.onSelection(tv.selectedRange)
+            // updateUIView 里重排样式、恢复光标也会走到这里：晚一拍再告诉 SwiftUI，不在视图更新中途改状态
+            let r = tv.selectedRange
+            DispatchQueue.main.async { [weak self] in self?.parent.onSelection(r) }
             let now = (tv.text as NSString).paragraphRange(for: tv.selectedRange)
             if now != activeRange { restyle() }
             updateSuggestions()
