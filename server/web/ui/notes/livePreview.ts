@@ -460,7 +460,7 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
             if (/^[ \t]*$/.test(lead) && doc.sliceString(n.to, n.to + 1) === " ") {
               const w = listLeadWidth(depth, label);
               decos.push(Decoration.replace({ widget: new ListLeadWidget(w, inner) }).range(l.from, n.to + 1));
-              decos.push(Decoration.line({ attributes: { style: `padding-left: ${w}em; text-indent: -${w}em` } }).range(l.from));
+              decos.push(Decoration.line({ class: "cm-li", attributes: { style: `padding-left: ${w}em; text-indent: -${w}em` } }).range(l.from));
             } else {
               decos.push(Decoration.replace({ widget: inner }).range(n.from, n.to));
             }

@@ -592,7 +592,8 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 /* 字号、行距、标题和对话里的回答（.md）一致 */
 .note-editor .cm-editor { font-family: var(--reading); font-size: 16px; line-height: 1.78; color: var(--ink); background: none; }
 .note-editor .cm-editor.cm-focused { outline: none; }
-.note-editor .cm-scroller { font-family: inherit; overflow: visible; }
+/* CodeMirror 默认在 .cm-scroller 上设了 line-height: 1.4，要显式继承，否则行距比对话紧很多 */
+.note-editor .cm-scroller { font-family: inherit; line-height: inherit; overflow: visible; }
 .note-editor .cm-content { padding: 4px 0 24px; caret-color: var(--accent); min-height: 50vh; }
 .note-editor .cm-line { padding: 0; }
 .note-editor .cm-activeLine { background: none; }
@@ -602,6 +603,8 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .note-editor .cm-h { font-weight: 600; line-height: 1.35; letter-spacing: 0.005em; }
 /* 空行（段落之间）：约一个段距高 */
 .note-editor .cm-line.cm-blank { line-height: 0.85em; }
+/* 列表项之间留一点距离，和对话里的列表一样 */
+.note-editor .cm-line.cm-li { padding-top: 0.125em; padding-bottom: 0.125em; }
 .note-editor .cm-h1 { font-size: 1.5em; padding-top: 0.45em; padding-bottom: 0.1em; }
 .note-editor .cm-h2 { font-size: 1.26em; padding-top: 0.5em; padding-bottom: 0.05em; }
 .note-editor .cm-h3 { font-size: 1.1em; padding-top: 0.4em; }
