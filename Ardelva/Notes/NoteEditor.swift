@@ -27,8 +27,6 @@ extension NSAttributedString.Key {
     static let mdFootnote = NSAttributedString.Key("ardelva.mdFootnote")
     /// #标签：值是标签名
     static let mdTag = NSAttributedString.Key("ardelva.mdTag")
-    /// 开头的属性卡片（点一下编辑属性）
-    static let mdProps = NSAttributedString.Key("ardelva.mdProps")
     /// 待办里的日期（📅 2026-12-10）：值是字段名（due / scheduled / start …）
     static let mdTaskDate = NSAttributedString.Key("ardelva.mdTaskDate")
     /// 网页 / SVG 预览（截图）：值是 WebEmbedRef，点了全屏打开
@@ -203,15 +201,13 @@ struct MarkdownStyler {
             let off = lineRange.location
             func R(_ r: NSRange) -> NSRange { NSRange(location: r.location + off, length: r.length) }
 
-            // 开头的 YAML 属性：光标不在里面、写法支持时画成属性卡片（点一下编辑）
+            // 开头的 YAML 属性
             if lineNo == 0 && line == "---", let close = findLine(after: 0, { $0.trimmingCharacters(in: .whitespaces) == "---" }) {
                 let block = NSUnionRange(lineRange, lines[close].range)
                 let fm = close > 1 ? text.substring(with: NSUnionRange(lines[1].range, lines[close - 1].range)) : ""
-                if !isActive(block), let props = NoteProperties.parse(fm),
-                   let img = MDPropsRenderer.image(props: props, width: width, base: baseSize, traits: traits) {
-                    embed(MDEmbed(image: img, size: img.size, rounded: false), line: lineRange)
-                    ts.addAttribute(.mdProps, value: true, range: NSRange(location: lineRange.location, length: 1))
-                    for i in 1...close { collapse(lines[i].enclosing) }
+                // 光标不在里面、写法支持时整块收起不显示（属性从右上角「⋯ → 属性」查看和编辑）
+                if !isActive(block), NoteProperties.parse(fm) != nil {
+                    for i in 0...close { collapse(lines[i].enclosing) }
                     skipTo = close
                     continue
                 }
@@ -770,70 +766,6 @@ enum MDSnippetRenderer {
     }
 }
 
-/// 开头的属性画成卡片：左边属性名，右边值
-enum MDPropsRenderer {
-    private static let cache = NSCache<NSString, UIImage>()
-
-    static func valueText(_ v: NoteProperties.Value) -> String {
-        switch v {
-        case .text(let t): return t ?? ""
-        case .list(let l): return l.joined(separator: " · ")
-        case .number(let n): return n.map(NoteProperties.number) ?? ""
-        case .checkbox(let b): return b ? "☑︎" : "☐"
-        case .date(let d): return (d ?? "").replacingOccurrences(of: "T", with: " ")
-        }
-    }
-
-    static func image(props: [NoteProperties.Prop], width: CGFloat, base: CGFloat, traits: UITraitCollection) -> UIImage? {
-        guard width > 80 else { return nil }
-        let dark = traits.userInterfaceStyle == .dark
-        let rows = props.map { ($0.key, valueText($0.value)) }
-        let sig = rows.map { $0.0 + "=" + $0.1 }.joined(separator: "\n")
-        let key = "\(sig)#\(Int(width))#\(base)#\(dark)" as NSString
-        if let hit = cache.object(forKey: key) { return hit }
-        let size = base * 0.8
-        let keyFont = UIFont.systemFont(ofSize: size), valFont = UIFont.systemFont(ofSize: size)
-        let keyColor = UIColor(Theme.secondaryInk).resolvedColor(with: traits)
-        let valColor = UIColor(Theme.ink).resolvedColor(with: traits)
-        let dim = UIColor(Theme.tertiaryInk).resolvedColor(with: traits)
-        let padX: CGFloat = 12, padY: CGFloat = 8, gap: CGFloat = 6
-        let keyW = min(width * 0.32, 130)
-        let valW = width - padX * 2 - keyW - 8
-        let para = NSMutableParagraphStyle()
-        para.lineBreakMode = .byWordWrapping
-        func attr(_ s: String, _ f: UIFont, _ c: UIColor) -> NSAttributedString {
-            NSAttributedString(string: s, attributes: [.font: f, .foregroundColor: c, .paragraphStyle: para])
-        }
-        let title = attr(props.isEmpty ? String(localized: "属性（点一下添加）") : String(localized: "属性"), .systemFont(ofSize: size * 0.85, weight: .medium), dim)
-        let titleH = ceil(title.size().height)
-        var heights: [CGFloat] = []
-        for (k, v) in rows {
-            let hk = attr(k, keyFont, keyColor).boundingRect(with: CGSize(width: keyW, height: 1000), options: .usesLineFragmentOrigin, context: nil).height
-            let hv = attr(v.isEmpty ? "—" : v, valFont, valColor).boundingRect(with: CGSize(width: valW, height: 1000), options: .usesLineFragmentOrigin, context: nil).height
-            heights.append(ceil(max(hk, hv)))
-        }
-        let h = padY * 2 + titleH + gap + heights.reduce(0) { $0 + $1 + gap }
-        let fmt = UIGraphicsImageRendererFormat()
-        fmt.scale = UIScreen.main.scale
-        let img = UIGraphicsImageRenderer(size: CGSize(width: width, height: ceil(h)), format: fmt).image { _ in
-            let box = UIBezierPath(roundedRect: CGRect(x: 0.5, y: 0.5, width: width - 1, height: ceil(h) - 1), cornerRadius: 10)
-            UIColor(Theme.card).resolvedColor(with: traits).setFill()
-            box.fill()
-            UIColor(Theme.hairline).resolvedColor(with: traits).setStroke()
-            box.stroke()
-            title.draw(at: CGPoint(x: padX, y: padY))
-            var y = padY + titleH + gap
-            for (i, (k, v)) in rows.enumerated() {
-                attr(k, keyFont, keyColor).draw(with: CGRect(x: padX, y: y, width: keyW, height: heights[i]), options: .usesLineFragmentOrigin, context: nil)
-                attr(v.isEmpty ? "—" : v, valFont, v.isEmpty ? dim : valColor).draw(with: CGRect(x: padX + keyW + 8, y: y, width: valW, height: heights[i]), options: .usesLineFragmentOrigin, context: nil)
-                y += heights[i] + gap
-            }
-        }
-        cache.setObject(img, forKey: key)
-        return img
-    }
-}
-
 /// 把 Markdown 表格画成图片
 enum MDTableRenderer {
     private static let cache = NSCache<NSString, UIImage>()
@@ -1145,7 +1077,6 @@ struct NoteTextEditor: UIViewRepresentable {
     /// 点了 #标签
     var onTag: (String) -> Void = { _ in }
     /// 点了开头的属性卡片
-    var onProps: () -> Void = {}
     /// 选区变了（插入模板、助理写到这里用）
     var onSelection: (NSRange) -> Void = { _ in }
     /// 点 ✨：打开笔记助理（当前选区记成「写到这里」）；instruction 是「@ai 指令」回车时直接发送的话
@@ -1415,11 +1346,6 @@ struct NoteTextEditor: UIViewRepresentable {
                 let line = ns.lineRange(for: NSRange(location: ci, length: 0))
                 let current = NoteTodo.parseLine(ns.substring(with: line).trimmingCharacters(in: .newlines))?.date(field)
                 pickDate(field, current: current, line: line.location)
-                return
-            }
-            if tv.textStorage.attribute(.mdProps, at: ci, effectiveRange: nil) != nil {
-                tv.resignFirstResponder()
-                parent.onProps()
                 return
             }
             if let tag = tv.textStorage.attribute(.mdTag, at: ci, effectiveRange: nil) as? String, !tag.isEmpty {

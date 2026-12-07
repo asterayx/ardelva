@@ -507,7 +507,6 @@ struct NoteDetailView: View {
                                webContent: webContent,
                                onOpenWeb: { html, title in webPage = WebPage(html: html, title: title) },
                                onTag: { t in save(); nav.append(.tags(t)) },
-                               onProps: { save(); showProps = true },
                                onSelection: { cursor = $0.location; selection = $0 },
                                onAI: { r, instruction in openAgent(r, instruction: instruction) })
                     .ignoresSafeArea(.container, edges: .bottom)
