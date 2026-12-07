@@ -2,7 +2,7 @@
 // 展开一组会收起另一组（按住 ⌥/Alt 点箭头可以两组都展开），展开状态记在本机。点名字照常进那个页面。
 // 再下面是「最近打开」的笔记和对话（图标区分，可收起），最下面是工具和设置。右边缘可以拖动调整宽度。
 // ⌥N（哪个页面都能用）打开新建页面框；新对话、新页面在两组的标题行上各有一个 ＋。
-import { useCallback, useEffect, useMemo, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { Link, useLocation } from "wouter";
 import {
   Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarCheck, FileText, MessagesSquare, MessageSquare,
@@ -22,8 +22,22 @@ const RECENT = 10;
 /// 侧栏里列出的对话个数（其余的在「全部对话」页）
 const CONVS = 20;
 
+/// 线上部署的版本（提交 hash，构建时写进 /version.json）：读不到或没有 git 信息时不显示
+let versionPromise: Promise<{ hash: string; builtAt: string } | null> | null = null;
+function useBuildVersion() {
+  const [v, setV] = useState<{ hash: string; builtAt: string } | null>(null);
+  useEffect(() => {
+    versionPromise ??= fetch("/version.json", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
+    let live = true;
+    void versionPromise.then((x) => { if (live && x?.hash) setV(x); });
+    return () => { live = false; };
+  }, []);
+  return v;
+}
+
 export function Sidebar({ open }: { open: boolean }) {
   const connection = useStore((s) => s.connection);
+  const version = useBuildVersion();
   const [location, navigate] = useLocation();
   const recentItems = useRecent((s) => s.items);
   const conversations = useStore((s) => s.conversations);
@@ -127,6 +141,7 @@ export function Sidebar({ open }: { open: boolean }) {
       </nav>
       <div className={`conn ${connection}`}>
         <i />{connection === "online" ? t("已连接") : connection === "connecting" ? t("正在连接…") : t("连接已断开，正在重试")}
+        {version && <span className="conn-ver" title={t("版本 {hash}，构建于 {time}", { hash: version.hash, time: new Date(version.builtAt).toLocaleString() })}>{version.hash.slice(0, 7)}</span>}
       </div>
       <ResizeHandle />
       <TreeDialogs />

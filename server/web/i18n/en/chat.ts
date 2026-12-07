@@ -169,6 +169,7 @@ export const chat: Record<string, string> = {
   "最近打开": "Recent",
   "打开过的笔记和对话会列在这里": "Notes and chats you open will appear here",
   "已连接": "Connected",
+  "版本 {hash}，构建于 {time}": "Version {hash}, built {time}",
   "正在连接…": "Connecting…",
   "连接已断开，正在重试": "Disconnected, retrying",
   "{page}没能载入（可能刚更新了版本或网络断了）。": "{page} couldn't load (the app may have just been updated, or the network dropped). ",

@@ -13,7 +13,8 @@ if (!existsSync(resolve(from, "index.html"))) {
 }
 rmSync(to, { recursive: true, force: true });
 mkdirSync(to, { recursive: true });
-cpSync(from, to, { recursive: true, filter: (p) => !p.endsWith("_headers") });
+// version.json 每次构建都变，不复制，免得只改了版本号也重建沙盒镜像
+cpSync(from, to, { recursive: true, filter: (p) => !p.endsWith("_headers") && !p.endsWith("version.json") });
 // 占位文件：没构建过时镜像也能构建（导出 PDF 会报「镜像里没有排版页」）
 writeFileSync(resolve(to, ".keep"), "");
 console.log("已复制网页到 sandbox/print-web");

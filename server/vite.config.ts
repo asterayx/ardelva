@@ -1,6 +1,26 @@
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { cloudflare } from "@cloudflare/vite-plugin";
+import { execSync } from "node:child_process";
+
+/// 构建时生成 /version.json（侧栏左下角读它显示版本）。单独一个文件、不写进脚本：
+/// 只改服务器代码的部署不会让网页脚本变化，沙盒镜像里的排版页（sandbox/copy-web.mjs 不复制它）也不用重建
+function versionFile() {
+  return {
+    name: "ardelva-version",
+    applyToEnvironment: (env: { name: string }) => env.name === "client",
+    generateBundle(this: { emitFile(f: { type: "asset"; fileName: string; source: string }): void }) {
+      this.emitFile({ type: "asset", fileName: "version.json", source: JSON.stringify({ hash: buildHash(), builtAt: new Date().toISOString() }) });
+    },
+  };
+}
+
+/// 这次构建对应的提交（侧栏左下角显示，方便确认线上是哪个版本）：CI 里用 GITHUB_SHA，本机取 git，都没有时为空
+function buildHash(): string {
+  const env = process.env.BUILD_HASH || process.env.GITHUB_SHA;
+  if (env) return env;
+  try { return execSync("git rev-parse HEAD", { stdio: ["ignore", "pipe", "ignore"] }).toString().trim(); } catch { return ""; }
+}
 
 // 一个 Worker 同时提供 /api（Agent 服务端）和网页（静态资源）。
 // vite dev 时 Worker 在 workerd 里运行，Durable Object、R2 与线上一致；网页热更新。
@@ -11,7 +31,7 @@ const vendor = (name: string, test: RegExp, priority: number) => ({ name, test, 
 const nm = (pkgs: string) => new RegExp(`[\\\\/]node_modules[\\\\/](?:${pkgs})[\\\\/]`);
 
 export default defineConfig({
-  plugins: [react(), cloudflare()],
+  plugins: [react(), cloudflare(), versionFile()],
   build: { chunkSizeWarningLimit: 1500 },
   environments: {
     client: {
