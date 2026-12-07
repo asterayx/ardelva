@@ -1411,3 +1411,7 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
 .brand-preview-foot { margin-top: auto; display: grid; grid-template-columns: 1fr 2fr 1fr; font-size: 8.5px; color: #8a867e; }
 .brand-preview-foot span:nth-child(2) { text-align: center; }
 .brand-preview-foot span:last-child { text-align: right; }
+/* 品牌设置的保存按钮：有没保存的修改时贴在屏幕底部（表单很长，按钮在最下面容易看不到） */
+.brand-save { display: flex; gap: 10px; align-items: center; margin-top: 10px; flex-wrap: wrap; }
+.brand-save.dirty { position: sticky; bottom: 0; z-index: 5; padding: 10px 12px; margin: 10px -12px 0; background: var(--bg); border-top: 1px solid var(--hairline); }
+.cal-hint.warn-text { color: var(--warn, #b26a00); }

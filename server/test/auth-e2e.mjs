@@ -270,6 +270,15 @@ async function main() {
     assert.equal(after.config.selectedProviderID, P1);
     assert.equal(after.config.clientTools, undefined, "设备工具不出现在用户配置里");
     assert.deepEqual(after.secretKeys.sort(), [`provider.${P1}`, `provider.${P2}`].sort());
+    // 品牌：网页保存后重新读取，字体、颜色都在；别的设备再改别的设置不会把品牌冲掉
+    const brand = { enabled: true, colors: { primary: "#102B42" }, fonts: { heading: { latin: "Georgia", cjk: "Noto Sans CJK SC" }, body: { cjk: "Noto Sans CJK SC" } }, logo: {}, header: { left: "logo", right: "date", firstPage: false }, footer: { text: "页脚", showFolder: true, showPageNumber: true } };
+    const rb = await web.api("POST", "/config/ops", { ops: [{ op: "settings", patch: { brand } }] }, H);
+    assert.equal(rb.status, 200, await rb.clone().text());
+    await phone.api("POST", "/config/ops", { ops: [{ op: "settings", patch: { maxSteps: 8 } }] });
+    const bf = (await (await web.api("GET", "/config")).json()).config.settings.brand;
+    assert.equal(bf?.fonts?.body?.cjk, "Noto Sans CJK SC", JSON.stringify(bf));
+    assert.equal(bf?.colors?.primary, "102B42");
+    assert.equal(bf?.enabled, true);
     // 同一条目以后到的为准
     await web.api("POST", "/config/ops", { ops: [{ op: "put", coll: "providers", item: { ...provider(P2, "网页改了名") } }] }, H);
     // 删除条目时连同密钥、当前选择一起清掉

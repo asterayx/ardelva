@@ -35,7 +35,17 @@ export function BrandSection() {
   const [importMsg, setImportMsg] = useState<{ text: string; error?: boolean } | null>(null);
   const b = draft ?? base;
   const dirty = draft !== null && JSON.stringify(normalizeBrand(draft)) !== JSON.stringify(base);
-  const up: Up = (f) => { setNotice(null); setDraft(() => { const n = structuredClone(b); f(n); return n; }); };
+  // 在最新的草稿上改（不用渲染时的 b）：上传 Logo 这类要等一会儿的操作完成时，不会把等待期间填的内容冲掉
+  const baseRef = useRef(base);
+  baseRef.current = base;
+  const up: Up = (f) => { setNotice(null); setDraft((prev) => { const n = structuredClone(prev ?? baseRef.current); f(n); return n; }); };
+  // 有没保存的修改时离开页面先提示
+  useEffect(() => {
+    if (!dirty) return;
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); e.returnValue = ""; };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [dirty]);
 
   const run = async (label: string, f: () => Promise<void>) => {
     setBusy(label); setError(null); setNotice(null);
@@ -58,6 +68,8 @@ export function BrandSection() {
       const r = importBrandPage((await NotesAPI.read(note.id)).content ?? "", paths, page);
       if (!r) { setImportMsg({ text: t("「{page}」里没有找到颜色、字体、Logo 或页脚文字", { page: name }), error: true }); return; }
       up((x) => {
+        // 导入就是要用：顺手打开「导出 PDF 时套用品牌」
+        x.enabled = true;
         x.colors = { ...x.colors, ...r.colors };
         if (r.fonts.heading) x.fonts.heading = r.fonts.heading;
         if (r.fonts.body) x.fonts.body = r.fonts.body;
@@ -77,7 +89,7 @@ export function BrandSection() {
         r.company ? t("公司全称") : "",
         list.length ? t("{n} 张图片（在下面选出 Logo）", { n: list.length }) : "",
       ].filter(Boolean).join(t("、"));
-      setImportMsg({ text: t("已从「{page}」读到：{found}。核对后打开上面的开关，点最下面的「保存品牌设置」。", { page: name, found }) + (r.template ? " " + t("页面开头还有「这是模板」那一行，读到的可能是示例值，请核对。") : "") });
+      setImportMsg({ text: t("已从「{page}」读到：{found}。核对后点「保存品牌设置」才会生效。", { page: name, found }) + (r.template ? " " + t("页面开头还有「这是模板」那一行，读到的可能是示例值，请核对。") : "") });
     } catch (e) {
       setImportMsg({ text: errorText(e), error: true });
     } finally { setBusy(null); }
@@ -88,6 +100,21 @@ export function BrandSection() {
     up((x) => { x.logo = { ...x.logo, ...picked }; });
     setCandidates(null);
   });
+
+  // 服务器上现在存着的（不是表单里的草稿）：保存有没有生效、导出 PDF 会不会用，一眼能看到
+  const savedSummary = (() => {
+    const s = base, parts: string[] = [];
+    const nColors = ["primary", "heading", "text", "link", "tint"].filter((k) => s.colors[k as "primary"]).length + (s.colors.accents?.length ?? 0);
+    if (nColors) parts.push(t("颜色 {n} 个", { n: nColors }));
+    const fonts = [s.fonts.heading?.latin, s.fonts.heading?.cjk, s.fonts.body?.latin, s.fonts.body?.cjk].filter(Boolean);
+    if (fonts.length) parts.push(t("字体 {list}", { list: [...new Set(fonts)].join(" / ") }));
+    const logos = [s.logo.light && t("浅色"), s.logo.dark && t("深色")].filter(Boolean);
+    if (logos.length) parts.push(t("Logo {list}", { list: logos.join(t("、")) }));
+    if (s.footer.text) parts.push(t("页脚文字"));
+    if (!parts.length) return { text: t("已保存的品牌：还没有。"), warn: false };
+    const text = t("已保存的品牌：{list}。", { list: parts.join(t("，")) }) + " " + (s.enabled ? t("导出 PDF 时会套用。") : t("「导出 PDF 时套用品牌」是关着的，导出的 PDF 不会有品牌页眉、页脚和 Logo。"));
+    return { text, warn: !s.enabled };
+  })();
 
   if (loadError) return <div className="section" id="brand"><p className="error-text">{loadError}</p></div>;
   return (
@@ -100,6 +127,7 @@ export function BrandSection() {
             <Row label={t("导出 PDF 时套用品牌")} hint={t("关掉时导出的 PDF 和以前一样（标题、日期、文件夹、页码）。")}>
               <Toggle checked={b.enabled} onChange={(v) => up((x) => { x.enabled = v; })} />
             </Row>
+            <p className={`cal-hint${savedSummary.warn ? " warn-text" : ""}`}>{savedSummary.text}</p>
             <div className="cal-add">
               <button className="btn sm" disabled={!!busy} onClick={() => void importPage()}><Download size={13} />{busy === "import" ? t("正在导入…") : t("从品牌规范页导入")}</button>
               {importMsg && <span className={importMsg.error ? "error-text" : "hint"} role={importMsg.error ? "alert" : "status"}>{importMsg.text}</span>}
@@ -127,7 +155,8 @@ export function BrandSection() {
           </div>
         )}
       </div>
-      <div style={{ display: "flex", gap: 10, alignItems: "center", marginTop: 10, flexWrap: "wrap" }}>
+      <div className={`brand-save${dirty ? " dirty" : ""}`}>
+        {dirty && <span className="hint">{t("有修改还没保存")}</span>}
         <button className="btn primary" disabled={!dirty || !!busy} onClick={save}>{busy === "save" ? t("正在保存…") : t("保存品牌设置")}</button>
         {dirty && <button className="btn ghost" onClick={() => { setDraft(null); setCandidates(null); setImportMsg(null); }}>{t("放弃修改")}</button>}
         {notice && <span className="hint">{notice}</span>}
