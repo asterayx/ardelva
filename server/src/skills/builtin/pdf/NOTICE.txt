@@ -1,0 +1,14 @@
+Ardelva pdf skill
+Modified from the "pdf" skill in https://github.com/anthropics/skills (skills/pdf),
+Copyright Anthropic, PBC, licensed under the Apache License, Version 2.0 (see LICENSE.txt).
+
+Changes by Ardelva: everything runs on PyMuPDF and headless Chromium instead of pypdf,
+pdfplumber, reportlab, qpdf, pdftk, poppler and pdf2image. SKILL.md and FORMS.md were rewritten
+for that toolset. New scripts: extract.py (text, tables, images, OCR via tesseract), pdf_tools.py
+(merge, split, select, rotate, watermark, page numbers, encrypt, decrypt, metadata, searchable OCR
+layer, compress), html_to_pdf.py (HTML + CSS to PDF with Chromium), render.py (pages to PNG for
+visual QA, form-field and box overlays) and assets/report.css. forms.py replaces
+extract_form_field_info.py, fill_fillable_fields.py, extract_form_structure.py and
+fill_pdf_form_with_annotations.py (same JSON formats and workflow, top-left coordinates, Chinese
+text support); create_validation_image.py and convert_pdf_to_images.py are covered by render.py.
+scripts/check_bounding_boxes.py is unchanged from upstream. REFERENCE.md was not carried over.

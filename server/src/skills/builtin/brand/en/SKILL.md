@@ -1,6 +1,6 @@
 ---
 name: brand
-description: Use for anything outward-facing — PowerPoint decks, Word documents, PDFs, reports, charts, posters, web pages or email templates — to apply the company's brand guidelines (colors, fonts, logo, templates). Also use when the user says "in our company style", "on brand", "use our template", or when the result goes to customers, partners or the public.
+description: Use for anything outward-facing — PowerPoint decks, Word documents, Excel workbooks, PDFs, reports, charts, posters, web pages or email templates — to apply the company's brand guidelines (colors, fonts, logo, templates). Also use when the user says "in our company style", "on brand", "use our template", or when the result goes to customers, partners or the public.
 license: Apache-2.0 (see LICENSE.txt). Modeled on anthropics/skills brand-guidelines, see NOTICE.txt.
 ---
 
@@ -11,7 +11,7 @@ The company's brand material lives on the [[Brand Guidelines]] page in the knowl
 ## Check the material first
 
 1. Read the "Brand Guidelines" page appended below. If it still starts with the "This is a template" line, or the colors are still the example values or say "(fill in)", it has not been filled in: tell the user "the brand guidelines aren't filled in yet, so I used neutral defaults — fill them in and I can redo it". Never invent brand colors.
-2. Look at the list of referenced attachments: a `.potx` / `.pptx` is a PowerPoint template, `.dotx` / `.docx` a Word template, images are logos (often a version for dark and one for light backgrounds). Don't use what isn't there (no logo file → no logo), and don't fetch logos from the web.
+2. Look at the list of referenced attachments: a `.potx` / `.pptx` is a PowerPoint template, `.dotx` / `.docx` a Word template, `.xltx` / `.xlsx` an Excel template, images are logos (often a version for dark and one for light backgrounds). Don't use what isn't there (no logo file → no logo), and don't fetch logos from the web.
 3. Colors map to theme slots: `dk1`/`lt1` are the main dark text and light background, `dk2`/`lt2` the secondary dark and light, `accent1`–`accent6` the accents (chart series use them in this order), `hlink`/`folHlink` hyperlinks. Colors are six hex digits without `#`.
 
 ## PowerPoint
@@ -32,52 +32,39 @@ Load the `pptx` skill first (skill_load pptx) and follow it to build the deck an
 
 ## Word documents
 
-Use python-docx.
+Load the `docx` skill first (skill_load docx) and follow it to write the document and run QA (`render.py`, look at every page). For the brand:
 
-- **Start from the .dotx / .docx template when there is one** (styles, header/footer and logo are in it). python-docx won't open a .dotx directly; patch the content type first:
+- **Start from the .dotx / .docx template when there is one** (styles, page setup, header/footer and logo are in it):
   ```python
-  import io, zipfile
-  from docx import Document
-
-  def open_docx(path):
-      data = open(path, "rb").read()
-      z = zipfile.ZipFile(io.BytesIO(data))
-      ct = z.read("[Content_Types].xml")
-      if b"wordprocessingml.template.main+xml" not in ct:
-          return Document(io.BytesIO(data))
-      out = io.BytesIO()
-      with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as zo:
-          for it in z.infolist():
-              b = z.read(it.filename)
-              if it.filename == "[Content_Types].xml":
-                  b = b.replace(b"wordprocessingml.template.main+xml", b"wordprocessingml.document.main+xml")
-              zo.writestr(it, b)
-      out.seek(0)
-      return Document(out)
-
-  doc = open_docx("skills/brand/refs/<template>.dotx")
-  for p in list(doc.paragraphs):          # sample body text (headers/footers stay)
-      p._element.getparent().remove(p._element)
+  import sys; sys.path.insert(0, "skills/docx/scripts")
+  from docx_helpers import *
+  doc = open_docx("skills/brand/refs/<template>.dotx")   # opens .dotx too
+  clear_body(doc)                                        # drop the sample content, keep sections, header, footer
   ```
-  Then write content using only the template's styles: `doc.add_heading(..., level=1)`, `doc.add_paragraph(..., style="List Bullet")`; `[s.name for s in doc.styles]` lists them. Save as `.docx`.
-- **No template:** after `Document()`, change the styles first, then write — style, don't format paragraph by paragraph:
+  Then write only with the template's styles (`docx_text.py <template> --styles` shows which style each sample paragraph uses; use its custom styles when it has them). **Don't restyle the template's styles or fonts, and don't add the logo again.** Save as `.docx`.
+- **No template:** set the styles to the brand fonts and colors first, then write:
   ```python
-  from docx.shared import Pt, RGBColor
-  from docx.oxml.ns import qn
-
-  def style_font(style, latin, ea, size=None, color=None, bold=None):
-      f = style.font
-      f.name = latin
-      style.element.get_or_add_rPr().get_or_add_rFonts().set(qn("w:eastAsia"), ea)   # CJK font
-      if size: f.size = Pt(size)
-      if color: f.color.rgb = RGBColor.from_string(color)
-      if bold is not None: f.bold = bold
-
-  style_font(doc.styles["Normal"], "<body font>", "<CJK body font>", 11, "<dk1>")
-  for lvl, size in ((1, 18), (2, 14), (3, 12)):
-      style_font(doc.styles[f"Heading {lvl}"], "<heading font>", "<CJK heading font>", size, "<accent1>", True)
+  doc = new_document(page="A4")
+  style_fonts(doc, latin="<body font>", ea="<CJK body font>", size=11, color="<dk1>")
+  style_headings(doc, latin="<heading font>", ea="<CJK heading font>", color="<dk2 or accent1>")
+  add_table(doc, rows, header_fill="<accent1>", header_color="<lt1>")
+  doc.sections[0].header.paragraphs[0].add_run().add_picture("skills/brand/refs/logo.png", height=Cm(1))
   ```
-  The logo goes in the header: `doc.sections[0].header.paragraphs[0].add_run().add_picture("skills/brand/refs/logo.png", height=Cm(1))`, not in the body. Table header rows: accent1 fill, lt1 text.
+  The logo goes in the header, never in the body.
+
+## Excel workbooks
+
+Load the `xlsx` skill first. With an Excel template (.xltx / .xlsx) start from it with `open_workbook()`; otherwise:
+
+```python
+import sys; sys.path.insert(0, "skills/xlsx/scripts")
+from xlsx_helpers import *
+apply_theme(wb, THEME)                                   # same THEME as for PowerPoint: table styles and charts follow it
+set_default_font(wb, "<body font>", 10)
+style_header(ws, row=1, fill="<accent1>", color="<lt1>")  # header rows: accent1 fill, lt1 text
+```
+
+Chart series in accent1→accent6 order. Add a logo only when asked, never over data.
 
 ## Charts, PDF, web
 
@@ -86,11 +73,12 @@ Use python-docx.
   import matplotlib.pyplot as plt
   plt.rcParams["axes.prop_cycle"] = plt.cycler(color=["#" + c for c in ACCENTS])
   ```
-- **HTML / PDF:** colors as CSS variables (`--brand-accent1: #...`), headings and body in the guide's fonts (with fallbacks), the logo file placed as is.
+- **PDF reports:** load the `pdf` skill and build them from HTML with `skills/pdf/assets/report.css` through Chromium (`html_to_pdf.py`). Set `--brand-dk1`, `--brand-dk2`, `--brand-lt2`, `--brand-accent1`… to the brand colors and put the brand fonts first in `--font-head` / `--font-body` (Noto Sans CJK SC as fallback); the logo file on the cover (the light version on a dark cover) and `--header-logo` for the running header.
+- **Web / email:** colors as CSS variables (`--brand-accent1: #...`), headings and body in the guide's fonts (with fallbacks), the logo file placed as is.
 
 ## Principles
 
-- The brand guide wins over the pptx skill's palette suggestions: with brand colors, don't pick "nicer" ones.
+- The brand guide wins over the palette suggestions in the pptx / docx / xlsx / pdf skills: with brand colors, don't pick "nicer" ones.
 - Don't invent brand material: colors, fonts, slogans or logos the guide doesn't have are not added; ask if needed.
 - Use only the logo files provided; keep proportions and minimum size; no recoloring or effects.
 - Keep contrast: light text and the light logo on dark backgrounds.

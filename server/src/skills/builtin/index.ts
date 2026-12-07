@@ -1,4 +1,4 @@
-// 内置技能：随应用发布、在「设置 → 技能」里一键添加的技能。文件在这个文件夹里（pptx/、brand/），
+// 内置技能：随应用发布、在「设置 → 技能」里一键添加的技能。文件在这个文件夹里（pptx/、docx/、xlsx/、pdf/、brand/），
 // 构建时由 bundle.mjs 打包进 files.gen.ts。添加 = 把文件复制进用户的技能文件夹（和导入一样，之后用户可以自己改）；
 // 有的技能还要一篇知识库页面（品牌规范），没有时建一篇模板，已有的不覆盖。
 import { BUILTIN_FILES } from "./files.gen";
@@ -29,12 +29,42 @@ export const BUILTIN_SKILLS: BuiltinSkill[] = [
     sources: () => ["pptx/"],
   },
   {
+    id: "docx",
+    folder: { zh: "docx", en: "docx" },
+    title: { zh: "Word 文档", en: "Word documents" },
+    description: {
+      zh: "用 python-docx 做和改 Word 文档：先定样式（中文字体、标题、列表、表格），支持公司模板（.dotx）、目录和页码域、图片、页眉页脚、横向分节、批注和修订（带检查：每处改动都有修订标记）。自带文本提取和不依赖 Word 的分页预览渲染。改编自 Anthropic 的 docx 技能（Apache 2.0）。",
+      en: "Create and edit Word documents with python-docx: styles first (East Asian fonts, headings, lists, tables), company templates (.dotx), table of contents and page-number fields, pictures, headers and footers, landscape sections, comments and tracked changes (with a check that every edit is tracked). Includes text extraction and a paged preview renderer that needs no Word. Adapted from Anthropic's docx skill (Apache 2.0).",
+    },
+    sources: () => ["docx/"],
+  },
+  {
+    id: "xlsx",
+    folder: { zh: "xlsx", en: "xlsx" },
+    title: { zh: "Excel 表格", en: "Excel spreadsheets" },
+    description: {
+      zh: "用 openpyxl 做和改 Excel：公式而不是写死的数值、规范的格式和财务模型约定、表头样式、列宽、图表。自带公式检查（引用错误、#REF!/#DIV/0!、循环引用、公式列里混入的数值）和计算器，打开时自动重算，并能把工作表渲染成图片检查。改编自 Anthropic 的 xlsx 技能（Apache 2.0）。",
+      en: "Create and edit Excel workbooks with openpyxl: live formulas instead of hardcoded values, consistent formatting and financial-model conventions, header styles, column widths, charts. Includes a formula checker (bad references, #REF!/#DIV/0!, circular references, hardcoded numbers in formula columns) with its own evaluator, full recalculation on open, and sheet previews as images. Adapted from Anthropic's xlsx skill (Apache 2.0).",
+    },
+    sources: () => ["xlsx/"],
+  },
+  {
+    id: "pdf",
+    folder: { zh: "pdf", en: "pdf" },
+    title: { zh: "PDF 处理", en: "PDF tools" },
+    description: {
+      zh: "用 PyMuPDF 读取和处理 PDF：提取文字和表格、合并拆分旋转、水印和页码、加密解密、提取图片、扫描件 OCR（中文）、填写表单；用 HTML + CSS 经 Chromium 生成报告类 PDF，并把页面渲染成图片检查。改编自 Anthropic 的 pdf 技能（Apache 2.0）。",
+      en: "Read and process PDFs with PyMuPDF: extract text and tables, merge, split and rotate, watermarks and page numbers, encrypt and decrypt, extract images, OCR scanned pages (including Chinese), fill forms; create report-style PDFs from HTML + CSS through Chromium, and render pages to images for checking. Adapted from Anthropic's pdf skill (Apache 2.0).",
+    },
+    sources: () => ["pdf/"],
+  },
+  {
     id: "brand",
     folder: { zh: "品牌", en: "brand" },
     title: { zh: "品牌规范", en: "Brand guidelines" },
     description: {
-      zh: "对外的 PPT、Word 文档、图表按公司的颜色、字体、Logo 和模板来做。品牌资料写在知识库的「品牌规范」页面（没有的话添加时建一篇模板，填上颜色、拖入 Logo 和模板文件即可）。",
-      en: "Makes outward-facing decks, Word documents and charts follow your company's colors, fonts, logo and templates. The brand material lives on the \"Brand Guidelines\" page in your notes (created from a template when you add the skill: fill in the colors and drop in the logo and template files).",
+      zh: "对外的 PPT、Word 文档、Excel 表格、PDF 和图表按公司的颜色、字体、Logo 和模板来做。品牌资料写在知识库的「品牌规范」页面（没有的话添加时建一篇模板，填上颜色、拖入 Logo 和模板文件即可）。",
+      en: "Makes outward-facing decks, Word documents, spreadsheets, PDFs and charts follow your company's colors, fonts, logo and templates. The brand material lives on the \"Brand Guidelines\" page in your notes (created from a template when you add the skill: fill in the colors and drop in the logo and template files).",
     },
     sources: (lang) => ["brand/common/", `brand/${lang}/`],
     starter: {

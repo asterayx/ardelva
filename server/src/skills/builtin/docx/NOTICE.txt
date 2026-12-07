@@ -1,0 +1,21 @@
+Ardelva docx skill
+Modified from the "docx" skill in https://github.com/anthropics/skills (skills/docx),
+Copyright Anthropic, PBC, licensed under the Apache License, Version 2.0 (see LICENSE.txt).
+
+Changes by Ardelva: documents are built with python-docx instead of docx-js (Node.js), and the
+LibreOffice-, pandoc- and poppler-based steps were removed (office/soffice.py, accept_changes.py,
+.doc conversion, pdftoppm previews). SKILL.md was rewritten for that toolset.
+
+Unchanged from upstream apart from an import fallback: scripts/merge_runs.py, scripts/comment.py
+(both use the standard library's xml.dom.minidom when defusedxml is not installed),
+scripts/office/helpers/__init__.py and scripts/templates/*.xml.
+
+New: docx_helpers.py (python-docx helpers: templates, styles with East Asian fonts, lists, tables,
+TOC and page-number fields, pictures, captions, hyperlinks, comments), docxmodel.py (shared reader),
+render.py (DOCX -> HTML -> headless Chromium -> PDF/PNG for visual QA, our own converter),
+docx_text.py (replaces pandoc for reading), changes.py (list / accept / reject tracked changes and
+a redline check, replaces accept_changes.py and the redlining validator) and ooxml.py
+(unpack / pack / package checks). The XSD schema validator (office/validate.py, validators/,
+schemas/) was not carried over because of its size; ooxml.py check and changes.py check cover the
+common mistakes instead. mammoth was considered for render.py and not used: its semantic HTML
+drops the page setup and formatting a visual preview needs.

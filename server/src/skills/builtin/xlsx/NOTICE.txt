@@ -1,0 +1,11 @@
+Ardelva xlsx skill
+Modified from the "xlsx" skill in https://github.com/anthropics/skills (skills/xlsx),
+Copyright Anthropic, PBC, licensed under the Apache License, Version 2.0 (see LICENSE.txt).
+
+Changes by Ardelva: LibreOffice-based recalculation (scripts/recalc.py, scripts/office/) and
+markitdown were removed. SKILL.md keeps the upstream requirements, formula, openpyxl and
+financial-model guidance, rewritten around new scripts: formula.py (a compact Excel formula
+evaluator), numfmt.py (number formats to display text), check_formulas.py (static lint, circular
+references, evaluation, cached values and full-calc-on-load), render.py (HTML + headless Chromium
+sheet previews for visual QA), sheet_text.py (workbook contents with coordinates) and
+xlsx_helpers.py (openpyxl helpers: templates, theme, fonts, headers, widths, tables, charts).

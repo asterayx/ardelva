@@ -169,7 +169,10 @@ test("内置技能：打包的文件是最新的（改了 src/skills/builtin/ �
   // @ts-ignore 构建脚本是 .mjs
   const { collect } = await import("../src/skills/builtin/bundle.mjs");
   assert.deepEqual(BUILTIN_FILES, collect());
-  for (const f of ["pptx/SKILL.md", "pptx/LICENSE.txt", "pptx/NOTICE.txt", "pptx/scripts/render.py", "pptx/scripts/check_deck.py", "pptx/scripts/apply_theme.py", "brand/zh/SKILL.md", "brand/en/SKILL.md"]) assert.ok(BUILTIN_FILES[f]?.text, f);
+  for (const f of ["pptx/SKILL.md", "pptx/LICENSE.txt", "pptx/NOTICE.txt", "pptx/scripts/render.py", "pptx/scripts/check_deck.py", "pptx/scripts/apply_theme.py", "brand/zh/SKILL.md", "brand/en/SKILL.md",
+    "docx/SKILL.md", "docx/LICENSE.txt", "docx/NOTICE.txt", "docx/scripts/render.py", "docx/scripts/docx_helpers.py", "docx/scripts/changes.py", "docx/scripts/templates/comments.xml",
+    "xlsx/SKILL.md", "xlsx/LICENSE.txt", "xlsx/NOTICE.txt", "xlsx/scripts/check_formulas.py", "xlsx/scripts/formula.py", "xlsx/scripts/render.py",
+    "pdf/SKILL.md", "pdf/LICENSE.txt", "pdf/NOTICE.txt", "pdf/FORMS.md", "pdf/assets/report.css", "pdf/scripts/html_to_pdf.py", "pdf/scripts/pdf_tools.py", "pdf/scripts/forms.py"]) assert.ok(BUILTIN_FILES[f]?.text, f);
   assert.ok(!Object.keys(BUILTIN_FILES).some((k) => k.includes("__pycache__")));
 });
 
@@ -177,7 +180,9 @@ test("内置技能：列表、一键添加 pptx、更新恢复成内置版本", 
   const { notes, skills } = setup();
   let r = await api(skills, "GET", "skills");
   let body = await r.json() as { builtin: { id: string; installed: boolean; folder: string; page: string | null }[] };
-  assert.deepEqual(body.builtin.map((b) => [b.id, b.installed, b.folder, b.page]), [["pptx", false, "pptx", null], ["brand", false, "品牌", "品牌规范"]]);
+  assert.deepEqual(body.builtin.map((b) => [b.id, b.installed, b.folder, b.page]), [
+    ["pptx", false, "pptx", null], ["docx", false, "docx", null], ["xlsx", false, "xlsx", null], ["pdf", false, "pdf", null], ["brand", false, "品牌", "品牌规范"],
+  ]);
 
   r = await api(skills, "POST", "skills/builtin", { id: "pptx" });
   assert.equal(r.status, 200);
@@ -208,6 +213,29 @@ test("内置技能：列表、一键添加 pptx、更新恢复成内置版本", 
   assert.equal(r.status, 400);
 });
 
+test("内置技能：docx、xlsx、pdf 一键添加，脚本和子文件夹都在", async () => {
+  const { notes, skills } = setup();
+  const expect: Record<string, string[]> = {
+    docx: ["SKILL.md", "NOTICE.txt", "scripts/render.py", "scripts/docxmodel.py", "scripts/changes.py", "scripts/office/helpers/__init__.py", "scripts/templates/people.xml"],
+    xlsx: ["SKILL.md", "NOTICE.txt", "scripts/check_formulas.py", "scripts/formula.py", "scripts/numfmt.py", "scripts/render.py"],
+    pdf: ["SKILL.md", "NOTICE.txt", "FORMS.md", "assets/report.css", "scripts/extract.py", "scripts/html_to_pdf.py", "scripts/render.py"],
+  };
+  for (const [id, files] of Object.entries(expect)) {
+    const r = await api(skills, "POST", "skills/builtin", { id });
+    assert.equal(r.status, 200, id);
+    const res = await r.json() as { imported: { name: string; source: string }[] };
+    assert.equal(res.imported[0].name, id);
+    assert.equal(res.imported[0].source, `builtin:${id}`);
+    const paths = notes.entriesUnder(`技能/${id}`).filter((e) => e.kind !== "dir").map((e) => e.path);
+    for (const f of files) assert.ok(paths.includes(`技能/${id}/${f}`), `${id}/${f}`);
+    assert.ok(!paths.some((p) => p.includes("__pycache__")), id);
+  }
+  const section = skills.section();
+  assert.match(section, /- docx：Use this skill whenever the user wants to create, read, edit/);
+  assert.match(section, /- xlsx：Use this skill any time a spreadsheet file/);
+  assert.match(section, /- pdf：Use this skill whenever the user wants to do anything with PDF files/);
+});
+
 test("内置技能：品牌——没有品牌规范页时建模板，已有的不覆盖；页面里的附件随技能进沙盒", async () => {
   const { notes, skills, written } = setup();
   let res = await (await api(skills, "POST", "skills/builtin", { id: "brand" })).json() as { imported: { name: string; folder: string }[]; created: string[] };
@@ -236,7 +264,7 @@ test("内置技能：英文账号装英文版，页面叫 Brand Guidelines", asy
   const { notes, skills } = setup(undefined, "en");
   const body = await (await api(skills, "GET", "skills")).json() as { dir: string; builtin: { id: string; name: string; folder: string; page: string | null }[] };
   assert.equal(body.dir, "Skills");
-  assert.deepEqual(body.builtin.find((b) => b.id === "brand"), { id: "brand", name: "Brand guidelines", description: body.builtin[1].description, folder: "brand", installed: false, page: "Brand Guidelines" });
+  assert.deepEqual(body.builtin.find((b) => b.id === "brand"), { id: "brand", name: "Brand guidelines", description: body.builtin.find((b) => b.id === "brand")?.description, folder: "brand", installed: false, page: "Brand Guidelines" });
   const res = await (await api(skills, "POST", "skills/builtin", { id: "brand" })).json() as { imported: { name: string }[]; created: string[] };
   assert.equal(res.imported[0].name, "brand");
   assert.deepEqual(res.created, ["Brand Guidelines.md"]);

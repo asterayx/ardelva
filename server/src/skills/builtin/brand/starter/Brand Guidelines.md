@@ -1,4 +1,4 @@
-> This is a template: replace the examples below with your company's brand material and drag the logo and template files onto this page as attachments, then delete this line. The "brand" skill reads this page when making decks, Word documents and charts.
+> This is a template: replace the examples below with your company's brand material and drag the logo and template files onto this page as attachments, then delete this line. The "brand" skill reads this page when making decks, Word documents, spreadsheets, PDFs and charts.
 
 # Brand Guidelines
 
@@ -40,6 +40,7 @@ Six hex digits, no #. Keep the slot names (dk1, accent1, …): PowerPoint theme 
 
 - PowerPoint template: (drag a .potx or .pptx here; optional)
 - Word template: (drag a .dotx or .docx here; optional)
+- Excel template: (drag a .xltx or .xlsx here; optional)
 
 ## Other
 
