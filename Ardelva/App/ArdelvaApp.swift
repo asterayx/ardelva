@@ -75,24 +75,20 @@ struct ContentView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var watch = RunWatch()
 
+    @Environment(\.horizontalSizeClass) private var sizeClass
+
+    /// iPad、Mac 等宽窗口用左侧栏（和网页一致）；手机（包括横屏的大屏手机）和窄的分屏窗口用标签栏
+    private var useSidebar: Bool {
+        sizeClass == .regular && UIDevice.current.userInterfaceIdiom != .phone
+    }
+
     var body: some View {
-        @Bindable var store = store
-        TabView(selection: $store.selectedTab) {
-            ConversationsView()
-                .tabItem { Label("助理", systemImage: "bubble.left.and.bubble.right") }
-                .tag(AppTab.chats)
-            NotesHomeView()
-                .tabItem { Label("知识库", systemImage: "note.text") }
-                .tag(AppTab.notes)
-            PlanView()
-                .tabItem { Label("计划", systemImage: "calendar.badge.checkmark") }
-                .tag(AppTab.plan)
-            NavigationStack { TranslateView() }
-                .tabItem { Label("翻译", systemImage: "character.bubble") }
-                .tag(AppTab.translate)
-            MoreView()
-                .tabItem { Label("更多", systemImage: "ellipsis.circle") }
-                .tag(AppTab.more)
+        Group {
+            if useSidebar {
+                SidebarRootView(initial: store.selectedTab)
+            } else {
+                AppTabView()
+            }
         }
         .overlay(alignment: .top) { RunNoticeBanner().animation(.snappy, value: watch.notice) }
         // 多个对话同时运行：别的对话跑完时提示（未读点、顶部横幅）
@@ -118,6 +114,32 @@ struct ContentView: View {
             } else {
                 store.save()
             }
+        }
+    }
+}
+
+/// 手机和窄窗口：底部标签栏
+private struct AppTabView: View {
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        @Bindable var store = store
+        TabView(selection: $store.selectedTab) {
+            ConversationsView()
+                .tabItem { Label("助理", systemImage: "bubble.left.and.bubble.right") }
+                .tag(AppTab.chats)
+            NotesHomeView()
+                .tabItem { Label("知识库", systemImage: "note.text") }
+                .tag(AppTab.notes)
+            PlanView()
+                .tabItem { Label("计划", systemImage: "calendar.badge.checkmark") }
+                .tag(AppTab.plan)
+            NavigationStack { TranslateView() }
+                .tabItem { Label("翻译", systemImage: "character.bubble") }
+                .tag(AppTab.translate)
+            MoreView()
+                .tabItem { Label("更多", systemImage: "ellipsis.circle") }
+                .tag(AppTab.more)
         }
     }
 }

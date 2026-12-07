@@ -18,6 +18,7 @@
 "%@没有成功" = "%@ failed";
 "%@（%@）" = "%1$@ (%2$@)";
 "%@（HTTP %lld）" = "%@ (HTTP %lld)";
+"%lld 个对话在运行" = "%lld chats running";
 "%lld 个文件 · %@" = "%lld files · %@";
 "%lld 个文档 · %lld 段对话" = "%lld documents · %lld chat passages";
 "%lld 分 %lld 秒" = "%lld min %lld s";
@@ -260,6 +261,7 @@
 "全天" = "All day";
 "全屏" = "Full screen";
 "全部" = "All";
+"全部对话…" = "All chats…";
 "公开仓库的地址，例如 github.com/anthropics/skills/tree/main/skills/pptx。指到仓库时导入里面所有的技能。" = "Address of a public repo, e.g. github.com/anthropics/skills/tree/main/skills/pptx. Pointing at a whole repo imports every skill in it.";
 "关于人、组织、项目的事实会写进知识库页面。默认先放进待确认列表；直接写入时页面有历史版本，可以退回。读过网页等外部内容的一轮总是先确认。" = "Facts about people, organizations and projects are written to knowledge base pages. By default they wait for your review; when written directly, the page keeps its version history so you can roll back. Turns that read web pages or other outside content always wait for review.";
 "关于你" = "About you";
@@ -494,6 +496,7 @@
 "导出失败：%@" = "Export failed: %@";
 "小节已不在" = "Section gone";
 "少思考，回答最快" = "Minimal thinking, fastest answers";
+"展开" = "Expand";
 "属性" = "Properties";
 "属性（点一下添加）" = "Properties (tap to add)";
 "工作" = "Work";
@@ -519,11 +522,13 @@
 "已存为笔记" = "Saved to notes";
 "已完成" = "Done";
 "已导入「%@」" = "Imported \"%@\"";
+"已展开" = "Expanded";
 "已建立向量索引" = "Vector indexed";
 "已建立索引" = "Indexed";
 "已拒绝" = "Declined";
 "已排队，下一步会看到" = "Queued, will be seen at the next step";
 "已接受" = "Accepted";
+"已收起" = "Collapsed";
 "已暂停" = "Paused";
 "已更新记忆：%@（可在 设置 > 记忆 > 修改记录 中撤销）" = "Memory updated: %@ (undo in Settings > Memory > Change log)";
 "已添加「%@」" = "Added \"%@\"";
@@ -621,6 +626,7 @@
 "打开系统设置" = "Open System Settings";
 "打开网页、地图、电话等（需确认）" = "Open web pages, maps, phone numbers and more (needs confirmation)";
 "打开设置" = "Open Settings";
+"打开过的笔记会列在这里" = "Notes you open will show up here";
 "打开链接" = "Open link";
 "打开链接/App" = "Open links/apps";
 "打断" = "Interrupt";
@@ -643,6 +649,7 @@
 "抓取并渲染网页，输出 Markdown。Base URL 可改成自建实例。" = "Fetches and renders pages, outputs Markdown. You can point the Base URL at a self-hosted instance.";
 "拒答时自动回退模型（仅官方 API）" = "Fall back to another model on refusal (official API only)";
 "拒绝" = "Deny";
+"按名字筛选" = "Filter by name";
 "按问题自动" = "Auto per question";
 "按问题自动选择，简单的少想、复杂的多想" = "Chosen per question: less thinking for simple ones, more for complex ones";
 "换一种语言" = "Change language";
@@ -678,6 +685,7 @@
 "撤销这一批" = "Undo this batch";
 "支持 Streamable HTTP 传输的远程 MCP 服务器。需要 OAuth 登录的服务器，请在服务商后台生成访问令牌后填入。" = "Remote MCP servers that support Streamable HTTP transport. For servers that need OAuth sign-in, generate an access token in the provider's dashboard and enter it here.";
 "支持 Word、Excel、PPT、PDF、图片和文本。长文档会分段翻译，译文可以导出为 Word / PDF。" = "Supports Word, Excel, PowerPoint, PDF, images and text. Long documents are translated in sections, and the translation can be exported as Word / PDF.";
+"收起" = "Collapse";
 "收起键盘" = "Hide keyboard";
 "改写「%@」这一节" = "Rewrite the “%@” section";
 "改写这一节" = "Replace this section";
@@ -774,6 +782,7 @@
 "更新" = "Updated";
 "更新中" = "Updating";
 "更新记忆" = "Update memory";
+"更早" = "Earlier";
 "替换原文" = "Replace original";
 "替换选中的 %lld 个字" = "Replace %lld selected characters";
 "最后修改 %@" = "Last modified %@";
@@ -781,6 +790,7 @@
 "最近 7 天" = "Previous 7 days";
 "最近出错" = "Recent errors";
 "最近出错的调用" = "Recent failed calls";
+"最近打开" = "Recently opened";
 "最近没有出错的调用" = "No recent failed calls";
 "最近活跃 %@" = "Last active %@";
 "最近的会议" = "Recent meetings";
@@ -967,6 +977,7 @@
 "清空工作知识，从知识库重新提炼？" = "Clear work knowledge and extract it again from the knowledge base?";
 "清空所有记忆" = "Erase all memories";
 "清空资料索引" = "Erase search index";
+"清除" = "Clear";
 "源码" = "Source";
 "点一下查看" = "Tap to view";
 "点右上角 + 从模板添加" = "Tap + in the top-right corner to add one from a template";

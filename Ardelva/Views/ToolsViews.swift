@@ -40,13 +40,14 @@ struct ToolsView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(srv.isDefaultSearch ? String(localized: String.LocalizationValue(srv.name))
                                      : srv.name.isEmpty ? String(localized: "未命名") : srv.name).foregroundStyle(.primary)
+                                    .lineLimit(1).truncationMode(.tail)
                                 Text(srv.url).appFont(.caption).foregroundStyle(.secondary).lineLimit(1)
                                 if srv.isDefaultSearch {
                                     Text("未配置搜索服务时使用；可填 Key 提高额度").appFont(.caption).foregroundStyle(.secondary)
                                 }
                             }
                             Spacer()
-                            if !srv.enabled { Text("已停用").appFont(.caption).foregroundStyle(.secondary) }
+                            if !srv.enabled { Text("已停用").appFont(.caption).foregroundStyle(.secondary).fixedSize() }
                         }
                     }
                     .deleteDisabled(srv.isDefaultSearch)

@@ -4,3 +4,16 @@
 "重新打开 App 后切换语言" = "Restart the app to switch language";
 "从多任务界面上滑关掉 Ardelva，再打开就是新的语言。" = "Swipe Ardelva away in the app switcher and open it again to use the new language.";
 "好" = "OK";
+
+// iPad 侧栏（Ardelva/App/AppSidebar.swift）
+"更早" = "Earlier";
+"全部对话…" = "All chats…";
+"最近打开" = "Recently opened";
+"按名字筛选" = "Filter by name";
+"展开" = "Expand";
+"收起" = "Collapse";
+"已展开" = "Expanded";
+"已收起" = "Collapsed";
+"清除" = "Clear";
+"打开过的笔记会列在这里" = "Notes you open will show up here";
+"%lld 个对话在运行" = "%lld chats running";

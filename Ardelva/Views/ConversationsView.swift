@@ -6,9 +6,14 @@ import SwiftUI
 // 云端模式多个对话可以同时运行；别的对话跑完时顶部弹出「“标题”已完成」（RunWatch，挂在 ContentView 上，哪个标签页都看得到）。
 
 /// 在笔记的助理面板里开始的对话（其余都算随心聊）
-private func inNote(_ c: Conversation?) -> Bool {
-    guard let s = c?.subject else { return false }
-    return s.via != "home"
+private func inNote(_ c: Conversation?) -> Bool { c?.startedInNote ?? false }
+
+extension Conversation {
+    /// 在笔记的助理面板里开始的对话（其余都算随心聊）；iPad 侧栏也用它显示笔记图标
+    var startedInNote: Bool {
+        guard let s = subject else { return false }
+        return s.via != "home"
+    }
 }
 
 struct ConversationsView: View {
@@ -115,6 +120,14 @@ struct ConversationsView: View {
                 store.openConversationID = nil
             }
         }
+        // iPad 侧栏的「全部对话…」：回到对话列表
+        .onChange(of: store.showConversationList, initial: true) {
+            if store.showConversationList {
+                openedRecent = true
+                path = []
+                store.showConversationList = false
+            }
+        }
     }
 
     private var title: String {
@@ -155,10 +168,14 @@ private struct ConversationRow: View {
                     .appFont(.body, weight: .medium)
                     .foregroundStyle(Theme.ink)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                 Spacer(minLength: 8)
+                // 标题再长也不把日期挤掉
                 Text(Self.shortDate(conversation.updatedAt))
                     .appFont(.caption)
                     .foregroundStyle(Theme.tertiaryInk)
+                    .fixedSize()
+                    .layoutPriority(1)
             }
             HStack(spacing: 6) {
                 if inNote(conversation), let s = conversation.subject {

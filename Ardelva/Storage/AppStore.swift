@@ -21,6 +21,8 @@ final class AppStore {
     var openConversationID: UUID?
     /// 当前选中的 Tab
     var selectedTab: AppTab = .chats
+    /// 设置后对话页回到对话列表（iPad 侧栏的「全部对话…」）
+    var showConversationList = false
     /// 正在显示的对话（聊天页出现时设置），云端模式用来决定刷新哪个对话、是否需要跳转去确认
     var visibleConversationID: UUID?
     /// 删除对话时通知记忆系统清理对应的知识库片段

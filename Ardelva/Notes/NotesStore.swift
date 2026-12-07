@@ -51,6 +51,12 @@ final class NotesStore {
     private(set) var isSyncing = false
     /// 要打开的笔记（存为笔记后点「打开」）
     var openPath: String?
+    /// 设置后知识库回到最外层（iPad 侧栏点「知识库」）
+    var showRoot = false
+    /// 正在显示的笔记（详情页出现时设置），iPad 侧栏用来高亮文件树里的这一篇
+    var visiblePath: String?
+    /// 「最近打开」存在 UserDefaults 里，改动时加一，让侧栏跟着刷新
+    private(set) var recentVersion = 0
     private(set) var lastSync: Date?
     var syncError: String?
 
@@ -122,10 +128,14 @@ final class NotesStore {
 
     private static let recentKey = "notes.recent"
     /// 最近打开的笔记路径（最新的在前）。云端模式下合并了服务器的「最近打开」（按账号同步，别的设备、网页打开的也在里面）
-    var recent: [String] { UserDefaults.standard.stringArray(forKey: Self.recentKey) ?? [] }
+    var recent: [String] {
+        _ = recentVersion
+        return UserDefaults.standard.stringArray(forKey: Self.recentKey) ?? []
+    }
     func touchRecent(_ path: String) {
         let list = [path] + recent.filter { $0 != path }
         UserDefaults.standard.set(Array(list.prefix(60)), forKey: Self.recentKey)
+        recentVersion += 1
         // 云端模式：记到服务器（按路径，服务器换成笔记 id；刚新建、还没同步上去的笔记会 404，忽略）
         guard let api = cloudAPI else { return }
         Task {
@@ -166,6 +176,7 @@ final class NotesStore {
             paths.append(p)
         }
         UserDefaults.standard.set(Array(paths.prefix(60)), forKey: Self.recentKey)
+        recentVersion += 1
     }
 
     // MARK: 标签

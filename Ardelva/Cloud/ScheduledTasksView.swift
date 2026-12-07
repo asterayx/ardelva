@@ -133,6 +133,7 @@ private struct TaskRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(task.title.isEmpty ? String(localized: "未命名任务") : task.title)
                     .foregroundStyle(task.isEnabled ? Color.primary : Color.secondary)
+                    .lineLimit(1).truncationMode(.tail)
                 Text(task.schedule.description).appFont(.subheadline).foregroundStyle(.secondary)
                 if task.isEnabled, let next = task.nextRunAt {
                     Text("下次：\(next.formatted(date: .abbreviated, time: .shortened))")
@@ -152,6 +153,7 @@ private struct TaskRow: View {
             .onTapGesture(perform: open)
             Toggle("启用", isOn: Binding(get: { task.isEnabled }, set: { setEnabled($0) }))
                 .labelsHidden()
+                .fixedSize()
         }
         .accessibilityElement(children: .combine)
     }

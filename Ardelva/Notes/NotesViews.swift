@@ -34,6 +34,10 @@ struct NotesHomeView: View {
         .onChange(of: notes.openPath, initial: true) {
             if let p = notes.openPath { path = [.note(p)]; notes.openPath = nil }
         }
+        // iPad 侧栏点「知识库」：回到最外层
+        .onChange(of: notes.showRoot, initial: true) {
+            if notes.showRoot { path = []; notes.showRoot = false }
+        }
         // 笔记变了：重排待办的到期提醒（没打开提醒时什么都不做）
         .onChange(of: notes.items) { rescheduleReminders() }
         .onAppear { rescheduleReminders() }
@@ -84,7 +88,7 @@ struct NotesFolderView: View {
                 ForEach(hits) { h in
                     Button { open(h.path) } label: {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(NotePaths.baseName(h.path)).appFont(.body, weight: .medium).foregroundStyle(Theme.ink)
+                            Text(NotePaths.baseName(h.path)).appFont(.body, weight: .medium).foregroundStyle(Theme.ink).lineLimit(1)
                             Text(h.path).appFont(.caption).foregroundStyle(Theme.tertiaryInk)
                             if !h.snippet.isEmpty { Text(h.snippet).appFont(.footnote).foregroundStyle(Theme.secondaryInk).lineLimit(2) }
                         }
@@ -235,13 +239,13 @@ struct NotesFolderView: View {
     @ViewBuilder private func row(_ it: NotesStore.Item) -> some View {
         if it.isDir {
             NavigationLink(value: NotesRoute.folder(it.path)) {
-                Label(it.name, systemImage: "folder").appFont(.body)
+                Label(it.name, systemImage: "folder").appFont(.body).lineLimit(1).truncationMode(.tail)
             }
         } else if it.isMarkdown {
             NavigationLink(value: NotesRoute.note(it.path)) {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text(it.displayName).appFont(.body, weight: .medium).foregroundStyle(Theme.ink).lineLimit(1)
+                        Text(it.displayName).appFont(.body, weight: .medium).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.tail)
                         // 这一页上有待确认的记忆建议
                         if NoteSuggestionStore.shared.count(forPath: it.path) > 0 {
                             Circle().fill(Color.accentColor).frame(width: 7, height: 7)
@@ -256,20 +260,22 @@ struct NotesFolderView: View {
             HStack {
                 Button { openWeb(it) } label: {
                     Label(it.name, systemImage: "globe").appFont(.body).foregroundStyle(Theme.secondaryInk)
+                        .lineLimit(1).truncationMode(.tail)
                 }
                 .buttonStyle(.borderless)
                 Spacer(minLength: 8)
-                moreButton(it)
+                moreButton(it).fixedSize().layoutPriority(1)
             }
         } else {
             HStack {
                 ShareLink(item: notes.url(it.path)) {
                     Label(it.name, systemImage: NotePaths.isImage(it.path) ? "photo" : "paperclip")
                         .appFont(.body).foregroundStyle(Theme.secondaryInk)
+                        .lineLimit(1).truncationMode(.tail)
                 }
                 .buttonStyle(.borderless)
                 Spacer(minLength: 8)
-                moreButton(it)
+                moreButton(it).fixedSize().layoutPriority(1)
             }
         }
     }
@@ -692,6 +698,7 @@ struct NoteDetailView: View {
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
         .onChange(of: photoItem) { insertPhoto() }
         .onAppear {
+            notes.visiblePath = path
             notes.touchRecent(path)
             if let sub = notes.pendingJump.removeValue(forKey: path) {
                 reading = false
@@ -718,7 +725,14 @@ struct NoteDetailView: View {
             let fresh = notes.read(path)
             if fresh != text { text = fresh; lastSaved = fresh; reloadToken += 1 }
         }
-        .onDisappear { save() }
+        // 移动、重命名后侧栏跟着高亮新路径
+        .onChange(of: path) { old, new in
+            if notes.visiblePath == old { notes.visiblePath = new }
+        }
+        .onDisappear {
+            save()
+            if notes.visiblePath == path { notes.visiblePath = nil }
+        }
     }
 
     /// 给这篇笔记开会议记录（录音、转写稿、整理笔记）：先同步到服务器，再建会议
