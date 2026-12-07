@@ -72,6 +72,7 @@
 "IMAP 专用密码" = "IMAP password";
 "IMAP 服务器，例如 imap.example.com" = "IMAP server, e.g. imap.example.com";
 "Italiano" = "Italian";
+"Logo %@" = "logo (%@)";
 "MCP HTTP %lld：%@" = "MCP HTTP %lld: %@";
 "MCP 协议错误：%@" = "MCP protocol error: %@";
 "MCP 地址无效：%@" = "Invalid MCP URL: %@";
@@ -85,6 +86,7 @@
 "OpenAI 格式 (Chat Completions)" = "OpenAI format (Chat Completions)";
 "OpenAI 转写" = "OpenAI transcription";
 "PDF · %lld 页" = "PDF · %lld pages";
+"PDF 已生成" = "PDF ready";
 "PPT · %lld 页 · %lld 张图片" = "PPT · %1$lld slides · %2$lld images";
 "Parallel 搜索（免费）" = "Parallel Search (free)";
 "Português" = "Portuguese";
@@ -133,6 +135,7 @@
 "「%@」请先在对应的 Apple App 中导出为 Word / Excel / PowerPoint 或 PDF。" = "Export \"%@\" to Word / Excel / PowerPoint or PDF in its Apple app first.";
 "「%@」超过 1 MB，没有同步" = "\"%@\" is larger than 1 MB and wasn't synced";
 "「%@」超过 20 MB，没有同步" = "\"%@\" is larger than 20 MB and wasn't synced";
+"「导出 PDF 时套用品牌」是关着的，导出的 PDF 不会有品牌页眉、页脚和 Logo。" = "\"Apply brand to PDF exports\" is off, so exported PDFs won't have the brand header, footer or logo.";
 "「每天最多分析」是交给模型的邮件数，群发和通知不算。" = "\"Max analyzed per day\" is the number of emails sent to the model; bulk mail and notifications don't count.";
 "一次" = "Once";
 "一次 %@" = "Once on %@";
@@ -155,7 +158,9 @@
 "下周五" = "Next Friday";
 "下次：%@" = "Next: %@";
 "下级标签" = "Child tags";
+"下载 PDF 失败：%@" = "Couldn't download the PDF: %@";
 "下载失败：%@" = "Download failed: %@";
+"下面挑一下要用的 Logo。" = "Pick the logos to use below.";
 "不再检查这个邮箱。已经生成的待办和笔记保留。" = "This mailbox will no longer be checked. Tasks and notes already created are kept.";
 "不截断" = "No truncation";
 "不支持的 Office 格式：%@" = "Unsupported Office format: %@";
@@ -164,6 +169,7 @@
 "不是有效的 PowerPoint 文档" = "Not a valid PowerPoint document";
 "不是有效的 Word 文档" = "Not a valid Word document";
 "不显示" = "None";
+"不用" = "Don't use";
 "不用跟踪" = "No follow-up needed";
 "专为 AI 设计的搜索，会附带答案摘要。" = "Search built for AI, includes an answer summary.";
 "丢弃" = "Discard";
@@ -173,6 +179,7 @@
 "临时会议（不在日历里）" = "Ad-hoc meeting (not in calendar)";
 "主色" = "Primary";
 "主色用在标题下的线、表头和引用；浅色底纹是表头和引用的底色；强调色给图表用（按顺序，最多 6 个）。" = "The primary color is used for heading rules, table headers and quotes; the light tint is the background of table headers and quotes; accents are for charts (in order, up to 6).";
+"主菜单" = "Main menu";
 "习惯" = "Habits";
 "事件流结束，但没有收到响应" = "The event stream ended without a response";
 "云端" = "Cloud";
@@ -198,6 +205,7 @@
 "今天：%lld 封新邮件，%lld 封变成待办，%lld 封群发 / 通知直接跳过。" = "Today: %lld new emails, %lld became tasks, %lld bulk mail / notifications skipped.";
 "今日手帐" = "Today's journal";
 "从 GitHub 导入" = "Import from GitHub";
+"从品牌规范页导入" = "Import from brand guidelines page";
 "从多任务界面上滑关掉 Ardelva，再打开就是新的语言。" = "Swipe Ardelva away in the app switcher and open it again to use the new language.";
 "从对话「%@」中提取" = "Extracted from chat \"%@\"";
 "从文件选" = "Choose from Files";
@@ -307,6 +315,8 @@
 "出错了" = "Something went wrong";
 "分享" = "Share";
 "分享 %@" = "Share %@";
+"分享 PDF（%@生成）" = "Share PDF (made %@)";
+"分享上次的 PDF（%@，之后改过）" = "Share previous PDF (%@, changed since)";
 "分享文件" = "Share file";
 "分享文字" = "Share text";
 "分享的内容" = "Shared content";
@@ -472,6 +482,7 @@
 "子页面" = "Subpages";
 "子页面（%lld）" = "Subpages (%lld)";
 "字体" = "Fonts";
+"字体 %@" = "fonts %@";
 "存为笔记" = "Save to notes";
 "存到笔记" = "Save to a note";
 "安全事件和高优先级的邮件，点开看详情" = "Security events and high-priority mail; tap to see details";
@@ -503,6 +514,7 @@
 "导出" = "Export";
 "导出 PDF" = "Export PDF";
 "导出 PDF 失败：%@" = "Couldn't export PDF: %@";
+"导出 PDF 时会套用。" = "Applied when exporting PDFs.";
 "导出 PDF 时套用品牌" = "Apply brand to PDF exports";
 "导出 PDF 时，没装这些字体的地方退回系统字体（衬线或无衬线跟着品牌字体）。" = "When exporting PDFs, fonts that aren't installed fall back to system fonts (serif or sans-serif to match the brand font).";
 "导出为文件" = "Export as file";
@@ -525,6 +537,9 @@
 "工具耗时" = "Tool time";
 "工具调用" = "Tool calls";
 "左滑可以让其他设备退出登录。" = "Swipe left to sign out other devices.";
+"已从「%@」填入：%@。核对后点「保存」。" = "Filled in from \"%1$@\": %2$@. Check it, then tap Save.";
+"已保存的品牌：%@。" = "Saved brand: %@.";
+"已保存的品牌：还没有。" = "Saved brand: none yet.";
 "已停止" = "Stopped";
 "已停用" = "Disabled";
 "已关闭" = "Off";
@@ -709,6 +724,8 @@
 "改用应用专用密码连接（IMAP）" = "Use an app password instead (IMAP)";
 "放在" = "Location";
 "放弃" = "Discard";
+"放弃修改" = "Discard changes";
+"放弃没保存的修改？" = "Discard unsaved changes?";
 "效果" = "Preview";
 "数字" = "Number";
 "整个技能文件夹移进笔记回收站，可以恢复。" = "The whole skill folder moves to the notes trash and can be restored.";
@@ -822,6 +839,7 @@
 "有附件还没同步到云端，先不带上它" = "An attachment hasn't synced to the cloud yet, so it was left out";
 "服务商" = "Provider";
 "服务商「%@」还没有填写模型 ID。" = "Model provider \"%@\" has no model ID yet.";
+"服务商没有返回" = "Not reported by provider";
 "服务器" = "Server";
 "服务器向模型服务商、向量/重排、搜索、网页提取、地图、MCP、自定义工具等发出的每一次请求，以及每次运行 Python 的 Cloudflare 沙盒（分冷启动 / 热启动，首字节 = 容器准备好的时间）。首字节 = 收到响应头的时间；P95 = 95% 的调用快于这个时间。手机上直接调用的服务（本机模式、语音识别、朗读）不在这里。" = "Every request the server makes to model providers, embeddings/rerank, search, web extract, maps, MCP, custom tools and so on, plus each Python run in the Cloudflare sandbox (split into cold / warm starts; first byte = when the container was ready). First byte = time until response headers arrived; P95 = 95% of calls are faster than this. Services the phone calls directly (on-device mode, speech recognition, read-aloud) aren't listed here.";
 "服务器地址" = "Server address";
@@ -893,8 +911,10 @@
 "模型耗时" = "Model time";
 "模板" = "Template";
 "模板文件夹" = "Template folder";
+"正在下载 PDF…" = "Downloading PDF…";
 "正在下载…" = "Downloading…";
 "正在分析「%@」%lld/%lld" = "Analyzing \"%1$@\" %2$lld/%3$lld";
+"正在后台生成 PDF，好了会提示；可以继续编辑或者离开" = "Creating the PDF in the background. You'll be told when it's ready; keep editing or leave.";
 "正在听" = "Listening";
 "正在听…" = "Listening…";
 "正在建立索引 %lld/%lld" = "Indexing %1$lld/%2$lld";
@@ -983,12 +1003,14 @@
 "注册推送失败：%@" = "Couldn't register for push notifications: %@";
 "注意" = "Note";
 "流式输出" = "Streaming";
+"浅色" = "light";
 "浅色底纹" = "Light tint";
 "浅色背景用" = "For light backgrounds";
 "浅色背景用的印在 PDF 的白纸上；深色背景用的（通常是白色或反白版）给「品牌」技能做深色封面。支持 PNG、JPEG、WebP、SVG，不超过 2 MB。" = "The light-background logo is printed on the white PDF page; the dark-background one (usually white or reversed) is for dark covers made by the Brand skill. PNG, JPEG, WebP or SVG, up to 2 MB.";
 "测试" = "Test";
 "测试连接并列出工具" = "Test connection and list tools";
 "深度思考" = "Deep";
+"深色" = "dark";
 "深色背景用" = "For dark backgrounds";
 "添加" = "Add";
 "添加 API 工具" = "Add API tool";
@@ -1041,6 +1063,7 @@
 "用表单编辑" = "Edit with form";
 "用记忆提升语音识别准确率" = "Use memory to improve speech recognition";
 "用账号登录" = "Sign in with account";
+"用选中的 Logo" = "Use selected logos";
 "界面、新建笔记用的模板和助理的回答都用这种语言，在所有设备上生效。" = "Used for the interface, new-note templates and the assistant's replies, on all your devices.";
 "界面使用 Noto Sans，中文对应 Noto Sans SC；回复正文可选 Noto Serif（中文 Noto Serif SC）。字号跟随系统的「文字大小」设置。" = "The interface uses Noto Sans (Noto Sans SC for Chinese); reply text can use Noto Serif (Noto Serif SC for Chinese). Text size follows the system Text Size setting.";
 "留空放在最外层" = "Leave empty for top level";
@@ -1307,6 +1330,7 @@
 "这一页已经没有「%@」这一节了，接受后会在页面末尾新建这一节。" = "This page no longer has a “%@” section; accepting adds it as a new section at the end of the page.";
 "这个对话已有任务在云端进行，请等它完成或先停止。" = "This chat already has a task running in the cloud. Wait for it to finish or stop it first.";
 "这个文件夹里已经有同名页面，会自动加上编号。" = "A page with this name already exists in this folder; a number will be added.";
+"这个页面开头还标着是模板，读到的可能是示例值。" = "The page is still marked as a template, so these may be example values.";
 "这些属性用了表单不支持的写法（嵌套、多行文本等），直接改 YAML。" = "These properties use syntax the form doesn't support (nesting, multi-line text, etc.). Edit the YAML directly.";
 "这台服务器没有配置账号登录，请使用访问令牌。" = "This server doesn't have account sign-in set up. Please use an access token.";
 "这是一篇「%@」，上面有这类页面的快捷指令。" = "This is a \"%@\" page; shortcuts for this page type are above.";
@@ -1363,6 +1387,7 @@
 "重新登录" = "Sign in again";
 "重新连接" = "Reconnect";
 "重要" = "Important";
+"重试" = "Retry";
 "钉钉" = "DingTalk";
 "链接笔记" = "Link note";
 "链接颜色" = "Links";
@@ -1396,6 +1421,7 @@
 "页脚" = "Footer";
 "页脚右边显示页码" = "Show page number at footer right";
 "页脚左边显示文件夹" = "Show folder at footer left";
+"页脚文字" = "footer text";
 "页脚文字（页脚中间）" = "Footer text (center)";
 "页面" = "Page";
 "页面修改建议直接写入" = "Write page suggestions directly";
@@ -1403,6 +1429,7 @@
 "预览" = "Preview";
 "预览文件" = "Preview file";
 "颜色" = "Colors";
+"颜色 %lld 个" = "%lld colors";
 "额外请求头" = "Extra headers";
 "额外请求头（每行 Header: value）" = "Extra headers (one per line, Header: value)";
 "飞书" = "Lark";
@@ -1416,6 +1443,7 @@
 "麦克风中断：%@" = "Microphone interrupted: %@";
 "麦克风已静音" = "Microphone muted";
 "默认从第二页开始；第一页标题上面放大的 Logo（有浅色背景用的 Logo 时）。" = "By default the header starts on page 2; page 1 shows a larger logo above the title (when a light-background logo is set).";
+"默认字体规范：标题 Georgia + Noto Sans CJK SC，正文 Calibri + Noto Sans CJK SC。哪一格清空了，保存时就填回默认的。填字体在系统里的名字；导出 PDF 时没装的字体退回 Noto。" = "Default font spec: headings Georgia + Noto Sans CJK SC, body Calibri + Noto Sans CJK SC. A field left empty is filled back with the default when you save. Use the font's system name; in PDF exports, Noto stands in for fonts that aren't installed.";
 "默认搜索" = "Default search";
 "默认放在模板类型的文件夹（人、组织、项目、会议、文档、博客等），否则和当前页面放在一起。" = "By default, pages go into the folder for their template type (people, organizations, projects, meetings, documents, blog, etc.); otherwise next to the current page.";
 "默认（不指定）" = "Default (unspecified)";
@@ -1433,6 +1461,7 @@
 "（读不到这个版本）" = "(Couldn't load this version)";
 "＋列" = "+ Column";
 "＋行" = "+ Row";
+"，" = ", ";
 "，也可以写到选中处或光标处（写入前请你确认）" = ", and write at the selection or cursor (after you confirm)";
 "；" = "; ";
 "～ %@（调整类别或核心）" = "～ %@ (category or core changed)";

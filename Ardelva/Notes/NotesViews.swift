@@ -148,6 +148,7 @@ struct NotesFolderView: View {
         }
         .searchable(text: $query, prompt: "搜索笔记")
         .navigationTitle(folder.isEmpty ? String(localized: "知识库") : NotePaths.fileName(folder))
+        .mainMenuButton(folder.isEmpty)
         .refreshable {
             if cloud.isActive { await notes.sync() } else { notes.reload() }
             await NoteSuggestionStore.shared.refresh()

@@ -39,6 +39,7 @@ struct PlanView: View {
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
+            .mainMenuButton()
             .navigationDestination(for: NotesRoute.self) { r in
                 switch r {
                 case .folder(let f): NotesFolderView(folder: f, path: $path)
@@ -48,23 +49,6 @@ struct PlanView: View {
                 case .agenda: MeetingAgendaView(path: $path)
                 }
             }
-        }
-    }
-}
-
-/// 「更多」标签页：工具和设置
-struct MoreView: View {
-    var body: some View {
-        NavigationStack {
-            List {
-                NavigationLink { ToolsView() } label: {
-                    Label("工具", systemImage: "wrench.and.screwdriver")
-                }
-                NavigationLink { SettingsView() } label: {
-                    Label("设置", systemImage: "gearshape")
-                }
-            }
-            .navigationTitle("更多")
         }
     }
 }

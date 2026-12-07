@@ -3,7 +3,7 @@ import SwiftUI
 // iPad / 宽窗口（水平尺寸类为 regular，且不是手机）：和网页一样用左侧栏代替标签栏（见 server/web/ui/Sidebar.tsx）。
 // 上面是主要去处：「助理」「知识库」旁边有折叠箭头，展开后在下面列出最近的对话 / 知识库文件树；点名字照常进那个页面，
 // 双击名字或点箭头展开 / 收起（一次只展开一组），展开状态记在本机。再下面是「最近打开」的笔记（可收起），最下面是记忆、工具和设置。
-// 手机上仍然是标签栏。store.selectedTab 照常是「当前在哪」：推送、链接、完成提示改它时侧栏跟着切换，侧栏切换时也写回它。
+// 手机上用左上角的菜单按钮滑出同一个侧栏（见 PhoneMenuRoot）。store.selectedTab 照常是「当前在哪」：推送、链接、完成提示改它时侧栏跟着切换，侧栏切换时也写回它。
 // 标题一律单行、末尾省略，右边的按钮不会被长标题挤走。
 
 /// 侧栏里的去处（详情栏显示哪个页面）
@@ -70,7 +70,7 @@ struct SidebarRootView: View {
 }
 
 /// 详情栏：各个页面自己带导航栈（和标签页里的一样）
-private struct SidebarDetail: View {
+struct SidebarDetail: View {
     let item: SidebarItem
 
     var body: some View {
@@ -78,12 +78,12 @@ private struct SidebarDetail: View {
         case .chats: ConversationsView()
         case .notes: NotesHomeView()
         case .plan: PlanView()
-        case .translate: NavigationStack { TranslateView() }
-        case .memory: NavigationStack { MemoryView() }
-        case .tasks: NavigationStack { ScheduledTasksView() }
-        case .stats: NavigationStack { RunStatsView() }
-        case .tools: NavigationStack { ToolsView() }
-        case .settings: NavigationStack { SettingsView() }
+        case .translate: NavigationStack { TranslateView().mainMenuButton() }
+        case .memory: NavigationStack { MemoryView().mainMenuButton() }
+        case .tasks: NavigationStack { ScheduledTasksView().mainMenuButton() }
+        case .stats: NavigationStack { RunStatsView().mainMenuButton() }
+        case .tools: NavigationStack { ToolsView().mainMenuButton() }
+        case .settings: NavigationStack { SettingsView().mainMenuButton() }
         }
     }
 }
@@ -688,5 +688,107 @@ private struct SidebarRecentSection: View {
         } header: {
             Text("最近打开")
         }
+    }
+}
+
+// MARK: - 手机：左上角菜单滑出主菜单（和网页手机版、Claude iOS 一致）
+
+/// 打开主菜单的动作。只有手机上有（iPad 的侧栏一直在，不需要按钮）
+struct MainMenuAction {
+    let open: () -> Void
+}
+
+private struct MainMenuKey: EnvironmentKey {
+    static let defaultValue: MainMenuAction? = nil
+}
+
+extension EnvironmentValues {
+    var mainMenu: MainMenuAction? {
+        get { self[MainMenuKey.self] }
+        set { self[MainMenuKey.self] = newValue }
+    }
+}
+
+private struct MainMenuButton: ViewModifier {
+    let enabled: Bool
+    @Environment(\.mainMenu) private var menu
+
+    func body(content: Content) -> some View {
+        if enabled, let menu {
+            content.toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { menu.open() } label: { Image(systemName: "line.3.horizontal") }
+                        .accessibilityLabel("主菜单")
+                }
+            }
+        } else {
+            content
+        }
+    }
+}
+
+extension View {
+    /// 各页面导航栈的根页面加上这个：手机上左上角出现菜单按钮
+    func mainMenuButton(_ enabled: Bool = true) -> some View { modifier(MainMenuButton(enabled: enabled)) }
+}
+
+struct PhoneMenuRoot: View {
+    @Environment(AppStore.self) private var store
+    @State private var selection: SidebarItem
+    @State private var open = false
+    @GestureState private var drag: CGFloat = 0
+
+    init(initial: AppTab) {
+        _selection = State(initialValue: SidebarItem(tab: initial))
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = min(320, geo.size.width * 0.85)
+            // 拖动关闭：只允许往左拖
+            let shift = open ? min(0, drag) : -width
+            let progress = max(0, min(1, (width + shift) / width))
+            ZStack(alignment: .leading) {
+                SidebarDetail(item: selection)
+                    .id(selection)
+                    .environment(\.mainMenu, MainMenuAction { withAnimation(.snappy) { open = true } })
+                    .accessibilityHidden(open)
+
+                Color.black.opacity(0.35 * progress)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(open)
+                    .onTapGesture { close() }
+
+                // 一直挂着（只是移到屏幕外），侧栏里的弹窗、展开状态不会丢
+                NavigationStack {
+                    AppSidebar(selection: selection, navigate: navigate)
+                }
+                .frame(width: width)
+                .background(Color(.systemBackground))
+                .shadow(color: .black.opacity(0.15 * progress), radius: 12)
+                .offset(x: shift)
+                .accessibilityHidden(!open)
+                .gesture(
+                    DragGesture(minimumDistance: 12)
+                        .updating($drag) { v, s, _ in s = v.translation.width }
+                        .onEnded { v in if v.translation.width < -width / 3 || v.predictedEndTranslation.width < -width / 2 { close() } }
+                )
+            }
+            .animation(.snappy, value: drag == 0)
+        }
+        // 推送、链接、完成提示等改了 selectedTab：跟着切换
+        .onChange(of: store.selectedTab) { _, tab in
+            if selection.tab != tab { selection = SidebarItem(tab: tab) }
+        }
+    }
+
+    private func close() {
+        withAnimation(.snappy) { open = false }
+    }
+
+    private func navigate(_ item: SidebarItem) {
+        selection = item
+        if store.selectedTab != item.tab { store.selectedTab = item.tab }
+        close()
     }
 }
