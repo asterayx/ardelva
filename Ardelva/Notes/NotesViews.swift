@@ -832,9 +832,9 @@ struct NoteDetailView: View {
                 }
                 Text(NotePaths.baseName(path)).foregroundStyle(Theme.secondaryInk)
             }
-            .appFont(.caption)
+            .appFont(.subheadline)
             .padding(.horizontal, 16)
-            .padding(.vertical, 6)
+            .padding(.vertical, 8)
         }
         .background(Color(.systemBackground))
     }

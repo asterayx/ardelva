@@ -1082,6 +1082,18 @@ final class NoteUITextView: UITextView {
         return open
     }
 
+    /// 上一次的顶部留白（安全区 + 面包屑等顶栏）
+    private var lastTopInset: CGFloat?
+
+    /// 打开后顶上才出现面包屑、建议栏时留白变大：原来停在最上面的话，继续停在最上面（不然开头的属性卡片被盖住一截）
+    override func adjustedContentInsetDidChange() {
+        super.adjustedContentInsetDidChange()
+        let top = adjustedContentInset.top
+        defer { lastTopInset = top }
+        guard let old = lastTopInset, abs(old - top) > 0.5, contentOffset.y <= -old + 1 else { return }
+        contentOffset.y = -top
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         if abs(bounds.width - lastWidth) > 0.5 {

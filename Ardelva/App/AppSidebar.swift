@@ -754,13 +754,15 @@ struct PhoneMenuRoot: View {
             ZStack(alignment: .topLeading) {
                 PhoneMainMenu(selection: selection, navigate: navigate)
                     .frame(width: width)
-                    .opacity(0.4 + 0.6 * progress)
+                    // 关着时完全不显示：页面底部（主屏指示条那一条）有的不画背景，菜单会透出来
+                    .opacity(progress > 0 ? 0.4 + 0.6 * progress : 0)
                     .accessibilityHidden(!open)
 
                 SidebarDetail(item: selection)
                     .id(selection)
                     .environment(\.mainMenu, MainMenuAction { withAnimation(.snappy) { open = true } })
                     .frame(width: geo.size.width, height: geo.size.height)
+                    .background(Color(.systemBackground).ignoresSafeArea())
                     .clipShape(RoundedRectangle(cornerRadius: 28 * progress, style: .continuous))
                     .shadow(color: .black.opacity(0.18 * progress), radius: 16)
                     .overlay {
