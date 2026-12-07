@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, ChevronUp, Pencil, Plus, Trash2 } from "lucide-react";
 import { API, newID, type ConfigState } from "../lib/api";
 import type { AppSettings, CustomToolDef, CustomToolParam, MCPServer, Provider, ServiceCategory, ServiceConfig, ServiceKind } from "../../src/protocol";
+import { isDefaultSearchMCP } from "../../src/defaults";
 import { useStore } from "../lib/store";
 import { builtinCatalog, categories, kindCategory, kindFlags, kinds, providerPresets, servicePresets } from "../lib/presets";
 import { Modal, Toggle, errorText, useConfirm } from "./common";
@@ -416,21 +417,26 @@ function MCPSection({ state, apply }: { state: ConfigState; apply: Apply }) {
       <div className="section-head"><h2>{t("MCP 服务器")}</h2><button className="btn sm" onClick={() => setEditing(emptyMCP())}><Plus size={14} />{t("添加")}</button></div>
       <div className="list">
         {config.mcpServers.length === 0 && <div className="empty">{t("连接远程 MCP 服务器（Streamable HTTP）")}</div>}
-        {config.mcpServers.map((s) => (
+        {config.mcpServers.map((s) => {
+          // 预置的免费搜索（Exa / Parallel）：不能删除，只能填 Key、开关
+          const preset = isDefaultSearchMCP(s);
+          return (
           <div className="row" key={s.id} style={{ alignItems: "center" }}>
             <div className="row-main">
-              <div className="row-title" style={{ color: s.enabled ? undefined : "var(--ink-3)" }}>{s.name}</div>
-              <div className="row-meta"><span className="mono">{s.url}</span>{s.requiresApproval && <span className="chip">{t("需确认")}</span>}</div>
+              <div className="row-title" style={{ color: s.enabled ? undefined : "var(--ink-3)" }}>{preset ? t(s.name) : s.name}</div>
+              <div className="row-meta"><span className="mono">{s.url}</span>{s.requiresApproval && <span className="chip">{t("需确认")}</span>}{preset && <span className="chip">{t("默认搜索")}</span>}</div>
+              {preset && <div className="hint">{t("未配置搜索服务时使用；可填 Key 提高额度")}{secretKeys.includes(`mcp.${s.id}`) ? ` · ${t("已填 Key")}` : ""}</div>}
             </div>
             <div className="row-actions">
-              <button className="icon-btn" title={t("编辑")} onClick={() => setEditing(s)}><Pencil size={15} /></button>
-              <button className="icon-btn" title={t("删除")} onClick={async () => {
+              <button className="icon-btn" title={preset ? t("填写 Key") : t("编辑")} onClick={() => setEditing(s)}><Pencil size={15} /></button>
+              {!preset && <button className="icon-btn" title={t("删除")} onClick={async () => {
                 if (await ask(t("删除「{name}」？", { name: s.name }), { confirm: t("删除"), danger: true })) void act(() => apply([{ op: "delete", coll: "mcpServers", id: s.id }]));
-              }}><Trash2 size={15} /></button>
+              }}><Trash2 size={15} /></button>}
             </div>
             <Toggle checked={s.enabled} onChange={(v) => act(() => apply([{ op: "put", coll: "mcpServers", item: { ...s, enabled: v } }]))} />
           </div>
-        ))}
+          );
+        })}
       </div>
       {error && <p className="error-text">{error}</p>}
       {editing && <MCPModal server={editing} hasKey={secretKeys.includes(`mcp.${editing.id}`)} onClose={() => setEditing(null)}
@@ -447,6 +453,19 @@ function MCPModal({ server, hasKey, onClose, onSave }: { server: MCPServer; hasK
   const [s, setS] = useState(server);
   const [key, setKey] = useState<string | null>(null);
   const set = <K extends keyof MCPServer>(k: K, v: MCPServer[K]) => setS((x) => ({ ...x, [k]: v }));
+  if (isDefaultSearchMCP(server)) {
+    // 预置的免费搜索：名称和地址固定，只能填 Key（Exa 用 x-api-key 请求头发送，Parallel 用 Authorization: Bearer）
+    const exa = /(^|\.)exa\.ai$/.test((() => { try { return new URL(server.url).hostname; } catch { return ""; } })());
+    return (
+      <EditModal title={t(server.name)} onClose={onClose} onSave={() => onSave(s, key)}>
+        <p className="hint">{t("未配置搜索服务时使用；可填 Key 提高额度")}</p>
+        <label className="field"><span>URL</span><div className="mono" style={{ fontSize: 13, wordBreak: "break-all" }}>{server.url}</div></label>
+        <SecretField label={t("API Key（可选）")} saved={hasKey} value={key} onChange={setKey}
+          hint={exa ? t("作为 x-api-key 请求头发送") : t("作为 Authorization: Bearer 发送")} />
+        <Switch label={t("调用前需要确认")} checked={s.requiresApproval} onChange={(v) => set("requiresApproval", v)} />
+      </EditModal>
+    );
+  }
   return (
     <EditModal title={server.id ? t("编辑 MCP 服务器") : t("添加 MCP 服务器")} onClose={onClose} onSave={() => onSave(s, key)} disabled={!s.name.trim() || !/^https?:\/\/.+/.test(s.url)}>
       <Text label={t("名称")} value={s.name} onChange={(v) => set("name", v)} />

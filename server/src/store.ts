@@ -1,10 +1,13 @@
 import type { ChatMessage, Conversation, ConversationSubject, RunLog, RunRecord, ScheduledTask, UserConfig } from "./types";
 import { emptyConfig } from "./types";
-import { defaultConfig } from "./defaults";
+import { defaultConfig, normalizeDefaultSearchMCP } from "./defaults";
 
 /// Durable Object 里的 SQLite 存储：配置、密钥、对话、消息、运行状态、事件
 export class Store {
-  constructor(private sql: SqlStorage) {}
+  /// defaultSearchMCP：是否预置免费搜索 MCP（env.DEFAULT_SEARCH_MCP，默认开启）
+  constructor(private sql: SqlStorage, private opts: { defaultSearchMCP?: boolean } = {}) {}
+
+  private get searchMCP() { return this.opts.defaultSearchMCP !== false; }
 
   init() {
     this.sql.exec(`
@@ -48,13 +51,24 @@ export class Store {
   config(): UserConfig {
     if (!this.configCache) {
       const raw = this.getKV("config");
-      if (raw) this.configCache = { ...emptyConfig(), ...JSON.parse(raw) };
+      if (raw) {
+        const c: UserConfig = { ...emptyConfig(), ...JSON.parse(raw) };
+        this.configCache = c;
+        // 已有账号：补上预置的免费搜索 MCP（或者部署关掉了它们时移除），客户端按版本号重新拉取
+        if (normalizeDefaultSearchMCP(c.mcpServers ?? [], this.searchMCP) !== c.mcpServers) {
+          this.setConfig(c);
+          this.bumpConfigRev();
+        }
+      }
       // 新账号：带上默认的模型服务商和服务，并立即保存（条目 id 要固定下来，各设备才能对得上）
-      else this.setConfig(defaultConfig());
+      else this.setConfig(defaultConfig(this.searchMCP));
     }
     return this.configCache!;
   }
+  /// 保存配置。预置的搜索 MCP 不能删除、不能改地址：这里统一纠正，调用方保存后应以 config() 为准
   setConfig(c: UserConfig) {
+    const mcpServers = normalizeDefaultSearchMCP(c.mcpServers ?? [], this.searchMCP);
+    if (mcpServers !== c.mcpServers) c = { ...c, mcpServers };
     this.configCache = c;
     this.setKV("config", JSON.stringify(c));
   }

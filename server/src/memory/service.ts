@@ -5,6 +5,7 @@ import {
   MEMORY_CATEGORIES, embedText, emptyRecall, isExpired, isKnowledge,
   type DocumentSummary, type KnowledgeChunk, type MemoryItem, type MemoryLogEntry, type MemoryOp, type PagePreview,
   type PageSuggestion, type PendingOp, type Recall, type SearchHit, type SearchScope,
+  type ClientOp, type ClientOpResult, type MemoryMirror,
 } from "./model";
 import {
   chunkContextSystem, chunkText, consolidateSystem, cpLen, cpPrefix, cpSuffix, deriveSystem, displayDate, docSummarySystem,
@@ -530,7 +531,8 @@ export class MemoryService {
   // MARK: 修改记忆
 
   /// 执行一批修改并记录，返回给用户看的摘要
-  async apply(ops: MemoryOp[], batch: string = newBatch(), conv: string | null, note: string): Promise<string[]> {
+  /// keepIds：add 带的 id 在库里没有时沿用（手机排队的修改，镜像里对得上）；模型给的 add 不用
+  async apply(ops: MemoryOp[], batch: string = newBatch(), conv: string | null, note: string, keepIds = false): Promise<string[]> {
     this.ensureLoaded();
     note = trError(this.lang, note); // 修改记录里的说明（「手动添加」「从对话「…」中提取」等）
     const summary: string[] = [];
@@ -552,8 +554,9 @@ export class MemoryService {
           if (v && mine.some((m) => { const x = this.memoryVectors.get(m.id); return !!x && VectorMath.dot(x, v) > 0.95; })) continue;
           if (mine.some((m) => m.content === content)) continue;
           const now = Date.now();
+          const wanted = keepIds && op.id && /^[0-9A-Za-z_-]{1,64}$/.test(op.id) && !this.memories.some((x) => x.id === op.id) ? op.id : null;
           const m: MemoryItem = {
-            id: crypto.randomUUID().slice(0, 8).toLowerCase(), content, category: op.category ?? "其他", core: false,
+            id: wanted ?? crypto.randomUUID().slice(0, 8).toLowerCase(), content, category: op.category ?? "其他", core: false,
             sourceConv: conv, created: now, updated: now, kind: "personal", expires: op.expires ?? null,
             source: null, stale: false, hits: 0, lastUsed: null,
           };
@@ -626,6 +629,57 @@ export class MemoryService {
 
   async delete(id: string, note = "手动删除"): Promise<boolean> {
     return (await this.apply([{ op: "delete", id }], undefined, null, note)).length > 0;
+  }
+
+  // MARK: 手机镜像（本机模式下的 Agent 用；docs/memory-cache.md「手机上的镜像」）
+
+  /// since 之后的改动（全量或增量），见 MemoryDB.mirror
+  mirror(since: string | null): MemoryMirror {
+    return this.db.mirror(since);
+  }
+
+  /// 执行手机排队的个人记忆修改：按 clientOpId 去重（重发时返回上次的结果），只动个人记忆，按到达顺序执行
+  async applyClientOps(ops: ClientOp[]): Promise<ClientOpResult[]> {
+    this.ensureLoaded();
+    const out: ClientOpResult[] = [];
+    for (const op of ops) {
+      const done = this.db.clientOp(op.clientOpId);
+      if (done) { out.push(done); continue; }
+      const r = await this.applyClientOp(op);
+      this.db.setClientOp(r, Date.now());
+      out.push(r);
+    }
+    return out;
+  }
+
+  private async applyClientOp(op: ClientOp): Promise<ClientOpResult> {
+    const res = (status: ClientOpResult["status"], id: string | null, error?: string): ClientOpResult =>
+      ({ clientOpId: op.clientOpId, status, id, ...(error ? { error } : {}) });
+    const note = "本机模式下修改";
+    const category = typeof op.category === "string" ? (MEMORY_CATEGORIES.includes(op.category) ? op.category : "其他") : null;
+    const expires = op.expires === undefined ? undefined : op.expires === null || op.expires === "" ? null : expiresAt(op.expires, this.tz) ?? undefined;
+    const id = typeof op.id === "string" && op.id ? op.id : null;
+    const target = id ? this.memories.find((m) => m.id === id) ?? null : null;
+    if (op.op === "add") {
+      const content = (op.content ?? "").trim();
+      if (!content) return res("rejected", null, "content 为空");
+      if (target) return isKnowledge(target) || target.content !== content ? res("rejected", null, "id 已被占用") : res("applied", target.id);
+      const summary = await this.apply([{ op: "add", id, content, category: category ?? "其他", core: op.core === true, expires: expires ?? null }],
+        undefined, null, note, true);
+      if (!summary.length) return res("duplicate", null);
+      return res("applied", this.personal().find((m) => m.content === content)?.id ?? id);
+    }
+    if (op.op !== "update" && op.op !== "delete") return res("rejected", id, "op 不认识");
+    if (!target) return res("missing", id);
+    if (isKnowledge(target)) return res("rejected", id, "工作知识来自知识库页面，请修改来源页面");
+    if (op.op === "delete") {
+      await this.apply([{ op: "delete", id }], undefined, null, note);
+      return res("applied", id);
+    }
+    const content = typeof op.content === "string" && op.content.trim() ? op.content.trim() : null;
+    const core = typeof op.core === "boolean" ? op.core : null;
+    const changed = await this.apply([{ op: "update", id, content, category, core, ...(expires !== undefined ? { expires } : {}) }], undefined, null, note);
+    return res(changed.length ? "applied" : "unchanged", id);
   }
 
   getMemory(id: string): MemoryItem | null {

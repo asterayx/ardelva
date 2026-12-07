@@ -12,6 +12,8 @@ const general: Record<string, string> = {
   "文件不存在": "File not found",
   "运行记录不存在": "Run log not found",
   "token 无效": "Invalid token",
+  // recent.ts
+  "kind 只能是 note 或 conv": "kind must be note or conv",
   "接口不存在": "Not found",
   "需要 WebSocket": "WebSocket required",
   "请求格式不对": "Malformed request",
@@ -336,6 +338,7 @@ const memory: Record<string, string> = {
   "手动添加": "Added manually",
   "手动修改": "Edited manually",
   "手动删除": "Deleted manually",
+  "本机模式下修改": "Changed on the phone (local mode)",
   "确认后保存": "Saved after review",
   "定期整理": "Periodic cleanup",
   "从对话「{title}」中提取": "Extracted from chat \"{title}\"",

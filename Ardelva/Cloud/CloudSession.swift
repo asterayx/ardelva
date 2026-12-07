@@ -153,6 +153,9 @@ final class CloudSession {
         signedOut = false
         store.save()
         if isActive { reconnectNow() }
+        // 本机模式下也用账号的记忆镜像：换了账号或刚登录时重新加载
+        let m = memory
+        Task { await m?.modeChanged() }
     }
 
     /// 打开 / 关闭云端模式
@@ -379,6 +382,9 @@ final class CloudSession {
                 tasksVersion += 1
             case "notes_changed":
                 notes?.scheduleSync(after: 0.5)
+            case "recent_changed":
+                let e = try dec.decode(NotesStore.RecentChangedEvent.self, from: data)
+                notes?.applyRecent(e.items)
             case "meeting_changed":
                 MeetingStore.shared.changed()
             case "memory_changed":
@@ -417,6 +423,7 @@ final class CloudSession {
             await self.registerDevice()
             await self.refreshSpeechHints()
             await self.memory?.refreshFromCloud()
+            await self.notes?.refreshRecent()
         }
         for (callID, _) in unsent where !inFlight.contains(callID) {
             inFlight.insert(callID)
@@ -521,7 +528,17 @@ final class CloudSession {
     /// 聊天页打开时调用：从服务端加载完整消息
     func openConversation(_ id: UUID) async {
         guard isActive else { return }
+        touchRecentConversation(id)
         await loadConversation(id)
+    }
+
+    /// 记进按账号同步的「最近打开」（网页侧栏里能看到）。还没传到服务器的新对话会 404，忽略
+    private func touchRecentConversation(_ id: UUID) {
+        guard let api else { return }
+        Task {
+            struct B: Encodable { var kind = "conv"; var id: String }
+            try? await api.perform("POST", "/recent", body: B(id: id.uuidString))
+        }
     }
 
     func loadConversation(_ id: UUID) async {
@@ -932,6 +949,8 @@ final class CloudSession {
     /// 下次登录时让 IdP 重新询问账号（不沿用浏览器里的登录状态），并直接采用那个账号的配置，
     /// 不把本机现有的配置和密钥合并上传（否则换账号登录时，上一个账号的配置和密钥会被传到新账号）
     func signOut() async {
+        // 记忆镜像：先尽量把本机排队的修改发出去，再删掉镜像（属于这个账号的数据）
+        await memory?.forgetAccount()
         if let api { await api.logout() }
         disconnect()
         Keychain.set("", for: Self.tokenKey)
@@ -947,6 +966,8 @@ final class CloudSession {
         store.clearCloudConversations()
         try? FileManager.default.removeItem(at: ExportStore.dir.appendingPathComponent("云端", isDirectory: true))
         if isActive { connection = .failed(String(localized: "请先登录")) }
+        let m = memory
+        Task { await m?.modeChanged() }
     }
 
     /// 用户在这台服务器上主动退出过：再登录这台服务器时要求重新输入账号，第一次同步配置时以服务端为准。

@@ -284,8 +284,26 @@ struct MCPServer: Codable, Identifiable, Hashable {
     var headers: String = ""
     var enabled: Bool = true
     var requiresApproval: Bool = true
+    /// 预置的免费搜索（Exa / Parallel 的免 Key MCP）：只在没有配置搜索服务时使用，只提供搜索工具。可选类型，兼容旧数据
+    var defaultSearch: Bool?
 
     var keychainKey: String { "mcp.\(id.uuidString)" }
+}
+
+extension MCPServer {
+    /// 预置的免费搜索 MCP。与服务端 defaults.ts 的 DEFAULT_SEARCH_MCP 完全一致（固定 id），登录时不会重复添加。
+    /// 不能删除、不能改名称和地址，只能填 Key、开关
+    static let defaultSearchPresets: [MCPServer] = [
+        MCPServer(id: UUID(uuidString: "5EA4C400-0000-4000-8000-0000000000A1")!, name: "Exa 搜索（免费）",
+                  url: "https://mcp.exa.ai/mcp?tools=web_search_exa", headers: "", enabled: true, requiresApproval: false, defaultSearch: true),
+        MCPServer(id: UUID(uuidString: "5EA4C400-0000-4000-8000-0000000000A2")!, name: "Parallel 搜索（免费）",
+                  url: "https://search.parallel.ai/mcp", headers: "", enabled: true, requiresApproval: false, defaultSearch: true),
+    ]
+
+    var isDefaultSearch: Bool { defaultSearch == true || Self.defaultSearchPresets.contains { $0.id == id } }
+
+    /// 预置的 Exa 搜索：Key 按 Exa 的要求放在 x-api-key 请求头（其他服务器用 Authorization: Bearer）
+    var sendsTokenAsAPIKey: Bool { isDefaultSearch && URL(string: url)?.host == "mcp.exa.ai" }
 }
 
 struct Conversation: Codable, Identifiable, Hashable {

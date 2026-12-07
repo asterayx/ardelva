@@ -189,11 +189,15 @@ final class AgentRunner {
     /// 本地工具 + 所有启用的 MCP 服务器上的工具
     func loadTools(_ convID: UUID) async -> [any AgentTool] {
         var tools = activeTools()
-        let servers = store.mcpServers.filter { $0.enabled && !$0.url.isEmpty }
+        // 预置的免费搜索 MCP 只在没有配置搜索服务时使用
+        let fallbackSearch = store.usesDefaultSearch
+        let servers = store.mcpServers.filter { $0.enabled && !$0.url.isEmpty && (fallbackSearch || !$0.isDefaultSearch) }
         guard !servers.isEmpty else { return tools }
         status = String(localized: "连接 MCP 服务器…")
         let (mcp, errors) = await MCPTool.loadAll(servers)
         errors.forEach { note($0, convID) }
+        // 能用预置搜索时，不再提供只会报「没有配置搜索服务」的 search_web
+        if mcp.contains(where: \.defaultSearch) { tools.removeAll { $0.name == "search_web" } }
         var names = Set(tools.map(\.name))
         for t in mcp where !names.contains(t.name) {
             tools.append(t)

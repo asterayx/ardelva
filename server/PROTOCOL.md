@@ -78,6 +78,7 @@ Worker 是唯一的 OIDC 客户端（Logto「传统网页应用」，client secr
   "secrets": { "provider.<UUID>": "sk-...", "service.<UUID>": "" } }
 ```
 - `coll`：`providers`、`services`、`customTools`、`mcpServers`。`put` 按 id 新增或整条替换；`delete` 同时删除该条目的密钥，并清理当前选择；`move` 按给出的顺序排列，没列出的条目放在后面。
+- 预置的免费搜索 MCP（`MCPServer.defaultSearch: true`，固定 id `5EA4C400-0000-4000-8000-0000000000A1` = Exa、`…A2` = Parallel）每个账号都有：删除或改名称、地址的改动保存时被纠正回来（`delete` 仍会清掉它的密钥），只能改 `enabled`、`requiresApproval`、`headers` 和密钥 `mcp.<id>`。只在账号没有搜索类服务、也没有关掉 `search` 内置工具时使用。部署设置了 `DEFAULT_SEARCH_MCP=off` 时它们被移除，也加不进来。所以客户端以响应里的 `config` 为准。
 - `settings` 按字段合并（值为 null 表示恢复默认）。`timeZone` 由服务端根据设备上报维护，这里改不了。
 - `secrets` 是增量：给出的键覆盖，空字符串表示删除。键名与 iOS 钥匙串一致：`provider.<id>`、`service.<id>`、`tool.<id>`、`mcp.<id>`。密钥只写不读。
 - 任何一项无效时整批不生效，返回 400。成功时返回同 `GET /api/config`，并向所有连接广播 `config_changed`。
@@ -344,6 +345,17 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 
 助理这边：系统提示里列出每个技能的名字和说明；工具 `skill_load({name, file?})` 返回 SKILL.md 全文和文件列表，并把技能文件复制到这个对话的沙盒 `/workspace/skills/<文件夹>/`（`run_python` 里可以直接运行脚本、读模板）；传 `file` 时只读那个文件的文字。
 
+## 最近打开
+
+按账号同步的「最近打开」列表（笔记和对话，最新在前，最多 60 条），网页侧栏「最近打开」、⌘O 快速切换和 iOS 快速切换都按它排序。存在用户的 Durable Object 里（`src/recent.ts`）。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/recent` | `{items: [RecentItem]}`。`RecentItem = {kind: "note" \| "conv", id, ts, path?}`：笔记带当前路径；已删除的笔记和对话不列出 |
+| POST | `/api/recent` | `{kind: "note", id}` 或 `{kind: "note", path}`（服务器按路径找到笔记 id）或 `{kind: "conv", id}`：记一次打开，返回新的 `{items}`。笔记 / 对话不存在时 404 |
+
+有变化时推送 `recent_changed` 事件（带完整的 `items`）。离线时客户端先用本机缓存，连上后重新 `GET`。类型见 `src/protocol.ts` 的 `RecentItem`、`RecentTouchBody`。
+
 ## WebSocket
 
 网页客户端连接时带 `?client=web`（iOS 不带，按手机处理）。服务端只在没有**手机**连接时才为「需要手机执行的工具」发推送；确认（approval）和任务完成只要有任意客户端在线就不推送。
@@ -381,6 +393,7 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 | `notes_changed` | `notesSeq` | 笔记库有变化（不持久化），`GET /api/notes?since=` 增量拉取 |
 | `calendar_changed` | | 日历同步或修改后有变化（不持久化），日历页重新拉取 |
 | `mail_changed` | | 邮件检查有新结果或设置有变化（不持久化），设置页重新拉取 |
+| `recent_changed` | `items` | 最近打开有变化（不持久化），整份替换本地列表（见「最近打开」） |
 | `meeting_changed` | `meetingId` | 会议录音转写有进度（不持久化） |
 | `error` | `message` | |
 

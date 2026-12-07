@@ -25,4 +25,6 @@ export interface Env {
   GOOGLE_CLIENT_SECRET?: string;
   /// 可选：run_python 的代码沙箱（Cloudflare Containers）。没配置时不提供这个工具
   SANDBOX?: DurableObjectNamespace<import("./tools/sandbox-do").Sandbox>;
+  /// 可选：off 时不预置 Exa / Parallel 的免费搜索 MCP（私有化部署想让数据不出域时关掉）。默认开启
+  DEFAULT_SEARCH_MCP?: string;
 }

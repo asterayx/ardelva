@@ -324,6 +324,12 @@
 "添加 MCP 服务器" = "Add MCP server";
 "MCP 服务器" = "MCP servers";
 "连接远程 MCP 服务器（Streamable HTTP），它提供的工具会自动加入助理。" = "Connect remote MCP servers (Streamable HTTP); their tools are added to the assistant automatically.";
+"Exa 搜索（免费）" = "Exa Search (free)";
+"Parallel 搜索（免费）" = "Parallel Search (free)";
+"默认搜索" = "Default search";
+"未配置搜索服务时使用；可填 Key 提高额度" = "Used when no search service is configured; add a key for higher limits";
+"API Key（可选，作为 x-api-key 发送）" = "API key (optional, sent as x-api-key)";
+"API Key（可选，作为 Bearer 发送）" = "API key (optional, sent as Bearer)";
 "添加 API 工具" = "Add API tool";
 "自定义 API 工具" = "Custom API tools";
 "把任何第三方 HTTP API 包装成工具，模型会按需调用。示例已预填一个天气查询。" = "Wrap any third-party HTTP API as a tool for the model to call when needed. The example comes pre-filled with a weather lookup.";

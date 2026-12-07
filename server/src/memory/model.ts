@@ -175,3 +175,41 @@ export interface Recall {
 }
 
 export const emptyRecall = (): Recall => ({ core: [], memories: [], chunks: [], pointers: [], degraded: null });
+
+/// 手机镜像（GET /api/memory/mirror）：full = 全量（客户端用 upserts 替换整个镜像），否则是 since 之后的增量
+export interface MemoryMirror {
+  /// 下一次请求带上的游标（"<库标识>:<序号>"，客户端不用解析）
+  cursor: string;
+  full: boolean;
+  upserts: MemoryItem[];
+  /// 删除了的记忆 id（全量时为空）
+  deletes: string[];
+}
+
+/// 手机在本机模式下排队的个人记忆修改（POST /api/memory/ops）
+export interface ClientOp {
+  /// 客户端生成的唯一 id：重发同一条时服务端原样返回上次的结果，不重复执行
+  clientOpId: string;
+  op: "add" | "update" | "delete";
+  /// add：客户端生成的记忆 id（服务端没有这个 id 时沿用，镜像里对得上）；update / delete：目标 id
+  id?: string | null;
+  content?: string | null;
+  category?: string | null;
+  core?: boolean | null;
+  /// 毫秒、"YYYY-MM-DD" 或 null（清除）；update 时没有这个键 = 不变
+  expires?: number | string | null;
+  /// 客户端记录的时间（毫秒；目前只用于排序和排查，按到达顺序执行）
+  ts?: number;
+}
+
+/// applied：已执行；unchanged：update 没有变化；duplicate：add 和已有记忆重复，没有保存（客户端删掉本机那条）；
+/// missing：目标不存在（已被删）；rejected：不能执行（目标是工作知识、内容为空、op 不认识）
+export type ClientOpStatus = "applied" | "unchanged" | "duplicate" | "missing" | "rejected";
+
+export interface ClientOpResult {
+  clientOpId: string;
+  status: ClientOpStatus;
+  /// 执行后的记忆 id（add 成功时是实际的 id）
+  id: string | null;
+  error?: string;
+}

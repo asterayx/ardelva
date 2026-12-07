@@ -61,6 +61,8 @@ final class AppStore {
         for c in [ServiceCategory.speech, .extract, .maps, .embedding, .rerank, .tts] where servicesOf(c).isEmpty {
             services.append(ServiceConfig.presets(for: c)[0])
         }
+        // 预置的免费搜索 MCP（没有配置搜索服务时使用）。云端模式以服务端为准（私有化部署可能关掉了它们）
+        if !settings.cloudMode { ensureDefaultSearchMCP() }
         // 旧版本的密钥搬到共享钥匙串组，扩展才能用
         Keychain.migrateToShared(keys: providers.map(\.keychainKey) + services.map(\.keychainKey)
                                  + customTools.map(\.keychainKey) + mcpServers.map(\.keychainKey)
@@ -133,6 +135,7 @@ final class AppStore {
         conversations = other
         openConversationID = nil
         settings.cloudEnabled = on
+        if !on { ensureDefaultSearchMCP() }
         save()
     }
 
@@ -236,6 +239,11 @@ final class AppStore {
     // MARK: MCP 服务器
 
     func upsertMCPServer(_ s: MCPServer, token: String) {
+        var s = s
+        // 预置的免费搜索：名称、地址固定，只能改 Key、开关、确认
+        if let p = MCPServer.defaultSearchPresets.first(where: { $0.id == s.id }) {
+            s.name = p.name; s.url = p.url; s.defaultSearch = true
+        }
         if let i = mcpServers.firstIndex(where: { $0.id == s.id }) { mcpServers[i] = s }
         else { mcpServers.append(s) }
         Keychain.set(token, for: s.keychainKey)
@@ -243,9 +251,28 @@ final class AppStore {
     }
 
     func deleteMCPServer(_ id: UUID) {
+        guard !MCPServer.defaultSearchPresets.contains(where: { $0.id == id }) else { return }   // 预置的不能删除
         if let s = mcpServers.first(where: { $0.id == id }) { Keychain.delete(s.keychainKey) }
         mcpServers.removeAll { $0.id == id }
         save()
+    }
+
+    /// 补上预置的免费搜索 MCP，并恢复被改动的名称和地址（与服务端 normalizeDefaultSearchMCP 一致）
+    func ensureDefaultSearchMCP() {
+        for p in MCPServer.defaultSearchPresets {
+            if let i = mcpServers.firstIndex(where: { $0.id == p.id }) {
+                mcpServers[i].name = p.name
+                mcpServers[i].url = p.url
+                mcpServers[i].defaultSearch = true
+            } else {
+                mcpServers.append(p)
+            }
+        }
+    }
+
+    /// 没有配置搜索服务（也没关掉网页搜索）时，助理用预置的免费搜索 MCP
+    var usesDefaultSearch: Bool {
+        servicesOf(.search).isEmpty && !settings.disabledBuiltins.contains("search")
     }
 
     // MARK: 语音识别 / 搜索等服务

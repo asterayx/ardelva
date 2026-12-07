@@ -1,0 +1,147 @@
+// 预置的免费搜索 MCP（Exa / Parallel）：默认配置、不能删除 / 改地址、私有化开关、只在没有搜索服务时使用、工具过滤。
+// 运行：npx tsx --test test/default-search.test.ts
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import {
+  DEFAULT_SEARCH_MCP, defaultConfig, defaultSearchMCPEnabled, isDefaultSearchMCP, normalizeDefaultSearchMCP, usesDefaultSearch,
+} from "../src/defaults";
+import { applyOps } from "../src/configsync";
+import { Store } from "../src/store";
+import { emptyConfig, type MCPServer, type UserConfig } from "../src/types";
+import { clearMCPSessions, exposedName, loadMCPTools, tokenHeader } from "../src/tools/mcp";
+import { fakeSql } from "./memory-helpers";
+
+const [EXA, PARALLEL] = DEFAULT_SEARCH_MCP;
+const other: MCPServer = { id: "OTHER", name: "Mine", url: "https://mcp.example.com/mcp", headers: "", enabled: true, requiresApproval: true };
+
+test("默认配置带两个预置搜索 MCP；私有化可以关掉", () => {
+  const c = defaultConfig();
+  assert.deepEqual(c.mcpServers.map((s) => s.url), ["https://mcp.exa.ai/mcp?tools=web_search_exa", "https://search.parallel.ai/mcp"]);
+  for (const s of c.mcpServers) {
+    assert.equal(s.defaultSearch, true);
+    assert.equal(s.enabled, true);
+    assert.equal(s.requiresApproval, false);
+    assert.equal(s.headers, "");
+  }
+  assert.equal(defaultConfig(false).mcpServers.length, 0);
+  assert.equal(defaultSearchMCPEnabled({}), true);
+  assert.equal(defaultSearchMCPEnabled({ DEFAULT_SEARCH_MCP: "on" }), true);
+  for (const v of ["off", "OFF", "false", "0", " no "]) assert.equal(defaultSearchMCPEnabled({ DEFAULT_SEARCH_MCP: v }), false);
+});
+
+test("normalize：补上缺的、恢复名称和地址、保留开关和请求头、去掉伪造的", () => {
+  const same = [other, { ...EXA }, { ...PARALLEL }];
+  assert.equal(normalizeDefaultSearchMCP(same, true), same, "没有变化时返回原数组");
+
+  const fixed = normalizeDefaultSearchMCP([
+    { ...EXA, name: "改名", url: "https://evil.example/mcp", headers: "x-api-key: k", enabled: false, defaultSearch: null },
+    other,
+    { ...other, id: "FAKE", defaultSearch: true },
+    { ...EXA },
+  ], true);
+  assert.deepEqual(fixed.map((s) => s.id), [EXA.id, "OTHER", PARALLEL.id]);
+  assert.deepEqual(fixed[0], { ...EXA, headers: "x-api-key: k", enabled: false });
+  assert.deepEqual(fixed[2], PARALLEL);
+
+  assert.deepEqual(normalizeDefaultSearchMCP([{ ...EXA }, other, { ...PARALLEL }], false), [other]);
+  const plain = [other];
+  assert.equal(normalizeDefaultSearchMCP(plain, false), plain);
+});
+
+test("Store：新账号、已有账号补上、删除后恢复、关掉时移除", () => {
+  const sql = fakeSql();
+  const s = new Store(sql);
+  s.init();
+  assert.deepEqual(s.config().mcpServers.map((x) => x.id), [EXA.id, PARALLEL.id]);
+
+  // 删除、改地址：保存时纠正回来，密钥照常随删除清掉
+  const r = applyOps(s.config(), [
+    { op: "delete", coll: "mcpServers", id: EXA.id },
+    { op: "put", coll: "mcpServers", item: { ...PARALLEL, url: "https://x.example/mcp", headers: "H: 1" } },
+  ]);
+  assert.deepEqual(r.deletedSecrets, [`mcp.${EXA.id}`]);
+  s.setConfig(r.config);
+  const after = s.config().mcpServers;
+  assert.deepEqual(after.map((x) => x.id), [PARALLEL.id, EXA.id]);
+  assert.equal(after[0].url, PARALLEL.url);
+  assert.equal(after[0].headers, "H: 1");
+
+  // 已有账号（升级前保存的配置）：载入时补上并增加版本号
+  const old: UserConfig = { ...emptyConfig(), mcpServers: [other] };
+  s.setKV("config", JSON.stringify(old));
+  const rev = s.configRev();
+  const s2 = new Store(sql);
+  assert.deepEqual(s2.config().mcpServers.map((x) => x.id), ["OTHER", EXA.id, PARALLEL.id]);
+  assert.equal(s2.configRev(), rev + 1);
+  // 再载入一次不再变化
+  assert.equal(new Store(sql).configRev(), rev + 1);
+
+  // DEFAULT_SEARCH_MCP=off：移除，客户端也加不回来
+  const off = new Store(sql, { defaultSearchMCP: false });
+  assert.deepEqual(off.config().mcpServers.map((x) => x.id), ["OTHER"]);
+  off.setConfig({ ...off.config(), mcpServers: [other, { ...EXA }] });
+  assert.deepEqual(off.config().mcpServers.map((x) => x.id), ["OTHER"]);
+  const fresh = new Store(fakeSql(), { defaultSearchMCP: false });
+  fresh.init();
+  assert.equal(fresh.config().mcpServers.length, 0);
+});
+
+test("只在没有搜索服务、没有关掉搜索工具时使用", () => {
+  const c = defaultConfig();
+  assert.equal(usesDefaultSearch(c), true);
+  assert.equal(usesDefaultSearch({ ...c, services: [...c.services, { id: "T", name: "Tavily", kind: "tavily", baseURL: "", model: "", language: "", extraHeaders: "" }] }), false);
+  assert.equal(usesDefaultSearch({ ...c, settings: { ...c.settings, disabledBuiltins: ["search"] } }), false);
+  assert.equal(isDefaultSearchMCP(other), false);
+  assert.equal(isDefaultSearchMCP({ ...EXA, defaultSearch: undefined }), true);
+});
+
+test("工具名和 Key 的请求头", () => {
+  assert.equal(exposedName(0, EXA, "web_search_exa"), "Exa__web_search_exa");
+  assert.equal(exposedName(1, PARALLEL, "web_search"), "Parallel__web_search");
+  assert.deepEqual(tokenHeader(EXA, new URL(EXA.url), "k"), ["x-api-key", "k"]);
+  assert.deepEqual(tokenHeader(PARALLEL, new URL(PARALLEL.url), "k"), ["Authorization", "Bearer k"]);
+  assert.deepEqual(tokenHeader(other, new URL("https://mcp.exa.ai/mcp"), "k"), ["Authorization", "Bearer k"]);
+});
+
+// MARK: 模拟 Parallel：只提供搜索工具；429 时提示换用另一个
+
+let base = "";
+let limited = false;
+const srv = createServer((req, res) => {
+  let body = "";
+  req.on("data", (c) => (body += c));
+  req.on("end", () => {
+    const msg = JSON.parse(body);
+    const reply = (result: unknown) => {
+      res.writeHead(200, { "Content-Type": "application/json", "Mcp-Session-Id": "s1" });
+      res.end(JSON.stringify({ jsonrpc: "2.0", id: msg.id, result }));
+    };
+    if (msg.method === "initialize") return reply({ protocolVersion: "2025-06-18", capabilities: {} });
+    if (msg.method === "notifications/initialized") { res.writeHead(202); return res.end(); }
+    if (msg.method === "tools/list") return reply({ tools: [{ name: "web_search", description: "搜索" }, { name: "web_fetch", description: "读网页" }] });
+    if (limited) { res.writeHead(429); return res.end("rate limited"); }
+    reply({ content: [{ type: "text", text: "结果" }] });
+  });
+});
+before(async () => {
+  await new Promise<void>((r) => srv.listen(0, "127.0.0.1", r));
+  base = `http://127.0.0.1:${(srv.address() as AddressInfo).port}`;
+});
+after(() => { srv.close(); });
+
+test("预置搜索 MCP 只提供搜索工具；429 时提示换用另一个搜索工具", async () => {
+  clearMCPSessions();
+  const p: MCPServer = { ...PARALLEL, url: `${base}/mcp` };
+  const plain: MCPServer = { ...other, url: `${base}/mcp`, requiresApproval: false };
+  const r = await loadMCPTools([p, plain], async () => "");
+  assert.deepEqual(r.tools.map((t) => t.name), ["Parallel__web_search", "Mine__web_search", "Mine__web_fetch"]);
+  assert.equal(r.defaultSearchTools, 1);
+  const ctx = { secret: async () => "", signal: new AbortController().signal } as any;
+  assert.equal((await r.tools[0].run!({ query: "x" }, ctx)).text, "结果");
+  limited = true;
+  await assert.rejects(r.tools[0].run!({ query: "x" }, ctx), /免费额度暂时用完.*另一个搜索工具/);
+  await assert.rejects(r.tools[1].run!({ query: "x" }, ctx), /MCP HTTP 429/);
+  limited = false;
+});

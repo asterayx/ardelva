@@ -41,7 +41,7 @@ enum BuiltinTools {
         case "notify": return [notifyTool]
         case "clipboard": return clipboardTools
         case "open_url": return [openURLTool]
-        case "memory": return memoryTools(memory)
+        case "memory": return memoryTools(memory) + (memory.isMirror ? [noteReadTool(memory)] : [])
         default: return []
         }
     }
@@ -593,6 +593,20 @@ enum BuiltinTools {
                     return ok ? "已删除" : "没有找到该记忆"
                 }),
         ]
+    }
+
+    /// 有账号的本机模式：工作知识在本机核对不上时，提示里让助理用 note_read 读来源页面（和服务端同名的工具，只读本机文件）
+    @MainActor
+    static func noteReadTool(_ memory: MemoryManager) -> any AgentTool {
+        FunctionTool(
+            name: "note_read",
+            description: "读知识库里的一篇笔记或其中一节（只读）。page 写 [[页面名]]、[[页面名#小节]]、[[页面名#^块ID]] 或笔记路径。",
+            schema: Schema.object(["page": Schema.string("页面，例如 [[华东机械#联系人]]")], required: ["page"]),
+            handler: { args in
+                guard let ref = args.string("page"), !ref.isEmpty else { throw ToolError.message("page 为空") }
+                guard let text = await memory.readLocalNote(ref) else { return "没有找到这篇笔记或小节：\(ref)" }
+                return text.count > 12000 ? String(text.prefix(12000)) + "\n…（已截断）" : text
+            })
     }
 }
 

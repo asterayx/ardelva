@@ -43,6 +43,8 @@
 "7 天内" = "Next 7 days";
 "90 天" = "90 days";
 "API Key（可选）" = "API Key (optional)";
+"API Key（可选，作为 Bearer 发送）" = "API key (optional, sent as Bearer)";
+"API Key（可选，作为 x-api-key 发送）" = "API key (optional, sent as x-api-key)";
 "API 工具" = "API tool";
 "API 错误：%@" = "API error: %@";
 "Anthropic 格式 (Messages)" = "Anthropic format (Messages)";
@@ -58,6 +60,7 @@
 "Base URL 无效：%@" = "Invalid base URL: %@";
 "Deutsch" = "German";
 "Español" = "Spanish";
+"Exa 搜索（免费）" = "Exa Search (free)";
 "Excel · %lld 个工作表" = "Excel · %lld sheets";
 "Français" = "French";
 "HTTP %lld：%@" = "HTTP %lld: %@";
@@ -79,6 +82,7 @@
 "OpenAI 转写" = "OpenAI transcription";
 "PDF · %lld 页" = "PDF · %lld pages";
 "PPT · %lld 页 · %lld 张图片" = "PPT · %1$lld slides · %2$lld images";
+"Parallel 搜索（免费）" = "Parallel Search (free)";
 "Português" = "Portuguese";
 "QQ 邮箱网页版：设置 → 账户 → 开启「IMAP/SMTP 服务」，按提示生成授权码。" = "QQ Mail on the web: Settings → Account → turn on \"IMAP/SMTP service\" and follow the prompts to generate an authorization code.";
 "SVG 图" = "SVG image";
@@ -370,6 +374,7 @@
 "合并重复、修正矛盾、清理过期的计划、调整核心资料。所有修改都可以在修改记录里撤销。" = "Merges duplicates, fixes contradictions, clears out expired plans and adjusts core facts. Every change can be undone in Change history.";
 "同时连接这个账号的 Google 日历" = "Also connect this account's Google Calendar";
 "同步对话失败：%@" = "Couldn't sync chats: %@";
+"同步记忆失败：%@" = "Couldn't sync memory: %@";
 "同步配置失败：%@" = "Couldn't sync settings: %@";
 "名字" = "Name";
 "名字不合法：不能以 . 开头，不能包含 / \\ : * ? \" < > | 等字符" = "Invalid name: it can't start with . or contain characters like / \\ : * ? \" < > |";
@@ -794,6 +799,7 @@
 "未设置模型" = "No model set";
 "未连接" = "Not connected";
 "未配置向量服务，只用关键词检索" = "No embedding service set up, using keyword search only";
+"未配置搜索服务时使用；可填 Key 提高额度" = "Used when no search service is configured; add a key for higher limits";
 "本地通知" = "Local notifications";
 "本机" = "This device";
 "本机提取" = "On-device extraction";
@@ -1166,6 +1172,7 @@
 "读取云端记忆失败：%@" = "Couldn't load cloud memory: %@";
 "读取剪贴板" = "Read clipboard";
 "读取和写入剪贴板" = "Read and write the clipboard";
+"读取笔记" = "Read note";
 "读取系统声音的格式" = "Reading the system audio format";
 "读取网页" = "Read web pages";
 "读取输出设备" = "Reading the output device";
@@ -1328,6 +1335,7 @@
 "高级" = "Advanced";
 "麦克风中断：%@" = "Microphone interrupted: %@";
 "麦克风已静音" = "Microphone muted";
+"默认搜索" = "Default search";
 "默认放在模板类型的文件夹（人、组织、项目、会议、文档、博客等），否则和当前页面放在一起。" = "By default, pages go into the folder for their template type (people, organizations, projects, meetings, documents, blog, etc.); otherwise next to the current page.";
 "默认（不指定）" = "Default (unspecified)";
 "默认（按问题自动）" = "Default (auto per question)";

@@ -11,6 +11,7 @@ import { type AttachmentCache, type LLMResult, completeText, llmClient, parseJSO
 import { classifyEffort, resolveEffort } from "./llm/effort";
 import type { MemoryService } from "./memory";
 import { loadMCPTools, serverTools } from "./tools";
+import { isDefaultSearchMCP, usesDefaultSearch } from "./defaults";
 import { bytesToBase64 } from "./secure";
 import { langOf, tr, trError } from "./i18n";
 
@@ -659,11 +660,17 @@ export class Runner {
       list.push(clientTool(spec));
       names.add(spec.name);
     }
-    const servers = (cfg.mcpServers ?? []).filter((s) => s.enabled && s.url);
+    // 预置的免费搜索 MCP（Exa / Parallel）只在没有配置搜索服务时使用；能用时不再提供只会报「没有配置」的 search_web
+    const fallbackSearch = usesDefaultSearch(cfg);
+    const servers = (cfg.mcpServers ?? []).filter((s) => s.enabled && s.url && (fallbackSearch || !isDefaultSearchMCP(s)));
     if (servers.length) {
       this.setStatus(run, "连接 MCP 服务器…");
-      const { tools, errors } = await loadMCPTools(servers, (k) => this.h.secret(k));
+      const { tools, errors, defaultSearchTools } = await loadMCPTools(servers, (k) => this.h.secret(k));
       errors.forEach((e) => this.note(convId, e));
+      if (defaultSearchTools > 0) {
+        const i = list.findIndex((t) => t.name === "search_web");
+        if (i >= 0) { list.splice(i, 1); names.delete("search_web"); }
+      }
       for (const t of tools) if (!names.has(t.name)) { list.push(t); names.add(t.name); }
     }
     this.toolCache.set(convId, { tools: list, at: Date.now() });
@@ -750,7 +757,9 @@ Time zone: ${this.timeZone()}`;
     const hosts = new Set<string>();
     for (const m of this.store.messages(convId)) {
       if (m.isNote) continue;
-      if (!(m.role === "user" || (m.role === "tool" && m.toolName === "search_web"))) continue;
+      // 搜索结果：search_web 或预置搜索 MCP 的 Exa__web_search_exa、Parallel__web_search
+      const searchTool = m.toolName === "search_web" || /^(Exa|Parallel)__\w*search/.test(m.toolName ?? "");
+      if (!(m.role === "user" || (m.role === "tool" && searchTool))) continue;
       for (const match of m.text.matchAll(/https?:\/\/([^\s\/?#)"'<>]+)/gi)) hosts.add(match[1].toLowerCase().replace(/^www\./, ""));
       for (const match of m.text.matchAll(/\b((?:[a-z0-9-]+\.)+[a-z]{2,})\b/gi)) hosts.add(match[1].toLowerCase().replace(/^www\./, ""));
     }

@@ -98,6 +98,8 @@
 "手动删除" = "Deleted manually";
 "云端记忆操作失败：%@" = "Cloud memory operation failed: %@";
 "读取云端修改记录失败：%@" = "Couldn't load the cloud change log: %@";
+"同步记忆失败：%@" = "Couldn't sync memory: %@";
+"读取笔记" = "Read note";
 "确认后保存" = "Saved after confirmation";
 "（已不存在）" = "(no longer exists)";
 "新增：%@" = "Add: %@";

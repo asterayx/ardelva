@@ -83,6 +83,7 @@ App 和网页是同一套结构（App 底部五个标签页，网页左侧栏）
 - **可配置的外部服务**：在「设置 → 外部服务」里，每类可以保存多个服务，轻点选择当前使用的，并可直接测试。
   - 语音识别支持三种：任何 OpenAI 兼容的 `/audio/transcriptions` 接口（默认 Qwen3-ASR，另有 OpenAI、Groq、硅基流动、自建 Whisper 预设）、Apple 系统识别（免费，边说边出字），以及 Deepgram。
   - 网页搜索支持 Tavily、Brave、Serper（Google 结果）、Exa、自建 SearXNG。助理用 `search_web` 工具搜索，保存了多个服务时，助理也可以指定用哪一个。
+  - **默认的免费搜索**：没有配置任何搜索服务时，助理用预置的 Exa、Parallel 托管 MCP 搜索（不需要 Key，有免费额度限制）。它们显示在 MCP 服务器列表里（标「默认搜索」），不能删除、不能改地址，可以关掉或填 Key 提高额度（Exa 作为 `x-api-key` 发送，Parallel 作为 `Authorization: Bearer`）。只提供它们的搜索工具（`Exa__web_search_exa`、`Parallel__web_search`），读网页仍用 `fetch_webpage`；两个都启用时助理两个都能用，一个超出额度（429）时换用另一个。添加了搜索服务后就不再使用它们。私有化部署可以用 `DEFAULT_SEARCH_MCP=off` 关掉。
   - 网页提取支持本机提取（免费，默认）、Jina Reader、Firecrawl（可填自建地址）、Tavily Extract。助理用 `fetch_webpage` 读取网页和网上的 PDF：PDF 不管选了哪个提取服务都在本机（云端模式是服务器）解析，按页标出页码，扫描页自动 OCR；内容长时分段返回（每段最多 1.8 万字），结尾告诉助理下一段从哪里接着读，读过的页面缓存 30 分钟，翻页不用重新下载。
   - 地图与位置支持 Apple 地图（免费，默认）、高德地图 Web 服务、Google Maps Platform。当前位置始终来自手机定位；高德查询时会自动把 GPS 坐标转换成 GCJ-02。
   - 朗读支持 Apple 系统朗读（免费，默认）和 OpenAI 兼容 `/audio/speech`，可以直接试听。

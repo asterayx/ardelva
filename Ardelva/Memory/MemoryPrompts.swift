@@ -28,6 +28,17 @@ enum MemoryPrompts {
 
     """ + opsFormat
 
+    /// 有账号的本机模式：只提取个人记忆（关于人、组织、项目的客观事实在知识库页面里，由服务端提炼成工作知识）。
+    /// 追加在 extractSystem 后面；没有账号时不用
+    static let personalOnly = """
+
+
+    补充规则（这个账号的工作知识来自知识库页面）：
+    6. 只记关于用户本人的事：身份、偏好、对助理的要求、习惯、私人生活、人际关系里用户主观的看法、近期状态。
+    7. 关于人、组织、项目的客观事实（例如「王总负责采购」「项目 A 延期到三月」）不要存成记忆，它们写在知识库页面里。拿不准时归个人记忆。
+    8. 近期状态（这周出差、下周休假）加上 "expires":"YYYY-MM-DD"，写到期那一天。
+    """
+
     static let consolidateSystem = """
     你是个人助理的记忆管理模块，现在做定期整理。检查下面所有记忆：
     1. 合并重复或高度相似的条目：update 保留其中一条为合并后的完整内容，delete 其余的。
@@ -62,10 +73,23 @@ enum MemoryPrompts {
             .prefix(100).map { $0 }
     }
 
+    /// 和服务器 memory/prompts.ts 的 line、service.ts 的 promptLine 一样的写法（工作知识带出处，近期状态带到期日）
     static func line(_ m: MemoryItem) -> String {
         let f = DateFormatter()
         f.dateFormat = "yyyy-MM-dd"
-        return "[\(m.id)]（\(m.category)\(m.core ? "，核心" : "")，更新于 \(f.string(from: m.updated))）\(m.content)"
+        if m.isKnowledge, let s = m.source {
+            let a = s.anchor ?? ""
+            return "[\(m.id)]（知识库 [[\(a.isEmpty ? s.pageName : "\(s.pageName)#\(a)")]]，\(f.string(from: m.updated))）\(m.content)"
+        }
+        let exp = m.expires.map { "，到期 \(f.string(from: $0.addingTimeInterval(-0.001)))" } ?? ""
+        return "[\(m.id)]（\(m.category)\(m.core ? "，核心" : "")\(exp)，更新于 \(f.string(from: m.updated))）\(m.content)"
+    }
+
+    /// 「2026-12-13」→ 那一天结束时（本机时区）
+    static func endOfDay(_ s: String) -> Date? {
+        let p = s.trimmingCharacters(in: .whitespaces).prefix(10).split(separator: "-").compactMap { Int($0) }
+        guard p.count == 3, let d = Calendar.current.date(from: DateComponents(year: p[0], month: p[1], day: p[2])) else { return nil }
+        return Calendar.current.date(byAdding: .day, value: 1, to: d)
     }
 
     /// 从模型输出中取出 operations（容忍代码块、前后多余文字）
@@ -84,7 +108,8 @@ enum MemoryPrompts {
             if let c = category, !MemoryItem.categories.contains(c) { category = "其他" }
             return MemoryOp(op: op, id: d["id"] as? String,
                             content: (d["content"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
-                            category: category, core: d["core"] as? Bool, reason: d["reason"] as? String)
+                            category: category, core: d["core"] as? Bool, reason: d["reason"] as? String,
+                            expires: (d["expires"] as? String).flatMap(endOfDay))
         }
     }
 

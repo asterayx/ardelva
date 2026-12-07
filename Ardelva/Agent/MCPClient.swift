@@ -130,7 +130,10 @@ actor MCPClient {
         req.setValue("application/json, text/event-stream", forHTTPHeaderField: "Accept")
         if initialized { req.setValue(protocolVersion, forHTTPHeaderField: "MCP-Protocol-Version") }
         if let sessionID { req.setValue(sessionID, forHTTPHeaderField: "Mcp-Session-Id") }
-        if !token.isEmpty { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        if !token.isEmpty {
+            if server.sendsTokenAsAPIKey { req.setValue(token, forHTTPHeaderField: "x-api-key") }
+            else { req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization") }
+        }
         for (k, v) in HTTPUtil.parseHeaderLines(server.headers) { req.setValue(v, forHTTPHeaderField: k) }
         req.httpBody = try JSONSerialization.data(withJSONObject: body)
 
@@ -197,11 +200,19 @@ struct MCPTool: AgentTool, @unchecked Sendable {
     let remoteName: String
     let client: MCPClient
     let approval: Bool
+    /// 来自预置的免费搜索 MCP
+    var defaultSearch = false
 
     func needsApproval(_ args: [String: Any]) -> Bool { approval }
 
     func run(_ args: [String: Any]) async throws -> String {
-        let (text, isError) = try await client.callTool(remoteName, arguments: args)
+        let result: (text: String, isError: Bool)
+        do {
+            result = try await client.callTool(remoteName, arguments: args)
+        } catch MCPClient.MCPError.http(429, _) where defaultSearch {
+            throw ToolError.message("免费额度暂时用完了（HTTP 429）。可以换用另一个搜索工具；用户也可以在 MCP 服务器设置里给它填 Key 提高额度。")
+        }
+        let (text, isError) = result
         if isError { throw ToolError.message(text.isEmpty ? "MCP 工具返回错误" : text) }
         return text.isEmpty ? "(空结果)" : text
     }
@@ -212,6 +223,10 @@ struct MCPTool: AgentTool, @unchecked Sendable {
             String(s.unicodeScalars.map { $0.isASCII && (CharacterSet.alphanumerics.contains($0) || $0 == "_" || $0 == "-") ? Character($0) : "_" })
         }
         var prefix = String(clean(server.name).prefix(16))
+        // 预置的搜索 MCP 名称带中文：去掉多余的下划线，工具名是 Exa__web_search_exa、Parallel__web_search
+        if server.isDefaultSearch {
+            prefix = prefix.split(separator: "_", omittingEmptySubsequences: true).joined(separator: "_")
+        }
         if prefix.allSatisfy({ $0 == "_" }) { prefix = "s\(serverIndex + 1)" }
         return String("\(prefix)__\(clean(tool))".prefix(64))
     }
@@ -223,14 +238,18 @@ struct MCPTool: AgentTool, @unchecked Sendable {
                 group.addTask {
                     let client = MCPClient(server: s, token: Keychain.get(s.keychainKey) ?? "")
                     do {
-                        let infos = try await client.listTools()
+                        // 预置的搜索 MCP 只提供搜索工具（读网页用 fetch_webpage）
+                        let infos = try await client.listTools().filter {
+                            !s.isDefaultSearch || $0.name.range(of: "search", options: .caseInsensitive) != nil
+                        }
                         let tools = infos.map { info in
                             MCPTool(name: exposedName(serverIndex: i, server: s, tool: info.name),
                                     description: "[MCP: \(s.name)] \(info.description)",
                                     schema: info.inputSchema,
                                     remoteName: info.name,
                                     client: client,
-                                    approval: s.requiresApproval)
+                                    approval: s.requiresApproval,
+                                    defaultSearch: s.isDefaultSearch)
                         }
                         return (tools, nil)
                     } catch {

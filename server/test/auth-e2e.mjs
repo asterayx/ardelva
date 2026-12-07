@@ -154,7 +154,7 @@ const provider = (id, name) => ({ id, name, format: "openai", baseURL: "http://1
 async function main() {
   await new Promise((r) => idp.listen(IDP_PORT, r));
   writeFileSync(".dev.vars", [
-    `AUTH_TOKENS={"${LEGACY}":"tester"}`, "MASTER_KEY=local-master-key",
+    `AUTH_TOKENS={"${LEGACY}":"tester"}`, "MASTER_KEY=local-master-key", "DEFAULT_SEARCH_MCP=off",
     `OIDC_ISSUER=${ISSUER}`, `OIDC_CLIENT_ID=${CLIENT_ID}`, `OIDC_CLIENT_SECRET=${CLIENT_SECRET}`,
     `USER_ALIASES={"old-owner":"tester"}`,
   ].join("\n") + "\n");

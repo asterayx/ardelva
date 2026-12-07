@@ -12,7 +12,7 @@ struct MemoryItem: Codable, Identifiable, Hashable {
     var sourceConv: UUID?
     var created = Date()
     var updated = Date()
-    // 以下只在云端模式由服务端给出（见 server/MEMORY_API.md），本机记忆库不存
+    // 以下由服务端给出（云端模式、账号用户的本机镜像，见 server/MEMORY_API.md）；没有账号的本机记忆库不存
     /// personal（个人记忆，nil 也按 personal）/ knowledge（工作知识：知识库的热缓存，只读）
     var kind: String? = nil
     /// 近期状态的到期时间
@@ -83,6 +83,10 @@ struct MemoryOp: Codable, Hashable {
     var category: String?
     var core: Bool?
     var reason: String?
+    /// 近期状态的到期时间（账号用户的本机模式才用；没有账号时忽略）
+    var expires: Date? = nil
+    /// update：清除到期时间
+    var clearExpires: Bool? = nil
 }
 
 struct PendingOp: Identifiable, Hashable {
@@ -185,6 +189,15 @@ actor MemoryDB {
             "CREATE INDEX IF NOT EXISTS chunks_source ON chunks(source_id)",
             "CREATE INDEX IF NOT EXISTS chunks_conv ON chunks(conv_id)",
             "CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT)",
+            // 账号用户的本机镜像（服务端是正本，见 docs/memory-cache.md「手机上的镜像」）。
+            // 和没有账号时的 memories 表分开：本机原有的记忆不动，退出登录后照常可用
+            """
+            CREATE TABLE IF NOT EXISTS mirror_memories(id TEXT PRIMARY KEY, content TEXT NOT NULL, category TEXT, core INTEGER,
+              source_conv TEXT, created REAL, updated REAL, embedding BLOB, embed_sig TEXT, kind TEXT, expires REAL,
+              source_note TEXT, source_path TEXT, source_anchor TEXT, source_hash TEXT, source_rev INTEGER, stale INTEGER DEFAULT 0)
+            """,
+            // 本机改了、还没发给服务端的个人记忆修改（POST /api/memory/ops 的一项，JSON）
+            "CREATE TABLE IF NOT EXISTS mirror_ops(seq INTEGER PRIMARY KEY AUTOINCREMENT, client_op_id TEXT UNIQUE, target TEXT, body TEXT)",
         ] {
             sqlite3_exec(db, sql, nil, nil, nil)
         }
@@ -245,7 +258,8 @@ actor MemoryDB {
 
     // MARK: 记忆
 
-    func allMemories() -> [(item: MemoryItem, vector: [Float]?, sig: String?)] {
+    func allMemories(_ table: MemoryTable = .local) -> [(item: MemoryItem, vector: [Float]?, sig: String?)] {
+        if table == .mirror { return mirrorMemories() }
         var out: [(MemoryItem, [Float]?, String?)] = []
         run("SELECT id, content, category, core, source_conv, created, updated, embedding, embed_sig FROM memories ORDER BY updated DESC") { s in
             let item = MemoryItem(id: self.text(s, 0) ?? "", content: self.text(s, 1) ?? "",
@@ -257,7 +271,8 @@ actor MemoryDB {
         return out.map { (item: $0.0, vector: $0.1, sig: $0.2) }
     }
 
-    func upsert(_ m: MemoryItem, vector: [Float]?, sig: String?) {
+    func upsert(_ m: MemoryItem, vector: [Float]?, sig: String?, table: MemoryTable = .local) {
+        if table == .mirror { upsertMirror(m, vector: vector, sig: sig); return }
         run("""
             INSERT INTO memories(id, content, category, core, source_conv, created, updated, embedding, embed_sig)
             VALUES(?,?,?,?,?,?,?,?,?)
@@ -268,10 +283,10 @@ actor MemoryDB {
                   .real(m.updated.timeIntervalSince1970), .blob(vector.map(VectorMath.data)), .text(sig)])
     }
 
-    func deleteMemory(_ id: String) { run("DELETE FROM memories WHERE id=?", [.text(id)]) }
+    func deleteMemory(_ id: String, table: MemoryTable = .local) { run("DELETE FROM \(table.name) WHERE id=?", [.text(id)]) }
 
-    func setMemoryVector(_ id: String, _ v: [Float], sig: String) {
-        run("UPDATE memories SET embedding=?, embed_sig=? WHERE id=?", [.blob(VectorMath.data(v)), .text(sig), .text(id)])
+    func setMemoryVector(_ id: String, _ v: [Float], sig: String, table: MemoryTable = .local) {
+        run("UPDATE \(table.name) SET embedding=?, embed_sig=? WHERE id=?", [.blob(VectorMath.data(v)), .text(sig), .text(id)])
     }
 
     // MARK: 修改记录
@@ -400,4 +415,97 @@ actor MemoryDB {
         if memories { run("DELETE FROM memories"); run("DELETE FROM memory_log"); run("DELETE FROM pending") }
         if knowledge { run("DELETE FROM chunks") }
     }
+
+    // MARK: 账号用户的本机镜像
+
+    private func mirrorMemories() -> [(item: MemoryItem, vector: [Float]?, sig: String?)] {
+        var out: [(item: MemoryItem, vector: [Float]?, sig: String?)] = []
+        run("""
+            SELECT id, content, category, core, source_conv, created, updated, embedding, embed_sig, kind, expires,
+              source_note, source_path, source_anchor, source_hash, source_rev, stale FROM mirror_memories ORDER BY updated DESC
+            """) { s in
+            var m = MemoryItem(id: self.text(s, 0) ?? "", content: self.text(s, 1) ?? "",
+                               category: self.text(s, 2) ?? "其他", core: sqlite3_column_int(s, 3) != 0,
+                               sourceConv: self.text(s, 4).flatMap(UUID.init(uuidString:)),
+                               created: self.date(s, 5), updated: self.date(s, 6))
+            m.kind = self.text(s, 9)
+            if sqlite3_column_type(s, 10) != SQLITE_NULL { m.expires = self.date(s, 10) }
+            if m.isKnowledge {
+                m.source = MemorySource(noteId: self.text(s, 11), path: self.text(s, 12), anchor: self.text(s, 13) ?? "",
+                                        hash: self.text(s, 14), rev: Int(sqlite3_column_int(s, 15)))
+                m.stale = sqlite3_column_int(s, 16) != 0
+            }
+            out.append((item: m, vector: self.blob(s, 7).map(VectorMath.vector), sig: self.text(s, 8)))
+        }
+        return out
+    }
+
+    /// 写一条镜像。vector 为 nil 且 keepVector 时：内容没变就保留原来的向量（从服务端拉下来的条目没有向量）
+    private func upsertMirror(_ m: MemoryItem, vector: [Float]?, sig: String?, keepVector: Bool = false) {
+        let s = m.source
+        let expires: Value = m.expires.map { Value.real($0.timeIntervalSince1970) } ?? Value.text(nil)
+        let rev: Value = s?.rev.map { Value.int(Int64($0)) } ?? Value.text(nil)
+        let vec = keepVector
+            ? "embedding=CASE WHEN mirror_memories.content=excluded.content THEN mirror_memories.embedding ELSE NULL END, embed_sig=CASE WHEN mirror_memories.content=excluded.content THEN mirror_memories.embed_sig ELSE NULL END"
+            : "embedding=excluded.embedding, embed_sig=excluded.embed_sig"
+        run("""
+            INSERT INTO mirror_memories(id, content, category, core, source_conv, created, updated, embedding, embed_sig, kind, expires,
+              source_note, source_path, source_anchor, source_hash, source_rev, stale)
+            VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            ON CONFLICT(id) DO UPDATE SET content=excluded.content, category=excluded.category, core=excluded.core,
+              source_conv=excluded.source_conv, created=excluded.created, updated=excluded.updated, kind=excluded.kind,
+              expires=excluded.expires, source_note=excluded.source_note, source_path=excluded.source_path,
+              source_anchor=excluded.source_anchor, source_hash=excluded.source_hash, source_rev=excluded.source_rev,
+              stale=excluded.stale, \(vec)
+            """, [.text(m.id), .text(m.content), .text(m.category), .int(m.core ? 1 : 0), .text(m.sourceConv?.uuidString),
+                  .real(m.created.timeIntervalSince1970), .real(m.updated.timeIntervalSince1970),
+                  .blob(vector.map(VectorMath.data)), .text(vector == nil ? nil : sig), .text(m.kind ?? "personal"),
+                  expires, .text(s?.noteId), .text(s?.path), .text(s?.anchor), .text(s?.hash), rev,
+                  .int(m.stale == true ? 1 : 0)])
+    }
+
+    /// 套用服务端的镜像：full 时先删掉不在 upserts 里的。protected（还没发出去的本机修改涉及的 id）不动
+    func applyMirror(upserts: [MemoryItem], deletes: [String], full: Bool, protected: Set<String>) {
+        transaction {
+            if full {
+                let keep = Set(upserts.map(\.id)).union(protected)
+                var ids: [String] = []
+                run("SELECT id FROM mirror_memories") { s in ids.append(self.text(s, 0) ?? "") }
+                for id in ids where !keep.contains(id) { run("DELETE FROM mirror_memories WHERE id=?", [.text(id)]) }
+            }
+            for id in deletes where !protected.contains(id) { run("DELETE FROM mirror_memories WHERE id=?", [.text(id)]) }
+            for m in upserts where !protected.contains(m.id) { upsertMirror(m, vector: nil, sig: nil, keepVector: true) }
+        }
+    }
+
+    /// 排队一条本机修改（body 是 POST /api/memory/ops 的一项）
+    func enqueueOp(clientOpID: String, target: String?, body: String) {
+        run("INSERT OR REPLACE INTO mirror_ops(client_op_id, target, body) VALUES(?,?,?)", [.text(clientOpID), .text(target), .text(body)])
+    }
+
+    func queuedOps() -> [(clientOpID: String, target: String?, body: String)] {
+        var out: [(clientOpID: String, target: String?, body: String)] = []
+        run("SELECT client_op_id, target, body FROM mirror_ops ORDER BY seq") { s in
+            out.append((clientOpID: self.text(s, 0) ?? "", target: self.text(s, 1), body: self.text(s, 2) ?? "{}"))
+        }
+        return out
+    }
+
+    func removeOps(_ ids: [String]) {
+        transaction { for id in ids { run("DELETE FROM mirror_ops WHERE client_op_id=?", [.text(id)]) } }
+    }
+
+    /// 换了账号或退出登录：清空镜像和排队的修改
+    func clearMirror() {
+        run("DELETE FROM mirror_memories")
+        run("DELETE FROM mirror_ops")
+        for k in ["mirror.cursor", "mirror.account", "mirror.synced"] { run("DELETE FROM meta WHERE key=?", [.text(k)]) }
+    }
+}
+
+/// 记忆存在哪张表：没有账号时的本机记忆库，或账号用户的本机镜像
+enum MemoryTable {
+    case local, mirror
+
+    var name: String { self == .mirror ? "mirror_memories" : "memories" }
 }

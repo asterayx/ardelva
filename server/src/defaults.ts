@@ -1,6 +1,6 @@
 // 新账号的默认配置：与 iOS 第一次启动时自动添加的一致（Provider.presets[0]、AppStore.init 里的默认服务）。
 // 字段与 iOS 编码结果相同，手机第一次登录时按内容去重，不会重复添加。
-import { emptyConfig, type Provider, type ServiceConfig, type ServiceKind, type UserConfig } from "./protocol";
+import { emptyConfig, serviceCategory, type MCPServer, type Provider, type ServiceConfig, type ServiceKind, type UserConfig } from "./protocol";
 
 const TG = "https://tg.asteraix.com/v1";
 const id = () => crypto.randomUUID().toUpperCase();
@@ -8,7 +8,49 @@ const id = () => crypto.randomUUID().toUpperCase();
 const service = (name: string, kind: ServiceKind, p: Partial<ServiceConfig> = {}): ServiceConfig =>
   ({ id: id(), name, kind, baseURL: "", model: "", language: "", extraHeaders: "", ...p });
 
-export function defaultConfig(): UserConfig {
+// MARK: 预置的免费搜索 MCP
+
+/// Exa、Parallel 的托管 MCP 不填 Key 也能用（有免费额度限制）。账号没有配置搜索服务时，助理用它们搜索。
+/// id 固定（与 iOS MCPServer.defaultSearch 一致），每个账号都有、不能删除、地址和名称不能改，只能填 Key（访问令牌）、开关。
+/// Exa 只开放 web_search_exa（读网页用我们自己的 fetch_webpage）；Parallel 的工具在客户端按名称过滤，只留搜索。
+export const DEFAULT_SEARCH_MCP: readonly MCPServer[] = [
+  { id: "5EA4C400-0000-4000-8000-0000000000A1", name: "Exa 搜索（免费）", url: "https://mcp.exa.ai/mcp?tools=web_search_exa",
+    headers: "", enabled: true, requiresApproval: false, defaultSearch: true },
+  { id: "5EA4C400-0000-4000-8000-0000000000A2", name: "Parallel 搜索（免费）", url: "https://search.parallel.ai/mcp",
+    headers: "", enabled: true, requiresApproval: false, defaultSearch: true },
+];
+
+/// 私有化部署可以用 DEFAULT_SEARCH_MCP=off 关掉（搜索内容会发给 Exa / Parallel）
+export function defaultSearchMCPEnabled(env: { DEFAULT_SEARCH_MCP?: string }): boolean {
+  return !/^(off|false|0|no|disabled?)$/i.test((env.DEFAULT_SEARCH_MCP ?? "").trim());
+}
+
+const defaultSearchIDs = new Set(DEFAULT_SEARCH_MCP.map((s) => s.id));
+export const isDefaultSearchMCP = (s: MCPServer) => s.defaultSearch === true || defaultSearchIDs.has(s.id.toUpperCase());
+
+/// 账号没有配置任何搜索服务时才用预置的搜索 MCP
+export const usesDefaultSearch = (c: UserConfig) =>
+  !(c.services ?? []).some((s) => serviceCategory[s.kind] === "search") && !(c.settings?.disabledBuiltins ?? []).includes("search");
+
+/// 保证预置的搜索 MCP 存在且名称、地址、标记不被改动（保留用户的开关、确认设置和请求头）；
+/// 关掉时（enabled = false）全部移除。返回新的列表，没有变化时返回原数组
+export function normalizeDefaultSearchMCP(list: MCPServer[], enabled: boolean): MCPServer[] {
+  const others = list.filter((s) => !isDefaultSearchMCP(s));
+  if (!enabled) return others.length === list.length ? list : others;
+  const out: MCPServer[] = [];
+  const seen = new Set<string>();
+  for (const s of list) {
+    if (!isDefaultSearchMCP(s)) { out.push(s); continue; }
+    const d = DEFAULT_SEARCH_MCP.find((x) => x.id === s.id.toUpperCase());
+    if (!d || seen.has(d.id)) continue;   // 伪造的标记或重复：去掉
+    seen.add(d.id);
+    out.push({ ...d, headers: typeof s.headers === "string" ? s.headers : "", enabled: s.enabled !== false, requiresApproval: s.requiresApproval === true });
+  }
+  for (const d of DEFAULT_SEARCH_MCP) if (!seen.has(d.id)) out.push({ ...d });
+  return JSON.stringify(out) === JSON.stringify(list) ? list : out;
+}
+
+export function defaultConfig(searchMCP = true): UserConfig {
   const provider: Provider = {
     id: id(), name: "Inkling 2 Small", format: "openai", baseURL: TG, model: "inkling-2-small",
     maxTokens: 16000, stream: true, extraHeaders: "", anthropicVersion: "2026-10-21", authStyle: "xApiKey",
@@ -22,5 +64,6 @@ export function defaultConfig(): UserConfig {
     service("Qwen3-Reranker-4B", "rerankAPI", { baseURL: TG, model: "Qwen3-Reranker-4B", qwenTemplate: true }),
     service("Apple 系统朗读", "appleTTS"),
   ];
-  return { ...emptyConfig(), providers: [provider], selectedProviderID: provider.id, services };
+  const mcpServers = searchMCP ? DEFAULT_SEARCH_MCP.map((s) => ({ ...s })) : [];
+  return { ...emptyConfig(), providers: [provider], selectedProviderID: provider.id, services, mcpServers };
 }

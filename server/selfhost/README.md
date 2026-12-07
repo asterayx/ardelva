@@ -76,6 +76,8 @@ docker ps                         # 正在运行的沙盒容器（每个对话�
 
 ## 已知限制
 
+- **默认的免费网页搜索会访问外部服务**：每个账号预置了 Exa、Parallel 的免 Key 搜索 MCP，用户没有配置搜索服务时，搜索词会发到 `mcp.exa.ai` / `search.parallel.ai`。要让数据不出域，在 `ardelva.env` 里设置 `DEFAULT_SEARCH_MCP=off`（已有账号里的这两项也会移除），需要搜索时让用户添加自建 SearXNG 等搜索服务。
+
 - **iPhone 推送通知**：需要 App 所属开发者账号的 APNs 密钥。私有化部署默认没有推送；App 打开时照常收到结果。
 - **从云端迁移数据**：目前不提供云端到私有化的数据迁移，私有化部署从空数据开始（模型服务商、外部服务等配置可以在 iPhone 上重新同步上去）。
 - 启动时会看到 `Unable to fetch the Request.cf object` 的警告，可以忽略（本机没有 Cloudflare 的请求元数据）。

@@ -60,7 +60,11 @@ export interface CustomToolDef {
   headers: string; bodyTemplate: string; params: CustomToolParam[]; requiresApproval: boolean; enabled: boolean;
 }
 
-export interface MCPServer { id: string; name: string; url: string; headers: string; enabled: boolean; requiresApproval: boolean }
+export interface MCPServer {
+  id: string; name: string; url: string; headers: string; enabled: boolean; requiresApproval: boolean;
+  /// 预置的免费搜索（Exa / Parallel 的免 Key MCP）：只在账号没有配置搜索服务时使用，只提供其中的搜索工具
+  defaultSearch?: boolean | null;
+}
 
 export interface AppSettings {
   systemPrompt: string;
@@ -464,3 +468,26 @@ export interface NoteSaveBody {
   content: string;
   mtime?: number;
 }
+
+// MARK: 最近打开（/api/recent，见 src/recent.ts）
+
+/// 最近打开的一项（GET /api/recent 返回 {items}，最新在前；已删除的笔记和对话不列出）
+export interface RecentItem {
+  kind: "note" | "conv";
+  /// 笔记 id 或对话 id
+  id: string;
+  /// 最后打开的时间（毫秒）
+  ts: number;
+  /// 笔记的当前路径（对话没有）
+  path?: string;
+}
+
+/// POST /api/recent：记一次打开。笔记给 id 或 path（服务器换成 id），对话给 id
+export interface RecentTouchBody {
+  kind: "note" | "conv";
+  id?: string | null;
+  path?: string | null;
+}
+
+/// WebSocket 事件：最近打开有变化（不持久化）
+export interface RecentChangedEvent { type: "recent_changed"; items: RecentItem[] }

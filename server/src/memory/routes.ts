@@ -1,4 +1,4 @@
-import { MEMORY_CATEGORIES, type SearchScope } from "./model";
+import { MEMORY_CATEGORIES, type ClientOp, type SearchScope } from "./model";
 import { PageEditError, type MemoryService } from "./service";
 import { expiresAt } from "./prompts";
 
@@ -58,6 +58,35 @@ export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath
       const url = new URL(req.url, "http://x");
       const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 300, 1), 1000);
       return json(svc.logs(limit));
+    }
+
+    // 手机镜像：本机模式下的 Agent 用（docs/memory-cache.md「手机上的镜像」）
+    if (head === "mirror" && seg.length === 1 && method === "GET") {
+      const since = new URL(req.url, "http://x").searchParams.get("since");
+      return json(svc.mirror(since || null));
+    }
+
+    if (head === "ops" && seg.length === 1 && method === "POST") {
+      if (!Array.isArray(b.ops)) return bad("ops 必须是数组");
+      if (b.ops.length > 500) return bad("一次最多 500 条");
+      const ops: ClientOp[] = [];
+      for (const raw of b.ops) {
+        if (!raw || typeof raw !== "object" || Array.isArray(raw)) return bad("ops 的每一项必须是对象");
+        const o = raw as Record<string, unknown>;
+        if (typeof o.clientOpId !== "string" || !o.clientOpId || o.clientOpId.length > 100) return bad("clientOpId 为空");
+        ops.push({
+          clientOpId: o.clientOpId, op: o.op as ClientOp["op"],
+          id: typeof o.id === "string" ? o.id : null,
+          content: typeof o.content === "string" ? o.content : null,
+          category: typeof o.category === "string" ? o.category : null,
+          core: typeof o.core === "boolean" ? o.core : null,
+          ...("expires" in o ? { expires: typeof o.expires === "number" || typeof o.expires === "string" ? o.expires : null } : {}),
+          ts: typeof o.ts === "number" ? o.ts : undefined,
+        });
+      }
+      const results = await svc.applyClientOps(ops);
+      const mirror = svc.mirror(typeof b.since === "string" && b.since ? b.since : null);
+      return json({ results, cursor: mirror.cursor, mirror });
     }
 
     if (head === "undo" && seg.length === 1 && method === "POST") {

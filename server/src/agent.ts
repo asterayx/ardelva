@@ -3,6 +3,7 @@ import { connect } from "cloudflare:sockets";
 import type { ChatMessage, DeviceRef, Env, OutputFile, Provider, RunLog, ScheduledTask, UserConfig } from "./types";
 import { emptyConfig, newMessage } from "./types";
 import { Store } from "./store";
+import { defaultSearchMCPEnabled } from "./defaults";
 import { Runner } from "./runner";
 import { SecretBox, sendPush } from "./secure";
 import { completeText } from "./llm";
@@ -21,6 +22,7 @@ import { pickDevice } from "./devicetools";
 import { noteSettings } from "./notes/template";
 import { pinFolderSettings } from "./notes/lang";
 import { NotesService } from "./notes";
+import { RecentService } from "./recent";
 import { SkillsService } from "./skills";
 import { MeetingService } from "./meetings";
 import { officeToMarkdown } from "./attach/office";
@@ -46,6 +48,7 @@ export class UserAgent extends DurableObject<Env> {
   private tasks: TaskService;
   private notes: NotesService;
   private notesBridge?: MemoryNotes;
+  private recent: RecentService;
   private skills: SkillsService;
   private meetings: MeetingService;
   private calendar: CalendarService;
@@ -58,7 +61,7 @@ export class UserAgent extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    this.store = new Store(ctx.storage.sql);
+    this.store = new Store(ctx.storage.sql, { defaultSearchMCP: defaultSearchMCPEnabled(env) });
     this.store.init();
     this.apiLog = new ApiLog(ctx.storage.sql);
     this.apiLog.init();
@@ -138,6 +141,16 @@ export class UserAgent extends DurableObject<Env> {
       homeMessages: (since) => this.store.homeMessages(since),
     });
     this.notes.init();
+    this.recent = new RecentService({
+      sql: ctx.storage.sql,
+      note: (ref) => {
+        const r = this.notes.find(ref);
+        return r && !r.deleted && r.kind !== "dir" ? { id: r.id, path: r.path } : null;
+      },
+      conversation: (id) => !!this.store.conversation(id.toUpperCase()),
+      changed: (items) => this.emit({ type: "recent_changed", items }, false),
+    });
+    this.recent.init();
     this.skills = new SkillsService({ sql: ctx.storage.sql, bucket: env.FILES, notes: this.notes, sandbox: env.SANDBOX ? defaultSandboxGetter : null });
     this.skills.init();
     this.meetings = new MeetingService({
@@ -692,7 +705,8 @@ export class UserAgent extends DurableObject<Env> {
       for (const k of r.deletedSecrets) this.store.setSecretRaw(k, null);
       await this.saveSecrets(body.secrets);
       const rev = this.configChanged();
-      return json({ config: publicConfig(r.config), rev, secretKeys: this.store.secretKeys() });
+      // 以保存后的为准：预置的搜索 MCP 被删除或改了地址时，setConfig 已经纠正回来
+      return json({ config: publicConfig(this.store.config()), rev, secretKeys: this.store.secretKeys() });
     }
 
     if (seg[0] === "conversations") {
@@ -878,6 +892,7 @@ export class UserAgent extends DurableObject<Env> {
         (work) => ndjsonStream(req.signal, work, this.trError), (p) => this.ctx.waitUntil(p));
     }
     if (seg[0] === "skills") return this.skills.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null);
+    if (path === "/recent") return this.recent.handleHTTP(req);
     if (seg[0] === "notes") return this.notes.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null);
 
     if (seg[0] === "memory") return this.memory.handleHTTP(req, path.replace(/^\/memory/, ""));

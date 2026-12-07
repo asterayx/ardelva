@@ -6,6 +6,8 @@ struct Recall {
     var core: [MemoryItem] = []
     var memories: [(item: MemoryItem, score: Double)] = []
     var chunks: [(chunk: KnowledgeChunk, score: Double)] = []
+    /// 本来会召回、但在本机核对不上的工作知识：换成一行「用 note_read 读 [[页面#小节]]」（账号用户的本机模式）
+    var pointers: [(title: String, link: String)] = []
     /// 检索服务出问题时的说明（例如退回了关键词检索）
     var degraded: String?
 }
@@ -32,6 +34,8 @@ enum SearchScope: String, CaseIterable {
 /// - 向量化（Qwen3-Embedding）和重排（Qwen3-Reranker）调用自建服务器
 /// - 提取、整理、文档上下文增强调用模型服务商（默认跟随当前服务商）
 /// - 云端模式：公开接口全部转发给服务端（/api/memory），提取和检索都由服务端完成
+/// - 有账号的本机模式（isMirror）：记忆用服务端的镜像（mirror_memories 表），本机的修改排队发给服务端；见 MemoryMirror.swift
+/// - 没有账号：只用本机记忆库（memories 表）
 @MainActor
 @Observable
 final class MemoryManager {
@@ -59,6 +63,20 @@ final class MemoryManager {
 
     // 云端模式
     @ObservationIgnored weak var cloud: CloudSession?
+    /// 本机笔记：核对工作知识的来源小节（账号用户的本机模式）
+    @ObservationIgnored weak var notes: NotesStore?
+    /// 已加载的是哪张表（没有账号 / 账号镜像），模式或账号变了时重新加载
+    @ObservationIgnored private var loadedTable: MemoryTable?
+    // 记忆镜像的同步
+    @ObservationIgnored private var mirrorTask: Task<Void, Never>?
+    @ObservationIgnored private var mirrorTimer: Task<Void, Never>?
+    @ObservationIgnored private var mirrorSyncing = false
+    @ObservationIgnored private var mirrorAgain = false
+    /// 小节哈希的缓存：路径|小节 → (文件大小和修改时间, 哈希)
+    @ObservationIgnored private var sectionHashCache: [String: (stamp: String, hash: String?)] = [:]
+    /// 上次成功拉到镜像的时间、最近一次同步的错误（不打扰用户，记忆页显示）
+    private(set) var mirrorSyncedAt: Date?
+    private(set) var mirrorError: String?
     private var cloudIndexed = "—"
     private var cloudLastConsolidation: Date?
     /// 云端：工作知识的概况、常驻字数、旧记忆迁移进度（本机模式为 nil）
@@ -73,6 +91,13 @@ final class MemoryManager {
     /// 上次定期整理：云端以服务端记录为准
     var lastConsolidation: Date? { isCloud ? cloudLastConsolidation : store.settings.memoryLastConsolidation }
     var isCloud: Bool { cloud?.isActive ?? false }
+    /// 有账号、但 Agent 在手机上运行（本机模式，可能离线）：记忆用服务端的镜像
+    var isMirror: Bool { !isCloud && cloud?.api != nil }
+    /// 记忆页的「工作知识」页签、到期时间：服务端的数据才有
+    var hasServerMemory: Bool { isCloud || isMirror }
+    /// 有账号（服务器地址和令牌）：云端模式下也顺带同步镜像，发出本机模式时排队的修改，切回本机模式时镜像是新的
+    var hasAccount: Bool { cloud?.api != nil }
+    private var table: MemoryTable { isMirror ? .mirror : .local }
 
     init(store: AppStore) {
         self.store = store
@@ -115,13 +140,16 @@ final class MemoryManager {
 
     func load() async {
         if isCloud { await refreshFromCloud(); return }
-        guard !loaded else { return }
+        guard !loaded || loadedTable != table else { return }
         loaded = true
+        loadedTable = table
         await migrateLegacy()
+        if isMirror { await checkMirrorAccount() }
         await reloadFromDB()
         await loadVocabulary()
         enqueue { await self.ensureEmbeddings() }
         consolidateIfDue()
+        startMirrorTimer()
     }
 
     /// 旧版「长期记忆」列表搬进记忆库，作为核心资料（旧版本里它们本来就每次都带上）
@@ -139,7 +167,7 @@ final class MemoryManager {
     }
 
     private func reloadFromDB() async {
-        let rows = await db.allMemories()
+        let rows = await db.allMemories(table)
         memories = rows.map(\.item)
         let sig = embedder?.signature
         memoryVectors = [:]
@@ -173,7 +201,7 @@ final class MemoryManager {
                 let vs = try await e.embed(batch.map(\.content))
                 for (m, v) in zip(batch, vs) {
                     memoryVectors[m.id] = v
-                    await db.setMemoryVector(m.id, v, sig: sig)
+                    await db.setMemoryVector(m.id, v, sig: sig, table: table)
                 }
                 done += batch.count
             }
@@ -204,8 +232,9 @@ final class MemoryManager {
     // MARK: 检索
 
     /// 混合检索：向量 + 关键词，按排名融合，再交给重排模型精排
+    /// includeUnverified：账号镜像里在本机核对不上的工作知识也参与（只有 recall 用，它会换成指引行）
     func search(_ query: String, scope: SearchScope = .all, limit: Int = 10, excludeConv: UUID? = nil,
-                includeCore: Bool = true, useRerank: Bool = true) async -> (hits: [SearchHit], degraded: String?) {
+                includeCore: Bool = true, useRerank: Bool = true, includeUnverified: Bool = false) async -> (hits: [SearchHit], degraded: String?) {
         if isCloud { return await cloudSearch(query, scope: scope, limit: limit) }
         var degraded: String?
         var qvec: [Float]?
@@ -218,7 +247,11 @@ final class MemoryManager {
 
         var cands: [SearchHit] = []
         if scope == .all || scope == .memories {
+            let now = Date()
             for m in memories where includeCore || !m.core {
+                // 到期的近期状态不再使用；工作知识要在本机核对过
+                if let e = m.expires, e <= now { continue }
+                if m.isKnowledge && !includeUnverified && !knowledgeUsable(m) { continue }
                 var h = SearchHit(id: "m:\(m.id)", kind: .memory(m), text: m.content)
                 if let q = qvec, let v = memoryVectors[m.id] { h.vector = VectorMath.dot(q, v) }
                 cands.append(h)
@@ -271,12 +304,13 @@ final class MemoryManager {
 
     /// 每轮对话开始前调用：核心资料 + 相关记忆 + 相关资料
     func recall(convID: UUID, query: String) async -> Recall {
-        if !loaded { await load() }
-        var r = Recall(core: memories.filter(\.core))
+        if !loaded || loadedTable != table { await load() }
+        let now = Date()
+        var r = Recall(core: memories.filter { $0.core && !$0.isKnowledge && ($0.expires.map { $0 > now } ?? true) })
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty, memories.count > r.core.count || !chunks.isEmpty else { return r }
         let wanted = store.settings.recallMemories + store.settings.recallChunks
-        let (hits, degraded) = await search(q, limit: wanted * 2, excludeConv: convID, includeCore: false)
+        let (hits, degraded) = await search(q, limit: wanted * 2, excludeConv: convID, includeCore: false, includeUnverified: true)
         r.degraded = degraded
         let reranked = hits.contains { $0.rerank != nil }
         for h in hits {
@@ -284,6 +318,11 @@ final class MemoryManager {
             case .memory(let m):
                 // 重排分数是相关概率；没有重排时用融合分数，只取前几名
                 if r.memories.count < store.settings.recallMemories && (!reranked || (h.rerank ?? 0) >= 0.1) {
+                    // 工作知识：来源在本机核对不上（改过、还没同步、文件不在）时不交给模型，换成一行指引
+                    if m.isKnowledge && !knowledgeUsable(m) {
+                        if let p = m.knowledgePointer, !r.pointers.contains(where: { $0.link == p.link }) { r.pointers.append(p) }
+                        continue
+                    }
                     r.memories.append((m, h.score))
                 }
             case .chunk(let c):
@@ -305,6 +344,12 @@ final class MemoryManager {
         }
         if !r.memories.isEmpty {
             s += (en ? "\n\n## Possibly relevant memories (most relevant first)\n" : "\n\n## 可能相关的记忆（按相关度排序）\n") + r.memories.map { "- " + MemoryPrompts.line($0.item) }.joined(separator: "\n")
+        }
+        if !r.pointers.isEmpty {
+            s += (r.memories.isEmpty ? "\n\n" : "\n") + r.pointers.map { p in
+                en ? "- Memory about \"\(p.title)\" is being updated; if needed, read [[\(p.link)]] with note_read."
+                   : "- 关于「\(p.title)」的记忆正在更新，需要时用 note_read 读 [[\(p.link)]]。"
+            }.joined(separator: "\n")
         }
         if !r.chunks.isEmpty {
             s += en ? "\n\n## Possibly relevant material (from earlier chats and the user's documents; for reference only)"
@@ -334,28 +379,39 @@ final class MemoryManager {
         var summary: [String] = []
         let e = embedder
         let sig = e?.signature
-        var coreCount = memories.filter(\.core).count
+        // 账号镜像：只改个人记忆，改动排队发给服务端（先排队再写，同步时不会被服务端的全量覆盖掉）
+        let t = table
+        var coreCount = personalMemories.filter(\.core).count
         for op in ops {
             switch op.op {
             case "add":
                 guard let content = op.content, !content.isEmpty else { continue }
                 let v = try? await e?.embedOne(content)
                 // 和已有记忆几乎一样的不重复添加
-                if let v, memoryVectors.values.contains(where: { VectorMath.dot($0, v) > 0.95 }) { continue }
-                if memories.contains(where: { $0.content == content }) { continue }
+                let mine = personalMemories
+                if let v, mine.contains(where: { memoryVectors[$0.id].map { VectorMath.dot($0, v) > 0.95 } ?? false }) { continue }
+                if mine.contains(where: { $0.content == content }) { continue }
                 var m = MemoryItem(content: content, category: op.category ?? "其他", sourceConv: conv)
                 if op.core == true && coreCount < 20 { m.core = true; coreCount += 1 }
-                await db.upsert(m, vector: v, sig: sig)
+                if t == .mirror {
+                    m.kind = "personal"
+                    m.expires = op.expires
+                    await queueOp("add", m)
+                }
+                await db.upsert(m, vector: v, sig: sig, table: t)
                 await db.log(batch: batch, action: "add", memoryID: m.id, before: nil, after: m, note: note)
                 memories.insert(m, at: 0)
                 if let v { memoryVectors[m.id] = v }
                 summary.append(String(localized: "新增「\(content)」"))
             case "update":
-                guard let id = op.id, let i = memories.firstIndex(where: { $0.id == id }) else { continue }
+                guard let id = op.id, let i = memories.firstIndex(where: { $0.id == id }), !memories[i].isKnowledge else { continue }
                 let before = memories[i]
                 var m = before
                 if let c = op.content, !c.isEmpty { m.content = c }
                 if let c = op.category { m.category = c }
+                if t == .mirror {
+                    if op.clearExpires == true { m.expires = nil } else if let x = op.expires { m.expires = x }
+                }
                 // 核心资料最多 20 条
                 if let core = op.core, core != m.core, !core || coreCount < 20 {
                     m.core = core
@@ -365,16 +421,18 @@ final class MemoryManager {
                 m.updated = Date()
                 var v = memoryVectors[id]
                 if m.content != before.content { v = try? await e?.embedOne(m.content) }
-                await db.upsert(m, vector: v, sig: v == nil ? nil : sig)
+                if t == .mirror { await queueOp("update", m, sendExpires: m.expires != before.expires) }
+                await db.upsert(m, vector: v, sig: v == nil ? nil : sig, table: t)
                 await db.log(batch: batch, action: "update", memoryID: id, before: before, after: m, note: note)
                 memories[i] = m
                 memoryVectors[id] = v
                 summary.append(m.content != before.content ? String(localized: "修改「\(before.content)」→「\(m.content)」")
                                                            : String(localized: "调整「\(m.content)」"))
             case "delete":
-                guard let id = op.id, let i = memories.firstIndex(where: { $0.id == id }) else { continue }
+                guard let id = op.id, let i = memories.firstIndex(where: { $0.id == id }), !memories[i].isKnowledge else { continue }
                 let before = memories[i]
-                await db.deleteMemory(id)
+                if t == .mirror { await queueOp("delete", before) }
+                await db.deleteMemory(id, table: t)
                 await db.log(batch: batch, action: "delete", memoryID: id, before: before, after: nil,
                              note: note + (op.reason.map { "：\($0)" } ?? ""))
                 memories.remove(at: i)
@@ -384,6 +442,7 @@ final class MemoryManager {
                 continue
             }
         }
+        if t == .mirror && !summary.isEmpty { scheduleMirrorSync(after: 2) }
         return summary
     }
 
@@ -402,7 +461,7 @@ final class MemoryManager {
                 return nil
             }
         }
-        await apply([MemoryOp(op: "add", content: content, category: category, core: core)], conv: conv, note: note)
+        await apply([MemoryOp(op: "add", content: content, category: category, core: core, expires: expires)], conv: conv, note: note)
         return memories.first { $0.content == content }
     }
 
@@ -417,7 +476,9 @@ final class MemoryManager {
             if let expires { body["expires"] = expires.map { JSONValue.string(Self.dayString($0)) } ?? JSONValue.null }
             return await cloudCall("PATCH", "/memory/" + CloudAPI.segment(id), body: body)
         }
-        return !(await apply([MemoryOp(op: "update", id: id, content: content, category: category, core: core)], conv: nil, note: note)).isEmpty
+        var op = MemoryOp(op: "update", id: id, content: content, category: category, core: core)
+        if let expires { op.expires = expires; op.clearExpires = expires == nil }
+        return !(await apply([op], conv: nil, note: note)).isEmpty
     }
 
     func delete(_ id: String, note: String = String(localized: "手动删除")) async -> Bool {
@@ -433,6 +494,7 @@ final class MemoryManager {
             return
         }
         let entries = await db.logs(limit: 1000).filter { $0.batch == batch && !$0.undone }
+        if isMirror { await undoMirrored(entries, batch: batch); return }
         let sig = embedder?.signature
         for e in entries {   // logs 已按时间倒序
             switch e.action {
@@ -551,8 +613,8 @@ final class MemoryManager {
             .map { "\($0.role == .user ? "用户" : "助理")：\(String($0.text.prefix(600)))" }.joined(separator: "\n")
         let related = await search(u + "\n" + String(reply.prefix(500)), scope: .memories, limit: 30,
                                    includeCore: true, useRerank: false).hits
-        var existing: [MemoryItem] = memories.filter(\.core)
-        for h in related { if case .memory(let m) = h.kind, !existing.contains(m) { existing.append(m) } }
+        var existing: [MemoryItem] = personalMemories.filter(\.core)
+        for h in related { if case .memory(let m) = h.kind, !m.isKnowledge, !existing.contains(m) { existing.append(m) } }
 
         var input = "当前时间：\(DateParse.display(Date()))\n\n## 已有的相关记忆\n"
         input += existing.isEmpty ? "（无）" : existing.map(MemoryPrompts.line).joined(separator: "\n")
@@ -562,7 +624,8 @@ final class MemoryManager {
         input += "\n助理：\(String(reply.prefix(3000)))"
 
         do {
-            let out = try await complete(system: MemoryPrompts.extractSystem, input)
+            let system = MemoryPrompts.extractSystem + (isMirror ? MemoryPrompts.personalOnly : "")
+            let out = try await complete(system: system, input)
             guard let ops = MemoryPrompts.parseOps(out), !ops.isEmpty else { return }
             let batch = UUID().uuidString
             if store.settings.confirmMemory {
@@ -709,13 +772,15 @@ final class MemoryManager {
     func consolidateIfDue() {
         guard !isCloud else { return }   // 云端每天自动整理
         refreshVocabularyIfNeeded()
+        guard !isMirror else { return }  // 有账号：服务端每天整理（本机再整理会和它打架）
         guard store.settings.dailyConsolidate, memories.count >= 10 else { return }
         if let last = store.settings.memoryLastConsolidation, Date().timeIntervalSince(last) < 20 * 3600 { return }
         consolidate()
     }
 
     func consolidate() {
-        if isCloud { cloudAction("/memory/consolidate", status: String(localized: "正在整理记忆…")); return }
+        // 有账号：记忆的正本在服务端，由服务端整理（本机模式完成后拉镜像）
+        if isCloud || isMirror { cloudAction("/memory/consolidate", status: String(localized: "正在整理记忆…")); return }
         enqueue {
             guard !self.memories.isEmpty else { return }
             self.status = String(localized: "正在整理记忆…")
@@ -826,9 +891,22 @@ final class MemoryManager {
             await cloudCall("POST", "/memory/wipe", body: body)
             return
         }
-        await db.wipe(memories: m, knowledge: k)
+        if isMirror && m {
+            // 记忆的正本在服务端：清服务端，镜像跟着清
+            guard let api = cloud?.api else { return }
+            do {
+                let body: [String: Bool] = ["memories": true, "knowledge": false]
+                try await api.perform("POST", "/memory/wipe", body: body, timeout: 120)
+                await db.clearMirror()
+            } catch {
+                lastError = String(localized: "云端记忆操作失败：\(error.localizedDescription)")
+                return
+            }
+        }
+        await db.wipe(memories: m && !isMirror, knowledge: k)
         if m { await saveVocabulary([]) }
         await reloadFromDB()
+        if isMirror && m { await syncMirror() }
     }
 
     func needsConversationBackfill() async -> Bool {
@@ -843,6 +921,8 @@ final class MemoryManager {
         status = nil
         lastError = nil
         if isCloud {
+            mirrorTimer?.cancel()
+            mirrorTask?.cancel()
             memories = []
             pending = []
             documents = []
@@ -851,6 +931,7 @@ final class MemoryManager {
             await refreshFromCloud()
         } else {
             loaded = false
+            sectionHashCache = [:]
             cloudIndexed = "—"
             knowledgeStats = nil
             coreChars = nil
@@ -873,6 +954,7 @@ final class MemoryManager {
             cloudLastConsolidation = s.lastConsolidation
             knowledgeStats = s.knowledge
             coreChars = s.coreChars
+            scheduleMirrorSync(after: 5)
             migration = s.migration
             speechVocabulary = s.vocabulary ?? []
             status = s.status
@@ -891,7 +973,7 @@ final class MemoryManager {
         }
         do {
             try await api.perform(method, path, body: body, timeout: 120)
-            await refreshFromCloud()
+            if isMirror { await syncMirror() } else { await refreshFromCloud() }
             return true
         } catch {
             lastError = String(localized: "云端记忆操作失败：\(error.localizedDescription)")
@@ -917,5 +999,209 @@ final class MemoryManager {
         } catch {
             return ([], String(localized: "云端检索失败：\(error.localizedDescription)"))
         }
+    }
+}
+
+// MARK: - 账号用户的本机镜像（见 MemoryMirror.swift）
+
+extension MemoryManager {
+    /// 镜像属于哪个服务器和账号（和 NotesStore 的同步状态一样的写法）
+    private func mirrorAccount() -> String? {
+        guard let cloud, let api = cloud.api else { return nil }
+        return api.base + "|" + (cloud.token.split(separator: "~").first.map(String.init) ?? "")
+    }
+
+    /// 换了服务器或账号：清空镜像和排队的修改（属于上一个账号）
+    private func checkMirrorAccount() async {
+        guard let account = mirrorAccount() else { return }
+        if await db.meta("mirror.account") != account {
+            await db.clearMirror()
+            await db.setMeta("mirror.account", account)
+            sectionHashCache = [:]
+        }
+    }
+
+    /// 稍后同步一次（连续的修改合并成一次）
+    func scheduleMirrorSync(after seconds: Double = 0) {
+        guard hasAccount else { return }
+        mirrorTask?.cancel()
+        mirrorTask = Task { [weak self] in
+            if seconds > 0 { try? await Task.sleep(for: .seconds(seconds)) }
+            guard !Task.isCancelled else { return }
+            await self?.syncMirror()
+        }
+    }
+
+    /// 本机模式下每 10 分钟同步一次（App 在前台时）
+    private func startMirrorTimer() {
+        mirrorTimer?.cancel()
+        guard isMirror else { return }
+        mirrorTimer = Task { [weak self] in
+            await self?.syncMirror()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(600))
+                guard let self, !Task.isCancelled, self.isMirror else { return }
+                await self.syncMirror()
+            }
+        }
+    }
+
+    /// 发出排队的修改，再拉镜像（增量；第一次或游标失效时全量）。失败时留着下次再试
+    func syncMirror() async {
+        guard let api = cloud?.api, let account = mirrorAccount() else { return }
+        if mirrorSyncing { mirrorAgain = true; return }
+        mirrorSyncing = true
+        defer { mirrorSyncing = false }
+        await checkMirrorAccount()
+        repeat {
+            mirrorAgain = false
+            do {
+                try await syncMirrorOnce(api, account: account)
+                mirrorError = nil
+            } catch {
+                mirrorError = String(localized: "同步记忆失败：\(error.localizedDescription)")
+                return
+            }
+        } while mirrorAgain
+    }
+
+    private func syncMirrorOnce(_ api: CloudAPI, account: String) async throws {
+        let cursor = await db.meta("mirror.cursor")
+        let queued = await db.queuedOps()
+        let mirror: CloudMemoryMirror
+        if queued.isEmpty {
+            var path = "/memory/mirror"
+            if let cursor { path += "?since=" + CloudAPI.segment(cursor) }
+            mirror = try await api.request("GET", path, as: CloudMemoryMirror.self, timeout: 60)
+        } else {
+            let ops = queued.compactMap { try? JSONDecoder().decode(JSONValue.self, from: Data($0.body.utf8)) }
+            let r = try await api.request("POST", "/memory/ops", body: CloudMemoryOpsBody(since: cursor, ops: ops),
+                                          as: CloudMemoryOpsResponse.self, timeout: 120)
+            // 服务端没保存的新增（和已有的重复、被拒绝）：删掉本机那条
+            var addTargets: [String: String] = [:]
+            for q in queued {
+                guard let target = q.target, let v = try? JSONDecoder().decode(JSONValue.self, from: Data(q.body.utf8)),
+                      case .object(let d) = v, d["op"] == .string("add") else { continue }
+                addTargets[q.clientOpID] = target
+            }
+            for res in r.results ?? [] where res.status == "duplicate" || res.status == "rejected" {
+                if let target = addTargets[res.clientOpId], !(r.mirror?.upserts ?? []).contains(where: { $0.id == target }) {
+                    await db.deleteMemory(target, table: .mirror)
+                }
+            }
+            await db.removeOps(queued.map(\.clientOpID))
+            guard let m = r.mirror else { await db.setMeta("mirror.cursor", nil); return }
+            mirror = m
+        }
+        // 请求期间退出登录、换了账号：结果不要了
+        guard mirrorAccount() == account else { return }
+        let pending = await db.queuedOps()
+        let protected = Set(pending.compactMap(\.target))
+        await db.applyMirror(upserts: (mirror.upserts ?? []).map(\.local), deletes: mirror.deletes ?? [],
+                             full: mirror.full ?? false, protected: protected)
+        await db.setMeta("mirror.cursor", mirror.cursor)
+        mirrorSyncedAt = Date()
+        if isMirror && loadedTable == .mirror {
+            await reloadFromDB()
+            enqueue { await self.ensureEmbeddings() }
+        }
+    }
+
+    /// 排队一条本机修改（POST /api/memory/ops 的一项）。sendExpires = false 时不带 expires（服务端保持不变）
+    private func queueOp(_ op: String, _ m: MemoryItem, sendExpires: Bool = true) async {
+        let clientOpID = UUID().uuidString
+        var b: [String: JSONValue] = [
+            "clientOpId": .string(clientOpID), "op": .string(op), "id": .string(m.id),
+            "ts": .number((Date().timeIntervalSince1970 * 1000).rounded()),
+        ]
+        if op != "delete" {
+            b["content"] = .string(m.content)
+            b["category"] = .string(m.category)
+            b["core"] = .bool(m.core)
+            if sendExpires { b["expires"] = m.expires.map { JSONValue.number(($0.timeIntervalSince1970 * 1000).rounded()) } ?? JSONValue.null }
+        }
+        guard let d = try? JSONEncoder().encode(b), let s = String(data: d, encoding: .utf8) else { return }
+        await db.enqueueOp(clientOpID: clientOpID, target: m.id, body: s)
+    }
+
+    /// 撤销本机的一批修改：反向的修改同样排队发给服务端
+    private func undoMirrored(_ entries: [MemoryLogEntry], batch: String) async {
+        var ops: [MemoryOp] = []
+        for e in entries {   // 已按时间倒序
+            switch e.action {
+            case "add":
+                ops.append(MemoryOp(op: "delete", id: e.memoryID))
+            case "update":
+                if let b = e.before {
+                    ops.append(MemoryOp(op: "update", id: b.id, content: b.content, category: b.category, core: b.core,
+                                        expires: b.expires, clearExpires: b.expires == nil))
+                }
+            case "delete":
+                if let b = e.before {
+                    ops.append(MemoryOp(op: "add", content: b.content, category: b.category, core: b.core, expires: b.expires))
+                }
+            default: break
+            }
+        }
+        await apply(ops, conv: nil, note: String(localized: "撤销"))
+        await db.markUndone(batch: batch)
+    }
+
+    /// 退出登录前：尽量把排队的修改发出去，然后删掉镜像
+    func forgetAccount() async {
+        mirrorTimer?.cancel()
+        mirrorTask?.cancel()
+        if hasAccount { await syncMirror() }
+        await db.clearMirror()
+        sectionHashCache = [:]
+        if loadedTable == .mirror { memories = []; memoryVectors = [:] }
+    }
+
+    // MARK: 工作知识在本机核对
+
+    /// 这条工作知识能不能交给本机 Agent：服务端没标过期、来源笔记在本机、那一节的哈希和提炼时一致
+    func knowledgeUsable(_ m: MemoryItem) -> Bool {
+        guard m.isKnowledge, m.stale != true, let src = m.source, let want = src.hash, !want.isEmpty,
+              let path = localSourcePath(src) else { return false }
+        return sectionHash(path: path, anchor: src.anchor ?? "") == want
+    }
+
+    /// 来源笔记的本机路径：先按服务器 id（改过名也能找到），再按提炼时的路径
+    private func localSourcePath(_ src: MemorySource) -> String? {
+        guard let notes else { return nil }
+        if let id = src.noteId, let p = notes.localPath(serverId: id) { return p }
+        if let p = src.path, !p.isEmpty, notes.exists(p) { return p }
+        return nil
+    }
+
+    /// 本机文件某一节的哈希（按文件大小和修改时间缓存）
+    private func sectionHash(path: String, anchor: String) -> String? {
+        guard let notes else { return nil }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: notes.url(path).path)
+        let stamp = "\((attrs?[.size] as? NSNumber)?.int64Value ?? -1)|\((attrs?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? -1)"
+        let key = path + "|" + anchor
+        if let c = sectionHashCache[key], c.stamp == stamp { return c.hash }
+        let h = attrs == nil ? nil : SectionHash.hash(notes.read(path), anchor: anchor)
+        sectionHashCache[key] = (stamp, h)
+        return h
+    }
+
+    /// 本机 Agent 的 note_read：读本机笔记的一篇或一节（[[页面#小节]]、路径或页面名）
+    func readLocalNote(_ ref: String) -> String? {
+        guard let notes else { return nil }
+        var raw = ref.trimmingCharacters(in: .whitespacesAndNewlines)
+        if raw.hasPrefix("[["), raw.hasSuffix("]]") { raw = String(raw.dropFirst(2).dropLast(2)) }
+        raw = String(raw.split(separator: "|", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
+        let parts = raw.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)
+        let name = (parts.first ?? "").trimmingCharacters(in: .whitespaces)
+        guard !name.isEmpty else { return nil }
+        let k = name.lowercased().hasSuffix(".md") ? String(name.dropLast(3)).lowercased() : name.lowercased()
+        let paths = notes.markdownPaths
+        guard let path = paths.first(where: { $0 == name || $0 == name + ".md" })
+                ?? paths.first(where: { NotePaths.baseName($0).lowercased() == k })
+                ?? paths.first(where: { notes.aliases($0).contains { $0.lowercased() == k } }) else { return nil }
+        let md = notes.read(path)
+        guard parts.count > 1, !parts[1].trimmingCharacters(in: .whitespaces).isEmpty else { return "\(path)\n\n\(md)" }
+        return NoteStructure.extract(md, sub: parts[1]).map { "\(path)#\(parts[1])\n\n\($0)" }
     }
 }

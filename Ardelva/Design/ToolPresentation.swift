@@ -26,6 +26,7 @@ enum ToolPresentation {
         case "memory_save": return String(localized: "记住")
         case "memory_update": return String(localized: "更新记忆")
         case "memory_delete": return String(localized: "删除记忆")
+        case "note_read": return String(localized: "读取笔记")
         case "run_python": return String(localized: "运行代码")
         case "schedule_task": return String(localized: "创建定时任务")
         case "list_scheduled_tasks": return String(localized: "查看定时任务")

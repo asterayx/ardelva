@@ -1,10 +1,15 @@
-import type { ChunkSource, DocumentSummary, KnowledgeChunk, MemoryItem, MemoryLogEntry, MemoryOp, MemorySource, PageSuggestion, PendingOp } from "./model";
+import type { ClientOpResult, MemoryMirror, ChunkSource, DocumentSummary, KnowledgeChunk, MemoryItem, MemoryLogEntry, MemoryOp, MemorySource, PageSuggestion, PendingOp } from "./model";
 import { VectorMath } from "./retrieval";
 
 // Durable Object 里的 SQLite 记忆库。表名都带 memory 前缀，避免和同一个 DO 里的其他表冲突。
 // SqlStorage 的 exec 是同步的；同一事件循环内的写入由 DO 自动合并提交，不需要显式事务。
 
 type Row = Record<string, SqlStorageValue>;
+
+/// 保留的删除记录条数（超过时删掉较早的一半，更早的游标改为全量）
+const MIRROR_TOMBS_MAX = 2000;
+/// 手机端修改的 clientOpId 保留多久（重发去重用）
+const MIRROR_OPS_KEEP_MS = 30 * 86400_000;
 
 const str = (v: SqlStorageValue | undefined): string => (typeof v === "string" ? v : v == null ? "" : String(v));
 const strOrNull = (v: SqlStorageValue | undefined): string | null => (typeof v === "string" && v !== "" ? v : null);
@@ -74,6 +79,68 @@ export class MemoryDB {
     // 待确认列表：页面修改建议（kind = page，内容在 page 列）
     try { this.run("ALTER TABLE memory_pending ADD COLUMN kind TEXT DEFAULT 'memory'"); } catch { /* 已有这一列 */ }
     try { this.run("ALTER TABLE memory_pending ADD COLUMN page TEXT"); } catch { /* 已有这一列 */ }
+    // 手机镜像（GET /api/memory/mirror）：每次改动给这一行一个递增的序号，删除记进 memory_tombs
+    try { this.run("ALTER TABLE memories ADD COLUMN mseq INTEGER DEFAULT 0"); } catch { /* 已有这一列 */ }
+    this.run("CREATE INDEX IF NOT EXISTS memories_mseq ON memories(mseq)");
+    this.run("CREATE TABLE IF NOT EXISTS memory_tombs(id TEXT PRIMARY KEY, seq INTEGER)");
+    // 手机离线时排队的修改（POST /api/memory/ops）：已经执行过的 clientOpId 和结果，重发时原样返回
+    this.run("CREATE TABLE IF NOT EXISTS memory_client_ops(op_id TEXT PRIMARY KEY, ts REAL, result TEXT)");
+  }
+
+  // MARK: 镜像的改动序号
+
+  /// 下一个改动序号（memory_meta 里的 mirror_seq）
+  private bump(): number {
+    const n = Number(this.meta("mirror_seq") ?? "0") + 1;
+    this.setMeta("mirror_seq", String(n));
+    return n;
+  }
+
+  private tomb(ids: string[]): void {
+    for (const id of ids) this.run("INSERT OR REPLACE INTO memory_tombs(id, seq) VALUES(?,?)", id, this.bump());
+    // 只留最近的删除记录；更早的游标拿不到完整的删除列表，改为全量（floor）
+    const n = num(this.rows("SELECT COUNT(*) AS n FROM memory_tombs")[0]?.n);
+    if (n > MIRROR_TOMBS_MAX) {
+      const cut = num(this.rows("SELECT seq FROM memory_tombs ORDER BY seq DESC LIMIT 1 OFFSET ?", MIRROR_TOMBS_MAX / 2)[0]?.seq);
+      this.run("DELETE FROM memory_tombs WHERE seq<=?", cut);
+      this.setMeta("mirror_floor", String(Math.max(cut, Number(this.meta("mirror_floor") ?? "0"))));
+    }
+  }
+
+  /// 镜像游标属于哪个库（库重建、换了机器时旧游标作废）
+  private mirrorEpoch(): string {
+    let e = this.meta("mirror_epoch");
+    if (!e) { e = crypto.randomUUID().slice(0, 8); this.setMeta("mirror_epoch", e); }
+    return e;
+  }
+
+  /// 手机镜像：since 之后的改动；since 为空、属于别的库、早于保留的删除记录时给全量
+  mirror(since: string | null): MemoryMirror {
+    const epoch = this.mirrorEpoch();
+    const seq = Number(this.meta("mirror_seq") ?? "0");
+    const floor = Number(this.meta("mirror_floor") ?? "0");
+    const m = /^([0-9a-z-]+):(\d+)$/i.exec(since ?? "");
+    const from = m && m[1] === epoch ? Number(m[2]) : NaN;
+    const full = !(Number.isFinite(from) && from >= floor && from <= seq);
+    const cols = `id, content, category, core, source_conv, created, updated, kind, expires, source_note, source_path,
+        source_anchor, source_hash, source_rev, stale, hits, last_used`;
+    const upserts = (full
+      ? this.rows(`SELECT ${cols} FROM memories ORDER BY updated DESC`)
+      : this.rows(`SELECT ${cols} FROM memories WHERE mseq>? ORDER BY updated DESC`, from)).map(itemOf);
+    const deletes = full ? [] : this.rows("SELECT id FROM memory_tombs WHERE seq>? ORDER BY seq", from).map((r) => str(r.id));
+    return { cursor: `${epoch}:${seq}`, full, upserts, deletes };
+  }
+
+  /// 已经执行过的手机端修改（按 clientOpId）
+  clientOp(opId: string): ClientOpResult | null {
+    const v = this.rows("SELECT result FROM memory_client_ops WHERE op_id=?", opId)[0]?.result;
+    if (typeof v !== "string") return null;
+    try { return JSON.parse(v) as ClientOpResult; } catch { return null; }
+  }
+
+  setClientOp(r: ClientOpResult, now: number): void {
+    this.run("INSERT OR REPLACE INTO memory_client_ops(op_id, ts, result) VALUES(?,?,?)", r.clientOpId, now, JSON.stringify(r));
+    this.run("DELETE FROM memory_client_ops WHERE ts<?", now - MIRROR_OPS_KEEP_MS);
   }
 
   // MARK: 记忆
@@ -94,31 +161,36 @@ export class MemoryDB {
     const s = m.source ?? null;
     this.run(
       `INSERT INTO memories(id, content, category, core, source_conv, created, updated, embedding, embed_sig,
-         kind, expires, source_note, source_path, source_anchor, source_hash, source_rev, stale, hits, last_used)
-       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+         kind, expires, source_note, source_path, source_anchor, source_hash, source_rev, stale, hits, last_used, mseq)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(id) DO UPDATE SET content=excluded.content, category=excluded.category, core=excluded.core,
          updated=excluded.updated, embedding=excluded.embedding, embed_sig=excluded.embed_sig, kind=excluded.kind,
          expires=excluded.expires, source_note=excluded.source_note, source_path=excluded.source_path,
          source_anchor=excluded.source_anchor, source_hash=excluded.source_hash, source_rev=excluded.source_rev,
-         stale=excluded.stale, hits=excluded.hits, last_used=excluded.last_used`,
+         stale=excluded.stale, hits=excluded.hits, last_used=excluded.last_used, mseq=excluded.mseq`,
       m.id, m.content, m.category, m.core ? 1 : 0, m.sourceConv ?? null, m.created, m.updated,
       vector ? VectorMath.toBlob(vector) : null, vector ? sig : null,
       m.kind ?? "personal", m.expires ?? null, s?.noteId ?? null, s?.path ?? null, s?.anchor ?? null, s?.hash ?? null,
-      s?.rev ?? null, m.stale ? 1 : 0, m.hits ?? 0, m.lastUsed ?? null);
+      s?.rev ?? null, m.stale ? 1 : 0, m.hits ?? 0, m.lastUsed ?? null, this.bump());
+    this.run("DELETE FROM memory_tombs WHERE id=?", m.id);
   }
 
-  deleteMemory(id: string): void { this.run("DELETE FROM memories WHERE id=?", id); }
+  deleteMemory(id: string): void {
+    if (!this.rows("SELECT 1 AS x FROM memories WHERE id=?", id).length) return;
+    this.run("DELETE FROM memories WHERE id=?", id);
+    this.tomb([id]);
+  }
 
   /// 知识缓存的来源信息和过期标记（不动向量）
   setSource(id: string, source: MemorySource, stale: boolean, updated: number): void {
-    this.run("UPDATE memories SET source_path=?, source_anchor=?, source_hash=?, source_rev=?, stale=?, updated=? WHERE id=?",
-      source.path, source.anchor, source.hash, source.rev, stale ? 1 : 0, updated, id);
+    this.run("UPDATE memories SET source_path=?, source_anchor=?, source_hash=?, source_rev=?, stale=?, updated=?, mseq=? WHERE id=?",
+      source.path, source.anchor, source.hash, source.rev, stale ? 1 : 0, updated, this.bump(), id);
   }
 
-  setStale(id: string, stale: boolean): void { this.run("UPDATE memories SET stale=? WHERE id=?", stale ? 1 : 0, id); }
+  setStale(id: string, stale: boolean): void { this.run("UPDATE memories SET stale=?, mseq=? WHERE id=?", stale ? 1 : 0, this.bump(), id); }
 
   setSourcePath(noteId: string, path: string): void {
-    this.run("UPDATE memories SET source_path=? WHERE source_note=?", path, noteId);
+    this.run("UPDATE memories SET source_path=?, mseq=? WHERE source_note=? AND COALESCE(source_path,'')<>?", path, this.bump(), noteId, path);
   }
 
   /// 召回交给模型：hits + 1，更新 last_used
@@ -131,7 +203,12 @@ export class MemoryDB {
     return this.rows("SELECT id FROM memories WHERE source_note=? AND kind='knowledge'", noteId).map((r) => str(r.id));
   }
 
-  deleteBySource(noteId: string): void { this.run("DELETE FROM memories WHERE source_note=? AND kind='knowledge'", noteId); }
+  deleteBySource(noteId: string): void {
+    const ids = this.idsBySource(noteId);
+    if (!ids.length) return;
+    this.run("DELETE FROM memories WHERE source_note=? AND kind='knowledge'", noteId);
+    this.tomb(ids);
+  }
 
   // MARK: 知识缓存的提炼队列和来源
 
@@ -323,6 +400,9 @@ export class MemoryDB {
       this.run("DELETE FROM memory_derive");
       this.run("DELETE FROM memory_sources");
       this.run("DELETE FROM memory_reads");
+      // 删除记录也清掉：旧游标一律拿全量
+      this.run("DELETE FROM memory_tombs");
+      this.setMeta("mirror_floor", String(this.bump()));
     }
     if (knowledge) this.run("DELETE FROM memory_chunks");
   }

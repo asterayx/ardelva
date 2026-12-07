@@ -6,6 +6,7 @@ import { ToolError, parseHeaderLines, truncate, type AgentToolDef } from "../too
 import { withApiLabel } from "../apilog";
 import type { MCPServer } from "../types";
 import { describeFetchError, fetchSignal, getSecret } from "./util";
+import { isDefaultSearchMCP } from "../defaults";
 
 export interface MCPToolInfo {
   name: string;
@@ -137,7 +138,7 @@ export class MCPClient {
     const h = new Headers({ "Content-Type": "application/json", Accept: "application/json, text/event-stream" });
     if (this.initialized) h.set("MCP-Protocol-Version", this.protocolVersion);
     if (this.sessionID) h.set("Mcp-Session-Id", this.sessionID);
-    if (this.token) h.set("Authorization", `Bearer ${this.token}`);
+    if (this.token) h.set(...tokenHeader(this.server, url, this.token));
     for (const [k, v] of parseHeaderLines(this.server.headers)) {
       try { h.set(k, v); } catch { /* 非法请求头忽略 */ }
     }
@@ -183,6 +184,12 @@ export class MCPClient {
       throw new MCPError(`MCP ${describeFetchError(e)}`);
     }
   }
+}
+
+/// 访问令牌放在哪个请求头：一般是 Authorization: Bearer；预置的 Exa 搜索按 Exa 的要求放在 x-api-key
+export function tokenHeader(server: MCPServer, url: URL, token: string): [string, string] {
+  if (isDefaultSearchMCP(server) && url.hostname === "mcp.exa.ai") return ["x-api-key", token];
+  return ["Authorization", `Bearer ${token}`];
 }
 
 function matches(raw: unknown, id: number): boolean {
@@ -269,6 +276,8 @@ export function clearMCPSessions() { sessions.clear(); }
 export function exposedName(serverIndex: number, server: MCPServer, tool: string): string {
   const clean = (s: string) => Array.from(s, (ch) => (/^[A-Za-z0-9_-]$/.test(ch) ? ch : "_")).join("");
   let prefix = Array.from(clean(server.name)).slice(0, 16).join("");
+  // 预置的搜索 MCP 名称带中文：去掉多余的下划线，工具名是 Exa__web_search_exa、Parallel__web_search
+  if (isDefaultSearchMCP(server)) prefix = prefix.replace(/_+/g, "_").replace(/^_|_$/g, "");
   if (/^_*$/.test(prefix)) prefix = `s${serverIndex + 1}`;
   return `${prefix}__${clean(tool)}`.slice(0, 64);
 }
@@ -285,23 +294,39 @@ function mcpTool(server: MCPServer, index: number, info: MCPToolInfo): AgentTool
     async run(args, ctx) {
       const token = await getSecret(ctx, `mcp.${server.id}`);
       const client = mcpClient(server, token);
-      const { text, isError } = await client.callTool(info.name, args, fetchSignal(ctx.signal, CALL_TIMEOUT));
+      let res: { text: string; isError: boolean };
+      try {
+        res = await client.callTool(info.name, args, fetchSignal(ctx.signal, CALL_TIMEOUT));
+      } catch (e) {
+        if (e instanceof MCPError && e.status === 429 && isDefaultSearchMCP(server)) {
+          throw new ToolError(`「${server.name}」的免费额度暂时用完了（HTTP 429）。可以换用另一个搜索工具；用户也可以在设置的 MCP 服务器里给它填 Key 提高额度。`);
+        }
+        throw e;
+      }
+      const { text, isError } = res;
       if (isError) throw new ToolError(truncate(text || "MCP 工具返回错误"));
       return { text: truncate(text || "(空结果)") };
     },
   };
 }
 
+/// 预置的搜索 MCP 只提供搜索工具（读网页用 fetch_webpage），其他 MCP 全部提供
+export const exposesTool = (server: MCPServer, tool: string) => !isDefaultSearchMCP(server) || /search/i.test(tool);
+
 /// 读取所有启用的 MCP 服务器的工具（并行，每台有超时）。单个服务器失败不影响其他服务器。
+/// defaultSearchTools：其中来自预置搜索 MCP 的工具数（有时不再提供未配置的 search_web）
 export async function loadMCPTools(servers: MCPServer[], secret: (key: string) => Promise<string>,
-  signal?: AbortSignal): Promise<{ tools: AgentToolDef[]; errors: string[] }> {
+  signal?: AbortSignal): Promise<{ tools: AgentToolDef[]; errors: string[]; defaultSearchTools: number }> {
+  let defaultSearchTools = 0;
   const jobs = servers.map(async (s, i): Promise<[AgentToolDef[], string | undefined]> => {
     if (!s.enabled || !s.url.trim()) return [[], undefined];
     try {
       const token = await getSecret({ secret }, `mcp.${s.id}`);
       const client = mcpClient(s, token);
       const infos = await client.listTools(fetchSignal(signal, LIST_TIMEOUT));
-      return [infos.map((info) => mcpTool(s, i, info)), undefined];
+      const tools = infos.filter((info) => exposesTool(s, info.name)).map((info) => mcpTool(s, i, info));
+      if (isDefaultSearchMCP(s)) defaultSearchTools += tools.length;
+      return [tools, undefined];
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
       return [[], `MCP 服务器「${s.name}」连接失败：${msg}`];
@@ -318,5 +343,5 @@ export async function loadMCPTools(servers: MCPServer[], secret: (key: string) =
     }
     if (e) errors.push(e);
   }
-  return { tools, errors };
+  return { tools, errors, defaultSearchTools };
 }

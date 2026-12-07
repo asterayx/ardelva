@@ -1,0 +1,96 @@
+{
+  "//": "小节哈希（知识缓存的 source.hash）：服务器 src/memory/pages.ts 的 sectionHash 和 iOS Ardelva/Memory/MemoryMirror.swift 的 SectionHash 对照同一组用例。text 是选出的小节原文（规范化空白前），hash 是规范化空白后 sha256 的前 16 位；不存在为 null",
+  "cases": [
+    {
+      "name": "整篇（去掉属性）",
+      "md": "---\ntype: 组织\naliases: [华东]\n---\n\n# 华东机械\n\n## 基本情况\n\n- 华东机械在苏州\n- 主营数控机床\n\n## 联系人\n\n- 王总负责采购\n",
+      "anchor": "",
+      "text": "\n# 华东机械\n\n## 基本情况\n\n- 华东机械在苏州\n- 主营数控机床\n\n## 联系人\n\n- 王总负责采购\n",
+      "hash": "489786aa52276a87"
+    },
+    {
+      "name": "二级标题一节",
+      "md": "---\ntype: 组织\naliases: [华东]\n---\n\n# 华东机械\n\n## 基本情况\n\n- 华东机械在苏州\n- 主营数控机床\n\n## 联系人\n\n- 王总负责采购\n",
+      "anchor": "联系人",
+      "text": "## 联系人\n\n- 王总负责采购",
+      "hash": "2926089260a8a83c"
+    },
+    {
+      "name": "标题匹配不分大小写、忽略 # | ^ : [ ] 和多余空白",
+      "md": "# Acme\n\n## Key  Contacts: Sales\n\n- Bob\tin   sales\n\n## Other\n\nx\n",
+      "anchor": "key contacts  sales",
+      "text": "## Key  Contacts: Sales\n\n- Bob\tin   sales",
+      "hash": "630dc2c3a362eba7"
+    },
+    {
+      "name": "一节到下一个同级或更高级标题为止（含下级标题）",
+      "md": "## A\n\none\n\n### A.1\n\ntwo\n\n## B\n\nthree\n",
+      "anchor": "A",
+      "text": "## A\n\none\n\n### A.1\n\ntwo",
+      "hash": "a60b747666a57e93"
+    },
+    {
+      "name": "块 ID",
+      "md": "# P\n\n第一段\n续行 ^abc123\n\n第二段 ^def-456\n",
+      "anchor": "^abc123",
+      "text": "第一段\n续行",
+      "hash": "d50e872faa85d8f1"
+    },
+    {
+      "name": "块 ID（列表项）",
+      "md": "- 一\n- 二 ^li1\n  缩进续行\n",
+      "anchor": "^li1",
+      "text": "- 二",
+      "hash": "a378cad7517919c9"
+    },
+    {
+      "name": "空白规范化：多个空格、制表符、换行、全角空格都算一个空格",
+      "md": "## S\n\n  a\t\tb　　c  \n\n\nd  \n",
+      "anchor": "S",
+      "text": "## S\n\n  a\t\tb　　c  \n\n\nd",
+      "hash": "c70101483e4f8a19"
+    },
+    {
+      "name": "代码块里的 # 不是标题",
+      "md": "## 代码\n\n```\n## 不是标题\n```\n\n## 后面\n\ny\n",
+      "anchor": "代码",
+      "text": "## 代码\n\n```\n## 不是标题\n```",
+      "hash": "ba972a60ae379d3c"
+    },
+    {
+      "name": "没有属性块的整篇",
+      "md": "\n\n# 标题\n\n正文  内容\n",
+      "anchor": "",
+      "text": "\n\n# 标题\n\n正文  内容\n",
+      "hash": "473a8c9f10015992"
+    },
+    {
+      "name": "emoji 和非 BMP 字符",
+      "md": "## 😀 表情\n\n𠀀 字 ✓\n",
+      "anchor": "😀 表情",
+      "text": "## 😀 表情\n\n𠀀 字 ✓",
+      "hash": "f7a17af217b3e866"
+    },
+    {
+      "name": "结尾带 # 的标题",
+      "md": "## 标题 ##\n\n内容\n",
+      "anchor": "标题",
+      "text": "## 标题 ##\n\n内容",
+      "hash": "5ac18a07305c569f"
+    },
+    {
+      "name": "小节不存在",
+      "md": "---\ntype: 组织\naliases: [华东]\n---\n\n# 华东机械\n\n## 基本情况\n\n- 华东机械在苏州\n- 主营数控机床\n\n## 联系人\n\n- 王总负责采购\n",
+      "anchor": "不存在",
+      "text": null,
+      "hash": null
+    },
+    {
+      "name": "块不存在",
+      "md": "---\ntype: 组织\naliases: [华东]\n---\n\n# 华东机械\n\n## 基本情况\n\n- 华东机械在苏州\n- 主营数控机床\n\n## 联系人\n\n- 王总负责采购\n",
+      "anchor": "^nope",
+      "text": null,
+      "hash": null
+    }
+  ]
+}

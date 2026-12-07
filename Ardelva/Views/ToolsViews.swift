@@ -38,15 +38,21 @@ struct ToolsView: View {
                     Button { editingMCP = srv } label: {
                         HStack {
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(srv.name.isEmpty ? String(localized: "未命名") : srv.name).foregroundStyle(.primary)
+                                Text(srv.isDefaultSearch ? String(localized: String.LocalizationValue(srv.name))
+                                     : srv.name.isEmpty ? String(localized: "未命名") : srv.name).foregroundStyle(.primary)
                                 Text(srv.url).appFont(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                if srv.isDefaultSearch {
+                                    Text("未配置搜索服务时使用；可填 Key 提高额度").appFont(.caption).foregroundStyle(.secondary)
+                                }
                             }
                             Spacer()
                             if !srv.enabled { Text("已停用").appFont(.caption).foregroundStyle(.secondary) }
                         }
                     }
+                    .deleteDisabled(srv.isDefaultSearch)
                 }
                 .onDelete { offsets in
+                    // 预置的免费搜索不能删除（deleteMCPServer 会跳过它们）
                     let ids = offsets.map { store.mcpServers[$0].id }
                     ids.forEach { store.deleteMCPServer($0) }
                 }
@@ -221,6 +227,20 @@ struct MCPServerEditView: View {
 
     var body: some View {
         Form {
+            if draft.isDefaultSearch {
+                // 预置的免费搜索：名称和地址固定，只能填 Key、开关
+                Section {
+                    Text(draft.url).appFont(.caption, .mono).foregroundStyle(.secondary)
+                    SecureField(draft.sendsTokenAsAPIKey ? String(localized: "API Key（可选，作为 x-api-key 发送）")
+                                : String(localized: "API Key（可选，作为 Bearer 发送）"), text: $token)
+                    Toggle("启用", isOn: $draft.enabled)
+                    Toggle("调用工具前需要我确认", isOn: $draft.requiresApproval)
+                } header: {
+                    Text("默认搜索").appFont(.footnote)
+                } footer: {
+                    Text("未配置搜索服务时使用；可填 Key 提高额度").appFont(.footnote)
+                }
+            } else {
             Section {
                 TextField("名称（英文更好，会作为工具名前缀）", text: $draft.name)
                     .textInputAutocapitalization(.never)
@@ -247,6 +267,7 @@ struct MCPServerEditView: View {
             } header: {
                 Text("额外请求头（每行 Header: value）").appFont(.footnote)
             }
+            }
 
             Section {
                 Button {
@@ -260,7 +281,8 @@ struct MCPServerEditView: View {
                 if let message { Text(message) }
             }
         }
-        .navigationTitle(draft.name.isEmpty ? String(localized: "MCP 服务器") : draft.name)
+        .navigationTitle(draft.isDefaultSearch ? String(localized: String.LocalizationValue(draft.name))
+                         : draft.name.isEmpty ? String(localized: "MCP 服务器") : draft.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }

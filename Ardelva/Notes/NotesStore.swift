@@ -121,11 +121,51 @@ final class NotesStore {
     }
 
     private static let recentKey = "notes.recent"
-    /// 最近打开的笔记路径（最新的在前）
+    /// 最近打开的笔记路径（最新的在前）。云端模式下合并了服务器的「最近打开」（按账号同步，别的设备、网页打开的也在里面）
     var recent: [String] { UserDefaults.standard.stringArray(forKey: Self.recentKey) ?? [] }
     func touchRecent(_ path: String) {
         let list = [path] + recent.filter { $0 != path }
-        UserDefaults.standard.set(Array(list.prefix(50)), forKey: Self.recentKey)
+        UserDefaults.standard.set(Array(list.prefix(60)), forKey: Self.recentKey)
+        // 云端模式：记到服务器（按路径，服务器换成笔记 id；刚新建、还没同步上去的笔记会 404，忽略）
+        guard let api = cloudAPI else { return }
+        Task {
+            struct B: Encodable { var kind = "note"; var path: String }
+            if let r = try? await api.request("POST", "/recent", body: B(path: path), as: RecentList.self) { self.applyRecent(r.items) }
+        }
+    }
+
+    /// 服务器上的「最近打开」（GET /api/recent；见 server/src/protocol.ts 的 RecentItem）
+    struct RecentItem: Decodable {
+        var kind: String
+        var id: String
+        var ts: Double?
+        var path: String?
+    }
+    struct RecentList: Decodable { var items: [RecentItem] }
+    /// WebSocket 的 recent_changed 事件
+    struct RecentChangedEvent: Decodable { var items: [RecentItem] }
+
+    /// 连上服务器时拉取
+    func refreshRecent() async {
+        guard let api = cloudAPI else { return }
+        if let r = try? await api.request("GET", "/recent", as: RecentList.self) { applyRecent(r.items) }
+    }
+
+    /// 用服务器的列表重排本地的最近打开：服务器上的在前（笔记 id 按同步状态对应到本地路径），只在本机记过的接在后面
+    func applyRecent(_ items: [RecentItem]) {
+        guard cloud?.isActive == true else { return }
+        var paths: [String] = []
+        var seen = Set<String>()
+        for it in items where it.kind == "note" {
+            let candidates = [state.entries[it.id.uppercased()]?.path, it.path].compactMap { $0 }
+            guard let p = candidates.first(where: { exists($0) }) else { continue }
+            if seen.insert(NotePaths.key(p)).inserted { paths.append(p) }
+        }
+        for p in recent where !seen.contains(NotePaths.key(p)) {
+            seen.insert(NotePaths.key(p))
+            paths.append(p)
+        }
+        UserDefaults.standard.set(Array(paths.prefix(60)), forKey: Self.recentKey)
     }
 
     // MARK: 标签
@@ -393,6 +433,12 @@ final class NotesStore {
     func serverId(for path: String) -> String? {
         let k = NotePaths.key(path)
         return state.entries.first { NotePaths.key($0.value.path) == k }?.key
+    }
+
+    /// 服务器 id 对应的本机路径（同步过、文件还在才有）。记忆镜像核对工作知识的来源用
+    func localPath(serverId id: String) -> String? {
+        guard let e = state.entries[id] ?? state.entries[id.uppercased()], exists(e.path) else { return nil }
+        return e.path
     }
 
     /// 对话关联的笔记现在在哪：先按服务器 id 找（改过名也能找到），再按路径

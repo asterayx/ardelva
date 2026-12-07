@@ -3,7 +3,7 @@ import SwiftUI
 // MARK: - 记忆首页
 
 /// 记忆页。云端模式分两个页签：「关于你」（个人记忆，可以增、改、删）和「工作知识」（知识库的热缓存，只读）。
-/// 本机模式只有个人记忆。见 docs/memory-cache.md
+/// 有账号的本机模式（记忆镜像）同样两个页签；没有账号时只有个人记忆。见 docs/memory-cache.md
 struct MemoryView: View {
     @Environment(MemoryManager.self) private var memory
     @State private var filter = ""
@@ -14,7 +14,7 @@ struct MemoryView: View {
 
     enum MemoryTab: Hashable { case personal, knowledge }
 
-    private var showKnowledge: Bool { memory.isCloud && tab == .knowledge }
+    private var showKnowledge: Bool { memory.hasServerMemory && tab == .knowledge }
 
     private func matches(_ m: MemoryItem) -> Bool {
         filter.isEmpty || m.content.localizedCaseInsensitiveContains(filter) || m.category.contains(filter)
@@ -43,7 +43,7 @@ struct MemoryView: View {
 
     var body: some View {
         List {
-            if memory.isCloud {
+            if memory.hasServerMemory {
                 Section {
                     Picker("记忆类型", selection: $tab) {
                         Text("关于你").tag(MemoryTab.personal)
@@ -56,10 +56,11 @@ struct MemoryView: View {
                 .listRowInsets(EdgeInsets())
             }
 
-            if memory.status != nil || memory.lastError != nil {
+            if memory.status != nil || memory.lastError != nil || (memory.isMirror && memory.mirrorError != nil) {
                 Section {
                     if let s = memory.status { Label(s, systemImage: "hourglass") }
                     if let e = memory.lastError { Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
+                    if memory.isMirror, let e = memory.mirrorError { Label(e, systemImage: "icloud.slash").foregroundStyle(.secondary) }
                 }
             }
 
@@ -110,8 +111,14 @@ struct MemoryView: View {
         .confirmationDialog("清空工作知识，从知识库重新提炼？", isPresented: $confirmRebuild, titleVisibility: .visible) {
             Button("重建工作知识") { memory.rebuildKnowledge() }
         }
-        .refreshable { await memory.ensureEmbeddings() }
-        .task { if memory.isCloud { await memory.refreshFromCloud() } }
+        .refreshable {
+            if memory.isMirror { await memory.syncMirror() }
+            await memory.ensureEmbeddings()
+        }
+        .task {
+            if memory.isCloud { await memory.refreshFromCloud() }
+            if memory.isMirror { await memory.syncMirror() }
+        }
         // 迁移进行中：服务端只在完成时广播 memory_changed，这里定时刷新进度
         .task(id: memory.migration?.state == "running") {
             while memory.isCloud, memory.migration?.state == "running", !Task.isCancelled {
@@ -212,8 +219,10 @@ struct MemoryView: View {
             if let n = memory.knowledgeStats?.queued, n > 0 {
                 LabeledContent("等待重新提炼的页面", value: "\(n)")
             }
-            Button("重建工作知识") { confirmRebuild = true }
-                .disabled(memory.knowledgeStats?.available?.value == false)
+            if memory.isCloud {
+                Button("重建工作知识") { confirmRebuild = true }
+                    .disabled(memory.knowledgeStats?.available?.value == false)
+            }
         } header: {
             Text("工作知识").appFont(.footnote)
         } footer: {
@@ -437,7 +446,7 @@ struct MemoryEditView: View {
     }
 
     /// 到期时间只有云端支持，只给「近期状态」设置
-    private var canExpire: Bool { memory.isCloud && category == MemoryItem.expiringCategory }
+    private var canExpire: Bool { memory.hasServerMemory && category == MemoryItem.expiringCategory }
 
     var body: some View {
         Form {
@@ -482,7 +491,7 @@ struct MemoryEditView: View {
                         if let o = original {
                             // 到期时间：云端才发；没变时不传
                             var change: Date?? = nil
-                            if memory.isCloud {
+                            if memory.hasServerMemory {
                                 let old = o.expires.map { MemoryManager.dayString($0) }
                                 let new = newExpiry.map { MemoryManager.dayString($0) }
                                 if old != new { change = .some(newExpiry) }

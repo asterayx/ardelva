@@ -29,6 +29,7 @@ struct ArdelvaApp: App {
         n.cloud = c
         n.lang = NoteLang(s.settings)
         c.notes = n
+        m.notes = n
         _notes = State(initialValue: n)
         CloudPush.shared.attach(store: s, cloud: c, notes: n)
         _store = State(initialValue: s)
@@ -108,6 +109,8 @@ struct ContentView: View {
             if scenePhase == .active {
                 runner.importInbox()
                 memory.consolidateIfDue()
+                // 账号用户在本机模式：拉一次记忆镜像，发出排队的修改
+                memory.scheduleMirrorSync()
                 // 笔记可能在「文件」App 或其他编辑器里改过
                 notes.reload()
                 notes.scheduleSync(after: 1)

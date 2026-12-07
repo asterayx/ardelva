@@ -310,6 +310,65 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
 
 响应：`{"ok": true}`。
 
+### GET /api/memory/mirror?since=<cursor>
+
+手机镜像：iPhone 在本机模式（Agent 在手机上运行）下也要用账号的记忆，记忆的正本在服务端，手机保存一份镜像（设计见 `docs/memory-cache.md`「手机上的镜像」）。
+
+响应：
+
+```json
+{
+  "cursor": "3f2a9c1d:128",   // 下一次带上；客户端不要解析
+  "full": true,               // true：全量，用 upserts 替换整个镜像（本机还没发出去的修改除外）；false：since 之后的增量
+  "upserts": [MemoryItem],    // 含 kind、source、stale、expires、hits、lastUsed；不含向量。到期的近期状态也在里面，客户端自己跳过
+  "deletes": ["记忆 id"]       // 删除了的（全量时为空）
+}
+```
+
+- 没有 `since`、`since` 属于别的库（库重建）、比服务端当前还新、或早于保留的删除记录（服务端只留最近约 2,000 条删除）时给全量。`POST /api/memory/wipe` 清空记忆后，旧游标一律拿全量。
+- 每次改动（新增、修改、删除、撤销、工作知识的提炼、过期标记、来源改名）都会让那一条出现在下一次增量里；命中统计（`hits`、`lastUsed`）和向量的变化不算改动。
+
+### POST /api/memory/ops
+
+手机在本机模式下（包括离线时）改的个人记忆：先在手机上生效并排队，联网后按顺序发上来。
+
+请求：
+
+```json
+{
+  "since": "上次镜像的游标（可选）",
+  "ops": [{
+    "clientOpId": "UUID",            // 客户端生成；同一条重发时原样返回上次的结果，不重复执行（保留 30 天）
+    "op": "add" | "update" | "delete",
+    "id": "记忆 id",                  // add：手机上生成的 id，服务端没有这个 id 时沿用；update / delete：目标
+    "content": "string|null",
+    "category": "string|null",       // 不认识的类别改成「其他」
+    "core": "boolean|null",
+    "expires": "毫秒 | \"YYYY-MM-DD\" | null",  // update 时没有这个键 = 不变，null = 清除
+    "ts": 1764800000000              // 手机上的时间（目前只用于排查；按数组顺序执行，后到的为准）
+  }]
+}
+```
+
+一次最多 500 条。只动个人记忆，修改记录里记为「本机模式下修改」，可以照常撤销。
+
+响应：
+
+```json
+{
+  "results": [{ "clientOpId": "UUID", "status": "applied" | "unchanged" | "duplicate" | "missing" | "rejected", "id": "记忆 id|null", "error": "可选" }],
+  "cursor": "…",                // 等于 mirror.cursor
+  "mirror": { "cursor": "…", "full": false, "upserts": [], "deletes": [] }   // 执行后 since 之后的镜像（没有 since 时为全量）
+}
+```
+
+- `applied`：已执行（add 的 `id` 是实际的 id，通常就是手机给的）。
+- `unchanged`：update 没有变化。
+- `duplicate`：add 和已有的个人记忆重复，没有保存；手机删掉本机那条。
+- `missing`：目标已经不存在（在别处删了），当作完成。
+- `rejected`：不能执行：目标是工作知识（只读）、内容为空、`op` 不认识、add 的 id 被别的记忆占用。
+- 客户端只在应用了 `mirror` 之后才换用新的 `cursor`。
+
 ## 相关设置（AppSettings，客户端同步）
 
 | 字段 | 默认 | 作用 |
@@ -333,6 +392,6 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
 ## 工作知识（知识缓存）的规则
 
 - 只有大类为「实体」的页面（人、组织、项目及模板里定义的实体类型）参与提炼。提炼的单位是页面的二级标题（`##`）各一节；没有二级标题时整篇一节。每节 0 到 5 条，每条一句话。
-- 小节哈希：这一节原文（标题到下一个同级标题，或 `^块ID` 那一段）规范化空白后 sha256 的前 16 位。
+- 小节哈希：这一节原文（标题到下一个同级标题，或 `^块ID` 那一段）规范化空白后 sha256 的前 16 位。iPhone 本机模式用同一个算法核对本机文件（`Ardelva/Memory/MemoryMirror.swift`），两边用 `test/fixtures/memory-section-hash.json` 对照。
 - 笔记保存时（任何端、合并、从回收站恢复）立即核对引用它的小节：哈希不变的不动；变了或小节不在了的标为 `stale`，约 2 分钟没有新的修改后重新提炼（由 Durable Object 的 alarm 触发）。笔记删除时它的工作知识全部删除；从回收站恢复时整篇重新提炼。
 - 召回时跳过 `stale` 的条目；本来会被召回的换成一行「关于「页面 · 小节」的记忆正在更新，需要时用 note_read 读 [[页面#小节]]。」交给模型的条目 `hits + 1`、更新 `lastUsed`。
