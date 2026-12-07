@@ -79,6 +79,9 @@ final class MemoryManager {
     /// 上次成功拉到镜像的时间、最近一次同步的错误（不打扰用户，记忆页显示）
     private(set) var mirrorSyncedAt: Date?
     private(set) var mirrorError: String?
+    /// 记忆镜像连续同步失败的次数，和排着的重试
+    var mirrorFailStreak = 0
+    var mirrorRetry: Task<Void, Never>?
     private var cloudIndexed = "—"
     private var cloudLastConsolidation: Date?
     /// 云端：工作知识的概况、常驻字数、旧记忆迁移进度（本机模式为 nil）
@@ -1060,10 +1063,6 @@ extension MemoryManager {
             }
         }
     }
-
-    /// 记忆镜像连续同步失败的次数，和排着的重试
-    private var mirrorFailStreak = 0
-    private var mirrorRetry: Task<Void, Never>?
 
     /// 发出排队的修改，再拉镜像（增量；第一次或游标失效时全量）。失败时留着下次再试
     func syncMirror() async {
