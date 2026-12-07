@@ -95,11 +95,16 @@ const userMsg = (t) => ({ id: uuid(), role: "user", text: t, toolCalls: [], isEr
 
 async function waitRunDone(convId, ms) {
   const end = Date.now() + ms;
+  let c = null, lastStatus = "";
   while (Date.now() < end) {
-    const c = (await api("GET", `/api/conversations/${convId}`)).data;
+    c = (await api("GET", `/api/conversations/${convId}`)).data;
     if (c?.conversation && !c.run && c.messages.some((m) => m.role === "assistant" && !m.isNote && m.text)) return c;
+    const status = c?.run ? `${c.run.state ?? ""} ${c.run.status ?? ""}` : "无运行";
+    if (status !== lastStatus) { log(`  [${convId.slice(0, 8)}] ${status}`); lastStatus = status; }
     await new Promise((r) => setTimeout(r, 1000));
   }
+  // 超时：把运行状态和消息打出来，方便看卡在哪一步
+  console.error(JSON.stringify({ run: c?.run, messages: c?.messages?.map((m) => [m.role, m.isError, (m.text ?? "").slice(0, 300), m.toolCalls?.map((t) => t.name)]) }, null, 1));
   throw new Error("等待回复超时");
 }
 
