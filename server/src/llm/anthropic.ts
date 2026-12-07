@@ -68,7 +68,7 @@ export class AnthropicClient implements LLMClient {
       const idx: number = ev.index ?? 0;
       switch (ev.type) {
         case "message_start":
-          usage = { ...usage, ...(ev.message?.usage ?? {}) };
+          usage = mergeUsage(usage, ev.message?.usage);
           break;
         case "content_block_start": {
           const b = { ...(ev.content_block ?? {}) };
@@ -104,7 +104,7 @@ export class AnthropicClient implements LLMClient {
         case "message_delta":
           if (ev.delta?.stop_reason) stopReason = ev.delta.stop_reason;
           if (ev.delta?.stop_details) stopDetails = ev.delta.stop_details;
-          if (ev.usage) usage = { ...usage, ...ev.usage };
+          if (ev.usage) usage = mergeUsage(usage, ev.usage);
           break;
         case "error":
           throw new LLMError(`API 错误：${ev.error?.message ?? payload}`, 0, ev.error?.type === "overloaded_error");
@@ -134,6 +134,17 @@ export class AnthropicClient implements LLMClient {
     r.usage = usageFrom(usage);
     return r;
   }
+}
+
+/// 流式用量：message_start 带输入和缓存数，message_delta 带输出数；有的代理在 message_delta 里把缓存数写成 null 或 0，不能覆盖掉前面的
+function mergeUsage(a: any, b: any) {
+  const out = { ...a };
+  for (const [k, v] of Object.entries(b ?? {})) {
+    if (typeof v !== "number") continue;
+    if (v === 0 && typeof out[k] === "number" && out[k] > 0) continue;
+    out[k] = v;
+  }
+  return out;
 }
 
 function usageFrom(u: any) {

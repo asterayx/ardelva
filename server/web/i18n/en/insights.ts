@@ -23,6 +23,8 @@ export const insights: Record<string, string> = {
   "输入 / 输出": "Input / output",
   "输出 {n} tokens": "{n} tokens out",
   "缓存命中": "Cache hit rate",
+  "服务商没有返回": "Not reported by provider",
+  "缓存命中率只有在服务商的用量里返回缓存命中数时才能统计（vLLM 需要加 --enable-prompt-tokens-details）": "The cache hit rate can only be measured when the provider returns cached token counts in its usage data (vLLM needs --enable-prompt-tokens-details).",
   "工具调用": "Tool calls",
   "每天的任务数": "Runs per day",
   "{date}：{runs} 次，出错 {errors}": "{date}: {runs} {runs:run:runs}, {errors} {errors:error:errors}",

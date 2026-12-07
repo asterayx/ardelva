@@ -590,8 +590,7 @@ function FormatBar({ get, onAttach, onTemplate, onAI }: { get: () => EditorHandl
   );
   return (
     <div className="format-bar">
-      {b(t("撤销（⌘Z）"), <Undo2 size={15} />, (h) => { if (h.view) undo(h.view); })}
-      {b(t("重做（⇧⌘Z）"), <Redo2 size={15} />, (h) => { if (h.view) redo(h.view); })}
+      <div className="fb-group">
       {b(t("标题"), <Heading size={15} />, (h) => h.linePrefix("## "))}
       {b(t("加粗（⌘B）"), <Bold size={15} />, (h) => h.wrap("**", "**"))}
       {b(t("斜体（⌘I）"), <Italic size={15} />, (h) => h.wrap("*", "*"))}
@@ -605,7 +604,13 @@ function FormatBar({ get, onAttach, onTemplate, onAI }: { get: () => EditorHandl
       {b(t("标签"), <Hash size={15} />, (h) => h.insert("#"))}
       <button className="icon-btn sm" title={t("插入图片或文件")} aria-label={t("插入图片或文件")} onMouseDown={(e) => e.preventDefault()} onClick={onAttach}><Paperclip size={15} /></button>
       <button className="icon-btn sm" title={t("插入模板")} aria-label={t("插入模板")} onMouseDown={(e) => e.preventDefault()} onClick={onTemplate}><LayoutTemplate size={15} /></button>
+      </div>
+      {/* 放不下一行时这一组整体换到第二行、居中 */}
+      <div className="fb-group fb-hist">
+      {b(t("撤销（⌘Z）"), <Undo2 size={15} />, (h) => { if (h.view) undo(h.view); })}
       <button className="icon-btn sm ai-btn" title={t("助理（⌘J）：问这篇，或让它写在选中的地方 / 光标处")} aria-label={t("助理")} onMouseDown={(e) => e.preventDefault()} onClick={onAI}><Sparkles size={15} /></button>
+      {b(t("重做（⇧⌘Z）"), <Redo2 size={15} />, (h) => { if (h.view) redo(h.view); })}
+      </div>
     </div>
   );
 }

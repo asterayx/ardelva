@@ -1465,3 +1465,4 @@
 "正在后台生成 PDF，好了会提示；可以继续编辑或者离开" = "Creating the PDF in the background. You'll be told when it's ready; keep editing or leave.";
 "下载 PDF 失败：%@" = "Couldn't download the PDF: %@";
 "正在下载 PDF…" = "Downloading PDF…";
+"服务商没有返回" = "Not reported by provider";

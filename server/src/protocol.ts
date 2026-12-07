@@ -294,6 +294,8 @@ export interface RunLog {
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
+  /// 服务商在用量里返回过缓存命中数（没返回时 cacheReadTokens 恒为 0，不代表没命中）
+  cacheReported?: boolean;
   firstTokenMs: number | null;
   llmMs: number;
   toolMs: number;

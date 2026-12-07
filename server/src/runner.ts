@@ -609,6 +609,7 @@ export class Runner {
       l.inputTokens += r?.usage?.input ?? 0;
       l.outputTokens += r?.usage?.output ?? 0;
       l.cacheReadTokens += r?.usage?.cacheRead ?? 0;
+      if (r?.usage?.cacheRead != null) l.cacheReported = true;
       l.llmMs += dur;
       if (l.firstTokenMs == null && firstToken != null) l.firstTokenMs = firstToken;
     });

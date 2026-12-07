@@ -168,6 +168,7 @@ struct RunStatsView: View {
     }
 
     private func cacheRate(_ t: CloudTotals) -> String {
+        if t.cacheReported == false, (t.runs ?? 0) > 0 { return String(localized: "服务商没有返回") }
         if let r = t.cacheHitRate { return StatFormat.percent(r) }
         return StatFormat.ratio(t.cacheReadTokens, t.inputTokens)
     }

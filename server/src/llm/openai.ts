@@ -1,6 +1,6 @@
 import type { Attachment, ChatMessage, Provider } from "../types";
 import {
-  type AttachmentCache, type CompleteOptions, type LLMClient, type LLMResult, LLMError,
+  type AttachmentCache, type CompleteOptions, type LLMClient, type LLMResult, type LLMUsage, LLMError,
   effortOf, emptyAttachmentCache, imageMimeOf, fetchWithRetry, parseJSONObject, withContext, providerHeaders, readSSE, rootBase, shortId,
 } from "./core";
 
@@ -44,7 +44,7 @@ export class OpenAIClient implements LLMClient {
         stopReason: choice.finish_reason,
       };
       r.notice = notice(r.stopReason);
-      if (obj.usage) r.usage = { input: obj.usage.prompt_tokens ?? 0, output: obj.usage.completion_tokens ?? 0, cacheRead: obj.usage.prompt_tokens_details?.cached_tokens };
+      if (obj.usage) r.usage = openaiUsage(obj.usage);
       return r;
     }
 
@@ -57,7 +57,7 @@ export class OpenAIClient implements LLMClient {
       let obj: any;
       try { obj = JSON.parse(payload); } catch { return; }
       if (obj.error) throw new LLMError(`API 错误：${obj.error.message ?? payload}`);
-      if (obj.usage) usage = { input: obj.usage.prompt_tokens ?? 0, output: obj.usage.completion_tokens ?? 0, cacheRead: obj.usage.prompt_tokens_details?.cached_tokens };
+      if (obj.usage) usage = openaiUsage(obj.usage);
       const choice = obj.choices?.[0];
       if (!choice) return;
       if (choice.finish_reason) finish = choice.finish_reason;
@@ -151,4 +151,13 @@ export function convert(msgs: ChatMessage[], c: AttachmentCache, vision: boolean
     }
   }
   return out;
+}
+
+/// OpenAI 兼容接口的用量。缓存命中数各家放的位置不同：OpenAI / vLLM / OpenRouter 在 prompt_tokens_details.cached_tokens，
+/// DeepSeek 是 prompt_cache_hit_tokens，Moonshot 是顶层 cached_tokens，有的网关转 Anthropic 时用 cache_read_input_tokens
+export function openaiUsage(u: any): LLMUsage {
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
+  const cacheRead = num(u?.prompt_tokens_details?.cached_tokens) ?? num(u?.prompt_cache_hit_tokens) ?? num(u?.cached_tokens)
+    ?? num(u?.cache_read_input_tokens) ?? num(u?.input_tokens_details?.cached_tokens);
+  return { input: num(u?.prompt_tokens) ?? num(u?.input_tokens) ?? 0, output: num(u?.completion_tokens) ?? num(u?.output_tokens) ?? 0, cacheRead };
 }

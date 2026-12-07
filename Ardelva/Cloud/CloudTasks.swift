@@ -266,6 +266,7 @@ struct CloudTotals: Decodable, Hashable {
     var outputTokens: Double?
     var cacheReadTokens: Double?
     var cacheHitRate: Double?
+    var cacheReported: Bool?
     var avgFirstTokenMs: Double?
     var avgDurationMs: Double?
     var toolCalls: Double?

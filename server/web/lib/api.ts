@@ -192,7 +192,7 @@ export interface Stats {
   days: StatsDay[];
   totals: {
     runs: number; ok: number; errors: number; inputTokens: number; outputTokens: number; cacheReadTokens: number;
-    cacheHitRate: number; avgFirstTokenMs: number; avgDurationMs: number; toolCalls: number; toolErrors: number;
+    cacheHitRate: number; cacheReported?: boolean; avgFirstTokenMs: number; avgDurationMs: number; toolCalls: number; toolErrors: number;
   };
   topTools: { name: string; count: number; errors: number; avgMs: number }[];
 }

@@ -57,7 +57,9 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
                 <div className="stat"><div className="label">{t("首字延迟")}</div><div className="value">{ms(tot.avgFirstTokenMs)}</div><div className="sub">{t("平均")}</div></div>
                 <div className="stat"><div className="label">{t("任务耗时")}</div><div className="value">{ms(tot.avgDurationMs)}</div><div className="sub">{t("平均")}</div></div>
                 <div className="stat"><div className="label">{t("输入 / 输出")}</div><div className="value">{num(tot.inputTokens)}</div><div className="sub">{t("输出 {n} tokens", { n: num(tot.outputTokens) })}</div></div>
-                <div className="stat"><div className="label">{t("缓存命中")}</div><div className="value">{(tot.cacheHitRate * 100).toFixed(0)}%</div><div className="sub">{num(tot.cacheReadTokens)} tokens</div></div>
+                <div className="stat"><div className="label">{t("缓存命中")}</div>{tot.cacheReported === false && tot.runs > 0
+                  ? <><div className="value">—</div><div className="sub" title={t("缓存命中率只有在服务商的用量里返回缓存命中数时才能统计（vLLM 需要加 --enable-prompt-tokens-details）")}>{t("服务商没有返回")}</div></>
+                  : <><div className="value">{(tot.cacheHitRate * 100).toFixed(0)}%</div><div className="sub">{num(tot.cacheReadTokens)} tokens</div></>}</div>
                 <div className="stat"><div className="label">{t("工具调用")}</div><div className="value">{tot.toolCalls}</div><div className="sub">{tot.toolErrors ? t("{n} 次出错", { n: tot.toolErrors }) : t("没有出错")}</div></div>
               </div>
               <div className="section">

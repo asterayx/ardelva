@@ -546,7 +546,7 @@ export class UserAgent extends DurableObject<Env> {
     const byDay = new Map(dates.map((d) => [d, blank()]));
     const total = blank();
     const tools = new Map<string, { count: number; errors: number; ms: number }>();
-    let toolCalls = 0, toolErrors = 0;
+    let toolCalls = 0, toolErrors = 0, cacheReported = false;
     const add = (a: Agg, l: RunLog) => {
       a.runs++;
       if (l.status === "ok" || l.status === "max_steps") a.ok++;
@@ -560,6 +560,7 @@ export class UserAgent extends DurableObject<Env> {
       if (!day) continue;
       add(day, l);
       add(total, l);
+      if (l.cacheReported) cacheReported = true;
       for (const st of l.stepDetails ?? []) for (const t of st.tools) {
         const x = tools.get(t.name) ?? { count: 0, errors: 0, ms: 0 };
         x.count++; x.ms += t.durationMs; if (t.isError) { x.errors++; toolErrors++; }
@@ -574,7 +575,7 @@ export class UserAgent extends DurableObject<Env> {
       totals: {
         ...view(total),
         cacheHitRate: total.inputTokens ? Math.round((total.cacheReadTokens / total.inputTokens) * 1000) / 1000 : 0,
-        toolCalls, toolErrors,
+        toolCalls, toolErrors, cacheReported,
       },
       topTools: [...tools.entries()].sort((a, b) => b[1].count - a[1].count).slice(0, 15)
         .map(([name, x]) => ({ name, count: x.count, errors: x.errors, avgMs: Math.round(x.ms / x.count) })),
