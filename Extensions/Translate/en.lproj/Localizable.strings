@@ -18,6 +18,7 @@
 "%@没有成功" = "%@ failed";
 "%@（%@）" = "%1$@ (%2$@)";
 "%@（HTTP %lld）" = "%@ (HTTP %lld)";
+"%@：%@" = "%1$@: %2$@";
 "%lld 个对话在运行" = "%lld chats running";
 "%lld 个文件 · %@" = "%lld files · %@";
 "%lld 个文档 · %lld 段对话" = "%lld documents · %lld chat passages";
@@ -402,6 +403,7 @@
 "只在本机的笔记删除后不能恢复。" = "Notes stored only on this device can't be restored after deletion.";
 "合并重复、修正矛盾、清理过期的计划、调整核心资料。所有修改都可以在修改记录里撤销。" = "Merges duplicates, fixes contradictions, clears out expired plans and adjusts core facts. Every change can be undone in Change history.";
 "同时连接这个账号的 Google 日历" = "Also connect this account's Google Calendar";
+"同步失败时不打扰你，会自动重试（5 秒起，最长每 5 分钟一次）。从 %@ 开始统计。" = "Failed syncs retry automatically without interrupting you (from 5 seconds up to every 5 minutes). Counting since %@.";
 "同步对话失败：%@" = "Couldn't sync chats: %@";
 "同步记忆失败：%@" = "Couldn't sync memory: %@";
 "同步配置失败：%@" = "Couldn't sync settings: %@";
@@ -509,6 +511,7 @@
 "对检索结果精排，决定最终放进对话的记忆。Qwen3-Reranker 在 vLLM 上通常需要套用官方指令模板；用「测试」看相关和无关内容的分数是否拉得开。" = "Re-ranks search results to decide which memories go into the chat. Qwen3-Reranker on vLLM usually needs the official instruction template; use \"Test\" to check that relevant and irrelevant content score clearly apart.";
 "对话" = "Chats";
 "对话 · %lld 个在运行" = "Chats · %lld running";
+"对话列表" = "Chat list";
 "对话片段" = "Chat passages";
 "导入" = "Import";
 "导入转写文件…" = "Import transcript file…";
@@ -824,6 +827,7 @@
 "最外层" = "Top level";
 "最近" = "Recents";
 "最近 7 天" = "Previous 7 days";
+"最近一次：%@" = "Last: %@";
 "最近出错" = "Recent errors";
 "最近出错的调用" = "Recent failed calls";
 "最近打开" = "Recently opened";
@@ -1032,6 +1036,7 @@
 "清空所有记忆" = "Erase all memories";
 "清空资料索引" = "Erase search index";
 "清除" = "Clear";
+"清零" = "Reset";
 "源码" = "Source";
 "点一下查看" = "Tap to view";
 "点右上角 + 从模板添加" = "Tap + in the top-right corner to add one from a template";
@@ -1152,6 +1157,7 @@
 "缺陷" = "Bug";
 "网址无效" = "Invalid URL";
 "网址，例如 https://example.com" = "URL, e.g. https://example.com";
+"网络同步失败（本机）" = "Network sync failures (this device)";
 "网络错误" = "Network error";
 "网页" = "Web page";
 "网页 HTML" = "Web page (HTML)";

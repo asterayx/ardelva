@@ -596,6 +596,9 @@ final class NotesStore {
         }
     }
 
+    /// 连续同步失败的次数（决定下次重试等多久）
+    private var failStreak = 0
+
     func sync() async {
         guard let cloud, cloud.isActive, let api = cloud.api else { return }
         if isSyncing { again = true; return }
@@ -611,12 +614,15 @@ final class NotesStore {
             do {
                 try await pull(api)
                 try await push(api)
-                syncError = nil
+                failStreak = 0
                 lastSync = Date()
             } catch is CancellationError {
                 break
             } catch {
-                syncError = String(localized: "笔记同步失败：\(error.localizedDescription)")
+                // 网络同步失败：不在界面上提示，记进统计，过一会儿自动再试
+                SyncFailures.shared.record(.notes, error)
+                failStreak += 1
+                scheduleSync(after: SyncFailures.backoff(failStreak))
                 break
             }
             saveState()

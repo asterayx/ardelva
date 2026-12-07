@@ -1061,6 +1061,10 @@ extension MemoryManager {
         }
     }
 
+    /// 记忆镜像连续同步失败的次数，和排着的重试
+    private var mirrorFailStreak = 0
+    private var mirrorRetry: Task<Void, Never>?
+
     /// 发出排队的修改，再拉镜像（增量；第一次或游标失效时全量）。失败时留着下次再试
     func syncMirror() async {
         guard let api = cloud?.api, let account = mirrorAccount() else { return }
@@ -1073,8 +1077,19 @@ extension MemoryManager {
             do {
                 try await syncMirrorOnce(api, account: account)
                 mirrorError = nil
+                mirrorFailStreak = 0
             } catch {
-                mirrorError = String(localized: "同步记忆失败：\(error.localizedDescription)")
+                // 网络同步失败：不在界面上提示，记进统计，过一会儿自动再试（排队的修改留着）
+                if error is CancellationError { return }
+                SyncFailures.shared.record(.memory, error)
+                mirrorFailStreak += 1
+                let wait = SyncFailures.backoff(mirrorFailStreak)
+                mirrorRetry?.cancel()
+                mirrorRetry = Task { [weak self] in
+                    try? await Task.sleep(for: .seconds(wait))
+                    guard !Task.isCancelled else { return }
+                    await self?.syncMirror()
+                }
                 return
             }
         } while mirrorAgain

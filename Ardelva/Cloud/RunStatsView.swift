@@ -132,6 +132,26 @@ struct RunStatsView: View {
                     Text("服务器向模型服务商、向量/重排、搜索、网页提取、地图、MCP、自定义工具等发出的每一次请求，以及每次运行 Python 的 Cloudflare 沙盒（分冷启动 / 热启动，首字节 = 容器准备好的时间）。首字节 = 收到响应头的时间；P95 = 95% 的调用快于这个时间。手机上直接调用的服务（本机模式、语音识别、朗读）不在这里。").appFont(.footnote)
                 }
             }
+            // 本机的网络同步失败（界面上不提示，后台自动重试）
+            Section {
+                let f = SyncFailures.shared
+                ForEach(SyncFailures.Kind.allCases, id: \.self) { k in
+                    LabeledContent(k.label, value: StatFormat.count(Double(f.count(k))))
+                }
+                if let at = f.lastAt, let reason = f.lastReason {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("最近一次：\(at.formatted(date: .abbreviated, time: .shortened))").appFont(.footnote)
+                        Text(reason).appFont(.caption).foregroundStyle(.secondary).lineLimit(3)
+                    }
+                }
+                if f.total > 0 {
+                    Button("清零", role: .destructive) { f.reset() }
+                }
+            } header: {
+                Text("网络同步失败（本机）").appFont(.footnote)
+            } footer: {
+                Text("同步失败时不打扰你，会自动重试（5 秒起，最长每 5 分钟一次）。从 \(SyncFailures.shared.since.formatted(date: .abbreviated, time: .omitted)) 开始统计。").appFont(.footnote)
+            }
             Section {
                 if runs.isEmpty && !loading {
                     Text("还没有运行记录").foregroundStyle(.secondary)

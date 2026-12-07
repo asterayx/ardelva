@@ -528,10 +528,24 @@ final class CloudSession {
                 }
             }
             if let open = store.visibleConversationID { await loadConversation(open) }
+            convFailStreak = 0
         } catch {
-            lastError = String(localized: "同步对话失败：\(error.localizedDescription)")
+            // 网络同步失败：不在界面上提示，记进统计，过一会儿自动再试
+            if error is CancellationError { return }
+            SyncFailures.shared.record(.conversations, error)
+            convFailStreak += 1
+            let wait = SyncFailures.backoff(convFailStreak)
+            convRetry?.cancel()
+            convRetry = Task { [weak self] in
+                try? await Task.sleep(for: .seconds(wait))
+                guard !Task.isCancelled else { return }
+                await self?.syncConversations()
+            }
         }
     }
+    /// 拉对话列表连续失败的次数，和排着的重试
+    private var convFailStreak = 0
+    private var convRetry: Task<Void, Never>?
 
     /// 聊天页打开时调用：从服务端加载完整消息
     func openConversation(_ id: UUID) async {

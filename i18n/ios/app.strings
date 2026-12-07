@@ -51,3 +51,11 @@
 "下载 PDF 失败：%@" = "Couldn't download the PDF: %@";
 "正在下载 PDF…" = "Downloading PDF…";
 "服务商没有返回" = "Not reported by provider";
+
+// 网络同步失败统计（Ardelva/Cloud/SyncFailures.swift、RunStatsView）
+"对话列表" = "Chat list";
+"清零" = "Reset";
+"最近一次：%@" = "Last: %@";
+"网络同步失败（本机）" = "Network sync failures (this device)";
+"同步失败时不打扰你，会自动重试（5 秒起，最长每 5 分钟一次）。从 %@ 开始统计。" = "Failed syncs retry automatically without interrupting you (from 5 seconds up to every 5 minutes). Counting since %@.";
+"%@：%@" = "%1$@: %2$@";
