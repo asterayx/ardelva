@@ -7,7 +7,8 @@ import { ArrowLeft, FileDown } from "lucide-react";
 import { api } from "../lib/api";
 import { NotesAPI, type NoteMeta } from "../lib/notes";
 import { printableMarkdown, withTitle } from "../../src/notes/print";
-import { brandFontIsSerif, brandFontStack, loadBrand, pickLogo, type Brand } from "../../src/notes/brand";
+import { brandFontIsSerif, brandFontStack, brandOf, printBrand, type HeaderSlot, type PrintBrand } from "../../src/notes/brand";
+import { BrandAPI } from "../lib/brand";
 import { preprocessMath } from "../markdown/math";
 import { highlight } from "../markdown/highlight";
 import { rehypeListNumbers } from "../markdown/listNumbers";
@@ -17,11 +18,12 @@ import { locale, t as tr } from "../lib/i18n";
 // 浏览器自己的页眉页脚（网址、日期）要在打印窗口里关掉（Chrome：「更多设置 → 页眉和页脚」；Safari 默认没有）。
 // 服务器导出 PDF 也用这一页：容器里的 Chromium 打开它，window.__ARDELVA_PRINT__ 直接给出整理好的 Markdown（PrintJob，
 // 见 src/notes/pdf.ts），不登录、不访问网络；排完后 window.__PRINT_STATE__ 变成 "done"（出错时是 "error: …"），再由 Chromium 存成 PDF。
-// 知识库里填好了「品牌规范」页面时（src/notes/brand.ts）按公司品牌排：标题、正文、链接、表头、引用用品牌色，字体用品牌字体
-// （没装时退回 Noto），第一页标题上面放 Logo、之后各页页眉左边放小 Logo，页脚中间是「页脚文字」。没有品牌时和原来完全一样。
+// 设置里打开了「导出 PDF 时套用品牌」时（设置 → 品牌，src/notes/brand.ts）按公司品牌排：标题、正文、链接、表头、引用用品牌色，
+// 字体用品牌字体（没装时退回 Noto），页眉左右两格、页脚按设置放（Logo 用 paged.js 的 running 元素放进页眉），
+// 有浅色背景用的 Logo 时第一页标题上面放大 Logo。没有品牌时和原来完全一样。
 
 /// 服务器导出时注入的数据
-export interface PrintJob { md: string; title: string; path: string; updated: number; today: string; brand?: Brand }
+export interface PrintJob { md: string; title: string; path: string; updated: number; today: string; brand?: PrintBrand }
 const markState = (s: string) => { (window as { __PRINT_STATE__?: string }).__PRINT_STATE__ = s; };
 
 const today = () => {
@@ -43,27 +45,48 @@ const SANS = "'Noto Sans Variable', 'Noto Sans SC Variable', sans-serif";
 const SERIF = "'Noto Serif Variable', 'Noto Serif SC Variable', 'Songti SC', serif";
 
 /// 打印页的样式（交给 paged.js：@page 规则生成页眉页脚，其余是正文排版）
-function pageCSS(title: string, path: string, date: string, brand?: Brand | null) {
+/// 页眉一格的 content（品牌设置里选的）：Logo 是 running 元素，没有 Logo 时空着
+function slotContent(s: HeaderSlot, title: string, date: string, brand: PrintBrand): string {
+  switch (s) {
+    case "logo": return brand.logo ? "element(brandLogo)" : `""`;
+    case "title": return cssString(title);
+    case "date": return cssString(date);
+    case "title+date": return cssString(`${title}  ·  ${date}`);
+    case "text": return cssString(brand.header.text ?? "");
+    default: return `""`;
+  }
+}
+
+/// 页眉里用到了 Logo
+const headerLogo = (b: PrintBrand | null | undefined) => !!b?.logo && (b.header.left === "logo" || b.header.right === "logo");
+
+function pageCSS(title: string, path: string, date: string, brand?: PrintBrand | null) {
   const folder = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
   const meta = "font-family: 'Noto Sans Variable', 'Noto Sans SC Variable', sans-serif; font-size: 8pt; color: #8a867e;";
-  // 有品牌 Logo 时页眉左边是 Logo，标题挪到右边和日期放在一起；有页脚文字时放在页脚中间
-  const logo = !!brand?.logo;
-  const footer = brand?.footer ? `\n  @bottom-center { content: ${cssString(brand.footer)}; ${meta} vertical-align: top; padding-top: 3mm; }` : "";
-  return `
-@page {
-  size: A4;
-  margin: 22mm 19mm 20mm 19mm;
-  @top-left { content: ${logo ? "element(brandLogo)" : cssString(title)}; ${meta} vertical-align: bottom; padding-bottom: 3mm; border-bottom: 0.5pt solid #d8d4cc; }
-  @top-center { content: ""; vertical-align: bottom; padding-bottom: 3mm; border-bottom: 0.5pt solid #d8d4cc; }
-  @top-right { content: ${cssString(logo ? `${title}  ·  ${date}` : date)}; ${meta} vertical-align: bottom; padding-bottom: 3mm; border-bottom: 0.5pt solid #d8d4cc; }
-  @bottom-left { content: ${cssString(folder)}; ${meta} vertical-align: top; padding-top: 3mm; }
-  @bottom-right { content: counter(page) " / " counter(pages); ${meta} vertical-align: top; padding-top: 3mm; }${footer}
-}
+  // 没有品牌：页眉左边标题、右边日期，页脚左边文件夹、右边页码（和以前一字不差）。有品牌时按设置放，页脚文字在中间
+  const left = brand ? slotContent(brand.header.left, title, date, brand) : cssString(title);
+  const right = brand ? slotContent(brand.header.right, title, date, brand) : cssString(date);
+  const noHeader = !!brand && brand.header.left === "none" && brand.header.right === "none";
+  const rule = "vertical-align: bottom; padding-bottom: 3mm; border-bottom: 0.5pt solid #d8d4cc;";
+  const top = noHeader ? "" : `
+  @top-left { content: ${left}; ${meta} ${rule} }
+  @top-center { content: ""; ${rule} }
+  @top-right { content: ${right}; ${meta} ${rule} }`;
+  const folderBox = !brand || brand.footer.showFolder ? `\n  @bottom-left { content: ${cssString(folder)}; ${meta} vertical-align: top; padding-top: 3mm; }` : "";
+  const pageBox = !brand || brand.footer.showPageNumber ? `\n  @bottom-right { content: counter(page) " / " counter(pages); ${meta} vertical-align: top; padding-top: 3mm; }` : "";
+  const footer = brand?.footer.text ? `\n  @bottom-center { content: ${cssString(brand.footer.text)}; ${meta} vertical-align: top; padding-top: 3mm; }` : "";
+  // 第一页默认不要页眉（大标题在上面）；品牌设置里可以打开
+  const first = noHeader || brand?.header.firstPage ? "" : `
 @page :first {
   @top-left { content: none; border: none; }
   @top-center { content: none; border: none; }
   @top-right { content: none; border: none; }
-}
+}`;
+  return `
+@page {
+  size: A4;
+  margin: 22mm 19mm 20mm 19mm;${top}${folderBox}${pageBox}${footer}
+}${first}
 .print-doc { font-family: 'Noto Serif Variable', 'Noto Serif SC Variable', 'Songti SC', serif; font-size: 10.5pt; line-height: 1.78; color: #1d1c1a; text-align: left; orphans: 2; widows: 2; }
 /* paged.js 给跨页的元素加 text-align-last: justify（整篇容器也会跨页，子元素都继承了）：只留给跨页的段落 */
 .print-doc:not(p), .print-doc *:not(p) { text-align-last: auto !important; }
@@ -114,16 +137,17 @@ function pageCSS(title: string, path: string, date: string, brand?: Brand | null
 ` + (brand ? brandCSS(brand) : "");
 }
 
-/// 品牌部分的样式：品牌色写成 CSS 变量（没给的槽位按原来的颜色），字体先写品牌字体再写原来的备用字体
-function brandCSS(b: Brand): string {
+/// 品牌部分的样式：品牌色写成 CSS 变量（没给的颜色按原来的），字体先写品牌字体再写原来的备用字体。
+/// Logo 写死高度、宽度 auto：只有 viewBox、没写宽高的 SVG 也按比例显示（没有固有尺寸时 max-height 不起作用）
+function brandCSS(b: PrintBrand): string {
   const c = b.colors;
   const hex = (...v: (string | undefined)[]) => { const x = v.find(Boolean); return x ? `#${x}` : null; };
   const vars = Object.entries({
-    "--brand-text": hex(c.dk1), "--brand-head": hex(c.dk2, c.accent1), "--brand-link": hex(c.hlink, c.accent1),
-    "--brand-accent": hex(c.accent1, c.dk2), "--brand-tint": hex(c.lt2),
+    "--brand-text": hex(c.text), "--brand-head": hex(c.heading, c.primary), "--brand-link": hex(c.link, c.primary),
+    "--brand-accent": hex(c.primary, c.heading), "--brand-tint": hex(c.tint),
   }).filter(([, v]) => v).map(([k, v]) => `${k}: ${v};`).join(" ");
   // 品牌字体是无衬线的（微软雅黑、Calibri…）时备用字体也用无衬线的，免得没装品牌字体时变成宋体
-  const stack = (f: Brand["fonts"]["body"]) => {
+  const stack = (f: PrintBrand["fonts"]["body"]) => {
     const head = brandFontStack(f);
     return head ? `${head}, ${brandFontIsSerif(f) ? SERIF : SANS}` : null;
   };
@@ -136,15 +160,16 @@ ${body ? `.print-doc table, .print-doc .doc-meta { font-family: ${body}; }\n` : 
 .print-doc .doc-meta { border-bottom: 0.8pt solid var(--brand-accent, #1d1c1a); }
 .print-doc blockquote { border-left-color: var(--brand-accent, #c9c2b4); background: var(--brand-tint, #f7f5f1); }
 .print-doc th { background: var(--brand-tint, #f1efea); color: var(--brand-head, #1d1c1a); border-bottom: 1pt solid var(--brand-accent, #d6d1c7); }
-.print-doc img.brand-logo { display: block; width: auto; height: auto; max-height: 13mm; max-width: 60mm; object-fit: contain; object-position: left center; margin: 0 0 5mm; border-radius: 0; }
+.print-doc img.brand-logo { display: block; width: auto; height: 13mm; max-width: 60mm; object-fit: contain; object-position: left center; margin: 0 0 5mm; border-radius: 0; }
 .print-doc > .brand-logo + h1 { font-size: 23pt; font-weight: 700; letter-spacing: 0.01em; margin: 2mm 0 2.5mm; }
 .brand-logo-run { position: running(brandLogo); }
-.brand-logo-run img { display: block; width: auto; height: auto; max-height: 8mm; max-width: 45mm; margin: 0; }
+.brand-logo-run img { display: block; width: auto; height: 8mm; max-width: 45mm; object-fit: contain; margin: 0; }
+.brand-logo-run.right img { margin-left: auto; object-position: right center; }
 `;
 }
 
 /// 网页里打开时：读笔记和全部笔记的列表，整理成通用 Markdown
-async function loadNote(id: string): Promise<{ md: string; title: string; path: string; updated: number; brand: Brand | null }> {
+async function loadNote(id: string): Promise<{ md: string; title: string; path: string; updated: number; brand: PrintBrand | null }> {
   const { note, content } = await NotesAPI.read(id);
   if (content == null) throw new Error(tr("这不是一篇笔记"));
   const all = (await api<{ changes: NoteMeta[] }>("GET", "/notes?since=0")).changes.filter((n) => !n.deleted);
@@ -154,13 +179,20 @@ async function loadNote(id: string): Promise<{ md: string; title: string; path: 
   const image = async (p: string) => { const n = byPath.get(p); return n ? NotesAPI.rawURL(n.id).catch(() => null) : null; };
   const md = await printableMarkdown(content, note.path, { paths, today: today(), read, image });
   const t = withTitle(md, note.path);
-  // 品牌规范页面读不到时照常导出，只是不加品牌
-  const brand = await loadBrand(paths, read, image).catch(() => null);
+  // 设置里的品牌（读不到时照常导出，只是不加品牌）；Logo 下载成 blob 地址
+  const brand = await loadPrintBrand().catch(() => null);
   return { md: t.md, title: t.title, path: note.path, updated: note.mtime, brand };
 }
 
+async function loadPrintBrand(): Promise<PrintBrand | null> {
+  const b = brandOf((await api<{ config: { settings: { brand?: unknown } } }>("GET", "/config")).config.settings);
+  if (!b?.enabled) return null;
+  const logo = b.logo.light ? await BrandAPI.logoURL(b.logo.light).catch(() => null) : null;
+  return printBrand(b, logo);
+}
+
 export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
-  const [state, setState] = useState<{ md: string; title: string; path: string; updated: number; today: string; brand: Brand | null } | null>(null);
+  const [state, setState] = useState<{ md: string; title: string; path: string; updated: number; today: string; brand: PrintBrand | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [blocks, setBlocks] = useState<Map<string, string>>(new Map());
   const [paged, setPaged] = useState(false);
@@ -235,26 +267,29 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
         meta.textContent = [folder, tr("最后修改 {date}", { date: d.toLocaleDateString(locale, { year: "numeric", month: "long", day: "numeric" }) })].filter(Boolean).join(" · ");
         h1.after(meta);
       }
-      // 品牌 Logo：第一页放在大标题上面；再复制一份做页眉（position: running，paged.js 放进以后各页的页眉）
+      // 品牌 Logo（设置里浅色背景用的那个）：第一页放在大标题上面（第一页也显示页眉、页眉里已经有 Logo 时不放）；
+      // 页眉里用到 Logo 时再复制一份（position: running，paged.js 放进各页页眉的那一格）
       let brand = state.brand;
-      // 候选里挑第一个在白纸上看得清的（品牌包里 Light / Dark 的叫法不统一，看图片本身的颜色）
-      const picked = brand ? await pickLogo(brand.logos?.length ? brand.logos : brand.logo ? [brand.logo] : [], brand.logoRanks ?? [], logoLuminance) : null;
-      if (!live) return;
-      if (brand && picked) {
+      if (brand?.logo) {
         const logo = document.createElement("img");
         logo.className = "brand-logo";
-        logo.src = picked;
+        logo.src = brand.logo;
         logo.alt = brand.company ?? "";
-        await logo.decode().catch(() => undefined);
+        const ok = await logo.decode().then(() => true, () => false);
         if (!live) return;
-        const run = document.createElement("div");
-        run.className = "brand-logo-run";
-        run.appendChild(logo.cloneNode());
-        content.prepend(logo);
-        content.prepend(run);
-        brand = { ...brand, logo: picked };
-      } else if (brand) {
-        brand = { ...brand, logo: null }; // 没有能用的 Logo：页眉照常写标题
+        if (!ok) brand = { ...brand, logo: null }; // 打不开：页眉那一格空着
+        else {
+          if (headerLogo(brand)) {
+            const run = document.createElement("div");
+            run.className = brand.header.left === "logo" ? "brand-logo-run" : "brand-logo-run right";
+            run.appendChild(logo.cloneNode());
+            content.prepend(run);
+          }
+          if (!(brand.header.firstPage && headerLogo(brand))) {
+            const run = content.querySelector(".brand-logo-run");
+            if (run) run.after(logo); else content.prepend(logo);
+          }
+        }
       }
       const frag = document.createDocumentFragment();
       frag.appendChild(content);
@@ -294,35 +329,4 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
       <div ref={pages} className="print-pages" />
     </div>
   );
-}
-
-/// Logo 不透明部分的平均亮度（0 黑 ~ 1 白）：打不开为 null，读不出像素（跨域等）为 undefined
-async function logoLuminance(url: string): Promise<number | null | undefined> {
-  const img = new Image();
-  img.src = url;
-  try { await img.decode(); } catch { return null; }
-  // 只有 viewBox、没写宽高的 SVG 没有固有尺寸：按任意大小画出来看颜色就行
-  const w = img.naturalWidth || 200, h = img.naturalHeight || 100;
-  const k = Math.min(1, 160 / Math.max(w, h));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(w * k));
-  canvas.height = Math.max(1, Math.round(h * k));
-  const ctx = canvas.getContext("2d");
-  if (!ctx) return undefined;
-  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-  let data: Uint8ClampedArray;
-  try { data = ctx.getImageData(0, 0, canvas.width, canvas.height).data; } catch { return undefined; }
-  // 没有透明部分的图片（白底 JPG 之类）：白色是背景，不算进去
-  let transparent = false;
-  for (let i = 3; i < data.length; i += 4) if (data[i] < 250) { transparent = true; break; }
-  let sum = 0, weight = 0;
-  for (let i = 0; i < data.length; i += 4) {
-    const a = data[i + 3] / 255;
-    if (a < 0.1) continue;
-    const l = (0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]) / 255;
-    if (!transparent && l > 0.94) continue;
-    sum += a * l;
-    weight += a;
-  }
-  return weight ? sum / weight : undefined;
 }

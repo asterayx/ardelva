@@ -79,7 +79,7 @@ Worker 是唯一的 OIDC 客户端（Logto「传统网页应用」，client secr
 ```
 - `coll`：`providers`、`services`、`customTools`、`mcpServers`。`put` 按 id 新增或整条替换；`delete` 同时删除该条目的密钥，并清理当前选择；`move` 按给出的顺序排列，没列出的条目放在后面。
 - 预置的免费搜索 MCP（`MCPServer.defaultSearch: true`，固定 id `5EA4C400-0000-4000-8000-0000000000A1` = Exa、`…A2` = Parallel）每个账号都有：删除或改名称、地址的改动保存时被纠正回来（`delete` 仍会清掉它的密钥），只能改 `enabled`、`requiresApproval`、`headers` 和密钥 `mcp.<id>`。只在账号没有搜索类服务、也没有关掉 `search` 内置工具时使用。部署设置了 `DEFAULT_SEARCH_MCP=off` 时它们被移除，也加不进来。所以客户端以响应里的 `config` 为准。
-- `settings` 按字段合并（值为 null 表示恢复默认）。`timeZone` 由服务端根据设备上报维护，这里改不了。
+- `settings` 按字段合并（值为 null 表示恢复默认）。`brand`（公司品牌，见「品牌」）整个替换，服务器会规整（颜色转成 6 位大写十六进制、去掉无效的 Logo 引用等），格式不对返回 400。`timeZone` 由服务端根据设备上报维护，这里改不了。
 - `secrets` 是增量：给出的键覆盖，空字符串表示删除。键名与 iOS 钥匙串一致：`provider.<id>`、`service.<id>`、`tool.<id>`、`mcp.<id>`。密钥只写不读。
 - 任何一项无效时整批不生效，返回 400。成功时返回同 `GET /api/config`，并向所有连接广播 `config_changed`。
 
@@ -330,6 +330,29 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 | `POST /api/meetings/:id/enhance` | 整理笔记（NDJSON 流，见「翻译、问答、语音」）：`{ content? }`（客户端编辑器里的当前内容，不给用服务器上的）。最后一行的 `text` 是 JSON `{ content, noteId, path, baseRev }`：整理后的会议笔记全文，**不保存**，客户端预览差异后自己保存。用户写的每一条都保留，围绕它补充转写稿里的细节，也补上漏记的决定、数字、分工；不编造，听不清的写「（录音里没听清）」；待办写成 `- [ ] 张三：事情 📅 2026-12-09`（会上说了日期才加）；`[03:12]` 换成 `[[转写稿#^t000312\|03:12]]`；第一次整理时把原来的笔记放进末尾折叠的 `> [!note]- 我的原始记录`，再整理时原样保留它、只重写上面的部分 |
 
 录音保留（设置 `meetingAudioRetention`）：`0` 转写完就删（默认），`7` / `30` 天，`-1` 永久；过期的由 alarm 每小时清理。转写进度变化时发 `meeting_changed` 事件。
+
+## 品牌
+
+账号设置里的 `settings.brand`（`src/notes/brand.ts` 的 `BrandConfig`，iOS `BrandSettings`）：
+```json
+{ "enabled": true,
+  "colors": { "primary": "1E3A5F", "heading": "1E3A5F", "text": "333333", "link": "2E75B6", "tint": "EEF3F8", "accents": ["1E3A5F", "F28C28"] },
+  "fonts": { "heading": { "latin": "Georgia", "cjk": "微软雅黑" }, "body": { "latin": "Calibri", "cjk": "微软雅黑" } },
+  "logo": { "light": LogoRef, "dark": LogoRef },
+  "header": { "left": "logo", "right": "title+date", "text": "", "firstPage": false },
+  "footer": { "text": "内部资料", "showFolder": true, "showPageNumber": true },
+  "company": "某某有限公司" }
+```
+颜色都是不带 `#` 的 6 位十六进制，可以不填；页眉两格取 `logo`、`title`、`date`、`title+date`、`text`、`none`。`enabled` 只管导出 PDF；「品牌」技能不管开关都读这里。`LogoRef = {hash, mime, name, size}`：`hash` 是文件内容的 SHA-256，`mime` 是 `image/png`、`image/jpeg`、`image/webp`、`image/svg+xml` 之一。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| POST | `/api/brand/logo?name=` | 请求体是图片（不超过 2 MB，按内容识别格式；SVG 不能有脚本、`foreignObject`、事件属性、`javascript:` 和 ENTITY）。返回 `{logo: LogoRef}`。只存文件，要再用 `settings` 写进 `brand.logo` 才生效 |
+| POST | `/api/brand/logo?note=<id>` | 把知识库里的一个图片附件复制成 Logo（「从品牌规范页导入」用），返回同上 |
+| GET | `/api/brand/logo/<hash>` | 读 Logo 文件（`Content-Security-Policy: sandbox`） |
+| GET | `/api/brand/logo/light`、`/api/brand/logo/dark` | 设置里当前的浅色 / 深色背景用 Logo，没有时 404 |
+
+文件按哈希存在 R2 的 `u/<用户>/brand/`，上传时顺带删掉设置里不再引用、超过一天的旧文件。
 
 ## 技能
 

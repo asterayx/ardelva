@@ -103,6 +103,8 @@ export interface AppSettings {
   notesTrashDays?: number | null;
   /// 界面和助理的语言：zh（默认）/ en。界面、模板、默认文件夹名、系统提示跟着它
   language?: "zh" | "en" | null;
+  /// 公司品牌：导出 PDF 的颜色、字体、Logo、页眉页脚，品牌技能也用（见 notes/brand.ts）。整个对象一起提交，服务器整理后保存
+  brand?: import("./notes/brand").BrandConfig | null;
 }
 
 /// 客户端同步上来的全部配置（不含密钥）

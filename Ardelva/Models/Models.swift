@@ -407,6 +407,8 @@ struct AppSettings: Codable, Hashable {
     var notesTrashDays: Int?
     /// 界面和助理的语言：zh / en（各设备同步，见 AppLanguage）
     var language: String?
+    /// 公司品牌：导出 PDF 的颜色、字体、Logo、页眉页脚（云端设置，各设备同步，见 BrandSettings）
+    var brand: BrandSettings?
 
     var autoMemory: Bool { memoryAuto ?? true }
     var confirmMemory: Bool { memoryConfirm ?? false }

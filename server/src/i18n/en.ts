@@ -36,6 +36,12 @@ const general: Record<string, string> = {
   "条目缺少有效的 id": "the item has no valid id",
   "排序参数无效": "invalid ordering",
   "设置格式错误": "malformed settings",
+  "品牌设置格式错误": "malformed brand settings",
+  // brandlogo.ts / notes/brand.ts：品牌 Logo 上传
+  "Logo 文件是空的": "The logo file is empty",
+  "Logo 文件太大（不能超过 2 MB）": "The logo file is too large (2 MB at most)",
+  "只支持 PNG、JPEG、WebP、SVG 格式的 Logo": "Logos must be PNG, JPEG, WebP or SVG",
+  "这个 SVG 里有脚本或外部内容，不能用作 Logo（请导出成普通的 SVG，或者用 PNG）": "This SVG contains scripts or external content and can't be used as a logo (export a plain SVG, or use PNG)",
   "类别无效": "invalid category",
   "未知的操作": "unknown operation",
   // apilog.ts

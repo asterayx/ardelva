@@ -1,6 +1,8 @@
 // 按用户同步配置：配置以服务端为准，各设备提交「改动」而不是整份配置。
-// 改动按条目合并：两台设备改了不同的服务商 / 工具互不影响；同一条目以后到的为准；设置按字段合并。
+// 改动按条目合并：两台设备改了不同的服务商 / 工具互不影响；同一条目以后到的为准；设置按字段合并
+// （品牌 settings.brand 是一个字段：整个对象一起替换，服务器整理后保存，见 notes/brand.ts 的 normalizeBrand）。
 import type { AppSettings, UserConfig } from "./types";
+import { normalizeBrand } from "./notes/brand";
 
 export type Collection = "providers" | "services" | "customTools" | "mcpServers";
 export const collections: Collection[] = ["providers", "services", "customTools", "mcpServers"];
@@ -64,6 +66,12 @@ export function applyOps(current: UserConfig, ops: ConfigOp[]): ApplyResult {
         if (!op.patch || typeof op.patch !== "object") { bad("设置格式错误"); break; }
         for (const [k, v] of Object.entries(op.patch)) {
           if (SERVER_SETTINGS.has(k)) continue;
+          if (k === "brand") {
+            if (v === null) { delete c.settings.brand; continue; }
+            if (!v || typeof v !== "object" || Array.isArray(v)) { bad("品牌设置格式错误"); continue; }
+            c.settings.brand = normalizeBrand(v);
+            continue;
+          }
           (c.settings as unknown as Record<string, unknown>)[k] = v;
         }
         break;

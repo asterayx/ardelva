@@ -140,6 +140,7 @@
 "一直保留" = "Keep forever";
 "上一个任务还没停下来，请稍后再说一次。" = "The previous task hasn't stopped yet. Please say it again in a moment.";
 "上一格" = "Previous cell";
+"上传" = "Upload";
 "上传 zip" = "Upload zip";
 "上传失败，稍后自动重试" = "Upload failed; retrying automatically";
 "上传附件…" = "Uploading attachments…";
@@ -162,6 +163,7 @@
 "不是有效的 Excel 文档" = "Not a valid Excel document";
 "不是有效的 PowerPoint 文档" = "Not a valid PowerPoint document";
 "不是有效的 Word 文档" = "Not a valid Word document";
+"不显示" = "None";
 "不用跟踪" = "No follow-up needed";
 "专为 AI 设计的搜索，会附带答案摘要。" = "Search built for AI, includes an answer summary.";
 "丢弃" = "Discard";
@@ -169,6 +171,8 @@
 "中优先级" = "Medium priority";
 "临时会议" = "Ad-hoc meeting";
 "临时会议（不在日历里）" = "Ad-hoc meeting (not in calendar)";
+"主色" = "Primary";
+"主色用在标题下的线、表头和引用；浅色底纹是表头和引用的底色；强调色给图表用（按顺序，最多 6 个）。" = "The primary color is used for heading rules, table headers and quotes; the light tint is the background of table headers and quotes; accents are for charts (in order, up to 6).";
 "习惯" = "Habits";
 "事件流结束，但没有收到响应" = "The event stream ended without a response";
 "云端" = "Cloud";
@@ -196,7 +200,9 @@
 "从 GitHub 导入" = "Import from GitHub";
 "从多任务界面上滑关掉 Ardelva，再打开就是新的语言。" = "Swipe Ardelva away in the app switcher and open it again to use the new language.";
 "从对话「%@」中提取" = "Extracted from chat \"%@\"";
+"从文件选" = "Choose from Files";
 "从服务器获取模型列表" = "Fetch model list from server";
+"从照片选" = "Choose from Photos";
 "从知识库里人、组织、项目的页面提炼出的常用事实，只读。要修改，请编辑来源页面；页面一改，相关条目会自动更新。" = "Frequently used facts extracted from the people, organization and project pages in your knowledge base. Read-only: to change one, edit its source page, and related items update automatically.";
 "从记忆里提取人名、地名、公司和专业术语等词，识别时交给语音服务，减少同音字错误。系统识别用 contextualStrings，OpenAI 兼容接口用 prompt，Deepgram 用 keyterm。记忆有变化时会自动更新。" = "Pulls names of people, places, companies and technical terms from memory and passes them to the speech service to reduce misheard words. System recognition uses contextualStrings, OpenAI-compatible APIs use prompt, Deepgram uses keyterm. Updated automatically when memory changes.";
 "代码" = "Code";
@@ -262,6 +268,9 @@
 "全屏" = "Full screen";
 "全部" = "All";
 "全部对话…" = "All chats…";
+"公司" = "Company";
+"公司全称" = "Full company name";
+"公司的品牌色、字体和 Logo：导出 PDF 时套用，「品牌」技能做 PPT、Word、Excel 和图表时也按这里来。关掉时导出的 PDF 和以前一样。" = "Your company's brand colors, fonts and logo: applied when exporting PDFs, and followed by the Brand skill for slides, Word, Excel and charts. When off, exported PDFs look as before.";
 "公开仓库的地址，例如 github.com/anthropics/skills/tree/main/skills/pptx。指到仓库时导入里面所有的技能。" = "Address of a public repo, e.g. github.com/anthropics/skills/tree/main/skills/pptx. Pointing at a whole repo imports every skill in it.";
 "关于人、组织、项目的事实会写进知识库页面。默认先放进待确认列表；直接写入时页面有历史版本，可以退回。读过网页等外部内容的一轮总是先确认。" = "Facts about people, organizations and projects are written to knowledge base pages. By default they wait for your review; when written directly, the page keeps its version history so you can roll back. Turns that read web pages or other outside content always wait for review.";
 "关于你" = "About you";
@@ -411,6 +420,7 @@
 "周末" = "Weekends";
 "和你选中的文字" = " and the text you selected";
 "和服务器的连接中断了" = "The connection to the server was interrupted";
+"品牌" = "Brand";
 "回传工具结果失败，重连后重试：%@" = "Couldn't send tool result, will retry after reconnecting: %@";
 "回传工具结果失败：%@" = "Couldn't send tool result: %@";
 "回声消除（用外放开会时打开）" = "Echo cancellation (turn on when using speakers)";
@@ -461,6 +471,7 @@
 "好" = "OK";
 "子页面" = "Subpages";
 "子页面（%lld）" = "Subpages (%lld)";
+"字体" = "Fonts";
 "存为笔记" = "Save to notes";
 "存到笔记" = "Save to a note";
 "安全事件和高优先级的邮件，点开看详情" = "Security events and high-priority mail; tap to see details";
@@ -492,9 +503,12 @@
 "导出" = "Export";
 "导出 PDF" = "Export PDF";
 "导出 PDF 失败：%@" = "Couldn't export PDF: %@";
+"导出 PDF 时套用品牌" = "Apply brand to PDF exports";
+"导出 PDF 时，没装这些字体的地方退回系统字体（衬线或无衬线跟着品牌字体）。" = "When exporting PDFs, fonts that aren't installed fall back to system fonts (serif or sans-serif to match the brand font).";
 "导出为文件" = "Export as file";
 "导出失败：%@" = "Export failed: %@";
 "导出完成前不能编辑这篇笔记" = "You can't edit this note until the export finishes";
+"导出日期" = "Export date";
 "小节已不在" = "Section gone";
 "少思考，回答最快" = "Minimal thinking, fastest answers";
 "展开" = "Expand";
@@ -564,6 +578,7 @@
 "开始日期" = "Start date";
 "引用" = "Quote";
 "引用它的笔记里会显示成找不到。" = "Notes that reference it will show it as missing.";
+"强调色" = "Accents";
 "当前位置、附近地点、地址查询、路程时间" = "Current location, nearby places, address lookup, travel time";
 "当前服务商" = "Current provider";
 "录下来记进「%@」的会议笔记：你说的记成「我」，电脑里传出的声音记成「对方」。" = "Record into the meeting notes for “%@”: your voice is labeled “Me”, sound from your computer “Others”.";
@@ -779,6 +794,7 @@
 "显示思考摘要（adaptive thinking）" = "Show thinking summaries (adaptive thinking)";
 "更多" = "More";
 "更多操作" = "More actions";
+"更换" = "Replace";
 "更换向量模型或维度后需要重建索引。服务器暂时连不上时，会自动退回关键词检索。" = "Rebuild the index after changing the embedding model or dimensions. If the server can't be reached, search falls back to keywords automatically.";
 "更新" = "Updated";
 "更新中" = "Updating";
@@ -819,6 +835,7 @@
 "服务返回了空的音频" = "The service returned empty audio";
 "朗读" = "Read aloud";
 "朗读内容（留空读示例句）" = "Text to read (leave blank for a sample)";
+"未上传" = "Not uploaded";
 "未命名" = "Untitled";
 "未命名任务" = "Untitled task";
 "未回复" = "Not responded";
@@ -850,6 +867,10 @@
 "查询和创建日历事件" = "Look up and create calendar events";
 "标签" = "Tags";
 "标题" = "Title";
+"标题 · 日期" = "Title · Date";
+"标题颜色" = "Headings";
+"标题（中文）" = "Headings (CJK)";
+"标题（西文）" = "Headings (Latin)";
 "标题，例如 早间新闻" = "Title, e.g. Morning news";
 "核心资料共 %lld 字，超过了约 1500 字，建议精简。" = "Core facts total %lld characters, more than about 1,500. Consider trimming them.";
 "核心资料（%lld）" = "Core facts (%lld)";
@@ -895,6 +916,9 @@
 "正在进行 · %@" = "Now · %@";
 "正在重建工作知识…" = "Rebuilding work knowledge…";
 "正在重建索引…" = "Rebuilding index…";
+"正文颜色" = "Body text";
+"正文（中文）" = "Body (CJK)";
+"正文（西文）" = "Body (Latin)";
 "步数" = "Steps";
 "每 %lld 分钟" = "Every %lld minutes";
 "每 %lld 天" = "Every %lld days";
@@ -959,9 +983,13 @@
 "注册推送失败：%@" = "Couldn't register for push notifications: %@";
 "注意" = "Note";
 "流式输出" = "Streaming";
+"浅色底纹" = "Light tint";
+"浅色背景用" = "For light backgrounds";
+"浅色背景用的印在 PDF 的白纸上；深色背景用的（通常是白色或反白版）给「品牌」技能做深色封面。支持 PNG、JPEG、WebP、SVG，不超过 2 MB。" = "The light-background logo is printed on the white PDF page; the dark-background one (usually white or reversed) is for dark covers made by the Brand skill. PNG, JPEG, WebP or SVG, up to 2 MB.";
 "测试" = "Test";
 "测试连接并列出工具" = "Test connection and list tools";
 "深度思考" = "Deep";
+"深色背景用" = "For dark backgrounds";
 "添加" = "Add";
 "添加 API 工具" = "Add API tool";
 "添加 MCP 服务器" = "Add MCP server";
@@ -1061,6 +1089,7 @@
 "笔记（最外层）" = "Notes (top level)";
 "第 %lld 步" = "Step %lld";
 "第 %lld 行光标处" = "the cursor on line %lld";
+"第一页也显示页眉" = "Show header on the first page";
 "第三方 Anthropic 兼容服务或旧模型可能不支持思考摘要、web_search 等参数，若报 400 错误请关闭。" = "Third-party Anthropic-compatible services or older models may not support thinking summaries, web_search and similar parameters. Turn them off if you get a 400 error.";
 "等待你的确认" = "Waiting for your confirmation";
 "等待你的确认…" = "Waiting for your confirmation…";
@@ -1128,6 +1157,7 @@
 "自定义向量模型" = "Custom embedding model";
 "自定义工具" = "Custom tools";
 "自定义指令" = "Custom instructions";
+"自定义文字" = "Custom text";
 "自定义热词，用逗号或换行分隔" = "Custom keywords, separated by commas or new lines";
 "自定义重排模型" = "Custom rerank model";
 "自建的元搜索引擎，需要在 settings.yml 中开启 json 格式。密钥可选（作为 Bearer 发送）。" = "Self-hosted metasearch engine; enable the json format in settings.yml. The key is optional (sent as Bearer).";
@@ -1202,6 +1232,8 @@
 "请求头（每行 Header: value）" = "Headers (one per line, Header: value)";
 "读不了这个文件" = "Can't read this file";
 "读不了附件：%@" = "Couldn't read attachment: %@";
+"读不出这个文件" = "Couldn't read this file";
+"读不出这张图片" = "Couldn't read this image";
 "读取云端修改记录失败：%@" = "Couldn't load the cloud change log: %@";
 "读取云端记忆失败：%@" = "Couldn't load cloud memory: %@";
 "读取剪贴板" = "Read clipboard";
@@ -1333,6 +1365,7 @@
 "重要" = "Important";
 "钉钉" = "DingTalk";
 "链接笔记" = "Link note";
+"链接颜色" = "Links";
 "错误" = "Error";
 "问助理" = "Ask Assistant";
 "问点什么，或者记一笔…" = "Ask something, or jot it down…";
@@ -1356,11 +1389,20 @@
 "需要麦克风权限，请到 设置 > 隐私与安全性 > 麦克风 中允许。" = "Microphone access is needed. Allow it in Settings > Privacy & Security > Microphone.";
 "静音麦克风" = "Mute";
 "韩语" = "Korean";
+"页眉" = "Header";
+"页眉右边" = "Header right";
+"页眉左边" = "Header left";
+"页眉文字" = "Header text";
+"页脚" = "Footer";
+"页脚右边显示页码" = "Show page number at footer right";
+"页脚左边显示文件夹" = "Show folder at footer left";
+"页脚文字（页脚中间）" = "Footer text (center)";
 "页面" = "Page";
 "页面修改建议直接写入" = "Write page suggestions directly";
 "页面名字" = "Page name";
 "预览" = "Preview";
 "预览文件" = "Preview file";
+"颜色" = "Colors";
 "额外请求头" = "Extra headers";
 "额外请求头（每行 Header: value）" = "Extra headers (one per line, Header: value)";
 "飞书" = "Lark";
@@ -1373,6 +1415,7 @@
 "高级" = "Advanced";
 "麦克风中断：%@" = "Microphone interrupted: %@";
 "麦克风已静音" = "Microphone muted";
+"默认从第二页开始；第一页标题上面放大的 Logo（有浅色背景用的 Logo 时）。" = "By default the header starts on page 2; page 1 shows a larger logo above the title (when a light-background logo is set).";
 "默认搜索" = "Default search";
 "默认放在模板类型的文件夹（人、组织、项目、会议、文档、博客等），否则和当前页面放在一起。" = "By default, pages go into the folder for their template type (people, organizations, projects, meetings, documents, blog, etc.); otherwise next to the current page.";
 "默认（不指定）" = "Default (unspecified)";

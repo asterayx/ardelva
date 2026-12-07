@@ -6,6 +6,7 @@ import { ConfigSections } from "./ConfigEditors";
 import { CalendarSection } from "./CalendarSettings";
 import { MailSection } from "./MailSettings";
 import { SkillsSection } from "./SkillsSettings";
+import { BrandSection } from "./BrandSettings";
 import { lang, setLocalLanguage, t, type Lang } from "../lib/i18n";
 import { prefs, usePrefs, type ReadingFont, type ThemePref } from "../lib/prefs";
 import { Markdown } from "../markdown/Markdown";
@@ -50,6 +51,7 @@ export function SettingsPage({ menu, onLogout }: { menu: ReactNode; onLogout: ()
           <CalendarSection />
           <MailSection />
           <SkillsSection />
+          <BrandSection />
           <ConfigSections />
         </div>
       </div>

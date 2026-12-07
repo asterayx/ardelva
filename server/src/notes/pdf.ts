@@ -4,11 +4,11 @@
 // 不引用 cloudflare:workers，可以在 Node 里做单元测试。
 import { baseName } from "./paths";
 import { IMAGE_EXT, printableMarkdown, withTitle } from "./print";
-import { loadBrand, type Brand } from "./brand";
+import { LOGO_TYPES, printBrand, type BrandConfig, type LogoRef, type PrintBrand } from "./brand";
 import { inSandbox, type SandboxDeps } from "../attach";
 
-/// 排版页读到的数据（和 web/ui/PrintNote.tsx 的 PrintJob 一致）。brand：知识库里填好了「品牌规范」页面时才有（Logo 是任务文件的地址）
-export interface PrintJob { md: string; title: string; path: string; updated: number; today: string; brand?: Brand }
+/// 排版页读到的数据（和 web/ui/PrintNote.tsx 的 PrintJob 一致）。brand：设置里打开了「导出 PDF 时套用品牌」时才有（Logo 是任务文件的地址）
+export interface PrintJob { md: string; title: string; path: string; updated: number; today: string; brand?: PrintBrand }
 
 /// 容器里给排版页用的虚拟地址（请求被 Chromium 拦下，从镜像和这次的任务目录里读文件）
 export const PRINT_ORIGIN = "https://print.local";
@@ -23,6 +23,10 @@ export interface PrintSource {
   paths: string[];
   read(path: string): Promise<string | null>;
   readBlob(path: string): Promise<Uint8Array | null>;
+  /// 设置里的品牌（settings.brand）；没有或没打开时不加品牌
+  brand?: BrandConfig | null;
+  /// 读上传的 Logo 文件（R2 里 brand/ 下）
+  readLogo?(ref: LogoRef): Promise<Uint8Array | null>;
 }
 
 /// 整理好的 Markdown 和要一起写进容器的图片
@@ -44,8 +48,19 @@ export async function buildPrintJob(src: PrintSource): Promise<{ job: PrintJob; 
   };
   const md = await printableMarkdown(src.content, src.path, { paths: src.paths, today: src.today, read: src.read, image });
   const t = withTitle(md, src.path);
-  // 公司的品牌（颜色、字体、Logo、页脚文字）：知识库里的「品牌规范」页面，Logo 和正文图片一样写成任务文件
-  const brand = await loadBrand(src.paths, src.read, image);
+  // 公司的品牌（颜色、字体、Logo、页眉页脚）：设置里的品牌，浅色背景用的 Logo 写成任务文件 logo-light.<扩展名>
+  let brand: PrintBrand | null = null;
+  if (src.brand?.enabled) {
+    let logo: string | null = null;
+    const ref = src.brand.logo.light;
+    const data = ref && src.readLogo ? await src.readLogo(ref).catch(() => null) : null;
+    if (ref && data) {
+      const name = `logo-light.${LOGO_TYPES[ref.mime]}`;
+      files.push({ name, data });
+      logo = `${PRINT_ORIGIN}/_job/${name}`;
+    }
+    brand = printBrand(src.brand, logo);
+  }
   return { job: { md: t.md, title: t.title, path: src.path, updated: src.updated, today: src.today, ...(brand ? { brand } : {}) }, files };
 }
 

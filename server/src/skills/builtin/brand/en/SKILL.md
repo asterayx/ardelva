@@ -6,28 +6,34 @@ license: Apache-2.0 (see LICENSE.txt). Modeled on anthropics/skills brand-guidel
 
 # Brand guidelines
 
-The company's brand material lives on the [[Brand Guidelines]] page in the knowledge base (colors, fonts, logo usage rules; attachments hold the logo files and optional PowerPoint / Word templates). When this skill loads, that page is appended below and the attachments it links to are copied into the sandbox under `skills/brand/refs/` (same file names as in the knowledge base). The brand material is maintained only on that page; this skill only says how to use it.
+The company's brand material lives in two places, and both are appended below when this skill loads:
+
+- **Settings → Brand**: brand colors, fonts, company name, footer text and two logo files. They appear below as the "设置里的品牌" (brand settings) section, with a ready-made `THEME`; the logos are copied into the sandbox as `skills/brand/refs/logo-light.<ext>` (for light backgrounds, white pages) and `skills/brand/refs/logo-dark.<ext>` (for dark backgrounds). **Colors, fonts and logos always come from here.**
+- **The [[Brand Guidelines]] page** in the knowledge base: the written rules (logo usage, tone of voice…) and template files (.potx / .dotx / .xltx). The page is appended below and the attachments it links to are copied into `skills/brand/refs/` (same file names as in the knowledge base).
+
+This skill only says how to use them.
 
 ## Check the material first
 
-1. Read the "Brand Guidelines" page appended below. If it still starts with the "This is a template" line, or the colors are still the example values or say "(fill in)", it has not been filled in: tell the user "the brand guidelines aren't filled in yet, so I used neutral defaults — fill them in and I can redo it". Never invent brand colors.
-2. Look at the list of referenced attachments: a `.potx` / `.pptx` is a PowerPoint template, `.dotx` / `.docx` a Word template, `.xltx` / `.xlsx` an Excel template, images are logos (often a version for dark and one for light backgrounds). Don't use what isn't there (no logo file → no logo), and don't fetch logos from the web.
-3. Colors map to theme slots: `dk1`/`lt1` are the main dark text and light background, `dk2`/`lt2` the secondary dark and light, `accent1`–`accent6` the accents (chart series use them in this order), `hlink`/`folHlink` hyperlinks. Colors are six hex digits without `#`.
+1. Read the brand settings section first. If it says nothing has been filled in, tell the user "Settings → Brand has no brand colors or logo yet, so I used neutral defaults — fill them in and I can redo it". Never invent brand colors. If an older Brand Guidelines page still has a color table, the settings win (you can suggest "Import from Brand Guidelines" in Settings → Brand).
+2. Colors: the `THEME` slots follow the theme model — `dk1`/`lt1` are the main dark text and light background, `dk2`/`lt2` the secondary dark and light (headings, light tints), `accent1`–`accent6` the accents (chart series use them in this order), `hlink`/`folHlink` hyperlinks. Colors are six hex digits without `#`.
+3. Then read the rules and tone of voice on the Brand Guidelines page and look at the list of referenced attachments: a `.potx` / `.pptx` is a PowerPoint template, `.dotx` / `.docx` a Word template, `.xltx` / `.xlsx` an Excel template. Don't use what isn't there (no logo uploaded → no logo), and don't fetch logos from the web.
+4. If a logo is `.svg`, python-pptx, python-docx and openpyxl can't place it: convert it to PNG with PyMuPDF first (`fitz.open("skills/brand/refs/logo-light.svg")[0].get_pixmap(dpi=300).save("logo-light.png")`), keeping the transparent background.
 
 ## PowerPoint
 
 Load the `pptx` skill first (skill_load pptx) and follow it to build the deck and run QA. For the brand:
 
 - **Use the company template when there is one:** `prs = open_deck("skills/brand/refs/<template>.potx")`, look at its layouts with `print_layouts(prs)` and `render.py <template> --layouts`, `delete_all_slides(prs)`, then add slides from those layouts and fill the placeholders. The template brings its own theme, fonts, logo and footer: **don't apply_theme** over it and don't add the logo again.
-- **No template:** `new_deck()` → `style_master(...)` → slides → `prs.save()` → `apply_theme(path, THEME)` with the brand colors and fonts:
+- **No template:** `new_deck()` → `style_master(...)` → slides → `prs.save()` → `apply_theme(path, THEME)` with the THEME from the brand settings, completed to this shape:
   ```python
   THEME = {"name": "<Company>", "headFontFace": "<heading font>", "bodyFontFace": "<body font>",
            "headFontEa": "<CJK heading font, optional>", "bodyFontEa": "<CJK body font, optional>",
            "colors": {"dk1": "...", "lt1": "...", "dk2": "...", "lt2": "...", "accent1": "...", "accent2": "...",
                       "accent3": "...", "accent4": "...", "accent5": "...", "accent6": "...", "hlink": "...", "folHlink": "..."}}
   ```
-  If the guide gives fewer than 12 colors, derive the missing accents as lighter/darker variants of the given ones (same hue), use accent1 for `hlink` and dk2 for `folHlink`.
-- **Put the logo on layouts or the master, never on each slide:** `add_layout_picture(prs.slide_master, "skills/brand/refs/logo.png", left, top, height=...)`, or only on the layouts that need it (a cover usually has a larger logo on the Title Slide layout). Use the light logo on dark layouts. Keep the aspect ratio and the clear space the guide asks for; never recolor, shadow, stretch or rotate it.
+  If the settings give fewer than 12 colors, derive the missing accents as lighter/darker variants of the given ones (same hue), use accent1 for `hlink` and dk2 for `folHlink`.
+- **Put the logo on layouts or the master, never on each slide:** `add_layout_picture(prs.slide_master, "skills/brand/refs/logo-light.png", left, top, height=...)`, or only on the layouts that need it (a cover usually has a larger logo on the Title Slide layout). Use `logo-dark` (the one for dark backgrounds) on dark layouts. Keep the aspect ratio and the clear space the guide asks for; never recolor, shadow, stretch or rotate it.
 - Use theme colors (`theme_color(...)`) rather than hard-coded hex. In QA check against the brand palette: `check_deck.py deck.pptx --theme theme.json` (theme.json = THEME above).
 
 ## Word documents
@@ -48,7 +54,7 @@ Load the `docx` skill first (skill_load docx) and follow it to write the documen
   style_fonts(doc, latin="<body font>", ea="<CJK body font>", size=11, color="<dk1>")
   style_headings(doc, latin="<heading font>", ea="<CJK heading font>", color="<dk2 or accent1>")
   add_table(doc, rows, header_fill="<accent1>", header_color="<lt1>")
-  doc.sections[0].header.paragraphs[0].add_run().add_picture("skills/brand/refs/logo.png", height=Cm(1))
+  doc.sections[0].header.paragraphs[0].add_run().add_picture("skills/brand/refs/logo-light.png", height=Cm(1))
   ```
   The logo goes in the header, never in the body.
 
@@ -73,13 +79,13 @@ Chart series in accent1→accent6 order. Add a logo only when asked, never over 
   import matplotlib.pyplot as plt
   plt.rcParams["axes.prop_cycle"] = plt.cycler(color=["#" + c for c in ACCENTS])
   ```
-- **PDF reports:** load the `pdf` skill and build them from HTML with `skills/pdf/assets/report.css` through Chromium (`html_to_pdf.py`). Set `--brand-dk1`, `--brand-dk2`, `--brand-lt2`, `--brand-accent1`… to the brand colors and put the brand fonts first in `--font-head` / `--font-body` (Noto Sans CJK SC as fallback); the logo file on the cover (the light version on a dark cover) and `--header-logo` for the running header.
+- **PDF reports:** load the `pdf` skill and build them from HTML with `skills/pdf/assets/report.css` through Chromium (`html_to_pdf.py`). Set `--brand-dk1`, `--brand-dk2`, `--brand-lt2`, `--brand-accent1`… to the brand colors and put the brand fonts first in `--font-head` / `--font-body` (Noto Sans CJK SC as fallback); `logo-light` on the cover (`logo-dark` on a dark cover) and `--header-logo` for the running header.
 - **Web / email:** colors as CSS variables (`--brand-accent1: #...`), headings and body in the guide's fonts (with fallbacks), the logo file placed as is.
 
 ## Principles
 
-- The brand guide wins over the palette suggestions in the pptx / docx / xlsx / pdf skills: with brand colors, don't pick "nicer" ones.
-- Don't invent brand material: colors, fonts, slogans or logos the guide doesn't have are not added; ask if needed.
-- Use only the logo files provided; keep proportions and minimum size; no recoloring or effects.
-- Keep contrast: light text and the light logo on dark backgrounds.
+- The brand settings and guidelines win over the palette suggestions in the pptx / docx / xlsx / pdf skills: with brand colors, don't pick "nicer" ones.
+- Don't invent brand material: colors, fonts, slogans or logos that aren't in the settings or the guidelines are not added; ask if needed.
+- Use only the uploaded logo files; keep proportions and minimum size; no recoloring or effects.
+- Keep contrast: light text and `logo-dark` on dark backgrounds.
 - When delivering, say briefly which brand elements were used (template / theme colors / logo) and which were missing.

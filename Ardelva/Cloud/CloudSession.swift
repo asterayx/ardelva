@@ -881,6 +881,9 @@ final class CloudSession {
             }
             if let state { applyServerConfig(state, unlessChangedFrom: local) }
             lastConfigSync = Date()
+            // 品牌 Logo 换了：下载到本机（离线导出 PDF 用）
+            let brand = store.settings.brand
+            Task { await BrandLogos.sync(brand, api: api) }
         } catch {
             let code = (error as? CloudError)?.statusCode
             if code == 401 { sessionExpired(); return }

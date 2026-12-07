@@ -9,6 +9,7 @@ import type { ToolContext } from "../src/tool";
 import { fakeSql } from "./memory-helpers";
 import { noteSettings } from "../src/notes/template";
 import { BUILTIN_FILES } from "../src/skills/builtin/files.gen";
+import { normalizeBrand } from "../src/notes/brand";
 
 function fakeBucket() {
   const m = new Map<string, Uint8Array>();
@@ -20,7 +21,7 @@ function fakeBucket() {
   return { m, bucket };
 }
 
-function setup(fetchImpl?: typeof fetch, language?: "en") {
+function setup(fetchImpl?: typeof fetch, language?: "en", extra?: Partial<ConstructorParameters<typeof SkillsService>[0]>) {
   const sql = fakeSql();
   const b = fakeBucket();
   const notes = new NotesService({
@@ -37,7 +38,7 @@ function setup(fetchImpl?: typeof fetch, language?: "en") {
     runPython: async () => { throw new Error("no"); },
     abort: async () => undefined,
   };
-  const skills = new SkillsService({ sql, bucket: b.bucket, notes, sandbox: () => box, fetch: fetchImpl });
+  const skills = new SkillsService({ sql, bucket: b.bucket, notes, sandbox: () => box, fetch: fetchImpl, ...extra });
   skills.init();
   return { notes, skills, written };
 }
@@ -242,7 +243,7 @@ test("内置技能：品牌——没有品牌规范页时建模板，已有的�
   assert.equal(res.imported[0].name, "品牌");
   assert.deepEqual(res.created, ["品牌规范.md"]);
   const page = notes.linkedEntry("品牌规范")!;
-  assert.match(page.content ?? "", /\| accent1 \|/);
+  assert.match(page.content ?? "", /设置 → 品牌/);
   assert.deepEqual(notes.entriesUnder("技能/品牌").filter((e) => e.kind !== "dir").map((e) => e.path).sort(), ["技能/品牌/LICENSE.txt", "技能/品牌/NOTICE.txt", "技能/品牌/SKILL.md"]);
 
   // 用户填好了规范、拖进了 Logo；再添加一次不会覆盖
@@ -269,4 +270,31 @@ test("内置技能：英文账号装英文版，页面叫 Brand Guidelines", asy
   assert.equal(res.imported[0].name, "brand");
   assert.deepEqual(res.created, ["Brand Guidelines.md"]);
   assert.match(notes.entriesUnder("Skills/brand").find((e) => e.path.endsWith("SKILL.md"))?.content ?? "", /\[\[Brand Guidelines\]\]/);
+});
+
+test("内置技能：品牌——加载时附上设置里的品牌（THEME），两个 Logo 复制成 refs/logo-light、logo-dark", async () => {
+  const light = { hash: "ab".repeat(32), mime: "image/svg+xml" as const, name: "Logo 横版.svg", size: 5 };
+  const dark = { hash: "cd".repeat(32), mime: "image/png" as const, name: "white.png", size: 3 };
+  let brand: ReturnType<typeof normalizeBrand> | null = null;
+  const { skills, written } = setup(undefined, undefined, {
+    brand: () => brand,
+    brandLogo: async (ref) => new TextEncoder().encode(ref.hash === light.hash ? "<svg/>" : "PNG"),
+  });
+  await api(skills, "POST", "skills/builtin", { id: "brand" });
+  const [tool] = skills.tools();
+  const ctx = { env: { SANDBOX: {} }, userId: "U", convId: "C", signal: new AbortController().signal } as unknown as ToolContext;
+  // 还没填：说明一下，不复制 Logo
+  let out = await tool.run!({ name: "品牌" }, ctx);
+  assert.match(out.text, /## 设置里的品牌\n\n「设置 → 品牌」里还没有填品牌资料/);
+  brand = normalizeBrand({ colors: { primary: "E07A2E", text: "2B2B2B" }, fonts: { heading: { latin: "Georgia", cjk: "微软雅黑" } }, company: "华东机械", logo: { light, dark } });
+  out = await tool.run!({ name: "品牌" }, ctx);
+  assert.match(out.text, /公司全称：华东机械/);
+  assert.match(out.text, /颜色（6 位十六进制，不带 #）：主色 E07A2E，正文 2B2B2B/);
+  assert.match(out.text, /skills\/品牌\/refs\/logo-light\.svg（原文件名 Logo 横版\.svg）/);
+  assert.match(out.text, /```json\n\{"name":"华东机械","headFontFace":"Georgia","headFontEa":"微软雅黑","colors":\{"dk1":"2B2B2B","lt1":"FFFFFF","accent1":"E07A2E"\}\}\n```/);
+  assert.equal(new TextDecoder().decode(written.get("/workspace/skills/品牌/refs/logo-light.svg")), "<svg/>");
+  assert.equal(new TextDecoder().decode(written.get("/workspace/skills/品牌/refs/logo-dark.png")), "PNG");
+  // 别的技能不附
+  await api(skills, "POST", "skills/builtin", { id: "pdf" });
+  assert.doesNotMatch((await tool.run!({ name: "pdf" }, ctx)).text, /设置里的品牌/);
 });

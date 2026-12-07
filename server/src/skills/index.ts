@@ -10,6 +10,7 @@ import type { NotesService } from "../notes";
 import { isMarkdown, normalizePath, parseLinks, pathKey, MAX_ATTACHMENT_BYTES } from "../notes/paths";
 import { sandboxName, WORKDIR, type SandboxGetter } from "../tools/sandbox";
 import { BUILTIN_SKILLS, builtinFiles, builtinSkill, builtinText, type BuiltinLang } from "./builtin";
+import { brandHasContent, brandTheme, LOGO_TYPES, type BrandConfig, type LogoRef } from "../notes/brand";
 
 /// 中文的技能文件夹名；实际用哪个见 SkillsService.dir()（英文账号是 Skills，已有「技能」文件夹时接着用它，见 notes/lang.ts 的 localName）
 export const SKILLS_DIR = "技能";
@@ -67,6 +68,9 @@ interface Deps {
   /// 沙盒（没部署沙盒时不提供）
   sandbox?: SandboxGetter | null;
   fetch?: typeof fetch;
+  /// 设置里的品牌（设置 → 品牌）和读 Logo 文件：加载内置的「品牌」技能时附上，Logo 复制进沙盒
+  brand?: () => BrandConfig | null;
+  brandLogo?: (ref: LogoRef) => Promise<Uint8Array | null>;
 }
 
 /// SKILL.md 开头的 name、description（支持引号、`>` / `|` 多行写法）
@@ -262,7 +266,11 @@ export class SkillsService {
     }
     if (refFiles.length) lines.push("", "## 引用的知识库附件", ...refFiles.map((f) => `- ${f.e.path}（${f.e.size} 字节）→ 沙盒里是 skills/${s.folder}/${f.rel}`));
     if (refs.missing.length) lines.push("", `注意：SKILL.md 里这些链接在知识库里找不到：${refs.missing.map((t) => `[[${t}]]`).join("、")}`);
-    const copies = [...files.map((e) => ({ rel: e.path.slice(base.length), e })), ...refFiles];
+    const copies: { rel: string; read: () => Promise<Uint8Array | null> }[] = [...files.map((e) => ({ rel: e.path.slice(base.length), e })), ...refFiles]
+      .map(({ rel, e }) => ({ rel, read: () => this.bytesOf(e) }));
+    // 内置的「品牌」技能：附上设置里的品牌（颜色、字体、公司名、THEME），Logo 复制成 refs/logo-light.<扩展名>、refs/logo-dark.<扩展名>
+    const brandDir = this.builtinFolder("brand");
+    if (brandDir && pathKey(s.folder) === pathKey(brandDir)) copies.push(...this.brandSection(lines, s.folder));
     const getter = this.d.sandbox;
     if (getter && ctx.env?.SANDBOX) {
       try {
@@ -270,9 +278,9 @@ export class SkillsService {
         await box.prepare();
         const dir = `${WORKDIR}/skills/${s.folder}`;
         const have = new Map((await box.listFiles(dir)).map((e) => [e.path, e.size]));
-        for (const { rel, e } of copies) {
+        for (const { rel, read } of copies) {
           ctx.signal.throwIfAborted();
-          const b = await this.bytesOf(e);
+          const b = await read();
           if (!b || have.get(rel) === b.byteLength) continue;
           await box.writeFile(`${dir}/${rel}`, b);
         }
@@ -281,10 +289,42 @@ export class SkillsService {
         if (ctx.signal.aborted) throw e;
         lines.push("", `注意：技能文件没能复制进沙盒（${(e as Error).message}），需要脚本时可以用 skill_load 的 file 参数读出来再在 run_python 里写出。`);
       }
-    } else if (others.length || refFiles.length) {
+    } else if (others.length || copies.length > files.length) {
       lines.push("", "注意：这里没有代码沙盒，技能里的脚本不能运行；需要时用 file 参数读文件内容。");
     }
     return { text: lines.join("\n") };
+  }
+
+  /// 「品牌」技能加载时附上的「设置里的品牌」一节；返回要复制进沙盒的 Logo 文件
+  private brandSection(lines: string[], folder: string): { rel: string; read: () => Promise<Uint8Array | null> }[] {
+    const b = this.d.brand?.() ?? null;
+    if (!brandHasContent(b)) {
+      lines.push("", "## 设置里的品牌", "", "「设置 → 品牌」里还没有填品牌资料（颜色、字体、Logo）。");
+      return [];
+    }
+    const c = b.colors;
+    const font = (f?: { latin?: string; cjk?: string }) => (f ? [f.latin && `西文 ${f.latin}`, f.cjk && `中文 ${f.cjk}`].filter(Boolean).join("，") : "");
+    const out = ["", "## 设置里的品牌（设置 → 品牌，以这里为准）", ""];
+    if (b.company) out.push(`- 公司全称：${b.company}`);
+    const colors = [["主色", c.primary], ["标题", c.heading], ["正文", c.text], ["链接", c.link], ["浅色底纹", c.tint]].filter(([, v]) => v).map(([k, v]) => `${k} ${v}`);
+    if (colors.length) out.push(`- 颜色（6 位十六进制，不带 #）：${colors.join("，")}`);
+    if (c.accents?.length) out.push(`- 强调色（图表系列按这个顺序）：${c.accents.join("、")}`);
+    if (b.fonts.heading) out.push(`- 标题字体：${font(b.fonts.heading)}`);
+    if (b.fonts.body) out.push(`- 正文字体：${font(b.fonts.body)}`);
+    if (b.footer.text) out.push(`- 页脚文字：${b.footer.text}`);
+    const copies: { rel: string; read: () => Promise<Uint8Array | null> }[] = [];
+    for (const [k, label] of [["light", "浅色背景用（白底页面、PDF、Word）"], ["dark", "深色背景用（深色封面、深色版式）"]] as const) {
+      const ref = b.logo[k];
+      const read = this.d.brandLogo;
+      if (!ref || !read) continue;
+      const rel = `refs/logo-${k}.${LOGO_TYPES[ref.mime]}`;
+      copies.push({ rel, read: () => read(ref) });
+      out.push(`- Logo，${label}：沙盒里是 skills/${folder}/${rel}（原文件名 ${ref.name}）`);
+    }
+    if (!b.logo.light && !b.logo.dark) out.push("- 没有上传 Logo：不要放 Logo。");
+    out.push("", "THEME（pptx / xlsx 技能的 apply_theme 直接用；缺的槽位按技能说明补齐）：", "```json", JSON.stringify(brandTheme(b)), "```");
+    lines.push(...out);
+    return copies;
   }
 
   /// SKILL.md 里 [[链接]] 指向技能文件夹以外的知识库页面和附件（技能自己的文件已经在列表里）

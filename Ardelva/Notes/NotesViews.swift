@@ -871,7 +871,7 @@ struct NoteDetailView: View {
             } catch {
                 // 离线或服务器没有沙盒：退回手机上排版
             }
-            do { pdf = PDFShare(url: try NotePDF.make(path: path, text: text, notes: notes)) }
+            do { pdf = PDFShare(url: try NotePDF.make(path: path, text: text, notes: notes, brand: store.settings.brand)) }
             catch { errorText = String(localized: "导出 PDF 失败：\(error.localizedDescription)") }
         }
     }

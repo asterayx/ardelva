@@ -24,6 +24,8 @@ import { pinFolderSettings } from "./notes/lang";
 import { NotesService } from "./notes";
 import { RecentService } from "./recent";
 import { SkillsService } from "./skills";
+import { BrandLogos } from "./brandlogo";
+import { brandOf, normalizeBrand } from "./notes/brand";
 import { MeetingService } from "./meetings";
 import { officeToMarkdown } from "./attach/office";
 import { CalendarService } from "./calendar";
@@ -50,6 +52,7 @@ export class UserAgent extends DurableObject<Env> {
   private notesBridge?: MemoryNotes;
   private recent: RecentService;
   private skills: SkillsService;
+  private brandLogos: BrandLogos;
   private meetings: MeetingService;
   private calendar: CalendarService;
   private mail: MailService;
@@ -120,6 +123,17 @@ export class UserAgent extends DurableObject<Env> {
         }
       },
     });
+    // 品牌 Logo 文件（设置里的 settings.brand 引用它们，见 brandlogo.ts）
+    this.brandLogos = new BrandLogos({
+      bucket: env.FILES,
+      prefix: () => `u/${this.userId}/brand/`,
+      brand: () => brandOf(this.store.config().settings),
+      noteFile: async (id) => {
+        const r = this.notes.find({ id });
+        const obj = r && !r.deleted && r.blob_key ? await env.FILES.get(r.blob_key) : null;
+        return obj && r ? { data: new Uint8Array(await obj.arrayBuffer()), name: r.path.split("/").pop() ?? "logo" } : null;
+      },
+    });
     this.notes = new NotesService({
       sql: ctx.storage.sql,
       bucket: env.FILES,
@@ -132,6 +146,8 @@ export class UserAgent extends DurableObject<Env> {
       read: (id) => this.memory.noteRead(id),
       timeZone: () => this.timeZone(),
       settings: () => noteSettings(this.store.config().settings),
+      brand: () => brandOf(this.store.config().settings),
+      brandLogo: (ref) => this.brandLogos.read(ref),
       objectId: () => this.ctx.id.toString(),
       // 笔记附件的解析结果单独放在 notes-x/ 下：引用它的对话被删除时不跟着删
       pdf: env.SANDBOX ? (job, files) => renderPDF(this.attachmentDeps(`u/${this.userId}/tmp/`), job, files, this.timeZone()) : undefined,
@@ -153,7 +169,11 @@ export class UserAgent extends DurableObject<Env> {
       changed: (items) => this.emit({ type: "recent_changed", items }, false),
     });
     this.recent.init();
-    this.skills = new SkillsService({ sql: ctx.storage.sql, bucket: env.FILES, notes: this.notes, sandbox: env.SANDBOX ? defaultSandboxGetter : null });
+    this.skills = new SkillsService({
+      sql: ctx.storage.sql, bucket: env.FILES, notes: this.notes, sandbox: env.SANDBOX ? defaultSandboxGetter : null,
+      brand: () => brandOf(this.store.config().settings),
+      brandLogo: (ref) => this.brandLogos.read(ref),
+    });
     this.skills.init();
     this.meetings = new MeetingService({
       sql: ctx.storage.sql,
@@ -688,6 +708,9 @@ export class UserAgent extends DurableObject<Env> {
           const tz = rest.settings?.timeZone ?? null;
           const cur = this.store.config();
           const settings = { ...rest.settings, timeZone: cur.settings.timeZone };
+          // 旧版 iOS 不认识品牌设置：没带上时保留原来的
+          if (rest.settings?.brand) settings.brand = normalizeBrand(rest.settings.brand);
+          else if (cur.settings.brand) settings.brand = cur.settings.brand;
           this.store.setConfig({ ...emptyConfig(), ...rest, settings: { ...settings, ...pinFolderSettings(cur.settings, settings, (p) => this.notes.exists(p)) }, clientTools: cur.clientTools });
           this.setTimeZone(tz);
           this.refreshDeviceTools();
@@ -894,6 +917,7 @@ export class UserAgent extends DurableObject<Env> {
         (work) => ndjsonStream(req.signal, work, this.trError), (p) => this.ctx.waitUntil(p));
     }
     if (seg[0] === "skills") return this.skills.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null);
+    if (seg[0] === "brand") return this.brandLogos.handleHTTP(req, seg, url);
     if (path === "/recent") return this.recent.handleHTTP(req);
     // 页面上的页面修改建议（实现在记忆服务）：/api/notes/suggestions、/api/notes/<笔记 id>/suggestions
     if (seg[0] === "notes" && m === "GET" && seg.length === 2 && seg[1] === "suggestions") return this.memory.handleHTTP(req, "/suggestions");

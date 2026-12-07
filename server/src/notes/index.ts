@@ -11,6 +11,7 @@ import { ToolError, argString, truncate } from "../tool";
 import type { Attachment, ChatMessage, Conversation, MessageContext, OutputFile } from "../protocol";
 import { merge3 } from "./merge";
 import { buildPrintJob, pdfFileName, type PrintJob } from "./pdf";
+import type { BrandConfig, LogoRef } from "./brand";
 import { CHAT_HEADING, JOT_HEADING, appendJot, withChatSection, withChats } from "./journal";
 import { parentKey, parentTarget, withParent, excerptOf, pageResultText, parsePageQuery, runPageQuery, type PageEntry } from "./pages";
 import { BUILTIN_TYPES, categoryInstructions, noteProps, noteType, pageTypes, typeName, typeOf, CATEGORY_NAMES_EN, type PageType } from "./pagetypes";
@@ -64,6 +65,9 @@ export interface NotesDeps {
   extract?: (data: Uint8Array, filename: string, mimeType: string) => Promise<Attachment>;
   /// 在沙盒里把排好的笔记生成 PDF（没有沙盒时不提供，网页退回浏览器打印）；失败返回 null
   pdf?: (job: PrintJob, files: { name: string; data: Uint8Array }[]) => Promise<Uint8Array | null>;
+  /// 设置里的品牌（导出 PDF 用）和读品牌 Logo 文件
+  brand?: () => BrandConfig | null;
+  brandLogo?: (ref: LogoRef) => Promise<Uint8Array | null>;
 }
 
 
@@ -1352,6 +1356,8 @@ export class NotesService {
             const obj = key ? await this.d.bucket.get(key) : null;
             return obj ? new Uint8Array(await obj.arrayBuffer()) : null;
           },
+          brand: this.d.brand?.() ?? null,
+          readLogo: this.d.brandLogo,
         });
         const pdf = await this.d.pdf(job, files);
         if (!pdf) throw new NoteError("生成 PDF 失败，请稍后再试", 502);

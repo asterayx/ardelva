@@ -1,6 +1,8 @@
-// 知识库的「品牌规范」页面（模板见 skills/builtin/brand/starter/）解析成导出 PDF 用的品牌资料：颜色、字体、Logo、页脚文字。
-// 服务器导出（pdf.ts）和网页排版页（web/ui/PrintNote.tsx）共用；iOS 本机导出有一份同样规则的 Swift 版（Ardelva/Notes/NoteBrand.swift）。
-// 页面还是模板（开头有「这是模板」那一行）或者什么都没填时返回 null，导出时不加品牌。
+// 公司品牌：用户设置里的 settings.brand（BrandConfig，各设备同步）。导出 PDF（服务器 pdf.ts、网页排版页 web/ui/PrintNote.tsx、
+// iOS 本机导出 Ardelva/Notes/NotePDF.swift）和「品牌」技能（skills/index.ts）都从这里取颜色、字体、Logo、页眉页脚。
+// Logo 是上传到用户 R2 空间的文件（server/src/brandlogo.ts），设置里只记 LogoRef（内容哈希、类型、原文件名）。
+// 知识库的「品牌规范」页面只用来一次性导入（设置 → 品牌 →「从品牌规范页导入」，importBrandPage），导出时不再读它。
+// 不引用 cloudflare:workers：网页和 Node 单元测试都能用。
 
 import { baseName, resolveLink, splitFrontmatter } from "./paths";
 
@@ -9,16 +11,16 @@ export type BrandSlot = (typeof BRAND_SLOTS)[number];
 
 export interface BrandFont { latin?: string; cjk?: string }
 
+/// 品牌规范页面解析的结果（只给导入用）
 export interface Brand {
   /// 槽位 → 6 位十六进制（大写，不带 #）；只有页面里写了的槽位
   colors: Partial<Record<BrandSlot, string>>;
   fonts: { heading?: BrandFont; body?: BrandFont };
-  /// 浅色背景用的 Logo（logos 的第一个）：parseBrand 返回附件路径，PrintJob 里是排版页能打开的地址
+  /// logos 的第一个（附件路径）
   logo: string | null;
-  /// Logo 一节里的全部候选，按优先顺序（完整 Logo 在前、独立图标其次、名字写明深色背景用的放最后）。
-  /// 只看名字分不清时（Light / Dark 两种写法的意思正好相反），排版时再按图片本身的颜色挑能在白纸上看清的（pickLogo）
+  /// Logo 一节里的全部图片（附件路径），按优先顺序（完整 Logo 在前、独立图标其次、名字写明深色背景用的放最后）
   logos: string[];
-  /// logos 各自的类别：0 完整 Logo、1 独立图标、2 名字写明深色背景用的（和 logos 一一对应）
+  /// logos 各自的类别：0 完整 Logo、1 独立图标、2 名字写明深色背景用的（和 logos 一一对应）。导入时只用来预先猜一下，由用户确认
   logoRanks: number[];
   footer: string | null;
   company: string | null;
@@ -38,8 +40,8 @@ export function findBrandPage(paths: string[]): string | null {
 }
 
 const IMAGE = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
-/// 名字写明是深色背景用的 Logo（白色、反白版）：导出的页面是白底，排在最后。
-/// 不看 light / dark：有的品牌包里 Light 指“浅色背景用”（彩色版），有的指“浅色的 Logo”（白色版），只能看图片本身
+/// 名字写明是深色背景用的 Logo（白色、反白版）：导入时猜它是深色背景用的，排在最后。
+/// 不看 light / dark：有的品牌包里 Light 指“浅色背景用”（彩色版），有的指“浅色的 Logo”（白色版），由用户在导入时确认
 const DARK_BG_LOGO = /white|反白|白色|reverse|negative|inverse|on[-_ ]?dark|dark[-_ ]?(bg|background)/i;
 /// 独立图标（没有字标）：完整 Logo 优先
 const ICON_LOGO = /icon|图标|symbol|mark(?!et)|favicon/i;
@@ -203,36 +205,243 @@ export function brandFontIsSerif(f: BrandFont | undefined): boolean {
   return /serif|宋|明朝|mincho|仿宋|楷|georgia|times|garamond|baskerville|palatino|cambria|caslon|didot|bodoni|merriweather|playfair|minion/i.test(s);
 }
 
-/// 排版页用的品牌资料：找到品牌规范页面、解析，Logo 换成 image() 给的地址（服务器导出和网页排版页共用）
-export async function loadBrand(paths: string[], read: (path: string) => Promise<string | null>, image: (path: string) => Promise<string | null>): Promise<Brand | null> {
-  const page = findBrandPage(paths);
-  const md = page ? await read(page) : null;
-  const brand = md == null ? null : parseBrand(md, paths, page ?? undefined);
-  if (!brand) return null;
-  // 候选都交给排版页（最多 6 个），由它按图片颜色挑
-  const logos: string[] = [], logoRanks: number[] = [];
-  for (const [i, p] of brand.logos.slice(0, 6).entries()) {
-    const url = await image(p);
-    if (url) { logos.push(url); logoRanks.push(brand.logoRanks[i] ?? 0); }
-  }
-  return { ...brand, logo: logos[0] ?? null, logos, logoRanks };
+// MARK: 设置里的品牌（settings.brand）
+
+/// 页眉左右两格各放什么：Logo、标题、导出日期、「标题 · 日期」、自定义文字、不放
+export type HeaderSlot = "logo" | "title" | "date" | "title+date" | "text" | "none";
+export const HEADER_SLOTS: readonly HeaderSlot[] = ["logo", "title", "date", "title+date", "text", "none"];
+
+/// Logo 能用的格式 → 扩展名
+export const LOGO_TYPES = { "image/png": "png", "image/jpeg": "jpg", "image/webp": "webp", "image/svg+xml": "svg" } as const;
+export type LogoMime = keyof typeof LOGO_TYPES;
+/// Logo 文件大小上限（不需要配置：Logo 通常几十 KB）
+export const MAX_LOGO_BYTES = 2 * 1024 * 1024;
+const MAX_TEXT = 120;
+const MAX_ACCENTS = 6;
+
+/// 上传的 Logo 文件：内容的 SHA-256（文件在 R2 里按它存，客户端按它缓存、判断要不要重新下载）、类型、原文件名、字节数
+export interface LogoRef { hash: string; mime: LogoMime; name: string; size: number }
+
+export interface BrandColors {
+  /// 主色：标题下面的线、表头下边线、引用的左边线
+  primary?: string;
+  heading?: string;
+  text?: string;
+  link?: string;
+  /// 浅色底纹：表头、引用的底色
+  tint?: string;
+  /// 图表等用的强调色，按顺序（最多 6 个；对应 PPT 主题的 accent1–accent6）
+  accents?: string[];
 }
 
-/// 比这更亮的 Logo（白色版）印在白纸上看不见，不用
-export const LOGO_MAX_LUMINANCE = 0.92;
+export interface BrandHeader {
+  left: HeaderSlot;
+  right: HeaderSlot;
+  /// 选了「自定义文字」的格子显示的文字
+  text?: string;
+  /// 第一页也显示页眉（默认不显示：第一页标题上面放大 Logo）
+  firstPage: boolean;
+}
+
+export interface BrandFooter { text?: string; showFolder: boolean; showPageNumber: boolean }
+
+export interface BrandConfig {
+  /// 导出 PDF 时套用品牌（技能不看这个开关，有资料就用）
+  enabled: boolean;
+  /// 颜色都是 6 位十六进制，大写、不带 #
+  colors: BrandColors;
+  fonts: { heading?: BrandFont; body?: BrandFont };
+  /// light：浅色背景用（印在 PDF 白纸上）；dark：深色背景用（技能做 PPT 深色封面等）
+  logo: { light?: LogoRef; dark?: LogoRef };
+  header: BrandHeader;
+  footer: BrandFooter;
+  /// 公司全称
+  company?: string;
+}
+
+/// 默认值：页眉左边标题、右边日期（从第二页起），页脚左边文件夹、右边页码，和没有品牌时一样
+export function defaultBrand(): BrandConfig {
+  return {
+    enabled: false, colors: {}, fonts: {}, logo: {},
+    header: { left: "title", right: "date", firstPage: false },
+    footer: { showFolder: true, showPageNumber: true },
+  };
+}
+
+const obj = (v: unknown): Record<string, unknown> | null => (v && typeof v === "object" && !Array.isArray(v) ? v as Record<string, unknown> : null);
+
+/// 一行文字：去掉控制字符、换行合成空格、限制长度；空的为 undefined
+function cleanText(v: unknown, max = MAX_TEXT): string | undefined {
+  if (typeof v !== "string") return undefined;
+  const s = v.replace(/[\u0000-\u001f\u007f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, max).trim();
+  return s || undefined;
+}
+
+/// 字体名只留常见字符（会写进 CSS）
+function cleanFontName(v: unknown): string | undefined {
+  return cleanText(typeof v === "string" ? v.replace(/[;{}<>"'\\]/g, "") : v, 60);
+}
+
+function cleanFont(v: unknown): BrandFont | undefined {
+  const o = obj(v);
+  if (!o) return undefined;
+  const f: BrandFont = {};
+  const latin = cleanFontName(o.latin), cjk = cleanFontName(o.cjk);
+  if (latin) f.latin = latin;
+  if (cjk) f.cjk = cjk;
+  return f.latin || f.cjk ? f : undefined;
+}
+
+function cleanLogo(v: unknown): LogoRef | undefined {
+  const o = obj(v);
+  if (!o || typeof o.hash !== "string" || !/^[0-9a-f]{64}$/i.test(o.hash)) return undefined;
+  if (typeof o.mime !== "string" || !(o.mime in LOGO_TYPES)) return undefined;
+  const mime = o.mime as LogoMime;
+  const name = cleanText(typeof o.name === "string" ? o.name.replace(/[\\/]/g, "_") : undefined) ?? `logo.${LOGO_TYPES[mime]}`;
+  const size = typeof o.size === "number" && Number.isFinite(o.size) ? Math.max(0, Math.min(MAX_LOGO_BYTES, Math.round(o.size))) : 0;
+  return { hash: o.hash.toLowerCase(), mime, name, size };
+}
+
+const slot = (v: unknown, fallback: HeaderSlot): HeaderSlot => ((HEADER_SLOTS as readonly unknown[]).includes(v) ? v as HeaderSlot : fallback);
+const bool = (v: unknown, fallback: boolean) => (typeof v === "boolean" ? v : fallback);
 
 /**
- * 挑印在白纸上的 Logo：先看完整 Logo，没有能用的再看独立图标、最后看名字写明深色背景用的；
- * 同一类里挑最深的（品牌包里同时有彩色版和白色版时选彩色版，不管文件名叫 Light 还是 Dark）。
- * luminance 给出不透明部分的平均亮度（0 黑 ~ 1 白），打不开为 null，读不出颜色为 undefined（当作能用，排在读得出的后面）。
+ * 设置里的品牌整理成规范的样子（客户端提交的、存着的都过一遍）：颜色转成 6 位大写十六进制（不是颜色的去掉），
+ * 页眉的选项不认识的用默认值，文字去掉换行、限制长度，Logo 引用格式不对的去掉。不是对象时是默认值。
  */
-export async function pickLogo(urls: string[], ranks: number[], luminance: (url: string) => Promise<number | null | undefined>): Promise<string | null> {
-  const seen: { u: string; r: number; l: number }[] = [];
-  for (const [i, u] of urls.entries()) {
-    const l = await luminance(u);
-    if (l === null || (l !== undefined && l >= LOGO_MAX_LUMINANCE)) continue;
-    seen.push({ u, r: ranks[i] ?? 0, l: l ?? LOGO_MAX_LUMINANCE });
+export function normalizeBrand(raw: unknown): BrandConfig {
+  const b = defaultBrand();
+  const o = obj(raw);
+  if (!o) return b;
+  b.enabled = bool(o.enabled, false);
+  const c = obj(o.colors) ?? {};
+  for (const k of ["primary", "heading", "text", "link", "tint"] as const) {
+    const h = typeof c[k] === "string" ? hexColor(c[k] as string) : null;
+    if (h) b.colors[k] = h;
   }
-  seen.sort((a, b) => a.r - b.r || a.l - b.l);
-  return seen[0]?.u ?? null;
+  if (Array.isArray(c.accents)) {
+    const accents = c.accents.map((x) => (typeof x === "string" ? hexColor(x) : null)).filter((x): x is string => !!x).slice(0, MAX_ACCENTS);
+    if (accents.length) b.colors.accents = accents;
+  }
+  const f = obj(o.fonts) ?? {};
+  const heading = cleanFont(f.heading), body = cleanFont(f.body);
+  if (heading) b.fonts.heading = heading;
+  if (body) b.fonts.body = body;
+  const l = obj(o.logo) ?? {};
+  const light = cleanLogo(l.light), dark = cleanLogo(l.dark);
+  if (light) b.logo.light = light;
+  if (dark) b.logo.dark = dark;
+  const h = obj(o.header) ?? {};
+  b.header = { left: slot(h.left, "title"), right: slot(h.right, "date"), firstPage: bool(h.firstPage, false) };
+  const ht = cleanText(h.text);
+  if (ht) b.header.text = ht;
+  const ft = obj(o.footer) ?? {};
+  b.footer = { showFolder: bool(ft.showFolder, true), showPageNumber: bool(ft.showPageNumber, true) };
+  const ftext = cleanText(ft.text);
+  if (ftext) b.footer.text = ftext;
+  const company = cleanText(o.company);
+  if (company) b.company = company;
+  return b;
+}
+
+/// 用户设置里的品牌（没设置过时为 null）
+export function brandOf(settings: { brand?: unknown } | null | undefined): BrandConfig | null {
+  return settings?.brand ? normalizeBrand(settings.brand) : null;
+}
+
+/// 有没有填任何品牌资料（技能据此决定要不要附上「设置里的品牌」）
+export function brandHasContent(b: BrandConfig | null | undefined): b is BrandConfig {
+  if (!b) return false;
+  const c = b.colors;
+  return !!(c.primary || c.heading || c.text || c.link || c.tint || c.accents?.length || b.fonts.heading || b.fonts.body || b.logo.light || b.logo.dark || b.company || b.footer.text);
+}
+
+/// 品牌技能用的 PPT / Excel 主题（pptx、xlsx 技能 apply_theme 的 THEME）：只写设置里有的，缺的由技能按说明补齐
+export function brandTheme(b: BrandConfig): Record<string, unknown> {
+  const c = b.colors;
+  const colors: Partial<Record<BrandSlot, string>> = {};
+  if (c.text) colors.dk1 = c.text;
+  if (c.heading) colors.dk2 = c.heading;
+  if (c.tint) colors.lt2 = c.tint;
+  const accents = c.accents?.length ? c.accents : c.primary ? [c.primary] : [];
+  if (Object.keys(colors).length || accents.length) colors.lt1 = "FFFFFF";
+  accents.slice(0, 6).forEach((x, i) => { colors[`accent${i + 1}` as BrandSlot] = x; });
+  if (c.link) colors.hlink = c.link;
+  const theme: Record<string, unknown> = {};
+  if (b.company) theme.name = b.company;
+  if (b.fonts.heading?.latin) theme.headFontFace = b.fonts.heading.latin;
+  if (b.fonts.body?.latin) theme.bodyFontFace = b.fonts.body.latin;
+  if (b.fonts.heading?.cjk) theme.headFontEa = b.fonts.heading.cjk;
+  if (b.fonts.body?.cjk) theme.bodyFontEa = b.fonts.body.cjk;
+  theme.colors = colors;
+  return theme;
+}
+
+/// 排版页用的品牌（PrintJob.brand）：设置里的品牌，Logo 换成排版页能打开的地址（浅色背景用的那个）
+export interface PrintBrand {
+  colors: BrandColors;
+  fonts: { heading?: BrandFont; body?: BrandFont };
+  logo: string | null;
+  header: BrandHeader;
+  footer: BrandFooter;
+  company?: string;
+}
+
+export function printBrand(b: BrandConfig, logo: string | null): PrintBrand {
+  return { colors: b.colors, fonts: b.fonts, logo, header: b.header, footer: b.footer, ...(b.company ? { company: b.company } : {}) };
+}
+
+// MARK: 从品牌规范页导入
+
+/// 导入的结果：只用来填设置页的表单，由用户确认后保存。logos 是页面里的图片附件，guess 是按文件名猜的用途
+export interface BrandImport {
+  colors: BrandColors;
+  fonts: { heading?: BrandFont; body?: BrandFont };
+  footer?: string;
+  company?: string;
+  logos: { path: string; guess: "light" | "dark" | null }[];
+}
+
+/// 品牌规范页面 → 设置的字段：dk1 → 正文、dk2 → 标题、accent1 → 主色、hlink → 链接、lt2 → 底纹、accent1–6 → 强调色。
+/// Logo 名字写明深色背景用的（white、反白…）猜作深色背景用，排在最前的另一个猜作浅色背景用。还是模板、什么都没填时为 null
+export function importBrandPage(md: string, paths: string[] = [], from?: string): BrandImport | null {
+  const b = parseBrand(md, paths, from);
+  if (!b) return null;
+  const c = b.colors;
+  const colors: BrandColors = {};
+  if (c.accent1) colors.primary = c.accent1;
+  if (c.dk2) colors.heading = c.dk2;
+  if (c.dk1) colors.text = c.dk1;
+  if (c.hlink) colors.link = c.hlink;
+  if (c.lt2) colors.tint = c.lt2;
+  const accents = (["accent1", "accent2", "accent3", "accent4", "accent5", "accent6"] as const).map((k) => c[k]).filter((x): x is string => !!x);
+  if (accents.length) colors.accents = accents;
+  const light = b.logoRanks.findIndex((r) => r < 2), dark = b.logoRanks.findIndex((r) => r === 2);
+  const logos = b.logos.map((path, i) => ({ path, guess: i === light ? "light" as const : i === dark ? "dark" as const : null }));
+  const footer = cleanText(b.footer), company = cleanText(b.company);
+  return { colors, fonts: b.fonts, logos, ...(footer ? { footer } : {}), ...(company ? { company } : {}) };
+}
+
+// MARK: Logo 文件
+
+const NOT_IMAGE = "只支持 PNG、JPEG、WebP、SVG 格式的 Logo";
+
+/// 检查上传的 Logo：按文件内容认格式（不信请求里写的类型），限制大小；SVG 里有脚本、事件属性、外部实体的不收。
+/// 返回认出的类型，或者出错的原因（中文，出口再翻译）
+export function checkLogo(data: Uint8Array): { mime: LogoMime } | { error: string } {
+  if (!data.byteLength) return { error: "Logo 文件是空的" };
+  if (data.byteLength > MAX_LOGO_BYTES) return { error: "Logo 文件太大（不能超过 2 MB）" };
+  const b = data;
+  if (b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) return { mime: "image/png" };
+  if (b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) return { mime: "image/jpeg" };
+  const ascii = (i: number, n: number) => String.fromCharCode(...b.subarray(i, i + n));
+  if (ascii(0, 4) === "RIFF" && ascii(8, 4) === "WEBP") return { mime: "image/webp" };
+  let text: string;
+  try { text = new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(b); } catch { return { error: NOT_IMAGE }; }
+  if (!/<svg[\s>]/i.test(text)) return { error: NOT_IMAGE };
+  // 只当图片用（<img> 里脚本本来就不会运行），这里再挡一道：直接打开文件地址时也不会有脚本
+  if (/<script[\s>]|<foreignObject[\s>]|<!ENTITY|javascript:|<[^>]*\son[a-z]+\s*=/i.test(text)) {
+    return { error: "这个 SVG 里有脚本或外部内容，不能用作 Logo（请导出成普通的 SVG，或者用 PNG）" };
+  }
+  return { mime: "image/svg+xml" };
 }

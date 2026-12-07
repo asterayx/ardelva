@@ -65,6 +65,9 @@ struct SettingsView: View {
                     NavigationLink { SkillsSettingsView() } label: {
                         Label("技能", systemImage: "puzzlepiece.extension")
                     }
+                    NavigationLink { BrandSettingsView() } label: {
+                        Label("品牌", systemImage: "paintpalette")
+                    }
                     NavigationLink { RunStatsView() } label: {
                         Label("运行统计", systemImage: "chart.bar")
                     }
