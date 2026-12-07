@@ -203,12 +203,12 @@ function FontsEditor({ fonts, up }: { fonts: BrandConfig["fonts"]; up: Up }) {
   return (
     <>
       <div className="brand-grid">
-        {field("heading", "latin", t("标题（西文）"), "Georgia")}
-        {field("heading", "cjk", t("标题（中文）"), "微软雅黑")}
-        {field("body", "latin", t("正文（西文）"), "Calibri")}
-        {field("body", "cjk", t("正文（中文）"), "微软雅黑")}
+        {field("heading", "latin", t("标题（西文）"), t("未设置"))}
+        {field("heading", "cjk", t("标题（中文）"), t("未设置"))}
+        {field("body", "latin", t("正文（西文）"), t("未设置"))}
+        {field("body", "cjk", t("正文（中文）"), t("未设置"))}
       </div>
-      <p className="cal-hint">{t("导出 PDF 时，没装这些字体的地方退回 Noto（衬线或无衬线跟着品牌字体）。")}</p>
+      <p className="cal-hint">{t("填字体在系统里的名字，例如 Noto Sans CJK SC、Georgia。空着时：Word / PPT 用 Calibri + 微软雅黑，PDF 用 Noto。导出 PDF 时，没装这些字体的地方也退回 Noto。")}</p>
     </>
   );
 }

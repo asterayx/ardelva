@@ -194,18 +194,18 @@ private struct BrandFontsSection: View {
 
     var body: some View {
         Section {
-            fontField("标题（西文）", placeholder: "Georgia", heading: true, \.latin)
-            fontField("标题（中文）", placeholder: "微软雅黑", heading: true, \.cjk)
-            fontField("正文（西文）", placeholder: "Calibri", heading: false, \.latin)
-            fontField("正文（中文）", placeholder: "微软雅黑", heading: false, \.cjk)
+            fontField("标题（西文）", placeholder: "未设置", heading: true, \.latin)
+            fontField("标题（中文）", placeholder: "未设置", heading: true, \.cjk)
+            fontField("正文（西文）", placeholder: "未设置", heading: false, \.latin)
+            fontField("正文（中文）", placeholder: "未设置", heading: false, \.cjk)
         } header: {
             Text("字体")
         } footer: {
-            Text("导出 PDF 时，没装这些字体的地方退回系统字体（衬线或无衬线跟着品牌字体）。").appFont(.footnote)
+            Text("填字体在系统里的名字，例如 Noto Sans CJK SC、Georgia。空着时：Word / PPT 用 Calibri + 微软雅黑，PDF 用 Noto。导出 PDF 时，没装这些字体的地方也退回 Noto。").appFont(.footnote)
         }
     }
 
-    private func fontField(_ title: LocalizedStringKey, placeholder: String, heading: Bool,
+    private func fontField(_ title: LocalizedStringKey, placeholder: LocalizedStringKey, heading: Bool,
                            _ key: WritableKeyPath<BrandSettings.Font, String?>) -> some View {
         let binding = Binding<String>(
             get: { (heading ? fonts.heading : fonts.body)?[keyPath: key] ?? "" },

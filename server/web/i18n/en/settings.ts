@@ -368,7 +368,7 @@ export const settings: Record<string, string> = {
   "标题（中文）": "Headings (CJK)",
   "正文（西文）": "Body (Latin)",
   "正文（中文）": "Body (CJK)",
-  "导出 PDF 时，没装这些字体的地方退回 Noto（衬线或无衬线跟着品牌字体）。": "In PDF exports, Noto stands in where these fonts aren't installed (serif or sans-serif to match the brand font).",
+  "填字体在系统里的名字，例如 Noto Sans CJK SC、Georgia。空着时：Word / PPT 用 Calibri + 微软雅黑，PDF 用 Noto。导出 PDF 时，没装这些字体的地方也退回 Noto。": "Use the font's system name, e.g. Noto Sans CJK SC or Georgia. Left empty: Word / PowerPoint use Calibri + Microsoft YaHei, PDFs use Noto. In PDF exports, Noto also stands in where a font isn't installed.",
   "未上传": "None",
   "正在上传…": "Uploading…",
   "更换": "Replace",
