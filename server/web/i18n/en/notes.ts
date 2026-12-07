@@ -30,6 +30,8 @@ export const notes: Record<string, string> = {
 
   // lib/notes.ts
   "生成 PDF 失败（{status}）": "Couldn't generate PDF ({status})",
+  "生成 PDF 超时，请稍后再试": "PDF generation timed out. Please try again later",
+  "网络中断，没有导出 PDF。笔记没有改动，联网后再导出一次": "Network connection lost, so the PDF wasn't exported. Your note is unchanged; export again once you're back online",
   "读取失败（{status}）": "Couldn't load ({status})",
 
   // MoveTo

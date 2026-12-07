@@ -72,9 +72,21 @@ export async function printableMarkdown(md: string, path: string, src: PrintSour
   }
   for (const [k, v] of replaced) body = body.split(k).join(v);
 
+  // 行内的 ![[图片]]（和文字写在同一行，编辑器里照样显示成图片）：也换成图片；不是图片的只写名字
+  const inline = new Map<string, string>();
+  for (const part of body.split(/(^(?:```|~~~)[^\n]*\n[\s\S]*?^(?:```|~~~)[ \t]*$)/m).filter((_, i) => i % 2 === 0)) {
+    for (const m of part.matchAll(/!\[\[([^\]|#]+)(?:\|([^\]]*))?\]\]/g)) {
+      if (inline.has(m[0])) continue;
+      const target = m[1].trim();
+      const hit = IMAGE_EXT.test(target) ? resolveLink(target, src.paths, path) ?? src.paths.find((p) => baseName(p) === baseName(target) || p.endsWith("/" + target) || p === target) ?? null : null;
+      const url = hit && IMAGE_EXT.test(hit) ? await src.image(hit) : null;
+      const w = Number(m[2]);
+      if (url) inline.set(m[0], `![${Number.isFinite(w) && w > 0 ? `w=${w}` : baseName(hit!)}](${url})`);
+    }
+  }
+
   body = outsideCode(body, (t) => t
-    // 行内的 ![[图片]]（不是整行的）：只写名字
-    .replace(/!\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g, (_a, target: string, alias?: string) => `*${linkText(target, alias)}*`)
+    .replace(/!\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g, (all, target: string, alias?: string) => inline.get(all) ?? `*${linkText(target, alias)}*`)
     // [[链接|别名]] → 别名；[[笔记#标题]] → 笔记 › 标题
     .replace(/\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g, (_a, target: string, alias?: string) => linkText(target, alias)));
 

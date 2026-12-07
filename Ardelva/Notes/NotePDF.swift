@@ -179,6 +179,22 @@ enum NotePDF {
         }
         md = out
 
+        // 行内的 ![[图片]]（和文字写在同一行，编辑器里照样显示成图片）：也嵌进去
+        let inlineEmbed = re(#"!\[\[([^\]|#]+)(?:\|([^\]]*))?\]\]"#)
+        md = outsideCode(md) { t in
+            let n = t as NSString
+            var r = t
+            for m in inlineEmbed.matches(in: t, range: NSRange(location: 0, length: n.length)).reversed() {
+                let target = n.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespaces)
+                guard NotePaths.isImage(target), let f = notes.attachment(for: target),
+                      let img = UIImage(contentsOfFile: notes.url(f.path).path) else { continue }
+                let alias = m.range(at: 2).location != NSNotFound ? n.substring(with: m.range(at: 2)) : nil
+                let width = alias.flatMap { Double($0) }.map { CGFloat($0) }
+                r = (r as NSString).replacingCharacters(in: m.range, with: placeholder(img, width: width, images: &images))
+            }
+            return r
+        }
+
         return outsideCode(md) { t in
             var s = sub(t, #"!\[\[([^\]|]+)\|([^\]]*)\]\]"#, "*$2*")
             s = sub(s, #"!\[\[([^\]|]+)\]\]"#, "*$1*")
@@ -382,7 +398,7 @@ enum NotePDF {
     a { color: #1f5d99; text-decoration: none; }
     blockquote { margin: 0 0 10pt; padding: 6pt 12pt; border-left: 2.4pt solid #c9c2b4; background: #f7f5f1; color: #3d3b37; }
     hr { border: none; border-top: 0.5pt solid #cfcac0; margin: 16pt 0; }
-    code { font-family: Menlo, monospace; font-size: 0.86em; background: #f1efea; padding: 0 3pt; border-radius: 3pt; }
+    code { font-family: Menlo, monospace; font-size: 0.86em; background: #f1efea; padding: 0 3pt; border-radius: 3pt; overflow-wrap: anywhere; word-break: break-all; }
     pre { font-family: Menlo, monospace; font-size: 8.4pt; line-height: 1.55; background: #f7f6f3; border: 0.5pt solid #e4e0d8; border-radius: 4pt; padding: 8pt 10pt; margin: 0 0 10pt; white-space: pre-wrap; page-break-inside: avoid; }
     pre code { background: none; padding: 0; font-size: inherit; }
     table { width: 100%; border-collapse: collapse; margin: 0 0 11pt; font-family: "PingFang SC", -apple-system, sans-serif; font-size: 9pt; line-height: 1.5; }

@@ -95,6 +95,8 @@ function pageCSS(title: string, path: string, date: string, brand?: Brand | null
 .print-doc blockquote p:last-child { margin-bottom: 0; }
 .print-doc hr { border: none; border-top: 0.5pt solid #cfcac0; margin: 6mm 0; }
 .print-doc code { font-family: 'JetBrains Mono', Menlo, Consolas, 'Noto Sans SC Variable', monospace; font-size: 0.86em; background: #f1efea; padding: 0.2mm 1.1mm; border-radius: 1.2mm; }
+/* 行内代码里的长文件名可以断开：不然两端对齐时整行的字被拉得很开 */
+.print-doc :not(pre) > code { overflow-wrap: anywhere; word-break: break-all; }
 .print-doc pre { font-family: 'JetBrains Mono', Menlo, Consolas, 'Noto Sans SC Variable', monospace; font-size: 8.4pt; line-height: 1.55; background: #f7f6f3 !important; border: 0.5pt solid #e4e0d8; border-radius: 1.6mm; padding: 3mm 3.8mm; margin: 0 0 3.8mm; white-space: pre-wrap; word-break: break-word; text-align: left; }
 .print-doc pre code { background: none; padding: 0; font-size: inherit; }
 .print-doc .shiki span { color: var(--shiki-light); }
@@ -134,7 +136,7 @@ ${body ? `.print-doc table, .print-doc .doc-meta { font-family: ${body}; }\n` : 
 .print-doc .doc-meta { border-bottom: 0.8pt solid var(--brand-accent, #1d1c1a); }
 .print-doc blockquote { border-left-color: var(--brand-accent, #c9c2b4); background: var(--brand-tint, #f7f5f1); }
 .print-doc th { background: var(--brand-tint, #f1efea); color: var(--brand-head, #1d1c1a); border-bottom: 1pt solid var(--brand-accent, #d6d1c7); }
-.print-doc img.brand-logo { display: block; width: auto; height: auto; max-height: 13mm; max-width: 60mm; margin: 0 0 5mm; border-radius: 0; }
+.print-doc img.brand-logo { display: block; width: auto; height: auto; max-height: 13mm; max-width: 60mm; object-fit: contain; object-position: left center; margin: 0 0 5mm; border-radius: 0; }
 .print-doc > .brand-logo + h1 { font-size: 23pt; font-weight: 700; letter-spacing: 0.01em; margin: 2mm 0 2.5mm; }
 .brand-logo-run { position: running(brandLogo); }
 .brand-logo-run img { display: block; width: auto; height: auto; max-height: 8mm; max-width: 45mm; margin: 0; }
@@ -299,8 +301,8 @@ async function logoLuminance(url: string): Promise<number | null | undefined> {
   const img = new Image();
   img.src = url;
   try { await img.decode(); } catch { return null; }
-  const w = img.naturalWidth, h = img.naturalHeight;
-  if (!w || !h) return null;
+  // 只有 viewBox、没写宽高的 SVG 没有固有尺寸：按任意大小画出来看颜色就行
+  const w = img.naturalWidth || 200, h = img.naturalHeight || 100;
   const k = Math.min(1, 160 / Math.max(w, h));
   const canvas = document.createElement("canvas");
   canvas.width = Math.max(1, Math.round(w * k));

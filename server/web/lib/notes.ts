@@ -141,7 +141,12 @@ export const NotesAPI = {
   pdf: async (id: string): Promise<{ blob: Blob; name: string } | null> => {
     const h = new Headers();
     auth.headers(h);
-    const res = await fetch(`/api/notes/pdf?${q({ id })}`, { headers: h });
+    // 网络断了或卡住：最多等 3 分钟（和 iOS 一样），出错后马上解锁笔记，提示重试
+    const res = await fetch(`/api/notes/pdf?${q({ id })}`, { headers: h, signal: AbortSignal.timeout(180_000) })
+      .catch((e: unknown) => {
+        const timeout = e instanceof DOMException && e.name === "TimeoutError";
+        throw new APIError(timeout ? t("生成 PDF 超时，请稍后再试") : t("网络中断，没有导出 PDF。笔记没有改动，联网后再导出一次"), 0);
+      });
     if (res.status === 503) return null;
     if (!res.ok) {
       const msg = await res.json().then((b: { error?: string }) => b.error).catch(() => null);
