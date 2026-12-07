@@ -1,6 +1,6 @@
 import { type AgentToolDef, DelegateToClient, Schema, ToolError, argString } from "../tool";
 import { type DocFonts, type ExportFormat, type Sheet, type Slide, exportFormats, makeFile } from "../export";
-import { brandOf } from "../notes/brand";
+import { brandOf, withDefaultFonts } from "../notes/brand";
 
 /// 文件大小，按 1000 进制（同 iOS ByteCountFormatter 的 .file 风格）
 export function formatSize(n: number): string {
@@ -98,7 +98,7 @@ export const createFileTool: AgentToolDef = {
     // PDF 在手机上用系统排版引擎生成
     if (format === "pdf") throw new DelegateToClient("pdf");
 
-    // 字体跟「设置 → 品牌」（和品牌技能一样，有资料就用，不看导出 PDF 的开关）
+    // 字体跟「设置 → 品牌」（和品牌技能一样，有资料就用，不看导出 PDF 的开关；没填的用默认字体规范）
     const { bytes, mimeType } = makeFile(format, { title, content, sheets, slides, fonts: brandFonts(ctx.config?.settings) });
     const file = await ctx.saveFile(bytes, `${name}.${format}`, mimeType);
     return {
@@ -108,15 +108,8 @@ export const createFileTool: AgentToolDef = {
   },
 };
 
-/// 设置里的品牌字体 → Word / PPT 的字体；没填时为 undefined（用默认的 Calibri + 微软雅黑）
-function brandFonts(settings: { brand?: unknown } | undefined): DocFonts | undefined {
-  const f = brandOf(settings)?.fonts;
-  if (!f?.body && !f?.heading) return undefined;
-  const body = f.body ?? f.heading, head = f.heading ?? f.body;
-  const out: DocFonts = {};
-  if (body?.latin) out.latin = body.latin;
-  if (body?.cjk) out.cjk = body.cjk;
-  if (head?.latin) out.headLatin = head.latin;
-  if (head?.cjk) out.headCjk = head.cjk;
-  return out;
+/// 设置里的品牌字体 → Word / PPT 的字体；没填的格子用默认字体规范（标题 Georgia、正文 Calibri，中文 Noto Sans CJK SC）
+function brandFonts(settings: { brand?: unknown } | undefined): DocFonts {
+  const f = withDefaultFonts(brandOf(settings)?.fonts);
+  return { latin: f.body.latin, cjk: f.body.cjk, headLatin: f.heading.latin, headCjk: f.heading.cjk };
 }

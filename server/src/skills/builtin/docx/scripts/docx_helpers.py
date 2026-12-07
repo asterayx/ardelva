@@ -6,8 +6,8 @@
     doc = open_docx("skills/品牌/refs/公司模板.dotx")   # .docx or .dotx (template content type patched in memory)
     clear_body(doc)                                      # drop the template's sample content, keep section/header/footer
     doc = new_document(page="A4", margins_cm=(2.5, 2.2, 2.5, 2.2))   # or start blank
-    style_fonts(doc, latin="Calibri", ea="微软雅黑", size=11, color="1F2328")
-    style_headings(doc, latin="Calibri", ea="微软雅黑", color="1E3A5F", sizes=(16, 14, 12))
+    style_fonts(doc, latin="Calibri", ea="Noto Sans CJK SC", size=11, color="1F2328")
+    style_headings(doc, latin="Georgia", ea="Noto Sans CJK SC", color="1E3A5F", sizes=(16, 14, 12))
     add_toc(doc, levels="1-3")                           # TOC field; Word fills it in on open
     add_page_number(doc.sections[0], "第 {PAGE} 页 / 共 {NUMPAGES} 页")
     p = add_list(doc, ["第一点", ("子项", 1), "第二点"], numbered=True)
@@ -146,7 +146,7 @@ def set_run_font(target, latin=None, ea=None, size=None, color=None, bold=None, 
     return target
 
 
-def style_fonts(doc, latin="Calibri", ea="微软雅黑", size=11, color=None, line_spacing=None, space_after=6):
+def style_fonts(doc, latin="Calibri", ea="Noto Sans CJK SC", size=11, color=None, line_spacing=None, space_after=6):
     """Body text: the Normal style (every other style inherits from it) and the document defaults."""
     normal = doc.styles["Normal"]
     set_run_font(normal, latin, ea, size, color)
@@ -168,7 +168,7 @@ def style_fonts(doc, latin="Calibri", ea="微软雅黑", size=11, color=None, li
     return doc
 
 
-def style_headings(doc, latin="Calibri", ea="微软雅黑", color="1F3864", sizes=(16, 14, 12, 11), bold=True,
+def style_headings(doc, latin="Georgia", ea="Noto Sans CJK SC", color="1F3864", sizes=(16, 14, 12, 11), bold=True,
                    space_before=(18, 12, 10, 8), space_after=(8, 6, 4, 4), title_size=26):
     """Heading 1..n (and Title): font, size, colour, spacing, keep with next. TOC entries come from these styles."""
     for i, size in enumerate(sizes, 1):

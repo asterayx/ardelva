@@ -22,9 +22,29 @@ struct BrandSettings: Codable, Hashable {
         var isEmpty: Bool { (latin ?? "").isEmpty && (cjk ?? "").isEmpty }
     }
 
+    /// 字体（和服务器的 withDefaultFonts 一样）：哪一格空着就用默认字体规范，配置里的字体不会是空的
     struct Fonts: Codable, Hashable {
-        var heading: Font?
-        var body: Font?
+        static let defaultHeading = Font(latin: "Georgia", cjk: "Noto Sans CJK SC")
+        static let defaultBody = Font(latin: "Calibri", cjk: "Noto Sans CJK SC")
+
+        var heading: Font? = Fonts.defaultHeading
+        var body: Font? = Fonts.defaultBody
+
+        init() {}
+        init(heading: Font?, body: Font?) {
+            self.heading = Self.filled(heading, Self.defaultHeading)
+            self.body = Self.filled(body, Self.defaultBody)
+        }
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.init(heading: try? c.decodeIfPresent(Font.self, forKey: .heading),
+                      body: try? c.decodeIfPresent(Font.self, forKey: .body))
+        }
+
+        static func filled(_ f: Font?, _ d: Font) -> Font {
+            func v(_ s: String?, _ fallback: String?) -> String? { (s ?? "").isEmpty ? fallback : s }
+            return Font(latin: v(f?.latin, d.latin), cjk: v(f?.cjk, d.cjk))
+        }
     }
 
     /// 上传的 Logo：内容的 SHA-256、类型、原文件名、字节数
@@ -139,8 +159,7 @@ struct BrandSettings: Codable, Hashable {
             let n = Font(latin: clean(f?.latin), cjk: clean(f?.cjk))
             return n.isEmpty ? nil : n
         }
-        b.fonts.heading = font(fonts.heading)
-        b.fonts.body = font(fonts.body)
+        b.fonts = Fonts(heading: font(fonts.heading), body: font(fonts.body))
         b.header.text = clean(header.text)
         b.footer.text = clean(footer.text)
         b.company = clean(company)

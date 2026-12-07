@@ -14,7 +14,7 @@ python-pptx cannot set theme colors or theme fonts, so a new deck keeps Office's
 THEME = {
     "name": "Northwind",
     "headFontFace": "Georgia", "bodyFontFace": "Calibri",           # Latin heading / body fonts
-    "headFontEa": "Microsoft YaHei", "bodyFontEa": "Microsoft YaHei",  # optional: Chinese/Japanese/Korean text
+    "headFontEa": "Noto Sans CJK SC", "bodyFontEa": "Noto Sans CJK SC",  # optional: Chinese/Japanese/Korean text
     "colors": {"dk1": "1F2328", "lt1": "FFFFFF", "dk2": "1E2761", "lt2": "EEF1F8",
                "accent1": "1E2761", "accent2": "CADCFC", "accent3": "F96167",
                "accent4": "2F3C7E", "accent5": "97BC62", "accent6": "B85042",

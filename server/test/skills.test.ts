@@ -286,12 +286,13 @@ test("内置技能：品牌——加载时附上设置里的品牌（THEME），
   // 还没填：说明一下，不复制 Logo
   let out = await tool.run!({ name: "品牌" }, ctx);
   assert.match(out.text, /## 设置里的品牌\n\n「设置 → 品牌」里还没有填品牌资料/);
+  assert.match(out.text, /字体用默认规范：标题 西文 Georgia，中文 Noto Sans CJK SC；正文 西文 Calibri，中文 Noto Sans CJK SC/);
   brand = normalizeBrand({ colors: { primary: "E07A2E", text: "2B2B2B" }, fonts: { heading: { latin: "Georgia", cjk: "微软雅黑" } }, company: "华东机械", logo: { light, dark } });
   out = await tool.run!({ name: "品牌" }, ctx);
   assert.match(out.text, /公司全称：华东机械/);
   assert.match(out.text, /颜色（6 位十六进制，不带 #）：主色 E07A2E，正文 2B2B2B/);
   assert.match(out.text, /skills\/品牌\/refs\/logo-light\.svg（原文件名 Logo 横版\.svg）/);
-  assert.match(out.text, /```json\n\{"name":"华东机械","headFontFace":"Georgia","headFontEa":"微软雅黑","colors":\{"dk1":"2B2B2B","lt1":"FFFFFF","accent1":"E07A2E"\}\}\n```/);
+  assert.match(out.text, /```json\n\{"name":"华东机械","headFontFace":"Georgia","bodyFontFace":"Calibri","headFontEa":"微软雅黑","bodyFontEa":"Noto Sans CJK SC","colors":\{"dk1":"2B2B2B","lt1":"FFFFFF","accent1":"E07A2E"\}\}\n```/);
   assert.equal(new TextDecoder().decode(written.get("/workspace/skills/品牌/refs/logo-light.svg")), "<svg/>");
   assert.equal(new TextDecoder().decode(written.get("/workspace/skills/品牌/refs/logo-dark.png")), "PNG");
   // 别的技能不附

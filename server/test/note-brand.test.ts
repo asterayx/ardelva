@@ -134,7 +134,7 @@ test("normalizeBrand：默认值和没有品牌时的导出一样（页眉标题
   assert.deepEqual(normalizeBrand(undefined), defaultBrand());
   assert.deepEqual(normalizeBrand("x"), defaultBrand());
   assert.deepEqual(defaultBrand(), {
-    enabled: false, colors: {}, fonts: {}, logo: {},
+    enabled: false, colors: {}, fonts: { heading: { latin: "Georgia", cjk: "Noto Sans CJK SC" }, body: { latin: "Calibri", cjk: "Noto Sans CJK SC" } }, logo: {},
     header: { left: "title", right: "date", firstPage: false }, footer: { showFolder: true, showPageNumber: true },
   });
   assert.equal(brandOf({}), null);
@@ -155,7 +155,8 @@ test("normalizeBrand：颜色转成 6 位大写，不是颜色的去掉；页眉
   });
   assert.equal(b.enabled, false);
   assert.deepEqual(b.colors, { primary: "E07A2E", heading: "AABBCC", link: "01BAEF", accents: ["111111", "222222", "333333", "333333", "333333", "333333"] });
-  assert.deepEqual(b.fonts, { heading: { latin: "Georgia color:red" }, body: { cjk: "微软雅黑" } });
+  // 空着的格子补默认字体
+  assert.deepEqual(b.fonts, { heading: { latin: "Georgia color:red", cjk: "Noto Sans CJK SC" }, body: { latin: "Calibri", cjk: "微软雅黑" } });
   assert.deepEqual(b.logo, { light: { hash: HASH, mime: "image/svg+xml", name: "a_b_logo.svg", size: 123 } });
   assert.deepEqual(b.header, { left: "logo", right: "date", text: "第一行 第二行", firstPage: false });
   assert.equal(b.footer.text!.length, 120);
@@ -186,11 +187,12 @@ test("configsync：settings 的 brand 整个替换、整理后保存；null 删�
 test("brandTheme / brandHasContent：品牌技能的 THEME 只写设置里有的", () => {
   assert.equal(brandHasContent(defaultBrand()), false);
   assert.equal(brandHasContent(null), false);
+  assert.equal(brandHasContent(normalizeBrand({ fonts: { body: { cjk: "Noto Sans CJK SC" } } })), false, "只有默认字体不算填了品牌");
   const b = normalizeBrand({ colors: { primary: "E07A2E", heading: "0B4F6C", text: "2B2B2B", link: "01BAEF", tint: "E8F1F5" },
     fonts: { heading: { latin: "Georgia", cjk: "微软雅黑" }, body: { latin: "Calibri" } }, company: "Acme" });
   assert.equal(brandHasContent(b), true);
   assert.deepEqual(brandTheme(b), {
-    name: "Acme", headFontFace: "Georgia", bodyFontFace: "Calibri", headFontEa: "微软雅黑",
+    name: "Acme", headFontFace: "Georgia", bodyFontFace: "Calibri", headFontEa: "微软雅黑", bodyFontEa: "Noto Sans CJK SC",
     colors: { dk1: "2B2B2B", dk2: "0B4F6C", lt2: "E8F1F5", lt1: "FFFFFF", accent1: "E07A2E", hlink: "01BAEF" },
   });
   // 有强调色时按强调色排 accent1–6
@@ -239,7 +241,7 @@ test("buildPrintJob：打开了品牌时带上设置（页眉页脚选项原样�
   };
   const { job, files } = await buildPrintJob(src);
   assert.deepEqual(job.brand, {
-    colors: { primary: "1E3A5F" }, fonts: {}, logo: `${PRINT_ORIGIN}/_job/logo-light.svg`,
+    colors: { primary: "1E3A5F" }, fonts: { heading: { latin: "Georgia", cjk: "Noto Sans CJK SC" }, body: { latin: "Calibri", cjk: "Noto Sans CJK SC" } }, logo: `${PRINT_ORIGIN}/_job/logo-light.svg`,
     header: { left: "logo", right: "title+date", firstPage: true }, footer: { text: "内部资料", showFolder: false, showPageNumber: true }, company: "Acme",
   });
   assert.deepEqual(files.map((f) => f.name), ["logo-light.svg"]);

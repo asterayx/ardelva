@@ -259,10 +259,25 @@ export interface BrandConfig {
   company?: string;
 }
 
+/// 默认字体（公司字体规范）：品牌设置里哪一格空着就用这里的，配置里的字体不会是空的
+export const DEFAULT_BRAND_FONTS: { heading: Required<BrandFont>; body: Required<BrandFont> } = {
+  heading: { latin: "Georgia", cjk: "Noto Sans CJK SC" },
+  body: { latin: "Calibri", cjk: "Noto Sans CJK SC" },
+};
+
+/// 字体补齐：缺的格子填默认字体
+export function withDefaultFonts(f: { heading?: BrandFont; body?: BrandFont } | undefined): { heading: Required<BrandFont>; body: Required<BrandFont> } {
+  const d = DEFAULT_BRAND_FONTS;
+  return {
+    heading: { latin: f?.heading?.latin || d.heading.latin, cjk: f?.heading?.cjk || d.heading.cjk },
+    body: { latin: f?.body?.latin || d.body.latin, cjk: f?.body?.cjk || d.body.cjk },
+  };
+}
+
 /// 默认值：页眉左边标题、右边日期（从第二页起），页脚左边文件夹、右边页码，和没有品牌时一样
 export function defaultBrand(): BrandConfig {
   return {
-    enabled: false, colors: {}, fonts: {}, logo: {},
+    enabled: false, colors: {}, fonts: withDefaultFonts(undefined), logo: {},
     header: { left: "title", right: "date", firstPage: false },
     footer: { showFolder: true, showPageNumber: true },
   };
@@ -324,9 +339,7 @@ export function normalizeBrand(raw: unknown): BrandConfig {
     if (accents.length) b.colors.accents = accents;
   }
   const f = obj(o.fonts) ?? {};
-  const heading = cleanFont(f.heading), body = cleanFont(f.body);
-  if (heading) b.fonts.heading = heading;
-  if (body) b.fonts.body = body;
+  b.fonts = withDefaultFonts({ heading: cleanFont(f.heading), body: cleanFont(f.body) });
   const l = obj(o.logo) ?? {};
   const light = cleanLogo(l.light), dark = cleanLogo(l.dark);
   if (light) b.logo.light = light;
@@ -349,11 +362,13 @@ export function brandOf(settings: { brand?: unknown } | null | undefined): Brand
   return settings?.brand ? normalizeBrand(settings.brand) : null;
 }
 
+const sameFonts = (a: BrandConfig["fonts"], b: BrandConfig["fonts"]) => JSON.stringify(withDefaultFonts(a)) === JSON.stringify(withDefaultFonts(b));
+
 /// 有没有填任何品牌资料（技能据此决定要不要附上「设置里的品牌」）
 export function brandHasContent(b: BrandConfig | null | undefined): b is BrandConfig {
   if (!b) return false;
   const c = b.colors;
-  return !!(c.primary || c.heading || c.text || c.link || c.tint || c.accents?.length || b.fonts.heading || b.fonts.body || b.logo.light || b.logo.dark || b.company || b.footer.text);
+  return !!(c.primary || c.heading || c.text || c.link || c.tint || c.accents?.length || !sameFonts(b.fonts, DEFAULT_BRAND_FONTS) || b.logo.light || b.logo.dark || b.company || b.footer.text);
 }
 
 /// 品牌技能用的 PPT / Excel 主题（pptx、xlsx 技能 apply_theme 的 THEME）：只写设置里有的，缺的由技能按说明补齐

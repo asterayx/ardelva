@@ -33,7 +33,7 @@ Run them as `python skills/xlsx/scripts/<script> ...` (paths relative to `/works
 
 ## Requirements for every output
 
-- **Professional font** (Arial, Times New Roman; for Chinese text the brand font from Settings → Brand when set, otherwise 微软雅黑 / 等线) throughout, unless the user says otherwise.
+- **Professional font** (Arial, Times New Roman; for Chinese text the body font from Settings → Brand — by default Calibri + Noto Sans CJK SC) throughout, unless the user says otherwise.
 - **Zero formula errors.** Never ship while `check_formulas.py` reports `E` findings. If you think an error predates you, prove it: load the *original* with `data_only=True` and look at that cell. An error you introduced looks exactly like one you inherited.
 - **Use formulas, never hardcoded results.** Write `sheet['B10'] = '=SUM(B2:B9)'`, not the Python-computed total. The sheet must recalculate when its inputs change.
 - **Follow the user's spec literally.** Exact tab names, exact column headers, and the formula they spelled out. A redesign that computes something else fails, however elegant.
@@ -83,7 +83,7 @@ python skills/xlsx/scripts/render.py output/model.xlsx                    # look
 - **With a `DateAxis`, set `chart.y_axis.crossAx = 500`**, or Excel may offer to repair the file.
 - **Column widths are not automatic.** Call `autofit_columns(ws)` after writing (CJK characters count double), or set `ws.column_dimensions["A"].width`. Numbers wider than their column show `#####` — `render.py` lists them.
 - **Freeze headers** (`ws.freeze_panes = "B2"`), and for long tables use `add_table(ws, "A1:F200", "Sales")` (filter buttons, banded rows; headers must be unique text).
-- Chinese text: set the font on the cells or via `set_default_font(wb, "微软雅黑", 10)` / `apply_theme(...)` with `bodyFontEa`; Excel otherwise picks its own CJK font.
+- Chinese text: set the font on the cells or via `set_default_font(wb, "Noto Sans CJK SC", 10)` / `apply_theme(...)` with `bodyFontEa`; Excel otherwise picks its own CJK font.
 
 ## Formatting a workbook you create
 

@@ -367,7 +367,7 @@ export const settings: Record<string, string> = {
   "标题（中文）": "Headings (CJK)",
   "正文（西文）": "Body (Latin)",
   "正文（中文）": "Body (CJK)",
-  "填字体在系统里的名字，例如 Noto Sans CJK SC、Georgia。空着时：Word / PPT 用 Calibri + 微软雅黑，PDF 用 Noto。导出 PDF 时，没装这些字体的地方也退回 Noto。": "Use the font's system name, e.g. Noto Sans CJK SC or Georgia. Left empty: Word / PowerPoint use Calibri + Microsoft YaHei, PDFs use Noto. In PDF exports, Noto also stands in where a font isn't installed.",
+  "默认字体规范：标题 Georgia + Noto Sans CJK SC，正文 Calibri + Noto Sans CJK SC。哪一格清空了，保存时就填回默认的。填字体在系统里的名字；导出 PDF 时没装的字体退回 Noto。": "Default font spec: headings Georgia + Noto Sans CJK SC, body Calibri + Noto Sans CJK SC. A field left empty is filled back with the default when you save. Use the font's system name; in PDF exports, Noto stands in for fonts that aren't installed.",
   "未上传": "None",
   "正在上传…": "Uploading…",
   "更换": "Replace",
@@ -405,4 +405,5 @@ export const settings: Record<string, string> = {
   "，": ", ",
   "导出 PDF 时会套用。": "Applied to PDF exports.",
   "「导出 PDF 时套用品牌」是关着的，导出的 PDF 不会有品牌页眉、页脚和 Logo。": "“Apply brand to PDF exports” is off, so exported PDFs have no brand header, footer or logo.",
+  "默认：{font}": "Default: {font}",
 };

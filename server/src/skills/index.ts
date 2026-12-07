@@ -10,7 +10,7 @@ import type { NotesService } from "../notes";
 import { isMarkdown, normalizePath, parseLinks, pathKey, MAX_ATTACHMENT_BYTES } from "../notes/paths";
 import { sandboxName, WORKDIR, type SandboxGetter } from "../tools/sandbox";
 import { BUILTIN_SKILLS, builtinFiles, builtinSkill, builtinText, type BuiltinLang } from "./builtin";
-import { brandHasContent, brandTheme, LOGO_TYPES, type BrandConfig, type LogoRef } from "../notes/brand";
+import { brandHasContent, brandTheme, LOGO_TYPES, withDefaultFonts, type BrandConfig, type LogoRef } from "../notes/brand";
 
 /// 中文的技能文件夹名；实际用哪个见 SkillsService.dir()（英文账号是 Skills，已有「技能」文件夹时接着用它，见 notes/lang.ts 的 localName）
 export const SKILLS_DIR = "技能";
@@ -299,7 +299,9 @@ export class SkillsService {
   private brandSection(lines: string[], folder: string): { rel: string; read: () => Promise<Uint8Array | null> }[] {
     const b = this.d.brand?.() ?? null;
     if (!brandHasContent(b)) {
-      lines.push("", "## 设置里的品牌", "", "「设置 → 品牌」里还没有填品牌资料（颜色、字体、Logo）。");
+      const f = withDefaultFonts(undefined);
+      lines.push("", "## 设置里的品牌", "", "「设置 → 品牌」里还没有填品牌资料（颜色、Logo）。",
+        `- 字体用默认规范：标题 西文 ${f.heading.latin}，中文 ${f.heading.cjk}；正文 西文 ${f.body.latin}，中文 ${f.body.cjk}`);
       return [];
     }
     const c = b.colors;

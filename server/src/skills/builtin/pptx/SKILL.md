@@ -46,7 +46,7 @@ from pptx.enum.text import PP_ALIGN, MSO_ANCHOR, MSO_AUTO_SIZE
 THEME = {
     "name": "Harbor",
     "headFontFace": "Georgia", "bodyFontFace": "Calibri",
-    "headFontEa": "Microsoft YaHei", "bodyFontEa": "Microsoft YaHei",   # Chinese text; omit for Latin-only decks
+    "headFontEa": "Noto Sans CJK SC", "bodyFontEa": "Noto Sans CJK SC",   # Chinese text: fonts from Settings → Brand
     "colors": {"dk1": "1B1F24", "lt1": "FFFFFF", "dk2": "0B3C5D", "lt2": "EEF3F7",
                "accent1": "0B3C5D", "accent2": "328CC1", "accent3": "D9B310", "accent4": "1D2731",
                "accent5": "6FA3C7", "accent6": "B85042", "hlink": "328CC1", "folHlink": "6D2E46"},
@@ -172,7 +172,7 @@ Map them onto theme slots: dark text/background → `dk1`/`dk2`, light → `lt1`
 Font names you write into the .pptx are rendered by the user's PowerPoint, not here. The sandbox has only Noto Sans/Serif CJK and DejaVu; `check_deck.py` and `render.py` stand in for other fonts with an installed one scaled to the same average width (and say so), so fit checks are close but approximate.
 
 - **Safe Latin fonts** (ship with Office, widths known): Arial, Calibri, Cambria, Times New Roman, Georgia, Segoe UI, Courier New. Leave ~10% slack in boxes using any other font.
-- **Chinese:** if Settings → Brand has fonts (the brand / 品牌 skill shows them), use exactly those for `*FontEa` and `*FontFace` — never swap them for YaHei. Otherwise Microsoft YaHei (微软雅黑) or DengXian (等线) as `*FontEa` — both ship with Office. Avoid SimSun (宋体) for slide text; it reads poorly when projected. Don't default to Aptos (missing from older Office installs).
+- **Fonts:** use the fonts from Settings → Brand (the brand / 品牌 skill lists them; never empty) for `*FontFace` / `*FontEa`. Default spec, unless the user changed it: headings Georgia + Noto Sans CJK SC, body Calibri + Noto Sans CJK SC. Don't substitute Microsoft YaHei / DengXian.
 
 | Element | Size |
 |---------|------|

@@ -10,7 +10,7 @@ import { useConfigState } from "./ConfigEditors";
 import { Toggle, errorText } from "./common";
 import { t } from "../lib/i18n";
 import {
-  findBrandPage, hexColor, importBrandPage, normalizeBrand,
+  DEFAULT_BRAND_FONTS, findBrandPage, hexColor, importBrandPage, normalizeBrand,
   type BrandColors, type BrandConfig, type BrandFont, type HeaderSlot, type LogoRef,
 } from "../../src/notes/brand";
 
@@ -232,12 +232,12 @@ function FontsEditor({ fonts, up }: { fonts: BrandConfig["fonts"]; up: Up }) {
   return (
     <>
       <div className="brand-grid">
-        {field("heading", "latin", t("标题（西文）"), t("未设置"))}
-        {field("heading", "cjk", t("标题（中文）"), t("未设置"))}
-        {field("body", "latin", t("正文（西文）"), t("未设置"))}
-        {field("body", "cjk", t("正文（中文）"), t("未设置"))}
+        {field("heading", "latin", t("标题（西文）"), t("默认：{font}", { font: DEFAULT_BRAND_FONTS.heading.latin }))}
+        {field("heading", "cjk", t("标题（中文）"), t("默认：{font}", { font: DEFAULT_BRAND_FONTS.heading.cjk }))}
+        {field("body", "latin", t("正文（西文）"), t("默认：{font}", { font: DEFAULT_BRAND_FONTS.body.latin }))}
+        {field("body", "cjk", t("正文（中文）"), t("默认：{font}", { font: DEFAULT_BRAND_FONTS.body.cjk }))}
       </div>
-      <p className="cal-hint">{t("填字体在系统里的名字，例如 Noto Sans CJK SC、Georgia。空着时：Word / PPT 用 Calibri + 微软雅黑，PDF 用 Noto。导出 PDF 时，没装这些字体的地方也退回 Noto。")}</p>
+      <p className="cal-hint">{t("默认字体规范：标题 Georgia + Noto Sans CJK SC，正文 Calibri + Noto Sans CJK SC。哪一格清空了，保存时就填回默认的。填字体在系统里的名字；导出 PDF 时没装的字体退回 Noto。")}</p>
     </>
   );
 }

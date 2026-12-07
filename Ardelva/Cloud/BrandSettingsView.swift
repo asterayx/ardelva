@@ -201,7 +201,7 @@ private struct BrandFontsSection: View {
         } header: {
             Text("字体")
         } footer: {
-            Text("填字体在系统里的名字，例如 Noto Sans CJK SC、Georgia。空着时：Word / PPT 用 Calibri + 微软雅黑，PDF 用 Noto。导出 PDF 时，没装这些字体的地方也退回 Noto。").appFont(.footnote)
+            Text("默认字体规范：标题 Georgia + Noto Sans CJK SC，正文 Calibri + Noto Sans CJK SC。哪一格清空了，保存时就填回默认的。填字体在系统里的名字；导出 PDF 时没装的字体退回 Noto。").appFont(.footnote)
         }
     }
 

@@ -8,7 +8,7 @@ export type ExportFormat = "docx" | "xlsx" | "pptx" | "pdf" | "md" | "html" | "c
 
 export const exportFormats: ExportFormat[] = ["docx", "xlsx", "pptx", "pdf", "md", "html", "csv", "txt", "json"];
 
-/// 文档字体（设置 → 品牌里的字体）：没有时 Word / PPT 用 Calibri + 微软雅黑
+/// 文档字体（设置 → 品牌里的字体，空着的格子已补默认字体规范）；不传时 Word / PPT 用 Calibri + 微软雅黑
 export interface DocFonts { latin?: string; cjk?: string; headLatin?: string; headCjk?: string }
 
 export interface Sheet { name: string; rows: unknown[][] }
