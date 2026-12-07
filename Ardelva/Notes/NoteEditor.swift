@@ -78,7 +78,7 @@ struct MarkdownStyler {
     private static func re(_ p: String, _ o: NSRegularExpression.Options = []) -> NSRegularExpression { try! NSRegularExpression(pattern: p, options: o) }
     static let heading = re(#"^(#{1,6})[ \t]+"#)
     static let quote = re(#"^(\s*>[ \t]?)"#)
-    static let list = re(#"^(\s*)([-*+]|\d+[.)])[ \t]+(\[[ xX]\][ \t]+)?"#)
+    static let list = re(#"^(\s*)([-*+]|\d+[.)])[ \t]+(\[[ xX]\](?:[ \t]+|$))?"#)
     static let hr = re(#"^\s*([-*_])(\s*\1){2,}\s*$"#)
     static let bold = re(#"(\*\*|__)(?=\S)(.+?)(?<=\S)\1"#)
     static let italic = re(#"(?<![*\w])([*_])(?=\S)([^*_\n]+?)(?<=\S)\1(?![*\w])"#)
@@ -123,7 +123,8 @@ struct MarkdownStyler {
     /// web：![[页面.html]] / ![[图.svg]] → （要显示的网页, 标题），不是网页附件返回 nil
     func apply(to ts: NSTextStorage, active: NSRange, exists: (String) -> Bool, image: (String) -> UIImage? = { _ in nil },
                embed noteEmbed: (String) -> (title: String, markdown: String)? = { _ in nil },
-               web: (String) -> (html: String, title: String)? = { _ in nil }) {
+               web: (String) -> (html: String, title: String)? = { _ in nil },
+               query: (String, String) -> String? = { _, _ in nil }) {
         let text = ts.string as NSString
         let full = NSRange(location: 0, length: text.length)
         let ink = UIColor(Theme.ink), dim = UIColor(Theme.tertiaryInk), second = UIColor(Theme.secondaryInk)
@@ -243,6 +244,17 @@ struct MarkdownStyler {
                     let svg = lang == "svg"
                     if webEmbed(svg ? WebPreview.svgPage(body) : body, title: svg ? String(localized: "SVG 预览") : String(localized: "网页预览"), line: lineRange) {
                         for i in (lineNo + 1)...close { collapse(lines[i].enclosing) }
+                        continue
+                    }
+                }
+                // ```tasks / ```calendar / ```pages 查询块：不在编辑时显示查询结果（和阅读模式、网页一样），点进去才露出查询语句
+                if let lang, ["tasks", "calendar", "pages"].contains(lang), !isActive(block), let md = query(lang, body) {
+                    let title = lang == "tasks" ? String(localized: "待办") : lang == "calendar" ? String(localized: "日程") : String(localized: "页面")
+                    let shown = md.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if let img = MDSnippetRenderer.image(title: title, markdown: shown.isEmpty ? String(localized: "（没有）") : shown,
+                                                         width: width, styler: self, traits: traits, image: { _ in nil }) {
+                        embed(MDEmbed(image: img, size: img.size, rounded: false), line: lineRange)
+                        if close > lineNo { for i in (lineNo + 1)...close { collapse(lines[i].enclosing) } }
                         continue
                     }
                 }
@@ -1072,11 +1084,12 @@ struct NoteTextEditor: UIViewRepresentable {
     var embedContent: (String) -> (title: String, markdown: String)? = { _ in nil }
     /// ![[页面.html]] / ![[图.svg]] → （要显示的网页, 标题）
     var webContent: (String) -> (html: String, title: String)? = { _ in nil }
+    /// 查询块（tasks / calendar / pages）的结果，Markdown；nil 表示照原样显示代码
+    var queryContent: (String, String) -> String? = { _, _ in nil }
     /// 点了网页预览：全屏打开（网页, 标题）
     var onOpenWeb: (String, String) -> Void = { _, _ in }
     /// 点了 #标签
     var onTag: (String) -> Void = { _ in }
-    /// 点了开头的属性卡片
     /// 选区变了（插入模板、助理写到这里用）
     var onSelection: (NSRange) -> Void = { _ in }
     /// 点 ✨：打开笔记助理（当前选区记成「写到这里」）；instruction 是「@ai 指令」回车时直接发送的话
@@ -1191,7 +1204,7 @@ struct NoteTextEditor: UIViewRepresentable {
             let w = tv.textContainer.size.width - tv.textContainer.lineFragmentPadding * 2
             styler.width = w > 40 ? w : max(tv.bounds.width - 40, 280)
             styler.traits = tv.traitCollection
-            styler.apply(to: tv.textStorage, active: activeRange, exists: parent.exists, image: image, embed: parent.embedContent, web: parent.webContent)
+            styler.apply(to: tv.textStorage, active: activeRange, exists: parent.exists, image: image, embed: parent.embedContent, web: parent.webContent, query: parent.queryContent)
             tv.layoutManager.invalidateGlyphs(forCharacterRange: NSRange(location: 0, length: ns.length), changeInLength: 0, actualCharacterRange: nil)
             tv.selectedRange = sel
             tv.typingAttributes = [.font: styler.font(), .foregroundColor: UIColor(Theme.ink)]

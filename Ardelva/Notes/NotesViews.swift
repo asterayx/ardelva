@@ -549,6 +549,7 @@ struct NoteDetailView: View {
                                onAddBlockId: { p, line, id in notes.addBlockId(p, line: line, id: id) },
                                embedContent: embedContent,
                                webContent: webContent,
+                               queryContent: queryContent,
                                onOpenWeb: { html, title in webPage = WebPage(html: html, title: title) },
                                onTag: { t in save(); nav.append(.tags(t)) },
                                onSelection: { cursor = $0.location; selection = $0 },
@@ -847,6 +848,24 @@ struct NoteDetailView: View {
     }
 
     /// 阅读模式：```pages 查询块换成查询结果
+    /// 编辑器里的查询块显示成结果：把这一块单独展开（和阅读模式同一套规则）
+    private func queryContent(_ lang: String, _ body: String) -> String? {
+        let src = "```\(lang)\n\(body)\n```"
+        let s = NoteTemplates.settings(store.settings)
+        let out: String
+        switch lang {
+        case "tasks": out = TodoQueryRender.expand(src) { notes.allTasks(excluding: s.templateFolder) }
+        case "calendar": out = CalendarQueryRender.expand(src)
+        case "pages":
+            out = NotePages.expand(src, path: path, entries: { notes.pageIndex(s) }) { t in
+                NotePages.Context(selfPath: path, selfProps: NotePages.props(t), today: NoteTodo.today(), exclude: [s.templateFolder])
+            }
+        default: return nil
+        }
+        // 没认出来（写法不对）：照原样显示代码
+        return out == src ? nil : out
+    }
+
     private var pagesExpanded: String {
         let s = NoteTemplates.settings(store.settings)
         return NotePages.expand(text, path: path, entries: { notes.pageIndex(s) }) { t in

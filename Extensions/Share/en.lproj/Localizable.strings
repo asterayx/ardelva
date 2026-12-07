@@ -1465,6 +1465,7 @@
 "（无标题）" = "(Untitled)";
 "（最外层）" = "(Top level)";
 "（最新）" = " (latest)";
+"（没有）" = "(None)";
 "（空）" = "(Empty)";
 "（读不到内容）" = "(Couldn't load content)";
 "（读不到这个版本）" = "(Couldn't load this version)";

@@ -59,3 +59,6 @@
 "网络同步失败（本机）" = "Network sync failures (this device)";
 "同步失败时不打扰你，会自动重试（5 秒起，最长每 5 分钟一次）。从 %@ 开始统计。" = "Failed syncs retry automatically without interrupting you (from 5 seconds up to every 5 minutes). Counting since %@.";
 "%@：%@" = "%1$@: %2$@";
+
+// 编辑器里的查询块结果（NoteEditor 查询块）
+"（没有）" = "(None)";
