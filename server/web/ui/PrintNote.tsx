@@ -251,7 +251,10 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
       const root = source.current!;
       await document.fonts.ready;
       await Promise.all([...root.querySelectorAll("img")].map((img) => img.complete ? null : new Promise((r) => { img.onload = img.onerror = r; })));
-      const { Previewer } = await import("pagedjs");
+      const { Previewer, Chunker } = await import("pagedjs");
+      // paged.js 分页前会把页面声明的每个字体都加载一遍（Noto 四套 + 中文分片，两百多个文件、十几 MB），
+      // 在导出用的小容器里要几十秒。只等实际用到的字体：上面已经等过 fonts.ready，分页后再等一次页眉页脚用到的
+      Chunker.prototype.loadFonts = () => document.fonts.ready;
       if (!live) return;
       pages.current!.innerHTML = "";
       const content = document.createElement("div");
@@ -294,6 +297,7 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
       const frag = document.createDocumentFragment();
       frag.appendChild(content);
       await new Previewer().preview(frag, [{ [location.href]: pageCSS(state.title, state.path, state.today, brand) }], pages.current!);
+      await document.fonts.ready;
       if (!live) return;
       setPaged(true);
       markState("done");
