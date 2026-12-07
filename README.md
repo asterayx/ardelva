@@ -183,7 +183,7 @@ App 和网页是同一套结构（App 底部五个标签页，网页左侧栏）
 
 ```bash
 brew install xcodegen
-cd Ardelva
+cd <仓库根目录>          # project.yml 在这里，不是 Ardelva/ 子目录
 xcodegen generate
 open Ardelva.xcodeproj
 ```
