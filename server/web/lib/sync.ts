@@ -1,6 +1,7 @@
 // WebSocket 实时同步：hello / lastSeq 续传、resync、心跳、断线重连
 import { auth, unauthorized } from "./api";
 import { useNotes } from "./notes";
+import { usePdfExports } from "./pdfExports";
 import { useSuggestions } from "./suggestions";
 import { useRecent } from "./recent";
 import { useStore } from "./store";
@@ -136,6 +137,9 @@ class Sync {
         break;
       case "config_changed":
         useStore.setState((x) => ({ configVersion: x.configVersion + 1 }));
+        break;
+      case "pdf_export":
+        usePdfExports.getState().set(ev.job);
         break;
       case "notes_changed":
         if (ev.notesSeq > useNotes.getState().seq) void useNotes.getState().refresh();

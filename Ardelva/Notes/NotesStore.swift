@@ -461,18 +461,9 @@ final class NotesStore {
     /// 已登录云端时的接口（回收站、历史版本用）
     var cloudAPI: CloudAPI? { cloud?.isActive == true ? cloud?.api : nil }
 
-    /// 云端模式下导出 PDF：先把改动同步上去，再由服务器生成（和网页同一套排版，各端一致），存到临时文件夹。
-    /// 本机模式、笔记还没同步到服务器时返回 nil
-    func serverPDF(_ path: String) async throws -> URL? {
-        guard let api = cloudAPI else { return nil }
-        await sync()
-        guard let id = state.entries.values.first(where: { $0.path == path })?.id else { return nil }
-        let data = try await api.raw("GET", "/notes/pdf?id=\(id)", timeout: 180)
-        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("NotePDF", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let url = dir.appendingPathComponent(NotePaths.safeFileName(NotePaths.baseName(path)) + ".pdf")
-        try data.write(to: url, options: .atomic)
-        return url
+    /// 一篇笔记在服务器上的 id（还没同步上去时为 nil）
+    func serverId(_ path: String) -> String? {
+        state.entries.values.first(where: { $0.path == path })?.id
     }
 
     func delete(_ path: String) throws {

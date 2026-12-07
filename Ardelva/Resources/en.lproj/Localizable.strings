@@ -506,7 +506,6 @@
 "导出 PDF 时套用品牌" = "Apply brand to PDF exports";
 "导出为文件" = "Export as file";
 "导出失败：%@" = "Export failed: %@";
-"导出完成前不能编辑这篇笔记" = "You can't edit this note until the export finishes";
 "导出日期" = "Export date";
 "小节已不在" = "Section gone";
 "少思考，回答最快" = "Minimal thinking, fastest answers";
@@ -1457,3 +1456,12 @@
 "这个页面开头还标着是模板，读到的可能是示例值。" = "The page is still marked as a template, so these may be example values.";
 "放弃没保存的修改？" = "Discard unsaved changes?";
 "放弃修改" = "Discard changes";
+
+/* 后台导出 PDF */
+"分享 PDF（%@生成）" = "Share PDF (made %@)";
+"分享上次的 PDF（%@，之后改过）" = "Share previous PDF (%@, changed since)";
+"PDF 已生成" = "PDF ready";
+"重试" = "Retry";
+"正在后台生成 PDF，好了会提示；可以继续编辑或者离开" = "Creating the PDF in the background. You'll be told when it's ready; keep editing or leave.";
+"下载 PDF 失败：%@" = "Couldn't download the PDF: %@";
+"正在下载 PDF…" = "Downloading PDF…";

@@ -259,7 +259,20 @@ async function main() {
         + "\n\n![[图.png]]\n\n| a | b |\n| - | - |\n| 1 | =A2*2 |\n\n$$E=mc^2$$\n\n```mermaid\ngraph LR\n  A-->B\n```\n";
       const note = (await api("PUT", "/api/notes/file", { path: "测试/导出.md", baseRev: 0, content: md })).data.note;
       const t0 = Date.now();
-      const pdf = await fetch(`${BASE}/api/notes/pdf?id=${note.id}`, { headers: { authorization: `Bearer ${TOKEN}` } });
+      // 后台任务：提交马上返回，查到完成后下载；内容没变时再导出直接给同一份
+      const submitted = (await api("POST", "/api/notes/pdf-export", { id: note.id })).data.job;
+      assert.ok(["pending", "running"].includes(submitted.status), JSON.stringify(submitted));
+      let job = submitted;
+      while (job.status === "pending" || job.status === "running") {
+        assert.ok(Date.now() - t0 < 240_000, "导出 PDF 超时");
+        await new Promise((r) => setTimeout(r, 1000));
+        job = (await api("GET", `/api/notes/pdf-export?id=${note.id}`)).data.job;
+      }
+      assert.equal(job.status, "done", JSON.stringify(job));
+      assert.equal(job.stale, false);
+      const again = (await api("POST", "/api/notes/pdf-export", { id: note.id })).data.job;
+      assert.equal(again.id, job.id, "内容没变应复用");
+      const pdf = await fetch(`${BASE}/api/notes/pdf-export/${job.id}/file`, { headers: { authorization: `Bearer ${TOKEN}` } });
       const bytes = new Uint8Array(await pdf.arrayBuffer());
       assert.equal(pdf.status, 200, new TextDecoder().decode(bytes.slice(0, 500)));
       assert.equal(pdf.headers.get("content-type"), "application/pdf");

@@ -16,6 +16,7 @@ import { ApiLog, installApiTracking, withApiSink } from "./apilog";
 import type { ApprovalBody, DeviceInfo, HelloAck, SandboxStats, ToolResultBody } from "./protocol";
 import { AttachmentError, processAttachment } from "./attach";
 import { renderPDF } from "./notes/pdf";
+import type { PdfExport } from "./notes/pdfexports";
 import { AssistError, ask, complete, ndjsonStream, noteEdit, speak, transcribe, translate, type AssistDeps } from "./assist";
 import { defaultSandboxGetter } from "./tools/sandbox";
 import { pickDevice } from "./devicetools";
@@ -151,6 +152,13 @@ export class UserAgent extends DurableObject<Env> {
       objectId: () => this.ctx.id.toString(),
       // 笔记附件的解析结果单独放在 notes-x/ 下：引用它的对话被删除时不跟着删
       pdf: env.SANDBOX ? (job, files) => renderPDF(this.attachmentDeps(`u/${this.userId}/tmp/`), job, files, this.timeZone()) : undefined,
+      pdfChanged: (job) => this.emit({ type: "pdf_export", job: job.error ? { ...job, error: this.trError(job.error) } : job }, false),
+      pdfFinished: (job, sid) => { this.ctx.waitUntil(this.pushPdf(job, sid)); },
+      // 后台处理：马上开始；alarm 兜底（Durable Object 中途被回收时接着做）
+      pdfKick: () => {
+        this.ctx.waitUntil(this.notes.pdfExports?.runDue().catch((e) => console.error("pdf export", e)) ?? Promise.resolve());
+        this.ctx.waitUntil(this.wakeAt(Date.now() + 6 * 60_000));
+      },
       extract: (data, filename, type) => processAttachment(data, filename, type, this.attachmentDeps(`u/${this.userId}/notes-x/${crypto.randomUUID()}/`)),
       conversation: (id) => {
         const conv = this.store.conversation(id);
@@ -323,6 +331,20 @@ export class UserAgent extends DurableObject<Env> {
     }
   }
 
+  /// 导出 PDF 完成或失败：发起导出的设备不在线（App 在后台、网页关了）时推送给它，点开打开那篇笔记
+  private async pushPdf(job: PdfExport, sid: string | null) {
+    const cfg = { key: this.env.APNS_KEY, keyId: this.env.APNS_KEY_ID, teamId: this.env.APNS_TEAM_ID, topic: this.env.APNS_TOPIC };
+    if (!cfg.key || !sid || this.ctx.getWebSockets(`s:${sid}`).length > 0) return;
+    const title = this.trError(job.status === "done" ? "PDF 已生成" : "PDF 没有生成");
+    const body = job.status === "done" ? job.title : `${job.title}：${this.trError(job.error ?? "")}`;
+    for (const d of this.store.devices().filter((x) => x.sessionId === sid)) {
+      try {
+        const ok = await sendPush(cfg, d, title, body, { kind: "note", notePath: job.path, pdfExport: job.id });
+        if (!ok) this.store.removeDevice(d.token);
+      } catch (e) { console.error("push failed", e); }
+    }
+  }
+
   // MARK: 任务调度（alarm 驱动，单次最长 15 分钟，到点让出后再次安排）
 
   private timeZone(): string {
@@ -386,6 +408,8 @@ export class UserAgent extends DurableObject<Env> {
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) { return withApiSink(this.apiLog, () => this.onSocketMessage(ws, message)); }
 
   private async runAlarm() {
+    // 后台导出 PDF 和对话任务各跑各的（导出不用等对话跑完）
+    const pdf = this.notes.pdfExports?.runDue().catch((e) => console.error("pdf export", e));
     this.pumping = true;
     this.runner.beginSlice();
     try {
@@ -414,12 +438,14 @@ export class UserAgent extends DurableObject<Env> {
       try { await this.meetings.runDue(); } catch (e) { console.error("meetings", e); }
       try { await this.mail.checkIfDue(); } catch (e) { console.error("mail", e); }
       try { await this.notes.purgeExpired(); } catch (e) { console.error("trash", e); }
+      await pdf;
+      const nextPdf = this.notes.pdfExports?.nextDueAt() ?? null;
       const nextTask = this.store.nextTaskTime();
       const nextCal = this.calendar.nextSyncAt();
       const nextMeeting = this.meetings.nextDueAt();
       const nextMail = this.mail.nextCheckAt();
       const nextMemory = this.memory.nextDueAt();
-      await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, Math.min(nextTask ?? Infinity, nextCal ?? Infinity, nextMeeting ?? Infinity, nextMail ?? Infinity, nextMemory ?? Infinity, Date.now() + 3600_000)));
+      await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, Math.min(nextTask ?? Infinity, nextCal ?? Infinity, nextMeeting ?? Infinity, nextMail ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity, Date.now() + 3600_000)));
     }
   }
 

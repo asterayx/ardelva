@@ -389,6 +389,10 @@ final class CloudSession {
             case "recent_changed":
                 let e = try dec.decode(NotesStore.RecentChangedEvent.self, from: data)
                 notes?.applyRecent(e.items)
+            case "pdf_export":
+                // 后台导出 PDF 的进度（笔记菜单里的「正在生成」「分享 PDF」）
+                struct PdfExportEvent: Decodable { var job: PdfExport }
+                if let e = try? dec.decode(PdfExportEvent.self, from: data) { PdfExportStore.shared.apply(e.job) }
             case "meeting_changed":
                 MeetingStore.shared.changed()
             case "memory_changed":

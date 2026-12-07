@@ -221,6 +221,10 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 | `GET /api/notes/search?q=` | `[{ note, snippet }]`：路径、标题、正文包含全部关键词 |
 | `GET /api/notes/tags` | `[{ tag, count }]` |
 | `GET /api/notes/revisions?id=`（`&rev=`） | 历史版本列表 / 某个版本的内容（保留最近 50 个） |
+| `POST /api/notes/pdf-export` `{id}` | 导出 PDF（后台任务）：马上返回 `{job: PdfExport}`。同一篇正在生成时返回那个任务；上次生成后笔记、读到的嵌入页面和图片、品牌设置、日期都没变时直接返回上次那份（`status: "done"`）。没有沙盒时 503 |
+| `GET /api/notes/pdf-export?id=<笔记>` | 这篇最近一次导出 `{job: PdfExport \| null}`；`stale: true` 表示生成之后改过 |
+| `GET /api/notes/pdf-export/<任务>/file` | 下载生成好的 PDF（过期或不存在时 404）。每篇笔记只留最新一份，7 天后删除 |
+| `GET /api/notes/pdf?id=` | 旧版客户端用：同步等生成完直接返回 PDF |
 | `GET /api/notes/trash` | 回收站：`{days, entries: [{id, path, kind, deletedAt, expiresAt, count, size, items}]}`（顺带清掉过期的） |
 | `GET /api/notes/trash/file?id=` | 回收站里一篇笔记删除前的内容 `{path, content}` |
 | `POST /api/notes/trash/restore` `{ids}` | 恢复（`ids` 是回收站条目的 id）→ `{restored: [NoteMeta]}`；用原来的 id 复活，原位置被占时改名「名字 (恢复).md」 |
@@ -415,6 +419,7 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 | `memory_changed` | | 记忆数据有变化，记忆页面应刷新 |
 | `config_changed` | `rev` | 账号配置有变化，重新 `GET /api/config` |
 | `notes_changed` | `notesSeq` | 笔记库有变化（不持久化），`GET /api/notes?since=` 增量拉取 |
+| `pdf_export` | `job` | 后台导出 PDF 的状态变了（`pending` → `running` → `done` / `error`，不持久化）。`PdfExport`：`{id, noteId, path, title, status, error?, name?, size?, created, doneAt?, stale?}`。完成或失败时，发起导出的设备不在线就推送通知（`kind: "note"`，`notePath`），点开回到那篇笔记 |
 | `note_suggestions_changed` | `noteIds`, `counts`, `newPages` | 页面修改建议有变化（不持久化）：打开着 `noteIds` 里某一页的客户端重新拉 `GET /api/notes/:id/suggestions`，`counts`（笔记 id → 条数）更新笔记列表的小圆点，见 MEMORY_API.md「页面上的建议」 |
 | `calendar_changed` | | 日历同步或修改后有变化（不持久化），日历页重新拉取 |
 | `mail_changed` | | 邮件检查有新结果或设置有变化（不持久化），设置页重新拉取 |

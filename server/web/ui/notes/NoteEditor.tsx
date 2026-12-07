@@ -1,7 +1,7 @@
 // 笔记编辑器：CodeMirror 6 + 实时预览。停止输入 0.8 秒后自动保存（带 baseRev）；
 // 别处改了同一篇：没有未保存的修改时直接换成新内容，有的话下一次保存由服务器三方合并。
 import { useEffect, useRef, useState } from "react";
-import { Annotation, ChangeSet, Compartment, EditorState, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
+import { Annotation, ChangeSet, EditorState, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, keymap, placeholder, drawSelection, highlightActiveLine } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
@@ -119,19 +119,10 @@ export interface EditorHandle {
   setDue(anchor: HTMLElement): void;
   /// 马上保存没保存的修改；编辑器内容和服务器一致时返回 true（导出 PDF 前用）
   saveNow(): Promise<boolean>;
-  /// 锁住（只读，不能改）或解锁：导出 PDF 期间锁住
-  setLocked(locked: boolean): void;
 }
 
-/// 服务器那边来的修改（保存时合并、别处改了这篇）：锁住时也照常写进编辑器
+/// 服务器那边来的修改（保存时合并、别处改了这篇）
 const fromServer = Annotation.define<boolean>();
-/// 锁住：只读、不能获得输入焦点，复选框、日期这些直接改文档的操作也拦下
-const locked: Extension = [
-  EditorState.readOnly.of(true),
-  EditorView.editable.of(false),
-  EditorState.transactionFilter.of((tr) => (tr.docChanged && !tr.annotation(fromServer) ? [] : tr)),
-  EditorView.editorAttributes.of({ class: "cm-locked" }),
-];
 
 export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline, jump, onTag, onAI }: {
   /// ⌘J，或单独一行写「@ai 指令」回车：AI 编辑（instruction 是直接执行的指令）
@@ -367,9 +358,7 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
           })),
         };
       };
-      const lock = new Compartment();
       const extensions: Extension[] = [
-        lock.of([]),
         flashField,
         suggestionsExtension({
           accept: (id) => suggestActions.current.accept(id),
@@ -463,7 +452,6 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
           await save();
           return !!viewRef.current && view.state.doc.toString() === saved.current;
         },
-        setLocked: (on) => { if (view.dom.isConnected) view.dispatch({ effects: lock.reconfigure(on ? locked : []) }); },
         jumpTo: (pos) => scrollToPos(view, Math.min(pos, view.state.doc.length)),
         jumpToSub,
         insert: (text) => { view.dispatch(view.state.replaceSelection(text)); view.focus(); },

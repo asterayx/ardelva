@@ -29,9 +29,6 @@ export const notes: Record<string, string> = {
   "选中的「{text}」": "the selected “{text}”",
 
   // lib/notes.ts
-  "生成 PDF 失败（{status}）": "Couldn't generate PDF ({status})",
-  "生成 PDF 超时，请稍后再试": "PDF generation timed out. Please try again later",
-  "网络中断，没有导出 PDF。笔记没有改动，联网后再导出一次": "Network connection lost, so the PDF wasn't exported. Your note is unchanged; export again once you're back online",
   "读取失败（{status}）": "Couldn't load ({status})",
 
   // MoveTo
@@ -230,9 +227,15 @@ export const notes: Record<string, string> = {
   "删除附件": "Delete attachment",
   "更多": "More",
   "正在生成 PDF…": "Generating PDF…",
-  "正在生成 PDF…导出完成前不能编辑这篇笔记": "Generating PDF… This note can't be edited until the export finishes",
   "笔记还没保存好，没有导出。请稍后再试": "The note hasn't been saved yet, so it wasn't exported. Please try again shortly",
   "导出 PDF 失败：{error}": "Couldn't export PDF: {error}",
+  "正在后台生成 PDF，好了会提示；可以继续编辑或者离开": "Creating the PDF in the background. You'll be told when it's ready; keep editing or leave",
+  "「{title}」的 PDF 已生成": "The PDF of \"{title}\" is ready",
+  "下载失败（{status}）": "Download failed ({status})",
+  "下载 {name}": "Download {name}",
+  "下载 PDF": "Download PDF",
+  "下载 PDF（{time}生成）": "Download PDF (made {time})",
+  "下载上次的 PDF（{time}，之后改过）": "Download previous PDF ({time}, changed since)",
   "恢复成默认模板": "Reset to default template",
   "导出 PDF": "Export PDF",
   "下载": "Download",

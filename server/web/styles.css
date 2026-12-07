@@ -1226,14 +1226,12 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
 .float-tip { position: fixed; left: 50%; bottom: calc(28px + env(safe-area-inset-bottom)); transform: translateX(-50%); z-index: 1000;
   background: var(--ink); color: var(--bg); font-size: 13px; padding: 8px 14px; border-radius: 8px; box-shadow: 0 4px 16px rgba(0,0,0,.18); max-width: 86vw; }
 .float-tip.error { background: var(--danger, #b3261e); color: #fff; }
-/* 导出 PDF 期间这篇笔记锁住：编辑器只读、格式栏不能点，顶上一条提示 */
+/* 顶栏上的导出状态：生成中、下载 */
 .save-badge.exporting { display: inline-flex; align-items: center; gap: 5px; color: var(--accent); }
-.note-lock-banner { position: absolute; top: 10px; left: 50%; transform: translateX(-50%); z-index: 20; display: flex; align-items: center; gap: 8px;
-  background: var(--panel); color: var(--ink-2); border: 1px solid var(--hairline); border-radius: 999px; padding: 6px 14px; font-size: 13px;
-  box-shadow: 0 4px 16px rgba(0,0,0,.12); white-space: nowrap; max-width: 92%; overflow: hidden; text-overflow: ellipsis; pointer-events: none; }
-.note-locked .format-bar, .note-locked .meeting-bar { opacity: 0.45; pointer-events: none; }
-.note-locked .notes-body { position: relative; cursor: progress; }
-.note-locked .notes-page { opacity: 0.6; transition: opacity .2s; pointer-events: none; user-select: none; }
+.save-badge.pdf-ready { display: inline-flex; align-items: center; gap: 5px; color: var(--accent); background: none; border: 0; cursor: pointer; padding: 0; font: inherit; }
+.save-badge.pdf-ready:hover { text-decoration: underline; }
+.float-tip { display: flex; align-items: center; gap: 12px; }
+.float-tip-action { background: none; border: 0; color: inherit; font: inherit; font-weight: 600; text-decoration: underline; cursor: pointer; padding: 0; }
 
 /* 对话页：左边对话列表，右边对话 */
 .convs { flex: 1; min-height: 0; display: flex; }

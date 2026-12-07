@@ -360,34 +360,6 @@ private struct ResetTemplateDialog: ViewModifier {
 
 /// 导出的 PDF：生成好后弹出系统分享面板（存到「文件」、发给别人、打印）
 private struct PDFShare: Identifiable { let id = UUID(); let url: URL }
-private struct PDFShareSheet: ViewModifier {
-    @Binding var item: PDFShare?
-    var busy: Bool
-    func body(content: Content) -> some View {
-        content
-            .sheet(item: $item) { s in ShareFileSheet(url: s.url).presentationDetents([.medium, .large]) }
-            .overlay {
-                // 导出期间整页锁住：盖一层接住点按（编辑器、顶上的会议条都点不了），中间显示进度
-                if busy {
-                    ZStack {
-                        Color.black.opacity(0.12)
-                            .ignoresSafeArea()
-                            .contentShape(Rectangle())
-                            .onTapGesture {}
-                        VStack(spacing: 8) {
-                            ProgressView()
-                            Text("正在生成 PDF…").appFont(.subheadline)
-                            Text("导出完成前不能编辑这篇笔记").appFont(.caption).foregroundStyle(Theme.secondaryInk)
-                        }
-                        .padding(.horizontal, 22).padding(.vertical, 16)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
-                    }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityAddTraits(.updatesFrequently)
-                }
-            }
-    }
-}
 
 struct NoteDetailView: View {
     @State var path: String
@@ -401,7 +373,10 @@ struct NoteDetailView: View {
     @State private var renaming: String?
     @State private var confirmReset = false
     @State private var pdf: PDFShare?
-    @State private var exportingPDF = false
+    /// 正在下载服务器生成好的 PDF（分享前）
+    @State private var downloadingPDF = false
+    /// 底部的提示：已提交后台导出
+    @State private var pdfNotice: String?
     @State private var errorText: String?
     @State private var saveTask: Task<Void, Never>?
     @State private var lastSaved = ""
@@ -572,10 +547,15 @@ struct NoteDetailView: View {
         .navigationTitle(NotePaths.baseName(path))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            if pdfJob?.inProgress == true || downloadingPDF {
+                ToolbarItem(placement: .topBarTrailing) {
+                    ProgressView().controlSize(.small)
+                        .accessibilityLabel(downloadingPDF ? String(localized: "正在下载 PDF…") : String(localized: "正在生成 PDF…"))
+                }
+            }
             ToolbarItem(placement: .topBarTrailing) {
                 Button { save(); reading.toggle() } label: { Image(systemName: reading ? "pencil" : "book") }
                     .accessibilityLabel(reading ? String(localized: "编辑") : String(localized: "阅读"))
-                    .disabled(exportingPDF)
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
@@ -607,7 +587,7 @@ struct NoteDetailView: View {
                                 .disabled(NotePaths.key(f) == NotePaths.key(NotePaths.parent(path)))
                         }
                     }
-                    Button("导出 PDF", systemImage: "doc.richtext") { save(); exportPDF() }
+                    pdfMenuItems
                     ShareLink(item: text) { Label("分享文字", systemImage: "square.and.arrow.up") }
                     ShareLink(item: notes.url(path)) { Label("分享文件", systemImage: "doc") }
                     Button("删除", systemImage: "trash", role: .destructive) {
@@ -615,11 +595,8 @@ struct NoteDetailView: View {
                         do { try notes.delete(path); deleted = true; dismiss() } catch { errorText = error.localizedDescription }
                     }
                 } label: { Image(systemName: "ellipsis.circle") }
-                .disabled(exportingPDF)
             }
         }
-        // 导出 PDF 期间不能离开、不能改（完成或失败后恢复）
-        .navigationBarBackButtonHidden(exportingPDF)
         .sheet(item: $newPage) { n in
             NewPageSheet(parent: path, initialName: n.name, initialFolder: n.folder, lockFolder: n.lockFolder) { p in
                 refreshTree()
@@ -698,13 +675,18 @@ struct NoteDetailView: View {
         .background {
             // iPad 外接键盘：⌘O 快速打开
             Button("") { save(); showQuickOpen = true }.keyboardShortcut("o", modifiers: .command).opacity(0).accessibilityHidden(true)
-                .disabled(exportingPDF)
         }
         .sheet(isPresented: $showBacklinks) {
             BacklinksSheet(path: path) { p in showBacklinks = false; nav.append(.note(p)) }
                 .presentationDetents([.medium, .large])
         }
-        .modifier(PDFShareSheet(item: $pdf, busy: exportingPDF))
+        .sheet(item: $pdf) { s in ShareFileSheet(url: s.url).presentationDetents([.medium, .large]) }
+        .task(id: path) { await PdfExportStore.shared.refresh(path: path, notes: notes) }
+        // 回到前台（比如点了「PDF 已生成」的通知）：后台期间收不到事件，重新查一次
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.willEnterForegroundNotification)) { _ in
+            Task { await PdfExportStore.shared.refresh(path: path, notes: notes) }
+        }
+        .overlay(alignment: .bottom) { pdfBanner }
         .modifier(ResetTemplateDialog(name: defaultTemplate?.name, isPresented: $confirmReset) {
             guard let t = defaultTemplate else { return }
             reading = false
@@ -853,26 +835,103 @@ struct NoteDetailView: View {
         .background(Color(.systemBackground))
     }
 
-    /// 导出 PDF（A4，带页眉页脚），然后弹出分享面板
-    /// 云端模式由服务器生成（和网页一致）；本机模式、离线、服务器没有启用沙盒时在手机上排版
+    /// 这篇笔记最近一次在服务器上的导出
+    private var pdfJob: PdfExport? {
+        notes.serverId(path).flatMap { PdfExportStore.shared.jobs[$0] }
+    }
+
+    /// 菜单里的导出项：生成中；生成好且没改过就是分享；改过了是重新导出，旁边留着分享上次那份
+    @ViewBuilder
+    private var pdfMenuItems: some View {
+        if let job = pdfJob, job.inProgress {
+            Button("正在生成 PDF…", systemImage: "hourglass") {}.disabled(true)
+        } else if let job = pdfJob, job.isCurrent {
+            Button(String(localized: "分享 PDF（\(pdfTime(job))生成）"), systemImage: "doc.richtext") { Task { await sharePDF(job) } }
+        } else {
+            Button("导出 PDF", systemImage: "doc.richtext") { save(); exportPDF() }
+            if let job = pdfJob, job.status == .done {
+                Button(String(localized: "分享上次的 PDF（\(pdfTime(job))，之后改过）"), systemImage: "clock") { Task { await sharePDF(job) } }
+            }
+        }
+    }
+
+    private func pdfTime(_ job: PdfExport) -> String {
+        let d = job.doneAt ?? job.created
+        return Calendar.current.isDateInToday(d) ? d.formatted(date: .omitted, time: .shortened) : d.formatted(.dateTime.month().day().hour().minute())
+    }
+
+    /// 底部提示：已经交给服务器生成；这台手机发起的导出好了（点「分享」）或失败了
+    @ViewBuilder
+    private var pdfBanner: some View {
+        let done = PdfExportStore.shared.finished.flatMap { $0.noteId == notes.serverId(path) ? $0 : nil }
+        if let job = done {
+            HStack(spacing: 12) {
+                Text(job.status == .done ? String(localized: "PDF 已生成") : String(localized: "导出 PDF 失败：\(job.error ?? "")"))
+                    .appFont(.subheadline).lineLimit(2)
+                Spacer(minLength: 4)
+                if job.status == .done {
+                    Button("分享") { PdfExportStore.shared.clearFinished(); Task { await sharePDF(job) } }.bold()
+                } else {
+                    Button("重试") { PdfExportStore.shared.clearFinished(); exportPDF() }.bold()
+                }
+                Button { PdfExportStore.shared.clearFinished() } label: { Image(systemName: "xmark") }
+                    .accessibilityLabel(String(localized: "关闭"))
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            .padding(.horizontal, 16).padding(.bottom, 12)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        } else if let pdfNotice {
+            Text(pdfNotice)
+                .appFont(.subheadline)
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+                .padding(.horizontal, 16).padding(.bottom, 12)
+                .onTapGesture { self.pdfNotice = nil }
+                .task(id: pdfNotice) {
+                    try? await Task.sleep(for: .seconds(4))
+                    self.pdfNotice = nil
+                }
+        }
+    }
+
+    /// 导出 PDF（A4，带页眉页脚）
+    /// 云端模式交给服务器在后台生成（和网页一致；不锁笔记，好了会提示，菜单里也能分享）；
+    /// 本机模式、离线、服务器没有启用沙盒时在手机上排版，然后弹出分享面板
     private func exportPDF() {
-        guard !exportingPDF else { return }
-        // 先存好，导出的是保存的版本；收起键盘，导出期间编辑器不接收输入
         save()
-        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
-        exportingPDF = true
         Task {
-            defer { exportingPDF = false }
             do {
-                if let url = try await notes.serverPDF(path) { pdf = PDFShare(url: url); return }
+                if let job = try await PdfExportStore.shared.submit(path: path, notes: notes) {
+                    if job.isCurrent { await sharePDF(job) }
+                    else { pdfNotice = String(localized: "正在后台生成 PDF，好了会提示；可以继续编辑或者离开") }
+                    return
+                }
             } catch let CloudError.http(code, msg) where code != 503 {
                 errorText = String(localized: "导出 PDF 失败：\(msg)")
                 return
             } catch {
                 // 离线或服务器没有沙盒：退回手机上排版
             }
-            do { pdf = PDFShare(url: try NotePDF.make(path: path, text: text, notes: notes, brand: store.settings.brand)) }
-            catch { errorText = String(localized: "导出 PDF 失败：\(error.localizedDescription)") }
+            exportLocally()
+        }
+    }
+
+    /// 在手机上排版（很快，不用后台任务）
+    private func exportLocally() {
+        do { pdf = PDFShare(url: try NotePDF.make(path: path, text: text, notes: notes, brand: store.settings.brand)) }
+        catch { errorText = String(localized: "导出 PDF 失败：\(error.localizedDescription)") }
+    }
+
+    /// 下载服务器生成好的 PDF，弹出分享面板
+    private func sharePDF(_ job: PdfExport) async {
+        guard !downloadingPDF else { return }
+        downloadingPDF = true
+        defer { downloadingPDF = false }
+        do { pdf = PDFShare(url: try await PdfExportStore.shared.download(job, notes: notes)) }
+        catch {
+            errorText = String(localized: "下载 PDF 失败：\(error.localizedDescription)")
+            await PdfExportStore.shared.refresh(path: path, notes: notes)
         }
     }
 

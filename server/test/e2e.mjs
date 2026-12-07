@@ -614,6 +614,19 @@ async function main() {
     const raw = await fetch(`${BASE}/api/notes/raw?id=${imgMeta.id}`, { headers: { authorization: `Bearer ${TOKEN}` } });
     assert.equal(raw.headers.get("content-type"), "image/png");
     assert.equal(raw.headers.get("content-security-policy"), "sandbox");
+    // 后台导出 PDF：提交马上返回；本地 wrangler dev 不启动容器，后台试两次后报错，状态推到 WebSocket
+    const pdfNote = (await api("PUT", "/api/notes/file", { path: "导出.md", baseRev: 0, content: "# 导出" })).data.note;
+    const pdfWs = new Client();
+    await pdfWs.connect();
+    const sub = await api("POST", "/api/notes/pdf-export", { id: pdfNote.id });
+    assert.equal(sub.status, 200, JSON.stringify(sub.data));
+    assert.equal(sub.data.job.status, "pending");
+    const failed = await pdfWs.wait((e) => e.type === "pdf_export" && e.job.id === sub.data.job.id && e.job.status === "error", 60_000);
+    assert.match(failed.job.error, /生成 PDF 失败/);
+    assert.equal((await api("GET", `/api/notes/pdf-export?id=${pdfNote.id}`)).data.job.status, "error");
+    assert.equal((await api("GET", `/api/notes/pdf-export/${sub.data.job.id}/file`)).status, 404);
+    pdfWs.close();
+    log("background pdf export ok (no container → error)");
     // 品牌：手机端从「品牌规范」页导入走服务器解析（和网页同一套规则），图片附件带上 id
     assert.equal((await api("GET", "/api/brand/import")).status, 404);
     await api("PUT", "/api/notes/file", { path: "品牌规范.md", baseRev: 0, content: "## 字体\n\n| 用途 | 西文 | 中文 |\n| --- | --- | --- |\n| 标题 | Georgia | Noto Sans CJK SC |\n| 正文 | Calibri | Noto Sans CJK SC |\n\n## Logo\n\n![[附件/a.png]]\n" });

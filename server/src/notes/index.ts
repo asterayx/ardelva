@@ -11,6 +11,8 @@ import { ToolError, argString, truncate } from "../tool";
 import type { Attachment, ChatMessage, Conversation, MessageContext, OutputFile } from "../protocol";
 import { merge3 } from "./merge";
 import { buildPrintJob, pdfFileName, type PrintJob } from "./pdf";
+import { withTitle } from "./print";
+import { PdfExportError, PdfExports, type PdfExport, type PdfFingerprint } from "./pdfexports";
 import type { BrandConfig, LogoRef } from "./brand";
 import { CHAT_HEADING, JOT_HEADING, appendJot, withChatSection, withChats } from "./journal";
 import { parentKey, parentTarget, withParent, excerptOf, pageResultText, parsePageQuery, runPageQuery, type PageEntry } from "./pages";
@@ -68,6 +70,10 @@ export interface NotesDeps {
   /// 设置里的品牌（导出 PDF 用）和读品牌 Logo 文件
   brand?: () => BrandConfig | null;
   brandLogo?: (ref: LogoRef) => Promise<Uint8Array | null>;
+  /// 后台导出 PDF（见 pdfexports.ts）：状态变了广播、完成后推送给不在线的发起设备、有新任务时安排处理
+  pdfChanged?: (job: PdfExport) => void;
+  pdfFinished?: (job: PdfExport, sessionId: string | null) => void;
+  pdfKick?: () => void;
 }
 
 
@@ -89,7 +95,20 @@ export class NotesService {
   private indexTimer: ReturnType<typeof setTimeout> | null = null;
   private indexing = false;
 
-  constructor(private d: NotesDeps) {}
+  /// 后台导出 PDF；没有沙盒时为 null
+  readonly pdfExports: PdfExports | null;
+
+  constructor(private d: NotesDeps) {
+    this.pdfExports = d.pdf ? new PdfExports({
+      sql: d.sql, bucket: d.bucket,
+      prefix: () => d.blobPrefix().replace(/notes\/$/, "exports/"),
+      render: (id, content) => this.renderPdf(id, content),
+      fingerprint: (id, deps) => this.pdfFingerprint(id, deps),
+      changed: (job) => d.pdfChanged?.(job),
+      finished: (job, sid) => d.pdfFinished?.(job, sid),
+      kick: () => d.pdfKick?.(),
+    }) : null;
+  }
 
   init() {
     this.d.sql.exec(`
@@ -116,6 +135,7 @@ export class NotesService {
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS note_trash_batch ON note_trash(batch)");
     // 附件解析结果（按内容 hash 缓存）
     this.d.sql.exec("CREATE TABLE IF NOT EXISTS note_extracts (id TEXT PRIMARY KEY, hash TEXT NOT NULL, att TEXT NOT NULL)");
+    this.pdfExports?.init();
   }
 
   // MARK: 查询
@@ -1297,6 +1317,44 @@ export class NotesService {
 
   // MARK: HTTP：/notes…
 
+  // MARK: 导出 PDF
+
+  /// 生成一篇笔记的 PDF（content：要导出的内容，后台任务里是提交时的内容）。记下读到的其他笔记和附件，算指纹用
+  private async renderPdf(id: string, content: string): Promise<{ pdf: Uint8Array; name: string; title: string; fingerprint: Omit<PdfFingerprint, "note"> }> {
+    const note = this.byId(id);
+    if (!note || note.deleted) throw new PdfExportError("笔记已经删除了");
+    if (!this.d.pdf) throw new PdfExportError("服务器没有启用沙盒，不能生成 PDF");
+    const all = this.live();
+    const byPath = new Map(all.map((x) => [x.path, x]));
+    const deps: Record<string, string | null> = {};
+    const use = (p: string) => { const x = byPath.get(p); deps[p] = x?.hash ?? null; return x; };
+    const brand = this.d.brand?.() ?? null;
+    const today = this.today();
+    const { job, files } = await buildPrintJob({
+      content, path: note.path, updated: note.mtime, today, paths: all.map((x) => x.path),
+      read: async (p) => use(p)?.content ?? null,
+      readBlob: async (p) => {
+        const key = use(p)?.blob_key;
+        const obj = key ? await this.d.bucket.get(key) : null;
+        return obj ? new Uint8Array(await obj.arrayBuffer()) : null;
+      },
+      brand,
+      readLogo: this.d.brandLogo,
+    });
+    const pdf = await this.d.pdf(job, files);
+    if (!pdf) throw new Error("生成 PDF 失败，请稍后再试");
+    return { pdf, name: pdfFileName(job.title, note.path), title: job.title, fingerprint: { deps, brand: brandKey(brand), today } };
+  }
+
+  /// 现在的指纹（deps：上次生成时读到的路径）
+  private pdfFingerprint(id: string, deps: string[]): PdfFingerprint | null {
+    const note = this.byId(id);
+    if (!note || note.deleted) return null;
+    const d: Record<string, string | null> = {};
+    for (const p of deps) { const x = this.byPath(p); d[p] = x && !x.deleted ? x.hash : null; }
+    return { note: note.hash, deps: d, brand: brandKey(this.d.brand?.() ?? null), today: this.today() };
+  }
+
   async handleHTTP(req: Request, seg: string[], url: URL, device: string | null): Promise<Response> {
     const json = (d: unknown, status = 200) => new Response(JSON.stringify(d), { status, headers: { "content-type": "application/json; charset=utf-8" } });
     const q = url.searchParams;
@@ -1343,30 +1401,41 @@ export class NotesService {
         });
       }
       if (sub === "pdf" && m === "GET") {
+        // 旧版客户端：同步等生成完（新版用下面的 pdf-export 后台任务）
         const r = this.read(ref());
         if (r.note.kind !== "md" || r.content == null) throw new NoteError("只能导出 Markdown 笔记");
         if (!this.d.pdf) throw new NoteError("服务器没有启用沙盒，不能生成 PDF", 503);
-        const all = this.live();
-        const byPath = new Map(all.map((x) => [x.path, x]));
-        const { job, files } = await buildPrintJob({
-          content: r.content, path: r.note.path, updated: r.note.mtime, today: this.today(), paths: all.map((x) => x.path),
-          read: async (p) => byPath.get(p)?.content ?? null,
-          readBlob: async (p) => {
-            const key = byPath.get(p)?.blob_key;
-            const obj = key ? await this.d.bucket.get(key) : null;
-            return obj ? new Uint8Array(await obj.arrayBuffer()) : null;
-          },
-          brand: this.d.brand?.() ?? null,
-          readLogo: this.d.brandLogo,
-        });
-        const pdf = await this.d.pdf(job, files);
-        if (!pdf) throw new NoteError("生成 PDF 失败，请稍后再试", 502);
-        return new Response(pdf, {
+        const out = await this.renderPdf(r.note.id, r.content).catch((e) => { throw new NoteError(e instanceof Error ? e.message : String(e), 502); });
+        return new Response(out.pdf, {
           headers: {
             "content-type": "application/pdf", "cache-control": "no-store",
-            "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(pdfFileName(job.title, r.note.path))}`,
+            "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(out.name)}`,
           },
         });
+      }
+      if (sub === "pdf-export") {
+        // 后台导出 PDF：POST 提交（马上返回任务），GET ?id=<笔记> 查最近一次，GET /<任务>/file 下载
+        const ex = this.pdfExports;
+        if (!ex) throw new NoteError("服务器没有启用沙盒，不能生成 PDF", 503);
+        if (m === "POST" && !seg[2]) {
+          const b = await req.json<{ id?: string; path?: string }>();
+          const r = this.read({ id: b.id ?? null, path: b.path ?? null });
+          if (r.note.kind !== "md" || r.content == null) throw new NoteError("只能导出 Markdown 笔记");
+          const job = ex.submit({ id: r.note.id, path: r.note.path, title: withTitle(r.content, r.note.path).title, content: r.content, hash: r.note.hash },
+            req.headers.get("x-session-id"));
+          return json({ job });
+        }
+        if (m === "GET" && !seg[2]) return json({ job: ex.latest(q.get("id") ?? this.read(ref()).note.id) });
+        if (m === "GET" && seg[3] === "file") {
+          const f = await ex.file(seg[2]);
+          if (!f) throw new NoteError("PDF 不存在或已过期，请重新导出", 404);
+          return new Response(f.body, {
+            headers: {
+              "content-type": "application/pdf", "content-length": String(f.size), "cache-control": "private, no-store",
+              "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(f.name)}`,
+            },
+          });
+        }
       }
       if (sub === "dir" && m === "POST") {
         const b = await req.json<{ path?: string }>();
@@ -1807,4 +1876,9 @@ async function sameText(a: string, b: string): Promise<boolean> {
   let d = 0;
   for (let i = 0; i < x.length; i++) d |= x[i] ^ y[i];
   return d === 0;
+}
+
+/// 品牌设置对导出的影响：没打开时都一样
+function brandKey(b: BrandConfig | null): string {
+  return b?.enabled ? JSON.stringify(b) : "";
 }

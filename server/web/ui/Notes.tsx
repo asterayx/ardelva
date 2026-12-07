@@ -13,6 +13,7 @@ import {
 import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
 import { HtmlCard, HtmlViewer, isHtmlFile } from "./HtmlPreview";
 import { saveBlob } from "../lib/api";
+import { PdfExportsAPI, floatTip, usePdfExports, type PdfExport } from "../lib/pdfExports";
 import { Modal, TopBar, errorText, formatSize, formatTime, useConfirm } from "./common";
 import { NoteEditor, type EditorHandle, type SaveState } from "./notes/NoteEditor";
 import { ChangePreview, type ChangeRequest } from "./notes/ChangePreview";
@@ -69,24 +70,24 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const [history, setHistory] = useState<NoteMeta | null>(null);
   const [error, setError] = useState<string | null>(null);
   const editor = useRef<EditorHandle | null>(null);
-  // 导出 PDF：一次只导出一篇；先保存，导出的是保存好的版本；导出期间这篇锁住不能改（完成或失败后解锁）
-  const [exporting, setExporting] = useState<string | null>(null);
-  const exportBusy = useRef(false);
+  // 导出 PDF：先保存，再交给服务器在后台生成（不锁笔记，也不用等）；完成后在菜单里下载
+  const pdfJob = usePdfExports((st) => (note ? st.byNote[note.id] : undefined));
+  useEffect(() => { if (note?.kind === "md") void PdfExportsAPI.refresh(note.id); }, [note?.id, note?.kind]);
   const runExport = async (n: NoteMeta) => {
-    if (exportBusy.current) return;
-    exportBusy.current = true;
-    setExporting(n.id);
-    const h = n.id === note?.id ? editor.current : null;
-    h?.setLocked(true);
     try {
-      await exportPDF(n, h);
-    } finally {
-      h?.setLocked(false);
-      exportBusy.current = false;
-      setExporting(null);
+      const h = n.id === note?.id ? editor.current : null;
+      if (h && !(await h.saveNow())) throw new Error(t("笔记还没保存好，没有导出。请稍后再试"));
+      const job = await PdfExportsAPI.submit(n.id);
+      if (!job) {
+        if (!window.open(`/print/${n.id}`, "_blank")) location.assign(`/print/${n.id}`);
+        return;
+      }
+      if (job.status === "done") void PdfExportsAPI.download(job);
+      else floatTip(t("正在后台生成 PDF，好了会提示；可以继续编辑或者离开"));
+    } catch (e) {
+      floatTip(t("导出 PDF 失败：{error}", { error: errorText(e) }), undefined, true);
     }
   };
-  const locked = !!note && exporting === note.id;
   const confirm = useConfirm();
   const [jump, setJump] = useState<{ id: string; sub: string; n: number } | null>(null);
   const [outline, setOutline] = useState<{ items: OutlineItem[]; active: number }>({ items: [], active: -1 });
@@ -451,7 +452,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
 
   return (
     <>
-      <div className={`notes ${note ? "has-note" : ""} ${locked ? "note-locked" : ""} ${note?.kind === "md" && showOutline ? "with-outline" : ""} ${canAgent && agentOpen ? "with-agent" : ""} ${change ? "previewing" : ""}`}>
+      <div className={`notes ${note ? "has-note" : ""} ${note?.kind === "md" && showOutline ? "with-outline" : ""} ${canAgent && agentOpen ? "with-agent" : ""} ${change ? "previewing" : ""}`}>
         <div className="notes-main">
           <TopBar menu={<>{menu}{note && <button className="icon-btn mobile-only" onClick={() => navigate("/notes")} aria-label={t("全部笔记")}><ChevronLeft size={19} /></button>}</>} title={note ? <span className="notes-crumb" title={note.path}>{parents.length ? parents.map((p) => {
             const n = notes.find((x) => x.path === p);
@@ -460,11 +461,12 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             const dir = all.slice(0, i + 1).join("/");
             return <span key={dir}><button className="crumb-link" title={t("在文件树里打开「{name}」", { name: dir })} onClick={() => revealFolder(dir)}>{seg}</button> / </span>;
           })}{baseName(note.path)}</span> : t("知识库")} bordered>
-            {note && (locked ? <span className="save-badge exporting" role="status"><Loader2 size={13} className="spin" />{t("正在生成 PDF…")}</span> : <SaveBadge state={saveState} />)}
+            {note && <SaveBadge state={saveState} />}
+            {note && pdfJob && <PdfBadge job={pdfJob} />}
             {note?.kind === "md" && <button className="icon-btn" title={t("大纲")} aria-label={t("大纲")} onClick={toggleOutline}><ListTree size={16} /></button>}
             {note?.kind === "file" && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title={t("问助理（⌘L）")} aria-label={t("问助理")} aria-pressed={agentOpen} onClick={toggleAgent}><Sparkles size={16} /></button>}
             <button className="icon-btn hide-mobile" title={t("命令（⌘P）")} aria-label={t("命令")} onClick={() => setPalette("command")}><CommandIcon size={15} /></button>
-            {note && <NoteMenu note={note} exporting={locked} onExport={() => void runExport(note)}
+            {note && <NoteMenu note={note} pdf={pdfJob} onExport={() => void runExport(note)}
               onRename={() => treeActions.rename(note)}
               onHistory={() => setHistory(note)}
               onMove={() => treeActions.moveTo(note)}
@@ -479,7 +481,6 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
               <FormatBar get={() => editor.current} onAI={() => openAgent()} onTemplate={() => setPicker(true)} onAttach={() => pickFile(async (f) => { const n = await upload(f); if (n) editor.current?.insert(`${f.type.startsWith("image/") ? "!" : ""}[[${n}]]`); })} />
               <MeetingBar key={note.id} note={note} editor={() => editor.current} onError={setError} meetingPage={pageType?.type === "会议"} />
               <div className="notes-body">
-              {locked && <div className="note-lock-banner" role="status" aria-live="polite"><Loader2 size={14} className="spin" />{t("正在生成 PDF…导出完成前不能编辑这篇笔记")}</div>}
               <div className="notes-scroll">
                 <div className="notes-page">
                   <NoteEditor key={note.id} note={note} onOpen={openLink} onUpload={upload}
@@ -538,33 +539,18 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   );
 }
 
-/// 导出 PDF：先保存编辑器里没保存的修改，服务器生成（各端一致）后下载；服务器没有沙盒时打开浏览器打印用的排版页
-async function exportPDF(note: NoteMeta, editor: EditorHandle | null) {
-  const tip = document.createElement("div");
-  tip.className = "float-tip";
-  tip.setAttribute("role", "status");
-  tip.textContent = t("正在生成 PDF…");
-  document.body.appendChild(tip);
-  try {
-    if (editor && !(await editor.saveNow())) throw new Error(t("笔记还没保存好，没有导出。请稍后再试"));
-    const r = await NotesAPI.pdf(note.id);
-    tip.remove();
-    if (!r) {
-      if (!window.open(`/print/${note.id}`, "_blank")) location.assign(`/print/${note.id}`);
-      return;
-    }
-    saveBlob(r.blob, r.name);
-  } catch (e) {
-    // 出错马上解锁，提示留 5 秒（点一下关掉）
-    tip.textContent = t("导出 PDF 失败：{error}", { error: errorText(e) });
-    tip.setAttribute("role", "alert");
-    tip.classList.add("error");
-    tip.onclick = () => tip.remove();
-    setTimeout(() => tip.remove(), 5000);
+/// 顶栏上的导出状态：生成中；刚生成好、内容没改过时点一下下载
+function PdfBadge({ job }: { job: PdfExport }) {
+  if (job.status === "pending" || job.status === "running") {
+    return <span className="save-badge exporting" role="status"><Loader2 size={13} className="spin" />{t("正在生成 PDF…")}</span>;
   }
+  if (job.status === "done" && !job.stale && Date.now() - (job.doneAt ?? 0) < 30 * 60_000) {
+    return <button className="save-badge pdf-ready" onClick={() => void PdfExportsAPI.download(job)} title={t("下载 {name}", { name: job.name ?? "PDF" })}><FileDown size={13} />{t("下载 PDF")}</button>;
+  }
+  return null;
 }
 
-function NoteMenu({ note, exporting, onExport, onRename, onHistory, onMove, onReset, onDelete }: { note: NoteMeta; exporting: boolean; onExport: () => void; onRename: () => void; onHistory: () => void; onMove: () => void; onReset?: () => void; onDelete: () => void }) {
+function NoteMenu({ note, pdf, onExport, onRename, onHistory, onMove, onReset, onDelete }: { note: NoteMeta; pdf?: PdfExport; onExport: () => void; onRename: () => void; onHistory: () => void; onMove: () => void; onReset?: () => void; onDelete: () => void }) {
   const md = note.kind === "md";
   return <RowMenu items={[
     { label: t("重命名"), icon: Pencil, run: onRename },
@@ -572,13 +558,22 @@ function NoteMenu({ note, exporting, onExport, onRename, onHistory, onMove, onRe
     ...(md ? [
       { label: t("历史版本"), icon: History, run: onHistory },
       ...(onReset ? [{ label: t("恢复成默认模板"), icon: RotateCcw, run: onReset }] : []),
-      exporting ? { label: t("正在生成 PDF…"), icon: Loader2, run: () => undefined, disabled: true, busy: true } : { label: t("导出 PDF"), icon: FileDown, run: onExport },
+      ...pdfItems(pdf, onExport),
       { label: t("下载 .md"), icon: Download, run: () => { void NotesAPI.read(note.id).then((r) => saveBlob(new Blob([r.content ?? ""], { type: "text/markdown" }), note.path.split("/").pop()!)); } },
     ] : [
       { label: t("下载"), icon: Download, run: () => downloadFile(note) },
     ]),
     { label: md ? t("删除") : t("删除附件"), icon: Trash2, run: onDelete, danger: true },
   ]} />;
+}
+
+/// 菜单里的导出项：生成中；生成好且没改过就是下载；改过了是重新导出，旁边留着下载上次那份
+function pdfItems(job: PdfExport | undefined, onExport: () => void) {
+  if (job?.status === "pending" || job?.status === "running") return [{ label: t("正在生成 PDF…"), icon: Loader2, run: () => undefined, disabled: true, busy: true }];
+  if (job?.status === "done" && !job.stale) return [{ label: t("下载 PDF（{time}生成）", { time: formatTime(job.doneAt ?? job.created) }), icon: FileDown, run: () => void PdfExportsAPI.download(job) }];
+  const items = [{ label: t("导出 PDF"), icon: FileDown, run: onExport }];
+  if (job?.status === "done") items.push({ label: t("下载上次的 PDF（{time}，之后改过）", { time: formatTime(job.doneAt ?? job.created) }), icon: Download, run: () => void PdfExportsAPI.download(job) });
+  return items;
 }
 
 const downloadFile = (note: NoteMeta) => void cachedRaw(note).then((u) => { const a = document.createElement("a"); a.href = u; a.download = note.path.split("/").pop()!; a.click(); });
