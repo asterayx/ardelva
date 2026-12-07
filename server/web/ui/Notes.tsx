@@ -525,7 +525,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           }) : parentDir(note.path) && parentDir(note.path)!.split("/").map((seg, i, all) => {
             const dir = all.slice(0, i + 1).join("/");
             return <span key={dir}><button className="crumb-link" title={t("在文件树里打开「{name}」", { name: dir })} onClick={() => { revealFolder(dir); if (matchMedia("(max-width: 820px)").matches) navigate("/notes"); }}>{seg}</button> / </span>;
-          })}{baseName(note.path)}</span> : t("笔记")} bordered>
+          })}{baseName(note.path)}</span> : t("知识库")} bordered>
             {note && <SaveBadge state={saveState} />}
             {note?.kind === "md" && <button className="icon-btn" title={t("大纲")} aria-label={t("大纲")} onClick={toggleOutline}><ListTree size={16} /></button>}
             {note?.kind === "file" && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title={t("问助理（⌘L）")} aria-label={t("问助理")} aria-pressed={agentOpen} onClick={toggleAgent}><Sparkles size={16} /></button>}

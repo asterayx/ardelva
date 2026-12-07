@@ -16,6 +16,7 @@
 "点右上角开始，让 Ardelva 帮你做事" = "Tap the top-right button to get Ardelva working for you";
 "新对话" = "New chat";
 "对话 · %lld 个在运行" = "Chats · %lld running";
+"助理 · %lld 个在运行" = "Assistant · %lld running";
 "今天" = "Today";
 "昨天" = "Yesterday";
 "最近 7 天" = "Previous 7 days";
@@ -94,7 +95,8 @@
 "保留" = "Keep";
 "忽略" = "Ignore";
 "等待确认（%lld）" = "Awaiting review (%lld)";
-"知识库" = "Knowledge base";
+"知识库" = "Knowledge";
+"资料索引" = "Search index";
 "%lld 个文档 · %lld 段对话" = "%lld documents · %lld chat passages";
 "修改记录" = "Change history";
 "检索测试" = "Retrieval test";
@@ -162,7 +164,7 @@
 "合并重复、修正矛盾、清理过期的计划、调整核心资料。所有修改都可以在修改记录里撤销。" = "Merges duplicates, fixes contradictions, clears out expired plans and adjusts core facts. Every change can be undone in Change history.";
 "每轮带上 %lld 条相关记忆" = "Include %lld relevant memories per turn";
 "每轮带上 %lld 段相关资料" = "Include %lld relevant passages per turn";
-"把对话存入知识库" = "Save chats to the knowledge base";
+"把对话存入资料索引" = "Add chats to the search index";
 "文档上下文增强" = "Contextual document enrichment";
 "向量化" = "Embeddings";
 "重排" = "Rerank";
@@ -179,7 +181,7 @@
 "语音识别" = "Speech recognition";
 "从记忆里提取人名、地名、公司和专业术语等词，识别时交给语音服务，减少同音字错误。系统识别用 contextualStrings，OpenAI 兼容接口用 prompt，Deepgram 用 keyterm。记忆有变化时会自动更新。" = "Pulls names of people, places, companies and technical terms from memory and passes them to the speech service to reduce misheard words. System recognition uses contextualStrings, OpenAI-compatible APIs use prompt, Deepgram uses keyterm. Updated automatically when memory changes.";
 "清空所有记忆" = "Erase all memories";
-"清空知识库" = "Erase knowledge base";
+"清空资料索引" = "Erase search index";
 "确定清空吗？此操作无法撤销。" = "Erase everything? This can't be undone.";
 
 // 设置

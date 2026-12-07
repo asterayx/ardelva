@@ -56,8 +56,8 @@ export function Sidebar({ open }: { open: boolean }) {
 
   const running = useStore((s) => Object.values(s.runs).filter(Boolean).length);
   const main = [
-    { href: "/", label: t("对话"), icon: MessagesSquare, active: location === "/" || location === "/chat" || location === "/chats" || location.startsWith("/c/"), badge: running },
-    { href: "/notes", label: t("笔记"), icon: NotebookPen, active: location.startsWith("/notes") },
+    { href: "/", label: t("助理"), icon: MessagesSquare, active: location === "/" || location === "/chat" || location === "/chats" || location.startsWith("/c/"), badge: running },
+    { href: "/notes", label: t("知识库"), icon: NotebookPen, active: location.startsWith("/notes") },
     { href: "/plan", label: t("计划"), icon: CalendarCheck, active: location.startsWith("/plan") || location.startsWith("/calendar") },
   ];
   const tools = [

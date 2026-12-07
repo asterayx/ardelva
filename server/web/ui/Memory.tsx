@@ -67,7 +67,7 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
           <div style={{ display: "flex", gap: 8, margin: "4px 0 6px" }}>
             <div style={{ position: "relative", flex: 1 }}>
               <Search size={15} style={{ position: "absolute", left: 11, top: 11, color: "var(--ink-3)" }} />
-              <input className="input" style={{ paddingLeft: 32 }} placeholder={t("搜索记忆和知识库")} value={query}
+              <input className="input" style={{ paddingLeft: 32 }} placeholder={t("搜索记忆和资料索引")} value={query}
                 onChange={(e) => { setQuery(e.target.value); if (!e.target.value) setHits(null); }}
                 onKeyDown={(e) => e.key === "Enter" && search()} />
             </div>
@@ -114,7 +114,7 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
 
           <div className="tabs">
             <button className={tab === "memories" ? "on" : ""} onClick={() => setTab("memories")}>{t("记忆")}{state ? ` ${state.memories.length}` : ""}</button>
-            <button className={tab === "knowledge" ? "on" : ""} onClick={() => setTab("knowledge")}>{t("知识库")}</button>
+            <button className={tab === "knowledge" ? "on" : ""} onClick={() => setTab("knowledge")}>{t("资料索引")}</button>
             <button className={tab === "log" ? "on" : ""} onClick={() => setTab("log")}>{t("修改记录")}</button>
           </div>
 
@@ -155,7 +155,7 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
 
           {tab === "knowledge" && state && (
             <div className="section">
-              <p className="hint" style={{ marginTop: 0 }}>{t("聊天里发过的文件会自动加入知识库；对话本身也会切成片段（{n} 段），之后可以被检索到。", { n: state.conversationChunks })}</p>
+              <p className="hint" style={{ marginTop: 0 }}>{t("聊天里发过的文件会自动加入资料索引；对话本身也会切成片段（{n} 段），之后可以被检索到。", { n: state.conversationChunks })}</p>
               <div className="list">
                 {state.documents.length === 0 && <div className="empty">{t("还没有文档")}</div>}
                 {state.documents.map((d) => (
@@ -163,7 +163,7 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
                     <FileText size={17} strokeWidth={1.6} style={{ marginTop: 3, color: "var(--ink-3)" }} />
                     <div className="row-main"><div className="row-title">{d.title}</div><div className="row-meta">{t("{n} 段", { n: d.chunks })} · {formatTime(d.created)}</div></div>
                     <div className="row-actions">
-                      <button className="icon-btn" title={t("从知识库删除")} onClick={() => act(() => api("DELETE", `/memory/documents/${encodeURIComponent(d.id)}`))}><Trash2 size={15} /></button>
+                      <button className="icon-btn" title={t("从资料索引删除")} onClick={() => act(() => api("DELETE", `/memory/documents/${encodeURIComponent(d.id)}`))}><Trash2 size={15} /></button>
                     </div>
                   </div>
                 ))}

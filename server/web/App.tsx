@@ -161,7 +161,7 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
       {open && <div className="scrim mobile-only" onClick={() => setOpen(false)} />}
       <main className="main">
         <Switch>
-          <Route path="/notes/:id?">{(p) => <PageBoundary label={t("笔记")}><NotesPage id={p.id?.toUpperCase()} menu={menu} /></PageBoundary>}</Route>
+          <Route path="/notes/:id?">{(p) => <PageBoundary label={t("知识库")}><NotesPage id={p.id?.toUpperCase()} menu={menu} /></PageBoundary>}</Route>
           <Route path="/chats"><ConversationsPage mode="list" menu={menu} /></Route>
           <Route path="/chat"><ConversationsPage mode="new" menu={menu} /></Route>
           <Route path="/translate"><TranslatePage menu={menu} /></Route>
