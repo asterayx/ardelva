@@ -634,13 +634,17 @@ enum CJKTypesetting {
         // 段落样式：没有的补一个默认的，再统一加上对齐和换行策略
         var spans: [(NSRange, NSParagraphStyle?)] = []
         ts.enumerateAttribute(.paragraphStyle, in: full) { v, r, _ in spans.append((r, v as? NSParagraphStyle)) }
-        for (r, v) in spans {
-            let p = (v ?? NSParagraphStyle.default).mutableCopy() as! NSMutableParagraphStyle
-            p.lineBreakStrategy = .pushOut
-            if (p.alignment == .natural || p.alignment == .left), !isMono(ts, at: r.location) {
-                p.alignment = .justified
+        for (span, v) in spans {
+            // 一个样式区间可能跨好几段：逐段判断，代码段（从头到尾都是等宽字体）不两端对齐，免得空格被拉开
+            ns.enumerateSubstrings(in: span, options: [.byParagraphs, .substringNotRequired]) { _, _, r, _ in
+                let p = (v ?? NSParagraphStyle.default).mutableCopy() as! NSMutableParagraphStyle
+                p.lineBreakStrategy = .pushOut
+                let code = isMono(ts, at: r.location) && isMono(ts, at: max(r.location, r.location + r.length - 1))
+                if (p.alignment == .natural || p.alignment == .left), !code {
+                    p.alignment = .justified
+                }
+                ts.addAttribute(.paragraphStyle, value: p, range: r)
             }
-            ts.addAttribute(.paragraphStyle, value: p, range: r)
         }
 
         // 标点挤压
@@ -660,8 +664,13 @@ enum CJKTypesetting {
 
     private static func isMono(_ ts: NSTextStorage, at i: Int) -> Bool {
         guard i < ts.length, let f = ts.attribute(.font, at: i, effectiveRange: nil) as? UIFont else { return false }
+        // 自带的等宽字体不一定标了 monoSpace（还带中文回退），按字体族认
         return f.fontDescriptor.symbolicTraits.contains(.traitMonoSpace)
+            || f.familyName == monoFamily
+            || f.fontName.localizedCaseInsensitiveContains("mono")
     }
+
+    private static let monoFamily = Typography.uiFont(.mono, .regular, italic: false, size: 12).familyName
 }
 
 /// 隐藏带 mdHidden 的字形；带 mdEmbed 的字符变成占位（大小 = 嵌入块大小），由 EmbedLayoutManager 画出来
