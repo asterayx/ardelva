@@ -88,6 +88,10 @@ targets:
           - NotoSansSC-SemiBold.ttf
           - NotoSerifSC-Regular.ttf
           - NotoSerifSC-SemiBold.ttf
+          # 代码：JetBrains Mono（不带连字的 NL 版）
+          - JetBrainsMonoNL-Regular.ttf
+          - JetBrainsMonoNL-Medium.ttf
+          - JetBrainsMonoNL-SemiBold.ttf
         UILaunchScreen: {}
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false

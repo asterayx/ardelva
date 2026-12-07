@@ -784,6 +784,9 @@ struct PhoneMenuRoot: View {
     }
 
     var body: some View {
+        // 外层不忽略安全区，才量得到状态栏和主屏指示条的高度（忽略了安全区的 GeometryReader 量出来是 0）
+        GeometryReader { safe in
+        let insets = safe.safeAreaInsets
         GeometryReader { geo in
             let width = min(geo.size.width * 0.82, 360)
             // 打开时可以往左拖回去
@@ -792,8 +795,8 @@ struct PhoneMenuRoot: View {
             ZStack(alignment: .topLeading) {
                 PhoneMainMenu(selection: selection, navigate: navigate)
                     // 整体铺满了屏幕：菜单自己让开状态栏和主屏指示条
-                    .padding(.top, geo.safeAreaInsets.top)
-                    .padding(.bottom, geo.safeAreaInsets.bottom)
+                    .padding(.top, insets.top)
+                    .padding(.bottom, insets.bottom)
                     .frame(width: width)
                     // 关着时完全不显示：页面底部（主屏指示条那一条）有的不画背景，菜单会透出来
                     .opacity(progress > 0 ? 0.4 + 0.6 * progress : 0)
@@ -829,6 +832,7 @@ struct PhoneMenuRoot: View {
         }
         // 铺满整个屏幕（页面自己照常避开安全区）：不然圆角裁剪停在底部安全区上沿，浮在底部的搜索框被切掉一截
         .ignoresSafeArea(.container)
+        }
         // 推送、链接、完成提示等改了 selectedTab：跟着切换
         .onChange(of: store.selectedTab) { _, tab in
             if selection.tab != tab { selection = SidebarItem(tab: tab) }

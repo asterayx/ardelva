@@ -190,7 +190,9 @@ enum Typography {
         let cjk = UIFontDescriptor(fontAttributes: [.name: cjkName(family, weight)])
 
         if family == .mono {
-            let base = UIFont.monospacedSystemFont(ofSize: size, weight: systemWeight)
+            // 代码用 JetBrains Mono；没打包进来时退回系统等宽字体（SF Mono）
+            let name = weight == .regular ? "JetBrainsMonoNL-Regular" : weight == .medium ? "JetBrainsMonoNL-Medium" : "JetBrainsMonoNL-SemiBold"
+            let base = UIFont(name: name, size: size) ?? UIFont.monospacedSystemFont(ofSize: size, weight: systemWeight)
             guard isAvailable else { return base }
             return UIFont(descriptor: base.fontDescriptor.addingAttributes([.cascadeList: [cjk]]), size: size)
         }

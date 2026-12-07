@@ -294,7 +294,7 @@ Ardelva/
       MarkdownView.swift      SwiftUI 渲染：标题、列表、任务列表、引用、表格、代码块、图片、公式
       CodeHighlighter.swift   代码块的轻量语法高亮
       MathRenderer.swift      SwiftMath 公式转图片（带缓存）
-  Resources/Fonts/            Noto 字体（OFL 授权，见 OFL.txt）；中文字体只保留了常用汉字区
+  Resources/Fonts/            Noto 字体和代码用的 JetBrains Mono（都是 OFL 授权，见 OFL.txt、OFL-JetBrainsMono.txt）；中文字体只保留了常用汉字区
   Intents/AppIntents.swift    快捷指令：翻译文本、问助理
   Views/
     ConversationsView.swift   「对话」：对话列表、对话页、多对话运行状态（RunWatch）和完成通知
@@ -323,7 +323,7 @@ docs/architecture/            部署架构说明和架构图
 
 ## 排版
 
-- 界面文字用 Noto Sans，中文落到 Noto Sans SC；回复正文默认用 Noto Serif + Noto Serif SC，可以在 **设置 → 阅读** 换成无衬线。代码用系统等宽字体，其中的中文用 Noto Sans SC。
+- 界面文字用 Noto Sans，中文落到 Noto Sans SC；回复正文默认用 Noto Serif + Noto Serif SC，可以在 **设置 → 阅读** 换成无衬线。代码用 JetBrains Mono（不带连字），其中的中文用 Noto Sans SC。
 - 字号跟随系统「文字大小」设置。
 - Markdown 支持 GFM：标题、粗斜体、删除线、行内代码、链接、有序 / 无序 / 任务列表、引用、表格（列对齐、横向滚动）、代码块（语言标签、高亮、复制）、图片、分隔线，以及 `$…$`、`$$…$$`、`\(…\)`、`\[…\]` 公式。
 - 中文字体做了子集化（CJK 基本区 + 标点、全角符号、假名），生僻字会退回系统字体。全部字体约 49 MB，压缩进 IPA 后会小不少。
