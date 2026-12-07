@@ -633,7 +633,7 @@ struct MessageRow: View {
                 ReasoningView(text: r)
             }
             if !message.text.isEmpty {
-                MarkdownView(message.text)
+                ReplyTextView(text: message.text)
                     .contextMenu {
                         Button("复制", systemImage: "doc.on.doc") { UIPasteboard.general.string = message.text }
                         Button("翻译", systemImage: "character.bubble") { onTranslate(message.text) }
@@ -1064,5 +1064,35 @@ struct ApprovalView: View {
         .interactiveDismissDisabled()
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
+    }
+}
+
+
+/// 助理回复：和笔记的阅读模式同一套排版（两端对齐、标点挤压、衬线西文字体、卡片），高度随内容
+struct ReplyTextView: View {
+    let text: String
+    @State private var height: CGFloat = 24
+    @State private var web: WebPage?
+
+    private struct WebPage: Identifiable {
+        let id = UUID()
+        let html: String
+        let title: String
+    }
+
+    var body: some View {
+        NoteTextEditor(text: .constant(text),
+                       names: { [] },
+                       exists: { _ in true },
+                       onOpenLink: { link in
+                           if let u = URL(string: link), u.scheme != nil { UIApplication.shared.open(u) }
+                       },
+                       onPickImage: {},
+                       reloadToken: text.hashValue,
+                       onOpenWeb: { html, title in web = WebPage(html: html, title: title) },
+                       readOnly: true,
+                       onContentHeight: { h in if abs(h - height) > 0.5 { height = h } })
+            .frame(height: height)
+            .fullScreenCover(item: $web) { WebPreviewScreen(html: $0.html, title: $0.title) }
     }
 }

@@ -1036,6 +1036,17 @@ final class EmbedImages {
 /// 宽度或深浅色变了要重排（嵌入块按宽度缩放、表格按配色画）
 final class NoteUITextView: UITextView {
     var onLayoutChange: (() -> Void)?
+    /// 不滚动、高度随内容时（对话回复）：内容高度变了告诉外面
+    var onContentHeight: ((CGFloat) -> Void)?
+    private var lastHeight: CGFloat = -1
+
+    func reportHeight() {
+        guard let onContentHeight, bounds.width > 1 else { return }
+        let h = ceil(sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude)).height)
+        guard abs(h - lastHeight) > 0.5 else { return }
+        lastHeight = h
+        DispatchQueue.main.async { onContentHeight(h) }
+    }
     /// 硬件键盘 Tab / Shift+Tab：列表项缩进 / 退回一级；返回 false 表示不是列表（Tab 照旧输入制表符）
     var onIndentKey: ((Bool) -> Bool)?
     private var lastWidth: CGFloat = 0
@@ -1091,6 +1102,7 @@ final class NoteUITextView: UITextView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        reportHeight()
         if abs(bounds.width - lastWidth) > 0.5 {
             lastWidth = bounds.width
             DispatchQueue.main.async { [weak self] in self?.onLayoutChange?() }
@@ -1144,11 +1156,19 @@ struct NoteTextEditor: UIViewRepresentable {
     var onAI: (NSRange, String?) -> Void = { _, _ in }
     /// 阅读模式：同样的排版，但不能编辑（全部按排好的样子显示，链接、勾选照常能点）
     var readOnly = false
+    /// 对话回复：不滚动、没有边距、高度随内容（通过这个报给外面），不能选中文字（长按留给回复自己的菜单）
+    var onContentHeight: ((CGFloat) -> Void)? = nil
     @AppStorage(ReadingFont.storageKey) private var readingFont: ReadingFont = .serif
     @AppStorage(LatinSerif.storageKey) private var latinSerif: LatinSerif = .noto
     @Environment(\.dynamicTypeSize) private var dynamicType
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    /// 高度随内容时：宽度用给的，高度用 onContentHeight 报出去后外面定的（不用 UITextView 的固有大小，免得长行把宽度撑出屏幕）
+    func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {
+        guard onContentHeight != nil else { return nil }
+        return CGSize(width: proposal.width ?? 320, height: proposal.height ?? 20)
+    }
 
     func makeUIView(context: Context) -> UITextView {
         // 自己搭 TextKit 1：EmbedLayoutManager 负责画嵌入的图片和表格
@@ -1178,6 +1198,20 @@ struct NoteTextEditor: UIViewRepresentable {
         let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
         tap.delegate = context.coordinator
         tv.addGestureRecognizer(tap)
+        // 阅读模式：连续双击 词 → 句 → 段 → 全文
+        let double = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.doubleTapped(_:)))
+        double.numberOfTapsRequired = 2
+        double.delegate = context.coordinator
+        tv.addGestureRecognizer(double)
+        if let report = onContentHeight {
+            tv.isScrollEnabled = false
+            tv.isSelectable = false
+            tv.textContainerInset = .zero
+            tv.alwaysBounceVertical = false
+            tv.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            tv.setContentHuggingPriority(.defaultLow, for: .horizontal)
+            tv.onContentHeight = report
+        }
         context.coordinator.textView = tv
         context.coordinator.observeImages()
         context.coordinator.restyle()
@@ -1268,6 +1302,7 @@ struct NoteTextEditor: UIViewRepresentable {
             tv.layoutManager.invalidateGlyphs(forCharacterRange: NSRange(location: 0, length: ns.length), changeInLength: 0, actualCharacterRange: nil)
             tv.selectedRange = sel
             tv.typingAttributes = [.font: styler.font(), .foregroundColor: UIColor(Theme.ink)]
+            (tv as? NoteUITextView)?.reportHeight()
         }
 
         func textViewDidChange(_ tv: UITextView) {
@@ -1386,6 +1421,62 @@ struct NoteTextEditor: UIViewRepresentable {
         func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
             activeAtTouch = activeRange
             return true
+        }
+
+        /// 阅读模式连续双击：上次选中的范围里再双击就扩大一级（词 → 句 → 段 → 全文 → 词）
+        private var stepSel: NSRange?
+        private var stepLevel = 0
+
+        @objc func doubleTapped(_ g: UITapGestureRecognizer) {
+            guard let tv = textView, !tv.isEditable, tv.isSelectable, g.state == .ended else { return }
+            let ns = tv.text as NSString
+            guard ns.length > 0 else { return }
+            var p = g.location(in: tv)
+            p.x -= tv.textContainerInset.left
+            p.y -= tv.textContainerInset.top
+            let ci = min(tv.layoutManager.characterIndex(for: p, in: tv.textContainer, fractionOfDistanceBetweenInsertionPoints: nil), ns.length - 1)
+            let inside = stepSel.map { NSLocationInRange(ci, $0) || ($0.length == 0 && $0.location == ci) } ?? false
+            var level = inside ? (stepLevel + 1) % 4 : 0
+            var r = Self.selectionRange(level, at: ci, in: ns, bodyStart: NotePaths.bodyStart(tv.text))
+            // 句子就是这个词、段落就是这一句时直接跳到下一级
+            while inside, level > 0, level < 3, let old = stepSel, NSEqualRanges(r, old) {
+                level += 1
+                r = Self.selectionRange(level, at: ci, in: ns, bodyStart: NotePaths.bodyStart(tv.text))
+            }
+            stepSel = r
+            stepLevel = level
+            // 系统自己的双击也会选词：等它选完再换成这一级
+            DispatchQueue.main.async {
+                if !tv.isFirstResponder { tv.becomeFirstResponder() }
+                tv.selectedRange = r
+            }
+        }
+
+        static func selectionRange(_ level: Int, at i: Int, in ns: NSString, bodyStart: Int) -> NSRange {
+            func trimmed(_ r: NSRange) -> NSRange {
+                var r = r
+                while r.length > 0, let c = Unicode.Scalar(ns.character(at: r.location + r.length - 1)),
+                      CharacterSet.whitespacesAndNewlines.contains(c) { r.length -= 1 }
+                return r
+            }
+            let para = trimmed(ns.paragraphRange(for: NSRange(location: i, length: 0)))
+            func piece(_ opt: NSString.EnumerationOptions) -> NSRange {
+                var found = NSRange(location: i, length: 0)
+                ns.enumerateSubstrings(in: para, options: [opt, .substringNotRequired]) { _, r, _, stop in
+                    if NSLocationInRange(i, r) { found = r; stop.pointee = true }
+                }
+                return trimmed(found)
+            }
+            switch level {
+            case 0:
+                let w = piece(.byWords)
+                return w.length > 0 ? w : NSRange(location: i, length: (ns.rangeOfComposedCharacterSequence(at: i)).length)
+            case 1: let s = piece(.bySentences); return s.length > 0 ? s : para
+            case 2: return para
+            default:
+                let start = min(bodyStart, ns.length)
+                return trimmed(NSRange(location: start, length: ns.length - start))
+            }
         }
 
         @objc func tapped(_ g: UITapGestureRecognizer) {
