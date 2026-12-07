@@ -118,7 +118,6 @@ struct ChatView: View {
                         .accessibilityLabel("打开「\(NotePaths.baseName(p))」")
                 }
             }
-            ToolbarItem(placement: .topBarTrailing) { providerMenu }
         }
         .sheet(item: $translating) { TranslateSheet(text: $0.text) }
         .sheet(item: $savingNote) { d in
@@ -332,32 +331,6 @@ struct ChatView: View {
         if speech.isTranscribing { return String(localized: "识别中…") }
         if willQueue { return String(localized: "补充说明，助理下一步会看到") }
         return host?.placeholder ?? String(localized: "问点什么，或让 Ardelva 帮你做事")
-    }
-
-    private var providerMenu: some View {
-        Menu {
-            ForEach(store.providers) { p in
-                Button {
-                    store.selectedProviderID = p.id
-                    store.save()
-                } label: {
-                    if p.id == store.currentProvider?.id {
-                        Label("\(p.name) · \(p.model)", systemImage: "checkmark")
-                    } else {
-                        Text("\(p.name) · \(p.model)")
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 3) {
-                Text(store.currentProvider?.model.isEmpty == false ? store.currentProvider!.model : String(localized: "选择模型"))
-                    .appFont(.footnote, weight: .medium)
-                    .lineLimit(1)
-                Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
-            }
-            .foregroundStyle(Theme.secondaryInk)
-        }
-        .accessibilityLabel("切换模型")
     }
 
     private func send() {
