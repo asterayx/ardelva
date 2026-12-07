@@ -1,5 +1,6 @@
 import { type MDRun, parse, plain, runs as mdRuns, trimWS, xmlEscape } from "./markdown";
 import { coreXML } from "./docx";
+import type { DocFonts } from "./index";
 import { ZipWriter } from "./zip";
 
 /// 生成 PowerPoint (.pptx)，16:9。第一页为封面（标题 + 副标题），其余为标题 + 要点。
@@ -16,7 +17,7 @@ const height = 6_858_000;
 const accent = "1F3A5F";
 const accent2 = "3D7DD8";
 
-export function makePptx(slides: PptxSlide[], title: string): Uint8Array {
+export function makePptx(slides: PptxSlide[], title: string, fonts?: DocFonts): Uint8Array {
   const list: PptxSlide[] = slides.length === 0 ? [{ title, bullets: [] }] : slides;
   const zip = new ZipWriter();
   zip.add("[Content_Types].xml", contentTypes(list.length));
@@ -27,7 +28,7 @@ export function makePptx(slides: PptxSlide[], title: string): Uint8Array {
   zip.add("ppt/presProps.xml", presProps);
   zip.add("ppt/viewProps.xml", viewProps);
   zip.add("ppt/tableStyles.xml", tableStyles);
-  zip.add("ppt/theme/theme1.xml", theme);
+  zip.add("ppt/theme/theme1.xml", themeXML(fonts));
   zip.add("ppt/slideMasters/slideMaster1.xml", master);
   zip.add("ppt/slideMasters/_rels/slideMaster1.xml.rels", masterRels);
   zip.add("ppt/slideLayouts/slideLayout1.xml", layout);
@@ -221,5 +222,16 @@ const masterRels = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?
 const layout = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<p:sldLayout xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\" type=\"blank\" preserve=\"1\"><p:cSld name=\"Blank\"><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"0\" cy=\"0\"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sldLayout>";
 
 const master = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<p:sldMaster xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" xmlns:r=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships\" xmlns:p=\"http://schemas.openxmlformats.org/presentationml/2006/main\"><p:cSld><p:bg><p:bgRef idx=\"1001\"><a:schemeClr val=\"bg1\"/></p:bgRef></p:bg><p:spTree><p:nvGrpSpPr><p:cNvPr id=\"1\" name=\"\"/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"0\" cy=\"0\"/><a:chOff x=\"0\" y=\"0\"/><a:chExt cx=\"0\" cy=\"0\"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld><p:clrMap bg1=\"lt1\" tx1=\"dk1\" bg2=\"lt2\" tx2=\"dk2\" accent1=\"accent1\" accent2=\"accent2\" accent3=\"accent3\" accent4=\"accent4\" accent5=\"accent5\" accent6=\"accent6\" hlink=\"hlink\" folHlink=\"folHlink\"/><p:sldLayoutIdLst><p:sldLayoutId id=\"2147483649\" r:id=\"rId1\"/></p:sldLayoutIdLst><p:txStyles><p:titleStyle><a:lvl1pPr><a:defRPr sz=\"3200\"><a:latin typeface=\"+mj-lt\"/><a:ea typeface=\"+mj-ea\"/></a:defRPr></a:lvl1pPr></p:titleStyle><p:bodyStyle><a:lvl1pPr><a:defRPr sz=\"2000\"><a:latin typeface=\"+mn-lt\"/><a:ea typeface=\"+mn-ea\"/></a:defRPr></a:lvl1pPr></p:bodyStyle><p:otherStyle><a:lvl1pPr><a:defRPr sz=\"1800\"/></a:lvl1pPr></p:otherStyle></p:txStyles></p:sldMaster>";
+
+/// 主题字体换成品牌字体：标题（major）和正文（minor）各一组
+function themeXML(f: DocFonts | undefined): string {
+  if (!f) return theme;
+  const set = (latin: string, ea: string) => `<a:latin typeface="${xmlEscape(latin)}"/><a:ea typeface="${xmlEscape(ea)}"/>`;
+  const latin = f.latin ?? "Calibri", ea = f.cjk ?? "Microsoft YaHei";
+  const def = '<a:latin typeface="Calibri"/><a:ea typeface="Microsoft YaHei"/>';
+  return theme
+    .replace(`<a:majorFont>${def}`, `<a:majorFont>${set(f.headLatin ?? latin, f.headCjk ?? ea)}`)
+    .replace(`<a:minorFont>${def}`, `<a:minorFont>${set(latin, ea)}`);
+}
 
 const theme = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n<a:theme xmlns:a=\"http://schemas.openxmlformats.org/drawingml/2006/main\" name=\"Assistant\"><a:themeElements><a:clrScheme name=\"Assistant\"><a:dk1><a:sysClr val=\"windowText\" lastClr=\"000000\"/></a:dk1><a:lt1><a:sysClr val=\"window\" lastClr=\"FFFFFF\"/></a:lt1><a:dk2><a:srgbClr val=\"1F3A5F\"/></a:dk2><a:lt2><a:srgbClr val=\"EDEFF3\"/></a:lt2><a:accent1><a:srgbClr val=\"3D7DD8\"/></a:accent1><a:accent2><a:srgbClr val=\"E07B39\"/></a:accent2><a:accent3><a:srgbClr val=\"4AA564\"/></a:accent3><a:accent4><a:srgbClr val=\"8E6AC8\"/></a:accent4><a:accent5><a:srgbClr val=\"D9A93B\"/></a:accent5><a:accent6><a:srgbClr val=\"C9514A\"/></a:accent6><a:hlink><a:srgbClr val=\"0563C1\"/></a:hlink><a:folHlink><a:srgbClr val=\"954F72\"/></a:folHlink></a:clrScheme><a:fontScheme name=\"Assistant\"><a:majorFont><a:latin typeface=\"Calibri\"/><a:ea typeface=\"Microsoft YaHei\"/><a:cs typeface=\"\"/></a:majorFont><a:minorFont><a:latin typeface=\"Calibri\"/><a:ea typeface=\"Microsoft YaHei\"/><a:cs typeface=\"\"/></a:minorFont></a:fontScheme><a:fmtScheme name=\"Assistant\"><a:fillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:fillStyleLst><a:lnStyleLst><a:ln w=\"6350\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln><a:ln w=\"12700\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln><a:ln w=\"19050\"><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:ln></a:lnStyleLst><a:effectStyleLst><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle><a:effectStyle><a:effectLst/></a:effectStyle></a:effectStyleLst><a:bgFillStyleLst><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill><a:solidFill><a:schemeClr val=\"phClr\"/></a:solidFill></a:bgFillStyleLst></a:fmtScheme></a:themeElements><a:objectDefaults/><a:extraClrSchemeLst/></a:theme>";

@@ -291,3 +291,21 @@ test("LibreOffice 渲染（可选）", { skip: !existsSync("/usr/bin/soffice") }
     } catch { /* 没有 pdftoppm 就只检查 PDF */ }
   }
 });
+
+test("Word / PPT 用设置里的品牌字体（标题字体单独设置时写在标题样式上）", () => {
+  const fonts = { latin: "Noto Sans", cjk: "Noto Sans CJK SC", headLatin: "Georgia", headCjk: "Noto Serif CJK SC" };
+  const unzip = (bytes: Uint8Array, entry: string) => {
+    const f = join(OUT, `brandfont-${entry.replace(/\W/g, "_")}.zip`);
+    writeFileSync(f, bytes);
+    return execFileSync("unzip", ["-p", f, entry], { encoding: "utf8" });
+  };
+  const styles = unzip(makeFile("docx", { title: "t", content: "# 标题\n\n正文", fonts }).bytes, "word/styles.xml");
+  assert.ok(styles.includes('w:eastAsia="Noto Sans CJK SC"'));
+  assert.ok(!styles.includes("Microsoft YaHei"));
+  assert.match(styles, /w:styleId="Heading1">.*?<w:rPr><w:rFonts w:ascii="Georgia" w:eastAsia="Noto Serif CJK SC"/);
+  const theme = unzip(makeFile("pptx", { title: "t", content: "", slides: [{ title: "a", bullets: ["b"] }], fonts }).bytes, "ppt/theme/theme1.xml");
+  assert.ok(theme.includes('<a:majorFont><a:latin typeface="Georgia"/><a:ea typeface="Noto Serif CJK SC"/>'));
+  assert.ok(theme.includes('<a:minorFont><a:latin typeface="Noto Sans"/><a:ea typeface="Noto Sans CJK SC"/>'));
+  // 没有品牌字体：保持默认
+  assert.ok(unzip(makeFile("docx", { title: "t", content: "x" }).bytes, "word/styles.xml").includes('w:eastAsia="Microsoft YaHei"'));
+});

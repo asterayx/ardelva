@@ -8,6 +8,9 @@ export type ExportFormat = "docx" | "xlsx" | "pptx" | "pdf" | "md" | "html" | "c
 
 export const exportFormats: ExportFormat[] = ["docx", "xlsx", "pptx", "pdf", "md", "html", "csv", "txt", "json"];
 
+/// 文档字体（设置 → 品牌里的字体）：没有时 Word / PPT 用 Calibri + 微软雅黑
+export interface DocFonts { latin?: string; cjk?: string; headLatin?: string; headCjk?: string }
+
 export interface Sheet { name: string; rows: unknown[][] }
 export interface Slide { title: string; subtitle?: string; bullets: string[] }
 
@@ -33,13 +36,13 @@ const encoder = new TextEncoder();
 /// 把模型给出的内容（Markdown / 表格 / 幻灯片）生成各种格式的文件
 export function makeFile(
   format: ExportFormat,
-  opts: { title: string; content: string; sheets?: Sheet[]; slides?: Slide[] },
+  opts: { title: string; content: string; sheets?: Sheet[]; slides?: Slide[]; fonts?: DocFonts },
 ): { bytes: Uint8Array; mimeType: string } {
-  const { title, content, sheets, slides } = opts;
+  const { title, content, sheets, slides, fonts } = opts;
   const out = (bytes: Uint8Array) => ({ bytes, mimeType: mimeTypes[format] });
   switch (format) {
     case "docx":
-      return out(makeDocx(content, title));
+      return out(makeDocx(content, title, fonts));
     case "xlsx": {
       const s: Sheet[] = sheets && sheets.length > 0 ? sheets : sheetsFromMarkdown(content);
       if (s.length === 0) throw new ToolError("生成 Excel 需要 sheets 参数，或者 content 中包含 Markdown 表格。");
@@ -47,7 +50,7 @@ export function makeFile(
     }
     case "pptx": {
       const s = slides && slides.length > 0 ? slides : slidesFromMarkdown(content, title);
-      return out(makePptx(s, title));
+      return out(makePptx(s, title, fonts));
     }
     case "pdf":
       throw new PdfNotSupported();

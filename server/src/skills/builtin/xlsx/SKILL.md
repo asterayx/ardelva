@@ -33,7 +33,7 @@ Run them as `python skills/xlsx/scripts/<script> ...` (paths relative to `/works
 
 ## Requirements for every output
 
-- **Professional font** (Arial, Times New Roman; for Chinese text 微软雅黑 / 等线 or the brand font) throughout, unless the user says otherwise.
+- **Professional font** (Arial, Times New Roman; for Chinese text the brand font from Settings → Brand when set, otherwise 微软雅黑 / 等线) throughout, unless the user says otherwise.
 - **Zero formula errors.** Never ship while `check_formulas.py` reports `E` findings. If you think an error predates you, prove it: load the *original* with `data_only=True` and look at that cell. An error you introduced looks exactly like one you inherited.
 - **Use formulas, never hardcoded results.** Write `sheet['B10'] = '=SUM(B2:B9)'`, not the Python-computed total. The sheet must recalculate when its inputs change.
 - **Follow the user's spec literally.** Exact tab names, exact column headers, and the formula they spelled out. A redesign that computes something else fails, however elegant.

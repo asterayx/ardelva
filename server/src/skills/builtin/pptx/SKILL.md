@@ -172,7 +172,7 @@ Map them onto theme slots: dark text/background → `dk1`/`dk2`, light → `lt1`
 Font names you write into the .pptx are rendered by the user's PowerPoint, not here. The sandbox has only Noto Sans/Serif CJK and DejaVu; `check_deck.py` and `render.py` stand in for other fonts with an installed one scaled to the same average width (and say so), so fit checks are close but approximate.
 
 - **Safe Latin fonts** (ship with Office, widths known): Arial, Calibri, Cambria, Times New Roman, Georgia, Segoe UI, Courier New. Leave ~10% slack in boxes using any other font.
-- **Chinese:** Microsoft YaHei (微软雅黑) or DengXian (等线) as `*FontEa` — both ship with Office. Avoid SimSun (宋体) for slide text; it reads poorly when projected. Don't default to Aptos (missing from older Office installs).
+- **Chinese:** if Settings → Brand has fonts (the brand / 品牌 skill shows them), use exactly those for `*FontEa` and `*FontFace` — never swap them for YaHei. Otherwise Microsoft YaHei (微软雅黑) or DengXian (等线) as `*FontEa` — both ship with Office. Avoid SimSun (宋体) for slide text; it reads poorly when projected. Don't default to Aptos (missing from older Office installs).
 
 | Element | Size |
 |---------|------|

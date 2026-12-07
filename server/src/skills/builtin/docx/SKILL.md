@@ -43,7 +43,7 @@ import sys; sys.path.insert(0, "skills/docx/scripts")
 from docx_helpers import *
 
 doc = new_document(page="A4", margins_cm=(2.5, 2.2, 2.5, 2.2))           # top, right, bottom, left
-style_fonts(doc, latin="Calibri", ea="微软雅黑", size=11, color="1F2328")    # Normal + docDefaults (Latin AND East Asian font)
+style_fonts(doc, latin="Calibri", ea="微软雅黑", size=11, color="1F2328")    # Normal + docDefaults (Latin AND East Asian font); brand fonts instead when Settings → Brand has them
 style_headings(doc, latin="Calibri", ea="微软雅黑", color="1E3A5F", sizes=(16, 14, 12))
 
 doc.add_paragraph("2025 年度经营报告", style="Title")
@@ -64,6 +64,7 @@ doc.save("output/report.docx")
 
 Gotchas (python-docx and Word):
 
+- **Brand fonts win.** If Settings → Brand has fonts (load the brand / 品牌 skill), pass exactly those as `latin` / `ea` everywhere; 微软雅黑 in the examples is only the fallback.
 - **Chinese fonts need `w:eastAsia`.** `run.font.name = "微软雅黑"` only sets the Latin font; Chinese text keeps the default. Use `style_fonts` / `style_headings` / `set_run_font(run, latin=..., ea=...)`, which set both.
 - **Built-in heading styles have no Chinese font and a theme colour.** Always call `style_headings` (or set every level you use yourself); levels you don't style look like the Normal template's blue Calibri.
 - **Don't format paragraph by paragraph.** Change the style (`doc.styles["Normal"]`, `"Heading 1"`, `"List Bullet"`, `"Caption"`, `"Table Grid"`), not each run. Use direct formatting only for one-off emphasis (bold, a colour).
