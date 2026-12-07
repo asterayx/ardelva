@@ -525,6 +525,23 @@ struct MarkdownStyler {
             }
             for m in Self.link.matches(in: line, range: lr) where !inCode(m.range) {
                 let url = (line as NSString).substring(with: m.range(at: 4))
+                // 句子中间的图片 ![说明](地址)：不在编辑时画成图（高度限一点，免得把这一行撑得太高）
+                if m.range(at: 1).length == 2, !isActive(lineRange),
+                   let img = image((url.removingPercentEncoding ?? url).trimmingCharacters(in: .whitespaces)) {
+                    var w = min(width, img.size.width)
+                    var h = img.size.height * w / max(img.size.width, 1)
+                    let maxH = baseSize * 7
+                    if h > maxH { w *= maxH / h; h = maxH }
+                    let full = R(m.range)
+                    // 行高跟着这一行里最大的字体走：给占位字符一个行高和图一样的字号，这一行就会被撑开
+                    let f = font()
+                    let ratio = f.lineHeight / max(f.pointSize, 1)
+                    ts.addAttributes([.mdEmbed: MDEmbed(image: img, size: CGSize(width: floor(w), height: floor(h)), rounded: true, descent: 1),
+                                      .font: font(scale: (h + baseSize * 0.3) / ratio / baseSize)],
+                                     range: NSRange(location: full.location, length: 1))
+                    ts.addAttribute(.mdHidden, value: true, range: NSRange(location: full.location + 1, length: full.length - 1))
+                    continue
+                }
                 ts.addAttributes([.foregroundColor: accent, .mdURL: url], range: R(m.range(at: 2)))
                 hide(R(m.range(at: 1)), in: lineRange); hide(R(m.range(at: 3)), in: lineRange)
             }
