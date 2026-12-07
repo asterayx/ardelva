@@ -54,6 +54,8 @@
 
 * { box-sizing: border-box; }
 html, body, #root { height: 100%; }
+/* 手机 Safari 不要自己放大文字（内容一宽它就会把字放大） */
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 body {
   margin: 0;
   background: var(--bg);
@@ -1239,7 +1241,7 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
 
 /* 对话页：左边对话列表，右边对话 */
 .convs { flex: 1; min-height: 0; display: flex; }
-.convs-side { width: 290px; flex: none; border-right: 1px solid var(--hairline); display: flex; flex-direction: column; min-height: 0; background: var(--panel); }
+.convs-side { width: 290px; flex: none; min-width: 0; border-right: 1px solid var(--hairline); display: flex; flex-direction: column; min-height: 0; background: var(--panel); }
 .convs-head { display: flex; align-items: center; gap: 6px; padding: 10px 8px 2px 14px; min-height: 44px; box-sizing: border-box; }
 .convs-head h2 { flex: 1; min-width: 0; margin: 0; font-size: 15px; font-weight: 600; display: flex; align-items: center; gap: 10px; }
 .convs-running { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 400; color: var(--ink-3); }
@@ -1249,7 +1251,7 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
 .convs-list .conv-title small { margin-left: auto; color: var(--ink-3); font-weight: 400; font-size: 11.5px; flex: none; padding-left: 6px; }
 .conv-note { display: inline-flex; align-items: center; gap: 3px; margin-right: 6px; color: var(--ink-2); }
 .unread-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; }
-.convs.list-page .convs-side { flex: 1; width: auto; max-width: 760px; margin: 0 auto; border-right: 0; background: none; }
+.convs.list-page .convs-side { flex: 1; width: auto; min-width: 0; max-width: 760px; margin: 0 auto; border-right: 0; background: none; }
 .convs-main { flex: 1; min-width: 0; display: flex; flex-direction: column; min-height: 0; position: relative; }
 .icon-btn.xs { width: 22px; height: 22px; }
 .nav-badge { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; font-size: 11.5px; color: var(--ink-3); }
