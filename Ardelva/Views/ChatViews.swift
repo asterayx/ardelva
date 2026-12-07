@@ -503,10 +503,11 @@ private struct WorkingIndicator: View {
 struct AttachmentThumb: View {
     let attachment: Attachment
     var size: CGFloat = 120
+    @State private var thumb: UIImage?
 
     var body: some View {
         Group {
-            if attachment.kind == .image, let img = UIImage(contentsOfFile: AttachmentStore.url(attachment).path) {
+            if attachment.kind == .image, let img = thumb {
                 Image(uiImage: img)
                     .resizable()
                     .scaledToFill()
@@ -534,6 +535,15 @@ struct AttachmentThumb: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
+        // 在后台按缩略图大小解码：原来每次刷新都在主线程整张解码原图（云端模式存的是原图，几 MB 的照片会卡住、甚至被系统杀掉）
+        .task(id: attachment.storedName) {
+            guard attachment.kind == .image else { return }
+            let url = AttachmentStore.url(attachment)
+            let px = size * 2 * UIScreen.main.scale
+            thumb = await Task.detached(priority: .userInitiated) {
+                EmbedImages.thumbnail(CGImageSourceCreateWithURL(url as CFURL, nil), maxPixel: px)
+            }.value
+        }
     }
 
     private var icon: String {
