@@ -521,22 +521,8 @@ struct NoteDetailView: View {
 
     private var page: some View {
         Group {
-            if reading {
-                ScrollView {
-                    MarkdownView(Self.readable(CalendarQueryRender.expand(TodoQueryRender.expand(pagesExpanded) { notes.allTasks(excluding: NoteTemplates.settings(store.settings).templateFolder) }),
-                                               imageURL: readableURL, embed: embedContent))
-                        .padding(.horizontal, 20)
-                        .padding(.vertical, 16)
-                }
-                .environment(\.openURL, OpenURLAction { url in
-                    if url.scheme == "ardelva-note" {
-                        let raw = String(url.absoluteString.dropFirst("ardelva-note:".count))
-                        openLink(raw.removingPercentEncoding ?? raw)
-                        return .handled
-                    }
-                    return .systemAction
-                })
-            } else if loaded {
+            // 阅读模式和编辑用同一个排版（两端对齐、标点挤压、查询结果……），只是不能编辑
+            if loaded {
                 NoteTextEditor(text: $text,
                                names: { notes.markdownPaths.filter { $0 != path }.map(NotePaths.baseName) },
                                exists: { t in NotePaths.resolve(t, in: notes.markdownPaths, from: path) != nil || notes.attachment(for: t) != nil },
@@ -553,7 +539,8 @@ struct NoteDetailView: View {
                                onOpenWeb: { html, title in webPage = WebPage(html: html, title: title) },
                                onTag: { t in save(); nav.append(.tags(t)) },
                                onSelection: { cursor = $0.location; selection = $0 },
-                               onAI: { r, instruction in openAgent(r, instruction: instruction) })
+                               onAI: { r, instruction in openAgent(r, instruction: instruction) },
+                               readOnly: reading)
                     .ignoresSafeArea(.container, edges: .bottom)
             } else {
                 // 还没读入（onAppear 之前）：Group 不能是空的，否则后面的标题、工具栏、onAppear 都挂不上，页面一直是黑的
@@ -1053,7 +1040,6 @@ struct NoteDetailView: View {
     }
 
     /// 阅读模式里的嵌入：图片或网页 / SVG 附件
-    private func readableURL(_ src: String) -> URL? { imageURL(src) ?? webURL(src) }
 
     /// ![[页面.html]] / ![[图.svg]] → 附件的文件地址（阅读模式里显示成网页预览）
     private func webURL(_ src: String) -> URL? {

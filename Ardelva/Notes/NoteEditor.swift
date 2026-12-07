@@ -1142,6 +1142,8 @@ struct NoteTextEditor: UIViewRepresentable {
     var onSelection: (NSRange) -> Void = { _ in }
     /// 点 ✨：打开笔记助理（当前选区记成「写到这里」）；instruction 是「@ai 指令」回车时直接发送的话
     var onAI: (NSRange, String?) -> Void = { _, _ in }
+    /// 阅读模式：同样的排版，但不能编辑（全部按排好的样子显示，链接、勾选照常能点）
+    var readOnly = false
     @AppStorage(ReadingFont.storageKey) private var readingFont: ReadingFont = .serif
     @AppStorage(LatinSerif.storageKey) private var latinSerif: LatinSerif = .noto
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -1179,13 +1181,19 @@ struct NoteTextEditor: UIViewRepresentable {
         context.coordinator.textView = tv
         context.coordinator.observeImages()
         context.coordinator.restyle()
-        if text.count < 40 { DispatchQueue.main.async { tv.becomeFirstResponder() } }
+        tv.isEditable = !readOnly
+        if !readOnly, text.count < 40 { DispatchQueue.main.async { tv.becomeFirstResponder() } }
         return tv
     }
 
     func updateUIView(_ tv: UITextView, context: Context) {
         let c = context.coordinator
         c.parent = self
+        if tv.isEditable == readOnly {
+            tv.isEditable = !readOnly
+            if readOnly { tv.resignFirstResponder() }
+            c.restyle()
+        }
         if c.lastReload != reloadToken {
             c.lastReload = reloadToken
             if tv.text != text {
@@ -1251,7 +1259,7 @@ struct NoteTextEditor: UIViewRepresentable {
         func restyle() {
             guard let tv = textView, tv.markedTextRange == nil else { return }   // 输入法正在组字时不动样式
             let ns = tv.text as NSString
-            activeRange = tv.isFirstResponder ? ns.paragraphRange(for: tv.selectedRange) : NSRange(location: NSNotFound, length: 0)
+            activeRange = tv.isEditable && tv.isFirstResponder ? ns.paragraphRange(for: tv.selectedRange) : NSRange(location: NSNotFound, length: 0)
             let sel = tv.selectedRange
             let w = tv.textContainer.size.width - tv.textContainer.lineFragmentPadding * 2
             styler.width = w > 40 ? w : max(tv.bounds.width - 40, 280)
