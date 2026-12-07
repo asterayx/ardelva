@@ -69,8 +69,8 @@ struct NoteDiffView: View {
                             Rectangle()
                                 .fill(l.kind == .add ? Color.green : l.kind == .del ? Color.red : Color.clear)
                                 .frame(width: 3)
-                            MarkdownView(Self.renderable(l.text))
-                                .strikethrough(l.kind == .del, color: .red.opacity(0.5))
+                            // 和阅读模式同一套排版；删掉的块靠红条、底色和「删」标出来
+                            ReplyTextView(text: Self.renderable(l.text))
                                 .padding(.horizontal, 10).padding(.vertical, 6)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                         }

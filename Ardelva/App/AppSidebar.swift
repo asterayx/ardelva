@@ -791,6 +791,9 @@ struct PhoneMenuRoot: View {
             let progress = shift / width
             ZStack(alignment: .topLeading) {
                 PhoneMainMenu(selection: selection, navigate: navigate)
+                    // 整体铺满了屏幕：菜单自己让开状态栏和主屏指示条
+                    .padding(.top, geo.safeAreaInsets.top)
+                    .padding(.bottom, geo.safeAreaInsets.bottom)
                     .frame(width: width)
                     // 关着时完全不显示：页面底部（主屏指示条那一条）有的不画背景，菜单会透出来
                     .opacity(progress > 0 ? 0.4 + 0.6 * progress : 0)
