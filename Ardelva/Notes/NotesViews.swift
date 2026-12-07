@@ -482,6 +482,11 @@ struct NoteDetailView: View {
 
 
     var body: some View {
+        // 拆成两段：整条修饰链太长，编译器在合理时间内推不出类型
+        lifecycle(page)
+    }
+
+    private var page: some View {
         Group {
             if reading {
                 ScrollView {
@@ -697,6 +702,11 @@ struct NoteDetailView: View {
         } message: { Text(errorText ?? "") }
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
         .onChange(of: photoItem) { insertPhoto() }
+    }
+
+    /// 出现、消失、内容和路径变化时的处理
+    private func lifecycle<V: View>(_ content: V) -> some View {
+        content
         .onAppear {
             notes.visiblePath = path
             notes.touchRecent(path)
