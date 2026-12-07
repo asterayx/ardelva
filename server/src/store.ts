@@ -208,6 +208,10 @@ export class Store {
     return this.sql.exec<{ json: string }>("SELECT json FROM queued WHERE conv_id = ? ORDER BY created, rowid", convId).toArray()
       .map((r) => JSON.parse(r.json));
   }
+  /// 这条消息已经收到过（在对话里或者在排队）：客户端重发同一条时不再处理
+  hasUserMessage(id: string): boolean {
+    return this.sql.exec("SELECT 1 FROM messages WHERE id = ? UNION SELECT 1 FROM queued WHERE id = ?", id, id).toArray().length > 0;
+  }
   enqueue(convId: string, m: ChatMessage) {
     this.sql.exec("INSERT OR REPLACE INTO queued (id, conv_id, created, json) VALUES (?, ?, ?, ?)", m.id, convId, Date.now(), JSON.stringify(m));
   }

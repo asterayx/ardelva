@@ -242,6 +242,8 @@ export const notes: Record<string, string> = {
   "已同步": "Synced",
   "编辑中": "Editing",
   "未保存": "Not saved",
+  "撤销（⌘Z）": "Undo (⌘Z)",
+  "重做（⇧⌘Z）": "Redo (⇧⌘Z)",
   "加粗（⌘B）": "Bold (⌘B)",
   "斜体（⌘I）": "Italic (⌘I)",
   "待办": "Tasks",

@@ -8,8 +8,9 @@ import { useLocation } from "wouter";
 import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, FolderPlus, History, FolderTree,
   Link2, Paperclip, Pencil, Search, Trash2, Download, Bold, Italic, Heading, List, ListChecks, ListOrdered, Hash, Brackets, X,
-  ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput, RotateCcw, Table2, SquareCode, FileDown, Loader2,
+  ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput, RotateCcw, Table2, SquareCode, FileDown, Loader2, Undo2, Redo2,
 } from "lucide-react";
+import { undo, redo } from "@codemirror/commands";
 import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
 import { HtmlCard, HtmlViewer, isHtmlFile } from "./HtmlPreview";
 import { saveBlob } from "../lib/api";
@@ -589,6 +590,8 @@ function FormatBar({ get, onAttach, onTemplate, onAI }: { get: () => EditorHandl
   );
   return (
     <div className="format-bar">
+      {b(t("撤销（⌘Z）"), <Undo2 size={15} />, (h) => { if (h.view) undo(h.view); })}
+      {b(t("重做（⇧⌘Z）"), <Redo2 size={15} />, (h) => { if (h.view) redo(h.view); })}
       {b(t("标题"), <Heading size={15} />, (h) => h.linePrefix("## "))}
       {b(t("加粗（⌘B）"), <Bold size={15} />, (h) => h.wrap("**", "**"))}
       {b(t("斜体（⌘I）"), <Italic size={15} />, (h) => h.wrap("*", "*"))}

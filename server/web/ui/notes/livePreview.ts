@@ -3,6 +3,7 @@
 // 光标移到哪一行，那一行就露出原文可以直接改。[[双链]] 显示成可点的链接，![[图片]] 直接显示图片，
 // 表格（光标不在表格里时）显示成真正的表格。跨行的块（表格、嵌入、公式块、Mermaid、注释块、折叠的提示框）在 blocks.ts。
 // 行内另外处理：==高亮==、$公式$、[^脚注]、%%注释%%、提示框 > [!note] 的样式。
+import { SPAN_RE, safeStyle } from "../../lib/inlineStyle";
 import { syntaxTree } from "@codemirror/language";
 import { type EditorState, type Range } from "@codemirror/state";
 import type { NoteMeta } from "../../lib/notes";
@@ -235,6 +236,13 @@ class ImageWidget extends WidgetType {
     return wrap;
   }
   ignoreEvent() { return true; }
+}
+
+/// 空的 <span style>（比如色块）：按样式画出来
+class StyledSpanWidget extends WidgetType {
+  constructor(readonly style: string) { super(); }
+  eq(o: StyledSpanWidget) { return o.style === this.style; }
+  toDOM() { const s = document.createElement("span"); s.setAttribute("style", this.style); s.className = "cm-styled-empty"; return s; }
 }
 
 class HrWidget extends WidgetType {
@@ -529,6 +537,18 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
       if (inCode(a)) continue;
       if (isActive(a)) decos.push(Decoration.mark({ class: "cm-blockid" }).range(a, b));
       else decos.push(hidden.range(m[1] ? a - m[1].length : a, b));
+    }
+    // <span style="…">文字</span>：不在编辑时隐藏标签、按样式显示；空的（色块）画成小方块
+    for (const m of text.matchAll(SPAN_RE)) {
+      const a = from + (m.index ?? 0), b = a + m[0].length;
+      if (inCode(a) || isActive(a)) continue;
+      const style = safeStyle(m[2]);
+      if (!style) continue;
+      if (!m[3]) { decos.push(Decoration.replace({ widget: new StyledSpanWidget(style) }).range(a, b)); continue; }
+      const open = a + m[0].indexOf(">") + 1, close = open + m[3].length;
+      decos.push(hidden.range(a, open));
+      decos.push(Decoration.mark({ attributes: { style } }).range(open, close));
+      decos.push(hidden.range(close, b));
     }
     // ==高亮==
     for (const m of text.matchAll(/(==)(?=\S)([^=\n]+?)(?<=\S)==/g)) {

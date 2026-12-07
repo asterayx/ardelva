@@ -12,6 +12,7 @@ import { BrandAPI } from "../lib/brand";
 import { preprocessMath } from "../markdown/math";
 import { highlight } from "../markdown/highlight";
 import { rehypeListNumbers } from "../markdown/listNumbers";
+import { remarkStyledSpans } from "../markdown/styledSpans";
 import { locale, t as tr } from "../lib/i18n";
 
 // 导出 PDF：把一篇笔记排成 A4 页面（paged.js 分页，页眉是标题和日期，页脚是页码），再用浏览器的「打印 → 存储为 PDF」。
@@ -321,7 +322,7 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
       {state && !paged && (
         <div ref={source} className="print-doc print-source" aria-hidden>
           <ReactMarkdown
-            remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: true }]]}
+            remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: true }], remarkStyledSpans]}
             rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: "ignore", trust: false, output: "htmlAndMathml" }], rehypeListNumbers]}
             components={components}
             urlTransform={(url) => (url.startsWith("blob:") ? url : defaultUrlTransform(url))}

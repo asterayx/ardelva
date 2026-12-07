@@ -216,10 +216,15 @@ async function main() {
 
     // 1. 普通回复（流式）
     const conv1 = uuid();
-    assert.equal((await api("POST", `/api/conversations/${conv1}/send`, { message: userMsg("我住在上海浦东") })).status, 200);
+    const first = userMsg("我住在上海浦东");
+    assert.equal((await api("POST", `/api/conversations/${conv1}/send`, { message: first })).status, 200);
+    // 网络抖动时客户端重发同一条：服务器认出来，不会变成插话
+    const resent = await api("POST", `/api/conversations/${conv1}/send`, { message: first });
+    assert.equal(resent.data.duplicate, true);
     await c.wait((e) => e.type === "delta" && e.convId === conv1);
     await c.wait((e) => e.type === "run" && e.convId === conv1 && e.run === null);
     let got = await api("GET", `/api/conversations/${conv1}`);
+    assert.equal(got.data.messages.filter((m) => m.role === "user").length, 1);
     const reply = got.data.messages.find((m) => m.role === "assistant" && !m.isNote);
     assert.match(reply.text, /你好/);
     assert.equal(got.data.conversation.title, "我住在上海浦东");

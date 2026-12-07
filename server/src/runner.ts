@@ -85,7 +85,9 @@ export class Runner {
   // MARK: 外部入口
 
   /// 发送用户消息，开始新任务；任务进行中则排队，在下一步开始前插入（插话）
-  start(convId: string, user: ChatMessage, trigger: "user" | "scheduled" = "user"): { ok: true; queued?: boolean } | { error: string } {
+  start(convId: string, user: ChatMessage, trigger: "user" | "scheduled" = "user"): { ok: true; queued?: boolean; duplicate?: boolean } | { error: string } {
+    // 网络抖动时客户端会重发同一条（同一个 id）：已经收到过就当成功，不重复开始或插话
+    if (trigger === "user" && this.store.hasUserMessage(user.id)) return { ok: true, duplicate: true };
     const existing = this.store.run(convId);
     if (existing) {
       if (trigger !== "user") return { error: "这个对话已经有任务在进行" };
