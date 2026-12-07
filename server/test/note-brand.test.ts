@@ -351,3 +351,9 @@ test("Logo 接口：上传按内容寻址、返回引用；按哈希或 light / 
   assert.equal(m.size, 3);
 });
 
+
+test("字体表：字体名里带 CJK（Noto Sans CJK SC）的行不当成表头", () => {
+  const md = "## 字体\n\n| 用途 | 西文 | 中文 |\n| --- | --- | --- |\n| 标题 | Georgia | Noto Sans CJK SC |\n| 正文 | Calibri | Noto Sans CJK SC |\n";
+  assert.deepEqual(importBrandPage(md, ["品牌规范.md"], "品牌规范.md")?.fonts,
+    { heading: { latin: "Georgia", cjk: "Noto Sans CJK SC" }, body: { latin: "Calibri", cjk: "Noto Sans CJK SC" } });
+});

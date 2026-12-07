@@ -25,7 +25,7 @@ import { NotesService } from "./notes";
 import { RecentService } from "./recent";
 import { SkillsService } from "./skills";
 import { BrandLogos } from "./brandlogo";
-import { brandOf, normalizeBrand } from "./notes/brand";
+import { brandOf, findBrandPage, importBrandPage, normalizeBrand } from "./notes/brand";
 import { MeetingService } from "./meetings";
 import { officeToMarkdown } from "./attach/office";
 import { CalendarService } from "./calendar";
@@ -917,6 +917,18 @@ export class UserAgent extends DurableObject<Env> {
         (work) => ndjsonStream(req.signal, work, this.trError), (p) => this.ctx.waitUntil(p));
     }
     if (seg[0] === "skills") return this.skills.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null);
+    if (seg[0] === "brand" && seg[1] === "import" && m === "GET") {
+      // 从知识库的「品牌规范」页读出颜色、字体、页脚、公司和可能的 Logo（手机用；网页在本地解析，规则一样）
+      const all = this.notes.changes(0).changes.filter((n) => !n.deleted);
+      const paths = all.map((n) => n.path);
+      const page = findBrandPage(paths);
+      const note = page ? all.find((n) => n.path === page) : undefined;
+      if (!page || !note) return fail(tr(this.lang, "知识库里没有「品牌规范」页面"), 404);
+      const r = importBrandPage(this.notes.read({ id: note.id }).content ?? "", paths, page);
+      if (!r) return fail(tr(this.lang, "「{page}」里没有找到颜色、字体、Logo 或页脚文字", { page: page.replace(/\.md$/i, "") }), 422);
+      const ids = new Map(all.map((n) => [n.path, n.id]));
+      return json({ page: page.replace(/\.md$/i, ""), ...r, logos: r.logos.slice(0, 8).flatMap((l) => (ids.get(l.path) ? [{ ...l, id: ids.get(l.path)! }] : [])) });
+    }
     if (seg[0] === "brand") return this.brandLogos.handleHTTP(req, seg, url);
     if (path === "/recent") return this.recent.handleHTTP(req);
     // 页面上的页面修改建议（实现在记忆服务）：/api/notes/suggestions、/api/notes/<笔记 id>/suggestions

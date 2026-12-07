@@ -147,12 +147,17 @@ export function parseBrand(md: string, paths: string[] = [], from?: string, opts
   for (const line of fontLines.length ? fontLines : all) {
     if (!line.trim().startsWith("|") || isDivider(line)) continue;
     const c = cells(line);
-    const lat = c.findIndex((x, i) => i > 0 && /西文|英文|latin|western|english/i.test(x));
-    const cjk = c.findIndex((x, i) => i > 0 && /中文|cjk|chinese|东亚|east asian/i.test(x));
-    if (lat > 0 || cjk > 0) { if (lat > 0) latinCol = lat; if (cjk > 0) cjkCol = cjk; continue; }
     const k = c[0].replace(/[*`]/g, "").trim();
     const which = /^(标题|headings?|titles?|display)$/i.test(k) ? "heading" : /^(正文|body|text|body text)$/i.test(k) ? "body" : null;
-    if (!which || fonts[which]) continue;
+    // 表头行：第一格不是 标题 / 正文（字体名里的「CJK」不能把数据行当成表头，例如 Noto Sans CJK SC）
+    if (!which) {
+      const lat = c.findIndex((x, i) => i > 0 && /西文|英文|latin|western|english/i.test(x));
+      const cjk = c.findIndex((x, i) => i > 0 && /中文|cjk|chinese|东亚|east asian/i.test(x));
+      if (lat > 0) latinCol = lat;
+      if (cjk > 0) cjkCol = cjk;
+      continue;
+    }
+    if (fonts[which]) continue;
     const f: BrandFont = {};
     const latin = fontName(c[latinCol]), han = fontName(c[cjkCol]);
     if (latin) f.latin = latin;

@@ -201,6 +201,8 @@ const notes: Record<string, string> = {
   "服务器没有启用沙盒，不能生成 PDF": "The server has no sandbox enabled, so it can't create PDFs",
   "生成 PDF 失败，请稍后再试": "Couldn't create the PDF. Try again later",
   "这个版本不存在": "This version doesn't exist",
+  "知识库里没有「品牌规范」页面": "There’s no “Brand Guidelines” page in the knowledge base",
+  "「{page}」里没有找到颜色、字体、Logo 或页脚文字": "No colors, fonts, logo or footer text found in “{page}”",
 };
 
 const meetings: Record<string, string> = {

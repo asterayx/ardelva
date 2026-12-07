@@ -22,6 +22,8 @@ settings:
     CODE_SIGN_STYLE: Automatic
     MARKETING_VERSION: "1.1"
     CURRENT_PROJECT_VERSION: "2"
+    # 编译对应的提交（CI 传 ARDELVA_COMMIT=$GITHUB_SHA；本机编译为空），写进 Info.plist 的 ArdelvaCommit，设置页底部显示
+    ARDELVA_COMMIT: ""
     TARGETED_DEVICE_FAMILY: "1,2"
 
 # 主 App 和扩展共用的代码（模型、存储、文档解析、大模型接口、翻译）
@@ -69,6 +71,7 @@ targets:
       path: Ardelva/Info.plist
       properties:
         CFBundleDisplayName: Ardelva
+        ArdelvaCommit: $(ARDELVA_COMMIT)
         # Noto Sans / Serif（西文）+ Noto Sans SC / Serif SC（中文，只保留常用字），见 Ardelva/Design/Typography.swift
         UIAppFonts:
           - NotoSans-Regular.ttf

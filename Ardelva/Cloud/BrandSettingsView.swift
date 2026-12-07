@@ -5,9 +5,30 @@ import UniformTypeIdentifiers
 // 设置 > 品牌（仅云端模式）：和网页的「设置 → 品牌」一样，改的是账号设置里的 brand（BrandSettings，各设备同步）。
 // 导出 PDF（服务器、网页、手机离线三条路径）和「品牌」技能都用这里的颜色、字体、Logo、页眉页脚。
 // 先在表单里改，点「保存」才写进设置；Logo 选好后马上上传（POST /api/brand/logo，按内容哈希存），保存时才引用它。
-// 从旧的「品牌规范」页面导入只在网页上有。
+// 「从品牌规范页导入」读知识库里的「品牌规范」页面（GET /api/brand/import，服务器解析），填进表单，Logo 候选由用户挑。
 
 private struct LogoUploadResult: Decodable { var logo: BrandSettings.Logo }
+
+/// GET /api/brand/import 的结果（和网页导入一样：只给有的字段）
+private struct BrandImportResult: Decodable {
+    struct Candidate: Decodable { var path: String; var guess: String?; var id: String }
+    var page: String
+    var colors: BrandSettings.Colors
+    var fonts: ImportFonts
+    var footer: String?
+    var company: String?
+    var template: Bool?
+    var logos: [Candidate]
+    struct ImportFonts: Decodable { var heading: BrandSettings.Font?; var body: BrandSettings.Font? }
+}
+
+/// 一个 Logo 候选：知识库里的图片和打算用作哪一个
+private struct LogoCandidate: Identifiable {
+    enum Use: String, CaseIterable { case none, light, dark }
+    var id: String
+    var path: String
+    var use: Use
+}
 
 struct BrandSettingsView: View {
     @Environment(AppStore.self) private var store
@@ -16,7 +37,12 @@ struct BrandSettingsView: View {
     @State private var draft = BrandSettings()
     @State private var loaded = false
     @State private var errorText: String?
+    @State private var importing = false
+    @State private var importMsg: String?
+    @State private var candidates: [LogoCandidate]?
+    @State private var confirmDiscard = false
 
+    private var saved: BrandSettings { store.settings.brand ?? BrandSettings() }
     private var dirty: Bool { loaded && draft.normalized != (store.settings.brand ?? BrandSettings()).normalized }
 
     var body: some View {
@@ -27,7 +53,24 @@ struct BrandSettingsView: View {
             Section {
                 Toggle("导出 PDF 时套用品牌", isOn: $draft.enabled)
             } footer: {
-                Text("公司的品牌色、字体和 Logo：导出 PDF 时套用，「品牌」技能做 PPT、Word、Excel 和图表时也按这里来。关掉时导出的 PDF 和以前一样。").appFont(.footnote)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("公司的品牌色、字体和 Logo：导出 PDF 时套用，「品牌」技能做 PPT、Word、Excel 和图表时也按这里来。关掉时导出的 PDF 和以前一样。")
+                    Text(savedSummary.text).foregroundStyle(savedSummary.warn ? Color.orange : Color.secondary)
+                }.appFont(.footnote)
+            }
+            Section {
+                Button {
+                    Task { await importPage() }
+                } label: {
+                    HStack {
+                        Label("从品牌规范页导入", systemImage: "square.and.arrow.down")
+                        if importing { Spacer(); ProgressView() }
+                    }
+                }
+                .disabled(importing)
+                if let candidates { candidateRows(candidates) }
+            } footer: {
+                if let importMsg { Text(importMsg).appFont(.footnote) }
             }
             BrandColorsSection(colors: $draft.colors)
             BrandFontsSection(fonts: $draft.fonts)
@@ -41,7 +84,13 @@ struct BrandSettingsView: View {
             }
         }
         .navigationTitle("品牌")
+        // 有没保存的修改时不让直接返回：换成「放弃」，确认后才丢掉
+        .navigationBarBackButtonHidden(dirty)
+        .interactiveDismissDisabled(dirty)
         .toolbar { saveButton }
+        .confirmationDialog("放弃没保存的修改？", isPresented: $confirmDiscard, titleVisibility: .visible) {
+            Button("放弃修改", role: .destructive) { dismiss() }
+        }
         .task { await load() }
     }
 
@@ -49,6 +98,109 @@ struct BrandSettingsView: View {
     private var saveButton: some ToolbarContent {
         ToolbarItem(placement: .confirmationAction) {
             Button("保存") { save() }.disabled(!dirty)
+        }
+        if dirty {
+            ToolbarItem(placement: .cancellationAction) {
+                Button("放弃") { confirmDiscard = true }
+            }
+        }
+    }
+
+    // 已经保存的（不是表单里的草稿）：保存有没有生效、导出 PDF 会不会用，一眼能看到
+    private var savedSummary: (text: String, warn: Bool) {
+        let s = saved
+        var parts: [String] = []
+        let c = s.colors
+        let n = [c.primary, c.heading, c.text, c.link, c.tint].compactMap { $0 }.count + (c.accents?.count ?? 0)
+        if n > 0 { parts.append(String(localized: "颜色 \(n) 个")) }
+        var fonts: [String] = []
+        for f in [s.fonts.heading?.latin, s.fonts.heading?.cjk, s.fonts.body?.latin, s.fonts.body?.cjk] {
+            if let f, !f.isEmpty, !fonts.contains(f) { fonts.append(f) }
+        }
+        if !fonts.isEmpty { parts.append(String(localized: "字体 \(fonts.joined(separator: " / "))")) }
+        let logos = [s.logo.light != nil ? String(localized: "浅色") : nil, s.logo.dark != nil ? String(localized: "深色") : nil].compactMap { $0 }
+        if !logos.isEmpty { parts.append(String(localized: "Logo \(logos.joined(separator: String(localized: "、")))")) }
+        if !(s.footer.text ?? "").isEmpty { parts.append(String(localized: "页脚文字")) }
+        if parts.isEmpty { return (String(localized: "已保存的品牌：还没有。"), false) }
+        let list = parts.joined(separator: String(localized: "，"))
+        let tail = s.enabled ? String(localized: "导出 PDF 时会套用。") : String(localized: "「导出 PDF 时套用品牌」是关着的，导出的 PDF 不会有品牌页眉、页脚和 Logo。")
+        return (String(localized: "已保存的品牌：\(list)。") + " " + tail, !s.enabled)
+    }
+
+    @ViewBuilder
+    private func candidateRows(_ list: [LogoCandidate]) -> some View {
+        ForEach(list) { c in
+            Picker(selection: Binding(get: { c.use }, set: { v in
+                candidates = candidates?.map { $0.id == c.id ? LogoCandidate(id: $0.id, path: $0.path, use: v) : $0 }
+            })) {
+                Text("不用").tag(LogoCandidate.Use.none)
+                Text("浅色背景用").tag(LogoCandidate.Use.light)
+                Text("深色背景用").tag(LogoCandidate.Use.dark)
+            } label: {
+                Text((c.path as NSString).lastPathComponent).lineLimit(1).truncationMode(.middle)
+            }
+        }
+        HStack {
+            Button("用选中的 Logo") { Task { await useCandidates(list) } }
+                .disabled(importing || !list.contains { $0.use != .none })
+            Spacer()
+            Button("不用", role: .cancel) { candidates = nil }.buttonStyle(.borderless)
+        }
+    }
+
+    private func importPage() async {
+        guard let api = cloud.api else { errorText = CloudError.notConfigured.localizedDescription; return }
+        importing = true
+        defer { importing = false }
+        importMsg = nil
+        do {
+            let r = try await api.request("GET", "/brand/import", as: BrandImportResult.self)
+            // 导入就是要用：顺手打开「导出 PDF 时套用品牌」
+            draft.enabled = true
+            let c = r.colors
+            if let v = c.primary { draft.colors.primary = v }
+            if let v = c.heading { draft.colors.heading = v }
+            if let v = c.text { draft.colors.text = v }
+            if let v = c.link { draft.colors.link = v }
+            if let v = c.tint { draft.colors.tint = v }
+            if let v = c.accents, !v.isEmpty { draft.colors.accents = v }
+            if let f = r.fonts.heading { draft.fonts.heading = BrandSettings.Fonts.filled(f, BrandSettings.Fonts.defaultHeading) }
+            if let f = r.fonts.body { draft.fonts.body = BrandSettings.Fonts.filled(f, BrandSettings.Fonts.defaultBody) }
+            if let v = r.footer { draft.footer.text = v }
+            if let v = r.company { draft.company = v }
+            let list = r.logos.map { LogoCandidate(id: $0.id, path: $0.path, use: LogoCandidate.Use(rawValue: $0.guess ?? "") ?? .none) }
+            candidates = list.isEmpty ? nil : list
+            var found: [String] = []
+            if [c.primary, c.heading, c.text, c.link, c.tint].contains(where: { $0 != nil }) { found.append(String(localized: "颜色")) }
+            if r.fonts.heading != nil || r.fonts.body != nil { found.append(String(localized: "字体")) }
+            if r.footer != nil { found.append(String(localized: "页脚文字")) }
+            if r.company != nil { found.append(String(localized: "公司全称")) }
+            var msg = String(localized: "已从「\(r.page)」填入：\(found.joined(separator: String(localized: "、")))。核对后点「保存」。")
+            if !list.isEmpty { msg += " " + String(localized: "下面挑一下要用的 Logo。") }
+            if r.template == true { msg += " " + String(localized: "这个页面开头还标着是模板，读到的可能是示例值。") }
+            importMsg = msg
+            errorText = nil
+        } catch {
+            importMsg = nil
+            errorText = error.localizedDescription
+        }
+    }
+
+    private func useCandidates(_ list: [LogoCandidate]) async {
+        guard let api = cloud.api else { errorText = CloudError.notConfigured.localizedDescription; return }
+        importing = true
+        defer { importing = false }
+        do {
+            for c in list where c.use != .none {
+                let d = try await api.raw("POST", "/brand/logo?note=" + CloudAPI.segment(c.id), body: nil, timeout: 120)
+                let ref = try CloudAPI.decoder().decode(LogoUploadResult.self, from: d).logo
+                if c.use == .light { draft.logo.light = ref } else { draft.logo.dark = ref }
+            }
+            await BrandLogos.sync(draft, api: api)
+            candidates = nil
+            errorText = nil
+        } catch {
+            errorText = error.localizedDescription
         }
     }
 

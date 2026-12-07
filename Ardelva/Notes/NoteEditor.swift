@@ -131,8 +131,8 @@ struct MarkdownStyler {
         let ink = UIColor(Theme.ink), dim = UIColor(Theme.tertiaryInk), second = UIColor(Theme.secondaryInk)
         let accent = UIColor.tintColor
         let para = NSMutableParagraphStyle()
-        para.lineSpacing = baseSize * 0.42
-        para.paragraphSpacing = baseSize * 0.25
+        // 和对话里的 Markdown（MDStyle）一样：行距 0.26 倍字号，段落之间的距离由空行（下面压矮成约 0.55 倍字号）给出
+        para.lineSpacing = baseSize * 0.26
         let today = NoteTodo.today()
         ts.beginEditing()
         ts.setAttributes([.font: font(), .foregroundColor: ink, .paragraphStyle: para], range: full)
@@ -220,6 +220,14 @@ struct MarkdownStyler {
                 continue
             }
             if lineNo <= skipTo { continue }
+            // 空行（段落之间）：压矮，加上上一行的行距约等于对话里的段距；光标所在的空行保持正常高度，方便输入
+            if line.trimmingCharacters(in: .whitespaces).isEmpty && !isActive(lineRange) {
+                let p = NSMutableParagraphStyle()
+                p.minimumLineHeight = baseSize * 0.55
+                p.maximumLineHeight = baseSize * 0.55
+                ts.addAttributes([.paragraphStyle: p, .font: font(scale: 0.5)], range: enclosing)
+                continue
+            }
             // 代码块（整块一起处理）：Mermaid 画成图，其他语言上色
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
@@ -368,12 +376,13 @@ struct MarkdownStyler {
             }
             if let m = Self.heading.firstMatch(in: line, range: lr) {
                 let level = m.range(at: 1).length
-                let scale: CGFloat = [1.75, 1.4, 1.2, 1.08, 1.0, 1.0][level - 1]
+                // 标题大小、字重、字体和对话里一样（MarkdownView.headingScale，不强制衬线）
+                let scale: CGFloat = [1.32, 1.18, 1.07, 1.0, 1.0, 1.0][level - 1]
                 let p = NSMutableParagraphStyle()
                 p.lineSpacing = baseSize * 0.2
-                p.paragraphSpacingBefore = baseSize * (level <= 2 ? 0.8 : 0.5)
-                p.paragraphSpacing = baseSize * 0.3
-                ts.addAttributes([.font: font(.semibold, scale: scale, family: .serif), .paragraphStyle: p], range: lineRange)
+                p.paragraphSpacingBefore = baseSize * (level <= 2 ? 0.5 : 0.2)
+                ts.addAttributes([.font: font(.semibold, scale: scale), .paragraphStyle: p], range: lineRange)
+                if level >= 5 { ts.addAttribute(.foregroundColor, value: second, range: lineRange) }
                 hide(R(m.range), in: lineRange)
             } else if Self.hr.firstMatch(in: line, range: lr) != nil {
                 ts.addAttributes([.foregroundColor: dim, .strikethroughStyle: NSUnderlineStyle.single.rawValue, .strikethroughColor: UIColor(Theme.hairline)], range: lineRange)
@@ -465,7 +474,8 @@ struct MarkdownStyler {
                 // 续行缩进到正文
                 let p = NSMutableParagraphStyle()
                 p.lineSpacing = para.lineSpacing
-                p.paragraphSpacing = baseSize * 0.1
+                // 列表项之间的距离和对话里一样
+                p.paragraphSpacing = baseSize * 0.35
                 let indentWidth = (text.substring(with: R(m.range)) as NSString).size(withAttributes: [.font: font()]).width
                 p.headIndent = max(0, indentWidth + markExtra)
                 ts.addAttribute(.paragraphStyle, value: p, range: lineRange)
@@ -1028,6 +1038,26 @@ final class NoteUITextView: UITextView {
         _ = onIndentKey?(false)
     }
 
+    /// 粘贴网页内容：转成 Markdown（列表、粗体、标题等保留）；在代码块里或剪贴板没有网页内容时照常粘贴
+    override func paste(_ sender: Any?) {
+        if !inCodeBlock(at: selectedRange.location), let md = PasteHTML.markdownFromPasteboard() {
+            insertText(md)
+            return
+        }
+        super.paste(sender)
+    }
+
+    /// 光标前面的 ``` / ~~~ 围栏是奇数个：在代码块里
+    private func inCodeBlock(at loc: Int) -> Bool {
+        let before = (text as NSString).substring(to: min(loc, (text as NSString).length))
+        var open = false
+        for line in before.components(separatedBy: "\n") {
+            let t = line.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("```") || t.hasPrefix("~~~") { open.toggle() }
+        }
+        return open
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         if abs(bounds.width - lastWidth) > 0.5 {
@@ -1137,7 +1167,8 @@ struct NoteTextEditor: UIViewRepresentable {
             c.lastJump = j.n
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { c.perform(j.target) }
         }
-        let size = Typography.scaledSize(.body, dynamicType) * 1.06
+        // 字号和对话里的正文一样（MarkdownView 用 .body）
+        let size = Typography.scaledSize(.body, dynamicType)
         if c.styler.baseSize != size || c.styler.family != readingFont.family {
             c.styler.baseSize = size
             c.styler.family = readingFont.family

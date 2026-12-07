@@ -36,6 +36,14 @@ private struct LanguageSection: View {
 }
 
 struct SettingsView: View {
+    /// 「Ardelva 1.1 (1042) · 3fab374」：提交 hash 由 CI 编译时写进 Info.plist（ArdelvaCommit），本机编译时没有
+    static var versionText: String {
+        let info = Bundle.main.infoDictionary ?? [:]
+        var s = "Ardelva \(info["CFBundleShortVersionString"] as? String ?? "") (\(info["CFBundleVersion"] as? String ?? ""))"
+        if let c = info["ArdelvaCommit"] as? String, c.count >= 7 { s += " · " + String(c.prefix(7)) }
+        return s
+    }
+
     @Environment(AppStore.self) private var store
     @Environment(MemoryManager.self) private var memory
     @Environment(CloudSession.self) private var cloud
@@ -140,6 +148,10 @@ struct SettingsView: View {
                 }
             } header: {
                 Text("记忆").appFont(.footnote)
+            } footer: {
+                // 这台设备上 App 的版本：版本号（构建号）· 提交 hash，和网页侧栏左下角的 hash 对照
+                Text(Self.versionText).appFont(.footnote).textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .center).padding(.top, 24)
             }
         }
         .navigationTitle("设置")

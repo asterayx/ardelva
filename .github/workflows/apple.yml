@@ -50,7 +50,7 @@ jobs:
           xcodebuild build \
             -project Ardelva.xcodeproj -scheme "${{ matrix.scheme }}" -destination "${{ matrix.destination }}" \
             -clonedSourcePackagesDirPath .spm -skipPackagePluginValidation -skipMacroValidation \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO ARDELVA_COMMIT="$GITHUB_SHA" \
             2>&1 | tee build.log | grep -E "error:|warning: .*(deprecated|unused)|BUILD (SUCCEEDED|FAILED)" || true
           grep -q "BUILD SUCCEEDED" build.log
       - name: 编译错误

@@ -1436,3 +1436,24 @@
 "；" = "; ";
 "～ %@（调整类别或核心）" = "～ %@ (category or core changed)";
 "默认字体规范：标题 Georgia + Noto Sans CJK SC，正文 Calibri + Noto Sans CJK SC。哪一格清空了，保存时就填回默认的。填字体在系统里的名字；导出 PDF 时没装的字体退回 Noto。" = "Default font spec: headings Georgia + Noto Sans CJK SC, body Calibri + Noto Sans CJK SC. A field left empty is filled back with the default when you save. Use the font's system name; in PDF exports, Noto stands in for fonts that aren't installed.";
+
+/* 品牌：导入和已保存摘要 */
+"从品牌规范页导入" = "Import from brand guidelines page";
+"不用" = "Don't use";
+"浅色" = "light";
+"深色" = "dark";
+"页脚文字" = "footer text";
+"，" = ", ";
+"颜色 %lld 个" = "%lld colors";
+"字体 %@" = "fonts %@";
+"Logo %@" = "logo (%@)";
+"已保存的品牌：还没有。" = "Saved brand: none yet.";
+"已保存的品牌：%@。" = "Saved brand: %@.";
+"导出 PDF 时会套用。" = "Applied when exporting PDFs.";
+"「导出 PDF 时套用品牌」是关着的，导出的 PDF 不会有品牌页眉、页脚和 Logo。" = "\"Apply brand to PDF exports\" is off, so exported PDFs won't have the brand header, footer or logo.";
+"用选中的 Logo" = "Use selected logos";
+"已从「%@」填入：%@。核对后点「保存」。" = "Filled in from \"%1$@\": %2$@. Check it, then tap Save.";
+"下面挑一下要用的 Logo。" = "Pick the logos to use below.";
+"这个页面开头还标着是模板，读到的可能是示例值。" = "The page is still marked as a template, so these may be example values.";
+"放弃没保存的修改？" = "Discard unsaved changes?";
+"放弃修改" = "Discard changes";

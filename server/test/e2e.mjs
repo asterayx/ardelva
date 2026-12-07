@@ -614,6 +614,13 @@ async function main() {
     const raw = await fetch(`${BASE}/api/notes/raw?id=${imgMeta.id}`, { headers: { authorization: `Bearer ${TOKEN}` } });
     assert.equal(raw.headers.get("content-type"), "image/png");
     assert.equal(raw.headers.get("content-security-policy"), "sandbox");
+    // 品牌：手机端从「品牌规范」页导入走服务器解析（和网页同一套规则），图片附件带上 id
+    assert.equal((await api("GET", "/api/brand/import")).status, 404);
+    await api("PUT", "/api/notes/file", { path: "品牌规范.md", baseRev: 0, content: "## 字体\n\n| 用途 | 西文 | 中文 |\n| --- | --- | --- |\n| 标题 | Georgia | Noto Sans CJK SC |\n| 正文 | Calibri | Noto Sans CJK SC |\n\n## Logo\n\n![[附件/a.png]]\n" });
+    const bi = await api("GET", "/api/brand/import");
+    assert.equal(bi.status, 200, JSON.stringify(bi.data));
+    assert.deepEqual(bi.data.fonts, { heading: { latin: "Georgia", cjk: "Noto Sans CJK SC" }, body: { latin: "Calibri", cjk: "Noto Sans CJK SC" } });
+    assert.equal(bi.data.logos[0]?.id, imgMeta.id, JSON.stringify(bi.data.logos));
     await api("PUT", "/api/notes/file", { path: "索引.md", baseRev: 0, content: "见 [[今天]]" });
     const mv = await api("POST", "/api/notes/move", { id: nid, to: "日记/2026-12-05.md" });
     assert.equal(mv.data.relinked.length, 1);
