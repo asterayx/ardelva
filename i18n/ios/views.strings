@@ -184,6 +184,44 @@
 "清空资料索引" = "Erase search index";
 "确定清空吗？此操作无法撤销。" = "Erase everything? This can't be undone.";
 
+// 记忆：关于你 / 工作知识（docs/memory-cache.md）
+"对助理的要求" = "Instructions for the assistant";
+"近期状态" = "Current status";
+"记忆类型" = "Memory type";
+"关于你" = "About you";
+"工作知识" = "Work knowledge";
+"核心资料共 %lld 字，超过了约 1500 字，建议精简。" = "Core facts total %lld characters, more than about 1,500. Consider trimming them.";
+"到期 %@" = "Expires %@";
+"正在整理旧记忆…" = "Organizing old memories…";
+"整理旧记忆" = "Organize old memories";
+"以前存成记忆的人、组织、项目的事实，会整理成页面修改建议，确认后写进知识库；其余的继续作为关于你的记忆保留，不会丢。" = "Facts about people, organizations and projects that were saved as memories become page edit suggestions, written to your knowledge base once you confirm them. Everything else stays as memories about you; nothing is lost.";
+"开始整理" = "Start";
+"条数" = "Items";
+"更新中" = "Updating";
+"等待重新提炼的页面" = "Pages waiting to be re-extracted";
+"重建工作知识" = "Rebuild work knowledge";
+"正在重建工作知识…" = "Rebuilding work knowledge…";
+"清空工作知识，从知识库重新提炼？" = "Clear work knowledge and extract it again from the knowledge base?";
+"从知识库里人、组织、项目的页面提炼出的常用事实，只读。要修改，请编辑来源页面；页面一改，相关条目会自动更新。" = "Frequently used facts extracted from the people, organization and project pages in your knowledge base. Read-only: to change one, edit its source page, and related items update automatically.";
+"还没有工作知识" = "No work knowledge yet";
+"新页面" = "New page";
+"改写这一节" = "Replace this section";
+"追加到这一节" = "Append to this section";
+"来自对话「%@」" = "From the chat “%@”";
+"写进页面" = "Add to page";
+"修改" = "Edit";
+"写入方式" = "How to write";
+"要写进页面的文字" = "Text to add to the page";
+"写入时会在后面注明日期和来源对话。" = "The date and source chat are noted after the text when it's written.";
+"修改建议" = "Edit suggestion";
+"设置到期时间" = "Set an expiry date";
+"到期时间" = "Expires on";
+"到期后这条记忆不再使用，并在每日整理时删除。" = "After it expires, this memory is no longer used and is deleted during the daily upkeep.";
+"页面修改建议直接写入" = "Write page suggestions directly";
+"关于人、组织、项目的事实会写进知识库页面。默认先放进待确认列表；直接写入时页面有历史版本，可以退回。读过网页等外部内容的一轮总是先确认。" = "Facts about people, organizations and projects are written to knowledge base pages. By default they wait for your review; when written directly, the page keeps its version history so you can roll back. Turns that read web pages or other outside content always wait for review.";
+"高级" = "Advanced";
+"资料索引是对话、文档的检索片段，按问题召回。" = "The search index holds passages from chats and documents, retrieved by relevance to each question.";
+
 // 设置
 "已关闭" = "Off";
 "云端 Agent" = "Cloud agent";

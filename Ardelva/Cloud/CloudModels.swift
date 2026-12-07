@@ -308,11 +308,19 @@ struct CloudMemoryItem: Decodable {
     var sourceConv: String?
     var created: Date?
     var updated: Date?
+    // 工作知识（docs/memory-cache.md）：旧服务端没有这些字段
+    var kind: String?
+    var expires: Date?
+    var source: MemorySource?
+    var stale: FlexBool?
+    var hits: Int?
+    var lastUsed: Date?
 
     var local: MemoryItem {
         MemoryItem(id: id, content: content, category: category ?? "其他", core: core?.value ?? false,
                    sourceConv: sourceConv.flatMap { UUID(uuidString: $0) },
-                   created: created ?? Date(), updated: updated ?? created ?? Date())
+                   created: created ?? Date(), updated: updated ?? created ?? Date(),
+                   kind: kind, expires: expires, source: source, stale: stale?.value, hits: hits, lastUsed: lastUsed)
     }
 }
 
@@ -341,10 +349,35 @@ struct CloudPendingOp: Decodable {
     var op: MemoryOp
     var convID: String?
     var detail: String?
+    var kind: String?
+    var page: PageSuggestion?
+    var preview: PagePreview?
 
     var local: PendingOp {
-        PendingOp(id: id, batch: batch, ts: ts, op: op, convID: convID.flatMap { UUID(uuidString: $0) }, detail: detail)
+        PendingOp(id: id, batch: batch, ts: ts, op: op, convID: convID.flatMap { UUID(uuidString: $0) }, detail: detail,
+                  kind: kind, page: page, preview: preview)
     }
+}
+
+/// GET /api/memory 的 knowledge：工作知识的概况
+struct CloudKnowledgeStats: Decodable, Hashable {
+    var items: Int?
+    var stale: Int?
+    var max: Int?
+    /// 等待重新提炼的页面数
+    var queued: Int?
+    /// 服务端能访问笔记库（false 时不能「重建」）
+    var available: FlexBool?
+}
+
+/// GET /api/memory 的 migration：旧记忆迁移的进度
+struct CloudMigrationStatus: Decodable, Hashable {
+    /// none / running / done
+    var state: String?
+    var done: Int?
+    var total: Int?
+    var suggestions: Int?
+    var at: Date?
 }
 
 struct CloudDocumentSummary: Decodable {
@@ -385,6 +418,10 @@ struct CloudMemoryState: Decodable {
     var lastError: String?
     /// 服务端上次定期整理的时间
     var lastConsolidation: Date?
+    var knowledge: CloudKnowledgeStats?
+    /// 常驻（核心资料）的总字数
+    var coreChars: Int?
+    var migration: CloudMigrationStatus?
 
     /// 「已建立索引」显示的文字：服务端可能给字符串、数字或 {done, total}
     var indexedText: String {

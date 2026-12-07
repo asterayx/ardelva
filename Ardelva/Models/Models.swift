@@ -355,6 +355,8 @@ struct AppSettings: Codable, Hashable {
     // 记忆
     var memoryAuto: Bool?
     var memoryConfirm: Bool?
+    /// 云端：页面修改建议直接写进页面（默认 false：先进待确认列表）
+    var memoryPageEditsDirect: Bool?
     var memoryProviderID: UUID?
     var memoryDailyConsolidate: Bool?
     var memoryNotifyInChat: Bool?

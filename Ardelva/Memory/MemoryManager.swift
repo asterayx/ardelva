@@ -61,6 +61,14 @@ final class MemoryManager {
     @ObservationIgnored weak var cloud: CloudSession?
     private var cloudIndexed = "—"
     private var cloudLastConsolidation: Date?
+    /// 云端：工作知识的概况、常驻字数、旧记忆迁移进度（本机模式为 nil）
+    private(set) var knowledgeStats: CloudKnowledgeStats?
+    private(set) var coreChars: Int?
+    private(set) var migration: CloudMigrationStatus?
+
+    /// 个人记忆（「关于你」）和工作知识（只读，云端才有）
+    var personalMemories: [MemoryItem] { memories.filter { !$0.isKnowledge } }
+    var knowledgeMemories: [MemoryItem] { memories.filter(\.isKnowledge) }
 
     /// 上次定期整理：云端以服务端记录为准
     var lastConsolidation: Date? { isCloud ? cloudLastConsolidation : store.settings.memoryLastConsolidation }
@@ -379,10 +387,11 @@ final class MemoryManager {
         return summary
     }
 
-    func add(_ content: String, category: String = "其他", core: Bool = false, conv: UUID? = nil, note: String = String(localized: "手动添加")) async -> MemoryItem? {
+    func add(_ content: String, category: String = "其他", core: Bool = false, expires: Date? = nil, conv: UUID? = nil, note: String = String(localized: "手动添加")) async -> MemoryItem? {
         if isCloud {
             guard let api = cloud?.api else { return nil }
-            let body: [String: JSONValue] = ["content": .string(content), "category": .string(category), "core": .bool(core)]
+            var body: [String: JSONValue] = ["content": .string(content), "category": .string(category), "core": .bool(core)]
+            if let expires { body["expires"] = .string(Self.dayString(expires)) }
             do {
                 let item = try await api.request("POST", "/memory", body: body, as: CloudMemoryItem.self)
                 await refreshFromCloud()
@@ -397,12 +406,15 @@ final class MemoryManager {
         return memories.first { $0.content == content }
     }
 
-    func update(_ id: String, content: String? = nil, category: String? = nil, core: Bool? = nil, note: String = String(localized: "手动修改")) async -> Bool {
+    /// expires：nil = 不改；.some(nil) = 清除到期时间（只有云端支持）
+    func update(_ id: String, content: String? = nil, category: String? = nil, core: Bool? = nil, expires: Date?? = nil,
+                note: String = String(localized: "手动修改")) async -> Bool {
         if isCloud {
             var body: [String: JSONValue] = [:]
             if let content { body["content"] = .string(content) }
             if let category { body["category"] = .string(category) }
             if let core { body["core"] = .bool(core) }
+            if let expires { body["expires"] = expires.map { JSONValue.string(Self.dayString($0)) } ?? JSONValue.null }
             return await cloudCall("PATCH", "/memory/" + CloudAPI.segment(id), body: body)
         }
         return !(await apply([MemoryOp(op: "update", id: id, content: content, category: category, core: core)], conv: nil, note: note)).isEmpty
@@ -456,6 +468,32 @@ final class MemoryManager {
         await apply([p.op], batch: p.batch, conv: p.convID, note: String(localized: "确认后保存"))
         await db.removePending(p.id)
         await refreshLists()
+    }
+
+    /// 确认前修改一条页面修改建议（云端）
+    func editPending(_ p: PendingOp, text: String, action: String?) async -> Bool {
+        guard isCloud else { return false }
+        var body: [String: JSONValue] = ["text": .string(text)]
+        if let action { body["action"] = .string(action) }
+        return await cloudCall("PATCH", "/memory/pending/\(CloudAPI.segment(p.id))", body: body)
+    }
+
+    /// 工作知识「重建」：清空后从知识库全部实体页重新提炼（云端）
+    func rebuildKnowledge() {
+        guard isCloud else { return }
+        cloudAction("/memory/knowledge/rebuild", status: String(localized: "正在重建工作知识…"))
+    }
+
+    /// 一次性迁移旧记忆：客观事实变成页面修改建议（云端）
+    func migrateMemories() {
+        guard isCloud else { return }
+        cloudAction("/memory/migrate", status: String(localized: "正在整理旧记忆…"))
+    }
+
+    /// 服务端接受的日期格式：那一天结束时到期
+    nonisolated static func dayString(_ d: Date) -> String {
+        let c = Calendar.current.dateComponents([.year, .month, .day], from: d)
+        return String(format: "%04d-%02d-%02d", c.year ?? 1970, c.month ?? 1, c.day ?? 1)
     }
 
     func reject(_ p: PendingOp) async {
@@ -814,6 +852,9 @@ final class MemoryManager {
         } else {
             loaded = false
             cloudIndexed = "—"
+            knowledgeStats = nil
+            coreChars = nil
+            migration = nil
             await load()
         }
     }
@@ -830,6 +871,9 @@ final class MemoryManager {
             conversationChunks = s.conversationChunks ?? 0
             cloudIndexed = s.indexedText
             cloudLastConsolidation = s.lastConsolidation
+            knowledgeStats = s.knowledge
+            coreChars = s.coreChars
+            migration = s.migration
             speechVocabulary = s.vocabulary ?? []
             status = s.status
             lastError = s.lastError

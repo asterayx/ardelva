@@ -12,8 +12,47 @@ struct MemoryItem: Codable, Identifiable, Hashable {
     var sourceConv: UUID?
     var created = Date()
     var updated = Date()
+    // 以下只在云端模式由服务端给出（见 server/MEMORY_API.md），本机记忆库不存
+    /// personal（个人记忆，nil 也按 personal）/ knowledge（工作知识：知识库的热缓存，只读）
+    var kind: String? = nil
+    /// 近期状态的到期时间
+    var expires: Date? = nil
+    /// 工作知识的来源小节
+    var source: MemorySource? = nil
+    /// 工作知识：来源变了，正在重新提炼
+    var stale: Bool? = nil
+    var hits: Int? = nil
+    var lastUsed: Date? = nil
 
-    static let categories = ["个人信息", "偏好", "工作", "人际关系", "计划日程", "健康", "习惯", "其他"]
+    var isKnowledge: Bool { kind == "knowledge" }
+
+    static let categories = ["个人信息", "偏好", "对助理的要求", "工作", "人际关系", "计划日程", "近期状态", "健康", "习惯", "其他"]
+    /// 可以设置到期时间的类别
+    static let expiringCategory = "近期状态"
+}
+
+/// 工作知识的出处：笔记 id、提炼时的路径和小节
+struct MemorySource: Codable, Hashable {
+    var noteId: String?
+    var path: String?
+    /// 小节标题或 ^块ID；空 = 整篇
+    var anchor: String?
+    var hash: String?
+    var rev: Int?
+
+    /// 页面名（路径最后一段，去掉 .md）
+    var pageName: String { Self.pageName(path ?? "") }
+
+    static func pageName(_ path: String) -> String {
+        let last = path.split(separator: "/").last.map(String.init) ?? ""
+        return last.lowercased().hasSuffix(".md") ? String(last.dropLast(3)) : last
+    }
+
+    /// 显示用的链接：[[页面#小节]]
+    var link: String {
+        let a = anchor ?? ""
+        return a.isEmpty ? "[[\(pageName)]]" : "[[\(pageName)#\(a)]]"
+    }
 }
 
 enum ChunkSource: String, Codable {
@@ -54,6 +93,43 @@ struct PendingOp: Identifiable, Hashable {
     var convID: UUID?
     /// 云端模式：服务端给的说明（update / delete 显示原内容）
     var detail: String? = nil
+    /// 云端模式：memory（nil 也按 memory）/ page（页面修改建议）
+    var kind: String? = nil
+    var page: PageSuggestion? = nil
+    var preview: PagePreview? = nil
+
+    var isPage: Bool { kind == "page" }
+}
+
+/// 页面修改建议（云端）：把关于人、组织、项目的事实写进知识库页面
+struct PageSuggestion: Codable, Hashable {
+    struct NewPage: Codable, Hashable {
+        var type: String?
+        var title: String?
+    }
+    /// 目标页面：路径或名字
+    var page: String?
+    /// 小节标题或 ^块ID；"" = 页面末尾
+    var anchor: String?
+    /// append / replace
+    var action: String?
+    var text: String?
+    var newPage: NewPage?
+    var reason: String?
+    var from: String?
+    var sourceIds: [String]?
+}
+
+/// 页面修改建议的差异预览（按页面当前内容现算）
+struct PagePreview: Codable, Hashable {
+    var path: String?
+    var noteId: String?
+    var anchor: String?
+    var before: String?
+    var after: String?
+    var newPage: Bool?
+    /// 不能应用的原因
+    var error: String?
 }
 
 struct MemoryLogEntry: Identifiable, Hashable {

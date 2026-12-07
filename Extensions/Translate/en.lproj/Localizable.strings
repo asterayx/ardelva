@@ -186,6 +186,7 @@
 "从多任务界面上滑关掉 Ardelva，再打开就是新的语言。" = "Swipe Ardelva away in the app switcher and open it again to use the new language.";
 "从对话「%@」中提取" = "Extracted from chat \"%@\"";
 "从服务器获取模型列表" = "Fetch model list from server";
+"从知识库里人、组织、项目的页面提炼出的常用事实，只读。要修改，请编辑来源页面；页面一改，相关条目会自动更新。" = "Frequently used facts extracted from the people, organization and project pages in your knowledge base. Read-only: to change one, edit its source page, and related items update automatically.";
 "从记忆里提取人名、地名、公司和专业术语等词，识别时交给语音服务，减少同音字错误。系统识别用 contextualStrings，OpenAI 兼容接口用 prompt，Deepgram 用 keyterm。记忆有变化时会自动更新。" = "Pulls names of people, places, companies and technical terms from memory and passes them to the speech service to reduce misheard words. System recognition uses contextualStrings, OpenAI-compatible APIs use prompt, Deepgram uses keyterm. Updated automatically when memory changes.";
 "代码" = "Code";
 "代码块" = "Code block";
@@ -193,6 +194,7 @@
 "代码语言" = "Code language";
 "令牌无效：%@" = "Invalid token: %@";
 "令牌有效" = "Token is valid";
+"以前存成记忆的人、组织、项目的事实，会整理成页面修改建议，确认后写进知识库；其余的继续作为关于你的记忆保留，不会丢。" = "Facts about people, organizations and projects that were saved as memories become page edit suggestions, written to your knowledge base once you confirm them. Everything else stays as memories about you; nothing is lost.";
 "以后" = "Later";
 "任务" = "Task";
 "任意一句话，例如 我住在哪里" = "Any sentence, e.g. Where do I live?";
@@ -224,9 +226,11 @@
 "保留你的口吻扩写成一篇博客" = "Expand into a blog post in your own voice";
 "保留维度" = "Dimensions kept";
 "信息" = "Info";
+"修改" = "Edit";
 "修改「%@」→「%@」" = "changed \"%1$@\" → \"%2$@\"";
 "修改失败：%@" = "Couldn't update: %@";
 "修改定时任务" = "Edit scheduled task";
+"修改建议" = "Edit suggestion";
 "修改记录" = "Change history";
 "修改：%@\n→ %@" = "Change: %1$@\n→ %2$@";
 "偏好" = "Preferences";
@@ -247,6 +251,8 @@
 "全屏" = "Full screen";
 "全部" = "All";
 "公开仓库的地址，例如 github.com/anthropics/skills/tree/main/skills/pptx。指到仓库时导入里面所有的技能。" = "Address of a public repo, e.g. github.com/anthropics/skills/tree/main/skills/pptx. Pointing at a whole repo imports every skill in it.";
+"关于人、组织、项目的事实会写进知识库页面。默认先放进待确认列表；直接写入时页面有历史版本，可以退回。读过网页等外部内容的一轮总是先确认。" = "Facts about people, organizations and projects are written to knowledge base pages. By default they wait for your review; when written directly, the page keeps its version history so you can roll back. Turns that read web pages or other outside content always wait for review.";
+"关于你" = "About you";
 "关于这个文件" = "About this file";
 "关于这篇" = "About this note";
 "关键词，例如 今天的科技新闻" = "Keywords, e.g. today's tech news";
@@ -262,11 +268,14 @@
 "内容预览" = "Preview";
 "内置工具" = "Built-in tools";
 "写入剪贴板" = "Write to clipboard";
+"写入方式" = "How to write";
+"写入时会在后面注明日期和来源对话。" = "The date and source chat are noted after the text when it's written.";
 "写到%@" = "Write to %@";
 "写到第 %lld 行" = "Write at line %lld";
 "写到这里" = "Write here";
 "写成博客" = "Write a blog post";
 "写进这篇" = "Write into this note";
+"写进页面" = "Add to page";
 "冷启动" = "Cold start";
 "准备中…" = "Getting ready…";
 "减少缩进" = "Outdent";
@@ -309,9 +318,12 @@
 "删除：%@" = "Delete: %@";
 "别名 · %@" = "Alias · %@";
 "到 设置 > 隐私与安全性 > 日历 里允许 Ardelva「完全访问」，这里就能看到手机上的所有日历。" = "Give Ardelva “Full Access” in Settings > Privacy & Security > Calendars to see all the calendars on your phone here.";
+"到期 %@" = "Expires %@";
+"到期后这条记忆不再使用，并在每日整理时删除。" = "After it expires, this memory is no longer used and is deleted during the daily upkeep.";
 "到期提醒（上午 9 点）" = "Due reminders (9 AM)";
 "到期日" = "Due date";
 "到期日期" = "Due date";
+"到期时间" = "Expires on";
 "到点后服务器以你的身份把内容发到任务专用的对话里，完成后推送结果（手机不用开着）。轻点打开对话，左滑编辑或删除，右滑立即运行。也可以直接对助理说「每天早上 8 点给我汇总新闻」。" = "At the scheduled time, the server sends the prompt as you to the task's own chat and pushes the result when done (your phone doesn't need to be on). Tap to open the chat, swipe left to edit or delete, swipe right to run now. You can also just tell the assistant \"Summarize the news for me every morning at 8\".";
 "到点后，这段内容会作为你的消息发给助理。" = "At the scheduled time, this is sent to the assistant as your message.";
 "剪贴板" = "Clipboard";
@@ -452,6 +464,7 @@
 "密码或三方客户端安全密码" = "Password or third-party client password";
 "密码或客户端专用密码" = "Password or client-specific password";
 "密钥 SECRET（可选）" = "SECRET key (optional)";
+"对助理的要求" = "Instructions for the assistant";
 "对方" = "Others";
 "对检索出的候选内容精排，决定最终放进对话的是哪几条。不配置也能用，但准确度会下降。" = "Re-ranks retrieved candidates to decide which ones go into the chat. Optional, but accuracy drops without it.";
 "对检索结果精排，决定最终放进对话的记忆。Qwen3-Reranker 在 vLLM 上通常需要套用官方指令模板；用「测试」看相关和无关内容的分数是否拉得开。" = "Re-ranks search results to decide which memories go into the chat. Qwen3-Reranker on vLLM usually needs the official instruction template; use \"Test\" to check that relevant and irrelevant content score clearly apart.";
@@ -471,6 +484,7 @@
 "工作" = "Work";
 "工作日" = "Weekdays";
 "工作日重复" = "Repeat on weekdays";
+"工作知识" = "Work knowledge";
 "工具" = "Tools";
 "工具出错率" = "Tool error rate";
 "工具名只能包含英文字母、数字、下划线和连字符，最长 64 个字符。" = "Tool names can only contain letters, digits, underscores and hyphens, up to 64 characters.";
@@ -522,6 +536,7 @@
 "开始会议记录" = "Start meeting notes";
 "开始录系统声音" = "Starting system audio recording";
 "开始录音" = "Start recording";
+"开始整理" = "Start";
 "开始日期" = "Start date";
 "引用" = "Quote";
 "引用它的笔记里会显示成找不到。" = "Notes that reference it will show it as missing.";
@@ -643,6 +658,7 @@
 "支持 Streamable HTTP 传输的远程 MCP 服务器。需要 OAuth 登录的服务器，请在服务商后台生成访问令牌后填入。" = "Remote MCP servers that support Streamable HTTP transport. For servers that need OAuth sign-in, generate an access token in the provider's dashboard and enter it here.";
 "支持 Word、Excel、PPT、PDF、图片和文本。长文档会分段翻译，译文可以导出为 Word / PDF。" = "Supports Word, Excel, PowerPoint, PDF, images and text. Long documents are translated in sections, and the translation can be exported as Word / PDF.";
 "收起键盘" = "Hide keyboard";
+"改写这一节" = "Replace this section";
 "改用应用专用密码连接（IMAP）" = "Use an app password instead (IMAP)";
 "放在" = "Location";
 "放弃" = "Discard";
@@ -653,6 +669,7 @@
 "整理" = "Upkeep";
 "整理完成：%lld 处修改" = "Consolidation done: %lld changes";
 "整理成一篇独立页面（会议、人、项目、文档……），这里留下链接" = "Turn it into its own page (meeting, person, project, document…) and leave a link here";
+"整理旧记忆" = "Organize old memories";
 "整理期间笔记又改过了，请重新生成" = "The note changed while it was being tidied up. Please generate again.";
 "整理用的模型" = "Model for memory upkeep";
 "整理笔记" = "Tidy up notes";
@@ -690,6 +707,7 @@
 "新建笔记" = "New note";
 "新建页面" = "New page";
 "新话题" = "New topic";
+"新页面" = "New page";
 "方式" = "Mode";
 "方法" = "Method";
 "无" = "None";
@@ -731,6 +749,7 @@
 "更多操作" = "More actions";
 "更换向量模型或维度后需要重建索引。服务器暂时连不上时，会自动退回关键词检索。" = "Rebuild the index after changing the embedding model or dimensions. If the server can't be reached, search falls back to keywords automatically.";
 "更新" = "Updated";
+"更新中" = "Updating";
 "更新记忆" = "Update memory";
 "替换原文" = "Replace original";
 "替换选中的 %lld 个字" = "Replace %lld selected characters";
@@ -779,7 +798,9 @@
 "本机" = "This device";
 "本机提取" = "On-device extraction";
 "本机提取（免费）" = "On-device extraction (free)";
+"条数" = "Items";
 "来自分享的内容，回复任意文字即可开始处理。" = "Shared content. Reply with anything to start processing it.";
+"来自对话「%@」" = "From the chat “%@”";
 "查找地址" = "Look up address";
 "查找或新建笔记…" = "Find or create a note…";
 "查找记忆" = "Search memory";
@@ -793,6 +814,7 @@
 "标签" = "Tags";
 "标题" = "Title";
 "标题，例如 早间新闻" = "Title, e.g. Morning news";
+"核心资料共 %lld 字，超过了约 1500 字，建议精简。" = "Core facts total %lld characters, more than about 1,500. Consider trimming them.";
 "核心资料（%lld）" = "Core facts (%lld)";
 "核心资料（每次对话都带上）" = "Core fact (included in every chat)";
 "检查" = "Checking";
@@ -820,6 +842,7 @@
 "正在建立索引 %lld/%lld" = "Indexing %1$lld/%2$lld";
 "正在把「%@」加入知识库" = "Adding \"%@\" to the knowledge base";
 "正在整理历史对话（%lld 段）" = "Processing past chats (%lld exchanges)";
+"正在整理旧记忆…" = "Organizing old memories…";
 "正在整理记忆…" = "Consolidating memory…";
 "正在朗读" = "Reading aloud";
 "正在检查…" = "Checking…";
@@ -833,6 +856,7 @@
 "正在运行" = "Running";
 "正在进行" = "Happening now";
 "正在进行 · %@" = "Now · %@";
+"正在重建工作知识…" = "Rebuilding work knowledge…";
 "正在重建索引…" = "Rebuilding index…";
 "步数" = "Steps";
 "每 %lld 分钟" = "Every %lld minutes";
@@ -914,6 +938,7 @@
 "添加附件" = "Add attachment";
 "清空" = "Empty";
 "清空回收站？" = "Empty Trash?";
+"清空工作知识，从知识库重新提炼？" = "Clear work knowledge and extract it again from the knowledge base?";
 "清空所有记忆" = "Erase all memories";
 "清空资料索引" = "Erase search index";
 "源码" = "Source";
@@ -1003,6 +1028,7 @@
 "等待你的确认…" = "Waiting for your confirmation…";
 "等待手机处理…" = "Waiting for the phone…";
 "等待确认（%lld）" = "Awaiting review (%lld)";
+"等待重新提炼的页面" = "Pages waiting to be re-extracted";
 "筛选" = "Filter";
 "筛选记忆" = "Filter memories";
 "简体中文" = "Simplified Chinese";
@@ -1077,6 +1103,7 @@
 "表头" = "Header";
 "衬线（Noto Serif）" = "Serif (Noto Serif)";
 "西班牙语" = "Spanish";
+"要写进页面的文字" = "Text to add to the page";
 "要在这里写什么？" = "What should go here?";
 "要怎么改这段？" = "How should this be changed?";
 "解析中" = "Parsing";
@@ -1096,11 +1123,13 @@
 "记忆 · %@" = "Memory · %@";
 "记忆 · %@ · 核心" = "Memory · %@ · core";
 "记忆热词 · %lld 个" = "Memory keywords · %lld";
+"记忆类型" = "Memory type";
 "记忆设置" = "Memory settings";
 "记忆（%lld）" = "Memories (%lld)";
 "记笔记" = "Take notes";
 "设为核心" = "Make core";
 "设置" = "Settings";
+"设置到期时间" = "Set an expiry date";
 "设置开机打开失败：%@" = "Couldn't set open at login: %@";
 "设置通知" = "Set notification";
 "访问令牌" = "Access token";
@@ -1148,6 +1177,7 @@
 "账号" = "Account";
 "账户" = "Accounts";
 "资料索引" = "Search index";
+"资料索引是对话、文档的检索片段，按问题召回。" = "The search index holds passages from chats and documents, retrieved by relevance to each question.";
 "超时" = "Timed out";
 "超过每天上限，没分析" = "Over daily limit, not analyzed";
 "跟随当前服务商" = "Same as current provider";
@@ -1172,6 +1202,7 @@
 "运行统计" = "Stats";
 "运行统计需要开启云端模式。" = "Stats require cloud mode.";
 "运行详情" = "Run details";
+"近期状态" = "Current status";
 "返回 Google 搜索结果。" = "Returns Google search results.";
 "还剩 %lld 天" = "%lld days left";
 "还有 %lld 段在上传" = "%lld segments still uploading";
@@ -1187,6 +1218,7 @@
 "还没有子页面。子页面的属性里写着「上级: \"[[%@]]\"」，和放在哪个文件夹无关。" = "No subpages yet. A page is a subpage when its properties say 上级: \"[[%@]]\" (Parent), whichever folder it's in.";
 "还没有定时任务" = "No scheduled tasks yet";
 "还没有对话" = "No chats yet";
+"还没有工作知识" = "No work knowledge yet";
 "还没有技能。" = "No skills yet.";
 "还没有标签。在笔记里写 #标签，或在属性里加 tags，就会出现在这里；用「项目/甲」这样的写法可以分层。" = "No tags yet. Write #tag in a note or add tags in its properties and they'll show up here; use \"project/a\" to nest them.";
 "还没有核心资料" = "No core facts yet";
@@ -1222,6 +1254,7 @@
 "连接状态" = "Connection";
 "连接远程 MCP 服务器（Streamable HTTP），它提供的工具会自动加入助理。" = "Connect remote MCP servers (Streamable HTTP); their tools are added to the assistant automatically.";
 "追加到已有" = "Append to existing";
+"追加到这一节" = "Append to this section";
 "退出" = "Quit";
 "退出登录" = "Sign out";
 "适度思考" = "Moderate thinking";
@@ -1242,6 +1275,7 @@
 "重命名" = "Rename";
 "重复" = "Repeat";
 "重建向量索引" = "Rebuild vector index";
+"重建工作知识" = "Rebuild work knowledge";
 "重排" = "Rerank";
 "重排服务不可用（%@）" = "Rerank service unavailable (%@)";
 "重排服务地址无效" = "Invalid rerank service URL";
@@ -1278,6 +1312,7 @@
 "静音麦克风" = "Mute";
 "韩语" = "Korean";
 "页面" = "Page";
+"页面修改建议直接写入" = "Write page suggestions directly";
 "页面名字" = "Page name";
 "预览" = "Preview";
 "预览文件" = "Preview file";
@@ -1290,6 +1325,7 @@
 "高优先级" = "High priority";
 "高德地图" = "Amap";
 "高德地图 Web 服务" = "Amap Web Service";
+"高级" = "Advanced";
 "麦克风中断：%@" = "Microphone interrupted: %@";
 "麦克风已静音" = "Microphone muted";
 "默认放在模板类型的文件夹（人、组织、项目、会议、文档、博客等），否则和当前页面放在一起。" = "By default, pages go into the folder for their template type (people, organizations, projects, meetings, documents, blog, etc.); otherwise next to the current page.";

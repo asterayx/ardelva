@@ -2,21 +2,60 @@ import SwiftUI
 
 // MARK: - 记忆首页
 
+/// 记忆页。云端模式分两个页签：「关于你」（个人记忆，可以增、改、删）和「工作知识」（知识库的热缓存，只读）。
+/// 本机模式只有个人记忆。见 docs/memory-cache.md
 struct MemoryView: View {
     @Environment(MemoryManager.self) private var memory
     @State private var filter = ""
     @State private var editing: MemoryItem?
     @State private var creating = false
+    @State private var tab: MemoryTab = .personal
+    @State private var confirmRebuild = false
 
-    private var core: [MemoryItem] { memory.memories.filter(\.core) }
-    private var others: [MemoryItem] {
-        let list = memory.memories.filter { !$0.core }
-        guard !filter.isEmpty else { return list }
-        return list.filter { $0.content.localizedCaseInsensitiveContains(filter) || $0.category.contains(filter) }
+    enum MemoryTab: Hashable { case personal, knowledge }
+
+    private var showKnowledge: Bool { memory.isCloud && tab == .knowledge }
+
+    private func matches(_ m: MemoryItem) -> Bool {
+        filter.isEmpty || m.content.localizedCaseInsensitiveContains(filter) || m.category.contains(filter)
+            || (m.source?.path ?? "").localizedCaseInsensitiveContains(filter)
+    }
+
+    private var personal: [MemoryItem] { memory.personalMemories }
+    private var core: [MemoryItem] { personal.filter(\.core) }
+
+    /// 非核心的个人记忆，按类别分组（类别顺序同 MemoryItem.categories，不认识的类别排在后面）
+    private var otherGroups: [(category: String, items: [MemoryItem])] {
+        var map: [String: [MemoryItem]] = [:]
+        for m in personal where !m.core && matches(m) { map[m.category, default: []].append(m) }
+        let known = MemoryItem.categories
+        let extra = map.keys.filter { !known.contains($0) }.sorted()
+        return (known + extra).compactMap { c in map[c].map { (category: c, items: $0) } }
+    }
+
+    /// 工作知识按来源页面分组
+    private var knowledgeGroups: [(path: String, items: [MemoryItem])] {
+        var map: [String: [MemoryItem]] = [:]
+        for m in memory.knowledgeMemories where matches(m) { map[m.source?.path ?? "", default: []].append(m) }
+        return map.keys.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            .map { (path: $0, items: map[$0] ?? []) }
     }
 
     var body: some View {
         List {
+            if memory.isCloud {
+                Section {
+                    Picker("记忆类型", selection: $tab) {
+                        Text("关于你").tag(MemoryTab.personal)
+                        Text("工作知识").tag(MemoryTab.knowledge)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                }
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
+            }
+
             if memory.status != nil || memory.lastError != nil {
                 Section {
                     if let s = memory.status { Label(s, systemImage: "hourglass") }
@@ -24,20 +63,26 @@ struct MemoryView: View {
                 }
             }
 
+            if !showKnowledge { migrationSection }
+
             if !memory.pending.isEmpty {
                 Section {
                     ForEach(memory.pending) { p in
-                        VStack(alignment: .leading, spacing: 8) {
-                            Text(memory.describe(p)).appFont(.callout)
-                            HStack {
-                                Button("保留") { Task { await memory.approve(p) } }
-                                    .buttonStyle(.borderedProminent)
-                                Button("忽略", role: .destructive) { Task { await memory.reject(p) } }
-                                    .buttonStyle(.bordered)
+                        if p.isPage {
+                            PagePendingRow(p: p)
+                        } else {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text(memory.describe(p)).appFont(.callout)
+                                HStack {
+                                    Button("保留") { Task { await memory.approve(p) } }
+                                        .buttonStyle(.borderedProminent)
+                                    Button("忽略", role: .destructive) { Task { await memory.reject(p) } }
+                                        .buttonStyle(.bordered)
+                                }
+                                .controlSize(.small)
                             }
-                            .controlSize(.small)
+                            .padding(.vertical, 2)
                         }
-                        .padding(.vertical, 2)
                     }
                 } header: {
                     Text("等待确认（\(memory.pending.count)）").appFont(.footnote)
@@ -45,53 +90,327 @@ struct MemoryView: View {
             }
 
             Section {
-                NavigationLink { KnowledgeView() } label: {
-                    LabeledContent("资料索引", value: String(localized: "\(memory.documents.count) 个文档 · \(memory.conversationChunks) 段对话"))
-                }
                 NavigationLink { MemoryLogView() } label: { Text("修改记录") }
                 NavigationLink { RecallTestView() } label: { Text("检索测试") }
                 NavigationLink { MemorySettingsView() } label: { Text("记忆设置") }
             }
 
-            Section {
-                if core.isEmpty { Text("还没有核心资料").foregroundStyle(.secondary) }
-                ForEach(core) { row($0) }
-            } header: {
-                Text("核心资料（\(core.count)）").appFont(.footnote)
-            } footer: {
-                Text("每次对话都会带上。其余记忆只在和问题相关时才会被检索出来。").appFont(.footnote)
-            }
-
-            Section {
-                ForEach(others) { row($0) }
-            } header: {
-                Text("记忆（\(memory.memories.count - core.count)）").appFont(.footnote)
-            }
+            if showKnowledge { knowledgeSections } else { personalSections }
         }
         .searchable(text: $filter, prompt: "筛选记忆")
         .navigationTitle("记忆")
         .toolbar {
-            Button { creating = true } label: { Image(systemName: "plus") }
-                .accessibilityLabel("添加记忆")
+            if !showKnowledge {
+                Button { creating = true } label: { Image(systemName: "plus") }
+                    .accessibilityLabel("添加记忆")
+            }
         }
         .sheet(item: $editing) { m in NavigationStack { MemoryEditView(original: m) } }
         .sheet(isPresented: $creating) { NavigationStack { MemoryEditView(original: nil) } }
+        .confirmationDialog("清空工作知识，从知识库重新提炼？", isPresented: $confirmRebuild, titleVisibility: .visible) {
+            Button("重建工作知识") { memory.rebuildKnowledge() }
+        }
         .refreshable { await memory.ensureEmbeddings() }
         .task { if memory.isCloud { await memory.refreshFromCloud() } }
+        // 迁移进行中：服务端只在完成时广播 memory_changed，这里定时刷新进度
+        .task(id: memory.migration?.state == "running") {
+            while memory.isCloud, memory.migration?.state == "running", !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(3))
+                await memory.refreshFromCloud()
+            }
+        }
+    }
+
+    // MARK: 关于你
+
+    @ViewBuilder private var personalSections: some View {
+        Section {
+            if core.isEmpty { Text("还没有核心资料").foregroundStyle(.secondary) }
+            ForEach(core.filter { matches($0) }) { row($0) }
+        } header: {
+            Text("核心资料（\(core.count)）").appFont(.footnote)
+        } footer: {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("每次对话都会带上。其余记忆只在和问题相关时才会被检索出来。").appFont(.footnote)
+                if let c = memory.coreChars, c > 1500 {
+                    Text("核心资料共 \(c) 字，超过了约 1500 字，建议精简。").appFont(.footnote).foregroundStyle(.orange)
+                }
+            }
+        }
+
+        ForEach(otherGroups, id: \.category) { g in
+            Section {
+                ForEach(g.items) { row($0) }
+            } header: {
+                Text(verbatim: "\(NSLocalizedString(g.category, comment: "")) · \(g.items.count)").appFont(.footnote)
+            }
+        }
     }
 
     private func row(_ m: MemoryItem) -> some View {
         Button { editing = m } label: {
             VStack(alignment: .leading, spacing: 3) {
                 Text(m.content).foregroundStyle(.primary)
-                Text(verbatim: "\(NSLocalizedString(m.category, comment: "")) · \(m.updated.formatted(date: .abbreviated, time: .omitted))")
-                    .appFont(.caption).foregroundStyle(.secondary)
+                Text(verbatim: meta(m)).appFont(.caption).foregroundStyle(.secondary)
             }
         }
         .swipeActions {
             Button("删除", role: .destructive) { Task { _ = await memory.delete(m.id) } }
             Button(m.core ? LocalizedStringKey("取消核心") : LocalizedStringKey("设为核心")) { Task { _ = await memory.update(m.id, core: !m.core) } }
                 .tint(.indigo)
+        }
+    }
+
+    private func meta(_ m: MemoryItem) -> String {
+        var s = "\(NSLocalizedString(m.category, comment: "")) · \(m.updated.formatted(date: .abbreviated, time: .omitted))"
+        if let e = m.expires {
+            s += " · " + String(localized: "到期 \(e.formatted(date: .abbreviated, time: .omitted))")
+        }
+        return s
+    }
+
+    /// 旧记忆迁移：还没做过时提示，进行中显示进度（云端）
+    @ViewBuilder private var migrationSection: some View {
+        if memory.isCloud, let mig = memory.migration {
+            if mig.state == "running" {
+                Section {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("正在整理旧记忆…", systemImage: "sparkles")
+                        if let t = mig.total, t > 0 {
+                            ProgressView(value: Double(min(mig.done ?? 0, t)), total: Double(t))
+                            Text(verbatim: "\(mig.done ?? 0)/\(t)").appFont(.caption).foregroundStyle(.secondary)
+                        } else {
+                            ProgressView()
+                        }
+                    }
+                    .padding(.vertical, 2)
+                }
+            } else if (mig.state ?? "none") == "none" && !personal.isEmpty {
+                Section {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("整理旧记忆", systemImage: "sparkles").appFont(.headline)
+                        Text("以前存成记忆的人、组织、项目的事实，会整理成页面修改建议，确认后写进知识库；其余的继续作为关于你的记忆保留，不会丢。")
+                            .appFont(.footnote).foregroundStyle(.secondary)
+                        Button("开始整理") { memory.migrateMemories() }
+                            .buttonStyle(.borderedProminent)
+                            .controlSize(.small)
+                    }
+                    .padding(.vertical, 2)
+                }
+            }
+        }
+    }
+
+    // MARK: 工作知识
+
+    @ViewBuilder private var knowledgeSections: some View {
+        Section {
+            LabeledContent("条数", value: "\(memory.knowledgeStats?.items ?? memory.knowledgeMemories.count)/\(memory.knowledgeStats?.max ?? 300)")
+            if let n = memory.knowledgeStats?.stale, n > 0 {
+                LabeledContent("更新中", value: "\(n)")
+            }
+            if let n = memory.knowledgeStats?.queued, n > 0 {
+                LabeledContent("等待重新提炼的页面", value: "\(n)")
+            }
+            Button("重建工作知识") { confirmRebuild = true }
+                .disabled(memory.knowledgeStats?.available?.value == false)
+        } header: {
+            Text("工作知识").appFont(.footnote)
+        } footer: {
+            Text("从知识库里人、组织、项目的页面提炼出的常用事实，只读。要修改，请编辑来源页面；页面一改，相关条目会自动更新。").appFont(.footnote)
+        }
+
+        if knowledgeGroups.isEmpty {
+            Section { Text("还没有工作知识").foregroundStyle(.secondary) }
+        }
+        ForEach(knowledgeGroups, id: \.path) { g in
+            Section {
+                ForEach(g.items) { knowledgeRow($0) }
+            } header: {
+                Text(verbatim: g.path.isEmpty ? "—" : g.path).appFont(.footnote)
+            }
+        }
+    }
+
+    private func knowledgeRow(_ m: MemoryItem) -> some View {
+        Button {
+            if let p = m.source?.path, !p.isEmpty { CloudPush.shared.openNote(p) }
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text(m.content).foregroundStyle(m.stale == true ? HierarchicalShapeStyle.secondary : HierarchicalShapeStyle.primary)
+                    Spacer(minLength: 4)
+                    if m.stale == true {
+                        Text("更新中")
+                            .appFont(.caption2)
+                            .foregroundStyle(.orange)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Color.orange.opacity(0.12), in: Capsule())
+                    }
+                }
+                Text(verbatim: knowledgeMeta(m)).appFont(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// [[页面#小节]] · v12 · 类型
+    private func knowledgeMeta(_ m: MemoryItem) -> String {
+        var parts: [String] = []
+        if let s = m.source {
+            parts.append(s.rev.map { "\(s.link) · v\($0)" } ?? s.link)
+        }
+        if !m.category.isEmpty { parts.append(NSLocalizedString(m.category, comment: "")) }
+        return parts.joined(separator: " · ")
+    }
+}
+
+// MARK: - 页面修改建议
+
+extension PendingOp {
+    /// 目标：页面名#小节
+    var pageTarget: String {
+        let name = MemorySource.pageName(preview?.path ?? page?.page ?? "")
+        let anchor = preview?.anchor ?? page?.anchor ?? ""
+        return anchor.isEmpty ? name : "\(name)#\(anchor)"
+    }
+}
+
+/// 待确认列表里的一条页面修改建议：目标页面和小节、差异、修改 / 写进页面 / 忽略
+struct PagePendingRow: View {
+    let p: PendingOp
+    @Environment(MemoryManager.self) private var memory
+    @State private var editing = false
+
+    private var error: String? {
+        guard let e = p.preview?.error, !e.isEmpty else { return nil }
+        return e
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: p.preview?.newPage == true ? "doc.badge.plus" : "doc.text")
+                    .foregroundStyle(.secondary)
+                Text(verbatim: p.pageTarget).bold().appFont(.callout).lineLimit(2)
+                if p.preview?.newPage == true {
+                    Text("新页面")
+                        .appFont(.caption2)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Color.accentColor.opacity(0.12), in: Capsule())
+                }
+            }
+            Text(p.page?.action == "replace" ? LocalizedStringKey("改写这一节") : LocalizedStringKey("追加到这一节"))
+                .appFont(.caption).foregroundStyle(.secondary)
+            if let r = p.page?.reason, !r.isEmpty {
+                Text(r).appFont(.caption).foregroundStyle(.secondary)
+            }
+            if let pv = p.preview, pv.before != nil || pv.after != nil {
+                PageDiffLines(before: pv.before ?? "", after: pv.after ?? "")
+            } else {
+                Text(p.page?.text ?? p.op.content ?? memory.describe(p)).appFont(.callout)
+            }
+            if let from = p.page?.from, !from.isEmpty {
+                Text("来自对话「\(from)」").appFont(.caption).foregroundStyle(.secondary)
+            }
+            if let error {
+                Label(error, systemImage: "exclamationmark.triangle").appFont(.footnote).foregroundStyle(.orange)
+            }
+            HStack {
+                Button("写进页面") { Task { await memory.approve(p) } }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(error != nil)
+                Button("修改") { editing = true }
+                    .buttonStyle(.bordered)
+                Button("忽略", role: .destructive) { Task { await memory.reject(p) } }
+                    .buttonStyle(.bordered)
+            }
+            .controlSize(.small)
+        }
+        .padding(.vertical, 2)
+        .sheet(isPresented: $editing) { NavigationStack { PageSuggestionEditView(p: p) } }
+    }
+}
+
+/// 按行比较一节修改前后的样子：新增绿色，删掉红色，没变的折叠
+struct PageDiffLines: View {
+    let before: String
+    let after: String
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ForEach(LineDiff.compact(before, after)) { c in
+                switch c {
+                case .skip(_, let n):
+                    Text("⋯ \(n) 行没变").font(.caption).foregroundStyle(Theme.tertiaryInk)
+                        .padding(.horizontal, 8).padding(.vertical, 2)
+                case .line(let l):
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        Text(verbatim: l.kind == .add ? "+" : l.kind == .del ? "−" : " ")
+                            .foregroundStyle(l.kind == .add ? Color.green : l.kind == .del ? Color.red : Theme.tertiaryInk)
+                            .frame(width: 12)
+                        Text(verbatim: l.text.isEmpty ? " " : l.text)
+                            .strikethrough(l.kind == .del, color: .red.opacity(0.5))
+                            .foregroundStyle(l.kind == .del ? Theme.secondaryInk : Theme.ink)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    .font(.system(.footnote, design: .monospaced))
+                    .padding(.horizontal, 8).padding(.vertical, 1)
+                    .background(l.kind == .add ? Color.green.opacity(0.12) : l.kind == .del ? Color.red.opacity(0.08) : Color.clear)
+                }
+            }
+        }
+        .padding(.vertical, 4)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Theme.codeBackground, in: RoundedRectangle(cornerRadius: 8))
+    }
+}
+
+/// 确认前修改页面修改建议的文字和写入方式（PATCH /api/memory/pending/:id）
+struct PageSuggestionEditView: View {
+    let p: PendingOp
+    @Environment(MemoryManager.self) private var memory
+    @Environment(\.dismiss) private var dismiss
+    @State private var text: String
+    @State private var action: String
+    @State private var saving = false
+
+    init(p: PendingOp) {
+        self.p = p
+        _text = State(initialValue: p.page?.text ?? p.op.content ?? "")
+        _action = State(initialValue: p.page?.action == "replace" ? "replace" : "append")
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                LabeledContent("页面", value: p.pageTarget)
+            }
+            Section {
+                Picker("写入方式", selection: $action) {
+                    Text("追加到这一节").tag("append")
+                    Text("改写这一节").tag("replace")
+                }
+                TextField("要写进页面的文字", text: $text, axis: .vertical)
+                    .lineLimit(3...12)
+            } footer: {
+                Text("写入时会在后面注明日期和来源对话。").appFont(.footnote)
+            }
+        }
+        .navigationTitle("修改建议")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+            ToolbarItem(placement: .confirmationAction) {
+                Button("保存") {
+                    let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Task {
+                        saving = true
+                        if await memory.editPending(p, text: t, action: action) { dismiss() }
+                        saving = false
+                    }
+                }
+                .disabled(saving || text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
         }
     }
 }
@@ -105,13 +424,20 @@ struct MemoryEditView: View {
     @State private var content: String
     @State private var category: String
     @State private var core: Bool
+    @State private var hasExpiry: Bool
+    @State private var expiry: Date
 
     init(original: MemoryItem?) {
         self.original = original
         _content = State(initialValue: original?.content ?? "")
         _category = State(initialValue: original?.category ?? "其他")
         _core = State(initialValue: original?.core ?? false)
+        _hasExpiry = State(initialValue: original?.expires != nil)
+        _expiry = State(initialValue: original?.expires ?? Calendar.current.date(byAdding: .day, value: 7, to: Date()) ?? Date())
     }
+
+    /// 到期时间只有云端支持，只给「近期状态」设置
+    private var canExpire: Bool { memory.isCloud && category == MemoryItem.expiringCategory }
 
     var body: some View {
         Form {
@@ -122,6 +448,16 @@ struct MemoryEditView: View {
                     ForEach(MemoryItem.categories, id: \.self) { Text(LocalizedStringKey($0)).tag($0) }
                 }
                 Toggle("核心资料（每次对话都带上）", isOn: $core)
+            }
+            if canExpire {
+                Section {
+                    Toggle("设置到期时间", isOn: $hasExpiry)
+                    if hasExpiry {
+                        DatePicker("到期时间", selection: $expiry, displayedComponents: .date)
+                    }
+                } footer: {
+                    Text("到期后这条记忆不再使用，并在每日整理时删除。").appFont(.footnote)
+                }
             }
             if let o = original {
                 Section {
@@ -141,11 +477,19 @@ struct MemoryEditView: View {
             ToolbarItem(placement: .confirmationAction) {
                 Button("保存") {
                     let t = content.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let newExpiry: Date? = canExpire && hasExpiry ? expiry : nil
                     Task {
                         if let o = original {
-                            _ = await memory.update(o.id, content: t, category: category, core: core)
+                            // 到期时间：云端才发；没变时不传
+                            var change: Date?? = nil
+                            if memory.isCloud {
+                                let old = o.expires.map { MemoryManager.dayString($0) }
+                                let new = newExpiry.map { MemoryManager.dayString($0) }
+                                if old != new { change = .some(newExpiry) }
+                            }
+                            _ = await memory.update(o.id, content: t, category: category, core: core, expires: change)
                         } else {
-                            _ = await memory.add(t, category: category, core: core)
+                            _ = await memory.add(t, category: category, core: core, expires: newExpiry)
                         }
                         dismiss()
                     }
@@ -335,6 +679,9 @@ struct MemorySettingsView: View {
                     Text("自动保存").tag(false)
                     Text("先给我确认").tag(true)
                 }
+                if memory.isCloud {
+                    Toggle("页面修改建议直接写入", isOn: bind(\.memoryPageEditsDirect, default: false))
+                }
                 Toggle("在对话中提示记忆变化", isOn: bind(\.memoryNotifyInChat, default: true))
                 Picker("整理用的模型", selection: Binding(get: { store.settings.memoryProviderID },
                                                      set: { store.settings.memoryProviderID = $0; store.save() })) {
@@ -344,7 +691,12 @@ struct MemorySettingsView: View {
             } header: {
                 Text("提取").appFont(.footnote)
             } footer: {
-                Text("每轮对话结束后，在后台让模型从这一轮里提取、更新或删除记忆。").appFont(.footnote)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("每轮对话结束后，在后台让模型从这一轮里提取、更新或删除记忆。").appFont(.footnote)
+                    if memory.isCloud {
+                        Text("关于人、组织、项目的事实会写进知识库页面。默认先放进待确认列表；直接写入时页面有历史版本，可以退回。读过网页等外部内容的一轮总是先确认。").appFont(.footnote)
+                    }
+                }
             }
 
             Section {
@@ -385,6 +737,16 @@ struct MemorySettingsView: View {
                 Text("检索服务").appFont(.footnote)
             } footer: {
                 Text("更换向量模型或维度后需要重建索引。服务器暂时连不上时，会自动退回关键词检索。").appFont(.footnote)
+            }
+
+            Section {
+                NavigationLink { KnowledgeView() } label: {
+                    LabeledContent("资料索引", value: String(localized: "\(memory.documents.count) 个文档 · \(memory.conversationChunks) 段对话"))
+                }
+            } header: {
+                Text("高级").appFont(.footnote)
+            } footer: {
+                Text("资料索引是对话、文档的检索片段，按问题召回。").appFont(.footnote)
             }
 
             Section {

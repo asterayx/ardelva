@@ -133,7 +133,7 @@ struct SettingsView: View {
             }
             Section {
                 NavigationLink { MemoryView() } label: {
-                    LabeledContent("记忆", value: String(localized: "\(memory.memories.count) 条"))
+                    LabeledContent("记忆", value: String(localized: "\(memory.personalMemories.count) 条"))
                 }
             } header: {
                 Text("记忆").appFont(.footnote)
