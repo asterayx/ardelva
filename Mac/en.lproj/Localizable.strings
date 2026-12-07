@@ -286,6 +286,7 @@
 "关于这篇" = "About this note";
 "关键词，例如 今天的科技新闻" = "Keywords, e.g. today's tech news";
 "关闭" = "Close";
+"关闭主菜单" = "Close main menu";
 "关闭图片输入后，照片和扫描件只发送 OCR 识别出的文字。Word / Excel / PPT / PDF 始终在手机上转成文字发送。" = "With image input off, photos and scans are sent as OCR text only. Word / Excel / PowerPoint / PDF files are always converted to text on the phone.";
 "其他" = "Other";
 "其他 IMAP 邮箱" = "Other IMAP mailbox";
@@ -821,6 +822,7 @@
 "替换选中的 %lld 个字" = "Replace %lld selected characters";
 "最后修改 %@" = "Last modified %@";
 "最外层" = "Top level";
+"最近" = "Recents";
 "最近 7 天" = "Previous 7 days";
 "最近出错" = "Recent errors";
 "最近出错的调用" = "Recent failed calls";
@@ -829,6 +831,7 @@
 "最近活跃 %@" = "Last active %@";
 "最近的会议" = "Recent meetings";
 "最近的处理记录" = "Recent activity";
+"最近的对话和打开过的笔记会列在这里" = "Recent chats and notes you opened show up here";
 "最近运行" = "Recent runs";
 "最长一次" = "Longest run";
 "最高优先级" = "Highest priority";

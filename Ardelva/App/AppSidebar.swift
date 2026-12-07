@@ -717,7 +717,9 @@ private struct MainMenuButton: ViewModifier {
         if enabled, let menu {
             content.toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button { menu.open() } label: { Image(systemName: "line.3.horizontal") }
+                    Button { menu.open() } label: {
+                        Image("ArdelvaSymbol").resizable().scaledToFit().frame(width: 26, height: 26)
+                    }
                         .accessibilityLabel("主菜单")
                 }
             }
@@ -732,6 +734,7 @@ extension View {
     func mainMenuButton(_ enabled: Bool = true) -> some View { modifier(MainMenuButton(enabled: enabled)) }
 }
 
+/// 手机的根：页面在上面，主菜单在下面；点左上角的 Ardelva 图标，页面整体右移露出主菜单（和 Claude iOS 一样）
 struct PhoneMenuRoot: View {
     @Environment(AppStore.self) private var store
     @State private var selection: SidebarItem
@@ -744,35 +747,40 @@ struct PhoneMenuRoot: View {
 
     var body: some View {
         GeometryReader { geo in
-            let width = min(320, geo.size.width * 0.85)
-            // 拖动关闭：只允许往左拖
-            let shift = open ? min(0, drag) : -width
-            let progress = max(0, min(1, (width + shift) / width))
-            ZStack(alignment: .leading) {
+            let width = min(geo.size.width * 0.82, 360)
+            // 打开时可以往左拖回去
+            let shift = open ? max(0, width + min(0, drag)) : 0
+            let progress = shift / width
+            ZStack(alignment: .topLeading) {
+                PhoneMainMenu(selection: selection, navigate: navigate)
+                    .frame(width: width)
+                    .opacity(0.4 + 0.6 * progress)
+                    .accessibilityHidden(!open)
+
                 SidebarDetail(item: selection)
                     .id(selection)
                     .environment(\.mainMenu, MainMenuAction { withAnimation(.snappy) { open = true } })
+                    .frame(width: geo.size.width, height: geo.size.height)
+                    .clipShape(RoundedRectangle(cornerRadius: 28 * progress, style: .continuous))
+                    .shadow(color: .black.opacity(0.18 * progress), radius: 16)
+                    .overlay {
+                        if open {
+                            // 盖住页面：点一下或往左拖关上菜单
+                            Color.black.opacity(0.12 * progress)
+                                .clipShape(RoundedRectangle(cornerRadius: 28 * progress, style: .continuous))
+                                .contentShape(Rectangle())
+                                .onTapGesture { close() }
+                                .gesture(DragGesture(minimumDistance: 8)
+                                    .updating($drag) { v, s, _ in s = v.translation.width }
+                                    .onEnded { v in
+                                        if v.translation.width < -width / 4 || v.predictedEndTranslation.width < -width / 2 { close() }
+                                    })
+                                .accessibilityLabel("关闭主菜单")
+                                .accessibilityAddTraits(.isButton)
+                        }
+                    }
+                    .offset(x: shift)
                     .accessibilityHidden(open)
-
-                Color.black.opacity(0.35 * progress)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(open)
-                    .onTapGesture { close() }
-
-                // 一直挂着（只是移到屏幕外），侧栏里的弹窗、展开状态不会丢
-                NavigationStack {
-                    AppSidebar(selection: selection, navigate: navigate)
-                }
-                .frame(width: width)
-                .background(Color(.systemBackground))
-                .shadow(color: .black.opacity(0.15 * progress), radius: 12)
-                .offset(x: shift)
-                .accessibilityHidden(!open)
-                .gesture(
-                    DragGesture(minimumDistance: 12)
-                        .updating($drag) { v, s, _ in s = v.translation.width }
-                        .onEnded { v in if v.translation.width < -width / 3 || v.predictedEndTranslation.width < -width / 2 { close() } }
-                )
             }
             .animation(.snappy, value: drag == 0)
         }
@@ -790,5 +798,207 @@ struct PhoneMenuRoot: View {
         selection = item
         if store.selectedTab != item.tab { store.selectedTab = item.tab }
         close()
+    }
+}
+
+/// 手机主菜单：上面是各个去处，下面「最近」是最近的对话和笔记，全部同一个缩进；点了换到那个页面
+private struct PhoneMainMenu: View {
+    let selection: SidebarItem
+    let navigate: (SidebarItem) -> Void
+    @Environment(AppStore.self) private var store
+    @Environment(AgentRunner.self) private var runner
+    @Environment(CloudSession.self) private var cloud
+    @Environment(NotesStore.self) private var notes
+    @Environment(RunWatch.self) private var watch
+    @State private var showSearch = false
+
+    private enum Recent: Identifiable {
+        case conversation(Conversation)
+        case note(String, Date)
+        var id: String {
+            switch self {
+            case .conversation(let c): return c.id.uuidString
+            case .note(let p, _): return "n:" + p
+            }
+        }
+        var date: Date {
+            switch self {
+            case .conversation(let c): return c.updatedAt
+            case .note(_, let d): return d
+            }
+        }
+    }
+
+    /// 最近的对话和笔记合在一起，按时间排（笔记用修改时间）
+    private var recent: [Recent] {
+        let convs = store.conversations.sorted { $0.updatedAt > $1.updatedAt }.prefix(20).map(Recent.conversation)
+        let byKey = Dictionary(notes.items.map { (NotePaths.key($0.path), $0) }, uniquingKeysWith: { a, _ in a })
+        let paths = notes.recent.lazy.filter { NotePaths.isMarkdown($0) }.compactMap { byKey[NotePaths.key($0)] }.prefix(10)
+        let ns = paths.map { Recent.note($0.path, $0.modified) }
+        return Array((convs + ns).sorted { $0.date > $1.date }.prefix(30))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Ardelva").appFont(.title, .serif, weight: .semibold).foregroundStyle(Theme.ink)
+                Spacer()
+                Button { showSearch = true } label: {
+                    Image(systemName: "magnifyingglass")
+                        .font(.title3)
+                        .foregroundStyle(Theme.ink)
+                        .frame(width: 44, height: 44)
+                        .background(Circle().fill(Color.primary.opacity(0.08)))
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("快速打开")
+            }
+            .padding(.leading, 20).padding(.trailing, 12).padding(.vertical, 8)
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    row("助理", icon: "bubble.left.and.bubble.right", item: .chats,
+                        badge: runner.busyConversationIDs.count) { store.showConversationList = true; navigate(.chats) }
+                    row("知识库", icon: "note.text", item: .notes) { notes.showRoot = true; navigate(.notes) }
+                    row("计划", icon: "calendar.badge.checkmark", item: .plan) { navigate(.plan) }
+                    row("翻译", icon: "character.bubble", item: .translate) { navigate(.translate) }
+                    row("记忆", icon: "brain.head.profile", item: .memory) { navigate(.memory) }
+                    if cloud.isActive {
+                        row("定时任务", icon: "alarm", item: .tasks) { navigate(.tasks) }
+                        row("运行统计", icon: "chart.bar", item: .stats) { navigate(.stats) }
+                    }
+                    row("工具", icon: "wrench.and.screwdriver", item: .tools) { navigate(.tools) }
+
+                    Text("最近")
+                        .appFont(.subheadline)
+                        .foregroundStyle(Theme.tertiaryInk)
+                        .padding(.horizontal, 20)
+                        .padding(.top, 18).padding(.bottom, 6)
+                        .accessibilityAddTraits(.isHeader)
+                    let list = recent
+                    if list.isEmpty {
+                        Text("最近的对话和打开过的笔记会列在这里")
+                            .appFont(.footnote).foregroundStyle(Theme.tertiaryInk)
+                            .padding(.horizontal, 20)
+                    }
+                    ForEach(list) { r in recentRow(r) }
+                }
+                .padding(.horizontal, 8)
+                .padding(.bottom, 90)
+            }
+            .scrollIndicators(.hidden)
+        }
+        .overlay(alignment: .bottom) { bottomBar }
+        .background(Color(.systemBackground))
+        .sheet(isPresented: $showSearch) {
+            QuickOpenSheet { p in showSearch = false; openNote(p) }
+        }
+    }
+
+    // 最下面：左边设置，右边新建对话（和 Claude 的头像 + 「新建会话」一样）
+    private var bottomBar: some View {
+        HStack {
+            Button { navigate(.settings) } label: {
+                Image(systemName: "gearshape")
+                    .font(.title3)
+                    .foregroundStyle(Theme.ink)
+                    .frame(width: 52, height: 52)
+                    .background(Circle().fill(.regularMaterial))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("设置")
+            Spacer()
+            Button {
+                navigate(.chats)
+                store.openConversationID = UUID()
+            } label: {
+                Label("新对话", systemImage: "plus")
+                    .appFont(.body, weight: .medium)
+                    .padding(.horizontal, 22).frame(height: 52)
+                    .foregroundStyle(Color(.systemBackground))
+                    .background(Capsule().fill(Theme.ink))
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 20)
+        .padding(.bottom, 8)
+        .background(alignment: .bottom) {
+            LinearGradient(colors: [Color(.systemBackground).opacity(0), Color(.systemBackground)], startPoint: .top, endPoint: .center)
+                .frame(height: 110)
+                .ignoresSafeArea()
+                .allowsHitTesting(false)
+        }
+    }
+
+    private func row(_ title: LocalizedStringKey, icon: String, item: SidebarItem, badge: Int = 0, action: @escaping () -> Void) -> some View {
+        let active = selection == item
+        return Button(action: action) {
+            HStack(spacing: 14) {
+                Image(systemName: icon)
+                    .font(.title3)
+                    .frame(width: 28)
+                    .foregroundStyle(Theme.ink)
+                Text(title)
+                    .appFont(.title3)
+                    .foregroundStyle(Theme.ink)
+                    .lineLimit(1)
+                if badge > 0 {
+                    SidebarRunningBadge(count: badge)
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 12).padding(.vertical, 12)
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(active ? Color.primary.opacity(0.1) : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    @ViewBuilder private func recentRow(_ r: Recent) -> some View {
+        switch r {
+        case .conversation(let c):
+            let active = selection == .chats && store.visibleConversationID == c.id
+            recentButton(title: c.title.isEmpty ? String(localized: "新对话") : c.title, icon: "bubble.left", active: active,
+                         running: runner.isBusy(in: c.id), unread: watch.unread.contains(c.id)) {
+                navigate(.chats)
+                store.openConversationID = c.id
+            }
+        case .note(let p, _):
+            let active = selection == .notes && notes.visiblePath.map { NotePaths.key($0) == NotePaths.key(p) } == true
+            recentButton(title: NotePaths.baseName(p), icon: "doc.text", active: active, running: false, unread: false) { openNote(p) }
+        }
+    }
+
+    private func recentButton(title: String, icon: String, active: Bool, running: Bool, unread: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 14) {
+                Image(systemName: icon)
+                    .font(.title3)
+                    .frame(width: 28)
+                    .foregroundStyle(Theme.secondaryInk)
+                Text(title)
+                    .appFont(.title3)
+                    .foregroundStyle(Theme.ink)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+                if running {
+                    ProgressView().controlSize(.small).accessibilityLabel("正在运行")
+                } else if unread {
+                    Circle().fill(Color.accentColor).frame(width: 8, height: 8).accessibilityLabel("有新回复")
+                }
+            }
+            .padding(.horizontal, 12).padding(.vertical, 12)
+            .background(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(active ? Color.primary.opacity(0.1) : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private func openNote(_ path: String) {
+        navigate(.notes)
+        notes.openPath = path
     }
 }

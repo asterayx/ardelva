@@ -14,6 +14,9 @@
 "收起" = "Collapse";
 "已展开" = "Expanded";
 "主菜单" = "Main menu";
+"关闭主菜单" = "Close main menu";
+"最近" = "Recents";
+"最近的对话和打开过的笔记会列在这里" = "Recent chats and notes you opened show up here";
 "已收起" = "Collapsed";
 "清除" = "Clear";
 "打开过的笔记会列在这里" = "Notes you open will show up here";
