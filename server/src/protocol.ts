@@ -71,6 +71,8 @@ export interface AppSettings {
   translateProviderID?: string | null;
   memoryAuto?: boolean | null;
   memoryConfirm?: boolean | null;
+  /// 云端新增：对话后提取出的页面修改建议直接写进页面（true），还是先进待确认列表（默认 false）
+  memoryPageEditsDirect?: boolean | null;
   memoryProviderID?: string | null;
   memoryDailyConsolidate?: boolean | null;
   memoryNotifyInChat?: boolean | null;

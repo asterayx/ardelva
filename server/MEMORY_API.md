@@ -2,6 +2,12 @@
 
 云端长期记忆系统的 HTTP 接口，给 iOS 客户端的「设置 > 记忆」页面用。实现见 `src/memory/`。
 
+记忆分两种（设计见 `docs/memory-cache.md`），共用 `memories` 列表，用 `kind` 区分：
+
+- **个人记忆**（`kind: "personal"`）：关于用户本人，从对话里提取，可以增、改、删、撤销。界面「关于你」页签。
+- **工作知识**（`kind: "knowledge"`）：从知识库实体页（人、组织、项目）提炼的热缓存，每条带来源（`source`），只读；页面一改就作废（`stale`），后台约 2 分钟后重新提炼。界面「工作知识」页签。
+- 关于人、组织、项目的客观事实不再存成个人记忆，而是生成「页面修改建议」（`PendingOp.kind == "page"`），确认后写进页面。
+
 通用约定：
 
 - 请求和响应都是 JSON（`Content-Type: application/json`），鉴权方式与其它 `/api/*` 接口相同。
@@ -22,17 +28,48 @@
   "core": false,             // 核心资料：每轮对话都带上，最多 20 条
   "sourceConv": "UUID 或 null", // 从哪个对话提取的
   "created": 1764800000000,
-  "updated": 1764800000000
+  "updated": 1764800000000,
+  // 以下为新增字段（旧数据、旧客户端：没有 kind 时按 personal）
+  "kind": "personal" | "knowledge",
+  "expires": 1765555200000 | null,   // 近期状态的到期时间（那一天结束时）；到期后不再召回，每日对账时删除并记一条「近期状态到期」
+  "source": null | {                  // 只有 knowledge 有
+    "noteId": "笔记 id",               // 用 id 不用路径：改名、移动不受影响
+    "path": "客户/华东机械.md",          // 提炼时的路径（显示用）
+    "anchor": "联系人",                 // 小节：标题文字或 ^块ID；"" = 整篇。链接写 [[华东机械#联系人]]
+    "hash": "3f2a…（16 位）",           // 提炼时那一节的哈希
+    "rev": 12                          // 提炼时笔记的版本号（显示「v12」）
+  },
+  "stale": false,                     // knowledge：来源变了，等待重新提炼（显示「更新中」），期间不交给模型
+  "hits": 3,                          // 被召回交给模型的次数
+  "lastUsed": 1764800000000 | null
 }
 ```
 
-类别（`category`）只能是：`个人信息`、`偏好`、`工作`、`人际关系`、`计划日程`、`健康`、`习惯`、`其他`。传入其它值会被改成 `其他`。
+个人记忆的类别（`category`）只能是：`个人信息`、`偏好`、`对助理的要求`、`工作`、`人际关系`、`计划日程`、`近期状态`、`健康`、`习惯`、`其他`（`对助理的要求`、`近期状态` 是新加的）。传入其它值会被改成 `其他`。知识缓存的 `category` 是来源页面的类型（`人`、`组织`、`项目` 或自定义的实体类型）。
 
 ### MemoryOp（模型提出的修改）
 
 ```json
 { "op": "add" | "update" | "delete", "id": "string|null", "content": "string|null",
-  "category": "string|null", "core": "boolean|null", "reason": "string|null" }
+  "category": "string|null", "core": "boolean|null", "reason": "string|null",
+  "expires": "number|null（可选；update 时没有这个键 = 不变，null = 清除）" }
+```
+
+只作用于个人记忆：对知识缓存的 update / delete 会被忽略。
+
+### PageSuggestion（页面修改建议）
+
+```json
+{
+  "page": "客户/华东机械.md",       // 目标页面：路径或名字（按路径、[[链接]]、标题、别名查找）
+  "anchor": "联系人",               // 小节标题或 ^块ID；"" = 页面末尾
+  "action": "append" | "replace",   // 追加到这一节末尾 / 替换这一节的正文（标题保留）。小节不存在时在页面末尾新建这一节
+  "text": "- 李经理负责售后",        // 写进页面的 Markdown；写入时每条后面补上「（日期，来自对话「标题」）」
+  "newPage": { "type": "人", "title": "韩梅梅" } | null,  // 页面不存在时按类型模板新建（放在类型的默认文件夹）
+  "reason": "string|null",
+  "from": "来源对话的标题 | null",
+  "sourceIds": ["记忆 id"]          // 只有迁移产生的建议有：确认写进页面后删除这些个人记忆
+}
 ```
 
 ### PendingOp（开启「确认后保存」时等待确认的修改）
@@ -43,10 +80,24 @@
   "batch": "UUID",           // 同一次提取/整理产生的修改共用一个 batch
   "ts": 1764800000000,
   "op": MemoryOp,
-  "convID": "UUID 或 null",   // 定期整理产生的为 null
-  "detail": "修改：用户住在杭州\n→ 用户住在上海"   // 服务端新增：给用户看的说明
+  "convID": "UUID 或 null",   // 定期整理、迁移产生的为 null
+  "detail": "修改：用户住在杭州\n→ 用户住在上海",  // 服务端新增：给用户看的说明
+  "kind": "memory" | "page",  // 新增；没有时按 memory
+  // kind == "page" 时：op 为 {"op": "page", "content": 建议的文字}（旧客户端照常能解码），另有
+  "page": PageSuggestion,
+  "preview": {                 // 差异预览，按页面当前内容现算
+    "path": "客户/华东机械.md" | null,   // 新建时是「标题.md」；找不到页面为 null
+    "noteId": "笔记 id" | null,
+    "anchor": "联系人",
+    "before": "## 联系人\n\n- 王总负责采购",          // 这一节现在的样子（新页面、新小节为 ""）
+    "after": "## 联系人\n\n- 王总负责采购\n\n- 李经理负责售后（2026-12-07，来自对话「…」）",
+    "newPage": false,
+    "error": null | "没有找到页面「…」"            // 不能应用的原因（确认会返回 409）
+  }
 }
 ```
+
+页面修改建议的 `detail`：`写进页面 [[页面#小节]]（新建）：<文字>`（replace 为「改写页面」）。
 
 `detail` 的格式：`新增：<内容>`；`修改：<原内容>\n→ <新内容>`；`删除：<原内容>`（有原因时再加 `\n原因：<原因>`）。原记忆已不存在时 `<原内容>` 为 `（已不存在）`。
 
@@ -123,15 +174,30 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
   "vocabulary": ["张三", "Ardelva"], // 从记忆里提取的语音识别热词（不含用户自定义热词）
   "status": "正在建立索引 32/120" | null,   // 后台任务进度
   "lastError": "提取记忆失败：…" | null,
-  "lastConsolidation": 1764800000000 | null  // 服务端新增：上次定期整理时间
+  "lastConsolidation": 1764800000000 | null,  // 服务端新增：上次定期整理时间
+  "knowledge": {                     // 新增：工作知识（知识缓存）的概况
+    "items": 120, "stale": 2,        // 条数、更新中的条数
+    "max": 300,                      // 上限
+    "queued": 1,                     // 等待重新提炼的页面数
+    "available": true                // 服务端能访问笔记库（false 时「重建」不可用）
+  },
+  "coreChars": 860,                  // 新增：常驻（核心资料）的总字数，超过约 1500 时提醒用户精简
+  "migration": {                     // 新增：旧记忆迁移的进度
+    "state": "none" | "running" | "done",
+    "done": 40, "total": 52,         // 已处理 / 本次要处理的记忆条数
+    "suggestions": 6,                // 生成的页面修改建议组数（累计）
+    "at": 1764800000000 | null
+  }
 }
 ```
+
+`memories` 里两种都有：「关于你」页签显示 `kind != "knowledge"` 的，「工作知识」页签显示 `kind == "knowledge"` 的（每条显示 `[[页面名#anchor]] · v{rev}`，`stale` 显示「更新中」，「编辑」打开来源页面）。
 
 ### POST /api/memory
 
 手动新增一条记忆。
 
-请求：`{"content": "用户是素食者", "category": "健康", "core": true}`（`category` 默认 `其他`，`core` 默认 false；核心资料已满 20 条时 `core` 会被忽略）
+请求：`{"content": "用户是素食者", "category": "健康", "core": true, "expires": null}`（`category` 默认 `其他`，`core` 默认 false；核心资料已满 20 条时 `core` 会被忽略；`expires` 可以是毫秒数或 `"YYYY-MM-DD"`（那一天结束时到期））
 
 响应：`200` + `MemoryItem`。内容与已有记忆完全相同时返回已有那条；与某条记忆向量相似度 > 0.95 时返回 `409 {"error": …}`。`content` 为空返回 `400`。
 
@@ -141,13 +207,13 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
 
 ### PATCH /api/memory/:id
 
-请求：`{"content"?: string, "category"?: string, "core"?: boolean}`（只改传了的字段；空字符串的 content 忽略）
+请求：`{"content"?: string, "category"?: string, "core"?: boolean, "expires"?: number | "YYYY-MM-DD" | null}`（只改传了的字段；空字符串的 content 忽略；`expires: null` 清除到期时间）
 
-响应：`200` + 修改后的 `MemoryItem`（没有实际变化时返回原样，不记修改记录）。不存在返回 `404`。
+响应：`200` + 修改后的 `MemoryItem`（没有实际变化时返回原样，不记修改记录）。不存在返回 `404`；知识缓存返回 `409`（只能改来源页面）。
 
 ### DELETE /api/memory/:id
 
-响应：`{"ok": true}`；不存在返回 `404`。
+响应：`{"ok": true}`；不存在返回 `404`；知识缓存返回 `409`。
 
 ### GET /api/memory/logs?limit=300
 
@@ -162,6 +228,12 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
 ### POST /api/memory/pending/:id/approve
 
 按待确认的修改执行（修改记录的 note 为「确认后保存」，batch 沿用待确认条目的 batch）。响应 `{"ok": true}`；不存在返回 `404`。
+
+页面修改建议：写进页面（需要时按类型模板新建页面），同一步提炼这一节，新的工作知识立即生效；迁移来的建议写进去后删除 `sourceIds` 里的个人记忆（修改记录的 note 为「已写进页面「页面名」」，可以撤销）。页面找不到又没有 `newPage` 时返回 `409 {"error"}`，条目留在列表里。
+
+### PATCH /api/memory/pending/:id
+
+确认前修改一条页面修改建议。请求：`{"page"?, "anchor"?, "action"?: "append"|"replace", "text"?, "newPage"?: {"type","title"} | null}`。响应：修改后的 `PendingOp`（带新的 `preview`）；不是页面修改建议返回 `404`。
 
 ### POST /api/memory/pending/:id/reject
 
@@ -196,6 +268,16 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
 
 立即做一次记忆整理（合并重复、修正矛盾、删除过期、调整核心资料）。开启「确认后保存」时结果进入待确认列表。响应 `{"ok": true, "queued": true}`。
 
+### POST /api/memory/knowledge/rebuild → 202
+
+「重建」：清空工作知识，从知识库的全部实体页重新提炼。响应 `{"ok": true, "queued": true}`；服务端访问不了笔记库时 `409`。
+
+### POST /api/memory/migrate → 202
+
+一次性迁移：由模型把现有个人记忆分成两类——个人记忆补上类别（近期状态补上到期时间，`core` 不变）；关于人、组织、项目的客观事实按目标页面分组，生成页面修改建议放进待确认列表（`sourceIds` 是来源记忆，确认写进页面后才删除；不确认的继续作为个人记忆保留）。
+
+请求：`{"force"?: false}`。已经做过（`migration.state == "done"`）时不再执行，除非 `force: true`（只处理之前没处理过、也不在待确认建议里的记忆）。进度在 `GET /api/memory` 的 `migration`。响应 `{"ok": true, "queued": true, "migration": {...}}`。
+
 ### POST /api/memory/vocabulary/refresh → 202
 
 重新从记忆生成语音识别热词。响应 `{"ok": true, "queued": true}`。
@@ -223,7 +305,7 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
 
 请求：`{"memories": true, "knowledge": false}`
 
-- `memories: true`：删除所有记忆、修改记录、待确认条目，并清空语音热词
+- `memories: true`：删除所有记忆（个人记忆和工作知识）、修改记录、待确认条目，并清空语音热词
 - `knowledge: true`：删除所有对话和文档片段
 
 响应：`{"ok": true}`。
@@ -234,8 +316,9 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
 | --- | --- | --- |
 | `memoryAuto` | true | 每轮对话后自动提取记忆 |
 | `memoryConfirm` | false | 提取/整理的修改先进入待确认列表 |
+| `memoryPageEditsDirect` | false | 页面修改建议直接写进页面（页面有历史版本）；默认先进待确认列表。读过网页等外部内容的一轮总是先确认 |
 | `memoryProviderID` | 当前服务商 | 记忆整理用的模型 |
-| `memoryDailyConsolidate` | true | 每天（间隔 ≥ 20 小时、记忆 ≥ 10 条）自动整理 |
+| `memoryDailyConsolidate` | true | 每天（间隔 ≥ 20 小时、个人记忆 ≥ 10 条）自动整理。每晚对账（删除到期的近期状态、核对工作知识的哈希、补进过去 7 天 `note_read` 读过 ≥ 3 次的实体页、淘汰 30 天没用到的、总量不超过 300 条）不受这个开关影响 |
 | `memoryNotifyInChat` | true | 记忆有变化时在对话里插一条提示消息 |
 | `memoryContextualDocs` | true | 文档入库时先概括全文，再给每段写上下文说明 |
 | `memoryIndexConversations` | true | 每轮对话存进对话知识库 |
@@ -246,3 +329,10 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
 | `memoryLastConsolidation` | — | 服务端只读：与服务端自己记录的时间取较新者。服务端整理后不会改写客户端的设置，以 `GET /api/memory` 的 `lastConsolidation` 为准 |
 
 向量服务和重排服务取 `activeServiceIDs["embedding"]` / `activeServiceIDs["rerank"]` 指定的服务，没有指定时取该类第一个；`dimensions` 用于 MRL 截断，`qwenTemplate` 打开 Qwen3 的查询指令和重排模板。服务没有填 Key 时，借用同一主机上的模型服务商的 Key。
+
+## 工作知识（知识缓存）的规则
+
+- 只有大类为「实体」的页面（人、组织、项目及模板里定义的实体类型）参与提炼。提炼的单位是页面的二级标题（`##`）各一节；没有二级标题时整篇一节。每节 0 到 5 条，每条一句话。
+- 小节哈希：这一节原文（标题到下一个同级标题，或 `^块ID` 那一段）规范化空白后 sha256 的前 16 位。
+- 笔记保存时（任何端、合并、从回收站恢复）立即核对引用它的小节：哈希不变的不动；变了或小节不在了的标为 `stale`，约 2 分钟没有新的修改后重新提炼（由 Durable Object 的 alarm 触发）。笔记删除时它的工作知识全部删除；从回收站恢复时整篇重新提炼。
+- 召回时跳过 `stale` 的条目；本来会被召回的换成一行「关于「页面 · 小节」的记忆正在更新，需要时用 note_read 读 [[页面#小节]]。」交给模型的条目 `hits + 1`、更新 `lastUsed`。

@@ -6,7 +6,7 @@ import { Store } from "./store";
 import { Runner } from "./runner";
 import { SecretBox, sendPush } from "./secure";
 import { completeText } from "./llm";
-import { MemoryService } from "./memory";
+import { MemoryService, notesBridge, type MemoryNotes } from "./memory";
 import { TaskService, localParts } from "./tasks";
 import { Sessions, type Profile } from "./sessions";
 import { applyOps, publicConfig, type ConfigOp } from "./configsync";
@@ -45,6 +45,7 @@ export class UserAgent extends DurableObject<Env> {
   private runner: Runner;
   private tasks: TaskService;
   private notes: NotesService;
+  private notesBridge?: MemoryNotes;
   private skills: SkillsService;
   private meetings: MeetingService;
   private calendar: CalendarService;
@@ -84,6 +85,9 @@ export class UserAgent extends DurableObject<Env> {
       },
       changed: () => this.emit({ type: "memory_changed" }),
       timeZone: () => this.store.config().settings.timeZone || "Asia/Shanghai",
+      // notes 在后面创建；用到时（对话后、alarm）早已就绪
+      notes: () => (this.notes ? (this.notesBridge ??= notesBridge(this.notes, () => this.timeZone())) : null),
+      wakeAt: (at) => { this.ctx.waitUntil(this.wakeAt(at)); },
     });
     this.memory.init();
     this.runner = new Runner({
@@ -118,6 +122,9 @@ export class UserAgent extends DurableObject<Env> {
       changed: (seq) => this.emit({ type: "notes_changed", notesSeq: seq }, false),
       index: (id, path, text) => this.memory.indexNote(id, path, text),
       unindex: (id) => this.memory.deleteNote(id),
+      // 知识缓存：保存后马上核对引用的小节，变了的作废（不交给模型），2 分钟后重新提炼
+      saved: (id, path, content) => { this.ctx.waitUntil(this.memory.sourceChanged(id, content, path).catch((e) => console.error("memory source", e))); },
+      read: (id) => this.memory.noteRead(id),
       timeZone: () => this.timeZone(),
       settings: () => noteSettings(this.store.config().settings),
       objectId: () => this.ctx.id.toString(),
@@ -366,6 +373,7 @@ export class UserAgent extends DurableObject<Env> {
     if (this.store.runs().some((r) => r.state === "running")) {
       await this.ctx.storage.setAlarm(Date.now() + 500);
     } else {
+      try { await this.memory.runDue(); } catch (e) { console.error("memory derive", e); }
       try { await this.memory.consolidateIfDue(); } catch (e) { console.error("consolidate", e); }
       try { await this.calendar.syncIfDue(); } catch (e) { console.error("calendar", e); }
       try { await this.meetings.runDue(); } catch (e) { console.error("meetings", e); }
@@ -375,7 +383,8 @@ export class UserAgent extends DurableObject<Env> {
       const nextCal = this.calendar.nextSyncAt();
       const nextMeeting = this.meetings.nextDueAt();
       const nextMail = this.mail.nextCheckAt();
-      await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, Math.min(nextTask ?? Infinity, nextCal ?? Infinity, nextMeeting ?? Infinity, nextMail ?? Infinity, Date.now() + 3600_000)));
+      const nextMemory = this.memory.nextDueAt();
+      await this.ctx.storage.setAlarm(Math.max(Date.now() + 1000, Math.min(nextTask ?? Infinity, nextCal ?? Infinity, nextMeeting ?? Infinity, nextMail ?? Infinity, nextMemory ?? Infinity, Date.now() + 3600_000)));
     }
   }
 

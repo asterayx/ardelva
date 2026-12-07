@@ -377,6 +377,21 @@ const memory: Record<string, string> = {
   "query 为空": "query is empty",
   "attachmentId 和 textKey 不能为空": "attachmentId and textKey are required",
   "没有这条记忆": "No such memory",
+  // 工作知识（知识缓存、页面修改建议、迁移）
+  "已写进页面：{pages}（页面有历史版本，可以退回）": "Written to pages: {pages} (pages keep their history, so this can be reverted)",
+  "有 {n} 条页面修改建议等待确认，到 设置 > 记忆 中查看。": "{n} page {n:edit is:edits are} waiting for review in Settings > Memory.",
+  "近期状态到期": "Expired",
+  "迁移整理": "Sorted during migration",
+  "已写进页面「{name}」": "Written to page \"{name}\"",
+  "提炼知识缓存失败：{error}": "Updating work knowledge failed: {error}",
+  "正在提炼知识缓存 {done}/{total}": "Rebuilding work knowledge {done}/{total}",
+  "正在整理旧记忆 {done}/{total}": "Sorting existing memories {done}/{total}",
+  "整理旧记忆失败：{error}": "Sorting existing memories failed: {error}",
+  "模型输出无法解析": "The model output couldn't be parsed",
+  "笔记库不可用": "Notes aren't available",
+  "没有找到页面「{name}」": "Page \"{name}\" not found",
+  "没有这条页面修改建议": "No such page edit",
+  "工作知识来自知识库页面，请修改来源页面": "Work knowledge comes from your pages. Edit the source page instead",
 };
 
 export const en: Record<string, string> = { ...general, ...run, ...tasks, ...assist, ...attach, ...notes, ...meetings, ...calendar, ...mail, ...skills, ...memory };

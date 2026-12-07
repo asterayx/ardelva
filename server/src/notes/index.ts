@@ -48,6 +48,10 @@ export interface NotesDeps {
   /// 进知识库 / 从知识库删除
   index: (id: string, path: string, text: string) => Promise<void>;
   unindex: (id: string) => void;
+  /// Markdown 笔记的内容刚写入（保存、合并、恢复）：记忆服务据此让引用它的知识缓存作废（不等 30 秒的知识库索引）
+  saved?: (id: string, path: string, content: string) => void;
+  /// 助理用 note_read 读了一篇 Markdown 笔记（记忆服务统计热数据）
+  read?: (id: string) => void;
   timeZone: () => string;
   /// 用户的笔记设置（模板文件夹、日记文件夹和文件名格式）
   settings?: () => NoteSettings;
@@ -624,6 +628,7 @@ export class NotesService {
     );
     this.saveRev(id, rev, content, hash, mtime, device);
     this.scheduleIndex();
+    try { this.d.saved?.(id, path, content); } catch { /* 不影响保存 */ }
     return this.byId(id)!;
   }
 
@@ -1537,6 +1542,7 @@ export class NotesService {
             if (!t.text) return { text: `「${r.path}」是附件（${t.att.summary ?? fmtSize(r.size)}），里面没有能读出的文字${t.att.kind === "image" ? "。这是图片，工具看不到图片内容；可以请用户在笔记旁的助理侧栏里把它勾选为输入" : ""}。` };
             return { text: `# ${r.path}（附件 · ${t.att.summary ?? fmtSize(r.size)}）\n\n${truncate(t.text, 30000)}` };
           }
+          this.d.read?.(r.id);
           if (sub && (parseSubpath(sub).heading || parseSubpath(sub).block)) {
             const part = extractSubpath(r.content ?? "", sub);
             if (part === null) throw new ToolError(`「${r.path}」里没有「${sub}」`);

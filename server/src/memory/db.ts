@@ -1,4 +1,4 @@
-import type { ChunkSource, DocumentSummary, KnowledgeChunk, MemoryItem, MemoryLogEntry, MemoryOp, PendingOp } from "./model";
+import type { ChunkSource, DocumentSummary, KnowledgeChunk, MemoryItem, MemoryLogEntry, MemoryOp, MemorySource, PageSuggestion, PendingOp } from "./model";
 import { VectorMath } from "./retrieval";
 
 // Durable Object 里的 SQLite 记忆库。表名都带 memory 前缀，避免和同一个 DO 里的其他表冲突。
@@ -17,6 +17,20 @@ function parseItem(s: SqlStorageValue | undefined): MemoryItem | null {
   } catch {
     return null;
   }
+}
+
+function itemOf(r: Row): MemoryItem {
+  const kind = str(r.kind) === "knowledge" ? "knowledge" : "personal";
+  const m: MemoryItem = {
+    id: str(r.id), content: str(r.content), category: str(r.category) || "其他", core: num(r.core) !== 0,
+    sourceConv: strOrNull(r.source_conv), created: num(r.created), updated: num(r.updated),
+    kind, expires: typeof r.expires === "number" ? r.expires : null,
+    source: kind === "knowledge" && strOrNull(r.source_note)
+      ? { noteId: str(r.source_note), path: str(r.source_path), anchor: str(r.source_anchor), hash: str(r.source_hash), rev: num(r.source_rev) }
+      : null,
+    stale: num(r.stale) !== 0, hits: num(r.hits), lastUsed: typeof r.last_used === "number" ? r.last_used : null,
+  };
+  return m;
 }
 
 export class MemoryDB {
@@ -42,7 +56,24 @@ export class MemoryDB {
       `CREATE INDEX IF NOT EXISTS memory_chunks_source ON memory_chunks(source_id)`,
       `CREATE INDEX IF NOT EXISTS memory_chunks_conv ON memory_chunks(conv_id)`,
       `CREATE TABLE IF NOT EXISTS memory_meta(key TEXT PRIMARY KEY, value TEXT)`,
+      // 知识缓存：等待重新提炼的笔记（防抖：due 之前又改了就往后推）；full = 整篇重新提炼
+      `CREATE TABLE IF NOT EXISTS memory_derive(note_id TEXT PRIMARY KEY, due REAL, full INTEGER DEFAULT 0)`,
+      // 提炼过缓存的笔记：删除进回收站时 state = deleted，恢复时据此重新提炼
+      `CREATE TABLE IF NOT EXISTS memory_sources(note_id TEXT PRIMARY KEY, path TEXT, state TEXT, derived REAL)`,
+      // 助理用 note_read 读笔记的次数（按天），每晚补热数据用
+      `CREATE TABLE IF NOT EXISTS memory_reads(note_id TEXT, day TEXT, n INTEGER, PRIMARY KEY(note_id, day))`,
     ]) this.run(q);
+    // 两种记忆共用一张表（docs/memory-cache.md）：旧数据的 kind 默认是 personal
+    for (const col of [
+      "kind TEXT DEFAULT 'personal'", "expires REAL", "source_note TEXT", "source_path TEXT", "source_anchor TEXT",
+      "source_hash TEXT", "source_rev INTEGER", "stale INTEGER DEFAULT 0", "hits INTEGER DEFAULT 0", "last_used REAL",
+    ]) {
+      try { this.run(`ALTER TABLE memories ADD COLUMN ${col}`); } catch { /* 已有这一列 */ }
+    }
+    this.run("CREATE INDEX IF NOT EXISTS memories_source ON memories(source_note)");
+    // 待确认列表：页面修改建议（kind = page，内容在 page 列）
+    try { this.run("ALTER TABLE memory_pending ADD COLUMN kind TEXT DEFAULT 'memory'"); } catch { /* 已有这一列 */ }
+    try { this.run("ALTER TABLE memory_pending ADD COLUMN page TEXT"); } catch { /* 已有这一列 */ }
   }
 
   // MARK: 记忆
@@ -50,28 +81,111 @@ export class MemoryDB {
   /// withVectors=false 时不读向量列，用于只刷新文字
   allMemories(withVectors = true): { item: MemoryItem; vector: Float32Array | null; sig: string | null }[] {
     const cols = withVectors ? ", embedding, embed_sig" : "";
-    return this.rows(`SELECT id, content, category, core, source_conv, created, updated${cols} FROM memories ORDER BY updated DESC`)
+    return this.rows(`SELECT id, content, category, core, source_conv, created, updated, kind, expires, source_note, source_path,
+        source_anchor, source_hash, source_rev, stale, hits, last_used${cols} FROM memories ORDER BY updated DESC`)
       .map((r) => ({
-        item: {
-          id: str(r.id), content: str(r.content), category: str(r.category) || "其他", core: num(r.core) !== 0,
-          sourceConv: strOrNull(r.source_conv), created: num(r.created), updated: num(r.updated),
-        },
+        item: itemOf(r),
         vector: withVectors ? VectorMath.fromBlob(r.embedding) : null,
         sig: withVectors ? strOrNull(r.embed_sig) : null,
       }));
   }
 
   upsert(m: MemoryItem, vector: Float32Array | null, sig: string | null): void {
+    const s = m.source ?? null;
     this.run(
-      `INSERT INTO memories(id, content, category, core, source_conv, created, updated, embedding, embed_sig)
-       VALUES(?,?,?,?,?,?,?,?,?)
+      `INSERT INTO memories(id, content, category, core, source_conv, created, updated, embedding, embed_sig,
+         kind, expires, source_note, source_path, source_anchor, source_hash, source_rev, stale, hits, last_used)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
        ON CONFLICT(id) DO UPDATE SET content=excluded.content, category=excluded.category, core=excluded.core,
-         updated=excluded.updated, embedding=excluded.embedding, embed_sig=excluded.embed_sig`,
+         updated=excluded.updated, embedding=excluded.embedding, embed_sig=excluded.embed_sig, kind=excluded.kind,
+         expires=excluded.expires, source_note=excluded.source_note, source_path=excluded.source_path,
+         source_anchor=excluded.source_anchor, source_hash=excluded.source_hash, source_rev=excluded.source_rev,
+         stale=excluded.stale, hits=excluded.hits, last_used=excluded.last_used`,
       m.id, m.content, m.category, m.core ? 1 : 0, m.sourceConv ?? null, m.created, m.updated,
-      vector ? VectorMath.toBlob(vector) : null, vector ? sig : null);
+      vector ? VectorMath.toBlob(vector) : null, vector ? sig : null,
+      m.kind ?? "personal", m.expires ?? null, s?.noteId ?? null, s?.path ?? null, s?.anchor ?? null, s?.hash ?? null,
+      s?.rev ?? null, m.stale ? 1 : 0, m.hits ?? 0, m.lastUsed ?? null);
   }
 
   deleteMemory(id: string): void { this.run("DELETE FROM memories WHERE id=?", id); }
+
+  /// 知识缓存的来源信息和过期标记（不动向量）
+  setSource(id: string, source: MemorySource, stale: boolean, updated: number): void {
+    this.run("UPDATE memories SET source_path=?, source_anchor=?, source_hash=?, source_rev=?, stale=?, updated=? WHERE id=?",
+      source.path, source.anchor, source.hash, source.rev, stale ? 1 : 0, updated, id);
+  }
+
+  setStale(id: string, stale: boolean): void { this.run("UPDATE memories SET stale=? WHERE id=?", stale ? 1 : 0, id); }
+
+  setSourcePath(noteId: string, path: string): void {
+    this.run("UPDATE memories SET source_path=? WHERE source_note=?", path, noteId);
+  }
+
+  /// 召回交给模型：hits + 1，更新 last_used
+  touch(ids: string[], at: number): void {
+    for (const id of ids) this.run("UPDATE memories SET hits=COALESCE(hits,0)+1, last_used=? WHERE id=?", at, id);
+  }
+
+  /// 反查：引用这篇笔记的知识缓存 id
+  idsBySource(noteId: string): string[] {
+    return this.rows("SELECT id FROM memories WHERE source_note=? AND kind='knowledge'", noteId).map((r) => str(r.id));
+  }
+
+  deleteBySource(noteId: string): void { this.run("DELETE FROM memories WHERE source_note=? AND kind='knowledge'", noteId); }
+
+  // MARK: 知识缓存的提炼队列和来源
+
+  scheduleDerive(noteId: string, due: number, full: boolean): void {
+    // 已经排着整篇的不降级成只提炼过期小节
+    this.run(`INSERT INTO memory_derive(note_id, due, full) VALUES(?,?,?)
+      ON CONFLICT(note_id) DO UPDATE SET due=excluded.due, full=MAX(full, excluded.full)`, noteId, due, full ? 1 : 0);
+  }
+
+  dueDerivations(now: number): { noteId: string; full: boolean }[] {
+    return this.rows("SELECT note_id, full FROM memory_derive WHERE due<=? ORDER BY due", now)
+      .map((r) => ({ noteId: str(r.note_id), full: num(r.full) !== 0 }));
+  }
+
+  nextDerive(): number | null {
+    const v = this.rows("SELECT MIN(due) AS d FROM memory_derive")[0]?.d;
+    return typeof v === "number" ? v : null;
+  }
+
+  removeDerive(noteId: string): void { this.run("DELETE FROM memory_derive WHERE note_id=?", noteId); }
+
+  derivations(): { noteId: string; due: number; full: boolean }[] {
+    return this.rows("SELECT note_id, due, full FROM memory_derive ORDER BY due")
+      .map((r) => ({ noteId: str(r.note_id), due: num(r.due), full: num(r.full) !== 0 }));
+  }
+
+  sourceState(noteId: string): string | null {
+    const v = this.rows("SELECT state FROM memory_sources WHERE note_id=?", noteId)[0]?.state;
+    return typeof v === "string" ? v : null;
+  }
+
+  setSourceState(noteId: string, path: string | null, state: "active" | "deleted", derived?: number): void {
+    this.run(`INSERT INTO memory_sources(note_id, path, state, derived) VALUES(?,?,?,?)
+      ON CONFLICT(note_id) DO UPDATE SET path=COALESCE(excluded.path, path), state=excluded.state, derived=COALESCE(excluded.derived, derived)`,
+      noteId, path, state, derived ?? null);
+  }
+
+  forgetSource(noteId: string): void { this.run("DELETE FROM memory_sources WHERE note_id=?", noteId); }
+
+  activeSources(): string[] {
+    return this.rows("SELECT note_id FROM memory_sources WHERE state='active'").map((r) => str(r.note_id));
+  }
+
+  countRead(noteId: string, day: string): void {
+    this.run(`INSERT INTO memory_reads(note_id, day, n) VALUES(?,?,1) ON CONFLICT(note_id, day) DO UPDATE SET n=n+1`, noteId, day);
+  }
+
+  /// since 那天（含）以来每篇笔记被读的次数；顺便删掉更早的记录
+  readCounts(since: string): Map<string, number> {
+    this.run("DELETE FROM memory_reads WHERE day<?", since);
+    const out = new Map<string, number>();
+    for (const r of this.rows("SELECT note_id, SUM(n) AS n FROM memory_reads GROUP BY note_id")) out.set(str(r.note_id), num(r.n));
+    return out;
+  }
 
   setMemoryVector(id: string, v: Float32Array, sig: string): void {
     this.run("UPDATE memories SET embedding=?, embed_sig=? WHERE id=?", VectorMath.toBlob(v), sig, id);
@@ -99,21 +213,43 @@ export class MemoryDB {
   addPending(ops: MemoryOp[], batch: string, conv: string | null): void {
     const ts = Date.now();
     for (const op of ops) {
-      this.run("INSERT INTO memory_pending(id, batch, ts, op, conv) VALUES(?,?,?,?,?)",
-        crypto.randomUUID().toUpperCase(), batch, ts, JSON.stringify(op), conv);
+      this.run("INSERT INTO memory_pending(id, batch, ts, op, conv, kind) VALUES(?,?,?,?,?,?)",
+        crypto.randomUUID().toUpperCase(), batch, ts, JSON.stringify(op), conv, "memory");
     }
+  }
+
+  addPendingPages(pages: PageSuggestion[], batch: string, conv: string | null): string[] {
+    const ts = Date.now();
+    const ids: string[] = [];
+    for (const p of pages) {
+      const id = crypto.randomUUID().toUpperCase();
+      ids.push(id);
+      this.run("INSERT INTO memory_pending(id, batch, ts, op, conv, kind, page) VALUES(?,?,?,?,?,?,?)",
+        id, batch, ts, JSON.stringify({ op: "page", content: p.text }), conv, "page", JSON.stringify(p));
+    }
+    return ids;
+  }
+
+  /// 修改一条页面修改建议（用户在确认前改了文字、小节等）
+  setPendingPage(id: string, p: PageSuggestion): void {
+    this.run("UPDATE memory_pending SET page=?, op=? WHERE id=? AND kind='page'", JSON.stringify(p), JSON.stringify({ op: "page", content: p.text }), id);
   }
 
   pending(): PendingOp[] {
     const out: PendingOp[] = [];
-    for (const r of this.rows("SELECT id, batch, ts, op, conv FROM memory_pending ORDER BY ts, rowid")) {
+    for (const r of this.rows("SELECT id, batch, ts, op, conv, kind, page FROM memory_pending ORDER BY ts, rowid")) {
       let op: MemoryOp;
+      let page: PageSuggestion | undefined;
       try {
         op = JSON.parse(str(r.op));
+        if (str(r.kind) === "page") page = JSON.parse(str(r.page)) as PageSuggestion;
       } catch {
         continue;
       }
-      out.push({ id: str(r.id), batch: str(r.batch), ts: num(r.ts), op, convID: strOrNull(r.conv) });
+      out.push({
+        id: str(r.id), batch: str(r.batch), ts: num(r.ts), op, convID: strOrNull(r.conv),
+        kind: page ? "page" : "memory", ...(page ? { page } : {}),
+      });
     }
     return out;
   }
@@ -184,6 +320,9 @@ export class MemoryDB {
       this.run("DELETE FROM memories");
       this.run("DELETE FROM memory_log");
       this.run("DELETE FROM memory_pending");
+      this.run("DELETE FROM memory_derive");
+      this.run("DELETE FROM memory_sources");
+      this.run("DELETE FROM memory_reads");
     }
     if (knowledge) this.run("DELETE FROM memory_chunks");
   }

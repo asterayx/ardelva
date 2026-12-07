@@ -2,14 +2,18 @@ import { Schema, ToolError, argBool, argNumber, argString, type AgentToolDef } f
 import type { Attachment, ChatMessage, UserConfig } from "../types";
 import { MemoryDB } from "./db";
 import {
-  MEMORY_CATEGORIES, embedText, emptyRecall,
-  type DocumentSummary, type KnowledgeChunk, type MemoryItem, type MemoryLogEntry, type MemoryOp, type PendingOp,
-  type Recall, type SearchHit, type SearchScope,
+  MEMORY_CATEGORIES, embedText, emptyRecall, isExpired, isKnowledge,
+  type DocumentSummary, type KnowledgeChunk, type MemoryItem, type MemoryLogEntry, type MemoryOp, type PagePreview,
+  type PageSuggestion, type PendingOp, type Recall, type SearchHit, type SearchScope,
 } from "./model";
 import {
-  chunkContextSystem, chunkText, consolidateSystem, cpLen, cpPrefix, cpSuffix, displayDate, docSummarySystem,
-  extractSystem, line, parseOps, parseTerms, vocabSystem, ymd,
+  chunkContextSystem, chunkText, consolidateSystem, cpLen, cpPrefix, cpSuffix, deriveSystem, displayDate, docSummarySystem,
+  expiresAt, extractSystem, line, migrateSystem, parseExtraction, parseItems, parseMigration, parseOps, parseTerms, vocabSystem, ymd,
 } from "./prompts";
+import {
+  applyToSection, deriveInput, isEntity, pageAnchors, pageName, sectionHash, sectionText, type MemoryNotes, type NotePage,
+} from "./pages";
+import { canonicalType } from "../notes/pagetypes";
 import {
   EmbeddingClient, KeywordScorer, RerankClient, RetrievalHTTP, VectorMath, activeService, embeddingSignature,
 } from "./retrieval";
@@ -29,7 +33,23 @@ export interface MemoryDeps {
   /** 记忆数据变化，通知在线客户端刷新 */
   changed(): void;
   timeZone(): string;
+  /// 笔记库（知识缓存的来源、页面修改建议写到哪）；没有时这两项功能不可用
+  notes?: () => MemoryNotes | null;
+  /// 让后台（DO alarm）不晚于 at 唤醒一次，调用 runDue()（知识缓存的防抖提炼）
+  wakeAt?: (at: number) => void;
 }
+
+/// 知识缓存的参数（docs/memory-cache.md「已定的参数」）
+export const KNOWLEDGE = {
+  /// 一篇笔记停止编辑多久后重新提炼
+  deriveDelayMs: 120_000,
+  /// 知识缓存总量上限
+  maxItems: 300,
+  /// 多少天没用到就淘汰
+  evictDays: 30,
+  /// 过去 7 天 note_read 读过几次的实体页补进缓存
+  hotReads: 3,
+};
 
 export interface SearchOptions {
   scope?: SearchScope;
@@ -37,6 +57,8 @@ export interface SearchOptions {
   excludeConv?: string | null;
   includeCore?: boolean;
   useRerank?: boolean;
+  /// 召回时为 true：来源正在更新的知识缓存也参与排名（换成指引行，不交给模型）
+  includeStale?: boolean;
 }
 
 /// 与 iOS 端 AppSettings 的计算属性默认值一致
@@ -52,6 +74,8 @@ export interface MemorySettings {
   speechUseMemory: boolean;
   speechCustomTerms: string[];
   lastConsolidation: number | null;
+  /// 页面修改建议直接写进页面（默认先确认）
+  pageEditsDirect: boolean;
 }
 
 export function memorySettings(config: UserConfig): MemorySettings {
@@ -68,6 +92,7 @@ export function memorySettings(config: UserConfig): MemorySettings {
     speechUseMemory: s.speechMemoryHints ?? true,
     speechCustomTerms: (s.speechCustomWords ?? "").split(/[,，、;；\n]/).map((w) => w.trim()).filter((w) => w),
     lastConsolidation: s.memoryLastConsolidation ?? null,
+    pageEditsDirect: s.memoryPageEditsDirect ?? false,
   };
 }
 
@@ -92,6 +117,9 @@ function deriveTitle(messages: ChatMessage[]): string {
   const t = first.text.trim();
   return t ? cpPrefix(t, 30) : `附件：${first.attachments?.[0]?.filename ?? ""}`;
 }
+
+/// 页面修改建议没能写进页面（页面不存在等），HTTP 返回 409
+export class PageEditError extends Error {}
 
 const newBatch = () => crypto.randomUUID().toUpperCase();
 const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
@@ -122,9 +150,17 @@ export class MemoryService {
   /// 后台任务串行执行，避免同时改记忆库
   private queue: Promise<void> = Promise.resolve();
 
+  /// 防抖时长（测试里可以改成 0）
+  deriveDelayMs = KNOWLEDGE.deriveDelayMs;
+
   constructor(private readonly deps: MemoryDeps) {
     this.db = new MemoryDB(deps.sql);
   }
+
+  private get notes(): MemoryNotes | null { return this.deps.notes?.() ?? null; }
+  get hasNotes(): boolean { return this.notes != null; }
+  get timeZone(): string { return this.tz; }
+  private personal(): MemoryItem[] { return this.memories.filter((m) => !isKnowledge(m)); }
 
   init(): void {
     this.db.init();
@@ -325,8 +361,11 @@ export class MemoryService {
 
     let cands: SearchHit[] = [];
     if (scope === "all" || scope === "memories") {
+      const now = Date.now();
       for (const m of this.memories) {
         if (!includeCore && m.core) continue;
+        if (isExpired(m, now)) continue;
+        if (m.stale && !opts.includeStale) continue;
         const v = this.memoryVectors.get(m.id);
         cands.push(hit(`m:${m.id}`, "memory", m.content, { memory: m }, qvec && v ? VectorMath.dot(qvec, v) : -1));
       }
@@ -384,19 +423,29 @@ export class MemoryService {
   /// 每轮对话开始前调用：核心资料 + 相关记忆 + 相关资料
   async recall(convId: string, query: string): Promise<Recall> {
     this.ensureLoaded();
-    const r: Recall = { ...emptyRecall(), core: this.memories.filter((m) => m.core) };
+    const r: Recall = { ...emptyRecall(), core: this.coreItems() };
     const q = query.trim();
     if (!q || !(this.memories.length > r.core.length || this.chunks.length > 0)) return r;
     const st = this.settings;
     const wanted = st.recallMemories + st.recallChunks;
-    const { hits, degraded } = await this.search(q, { limit: wanted * 2, excludeConv: convId, includeCore: false });
+    const { hits, degraded } = await this.search(q, { limit: wanted * 2, excludeConv: convId, includeCore: false, includeStale: true });
     r.degraded = degraded;
     const reranked = hits.some((h) => h.rerank != null);
     for (const h of hits) {
       // 重排分数是相关概率；没有重排时用融合分数，只取前几名
       if (h.kind === "memory" && h.memory) {
         if (r.memories.length < st.recallMemories && (!reranked || (h.rerank ?? 0) >= 0.1)) {
-          r.memories.push({ item: h.memory, score: h.score });
+          const m = h.memory;
+          if (m.stale) {
+            // 过期的知识缓存绝不交给模型：换成一行指引，让助理需要时去读页面
+            const src = m.source;
+            if (!src) continue;
+            const name = pageName(src.path);
+            const link = src.anchor ? `${name}#${src.anchor}` : name;
+            if (!r.pointers.some((p) => p.link === link)) r.pointers.push({ title: src.anchor ? `${name} · ${src.anchor.replace(/^\^/, "")}` : name, link });
+            continue;
+          }
+          r.memories.push({ item: m, score: h.score });
         }
       } else if (h.chunk) {
         if (r.chunks.length < st.recallChunks && (!reranked || (h.rerank ?? 0) >= 0.2)) {
@@ -404,13 +453,29 @@ export class MemoryService {
         }
       }
     }
+    // 命中统计（知识缓存按它淘汰）
+    const now = Date.now();
+    const used = r.memories.map((x) => x.item.id);
+    if (used.length) {
+      this.db.touch(used, now);
+      for (const id of used) {
+        const m = this.memories.find((x) => x.id === id);
+        if (m) { m.hits = (m.hits ?? 0) + 1; m.lastUsed = now; }
+      }
+    }
     return r;
+  }
+
+  /// 常驻的核心资料：个人记忆里 core 的、没有到期的
+  private coreItems(): MemoryItem[] {
+    const now = Date.now();
+    return this.memories.filter((m) => m.core && !isKnowledge(m) && !isExpired(m, now));
   }
 
   /// 核心资料：变化很少，放在系统提示里（利于前缀缓存）
   coreSection(): string {
     this.ensureLoaded();
-    const core = this.memories.filter((m) => m.core);
+    const core = this.coreItems();
     if (!core.length) return "";
     return `\n\n## ${this.lang === "en" ? "Core facts about the user" : "关于用户的核心资料"}\n` + core.map((m) => `- [${m.id}] ${m.content}`).join("\n");
   }
@@ -429,7 +494,13 @@ export class MemoryService {
       s += `\n\n## ${en ? "Core facts about the user" : "关于用户的核心资料"}\n` + r.core.map((m) => `- [${m.id}] ${m.content}`).join("\n");
     }
     if (r.memories.length > 0) {
-      s += `\n\n## ${en ? "Possibly relevant memories (most relevant first)" : "可能相关的记忆（按相关度排序）"}\n` + r.memories.map((m) => "- " + line(m.item, tz)).join("\n");
+      s += `\n\n## ${en ? "Possibly relevant memories (most relevant first)" : "可能相关的记忆（按相关度排序）"}\n` + r.memories.map((m) => "- " + this.promptLine(m.item, tz)).join("\n");
+    }
+    const pointers = r.pointers ?? [];
+    if (pointers.length > 0) {
+      s += (r.memories.length > 0 ? "\n" : "\n\n") + pointers.map((p) => en
+        ? `- Memory about "${p.title}" is being updated; if needed, read [[${p.link}]] with note_read.`
+        : `- 关于「${p.title}」的记忆正在更新，需要时用 note_read 读 [[${p.link}]]。`).join("\n");
     }
     if (r.chunks.length > 0) {
       s += en ? "\n\n## Possibly relevant material (from earlier chats and the user's documents and notes; for reference only)"
@@ -449,6 +520,13 @@ export class MemoryService {
     return s;
   }
 
+  /// 记忆在提示里的写法：知识缓存带上出处
+  private promptLine(m: MemoryItem, tz: string): string {
+    if (!isKnowledge(m) || !m.source) return line(m, tz);
+    const name = pageName(m.source.path);
+    return `[${m.id}]（知识库 [[${m.source.anchor ? `${name}#${m.source.anchor}` : name}]]，${ymd(m.updated, tz)}）${m.content}`;
+  }
+
   // MARK: 修改记忆
 
   /// 执行一批修改并记录，返回给用户看的摘要
@@ -462,7 +540,7 @@ export class MemoryService {
       if (!e) return null;
       try { return await e.embedOne(t); } catch { return null; }
     };
-    let coreCount = this.memories.filter((m) => m.core).length;
+    let coreCount = this.personal().filter((m) => m.core).length;
     for (const op of ops) {
       switch (op.op) {
         case "add": {
@@ -470,12 +548,14 @@ export class MemoryService {
           if (!content) continue;
           const v = await embedOne(content);
           // 和已有记忆几乎一样的不重复添加
-          if (v && [...this.memoryVectors.values()].some((x) => VectorMath.dot(x, v) > 0.95)) continue;
-          if (this.memories.some((m) => m.content === content)) continue;
+          const mine = this.personal();
+          if (v && mine.some((m) => { const x = this.memoryVectors.get(m.id); return !!x && VectorMath.dot(x, v) > 0.95; })) continue;
+          if (mine.some((m) => m.content === content)) continue;
           const now = Date.now();
           const m: MemoryItem = {
             id: crypto.randomUUID().slice(0, 8).toLowerCase(), content, category: op.category ?? "其他", core: false,
-            sourceConv: conv, created: now, updated: now,
+            sourceConv: conv, created: now, updated: now, kind: "personal", expires: op.expires ?? null,
+            source: null, stale: false, hits: 0, lastUsed: null,
           };
           if (op.core === true && coreCount < 20) { m.core = true; coreCount++; }
           this.db.upsert(m, v, sig);
@@ -490,15 +570,17 @@ export class MemoryService {
           const i = id ? this.memories.findIndex((m) => m.id === id) : -1;
           if (!id || i < 0) continue;
           const before = this.memories[i];
+          if (isKnowledge(before)) continue; // 知识缓存只能改页面
           const m: MemoryItem = { ...before };
           if (op.content) m.content = op.content;
           if (op.category != null) m.category = op.category;
+          if (op.expires !== undefined) m.expires = op.expires;
           // 核心资料最多 20 条
           if (op.core != null && op.core !== m.core && (!op.core || coreCount < 20)) {
             m.core = op.core;
             coreCount += op.core ? 1 : -1;
           }
-          if (m.content === before.content && m.category === before.category && m.core === before.core) continue;
+          if (m.content === before.content && m.category === before.category && m.core === before.core && (m.expires ?? null) === (before.expires ?? null)) continue;
           m.updated = Date.now();
           let v = this.memoryVectors.get(id) ?? null;
           if (m.content !== before.content) v = await embedOne(m.content);
@@ -516,6 +598,7 @@ export class MemoryService {
           const i = id ? this.memories.findIndex((m) => m.id === id) : -1;
           if (!id || i < 0) continue;
           const before = this.memories[i];
+          if (isKnowledge(before)) continue;
           this.db.deleteMemory(id);
           this.db.log(batch, "delete", id, before, null, note + (op.reason ? `${this.lang === "en" ? ": " : "："}${op.reason}` : ""));
           this.memories.splice(i, 1);
@@ -531,13 +614,14 @@ export class MemoryService {
     return summary;
   }
 
-  async add(content: string, category = "其他", core = false, conv: string | null = null, note = "手动添加"): Promise<MemoryItem | null> {
-    await this.apply([{ op: "add", content, category, core }], undefined, conv, note);
-    return this.memories.find((m) => m.content === content) ?? null;
+  async add(content: string, category = "其他", core = false, conv: string | null = null, note = "手动添加", expires: number | null = null): Promise<MemoryItem | null> {
+    await this.apply([{ op: "add", content, category, core, expires }], undefined, conv, note);
+    return this.personal().find((m) => m.content === content) ?? null;
   }
 
-  async update(id: string, content?: string | null, category?: string | null, core?: boolean | null, note = "手动修改"): Promise<boolean> {
-    return (await this.apply([{ op: "update", id, content, category, core }], undefined, null, note)).length > 0;
+  /// expires：undefined 不变，null 清除
+  async update(id: string, content?: string | null, category?: string | null, core?: boolean | null, note = "手动修改", expires?: number | null): Promise<boolean> {
+    return (await this.apply([{ op: "update", id, content, category, core, ...(expires !== undefined ? { expires } : {}) }], undefined, null, note)).length > 0;
   }
 
   async delete(id: string, note = "手动删除"): Promise<boolean> {
@@ -582,13 +666,20 @@ export class MemoryService {
 
   pending(): PendingOp[] {
     this.ensureLoaded();
-    return this.db.pending().map((p) => ({ ...p, detail: this.describe(p.op) }));
+    return this.db.pending().map((p) => p.kind === "page" && p.page
+      ? { ...p, detail: this.describePage(p.page), preview: (({ error, ...v }) => ({ ...v, error: error && trError(this.lang, error) }))(this.previewPage(p.page)) }
+      : { ...p, kind: "memory" as const, detail: this.describe(p.op) });
   }
 
+  /// 确认一条待确认的修改。页面修改建议写进页面（失败时抛出 PageEditError，条目留在列表里）
   async approve(pendingId: string): Promise<boolean> {
     const p = this.db.pending().find((x) => x.id === pendingId);
     if (!p) return false;
-    await this.apply([p.op], p.batch, p.convID, "确认后保存");
+    if (p.kind === "page" && p.page) {
+      await this.applyPage(p.page, p.batch);
+    } else {
+      await this.apply([p.op], p.batch, p.convID, "确认后保存");
+    }
     this.db.removePending(p.id);
     this.deps.changed();
     return true;
@@ -602,6 +693,21 @@ export class MemoryService {
     return true;
   }
 
+  /// 确认前修改一条页面修改建议（目标页面、小节、方式、文字）
+  editPending(pendingId: string, patch: Partial<Pick<PageSuggestion, "page" | "anchor" | "action" | "text" | "newPage">>): PendingOp | null {
+    const p = this.db.pending().find((x) => x.id === pendingId);
+    if (!p || p.kind !== "page" || !p.page) return null;
+    const next: PageSuggestion = { ...p.page };
+    if (typeof patch.page === "string" && patch.page.trim()) next.page = patch.page.trim();
+    if (typeof patch.anchor === "string") next.anchor = patch.anchor.trim().replace(/^#+\s*/, "");
+    if (patch.action === "append" || patch.action === "replace") next.action = patch.action;
+    if (typeof patch.text === "string" && patch.text.trim()) next.text = patch.text.trim();
+    if (patch.newPage !== undefined) next.newPage = patch.newPage;
+    this.db.setPendingPage(p.id, next);
+    this.deps.changed();
+    return this.pending().find((x) => x.id === pendingId) ?? null;
+  }
+
   /// 待确认条目的说明（update / delete 显示原内容）
   describe(op: MemoryOp): string {
     const old = (op.id ? this.memories.find((m) => m.id === op.id)?.content : undefined) ?? "（已不存在）";
@@ -610,6 +716,79 @@ export class MemoryService {
       case "update": return `修改：${old}\n→ ${op.content ?? old}`;
       default: return `删除：${old}` + (op.reason ? `\n原因：${op.reason}` : "");
     }
+  }
+
+  private describePage(p: PageSuggestion): string {
+    const where = p.anchor ? `${p.page}#${p.anchor}` : p.page;
+    return `${p.action === "replace" ? "改写" : "写进"}页面 [[${where}]]${p.newPage ? "（新建）" : ""}：${p.text}`;
+  }
+
+  // MARK: 页面修改建议
+
+  /// 解析建议指向的页面：先按路径 / 名字找，找不到时按新页面的标题找
+  private resolvePage(p: PageSuggestion): NotePage | null {
+    const notes = this.notes;
+    if (!notes) return null;
+    return notes.resolve(p.page) ?? (p.newPage ? notes.resolve(p.newPage.title) : null);
+  }
+
+  /// 写进页面的文字：每条后面注明日期和来源（按笔记内容的语言）
+  private withProvenance(p: PageSuggestion): string {
+    const en = this.notes?.lang() === "en";
+    const date = ymd(Date.now(), this.tz);
+    const from = p.from ?? null;
+    const tag = en
+      ? ` (${date}${from ? `, from chat "${from}"` : p.sourceIds?.length ? ", from memory" : ""})`
+      : `（${date}${from ? `，来自对话「${from}」` : p.sourceIds?.length ? "，来自记忆" : ""}）`;
+    const lines = p.text.trim().split("\n");
+    const items = lines.map((l, i) => /^\s*[-*+] /.test(l) && !/^\s/.test(l) ? i : -1).filter((i) => i >= 0);
+    const at = items.length ? items : [lines.length - 1];
+    return lines.map((l, i) => (at.includes(i) ? l.replace(/\s+$/, "") + tag : l)).join("\n");
+  }
+
+  /// 差异预览：这一节现在的样子和应用后的样子
+  previewPage(p: PageSuggestion): PagePreview {
+    const page = this.resolvePage(p);
+    const text = this.withProvenance(p);
+    if (!page) {
+      if (!this.notes || !p.newPage) {
+        return { path: null, noteId: null, anchor: p.anchor, before: "", after: text, newPage: false, error: this.notes ? `没有找到页面「${p.page}」` : "笔记库不可用" };
+      }
+      const after = p.anchor ? `## ${p.anchor}\n\n${text}` : text;
+      return { path: `${p.newPage.title}.md`, noteId: null, anchor: p.anchor, before: "", after, newPage: true, error: null };
+    }
+    const r = applyToSection(page.content, p.anchor, p.action, text);
+    return { path: page.path, noteId: page.id, anchor: p.anchor, before: r.before, after: r.after, newPage: false, error: null };
+  }
+
+  /// 把一条建议写进页面，然后立即提炼这一节（新的缓存马上生效）；迁移来的建议写进去后删除对应的个人记忆
+  async applyPage(p: PageSuggestion, batch: string = newBatch()): Promise<NotePage> {
+    const notes = this.notes;
+    if (!notes) throw new PageEditError("笔记库不可用");
+    let page = this.resolvePage(p);
+    if (!page) {
+      if (!p.newPage) throw new PageEditError(`没有找到页面「${p.page}」`);
+      page = await notes.create(canonicalType(p.newPage.type) || "人", p.newPage.title);
+    }
+    const r = applyToSection(page.content, p.anchor, p.action, this.withProvenance(p));
+    const saved = await notes.save(page.id, page.path, page.rev, r.content);
+    if (p.sourceIds?.length) {
+      const ids = p.sourceIds.filter((id) => this.memories.some((m) => m.id === id && !isKnowledge(m)));
+      if (ids.length) {
+        await this.apply(ids.map((id) => ({ op: "delete", id })), batch, null, `已写进页面「${pageName(saved.path)}」`);
+      }
+    }
+    if (isEntity(saved)) {
+      const anchors = pageAnchors(saved.content);
+      try {
+        await this.deriveNote(saved.id, !anchors.includes(p.anchor), anchors.includes(p.anchor) ? [p.anchor] : undefined);
+      } catch (e) {
+        this.lastError = `提炼知识缓存失败：${errText(e)}`;
+        this.scheduleDerive(saved.id, true);
+      }
+    }
+    this.deps.changed();
+    return saved;
   }
 
   // MARK: 每轮对话后
@@ -656,11 +835,13 @@ export class MemoryService {
       .map((m) => `${m.role === "user" ? "用户" : "助理"}：${cpPrefix(m.text, 600)}`).join("\n");
     const related = (await this.search(u + "\n" + cpPrefix(reply, 500),
       { scope: "memories", limit: 30, includeCore: true, useRerank: false })).hits;
-    const existing: MemoryItem[] = this.memories.filter((m) => m.core);
-    for (const h of related) if (h.memory && !existing.some((x) => x.id === h.memory!.id)) existing.push(h.memory);
+    const existing: MemoryItem[] = this.coreItems();
+    for (const h of related) if (h.memory && !isKnowledge(h.memory) && !existing.some((x) => x.id === h.memory!.id)) existing.push(h.memory);
 
     let input = `当前时间：${displayDate(Date.now(), tz)}\n\n## 已有的相关记忆\n`;
     input += existing.length === 0 ? "（无）" : existing.map((m) => line(m, tz)).join("\n");
+    const pages = this.relatedPages(u + "\n" + reply);
+    if (pages !== null) input += `\n\n## 知识库里的相关页面\n${pages || "（没有找到相关页面）"}`;
     if (prior) input += `\n\n## 之前的对话（仅作上下文）\n${prior}`;
     input += `\n\n## 最近一轮对话\n用户：${u}`;
     const atts = user.attachments ?? [];
@@ -669,10 +850,13 @@ export class MemoryService {
 
     try {
       const out = await this.complete(extractSystem + this.contentLanguage(), input);
-      const ops = parseOps(out);
-      if (!ops || ops.length === 0) return;
+      const parsed = parseExtraction(out, tz);
+      if (!parsed) return;
       const batch = newBatch();
       const st = this.settings;
+      if (parsed.pages.length > 0 && this.notes) await this.suggestPages(convId, title, parsed.pages, batch, untrusted);
+      const ops = parsed.ops;
+      if (ops.length === 0) { this.lastError = null; return; }
       if (st.confirmMemory || untrusted) {
         this.db.addPending(ops, batch, convId);
         if (st.notifyMemoryInChat || untrusted) {
@@ -691,6 +875,44 @@ export class MemoryService {
     } catch (err) {
       this.lastError = `提取记忆失败：${errText(err)}`;
     }
+  }
+
+  /// 提取时给模型看的实体页：标题出现在这一轮对话里的（最多 30 篇，带二级标题）；没有笔记库时为 null
+  private relatedPages(text: string): string | null {
+    const notes = this.notes;
+    if (!notes) return null;
+    const t = text.toLowerCase();
+    return notes.entityPages()
+      .filter((p) => { const n = pageName(p.path).toLowerCase(); return (n.length >= 2 && t.includes(n)) || (p.title.length >= 2 && t.includes(p.title.toLowerCase())); })
+      .slice(0, 30)
+      .map((p) => `- ${p.path}（类型：${p.type}${p.headings.length ? `；小节：${p.headings.join("、")}` : ""}）`).join("\n");
+  }
+
+  /// 对话后提取出的页面修改建议：默认进待确认列表；设置成直接写时写进页面（读过外部内容的这一轮仍然先确认）
+  private async suggestPages(convId: string, title: string, pages: PageSuggestion[], batch: string, untrusted: boolean): Promise<void> {
+    const st = this.settings;
+    const list = pages.map((p) => ({ ...p, from: title }));
+    if (st.pageEditsDirect && !untrusted) {
+      const done: string[] = [];
+      const failed: PageSuggestion[] = [];
+      for (const p of list) {
+        try {
+          const saved = await this.applyPage(p, batch);
+          done.push(pageName(saved.path));
+        } catch {
+          failed.push(p);
+        }
+      }
+      if (failed.length) this.db.addPendingPages(failed, batch, convId);
+      if (done.length && st.notifyMemoryInChat) {
+        this.deps.note(convId, this.t("已写进页面：{pages}（页面有历史版本，可以退回）", { pages: [...new Set(done)].map((n) => `[[${n}]]`).join(this.lang === "en" ? ", " : "、") }));
+      }
+      if (failed.length && st.notifyMemoryInChat) this.deps.note(convId, this.t("有 {n} 条页面修改建议等待确认，到 设置 > 记忆 中查看。", { n: failed.length }));
+    } else {
+      this.db.addPendingPages(list, batch, convId);
+      if (st.notifyMemoryInChat || untrusted) this.deps.note(convId, this.t("有 {n} 条页面修改建议等待确认，到 设置 > 记忆 中查看。", { n: list.length }));
+    }
+    this.deps.changed();
   }
 
   // MARK: 对话知识库
@@ -849,12 +1071,261 @@ export class MemoryService {
     });
   }
 
+  /// 笔记删除（进回收站）：知识库片段和引用它的知识缓存都删掉；以后从回收站恢复时重新提炼
   deleteNote(id: string): void {
+    this.dropKnowledge(id, true);
     void this.enqueue(async () => {
       this.ensureLoaded();
       this.db.deleteChunks(id);
       this.chunks = this.chunks.filter((c) => c.sourceID !== id);
     });
+  }
+
+  // MARK: 知识缓存（docs/memory-cache.md）：作废 → 不用 → 后台重新提炼 → 每晚对账
+
+  /// 删除一篇笔记的全部知识缓存。deleted：来源被删除（记下来，恢复时重新提炼）
+  private dropKnowledge(noteId: string, deleted: boolean): void {
+    this.ensureLoadedTextOnly();
+    const had = this.memories.some((m) => isKnowledge(m) && m.source?.noteId === noteId);
+    const known = this.db.sourceState(noteId) != null;
+    this.db.deleteBySource(noteId);
+    this.db.removeDerive(noteId);
+    const ids = new Set(this.memories.filter((m) => isKnowledge(m) && m.source?.noteId === noteId).map((m) => m.id));
+    this.memories = this.memories.filter((m) => !ids.has(m.id));
+    for (const id of ids) this.memoryVectors.delete(id);
+    if (deleted && (had || known)) this.db.setSourceState(noteId, null, "deleted");
+    else if (!deleted) this.db.forgetSource(noteId);
+    if (had) this.deps.changed();
+  }
+
+  /// 笔记保存后调用（笔记库的保存回调）：重新计算被引用小节的哈希，变了（或小节没了）的缓存标为过期，排进防抖的重新提炼。
+  /// 同一页别处的修改不影响。从回收站恢复的、以前提炼过的笔记：整篇重新提炼
+  async sourceChanged(noteId: string, text: string, path?: string): Promise<void> {
+    this.ensureLoadedTextOnly();
+    const rows = this.memories.filter((m) => isKnowledge(m) && m.source?.noteId === noteId);
+    if (rows.length === 0) {
+      if (this.db.sourceState(noteId) === "deleted") {
+        this.db.setSourceState(noteId, path ?? null, "active");
+        this.scheduleDerive(noteId, true);
+      }
+      return;
+    }
+    if (path && rows.some((m) => m.source!.path !== path)) {
+      this.db.setSourcePath(noteId, path);
+      for (const m of rows) m.source = { ...m.source!, path };
+    }
+    const hashes = new Map<string, string | null>();
+    for (const a of new Set(rows.map((m) => m.source!.anchor))) hashes.set(a, await sectionHash(text, a));
+    let staled = 0;
+    for (const m of rows) {
+      // 等哈希的时候可能被删了
+      if (!this.memories.includes(m)) continue;
+      const h = hashes.get(m.source!.anchor) ?? null;
+      if (h === m.source!.hash || m.stale) continue;
+      m.stale = true;
+      this.db.setStale(m.id, true);
+      staled++;
+    }
+    if (staled > 0 || rows.some((m) => m.stale)) this.scheduleDerive(noteId, false);
+    if (staled > 0) this.deps.changed();
+  }
+
+  /// 排进重新提炼的队列：每次修改都把时间往后推（防抖）
+  scheduleDerive(noteId: string, full: boolean, delay = this.deriveDelayMs): void {
+    const due = Date.now() + delay;
+    this.db.scheduleDerive(noteId, due, full);
+    this.deps.wakeAt?.(due);
+  }
+
+  /// 下一次需要后台处理（重新提炼）的时间；没有为 null
+  nextDueAt(): number | null {
+    return this.db.nextDerive();
+  }
+
+  /// DO alarm 调用：处理到期的重新提炼
+  runDue(): Promise<void> {
+    if (this.db.nextDerive() == null || this.db.nextDerive()! > Date.now()) return Promise.resolve();
+    return this.enqueue(async () => {
+      this.ensureLoaded();
+      for (const { noteId, full } of this.db.dueDerivations(Date.now())) {
+        this.db.removeDerive(noteId);
+        try {
+          await this.deriveNote(noteId, full);
+        } catch (e) {
+          this.lastError = `提炼知识缓存失败：${errText(e)}`;
+          this.scheduleDerive(noteId, full, 30 * 60_000); // 稍后重试，期间过期的条目继续不用
+        }
+      }
+    });
+  }
+
+  /// 助理用 note_read 读了一篇笔记（每晚把读得多的实体页补进缓存）
+  noteRead(noteId: string): void {
+    this.db.countRead(noteId, ymd(Date.now(), this.tz));
+  }
+
+  /// 提炼一篇笔记：full = 整篇；否则只提炼 anchors（不给时为过期的小节）。只有实体页参与，其余删掉缓存
+  async deriveNote(noteId: string, full: boolean, anchors?: string[]): Promise<void> {
+    const notes = this.notes;
+    if (!notes) return;
+    this.ensureLoadedTextOnly();
+    const page = notes.get(noteId);
+    if (!page || !isEntity(page)) {
+      this.dropKnowledge(noteId, !page);
+      return;
+    }
+    const rows = () => this.memories.filter((m) => isKnowledge(m) && m.source?.noteId === noteId);
+    const all = pageAnchors(page.content);
+    let todo: string[];
+    if (full) todo = all;
+    else if (anchors) todo = anchors;
+    else {
+      const stale = [...new Set(rows().filter((m) => m.stale).map((m) => m.source!.anchor))];
+      // 没有缓存（第一次）或者有小节不在了（改了标题）：整篇提炼
+      if (rows().length === 0 || stale.some((a) => sectionText(page.content, a) === null)) { full = true; todo = all; }
+      else todo = stale;
+    }
+    const e = await this.embedder();
+    const sig = e?.signature ?? null;
+    let changed = false;
+    for (const anchor of todo) {
+      const old = rows().filter((m) => m.source!.anchor === anchor);
+      const text = sectionText(page.content, anchor);
+      if (text === null) {
+        for (const m of old) this.removeKnowledgeRow(m.id);
+        changed ||= old.length > 0;
+        continue;
+      }
+      const hash = (await sectionHash(page.content, anchor))!;
+      const input = deriveInput(text);
+      let items: string[] = [];
+      // 只有标题、没有正文的小节不用问模型
+      if (cpLen(input.replace(/^#+\s.*$/m, "").trim()) >= 4) {
+        const prompt = `页面：${page.title}（类型：${page.type}，路径：${page.path}）\n小节：${anchor || "整篇"}\n\n## 原来的条目\n`
+          + (old.length ? old.map((m) => `- ${m.content}`).join("\n") : "（无）") + `\n\n## 这一节的原文\n${cpPrefix(input, 6000)}`;
+        const out = await this.complete(deriveSystem, prompt);
+        const parsed = parseItems(out);
+        if (!parsed) throw new Error("模型输出无法解析");
+        items = parsed;
+      }
+      // 提炼期间页面又改了：这次的结果不算，等下一次（保持过期）
+      const latest = notes.get(noteId);
+      if (!latest || latest.rev !== page.rev) { this.scheduleDerive(noteId, full); return; }
+      const source = { noteId, path: page.path, anchor, hash, rev: page.rev };
+      const now = Date.now();
+      for (const m of old) {
+        if (items.includes(m.content)) {
+          m.source = source;
+          m.stale = false;
+          m.category = page.type || m.category;
+          this.db.setSource(m.id, source, false, m.updated);
+        } else {
+          this.removeKnowledgeRow(m.id);
+          changed = true;
+        }
+      }
+      const fresh = items.filter((t) => !old.some((m) => m.content === t));
+      if (fresh.length) {
+        let vs: (Float32Array | null)[] = fresh.map(() => null);
+        if (e) { try { vs = await e.embed(fresh); } catch { /* 之后补算 */ } }
+        fresh.forEach((content, i) => {
+          const m: MemoryItem = {
+            id: crypto.randomUUID().slice(0, 8).toLowerCase(), content, category: page.type || "实体", core: false,
+            sourceConv: null, created: now, updated: now, kind: "knowledge", expires: null, source, stale: false, hits: 0, lastUsed: null,
+          };
+          const v = vs[i] ?? null;
+          this.db.upsert(m, v, v ? sig : null);
+          this.memories.unshift(m);
+          if (v && sig === this.loadedSig) this.memoryVectors.set(m.id, v);
+        });
+        changed = true;
+      }
+      changed ||= old.length > 0;
+    }
+    if (full) {
+      for (const m of rows()) if (!all.includes(m.source!.anchor)) { this.removeKnowledgeRow(m.id); changed = true; }
+    }
+    this.db.setSourceState(noteId, page.path, "active", Date.now());
+    if (changed) this.deps.changed();
+  }
+
+  private removeKnowledgeRow(id: string): void {
+    this.db.deleteMemory(id);
+    this.memories = this.memories.filter((m) => m.id !== id);
+    this.memoryVectors.delete(id);
+  }
+
+  /// 「重建」：清空知识缓存，从知识库的全部实体页重新提炼
+  rebuildKnowledge(): Promise<void> {
+    return this.enqueue(async () => {
+      this.ensureLoaded();
+      const notes = this.notes;
+      if (!notes) return;
+      for (const m of this.memories.filter(isKnowledge)) this.removeKnowledgeRow(m.id);
+      const pages = notes.entityPages();
+      this.deps.changed();
+      for (let i = 0; i < pages.length; i++) {
+        this.status = `正在提炼知识缓存 ${i}/${pages.length}`;
+        try {
+          await this.deriveNote(pages[i].id, true);
+        } catch (e) {
+          this.lastError = `提炼知识缓存失败：${errText(e)}`;
+          this.scheduleDerive(pages[i].id, true, 30 * 60_000);
+        }
+      }
+      this.status = null;
+      this.enforceKnowledgeCap();
+      this.deps.changed();
+    });
+  }
+
+  /// 总量上限：超出时按命中次数加最近使用的衰减分淘汰
+  private enforceKnowledgeCap(): number {
+    const ks = this.memories.filter(isKnowledge);
+    if (ks.length <= KNOWLEDGE.maxItems) return 0;
+    const now = Date.now();
+    const score = (m: MemoryItem) => (m.hits ?? 0) + 5 * Math.exp(-(now - (m.lastUsed ?? m.updated)) / (14 * 24 * DAY_H));
+    const drop = [...ks].sort((a, b) => score(a) - score(b)).slice(0, ks.length - KNOWLEDGE.maxItems);
+    for (const m of drop) this.removeKnowledgeRow(m.id);
+    return drop.length;
+  }
+
+  /// 每晚对账：删除到期的近期状态、全量核对哈希、补进热数据、淘汰冷数据、控制总量
+  async reconcile(): Promise<void> {
+    this.ensureLoaded();
+    const now = Date.now();
+    this.db.setMeta("reconcile.at", String(now));
+    let changed = false;
+    // 到期的近期状态
+    const expired = this.personal().filter((m) => isExpired(m, now));
+    if (expired.length) {
+      await this.apply(expired.map((m) => ({ op: "delete", id: m.id })), newBatch(), null, "近期状态到期");
+      changed = true;
+    }
+    const notes = this.notes;
+    if (notes) {
+      // 全量核对哈希（有些变化会漏过保存通知：批量导入、恢复历史版本等）
+      const bySource = new Map<string, MemoryItem[]>();
+      for (const m of this.memories) if (isKnowledge(m) && m.source) bySource.set(m.source.noteId, [...(bySource.get(m.source.noteId) ?? []), m]);
+      for (const [noteId, rows] of bySource) {
+        const page = notes.get(noteId);
+        if (!page || !isEntity(page)) { this.dropKnowledge(noteId, !page); changed = true; continue; }
+        await this.sourceChanged(noteId, page.content, page.path);
+        if (rows.some((m) => m.stale)) changed = true;
+      }
+      // 热数据：过去 7 天读过 3 次以上、还没有缓存的实体页
+      const since = ymd(now - 6 * 24 * DAY_H, this.tz);
+      for (const [noteId, n] of this.db.readCounts(since)) {
+        if (n < KNOWLEDGE.hotReads || bySource.has(noteId)) continue;
+        const page = notes.get(noteId);
+        if (page && isEntity(page)) this.scheduleDerive(noteId, true, 0);
+      }
+    }
+    // 冷数据：30 天没用到的知识缓存（原文还在知识库里）
+    const cold = this.memories.filter((m) => isKnowledge(m) && now - (m.lastUsed ?? m.updated) > KNOWLEDGE.evictDays * 24 * DAY_H);
+    for (const m of cold) this.removeKnowledgeRow(m.id);
+    if (cold.length || this.enforceKnowledgeCap() > 0) changed = true;
+    if (changed) this.deps.changed();
   }
 
   deleteDocument(id: string): void {
@@ -889,30 +1360,35 @@ export class MemoryService {
   async consolidateIfDue(): Promise<void> {
     this.ensureLoaded();
     const vocab = this.refreshVocabularyIfNeeded();
+    // 每晚对账（知识缓存、到期的近期状态）不受「每日整理」开关影响
+    const lastRec = Number(this.db.meta("reconcile.at") ?? NaN);
+    const rec = Number.isFinite(lastRec) && Date.now() - lastRec < 20 * DAY_H ? Promise.resolve() : this.enqueue(() => this.reconcile());
     const st = this.settings;
-    if (!st.dailyConsolidate || this.memories.length < 10) { await vocab; return; }
+    if (!st.dailyConsolidate || this.personal().length < 10) { await Promise.all([vocab, rec]); return; }
     const last = this.lastConsolidation();
-    if (last != null && Date.now() - last < 20 * DAY_H) { await vocab; return; }
-    await Promise.all([vocab, this.consolidate()]);
+    if (last != null && Date.now() - last < 20 * DAY_H) { await Promise.all([vocab, rec]); return; }
+    await Promise.all([vocab, rec, this.consolidate()]);
   }
 
   consolidate(): Promise<void> {
     return this.enqueue(async () => {
       this.ensureLoaded();
-      if (this.memories.length === 0) return;
+      // 只整理个人记忆（知识缓存跟着页面变）
+      const mine = this.personal();
+      if (mine.length === 0) return;
       const tz = this.tz;
       this.status = "正在整理记忆…";
       const batch = newBatch();
       // 按类别分组，每组最多 150 条，避免单次输入过长
       const byCat = new Map<string, MemoryItem[]>();
-      for (const m of this.memories) {
+      for (const m of mine) {
         const g = byCat.get(m.category) ?? [];
         g.push(m);
         byCat.set(m.category, g);
       }
       const groups: MemoryItem[][] = [];
       for (const g of byCat.values()) for (let i = 0; i < g.length; i += 150) groups.push(g.slice(i, i + 150));
-      const coreList = this.memories.filter((m) => m.core).map((m) => line(m, tz)).join("\n");
+      const coreList = mine.filter((m) => m.core).map((m) => line(m, tz)).join("\n");
       const all: string[] = [];
       let pendingAdded = 0;
       for (const g of groups) {
@@ -940,6 +1416,81 @@ export class MemoryService {
         this.status = null;
       }
       if (pendingAdded > 0 || all.length > 0) this.deps.changed();
+    });
+  }
+
+  // MARK: 迁移（一次性）：旧记忆分成个人记忆和页面修改建议
+
+  /// 迁移的进度（memory_meta 里的 migrate.*）
+  migration(): { state: "none" | "running" | "done"; done: number; total: number; suggestions: number; at: number | null } {
+    const raw = this.db.meta("migrate.progress");
+    let p = { state: "none" as "none" | "running" | "done", done: 0, total: 0, suggestions: 0, at: null as number | null };
+    if (raw) { try { p = { ...p, ...JSON.parse(raw) }; } catch { /* 忽略 */ } }
+    return p;
+  }
+
+  private setMigration(p: ReturnType<MemoryService["migration"]>): void {
+    this.db.setMeta("migrate.progress", JSON.stringify(p));
+  }
+
+  /// 由模型把现有的个人记忆分成两类：个人记忆补上分类和到期时间；客观的工作事实按页面分组成修改建议，放进待确认列表
+  /// （确认写进页面后才删除原来的记忆）。做过的条目记在 migrate.seen，重复调用不会重复处理；force 时重新检查没处理过的
+  migrate(force = false): Promise<void> {
+    const cur = this.migration();
+    if (cur.state === "running" || (cur.state === "done" && !force)) return Promise.resolve();
+    this.setMigration({ ...cur, state: "running" });
+    return this.enqueue(async () => {
+      this.ensureLoaded();
+      const tz = this.tz;
+      let seen = new Set<string>();
+      try { seen = new Set(JSON.parse(this.db.meta("migrate.seen") ?? "[]")); } catch { /* 忽略 */ }
+      // 已经在待确认建议里的不再处理
+      for (const p of this.db.pending()) for (const id of p.page?.sourceIds ?? []) seen.add(id);
+      const todo = this.personal().filter((m) => !seen.has(m.id));
+      const prog = { state: "running" as const, done: 0, total: todo.length, suggestions: cur.suggestions, at: Date.now() };
+      this.setMigration(prog);
+      const pages = this.notes ? this.notes.entityPages().slice(0, 200)
+        .map((p) => `- ${p.path}（类型：${p.type}${p.headings.length ? `；小节：${p.headings.join("、")}` : ""}）`).join("\n") : "";
+      try {
+        for (let i = 0; i < todo.length; i += 60) {
+          const group = todo.slice(i, i + 60);
+          this.status = `正在整理旧记忆 ${i}/${todo.length}`;
+          const input = `当前时间：${displayDate(Date.now(), tz)}\n\n## 知识库里的相关页面\n${pages || "（没有实体页）"}\n\n## 记忆\n` + group.map((m) => line(m, tz)).join("\n");
+          const out = await this.complete(migrateSystem + this.contentLanguage(), input);
+          const parsed = parseMigration(out, tz);
+          if (!parsed) throw new Error("模型输出无法解析");
+          const ids = new Set(group.map((m) => m.id));
+          const batch = newBatch();
+          const ops: MemoryOp[] = [];
+          for (const k of parsed.keep) {
+            const m = this.memories.find((x) => x.id === k.id);
+            if (!m || !ids.has(k.id)) continue;
+            const op: MemoryOp = { op: "update", id: k.id };
+            if (k.category && k.category !== m.category) op.category = k.category;
+            if (k.expires != null && k.expires !== m.expires) op.expires = k.expires;
+            if (op.category || op.expires !== undefined) ops.push(op);
+          }
+          if (ops.length) await this.apply(ops, batch, null, "迁移整理");
+          const used = new Set<string>();
+          const sugg = parsed.pages.map((p) => ({ ...p, sourceIds: (p.sourceIds ?? []).filter((id) => ids.has(id) && !used.has(id) && (used.add(id), true)) }))
+            .filter((p) => p.sourceIds.length > 0);
+          if (sugg.length && this.notes) this.db.addPendingPages(sugg, batch, null);
+          for (const id of ids) seen.add(id);
+          this.db.setMeta("migrate.seen", JSON.stringify([...seen]));
+          prog.done += group.length;
+          prog.suggestions += this.notes ? sugg.length : 0;
+          this.setMigration(prog);
+          this.deps.changed();
+        }
+        this.setMigration({ ...prog, state: "done", at: Date.now() });
+        this.lastError = null;
+      } catch (e) {
+        this.lastError = `整理旧记忆失败：${errText(e)}`;
+        this.setMigration({ ...prog, state: "none" });
+      } finally {
+        this.status = null;
+        this.deps.changed();
+      }
     });
   }
 
@@ -1032,6 +1583,15 @@ export class MemoryService {
     return {
       memories: [...this.memories],
       pending: this.pending(),
+      knowledge: {
+        items: this.memories.filter(isKnowledge).length,
+        stale: this.memories.filter((m) => isKnowledge(m) && m.stale).length,
+        max: KNOWLEDGE.maxItems,
+        queued: this.db.derivations().length,
+        available: this.notes != null,
+      },
+      coreChars: this.coreItems().reduce((n, m) => n + cpLen(m.content), 0),
+      migration: this.migration(),
       documents: this.documents(),
       conversationChunks: this.chunks.filter((c) => c.source === "conversation").length,
       indexed: this.indexedRatio(),
@@ -1088,40 +1648,45 @@ export class MemoryService {
       },
       {
         name: "memory_save",
-        description: "保存一条关于用户的长期记忆。系统会在每轮对话后自动提取记忆，通常不需要手动调用；用户明确要求「记住……」时使用。",
+        description: "保存一条关于用户本人的个人记忆：身份与角色、偏好、对助理的要求、习惯与作息、对别人的主观看法、私人生活、近期状态（要给 expires）。" +
+          "关于人、组织、项目的客观事实不要存成记忆，用笔记工具（note_search 找到页面后 note_append / note_edit，没有就 note_create）写进知识库页面。" +
+          "系统会在每轮对话后自动提取记忆，通常不需要手动调用；用户明确要求「记住……」时使用。",
         schema: Schema.object({
           content: Schema.string("要记住的内容，一句话，用第三人称「用户……」"),
           category: Schema.enumString(MEMORY_CATEGORIES, "类别"),
           core: Schema.boolean("是否为核心资料（几乎每次对话都用得上的基本信息）"),
+          expires: Schema.string("近期状态的到期日期 YYYY-MM-DD（例如「这周出差」写本周日）；长期有效的不填"),
         }, ["content"]),
         where: "server",
         run: async (args, ctx) => {
           const c = argString(args, "content") ?? "";
           if (!c) throw new ToolError("content 为空");
           const m = await this.add(c, argString(args, "category") ?? "其他", argBool(args, "core") ?? false,
-            ctx?.convId ?? null, "助理按用户要求保存");
+            ctx?.convId ?? null, "助理按用户要求保存", expiresAt(argString(args, "expires"), this.tz));
           return { text: m ? `已记住（id: ${m.id}）` : "已有相同的记忆，没有重复保存。" };
         },
       },
       {
         name: "memory_update",
-        description: "修改一条已有的记忆（例如用户纠正了信息）。",
+        description: "修改一条已有的个人记忆（例如用户纠正了信息）。标着「知识库 [[页面]]」的条目来自知识库页面，不能在这里改，要改页面本身。",
         schema: Schema.object({
           id: Schema.string("记忆 id"),
           content: Schema.string("修改后的完整内容"),
           category: Schema.enumString(MEMORY_CATEGORIES, "类别"),
           core: Schema.boolean("是否为核心资料"),
+          expires: Schema.string("到期日期 YYYY-MM-DD；写 none 清除"),
         }, ["id"]),
         where: "server",
         run: async (args) => {
+          const ex = argString(args, "expires");
           const ok = await this.update(argString(args, "id") ?? "", argString(args, "content"), argString(args, "category"),
-            argBool(args, "core"), "助理按用户要求修改");
+            argBool(args, "core"), "助理按用户要求修改", ex == null || ex === "" ? undefined : ex === "none" ? null : expiresAt(ex, this.tz) ?? undefined);
           return { text: ok ? "已修改" : "没有找到该记忆，或者内容没有变化" };
         },
       },
       {
         name: "memory_delete",
-        description: "删除一条记忆（用户要求忘掉，或信息已经不对）。",
+        description: "删除一条个人记忆（用户要求忘掉，或信息已经不对）。知识库页面来的条目要改页面本身。",
         schema: Schema.object({ id: Schema.string("记忆 id") }, ["id"]),
         where: "server",
         run: async (args) => {

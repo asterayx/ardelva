@@ -615,7 +615,7 @@ test("HTTP 接口", async () => {
   r = await http(h, "GET", "");
   assert.equal(r.status, 200);
   assert.deepEqual(Object.keys(r.body).sort(),
-    ["conversationChunks", "documents", "indexed", "lastConsolidation", "lastError", "memories", "pending", "status", "vocabulary"]);
+    ["conversationChunks", "coreChars", "documents", "indexed", "knowledge", "lastConsolidation", "lastError", "memories", "migration", "pending", "status", "vocabulary"]);
   assert.equal(r.body.memories.length, 2);
   assert.equal(r.body.indexed, "2/2");
   // 修改

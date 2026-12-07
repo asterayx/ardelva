@@ -1,5 +1,6 @@
 import { MEMORY_CATEGORIES, type SearchScope } from "./model";
-import type { MemoryService } from "./service";
+import { PageEditError, type MemoryService } from "./service";
+import { expiresAt } from "./prompts";
 
 // /api/memory 下的 HTTP 接口，subpath 是 "/api/memory" 之后的部分
 
@@ -19,6 +20,10 @@ async function body(req: Request): Promise<Record<string, unknown>> {
 
 const category = (v: unknown): string | undefined =>
   typeof v === "string" ? (MEMORY_CATEGORIES.includes(v) ? v : "其他") : undefined;
+
+/// expires：毫秒数、"YYYY-MM-DD" 或 null（清除）；没给为 undefined
+const expires = (v: unknown, tz: string): number | null | undefined =>
+  v === undefined ? undefined : v === null || v === "" ? null : expiresAt(v, tz) ?? undefined;
 
 export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath: string): Promise<Response> {
   const method = req.method.toUpperCase();
@@ -41,7 +46,7 @@ export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath
       if (method === "POST") {
         const content = typeof b.content === "string" ? b.content.trim() : "";
         if (!content) return bad("content 为空");
-        const m = await svc.add(content, category(b.category) ?? "其他", b.core === true);
+        const m = await svc.add(content, category(b.category) ?? "其他", b.core === true, null, "手动添加", expires(b.expires, svc.timeZone) ?? null);
         return m ? json(m) : json({ error: "已有几乎相同的记忆，没有重复保存" }, 409);
       }
       return notFound();
@@ -61,8 +66,27 @@ export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath
       return json({ ok: true, undone: n });
     }
 
+    if (head === "pending" && seg.length === 2 && method === "PATCH") {
+      const np = b.newPage && typeof b.newPage === "object" && !Array.isArray(b.newPage) ? b.newPage as Record<string, unknown> : null;
+      const p = svc.editPending(a1, {
+        page: typeof b.page === "string" ? b.page : undefined,
+        anchor: typeof b.anchor === "string" ? b.anchor : undefined,
+        action: b.action === "append" || b.action === "replace" ? b.action : undefined,
+        text: typeof b.text === "string" ? b.text : undefined,
+        newPage: b.newPage === null ? null : np && typeof np.title === "string" ? { type: typeof np.type === "string" ? np.type : "", title: np.title } : undefined,
+      });
+      return p ? json(p) : notFound("没有这条页面修改建议");
+    }
+
     if (head === "pending" && seg.length === 3 && method === "POST") {
-      if (a2 === "approve") return (await svc.approve(a1)) ? json({ ok: true }) : notFound("没有这条待确认的记忆");
+      if (a2 === "approve") {
+        try {
+          return (await svc.approve(a1)) ? json({ ok: true }) : notFound("没有这条待确认的记忆");
+        } catch (e) {
+          if (e instanceof PageEditError) return json({ error: e.message }, 409);
+          throw e;
+        }
+      }
       if (a2 === "reject") return svc.reject(a1) ? json({ ok: true }) : notFound("没有这条待确认的记忆");
       return notFound();
     }
@@ -80,10 +104,19 @@ export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath
       switch (head) {
         case "rebuild": void svc.rebuildIndex(); return json({ ok: true, queued: true }, 202);
         case "consolidate": void svc.consolidate(); return json({ ok: true, queued: true }, 202);
+        case "migrate":
+          void svc.migrate(b.force === true);
+          return json({ ok: true, queued: true, migration: svc.migration() }, 202);
         case "wipe":
           svc.wipe(b.memories === true, b.knowledge === true);
           return json({ ok: true });
       }
+    }
+
+    if (head === "knowledge" && a1 === "rebuild" && seg.length === 2 && method === "POST") {
+      if (!svc.hasNotes) return json({ error: "笔记库不可用" }, 409);
+      void svc.rebuildKnowledge();
+      return json({ ok: true, queued: true }, 202);
     }
 
     if (head === "vocabulary" && a1 === "refresh" && seg.length === 2 && method === "POST") {
@@ -115,11 +148,14 @@ export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath
     // /:id
     if (seg.length === 1) {
       const id = head;
+      if ((method === "PATCH" || method === "DELETE") && svc.getMemory(id)?.kind === "knowledge") {
+        return json({ error: "工作知识来自知识库页面，请修改来源页面" }, 409);
+      }
       if (method === "PATCH") {
         if (!svc.getMemory(id)) return notFound("没有这条记忆");
         const content = typeof b.content === "string" && b.content.trim() ? b.content.trim() : null;
         const core = typeof b.core === "boolean" ? b.core : null;
-        await svc.update(id, content, category(b.category) ?? null, core);
+        await svc.update(id, content, category(b.category) ?? null, core, "手动修改", expires(b.expires, svc.timeZone));
         const m = svc.getMemory(id);
         return m ? json(m) : notFound("没有这条记忆");
       }
