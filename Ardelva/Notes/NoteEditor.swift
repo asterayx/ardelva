@@ -539,6 +539,30 @@ struct MarkdownStyler {
                 hide(R(NSRange(location: m.range.location, length: 2)), in: lineRange)
                 hide(R(NSRange(location: m.range.upperBound - 2, length: 2)), in: lineRange)
             }
+            // <span style="…">文字</span>：不在编辑时隐藏标签、按样式显示；空的（色块）画成小方块
+            if line.contains("<span") {
+                for m in NoteInlineStyle.span.matches(in: line, range: lr) where !inCode(m.range) && !isActive(lineRange) {
+                    let st = NoteInlineStyle.parse((line as NSString).substring(with: m.range(at: 2)))
+                    let full = R(m.range)
+                    if m.range(at: 3).length == 0 {
+                        guard let img = NoteInlineStyle.swatch(st, fontSize: baseSize) else { continue }
+                        ts.addAttribute(.mdEmbed, value: MDEmbed(image: img, size: img.size, rounded: false, descent: 1), range: NSRange(location: full.location, length: 1))
+                        ts.addAttribute(.mdHidden, value: true, range: NSRange(location: full.location + 1, length: full.length - 1))
+                        continue
+                    }
+                    if st.isEmpty { continue }
+                    let body = R(m.range(at: 3))
+                    var attrs: [NSAttributedString.Key: Any] = [:]
+                    if let c = st.color { attrs[.foregroundColor] = c }
+                    if let b = st.background { attrs[.backgroundColor] = b }
+                    if st.bold || st.italic { attrs[.font] = font(st.bold ? .semibold : .regular, italic: st.italic) }
+                    if st.underline { attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue }
+                    if st.strike { attrs[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
+                    ts.addAttributes(attrs, range: body)
+                    ts.addAttribute(.mdHidden, value: true, range: NSRange(location: full.location, length: body.location - full.location))
+                    ts.addAttribute(.mdHidden, value: true, range: NSRange(location: body.upperBound, length: full.upperBound - body.upperBound))
+                }
+            }
             // 脚注定义 [^1]: …
             if line.hasPrefix("[^"), let m = Self.footnoteDef.firstMatch(in: line, range: lr) {
                 ts.addAttributes([.foregroundColor: second, .font: font(scale: 0.88)], range: lineRange)

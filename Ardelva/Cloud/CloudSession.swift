@@ -640,7 +640,19 @@ final class CloudSession {
                     }
                 }
                 let body = try CloudAPI.encoder().encode(CloudSendBody(message: CloudMessage(m)))
-                let data = try await api.raw("POST", "/conversations/\(convID.uuidString)/send", body: body)
+                // 网络出错（连接断了、响应丢了）自动重发两次：服务器按消息 id 去重，已经收到的不会再跑一遍
+                func post() async throws -> Data {
+                    var attempt = 0
+                    while true {
+                        do {
+                            return try await api.raw("POST", "/conversations/\(convID.uuidString)/send", body: body, timeout: 20)
+                        } catch let e as URLError where attempt < 2 && e.code != .cancelled {
+                            attempt += 1
+                            try await Task.sleep(for: .milliseconds(attempt == 1 ? 800 : 2500))
+                        }
+                    }
+                }
+                let data = try await post()
                 let resp = try? CloudAPI.decoder().decode(CloudSendResponse.self, from: data)
                 if resp?.queued == true {
                     // 已经插入对话（收到过 message 事件）就不再显示
