@@ -358,12 +358,13 @@ function PendingPageRow({ p, page, onChanged }: { p: PendingOp; page: PageSugges
         <div className="row-main">
           <div className="row-title">
             {page.action === "replace" ? t("改写页面") : t("写进页面")}{" "}
-            {pv?.noteId
-              ? <a href={`/notes/${pv.noteId}`} onClick={(e) => { e.preventDefault(); openNote(pv.noteId!, pv.anchor); }}>[[{target}]]</a>
+            {(p.noteId ?? pv?.noteId)
+              ? <a href={`/notes/${p.noteId ?? pv!.noteId}`} title={t("在页面上查看")} onClick={(e) => { e.preventDefault(); openNote((p.noteId ?? pv!.noteId)!, pv?.anchorMissing ? "" : (pv?.anchor ?? page.anchor)); }}>[[{target}]]</a>
               : <span>[[{target}]]</span>}
           </div>
           <div className="row-meta">
             {pv?.newPage && <span className="chip accent">{page.newPage?.type ? t("新建{type}页面", { type: page.newPage.type }) : t("新建页面")}</span>}
+            {pv?.anchorMissing && <span className="chip">{t("小节已不在")}</span>}
             {page.from && <span>{t("来自对话「{title}」", { title: page.from })}</span>}
             {!page.from && page.sourceIds?.length ? <span>{t("来自 {n} 条旧记忆", { n: page.sourceIds.length })}</span> : null}
             <span>{formatTime(p.ts)}</span>

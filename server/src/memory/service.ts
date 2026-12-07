@@ -5,11 +5,11 @@ import {
   MEMORY_CATEGORIES, embedText, emptyRecall, isExpired, isKnowledge,
   type DocumentSummary, type KnowledgeChunk, type MemoryItem, type MemoryLogEntry, type MemoryOp, type PagePreview,
   type PageSuggestion, type PendingOp, type Recall, type SearchHit, type SearchScope,
-  type ClientOp, type ClientOpResult, type MemoryMirror,
+  type ClientOp, type ClientOpResult, type MemoryMirror, type NoteSuggestions, type SuggestionSummary,
 } from "./model";
 import {
   chunkContextSystem, chunkText, consolidateSystem, cpLen, cpPrefix, cpSuffix, deriveSystem, displayDate, docSummarySystem,
-  expiresAt, extractSystem, line, migrateSystem, parseExtraction, parseItems, parseMigration, parseOps, parseTerms, vocabSystem, ymd,
+  expiresAt, extractSystem, line, migrateSystem, pageSuggestion, parseExtraction, parseItems, parseMigration, parseOps, parseTerms, vocabSystem, ymd,
 } from "./prompts";
 import {
   applyToSection, deriveInput, isEntity, pageAnchors, pageName, sectionHash, sectionText, type MemoryNotes, type NotePage,
@@ -38,6 +38,9 @@ export interface MemoryDeps {
   notes?: () => MemoryNotes | null;
   /// 让后台（DO alarm）不晚于 at 唤醒一次，调用 runDue()（知识缓存的防抖提炼）
   wakeAt?: (at: number) => void;
+  /// 页面修改建议有变化（新增、确认、忽略、修改，或目标页面改了内容）：noteIds 是受影响的笔记，summary 是各页面现在的条数。
+  /// agent.ts 广播 note_suggestions_changed，打开着这些页面的客户端重新拉建议，笔记列表更新小圆点
+  suggestionsChanged?: (noteIds: string[], summary: SuggestionSummary) => void;
 }
 
 /// 知识缓存的参数（docs/memory-cache.md「已定的参数」）
@@ -658,6 +661,7 @@ export class MemoryService {
     const note = "本机模式下修改";
     const category = typeof op.category === "string" ? (MEMORY_CATEGORIES.includes(op.category) ? op.category : "其他") : null;
     const expires = op.expires === undefined ? undefined : op.expires === null || op.expires === "" ? null : expiresAt(op.expires, this.tz) ?? undefined;
+    if (op.op === "page") return this.applyClientPage(op, res);
     const id = typeof op.id === "string" && op.id ? op.id : null;
     const target = id ? this.memories.find((m) => m.id === id) ?? null : null;
     if (op.op === "add") {
@@ -680,6 +684,27 @@ export class MemoryService {
     const core = typeof op.core === "boolean" ? op.core : null;
     const changed = await this.apply([{ op: "update", id, content, category, core, ...(expires !== undefined ? { expires } : {}) }], undefined, null, note);
     return res(changed.length ? "applied" : "unchanged", id);
+  }
+
+  /// 手机本机模式提取出的页面修改建议：进待确认列表（设置成直接写、这一轮没读过外部内容时直接写进页面，写不进去的仍然进待确认）
+  private async applyClientPage(op: ClientOp, res: (s: ClientOpResult["status"], id: string | null, error?: string) => ClientOpResult): Promise<ClientOpResult> {
+    if (!this.notes) return res("rejected", null, "笔记库不可用");
+    const np = op.newPage && typeof op.newPage === "object" ? op.newPage : null;
+    const p = pageSuggestion({
+      page: typeof op.page === "string" && op.page.trim() ? op.page : np?.title ?? "",
+      anchor: op.anchor ?? "", action: op.action ?? "append", text: op.text ?? "", newPage: np, reason: op.reason ?? null,
+    });
+    if (!p) return res("rejected", null, "page 或 text 为空");
+    p.from = typeof op.from === "string" && op.from.trim() ? cpPrefix(op.from.trim(), 80) : null;
+    const batch = newBatch();
+    if (this.settings.pageEditsDirect && op.untrusted !== true) {
+      try {
+        const saved = await this.applyPage(p, batch);
+        return res("applied", saved.id);
+      } catch { /* 写不进去（页面不存在又没有 newPage 等）：进待确认 */ }
+    }
+    const [pid] = this.queuePages([p], batch, null);
+    return res("pending", pid);
   }
 
   getMemory(id: string): MemoryItem | null {
@@ -721,20 +746,74 @@ export class MemoryService {
   pending(): PendingOp[] {
     this.ensureLoaded();
     return this.db.pending().map((p) => p.kind === "page" && p.page
-      ? { ...p, detail: this.describePage(p.page), preview: (({ error, ...v }) => ({ ...v, error: error && trError(this.lang, error) }))(this.previewPage(p.page)) }
+      ? this.pageView(p)
       : { ...p, kind: "memory" as const, detail: this.describe(p.op) });
+  }
+
+  /// 一条页面修改建议给客户端看的样子：重新核对目标页面（记下的 id 不在了、或者页面后来才建），按页面当前内容现算预览
+  private pageView(p: PendingOp): PendingOp {
+    const page = this.resolvePage(p.page!, p.noteId);
+    const noteId = page?.id ?? null;
+    if (noteId !== (p.noteId ?? null)) this.db.setPendingNote(p.id, noteId);
+    const pv = this.previewPage(p.page!, noteId);
+    return { ...p, noteId, detail: this.describePage(p.page!), preview: { ...pv, error: pv.error && trError(this.lang, pv.error) } };
+  }
+
+  /// 某篇笔记上待确认的页面修改建议（页面上就地显示）
+  noteSuggestions(noteId: string): NoteSuggestions {
+    this.ensureLoaded();
+    const page = this.notes?.get(noteId) ?? null;
+    const suggestions = this.db.pending().filter((p) => p.kind === "page" && p.page && (p.noteId === noteId || !p.noteId || !this.notes?.get(p.noteId)))
+      .map((p) => this.pageView(p)).filter((p) => p.noteId === noteId);
+    return { noteId, path: page?.path ?? null, rev: page?.rev ?? null, suggestions };
+  }
+
+  /// 各页面上的建议条数和要新建页面的建议（笔记列表的小圆点、知识库首页的「建议新建页面」）
+  suggestionSummary(): SuggestionSummary {
+    this.ensureLoaded();
+    const counts: Record<string, number> = {};
+    const newPages: PendingOp[] = [];
+    for (const p of this.db.pending()) {
+      if (p.kind !== "page" || !p.page) continue;
+      const page = this.resolvePage(p.page, p.noteId);
+      if (page) {
+        if (page.id !== p.noteId) this.db.setPendingNote(p.id, page.id);
+        counts[page.id] = (counts[page.id] ?? 0) + 1;
+      } else {
+        if (p.noteId) this.db.setPendingNote(p.id, null);
+        if (p.page.newPage && this.notes) newPages.push(this.pageView({ ...p, noteId: null }));
+      }
+    }
+    return { counts, newPages };
+  }
+
+  /// 通知客户端：这些笔记上的建议变了
+  private suggestionsChanged(noteIds: (string | null | undefined)[]): void {
+    if (!this.deps.suggestionsChanged) return;
+    const ids = [...new Set(noteIds.filter((x): x is string => !!x))];
+    this.deps.suggestionsChanged(ids, this.suggestionSummary());
+  }
+
+  /// 新的页面修改建议进待确认列表：创建时解析目标笔记，按笔记 id 记下
+  private queuePages(pages: PageSuggestion[], batch: string, conv: string | null): string[] {
+    const noteIds = pages.map((p) => this.resolvePage(p)?.id ?? null);
+    const ids = this.db.addPendingPages(pages, batch, conv, noteIds);
+    this.suggestionsChanged(noteIds);
+    return ids;
   }
 
   /// 确认一条待确认的修改。页面修改建议写进页面（失败时抛出 PageEditError，条目留在列表里）
   async approve(pendingId: string): Promise<boolean> {
     const p = this.db.pending().find((x) => x.id === pendingId);
     if (!p) return false;
+    let noteId: string | null = null;
     if (p.kind === "page" && p.page) {
-      await this.applyPage(p.page, p.batch);
+      noteId = (await this.applyPage(p.page, p.batch, p.noteId)).id;
     } else {
       await this.apply([p.op], p.batch, p.convID, "确认后保存");
     }
     this.db.removePending(p.id);
+    if (p.kind === "page") this.suggestionsChanged([noteId, p.noteId]);
     this.deps.changed();
     return true;
   }
@@ -743,6 +822,7 @@ export class MemoryService {
     const p = this.db.pending().find((x) => x.id === pendingId);
     if (!p) return false;
     this.db.removePending(p.id);
+    if (p.kind === "page") this.suggestionsChanged([p.noteId]);
     this.deps.changed();
     return true;
   }
@@ -758,8 +838,13 @@ export class MemoryService {
     if (typeof patch.text === "string" && patch.text.trim()) next.text = patch.text.trim();
     if (patch.newPage !== undefined) next.newPage = patch.newPage;
     this.db.setPendingPage(p.id, next);
+    // 改了目标页面：重新解析
+    const target = patch.page !== undefined || patch.newPage !== undefined ? this.resolvePage(next)?.id ?? null : p.noteId ?? null;
+    if (target !== (p.noteId ?? null)) this.db.setPendingNote(p.id, target);
+    this.suggestionsChanged([p.noteId, target]);
     this.deps.changed();
-    return this.pending().find((x) => x.id === pendingId) ?? null;
+    const row = this.db.pending().find((x) => x.id === pendingId);
+    return row ? this.pageView(row) : null;
   }
 
   /// 待确认条目的说明（update / delete 显示原内容）
@@ -779,11 +864,11 @@ export class MemoryService {
 
   // MARK: 页面修改建议
 
-  /// 解析建议指向的页面：先按路径 / 名字找，找不到时按新页面的标题找
-  private resolvePage(p: PageSuggestion): NotePage | null {
+  /// 解析建议指向的页面：先按记下的笔记 id（改名、移动不受影响），再按路径 / 名字，最后按新页面的标题
+  private resolvePage(p: PageSuggestion, noteId?: string | null): NotePage | null {
     const notes = this.notes;
     if (!notes) return null;
-    return notes.resolve(p.page) ?? (p.newPage ? notes.resolve(p.newPage.title) : null);
+    return (noteId ? notes.get(noteId) : null) ?? notes.resolve(p.page) ?? (p.newPage ? notes.resolve(p.newPage.title) : null);
   }
 
   /// 写进页面的文字：每条后面注明日期和来源（按笔记内容的语言）
@@ -801,8 +886,8 @@ export class MemoryService {
   }
 
   /// 差异预览：这一节现在的样子和应用后的样子
-  previewPage(p: PageSuggestion): PagePreview {
-    const page = this.resolvePage(p);
+  previewPage(p: PageSuggestion, noteId?: string | null): PagePreview {
+    const page = this.resolvePage(p, noteId);
     const text = this.withProvenance(p);
     if (!page) {
       if (!this.notes || !p.newPage) {
@@ -812,14 +897,15 @@ export class MemoryService {
       return { path: `${p.newPage.title}.md`, noteId: null, anchor: p.anchor, before: "", after, newPage: true, error: null };
     }
     const r = applyToSection(page.content, p.anchor, p.action, text);
-    return { path: page.path, noteId: page.id, anchor: p.anchor, before: r.before, after: r.after, newPage: false, error: null };
+    const anchorMissing = p.anchor.trim() !== "" && sectionText(page.content, p.anchor) === null;
+    return { path: page.path, noteId: page.id, anchor: p.anchor, before: r.before, after: r.after, newPage: false, error: null, anchorMissing, rev: page.rev };
   }
 
   /// 把一条建议写进页面，然后立即提炼这一节（新的缓存马上生效）；迁移来的建议写进去后删除对应的个人记忆
-  async applyPage(p: PageSuggestion, batch: string = newBatch()): Promise<NotePage> {
+  async applyPage(p: PageSuggestion, batch: string = newBatch(), noteId?: string | null): Promise<NotePage> {
     const notes = this.notes;
     if (!notes) throw new PageEditError("笔记库不可用");
-    let page = this.resolvePage(p);
+    let page = this.resolvePage(p, noteId);
     if (!page) {
       if (!p.newPage) throw new PageEditError(`没有找到页面「${p.page}」`);
       page = await notes.create(canonicalType(p.newPage.type) || "人", p.newPage.title);
@@ -957,14 +1043,13 @@ export class MemoryService {
           failed.push(p);
         }
       }
-      if (failed.length) this.db.addPendingPages(failed, batch, convId);
+      if (failed.length) this.queuePages(failed, batch, convId);
       if (done.length && st.notifyMemoryInChat) {
         this.deps.note(convId, this.t("已写进页面：{pages}（页面有历史版本，可以退回）", { pages: [...new Set(done)].map((n) => `[[${n}]]`).join(this.lang === "en" ? ", " : "、") }));
       }
-      if (failed.length && st.notifyMemoryInChat) this.deps.note(convId, this.t("有 {n} 条页面修改建议等待确认，到 设置 > 记忆 中查看。", { n: failed.length }));
     } else {
-      this.db.addPendingPages(list, batch, convId);
-      if (st.notifyMemoryInChat || untrusted) this.deps.note(convId, this.t("有 {n} 条页面修改建议等待确认，到 设置 > 记忆 中查看。", { n: list.length }));
+      // 待确认的建议不在对话里提示（不打断对话）：打开页面时就地显示，记忆页的待确认列表里也有
+      this.queuePages(list, batch, convId);
     }
     this.deps.changed();
   }
@@ -1128,6 +1213,7 @@ export class MemoryService {
   /// 笔记删除（进回收站）：知识库片段和引用它的知识缓存都删掉；以后从回收站恢复时重新提炼
   deleteNote(id: string): void {
     this.dropKnowledge(id, true);
+    if (this.db.hasPendingPages(id)) this.suggestionsChanged([id]);
     void this.enqueue(async () => {
       this.ensureLoaded();
       this.db.deleteChunks(id);
@@ -1156,6 +1242,8 @@ export class MemoryService {
   /// 同一页别处的修改不影响。从回收站恢复的、以前提炼过的笔记：整篇重新提炼
   async sourceChanged(noteId: string, text: string, path?: string): Promise<void> {
     this.ensureLoadedTextOnly();
+    // 这篇笔记上有页面修改建议（或有还没找到页面的建议，可能就是这篇新建的）：通知打开着它的客户端重新算预览
+    if (this.deps.suggestionsChanged && this.db.hasPendingPages(noteId)) this.suggestionsChanged([noteId]);
     const rows = this.memories.filter((m) => isKnowledge(m) && m.source?.noteId === noteId);
     if (rows.length === 0) {
       if (this.db.sourceState(noteId) === "deleted") {
@@ -1528,7 +1616,7 @@ export class MemoryService {
           const used = new Set<string>();
           const sugg = parsed.pages.map((p) => ({ ...p, sourceIds: (p.sourceIds ?? []).filter((id) => ids.has(id) && !used.has(id) && (used.add(id), true)) }))
             .filter((p) => p.sourceIds.length > 0);
-          if (sugg.length && this.notes) this.db.addPendingPages(sugg, batch, null);
+          if (sugg.length && this.notes) this.queuePages(sugg, batch, null);
           for (const id of ids) seen.add(id);
           this.db.setMeta("migrate.seen", JSON.stringify([...seen]));
           prog.done += group.length;
@@ -1658,9 +1746,11 @@ export class MemoryService {
 
   wipe(memories: boolean, knowledge: boolean): void {
     this.ensureLoaded();
+    const hadPages = memories && this.db.hasPendingPages(null);
     this.db.wipe(memories, knowledge);
     if (memories) this.saveVocabulary([]);
     this.reloadFromDB();
+    if (hadPages) this.suggestionsChanged([]);
     this.deps.changed();
   }
 

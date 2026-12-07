@@ -392,6 +392,7 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 | `memory_changed` | | 记忆数据有变化，记忆页面应刷新 |
 | `config_changed` | `rev` | 账号配置有变化，重新 `GET /api/config` |
 | `notes_changed` | `notesSeq` | 笔记库有变化（不持久化），`GET /api/notes?since=` 增量拉取 |
+| `note_suggestions_changed` | `noteIds`, `counts`, `newPages` | 页面修改建议有变化（不持久化）：打开着 `noteIds` 里某一页的客户端重新拉 `GET /api/notes/:id/suggestions`，`counts`（笔记 id → 条数）更新笔记列表的小圆点，见 MEMORY_API.md「页面上的建议」 |
 | `calendar_changed` | | 日历同步或修改后有变化（不持久化），日历页重新拉取 |
 | `mail_changed` | | 邮件检查有新结果或设置有变化（不持久化），设置页重新拉取 |
 | `recent_changed` | `items` | 最近打开有变化（不持久化），整份替换本地列表（见「最近打开」） |

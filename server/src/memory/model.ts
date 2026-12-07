@@ -109,6 +109,11 @@ export interface PagePreview {
   newPage: boolean;
   /// 无法应用的原因（页面不存在又没有 newPage 等）
   error: string | null;
+  /// 页面在、但 anchor 指的小节（或块）已经不在了：接受后在页面末尾新建这一节（块 ID 时追加到末尾）。
+  /// 页面上把这条建议显示在最上面，并说明原因
+  anchorMissing?: boolean;
+  /// 预览按哪个版本的页面算的（页面不存在时为 null）
+  rev?: number | null;
 }
 
 export interface PendingOp {
@@ -124,6 +129,26 @@ export interface PendingOp {
   kind?: "memory" | "page";
   page?: PageSuggestion;
   preview?: PagePreview;
+  /// kind = page：建议的目标笔记 id（创建时解析，读的时候重新核对；页面改名、移动不受影响）。找不到页面（包括要新建的）为 null
+  noteId?: string | null;
+}
+
+/// 某篇笔记上的页面修改建议（GET /api/memory/suggestions/:noteId；页面上就地显示）
+export interface NoteSuggestions {
+  noteId: string;
+  /// 页面现在的路径和版本（预览按这个版本算）；页面不存在为 null
+  path: string | null;
+  rev: number | null;
+  /// 按时间正序；都是 kind = page 的 PendingOp，preview 按页面当前内容现算
+  suggestions: PendingOp[];
+}
+
+/// 各页面上待确认的页面修改建议（GET /api/memory/suggestions；笔记列表上显示小圆点，知识库首页显示「建议新建页面」）
+export interface SuggestionSummary {
+  /// 笔记 id → 条数（只有页面存在的）
+  counts: Record<string, number>;
+  /// 要新建页面的建议（页面还不存在、带 newPage）
+  newPages: PendingOp[];
 }
 
 export interface MemoryLogEntry {
@@ -190,7 +215,8 @@ export interface MemoryMirror {
 export interface ClientOp {
   /// 客户端生成的唯一 id：重发同一条时服务端原样返回上次的结果，不重复执行
   clientOpId: string;
-  op: "add" | "update" | "delete";
+  /// page：本机模式提取出的页面修改建议（字段同 PageSuggestion），服务端变成待确认的建议（或按设置直接写）
+  op: "add" | "update" | "delete" | "page";
   /// add：客户端生成的记忆 id（服务端没有这个 id 时沿用，镜像里对得上）；update / delete：目标 id
   id?: string | null;
   content?: string | null;
@@ -200,11 +226,23 @@ export interface ClientOp {
   expires?: number | string | null;
   /// 客户端记录的时间（毫秒；目前只用于排序和排查，按到达顺序执行）
   ts?: number;
+  /// op = page：页面修改建议
+  page?: string | null;
+  anchor?: string | null;
+  action?: "append" | "replace" | null;
+  text?: string | null;
+  newPage?: { type: string; title: string } | null;
+  reason?: string | null;
+  /// 来源对话的标题（写进页面时注明）
+  from?: string | null;
+  /// 这一轮读过网页等外部内容：总是先确认，不直接写
+  untrusted?: boolean;
 }
 
 /// applied：已执行；unchanged：update 没有变化；duplicate：add 和已有记忆重复，没有保存（客户端删掉本机那条）；
-/// missing：目标不存在（已被删）；rejected：不能执行（目标是工作知识、内容为空、op 不认识）
-export type ClientOpStatus = "applied" | "unchanged" | "duplicate" | "missing" | "rejected";
+/// missing：目标不存在（已被删）；rejected：不能执行（目标是工作知识、内容为空、op 不认识）；
+/// pending：op = page 的建议进了待确认列表（id 是待确认条目的 id）。op = page 直接写进页面时为 applied（id 是笔记 id）
+export type ClientOpStatus = "applied" | "unchanged" | "duplicate" | "missing" | "rejected" | "pending";
 
 export interface ClientOpResult {
   clientOpId: string;

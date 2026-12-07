@@ -30,6 +30,7 @@ struct ArdelvaApp: App {
         n.lang = NoteLang(s.settings)
         c.notes = n
         m.notes = n
+        NoteSuggestionStore.shared.attach(cloud: c, notes: n, memory: m)
         _notes = State(initialValue: n)
         CloudPush.shared.attach(store: s, cloud: c, notes: n)
         _store = State(initialValue: s)

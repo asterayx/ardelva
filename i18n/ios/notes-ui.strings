@@ -275,3 +275,21 @@
 "这条待办在别处被改过了，刷新后再试" = "This task was changed elsewhere. Refresh and try again.";
 "名字不合法：不能以 . 开头，不能包含 / \\ : * ? \" < > | 等字符" = "Invalid name: it can't start with . or contain characters like / \\ : * ? \" < > |";
 "「%@」已经存在" = "\"%@\" already exists";
+
+// 页面修改建议（记忆建议）：笔记页顶上的建议栏、笔记列表的小圆点、建议新建页面（Notes/NoteSuggestions.swift）
+"%lld 条记忆建议" = "%lld memory suggestions";
+"%lld 条待同步" = "%lld waiting to sync";
+"改写页面" = "Rewrite the page";
+"改写「%@」这一节" = "Rewrite the “%@” section";
+"追加到页面末尾" = "Add to the end of the page";
+"追加到「%@」" = "Add to “%@”";
+"定位" = "Show";
+"这一页已经没有「%@」这一节了，接受后会在页面末尾新建这一节。" = "This page no longer has a “%@” section; accepting adds it as a new section at the end of the page.";
+"丢弃" = "Discard";
+"本机模式下只能查看和忽略；切换到云端模式后可以接受。" = "In on-device mode you can only view and ignore suggestions; switch to cloud mode to accept them.";
+"待同步" = "Not synced";
+"联网后发给服务器，之后可以接受或忽略。" = "Sent to the server when you're online; then you can accept or ignore it.";
+"建议新建页面" = "Suggested new pages";
+"有记忆建议" = "Has memory suggestions";
+"小节已不在" = "Section gone";
+"在页面上查看" = "View on the page";

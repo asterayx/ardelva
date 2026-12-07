@@ -79,6 +79,9 @@ export class MemoryDB {
     // 待确认列表：页面修改建议（kind = page，内容在 page 列）
     try { this.run("ALTER TABLE memory_pending ADD COLUMN kind TEXT DEFAULT 'memory'"); } catch { /* 已有这一列 */ }
     try { this.run("ALTER TABLE memory_pending ADD COLUMN page TEXT"); } catch { /* 已有这一列 */ }
+    // 页面修改建议按目标笔记 id 建索引（创建时解析，读的时候重新核对；改名、移动不受影响）
+    try { this.run("ALTER TABLE memory_pending ADD COLUMN note_id TEXT"); } catch { /* 已有这一列 */ }
+    this.run("CREATE INDEX IF NOT EXISTS memory_pending_note ON memory_pending(note_id)");
     // 手机镜像（GET /api/memory/mirror）：每次改动给这一行一个递增的序号，删除记进 memory_tombs
     try { this.run("ALTER TABLE memories ADD COLUMN mseq INTEGER DEFAULT 0"); } catch { /* 已有这一列 */ }
     this.run("CREATE INDEX IF NOT EXISTS memories_mseq ON memories(mseq)");
@@ -295,16 +298,22 @@ export class MemoryDB {
     }
   }
 
-  addPendingPages(pages: PageSuggestion[], batch: string, conv: string | null): string[] {
+  /// noteIds：每条建议解析到的目标笔记 id（找不到页面时为 null）
+  addPendingPages(pages: PageSuggestion[], batch: string, conv: string | null, noteIds: (string | null)[] = []): string[] {
     const ts = Date.now();
     const ids: string[] = [];
-    for (const p of pages) {
+    pages.forEach((p, i) => {
       const id = crypto.randomUUID().toUpperCase();
       ids.push(id);
-      this.run("INSERT INTO memory_pending(id, batch, ts, op, conv, kind, page) VALUES(?,?,?,?,?,?,?)",
-        id, batch, ts, JSON.stringify({ op: "page", content: p.text }), conv, "page", JSON.stringify(p));
-    }
+      this.run("INSERT INTO memory_pending(id, batch, ts, op, conv, kind, page, note_id) VALUES(?,?,?,?,?,?,?,?)",
+        id, batch, ts, JSON.stringify({ op: "page", content: p.text }), conv, "page", JSON.stringify(p), noteIds[i] ?? null);
+    });
     return ids;
+  }
+
+  /// 页面修改建议的目标笔记变了（页面后来才建、原来的页面删了）
+  setPendingNote(id: string, noteId: string | null): void {
+    this.run("UPDATE memory_pending SET note_id=? WHERE id=? AND kind='page'", noteId, id);
   }
 
   /// 修改一条页面修改建议（用户在确认前改了文字、小节等）
@@ -314,7 +323,7 @@ export class MemoryDB {
 
   pending(): PendingOp[] {
     const out: PendingOp[] = [];
-    for (const r of this.rows("SELECT id, batch, ts, op, conv, kind, page FROM memory_pending ORDER BY ts, rowid")) {
+    for (const r of this.rows("SELECT id, batch, ts, op, conv, kind, page, note_id FROM memory_pending ORDER BY ts, rowid")) {
       let op: MemoryOp;
       let page: PageSuggestion | undefined;
       try {
@@ -325,10 +334,17 @@ export class MemoryDB {
       }
       out.push({
         id: str(r.id), batch: str(r.batch), ts: num(r.ts), op, convID: strOrNull(r.conv),
-        kind: page ? "page" : "memory", ...(page ? { page } : {}),
+        kind: page ? "page" : "memory", ...(page ? { page, noteId: strOrNull(r.note_id) } : {}),
       });
     }
     return out;
+  }
+
+  /// 有没有指向这篇笔记、或者还没找到页面的页面修改建议（noteId 为 null：有没有任何页面修改建议）
+  hasPendingPages(noteId: string | null): boolean {
+    return noteId === null
+      ? this.rows("SELECT 1 AS x FROM memory_pending WHERE kind='page' LIMIT 1").length > 0
+      : this.rows("SELECT 1 AS x FROM memory_pending WHERE kind='page' AND (note_id=? OR note_id IS NULL) LIMIT 1", noteId).length > 0;
   }
 
   removePending(id: string): void { this.run("DELETE FROM memory_pending WHERE id=?", id); }

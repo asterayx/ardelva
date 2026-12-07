@@ -45,6 +45,8 @@ final class MemoryManager {
     // 界面展示
     private(set) var memories: [MemoryItem] = []
     private(set) var pending: [PendingOp] = []
+    /// 有账号的本机模式：本机提取、还没发给服务器的页面修改建议（页面上显示为「待同步」）
+    private(set) var queuedPages: [QueuedPageEdit] = []
     private(set) var documents: [DocumentSummary] = []
     private(set) var conversationChunks = 0
     /// 语音识别热词（从记忆中提取的专有名词）
@@ -144,7 +146,7 @@ final class MemoryManager {
         loaded = true
         loadedTable = table
         await migrateLegacy()
-        if isMirror { await checkMirrorAccount() }
+        if isMirror { await checkMirrorAccount(); await refreshQueuedPages() }
         await reloadFromDB()
         await loadVocabulary()
         enqueue { await self.ensureEmbeddings() }
@@ -618,14 +620,25 @@ final class MemoryManager {
 
         var input = "当前时间：\(DateParse.display(Date()))\n\n## 已有的相关记忆\n"
         input += existing.isEmpty ? "（无）" : existing.map(MemoryPrompts.line).joined(separator: "\n")
+        // 有账号的本机模式：和服务器一样把相关的实体页列给模型，提取页面修改建议
+        if isMirror { input += "\n\n## 知识库里的相关页面\n" + (relatedLocalPages(u + "\n" + reply) ?? "（没有找到相关页面）") }
         if !prior.isEmpty { input += "\n\n## 之前的对话（仅作上下文）\n\(prior)" }
         input += "\n\n## 最近一轮对话\n用户：\(u)"
         if let atts = user.attachments, !atts.isEmpty { input += "\n（附件：\(atts.map(\.filename).joined(separator: "、"))）" }
         input += "\n助理：\(String(reply.prefix(3000)))"
 
         do {
-            let system = MemoryPrompts.extractSystem + (isMirror ? MemoryPrompts.personalOnly : "")
+            let system = isMirror ? MemoryPrompts.extractWithPagesSystem : MemoryPrompts.extractSystem
             let out = try await complete(system: system, input)
+            // 页面修改建议：排队上传，由服务器变成待确认的建议（打开页面时就地显示）；不在对话里提示
+            if isMirror {
+                let pages = MemoryPrompts.parsePages(out)
+                if !pages.isEmpty {
+                    for p in pages { await queuePageOp(p, from: conv.title, untrusted: readExternal(conv)) }
+                    await refreshQueuedPages()
+                    scheduleMirrorSync(after: 2)
+                }
+            }
             guard let ops = MemoryPrompts.parseOps(out), !ops.isEmpty else { return }
             let batch = UUID().uuidString
             if store.settings.confirmMemory {
@@ -898,6 +911,7 @@ final class MemoryManager {
                 let body: [String: Bool] = ["memories": true, "knowledge": false]
                 try await api.perform("POST", "/memory/wipe", body: body, timeout: 120)
                 await db.clearMirror()
+                queuedPages = []
             } catch {
                 lastError = String(localized: "云端记忆操作失败：\(error.localizedDescription)")
                 return
@@ -1018,6 +1032,7 @@ extension MemoryManager {
             await db.clearMirror()
             await db.setMeta("mirror.account", account)
             sectionHashCache = [:]
+            queuedPages = []
         }
     }
 
@@ -1090,6 +1105,9 @@ extension MemoryManager {
                 }
             }
             await db.removeOps(queued.map(\.clientOpID))
+            await refreshQueuedPages()
+            // 页面修改建议变成了服务器上的待确认建议：页面上的建议重新拉
+            if queued.contains(where: { $0.target == nil }) { NoteSuggestionStore.shared.changed(noteIds: [], counts: nil) }
             guard let m = r.mirror else { await db.setMeta("mirror.cursor", nil); return }
             mirror = m
         }
@@ -1124,6 +1142,80 @@ extension MemoryManager {
         await db.enqueueOp(clientOpID: clientOpID, target: m.id, body: s)
     }
 
+    /// 排队一条本机提取的页面修改建议（POST /api/memory/ops 的 op = "page"），联网后服务器变成待确认的建议
+    private func queuePageOp(_ p: MemoryPrompts.PageEdit, from: String, untrusted: Bool) async {
+        let clientOpID = UUID().uuidString
+        var b: [String: JSONValue] = [
+            "clientOpId": .string(clientOpID), "op": .string("page"), "page": .string(p.page), "anchor": .string(p.anchor),
+            "action": .string(p.action), "text": .string(p.text), "from": .string(from), "untrusted": .bool(untrusted),
+            "ts": .number((Date().timeIntervalSince1970 * 1000).rounded()),
+        ]
+        if let t = p.newPageTitle { b["newPage"] = .object(["type": .string(p.newPageType ?? ""), "title": .string(t)]) }
+        if let r = p.reason, !r.isEmpty { b["reason"] = .string(r) }
+        guard let d = try? JSONEncoder().encode(b), let s = String(data: d, encoding: .utf8) else { return }
+        await db.enqueueOp(clientOpID: clientOpID, target: nil, body: s)
+    }
+
+    /// 还没发给服务器的页面修改建议（离线时在页面上显示为「待同步」）
+    func refreshQueuedPages() async {
+        let ops = await db.queuedOps()
+        queuedPages = ops.compactMap { q -> QueuedPageEdit? in
+            guard let v = try? JSONDecoder().decode(JSONValue.self, from: Data(q.body.utf8)), case .object(let d) = v,
+                  d["op"] == .string("page"), case .string(let page)? = d["page"], case .string(let text)? = d["text"] else { return nil }
+            func str(_ k: String) -> String? { if case .string(let x)? = d[k] { return x }; return nil }
+            var title: String?
+            if case .object(let np)? = d["newPage"], case .string(let t)? = np["title"] { title = t }
+            return QueuedPageEdit(id: q.clientOpID, page: page, anchor: str("anchor") ?? "", action: str("action") ?? "append",
+                                  text: text, from: str("from"), newPageTitle: title)
+        }
+    }
+
+    /// 丢弃一条还没发出去的页面修改建议
+    func discardQueuedPage(_ id: String) async {
+        await db.removeOps([id])
+        await refreshQueuedPages()
+    }
+
+    /// 排队的建议指向哪篇本机笔记：按路径、页面名、别名找（和服务器的 resolve 一样的顺序）；要新建的页面再按标题找
+    func localPath(forPageRef ref: String, newPageTitle: String? = nil) -> String? {
+        guard let notes else { return nil }
+        let paths = notes.markdownPaths
+        func find(_ raw: String) -> String? {
+            let name = raw.trimmingCharacters(in: .whitespaces)
+            guard !name.isEmpty else { return nil }
+            if let p = paths.first(where: { NotePaths.key($0) == NotePaths.key(name) || NotePaths.key($0) == NotePaths.key(name + ".md") }) { return p }
+            let k = (name.lowercased().hasSuffix(".md") ? String(name.dropLast(3)) : name).lowercased()
+            return paths.first(where: { NotePaths.baseName($0).lowercased() == k })
+                ?? paths.first(where: { notes.aliases($0).contains { $0.lowercased() == k } })
+        }
+        return find(ref) ?? newPageTitle.flatMap(find)
+    }
+
+    /// 这一轮读过网页、搜索结果、MCP 等外部内容（和服务器一样：这时的页面修改建议总是先确认，不直接写）
+    private func readExternal(_ conv: Conversation) -> Bool {
+        guard let ui = conv.messages.lastIndex(where: { $0.role == .user }) else { return false }
+        return conv.messages[(ui + 1)...].contains { m in
+            m.toolCalls.contains { ["fetch_webpage", "search_web", "http_request"].contains($0.name) || $0.name.contains("__") }
+        }
+    }
+
+    /// 提取时给模型看的本机实体页：标题出现在这一轮对话里的（最多 30 篇，带二级标题），和服务器的 relatedPages 一样
+    private func relatedLocalPages(_ text: String) -> String? {
+        guard let notes else { return nil }
+        let s = NoteTemplates.settings(store.settings)
+        let entityTypes = Set(notes.pageTypes(s).filter { $0.category == "实体" }.map(\.type))
+        let t = text.lowercased()
+        var out: [String] = []
+        for e in notes.pageIndex(s) where entityTypes.contains(e.type) {
+            let n = NotePaths.baseName(e.path).lowercased()
+            guard (n.count >= 2 && t.contains(n)) || (e.title.count >= 2 && t.contains(e.title.lowercased())) else { continue }
+            let hs = NoteStructure.parse(notes.read(e.path)).headings.filter { $0.level == 2 }.map(\.text)
+            out.append("- \(e.path)（类型：\(e.type)\(hs.isEmpty ? "" : "；小节：" + hs.joined(separator: "、"))）")
+            if out.count >= 30 { break }
+        }
+        return out.isEmpty ? nil : out.joined(separator: "\n")
+    }
+
     /// 撤销本机的一批修改：反向的修改同样排队发给服务端
     private func undoMirrored(_ entries: [MemoryLogEntry], batch: String) async {
         var ops: [MemoryOp] = []
@@ -1154,6 +1246,7 @@ extension MemoryManager {
         if hasAccount { await syncMirror() }
         await db.clearMirror()
         sectionHashCache = [:]
+        queuedPages = []
         if loadedTable == .mirror { memories = []; memoryVectors = [:] }
     }
 

@@ -277,4 +277,12 @@ export const chat: Record<string, string> = {
   "哪些需要我马上处理？": "What needs my attention right now?",
   "起草这段时间的回顾": "Draft a review of this period",
   "列出没完成的事": "List unfinished items",
+
+  // ui/Sidebar.tsx (expandable sections, resizable)
+  "（按住 ⌥ 点击可同时展开两组）": " (⌥-click to keep both open)",
+  "更早": "Earlier",
+  "还没有对话": "No chats yet",
+  "全部对话…": "All chats…",
+  "拖动调整侧栏宽度": "Drag to resize the sidebar",
+  "拖动调整侧栏宽度（双击恢复默认）": "Drag to resize the sidebar (double-click to reset)",
 };

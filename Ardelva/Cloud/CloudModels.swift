@@ -352,10 +352,11 @@ struct CloudPendingOp: Decodable {
     var kind: String?
     var page: PageSuggestion?
     var preview: PagePreview?
+    var noteId: String?
 
     var local: PendingOp {
         PendingOp(id: id, batch: batch, ts: ts, op: op, convID: convID.flatMap { UUID(uuidString: $0) }, detail: detail,
-                  kind: kind, page: page, preview: preview)
+                  kind: kind, page: page, preview: preview, noteId: noteId)
     }
 }
 

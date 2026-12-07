@@ -259,4 +259,21 @@ export const notes: Record<string, string> = {
   "（当前）": " (current)",
   "未知设备": "Unknown device",
   "选择左边的一个版本查看": "Select a version on the left to view it",
+  // 页面修改建议（记忆建议）：就地显示在页面上
+  "记忆建议": "Memory suggestion",
+  "改写{where}这一节": "Rewrite section {where}",
+  "追加到{where}": "Add to {where}",
+  "追加到页面末尾": "Add to the end of the page",
+  "这一页已经没有「{name}」这一节了，接受后会在页面末尾新建这一节。": "This page no longer has a “{name}” section; accepting adds it as a new section at the end of the page.",
+  "在编辑器里没找到「{name}」这一节（可能刚改了标题），接受时按服务器上的页面写入。": "Couldn't find the “{name}” section in the editor (the heading may have just changed); accepting writes it into the page as saved on the server.",
+  "忽略": "Ignore",
+  "在页面上查看": "View on the page",
+  "小节已不在": "Section gone",
+  "建议新建页面（{n}）": "Suggested new pages ({n})",
+  "{n} 条记忆建议等待确认": "{n} memory {n:suggestion:suggestions} to review",
+
+  // ui/notes/Tree.tsx (knowledge tree in the sidebar), knowledge home
+  "按名字筛选": "Filter by name",
+  "搜索笔记全文，或输入 #标签": "Search all notes, or type #tag",
+  "在侧栏中显示文件": "Show files in sidebar",
 };

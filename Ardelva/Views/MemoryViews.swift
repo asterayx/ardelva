@@ -288,7 +288,14 @@ extension PendingOp {
 struct PagePendingRow: View {
     let p: PendingOp
     @Environment(MemoryManager.self) private var memory
+    @Environment(NotesStore.self) private var notes
+    @Environment(AppStore.self) private var store
     @State private var editing = false
+
+    /// 目标页面在本机的路径（同步过才有）：「在页面上查看」打开它，建议显示在页面顶上
+    private var localPath: String? {
+        (p.noteId ?? p.preview?.noteId).flatMap { notes.localPath(serverId: $0) }
+    }
 
     private var error: String? {
         guard let e = p.preview?.error, !e.isEmpty else { return nil }
@@ -308,8 +315,21 @@ struct PagePendingRow: View {
                         .background(Color.accentColor.opacity(0.12), in: Capsule())
                 }
             }
-            Text(p.page?.action == "replace" ? LocalizedStringKey("改写这一节") : LocalizedStringKey("追加到这一节"))
-                .appFont(.caption).foregroundStyle(.secondary)
+            HStack {
+                Text(p.page?.action == "replace" ? LocalizedStringKey("改写这一节") : LocalizedStringKey("追加到这一节"))
+                    .appFont(.caption).foregroundStyle(.secondary)
+                if p.preview?.anchorMissing == true {
+                    Text("小节已不在").appFont(.caption2).foregroundStyle(.orange)
+                }
+                Spacer(minLength: 0)
+                if let localPath {
+                    Button("在页面上查看") {
+                        notes.openPath = localPath
+                        store.selectedTab = .notes
+                    }
+                    .appFont(.caption).buttonStyle(.borderless)
+                }
+            }
             if let r = p.page?.reason, !r.isEmpty {
                 Text(r).appFont(.caption).foregroundStyle(.secondary)
             }

@@ -4,7 +4,7 @@ export { MemoryService, PageEditError, KNOWLEDGE, memorySettings, recallQuery } 
 export type { MemoryDeps, MemorySettings, SearchOptions } from "./service";
 export type {
   ChunkSource, DocumentSummary, MemoryKind, MemorySource, PagePreview, PageSuggestion, KnowledgeChunk, MemoryItem, MemoryLogEntry, MemoryOp, PendingOp, Recall, SearchHit, SearchScope,
-  ClientOp, ClientOpResult, ClientOpStatus, MemoryMirror,
+  ClientOp, ClientOpResult, ClientOpStatus, MemoryMirror, NoteSuggestions, SuggestionSummary,
 } from "./model";
 export { MEMORY_CATEGORIES, emptyRecall } from "./model";
 export { EmbeddingClient, RerankClient, KeywordScorer, VectorMath, activeService } from "./retrieval";

@@ -82,11 +82,30 @@ export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath
           core: typeof o.core === "boolean" ? o.core : null,
           ...("expires" in o ? { expires: typeof o.expires === "number" || typeof o.expires === "string" ? o.expires : null } : {}),
           ts: typeof o.ts === "number" ? o.ts : undefined,
+          // op = page：本机模式提取出的页面修改建议
+          ...(o.op === "page" ? {
+            page: typeof o.page === "string" ? o.page : null,
+            anchor: typeof o.anchor === "string" ? o.anchor : null,
+            action: o.action === "replace" ? "replace" as const : "append" as const,
+            text: typeof o.text === "string" ? o.text : null,
+            newPage: o.newPage && typeof o.newPage === "object" && !Array.isArray(o.newPage) && typeof (o.newPage as Record<string, unknown>).title === "string"
+              ? { type: String((o.newPage as Record<string, unknown>).type ?? ""), title: String((o.newPage as Record<string, unknown>).title) } : null,
+            reason: typeof o.reason === "string" ? o.reason : null,
+            from: typeof o.from === "string" ? o.from : null,
+            untrusted: o.untrusted === true,
+          } : {}),
         });
       }
       const results = await svc.applyClientOps(ops);
       const mirror = svc.mirror(typeof b.since === "string" && b.since ? b.since : null);
       return json({ results, cursor: mirror.cursor, mirror });
+    }
+
+    // 页面修改建议按页面看：GET /suggestions（各页面的条数 + 要新建页面的建议）、GET /suggestions/:noteId（这一页上的建议）
+    if (head === "suggestions" && method === "GET") {
+      if (seg.length === 1) return json(svc.suggestionSummary());
+      if (seg.length === 2) return json(svc.noteSuggestions(a1));
+      return notFound();
     }
 
     if (head === "undo" && seg.length === 1 && method === "POST") {

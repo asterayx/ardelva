@@ -85,17 +85,22 @@
   "kind": "memory" | "page",  // 新增；没有时按 memory
   // kind == "page" 时：op 为 {"op": "page", "content": 建议的文字}（旧客户端照常能解码），另有
   "page": PageSuggestion,
+  "noteId": "笔记 id" | null,   // 新增：目标笔记（创建时解析，读的时候重新核对：记下的笔记删了、或页面后来才建都会更新；改名、移动不受影响）。找不到页面（包括要新建的）为 null
   "preview": {                 // 差异预览，按页面当前内容现算
-    "path": "客户/华东机械.md" | null,   // 新建时是「标题.md」；找不到页面为 null
+    "path": "客户/华东机械.md" | null,   // 新建时是「标题.md」；找不到页面为 null；页面改过名时是现在的路径
     "noteId": "笔记 id" | null,
     "anchor": "联系人",
     "before": "## 联系人\n\n- 王总负责采购",          // 这一节现在的样子（新页面、新小节为 ""）
     "after": "## 联系人\n\n- 王总负责采购\n\n- 李经理负责售后（2026-12-07，来自对话「…」）",
     "newPage": false,
-    "error": null | "没有找到页面「…」"            // 不能应用的原因（确认会返回 409）
+    "error": null | "没有找到页面「…」",           // 不能应用的原因（确认会返回 409）
+    "anchorMissing": false,      // 新增：页面在、但 anchor 那一节（或块）已经不在了——接受后在页面末尾新建这一节。页面上把它显示在最上面并说明
+    "rev": 12                    // 新增：预览按页面的哪个版本算的（页面不存在时没有）
   }
 }
 ```
+
+页面修改建议不在对话里提示（不插提示消息，`memoryNotifyInChat` 只管个人记忆；读过外部内容的一轮也一样，只是总进待确认）。它们在打开那一页时就地显示（见下面「页面上的建议」），记忆页的待确认列表是总览。
 
 页面修改建议的 `detail`：`写进页面 [[页面#小节]]（新建）：<文字>`（replace 为「改写页面」）。
 
@@ -239,6 +244,36 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
 
 丢弃待确认的修改。响应 `{"ok": true}`；不存在返回 `404`。
 
+### 页面上的建议
+
+页面修改建议按目标笔记 id 建了索引，客户端打开一页时拉这一页的建议，显示在它要改的地方（网页：编辑器里那一节后面，replace 时放在标题下面并把原正文标成删除；小节不在了的放在最上面并说明。iPhone：页面顶上的「记忆建议」栏，点「定位」滚到那一节）。接受、忽略、修改用上面的 `POST /api/memory/pending/:id/approve`、`/reject`、`PATCH /api/memory/pending/:id`。接受时页面由服务器改写并保存（三方合并别处的修改，和其它服务器端的修改一样经 `notes_changed` 同步给各端）；网页接受前先把编辑器里没保存的修改存上去，iPhone 先同步笔记。
+
+#### GET /api/memory/suggestions（也可以是 GET /api/notes/suggestions）
+
+各页面上待确认的建议条数（笔记列表的小圆点）和要新建页面的建议（知识库首页 / 文件树最上面的「建议新建页面」）：
+
+```json
+{ "counts": { "笔记 id": 2 }, "newPages": [PendingOp] }
+```
+
+`counts` 只算页面存在的；`newPages` 是页面还不存在、带 `newPage` 的建议（用户自己建了同名页面后，它就挂到那一页上）。找不到页面又没有 `newPage` 的建议只在记忆页的待确认列表里。
+
+#### GET /api/memory/suggestions/:noteId（也可以是 GET /api/notes/:noteId/suggestions）
+
+```json
+{ "noteId": "笔记 id", "path": "客户/华东机械.md" | null, "rev": 12 | null, "suggestions": [PendingOp] }
+```
+
+`suggestions` 按时间正序，`preview` 按页面当前内容现算（含 `anchorMissing`、`rev`）。页面不存在时 `path`、`rev` 为 null。
+
+#### WebSocket：note_suggestions_changed
+
+```json
+{ "type": "note_suggestions_changed", "noteIds": ["笔记 id"], "counts": { "笔记 id": 1 }, "newPages": 0 }
+```
+
+建议新增、确认、忽略、修改时，以及建议指向的页面（或有还没找到页面的建议时任何页面）保存、删除时广播（不持久化）。打开着 `noteIds` 里某一页的客户端重新拉这一页的建议；`counts` 直接更新小圆点；`newPages` 是要新建页面的建议条数，变了（或不为 0）时重新拉 `GET /api/memory/suggestions`。
+
 ### POST /api/memory/search
 
 混合检索（向量 + 关键词 + 重排），用于记忆页面的搜索框。
@@ -330,7 +365,7 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
 
 ### POST /api/memory/ops
 
-手机在本机模式下（包括离线时）改的个人记忆：先在手机上生效并排队，联网后按顺序发上来。
+手机在本机模式下（包括离线时）改的个人记忆，以及本机提取出的页面修改建议：先在手机上生效（建议在页面上显示为「待同步」）并排队，联网后按顺序发上来。
 
 请求：
 
@@ -346,11 +381,21 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
     "core": "boolean|null",
     "expires": "毫秒 | \"YYYY-MM-DD\" | null",  // update 时没有这个键 = 不变，null = 清除
     "ts": 1764800000000              // 手机上的时间（目前只用于排查；按数组顺序执行，后到的为准）
+  }, {
+    "clientOpId": "UUID",
+    "op": "page",                    // 本机提取出的页面修改建议（字段同 PageSuggestion）
+    "page": "客户/华东机械.md",        // 路径或名字；要新建页面时可以为空，用 newPage.title
+    "anchor": "联系人", "action": "append" | "replace", "text": "- 李经理负责售后",
+    "newPage": { "type": "人", "title": "韩梅梅" } | null,
+    "reason": "string|null",
+    "from": "本机对话的标题",          // 写进页面时注明「来自对话「…」」
+    "untrusted": false,              // 这一轮读过网页、搜索、MCP 等外部内容：总是先确认，不直接写
+    "ts": 1764800000000
   }]
 }
 ```
 
-一次最多 500 条。只动个人记忆，修改记录里记为「本机模式下修改」，可以照常撤销。
+一次最多 500 条。add / update / delete 只动个人记忆，修改记录里记为「本机模式下修改」，可以照常撤销。`op: "page"` 变成待确认的页面修改建议（`convID` 为 null，不在对话里提示），设置了 `memoryPageEditsDirect` 且 `untrusted` 不为 true 时直接写进页面（写不进去的仍然进待确认）。
 
 响应：
 
@@ -366,7 +411,8 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
 - `unchanged`：update 没有变化。
 - `duplicate`：add 和已有的个人记忆重复，没有保存；手机删掉本机那条。
 - `missing`：目标已经不存在（在别处删了），当作完成。
-- `rejected`：不能执行：目标是工作知识（只读）、内容为空、`op` 不认识、add 的 id 被别的记忆占用。
+- `rejected`：不能执行：目标是工作知识（只读）、内容为空、`op` 不认识、add 的 id 被别的记忆占用；`page` 的 page 和 text 为空、服务器没有笔记库。
+- `pending`（只有 `op: "page"`）：进了待确认列表，`id` 是待确认条目的 id。`op: "page"` 直接写进页面时为 `applied`，`id` 是笔记 id。
 - 客户端只在应用了 `mirror` 之后才换用新的 `cursor`。
 
 ## 相关设置（AppSettings，客户端同步）
@@ -378,7 +424,7 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
 | `memoryPageEditsDirect` | false | 页面修改建议直接写进页面（页面有历史版本）；默认先进待确认列表。读过网页等外部内容的一轮总是先确认 |
 | `memoryProviderID` | 当前服务商 | 记忆整理用的模型 |
 | `memoryDailyConsolidate` | true | 每天（间隔 ≥ 20 小时、个人记忆 ≥ 10 条）自动整理。每晚对账（删除到期的近期状态、核对工作知识的哈希、补进过去 7 天 `note_read` 读过 ≥ 3 次的实体页、淘汰 30 天没用到的、总量不超过 300 条）不受这个开关影响 |
-| `memoryNotifyInChat` | true | 记忆有变化时在对话里插一条提示消息 |
+| `memoryNotifyInChat` | true | 个人记忆有变化时在对话里插一条提示消息（页面修改建议从不在对话里提示，在页面上显示；直接写进页面时仍提示「已写进页面」） |
 | `memoryContextualDocs` | true | 文档入库时先概括全文，再给每段写上下文说明 |
 | `memoryIndexConversations` | true | 每轮对话存进对话知识库 |
 | `memoryTopK` | 8 | 每轮最多带几条相关记忆 |

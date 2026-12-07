@@ -87,6 +87,8 @@ export class UserAgent extends DurableObject<Env> {
         this.emit({ type: "memory_changed" });
       },
       changed: () => this.emit({ type: "memory_changed" }),
+      // 页面修改建议变了：打开着这些页面的客户端重新拉建议；counts 给笔记列表的小圆点
+      suggestionsChanged: (noteIds, summary) => this.emit({ type: "note_suggestions_changed", noteIds, counts: summary.counts, newPages: summary.newPages.length }, false),
       timeZone: () => this.store.config().settings.timeZone || "Asia/Shanghai",
       // notes 在后面创建；用到时（对话后、alarm）早已就绪
       notes: () => (this.notes ? (this.notesBridge ??= notesBridge(this.notes, () => this.timeZone())) : null),
@@ -893,6 +895,9 @@ export class UserAgent extends DurableObject<Env> {
     }
     if (seg[0] === "skills") return this.skills.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null);
     if (path === "/recent") return this.recent.handleHTTP(req);
+    // 页面上的页面修改建议（实现在记忆服务）：/api/notes/suggestions、/api/notes/<笔记 id>/suggestions
+    if (seg[0] === "notes" && m === "GET" && seg.length === 2 && seg[1] === "suggestions") return this.memory.handleHTTP(req, "/suggestions");
+    if (seg[0] === "notes" && m === "GET" && seg.length === 3 && seg[2] === "suggestions") return this.memory.handleHTTP(req, `/suggestions/${encodeURIComponent(seg[1])}`);
     if (seg[0] === "notes") return this.notes.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null);
 
     if (seg[0] === "memory") return this.memory.handleHTTP(req, path.replace(/^\/memory/, ""));

@@ -238,7 +238,7 @@ export function expiresAt(v: unknown, tz: string): number | null {
   return guess - (wall - guess);
 }
 
-function pageSuggestion(raw: Record<string, unknown>): PageSuggestion | null {
+export function pageSuggestion(raw: Record<string, unknown>): PageSuggestion | null {
   const page = typeof raw.page === "string" ? raw.page.trim().replace(/^\[\[|\]\]$/g, "") : "";
   const text = typeof raw.text === "string" ? raw.text.trim() : "";
   if (!page || !text) return null;

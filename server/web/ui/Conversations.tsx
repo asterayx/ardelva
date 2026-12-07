@@ -1,5 +1,5 @@
-// 「对话」：左边是全部对话（按时间分组，可搜索、按来源筛选，正在运行的带脉冲点、跑完没看的带未读点），右边是打开的对话。
-// 打开网页（/）直接进上次打开的对话，没有就进最近的随心聊；/chat 是新对话；/chats 只看列表（手机）；/c/:id 打开某个对话。
+// 「对话」：/chats 是全部对话（按时间分组，可搜索、按来源筛选，正在运行的带脉冲点、跑完没看的带未读点）；/c/:id 只显示打开的对话
+// （最近的对话在侧栏「助理」下面）。打开网页（/）直接进上次打开的对话，没有就进最近的随心聊；/chat 是新对话。
 // 新对话和从这里开始的对话（subject.via = home）说的话都记进今天手帐的「随心聊」；在笔记助理面板里开始的对话照常发送。
 // 多个对话可以同时运行，切走不影响；别的对话跑完了会弹出「“标题”已完成」（见 lib/runWatch.ts）。
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -22,9 +22,9 @@ const LAST = "ardelva.lastConversation";
 type Filter = "all" | "home" | "note";
 const FILTERS: { key: Filter; label: string }[] = [{ key: "all", label: t("全部") }, { key: "home", label: t("随心聊") }, { key: "note", label: t("笔记里") }];
 
-const noteTitle = (p: string) => p.split("/").pop()!.replace(/\.md$/i, "");
+export const noteTitle = (p: string) => p.split("/").pop()!.replace(/\.md$/i, "");
 /// 在笔记的助理面板里开始的对话（其余都算随心聊）
-const inNote = (c: Pick<ConversationSummary, "subject">) => !!c.subject && c.subject.via !== "home";
+export const inNote = (c: Pick<ConversationSummary, "subject">) => !!c.subject && c.subject.via !== "home";
 
 export function groupOf(ts: number): string {
   const d = new Date(ts);
@@ -71,7 +71,7 @@ function useToday() {
   return { note, setNote, err };
 }
 
-/// mode：home = 打开网页时（跳到最近的对话）；new = 新对话；list = 只看列表（手机）；open = 打开 id
+/// mode：home = 打开网页时（跳到最近的对话）；new = 新对话；list = 全部对话；open = 打开 id
 export function ConversationsPage({ id, mode, menu }: { id?: string; mode: "home" | "new" | "list" | "open"; menu: ReactNode }) {
   const [, navigate] = useLocation();
   const conversations = useStore((s) => s.conversations);
@@ -86,10 +86,10 @@ export function ConversationsPage({ id, mode, menu }: { id?: string; mode: "home
   }, [mode, loaded, conversations, navigate]);
   useEffect(() => { if (id) { localStorage.setItem(LAST, id); useRecent.getState().touchConversation(id); } }, [id]);
 
-  const showing = mode === "open" || mode === "new";
+  // 最近的对话列在侧栏「助理」下面；全部对话（搜索、按来源筛选）是单独的一页（/chats），打开的对话占满右边
+  if (mode === "list") return <div className="convs list-page"><ConversationList id={id} menu={menu} /></div>;
   return (
-    <div className={`convs ${showing ? "has-conv" : ""}`}>
-      <ConversationList id={id} menu={menu} />
+    <div className="convs">
       <div className="convs-main">
         {mode === "home" ? null : <ConversationPane key={id ?? "new"} id={id} menu={menu} />}
       </div>
@@ -129,7 +129,7 @@ function ConversationList({ id, menu }: { id?: string; menu: ReactNode }) {
         {FILTERS.map((f) => <button key={f.key} className={filter === f.key ? "active" : ""} onClick={() => setFilter(f.key)}>{f.label}</button>)}
       </div>
       <div className="convs-list">
-        {loaded && conversations.length === 0 && <div className="notes-empty">{t("还没有对话。在右边说点什么就开始了。")}</div>}
+        {loaded && conversations.length === 0 && <div className="notes-empty">{t("还没有对话")}</div>}
         {loaded && conversations.length > 0 && groups.length === 0 && <div className="notes-empty">{t("没有找到")}</div>}
         {groups.map((g) => (
           <section key={g.label}>

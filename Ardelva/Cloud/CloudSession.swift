@@ -382,6 +382,10 @@ final class CloudSession {
                 tasksVersion += 1
             case "notes_changed":
                 notes?.scheduleSync(after: 0.5)
+            case "note_suggestions_changed":
+                // 页面修改建议变了：笔记列表的小圆点、打开着的页面上的建议
+                let e = try? dec.decode(CloudNoteSuggestionsEvent.self, from: data)
+                NoteSuggestionStore.shared.changed(noteIds: e?.noteIds ?? [], counts: e?.counts)
             case "recent_changed":
                 let e = try dec.decode(NotesStore.RecentChangedEvent.self, from: data)
                 notes?.applyRecent(e.items)

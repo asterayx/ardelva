@@ -1,6 +1,7 @@
 // WebSocket 实时同步：hello / lastSeq 续传、resync、心跳、断线重连
 import { auth, unauthorized } from "./api";
 import { useNotes } from "./notes";
+import { useSuggestions } from "./suggestions";
 import { useRecent } from "./recent";
 import { useStore } from "./store";
 
@@ -91,6 +92,7 @@ class Sync {
         this.retry = 0;
         useStore.setState({ connection: "online" });
         if (useNotes.getState().loaded) void useNotes.getState().refresh(); // 断线期间的笔记变化
+        if (useSuggestions.getState().loaded) void useSuggestions.getState().refresh(); // 页面修改建议
         void useRecent.getState().refresh(); // 最近打开（别的设备打开过的）
         if (ev.resync) {
           this.lastSeq = ev.seq;
@@ -137,6 +139,9 @@ class Sync {
         break;
       case "notes_changed":
         if (ev.notesSeq > useNotes.getState().seq) void useNotes.getState().refresh();
+        break;
+      case "note_suggestions_changed":
+        useSuggestions.getState().changed(ev.noteIds ?? [], ev.counts, ev.newPages);
         break;
       case "recent_changed":
         useRecent.getState().apply(ev.items);

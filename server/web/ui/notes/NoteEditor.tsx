@@ -15,6 +15,8 @@ import { splitFrontmatterBlock } from "../../../src/notes/properties";
 import { newTable } from "../../../src/notes/table";
 import { focusTableCell } from "./blocks";
 import { livePreview } from "./livePreview";
+import { setSuggestions, suggestionsExtension, type SuggestionActions } from "./Suggestions";
+import { SuggestionsAPI, useSuggestions, type PendingOp } from "../../lib/suggestions";
 import type { OutlineItem } from "./Outline";
 import { findBlock, findHeading, headingLinkText, newBlockId, ensureBlockId, parseStructure, parseSubpath } from "../../../src/notes/structure";
 import { NotesAPI, baseName, cachedRaw, resolveLink, useNotes, type NoteMeta } from "../../lib/notes";
@@ -136,6 +138,27 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
   const sinceSave = useRef<ChangeSet | null>(null); // 保存请求发出后用户又做的修改
   const [loadError, setLoadError] = useState<string | null>(null);
   const live = useNotes((s) => s.notes[note.id]);
+  // 页面修改建议：就地显示在要改的地方（Suggestions.ts）
+  const suggestVersion = useSuggestions((s) => s.versions[note.id] ?? 0);
+  const suggestCount = useSuggestions((s) => s.counts[note.id] ?? 0);
+  const suggestions = useRef<PendingOp[]>([]);
+  const loadSuggestions = () => SuggestionsAPI.forNote(note.id).then((r) => {
+    suggestions.current = r.suggestions;
+    const v = viewRef.current;
+    if (v) v.dispatch({ effects: setSuggestions.of(r.suggestions) });
+  }).catch(() => undefined);
+  const suggestActions = useRef<SuggestionActions>(null!);
+  suggestActions.current = {
+    // 先把没保存的修改发出去，服务器写进页面后照常走「别处改了这篇」：没有新的修改就重新载入，有的话下次保存时三方合并
+    accept: async (id) => {
+      if (timer.current) { clearTimeout(timer.current); timer.current = null; }
+      await save();
+      await SuggestionsAPI.approve(id);
+      await loadSuggestions();
+    },
+    reject: async (id) => { await SuggestionsAPI.reject(id); await loadSuggestions(); },
+    edit: async (id, patch) => { await SuggestionsAPI.edit(id, patch); await loadSuggestions(); },
+  };
   const cb = useRef({ onOpen, onState, onUpload, onOutline, onTag, onAI });
   cb.current = { onOpen, onState, onUpload, onOutline, onTag, onAI };
   const outlineTimer = useRef<number | null>(null);
@@ -327,6 +350,11 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
       };
       const extensions: Extension[] = [
         flashField,
+        suggestionsExtension({
+          accept: (id) => suggestActions.current.accept(id),
+          reject: (id) => suggestActions.current.reject(id),
+          edit: (id, patch) => suggestActions.current.edit(id, patch),
+        }),
         history(), drawSelection(), highlightActiveLine(), indentUnit.of("  "),
         EditorView.lineWrapping,
         // 代码块按语言高亮（语言包用到时才加载）
@@ -394,6 +422,7 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
       // 起始光标放在属性（开头的 --- 块）之后，不落在属性里
       const view: EditorView = new EditorView({ state: EditorState.create({ doc: saved.current, extensions, selection: { anchor: bodyStart(saved.current) } }), parent: host.current });
       viewRef.current = view;
+      if (suggestions.current.length) view.dispatch({ effects: setSuggestions.of(suggestions.current) });
       pushOutline(view);
       const jumpToSub = (sub: string) => {
         const pos = subpathPos(view.state.doc.toString(), sub);
@@ -505,6 +534,13 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [note.id]);
+
+  // 页面修改建议：打开时、服务器说这一页的建议变了时（新增、处理了、页面内容变了）重新拉
+  useEffect(() => {
+    if (suggestVersion === 0 && suggestCount === 0 && useSuggestions.getState().loaded) return;
+    void loadSuggestions();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [note.id, suggestVersion, suggestCount > 0]);
 
   // 打开后（或再次点同一篇的链接）跳到指定的标题 / 段落
   const jumpRef = useRef(jump);

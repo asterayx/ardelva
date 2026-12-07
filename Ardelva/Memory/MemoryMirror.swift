@@ -5,6 +5,7 @@ import Foundation
 // - 记忆的正本在服务端；有账号时，就算在本机模式（Agent 在手机上运行）或离线，手机也保存一份镜像
 // - 工作知识在交给本机 Agent 之前，按本机的笔记文件核对小节哈希（SectionHash），对不上就不用，换成一行「去读页面」
 // - 本机改的个人记忆先在镜像里生效并排队，联网后 POST /api/memory/ops，再拉镜像
+// - 本机提取出的页面修改建议（op = "page"）也排在同一个队列里，服务器收到后变成待确认的建议；发出去之前在页面上显示为「待同步」（NoteSuggestions.swift）
 
 // MARK: - 小节哈希
 
@@ -82,7 +83,7 @@ struct CloudMemoryMirror: Decodable {
 
 struct CloudMemoryOpResult: Decodable {
     var clientOpId: String
-    /// applied / unchanged / duplicate / missing / rejected
+    /// applied / unchanged / duplicate / missing / rejected；页面修改建议（op = page）：pending（进了待确认）或 applied（直接写进了页面）
     var status: String
     var id: String?
 }

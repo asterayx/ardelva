@@ -24,6 +24,8 @@
 "%lld 封" = "%lld emails";
 "%lld 小时 %lld 分" = "%lld h %lld min";
 "%lld 条" = "%lld items";
+"%lld 条待同步" = "%lld waiting to sync";
+"%lld 条记忆建议" = "%lld memory suggestions";
 "%lld 步" = "%lld steps";
 "%lld 段 · %@" = "%lld passages · %@";
 "%lld 段失败" = "%lld segments failed";
@@ -161,6 +163,7 @@
 "不是有效的 Word 文档" = "Not a valid Word document";
 "不用跟踪" = "No follow-up needed";
 "专为 AI 设计的搜索，会附带答案摘要。" = "Search built for AI, includes an answer summary.";
+"丢弃" = "Discard";
 "个人信息" = "Personal info";
 "中优先级" = "Medium priority";
 "临时会议" = "Ad-hoc meeting";
@@ -432,6 +435,7 @@
 "在这一行下面加一行" = "Add a row below this one";
 "在这里回答" = "Answer here";
 "在这里翻译" = "Translate here";
+"在页面上查看" = "View on the page";
 "地图" = "Maps";
 "地图与位置" = "Maps & location";
 "地址无效：%@" = "Invalid address: %@";
@@ -462,6 +466,7 @@
 "完成后推送结果" = "Notify with result when done";
 "完成提醒事项" = "Complete reminder";
 "完成日期" = "Done date";
+"定位" = "Show";
 "定时任务" = "Scheduled tasks";
 "定时任务需要开启云端模式。" = "Scheduled tasks require cloud mode.";
 "定时推送一条通知" = "Schedule a notification";
@@ -487,6 +492,7 @@
 "导出 PDF 失败：%@" = "Couldn't export PDF: %@";
 "导出为文件" = "Export as file";
 "导出失败：%@" = "Export failed: %@";
+"小节已不在" = "Section gone";
 "少思考，回答最快" = "Minimal thinking, fastest answers";
 "属性" = "Properties";
 "属性（点一下添加）" = "Properties (tap to add)";
@@ -540,6 +546,7 @@
 "应用专用密码" = "App password";
 "建了待办" = "Task created";
 "建立索引失败：%@" = "Indexing failed: %@";
+"建议新建页面" = "Suggested new pages";
 "开启云端模式后，任务在你的服务器上运行，锁屏也不会中断；日历、提醒、定位等手机上的操作在需要时由手机执行。" = "In cloud mode, tasks run on your server and keep going when the phone is locked; phone-only actions such as calendar, reminders and location are done by the phone when needed.";
 "开启后，对话交给服务器上的 Agent 处理：手机锁屏或切到其他 App 时任务也会继续运行，完成后推送通知。日历、提醒事项、定位、剪贴板等只有手机能做的操作，会在需要时交给手机执行（打开 App 时自动处理，需要确认的会弹出确认框）。密钥加密保存在服务器上，任何设备都读不回来：在网页上填的密钥只在服务器上使用，语音识别、朗读、翻译等在手机上直接调用的服务需要在手机上也填一次。\n云端模式和本机模式的对话分开保存。" = "When on, chats are handled by the agent on the server: tasks keep running when your phone is locked or you switch to another app, and you get a notification when they finish. Things only the phone can do, like calendar, reminders, location and clipboard, are handed to the phone when needed (handled automatically when you open the app; anything that needs confirmation shows a prompt). Keys are stored encrypted on the server and can't be read back by any device: keys entered on the web are only used on the server, and services the phone calls directly, such as speech recognition, read-aloud and translation, need their keys entered on the phone too.\nCloud mode and on-device mode chats are stored separately.";
 "开始" = "Started";
@@ -573,6 +580,7 @@
 "待办 · %@" = "Tasks · %@";
 "待办 · 今天完成" = "Tasks · Completed today";
 "待办到期" = "Tasks due";
+"待同步" = "Not synced";
 "待定" = "Maybe";
 "德语" = "German";
 "必填" = "Required";
@@ -671,7 +679,9 @@
 "支持 Streamable HTTP 传输的远程 MCP 服务器。需要 OAuth 登录的服务器，请在服务商后台生成访问令牌后填入。" = "Remote MCP servers that support Streamable HTTP transport. For servers that need OAuth sign-in, generate an access token in the provider's dashboard and enter it here.";
 "支持 Word、Excel、PPT、PDF、图片和文本。长文档会分段翻译，译文可以导出为 Word / PDF。" = "Supports Word, Excel, PowerPoint, PDF, images and text. Long documents are translated in sections, and the translation can be exported as Word / PDF.";
 "收起键盘" = "Hide keyboard";
+"改写「%@」这一节" = "Rewrite the “%@” section";
 "改写这一节" = "Replace this section";
+"改写页面" = "Rewrite the page";
 "改用应用专用密码连接（IMAP）" = "Use an app password instead (IMAP)";
 "放在" = "Location";
 "放弃" = "Discard";
@@ -781,6 +791,7 @@
 "有 %lld 条记忆等待确认，到 设置 > 记忆 中查看。" = "%lld memories are waiting for confirmation. Review them in Settings > Memory.";
 "有什么可以帮你？" = "How can I help?";
 "有新回复" = "New reply";
+"有记忆建议" = "Has memory suggestions";
 "有附件还没同步到云端，先不带上它" = "An attachment hasn't synced to the cloud yet, so it was left out";
 "服务商" = "Provider";
 "服务商「%@」还没有填写模型 ID。" = "Model provider \"%@\" has no model ID yet.";
@@ -812,6 +823,7 @@
 "本机" = "This device";
 "本机提取" = "On-device extraction";
 "本机提取（免费）" = "On-device extraction (free)";
+"本机模式下只能查看和忽略；切换到云端模式后可以接受。" = "In on-device mode you can only view and ignore suggestions; switch to cloud mode to accept them.";
 "条数" = "Items";
 "来自分享的内容，回复任意文字即可开始处理。" = "Shared content. Reply with anything to start processing it.";
 "来自对话「%@」" = "From the chat “%@”";
@@ -1085,6 +1097,7 @@
 "翻译文档" = "Translate a document";
 "耗时" = "Duration";
 "耗时 %@" = "took %@";
+"联网后发给服务器，之后可以接受或忽略。" = "Sent to the server when you're online; then you can accept or ignore it.";
 "脚注" = "Footnotes";
 "脚注 %@" = "Footnote %@";
 "腾讯企业邮：设置 → 客户端设置 里开启 IMAP；开了微信安全登录的要生成客户端专用密码。" = "Tencent Exmail: turn on IMAP in Settings → Client settings. If WeChat secure login is on, generate a client-specific password.";
@@ -1246,6 +1259,7 @@
 "这一列居中" = "Center column";
 "这一列左对齐" = "Align column left";
 "这一天没有日程" = "No events on this day";
+"这一页已经没有「%@」这一节了，接受后会在页面末尾新建这一节。" = "This page no longer has a “%@” section; accepting adds it as a new section at the end of the page.";
 "这个对话已有任务在云端进行，请等它完成或先停止。" = "This chat already has a task running in the cloud. Wait for it to finish or stop it first.";
 "这个文件夹里已经有同名页面，会自动加上编号。" = "A page with this name already exists in this folder; a number will be added.";
 "这些属性用了表单不支持的写法（嵌套、多行文本等），直接改 YAML。" = "These properties use syntax the form doesn't support (nesting, multi-line text, etc.). Edit the YAML directly.";
@@ -1269,8 +1283,10 @@
 "连接成功，共 %lld 个工具" = "Connected, %lld tools";
 "连接状态" = "Connection";
 "连接远程 MCP 服务器（Streamable HTTP），它提供的工具会自动加入助理。" = "Connect remote MCP servers (Streamable HTTP); their tools are added to the assistant automatically.";
+"追加到「%@」" = "Add to “%@”";
 "追加到已有" = "Append to existing";
 "追加到这一节" = "Append to this section";
+"追加到页面末尾" = "Add to the end of the page";
 "退出" = "Quit";
 "退出登录" = "Sign out";
 "适度思考" = "Moderate thinking";

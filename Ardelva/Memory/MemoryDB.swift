@@ -101,6 +101,8 @@ struct PendingOp: Identifiable, Hashable {
     var kind: String? = nil
     var page: PageSuggestion? = nil
     var preview: PagePreview? = nil
+    /// 页面修改建议的目标笔记（服务器 id；创建时解析，改名、移动不受影响）。找不到页面（包括要新建的）为 nil
+    var noteId: String? = nil
 
     var isPage: Bool { kind == "page" }
 }
@@ -134,6 +136,10 @@ struct PagePreview: Codable, Hashable {
     var newPage: Bool?
     /// 不能应用的原因
     var error: String?
+    /// 页面在、但要改的小节已经不在了：接受后在页面末尾新建这一节（页面上显示在最上面，并说明）
+    var anchorMissing: Bool?
+    /// 预览按页面的哪个版本算的
+    var rev: Int?
 }
 
 struct MemoryLogEntry: Identifiable, Hashable {

@@ -113,6 +113,9 @@ struct NotesFolderView: View {
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 6, trailing: 16))
                 }
+                if folder.isEmpty && sideTab == "files" {
+                    NewPageSuggestionsSection(onOpen: open)
+                }
                 if folder.isEmpty && sideTab == "tags" {
                     TopTagRows()
                 } else {
@@ -143,6 +146,7 @@ struct NotesFolderView: View {
         .navigationTitle(folder.isEmpty ? String(localized: "知识库") : NotePaths.fileName(folder))
         .refreshable {
             if cloud.isActive { await notes.sync() } else { notes.reload() }
+            await NoteSuggestionStore.shared.refresh()
         }
         .toolbar {
             if notes.isSyncing {
@@ -200,6 +204,7 @@ struct NotesFolderView: View {
             guard folder.isEmpty else { return }
             notes.reload()
             notes.scheduleSync()
+            await NoteSuggestionStore.shared.refresh()
             await notes.seedTemplatesIfNeeded(NoteTemplates.settings(store.settings))
         }
     }
@@ -235,7 +240,14 @@ struct NotesFolderView: View {
         } else if it.isMarkdown {
             NavigationLink(value: NotesRoute.note(it.path)) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(it.displayName).appFont(.body, weight: .medium).foregroundStyle(Theme.ink).lineLimit(1)
+                    HStack(spacing: 6) {
+                        Text(it.displayName).appFont(.body, weight: .medium).foregroundStyle(Theme.ink).lineLimit(1)
+                        // 这一页上有待确认的记忆建议
+                        if NoteSuggestionStore.shared.count(forPath: it.path) > 0 {
+                            Circle().fill(Color.accentColor).frame(width: 7, height: 7)
+                                .accessibilityLabel(Text("有记忆建议"))
+                        }
+                    }
                     Text(it.modified.formatted(date: .abbreviated, time: .shortened)).appFont(.caption).foregroundStyle(Theme.tertiaryInk)
                 }
             }
@@ -503,6 +515,13 @@ struct NoteDetailView: View {
         }
         .safeAreaInset(edge: .top, spacing: 0) {
             if !crumbs.isEmpty || !NotePaths.parent(path).isEmpty { breadcrumb }
+            // 记忆建议（页面修改建议）：有账号时显示在页面顶上，点「定位」滚到要改的那一节
+            if NoteSuggestionStore.shared.api != nil {
+                NoteSuggestionsBar(path: path, text: text, save: { save() }, locate: { a in
+                    reading = false
+                    jump = NoteJump(target: .sub(a), n: (jump?.n ?? 0) + 1)
+                })
+            }
             if let m = MeetingStore.shared.meeting(forPath: path) {
                 MeetingBar(meeting: m, path: path, currentText: { save(); return text },
                            onOpen: { p in save(); if p != path { nav.append(.note(p)) } },

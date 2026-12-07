@@ -14,6 +14,7 @@ import { ConversationsPage, RunNotices } from "./ui/Conversations";
 import { watchRuns } from "./lib/runWatch";
 import { adoptLanguage, t } from "./lib/i18n";
 import { useStore } from "./lib/store";
+import { useSidebar } from "./lib/sidebar";
 import symbol from "./symbol.svg";
 
 // 笔记页带着编辑器（CodeMirror），用到时再加载。
@@ -144,9 +145,11 @@ function Login({ mode, onDone }: { mode: "oidc" | "token"; onDone: () => void })
 }
 
 function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
-  const [open, setOpen] = useState(false);
+  // 手机上的侧栏抽屉：换页面时收起（放在 store 里，面包屑等地方也能打开它）
+  const open = useSidebar((s) => s.drawer);
+  const setOpen = useSidebar((s) => s.setDrawer);
   const [location] = useLocation();
-  useEffect(() => setOpen(false), [location]);
+  useEffect(() => setOpen(false), [location, setOpen]);
   useEffect(() => watchRuns(), []);
   // 界面语言属于账号：别的设备改了（或这台浏览器第一次登录）时跟上
   const configVersion = useStore((s) => s.configVersion);

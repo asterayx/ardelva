@@ -323,7 +323,8 @@ test("提取：个人记忆 + 页面修改建议进待确认，显示差异；�
   assert.match(pv.after, /^## 联系人\n\n- 王总负责采购\n\n- 李经理负责售后（\d{4}-\d\d-\d\d，来自对话「华东机械售后」）$/);
   assert.equal(pending[1].preview!.newPage, true);
   assert.equal(pending[2].preview!.error, "没有找到页面「不存在的页面」");
-  assert.match(h.chat.map((c) => c.text).join("\n"), /有 3 条页面修改建议等待确认/);
+  // 页面修改建议不在对话里提示（打开页面时就地显示）
+  assert.doesNotMatch(h.chat.map((c) => c.text).join("\n"), /页面修改建议/);
 
   // 确认第一条：写进页面，同一步提炼这一节
   assert.equal(await h.svc.approve(pending[0].id), true);
