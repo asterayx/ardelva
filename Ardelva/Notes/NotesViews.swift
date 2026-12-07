@@ -123,8 +123,9 @@ struct NotesFolderView: View {
                 if folder.isEmpty && sideTab == "tags" {
                     TopTagRows()
                 } else {
-                ForEach(notes.children(of: folder)) { it in
-                    row(it)
+                ForEach(treeRows, id: \.item.id) { r in
+                    let it = r.item
+                    row(it, depth: r.depth)
                         .swipeActions {
                             Button(role: .destructive) { confirmDelete = it } label: { Label("删除", systemImage: "trash") }
                             Button { prompt = NamePrompt(kind: .rename(it), value: it.displayName) } label: { Label("重命名", systemImage: "pencil") }
@@ -237,13 +238,50 @@ struct NotesFolderView: View {
         .accessibilityLabel("更多操作")
     }
 
-    @ViewBuilder private func row(_ it: NotesStore.Item) -> some View {
-        if it.isDir {
-            NavigationLink(value: NotesRoute.folder(it.path)) {
-                Label(it.name, systemImage: "folder").appFont(.body).lineLimit(1).truncationMode(.tail)
+    /// 文件夹树：打开的文件夹（按 NotePaths.key 记，和 iPad 侧栏的文件树共用，重新打开 App 也保持）
+    @AppStorage(SidebarNoteTree.openFoldersKey) private var openFolders = ""
+
+    /// 当前文件夹下的内容按树展开成一行一行：打开的文件夹下面接着列出它的内容
+    private var treeRows: [(item: NotesStore.Item, depth: Int)] {
+        let open = SidebarNoteTree.decode(openFolders)
+        var out: [(item: NotesStore.Item, depth: Int)] = []
+        func walk(_ dir: String, _ depth: Int) {
+            for it in notes.children(of: dir) {
+                out.append((it, depth))
+                if it.isDir, open.contains(NotePaths.key(it.path)) { walk(it.path, depth + 1) }
             }
+        }
+        walk(folder, 0)
+        return out
+    }
+
+    private func toggleFolder(_ dir: String) {
+        var open = SidebarNoteTree.decode(openFolders)
+        let k = NotePaths.key(dir)
+        if open.contains(k) { open.remove(k) } else { open.insert(k) }
+        withAnimation(.snappy) { openFolders = SidebarNoteTree.encode(open) }
+    }
+
+    /// 一行：文件夹点了展开 / 收起（打开和关着的图标不同），笔记点了直接打开；右边没有「>」
+    @ViewBuilder private func row(_ it: NotesStore.Item, depth: Int) -> some View {
+        let indent = CGFloat(depth) * 22
+        if it.isDir {
+            let isOpen = SidebarNoteTree.decode(openFolders).contains(NotePaths.key(it.path))
+            Button { toggleFolder(it.path) } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: isOpen ? "folder.fill" : "folder")
+                        .foregroundStyle(Color.accentColor)
+                        .frame(width: 26)
+                    Text(it.name).appFont(.body).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.tail)
+                    Spacer(minLength: 0)
+                }
+                .padding(.leading, indent)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(isOpen ? String(localized: "已展开") : String(localized: "已收起"))
         } else if it.isMarkdown {
-            NavigationLink(value: NotesRoute.note(it.path)) {
+            Button { open(it.path) } label: {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(it.displayName).appFont(.body, weight: .medium).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.tail)
@@ -255,7 +293,11 @@ struct NotesFolderView: View {
                     }
                     Text(it.modified.formatted(date: .abbreviated, time: .shortened)).appFont(.caption).foregroundStyle(Theme.tertiaryInk)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.leading, indent)
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
         } else if WebPreview.isWebFile(it.path) {
             // 网页 / SVG：在 App 里打开（脚本能运行），长按可以分享
             HStack {
@@ -267,6 +309,7 @@ struct NotesFolderView: View {
                 Spacer(minLength: 8)
                 moreButton(it).fixedSize().layoutPriority(1)
             }
+            .padding(.leading, indent)
         } else {
             HStack {
                 ShareLink(item: notes.url(it.path)) {
@@ -278,6 +321,7 @@ struct NotesFolderView: View {
                 Spacer(minLength: 8)
                 moreButton(it).fixedSize().layoutPriority(1)
             }
+            .padding(.leading, indent)
         }
     }
 
