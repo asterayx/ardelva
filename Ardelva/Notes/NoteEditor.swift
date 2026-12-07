@@ -35,6 +35,8 @@ extension NSAttributedString.Key {
     static let mdTable = NSAttributedString.Key("ardelva.mdTable")
     /// 代码块第一行画成的「语言 ⌄ … 复制」
     static let mdCodeHead = NSAttributedString.Key("ardelva.mdCodeHead")
+    /// 行内代码：底色只画在字上（跨行时不铺到行首缩进和行尾）
+    static let mdInlineCode = NSAttributedString.Key("ardelva.mdInlineCode")
     /// 列表标记换成的显示（● ○ ■ / 1.2）：放在标记的第一个字符上，值是 MDListMark；原来的标记透明、加宽到显示的宽度
     static let mdListMark = NSAttributedString.Key("ardelva.mdListMark")
 }
@@ -496,7 +498,7 @@ struct MarkdownStyler {
             let code = Self.code.matches(in: line, range: lr).map { $0.range }
             func inCode(_ r: NSRange) -> Bool { code.contains { NSIntersectionRange($0, r).length > 0 } }
             for m in Self.code.matches(in: line, range: lr) {
-                ts.addAttributes([.font: font(scale: 0.88, family: .mono), .backgroundColor: UIColor(Theme.inlineCodeBackground)], range: R(m.range(at: 2)))
+                ts.addAttributes([.font: font(scale: 0.88, family: .mono), .backgroundColor: UIColor(Theme.inlineCodeBackground), .mdInlineCode: true], range: R(m.range(at: 2)))
                 hide(R(m.range(at: 1)), in: lineRange); hide(R(m.range(at: 3)), in: lineRange)
             }
             // 粗体里可以有行内代码（**`x` 是……**）：只要 ** 本身不在代码里；里面的代码保持等宽
@@ -645,6 +647,8 @@ enum CJKTypesetting {
             ns.enumerateSubstrings(in: span, options: [.byParagraphs, .substringNotRequired]) { _, _, r, _ in
                 let p = (v ?? NSParagraphStyle.default).mutableCopy() as! NSMutableParagraphStyle
                 p.lineBreakStrategy = .pushOut
+                // 西文单词可以断字（加连字符），少留空白；有代码的段落不断，免得把代码断开
+                if !hasMono(ts, r) { p.hyphenationFactor = 0.8 }
                 if (p.alignment == .natural || p.alignment == .left), shouldJustify(ts, ns, r) {
                     p.alignment = .justified
                 }
@@ -680,15 +684,25 @@ enum CJKTypesetting {
         }
         if longCode { return false }
         // 中文和西文字母各多少：一个汉字大约顶一个西文单词（4～5 个字母）
-        var cjk = 0, latin = 0
+        // 再看有没有不能断开的长西文串（accent1→accent6、文件路径、网址）：放不下时整串挪到下一行，
+        // 上一行两端对齐就会把字距拉得很开
+        var cjk = 0, latin = 0, run = 0, longest = 0
         for scalar in ns.substring(with: r).unicodeScalars {
-            switch scalar.value {
-            case 0x3000...0x9FFF, 0xF900...0xFAFF, 0xFF00...0xFFEF, 0xAC00...0xD7AF: cjk += 1
-            case 0x41...0x5A, 0x61...0x7A, 0xC0...0x24F: latin += 1
-            default: break
-            }
+            let v = scalar.value
+            let isCJK = (0x3000...0x9FFF).contains(v) || (0xF900...0xFAFF).contains(v) || (0xFF00...0xFFEF).contains(v) || (0xAC00...0xD7AF).contains(v)
+            if isCJK { cjk += 1 }
+            if (0x41...0x5A).contains(v) || (0x61...0x7A).contains(v) || (0xC0...0x24F).contains(v) { latin += 1 }
+            if isCJK || CharacterSet.whitespacesAndNewlines.contains(scalar) { run = 0 } else { run += 1; longest = max(longest, run) }
         }
-        return cjk * 4 >= latin
+        return cjk * 4 >= latin && longest < 12
+    }
+
+    private static func hasMono(_ ts: NSTextStorage, _ r: NSRange) -> Bool {
+        var found = false
+        ts.enumerateAttribute(.font, in: r) { v, _, stop in
+            if let f = v as? UIFont, isMonoFont(f) { found = true; stop.pointee = true }
+        }
+        return found
     }
 
     private static func isMonoFont(_ f: UIFont) -> Bool {
@@ -749,7 +763,30 @@ final class HidingLayoutDelegate: NSObject, NSLayoutManagerDelegate {
 
 /// 在占位字形的位置画嵌入的图片 / 表格；提示框画整行底色和左边竖条
 final class EmbedLayoutManager: NSLayoutManager {
+    private var backgroundOrigin: CGPoint = .zero
+
+    /// 行内代码跨行时，系统会把底色从行首（包括列表的缩进）铺到行尾：改成每行只画在字上
+    override func fillBackgroundRectArray(_ rectArray: UnsafePointer<CGRect>, count rectCount: Int, forCharacterRange charRange: NSRange, color: UIColor) {
+        guard let ts = textStorage, charRange.length > 0, charRange.location < ts.length,
+              ts.attribute(.mdInlineCode, at: charRange.location, effectiveRange: nil) != nil else {
+            super.fillBackgroundRectArray(rectArray, count: rectCount, forCharacterRange: charRange, color: color)
+            return
+        }
+        let glyphs = glyphRange(forCharacterRange: charRange, actualCharacterRange: nil)
+        var rects: [CGRect] = []
+        enumerateLineFragments(forGlyphRange: glyphs) { _, _, container, lineGlyphs, _ in
+            let g = NSIntersectionRange(lineGlyphs, glyphs)
+            guard g.length > 0 else { return }
+            rects.append(self.boundingRect(forGlyphRange: g, in: container).offsetBy(dx: self.backgroundOrigin.x, dy: self.backgroundOrigin.y))
+        }
+        guard !rects.isEmpty else { return }
+        rects.withUnsafeBufferPointer { buf in
+            super.fillBackgroundRectArray(buf.baseAddress!, count: buf.count, forCharacterRange: charRange, color: color)
+        }
+    }
+
     override func drawBackground(forGlyphRange glyphsToShow: NSRange, at origin: CGPoint) {
+        backgroundOrigin = origin
         if let ts = textStorage, let ctx = UIGraphicsGetCurrentContext() {
             let chars = characterRange(forGlyphRange: glyphsToShow, actualGlyphRange: nil)
             ts.enumerateAttribute(.mdCallout, in: chars) { value, range, _ in
