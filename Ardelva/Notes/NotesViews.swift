@@ -511,6 +511,9 @@ struct NoteDetailView: View {
                                onSelection: { cursor = $0.location; selection = $0 },
                                onAI: { r, instruction in openAgent(r, instruction: instruction) })
                     .ignoresSafeArea(.container, edges: .bottom)
+            } else {
+                // 还没读入（onAppear 之前）：Group 不能是空的，否则后面的标题、工具栏、onAppear 都挂不上，页面一直是黑的
+                Color.clear
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
