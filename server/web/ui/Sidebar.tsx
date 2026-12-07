@@ -134,7 +134,7 @@ export function Sidebar({ open }: { open: boolean }) {
   );
 }
 
-/// 主要去处的一行：点名字进页面，点箭头展开 / 收起下面的列表（⌥/Alt 点可以两组同时展开）
+/// 主要去处的一行：点名字进页面，双击名字或点箭头展开 / 收起下面的列表（⌥/Alt 可以两组同时展开）
 function NavSection({ section, href, label, icon: Icon, active, badge, actions }: {
   section: Section; href: string; label: string; icon: LucideIcon; active: boolean; badge?: ReactNode; actions?: ReactNode;
 }) {
@@ -142,7 +142,8 @@ function NavSection({ section, href, label, icon: Icon, active, badge, actions }
   const tip = (open ? t("收起") : t("展开")) + t("（按住 ⌥ 点击可同时展开两组）");
   return (
     <div className={`nav-row ${active ? "active" : ""} ${open ? "expanded" : ""}`}>
-      <Link href={href} className={`nav-item ${active ? "active" : ""}`}><Icon size={16} strokeWidth={1.75} /><span className="nav-label">{label}</span>{badge}</Link>
+      <Link href={href} className={`nav-item ${active ? "active" : ""}`} title={t("双击展开 / 收起")}
+        onDoubleClick={(e) => { e.preventDefault(); window.getSelection()?.removeAllRanges(); useSidebar.getState().toggle(section, e.altKey); }}><Icon size={16} strokeWidth={1.75} /><span className="nav-label">{label}</span>{badge}</Link>
       {actions && <span className="nav-actions">{actions}</span>}
       <button className="icon-btn xs nav-chev" aria-expanded={open} aria-label={tip} title={tip}
         onClick={(e) => useSidebar.getState().toggle(section, e.altKey)}>

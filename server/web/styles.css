@@ -1293,7 +1293,8 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
 
 /* 侧栏：「助理」「知识库」可以展开（最近的对话 / 文件树），右边缘拖动调整宽度 */
 .sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; }
-.sidebar-main { flex: none; }
+.sidebar-main { flex: none; grid-template-columns: minmax(0, 1fr); min-width: 0; }
+.sidebar-main > *, .side-convs, .side-tree { min-width: 0; }
 .side-recent { flex: none; overflow: visible; }
 .nav-row { display: flex; align-items: center; gap: 1px; border-radius: 8px; padding-right: 4px; }
 .nav-row:hover { background: rgba(127, 120, 105, 0.08); }
