@@ -7,6 +7,7 @@ import { ArrowLeft, FileDown } from "lucide-react";
 import { api } from "../lib/api";
 import { NotesAPI, type NoteMeta } from "../lib/notes";
 import { printableMarkdown, withTitle } from "../../src/notes/print";
+import { brandFontIsSerif, brandFontStack, loadBrand, type Brand } from "../../src/notes/brand";
 import { preprocessMath } from "../markdown/math";
 import { highlight } from "../markdown/highlight";
 import { rehypeListNumbers } from "../markdown/listNumbers";
@@ -16,9 +17,11 @@ import { locale, t as tr } from "../lib/i18n";
 // 浏览器自己的页眉页脚（网址、日期）要在打印窗口里关掉（Chrome：「更多设置 → 页眉和页脚」；Safari 默认没有）。
 // 服务器导出 PDF 也用这一页：容器里的 Chromium 打开它，window.__ARDELVA_PRINT__ 直接给出整理好的 Markdown（PrintJob，
 // 见 src/notes/pdf.ts），不登录、不访问网络；排完后 window.__PRINT_STATE__ 变成 "done"（出错时是 "error: …"），再由 Chromium 存成 PDF。
+// 知识库里填好了「品牌规范」页面时（src/notes/brand.ts）按公司品牌排：标题、正文、链接、表头、引用用品牌色，字体用品牌字体
+// （没装时退回 Noto），第一页标题上面放 Logo、之后各页页眉左边放小 Logo，页脚中间是「页脚文字」。没有品牌时和原来完全一样。
 
 /// 服务器导出时注入的数据
-export interface PrintJob { md: string; title: string; path: string; updated: number; today: string }
+export interface PrintJob { md: string; title: string; path: string; updated: number; today: string; brand?: Brand }
 const markState = (s: string) => { (window as { __PRINT_STATE__?: string }).__PRINT_STATE__ = s; };
 
 const today = () => {
@@ -36,19 +39,25 @@ async function mermaidSvg(code: string): Promise<string> {
   return (await mermaid.render(`pmmd-${++mermaidSeq}`, code)).svg;
 }
 
+const SANS = "'Noto Sans Variable', 'Noto Sans SC Variable', sans-serif";
+const SERIF = "'Noto Serif Variable', 'Noto Serif SC Variable', 'Songti SC', serif";
+
 /// 打印页的样式（交给 paged.js：@page 规则生成页眉页脚，其余是正文排版）
-function pageCSS(title: string, path: string, date: string) {
+function pageCSS(title: string, path: string, date: string, brand?: Brand | null) {
   const folder = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
   const meta = "font-family: 'Noto Sans Variable', 'Noto Sans SC Variable', sans-serif; font-size: 8pt; color: #8a867e;";
+  // 有品牌 Logo 时页眉左边是 Logo，标题挪到右边和日期放在一起；有页脚文字时放在页脚中间
+  const logo = !!brand?.logo;
+  const footer = brand?.footer ? `\n  @bottom-center { content: ${cssString(brand.footer)}; ${meta} vertical-align: top; padding-top: 3mm; }` : "";
   return `
 @page {
   size: A4;
   margin: 22mm 19mm 20mm 19mm;
-  @top-left { content: ${cssString(title)}; ${meta} vertical-align: bottom; padding-bottom: 3mm; border-bottom: 0.5pt solid #d8d4cc; }
+  @top-left { content: ${logo ? "element(brandLogo)" : cssString(title)}; ${meta} vertical-align: bottom; padding-bottom: 3mm; border-bottom: 0.5pt solid #d8d4cc; }
   @top-center { content: ""; vertical-align: bottom; padding-bottom: 3mm; border-bottom: 0.5pt solid #d8d4cc; }
-  @top-right { content: ${cssString(date)}; ${meta} vertical-align: bottom; padding-bottom: 3mm; border-bottom: 0.5pt solid #d8d4cc; }
+  @top-right { content: ${cssString(logo ? `${title}  ·  ${date}` : date)}; ${meta} vertical-align: bottom; padding-bottom: 3mm; border-bottom: 0.5pt solid #d8d4cc; }
   @bottom-left { content: ${cssString(folder)}; ${meta} vertical-align: top; padding-top: 3mm; }
-  @bottom-right { content: counter(page) " / " counter(pages); ${meta} vertical-align: top; padding-top: 3mm; }
+  @bottom-right { content: counter(page) " / " counter(pages); ${meta} vertical-align: top; padding-top: 3mm; }${footer}
 }
 @page :first {
   @top-left { content: none; border: none; }
@@ -100,27 +109,56 @@ function pageCSS(title: string, path: string, date: string) {
 .print-doc .mermaid svg { max-width: 100%; height: auto; }
 .print-doc .katex-display { margin: 3mm 0; }
 .print-doc section.footnotes { font-size: 8.5pt; color: #5b5852; border-top: 0.5pt solid #d8d4cc; margin-top: 8mm; padding-top: 2mm; }
+` + (brand ? brandCSS(brand) : "");
+}
+
+/// 品牌部分的样式：品牌色写成 CSS 变量（没给的槽位按原来的颜色），字体先写品牌字体再写原来的备用字体
+function brandCSS(b: Brand): string {
+  const c = b.colors;
+  const hex = (...v: (string | undefined)[]) => { const x = v.find(Boolean); return x ? `#${x}` : null; };
+  const vars = Object.entries({
+    "--brand-text": hex(c.dk1), "--brand-head": hex(c.dk2, c.accent1), "--brand-link": hex(c.hlink, c.accent1),
+    "--brand-accent": hex(c.accent1, c.dk2), "--brand-tint": hex(c.lt2),
+  }).filter(([, v]) => v).map(([k, v]) => `${k}: ${v};`).join(" ");
+  // 品牌字体是无衬线的（微软雅黑、Calibri…）时备用字体也用无衬线的，免得没装品牌字体时变成宋体
+  const stack = (f: Brand["fonts"]["body"]) => {
+    const head = brandFontStack(f);
+    return head ? `${head}, ${brandFontIsSerif(f) ? SERIF : SANS}` : null;
+  };
+  const body = stack(b.fonts.body), heading = stack(b.fonts.heading);
+  return `
+.print-doc { ${vars} color: var(--brand-text, #1d1c1a);${body ? ` font-family: ${body};` : ""} }
+.print-doc h1, .print-doc h2, .print-doc h3, .print-doc h4, .print-doc h5, .print-doc h6 { color: var(--brand-head, #141413);${heading ? ` font-family: ${heading};` : ""} }
+${body ? `.print-doc table, .print-doc .doc-meta { font-family: ${body}; }\n` : ""}.print-doc strong { color: var(--brand-text, #000); }
+.print-doc a { color: var(--brand-link, #1f5d99); }
+.print-doc .doc-meta { border-bottom: 0.8pt solid var(--brand-accent, #1d1c1a); }
+.print-doc blockquote { border-left-color: var(--brand-accent, #c9c2b4); background: var(--brand-tint, #f7f5f1); }
+.print-doc th { background: var(--brand-tint, #f1efea); color: var(--brand-head, #1d1c1a); border-bottom: 1pt solid var(--brand-accent, #d6d1c7); }
+.print-doc img.brand-logo { display: block; width: auto; height: auto; max-height: 13mm; max-width: 60mm; margin: 0 0 5mm; border-radius: 0; }
+.print-doc > .brand-logo + h1 { font-size: 23pt; font-weight: 700; letter-spacing: 0.01em; margin: 2mm 0 2.5mm; }
+.brand-logo-run { position: running(brandLogo); }
+.brand-logo-run img { display: block; width: auto; height: auto; max-height: 8mm; max-width: 45mm; margin: 0; }
 `;
 }
 
 /// 网页里打开时：读笔记和全部笔记的列表，整理成通用 Markdown
-async function loadNote(id: string): Promise<{ md: string; title: string; path: string; updated: number }> {
+async function loadNote(id: string): Promise<{ md: string; title: string; path: string; updated: number; brand: Brand | null }> {
   const { note, content } = await NotesAPI.read(id);
   if (content == null) throw new Error(tr("这不是一篇笔记"));
   const all = (await api<{ changes: NoteMeta[] }>("GET", "/notes?since=0")).changes.filter((n) => !n.deleted);
   const byPath = new Map(all.map((n) => [n.path, n]));
-  const md = await printableMarkdown(content, note.path, {
-    paths: all.map((n) => n.path),
-    today: today(),
-    read: async (p) => { const n = byPath.get(p); return n ? (await NotesAPI.read(n.id)).content : null; },
-    image: async (p) => { const n = byPath.get(p); return n ? NotesAPI.rawURL(n.id).catch(() => null) : null; },
-  });
+  const paths = all.map((n) => n.path);
+  const read = async (p: string) => { const n = byPath.get(p); return n ? (await NotesAPI.read(n.id)).content : null; };
+  const image = async (p: string) => { const n = byPath.get(p); return n ? NotesAPI.rawURL(n.id).catch(() => null) : null; };
+  const md = await printableMarkdown(content, note.path, { paths, today: today(), read, image });
   const t = withTitle(md, note.path);
-  return { md: t.md, title: t.title, path: note.path, updated: note.mtime };
+  // 品牌规范页面读不到时照常导出，只是不加品牌
+  const brand = await loadBrand(paths, read, image).catch(() => null);
+  return { md: t.md, title: t.title, path: note.path, updated: note.mtime, brand };
 }
 
 export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
-  const [state, setState] = useState<{ md: string; title: string; path: string; updated: number; today: string } | null>(null);
+  const [state, setState] = useState<{ md: string; title: string; path: string; updated: number; today: string; brand: Brand | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [blocks, setBlocks] = useState<Map<string, string>>(new Map());
   const [paged, setPaged] = useState(false);
@@ -148,7 +186,7 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
       if (!live) return;
       document.title = t.title;
       setBlocks(pre);
-      setState({ md: preprocessMath(t.md), title: t.title, path: t.path, updated: t.updated, today: job?.today ?? today() });
+      setState({ md: preprocessMath(t.md), title: t.title, path: t.path, updated: t.updated, today: job?.today ?? today(), brand: t.brand ?? null });
     })().catch((e) => { if (!live) return; setError(e instanceof Error ? e.message : String(e)); markState(`error: ${e}`); });
     return () => { live = false; };
   }, [id, job]);
@@ -195,9 +233,28 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
         meta.textContent = [folder, tr("最后修改 {date}", { date: d.toLocaleDateString(locale, { year: "numeric", month: "long", day: "numeric" }) })].filter(Boolean).join(" · ");
         h1.after(meta);
       }
+      // 品牌 Logo：第一页放在大标题上面；再复制一份做页眉（position: running，paged.js 放进以后各页的页眉）
+      let brand = state.brand;
+      if (brand?.logo) {
+        const logo = document.createElement("img");
+        logo.className = "brand-logo";
+        logo.src = brand.logo;
+        logo.alt = brand.company ?? "";
+        await logo.decode().catch(() => undefined);
+        if (!live) return;
+        if (logo.naturalWidth > 0) {
+          const run = document.createElement("div");
+          run.className = "brand-logo-run";
+          run.appendChild(logo.cloneNode());
+          content.prepend(logo);
+          content.prepend(run);
+        } else {
+          brand = { ...brand, logo: null }; // Logo 打不开：页眉照常写标题
+        }
+      }
       const frag = document.createDocumentFragment();
       frag.appendChild(content);
-      await new Previewer().preview(frag, [{ [location.href]: pageCSS(state.title, state.path, state.today) }], pages.current!);
+      await new Previewer().preview(frag, [{ [location.href]: pageCSS(state.title, state.path, state.today, brand) }], pages.current!);
       if (!live) return;
       setPaged(true);
       markState("done");

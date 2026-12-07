@@ -4,10 +4,11 @@
 // 不引用 cloudflare:workers，可以在 Node 里做单元测试。
 import { baseName } from "./paths";
 import { IMAGE_EXT, printableMarkdown, withTitle } from "./print";
+import { loadBrand, type Brand } from "./brand";
 import { inSandbox, type SandboxDeps } from "../attach";
 
-/// 排版页读到的数据（和 web/ui/PrintNote.tsx 的 PrintJob 一致）
-export interface PrintJob { md: string; title: string; path: string; updated: number; today: string }
+/// 排版页读到的数据（和 web/ui/PrintNote.tsx 的 PrintJob 一致）。brand：知识库里填好了「品牌规范」页面时才有（Logo 是任务文件的地址）
+export interface PrintJob { md: string; title: string; path: string; updated: number; today: string; brand?: Brand }
 
 /// 容器里给排版页用的虚拟地址（请求被 Chromium 拦下，从镜像和这次的任务目录里读文件）
 export const PRINT_ORIGIN = "https://print.local";
@@ -29,25 +30,23 @@ export async function buildPrintJob(src: PrintSource): Promise<{ job: PrintJob; 
   const files: { name: string; data: Uint8Array }[] = [];
   const byPath = new Map<string, string>();
   let total = 0;
-  const md = await printableMarkdown(src.content, src.path, {
-    paths: src.paths,
-    today: src.today,
-    read: src.read,
-    image: async (p) => {
-      const hit = byPath.get(p);
-      if (hit) return hit;
-      const data = await src.readBlob(p);
-      if (!data || total + data.byteLength > MAX_IMAGE_BYTES * 4 || data.byteLength > MAX_IMAGE_BYTES) return null;
-      total += data.byteLength;
-      const name = `img-${files.length + 1}${(IMAGE_EXT.exec(p)?.[0] ?? ".png").toLowerCase()}`;
-      files.push({ name, data });
-      const url = `${PRINT_ORIGIN}/_job/${name}`;
-      byPath.set(p, url);
-      return url;
-    },
-  });
+  const image = async (p: string) => {
+    const hit = byPath.get(p);
+    if (hit) return hit;
+    const data = await src.readBlob(p);
+    if (!data || total + data.byteLength > MAX_IMAGE_BYTES * 4 || data.byteLength > MAX_IMAGE_BYTES) return null;
+    total += data.byteLength;
+    const name = `img-${files.length + 1}${(IMAGE_EXT.exec(p)?.[0] ?? ".png").toLowerCase()}`;
+    files.push({ name, data });
+    const url = `${PRINT_ORIGIN}/_job/${name}`;
+    byPath.set(p, url);
+    return url;
+  };
+  const md = await printableMarkdown(src.content, src.path, { paths: src.paths, today: src.today, read: src.read, image });
   const t = withTitle(md, src.path);
-  return { job: { md: t.md, title: t.title, path: src.path, updated: src.updated, today: src.today }, files };
+  // 公司的品牌（颜色、字体、Logo、页脚文字）：知识库里的「品牌规范」页面，Logo 和正文图片一样写成任务文件
+  const brand = await loadBrand(src.paths, src.read, image);
+  return { job: { md: t.md, title: t.title, path: src.path, updated: src.updated, today: src.today, ...(brand ? { brand } : {}) }, files };
 }
 
 /// PDF 的文件名：标题去掉文件名里不能用的字符

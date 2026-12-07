@@ -5,6 +5,8 @@ import UIKit
 // A4，第一页是大标题和「文件夹 · 最后修改日期」，从第二页起页眉左边是标题、右边是导出日期，页脚左边是文件夹、右边是页码。
 // 先把笔记整理成通用的 Markdown（去掉属性和 %%注释%%、[[双链]] 换成文字、![[图片]] 嵌进去、![[笔记]] 展开一层、
 // 表格公式换成结果、查询块去掉、$$公式$$ 和画好的 Mermaid 图换成图片），再用系统的排版引擎分页。
+// 知识库里填好了「品牌规范」页面时（NoteBrand.swift）按公司品牌排：品牌色、品牌字体（设备上没有时退回原来的字体），
+// 第一页标题上面放 Logo、之后各页页眉左边放小 Logo，页脚中间是「页脚文字」。
 
 @MainActor
 enum NotePDF {
@@ -30,13 +32,17 @@ enum NotePDF {
         let folder = NotePaths.parent(path)
         let modified = notes.items.first { $0.path == path }?.modified ?? Date()
         let meta = [folder, String(localized: "最后修改 \(dateText(modified, long: true))")].filter { !$0.isEmpty }.joined(separator: " · ")
+        let brand = NoteBrand.load(notes)
+        let logo = brand?.logo.flatMap { UIImage(contentsOfFile: notes.url($0).path) }
+        let style = css + (brand.map { "\n" + $0.css(serifFallback: serifFonts, sansFallback: sansFonts) } ?? "")
+        let logoHTML = logo.flatMap { logoTag($0, alt: brand?.company ?? "") } ?? ""
         let html = """
-        <!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>\(css)</style></head><body>
-        <h1 class="doc-title">\(MarkdownHTML.esc(title))</h1><div class="doc-meta">\(MarkdownHTML.esc(meta))</div>
+        <!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><style>\(style)</style></head><body>
+        \(logoHTML)<h1 class="doc-title">\(MarkdownHTML.esc(title))</h1><div class="doc-meta">\(MarkdownHTML.esc(meta))</div>
         \(body)
         </body></html>
         """
-        let data = render(html: html, title: title, folder: folder)
+        let data = render(html: html, title: title, folder: folder, logo: logo, footer: brand?.footer)
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("NotePDF", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent(NotePaths.safeFileName(title) + ".pdf")
@@ -283,7 +289,26 @@ enum NotePDF {
         return "\n\(token)\n"
     }
 
+    /// 品牌 Logo（第一页标题上面）：缩小后嵌进 HTML
+    private static func logoTag(_ img: UIImage, alt: String) -> String? {
+        let maxPx: CGFloat = 800
+        var image = img
+        if img.size.width * img.scale > maxPx {
+            let k = maxPx / (img.size.width * img.scale)
+            let size = CGSize(width: img.size.width * img.scale * k, height: img.size.height * img.scale * k)
+            let fmt = UIGraphicsImageRendererFormat()
+            fmt.scale = 1
+            image = UIGraphicsImageRenderer(size: size, format: fmt).image { _ in img.draw(in: CGRect(origin: .zero, size: size)) }
+        }
+        guard let png = image.pngData() else { return nil }
+        return "<img class=\"brand-logo\" alt=\"\(MarkdownHTML.esc(alt))\" src=\"data:image/png;base64,\(png.base64EncodedString())\">"
+    }
+
     // MARK: 排版
+
+    /// 原来的正文、标题字体（品牌字体后面的备用字体）
+    private static let serifFonts = #""Iowan Old Style", "Songti SC", "PingFang SC", serif"#
+    private static let sansFonts = #""PingFang SC", -apple-system, sans-serif"#
 
     private static let css = """
     @page { size: A4; }
@@ -315,9 +340,9 @@ enum NotePDF {
     .math { text-align: center; margin: 8pt 0; }
     """
 
-    private static func render(html: String, title: String, folder: String) -> Data {
+    private static func render(html: String, title: String, folder: String, logo: UIImage?, footer: String?) -> Data {
         let formatter = UIMarkupTextPrintFormatter(markupText: html)
-        let renderer = Renderer(title: title, date: dateText(Date()), folder: folder)
+        let renderer = Renderer(title: title, date: dateText(Date()), folder: folder, logo: logo, footer: footer)
         renderer.addPrintFormatter(formatter, startingAtPageAt: 0)
         let paper = CGRect(x: 0, y: 0, width: 595.2, height: 841.8)
         // 左右 19 mm；上下留出页眉、页脚的位置
@@ -337,11 +362,14 @@ enum NotePDF {
         return data as Data
     }
 
-    /// 页眉（第二页起：左边标题、右边导出日期、下面一条细线）和页脚（左边文件夹、右边页码）
+    /// 页眉（第二页起：左边标题、右边导出日期、下面一条细线）和页脚（左边文件夹、右边页码）。
+    /// 有品牌 Logo 时页眉左边是 Logo，标题挪到右边和日期放在一起；有品牌页脚文字时放在页脚中间。
     private final class Renderer: UIPrintPageRenderer {
         let title: String, date: String, folder: String
-        init(title: String, date: String, folder: String) {
+        let logo: UIImage?, footer: String?
+        init(title: String, date: String, folder: String, logo: UIImage?, footer: String?) {
             self.title = title; self.date = date; self.folder = folder
+            self.logo = logo; self.footer = footer
             super.init()
         }
 
@@ -349,19 +377,27 @@ enum NotePDF {
             [.font: UIFont.systemFont(ofSize: 8), .foregroundColor: UIColor(red: 0.54, green: 0.53, blue: 0.49, alpha: 1)]
         }
 
-        private func draw(_ text: String, in rect: CGRect, right: Bool, top: Bool) {
-            let maxW = rect.width * 0.62
+        private func draw(_ text: String, in rect: CGRect, right: Bool, top: Bool, center: Bool = false) {
+            let maxW = rect.width * (center ? 0.4 : 0.62)
             let s = NSAttributedString(string: text, attributes: attrs)
             let size = s.boundingRect(with: CGSize(width: maxW, height: 20), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil).size
-            let x = right ? rect.maxX - size.width : rect.minX
+            let x = center ? rect.midX - min(size.width, maxW) / 2 : (right ? rect.maxX - size.width : rect.minX)
             let y = top ? rect.maxY - size.height - 8 : rect.minY + 8
             s.draw(with: CGRect(x: x, y: y, width: min(size.width, maxW), height: size.height), options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine], context: nil)
         }
 
         override func drawHeaderForPage(at pageIndex: Int, in headerRect: CGRect) {
             guard pageIndex > 0 else { return }
-            draw(title, in: headerRect, right: false, top: true)
-            draw(date, in: headerRect, right: true, top: true)
+            if let logo, logo.size.width > 0, logo.size.height > 0 {
+                // Logo 高不超过 0.8 cm（约 22.7 pt）、宽不超过 130 pt，保持比例，底边和文字对齐
+                let k = min(22.7 / logo.size.height, 130 / logo.size.width)
+                let size = CGSize(width: logo.size.width * k, height: logo.size.height * k)
+                logo.draw(in: CGRect(x: headerRect.minX, y: headerRect.maxY - 7 - size.height, width: size.width, height: size.height))
+                draw("\(title) · \(date)", in: headerRect, right: true, top: true)
+            } else {
+                draw(title, in: headerRect, right: false, top: true)
+                draw(date, in: headerRect, right: true, top: true)
+            }
             let line = UIBezierPath()
             line.move(to: CGPoint(x: headerRect.minX, y: headerRect.maxY - 3))
             line.addLine(to: CGPoint(x: headerRect.maxX, y: headerRect.maxY - 3))
@@ -372,6 +408,7 @@ enum NotePDF {
 
         override func drawFooterForPage(at pageIndex: Int, in footerRect: CGRect) {
             if !folder.isEmpty { draw(folder, in: footerRect, right: false, top: false) }
+            if let footer, !footer.isEmpty { draw(footer, in: footerRect, right: false, top: false, center: true) }
             draw("\(pageIndex + 1) / \(numberOfPages)", in: footerRect, right: true, top: false)
         }
     }

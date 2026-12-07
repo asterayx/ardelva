@@ -63,8 +63,8 @@ export const BUILTIN_SKILLS: BuiltinSkill[] = [
     folder: { zh: "品牌", en: "brand" },
     title: { zh: "品牌规范", en: "Brand guidelines" },
     description: {
-      zh: "对外的 PPT、Word 文档、Excel 表格、PDF 和图表按公司的颜色、字体、Logo 和模板来做。品牌资料写在知识库的「品牌规范」页面（没有的话添加时建一篇模板，填上颜色、拖入 Logo 和模板文件即可）。",
-      en: "Makes outward-facing decks, Word documents, spreadsheets, PDFs and charts follow your company's colors, fonts, logo and templates. The brand material lives on the \"Brand Guidelines\" page in your notes (created from a template when you add the skill: fill in the colors and drop in the logo and template files).",
+      zh: "对外的 PPT、Word 文档、Excel 表格、PDF 和图表按公司的颜色、字体、Logo 和模板来做。品牌资料写在知识库的「品牌规范」页面（没有的话添加时建一篇模板，填上颜色、拖入 Logo 和模板文件即可）。笔记导出 PDF 也会用上这一页的颜色、字体、Logo 和页脚文字。",
+      en: "Makes outward-facing decks, Word documents, spreadsheets, PDFs and charts follow your company's colors, fonts, logo and templates. The brand material lives on the \"Brand Guidelines\" page in your notes (created from a template when you add the skill: fill in the colors and drop in the logo and template files). Notes exported to PDF use its colors, fonts, logo and footer text too.",
     },
     sources: (lang) => ["brand/common/", `brand/${lang}/`],
     starter: {

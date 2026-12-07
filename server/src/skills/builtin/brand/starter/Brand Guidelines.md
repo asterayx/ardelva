@@ -1,4 +1,4 @@
-> This is a template: replace the examples below with your company's brand material and drag the logo and template files onto this page as attachments, then delete this line. The "brand" skill reads this page when making decks, Word documents, spreadsheets, PDFs and charts.
+> This is a template: replace the examples below with your company's brand material and drag the logo and template files onto this page as attachments, then delete this line. The "brand" skill reads this page when making decks, Word documents, spreadsheets, PDFs and charts, and "Export PDF" for notes uses its colors, fonts, logo and footer text.
 
 # Brand Guidelines
 
