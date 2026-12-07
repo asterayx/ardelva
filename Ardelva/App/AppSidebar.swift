@@ -824,6 +824,8 @@ struct PhoneMenuRoot: View {
             }
             .animation(.snappy, value: drag == 0)
         }
+        // 铺满整个屏幕（页面自己照常避开安全区）：不然圆角裁剪停在底部安全区上沿，浮在底部的搜索框被切掉一截
+        .ignoresSafeArea(.container)
         // 推送、链接、完成提示等改了 selectedTab：跟着切换
         .onChange(of: store.selectedTab) { _, tab in
             if selection.tab != tab { selection = SidebarItem(tab: tab) }
