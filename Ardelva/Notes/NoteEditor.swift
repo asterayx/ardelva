@@ -151,6 +151,9 @@ struct MarkdownStyler {
             let p = NSMutableParagraphStyle()
             p.paragraphSpacingBefore = baseSize * 0.3
             p.paragraphSpacing = baseSize * 0.5
+            // 行高至少是嵌入块的高度：只靠占位字形的大小时，有的行（比如开头的属性卡片）行高还是一行字，卡片往上画出界被裁掉
+            let k = min(e.size.width, width) / max(e.size.width, 1)
+            p.minimumLineHeight = e.size.height * k + baseSize * 0.3
             ts.addAttributes([.mdEmbed: e, .paragraphStyle: p], range: NSRange(location: line.location, length: 1))
             ts.addAttribute(.paragraphStyle, value: p, range: line)
             if line.length > 1 { ts.addAttribute(.mdHidden, value: true, range: NSRange(location: line.location + 1, length: line.length - 1)) }

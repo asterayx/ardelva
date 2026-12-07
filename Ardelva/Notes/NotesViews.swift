@@ -517,7 +517,6 @@ struct NoteDetailView: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
-            if !crumbs.isEmpty || !NotePaths.parent(path).isEmpty { breadcrumb }
             // 记忆建议（页面修改建议）：有账号时显示在页面顶上，点「定位」滚到要改的那一节
             if NoteSuggestionStore.shared.api != nil {
                 NoteSuggestionsBar(path: path, text: text, save: { save() }, locate: { a in
@@ -551,6 +550,8 @@ struct NoteDetailView: View {
         .navigationTitle(NotePaths.baseName(path))
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            // 标题和 Claude App 一样：胶囊里上面是页面名，下面小字是上级页面或所在文件夹（代替原来的面包屑）
+            ToolbarItem(placement: .principal) { titleCapsule }
             if pdfJob?.inProgress == true || downloadingPDF {
                 ToolbarItem(placement: .topBarTrailing) {
                     ProgressView().controlSize(.small)
@@ -810,33 +811,35 @@ struct NoteDetailView: View {
         }
     }
 
-    private var breadcrumb: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 4) {
-                if crumbs.isEmpty {
-                    // 没有「上级」：显示所在的文件夹，每一层点了打开那个文件夹
-                    let parts = NotePaths.parent(path).split(separator: "/").map(String.init)
-                    ForEach(parts.indices, id: \.self) { i in
-                        Button(parts[i]) { save(); nav.append(.folder(parts[0...i].joined(separator: "/"))) }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(Color.accentColor)
-                        Text("/").foregroundStyle(Theme.tertiaryInk)
-                    }
-                } else {
-                    ForEach(crumbs, id: \.self) { p in
-                        Button(NotePaths.baseName(p)) { save(); nav.append(.note(p)) }
-                            .buttonStyle(.plain)
-                            .foregroundStyle(Color.accentColor)
-                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(Theme.tertiaryInk)
-                    }
-                }
-                Text(NotePaths.baseName(path)).foregroundStyle(Theme.secondaryInk)
+    /// 顶部标题胶囊的第二行：上级页面，没有就是所在文件夹
+    private var subtitle: String {
+        if let p = crumbs.last { return NotePaths.baseName(p) }
+        return NotePaths.parent(path)
+    }
+
+    @ViewBuilder private var titleCapsule: some View {
+        let label = VStack(spacing: 1) {
+            Text(NotePaths.baseName(path))
+                .appFont(.subheadline, weight: .semibold)
+                .foregroundStyle(Theme.ink)
+            if !subtitle.isEmpty {
+                Text(subtitle)
+                    .appFont(.caption2)
+                    .foregroundStyle(Theme.secondaryInk)
             }
-            .appFont(.subheadline)
-            .padding(.horizontal, 16)
-            .padding(.vertical, 8)
         }
-        .background(Color(.systemBackground))
+        .lineLimit(1)
+        .truncationMode(.tail)
+        .padding(.horizontal, 18)
+        .padding(.vertical, subtitle.isEmpty ? 10 : 5)
+        .frame(maxWidth: 230)
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isHeader)
+        if #available(iOS 26.0, *) {
+            label.glassEffect(.regular, in: Capsule())
+        } else {
+            label.background(.regularMaterial, in: Capsule())
+        }
     }
 
     /// 这篇笔记最近一次在服务器上的导出
