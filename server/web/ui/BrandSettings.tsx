@@ -31,6 +31,8 @@ export function BrandSection() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [candidates, setCandidates] = useState<Candidate[] | null>(null);
+  /// 导入的结果就显示在导入按钮旁边（表单很长，底部的提示看不到）
+  const [importMsg, setImportMsg] = useState<{ text: string; error?: boolean } | null>(null);
   const b = draft ?? base;
   const dirty = draft !== null && JSON.stringify(normalizeBrand(draft)) !== JSON.stringify(base);
   const up: Up = (f) => { setNotice(null); setDraft(() => { const n = structuredClone(b); f(n); return n; }); };
@@ -44,28 +46,42 @@ export function BrandSection() {
     setDraft(null);
     setNotice(t("已保存，所有设备同步生效"));
   });
-  const importPage = () => run("import", async () => {
-    const all = (await api<{ changes: NoteMeta[] }>("GET", "/notes?since=0")).changes.filter((n) => !n.deleted);
-    const paths = all.map((n) => n.path);
-    const page = findBrandPage(paths);
-    const note = page ? all.find((n) => n.path === page) : undefined;
-    if (!page || !note) { setError(t("知识库里没有「品牌规范」页面")); return; }
-    const r = importBrandPage((await NotesAPI.read(note.id)).content ?? "", paths, page);
-    if (!r) { setError(t("「{page}」还是模板，或者没有填颜色、字体、Logo", { page: page.replace(/\.md$/i, "") })); return; }
-    up((x) => {
-      x.colors = { ...x.colors, ...r.colors };
-      if (r.fonts.heading) x.fonts.heading = r.fonts.heading;
-      if (r.fonts.body) x.fonts.body = r.fonts.body;
-      if (r.footer) x.footer.text = r.footer;
-      if (r.company) x.company = r.company;
-    });
-    const byPath = new Map(all.map((n) => [n.path, n]));
-    setCandidates(r.logos.slice(0, 8).flatMap((l) => {
-      const n = byPath.get(l.path);
-      return n ? [{ id: n.id, path: l.path, use: l.guess ?? "" as LogoUse }] : [];
-    }));
-    setNotice(t("已从「{page}」填进表单，检查后点「保存品牌设置」。", { page: page.replace(/\.md$/i, "") }));
-  });
+  const importPage = async () => {
+    setBusy("import"); setImportMsg(null);
+    try {
+      const all = (await api<{ changes: NoteMeta[] }>("GET", "/notes?since=0")).changes.filter((n) => !n.deleted);
+      const paths = all.map((n) => n.path);
+      const page = findBrandPage(paths);
+      const note = page ? all.find((n) => n.path === page) : undefined;
+      if (!page || !note) { setImportMsg({ text: t("知识库里没有「品牌规范」页面"), error: true }); return; }
+      const name = page.replace(/\.md$/i, "");
+      const r = importBrandPage((await NotesAPI.read(note.id)).content ?? "", paths, page);
+      if (!r) { setImportMsg({ text: t("「{page}」里没有找到颜色、字体、Logo 或页脚文字", { page: name }), error: true }); return; }
+      up((x) => {
+        x.colors = { ...x.colors, ...r.colors };
+        if (r.fonts.heading) x.fonts.heading = r.fonts.heading;
+        if (r.fonts.body) x.fonts.body = r.fonts.body;
+        if (r.footer) x.footer.text = r.footer;
+        if (r.company) x.company = r.company;
+      });
+      const byPath = new Map(all.map((n) => [n.path, n]));
+      const list = r.logos.slice(0, 8).flatMap((l) => {
+        const n = byPath.get(l.path);
+        return n ? [{ id: n.id, path: l.path, use: l.guess ?? "" as LogoUse }] : [];
+      });
+      setCandidates(list.length ? list : null);
+      const found = [
+        Object.keys(r.colors).filter((k) => k !== "accents").length ? t("颜色") : "",
+        r.fonts.heading || r.fonts.body ? t("字体") : "",
+        r.footer ? t("页脚文字") : "",
+        r.company ? t("公司全称") : "",
+        list.length ? t("{n} 张图片（在下面选出 Logo）", { n: list.length }) : "",
+      ].filter(Boolean).join(t("、"));
+      setImportMsg({ text: t("已从「{page}」读到：{found}。核对后打开上面的开关，点最下面的「保存品牌设置」。", { page: name, found }) + (r.template ? " " + t("页面开头还有「这是模板」那一行，读到的可能是示例值，请核对。") : "") });
+    } catch (e) {
+      setImportMsg({ text: errorText(e), error: true });
+    } finally { setBusy(null); }
+  };
   const useCandidates = (list: Candidate[]) => run("logos", async () => {
     const picked: { light?: LogoRef; dark?: LogoRef } = {};
     for (const c of list) if (c.use) picked[c.use] = await BrandAPI.fromNote(c.id);
@@ -85,7 +101,8 @@ export function BrandSection() {
               <Toggle checked={b.enabled} onChange={(v) => up((x) => { x.enabled = v; })} />
             </Row>
             <div className="cal-add">
-              <button className="btn sm" disabled={!!busy} onClick={importPage}><Download size={13} />{busy === "import" ? t("正在导入…") : t("从品牌规范页导入")}</button>
+              <button className="btn sm" disabled={!!busy} onClick={() => void importPage()}><Download size={13} />{busy === "import" ? t("正在导入…") : t("从品牌规范页导入")}</button>
+              {importMsg && <span className={importMsg.error ? "error-text" : "hint"} role={importMsg.error ? "alert" : "status"}>{importMsg.text}</span>}
             </div>
             {candidates && <LogoCandidates list={candidates} onChange={setCandidates} busy={busy === "logos"} onApply={useCandidates} />}
 
@@ -112,7 +129,7 @@ export function BrandSection() {
       </div>
       <div style={{ display: "flex", gap: 10, alignItems: "center", marginTop: 10, flexWrap: "wrap" }}>
         <button className="btn primary" disabled={!dirty || !!busy} onClick={save}>{busy === "save" ? t("正在保存…") : t("保存品牌设置")}</button>
-        {dirty && <button className="btn ghost" onClick={() => { setDraft(null); setCandidates(null); }}>{t("放弃修改")}</button>}
+        {dirty && <button className="btn ghost" onClick={() => { setDraft(null); setCandidates(null); setImportMsg(null); }}>{t("放弃修改")}</button>}
         {notice && <span className="hint">{notice}</span>}
         {error && <span className="error-text">{error}</span>}
       </div>

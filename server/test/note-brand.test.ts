@@ -214,8 +214,11 @@ test("从品牌规范页导入：槽位对应到设置的字段，Logo 按名字
   assert.deepEqual(r.logos, [
     { path: "附件/logo.png", guess: "light" }, { path: "附件/icon.png", guess: null }, { path: "附件/logo-white.png", guess: "dark" },
   ]);
-  // 还是模板：不导入
-  assert.equal(importBrandPage(starter("品牌规范.md")), null);
+  assert.equal(r.template, undefined);
+  // 开头还留着「这是模板」：照样读出来，标上 template 提醒用户核对
+  const tpl = importBrandPage(starter("品牌规范.md"));
+  assert.equal(tpl?.template, true);
+  assert.equal(tpl?.colors.primary, "1E3A5F");
   // 只有 Light / Dark 两个名字（分不清）：第一个猜作浅色背景用，另一个留给用户选
   const kit = importBrandPage("## Logo\n\n![[X_Light.png]] ![[X_Dark.png]]\n", ["X_Light.png", "X_Dark.png"])!;
   assert.deepEqual(kit.logos.map((l) => l.guess), ["light", null]);

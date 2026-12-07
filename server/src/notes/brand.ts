@@ -122,9 +122,9 @@ function setting(lines: string[], keys: RegExp): string | null {
  * 解析品牌规范页面。paths 是全部笔记和附件的路径（Logo 解析成附件路径用），from 是页面自己的路径。
  * 还是模板、或者颜色字体 Logo 页脚都没有时返回 null。
  */
-export function parseBrand(md: string, paths: string[] = [], from?: string): Brand | null {
+export function parseBrand(md: string, paths: string[] = [], from?: string, opts: { allowTemplate?: boolean } = {}): Brand | null {
   const body = splitFrontmatter(md)[1];
-  if (TEMPLATE_LINE.test(body)) return null;
+  if (!opts.allowTemplate && TEMPLATE_LINE.test(body)) return null;
   const secs = sections(body);
   const all = secs.flatMap((s) => s.lines);
   const sec = (re: RegExp) => secs.filter((s) => re.test(s.title)).flatMap((s) => s.lines);
@@ -400,12 +400,15 @@ export interface BrandImport {
   footer?: string;
   company?: string;
   logos: { path: string; guess: "light" | "dark" | null }[];
+  /// 页面开头还有「这是模板」那一行：读到的可能是示例值，提醒用户核对
+  template?: boolean;
 }
 
 /// 品牌规范页面 → 设置的字段：dk1 → 正文、dk2 → 标题、accent1 → 主色、hlink → 链接、lt2 → 底纹、accent1–6 → 强调色。
 /// Logo 名字写明深色背景用的（white、反白…）猜作深色背景用，排在最前的另一个猜作浅色背景用。还是模板、什么都没填时为 null
 export function importBrandPage(md: string, paths: string[] = [], from?: string): BrandImport | null {
-  const b = parseBrand(md, paths, from);
+  // 用户点了导入：开头还留着「这是模板」那一行也照样读（填进表单后由用户核对），只在结果里标出来
+  const b = parseBrand(md, paths, from, { allowTemplate: true });
   if (!b) return null;
   const c = b.colors;
   const colors: BrandColors = {};
@@ -419,7 +422,8 @@ export function importBrandPage(md: string, paths: string[] = [], from?: string)
   const light = b.logoRanks.findIndex((r) => r < 2), dark = b.logoRanks.findIndex((r) => r === 2);
   const logos = b.logos.map((path, i) => ({ path, guess: i === light ? "light" as const : i === dark ? "dark" as const : null }));
   const footer = cleanText(b.footer), company = cleanText(b.company);
-  return { colors, fonts: b.fonts, logos, ...(footer ? { footer } : {}), ...(company ? { company } : {}) };
+  const template = TEMPLATE_LINE.test(splitFrontmatter(md)[1]);
+  return { colors, fonts: b.fonts, logos, ...(footer ? { footer } : {}), ...(company ? { company } : {}), ...(template ? { template } : {}) };
 }
 
 // MARK: Logo 文件
