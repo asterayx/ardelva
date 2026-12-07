@@ -62,7 +62,8 @@ function harness() {
 }
 
 const ORG = "---\ntype: 组织\n---\n\n# 华东机械\n\n## 基本情况\n\n- 华东机械在苏州\n\n## 联系人\n\n- 王总负责采购\n";
-const settle = () => new Promise((r) => setTimeout(r, 5));
+/// 等保存回调里的作废检查（异步算哈希）做完
+const settle = (h: { svc: { settled(): Promise<void> } }) => h.svc.settled();
 
 async function http<T>(h: ReturnType<typeof harness>, method: string, path: string, body?: unknown): Promise<{ status: number; data: T }> {
   const r = await h.svc.handleHTTP(new Request("http://x/api/memory" + path, { method, body: body === undefined ? undefined : JSON.stringify(body) }), path.split("?")[0]);
@@ -93,7 +94,7 @@ test("镜像：没有游标给全量；之后只给增量（新增、修改、�
 
   // 工作知识：提炼出的条目带来源；改了那一节 → stale 出现在增量里；删除笔记 → 删除记录
   const saved = await h.notes.saveMd({ path: "客户/华东机械.md", baseRev: 0, content: ORG }, "Mac");
-  await settle();
+  await settle(h);
   await h.svc.deriveNote(saved.note.id, true);
   m = h.svc.mirror(d.cursor);
   const ks = m.upserts.filter((x) => x.kind === "knowledge");
@@ -105,7 +106,7 @@ test("镜像：没有游标给全量；之后只给增量（新增、修改、�
 
   const cur = h.notes.find({ id: saved.note.id })!;
   await h.notes.saveMd({ id: cur.id, path: cur.path, baseRev: cur.rev, content: ORG.replace("王总", "李经理") }, "Mac");
-  await settle();
+  await settle(h);
   d = h.svc.mirror(m.cursor);
   assert.deepEqual(d.upserts.map((x) => [x.id, x.stale]), [[wang.id, true]]);
 
@@ -184,7 +185,7 @@ test("手机排队的修改：新增沿用客户端 id、重发不重复执行�
 
   // 工作知识只读
   const saved = await h.notes.saveMd({ path: "客户/华东机械.md", baseRev: 0, content: ORG }, "Mac");
-  await settle();
+  await settle(h);
   await h.svc.deriveNote(saved.note.id, true);
   const k = h.svc.snapshot().memories.find((m) => m.kind === "knowledge")!;
   r = await http<R>(h, "POST", "/ops", { ops: [

@@ -342,6 +342,7 @@ export class MemoryService {
 
   /// 混合检索：向量 + 关键词，按排名融合，再交给重排模型精排
   async search(query: string, opts: SearchOptions = {}): Promise<{ hits: SearchHit[]; degraded: string | null }> {
+    await this.settled();
     this.ensureLoaded();
     const scope = opts.scope ?? "all";
     const limit = opts.limit ?? 10;
@@ -426,6 +427,7 @@ export class MemoryService {
 
   /// 每轮对话开始前调用：核心资料 + 相关记忆 + 相关资料
   async recall(convId: string, query: string): Promise<Recall> {
+    await this.settled();
     this.ensureLoaded();
     const r: Recall = { ...emptyRecall(), core: this.coreItems() };
     const q = query.trim();
@@ -1240,7 +1242,23 @@ export class MemoryService {
 
   /// 笔记保存后调用（笔记库的保存回调）：重新计算被引用小节的哈希，变了（或小节没了）的缓存标为过期，排进防抖的重新提炼。
   /// 同一页别处的修改不影响。从回收站恢复的、以前提炼过的笔记：整篇重新提炼
-  async sourceChanged(noteId: string, text: string, path?: string): Promise<void> {
+  /// 页面保存后的作废检查还没做完的（哈希是异步算的）。召回和检索先等它们做完，
+  /// 保存之后马上来的一轮对话不会拿到已经过期的缓存。
+  private invalidating = new Set<Promise<void>>();
+
+  /// 等所有进行中的作废检查做完
+  async settled(): Promise<void> {
+    while (this.invalidating.size > 0) await Promise.allSettled([...this.invalidating]);
+  }
+
+  /// 页面保存后调用：按小节哈希判断缓存是否过期。登记成进行中，召回会先等它
+  sourceChanged(noteId: string, text: string, path?: string): Promise<void> {
+    const p = this.checkSource(noteId, text, path).finally(() => this.invalidating.delete(p));
+    this.invalidating.add(p);
+    return p;
+  }
+
+  private async checkSource(noteId: string, text: string, path?: string): Promise<void> {
     this.ensureLoadedTextOnly();
     // 这篇笔记上有页面修改建议（或有还没找到页面的建议，可能就是这篇新建的）：通知打开着它的客户端重新算预览
     if (this.deps.suggestionsChanged && this.db.hasPendingPages(noteId)) this.suggestionsChanged([noteId]);

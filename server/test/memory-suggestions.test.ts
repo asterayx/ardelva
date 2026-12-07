@@ -55,7 +55,8 @@ function harness(opts: { config?: (c: UserConfig) => void } = {}) {
 }
 
 const ORG = "---\ntype: 组织\n---\n\n# 华东机械\n\n## 基本情况\n\n- 华东机械在苏州\n\n## 联系人\n\n- 王总负责采购\n";
-const settle = () => new Promise((r) => setTimeout(r, 5));
+/// 等保存回调里的作废检查（异步算哈希）做完
+const settle = (h: { svc: { settled(): Promise<void> } }) => h.svc.settled();
 let t0 = Date.now() - 100000;
 const msg = (role: "user" | "assistant", text: string): ChatMessage => ({
   id: crypto.randomUUID().toUpperCase(), role, text, toolCalls: [], isError: false, isNote: false, createdAt: (t0 += 1000),
@@ -69,7 +70,7 @@ async function http<T>(h: ReturnType<typeof harness>, method: string, path: stri
 async function save(h: ReturnType<typeof harness>, path: string, content: string, id?: string) {
   const cur = id ? h.notes.find({ id }) : h.notes.find({ path });
   const r = await h.notes.saveMd({ id: cur?.id, path, baseRev: cur?.rev ?? 0, content }, "Mac");
-  await settle();
+  await settle(h);
   return r.note;
 }
 

@@ -82,11 +82,12 @@ type: 组织
 async function savePage(h: ReturnType<typeof harness>, path: string, content: string) {
   const cur = h.notes.find({ path });
   const r = await h.notes.saveMd({ id: cur?.id, path, baseRev: cur?.rev ?? 0, content }, "Mac");
-  await settle();
+  await settle(h);
   return r.note;
 }
 /// 等保存回调里的哈希（异步）算完
-const settle = () => new Promise((r) => setTimeout(r, 5));
+/// 等保存回调里的作废检查（异步算哈希）做完
+const settle = (h: { svc: { settled(): Promise<void> } }) => h.svc.settled();
 const knowledge = (h: ReturnType<typeof harness>) => h.svc.snapshot().memories.filter((m) => m.kind === "knowledge");
 const derives = (h: ReturnType<typeof harness>) => h.calls.filter((c) => c.system === deriveSystem).length;
 let t0 = Date.now() - 100000;
@@ -137,6 +138,18 @@ test("解析提取输出：个人记忆 + 页面修改建议，旧格式也认�
 });
 
 // MARK: 作废 → 不用 → 重新提炼
+
+test("知识缓存：保存后马上召回（不等哈希算完）也拿不到过期内容", async () => {
+  const h = harness();
+  const note = await savePage(h, "客户/华东机械.md", ORG);
+  await h.svc.deriveNote(note.id, true);
+  const cur = h.notes.find({ id: note.id })!;
+  // 不等保存回调：直接召回，召回要先等作废检查做完
+  await h.notes.saveMd({ id: cur.id, path: cur.path, baseRev: cur.rev, content: ORG.replace("王总负责采购", "李经理负责采购") }, "Mac");
+  const r = await h.svc.recall("C", "华东机械的采购找谁");
+  assert.ok(!h.svc.recallSection(r).includes("王总负责采购"));
+  assert.ok(!r.memories.some((x) => x.item.stale));
+});
 
 test("知识缓存：提炼、同页别处修改不作废、本节修改作废并换成指引、防抖后重新提炼", async () => {
   const h = harness();
@@ -244,7 +257,7 @@ test("笔记删除：缓存全部删除；从回收站恢复：重新提炼", as
   assert.equal(knowledge(h).length, 0);
   const entry = h.notes.trash().entries[0];
   await h.notes.restore([entry.id], "Mac");
-  await settle();
+  await settle(h);
   assert.ok(h.svc.nextDueAt() != null);
   await h.svc.runDue();
   assert.equal(knowledge(h).length, 3);
@@ -330,7 +343,7 @@ test("提取：个人记忆 + 页面修改建议进待确认，显示差异；�
   assert.equal(await h.svc.approve(pending[0].id), true);
   const content = h.notes.find({ id: note.id })!.content!;
   assert.match(content, /- 王总负责采购\n\n- 李经理负责售后（\d{4}-\d\d-\d\d，来自对话「华东机械售后」）\n$/);
-  await settle();
+  await settle(h);
   const ks = knowledge(h);
   assert.ok(ks.some((m) => m.content === "李经理负责售后" && !m.stale));
   assert.ok(ks.every((m) => !m.stale), "保存回调不会把刚提炼的标成过期");
