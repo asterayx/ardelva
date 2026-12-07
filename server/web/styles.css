@@ -415,7 +415,8 @@ table.plain .num { text-align: right; }
 .builtin-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); gap: 6px 12px; }
 .builtin { display: flex; gap: 7px; align-items: center; font-size: 13.5px; cursor: pointer; }
 .builtin input { accent-color: var(--accent); }
-.select { appearance: auto; height: 36px; }
+/* 下拉框高度固定、上下不留内边距、行高正常：iOS 上 16px 的中文在 36px 高、8px 内边距里会被截掉下半截 */
+.select { appearance: auto; height: 36px; padding-top: 0; padding-bottom: 0; line-height: normal; }
 .modal:has(.modal-scroll) { display: flex; flex-direction: column; overflow: hidden; }
 .modal:has(.modal-scroll) > h3, .modal:has(.modal-scroll) > .modal-actions { flex: none; }
 .modal-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; margin: 0 -22px; padding: 2px 22px; }
@@ -451,6 +452,7 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 /* 触屏设备：输入框字号不小于 16px。iOS 聚焦小于 16px 的输入框时会自动放大页面，而且不会自己缩回来 */
 @media (pointer: coarse) {
   input, textarea, select, .input, .textarea, .select, .composer textarea, .tr-input { font-size: 16px; }
+  .select, .tr-bar .select { height: 40px; }
 }
 
 /* 思考强度选择 */
@@ -1378,6 +1380,13 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
 .brand-accents { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
 .brand-accent { display: inline-flex; align-items: center; gap: 2px; }
 .brand-logo-slot { display: flex; gap: 12px; align-items: center; padding: 8px 0; border-bottom: 1px solid var(--hairline); }
+/* 窄屏：说明和按钮换到预览图下面，文件名单行省略，不再一个字一行 */
+.brand-logo-slot .skill-main { min-width: 0; }
+.brand-logo-slot .skill-meta { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 560px) {
+  .brand-logo-slot { flex-wrap: wrap; }
+  .brand-logo-slot .skill-main { flex: 1 1 140px; }
+}
 .brand-logo-slot:last-of-type { border-bottom: none; }
 .brand-logo-preview { width: 150px; height: 64px; flex: none; display: flex; align-items: center; justify-content: center; border: 1px solid var(--hairline); border-radius: 8px; background: #fff; color: #8a867e; font-size: 12px; overflow: hidden; }
 .brand-logo-preview.dark { background: #1d2733; border-color: #1d2733; color: #9aa4b0; }
