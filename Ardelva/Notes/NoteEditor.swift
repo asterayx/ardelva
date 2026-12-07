@@ -365,7 +365,8 @@ struct MarkdownStyler {
             if line.contains("!["), let m = Self.imageLine.firstMatch(in: line, range: lr), !isActive(lineRange) {
                 let ns = line as NSString
                 let src = m.range(at: 1).location != NSNotFound ? ns.substring(with: m.range(at: 1)) : ns.substring(with: m.range(at: 3))
-                if let img = image(src.trimmingCharacters(in: .whitespaces)) {
+                // 单独一行的 SVG 照旧当网页预览（可以点开、可能有动画）；句子中间的才画成图
+                if !src.lowercased().hasSuffix(".svg"), let img = image(src.trimmingCharacters(in: .whitespaces)) {
                     var w = min(width, img.size.width)
                     if m.range(at: 2).location != NSNotFound, let want = Double(ns.substring(with: m.range(at: 2))) { w = min(width, CGFloat(want)) }
                     var h = img.size.height * w / max(img.size.width, 1)
@@ -1095,6 +1096,23 @@ final class EmbedImages {
         let px = max(maxWidth, 420) * UIScreen.main.scale
         let key = "\(url.absoluteString)#\(Int(px))"
         if let i = cache.object(forKey: key as NSString) { return i }
+        // SVG：ImageIO 不认，在屏幕外的网页里画好再截图（异步，画好后通知重排）
+        if url.isFileURL, url.pathExtension.lowercased() == "svg" {
+            guard !loading.contains(key), !failed.contains(key) else { return nil }
+            loading.insert(key)
+            Task { @MainActor [weak self] in
+                let img = await SVGRasterizer.shared.render(url, maxWidth: max(maxWidth, 320))
+                guard let self else { return }
+                self.loading.remove(key)
+                if let img {
+                    self.cache.setObject(img, forKey: key as NSString)
+                    NotificationCenter.default.post(name: Self.didLoad, object: nil)
+                } else {
+                    self.failed.insert(key)
+                }
+            }
+            return nil
+        }
         if url.isFileURL {
             guard let i = Self.thumbnail(CGImageSourceCreateWithURL(url as CFURL, nil), maxPixel: px) else { return nil }
             cache.setObject(i, forKey: key as NSString)

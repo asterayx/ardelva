@@ -362,3 +362,71 @@ final class WebSnapshotRenderer: NSObject, WKNavigationDelegate {
         }
     }
 }
+
+
+/// 把 SVG 文件画成图片（句子中间的 ![](x.svg)）：屏幕外的网页按 SVG 自己的大小画，宽度不超过 maxWidth，背景透明
+@MainActor
+final class SVGRasterizer: NSObject, WKNavigationDelegate {
+    static let shared = SVGRasterizer()
+    private var chain: Task<Void, Never>?
+    private var finished: CheckedContinuation<Void, Never>?
+
+    /// 一次画一个（排队）
+    func render(_ url: URL, maxWidth: CGFloat) async -> UIImage? {
+        let prev = chain
+        let job = Task { @MainActor () -> UIImage? in
+            await prev?.value
+            return await self.draw(url, maxWidth: maxWidth)
+        }
+        chain = Task { _ = await job.value }
+        return await job.value
+    }
+
+    private func draw(_ url: URL, maxWidth: CGFloat) async -> UIImage? {
+        guard let data = try? Data(contentsOf: url), !data.isEmpty,
+              let win = UIApplication.shared.connectedScenes.compactMap({ ($0 as? UIWindowScene)?.keyWindow }).first else { return nil }
+        let html = """
+        <!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">
+        <style>html,body{margin:0;padding:0;background:transparent}img{display:block}</style></head>
+        <body><img id="i" src="data:image/svg+xml;base64,\(data.base64EncodedString())"></body></html>
+        """
+        let w = WKWebView(frame: CGRect(x: 0, y: 0, width: maxWidth, height: 400))
+        w.isOpaque = false
+        w.backgroundColor = .clear
+        w.scrollView.backgroundColor = .clear
+        w.isUserInteractionEnabled = false
+        w.navigationDelegate = self
+        // 截图需要在窗口里：放在最底层，被 App 的界面盖住
+        win.insertSubview(w, at: 0)
+        defer { w.removeFromSuperview() }
+        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+            finished = c
+            w.loadHTMLString(html, baseURL: nil)
+        }
+        // SVG 自己的大小；没写宽高时按 viewBox 的比例、宽度先给 maxWidth
+        let js = "(function(){var i=document.getElementById('i');var r=i.getBoundingClientRect();return [i.naturalWidth||r.width,i.naturalHeight||r.height]})()"
+        guard let size = (try? await w.evaluateJavaScript(js)) as? [NSNumber], size.count == 2 else { return nil }
+        let nw = CGFloat(truncating: size[0]), nh = CGFloat(truncating: size[1])
+        guard nw > 0, nh > 0 else { return nil }
+        let width = min(maxWidth, nw)
+        let height = ceil(nh * width / nw)
+        _ = try? await w.evaluateJavaScript("document.getElementById('i').style.width='\(width)px';document.getElementById('i').style.height='\(height)px'")
+        w.frame.size = CGSize(width: width, height: max(height, 1))
+        try? await Task.sleep(for: .milliseconds(120))
+        let cfg = WKSnapshotConfiguration()
+        cfg.rect = CGRect(x: 0, y: 0, width: width, height: height)
+        return try? await w.takeSnapshot(configuration: cfg)
+    }
+
+    nonisolated func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        Task { @MainActor in self.finished?.resume(); self.finished = nil }
+    }
+
+    nonisolated func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+        Task { @MainActor in self.finished?.resume(); self.finished = nil }
+    }
+
+    nonisolated func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
+        Task { @MainActor in self.finished?.resume(); self.finished = nil }
+    }
+}

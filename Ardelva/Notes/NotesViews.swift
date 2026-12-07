@@ -1031,7 +1031,7 @@ struct NoteDetailView: View {
             return scheme == "http" || scheme == "https" ? u : nil
         }
         let raw = src.removingPercentEncoding ?? src
-        guard NotePaths.isImage(raw) else { return nil }
+        guard NotePaths.isImage(raw) || (raw as NSString).pathExtension.lowercased() == "svg" else { return nil }
         if let f = notes.attachment(for: raw) { return notes.url(f.path) }
         if let p = NotePaths.normalize(NotePaths.join(NotePaths.parent(path), raw)), notes.items.contains(where: { $0.path == p }) {
             return notes.url(p)
