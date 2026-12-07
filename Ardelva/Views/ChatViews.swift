@@ -2,6 +2,7 @@ import SwiftUI
 import WebKit
 import PhotosUI
 import UniformTypeIdentifiers
+import ImageIO
 import QuickLook
 
 // MARK: - 聊天页
@@ -812,6 +813,7 @@ struct FileImagePreview: View {
     let onTap: () -> Void
 
     static let raster: Set<String> = ["png", "jpg", "jpeg", "gif", "webp", "bmp", "heic"]
+    @State private var thumb: UIImage?
     static func supports(_ ext: String) -> Bool { ext == "svg" || raster.contains(ext) }
 
     var body: some View {
@@ -828,14 +830,27 @@ struct FileImagePreview: View {
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
                     .overlay { Color.clear.contentShape(Rectangle()).onTapGesture(perform: onTap) }
-            } else if let image = UIImage(contentsOfFile: file.url.path) {
+            } else if let image = thumb {
                 Image(uiImage: image)
                     .resizable()
                     .scaledToFit()
                     .frame(maxHeight: 320)
                     .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
                     .onTapGesture(perform: onTap)
+            } else {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(Theme.codeBackground)
+                    .frame(height: 160)
             }
+        }
+        // 在后台按显示大小解码缩略图：原来每次刷新都在主线程整张解码原图，大照片会把界面卡住
+        .task(id: ready) {
+            guard ready, thumb == nil, Self.raster.contains(file.fileExtension) else { return }
+            let url = file.url
+            let px = 840 * UIScreen.main.scale
+            thumb = await Task.detached(priority: .userInitiated) {
+                EmbedImages.thumbnail(CGImageSourceCreateWithURL(url as CFURL, nil), maxPixel: px)
+            }.value
         }
         .frame(maxWidth: 420, alignment: .leading)
         .accessibilityLabel(file.filename)
