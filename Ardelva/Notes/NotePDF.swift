@@ -33,7 +33,7 @@ enum NotePDF {
         let modified = notes.items.first { $0.path == path }?.modified ?? Date()
         let meta = [folder, String(localized: "最后修改 \(dateText(modified, long: true))")].filter { !$0.isEmpty }.joined(separator: " · ")
         let brand = NoteBrand.load(notes)
-        let logo = brand?.logo.flatMap { UIImage(contentsOfFile: notes.url($0).path) }
+        let logo = pickLogo(brand, notes: notes)
         let style = css + (brand.map { "\n" + $0.css(serifFallback: serifFonts, sansFallback: sansFonts) } ?? "")
         let logoHTML = logo.flatMap { logoTag($0, alt: brand?.company ?? "") } ?? ""
         let html = """
@@ -287,6 +287,60 @@ enum NotePDF {
         let w = width.map { "width:\(Int(min($0 * 0.75, 480)))pt;" } ?? (center ? "max-width:100%;" : "")
         images[token] = "<div class=\"\(center ? "math" : "img")\"><img style=\"\(w)\" src=\"data:\(mime);base64,\(data?.base64EncodedString() ?? "")\"></div>"
         return "\n\(token)\n"
+    }
+
+    /// 挑印在白纸上的 Logo：完整 Logo 优先，其次独立图标、名字写明深色背景用的；同一类里挑最深的
+    /// （同时有彩色版和白色版时选彩色版，不管文件名叫 Light 还是 Dark）。太亮的（白色版）不用。
+    /// 和网页排版页一样的规则（server/src/notes/brand.ts 的 pickLogo）
+    private static func pickLogo(_ brand: NoteBrand?, notes: NotesStore) -> UIImage? {
+        guard let brand else { return nil }
+        var best: (img: UIImage, rank: Int, lum: Double)?
+        for (i, p) in brand.logos.prefix(6).enumerated() {
+            guard let img = UIImage(contentsOfFile: notes.url(p).path) else { continue }
+            let lum = luminance(img) ?? 0.919
+            if lum >= 0.92 { continue }
+            // 读不出颜色的当作能用，排在读得出的后面
+            let rank = i < brand.logoRanks.count ? brand.logoRanks[i] : 0
+            if let b = best, (b.rank, b.lum) <= (rank, lum) { continue }
+            best = (img, rank, lum)
+        }
+        return best?.img
+    }
+
+    /// 不透明部分的平均亮度（0 黑 ~ 1 白）；没有透明部分的图片把接近白色的像素当背景不算；读不出时为 nil
+    private static func luminance(_ img: UIImage) -> Double? {
+        guard let cg = img.cgImage else { return nil }
+        let k = min(1, 120 / Double(max(cg.width, cg.height)))
+        let w = max(1, Int(Double(cg.width) * k)), h = max(1, Int(Double(cg.height) * k))
+        var px = [UInt8](repeating: 0, count: w * h * 4)
+        let space = CGColorSpaceCreateDeviceRGB()
+        let info = CGImageAlphaInfo.premultipliedLast.rawValue
+        let drawn: Bool = px.withUnsafeMutableBytes { buf in
+            guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8,
+                                      bytesPerRow: w * 4, space: space, bitmapInfo: info) else { return false }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drawn else { return nil }
+        var transparent = false
+        var i = 3
+        while i < px.count { if px[i] < 250 { transparent = true; break }; i += 4 }
+        var sum = 0.0, weight = 0.0
+        i = 0
+        while i < px.count {
+            let a = Double(px[i + 3]) / 255
+            if a >= 0.1 {
+                // 预乘过 alpha：先还原颜色
+                let r = Double(px[i]) / 255 / a, g = Double(px[i + 1]) / 255 / a, b = Double(px[i + 2]) / 255 / a
+                let l = min(1, 0.2126 * r + 0.7152 * g + 0.0722 * b)
+                if transparent || l <= 0.94 {
+                    sum += a * l
+                    weight += a
+                }
+            }
+            i += 4
+        }
+        return weight > 0 ? sum / weight : nil
     }
 
     /// 品牌 Logo（第一页标题上面）：缩小后嵌进 HTML

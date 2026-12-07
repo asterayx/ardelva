@@ -19,8 +19,12 @@ struct NoteBrand {
     var colors: [String: String] = [:]
     var heading = Font()
     var body = Font()
-    /// 浅色背景用的 Logo 附件路径
-    var logo: String?
+    /// Logo 候选的附件路径，按优先顺序（完整 Logo、独立图标、名字写明深色背景用的）。
+    /// 只看名字分不清 Light / Dark 的意思，导出时再按图片颜色挑能在白纸上看清的（NotePDF.pickLogo）
+    var logos: [String] = []
+    /// logos 各自的类别：0 完整 Logo、1 独立图标、2 名字写明深色背景用的
+    var logoRanks: [Int] = []
+    var logo: String? { logos.first }
     var footer: String?
     var company: String?
 
@@ -49,7 +53,10 @@ struct NoteBrand {
     private static let divider = re(#"^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$"#)
     private static let imageLink = re(#"!?\[\[([^\]|#\n]+)[^\]\n]*\]\]|!?\[[^\]\n]*\]\(\s*<?([^)>\s]+)>?(?:\s+"[^"]*")?\s*\)"#)
     private static let imageExt = re(#"\.(png|jpe?g|gif|webp|svg|bmp|avif|heic)$"#, .caseInsensitive)
-    private static let darkBgLogo = re(#"white|light|反白|白色|dark[-_ ]?(bg|background)"#, .caseInsensitive)
+    private static let darkBgLogo = re(#"white|反白|白色|reverse|negative|inverse|on[-_ ]?dark|dark[-_ ]?(bg|background)"#, .caseInsensitive)
+    private static let iconLogo = re(#"icon|图标|symbol|mark(?!et)|favicon"#, .caseInsensitive)
+    /// 括号里的模板提示（（把 Logo 拖到这里）、（填写）、（例如…））
+    private static let hint = re(#"拖到|拖进|填写|例如|比如|可以不填|没有可不填|e\.g\.|drag|fill in|optional|if any|leave blank"#, .caseInsensitive)
     private static let logoName = re(#"logo|标志|标识|徽标"#, .caseInsensitive)
     private static let settingLine = re(#"^\s*(?:[-*+]\s+)?(?:\*\*)?([^:：]{1,24}?)(?:\*\*)?\s*[:：]\s*(?:\*\*)?(.*)$"#)
 
@@ -89,7 +96,13 @@ struct NoteBrand {
     /// 还没填的占位（（填写）、(e.g. …)、例如…）和空值为 nil；去掉外面的引号
     private static func filled(_ raw: String?) -> String? {
         var s = (raw ?? "").filter { !"*_`".contains($0) }.trimmingCharacters(in: .whitespaces)
-        if s.isEmpty || test(#"^[-—–/]+$"#, s) || test(#"^[（(].*[）)]$"#, s) { return nil }
+        if s.isEmpty || test(#"^[-—–/]+$"#, s) { return nil }
+        // 整个值套在括号里：模板提示算没填；真正的内容（保留了模板的括号）去掉括号照用
+        if test(#"^[（(].*[）)]$"#, s) {
+            let inner = String(s.dropFirst().dropLast()).trimmingCharacters(in: .whitespaces)
+            if has(hint, inner) { return nil }
+            s = inner
+        }
         if test(#"^(例如|比如|如：|填写|e\.g\.|eg\b|for example|fill in|optional|可选)"#, s) { return nil }
         let quotes: [(Character, Character)] = [("「", "」"), ("“", "”"), ("\"", "\""), ("'", "'"), ("『", "』")]
         if s.count >= 2, let f = s.first, let l = s.last, quotes.contains(where: { $0.0 == f && $0.1 == l }) {
@@ -203,7 +216,18 @@ struct NoteBrand {
             let tail = "/" + t
             return images.first(where: { $0 == t || $0.hasSuffix(tail) })
         }
-        b.logo = resolved.first { !has(darkBgLogo, NotePaths.fileName($0)) } ?? resolved.first
+        var seen = Set<String>()
+        let unique = resolved.filter { seen.insert($0).inserted }
+        func rank(_ p: String) -> Int {
+            let n = NotePaths.fileName(p)
+            return has(darkBgLogo, n) ? 2 : has(iconLogo, n) ? 1 : 0
+        }
+        let ordered = unique.enumerated().sorted { a, b in
+            let ra = rank(a.element), rb = rank(b.element)
+            return ra != rb ? ra < rb : a.offset < b.offset
+        }
+        b.logos = ordered.map { $0.element }
+        b.logoRanks = ordered.map { rank($0.element) }
 
         let other = sec(#"其他|其它|other|misc"#)
         let lines = other.isEmpty ? all : other

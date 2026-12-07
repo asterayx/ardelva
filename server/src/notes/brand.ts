@@ -13,8 +13,13 @@ export interface Brand {
   /// 槽位 → 6 位十六进制（大写，不带 #）；只有页面里写了的槽位
   colors: Partial<Record<BrandSlot, string>>;
   fonts: { heading?: BrandFont; body?: BrandFont };
-  /// 浅色背景用的 Logo：parseBrand 返回附件路径，PrintJob 里是排版页能打开的地址
+  /// 浅色背景用的 Logo（logos 的第一个）：parseBrand 返回附件路径，PrintJob 里是排版页能打开的地址
   logo: string | null;
+  /// Logo 一节里的全部候选，按优先顺序（完整 Logo 在前、独立图标其次、名字写明深色背景用的放最后）。
+  /// 只看名字分不清时（Light / Dark 两种写法的意思正好相反），排版时再按图片本身的颜色挑能在白纸上看清的（pickLogo）
+  logos: string[];
+  /// logos 各自的类别：0 完整 Logo、1 独立图标、2 名字写明深色背景用的（和 logos 一一对应）
+  logoRanks: number[];
   footer: string | null;
   company: string | null;
 }
@@ -33,8 +38,13 @@ export function findBrandPage(paths: string[]): string | null {
 }
 
 const IMAGE = /\.(png|jpe?g|gif|webp|svg|bmp|avif)$/i;
-/// 深色背景用的 Logo（白色、反白版）：导出的页面是白底，不用它们
-const DARK_BG_LOGO = /white|light|反白|白色|dark[-_ ]?(bg|background)/i;
+/// 名字写明是深色背景用的 Logo（白色、反白版）：导出的页面是白底，排在最后。
+/// 不看 light / dark：有的品牌包里 Light 指“浅色背景用”（彩色版），有的指“浅色的 Logo”（白色版），只能看图片本身
+const DARK_BG_LOGO = /white|反白|白色|reverse|negative|inverse|on[-_ ]?dark|dark[-_ ]?(bg|background)/i;
+/// 独立图标（没有字标）：完整 Logo 优先
+const ICON_LOGO = /icon|图标|symbol|mark(?!et)|favicon/i;
+/// 括号里的模板提示（（把 Logo 拖到这里）、（填写）、（例如…））
+const HINT = /拖到|拖进|填写|例如|比如|可以不填|没有可不填|e\.g\.|drag|fill in|optional|if any|leave blank/i;
 const TEMPLATE_LINE = /^\s*>\s*(这是模板|this is a template)/im;
 const SLOT_KEYS = new Map(BRAND_SLOTS.map((s) => [s.toLowerCase(), s]));
 
@@ -53,7 +63,12 @@ export function hexColor(raw: string): string | null {
 function filled(raw: string | undefined): string | null {
   let s = (raw ?? "").replace(/[*_`]/g, "").trim();
   if (!s || /^[-—–/]+$/.test(s)) return null;
-  if (/^[（(].*[）)]$/.test(s)) return null;
+  // 整个值套在括号里：模板提示是没填，真正的内容（有人保留了模板的括号）去掉括号照用
+  const p = /^[（(](.*)[）)]$/.exec(s);
+  if (p) {
+    if (HINT.test(p[1])) return null;
+    s = p[1].trim();
+  }
   if (/^(例如|比如|如：|填写|e\.g\.|eg\b|for example|fill in|optional|可选)/i.test(s)) return null;
   const q = /^[「“"'『](.*)[」”"'』]$/.exec(s);
   if (q) s = q[1].trim();
@@ -150,7 +165,10 @@ export function parseBrand(md: string, paths: string[] = [], from?: string): Bra
   if (!imgs.length) imgs = imageTargets(all.join("\n")).filter((t) => /logo|标志|标识|徽标/i.test(baseName(t)));
   const files = paths.filter((p) => IMAGE.test(p));
   const resolved = imgs.map((t) => resolveLink(t, files, from) ?? files.find((p) => p === t || p.endsWith("/" + t)) ?? null).filter((p): p is string => !!p);
-  logo = resolved.find((p) => !DARK_BG_LOGO.test(baseName(p))) ?? resolved[0] ?? null;
+  const rank = (p: string) => (DARK_BG_LOGO.test(baseName(p)) ? 2 : ICON_LOGO.test(baseName(p)) ? 1 : 0);
+  const sorted = [...new Set(resolved)].map((p, i) => ({ p, i, r: rank(p) })).sort((a, b) => a.r - b.r || a.i - b.i);
+  const logos = sorted.map((x) => x.p), logoRanks = sorted.map((x) => x.r);
+  logo = logos[0] ?? null;
 
   const other = sec(/其他|其它|other|misc/i);
   const lines = other.length ? other : all;
@@ -158,7 +176,7 @@ export function parseBrand(md: string, paths: string[] = [], from?: string): Bra
   const company = setting(lines, /^(公司全称|公司名称|公司|company( name)?|legal name)$/i);
 
   if (!Object.keys(colors).length && !fonts.heading && !fonts.body && !logo && !footer) return null;
-  return { colors, fonts, logo, footer, company };
+  return { colors, fonts, logo, logos, logoRanks, footer, company };
 }
 
 /// 品牌字体名的常见别名（中文名 → 系统里的英文名），排版时一起写进 font-family
@@ -191,6 +209,30 @@ export async function loadBrand(paths: string[], read: (path: string) => Promise
   const md = page ? await read(page) : null;
   const brand = md == null ? null : parseBrand(md, paths, page ?? undefined);
   if (!brand) return null;
-  const logo = brand.logo ? await image(brand.logo) : null;
-  return { ...brand, logo };
+  // 候选都交给排版页（最多 6 个），由它按图片颜色挑
+  const logos: string[] = [], logoRanks: number[] = [];
+  for (const [i, p] of brand.logos.slice(0, 6).entries()) {
+    const url = await image(p);
+    if (url) { logos.push(url); logoRanks.push(brand.logoRanks[i] ?? 0); }
+  }
+  return { ...brand, logo: logos[0] ?? null, logos, logoRanks };
+}
+
+/// 比这更亮的 Logo（白色版）印在白纸上看不见，不用
+export const LOGO_MAX_LUMINANCE = 0.92;
+
+/**
+ * 挑印在白纸上的 Logo：先看完整 Logo，没有能用的再看独立图标、最后看名字写明深色背景用的；
+ * 同一类里挑最深的（品牌包里同时有彩色版和白色版时选彩色版，不管文件名叫 Light 还是 Dark）。
+ * luminance 给出不透明部分的平均亮度（0 黑 ~ 1 白），打不开为 null，读不出颜色为 undefined（当作能用，排在读得出的后面）。
+ */
+export async function pickLogo(urls: string[], ranks: number[], luminance: (url: string) => Promise<number | null | undefined>): Promise<string | null> {
+  const seen: { u: string; r: number; l: number }[] = [];
+  for (const [i, u] of urls.entries()) {
+    const l = await luminance(u);
+    if (l === null || (l !== undefined && l >= LOGO_MAX_LUMINANCE)) continue;
+    seen.push({ u, r: ranks[i] ?? 0, l: l ?? LOGO_MAX_LUMINANCE });
+  }
+  seen.sort((a, b) => a.r - b.r || a.l - b.l);
+  return seen[0]?.u ?? null;
 }

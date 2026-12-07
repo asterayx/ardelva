@@ -2,7 +2,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { brandFontIsSerif, brandFontStack, findBrandPage, hexColor, loadBrand, parseBrand } from "../src/notes/brand";
+import { brandFontIsSerif, brandFontStack, findBrandPage, hexColor, loadBrand, parseBrand, pickLogo } from "../src/notes/brand";
 import { buildPrintJob, PRINT_ORIGIN } from "../src/notes/pdf";
 
 const starter = (name: string) => readFileSync(new URL(`../src/skills/builtin/brand/starter/${name}`, import.meta.url), "utf8");
@@ -106,4 +106,39 @@ test("loadBrand / buildPrintJob：品牌规范页面填好时带上品牌，Logo
   assert.ok(!("brand" in none.job));
   files["资料/品牌规范.md"] = starter("品牌规范.md");
   assert.equal(await loadBrand(src.paths, src.read, async () => "x"), null);
+});
+
+test("品牌：保留了模板括号的真实内容照用；Light / Dark 两个版本都交给排版页按颜色挑", () => {
+  const paths = ["品牌规范.md", "附件/Asterfusion_Logo_v2_Horizontal_Light.png", "附件/Asterfusion_Logo_v2_Horizontal_Dark.png",
+    "附件/Asterfusion_Icon_v2_Light.png", "附件/Asterfusion_Icon_v2_Dark.png", "附件/logo-white.png"];
+  const page = [
+    "# 品牌规范", "", "## Logo", "",
+    "- 文件：（将 `Asterfusion_Logo_Kit_v2.0` 中的 `Asterfusion_Logo_v2_Horizontal_Light.png` ![[Asterfusion_Icon_v2_Light.png]] ![[Asterfusion_Logo_v2_Horizontal_Light.png]]",
+    "、 `Asterfusion_Logo_v2_Horizontal_Dark.png` ![[logo-white.png]] ![[Asterfusion_Logo_v2_Horizontal_Dark.png]] ![[Asterfusion_Icon_v2_Dark.png]]",
+    "拖到这里作为附件）", "", "## 其他要求", "",
+    "- 公司全称：（Asterfusion Open Networking）",
+    "- 页脚文字：（Turnkey Solution of Enterprise AI Infra）",
+    "- 文风：（例如「简洁」）",
+  ].join("\n");
+  const b = parseBrand(page, paths, "品牌规范.md")!;
+  assert.equal(b.footer, "Turnkey Solution of Enterprise AI Infra");
+  assert.equal(b.company, "Asterfusion Open Networking");
+  // 完整 Logo（按页面顺序）→ 独立图标 → 名字写明白色的
+  assert.deepEqual(b.logoRanks, [0, 0, 1, 1, 2]);
+  assert.deepEqual(b.logos, ["附件/Asterfusion_Logo_v2_Horizontal_Light.png", "附件/Asterfusion_Logo_v2_Horizontal_Dark.png",
+    "附件/Asterfusion_Icon_v2_Light.png", "附件/Asterfusion_Icon_v2_Dark.png", "附件/logo-white.png"]);
+  // 括号里是模板提示的仍算没填
+  assert.equal(parseBrand("## 其他要求\n\n- 页脚文字：（例如「内部资料，请勿外传」；没有可以不填）\n\n| dk1 | | 000000 |\n")!.footer, null);
+});
+
+test("品牌：pickLogo 同类里挑最深的，白色版和打不开的不用，完整 Logo 优先于图标", async () => {
+  const lum: Record<string, number | null | undefined> = { white: 0.97, whiteWithIcon: 0.74, broken: null, blue: 0.3, icon: 0.1, unknown: undefined };
+  const pick = (xs: string[], ranks: number[] = []) => pickLogo(xs, ranks, async (u) => lum[u]);
+  assert.equal(await pick(["whiteWithIcon", "blue"]), "blue");
+  assert.equal(await pick(["white", "broken", "blue"]), "blue");
+  assert.equal(await pick(["white"]), null);
+  assert.equal(await pick(["blue", "icon"], [0, 1]), "blue");
+  assert.equal(await pick(["white", "icon"], [0, 1]), "icon");
+  assert.equal(await pick(["unknown", "blue"]), "blue");
+  assert.equal(await pick(["unknown"]), "unknown");
 });

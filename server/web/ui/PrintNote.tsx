@@ -7,7 +7,7 @@ import { ArrowLeft, FileDown } from "lucide-react";
 import { api } from "../lib/api";
 import { NotesAPI, type NoteMeta } from "../lib/notes";
 import { printableMarkdown, withTitle } from "../../src/notes/print";
-import { brandFontIsSerif, brandFontStack, loadBrand, type Brand } from "../../src/notes/brand";
+import { brandFontIsSerif, brandFontStack, loadBrand, pickLogo, type Brand } from "../../src/notes/brand";
 import { preprocessMath } from "../markdown/math";
 import { highlight } from "../markdown/highlight";
 import { rehypeListNumbers } from "../markdown/listNumbers";
@@ -235,22 +235,24 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
       }
       // 品牌 Logo：第一页放在大标题上面；再复制一份做页眉（position: running，paged.js 放进以后各页的页眉）
       let brand = state.brand;
-      if (brand?.logo) {
+      // 候选里挑第一个在白纸上看得清的（品牌包里 Light / Dark 的叫法不统一，看图片本身的颜色）
+      const picked = brand ? await pickLogo(brand.logos?.length ? brand.logos : brand.logo ? [brand.logo] : [], brand.logoRanks ?? [], logoLuminance) : null;
+      if (!live) return;
+      if (brand && picked) {
         const logo = document.createElement("img");
         logo.className = "brand-logo";
-        logo.src = brand.logo;
+        logo.src = picked;
         logo.alt = brand.company ?? "";
         await logo.decode().catch(() => undefined);
         if (!live) return;
-        if (logo.naturalWidth > 0) {
-          const run = document.createElement("div");
-          run.className = "brand-logo-run";
-          run.appendChild(logo.cloneNode());
-          content.prepend(logo);
-          content.prepend(run);
-        } else {
-          brand = { ...brand, logo: null }; // Logo 打不开：页眉照常写标题
-        }
+        const run = document.createElement("div");
+        run.className = "brand-logo-run";
+        run.appendChild(logo.cloneNode());
+        content.prepend(logo);
+        content.prepend(run);
+        brand = { ...brand, logo: picked };
+      } else if (brand) {
+        brand = { ...brand, logo: null }; // 没有能用的 Logo：页眉照常写标题
       }
       const frag = document.createDocumentFragment();
       frag.appendChild(content);
@@ -290,4 +292,35 @@ export function PrintNote({ id, job }: { id?: string; job?: PrintJob }) {
       <div ref={pages} className="print-pages" />
     </div>
   );
+}
+
+/// Logo 不透明部分的平均亮度（0 黑 ~ 1 白）：打不开为 null，读不出像素（跨域等）为 undefined
+async function logoLuminance(url: string): Promise<number | null | undefined> {
+  const img = new Image();
+  img.src = url;
+  try { await img.decode(); } catch { return null; }
+  const w = img.naturalWidth, h = img.naturalHeight;
+  if (!w || !h) return null;
+  const k = Math.min(1, 160 / Math.max(w, h));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(w * k));
+  canvas.height = Math.max(1, Math.round(h * k));
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return undefined;
+  ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+  let data: Uint8ClampedArray;
+  try { data = ctx.getImageData(0, 0, canvas.width, canvas.height).data; } catch { return undefined; }
+  // 没有透明部分的图片（白底 JPG 之类）：白色是背景，不算进去
+  let transparent = false;
+  for (let i = 3; i < data.length; i += 4) if (data[i] < 250) { transparent = true; break; }
+  let sum = 0, weight = 0;
+  for (let i = 0; i < data.length; i += 4) {
+    const a = data[i + 3] / 255;
+    if (a < 0.1) continue;
+    const l = (0.2126 * data[i] + 0.7152 * data[i + 1] + 0.0722 * data[i + 2]) / 255;
+    if (!transparent && l > 0.94) continue;
+    sum += a * l;
+    weight += a;
+  }
+  return weight ? sum / weight : undefined;
 }
