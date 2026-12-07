@@ -499,9 +499,15 @@ struct MarkdownStyler {
                 ts.addAttributes([.font: font(scale: 0.88, family: .mono), .backgroundColor: UIColor(Theme.inlineCodeBackground)], range: R(m.range(at: 2)))
                 hide(R(m.range(at: 1)), in: lineRange); hide(R(m.range(at: 3)), in: lineRange)
             }
-            for m in Self.bold.matches(in: line, range: lr) where !inCode(m.range) {
+            // 粗体里可以有行内代码（**`x` 是……**）：只要 ** 本身不在代码里；里面的代码保持等宽
+            for m in Self.bold.matches(in: line, range: lr) {
                 let mark = m.range(at: 1).length
+                guard !inCode(NSRange(location: m.range.location, length: mark)),
+                      !inCode(NSRange(location: m.range.upperBound - mark, length: mark)) else { continue }
                 ts.addAttribute(.font, value: font(.semibold), range: R(m.range))
+                for c in code where NSIntersectionRange(c, m.range).length > 0 {
+                    ts.addAttribute(.font, value: font(scale: 0.88, family: .mono), range: R(NSIntersectionRange(c, m.range)))
+                }
                 hide(R(NSRange(location: m.range.location, length: mark)), in: lineRange)
                 hide(R(NSRange(location: m.range.upperBound - mark, length: mark)), in: lineRange)
             }
@@ -639,8 +645,7 @@ enum CJKTypesetting {
             ns.enumerateSubstrings(in: span, options: [.byParagraphs, .substringNotRequired]) { _, _, r, _ in
                 let p = (v ?? NSParagraphStyle.default).mutableCopy() as! NSMutableParagraphStyle
                 p.lineBreakStrategy = .pushOut
-                let code = isMono(ts, at: r.location) && isMono(ts, at: max(r.location, r.location + r.length - 1))
-                if (p.alignment == .natural || p.alignment == .left), !code {
+                if (p.alignment == .natural || p.alignment == .left), shouldJustify(ts, ns, r) {
                     p.alignment = .justified
                 }
                 ts.addAttribute(.paragraphStyle, value: p, range: r)
@@ -662,12 +667,40 @@ enum CJKTypesetting {
         }
     }
 
+    /// 两端对齐只给中文为主、没有长串代码的段落：西文和长代码不能在中间断开，
+    /// 两端对齐会把一行里的空格（甚至字母之间）拉得很开，靠左对齐反而好看
+    private static func shouldJustify(_ ts: NSTextStorage, _ ns: NSString, _ r: NSRange) -> Bool {
+        guard r.length > 0 else { return false }
+        // 代码段（从头到尾都是等宽字体）
+        if isMono(ts, at: r.location) && isMono(ts, at: r.location + r.length - 1) { return false }
+        // 有一段较长的等宽文字（行内代码）
+        var longCode = false
+        ts.enumerateAttribute(.font, in: r) { v, sub, stop in
+            if sub.length >= 16, let f = v as? UIFont, isMonoFont(f) { longCode = true; stop.pointee = true }
+        }
+        if longCode { return false }
+        // 中文和西文字母各多少：一个汉字大约顶一个西文单词（4～5 个字母）
+        var cjk = 0, latin = 0
+        for scalar in ns.substring(with: r).unicodeScalars {
+            switch scalar.value {
+            case 0x3000...0x9FFF, 0xF900...0xFAFF, 0xFF00...0xFFEF, 0xAC00...0xD7AF: cjk += 1
+            case 0x41...0x5A, 0x61...0x7A, 0xC0...0x24F: latin += 1
+            default: break
+            }
+        }
+        return cjk * 4 >= latin
+    }
+
+    private static func isMonoFont(_ f: UIFont) -> Bool {
+        f.fontDescriptor.symbolicTraits.contains(.traitMonoSpace)
+            || f.familyName == monoFamily
+            || f.fontName.localizedCaseInsensitiveContains("mono")
+    }
+
     private static func isMono(_ ts: NSTextStorage, at i: Int) -> Bool {
         guard i < ts.length, let f = ts.attribute(.font, at: i, effectiveRange: nil) as? UIFont else { return false }
         // 自带的等宽字体不一定标了 monoSpace（还带中文回退），按字体族认
-        return f.fontDescriptor.symbolicTraits.contains(.traitMonoSpace)
-            || f.familyName == monoFamily
-            || f.fontName.localizedCaseInsensitiveContains("mono")
+        return isMonoFont(f)
     }
 
     private static let monoFamily = Typography.uiFont(.mono, .regular, italic: false, size: 12).familyName
