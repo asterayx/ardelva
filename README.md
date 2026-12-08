@@ -188,6 +188,8 @@ xcodegen generate
 open Ardelva.xcodeproj
 ```
 
+对话回复的排版和笔记编辑器用的是网页端同一套代码，构建好放在 `Ardelva/Resources/WebEmbed`（已提交，平常不用管）。改了 `server/web` 里相关的代码后在 `server/` 下运行 `npm run embed:build` 重新生成，再在 Xcode 里编译。
+
 每次推送改到 `Ardelva/`、`Extensions/`、`Mac/` 或 `project.yml` 时，GitHub Actions（`.github/workflows/apple.yml`，macOS 26 + 最新 Xcode）会生成工程并编译 iOS App（含两个扩展）和 Mac 录音助手，不签名、不运行，只为尽早发现编译错误。
 
 项目包含四个 target：主 App `Ardelva`、分享扩展 `ShareExtension`、翻译操作扩展 `TranslateExtension`（iOS），以及 Mac 录音助手 `ArdelvaRecorder`（macOS，见上面「Mac 录音助手」）。三者通过 App Group `group.com.ardelva.app` 共享配置、附件和钥匙串里的 API Key。
@@ -273,7 +275,8 @@ Ardelva/
   Notes/
     NotesStore.swift          本地 Markdown 文件夹、和服务器的同步（按 id、三方合并、冲突副本）
     NotesViews.swift          笔记首页（文件 / 标签）、文件夹、笔记页
-    NoteEditor.swift          实时预览编辑器（TextKit 1，自定义 NSLayoutManager 画图片、表格、公式、Mermaid、嵌入）
+    WebNoteEditor.swift       笔记编辑器：网页端同一个 CodeMirror 6 实时预览编辑器（App 内置网页），读写、附件、查询块由本机笔记库回答
+    NoteEditor.swift          旧的 TextKit 编辑器（逐步退役）和编辑器共用的类型
     NoteAgent.swift           笔记助理面板；NoteChangeSheet / LineDiff 改动预览
     NoteTodo*.swift           待办规则和视图；NoteCalendarQuery 日程块；NotePages 页面查询块
     NoteTemplates / NotePageTypes / NoteJournal   模板、页面类型、今日手帐
@@ -288,6 +291,7 @@ Ardelva/
   Design/
     Typography.swift          字体：Noto Sans / Noto Serif + 思源（Noto Sans SC / Noto Serif SC）级联，跟随动态字体
     Theme.swift               中性暖灰配色（浅色 / 深色）、代码高亮色
+    Markdown/WebEmbed.swift   App 内置网页（Resources/WebEmbed，和网页端同一套代码）：对话回复的 Markdown 阅读器、编辑器的加载和消息桥
     ToolPresentation.swift    工具调用在聊天里的名称、图标、摘要
     Markdown/
       MarkdownModel.swift     swift-markdown → 渲染用的块 / 行内结构，公式预处理

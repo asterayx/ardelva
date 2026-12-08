@@ -1,0 +1,187 @@
+// iOS App 内置的笔记编辑器：就是网页端的 NoteEditor（CodeMirror 6 + 实时预览），排版和操作和网页完全一样。
+// 笔记的读写、附件、查询块由 App 用本机的笔记库回答（apiBridge.ts）；键盘上的工具栏是原生的，按钮调 window.ardelva.cmd
+import "katex/dist/katex.min.css";
+import "../styles.css";
+import "./embed.css";
+import "./editor.css";
+import { useEffect, useState } from "react";
+import { createRoot } from "react-dom/client";
+import { StateEffect } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import { redo, undo } from "@codemirror/commands";
+import { NoteEditor, type EditorHandle } from "../ui/notes/NoteEditor";
+import { indentListCommand } from "../ui/notes/listCommands";
+import { useNotes, type NoteMeta } from "../lib/notes";
+import { useAgentRequest } from "../lib/agentRequest";
+import { MarkdownHost } from "../markdown/Markdown";
+import type { ListKind } from "../../src/notes/lists";
+import { applyLook, post, type Look } from "./bridge";
+import { apiReply, installFetchShim } from "./apiBridge";
+
+installFetchShim();
+
+type Open = { note: NoteMeta; notes: NoteMeta[]; readOnly?: boolean; jump?: string };
+
+let setOpen: (o: Open) => void = () => undefined;
+let setReadOnly: (b: boolean) => void = () => undefined;
+let setJump: (sub: string) => void = () => undefined;
+let handle: EditorHandle | null = null;
+let pending: Open | null = null;
+
+const host = {
+  copy: (text: string) => post("copy", { text }),
+  fullscreen: (html: string, title: string) => post("fullscreen", { html, title }),
+};
+
+function setNotes(list: NoteMeta[]) {
+  const notes: Record<string, NoteMeta> = {};
+  for (const n of list) if (!n.deleted) notes[n.id] = n;
+  useNotes.setState({ notes, loaded: true, error: null });
+}
+
+/// 选区变了、开始 / 结束编辑：告诉 App（助理带上选中的文字；键盘工具栏）
+function watch(view: EditorView) {
+  let last = "";
+  view.dispatch({
+    effects: StateEffect.appendConfig.of(EditorView.updateListener.of((u) => {
+      if (!u.selectionSet && !u.focusChanged && !u.docChanged) return;
+      const r = u.state.selection.main;
+      const key = `${r.from}:${r.to}:${u.view.hasFocus}`;
+      if (key === last) return;
+      last = key;
+      post("selection", { from: r.from, to: r.to, focused: u.view.hasFocus });
+    })),
+  });
+}
+
+function App() {
+  const [open, set] = useState<Open | null>(pending);
+  const [readOnly, setRO] = useState(!!pending?.readOnly);
+  const [jump, setJ] = useState<{ sub: string; n: number } | undefined>(pending?.jump ? { sub: pending.jump, n: 1 } : undefined);
+  setOpen = (o) => { set(o); setRO(!!o.readOnly); setJ(o.jump ? { sub: o.jump, n: 1 } : undefined); };
+  setReadOnly = setRO;
+  setJump = (sub) => setJ((j) => ({ sub, n: (j?.n ?? 0) + 1 }));
+
+  // 页面里的按钮（随手记「转成页面」等）请助理做事：交给 App 的助理面板
+  useEffect(() => useAgentRequest.subscribe((s) => {
+    const r = s.req;
+    if (!r || !useAgentRequest.getState().take(r.seq)) return;
+    post("agent", { prompt: r.prompt, selection: r.selection ?? null, output: r.output ?? null });
+  }), []);
+
+  if (!open) return null;
+  return (
+    <MarkdownHost.Provider value={host}>
+      <NoteEditor
+        key={open.note.id}
+        note={open.note}
+        readOnly={readOnly}
+        jump={jump}
+        onOpen={(target) => post("open", { target })}
+        onTag={(tag) => post("tag", { tag })}
+        onState={(state, msg) => post("state", { state, msg: msg ?? null })}
+        onAI={(view, instruction) => {
+          const r = view.state.selection.main;
+          post("ai", { from: r.from, to: r.to, instruction: instruction ?? null });
+        }}
+        onUpload={async (file) => {
+          // 粘贴的图片等：App 存进附件文件夹，返回文件名
+          const r = await fetch(`/api/notes/attach?filename=${encodeURIComponent(file.name || "image.png")}`, { method: "POST", body: file });
+          if (!r.ok) return null;
+          return ((await r.json()) as { name: string }).name;
+        }}
+        handle={(h) => {
+          handle = h;
+          if (h.view) watch(h.view);
+          post("loaded");
+        }}
+      />
+    </MarkdownHost.Provider>
+  );
+}
+
+/// 键盘工具栏的按钮
+function cmd(name: string, a?: unknown, b?: unknown): unknown {
+  const h = handle;
+  const view = h?.view;
+  if (!h || !view) return false;
+  switch (name) {
+    case "insert": h.insert(String(a ?? "")); break;
+    case "wrap": h.wrap(String(a ?? ""), String(b ?? "")); break;
+    case "linePrefix": h.linePrefix(String(a ?? "")); break;
+    case "list": h.list(a as ListKind); break;
+    case "insertTable": h.insertTable(); break;
+    case "insertCode": h.insertCode(); break;
+    case "replaceAll": h.replaceAll(String(a ?? ""), Number(b ?? 0)); break;
+    case "jumpTo": h.jumpTo(Number(a ?? 0)); break;
+    case "cursor": {
+      const pos = Math.min(Math.max(0, Number(a ?? 0)), view.state.doc.length);
+      view.dispatch({ selection: { anchor: pos }, scrollIntoView: true });
+      view.focus();
+      break;
+    }
+    case "select": {
+      const len = view.state.doc.length;
+      view.dispatch({ selection: { anchor: Math.min(Number(a ?? 0), len), head: Math.min(Number(b ?? 0), len) }, scrollIntoView: true });
+      break;
+    }
+    case "setDue": {
+      // 日期选择器挨着光标弹出
+      const at = view.coordsAtPos(view.state.selection.main.head);
+      const anchor = document.createElement("div");
+      Object.assign(anchor.style, { position: "fixed", left: `${at?.left ?? 20}px`, top: `${at?.top ?? 80}px`, width: "1px", height: `${at ? at.bottom - at.top : 16}px` });
+      document.body.appendChild(anchor);
+      h.setDue(anchor);
+      setTimeout(() => anchor.remove(), 1000);
+      break;
+    }
+    case "indent": {
+      const dir = Number(a) < 0 ? -1 : 1;
+      if (!indentListCommand(dir)(view)) {
+        // 不在列表里：整行加 / 减两个空格
+        const l = view.state.doc.lineAt(view.state.selection.main.head);
+        if (dir > 0) view.dispatch({ changes: { from: l.from, insert: "  " } });
+        else {
+          const n = /^ {1,2}|^\t/.exec(l.text)?.[0].length ?? 0;
+          if (n) view.dispatch({ changes: { from: l.from, to: l.from + n } });
+        }
+      }
+      break;
+    }
+    case "undo": undo(view); break;
+    case "redo": redo(view); break;
+    case "blur": view.contentDOM.blur(); break;
+    case "focus": view.focus(); break;
+    case "text": return view.state.doc.toString();
+    default: return false;
+  }
+  return true;
+}
+
+// 笔记里点到的链接：#note= 是查询块里的笔记链接，别的交给 App（网址用系统浏览器打开）
+document.addEventListener("click", (e) => {
+  if (e.defaultPrevented) return;
+  const a = (e.target as HTMLElement | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
+  if (!a) return;
+  e.preventDefault();
+  const href = a.getAttribute("href") ?? "";
+  if (href.startsWith("#note=")) post("open", { target: decodeURIComponent(href.slice(6)) });
+  else post("link", { href });
+});
+
+createRoot(document.getElementById("root")!).render(<App />);
+
+Object.assign(window, {
+  ardelva: {
+    open: (o: Open) => { setNotes(o.notes); pending = o; setOpen(o); },
+    notes: (list: NoteMeta[]) => setNotes(list),
+    readOnly: (b: boolean) => setReadOnly(b),
+    jump: (sub: string) => setJump(sub),
+    look: (l: Look) => applyLook(l),
+    apiReply,
+    cmd,
+    /// 马上保存没保存的修改（离开页面前）；内容已经存好时返回 true
+    saveNow: async () => (handle ? handle.saveNow() : true),
+  },
+});
+post("ready");

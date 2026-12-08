@@ -523,26 +523,21 @@ struct NoteDetailView: View {
 
     private var page: some View {
         Group {
-            // 阅读模式和编辑用同一个排版（两端对齐、标点挤压、查询结果……），只是不能编辑
+            // 网页端同一个编辑器（CodeMirror 实时预览）；阅读模式是同一个排版，只是不能编辑
             if loaded {
-                NoteTextEditor(text: $text,
-                               names: { notes.markdownPaths.filter { $0 != path }.map(NotePaths.baseName) },
-                               exists: { t in NotePaths.resolve(t, in: notes.markdownPaths, from: path) != nil || notes.attachment(for: t) != nil },
-                               onOpenLink: openLink,
-                               onPickImage: { showPhotoPicker = true },
-                               imageURL: imageURL,
-                               reloadToken: reloadToken,
-                               jump: jump,
-                               linkedContent: linkedContent,
-                               onAddBlockId: { p, line, id in notes.addBlockId(p, line: line, id: id) },
-                               embedContent: embedContent,
-                               webContent: webContent,
-                               queryContent: queryContent,
-                               onOpenWeb: { html, title in webPage = WebPage(html: html, title: title) },
-                               onTag: { t in save(); nav.append(.tags(t)) },
-                               onSelection: { cursor = $0.location; selection = $0 },
-                               onAI: { r, instruction in openAgent(r, instruction: instruction) },
-                               readOnly: reading)
+                WebNoteEditor(text: $text,
+                              path: path,
+                              notes: notes,
+                              onOpenLink: openLink,
+                              onPickImage: { showPhotoPicker = true },
+                              reloadToken: reloadToken,
+                              jump: jump,
+                              queryContent: queryContent,
+                              onOpenWeb: { html, title in webPage = WebPage(html: html, title: title) },
+                              onTag: { t in save(); nav.append(.tags(t)) },
+                              onSelection: { cursor = $0.location; selection = $0 },
+                              onAI: { r, instruction in openAgent(r, instruction: instruction) },
+                              readOnly: reading)
                     .ignoresSafeArea(.container, edges: .bottom)
             } else {
                 // 还没读入（onAppear 之前）：Group 不能是空的，否则后面的标题、工具栏、onAppear 都挂不上，页面一直是黑的
@@ -1084,8 +1079,9 @@ struct NoteDetailView: View {
                 guard let data = try await item.loadTransferable(type: Data.self) else { return }
                 let jpeg = UIImage(data: data)?.jpegData(compressionQuality: 0.85) ?? data
                 let name = try notes.saveAttachment(jpeg, preferredName: "\(notes.lang == .en ? "Image" : "图片") \(Date().formatted(.dateTime.year().month().day().hour().minute())).jpg")
-                text += (text.hasSuffix("\n") || text.isEmpty ? "" : "\n") + "![[\(name)]]\n"
-                reloadToken += 1
+                // 插在光标处（编辑器里插入，可以撤销）
+                reading = false
+                jump = NoteJump(target: .insert("![[\(name)]]\n"), n: (jump?.n ?? 0) + 1)
             } catch { errorText = String(localized: "插入图片失败：\(error.localizedDescription)") }
         }
     }

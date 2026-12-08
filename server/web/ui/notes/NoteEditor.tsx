@@ -1,7 +1,7 @@
 // 笔记编辑器：CodeMirror 6 + 实时预览。停止输入 0.8 秒后自动保存（带 baseRev）；
 // 别处改了同一篇：没有未保存的修改时直接换成新内容，有的话下一次保存由服务器三方合并。
 import { useEffect, useRef, useState } from "react";
-import { Annotation, ChangeSet, EditorState, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
+import { Annotation, ChangeSet, Compartment, EditorState, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, keymap, placeholder, drawSelection, highlightActiveLine } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
@@ -124,7 +124,9 @@ export interface EditorHandle {
 /// 服务器那边来的修改（保存时合并、别处改了这篇）
 const fromServer = Annotation.define<boolean>();
 
-export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline, jump, onTag, onAI }: {
+export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline, jump, onTag, onAI, readOnly }: {
+  /// 只读（App 的阅读模式）：照常排版、能点链接，不能编辑
+  readOnly?: boolean;
   /// ⌘J，或单独一行写「@ai 指令」回车：AI 编辑（instruction 是直接执行的指令）
   onAI?: (view: EditorView, instruction?: string) => void;
   /// 点了 #标签
@@ -147,6 +149,10 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
   const saving = useRef<Promise<void> | null>(null);
   const sinceSave = useRef<ChangeSet | null>(null); // 保存请求发出后用户又做的修改
   const [loadError, setLoadError] = useState<string | null>(null);
+  const editable = useRef(new Compartment());
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
+  const editableExt = (ro?: boolean) => [EditorView.editable.of(!ro), EditorState.readOnly.of(!!ro)];
   const live = useNotes((s) => s.notes[note.id]);
   // 页面修改建议：就地显示在要改的地方（Suggestions.ts）
   const suggestVersion = useSuggestions((s) => s.versions[note.id] ?? 0);
@@ -359,6 +365,7 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
         };
       };
       const extensions: Extension[] = [
+        editable.current.of(editableExt(readOnlyRef.current)),
         flashField,
         suggestionsExtension({
           accept: (id) => suggestActions.current.accept(id),
@@ -552,6 +559,10 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [note.id]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: editable.current.reconfigure(editableExt(readOnly)) });
+  }, [readOnly]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // 页面修改建议：打开时、服务器说这一页的建议变了时（新增、处理了、页面内容变了）重新拉
   useEffect(() => {

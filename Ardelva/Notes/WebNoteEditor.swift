@@ -1,0 +1,347 @@
+import SwiftUI
+import UIKit
+import WebKit
+
+/// 笔记编辑器：网页端同一个 CodeMirror 6 实时预览编辑器（App 内置网页 editor.html，见 Design/Markdown/WebEmbed.swift）。
+/// 排版、列表、表格、嵌入、补全和网页完全一样；笔记的读写、附件、查询块由这里用本机的笔记库回答（网页里的 /api/… 请求转到 App）。
+/// 编辑器停止输入 0.8 秒后自动保存：写进文件，同时更新 text（助理、属性等原生功能读它）。
+/// 原生这边改了内容（属性、历史版本、模板、同步）时让 reloadToken 加一：编辑器换成新内容（可以撤销）
+struct WebNoteEditor: UIViewRepresentable {
+    @Binding var text: String
+    let path: String
+    let notes: NotesStore
+    var onOpenLink: (String) -> Void
+    var onPickImage: () -> Void
+    var reloadToken: Int
+    var jump: NoteJump? = nil
+    /// 查询块（tasks / calendar / pages）的结果，Markdown；nil 表示照原样显示代码
+    var queryContent: (String, String) -> String? = { _, _ in nil }
+    var onOpenWeb: (String, String) -> Void = { _, _ in }
+    var onTag: (String) -> Void = { _ in }
+    var onSelection: (NSRange) -> Void = { _ in }
+    var onAI: (NSRange, String?) -> Void = { _, _ in }
+    var readOnly = false
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicType
+    @AppStorage(ReadingFont.storageKey) private var readingFont: ReadingFont = .serif
+    @AppStorage(LatinSerif.storageKey) private var latinSerif: LatinSerif = .noto
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let c = context.coordinator
+        EmbedSchemeHandler.shared.fileResolver = { [notes] p in
+            guard let p = NotePaths.normalize(p) else { return nil }
+            return notes.url(p)
+        }
+        c.page.onMessage = { [weak c] type, body in c?.handle(type, body) }
+        c.page.setInputAccessory(c.makeAccessory())
+        return c.page.webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {
+        let c = context.coordinator
+        c.parent = self
+        let look = WebEmbed.look(dark: colorScheme == .dark, reading: readingFont, latin: latinSerif,
+                                 size: Typography.scaledSize(.body, dynamicType))
+        let lookKey = WebEmbed.js(look)
+        if lookKey != c.lookKey {
+            c.lookKey = lookKey
+            c.page.call("look", look, sticky: "look")
+        }
+        let sig = notes.items.hashValue
+        if c.opened != path {
+            // 打开（或换了一篇）
+            c.opened = path
+            c.rev += 1
+            c.webText = text
+            c.lastReload = reloadToken
+            c.lastReadOnly = readOnly
+            c.notesSig = sig
+            c.lastJump = jump?.n
+            var o: [String: Any] = ["note": c.meta(path), "notes": c.metas(), "readOnly": readOnly]
+            if let j = jump, case .sub(let sub) = j.target { o["jump"] = sub }
+            c.page.call("open", o, sticky: "open")
+            c.page.call("notes", c.metas(), sticky: "notes")
+            if let j = jump { if case .sub = j.target {} else { c.perform(j.target) } }
+            return
+        }
+        if sig != c.notesSig {
+            c.notesSig = sig
+            c.page.call("notes", c.metas(), sticky: "notes")
+        }
+        if reloadToken != c.lastReload {
+            c.lastReload = reloadToken
+            if text != c.webText {
+                let end = Coordinator.changedEnd(old: c.webText, new: text)
+                c.webText = text
+                c.page.call("cmd", "replaceAll", text, end)
+            }
+        }
+        if readOnly != c.lastReadOnly {
+            c.lastReadOnly = readOnly
+            c.page.call("readOnly", readOnly)
+        }
+        if let j = jump, j.n != c.lastJump {
+            c.lastJump = j.n
+            c.perform(j.target)
+        }
+    }
+
+    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        // 离开时把还没保存的修改存下来（等网页存完再放掉它）
+        coordinator.page.callAsync("return await window.ardelva.saveNow()") { [coordinator] in
+            coordinator.page.onMessage = nil
+            coordinator.page.setInputAccessory(nil)
+        }
+    }
+
+    @MainActor final class Coordinator: NSObject {
+        var parent: WebNoteEditor
+        let page = EmbedPage(page: "editor.html", scrolls: true)
+        var opened: String?
+        var lookKey = ""
+        var notesSig = 0
+        var lastReload = 0
+        var lastReadOnly = false
+        var lastJump: Int?
+        /// 正在编辑的这篇的版本号（编辑器保存一次加一）
+        var rev = 0
+        /// 编辑器最后一次存下来的内容（和 text 不一样说明是原生这边改的）
+        var webText = ""
+        var selection = NSRange(location: 0, length: 0)
+        weak var undoButton: UIButton?
+
+        init(_ parent: WebNoteEditor) { self.parent = parent }
+
+        // MARK: 笔记清单（网页里的 NoteMeta）
+
+        func meta(_ path: String) -> [String: Any] {
+            let it = parent.notes.items.first { $0.path == path }
+            return meta(path: path, item: it)
+        }
+
+        func meta(path: String, item: NotesStore.Item?) -> [String: Any] {
+            let md = item.map { !$0.isDir && $0.isMarkdown } ?? NotePaths.isMarkdown(path)
+            let kind = item?.isDir == true ? "dir" : md ? "md" : "file"
+            let mtime = item?.modified ?? Date()
+            var m: [String: Any] = [
+                "id": path, "path": path, "kind": kind,
+                "rev": path == parent.path ? rev : max(1, Int(mtime.timeIntervalSince1970)),
+                "seq": 1, "hash": "", "size": item?.size ?? 0, "mtime": Int(mtime.timeIntervalSince1970 * 1000),
+                "deleted": false, "title": md ? NotePaths.baseName(path) : NotePaths.fileName(path), "tags": [String](),
+            ]
+            if md {
+                let a = parent.notes.aliases(path)
+                if !a.isEmpty { m["aliases"] = a }
+            }
+            return m
+        }
+
+        func metas() -> [[String: Any]] {
+            var list = parent.notes.items.map { meta(path: $0.path, item: $0) }
+            if !parent.notes.items.contains(where: { $0.path == parent.path }) { list.append(meta(path: parent.path, item: nil)) }
+            return list
+        }
+
+        // MARK: 网页发来的消息
+
+        func handle(_ type: String, _ body: [String: Any]) {
+            switch type {
+            case "api":
+                guard let id = body["id"] as? Int else { return }
+                let (status, json) = api(method: body["method"] as? String ?? "GET", path: body["path"] as? String ?? "",
+                                         body: body["body"] as? String, base64: body["base64"] as? String)
+                page.call("apiReply", id, status, json)
+            case "selection":
+                let from = body["from"] as? Int ?? 0, to = body["to"] as? Int ?? 0
+                selection = NSRange(location: min(from, to), length: abs(to - from))
+                parent.onSelection(selection)
+            case "ai":
+                let from = body["from"] as? Int ?? 0, to = body["to"] as? Int ?? 0
+                parent.onAI(NSRange(location: min(from, to), length: abs(to - from)), body["instruction"] as? String)
+            case "agent":
+                // 页面里的按钮（随手记「转成页面」等）：交给助理，带上那段文字
+                let sel = body["selection"] as? String ?? ""
+                let r = sel.isEmpty ? selection : (parent.text as NSString).range(of: sel)
+                parent.onAI(r.location == NSNotFound ? selection : r, body["prompt"] as? String)
+            case "open":
+                if let t = body["target"] as? String { parent.onOpenLink(t) }
+            case "link":
+                guard let href = body["href"] as? String, !href.isEmpty else { return }
+                if let u = URL(string: href), let s = u.scheme?.lowercased(), ["http", "https", "mailto", "tel"].contains(s) {
+                    UIApplication.shared.open(u)
+                } else {
+                    parent.onOpenLink(href.removingPercentEncoding ?? href)
+                }
+            case "tag":
+                if let t = body["tag"] as? String { parent.onTag(t) }
+            case "fullscreen":
+                parent.onOpenWeb(body["html"] as? String ?? "", body["title"] as? String ?? "")
+            case "copy":
+                UIPasteboard.general.string = body["text"] as? String
+            default: break
+            }
+        }
+
+        // MARK: 网页里的 /api/… 请求，用本机笔记库回答
+
+        private func json(_ v: Any) -> String {
+            guard let d = try? JSONSerialization.data(withJSONObject: v, options: [.fragmentsAllowed]) else { return "{}" }
+            return String(decoding: d, as: UTF8.self)
+        }
+
+        private func api(method: String, path raw: String, body: String?, base64: String?) -> (Int, String) {
+            let comps = URLComponents(string: "x://h" + raw)
+            let route = comps?.path ?? raw
+            let q: (String) -> String? = { name in comps?.queryItems?.first { $0.name == name }?.value }
+            let input = body.flatMap { $0.data(using: .utf8) }.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any] ?? [:]
+            let notes = parent.notes
+            switch (method, route) {
+            case ("GET", "/notes"):
+                return (200, json(["seq": 1, "changes": metas()]))
+            case ("GET", "/notes/file"):
+                guard let id = q("id").flatMap(NotePaths.normalize) else { return (400, json(["error": "bad id"])) }
+                if id == parent.path { return (200, json(["note": meta(id), "content": webText])) }
+                guard notes.exists(id) else { return (404, json(["error": String(localized: "笔记不存在")])) }
+                return (200, json(["note": meta(id), "content": notes.read(id)]))
+            case ("PUT", "/notes/file"):
+                let content = input["content"] as? String ?? ""
+                guard let id = (input["id"] as? String ?? input["path"] as? String).flatMap(NotePaths.normalize) else { return (400, json(["error": "bad id"])) }
+                do {
+                    if id == parent.path {
+                        // 编辑器存了：写文件，更新原生这边的内容
+                        try notes.write(id, content)
+                        rev += 1
+                        webText = content
+                        if parent.text != content { parent.text = content }
+                    } else {
+                        try notes.write(id, content)
+                    }
+                    return (200, json(["note": meta(id)]))
+                } catch {
+                    return (500, json(["error": String(localized: "保存失败：\(error.localizedDescription)")]))
+                }
+            case ("POST", "/notes/attach"):
+                guard let b = base64, let data = Data(base64Encoded: b) else { return (400, json(["error": "no file"])) }
+                do {
+                    let name = try notes.saveAttachment(data, preferredName: q("filename") ?? "image.png")
+                    return (200, json(["name": name]))
+                } catch {
+                    return (500, json(["error": error.localizedDescription]))
+                }
+            case ("POST", "/embed/query"):
+                let lang = input["lang"] as? String ?? ""
+                let source = input["source"] as? String ?? ""
+                let md: Any = parent.queryContent(lang, source) ?? NSNull()
+                return (200, json(["markdown": md]))
+            case ("GET", "/notes/tasks"):
+                return (200, json(["today": NoteTodo.today(), "tasks": [Any]()]))
+            case ("GET", "/notes/suggestions"):
+                return (200, json(["counts": [String: Any](), "newPages": [Any]()]))
+            case ("GET", _) where route.hasSuffix("/suggestions"):
+                // 页面修改建议在原生的提示条里显示
+                return (200, json(["suggestions": [Any]()]))
+            default:
+                return (404, json(["error": "not found"]))
+            }
+        }
+
+        // MARK: 原生这边的命令
+
+        func perform(_ target: NoteJump.Target) {
+            switch target {
+            case .sub(let sub): page.call("jump", sub)
+            case .offset(let o): page.call("cmd", "jumpTo", o)
+            case .cursor(let o): page.call("cmd", "cursor", max(o, NotePaths.bodyStart(parent.text)))
+            case .apply(let new): page.call("cmd", "replaceAll", new, Self.changedEnd(old: webText, new: new))
+            case .insert(let s): page.call("cmd", "insert", s)
+            }
+        }
+
+        /// 新内容里改过的地方的末尾（换内容后光标放这里）
+        static func changedEnd(old: String, new: String) -> Int {
+            let a = Array(old.utf16), b = Array(new.utf16)
+            var p = 0
+            while p < a.count, p < b.count, a[p] == b[p] { p += 1 }
+            var s = 0
+            while s < a.count - p, s < b.count - p, a[a.count - 1 - s] == b[b.count - 1 - s] { s += 1 }
+            return b.count - s
+        }
+
+        // MARK: 键盘上方的工具栏
+
+        func makeAccessory() -> UIView {
+            let bar = UIInputView(frame: CGRect(x: 0, y: 0, width: 320, height: 44), inputViewStyle: .keyboard)
+            bar.allowsSelfSizing = true
+            let tools = UIStackView()
+            tools.axis = .horizontal
+            tools.spacing = 2
+            let items: [(String, String, () -> Void)] = [
+                ("sparkles", String(localized: "助理（写到这里）"), { [weak self] in
+                    guard let self else { return }
+                    self.parent.onAI(self.selection, nil)
+                }),
+                ("number", String(localized: "标题"), { [weak self] in self?.page.call("cmd", "linePrefix", "## ") }),
+                ("bold", String(localized: "加粗"), { [weak self] in self?.page.call("cmd", "wrap", "**", "**") }),
+                ("italic", String(localized: "斜体"), { [weak self] in self?.page.call("cmd", "wrap", "*", "*") }),
+                ("list.bullet", String(localized: "列表"), { [weak self] in self?.page.call("cmd", "list", "bullet") }),
+                ("list.number", String(localized: "编号列表"), { [weak self] in self?.page.call("cmd", "list", "ordered") }),
+                ("checklist", String(localized: "toolbar.todo", defaultValue: "待办"), { [weak self] in self?.page.call("cmd", "list", "todo") }),
+                ("calendar.badge.clock", String(localized: "到期日"), { [weak self] in self?.page.call("cmd", "setDue") }),
+                ("link", String(localized: "链接笔记"), { [weak self] in self?.page.call("cmd", "wrap", "[[", "]]") }),
+                ("tag", String(localized: "标签"), { [weak self] in self?.page.call("cmd", "insert", "#") }),
+                ("tablecells", String(localized: "插入表格"), { [weak self] in self?.page.call("cmd", "insertTable") }),
+                ("curlybraces.square", String(localized: "代码块"), { [weak self] in self?.page.call("cmd", "insertCode") }),
+                ("photo", String(localized: "插入图片"), { [weak self] in self?.parent.onPickImage() }),
+                ("increase.indent", String(localized: "缩进"), { [weak self] in self?.page.call("cmd", "indent", 1) }),
+                ("decrease.indent", String(localized: "减少缩进"), { [weak self] in self?.page.call("cmd", "indent", -1) }),
+            ]
+            for (icon, label, run) in items {
+                let b = UIButton(type: .system, primaryAction: UIAction(image: UIImage(systemName: icon)) { _ in run() })
+                b.accessibilityLabel = label
+                b.tintColor = UIColor(Theme.ink)
+                b.widthAnchor.constraint(equalToConstant: 40).isActive = true
+                tools.addArrangedSubview(b)
+            }
+            let toolScroll = UIScrollView()
+            toolScroll.showsHorizontalScrollIndicator = false
+            toolScroll.addSubview(tools)
+            tools.translatesAutoresizingMaskIntoConstraints = false
+            NSLayoutConstraint.activate([
+                tools.leadingAnchor.constraint(equalTo: toolScroll.contentLayoutGuide.leadingAnchor, constant: 6),
+                tools.trailingAnchor.constraint(equalTo: toolScroll.contentLayoutGuide.trailingAnchor, constant: -6),
+                tools.topAnchor.constraint(equalTo: toolScroll.contentLayoutGuide.topAnchor),
+                tools.bottomAnchor.constraint(equalTo: toolScroll.contentLayoutGuide.bottomAnchor),
+                tools.heightAnchor.constraint(equalTo: toolScroll.frameLayoutGuide.heightAnchor),
+            ])
+            func button(_ icon: String, _ label: String, _ run: @escaping () -> Void) -> UIButton {
+                let b = UIButton(type: .system, primaryAction: UIAction(image: UIImage(systemName: icon)) { _ in run() })
+                b.accessibilityLabel = label
+                b.tintColor = UIColor(Theme.ink)
+                b.widthAnchor.constraint(equalToConstant: 40).isActive = true
+                return b
+            }
+            let undo = button("arrow.uturn.backward", String(localized: "撤销")) { [weak self] in self?.page.call("cmd", "undo") }
+            let redo = button("arrow.uturn.forward", String(localized: "重做")) { [weak self] in self?.page.call("cmd", "redo") }
+            let done = button("keyboard.chevron.compact.down", String(localized: "收起键盘")) { [weak self] in self?.page.call("cmd", "blur") }
+            let right = UIStackView(arrangedSubviews: [undo, redo, done])
+            right.axis = .horizontal
+            right.spacing = 2
+            let row = UIStackView(arrangedSubviews: [toolScroll, right])
+            row.axis = .horizontal
+            row.spacing = 4
+            row.translatesAutoresizingMaskIntoConstraints = false
+            bar.addSubview(row)
+            NSLayoutConstraint.activate([
+                row.leadingAnchor.constraint(equalTo: bar.leadingAnchor),
+                row.trailingAnchor.constraint(equalTo: bar.trailingAnchor, constant: -6),
+                row.topAnchor.constraint(equalTo: bar.topAnchor),
+                row.bottomAnchor.constraint(equalTo: bar.bottomAnchor),
+                row.heightAnchor.constraint(equalToConstant: 44),
+            ])
+            return bar
+        }
+    }
+}

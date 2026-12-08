@@ -51,6 +51,10 @@ final class EmbedSchemeHandler: NSObject, WKURLSchemeHandler {
         } else if path == "/api/preview" {
             file = WebEmbed.root?.appendingPathComponent("preview.html")
             headers["Content-Security-Policy"] = Self.previewCSP
+        } else if path == "/api/notes/raw" {
+            // 编辑器里的附件（图片、网页文件）：id 就是笔记库里的路径
+            let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "id" }?.value ?? ""
+            file = MainActor.assumeIsolated { fileResolver?(id) }
         } else if path.hasPrefix("/file/") {
             file = MainActor.assumeIsolated { fileResolver?(String(path.dropFirst("/file/".count))) }
         } else if let root = WebEmbed.root, !path.contains("..") {
@@ -103,7 +107,7 @@ private final class WeakMessageProxy: NSObject, WKScriptMessageHandler {
 /// 一个加载好内置网页的 WKWebView。页面准备好之前的调用先记下来，准备好后按顺序执行；
 /// 网页进程被系统回收后自动重新加载，并重放最近一次的设置和内容
 @MainActor
-final class EmbedPage: NSObject, WKNavigationDelegate {
+final class EmbedPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     let webView: WKWebView
     let page: String
     private(set) var ready = false
@@ -111,7 +115,8 @@ final class EmbedPage: NSObject, WKNavigationDelegate {
     private var sticky: [(key: String, js: String)] = []
     var onMessage: ((String, [String: Any]) -> Void)?
 
-    init(page: String) {
+    /// scrolls：网页自己滚动（编辑器整页）；否则高度由外面按内容定（对话回复）
+    init(page: String, scrolls: Bool = false) {
         self.page = page
         let cfg = WKWebViewConfiguration()
         cfg.setURLSchemeHandler(EmbedSchemeHandler.shared, forURLScheme: WebEmbed.scheme)
@@ -128,11 +133,13 @@ final class EmbedPage: NSObject, WKNavigationDelegate {
         webView.isOpaque = false
         webView.backgroundColor = .clear
         webView.scrollView.backgroundColor = .clear
-        webView.scrollView.isScrollEnabled = false
-        webView.scrollView.bounces = false
-        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.scrollView.isScrollEnabled = scrolls
+        webView.scrollView.bounces = scrolls
+        webView.scrollView.contentInsetAdjustmentBehavior = scrolls ? .automatic : .never
+        if scrolls { webView.scrollView.keyboardDismissMode = .interactive }
         webView.allowsLinkPreview = false
         webView.navigationDelegate = self
+        webView.uiDelegate = self
         webView.load(URLRequest(url: WebEmbed.url(page)))
     }
 
@@ -171,6 +178,42 @@ final class EmbedPage: NSObject, WKNavigationDelegate {
         }
         return .cancel
     }
+
+    // window.open（网页里「新窗口打开」的链接）：用系统浏览器打开
+    func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+        if let url = action.request.url, ["http", "https", "mailto", "tel"].contains(url.scheme?.lowercased() ?? "") {
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        }
+        return nil
+    }
+
+    /// 调 async 函数并等它完成（例如离开编辑器前保存）
+    func callAsync(_ body: String, done: @escaping () -> Void) {
+        guard ready else { done(); return }
+        webView.callAsyncJavaScript(body, arguments: [:], in: nil, in: .page) { _ in done() }
+    }
+
+    /// 键盘上方的工具栏：WKWebView 自己的输入视图（WKContentView）不让外面设 inputAccessoryView，
+    /// 运行时给它换成一个子类，返回这里给的视图（同时去掉系统默认的「上一项 / 下一项 / 完成」栏）
+    func setInputAccessory(_ view: UIView?) {
+        guard let content = webView.scrollView.subviews.first(where: { String(describing: type(of: $0)).hasPrefix("WKContent") }) else { return }
+        objc_setAssociatedObject(content, &EmbedPage.accessoryKey, view, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+        let base: AnyClass = type(of: content)
+        if NSStringFromClass(base).hasSuffix("_ArdelvaAccessory") { content.reloadInputViews(); return }
+        let name = "\(NSStringFromClass(base))_ArdelvaAccessory"
+        var cls: AnyClass? = NSClassFromString(name)
+        if cls == nil, let made = objc_allocateClassPair(base, name, 0) {
+            let block: @convention(block) (AnyObject) -> UIView? = { obj in
+                objc_getAssociatedObject(obj, &EmbedPage.accessoryKey) as? UIView
+            }
+            class_addMethod(made, #selector(getter: UIResponder.inputAccessoryView), imp_implementationWithBlock(block), "@@:")
+            objc_registerClassPair(made)
+            cls = made
+        }
+        if let cls { object_setClass(content, cls) }
+        content.reloadInputViews()
+    }
+    nonisolated(unsafe) static var accessoryKey: UInt8 = 0
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
         ready = false

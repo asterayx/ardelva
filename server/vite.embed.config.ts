@@ -13,6 +13,16 @@ export default defineConfig({
   // 代码高亮只带常用语言（见 web/embed/shiki.ts）
   resolve: { alias: [{ find: /^shiki$/, replacement: dir("./web/embed/shiki.ts") }] },
   plugins: [react(), {
+    // 编辑器里的查询块（待办、日历、页面）换成 App 算好结果的版本（web/embed/queries.tsx），不带网页那套接口和状态
+    name: "ardelva-embed-queries",
+    enforce: "pre",
+    resolveId(id, importer) {
+      if (importer && /[\\/]web[\\/]ui[\\/]notes[\\/]blocks\.ts$/.test(importer) && /^\.\/(Todos|CalendarQuery|PagesQuery)$/.test(id)) {
+        return dir("./web/embed/queries.tsx");
+      }
+      return null;
+    },
+  }, {
     name: "ardelva-preview-shell",
     // 回答里 HTML 代码块的「预览」：iframe 加载 /api/preview，App 从这个文件返回（和服务器的外壳页一样）
     generateBundle() {
@@ -25,7 +35,7 @@ export default defineConfig({
     chunkSizeWarningLimit: 3000,
     reportCompressedSize: false,
     rolldownOptions: {
-      input: { reader: dir("./web/embed/reader.html") },
+      input: { reader: dir("./web/embed/reader.html"), editor: dir("./web/embed/editor.html") },
       // 文件名不带哈希（App 里不存在缓存问题），重新构建时仓库里只有真的变了的文件有改动
       output: { entryFileNames: "assets/[name].js", chunkFileNames: "assets/[name].js", assetFileNames: "assets/[name][extname]" },
     },
