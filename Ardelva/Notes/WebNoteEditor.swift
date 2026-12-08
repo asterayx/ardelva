@@ -215,7 +215,8 @@ struct WebNoteEditor: UIViewRepresentable {
         private func api(method: String, path raw: String, body: String?, base64: String?) -> (Int, String) {
             let comps = URLComponents(string: "x://h" + raw)
             let route = comps?.path ?? raw
-            let q: (String) -> String? = { name in comps?.queryItems?.first { $0.name == name }?.value }
+            let params = WebEmbed.query(comps?.percentEncodedQuery)
+            let q: (String) -> String? = { params[$0] }
             let input = body.flatMap { $0.data(using: .utf8) }.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any] ?? [:]
             let notes = parent.notes
             switch (method, route) {

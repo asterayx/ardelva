@@ -21,6 +21,17 @@ enum WebEmbed {
         return l
     }
 
+    /// 网页用 URLSearchParams 拼的查询参数：空格编码成「+」，URLComponents 不会把它还原成空格
+    /// （标题带空格的笔记、「图片 2026-…」这样的附件就会找不到），这里按表单编码解码
+    static func query(_ query: String?) -> [String: String] {
+        var out: [String: String] = [:]
+        for pair in (query ?? "").split(separator: "&") {
+            let kv = pair.split(separator: "=", maxSplits: 1).map { String($0).replacingOccurrences(of: "+", with: " ").removingPercentEncoding ?? String($0) }
+            if let k = kv.first, out[k] == nil { out[k] = kv.count > 1 ? kv[1] : "" }
+        }
+        return out
+    }
+
     /// Swift 值 → JS 字面量（字符串、字典等）
     static func js(_ value: Any) -> String {
         guard let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys]),
@@ -53,7 +64,7 @@ final class EmbedSchemeHandler: NSObject, WKURLSchemeHandler {
             headers["Content-Security-Policy"] = Self.previewCSP
         } else if path == "/api/notes/raw" {
             // 编辑器里的附件（图片、网页文件）：id 就是笔记库里的路径
-            let id = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "id" }?.value ?? ""
+            let id = WebEmbed.query(url.query(percentEncoded: true))["id"] ?? ""
             file = MainActor.assumeIsolated { fileResolver?(id) }
         } else if path.hasPrefix("/file/") {
             file = MainActor.assumeIsolated { fileResolver?(String(path.dropFirst("/file/".count))) }
