@@ -20,6 +20,9 @@ final class Account: NSObject, ASWebAuthenticationPresentationContextProviding {
     var error: String?
 
     @ObservationIgnored private var session: ASWebAuthenticationSession?
+    /// 登录窗口挂在这个普通窗口上。菜单栏小工具平时没有自己的窗口，keyWindow 是菜单栏弹出的面板：
+    /// 登录窗口挂在它上面时，面板一失去焦点就收起，登录页显示不出来
+    @ObservationIgnored private var anchorWindow: NSWindow?
     private static let baseKey = "server.base"
     private static let tokenKey = "server.token"
 
@@ -53,7 +56,8 @@ final class Account: NSObject, ASWebAuthenticationPresentationContextProviding {
                 URLQueryItem(name: "device", value: device),
             ]
             guard let url = comps?.url, url.scheme?.hasPrefix("http") == true else { throw API.Failure.badURL(newBase) }
-            NSApp.activate(ignoringOtherApps: true)
+            showAnchor()
+            defer { closeAnchor() }
             let callback: URL = try await withCheckedThrowingContinuation { cont in
                 let s = ASWebAuthenticationSession(url: url, callbackURLScheme: "ardelva") { url, error in
                     if let url { cont.resume(returning: url) }
@@ -120,7 +124,28 @@ final class Account: NSObject, ASWebAuthenticationPresentationContextProviding {
     }
 
     nonisolated func presentationAnchor(for session: ASWebAuthenticationSession) -> ASPresentationAnchor {
-        MainActor.assumeIsolated { NSApp.keyWindow ?? NSApp.windows.first ?? ASPresentationAnchor() }
+        MainActor.assumeIsolated { anchorWindow ?? NSApp.keyWindow ?? ASPresentationAnchor() }
+    }
+
+    /// 屏幕中间放一个小窗口给登录窗口挂（见 anchorWindow），登录结束就关掉
+    private func showAnchor() {
+        closeAnchor()
+        let w = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 420, height: 90), styleMask: [.titled], backing: .buffered, defer: false)
+        w.title = String(localized: "登录 Ardelva")
+        w.isReleasedWhenClosed = false
+        let label = NSTextField(labelWithString: String(localized: "请在弹出的窗口里登录，登录完成后这个窗口会自动关闭。"))
+        label.alignment = .center
+        label.frame = NSRect(x: 20, y: 30, width: 380, height: 30)
+        w.contentView?.addSubview(label)
+        w.center()
+        NSApp.activate(ignoringOtherApps: true)
+        w.makeKeyAndOrderFront(nil)
+        anchorWindow = w
+    }
+
+    private func closeAnchor() {
+        anchorWindow?.orderOut(nil)
+        anchorWindow = nil
     }
 
     static func randomURLSafe(_ bytes: Int) -> String {
