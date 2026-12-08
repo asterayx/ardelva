@@ -12,6 +12,7 @@ import {
   type CalTime, type EventFields,
 } from "./ics";
 import { type CalPrefs, type Interval, findSlots, freeBusy, normalizePrefs } from "./slots";
+import { DRAFT_SYSTEM, DraftError, type EventDraft, draftUserMessage, parseDraft } from "./draft";
 
 export interface CalendarDeps {
   sql: SqlStorage;
@@ -23,6 +24,8 @@ export interface CalendarDeps {
   changed(): void;
   fetcher?: Fetcher;
   now?(): number;
+  /// 文字生成（新建日程时让助理填写）
+  complete?(system: string, user: string, signal: AbortSignal): Promise<string>;
 }
 
 export interface CalAccount {
@@ -526,6 +529,20 @@ export class CalendarService {
     return r;
   }
 
+  /// 新建日程时让助理填写：一句话描述 → 表单字段（不写日历）。extraBusy：客户端本机日历的忙（iPhone 上的系统日历）
+  async draft(text: string, extraBusy: Interval[], signal: AbortSignal): Promise<EventDraft> {
+    if (!this.d.complete) throw new CalendarError("服务器没有配置模型", 500);
+    text = text.trim().slice(0, 2000);
+    if (!text) throw new CalendarError("先说说是什么日程");
+    const now = this.now(), tz = this.d.timeZone();
+    const busy = [...this.busy(now - 86400_000, now + 16 * 86400_000), ...extraBusy];
+    const out = await this.d.complete(DRAFT_SYSTEM, draftUserMessage(text, now, tz, this.prefs(), busy), signal);
+    try { return parseDraft(out, tz); } catch (e) {
+      if (e instanceof DraftError) throw new CalendarError(e.message, e.status);
+      throw e;
+    }
+  }
+
   /// 计入忙闲的时间段：不透明、没取消、没拒绝、不是全天
   busy(from: number, to: number): Interval[] {
     const busyCals = new Set(this.calendars().filter((c) => c.enabled && c.busy).map((c) => c.id));
@@ -709,6 +726,13 @@ export class CalendarService {
         return json({ account: b.preset === "ics" ? await this.addICS(b) : await this.addCalDAV(b) });
       }
       if (sub === "accounts" && m === "DELETE") { this.removeAccount(q.get("id") ?? ""); return json({ ok: true }); }
+      if (sub === "draft" && m === "POST") {
+        const b = await body() as { text?: unknown; busy?: unknown };
+        const extra = Array.isArray(b.busy) ? (b.busy as { start?: unknown; end?: unknown }[])
+          .filter((x) => Number.isFinite(x?.start) && Number.isFinite(x?.end) && (x.end as number) > (x.start as number))
+          .slice(0, 500).map((x) => ({ start: x.start as number, end: x.end as number })) : [];
+        return json({ draft: await this.draft(String(b.text ?? ""), extra, req.signal) });
+      }
       if (sub === "google" && m === "POST") {
         // 连日历，可以顺便连同一个账号的 Gmail
         const b = await body();

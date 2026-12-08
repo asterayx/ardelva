@@ -1541,3 +1541,11 @@
 "个人 Gmail 账户请用「iCal 格式的私密地址」添加只读的 ICS 订阅，不用 Google 授权。点「下一步」填写地址。" = "For a personal Gmail account, add a read-only ICS subscription with its \"Secret address in iCal format\" instead of signing in with Google. Tap Next to enter the address.";
 "个人 Gmail 账户请用应用专用密码连接（IMAP），不用 Google 授权。点「下一步」填写应用专用密码。" = "For a personal Gmail account, connect with an app password (IMAP) instead of signing in with Google. Tap Next to enter the app password.";
 "打不开网页设置" = "Couldn't open web settings";
+
+/* 新建日程：助理填写 */
+"助理填写" = "Fill in with assistant";
+"手动填写" = "Fill in manually";
+"参与人：%@" = "Attendees: %@";
+"例如：下周二下午三点和张三评审方案，一小时，3 楼会议室" = "E.g. \"Design review with Sam next Tuesday at 3pm, one hour, room 3\"";
+"助理会参考你的日历和工作时间填好时间、地点，再打开编辑界面让你检查后保存。" = "The assistant uses your calendar and working hours to fill in the time and place, then opens the editor so you can check it and save.";
+"填写" = "Fill in";

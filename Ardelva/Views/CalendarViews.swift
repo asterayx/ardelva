@@ -67,11 +67,15 @@ struct CalendarAgendaView: View {
 
     enum CalendarSheet: Identifiable {
         case view(EKEvent)
-        case new
+        /// 新建：手动填写，或带着助理填好的内容
+        case new(CalendarEventDraft?)
+        /// 用一句话描述，让助理填写
+        case assist
         var id: String {
             switch self {
             case .view(let e): return "v-\(e.eventIdentifier ?? "")-\(e.startDate.timeIntervalSince1970)"
-            case .new: return "new"
+            case .new(let d): return d == nil ? "new" : "new-draft"
+            case .assist: return "assist"
             }
         }
     }
@@ -93,8 +97,16 @@ struct CalendarAgendaView: View {
             if model.authorized {
                 ToolbarItemGroup(placement: .primaryAction) {
                     Button("今天") { model.select(.now) }
-                    Button { sheet = .new } label: { Image(systemName: "plus") }
-                        .accessibilityLabel("新建日程")
+                    if notes.cloudAPI != nil {
+                        Menu {
+                            Button { sheet = .assist } label: { Label("助理填写", systemImage: "sparkles") }
+                            Button { sheet = .new(nil) } label: { Label("手动填写", systemImage: "square.and.pencil") }
+                        } label: { Image(systemName: "plus") }
+                            .accessibilityLabel("新建日程")
+                    } else {
+                        Button { sheet = .new(nil) } label: { Image(systemName: "plus") }
+                            .accessibilityLabel("新建日程")
+                    }
                 }
             }
         }
@@ -111,8 +123,12 @@ struct CalendarAgendaView: View {
             switch s {
             case .view(let e):
                 EventDetailSheet(event: e).ignoresSafeArea()
-            case .new:
-                EventEditSheet(store: model.store, day: model.day).ignoresSafeArea()
+            case .new(let d):
+                EventEditSheet(store: model.store, day: model.day, draft: d).ignoresSafeArea()
+            case .assist:
+                if let api = notes.cloudAPI {
+                    EventAssistSheet(api: api, store: model.store) { sheet = .new($0) }
+                }
             }
         }
     }
@@ -322,10 +338,127 @@ private struct EventDetailSheet: UIViewControllerRepresentable {
     }
 }
 
-/// 系统的新建事件界面，默认放在系统设定的默认日历里
+/// 助理按一句话描述填好的新建日程（POST /calendar/draft）；时间是毫秒，全天时 endDate 不含
+struct CalendarEventDraft: Decodable {
+    var title: String?
+    var allDay: Bool?
+    var start: Double?
+    var end: Double?
+    var startDate: String?
+    var endDate: String?
+    var location: String?
+    var description: String?
+    var attendees: [String]?
+    var note: String?
+
+    /// 备注：说明加上参与人（系统编辑界面不能直接加邀请人，写进备注让用户自己加）
+    var notes: String {
+        var parts: [String] = []
+        if let d = description?.trimmingCharacters(in: .whitespacesAndNewlines), !d.isEmpty { parts.append(d) }
+        if let a = attendees, !a.isEmpty { parts.append(String(localized: "参与人：\(a.joined(separator: "、"))")) }
+        if let n = note?.trimmingCharacters(in: .whitespacesAndNewlines), !n.isEmpty { parts.append(n) }
+        return parts.joined(separator: "\n")
+    }
+
+    /// 把内容填进新建的事件
+    func apply(to e: EKEvent) {
+        if let t = title, !t.isEmpty { e.title = t }
+        if let l = location, !l.isEmpty { e.location = l }
+        if !notes.isEmpty { e.notes = notes }
+        if allDay == true, let s = startDate.flatMap(Self.day), let x = endDate.flatMap(Self.day) {
+            e.isAllDay = true
+            e.startDate = s
+            e.endDate = max(s, Calendar.current.date(byAdding: .day, value: -1, to: x) ?? s)
+        } else if let s = start, let x = end {
+            e.isAllDay = false
+            e.startDate = Date(timeIntervalSince1970: s / 1000)
+            e.endDate = Date(timeIntervalSince1970: x / 1000)
+        }
+    }
+
+    private static func day(_ s: String) -> Date? {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = .current
+        f.dateFormat = "yyyy-MM-dd"
+        return f.date(from: s)
+    }
+}
+
+/// 新建日程时让助理填写：一句话描述 → 服务器按时间、工作时间和忙闲推出时间地点 → 打开系统编辑界面检查后保存。
+/// 手机上的日历不一定都同步到了服务器，所以把接下来半个月本机日历的忙碌时段一起发过去。
+private struct EventAssistSheet: View {
+    let api: CloudAPI
+    let store: EKEventStore
+    let onDraft: (CalendarEventDraft) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var text = ""
+    @State private var busy = false
+    @State private var errorText: String?
+    @FocusState private var focused: Bool
+
+    private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField("例如：下周二下午三点和张三评审方案，一小时，3 楼会议室", text: $text, axis: .vertical)
+                        .lineLimit(3...6)
+                        .focused($focused)
+                        .disabled(busy)
+                } footer: {
+                    Text("助理会参考你的日历和工作时间填好时间、地点，再打开编辑界面让你检查后保存。")
+                }
+                if let errorText {
+                    Section { Text(errorText).foregroundStyle(.red) }
+                }
+            }
+            .navigationTitle("助理填写")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    if busy {
+                        ProgressView()
+                    } else {
+                        Button("填写") { Task { await run() } }.disabled(trimmed.isEmpty)
+                    }
+                }
+            }
+            .onAppear { focused = true }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func run() async {
+        struct Interval: Encodable { let start: Int64; let end: Int64 }
+        struct Body: Encodable { let text: String; let busy: [Interval] }
+        struct Reply: Decodable { let draft: CalendarEventDraft }
+        busy = true
+        errorText = nil
+        defer { busy = false }
+        let now = Date.now
+        let pred = store.predicateForEvents(withStart: now.addingTimeInterval(-86400), end: now.addingTimeInterval(16 * 86400), calendars: nil)
+        let intervals = store.events(matching: pred)
+            .filter { !$0.isAllDay && $0.availability != .free && $0.status != .canceled }
+            .prefix(500)
+            .map { Interval(start: Int64($0.startDate.timeIntervalSince1970 * 1000), end: Int64($0.endDate.timeIntervalSince1970 * 1000)) }
+        do {
+            let r = try await api.request("POST", "/calendar/draft", body: Body(text: trimmed, busy: Array(intervals)), as: Reply.self, timeout: 90)
+            onDraft(r.draft)
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+}
+
+/// 系统的新建事件界面，默认放在系统设定的默认日历里；draft 是助理填好的内容
 private struct EventEditSheet: UIViewControllerRepresentable {
     let store: EKEventStore
     let day: Date
+    var draft: CalendarEventDraft? = nil
     @Environment(\.dismiss) private var dismiss
 
     func makeUIViewController(context: Context) -> EKEventEditViewController {
@@ -344,6 +477,7 @@ private struct EventEditSheet: UIViewControllerRepresentable {
         e.startDate = start
         e.endDate = start.addingTimeInterval(3600)
         e.calendar = store.defaultCalendarForNewEvents
+        draft?.apply(to: e)
         vc.event = e
         vc.editViewDelegate = context.coordinator
         return vc

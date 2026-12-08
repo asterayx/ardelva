@@ -435,3 +435,33 @@ test("服务：ICS 订阅（只读）：webcal 地址、两个单次事件不撞
   s.removeAccount(a.id);
   assert.equal(secrets.get(`calendar.${a.id}`), undefined);
 });
+
+test("新建日程让助理填写：描述 → 表单字段；提示里有现在、工作时间、忙闲（含客户端给的）", async () => {
+  const { parseDraft, draftUserMessage } = await import("../src/calendar/draft");
+  const { defaultPrefs } = await import("../src/calendar/slots");
+  // 现在是 2026-12-07 周一 08:00（上海）
+  const now = sh(2026, 12, 7, 8);
+  const msg = draftUserMessage("下周二下午三点和张三评审", now, SH, defaultPrefs, [{ start: sh(2026, 12, 8, 10), end: sh(2026, 12, 8, 11) }]);
+  assert.match(msg, /现在：2026-12-07 周一 08:00（时区 Asia\/Shanghai）/);
+  assert.match(msg, /工作时间 09:00–18:00/);
+  assert.match(msg, /2026-12-08 周二：忙 10:00–11:00/);
+  assert.match(msg, /<描述>\n下周二下午三点和张三评审\n<\/描述>/);
+
+  const d = parseDraft('好的：{"title":"方案评审","allDay":false,"date":"2026-12-15","start":"15:00","end":"16:00","location":"3 楼","attendees":["张三"],"description":"","note":""}', SH);
+  assert.equal(d.start, sh(2026, 12, 15, 15));
+  assert.equal(d.end, sh(2026, 12, 15, 16));
+  assert.deepEqual([d.title, d.location, d.attendees], ["方案评审", "3 楼", ["张三"]]);
+  // 没给结束：默认一小时；跨午夜
+  assert.equal(parseDraft('{"title":"x","date":"2026-12-15","start":"09:30"}', SH).end, sh(2026, 12, 15, 10, 30));
+  assert.equal(parseDraft('{"title":"x","date":"2026-12-15","start":"23:00","end":"01:00"}', SH).end, sh(2026, 12, 16, 1));
+  // 全天：结束日期不含
+  const a = parseDraft('{"title":"出差","allDay":true,"date":"2026-12-15","endDate":"2026-12-17"}', SH);
+  assert.deepEqual([a.allDay, a.startDate, a.endDate], [true, "2026-12-15", "2026-12-18"]);
+  assert.throws(() => parseDraft('{"title":"x","date":"下周"}', SH), /确定日期/);
+  assert.throws(() => parseDraft("不知道", SH), /换个说法/);
+});
+
+test("新建日程让助理填写：服务没配模型时报错", async () => {
+  const { s } = service(fakeDav().fetcher);
+  await assert.rejects(s.draft("明天开会", [], new AbortController().signal), /没有配置模型/);
+});

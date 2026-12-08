@@ -296,6 +296,7 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 | `POST /api/calendar/sync` | 立刻同步全部 |
 | `GET /api/calendar/events?from=&to=` | 毫秒，最多 100 天。`{ events, calendars, syncedAt }`；事件：`id, calendar, start, end, allDay, startDate, endDate`（全天，结束日期不含）`, title, location, description, status, transparent, organizer, isOrganizer, selfStatus`（别人的邀请里自己的回复 ACCEPTED/DECLINED/TENTATIVE/NEEDS-ACTION，其他为 null）`, attendees, recurring, agent`（助理建的）`, url` |
 | `POST /api/calendar/events` | `{ calendar, title, start, end }` 或全天 `{ allDay: true, startDate, endDate }`，可带 `location, description` |
+| `POST /api/calendar/draft` | 新建日程「助理填写」：`{ text, busy?: [{start,end}] }`（`busy` 是客户端本机日历的忙碌时段，毫秒，最多 500 段，和服务器同步的忙闲合在一起给模型参考）。返回 `{ draft: { title, allDay, start, end`（毫秒）或全天 `startDate, endDate`（结束不含）`, location, description, attendees, note } }`，只填表单、不建事件；说不清日期或时间返回 400 |
 | `PATCH /api/calendar/events` | `{ id, scope: single\|series, notify, …要改的字段 }`。别人的邀请不能改（只能回复）；重复事件 `single` 改这一次（CalDAV 加 RECURRENCE-ID 例外，Google 改实例），`series` 只能改标题、地点、备注，改时间返回 400「请在原来的日历 App 里改」；`notify` 只对 Google 有效（`sendUpdates=all`） |
 | `DELETE /api/calendar/events?id=&scope=&notify=1` | 重复事件 `single` 删这一次（CalDAV 加 EXDATE），`series` 删整个系列 |
 | `POST /api/calendar/rsvp` | `{ id, status: ACCEPTED\|DECLINED\|TENTATIVE }`，只对别人发来的邀请 |

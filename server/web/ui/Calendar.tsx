@@ -5,9 +5,9 @@ import { navigate } from "wouter/use-browser-location";
 import { useTodoSync, useTodos, type TaskItem } from "../lib/todo";
 import { setPendingLine } from "./notes/Templates";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { ChevronLeft, ChevronRight, Plus, RefreshCw, Settings2, Trash2, MapPin, Users, Repeat, Bot, ExternalLink } from "lucide-react";
+import { ChevronLeft, ChevronRight, Plus, RefreshCw, Settings2, Trash2, MapPin, Users, Repeat, Bot, ExternalLink, Sparkles } from "lucide-react";
 import {
-  CalAPI, type CalCalendar, type CalEvent, type CalSetup, type EventInput, type Scope,
+  CalAPI, type CalCalendar, type CalEvent, type CalSetup, type EventDraft, type EventInput, type Scope,
   DAY, addDays, at, fmtDay, fmtHour, fmtMonth, fmtMonthShort, fmtTime, fromYmd, hm, layoutDay, startOfDay, startOfWeek, statusName, WEEKDAY, ymd,
 } from "../lib/calendar";
 import { t } from "../lib/i18n";
@@ -264,6 +264,44 @@ function inputOf(d: Draft): EventInput | string {
   return { title: d.title.trim(), start, end, location: d.location, description: d.description };
 }
 
+/// 把助理的结果填进表单（参与人写进备注，这里没有邀请字段）
+function applyDraft(d: Draft, x: EventDraft): Draft {
+  const people = x.attendees.length ? t("参与人：{names}", { names: x.attendees.join("、") }) : "";
+  const description = [x.description.trim(), people].filter(Boolean).join("\n");
+  const base = { ...d, title: x.title || d.title, location: x.location || d.location, description: description || d.description };
+  if (x.allDay && x.startDate && x.endDate) {
+    return { ...base, allDay: true, date: x.startDate, endDate: ymd(addDays(fromYmd(x.endDate), -1)) };
+  }
+  if (x.start != null && x.end != null) return { ...base, allDay: false, date: ymd(x.start), endDate: ymd(x.end), start: hm(x.start), end: hm(x.end) };
+  return base;
+}
+
+/// 新建时顶部的「让助理填写」：一句话描述 → 填好下面的表单
+function AssistFill({ onFill }: { onFill: (x: EventDraft) => void }) {
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState<{ error: boolean; text: string } | null>(null);
+  const go = async () => {
+    if (!text.trim() || busy) return;
+    setBusy(true); setMsg(null);
+    try {
+      const { draft } = await CalAPI.draft(text.trim());
+      onFill(draft);
+      setMsg({ error: false, text: draft.note || t("已按描述填好，检查后保存") });
+    } catch (e) { setMsg({ error: true, text: errorText(e) }); } finally { setBusy(false); }
+  };
+  return (
+    <div className="cal-assist">
+      <div className="cal-assist-row">
+        <input className="input" autoFocus value={text} disabled={busy} placeholder={t("让助理填写：例如「下周二下午三点和张三评审方案，一小时，3 楼会议室」")}
+          onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && void go()} />
+        <button className="btn" onClick={() => void go()} disabled={busy || !text.trim()}><Sparkles size={15} />{busy ? t("填写中…") : t("助理填写")}</button>
+      </div>
+      {msg && <p className={msg.error ? "error-text" : "cal-hint"}>{msg.text}</p>}
+    </div>
+  );
+}
+
 function EventDialog({ value, setup, onClose, onDone }: {
   value: CalEvent | { new: true; start: number; end: number; allDay?: boolean };
   setup: CalSetup; onClose: () => void; onDone: (msg?: string) => void;
@@ -378,7 +416,8 @@ function EventDialog({ value, setup, onClose, onDone }: {
       <button className="btn ghost" onClick={isNew ? onClose : () => setEditing(false)} disabled={busy}>{t("取消")}</button>
       <button className="btn primary" onClick={save} disabled={busy}>{busy ? t("保存中…") : t("保存")}</button>
     </>}>
-      <label className="field"><span>{t("标题")}</span><input className="input" autoFocus value={draft.title} onChange={(e) => set({ title: e.target.value })} onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && save()} /></label>
+      {isNew && <AssistFill onFill={(x) => setDraft((d) => applyDraft(d, x))} />}
+      <label className="field"><span>{t("标题")}</span><input className="input" autoFocus={!isNew} value={draft.title} onChange={(e) => set({ title: e.target.value })} onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && save()} /></label>
       <label className="cal-check"><input type="checkbox" checked={draft.allDay} onChange={(e) => set({ allDay: e.target.checked })} />{t("全天")}</label>
       {draft.allDay ? (
         <div className="cal-times">

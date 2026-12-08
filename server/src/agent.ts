@@ -218,6 +218,7 @@ export class UserAgent extends DurableObject<Env> {
       setSecret: async (k, v) => { this.store.setSecretRaw(k, v ? await this.box.seal(v) : null); },
       google: this.google,
       changed: () => this.emit({ type: "calendar_changed" }, false),
+      complete: (system, user, signal) => complete(this.assistDeps(), { system, user, label: "日历", effort: "low" }, () => undefined, signal),
     });
     this.calendar.init();
     this.mail = new MailService({

@@ -83,6 +83,13 @@ export interface EventInput {
 
 export type Scope = "single" | "series";
 
+/// 助理按一句话描述填好的新建日程（时间是毫秒；全天时 endDate 不含）
+export interface EventDraft {
+  title: string; allDay: boolean;
+  start?: number; end?: number; startDate?: string; endDate?: string;
+  location: string; description: string; attendees: string[]; note: string;
+}
+
 export const CalAPI = {
   setup: () => api<CalSetup>("GET", "/calendar/accounts"),
   addCalDAV: (b: { preset: string; url?: string; username: string; password: string; name?: string; email?: string }) => api<{ account: CalAccount }>("POST", "/calendar/accounts", b),
@@ -96,6 +103,7 @@ export const CalAPI = {
   create: (calendar: string, e: EventInput) => api<{ event: CalEvent | null }>("POST", "/calendar/events", { calendar, ...e }),
   update: (id: string, e: EventInput, scope: Scope, notify: boolean) => api("PATCH", "/calendar/events", { id, ...e, scope, notify }),
   remove: (id: string, scope: Scope, notify: boolean) => api("DELETE", `/calendar/events?id=${encodeURIComponent(id)}&scope=${scope}&notify=${notify ? 1 : 0}`),
+  draft: (text: string) => api<{ draft: EventDraft }>("POST", "/calendar/draft", { text }),
   rsvp: (id: string, status: "ACCEPTED" | "DECLINED" | "TENTATIVE") => api("POST", "/calendar/rsvp", { id, status }),
 };
 
