@@ -1,7 +1,7 @@
 import SwiftUI
 
 // 设置 > 日历（仅云端模式）：和网页的「设置 → 日历」一样，接口 /api/calendar（server/src/calendar/index.ts）。
-// 连接 iCloud、飞书、其他 CalDAV、Google 账户；每个日历显示 / 算忙；助理写日历的权限和工作时间。
+// 连接 iCloud、飞书、其他 CalDAV、Google 账户，或添加 ICS 订阅地址（只读，个人 Google 账户用它，不用授权）；每个日历显示 / 算忙；助理写日历的权限和工作时间。
 // 「计划」里的日程直接读手机自带的日历，不用在这里连接；这里连的是服务器同步、助理用的日历。
 
 struct CalAccount: Codable, Identifiable, Hashable {
@@ -136,7 +136,9 @@ struct CalendarSettingsView: View {
         }
         .sheet(item: $adding) { item in
             NavigationStack {
-                if item.id == "google" {
+                if item.id == "ics" {
+                    CalAddICSView { Task { await load() } }
+                } else if item.id == "google" {
                     CalGoogleConnectView { mail in try await googleStart(mail: mail) }
                 } else {
                     CalAddAccountView(preset: item.id) { Task { await load() } }
@@ -164,7 +166,7 @@ struct CalendarSettingsView: View {
                         Spacer()
                         if a.error != nil { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
                     }
-                    let who = a.username ?? a.emails.first ?? ""
+                    let who = a.kind == "ics" ? String(localized: "只读订阅 · \(a.username ?? "")") : a.username ?? a.emails.first ?? ""
                     if let t = a.syncedAt {
                         Text("\(who) · \(Date(timeIntervalSince1970: t / 1000).formatted(.relative(presentation: .named))) 同步")
                             .appFont(.footnote).foregroundStyle(.secondary)
@@ -182,6 +184,7 @@ struct CalendarSettingsView: View {
                 Button("飞书") { adding = CalAddItem(id: "feishu") }
                 if s.google { Button("Google") { adding = CalAddItem(id: "google") } }
                 Button("其他 CalDAV") { adding = CalAddItem(id: "other") }
+                Button("ICS 订阅（只读）") { adding = CalAddItem(id: "ics") }
             } label: {
                 Label("添加日历账户", systemImage: "plus")
             }
@@ -449,6 +452,63 @@ private struct CalGoogleConnectView: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+        }
+    }
+}
+
+// MARK: - ICS 订阅（只读）
+
+private struct CalAddICSView: View {
+    var added: () -> Void
+    @Environment(CloudSession.self) private var cloud
+    @Environment(\.dismiss) private var dismiss
+    @State private var url = ""
+    @State private var name = ""
+    @State private var busy = false
+    @State private var errorText: String?
+
+    var body: some View {
+        Form {
+            Section {
+                TextField("订阅地址", text: $url, prompt: Text("https://… .ics / webcal://…"))
+                    .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                TextField("名称（可不填）", text: $name)
+            } footer: {
+                Text(String(localized: "只读：能在日历里看到、助理能查日程和找空档，但不能新建或修改。Google 日历：网页版「设置 → 选中日历 → 集成日历 → iCal 格式的私密地址」；Outlook：「设置 → 日历 → 共享日历 → 发布日历」的 ICS 链接。")
+                     + "\n\n" + String(localized: "私密地址相当于密码：服务器加密保存，只用来定时读取，之后不再显示。地址泄露了可以在原日历里重置。"))
+                    .appFont(.footnote)
+            }
+            if let errorText {
+                Section { Text(errorText).appFont(.footnote).foregroundStyle(.red).textSelection(.enabled) }
+            }
+        }
+        .navigationTitle("添加 ICS 订阅")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() }.disabled(busy) }
+            ToolbarItem(placement: .confirmationAction) {
+                if busy { ProgressView() } else {
+                    Button("添加") { Task { await submit() } }
+                        .disabled(url.trimmingCharacters(in: .whitespaces).isEmpty)
+                }
+            }
+        }
+        .interactiveDismissDisabled(busy)
+    }
+
+    private func submit() async {
+        guard let api = cloud.api else { return }
+        busy = true
+        defer { busy = false }
+        struct B: Encodable { var preset = "ics"; var url: String; var name: String? }
+        struct R: Decodable { var account: CalAccount }
+        do {
+            let n = name.trimmingCharacters(in: .whitespaces)
+            _ = try await api.request("POST", "/calendar/accounts", body: B(url: url.trimmingCharacters(in: .whitespaces), name: n.isEmpty ? nil : n), as: R.self, timeout: 60)
+            added()
+            dismiss()
+        } catch {
+            errorText = error.localizedDescription
         }
     }
 }

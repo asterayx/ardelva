@@ -1,4 +1,4 @@
-// 日历聚合：连接 iCloud / 飞书 / 其他 CalDAV 和 Google 日历，定期同步到本地（展开成每一次），
+// 日历聚合：连接 iCloud / 飞书 / 其他 CalDAV、Google 日历和 ICS 订阅地址（只读，例如 Google 日历的私密地址），定期同步到本地（展开成每一次），
 // 给助理查忙闲、找空档；网页上手动增删改直接写回源头；助理只能写「助理写入的日历」、只能改自己建的事件，每次都要用户确认。
 
 import type { AgentToolDef, ToolOutput } from "../tool";
@@ -8,7 +8,7 @@ import { CalDAVClient, CalDAVError, eventHref, type Fetcher } from "./caldav";
 import { GoogleClient, GoogleError, type GEvent } from "./google";
 import type { GoogleAuth } from "../google/auth";
 import {
-  addDaysStr, deleteOccurrence, editOccurrence, editWhole, newEventICS, occurrences, parseICS, setPartstat,
+  addDaysStr, deleteOccurrence, editOccurrence, editWhole, newEventICS, occurrences, parseICS, prop, setPartstat, unescapeText,
   type CalTime, type EventFields,
 } from "./ics";
 import { type CalPrefs, type Interval, findSlots, freeBusy, normalizePrefs } from "./slots";
@@ -27,8 +27,9 @@ export interface CalendarDeps {
 
 export interface CalAccount {
   id: string;
-  kind: "caldav" | "google";
-  /// icloud / feishu / other / google
+  /// ics：只读的订阅地址（地址本身是私密的，存在密钥里，不返回）
+  kind: "caldav" | "google" | "ics";
+  /// icloud / feishu / other / google / ics
   preset: string;
   name: string;
   url: string | null;
@@ -249,6 +250,36 @@ export class CalendarService {
     this.d.changed();
   }
 
+  /// 添加 ICS 订阅（只读）：Google 日历「iCal 格式的私密地址」、Outlook 发布的日历、节假日等。
+  /// 不经过 Google 授权，个人账户用它看日程；地址相当于密码，加密保存
+  async addICS(b: { url?: string; name?: string }): Promise<CalAccount> {
+    const url = normalizeICSUrl(String(b.url ?? ""));
+    const { text } = await this.fetchICS(url).catch((e) => { throw new CalendarError(`读取失败：${(e as Error).message}`); });
+    const cal = parseICS(text);
+    if (!cal || cal.name !== "VCALENDAR") throw new CalendarError("这个地址返回的不是日历（.ics）");
+    const host = new URL(url).hostname;
+    const calName = icsName(cal);
+    const name = String(b.name ?? "").trim() || calName || host;
+    const id = newId();
+    this.sql.exec("INSERT INTO cal_accounts (id, kind, preset, name, url, username, emails, created) VALUES (?, 'ics', 'ics', ?, NULL, ?, '[]', ?)",
+      id, name, host, this.now());
+    await this.d.setSecret(`calendar.${id}`, url);
+    const color = prop(cal, "X-APPLE-CALENDAR-COLOR")?.value?.slice(0, 7) ?? null;
+    this.upsertCalendars(id, [{ remoteId: "ics", name: calName || name, color, writable: false, primary: false, ctag: null }]);
+    await this.syncAccount(id).catch(() => undefined);
+    this.d.changed();
+    return this.accounts().find((a) => a.id === id)!;
+  }
+
+  private async fetchICS(url: string): Promise<{ text: string; hash: string }> {
+    const f = this.d.fetcher ?? ((u: string, i: RequestInit) => fetch(u, i));
+    const r = await f(url, { headers: { accept: "text/calendar, */*" }, redirect: "follow" });
+    if (!r.ok) throw new CalDAVError(r.status === 404 || r.status === 401 || r.status === 403 ? "地址无效或已重置，请重新复制私密地址" : `HTTP ${r.status}`, r.status);
+    const text = await r.text();
+    if (text.length > 20_000_000) throw new CalDAVError("日历太大了");
+    return { text, hash: await shortHash(text) };
+  }
+
   // MARK: Google
 
   /// 用这个邮箱的 Google 账号连日历（授权回调后调用）：没有就新建账户，有就清掉错误；返回说明
@@ -362,7 +393,21 @@ export class CalendarService {
     const from = this.now() - PAST, to = this.now() + FUTURE;
     let changed = false;
     try {
-      if (a.kind === "caldav") {
+      if (a.kind === "ics") {
+        const c = this.calendars().find((c) => c.account === a.id && c.enabled);
+        if (c) {
+          const row = this.sql.exec<{ ctag: string | null; synced_at: number | null }>("SELECT ctag, synced_at FROM cal_calendars WHERE id = ?", c.id).one();
+          const { text, hash } = await this.fetchICS(await this.d.secret(`calendar.${a.id}`));
+          // 内容没变、而且最近 6 小时内展开过：跳过
+          if (onlyCalendar || row.ctag !== hash || !row.synced_at || this.now() - row.synced_at >= 6 * 3600_000) {
+            this.sql.exec("DELETE FROM cal_resources WHERE calendar = ?", c.id);
+            this.sql.exec("INSERT INTO cal_resources (calendar, href, etag, ics) VALUES (?, 'ics', NULL, ?)", c.id, text);
+            await this.rebuildCalDAV(c.id, a.emails, from, to, true);
+            this.sql.exec("UPDATE cal_calendars SET ctag = ?, synced_at = ? WHERE id = ?", hash, this.now(), c.id);
+            changed = true;
+          }
+        }
+      } else if (a.kind === "caldav") {
         const client = await this.davClient(a);
         if (!onlyCalendar) {
           const cals = await client.calendars(a.url!);
@@ -404,7 +449,8 @@ export class CalendarService {
   }
 
   /// CalDAV：把存下来的 .ics 展开成每一次
-  private async rebuildCalDAV(calId: string, emails: string[], from: number, to: number) {
+  /// feed：整个订阅是一个文件，事件的 id 要带上 UID 区分
+  private async rebuildCalDAV(calId: string, emails: string[], from: number, to: number, feed = false) {
     const tz = this.d.timeZone();
     this.sql.exec("DELETE FROM cal_events WHERE calendar = ?", calId);
     const mine = new Set(emails);
@@ -417,7 +463,7 @@ export class CalendarService {
         const isOrganizer = !e.organizer || mine.has(e.organizer);
         const allDay = "date" in o.start;
         await this.insertEvent({
-          id: `${calId.slice(0, 8)}${await shortHash(`${r.href}|${o.key}`)}`,
+          id: `${calId.slice(0, 8)}${await shortHash(feed ? `${r.href}|${e.uid}|${o.key}` : `${r.href}|${o.key}`)}`,
           calendar: calId, ref: r.href, uid: e.uid, occ_key: o.key, series_ref: null,
           start: timeOf(o.start, tz), end: timeOf(o.end, tz), all_day: allDay ? 1 : 0,
           start_date: "date" in o.start ? o.start.date : null, end_date: "date" in o.end ? o.end.date : null,
@@ -614,6 +660,7 @@ export class CalendarService {
     const r = this.row(id);
     const { cal, account } = this.calendarOf(r.calendar);
     if (r.is_organizer || !r.self_status) throw new CalendarError("这不是别人发来的邀请");
+    if (!cal.writable) throw new CalendarError("这个日历是只读的，请在原来的日历 App 里回复");
     if (account.kind === "caldav") {
       const res = this.sql.exec<{ etag: string | null; ics: string }>("SELECT etag, ics FROM cal_resources WHERE calendar = ? AND href = ?", cal.id, r.ref).toArray()[0];
       const out = res && setPartstat(res.ics, account.emails, status);
@@ -654,7 +701,10 @@ export class CalendarService {
         if (this.hasAccounts()) void this.syncIfDue(2 * 60_000).catch(() => undefined);
         return json({ accounts: this.accounts(), calendars: this.calendars(), prefs: this.prefs(), agentCalendar: this.agentCalendar()?.id ?? null, google: this.d.google.configured(), logs: this.logs(30) });
       }
-      if (sub === "accounts" && m === "POST") return json({ account: await this.addCalDAV(await body()) });
+      if (sub === "accounts" && m === "POST") {
+        const b = await body();
+        return json({ account: b.preset === "ics" ? await this.addICS(b) : await this.addCalDAV(b) });
+      }
       if (sub === "accounts" && m === "DELETE") { this.removeAccount(q.get("id") ?? ""); return json({ ok: true }); }
       if (sub === "google" && m === "POST") {
         // 连日历，可以顺便连同一个账号的 Gmail
@@ -916,4 +966,18 @@ function toEvent(r: EventRow): CalEvent {
     organizer: r.organizer, isOrganizer: !!r.is_organizer, selfStatus: r.self_status, attendees: JSON.parse(r.attendees),
     recurring: !!r.recurring, agent: !!r.agent, url: r.url,
   };
+}
+
+/// webcal:// → https://；只接受 https（本机调试的 http://localhost 例外）
+export function normalizeICSUrl(raw: string): string {
+  let url = raw.trim().replace(/^webcals?:\/\//i, "https://");
+  if (!/^https:\/\//i.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//i.test(url)) throw new CalendarError("请填写以 https:// 或 webcal:// 开头的日历订阅地址（.ics）");
+  try { url = new URL(url).toString(); } catch { throw new CalendarError("地址格式不对"); }
+  return url;
+}
+
+/// 订阅里写的日历名（X-WR-CALNAME）
+function icsName(cal: { props: { name: string; value: string }[] }): string {
+  const v = cal.props.find((p) => p.name === "X-WR-CALNAME")?.value;
+  return v ? unescapeText(v).trim() : "";
 }

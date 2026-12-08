@@ -4,7 +4,7 @@ import { lang, locale, t } from "./i18n";
 
 export interface CalAccount {
   id: string;
-  kind: "caldav" | "google";
+  kind: "caldav" | "google" | "ics";
   preset: string;
   name: string;
   url: string | null;

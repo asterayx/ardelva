@@ -264,6 +264,17 @@ sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com
 | 沙盒隔离 | Cloudflare 的容器隔离 | 普通 Docker 容器（不联网）。企业环境建议加 gVisor 等更强的隔离，并放在单独的机器上 |
 | 高可用 | Cloudflare 负责 | 每日备份；需要时可以加热备机器 |
 
+### 6.1 Google 日历和 Gmail：AI 访问的规定
+
+Google 规定从 2027 年 2 月 1 日起，**外部** AI 工具读写 Gmail、Google 日历、Drive，要走 Google 托管的 MCP 服务器（或官方 CLI），不能再直接调 REST 接口；组织**内部**自用的 AI 不受这一条限制。我们的做法：
+
+| 部署 | Google OAuth 客户端 | 助理读写 Google（`mail_search`、`mail_read`、建 / 改日程、邮件待办的判断） | 后台同步（日历页显示） |
+|---|---|---|---|
+| 私有化 / 公司内部自用（现在） | 客户自己 Workspace 组织下的项目，同意屏幕选「内部」，只能连本公司账号 | REST（现在的实现） | REST |
+| 云端版对外开放（以后） | 我们的项目，「外部」 | 改走 MCP（未实现，到时加环境变量切换） | REST |
+
+个人账户（@gmail.com）连不了「内部」类型的客户端，改用不经过 Google 授权的方式：邮件用应用专用密码走 IMAP，日历用「iCal 格式的私密地址」添加 ICS 订阅（只读）。
+
 ---
 
 图由 [`diagrams.py`](diagrams.py) 生成（`python3 docs/architecture/diagrams.py docs/architecture`），改图时改脚本再重新生成。

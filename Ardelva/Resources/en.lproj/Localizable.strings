@@ -1526,3 +1526,10 @@
 "连接后在网页的「日历」里统一查看和修改，助理也能查日程、找空档。「计划」里的日程直接读手机自带的日历，不用在这里连接。左滑断开。" = "Once connected, view and edit everything in Calendar on the web, and the assistant can check your schedule and find free time. Plan reads the phone's own calendars directly, no need to connect them here. Swipe left to disconnect.";
 "默认（%@）" = "Default (%@)";
 "午休" = "Lunch";
+"ICS 订阅（只读）" = "ICS subscription (read-only)";
+"只读订阅 · %@" = "Read-only subscription · %@";
+"订阅地址" = "Subscription address";
+"名称（可不填）" = "Name (optional)";
+"只读：能在日历里看到、助理能查日程和找空档，但不能新建或修改。Google 日历：网页版「设置 → 选中日历 → 集成日历 → iCal 格式的私密地址」；Outlook：「设置 → 日历 → 共享日历 → 发布日历」的 ICS 链接。" = "Read-only: events show in Calendar and the assistant can check your schedule and find free time, but can't create or change events. Google Calendar (web): Settings → pick the calendar → Integrate calendar → Secret address in iCal format. Outlook: Settings → Calendar → Shared calendars → Publish a calendar, ICS link.";
+"私密地址相当于密码：服务器加密保存，只用来定时读取，之后不再显示。地址泄露了可以在原日历里重置。" = "A secret address works like a password: it's stored encrypted on the server, only used to fetch the calendar, and not shown again. If it leaks, reset it in the original calendar.";
+"添加 ICS 订阅" = "Add an ICS subscription";

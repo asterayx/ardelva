@@ -387,3 +387,43 @@ test("Google：旧版存在日历里的授权搬到共用的授权里", async ()
   assert.equal(secrets.get(`calendar.${acc.id}`), undefined);
   assert.equal(s.events(sh(2026, 12, 7), sh(2026, 12, 8))[0].title, "周会");
 });
+
+test("服务：ICS 订阅（只读）：webcal 地址、两个单次事件不撞 id、地址不外露、内容没变不重写、不能写", async () => {
+  const FEED = [
+    "BEGIN:VCALENDAR", "VERSION:2.0", "X-WR-CALNAME:我的个人日历",
+    "BEGIN:VEVENT", "UID:a1", "DTSTART:20261208T020000Z", "DTEND:20261208T030000Z", "SUMMARY:看牙", "END:VEVENT",
+    "BEGIN:VEVENT", "UID:a2", "DTSTART:20261208T020000Z", "DTEND:20261208T030000Z", "SUMMARY:同一时间的另一件事", "END:VEVENT",
+  ].join("\r\n") + "\r\n" + STANDUP.replace(/^BEGIN:VCALENDAR[\s\S]*?(?=BEGIN:VEVENT)/, "");
+  const urls: string[] = [];
+  let body = FEED;
+  const fetcher: Fetcher = async (url) => {
+    urls.push(url);
+    if (url.includes("bad")) return new Response("nope", { status: 404 });
+    return new Response(body, { headers: { "content-type": "text/calendar" } });
+  };
+  const { s, secrets } = service(fetcher);
+  await assert.rejects(s.addICS({ url: "http://example.com/x.ics" }), /https/);
+  await assert.rejects(s.addICS({ url: "https://calendar.test/bad/basic.ics" }), /地址无效/);
+  const secret = "https://calendar.test/calendar/ical/me%40gmail.com/private-abc123/basic.ics";
+  const a = await s.addICS({ url: "webcal://calendar.test/calendar/ical/me%40gmail.com/private-abc123/basic.ics" });
+  assert.equal(urls.at(-1), secret, "webcal 换成 https");
+  assert.equal(a.kind, "ics");
+  assert.equal(a.name, "我的个人日历");
+  assert.equal(secrets.get(`calendar.${a.id}`), secret);
+  assert.ok(!JSON.stringify(s.accounts()).includes("private-abc123"), "私密地址不返回给前端");
+  const cal = s.calendars().find((c) => c.account === a.id)!;
+  assert.equal(cal.writable, false);
+  const evs = s.events(sh(2026, 12, 7), sh(2026, 12, 10));
+  assert.deepEqual(evs.map((e) => e.title).sort(), ["同一时间的另一件事", "站会", "站会", "看牙"].sort());
+  assert.equal(new Set(evs.map((e) => e.id)).size, evs.length);
+  assert.equal(s.agentCalendar(), null, "只读订阅不能当助理写入的日历");
+  await assert.rejects(s.create(cal.id, { title: "x", start: sh(2026, 12, 9, 9), end: sh(2026, 12, 9, 10) }), /只读/);
+  await assert.rejects(s.remove(evs[0].id), /只读/);
+  // 内容变了才重新展开
+  body = FEED.replace("看牙", "看牙（改期）");
+  await s.syncAccount(a.id);
+  assert.ok(s.events(sh(2026, 12, 7), sh(2026, 12, 10)).some((e) => e.title === "看牙（改期）"));
+  // 断开：地址一起删掉
+  s.removeAccount(a.id);
+  assert.equal(secrets.get(`calendar.${a.id}`), undefined);
+});

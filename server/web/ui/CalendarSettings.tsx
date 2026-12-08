@@ -1,4 +1,4 @@
-// 设置页的「日历」：连接 iCloud、飞书、其他 CalDAV、Google 账户，每个日历显示 / 算忙，助理写日历的权限和工作时间。
+// 设置页的「日历」：连接 iCloud、飞书、其他 CalDAV、Google 账户和 ICS 订阅地址（只读，个人账户不用 Google 授权），每个日历显示 / 算忙，助理写日历的权限和工作时间。
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Trash2 } from "lucide-react";
 import { CalAPI, type CalAccount, type CalCalendar, type CalPrefs, type CalSetup } from "../lib/calendar";
@@ -80,6 +80,8 @@ export function CalendarSection() {
           also={t("同时连接这个账号的 Gmail（把客户询价、该回复的邮件等整理成待办，只读）")}
           onCancel={() => setAdding(null)}
           start={(also) => CalAPI.googleStart(also)} />
+      ) : adding === "ics" ? (
+        <AddICS onCancel={() => setAdding(null)} onAdded={() => { setAdding(null); load(); }} />
       ) : adding ? (
         <AddAccount preset={adding} onCancel={() => setAdding(null)} onAdded={() => { setAdding(null); load(); }} />
       ) : (
@@ -96,6 +98,7 @@ export function CalendarSection() {
             <button className="btn sm" onClick={() => setAdding("feishu")}>+ {t("飞书")}</button>
             <button className="btn sm" onClick={() => setAdding("google")} disabled={!s.google} title={s.google ? "" : t("服务器还没有配置 Google 应用（GOOGLE_CLIENT_ID、GOOGLE_CLIENT_SECRET）")}>+ Google</button>
             <button className="btn sm" onClick={() => setAdding("other")}>+ {t("其他 CalDAV")}</button>
+            <button className="btn sm" onClick={() => setAdding("ics")} title={t("只读订阅，例如 Google 日历的私密地址；个人 Google 账户用这个")}>+ {t("ICS 订阅")}</button>
           </div>
 
           {s.accounts.length > 0 && <>
@@ -211,6 +214,32 @@ function AddAccount({ preset, onCancel, onAdded }: { preset: string; onCancel: (
       <div className="modal-actions">
         <button className="btn ghost" onClick={onCancel} disabled={busy}>{t("返回")}</button>
         <button className="btn primary" onClick={submit} disabled={busy || !username || !password}>{busy ? t("正在连接…") : t("连接")}</button>
+      </div>
+    </div>
+  );
+}
+
+/// ICS 订阅：只读，地址相当于密码（服务器加密保存，不再显示）
+function AddICS({ onCancel, onAdded }: { onCancel: () => void; onAdded: () => void }) {
+  const [url, setURL] = useState("");
+  const [name, setName] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const submit = async () => {
+    setBusy(true); setError(null);
+    try { await CalAPI.addCalDAV({ preset: "ics", url, name: name.trim() || undefined, username: "", password: "" }); onAdded(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+  };
+  return (
+    <div>
+      <h4>{t("添加 ICS 订阅")}</h4>
+      <p className="cal-hint">{t("只读：能在日历里看到、助理能查日程和找空档，但不能新建或修改。Google 日历：网页版「设置 → 选中日历 → 集成日历 → iCal 格式的私密地址」；Outlook：「设置 → 日历 → 共享日历 → 发布日历」的 ICS 链接。")}</p>
+      <label className="field"><span>{t("订阅地址")}</span><input className="input" autoFocus value={url} onChange={(e) => setURL(e.target.value)} placeholder="https://… .ics / webcal://…" autoComplete="off" /></label>
+      <label className="field"><span>{t("名称（可不填）")}</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && url && submit()} /></label>
+      <p className="cal-hint">{t("私密地址相当于密码：服务器加密保存，只用来定时读取，之后不再显示。地址泄露了可以在原日历里重置。")}</p>
+      {error && <p className="error-text">{error}</p>}
+      <div className="modal-actions">
+        <button className="btn ghost" onClick={onCancel} disabled={busy}>{t("返回")}</button>
+        <button className="btn primary" onClick={submit} disabled={busy || !url.trim()}>{busy ? t("正在读取…") : t("添加")}</button>
       </div>
     </div>
   );
