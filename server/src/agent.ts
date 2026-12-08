@@ -198,6 +198,7 @@ export class UserAgent extends DurableObject<Env> {
       fileText: async (data) => (await officeToMarkdown(data, "docx")).out.markdown,
       wakeAt: (at) => { this.ctx.waitUntil(this.wakeAt(at)); },
       changed: (id) => this.emit({ type: "meeting_changed", meetingId: id }, false),
+      notify: (title, body, notePath) => { this.ctx.waitUntil(this.pushNote(this.trError(title), body, notePath)); },
     });
     this.meetings.init();
     // Google 账号授权：日历和 Gmail 共用

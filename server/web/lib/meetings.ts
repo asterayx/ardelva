@@ -48,6 +48,9 @@ export const MeetingsAPI = {
   importText: (id: string, text: string) => api<{ lines: number }>("POST", `/meetings/${id}/import`, { text }),
   importFile: (id: string, file: File) =>
     api<{ lines: number }>("POST", `/meetings/${id}/import?${qs({ name: file.name })}`, file, { headers: { "content-type": file.type || "application/octet-stream" } }),
+  /// 整理在服务器后台做（断开了也会做完）：最近一次的状态和结果
+  enhanceState: (id: string) => api<{ status: "none" | "running" | "done" | "failed"; result?: { content: string }; error?: string }>("GET", `/meetings/${id}/enhance`),
+  clearEnhance: (id: string) => api("DELETE", `/meetings/${id}/enhance`).catch(() => undefined),
   enhance: async (id: string, content: string, h: StreamHandlers) =>
     JSON.parse(await ndjson(`/meetings/${id}/enhance`, { content }, h)) as { content: string; noteId: string; path: string; baseRev: number },
 };

@@ -74,6 +74,16 @@ struct CloudAPI: Sendable {
 
     // MARK: 请求
 
+    /// 带登录信息的请求（后台 URLSession 上传用：请求体另给文件）
+    func authorizedRequest(_ method: String, _ path: String, contentType: String) throws -> URLRequest {
+        guard !base.isEmpty, !token.isEmpty else { throw CloudError.notConfigured }
+        var req = URLRequest(url: try url(path))
+        req.httpMethod = method
+        req.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        req.setValue(contentType, forHTTPHeaderField: "Content-Type")
+        return req
+    }
+
     /// 发出请求，返回响应体；非 2xx 时解析 {"error": "..."} 抛出
     func raw(_ method: String, _ path: String, body: Data? = nil, contentType: String = "application/json",
              timeout: TimeInterval = 60) async throws -> Data {

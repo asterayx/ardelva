@@ -236,3 +236,60 @@ test("整理笔记：保留原始记录，时间引用变成链接，再整理�
   assert.doesNotMatch(calls.prompts[1], /原始记录/);
   assert.equal(r2.content.match(/我的原始记录/g).length, 1);
 });
+
+test("整理笔记是后台任务：客户端断开也做完、存结果、推送；再连上接着收；接受后清掉", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>((r) => { release = r; });
+  const pushed: { title: string; body: string; path: string }[] = [];
+  const { m, notes } = setup({
+    complete: async (_s, _u, emit) => { await gate; emit({ delta: "x" }); return "## 结论\n\n- 好"; },
+    notify: (title, body, path) => pushed.push({ title, body, path }),
+  });
+  const { meeting } = await m.open({ title: "周会", start: T0 }, null);
+  await m.importTranscript(meeting.id, { text: "[00:00:05] 张三：开始" });
+  const deferred: Promise<unknown>[] = [];
+  const job = m.enhanceJob(meeting.id, null, (p) => deferred.push(p));
+  assert.equal(m.enhanceJob(meeting.id.toLowerCase(), null, (p) => deferred.push(p)), job, "正在整理：接上同一次");
+  assert.equal(deferred.length, 1);
+  assert.equal(m.enhanceState(meeting.id).status, "running");
+  // 没有客户端在听（锁屏断开了）
+  release();
+  await Promise.all(deferred);
+  const s = m.enhanceState(meeting.id);
+  assert.equal(s.status, "done");
+  assert.match(s.status === "done" ? s.result.content : "", /## 结论/);
+  assert.equal(pushed.length, 1);
+  assert.equal(pushed[0].title, "会议笔记整理好了");
+  assert.equal(pushed[0].path, notes.read({ id: meeting.noteId }).note.path);
+  m.clearEnhance(meeting.id);
+  assert.equal(m.enhanceState(meeting.id).status, "none");
+
+  // 有客户端在听：不推送
+  const j2 = m.enhanceJob(meeting.id, null, (p) => deferred.push(p));
+  const got: unknown[] = [];
+  j2.listeners.add((e) => got.push(e));
+  await j2.promise;
+  await Promise.all(deferred);
+  assert.equal(pushed.length, 1);
+  assert.ok(got.length > 0);
+
+  // 取消正在做的：做完直接丢掉，不推送
+  m.clearEnhance(meeting.id);
+  const j3 = m.enhanceJob(meeting.id, null, (p) => deferred.push(p));
+  m.clearEnhance(meeting.id);
+  await j3.promise;
+  await Promise.all(deferred);
+  assert.equal(pushed.length, 1);
+  assert.equal(m.enhanceState(meeting.id).status, "none");
+});
+
+test("整理笔记：服务重启后还标着进行中的算中断", async () => {
+  const { m } = setup({ complete: () => new Promise(() => undefined) });
+  const { meeting } = await m.open({ title: "会", start: T0 }, null);
+  await m.importTranscript(meeting.id, { text: "[00:00:05] 张三：开始" });
+  m.enhanceJob(meeting.id, null, () => undefined);
+  // 模拟新的对象（内存里没有这次任务）
+  (m as unknown as { jobs: Map<string, unknown> }).jobs.clear();
+  const s = m.enhanceState(meeting.id);
+  assert.equal(s.status, "failed");
+});

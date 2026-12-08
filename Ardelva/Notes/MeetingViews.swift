@@ -403,28 +403,54 @@ struct MeetingEnhanceSheet: View {
                     HStack {
                         Button("重新生成", systemImage: "arrow.counterclockwise") { run() }
                         Spacer()
-                        Button("放弃", role: .cancel) { dismiss() }
-                        Button("接受") { onAccept(new); dismiss() }.buttonStyle(.borderedProminent)
+                        Button("放弃", role: .cancel) { clear(); dismiss() }
+                        Button("接受") { onAccept(new); clear(); dismiss() }.buttonStyle(.borderedProminent)
                     }
                 }
             }
             .padding(16)
             .navigationTitle("整理笔记")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { task?.cancel(); dismiss() } } }
-            .onAppear { if task == nil { run() } }
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { task?.cancel(); if case .running = phase { clear() }; dismiss() } } }
+            .onAppear { if task == nil { run(resume: true) } }
             .onDisappear { task?.cancel() }
         }
     }
 
-    private func run() {
+    /// 服务器上最近一次整理的状态（整理在服务器后台做：锁屏、切走断开了也会做完，回来取结果）
+    private struct EnhanceState: Decodable {
+        struct Result: Decodable { var content: String }
+        var status: String
+        var result: Result?
+        var error: String?
+    }
+
+    private func state() async -> EnhanceState? {
+        guard let api = MeetingStore.shared.api else { return nil }
+        return try? await api.request("GET", "/meetings/\(CloudAPI.segment(meeting.id))/enhance", as: EnhanceState.self)
+    }
+
+    /// 接受、放弃或取消：服务器上的结果不要了
+    private func clear() {
+        guard let api = MeetingStore.shared.api else { return }
+        let id = meeting.id
+        Task { _ = try? await api.raw("DELETE", "/meetings/\(CloudAPI.segment(id))/enhance") }
+    }
+
+    /// resume：打开时先看服务器上有没有做好的结果（上次锁屏、切走时做完的），有就直接显示
+    private func run(resume: Bool = false) {
         task?.cancel()
         phase = .running
         chars = 0
         let id = meeting.id, content = self.content
         task = Task {
             guard let server = ServerAssist.current() else { phase = .error(String(localized: "没有登录云端")); return }
+            if resume, let s = await state(), s.status == "done", let c = s.result?.content {
+                phase = .result(c)
+                return
+            }
             do {
+                // 正在整理时服务器接上那一次，不重新开始
                 let raw = try await server.meetingEnhance(id: id, content: content) { d in
                     await MainActor.run { chars += d.count }
                 }
@@ -434,8 +460,32 @@ struct MeetingEnhanceSheet: View {
                 phase = .result(c)
             } catch {
                 guard !Task.isCancelled else { return }
-                phase = .error(error.localizedDescription)
+                // 连接断了（锁屏、切到别的 App、网络切换）：服务器还在整理，等它做完取结果
+                await poll(fallback: error.localizedDescription)
             }
         }
+    }
+
+    private func poll(fallback: String) async {
+        for _ in 0..<200 {
+            guard !Task.isCancelled else { return }
+            switch await state() {
+            case let s? where s.status == "running":
+                try? await Task.sleep(for: .seconds(3))
+            case let s? where s.status == "done":
+                if let c = s.result?.content { phase = .result(c) } else { phase = .error(fallback) }
+                return
+            case let s? where s.status == "failed":
+                phase = .error(s.error ?? fallback)
+                return
+            case .some:
+                phase = .error(fallback)
+                return
+            case nil:
+                // 还没网：稍等再问
+                try? await Task.sleep(for: .seconds(3))
+            }
+        }
+        phase = .error(fallback)
     }
 }

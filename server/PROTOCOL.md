@@ -332,6 +332,8 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 | `POST /api/meetings/:id/chunks?session=&track=me\|others\|room&seq=&at=&start=&duration=` | 一段录音（完整的音频文件，≤ 25 MB，`Content-Type` 是音频类型）。`at` 这一段开始的时间、`start` 这次录音开始的时间（毫秒）；同一 `session/track/seq` 重传会忽略。存进 R2（`u/<用户>/meetings/`），按 `at` 顺序逐段用当前的语音识别服务转写（热词加上会议标题、参会人），按时间插进转写稿；失败 30 秒起退避重试，5 次后在转写稿里留一行「（这一段没能转写：原因）」。识别服务对静音给出的套话会丢掉 |
 | `POST /api/meetings/:id/import` | 导入转写：JSON `{ text }`，或文件本体（`?name=xx.txt\|.vtt\|.srt\|.docx`）。认识 WebVTT（`<v 说话人>`）、SRT，以及「张三 00:00:05」下一行是内容、「[00:01:23] 张三：内容」「张三：内容」等写法，插进转写稿 |
 | `POST /api/meetings/:id/enhance` | 整理笔记（NDJSON 流，见「翻译、问答、语音」）：`{ content? }`（客户端编辑器里的当前内容，不给用服务器上的）。最后一行的 `text` 是 JSON `{ content, noteId, path, baseRev }`：整理后的会议笔记全文，**不保存**，客户端预览差异后自己保存。用户写的每一条都保留，围绕它补充转写稿里的细节，也补上漏记的决定、数字、分工；不编造，听不清的写「（录音里没听清）」；待办写成 `- [ ] 张三：事情 📅 2026-12-09`（会上说了日期才加）；`[03:12]` 换成 `[[转写稿#^t000312\|03:12]]`；第一次整理时把原来的笔记放进末尾折叠的 `> [!note]- 我的原始记录`，再整理时原样保留它、只重写上面的部分 |
+| `GET /api/meetings/:id/enhance` | 最近一次整理的状态：`{ status: "none" }`、`{ status: "running", started }`、`{ status: "done", result: { content, noteId, path, baseRev }, finished }` 或 `{ status: "failed", error, finished }`。整理是服务器后台任务：客户端断开（手机锁屏、切到别的 App）也会做完并存下结果，没有客户端在等时推送「会议笔记整理好了」；正在整理时再 `POST` 会接上那一次。客户端断线后用这个接口等结果 |
+| `DELETE /api/meetings/:id/enhance` | 接受、放弃或取消后清掉结果；正在整理的做完后直接丢掉，不推送 |
 
 录音保留（设置 `meetingAudioRetention`）：`0` 转写完就删（默认），`7` / `30` 天，`-1` 永久；过期的由 alarm 每小时清理。转写进度变化时发 `meeting_changed` 事件。
 

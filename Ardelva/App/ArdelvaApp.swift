@@ -146,6 +146,13 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         await MainActor.run { CloudPush.shared.open(id) }
     }
 
+    /// 会议录音在后台传完了（App 被系统唤醒）：交给上传队列处理
+    func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
+                     completionHandler: @escaping () -> Void) {
+        guard identifier == MeetingUploader.sessionID else { completionHandler(); return }
+        Task { @MainActor in MeetingUploader.shared.handleBackgroundEvents(completionHandler) }
+    }
+
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data) {
         let hex = deviceToken.map { String(format: "%02x", $0) }.joined()
         Task { @MainActor in CloudPush.shared.didRegister(token: hex) }

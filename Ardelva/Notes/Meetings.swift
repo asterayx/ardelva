@@ -2,6 +2,7 @@ import AVFoundation
 import EventKit
 import Foundation
 import Network
+import UIKit
 import UserNotifications
 
 // 会议笔记（iOS）：和网页一样，一场会议 = 会议笔记 + 转写稿，由服务器建、转写、整理（见 server/PROTOCOL.md「会议笔记」）。
@@ -295,11 +296,14 @@ final class MeetingRecorder {
     }
 }
 
-// MARK: - 上传队列（磁盘）
+// MARK: - 上传队列（磁盘 + 系统后台上传）
 
+/// 录好的段先存在磁盘上，交给系统的后台 URLSession 上传：锁屏、切到别的 App、App 被系统回收后，系统也会接着传完
+/// （传完时在后台唤醒 App，删掉已经传上去的文件）。服务器按 session + seq 去重、按时间排序，所以并行、乱序、重传都没关系
 @MainActor @Observable
 final class MeetingUploader {
     static let shared = MeetingUploader()
+    nonisolated static let sessionID = (Bundle.main.bundleIdentifier ?? "ardelva") + ".meeting-upload"
 
     struct Meta: Codable {
         var meetingId: String
@@ -314,9 +318,25 @@ final class MeetingUploader {
     /// 还没传上去的段数
     private(set) var pending = 0
     private(set) var lastError: String?
-    @ObservationIgnored private var running = false
     @ObservationIgnored private let monitor = NWPathMonitor()
     @ObservationIgnored private let dir: URL
+    @ObservationIgnored private let delegate = MeetingUploadDelegate()
+    @ObservationIgnored private lazy var session: URLSession = {
+        let c = URLSessionConfiguration.background(withIdentifier: Self.sessionID)
+        c.sessionSendsLaunchEvents = true
+        c.isDiscretionary = false
+        c.allowsCellularAccess = true
+        c.timeoutIntervalForResource = 7 * 86400
+        return URLSession(configuration: c, delegate: delegate, delegateQueue: nil)
+    }()
+    /// 已经交给系统在传的文件名
+    @ObservationIgnored private var inFlight: Set<String> = []
+    @ObservationIgnored private var scanning = false
+    @ObservationIgnored private var failures = 0
+    @ObservationIgnored private var retryTask: Task<Void, Never>?
+    /// 系统在后台传完、唤醒 App 处理时给的回调：处理完调用
+    @ObservationIgnored private var backgroundCompletion: (() -> Void)?
+    @ObservationIgnored private var observer: NSObjectProtocol?
 
     private init() {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -326,6 +346,9 @@ final class MeetingUploader {
             if p.status == .satisfied { Task { @MainActor in MeetingUploader.shared.kick() } }
         }
         monitor.start(queue: DispatchQueue(label: "meeting.uploader.path"))
+        observer = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { _ in
+            Task { @MainActor in MeetingUploader.shared.kick() }
+        }
         pending = items().count
     }
 
@@ -337,13 +360,81 @@ final class MeetingUploader {
         kick()
     }
 
-    /// 有网、App 回到前台、录完一段时调用
+    /// 系统在后台传完后唤醒 App（AppDelegate 转过来）：接上同一个后台会话，处理完事件后调用 completion
+    func handleBackgroundEvents(_ completion: @escaping () -> Void) {
+        backgroundCompletion = completion
+        _ = session
+    }
+
+    fileprivate func finishedBackgroundEvents() {
+        let c = backgroundCompletion
+        backgroundCompletion = nil
+        c?()
+    }
+
+    /// 有网、App 回到前台、录完一段时调用：还没交给系统的段都交出去
     func kick() {
-        guard !running else { return }
-        running = true
-        Task {
-            await run()
-            running = false
+        guard !scanning else { return }
+        scanning = true
+        session.getAllTasks { tasks in
+            let busy = Set(tasks.filter { $0.state == .running || $0.state == .suspended }.compactMap(\.taskDescription))
+            Task { @MainActor in
+                let me = MeetingUploader.shared
+                me.scanning = false
+                me.schedule(busy: busy)
+            }
+        }
+    }
+
+    private func schedule(busy: Set<String>) {
+        inFlight.formUnion(busy)
+        let todo = items().filter { !inFlight.contains($0.0.lastPathComponent) }
+        pending = items().count
+        guard !todo.isEmpty else { return }
+        guard let api = MeetingStore.shared.api else { lastError = String(localized: "没有登录云端，录音先存在手机上"); return }
+        for (file, m) in todo {
+            var q = URLComponents()
+            q.queryItems = [
+                URLQueryItem(name: "session", value: m.session), URLQueryItem(name: "track", value: m.track),
+                URLQueryItem(name: "seq", value: String(m.seq)), URLQueryItem(name: "at", value: String(m.at)),
+                URLQueryItem(name: "start", value: String(m.start)), URLQueryItem(name: "duration", value: String(m.duration)),
+            ]
+            guard let req = try? api.authorizedRequest("POST", "/meetings/\(CloudAPI.segment(m.meetingId))/chunks?" + (q.percentEncodedQuery ?? ""), contentType: "audio/mp4") else { continue }
+            let t = session.uploadTask(with: req, fromFile: file)
+            t.taskDescription = file.lastPathComponent
+            inFlight.insert(file.lastPathComponent)
+            t.resume()
+        }
+    }
+
+    /// 一段传完（成功、服务器不收、或者失败要重试）
+    fileprivate func finished(name: String, status: Int, body: Data, error: Error?) {
+        inFlight.remove(name)
+        let file = dir.appendingPathComponent(name)
+        if error == nil, (200..<300).contains(status) {
+            remove(file)
+            lastError = nil
+            failures = 0
+        } else if error == nil, (400..<500).contains(status), status != 401, status != 408, status != 429 {
+            // 服务器不收（会议被删了等）：丢掉这段
+            remove(file)
+            struct ErrorBody: Decodable { var error: String? }
+            lastError = (try? JSONDecoder().decode(ErrorBody.self, from: body))?.error ?? "HTTP \(status)"
+        } else if FileManager.default.fileExists(atPath: file.path) {
+            failures += 1
+            lastError = String(localized: "上传失败，稍后自动重试")
+            retryLater()
+        }
+        pending = items().count
+    }
+
+    private func retryLater() {
+        guard retryTask == nil else { return }
+        let delay = min(60, 3 * pow(2, Double(min(failures, 5))))
+        retryTask = Task {
+            try? await Task.sleep(for: .seconds(delay))
+            retryTask = nil
+            kick()
         }
     }
 
@@ -361,39 +452,25 @@ final class MeetingUploader {
         try? FileManager.default.removeItem(at: u)
         try? FileManager.default.removeItem(at: u.appendingPathExtension("json"))
     }
+}
 
-    private func run() async {
-        var tries = 0
-        while let item = items().first {
-            let (file, m) = item
-            guard let api = MeetingStore.shared.api else { lastError = String(localized: "没有登录云端，录音先存在手机上"); return }
-            guard let data = try? Data(contentsOf: file) else { remove(file); continue }
-            var q = URLComponents()
-            q.queryItems = [
-                URLQueryItem(name: "session", value: m.session), URLQueryItem(name: "track", value: m.track),
-                URLQueryItem(name: "seq", value: String(m.seq)), URLQueryItem(name: "at", value: String(m.at)),
-                URLQueryItem(name: "start", value: String(m.start)), URLQueryItem(name: "duration", value: String(m.duration)),
-            ]
-            do {
-                _ = try await api.raw("POST", "/meetings/\(CloudAPI.segment(m.meetingId))/chunks?" + (q.percentEncodedQuery ?? ""),
-                                      body: data, contentType: "audio/mp4", timeout: 120)
-                remove(file)
-                lastError = nil
-                tries = 0
-            } catch {
-                if let code = (error as? CloudError)?.statusCode, (400..<500).contains(code), code != 408, code != 429 {
-                    remove(file)   // 服务器不收（会议被删了等）：丢掉这段
-                    lastError = error.localizedDescription
-                } else {
-                    tries += 1
-                    lastError = String(localized: "上传失败，稍后自动重试")
-                    if tries >= 6 { pending = items().count; return }   // 等网络恢复或下次打开再传
-                    try? await Task.sleep(for: .seconds(min(60, 3 * pow(2, Double(tries)))))
-                }
-            }
-            pending = items().count
-        }
-        pending = 0
+/// 后台 URLSession 的回调（在它自己的串行队列上），结果交回主线程
+final class MeetingUploadDelegate: NSObject, URLSessionDataDelegate {
+    private var bodies: [Int: Data] = [:]
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        bodies[dataTask.taskIdentifier, default: Data()].append(data)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        let body = bodies.removeValue(forKey: task.taskIdentifier) ?? Data()
+        let status = (task.response as? HTTPURLResponse)?.statusCode ?? 0
+        let name = task.taskDescription ?? ""
+        Task { @MainActor in MeetingUploader.shared.finished(name: name, status: status, body: body, error: error) }
+    }
+
+    func urlSessionDidFinishEvents(forBackgroundURLSession session: URLSession) {
+        Task { @MainActor in MeetingUploader.shared.finishedBackgroundEvents() }
     }
 }
 

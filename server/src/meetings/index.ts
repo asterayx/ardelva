@@ -28,6 +28,8 @@ export interface MeetingDeps {
   complete: (system: string, user: string, emit: (e: StreamEvent) => void, signal: AbortSignal) => Promise<string>;
   /// docx 等文件转成文字
   fileText: (data: Uint8Array, name: string, type: string) => Promise<string>;
+  /// 整理笔记在后台做完了、发起的客户端已经断开（App 锁屏、切走）：推送通知，点开打开会议笔记
+  notify?: (title: string, body: string, notePath: string) => void;
   /// 有失败的段要在 at 时重试：让 alarm 不晚于这个时间
   wakeAt: (at: number) => void;
   /// 转写状态变了（客户端刷新进度）
@@ -79,9 +81,17 @@ export class MeetingError extends Error {
   constructor(message: string, public status = 400) { super(message); }
 }
 
+export type EnhanceState =
+  | { status: "none" }
+  | { status: "running"; started: number }
+  | { status: "done"; result: { content: string; noteId: string; path: string; baseRev: number }; finished: number }
+  | { status: "failed"; error: string; finished: number };
+
 export class MeetingService {
   private busy = false;
   private lastCleanup = 0;
+  /// 正在整理的会议：手机锁屏、切走断开了也接着做完，结果存起来；重新连上的客户端接着收进度
+  private jobs = new Map<string, { listeners: Set<(e: StreamEvent) => void>; promise: Promise<string>; discarded?: boolean }>();
 
   constructor(private d: MeetingDeps) {}
 
@@ -100,6 +110,60 @@ export class MeetingService {
         PRIMARY KEY (meeting, session, track, seq)
       )`);
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS meeting_chunks_status ON meeting_chunks(status, next_try)");
+    this.d.sql.exec(`
+      CREATE TABLE IF NOT EXISTS meeting_enhance (
+        meeting TEXT PRIMARY KEY, status TEXT NOT NULL, result TEXT, error TEXT, started INTEGER NOT NULL, finished INTEGER
+      )`);
+  }
+
+  // MARK: 整理笔记（后台任务）
+
+  /// 开始整理（已经在整理就接上那一次）。不跟着请求取消：客户端断开了也做完，结果存在 meeting_enhance 里
+  enhanceJob(id: string, content: string | null | undefined, defer: (p: Promise<unknown>) => void) {
+    id = id.toUpperCase();
+    const cur = this.jobs.get(id);
+    if (cur) return cur;
+    const listeners = new Set<(e: StreamEvent) => void>();
+    this.d.sql.exec("INSERT OR REPLACE INTO meeting_enhance (meeting, status, result, error, started, finished) VALUES (?, 'running', NULL, NULL, ?, NULL)", id, Date.now());
+    const promise = this.enhance(id, (e) => { for (const l of listeners) l(e); }, new AbortController().signal, content);
+    const job: { listeners: Set<(e: StreamEvent) => void>; promise: Promise<string>; discarded?: boolean } = { listeners, promise };
+    this.jobs.set(id, job);
+    const finish = (ok: boolean, result: string | null, error: string | null) => {
+      this.jobs.delete(id);
+      // 用户点了取消：结果不要了，也不推送
+      if (job.discarded) { this.d.sql.exec("DELETE FROM meeting_enhance WHERE meeting = ?", id); return; }
+      this.d.sql.exec("UPDATE meeting_enhance SET status = ?, result = ?, error = ?, finished = ? WHERE meeting = ?", ok ? "done" : "failed", result, error, Date.now(), id);
+      this.d.changed(id);
+      // 没有客户端在等（锁屏、切走、关了网页）：推送
+      const r = this.row(id);
+      const note = r ? this.d.notes.find({ id: r.note_id }) : null;
+      if (!listeners.size && r && note && !note.deleted) this.d.notify?.(ok ? "会议笔记整理好了" : "会议笔记没有整理成", ok ? r.title : `${r.title}：${error}`, note.path);
+    };
+    defer(promise.then((r) => finish(true, r, null), (e) => finish(false, null, e instanceof Error ? e.message : String(e))));
+    return job;
+  }
+
+  /// 最近一次整理的状态和结果（客户端断开后回来取）
+  enhanceState(id: string): EnhanceState {
+    id = id.toUpperCase();
+    const r = this.rows<{ status: string; result: string | null; error: string | null; started: number; finished: number | null }>(
+      "SELECT status, result, error, started, finished FROM meeting_enhance WHERE meeting = ?", id)[0];
+    if (!r) return { status: "none" };
+    if (r.status === "running") {
+      // 服务重启过，那次整理没做完
+      if (!this.jobs.has(id)) return { status: "failed", error: "整理中断了，请重新生成", finished: r.started };
+      return { status: "running", started: r.started };
+    }
+    if (r.status === "done" && r.result) return { status: "done", result: JSON.parse(r.result), finished: r.finished ?? r.started };
+    return { status: "failed", error: r.error ?? "整理失败", finished: r.finished ?? r.started };
+  }
+
+  /// 接受、放弃了结果，或者取消了正在做的整理：清掉（正在做的做完后直接丢掉，不推送）
+  clearEnhance(id: string) {
+    id = id.toUpperCase();
+    const job = this.jobs.get(id);
+    if (job) job.discarded = true;
+    else this.d.sql.exec("DELETE FROM meeting_enhance WHERE meeting = ?", id);
   }
 
   private rows<T extends Record<string, SqlStorageValue>>(q: string, ...args: unknown[]): T[] {
@@ -446,8 +510,15 @@ export class MeetingService {
       if (act === "enhance" && m === "POST") {
         this.get(id);
         const b = await req.json<{ content?: string }>().catch(() => ({} as { content?: string }));
-        return ndjson((emit, signal) => this.enhance(id, emit, signal, b.content));
+        const job = this.enhanceJob(id, b.content, defer);
+        return ndjson(async (emit, signal) => {
+          job.listeners.add(emit);
+          signal.addEventListener("abort", () => job.listeners.delete(emit), { once: true });
+          try { return await job.promise; } finally { job.listeners.delete(emit); }
+        });
       }
+      if (act === "enhance" && m === "GET") { this.get(id); return json(this.enhanceState(id)); }
+      if (act === "enhance" && m === "DELETE") { this.clearEnhance(id); return json({ ok: true }); }
       return json({ error: "接口不存在" }, 404);
     } catch (e) {
       if (e instanceof MeetingError || e instanceof NoteError) return json({ error: e.message }, e.status);

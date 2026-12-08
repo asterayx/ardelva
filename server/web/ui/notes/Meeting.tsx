@@ -292,6 +292,16 @@ function EnhanceModal({ meeting, editor, onClose }: { meeting: Meeting; editor: 
       const r = await MeetingsAPI.enhance(meeting.id, snap.current, { signal: ac.signal, onDelta: (d) => { chars += d.length; setPhase({ k: "running", chars }); } });
       if (!ac.signal.aborted) setPhase({ k: "result", content: r.content });
     } catch (e) {
+      if (ac.signal.aborted) return;
+      // 连接断了（手机锁屏、切走、网络切换）：服务器还在整理，等它做完取结果
+      for (let i = 0; i < 200 && !ac.signal.aborted; i++) {
+        const s = await MeetingsAPI.enhanceState(meeting.id).catch(() => null);
+        if (ac.signal.aborted) return;
+        if (s?.status === "done" && s.result) { setPhase({ k: "result", content: s.result.content }); return; }
+        if (s?.status === "failed") { setPhase({ k: "error", msg: s.error ?? errorText(e) }); return; }
+        if (s && s.status !== "running") break;
+        await new Promise((r) => setTimeout(r, 3000));
+      }
       if (!ac.signal.aborted) setPhase({ k: "error", msg: errorText(e) });
     }
   };
@@ -304,11 +314,13 @@ function EnhanceModal({ meeting, editor, onClose }: { meeting: Meeting; editor: 
     if (!h || !v) return;
     if (v.state.doc.toString() !== snap.current) { setPhase({ k: "error", msg: t("整理期间笔记又改过了，请重新生成") }); return; }
     h.replaceAll(phase.content, 0);
+    void MeetingsAPI.clearEnhance(meeting.id);
     onClose();
   };
   const diff = useMemo(() => phase.k !== "result" ? []
     : mode === "source" ? compactDiff(lineDiff(snap.current, phase.content)) : blockDiff(snap.current, phase.content), [phase, mode]);
-  const close = () => { abort.current?.abort(); onClose(); };
+  // 放弃或取消：服务器上的结果（或者正在做的）不要了
+  const close = () => { abort.current?.abort(); void MeetingsAPI.clearEnhance(meeting.id); onClose(); };
 
   return (
     <Modal title={t("整理笔记")} onClose={close} actions={<>
