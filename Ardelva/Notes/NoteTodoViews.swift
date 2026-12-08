@@ -121,8 +121,7 @@ struct TodoSections: View {
     }
 
     private func open(_ t: NoteTodo.Task) {
-        notes.prepareOpen(t)
-        path.append(.note(t.path))
+        path.append(.note(notes.openTarget(t)))
     }
 
     private func act(_ f: () throws -> Void) {
@@ -292,6 +291,16 @@ enum TodoQueryRender {
 }
 
 extension NotesStore {
+    /// 点待办要打开的笔记：带「详情」链接的（邮件待办）直接打开详情页，否则打开待办所在的笔记并把光标放到那一行
+    func openTarget(_ t: NoteTodo.Task) -> String {
+        if let link = NotePaths.parseLinks(t.text).first(where: { ["详情", "details"].contains($0.alias?.lowercased() ?? "") }),
+           let p = NotePaths.resolve(link.target, in: markdownPaths, from: t.path) {
+            return p
+        }
+        prepareOpen(t)
+        return t.path
+    }
+
     /// 打开待办所在的笔记前调用：光标放到那一行
     func prepareOpen(_ t: NoteTodo.Task) {
         let lines = read(t.path).components(separatedBy: "\n")

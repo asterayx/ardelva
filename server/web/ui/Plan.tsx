@@ -10,6 +10,7 @@ import { useTodoSync, type TaskItem } from "../lib/todo";
 import { AgendaPanel } from "./notes/Meeting";
 import { TaskRow, TodoPanel } from "./notes/Todos";
 import { setPendingLine } from "./notes/Templates";
+import { parseLinks, resolveLink, useNotes } from "../lib/notes";
 import { CalendarPage } from "./Calendar";
 import { TopBar } from "./common";
 import { t, tx } from "../lib/i18n";
@@ -21,8 +22,21 @@ const VIEWS: { key: PlanView; href: string; label: string; icon: typeof Sun }[] 
   { key: "todo", href: "/plan/todo", label: t("待办"), icon: ListTodo },
 ];
 
-/// 打开待办所在的笔记，光标放到那一行
+/// 打开待办：带「详情」链接的（邮件待办）直接打开详情页；其余打开待办所在的笔记，光标放到那一行
 export function openTask(navigate: (to: string) => void, task: TaskItem) {
+  const detail = parseLinks(task.text).find((l) => ["详情", "details"].includes(l.alias?.trim().toLowerCase() ?? ""));
+  if (detail && !useNotes.getState().loaded) {
+    // 笔记列表还没拉下来（很少见）：拉完再打开
+    const fallback = () => { setPendingLine(task.noteId, task.line); navigate(`/notes/${task.noteId}`); };
+    void useNotes.getState().refresh().then(() => (useNotes.getState().loaded ? openTask(navigate, task) : fallback()), fallback);
+    return;
+  }
+  if (detail) {
+    const md = Object.values(useNotes.getState().notes).filter((n) => n.kind === "md");
+    const hit = resolveLink(detail.target, md.map((n) => n.path), task.path);
+    const note = hit ? md.find((n) => n.path === hit) : undefined;
+    if (note) { navigate(`/notes/${note.id}`); return; }
+  }
   setPendingLine(task.noteId, task.line);
   navigate(`/notes/${task.noteId}`);
 }

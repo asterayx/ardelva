@@ -168,10 +168,9 @@ struct CalendarAgendaView: View {
         })
     }
 
-    /// 到「笔记」标签页打开待办所在的笔记
+    /// 到「笔记」标签页打开待办所在的笔记（邮件待办直接打开详情页）
     private func openTask(_ t: NoteTodo.Task) {
-        notes.prepareOpen(t)
-        notes.openPath = t.path
+        notes.openPath = notes.openTarget(t)
         store.selectedTab = .notes
     }
 
