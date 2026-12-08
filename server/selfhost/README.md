@@ -50,6 +50,10 @@ sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com
 - **访问令牌**（默认）：`AUTH_TOKENS={"令牌":"用户ID", "另一个令牌":"另一个用户"}`，适合个人或小团队。每个用户 ID 有独立的对话、记忆和配置。
 - **账号登录（OIDC）**：填 `OIDC_ISSUER`、`OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET`，可以用客户自己的 Logto、Authentik、Keycloak 等。回调地址是 `https://域名/auth/callback`。
 
+## 连接 Google 日历和 Gmail（可选）
+
+客户用 Google Workspace 时，在客户自己的 Workspace 里建一个「内部」类型的 OAuth 客户端，回调地址填 `https://域名/auth/google/callback`，把 `GOOGLE_CLIENT_ID`、`GOOGLE_CLIENT_SECRET` 填进 `/var/lib/ardelva/ardelva.env` 后 `systemctl restart ardelva`。完整步骤（建项目、启用 API、同意屏幕、客户端、管理控制台放行、常见问题）见 [docs/google-workspace.md](../../docs/google-workspace.md)。不配置时，Gmail 用应用专用密码（IMAP）连接，Google 日历用 iCal 私密地址订阅（只读）。
+
 ## 升级
 
 ```bash

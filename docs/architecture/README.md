@@ -276,6 +276,8 @@ Google 规定从 2027 年 2 月 1 日起，**外部** AI 工具读写 Gmail、Go
 
 个人账户（@gmail.com）连不了「内部」类型的客户端，改用不经过 Google 授权的方式：邮件用应用专用密码走 IMAP，日历用「iCal 格式的私密地址」添加 ICS 订阅（只读）。
 
+在 Workspace 里建客户端、放行的操作步骤见 [google-workspace.md](../google-workspace.md)。
+
 ---
 
 图由 [`diagrams.py`](diagrams.py) 生成（`python3 docs/architecture/diagrams.py docs/architecture`），改图时改脚本再重新生成。
