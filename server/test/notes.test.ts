@@ -28,7 +28,15 @@ test("merge3：不同段落自动合并，同一处冲突", () => {
   assert.deepEqual(merge3(base, base.replace("第二段", "A"), base.replace("第二段", "B")), { ok: false });
   assert.deepEqual(merge3(base, base.replace("第二段", "A"), base.replace("第二段", "A")), { ok: true, text: base.replace("第二段", "A") });
   assert.deepEqual(merge3(base, base, base + "\n末尾"), { ok: true, text: base + "\n末尾" });
-  assert.equal(merge3(base, base + "\n甲", base + "\n乙").ok, false); // 两边都在末尾追加：顺序不确定，算冲突
+  // 两边都只在同一处插入新行：两份都留下，先服务器上已有的（ours），再这次上传的
+  assert.deepEqual(merge3(base, base + "\n甲", base + "\n乙"), { ok: true, text: base + "\n甲\n乙" });
+  assert.deepEqual(merge3(base, base + "\n甲", base + "\n甲\n乙"), { ok: true, text: base + "\n甲\n乙" });
+  // 手帐：服务器往随心聊记了一条，手机上同时也在随心聊末尾记了一条
+  const j = "# 12-08\n\n## 随手记\n\n- 09:00 a\n\n## 随心聊\n\n- 10:00 b\n";
+  assert.deepEqual(merge3(j, j.replace("- 10:00 b\n", "- 10:00 b\n- 23:30 c\n"), j.replace("- 10:00 b\n", "- 10:00 b\n- 23:31 我\n")),
+    { ok: true, text: j.replace("- 10:00 b\n", "- 10:00 b\n- 23:30 c\n- 23:31 我\n") });
+  // 一边插入、另一边改了紧挨着的那一行：还是冲突
+  assert.equal(merge3(base, base.replace("第三段", "三改"), base + "\n乙").ok, false);
 });
 
 test("路径规范化", () => {

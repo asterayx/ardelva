@@ -96,7 +96,27 @@ struct NotesFolderView: View {
                 }
             } else {
                 if folder.isEmpty, cloud.isActive, let e = notes.syncError {
-                    Label(e, systemImage: "exclamationmark.triangle").appFont(.footnote).foregroundStyle(.red)
+                    // 冲突时点一下打开副本对照；右边的 × 关掉提示
+                    HStack(alignment: .top, spacing: 8) {
+                        Button {
+                            if let p = notes.syncConflictPath, notes.exists(p) { open(p) }
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Label(e, systemImage: "exclamationmark.triangle").appFont(.footnote).foregroundStyle(.red)
+                                if notes.syncConflictPath.map(notes.exists) == true {
+                                    Text("点这里打开副本，把需要的内容合并回原文后删掉副本").appFont(.caption).foregroundStyle(Theme.secondaryInk)
+                                }
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        Spacer(minLength: 0)
+                        Button {
+                            notes.syncError = nil
+                            notes.syncConflictPath = nil
+                        } label: { Image(systemName: "xmark").appFont(.footnote).foregroundStyle(Theme.tertiaryInk) }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("关闭提示")
+                    }
                 }
                 if folder.isEmpty, let id = MeetingRecorder.shared.meetingID {
                     // 正在录音：点一下回到那场会议的笔记

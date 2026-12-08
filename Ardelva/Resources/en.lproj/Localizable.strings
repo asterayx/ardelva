@@ -1549,3 +1549,7 @@
 "例如：下周二下午三点和张三评审方案，一小时，3 楼会议室" = "E.g. \"Design review with Sam next Tuesday at 3pm, one hour, room 3\"";
 "助理会参考你的日历和工作时间填好时间、地点，再打开编辑界面让你检查后保存。" = "The assistant uses your calendar and working hours to fill in the time and place, then opens the editor so you can check it and save.";
 "填写" = "Fill in";
+
+/* 同步冲突提示 */
+"点这里打开副本，把需要的内容合并回原文后删掉副本" = "Tap to open the copy, merge anything you need back into the original, then delete the copy";
+"关闭提示" = "Dismiss";

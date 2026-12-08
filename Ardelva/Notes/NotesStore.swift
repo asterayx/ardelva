@@ -59,6 +59,8 @@ final class NotesStore {
     private(set) var recentVersion = 0
     private(set) var lastSync: Date?
     var syncError: String?
+    /// 上次同步冲突时另存的副本（提示可以点开它，对照后合并、删除）
+    var syncConflictPath: String?
 
     @ObservationIgnored private var state = SyncState()
     @ObservationIgnored private var again = false
@@ -813,6 +815,7 @@ final class NotesStore {
         if let cf = r.conflict {
             try writeLocal(cf.path, data: Data(content.utf8))
             setEntry(cf)
+            syncConflictPath = cf.path
             syncError = String(localized: "「\(NotePaths.baseName(path))」在别处也改了同一处，你的版本另存为「\(NotePaths.baseName(cf.path))」")
         }
     }
