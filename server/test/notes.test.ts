@@ -794,3 +794,32 @@ test("英文账号：默认模板、手帐、附件和 AI 对话文件夹用英�
   assert.equal(s.folder("attachments"), "附件");
   assert.equal(s.folder("skills"), "Skills");
 });
+
+test("同一个客户端接连上传的各版是一条线：版本号没跟上也不算冲突；中间被服务器合并过的照样合并", async () => {
+  const { s } = service();
+  const a = await s.saveMd({ path: "日记/今天.md", content: "# 今天\n\n## 今日要事\n\n- [ ] \n\n## 随心聊\n", baseRev: 0, client: "S1" }, "iPhone");
+  // 手机上传了写到一半的（rev 2），但没来得及记下新版本号，接着又用 baseRev 1 上传写完的
+  await s.saveMd({ id: a.note.id, path: "日记/今天.md", content: "# 今天\n\n## 今日要事\n\n- [ ] 下午和张三\n\n## 随心聊\n", baseRev: 1, client: "S1" }, "iPhone");
+  const r = await s.saveMd({ id: a.note.id, path: "日记/今天.md", content: "# 今天\n\n## 今日要事\n\n- [ ] 下午和张三过预算\n\n## 随心聊\n", baseRev: 1, client: "S1" }, "iPhone");
+  assert.equal(r.conflict, undefined);
+  assert.match((await s.read({ id: a.note.id })).content ?? "", /- \[ \] 下午和张三过预算\n\n## 随心聊/);
+  assert.doesNotMatch((await s.read({ id: a.note.id })).content ?? "", /下午和张三\n/);
+
+  // 别的客户端（另一台设备）用旧版本号改同一处：照旧冲突
+  const other = await s.saveMd({ id: a.note.id, path: "日记/今天.md", content: "# 今天\n\n## 今日要事\n\n- [ ] 写周报\n\n## 随心聊\n", baseRev: 1, client: "S2" }, "Mac");
+  assert.ok(other.conflict);
+
+  // 服务器在中间合并过（同时有别处记了随心聊）：以客户端交上来的原文为基准，接着改的和别处记的都留下
+  const curR = await s.read({ id: a.note.id });
+  const cur = curR.note;
+  await s.saveMd({ id: a.note.id, path: "日记/今天.md", content: (curR.content ?? "") + "\n- 23:30 首页说的话\n", baseRev: cur.rev }, null);
+  const sent = "# 今天\n\n## 今日要事\n\n- [ ] 下午和张三过预算\n- [ ] 订机票\n\n## 随心聊\n";
+  const m = await s.saveMd({ id: a.note.id, path: "日记/今天.md", content: sent, baseRev: cur.rev, client: "S1" }, "iPhone");
+  assert.ok(m.content?.includes("首页说的话"));
+  const more = sent.replace("- [ ] 订机票", "- [ ] 订机票和酒店");
+  const r2 = await s.saveMd({ id: a.note.id, path: "日记/今天.md", content: more, baseRev: cur.rev, client: "S1" }, "iPhone");
+  assert.equal(r2.conflict, undefined);
+  const final = (await s.read({ id: a.note.id })).content ?? "";
+  assert.match(final, /订机票和酒店/);
+  assert.match(final, /首页说的话/);
+});

@@ -982,7 +982,7 @@ export class UserAgent extends DurableObject<Env> {
     // 页面上的页面修改建议（实现在记忆服务）：/api/notes/suggestions、/api/notes/<笔记 id>/suggestions
     if (seg[0] === "notes" && m === "GET" && seg.length === 2 && seg[1] === "suggestions") return this.memory.handleHTTP(req, "/suggestions");
     if (seg[0] === "notes" && m === "GET" && seg.length === 3 && seg[2] === "suggestions") return this.memory.handleHTTP(req, `/suggestions/${encodeURIComponent(seg[1])}`);
-    if (seg[0] === "notes") return this.notes.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null);
+    if (seg[0] === "notes") return this.notes.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null, sid);
 
     if (seg[0] === "memory") return this.memory.handleHTTP(req, path.replace(/^\/memory/, ""));
 

@@ -87,6 +87,8 @@ const TRASH_GROUP_MS = 120_000;
 export type NoteTaskItem = NoteTask & { noteId: string; path: string; rev: number };
 
 const KEEP_REVS = 50;
+/// 写一版的是谁：client 见 saveMd；sent 是服务器合并前客户端交上来的原文
+type Writer = { client: string | null; sent?: string };
 const BUILTIN_TYPE_NAMES = BUILTIN_TYPES.map((t) => `${t.type}（${t.category}）`).join("、");
 const UUID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/;
 const enc = new TextEncoder();
@@ -125,6 +127,10 @@ export class NotesService {
         note_id TEXT NOT NULL, rev INTEGER NOT NULL, content TEXT NOT NULL, hash TEXT NOT NULL,
         mtime INTEGER NOT NULL, device TEXT, PRIMARY KEY (note_id, rev)
       )`);
+    // client：写这一版的客户端（登录会话，网页再加上标签页）；sent：服务器合并时，客户端交上来的原文（合并前）
+    for (const col of ["client TEXT", "sent TEXT"]) {
+      try { this.d.sql.exec(`ALTER TABLE note_revs ADD COLUMN ${col}`); } catch { /* 已经有了 */ }
+    }
     this.d.sql.exec("CREATE TABLE IF NOT EXISTS notes_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
     // 回收站：删除时的内容和附件文件留在这里，到期或手动清空时才真正删掉
     this.d.sql.exec(`
@@ -632,12 +638,13 @@ export class NotesService {
     return false;
   }
 
-  private saveRev(id: string, rev: number, content: string, hash: string, mtime: number, device: string | null) {
-    this.d.sql.exec("INSERT OR REPLACE INTO note_revs (note_id, rev, content, hash, mtime, device) VALUES (?, ?, ?, ?, ?, ?)", id, rev, content, hash, mtime, device);
+  private saveRev(id: string, rev: number, content: string, hash: string, mtime: number, device: string | null, by?: Writer) {
+    this.d.sql.exec("INSERT OR REPLACE INTO note_revs (note_id, rev, content, hash, mtime, device, client, sent) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+      id, rev, content, hash, mtime, device, by?.client ?? null, by?.sent ?? null);
     this.d.sql.exec("DELETE FROM note_revs WHERE note_id = ? AND rev <= ?", id, rev - KEEP_REVS);
   }
 
-  private writeMd(id: string, path: string, content: string, hash: string, rev: number, mtime: number, device: string | null, created?: number): Row {
+  private writeMd(id: string, path: string, content: string, hash: string, rev: number, mtime: number, device: string | null, created?: number, by?: Writer): Row {
     const seq = this.nextSeq();
     const now = Date.now();
     const links = [...new Set(parseLinks(content).map((l) => linkKey(l.target)).filter(Boolean))];
@@ -650,14 +657,17 @@ export class NotesService {
       id, path, pathKey(path), rev, seq, content, enc.encode(content).byteLength, hash, mtime, created ?? now, device,
       noteTitle(content, path), JSON.stringify(parseTags(content)), JSON.stringify(links),
     );
-    this.saveRev(id, rev, content, hash, mtime, device);
+    this.saveRev(id, rev, content, hash, mtime, device, by);
     this.scheduleIndex();
     try { this.d.saved?.(id, path, content); } catch { /* 不影响保存 */ }
     return this.byId(id)!;
   }
 
   /// 保存 Markdown。id 为空按路径找；baseRev = 客户端改之前的版本（新建为 0）
-  async saveMd(input: { id?: string | null; path: string; baseRev?: number; content: string; mtime?: number }, device: string | null): Promise<SaveResult> {
+  /// client：客户端标识（HTTP 上传时是登录会话，网页再加上标签页）。同一个客户端接连上传的各版是一条线上的，
+  /// 后一版是在前一版上接着改的：baseRev 之后这个客户端自己又写过时，以它最后交上来的原文为合并基准，
+  /// 不会把自己上一版当成别处的修改（上传被打断、没来得及记下新版本号时）
+  async saveMd(input: { id?: string | null; path: string; baseRev?: number; content: string; mtime?: number; client?: string | null }, device: string | null): Promise<SaveResult> {
     const path = this.requirePath(input.path);
     if (!isMarkdown(path)) throw new NoteError("笔记文件要以 .md 结尾");
     if (typeof input.content !== "string") throw new NoteError("缺少 content");
@@ -668,6 +678,8 @@ export class NotesService {
     const mtime = Number(input.mtime) || Date.now();
     const reqId = input.id?.toUpperCase();
     if (reqId && !UUID.test(reqId)) throw new NoteError("id 不合法");
+    const client = typeof input.client === "string" && input.client ? input.client.slice(0, 200) : null;
+    const by: Writer = { client };
 
     let cur = reqId ? this.byId(reqId) : this.byPath(path);
     // 客户端带了新 id，但这个路径上已经有别的笔记（两台设备各自新建了同名笔记）
@@ -685,7 +697,7 @@ export class NotesService {
       // 新建的是今天的手帐（比如删掉后重建）：今天在首页说过的话补回随心聊，补了就把内容返回给客户端
       const today = pathKey(path) === pathKey(this.dailyNotePath() ?? "");
       const full = today ? this.withTodayChats(content) : content;
-      const r = this.writeMd(id, path, full, full === content ? hash : await sha256Hex(full), (cur?.rev ?? 0) + 1, mtime, device, cur?.created);
+      const r = this.writeMd(id, path, full, full === content ? hash : await sha256Hex(full), (cur?.rev ?? 0) + 1, mtime, device, cur?.created, full === content ? by : { client, sent: content });
       if (cur?.deleted) await this.forgetTrash(id);
       return full === content ? { note: this.meta(r) } : { note: this.meta(r), content: full, merged: true };
     }
@@ -699,16 +711,17 @@ export class NotesService {
 
     if (cur.hash === hash) {
       if (target === cur.path) return { note: this.meta(cur) };
-      return { note: this.meta(this.writeMd(cur.id, target, content, hash, cur.rev + 1, mtime, device, cur.created)) };
+      return { note: this.meta(this.writeMd(cur.id, target, content, hash, cur.rev + 1, mtime, device, cur.created, by)) };
     }
     if (baseRev === cur.rev) {
-      const r = this.writeMd(cur.id, target, content, hash, cur.rev + 1, mtime, device, cur.created);
+      const r = this.writeMd(cur.id, target, content, hash, cur.rev + 1, mtime, device, cur.created, by);
       await this.relinkHeading(r.path, cur.content ?? "", content, device);
       return { note: this.meta(this.byId(cur.id)!) };
     }
 
-    // 服务器上已经被别处改过：三方合并
-    const base = baseRev > 0
+    // 服务器上已经被别处改过：三方合并。baseRev 之后这个客户端自己又写过的，以它最后交上来的原文为基准
+    const own = client ? this.ownBase(cur.id, baseRev, cur.rev, client) : undefined;
+    const base = own !== undefined ? own : baseRev > 0
       ? this.d.sql.exec<{ content: string }>("SELECT content FROM note_revs WHERE note_id = ? AND rev = ?", cur.id, baseRev).toArray()[0]?.content
       : "";
     const m = base !== undefined ? merge3(base, cur.content ?? "", content) : { ok: false as const };
@@ -716,7 +729,7 @@ export class NotesService {
       const mh = await sha256Hex(m.text);
       const latest = this.byId(cur.id)!; // sha256 期间可能又有修改
       if (latest.rev === cur.rev) {
-        const r = this.writeMd(cur.id, target, m.text, mh, cur.rev + 1, Date.now(), device, cur.created);
+        const r = this.writeMd(cur.id, target, m.text, mh, cur.rev + 1, Date.now(), device, cur.created, m.text === content ? by : { client, sent: content });
         await this.relinkHeading(r.path, cur.content ?? "", m.text, device);
         return { note: this.meta(this.byId(cur.id)!), content: m.text, merged: true };
       }
@@ -724,8 +737,18 @@ export class NotesService {
     }
     // 冲突：服务器上的保持不动，提交的内容另存为副本
     const copyPath = conflictPath(cur.path, device ?? "", new Date(), this.d.timeZone(), (p) => this.occupied(p));
-    const copy = this.writeMd(crypto.randomUUID().toUpperCase(), copyPath, content, hash, 1, mtime, device);
+    const copy = this.writeMd(crypto.randomUUID().toUpperCase(), copyPath, content, hash, 1, mtime, device, undefined, by);
     return { note: this.meta(this.byId(cur.id)!), content: cur.content ?? "", conflict: this.meta(copy) };
+  }
+
+  /// baseRev 之后这个客户端自己又写过（上传成功了但它没记下新版本号）：返回它最后一次交上来的原文
+  /// （服务器合并过的那版用合并前的原文）作为合并基准——它现在的内容是在那一版上接着改的；
+  /// 那之后别处的修改照常合并。没有就返回 undefined，用 baseRev 那一版
+  private ownBase(id: string, baseRev: number, curRev: number, client: string): string | undefined {
+    if (curRev <= baseRev) return undefined;
+    const last = this.d.sql.exec<{ content: string; sent: string | null }>(
+      "SELECT content, sent FROM note_revs WHERE note_id = ? AND rev > ? AND rev <= ? AND client = ? ORDER BY rev DESC LIMIT 1", id, baseRev, curRev, client).toArray()[0];
+    return last ? last.sent ?? last.content : undefined;
   }
 
   /// 改了一个标题的文字：把其他笔记里的 [[这篇#旧标题]] 改成新标题（只处理「同一位置只改了一个标题」这种明确的情况）
@@ -1355,7 +1378,7 @@ export class NotesService {
     return { note: note.hash, deps: d, brand: brandKey(this.d.brand?.() ?? null), today: this.today() };
   }
 
-  async handleHTTP(req: Request, seg: string[], url: URL, device: string | null): Promise<Response> {
+  async handleHTTP(req: Request, seg: string[], url: URL, device: string | null, session: string | null = null): Promise<Response> {
     const json = (d: unknown, status = 200) => new Response(JSON.stringify(d), { status, headers: { "content-type": "application/json; charset=utf-8" } });
     const q = url.searchParams;
     const m = req.method;
@@ -1369,7 +1392,9 @@ export class NotesService {
           return json({ note: r.note, content: r.content });
         }
         if (m === "PUT") {
-          const res = await this.saveMd(await req.json(), device);
+          const b = await req.json() as Parameters<NotesService["saveMd"]>[0];
+          // 客户端标识：登录会话（每台设备一个），网页每个标签页再带上自己的 client
+          const res = await this.saveMd({ ...b, client: session ? `${session}${typeof b.client === "string" && b.client ? `:${b.client}` : ""}` : null }, device);
           this.notify();
           return json(res);
         }

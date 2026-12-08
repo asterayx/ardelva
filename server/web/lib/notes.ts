@@ -64,10 +64,13 @@ export function subjectNoteId(subject: { id: string; path: string }): string {
 const q = (o: Record<string, string | number | undefined | null>) =>
   new URLSearchParams(Object.entries(o).filter(([, v]) => v !== undefined && v !== null && v !== "").map(([k, v]) => [k, String(v)])).toString();
 
+/// 这个标签页的标识：服务器据此认出同一个标签页接连上传的各版（同一个浏览器的不同标签页算不同的客户端）
+const TAB_CLIENT = Math.random().toString(36).slice(2, 10);
+
 export const NotesAPI = {
   read: (id: string) => api<{ note: NoteMeta; content: string | null }>("GET", `/notes/file?${q({ id })}`),
   save: async (body: { id?: string; path: string; baseRev: number; content: string }) => {
-    const r = await api<SaveResult>("PUT", "/notes/file", body);
+    const r = await api<SaveResult>("PUT", "/notes/file", { ...body, client: TAB_CLIENT });
     useNotes.getState().apply([r.note, ...(r.conflict ? [r.conflict] : [])]);
     return r;
   },
