@@ -46,6 +46,7 @@ export function CalendarSection() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [adding, setAdding] = useState<string | null>(null);
+  const [personalEmail, setPersonalEmail] = useState("");
   const version = useStore((x) => x.calendarVersion);
   const confirm = useConfirm();
   const ref = useRef<HTMLDivElement>(null);
@@ -79,9 +80,11 @@ export function CalendarSection() {
           body={t("跳到 Google 登录并授权「查看和编辑日历」。Google Workspace 的账号也可以。")}
           also={t("同时连接这个账号的 Gmail（把客户询价、该回复的邮件等整理成待办，只读）")}
           onCancel={() => setAdding(null)}
-          start={(also) => CalAPI.googleStart(also)} />
+          start={(also, hint) => CalAPI.googleStart(also, hint)}
+          onPersonal={(email) => { setPersonalEmail(email); setAdding("ics"); }}
+          personalHint={t("个人 Gmail 账户请用「iCal 格式的私密地址」添加只读的 ICS 订阅，不用 Google 授权。点「下一步」填写地址。")} />
       ) : adding === "ics" ? (
-        <AddICS onCancel={() => setAdding(null)} onAdded={() => { setAdding(null); load(); }} />
+        <AddICS email={personalEmail} onCancel={() => { setAdding(null); setPersonalEmail(""); }} onAdded={() => { setAdding(null); setPersonalEmail(""); load(); }} />
       ) : adding ? (
         <AddAccount preset={adding} onCancel={() => setAdding(null)} onAdded={() => { setAdding(null); load(); }} />
       ) : (
@@ -174,7 +177,7 @@ function AccountRow({ a, calendars, onRemove, onCalendar }: {
       <div className="cal-account-head">
         <div>
           <div className="name">{a.name}</div>
-          <div className="sub">{a.username ?? a.emails[0] ?? ""}{a.syncedAt ? ` · ${t("{time} 同步", { time: formatTime(a.syncedAt) })}` : ""}</div>
+          <div className="sub">{a.kind === "ics" ? [a.emails[0], a.username].filter(Boolean).join(" · ") : a.emails[0] ?? a.username ?? ""}{a.syncedAt ? ` · ${t("{time} 同步", { time: formatTime(a.syncedAt) })}` : ""}</div>
           {a.error && <div className="error-text">{a.error}</div>}
         </div>
         <button className="icon-btn" title={t("断开")} onClick={onRemove}><Trash2 size={15} /></button>
@@ -196,20 +199,24 @@ function AddAccount({ preset, onCancel, onAdded }: { preset: string; onCancel: (
   const [url, setURL] = useState(p.url ?? "");
   const [username, setUser] = useState("");
   const [password, setPass] = useState("");
+  const [email, setEmail] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  // iCloud 的用户名就是邮箱；飞书、其他 CalDAV 的用户名往往不是，另外填一个
+  const askEmail = preset !== "icloud";
   const submit = async () => {
     setBusy(true); setError(null);
-    try { await CalAPI.addCalDAV({ preset, url: preset === "icloud" ? undefined : url, username, password }); onAdded(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+    try { await CalAPI.addCalDAV({ preset, url: preset === "icloud" ? undefined : url, username, password, email: askEmail ? email.trim() || undefined : undefined }); onAdded(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
   return (
     <div>
       <h4>{t("连接{name}", { name: p.label })}</h4>
       <p className="cal-hint">{p.hint}</p>
       {preset !== "icloud" && <label className="field"><span>{t("服务器地址")}</span><input className="input" value={url} onChange={(e) => setURL(e.target.value)} placeholder="https://" /></label>}
-      <label className="field"><span>{p.user}</span><input className="input" autoFocus value={username} onChange={(e) => setUser(e.target.value)} autoComplete="off" /></label>
+      {askEmail && <label className="field"><span>{t("邮箱地址")}</span><input className="input" autoFocus type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" placeholder="name@example.com" /></label>}
+      <label className="field"><span>{p.user}</span><input className="input" autoFocus={!askEmail} value={username} onChange={(e) => setUser(e.target.value)} autoComplete="off" /></label>
       <label className="field"><span>{p.pass}</span><input className="input" type="password" value={password} onChange={(e) => setPass(e.target.value)} autoComplete="new-password" onKeyDown={(e) => e.key === "Enter" && submit()} /></label>
-      <p className="cal-hint">{t("密码加密保存在服务器上，只用来同步和写入你的日历。")}</p>
+      <p className="cal-hint">{askEmail && t("邮箱地址是你在这个日历里收邀请用的地址，助理靠它分清哪些会是你发起的、哪些在等你回复。") + " "}{t("密码加密保存在服务器上，只用来同步和写入你的日历。")}</p>
       {error && <p className="error-text">{error}</p>}
       <div className="modal-actions">
         <button className="btn ghost" onClick={onCancel} disabled={busy}>{t("返回")}</button>
@@ -220,20 +227,22 @@ function AddAccount({ preset, onCancel, onAdded }: { preset: string; onCancel: (
 }
 
 /// ICS 订阅：只读，地址相当于密码（服务器加密保存，不再显示）
-function AddICS({ onCancel, onAdded }: { onCancel: () => void; onAdded: () => void }) {
+function AddICS({ email: initialEmail, onCancel, onAdded }: { email?: string; onCancel: () => void; onAdded: () => void }) {
   const [url, setURL] = useState("");
   const [name, setName] = useState("");
+  const [email, setEmail] = useState(initialEmail ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const submit = async () => {
     setBusy(true); setError(null);
-    try { await CalAPI.addCalDAV({ preset: "ics", url, name: name.trim() || undefined, username: "", password: "" }); onAdded(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+    try { await CalAPI.addCalDAV({ preset: "ics", url, name: name.trim() || undefined, email: email.trim() || undefined, username: "", password: "" }); onAdded(); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
   return (
     <div>
       <h4>{t("添加 ICS 订阅")}</h4>
       <p className="cal-hint">{t("只读：能在日历里看到、助理能查日程和找空档，但不能新建或修改。Google 日历：网页版「设置 → 选中日历 → 集成日历 → iCal 格式的私密地址」；Outlook：「设置 → 日历 → 共享日历 → 发布日历」的 ICS 链接。")}</p>
       <label className="field"><span>{t("订阅地址")}</span><input className="input" autoFocus value={url} onChange={(e) => setURL(e.target.value)} placeholder="https://… .ics / webcal://…" autoComplete="off" /></label>
+      <label className="field"><span>{t("邮箱地址（可不填）")}</span><input className="input" type="email" value={email} onChange={(e) => setEmail(e.target.value)} autoComplete="email" placeholder="name@gmail.com" /></label>
       <label className="field"><span>{t("名称（可不填）")}</span><input className="input" value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => e.key === "Enter" && url && submit()} /></label>
       <p className="cal-hint">{t("私密地址相当于密码：服务器加密保存，只用来定时读取，之后不再显示。地址泄露了可以在原日历里重置。")}</p>
       {error && <p className="error-text">{error}</p>}
@@ -245,28 +254,41 @@ function AddICS({ onCancel, onAdded }: { onCancel: () => void; onAdded: () => vo
   );
 }
 
-/// 用 Google 账号连接（日历和 Gmail 共用一次授权，可以顺便连另一个）
-export function GoogleConnect({ title, body, also, start, onCancel, alt }: {
-  title: string; body: string; also: string; start: (also: boolean) => Promise<{ url: string }>; onCancel: () => void; alt?: ReactNode;
+/// 个人 Google 账户（@gmail.com）：不走 Google 授权（OAuth 客户端是公司内部类型，连不了个人账户），邮件用应用专用密码、日历用 ICS 订阅
+export const isPersonalGoogle = (email: string) => /@(gmail|googlemail)\.com$/i.test(email.trim());
+
+/// 用 Google 账号连接（日历和 Gmail 共用一次授权，可以顺便连另一个）。
+/// 先填邮箱：带给 Google 登录页（login_hint，直接选中这个账号）；个人 @gmail.com 改走 onPersonal
+export function GoogleConnect({ title, body, also, start, onCancel, alt, onPersonal, personalHint }: {
+  title: string; body: string; also: string; start: (also: boolean, hint: string) => Promise<{ url: string }>; onCancel: () => void; alt?: ReactNode;
+  onPersonal: (email: string) => void; personalHint: string;
 }) {
+  const [email, setEmail] = useState("");
   const [both, setBoth] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const valid = /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email.trim());
+  const personal = valid && isPersonalGoogle(email);
   const go = async () => {
+    if (personal) { onPersonal(email.trim()); return; }
     setBusy(true); setError(null);
-    try { location.href = (await start(both)).url; } catch (e) { setError(errorText(e)); setBusy(false); }
+    try { location.href = (await start(both, email.trim())).url; } catch (e) { setError(errorText(e)); setBusy(false); }
   };
   return (
     <div>
       <h4>{title}</h4>
       <p className="cal-hint">{body}</p>
-      <label className="cal-check"><input type="checkbox" checked={both} onChange={(e) => setBoth(e.target.checked)} /> {also}</label>
-      <p className="cal-hint">{t("授权页上请勾选列出的全部权限。授权保存在服务器上（加密），随时可以在这里断开，或在 Google 账号的「第三方应用和服务」里撤销。")}</p>
-      {alt && <p className="cal-hint">{alt}</p>}
+      <label className="field"><span>{t("邮箱地址")}</span><input className="input" autoFocus type="email" value={email} onChange={(e) => setEmail(e.target.value)}
+        placeholder="name@company.com" autoComplete="email" onKeyDown={(e) => e.key === "Enter" && valid && !busy && void go()} /></label>
+      {personal ? <p className="cal-hint">{personalHint}</p> : <>
+        <label className="cal-check"><input type="checkbox" checked={both} onChange={(e) => setBoth(e.target.checked)} /> {also}</label>
+        <p className="cal-hint">{t("授权页上请勾选列出的全部权限。授权保存在服务器上（加密），随时可以在这里断开，或在 Google 账号的「第三方应用和服务」里撤销。")}</p>
+        {alt && <p className="cal-hint">{alt}</p>}
+      </>}
       {error && <p className="error-text">{error}</p>}
       <div className="modal-actions">
         <button className="btn ghost" onClick={onCancel} disabled={busy}>{t("返回")}</button>
-        <button className="btn primary" onClick={go} disabled={busy}>{busy ? t("正在跳转…") : t("用 Google 账号连接")}</button>
+        <button className="btn primary" onClick={go} disabled={busy || !valid}>{busy ? t("正在跳转…") : personal ? t("下一步") : t("用 Google 账号连接")}</button>
       </div>
     </div>
   );

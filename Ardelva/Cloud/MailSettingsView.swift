@@ -78,6 +78,8 @@ private struct MailAddItem: Identifiable {
     var preset: String
     /// Gmail 用 Google 账号授权
     var google: Bool
+    /// 个人 Gmail 从 Google 连接页转过来时带上邮箱
+    var email: String? = nil
     var id: String { preset + (google ? ".google" : "") }
 }
 
@@ -128,13 +130,13 @@ struct MailSettingsView: View {
         .sheet(item: $adding) { item in
             NavigationStack {
                 if item.google {
-                    MailGoogleConnectView(email: nil) { calendar in
-                        try await googleStart(calendar: calendar)
-                    } usePassword: {
-                        adding = MailAddItem(preset: "gmail", google: false)
+                    MailGoogleConnectView { calendar, hint in
+                        try await googleStart(calendar: calendar, hint: hint)
+                    } usePassword: { email in
+                        adding = MailAddItem(preset: "gmail", google: false, email: email)
                     }
                 } else {
-                    MailAddAccountView(preset: item.preset, presets: setup?.presets ?? []) { account in
+                    MailAddAccountView(preset: item.preset, presets: setup?.presets ?? [], email: item.email ?? "") { account in
                         notice = String(localized: "已连接 \(account.email)，正在检查最近 3 天的邮件…")
                         Task { await load() }
                     }
@@ -350,11 +352,11 @@ struct MailSettingsView: View {
     }
 
     /// 取 Google 授权地址，在 Safari 里打开；授权完回到 App 时刷新
-    private func googleStart(calendar: Bool) async throws {
+    private func googleStart(calendar: Bool, hint: String) async throws {
         guard let api = cloud.api else { throw CloudError.notConfigured }
-        struct B: Encodable { var calendar: Bool }
+        struct B: Encodable { var calendar: Bool; var hint: String }
         struct R: Decodable { var url: String }
-        let r = try await api.request("POST", "/mail/google", body: B(calendar: calendar), as: R.self)
+        let r = try await api.request("POST", "/mail/google", body: B(calendar: calendar, hint: hint), as: R.self)
         guard let u = URL(string: r.url) else { return }
         adding = nil
         awaitingGoogle = true
@@ -379,20 +381,33 @@ enum MailPrefValue: Encodable {
 // MARK: - 用 Google 账号连接 Gmail
 
 private struct MailGoogleConnectView: View {
-    var email: String?
-    var start: (_ calendar: Bool) async throws -> Void
-    var usePassword: () -> Void
+    var start: (_ calendar: Bool, _ hint: String) async throws -> Void
+    /// 改用应用专用密码（IMAP）：带上已经填的邮箱
+    var usePassword: (_ email: String) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var email = ""
     @State private var calendar = true
     @State private var busy = false
     @State private var errorText: String?
+    private var trimmed: String { email.trimmingCharacters(in: .whitespaces) }
+    private var valid: Bool { looksLikeEmail(trimmed) }
+    private var personal: Bool { valid && isPersonalGoogle(trimmed) }
 
     var body: some View {
         Form {
             Section {
                 Text("跳到 Google 登录并授权「查看您的电子邮件」（只读，不能发信、删信）。Google Workspace 的账号也可以，不用开两步验证、不用应用专用密码。")
                     .appFont(.footnote)
-                Toggle("同时连接这个账号的 Google 日历", isOn: $calendar)
+            }
+            Section {
+                TextField("邮箱地址", text: $email, prompt: Text(verbatim: "name@company.com"))
+                    .keyboardType(.emailAddress).textContentType(.emailAddress)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+            } footer: {
+                if personal { Text("个人 Gmail 账户请用应用专用密码连接（IMAP），不用 Google 授权。点「下一步」填写应用专用密码。").appFont(.footnote) }
+            }
+            if !personal {
+                Section { Toggle("同时连接这个账号的 Google 日历", isOn: $calendar) }
             }
             if let errorText {
                 Section { Text(errorText).appFont(.footnote).foregroundStyle(.red) }
@@ -402,20 +417,23 @@ private struct MailGoogleConnectView: View {
                     Task {
                         busy = true
                         defer { busy = false }
-                        do { try await start(calendar) } catch { errorText = error.localizedDescription }
+                        if personal { usePassword(trimmed); return }
+                        do { try await start(calendar, trimmed) } catch { errorText = error.localizedDescription }
                     }
                 } label: {
                     HStack {
-                        Text("用 Google 账号连接")
+                        personal ? Text("下一步") : Text("用 Google 账号连接")
                         if busy { Spacer(); ProgressView() }
                     }
                 }
-                .disabled(busy)
+                .disabled(busy || !valid)
             } footer: {
-                Text("授权在浏览器里完成，完成后回到 App。").appFont(.footnote)
+                if !personal { Text("授权在浏览器里完成，完成后回到 App。").appFont(.footnote) }
             }
-            Section {
-                Button("改用应用专用密码连接（IMAP）") { usePassword() }
+            if !personal {
+                Section {
+                    Button("改用应用专用密码连接（IMAP）") { usePassword(trimmed) }
+                }
             }
         }
         .navigationTitle("连接 Gmail")
@@ -436,7 +454,14 @@ private struct MailAddAccountView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var host = ""
     @State private var port = "993"
-    @State private var username = ""
+    @State private var username: String
+
+    init(preset: String, presets: [MailPreset], email: String = "", added: @escaping (MailAccount) -> Void) {
+        self.preset = preset
+        self.presets = presets
+        self.added = added
+        _username = State(initialValue: email)
+    }
     @State private var password = ""
     @State private var busy = false
     @State private var errorText: String?

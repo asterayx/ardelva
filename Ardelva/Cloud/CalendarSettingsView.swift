@@ -71,7 +71,20 @@ enum CalPrefValue: Encodable {
 }
 
 /// 连接方式：icloud / feishu / other（CalDAV）/ google
-private struct CalAddItem: Identifiable { var id: String }
+private struct CalAddItem: Identifiable {
+    var id: String
+    /// 个人 Gmail 从 Google 连接页转过来时带上邮箱
+    var email: String? = nil
+}
+
+func looksLikeEmail(_ s: String) -> Bool {
+    s.range(of: #"^[^@\s]+@[^@\s]+\.[^@\s]+$"#, options: .regularExpression) != nil
+}
+
+/// 个人 Google 账户（@gmail.com）：OAuth 客户端是公司内部类型，连不了；邮件改用应用专用密码，日历改用 ICS 订阅
+func isPersonalGoogle(_ email: String) -> Bool {
+    email.range(of: #"@(gmail|googlemail)\.com$"#, options: [.regularExpression, .caseInsensitive]) != nil
+}
 
 private struct CalPreset {
     var label: String
@@ -137,9 +150,11 @@ struct CalendarSettingsView: View {
         .sheet(item: $adding) { item in
             NavigationStack {
                 if item.id == "ics" {
-                    CalAddICSView { Task { await load() } }
+                    CalAddICSView(email: item.email ?? "") { Task { await load() } }
                 } else if item.id == "google" {
-                    CalGoogleConnectView { mail in try await googleStart(mail: mail) }
+                    CalGoogleConnectView { mail, hint in try await googleStart(mail: mail, hint: hint) } onPersonal: { email in
+                        adding = CalAddItem(id: "ics", email: email)
+                    }
                 } else {
                     CalAddAccountView(preset: item.id) { Task { await load() } }
                 }
@@ -166,7 +181,7 @@ struct CalendarSettingsView: View {
                         Spacer()
                         if a.error != nil { Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
                     }
-                    let who = a.kind == "ics" ? String(localized: "只读订阅 · \(a.username ?? "")") : a.username ?? a.emails.first ?? ""
+                    let who = a.kind == "ics" ? String(localized: "只读订阅 · \(([a.emails.first, a.username].compactMap { $0 }).joined(separator: " · "))") : a.emails.first ?? a.username ?? ""
                     if let t = a.syncedAt {
                         Text("\(who) · \(Date(timeIntervalSince1970: t / 1000).formatted(.relative(presentation: .named))) 同步")
                             .appFont(.footnote).foregroundStyle(.secondary)
@@ -399,11 +414,11 @@ struct CalendarSettingsView: View {
     }
 
     /// 取 Google 授权地址，在浏览器里打开；授权完回到 App 时刷新
-    private func googleStart(mail: Bool) async throws {
+    private func googleStart(mail: Bool, hint: String) async throws {
         guard let api = cloud.api else { throw CloudError.notConfigured }
-        struct B: Encodable { var mail: Bool }
+        struct B: Encodable { var mail: Bool; var hint: String }
         struct R: Decodable { var url: String }
-        let r = try await api.request("POST", "/calendar/google", body: B(mail: mail), as: R.self)
+        let r = try await api.request("POST", "/calendar/google", body: B(mail: mail, hint: hint), as: R.self)
         guard let u = URL(string: r.url) else { return }
         adding = nil
         awaitingGoogle = true
@@ -415,17 +430,31 @@ struct CalendarSettingsView: View {
 // MARK: - 用 Google 账号连接
 
 private struct CalGoogleConnectView: View {
-    var start: (_ mail: Bool) async throws -> Void
+    var start: (_ mail: Bool, _ hint: String) async throws -> Void
+    var onPersonal: (_ email: String) -> Void
     @Environment(\.dismiss) private var dismiss
+    @State private var email = ""
     @State private var mail = true
     @State private var busy = false
     @State private var errorText: String?
+    private var trimmed: String { email.trimmingCharacters(in: .whitespaces) }
+    private var valid: Bool { looksLikeEmail(trimmed) }
+    private var personal: Bool { valid && isPersonalGoogle(trimmed) }
 
     var body: some View {
         Form {
             Section {
                 Text("跳到 Google 登录并授权「查看和编辑日历」。Google Workspace 的账号也可以。").appFont(.footnote)
-                Toggle("同时连接这个账号的 Gmail（把该回复的邮件等整理成待办，只读）", isOn: $mail)
+            }
+            Section {
+                TextField("邮箱地址", text: $email, prompt: Text(verbatim: "name@company.com"))
+                    .keyboardType(.emailAddress).textContentType(.emailAddress)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
+            } footer: {
+                if personal { Text("个人 Gmail 账户请用「iCal 格式的私密地址」添加只读的 ICS 订阅，不用 Google 授权。点「下一步」填写地址。").appFont(.footnote) }
+            }
+            if !personal {
+                Section { Toggle("同时连接这个账号的 Gmail（把该回复的邮件等整理成待办，只读）", isOn: $mail) }
             }
             if let errorText {
                 Section { Text(errorText).appFont(.footnote).foregroundStyle(.red) }
@@ -435,17 +464,18 @@ private struct CalGoogleConnectView: View {
                     Task {
                         busy = true
                         defer { busy = false }
-                        do { try await start(mail) } catch { errorText = error.localizedDescription }
+                        if personal { onPersonal(trimmed); return }
+                        do { try await start(mail, trimmed) } catch { errorText = error.localizedDescription }
                     }
                 } label: {
                     HStack {
-                        Text("用 Google 账号连接")
+                        personal ? Text("下一步") : Text("用 Google 账号连接")
                         if busy { Spacer(); ProgressView() }
                     }
                 }
-                .disabled(busy)
+                .disabled(busy || !valid)
             } footer: {
-                Text("授权页上请勾选列出的全部权限。授权在浏览器里完成，完成后回到 App。").appFont(.footnote)
+                if !personal { Text("授权页上请勾选列出的全部权限。授权在浏览器里完成，完成后回到 App。").appFont(.footnote) }
             }
         }
         .navigationTitle("连接 Google 日历")
@@ -463,7 +493,13 @@ private struct CalAddICSView: View {
     @Environment(CloudSession.self) private var cloud
     @Environment(\.dismiss) private var dismiss
     @State private var url = ""
+    @State private var email: String
     @State private var name = ""
+
+    init(email: String = "", added: @escaping () -> Void) {
+        self.added = added
+        _email = State(initialValue: email)
+    }
     @State private var busy = false
     @State private var errorText: String?
 
@@ -472,6 +508,9 @@ private struct CalAddICSView: View {
             Section {
                 TextField("订阅地址", text: $url, prompt: Text("https://… .ics / webcal://…"))
                     .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
+                TextField("邮箱地址（可不填）", text: $email, prompt: Text(verbatim: "name@gmail.com"))
+                    .keyboardType(.emailAddress).textContentType(.emailAddress)
+                    .textInputAutocapitalization(.never).autocorrectionDisabled()
                 TextField("名称（可不填）", text: $name)
             } footer: {
                 Text(String(localized: "只读：能在日历里看到、助理能查日程和找空档，但不能新建或修改。Google 日历：网页版「设置 → 选中日历 → 集成日历 → iCal 格式的私密地址」；Outlook：「设置 → 日历 → 共享日历 → 发布日历」的 ICS 链接。")
@@ -500,11 +539,11 @@ private struct CalAddICSView: View {
         guard let api = cloud.api else { return }
         busy = true
         defer { busy = false }
-        struct B: Encodable { var preset = "ics"; var url: String; var name: String? }
+        struct B: Encodable { var preset = "ics"; var url: String; var name: String?; var email: String? }
         struct R: Decodable { var account: CalAccount }
         do {
-            let n = name.trimmingCharacters(in: .whitespaces)
-            _ = try await api.request("POST", "/calendar/accounts", body: B(url: url.trimmingCharacters(in: .whitespaces), name: n.isEmpty ? nil : n), as: R.self, timeout: 60)
+            let n = name.trimmingCharacters(in: .whitespaces), e = email.trimmingCharacters(in: .whitespaces)
+            _ = try await api.request("POST", "/calendar/accounts", body: B(url: url.trimmingCharacters(in: .whitespaces), name: n.isEmpty ? nil : n, email: e.isEmpty ? nil : e), as: R.self, timeout: 60)
             added()
             dismiss()
         } catch {
@@ -521,12 +560,15 @@ private struct CalAddAccountView: View {
     @Environment(CloudSession.self) private var cloud
     @Environment(\.dismiss) private var dismiss
     @State private var url = ""
+    @State private var email = ""
     @State private var username = ""
     @State private var password = ""
     @State private var busy = false
     @State private var errorText: String?
 
     private var p: CalPreset { calPresets[preset] ?? calPresets["other"]! }
+    /// iCloud 的用户名就是邮箱；飞书、其他 CalDAV 的用户名往往不是，另外填一个
+    private var askEmail: Bool { preset != "icloud" }
     private var ready: Bool { !username.isEmpty && !password.isEmpty && (preset == "icloud" || !url.isEmpty) }
 
     var body: some View {
@@ -536,11 +578,18 @@ private struct CalAddAccountView: View {
                     TextField("服务器地址", text: $url, prompt: Text("https://"))
                         .keyboardType(.URL).textInputAutocapitalization(.never).autocorrectionDisabled()
                 }
+                if askEmail {
+                    TextField("邮箱地址", text: $email, prompt: Text(verbatim: "name@example.com"))
+                        .keyboardType(.emailAddress).textContentType(.emailAddress)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                }
                 TextField(p.user, text: $username)
                     .keyboardType(.emailAddress).textInputAutocapitalization(.never).autocorrectionDisabled()
                 SecureField(p.pass, text: $password)
             } footer: {
-                Text(p.hint + "\n\n" + String(localized: "密码加密保存在服务器上，只用来同步和写入你的日历。"))
+                Text(p.hint + "\n\n"
+                     + (askEmail ? String(localized: "邮箱地址是你在这个日历里收邀请用的地址，助理靠它分清哪些会是你发起的、哪些在等你回复。") + " " : "")
+                     + String(localized: "密码加密保存在服务器上，只用来同步和写入你的日历。"))
                     .appFont(.footnote)
             }
             if let errorText {
@@ -563,11 +612,13 @@ private struct CalAddAccountView: View {
         guard let api = cloud.api else { return }
         busy = true
         defer { busy = false }
-        struct B: Encodable { var preset: String; var url: String?; var username: String; var password: String }
+        struct B: Encodable { var preset: String; var url: String?; var username: String; var password: String; var email: String? }
         struct R: Decodable { var account: CalAccount }
         do {
+            let e = email.trimmingCharacters(in: .whitespaces)
             let b = B(preset: preset, url: preset == "icloud" ? nil : url.trimmingCharacters(in: .whitespaces),
-                      username: username.trimmingCharacters(in: .whitespaces), password: password)
+                      username: username.trimmingCharacters(in: .whitespaces), password: password,
+                      email: askEmail && !e.isEmpty ? e : nil)
             _ = try await api.request("POST", "/calendar/accounts", body: b, as: R.self, timeout: 60)
             added()
             dismiss()

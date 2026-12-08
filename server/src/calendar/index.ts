@@ -208,13 +208,14 @@ export class CalendarService {
   }
 
   /// 添加 CalDAV 账户：先连一次，能找到日历才保存
-  async addCalDAV(b: { preset?: string; url?: string; username?: string; password?: string; name?: string }): Promise<CalAccount> {
+  async addCalDAV(b: { preset?: string; url?: string; username?: string; password?: string; name?: string; email?: string }): Promise<CalAccount> {
     const preset = b.preset === "icloud" || b.preset === "feishu" ? b.preset : "other";
     const url = (preset === "icloud" ? "https://caldav.icloud.com/" : String(b.url ?? "").trim());
     const username = String(b.username ?? "").trim(), password = String(b.password ?? "");
     // 只接受 https（密码用 Basic 认证发出去）；本机调试的 http://localhost 例外
     if (!/^https:\/\//i.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//i.test(url)) throw new CalendarError("请填写以 https:// 开头的 CalDAV 服务器地址");
     if (!username || !password) throw new CalendarError("请填写用户名和密码");
+    const email = ownEmail(b.email);
     const client = new CalDAVClient({ username, password }, this.d.fetcher);
     let home: string, emails: string[], cals: Awaited<ReturnType<CalDAVClient["calendars"]>>;
     try {
@@ -226,7 +227,8 @@ export class CalendarService {
     if (!cals.length) throw new CalendarError("连上了，但没有找到日历");
     const id = newId();
     const name = String(b.name ?? "").trim() || (preset === "icloud" ? "iCloud" : preset === "feishu" ? "飞书" : new URL(url).hostname);
-    if (!emails.includes(username.toLowerCase()) && username.includes("@")) emails.push(username.toLowerCase());
+    // 「我」的邮箱：判断哪些事件是我组织的、要我回复的。飞书等用户名不是邮箱，靠表单里填的邮箱地址
+    for (const e of [email, username.includes("@") ? username.toLowerCase() : null]) if (e && !emails.includes(e)) emails.push(e);
     this.sql.exec("INSERT INTO cal_accounts (id, kind, preset, name, url, username, emails, created) VALUES (?, 'caldav', ?, ?, ?, ?, ?, ?)",
       id, preset, name, home, username, JSON.stringify(emails), this.now());
     await this.d.setSecret(`calendar.${id}`, password);
@@ -252,8 +254,9 @@ export class CalendarService {
 
   /// 添加 ICS 订阅（只读）：Google 日历「iCal 格式的私密地址」、Outlook 发布的日历、节假日等。
   /// 不经过 Google 授权，个人账户用它看日程；地址相当于密码，加密保存
-  async addICS(b: { url?: string; name?: string }): Promise<CalAccount> {
+  async addICS(b: { url?: string; name?: string; email?: string }): Promise<CalAccount> {
     const url = normalizeICSUrl(String(b.url ?? ""));
+    const email = ownEmail(b.email);
     const { text } = await this.fetchICS(url).catch((e) => { throw new CalendarError(`读取失败：${(e as Error).message}`); });
     const cal = parseICS(text);
     if (!cal || cal.name !== "VCALENDAR") throw new CalendarError("这个地址返回的不是日历（.ics）");
@@ -261,8 +264,8 @@ export class CalendarService {
     const calName = icsName(cal);
     const name = String(b.name ?? "").trim() || calName || host;
     const id = newId();
-    this.sql.exec("INSERT INTO cal_accounts (id, kind, preset, name, url, username, emails, created) VALUES (?, 'ics', 'ics', ?, NULL, ?, '[]', ?)",
-      id, name, host, this.now());
+    this.sql.exec("INSERT INTO cal_accounts (id, kind, preset, name, url, username, emails, created) VALUES (?, 'ics', 'ics', ?, NULL, ?, ?, ?)",
+      id, name, host, JSON.stringify(email ? [email] : []), this.now());
     await this.d.setSecret(`calendar.${id}`, url);
     const color = prop(cal, "X-APPLE-CALENDAR-COLOR")?.value?.slice(0, 7) ?? null;
     this.upsertCalendars(id, [{ remoteId: "ics", name: calName || name, color, writable: false, primary: false, ctag: null }]);
@@ -709,7 +712,7 @@ export class CalendarService {
       if (sub === "google" && m === "POST") {
         // 连日历，可以顺便连同一个账号的 Gmail
         const b = await body();
-        return json({ url: this.d.google.start(url.origin, objectId, b.mail ? ["calendar", "mail"] : ["calendar"], "calendar") });
+        return json({ url: this.d.google.start(url.origin, objectId, b.mail ? ["calendar", "mail"] : ["calendar"], "calendar", typeof b.hint === "string" ? b.hint : undefined) });
       }
       if (sub === "calendars" && m === "PATCH") { const b = await body(); this.setCalendar(String(b.id ?? ""), b); this.d.changed(); return json({ calendars: this.calendars() }); }
       if (sub === "prefs" && m === "PUT") { const p = this.setPrefs(await body()); this.d.changed(); return json({ prefs: p, agentCalendar: this.agentCalendar()?.id ?? null }); }
@@ -969,6 +972,14 @@ function toEvent(r: EventRow): CalEvent {
 }
 
 /// webcal:// → https://；只接受 https（本机调试的 http://localhost 例外）
+/// 表单里填的「我的邮箱」：可不填；填了要像个邮箱
+function ownEmail(v: unknown): string | null {
+  const s = typeof v === "string" ? v.trim().toLowerCase() : "";
+  if (!s) return null;
+  if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(s)) throw new CalendarError("邮箱地址格式不对");
+  return s;
+}
+
 export function normalizeICSUrl(raw: string): string {
   let url = raw.trim().replace(/^webcals?:\/\//i, "https://");
   if (!/^https:\/\//i.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//i.test(url)) throw new CalendarError("请填写以 https:// 或 webcal:// 开头的日历订阅地址（.ics）");

@@ -32,6 +32,6 @@ export const MailAPI = {
   remove: (id: string) => api("DELETE", `/mail/accounts?id=${encodeURIComponent(id)}`),
   setPrefs: (p: Partial<MailPrefs>) => api<{ prefs: MailPrefs }>("PUT", "/mail/prefs", p),
   /// 用 Google 账号连 Gmail：返回授权地址；calendar 顺便连同一个账号的日历
-  googleStart: (calendar: boolean) => api<{ url: string }>("POST", "/mail/google", { calendar }),
+  googleStart: (calendar: boolean, hint?: string) => api<{ url: string }>("POST", "/mail/google", { calendar, hint }),
   check: () => api<{ todos: number; processed: number }>("POST", "/mail/check"),
 };

@@ -41,6 +41,7 @@ export function MailSection() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [adding, setAdding] = useState<string | null>(null);
+  const [personalEmail, setPersonalEmail] = useState("");
   const [checking, setChecking] = useState(false);
   const [instructions, setInstructions] = useState<string | null>(null);
   const version = useStore((x) => x.mailVersion);
@@ -89,10 +90,12 @@ export function MailSection() {
             body={t("跳到 Google 登录并授权「查看您的电子邮件」（只读，不能发信、删信）。Google Workspace 的账号也可以，不用开两步验证、不用应用专用密码。")}
             also={t("同时连接这个账号的 Google 日历")}
             onCancel={() => setAdding(null)}
-            start={(also) => MailAPI.googleStart(also)}
+            start={(also, hint) => MailAPI.googleStart(also, hint)}
+            onPersonal={(email) => { setPersonalEmail(email); setAdding("gmail-password"); }}
+            personalHint={t("个人 Gmail 账户请用应用专用密码连接（IMAP），不用 Google 授权。点「下一步」填写应用专用密码。")}
             alt={tx("或者 {link}", { link: <a href="#" onClick={(e) => { e.preventDefault(); setAdding("gmail-password"); }}>{t("用应用专用密码连接（IMAP）")}</a> })} />
         ) : adding ? (
-          <AddMailAccount preset={adding === "gmail-password" ? "gmail" : adding} presets={s.presets} onCancel={() => setAdding(null)}
+          <AddMailAccount preset={adding === "gmail-password" ? "gmail" : adding} presets={s.presets} email={personalEmail} onCancel={() => { setAdding(null); setPersonalEmail(""); }}
             onAdded={() => { setAdding(null); setNotice(t("已连接，正在检查最近 3 天的邮件…")); load(); }} />
         ) : (
           <div className="cal-settings">
@@ -178,14 +181,14 @@ function MailAccountRow({ a, onRemove }: { a: MailAccount; onRemove: () => void 
   );
 }
 
-function AddMailAccount({ preset, presets, onCancel, onAdded }: {
-  preset: string; presets: MailSetup["presets"]; onCancel: () => void; onAdded: () => void;
+function AddMailAccount({ preset, presets, email, onCancel, onAdded }: {
+  preset: string; presets: MailSetup["presets"]; email?: string; onCancel: () => void; onAdded: () => void;
 }) {
   const p = presets.find((x) => x.id === preset);
   const h = HINTS[preset] ?? HINTS.other;
   const [host, setHost] = useState("");
   const [port, setPort] = useState("993");
-  const [username, setUser] = useState("");
+  const [username, setUser] = useState(email ?? "");
   const [password, setPass] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);

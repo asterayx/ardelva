@@ -85,10 +85,10 @@ export type Scope = "single" | "series";
 
 export const CalAPI = {
   setup: () => api<CalSetup>("GET", "/calendar/accounts"),
-  addCalDAV: (b: { preset: string; url?: string; username: string; password: string; name?: string }) => api<{ account: CalAccount }>("POST", "/calendar/accounts", b),
+  addCalDAV: (b: { preset: string; url?: string; username: string; password: string; name?: string; email?: string }) => api<{ account: CalAccount }>("POST", "/calendar/accounts", b),
   removeAccount: (id: string) => api("DELETE", `/calendar/accounts?id=${encodeURIComponent(id)}`),
   /// 连 Google 日历：返回授权地址；mail 顺便连同一个账号的 Gmail
-  googleStart: (mail: boolean) => api<{ url: string }>("POST", "/calendar/google", { mail }),
+  googleStart: (mail: boolean, hint?: string) => api<{ url: string }>("POST", "/calendar/google", { mail, hint }),
   setCalendar: (id: string, patch: { enabled?: boolean; busy?: boolean }) => api<{ calendars: CalCalendar[] }>("PATCH", "/calendar/calendars", { id, ...patch }),
   setPrefs: (p: Partial<CalPrefs>) => api<{ prefs: CalPrefs; agentCalendar: string | null }>("PUT", "/calendar/prefs", p),
   sync: () => api<{ accounts: CalAccount[] }>("POST", "/calendar/sync"),

@@ -1533,3 +1533,10 @@
 "只读：能在日历里看到、助理能查日程和找空档，但不能新建或修改。Google 日历：网页版「设置 → 选中日历 → 集成日历 → iCal 格式的私密地址」；Outlook：「设置 → 日历 → 共享日历 → 发布日历」的 ICS 链接。" = "Read-only: events show in Calendar and the assistant can check your schedule and find free time, but can't create or change events. Google Calendar (web): Settings → pick the calendar → Integrate calendar → Secret address in iCal format. Outlook: Settings → Calendar → Shared calendars → Publish a calendar, ICS link.";
 "私密地址相当于密码：服务器加密保存，只用来定时读取，之后不再显示。地址泄露了可以在原日历里重置。" = "A secret address works like a password: it's stored encrypted on the server, only used to fetch the calendar, and not shown again. If it leaks, reset it in the original calendar.";
 "添加 ICS 订阅" = "Add an ICS subscription";
+
+/* Google 连接页的邮箱、日历账户「我的邮箱」 */
+"下一步" = "Next";
+"邮箱地址（可不填）" = "Email address (optional)";
+"邮箱地址是你在这个日历里收邀请用的地址，助理靠它分清哪些会是你发起的、哪些在等你回复。" = "The email address is the one this calendar receives invitations at. The assistant uses it to tell which meetings you organized and which are waiting for your reply.";
+"个人 Gmail 账户请用「iCal 格式的私密地址」添加只读的 ICS 订阅，不用 Google 授权。点「下一步」填写地址。" = "For a personal Gmail account, add a read-only ICS subscription with its \"Secret address in iCal format\" instead of signing in with Google. Tap Next to enter the address.";
+"个人 Gmail 账户请用应用专用密码连接（IMAP），不用 Google 授权。点「下一步」填写应用专用密码。" = "For a personal Gmail account, connect with an app password (IMAP) instead of signing in with Google. Tap Next to enter the app password.";

@@ -231,6 +231,7 @@ const calendar: Record<string, string> = {
   "没有这个日历": "Calendar not found",
   "请填写以 https:// 开头的 CalDAV 服务器地址": "Enter a CalDAV server address starting with https://",
   "请填写用户名和密码": "Enter a user name and password",
+  "邮箱地址格式不对": "That email address doesn't look right",
   "连接失败：{error}": "Couldn't connect: {error}",
   "连上了，但没有找到日历": "Connected, but no calendars were found",
   "读取失败：{error}": "Couldn't read it: {error}",

@@ -118,6 +118,13 @@ function service(fetcher: Fetcher, now = sh(2026, 12, 7, 8)) {
 const tool = (s: CalendarService, name: string) => s.tools().find((t) => t.name === name)!;
 const ctx = {} as never;
 
+test("服务：用户名不是邮箱（飞书）时用表单填的邮箱认出「我」", async () => {
+  const { s } = service(fakeDav("u_8f3k2").fetcher);
+  await assert.rejects(s.addCalDAV({ preset: "other", url: "https://dav.test/", username: "u_8f3k2", password: "app-pass", email: "not-an-email" }), /邮箱地址格式不对/);
+  const a = await s.addCalDAV({ preset: "other", url: "https://dav.test/", username: "u_8f3k2", password: "app-pass", email: " Me@Company.com " });
+  assert.deepEqual(a.emails, ["me@company.com"]);
+});
+
 test("服务：添加 iCloud 式账户 → 同步、日历开关、忙闲", async () => {
   const dav = fakeDav();
   const { s, secrets } = service(dav.fetcher);
@@ -405,7 +412,8 @@ test("服务：ICS 订阅（只读）：webcal 地址、两个单次事件不撞
   await assert.rejects(s.addICS({ url: "http://example.com/x.ics" }), /https/);
   await assert.rejects(s.addICS({ url: "https://calendar.test/bad/basic.ics" }), /地址无效/);
   const secret = "https://calendar.test/calendar/ical/me%40gmail.com/private-abc123/basic.ics";
-  const a = await s.addICS({ url: "webcal://calendar.test/calendar/ical/me%40gmail.com/private-abc123/basic.ics" });
+  const a = await s.addICS({ url: "webcal://calendar.test/calendar/ical/me%40gmail.com/private-abc123/basic.ics", email: "me@gmail.com" });
+  assert.deepEqual(a.emails, ["me@gmail.com"]);
   assert.equal(urls.at(-1), secret, "webcal 换成 https");
   assert.equal(a.kind, "ics");
   assert.equal(a.name, "我的个人日历");

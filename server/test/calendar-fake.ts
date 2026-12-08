@@ -26,7 +26,8 @@ export const HOLIDAY = [
 
 export interface FakeDav { fetcher: Fetcher; res: Map<string, { ics: string; etag: string }>; requests: { method: string; url: string; headers: Record<string, string> }[]; bump(href: string): void }
 
-export function fakeDav(): FakeDav {
+/// user：登录用的用户名；飞书那样用户名不是邮箱、也不报告地址时，principal 里就没有 mailto
+export function fakeDav(user = "me@x.com"): FakeDav {
   const B = "https://dav.test";
   const res = new Map<string, { ics: string; etag: string }>();
   let n = 0;
@@ -43,12 +44,12 @@ export function fakeDav(): FakeDav {
     const headers = Object.fromEntries(Object.entries((init.headers ?? {}) as Record<string, string>).map(([k, v]) => [k.toLowerCase(), v]));
     const method = init.method ?? "GET";
     requests.push({ method, url, headers });
-    if (headers.authorization !== `Basic ${btoa("me@x.com:app-pass")}`) return new Response("", { status: 401 });
+    if (headers.authorization !== `Basic ${btoa(`${user}:app-pass`)}`) return new Response("", { status: 401 });
     const p = u.pathname;
     const body = String(init.body ?? "");
     if (method === "PROPFIND") {
       if (p === "/") return ms(ok("/", "<d:current-user-principal><d:href>/principals/u/</d:href></d:current-user-principal>"));
-      if (p === "/principals/u/") return ms(ok(p, "<c:calendar-home-set><d:href>/cal/u/</d:href></c:calendar-home-set><c:calendar-user-address-set><d:href>mailto:me@x.com</d:href><d:href>/principals/u/</d:href></c:calendar-user-address-set>"));
+      if (p === "/principals/u/") return ms(ok(p, `<c:calendar-home-set><d:href>/cal/u/</d:href></c:calendar-home-set><c:calendar-user-address-set>${user.includes("@") ? `<d:href>mailto:${user}</d:href>` : ""}<d:href>/principals/u/</d:href></c:calendar-user-address-set>`));
       if (p === "/cal/u/" && headers.depth === "1") {
         const cal = (href: string, name: string, write: boolean) => ok(href, `<d:resourcetype><d:collection/><c:calendar/></d:resourcetype><d:displayname>${name}</d:displayname><ic:calendar-color>#FF2968FF</ic:calendar-color><cs:getctag>${ctag.get(href)}</cs:getctag><c:supported-calendar-component-set><c:comp name="VEVENT"/></c:supported-calendar-component-set><d:current-user-privilege-set><d:privilege><d:read/></d:privilege>${write ? "<d:privilege><d:write/></d:privilege>" : ""}</d:current-user-privilege-set>`);
         return ms(ok("/cal/u/", "<d:resourcetype><d:collection/></d:resourcetype>") + cal("/cal/u/home/", "日历", true) + cal("/cal/u/holidays/", "中国节假日", false)
