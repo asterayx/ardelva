@@ -53,6 +53,13 @@ function insertBoth(a: string[], b: string[]): string[] {
   return [...a2, ...b];
 }
 
+/// 两边插入的行像是同一段话的不同版本（一行是另一行的开头，比如写到一半和写完的）：不能都留下，按冲突处理
+function versionsOfSameText(a: string[], b: string[]): boolean {
+  const xs = a.map((l) => l.trim()).filter((l) => l.length >= 2);
+  const ys = b.map((l) => l.trim()).filter((l) => l.length >= 2);
+  return xs.some((x) => ys.some((y) => x.startsWith(y) || y.startsWith(x)));
+}
+
 export type MergeResult = { ok: true; text: string } | { ok: false };
 
 /// 三方合并。ours、theirs 都从 base 改来；两边的改动不重叠时合并成功
@@ -75,7 +82,7 @@ export function merge3(base: string, ours: string, theirs: string): MergeResult 
       if (x.start === y.start && x.end === y.end && x.lines.join("\n") === y.lines.join("\n")) { h = x; i++; j++; }
       // 两边都只是在同一个位置插入新行（比如手机上在手帐末尾记了一条，同时服务器把首页说的话记进随心聊）：
       // 谁也没删改原有内容，两份都留下：先 ours（服务器上已有的），再 theirs（这次上传的）
-      else if (x.start === x.end && y.start === y.end && x.start === y.start) { h = { start: x.start, end: x.end, lines: insertBoth(x.lines, y.lines) }; i++; j++; }
+      else if (x.start === x.end && y.start === y.end && x.start === y.start && !versionsOfSameText(x.lines, y.lines)) { h = { start: x.start, end: x.end, lines: insertBoth(x.lines, y.lines) }; i++; j++; }
       else return { ok: false };
     } else if (x && (!y || x.start < y.start)) { h = x; i++; }
     else { h = y!; j++; }

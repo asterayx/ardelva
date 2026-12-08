@@ -590,11 +590,14 @@ final class NotesStore {
 
     func scheduleSync(after seconds: Double = 0) {
         guard cloud?.isActive == true else { return }
+        // 只取消还在等待的那次；已经开始的同步不能取消：上传到一半取消时服务器可能已经收下了，
+        // 本机却没记下新的版本号，下次上传就会把自己上一版当成别处的修改（冲突副本、同一句话出现好几个版本）。
+        // 正在同步时再调用 sync() 会让它做完这一轮再来一轮
         syncTask?.cancel()
         syncTask = Task { [weak self] in
             if seconds > 0 { try? await Task.sleep(for: .seconds(seconds)) }
             guard !Task.isCancelled else { return }
-            await self?.sync()
+            Task { await self?.sync() }
         }
     }
 
@@ -920,7 +923,7 @@ enum NoteMerge {
             let h: Hunk
             if let x, let y, touches(x, y) {
                 if x.start == y.start && x.end == y.end && x.lines == y.lines { h = x; i += 1; j += 1 }
-                else if x.start == x.end && y.start == y.end && x.start == y.start {
+                else if x.start == x.end && y.start == y.end && x.start == y.start && !versionsOfSameText(x.lines, y.lines) {
                     h = Hunk(start: x.start, end: x.end, lines: insertBoth(x.lines, y.lines)); i += 1; j += 1
                 } else { return nil }
             } else if let x, y == nil || x.start < y!.start { h = x; i += 1 }
@@ -931,6 +934,13 @@ enum NoteMerge {
         }
         out += b[pos...]
         return out.joined(separator: "\n")
+    }
+
+    /// 两边插入的行像是同一段话的不同版本（一行是另一行的开头）：不能都留下，按冲突处理
+    private static func versionsOfSameText(_ a: [String], _ b: [String]) -> Bool {
+        let xs = a.map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.count >= 2 }
+        let ys = b.map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.count >= 2 }
+        return xs.contains { x in ys.contains { y in x.hasPrefix(y) || y.hasPrefix(x) } }
     }
 
     /// 同一处两边各插入的行：一份是另一份的开头时取长的，否则先 a 后 b（中间的空行不重复）

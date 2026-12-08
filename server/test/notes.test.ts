@@ -35,6 +35,8 @@ test("merge3：不同段落自动合并，同一处冲突", () => {
   const j = "# 12-08\n\n## 随手记\n\n- 09:00 a\n\n## 随心聊\n\n- 10:00 b\n";
   assert.deepEqual(merge3(j, j.replace("- 10:00 b\n", "- 10:00 b\n- 23:30 c\n"), j.replace("- 10:00 b\n", "- 10:00 b\n- 23:31 我\n")),
     { ok: true, text: j.replace("- 10:00 b\n", "- 10:00 b\n- 23:30 c\n- 23:31 我\n") });
+  // 同一处插入的是同一句话写到一半和写完的版本：不能都留下，算冲突
+  assert.equal(merge3(base, base + "\n- [ ] 下午和张三", base + "\n- [ ] 下午和张三过预算").ok, false);
   // 一边插入、另一边改了紧挨着的那一行：还是冲突
   assert.equal(merge3(base, base.replace("第三段", "三改"), base + "\n乙").ok, false);
 });
