@@ -1171,12 +1171,33 @@ final class NoteUITextView: UITextView {
     var onContentHeight: ((CGFloat) -> Void)?
     private var lastHeight: CGFloat = -1
 
+    /// 一秒内报了多少次高度：超过上限就先停（防止「高度变 → 改尺寸 → 重排 → 高度又变」来回振荡把主线程占满）
+    private var reportWindow = Date.distantPast
+    private var reportCount = 0
+    /// 不在屏幕上时收到图片画好的通知：等回到屏幕上再重排
+    var needsRestyle = false
+
     func reportHeight() {
         guard let onContentHeight, bounds.width > 1 else { return }
-        let h = ceil(sizeThatFits(CGSize(width: bounds.width, height: .greatestFiniteMagnitude)).height)
+        // 直接量排好的文字（sizeThatFits 会临时改文字容器的尺寸，又触发一次排版和 layoutSubviews）
+        layoutManager.ensureLayout(for: textContainer)
+        let used = layoutManager.usedRect(for: textContainer).height
+        let h = ceil(used + textContainerInset.top + textContainerInset.bottom)
         guard abs(h - lastHeight) > 0.5 else { return }
+        let now = Date()
+        if now.timeIntervalSince(reportWindow) > 1 { reportWindow = now; reportCount = 0 }
+        reportCount += 1
+        guard reportCount <= 12 else { return }
         lastHeight = h
         DispatchQueue.main.async { onContentHeight(h) }
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil, needsRestyle {
+            needsRestyle = false
+            onLayoutChange?()
+        }
     }
     /// 硬件键盘 Tab / Shift+Tab：列表项缩进 / 退回一级；返回 false 表示不是列表（Tab 照旧输入制表符）
     var onIndentKey: ((Bool) -> Bool)?
@@ -1412,7 +1433,21 @@ struct NoteTextEditor: UIViewRepresentable {
             NotificationCenter.default.addObserver(self, selector: #selector(imageLoaded), name: EmbedImages.didLoad, object: nil)
             NotificationCenter.default.addObserver(self, selector: #selector(imageLoaded), name: MermaidRenderer.didRender, object: nil)
         }
-        @objc private func imageLoaded() { restyle() }
+        /// 图片 / 图表 / 网页截图画好了：合并成一次重排（对话里每条回答都会收到，几张图连着画好时不要每条重排好几遍）；
+        /// 不在屏幕上的等回到屏幕上再排
+        private var restyleQueued = false
+        @objc private func imageLoaded() {
+            guard let tv = textView as? NoteUITextView else { restyle(); return }
+            // 对话回复里没有图片、代码块（Mermaid、网页、SVG 预览）的，不受影响
+            if tv.onContentHeight != nil, !tv.text.contains("```"), !tv.text.contains("![") { return }
+            if tv.window == nil { tv.needsRestyle = true; return }
+            guard !restyleQueued else { return }
+            restyleQueued = true
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+                self?.restyleQueued = false
+                self?.restyle()
+            }
+        }
 
         private func image(_ src: String) -> UIImage? {
             guard let url = parent.imageURL(src) else { return nil }
