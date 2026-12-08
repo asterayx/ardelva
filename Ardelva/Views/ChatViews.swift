@@ -15,6 +15,8 @@ struct ChatHost {
     var placeholder: String
     /// 输入框上方（笔记助理放选中的文字、附件、结果去向）
     var accessory: AnyView?
+    /// 自己的空白页（笔记助理：页面类型和快捷指令）；没有就用标题 + 说明
+    var welcome: AnyView? = nil
     var onSend: (_ text: String, _ attachments: [Attachment], _ effort: String?) -> Void
 }
 
@@ -352,7 +354,12 @@ struct ChatView: View {
         }
     }
 
+    @ViewBuilder
     private func hostWelcome(_ host: ChatHost) -> some View {
+        if let w = host.welcome { w } else { defaultWelcome(host) }
+    }
+
+    private func defaultWelcome(_ host: ChatHost) -> some View {
         VStack(spacing: 10) {
             Image("ArdelvaSymbol").resizable().scaledToFit().frame(width: 52, height: 52)
             Text(host.welcomeTitle).appFont(.title3, .serif, weight: .semibold).foregroundStyle(Theme.ink)

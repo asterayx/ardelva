@@ -1478,3 +1478,10 @@
 "；" = "; ";
 "～ %@（调整类别或核心）" = "～ %@ (category or core changed)";
 "拷贝" = "Copy";
+"%@助理" = "%@ assistant";
+"要在这里写什么？例如：续写一段、插入预算表、把刚才的方案写进来" = "What should go here? E.g. continue the text, insert a budget table, write in the plan we just discussed";
+"要怎么改这段？例如：改成正式语气、变成表格" = "How should this be changed? E.g. make it formal, turn it into a table";
+"针对选中的文字提问或下指令" = "Ask or instruct about the selected text";
+"问问关于这篇的…" = "Ask about this note…";
+"不带" = "Remove";
+"结果放哪" = "Where the result goes";

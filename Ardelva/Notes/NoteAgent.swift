@@ -41,29 +41,31 @@ struct NoteAgentSheet: View {
     private var cloudMode: Bool { notes.cloudAPI != nil }
     /// 关联对话用的 id：云端是服务器的笔记 id（和网页同一个），本机用路径
     private var subjectId: String { (cloudMode ? notes.serverId(for: path) : nil) ?? path }
-    private var name: String { NotePaths.baseName(path).replacingOccurrences(of: ".md", with: "") }
     private var isFile: Bool { !NotePaths.isMarkdown(path) }
 
-    private var welcomeText: String {
-        let sel = selection.isEmpty ? "" : String(localized: "和你选中的文字")
-        var s: String
-        if cloudMode {
-            s = String(localized: "助理看得到这篇笔记\(sel)，可以回答问题、写到选中处或光标处、写进这篇或存成新笔记（写入前都会请你确认）。")
-        } else {
-            let write = anchor == nil ? "" : String(localized: "，也可以写到选中处或光标处（写入前请你确认）")
-            s = String(localized: "助理看得到这篇笔记\(sel)，可以回答问题\(write)。")
-        }
-        if let t = pageType?.type, !t.isEmpty {
-            let type = NotePageType.typeName(t, AppLanguage.current == .en ? .en : .zh)
-            s += "\n" + String(localized: "这是一篇「\(type)」，上面有这类页面的快捷指令。")
-        }
-        return s
+    private var typeLabel: String? {
+        guard let t = pageType?.type, !t.isEmpty else { return nil }
+        return NotePageType.typeName(t, AppLanguage.current == .en ? .en : .zh)
     }
+    private var categoryLabel: String? {
+        guard let c = pageType?.category, !c.isEmpty else { return nil }
+        return AppLanguage.current == .en ? NotePageType.categoryNamesEn[c] ?? c : c
+    }
+    /// 和网页一样：「博客助理」，没有类型就是「助理」
+    private var title: String {
+        guard let t = typeLabel else { return String(localized: "助理") }
+        return String(localized: "\(t)助理")
+    }
+    private var hasMessages: Bool { !(store.conversation(convID)?.messages.isEmpty ?? true) }
 
     private var placeholder: String {
         if isFile { return String(localized: "问这个文件…") }
-        guard let h = here else { return String(localized: "问这篇笔记…") }
-        return h.text.isEmpty ? String(localized: "要在这里写什么？") : String(localized: "要怎么改这段？")
+        if let h = here {
+            return h.text.isEmpty ? String(localized: "要在这里写什么？例如：续写一段、插入预算表、把刚才的方案写进来")
+                                  : String(localized: "要怎么改这段？例如：改成正式语气、变成表格")
+        }
+        if withSelection && !selection.isEmpty { return String(localized: "针对选中的文字提问或下指令") }
+        return String(localized: "问问关于这篇的…")
     }
 
     /// 这篇引用的、库里确实存在的附件
@@ -82,28 +84,31 @@ struct NoteAgentSheet: View {
     var body: some View {
         NavigationStack {
             ChatView(conversationID: convID, host: ChatHost(
-                title: String(localized: "助理 · \(name)"),
-                welcomeTitle: isFile ? String(localized: "关于这个文件") : String(localized: "关于这篇"),
-                welcomeText: welcomeText,
+                title: title,
+                welcomeText: "",
                 placeholder: placeholder,
                 accessory: AnyView(accessory),
+                welcome: AnyView(welcome),
                 onSend: send))
             .id(convID)
             .toolbar {
-                ToolbarItem(placement: .topBarLeading) { Button("完成") { dismiss() } }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Button("新话题", systemImage: "square.and.pencil") { convID = UUID() }
-                        let others = related.filter { $0.id != convID }
-                        if !others.isEmpty {
+                // 和网页一样：这篇的对话、新对话、关闭
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    let others = related.filter { $0.id != convID }
+                    if !others.isEmpty {
+                        Menu {
                             Section("这篇的对话") {
                                 ForEach(others.prefix(10)) { c in
                                     Button(c.title) { convID = c.id }
                                 }
                             }
-                        }
-                    } label: { Image(systemName: "text.bubble") }
-                    .accessibilityLabel("对话")
+                        } label: { Image(systemName: "clock.arrow.circlepath") }
+                        .accessibilityLabel("对话")
+                    }
+                    Button { convID = UUID() } label: { Image(systemName: "plus") }
+                        .accessibilityLabel("新对话")
+                    Button { dismiss() } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("关闭")
                 }
             }
         }
@@ -138,63 +143,131 @@ struct NoteAgentSheet: View {
             .sorted { $0.updatedAt > $1.updatedAt }
     }
 
-    // MARK: 输入框上方：选中的文字、附件、结果去向
+    // MARK: 空白页（和网页一样：页面类型 + 这类页面的快捷指令）
+
+    private var welcome: some View {
+        VStack(spacing: 14) {
+            Image(systemName: "sparkles").font(.system(size: 22, weight: .light)).foregroundStyle(Theme.secondaryInk)
+            if let t = typeLabel {
+                Text(categoryLabel.map { "\(t) · \($0)" } ?? t)
+                    .appFont(.caption)
+                    .foregroundStyle(Theme.secondaryInk)
+                    .padding(.horizontal, 10).padding(.vertical, 4)
+                    .background(Theme.composer, in: Capsule())
+            }
+            let actions = pageType?.actions ?? []
+            if actions.isEmpty {
+                Text(isFile ? String(localized: "问这个文件…") : String(localized: "问问关于这篇的…")).appFont(.subheadline).foregroundStyle(Theme.secondaryInk)
+            } else {
+                VStack(spacing: 8) {
+                    ForEach(actions, id: \.self) { a in
+                        Button { send(a, [], nil) } label: {
+                            Text(a)
+                                .appFont(.subheadline)
+                                .foregroundStyle(Theme.ink)
+                                .multilineTextAlignment(.leading)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 14).padding(.vertical, 11)
+                                .background(Theme.composer, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.top, 40)
+        .padding(.horizontal, 12)
+    }
+
+    // MARK: 输入框上方：快捷指令（对话开始后）、带上的内容、结果去向
 
     private var accessory: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
-                ForEach(pageType?.actions ?? [], id: \.self) { a in
-                    Button { send(a, [], nil) } label: {
-                        Label(a, systemImage: "bolt").lineLimit(1).appFont(.caption)
-                            .padding(.horizontal, 10).padding(.vertical, 5)
-                            .foregroundStyle(Color.accentColor)
-                            .overlay(Capsule().strokeBorder(Color.accentColor.opacity(0.35), lineWidth: 0.5))
-                    }
-                    .buttonStyle(.plain)
-                    .disabled(runner.isBusy(in: convID))
-                }
-                if let a = anchor, output == "note", onAnswer != nil {
-                    chip(String(localized: "写到\(a.label)"), system: "text.insert", on: useAnchor) { useAnchor.toggle() }
-                }
-                if !selection.isEmpty && withSelection && here?.text != selection {
-                    chip(String(localized: "选中：\(Self.short(selection))"), system: "text.cursor", on: true) { withSelection = false }
-                }
-                ForEach(files) { f in
-                    chip(f.name, system: "paperclip", on: picked.contains(f.path)) {
-                        if picked.contains(f.path) { picked.remove(f.path) } else { picked.insert(f.path) }
-                    }
-                }
-                if !isFile && (cloudMode || anchor != nil) {
-                    let noteLabel = anchor != nil && useAnchor ? String(localized: "写到这里") : String(localized: "写进这篇")
-                    Menu {
-                        Picker("结果", selection: $output) {
-                            Text("只回答").tag("answer")
-                            Text(noteLabel).tag("note")
-                            if cloudMode { Text("新建笔记").tag("new_note") }
+        VStack(alignment: .leading, spacing: 8) {
+            if hasMessages, let actions = pageType?.actions, !actions.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(actions, id: \.self) { a in
+                            Button { send(a, [], nil) } label: {
+                                Text(a).lineLimit(1).appFont(.caption)
+                                    .padding(.horizontal, 10).padding(.vertical, 5)
+                                    .foregroundStyle(Theme.ink)
+                                    .overlay(Capsule().strokeBorder(Theme.secondaryInk.opacity(0.3), lineWidth: 0.5))
+                            }
+                            .buttonStyle(.plain)
+                            .disabled(runner.isBusy(in: convID))
                         }
-                    } label: {
-                        Label(output == "note" ? noteLabel : output == "new_note" ? String(localized: "新建笔记") : String(localized: "只回答"), systemImage: "arrow.turn.down.right")
-                            .appFont(.caption)
-                            .padding(.horizontal, 10).padding(.vertical, 5)
-                            .background(Theme.composer, in: Capsule())
                     }
+                    .padding(.horizontal, 6)
                 }
-                if let errorText { Text(errorText).appFont(.caption).foregroundStyle(.red) }
             }
-            .padding(.horizontal, 6)
+            let showAnchor = anchor != nil && useAnchor && output == "note" && onAnswer != nil
+            let showSel = !selection.isEmpty && withSelection && here?.text != selection
+            if showAnchor || showSel || !files.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        if showAnchor, let a = anchor {
+                            chip(String(localized: "写到\(a.label)"), system: "text.insert") { useAnchor = false }
+                        }
+                        if showSel {
+                            chip(String(localized: "选中的「\(Self.short(selection))」"), system: "text.cursor") { withSelection = false }
+                        }
+                        ForEach(files) { f in
+                            if picked.contains(f.path) {
+                                chip(f.name, system: "paperclip") { picked.remove(f.path) }
+                            } else {
+                                Button { picked.insert(f.path) } label: {
+                                    Label(f.name, systemImage: "paperclip").lineLimit(1).appFont(.caption)
+                                        .padding(.horizontal, 10).padding(.vertical, 5)
+                                        .foregroundStyle(Theme.secondaryInk)
+                                        .overlay(Capsule().strokeBorder(Theme.secondaryInk.opacity(0.3), style: StrokeStyle(lineWidth: 0.5, dash: [3])))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, 6)
+                }
+            }
+            if !isFile && (cloudMode || anchor != nil) { outputPicker.padding(.horizontal, 6) }
+            if let errorText { Text(errorText).appFont(.caption).foregroundStyle(.red).padding(.horizontal, 6) }
         }
     }
 
-    private func chip(_ label: String, system: String, on: Bool, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Label(label, systemImage: on ? system : "plus")
-                .lineLimit(1)
-                .appFont(.caption)
-                .padding(.horizontal, 10).padding(.vertical, 5)
-                .foregroundStyle(on ? Color.accentColor : Theme.secondaryInk)
-                .background(on ? Color.accentColor.opacity(0.12) : Theme.composer, in: Capsule())
+    /// 结果放哪：回答 / 写到这里（写进这篇）/ 新建笔记
+    private var outputPicker: some View {
+        var opts: [(String, String)] = [("answer", String(localized: "回答")),
+                                        ("note", anchor != nil && useAnchor ? String(localized: "写到这里") : String(localized: "写进这篇"))]
+        if cloudMode { opts.append(("new_note", String(localized: "新建笔记"))) }
+        return HStack(spacing: 2) {
+            ForEach(opts, id: \.0) { o in
+                Button { output = o.0 } label: {
+                    Text(o.1).appFont(.caption).lineLimit(1)
+                        .padding(.horizontal, 10).padding(.vertical, 4)
+                        .foregroundStyle(output == o.0 ? Theme.ink : Theme.secondaryInk)
+                        .background(output == o.0 ? Color(.systemBackground) : .clear, in: Capsule())
+                }
+                .buttonStyle(.plain)
+            }
         }
-        .buttonStyle(.plain)
+        .padding(2)
+        .background(Theme.composer, in: Capsule())
+        .accessibilityLabel("结果放哪")
+    }
+
+    /// 带上的内容：点 × 不带
+    private func chip(_ label: String, system: String, remove: @escaping () -> Void) -> some View {
+        HStack(spacing: 4) {
+            Image(systemName: system)
+            Text(label).lineLimit(1)
+            Button(action: remove) { Image(systemName: "xmark").font(.system(size: 9, weight: .semibold)) }
+                .buttonStyle(.plain)
+                .accessibilityLabel("不带")
+        }
+        .appFont(.caption)
+        .padding(.horizontal, 10).padding(.vertical, 5)
+        .foregroundStyle(Color.accentColor)
+        .background(Color.accentColor.opacity(0.12), in: Capsule())
     }
 
     static func short(_ s: String) -> String {
