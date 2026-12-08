@@ -339,7 +339,7 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
   const { state } = view;
   const doc = state.doc;
   const active = activeLines(state);
-  const focused = view.hasFocus;
+  const focused = view.hasFocus && !state.readOnly;
   const isActive = (pos: number) => focused && active.has(doc.lineAt(pos).number);
   const decos: Range<Decoration>[] = [];
   const codeRanges: [number, number][] = [];
@@ -624,7 +624,7 @@ export function livePreview(o: LiveOptions) {
       decorations: DecorationSet;
       constructor(view: EditorView) { this.decorations = build(view, o); }
       update(u: ViewUpdate) {
-        if (u.docChanged || u.viewportChanged || u.selectionSet || u.focusChanged || syntaxTree(u.startState) !== syntaxTree(u.state)
+        if (u.docChanged || u.viewportChanged || u.selectionSet || u.focusChanged || u.startState.readOnly !== u.state.readOnly || syntaxTree(u.startState) !== syntaxTree(u.state)
           || u.transactions.some((tr) => tr.effects.some((e) => e.is(toggleCallout)))) {
           this.decorations = build(u.view, o);
         }

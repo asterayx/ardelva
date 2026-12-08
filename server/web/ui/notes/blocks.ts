@@ -622,7 +622,9 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
   const doc = state.doc;
   const decos: Range<Decoration>[] = [];
   const sel = state.selection.ranges;
-  const touched = (from: number, to: number) => sel.some((r) => r.from <= to && r.to >= from);
+  // 只读（App 的阅读模式）：点到哪里都不露出原文
+  const ro = state.readOnly;
+  const touched = (from: number, to: number) => !ro && sel.some((r) => r.from <= to && r.to >= from);
   const toggled = state.field(calloutToggled, false) ?? [];
 
   // 表格：用语法树（GFM）
@@ -789,7 +791,7 @@ export function blockPreview(o: LiveOptions, host: () => NoteMeta | null) {
     StateField.define<DecorationSet>({
       create: (state) => build(state, o, host),
       update(value, tr) {
-        if (tr.docChanged || tr.selection || tr.effects.some((e) => e.is(toggleCallout)) || syntaxTree(tr.startState) !== syntaxTree(tr.state)) return build(tr.state, o, host);
+        if (tr.docChanged || tr.selection || tr.startState.readOnly !== tr.state.readOnly || tr.effects.some((e) => e.is(toggleCallout)) || syntaxTree(tr.startState) !== syntaxTree(tr.state)) return build(tr.state, o, host);
         return value;
       },
       provide: (f) => EditorView.decorations.from(f),

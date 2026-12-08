@@ -37,6 +37,10 @@ struct WebNoteEditor: UIViewRepresentable {
         }
         c.page.onMessage = { [weak c] type, body in c?.handle(type, body) }
         c.page.setInputAccessory(c.makeAccessory())
+        // 阅读模式连续双击选中后弹出的「拷贝」菜单
+        let menu = UIEditMenuInteraction(delegate: c)
+        c.page.webView.addInteraction(menu)
+        c.editMenu = menu
         return c.page.webView
     }
 
@@ -97,7 +101,7 @@ struct WebNoteEditor: UIViewRepresentable {
         }
     }
 
-    @MainActor final class Coordinator: NSObject {
+    @MainActor final class Coordinator: NSObject, UIEditMenuInteractionDelegate {
         var parent: WebNoteEditor
         let page = EmbedPage(page: "editor.html", scrolls: true)
         var opened: String?
@@ -112,6 +116,9 @@ struct WebNoteEditor: UIViewRepresentable {
         var webText = ""
         var selection = NSRange(location: 0, length: 0)
         weak var undoButton: UIButton?
+        weak var editMenu: UIEditMenuInteraction?
+        /// 阅读模式里双击选中的文字和范围
+        var picked: (text: String, range: NSRange)?
 
         init(_ parent: WebNoteEditor) { self.parent = parent }
 
@@ -181,6 +188,19 @@ struct WebNoteEditor: UIViewRepresentable {
                 parent.onOpenWeb(body["html"] as? String ?? "", body["title"] as? String ?? "")
             case "copy":
                 UIPasteboard.general.string = body["text"] as? String
+            case "selected":
+                // 阅读模式双击扩选：在选区上方弹出原生菜单
+                let text = body["text"] as? String ?? ""
+                let from = body["from"] as? Int ?? 0, to = body["to"] as? Int ?? 0
+                guard !text.isEmpty, let menu = editMenu else { return }
+                picked = (text, NSRange(location: from, length: max(0, to - from)))
+                parent.onSelection(picked!.range)
+                let top = CGFloat(truncating: body["top"] as? NSNumber ?? 0)
+                let x = CGFloat(truncating: body["x"] as? NSNumber ?? 0)
+                // 网页里的坐标从可见区域顶上算起（导航栏下面）
+                let y = top + page.webView.scrollView.adjustedContentInset.top
+                menu.dismissMenu()
+                menu.presentEditMenu(with: UIEditMenuConfiguration(identifier: nil, sourcePoint: CGPoint(x: x, y: y)))
             default: break
             }
         }
@@ -246,6 +266,14 @@ struct WebNoteEditor: UIViewRepresentable {
             default:
                 return (404, json(["error": "not found"]))
             }
+        }
+
+        func editMenuInteraction(_ interaction: UIEditMenuInteraction, menuFor configuration: UIEditMenuConfiguration, suggestedActions: [UIMenuElement]) -> UIMenu? {
+            guard let p = picked else { return nil }
+            return UIMenu(children: [
+                UIAction(title: String(localized: "拷贝"), image: UIImage(systemName: "doc.on.doc")) { _ in UIPasteboard.general.string = p.text },
+                UIAction(title: String(localized: "问助理"), image: UIImage(systemName: "sparkles")) { [weak self] _ in self?.parent.onAI(p.range, nil) },
+            ])
         }
 
         // MARK: 原生这边的命令

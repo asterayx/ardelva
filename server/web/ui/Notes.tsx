@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation } from "wouter";
 import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, FolderPlus, History, FolderTree,
-  Link2, Paperclip, Pencil, Search, Trash2, Download, Bold, Italic, Heading, List, ListChecks, ListOrdered, Hash, Brackets, X,
+  Link2, Paperclip, Pencil, BookOpen, Search, Trash2, Download, Bold, Italic, Heading, List, ListChecks, ListOrdered, Hash, Brackets, X,
   ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput, RotateCcw, Table2, SquareCode, FileDown, Loader2, Undo2, Redo2,
 } from "lucide-react";
 import { undo, redo } from "@codemirror/commands";
@@ -17,6 +17,7 @@ import { saveBlob } from "../lib/api";
 import { PdfExportsAPI, floatTip, usePdfExports, type PdfExport } from "../lib/pdfExports";
 import { Modal, TopBar, errorText, formatSize, formatTime, useConfirm } from "./common";
 import { NoteEditor, type EditorHandle, type SaveState } from "./notes/NoteEditor";
+import { readingSelect } from "./notes/readingSelect";
 import { ChangePreview, type ChangeRequest } from "./notes/ChangePreview";
 import { anchorLabel, captureAnchor, placeText, resolveAnchor, unwrapAnswer, type NoteAnchor } from "../lib/noteAnchor";
 import { MeetingBar, RecordingPill } from "./notes/Meeting";
@@ -93,6 +94,22 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const [jump, setJump] = useState<{ id: string; sub: string; n: number } | null>(null);
   const [outline, setOutline] = useState<{ items: OutlineItem[]; active: number }>({ items: [], active: -1 });
   const [showOutline, setShowOutline] = useState(() => localStorage.getItem(OUTLINE_KEY) !== "0");
+  // 阅读模式：同一个编辑器，只是不能改（点到哪里都不露出原文，连续双击扩大选区：词 → 句 → 段 → 全文）
+  const [reading, setReading] = useState(false);
+  useEffect(() => {
+    const off = readingSelect(() => editor.current?.view ?? null);
+    // 只读时编辑器拿不到焦点，⌘C 自己复制选中的部分
+    const onKey = (e: KeyboardEvent) => {
+      const view = editor.current?.view;
+      if (!view || !view.state.readOnly || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "c") return;
+      const r = view.state.selection.main;
+      if (r.empty || (document.activeElement && /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName))) return;
+      e.preventDefault();
+      void navigator.clipboard.writeText(view.state.sliceDoc(r.from, r.to));
+    };
+    document.addEventListener("keydown", onKey);
+    return () => { off(); document.removeEventListener("keydown", onKey); };
+  }, []);
   const [outlinePop, setOutlinePop] = useState(false);
   const [palette, setPalette] = useState<null | "switch" | "command">(null);
   const searchBox = useRef<HTMLInputElement>(null);
@@ -368,6 +385,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       if (note.kind === "md") {
         list.push(
           { id: "outline", label: t("显示 / 隐藏大纲"), icon: <ListTree size={15} />, run: toggleOutline },
+          { id: "reading", label: reading ? t("切换到编辑") : t("切换到阅读模式"), icon: reading ? <Pencil size={15} /> : <BookOpen size={15} />, run: () => setReading((r) => !r) },
           { id: "agent", label: t("助理（问这篇、写到选中处或光标处、存成新笔记）"), hint: "⌘J", icon: <Sparkles size={15} />, run: () => setTimeout(() => openAgent(), 0) },
           { id: "agent-close", label: t("打开 / 关闭助理侧栏"), hint: "⌘L", icon: <Sparkles size={15} />, run: toggleAgent },
           { id: "due", label: t("设置到期日（光标所在的待办）"), icon: <CalendarClock size={15} />, run: () => setTimeout(() => { const b = document.querySelector<HTMLElement>(".format-bar .due-btn"); if (b) editor.current?.setDue(b); }, 0) },
@@ -464,6 +482,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           })}{baseName(note.path)}</span> : t("知识库")} bordered>
             {note && <SaveBadge state={saveState} />}
             {note && pdfJob && <PdfBadge job={pdfJob} />}
+            {note?.kind === "md" && <button className={`icon-btn ${reading ? "on" : ""}`} title={reading ? t("编辑") : t("阅读")} aria-label={reading ? t("编辑") : t("阅读")} aria-pressed={reading} onClick={() => setReading((r) => !r)}>{reading ? <Pencil size={16} /> : <BookOpen size={16} />}</button>}
             {note?.kind === "md" && <button className="icon-btn" title={t("大纲")} aria-label={t("大纲")} onClick={toggleOutline}><ListTree size={16} /></button>}
             {note?.kind === "file" && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title={t("问助理（⌘L）")} aria-label={t("问助理")} aria-pressed={agentOpen} onClick={toggleAgent}><Sparkles size={16} /></button>}
             <button className="icon-btn hide-mobile" title={t("命令（⌘P）")} aria-label={t("命令")} onClick={() => setPalette("command")}><CommandIcon size={15} /></button>
@@ -479,12 +498,12 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           {saveState.s === "error" && saveState.msg && <div className="notes-error">{saveState.msg}</div>}
           {note && note.kind === "md" ? (
             <>
-              <FormatBar get={() => editor.current} onAI={() => openAgent()} onTemplate={() => setPicker(true)} onAttach={() => pickFile(async (f) => { const n = await upload(f); if (n) editor.current?.insert(`${f.type.startsWith("image/") ? "!" : ""}[[${n}]]`); })} />
+              {!reading && <FormatBar get={() => editor.current} onAI={() => openAgent()} onTemplate={() => setPicker(true)} onAttach={() => pickFile(async (f) => { const n = await upload(f); if (n) editor.current?.insert(`${f.type.startsWith("image/") ? "!" : ""}[[${n}]]`); })} />}
               <MeetingBar key={note.id} note={note} editor={() => editor.current} onError={setError} meetingPage={pageType?.type === "会议"} />
               <div className="notes-body">
               <div className="notes-scroll">
                 <div className="notes-page">
-                  <NoteEditor key={note.id} note={note} onOpen={openLink} onUpload={upload}
+                  <NoteEditor key={note.id} note={note} onOpen={openLink} onUpload={upload} readOnly={reading}
                     onTag={(t) => { setQuery(""); setTag(t); navigate("/notes"); }}
                     onAI={(_view, instruction) => openAgent(instruction)}
                     jump={jump?.id === note.id ? jump : undefined}

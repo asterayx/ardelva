@@ -17,6 +17,7 @@ import { MarkdownHost } from "../markdown/Markdown";
 import type { ListKind } from "../../src/notes/lists";
 import { applyLook, post, type Look } from "./bridge";
 import { apiReply, installFetchShim } from "./apiBridge";
+import { readingSelect } from "../ui/notes/readingSelect";
 
 installFetchShim();
 
@@ -168,6 +169,8 @@ document.addEventListener("click", (e) => {
   if (href.startsWith("#note=")) post("open", { target: decodeURIComponent(href.slice(6)) });
   else post("link", { href });
 });
+
+readingSelect(() => handle?.view ?? null, (p) => post("selected", p));
 
 createRoot(document.getElementById("root")!).render(<App />);
 
