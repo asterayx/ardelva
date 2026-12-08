@@ -483,11 +483,13 @@ struct NoteDetailView: View {
     }
 
     /// 点 ✨（选中文字的菜单、键盘上方的工具条，或单独一行写「@ai 指令」回车）：打开助理，记下选区 / 光标，回答写回这里
-    private func openAgent(_ range: NSRange? = nil, instruction: String? = nil) {
+    /// 和网页一样：点 ✨（anchored）才记下选中的文字或光标位置，回答写回那里；
+    /// 从工具栏打开（网页的「打开助理侧栏」）不记位置，结果按页面类型默认（只回答，或用 note_edit 改这篇，改前请你确认）
+    private func openAgent(_ range: NSRange? = nil, instruction: String? = nil, anchored: Bool = true) {
         save()
         let ns = text as NSString
         let r = NSIntersectionRange(range ?? selection, NSRange(location: 0, length: ns.length))
-        let a: NoteAnchor? = reading ? nil : NoteAnchor(doc: text, range: r)
+        let a: NoteAnchor? = reading || !anchored ? nil : NoteAnchor(doc: text, range: r)
         agent = AgentRequest(selection: reading || r.length == 0 ? "" : ns.substring(with: r), text: text, prompt: instruction, anchor: a)
     }
 
@@ -600,7 +602,7 @@ struct NoteDetailView: View {
                         Button("处理随手记和随心聊", systemImage: "tray.full") { save(); showJots = true }
                     }
                     Button(childCount > 0 ? String(localized: "子页面（\(childCount)）") : String(localized: "子页面"), systemImage: "list.bullet.below.rectangle") { save(); showChildren = true }
-                    Button("助理", systemImage: "sparkles") { openAgent() }
+                    Button("助理", systemImage: "sparkles") { openAgent(anchored: false) }
                     if MeetingStore.shared.meeting(forPath: path) == nil, MeetingStore.shared.api != nil {
                         Button("开始会议记录", systemImage: "waveform") { startMeeting() }
                     }
