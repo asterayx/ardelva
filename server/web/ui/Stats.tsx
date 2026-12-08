@@ -40,7 +40,7 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
 
   return (
     <>
-      <TopBar menu={menu} title="" />
+      <TopBar menu={menu} title="" capsule={t("运行统计")} />
       <div className="page">
         <div className="page-inner">
           <div style={{ display: "flex", alignItems: "flex-end", gap: 12 }}>

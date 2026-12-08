@@ -89,7 +89,7 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
 
   return (
     <>
-      <TopBar menu={menu} title="" />
+      <TopBar menu={menu} title="" capsule={t("记忆")} />
       <div className="page">
         <div className="page-inner">
           <h1 className="page-title">{t("记忆")}</h1>

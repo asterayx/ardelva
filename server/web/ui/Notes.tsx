@@ -416,7 +416,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const showTree = () => {
     const sb = useSidebar.getState();
     sb.expand("notes");
-    if (window.matchMedia("(max-width: 820px)").matches) sb.setDrawer(true);
+    if (window.matchMedia("(max-width: 820px)").matches) sb.setTree(true);
   };
   const home = (
     <div className="notes-scroll"><div className="notes-home">
@@ -473,13 +473,13 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     <>
       <div className={`notes ${note ? "has-note" : ""} ${note?.kind === "md" && showOutline ? "with-outline" : ""} ${canAgent && agentOpen ? "with-agent" : ""} ${change ? "previewing" : ""}`}>
         <div className="notes-main">
-          <TopBar menu={<>{menu}{note && <button className="icon-btn mobile-only" onClick={() => navigate("/notes")} aria-label={t("全部笔记")}><ChevronLeft size={19} /></button>}</>} title={note ? <span className="notes-crumb" title={note.path}>{parents.length ? parents.map((p) => {
+          <TopBar menu={<>{/* 打开了笔记（二级页面）：手机上和 iOS 一样只有返回 */}{!note && menu}{note && <button className="icon-btn mobile-only" onClick={() => navigate("/notes")} aria-label={t("全部笔记")}><ChevronLeft size={19} /></button>}</>} title={note ? <span className="notes-crumb" title={note.path}>{parents.length ? parents.map((p) => {
             const n = notes.find((x) => x.path === p);
             return <span key={p}><button className="crumb-link" onClick={() => n && open(n)}>{baseName(p)}</button> › </span>;
           }) : parentDir(note.path) && parentDir(note.path)!.split("/").map((seg, i, all) => {
             const dir = all.slice(0, i + 1).join("/");
             return <span key={dir}><button className="crumb-link" title={t("在文件树里打开「{name}」", { name: dir })} onClick={() => revealFolder(dir)}>{seg}</button> / </span>;
-          })}{baseName(note.path)}</span> : t("知识库")} bordered>
+          })}{baseName(note.path)}</span> : <span className="hide-mobile">{t("知识库")}</span>} capsule={note ? undefined : t("知识库")} bordered>
             {note && <SaveBadge state={saveState} />}
             {note && pdfJob && <PdfBadge job={pdfJob} />}
             {note?.kind === "md" && <button className={`icon-btn ${reading ? "on" : ""}`} title={reading ? t("编辑") : t("阅读")} aria-label={reading ? t("编辑") : t("阅读")} aria-pressed={reading} onClick={() => setReading((r) => !r)}>{reading ? <Pencil size={16} /> : <BookOpen size={16} />}</button>}

@@ -19,7 +19,7 @@ export function SettingsPage({ menu, onLogout }: { menu: ReactNode; onLogout: ()
 
   return (
     <>
-      <TopBar menu={menu} title="" />
+      <TopBar menu={menu} title="" capsule={t("设置")} />
       <div className="page">
         <div className="page-inner">
           <h1 className="page-title">{t("设置")}</h1>

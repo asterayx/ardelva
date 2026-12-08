@@ -192,7 +192,7 @@ export function revealFolder(dir: string) {
   openDirs(dir);
   const sb = useSidebar.getState();
   sb.expand("notes");
-  if (window.matchMedia("(max-width: 820px)").matches) sb.setDrawer(true);
+  if (window.matchMedia("(max-width: 820px)").matches) sb.setTree(true);
   window.dispatchEvent(new Event(OPEN_EVENT));
 }
 

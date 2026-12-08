@@ -37,7 +37,7 @@ export function TasksPage({ menu }: { menu: ReactNode }) {
 
   return (
     <>
-      <TopBar menu={menu} title="" />
+      <TopBar menu={menu} title="" capsule={t("定时任务")} />
       <div className="page">
         <div className="page-inner">
           <div style={{ display: "flex", alignItems: "flex-end", gap: 12 }}>

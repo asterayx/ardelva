@@ -79,11 +79,13 @@ export function Toggle({ checked, onChange, disabled }: { checked: boolean; onCh
   );
 }
 
-export function TopBar({ menu, title, children, bordered }: { menu: ReactNode; title?: ReactNode; children?: ReactNode; bordered?: boolean }) {
+/// capsule：一级页面的名字。手机上放在顶栏中间的磨砂胶囊里（和 iOS 一样），页面里的大标题收起；桌面上不显示
+export function TopBar({ menu, title, children, bordered, capsule }: { menu: ReactNode; title?: ReactNode; children?: ReactNode; bordered?: boolean; capsule?: string }) {
   return (
-    <header className={`topbar ${bordered ? "bordered" : ""}`}>
+    <header className={`topbar ${bordered ? "bordered" : ""} ${capsule ? "has-capsule" : ""}`}>
       {menu}
       <h1>{title}</h1>
+      {capsule && <span className="tb-capsule" aria-hidden>{capsule}</span>}
       {children}
     </header>
   );

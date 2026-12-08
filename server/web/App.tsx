@@ -1,9 +1,9 @@
-import { Component, Suspense, lazy, useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { Component, Suspense, lazy, useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { Redirect, Route, Switch, useLocation } from "wouter";
-import { Menu } from "lucide-react";
 import { API, auth, unauthorized } from "./lib/api";
 import { sync } from "./lib/sync";
 import { Sidebar } from "./ui/Sidebar";
+import { MobileMenu } from "./ui/MobileMenu";
 import { MemoryPage } from "./ui/Memory";
 import { TasksPage } from "./ui/Tasks";
 import { PlanPage } from "./ui/Plan";
@@ -145,24 +145,48 @@ function Login({ mode, onDone }: { mode: "oidc" | "token"; onDone: () => void })
 }
 
 function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
-  // 手机上的侧栏抽屉：换页面时收起（放在 store 里，面包屑等地方也能打开它）
+  // 手机上的主菜单（和 iOS 一样：点左上角图标，页面整体右移露出下面的主菜单）：换页面时收起（放在 store 里，面包屑等地方也能打开它）
   const open = useSidebar((s) => s.drawer);
   const setOpen = useSidebar((s) => s.setDrawer);
   const [location] = useLocation();
-  useEffect(() => setOpen(false), [location, setOpen]);
+  const tree = useSidebar((s) => s.tree);
+  useEffect(() => { setOpen(false); useSidebar.getState().setTree(false); }, [location, setOpen]);
   useEffect(() => watchRuns(), []);
   // 界面语言属于账号：别的设备改了（或这台浏览器第一次登录）时跟上
   const configVersion = useStore((s) => s.configVersion);
   useEffect(() => { API.config().then((r) => adoptLanguage(r.config.settings.language)).catch(() => undefined); }, [configVersion]);
   const menu = (
-    <button className="icon-btn mobile-only" onClick={() => setOpen(true)} aria-label={t("打开侧边栏")}><Menu size={18} /></button>
+    <button className="icon-btn mobile-only menu-btn" onClick={() => setOpen(true)} aria-label={t("主菜单")}><img src={symbol} alt="" /></button>
   );
+  // 打开时往左拖页面关上
+  const [drag, setDrag] = useState(0);
+  const start = useRef<{ x: number; moved: boolean } | null>(null);
+  const down = (e: ReactPointerEvent) => { start.current = { x: e.clientX, moved: false }; (e.target as Element).setPointerCapture(e.pointerId); };
+  const move = (e: ReactPointerEvent) => {
+    const s = start.current;
+    if (!s) return;
+    const dx = Math.min(0, e.clientX - s.x);
+    if (Math.abs(dx) > 8) s.moved = true;
+    if (s.moved) setDrag(dx);
+  };
+  const up = (e: ReactPointerEvent) => {
+    const s = start.current;
+    start.current = null;
+    setDrag(0);
+    if (!s) return;
+    const width = Math.min(window.innerWidth * 0.82, 360);
+    if (!s.moved || e.clientX - s.x < -width / 4) setOpen(false);
+  };
 
   return (
-    <div className="shell">
-      <Sidebar open={open} />
-      {open && <div className="scrim mobile-only" onClick={() => setOpen(false)} />}
+    <div className={`shell ${open ? "menu-open" : ""} ${drag ? "dragging" : ""}`} style={drag ? { ["--menu-drag" as string]: `${drag}px` } : undefined}>
+      {/* 桌面：左侧栏；手机：只在看知识库文件树时从左边滑出 */}
+      <Sidebar open={tree} />
+      {tree && <div className="scrim mobile-only" onClick={() => useSidebar.getState().setTree(false)} />}
+      <MobileMenu open={open} />
       <main className="main">
+        {open && <div className="page-scrim mobile-only" onPointerDown={down} onPointerMove={move} onPointerUp={up} onPointerCancel={() => { start.current = null; setDrag(0); }}
+          role="button" aria-label={t("关闭主菜单")} />}
         <Switch>
           <Route path="/notes/:id?">{(p) => <PageBoundary label={t("知识库")}><NotesPage id={p.id?.toUpperCase()} menu={menu} /></PageBoundary>}</Route>
           <Route path="/chats"><ConversationsPage mode="list" menu={menu} /></Route>

@@ -21,8 +21,12 @@ function initialExpanded(): Record<Section, boolean> {
 }
 
 interface SidebarState {
+  /// 手机：主菜单（页面右移露出）
   drawer: boolean;
   setDrawer(open: boolean): void;
+  /// 手机：知识库文件树（侧栏从左边滑出，面包屑里点文件夹、知识库首页的「文件夹」按钮打开）
+  tree: boolean;
+  setTree(open: boolean): void;
   expanded: Record<Section, boolean>;
   /// 点折叠箭头：展开一组时收起另一组（手风琴）；both（按住 ⌥/Alt）时两组可以同时展开
   toggle(s: Section, both?: boolean): void;
@@ -36,7 +40,9 @@ interface SidebarState {
 
 export const useSidebar = create<SidebarState>((set, get) => ({
   drawer: false,
-  setDrawer: (drawer) => set({ drawer }),
+  setDrawer: (drawer) => set({ drawer, ...(drawer ? { tree: false } : {}) }),
+  tree: false,
+  setTree: (tree) => set({ tree, ...(tree ? { drawer: false } : {}) }),
   expanded: initialExpanded(),
   toggle(s, both = false) {
     const cur = get().expanded;

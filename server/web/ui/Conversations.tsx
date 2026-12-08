@@ -4,7 +4,7 @@
 // 多个对话可以同时运行，切走不影响；别的对话跑完了会弹出「“标题”已完成」（见 lib/runWatch.ts）。
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "wouter";
-import { ChevronLeft, FileText, NotebookTabs, Search, SquarePen, X } from "lucide-react";
+import { FileText, NotebookTabs, Search, SquarePen, X } from "lucide-react";
 import { API, type Attachment, type ChatMessage, type ConversationSummary } from "../lib/api";
 import { useStore } from "../lib/store";
 import { sync } from "../lib/sync";
@@ -205,7 +205,8 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
     });
   }, [id, navigate, setNote]);
 
-  const back = <>{menu}<button className="icon-btn mobile-only" onClick={() => navigate("/chats")} aria-label={t("全部对话")}><ChevronLeft size={19} /></button></>;
+  // 手机上和 iOS 一样：对话页左上角是主菜单（全部对话在主菜单的「助理」里）
+  const back = menu;
   if (missing) {
     return <>
       <TopBar menu={back} title="" />

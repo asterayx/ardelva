@@ -97,7 +97,7 @@ export function TranslatePage({ menu }: { menu: ReactNode }) {
 
   return (
     <>
-      <TopBar menu={menu} title="" />
+      <TopBar menu={menu} title="" capsule={t("翻译")} />
       <div className="page">
         <div className="page-inner wide">
           <h1 className="page-title">{t("翻译")}</h1>
