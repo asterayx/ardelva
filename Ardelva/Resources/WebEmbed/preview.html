@@ -1,0 +1,18 @@
+<!doctype html><meta charset="utf-8"><script>
+(function(){function S(){var d=Object.create(null);return{getItem:function(k){k=String(k);return k in d?d[k]:null},setItem:function(k,v){d[String(k)]=String(v)},removeItem:function(k){delete d[String(k)]},clear:function(){d=Object.create(null)},key:function(i){return Object.keys(d)[i]||null},get length(){return Object.keys(d).length}}}["localStorage","sessionStorage"].forEach(function(n){try{window[n].length}catch(e){try{Object.defineProperty(window,n,{value:S(),configurable:true})}catch(_){}}})})();
+// 截图时 WebGL 画布要保留画好的内容（默认画完一帧就清空，截出来是空白）
+function keepWebGL() {
+  var get = HTMLCanvasElement.prototype.getContext;
+  HTMLCanvasElement.prototype.getContext = function (t, o) {
+    if (/^(webgl2?|experimental-webgl)$/.test(t)) o = Object.assign({}, o, { preserveDrawingBuffer: true });
+    return get.call(this, t, o);
+  };
+}
+var SNAP = "<script src=\"/vendor/html-to-image.js\"><\/script><script>(function () {\n  function done(m) { parent.postMessage(Object.assign({ type: \"ardelva-snapshot\" }, m), \"*\"); }\n  // 等页面画完：加载后先等 1.2 秒，再每 0.4 秒看一次页面和画布有没有变化，连续两次没变（最多 8 秒）就截\n  function sig() {\n    var s = document.body ? document.body.innerHTML.length : 0;\n    var cs = document.querySelectorAll(\"canvas\");\n    for (var i = 0; i < cs.length && i < 6; i++) { try { s += \":\" + cs[i].toDataURL().length; } catch (e) { s += \":x\"; } }\n    return String(s);\n  }\n  function go() {\n    var t0 = Date.now(), last = null, same = 0;\n    setTimeout(function poll() {\n      var cur = sig();\n      same = cur === last ? same + 1 : 0;\n      last = cur;\n      if (same >= 2 || Date.now() - t0 > 8000) shot(); else setTimeout(poll, 400);\n    }, 1200);\n  }\n  function shot() {\n    var el = document.documentElement, b = document.body;\n    // 按内容实际高度截（页面内容比窗口矮时不留大片空白）\n    var bottom = 0; if (b) for (var i = 0; i < b.children.length; i++) { var r = b.children[i].getBoundingClientRect(); if (r.height) bottom = Math.max(bottom, r.bottom + scrollY); }\n    var h = Math.min(Math.max(bottom ? Math.ceil(bottom + 16) : el.scrollHeight, 120), 1600);\n    if (!window.htmlToImage) return done({ error: \"截图脚本没有加载\" });\n    var opts = { width: innerWidth, height: h, pixelRatio: 2, backgroundColor: getComputedStyle(el).backgroundColor !== \"rgba(0, 0, 0, 0)\" ? getComputedStyle(el).backgroundColor : \"#ffffff\", skipFonts: true };\n    // Safari 第一次画时嵌进去的图片（包括 three.js、图表这些画布转成的图片）常常还没解码，画出来是空白：先空跑一次\n    htmlToImage.toCanvas(b || el, opts).catch(function () {})\n      .then(function () { return htmlToImage.toPng(b || el, opts); })\n      .then(function (png) { done({ png: png }); }, function (e) { done({ error: String(e && e.message || e) }); });\n  }\n  if (document.readyState === \"complete\") go(); else addEventListener(\"load\", go);\n})();<\/script>";
+addEventListener("message", function (e) {
+  if (e.source !== parent || typeof e.data !== "object" || !e.data || e.data.type !== "ardelva-preview") return;
+  if (e.data.snapshot) keepWebGL();
+  document.open(); document.write(String(e.data.html) + (e.data.snapshot ? SNAP : "")); document.close();
+}, { once: false });
+parent.postMessage({ type: "ardelva-preview-ready" }, "*");
+</script>

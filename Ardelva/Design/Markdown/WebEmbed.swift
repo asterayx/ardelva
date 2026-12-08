@@ -1,0 +1,337 @@
+import SwiftUI
+import UIKit
+import WebKit
+
+// App 内置网页：和网页端同一套代码（server/web/embed，npm run embed:build 构建到 Resources/WebEmbed），
+// 用 WKWebView 从 App 里离线加载（自定义地址 ardelva-embed://app/…，不联网）。
+// - reader.html：只读的 Markdown（对话回复、修改预览）：react-markdown + KaTeX + Shiki，排版和网页完全一样
+// 网页 → App 的消息走 webkit.messageHandlers.ardelva（{ type, ... }），App → 网页调 window.ardelva 上的方法。
+enum WebEmbed {
+    static let scheme = "ardelva-embed"
+
+    static func url(_ page: String) -> URL { URL(string: "\(scheme)://app/\(page)")! }
+
+    /// 构建产物所在的目录（Xcode 里是文件夹引用，保留目录结构）
+    static let root: URL? = Bundle.main.url(forResource: "WebEmbed", withExtension: nil)
+
+    /// 网页的显示设置：深浅色、正文字体、字号（和原生界面的设置一致）
+    static func look(dark: Bool, reading: ReadingFont, latin: LatinSerif, size: CGFloat) -> [String: Any] {
+        var l: [String: Any] = ["theme": dark ? "dark" : "light", "reading": reading == .sans ? "sans" : "serif", "fontSize": size]
+        if let family = latin.family { l["serif"] = "\"\(family)\", \"Ardelva Serif SC\", serif" }
+        return l
+    }
+
+    /// Swift 值 → JS 字面量（字符串、字典等）
+    static func js(_ value: Any) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: value, options: [.fragmentsAllowed, .sortedKeys]),
+              let s = String(data: data, encoding: .utf8) else { return "null" }
+        // JSON 里的 U+2028 / U+2029 在旧的 JS 里不能出现在字符串字面量中
+        return s.replacingOccurrences(of: "\u{2028}", with: "\\u2028").replacingOccurrences(of: "\u{2029}", with: "\\u2029")
+    }
+}
+
+/// 提供内置网页的文件：/fonts/… 是 App 自带的字体，/api/preview 是 HTML 预览的外壳页，
+/// /file/… 交给 fileResolver（笔记里的图片、附件），其余是 WebEmbed 目录里的构建产物
+final class EmbedSchemeHandler: NSObject, WKURLSchemeHandler {
+    static let shared = EmbedSchemeHandler()
+
+    /// 笔记里的本机文件（路径是 /file/ 后面的部分，已解码）
+    @MainActor var fileResolver: ((String) -> URL?)?
+
+    private static let previewCSP = "sandbox allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox; default-src * data: blob: 'unsafe-inline' 'unsafe-eval'"
+
+    func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
+        guard let url = task.request.url else { return }
+        let path = url.path
+        var headers: [String: String] = ["Cache-Control": "no-cache"]
+        var file: URL?
+        if path.hasPrefix("/fonts/") {
+            let name = String(path.dropFirst("/fonts/".count))
+            if !name.contains("/") { file = Bundle.main.url(forResource: name, withExtension: nil) }
+        } else if path == "/api/preview" {
+            file = WebEmbed.root?.appendingPathComponent("preview.html")
+            headers["Content-Security-Policy"] = Self.previewCSP
+        } else if path.hasPrefix("/file/") {
+            file = MainActor.assumeIsolated { fileResolver?(String(path.dropFirst("/file/".count))) }
+        } else if let root = WebEmbed.root, !path.contains("..") {
+            file = root.appendingPathComponent(String(path.drop(while: { $0 == "/" })))
+        }
+        guard let file, let data = try? Data(contentsOf: file, options: .mappedIfSafe) else {
+            task.didFailWithError(URLError(.fileDoesNotExist))
+            return
+        }
+        headers["Content-Type"] = Self.mime(file.pathExtension)
+        headers["Content-Length"] = String(data.count)
+        task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: "HTTP/1.1", headerFields: headers)!)
+        task.didReceive(data)
+        task.didFinish()
+    }
+
+    func webView(_ webView: WKWebView, stop task: any WKURLSchemeTask) {}
+
+    static func mime(_ ext: String) -> String {
+        switch ext.lowercased() {
+        case "html", "htm": return "text/html; charset=utf-8"
+        case "js", "mjs": return "text/javascript; charset=utf-8"
+        case "css": return "text/css; charset=utf-8"
+        case "json": return "application/json"
+        case "svg": return "image/svg+xml"
+        case "png": return "image/png"
+        case "jpg", "jpeg": return "image/jpeg"
+        case "gif": return "image/gif"
+        case "webp": return "image/webp"
+        case "heic": return "image/heic"
+        case "ttf": return "font/ttf"
+        case "otf": return "font/otf"
+        case "woff": return "font/woff"
+        case "woff2": return "font/woff2"
+        case "wasm": return "application/wasm"
+        case "pdf": return "application/pdf"
+        default: return "application/octet-stream"
+        }
+    }
+}
+
+/// WKUserContentController 会强引用消息处理者：中间隔一层弱引用，页面对象才能正常释放
+private final class WeakMessageProxy: NSObject, WKScriptMessageHandler {
+    weak var target: EmbedPage?
+    func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
+        MainActor.assumeIsolated { target?.received(message) }
+    }
+}
+
+/// 一个加载好内置网页的 WKWebView。页面准备好之前的调用先记下来，准备好后按顺序执行；
+/// 网页进程被系统回收后自动重新加载，并重放最近一次的设置和内容
+@MainActor
+final class EmbedPage: NSObject, WKNavigationDelegate {
+    let webView: WKWebView
+    let page: String
+    private(set) var ready = false
+    /// 最近一次的各项调用（同名的只保留最新的）：准备好或重新加载后重放
+    private var sticky: [(key: String, js: String)] = []
+    var onMessage: ((String, [String: Any]) -> Void)?
+
+    init(page: String) {
+        self.page = page
+        let cfg = WKWebViewConfiguration()
+        cfg.setURLSchemeHandler(EmbedSchemeHandler.shared, forURLScheme: WebEmbed.scheme)
+        let proxy = WeakMessageProxy()
+        cfg.userContentController.add(proxy, name: "ardelva")
+        // 界面文字的语言跟着 App（网页按 localStorage 里的设置选语言）
+        let lang = AppLanguage.current == .en ? "en" : "zh"
+        cfg.userContentController.addUserScript(WKUserScript(source: "try{localStorage.setItem('ardelva.lang','\(lang)')}catch(e){}",
+                                                             injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        cfg.dataDetectorTypes = []
+        webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 20), configuration: cfg)
+        super.init()
+        proxy.target = self
+        webView.isOpaque = false
+        webView.backgroundColor = .clear
+        webView.scrollView.backgroundColor = .clear
+        webView.scrollView.isScrollEnabled = false
+        webView.scrollView.bounces = false
+        webView.scrollView.contentInsetAdjustmentBehavior = .never
+        webView.allowsLinkPreview = false
+        webView.navigationDelegate = self
+        webView.load(URLRequest(url: WebEmbed.url(page)))
+    }
+
+    /// 调网页里的 window.ardelva.<fn>(args…)；sticky 的调用在重新加载后会重放
+    func call(_ fn: String, _ args: Any..., sticky key: String? = nil) {
+        let js = "window.ardelva&&window.ardelva.\(fn)(\(args.map(WebEmbed.js).joined(separator: ",")))"
+        if let key {
+            sticky.removeAll { $0.key == key }
+            sticky.append((key, js))
+        }
+        if ready { webView.evaluateJavaScript(js, completionHandler: nil) }
+    }
+
+    /// 调用并取返回值（例如点按是否点到了按钮）
+    func evaluate(_ fn: String, _ args: Any..., done: @escaping (Any?) -> Void) {
+        guard ready else { done(nil); return }
+        let js = "window.ardelva&&window.ardelva.\(fn)(\(args.map(WebEmbed.js).joined(separator: ",")))"
+        webView.evaluateJavaScript(js) { r, _ in done(r) }
+    }
+
+    fileprivate func received(_ message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any], let type = body["type"] as? String else { return }
+        if type == "ready" {
+            ready = true
+            for s in sticky { webView.evaluateJavaScript(s.js, completionHandler: nil) }
+        }
+        onMessage?(type, body)
+    }
+
+    // 只加载内置网页（和它里面的预览外壳页）；别的地址交给系统打开
+    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+        guard let url = action.request.url else { return .cancel }
+        if url.scheme == WebEmbed.scheme || url.scheme == "about" || url.scheme == "blob" || url.scheme == "data" { return .allow }
+        if action.navigationType == .linkActivated, ["http", "https", "mailto", "tel"].contains(url.scheme?.lowercased() ?? "") {
+            UIApplication.shared.open(url, options: [:], completionHandler: nil)
+        }
+        return .cancel
+    }
+
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        ready = false
+        webView.load(URLRequest(url: WebEmbed.url(page)))
+    }
+}
+
+/// 只读 Markdown 的网页：滚动列表里的回复不停地出现、消失，网页留着重复使用（建一个 WKWebView 要几十毫秒）
+@MainActor
+enum ReaderPool {
+    private static var idle: [EmbedPage] = []
+
+    static func take() -> EmbedPage {
+        if let p = idle.popLast() { return p }
+        return EmbedPage(page: "reader.html")
+    }
+
+    static func give(_ p: EmbedPage) {
+        p.onMessage = nil
+        p.webView.removeFromSuperview()
+        guard idle.count < 8 else { return }
+        p.call("render", "", sticky: "render")
+        idle.append(p)
+    }
+
+    /// 打开 App 时先建好两个，第一条回复不用等网页加载
+    static func warm() {
+        while idle.count < 2 { idle.append(EmbedPage(page: "reader.html")) }
+    }
+}
+
+/// 量好的高度按「内容 + 宽度」记下来：滚回来时直接用，列表不跳
+@MainActor
+enum ReaderHeights {
+    private static var cache: [String: CGFloat] = [:]
+    static func key(_ text: String, _ width: CGFloat) -> String { "\(text.hashValue)|\(Int(width))" }
+    static func get(_ text: String, _ width: CGFloat) -> CGFloat? { cache[key(text, width)] }
+    static func set(_ text: String, _ width: CGFloat, _ h: CGFloat) {
+        if cache.count > 2000 { cache.removeAll() }
+        cache[key(text, width)] = h
+    }
+}
+
+/// 只读的 Markdown（网页同款排版）。高度随内容；长按菜单由外面的 SwiftUI 提供（网页本身不接收触摸），
+/// 点按转给网页：点到链接、代码块的「复制」「预览」「全屏」等按钮时触发它
+struct WebMarkdownView: UIViewRepresentable {
+    let text: String
+    @Binding var height: CGFloat
+    var onFullscreen: (String, String) -> Void = { _, _ in }
+    var onLink: (URL) -> Void = { UIApplication.shared.open($0) }
+
+    @Environment(\.colorScheme) private var colorScheme
+    @Environment(\.dynamicTypeSize) private var dynamicType
+    @AppStorage(ReadingFont.storageKey) private var readingFont: ReadingFont = .serif
+    @AppStorage(LatinSerif.storageKey) private var latinSerif: LatinSerif = .noto
+
+    final class Host: UIView {
+        let page: EmbedPage
+        var contentHeight: CGFloat = 0
+        var text = ""
+        var look: [String: Any] = [:]
+        var lookKey = ""
+        var onHeight: ((CGFloat) -> Void)?
+        var lastWidth: CGFloat = 0
+
+        init(page: EmbedPage) {
+            self.page = page
+            super.init(frame: .zero)
+            clipsToBounds = true
+            page.webView.isUserInteractionEnabled = false
+            addSubview(page.webView)
+        }
+        required init?(coder: NSCoder) { fatalError() }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            // 网页高度至少和内容一样，宽度跟着外面
+            page.webView.frame = CGRect(x: 0, y: 0, width: bounds.width, height: max(bounds.height, contentHeight, 1))
+            if bounds.width != lastWidth, bounds.width > 0 {
+                lastWidth = bounds.width
+                if let h = ReaderHeights.get(text, bounds.width), h != contentHeight { onHeight?(h) }
+            }
+        }
+    }
+
+    @MainActor final class Coordinator: NSObject {
+        var parent: WebMarkdownView
+        weak var host: Host?
+        init(_ parent: WebMarkdownView) { self.parent = parent }
+
+        @objc func tapped(_ g: UITapGestureRecognizer) {
+            guard let host else { return }
+            let p = g.location(in: host)
+            host.page.evaluate("tap", Double(p.x), Double(p.y)) { _ in }
+        }
+
+        func handle(_ type: String, _ body: [String: Any]) {
+            guard let host else { return }
+            switch type {
+            case "height":
+                guard let n = body["height"] as? NSNumber else { return }
+                let h = CGFloat(truncating: n)
+                guard host.bounds.width > 0 else { return }
+                ReaderHeights.set(host.text, host.bounds.width, h)
+                if abs(h - host.contentHeight) > 0.5 { setHeight(h) }
+            case "link":
+                guard let href = body["href"] as? String, let url = URL(string: href), url.scheme != nil else { return }
+                parent.onLink(url)
+            case "copy":
+                UIPasteboard.general.string = body["text"] as? String
+            case "fullscreen":
+                parent.onFullscreen(body["html"] as? String ?? "", body["title"] as? String ?? "")
+            default: break
+            }
+        }
+
+        func setHeight(_ h: CGFloat) {
+            guard let host else { return }
+            host.contentHeight = h
+            host.setNeedsLayout()
+            // 可能在 SwiftUI 更新视图的过程中调用：改状态放到下一轮
+            DispatchQueue.main.async { [weak self] in
+                guard let self, abs(self.parent.height - h) > 0.5 else { return }
+                self.parent.height = h
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeUIView(context: Context) -> Host {
+        let host = Host(page: ReaderPool.take())
+        context.coordinator.host = host
+        host.page.onMessage = { [weak coordinator = context.coordinator] type, body in coordinator?.handle(type, body) }
+        host.onHeight = { [weak coordinator = context.coordinator] h in coordinator?.setHeight(h) }
+        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
+        tap.cancelsTouchesInView = false
+        host.addGestureRecognizer(tap)
+        host.setContentHuggingPriority(.defaultLow, for: .vertical)
+        host.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
+        return host
+    }
+
+    func updateUIView(_ host: Host, context: Context) {
+        context.coordinator.parent = self
+        let look = WebEmbed.look(dark: colorScheme == .dark, reading: readingFont, latin: latinSerif,
+                                 size: Typography.scaledSize(.body, dynamicType))
+        let lookKey = WebEmbed.js(look)
+        if lookKey != host.lookKey {
+            host.lookKey = lookKey
+            host.page.call("look", look, sticky: "look")
+        }
+        if text != host.text {
+            host.text = text
+            if host.bounds.width > 0, let h = ReaderHeights.get(text, host.bounds.width) { context.coordinator.setHeight(h) }
+            host.page.call("render", text, sticky: "render")
+        }
+    }
+
+    static func dismantleUIView(_ host: Host, coordinator: Coordinator) {
+        host.page.onMessage = nil
+        ReaderPool.give(host.page)
+    }
+}

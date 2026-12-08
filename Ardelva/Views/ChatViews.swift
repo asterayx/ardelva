@@ -1099,8 +1099,7 @@ struct ReplyTextView: View {
     let text: String
     @State private var height: CGFloat = 24
     @State private var web: WebPage?
-    /// 实际排版的文字：回复正在生成时每来一小段就整篇重排一次，长回复会把主线程占满（界面卡死），
-    /// 所以最多每 0.4 秒排一次，停下来后再排最后一次
+    /// 显示的文字：回复正在生成时每来一小段就更新一次，最多每 0.25 秒交给网页渲染一次，停下来后再渲染最后一次
     @State private var shown: String?
     @State private var lastShown = Date.distantPast
     @State private var pending: Task<Void, Never>?
@@ -1112,23 +1111,14 @@ struct ReplyTextView: View {
     }
 
     var body: some View {
-        let display = shown ?? text
-        NoteTextEditor(text: .constant(display),
-                       names: { [] },
-                       exists: { _ in true },
-                       onOpenLink: { link in
-                           if let u = URL(string: link), u.scheme != nil { UIApplication.shared.open(u) }
-                       },
-                       onPickImage: {},
-                       reloadToken: display.hashValue,
-                       onOpenWeb: { html, title in web = WebPage(html: html, title: title) },
-                       readOnly: true,
-                       onContentHeight: { h in if abs(h - height) > 0.5 { height = h } })
+        // 和网页端同一套渲染（App 内置的网页，见 Design/Markdown/WebEmbed.swift）
+        WebMarkdownView(text: shown ?? text, height: $height,
+                        onFullscreen: { html, title in web = WebPage(html: html, title: title) })
             .frame(height: height)
             .fullScreenCover(item: $web) { WebPreviewScreen(html: $0.html, title: $0.title) }
             .onChange(of: text) { _, new in
                 pending?.cancel()
-                let wait = 0.4 - Date().timeIntervalSince(lastShown)
+                let wait = 0.25 - Date().timeIntervalSince(lastShown)
                 if wait <= 0 {
                     shown = new
                     lastShown = Date()

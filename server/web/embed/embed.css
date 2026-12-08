@@ -1,0 +1,34 @@
+/* App 内置网页（iOS WKWebView）：字体用 App 自带的 Noto / JetBrains Mono 文件，背景透明，高度随内容 */
+@font-face { font-family: "Ardelva Sans"; src: url("/fonts/NotoSans-Regular.ttf"); font-weight: 400; }
+@font-face { font-family: "Ardelva Sans"; src: url("/fonts/NotoSans-Medium.ttf"); font-weight: 500; }
+@font-face { font-family: "Ardelva Sans"; src: url("/fonts/NotoSans-SemiBold.ttf"); font-weight: 600 700; }
+@font-face { font-family: "Ardelva Sans"; src: url("/fonts/NotoSans-Italic.ttf"); font-weight: 400 500; font-style: italic; }
+@font-face { font-family: "Ardelva Sans"; src: url("/fonts/NotoSans-SemiBoldItalic.ttf"); font-weight: 600 700; font-style: italic; }
+@font-face { font-family: "Ardelva Sans SC"; src: url("/fonts/NotoSansSC-Regular.ttf"); font-weight: 400; }
+@font-face { font-family: "Ardelva Sans SC"; src: url("/fonts/NotoSansSC-Medium.ttf"); font-weight: 500; }
+@font-face { font-family: "Ardelva Sans SC"; src: url("/fonts/NotoSansSC-SemiBold.ttf"); font-weight: 600 700; }
+@font-face { font-family: "Ardelva Serif"; src: url("/fonts/NotoSerif-Regular.ttf"); font-weight: 400 500; }
+@font-face { font-family: "Ardelva Serif"; src: url("/fonts/NotoSerif-SemiBold.ttf"); font-weight: 600 700; }
+@font-face { font-family: "Ardelva Serif"; src: url("/fonts/NotoSerif-Italic.ttf"); font-weight: 400 500; font-style: italic; }
+@font-face { font-family: "Ardelva Serif"; src: url("/fonts/NotoSerif-SemiBoldItalic.ttf"); font-weight: 600 700; font-style: italic; }
+@font-face { font-family: "Ardelva Serif SC"; src: url("/fonts/NotoSerifSC-Regular.ttf"); font-weight: 400 500; }
+@font-face { font-family: "Ardelva Serif SC"; src: url("/fonts/NotoSerifSC-SemiBold.ttf"); font-weight: 600 700; }
+@font-face { font-family: "Ardelva Mono"; src: url("/fonts/JetBrainsMonoNL-Regular.ttf"); font-weight: 400; }
+@font-face { font-family: "Ardelva Mono"; src: url("/fonts/JetBrainsMonoNL-Medium.ttf"); font-weight: 500; }
+@font-face { font-family: "Ardelva Mono"; src: url("/fonts/JetBrainsMonoNL-SemiBold.ttf"); font-weight: 600 700; }
+
+:root {
+  --sans: "Ardelva Sans", "Ardelva Sans SC", -apple-system, "PingFang SC", sans-serif;
+  --serif: "Ardelva Serif", "Ardelva Serif SC", "Songti SC", serif;
+  --mono: "Ardelva Mono", "Ardelva Sans SC", ui-monospace, Menlo, monospace;
+  -webkit-touch-callout: none;
+}
+html, body, #root { height: auto; }
+html, body { background: transparent; overflow: hidden; }
+body { -webkit-tap-highlight-color: transparent; }
+.md { font-size: var(--embed-size, 16px); }
+:root[data-reading="sans"] .md { font-size: calc(var(--embed-size, 16px) - 0.5px); }
+/* 原生视图里不能横向滚动：代码、表格换行显示 */
+.md-code-body, .md-code-body pre, .md-code-body code { white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: visible; }
+.md-table { overflow-x: visible; }
+.md .katex-display { overflow: visible; }

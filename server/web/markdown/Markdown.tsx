@@ -1,4 +1,4 @@
-import { isValidElement, memo, useContext, useEffect, useMemo, useState, type ReactElement, type ReactNode } from "react";
+import { createContext, isValidElement, memo, useContext, useEffect, useMemo, useState, type ReactElement, type ReactNode } from "react";
 import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
@@ -12,6 +12,9 @@ import { preprocessMath } from "./math";
 import { highlight, cachedHighlight } from "./highlight";
 import { rehypeListNumbers } from "./listNumbers";
 import { t } from "../lib/i18n";
+
+/// 嵌在 App 里（iOS 的 WKWebView）时由宿主接管复制和全屏预览：网页的剪贴板、全屏浮层在那里用不了
+export const MarkdownHost = createContext<{ copy?: (text: string) => void; fullscreen?: (html: string, title: string) => void } | null>(null);
 
 /// Markdown 渲染：GFM（表格、任务列表、删除线、自动链接）+ 公式（KaTeX）+ 代码高亮（Shiki，按需加载）。
 /// 不渲染原始 HTML（react-markdown 默认行为），链接只允许 http(s)/mailto 等安全协议。
@@ -62,6 +65,7 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
   const convId = useContext(ClipContext);
   const [clipping, setClipping] = useState(false);
   const kind = svg ? "svg" : page ? "html" : "code";
+  const host = useContext(MarkdownHost);
 
   useEffect(() => {
     let live = true;
@@ -75,7 +79,8 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
   }, [code, lang]);
 
   const copy = async () => {
-    await navigator.clipboard.writeText(code);
+    if (host?.copy) host.copy(code);
+    else await navigator.clipboard.writeText(code);
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };
@@ -90,7 +95,7 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
             </span>
           : <span>{lang ? displayLang(lang) : t("代码")}</span>}
         <span>
-          {page && <button type="button" className="md-code-copy" onClick={() => setFull(true)} aria-label={t("全屏预览")}><Maximize2 size={13} /> {t("全屏")}</button>}
+          {page && <button type="button" className="md-code-copy" onClick={() => host?.fullscreen ? host.fullscreen(svg ? svgPage(code) : code, svg ? t("SVG 预览") : t("网页预览")) : setFull(true)} aria-label={t("全屏预览")}><Maximize2 size={13} /> {t("全屏")}</button>}
           {convId && <button type="button" className="md-code-copy" onClick={() => setClipping(true)} aria-label={t("存到笔记")}><NotebookPen size={13} /> {t("存到笔记")}</button>}
           <button type="button" className="md-code-copy" onClick={copy} aria-label={t("复制代码")}>
             {copied ? <><Check size={13} /> {t("已复制")}</> : <><Copy size={13} /> {t("复制")}</>}

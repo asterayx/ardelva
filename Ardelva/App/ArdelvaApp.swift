@@ -50,6 +50,8 @@ struct ArdelvaApp: App {
                 .environment(tts)
                 .environment(notes)
                 .task {
+                    // 对话回复的排版网页先建好（第一条回复不用等网页加载）
+                    ReaderPool.warm()
                     cloud.start()
                     await memory.load()
                     // 第一次启用记忆系统时，把以前的对话存进知识库（云端模式由服务端负责）

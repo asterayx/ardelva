@@ -1,0 +1,33 @@
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
+import { fileURLToPath } from "node:url";
+import { PREVIEW_SHELL } from "./src/previewShell";
+
+// iOS App 内置的网页（web/embed）：对话回复的 Markdown 阅读器、笔记编辑器。
+// 和网页端同一套代码，构建到 Ardelva/Resources/WebEmbed，App 用 WKWebView 离线加载（npm run embed:build，产物提交到仓库）
+const dir = (p: string) => fileURLToPath(new URL(p, import.meta.url));
+
+export default defineConfig({
+  root: dir("./web/embed"),
+  base: "/",
+  // 代码高亮只带常用语言（见 web/embed/shiki.ts）
+  resolve: { alias: [{ find: /^shiki$/, replacement: dir("./web/embed/shiki.ts") }] },
+  plugins: [react(), {
+    name: "ardelva-preview-shell",
+    // 回答里 HTML 代码块的「预览」：iframe 加载 /api/preview，App 从这个文件返回（和服务器的外壳页一样）
+    generateBundle() {
+      this.emitFile({ type: "asset", fileName: "preview.html", source: PREVIEW_SHELL });
+    },
+  }],
+  build: {
+    outDir: dir("../Ardelva/Resources/WebEmbed"),
+    emptyOutDir: true,
+    chunkSizeWarningLimit: 3000,
+    reportCompressedSize: false,
+    rolldownOptions: {
+      input: { reader: dir("./web/embed/reader.html") },
+      // 文件名不带哈希（App 里不存在缓存问题），重新构建时仓库里只有真的变了的文件有改动
+      output: { entryFileNames: "assets/[name].js", chunkFileNames: "assets/[name].js", assetFileNames: "assets/[name][extname]" },
+    },
+  },
+});

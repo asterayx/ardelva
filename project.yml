@@ -51,8 +51,14 @@ targets:
       - path: Ardelva
         excludes:
           - "Resources/mermaid.min.js"
+          - "Resources/WebEmbed"
+          - "Resources/WebEmbed/**"
       # 笔记 / 聊天里的 Mermaid 图（本地渲染，不联网）
       - path: Ardelva/Resources/mermaid.min.js
+        buildPhase: resources
+      # 和网页端同一套的内置网页（Markdown 阅读器、笔记编辑器），在 server/ 下 npm run embed:build 生成；保留目录结构
+      - path: Ardelva/Resources/WebEmbed
+        type: folder
         buildPhase: resources
     dependencies:
       - target: ShareExtension
