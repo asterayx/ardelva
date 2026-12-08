@@ -61,8 +61,11 @@ targets:
         type: folder
         buildPhase: resources
     dependencies:
+      # 两个扩展只在 iPhone / iPad 上带；Mac 版（Catalyst）不带
       - target: ShareExtension
+        platformFilter: iOS
       - target: TranslateExtension
+        platformFilter: iOS
       - package: SwiftMarkdown
         product: Markdown
       - package: SwiftMath
@@ -73,6 +76,13 @@ targets:
           - group.com.ardelva.app
         # 云端模式的推送通知（发布到 App Store / TestFlight 时 Xcode 会自动改为 production）
         aps-environment: development
+        # 以下只对 Mac 版（Catalyst）生效，iOS 忽略：Mac App 必须开 App Sandbox，再按需打开网络、麦克风、日历、位置、用户选的文件
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+        com.apple.security.device.audio-input: true
+        com.apple.security.personal-information.calendars: true
+        com.apple.security.personal-information.location: true
+        com.apple.security.files.user-selected.read-write: true
     info:
       path: Ardelva/Info.plist
       properties:
@@ -128,6 +138,12 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.ardelva.app
+        # Mac 版：Mac Catalyst，「为 Mac 优化界面」（设备类型 6），按 Mac 原生分辨率 1:1 绘制；
+        # 不再以「为 iPad 设计」的方式缩放运行。Mac 版和 iOS 共用同一个 Bundle ID（同一个 App Store 条目）
+        SUPPORTS_MACCATALYST: YES
+        DERIVE_MACCATALYST_PRODUCT_BUNDLE_IDENTIFIER: NO
+        SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD: NO
+        TARGETED_DEVICE_FAMILY: "1,2,6"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
 

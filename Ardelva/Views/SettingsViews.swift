@@ -653,13 +653,24 @@ struct WebSettingsRow: View {
         do {
             let r = try await api.request("POST", "/handoff", body: B(path: "/settings?embed=1#\(section)"), as: R.self)
             guard let u = URL(string: r.url) else { return }
+            #if targetEnvironment(macCatalyst)
+            // Mac 上没有 Safari 视图：在默认浏览器里打开
+            await UIApplication.shared.open(u)
+            #else
             page = WebPage(url: u)
+            #endif
         } catch {
             errorText = error.localizedDescription
         }
     }
 }
 
+#if targetEnvironment(macCatalyst)
+private struct SafariView: View {
+    let url: URL
+    var body: some View { EmptyView() }
+}
+#else
 private struct SafariView: UIViewControllerRepresentable {
     let url: URL
     func makeUIViewController(context: Context) -> SFSafariViewController {
@@ -671,3 +682,4 @@ private struct SafariView: UIViewControllerRepresentable {
     }
     func updateUIViewController(_ vc: SFSafariViewController, context: Context) {}
 }
+#endif
