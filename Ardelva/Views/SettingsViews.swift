@@ -1,5 +1,6 @@
 import SwiftUI
 import AVFoundation
+import SafariServices
 
 // MARK: - 设置
 
@@ -68,12 +69,9 @@ struct SettingsView: View {
                     NavigationLink { ScheduledTasksView() } label: {
                         Label("定时任务", systemImage: "alarm")
                     }
-                    NavigationLink { MailSettingsView() } label: {
-                        Label("邮件", systemImage: "envelope")
-                    }
-                    NavigationLink { CalendarSettingsView() } label: {
-                        Label("日历", systemImage: "calendar")
-                    }
+                    // 账户类配置在网页上改（只维护一套界面）：免登录打开网页设置的那一节
+                    WebSettingsRow(title: "邮件", systemImage: "envelope", section: "mail")
+                    WebSettingsRow(title: "日历", systemImage: "calendar", section: "calendar")
                     NavigationLink { SkillsSettingsView() } label: {
                         Label("技能", systemImage: "puzzlepiece.extension")
                     }
@@ -605,4 +603,71 @@ struct ServiceEditView: View {
             testResult = String(localized: "失败：\(error.localizedDescription)")
         }
     }
+}
+
+// MARK: - 在网页上改的设置
+
+/// 设置里的一行：点了向服务器要一次性跳转链接（/api/handoff），在 Safari 视图里打开网页设置的那一节，已是登录状态。
+/// 用 Safari 视图而不是 WKWebView：Google 不允许在 App 内嵌网页里登录授权
+struct WebSettingsRow: View {
+    let title: LocalizedStringKey
+    let systemImage: String
+    /// 网页设置页的分节（mail、calendar…）
+    let section: String
+    @Environment(CloudSession.self) private var cloud
+    @State private var page: WebPage?
+    @State private var busy = false
+    @State private var errorText: String?
+
+    struct WebPage: Identifiable { let url: URL; var id: String { url.absoluteString } }
+
+    var body: some View {
+        Button {
+            Task { await open() }
+        } label: {
+            HStack {
+                Label(title, systemImage: systemImage)
+                Spacer()
+                if busy { ProgressView() } else {
+                    Image(systemName: "arrow.up.forward.square").foregroundStyle(.tertiary).imageScale(.small)
+                }
+            }
+            .contentShape(Rectangle())
+        }
+        .foregroundStyle(.primary)
+        .disabled(busy)
+        .sheet(item: $page) { p in SafariView(url: p.url).ignoresSafeArea() }
+        .alert("打不开网页设置", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
+            Button("好") { errorText = nil }
+        } message: {
+            Text(errorText ?? "")
+        }
+    }
+
+    private func open() async {
+        guard let api = cloud.api else { return }
+        busy = true
+        defer { busy = false }
+        struct B: Encodable { var path: String }
+        struct R: Decodable { var url: String }
+        do {
+            let r = try await api.request("POST", "/handoff", body: B(path: "/settings?embed=1#\(section)"), as: R.self)
+            guard let u = URL(string: r.url) else { return }
+            page = WebPage(url: u)
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+}
+
+private struct SafariView: UIViewControllerRepresentable {
+    let url: URL
+    func makeUIViewController(context: Context) -> SFSafariViewController {
+        let c = SFSafariViewController.Configuration()
+        c.barCollapsingEnabled = true
+        let vc = SFSafariViewController(url: url, configuration: c)
+        vc.dismissButtonStyle = .done
+        return vc
+    }
+    func updateUIViewController(_ vc: SFSafariViewController, context: Context) {}
 }

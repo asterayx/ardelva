@@ -664,6 +664,12 @@ export class UserAgent extends DurableObject<Env> {
         const r = await this.google.callback(String(b.nonce ?? ""), String(b.code ?? ""));
         return json({ ...r, message: this.trError(r.message) });
       }
+      case "/internal/handoff": {
+        // 从 App 跳到网页：兑换跳转码（Worker 转进来）
+        const cur = b.current && typeof b.current === "object" ? { sessionId: String(b.current.sessionId ?? ""), secret: String(b.current.secret ?? "") } : null;
+        const r = await this.sessions.redeemHandoff(String(b.codeId ?? ""), String(b.secret ?? ""), cur, String(b.browser ?? "").slice(0, 60) || "Safari");
+        return "error" in r ? fail(this.trError(r.error), 400) : json(r);
+      }
       case "/internal/logout": {
         if (await this.sessions.verify(String(b.sessionId ?? ""), String(b.secret ?? ""))) this.revokeSession(String(b.sessionId));
         return json({ ok: true });
@@ -673,6 +679,7 @@ export class UserAgent extends DurableObject<Env> {
   }
 
   private revokeSession(id: string) {
+    for (const child of this.sessions.children(id)) this.revokeSession(child);
     this.sessions.revoke(id);
     this.store.removeDevicesOfSession(id);
     for (const ws of this.ctx.getWebSockets(`s:${id}`)) {
@@ -716,6 +723,14 @@ export class UserAgent extends DurableObject<Env> {
     if (path === "/me" && m === "GET") {
       const profile = JSON.parse(this.store.getKV("profile") ?? "null") as Profile | null;
       return json({ userId: this.userId, sessionId: sid, email: profile?.email ?? null, name: profile?.name ?? null });
+    }
+
+    // App 打开网页（设置等）：要一个一次性跳转链接，在浏览器里打开就是已登录状态
+    if (path === "/handoff" && m === "POST") {
+      const b = await req.json<{ path?: string }>().catch(() => ({} as { path?: string }));
+      const to = typeof b.path === "string" && /^\/(?![/\\])[^\s]*$/.test(b.path) ? b.path.slice(0, 300) : "/";
+      const code = await this.sessions.createHandoff(sid, to);
+      return json({ url: `${url.origin}/auth/handoff?code=${encodeURIComponent(code)}` });
     }
 
     if (seg[0] === "sessions") {

@@ -8,7 +8,8 @@ import { MemoryPage } from "./ui/Memory";
 import { TasksPage } from "./ui/Tasks";
 import { PlanPage } from "./ui/Plan";
 import { StatsPage } from "./ui/Stats";
-import { SettingsPage } from "./ui/Settings";
+import { EmbeddedSettings, SettingsPage } from "./ui/Settings";
+import { embedded } from "./lib/embed";
 import { TranslatePage } from "./ui/Translate";
 import { ConversationsPage, RunNotices } from "./ui/Conversations";
 import { watchRuns } from "./lib/runWatch";
@@ -177,6 +178,9 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
     const width = Math.min(window.innerWidth * 0.82, 360);
     if (!s.moved || e.clientX - s.x < -width / 4) setOpen(false);
   };
+
+  // 从 App 打开的设置：只有那一节
+  if (embedded() && location === "/settings") return <main className="main embed"><EmbeddedSettings /><RunNotices /></main>;
 
   return (
     <div className={`shell ${open ? "menu-open" : ""} ${drag ? "dragging" : ""}`} style={drag ? { ["--menu-drag" as string]: `${drag}px` } : undefined}>

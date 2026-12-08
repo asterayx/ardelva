@@ -59,6 +59,32 @@ export function SettingsPage({ menu, onLogout }: { menu: ReactNode; onLogout: ()
   );
 }
 
+/// 从 App 打开（/settings?embed=1#mail）：只显示 # 指定的那一节；没指定或不认识就显示全部（没有主菜单）
+const SECTIONS: Record<string, () => ReactNode> = {
+  calendar: () => <CalendarSection />,
+  mail: () => <MailSection />,
+  skills: () => <SkillsSection />,
+  brand: () => <BrandSection />,
+};
+
+export function EmbeddedSettings() {
+  usePrefs();
+  const [hash, setHash] = useState(location.hash.slice(1));
+  useEffect(() => {
+    const on = () => setHash(location.hash.slice(1));
+    addEventListener("hashchange", on);
+    return () => removeEventListener("hashchange", on);
+  }, []);
+  const one = SECTIONS[hash];
+  return (
+    <div className="page">
+      <div className="page-inner">
+        {one ? one() : <><CalendarSection /><MailSection /><SkillsSection /><BrandSection /><ConfigSections /></>}
+      </div>
+    </div>
+  );
+}
+
 /// 语言属于账号：保存到账号设置，各设备跟着切换；界面整页重新载入
 function LanguageRow() {
   const [busy, setBusy] = useState(false);

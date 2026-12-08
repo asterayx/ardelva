@@ -1540,3 +1540,4 @@
 "邮箱地址是你在这个日历里收邀请用的地址，助理靠它分清哪些会是你发起的、哪些在等你回复。" = "The email address is the one this calendar receives invitations at. The assistant uses it to tell which meetings you organized and which are waiting for your reply.";
 "个人 Gmail 账户请用「iCal 格式的私密地址」添加只读的 ICS 订阅，不用 Google 授权。点「下一步」填写地址。" = "For a personal Gmail account, add a read-only ICS subscription with its \"Secret address in iCal format\" instead of signing in with Google. Tap Next to enter the address.";
 "个人 Gmail 账户请用应用专用密码连接（IMAP），不用 Google 授权。点「下一步」填写应用专用密码。" = "For a personal Gmail account, connect with an app password (IMAP) instead of signing in with Google. Tap Next to enter the app password.";
+"打不开网页设置" = "Couldn't open web settings";

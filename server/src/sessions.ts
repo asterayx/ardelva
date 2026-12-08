@@ -21,6 +21,7 @@ type Row = { id: string; secret_hash: string; platform: string; name: string; cr
 
 const SEEN_WRITE_INTERVAL = 5 * 60_000;
 const CODE_TTL = 5 * 60_000;
+const HANDOFF_TTL = 60_000;
 
 export class Sessions {
   private cache = new Map<string, { hash: string; lastSeen: number }>();
@@ -36,15 +37,22 @@ export class Sessions {
       CREATE TABLE IF NOT EXISTS auth_codes (
         id TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, challenge TEXT NOT NULL, name TEXT NOT NULL, expires INTEGER NOT NULL
       );
+      CREATE TABLE IF NOT EXISTS handoffs (
+        id TEXT PRIMARY KEY, secret_hash TEXT NOT NULL, parent TEXT NOT NULL, path TEXT NOT NULL, expires INTEGER NOT NULL
+      );
     `);
+    // 从 App 跳过来的网页会话记下 App 的会话：App 退出登录时一起退出
+    if (!this.sql.exec<{ name: string }>("PRAGMA table_info(sessions)").toArray().some((c) => c.name === "parent")) {
+      this.sql.exec("ALTER TABLE sessions ADD COLUMN parent TEXT");
+    }
   }
 
-  async create(platform: string, name: string): Promise<{ token: string; session: SessionInfo }> {
+  async create(platform: string, name: string, parent: string | null = null): Promise<{ token: string; session: SessionInfo }> {
     const id = crypto.randomUUID().toUpperCase();
     const secret = randomToken(32);
     const now = Date.now();
-    this.sql.exec("INSERT INTO sessions (id, secret_hash, platform, name, created, last_seen) VALUES (?, ?, ?, ?, ?, ?)",
-      id, await sha256(secret), platform, name.slice(0, 80) || platform, now, now);
+    this.sql.exec("INSERT INTO sessions (id, secret_hash, platform, name, created, last_seen, parent) VALUES (?, ?, ?, ?, ?, ?, ?)",
+      id, await sha256(secret), platform, name.slice(0, 80) || platform, now, now, parent);
     return { token: `${this.userId()}~${id}~${secret}`, session: this.get(id)! };
   }
 
@@ -86,6 +94,11 @@ export class Sessions {
     return n > 0;
   }
 
+  /// 从这个会话（App）跳到网页时建的网页会话
+  children(id: string): string[] {
+    return this.sql.exec<{ id: string }>("SELECT id FROM sessions WHERE parent = ?", id).toArray().map((r) => r.id);
+  }
+
   /// hello 里设备报告的工具和时区
   setDevice(id: string, tools: ClientToolSpec[] | null, timeZone: string | null) {
     this.sql.exec("UPDATE sessions SET tools = ?, time_zone = ?, last_seen = ? WHERE id = ?",
@@ -116,6 +129,34 @@ export class Sessions {
   /// 某个会话声明过的工具名
   toolsOf(id: string): Set<string> {
     return new Set(this.get(id)?.tools ?? []);
+  }
+
+  // MARK: 从 App 跳到网页（设置等）不用再登录：一次性跳转码
+
+  /// App 已登录的会话要一个跳转码，放进 /auth/handoff?code=… 在浏览器里打开。一分钟内有效、只能用一次
+  async createHandoff(parent: string, path: string): Promise<string> {
+    this.sql.exec("DELETE FROM handoffs WHERE expires < ?", Date.now());
+    const id = crypto.randomUUID().toUpperCase();
+    const secret = randomToken(32);
+    this.sql.exec("INSERT INTO handoffs (id, secret_hash, parent, path, expires) VALUES (?, ?, ?, ?, ?)",
+      id, await sha256(secret), parent, path, Date.now() + HANDOFF_TTL);
+    return `${this.userId()}~${id}~${secret}`;
+  }
+
+  /// 兑换跳转码。浏览器里已有这个账号的有效会话（current）就沿用，不再新建；
+  /// 否则建一个网页会话，挂在 App 的会话下（App 退出时一起退出）
+  async redeemHandoff(id: string, secret: string, current: { sessionId: string; secret: string } | null, browser: string):
+    Promise<{ path: string; token?: string } | { error: string }> {
+    const r = this.sql.exec<{ secret_hash: string; parent: string; path: string; expires: number }>(
+      "SELECT secret_hash, parent, path, expires FROM handoffs WHERE id = ?", id).toArray()[0];
+    this.sql.exec("DELETE FROM handoffs WHERE id = ?", id);
+    if (!r || r.expires < Date.now()) return { error: "链接已失效，请回到 App 重新打开" };
+    if (r.secret_hash !== await sha256(secret)) return { error: "链接无效" };
+    const parent = r.parent === "legacy" ? null : this.get(r.parent);
+    if (r.parent !== "legacy" && !parent) return { error: "App 已经退出登录" };
+    if (current && await this.verify(current.sessionId, current.secret)) return { path: r.path };
+    const { token } = await this.create("web", parent ? `${browser}（${parent.name}）` : browser, parent?.id ?? null);
+    return { path: r.path, token };
   }
 
   // MARK: App（iOS、Mac 录音助手）一次性兑换码（PKCE）

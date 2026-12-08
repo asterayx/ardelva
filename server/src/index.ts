@@ -232,6 +232,26 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     return new Response(r.body, { status: r.status, headers: { "content-type": "application/json; charset=utf-8" } });
   }
 
+  // 从 App 跳到网页：一次性跳转码换成网页会话（cookie），再转到要打开的页面
+  if (path === "/auth/handoff" && req.method === "GET") {
+    const t = parseToken(url.searchParams.get("code") ?? "");
+    if (!t) return authError("链接无效");
+    const cur = parseToken(cookies(req)[COOKIE] ?? "");
+    const r = await userStub(env, t.userId).fetch("https://do/internal/handoff", {
+      method: "POST", headers: { "x-user-id": t.userId },
+      body: JSON.stringify({
+        codeId: t.sessionId, secret: t.secret, browser: browserName(req.headers.get("user-agent") ?? ""),
+        // 浏览器里已经登录了同一个账号：沿用那个会话
+        current: cur && cur.userId === t.userId ? { sessionId: cur.sessionId, secret: cur.secret } : null,
+      }),
+    });
+    const j = await r.json<{ path?: string; token?: string; error?: string }>().catch(() => ({ error: "登录失败" } as { error: string; path?: string; token?: string }));
+    if (!r.ok || !j.path) return authError(j.error ?? "登录失败");
+    const headers = new Headers({ location: j.path, "cache-control": "no-store", "referrer-policy": "no-referrer" });
+    if (j.token) headers.append("set-cookie", setCookie(url, COOKIE, j.token, 180 * 86400));
+    return new Response(null, { status: 302, headers });
+  }
+
   // 退出：吊销当前会话
   if (path === "/auth/logout" && req.method === "POST") {
     const raw = cookies(req)[COOKIE] ?? (req.headers.get("authorization") ?? "").replace(/^Bearer /, "");

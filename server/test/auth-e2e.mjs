@@ -219,6 +219,34 @@ async function main() {
     assert.equal(macSessions.find((s) => s.current).name, "测试 Mac");
     log("mac login ok");
 
+    // App 打开网页设置：一次性跳转码 → 网页会话（挂在 App 会话下），浏览器已登录时沿用
+    const app = bearer(mac.body.token);
+    const ho = async (path) => (await (await app.api("POST", "/handoff", { path })).json()).url;
+    const link = await ho("/settings?embed=1#mail");
+    assert.match(link, /\/auth\/handoff\?code=lt-alice01~/);
+    const safari = new Browser();
+    r = await safari.get(link, { "user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Version/18.0 Safari/604.1" });
+    assert.equal(r.status, 302);
+    assert.equal(r.headers.get("location"), "/settings?embed=1#mail");
+    assert.ok(safari.jar.ardelva_session);
+    assert.equal((await (await safari.api("GET", "/me")).json()).userId, "lt-alice01");
+    assert.equal((await new Browser().get(link)).status, 400, "跳转码只能用一次");
+    assert.equal((await (await new Browser().get(BASE + "/auth/handoff?code=lt-alice01~X~Y")).status), 400);
+    // 开放重定向：不是站内路径就回首页
+    r = await new Browser().get(await ho("//evil.example"));
+    assert.equal(r.headers.get("location"), "/");
+    const before = (await (await app.api("GET", "/sessions")).json()).length;
+    r = await safari.get(await ho("/settings#calendar"));
+    assert.equal(r.headers.get("location"), "/settings#calendar");
+    assert.equal((await (await app.api("GET", "/sessions")).json()).length, before, "浏览器已登录：不再新建会话");
+    const child = (await (await app.api("GET", "/sessions")).json()).find((x) => x.name === "Safari · iOS（测试 Mac）");
+    assert.ok(child, "网页会话的名字带上 App 设备");
+    // App 退出登录：从它跳过去的网页会话一起退出
+    const macId = (await (await app.api("GET", "/sessions")).json()).find((x) => x.current).id;
+    assert.equal((await app.api("DELETE", `/sessions/${macId}`)).status, 200);
+    assert.equal((await safari.api("GET", "/me")).status, 401);
+    log("handoff ok");
+
     // 3. 另一个用户：数据隔离
     currentUser = { sub: "bob02", email: "bob@example.com", name: "Bob" };
     const bob = new Browser();
