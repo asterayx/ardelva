@@ -1098,6 +1098,11 @@ struct ReplyTextView: View {
     let text: String
     @State private var height: CGFloat = 24
     @State private var web: WebPage?
+    /// 实际排版的文字：回复正在生成时每来一小段就整篇重排一次，长回复会把主线程占满（界面卡死），
+    /// 所以最多每 0.4 秒排一次，停下来后再排最后一次
+    @State private var shown: String?
+    @State private var lastShown = Date.distantPast
+    @State private var pending: Task<Void, Never>?
 
     private struct WebPage: Identifiable {
         let id = UUID()
@@ -1106,18 +1111,35 @@ struct ReplyTextView: View {
     }
 
     var body: some View {
-        NoteTextEditor(text: .constant(text),
+        let display = shown ?? text
+        NoteTextEditor(text: .constant(display),
                        names: { [] },
                        exists: { _ in true },
                        onOpenLink: { link in
                            if let u = URL(string: link), u.scheme != nil { UIApplication.shared.open(u) }
                        },
                        onPickImage: {},
-                       reloadToken: text.hashValue,
+                       reloadToken: display.hashValue,
                        onOpenWeb: { html, title in web = WebPage(html: html, title: title) },
                        readOnly: true,
                        onContentHeight: { h in if abs(h - height) > 0.5 { height = h } })
             .frame(height: height)
             .fullScreenCover(item: $web) { WebPreviewScreen(html: $0.html, title: $0.title) }
+            .onChange(of: text) { _, new in
+                pending?.cancel()
+                let wait = 0.4 - Date().timeIntervalSince(lastShown)
+                if wait <= 0 {
+                    shown = new
+                    lastShown = Date()
+                    return
+                }
+                pending = Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(wait))
+                    guard !Task.isCancelled else { return }
+                    shown = new
+                    lastShown = Date()
+                }
+            }
+            .onDisappear { pending?.cancel() }
     }
 }
