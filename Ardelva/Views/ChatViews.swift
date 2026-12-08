@@ -537,7 +537,8 @@ struct AttachmentThumb: View {
         .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
         // 在后台按缩略图大小解码：原来每次刷新都在主线程整张解码原图（云端模式存的是原图，几 MB 的照片会卡住、甚至被系统杀掉）
         .task(id: attachment.storedName) {
-            guard attachment.kind == .image else { return }
+            // 只在云端的附件本机没有文件（storedName 为空）：不读，显示图标
+            guard attachment.kind == .image, attachment.isLocal else { return }
             let url = AttachmentStore.url(attachment)
             let px = size * 2 * UIScreen.main.scale
             thumb = await Task.detached(priority: .userInitiated) {
