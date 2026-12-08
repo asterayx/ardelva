@@ -1487,3 +1487,12 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
   .topbar.has-capsule + .page .page-title { display: none; }
 }
 @media (min-width: 821px) { .topbar .tb-capsule { display: none; } }
+
+/* 知识库首页（和 iOS 一样）：文件 / 标签切换 + 文件树 */
+.notes-home-tabs { display: flex; width: 100%; margin: 0 0 10px; }
+.notes-home-tabs button { flex: 1; }
+.home-tree .tree-row { height: 36px; font-size: 14.5px; }
+@media (max-width: 820px) {
+  .home-tree .tree-row { height: 44px; font-size: 16px; }
+  .notes-home-tabs button { padding: 6px 12px; font-size: 14px; }
+}

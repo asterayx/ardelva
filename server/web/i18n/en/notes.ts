@@ -209,6 +209,7 @@ export const notes: Record<string, string> = {
   "文件": "Files",
   "标签": "Tags",
   "正在加载…": "Loading…",
+  "还没有笔记": "No notes yet",
   "笔记库还是空的。": "Your notes are empty.",
   "在这里写的 Markdown 笔记会同步到 iOS，也会成为助理的知识库：对话里可以说「记到笔记里」，消息上也可以点「存为笔记」。": "Markdown notes you write here sync to iOS and become the assistant's knowledge base. In a chat, say “save this to my notes”, or click “Save to notes” on a message.",
   "没有带 #{tag} 的笔记": "No notes tagged #{tag}",
@@ -222,7 +223,6 @@ export const notes: Record<string, string> = {
   "命令": "Commands",
   "笔记不存在": "Note not found",
   "它可能已经在其他设备上删除或改名了。": "It may have been deleted or renamed on another device.",
-  "选一篇笔记，或者新建一篇": "Pick a note, or create a new one",
   "支持 [[双链]]、#标签、勾选清单、图片；在网页和 iOS 上都能编辑，自动同步。": "Supports [[wiki links]], #tags, checklists and images. Edit on the web or iOS; changes sync automatically.",
   "位置：{path}": "Location: {path}",
   "文件夹名": "Folder name",
@@ -290,5 +290,4 @@ export const notes: Record<string, string> = {
   // ui/notes/Tree.tsx (knowledge tree in the sidebar), knowledge home
   "按名字筛选": "Filter by name",
   "搜索笔记全文，或输入 #标签": "Search all notes, or type #tag",
-  "在侧栏中显示文件": "Show files in sidebar",
 };

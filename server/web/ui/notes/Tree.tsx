@@ -271,6 +271,21 @@ export function KnowledgeTree({ activeId }: { activeId?: string }) {
   );
 }
 
+/// 知识库首页（和 iOS 一样）：建议新建的页面 + 可展开的文件树。展开的文件夹和侧栏共用
+export function HomeTree() {
+  const notesMap = useNotes((s) => s.notes);
+  const notes = useMemo(() => Object.values(notesMap), [notesMap]);
+  const tree = useMemo(() => buildTree(notes), [notes]);
+  useEffect(() => { if (!useSuggestions.getState().loaded) void useSuggestions.getState().refresh(); }, []);
+  const open = (n: NoteMeta | string) => navigate(`/notes/${typeof n === "string" ? n : n.id}`);
+  return (
+    <div className="home-tree" onDragOver={(e) => e.preventDefault()} onDrop={(e) => onDropTo(e, "", notes, treeActions.move)}>
+      <NewPageSuggestions onOpen={open} />
+      <TreeView node={tree} depth={0} filter="" notes={notes} onOpen={open} />
+    </div>
+  );
+}
+
 type TreeProps = { node: TreeNode; depth: number; activeId?: string; filter: string; notes: NoteMeta[]; onOpen: (n: NoteMeta) => void };
 
 function TreeView(p: TreeProps) {

@@ -8,7 +8,7 @@ import { useLocation } from "wouter";
 import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, FolderPlus, History, FolderTree,
   Link2, Paperclip, Pencil, BookOpen, Search, Trash2, Download, Bold, Italic, Heading, List, ListChecks, ListOrdered, Hash, Brackets, X,
-  ListTree, Command as CommandIcon, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput, RotateCcw, Table2, SquareCode, FileDown, Loader2, Undo2, Redo2,
+  ListTree, Command as CommandIcon, SquarePen, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput, RotateCcw, Table2, SquareCode, FileDown, Loader2, Undo2, Redo2,
 } from "lucide-react";
 import { undo, redo } from "@codemirror/commands";
 import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
@@ -24,7 +24,7 @@ import { MeetingBar, RecordingPill } from "./notes/Meeting";
 import { MeetingsAPI, meetingOfNote, useMeetings } from "../lib/meetings";
 import { useStore } from "../lib/store";
 import { useSuggestions } from "../lib/suggestions";
-import { RowMenu, revealFolder, treeActions } from "./notes/Tree";
+import { HomeTree, RowMenu, revealFolder, treeActions } from "./notes/Tree";
 import { useSidebar } from "../lib/sidebar";
 import type { TaskItem } from "../lib/todo";
 import { CommandPalette, QuickSwitcher, touchRecent, type Command } from "./notes/Palette";
@@ -112,6 +112,9 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   }, []);
   const [outlinePop, setOutlinePop] = useState(false);
   const [palette, setPalette] = useState<null | "switch" | "command">(null);
+  // 首页：文件 / 标签（和 iOS 一样记住上次选的）
+  const [homeTab, setHomeTab] = useState<"files" | "tags">(() => localStorage.getItem("ardelva.notes.homeTab") === "tags" ? "tags" : "files");
+  const pickHomeTab = (v: "files" | "tags") => { setHomeTab(v); localStorage.setItem("ardelva.notes.homeTab", v); };
   const searchBox = useRef<HTMLInputElement>(null);
 
   useEffect(() => { if (id) touchRecent(id); }, [id]);
@@ -412,12 +415,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     return list;
   };
 
-  // 知识库首页（没打开笔记时）：全文搜索、标签、空库说明。文件树在侧栏「知识库」下面
-  const showTree = () => {
-    const sb = useSidebar.getState();
-    sb.expand("notes");
-    if (window.matchMedia("(max-width: 820px)").matches) sb.setTree(true);
-  };
+  // 知识库首页（没打开笔记时，和 iOS 一样）：全文搜索、文件 / 标签切换、建议新建的页面、可展开的文件树
   const home = (
     <div className="notes-scroll"><div className="notes-home">
       <div className="notes-search notes-home-search">
@@ -443,27 +441,22 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             <span>{h.snippet}</span>
           </button>
         ))
-      ) : query.trim() ? null : (
-        <>
-          <div className="notes-home-intro">
-            <FileText size={30} strokeWidth={1.4} />
-            {loaded && notes.length === 0 ? <>
-              <h2>{t("笔记库还是空的。")}</h2>
-              <p>{t("在这里写的 Markdown 笔记会同步到 iOS，也会成为助理的知识库：对话里可以说「记到笔记里」，消息上也可以点「存为笔记」。")}</p>
-            </> : <>
-              <h2>{t("选一篇笔记，或者新建一篇")}</h2>
-              <p>{t("支持 [[双链]]、#标签、勾选清单、图片；在网页和 iOS 上都能编辑，自动同步。")}</p>
-            </>}
-            <div className="notes-home-actions">
-              <button className="btn primary sm" onClick={() => setNewPage({ name: "", dir: "" })}><FilePlus size={14} />{t("新建页面")}</button>
-              <button className="btn ghost sm" onClick={() => void openDaily()}><CalendarDays size={14} />{t("打开今日手帐")}</button>
-              <button className="btn ghost sm" onClick={showTree}><FolderTree size={14} />{t("在侧栏中显示文件")}</button>
-            </div>
+      ) : query.trim() || !loaded ? null : notes.length === 0 ? (
+        <div className="notes-home-intro">
+          <FileText size={30} strokeWidth={1.4} />
+          <h2>{t("还没有笔记")}</h2>
+          <p>{t("在这里写的 Markdown 笔记会同步到 iOS，也会成为助理的知识库：对话里可以说「记到笔记里」，消息上也可以点「存为笔记」。")}</p>
+          <div className="notes-home-actions">
+            <button className="btn primary sm" onClick={() => setNewPage({ name: "", dir: "" })}><FilePlus size={14} />{t("新建页面")}</button>
           </div>
-          {loaded && notes.length > 0 && <>
-            <h3 className="notes-home-h"><Tags size={14} />{t("标签")}</h3>
-            <TagsPanel notes={notes} active={tag} onTag={setTag} onOpen={open} activeId={id} />
-          </>}
+        </div>
+      ) : (
+        <>
+          <div className="segmented notes-home-tabs" role="tablist">
+            <button role="tab" aria-selected={homeTab === "files"} className={homeTab === "files" ? "on" : ""} onClick={() => pickHomeTab("files")}>{t("文件")}</button>
+            <button role="tab" aria-selected={homeTab === "tags"} className={homeTab === "tags" ? "on" : ""} onClick={() => pickHomeTab("tags")}>{t("标签")}</button>
+          </div>
+          {homeTab === "tags" ? <TagsPanel notes={notes} active={tag} onTag={setTag} onOpen={open} activeId={id} /> : <HomeTree />}
         </>
       )}
     </div></div>
@@ -485,6 +478,14 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             {note?.kind === "md" && <button className={`icon-btn ${reading ? "on" : ""}`} title={reading ? t("编辑") : t("阅读")} aria-label={reading ? t("编辑") : t("阅读")} aria-pressed={reading} onClick={() => setReading((r) => !r)}>{reading ? <Pencil size={16} /> : <BookOpen size={16} />}</button>}
             {note?.kind === "md" && <button className="icon-btn" title={t("大纲")} aria-label={t("大纲")} onClick={toggleOutline}><ListTree size={16} /></button>}
             {note?.kind === "file" && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title={t("问助理（⌘L）")} aria-label={t("问助理")} aria-pressed={agentOpen} onClick={toggleAgent}><Sparkles size={16} /></button>}
+            {!note && <button className="icon-btn" title={t("新建页面")} aria-label={t("新建页面")} onClick={() => setNewPage({ name: "", dir: "" })}><SquarePen size={16} /></button>}
+            {!note && <RowMenu label={t("更多")} items={[
+              { label: t("新建文件夹"), icon: FolderPlus, run: () => treeActions.newFolder("") },
+              { label: t("快速打开"), icon: Search, run: () => setPalette("switch") },
+              { label: t("打开今日手帐"), icon: CalendarDays, run: () => void openDaily() },
+              { label: t("回收站"), icon: Trash2, run: treeActions.trash },
+              { label: t("笔记设置"), icon: Settings2, run: treeActions.settings },
+            ]} />}
             <button className="icon-btn hide-mobile" title={t("命令（⌘P）")} aria-label={t("命令")} onClick={() => setPalette("command")}><CommandIcon size={15} /></button>
             {note && <NoteMenu note={note} pdf={pdfJob} onExport={() => void runExport(note)}
               onRename={() => treeActions.rename(note)}
