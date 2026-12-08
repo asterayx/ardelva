@@ -1553,3 +1553,12 @@
 /* 同步冲突提示 */
 "点这里打开副本，把需要的内容合并回原文后删掉副本" = "Tap to open the copy, merge anything you need back into the original, then delete the copy";
 "关闭提示" = "Dismiss";
+
+/* 冲突副本合并 */
+"这篇有 %lld 个冲突副本" = "This note has %lld conflict copies";
+"这是「%@」的冲突副本" = "This is a conflict copy of \"%@\"";
+"合并" = "Merge";
+"合并冲突副本" = "Merge conflict copies";
+"同一处取写得最完整的版本，副本里多出来的内容补进原文，原文里有的不会删。下面是原文会有的改动；副本移进回收站，30 天内可以恢复。" = "Where the versions differ, the most complete one is kept; anything only in a copy is added to the original, and nothing in the original is removed. Below are the changes to the original. The copies go to the trash and can be restored for 30 days.";
+"副本里的内容原文都有了，直接删掉副本就行。" = "Everything in the copies is already in the original, so the copies can simply be deleted.";
+"原文在这期间改过了，请关掉再合并一次" = "The original changed in the meantime. Close this and merge again.";

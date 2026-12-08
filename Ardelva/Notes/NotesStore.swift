@@ -953,3 +953,56 @@ enum NoteMerge {
         return a2 + b
     }
 }
+
+// MARK: - 合并冲突副本（和服务器 src/notes/merge.ts 的 absorbCopy 同一套规则）
+
+extension NoteMerge {
+    private static func trim(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    /// 把一份冲突副本并回原文：副本多出来的行补进来（只是原文某行写到一半的不补）；同一处不一样时取写得完整的那份，
+    /// 分不出来就两份都留（原文在前）；副本里删掉的行原文照留
+    static func absorbCopy(_ original: String, _ copy: String) -> String {
+        let o = original.components(separatedBy: "\n")
+        func norm(_ l: [String]) -> String {
+            l.map(trim).filter { !$0.isEmpty }.joined(separator: " ").replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        }
+        func partial(_ line: String, _ others: [String]) -> Bool {
+            let x = trim(line)
+            return !x.isEmpty && others.contains { trim($0).hasPrefix(x) }
+        }
+        var out: [String] = []
+        var pos = 0
+        for h in diff(o, copy.components(separatedBy: "\n")) {
+            out += o[pos..<h.start]
+            let mine = Array(o[h.start..<h.end])
+            let near = mine + Array(o[max(0, h.start - 1)..<h.start]) + Array(o[h.end..<min(o.count, h.end + 1)])
+            let theirs = h.lines.filter { trim($0).isEmpty || !partial($0, near) }
+            if !theirs.contains(where: { !trim($0).isEmpty }) { out += mine }
+            else if !mine.contains(where: { !trim($0).isEmpty }) { out += mine + theirs }
+            else {
+                let a = norm(mine), b = norm(h.lines)
+                if b.hasPrefix(a) || b.contains(a) { out += h.lines }
+                else if a.hasPrefix(b) || a.contains(b) { out += mine }
+                else { out += mine + theirs }
+            }
+            pos = h.end
+        }
+        out += o[pos...]
+        return out.joined(separator: "\n")
+    }
+
+    /// 按副本名里的时间从早到晚依次并回原文
+    static func absorbCopies(_ original: String, _ copies: [(path: String, content: String)]) -> String {
+        copies.sorted { $0.path < $1.path }.reduce(original) { absorbCopy($0, $1.content) }
+    }
+}
+
+extension NotePaths {
+    /// 冲突副本的原文路径（「名字（冲突副本 设备 MM-DD HHmm）.md」→「名字.md」），不是冲突副本时为 nil
+    static func conflictOriginal(_ p: String) -> String? {
+        guard let re = try? NSRegularExpression(pattern: "^(.*)（冲突副本 [^（）]*）(\\.[^./]+)$"),
+              let m = re.firstMatch(in: p, range: NSRange(location: 0, length: (p as NSString).length)) else { return nil }
+        let ns = p as NSString
+        return ns.substring(with: m.range(at: 1)) + ns.substring(with: m.range(at: 2))
+    }
+}

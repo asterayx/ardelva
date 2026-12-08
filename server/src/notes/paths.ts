@@ -170,6 +170,12 @@ export function rewriteLinks(md: string, oldPath: string, newPath: string): stri
 }
 
 /// 冲突副本的文件名：「名字（冲突副本 设备 MM-DD HHmm）.md」
+/// 冲突副本的原文路径（「名字（冲突副本 设备 MM-DD HHmm）.md」→「名字.md」），不是冲突副本时为 null
+export function conflictOriginal(p: string): string | null {
+  const m = /^(.*)（冲突副本 [^（）]*）(\.[^./]+)$/.exec(p);
+  return m ? m[1] + m[2] : null;
+}
+
 export function conflictPath(p: string, device: string, now: Date, tz: string, exists: (p: string) => boolean): string {
   const parts = new Intl.DateTimeFormat("en-CA", { timeZone: tz, month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit", hourCycle: "h23" })
     .formatToParts(now).reduce<Record<string, string>>((o, x) => ((o[x.type] = x.value), o), {});

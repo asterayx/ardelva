@@ -92,3 +92,45 @@ export function merge3(base: string, ours: string, theirs: string): MergeResult 
   out.push(...b.slice(pos));
   return { ok: true, text: out.join("\n") };
 }
+
+// MARK: 合并冲突副本
+
+/// 比较用：去掉每行首尾空白、合并连续空白
+const norm = (lines: string[]) => lines.map((l) => l.trim()).filter(Boolean).join(" ").replace(/\s+/g, " ");
+/// line 是 others 里某一行写到一半的样子（或者一样）
+const partialOf = (line: string, others: string[]) => {
+  const x = line.trim();
+  return x.length > 0 && others.some((o) => o.trim().startsWith(x));
+};
+
+/// 把一份冲突副本并回原文（同一篇在两处写出的不同版本，多半是同一个人接着写的）：
+/// - 副本里多出来的行补进来（只是原文某一行写到一半的不补）
+/// - 同一处两边不一样：一边是另一边写到一半的（或者被包含）取完整的那份，否则两份都留下（原文在前）
+/// - 副本里少了的行（删掉的）原文照留，不丢内容
+export function absorbCopy(original: string, copy: string): string {
+  const o = original.split("\n");
+  const out: string[] = [];
+  let pos = 0;
+  for (const h of diffLines(o, copy.split("\n"))) {
+    out.push(...o.slice(pos, h.start));
+    const mine = o.slice(h.start, h.end);
+    const near = [...mine, ...o.slice(Math.max(0, h.start - 1), h.start), ...o.slice(h.end, h.end + 1)];
+    const theirs = h.lines.filter((l) => !l.trim() || !partialOf(l, near));
+    if (!theirs.some((l) => l.trim())) out.push(...mine);
+    else if (!mine.some((l) => l.trim())) out.push(...mine, ...theirs);
+    else {
+      const a = norm(mine), b = norm(h.lines);
+      if (b.startsWith(a) || b.includes(a)) out.push(...h.lines);
+      else if (a.startsWith(b) || a.includes(b)) out.push(...mine);
+      else out.push(...mine, ...theirs);
+    }
+    pos = h.end;
+  }
+  out.push(...o.slice(pos));
+  return out.join("\n");
+}
+
+/// 依次把几份副本并回原文（按副本名里的时间从早到晚，后面的通常写得更完整）
+export function absorbCopies(original: string, copies: { path: string; content: string }[]): string {
+  return [...copies].sort((a, b) => a.path.localeCompare(b.path)).reduce((acc, c) => absorbCopy(acc, c.content), original);
+}

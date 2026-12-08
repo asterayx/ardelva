@@ -290,4 +290,15 @@ export const notes: Record<string, string> = {
   // ui/notes/Tree.tsx (knowledge tree in the sidebar), knowledge home
   "按名字筛选": "Filter by name",
   "搜索笔记全文，或输入 #标签": "Search all notes, or type #tag",
+  // ui/notes/ConflictMerge.tsx
+  "这是「{name}」的冲突副本（同一篇在别处写出的另一个版本）。": "This is a conflict copy of \"{name}\" (another version of the same note written elsewhere).",
+  "这篇有 {n} 个冲突副本（同一篇在别处写出的其他版本）。": "This note has {n} conflict copies (other versions of it written elsewhere).",
+  "合并回原文…": "Merge into original…",
+  "合并副本…": "Merge copies…",
+  "原文在这期间改过了，请关掉再合并一次": "The original changed in the meantime. Close this and merge again.",
+  "合并冲突副本": "Merge conflict copies",
+  "合并并删除副本": "Merge and delete copies",
+  "正在读取…": "Loading…",
+  "同一处取写得最完整的版本，副本里多出来的内容补进原文，原文里有的不会删。下面是原文会有的改动；副本移进回收站，30 天内可以恢复。": "Where the versions differ, the most complete one is kept; anything only in a copy is added to the original, and nothing in the original is removed. Below are the changes to the original. The copies go to the trash and can be restored for 30 days.",
+  "副本里的内容原文都有了，直接删掉副本就行。": "Everything in the copies is already in the original, so the copies can simply be deleted.",
 };

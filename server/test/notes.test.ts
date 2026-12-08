@@ -823,3 +823,19 @@ test("同一个客户端接连上传的各版是一条线：版本号没跟上�
   assert.match(final, /订机票和酒店/);
   assert.match(final, /首页说的话/);
 });
+
+test("冲突副本并回原文：取写得最完整的版本，副本独有的补进来，删掉的不丢", async () => {
+  const { absorbCopies } = await import("../src/notes/merge");
+  const { conflictOriginal } = await import("../src/notes/paths");
+  assert.equal(conflictOriginal("日记/2026-12-08（冲突副本 iPhone 12-09 0009 2）.md"), "日记/2026-12-08.md");
+  assert.equal(conflictOriginal("日记/2026-12-08.md"), null);
+  const orig = "# 12-08\n\n## 今日要事\n\n- [ ] 下午和张三\n\n## 随心聊\n\n- 23:30 首页的话\n";
+  const copies = [
+    { path: "d/x（冲突副本 iPhone 12-09 0009）.md", content: "# 12-08\n\n## 今日要事\n\n- [ ] 下午和张三过预算\n- [ ] 订\n\n## 随心聊\n" },
+    { path: "d/x（冲突副本 iPhone 12-09 0008）.md", content: "# 12-08\n\n## 今日要事\n\n- [ ] 下午和张三过\n\n## 随心聊\n" },
+    { path: "d/x（冲突副本 iPhone 12-09 0009 2）.md", content: "# 12-08\n\n## 今日要事\n\n- [ ] 下午和张三过预算\n- [ ] 订机票\n\n## 随心聊\n" },
+  ];
+  assert.equal(absorbCopies(orig, copies), "# 12-08\n\n## 今日要事\n\n- [ ] 下午和张三过预算\n- [ ] 订机票\n\n## 随心聊\n\n- 23:30 首页的话\n");
+  // 两边写的是不同的内容：都留下，原文在前
+  assert.equal(absorbCopies("a\nX\nb", [{ path: "1", content: "a\nY\nb" }]), "a\nX\nY\nb");
+});

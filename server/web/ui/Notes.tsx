@@ -21,6 +21,7 @@ import { readingSelect } from "./notes/readingSelect";
 import { ChangePreview, type ChangeRequest } from "./notes/ChangePreview";
 import { anchorLabel, captureAnchor, placeText, resolveAnchor, unwrapAnswer, type NoteAnchor } from "../lib/noteAnchor";
 import { MeetingBar, RecordingPill } from "./notes/Meeting";
+import { ConflictBar } from "./notes/ConflictMerge";
 import { MeetingsAPI, meetingOfNote, useMeetings } from "../lib/meetings";
 import { useStore } from "../lib/store";
 import { useSuggestions } from "../lib/suggestions";
@@ -500,6 +501,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           {note && note.kind === "md" ? (
             <>
               {!reading && <FormatBar get={() => editor.current} onAI={() => openAgent()} onTemplate={() => setPicker(true)} onAttach={() => pickFile(async (f) => { const n = await upload(f); if (n) editor.current?.insert(`${f.type.startsWith("image/") ? "!" : ""}[[${n}]]`); })} />}
+              <ConflictBar note={note} editor={() => editor.current} />
               <MeetingBar key={note.id} note={note} editor={() => editor.current} onError={setError} meetingPage={pageType?.type === "会议"} />
               <div className="notes-body">
               <div className="notes-scroll">

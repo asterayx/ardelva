@@ -565,6 +565,12 @@ struct NoteDetailView: View {
             }
         }
         .safeAreaInset(edge: .top, spacing: 0) {
+            ConflictCopiesBar(path: path, notes: notes, currentText: { save(); return text },
+                              applyToOpen: { new in
+                                  reading = false
+                                  jump = NoteJump(target: .apply(new), n: (jump?.n ?? 0) + 1)
+                              },
+                              openOriginal: { p in nav.append(.note(p)) })
             // 记忆建议（页面修改建议）：有账号时显示在页面顶上，点「定位」滚到要改的那一节
             if NoteSuggestionStore.shared.api != nil {
                 NoteSuggestionsBar(path: path, text: text, save: { save() }, locate: { a in
@@ -1576,5 +1582,114 @@ struct QuickOpenSheet: View {
             let p = try notes.create(in: NotePaths.parent(norm), title: NotePaths.baseName(norm), content: "# \(NotePaths.baseName(norm))\n\n")
             onOpen(p)
         } catch { errorText = error.localizedDescription }
+    }
+}
+
+/// 打开原文或冲突副本时页面顶上的提示：有 N 个冲突副本，点「合并」预览后并回原文、删掉副本（网页 ui/notes/ConflictMerge.tsx 同一套）
+struct ConflictCopiesBar: View {
+    let path: String
+    let notes: NotesStore
+    /// 原文正开着时编辑器里的内容
+    let currentText: () -> String
+    /// 原文正开着：把合并结果写进编辑器（可以撤销）
+    let applyToOpen: (String) -> Void
+    /// 看的是副本：合并后打开原文
+    let openOriginal: (String) -> Void
+    @State private var preview: Preview?
+    @State private var errorText: String?
+
+    struct Preview: Identifiable {
+        let id = UUID()
+        let original: String
+        let before: String
+        let after: String
+        let copies: [String]
+    }
+
+    private var original: String { NotePaths.conflictOriginal(path) ?? path }
+    private var copies: [String] {
+        let key = NotePaths.key(original)
+        return notes.items.filter { $0.isMarkdown && NotePaths.conflictOriginal($0.path).map(NotePaths.key) == key }.map(\.path).sorted()
+    }
+
+    var body: some View {
+        let copies = self.copies
+        if !copies.isEmpty, notes.exists(original) {
+            HStack(spacing: 10) {
+                Image(systemName: "doc.on.doc").foregroundStyle(.orange)
+                Text(path == original ? String(localized: "这篇有 \(copies.count) 个冲突副本") : String(localized: "这是「\(NotePaths.baseName(original))」的冲突副本"))
+                    .appFont(.caption).foregroundStyle(Theme.secondaryInk).lineLimit(2)
+                Spacer(minLength: 0)
+                Button("合并") { build(copies) }.buttonStyle(.bordered).controlSize(.small)
+            }
+            .padding(.horizontal, 16).padding(.vertical, 8)
+            .background(.bar)
+            .sheet(item: $preview) { p in sheet(p) }
+            .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
+                Button("好", role: .cancel) {}
+            } message: { Text(errorText ?? "") }
+        }
+    }
+
+    private func build(_ copies: [String]) {
+        let before = path == original ? currentText() : notes.read(original)
+        let after = NoteMerge.absorbCopies(before, copies.map { ($0, notes.read($0)) })
+        preview = Preview(original: original, before: before, after: after, copies: copies)
+    }
+
+    private func sheet(_ p: Preview) -> some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text("同一处取写得最完整的版本，副本里多出来的内容补进原文，原文里有的不会删。下面是原文会有的改动；副本移进回收站，30 天内可以恢复。")
+                        .appFont(.footnote).foregroundStyle(Theme.secondaryInk)
+                    if p.before == p.after {
+                        Text("副本里的内容原文都有了，直接删掉副本就行。").appFont(.subheadline)
+                    } else {
+                        let b = p.before.components(separatedBy: "\n")
+                        ForEach(Array(NoteMerge.diff(b, p.after.components(separatedBy: "\n")).enumerated()), id: \.offset) { _, h in
+                            VStack(alignment: .leading, spacing: 2) {
+                                ForEach(Array(b[h.start..<h.end].enumerated()), id: \.offset) { _, l in
+                                    Text("− " + l).strikethrough().foregroundStyle(.red)
+                                }
+                                ForEach(Array(h.lines.enumerated()), id: \.offset) { _, l in
+                                    Text("+ " + l).foregroundStyle(.green)
+                                }
+                            }
+                            .appFont(.footnote).frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(8).background(Color(.secondarySystemBackground), in: RoundedRectangle(cornerRadius: 8))
+                        }
+                    }
+                }
+                .padding(16)
+            }
+            .navigationTitle("合并冲突副本")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { preview = nil } }
+                ToolbarItem(placement: .confirmationAction) { Button("合并") { accept(p) } }
+            }
+        }
+    }
+
+    private func accept(_ p: Preview) {
+        do {
+            if path == p.original {
+                guard currentText() == p.before else { errorText = String(localized: "原文在这期间改过了，请关掉再合并一次"); preview = nil; return }
+                if p.after != p.before { applyToOpen(p.after) }
+            } else if p.after != p.before {
+                guard notes.read(p.original) == p.before else { errorText = String(localized: "原文在这期间改过了，请关掉再合并一次"); preview = nil; return }
+                try notes.write(p.original, p.after)
+            }
+            for c in p.copies where c != path { try notes.delete(c) }
+            preview = nil
+            if path != p.original {
+                try notes.delete(path)
+                openOriginal(p.original)
+            }
+        } catch {
+            errorText = error.localizedDescription
+            preview = nil
+        }
     }
 }
