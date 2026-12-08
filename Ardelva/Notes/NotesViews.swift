@@ -782,11 +782,16 @@ struct NoteDetailView: View {
             loaded = true
         }
         .onChange(of: text) { scheduleSave() }
-        // 同步改写了这篇（别处的修改、合并结果）：没有未保存的修改时重新载入
+        // 同步改写了这篇（别处的修改、合并结果）：没有未保存的修改时重新载入；
+        // 有还没保存的修改时按行合并（合不了就先留着编辑器里的，不覆盖正在写的内容）
         .onChange(of: notes.contentVersion[path] ?? 0) {
-            guard text == lastSaved else { return }
             let fresh = notes.read(path)
-            if fresh != text { text = fresh; lastSaved = fresh; reloadToken += 1 }
+            if fresh == text { lastSaved = fresh; return }
+            if text == lastSaved { text = fresh; lastSaved = fresh; reloadToken += 1; return }
+            if let m = NoteMerge.merge3(base: lastSaved, ours: fresh, theirs: text) {
+                lastSaved = fresh
+                if m != text { text = m; reloadToken += 1 }
+            }
         }
         // 移动、重命名后侧栏跟着高亮新路径
         .onChange(of: path) { old, new in

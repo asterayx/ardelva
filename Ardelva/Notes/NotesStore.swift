@@ -804,7 +804,17 @@ final class NotesStore {
         // 上传期间本机又改了：先不覆盖，保留旧的 baseRev，下次上传时再合并
         let changedMeanwhile = (try? Data(contentsOf: url(path))).map { Self.sha256($0) } != sentHash
         if changedMeanwhile {
-            if r.content == nil && r.conflict == nil { setEntry(r.note) }
+            if r.content == nil && r.conflict == nil {
+                setEntry(r.note)
+            } else if r.conflict == nil, let merged = r.content, r.note.path == path,
+                      let now = try? String(contentsOf: url(path), encoding: .utf8),
+                      let m = NoteMerge.merge3(base: content, ours: merged, theirs: now) {
+                // 服务器把这次上传和别处的修改合并了，而本机又接着改了：把本机的新修改合进服务器的结果，
+                // 版本号跟上服务器，下次只上传新修改。以前这里留着旧版本号，下次上传会把自己的修改当成冲突，
+                // 原文换成服务器的版本，刚写的内容被挪进冲突副本，看起来像被改回去了
+                try writeLocal(path, data: Data(m.utf8))
+                setEntry(r.note)
+            }
             again = true
             return
         }
@@ -841,5 +851,95 @@ enum NotesError: LocalizedError {
         case .badPath: return String(localized: "名字不合法：不能以 . 开头，不能包含 / \\ : * ? \" < > | 等字符")
         case .exists(let p): return String(localized: "「\(NotePaths.fileName(p))」已经存在")
         }
+    }
+}
+
+// MARK: - 按行的三方合并（和服务器 src/notes/merge.ts 同一套规则）
+
+enum NoteMerge {
+    /// 一处改动：把 base 的 [start, end) 行换成 lines
+    struct Hunk { var start: Int; var end: Int; var lines: [String] }
+
+    /// Myers 差分，返回 a → b 的改动
+    static func diff(_ a: [String], _ b: [String]) -> [Hunk] {
+        let n = a.count, m = b.count, mx = n + m
+        var v = [Int](repeating: 0, count: 2 * mx + 2)
+        var trace: [[Int]] = []
+        var found = false
+        var d = 0
+        while d <= mx && !found {
+            trace.append(v)
+            var k = -d
+            while k <= d {
+                var x = (k == -d || (k != d && v[k - 1 + mx] < v[k + 1 + mx])) ? v[k + 1 + mx] : v[k - 1 + mx] + 1
+                var y = x - k
+                while x < n && y < m && a[x] == b[y] { x += 1; y += 1 }
+                v[k + mx] = x
+                if x >= n && y >= m { found = true; break }
+                k += 2
+            }
+            d += 1
+        }
+        // 回溯出对齐的行对
+        var pairs: [(Int, Int)] = []
+        var x = n, y = m
+        var dd = trace.count - 1
+        while dd >= 0 && (x > 0 || y > 0) {
+            let vv = trace[dd]
+            let k = x - y
+            let prevK = (k == -dd || (k != dd && vv[k - 1 + mx] < vv[k + 1 + mx])) ? k + 1 : k - 1
+            let px = vv[prevK + mx], py = px - prevK
+            while x > px && y > py { pairs.append((x - 1, y - 1)); x -= 1; y -= 1 }
+            if dd > 0 { x = px; y = py }
+            dd -= 1
+        }
+        while x > 0 && y > 0 { pairs.append((x - 1, y - 1)); x -= 1; y -= 1 }
+        pairs.reverse()
+        var hunks: [Hunk] = []
+        var ai = 0, bi = 0
+        for (pa, pb) in pairs + [(n, m)] {
+            if pa > ai || pb > bi { hunks.append(Hunk(start: ai, end: pa, lines: Array(b[bi..<pb]))) }
+            ai = pa + 1; bi = pb + 1
+        }
+        return hunks
+    }
+
+    /// 三方合并：两边的改动不重叠时返回合并结果，重叠或紧挨着（两边只在同一处插入新行除外）返回 nil
+    static func merge3(base: String, ours: String, theirs: String) -> String? {
+        if ours == theirs { return ours }
+        if base == ours { return theirs }
+        if base == theirs { return ours }
+        let b = base.components(separatedBy: "\n")
+        let ha = diff(b, ours.components(separatedBy: "\n"))
+        let hb = diff(b, theirs.components(separatedBy: "\n"))
+        var out: [String] = []
+        var pos = 0, i = 0, j = 0
+        func touches(_ x: Hunk, _ y: Hunk) -> Bool { x.start <= y.end && y.start <= x.end }
+        while i < ha.count || j < hb.count {
+            let x = i < ha.count ? ha[i] : nil, y = j < hb.count ? hb[j] : nil
+            let h: Hunk
+            if let x, let y, touches(x, y) {
+                if x.start == y.start && x.end == y.end && x.lines == y.lines { h = x; i += 1; j += 1 }
+                else if x.start == x.end && y.start == y.end && x.start == y.start {
+                    h = Hunk(start: x.start, end: x.end, lines: insertBoth(x.lines, y.lines)); i += 1; j += 1
+                } else { return nil }
+            } else if let x, y == nil || x.start < y!.start { h = x; i += 1 }
+            else { h = y!; j += 1 }
+            out += b[pos..<h.start]
+            out += h.lines
+            pos = h.end
+        }
+        out += b[pos...]
+        return out.joined(separator: "\n")
+    }
+
+    /// 同一处两边各插入的行：一份是另一份的开头时取长的，否则先 a 后 b（中间的空行不重复）
+    private static func insertBoth(_ a: [String], _ b: [String]) -> [String] {
+        func starts(_ x: [String], _ y: [String]) -> Bool { y.count <= x.count && Array(x.prefix(y.count)) == y }
+        if starts(a, b) { return a }
+        if starts(b, a) { return b }
+        var a2 = a
+        while let last = a2.last, last.trimmingCharacters(in: .whitespaces).isEmpty, let first = b.first, first.trimmingCharacters(in: .whitespaces).isEmpty { a2.removeLast() }
+        return a2 + b
     }
 }
