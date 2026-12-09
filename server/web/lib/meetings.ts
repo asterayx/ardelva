@@ -17,6 +17,8 @@ export interface Meeting {
   transcriptId: string;
   transcriptPath: string | null;
   chunks: { pending: number; done: number; failed: number; recordedMs: number };
+  /// 最后一段录音结束的时间（毫秒）
+  lastAt?: number | null;
 }
 
 export interface MeetingInput {

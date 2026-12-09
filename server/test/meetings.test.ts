@@ -169,7 +169,8 @@ test("分段转写：按时间进转写稿，重传不重复，转写完删录�
   const tr = notes.read({ id: meeting.transcriptId }).content!;
   assert.deepEqual(parseEntries(tr).map((e) => `${clock(e.ms)} ${e.speaker} ${e.text}`), ["00:00:00 我 第一段", "00:00:01 对方 对方说的", "00:00:30 我 第二段"]);
   assert.equal(b.m.size, 0);
-  assert.deepEqual(m.get(meeting.id).chunks, { pending: 0, done: 2, failed: 0, recordedMs: 60_000 });
+  assert.deepEqual(m.get(meeting.id).chunks, { pending: 0, done: 2, failed: 0, recordedMs: 60_000 });  // 最后一段录音结束的时间：第二段 30 秒开始、长 30 秒
+  assert.equal(m.get(meeting.id).lastAt, T0 + 60_000);
 });
 
 test("转写失败：退避重试，五次后在转写稿里留一行", async () => {

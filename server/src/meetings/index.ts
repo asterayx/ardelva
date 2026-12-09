@@ -56,6 +56,8 @@ export interface Meeting {
   transcriptPath: string | null;
   /// 录音（转写）进度
   chunks: { pending: number; done: number; failed: number; recordedMs: number };
+  /// 最后一段录音结束的时间（毫秒，没录过为 null）：客户端用它判断是不是刚录过、还要不要突出「接着录」
+  lastAt: number | null;
 }
 
 export interface MeetingInput {
@@ -177,11 +179,13 @@ export class MeetingService {
     const c = this.rows<{ status: string; n: number; ms: number }>(
       "SELECT status, COUNT(*) AS n, COALESCE(SUM(duration), 0) AS ms FROM meeting_chunks WHERE meeting = ? AND track != 'others' GROUP BY status", r.id);
     const count = (s: string) => c.find((x) => x.status === s)?.n ?? 0;
+    const last = this.rows<{ t: number | null }>("SELECT MAX(at + duration) AS t FROM meeting_chunks WHERE meeting = ?", r.id)[0]?.t ?? null;
     return {
       id: r.id, eventKey: r.event_key, title: r.title, start: r.start,
       noteId: r.note_id, notePath: note && !note.deleted ? note.path : null,
       transcriptId: r.transcript_id, transcriptPath: tr && !tr.deleted ? tr.path : null,
       chunks: { pending: count("pending"), done: count("done"), failed: count("failed"), recordedMs: c.reduce((a, x) => a + x.ms, 0) },
+      lastAt: last,
     };
   }
 

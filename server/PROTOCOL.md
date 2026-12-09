@@ -329,7 +329,7 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 
 | 接口 | 说明 |
 |---|---|
-| `GET /api/meetings` | `{ meetings: [Meeting] }`，`Meeting = { id, eventKey, title, start, noteId, notePath, transcriptId, transcriptPath, chunks: { pending, done, failed, recordedMs } }`（路径为 null 表示那篇被删了） |
+| `GET /api/meetings` | `{ meetings: [Meeting] }`，`Meeting = { id, eventKey, title, start, noteId, notePath, transcriptId, transcriptPath, chunks: { pending, done, failed, recordedMs }, lastAt }`（路径为 null 表示那篇被删了；`lastAt` 是最后一段录音结束的时间，没录过为 null） |
 | `POST /api/meetings` | 新建或找到已有的会议：`{ eventKey?, title?, start?, end?, allDay?, calendar?, location?, attendees? }`，或给已有笔记开会议记录 `{ noteId \| notePath }`（只在 frontmatter 加 `transcript`）。`eventKey` 网页是 `cal:<事件 id>`，iOS 是 `ek:<calendarItemIdentifier>:<开始毫秒>`；同一个 `eventKey` 只建一次，找不到时同标题、开始时间相差 1 分钟内的也算同一场。返回 `{ meeting, created }` |
 | `GET /api/meetings/:id` | `{ meeting }`（转写进度） |
 | `POST /api/meetings/:id/chunks?session=&track=me\|others\|room&seq=&at=&start=&duration=` | 一段录音（完整的音频文件，≤ 25 MB，`Content-Type` 是音频类型）。`at` 这一段开始的时间、`start` 这次录音开始的时间（毫秒）；同一 `session/track/seq` 重传会忽略。存进 R2（`u/<用户>/meetings/`），按 `at` 顺序逐段用当前的语音识别服务转写（热词加上会议标题、参会人），按时间插进转写稿；失败 30 秒起退避重试，5 次后在转写稿里留一行「（这一段没能转写：原因）」。识别服务对静音给出的套话会丢掉 |

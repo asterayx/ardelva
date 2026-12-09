@@ -24,14 +24,17 @@
 "%lld 个文件 · %@" = "%lld files · %@";
 "%lld 个文档 · %lld 段对话" = "%lld documents · %lld chat passages";
 "%lld 分 %lld 秒" = "%lld min %lld s";
+"%lld 分钟" = "%lld min";
 "%lld 封" = "%lld emails";
 "%lld 小时 %lld 分" = "%lld h %lld min";
+"%lld 小时 %lld 分钟" = "%lld h %lld min";
 "%lld 条" = "%lld items";
 "%lld 条待同步" = "%lld waiting to sync";
 "%lld 条记忆建议" = "%lld memory suggestions";
 "%lld 步" = "%lld steps";
 "%lld 段 · %@" = "%lld passages · %@";
 "%lld 段失败" = "%lld segments failed";
+"%lld 段转写失败" = "%lld parts failed to transcribe";
 "%lld 毫秒" = "%lld ms";
 "%lld 篇笔记" = "%lld notes";
 "**Ardelva** 会把回复排成适合阅读的样子：标题、列表、表格、`代码`和公式 $e^{i\\pi}+1=0$ 都能正确显示。" = "**Ardelva** lays out replies for comfortable reading: headings, lists, tables, `code` and formulas like $e^{i\\pi}+1=0$ all display properly.";
@@ -201,6 +204,7 @@
 "交给助理去做：转成独立页面、并入已有页面或写成博客。改动前会请你确认，原条目后面留下 → [[链接]]。也可以在助理里点「整理今天」一次看全部建议。" = "Let the assistant handle it: turn into its own page, merge into an existing page, or write a blog post. It asks before making changes and leaves → [[link]] after the original item. You can also tap “整理今天” in the assistant to see all suggestions at once.";
 "人际关系" = "Relationships";
 "今天" = "Today";
+"今天 %@" = "Today %@";
 "今天到期" = "Expires today";
 "今天到期：%@" = "Due today: %@";
 "今天和明天没有要办的事。之后还有 %lld 条，见「待办」。" = "Nothing due today or tomorrow. %lld more later — see Tasks.";
@@ -705,6 +709,7 @@
 "接口格式" = "API format";
 "接收系统声音" = "Receiving system audio";
 "接着录" = "Resume";
+"接着录这场会议" = "Resume recording";
 "接着调整" = "Keep adjusting";
 "推送" = "Push";
 "描述：告诉模型这个工具做什么、何时使用" = "Description: tell the model what this tool does and when to use it";
@@ -822,6 +827,7 @@
 "明天" = "Tomorrow";
 "明天 %@" = "Tomorrow %@";
 "昨天" = "Yesterday";
+"昨天 %@" = "Yesterday %@";
 "显示" = "Show";
 "显示思考摘要（adaptive thinking）" = "Show thinking summaries (adaptive thinking)";
 "更多" = "More";
@@ -1151,6 +1157,7 @@
 "紧急邮件推送" = "Urgent mail notifications";
 "累计时长" = "Total time";
 "繁體中文" = "Traditional Chinese";
+"纪要" = "Notes";
 "纯文本" = "Plain text";
 "结束" = "End";
 "结果" = "Result";
@@ -1301,6 +1308,7 @@
 "超过每天上限，没分析" = "Over daily limit, not analyzed";
 "跟随当前服务商" = "Same as current provider";
 "跳到 Google 登录并授权「查看您的电子邮件」（只读，不能发信、删信）。Google Workspace 的账号也可以，不用开两步验证、不用应用专用密码。" = "Sign in to Google and grant \"View your email messages\" (read-only; can't send or delete mail). Google Workspace accounts work too, with no 2-Step Verification or app password needed.";
+"转写中" = "Transcribing";
 "转写中 %lld 段" = "Transcribing %lld segments";
 "转写完就删" = "Delete after transcription";
 "转写稿" = "Transcript";

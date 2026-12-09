@@ -98,3 +98,13 @@
 "在开%@会议？" = "In a %@ meeting?";
 "录下来记进「%@」的会议笔记：你说的记成「我」，电脑里传出的声音记成「对方」。" = "Record into the meeting notes for “%@”: your voice is labeled “Me”, sound from your computer “Others”.";
 "录下来记进会议笔记：你说的记成「我」，电脑里传出的声音记成「对方」。" = "Record into the meeting notes: your voice is labeled “Me”, sound from your computer “Others”.";
+
+/* 最近的会议 */
+"纪要" = "Notes";
+"接着录这场会议" = "Resume recording";
+"今天 %@" = "Today %@";
+"昨天 %@" = "Yesterday %@";
+"%lld 分钟" = "%lld min";
+"%lld 小时 %lld 分钟" = "%lld h %lld min";
+"%lld 段转写失败" = "%lld parts failed to transcribe";
+"转写中" = "Transcribing";

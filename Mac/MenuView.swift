@@ -94,18 +94,63 @@ private struct StartView: View {
             let others = store.recent.filter { m in !store.events.contains { "cal:\($0.id)" == m.eventKey } }
             if !others.isEmpty {
                 Text("最近的会议").font(.caption).foregroundStyle(.secondary)
-                ForEach(others.prefix(3)) { m in
-                    HStack {
-                        Text(m.title).lineLimit(1)
-                        Spacer()
-                        NoteLink(meeting: m)
-                        Button("接着录") { Task { await recorder.start(meeting: m) } }.disabled(recorder.busy)
-                    }
-                    .font(.callout)
-                }
+                ForEach(others.prefix(3)) { m in RecentMeetingRow(meeting: m) }
             }
             if let e = store.error { Text(e).font(.caption).foregroundStyle(.red) }
         }
+    }
+}
+
+/// 最近的一场会议：刚录过的突出「接着录」；已经结束一阵的显示时间和时长，主按钮是「纪要」，「接着录」收进 ⋯ 菜单
+private struct RecentMeetingRow: View {
+    let meeting: Meeting
+    @Environment(Recorder.self) private var recorder
+    @Environment(Account.self) private var account
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(meeting.title).lineLimit(1)
+                Text(detail).font(.caption).foregroundStyle(meeting.chunks.failed > 0 ? Color.red : .secondary).lineLimit(1)
+            }
+            Spacer()
+            if meeting.recentlyRecorded {
+                NoteLink(meeting: meeting)
+                Button("接着录") { resume() }.disabled(recorder.busy)
+            } else {
+                if let u = noteURL {
+                    Button("纪要") { NSWorkspace.shared.open(u) }.help("在网页里打开会议笔记")
+                }
+                Menu {
+                    Button("接着录这场会议", systemImage: "record.circle") { resume() }.disabled(recorder.busy)
+                } label: { Image(systemName: "ellipsis") }
+                    .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .help("更多")
+            }
+        }
+        .font(.callout)
+    }
+
+    private func resume() { Task { await recorder.start(meeting: meeting) } }
+
+    private var noteURL: URL? {
+        meeting.notePath == nil ? nil : account.webURL("/notes/\(API.segment(meeting.noteId))")
+    }
+
+    /// 「今天 17:22 · 32 分钟」「12月8日 · 1 小时 5 分钟 · 转写中」
+    private var detail: String {
+        var parts: [String] = []
+        if let d = meeting.lastActivity {
+            if Calendar.current.isDateInToday(d) { parts.append(String(localized: "今天 \(d.formatted(date: .omitted, time: .shortened))")) }
+            else if Calendar.current.isDateInYesterday(d) { parts.append(String(localized: "昨天 \(d.formatted(date: .omitted, time: .shortened))")) }
+            else { parts.append(d.formatted(.dateTime.month().day())) }
+        }
+        let mins = meeting.chunks.recordedMs / 60000
+        if mins >= 60 { parts.append(String(localized: "\(mins / 60) 小时 \(mins % 60) 分钟")) }
+        else if meeting.chunks.recordedMs > 0 { parts.append(String(localized: "\(max(mins, 1)) 分钟")) }
+        if meeting.chunks.failed > 0 { parts.append(String(localized: "\(meeting.chunks.failed) 段转写失败")) }
+        else if meeting.chunks.pending > 0 { parts.append(String(localized: "转写中")) }
+        return parts.joined(separator: " · ")
     }
 }
 

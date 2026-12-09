@@ -14,6 +14,19 @@ struct Meeting: Codable, Identifiable, Hashable {
     var transcriptId: String
     var transcriptPath: String?
     var chunks: Chunks
+    /// 最后一段录音结束的时间（毫秒；没录过或旧服务器为 nil）
+    var lastAt: Double?
+
+    /// 最后一次录音（没录过时用会议开始时间）
+    var lastActivity: Date? {
+        (lastAt ?? start).map { Date(timeIntervalSince1970: $0 / 1000) }
+    }
+
+    /// 刚录过（2 小时内）：多半是中途停了还要接着录，「接着录」放在明面上；更早的会议当作已经结束
+    var recentlyRecorded: Bool {
+        guard let t = lastActivity else { return false }
+        return Date().timeIntervalSince(t) < 2 * 3600
+    }
 }
 
 struct CalEvent: Decodable, Identifiable, Hashable {
