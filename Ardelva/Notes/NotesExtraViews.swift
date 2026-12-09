@@ -556,3 +556,59 @@ struct NoteSettingsSheet: View {
         dismiss()
     }
 }
+
+/// 文件夹图标：和网页（lucide 的 Folder / FolderOpen）同一个细线条样子。收起的是灰色的文件夹，
+/// 打开的是翻开的文件夹、强调色；不用系统的实心 folder.fill（打开时一大块颜色太重，系统也没有「打开的文件夹」）
+struct FolderIcon: View {
+    var open: Bool
+    var size: CGFloat = 16
+
+    var body: some View {
+        FolderGlyph(open: open)
+            .stroke(style: StrokeStyle(lineWidth: size * 2 / 24, lineCap: .round, lineJoin: .round))
+            .foregroundStyle(open ? Color.accentColor : Theme.tertiaryInk)
+            .frame(width: size, height: size)
+            .animation(.snappy(duration: 0.15), value: open)
+            .accessibilityHidden(true)
+    }
+}
+
+/// 24×24 的路径（照 lucide 图标画），按给的大小缩放
+struct FolderGlyph: Shape {
+    var open: Bool
+
+    func path(in rect: CGRect) -> Path {
+        var p = Path()
+        func pt(_ x: CGFloat, _ y: CGFloat) -> CGPoint { CGPoint(x: x, y: y) }
+        if open {
+            // 前面翻开的一片
+            p.move(to: pt(6, 14))
+            p.addLine(to: pt(7.5, 11.1))
+            p.addQuadCurve(to: pt(9.24, 10), control: pt(8.05, 10.02))
+            p.addArc(tangent1End: pt(22.58, 10), tangent2End: pt(20.4, 18.5), radius: 2)
+            p.addArc(tangent1End: pt(20.02, 20), tangent2End: pt(2, 20), radius: 2)
+            // 后面的夹子
+            p.addArc(tangent1End: pt(2, 20), tangent2End: pt(2, 3), radius: 2)
+            p.addArc(tangent1End: pt(2, 3), tangent2End: pt(9, 3), radius: 2)
+            p.addLine(to: pt(7.9, 3))
+            p.addQuadCurve(to: pt(9.59, 3.9), control: pt(9.0, 3.05))
+            p.addLine(to: pt(10.4, 5.1))
+            p.addQuadCurve(to: pt(12.07, 6), control: pt(11.0, 5.95))
+            p.addArc(tangent1End: pt(20, 6), tangent2End: pt(20, 10), radius: 2)
+            p.addLine(to: pt(20, 10))
+        } else {
+            p.move(to: pt(11, 20))
+            p.addArc(tangent1End: pt(22, 20), tangent2End: pt(22, 6), radius: 2)
+            p.addArc(tangent1End: pt(22, 6), tangent2End: pt(2, 6), radius: 2)
+            p.addLine(to: pt(12.1, 6))
+            p.addQuadCurve(to: pt(10.41, 5.1), control: pt(11.2, 5.95))
+            p.addLine(to: pt(9.6, 3.9))
+            p.addQuadCurve(to: pt(7.93, 3), control: pt(9.0, 3.05))
+            p.addArc(tangent1End: pt(2, 3), tangent2End: pt(2, 20), radius: 2)
+            p.addArc(tangent1End: pt(2, 20), tangent2End: pt(22, 20), radius: 2)
+            p.closeSubpath()
+        }
+        let s = min(rect.width, rect.height) / 24
+        return p.applying(CGAffineTransform(translationX: rect.minX, y: rect.minY).scaledBy(x: s, y: s))
+    }
+}

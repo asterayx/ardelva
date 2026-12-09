@@ -298,13 +298,12 @@ struct NotesFolderView: View {
             let isOpen = SidebarNoteTree.decode(openFolders).contains(NotePaths.key(it.path))
             Button { toggleFolder(it.path) } label: {
                 HStack(spacing: 12) {
-                    // 打开的：实心、强调色、名字加粗；收起的：灰色空心。自己设了图标的显示图标
+                    // 打开的：翻开的样子、强调色、名字加粗；收起的：灰色（同网页）。自己设了图标的显示图标
                     Group {
                         if let ic = notes.folderIcon(it.path) {
                             NoteIconView(icon: ic, font: .body)
                         } else {
-                            Image(systemName: isOpen ? "folder.fill" : "folder")
-                                .foregroundStyle(isOpen ? Color.accentColor : Theme.tertiaryInk)
+                            FolderIcon(open: isOpen, size: 20)
                         }
                     }
                     .frame(width: 26)

@@ -706,14 +706,12 @@ private struct SidebarTreeRow: View {
                     }
                 }
                 .frame(width: 10, height: 10)
-                // 打开的文件夹：实心、强调色，名字加深；收起的是灰色空心
+                // 打开的文件夹：翻开的样子、强调色，名字加深；收起的是灰色（同网页）
                 if item.isDir, let ic = notes.folderIcon(item.path) {
                     // 自己设了图标的文件夹：显示图标，打开与否看箭头和名字
                     NoteIconView(icon: ic).frame(width: 18)
                 } else if item.isDir {
-                    Image(systemName: isOpen ? "folder.fill" : "folder")
-                        .font(.subheadline)
-                        .foregroundStyle(isOpen ? Color.accentColor : Theme.tertiaryInk)
+                    FolderIcon(open: isOpen, size: 16)
                         .frame(width: 18)
                 } else {
                     NoteIconView(icon: notes.icon(item), fallback: item.isMarkdown ? "doc.text" : "paperclip")
