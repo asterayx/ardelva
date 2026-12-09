@@ -276,16 +276,7 @@ struct CalendarAgendaView: View {
                 PeriodHeader(title: model.day.formatted(.dateTime.year().month(.wide)),
                              onPrev: { model.shift(-1) }, onNext: { model.shift(1) }, onToday: { model.select(.now) })
                 MonthGrid(month: model.range, selected: model.day,
-                          dots: { d in
-                              // 最多 3 个点，按日历颜色（同一日历只算一个），有到期待办加一个橙点
-                              var out: [Color] = []
-                              var seen = Set<String>()
-                              for e in model.events(on: d) where out.count < 3 {
-                                  if seen.insert(e.calendar?.calendarIdentifier ?? "").inserted { out.append(e.color) }
-                              }
-                              if dues[NoteTodo.today(d)] != nil, out.count < 3 { out.append(.orange) }
-                              return out
-                          },
+                          dots: { dayDots($0, hasDue: dues[NoteTodo.today($0)] != nil) },
                           onSelect: { model.select($0) })
                 Divider()
                 List {
@@ -300,6 +291,18 @@ struct CalendarAgendaView: View {
             guard abs(g.translation.width) > abs(g.translation.height) * 1.5 else { return }
             model.shift(g.translation.width < 0 ? 1 : -1)
         })
+    }
+
+    /// 月历一天下面的点：最多 3 个，按日历颜色（同一日历只算一个），有到期待办加一个橙点
+    private func dayDots(_ d: Date, hasDue: Bool) -> [Color] {
+        var out: [Color] = []
+        var seen = Set<String>()
+        for e in model.events(on: d) where out.count < 3 {
+            let id: String = e.calendar?.calendarIdentifier ?? ""
+            if seen.insert(id).inserted { out.append(e.color) }
+        }
+        if hasDue && out.count < 3 { out.append(.orange) }
+        return out
     }
 
     private var weekTitle: String {
@@ -775,63 +778,86 @@ private struct TimeGrid: View {
         return events.filter { $0.startDate < end && $0.endDate > start }
     }
 
+    private typealias AllDay = (events: [EKEvent], dues: [NoteTodo.Task])
+
     var body: some View {
-        let allDay = days.map { d in (dayEvents(d).filter(\.isAllDay), dues[NoteTodo.today(d)] ?? []) }
-        let hasAllDay = allDay.contains { !$0.0.isEmpty || !$0.1.isEmpty }
+        let allDay: [AllDay] = days.map { d in (dayEvents(d).filter(\.isAllDay), dues[NoteTodo.today(d)] ?? []) }
+        let hasAllDay = allDay.contains { !$0.events.isEmpty || !$0.dues.isEmpty }
         VStack(spacing: 0) {
             if showHeader { header }
             if hasAllDay {
-                HStack(alignment: .top, spacing: 0) {
-                    Text("全天").appFont(.caption2).foregroundStyle(Theme.tertiaryInk)
-                        .frame(width: Self.gutter, alignment: .trailing).padding(.trailing, 6).padding(.top, 4)
-                    ForEach(Array(days.enumerated()), id: \.offset) { i, _ in
-                        ScrollView {
-                            VStack(alignment: .leading, spacing: 2) {
-                                ForEach(allDay[i].0, id: \.self) { e in
-                                    EventBlock(event: e, compact: true, selected: selected == e,
-                                               onOpen: { onOpen(e) }, onDelete: { onDelete(e) })
-                                }
-                                ForEach(allDay[i].1) { t in task(t) }
-                            }
-                            .padding(3)
-                        }
-                        .frame(maxWidth: .infinity)
-                        .overlay(alignment: .leading) { Rectangle().fill(Theme.hairline).frame(width: 0.5) }
-                    }
-                }
-                .frame(height: min(100, CGFloat(allDay.map { $0.0.count + $0.1.count }.max() ?? 0) * 21 + 6))
+                allDayRow(allDay)
                 Divider()
             }
-            ScrollViewReader { proxy in
-                ScrollView {
-                    HStack(alignment: .top, spacing: 0) {
-                        VStack(spacing: 0) {
-                            ForEach(0..<24, id: \.self) { h in
-                                Text(h == 0 ? "" : Self.hourLabel(h))
-                                    .appFont(.caption2).monospacedDigit().foregroundStyle(Theme.tertiaryInk)
-                                    .offset(y: -7)
-                                    .frame(width: Self.gutter, height: Self.hourHeight, alignment: .topTrailing)
-                                    .padding(.trailing, 6)
-                                    .id(h)
-                            }
-                        }
-                        ForEach(days, id: \.self) { d in
-                            DayColumn(day: d, events: dayEvents(d).filter { !$0.isAllDay }, selected: selected,
-                                      onOpen: onOpen, onDelete: onDelete, onCreate: onCreate)
-                        }
-                    }
-                    .background(alignment: .top) {
-                        VStack(spacing: 0) {
-                            ForEach(0..<24, id: \.self) { _ in
-                                Rectangle().fill(Theme.hairline).frame(height: 0.5)
-                                    .frame(maxHeight: .infinity, alignment: .top)
-                                    .padding(.leading, Self.gutter + 6)
-                            }
-                        }
-                    }
-                    .frame(height: Self.hourHeight * 24)
+            hours
+        }
+    }
+
+    /// 最上面一行：全天事件和到期待办
+    private func allDayRow(_ allDay: [AllDay]) -> some View {
+        let rows = allDay.map { $0.events.count + $0.dues.count }.max() ?? 0
+        return HStack(alignment: .top, spacing: 0) {
+            Text("全天").appFont(.caption2).foregroundStyle(Theme.tertiaryInk)
+                .frame(width: Self.gutter, alignment: .trailing).padding(.trailing, 6).padding(.top, 4)
+            ForEach(Array(allDay.enumerated()), id: \.offset) { _, cell in
+                allDayCell(cell)
+            }
+        }
+        .frame(height: min(100, CGFloat(rows) * 21 + 6))
+    }
+
+    private func allDayCell(_ cell: AllDay) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                ForEach(cell.events, id: \.self) { e in
+                    EventBlock(event: e, compact: true, selected: selected == e,
+                               onOpen: { onOpen(e) }, onDelete: { onDelete(e) })
                 }
-                .onAppear { proxy.scrollTo(max(0, Calendar.current.component(.hour, from: .now) - 2), anchor: .top) }
+                ForEach(cell.dues) { t in task(t) }
+            }
+            .padding(3)
+        }
+        .frame(maxWidth: .infinity)
+        .overlay(alignment: .leading) { Rectangle().fill(Theme.hairline).frame(width: 0.5) }
+    }
+
+    /// 24 小时：左边时间刻度，右边每天一列
+    private var hours: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                HStack(alignment: .top, spacing: 0) {
+                    hourLabels
+                    ForEach(days, id: \.self) { d in
+                        DayColumn(day: d, events: dayEvents(d).filter { !$0.isAllDay }, selected: selected,
+                                  onOpen: onOpen, onDelete: onDelete, onCreate: onCreate)
+                    }
+                }
+                .background(alignment: .top) { hourLines }
+                .frame(height: Self.hourHeight * 24)
+            }
+            .onAppear { proxy.scrollTo(max(0, Calendar.current.component(.hour, from: .now) - 2), anchor: .top) }
+        }
+    }
+
+    private var hourLabels: some View {
+        VStack(spacing: 0) {
+            ForEach(0..<24, id: \.self) { h in
+                Text(h == 0 ? "" : Self.hourLabel(h))
+                    .appFont(.caption2).monospacedDigit().foregroundStyle(Theme.tertiaryInk)
+                    .offset(y: -7)
+                    .frame(width: Self.gutter, height: Self.hourHeight, alignment: .topTrailing)
+                    .padding(.trailing, 6)
+                    .id(h)
+            }
+        }
+    }
+
+    private var hourLines: some View {
+        VStack(spacing: 0) {
+            ForEach(0..<24, id: \.self) { _ in
+                Rectangle().fill(Theme.hairline).frame(height: 0.5)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                    .padding(.leading, Self.gutter + 6)
             }
         }
     }
