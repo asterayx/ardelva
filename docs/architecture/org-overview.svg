@@ -32,7 +32,7 @@
 <text x="684" y="253.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">组织配置：模型、向量、</text>
 <text x="684" y="271.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">重排、语音识别、搜索…</text>
 <text x="684" y="290.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">组织 Key（组织 DEK 加密）</text>
-<text x="684" y="308.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">空间列表、快照链接索引</text>
+<text x="684" y="308.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">空间列表、分享链接索引</text>
 <text x="684" y="327.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">审计日志（只记操作）</text>
 <text x="684" y="345.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">用量汇总</text>
 <text x="684" y="364.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">version：成员变化时加一</text>
@@ -54,7 +54,7 @@
 <text x="684" y="583" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14" fill="#B45309" font-weight="700" text-anchor="start">UserAgent</text>
 <text x="684" y="607.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">私人对话、个人记忆、个人笔记、邮箱和日历连接、设备、个人配置</text>
 <text x="684" y="626.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">新增：所在组织和空间的缓存</text>
-<text x="684" y="644.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">别人永远读写不到；管理员也读不到</text>
+<text x="684" y="644.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">别人读写不到，管理员也读不到（自己建的只读分享链接除外）</text>
 <rect x="30" y="510" width="560" height="220" rx="18" fill="#FAF8FF" stroke="#7A5AF8" stroke-width="1.6" stroke-dasharray="7 5"/>
 <text x="48" y="538" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="15" fill="#7A5AF8" font-weight="700" text-anchor="start">R2 ardelva-files</text>
 <rect x="50" y="555" width="520" height="44" rx="10" fill="#F3EEFB" stroke="#7A5AF8" stroke-width="1.4"/>
@@ -62,7 +62,7 @@
 <rect x="50" y="609" width="520" height="44" rx="10" fill="#F3EEFB" stroke="#7A5AF8" stroke-width="1.4"/>
 <text x="64" y="635.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#5B3FD1" font-weight="700" text-anchor="start">s/&lt;空间ID&gt;/ — 空间里的附件和文件</text>
 <rect x="50" y="663" width="520" height="44" rx="10" fill="#F3EEFB" stroke="#7A5AF8" stroke-width="1.4"/>
-<text x="64" y="689.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#5B3FD1" font-weight="700" text-anchor="start">o/&lt;组织ID&gt;/ — 快照链接、品牌等组织级文件</text>
+<text x="64" y="689.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#5B3FD1" font-weight="700" text-anchor="start">o/&lt;组织ID&gt;/ — 品牌等组织级文件；快照放在 u/ 或 s/ 下</text>
 <path d="M260,185 L330,185" fill="none" stroke="#6B7280" stroke-width="1.5" marker-end="url(#arr)"/>
 <rect x="259.2" y="162" width="71.6" height="16" rx="4" fill="#FFFFFF" fill-opacity="0.92"/>
 <text x="295" y="174" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11" fill="#4B5563" font-weight="500" text-anchor="middle">HTTPS · WS</text>
