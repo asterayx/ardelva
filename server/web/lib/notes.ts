@@ -101,6 +101,12 @@ export const NotesAPI = {
   },
   purge: (ids: string[]) => api<{ purged: number }>("POST", "/notes/trash/purge", { ids }),
   emptyTrash: () => api<{ purged: number }>("DELETE", "/notes/trash"),
+  /// 文件夹图标（emoji 或内置图标名；null 去掉）
+  folderIcon: async (path: string, icon: string | null) => {
+    const r = await api<{ note: NoteMeta }>("POST", "/notes/folder-icon", { path, icon });
+    useNotes.getState().apply([r.note]);
+    return r.note;
+  },
   mkdir: async (path: string) => {
     const r = await api<{ note: NoteMeta }>("POST", "/notes/dir", { path });
     useNotes.getState().apply([r.note]);

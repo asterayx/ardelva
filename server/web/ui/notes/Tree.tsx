@@ -56,8 +56,8 @@ interface TreeUI {
   deleting: Target | null;
   trash: boolean;
   settings: boolean;
-  /// 选图标的笔记
-  icon: NoteMeta | null;
+  /// 选图标的笔记或文件夹
+  icon: NoteMeta | { folder: string; icon?: string } | null;
   error: string | null;
 }
 const useTreeUI = create<TreeUI>(() => ({ dialog: null, moving: null, deleting: null, trash: false, settings: false, icon: null, error: null }));
@@ -79,6 +79,8 @@ export const treeActions = {
   trash: () => useTreeUI.setState({ trash: true }),
   /// 选图标（emoji 或内置图标，写进笔记的 icon 属性）
   setIcon: (n: NoteMeta) => useTreeUI.setState({ icon: n }),
+  /// 文件夹图标（存在服务器上这个文件夹的那一行，改名、移动时跟着走）
+  setFolderIcon: (folder: string, icon?: string) => useTreeUI.setState({ icon: { folder, icon } }),
   settings: () => useTreeUI.setState({ settings: true }),
   async move(from: Target, toDir: string) {
     const path = typeof from === "string" ? from : from.path;
@@ -163,7 +165,7 @@ export function TreeDialogs() {
         {dialog.kind === "rename" && typeof dialog.target !== "string" && dialog.target?.kind === "md" && <p className="page-sub" style={{ margin: "8px 0 0" }}>{t("其他笔记里指向它的 [[链接]] 会自动更新。")}</p>}
       </Modal>
     )}
-    {ui.icon && <NoteIconPicker note={ui.icon} onClose={() => useTreeUI.setState({ icon: null })} onError={fail} />}
+    {ui.icon && <NoteIconPicker target={ui.icon} onClose={() => useTreeUI.setState({ icon: null })} onError={fail} />}
     {ui.moving && <MoveToDialog target={ui.moving} notes={notes} onClose={() => useTreeUI.setState({ moving: null })}
       onMove={(dir) => { const m = ui.moving!; useTreeUI.setState({ moving: null }); void treeActions.move(m, dir); }} />}
     {ui.trash && <TrashModal onClose={() => useTreeUI.setState({ trash: false })} onOpen={(nid) => navigate(`/notes/${nid}`)} />}
@@ -331,12 +333,15 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
           onContextMenu={(e) => { e.preventDefault(); setMenu(true); }}
           onClick={() => p.toggle(node.path.toLowerCase())}>
           <ChevronRight size={13} className="chev" />
-          {isOpen ? <FolderOpen size={15} className="folder-ico" /> : <Folder size={15} className="folder-ico" />}
+          {node.note?.icon
+            ? <NoteIcon icon={node.note.icon} className="folder-ico custom" />
+            : isOpen ? <FolderOpen size={15} className="folder-ico" /> : <Folder size={15} className="folder-ico" />}
           <span className="name">{node.name}</span>
           <RowMenu open={menu} setOpen={setMenu} items={[
             { label: t("新建笔记"), icon: FilePlus, run: () => treeActions.newPage(node.path) },
             { label: t("新建文件夹"), icon: FolderPlus, run: () => treeActions.newFolder(node.path) },
             { label: t("重命名"), icon: Pencil, run: () => treeActions.rename(node.path) },
+            { label: t("图标…"), icon: Smile, run: () => treeActions.setFolderIcon(node.path, node.note?.icon) },
             { label: t("移动到…"), icon: FolderInput, run: () => treeActions.moveTo(node.path) },
             { label: t("删除"), icon: Trash2, run: () => treeActions.remove(node.path), danger: true },
           ]} />

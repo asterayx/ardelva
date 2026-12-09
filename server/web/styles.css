@@ -1528,3 +1528,5 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
 .icon-custom .input { flex: 1; }
 .crumb-icon { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; margin-right: 4px; vertical-align: -5px; border: 0; border-radius: 6px; background: none; color: var(--ink-3); cursor: pointer; padding: 0; }
 .crumb-icon:hover { background: rgba(127, 120, 105, 0.12); color: var(--ink); }
+/* 自己设了图标的文件夹：图标保持原色，打开与否看箭头和名字 */
+.tree-row .folder-ico.custom, .tree-row.dir.open .folder-ico.custom { color: var(--accent); }

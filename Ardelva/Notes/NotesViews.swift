@@ -69,6 +69,8 @@ struct NotesFolderView: View {
     @State private var webPage: NoteDetailView.WebPage?
     /// 附件的反向链接：哪些页面引用了它
     @State private var backlinksOf: String?
+    /// 选图标的文件夹
+    @State private var folderIconFor: String?
     @Environment(AppStore.self) private var store
     /// 笔记页最上层：文件 / 标签（和网页一致）
     @AppStorage("notes.sideTab") private var sideTab = "files"
@@ -225,6 +227,13 @@ struct NotesFolderView: View {
         }
         .sheet(isPresented: $showSettings) { NoteSettingsSheet() }
         .sheet(isPresented: $showTrash) { NoteTrashSheet(onOpen: { p in path.append(.note(p)) }) }
+        .sheet(isPresented: Binding(get: { folderIconFor != nil }, set: { if !$0 { folderIconFor = nil } })) {
+            if let dir = folderIconFor {
+                NoteIconPicker(name: NotePaths.fileName(dir), current: notes.folderIcon(dir)) { v in
+                    Task { do { try await notes.setFolderIcon(dir, v) } catch { errorText = error.localizedDescription } }
+                }
+            }
+        }
         .fullScreenCover(item: $webPage) { p in WebPreviewScreen(html: p.html, title: p.title) }
         .task {
             guard folder.isEmpty else { return }
@@ -289,10 +298,16 @@ struct NotesFolderView: View {
             let isOpen = SidebarNoteTree.decode(openFolders).contains(NotePaths.key(it.path))
             Button { toggleFolder(it.path) } label: {
                 HStack(spacing: 12) {
-                    // 打开的：实心、强调色、名字加粗；收起的：灰色空心
-                    Image(systemName: isOpen ? "folder.fill" : "folder")
-                        .foregroundStyle(isOpen ? Color.accentColor : Theme.tertiaryInk)
-                        .frame(width: 26)
+                    // 打开的：实心、强调色、名字加粗；收起的：灰色空心。自己设了图标的显示图标
+                    Group {
+                        if let ic = notes.folderIcon(it.path) {
+                            NoteIconView(icon: ic, font: .body)
+                        } else {
+                            Image(systemName: isOpen ? "folder.fill" : "folder")
+                                .foregroundStyle(isOpen ? Color.accentColor : Theme.tertiaryInk)
+                        }
+                    }
+                    .frame(width: 26)
                     Text(it.name).appFont(.body, weight: isOpen ? FontWeight.semibold : nil).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.tail)
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
@@ -304,6 +319,11 @@ struct NotesFolderView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .contextMenu {
+                if notes.cloudAPI != nil {
+                    Button("图标…", systemImage: "face.smiling") { folderIconFor = it.path }
+                }
+            }
             .accessibilityValue(isOpen ? String(localized: "已展开") : String(localized: "已收起"))
         } else if it.isMarkdown {
             Button { open(it.path) } label: {

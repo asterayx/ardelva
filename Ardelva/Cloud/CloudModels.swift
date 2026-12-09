@@ -520,6 +520,8 @@ struct CloudNoteMeta: Codable, Hashable, Sendable {
     var tags: [String]
     /// frontmatter 里的别名；没有时为 nil
     var aliases: [String]?
+    /// 图标：笔记是 frontmatter 的 icon，文件夹是服务器上存的（emoji 或内置图标名）
+    var icon: String?
 }
 
 struct CloudNoteChanges: Decodable, Sendable {

@@ -216,6 +216,7 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 | `PUT /api/notes/blob?path=&id=` | 上传附件，body 是文件内容，`Content-Type` 是文件类型。同路径覆盖 |
 | `GET /api/notes/raw?id=` | 附件原文（图片、PDF 内联显示，带 `download=1` 作为下载；一律 `CSP: sandbox`） |
 | `POST /api/notes/dir` | `{ path }` 新建空文件夹（有内容的文件夹不用建，由文件路径隐含） |
+| `POST /api/notes/folder-icon` | `{ path, icon }` 设置文件夹图标（emoji 或内置图标名，`null` 去掉）→ `{ note }`；由文件路径隐含的文件夹会先建一行。图标随改名、移动跟着走 |
 | `POST /api/notes/move` | `{ id 或 from, to }` 改名 / 移动笔记、附件或文件夹，返回 `{ moved, relinked }`。Markdown 改名后，其他笔记里指向它的 `[[链接]]` 一并改写（`relinked` 是被改写的笔记） |
 | `GET /api/notes/backlinks?path=` | `[{ note, lines }]`：链接到这篇的笔记和链接所在的行；`path` 是附件时，列出用 `[[附件]]` / `![[附件]]` 引用它的笔记 |
 | `GET /api/notes/search?q=` | `[{ note, snippet }]`：路径、标题、正文包含全部关键词 |
@@ -246,7 +247,7 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 - `[[笔记#标题]]` 指向一节（从这个标题到下一个同级或更高级的标题），`[[笔记#上级#标题]]` 按最后一段匹配；`[[笔记#^abc123]]` 指向段落末尾写了 ` ^abc123` 的那一段（表格的 ID 单独放在表格下一行）；`[[#标题]]` 指向本篇。标题按「去掉 `# | ^ : [ ]`、合并空白、不区分大小写」匹配。
 - 保存时如果同一位置只有一个标题改了文字，其他笔记里的 `[[这篇#旧标题]]` 自动改成新标题（以保存者的设备名改写）；增删标题、一次改多个不处理。
 - `NoteMeta.aliases`：frontmatter 的 `aliases` / `alias`（快速切换、`[[` 补全时也按别名找），没有时省略。
-- `NoteMeta.icon`：frontmatter 的 `icon`（emoji 或内置图标名，见 `src/notes/icons.ts`；文件树、最近打开里显示在名字前面），没有时省略。
+- `NoteMeta.icon`：笔记是 frontmatter 的 `icon`，文件夹是 `POST /api/notes/folder-icon` 设的（emoji 或内置图标名，见 `src/notes/icons.ts`；文件树、最近打开里显示在名字前面），没有时省略。
 
 笔记有变化时服务端通过 WebSocket 发 `{"type":"notes_changed","notesSeq":N}`（不持久化，不带 `seq`），客户端收到后用 `since` 增量拉取。
 

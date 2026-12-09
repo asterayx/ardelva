@@ -839,3 +839,20 @@ test("冲突副本并回原文：取写得最完整的版本，副本独有的�
   // 两边写的是不同的内容：都留下，原文在前
   assert.equal(absorbCopies("a\nX\nb", [{ path: "1", content: "a\nY\nb" }]), "a\nX\nY\nb");
 });
+
+test("文件夹图标：隐含的文件夹先建一行，改名、移动时跟着走，可以去掉", async () => {
+  const { s } = service();
+  await s.saveMd({ path: "客户/华东/需求.md", content: "# 需求", baseRev: 0 }, null);
+  const seq = s.seq();
+  const m = s.setFolderIcon("客户", "🏢", null);
+  assert.equal(m.kind, "dir");
+  assert.equal(m.icon, "🏢");
+  assert.ok(s.changes(seq).changes.some((c) => c.id === m.id && c.icon === "🏢"), "同步清单里带图标");
+  assert.equal(s.setFolderIcon("客户", "🏢", null).rev, m.rev, "没变不改版本");
+  await s.move({ from: "客户" }, "公司/客户", null);
+  const moved = s.changes(0).changes.find((c) => c.id === m.id)!;
+  assert.equal(moved.path, "公司/客户");
+  assert.equal(moved.icon, "🏢");
+  assert.equal(s.setFolderIcon("公司/客户", null, null).icon, undefined);
+  assert.throws(() => s.setFolderIcon("公司/客户/华东/需求.md", "star", null), /不是文件夹/);
+});

@@ -54,16 +54,19 @@ export async function setNoteIcon(n: NoteMeta, icon: string | null) {
   if (next !== r.content) await NotesAPI.save({ id: n.id, path: r.note.path, baseRev: r.note.rev, content: next });
 }
 
-/// 选择面板：内置图标、常用 emoji、自己输入任意 emoji，或者去掉
-export function NoteIconPicker({ note, onClose, onError }: { note: NoteMeta; onClose: () => void; onError: (e: unknown) => void }) {
+/// 选择面板：内置图标、常用 emoji、自己输入任意 emoji，或者去掉。target 是笔记，或者文件夹路径
+export function NoteIconPicker({ target, onClose, onError }: { target: NoteMeta | { folder: string; icon?: string }; onClose: () => void; onError: (e: unknown) => void }) {
   const [custom, setCustom] = useState("");
-  const cur = note.icon ?? null;
+  const isFolder = "folder" in target;
+  const cur = target.icon ?? null;
+  const name = isFolder ? target.folder.split("/").pop()! : baseName(target.path);
   const pick = (v: string | null) => {
     onClose();
-    void setNoteIcon(note, v).catch(onError);
+    const done = isFolder ? NotesAPI.folderIcon(target.folder, v) : setNoteIcon(target, v);
+    void done.catch(onError);
   };
   return (
-    <Modal title={t("「{name}」的图标", { name: baseName(note.path) })} onClose={onClose} actions={<>
+    <Modal title={t("「{name}」的图标", { name })} onClose={onClose} actions={<>
       {cur && <button className="btn ghost" onClick={() => pick(null)}>{t("去掉图标")}</button>}
       <button className="btn ghost" onClick={onClose}>{t("取消")}</button>
     </>}>

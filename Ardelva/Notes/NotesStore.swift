@@ -31,6 +31,8 @@ final class NotesStore {
         var kind: String
         var rev: Int
         var hash: String
+        /// 文件夹图标（服务器上存的；笔记的图标在 frontmatter 里，不用这个）
+        var icon: String?
     }
 
     private struct SyncState: Codable {
@@ -79,6 +81,7 @@ final class NotesStore {
         stateURL = support.appendingPathComponent("notes-sync.json")
         try? fm.createDirectory(at: root, withIntermediateDirectories: true)
         if let d = try? Data(contentsOf: stateURL), let s = try? JSONDecoder().decode(SyncState.self, from: d) { state = s }
+        refreshFolderIcons()
         reload()
     }
 
@@ -658,6 +661,31 @@ final class NotesStore {
 
     private func saveState() {
         if let d = try? JSONEncoder().encode(state) { try? d.write(to: stateURL, options: .atomic) }
+        refreshFolderIcons()
+    }
+
+    /// 文件夹路径（NotePaths.key）→ 图标，从同步状态里取
+    private(set) var folderIcons: [String: String] = [:]
+
+    private func refreshFolderIcons() {
+        var out: [String: String] = [:]
+        for e in state.entries.values where e.kind == "dir" {
+            if let ic = e.icon, !ic.isEmpty { out[NotePaths.key(e.path)] = ic }
+        }
+        if out != folderIcons { folderIcons = out }
+    }
+
+    func folderIcon(_ path: String) -> String? { folderIcons[NotePaths.key(path)] }
+
+    /// 设置 / 去掉文件夹图标（只有云端模式：存在服务器上，改名、移动时跟着走，各设备同步）
+    func setFolderIcon(_ path: String, _ icon: String?) async throws {
+        guard let api = cloudAPI else { throw CloudError.notConfigured }
+        struct B: Encodable { var path: String; var icon: String? }
+        struct R: Decodable { var note: CloudNoteMeta }
+        let r: R = try await api.request("POST", "/notes/folder-icon", body: B(path: path, icon: icon))
+        try? fm.createDirectory(at: url(r.note.path), withIntermediateDirectories: true)
+        setEntry(r.note)
+        saveState()
     }
 
     private func hash(_ path: String, _ item: Item) -> String? {
@@ -671,7 +699,7 @@ final class NotesStore {
     static func sha256(_ d: Data) -> String { SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined() }
 
     private func setEntry(_ m: CloudNoteMeta) {
-        state.entries[m.id] = Entry(id: m.id, path: m.path, kind: m.kind, rev: m.rev, hash: m.hash)
+        state.entries[m.id] = Entry(id: m.id, path: m.path, kind: m.kind, rev: m.rev, hash: m.hash, icon: m.kind == "dir" ? m.icon : nil)
     }
 
     private func writeLocal(_ path: String, data: Data) throws {

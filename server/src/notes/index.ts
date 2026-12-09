@@ -35,6 +35,8 @@ type Row = {
   id: string; path: string; path_key: string | null; kind: string; rev: number; seq: number; content: string | null;
   blob_key: string | null; size: number; hash: string; mtime: number; created: number; deleted: number;
   device: string | null; title: string; tags: string; links: string; indexed_rev: number;
+  /// 文件夹的图标（笔记的图标在 frontmatter 里）
+  icon?: string | null;
 };
 
 export class NoteError extends Error {
@@ -131,6 +133,8 @@ export class NotesService {
     for (const col of ["client TEXT", "sent TEXT"]) {
       try { this.d.sql.exec(`ALTER TABLE note_revs ADD COLUMN ${col}`); } catch { /* 已经有了 */ }
     }
+    // 文件夹图标（文件夹没有 frontmatter，图标存在它自己的那一行；改名、移动时跟着走）
+    try { this.d.sql.exec("ALTER TABLE notes ADD COLUMN icon TEXT"); } catch { /* 已经有了 */ }
     this.d.sql.exec("CREATE TABLE IF NOT EXISTS notes_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
     // 回收站：删除时的内容和附件文件留在这里，到期或手动清空时才真正删掉
     this.d.sql.exec(`
@@ -162,7 +166,7 @@ export class NotesService {
   private nextSeq(): number { return this.seq() + 1; }
 
   private meta(r: Row): NoteMeta {
-    const icon = r.kind === "md" && r.content ? parseIconProp(r.content) : null;
+    const icon = r.kind === "md" && r.content ? parseIconProp(r.content) : r.kind === "dir" ? r.icon ?? null : null;
     return {
       id: r.id, path: r.path, kind: r.kind as NoteKind, rev: r.rev, seq: r.seq, hash: r.hash, size: r.size,
       mtime: r.mtime, deleted: !!r.deleted, title: r.title, tags: safeJSON<string[]>(r.tags, []),
@@ -821,6 +825,19 @@ export class NotesService {
     return this.meta(this.byId(id)!);
   }
 
+  /// 设置 / 去掉文件夹的图标（emoji 或内置图标名）。由文件路径隐含、还没有自己那一行的文件夹先建一行
+  setFolderIcon(rawPath: string, icon: string | null | undefined, device: string | null): NoteMeta {
+    const path = this.requirePath(rawPath);
+    let r = this.byPath(path);
+    if (r && !r.deleted && r.kind !== "dir") throw new NoteError("不是文件夹");
+    if (!r || r.deleted) r = this.byId(this.mkdir(path, device).id)!;
+    const v = icon?.trim().slice(0, 32) || null;
+    if ((r.icon ?? null) === v) return this.meta(r);
+    this.d.sql.exec("UPDATE notes SET icon = ?, rev = rev + 1, seq = ?, mtime = ? WHERE id = ?", v, this.nextSeq(), Date.now(), r.id);
+    this.notify();
+    return this.meta(this.byId(r.id)!);
+  }
+
   /// 删除一篇笔记或附件（放进回收站）；baseRev 给了且服务器上已有更新的修改时拒绝（409），避免删掉别处刚写的内容
   async remove(ref: { id?: string | null; path?: string | null }, baseRev?: number | null, device: string | null = null): Promise<NoteMeta[]> {
     const r = this.find(ref);
@@ -1463,6 +1480,10 @@ export class NotesService {
             },
           });
         }
+      }
+      if (sub === "folder-icon" && m === "POST") {
+        const b = await req.json<{ path?: string; icon?: string | null }>();
+        return json({ note: this.setFolderIcon(b.path ?? "", b.icon ?? null, device) });
       }
       if (sub === "dir" && m === "POST") {
         const b = await req.json<{ path?: string }>();

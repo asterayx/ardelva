@@ -707,7 +707,10 @@ private struct SidebarTreeRow: View {
                 }
                 .frame(width: 10, height: 10)
                 // 打开的文件夹：实心、强调色，名字加深；收起的是灰色空心
-                if item.isDir {
+                if item.isDir, let ic = notes.folderIcon(item.path) {
+                    // 自己设了图标的文件夹：显示图标，打开与否看箭头和名字
+                    NoteIconView(icon: ic).frame(width: 18)
+                } else if item.isDir {
                     Image(systemName: isOpen ? "folder.fill" : "folder")
                         .font(.subheadline)
                         .foregroundStyle(isOpen ? Color.accentColor : Theme.tertiaryInk)
@@ -743,13 +746,18 @@ private struct SidebarTreeRow: View {
         }
         .buttonStyle(.plain)
         .contextMenu {
-            if item.isMarkdown {
+            // 文件夹图标存在服务器上，只有云端模式能设
+            if item.isMarkdown || (item.isDir && notes.cloudAPI != nil) {
                 Button("图标…", systemImage: "face.smiling") { pickIcon = true }
             }
         }
         .sheet(isPresented: $pickIcon) {
-            NoteIconPicker(name: item.displayName, current: notes.icon(item)) { v in
-                do { try notes.setIcon(item.path, v) } catch { iconError = error.localizedDescription }
+            NoteIconPicker(name: item.displayName, current: item.isDir ? notes.folderIcon(item.path) : notes.icon(item)) { v in
+                if item.isDir {
+                    Task { do { try await notes.setFolderIcon(item.path, v) } catch { iconError = error.localizedDescription } }
+                } else {
+                    do { try notes.setIcon(item.path, v) } catch { iconError = error.localizedDescription }
+                }
             }
         }
         .alert(String(localized: "设置图标失败"), isPresented: Binding(get: { iconError != nil }, set: { if !$0 { iconError = nil } })) {
