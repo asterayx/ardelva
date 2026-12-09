@@ -64,6 +64,8 @@ struct WebNoteEditor: UIViewRepresentable {
             c.lastReadOnly = readOnly
             c.notesSig = sig
             c.lastJump = jump?.n
+            // 换内容的这一下先藏起来，排好版（网页发来 loaded）再淡入：不闪上一篇、不看到文字跳动
+            c.hideUntilLoaded()
             var o: [String: Any] = ["note": c.meta(path), "notes": c.metas(), "readOnly": readOnly]
             if let j = jump, case .sub(let sub) = j.target { o["jump"] = sub }
             c.page.call("open", o, sticky: "open")
@@ -94,16 +96,20 @@ struct WebNoteEditor: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
-        // 离开时把还没保存的修改存下来（等网页存完再放掉它）
+        // 离开时把还没保存的修改存下来（等网页存完再放回池里给下一篇用）
         coordinator.page.callAsync("return await window.ardelva.saveNow()") { [coordinator] in
             coordinator.page.onMessage = nil
             coordinator.page.setInputAccessory(nil)
+            if let m = coordinator.editMenu { coordinator.page.webView.removeInteraction(m) }
+            coordinator.page.webView.alpha = 1
+            EditorPool.give(coordinator.page)
         }
     }
 
     @MainActor final class Coordinator: NSObject, UIEditMenuInteractionDelegate {
         var parent: WebNoteEditor
-        let page = EmbedPage(page: "editor.html", scrolls: true)
+        /// 从池里拿一个已经加载好的编辑器网页：换一篇笔记时不用等网页加载（几百毫秒的空白、文字再跳出来）
+        let page = EditorPool.take()
         var opened: String?
         var lookKey = ""
         var notesSig = 0
@@ -117,6 +123,8 @@ struct WebNoteEditor: UIViewRepresentable {
         var selection = NSRange(location: 0, length: 0)
         weak var undoButton: UIButton?
         weak var editMenu: UIEditMenuInteraction?
+        /// hideUntilLoaded 的序号：显示过了、或又换了一篇时，之前的兜底计时作废
+        var shownToken = 0
         /// 阅读模式里双击选中的文字和范围
         var picked: (text: String, range: NSRange)?
 
@@ -154,8 +162,29 @@ struct WebNoteEditor: UIViewRepresentable {
 
         // MARK: 网页发来的消息
 
+        func hideUntilLoaded() {
+            let web = page.webView
+            web.alpha = 0
+            let n = (shownToken &+ 1)
+            shownToken = n
+            // 万一网页没发 loaded（读不到笔记等），过一会儿也要显示出来
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                guard let self, self.shownToken == n else { return }
+                self.reveal()
+            }
+        }
+
+        func reveal() {
+            shownToken &+= 1
+            let web = page.webView
+            guard web.alpha < 1 else { return }
+            UIView.animate(withDuration: 0.12) { web.alpha = 1 }
+        }
+
         func handle(_ type: String, _ body: [String: Any]) {
             switch type {
+            case "loaded":
+                reveal()
             case "api":
                 guard let id = body["id"] as? Int else { return }
                 let (status, json) = api(method: body["method"] as? String ?? "GET", path: body["path"] as? String ?? "",
@@ -372,5 +401,29 @@ struct WebNoteEditor: UIViewRepresentable {
             ])
             return bar
         }
+    }
+}
+
+/// 笔记编辑器的网页池：打开 App 时先建好一个；拿走一个就马上再备一个，用完（存好）放回来。
+/// 网页端也是同一个编辑器换着打开不同的笔记（window.ardelva.open），所以用过的可以直接再用
+@MainActor
+enum EditorPool {
+    private static var idle: [EmbedPage] = []
+
+    static func take() -> EmbedPage {
+        let p = idle.popLast() ?? EmbedPage(page: "editor.html", scrolls: true)
+        DispatchQueue.main.async { warm() }
+        return p
+    }
+
+    static func give(_ p: EmbedPage) {
+        p.webView.removeFromSuperview()
+        p.webView.scrollView.setContentOffset(.zero, animated: false)
+        guard idle.count < 2 else { return }
+        idle.append(p)
+    }
+
+    static func warm() {
+        if idle.isEmpty { idle.append(EmbedPage(page: "editor.html", scrolls: true)) }
     }
 }

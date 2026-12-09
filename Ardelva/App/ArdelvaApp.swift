@@ -52,6 +52,8 @@ struct ArdelvaApp: App {
                 .task {
                     // 对话回复的排版网页先建好（第一条回复不用等网页加载）
                     ReaderPool.warm()
+                    // 笔记编辑器的网页也先建好一个（第一次打开笔记、侧栏换笔记时不用等）
+                    EditorPool.warm()
                     cloud.start()
                     await memory.load()
                     // 第一次启用记忆系统时，把以前的对话存进知识库（云端模式由服务端负责）
