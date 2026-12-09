@@ -465,3 +465,16 @@ test("新建日程让助理填写：服务没配模型时报错", async () => {
   const { s } = service(fakeDav().fetcher);
   await assert.rejects(s.draft("明天开会", [], new AbortController().signal), /没有配置模型/);
 });
+
+test("待办还是日程：模型判断，待办只要截止日期，日程给表单", async () => {
+  const { parseQuick, QUICK_SYSTEM } = await import("../src/calendar/draft");
+  assert.match(QUICK_SYSTEM, /"kind"/);
+  assert.deepEqual(parseQuick('{"kind":"task","due":"2026-12-09"}', SH), { kind: "task", due: "2026-12-09" });
+  assert.deepEqual(parseQuick('结果：{"kind":"task","due":""}', SH), { kind: "task", due: null });
+  const e = parseQuick('{"kind":"event","title":"评审","allDay":false,"date":"2026-12-15","start":"15:00"}', SH);
+  assert.equal(e.kind, "event");
+  if (e.kind === "event") assert.equal(e.draft.start, sh(2026, 12, 15, 15));
+  // 没写 kind 的按日程解析
+  assert.equal(parseQuick('{"title":"x","date":"2026-12-15","start":"09:00"}', SH).kind, "event");
+  assert.throws(() => parseQuick("不知道", SH), /换个说法/);
+});

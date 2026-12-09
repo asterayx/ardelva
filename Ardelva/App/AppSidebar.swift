@@ -1112,7 +1112,6 @@ private struct PhoneMainMenu: View {
     @Environment(RunWatch.self) private var watch
     @State private var showSearch = false
     @State private var newPage = false
-    @State private var showNewEvent = false
     @State private var showNewTask = false
     @State private var errorText: String?
     @AppStorage(MainNavOrder.key) private var navOrder = ""
@@ -1201,28 +1200,24 @@ private struct PhoneMainMenu: View {
         .sheet(isPresented: $showNewTask) {
             NavigationStack {
                 VStack(spacing: 0) {
-                    TaskQuickAdd.bar(kind: .task, autoFocus: true)
+                    TaskQuickAdd.bar(kind: .any, autoFocus: true)
                     Spacer(minLength: 0)
                 }
-                .navigationTitle("新建待办")
+                .navigationTitle("新建待办或日程")
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { showNewTask = false } } }
             }
             .presentationDetents([.height(220)])
-        }
-        .sheet(isPresented: $showNewEvent) {
-            EventEditSheet(store: EventKitService.shared.store, day: .now).ignoresSafeArea()
         }
         .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("好", role: .cancel) {}
         } message: { Text(errorText ?? "") }
     }
 
-    /// 「新建」菜单：对话、页面、日程、待办
+    /// 「新建」菜单：对话、页面、待办或日程（助理判断是哪种）
     private var newMenu: some View {
         Menu {
-            Button { showNewTask = true } label: { Label("新建待办", systemImage: "checklist") }
-            Button { startNewEvent() } label: { Label("新建日程", systemImage: "calendar.badge.plus") }
+            Button { showNewTask = true } label: { Label("新建待办或日程", systemImage: "checklist") }
             Button { newPage = true } label: { Label("新建页面", systemImage: "doc.badge.plus") }
             Button {
                 navigate(.chats)
@@ -1237,18 +1232,6 @@ private struct PhoneMainMenu: View {
                 .background(Capsule().fill(Theme.ink))
         }
         .menuOrder(.fixed)
-    }
-
-    /// 新日程：先要日历权限，再弹系统的新建日程
-    private func startNewEvent() {
-        Task {
-            do {
-                _ = try await EventKitService.shared.events()
-                showNewEvent = true
-            } catch {
-                errorText = error.localizedDescription
-            }
-        }
     }
 
     private func openDaily() {

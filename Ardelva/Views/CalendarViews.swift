@@ -1430,6 +1430,28 @@ struct CalendarEventDraft: Decodable {
         return r.draft
     }
 
+    /// 今天页 / 「新建待办或日程」：助理判断是待办（给截止日期）还是日程（给表单）。
+    /// 没有日历权限时不带忙闲（待办用不到，也不为这一步弹权限）
+    enum Quick { case task(due: String?), event(CalendarEventDraft) }
+    static func quick(api: CloudAPI, store: EKEventStore, text: String) async throws -> Quick {
+        struct Interval: Encodable { let start: Int64; let end: Int64 }
+        struct Body: Encodable { let text: String; let busy: [Interval]; let classify = true }
+        struct Reply: Decodable { let kind: String; let due: String?; let draft: CalendarEventDraft? }
+        var intervals: [Interval] = []
+        if EKEventStore.authorizationStatus(for: .event) == .fullAccess {
+            let now = Date.now
+            let pred = store.predicateForEvents(withStart: now.addingTimeInterval(-86400), end: now.addingTimeInterval(16 * 86400), calendars: nil)
+            intervals = store.events(matching: pred)
+                .filter { !$0.isAllDay && $0.availability != .free && $0.status != .canceled }
+                .prefix(500)
+                .map { Interval(start: Int64($0.startDate.timeIntervalSince1970 * 1000), end: Int64($0.endDate.timeIntervalSince1970 * 1000)) }
+        }
+        let r = try await api.request("POST", "/calendar/draft", body: Body(text: text, busy: intervals), as: Reply.self, timeout: 90)
+        if r.kind == "task" { return .task(due: r.due) }
+        guard let d = r.draft else { throw URLError(.cannotParseResponse) }
+        return .event(d)
+    }
+
     /// 本机模式（没有助理）：按规则认出日期（今天 / 明天 / 后天 / @周五 等）和钟点，其余文字当标题，一小时，
     /// 打开系统新建界面让你补全
     static func local(_ text: String, now: Date = .now) -> CalendarEventDraft {
