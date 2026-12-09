@@ -154,6 +154,7 @@ export class UserAgent extends DurableObject<Env> {
       pdf: env.SANDBOX ? (job, files) => renderPDF(this.attachmentDeps(`u/${this.userId}/tmp/`), job, files, this.timeZone()) : undefined,
       pdfChanged: (job) => this.emit({ type: "pdf_export", job: job.error ? { ...job, error: this.trError(job.error) } : job }, false),
       pdfFinished: (job, sid) => { this.ctx.waitUntil(this.pushPdf(job, sid)); },
+      complete: (system, user, signal) => complete(this.assistDeps(), { system, user, label: "待办", effort: "low" }, () => undefined, signal),
       // 后台处理：马上开始；alarm 兜底（Durable Object 中途被回收时接着做）
       pdfKick: () => {
         this.ctx.waitUntil(this.notes.pdfExports?.runDue().catch((e) => console.error("pdf export", e)) ?? Promise.resolve());

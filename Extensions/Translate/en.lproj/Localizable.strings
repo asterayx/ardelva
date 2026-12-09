@@ -391,6 +391,8 @@
 "助理" = "Assistant";
 "助理 · %@" = "Assistant · %@";
 "助理 · %lld 个在运行" = "Assistant · %lld running";
+"助理判断日期" = "Assistant will read the date";
+"助理判断日期…" = "Assistant reading the date…";
 "助理填写中…" = "Assistant filling in…";
 "助理看得到这篇笔记%@，可以回答问题%@。" = "The assistant can see this note%@ and can answer questions%@.";
 "助理看得到这篇笔记%@，可以回答问题、写到选中处或光标处、写进这篇或存成新笔记（写入前都会请你确认）。" = "The assistant can see this note%@. It can answer questions, write at the selection or cursor, write into this note or save a new note (it always asks you to confirm before writing).";

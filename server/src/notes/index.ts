@@ -23,7 +23,7 @@ import type { PropValue } from "./properties";
 import { extractSubpath, headingRename, parseSubpath, rewriteHeadingLinks } from "./structure";
 import type { NoteKind, NoteMeta, SaveResult, TrashEntry } from "./types";
 import { computeTablesInMarkdown, formulaTableResults } from "./formula";
-import { GROUP_LABEL, GROUP_ORDER, compareTasks, dateFromWord, dueInText, parseTaskLine, parseTasks, runTaskQuery, setTaskDateInNote, taskGroup, todoCalendar, toggleTask, type DateField, type NoteTask } from "./todo";
+import { GROUP_LABEL, GROUP_ORDER, DUE_SYSTEM, compareTasks, dateFromWord, dueInText, dueUserMessage, looksTimed, parseDueReply, parseTaskLine, parseTasks, runTaskQuery, setTaskDateInNote, taskGroup, todoCalendar, toggleTask, type DateField, type NoteTask } from "./todo";
 import { DEFAULT_TEMPLATES, DEFAULT_TEMPLATES_EN, OBSOLETE_TEMPLATES, dailyPath, defaultTemplates, noteSettings, nowParts, renderTemplate, templatePath, type NoteSettings } from "./template";
 export type { NoteKind, NoteMeta, SaveResult, TrashEntry, TrashItem } from "./types";
 import {
@@ -76,6 +76,8 @@ export interface NotesDeps {
   pdfChanged?: (job: PdfExport) => void;
   pdfFinished?: (job: PdfExport, sessionId: string | null) => void;
   pdfKick?: () => void;
+  /// 让模型回答一次（快速添加待办时判断规则认不出的到期日）；没有模型时不提供
+  complete?: (system: string, user: string, signal: AbortSignal) => Promise<string>;
 }
 
 
@@ -458,7 +460,9 @@ export class NotesService {
   /// 快速添加待办（计划页、App）：记进今天手帐的「随手记」，写成「- [ ] 事项 📅 日期」。
   /// 没给 due 时，末尾的「@明天」「@周五」「@12-20」当作到期日（规则同编辑器里的 @ 补全）；
   /// 没有 @ 时句子里写的「后天」「周五」等也算（dueInText）
-  async addTask(text: string, due: string | null, device: string | null): Promise<SaveResult & { line: string }> {
+  /// 规则也认不出、但像是写了时间（「月底前」「两周内」）时让模型判断（最多等 15 秒，出错就当没写）；
+  /// 都没有时用 defaultDue（今天页：今天）
+  async addTask(text: string, due: string | null, device: string | null, defaultDue: string | null = null): Promise<SaveResult & { line: string }> {
     let t = text.replace(/\s+/g, " ").trim();
     if (due != null && !/^\d{4}-\d{2}-\d{2}$/.test(due)) throw new NoteError("日期格式应为 YYYY-MM-DD");
     if (due == null) {
@@ -467,6 +471,8 @@ export class NotesService {
       if (m && d) { t = t.slice(0, m.index).trim(); due = d; }
       // 没写 @：句子里自然写的「后天」「周五前」「12月20号」也当到期日（原文不动）
       else due = dueInText(t, this.today());
+      if (due == null && t && this.d.complete && looksTimed(t)) due = await this.guessDue(t);
+      if (due == null && defaultDue && /^\d{4}-\d{2}-\d{2}$/.test(defaultDue)) due = defaultDue;
     }
     if (!t) throw new NoteError("内容是空的");
     if (t.length > 2000) throw new NoteError("太长了：一条待办不超过 2000 字");
@@ -479,6 +485,17 @@ export class NotesService {
       ? await this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: appendJotItem(r.content ?? "", line, JOT_HEADING, this.lang()) }, device)
       : await this.saveMd({ path: p, baseRev: 0, content: appendJotItem(this.withTodayChats(this.renderDaily(p)), line, JOT_HEADING, this.lang()) }, device);
     return { ...res, line };
+  }
+
+  private async guessDue(text: string): Promise<string | null> {
+    const today = this.today();
+    try {
+      const out = await this.d.complete!(DUE_SYSTEM, dueUserMessage(text, today), AbortSignal.timeout(15_000));
+      return parseDueReply(out, today);
+    } catch (e) {
+      console.error("guess due", e);
+      return null;
+    }
   }
 
   /// 今天的手帐：有就返回，没有就按日记模板新建（首页打开它）
@@ -1554,8 +1571,9 @@ export class NotesService {
           return json({ today: this.today(), tasks: q.get("all") === "1" ? all : all.filter((t) => !t.done && !t.cancelled) });
         }
         if (act === "add" && m === "POST") {
-          const b = await req.json<{ text?: unknown; due?: unknown }>();
-          const res = await this.addTask(String(b.text ?? ""), typeof b.due === "string" && b.due ? b.due : null, device);
+          const b = await req.json<{ text?: unknown; due?: unknown; defaultDue?: unknown }>();
+          const res = await this.addTask(String(b.text ?? ""), typeof b.due === "string" && b.due ? b.due : null, device,
+            typeof b.defaultDue === "string" && b.defaultDue ? b.defaultDue : null);
           this.notify();
           return json(res);
         }

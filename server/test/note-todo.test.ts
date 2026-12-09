@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { dateFromWord, dueInText, hasClockTime, todoSuggestions, nextDate, parseRecurrence, parseTaskLine, parseTasks, runTaskQuery, setTaskDate, setTaskPriority, taskGroup, todoCalendar, toggleTask, type DateField, type Priority } from "../src/notes/todo";
+import { dateFromWord, dueInText, hasClockTime, looksTimed, parseDueReply, todoSuggestions, nextDate, parseRecurrence, parseTaskLine, parseTasks, runTaskQuery, setTaskDate, setTaskPriority, taskGroup, todoCalendar, toggleTask, type DateField, type Priority } from "../src/notes/todo";
 
 const fx = JSON.parse(readFileSync(new URL("./fixtures/note-todo.json", import.meta.url), "utf8"));
 const today: string = fx.today;
@@ -94,4 +94,15 @@ test("快速添加：句子里自然写的日期当到期日", () => {
     ["看一下 monitoring 面板", null],
   ];
   for (const [s, d] of cases) assert.equal(dueInText(s, today), d, s);
+});
+
+test("快速添加：规则认不出、像是写了时间的才问模型", () => {
+  for (const s of ["月底前交报销", "两周内把方案改完", "下下周三约牙医", "季度末对账", "春节前买票", "finish the report by end of month"]) assert.equal(looksTimed(s), true, s);
+  for (const s of ["给客户发邮件", "买牛奶", "review the PR"]) assert.equal(looksTimed(s), false, s);
+  const today = "2026-12-09";
+  assert.equal(parseDueReply('{"due": "2026-12-31"}', today), "2026-12-31");
+  assert.equal(parseDueReply('好的：\n```json\n{"due":"2026-12-23"}\n```', today), "2026-12-23");
+  assert.equal(parseDueReply('{"due": null}', today), null);
+  assert.equal(parseDueReply('{"due": "2020-01-01"}', today), null);
+  assert.equal(parseDueReply("不知道", today), null);
 });

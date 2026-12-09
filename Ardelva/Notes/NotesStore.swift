@@ -297,19 +297,22 @@ final class NotesStore {
     }
 
     /// 快速添加的待办记进今天手帐的「随手记」（「- [ ] 事项 📅 日期」），返回记到的那篇
-    func addTask(_ text: String, due: String?, _ s: NoteTemplates.Settings) async throws -> String {
+    /// 返回写进去的那一行的到期日（云端模式下规则认不出的日期由服务器问模型，所以要看服务器写了什么）；
+    /// due 和服务器都没认出日期时用 defaultDue（今天页：今天）
+    func addTask(_ text: String, due: String?, defaultDue: String? = nil, _ s: NoteTemplates.Settings) async throws -> String? {
         if let api = cloudAPI {
             // 云端模式由服务器写（同网页），避免本机副本还没同步到今天手帐时写出冲突
-            struct B: Encodable { var text: String; var due: String? }
-            struct R: Decodable { var note: CloudNoteMeta }
-            let r: R = try await api.request("POST", "/notes/tasks/add", body: B(text: text, due: due))
+            struct B: Encodable { var text: String; var due: String?; var defaultDue: String? }
+            struct R: Decodable { var line: String }
+            let r: R = try await api.request("POST", "/notes/tasks/add", body: B(text: text, due: due, defaultDue: defaultDue), timeout: 30)
             scheduleSync()
-            return r.note.path
+            return r.line.range(of: #"📅 \d{4}-\d{2}-\d{2}$"#, options: .regularExpression).map { String(r.line[$0].suffix(10)) }
         }
         let p = try await today(s).path
-        let line = "- [ ] " + text + (due.map { " 📅 " + $0 } ?? "")
+        let d = due ?? defaultDue
+        let line = "- [ ] " + text + (d.map { " 📅 " + $0 } ?? "")
         try write(p, NoteJournal.appendItem(read(p), item: [line], lang: s.lang))
-        return p
+        return d
     }
 
     /// 新建笔记后光标放到哪里（按路径，打开时取走）

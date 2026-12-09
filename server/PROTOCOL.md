@@ -262,7 +262,7 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 | `GET /api/notes/tasks` | `{ today, tasks: [待办] }`，全部笔记里没完成的待办（模板文件夹除外）；`?all=1` 也包括完成和取消的。每条：`noteId, path, rev, line`（从 0 开始）`, raw, status, done, cancelled, text, due, scheduled, start, doneDate, created, cancelledDate, priority, recurrence, blockId, tags` |
 | `POST /api/notes/tasks/toggle` | `{ id: 笔记 ID, line, raw }` 勾选 / 取消勾选（`raw` 是那一行原文，行号挪了按原文找，找不到返回 409），返回保存结果 |
 | `POST /api/notes/tasks/date` | `{ id, line, raw, field: "due"|"scheduled"|"start", value: "2026-12-10" 或 null }` 设置或去掉日期 |
-| `POST /api/notes/tasks/add` | `{ text, due?: "2026-12-10" }` 快速添加一条待办，写进今天手帐的「随手记」（没有手帐按模板新建）；没给 `due` 时末尾的 `@明天`、`@周五`、`@12-20` 当作到期日并从文字里去掉。返回保存结果加 `line`（写进去的那一行） |
+| `POST /api/notes/tasks/add` | `{ text, due?: "2026-12-10", defaultDue?: "2026-12-09" }` 快速添加一条待办，写进今天手帐的「随手记」（没有手帐按模板新建）；没给 `due` 时末尾的 `@明天`、`@周五`、`@12-20` 当作到期日并从文字里去掉，没有 @ 时句子里的「后天」「周五」等也算（原文不动），还认不出但像是写了时间的（「月底前」）问一次模型；都没有时用 `defaultDue`。返回保存结果加 `line`（写进去的那一行） |
 | `GET / POST / DELETE /api/notes/tasks/feed` | （旧功能，界面上已去掉，日历页直接显示到期日；已生成的地址照常可用）日历订阅地址 `{ url }`：GET 查看（没生成为 null），POST 生成或重新生成（旧地址立即失效），DELETE 停用 |
 | `GET /api/cal/<id>/<令牌>.ics` | 订阅地址本身，不需要登录（凭令牌）：有到期日、没完成的待办作为全天事件（iCalendar），UID 按笔记和描述生成，改到期日不会变成新事件 |
 

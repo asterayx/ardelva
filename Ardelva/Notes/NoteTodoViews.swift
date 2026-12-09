@@ -373,6 +373,11 @@ struct TaskQuickAdd: View {
         return (t, NoteTodo.dueInText(t, today: today))
     }
 
+    /// 规则没认出日期、像是写了时间：回车后服务器问模型（云端模式）
+    private var askModel: Bool {
+        notes.cloudAPI != nil && !text.isEmpty && Self.parse(text, today: NoteTodo.today()).due == nil && NoteTodo.looksTimed(text)
+    }
+
     private var isEvent: Bool {
         kind == .event || (kind == .any && NoteTodo.hasClockTime(text))
     }
@@ -425,6 +430,10 @@ struct TaskQuickAdd: View {
                 .labelStyle(.titleAndIcon)
         } else if let preview {
             Text(preview).font(.caption).foregroundStyle(Theme.secondaryInk)
+        } else if askModel {
+            Label(busy ? LocalizedStringKey("助理判断日期…") : LocalizedStringKey("助理判断日期"), systemImage: "calendar")
+                .font(.caption).foregroundStyle(Theme.secondaryInk)
+                .lineLimit(1)
         } else if let notice, text.isEmpty {
             Label(notice, systemImage: "checkmark.circle.fill")
                 .font(.caption).foregroundStyle(.green)
@@ -449,8 +458,8 @@ struct TaskQuickAdd: View {
         busy = true
         defer { busy = false }
         do {
-            let due = p.due ?? (defaultToday ? today : nil)
-            _ = try await notes.addTask(p.text, due: due, NoteTemplates.settings(store.settings))
+            // 规则认不出的日期云端模式由服务器问模型；都没有时今天页用今天
+            let due = try await notes.addTask(p.text, due: p.due, defaultDue: defaultToday ? today : nil, NoteTemplates.settings(store.settings))
             text = ""
             focused = true
             reveal(due: due, today: today)
