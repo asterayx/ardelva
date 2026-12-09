@@ -188,7 +188,7 @@ struct TodoRow: View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Button(action: onToggle) {
                 Image(systemName: t.done ? "checkmark.circle.fill" : "circle")
-                    .font(.title3)
+                    .appFont(.body)
                     .foregroundStyle(t.done ? Color.accentColor : Theme.tertiaryInk)
             }
             .buttonStyle(.borderless)
