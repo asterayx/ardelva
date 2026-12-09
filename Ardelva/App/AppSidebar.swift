@@ -174,12 +174,15 @@ struct AppSidebar: View {
     var body: some View {
         List {
             Section {
-                ForEach(MainNavOrder.decode(navOrder), id: \.self) { item in
+                // 翻译在「最近打开」下面，和其他工具放一起（手机主菜单里还在上面）
+                ForEach(MainNavOrder.decode(navOrder).filter { $0 != .translate }, id: \.self) { item in
                     topItem(item)
                 }
             }
             SidebarRecentSection(isExpanded: $recentOpen, activePath: activeNote, open: openNote)
             Section {
+                SidebarNavRow(String(localized: "翻译"), icon: "character.bubble", active: selection == .translate,
+                              action: { navigate(.translate) })
                 SidebarNavRow(String(localized: "记忆"), icon: "brain.head.profile", active: selection == .memory,
                               action: { navigate(.memory) })
                 if cloud.isActive {
@@ -190,11 +193,13 @@ struct AppSidebar: View {
                 }
                 SidebarNavRow(String(localized: "工具"), icon: "wrench.and.screwdriver", active: selection == .tools,
                               action: { navigate(.tools) })
-                SidebarNavRow(String(localized: "设置"), icon: "gearshape", active: selection == .settings,
-                              action: { navigate(.settings) })
             }
         }
         .listStyle(.sidebar)
+        // 账号和设置固定在左下角，不随列表滚动
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            SidebarAccountBar(active: selection == .settings) { navigate(.settings) }
+        }
         .environment(\.defaultMinListRowHeight, 28)
         .navigationTitle("Ardelva")
         .sheet(isPresented: $newPage) {
@@ -227,9 +232,7 @@ struct AppSidebar: View {
                           action: { navigate(.plan) })
                 .mainNavReorder(.plan, order: $navOrder)
         default:
-            SidebarNavRow(String(localized: "翻译"), icon: "character.bubble", active: selection == .translate,
-                          action: { navigate(.translate) })
-                .mainNavReorder(.translate, order: $navOrder)
+            EmptyView()
         }
     }
 
@@ -263,24 +266,16 @@ struct AppSidebar: View {
         openConversation(UUID())
     }
 
-    /// 从别的页面切过来时，详情栏会换成新建的对话页：等它出来后再打开（同一次更新里改，
-    /// Mac 上新建的导航栈会丢掉这次跳转，表现为点了侧栏里的对话进不去）
+    /// 宽屏的对话页把打开的对话直接放在导航栈最底下（ConversationsView.root），不是推入，
+    /// 所以从别的页面切过来时可以同一次更新里打开，不会先闪一下对话列表
     private func openConversation(_ id: UUID) {
-        if selection == .chats {
-            store.openConversationID = id
-        } else {
-            navigate(.chats)
-            DispatchQueue.main.async { store.openConversationID = id }
-        }
+        navigate(.chats)
+        store.openConversationID = id
     }
 
     private func showAllConversations() {
-        if selection == .chats {
-            store.showConversationList = true
-        } else {
-            navigate(.chats)
-            DispatchQueue.main.async { store.showConversationList = true }
-        }
+        navigate(.chats)
+        store.showConversationList = true
     }
 
     private func openNotesRoot() {
@@ -313,6 +308,59 @@ struct AppSidebar: View {
             dir = NotePaths.parent(dir)
         }
         if changed { openFolders = SidebarNoteTree.encode(open) }
+    }
+}
+
+// MARK: - 左下角：账号和设置
+
+/// 侧栏最下面固定一行：头像、账号名（本机模式显示「本机模式」），点了进设置
+private struct SidebarAccountBar: View {
+    var active: Bool
+    let action: () -> Void
+    @Environment(CloudSession.self) private var cloud
+    /// 上次取到的账号名，打开 App 时先显示它，不闪「…」
+    @AppStorage("sidebar.accountName") private var name = ""
+
+    private var label: String {
+        if !cloud.isActive { return String(localized: "本机模式") }
+        return name.isEmpty ? String(localized: "云端账号") : name
+    }
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Text(String(label.prefix(1)).uppercased())
+                    .appFont(.subheadline, weight: .semibold)
+                    .foregroundStyle(.white)
+                    .frame(width: 30, height: 30)
+                    .background(Circle().fill(Color.accentColor.gradient))
+                Text(label)
+                    .appFont(.subheadline, weight: .medium)
+                    .foregroundStyle(Theme.ink)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 4)
+                Image(systemName: "gearshape")
+                    .font(.body)
+                    .foregroundStyle(Theme.secondaryInk)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 8)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(active ? Color.primary.opacity(0.1) : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .padding(.horizontal, 8).padding(.vertical, 8)
+        .background(.bar)
+        .overlay(alignment: .top) { Divider() }
+        .accessibilityLabel(String(localized: "设置"))
+        .accessibilityValue(label)
+        .task(id: cloud.isActive) { await load() }
+    }
+
+    private func load() async {
+        guard cloud.isActive, let api = cloud.api,
+              let me = try? await api.request("GET", "/me", as: CloudMe.self, timeout: 15) else { return }
+        name = me.name ?? me.email ?? ""
     }
 }
 

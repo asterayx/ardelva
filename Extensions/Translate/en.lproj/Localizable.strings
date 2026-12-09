@@ -208,6 +208,7 @@
 "云端模式：每轮对话结束后由服务端自动存入，删除对话时一并删除。" = "Cloud mode: the server saves each turn automatically when it ends and removes it when the chat is deleted.";
 "云端登录已失效，请在 设置 > 云端 Agent 里重新登录" = "Your cloud sign-in has expired. Sign in again in Settings > Cloud agent";
 "云端记忆操作失败：%@" = "Cloud memory operation failed: %@";
+"云端账号" = "Cloud account";
 "交给助理去做：转成独立页面、并入已有页面或写成博客。改动前会请你确认，原条目后面留下 → [[链接]]。也可以在助理里点「整理今天」一次看全部建议。" = "Let the assistant handle it: turn into its own page, merge into an existing page, or write a blog post. It asks before making changes and leaves → [[link]] after the original item. You can also tap “整理今天” in the assistant to see all suggestions at once.";
 "人际关系" = "Relationships";
 "今天" = "Today";
@@ -928,6 +929,7 @@
 "本机" = "This device";
 "本机提取" = "On-device extraction";
 "本机提取（免费）" = "On-device extraction (free)";
+"本机模式" = "Local mode";
 "本机模式下只能查看和忽略；切换到云端模式后可以接受。" = "In on-device mode you can only view and ignore suggestions; switch to cloud mode to accept them.";
 "条数" = "Items";
 "来自分享的内容，回复任意文字即可开始处理。" = "Shared content. Reply with anything to start processing it.";

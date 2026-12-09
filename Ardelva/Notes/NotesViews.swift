@@ -16,11 +16,15 @@ enum NotesRoute: Hashable {
 
 struct NotesHomeView: View {
     @Environment(NotesStore.self) private var notes
+    @Environment(\.horizontalSizeClass) private var hsize
     @State private var path: [NotesRoute] = []
+    /// 宽屏（iPad、Mac，左边有侧栏）从侧栏、链接打开的笔记直接换掉导航栈最底下这一页：不经过文件夹列表、
+    /// 没有推入动画（Mac 上把 [A] 换成 [B] 导航栈有时不跳，先退回再进又会闪一下列表）。返回靠侧栏
+    @State private var root: String?
 
     var body: some View {
         NavigationStack(path: $path) {
-            NotesFolderView(folder: "", path: $path)
+            rootView
                 .navigationDestination(for: NotesRoute.self) { r in
                     switch r {
                     case .folder(let f): NotesFolderView(folder: f, path: $path)
@@ -32,17 +36,36 @@ struct NotesHomeView: View {
                 }
         }
         .onChange(of: notes.openPath, initial: true) {
-            if let p = notes.openPath { path = [.note(p)]; notes.openPath = nil }
+            guard let p = notes.openPath else { return }
+            notes.openPath = nil
+            if hsize == .regular {
+                var t = Transaction()
+                t.disablesAnimations = true
+                withTransaction(t) { root = p; path = [] }
+            } else {
+                path = [.note(p)]
+            }
         }
         // iPad 侧栏点「知识库」：回到最外层
         .onChange(of: notes.showRoot, initial: true) {
-            if notes.showRoot { path = []; notes.showRoot = false }
+            if notes.showRoot { root = nil; path = []; notes.showRoot = false }
         }
-        // 笔记变了：重排待办的到期提醒（没打开提醒时什么都不做）
-        .onChange(of: notes.items) { rescheduleReminders() }
+        // 笔记变了：重排待办的到期提醒（没打开提醒时什么都不做）；最底下那篇被删了、移走了就回到文件夹列表
+        .onChange(of: notes.items) {
+            rescheduleReminders()
+            if let r = root, !notes.exists(r) { root = nil }
+        }
         .onAppear { rescheduleReminders() }
         // 上次没传完的会议录音接着传
         .task { MeetingUploader.shared.kick() }
+    }
+
+    @ViewBuilder private var rootView: some View {
+        if let root {
+            NoteDetailView(path: root, nav: $path).id(root)
+        } else {
+            NotesFolderView(folder: "", path: $path)
+        }
     }
 
     @Environment(AppStore.self) private var store

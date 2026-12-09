@@ -456,3 +456,7 @@
 "已加到「%@」" = "Added to “%@”";
 "助理判断日期…" = "Assistant reading the date…";
 "助理判断日期" = "Assistant will read the date";
+
+// 侧栏左下角
+"本机模式" = "Local mode";
+"云端账号" = "Cloud account";
