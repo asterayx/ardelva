@@ -195,6 +195,7 @@ struct AppSidebar: View {
             }
         }
         .listStyle(.sidebar)
+        .environment(\.defaultMinListRowHeight, 28)
         .navigationTitle("Ardelva")
         .sheet(isPresented: $newPage) {
             NewPageSheet(parent: nil, initialFolder: "", onDaily: openDaily) { p in openNote(p) }
@@ -641,6 +642,13 @@ struct SidebarNoteTree: View {
     }
 }
 
+extension View {
+    /// 文件树和「最近打开」这种长列表：行与行挨得近一些（默认上下边距太大，一屏看不了几行）
+    func compactSidebarRow() -> some View {
+        listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 4, trailing: 12))
+    }
+}
+
 private struct SidebarFilterField: View {
     @Binding var text: String
 
@@ -695,7 +703,8 @@ private struct SidebarTreeRow: View {
                     }
                 }
                 .frame(width: 10, height: 10)
-                Image(systemName: item.isDir ? "folder" : "doc.text")
+                // 打开的文件夹用实心图标，和收起的区分开
+                Image(systemName: item.isDir ? (isOpen ? "folder.fill" : "folder") : "doc.text")
                     .font(.subheadline)
                     .foregroundStyle(Theme.tertiaryInk)
                     .frame(width: 18)
@@ -715,6 +724,7 @@ private struct SidebarTreeRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .compactSidebarRow()
         .listRowBackground(SidebarHighlight(active: active))
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityValue(item.isDir ? (isOpen ? String(localized: "已展开") : String(localized: "已收起")) : "")
@@ -763,6 +773,7 @@ private struct SidebarRecentSection: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .compactSidebarRow()
                 .listRowBackground(SidebarHighlight(active: active))
                 .accessibilityHint(p)
             }
