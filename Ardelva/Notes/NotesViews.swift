@@ -62,7 +62,8 @@ struct NotesHomeView: View {
 
     @ViewBuilder private var rootView: some View {
         if let root {
-            NoteDetailView(path: root, nav: $path).id(root)
+            // 不用 .id(root) 重建：同一个笔记页、同一个编辑器原地换内容，不闪
+            NoteDetailView(path: root, nav: $path, switchTo: root)
         } else {
             NotesFolderView(folder: "", path: $path)
         }
@@ -477,6 +478,8 @@ private struct PDFShare: Identifiable { let id = UUID(); let url: URL }
 struct NoteDetailView: View {
     @State var path: String
     @Binding var nav: [NotesRoute]
+    /// 侧栏 / 最近打开换了一篇：在这个页面里原地换（不重建编辑器）
+    var switchTo: String? = nil
     @Environment(NotesStore.self) private var notes
     @Environment(\.dismiss) private var dismiss
     @State private var text = ""
@@ -826,24 +829,14 @@ struct NoteDetailView: View {
         .onAppear {
             notes.visiblePath = path
             notes.touchRecent(path)
-            if let sub = notes.pendingJump.removeValue(forKey: path) {
-                reading = false
-                jump = NoteJump(target: .sub(sub), n: (jump?.n ?? 0) + 1)
-            }
-            if let c = notes.pendingCursor.removeValue(forKey: path) {
-                reading = false
-                jump = NoteJump(target: .cursor(c), n: (jump?.n ?? 0) + 1)
-            }
-            if let o = notes.pendingOffset.removeValue(forKey: path) {
-                reading = false
-                jump = NoteJump(target: .offset(o), n: (jump?.n ?? 0) + 1)
-            }
+            takePending()
             refreshTree()
             guard !loaded else { return }
             text = notes.read(path)
             lastSaved = text
             loaded = true
         }
+        .onChange(of: switchTo) { _, p in if let p { switchNote(to: p) } }
         .onChange(of: text) { scheduleSave() }
         // 同步改写了这篇（别处的修改、合并结果）：没有未保存的修改时重新载入；
         // 有还没保存的修改时按行合并（合不了就先留着编辑器里的，不覆盖正在写的内容）
@@ -864,6 +857,44 @@ struct NoteDetailView: View {
             save()
             if notes.visiblePath == path { notes.visiblePath = nil }
         }
+    }
+
+    /// 打开时要跳到的位置（搜索结果、链接、光标）
+    private func takePending() {
+        if let sub = notes.pendingJump.removeValue(forKey: path) {
+            reading = false
+            jump = NoteJump(target: .sub(sub), n: (jump?.n ?? 0) + 1)
+        }
+        if let c = notes.pendingCursor.removeValue(forKey: path) {
+            reading = false
+            jump = NoteJump(target: .cursor(c), n: (jump?.n ?? 0) + 1)
+        }
+        if let o = notes.pendingOffset.removeValue(forKey: path) {
+            reading = false
+            jump = NoteJump(target: .offset(o), n: (jump?.n ?? 0) + 1)
+        }
+    }
+
+    /// 原地换一篇：先存好这篇，路径和内容同一次更新里换掉，编辑器看到新路径就在同一个网页里打开
+    private func switchNote(to p: String) {
+        guard p != path else { return }
+        save()
+        saveTask?.cancel()
+        let fresh = notes.read(p)
+        var t = Transaction(); t.disablesAnimations = true
+        withTransaction(t) {
+            path = p
+            text = fresh
+            lastSaved = fresh
+            deleted = false
+            reading = false
+            cursor = 0
+            selection = NSRange(location: 0, length: 0)
+            jump = nil
+        }
+        notes.touchRecent(p)
+        takePending()
+        refreshTree()
     }
 
     /// 给这篇笔记开会议记录（录音、转写稿、整理笔记）：先同步到服务器，再建会议

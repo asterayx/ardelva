@@ -57,6 +57,7 @@ struct WebNoteEditor: UIViewRepresentable {
         let sig = notes.items.hashValue
         if c.opened != path {
             // 打开（或换了一篇）
+            let first = c.opened == nil
             c.opened = path
             c.rev += 1
             c.webText = text
@@ -64,8 +65,8 @@ struct WebNoteEditor: UIViewRepresentable {
             c.lastReadOnly = readOnly
             c.notesSig = sig
             c.lastJump = jump?.n
-            // 换内容的这一下先藏起来，排好版（网页发来 loaded）再淡入：不闪上一篇、不看到文字跳动
-            c.hideUntilLoaded()
+            // 第一次打开先藏起来，排好版（网页发来 loaded）再淡入；之后换篇时网页在后台排好新的一篇再换下旧的，不用藏
+            if first { c.hideUntilLoaded() }
             var o: [String: Any] = ["note": c.meta(path), "notes": c.metas(), "readOnly": readOnly]
             if let j = jump, case .sub(let sub) = j.target { o["jump"] = sub }
             c.page.call("open", o, sticky: "open")
