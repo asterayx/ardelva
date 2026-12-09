@@ -73,7 +73,7 @@ export async function openState<T>(env: Env, sealed: string | undefined): Promis
 
 // MARK: 授权码换 token、校验 ID Token
 
-export interface IdClaims { sub: string; email?: string; name?: string; username?: string; nonce?: string }
+export interface IdClaims { sub: string; email?: string; email_verified?: boolean; name?: string; username?: string; nonce?: string }
 
 export async function exchangeCode(env: Env, code: string, verifier: string, redirectURI: string): Promise<IdClaims & { nonce?: string }> {
   const d = await discover(env);

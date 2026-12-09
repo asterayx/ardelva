@@ -15,7 +15,7 @@ export interface SessionInfo {
   tools: string[];
 }
 
-export interface Profile { sub: string; email: string | null; name: string | null }
+export interface Profile { sub: string; email: string | null; name: string | null; emailVerified?: boolean }
 
 type Row = { id: string; secret_hash: string; platform: string; name: string; created: number; last_seen: number; tools: string | null; time_zone: string | null };
 

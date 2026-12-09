@@ -25,7 +25,7 @@ Cloudflare Workers 的运行时 workerd 是开源的，wrangler 能在本机完�
 ## 服务器要求
 
 - Ubuntu 22.04 / 24.04 或 Debian 12，有 root 权限
-- 建议 2 核 4 GB 内存以上（沙盒跑 pandas、matplotlib 比较占内存），磁盘 20 GB 以上（沙盒镜像约 2 GB，含导出 PDF 用的无界面 Chromium）
+- 建议 2 核 4 GB 内存以上（沙盒跑 pandas、matplotlib 比较占内存），磁盘 20 GB 以上（沙盒镜像约 2 GB，含导出 PDF 用的无界面 Chromium）；多人使用见下面「推荐配置」
 - 一个已解析到这台服务器的域名（用于 HTTPS）；开放 80、443 端口
 - 机器最好只用来跑 Ardelva：沙盒需要 Docker 权限，而 Docker 权限等同于 root
 
@@ -49,6 +49,46 @@ sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com
 
 - **访问令牌**（默认）：`AUTH_TOKENS={"令牌":"用户ID", "另一个令牌":"另一个用户"}`，适合个人或小团队。每个用户 ID 有独立的对话、记忆和配置。
 - **账号登录（OIDC）**：填 `OIDC_ISSUER`、`OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET`，可以用客户自己的 Logto、Authentik、Keycloak 等。回调地址是 `https://域名/auth/callback`。
+
+## 组织和多人使用
+
+公司内多人使用时，在 `ardelva.env` 里设置默认组织（设计见 [docs/architecture/organizations.md](../../docs/architecture/organizations.md)）：
+
+```
+DEFAULT_ORG=示例公司           # 每个登录的人自动加入这个组织
+DEFAULT_ORG_OWNER=zhangsan     # 所有者的用户 ID（令牌映射的 ID 或 OIDC 的 sub）；不填时第一个登录的人是所有者
+ALLOWED_EMAIL_DOMAINS=example.com   # 可选：只允许公司邮箱登录（OIDC）
+```
+
+所有者和管理员在网页「设置 → 组织」里管理成员、分组、邀请，统一配置模型和外部服务（API Key 由组织保管，成员看不到），查看用量和审计日志。默认组织默认「只能用组织配置的模型和服务」，保证数据只发到公司指定的服务；需要时在组织设置里放开。管理员看不到成员的对话、记忆和文件。
+
+### 推荐配置
+
+| 人数 | 配置 | 说明 |
+|---|---|---|
+| 1～20 人 | 2 核 4 GB | 沙盒同时运行的对话不多时够用 |
+| 20～100 人 | 4 核 8 GB | 建议配置 |
+| 100～200 人 | 4～8 核 16 GB | 沙盒（每个正在用 Python 的对话一个容器）同时运行多时，内存按每个约 300～500 MB 另外估算（未实测） |
+
+依据是下面在 4 核 16 GB 的机器上做的初步压测。注意 Worker 本身（所有用户的对话、记忆、组织）跑在一个 workerd 进程里，主要用一个 CPU 核；更多的核给沙盒容器、Caddy 和系统用。
+
+### 初步压测（200 人）
+
+`test/loadtest-org.mjs`：用和客户机器相同的启动方式（`selfhost/server.mjs`）跑 200 个用户的默认组织，模拟模型按真实速度流式输出（每个回复约 2 秒），不含沙盒。在本机运行：`npm run build && SANDBOX=off node selfhost/prepare.mjs && npm run loadtest:org`，不需要 Cloudflare 账号。
+
+| 项目 | 结果（4 核 16 GB 的云主机） |
+|---|---|
+| 空载内存 | 约 260 MB |
+| 199 人同时第一次登录（建账号、加入组织） | 全部完成 3.8 秒（只在第一次） |
+| 组织改模型配置，推送到 200 人 | 保存 0.5 秒，200 人都生效不到 1 秒 |
+| 200 个 WebSocket 同时在线 | 内存约 890 MB |
+| 并发 50 个对话 | 首字延迟约 0.4 秒；除模型外的额外耗时 p95 0.6 秒 |
+| 并发 100 个对话 | 首字延迟约 0.75 秒；额外耗时 p95 1.0 秒 |
+| 并发 200 个对话（所有人同一秒发送，极端情况） | 首字延迟约 1.8 秒；额外耗时 p95 2.2 秒 |
+| 管理页查询（成员、用量、审计） | 130 ms 以内 |
+| 跑完 350 个对话后 | workerd 内存约 1 GB，数据目录 226 MB |
+
+结论：200 人以内单机够用，瓶颈是 workerd 的单核 CPU（每个对话轮次约 10～20 ms），同一秒并发越多，首字延迟线性增加；20～100 人的常见用法（同时在对话的通常不到 20%）几乎感觉不到。沙盒容器的并发还没有压测，等下一期补上。
 
 ## 连接 Google 日历和 Gmail（可选）
 

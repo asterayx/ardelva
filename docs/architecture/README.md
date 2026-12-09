@@ -29,6 +29,7 @@ Ardelva 的服务端有两种部署方式，用的是**同一份代码、同一�
 | Mac 录音助手 | 菜单栏 App，录线上会议的麦克风和系统声音，分段上传给服务器转写 | `Mac/` |
 | Worker | 入口：提供网页、处理登录、校验会话，把 `/api/*` 转给对应用户的 Durable Object | `server/src/index.ts` |
 | UserAgent | 每个用户一个 Durable Object：SQLite 数据库、Agent 主循环、WebSocket、定时任务、记忆 | `server/src/agent.ts`、`runner.ts`、`store.ts`、`memory/` |
+| Directory、Org | 组织：Directory 全局一个（用户属于哪些组织、待接受的邀请），Org 每个组织一个（成员、组、邀请、组织配置和密钥、用量、审计日志）。成员的 UserAgent 把组织配置合并进自己的配置（只读）。设计见 [organizations.md](organizations.md) | `server/src/org/` |
 | Sandbox | 每个对话一个代码沙盒容器，运行 `run_python`（数据分析、画图） | `server/src/tools/sandbox*.ts`、`server/sandbox/` |
 | 文件存储 | 附件和生成的文件 | R2 绑定 `FILES` |
 
@@ -180,6 +181,7 @@ Cloudflare Workers 的运行时 **workerd** 是开源的。Cloudflare 的 wrangl
 - **访问令牌（默认）**：`AUTH_TOKENS={"令牌":"用户ID", …}`。每个用户 ID 有独立的对话、记忆和配置，适合个人或小团队。
 - **OIDC 账号登录**：填 `OIDC_ISSUER`、`OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET`，对接客户自己的 Keycloak、Authentik、Logto、Azure AD 等。回调地址是 `https://<域名>/auth/callback`。
 - iPhone 和网页填上客户服务器的地址即可使用，客户端不需要改。
+- **多人使用**：设置 `DEFAULT_ORG` 后，所有能登录的人自动加入这个组织，管理员在网页里统一配置模型和服务（默认只能用组织配置的，数据只发到组织指定的服务），看不到成员的私人数据。`ALLOWED_EMAIL_DOMAINS` 可以限制登录的邮箱域名。见 [organizations.md](organizations.md)。
 
 ### 3.4 安装、升级、备份
 
@@ -261,7 +263,7 @@ sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com
 | 方面 | 云端版 | 私有化版 |
 |---|---|---|
 | 扩容 | Cloudflare 自动处理，每个用户的 Durable Object 分布在不同机器上 | 单台服务器。每个用户的数据库只能在一台机器上运行，多机需要按用户分片（未实现） |
-| 运行时 | Cloudflare 生产环境 | Cloudflare 官方的本地运行时（wrangler / workerd）。单个客户、几十人规模没有问题，但它不是为大规模多租户设计的 |
+| 运行时 | Cloudflare 生产环境 | Cloudflare 官方的本地运行时（wrangler / workerd）。单个客户 200 人以内没有问题（初步压测和推荐配置见 `server/selfhost/README.md`）。所有用户的 Durable Object 跑在一个 workerd 进程里，主要用一个 CPU 核，不是为大规模多租户设计的 |
 | 推送通知 | 有 | 需要 App 所属开发者账号的 APNs 密钥，默认没有；App 打开时照常收到结果 |
 | 数据迁移 | — | 不提供从云端到私有化的数据迁移，私有化部署从空数据开始。iPhone 上的模型和服务配置会在第一次登录时合并上去 |
 | 沙盒隔离 | Cloudflare 的容器隔离 | 普通 Docker 容器（不联网）。企业环境建议加 gVisor 等更强的隔离，并放在单独的机器上 |

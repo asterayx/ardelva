@@ -31,8 +31,14 @@ export function ConfigSections() {
   const { state, error, apply } = useConfigState();
   if (error) return <div className="section"><p className="error-text">{error}</p></div>;
   if (!state) return <div className="section"><p className="hint">{t("正在载入配置…")}</p></div>;
+  const org = state.org;
   return (
     <>
+      {org && <div className="notice">
+        {org.restricted
+          ? t("组织「{name}」要求只使用组织配置的模型和服务：你自己添加的不会使用，也不能再添加（策略打开后恢复）。", { name: org.orgs.map((o) => o.name).join("、") })
+          : t("标着组织名称的模型和服务由组织管理员配置，可以选用，不能修改，也看不到 Key。")}
+      </div>}
       <ProvidersSection state={state} apply={apply} />
       <AssistantSection state={state} apply={apply} />
       <ServicesSection state={state} apply={apply} />
@@ -42,7 +48,24 @@ export function ConfigSections() {
   );
 }
 
+/// 组织配置（组织管理页用）：和个人的一样的编辑方式；「当前」就是组织的默认
+export function OrgConfigSections({ state, apply }: { state: ConfigState; apply: Apply }) {
+  return (
+    <>
+      <ProvidersSection state={state} apply={apply} />
+      <ServicesSection state={state} apply={apply} />
+      <ToolsSection state={state} apply={apply} />
+      <MCPSection state={state} apply={apply} />
+    </>
+  );
+}
+
 // MARK: - 通用小部件
+
+/// 组织管理的条目：只读，标出组织名称
+function ManagedChip({ by }: { by?: { id: string; name: string } | null }) {
+  return by ? <span className="chip accent">{t("组织「{name}」", { name: by.name })}</span> : null;
+}
 
 /// 密钥输入：只写不读。null 表示不修改，"" 表示清除
 function SecretField({ label, saved, value, onChange, hint }: { label: string; saved: boolean; value: string | null; onChange: (v: string | null) => void; hint?: string }) {
@@ -152,7 +175,7 @@ function ProvidersSection({ state, apply }: { state: ConfigState; apply: Apply }
 
   return (
     <div className="section">
-      <div className="section-head"><h2>{t("模型服务商")}</h2><button className="btn sm" onClick={() => setPicking(true)}><Plus size={14} />{t("添加")}</button></div>
+      <div className="section-head"><h2>{t("模型服务商")}</h2>{!state.org?.restricted && <button className="btn sm" onClick={() => setPicking(true)}><Plus size={14} />{t("添加")}</button>}</div>
       <div className="list">
         {config.providers.length === 0 && <div className="empty">{t("还没有模型服务商")}</div>}
         {config.providers.map((p, i) => (
@@ -164,10 +187,11 @@ function ProvidersSection({ state, apply }: { state: ConfigState; apply: Apply }
               <div className="row-meta">
                 <span className="mono">{p.model || t("未填写模型")}</span>
                 <span className="chip">{p.format === "anthropic" ? "Anthropic" : "OpenAI"}</span>
+                <ManagedChip by={p.managedBy} />
                 {!secretKeys.includes(`provider.${p.id}`) && <span className="chip">{t("无 API Key")}</span>}
               </div>
             </div>
-            <div className="row-actions">
+            {!p.managedBy && <div className="row-actions">
               <button className="icon-btn" title={t("上移")} disabled={i === 0} onClick={() => act(() => apply([moveOp("providers", ids, i, -1)!]))}><ChevronUp size={15} /></button>
               <button className="icon-btn" title={t("下移")} disabled={i === ids.length - 1} onClick={() => act(() => apply([moveOp("providers", ids, i, 1)!]))}><ChevronDown size={15} /></button>
               <button className="icon-btn" title={t("编辑")} onClick={() => setEditing(p)}><Pencil size={15} /></button>
@@ -175,7 +199,7 @@ function ProvidersSection({ state, apply }: { state: ConfigState; apply: Apply }
                 if (await ask(t("删除「{name}」？", { name: p.name }), { body: t("它的 API Key 也会一起删除，所有设备同步生效。"), confirm: t("删除"), danger: true }))
                   void act(() => apply([{ op: "delete", coll: "providers", id: p.id }]));
               }}><Trash2 size={15} /></button>
-            </div>
+            </div>}
           </div>
         ))}
       </div>
@@ -254,7 +278,7 @@ function ServicesSection({ state, apply }: { state: ConfigState; apply: Apply })
 
   return (
     <div className="section">
-      <div className="section-head"><h2>{t("外部服务")}</h2><button className="btn sm" onClick={() => setPicking(true)}><Plus size={14} />{t("添加")}</button></div>
+      <div className="section-head"><h2>{t("外部服务")}</h2>{!state.org?.restricted && <button className="btn sm" onClick={() => setPicking(true)}><Plus size={14} />{t("添加")}</button>}</div>
       <div className="tabs" style={{ flexWrap: "wrap", rowGap: 0 }}>
         {categories.map((c) => <button key={c.id} className={cat === c.id ? "on" : ""} onClick={() => setCat(c.id)}>{c.title}</button>)}
       </div>
@@ -269,15 +293,16 @@ function ServicesSection({ state, apply }: { state: ConfigState; apply: Apply })
               <div className="row-meta">
                 <span>{kinds[s.kind as ServiceKind]?.label ?? s.kind}</span>
                 {s.model && <span className="mono">{s.model}</span>}
+                <ManagedChip by={s.managedBy} />
                 {kindFlags.needsKey(s.kind as ServiceKind) && !secretKeys.includes(`service.${s.id}`) && <span className="chip danger">{t("缺少 API Key")}</span>}
               </div>
             </div>
-            <div className="row-actions">
+            {!s.managedBy && <div className="row-actions">
               <button className="icon-btn" title={t("编辑")} onClick={() => setEditing(s)}><Pencil size={15} /></button>
               <button className="icon-btn" title={t("删除")} onClick={async () => {
                 if (await ask(t("删除「{name}」？", { name: s.name }), { confirm: t("删除"), danger: true })) void act(() => apply([{ op: "delete", coll: "services", id: s.id }]));
               }}><Trash2 size={15} /></button>
-            </div>
+            </div>}
           </div>
         ))}
       </div>
@@ -331,22 +356,22 @@ function ToolsSection({ state, apply }: { state: ConfigState; apply: Apply }) {
   const { error, act } = useAct();
   return (
     <div className="section">
-      <div className="section-head"><h2>{t("自定义工具")}</h2><button className="btn sm" onClick={() => setEditing(emptyTool())}><Plus size={14} />{t("添加")}</button></div>
+      <div className="section-head"><h2>{t("自定义工具")}</h2>{!state.org?.restricted && <button className="btn sm" onClick={() => setEditing(emptyTool())}><Plus size={14} />{t("添加")}</button>}</div>
       <div className="list">
         {config.customTools.length === 0 && <div className="empty">{t("把任意 HTTP API 包装成助理可调用的工具")}</div>}
         {config.customTools.map((tl) => (
           <div className="row" key={tl.id} style={{ alignItems: "center" }}>
             <div className="row-main">
               <div className="row-title mono" style={{ color: tl.enabled ? undefined : "var(--ink-3)" }}>{tl.name}</div>
-              <div className="row-meta"><span className="chip">{tl.method}</span><span>{tl.description || t("无描述")}</span>{tl.requiresApproval && <span className="chip">{t("需确认")}</span>}</div>
+              <div className="row-meta"><span className="chip">{tl.method}</span><span>{tl.description || t("无描述")}</span>{tl.requiresApproval && <span className="chip">{t("需确认")}</span>}<ManagedChip by={tl.managedBy} /></div>
             </div>
-            <div className="row-actions" style={{ alignItems: "center" }}>
+            {!tl.managedBy && <div className="row-actions" style={{ alignItems: "center" }}>
               <button className="icon-btn" title={t("编辑")} onClick={() => setEditing(tl)}><Pencil size={15} /></button>
               <button className="icon-btn" title={t("删除")} onClick={async () => {
                 if (await ask(t("删除工具「{name}」？", { name: tl.name }), { confirm: t("删除"), danger: true })) void act(() => apply([{ op: "delete", coll: "customTools", id: tl.id }]));
               }}><Trash2 size={15} /></button>
-            </div>
-            <Toggle checked={tl.enabled} onChange={(v) => act(() => apply([{ op: "put", coll: "customTools", item: { ...tl, enabled: v } }]))} />
+            </div>}
+            <Toggle checked={tl.enabled} disabled={!!tl.managedBy} onChange={(v) => act(() => apply([{ op: "put", coll: "customTools", item: { ...tl, enabled: v } }]))} />
           </div>
         ))}
       </div>
@@ -414,7 +439,7 @@ function MCPSection({ state, apply }: { state: ConfigState; apply: Apply }) {
   const { error, act } = useAct();
   return (
     <div className="section">
-      <div className="section-head"><h2>{t("MCP 服务器")}</h2><button className="btn sm" onClick={() => setEditing(emptyMCP())}><Plus size={14} />{t("添加")}</button></div>
+      <div className="section-head"><h2>{t("MCP 服务器")}</h2>{!state.org?.restricted && <button className="btn sm" onClick={() => setEditing(emptyMCP())}><Plus size={14} />{t("添加")}</button>}</div>
       <div className="list">
         {config.mcpServers.length === 0 && <div className="empty">{t("连接远程 MCP 服务器（Streamable HTTP）")}</div>}
         {config.mcpServers.map((s) => {
@@ -424,16 +449,16 @@ function MCPSection({ state, apply }: { state: ConfigState; apply: Apply }) {
           <div className="row" key={s.id} style={{ alignItems: "center" }}>
             <div className="row-main">
               <div className="row-title" style={{ color: s.enabled ? undefined : "var(--ink-3)" }}>{preset ? t(s.name) : s.name}</div>
-              <div className="row-meta"><span className="mono">{s.url}</span>{s.requiresApproval && <span className="chip">{t("需确认")}</span>}{preset && <span className="chip">{t("默认搜索")}</span>}</div>
+              <div className="row-meta"><span className="mono">{s.url}</span>{s.requiresApproval && <span className="chip">{t("需确认")}</span>}{preset && <span className="chip">{t("默认搜索")}</span>}<ManagedChip by={s.managedBy} /></div>
               {preset && <div className="hint">{t("未配置搜索服务时使用；可填 Key 提高额度")}{secretKeys.includes(`mcp.${s.id}`) ? ` · ${t("已填 Key")}` : ""}</div>}
             </div>
-            <div className="row-actions">
+            {!s.managedBy && <div className="row-actions">
               <button className="icon-btn" title={preset ? t("填写 Key") : t("编辑")} onClick={() => setEditing(s)}><Pencil size={15} /></button>
               {!preset && <button className="icon-btn" title={t("删除")} onClick={async () => {
                 if (await ask(t("删除「{name}」？", { name: s.name }), { confirm: t("删除"), danger: true })) void act(() => apply([{ op: "delete", coll: "mcpServers", id: s.id }]));
               }}><Trash2 size={15} /></button>}
-            </div>
-            <Toggle checked={s.enabled} onChange={(v) => act(() => apply([{ op: "put", coll: "mcpServers", item: { ...s, enabled: v } }]))} />
+            </div>}
+            <Toggle checked={s.enabled} disabled={!!s.managedBy} onChange={(v) => act(() => apply([{ op: "put", coll: "mcpServers", item: { ...s, enabled: v } }]))} />
           </div>
           );
         })}

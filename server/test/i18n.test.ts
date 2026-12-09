@@ -90,3 +90,9 @@ test("localizeJSON：只翻译出错消息字段，其他数据不动", () => {
   });
   assert.equal(localizeJSON("zh", data), data);
 });
+
+test("trError：组织的错误", () => {
+  assert.equal(trError("en", "需要组织管理员权限"), "Organization admin permission required");
+  assert.equal(trError("en", "邮箱格式不对：a@b、c"), "Invalid email address: a@b、c");
+  assert.equal(trError("en", "这一项由组织管理，不能修改"), "This item is managed by your organization and can't be changed");
+});

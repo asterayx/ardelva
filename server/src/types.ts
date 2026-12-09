@@ -27,4 +27,17 @@ export interface Env {
   SANDBOX?: DurableObjectNamespace<import("./tools/sandbox-do").Sandbox>;
   /// 可选：off 时不预置 Exa / Parallel 的免费搜索 MCP（私有化部署想让数据不出域时关掉）。默认开启
   DEFAULT_SEARCH_MCP?: string;
+  /// 组织（docs/architecture/organizations.md）：全局目录和每个组织一个的 Durable Object。没有这两个绑定时不提供组织功能
+  DIRECTORY?: DurableObjectNamespace;
+  ORG?: DurableObjectNamespace;
+  /// 可选：私有化部署的默认组织名称。设置后所有能登录的人自动成为这个组织的成员
+  DEFAULT_ORG?: string;
+  /// 可选：默认组织的所有者（用户 ID）；不设置时第一个加入的人是所有者
+  DEFAULT_ORG_OWNER?: string;
+  /// 可选：谁能建新组织：anyone / off。默认 anyone；设置了 DEFAULT_ORG 时默认 off
+  ORG_CREATE?: string;
+  /// 可选：只允许这些域名的邮箱用 OIDC 登录（逗号分隔，例如 example.com,example.cn）
+  ALLOWED_EMAIL_DOMAINS?: string;
+  /// 可选：1 = IdP 没有给出 email_verified 时也认为邮箱可信（Azure AD 等不提供这个字段）。用于按邮箱邀请、ALLOWED_EMAIL_DOMAINS
+  OIDC_TRUST_EMAIL?: string;
 }

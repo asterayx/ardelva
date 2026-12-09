@@ -42,6 +42,15 @@
 			{
 				"name": "SANDBOX",
 				"class_name": "Sandbox"
+			},
+			// 组织（docs/architecture/organizations.md）：全局目录一个，每个组织一个
+			{
+				"name": "DIRECTORY",
+				"class_name": "Directory"
+			},
+			{
+				"name": "ORG",
+				"class_name": "Org"
 			}
 		]
 	},
@@ -56,6 +65,13 @@
 			"tag": "v2",
 			"new_sqlite_classes": [
 				"Sandbox"
+			]
+		},
+		{
+			"tag": "v3",
+			"new_sqlite_classes": [
+				"Directory",
+				"Org"
 			]
 		}
 	],

@@ -1,0 +1,139 @@
+// 全局目录（Durable Object，全局一个）：用户属于哪些组织、发给某个邮箱的邀请、组织名称。
+// 只是索引：成员关系以各组织的 Org 为准（Org 增删成员后回写这里）。只在登录、打开组织列表、建组织时访问
+import { DurableObject } from "cloudflare:workers";
+import type { Env } from "../types";
+import type { OrgRole, OrgSummary, PendingInvite } from "./model";
+import { call, normEmail, orgStub, randomId } from "./stubs";
+
+const json = (data: unknown, status = 200) => Response.json(data, { status });
+
+export interface DirectoryUser { userId: string; email: string | null; emailVerified: boolean; name: string | null }
+
+/// 部署设置：谁能建新组织
+export function orgCreatePolicy(env: Env): "anyone" | "off" {
+  const v = (env.ORG_CREATE ?? "").trim().toLowerCase();
+  if (v === "anyone" || v === "off") return v;
+  return env.DEFAULT_ORG ? "off" : "anyone";
+}
+
+export class Directory extends DurableObject<Env> {
+  private sql: SqlStorage;
+  private creatingDefault?: Promise<string>;
+
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS users (user_id TEXT PRIMARY KEY, email TEXT, email_verified INTEGER NOT NULL DEFAULT 0, name TEXT, updated INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS users_email ON users(email);
+      CREATE TABLE IF NOT EXISTS orgs (id TEXT PRIMARY KEY, name TEXT NOT NULL, created INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS user_orgs (user_id TEXT NOT NULL, org_id TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (user_id, org_id));
+      CREATE INDEX IF NOT EXISTS user_orgs_org ON user_orgs(org_id);
+      CREATE TABLE IF NOT EXISTS invites (email TEXT NOT NULL, org_id TEXT NOT NULL, invite_id TEXT NOT NULL, role TEXT NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY (email, org_id));
+      CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+    `);
+  }
+
+  async fetch(req: Request): Promise<Response> {
+    const path = new URL(req.url).pathname;
+    const b = await req.json<any>().catch(() => ({}));
+    try {
+      switch (path) {
+        // 登录 / 打开组织列表：记下资料，加入默认组织，返回所在组织和待处理的邀请
+        case "/internal/me": {
+          const u = this.saveUser(b.user as DirectoryUser);
+          await this.ensureDefault(u);
+          return json({ orgs: this.orgsOf(u.userId), invites: this.invitesFor(u), canCreate: orgCreatePolicy(this.env) === "anyone" });
+        }
+        case "/internal/orgs-of":
+          return json({ orgs: this.orgsOf(String(b.userId ?? "")) });
+        case "/internal/create-org": {
+          if (orgCreatePolicy(this.env) !== "anyone") return json({ error: "这个部署不允许新建组织" }, 403);
+          const name = String(b.name ?? "").trim().slice(0, 80);
+          if (!name) return json({ error: "请填写组织名称" }, 400);
+          const u = this.saveUser(b.user as DirectoryUser);
+          const id = await this.createOrg(name, false);
+          await call(orgStub(this.env, id), "/internal/join", { user: u, role: "owner", via: "create" });
+          return json({ org: { id, name, role: "owner" } satisfies OrgSummary });
+        }
+        // 以下由 Org 调用
+        case "/internal/index": {
+          const { orgId, userId, role } = b as { orgId: string; userId: string; role: OrgRole | null };
+          if (role) this.sql.exec("INSERT INTO user_orgs (user_id, org_id, role) VALUES (?, ?, ?) ON CONFLICT(user_id, org_id) DO UPDATE SET role = excluded.role", userId, orgId, role);
+          else this.sql.exec("DELETE FROM user_orgs WHERE user_id = ? AND org_id = ?", userId, orgId);
+          return json({ ok: true });
+        }
+        case "/internal/invite": {
+          const { orgId, email, inviteId, role, expires } = b as { orgId: string; email: string; inviteId: string | null; role: OrgRole; expires: number };
+          if (inviteId) this.sql.exec("INSERT INTO invites (email, org_id, invite_id, role, expires) VALUES (?, ?, ?, ?, ?) ON CONFLICT(email, org_id) DO UPDATE SET invite_id = excluded.invite_id, role = excluded.role, expires = excluded.expires",
+            normEmail(email), orgId, inviteId, role, expires);
+          else this.sql.exec("DELETE FROM invites WHERE email = ? AND org_id = ?", normEmail(email), orgId);
+          return json({ ok: true });
+        }
+        case "/internal/org-name":
+          this.sql.exec("UPDATE orgs SET name = ? WHERE id = ?", String(b.name ?? ""), String(b.orgId ?? ""));
+          return json({ ok: true });
+      }
+      return json({ error: "接口不存在" }, 404);
+    } catch (e) {
+      console.error("directory", e);
+      return json({ error: (e as Error).message }, (e as { status?: number }).status ?? 500);
+    }
+  }
+
+  private saveUser(u: DirectoryUser): DirectoryUser {
+    if (!u?.userId) throw Object.assign(new Error("缺少用户"), { status: 400 });
+    const email = u.email ? normEmail(u.email) : null;
+    // 访问令牌登录的用户没有邮箱：不覆盖以前 OIDC 登录时记下的
+    const old = this.sql.exec<{ email: string | null; email_verified: number; name: string | null }>("SELECT email, email_verified, name FROM users WHERE user_id = ?", u.userId).toArray()[0];
+    const out: DirectoryUser = {
+      userId: u.userId,
+      email: email ?? old?.email ?? null,
+      emailVerified: email ? !!u.emailVerified : !!old?.email_verified,
+      name: u.name ?? old?.name ?? null,
+    };
+    this.sql.exec("INSERT INTO users (user_id, email, email_verified, name, updated) VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET email = excluded.email, email_verified = excluded.email_verified, name = excluded.name, updated = excluded.updated",
+      out.userId, out.email, out.emailVerified ? 1 : 0, out.name, Date.now());
+    return out;
+  }
+
+  private orgsOf(userId: string): OrgSummary[] {
+    return this.sql.exec<{ id: string; name: string; role: OrgRole }>(
+      "SELECT o.id, o.name, u.role FROM user_orgs u JOIN orgs o ON o.id = u.org_id WHERE u.user_id = ? ORDER BY o.created", userId,
+    ).toArray().map((r) => ({ id: r.id, name: r.name, role: r.role }));
+  }
+
+  /// 只给 IdP 确认过的邮箱看邀请（防止有人在 IdP 里填别人的邮箱）
+  private invitesFor(u: DirectoryUser): PendingInvite[] {
+    if (!u.email || !u.emailVerified) return [];
+    return this.sql.exec<{ org_id: string; name: string; invite_id: string; role: OrgRole; expires: number }>(
+      `SELECT i.org_id, o.name, i.invite_id, i.role, i.expires FROM invites i JOIN orgs o ON o.id = i.org_id
+       WHERE i.email = ? AND i.expires > ? AND i.org_id NOT IN (SELECT org_id FROM user_orgs WHERE user_id = ?)`, u.email, Date.now(), u.userId,
+    ).toArray().map((r) => ({ orgId: r.org_id, orgName: r.name, inviteId: r.invite_id, role: r.role, expires: r.expires }));
+  }
+
+  private async createOrg(name: string, isDefault: boolean): Promise<string> {
+    const id = randomId("o-");
+    await call(orgStub(this.env, id), "/internal/init", { orgId: id, name, isDefault });
+    this.sql.exec("INSERT INTO orgs (id, name, created) VALUES (?, ?, ?)", id, name, Date.now());
+    return id;
+  }
+
+  /// 私有化部署的默认组织（DEFAULT_ORG）：第一次用到时建好；能登录的人自动加入（被移除的人不会自动回来，由 Org 判断）
+  private async ensureDefault(u: DirectoryUser) {
+    const name = (this.env.DEFAULT_ORG ?? "").trim();
+    if (!name) return;
+    let id = this.sql.exec<{ value: string }>("SELECT value FROM kv WHERE key = 'defaultOrg'").toArray()[0]?.value;
+    if (!id) {
+      // 等待建组织时别的请求可能也进来：只建一次
+      this.creatingDefault ??= this.createOrg(name.slice(0, 80), true).then((x) => {
+        this.sql.exec("INSERT OR REPLACE INTO kv (key, value) VALUES ('defaultOrg', ?)", x);
+        return x;
+      }).finally(() => { this.creatingDefault = undefined; });
+      id = await this.creatingDefault;
+    }
+    if (this.sql.exec("SELECT 1 FROM user_orgs WHERE user_id = ? AND org_id = ?", u.userId, id).toArray().length) return;
+    const r = await call<{ role: OrgRole | null }>(orgStub(this.env, id), "/internal/join-default", { user: u });
+    if (r.role) this.sql.exec("INSERT INTO user_orgs (user_id, org_id, role) VALUES (?, ?, ?) ON CONFLICT(user_id, org_id) DO UPDATE SET role = excluded.role", u.userId, id, r.role);
+  }
+}

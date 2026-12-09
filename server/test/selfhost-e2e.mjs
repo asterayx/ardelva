@@ -1,6 +1,6 @@
 // 私有化部署的端到端测试：用 selfhost/server.mjs（和客户机器上完全相同的启动方式）运行同一份构建产物，
 // 验证：令牌登录、对话、run_python 沙盒（本机 Docker）生成 SVG、文件下载、WebSocket、
-// 调试接口不对外、重启后数据仍在。
+// 调试接口不对外、默认组织（DEFAULT_ORG）、重启后数据仍在。
 // 用法：npm run build && node selfhost/prepare.mjs && node test/selfhost-e2e.mjs
 //   SANDBOX=off：机器上没有 Docker 时跳过沙盒部分（prepare.mjs 也要用 SANDBOX=off 生成）
 import { makeNoisePNG, makePDF } from "./fixtures.mjs";
@@ -136,7 +136,7 @@ async function main() {
   const dataDir = mkdtempSync(join(tmpdir(), "ardelva-selfhost-"));
   writeFileSync(join(dataDir, "ardelva.env"),
     `MASTER_KEY=${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64")}\n` +
-    `PUBLIC_URL=https://agent.example.test\nAUTH_TOKENS={"${TOKEN}":"owner"}\nDEFAULT_SEARCH_MCP=off\n`);
+    `PUBLIC_URL=https://agent.example.test\nAUTH_TOKENS={"${TOKEN}":"owner"}\nDEFAULT_SEARCH_MCP=off\nDEFAULT_ORG=示例公司\n`);
   let s = startServer(dataDir);
   try {
     await waitUp(s);
@@ -151,6 +151,20 @@ async function main() {
     // 网页
     assert.match(await (await fetch(BASE + "/")).text(), /<div id="root">/);
     log("auth + web + debug endpoints blocked ok");
+
+    // 默认组织：第一个登录的人自动加入并成为所有者；设了 DEFAULT_ORG 时不能另建组织
+    const mine = (await api("GET", "/api/orgs")).data;
+    assert.equal(mine.orgs.length, 1, JSON.stringify(mine));
+    assert.equal(mine.orgs[0].name, "示例公司");
+    assert.equal(mine.orgs[0].role, "owner");
+    assert.equal(mine.canCreate, false);
+    const orgId = mine.orgs[0].id;
+    const g = await api("POST", `/api/o/${orgId}/groups`, { name: "销售部" });
+    assert.equal(g.status, 200, JSON.stringify(g.data));
+    // 默认组织默认只能用组织配置的模型（个人模型被隐藏）；下面要用自己的模拟模型，先放开
+    assert.equal((await api("GET", "/api/config")).data.org?.restricted, true, "默认组织默认只用组织配置");
+    assert.equal((await api("PUT", `/api/o/${orgId}/policies`, { membersOwnProviders: "on" })).status, 200);
+    log("default org ok:", orgId);
 
     // 默认配置 + 换成模拟模型
     const cfg = (await api("GET", "/api/config")).data;
@@ -304,6 +318,9 @@ async function main() {
       const blob = await fetch(`${BASE}/api/blobs/${svgKey.split("/").map(encodeURIComponent).join("/")}`, { headers: { authorization: `Bearer ${TOKEN}` } });
       assert.equal(blob.status, 200, "重启后文件仍在");
     }
+    const orgAgain = (await api("GET", "/api/orgs")).data.orgs;
+    assert.equal(orgAgain[0]?.id, orgId, "重启后组织仍在");
+    assert.ok((await api("GET", `/api/o/${orgId}/groups`)).data.some((x) => x.name === "销售部"), "重启后分组仍在");
     log("restart persistence ok");
     log("ALL PASSED");
   } catch (e) {
