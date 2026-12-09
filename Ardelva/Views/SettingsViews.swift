@@ -67,6 +67,16 @@ struct SettingsView: View {
             if has(.general) { LanguageSection() }
             if has(.connections) { cloudSection }
             if has(.models) { modelSections }
+            // 手机上设置是一整页：工具从这里进（宽屏是左边单独一类）
+            if pane == nil {
+                Section {
+                    NavigationLink { ToolsView() } label: {
+                        Label("工具", systemImage: "wrench.and.screwdriver")
+                    }
+                } footer: {
+                    Text("内置工具的开关、自定义工具和 MCP 服务器。").appFont(.footnote)
+                }
+            }
             if has(.assistant) { assistantSections }
             if has(.general) { readingSections }
             if pane == nil { memorySection }
@@ -207,7 +217,7 @@ struct SettingsView: View {
 // MARK: - 宽屏设置页（同 Claude）：左边分类，右边内容，字号小一号
 
 enum SettingsPane: String, CaseIterable, Identifiable {
-    case general, account, assistant, models, connections, memory, about
+    case general, account, assistant, models, tools, connections, memory, about
     var id: String { rawValue }
     static let storageKey = "settings.pane"
 
@@ -217,6 +227,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .account: return "账号与云端"
         case .assistant: return "助理"
         case .models: return "模型与服务"
+        case .tools: return "工具"
         case .connections: return "连接与扩展"
         case .memory: return "记忆"
         case .about: return "关于"
@@ -229,6 +240,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
         case .account: return "person.crop.circle"
         case .assistant: return "sparkles"
         case .models: return "cpu"
+        case .tools: return "wrench.and.screwdriver"
         case .connections: return "puzzlepiece.extension"
         case .memory: return "brain.head.profile"
         case .about: return "info.circle"
@@ -282,6 +294,7 @@ struct SettingsSplitView: View {
         switch shown {
         case .account: CloudSettingsView()
         case .memory: MemoryView()
+        case .tools: ToolsView()
         default: SettingsView(pane: shown)
         }
     }

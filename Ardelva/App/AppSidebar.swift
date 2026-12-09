@@ -191,8 +191,6 @@ struct AppSidebar: View {
                     SidebarNavRow(String(localized: "运行统计"), icon: "chart.bar", active: selection == .stats,
                                   action: { navigate(.stats) })
                 }
-                SidebarNavRow(String(localized: "工具"), icon: "wrench.and.screwdriver", active: selection == .tools,
-                              action: { navigate(.tools) })
             }
         }
         .listStyle(.sidebar)
@@ -1168,7 +1166,6 @@ private struct PhoneMainMenu: View {
                         row("定时任务", icon: "alarm", item: .tasks) { navigate(.tasks) }
                         row("运行统计", icon: "chart.bar", item: .stats) { navigate(.stats) }
                     }
-                    row("工具", icon: "wrench.and.screwdriver", item: .tools) { navigate(.tools) }
 
                     Text("最近")
                         .appFont(.subheadline)

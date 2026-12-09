@@ -318,6 +318,7 @@
 "兼容 POST {Base URL}/audio/transcriptions 的服务：OpenAI、Groq、硅基流动、自建 Whisper 等。录完后上传识别。语言填 zh、en 等，留空自动识别。API Key 留空时，自动使用同一地址的模型服务商的 Key。" = "Any service compatible with POST {Base URL}/audio/transcriptions: OpenAI, Groq, SiliconFlow, self-hosted Whisper and more. Audio is uploaded after recording. Enter a language such as zh or en, or leave empty to detect automatically. If the API key is empty, the key of the model provider at the same address is used.";
 "内容预览" = "Preview";
 "内置工具" = "Built-in tools";
+"内置工具的开关、自定义工具和 MCP 服务器。" = "Built-in tool switches, custom tools and MCP servers.";
 "内置技能" = "Built-in skills";
 "再点一次切换日、周、月视图" = "Tap again to switch between day, week and month";
 "写入剪贴板" = "Write to clipboard";
