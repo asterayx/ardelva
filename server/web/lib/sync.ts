@@ -5,6 +5,7 @@ import { usePdfExports } from "./pdfExports";
 import { useSuggestions } from "./suggestions";
 import { useRecent } from "./recent";
 import { useStore } from "./store";
+import { useTablesVersion } from "./tables";
 
 const SEQ_KEY = "ardelva.lastSeq";
 
@@ -158,6 +159,9 @@ class Sync {
         break;
       case "calendar_changed":
         useStore.setState((x) => ({ calendarVersion: x.calendarVersion + 1 }));
+        break;
+      case "tables_changed":
+        useTablesVersion.getState().bump(ev.tableId ?? null);
         break;
       case "tasks_changed":
         useStore.setState((x) => ({ tasksVersion: x.tasksVersion + 1 }));

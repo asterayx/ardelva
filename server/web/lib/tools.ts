@@ -2,7 +2,7 @@
 import type { LucideIcon } from "lucide-react";
 import {
   Search, Globe, Clock, MapPin, Calendar, Bell, ListChecks, ClipboardCopy, FileText, ArrowUpDown, Brain,
-  Code2, AlarmClock, Puzzle,
+  Code2, AlarmClock, Puzzle, Table2,
 } from "lucide-react";
 import { locale, t } from "./i18n";
 
@@ -15,6 +15,8 @@ const titles: Record<string, string> = {
   memory_search: "查找记忆", memory_save: "记住", memory_update: "更新记忆", memory_delete: "删除记忆",
   run_python: "运行代码", schedule_task: "创建定时任务", list_scheduled_tasks: "查看定时任务",
   update_scheduled_task: "修改定时任务", delete_scheduled_task: "删除定时任务",
+  table_list: "查看表格", table_query: "查询表格", table_create: "新建表格", table_alter: "修改表格结构", table_insert: "写入表格",
+  table_update: "修改表格", table_delete_rows: "删除表格行", table_export: "导出表格", table_import: "导入表格",
 };
 
 export function toolTitle(name: string): string {
@@ -37,6 +39,7 @@ export function toolIcon(name: string): LucideIcon {
   if (name.startsWith("memory_")) return Brain;
   if (name === "run_python") return Code2;
   if (name.includes("scheduled_task") || name === "schedule_task") return AlarmClock;
+  if (name.startsWith("table_")) return Table2;
   return Puzzle;
 }
 
@@ -45,7 +48,7 @@ export function toolSubject(args: string): string | null {
   let obj: Record<string, unknown>;
   try { obj = JSON.parse(args); } catch { return null; }
   if (!obj || typeof obj !== "object") return null;
-  for (const key of ["query", "q", "url", "title", "filename", "name", "content", "prompt", "text", "address", "destination", "code"]) {
+  for (const key of ["query", "q", "url", "title", "filename", "name", "table", "content", "prompt", "text", "address", "destination", "code"]) {
     const v = obj[key];
     if (typeof v !== "string") continue;
     const one = v.replace(/\s+/g, " ").trim();

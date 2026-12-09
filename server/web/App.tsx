@@ -36,6 +36,8 @@ const NotesPage = lazy(() => loadNotes().then((m) => ({ default: m.NotesPage }))
   throw e;
 }));
 
+const TablesPage = lazy(() => import("./ui/Tables").then((m) => ({ default: m.TablesPage })));
+
 const PrintNote = lazy(() => import("./ui/PrintNote").then((m) => ({ default: m.PrintNote })));
 
 /// 按需加载的页面：加载中显示提示，加载失败显示「刷新」
@@ -194,6 +196,7 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
           role="button" aria-label={t("关闭主菜单")} />}
         <Switch>
           <Route path="/notes/:id?">{(p) => <PageBoundary label={t("知识库")}><NotesPage id={p.id?.toUpperCase()} menu={menu} /></PageBoundary>}</Route>
+          <Route path="/tables/:id?">{(p) => <PageBoundary label={t("表格")}><TablesPage id={p.id} menu={menu} /></PageBoundary>}</Route>
           <Route path="/chats"><ConversationsPage mode="list" menu={menu} /></Route>
           <Route path="/chat"><ConversationsPage mode="new" menu={menu} /></Route>
           <Route path="/translate"><TranslatePage menu={menu} /></Route>

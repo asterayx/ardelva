@@ -663,6 +663,59 @@ async function main() {
     assert.ok(noteList.data.changes.length >= 6);
     log("notes ok");
 
+    // 19b. 表格：建表、关联（两边同步）、公式、查询、导出导入、关联笔记、回收站（Durable Object 里的 SQLite）
+    {
+      const cust = await api("POST", "/api/tables", { name: "客户", columns: [{ name: "名称", type: "text" }, { name: "行业", type: "select", choices: [{ name: "制造", color: "" }] }] });
+      assert.equal(cust.status, 200, JSON.stringify(cust.data));
+      const ord = await api("POST", "/api/tables", { name: "订单", columns: [{ name: "订单号", type: "text" }, { name: "金额", type: "number" }, { name: "日期", type: "date" }] });
+      const changed = c4.wait((e) => e.type === "tables_changed" && e.tableId === ord.data.id);
+      const withRel = await api("POST", `/api/tables/${ord.data.id}/columns`, { column: { name: "客户", type: "relation", target: { table: cust.data.id } } });
+      assert.equal(withRel.status, 200, JSON.stringify(withRel.data));
+      await changed;
+      const relCol = withRel.data.columns.find((c) => c.name === "客户");
+      const c1 = (await api("POST", `/api/tables/${cust.data.id}/rows`, { rows: [{ 名称: "华东机械", 行业: "制造" }] })).data.rows[0];
+      const ins = await api("POST", `/api/tables/${ord.data.id}/rows`, { rows: [
+        { 订单号: "A001", 金额: "50,000", 日期: "2026/11/2", 客户: "华东机械" },
+        { 订单号: "A002", 金额: 30000, 日期: "2026-12-01", 客户: c1.id },
+      ] });
+      assert.equal(ins.status, 200, JSON.stringify(ins.data));
+      assert.equal(ins.data.rows[0].values[withRel.data.columns[1].id], 50000);
+      assert.deepEqual(ins.data.rows[0].links[relCol.id], [{ id: c1.id, title: "华东机械" }]);
+      const sum = await api("POST", `/api/tables/${cust.data.id}/columns`, { column: { name: "订单总额", type: "formula", formula: "SUM({订单.金额})" } });
+      assert.equal(sum.status, 200, JSON.stringify(sum.data));
+      const sumCol = sum.data.columns.find((c) => c.name === "订单总额");
+      const bad = await api("POST", `/api/tables/${cust.data.id}/columns`, { column: { name: "坏", type: "formula", formula: "{不存在} + 1" } });
+      assert.equal(bad.status, 400);
+      const custRows = await api("POST", `/api/tables/${cust.data.id}/query`, {});
+      assert.equal(custRows.data.rows[0].values[sumCol.id], 80000);
+      const q = await api("POST", `/api/tables/${ord.data.id}/query`, { filters: [{ column: withRel.data.columns[2].id, op: "gte", value: "2026-12-01" }] });
+      assert.equal(q.data.total, 1);
+      const upd = await api("PATCH", `/api/tables/${ord.data.id}/rows/${ins.data.rows[1].id}`, { values: { 金额: 35000 } });
+      assert.equal(upd.data.values[withRel.data.columns[1].id], 35000);
+      assert.equal((await api("POST", `/api/tables/${cust.data.id}/query`, {})).data.rows[0].values[sumCol.id], 85000);
+      const csv = await fetch(`${BASE}/api/tables/${ord.data.id}/export?format=csv`, { headers: { authorization: `Bearer ${TOKEN}` } });
+      assert.match(new TextDecoder("utf-8", { ignoreBOM: true }).decode(await csv.arrayBuffer()), /^﻿订单号,金额,日期,客户\r\nA001,50000,2026-11-02,华东机械/);
+      const imp = await fetch(`${BASE}/api/tables/import?filename=${encodeURIComponent("库存.csv")}`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "text/csv" }, body: "物品,数量\n笔,3\n本子,10\n" });
+      const impData = await imp.json();
+      assert.equal(impData.name, "库存");
+      assert.equal(impData.rows, 2);
+      // 关联笔记和反向链接
+      const kyoto = noteList.data.changes.find((n) => n.path === "旅行/京都.md");
+      const noteCol = await api("POST", `/api/tables/${cust.data.id}/columns`, { column: { name: "资料", type: "relation", target: { note: true } } });
+      const nc = noteCol.data.columns.find((c) => c.name === "资料");
+      const linked = await api("PATCH", `/api/tables/${cust.data.id}/rows/${c1.id}`, { values: { [nc.id]: "京都" } });
+      assert.equal(linked.status, 200, JSON.stringify(linked.data));
+      assert.equal((await api("GET", `/api/tables/backlinks?note=${kyoto.id}`)).data.links[0].rows[0].title, "华东机械");
+      // 删除进回收站、恢复
+      assert.equal((await api("DELETE", `/api/tables/${impData.id}`)).status, 200);
+      const list = await api("GET", "/api/tables");
+      assert.equal(list.data.tables.length, 2);
+      assert.equal(list.data.trash.length, 1);
+      assert.equal((await api("POST", `/api/tables/${impData.id}/restore`)).status, 200);
+      assert.equal((await api("GET", "/api/tables/nope")).status, 404);
+      log("tables ok");
+    }
+
     // 20. 删除对话时删除 R2 里的文件
     const blobUrl = `${BASE}/api/blobs/${f.remoteKey.split("/").map(encodeURIComponent).join("/")}`;
     assert.equal((await fetch(blobUrl, { headers: { authorization: `Bearer ${TOKEN}` } })).status, 200);

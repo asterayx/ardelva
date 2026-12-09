@@ -71,6 +71,8 @@ Ardelva 的服务端有两种部署方式，用的是**同一份代码、同一�
 
 **笔记库**（`src/notes`）：用户的 Markdown 笔记存在同一个 SQLite 里（附件存 R2），网页和 iPhone 按 `seq` 增量同步，保存时带上改之前的版本号，服务器对并发修改做三方合并（改到同一处另存冲突副本）。笔记进知识库，助理有一组 `note_*` 工具读写笔记。iPhone 上笔记是 App 文稿目录里的普通 `.md` 文件。
 
+**表格**（`src/tables`）：数据库式的表格（列有类型：文本、数字、日期、单选、多选、勾选、关联、公式），存在同一个 SQLite 里（`tbl_tables`、`tbl_rows`、`tbl_meta` 表），每行的值以 JSON 存。关联列可以指向另一张表或笔记，双向关联两边都存、写入时同步；公式（含跨关联的汇总）在读取时计算，不落库。筛选、排序、分组汇总都在 Durable Object 里做。网页按 `seq` 刷新，CSV/Excel 导入导出在服务器完成；助理有一组 `table_*` 工具（改结构、删行需要用户确认）。
+
 **日历聚合**（`src/calendar`）：服务器用 CalDAV 连 iCloud、飞书等，用 Google Calendar API 连 Google，定时同步到同一个 SQLite（`cal_*` 表），忙闲和空档在服务器上算。网页上的修改直接写回原日历（带 ETag 防止覆盖别处的修改）。CalDAV 密码和 Google 授权加密保存。Google 授权回调走 `/auth/google/callback`（用 `PUBLIC_URL` 拼地址）。私有化部署时服务器要能访问这些日历服务，数据从客户自己的服务器直接到日历服务商，不经过我们。
 
 **邮件待办**（`src/mail`）：服务器用 IMAP（Workers 的 TCP sockets，`cloudflare:sockets`，私有化部署里 workerd 同样支持）或 Gmail API（用 Google 账号授权，只读，和 Google 日历共用 `src/google/auth.ts` 里的授权）只读检查用户的邮箱，规则先筛掉群发和通知，其余交给用户配置的模型判断，要跟踪的写成待办和详情笔记，由 alarm 每 10 分钟触发；同时看「已发送」，回复过的待办自动勾掉。助理的 `mail_search` / `mail_read` 先查处理记录，再按需只读搜邮箱。邮箱密码加密保存。邮件从客户自己的服务器直接连邮箱服务商，内容只发给客户选的模型。
@@ -103,7 +105,7 @@ Ardelva 的服务端有两种部署方式，用的是**同一份代码、同一�
 
 ![数据存放位置](data-layout.svg)
 
-- **每个用户一个独立的 SQLite 数据库**（Durable Object 自带的存储），包括笔记（`notes`、`note_revs` 表）。按用户 ID 定位，一个用户访问不到另一个用户的数据。
+- **每个用户一个独立的 SQLite 数据库**（Durable Object 自带的存储），包括笔记（`notes`、`note_revs` 表）和表格（`tbl_*` 表）。按用户 ID 定位，一个用户访问不到另一个用户的数据。
 - **向量直接存在 SQLite 里**（`memories`、`memory_chunks` 的 `embedding` 列）。检索在 Durable Object 里完成（关键词 + 向量混合检索，再重排），不需要单独的向量数据库。
 - **API Key 加密存放**：用 AES-GCM 加密，主密钥 `MASTER_KEY` 是 Worker 的密钥，不在数据库里。任何设备都读不回明文。
 - **物理位置**：

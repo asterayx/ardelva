@@ -1,0 +1,68 @@
+// 网页端的表格：REST 调用（/api/tables/...）和变化通知（WebSocket 的 tables_changed）
+import { create } from "zustand";
+import { api, auth, APIError } from "./api";
+import { t } from "./i18n";
+import type { Column, QueryResult, RowOut, TableMeta, TableView, ViewFilter, ViewSort } from "../../src/tables/types";
+
+export type { Column, ColumnType, Choice, QueryResult, RowOut, TableMeta, TableView, ViewFilter, ViewSort, FilterOp, CellValue, LinkRef } from "../../src/tables/types";
+
+/// 收到 tables_changed 时递增：list 是表格清单，tables[id] 是某张表的内容
+export const useTablesVersion = create<{ list: number; tables: Record<string, number>; bump(id: string | null): void }>((set) => ({
+  list: 0,
+  tables: {},
+  bump: (id) => set((s) => (id ? { list: s.list + 1, tables: { ...s.tables, [id]: (s.tables[id] ?? 0) + 1 } } : { list: s.list + 1 })),
+}));
+
+const enc = encodeURIComponent;
+
+async function upload<T>(path: string, file: File): Promise<T> {
+  const headers = new Headers({ "content-type": file.type || "application/octet-stream" });
+  auth.headers(headers);
+  const res = await fetch(`/api${path}`, { method: "POST", headers, body: file });
+  if (!res.ok) {
+    let msg = `${res.status} ${res.statusText}`;
+    try { const j = await res.json() as { error?: string }; if (j.error) msg = j.error; } catch { /* 不是 JSON */ }
+    throw new APIError(msg, res.status);
+  }
+  return await res.json() as T;
+}
+
+export const Tables = {
+  list: () => api<{ tables: TableMeta[]; trash: TableMeta[]; seq: number }>("GET", "/tables"),
+  get: (id: string) => api<TableMeta>("GET", `/tables/${enc(id)}`),
+  create: (b: { name: string; description?: string; columns?: Partial<Column>[] }) => api<TableMeta>("POST", "/tables", b),
+  update: (id: string, b: { name?: string; description?: string; views?: TableView[] }) => api<TableMeta>("PATCH", `/tables/${enc(id)}`, b),
+  remove: (id: string) => api("DELETE", `/tables/${enc(id)}`),
+  restore: (id: string) => api<TableMeta>("POST", `/tables/${enc(id)}/restore`),
+  query: (id: string, b: { view?: string; filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; offset?: number; limit?: number; ids?: string[] }) =>
+    api<QueryResult>("POST", `/tables/${enc(id)}/query`, b),
+  addColumn: (id: string, column: Partial<Column> & { inverseName?: string }, after?: string) => api<TableMeta>("POST", `/tables/${enc(id)}/columns`, { column, after }),
+  updateColumn: (id: string, col: string, patch: Partial<Column> & { renames?: Record<string, string> }) => api<TableMeta>("PATCH", `/tables/${enc(id)}/columns/${enc(col)}`, patch),
+  deleteColumn: (id: string, col: string) => api<TableMeta>("DELETE", `/tables/${enc(id)}/columns/${enc(col)}`),
+  reorderColumns: (id: string, ids: string[]) => api<TableMeta>("POST", `/tables/${enc(id)}/columns/order`, { ids }),
+  candidates: (id: string, col: string, q: string) => api<{ items: { id: string; title: string }[] }>("GET", `/tables/${enc(id)}/columns/${enc(col)}/candidates?q=${enc(q)}`),
+  insert: (id: string, rows: Record<string, unknown>[], after?: string | null) => api<{ rows: RowOut[] }>("POST", `/tables/${enc(id)}/rows`, { rows, after }),
+  row: (id: string, row: string) => api<RowOut>("GET", `/tables/${enc(id)}/rows/${enc(row)}`),
+  updateRow: (id: string, row: string, values: Record<string, unknown>) => api<RowOut>("PATCH", `/tables/${enc(id)}/rows/${enc(row)}`, { values }),
+  deleteRows: (id: string, ids: string[]) => api<{ deleted: number }>("POST", `/tables/${enc(id)}/rows/delete`, { ids }),
+  moveRows: (id: string, ids: string[], before: string | null) => api("POST", `/tables/${enc(id)}/rows/move`, { ids, before }),
+  backlinks: (noteId: string) => api<{ links: { table: string; tableName: string; column: string; columnName: string; rows: { id: string; title: string }[] }[] }>("GET", `/tables/backlinks?note=${enc(noteId)}`),
+  /// 新建一张表并导入 CSV / Excel
+  importNew: (file: File) => upload<TableMeta>(`/tables/import?filename=${enc(file.name)}`, file),
+  /// 往已有的表里追加
+  importInto: (id: string, file: File) => upload<{ added: number; skippedCells: number; unknownColumns: string[] }>(`/tables/${enc(id)}/import?filename=${enc(file.name)}`, file),
+  /// 下载导出的文件（要带登录信息，所以先取回来再存）
+  download: async (id: string, format: "csv" | "xlsx", view?: string) => {
+    const h = new Headers();
+    auth.headers(h);
+    const res = await fetch(`/api/tables/${enc(id)}/export?format=${format}${view ? `&view=${enc(view)}` : ""}`, { headers: h });
+    if (!res.ok) throw new APIError(t("下载失败（{status}）", { status: res.status }), res.status);
+    const name = decodeURIComponent(/filename\*=UTF-8''([^;]+)/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? `table.${format}`);
+    const url = URL.createObjectURL(await res.blob());
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
+  },
+};

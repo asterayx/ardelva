@@ -6,7 +6,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState, type DragEvent, ty
 import { Link, useLocation } from "wouter";
 import {
   Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarCheck, FileText, MessagesSquare, MessageSquare,
-  ChevronDown, ChevronRight, Plus, FolderPlus, Trash2, Settings2, type LucideIcon,
+  ChevronDown, ChevronRight, Plus, FolderPlus, Trash2, Settings2, Table2, type LucideIcon,
 } from "lucide-react";
 import { NoteIcon } from "./notes/NoteIcon";
 import { useStore } from "../lib/store";
@@ -122,6 +122,12 @@ export function Sidebar({ open }: { open: boolean }) {
               </NavDrag>
               {expanded.notes && <KnowledgeTree activeId={activeNote} />}
             </Fragment>
+          ) : k === "tables" ? (
+            <NavDrag key={k} item="tables">
+              <Link href="/tables" className={`nav-item ${location.startsWith("/tables") ? "active" : ""}`}>
+                <Table2 size={16} strokeWidth={1.75} />{t("表格")}
+              </Link>
+            </NavDrag>
           ) : (
             <NavDrag key={k} item="plan">
               <Link href="/plan" className={`nav-item ${location.startsWith("/plan") || location.startsWith("/calendar") ? "active" : ""}`}>

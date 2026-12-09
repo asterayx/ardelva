@@ -286,6 +286,44 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 
 Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 `search_memory` 的 documents 范围都包含笔记。助理的笔记工具：`note_search`、`note_list`、`note_read`（路径后加 `#标题` / `#^块ID` 只读那一节 / 那一段）、`note_create` 直接执行；`note_daily_append` 记到今天的日记（没有就按日记模板新建，已存在时需要确认）；`note_append`、`note_edit`、`note_move`、`note_delete` 改动已有笔记，需要用户确认。
 
+## 表格
+
+结构化数据（`src/tables`），和笔记库并行：每张表有带类型的列，一行是一条记录，存在用户自己的 SQLite（`tbl_tables`、`tbl_rows`）。表、列、行、视图的 id 都是服务器生成的短字符串（`t…`、`c…`、`r…`、`v…`）。
+
+- **列** `Column`：`{ id, name, type, choices?, time?, format?, target?, inverse?, single?, formula?, description? }`。`type`：`text` 文本、`number` 数字、`date` 日期（`YYYY-MM-DD`，`time` 为 true 时 `YYYY-MM-DD HH:MM`）、`select` 单选、`multi` 多选（`choices: [{ name, color }]`，写入新值时自动加选项）、`checkbox` 勾选、`relation` 关联、`formula` 公式。`format: { style: plain|percent|currency, decimals, symbol }` 是数字和公式结果的显示方式。第一列是每条记录的名字（不能是关联列）。
+- **关联**：`target: { table }` 指向另一张表的行，或 `{ note: true }` 指向知识库笔记（存笔记 id）。指向别的表时，目标表里自动建一列反向关联（两列的 `inverse` 互相指向），两边存的是同一份关联，改哪边都同步另一边；`single` 为 true 时只能关联一条。删除关联列时反向列一起删除；改成别的类型时对方那一列变成单向关联。
+- **公式**（`src/tables/formula.ts`）：`{列名}` 引用同一行的列，`{关联列.目标列}` 取关联记录的值（一组）；运算 `+ - * / ^ & = <> < > <= >=`；函数 IF IFS SWITCH AND OR NOT IFERROR ISBLANK、SUM AVERAGE MIN MAX COUNT COUNTA ROUND ROUNDUP ROUNDDOWN ABS INT MOD POWER SQRT、CONCAT JOIN LEN UPPER LOWER TRIM LEFT RIGHT MID FIND SUBSTITUTE CONTAINS TEXT VALUE、TODAY NOW DATE YEAR MONTH DAY WEEKDAY DATEADD DATEDIF。读的时候算，不存；写错或循环引用时保存列返回 400；出错的格子在行的 `errors` 里（`#DIV/0!` 等）。列改名时本表和别的表公式里的引用跟着改。
+- **行** `RowOut`：`{ id, rev, seq, created, mtime, values: { 列 id: 值 }, links: { 关联列 id: [{ id, title, missing? }] }, errors? }`。值：文本、日期、单选是字符串，数字是数字，多选和关联是数组，勾选是布尔；公式列是算好的值。写入时按列 id 或列名，值会规整成列的类型（`"1,200"`、`"¥88"`、`"15%"`、`"2026/1/5"`、`"2026年1月5日"` 都认），关联可以写目标记录的名字（第一列）或笔记标题；不合格时 400。改一行只写传上来的那几格（按格合并，后写的为准）。
+- **视图** `TableView`：`{ id, name, filters: [{ column, op, value }], match: all|any, sorts: [{ column, desc }], hidden: [列 id], widths: { 列 id: 像素 } }`。`op`：`eq ne gt gte lt lte contains not_contains empty not_empty in`；多选、关联列的 `eq` 表示含有这一项；日期可以写 `today`、`today-7`、`today+30`。
+- **限制**：每个用户最多 200 张表，每张表最多 120 列、20000 行，一格最多 10000 字。
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/tables` | `{ tables: TableMeta[], trash, seq }`。`TableMeta`：`{ id, name, description, columns, views, rev, seq, created, mtime, rows }`（`rows` 是行数）；`trash` 是回收站里的表（`mtime` 是删除时间，30 天后彻底删除） |
+| `POST /api/tables` | `{ name, description?, columns?: Column[] }`（列不带 id）→ `TableMeta`。同名时自动加编号 |
+| `GET /api/tables/:id` | `TableMeta` |
+| `PATCH /api/tables/:id` | `{ name?, description?, views? }`（`views` 整份替换，没有 id 的视图新建）→ `TableMeta` |
+| `DELETE /api/tables/:id` | 进回收站；别的表指向它的关联列一起删除 |
+| `POST /api/tables/:id/restore` | 从回收站恢复 |
+| `POST /api/tables/:id/columns` | `{ column, after? }`（`column` 可带 `inverseName`：反向列的名字，默认是本表的名字）→ `TableMeta` |
+| `PATCH /api/tables/:id/columns/:col` | 要改的字段；换类型时已有的值按显示的文字转换。改选项时可带 `renames: { 旧名: 新名 }`，已有的值跟着改，删掉的选项从值里去掉。关联列不能改目标 |
+| `DELETE /api/tables/:id/columns/:col` | 删除列（至少留一列） |
+| `POST /api/tables/:id/columns/order` | `{ ids }` 列的新顺序 |
+| `GET /api/tables/:id/columns/:col/candidates?q=` | 关联列的候选：`{ items: [{ id, title }] }`（目标表的行或笔记） |
+| `POST /api/tables/:id/query` | `{ view?, filters?, match?, sorts?, search?, offset?, limit?（≤1000，默认 200）, ids? }` → `{ total, rows: RowOut[] }`。给了 `view` 时用视图的条件，`filters`/`sorts` 优先 |
+| `POST /api/tables/:id/rows` | `{ rows: [{ 列: 值 }], after? }` → `{ rows }`。`after` 是行 id，新行放在它后面，默认放最后；一次最多 1000 行 |
+| `GET /api/tables/:id/rows/:row` | `RowOut` |
+| `PATCH /api/tables/:id/rows/:row` | `{ values: { 列: 值 } }` → `RowOut` |
+| `POST /api/tables/:id/rows/delete` | `{ ids }` → `{ deleted }`。关联到这些行的地方一起断开 |
+| `POST /api/tables/:id/rows/move` | `{ ids, before }`：拖动排序，放到 `before` 这一行前面（null 放最后） |
+| `GET /api/tables/:id/export?format=csv\|xlsx&view=` | 下载（按视图的筛选、排序和显示的列）。CSV 带 BOM |
+| `POST /api/tables/import?filename=&name=&sheet=` | 请求体是 CSV / TSV / .xlsx 文件，新建一张表导入（第一行是列名，列的类型按内容推断）→ `TableMeta` |
+| `POST /api/tables/:id/import?filename=&sheet=` | 往已有的表追加，按列名对应 → `{ added, skippedCells, unknownColumns }` |
+| `GET /api/tables/backlinks?note=` | 关联到这篇笔记的行：`{ links: [{ table, tableName, column, columnName, rows: [{ id, title }] }] }` |
+| `GET /api/tables/changes?since=` | 增量同步：`{ seq, tables（含 deleted）, rows（每行带 tableId、deleted，最多 2000 条）, more }`。`more` 为 true 时用返回的 `seq` 接着拉 |
+
+助理的表格工具：`table_list`（说明里附上全部表格的名字、说明和列，助理据此知道该查哪张表）、`table_query`（筛选、排序、搜索，或者 `group_by` + `aggregates` 分组汇总；日期列可以写「列名:month」按月分组，也可以 year、quarter、week、day）、`table_export`（导出成对话里的文件）直接执行；`table_create`、`table_insert`、`table_update`、`table_import`（把对话里的 CSV / Excel 附件导入成表）有副作用，本轮读过外部内容后要用户确认；`table_alter`（改结构、删整张表）和 `table_delete_rows` 每次都需要用户确认。不让模型写 SQL：查询都是结构化的条件，由服务器执行。
+
 ## 日历聚合
 
 服务器连接用户的 iCloud、飞书、其他 CalDAV 日历和 Google 日历（`src/calendar`），每 10 分钟同步一次（前 30 天到后 120 天，重复事件展开成每一次）存在用户的 SQLite 里，给网页显示、给助理查忙闲。手动修改直接写回原日历（CalDAV 带 `If-Match`，Google 带 etag），被别处改过时返回 409「这个事件刚在别处改过」。CalDAV 密码、Google refresh token 加密保存（和 API Key 一样用 `MASTER_KEY`）。
@@ -430,6 +468,7 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 | `pdf_export` | `job` | 后台导出 PDF 的状态变了（`pending` → `running` → `done` / `error`，不持久化）。`PdfExport`：`{id, noteId, path, title, status, error?, name?, size?, created, doneAt?, stale?}`。完成或失败时，发起导出的设备不在线就推送通知（`kind: "note"`，`notePath`），点开回到那篇笔记 |
 | `note_suggestions_changed` | `noteIds`, `counts`, `newPages` | 页面修改建议有变化（不持久化）：打开着 `noteIds` 里某一页的客户端重新拉 `GET /api/notes/:id/suggestions`，`counts`（笔记 id → 条数）更新笔记列表的小圆点，见 MEMORY_API.md「页面上的建议」 |
 | `calendar_changed` | | 日历同步或修改后有变化（不持久化），日历页重新拉取 |
+| `tables_changed` | `tableId`, `tablesSeq` | 表格有变化（不持久化）：`tableId` 为 null 时是表格清单变了，否则是这张表的结构或行变了 |
 | `mail_changed` | | 邮件检查有新结果或设置有变化（不持久化），设置页重新拉取 |
 | `recent_changed` | `items` | 最近打开有变化（不持久化），整份替换本地列表（见「最近打开」） |
 | `meeting_changed` | `meetingId` | 会议录音转写有进度（不持久化） |

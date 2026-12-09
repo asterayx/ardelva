@@ -41,6 +41,7 @@ import { parentKey, parentTarget, withParent, type PageEntry } from "../../src/n
 import { linkKey } from "../../src/notes/paths";
 import { DEFAULT_TEMPLATES, DEFAULT_TEMPLATES_EN } from "../../src/notes/template";
 import { existsIn, localName } from "../../src/notes/lang";
+import { NoteTableLinks } from "./TableLinks";
 import {
   TagsPanel, TemplatePicker, insertFromTemplate, notesWithTag, renderFromTemplate, setPendingCursor, setPendingLine,
   templatesIn, todayPath, useNoteSettings,
@@ -525,6 +526,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
                     <ChildPages note={note} list={children} onOpen={(p) => { const n = notes.find((x) => x.id === p.id); if (n) open(n); }}
                       onNew={() => setNewPage({ name: "", dir: parentDir(note.path), parent: note })} />
                     <Backlinks note={note} onOpen={open} />
+                    {note.kind === "md" && <NoteTableLinks noteId={note.id} />}
                   </div>
                 </div>
               </div>
@@ -634,7 +636,7 @@ function FormatBar({ get, onAttach, onTemplate, onAI }: { get: () => EditorHandl
       {b(t("待办"), <ListChecks size={15} />, (h) => h.list("todo"))}
       <button className="icon-btn sm due-btn" title={t("到期日（也可以在待办里输入 @明天）")} aria-label={t("到期日")} onMouseDown={(e) => e.preventDefault()} onClick={(e) => get()?.setDue(e.currentTarget)}><CalendarClock size={15} /></button>
       {b(t("链接笔记"), <Brackets size={15} />, (h) => h.wrap("[[", "]]"))}
-      {b(t("表格"), <Table2 size={15} />, (h) => h.insertTable())}
+      {b(t("插入表格"), <Table2 size={15} />, (h) => h.insertTable())}
       {b(t("代码块"), <SquareCode size={15} />, (h) => h.insertCode())}
       {b(t("标签"), <Hash size={15} />, (h) => h.insert("#"))}
       <button className="icon-btn sm" title={t("插入图片或文件")} aria-label={t("插入图片或文件")} onMouseDown={(e) => e.preventDefault()} onClick={onAttach}><Paperclip size={15} /></button>

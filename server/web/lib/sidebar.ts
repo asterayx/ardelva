@@ -9,8 +9,8 @@ const WIDTH = "ardelva.sidebar.width";
 const ORDER = "ardelva.sidebar.order";
 
 /// 主菜单最上面几项（和 iOS 的 MainNavOrder 同名）：拖动调整顺序，记在本机
-export type NavKey = "chats" | "notes" | "plan" | "translate";
-export const NAV_KEYS: NavKey[] = ["chats", "notes", "plan", "translate"];
+export type NavKey = "chats" | "notes" | "tables" | "plan" | "translate";
+export const NAV_KEYS: NavKey[] = ["chats", "notes", "tables", "plan", "translate"];
 /// 认不出的去掉，缺的按默认顺序补在后面
 export function normalizeOrder(v: unknown): NavKey[] {
   const out: NavKey[] = [];
