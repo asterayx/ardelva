@@ -1,0 +1,10 @@
+Ardelva doc-coauthoring skill
+Adapted from the "doc-coauthoring" skill in https://github.com/anthropics/skills (skills/doc-coauthoring),
+Copyright Anthropic, PBC, licensed under the Apache License, Version 2.0 (see LICENSE.txt; the
+repository README states the skills in it are Apache 2.0).
+
+Changes by Ardelva: SKILL.md was rewritten (Chinese and English versions) for Ardelva's tools. The
+document is drafted as a page in the user's notes (note_create / note_edit) instead of an artifact or
+local file; context comes from the knowledge base, memory, mail, calendar, web pages and uploaded files;
+reader testing is done by the user in a new conversation, because Ardelva has no sub-agents; the
+finished page can be exported, or turned into a Word document with the docx skill.
