@@ -8,6 +8,7 @@ import {
   Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarCheck, FileText, MessagesSquare, MessageSquare,
   ChevronDown, ChevronRight, Plus, FolderPlus, Trash2, Settings2, type LucideIcon,
 } from "lucide-react";
+import { NoteIcon } from "./notes/NoteIcon";
 import { useStore } from "../lib/store";
 import { useRecent } from "../lib/recent";
 import { useNotes } from "../lib/notes";
@@ -51,11 +52,11 @@ export function Sidebar({ open }: { open: boolean }) {
   // 笔记和对话按打开时间混排；删掉的不显示
   const recent = useMemo(() => {
     const byId = new Map(conversations.map((c) => [c.id, c]));
-    const out: { key: string; href: string; title: string; tip: string; kind: "note" | "conv"; id: string }[] = [];
+    const out: { key: string; href: string; title: string; tip: string; kind: "note" | "conv"; id: string; icon?: string }[] = [];
     for (const it of recentItems) {
       if (it.kind === "note") {
         const n = notes[it.id];
-        if (n && !n.deleted) out.push({ key: `n:${n.id}`, href: `/notes/${n.id}`, title: n.path.split("/").pop()!.replace(/\.md$/i, ""), tip: n.path, kind: "note", id: n.id });
+        if (n && !n.deleted) out.push({ key: `n:${n.id}`, href: `/notes/${n.id}`, title: n.path.split("/").pop()!.replace(/\.md$/i, ""), tip: n.path, kind: "note", id: n.id, icon: n.icon });
       } else {
         const c = byId.get(it.id);
         if (c) out.push({ key: `c:${c.id}`, href: `/c/${c.id}`, title: c.title || t("新对话"), tip: t("对话：{title}", { title: c.title || t("新对话") }), kind: "conv", id: c.id });
@@ -138,7 +139,7 @@ export function Sidebar({ open }: { open: boolean }) {
             <Link key={r.key} href={r.href} className={`conv-item recent-item ${location === r.href ? "active" : ""}`} title={r.tip}>
               <div className="conv-title">
                 {r.kind === "note"
-                  ? <FileText size={13} className="recent-icon" aria-label={t("笔记")} />
+                  ? <NoteIcon icon={r.icon} size={13} className="recent-icon" />
                   : <MessageSquare size={13} className="recent-icon conv" aria-label={t("对话")} />}
                 <span>{r.title}</span>
                 {r.kind === "conv" && runs[r.id] && <i className="live-dot" title={t("正在运行")} />}

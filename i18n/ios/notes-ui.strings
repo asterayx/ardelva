@@ -295,3 +295,12 @@
 "有记忆建议" = "Has memory suggestions";
 "小节已不在" = "Section gone";
 "在页面上查看" = "View on the page";
+
+/* 笔记图标 */
+"图标…" = "Icon…";
+"图标" = "Icons";
+"「%@」的图标" = "Icon for “%@”";
+"去掉图标" = "Remove icon";
+"其他 emoji：粘贴或用系统 emoji 键盘输入" = "Other emoji: paste one or use the emoji keyboard";
+"使用" = "Use";
+"设置图标失败" = "Couldn’t set the icon";

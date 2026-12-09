@@ -289,10 +289,15 @@ struct NotesFolderView: View {
             let isOpen = SidebarNoteTree.decode(openFolders).contains(NotePaths.key(it.path))
             Button { toggleFolder(it.path) } label: {
                 HStack(spacing: 12) {
+                    // 打开的：实心、强调色、名字加粗；收起的：灰色空心
                     Image(systemName: isOpen ? "folder.fill" : "folder")
-                        .foregroundStyle(Color.accentColor)
+                        .foregroundStyle(isOpen ? Color.accentColor : Theme.tertiaryInk)
                         .frame(width: 26)
-                    Text(it.name).appFont(.body).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.tail)
+                    Text(it.name).appFont(.body, weight: isOpen ? FontWeight.semibold : nil).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.tail)
+                    Image(systemName: "chevron.right")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(Theme.tertiaryInk)
+                        .rotationEffect(.degrees(isOpen ? 90 : 0))
                     Spacer(minLength: 0)
                 }
                 .padding(.leading, indent)
@@ -304,6 +309,7 @@ struct NotesFolderView: View {
             Button { open(it.path) } label: {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
+                        if let icon = notes.icon(it) { NoteIconView(icon: icon, font: .body) }
                         Text(it.displayName).appFont(.body, weight: .medium).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.tail)
                         // 这一页上有待确认的记忆建议
                         if NoteSuggestionStore.shared.count(forPath: it.path) > 0 {
@@ -454,6 +460,7 @@ struct NoteDetailView: View {
     @State private var showOutline = false
     @State private var showQuickOpen = false
     @State private var showProps = false
+    @State private var showIconPicker = false
     @State private var pickTemplate = false
     @State private var cursor = 0
     @State private var selection = NSRange(location: 0, length: 0)
@@ -628,6 +635,7 @@ struct NoteDetailView: View {
                         Button("开始会议记录", systemImage: "waveform") { startMeeting() }
                     }
                     Button("属性", systemImage: "list.bullet.rectangle") { save(); showProps = true }
+                    Button("图标…", systemImage: "face.smiling") { save(); showIconPicker = true }
                     Button("插入模板", systemImage: "doc.on.doc") { save(); pickTemplate = true }
                     Button("快速打开", systemImage: "doc.text.magnifyingglass") { save(); showQuickOpen = true }
                     Button("反向链接", systemImage: "link") { save(); showBacklinks = true }
@@ -692,6 +700,13 @@ struct NoteDetailView: View {
                                 // 回助理接着说（同一个对话、同一个位置）
                                 pendingAgent = AgentRequest(selection: c.anchor?.text ?? "", text: text, anchor: c.anchor)
                             })
+        }
+        .sheet(isPresented: $showIconPicker) {
+            NoteIconPicker(name: NotePaths.baseName(path), current: NotePaths.iconProp(text)) { setIcon($0) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .noteIconPicked)) { n in
+            guard let c = n.object as? NoteIconChange, NotePaths.key(c.path) == NotePaths.key(path) else { return }
+            setIcon(c.icon)
         }
         .sheet(isPresented: $showProps) {
             PropertiesSheet(text: text) { new in
@@ -990,6 +1005,15 @@ struct NoteDetailView: View {
             }
             exportLocally()
         }
+    }
+
+    /// 改这篇的图标（写进属性 icon），和「属性」面板一样直接改内容
+    private func setIcon(_ icon: String?) {
+        let next = NotePaths.withIcon(text, icon)
+        guard next != text else { return }
+        text = next
+        reloadToken += 1
+        save()
     }
 
     /// 在手机上排版（很快，不用后台任务）

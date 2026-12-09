@@ -128,6 +128,26 @@ final class NotesStore {
         return list
     }
 
+    @ObservationIgnored private var iconCache: [String: (Date, String?)] = [:]
+
+    /// frontmatter 的 icon（emoji 或内置图标名；按修改时间缓存，只读文件开头）
+    func icon(_ it: Item) -> String? {
+        guard it.isMarkdown else { return nil }
+        if let c = iconCache[it.path], c.0 == it.modified { return c.1 }
+        var v: String?
+        if let h = try? FileHandle(forReadingFrom: url(it.path)) {
+            defer { try? h.close() }
+            if let d = try? h.read(upToCount: 4096) { v = NotePaths.iconProp(String(decoding: d, as: UTF8.self)) }
+        }
+        iconCache[it.path] = (it.modified, v)
+        return v
+    }
+
+    /// 按路径找（最近打开的列表用）
+    func icon(path: String) -> String? {
+        items.first(where: { $0.path == path }).flatMap { icon($0) }
+    }
+
     private static let recentKey = "notes.recent"
     /// 最近打开的笔记路径（最新的在前）。云端模式下合并了服务器的「最近打开」（按账号同步，别的设备、网页打开的也在里面）
     var recent: [String] {

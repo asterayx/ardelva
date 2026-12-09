@@ -125,6 +125,14 @@ export function parseAliases(md: string): string[] {
   return [...new Set([...frontmatterList(fm, "aliases"), ...frontmatterList(fm, "alias")])];
 }
 
+/// 图标：frontmatter 的 icon（emoji 或内置图标名，见 icons.ts）；没有时为 null
+export function parseIconProp(md: string): string | null {
+  if (!md.startsWith("---")) return null;
+  const [fm] = splitFrontmatter(md);
+  const v = /^icon:[ \t]*(.+?)[ \t]*$/m.exec(fm)?.[1]?.replace(/^["']+|["']+$/g, "").trim();
+  return v || null;
+}
+
 /// 标签：正文里的 #标签（支持中文和 a/b 层级）+ frontmatter 的 tags
 export function parseTags(md: string): string[] {
   const [fm, body] = splitFrontmatter(md);

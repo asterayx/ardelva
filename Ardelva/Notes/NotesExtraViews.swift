@@ -118,6 +118,162 @@ struct TemplatePickerSheet: View {
     }
 }
 
+// MARK: - 笔记图标
+
+/// 笔记图标：frontmatter 的 icon 属性，emoji 或内置图标名。名字表和网页一样（server/src/notes/icons.ts），网页用 lucide，这里用 SF Symbols
+enum NoteIcon: Equatable {
+    case symbol(String)
+    case emoji(String)
+
+    /// 内置图标名 → SF Symbol（顺序就是选择面板里的顺序）
+    static let symbols: [(name: String, sf: String)] = [
+        ("star", "star"), ("flag", "flag"), ("bookmark", "bookmark"), ("heart", "heart"),
+        ("lightbulb", "lightbulb"), ("target", "target"), ("sparkles", "sparkles"), ("trophy", "trophy"),
+        ("briefcase", "briefcase"), ("book", "book"), ("pencil", "pencil"), ("calendar", "calendar"),
+        ("users", "person.2"), ("building", "building.2"), ("mail", "envelope"), ("phone", "phone"),
+        ("code", "chevron.left.forwardslash.chevron.right"), ("chart", "chart.bar"), ("globe", "globe"), ("lock", "lock"),
+        ("shield", "shield"), ("bell", "bell"), ("megaphone", "megaphone"), ("check", "checkmark.circle"),
+        ("flame", "flame"), ("zap", "bolt"), ("coffee", "cup.and.saucer"), ("music", "music.note"),
+        ("camera", "camera"), ("home", "house"), ("pin", "mappin.and.ellipse"), ("gift", "gift"),
+        ("school", "graduationcap"), ("send", "paperplane"), ("tag", "tag"), ("cart", "cart"),
+        ("money", "dollarsign.circle"), ("leaf", "leaf"), ("puzzle", "puzzlepiece"), ("plane", "airplane"),
+        ("palette", "paintpalette"), ("wrench", "wrench.and.screwdriver"), ("cloud", "cloud"), ("sun", "sun.max"), ("moon", "moon"),
+    ]
+    private static let byName = Dictionary(uniqueKeysWithValues: symbols.map { ($0.name, $0.sf) })
+
+    /// 选择面板里的常用 emoji（和网页一样）
+    static let emojis = [
+        "📄", "📝", "📌", "📎", "📚", "📖", "🗂️", "📁", "🗒️", "✅", "☑️", "⭐",
+        "🚀", "💡", "🎯", "🔥", "⚡", "🏆", "🎉", "💼", "📈", "📊", "💰", "🧾",
+        "🤝", "👥", "🧑‍💻", "🏢", "🏠", "🌏", "✈️", "🚗", "📅", "⏰", "📞", "✉️",
+        "💬", "🔒", "🔑", "🛠️", "⚙️", "🧪", "🧠", "❤️", "🌱", "☕", "🎵", "📷",
+    ]
+
+    /// 属性值 → 图标：内置名字，否则取第一个字形（emoji 或一个字）
+    static func parse(_ value: String?) -> NoteIcon? {
+        let v = (value ?? "").trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "\"'"))
+        guard !v.isEmpty else { return nil }
+        if let sf = byName[v.lowercased()] { return .symbol(sf) }
+        return v.first.map { .emoji(String($0)) }
+    }
+}
+
+/// 笔记名前面的图标：设了 icon 就显示它（内置图标用强调色），否则显示 fallback
+struct NoteIconView: View {
+    let icon: String?
+    var font: Font = .subheadline
+    var fallback = "doc.text"
+    var tint: Color = Theme.tertiaryInk
+
+    var body: some View {
+        switch NoteIcon.parse(icon) {
+        case .emoji(let t): Text(t).font(font).accessibilityHidden(true)
+        case .symbol(let sf): Image(systemName: sf).font(font).foregroundStyle(Color.accentColor).accessibilityHidden(true)
+        case nil: Image(systemName: fallback).font(font).foregroundStyle(tint).accessibilityHidden(true)
+        }
+    }
+}
+
+extension Notification.Name {
+    /// 给打开着的那篇选了图标（object 是 NoteIconChange）：编辑器自己改内容，避免和正在输入的内容冲突
+    static let noteIconPicked = Notification.Name("ardelva.noteIconPicked")
+}
+
+struct NoteIconChange { let path: String; let icon: String? }
+
+extension NotesStore {
+    /// 设置 / 去掉一篇笔记的图标：打开着的交给编辑器，其他的直接改文件
+    func setIcon(_ path: String, _ icon: String?) throws {
+        if let v = visiblePath, NotePaths.key(v) == NotePaths.key(path) {
+            NotificationCenter.default.post(name: .noteIconPicked, object: NoteIconChange(path: path, icon: icon))
+            return
+        }
+        let text = read(path)
+        let next = NotePaths.withIcon(text, icon)
+        if next != text { try write(path, next) }
+    }
+}
+
+/// 选图标：内置图标、常用 emoji、自己输入任意 emoji，或者去掉
+struct NoteIconPicker: View {
+    let name: String
+    let current: String?
+    var onPick: (String?) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var custom = ""
+
+    private let columns = [GridItem(.adaptive(minimum: 40), spacing: 6)]
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 10) {
+                    Text("图标").appFont(.caption).foregroundStyle(Theme.tertiaryInk)
+                    LazyVGrid(columns: columns, spacing: 6) {
+                        ForEach(NoteIcon.symbols.indices, id: \.self) { i in
+                            let s = NoteIcon.symbols[i]
+                            cell(selected: current == s.name, label: s.name) {
+                                Image(systemName: s.sf).font(.system(size: 18))
+                            } action: { pick(s.name) }
+                        }
+                    }
+                    Text("Emoji").appFont(.caption).foregroundStyle(Theme.tertiaryInk).padding(.top, 6)
+                    LazyVGrid(columns: columns, spacing: 6) {
+                        ForEach(NoteIcon.emojis, id: \.self) { e in
+                            cell(selected: current == e, label: e) {
+                                Text(e).font(.system(size: 22))
+                            } action: { pick(e) }
+                        }
+                    }
+                    HStack {
+                        TextField(String(localized: "其他 emoji：粘贴或用系统 emoji 键盘输入"), text: $custom)
+                            .textFieldStyle(.roundedBorder)
+                            .onSubmit(useCustom)
+                        Button("使用", action: useCustom).disabled(NoteIcon.parse(custom) == nil)
+                    }
+                    .padding(.top, 6)
+                }
+                .padding()
+            }
+            .navigationTitle(String(localized: "「\(name)」的图标"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                if current != nil {
+                    ToolbarItem(placement: .destructiveAction) { Button("去掉图标") { pick(nil) } }
+                }
+            }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func useCustom() {
+        switch NoteIcon.parse(custom) {
+        case .emoji(let t): pick(t)
+        case .symbol: pick(custom.trimmingCharacters(in: .whitespaces).lowercased())
+        case nil: break
+        }
+    }
+
+    private func pick(_ v: String?) {
+        dismiss()
+        onPick(v)
+    }
+
+    private func cell<L: View>(selected: Bool, label: String, @ViewBuilder content: () -> L, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            content()
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .foregroundStyle(selected ? Color.accentColor : Theme.secondaryInk)
+                .background(selected ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).stroke(selected ? Color.accentColor : .clear, lineWidth: 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(label)
+    }
+}
+
 // MARK: - 属性
 
 struct PropertiesSheet: View {

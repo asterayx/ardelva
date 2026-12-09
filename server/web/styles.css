@@ -1504,3 +1504,27 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
   .home-tree .tree-row { height: 44px; font-size: 16px; }
   .notes-home-tabs button { padding: 6px 12px; font-size: 14px; }
 }
+
+/* 文件树：文件夹开合更明显（打开的箭头转下、图标和名字变色），打开的文件夹里的内容左边有一条细线 */
+.tree-row .folder-ico { color: var(--ink-3); transition: color .15s; }
+.tree-row.dir .chev { transition: transform .15s ease; }
+.tree-row.dir.open .chev { transform: rotate(90deg); color: var(--ink-2); }
+.tree-row.dir.open .folder-ico { color: var(--accent); }
+.tree-row.dir.open .name { color: var(--ink); font-weight: 500; }
+.tree-children { position: relative; }
+.tree-children::before { content: ""; position: absolute; left: var(--guide); top: 0; bottom: 4px; width: 1px; background: var(--hairline-strong); pointer-events: none; }
+.side-tree .tree-children::before { margin-left: 8px; }
+/* 笔记图标（frontmatter 的 icon） */
+.note-emoji { display: inline-flex; align-items: center; justify-content: center; flex: none; line-height: 1; font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif; }
+.note-icon-set { color: var(--accent); }
+.icon-picker { display: flex; flex-direction: column; gap: 8px; }
+.icon-picker-label { font-size: 12px; color: var(--ink-3); margin-top: 4px; }
+.icon-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(34px, 1fr)); gap: 4px; }
+.icon-cell { height: 34px; border: 1px solid transparent; border-radius: 8px; background: none; color: var(--ink-2); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; }
+.icon-cell.emoji { font-size: 19px; font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif; }
+.icon-cell:hover { background: rgba(127, 120, 105, 0.1); color: var(--ink); }
+.icon-cell.on { border-color: var(--accent); background: var(--accent-soft); color: var(--accent); }
+.icon-custom { display: flex; gap: 8px; margin-top: 6px; }
+.icon-custom .input { flex: 1; }
+.crumb-icon { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; margin-right: 4px; vertical-align: -5px; border: 0; border-radius: 6px; background: none; color: var(--ink-3); cursor: pointer; padding: 0; }
+.crumb-icon:hover { background: rgba(127, 120, 105, 0.12); color: var(--ink); }

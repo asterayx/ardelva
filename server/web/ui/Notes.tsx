@@ -9,7 +9,7 @@ import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, FolderPlus, History, FolderTree,
   Link2, Paperclip, Pencil, BookOpen, Search, Trash2, Download, Bold, Italic, Heading, List, ListChecks, ListOrdered, Hash, Brackets, X,
   ListTree, Command as CommandIcon, SquarePen, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput, RotateCcw, Table2, SquareCode, FileDown, Loader2, Undo2, Redo2,
-  RefreshCw,
+  RefreshCw, Smile,
 } from "lucide-react";
 import { undo, redo } from "@codemirror/commands";
 import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
@@ -27,6 +27,7 @@ import { MeetingsAPI, meetingOfNote, useMeetings } from "../lib/meetings";
 import { useStore } from "../lib/store";
 import { useSuggestions } from "../lib/suggestions";
 import { HomeTree, RowMenu, revealFolder, treeActions } from "./notes/Tree";
+import { NoteIcon, registerIconEditor } from "./notes/NoteIcon";
 import { useSidebar } from "../lib/sidebar";
 import type { TaskItem } from "../lib/todo";
 import { CommandPalette, QuickSwitcher, touchRecent, type Command } from "./notes/Palette";
@@ -74,6 +75,12 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const [history, setHistory] = useState<NoteMeta | null>(null);
   const [error, setError] = useState<string | null>(null);
   const editor = useRef<EditorHandle | null>(null);
+  // 改这篇的图标时直接改编辑器里的内容
+  useEffect(() => {
+    if (!note || note.kind !== "md") return;
+    registerIconEditor({ id: note.id, view: () => editor.current?.view ?? null });
+    return () => registerIconEditor(null);
+  }, [note?.id, note?.kind]);
   // 导出 PDF：先保存，再交给服务器在后台生成（不锁笔记，也不用等）；完成后在菜单里下载
   const pdfJob = usePdfExports((st) => (note ? st.byNote[note.id] : undefined));
   useEffect(() => { if (note?.kind === "md") void PdfExportsAPI.refresh(note.id); }, [note?.id, note?.kind]);
@@ -410,6 +417,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       }
       list.push(
         { id: "rename", label: t("重命名"), icon: <Pencil size={15} />, run: () => treeActions.rename(note) },
+        ...(note.kind === "md" ? [{ id: "icon", label: t("图标…"), icon: <Smile size={15} />, run: () => treeActions.setIcon(note) }] : []),
         { id: "move", label: t("移动到文件夹…"), icon: <FolderInput size={15} />, run: () => treeActions.moveTo(note) },
         { id: "delete", label: note.kind === "md" ? t("删除这篇") : t("删除这个附件"), icon: <Trash2 size={15} />, run: () => treeActions.remove(note) },
       );
@@ -474,7 +482,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           }) : parentDir(note.path) && parentDir(note.path)!.split("/").map((seg, i, all) => {
             const dir = all.slice(0, i + 1).join("/");
             return <span key={dir}><button className="crumb-link" title={t("在文件树里打开「{name}」", { name: dir })} onClick={() => revealFolder(dir)}>{seg}</button> / </span>;
-          })}{baseName(note.path)}</span> : <span className="hide-mobile">{t("知识库")}</span>} capsule={note ? undefined : t("知识库")} bordered>
+          })}{note.kind === "md" && <button className="crumb-icon" title={t("图标…")} aria-label={t("图标…")} onClick={() => treeActions.setIcon(note)}><NoteIcon icon={note.icon} size={15} /></button>}{baseName(note.path)}</span> : <span className="hide-mobile">{t("知识库")}</span>} capsule={note ? undefined : t("知识库")} bordered>
             {note && <SaveBadge state={saveState} />}
             {note && pdfJob && <PdfBadge job={pdfJob} />}
             {note?.kind === "md" && <button className={`icon-btn ${reading ? "on" : ""}`} title={reading ? t("编辑") : t("阅读")} aria-label={reading ? t("编辑") : t("阅读")} aria-pressed={reading} onClick={() => setReading((r) => !r)}>{reading ? <Pencil size={16} /> : <BookOpen size={16} />}</button>}
@@ -578,6 +586,7 @@ function NoteMenu({ note, pdf, onExport, onRename, onHistory, onMove, onReset, o
   const md = note.kind === "md";
   return <RowMenu items={[
     { label: t("重命名"), icon: Pencil, run: onRename },
+    ...(md ? [{ label: t("图标…"), icon: Smile, run: () => treeActions.setIcon(note) }] : []),
     { label: t("移动到…"), icon: FolderInput, run: onMove },
     ...(md ? [
       { label: t("历史版本"), icon: History, run: onHistory },

@@ -444,6 +444,8 @@ export interface NoteMeta {
   tags: string[];
   /// frontmatter 里的别名（快速切换、[[ 补全时也按别名找）；没有时省略
   aliases?: string[];
+  /// frontmatter 的 icon：emoji 或内置图标名（src/notes/icons.ts）；没有时省略
+  icon?: string;
 }
 
 /// 保存一篇 Markdown 的结果

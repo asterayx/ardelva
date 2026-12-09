@@ -28,7 +28,7 @@ import { DEFAULT_TEMPLATES, DEFAULT_TEMPLATES_EN, OBSOLETE_TEMPLATES, dailyPath,
 export type { NoteKind, NoteMeta, SaveResult, TrashEntry, TrashItem } from "./types";
 import {
   MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, baseName, conflictPath, isMarkdown, linkKey, noteTitle, normalizePath,
-  parentDir, parseAliases, parseLinks, parseTags, pathKey, resolveLink, rewriteLinks, safeFileName, sha256Hex,
+  parentDir, parseAliases, parseIconProp, parseLinks, parseTags, pathKey, resolveLink, rewriteLinks, safeFileName, sha256Hex,
 } from "./paths";
 
 type Row = {
@@ -162,10 +162,12 @@ export class NotesService {
   private nextSeq(): number { return this.seq() + 1; }
 
   private meta(r: Row): NoteMeta {
+    const icon = r.kind === "md" && r.content ? parseIconProp(r.content) : null;
     return {
       id: r.id, path: r.path, kind: r.kind as NoteKind, rev: r.rev, seq: r.seq, hash: r.hash, size: r.size,
       mtime: r.mtime, deleted: !!r.deleted, title: r.title, tags: safeJSON<string[]>(r.tags, []),
       ...(r.kind === "md" && r.content?.startsWith("---") ? { aliases: parseAliases(r.content) } : {}),
+      ...(icon ? { icon } : {}),
     };
   }
 

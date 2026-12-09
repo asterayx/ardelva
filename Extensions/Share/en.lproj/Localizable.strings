@@ -136,6 +136,7 @@
 "「%@」是旧版 Office 格式，请在 Office 或 WPS 中另存为 .%@x 后再试。" = "\"%1$@\" is in an old Office format. Save it as .%2$@x in Office or WPS and try again.";
 "「%@」有密码保护，请先解除密码。" = "\"%@\" is password-protected. Remove the password first.";
 "「%@」朗读失败，已改用系统声音：%@" = "Read-aloud with \"%1$@\" failed, switched to the system voice: %2$@";
+"「%@」的图标" = "Icon for “%@”";
 "「%@」的录音已暂停，回到 Ardelva 点「继续录音」。" = "Recording of “%@” is paused. Go back to Ardelva and tap Resume recording.";
 "「%@」识别失败：%@" = "Transcription with \"%1$@\" failed: %2$@";
 "「%@」请先在对应的 Apple App 中导出为 Word / Excel / PowerPoint 或 PDF。" = "Export \"%@\" to Word / Excel / PowerPoint or PDF in its Apple app first.";
@@ -248,6 +249,7 @@
 "你写的每一条都保留了；原始记录放在最后的折叠块里。时间点可以点开转写稿对应的段落。" = "Everything you wrote is kept; the original notes are in a collapsed block at the end. Tap a timestamp to open that part of the transcript.";
 "你好，我是 Ardelva。今天有什么可以帮你的？" = "Hi, I'm Ardelva. What can I do for you today?";
 "你对这个模板的修改会被替换成默认内容；之后可以在历史版本里找回。" = "Your changes to this template will be replaced with the default content; you can get them back from version history.";
+"使用" = "Use";
 "使用访问令牌" = "Use an access token";
 "使用这个令牌" = "Use this token";
 "例如：用户住在上海浦东，在一家咨询公司做产品经理" = "e.g. The user lives in Pudong, Shanghai, and is a product manager at a consulting firm";
@@ -299,6 +301,7 @@
 "关闭图片输入后，照片和扫描件只发送 OCR 识别出的文字。Word / Excel / PPT / PDF 始终在手机上转成文字发送。" = "With image input off, photos and scans are sent as OCR text only. Word / Excel / PowerPoint / PDF files are always converted to text on the phone.";
 "其他" = "Other";
 "其他 IMAP 邮箱" = "Other IMAP mailbox";
+"其他 emoji：粘贴或用系统 emoji 键盘输入" = "Other emoji: paste one or use the emoji keyboard";
 "其他笔记里指向它的 [[链接]] 会自动更新。" = "[[Links]] to it in other notes will be updated automatically.";
 "其他设备上也会删除。删掉的内容放进回收站，可以恢复。" = "It will also be deleted on your other devices. Deleted items go to the Trash and can be restored.";
 "其他邮箱" = "other mailbox";
@@ -391,6 +394,7 @@
 "历史版本需要登录云端" = "Version history requires signing in to the cloud";
 "原文" = "Source";
 "原文档" = "Source document";
+"去掉图标" = "Remove icon";
 "去掉日期" = "Remove date";
 "去编辑" = "Edit";
 "参数" = "Parameters";
@@ -456,6 +460,8 @@
 "回收站是空的" = "Trash is empty";
 "回收站需要登录云端" = "Trash requires signing in to the cloud";
 "回答" = "Answer";
+"图标" = "Icons";
+"图标…" = "Icon…";
 "图片" = "Image";
 "图片 · 含文字" = "Image · contains text";
 "图片加载失败" = "Image failed to load";
@@ -1252,6 +1258,7 @@
 "设为核心" = "Make core";
 "设置" = "Settings";
 "设置到期时间" = "Set an expiry date";
+"设置图标失败" = "Couldn’t set the icon";
 "设置开机打开失败：%@" = "Couldn't set open at login: %@";
 "设置通知" = "Set notification";
 "访问令牌" = "Access token";

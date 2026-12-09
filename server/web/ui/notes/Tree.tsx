@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { create } from "zustand";
 import { navigate } from "wouter/use-browser-location";
 import {
-  ChevronDown, ChevronRight, FilePlus, FileText, Folder, FolderInput, FolderOpen, FolderPlus, Image as ImageIcon, MoreHorizontal, Paperclip, Pencil, Search, Trash2, X,
+  ChevronDown, ChevronRight, FilePlus, FileText, Folder, FolderInput, FolderOpen, FolderPlus, Image as ImageIcon, MoreHorizontal, Paperclip, Pencil, Search, Smile, Trash2, X,
 } from "lucide-react";
 import { lang, t } from "../../lib/i18n";
 import { NotesAPI, baseName, normalizePath, parentDir, safeFileName, useNotes, type NoteMeta } from "../../lib/notes";
@@ -16,6 +16,7 @@ import { useNewPageRequest } from "../../lib/newPage";
 import { useSidebar } from "../../lib/sidebar";
 import { Modal, errorText, useConfirm } from "../common";
 import { MoveToDialog } from "./MoveTo";
+import { NoteIcon, NoteIconPicker } from "./NoteIcon";
 import { TrashModal } from "./Trash";
 import { NoteSettingsModal, useNoteSettings } from "./Templates";
 
@@ -55,9 +56,11 @@ interface TreeUI {
   deleting: Target | null;
   trash: boolean;
   settings: boolean;
+  /// 选图标的笔记
+  icon: NoteMeta | null;
   error: string | null;
 }
-const useTreeUI = create<TreeUI>(() => ({ dialog: null, moving: null, deleting: null, trash: false, settings: false, error: null }));
+const useTreeUI = create<TreeUI>(() => ({ dialog: null, moving: null, deleting: null, trash: false, settings: false, icon: null, error: null }));
 const fail = (e: unknown) => useTreeUI.setState({ error: errorText(e) });
 
 /// 打开着的笔记（地址 /notes/:id）
@@ -74,6 +77,8 @@ export const treeActions = {
   moveTo: (target: Target) => useTreeUI.setState({ moving: target }),
   remove: (target: Target) => useTreeUI.setState({ deleting: target }),
   trash: () => useTreeUI.setState({ trash: true }),
+  /// 选图标（emoji 或内置图标，写进笔记的 icon 属性）
+  setIcon: (n: NoteMeta) => useTreeUI.setState({ icon: n }),
   settings: () => useTreeUI.setState({ settings: true }),
   async move(from: Target, toDir: string) {
     const path = typeof from === "string" ? from : from.path;
@@ -158,6 +163,7 @@ export function TreeDialogs() {
         {dialog.kind === "rename" && typeof dialog.target !== "string" && dialog.target?.kind === "md" && <p className="page-sub" style={{ margin: "8px 0 0" }}>{t("其他笔记里指向它的 [[链接]] 会自动更新。")}</p>}
       </Modal>
     )}
+    {ui.icon && <NoteIconPicker note={ui.icon} onClose={() => useTreeUI.setState({ icon: null })} onError={fail} />}
     {ui.moving && <MoveToDialog target={ui.moving} notes={notes} onClose={() => useTreeUI.setState({ moving: null })}
       onMove={(dir) => { const m = ui.moving!; useTreeUI.setState({ moving: null }); void treeActions.move(m, dir); }} />}
     {ui.trash && <TrashModal onClose={() => useTreeUI.setState({ trash: false })} onOpen={(nid) => navigate(`/notes/${nid}`)} />}
@@ -318,14 +324,14 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
   if (node.dir) {
     return (
       <div>
-        <div ref={rowRef} className={`tree-row dir ${over ? "drop" : ""}`} style={pad} draggable
+        <div ref={rowRef} className={`tree-row dir ${isOpen ? "open" : ""} ${over ? "drop" : ""}`} style={pad} draggable aria-expanded={isOpen}
           onDragStart={(e) => e.dataTransfer.setData("application/x-note", `dir:${node.path}`)}
           onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
           onDrop={(e) => { setOver(false); onDropTo(e, node.path, p.notes, treeActions.move); }}
           onContextMenu={(e) => { e.preventDefault(); setMenu(true); }}
           onClick={() => p.toggle(node.path.toLowerCase())}>
-          {isOpen ? <ChevronDown size={13} className="chev" /> : <ChevronRight size={13} className="chev" />}
-          {isOpen ? <FolderOpen size={15} /> : <Folder size={15} />}
+          <ChevronRight size={13} className="chev" />
+          {isOpen ? <FolderOpen size={15} className="folder-ico" /> : <Folder size={15} className="folder-ico" />}
           <span className="name">{node.name}</span>
           <RowMenu open={menu} setOpen={setMenu} items={[
             { label: t("新建笔记"), icon: FilePlus, run: () => treeActions.newPage(node.path) },
@@ -335,7 +341,12 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
             { label: t("删除"), icon: Trash2, run: () => treeActions.remove(node.path), danger: true },
           ]} />
         </div>
-        {isOpen && <TreeView {...p} node={node} depth={depth + 1} />}
+        {isOpen && (
+          // 左边一条细线把这个文件夹里的内容连起来，一眼看出哪些在里面
+          <div className="tree-children" style={{ ["--guide" as string]: `${12 + depth * 14}px` }}>
+            <TreeView {...p} node={node} depth={depth + 1} />
+          </div>
+        )}
       </div>
     );
   }
@@ -347,11 +358,12 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
       onContextMenu={(e) => { e.preventDefault(); setMenu(true); }}
       onClick={() => p.onOpen(n)}>
       <span className="chev-space" />
-      <Icon size={15} />
+      {n.kind === "md" ? <NoteIcon icon={n.icon} /> : <Icon size={15} />}
       <span className="name">{n.kind === "md" ? baseName(n.path) : node.name}</span>
       {suggested > 0 && <span className="suggest-dot" title={t("{n} 条记忆建议等待确认", { n: suggested })} aria-label={t("{n} 条记忆建议等待确认", { n: suggested })} />}
       <RowMenu open={menu} setOpen={setMenu} items={[
         { label: t("重命名"), icon: Pencil, run: () => treeActions.rename(n) },
+        ...(n.kind === "md" ? [{ label: t("图标…"), icon: Smile, run: () => treeActions.setIcon(n) }] : []),
         { label: t("移动到…"), icon: FolderInput, run: () => treeActions.moveTo(n) },
         { label: n.kind === "md" ? t("删除") : t("删除附件"), icon: Trash2, run: () => treeActions.remove(n), danger: true },
       ]} />

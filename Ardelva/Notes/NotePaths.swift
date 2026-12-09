@@ -221,6 +221,44 @@ enum NotePaths {
         return (frontmatterList(fm, key: "aliases") + frontmatterList(fm, key: "alias")).filter { seen.insert($0).inserted }
     }
 
+    /// frontmatter 的 icon：emoji 或内置图标名（NoteIcon）；没有时 nil（和服务器 parseIconProp 一致）
+    static func iconProp(_ text: String) -> String? {
+        guard let fm = frontmatter(text) else { return nil }
+        for line in fm.components(separatedBy: "\n") where line.hasPrefix("icon:") {
+            let v = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                .trimmingCharacters(in: CharacterSet(charactersIn: "\"'")).trimmingCharacters(in: .whitespaces)
+            return v.isEmpty ? nil : v
+        }
+        return nil
+    }
+
+    /// 改笔记的 icon 属性（nil 去掉）：只动这一行；去掉后 frontmatter 空了就整个去掉（和服务器 withNoteIcon 一致）
+    static func withIcon(_ text: String, _ icon: String?) -> String {
+        let v = icon?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var line: String?
+        if !v.isEmpty {
+            let quote = v.first.map { "\t #&*!|>'\"%@`{[-?:,".contains($0) } == true || v.contains(": ") || v.contains(" #")
+            line = "icon: " + (quote ? "\"" + v.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\"" : v)
+        }
+        var lines = text.components(separatedBy: "\n")
+        let isFence = { (l: String) in l.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r")) == "---" }
+        guard let first = lines.first, isFence(first), let end = lines.indices.dropFirst().first(where: { isFence(lines[$0]) }) else {
+            return line.map { "---\n\($0)\n---\n\n" + text } ?? text
+        }
+        var fm = Array(lines[1..<end])
+        if let i = fm.firstIndex(where: { $0.hasPrefix("icon:") }) {
+            if let line { fm[i] = line } else { fm.remove(at: i) }
+        } else if let line {
+            fm.insert(line, at: 0)
+        } else {
+            return text
+        }
+        lines = Array(lines[(end + 1)...])
+        let rest = lines.joined(separator: "\n")
+        if fm.isEmpty { return rest.hasPrefix("\n") ? String(rest.dropFirst()) : rest }
+        return "---\n" + fm.joined(separator: "\n") + "\n---\n" + rest
+    }
+
     private static let tagRegex = try! NSRegularExpression(pattern: #"(?:^|[\s(（，,。])#(?!(?=[0-9A-Fa-f]{0,7}\d)(?:[0-9A-Fa-f]{8}|[0-9A-Fa-f]{6}|[0-9A-Fa-f]{3})(?![\p{L}\p{N}_\-/]))([\p{L}\p{N}_][\p{L}\p{N}_\-/]*)"#, options: [.anchorsMatchLines])
 
     /// 标签：正文里的 #标签（支持中文和 a/b 层级）+ frontmatter 的 tags（和服务器 parseTags 一致）

@@ -688,6 +688,9 @@ private struct SidebarTreeRow: View {
     let isOpen: Bool
     let active: Bool
     let action: () -> Void
+    @Environment(NotesStore.self) private var notes
+    @State private var pickIcon = false
+    @State private var iconError: String?
 
     var body: some View {
         Button(action: action) {
@@ -703,14 +706,19 @@ private struct SidebarTreeRow: View {
                     }
                 }
                 .frame(width: 10, height: 10)
-                // 打开的文件夹用实心图标，和收起的区分开
-                Image(systemName: item.isDir ? (isOpen ? "folder.fill" : "folder") : "doc.text")
-                    .font(.subheadline)
-                    .foregroundStyle(Theme.tertiaryInk)
-                    .frame(width: 18)
+                // 打开的文件夹：实心、强调色，名字加深；收起的是灰色空心
+                if item.isDir {
+                    Image(systemName: isOpen ? "folder.fill" : "folder")
+                        .font(.subheadline)
+                        .foregroundStyle(isOpen ? Color.accentColor : Theme.tertiaryInk)
+                        .frame(width: 18)
+                } else {
+                    NoteIconView(icon: notes.icon(item), fallback: item.isMarkdown ? "doc.text" : "paperclip")
+                        .frame(width: 18)
+                }
                 Text(item.displayName)
-                    .appFont(.subheadline, weight: active ? FontWeight.medium : nil)
-                    .foregroundStyle(active ? Theme.ink : Theme.secondaryInk)
+                    .appFont(.subheadline, weight: active || (item.isDir && isOpen) ? FontWeight.medium : nil)
+                    .foregroundStyle(active || (item.isDir && isOpen) ? Theme.ink : Theme.secondaryInk)
                     .lineLimit(1)
                     .truncationMode(.tail)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -721,9 +729,32 @@ private struct SidebarTreeRow: View {
                 }
             }
             .padding(.leading, 14 + CGFloat(depth) * 14)
+            // 每一层上级文件夹一条细竖线（对着它的箭头），一眼看出哪些在打开的文件夹里
+            .overlay(alignment: .topLeading) {
+                ForEach(0..<depth, id: \.self) { level in
+                    Rectangle()
+                        .fill(Theme.hairline)
+                        .frame(width: 1)
+                        .padding(.vertical, -5)
+                        .offset(x: 14 + CGFloat(level) * 14 + 4.5)
+                }
+            }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .contextMenu {
+            if item.isMarkdown {
+                Button("图标…", systemImage: "face.smiling") { pickIcon = true }
+            }
+        }
+        .sheet(isPresented: $pickIcon) {
+            NoteIconPicker(name: item.displayName, current: notes.icon(item)) { v in
+                do { try notes.setIcon(item.path, v) } catch { iconError = error.localizedDescription }
+            }
+        }
+        .alert(String(localized: "设置图标失败"), isPresented: Binding(get: { iconError != nil }, set: { if !$0 { iconError = nil } })) {
+            Button("好") { iconError = nil }
+        } message: { Text(iconError ?? "") }
         .compactSidebarRow()
         .listRowBackground(SidebarHighlight(active: active))
         .accessibilityAddTraits(active ? .isSelected : [])
@@ -759,9 +790,7 @@ private struct SidebarRecentSection: View {
                 let active = activePath.map { NotePaths.key($0) == NotePaths.key(p) } == true
                 Button { open(p) } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: "doc.text")
-                            .font(.subheadline)
-                            .foregroundStyle(Theme.tertiaryInk)
+                        NoteIconView(icon: notes.icon(path: p))
                             .frame(width: 22)
                         Text(NotePaths.baseName(p))
                             .appFont(.subheadline, weight: active ? FontWeight.medium : nil)
