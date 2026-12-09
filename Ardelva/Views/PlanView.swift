@@ -88,6 +88,8 @@ struct PlanView: View {
                 case .todo: TodosView(path: $path)
                 }
             }
+            // 没单独设字体的文字（待办、日程行等）用和别的页面一样的正文字体字号，不用系统默认的大一号
+            .appFont(.body)
             #if targetEnvironment(macCatalyst)
             // Mac 上窗口的标题栏不显示导航栏中间（principal）的内容：切换条放在顶栏左边，
             // 页面自己不再写标题（见 planTitle），不用单独一行再写一遍当前是哪一页
