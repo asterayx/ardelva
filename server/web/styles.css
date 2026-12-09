@@ -1340,6 +1340,9 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
 .sidebar-main > *, .side-convs, .side-tree { min-width: 0; }
 .side-recent { flex: none; overflow: visible; }
 .nav-row { display: flex; align-items: center; gap: 1px; border-radius: 8px; padding-right: 4px; }
+/* 主菜单顶层几项可以拖动换顺序：拖到的那一项上方画一条线 */
+.nav-drag { border-radius: 8px; }
+.nav-drag.drop { box-shadow: inset 0 2px 0 var(--accent); }
 .nav-row:hover { background: rgba(127, 120, 105, 0.08); }
 .nav-row.active { background: rgba(127, 120, 105, 0.14); }
 .nav-row .nav-item { flex: 1; min-width: 0; background: none; }

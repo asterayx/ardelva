@@ -152,6 +152,7 @@
 "上次整理" = "Last tidied";
 "上次检查 %@" = "Last checked %@";
 "上次：%@%@" = "Last: %1$@%2$@";
+"上移" = "Move Up";
 "上级是「%@」" = "Parent: “%@”";
 "下一格" = "Next cell";
 "下个月" = "Next month";
@@ -159,6 +160,7 @@
 "下周一" = "Next Monday";
 "下周五" = "Next Friday";
 "下次：%@" = "Next: %@";
+"下移" = "Move Down";
 "下级标签" = "Child tags";
 "下载 PDF 失败：%@" = "Couldn't download the PDF: %@";
 "下载失败：%@" = "Download failed: %@";
@@ -1477,88 +1479,3 @@
 "，也可以写到选中处或光标处（写入前请你确认）" = ", and write at the selection or cursor (after you confirm)";
 "；" = "; ";
 "～ %@（调整类别或核心）" = "～ %@ (category or core changed)";
-"拷贝" = "Copy";
-"%@助理" = "%@ assistant";
-"要在这里写什么？例如：续写一段、插入预算表、把刚才的方案写进来" = "What should go here? E.g. continue the text, insert a budget table, write in the plan we just discussed";
-"要怎么改这段？例如：改成正式语气、变成表格" = "How should this be changed? E.g. make it formal, turn it into a table";
-"针对选中的文字提问或下指令" = "Ask or instruct about the selected text";
-"问问关于这篇的…" = "Ask about this note…";
-"不带" = "Remove";
-"结果放哪" = "Where the result goes";
-
-/* 设置 → 日历 */
-"App 专用密码" = "App-specific password";
-"Apple ID（邮箱）" = "Apple ID (email)";
-"%lld 分钟" = "%lld min";
-"%@ · %@ 同步" = "%1$@ · synced %2$@";
-"%@新建「%@」" = "%1$@ created “%2$@”";
-"%@修改「%@」" = "%1$@ changed “%2$@”";
-"%@修改整个系列「%@」" = "%1$@ changed the series “%2$@”";
-"%@删除「%@」" = "%1$@ deleted “%2$@”";
-"%@删除整个系列「%@」" = "%1$@ deleted the series “%2$@”";
-"%@回复邀请「%@」" = "%1$@ replied to “%2$@”";
-"「显示」：在日历里显示并同步；「算忙」：助理找空档时把这个日历里的事件算作忙。" = "Show: display and sync this calendar. Busy: the assistant treats its events as busy when finding free time.";
-"不留" = "None";
-"主日历" = "primary calendar";
-"会议前后留出" = "Buffer around meetings";
-"允许助理写日历" = "Let the assistant write to calendars";
-"其他 CalDAV" = "Other CalDAV";
-"助理写入的日历" = "Calendar the assistant writes to";
-"助理找空档时只在工作时间里找，避开午休，会议前后留出间隔。" = "When finding free time, the assistant only looks within working hours, avoids lunch and leaves a buffer around meetings.";
-"只是不再同步到这里，原日历里的事件不受影响。" = "It just stops syncing here; events in the original calendar are not affected.";
-"只读" = "Read-only";
-"同时连接这个账号的 Gmail（把该回复的邮件等整理成待办，只读）" = "Also connect this account's Gmail (turns emails that need a reply into tasks; read-only)";
-"在飞书「设置 → 日历 → CalDAV 同步」里生成，把那里给出的服务器地址、用户名和密码填到这里。" = "Generate them in Feishu under Settings → Calendar → CalDAV sync, then enter the server address, username and password shown there.";
-"填 CalDAV 服务器地址（例如 https://dav.example.com/），能自动找到日历。" = "Enter the CalDAV server address (e.g. https://dav.example.com/); calendars are found automatically.";
-"密码加密保存在服务器上，只用来同步和写入你的日历。" = "The password is stored encrypted on the server and only used to sync and write your calendars.";
-"工作时间" = "Working hours";
-"授权页上请勾选列出的全部权限。授权在浏览器里完成，完成后回到 App。" = "Allow all listed permissions on the consent page. Authorization happens in the browser; come back to the app when done.";
-"日历账户需要开启云端模式（设置 → 云端 Agent）。" = "Calendar accounts need cloud mode (Settings → Cloud Agent).";
-"最近的修改" = "Recent changes";
-"每次新建、修改、删除都要你确认；只能改它自己建的事件" = "You confirm every create, change and delete; it can only change events it created";
-"添加日历账户" = "Add calendar account";
-"用 Apple ID 和 App 专用密码（在 account.apple.com 的「登录与安全 → App 专用密码」里生成，不是 Apple ID 密码）。" = "Use your Apple ID and an app-specific password (create one at account.apple.com under Sign-In and Security → App-Specific Passwords; not your Apple ID password).";
-"用户名" = "Username";
-"算忙" = "Busy";
-"跳到 Google 登录并授权「查看和编辑日历」。Google Workspace 的账号也可以。" = "Sign in with Google and allow “See and edit your calendars”. Google Workspace accounts work too.";
-"还没有连接日历。" = "No calendars connected yet.";
-"连接 Google 日历" = "Connect Google Calendar";
-"连接后在网页的「日历」里统一查看和修改，助理也能查日程、找空档。「计划」里的日程直接读手机自带的日历，不用在这里连接。左滑断开。" = "Once connected, view and edit everything in Calendar on the web, and the assistant can check your schedule and find free time. Plan reads the phone's own calendars directly, no need to connect them here. Swipe left to disconnect.";
-"默认（%@）" = "Default (%@)";
-"午休" = "Lunch";
-"ICS 订阅（只读）" = "ICS subscription (read-only)";
-"只读订阅 · %@" = "Read-only subscription · %@";
-"订阅地址" = "Subscription address";
-"名称（可不填）" = "Name (optional)";
-"只读：能在日历里看到、助理能查日程和找空档，但不能新建或修改。Google 日历：网页版「设置 → 选中日历 → 集成日历 → iCal 格式的私密地址」；Outlook：「设置 → 日历 → 共享日历 → 发布日历」的 ICS 链接。" = "Read-only: events show in Calendar and the assistant can check your schedule and find free time, but can't create or change events. Google Calendar (web): Settings → pick the calendar → Integrate calendar → Secret address in iCal format. Outlook: Settings → Calendar → Shared calendars → Publish a calendar, ICS link.";
-"私密地址相当于密码：服务器加密保存，只用来定时读取，之后不再显示。地址泄露了可以在原日历里重置。" = "A secret address works like a password: it's stored encrypted on the server, only used to fetch the calendar, and not shown again. If it leaks, reset it in the original calendar.";
-"添加 ICS 订阅" = "Add an ICS subscription";
-
-/* Google 连接页的邮箱、日历账户「我的邮箱」 */
-"下一步" = "Next";
-"邮箱地址（可不填）" = "Email address (optional)";
-"邮箱地址是你在这个日历里收邀请用的地址，助理靠它分清哪些会是你发起的、哪些在等你回复。" = "The email address is the one this calendar receives invitations at. The assistant uses it to tell which meetings you organized and which are waiting for your reply.";
-"个人 Gmail 账户请用「iCal 格式的私密地址」添加只读的 ICS 订阅，不用 Google 授权。点「下一步」填写地址。" = "For a personal Gmail account, add a read-only ICS subscription with its \"Secret address in iCal format\" instead of signing in with Google. Tap Next to enter the address.";
-"个人 Gmail 账户请用应用专用密码连接（IMAP），不用 Google 授权。点「下一步」填写应用专用密码。" = "For a personal Gmail account, connect with an app password (IMAP) instead of signing in with Google. Tap Next to enter the app password.";
-"打不开网页设置" = "Couldn't open web settings";
-
-/* 新建日程：助理填写 */
-"助理填写" = "Fill in with assistant";
-"手动填写" = "Fill in manually";
-"参与人：%@" = "Attendees: %@";
-"例如：下周二下午三点和张三评审方案，一小时，3 楼会议室" = "E.g. \"Design review with Sam next Tuesday at 3pm, one hour, room 3\"";
-"助理会参考你的日历和工作时间填好时间、地点，再打开编辑界面让你检查后保存。" = "The assistant uses your calendar and working hours to fill in the time and place, then opens the editor so you can check it and save.";
-"填写" = "Fill in";
-
-/* 同步冲突提示 */
-"点这里打开副本，把需要的内容合并回原文后删掉副本" = "Tap to open the copy, merge anything you need back into the original, then delete the copy";
-"关闭提示" = "Dismiss";
-
-/* 冲突副本合并 */
-"这篇有 %lld 个冲突副本" = "This note has %lld conflict copies";
-"这是「%@」的冲突副本" = "This is a conflict copy of \"%@\"";
-"合并" = "Merge";
-"合并冲突副本" = "Merge conflict copies";
-"同一处取写得最完整的版本，副本里多出来的内容补进原文，原文里有的不会删。下面是原文会有的改动；副本移进回收站，30 天内可以恢复。" = "Where the versions differ, the most complete one is kept; anything only in a copy is added to the original, and nothing in the original is removed. Below are the changes to the original. The copies go to the trash and can be restored for 30 days.";
-"副本里的内容原文都有了，直接删掉副本就行。" = "Everything in the copies is already in the original, so the copies can simply be deleted.";
-"原文在这期间改过了，请关掉再合并一次" = "The original changed in the meantime. Close this and merge again.";

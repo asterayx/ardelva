@@ -20,6 +20,14 @@ struct PlanView: View {
     @AppStorage("planTab") private var tab = PlanTab.today
     @State private var path: [NotesRoute] = []
 
+    private var tabPicker: some View {
+        Picker("计划", selection: $tab) {
+            ForEach(PlanTab.allCases, id: \.self) { Text($0.label).tag($0) }
+        }
+        .pickerStyle(.segmented)
+        .frame(width: 220)
+    }
+
     var body: some View {
         NavigationStack(path: $path) {
             Group {
@@ -29,15 +37,16 @@ struct PlanView: View {
                 case .todo: TodosView(path: $path)
                 }
             }
-            .toolbar {
-                ToolbarItem(placement: .principal) {
-                    Picker("计划", selection: $tab) {
-                        ForEach(PlanTab.allCases, id: \.self) { Text($0.label).tag($0) }
-                    }
-                    .pickerStyle(.segmented)
-                    .frame(width: 220)
-                }
+            #if targetEnvironment(macCatalyst)
+            // Mac 上窗口的标题栏不显示导航栏中间（principal）的内容：切换条放在页面顶上
+            .safeAreaInset(edge: .top, spacing: 0) {
+                tabPicker.padding(.vertical, 8).frame(maxWidth: .infinity).background(.bar)
             }
+            #else
+            .toolbar {
+                ToolbarItem(placement: .principal) { tabPicker }
+            }
+            #endif
             .navigationBarTitleDisplayMode(.inline)
             .mainMenuButton(title: nil)
             .navigationDestination(for: NotesRoute.self) { r in

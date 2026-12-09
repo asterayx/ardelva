@@ -206,6 +206,7 @@ export const notes: Record<string, string> = {
   "删除这个附件": "Delete attachment",
   "清除": "Clear",
   "新建页面（⌥N）": "New page (⌥N)",
+  "拖动调整顺序": "Drag to reorder",
   "文件": "Files",
   "标签": "Tags",
   "正在加载…": "Loading…",

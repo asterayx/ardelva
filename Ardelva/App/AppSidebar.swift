@@ -37,6 +37,70 @@ enum SidebarSection: String {
     case conv, notes, closed
 }
 
+/// 主菜单最上面几项（助理、知识库、计划、翻译）的顺序：拖动或长按菜单「上移 / 下移」调整，记在本机
+enum MainNavOrder {
+    static let key = "sidebar.order"
+    static let items: [SidebarItem] = [.chats, .notes, .plan, .translate]
+
+    /// 存的是「chats,notes,…」；认不出的去掉，缺的按默认顺序补在后面
+    static func decode(_ s: String) -> [SidebarItem] {
+        var out: [SidebarItem] = []
+        for part in s.split(separator: ",") {
+            if let i = SidebarItem(rawValue: String(part)), items.contains(i), !out.contains(i) { out.append(i) }
+        }
+        for i in items where !out.contains(i) { out.append(i) }
+        return out
+    }
+
+    static func encode(_ list: [SidebarItem]) -> String { list.map(\.rawValue).joined(separator: ",") }
+
+    /// 把 dragged 放到 target 的位置（往下拖放在它后面，往上拖放在它前面）
+    static func move(_ s: String, _ dragged: SidebarItem, to target: SidebarItem) -> String {
+        var list = decode(s)
+        guard dragged != target, let from = list.firstIndex(of: dragged), let to = list.firstIndex(of: target) else { return s }
+        list.remove(at: from)
+        list.insert(dragged, at: to)
+        return encode(list)
+    }
+
+    /// 上移（-1）/ 下移（+1）一位
+    static func shift(_ s: String, _ item: SidebarItem, by d: Int) -> String {
+        let list = decode(s)
+        guard let i = list.firstIndex(of: item), list.indices.contains(i + d) else { return s }
+        return move(s, item, to: list[i + d])
+    }
+
+    static func canShift(_ s: String, _ item: SidebarItem, by d: Int) -> Bool {
+        guard let i = decode(s).firstIndex(of: item) else { return false }
+        return items.indices.contains(i + d)
+    }
+}
+
+extension View {
+    /// 主菜单顶层的一项可以拖到另一项上换位置；长按（Mac 上右键）也有「上移 / 下移」
+    func mainNavReorder(_ item: SidebarItem, order: Binding<String>) -> some View {
+        self
+            .draggable(item.rawValue)
+            .dropDestination(for: String.self) { got, _ in
+                guard let raw = got.first, let dragged = SidebarItem(rawValue: raw), MainNavOrder.items.contains(dragged) else { return false }
+                withAnimation(.snappy) { order.wrappedValue = MainNavOrder.move(order.wrappedValue, dragged, to: item) }
+                return true
+            }
+            .contextMenu {
+                if MainNavOrder.canShift(order.wrappedValue, item, by: -1) {
+                    Button { withAnimation(.snappy) { order.wrappedValue = MainNavOrder.shift(order.wrappedValue, item, by: -1) } } label: {
+                        Label("上移", systemImage: "arrow.up")
+                    }
+                }
+                if MainNavOrder.canShift(order.wrappedValue, item, by: 1) {
+                    Button { withAnimation(.snappy) { order.wrappedValue = MainNavOrder.shift(order.wrappedValue, item, by: 1) } } label: {
+                        Label("下移", systemImage: "arrow.down")
+                    }
+                }
+            }
+    }
+}
+
 // MARK: - 分栏
 
 struct SidebarRootView: View {
@@ -98,6 +162,7 @@ struct AppSidebar: View {
     @Environment(CloudSession.self) private var cloud
     @Environment(NotesStore.self) private var notes
     @AppStorage("sidebar.expanded") private var expanded: SidebarSection = .conv
+    @AppStorage(MainNavOrder.key) private var navOrder = ""
     @AppStorage("sidebar.recentOpen") private var recentOpen = true
     @AppStorage(SidebarNoteTree.openFoldersKey) private var openFolders = ""
     @State private var newPage = false
@@ -109,19 +174,9 @@ struct AppSidebar: View {
     var body: some View {
         List {
             Section {
-                chatsRow
-                if expanded == .conv {
-                    SidebarConversations(activeID: selection == .chats ? store.visibleConversationID : nil,
-                                         open: openConversation, showAll: showAllConversations)
+                ForEach(MainNavOrder.decode(navOrder), id: \.self) { item in
+                    topItem(item)
                 }
-                notesRow
-                if expanded == .notes {
-                    SidebarNoteTree(activePath: activeNote, open: openNote)
-                }
-                SidebarNavRow(String(localized: "计划"), icon: "calendar.badge.checkmark", active: selection == .plan,
-                              action: { navigate(.plan) })
-                SidebarNavRow(String(localized: "翻译"), icon: "character.bubble", active: selection == .translate,
-                              action: { navigate(.translate) })
             }
             SidebarRecentSection(isExpanded: $recentOpen, activePath: activeNote, open: openNote)
             Section {
@@ -149,6 +204,32 @@ struct AppSidebar: View {
         } message: { Text(errorText ?? "") }
         // 打开了一篇笔记（侧栏、链接、推送、别的页面）：文件树展开到它所在的文件夹
         .onChange(of: notes.visiblePath, initial: true) { _, p in reveal(p) }
+    }
+
+    // MARK: 顶层几项（顺序可调）
+
+    @ViewBuilder private func topItem(_ item: SidebarItem) -> some View {
+        switch item {
+        case .chats:
+            chatsRow.mainNavReorder(.chats, order: $navOrder)
+            if expanded == .conv {
+                SidebarConversations(activeID: selection == .chats ? store.visibleConversationID : nil,
+                                     open: openConversation, showAll: showAllConversations)
+            }
+        case .notes:
+            notesRow.mainNavReorder(.notes, order: $navOrder)
+            if expanded == .notes {
+                SidebarNoteTree(activePath: activeNote, open: openNote)
+            }
+        case .plan:
+            SidebarNavRow(String(localized: "计划"), icon: "calendar.badge.checkmark", active: selection == .plan,
+                          action: { navigate(.plan) })
+                .mainNavReorder(.plan, order: $navOrder)
+        default:
+            SidebarNavRow(String(localized: "翻译"), icon: "character.bubble", active: selection == .translate,
+                          action: { navigate(.translate) })
+                .mainNavReorder(.translate, order: $navOrder)
+        }
     }
 
     // MARK: 两组的标题行
@@ -860,6 +941,7 @@ private struct PhoneMainMenu: View {
     @Environment(NotesStore.self) private var notes
     @Environment(RunWatch.self) private var watch
     @State private var showSearch = false
+    @AppStorage(MainNavOrder.key) private var navOrder = ""
 
     private enum Recent: Identifiable {
         case conversation(Conversation)
@@ -906,11 +988,9 @@ private struct PhoneMainMenu: View {
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    row("助理", icon: "bubble.left.and.bubble.right", item: .chats,
-                        badge: runner.busyConversationIDs.count) { store.showConversationList = true; navigate(.chats) }
-                    row("知识库", icon: "note.text", item: .notes) { notes.showRoot = true; navigate(.notes) }
-                    row("计划", icon: "calendar.badge.checkmark", item: .plan) { navigate(.plan) }
-                    row("翻译", icon: "character.bubble", item: .translate) { navigate(.translate) }
+                    ForEach(MainNavOrder.decode(navOrder), id: \.self) { item in
+                        topRow(item).mainNavReorder(item, order: $navOrder)
+                    }
                     row("记忆", icon: "brain.head.profile", item: .memory) { navigate(.memory) }
                     if cloud.isActive {
                         row("定时任务", icon: "alarm", item: .tasks) { navigate(.tasks) }
@@ -976,6 +1056,17 @@ private struct PhoneMainMenu: View {
                 .frame(height: 110)
                 .ignoresSafeArea()
                 .allowsHitTesting(false)
+        }
+    }
+
+    @ViewBuilder private func topRow(_ item: SidebarItem) -> some View {
+        switch item {
+        case .chats:
+            row("助理", icon: "bubble.left.and.bubble.right", item: .chats,
+                badge: runner.busyConversationIDs.count) { store.showConversationList = true; navigate(.chats) }
+        case .notes: row("知识库", icon: "note.text", item: .notes) { notes.showRoot = true; navigate(.notes) }
+        case .plan: row("计划", icon: "calendar.badge.checkmark", item: .plan) { navigate(.plan) }
+        default: row("翻译", icon: "character.bubble", item: .translate) { navigate(.translate) }
         }
     }
 

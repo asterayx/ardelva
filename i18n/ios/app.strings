@@ -66,3 +66,7 @@
 // 设置 → 阅读：衬线正文的西文字体（Design/Typography.swift LatinSerif）
 "衬线正文的西文字体" = "Latin font for serif text";
 "Noto Serif（默认）" = "Noto Serif (default)";
+
+// 主菜单顶层几项调整顺序（App/AppSidebar.swift MainNavOrder）
+"上移" = "Move Up";
+"下移" = "Move Down";

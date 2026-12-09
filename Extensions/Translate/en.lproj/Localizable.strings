@@ -152,6 +152,7 @@
 "上次整理" = "Last tidied";
 "上次检查 %@" = "Last checked %@";
 "上次：%@%@" = "Last: %1$@%2$@";
+"上移" = "Move Up";
 "上级是「%@」" = "Parent: “%@”";
 "下一格" = "Next cell";
 "下个月" = "Next month";
@@ -159,6 +160,7 @@
 "下周一" = "Next Monday";
 "下周五" = "Next Friday";
 "下次：%@" = "Next: %@";
+"下移" = "Move Down";
 "下级标签" = "Child tags";
 "下载 PDF 失败：%@" = "Couldn't download the PDF: %@";
 "下载失败：%@" = "Download failed: %@";

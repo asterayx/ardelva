@@ -2,7 +2,7 @@
 // 展开一组会收起另一组（按住 ⌥/Alt 点箭头可以两组都展开），展开状态记在本机。点名字照常进那个页面。
 // 再下面是「最近打开」的笔记和对话（图标区分，可收起），最下面是工具和设置。右边缘可以拖动调整宽度。
 // ⌥N（哪个页面都能用）打开新建页面框；新对话、新页面在两组的标题行上各有一个 ＋。
-import { useCallback, useEffect, useMemo, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { Fragment, useCallback, useEffect, useMemo, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { Link, useLocation } from "wouter";
 import {
   Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarCheck, FileText, MessagesSquare, MessageSquare,
@@ -12,7 +12,7 @@ import { useStore } from "../lib/store";
 import { useRecent } from "../lib/recent";
 import { useNotes } from "../lib/notes";
 import { useRunWatch } from "../lib/runWatch";
-import { DEFAULT_WIDTH, useSidebar, type Section } from "../lib/sidebar";
+import { DEFAULT_WIDTH, NAV_KEYS, useSidebar, type NavKey, type Section } from "../lib/sidebar";
 import { t } from "../lib/i18n";
 import { KnowledgeTree, RowMenu, TreeDialogs, treeActions } from "./notes/Tree";
 import { inNote, noteTitle } from "./Conversations";
@@ -78,6 +78,7 @@ export function Sidebar({ open }: { open: boolean }) {
   }, [newPage]);
 
   const running = useStore((s) => Object.values(s.runs).filter(Boolean).length);
+  const order = useSidebar((s) => s.order);
   const activeNote = /^\/notes\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
   const activeConv = /^\/c\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
   const tools = [
@@ -95,24 +96,38 @@ export function Sidebar({ open }: { open: boolean }) {
       </div>
       <div className="sidebar-scroll">
         <nav className="sidebar-main">
-          <NavSection section="conv" href="/" label={t("助理")} icon={MessagesSquare}
-            active={location === "/" || location === "/chat" || location === "/chats" || location.startsWith("/c/")}
-            badge={running ? <span className="nav-badge" title={t("{n} 个对话在运行", { n: running })}><i className="live-dot" />{running}</span> : null}
-            actions={<button className="icon-btn xs" onClick={() => navigate("/chat")} title={t("新对话")} aria-label={t("新对话")}><Plus size={14} /></button>} />
-          {expanded.conv && <SideConversations activeId={activeConv} />}
-          <NavSection section="notes" href="/notes" label={t("知识库")} icon={NotebookPen} active={location.startsWith("/notes")}
-            actions={<>
-              <button className="icon-btn xs" onClick={newPage} title={t("新建页面（⌥N）")} aria-label={t("新建页面")}><Plus size={14} /></button>
-              <RowMenu items={[
-                { label: t("新建文件夹"), icon: FolderPlus, run: () => treeActions.newFolder("") },
-                { label: t("回收站"), icon: Trash2, run: treeActions.trash },
-                { label: t("笔记设置"), icon: Settings2, run: treeActions.settings },
-              ]} />
-            </>} />
-          {expanded.notes && <KnowledgeTree activeId={activeNote} />}
-          <Link href="/plan" className={`nav-item ${location.startsWith("/plan") || location.startsWith("/calendar") ? "active" : ""}`}>
-            <CalendarCheck size={16} strokeWidth={1.75} />{t("计划")}
-          </Link>
+          {order.filter((k) => k !== "translate").map((k) => k === "chats" ? (
+            <Fragment key={k}>
+              <NavDrag item="chats">
+                <NavSection section="conv" href="/" label={t("助理")} icon={MessagesSquare}
+                  active={location === "/" || location === "/chat" || location === "/chats" || location.startsWith("/c/")}
+                  badge={running ? <span className="nav-badge" title={t("{n} 个对话在运行", { n: running })}><i className="live-dot" />{running}</span> : null}
+                  actions={<button className="icon-btn xs" onClick={() => navigate("/chat")} title={t("新对话")} aria-label={t("新对话")}><Plus size={14} /></button>} />
+              </NavDrag>
+              {expanded.conv && <SideConversations activeId={activeConv} />}
+            </Fragment>
+          ) : k === "notes" ? (
+            <Fragment key={k}>
+              <NavDrag item="notes">
+                <NavSection section="notes" href="/notes" label={t("知识库")} icon={NotebookPen} active={location.startsWith("/notes")}
+                  actions={<>
+                    <button className="icon-btn xs" onClick={newPage} title={t("新建页面（⌥N）")} aria-label={t("新建页面")}><Plus size={14} /></button>
+                    <RowMenu items={[
+                      { label: t("新建文件夹"), icon: FolderPlus, run: () => treeActions.newFolder("") },
+                      { label: t("回收站"), icon: Trash2, run: treeActions.trash },
+                      { label: t("笔记设置"), icon: Settings2, run: treeActions.settings },
+                    ]} />
+                  </>} />
+              </NavDrag>
+              {expanded.notes && <KnowledgeTree activeId={activeNote} />}
+            </Fragment>
+          ) : (
+            <NavDrag key={k} item="plan">
+              <Link href="/plan" className={`nav-item ${location.startsWith("/plan") || location.startsWith("/calendar") ? "active" : ""}`}>
+                <CalendarCheck size={16} strokeWidth={1.75} />{t("计划")}
+              </Link>
+            </NavDrag>
+          ))}
         </nav>
         <div className="conv-list side-recent">
           <button className="side-group-toggle" onClick={() => useSidebar.getState().toggleRecent()} aria-expanded={recentOpen}>
@@ -146,6 +161,29 @@ export function Sidebar({ open }: { open: boolean }) {
       <ResizeHandle />
       <TreeDialogs />
     </aside>
+  );
+}
+
+const NAV_MIME = "application/x-ardelva-nav";
+
+/// 主菜单顶层的一项：拖到另一项上换位置（顺序记在本机，见 lib/sidebar.ts 的 order）
+function NavDrag({ item, children }: { item: NavKey; children: ReactNode }) {
+  const [over, setOver] = useState(false);
+  const accepts = (e: DragEvent) => e.dataTransfer.types.includes(NAV_MIME);
+  return (
+    <div className={`nav-drag ${over ? "drop" : ""}`} draggable title={t("拖动调整顺序")}
+      onDragStart={(e) => { e.dataTransfer.setData(NAV_MIME, item); e.dataTransfer.effectAllowed = "move"; }}
+      onDragOver={(e) => { if (accepts(e)) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; setOver(true); } }}
+      onDragLeave={() => setOver(false)}
+      onDrop={(e) => {
+        setOver(false);
+        const k = e.dataTransfer.getData(NAV_MIME) as NavKey;
+        if (!NAV_KEYS.includes(k)) return;
+        e.preventDefault();
+        useSidebar.getState().moveNav(k, item);
+      }}>
+      {children}
+    </div>
   );
 }
 

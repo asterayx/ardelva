@@ -12,7 +12,7 @@ import { useStore } from "../lib/store";
 import { useRecent } from "../lib/recent";
 import { useNotes } from "../lib/notes";
 import { useRunWatch } from "../lib/runWatch";
-import { useSidebar } from "../lib/sidebar";
+import { useSidebar, type NavKey } from "../lib/sidebar";
 import { t } from "../lib/i18n";
 import { QuickSwitcher } from "./notes/Palette";
 import { treeActions } from "./notes/Tree";
@@ -41,11 +41,16 @@ export function MobileMenu({ open }: { open: boolean }) {
   const running = Object.values(runs).filter(Boolean).length;
   const activeConv = /^\/c\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
   const activeNote = /^\/notes\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
+  const order = useSidebar((s) => s.order);
+  // 最上面四项按侧栏里拖好的顺序（同一个浏览器里记的顺序）
+  const top: Record<NavKey, { href: string; label: string; icon: LucideIcon; active: boolean; badge?: number }> = {
+    chats: { href: "/chats", label: t("助理"), icon: MessagesSquare, active: location === "/" || location === "/chat" || location === "/chats" || location.startsWith("/c/"), badge: running },
+    notes: { href: "/notes", label: t("知识库"), icon: NotebookPen, active: location.startsWith("/notes") },
+    plan: { href: "/plan", label: t("计划"), icon: CalendarCheck, active: location.startsWith("/plan") },
+    translate: { href: "/translate", label: t("翻译"), icon: Languages, active: location.startsWith("/translate") },
+  };
   const rows: { href: string; label: string; icon: LucideIcon; active: boolean; badge?: number }[] = [
-    { href: "/chats", label: t("助理"), icon: MessagesSquare, active: location === "/" || location === "/chat" || location === "/chats" || location.startsWith("/c/"), badge: running },
-    { href: "/notes", label: t("知识库"), icon: NotebookPen, active: location.startsWith("/notes") },
-    { href: "/plan", label: t("计划"), icon: CalendarCheck, active: location.startsWith("/plan") },
-    { href: "/translate", label: t("翻译"), icon: Languages, active: location.startsWith("/translate") },
+    ...order.map((k) => top[k]),
     { href: "/memory", label: t("记忆"), icon: Brain, active: location.startsWith("/memory") },
     { href: "/tasks", label: t("定时任务"), icon: AlarmClock, active: location.startsWith("/tasks") },
     { href: "/stats", label: t("运行统计"), icon: BarChart3, active: location.startsWith("/stats") },
