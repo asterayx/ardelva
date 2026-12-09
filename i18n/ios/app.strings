@@ -70,3 +70,7 @@
 // 主菜单顶层几项调整顺序（App/AppSidebar.swift MainNavOrder）
 "上移" = "Move Up";
 "下移" = "Move Down";
+
+"打开 PDF（%@生成）" = "Open PDF (made %@)";
+"分享 PDF…" = "Share PDF…";
+"打开上次的 PDF（%@，之后改过）" = "Open previous PDF (%@, changed since)";

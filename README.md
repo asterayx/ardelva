@@ -218,6 +218,7 @@ open Ardelva.xcodeproj
 - 不带分享扩展和「AI 翻译」扩展（`project.yml` 里两个依赖都是 `platformFilter: iOS`）。
 - 开了 App Sandbox，以及网络、麦克风、日历、位置、用户选择的文件这几项权限（写在同一个 entitlements 里，iOS 忽略）。
 - 网页设置（邮件、日历）在默认浏览器里打开（Mac 上没有 Safari 视图）。
+- 笔记导出的 PDF 生成后直接用系统默认程序（通常是「预览」）打开；要发给别人时用 PDF 菜单里的「分享 PDF…」。
 - 录线上会议双方的声音仍然用单独的 Mac 录音助手（主 App 在 Mac 上只录麦克风）。
 
 ## 使用

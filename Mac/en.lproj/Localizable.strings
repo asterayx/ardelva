@@ -322,6 +322,7 @@
 "出错了" = "Something went wrong";
 "分享" = "Share";
 "分享 %@" = "Share %@";
+"分享 PDF…" = "Share PDF…";
 "分享 PDF（%@生成）" = "Share PDF (made %@)";
 "分享上次的 PDF（%@，之后改过）" = "Share previous PDF (%@, changed since)";
 "分享文件" = "Share file";
@@ -661,7 +662,9 @@
 "手动添加" = "Added manually";
 "手机" = "Phone";
 "打开" = "Open";
+"打开 PDF（%@生成）" = "Open PDF (made %@)";
 "打开「%@」" = "Open “%@”";
+"打开上次的 PDF（%@，之后改过）" = "Open previous PDF (%@, changed since)";
 "打开今天的手帐" = "Open today's journal";
 "打开后，正在查看的对话里助理的回复会边生成边读出来。声音在「外部服务 > 朗读」中选择；长按任意回复也可以选「朗读」。" = "When on, the assistant's replies in the chat you're viewing are read aloud as they're written. Choose the voice in Services > Read aloud; you can also long-press any reply and choose Read aloud.";
 "打开对话" = "Open chat";

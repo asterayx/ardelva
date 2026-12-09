@@ -907,11 +907,20 @@ struct NoteDetailView: View {
         if let job = pdfJob, job.inProgress {
             Button("正在生成 PDF…", systemImage: "hourglass") {}.disabled(true)
         } else if let job = pdfJob, job.isCurrent {
+            #if targetEnvironment(macCatalyst)
+            Button(String(localized: "打开 PDF（\(pdfTime(job))生成）"), systemImage: "doc.richtext") { Task { await sharePDF(job) } }
+            Button("分享 PDF…", systemImage: "square.and.arrow.up") { Task { await sharePDF(job, share: true) } }
+            #else
             Button(String(localized: "分享 PDF（\(pdfTime(job))生成）"), systemImage: "doc.richtext") { Task { await sharePDF(job) } }
+            #endif
         } else {
             Button("导出 PDF", systemImage: "doc.richtext") { save(); exportPDF() }
             if let job = pdfJob, job.status == .done {
+                #if targetEnvironment(macCatalyst)
+                Button(String(localized: "打开上次的 PDF（\(pdfTime(job))，之后改过）"), systemImage: "clock") { Task { await sharePDF(job) } }
+                #else
                 Button(String(localized: "分享上次的 PDF（\(pdfTime(job))，之后改过）"), systemImage: "clock") { Task { await sharePDF(job) } }
+                #endif
             }
         }
     }
@@ -931,7 +940,11 @@ struct NoteDetailView: View {
                     .appFont(.subheadline).lineLimit(2)
                 Spacer(minLength: 4)
                 if job.status == .done {
+                    #if targetEnvironment(macCatalyst)
+                    Button("打开") { PdfExportStore.shared.clearFinished(); Task { await sharePDF(job) } }.bold()
+                    #else
                     Button("分享") { PdfExportStore.shared.clearFinished(); Task { await sharePDF(job) } }.bold()
+                    #endif
                 } else {
                     Button("重试") { PdfExportStore.shared.clearFinished(); exportPDF() }.bold()
                 }
@@ -980,16 +993,29 @@ struct NoteDetailView: View {
 
     /// 在手机上排版（很快，不用后台任务）
     private func exportLocally() {
-        do { pdf = PDFShare(url: try NotePDF.make(path: path, text: text, notes: notes, brand: store.settings.brand)) }
+        do { deliverPDF(try NotePDF.make(path: path, text: text, notes: notes, brand: store.settings.brand)) }
         catch { errorText = String(localized: "导出 PDF 失败：\(error.localizedDescription)") }
     }
 
-    /// 下载服务器生成好的 PDF，弹出分享面板
-    private func sharePDF(_ job: PdfExport) async {
+    /// 生成好的 PDF：Mac 上用系统默认程序（一般是「预览」）打开，手机上弹出分享面板
+    private func deliverPDF(_ url: URL, share: Bool = false) {
+        #if targetEnvironment(macCatalyst)
+        if !share {
+            UIApplication.shared.open(url) { ok in
+                if !ok { Task { @MainActor in pdf = PDFShare(url: url) } }
+            }
+            return
+        }
+        #endif
+        pdf = PDFShare(url: url)
+    }
+
+    /// 下载服务器生成好的 PDF：手机上弹出分享面板，Mac 上直接打开（share 时也弹分享面板）
+    private func sharePDF(_ job: PdfExport, share: Bool = false) async {
         guard !downloadingPDF else { return }
         downloadingPDF = true
         defer { downloadingPDF = false }
-        do { pdf = PDFShare(url: try await PdfExportStore.shared.download(job, notes: notes)) }
+        do { deliverPDF(try await PdfExportStore.shared.download(job, notes: notes), share: share) }
         catch {
             errorText = String(localized: "下载 PDF 失败：\(error.localizedDescription)")
             await PdfExportStore.shared.refresh(path: path, notes: notes)
