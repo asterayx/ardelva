@@ -181,7 +181,7 @@ struct CalendarAgendaView: View {
                 denied
             }
         }
-        .navigationTitle("日历")
+        .planTitle("日历")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if model.authorized {

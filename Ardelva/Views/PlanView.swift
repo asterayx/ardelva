@@ -5,6 +5,17 @@ import SwiftUI
 // 日历：手机上所有日历的日 / 列表视图，带待办到期日；待办：全部笔记的待办汇总。
 // 待办和日程以前在笔记页右上角，现在都在这里；从这里打开的笔记在本页打开，返回回到计划。
 
+extension View {
+    /// 计划页根页面（今天 / 日历 / 待办）的标题：Mac 上顶栏已经有这三个的切换，不再重复写标题
+    func planTitle(_ title: LocalizedStringKey) -> some View {
+        #if targetEnvironment(macCatalyst)
+        navigationTitle("")
+        #else
+        navigationTitle(title)
+        #endif
+    }
+}
+
 enum PlanTab: String, CaseIterable {
     case today, calendar, todo
     var label: String {
@@ -64,9 +75,10 @@ struct PlanView: View {
                 }
             }
             #if targetEnvironment(macCatalyst)
-            // Mac 上窗口的标题栏不显示导航栏中间（principal）的内容：切换条放在页面顶上
-            .safeAreaInset(edge: .top, spacing: 0) {
-                tabPicker.padding(.vertical, 8).frame(maxWidth: .infinity).background(.bar)
+            // Mac 上窗口的标题栏不显示导航栏中间（principal）的内容：切换条放在顶栏左边，
+            // 页面自己不再写标题（见 planTitle），不用单独一行再写一遍当前是哪一页
+            .toolbar {
+                ToolbarItem(placement: .topBarLeading) { tabPicker }
             }
             #else
             .toolbar {
@@ -110,6 +122,6 @@ private struct TodayWideView: View {
             .background(Color(uiColor: .systemGroupedBackground))
             .frame(minWidth: 320, idealWidth: 400, maxWidth: 440)
         }
-        .navigationTitle("今天")
+        .planTitle("今天")
     }
 }

@@ -54,7 +54,7 @@ struct MeetingAgendaView: View {
                 list
             }
         }
-        .navigationTitle(showTodos ? "今天" : "日程")
+        .modifier(AgendaTitle(today: showTodos))
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await model.start()
@@ -492,5 +492,13 @@ struct MeetingEnhanceSheet: View {
             }
         }
         phase = .error(fallback)
+    }
+}
+
+/// 计划 → 今天（showTodos）在 Mac 上不重复写标题（顶栏有切换），单独打开的「日程」照常有标题
+private struct AgendaTitle: ViewModifier {
+    let today: Bool
+    func body(content: Content) -> some View {
+        if today { content.planTitle("今天") } else { content.navigationTitle("日程") }
     }
 }

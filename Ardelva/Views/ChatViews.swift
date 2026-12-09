@@ -135,7 +135,14 @@ struct ChatView: View {
         }
         // 语音对话全屏显示；它打开时确认框由语音对话页自己弹出（见 VoiceModeView），这里不再弹
         .fullScreenCover(isPresented: $showVoice) {
+            // Mac（Catalyst）上全屏页拿不到上层的环境对象（打开就崩溃），显式传进去
             VoiceModeView(conversationID: conversationID)
+                .environment(store)
+                .environment(runner)
+                .environment(memory)
+                .environment(cloud)
+                .environment(tts)
+                .environment(notes)
         }
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoItems, maxSelectionCount: 5, matching: .images)
         .onChange(of: photoItems) { loadPhotos() }

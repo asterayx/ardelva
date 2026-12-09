@@ -260,18 +260,27 @@ struct AppSidebar: View {
     }
 
     private func newConversation() {
-        navigate(.chats)
-        store.openConversationID = UUID()
+        openConversation(UUID())
     }
 
+    /// 从别的页面切过来时，详情栏会换成新建的对话页：等它出来后再打开（同一次更新里改，
+    /// Mac 上新建的导航栈会丢掉这次跳转，表现为点了侧栏里的对话进不去）
     private func openConversation(_ id: UUID) {
-        navigate(.chats)
-        store.openConversationID = id
+        if selection == .chats {
+            store.openConversationID = id
+        } else {
+            navigate(.chats)
+            DispatchQueue.main.async { store.openConversationID = id }
+        }
     }
 
     private func showAllConversations() {
-        navigate(.chats)
-        store.showConversationList = true
+        if selection == .chats {
+            store.showConversationList = true
+        } else {
+            navigate(.chats)
+            DispatchQueue.main.async { store.showConversationList = true }
+        }
     }
 
     private func openNotesRoot() {

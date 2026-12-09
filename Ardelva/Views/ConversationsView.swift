@@ -117,8 +117,17 @@ struct ConversationsView: View {
         .onChange(of: store.openConversationID, initial: true) {
             if let id = store.openConversationID {
                 openedRecent = true
-                path = [id]
                 store.openConversationID = nil
+                guard path != [id] else { return }
+                // 先回到列表再进去：Mac 上直接把 [A] 换成 [B]，导航栈有时不跳
+                if path.isEmpty {
+                    path = [id]
+                } else {
+                    var t = Transaction()
+                    t.disablesAnimations = true
+                    withTransaction(t) { path = [] }
+                    DispatchQueue.main.async { withTransaction(t) { path = [id] } }
+                }
             }
         }
         // iPad 侧栏的「全部对话…」：回到对话列表

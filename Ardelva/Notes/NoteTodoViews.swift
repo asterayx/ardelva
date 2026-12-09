@@ -25,7 +25,7 @@ struct TodosView: View {
                 .modifier(TaskKeys(selection: $selection, path: $path))
         }
         .background(Color(uiColor: .systemGroupedBackground))
-            .navigationTitle("待办")
+            .planTitle("待办")
             .refreshable { if cloud.isActive { await notes.sync() } else { notes.reload() } }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
