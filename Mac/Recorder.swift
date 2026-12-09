@@ -175,6 +175,15 @@ final class Recorder {
         if voiceProcessing {
             // 不要把会议的声音压低
             input.voiceProcessingOtherAudioDuckingConfiguration = .init(enableAdvancedDucking: false, duckingLevel: .min)
+            // 回声消除是输入、输出一对：输出那一路（downlink）没有接进引擎时，系统每个周期都报
+            // 「audio time stamp does not have valid sample time」「failed to run downlink DSP」，
+            // 日志刷屏、耗电很高。接上一路不出声的输出，让它按时拿到（静音的）数据
+            engine.mainMixerNode.outputVolume = 0
+            if engine.outputConnectionPoints(for: engine.mainMixerNode, outputBus: 0).isEmpty {
+                engine.connect(engine.mainMixerNode, to: engine.outputNode, format: nil)
+            }
+        } else if !engine.outputConnectionPoints(for: engine.mainMixerNode, outputBus: 0).isEmpty {
+            engine.disconnectNodeOutput(engine.mainMixerNode)
         }
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0 else {
