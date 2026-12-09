@@ -6,6 +6,7 @@
 " · 增强" = " · Enhanced";
 " · 来自 %@" = " · from %@";
 " · 高级" = " · Premium";
+"%@ · %@" = "%@ · %@";
 "%@ · %lld 个文件" = "%@ · %lld files";
 "%@ · Google 账号授权" = "%@ · Google account";
 "%@ · 点按打开" = "%@ · Tap to open";
@@ -302,6 +303,7 @@
 "内容预览" = "Preview";
 "内置工具" = "Built-in tools";
 "内置技能" = "Built-in skills";
+"再点一次切换日、周、月视图" = "Tap again to switch between day, week and month";
 "写入剪贴板" = "Write to clipboard";
 "写入方式" = "How to write";
 "写入时会在后面注明日期和来源对话。" = "The date and source chat are noted after the text when it's written.";
@@ -389,6 +391,7 @@
 "参数" = "Parameters";
 "参数名" = "Parameter name";
 "参数说明" = "Parameter description";
+"双击回到今天" = "Double-tap to go to today";
 "反向链接" = "Backlinks";
 "发到 App 继续（可以用日历、提醒、生成文件等工具）" = "Continue in the app (with tools like calendar, reminders and file generation)";
 "发送" = "Send";
@@ -426,6 +429,7 @@
 "启动失败" = "Failed to start";
 "启用" = "Enabled";
 "告诉模型你是做什么的、哪些邮件重要、哪些不用管，例如「我是做工业软件销售的；招聘和猎头邮件不用管；来自 @bigclient.com 的都算重要」。" = "Tell the model what you do, which emails matter and which to ignore, e.g. \"I sell industrial software; ignore recruiting and headhunter emails; everything from @bigclient.com is important\".";
+"周" = "Week";
 "周一" = "Monday";
 "周三" = "Wednesday";
 "周二" = "Tuesday";
@@ -800,6 +804,7 @@
 "无法读取图片" = "Couldn't read the image";
 "无法读取文件" = "Couldn't read the file";
 "无衬线（Noto Sans）" = "Sans serif (Noto Sans)";
+"日" = "Day";
 "日历" = "Calendar";
 "日期" = "Date";
 "日期和时间" = "Date & time";
@@ -842,6 +847,7 @@
 "最近运行" = "Recent runs";
 "最长一次" = "Longest run";
 "最高优先级" = "Highest priority";
+"月" = "Month";
 "有 %lld 条记忆等待确认，到 设置 > 记忆 中查看。" = "%lld memories are waiting for confirmation. Review them in Settings > Memory.";
 "有什么可以帮你？" = "How can I help?";
 "有新回复" = "New reply";

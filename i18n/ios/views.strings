@@ -406,3 +406,11 @@
 "拒绝" = "Deny";
 "允许" = "Allow";
 "settings.reading" = "Reading";
+
+// 日历页的 日 / 周 / 月 视图（Views/CalendarViews.swift CalendarMode；Views/PlanView.swift 再点一次「日历」循环）
+"日" = "Day";
+"周" = "Week";
+"月" = "Month";
+"%@ · %@" = "%@ · %@";
+"双击回到今天" = "Double-tap to go to today";
+"再点一次切换日、周、月视图" = "Tap again to switch between day, week and month";

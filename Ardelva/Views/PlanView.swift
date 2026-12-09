@@ -20,12 +20,34 @@ struct PlanView: View {
     @AppStorage("planTab") private var tab = PlanTab.today
     @State private var path: [NotesRoute] = []
 
+    @AppStorage("calendarMode") private var calendarMode = CalendarMode.day
+
+    /// 顶上的切换条：已经在「日历」时再点一次，按 日 → 周 → 月 循环（选中时标出当前是哪种）
     private var tabPicker: some View {
-        Picker("计划", selection: $tab) {
-            ForEach(PlanTab.allCases, id: \.self) { Text($0.label).tag($0) }
+        HStack(spacing: 2) {
+            ForEach(PlanTab.allCases, id: \.self) { t in
+                let on = tab == t
+                Button {
+                    if on && t == .calendar { calendarMode = calendarMode.next } else { tab = t }
+                } label: {
+                    Group {
+                        if t == .calendar && on { Text("\(t.label) · \(calendarMode.label)") } else { Text(t.label) }
+                    }
+                    .appFont(.subheadline, weight: on ? FontWeight.semibold : nil)
+                    .foregroundStyle(Theme.ink)
+                    .lineLimit(1)
+                    .padding(.horizontal, 12).padding(.vertical, 6)
+                    .background(Capsule().fill(on ? Color.primary.opacity(0.12) : .clear))
+                    .contentShape(Capsule())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(on ? .isSelected : [])
+                .accessibilityHint(t == .calendar && on ? String(localized: "再点一次切换日、周、月视图") : "")
+            }
         }
-        .pickerStyle(.segmented)
-        .frame(width: 220)
+        .padding(3)
+        .background(Capsule().fill(Color.primary.opacity(0.06)))
+        .animation(.snappy, value: tab)
     }
 
     var body: some View {

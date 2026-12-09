@@ -8,10 +8,48 @@ import EventKitUI
 // 服务器那边同步的日历（给网页和助理用）在网页的「设置 → 日历」里连接。
 // 笔记里有到期日、没完成的待办也列在当天（可以直接勾掉，点一下打开所在笔记）。
 
+/// 日历页的视图：日 / 周 / 月。在「计划」顶上再点一次「日历」按 日 → 周 → 月 → 日 循环（PlanView），记在本机
+enum CalendarMode: String, CaseIterable {
+    case day, week, month
+    var label: String {
+        switch self {
+        case .day: return String(localized: "日")
+        case .week: return String(localized: "周")
+        case .month: return String(localized: "月")
+        }
+    }
+    var next: CalendarMode {
+        switch self {
+        case .day: return .week
+        case .week: return .month
+        case .month: return .day
+        }
+    }
+    /// 左右滑、左右箭头一次移动多少
+    var step: (Calendar.Component, Int) {
+        switch self {
+        case .day: return (.day, 1)
+        case .week: return (.day, 7)
+        case .month: return (.month, 1)
+        }
+    }
+}
+
+extension Calendar {
+    /// 周一开头（和日期条、月历一致）
+    static var mondayFirst: Calendar {
+        var c = Calendar.current
+        c.firstWeekday = 2
+        return c
+    }
+}
+
 @MainActor @Observable
 final class CalendarAgendaModel {
     var status: EKAuthorizationStatus = EKEventStore.authorizationStatus(for: .event)
     var day: Date = Calendar.current.startOfDay(for: .now)
+    var mode: CalendarMode = .day
+    /// 当前视图范围内的事件（日：这一天；周：这一周；月：这个月）
     var events: [EKEvent] = []
     let store = EventKitService.shared.store
     @ObservationIgnored private var observer: NSObjectProtocol?
@@ -34,35 +72,78 @@ final class CalendarAgendaModel {
 
     func reload() {
         guard authorized else { events = []; return }
-        let cal = Calendar.current
-        guard let end = cal.date(byAdding: .day, value: 1, to: day) else { return }
-        let pred = store.predicateForEvents(withStart: day, end: end, calendars: nil)
+        let r = range
+        let pred = store.predicateForEvents(withStart: r.start, end: r.end, calendars: nil)
         events = store.events(matching: pred).sorted { a, b in
             if a.isAllDay != b.isAllDay { return a.isAllDay }
             return a.startDate < b.startDate
         }
     }
 
+    /// 当前视图的范围
+    var range: DateInterval {
+        let cal = Calendar.mondayFirst
+        switch mode {
+        case .day: return DateInterval(start: day, end: cal.date(byAdding: .day, value: 1, to: day) ?? day)
+        case .week: return cal.dateInterval(of: .weekOfYear, for: day) ?? DateInterval(start: day, duration: 7 * 86400)
+        case .month: return cal.dateInterval(of: .month, for: day) ?? DateInterval(start: day, duration: 31 * 86400)
+        }
+    }
+
+    /// 范围里的每一天（周视图分组用）
+    var daysInRange: [Date] {
+        let cal = Calendar.current
+        var out: [Date] = []
+        var d = range.start
+        while d < range.end {
+            out.append(d)
+            guard let n = cal.date(byAdding: .day, value: 1, to: d) else { break }
+            d = n
+        }
+        return out
+    }
+
+    /// 某一天的事件（跨天的事件每天都算；全天的排前面）
+    func events(on d: Date) -> [EKEvent] {
+        let start = Calendar.current.startOfDay(for: d)
+        guard let end = Calendar.current.date(byAdding: .day, value: 1, to: start) else { return [] }
+        return events.filter { $0.startDate < end && ($0.endDate > start || $0.startDate >= start) }
+    }
+
     func select(_ d: Date) {
         day = Calendar.current.startOfDay(for: d)
         reload()
+    }
+
+    func setMode(_ m: CalendarMode) {
+        guard m != mode else { return }
+        mode = m
+        reload()
+    }
+
+    /// 前一个 / 后一个（日、周、月）
+    func shift(_ dir: Int) {
+        let (unit, n) = mode.step
+        if let d = Calendar.current.date(byAdding: unit, value: n * dir, to: day) { select(d) }
     }
 }
 
 struct CalendarAgendaView: View {
     @State private var model = CalendarAgendaModel()
+    @AppStorage("calendarMode") private var mode = CalendarMode.day
     @State private var sheet: CalendarSheet?
     @Environment(NotesStore.self) private var notes
     @Environment(AppStore.self) private var store
     @State private var editingDue: NoteTodo.Task?
     @State private var errorText: String?
 
-    /// 这一天到期、没完成的待办
-    private var dues: [NoteTodo.Task] {
-        let day = NoteTodo.today(model.day)
-        return notes.allTasks(excluding: NoteTemplates.settings(store.settings).templateFolder)
-            .filter { !$0.done && !$0.cancelled && $0.due == day }
+    /// 范围内到期、没完成的待办，按到期日分好
+    private func duesByDay() -> [String: [NoteTodo.Task]] {
+        let days = Set(model.daysInRange.map { NoteTodo.today($0) })
+        let list = notes.allTasks(excluding: NoteTemplates.settings(store.settings).templateFolder)
+            .filter { t in !t.done && !t.cancelled && t.due.map { days.contains($0) } == true }
             .sorted(by: NoteTodo.compare)
+        return Dictionary(grouping: list) { $0.due ?? "" }
     }
 
     enum CalendarSheet: Identifiable {
@@ -96,7 +177,6 @@ struct CalendarAgendaView: View {
         .toolbar {
             if model.authorized {
                 ToolbarItemGroup(placement: .primaryAction) {
-                    Button("今天") { model.select(.now) }
                     if notes.cloudAPI != nil {
                         Menu {
                             Button { sheet = .assist } label: { Label("助理填写", systemImage: "sparkles") }
@@ -110,7 +190,11 @@ struct CalendarAgendaView: View {
                 }
             }
         }
-        .task { await model.start() }
+        .task {
+            model.mode = mode
+            await model.start()
+        }
+        .onChange(of: mode) { _, m in model.setMode(m) }
         .sheet(item: $editingDue) { t in
             TaskDateSheet(title: String(localized: "到期日期"), date: t.due, canClear: true) { v in
                 act { try notes.setTaskDate(t, .due, v) }
@@ -134,38 +218,100 @@ struct CalendarAgendaView: View {
     }
 
     private var content: some View {
-        VStack(spacing: 0) {
-            WeekStrip(selected: model.day) { model.select($0) }
-            Divider()
-            List {
-                let dues = self.dues
-                if model.events.isEmpty && dues.isEmpty {
-                    Text("这一天没有日程").appFont(.subheadline).foregroundStyle(.secondary)
+        let dues = duesByDay()
+        return VStack(spacing: 0) {
+            switch model.mode {
+            case .day:
+                WeekStrip(selected: model.day, onSelect: { model.select($0) }, onToday: { model.select(.now) })
+                Divider()
+                List {
+                    daySection(model.day, dues: dues[NoteTodo.today(model.day)] ?? [], header: false)
                 }
-                ForEach(model.events, id: \.self) { e in
-                    Button { sheet = .view(e) } label: { EventRow(event: e, day: model.day) }
-                        .buttonStyle(.plain)
-                }
-                if !dues.isEmpty {
-                    Section("待办到期") {
-                        ForEach(dues) { t in
-                            TodoRow(task: t, today: NoteTodo.today(),
-                                    onToggle: { act { try notes.toggleTask(t) } },
-                                    onDate: { editingDue = t },
-                                    onOpen: { openTask(t) })
-                        }
+                .listStyle(.plain)
+                .refreshable { model.reload() }
+            case .week:
+                PeriodHeader(title: weekTitle, onPrev: { model.shift(-1) }, onNext: { model.shift(1) }, onToday: { model.select(.now) })
+                Divider()
+                List {
+                    ForEach(model.daysInRange, id: \.self) { d in
+                        daySection(d, dues: dues[NoteTodo.today(d)] ?? [], header: true)
                     }
                 }
+                .listStyle(.plain)
+                .refreshable { model.reload() }
+            case .month:
+                PeriodHeader(title: model.day.formatted(.dateTime.year().month(.wide)),
+                             onPrev: { model.shift(-1) }, onNext: { model.shift(1) }, onToday: { model.select(.now) })
+                MonthGrid(month: model.range, selected: model.day,
+                          busy: { !model.events(on: $0).isEmpty || dues[NoteTodo.today($0)] != nil },
+                          onSelect: { model.select($0) })
+                Divider()
+                List {
+                    daySection(model.day, dues: dues[NoteTodo.today(model.day)] ?? [], header: true)
+                }
+                .listStyle(.plain)
+                .refreshable { model.reload() }
             }
-            .listStyle(.plain)
-            .refreshable { model.reload() }
         }
         .gesture(DragGesture(minimumDistance: 30).onEnded { g in
-            // 左右滑换一天
+            // 左右滑换一天 / 一周 / 一个月
             guard abs(g.translation.width) > abs(g.translation.height) * 1.5 else { return }
-            let step = g.translation.width < 0 ? 1 : -1
-            if let d = Calendar.current.date(byAdding: .day, value: step, to: model.day) { model.select(d) }
+            model.shift(g.translation.width < 0 ? 1 : -1)
         })
+    }
+
+    private var weekTitle: String {
+        let r = model.range
+        let last = Calendar.current.date(byAdding: .day, value: -1, to: r.end) ?? r.end
+        return "\(r.start.formatted(.dateTime.month().day())) – \(last.formatted(.dateTime.month().day()))"
+    }
+
+    /// 一天的日程和到期待办。日视图：日程在上，「待办到期」单独一节；周、月视图：一天一节，标题是日期（点标题切到那一天的日视图）
+    @ViewBuilder private func daySection(_ d: Date, dues: [NoteTodo.Task], header: Bool) -> some View {
+        let events = model.events(on: d)
+        if header {
+            Section {
+                if events.isEmpty && dues.isEmpty {
+                    Text("没有日程").appFont(.subheadline).foregroundStyle(.secondary)
+                }
+                eventRows(events, day: d)
+                dueRows(dues)
+            } header: {
+                Button {
+                    model.select(d)
+                    mode = .day
+                } label: {
+                    Text(d.formatted(.dateTime.month().day().weekday(.wide)))
+                        .appFont(.subheadline, weight: Calendar.current.isDateInToday(d) ? FontWeight.semibold : nil)
+                        .foregroundStyle(Calendar.current.isDateInToday(d) ? Color.accentColor : Color.primary)
+                }
+                .buttonStyle(.plain)
+            }
+        } else {
+            if events.isEmpty && dues.isEmpty {
+                Text("这一天没有日程").appFont(.subheadline).foregroundStyle(.secondary)
+            }
+            eventRows(events, day: d)
+            if !dues.isEmpty {
+                Section("待办到期") { dueRows(dues) }
+            }
+        }
+    }
+
+    private func eventRows(_ events: [EKEvent], day: Date) -> some View {
+        ForEach(events, id: \.self) { e in
+            Button { sheet = .view(e) } label: { EventRow(event: e, day: day) }
+                .buttonStyle(.plain)
+        }
+    }
+
+    private func dueRows(_ dues: [NoteTodo.Task]) -> some View {
+        ForEach(dues) { t in
+            TodoRow(task: t, today: NoteTodo.today(),
+                    onToggle: { act { try notes.toggleTask(t) } },
+                    onDate: { editingDue = t },
+                    onOpen: { openTask(t) })
+        }
     }
 
     /// 到「笔记」标签页打开待办所在的笔记（邮件待办直接打开详情页）
@@ -197,6 +343,8 @@ struct CalendarAgendaView: View {
 private struct WeekStrip: View {
     let selected: Date
     let onSelect: (Date) -> Void
+    /// 双击日期回到今天
+    let onToday: () -> Void
 
     private var weekStart: Date {
         var cal = Calendar.current
@@ -213,6 +361,9 @@ private struct WeekStrip: View {
                 Spacer()
                 Text(selected.formatted(.dateTime.year().month(.wide).day().weekday(.wide)))
                     .appFont(.subheadline, weight: .medium)
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2, perform: onToday)
+                    .accessibilityHint(Text("双击回到今天"))
                 Spacer()
                 Button { if let d = cal.date(byAdding: .day, value: 7, to: selected) { onSelect(d) } } label: { Image(systemName: "chevron.right") }
             }
@@ -242,6 +393,89 @@ private struct WeekStrip: View {
 
     static func weekday(_ d: Date) -> String {
         d.formatted(.dateTime.weekday(.narrow))
+    }
+}
+
+/// 周、月视图顶上：左右箭头换一周 / 一个月，双击标题回到今天
+private struct PeriodHeader: View {
+    let title: String
+    let onPrev: () -> Void
+    let onNext: () -> Void
+    let onToday: () -> Void
+
+    var body: some View {
+        HStack {
+            Button(action: onPrev) { Image(systemName: "chevron.left") }
+            Spacer()
+            Text(title)
+                .appFont(.subheadline, weight: .medium)
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2, perform: onToday)
+                .accessibilityHint(Text("双击回到今天"))
+            Spacer()
+            Button(action: onNext) { Image(systemName: "chevron.right") }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 10)
+    }
+}
+
+/// 月历：周一开头，有日程或到期待办的日子下面一个小点；点一天在下面列出那天的日程
+private struct MonthGrid: View {
+    let month: DateInterval
+    let selected: Date
+    let busy: (Date) -> Bool
+    let onSelect: (Date) -> Void
+
+    private var cells: [Date?] {
+        let cal = Calendar.mondayFirst
+        let lead = (cal.component(.weekday, from: month.start) - cal.firstWeekday + 7) % 7
+        var out: [Date?] = Array(repeating: nil, count: lead)
+        var d = month.start
+        while d < month.end {
+            out.append(d)
+            guard let n = cal.date(byAdding: .day, value: 1, to: d) else { break }
+            d = n
+        }
+        while out.count % 7 != 0 { out.append(nil) }
+        return out
+    }
+
+    var body: some View {
+        let cal = Calendar.current
+        let cols = Array(repeating: GridItem(.flexible(), spacing: 0), count: 7)
+        let heads = (0..<7).compactMap { cal.date(byAdding: .day, value: $0, to: Calendar.mondayFirst.dateInterval(of: .weekOfYear, for: month.start)?.start ?? month.start) }
+        VStack(spacing: 4) {
+            HStack(spacing: 0) {
+                ForEach(heads, id: \.self) { d in
+                    Text(d.formatted(.dateTime.weekday(.narrow))).appFont(.caption2).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+                }
+            }
+            LazyVGrid(columns: cols, spacing: 2) {
+                ForEach(Array(cells.enumerated()), id: \.offset) { _, d in
+                    if let d {
+                        let isSel = cal.isDate(d, inSameDayAs: selected)
+                        let isToday = cal.isDateInToday(d)
+                        Button { onSelect(d) } label: {
+                            VStack(spacing: 2) {
+                                Text("\(cal.component(.day, from: d))")
+                                    .appFont(.callout, weight: isSel ? .semibold : .regular)
+                                    .frame(width: 32, height: 32)
+                                    .background(Circle().fill(isSel ? Color.accentColor : .clear))
+                                    .foregroundStyle(isSel ? Color.white : isToday ? Color.accentColor : Color.primary)
+                                Circle().fill(busy(d) ? Color.secondary : .clear).frame(width: 4, height: 4)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.plain)
+                    } else {
+                        Color.clear.frame(height: 38)
+                    }
+                }
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.bottom, 6)
     }
 }
 
