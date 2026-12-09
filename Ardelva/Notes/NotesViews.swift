@@ -913,6 +913,7 @@ struct NoteDetailView: View {
             #else
             Button(String(localized: "分享 PDF（\(pdfTime(job))生成）"), systemImage: "doc.richtext") { Task { await sharePDF(job) } }
             #endif
+            Button("重新生成 PDF", systemImage: "arrow.clockwise") { exportPDF(force: true) }
         } else {
             Button("导出 PDF", systemImage: "doc.richtext") { save(); exportPDF() }
             if let job = pdfJob, job.status == .done {
@@ -972,11 +973,11 @@ struct NoteDetailView: View {
     /// 导出 PDF（A4，带页眉页脚）
     /// 云端模式交给服务器在后台生成（和网页一致；不锁笔记，好了会提示，菜单里也能分享）；
     /// 本机模式、离线、服务器没有启用沙盒时在手机上排版，然后弹出分享面板
-    private func exportPDF() {
+    private func exportPDF(force: Bool = false) {
         save()
         Task {
             do {
-                if let job = try await PdfExportStore.shared.submit(path: path, notes: notes) {
+                if let job = try await PdfExportStore.shared.submit(path: path, notes: notes, force: force) {
                     if job.isCurrent { await sharePDF(job) }
                     else { pdfNotice = String(localized: "正在后台生成 PDF，好了会提示；可以继续编辑或者离开") }
                     return

@@ -221,7 +221,7 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 | `GET /api/notes/search?q=` | `[{ note, snippet }]`：路径、标题、正文包含全部关键词 |
 | `GET /api/notes/tags` | `[{ tag, count }]` |
 | `GET /api/notes/revisions?id=`（`&rev=`） | 历史版本列表 / 某个版本的内容（保留最近 50 个） |
-| `POST /api/notes/pdf-export` `{id}` | 导出 PDF（后台任务）：马上返回 `{job: PdfExport}`。同一篇正在生成时返回那个任务；上次生成后笔记、读到的嵌入页面和图片、品牌设置、日期都没变时直接返回上次那份（`status: "done"`）。没有沙盒时 503 |
+| `POST /api/notes/pdf-export` `{id, force?}` | 导出 PDF（后台任务）：马上返回 `{job: PdfExport}`。同一篇正在生成时返回那个任务；上次生成后笔记、读到的嵌入页面和图片、品牌设置、日期都没变时直接返回上次那份（`status: "done"`），`force: true` 时照样重新生成。没有沙盒时 503 |
 | `GET /api/notes/pdf-export?id=<笔记>` | 这篇最近一次导出 `{job: PdfExport \| null}`；`stale: true` 表示生成之后改过 |
 | `GET /api/notes/pdf-export/<任务>/file` | 下载生成好的 PDF（过期或不存在时 404）。每篇笔记只留最新一份，7 天后删除 |
 | `GET /api/notes/pdf?id=` | 旧版客户端用：同步等生成完直接返回 PDF |

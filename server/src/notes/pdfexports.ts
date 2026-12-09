@@ -65,10 +65,11 @@ export class PdfExports {
   private row(id: string): Row | null { return this.rows("SELECT * FROM pdf_exports WHERE id = ?", id)[0] ?? null; }
 
   /// 提交导出：同一篇正在生成就返回那个任务；上次的 PDF 还是最新的就直接返回它
-  submit(note: { id: string; path: string; title: string; content: string; hash: string }, sessionId: string | null): PdfExport {
+  /// force：内容没改也重新生成（比如改了品牌设置）
+  submit(note: { id: string; path: string; title: string; content: string; hash: string }, sessionId: string | null, force = false): PdfExport {
     const last = this.latestRow(note.id);
     if (last && (last.status === "pending" || last.status === "running")) return this.view(last);
-    if (last?.status === "done" && last.r2_key && !this.isStale(last)) return this.view(last);
+    if (!force && last?.status === "done" && last.r2_key && !this.isStale(last)) return this.view(last);
     const id = crypto.randomUUID();
     this.d.sql.exec(
       "INSERT INTO pdf_exports (id, note_id, path, title, status, content, note_hash, session, created) VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)",

@@ -244,6 +244,7 @@ export const notes: Record<string, string> = {
   "下载上次的 PDF（{time}，之后改过）": "Download previous PDF ({time}, changed since)",
   "恢复成默认模板": "Reset to default template",
   "导出 PDF": "Export PDF",
+  "重新生成 PDF": "Regenerate PDF",
   "下载": "Download",
   "已同步": "Synced",
   "编辑中": "Editing",

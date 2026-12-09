@@ -1443,11 +1443,11 @@ export class NotesService {
         const ex = this.pdfExports;
         if (!ex) throw new NoteError("服务器没有启用沙盒，不能生成 PDF", 503);
         if (m === "POST" && !seg[2]) {
-          const b = await req.json<{ id?: string; path?: string }>();
+          const b = await req.json<{ id?: string; path?: string; force?: boolean }>();
           const r = this.read({ id: b.id ?? null, path: b.path ?? null });
           if (r.note.kind !== "md" || r.content == null) throw new NoteError("只能导出 Markdown 笔记");
           const job = ex.submit({ id: r.note.id, path: r.note.path, title: withTitle(r.content, r.note.path).title, content: r.content, hash: r.note.hash },
-            req.headers.get("x-session-id"));
+            req.headers.get("x-session-id"), b.force === true);
           return json({ job });
         }
         if (m === "GET" && !seg[2]) return json({ job: ex.latest(q.get("id") ?? this.read(ref()).note.id) });

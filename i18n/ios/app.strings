@@ -74,3 +74,5 @@
 "打开 PDF（%@生成）" = "Open PDF (made %@)";
 "分享 PDF…" = "Share PDF…";
 "打开上次的 PDF（%@，之后改过）" = "Open previous PDF (%@, changed since)";
+
+"重新生成 PDF" = "Regenerate PDF";

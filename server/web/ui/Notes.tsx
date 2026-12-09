@@ -9,6 +9,7 @@ import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, FolderPlus, History, FolderTree,
   Link2, Paperclip, Pencil, BookOpen, Search, Trash2, Download, Bold, Italic, Heading, List, ListChecks, ListOrdered, Hash, Brackets, X,
   ListTree, Command as CommandIcon, SquarePen, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput, RotateCcw, Table2, SquareCode, FileDown, Loader2, Undo2, Redo2,
+  RefreshCw,
 } from "lucide-react";
 import { undo, redo } from "@codemirror/commands";
 import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
@@ -76,11 +77,11 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   // 导出 PDF：先保存，再交给服务器在后台生成（不锁笔记，也不用等）；完成后在菜单里下载
   const pdfJob = usePdfExports((st) => (note ? st.byNote[note.id] : undefined));
   useEffect(() => { if (note?.kind === "md") void PdfExportsAPI.refresh(note.id); }, [note?.id, note?.kind]);
-  const runExport = async (n: NoteMeta) => {
+  const runExport = async (n: NoteMeta, force = false) => {
     try {
       const h = n.id === note?.id ? editor.current : null;
       if (h && !(await h.saveNow())) throw new Error(t("笔记还没保存好，没有导出。请稍后再试"));
-      const job = await PdfExportsAPI.submit(n.id);
+      const job = await PdfExportsAPI.submit(n.id, force);
       if (!job) {
         if (!window.open(`/print/${n.id}`, "_blank")) location.assign(`/print/${n.id}`);
         return;
@@ -488,7 +489,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
               { label: t("笔记设置"), icon: Settings2, run: treeActions.settings },
             ]} />}
             <button className="icon-btn hide-mobile" title={t("命令（⌘P）")} aria-label={t("命令")} onClick={() => setPalette("command")}><CommandIcon size={15} /></button>
-            {note && <NoteMenu note={note} pdf={pdfJob} onExport={() => void runExport(note)}
+            {note && <NoteMenu note={note} pdf={pdfJob} onExport={(force) => void runExport(note, force)}
               onRename={() => treeActions.rename(note)}
               onHistory={() => setHistory(note)}
               onMove={() => treeActions.moveTo(note)}
@@ -573,7 +574,7 @@ function PdfBadge({ job }: { job: PdfExport }) {
   return null;
 }
 
-function NoteMenu({ note, pdf, onExport, onRename, onHistory, onMove, onReset, onDelete }: { note: NoteMeta; pdf?: PdfExport; onExport: () => void; onRename: () => void; onHistory: () => void; onMove: () => void; onReset?: () => void; onDelete: () => void }) {
+function NoteMenu({ note, pdf, onExport, onRename, onHistory, onMove, onReset, onDelete }: { note: NoteMeta; pdf?: PdfExport; onExport: (force?: boolean) => void; onRename: () => void; onHistory: () => void; onMove: () => void; onReset?: () => void; onDelete: () => void }) {
   const md = note.kind === "md";
   return <RowMenu items={[
     { label: t("重命名"), icon: Pencil, run: onRename },
@@ -591,10 +592,13 @@ function NoteMenu({ note, pdf, onExport, onRename, onHistory, onMove, onReset, o
 }
 
 /// 菜单里的导出项：生成中；生成好且没改过就是下载；改过了是重新导出，旁边留着下载上次那份
-function pdfItems(job: PdfExport | undefined, onExport: () => void) {
+function pdfItems(job: PdfExport | undefined, onExport: (force?: boolean) => void) {
   if (job?.status === "pending" || job?.status === "running") return [{ label: t("正在生成 PDF…"), icon: Loader2, run: () => undefined, disabled: true, busy: true }];
-  if (job?.status === "done" && !job.stale) return [{ label: t("下载 PDF（{time}生成）", { time: formatTime(job.doneAt ?? job.created) }), icon: FileDown, run: () => void PdfExportsAPI.download(job) }];
-  const items = [{ label: t("导出 PDF"), icon: FileDown, run: onExport }];
+  if (job?.status === "done" && !job.stale) return [
+    { label: t("下载 PDF（{time}生成）", { time: formatTime(job.doneAt ?? job.created) }), icon: FileDown, run: () => void PdfExportsAPI.download(job) },
+    { label: t("重新生成 PDF"), icon: RefreshCw, run: () => onExport(true) },
+  ];
+  const items = [{ label: t("导出 PDF"), icon: FileDown, run: () => onExport() }];
   if (job?.status === "done") items.push({ label: t("下载上次的 PDF（{time}，之后改过）", { time: formatTime(job.doneAt ?? job.created) }), icon: Download, run: () => void PdfExportsAPI.download(job) });
   return items;
 }

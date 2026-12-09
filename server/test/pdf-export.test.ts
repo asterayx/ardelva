@@ -100,6 +100,13 @@ test("导出 PDF：内容没变时直接给上次的；改了以后标成过期�
   assert.match(s.jobs[1].md, /附录新的/);
   assert.deepEqual([...s.b.m.keys()], [`u/U/exports/${second.id}.pdf`]);
   assert.equal(s.notes.pdfExports!.latest(n.id)!.stale, false);
+
+  // 内容没改，但要求重新生成（比如改了品牌）：新的一份，旧文件删掉
+  const third = s.notes.pdfExports!.submit({ ...n, title: "方案", content: read().content! }, "S1", true);
+  assert.notEqual(third.id, second.id);
+  await s.notes.pdfExports!.runDue();
+  assert.equal(s.jobs.length, 3);
+  assert.deepEqual([...s.b.m.keys()], [`u/U/exports/${third.id}.pdf`]);
 });
 
 test("导出 PDF：用提交时的内容；生成失败自动再试一次，还失败就报错", async () => {

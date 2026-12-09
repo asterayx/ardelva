@@ -36,9 +36,9 @@ export const usePdfExports = create<State>((set, get) => ({
 
 export const PdfExportsAPI = {
   /// 提交导出；服务器没有沙盒时返回 null（网页退回浏览器打印）
-  submit: async (noteId: string): Promise<PdfExport | null> => {
+  submit: async (noteId: string, force = false): Promise<PdfExport | null> => {
     try {
-      const { job } = await api<{ job: PdfExport }>("POST", "/notes/pdf-export", { id: noteId });
+      const { job } = await api<{ job: PdfExport }>("POST", "/notes/pdf-export", { id: noteId, ...(force ? { force: true } : {}) });
       if (job.status === "pending" || job.status === "running") mine.add(job.id);
       usePdfExports.getState().set(job);
       return job;
