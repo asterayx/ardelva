@@ -581,6 +581,7 @@
 "已关闭" = "Off";
 "已关闭上下文增强，文档按原文切段入库。" = "Contextual enrichment is off; documents are split and stored as is.";
 "已删除「%@」，它的对话仍然保留。" = "Deleted \"%@\". Its chat is kept.";
+"已加到「%@」" = "Added to “%@”";
 "已去掉日期" = "Date removed";
 "已发送到 Ardelva" = "Sent to Ardelva";
 "已取消" = "Cancelled";

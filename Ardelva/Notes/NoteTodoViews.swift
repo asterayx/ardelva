@@ -342,6 +342,9 @@ struct TaskQuickAdd: View {
     @State private var busy = false
     @State private var errorText: String?
     @State private var pending: PendingEvent?
+    /// 刚加好的一条在哪一组（显示几秒），免得以为没加上
+    @State private var notice: String?
+    @AppStorage("notes.todoClosed") private var closedRaw = "later,nodate"
     @FocusState private var focused: Bool
 
     /// 打开系统新建界面前的内容
@@ -359,15 +362,15 @@ struct TaskQuickAdd: View {
             .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 4)
     }
 
-    /// 去掉末尾「@词」后的文字和解析出的日期
+    /// 去掉末尾「@词」后的文字和解析出的日期；没写 @ 时句子里的「后天」「周五」也算（原文不动，同网页和服务器）
     static func parse(_ raw: String, today: String) -> (text: String, due: String?) {
         var words = raw.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: " ")
-        var due: String?
         if let last = words.last, last.hasPrefix("@"), let d = NoteTodo.dateFromWord(String(last.dropFirst()), today: today) {
-            due = d
             words.removeLast()
+            return (words.joined(separator: " ").trimmingCharacters(in: .whitespaces), d)
         }
-        return (words.joined(separator: " ").trimmingCharacters(in: .whitespaces), due)
+        let t = words.joined(separator: " ").trimmingCharacters(in: .whitespaces)
+        return (t, NoteTodo.dueInText(t, today: today))
     }
 
     private var isEvent: Bool {
@@ -422,6 +425,11 @@ struct TaskQuickAdd: View {
                 .labelStyle(.titleAndIcon)
         } else if let preview {
             Text(preview).font(.caption).foregroundStyle(Theme.secondaryInk)
+        } else if let notice, text.isEmpty {
+            Label(notice, systemImage: "checkmark.circle.fill")
+                .font(.caption).foregroundStyle(.green)
+                .lineLimit(1)
+                .transition(.opacity)
         }
     }
 
@@ -441,11 +449,33 @@ struct TaskQuickAdd: View {
         busy = true
         defer { busy = false }
         do {
-            _ = try await notes.addTask(p.text, due: p.due ?? (defaultToday ? today : nil), NoteTemplates.settings(store.settings))
+            let due = p.due ?? (defaultToday ? today : nil)
+            _ = try await notes.addTask(p.text, due: due, NoteTemplates.settings(store.settings))
             text = ""
             focused = true
+            reveal(due: due, today: today)
         } catch {
             errorText = error.localizedDescription
+        }
+    }
+
+    /// 加到的那一组收起着就展开，输入框右边显示加到了哪里
+    private func reveal(due: String?, today: String) {
+        var g = NoteTodo.Group.nodate
+        if let d = due {
+            if d < today { g = .overdue }
+            else if d == today { g = .today }
+            else if d == NoteTodo.addDays(today, 1) { g = .tomorrow }
+            else if d <= NoteTodo.addDays(today, 7) { g = .week }
+            else { g = .later }
+        }
+        var closed = Set(closedRaw.split(separator: ",").map(String.init))
+        if closed.remove(g.rawValue) != nil { closedRaw = closed.sorted().joined(separator: ",") }
+        let where_ = due.map { NoteTodo.relDate($0, today: today) } ?? g.label
+        withAnimation { notice = String(localized: "已加到「\(where_)」") }
+        Task {
+            try? await Task.sleep(for: .seconds(4))
+            withAnimation { notice = nil }
         }
     }
 

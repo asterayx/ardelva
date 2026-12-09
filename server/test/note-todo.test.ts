@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { dateFromWord, hasClockTime, todoSuggestions, nextDate, parseRecurrence, parseTaskLine, parseTasks, runTaskQuery, setTaskDate, setTaskPriority, taskGroup, todoCalendar, toggleTask, type DateField, type Priority } from "../src/notes/todo";
+import { dateFromWord, dueInText, hasClockTime, todoSuggestions, nextDate, parseRecurrence, parseTaskLine, parseTasks, runTaskQuery, setTaskDate, setTaskPriority, taskGroup, todoCalendar, toggleTask, type DateField, type Priority } from "../src/notes/todo";
 
 const fx = JSON.parse(readFileSync(new URL("./fixtures/note-todo.json", import.meta.url), "utf8"));
 const today: string = fx.today;
@@ -77,4 +77,21 @@ test("快速添加：写了钟点的当日程，没写的当待办", () => {
   for (const s of ["交报价单 @周五", "回复王总邮件", "确认佳耐美1月14日来访", "回复 Tom：CME102 模组散热/SODIMM", "订单 S-263411042 30% 折扣", "看 12-20 的报告", "v2.3 release", "下午回复邮件"]) {
     assert.equal(hasClockTime(s), false, s);
   }
+});
+
+test("快速添加：句子里自然写的日期当到期日", () => {
+  const today = "2026-12-09"; // 周三
+  const cases: [string, string | null][] = [
+    ["最晚后天给客户发邮件", "2026-12-11"],
+    ["明天交报价单", "2026-12-10"],
+    ["周五前把合同发出去", "2026-12-11"],
+    ["下周一例会准备材料", "2026-12-14"],
+    ["周末整理照片", "2026-12-12"],
+    ["12月20号续费域名", "2026-12-20"],
+    ["send the deck next friday", "2026-12-18"],
+    ["call mom tomorrow", "2026-12-10"],
+    ["给客户发邮件", null],
+    ["看一下 monitoring 面板", null],
+  ];
+  for (const [s, d] of cases) assert.equal(dueInText(s, today), d, s);
 });

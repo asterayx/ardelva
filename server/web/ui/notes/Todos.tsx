@@ -1,7 +1,7 @@
 // 待办：侧栏的「待办」汇总（已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期）、笔记里的 ```tasks 查询块。到期日显示在日历页。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { CalendarClock, CalendarDays, CalendarSearch, CalendarX, CheckCircle2, ChevronDown, ChevronRight, Circle, Copy, FileText, Loader2, Plus, Repeat } from "lucide-react";
-import { GROUP_LABEL, GROUP_ORDER, PRIORITY_SIGN, compareTasks, dateFromWord, hasClockTime, runTaskQuery, taskGroup, type TaskGroup } from "../../../src/notes/todo";
+import { GROUP_LABEL, GROUP_ORDER, PRIORITY_SIGN, compareTasks, dateFromWord, dueInText, hasClockTime, runTaskQuery, taskGroup, type TaskGroup } from "../../../src/notes/todo";
 import { TASK_MIME, addTask, pickDate, plainTask, quickDates, relDateLabel, rescheduleTask, shortDateLabel, toggleTask, useTodoSync, useTodos, type TaskItem } from "../../lib/todo";
 import { t as tr, tx } from "../../lib/i18n";
 import { baseName } from "../../lib/notes";
@@ -112,7 +112,9 @@ export function QuickAdd({ kind = "task", defaultToday }: { kind?: "task" | "eve
   const v = text.trim();
   const isEvent = kind === "event" || (kind === "any" && hasClockTime(v));
   const m = /\s@(\S+)$/.exec(" " + v);
-  const due = m ? dateFromWord(m[1], today) : null;
+  const atDue = m ? dateFromWord(m[1], today) : null;
+  // 没写 @ 时句子里的「后天」「周五」也算（服务器同一条规则）
+  const due = atDue ?? dueInText(v, today);
   const go = async () => {
     if (!v || busy) return;
     setBusy(true);
@@ -121,8 +123,12 @@ export function QuickAdd({ kind = "task", defaultToday }: { kind?: "task" | "eve
         const { draft } = await CalAPI.draft(v);
         useEventFill.getState().open(draft);
       } else {
-        const r = await addTask(v, !due && defaultToday ? today : null);
-        toast(tr("已记进今天手帐：{line}", { line: r.line.replace(/^- \[ \] /, "") }));
+        // 末尾 @词 交给服务器去掉；其余情况把认出的日期带上（今天页没写日期就是今天）
+        const r = await addTask(v, atDue ? null : due ?? (defaultToday ? today : null));
+        const d = /📅 (\d{4}-\d{2}-\d{2})$/.exec(r.line)?.[1];
+        // 加到的那一组如果收起着就展开，免得以为没加上
+        window.dispatchEvent(new CustomEvent("ardelva:todo-added", { detail: d ? taskGroup({ due: d, done: false, cancelled: false } as TaskItem, today) : "nodate" }));
+        toast(tr("已记进今天手帐：{line}", { line: r.line.replace(/^- \[ \] /, "").replace(/ 📅 \S+$/, "") }) + " · " + (d ? relDate(d, today) : tr("无日期")));
       }
       setText("");
     } catch (e) { toast(errorText(e)); } finally { setBusy(false); }
@@ -148,6 +154,14 @@ export function QuickAdd({ kind = "task", defaultToday }: { kind?: "task" | "eve
 export function TodoPanel({ onOpen }: { onOpen: (t: TaskItem) => void }) {
   const { tasks, today, loaded } = useTodoSync();
   const [closed, setClosed] = useState<Set<string>>(() => new Set(JSON.parse(localStorage.getItem("ardelva.todoClosed") ?? '["later","nodate"]')));
+  useEffect(() => {
+    const open = (e: Event) => {
+      const g = (e as CustomEvent<string | null>).detail;
+      if (g) setClosed((c) => { if (!c.has(g)) return c; const n = new Set(c); n.delete(g); localStorage.setItem("ardelva.todoClosed", JSON.stringify([...n])); return n; });
+    };
+    window.addEventListener("ardelva:todo-added", open);
+    return () => window.removeEventListener("ardelva:todo-added", open);
+  }, []);
   const { groups, hidden, doneToday } = useMemo(() => {
     const g = new Map<TaskGroup, TaskItem[]>();
     let hidden = 0;

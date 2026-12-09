@@ -646,3 +646,13 @@ const CLOCK = /(^|[^\d])\d{1,2}\s*[:：]\s*\d{2}(?!\d)|\d{1,2}\s*(点|點|时|�
 export function hasClockTime(text: string): boolean {
   return CLOCK.test(text);
 }
+
+/// 句子里自然写的日期（「最晚后天给客户发邮件」「周五前交报价」「12月20号」「next friday」）→ 到期日。
+/// 只认不容易误会的写法，取第一个；不改原文。快速添加没写末尾 @词 时用它。iOS NoteTodo.dueInText 同一条规则
+const DUE_WORD = /(大后天|后天|明天|明早|今天|下个?月|(?:下)?(?:周|星期|礼拜)[一二三四五六日天末]|下周|\d{1,2}\s*月\s*\d{1,2}\s*[日号]?|\b(?:next\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|\bnext\s+(?:week|month)\b|\btomorrow\b|\btoday\b)/i;
+export function dueInText(text: string, today: string): string | null {
+  const m = DUE_WORD.exec(text);
+  if (!m) return null;
+  const w = m[1].replace(/\s+/g, "").replace(/号$/, "日").replace(/^明早$/, "明天").replace(/末$/, "六");
+  return dateFromWord(w, today);
+}

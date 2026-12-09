@@ -23,7 +23,7 @@ import type { PropValue } from "./properties";
 import { extractSubpath, headingRename, parseSubpath, rewriteHeadingLinks } from "./structure";
 import type { NoteKind, NoteMeta, SaveResult, TrashEntry } from "./types";
 import { computeTablesInMarkdown, formulaTableResults } from "./formula";
-import { GROUP_LABEL, GROUP_ORDER, compareTasks, dateFromWord, parseTaskLine, parseTasks, runTaskQuery, setTaskDateInNote, taskGroup, todoCalendar, toggleTask, type DateField, type NoteTask } from "./todo";
+import { GROUP_LABEL, GROUP_ORDER, compareTasks, dateFromWord, dueInText, parseTaskLine, parseTasks, runTaskQuery, setTaskDateInNote, taskGroup, todoCalendar, toggleTask, type DateField, type NoteTask } from "./todo";
 import { DEFAULT_TEMPLATES, DEFAULT_TEMPLATES_EN, OBSOLETE_TEMPLATES, dailyPath, defaultTemplates, noteSettings, nowParts, renderTemplate, templatePath, type NoteSettings } from "./template";
 export type { NoteKind, NoteMeta, SaveResult, TrashEntry, TrashItem } from "./types";
 import {
@@ -456,7 +456,8 @@ export class NotesService {
   }
 
   /// 快速添加待办（计划页、App）：记进今天手帐的「随手记」，写成「- [ ] 事项 📅 日期」。
-  /// 没给 due 时，末尾的「@明天」「@周五」「@12-20」当作到期日（规则同编辑器里的 @ 补全）
+  /// 没给 due 时，末尾的「@明天」「@周五」「@12-20」当作到期日（规则同编辑器里的 @ 补全）；
+  /// 没有 @ 时句子里写的「后天」「周五」等也算（dueInText）
   async addTask(text: string, due: string | null, device: string | null): Promise<SaveResult & { line: string }> {
     let t = text.replace(/\s+/g, " ").trim();
     if (due != null && !/^\d{4}-\d{2}-\d{2}$/.test(due)) throw new NoteError("日期格式应为 YYYY-MM-DD");
@@ -464,6 +465,8 @@ export class NotesService {
       const m = /\s*@(\S+)$/.exec(t);
       const d = m ? dateFromWord(m[1], this.today()) : null;
       if (m && d) { t = t.slice(0, m.index).trim(); due = d; }
+      // 没写 @：句子里自然写的「后天」「周五前」「12月20号」也当到期日（原文不动）
+      else due = dueInText(t, this.today());
     }
     if (!t) throw new NoteError("内容是空的");
     if (t.length > 2000) throw new NoteError("太长了：一条待办不超过 2000 字");
