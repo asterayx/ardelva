@@ -1,0 +1,1443 @@
+// 表格服务：用户的结构化数据（客户、订单、开销、库存……），和笔记库（知识库）并行。
+//
+// - 每张表有带类型的列（文本、数字、日期、单选、多选、勾选、关联、公式），一行是一条记录，存在本用户的 SQLite：
+//   tbl_tables 一张表一行（列和视图是 JSON），tbl_rows 一条记录一行（各列的值是 JSON，按列 id）。
+// - 关联列指向另一张表的行（或知识库里的笔记）。指向别的表时，目标表里自动有一列反向关联，两边存的是同一份关联，
+//   改哪一边都会同步另一边。
+// - 公式列按同一行的其他列算（见 formula.ts），可以经关联列取目标表的值：SUM({订单.金额})。只在读的时候算，不存。
+// - 每次变化分配一个递增的 seq（表和行共用），客户端可以按 seq 增量拉取；改一行只写传上来的那几格（按格合并，后写的为准）。
+// - 助理用 table_* 工具查询和写入；查询是结构化的条件（筛选、排序、分组汇总），由服务器执行，不让模型写 SQL。
+import type { AgentToolDef, ToolContext } from "../tool";
+import { ToolError, argNumber, argString } from "../tool";
+import { localParts } from "../tasks";
+import { makeXlsx } from "../export/xlsx";
+import { xlsxSheets } from "../attach/office";
+import { formulaDeps, parseFormula, rewriteRefs, FormulaError, isErr, toText, type Val } from "./formula";
+import { AGG_FNS, Engine, TableError, aggregate, findColumn, isComputed, needColumn, nextChoiceColor, normalizeValue, type AggFn, type DataSource, type NormalizeCtx } from "./engine";
+import { inferType, parseCSV, toCSV } from "./csv";
+import {
+  COLUMN_TYPES, FILTER_OPS, LIMITS, type CellValue, type Choice, type Column, type ColumnType, type QueryResult, type RowOut,
+  type TableMeta, type TableRow, type TableView, type ViewFilter, type ViewSort,
+} from "./types";
+
+export { TableError } from "./engine";
+export type * from "./types";
+
+export interface TablesDeps {
+  sql: SqlStorage;
+  /// 有变化：通知各端（tableId 为 null 表示表的清单变了）
+  changed: (tableId: string | null, seq: number) => void;
+  timeZone: () => string;
+  /// 关联笔记用：按 id 取笔记的标题；按名字、路径或 id 找笔记；搜索笔记（关联选择器）
+  note: (id: string) => { title: string; path: string } | null;
+  findNote: (ref: string) => { id: string; title: string; path: string } | null;
+  searchNotes: (q: string, limit: number) => { id: string; title: string; path: string }[];
+  /// 读本用户 R2 里的文件（从对话附件导入表格）
+  readBlob?: (key: string) => Promise<Uint8Array | null>;
+  /// 账号语言：新建表格时默认的列名、视图名
+  lang?: () => "zh" | "en";
+}
+
+type TableRowDB = { id: string; name: string; description: string; columns: string; views: string; rev: number; seq: number; created: number; mtime: number; deleted: number };
+type RowDB = { id: string; table_id: string; ord: number; data: string; rev: number; seq: number; created: number; mtime: number; deleted: number };
+
+const TRASH_DAYS = 30;
+const ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz";
+/// 短 id（给助理看的结果里省字）：前缀 + 随机字符
+export function shortId(prefix: string, n = 9): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(n));
+  let s = prefix;
+  for (const b of bytes) s += ALPHABET[b % 36];
+  return s;
+}
+
+const TYPE_NAMES: Record<ColumnType, string> = {
+  text: "文本", number: "数字", date: "日期", select: "单选", multi: "多选", checkbox: "勾选", relation: "关联", formula: "公式",
+};
+
+/// 写入过程中改过的行（提交时统一分配 rev、seq）
+class Writer {
+  rows = new Map<string, { tableId: string; row: TableRow; isNew: boolean }>();
+  tables = new Set<string>();
+  constructor(private svc: TablesService) {}
+  get(tableId: string, rowId: string): TableRow | null {
+    const k = `${tableId}:${rowId}`;
+    const hit = this.rows.get(k);
+    if (hit) return hit.row;
+    const r = this.svc.rowsOf(tableId).find((x) => x.id === rowId);
+    if (!r) return null;
+    const copy: TableRow = { ...r, values: { ...r.values } };
+    this.rows.set(k, { tableId, row: copy, isNew: false });
+    return copy;
+  }
+  add(tableId: string, row: TableRow) {
+    this.rows.set(`${tableId}:${row.id}`, { tableId, row, isNew: true });
+  }
+}
+
+export class TablesService {
+  private cache = new Map<string, TableRow[]>();
+  private metaCache: Map<string, TableMeta> | null = null;
+
+  constructor(private d: TablesDeps) {}
+
+  init() {
+    this.d.sql.exec(`
+      CREATE TABLE IF NOT EXISTS tbl_tables (
+        id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL DEFAULT '', columns TEXT NOT NULL, views TEXT NOT NULL DEFAULT '[]',
+        rev INTEGER NOT NULL, seq INTEGER NOT NULL, created INTEGER NOT NULL, mtime INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0
+      )`);
+    this.d.sql.exec(`
+      CREATE TABLE IF NOT EXISTS tbl_rows (
+        id TEXT PRIMARY KEY, table_id TEXT NOT NULL, ord REAL NOT NULL, data TEXT NOT NULL, rev INTEGER NOT NULL, seq INTEGER NOT NULL,
+        created INTEGER NOT NULL, mtime INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0, device TEXT
+      )`);
+    this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_rows_table ON tbl_rows(table_id, deleted, ord)");
+    this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_rows_seq ON tbl_rows(seq)");
+    this.d.sql.exec("CREATE TABLE IF NOT EXISTS tbl_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
+  }
+
+  private word(zh: string): string {
+    if (this.d.lang?.() !== "en") return zh;
+    return ({ 未命名表格: "Untitled table", 全部: "All", 名称: "Name", 新列: "New column", 列: "Column", 视图: "View" } as Record<string, string>)[zh] ?? zh;
+  }
+
+  // MARK: 读
+
+  seq(): number {
+    return Number(this.d.sql.exec<{ v: string }>("SELECT v FROM tbl_meta WHERE k = 'seq'").toArray()[0]?.v ?? 0);
+  }
+  private nextSeq(): number {
+    const s = this.seq() + 1;
+    this.d.sql.exec("INSERT INTO tbl_meta (k, v) VALUES ('seq', ?) ON CONFLICT(k) DO UPDATE SET v = excluded.v", String(s));
+    return s;
+  }
+
+  private parseTable(r: TableRowDB): TableMeta & { deleted: number } {
+    const count = this.d.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM tbl_rows WHERE table_id = ? AND deleted = 0", r.id).toArray()[0]?.n ?? 0;
+    return {
+      id: r.id, name: r.name, description: r.description, columns: safeJSON<Column[]>(r.columns, []), views: safeJSON<TableView[]>(r.views, []),
+      rev: r.rev, seq: r.seq, created: r.created, mtime: r.mtime, rows: count, deleted: r.deleted,
+    };
+  }
+
+  private allMeta(): Map<string, TableMeta & { deleted?: number }> {
+    if (!this.metaCache) {
+      this.metaCache = new Map(this.d.sql.exec<TableRowDB>("SELECT * FROM tbl_tables").toArray().map((r) => [r.id, this.parseTable(r)]));
+    }
+    return this.metaCache;
+  }
+
+  /// 没删除的表，按名字排序
+  list(): TableMeta[] {
+    return [...this.allMeta().values()].filter((t) => !t.deleted).map(strip).sort((a, b) => a.name.localeCompare(b.name, "zh"));
+  }
+
+  /// 回收站里的表（删除时间放在 mtime）
+  trash(): TableMeta[] {
+    return [...this.allMeta().values()].filter((t) => t.deleted).map(strip).sort((a, b) => b.mtime - a.mtime);
+  }
+
+  get(id: string): TableMeta | null {
+    const t = this.allMeta().get(id);
+    return t && !t.deleted ? strip(t) : null;
+  }
+
+  /// 按 id 或名字找表
+  find(ref: string): TableMeta | null {
+    const k = (ref ?? "").trim();
+    if (!k) return null;
+    const all = this.list();
+    return all.find((t) => t.id === k) ?? all.find((t) => t.name === k) ?? all.find((t) => t.name.toLowerCase() === k.toLowerCase()) ?? null;
+  }
+
+  need(ref: string): TableMeta {
+    const t = this.find(ref);
+    if (!t) throw new TableError(`没有找到表格「${ref}」`, 404);
+    return t;
+  }
+
+  rowsOf(tableId: string): TableRow[] {
+    let rows = this.cache.get(tableId);
+    if (!rows) {
+      rows = this.d.sql.exec<RowDB>("SELECT * FROM tbl_rows WHERE table_id = ? AND deleted = 0 ORDER BY ord, created", tableId).toArray().map(parseRow);
+      this.cache.set(tableId, rows);
+    }
+    return rows;
+  }
+
+  private ordOf(tableId: string, rowId: string): number {
+    return this.d.sql.exec<{ ord: number }>("SELECT ord FROM tbl_rows WHERE id = ? AND table_id = ?", rowId, tableId).toArray()[0]?.ord ?? 0;
+  }
+
+  private source(): DataSource {
+    const now = localParts(Date.now(), this.d.timeZone());
+    const p = (n: number) => String(n).padStart(2, "0");
+    const today = `${now.y}-${p(now.m)}-${p(now.d)}`;
+    return {
+      table: (id) => this.get(id),
+      rows: (id) => this.rowsOf(id),
+      note: (id) => this.d.note(id),
+      today, now: `${today} ${p(now.h)}:${p(now.min)}`,
+    };
+  }
+
+  engine(): Engine { return new Engine(this.source()); }
+
+  // MARK: 写：表
+
+  private saveTable(t: TableMeta, opts: { isNew?: boolean } = {}): TableMeta {
+    const seq = this.nextSeq();
+    const now = Date.now();
+    const next = { ...t, rev: opts.isNew ? 1 : t.rev + 1, seq, mtime: now };
+    this.d.sql.exec(
+      `INSERT INTO tbl_tables (id, name, description, columns, views, rev, seq, created, mtime, deleted) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0)
+       ON CONFLICT(id) DO UPDATE SET name = excluded.name, description = excluded.description, columns = excluded.columns, views = excluded.views,
+       rev = excluded.rev, seq = excluded.seq, mtime = excluded.mtime, deleted = 0`,
+      next.id, next.name, next.description, JSON.stringify(next.columns), JSON.stringify(next.views), next.rev, seq, opts.isNew ? now : next.created, now,
+    );
+    this.metaCache = null;
+    return this.get(next.id)!;
+  }
+
+  private uniqueTableName(name: string, except?: string): string {
+    const base = name.trim().slice(0, 100) || this.word("未命名表格");
+    const taken = new Set(this.list().filter((t) => t.id !== except).map((t) => t.name.toLowerCase()));
+    if (!taken.has(base.toLowerCase())) return base;
+    for (let i = 2; ; i++) if (!taken.has(`${base} ${i}`.toLowerCase())) return `${base} ${i}`;
+  }
+
+  createTable(input: { name?: string; description?: string; columns?: Partial<Column>[] }): TableMeta {
+    if (this.list().length >= LIMITS.tables) throw new TableError(`最多 ${LIMITS.tables} 张表格`);
+    if (input.columns?.[0]?.type === "relation") throw new TableError("第一列是每条记录的名字，不能是关联列");
+    const name = this.uniqueTableName(String(input.name ?? ""));
+    const t: TableMeta = {
+      id: shortId("t"), name, description: String(input.description ?? "").slice(0, 2000), columns: [], views: [defaultView(this.word("全部"))],
+      rev: 0, seq: 0, created: Date.now(), mtime: Date.now(), rows: 0,
+    };
+    let saved = this.saveTable(t, { isNew: true });
+    const cols = input.columns?.length ? input.columns : [{ name: this.word("名称"), type: "text" as const }];
+    // 先建普通列，再建公式（公式可以引用后面的列）
+    const later: Partial<Column>[] = [];
+    for (const c of cols) {
+      if (c.type === "formula") { later.push(c); continue; }
+      saved = this.addColumn(saved.id, c);
+    }
+    for (const c of later) saved = this.addColumn(saved.id, c);
+    this.d.changed(null, this.seq());
+    return saved;
+  }
+
+  updateTable(id: string, patch: { name?: string; description?: string; views?: TableView[] }): TableMeta {
+    const t = this.need(id);
+    const next = { ...t };
+    if (patch.name !== undefined) next.name = this.uniqueTableName(String(patch.name), t.id);
+    if (patch.description !== undefined) next.description = String(patch.description).slice(0, 2000);
+    if (patch.views !== undefined) next.views = cleanViews(patch.views, t);
+    const saved = this.saveTable(next);
+    this.d.changed(t.id, saved.seq);
+    return saved;
+  }
+
+  deleteTable(id: string): void {
+    const t = this.need(id);
+    // 别的表里指向它的反向关联列一起删掉
+    for (const other of this.list()) {
+      if (other.id === t.id) continue;
+      for (const c of other.columns) {
+        if (c.type === "relation" && c.target && "table" in c.target && c.target.table === t.id) this.deleteColumn(other.id, c.id, { skipInverse: true });
+      }
+    }
+    // 自己表里指向别的表的关联列：只去掉对方的反向列（自己的数据留着，恢复时不再双向）
+    const cur = this.get(t.id)!;
+    const cols = cur.columns.map((c) => (c.type === "relation" && c.inverse ? { ...c, inverse: null } : c));
+    this.saveTable({ ...cur, columns: cols });
+    const seq = this.nextSeq();
+    this.d.sql.exec("UPDATE tbl_tables SET deleted = 1, seq = ?, mtime = ? WHERE id = ?", seq, Date.now(), t.id);
+    this.metaCache = null;
+    this.cache.delete(t.id);
+    this.d.changed(null, seq);
+  }
+
+  restoreTable(id: string): TableMeta {
+    const t = this.allMeta().get(id);
+    if (!t || !t.deleted) throw new TableError("回收站里没有这张表", 404);
+    const name = this.uniqueTableName(t.name, t.id);
+    const saved = this.saveTable({ ...strip(t), name });
+    this.d.changed(null, saved.seq);
+    return saved;
+  }
+
+  /// 回收站里超过 30 天的表彻底删除
+  purgeExpired(now = Date.now()): number {
+    const old = this.trash().filter((t) => now - t.mtime > TRASH_DAYS * 86400_000);
+    for (const t of old) {
+      this.d.sql.exec("DELETE FROM tbl_rows WHERE table_id = ?", t.id);
+      this.d.sql.exec("DELETE FROM tbl_tables WHERE id = ?", t.id);
+    }
+    if (old.length) this.metaCache = null;
+    // 删掉的行留的墓碑也只留 30 天（客户端按 seq 增量同步用）
+    this.d.sql.exec("DELETE FROM tbl_rows WHERE deleted = 1 AND mtime < ?", now - TRASH_DAYS * 86400_000);
+    return old.length;
+  }
+
+  // MARK: 写：列
+
+  private uniqueColumnName(t: TableMeta, name: string, except?: string): string {
+    const base = name.trim().replace(/[{}]/g, "").slice(0, 100) || this.word("新列");
+    const taken = new Set(t.columns.filter((c) => c.id !== except).map((c) => c.name.toLowerCase()));
+    if (!taken.has(base.toLowerCase())) return base;
+    for (let i = 2; ; i++) if (!taken.has(`${base} ${i}`.toLowerCase())) return `${base} ${i}`;
+  }
+
+  /// 检查公式：能解析、不循环引用。出错时抛 TableError
+  private checkFormulas(t: TableMeta) {
+    const eng = this.engine();
+    const graph = new Map<string, Set<string>>();
+    for (const c of t.columns) {
+      if (c.type !== "formula") continue;
+      try {
+        const node = parseFormula(c.formula ?? "", eng.resolver(t));
+        graph.set(c.id, formulaDeps(node));
+      } catch (e) {
+        if (e instanceof FormulaError) throw new TableError(`「${c.name}」的公式有问题：${e.message}`);
+        throw e;
+      }
+    }
+    const visiting = new Set<string>(), done = new Set<string>();
+    const visit = (id: string, path: string[]) => {
+      if (done.has(id)) return;
+      if (visiting.has(id)) {
+        const names = [...path, id].map((x) => t.columns.find((c) => c.id === x)?.name ?? x);
+        throw new TableError(`公式循环引用：${names.join(" → ")}`);
+      }
+      visiting.add(id);
+      for (const dep of graph.get(id) ?? []) if (graph.has(dep)) visit(dep, [...path, id]);
+      visiting.delete(id);
+      done.add(id);
+    };
+    for (const id of graph.keys()) visit(id, []);
+  }
+
+  private cleanColumn(t: TableMeta, input: Partial<Column>, base?: Column): Column {
+    const type = (input.type ?? base?.type ?? "text") as ColumnType;
+    if (!COLUMN_TYPES.includes(type)) throw new TableError(`列类型只能是：${COLUMN_TYPES.join("、")}`);
+    const c: Column = { id: base?.id ?? shortId("c", 6), name: this.uniqueColumnName(t, String(input.name ?? base?.name ?? ""), base?.id), type };
+    const desc = input.description ?? base?.description;
+    if (desc) c.description = String(desc).slice(0, 500);
+    if (type === "select" || type === "multi") {
+      const seen = new Set<string>();
+      const raw = (input.choices ?? base?.choices ?? []) as (Choice | string)[];
+      c.choices = raw.map((x) => (typeof x === "string" ? { name: x, color: "" } : x))
+        .map((x) => ({ name: String(x.name ?? "").trim().slice(0, 100), color: String(x.color ?? "") }))
+        .filter((x) => x.name && !seen.has(x.name) && seen.add(x.name))
+        .map((x, i) => ({ ...x, color: x.color || ["gray", "blue", "green", "orange", "purple", "red", "teal", "yellow", "pink"][i % 9] }));
+    }
+    if (type === "date") c.time = !!(input.time ?? base?.time);
+    if (type === "number" || type === "formula") {
+      const f = input.format ?? base?.format;
+      if (f) {
+        const decimals = f.decimals === null || f.decimals === undefined ? null : Math.max(0, Math.min(10, Math.trunc(Number(f.decimals))));
+        c.format = { decimals: Number.isFinite(decimals as number) ? decimals : null, style: ["percent", "currency"].includes(f.style as string) ? f.style : "plain", ...(f.symbol ? { symbol: String(f.symbol).slice(0, 4) } : {}) };
+      }
+    }
+    if (type === "formula") {
+      c.formula = String(input.formula ?? base?.formula ?? "").trim().slice(0, 2000);
+      if (!c.formula) throw new TableError("公式列要写公式");
+    }
+    if (type === "relation") {
+      const target = input.target ?? base?.target;
+      if (!target) throw new TableError("关联列要指定关联到哪张表（或关联笔记）");
+      if ("note" in target) c.target = { note: true };
+      else {
+        const tt = this.find(String(target.table));
+        if (!tt) throw new TableError(`没有找到表格「${target.table}」`);
+        c.target = { table: tt.id };
+      }
+      c.single = !!(input.single ?? base?.single);
+      c.inverse = base?.inverse ?? null;
+    }
+    return c;
+  }
+
+  addColumn(tableId: string, input: Partial<Column> & { inverseName?: string; twoWay?: boolean }, after?: string): TableMeta {
+    const t = this.need(tableId);
+    if (t.columns.length >= LIMITS.columns) throw new TableError(`一张表最多 ${LIMITS.columns} 列`);
+    const c = this.cleanColumn(t, input);
+    if (t.columns.length === 0 && c.type === "relation") throw new TableError("第一列是每条记录的名字，不能是关联列");
+    const cols = [...t.columns];
+    const at = after ? cols.findIndex((x) => x.id === after) : -1;
+    if (at >= 0) cols.splice(at + 1, 0, c); else cols.push(c);
+    const next = { ...t, columns: cols };
+    this.checkFormulas(next);
+    // 关联到另一张表：在那张表里建反向列
+    if (c.type === "relation" && c.target && "table" in c.target && c.target.table !== t.id && input.twoWay !== false) {
+      const target = this.get(c.target.table)!;
+      const inv: Column = { id: shortId("c", 6), name: this.uniqueColumnName(target, input.inverseName || t.name), type: "relation", target: { table: t.id }, inverse: c.id, single: false };
+      c.inverse = inv.id;
+      this.saveTable({ ...target, columns: [...target.columns, inv] });
+      this.d.changed(target.id, this.seq());
+    }
+    const saved = this.saveTable(next);
+    this.d.changed(t.id, saved.seq);
+    return saved;
+  }
+
+  updateColumn(tableId: string, colId: string, input: Partial<Column> & { renames?: Record<string, string> }): TableMeta {
+    const t = this.need(tableId);
+    const old = needColumn(t, colId);
+    if (input.type && input.type !== old.type && input.type === "relation" && t.columns[0]?.id === old.id) throw new TableError("第一列是每条记录的名字，不能是关联列");
+    if (old.type === "relation" && input.target && JSON.stringify(input.target) !== JSON.stringify(old.target) && (input.type ?? "relation") === "relation") {
+      throw new TableError("关联列不能改目标；可以删掉这一列再建一列");
+    }
+    const typeChanged = !!input.type && input.type !== old.type;
+    const base: Column = typeChanged ? { ...old, type: input.type as ColumnType, target: input.target, inverse: null } : old;
+    const c = this.cleanColumn(t, input, base);
+    let cols = t.columns.map((x) => (x.id === old.id ? c : x));
+    // 改名：公式里的引用跟着改（本表的 {旧名}、别的表经关联取值的 {关联列.旧名}）
+    if (c.name !== old.name) {
+      cols = cols.map((x) => (x.type === "formula" && x.formula ? { ...x, formula: rewriteRefs(x.formula, (r) => renameRef(r, old.name, c.name, t, cols)) } : x));
+    }
+    let next = { ...t, columns: cols };
+    this.checkFormulas(next);
+
+    const w = new Writer(this);
+    // 选项改名：已有的值跟着改；删掉的选项从值里去掉
+    if ((c.type === "select" || c.type === "multi") && old.type === c.type) {
+      const renames = input.renames ?? {};
+      const names = new Set((c.choices ?? []).map((x) => x.name));
+      for (const r of this.rowsOf(t.id)) {
+        const v = r.values[c.id];
+        if (v === null || v === undefined) continue;
+        const list = (Array.isArray(v) ? v : [String(v)]).map((x) => renames[x] ?? x).filter((x) => names.has(x));
+        const nv: CellValue = c.type === "select" ? (list[0] ?? null) : list.length ? list : null;
+        if (JSON.stringify(nv) !== JSON.stringify(v)) w.get(t.id, r.id)!.values[c.id] = nv;
+      }
+    }
+    // 换类型：按显示的文字转换
+    if (c.type !== old.type) {
+      // 原来是双向关联：对方那一列留着，改成单向
+      if (old.type === "relation" && old.inverse && old.target && "table" in old.target) this.unpair(old.target.table, old.inverse);
+      const eng = this.engine();
+      const choices: Choice[] = [...(c.choices ?? [])];
+      const ctx: NormalizeCtx = {
+        resolveLink: (col, ref) => this.resolveLink(eng, col, ref),
+        addChoice: (_col, name) => { if (!choices.some((x) => x.name === name)) choices.push({ name, color: nextChoiceColor({ ...c, choices }) }); },
+      };
+      const tmp: Column = { ...c, choices };
+      for (const r of this.rowsOf(t.id)) {
+        const v = eng.value(t, r, old);
+        let nv: CellValue = null;
+        if (c.type !== "formula") {
+          const text = Array.isArray(v) ? v.map((x) => toText(x)) : isErr(v) ? null : v;
+          try { nv = normalizeValue(tmp, c.type === "multi" || c.type === "relation" ? text : Array.isArray(text) ? text.join(", ") : text, ctx); } catch { nv = null; }
+        }
+        const row = w.get(t.id, r.id)!;
+        if (nv === null || nv === false) delete row.values[c.id]; else row.values[c.id] = nv;
+      }
+      if (c.type === "select" || c.type === "multi") c.choices = choices;
+      // 换成关联到别的表：建反向列，并把两边的关联补齐
+      if (c.type === "relation" && c.target && "table" in c.target && c.target.table !== t.id) {
+        const target = this.get(c.target.table)!;
+        const inv: Column = { id: shortId("c", 6), name: this.uniqueColumnName(target, t.name), type: "relation", target: { table: t.id }, inverse: c.id, single: false };
+        c.inverse = inv.id;
+        this.saveTable({ ...target, columns: [...target.columns, inv] });
+        for (const { row } of w.rows.values()) {
+          for (const bid of (row.values[c.id] as string[] | undefined) ?? []) {
+            const b = w.get(target.id, bid);
+            if (b) b.values[inv.id] = [...((b.values[inv.id] as string[] | undefined) ?? []), row.id];
+          }
+        }
+      }
+      next = { ...next, columns: next.columns.map((x) => (x.id === c.id ? c : x)) };
+    }
+    // 单选关联改成只能选一条：多的去掉
+    if (c.type === "relation" && old.type === "relation" && c.single && !old.single) {
+      for (const r of this.rowsOf(t.id)) {
+        const ids = r.values[c.id];
+        if (Array.isArray(ids) && ids.length > 1) this.setLinks(w, t, c, r.id, [ids[ids.length - 1]]);
+      }
+    }
+    const saved = this.saveTable(next);
+    this.commit(w);
+    // 关联列改名：对方表的公式里 {反向列.旧名} 不受影响（它引用的是本表的列名）；本表列名变了要改对方表里 {反向列.旧名}
+    if (c.name !== old.name) this.renameInOtherTables(t.id, old.name, c.name);
+    this.d.changed(t.id, this.seq());
+    return this.get(saved.id)!;
+  }
+
+  /// 别的表经关联列引用了这张表的列：公式里的 {关联列.旧名} 改成新名字
+  private renameInOtherTables(tableId: string, oldName: string, newName: string) {
+    for (const other of this.list()) {
+      const rels = other.columns.filter((c) => c.type === "relation" && c.target && "table" in c.target && c.target.table === tableId).map((c) => c.name);
+      if (!rels.length) continue;
+      let changed = false;
+      const cols = other.columns.map((c) => {
+        if (c.type !== "formula" || !c.formula) return c;
+        const f = rewriteRefs(c.formula, (r) => {
+          for (const rel of rels) if (r.toLowerCase() === `${rel}.${oldName}`.toLowerCase()) return `${rel}.${newName}`;
+          return r;
+        });
+        if (f !== c.formula) { changed = true; return { ...c, formula: f }; }
+        return c;
+      });
+      if (changed) { this.saveTable({ ...other, columns: cols }); this.d.changed(other.id, this.seq()); }
+    }
+  }
+
+  /// 对方表里的反向列不再和这边配对（变成单向关联）
+  private unpair(tableId: string, colId: string) {
+    const t = this.get(tableId);
+    if (!t || !t.columns.some((c) => c.id === colId)) return;
+    this.saveTable({ ...t, columns: t.columns.map((c) => (c.id === colId ? { ...c, inverse: null } : c)) });
+    this.d.changed(t.id, this.seq());
+  }
+
+  private dropInverse(tableId: string, colId: string) {
+    const t = this.get(tableId);
+    if (!t || !t.columns.some((c) => c.id === colId)) return;
+    this.deleteColumn(tableId, colId, { skipInverse: true });
+  }
+
+  deleteColumn(tableId: string, colId: string, opts: { skipInverse?: boolean } = {}): TableMeta {
+    const t = this.need(tableId);
+    const c = needColumn(t, colId);
+    if (t.columns.length <= 1) throw new TableError("至少要留一列");
+    if (t.columns[0].id === c.id && t.columns[1]?.type === "relation") throw new TableError("第一列是每条记录的名字；删掉它之后第二列会成为第一列，但第二列是关联列。先调整列的顺序");
+    const w = new Writer(this);
+    for (const r of this.rowsOf(t.id)) if (c.id in r.values) delete w.get(t.id, r.id)!.values[c.id];
+    const saved = this.saveTable({ ...t, columns: t.columns.filter((x) => x.id !== c.id), views: t.views.map((v) => ({ ...v, filters: v.filters.filter((f) => f.column !== c.id), sorts: v.sorts.filter((s) => s.column !== c.id), hidden: v.hidden.filter((h) => h !== c.id) })) });
+    this.commit(w, { silent: true });
+    if (!opts.skipInverse && c.type === "relation" && c.inverse && c.target && "table" in c.target) this.dropInverse(c.target.table, c.inverse);
+    // 对方表里指向这一列的反向列：去掉对应关系
+    for (const other of this.list()) {
+      if (other.columns.some((x) => x.inverse === c.id && x.target && "table" in x.target && x.target.table === t.id)) {
+        this.saveTable({ ...other, columns: other.columns.map((x) => (x.inverse === c.id ? { ...x, inverse: null } : x)) });
+      }
+    }
+    this.d.changed(t.id, this.seq());
+    return saved;
+  }
+
+  reorderColumns(tableId: string, ids: string[]): TableMeta {
+    const t = this.need(tableId);
+    const order = new Map(ids.map((id, i) => [id, i]));
+    const cols = [...t.columns].sort((a, b) => (order.get(a.id) ?? 1e9) - (order.get(b.id) ?? 1e9));
+    if (cols[0]?.type === "relation") throw new TableError("第一列是每条记录的名字，不能是关联列");
+    const saved = this.saveTable({ ...t, columns: cols });
+    this.d.changed(t.id, saved.seq);
+    return saved;
+  }
+
+  // MARK: 写：行
+
+  resolveLink(eng: Engine, col: Column, ref: string): string | null {
+    const k = ref.trim();
+    if (!k || !col.target) return null;
+    if ("note" in col.target) {
+      if (this.d.note(k)) return k;
+      return this.d.findNote(k.replace(/^\[\[|\]\]$/g, ""))?.id ?? null;
+    }
+    const target = this.get(col.target.table);
+    if (!target) return null;
+    const rows = eng.rowsOf(target.id);
+    if (rows.has(k)) return k;
+    const lower = k.toLowerCase();
+    for (const r of rows.values()) if (eng.title(target, r).trim().toLowerCase() === lower) return r.id;
+    return null;
+  }
+
+  /// 把一行某个关联列设成 ids，对方的反向列跟着改
+  private setLinks(w: Writer, t: TableMeta, col: Column, rowId: string, ids: string[]) {
+    const row = w.get(t.id, rowId);
+    if (!row) return;
+    const old = new Set((row.values[col.id] as string[] | undefined) ?? []);
+    const next = col.single ? ids.slice(-1) : [...new Set(ids)];
+    if (next.length) row.values[col.id] = next; else delete row.values[col.id];
+    const target = col.target && "table" in col.target ? this.get(col.target.table) : null;
+    const inv = target && col.inverse ? target.columns.find((c) => c.id === col.inverse) : null;
+    if (!target || !inv) return;
+    for (const id of old) {
+      if (next.includes(id)) continue;
+      const b = w.get(target.id, id);
+      if (!b) continue;
+      const list = ((b.values[inv.id] as string[] | undefined) ?? []).filter((x) => x !== rowId);
+      if (list.length) b.values[inv.id] = list; else delete b.values[inv.id];
+    }
+    for (const id of next) {
+      if (old.has(id)) continue;
+      const b = w.get(target.id, id);
+      if (!b) continue;
+      const cur = (b.values[inv.id] as string[] | undefined) ?? [];
+      if (cur.includes(rowId)) continue;
+      if (inv.single) {
+        // 对方只能关联一条：原来关联的那一行要去掉它
+        for (const prev of cur) {
+          const a = w.get(t.id, prev);
+          if (!a) continue;
+          const l = ((a.values[col.id] as string[] | undefined) ?? []).filter((x) => x !== id);
+          if (l.length) a.values[col.id] = l; else delete a.values[col.id];
+        }
+        b.values[inv.id] = [rowId];
+      } else b.values[inv.id] = [...cur, rowId];
+    }
+  }
+
+  private commit(w: Writer, opts: { silent?: boolean } = {}): void {
+    if (!w.rows.size) return;
+    const now = Date.now();
+    const touched = new Set<string>();
+    for (const { tableId, row, isNew } of w.rows.values()) {
+      const json = JSON.stringify(row.values);
+      if (json.length > 256_000) throw new TableError("这一行的内容太多了");
+      const seq = this.nextSeq();
+      if (isNew) {
+        this.d.sql.exec("INSERT INTO tbl_rows (id, table_id, ord, data, rev, seq, created, mtime, deleted) VALUES (?, ?, ?, ?, 1, ?, ?, ?, 0)",
+          row.id, tableId, (row as TableRow & { ord?: number }).ord ?? now, json, seq, row.created, now);
+      } else {
+        this.d.sql.exec("UPDATE tbl_rows SET data = ?, rev = rev + 1, seq = ?, mtime = ? WHERE id = ? AND table_id = ?", json, seq, now, row.id, tableId);
+      }
+      touched.add(tableId);
+    }
+    for (const id of touched) this.cache.delete(id);
+    this.metaCache = null;
+    if (!opts.silent) for (const id of touched) this.d.changed(id, this.seq());
+  }
+
+  /// 外部输入的一行（列名或列 id → 值）规整成存的值
+  private applyValues(w: Writer, t: TableMeta, row: TableRow, input: Record<string, unknown>, eng: Engine): TableMeta {
+    let meta = t;
+    const choiceAdds = new Map<string, Choice[]>();
+    const ctx: NormalizeCtx = {
+      resolveLink: (col, ref) => this.resolveLink(eng, col, ref),
+      addChoice: (col, name) => {
+        const list = choiceAdds.get(col.id) ?? [...(col.choices ?? [])];
+        if (!list.some((x) => x.name === name)) list.push({ name, color: nextChoiceColor({ ...col, choices: list }) });
+        choiceAdds.set(col.id, list);
+        col.choices = list;
+      },
+    };
+    for (const [k, raw] of Object.entries(input)) {
+      const col0 = findColumn(meta, k);
+      if (!col0) throw new TableError(`表格「${t.name}」里没有「${k}」这一列。现有的列：${t.columns.map((x) => x.name).join("、")}`);
+      if (isComputed(col0)) continue;
+      const col = { ...col0, choices: choiceAdds.get(col0.id) ?? col0.choices };
+      const v = normalizeValue(col, raw, ctx);
+      if (col.type === "relation") { this.setLinks(w, meta, col, row.id, (v as string[] | null) ?? []); continue; }
+      if (v === null || (col.type === "checkbox" && v === false)) delete row.values[col.id]; else row.values[col.id] = v;
+    }
+    if (choiceAdds.size) {
+      meta = this.saveTable({ ...meta, columns: meta.columns.map((c) => (choiceAdds.has(c.id) ? { ...c, choices: choiceAdds.get(c.id) } : c)) });
+    }
+    return meta;
+  }
+
+  insertRows(tableId: string, list: Record<string, unknown>[], opts: { after?: string | null } = {}): RowOut[] {
+    let t = this.need(tableId);
+    if (list.length > 1000) throw new TableError("一次最多加 1000 行");
+    if (t.rows + list.length > LIMITS.rowsPerTable) throw new TableError(`一张表最多 ${LIMITS.rowsPerTable} 行`);
+    const w = new Writer(this);
+    const eng = this.engine();
+    // 位置：默认放在最后；after 指定时放在那一行后面
+    let ord: number;
+    let step = 1;
+    if (opts.after) {
+      const a = this.ordOf(t.id, opts.after);
+      const nextOrd = this.d.sql.exec<{ ord: number }>("SELECT ord FROM tbl_rows WHERE table_id = ? AND deleted = 0 AND ord > ? ORDER BY ord LIMIT 1", t.id, a).toArray()[0]?.ord;
+      ord = a; step = ((nextOrd ?? a + list.length + 1) - a) / (list.length + 1);
+      ord += step;
+    } else {
+      const max = this.d.sql.exec<{ m: number | null }>("SELECT MAX(ord) AS m FROM tbl_rows WHERE table_id = ?", t.id).toArray()[0]?.m ?? 0;
+      ord = Math.max(max + 1, 1);
+    }
+    const ids: string[] = [];
+    const now = Date.now();
+    for (const input of list) {
+      const row: TableRow & { ord: number } = { id: shortId("r"), rev: 1, seq: 0, created: now, mtime: now, values: {}, ord };
+      ord += step;
+      w.add(t.id, row);
+      t = this.applyValues(w, t, row, input ?? {}, eng);
+      ids.push(row.id);
+    }
+    this.commit(w);
+    const e2 = this.engine();
+    const meta = this.get(t.id)!;
+    const rows = e2.rowsOf(t.id);
+    return ids.map((id) => e2.out(meta, rows.get(id)!));
+  }
+
+  updateRow(tableId: string, rowId: string, input: Record<string, unknown>): RowOut {
+    return this.updateRows(tableId, [{ id: rowId, values: input }])[0];
+  }
+
+  updateRows(tableId: string, list: { id: string; values: Record<string, unknown> }[]): RowOut[] {
+    let t = this.need(tableId);
+    const w = new Writer(this);
+    const eng = this.engine();
+    for (const u of list) {
+      const row = w.get(t.id, String(u.id));
+      if (!row) throw new TableError(`表格「${t.name}」里没有 id 为 ${u.id} 的行`, 404);
+      t = this.applyValues(w, t, row, u.values ?? {}, eng);
+    }
+    this.commit(w);
+    const e2 = this.engine();
+    const meta = this.get(t.id)!;
+    const rows = e2.rowsOf(t.id);
+    return list.map((u) => e2.out(meta, rows.get(String(u.id))!));
+  }
+
+  deleteRows(tableId: string, ids: string[]): number {
+    const t = this.need(tableId);
+    const w = new Writer(this);
+    const existing = new Set(this.rowsOf(t.id).map((r) => r.id));
+    const gone = ids.filter((id) => existing.has(id));
+    if (!gone.length) return 0;
+    // 先断开关联（对方的反向列里去掉这些行）
+    for (const id of gone) {
+      for (const c of t.columns) if (c.type === "relation") this.setLinks(w, t, c, id, []);
+    }
+    for (const id of gone) w.rows.delete(`${t.id}:${id}`);
+    // 别的表里关联到这些行、但没有反向列的（单向关联）：也去掉
+    const goneSet = new Set(gone);
+    for (const other of this.list()) {
+      for (const c of other.columns) {
+        if (c.type !== "relation" || !c.target || !("table" in c.target) || c.target.table !== t.id || c.inverse) continue;
+        for (const r of this.rowsOf(other.id)) {
+          const v = r.values[c.id];
+          if (Array.isArray(v) && v.some((x) => goneSet.has(x))) {
+            const row = w.get(other.id, r.id)!;
+            const l = v.filter((x) => !goneSet.has(x));
+            if (l.length) row.values[c.id] = l; else delete row.values[c.id];
+          }
+        }
+      }
+    }
+    this.commit(w);
+    const now = Date.now();
+    for (const id of gone) this.d.sql.exec("UPDATE tbl_rows SET deleted = 1, data = '{}', seq = ?, mtime = ? WHERE id = ? AND table_id = ?", this.nextSeq(), now, id, t.id);
+    this.cache.delete(t.id);
+    this.metaCache = null;
+    this.d.changed(t.id, this.seq());
+    return gone.length;
+  }
+
+  /// 拖动排序：把 ids 依次放到 before 这一行前面（before 为空时放到最后）
+  moveRows(tableId: string, ids: string[], before: string | null): void {
+    const t = this.need(tableId);
+    const rows = this.rowsOf(t.id).filter((r) => !ids.includes(r.id));
+    const at = before ? rows.findIndex((r) => r.id === before) : rows.length;
+    const lo = at > 0 ? this.ordOf(t.id, rows[at - 1].id) : (at === 0 && rows[0] ? this.ordOf(t.id, rows[0].id) - ids.length - 1 : 0);
+    const hi = at < rows.length && rows[at] ? this.ordOf(t.id, rows[at].id) : lo + ids.length + 1;
+    const step = (hi - lo) / (ids.length + 1);
+    ids.forEach((id, i) => this.d.sql.exec("UPDATE tbl_rows SET ord = ?, seq = ?, mtime = ? WHERE id = ? AND table_id = ?", lo + step * (i + 1), this.nextSeq(), Date.now(), id, t.id));
+    this.cache.delete(t.id);
+    this.d.changed(t.id, this.seq());
+  }
+
+  // MARK: 查询
+
+  query(tableId: string, q: { view?: string; filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; search?: string; offset?: number; limit?: number; ids?: string[] }): QueryResult {
+    const t = this.need(tableId);
+    const eng = this.engine();
+    const view = q.view ? t.views.find((v) => v.id === q.view) : null;
+    let rows = eng.select(t, {
+      filters: q.filters ?? view?.filters, match: q.match ?? view?.match, sorts: q.sorts ?? view?.sorts, search: q.search,
+    });
+    if (q.ids) { const s = new Set(q.ids); rows = rows.filter((r) => s.has(r.id)); }
+    const offset = Math.max(0, Math.trunc(q.offset ?? 0));
+    const limit = Math.max(1, Math.min(1000, Math.trunc(q.limit ?? 200)));
+    return { total: rows.length, rows: rows.slice(offset, offset + limit).map((r) => eng.out(t, r)) };
+  }
+
+  row(tableId: string, rowId: string): RowOut | null {
+    const t = this.need(tableId);
+    const eng = this.engine();
+    const r = eng.rowsOf(t.id).get(rowId);
+    return r ? eng.out(t, r) : null;
+  }
+
+  /// 分组汇总
+  summarize(tableId: string, q: { filters?: ViewFilter[]; match?: "all" | "any"; search?: string; groupBy?: string[]; metrics: { fn: AggFn; column?: string }[] }): { groups: { key: string[]; values: Val[]; count: number }[]; columns: string[]; metricNames: string[] } {
+    const t = this.need(tableId);
+    const eng = this.engine();
+    const rows = eng.select(t, { filters: q.filters, match: q.match, search: q.search });
+    // 「列名:month」按月分组（year、quarter、month、week、day），用于日期列
+    const groupCols = (q.groupBy ?? []).map((g) => {
+      const m = /^(.*):(year|quarter|month|week|day)$/i.exec(g.trim());
+      const col = needColumn(t, m && !findColumn(t, g) ? m[1] : g);
+      return { ...col, bucket: m && !findColumn(t, g) ? m[2].toLowerCase() : null };
+    });
+    const metrics = q.metrics.map((m) => {
+      if (!AGG_FNS.includes(m.fn)) throw new TableError(`汇总方式只能是：${AGG_FNS.join("、")}`);
+      return { fn: m.fn, col: m.column ? needColumn(t, m.column) : null };
+    });
+    const groups = new Map<string, { key: string[]; rows: TableRow[] }>();
+    for (const r of rows) {
+      // 多选、关联按每个值分别进组
+      let keys: string[][] = [[]];
+      for (const g of groupCols) {
+        const v0 = eng.value(t, r, g);
+        const v = g.bucket && typeof v0 === "string" ? dateBucket(v0, g.bucket) : v0;
+        const parts = Array.isArray(v) ? (v.length ? v.map((x) => eng.display(t, { ...g, type: "text" }, x)) : [""]) : [eng.display(t, g, v)];
+        keys = keys.flatMap((k) => parts.map((p) => [...k, p]));
+      }
+      for (const k of keys) {
+        const id = JSON.stringify(k);
+        let gr = groups.get(id);
+        if (!gr) { gr = { key: k, rows: [] }; groups.set(id, gr); }
+        gr.rows.push(r);
+      }
+    }
+    const out = [...groups.values()].map((g) => ({
+      key: g.key, count: g.rows.length,
+      values: metrics.map((m) => (m.fn === "count" || !m.col ? g.rows.length : aggregate(m.fn, g.rows.map((r) => eng.value(t, r, m.col!))))),
+    }));
+    out.sort((a, b) => a.key.join("\u0000").localeCompare(b.key.join("\u0000"), "zh", { numeric: true }));
+    return { groups: out, columns: groupCols.map((c) => (c.bucket ? `${c.name}:${c.bucket}` : c.name)), metricNames: metrics.map((m) => (m.col ? `${m.fn}(${m.col.name})` : m.fn)) };
+  }
+
+  /// 按 seq 增量拉取（给以后的 iOS 用）：变化的表（含删除）和行（含删除），行最多 2000 条
+  changes(since: number): { seq: number; tables: (TableMeta & { deleted: boolean })[]; rows: (TableRow & { tableId: string; deleted: boolean })[]; more: boolean } {
+    const tables = this.d.sql.exec<TableRowDB>("SELECT * FROM tbl_tables WHERE seq > ? ORDER BY seq", since).toArray().map((r) => {
+      const t = this.parseTable(r);
+      return { ...strip(t), deleted: !!t.deleted };
+    });
+    const raw = this.d.sql.exec<RowDB>("SELECT * FROM tbl_rows WHERE seq > ? ORDER BY seq LIMIT 2001", since).toArray();
+    const more = raw.length > 2000;
+    const rows = raw.slice(0, 2000).map((r) => ({ ...parseRow(r), tableId: r.table_id, deleted: !!r.deleted }));
+    return { seq: more ? rows[rows.length - 1].seq : this.seq(), tables, rows, more };
+  }
+
+  /// 关联到某篇笔记的行
+  backlinks(noteId: string): { table: string; tableName: string; column: string; columnName: string; rows: { id: string; title: string }[] }[] {
+    const out: { table: string; tableName: string; column: string; columnName: string; rows: { id: string; title: string }[] }[] = [];
+    const eng = this.engine();
+    for (const t of this.list()) {
+      for (const c of t.columns) {
+        if (c.type !== "relation" || !c.target || !("note" in c.target)) continue;
+        const rows = [...eng.rowsOf(t.id).values()].filter((r) => Array.isArray(r.values[c.id]) && (r.values[c.id] as string[]).includes(noteId));
+        if (rows.length) out.push({ table: t.id, tableName: t.name, column: c.id, columnName: c.name, rows: rows.slice(0, 200).map((r) => ({ id: r.id, title: eng.title(t, r) })) });
+      }
+    }
+    return out;
+  }
+
+  /// 关联列的候选：目标表的行或笔记，按名字搜索
+  candidates(tableId: string, colId: string, q: string, limit = 50): { id: string; title: string }[] {
+    const t = this.need(tableId);
+    const c = needColumn(t, colId);
+    if (c.type !== "relation" || !c.target) throw new TableError("这一列不是关联列");
+    if ("note" in c.target) return this.d.searchNotes(q, limit).map((n) => ({ id: n.id, title: n.title || n.path.replace(/\.md$/i, "") }));
+    const target = this.get(c.target.table);
+    if (!target) return [];
+    const eng = this.engine();
+    const needle = q.trim().toLowerCase();
+    const out: { id: string; title: string }[] = [];
+    for (const r of eng.rowsOf(target.id).values()) {
+      const title = eng.title(target, r);
+      if (!needle || title.toLowerCase().includes(needle)) out.push({ id: r.id, title });
+      if (out.length >= limit) break;
+    }
+    return out;
+  }
+
+  // MARK: 导入导出
+
+  /// 表格 → 二维文字（第一行是列名）
+  matrix(tableId: string, q: { filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; columns?: string[] } = {}): { header: string[]; rows: (string | number | boolean)[][] } {
+    const t = this.need(tableId);
+    const eng = this.engine();
+    const cols = q.columns?.length ? q.columns.map((c) => needColumn(t, c)) : t.columns;
+    const rows = eng.select(t, q);
+    return {
+      header: cols.map((c) => c.name),
+      rows: rows.map((r) => cols.map((c) => {
+        const v = eng.value(t, r, c);
+        if (c.type === "number" && typeof v === "number") return v;
+        if (c.type === "formula" && (typeof v === "number" || typeof v === "boolean")) return v;
+        if (c.type === "checkbox") return v === true;
+        return eng.display(t, c, v);
+      })),
+    };
+  }
+
+  exportFile(tableId: string, format: "csv" | "xlsx", q: { filters?: ViewFilter[]; match?: "all" | "any"; sorts?: ViewSort[]; columns?: string[] } = {}): { data: Uint8Array; filename: string; mimeType: string } {
+    const t = this.need(tableId);
+    const m = this.matrix(tableId, q);
+    const safe = t.name.replace(/[\\/:*?"<>|]/g, "_");
+    if (format === "xlsx") {
+      return {
+        data: makeXlsx([{ name: t.name.slice(0, 31), rows: [m.header, ...m.rows.map((r) => r.map((v) => (typeof v === "string" && v.startsWith("=") ? `'${v}` : v)))], header: true }], t.name),
+        filename: `${safe}.xlsx`, mimeType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      };
+    }
+    const text = toCSV([m.header, ...m.rows.map((r) => r.map((v) => (typeof v === "boolean" ? (v ? "TRUE" : "FALSE") : String(v))))]);
+    return { data: new TextEncoder().encode(text), filename: `${safe}.csv`, mimeType: "text/csv" };
+  }
+
+  /// 读 CSV / Excel 文件 → 二维文字（Excel 取第一个有内容、没隐藏的工作表，或指定的工作表）
+  async readMatrix(data: Uint8Array, filename: string, sheet?: string): Promise<{ name: string; rows: string[][] }> {
+    const base = filename.replace(/\.[^.]+$/, "");
+    if (/\.xlsx$/i.test(filename)) {
+      const sheets = await xlsxSheets(data).catch(() => { throw new TableError("读不了这个 Excel 文件"); });
+      const pick = (sheet && sheets.find((s) => s.name === sheet)) || sheets.find((s) => !s.hidden && s.rows.length) || sheets[0];
+      if (!pick) throw new TableError("Excel 文件里没有工作表");
+      return { name: sheets.length > 1 ? `${base} - ${pick.name}` : base, rows: pick.rows };
+    }
+    if (/\.(csv|tsv|txt)$/i.test(filename) || !/\.\w+$/.test(filename)) {
+      return { name: base, rows: parseCSV(new TextDecoder().decode(data)) };
+    }
+    throw new TableError("只能导入 CSV 或 Excel（.xlsx）文件");
+  }
+
+  /// 新建一张表，导入二维文字（第一行是列名，类型按内容推断）
+  importNew(name: string, rows: string[][], description = ""): TableMeta {
+    const header = (rows[0] ?? []).map((h, i) => (h ?? "").trim() || `${this.word("列")} ${i + 1}`);
+    if (!header.length) throw new TableError("文件是空的");
+    const body = rows.slice(1, 1 + LIMITS.rowsPerTable);
+    const cols: Partial<Column>[] = header.slice(0, LIMITS.columns).map((h, i) => {
+      const sample = body.map((r) => r[i] ?? "");
+      const inf = i === 0 ? { type: "text" as const } : inferType(sample);
+      const col: Partial<Column> = { name: h, type: inf.type, ...(inf.time ? { time: true } : {}) };
+      if (inf.type === "select" || inf.type === "multi") col.choices = [];
+      return col;
+    });
+    // 第一列是名字：数字、日期也按文字存（除非整列都是）
+    const first = inferType(body.map((r) => r[0] ?? ""));
+    if (first.type === "number" || first.type === "date") Object.assign(cols[0], { type: first.type, ...(first.time ? { time: true } : {}) });
+    const t = this.createTable({ name, description, columns: cols });
+    this.appendMatrix(t.id, [header, ...body]);
+    return this.get(t.id)!;
+  }
+
+  /// 往已有的表里追加（按列名对应，没有对应的列跳过）；值不合格的格子留空，返回跳过的格子数
+  appendMatrix(tableId: string, rows: string[][]): { added: number; skippedCells: number; unknownColumns: string[] } {
+    const t = this.need(tableId);
+    const header = rows[0] ?? [];
+    const map = header.map((h) => findColumn(t, (h ?? "").trim()));
+    const unknown = header.filter((h, i) => h?.trim() && !map[i]);
+    const body = rows.slice(1);
+    if (t.rows + body.length > LIMITS.rowsPerTable) throw new TableError(`一张表最多 ${LIMITS.rowsPerTable} 行，这个文件有 ${body.length} 行`);
+    let skipped = 0;
+    let added = 0;
+    for (let i = 0; i < body.length; i += 500) {
+      const batch = body.slice(i, i + 500).map((r) => {
+        const values: Record<string, unknown> = {};
+        map.forEach((c, j) => { if (c && !isComputed(c) && (r[j] ?? "").trim() !== "") values[c.id] = r[j]; });
+        return values;
+      });
+      // 逐行写：一格不合格时只丢那一格
+      const ok: Record<string, unknown>[] = [];
+      const cur = this.get(t.id)!;
+      const eng = this.engine();
+      for (const v of batch) {
+        const clean: Record<string, unknown> = {};
+        for (const [k, raw] of Object.entries(v)) {
+          const c = cur.columns.find((x) => x.id === k)!;
+          try { normalizeValue(c, raw, { resolveLink: (col, ref) => this.resolveLink(eng, col, ref), addChoice: () => undefined }); clean[k] = raw; } catch { skipped++; }
+        }
+        ok.push(clean);
+      }
+      this.insertRows(t.id, ok);
+      added += ok.length;
+    }
+    return { added, skippedCells: skipped, unknownColumns: unknown };
+  }
+
+  // MARK: 给助理
+
+  /// 工具说明里附的表格清单（让助理知道有哪些表、查哪张）
+  catalog(max = 40): string {
+    const all = this.list();
+    if (!all.length) return "用户还没有表格。";
+    const lines = all.slice(0, max).map((t) => {
+      const cols = t.columns.slice(0, 25).map((c) => `${c.name}（${TYPE_NAMES[c.type]}${c.type === "relation" ? `→${this.relTargetName(c)}` : ""}）`).join("、");
+      return `- ${t.name}${t.description ? `：${t.description.slice(0, 80)}` : ""}。列：${cols}${t.columns.length > 25 ? " 等" : ""}`;
+    });
+    if (all.length > max) lines.push(`…还有 ${all.length - max} 张，用 table_list 查看全部`);
+    return `用户现有的表格：\n${lines.join("\n")}`;
+  }
+
+  private relTargetName(c: Column): string {
+    if (!c.target) return "";
+    if ("note" in c.target) return "笔记";
+    return this.get(c.target.table)?.name ?? "（已删除的表）";
+  }
+
+  describe(t: TableMeta): string {
+    const lines = [`表格「${t.name}」（id ${t.id}，${t.rows} 行）${t.description ? `：${t.description}` : ""}`, "列："];
+    for (const c of t.columns) {
+      let s = `- ${c.name}：${TYPE_NAMES[c.type]}`;
+      if (c.type === "select" || c.type === "multi") s += `，选项：${(c.choices ?? []).map((x) => x.name).join("、") || "（无）"}`;
+      if (c.type === "date" && c.time) s += "，带时间";
+      if (c.type === "relation") s += `，关联到 ${this.relTargetName(c)}${c.single ? "（只能一条）" : ""}`;
+      if (c.type === "formula") s += `，公式 ${c.formula}`;
+      if (c.format?.style === "percent") s += "，百分比";
+      if (c.format?.style === "currency") s += `，货币 ${c.format.symbol ?? "¥"}`;
+      if (c.description) s += `。${c.description}`;
+      lines.push(s);
+    }
+    if (t.columns[0]) lines.push(`（第一列「${t.columns[0].name}」是每条记录的名字，关联时按它找记录）`);
+    return lines.join("\n");
+  }
+
+  private rowsText(t: TableMeta, rows: RowOut[], cols: Column[]): string {
+    const eng = this.engine();
+    const esc = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
+    const header = `| id | ${cols.map((c) => esc(c.name)).join(" | ")} |`;
+    const sep = `|---|${cols.map(() => "---").join("|")}|`;
+    const body = rows.map((r) => {
+      const cells = cols.map((c) => {
+        if (r.errors?.[c.id]) return r.errors[c.id];
+        if (c.type === "relation") return (r.links[c.id] ?? []).filter((l) => !l.missing).map((l) => l.title).join(", ");
+        const v = r.values[c.id];
+        return eng.display(t, c, (v ?? null) as Val);
+      });
+      return `| ${r.id} | ${cells.map((x) => esc(x.length > 300 ? x.slice(0, 300) + "…" : x)).join(" | ")} |`;
+    });
+    return [header, sep, ...body].join("\n");
+  }
+
+  tools(): AgentToolDef[] {
+    const wrap = async (f: () => Promise<string> | string) => {
+      try { return { text: await f() }; } catch (e) {
+        if (e instanceof TableError) throw new ToolError(e.message);
+        throw e;
+      }
+    };
+    const tableArg = { type: "string", description: "表格名字或 id" };
+    const filterSchema = {
+      type: "array", description: "筛选条件（全部满足；match 为 any 时满足任一）",
+      items: {
+        type: "object",
+        properties: {
+          column: { type: "string", description: "列名" },
+          op: { type: "string", enum: FILTER_OPS, description: "eq 等于、ne 不等于、gt/gte/lt/lte 比大小（数字、日期）、contains 包含文字、not_contains、empty 为空、not_empty、in 等于其中之一（value 是数组）。多选和关联列：eq 表示含有这一项" },
+          value: { description: "比较的值。日期写 YYYY-MM-DD，也可以写 today、today-7、today+30" },
+        },
+        required: ["column", "op"],
+      },
+    };
+    const parseFilters = (a: Record<string, unknown>): ViewFilter[] => {
+      const raw = Array.isArray(a.filters) ? a.filters : [];
+      return raw.map((f: any) => {
+        if (!f || typeof f.column !== "string") throw new ToolError("筛选条件要写 column");
+        if (!FILTER_OPS.includes(f.op)) throw new ToolError(`筛选的 op 只能是：${FILTER_OPS.join("、")}`);
+        return { column: f.column, op: f.op, value: f.value };
+      });
+    };
+    const parseSorts = (a: Record<string, unknown>): ViewSort[] => (Array.isArray(a.sort) ? a.sort : []).map((s: any) => ({ column: String(s?.column ?? ""), desc: !!s?.desc })).filter((s) => s.column);
+    const columnSchema = {
+      type: "object",
+      properties: {
+        name: { type: "string" },
+        type: { type: "string", enum: COLUMN_TYPES, description: "text 文本、number 数字、date 日期、select 单选、multi 多选、checkbox 勾选、relation 关联、formula 公式" },
+        choices: { type: "array", items: { type: "string" }, description: "单选、多选的选项（写入新值时也会自动加上）" },
+        time: { type: "boolean", description: "日期带时间" },
+        target_table: { type: "string", description: "关联列：关联到哪张表（名字或 id）；目标表里会自动加一列反向关联" },
+        target_notes: { type: "boolean", description: "关联列：关联到知识库的笔记" },
+        single: { type: "boolean", description: "关联列：只能关联一条" },
+        formula: { type: "string", description: "公式列的公式：列名写在花括号里，例如 {单价}*{数量}、IF({状态}=\"完成\",1,0)、DATEDIF({开始},TODAY(),\"day\")、SUM({订单.金额})（经关联列取目标表的列）。函数：IF IFS SWITCH AND OR NOT IFERROR ISBLANK SUM AVERAGE MIN MAX COUNT COUNTA ROUND ROUNDUP ROUNDDOWN ABS INT MOD POWER SQRT CONCAT JOIN LEN UPPER LOWER TRIM LEFT RIGHT MID FIND SUBSTITUTE CONTAINS TEXT VALUE TODAY NOW DATE YEAR MONTH DAY WEEKDAY DATEADD DATEDIF；& 连接文字" },
+        format: { type: "string", enum: ["plain", "percent", "currency"], description: "数字的显示方式" },
+        decimals: { type: "number", description: "小数位数" },
+        description: { type: "string" },
+      },
+      required: ["name", "type"],
+    };
+    const toColumn = (x: any): Partial<Column> & { twoWay?: boolean } => {
+      const c: Partial<Column> & { twoWay?: boolean } = { name: String(x?.name ?? ""), type: x?.type };
+      if (x?.choices) c.choices = (x.choices as unknown[]).map((n) => ({ name: String(n), color: "" }));
+      if (x?.time !== undefined) c.time = !!x.time;
+      if (x?.target_notes) c.target = { note: true };
+      else if (x?.target_table) c.target = { table: String(x.target_table) };
+      if (x?.single !== undefined) c.single = !!x.single;
+      if (x?.formula !== undefined) c.formula = String(x.formula);
+      if (x?.format || x?.decimals !== undefined) c.format = { style: x.format ?? "plain", decimals: x.decimals ?? null };
+      if (x?.description) c.description = String(x.description);
+      return c;
+    };
+
+    return [
+      {
+        name: "table_list",
+        description: `用户的表格（结构化数据：客户、订单、开销、库存、读书清单等，一行一条记录，列有类型）。列出全部表格；给出 table 时返回这张表的列、类型、选项、公式。需要统计、筛选、精确数字时查表格，不要凭记忆估算。\n${this.catalog()}`,
+        schema: { type: "object", properties: { table: tableArg } },
+        where: "server",
+        run: (a) => wrap(() => {
+          const name = argString(a, "table");
+          if (name) return this.describe(this.need(name));
+          const all = this.list();
+          if (!all.length) return "用户还没有表格。可以用 table_create 新建。";
+          return all.map((t) => `- ${t.name}（${t.rows} 行，${t.columns.length} 列，id ${t.id}）${t.description ? `：${t.description}` : ""}\n  列：${t.columns.map((c) => `${c.name}（${TYPE_NAMES[c.type]}）`).join("、")}`).join("\n");
+        }),
+      },
+      {
+        name: "table_query",
+        description: "查询表格：按条件筛选、排序，返回行（带 id，修改、删除时用）；给出 group_by 或 aggregates 时返回分组汇总（计数、求和、平均、最大最小），统计数字一律用它算。",
+        schema: {
+          type: "object",
+          properties: {
+            table: tableArg,
+            filters: filterSchema,
+            match: { type: "string", enum: ["all", "any"] },
+            search: { type: "string", description: "在所有列里搜索文字" },
+            sort: { type: "array", items: { type: "object", properties: { column: { type: "string" }, desc: { type: "boolean" } }, required: ["column"] } },
+            columns: { type: "array", items: { type: "string" }, description: "只返回这些列（默认全部）" },
+            group_by: { type: "array", items: { type: "string" }, description: "按这些列分组；日期列可以写「列名:month」按月（也可以 year、quarter、week、day）" },
+            aggregates: { type: "array", items: { type: "object", properties: { fn: { type: "string", enum: AGG_FNS }, column: { type: "string" } }, required: ["fn"] }, description: "汇总：count 不用 column；sum、avg、min、max、count_distinct、count_empty、count_filled 要 column" },
+            limit: { type: "number", description: "最多返回多少行，默认 50，最多 200" },
+            offset: { type: "number" },
+          },
+          required: ["table"],
+        },
+        where: "server",
+        run: (a) => wrap(() => {
+          const t = this.need(argString(a, "table") ?? "");
+          const filters = parseFilters(a);
+          const match = argString(a, "match") === "any" ? "any" : "all";
+          const search = argString(a, "search");
+          const groupBy = Array.isArray(a.group_by) ? (a.group_by as unknown[]).map(String) : [];
+          const aggs = Array.isArray(a.aggregates) ? (a.aggregates as any[]).map((x) => ({ fn: String(x?.fn) as AggFn, column: x?.column ? String(x.column) : undefined })) : [];
+          if (groupBy.length || aggs.length) {
+            const r = this.summarize(t.id, { filters, match, search, groupBy, metrics: aggs.length ? aggs : [{ fn: "count" }] });
+            const eng = this.engine();
+            const fmt = (v: Val, i: number) => {
+              const m = aggs[i];
+              const col = m?.column ? findColumn(t, m.column) : null;
+              if (col && typeof v === "number" && m.fn !== "count" && !m.fn.startsWith("count")) return eng.display(t, col.type === "formula" || col.type === "number" ? col : { ...col, type: "number" }, v);
+              return toText(v);
+            };
+            const head = [...r.columns, ...r.metricNames];
+            const lines = [`| ${head.join(" | ")} |`, `|${head.map(() => "---").join("|")}|`,
+              ...r.groups.slice(0, 500).map((g) => `| ${[...g.key.map((k) => k || "（空）"), ...g.values.map(fmt)].join(" | ")} |`)];
+            return `表格「${t.name}」${filters.length || search ? "符合条件的" : ""}汇总（${r.groups.length} 组）：\n${lines.join("\n")}`;
+          }
+          const limit = Math.min(200, Math.max(1, argNumber(a, "limit") ?? 50));
+          const offset = Math.max(0, argNumber(a, "offset") ?? 0);
+          const res = this.query(t.id, { filters, match, search, sorts: parseSorts(a), limit, offset });
+          const cols = Array.isArray(a.columns) && a.columns.length ? (a.columns as unknown[]).map((c) => needColumn(t, String(c))) : t.columns;
+          if (!res.total) return `表格「${t.name}」里没有符合条件的行。`;
+          const range = res.rows.length < res.total ? `，下面是第 ${offset + 1}–${offset + res.rows.length} 行（用 offset 看后面的）` : "";
+          return `表格「${t.name}」共 ${res.total} 行符合条件${range}：\n${this.rowsText(t, res.rows, cols)}`;
+        }),
+      },
+      {
+        name: "table_create",
+        description: "新建表格。用户要长期记录一类结构相同的东西（开销、客户、订单、读书清单……）、或要把一批数据整理成表时用。第一列是每条记录的名字。可以同时用 rows 写入初始数据。",
+        schema: {
+          type: "object",
+          properties: {
+            name: { type: "string" },
+            description: { type: "string", description: "这张表记什么（之后助理据此判断该查哪张表）" },
+            columns: { type: "array", items: columnSchema },
+            rows: { type: "array", items: { type: "object" }, description: "初始数据：每行是 {列名: 值}" },
+          },
+          required: ["name", "columns"],
+        },
+        where: "server",
+        sideEffect: true,
+        run: (a) => wrap(() => {
+          const cols = Array.isArray(a.columns) ? (a.columns as unknown[]).map(toColumn) : [];
+          const t = this.createTable({ name: argString(a, "name"), description: argString(a, "description"), columns: cols });
+          const rows = Array.isArray(a.rows) ? (a.rows as Record<string, unknown>[]) : [];
+          if (rows.length) this.insertRows(t.id, rows);
+          return `已新建表格「${t.name}」${rows.length ? `，写入 ${rows.length} 行` : ""}。\n${this.describe(this.get(t.id)!)}`;
+        }),
+      },
+      {
+        name: "table_alter",
+        description: "修改表格结构（需要用户确认）：加列、改列（改名、类型、选项、公式）、删列、改表名或说明、删除整张表（进回收站，30 天内可以在网页上恢复）。",
+        schema: {
+          type: "object",
+          properties: {
+            table: tableArg,
+            action: { type: "string", enum: ["add_column", "update_column", "delete_column", "rename_table", "describe_table", "delete_table"] },
+            column: { type: "string", description: "update_column、delete_column：要改的列名" },
+            definition: { ...columnSchema, required: [], description: "add_column：新列；update_column：要改的项（只写要改的）" },
+            name: { type: "string", description: "rename_table：新表名" },
+            description: { type: "string", description: "describe_table：新的说明" },
+          },
+          required: ["table", "action"],
+        },
+        where: "server",
+        sideEffect: true,
+        needsApproval: () => true,
+        run: (a) => wrap(() => {
+          const t = this.need(argString(a, "table") ?? "");
+          const def = (a.definition ?? {}) as Record<string, unknown>;
+          switch (argString(a, "action")) {
+            case "add_column": return `已加列。\n${this.describe(this.addColumn(t.id, toColumn(def)))}`;
+            case "update_column": {
+              const c = needColumn(t, argString(a, "column") ?? "");
+              const patch = toColumn({ ...def, name: def.name ?? c.name, type: def.type ?? c.type });
+              if (!def.choices) delete patch.choices;
+              return `已修改。\n${this.describe(this.updateColumn(t.id, c.id, patch))}`;
+            }
+            case "delete_column": {
+              const c = needColumn(t, argString(a, "column") ?? "");
+              return `已删除列「${c.name}」。\n${this.describe(this.deleteColumn(t.id, c.id))}`;
+            }
+            case "rename_table": return `已改名为「${this.updateTable(t.id, { name: argString(a, "name") ?? t.name }).name}」。`;
+            case "describe_table": this.updateTable(t.id, { description: argString(a, "description") ?? "" }); return "已更新说明。";
+            case "delete_table": this.deleteTable(t.id); return `已删除表格「${t.name}」（30 天内可以在网页的表格页恢复）。`;
+          }
+          throw new ToolError("action 不对");
+        }),
+      },
+      {
+        name: "table_insert",
+        description: "往表格里加行。每行是 {列名: 值}：日期写 YYYY-MM-DD；多选写数组；关联写目标记录的名字（或 id），关联笔记写笔记标题；勾选写 true/false；公式列不用写。",
+        schema: { type: "object", properties: { table: tableArg, rows: { type: "array", items: { type: "object" } } }, required: ["table", "rows"] },
+        where: "server",
+        sideEffect: true,
+        run: (a) => wrap(() => {
+          const t = this.need(argString(a, "table") ?? "");
+          const rows = Array.isArray(a.rows) ? (a.rows as Record<string, unknown>[]) : [];
+          if (!rows.length) throw new ToolError("rows 是空的");
+          if (rows.length > 200) throw new ToolError("一次最多加 200 行");
+          const out = this.insertRows(t.id, rows);
+          const meta = this.get(t.id)!;
+          return `已在「${meta.name}」加了 ${out.length} 行：\n${this.rowsText(meta, out, meta.columns)}`;
+        }),
+      },
+      {
+        name: "table_update",
+        description: "修改表格里的行：updates 按行 id 逐行改（只写要改的列）；或者用 filters 选出要改的行，统一改成 values。",
+        schema: {
+          type: "object",
+          properties: {
+            table: tableArg,
+            updates: { type: "array", items: { type: "object", properties: { id: { type: "string" }, values: { type: "object" } }, required: ["id", "values"] } },
+            filters: filterSchema,
+            values: { type: "object", description: "和 filters 一起用：符合条件的行统一改成这些值" },
+          },
+          required: ["table"],
+        },
+        where: "server",
+        sideEffect: true,
+        run: (a) => wrap(() => {
+          const t = this.need(argString(a, "table") ?? "");
+          let list: { id: string; values: Record<string, unknown> }[] = [];
+          if (Array.isArray(a.updates) && a.updates.length) list = (a.updates as any[]).map((u) => ({ id: String(u?.id ?? ""), values: (u?.values ?? {}) as Record<string, unknown> }));
+          else if (a.values && typeof a.values === "object") {
+            const filters = parseFilters(a);
+            if (!filters.length) throw new ToolError("统一修改要写 filters（选出要改的行）");
+            const ids = this.engine().select(t, { filters }).map((r) => r.id);
+            list = ids.map((id) => ({ id, values: a.values as Record<string, unknown> }));
+          } else throw new ToolError("要写 updates，或者 filters 加 values");
+          if (!list.length) return "没有符合条件的行，什么也没改。";
+          if (list.length > 1000) throw new ToolError("一次最多改 1000 行");
+          const out = this.updateRows(t.id, list);
+          const meta = this.get(t.id)!;
+          return `已修改「${meta.name}」的 ${out.length} 行${out.length <= 30 ? `：\n${this.rowsText(meta, out, meta.columns)}` : "。"}`;
+        }),
+      },
+      {
+        name: "table_delete_rows",
+        description: "删除表格里的行（需要用户确认）。ids 是 table_query 返回的行 id。",
+        schema: { type: "object", properties: { table: tableArg, ids: { type: "array", items: { type: "string" } } }, required: ["table", "ids"] },
+        where: "server",
+        sideEffect: true,
+        needsApproval: () => true,
+        run: (a) => wrap(() => {
+          const t = this.need(argString(a, "table") ?? "");
+          const ids = Array.isArray(a.ids) ? (a.ids as unknown[]).map(String) : [];
+          const n = this.deleteRows(t.id, ids);
+          return n ? `已从「${t.name}」删除 ${n} 行。` : "没有找到这些行。";
+        }),
+      },
+      {
+        name: "table_export",
+        description: "把表格（可以先筛选）导出成 CSV 或 Excel 文件，文件会出现在对话里；要用 run_python 分析时也可以先导出。",
+        schema: { type: "object", properties: { table: tableArg, format: { type: "string", enum: ["csv", "xlsx"] }, filters: filterSchema, sort: { type: "array", items: { type: "object" } }, columns: { type: "array", items: { type: "string" } } }, required: ["table"] },
+        where: "server",
+        run: async (a, ctx: ToolContext) => {
+          try {
+            const t = this.need(argString(a, "table") ?? "");
+            const cols = Array.isArray(a.columns) ? (a.columns as unknown[]).map(String) : undefined;
+            const f = this.exportFile(t.id, argString(a, "format") === "csv" ? "csv" : "xlsx", { filters: parseFilters(a), sorts: parseSorts(a), columns: cols });
+            const file = await ctx.saveFile(f.data, f.filename, f.mimeType);
+            return { text: `已导出「${t.name}」为 ${f.filename}。`, files: [file] };
+          } catch (e) {
+            if (e instanceof TableError) throw new ToolError(e.message);
+            throw e;
+          }
+        },
+      },
+      {
+        name: "table_import",
+        description: "把对话里的 CSV 或 Excel 附件导入成表格：新建一张表（列的类型自动推断），或者追加到已有的表（按列名对应）。",
+        schema: {
+          type: "object",
+          properties: {
+            attachment: { type: "string", description: "附件的文件名（默认最近的一个 CSV / Excel 附件）" },
+            sheet: { type: "string", description: "Excel 的工作表名（默认第一个）" },
+            table: { type: "string", description: "追加到这张已有的表；不写时新建" },
+            name: { type: "string", description: "新建时的表名（默认用文件名）" },
+            description: { type: "string" },
+          },
+        },
+        where: "server",
+        sideEffect: true,
+        run: async (a, ctx: ToolContext) => {
+          try {
+            const want = argString(a, "attachment");
+            const atts = ctx.attachments().filter((x) => /\.(csv|tsv|xlsx)$/i.test(x.filename) && x.fileKey);
+            const att = want ? atts.find((x) => x.filename === want) ?? atts.find((x) => x.filename.includes(want)) : atts[atts.length - 1];
+            if (!att?.fileKey) throw new ToolError("对话里没有 CSV 或 Excel（.xlsx）附件");
+            const data = await ctx.readBlob(att.fileKey);
+            if (!data) throw new ToolError("读不到附件的原文件");
+            const m = await this.readMatrix(data, att.filename, argString(a, "sheet"));
+            const into = argString(a, "table");
+            if (into) {
+              const t = this.need(into);
+              const r = this.appendMatrix(t.id, m.rows);
+              return { text: `已往「${t.name}」追加 ${r.added} 行${r.skippedCells ? `，${r.skippedCells} 个格子的值不合格留空了` : ""}${r.unknownColumns.length ? `；表里没有这些列，已跳过：${r.unknownColumns.join("、")}` : ""}。` };
+            }
+            const t = this.importNew(argString(a, "name") || m.name, m.rows, argString(a, "description") ?? "");
+            return { text: `已新建表格「${t.name}」，导入 ${t.rows} 行。\n${this.describe(t)}` };
+          } catch (e) {
+            if (e instanceof TableError) throw new ToolError(e.message);
+            throw e;
+          }
+        },
+      },
+    ];
+  }
+
+  // MARK: HTTP（/api/tables/...）
+
+  async handleHTTP(req: Request, seg: string[], url: URL): Promise<Response> {
+    try {
+      return await this.route(req, seg, url);
+    } catch (e) {
+      if (e instanceof TableError) return json({ error: e.message }, e.status);
+      throw e;
+    }
+  }
+
+  private async route(req: Request, seg: string[], url: URL): Promise<Response> {
+    const m = req.method;
+    const body = async <T = Record<string, any>>() => (await req.json().catch(() => ({}))) as T;
+    if (seg.length === 1) {
+      if (m === "GET") return json({ tables: this.list(), trash: this.trash(), seq: this.seq() });
+      if (m === "POST") {
+        const b = await body();
+        return json(this.createTable({ name: b.name, description: b.description, columns: Array.isArray(b.columns) ? b.columns : undefined }));
+      }
+    }
+    if (seg[1] === "changes" && m === "GET") return json(this.changes(Number(url.searchParams.get("since")) || 0));
+    if (seg[1] === "backlinks" && m === "GET") return json({ links: this.backlinks(String(url.searchParams.get("note") ?? "").toUpperCase()) });
+    if (seg[1] === "import" && m === "POST" && seg.length === 2) {
+      const filename = url.searchParams.get("filename") ?? "data.csv";
+      const data = new Uint8Array(await req.arrayBuffer());
+      if (data.length > 20 * 1024 * 1024) throw new TableError("文件太大（最多 20 MB）");
+      const mx = await this.readMatrix(data, filename, url.searchParams.get("sheet") ?? undefined);
+      return json(this.importNew(url.searchParams.get("name") || mx.name, mx.rows));
+    }
+    const id = seg[1];
+    if (seg.length === 2) {
+      if (m === "GET") return json(this.need(id));
+      if (m === "PATCH") { const b = await body(); return json(this.updateTable(id, b)); }
+      if (m === "DELETE") { this.deleteTable(id); return json({ ok: true }); }
+    }
+    if (seg[2] === "restore" && m === "POST") return json(this.restoreTable(id));
+    if (seg[2] === "query" && m === "POST") {
+      const b = await body();
+      return json(this.query(id, { view: b.view, filters: b.filters, match: b.match, sorts: b.sorts, search: b.search, offset: b.offset, limit: b.limit, ids: b.ids }));
+    }
+    if (seg[2] === "export" && m === "GET") {
+      const fmt = url.searchParams.get("format") === "xlsx" ? "xlsx" : "csv";
+      const view = url.searchParams.get("view");
+      const t = this.need(id);
+      const v = view ? t.views.find((x) => x.id === view) : null;
+      const f = this.exportFile(id, fmt, v ? { filters: v.filters, match: v.match, sorts: v.sorts, columns: t.columns.filter((c) => !v.hidden.includes(c.id)).map((c) => c.id) } : {});
+      return new Response(f.data, { headers: { "content-type": f.mimeType, "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(f.filename)}` } });
+    }
+    if (seg[2] === "import" && m === "POST") {
+      const filename = url.searchParams.get("filename") ?? "data.csv";
+      const mx = await this.readMatrix(new Uint8Array(await req.arrayBuffer()), filename, url.searchParams.get("sheet") ?? undefined);
+      return json(this.appendMatrix(id, mx.rows));
+    }
+    if (seg[2] === "columns") {
+      if (seg.length === 3 && m === "POST") { const b = await body(); return json(this.addColumn(id, b.column ?? b, b.after)); }
+      if (seg[3] === "order" && m === "POST") { const b = await body(); return json(this.reorderColumns(id, Array.isArray(b.ids) ? b.ids : [])); }
+      if (seg.length === 4 && m === "PATCH") { const b = await body(); return json(this.updateColumn(id, seg[3], b)); }
+      if (seg.length === 4 && m === "DELETE") return json(this.deleteColumn(id, seg[3]));
+      if (seg.length === 5 && seg[4] === "candidates" && m === "GET") return json({ items: this.candidates(id, seg[3], url.searchParams.get("q") ?? "") });
+    }
+    if (seg[2] === "rows") {
+      if (seg.length === 3 && m === "POST") {
+        const b = await body();
+        const list = Array.isArray(b.rows) ? b.rows : [b.values ?? {}];
+        return json({ rows: this.insertRows(id, list, { after: b.after ?? null }) });
+      }
+      if (seg[3] === "delete" && m === "POST") { const b = await body(); return json({ deleted: this.deleteRows(id, Array.isArray(b.ids) ? b.ids.map(String) : []) }); }
+      if (seg[3] === "move" && m === "POST") { const b = await body(); this.moveRows(id, Array.isArray(b.ids) ? b.ids.map(String) : [], b.before ?? null); return json({ ok: true }); }
+      if (seg.length === 4 && m === "GET") { const r = this.row(id, seg[3]); return r ? json(r) : json({ error: "这一行不存在" }, 404); }
+      if (seg.length === 4 && m === "PATCH") { const b = await body(); return json(this.updateRow(id, seg[3], b.values ?? {})); }
+    }
+    return json({ error: "接口不存在" }, 404);
+  }
+}
+
+/// 日期按年、季度、月、周（周一开始）、天归组
+export function dateBucket(v: string, bucket: string): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(v);
+  if (!m) return v;
+  switch (bucket) {
+    case "year": return m[1];
+    case "quarter": return `${m[1]}-Q${Math.ceil(Number(m[2]) / 3)}`;
+    case "month": return `${m[1]}-${m[2]}`;
+    case "week": {
+      const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
+      const wd = (d.getUTCDay() + 6) % 7;
+      d.setUTCDate(d.getUTCDate() - wd);
+      return `${d.toISOString().slice(0, 10)} 起的一周`;
+    }
+    default: return `${m[1]}-${m[2]}-${m[3]}`;
+  }
+}
+
+function renameRef(ref: string, oldName: string, newName: string, _t: TableMeta, _cols: Column[]): string {
+  if (ref.toLowerCase() === oldName.toLowerCase()) return newName;
+  const dot = ref.indexOf(".");
+  if (dot > 0 && ref.slice(0, dot).trim().toLowerCase() === oldName.toLowerCase()) return `${newName}.${ref.slice(dot + 1)}`;
+  return ref;
+}
+
+function defaultView(name = "全部"): TableView {
+  return { id: shortId("v", 6), name, filters: [], sorts: [], hidden: [] };
+}
+
+function cleanViews(views: TableView[], t: TableMeta): TableView[] {
+  if (!Array.isArray(views)) throw new TableError("views 要是数组");
+  const ids = new Set(t.columns.map((c) => c.id));
+  const out = views.slice(0, LIMITS.views).map((v) => ({
+    id: typeof v.id === "string" && v.id ? v.id.slice(0, 20) : shortId("v", 6),
+    name: String(v.name ?? "").trim().slice(0, 60) || "视图",
+    filters: (Array.isArray(v.filters) ? v.filters : []).filter((f) => ids.has(f.column) && FILTER_OPS.includes(f.op)).slice(0, 20).map((f) => ({ column: f.column, op: f.op, ...(f.value !== undefined ? { value: f.value } : {}) })),
+    match: v.match === "any" ? "any" as const : "all" as const,
+    sorts: (Array.isArray(v.sorts) ? v.sorts : []).filter((s) => ids.has(s.column)).slice(0, 5).map((s) => ({ column: s.column, desc: !!s.desc })),
+    hidden: (Array.isArray(v.hidden) ? v.hidden : []).filter((h) => ids.has(h)),
+    ...(v.widths && typeof v.widths === "object" ? { widths: Object.fromEntries(Object.entries(v.widths).filter(([k, w]) => ids.has(k) && typeof w === "number").map(([k, w]) => [k, Math.max(60, Math.min(800, Math.round(w)))])) } : {}),
+  }));
+  return out.length ? out : [defaultView()];
+}
+
+function strip<T extends TableMeta & { deleted?: number }>(t: T): TableMeta {
+  const { deleted: _d, ...rest } = t;
+  return rest;
+}
+
+function parseRow(r: RowDB): TableRow {
+  return { id: r.id, rev: r.rev, seq: r.seq, created: r.created, mtime: r.mtime, values: safeJSON<Record<string, CellValue>>(r.data, {}) };
+}
+
+function safeJSON<T>(s: string | null | undefined, fallback: T): T {
+  try { return s ? JSON.parse(s) as T : fallback; } catch { return fallback; }
+}
+
+function json(data: unknown, status = 200): Response {
+  return new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8" } });
+}

@@ -28,6 +28,7 @@ import { SkillsService } from "./skills";
 import { BrandLogos } from "./brandlogo";
 import { brandOf, findBrandPage, importBrandPage, normalizeBrand } from "./notes/brand";
 import { MeetingService } from "./meetings";
+import { TablesService } from "./tables";
 import { officeToMarkdown } from "./attach/office";
 import { CalendarService } from "./calendar";
 import { MailService } from "./mail";
@@ -57,6 +58,7 @@ export class UserAgent extends DurableObject<Env> {
   private meetings: MeetingService;
   private calendar: CalendarService;
   private mail: MailService;
+  private tables: TablesService;
   private google: GoogleAuth;
   private userId = "";
   /// alarm 正在驱动任务时，用它唤醒去接手新任务
@@ -111,7 +113,7 @@ export class UserAgent extends DurableObject<Env> {
       pickDevice: (tool, origin) => this.pickDevice(tool, origin),
       push: (convId, kind, title, body, deviceId) => { this.ctx.waitUntil(this.push(convId, kind, title, body, deviceId)); },
       schedule: () => this.schedule(),
-      extraTools: () => [...this.tasks.tools(), ...this.notes.tools(), ...this.skills.tools(), ...this.calendar.tools(), ...this.mail.tools()],
+      extraTools: () => [...this.tasks.tools(), ...this.notes.tools(), ...this.tables.tools(), ...this.skills.tools(), ...this.calendar.tools(), ...this.mail.tools()],
       skillsSection: () => this.skills.section(this.lang),
       pageContext: async (c, history) => this.notes.contextFor(c, history),
       pageFiles: (c) => this.notes.filesFor(c),
@@ -168,6 +170,29 @@ export class UserAgent extends DurableObject<Env> {
       homeMessages: (since) => this.store.homeMessages(since),
     });
     this.notes.init();
+    // 表格（结构化数据）：关联列可以指向笔记
+    this.tables = new TablesService({
+      sql: ctx.storage.sql,
+      changed: (tableId, seq) => this.emit({ type: "tables_changed", tableId, tablesSeq: seq }, false),
+      timeZone: () => this.timeZone(),
+      note: (id) => {
+        const r = this.notes.find({ id });
+        return r && !r.deleted && r.kind === "md" ? { title: r.title || r.path.replace(/\.md$/i, "").split("/").pop()!, path: r.path } : null;
+      },
+      findNote: (ref) => {
+        const p = notesBridge(this.notes, () => this.timeZone()).resolve(ref);
+        return p ? { id: p.id, title: p.title || p.path.replace(/\.md$/i, "").split("/").pop()!, path: p.path } : null;
+      },
+      searchNotes: (q, limit) => {
+        const hits = q.trim()
+          ? this.notes.search(q, limit).map((h) => h.note)
+          : this.notes.changes(0).changes.filter((n) => !n.deleted && n.kind === "md").sort((a, b) => b.mtime - a.mtime).slice(0, limit);
+        return hits.filter((n) => n.kind === "md").map((n) => ({ id: n.id, title: n.title || n.path.replace(/\.md$/i, "").split("/").pop()!, path: n.path }));
+      },
+      readBlob: (k) => this.readBlob(k),
+      lang: () => this.lang,
+    });
+    this.tables.init();
     this.recent = new RecentService({
       sql: ctx.storage.sql,
       note: (ref) => {
@@ -441,6 +466,7 @@ export class UserAgent extends DurableObject<Env> {
       try { await this.meetings.runDue(); } catch (e) { console.error("meetings", e); }
       try { await this.mail.checkIfDue(); } catch (e) { console.error("mail", e); }
       try { await this.notes.purgeExpired(); } catch (e) { console.error("trash", e); }
+      try { this.tables.purgeExpired(); } catch (e) { console.error("tables trash", e); }
       await pdf;
       const nextPdf = this.notes.pdfExports?.nextDueAt() ?? null;
       const nextTask = this.store.nextTaskTime();
@@ -985,6 +1011,7 @@ export class UserAgent extends DurableObject<Env> {
     if (seg[0] === "notes" && m === "GET" && seg.length === 3 && seg[2] === "suggestions") return this.memory.handleHTTP(req, `/suggestions/${encodeURIComponent(seg[1])}`);
     if (seg[0] === "notes") return this.notes.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null, sid);
 
+    if (seg[0] === "tables") return this.tables.handleHTTP(req, seg, url);
     if (seg[0] === "memory") return this.memory.handleHTTP(req, path.replace(/^\/memory/, ""));
 
     return fail("接口不存在", 404);

@@ -1,0 +1,129 @@
+// 表格（结构化数据）：和知识库并行的一项功能。每张表有若干带类型的列，一行是一条记录。
+// 数据存在用户自己的 SQLite（tbl_tables、tbl_rows），网页和服务器共用这里的类型。
+
+export type ColumnType =
+  | "text"      // 文本
+  | "number"    // 数字
+  | "date"      // 日期（YYYY-MM-DD，可带时间 YYYY-MM-DD HH:MM）
+  | "select"    // 单选
+  | "multi"     // 多选
+  | "checkbox"  // 勾选
+  | "relation"  // 关联：指向另一张表的行，或者知识库里的笔记
+  | "formula";  // 公式：按同一行的其他列算出来
+
+export const COLUMN_TYPES: ColumnType[] = ["text", "number", "date", "select", "multi", "checkbox", "relation", "formula"];
+
+export interface Choice {
+  name: string;
+  /// 颜色名（gray、red、orange、yellow、green、teal、blue、purple、pink）
+  color: string;
+}
+
+export const CHOICE_COLORS = ["gray", "red", "orange", "yellow", "green", "teal", "blue", "purple", "pink"];
+
+export interface NumberFormat {
+  /// 小数位数（不设时按原样显示）
+  decimals?: number | null;
+  /// plain：普通；percent：0.25 显示成 25%；currency：前面加 symbol
+  style?: "plain" | "percent" | "currency";
+  symbol?: string;
+}
+
+export interface Column {
+  /// 固定 id（改名不变）
+  id: string;
+  name: string;
+  type: ColumnType;
+  /// 单选、多选的选项
+  choices?: Choice[];
+  /// 日期是否带时间
+  time?: boolean;
+  /// 数字和公式结果的显示格式
+  format?: NumberFormat;
+  /// 关联：目标。table 为目标表 id；note 为 true 时关联知识库笔记
+  target?: { table: string } | { note: true };
+  /// 关联到表时：目标表里对应的反向列（自动建，两边看到的是同一份关联）
+  inverse?: string | null;
+  /// 关联：只能选一条
+  single?: boolean;
+  /// 公式（见 formula.ts）
+  formula?: string;
+  /// 说明（给助理和用户看）
+  description?: string;
+}
+
+export interface ViewFilter {
+  column: string;
+  op: FilterOp;
+  value?: unknown;
+}
+
+export type FilterOp =
+  | "eq" | "ne" | "gt" | "gte" | "lt" | "lte"
+  | "contains" | "not_contains" | "empty" | "not_empty" | "in";
+
+export const FILTER_OPS: FilterOp[] = ["eq", "ne", "gt", "gte", "lt", "lte", "contains", "not_contains", "empty", "not_empty", "in"];
+
+export interface ViewSort { column: string; desc?: boolean }
+
+export interface TableView {
+  id: string;
+  name: string;
+  filters: ViewFilter[];
+  /// 多个筛选条件是「全部满足」还是「满足任一」
+  match?: "all" | "any";
+  sorts: ViewSort[];
+  /// 隐藏的列 id
+  hidden: string[];
+  /// 列宽（像素），按列 id
+  widths?: Record<string, number>;
+}
+
+export interface TableMeta {
+  id: string;
+  name: string;
+  description: string;
+  columns: Column[];
+  views: TableView[];
+  rev: number;
+  seq: number;
+  created: number;
+  mtime: number;
+  rows: number;
+}
+
+/// 单元格里存的值：文本、数字、日期是字符串或数字；多选、关联是字符串数组；勾选是布尔
+export type CellValue = string | number | boolean | string[] | null;
+
+export interface TableRow {
+  id: string;
+  rev: number;
+  seq: number;
+  created: number;
+  mtime: number;
+  /// 列 id → 值（公式列、反向关联列是算出来的）
+  values: Record<string, CellValue>;
+}
+
+/// 关联列里一条的显示：行（或笔记）的 id 和名字
+export interface LinkRef { id: string; title: string; missing?: boolean }
+
+/// 发给网页的一行：values 带上算好的公式；links 是关联列每个 id 对应的名字
+export interface RowOut extends TableRow {
+  links: Record<string, LinkRef[]>;
+  /// 公式出错的列：列 id → 错误（#ERROR! 等）
+  errors?: Record<string, string>;
+}
+
+export interface QueryResult {
+  total: number;
+  rows: RowOut[];
+}
+
+export const LIMITS = {
+  tables: 200,
+  columns: 120,
+  rowsPerTable: 20000,
+  cellChars: 10000,
+  views: 30,
+};

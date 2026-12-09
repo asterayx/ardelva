@@ -1,0 +1,325 @@
+// 表格功能（src/tables）：公式、规整输入、关联两边同步、改列、查询汇总、导入导出、助理工具
+// 运行：npx tsx --test test/datatables.test.ts
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { fakeSql } from "./memory-helpers";
+import { TablesService, dateBucket } from "../src/tables";
+import { parseFormula, evaluate, rewriteRefs, type Val } from "../src/tables/formula";
+import { normalizeDate, parseNumber, formatNumber, resolveFilterValue } from "../src/tables/engine";
+import { parseCSV, toCSV, inferType } from "../src/tables/csv";
+import type { Column } from "../src/tables/types";
+
+function service(notes: Record<string, { title: string; path: string }> = {}) {
+  const events: (string | null)[] = [];
+  const svc = new TablesService({
+    sql: fakeSql(),
+    changed: (id) => events.push(id),
+    timeZone: () => "Asia/Shanghai",
+    note: (id) => notes[id] ?? null,
+    findNote: (ref) => {
+      for (const [id, n] of Object.entries(notes)) if (n.title === ref || n.path === ref || n.path === `${ref}.md`) return { id, ...n };
+      return null;
+    },
+    searchNotes: (q) => Object.entries(notes).filter(([, n]) => n.title.includes(q)).map(([id, n]) => ({ id, ...n })),
+  });
+  svc.init();
+  return { svc, events };
+}
+
+function calc(src: string, values: Record<string, Val> = {}, cols: Column[] = []): Val {
+  const all: Column[] = cols.length ? cols : Object.keys(values).map((name) => ({ id: name, name, type: "text" as const }));
+  const node = parseFormula(src, {
+    column: (n) => all.find((c) => c.name === n) ?? null,
+    targetColumn: () => null,
+  });
+  return evaluate(node, { get: (id) => values[id] ?? null, lookup: () => [], today: "2026-12-09", now: "2026-12-09 10:30" });
+}
+
+test("公式：运算、函数、文字、比较", () => {
+  assert.equal(calc("{单价}*{数量}", { 单价: 12.5, 数量: 4 }), 50);
+  assert.equal(calc("{a} & \"-\" & {b}", { a: "x", b: 3 }), "x-3");
+  assert.equal(calc("IF({状态}=\"完成\", 1, 0)", { 状态: "完成" }), 1);
+  assert.equal(calc("if({n} > 10, \"大\", \"小\")", { n: 3 }), "小");
+  assert.equal(calc("ROUND(10/3, 2)"), 3.33);
+  assert.equal(calc("ROUNDUP(1.01, 0)"), 2);
+  assert.equal(calc("SUM(1, 2, {xs})", { xs: [3, 4] }), 10);
+  assert.equal(calc("AVERAGE({xs})", { xs: [2, 4] }), 3);
+  assert.equal(calc("COUNTA({xs})", { xs: ["a", "", null, "b"] }), 2);
+  assert.equal(calc("JOIN({xs}, \"/\")", { xs: ["a", "b"] }), "a/b");
+  assert.equal(calc("LEN(\"你好\")"), 2);
+  assert.equal(calc("LEFT(\"abcdef\", 2) & MID(\"abcdef\", 3, 2) & RIGHT(\"abcdef\", 1)"), "abcdf");
+  assert.equal(calc("SUBSTITUTE(\"a-b-c\", \"-\", \"+\")"), "a+b+c");
+  assert.equal(calc("CONTAINS({tags}, \"vip\")", { tags: ["VIP", "老客户"] }), true);
+  assert.equal(calc("SWITCH({x}, \"a\", 1, \"b\", 2, 0)", { x: "b" }), 2);
+  assert.equal(calc("IFS({n} > 5, \"高\", {n} > 2, \"中\", TRUE, \"低\")", { n: 3 }), "中");
+  assert.equal(calc("AND({a}, NOT({b}))", { a: true, b: false }), true);
+  assert.equal(calc("ISBLANK({x})", { x: null }), true);
+  assert.equal(calc("50%"), 0.5);
+  assert.equal(calc("2^10"), 1024);
+  assert.equal(calc("-{x} + 1", { x: 5 }), -4);
+  // 中文逗号、括号也认
+  assert.equal(calc("MAX（1，5，3）"), 5);
+});
+
+test("公式：错误值", () => {
+  assert.deepEqual(calc("1/0"), { err: "#DIV/0!" });
+  assert.deepEqual(calc("\"abc\" * 2"), { err: "#VALUE!" });
+  assert.equal(calc("IFERROR(1/0, \"无\")"), "无");
+  assert.throws(() => calc("{不存在}"), /没有叫「不存在」的列/);
+  assert.throws(() => calc("FOO(1)"), /没有函数/);
+  assert.throws(() => calc("(1+2"), /括号/);
+  assert.throws(() => calc("单价*2"), /花括号/);
+});
+
+test("公式：日期", () => {
+  assert.equal(calc("TODAY()"), "2026-12-09");
+  assert.equal(calc("{d} + 30", { d: "2026-12-09" }), "2027-01-08");
+  assert.equal(calc("{b} - {a}", { a: "2026-12-01", b: "2026-12-09" }), 8);
+  assert.equal(calc("DATEADD({d}, 1, \"month\")", { d: "2026-01-31" }), "2026-02-28");
+  assert.equal(calc("DATEADD({d}, -1, \"year\")", { d: "2026-03-01" }), "2025-03-01");
+  assert.equal(calc("DATEDIF({a}, {b}, \"month\")", { a: "2026-01-15", b: "2026-03-14" }), 1);
+  assert.equal(calc("DATEDIF({a}, TODAY())", { a: "2026-12-01" }), 8);
+  assert.equal(calc("YEAR({d}) * 100 + MONTH({d})", { d: "2026-12-09" }), 202612);
+  assert.equal(calc("WEEKDAY(\"2026-12-13\")"), 7);
+  assert.equal(calc("DATE(2026, 2, 30)"), "2026-03-02");
+  assert.equal(calc("{d} < \"2027-01-01\"", { d: "2026-12-31" }), true);
+});
+
+test("公式改名：引用跟着改，字符串里的不动", () => {
+  const f = "{单价}*{数量} & \"{单价}\" & SUM({订单.单价})";
+  const out = rewriteRefs(f, (r) => (r === "单价" ? "价格" : r === "订单.单价" ? "订单.价格" : r));
+  assert.equal(out, "{价格}*{数量} & \"{单价}\" & SUM({订单.价格})");
+});
+
+test("规整输入：数字、日期、相对日期、格式", () => {
+  assert.equal(parseNumber("1,234.5"), 1234.5);
+  assert.equal(parseNumber("¥88"), 88);
+  assert.equal(parseNumber("15%"), 0.15);
+  assert.equal(parseNumber("3万"), 30000);
+  assert.equal(parseNumber("abc"), null);
+  assert.equal(normalizeDate("2026/1/5", false), "2026-01-05");
+  assert.equal(normalizeDate("2026年1月5日", false), "2026-01-05");
+  assert.equal(normalizeDate("2026-01-05T09:30:00Z", true), "2026-01-05 09:30");
+  assert.equal(normalizeDate("2026-13-01", false), null);
+  assert.equal(normalizeDate(46000, false), "2025-12-09");
+  assert.equal(resolveFilterValue("today-7", "2026-12-09"), "2026-12-02");
+  assert.equal(formatNumber(1234.5, { style: "currency", decimals: 2, symbol: "$" }), "$1,234.50");
+  assert.equal(formatNumber(0.256, { style: "percent", decimals: 1 }), "25.6%");
+  assert.equal(dateBucket("2026-12-09", "month"), "2026-12");
+  assert.equal(dateBucket("2026-11-09", "quarter"), "2026-Q4");
+  assert.equal(dateBucket("2026-12-09", "week"), "2026-12-07 起的一周");
+});
+
+test("CSV：引号、换行、分隔符，类型推断", () => {
+  const rows = parseCSV("﻿名称,金额,备注\n苹果,\"1,200\",\"第一行\n第二行\"\n\"说\"\"好\"\"\",3,\n");
+  assert.deepEqual(rows, [["名称", "金额", "备注"], ["苹果", "1,200", "第一行\n第二行"], ["说\"好\"", "3", ""]]);
+  assert.deepEqual(parseCSV("a\tb\n1\t2"), [["a", "b"], ["1", "2"]]);
+  assert.equal(toCSV([["a", "b,c"], ["\"x\"", "y"]]), "﻿a,\"b,c\"\r\n\"\"\"x\"\"\",y\r\n");
+  assert.equal(inferType(["1", "2.5", "", "-3"]).type, "number");
+  assert.equal(inferType(["2026-01-01", "2026/2/3"]).type, "date");
+  assert.equal(inferType(["是", "否", "是"]).type, "checkbox");
+  assert.equal(inferType(["待办", "进行中", "完成", "完成", "待办", "完成"]).type, "select");
+  assert.equal(inferType(["001", "002"]).type, "text");
+});
+
+test("建表、写入、规整、公式列、查询", () => {
+  const { svc } = service();
+  const t = svc.createTable({
+    name: "开销",
+    description: "日常开销",
+    columns: [
+      { name: "事项", type: "text" },
+      { name: "金额", type: "number" },
+      { name: "日期", type: "date" },
+      { name: "类别", type: "select", choices: [{ name: "餐饮", color: "" }] },
+      { name: "报销", type: "checkbox" },
+      { name: "含税", type: "formula", formula: "ROUND({金额} * 1.06, 2)" },
+    ],
+  });
+  assert.equal(t.columns.length, 6);
+  assert.equal(t.views.length, 1);
+  const rows = svc.insertRows(t.id, [
+    { 事项: "午饭", 金额: "35", 日期: "2026/12/1", 类别: "餐饮", 报销: "否" },
+    { 事项: "打车", 金额: 58.5, 日期: "2026-12-03", 类别: "交通", 报销: true },
+    { 事项: "咖啡", 金额: "¥22", 日期: "2026-12-05", 类别: "餐饮" },
+  ]);
+  assert.equal(rows.length, 3);
+  const taxCol = t.columns[5].id;
+  assert.equal(rows[0].values[taxCol], 37.1);
+  // 新选项自动加进列
+  const meta = svc.get(t.id)!;
+  assert.deepEqual(meta.columns[3].choices!.map((c) => c.name), ["餐饮", "交通"]);
+  assert.equal(meta.rows, 3);
+  assert.throws(() => svc.insertRows(t.id, [{ 金额: "很多" }]), /要填数字/);
+  assert.throws(() => svc.insertRows(t.id, [{ 不存在: 1 }]), /没有「不存在」这一列/);
+
+  const q = svc.query(t.id, { filters: [{ column: "类别", op: "eq", value: "餐饮" }], sorts: [{ column: "金额", desc: true }] });
+  assert.equal(q.total, 2);
+  assert.equal(q.rows[0].values[t.columns[0].id], "午饭");
+  assert.equal(svc.query(t.id, { filters: [{ column: "日期", op: "gte", value: "2026-12-03" }] }).total, 2);
+  assert.equal(svc.query(t.id, { filters: [{ column: "报销", op: "eq", value: true }] }).total, 1);
+  assert.equal(svc.query(t.id, { filters: [{ column: "含税", op: "gt", value: 50 }] }).total, 1);
+  assert.equal(svc.query(t.id, { search: "咖" }).total, 1);
+
+  const s = svc.summarize(t.id, { groupBy: ["类别"], metrics: [{ fn: "sum", column: "金额" }, { fn: "count" }] });
+  assert.deepEqual(s.groups.map((g) => [g.key[0], g.values[0], g.values[1]]), [["餐饮", 57, 2], ["交通", 58.5, 1]]);
+  const byMonth = svc.summarize(t.id, { groupBy: ["日期:month"], metrics: [{ fn: "sum", column: "金额" }] });
+  assert.deepEqual(byMonth.groups.map((g) => [g.key[0], g.values[0]]), [["2026-12", 115.5]]);
+
+  // 改一格，只动这一格
+  const r = svc.updateRow(t.id, rows[0].id, { 金额: 40 });
+  assert.equal(r.values[taxCol], 42.4);
+  assert.equal(r.values[t.columns[0].id], "午饭");
+  assert.equal(r.rev, 2);
+  // 删除
+  assert.equal(svc.deleteRows(t.id, [rows[1].id]), 1);
+  assert.equal(svc.get(t.id)!.rows, 2);
+});
+
+test("公式：循环引用和写错时拒绝保存", () => {
+  const { svc } = service();
+  const t = svc.createTable({ name: "T", columns: [{ name: "名", type: "text" }, { name: "a", type: "formula", formula: "1" }] });
+  const a = t.columns[1];
+  svc.addColumn(t.id, { name: "b", type: "formula", formula: "{a} + 1" });
+  assert.throws(() => svc.updateColumn(t.id, a.id, { formula: "{b} + 1" }), /循环引用/);
+  assert.throws(() => svc.addColumn(t.id, { name: "c", type: "formula", formula: "{x}" }), /没有叫「x」的列/);
+  // 改名：公式跟着改
+  const t2 = svc.updateColumn(t.id, a.id, { name: "基数" });
+  assert.equal(t2.columns.find((c) => c.name === "b")!.formula, "{基数} + 1");
+});
+
+test("关联：两边同步、取值公式、只能一条、删行断开", () => {
+  const { svc } = service();
+  const customers = svc.createTable({ name: "客户", columns: [{ name: "名称", type: "text" }, { name: "行业", type: "select" }] });
+  const orders = svc.createTable({ name: "订单", columns: [{ name: "订单号", type: "text" }, { name: "金额", type: "number" }] });
+  const o1 = svc.addColumn(orders.id, { name: "客户", type: "relation", target: { table: "客户" }, single: true });
+  const rel = o1.columns.find((c) => c.name === "客户")!;
+  const inv = svc.get(customers.id)!.columns.find((c) => c.id === rel.inverse)!;
+  assert.equal(inv.name, "订单");
+  assert.equal(inv.inverse, rel.id);
+
+  const [c1, c2] = svc.insertRows(customers.id, [{ 名称: "华东机械", 行业: "制造" }, { 名称: "星河科技", 行业: "软件" }]);
+  const [a1, a2, a3] = svc.insertRows(orders.id, [
+    { 订单号: "A001", 金额: 50000, 客户: "华东机械" },
+    { 订单号: "A002", 金额: 30000, 客户: c2.id },
+    { 订单号: "A003", 金额: 80000, 客户: "华东机械" },
+  ]);
+  assert.deepEqual(a1.links[rel.id], [{ id: c1.id, title: "华东机械" }]);
+  // 反向列自动有了
+  assert.deepEqual(svc.row(customers.id, c1.id)!.values[inv.id], [a1.id, a3.id]);
+
+  // 客户表上用公式汇总订单
+  const withSum = svc.addColumn(customers.id, { name: "订单总额", type: "formula", formula: "SUM({订单.金额})" });
+  const sumCol = withSum.columns.find((c) => c.name === "订单总额")!;
+  assert.equal(svc.row(customers.id, c1.id)!.values[sumCol.id], 130000);
+  assert.equal(svc.row(customers.id, c2.id)!.values[sumCol.id], 30000);
+  // 订单表经关联取客户的行业
+  const withInd = svc.addColumn(orders.id, { name: "行业", type: "formula", formula: "{客户.行业}" });
+  const indCol = withInd.columns.find((c) => c.name === "行业")!;
+  assert.deepEqual(svc.row(orders.id, a2.id)!.values[indCol.id], ["软件"]);
+  // 按关联筛选
+  assert.equal(svc.query(orders.id, { filters: [{ column: "客户", op: "eq", value: "华东机械" }] }).total, 2);
+
+  // 从客户那边改关联：订单这边跟着变；订单只能有一个客户，所以 A003 从华东机械挪到星河
+  svc.updateRow(customers.id, c2.id, { 订单: [a2.id, a3.id] });
+  assert.deepEqual(svc.row(orders.id, a3.id)!.values[rel.id], [c2.id]);
+  assert.deepEqual(svc.row(customers.id, c1.id)!.values[inv.id], [a1.id]);
+  assert.equal(svc.row(customers.id, c2.id)!.values[sumCol.id], 110000);
+
+  // 关联到不存在的记录
+  assert.throws(() => svc.insertRows(orders.id, [{ 订单号: "X", 客户: "没有这家" }]), /找不到「没有这家」/);
+
+  // 删除客户：订单里的关联去掉
+  svc.deleteRows(customers.id, [c2.id]);
+  assert.equal(svc.row(orders.id, a2.id)!.values[rel.id], undefined);
+
+  // 目标表的列改名：别的表的公式跟着改
+  svc.updateColumn(orders.id, orders.columns[1].id, { name: "金额（元）" });
+  assert.equal(svc.get(customers.id)!.columns.find((c) => c.id === sumCol.id)!.formula, "SUM({订单.金额（元）})");
+  assert.equal(svc.row(customers.id, c1.id)!.values[sumCol.id], 50000);
+
+  // 删除关联列：对方的反向列一起删掉
+  svc.deleteColumn(orders.id, rel.id);
+  assert.equal(svc.get(customers.id)!.columns.some((c) => c.id === inv.id), false);
+});
+
+test("关联笔记和反向链接", () => {
+  const { svc } = service({ N1: { title: "华东机械", path: "客户/华东机械.md" }, N2: { title: "周报", path: "周报.md" } });
+  const t = svc.createTable({ name: "拜访", columns: [{ name: "主题", type: "text" }, { name: "客户页", type: "relation", target: { note: true } }] });
+  const [r] = svc.insertRows(t.id, [{ 主题: "初次拜访", 客户页: "[[华东机械]]" }]);
+  const col = t.columns[1];
+  assert.deepEqual(r.links[col.id], [{ id: "N1", title: "华东机械" }]);
+  assert.deepEqual(svc.backlinks("N1").map((l) => [l.tableName, l.columnName, l.rows.map((x) => x.title)]), [["拜访", "客户页", ["初次拜访"]]]);
+  assert.deepEqual(svc.candidates(t.id, col.id, "周").map((x) => x.id), ["N2"]);
+});
+
+test("改列类型：按显示的文字转换", () => {
+  const { svc } = service();
+  const t = svc.createTable({ name: "T", columns: [{ name: "名", type: "text" }, { name: "状态", type: "text" }, { name: "数", type: "text" }] });
+  svc.insertRows(t.id, [{ 名: "a", 状态: "完成", 数: "12" }, { 名: "b", 状态: "进行中", 数: "x" }]);
+  const t2 = svc.updateColumn(t.id, t.columns[1].id, { type: "select" });
+  assert.deepEqual(t2.columns[1].choices!.map((c) => c.name), ["完成", "进行中"]);
+  const t3 = svc.updateColumn(t.id, t.columns[2].id, { type: "number" });
+  const rows = svc.query(t.id, {}).rows;
+  assert.deepEqual(rows.map((r) => r.values[t3.columns[2].id] ?? null), [12, null]);
+  // 选项改名：值跟着改
+  svc.updateColumn(t.id, t.columns[1].id, { choices: [{ name: "已完成", color: "green" }, { name: "进行中", color: "blue" }], renames: { 完成: "已完成" } });
+  assert.equal(svc.query(t.id, {}).rows[0].values[t.columns[1].id], "已完成");
+});
+
+test("导入导出、增量同步、回收站", async () => {
+  const { svc } = service();
+  const csv = "名称,数量,日期,状态\n笔,3,2026-12-01,有货\n本子,10,2026-12-02,缺货\n尺子,1,2026-12-03,有货\n橡皮,5,2026-12-04,有货\n胶水,2,2026-12-05,缺货\n剪刀,4,2026-12-06,有货\n";
+  const m = await svc.readMatrix(new TextEncoder().encode(csv), "文具.csv");
+  const t = svc.importNew(m.name, m.rows);
+  assert.equal(t.name, "文具");
+  assert.deepEqual(t.columns.map((c) => c.type), ["text", "number", "date", "select"]);
+  assert.equal(t.rows, 6);
+  const r = svc.appendMatrix(t.id, [["名称", "数量", "颜色"], ["胶带", "不知道", "红"]]);
+  assert.deepEqual(r, { added: 1, skippedCells: 1, unknownColumns: ["颜色"] });
+  const out = new TextDecoder("utf-8", { ignoreBOM: true }).decode(svc.exportFile(t.id, "csv").data);
+  assert.ok(out.startsWith("﻿名称,数量,日期,状态\r\n笔,3,2026-12-01,有货\r\n"));
+  const x = svc.exportFile(t.id, "xlsx");
+  assert.equal(x.filename, "文具.xlsx");
+  assert.ok(x.data.length > 500);
+
+  const seq = svc.seq();
+  svc.updateRow(t.id, svc.query(t.id, {}).rows[0].id, { 数量: 4 });
+  const ch = svc.changes(seq);
+  assert.equal(ch.rows.length, 1);
+  assert.equal(ch.tables.length, 0);
+
+  svc.deleteTable(t.id);
+  assert.equal(svc.list().length, 0);
+  assert.equal(svc.trash().length, 1);
+  svc.restoreTable(t.id);
+  assert.equal(svc.get(t.id)!.rows, 7);
+  svc.deleteTable(t.id);
+  assert.equal(svc.purgeExpired(Date.now() + 31 * 86400_000), 1);
+  assert.equal(svc.trash().length, 0);
+});
+
+test("助理工具：建表、写入、查询汇总、修改", async () => {
+  const { svc } = service();
+  const tools = Object.fromEntries(svc.tools().map((t) => [t.name, t]));
+  const ctx = {} as never;
+  await tools.table_create.run!({
+    name: "读书", description: "读过的书",
+    columns: [{ name: "书名", type: "text" }, { name: "评分", type: "number" }, { name: "标签", type: "multi" }, { name: "读完", type: "date" }],
+    rows: [{ 书名: "三体", 评分: 9, 标签: ["科幻"], 读完: "2026-10-01" }, { 书名: "活着", 评分: 8, 标签: "小说, 经典", 读完: "2026-11-15" }],
+  }, ctx);
+  assert.match(svc.tools()[0].description, /读书：读过的书。列：书名（文本）、评分（数字）/);
+  const q = await tools.table_query.run!({ table: "读书", filters: [{ column: "标签", op: "eq", value: "经典" }] }, ctx);
+  assert.match(q.text, /共 1 行/);
+  assert.match(q.text, /活着/);
+  const agg = await tools.table_query.run!({ table: "读书", aggregates: [{ fn: "avg", column: "评分" }, { fn: "count" }] }, ctx);
+  assert.match(agg.text, /\| 8\.5 \| 2 \|/);
+  const id = /\| (r[0-9a-z]+) \| 活着/.exec(q.text)![1];
+  const u = await tools.table_update.run!({ table: "读书", updates: [{ id, values: { 评分: 9.5 } }] }, ctx);
+  assert.match(u.text, /9\.5/);
+  const bulk = await tools.table_update.run!({ table: "读书", filters: [{ column: "评分", op: "gte", value: 9 }], values: { 标签: ["推荐"] } }, ctx);
+  assert.match(bulk.text, /2 行/);
+  await assert.rejects(() => tools.table_query.run!({ table: "不存在" }, ctx), /没有找到表格/);
+  assert.equal(tools.table_delete_rows.needsApproval!({}), true);
+  assert.equal(tools.table_insert.sideEffect, true);
+});

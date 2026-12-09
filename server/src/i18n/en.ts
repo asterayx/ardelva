@@ -432,4 +432,51 @@ const memory: Record<string, string> = {
   "工作知识来自知识库页面，请修改来源页面": "Work knowledge comes from your pages. Edit the source page instead",
 };
 
-export const en: Record<string, string> = { ...general, ...run, ...tasks, ...assist, ...attach, ...notes, ...meetings, ...calendar, ...mail, ...skills, ...memory };
+
+const tables: Record<string, string> = {
+  // tables/：表格
+  "没有找到表格「{ref}」": "Table \"{ref}\" not found",
+  "表格「{table}」里没有「{column}」这一列。现有的列：{columns}": "Table \"{table}\" has no column \"{column}\". Its columns: {columns}",
+  "「{column}」的内容太长（最多 {n} 字）": "\"{column}\" is too long (at most {n} characters)",
+  "「{column}」要填数字，「{value}」不是数字": "\"{column}\" needs a number; \"{value}\" isn't one",
+  "「{column}」要填日期（YYYY-MM-DD），「{value}」不是日期": "\"{column}\" needs a date (YYYY-MM-DD); \"{value}\" isn't one",
+  "「{column}」要填日期（YYYY-MM-DD，可以带 HH:MM），「{value}」不是日期": "\"{column}\" needs a date (YYYY-MM-DD, optionally HH:MM); \"{value}\" isn't one",
+  "「{column}」里找不到「{value}」这条记录": "\"{column}\": no record called \"{value}\"",
+  "「{column}」里找不到「{value}」这篇笔记": "\"{column}\": no note called \"{value}\"",
+  "第一列是每条记录的名字，不能是关联列": "The first column names each record, so it can't be a link column",
+  "第一列是每条记录的名字；删掉它之后第二列会成为第一列，但第二列是关联列。先调整列的顺序": "The first column names each record. Deleting it would make the second column (a link column) the first. Reorder the columns first",
+  "最多 {n} 张表格": "At most {n} tables",
+  "一张表最多 {n} 列": "A table can have at most {n} columns",
+  "一张表最多 {n} 行": "A table can have at most {n} rows",
+  "一张表最多 {n} 行，这个文件有 {m} 行": "A table can have at most {n} rows; this file has {m}",
+  "一次最多加 1000 行": "At most 1000 rows at a time",
+  "这一行的内容太多了": "This row has too much content",
+  "列类型只能是：{types}": "Column type must be one of: {types}",
+  "公式列要写公式": "A formula column needs a formula",
+  "关联列要指定关联到哪张表（或关联笔记）": "A link column needs a target table (or notes)",
+  "关联列不能改目标；可以删掉这一列再建一列": "A link column's target can't be changed. Delete the column and add a new one",
+  "至少要留一列": "A table needs at least one column",
+  "公式循环引用：{path}": "The formulas refer to each other in a loop: {path}",
+  "「{column}」的公式有问题：{error}": "The formula in \"{column}\" has a problem: {error}",
+  "没有叫「{name}」的列": "There's no column called \"{name}\"",
+  "没有函数 {name}": "There's no function {name}",
+  "括号没有配对": "Unmatched parenthesis",
+  "公式是空的": "The formula is empty",
+  "公式不完整": "The formula is incomplete",
+  "公式写法不对": "The formula isn't written correctly",
+  "公式写法不对：多出了一部分": "The formula isn't written correctly: there's something extra at the end",
+  "文字少了结尾的引号": "A text value is missing its closing quote",
+  "关联列「{rel}」指向的表里没有「{column}」这一列": "The table that link column \"{rel}\" points to has no column \"{column}\"",
+  "回收站里没有这张表": "This table isn't in the trash",
+  "这一行不存在": "This row doesn't exist",
+  "表格「{table}」里没有 id 为 {id} 的行": "Table \"{table}\" has no row with id {id}",
+  "只能导入 CSV 或 Excel（.xlsx）文件": "Only CSV or Excel (.xlsx) files can be imported",
+  "读不了这个 Excel 文件": "This Excel file can't be read",
+  "文件太大（最多 20 MB）": "The file is too large (20 MB at most)",
+  "文件是空的": "The file is empty",
+  "Excel 文件里没有工作表": "The Excel file has no sheets",
+  "这一列不是关联列": "This isn't a link column",
+  "views 要是数组": "views must be an array",
+};
+
+export const en: Record<string, string> = { ...general, ...run, ...tasks, ...assist, ...attach, ...notes, ...meetings, ...calendar, ...mail, ...skills, ...memory, ...tables };

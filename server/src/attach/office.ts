@@ -211,6 +211,30 @@ async function xlsx(zip: ZipReader): Promise<OfficeOutput> {
   return { markdown: out.join("\n\n"), images: mediaFiles(zip, "xl/media/"), summary: `Excel · ${sheets.length} 个工作表` };
 }
 
+/// Excel 的每个工作表读成二维文字（导入表格用；日期格式的单元格已转成日期文字）
+export async function xlsxSheets(data: Uint8Array): Promise<{ name: string; hidden: boolean; rows: string[][] }[]> {
+  const zip = readZip(data);
+  const workbook = await zip.text("xl/workbook.xml");
+  if (!workbook) throw new Error("不是有效的 Excel 文档");
+  const shared = await sharedStrings(zip);
+  const dateStyles = await dateStyleIndexes(zip);
+  const sheets: { name: string; rid: string; hidden: boolean }[] = [];
+  walkXML(workbook, {
+    start(name, attrs) {
+      if (name === "sheet" && attrs["r:id"]) sheets.push({ name: attrs.name ?? "Sheet", rid: attrs["r:id"], hidden: attrs.state === "hidden" });
+    },
+  });
+  const targets = new Map<string, string>();
+  for (const r of await relationships(zip, "xl/_rels/workbook.xml.rels")) targets.set(r.id, resolve("xl", r.target));
+  const out: { name: string; hidden: boolean; rows: string[][] }[] = [];
+  for (const sheet of sheets) {
+    const path = targets.get(sheet.rid);
+    const xml = path ? await zip.text(path) : null;
+    if (xml != null) out.push({ name: sheet.name, hidden: sheet.hidden, rows: sheetRows(xml, shared, dateStyles) });
+  }
+  return out;
+}
+
 async function sharedStrings(zip: ZipReader): Promise<string[]> {
   const xml = await zip.text("xl/sharedStrings.xml");
   if (!xml) return [];
