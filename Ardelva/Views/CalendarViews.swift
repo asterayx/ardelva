@@ -912,8 +912,17 @@ private struct DayColumn: View {
     private func layout() -> [Placed] {
         let start = Calendar.current.startOfDay(for: day)
         let end = Calendar.current.date(byAdding: .day, value: 1, to: start) ?? start
-        let items = events.map { e in (e, max(e.startDate, start), min(e.endDate, end)) }
-            .sorted { $0.1 < $1.1 || ($0.1 == $1.1 && $0.2 > $1.2) }
+        typealias Item = (event: EKEvent, start: Date, end: Date)
+        let clipped: [Item] = events.map { (e: EKEvent) -> Item in
+            let s: Date = max(e.startDate, start)
+            let x: Date = min(e.endDate, end)
+            return (e, s, x)
+        }
+        // 先开始的在前；同时开始的长的在前
+        let items: [Item] = clipped.sorted { (a: Item, b: Item) -> Bool in
+            if a.start != b.start { return a.start < b.start }
+            return a.end > b.end
+        }
         var out: [Placed] = []
         var group: [(EKEvent, Date, Date, Int)] = []
         var colEnds: [Date] = []
@@ -951,43 +960,10 @@ private struct DayColumn: View {
 
     var body: some View {
         GeometryReader { geo in
-            let w = geo.size.width
             ZStack(alignment: .topLeading) {
-                Rectangle().fill(dropping ? Color.accentColor.opacity(0.08) : Color.clear)
-                    .contentShape(Rectangle())
-                    .onTapGesture(count: 2, coordinateSpace: .local) { p in
-                        // 双击空白：在这个时间新建（按半小时取整）
-                        let t = time(at: p.y)
-                        let m = Calendar.current.component(.minute, from: t)
-                        onCreate(t.addingTimeInterval(TimeInterval(-(m % 30) * 60)), nil)
-                    }
-                    // 手机上长按空白处（同系统「日历」）：在按住的时间新建，按 15 分钟取整
-                    .gesture(LongPressGesture(minimumDuration: 0.45)
-                        .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .local))
-                        .onEnded { v in
-                            guard case .second(true, let drag?) = v else { return }
-                            pressed.toggle()
-                            onCreate(time(at: drag.startLocation.y), nil)
-                        })
-                    .sensoryFeedback(.impact(weight: .medium), trigger: pressed)
-                ForEach(Array(layout().enumerated()), id: \.offset) { _, p in
-                    let colW = (w - 4) / CGFloat(p.cols)
-                    EventBlock(event: p.event, compact: p.height < 36, selected: selected == p.event,
-                               onOpen: { onOpen(p.event) }, onDelete: { onDelete(p.event) })
-                        .frame(width: max(colW - 2, 10), height: p.height - 1)
-                        .offset(x: 2 + CGFloat(p.col) * colW, y: p.top)
-                }
-                if Calendar.current.isDateInToday(day) {
-                    TimelineView(.everyMinute) { ctx in
-                        let y = CGFloat(ctx.date.timeIntervalSince(Calendar.current.startOfDay(for: day)) / 3600) * h
-                        ZStack(alignment: .leading) {
-                            Rectangle().fill(Color.red).frame(height: 1.5)
-                            Circle().fill(Color.red).frame(width: 8, height: 8).offset(x: -4)
-                        }
-                        .offset(y: y - 0.75)
-                        .allowsHitTesting(false)
-                    }
-                }
+                backdrop
+                eventBlocks(width: geo.size.width)
+                if Calendar.current.isDateInToday(day) { nowLine }
             }
             .dropDestination(for: String.self) { items, p in
                 guard let text = items.first?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return false }
@@ -997,6 +973,56 @@ private struct DayColumn: View {
         }
         .frame(maxWidth: .infinity)
         .overlay(alignment: .leading) { Rectangle().fill(Theme.hairline).frame(width: 0.5) }
+    }
+
+    /// 空白处：双击新建（按半小时取整）；手机上长按新建（同系统「日历」，按 15 分钟取整）
+    private var backdrop: some View {
+        let fill: Color = dropping ? Color.accentColor.opacity(0.08) : Color.clear
+        let press = LongPressGesture(minimumDuration: 0.45)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .local))
+            .onEnded { v in
+                guard case .second(true, let drag?) = v else { return }
+                pressed.toggle()
+                onCreate(time(at: drag.startLocation.y), nil)
+            }
+        return Rectangle().fill(fill)
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2, coordinateSpace: .local) { p in
+                let t = time(at: p.y)
+                let m = Calendar.current.component(.minute, from: t)
+                onCreate(t.addingTimeInterval(TimeInterval(-(m % 30) * 60)), nil)
+            }
+            .gesture(press)
+            .sensoryFeedback(.impact(weight: .medium), trigger: pressed)
+    }
+
+    private func eventBlocks(width w: CGFloat) -> some View {
+        ForEach(Array(layout().enumerated()), id: \.offset) { _, p in
+            placedBlock(p, width: w)
+        }
+    }
+
+    private func placedBlock(_ p: Placed, width w: CGFloat) -> some View {
+        let colW: CGFloat = (w - 4) / CGFloat(p.cols)
+        let x: CGFloat = 2 + CGFloat(p.col) * colW
+        return EventBlock(event: p.event, compact: p.height < 36, selected: selected == p.event,
+                          onOpen: { onOpen(p.event) }, onDelete: { onDelete(p.event) })
+            .frame(width: max(colW - 2, 10), height: p.height - 1)
+            .offset(x: x, y: p.top)
+    }
+
+    /// 红线：现在
+    private var nowLine: some View {
+        TimelineView(.everyMinute) { ctx in
+            let secs: TimeInterval = ctx.date.timeIntervalSince(Calendar.current.startOfDay(for: day))
+            let y: CGFloat = CGFloat(secs / 3600) * h
+            ZStack(alignment: .leading) {
+                Rectangle().fill(Color.red).frame(height: 1.5)
+                Circle().fill(Color.red).frame(width: 8, height: 8).offset(x: -4)
+            }
+            .offset(y: y - 0.75)
+            .allowsHitTesting(false)
+        }
     }
 }
 
