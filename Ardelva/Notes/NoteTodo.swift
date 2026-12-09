@@ -681,6 +681,15 @@ enum NoteTodo {
     }
 
     /// 「明天」「周五」「下周一」「3天后」「12-20」「2026-12-20」→ 日期；看不懂返回 nil
+    /// 快速添加：一句话里写了具体的钟点（「下午 3 点」「15:30」「3pm」「十点半」）就当日程，没写的当待办。
+    /// 和网页 server/src/notes/todo.ts 的 hasClockTime 同一条规则
+    private static let clockPattern = try! NSRegularExpression(
+        pattern: #"(^|[^\d])\d{1,2}\s*[:：]\s*\d{2}(?!\d)|\d{1,2}\s*(点|點|时|時)|[一二两三四五六七八九十]{1,3}\s*(点|點)|\d{1,2}\s*(am|pm|a\.m\.|p\.m\.)(?![a-z])|\b(noon|midnight)\b|(中午|正午)"#,
+        options: [.caseInsensitive])
+    static func hasClockTime(_ text: String) -> Bool {
+        clockPattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+
     static func dateFromWord(_ w: String, today: String) -> String? {
         let s = w.lowercased().filter { !$0.isWhitespace }
         if s.isEmpty { return nil }

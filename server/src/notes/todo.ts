@@ -639,3 +639,10 @@ function todoSuggestionsEn(query: string, today: string): TodoSuggestion[] {
   }
   return out.slice(0, 12);
 }
+
+/// 快速添加：一句话里写了具体的钟点（「下午 3 点」「15:30」「3pm」「十点半」），就当作日程交给助理排；
+/// 没写钟点的（「交报价单 @周五」）当作待办。网页和 App（NoteTodo.swift 的 hasClockTime）同一套规则
+const CLOCK = /(^|[^\d])\d{1,2}\s*[:：]\s*\d{2}(?!\d)|\d{1,2}\s*(点|點|时|時)|[一二两三四五六七八九十]{1,3}\s*(点|點)|\d{1,2}\s*(am|pm|a\.m\.|p\.m\.)(?![a-z])|\b(noon|midnight)\b|(中午|正午)/i;
+export function hasClockTime(text: string): boolean {
+  return CLOCK.test(text);
+}

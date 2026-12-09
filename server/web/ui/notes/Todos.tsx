@@ -1,10 +1,11 @@
 // 待办：侧栏的「待办」汇总（已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期）、笔记里的 ```tasks 查询块。到期日显示在日历页。
 import { useEffect, useMemo, useRef, useState } from "react";
-import { CalendarClock, CalendarDays, CalendarSearch, CalendarX, CheckCircle2, ChevronDown, ChevronRight, Circle, Copy, FileText, Plus, Repeat } from "lucide-react";
-import { GROUP_LABEL, GROUP_ORDER, PRIORITY_SIGN, compareTasks, dateFromWord, runTaskQuery, taskGroup, type TaskGroup } from "../../../src/notes/todo";
+import { CalendarClock, CalendarDays, CalendarSearch, CalendarX, CheckCircle2, ChevronDown, ChevronRight, Circle, Copy, FileText, Loader2, Plus, Repeat } from "lucide-react";
+import { GROUP_LABEL, GROUP_ORDER, PRIORITY_SIGN, compareTasks, dateFromWord, hasClockTime, runTaskQuery, taskGroup, type TaskGroup } from "../../../src/notes/todo";
 import { TASK_MIME, addTask, pickDate, plainTask, quickDates, relDateLabel, rescheduleTask, shortDateLabel, toggleTask, useTodoSync, useTodos, type TaskItem } from "../../lib/todo";
 import { t as tr, tx } from "../../lib/i18n";
 import { baseName } from "../../lib/notes";
+import { CalAPI, useEventFill } from "../../lib/calendar";
 import { errorText, toast, typingTarget, useContextMenu, type MenuItem } from "../common";
 
 export const relDate = relDateLabel;
@@ -101,29 +102,43 @@ export function useTaskKeys(list: TaskItem[], onOpen: (t: TaskItem) => void, tod
 
 /// 顶上的快速添加：回车加一条，末尾 @明天 / @周五 / @12-20 设到期日；记进今天手帐的「随手记」。
 /// defaultToday：没写日期就是今天（「今天」页）
-export function QuickAdd({ defaultToday }: { defaultToday?: boolean }) {
+/// 快速添加（「今天」「日历」「待办」三页顶上同一个输入框）。kind：
+/// task 只加待办（末尾 @明天 设到期日，记进今天手帐的「随手记」）；event 只建日程（助理按一句话填好，打开新建表单确认）；
+/// any（「今天」页）写了钟点的当日程，没写的当待办
+export function QuickAdd({ kind = "task", defaultToday }: { kind?: "task" | "event" | "any"; defaultToday?: boolean }) {
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const today = useTodos((s) => s.today);
-  const m = /\s@(\S+)$/.exec(" " + text.trim());
+  const v = text.trim();
+  const isEvent = kind === "event" || (kind === "any" && hasClockTime(v));
+  const m = /\s@(\S+)$/.exec(" " + v);
   const due = m ? dateFromWord(m[1], today) : null;
   const go = async () => {
-    const v = text.trim();
     if (!v || busy) return;
     setBusy(true);
     try {
-      const r = await addTask(v, !due && defaultToday ? today : null);
+      if (isEvent) {
+        const { draft } = await CalAPI.draft(v);
+        useEventFill.getState().open(draft);
+      } else {
+        const r = await addTask(v, !due && defaultToday ? today : null);
+        toast(tr("已记进今天手帐：{line}", { line: r.line.replace(/^- \[ \] /, "") }));
+      }
       setText("");
-      toast(tr("已记进今天手帐：{line}", { line: r.line.replace(/^- \[ \] /, "") }));
     } catch (e) { toast(errorText(e)); } finally { setBusy(false); }
   };
+  const placeholder = kind === "event" ? tr("新建日程：例如「明天下午 3 点和张三评审，一小时」")
+    : kind === "any" ? tr("添加待办或日程：交报价单 @周五，明天下午 3 点评审")
+    : tr("添加待办，末尾写 @明天 设到期日");
   return (
-    <div className="todo-add">
-      <Plus size={16} />
-      <input className="todo-add-input" value={text} disabled={busy} placeholder={tr("添加待办，末尾写 @明天 设到期日")}
+    <div className={`todo-add ${busy ? "busy" : ""}`}>
+      {busy ? <Loader2 size={16} className="spin" /> : <Plus size={16} />}
+      <input className="todo-add-input" value={text} disabled={busy} placeholder={placeholder}
         onChange={(e) => setText(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); void go(); } else if (e.key === "Escape") (e.target as HTMLInputElement).blur(); }} />
-      {(due || (defaultToday && text.trim())) && <span className="todo-date">📅 {relDate(due ?? today, today)}</span>}
+      {v && (isEvent
+        ? <span className="todo-date"><CalendarDays size={12} /> {busy ? tr("助理填写中…") : tr("日程")}</span>
+        : (due || defaultToday) && <span className="todo-date">📅 {relDate(due ?? today, today)}</span>)}
     </div>
   );
 }
@@ -168,7 +183,6 @@ export function TodoPanel({ onOpen }: { onOpen: (t: TaskItem) => void }) {
   );
   return (
     <div className="todo-panel" tabIndex={0} onKeyDown={keys.onKeyDown} aria-label={tr("待办")}>
-      <QuickAdd />
       {groups.size === 0 && <div className="empty">{tx("没有未完成的待办。在笔记里写 {example}，或者输入 {shortcut} 选日期，就会出现在这里。", { example: <code>{tr("- [ ] 事项 📅 2026-12-10")}</code>, shortcut: <code>@明天</code> })}</div>}
       {GROUP_ORDER.filter((k) => groups.has(k)).map((k) => section(k, tr(GROUP_LABEL[k]), groups.get(k)!, k))}
       {doneToday.length > 0 && section("done", tr("今天完成"), doneToday, "done")}

@@ -50,6 +50,13 @@ struct MeetingAgendaView: View {
                                        description: Text("录音转写、整理笔记在服务器上完成。请先在「设置 > 云端 Agent」登录。"))
             } else if model.status == .notDetermined {
                 ProgressView()
+            } else if showTodos && listTodos {
+                // 今天页：顶上和日历、待办页同一条输入框（写了钟点建日程，没写加待办）
+                VStack(spacing: 0) {
+                    TaskQuickAdd.bar(kind: .any, defaultToday: true)
+                    list
+                }
+                .background(Color(uiColor: .systemGroupedBackground))
             } else {
                 list
             }
@@ -70,7 +77,6 @@ struct MeetingAgendaView: View {
     private var list: some View {
         List {
             if showTodos && listTodos {
-                Section { TaskQuickAdd(defaultToday: true) }
                 TodoSections(path: $path, only: [.overdue, .today, .tomorrow])
             }
             if cloud.isActive {

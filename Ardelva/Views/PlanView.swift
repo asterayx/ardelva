@@ -37,6 +37,21 @@ struct PlanView: View {
     private var cycles: Bool { hsize != .regular }
 
     /// 顶上的切换条：已经在「日历」时再点一次，按 日 → 周 → 月 循环（选中时标出当前是哪种）
+    /// 三个固定宽度的图标：切换页面时不会因为文字长短忽大忽小；日历在手机上再点一次切换日 / 周 / 月，图标跟着变
+    private func icon(_ t: PlanTab, on: Bool) -> String {
+        switch t {
+        case .today: return "sun.max"
+        case .todo: return "checklist"
+        case .calendar:
+            guard on && cycles else { return "calendar" }
+            switch calendarMode {
+            case .day: return "calendar.day.timeline.left"
+            case .week: return "rectangle.split.3x1"
+            case .month: return "calendar"
+            }
+        }
+    }
+
     private var tabPicker: some View {
         HStack(spacing: 2) {
             ForEach(PlanTab.allCases, id: \.self) { t in
@@ -44,17 +59,16 @@ struct PlanView: View {
                 Button {
                     if on && t == .calendar && cycles { calendarMode = calendarMode.next } else { tab = t }
                 } label: {
-                    Group {
-                        if t == .calendar && on && cycles { Text("\(t.label) · \(calendarMode.label)") } else { Text(t.label) }
-                    }
-                    .appFont(.subheadline, weight: on ? FontWeight.semibold : nil)
-                    .foregroundStyle(Theme.ink)
-                    .lineLimit(1)
-                    .padding(.horizontal, 12).padding(.vertical, 6)
-                    .background(Capsule().fill(on ? Color.primary.opacity(0.12) : .clear))
-                    .contentShape(Capsule())
+                    Image(systemName: icon(t, on: on))
+                        .font(.system(size: 15, weight: on ? .semibold : .regular))
+                        .foregroundStyle(on ? Theme.ink : Theme.secondaryInk)
+                        .frame(width: 44, height: 28)
+                        .background(Capsule().fill(on ? Color.primary.opacity(0.12) : .clear))
+                        .contentShape(Capsule())
                 }
                 .buttonStyle(.plain)
+                .help(t.label)
+                .accessibilityLabel(t == .calendar && on && cycles ? "\(t.label) · \(calendarMode.label)" : t.label)
                 .accessibilityAddTraits(on ? .isSelected : [])
                 .accessibilityHint(t == .calendar && on && cycles ? String(localized: "再点一次切换日、周、月视图") : "")
             }
@@ -107,12 +121,20 @@ private struct TodayWideView: View {
     @State private var selection: String?
 
     var body: some View {
-        HStack(spacing: 0) {
+        VStack(spacing: 0) {
+            // 和手机今天页、日历页、待办页同一条输入框，横跨两栏放在最上面
+            TaskQuickAdd.bar(kind: .any, defaultToday: true)
+            HStack(spacing: 0) { columns }
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+        .planTitle("今天")
+    }
+
+    @ViewBuilder private var columns: some View {
             MeetingAgendaView(path: $path, showTodos: true, listTodos: false)
                 .frame(maxWidth: .infinity)
             Divider()
             VStack(spacing: 0) {
-                TaskQuickAdd.bar(defaultToday: true)
                 List(selection: $selection) {
                     TodoSections(path: $path, only: [.overdue, .today, .tomorrow])
                 }
@@ -121,7 +143,5 @@ private struct TodayWideView: View {
             }
             .background(Color(uiColor: .systemGroupedBackground))
             .frame(minWidth: 320, idealWidth: 400, maxWidth: 440)
-        }
-        .planTitle("今天")
     }
 }

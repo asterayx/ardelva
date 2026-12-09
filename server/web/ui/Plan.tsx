@@ -50,11 +50,18 @@ export function PlanPage({ view, menu }: { view: PlanView; menu: ReactNode }) {
     </nav>
   );
   const top = <TopBar menu={menu} title={tabs} />;
-  if (view === "calendar") return <CalendarPage menu={menu} top={top} />;
+  // 三页顶上同一个快速添加框（同样的位置、宽度、样子）：今天页待办和日程都能加，日历页只建日程，待办页只加待办
+  const add = (
+    <div className="plan-add">
+      <QuickAdd kind={view === "today" ? "any" : view === "calendar" ? "event" : "task"} defaultToday={view === "today"} />
+    </div>
+  );
+  if (view === "calendar") return <CalendarPage menu={menu} top={top} add={add} />;
   return (
     <>
       {top}
       <div className="page plan-page">
+        {add}
         {view === "today" ? <PlanToday menu={menu} /> : <PlanTodo />}
       </div>
     </>
@@ -106,7 +113,6 @@ function SoonTodos({ onOpen }: { onOpen: (t: TaskItem) => void }) {
   );
   return (
     <div className="todo-panel" tabIndex={0} onKeyDown={keys.onKeyDown} aria-label={t("待办")}>
-      <QuickAdd defaultToday />
       {groups.size === 0 && <div className="empty">{later > 0 ? t("今天和明天没有要办的事。之后还有 {n} 条，见「全部待办」。", { n: later }) : tx("今天和明天没有要办的事。在笔记里写 {example}，或者输入 {at} 选日期，就会出现在这里。", { example: <code>{t("- [ ] 事项 📅 2026-12-10")}</code>, at: <code>@明天</code> })}</div>}
       {order.map((k) => section(k, t(GROUP_LABEL[k]), groups.get(k)!))}
       {doneToday.length > 0 && section("done", t("今天完成"), doneToday)}

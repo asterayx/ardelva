@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { dateFromWord, todoSuggestions, nextDate, parseRecurrence, parseTaskLine, parseTasks, runTaskQuery, setTaskDate, setTaskPriority, taskGroup, todoCalendar, toggleTask, type DateField, type Priority } from "../src/notes/todo";
+import { dateFromWord, hasClockTime, todoSuggestions, nextDate, parseRecurrence, parseTaskLine, parseTasks, runTaskQuery, setTaskDate, setTaskPriority, taskGroup, todoCalendar, toggleTask, type DateField, type Priority } from "../src/notes/todo";
 
 const fx = JSON.parse(readFileSync(new URL("./fixtures/note-todo.json", import.meta.url), "utf8"));
 const today: string = fx.today;
@@ -68,4 +68,13 @@ test("「@明天」补全", () => {
 test("「@」补全：英文（解析两种语言都认，lang = en 时给英文的词）", () => {
   for (const c of fx.dateWordsEn) assert.equal(dateFromWord(c.word, today), c.expected, c.word);
   for (const c of fx.suggestEn) assert.deepEqual(todoSuggestions(c.query, today, "en"), c.expected, c.query);
+});
+
+test("快速添加：写了钟点的当日程，没写的当待办", () => {
+  for (const s of ["明天下午3点和张三评审", "周五 10:00 站会", "十点半开会", "下午两点见投资人", "lunch with Tom at noon", "call at 3pm tomorrow", "Review 15:30", "明早 9 点跑步"]) {
+    assert.equal(hasClockTime(s), true, s);
+  }
+  for (const s of ["交报价单 @周五", "回复王总邮件", "确认佳耐美1月14日来访", "回复 Tom：CME102 模组散热/SODIMM", "订单 S-263411042 30% 折扣", "看 12-20 的报告", "v2.3 release", "下午回复邮件"]) {
+    assert.equal(hasClockTime(s), false, s);
+  }
 });

@@ -9,9 +9,9 @@ import { navigate } from "wouter/use-browser-location";
 import { TASK_MIME, plainTask, rescheduleTask, toggleTask, useTodoSync, useTodos, type TaskItem } from "../lib/todo";
 import { setPendingLine } from "./notes/Templates";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Check, ChevronLeft, ChevronRight, Copy, ExternalLink, HelpCircle, Info, MapPin, NotebookPen, Plus, RefreshCw, Repeat, Settings2, Sparkles, Trash2, Users, Bot, Video, X } from "lucide-react";
+import { Check, ChevronLeft, ChevronRight, Copy, ExternalLink, HelpCircle, Info, MapPin, NotebookPen, Plus, RefreshCw, Repeat, Settings2, Trash2, Users, Bot, Video, X } from "lucide-react";
 import {
-  CalAPI, type CalCalendar, type CalEvent, type CalSetup, type EventDraft, type EventInput, type Scope,
+  CalAPI, type CalCalendar, type CalEvent, type CalSetup, type EventDraft, type EventInput, type Scope, useEventFill,
   DAY, addDays, at, fmtDay, fmtHour, fmtMonth, fmtMonthShort, fmtTime, fromYmd, hm, layoutDay, startOfDay, startOfWeek, statusName, WEEKDAY, ymd,
 } from "../lib/calendar";
 import { t } from "../lib/i18n";
@@ -22,7 +22,7 @@ const HOUR = 48;
 const narrow = () => window.matchMedia("(max-width: 820px)").matches;
 const colorOf = (c?: CalCalendar | null) => c?.color || "#1078C3";
 type View = "day" | "week" | "month";
-type NewEvent = { new: true; start: number; end: number; allDay?: boolean; title?: string };
+type NewEvent = { new: true; start: number; end: number; allDay?: boolean; title?: string; fill?: EventDraft; fillNo?: number };
 const startOfMonth = (t: number) => { const d = new Date(t); return new Date(d.getFullYear(), d.getMonth(), 1).getTime(); };
 const addMonths = (t: number, n: number) => { const d = new Date(t); return new Date(d.getFullYear(), d.getMonth() + n, 1).getTime(); };
 /// 按 15 分钟取整（用 Date 加分钟，跨夏令时的日子也对）
@@ -41,7 +41,7 @@ const canDrag = (e: CalEvent, cal?: CalCalendar) => !!cal?.writable && !e.allDay
 
 /// top：放在「计划」里时由计划页给出顶栏（带 今天 / 日历 / 待办 切换）。
 /// compact：「计划 → 今天」左边那一栏：只看今天的时间网格，没有切换和快捷键
-export function CalendarPage({ menu, top, compact }: { menu: ReactNode; top?: ReactNode; compact?: boolean }) {
+export function CalendarPage({ menu, top, compact, add }: { menu: ReactNode; top?: ReactNode; compact?: boolean; add?: ReactNode }) {
   const version = useStore((s) => s.calendarVersion);
   const [view, setViewRaw] = useState<View>(() => compact ? "day" : narrow() ? "day" : ((localStorage.getItem("ardelva.calView") as View | null) ?? "week"));
   const setView = (v: View) => { setViewRaw(v); if (!compact) localStorage.setItem("ardelva.calView", v); };
@@ -59,6 +59,16 @@ export function CalendarPage({ menu, top, compact }: { menu: ReactNode; top?: Re
   const [help, setHelp] = useState(false);
   const ctx = useContextMenu();
   const confirm = useConfirm();
+  // 快速添加交过来的日程（助理填好的）：打开新建表单让你检查后保存
+  const fillNo = useEventFill((s) => s.n);
+  useEffect(() => {
+    const fill = useEventFill.getState().fill;
+    if (!fill) return;
+    useEventFill.getState().clear();
+    const start = fill.start ?? (fill.startDate ? fromYmd(fill.startDate) : startOfDay(Date.now()) + 9 * 3600_000);
+    const end = fill.end ?? (fill.endDate ? fromYmd(fill.endDate) : start + 3600_000);
+    setOpen({ new: true, start, end, allDay: fill.allDay, fill, fillNo });
+  }, [fillNo]);
 
   // 月视图：从这个月第一天所在的周一，到最后一天所在的周日
   const from = view === "month" ? startOfWeek(startOfMonth(anchor)) : view === "week" ? startOfWeek(anchor) : anchor;
@@ -185,7 +195,7 @@ export function CalendarPage({ menu, top, compact }: { menu: ReactNode; top?: Re
 
   const side = !narrow();
   const panel = open && setup && (
-    <EventDialog key={"new" in open ? `new-${open.start}-${open.title ?? ""}` : open.id} value={open} setup={setup} panel={side} onClose={() => setOpen(null)}
+    <EventDialog key={"new" in open ? `new-${open.start}-${open.title ?? ""}-${open.fillNo ?? 0}` : open.id} value={open} setup={setup} panel={side} onClose={() => setOpen(null)}
       onDone={(msg) => { setOpen(null); if (msg) toast(msg); loadEvents(); loadSetup(); }} />
   );
   const selectedId = open && !("new" in open) ? open.id : null;
@@ -195,6 +205,7 @@ export function CalendarPage({ menu, top, compact }: { menu: ReactNode; top?: Re
       {!compact && (top ?? <TopBar menu={menu} title="" />)}
       <div className={`cal-wrap ${compact ? "compact" : ""}`}>
         <div className="cal-page">
+          {add}
           <div className="cal-head">
             <h1 className="cal-title">{compact ? t("今天 · {date}", { date: fmtDay(from) }) : title}</h1>
             {!compact && (
@@ -548,7 +559,8 @@ type Draft = { title: string; allDay: boolean; date: string; endDate: string; st
 function draftOf(v: CalEvent | NewEvent, defCal: string): Draft {
   if ("new" in v) {
     const end = v.end > v.start ? v.end : v.start + 3600_000;
-    return { title: v.title ?? "", allDay: !!v.allDay, date: ymd(v.start), endDate: ymd(v.allDay ? addDays(end, -1) : end), start: hm(v.start), end: hm(end), location: "", description: "", calendar: defCal };
+    const d: Draft = { title: v.title ?? "", allDay: !!v.allDay, date: ymd(v.start), endDate: ymd(v.allDay ? addDays(end, -1) : end), start: hm(v.start), end: hm(end), location: "", description: "", calendar: defCal };
+    return v.fill ? applyDraft(d, v.fill) : d;
   }
   const lastDay = v.allDay && v.endDate ? addDays(fromYmd(v.endDate), -1) : v.end;
   return {
@@ -579,32 +591,6 @@ function applyDraft(d: Draft, x: EventDraft): Draft {
   }
   if (x.start != null && x.end != null) return { ...base, allDay: false, date: ymd(x.start), endDate: ymd(x.end), start: hm(x.start), end: hm(x.end) };
   return base;
-}
-
-/// 新建时顶部的「让助理填写」：一句话描述 → 填好下面的表单
-function AssistFill({ onFill }: { onFill: (x: EventDraft) => void }) {
-  const [text, setText] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [msg, setMsg] = useState<{ error: boolean; text: string } | null>(null);
-  const go = async () => {
-    if (!text.trim() || busy) return;
-    setBusy(true); setMsg(null);
-    try {
-      const { draft } = await CalAPI.draft(text.trim());
-      onFill(draft);
-      setMsg({ error: false, text: draft.note || t("已按描述填好，检查后保存") });
-    } catch (e) { setMsg({ error: true, text: errorText(e) }); } finally { setBusy(false); }
-  };
-  return (
-    <div className="cal-assist">
-      <div className="cal-assist-row">
-        <input className="input" autoFocus value={text} disabled={busy} placeholder={t("让助理填写：例如「下周二下午三点和张三评审方案，一小时，3 楼会议室」")}
-          onChange={(e) => setText(e.target.value)} onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && void go()} />
-        <button className="btn" onClick={() => void go()} disabled={busy || !text.trim()}><Sparkles size={15} />{busy ? t("填写中…") : t("助理填写")}</button>
-      </div>
-      {msg && <p className={msg.error ? "error-text" : "cal-hint"}>{msg.text}</p>}
-    </div>
-  );
 }
 
 /// 宽屏时详情、编辑放在日历右边的一栏（不挡日历，可以边看边改），窄屏用弹窗
@@ -742,7 +728,7 @@ function EventDialog({ value, setup, panel, onClose, onDone }: {
       <button className="btn ghost" onClick={isNew ? onClose : () => setEditing(false)} disabled={busy}>{t("取消")}</button>
       <button className="btn primary" onClick={save} disabled={busy}>{busy ? t("保存中…") : t("保存")}</button>
     </>}>
-      {isNew && <AssistFill onFill={(x) => setDraft((d) => applyDraft(d, x))} />}
+      {isNew && "fill" in value && value.fill?.note && <p className="cal-hint">{value.fill.note}</p>}
       <label className="field"><span>{t("标题")}</span><input className="input" autoFocus={!isNew} value={draft.title} onChange={(e) => set({ title: e.target.value })} onKeyDown={(e) => e.key === "Enter" && !e.nativeEvent.isComposing && save()} /></label>
       <label className="cal-check"><input type="checkbox" checked={draft.allDay} onChange={(e) => set({ allDay: e.target.checked })} />{t("全天")}</label>
       {draft.allDay ? (

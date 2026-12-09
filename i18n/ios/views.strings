@@ -448,3 +448,8 @@
 "上一个（K 或 ⌘←）" = "Previous (K or ⌘←)";
 "回到今天（T 或 ⌘T）" = "Today (T or ⌘T)";
 "下一个（J 或 ⌘→）" = "Next (J or ⌘→)";
+
+// 计划页统一的快速添加
+"新建日程：例如「明天下午 3 点和张三评审」" = "New event, e.g. \"Review with Sam tomorrow at 3pm\"";
+"添加待办或日程：交报价单 @周五，明天下午 3 点评审" = "Add a task or event: Send quote @friday, review tomorrow 3pm";
+"助理填写中…" = "Assistant filling in…";

@@ -391,6 +391,7 @@
 "助理" = "Assistant";
 "助理 · %@" = "Assistant · %@";
 "助理 · %lld 个在运行" = "Assistant · %lld running";
+"助理填写中…" = "Assistant filling in…";
 "助理看得到这篇笔记%@，可以回答问题%@。" = "The assistant can see this note%@ and can answer questions%@.";
 "助理看得到这篇笔记%@，可以回答问题、写到选中处或光标处、写进这篇或存成新笔记（写入前都会请你确认）。" = "The assistant can see this note%@. It can answer questions, write at the selection or cursor, write into this note or save a new note (it always asks you to confirm before writing).";
 "助理通过 fetch_webpage 读取网页。本机提取免费；遇到需要 JavaScript 的页面或反爬网站时，换用 Jina、Firecrawl 等服务效果更好。" = "The assistant reads web pages with fetch_webpage. On-device extraction is free; for pages that need JavaScript or block scrapers, services like Jina or Firecrawl work better.";
@@ -814,6 +815,7 @@
 "新建定时任务" = "New scheduled task";
 "新建文件夹" = "New folder";
 "新建日程" = "New event";
+"新建日程：例如「明天下午 3 点和张三评审」" = "New event, e.g. \"Review with Sam tomorrow at 3pm\"";
 "新建笔记" = "New note";
 "新建页面" = "New page";
 "新话题" = "New topic";
@@ -1073,6 +1075,7 @@
 "添加一项" = "Add item";
 "添加参数" = "Add parameter";
 "添加属性（名字）" = "Add property (name)";
+"添加待办或日程：交报价单 @周五，明天下午 3 点评审" = "Add a task or event: Send quote @friday, review tomorrow 3pm";
 "添加待办，末尾写 @明天 设到期日" = "Add a to-do; end with @tomorrow to set a due date";
 "添加提醒事项" = "Add reminder";
 "添加日程" = "Add event";
