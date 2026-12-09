@@ -1820,3 +1820,12 @@ button.dt-chip { cursor: pointer; }
   .dt tbody .dt-num { display: none; }
   .dt tbody .dt-expand { display: inline-flex; position: static; transform: none; }
 }
+
+/* 笔记里嵌入的表格（```table 块） */
+.dt-embed-scroll { overflow-x: auto; margin: 0 2px; }
+.dt-embed table { border-collapse: collapse; width: 100%; font-size: 13px; line-height: 1.4; }
+.dt-embed th { text-align: left; font-weight: 500; font-size: 12px; color: var(--ink-3); padding: 5px 8px; border-bottom: 1px solid var(--hairline); white-space: nowrap; }
+.dt-embed td { padding: 5px 8px; border-bottom: 1px solid var(--hairline); max-width: 280px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; vertical-align: middle; }
+.dt-embed tr:last-child td { border-bottom: 0; }
+.dt-embed .num { text-align: right; font-variant-numeric: tabular-nums; }
+.dt-embed-more { font-size: 12px; color: var(--ink-3); padding: 6px 8px 0; }

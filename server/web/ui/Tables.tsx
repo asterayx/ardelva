@@ -4,23 +4,20 @@
 // 数据和计算都在服务器上（src/tables），这里只负责显示和编辑。
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
 import { createPortal } from "react-dom";
-import { Link, useLocation } from "wouter";
+import { Link, useLocation, useSearch } from "wouter";
 import {
-  Type, Hash, Calendar, CircleDot, Tags, SquareCheck, Link2, Sigma, Table2, ListFilter, ArrowUpDown, EyeOff, Eye, Plus, Trash2,
+  Table2, ListFilter, ArrowUpDown, EyeOff, Eye, Plus, Trash2,
   Ellipsis, Maximize2, Download, Upload, Search, X, Pencil, RotateCcw, ArrowUp, ArrowDown, Check, FileText, Copy, ChevronLeft,
-  type LucideIcon,
 } from "lucide-react";
 import { Tables, useTablesVersion, type CellValue, type Choice, type Column, type ColumnType, type FilterOp, type LinkRef, type RowOut, type TableMeta, type TableView, type ViewFilter, type ViewSort } from "../lib/tables";
-import { formatNumber } from "../../src/tables/engine";
+import { CellView, TYPE_ICON, formatValue } from "./TableCells";
+import { tableEmbedSource } from "../../src/tables/embed";
 import { CHOICE_COLORS, COLUMN_TYPES } from "../../src/tables/types";
 import { Modal, TopBar, Toggle, errorText, formatTime, toast, useConfirm, useContextMenu } from "./common";
 import { t, lang } from "../lib/i18n";
 
 const PAGE = 300;
 
-export const TYPE_ICON: Record<ColumnType, LucideIcon> = {
-  text: Type, number: Hash, date: Calendar, select: CircleDot, multi: Tags, checkbox: SquareCheck, relation: Link2, formula: Sigma,
-};
 const typeLabel = (k: ColumnType) => ({
   text: t("文本"), number: t("数字"), date: t("日期"), select: t("单选"), multi: t("多选"), checkbox: t("勾选"), relation: t("关联"), formula: t("公式"),
 })[k];
@@ -170,7 +167,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const listVersion = useTablesVersion((s) => s.list);
   const [meta, setMeta] = useState<TableMeta | null>(null);
   const [allTables, setAllTables] = useState<TableMeta[]>([]);
-  const [viewId, setViewId] = useState<string | null>(() => new URLSearchParams(location.search).get("view"));
+  const urlSearch = useSearch();
+  const [viewId, setViewId] = useState<string | null>(() => new URLSearchParams(urlSearch).get("view"));
   const [search, setSearch] = useState("");
   const [rows, setRows] = useState<RowOut[]>([]);
   const [total, setTotal] = useState(0);
@@ -178,7 +176,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const [error, setError] = useState<string | null>(null);
   const [missing, setMissing] = useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [rowDialog, setRowDialog] = useState<string | null>(() => new URLSearchParams(location.search).get("row"));
+  const [rowDialog, setRowDialog] = useState<string | null>(() => new URLSearchParams(urlSearch).get("row"));
   const [colDialog, setColDialog] = useState<{ column?: Column; after?: string } | null>(null);
   const [pop, setPop] = useState<{ kind: "filter" | "sort" | "fields"; anchor: HTMLElement } | null>(null);
   const [editingName, setEditingName] = useState(false);
@@ -276,11 +274,19 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     } catch (e) { toast(errorText(e)); }
   };
 
+  /// 复制 ```table 块，贴到笔记里就显示这张表（这个视图）
+  const copyEmbed = (v?: TableView) => {
+    if (!meta) return;
+    const src = tableEmbedSource(meta.name, v && v.id !== meta.views[0]?.id ? v.name : undefined);
+    navigator.clipboard.writeText(src).then(() => toast(t("已复制，粘贴到笔记里就会显示这张表"))).catch((e) => toast(errorText(e)));
+  };
+
   const moreMenu = (el: HTMLElement) => {
     if (!meta) return;
     ctx.open(el, [
-      { label: t("导出 Excel"), icon: Download, run: () => void Tables.download(id, "xlsx", view?.id).catch((e) => toast(errorText(e))) },
-      { label: t("导出 CSV"), icon: Download, run: () => void Tables.download(id, "csv", view?.id).catch((e) => toast(errorText(e))) },
+      { label: t("嵌入到笔记"), icon: FileText, run: () => copyEmbed(view ?? undefined) },
+      { label: t("导出 Excel"), icon: Download, run: () => void Tables.download(id, "xlsx", view?.id, meta.name).catch((e) => toast(errorText(e))) },
+      { label: t("导出 CSV"), icon: Download, run: () => void Tables.download(id, "csv", view?.id, meta.name).catch((e) => toast(errorText(e))) },
       { label: t("从 CSV / Excel 追加行"), icon: Upload, run: () => file.current?.click() },
       "-",
       { label: t("改名"), icon: Pencil, run: () => setEditingName(true) },
@@ -300,6 +306,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         const name = prompt(t("视图名称"), v.name)?.trim();
         if (name) await setViews(meta.views.map((x) => (x.id === v.id ? { ...x, name } : x)));
       } },
+      { label: t("嵌入到笔记"), icon: FileText, run: () => copyEmbed(v) },
       { label: t("复制视图"), icon: Copy, run: () => void setViews([...meta.views, { ...v, id: "", name: t("{name} 副本", { name: v.name }) }], "") },
       { label: t("删除视图"), icon: Trash2, danger: true, disabled: meta.views.length <= 1, run: () => void setViews(meta.views.filter((x) => x.id !== v.id)).then(() => setViewId(null)) },
     ]);
@@ -541,49 +548,6 @@ function InlineEditor({ col, value, onDone }: { col: Column; value: CellValue; o
 }
 
 // MARK: 显示一格
-
-function choiceColor(col: Column, name: string): string {
-  return col.choices?.find((c) => c.name === name)?.color || "gray";
-}
-
-function formatValue(col: Column, v: CellValue): string {
-  if (v === null || v === undefined) return "";
-  if (Array.isArray(v)) return v.join(", ");
-  if (typeof v === "number") return formatNumber(v, col.format);
-  if (typeof v === "boolean") return v ? "✓" : "";
-  return String(v);
-}
-
-function CellView({ table, col, row }: { table: TableMeta; col: Column; row: RowOut }) {
-  const v = row.values[col.id];
-  if (row.errors?.[col.id]) return <span className="dt-err" title={t("公式出错")}>{row.errors[col.id]}</span>;
-  switch (col.type) {
-    case "checkbox": return <span className={`dt-box ${v === true ? "on" : ""}`}>{v === true && <Check size={12} strokeWidth={3} />}</span>;
-    case "select": return v ? <span className={`dt-chip c-${choiceColor(col, String(v))}`}>{String(v)}</span> : null;
-    case "multi": return <span className="dt-chips">{(Array.isArray(v) ? v : []).map((x) => <span key={x} className={`dt-chip c-${choiceColor(col, x)}`}>{x}</span>)}</span>;
-    case "relation": return <LinkChips table={table} col={col} links={row.links[col.id] ?? []} />;
-    default: return <span className="dt-text">{formatValue(col, v ?? null)}</span>;
-  }
-}
-
-function LinkChips({ col, links }: { table: TableMeta; col: Column; links: LinkRef[] }) {
-  const [, navigate] = useLocation();
-  const open = (l: LinkRef) => {
-    if (l.missing || !col.target) return;
-    if ("note" in col.target) navigate(`/notes/${l.id}`);
-    else navigate(`/tables/${col.target.table}?row=${encodeURIComponent(l.id)}`);
-  };
-  return (
-    <span className="dt-chips">
-      {links.map((l) => (
-        <span key={l.id} className={`dt-link ${l.missing ? "missing" : ""}`} onClick={(e) => { if (e.metaKey || e.ctrlKey || e.altKey) { e.stopPropagation(); open(l); } }}
-          title={l.missing ? t("已删除") : t("⌘/Ctrl + 点击打开")}>
-          {col.target && "note" in col.target ? <FileText size={11} /> : null}{l.missing ? t("（已删除）") : l.title || t("（未命名）")}
-        </span>
-      ))}
-    </span>
-  );
-}
 
 // MARK: 弹出框
 

@@ -198,6 +198,37 @@ final class EmbedPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         return nil
     }
 
+    // 网页里的 prompt() / confirm()（例如表格页给视图改名）：用系统的提示框
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo) async -> String? {
+        guard let host = Self.presenter(webView) else { return nil }
+        return await withCheckedContinuation { cont in
+            let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
+            alert.addTextField { $0.text = defaultText }
+            alert.addAction(UIAlertAction(title: String(localized: "取消"), style: .cancel) { _ in cont.resume(returning: nil) })
+            alert.addAction(UIAlertAction(title: String(localized: "好"), style: .default) { [weak alert] _ in
+                cont.resume(returning: alert?.textFields?.first?.text ?? "")
+            })
+            host.present(alert, animated: true)
+        }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) async -> Bool {
+        guard let host = Self.presenter(webView) else { return false }
+        return await withCheckedContinuation { cont in
+            let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: String(localized: "取消"), style: .cancel) { _ in cont.resume(returning: false) })
+            alert.addAction(UIAlertAction(title: String(localized: "好"), style: .default) { _ in cont.resume(returning: true) })
+            host.present(alert, animated: true)
+        }
+    }
+
+    /// 弹提示框用的界面：网页所在窗口最上面的那个
+    private static func presenter(_ webView: WKWebView) -> UIViewController? {
+        var vc = webView.window?.rootViewController
+        while let p = vc?.presentedViewController { vc = p }
+        return vc
+    }
+
     /// 调 async 函数并等它完成（例如离开编辑器前保存）
     func callAsync(_ body: String, done: @escaping () -> Void) {
         guard ready else { done(); return }

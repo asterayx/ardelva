@@ -127,3 +127,17 @@ export const LIMITS = {
   cellChars: 10000,
   views: 30,
 };
+
+/// 笔记里 ```table 块的结果（POST /api/tables/embed）
+export interface TableEmbedResult {
+  table: { id: string; name: string } | null;
+  view: { id: string; name: string } | null;
+  /// 要显示的列（按顺序）
+  columns: Column[];
+  rows: RowOut[];
+  total: number;
+  /// 写错的地方（已忽略）
+  errors: string[];
+  /// 给 App 编辑器显示的 Markdown
+  markdown: string;
+}

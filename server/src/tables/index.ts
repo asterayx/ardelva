@@ -15,9 +15,11 @@ import { xlsxSheets } from "../attach/office";
 import { formulaDeps, parseFormula, rewriteRefs, FormulaError, isErr, toText, type Val } from "./formula";
 import { AGG_FNS, Engine, TableError, aggregate, findColumn, isComputed, needColumn, nextChoiceColor, normalizeValue, type AggFn, type DataSource, type NormalizeCtx } from "./engine";
 import { inferType, parseCSV, toCSV } from "./csv";
+import { parseTableEmbed } from "./embed";
+import { trError } from "../i18n";
 import {
   COLUMN_TYPES, FILTER_OPS, LIMITS, type CellValue, type Choice, type Column, type ColumnType, type QueryResult, type RowOut,
-  type TableMeta, type TableRow, type TableView, type ViewFilter, type ViewSort,
+  type TableMeta, type TableRow, type TableView, type ViewFilter, type ViewSort, type TableEmbedResult,
 } from "./types";
 
 export { TableError } from "./engine";
@@ -749,6 +751,60 @@ export class TablesService {
     return { total: rows.length, rows: rows.slice(offset, offset + limit).map((r) => eng.out(t, r)) };
   }
 
+  /// 笔记里的 ```table 块：按块里写的表格、视图、列、行数取数据（只读）。markdown 给 App 的编辑器直接显示
+  embed(source: string): TableEmbedResult {
+    const q = parseTableEmbed(source);
+    const errors = [...q.errors.map((l) => `看不懂「${l}」`)];
+    const fail = (msg: string): TableEmbedResult => {
+      const all = [msg, ...errors];
+      return { table: null, view: null, columns: [], rows: [], total: 0, errors: all, markdown: all.map((e) => `> ${this.tr(e)}`).join("\n>\n") };
+    };
+    if (!q.table) return fail("写上要嵌入的表格名");
+    const t = this.find(q.table);
+    if (!t) return fail(`没有找到表格「${q.table}」`);
+    let view = null as TableView | null;
+    if (q.view) {
+      view = t.views.find((v) => v.id === q.view || v.name === q.view) ?? t.views.find((v) => v.name.toLowerCase() === q.view.toLowerCase()) ?? null;
+      if (!view) errors.push(`表格「${t.name}」里没有「${q.view}」这个视图`);
+    }
+    let cols: Column[];
+    if (q.columns.length) {
+      cols = [];
+      for (const ref of q.columns) {
+        const c = findColumn(t, ref);
+        if (c) { if (!cols.includes(c)) cols.push(c); } else errors.push(`表格「${t.name}」里没有「${ref}」这一列`);
+      }
+      if (!cols.length) cols = t.columns;
+    } else {
+      const hidden = new Set(view?.hidden ?? []);
+      cols = t.columns.filter((c) => !hidden.has(c.id));
+    }
+    const res = this.query(t.id, { view: view?.id, limit: q.limit });
+    const eng = this.engine();
+    const esc = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
+    const cell = (r: RowOut, c: Column) => {
+      if (r.errors?.[c.id]) return r.errors[c.id];
+      if (c.type === "relation") return (r.links[c.id] ?? []).filter((l) => !l.missing).map((l) => c.target && "note" in c.target ? `[[${l.title}]]` : l.title).join(", ");
+      if (c.type === "checkbox") return r.values[c.id] ? "☑" : "☐";
+      return eng.display(t, c, (r.values[c.id] ?? null) as Val);
+    };
+    const right = (c: Column) => c.type === "number" || (c.type === "formula" && res.rows.some((r) => typeof r.values[c.id] === "number"));
+    const head = `**${esc(t.name)}**${view ? ` · ${esc(view.name)}` : ""} · ${this.tr(`共 ${res.total} 行`)}`;
+    const lines = [head, ""];
+    if (res.rows.length) {
+      lines.push(`| ${cols.map((c) => esc(c.name)).join(" | ")} |`, `|${cols.map((c) => right(c) ? "---:" : "---").join("|")}|`);
+      for (const r of res.rows) lines.push(`| ${cols.map((c) => { const x = cell(r, c); return esc(x.length > 200 ? x.slice(0, 200) + "…" : x); }).join(" | ")} |`);
+      if (res.total > res.rows.length) lines.push("", this.tr(`还有 ${res.total - res.rows.length} 行没显示`));
+    } else lines.push(this.tr("没有符合条件的行"));
+    if (errors.length) lines.push("", ...errors.map((e) => `> ${this.tr(e)}`));
+    return {
+      table: { id: t.id, name: t.name }, view: view ? { id: view.id, name: view.name } : null,
+      columns: cols, rows: res.rows, total: res.total, errors, markdown: lines.join("\n"),
+    };
+  }
+
+  private tr(s: string): string { return trError(this.d.lang?.() === "en" ? "en" : "zh", s); }
+
   row(tableId: string, rowId: string): RowOut | null {
     const t = this.need(tableId);
     const eng = this.engine();
@@ -1060,7 +1116,7 @@ export class TablesService {
     return [
       {
         name: "table_list",
-        description: `用户的表格（结构化数据：客户、订单、开销、库存、读书清单等，一行一条记录，列有类型）。列出全部表格；给出 table 时返回这张表的列、类型、选项、公式。需要统计、筛选、精确数字时查表格，不要凭记忆估算。\n${this.catalog()}`,
+        description: `用户的表格（结构化数据：客户、订单、开销、库存、读书清单等，一行一条记录，列有类型）。列出全部表格；给出 table 时返回这张表的列、类型、选项、公式。需要统计、筛选、精确数字时查表格，不要凭记忆估算。要在笔记里显示表格时，写一个 \`\`\`table 代码块：第一行是表格名，可以再加 view: 视图名、columns: 列1, 列2、limit: 行数。\n${this.catalog()}`,
         schema: { type: "object", properties: { table: tableArg } },
         where: "server",
         run: (a) => wrap(() => {
@@ -1326,6 +1382,7 @@ export class TablesService {
         return json(this.createTable({ name: b.name, description: b.description, columns: Array.isArray(b.columns) ? b.columns : undefined }));
       }
     }
+    if (seg[1] === "embed" && m === "POST" && seg.length === 2) { const b = await body(); return json(this.embed(String(b.source ?? ""))); }
     if (seg[1] === "changes" && m === "GET") return json(this.changes(Number(url.searchParams.get("since")) || 0));
     if (seg[1] === "backlinks" && m === "GET") return json({ links: this.backlinks(String(url.searchParams.get("note") ?? "").toUpperCase()) });
     if (seg[1] === "import" && m === "POST" && seg.length === 2) {

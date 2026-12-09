@@ -479,3 +479,9 @@
 "新建待办或日程" = "New task or event";
 "助理判断中…" = "Assistant deciding…";
 "助理判断待办或日程" = "Assistant decides: task or event";
+
+// 表格（Views/TablesView.swift、Cloud/TablesBridge.swift）
+"表格" = "Tables";
+"导出失败" = "Export failed";
+"这篇笔记还没同步到这台设备，稍后再试" = "This note hasn't synced to this device yet. Try again in a moment.";
+"表格存在云端服务器上，连接云端后才能使用" = "Tables are stored on your cloud server. Connect to the cloud to use them.";

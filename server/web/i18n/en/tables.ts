@@ -148,4 +148,10 @@ export const tables: Record<string, string> = {
   "删除表格行": "Delete table rows",
   "导出表格": "Export table",
   "导入表格": "Import table",
+  // 笔记里嵌入的表格（```table 块）
+  "打开表格": "Open table",
+  "还有 {n} 行没显示": "{n} more {n:row:rows} not shown",
+  "没有符合条件的行": "No matching rows",
+  "嵌入到笔记": "Embed in a note",
+  "已复制，粘贴到笔记里就会显示这张表": "Copied. Paste it into a note to show this table there",
 };

@@ -522,6 +522,12 @@ struct NoteDetailView: View {
         let summary: String
         let anchor: NoteAnchor?
     }
+    /// 嵌入的表格里点了「打开表格」：弹出表格页
+    @State private var tablePage: TablePage?
+    struct TablePage: Identifiable {
+        let path: String
+        var id: String { path }
+    }
     /// 笔记里点了网页 / SVG 预览：全屏打开
     @State private var webPage: WebPage?
     struct WebPage: Identifiable {
@@ -609,6 +615,7 @@ struct NoteDetailView: View {
                               onTag: { t in save(); nav.append(.tags(t)) },
                               onSelection: { cursor = $0.location; selection = $0 },
                               onAI: { r, instruction in openAgent(r, instruction: instruction) },
+                              onNav: openTableLink,
                               readOnly: reading)
                     .ignoresSafeArea(.container, edges: .bottom)
             } else {
@@ -732,6 +739,7 @@ struct NoteDetailView: View {
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
         .fullScreenCover(item: $webPage) { p in WebPreviewScreen(html: p.html, title: p.title) }
+        .sheet(item: $tablePage) { p in TablesSheet(start: p.path) }
         .sheet(item: $change, onDismiss: {
             if let a = pendingAgent { pendingAgent = nil; agent = a }
         }) { c in
@@ -1143,6 +1151,22 @@ struct NoteDetailView: View {
     }
 
     /// [[目标#子目标]]：子目标是「标题」或「^块ID」
+    /// 嵌入的表格（```table 块）里的链接：/tables/<id>… 打开表格页，/notes/<服务器上的 id> 打开那篇笔记
+    private func openTableLink(_ href: String) {
+        if href.hasPrefix("/tables") {
+            tablePage = TablePage(path: href)
+        } else if href.hasPrefix("/notes/") {
+            let id = String(href.dropFirst("/notes/".count)).removingPercentEncoding ?? ""
+            if let p = notes.path(forServerId: id) {
+                save()
+                if p != path { nav.append(.note(p)) }
+            } else {
+                notes.scheduleSync(after: 0)
+                errorText = String(localized: "这篇笔记还没同步到这台设备，稍后再试")
+            }
+        }
+    }
+
     private func openLink(_ full: String) {
         save()
         let parts = full.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).map(String.init)

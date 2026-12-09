@@ -539,6 +539,11 @@ final class NotesStore {
     /// 已登录云端时的接口（回收站、历史版本用）
     var cloudAPI: CloudAPI? { cloud?.isActive == true ? cloud?.api : nil }
 
+    /// 服务器上的笔记 id 对应的本地路径（表格里关联的笔记等；还没同步下来时为 nil）
+    func path(forServerId id: String) -> String? {
+        state.entries[id.uppercased()]?.path
+    }
+
     /// 一篇笔记在服务器上的 id（还没同步上去时为 nil）
     func serverId(_ path: String) -> String? {
         state.entries.values.first(where: { $0.path == path })?.id

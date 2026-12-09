@@ -18,8 +18,11 @@ import type { ListKind } from "../../src/notes/lists";
 import { applyLook, post, type Look } from "./bridge";
 import { apiReply, installFetchShim } from "./apiBridge";
 import { readingSelect } from "../ui/notes/readingSelect";
+import { tableHost, useTablesVersion } from "../lib/tables";
 
 installFetchShim();
+// 笔记里嵌入的表格（```table 块）：数据由 App 转给服务器取；点「打开表格」、关联的行交给 App
+tableHost.open = (href) => post("nav", { href });
 
 type Open = { note: NoteMeta; notes: NoteMeta[]; readOnly?: boolean; jump?: string };
 
@@ -218,6 +221,8 @@ Object.assign(window, {
     readOnly: (b: boolean) => setReadOnly(b),
     jump: (sub: string) => setJump(sub),
     look: (l: Look) => applyLook(l),
+    /// 服务器上的表格变了：嵌入的表格重新取
+    tablesChanged: (tableId: string | null) => useTablesVersion.getState().bump(tableId),
     apiReply,
     cmd,
     /// 马上保存没保存的修改（离开页面前）；内容已经存好时返回 true

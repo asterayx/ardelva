@@ -320,7 +320,10 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 | `POST /api/tables/import?filename=&name=&sheet=` | 请求体是 CSV / TSV / .xlsx 文件，新建一张表导入（第一行是列名，列的类型按内容推断）→ `TableMeta` |
 | `POST /api/tables/:id/import?filename=&sheet=` | 往已有的表追加，按列名对应 → `{ added, skippedCells, unknownColumns }` |
 | `GET /api/tables/backlinks?note=` | 关联到这篇笔记的行：`{ links: [{ table, tableName, column, columnName, rows: [{ id, title }] }] }` |
+| `POST /api/tables/embed` | 笔记里的 ```table 块：`{ source }`（块里的文字：第一行表格名，可加 `view:`、`columns:`、`limit:`，写法见 `src/tables/embed.ts`）→ `{ table, view, columns, rows, total, errors, markdown }`。网页和 App 的编辑器都用它 |
 | `GET /api/tables/changes?since=` | 增量同步：`{ seq, tables（含 deleted）, rows（每行带 tableId、deleted，最多 2000 条）, more }`。`more` 为 true 时用返回的 `seq` 接着拉 |
+
+iPhone / iPad / Mac App 里的表格页和笔记里嵌入的表格，是网页端同一套代码（内置网页 `tables.html`、`editor.html`）：网页发出的 `/api/tables/…` 请求由 App 带上登录信息转给服务器，表格只在服务器上，本机模式下不能用。
 
 助理的表格工具：`table_list`（说明里附上全部表格的名字、说明和列，助理据此知道该查哪张表）、`table_query`（筛选、排序、搜索，或者 `group_by` + `aggregates` 分组汇总；日期列可以写「列名:month」按月分组，也可以 year、quarter、week、day）、`table_export`（导出成对话里的文件）直接执行；`table_create`、`table_insert`、`table_update`、`table_import`（把对话里的 CSV / Excel 附件导入成表）有副作用，本轮读过外部内容后要用户确认；`table_alter`（改结构、删整张表）和 `table_delete_rows` 每次都需要用户确认。不让模型写 SQL：查询都是结构化的条件，由服务器执行。
 

@@ -562,6 +562,7 @@
 "导出 PDF 时套用品牌" = "Apply brand to PDF exports";
 "导出 PDF 时，没装这些字体的地方退回系统字体（衬线或无衬线跟着品牌字体）。" = "When exporting PDFs, fonts that aren't installed fall back to system fonts (serif or sans-serif to match the brand font).";
 "导出为文件" = "Export as file";
+"导出失败" = "Export failed";
 "导出失败：%@" = "Export failed: %@";
 "导出完成前不能编辑这篇笔记" = "You can't edit this note until the export finishes";
 "导出日期" = "Export date";
@@ -1271,6 +1272,8 @@
 "补充说明，助理下一步会看到" = "Add details; the assistant sees them at its next step";
 "补进原来的待办" = "Added to existing task";
 "表头" = "Header";
+"表格" = "Tables";
+"表格存在云端服务器上，连接云端后才能使用" = "Tables are stored on your cloud server. Connect to the cloud to use them.";
 "衬线正文的西文字体" = "Latin font for serif text";
 "衬线（Noto Serif）" = "Serif (Noto Serif)";
 "西班牙语" = "Spanish";
@@ -1425,6 +1428,7 @@
 "这次只录麦克风：会议声音请外放，或者用网页 / iPhone 录。" = "Recording the microphone only this time: play meeting audio through speakers, or record on the web / iPhone.";
 "这篇的对话" = "Chats about this note";
 "这篇笔记同步到服务器后就有历史版本了。" = "Version history becomes available once this note syncs to the server.";
+"这篇笔记还没同步到这台设备，稍后再试" = "This note hasn't synced to this device yet. Try again in a moment.";
 "这篇还没有标题。用 # 开头的行写标题，就会出现在这里。" = "This note has no headings yet. Lines starting with # become headings and show up here.";
 "这篇里没有「%@」" = "\"%@\" isn't in this note";
 "进行中" = "Running";

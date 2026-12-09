@@ -323,3 +323,36 @@ test("助理工具：建表、写入、查询汇总、修改", async () => {
   assert.equal(tools.table_delete_rows.needsApproval!({}), true);
   assert.equal(tools.table_insert.sideEffect, true);
 });
+
+test("笔记里的 ```table 块：解析、视图、列、行数、写错的地方", async () => {
+  const { parseTableEmbed } = await import("../src/tables/embed");
+  assert.deepEqual(parseTableEmbed("订单\n视图：大单\n列: 订单号，金额\nlimit: 5\n乱写"), { table: "订单", view: "大单", columns: ["订单号", "金额"], limit: 5, errors: ["乱写"] });
+  assert.equal(parseTableEmbed("table: 订单\nrows: 999").limit, 200);
+
+  const { svc } = service({ N1: { title: "合同", path: "合同.md" } });
+  const t = svc.createTable({ name: "订单", columns: [{ name: "订单号", type: "text" }, { name: "金额", type: "number" }, { name: "已付", type: "checkbox" }, { name: "资料", type: "relation", target: { note: true } }] });
+  svc.insertRows(t.id, [{ 订单号: "A1", 金额: 100, 已付: true, 资料: "合同" }, { 订单号: "A2|x", 金额: 5000 }, { 订单号: "A3", 金额: 800 }]);
+  const view = { id: "vbig", name: "大单", filters: [{ column: t.columns[1].id, op: "gte" as const, value: 500 }], sorts: [{ column: t.columns[1].id, desc: true }], hidden: [t.columns[2].id] };
+  svc.updateTable(t.id, { views: [...svc.get(t.id)!.views, view] });
+
+  const all = svc.embed("订单");
+  assert.equal(all.total, 3);
+  assert.equal(all.columns.length, 4);
+  assert.match(all.markdown, /^\*\*订单\*\* · 共 3 行\n\n\| 订单号 \| 金额 \| 已付 \| 资料 \|\n\|---\|---:\|---\|---\|\n\| A1 \| 100 \| ☑ \| \[\[合同\]\] \|\n\| A2\\\|x \| 5000 \| ☐ \|  \|/);
+
+  const big = svc.embed("订单\nview: 大单\nlimit: 1");
+  assert.equal(big.view?.name, "大单");
+  assert.deepEqual(big.columns.map((c) => c.name), ["订单号", "金额", "资料"]);
+  assert.equal(big.rows.length, 1);
+  assert.equal(big.total, 2);
+  assert.match(big.markdown, /A2\\\|x[\s\S]*还有 1 行没显示/);
+
+  const cols = svc.embed("订单\n列: 金额, 不存在");
+  assert.deepEqual(cols.columns.map((c) => c.name), ["金额"]);
+  assert.deepEqual(cols.errors, ["表格「订单」里没有「不存在」这一列"]);
+
+  const missing = svc.embed("没有这张");
+  assert.equal(missing.table, null);
+  assert.deepEqual(missing.errors, ["没有找到表格「没有这张」"]);
+  assert.equal(svc.embed("").errors[0], "写上要嵌入的表格名");
+});

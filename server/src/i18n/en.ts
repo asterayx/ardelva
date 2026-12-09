@@ -436,6 +436,13 @@ const memory: Record<string, string> = {
 const tables: Record<string, string> = {
   // tables/：表格
   "没有找到表格「{ref}」": "Table \"{ref}\" not found",
+  "写上要嵌入的表格名": "Write the name of the table to embed",
+  "看不懂「{line}」": "Didn't understand \"{line}\"",
+  "表格「{table}」里没有「{view}」这个视图": "Table \"{table}\" has no view \"{view}\"",
+  "表格「{table}」里没有「{column}」这一列": "Table \"{table}\" has no column \"{column}\"",
+  "共 {n} 行": "{n} {n:row:rows}",
+  "还有 {n} 行没显示": "{n} more {n:row:rows} not shown",
+  "没有符合条件的行": "No matching rows",
   "表格「{table}」里没有「{column}」这一列。现有的列：{columns}": "Table \"{table}\" has no column \"{column}\". Its columns: {columns}",
   "「{column}」的内容太长（最多 {n} 字）": "\"{column}\" is too long (at most {n} characters)",
   "「{column}」要填数字，「{value}」不是数字": "\"{column}\" needs a number; \"{value}\" isn't one",
