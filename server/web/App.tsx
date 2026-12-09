@@ -17,6 +17,7 @@ import { adoptLanguage, t } from "./lib/i18n";
 import { useStore } from "./lib/store";
 import { useSidebar } from "./lib/sidebar";
 import symbol from "./symbol.svg";
+import { ToastHost } from "./ui/common";
 
 // 笔记页带着编辑器（CodeMirror），用到时再加载。
 // 部署后文件名会变：开着的旧页面再去加载旧文件会失败，这时自动刷新一次换成新版本（10 秒内只刷一次，免得反复刷新）。
@@ -209,6 +210,7 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
         </Switch>
       </main>
       <RunNotices />
+      <ToastHost />
     </div>
   );
 }

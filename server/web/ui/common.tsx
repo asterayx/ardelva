@@ -1,4 +1,5 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { create } from "zustand";
 import { createPortal } from "react-dom";
 import { API } from "../lib/api";
 import { locale, t } from "../lib/i18n";
@@ -104,3 +105,99 @@ export const formatTime = (ts: number) => {
 };
 
 export const errorText = (e: unknown) => (e instanceof Error ? e.message : String(e));
+
+// MARK: 右键菜单
+
+export type MenuItem =
+  | { label: string; icon?: (p: { size?: number }) => ReactNode; run: () => void; danger?: boolean; disabled?: boolean; hint?: string }
+  | { heading: string }
+  | "-";
+
+/// 右键菜单（也可以用按钮打开）：open(鼠标事件或元素, 菜单项)，把 node 渲染出来。Esc、点别处、滚动时关闭
+export function useContextMenu() {
+  const [state, setState] = useState<{ x: number; y: number; items: MenuItem[] } | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!state) return;
+    const close = (e: Event) => { if (!(e.target instanceof Node && ref.current?.contains(e.target))) setState(null); };
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); setState(null); } };
+    window.addEventListener("pointerdown", close, true);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("keydown", key, true);
+    return () => { window.removeEventListener("pointerdown", close, true); window.removeEventListener("scroll", close, true); window.removeEventListener("keydown", key, true); };
+  }, [state]);
+  // 靠近窗口边缘时往里挪
+  useEffect(() => {
+    const el = ref.current;
+    if (!el || !state) return;
+    const r = el.getBoundingClientRect();
+    if (r.right > innerWidth - 8) el.style.left = `${Math.max(8, innerWidth - r.width - 8)}px`;
+    if (r.bottom > innerHeight - 8) el.style.top = `${Math.max(8, innerHeight - r.height - 8)}px`;
+  }, [state]);
+  const open = (at: { clientX: number; clientY: number; preventDefault?: () => void; stopPropagation?: () => void } | HTMLElement, items: MenuItem[]) => {
+    let x: number, y: number;
+    if (at instanceof HTMLElement) { const r = at.getBoundingClientRect(); x = r.left; y = r.bottom + 4; }
+    else { at.preventDefault?.(); at.stopPropagation?.(); x = at.clientX; y = at.clientY; }
+    setState({ x, y, items });
+  };
+  const node = state && createPortal(
+    <div className="ctx-menu pop-menu" ref={ref} role="menu" style={{ left: state.x, top: state.y }} onContextMenu={(e) => e.preventDefault()}>
+      {state.items.map((it, i) => it === "-" ? <div key={i} className="ctx-sep" />
+        : "heading" in it ? <div key={i} className="ctx-head">{it.heading}</div>
+        : (
+          <button key={i} role="menuitem" className={it.danger ? "danger" : ""} disabled={it.disabled} onClick={() => { setState(null); it.run(); }}>
+            {it.icon ? <it.icon size={14} /> : <span className="ctx-noicon" />}<span className="ctx-label">{it.label}</span>{it.hint && <kbd>{it.hint}</kbd>}
+          </button>
+        ))}
+    </div>,
+    document.body,
+  );
+  return { open, close: () => setState(null), node };
+}
+
+// MARK: 底部提示（带「撤销」）
+
+const useToasts = create<{ list: { id: number; text: string; undo?: () => void }[] }>(() => ({ list: [] }));
+let toastId = 0;
+
+/// 底部弹一条提示，6 秒后消失；给了 undo 就带「撤销」按钮（也可以按 ⌘Z / Ctrl+Z）
+export function toast(text: string, undo?: () => void) {
+  const id = ++toastId;
+  useToasts.setState((s) => ({ list: [...s.list.slice(-2), { id, text, undo }] }));
+  setTimeout(() => useToasts.setState((s) => ({ list: s.list.filter((x) => x.id !== id) })), 6000);
+}
+
+export function ToastHost() {
+  const list = useToasts((s) => s.list);
+  const last = list[list.length - 1];
+  useEffect(() => {
+    if (!last?.undo) return;
+    const k = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (el && (el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName))) return;
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && e.key.toLowerCase() === "z") { e.preventDefault(); dismiss(last.id); last.undo!(); }
+    };
+    window.addEventListener("keydown", k);
+    return () => window.removeEventListener("keydown", k);
+  }, [last]);
+  const dismiss = (id: number) => useToasts.setState((s) => ({ list: s.list.filter((x) => x.id !== id) }));
+  if (!list.length) return null;
+  return createPortal(
+    <div className="toasts" role="status" aria-live="polite">
+      {list.map((x) => (
+        <div key={x.id} className="toast">
+          <span>{x.text}</span>
+          {x.undo && <button onClick={() => { dismiss(x.id); x.undo!(); }}>{t("撤销")}</button>}
+        </div>
+      ))}
+    </div>,
+    document.body,
+  );
+}
+
+/// 键盘快捷键只在没有输入框、弹窗获得焦点时生效
+export function typingTarget(e: KeyboardEvent): boolean {
+  const el = e.target as HTMLElement | null;
+  if (!el) return false;
+  return el.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) || !!el.closest?.(".modal, .cm-editor");
+}

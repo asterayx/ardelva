@@ -8,7 +8,7 @@ import { CalendarDays, ChevronRight, ListTodo, Sun } from "lucide-react";
 import { GROUP_LABEL, compareTasks, taskGroup, type TaskGroup } from "../../src/notes/todo";
 import { useTodoSync, type TaskItem } from "../lib/todo";
 import { AgendaPanel } from "./notes/Meeting";
-import { TaskRow, TodoPanel } from "./notes/Todos";
+import { QuickAdd, TaskRow, TodoPanel, taskKey, useTaskKeys } from "./notes/Todos";
 import { setPendingLine } from "./notes/Templates";
 import { parseLinks, resolveLink, useNotes } from "../lib/notes";
 import { CalendarPage } from "./Calendar";
@@ -55,19 +55,21 @@ export function PlanPage({ view, menu }: { view: PlanView; menu: ReactNode }) {
     <>
       {top}
       <div className="page plan-page">
-        {view === "today" ? <PlanToday /> : <PlanTodo />}
+        {view === "today" ? <PlanToday menu={menu} /> : <PlanTodo />}
       </div>
     </>
   );
 }
 
-function PlanToday() {
+/// 今天：左边今天的时间网格（可以把右边的待办拖进去排时间）和之后几天的日程，右边近期待办和快速添加（参考 Sunsama、Notion Calendar）
+function PlanToday({ menu }: { menu: ReactNode }) {
   const [, navigate] = useLocation();
   return (
     <div className="plan-today">
-      <section className="plan-col">
-        <h2 className="plan-h">{t("日程")}</h2>
-        <AgendaPanel />
+      <section className="plan-col plan-timeline">
+        <CalendarPage menu={menu} compact />
+        <h2 className="plan-h">{t("之后几天")}</h2>
+        <AgendaPanel skipToday />
       </section>
       <section className="plan-col">
         <h2 className="plan-h">{t("待办")}<Link href="/plan/todo" className="plan-more">{t("全部待办")}<ChevronRight size={13} /></Link></h2>
@@ -77,7 +79,7 @@ function PlanToday() {
   );
 }
 
-/// 已过期、今天、明天的待办和今天完成的
+/// 已过期、今天、明天的待办和今天完成的；上面快速添加（没写日期就是今天），键盘可以上下选、勾掉、改期
 function SoonTodos({ onOpen }: { onOpen: (t: TaskItem) => void }) {
   const { tasks, today, loaded } = useTodoSync();
   const { groups, doneToday, later } = useMemo(() => {
@@ -92,19 +94,24 @@ function SoonTodos({ onOpen }: { onOpen: (t: TaskItem) => void }) {
     for (const list of g.values()) list.sort(compareTasks);
     return { groups: g, later, doneToday: tasks.filter((t) => t.done && t.doneDate === today) };
   }, [tasks, today]);
+  const order = (["overdue", "today", "tomorrow"] as const).filter((k) => groups.has(k));
+  const visible = useMemo(() => [...order.flatMap((k) => groups.get(k)!), ...doneToday], [groups, doneToday]);
+  const keys = useTaskKeys(visible, onOpen, today);
   if (!loaded) return <div className="empty">{t("正在载入待办…")}</div>;
   const section = (k: string, label: string, list: TaskItem[]) => (
     <div key={k} className={`todo-group ${k}`}>
       <div className="todo-group-head"><span>{label}</span><small>{list.length}</small></div>
-      {list.map((task) => <TaskRow key={`${task.noteId}:${task.line}`} t={task} today={today} onOpen={onOpen} />)}
+      {list.map((task) => <TaskRow key={taskKey(task)} t={task} today={today} onOpen={onOpen} selected={keys.sel === taskKey(task)} onSelect={() => keys.setSel(taskKey(task))} />)}
     </div>
   );
   return (
-    <div className="todo-panel">
+    <div className="todo-panel" tabIndex={0} onKeyDown={keys.onKeyDown} aria-label={t("待办")}>
+      <QuickAdd defaultToday />
       {groups.size === 0 && <div className="empty">{later > 0 ? t("今天和明天没有要办的事。之后还有 {n} 条，见「全部待办」。", { n: later }) : tx("今天和明天没有要办的事。在笔记里写 {example}，或者输入 {at} 选日期，就会出现在这里。", { example: <code>{t("- [ ] 事项 📅 2026-12-10")}</code>, at: <code>@明天</code> })}</div>}
-      {(["overdue", "today", "tomorrow"] as const).filter((k) => groups.has(k)).map((k) => section(k, t(GROUP_LABEL[k]), groups.get(k)!))}
+      {order.map((k) => section(k, t(GROUP_LABEL[k]), groups.get(k)!))}
       {doneToday.length > 0 && section("done", t("今天完成"), doneToday)}
       {groups.size > 0 && later > 0 && <p className="todo-hidden">{t("之后还有 {n} 条", { n: later })}</p>}
+      <p className="todo-keys desktop-only">{t("↑↓ 选择 · X 完成 · T 今天 · M 明天 · 回车打开 · 拖到左边排时间")}</p>
     </div>
   );
 }

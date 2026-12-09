@@ -46,7 +46,8 @@ const dayName = (day: number, today: number) => {
 
 // MARK: 侧栏「日程」
 
-export function AgendaPanel({ activeId }: { activeId?: string }) {
+/// skipToday：「计划 → 今天」左边上面已经是今天的时间网格，这里只列之后几天
+export function AgendaPanel({ activeId, skipToday }: { activeId?: string; skipToday?: boolean }) {
   const version = useStore((s) => s.calendarVersion);
   const meetings = useMeetings((s) => s.list);
   const [data, setData] = useState<{ events: CalEvent[]; calendars: CalCalendar[] } | null>(null);
@@ -65,14 +66,14 @@ export function AgendaPanel({ activeId }: { activeId?: string }) {
     const out: { day: number; items: CalEvent[] }[] = [];
     if (!data) return out;
     const list = data.events.filter((e) => e.status !== "CANCELLED" && cal.get(e.calendar)?.enabled !== false);
-    for (let d = today; d < addDays(today, 8); d = addDays(d, 1)) {
+    for (let d = skipToday ? addDays(today, 1) : today; d < addDays(today, 8); d = addDays(d, 1)) {
       const end = addDays(d, 1);
       const items = list.filter((e) => (e.allDay ? (e.startDate ?? "") <= ymd(d) && ymd(d) < (e.endDate ?? "") : e.start >= d && e.start < end))
         .sort((a, b) => Number(b.allDay) - Number(a.allDay) || a.start - b.start);
       if (items.length || d === today) out.push({ day: d, items });
     }
     return out;
-  }, [data, cal, today]);
+  }, [data, cal, today, skipToday]);
 
   const go = async (key: string, f: () => Promise<void>) => {
     setBusy(key);

@@ -3,7 +3,7 @@ import { useEffect } from "react";
 import { create } from "zustand";
 import { api } from "./api";
 import { useNotes } from "./notes";
-import { shortDate, type NoteTask, type DateField } from "../../src/notes/todo";
+import { dateFromWord, shortDate, type NoteTask, type DateField } from "../../src/notes/todo";
 import { lang, locale, t } from "./i18n";
 
 const addDay = (d: string, n: number) => new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7) - 1, +d.slice(8, 10) + n)).toISOString().slice(0, 10);
@@ -99,3 +99,51 @@ export function pickDate(anchor: HTMLElement, value: string | null, onPick: (v: 
   input.focus();
   try { input.showPicker(); } catch { input.click(); }
 }
+
+// MARK: 改期、快速添加、撤销（计划页、日历用）
+
+/// 改期菜单的快捷选项：今天 / 明天 / 本周末（周六）/ 下周一
+export function quickDates(today: string): { label: string; date: string }[] {
+  const out: { label: string; date: string }[] = [];
+  for (const [label, w] of [[t("今天"), "今天"], [t("明天"), "明天"], [t("本周末"), "周六"], [t("下周一"), "下周一"]] as const) {
+    const d = dateFromWord(w, today);
+    if (d) out.push({ label, date: d });
+  }
+  return out;
+}
+
+/// 同一条待办改动后在新列表里找回来（行号不变，按笔记 + 行号找）
+const refind = (t: TaskItem) => useTodos.getState().tasks.find((x) => x.noteId === t.noteId && x.line === t.line);
+
+/// 勾掉 / 取消，并在底部提示里给「撤销」
+export async function toggleTask(task: TaskItem, toast: (text: string, undo?: () => void) => void) {
+  const completing = !task.done;
+  await useTodos.getState().toggle(task);
+  toast(completing ? t("已完成：{text}", { text: plainTask(task.text) }) : t("已取消完成"), () => {
+    const now = refind(task);
+    if (now) void useTodos.getState().toggle(now).catch(() => undefined);
+  });
+}
+
+/// 改到期日，并给「撤销」
+export async function rescheduleTask(task: TaskItem, due: string | null, toast: (text: string, undo?: () => void) => void) {
+  const old = task.due ?? null;
+  await useTodos.getState().setDate(task, "due", due);
+  toast(due ? t("已改到 {date}", { date: relDateLabel(due, useTodos.getState().today) }) : t("已去掉日期"), () => {
+    const now = refind(task);
+    if (now) void useTodos.getState().setDate(now, "due", old).catch(() => undefined);
+  });
+}
+
+/// 快速添加：记进今天手帐的「随手记」，末尾的 @明天 由服务器解析成到期日
+export async function addTask(text: string, due?: string | null) {
+  const r = await api<{ line: string; note: { id: string; path: string } }>("POST", "/notes/tasks/add", { text, due: due ?? undefined });
+  void useTodos.getState().refresh().catch(() => undefined);
+  return r;
+}
+
+/// [[链接|别名]] 显示成文字
+export const plainTask = (text: string) => text.replace(/!?\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2").replace(/!?\[\[([^\]]+)\]\]/g, "$1");
+
+/// 拖待办到日历时带的数据类型
+export const TASK_MIME = "application/x-ardelva-task";

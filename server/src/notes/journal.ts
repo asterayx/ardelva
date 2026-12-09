@@ -57,7 +57,11 @@ function sectionOf(md: string, names: string[]): { name: string; headingEnd: num
 /// heading 是两节里的哪一节（中英文写法都行）；找已有的小节时两种语言都认。
 /// 新建小节的标题：这篇已经有随手记（或随心聊）时跟着它的语言，否则按 lang
 export function appendJot(md: string, text: string, time: string, heading = JOT_HEADING, lang: NoteLang = "zh"): string {
-  const item = jotLine(text, time);
+  return appendJotItem(md, jotLine(text, time), heading, lang);
+}
+
+/// 和 appendJot 一样，只是加的是现成的一项（比如快速添加的待办「- [ ] 事项 📅 2026-12-10」）
+export function appendJotItem(md: string, item: string, heading = JOT_HEADING, lang: NoteLang = "zh"): string {
   const chat = CHAT_ALIASES.includes(heading);
   const mine = chat ? CHAT_ALIASES : JOT_ALIASES;
   const sec = jotSection(md, heading) ?? sectionOf(md, mine);

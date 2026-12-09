@@ -14,7 +14,7 @@ import { buildPrintJob, pdfFileName, type PrintJob } from "./pdf";
 import { withTitle } from "./print";
 import { PdfExportError, PdfExports, type PdfExport, type PdfFingerprint } from "./pdfexports";
 import type { BrandConfig, LogoRef } from "./brand";
-import { CHAT_HEADING, JOT_HEADING, appendJot, withChatSection, withChats } from "./journal";
+import { CHAT_HEADING, JOT_HEADING, appendJot, appendJotItem, withChatSection, withChats } from "./journal";
 import { parentKey, parentTarget, withParent, excerptOf, pageResultText, parsePageQuery, runPageQuery, type PageEntry } from "./pages";
 import { BUILTIN_TYPES, categoryInstructions, noteProps, noteType, pageTypes, typeName, typeOf, CATEGORY_NAMES_EN, type PageType } from "./pagetypes";
 import { localName, type FolderKind, type NoteLang } from "./lang";
@@ -23,7 +23,7 @@ import type { PropValue } from "./properties";
 import { extractSubpath, headingRename, parseSubpath, rewriteHeadingLinks } from "./structure";
 import type { NoteKind, NoteMeta, SaveResult, TrashEntry } from "./types";
 import { computeTablesInMarkdown, formulaTableResults } from "./formula";
-import { GROUP_LABEL, GROUP_ORDER, compareTasks, parseTaskLine, parseTasks, runTaskQuery, setTaskDateInNote, taskGroup, todoCalendar, toggleTask, type DateField, type NoteTask } from "./todo";
+import { GROUP_LABEL, GROUP_ORDER, compareTasks, dateFromWord, parseTaskLine, parseTasks, runTaskQuery, setTaskDateInNote, taskGroup, todoCalendar, toggleTask, type DateField, type NoteTask } from "./todo";
 import { DEFAULT_TEMPLATES, DEFAULT_TEMPLATES_EN, OBSOLETE_TEMPLATES, dailyPath, defaultTemplates, noteSettings, nowParts, renderTemplate, templatePath, type NoteSettings } from "./template";
 export type { NoteKind, NoteMeta, SaveResult, TrashEntry, TrashItem } from "./types";
 import {
@@ -453,6 +453,29 @@ export class NotesService {
     if (!r || r.deleted) await this.upgradeDailyTemplate(device);
     if (r && !r.deleted && r.kind === "md") return this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: appendJot(r.content ?? "", t, time, heading, this.lang()) }, device);
     return this.saveMd({ path: p, baseRev: 0, content: appendJot(this.withTodayChats(this.renderDaily(p)), t, time, heading, this.lang()) }, device);
+  }
+
+  /// 快速添加待办（计划页、App）：记进今天手帐的「随手记」，写成「- [ ] 事项 📅 日期」。
+  /// 没给 due 时，末尾的「@明天」「@周五」「@12-20」当作到期日（规则同编辑器里的 @ 补全）
+  async addTask(text: string, due: string | null, device: string | null): Promise<SaveResult & { line: string }> {
+    let t = text.replace(/\s+/g, " ").trim();
+    if (due != null && !/^\d{4}-\d{2}-\d{2}$/.test(due)) throw new NoteError("日期格式应为 YYYY-MM-DD");
+    if (due == null) {
+      const m = /\s*@(\S+)$/.exec(t);
+      const d = m ? dateFromWord(m[1], this.today()) : null;
+      if (m && d) { t = t.slice(0, m.index).trim(); due = d; }
+    }
+    if (!t) throw new NoteError("内容是空的");
+    if (t.length > 2000) throw new NoteError("太长了：一条待办不超过 2000 字");
+    const line = `- [ ] ${t}${due ? ` 📅 ${due}` : ""}`;
+    const p = this.dailyNotePath();
+    if (!p) throw new NoteError("日记的文件夹或文件名格式设置不合法");
+    const r = this.byPath(p);
+    if (!r || r.deleted) await this.upgradeDailyTemplate(device);
+    const res = r && !r.deleted && r.kind === "md"
+      ? await this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: appendJotItem(r.content ?? "", line, JOT_HEADING, this.lang()) }, device)
+      : await this.saveMd({ path: p, baseRev: 0, content: appendJotItem(this.withTodayChats(this.renderDaily(p)), line, JOT_HEADING, this.lang()) }, device);
+    return { ...res, line };
   }
 
   /// 今天的手帐：有就返回，没有就按日记模板新建（首页打开它）
@@ -1526,6 +1549,12 @@ export class NotesService {
         if (!act && m === "GET") {
           const all = this.allTasks();
           return json({ today: this.today(), tasks: q.get("all") === "1" ? all : all.filter((t) => !t.done && !t.cancelled) });
+        }
+        if (act === "add" && m === "POST") {
+          const b = await req.json<{ text?: unknown; due?: unknown }>();
+          const res = await this.addTask(String(b.text ?? ""), typeof b.due === "string" && b.due ? b.due : null, device);
+          this.notify();
+          return json(res);
         }
         if (act === "toggle" && m === "POST") {
           const res = await this.toggleTaskIn(await req.json(), device);

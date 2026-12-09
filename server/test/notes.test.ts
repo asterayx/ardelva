@@ -492,6 +492,24 @@ test("随手记 / 随心聊：助理记的进随手记、首页说的话进随�
   assert.match(s.contextFor({ note: { id: old.note.id, path: old.note.path } }, []), /类型是「手帐」[\s\S]*整理今天/);
 });
 
+test("快速添加待办：记进今天手帐的随手记，末尾 @明天 当到期日，也可以直接给日期", async () => {
+  const { s } = service();
+  await s.seedTemplates("Mac");
+  const post = (body: unknown) => s.handleHTTP(new Request("https://x.test/api/notes/tasks/add", { method: "POST", body: JSON.stringify(body) }), ["notes", "tasks", "add"], new URL("https://x.test/api/notes/tasks/add"), "web");
+  const today = s.today();
+  const r1 = await (await post({ text: "交报价单 @明天" })).json() as { line: string; note: { path: string } };
+  const tomorrow = new Date(Date.parse(today + "T00:00:00Z") + 86400_000).toISOString().slice(0, 10);
+  assert.equal(r1.line, `- [ ] 交报价单 📅 ${tomorrow}`);
+  assert.equal(r1.note.path, s.dailyNotePath());
+  await post({ text: "订机票", due: "2026-12-20" });
+  await post({ text: "随便想想 @不是日期" });
+  const c = s.read({ path: r1.note.path }).content!;
+  assert.match(c, new RegExp(`## 随手记\\n\\n- \\[ \\] 交报价单 📅 ${tomorrow}\\n- \\[ \\] 订机票 📅 2026-12-20\\n- \\[ \\] 随便想想 @不是日期\\n`));
+  assert.ok(s.allTasks().some((t) => t.text === "订机票" && t.due === "2026-12-20"));
+  assert.equal((await post({ text: " " })).status, 400);
+  assert.equal((await post({ text: "x", due: "明天" })).status, 400);
+});
+
 test("页面类型：模板定义新类型（大类、助理、快捷指令、输出），助理侧栏按类型带说明和查询结果", async () => {
   const { s } = service();
   await s.saveMd({ path: "模板/客户档案.md", baseRev: 0, content: "---\ntype: 客户档案\n大类: 实体\n助理: 新进展追加到「往来」\n快捷指令: [汇总进展, 起草邮件]\n输出: 回答\n---\n# {{title}}" }, null);
