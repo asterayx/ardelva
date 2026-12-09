@@ -608,10 +608,11 @@ async function main() {
     const n1 = await api("PUT", "/api/notes/file", { path: "日记/今天.md", baseRev: 0, content: "上午\n\n下午" });
     assert.equal(n1.status, 200, JSON.stringify(n1.data));
     const nid = n1.data.note.id;
-    await api("PUT", "/api/notes/file", { id: nid, path: "日记/今天.md", baseRev: 1, content: "上午开会\n\n下午" });
-    const merged = await api("PUT", "/api/notes/file", { id: nid, path: "日记/今天.md", baseRev: 1, content: "上午\n\n下午写代码" });
+    // 两个客户端（同一登录下的两个标签页）各自从 rev 1 改：同一客户端接连上传会被当成一条线，所以带上不同的 client
+    await api("PUT", "/api/notes/file", { id: nid, path: "日记/今天.md", baseRev: 1, content: "上午开会\n\n下午", client: "tab-a" });
+    const merged = await api("PUT", "/api/notes/file", { id: nid, path: "日记/今天.md", baseRev: 1, content: "上午\n\n下午写代码", client: "tab-b" });
     assert.equal(merged.data.content, "上午开会\n\n下午写代码");
-    const conflict = await api("PUT", "/api/notes/file", { id: nid, path: "日记/今天.md", baseRev: 2, content: "上午开会\n\n下午休息" });
+    const conflict = await api("PUT", "/api/notes/file", { id: nid, path: "日记/今天.md", baseRev: 2, content: "上午开会\n\n下午休息", client: "tab-c" });
     assert.ok(conflict.data.conflict, JSON.stringify(conflict.data));
     const img = await fetch(`${BASE}/api/notes/blob?path=${encodeURIComponent("附件/a.png")}`, { method: "PUT", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "image/png" }, body: new Uint8Array([137, 80, 78, 71]) });
     assert.equal(img.status, 200);
