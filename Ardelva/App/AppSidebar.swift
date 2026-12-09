@@ -380,9 +380,6 @@ private struct SidebarAccountBar: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
-            Image(systemName: "chevron.up.chevron.down")
-                .font(.caption2)
-                .foregroundStyle(Theme.tertiaryInk)
         }
         .padding(.horizontal, 8).padding(.vertical, 6)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(active ? Color.primary.opacity(0.1) : .clear))
@@ -404,11 +401,18 @@ private struct SidebarAccountBar: View {
             Divider()
         }
         Button { open(.general) } label: { Label("设置", systemImage: "gearshape") }
+        // 直接列出两种语言（当前的打勾）：Picker 放在子菜单里 Mac 上会再套一层「语言 >」
         Menu {
-            Picker("语言", selection: Binding(
-                get: { LanguageSection.current(store) },
-                set: { restart = LanguageSection.choose($0, store: store, notes: notes) })) {
-                ForEach(AppLanguage.allCases) { Text(verbatim: $0.label).tag($0) }
+            ForEach(AppLanguage.allCases) { l in
+                Button {
+                    if l != LanguageSection.current(store) { restart = LanguageSection.choose(l, store: store, notes: notes) }
+                } label: {
+                    if l == LanguageSection.current(store) {
+                        Label { Text(verbatim: l.label) } icon: { Image(systemName: "checkmark") }
+                    } else {
+                        Text(verbatim: l.label)
+                    }
+                }
             }
         } label: { Label("语言", systemImage: "globe") }
         Button { open(.account) } label: { Label("账号与云端", systemImage: "person.crop.circle") }
