@@ -115,6 +115,12 @@ targets:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        # iPad 分屏 / 台前调度要求四个方向都支持，少一个上传 TestFlight 会被拒（90474）
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         # 生成的文件出现在「文件」App > 我的 iPhone > Ardelva
         # 只用 HTTPS 等系统加密，上传 TestFlight 时不用每次回答出口合规问题
         ITSAppUsesNonExemptEncryption: false
