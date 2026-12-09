@@ -475,3 +475,7 @@
 "退出 Ardelva 再打开就是新的语言。" = "Quit Ardelva and open it again to use the new language.";
 "这台设备上的云端对话缓存会删除，笔记和设置留在服务器上，重新登录就回来。" = "Cached cloud conversations on this device are removed. Notes and settings stay on the server and come back when you sign in again.";
 "内置工具的开关、自定义工具和 MCP 服务器。" = "Built-in tool switches, custom tools and MCP servers.";
+"新建（菜单）" = "New";
+"新建待办或日程" = "New task or event";
+"助理判断中…" = "Assistant deciding…";
+"助理判断待办或日程" = "Assistant decides: task or event";

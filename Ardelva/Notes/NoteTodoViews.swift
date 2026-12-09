@@ -188,7 +188,7 @@ struct TodoRow: View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
             Button(action: onToggle) {
                 Image(systemName: t.done ? "checkmark.circle.fill" : "circle")
-                    .font(.title3)
+                    .appFont(.body)
                     .foregroundStyle(t.done ? Color.accentColor : Theme.tertiaryInk)
             }
             .buttonStyle(.borderless)
@@ -336,6 +336,8 @@ struct TaskQuickAdd: View {
     enum Kind { case task, event, any }
     var kind: Kind = .task
     var defaultToday: Bool = false
+    /// 一出来就把光标放进输入框（主菜单「新建待办」）
+    var autoFocus: Bool = false
     @Environment(NotesStore.self) private var notes
     @Environment(AppStore.self) private var store
     @State private var text = ""
@@ -354,8 +356,8 @@ struct TaskQuickAdd: View {
     }
 
     /// 三个计划页顶上同一条输入框：样式、位置、大小一致
-    static func bar(kind: Kind = .task, defaultToday: Bool = false) -> some View {
-        TaskQuickAdd(kind: kind, defaultToday: defaultToday)
+    static func bar(kind: Kind = .task, defaultToday: Bool = false, autoFocus: Bool = false) -> some View {
+        TaskQuickAdd(kind: kind, defaultToday: defaultToday, autoFocus: autoFocus)
             .padding(.horizontal, 12).padding(.vertical, 9)
             .background(RoundedRectangle(cornerRadius: 10).fill(Theme.card))
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.hairline, lineWidth: 0.5))
@@ -378,8 +380,15 @@ struct TaskQuickAdd: View {
         notes.cloudAPI != nil && !text.isEmpty && Self.parse(text, today: NoteTodo.today()).due == nil && NoteTodo.looksTimed(text)
     }
 
+    /// 待办还是日程交给助理判断（云端模式、写了时间或日期的）；什么时间都没写的就是待办
+    private var classify: Bool {
+        guard kind == .any, notes.cloudAPI != nil, !text.isEmpty else { return false }
+        return NoteTodo.hasClockTime(text) || NoteTodo.looksTimed(text) || Self.parse(text, today: NoteTodo.today()).due != nil
+    }
+
+    /// 本机模式的 any：写了钟点当日程
     private var isEvent: Bool {
-        kind == .event || (kind == .any && NoteTodo.hasClockTime(text))
+        kind == .event || (kind == .any && !classify && NoteTodo.hasClockTime(text))
     }
 
     private var placeholder: LocalizedStringKey {
@@ -413,6 +422,11 @@ struct TaskQuickAdd: View {
             EventEditSheet(store: EventKitService.shared.store, day: Self.day(of: p.draft), draft: p.draft)
                 .ignoresSafeArea()
         }
+        .task {
+            guard autoFocus else { return }
+            try? await Task.sleep(for: .milliseconds(350))
+            focused = true
+        }
     }
 
     @ViewBuilder private var icon: some View {
@@ -424,7 +438,11 @@ struct TaskQuickAdd: View {
     }
 
     @ViewBuilder private var trailing: some View {
-        if isEvent && !text.isEmpty {
+        if classify {
+            Label(busy ? LocalizedStringKey("助理判断中…") : LocalizedStringKey("助理判断待办或日程"), systemImage: "sparkles")
+                .font(.caption).foregroundStyle(Theme.secondaryInk)
+                .lineLimit(1)
+        } else if isEvent && !text.isEmpty {
             Label(busy ? LocalizedStringKey("助理填写中…") : LocalizedStringKey("日程"), systemImage: "calendar")
                 .font(.caption).foregroundStyle(Theme.secondaryInk)
                 .labelStyle(.titleAndIcon)
@@ -448,10 +466,37 @@ struct TaskQuickAdd: View {
     }
 
     private func add() async {
-        if isEvent { await addEvent() } else { await addTask() }
+        if classify { await addSmart() } else if isEvent { await addEvent() } else { await addTask() }
     }
 
-    private func addTask() async {
+    /// 助理判断：待办照常加（截止日期用助理给的），日程打开系统新建界面
+    private func addSmart() async {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !t.isEmpty, let api = notes.cloudAPI else { return }
+        busy = true
+        let r: CalendarEventDraft.Quick
+        do {
+            r = try await CalendarEventDraft.quick(api: api, store: EventKitService.shared.store, text: t)
+        } catch {
+            busy = false
+            errorText = error.localizedDescription
+            return
+        }
+        busy = false
+        switch r {
+        case .task(let due): await addTask(modelDue: due)
+        case .event(let d):
+            do {
+                _ = try await EventKitService.shared.events()
+                pending = PendingEvent(draft: d)
+                text = ""
+            } catch {
+                errorText = error.localizedDescription
+            }
+        }
+    }
+
+    private func addTask(modelDue: String? = nil) async {
         let today = NoteTodo.today()
         let p = Self.parse(text, today: today)
         guard !p.text.isEmpty else { return }
@@ -459,7 +504,7 @@ struct TaskQuickAdd: View {
         defer { busy = false }
         do {
             // 规则认不出的日期云端模式由服务器问模型；都没有时今天页用今天
-            let due = try await notes.addTask(p.text, due: p.due, defaultDue: defaultToday ? today : nil, NoteTemplates.settings(store.settings))
+            let due = try await notes.addTask(p.text, due: p.due ?? modelDue, defaultDue: defaultToday ? today : nil, NoteTemplates.settings(store.settings))
             text = ""
             focused = true
             reveal(due: due, today: today)

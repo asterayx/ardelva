@@ -12,7 +12,7 @@ import {
   type CalTime, type EventFields,
 } from "./ics";
 import { type CalPrefs, type Interval, findSlots, freeBusy, normalizePrefs } from "./slots";
-import { DRAFT_SYSTEM, DraftError, type EventDraft, draftUserMessage, parseDraft } from "./draft";
+import { DRAFT_SYSTEM, DraftError, type EventDraft, QUICK_SYSTEM, type QuickResult, draftUserMessage, parseDraft, parseQuick } from "./draft";
 
 export interface CalendarDeps {
   sql: SqlStorage;
@@ -531,13 +531,22 @@ export class CalendarService {
 
   /// 新建日程时让助理填写：一句话描述 → 表单字段（不写日历）。extraBusy：客户端本机日历的忙（iPhone 上的系统日历）
   async draft(text: string, extraBusy: Interval[], signal: AbortSignal): Promise<EventDraft> {
+    return this.ask(DRAFT_SYSTEM, text, extraBusy, signal, parseDraft);
+  }
+
+  /// 今天页 / 「新建待办或日程」：模型判断是待办（给截止日期）还是日程（给表单）
+  async quick(text: string, extraBusy: Interval[], signal: AbortSignal): Promise<QuickResult> {
+    return this.ask(QUICK_SYSTEM, text, extraBusy, signal, parseQuick);
+  }
+
+  private async ask<T>(system: string, text: string, extraBusy: Interval[], signal: AbortSignal, parse: (out: string, tz: string) => T): Promise<T> {
     if (!this.d.complete) throw new CalendarError("服务器没有配置模型", 500);
     text = text.trim().slice(0, 2000);
     if (!text) throw new CalendarError("先说说是什么日程");
     const now = this.now(), tz = this.d.timeZone();
     const busy = [...this.busy(now - 86400_000, now + 16 * 86400_000), ...extraBusy];
-    const out = await this.d.complete(DRAFT_SYSTEM, draftUserMessage(text, now, tz, this.prefs(), busy), signal);
-    try { return parseDraft(out, tz); } catch (e) {
+    const out = await this.d.complete(system, draftUserMessage(text, now, tz, this.prefs(), busy), signal);
+    try { return parse(out, tz); } catch (e) {
       if (e instanceof DraftError) throw new CalendarError(e.message, e.status);
       throw e;
     }
@@ -731,6 +740,8 @@ export class CalendarService {
         const extra = Array.isArray(b.busy) ? (b.busy as { start?: unknown; end?: unknown }[])
           .filter((x) => Number.isFinite(x?.start) && Number.isFinite(x?.end) && (x.end as number) > (x.start as number))
           .slice(0, 500).map((x) => ({ start: x.start as number, end: x.end as number })) : [];
+        // classify：先判断是待办还是日程（今天页、「新建待办或日程」）→ { kind: "task", due } 或 { kind: "event", draft }
+        if ((b as { classify?: unknown }).classify === true) return json(await this.quick(String(b.text ?? ""), extra, req.signal));
         return json({ draft: await this.draft(String(b.text ?? ""), extra, req.signal) });
       }
       if (sub === "google" && m === "POST") {
