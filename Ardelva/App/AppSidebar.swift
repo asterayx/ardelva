@@ -1111,6 +1111,9 @@ private struct PhoneMainMenu: View {
     @Environment(NotesStore.self) private var notes
     @Environment(RunWatch.self) private var watch
     @State private var showSearch = false
+    @State private var newPage = false
+    @State private var showNewEvent = false
+    @State private var errorText: String?
     @AppStorage(MainNavOrder.key) private var navOrder = ""
 
     private enum Recent: Identifiable {
@@ -1191,9 +1194,59 @@ private struct PhoneMainMenu: View {
         .sheet(isPresented: $showSearch) {
             QuickOpenSheet { p in showSearch = false; openNote(p) }
         }
+        .sheet(isPresented: $newPage) {
+            NewPageSheet(parent: nil, initialFolder: "", onDaily: openDaily) { p in openNote(p) }
+        }
+        .sheet(isPresented: $showNewEvent) {
+            EventEditSheet(store: EventKitService.shared.store, day: .now).ignoresSafeArea()
+        }
+        .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: { Text(errorText ?? "") }
     }
 
-    // 最下面：左边设置，右边新建对话（和 Claude 的头像 + 「新建会话」一样）
+    /// 「新建」菜单：对话、页面、日程
+    private var newMenu: some View {
+        Menu {
+            Button { startNewEvent() } label: { Label("新建日程", systemImage: "calendar.badge.plus") }
+            Button { newPage = true } label: { Label("新建页面", systemImage: "doc.badge.plus") }
+            Button {
+                navigate(.chats)
+                store.openConversationID = UUID()
+            } label: { Label("新对话", systemImage: "square.and.pencil") }
+        } label: {
+            Label("新建", systemImage: "plus")
+                .appFont(.body, weight: .medium)
+                .padding(.horizontal, 22).frame(height: 52)
+                .foregroundStyle(Color(.systemBackground))
+                .background(Capsule().fill(Theme.ink))
+        }
+        .menuOrder(.fixed)
+    }
+
+    /// 新日程：先要日历权限，再弹系统的新建日程
+    private func startNewEvent() {
+        Task {
+            do {
+                _ = try await EventKitService.shared.events()
+                showNewEvent = true
+            } catch {
+                errorText = error.localizedDescription
+            }
+        }
+    }
+
+    private func openDaily() {
+        do {
+            let r = try notes.openDaily(NoteTemplates.settings(store.settings))
+            if let c = r.cursor { notes.pendingCursor[r.path] = c }
+            openNote(r.path)
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+
+    // 最下面：左边设置，右边「新建」（对话、页面、日程）
     private var bottomBar: some View {
         HStack {
             Button { navigate(.settings) } label: {
@@ -1206,17 +1259,7 @@ private struct PhoneMainMenu: View {
             .buttonStyle(.plain)
             .accessibilityLabel("设置")
             Spacer()
-            Button {
-                navigate(.chats)
-                store.openConversationID = UUID()
-            } label: {
-                Label("新对话", systemImage: "plus")
-                    .appFont(.body, weight: .medium)
-                    .padding(.horizontal, 22).frame(height: 52)
-                    .foregroundStyle(Color(.systemBackground))
-                    .background(Capsule().fill(Theme.ink))
-            }
-            .buttonStyle(.plain)
+            newMenu
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 8)
