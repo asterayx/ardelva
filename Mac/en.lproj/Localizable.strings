@@ -298,6 +298,8 @@
 "公司全称" = "Full company name";
 "公司的品牌色、字体和 Logo：导出 PDF 时套用，「品牌」技能做 PPT、Word、Excel 和图表时也按这里来。关掉时导出的 PDF 和以前一样。" = "Your company's brand colors, fonts and logo: applied when exporting PDFs, and followed by the Brand skill for slides, Word, Excel and charts. When off, exported PDFs look as before.";
 "公开仓库的地址，例如 github.com/anthropics/skills/tree/main/skills/pptx。指到仓库时导入里面所有的技能。" = "Address of a public repo, e.g. github.com/anthropics/skills/tree/main/skills/pptx. Pointing at a whole repo imports every skill in it.";
+"关于" = "About";
+"关于 Ardelva" = "About Ardelva";
 "关于人、组织、项目的事实会写进知识库页面。默认先放进待确认列表；直接写入时页面有历史版本，可以退回。读过网页等外部内容的一轮总是先确认。" = "Facts about people, organizations and projects are written to knowledge base pages. By default they wait for your review; when written directly, the page keeps its version history so you can roll back. Turns that read web pages or other outside content always wait for review.";
 "关于你" = "About you";
 "关于这个文件" = "About this file";
@@ -965,11 +967,13 @@
 "概况" = "Overview";
 "模型" = "Model";
 "模型 ID" = "Model ID";
+"模型与服务" = "Models & services";
 "模型拒答" = "Model refused";
 "模型拒绝了这个请求。" = "The model declined this request.";
 "模型拒绝了这个请求：%@" = "The model declined this request: %@";
 "模型支持图片输入" = "Model accepts images";
 "模型服务" = "Model providers";
+"模型直接从这台设备调用" = "Models called from this device";
 "模型耗时" = "Model time";
 "模板" = "Template";
 "模板文件夹" = "Template folder";
@@ -1103,6 +1107,7 @@
 "热启动" = "Warm start";
 "照片" = "Photos";
 "父子关系由子页面属性里的「上级」决定，和放在哪个文件夹无关。" = "Subpages are set by the Parent (上级) property on the subpage, not by folders.";
+"版本" = "Version";
 "状态" = "Status";
 "独立索引的搜索引擎，有免费额度。" = "Search engine with its own index and a free tier.";
 "现场" = "Room";
@@ -1342,6 +1347,8 @@
 "调用工具 %@…" = "Calling tool %@…";
 "调用工具前需要我确认" = "Ask me before calling tools";
 "账号" = "Account";
+"账号与云端" = "Account & cloud";
+"账号菜单" = "Account menu";
 "账户" = "Accounts";
 "资料写在笔记的「%@」页面，没有时添加会新建一篇模板" = "Uses the \"%@\" page in your notes; adding the skill creates it from a template if it doesn't exist";
 "资料索引" = "Search index";
@@ -1406,6 +1413,7 @@
 "这个页面开头还标着是模板，读到的可能是示例值。" = "The page is still marked as a template, so these may be example values.";
 "这些属性用了表单不支持的写法（嵌套、多行文本等），直接改 YAML。" = "These properties use syntax the form doesn't support (nesting, multi-line text, etc.). Edit the YAML directly.";
 "这台服务器没有配置账号登录，请使用访问令牌。" = "This server doesn't have account sign-in set up. Please use an access token.";
+"这台设备上的云端对话缓存会删除，笔记和设置留在服务器上，重新登录就回来。" = "Cached cloud conversations on this device are removed. Notes and settings stay on the server and come back when you sign in again.";
 "这是一篇「%@」，上面有这类页面的快捷指令。" = "This is a \"%@\" page; shortcuts for this page type are above.";
 "这条回答" = "This reply";
 "这条待办在别处被改过了，刷新后再试" = "This task was changed elsewhere. Refresh and try again.";
@@ -1420,6 +1428,7 @@
 "连接 Gmail" = "Connect Gmail";
 "连接 MCP 服务器…" = "Connecting to MCP servers…";
 "连接%@" = "Connect %@";
+"连接与扩展" = "Connections";
 "连接中…" = "Connecting…";
 "连接失败：%@" = "Connection failed: %@";
 "连接成功，共 %lld 个工具" = "Connected, %lld tools";
@@ -1430,7 +1439,9 @@
 "追加到这一节" = "Append to this section";
 "追加到页面末尾" = "Add to the end of the page";
 "退出" = "Quit";
+"退出 Ardelva 再打开就是新的语言。" = "Quit Ardelva and open it again to use the new language.";
 "退出登录" = "Sign out";
+"退出登录？" = "Sign out?";
 "适度思考" = "Moderate thinking";
 "选中的「%@」" = "the selection “%@”";
 "选中：%@" = "Selected: %@";
@@ -1438,6 +1449,7 @@
 "选择模型" = "Choose model";
 "选日期" = "Pick date";
 "选日期…" = "Pick a date…";
+"通用" = "General";
 "邀请 · %@" = "Invitation · %@";
 "邀请：%@" = "Invitation: %@";
 "邮件" = "Mail";

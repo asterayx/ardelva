@@ -147,7 +147,7 @@ struct SidebarDetail: View {
         case .tasks: NavigationStack { ScheduledTasksView().mainMenuButton(title: String(localized: "定时任务")) }
         case .stats: NavigationStack { RunStatsView().mainMenuButton(title: String(localized: "运行统计")) }
         case .tools: NavigationStack { ToolsView().mainMenuButton(title: String(localized: "工具")) }
-        case .settings: NavigationStack { SettingsView().mainMenuButton(title: String(localized: "设置")) }
+        case .settings: SettingsRoot()
         }
     }
 }
@@ -198,7 +198,10 @@ struct AppSidebar: View {
         .listStyle(.sidebar)
         // 账号和设置固定在左下角，不随列表滚动
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            SidebarAccountBar(active: selection == .settings) { navigate(.settings) }
+            SidebarAccountBar(active: selection == .settings) { pane in
+                UserDefaults.standard.set(pane.rawValue, forKey: SettingsPane.storageKey)
+                navigate(.settings)
+            }
         }
         .environment(\.defaultMinListRowHeight, 28)
         .navigationTitle("Ardelva")
@@ -313,13 +316,21 @@ struct AppSidebar: View {
 
 // MARK: - 左下角：账号和设置
 
-/// 侧栏最下面固定一行：头像、账号名（本机模式显示「本机模式」），点了进设置
+/// 侧栏最下面固定一行：头像、账号名（本机模式显示「本机模式」）。点了弹出账号菜单（同 Claude）：
+/// 账号、设置、语言、账号与云端、版本、退出登录
 private struct SidebarAccountBar: View {
     var active: Bool
-    let action: () -> Void
+    let open: (SettingsPane) -> Void
     @Environment(CloudSession.self) private var cloud
-    /// 上次取到的账号名，打开 App 时先显示它，不闪「…」
+    @Environment(AppStore.self) private var store
+    @Environment(NotesStore.self) private var notes
+    /// 上次取到的账号名和邮箱，打开 App 时先显示它，不闪「…」
     @AppStorage("sidebar.accountName") private var name = ""
+    @AppStorage("sidebar.accountEmail") private var email = ""
+    @State private var confirmSignOut = false
+    @State private var restart = false
+
+    private var signedIn: Bool { cloud.isActive && !cloud.token.isEmpty && !cloud.signedOut }
 
     private var label: String {
         if !cloud.isActive { return String(localized: "本机模式") }
@@ -327,40 +338,94 @@ private struct SidebarAccountBar: View {
     }
 
     var body: some View {
-        Button(action: action) {
-            HStack(spacing: 10) {
-                Text(String(label.prefix(1)).uppercased())
-                    .appFont(.subheadline, weight: .semibold)
-                    .foregroundStyle(.white)
-                    .frame(width: 30, height: 30)
-                    .background(Circle().fill(Color.accentColor.gradient))
+        Menu { menu } label: { bar }
+            .menuIndicator(.hidden)
+            .buttonStyle(.plain)
+            .padding(.horizontal, 8).padding(.vertical, 8)
+            .background(.bar)
+            .overlay(alignment: .top) { Divider() }
+            .accessibilityLabel(String(localized: "账号菜单"))
+            .accessibilityValue(label)
+            .task(id: cloud.isActive) { await load() }
+            .confirmationDialog("退出登录？", isPresented: $confirmSignOut, titleVisibility: .visible) {
+                Button("退出登录", role: .destructive) {
+                    Task {
+                        await cloud.signOut()
+                        name = ""
+                        email = ""
+                    }
+                }
+            } message: {
+                Text("这台设备上的云端对话缓存会删除，笔记和设置留在服务器上，重新登录就回来。")
+            }
+            .alert("重新打开 App 后切换语言", isPresented: $restart) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text("退出 Ardelva 再打开就是新的语言。")
+            }
+    }
+
+    private var bar: some View {
+        HStack(spacing: 10) {
+            avatar
+            VStack(alignment: .leading, spacing: 0) {
                 Text(label)
-                    .appFont(.subheadline, weight: .medium)
+                    .appFont(.footnote, weight: .medium)
                     .foregroundStyle(Theme.ink)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Spacer(minLength: 4)
-                Image(systemName: "gearshape")
-                    .font(.body)
-                    .foregroundStyle(Theme.secondaryInk)
+                Text(cloud.isActive ? String(localized: "云端模式") : String(localized: "模型直接从这台设备调用"))
+                    .appFont(.caption2)
+                    .foregroundStyle(Theme.tertiaryInk)
+                    .lineLimit(1)
             }
-            .padding(.horizontal, 10).padding(.vertical, 8)
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(active ? Color.primary.opacity(0.1) : .clear))
-            .contentShape(Rectangle())
+            Spacer(minLength: 4)
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.caption2)
+                .foregroundStyle(Theme.tertiaryInk)
         }
-        .buttonStyle(.plain)
-        .padding(.horizontal, 8).padding(.vertical, 8)
-        .background(.bar)
-        .overlay(alignment: .top) { Divider() }
-        .accessibilityLabel(String(localized: "设置"))
-        .accessibilityValue(label)
-        .task(id: cloud.isActive) { await load() }
+        .padding(.horizontal, 8).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(active ? Color.primary.opacity(0.1) : .clear))
+        .contentShape(Rectangle())
+    }
+
+    private var avatar: some View {
+        Text(String(label.prefix(1)).uppercased())
+            .appFont(.footnote, weight: .semibold)
+            .foregroundStyle(.white)
+            .frame(width: 28, height: 28)
+            .background(Circle().fill(Color.accentColor.gradient))
+    }
+
+    @ViewBuilder private var menu: some View {
+        if signedIn, !email.isEmpty {
+            // 菜单最上面一行灰字显示登录的邮箱（同 Claude）
+            Text(email)
+            Divider()
+        }
+        Button { open(.general) } label: { Label("设置", systemImage: "gearshape") }
+        Menu {
+            Picker("语言", selection: Binding(
+                get: { LanguageSection.current(store) },
+                set: { restart = LanguageSection.choose($0, store: store, notes: notes) })) {
+                ForEach(AppLanguage.allCases) { Text(verbatim: $0.label).tag($0) }
+            }
+        } label: { Label("语言", systemImage: "globe") }
+        Button { open(.account) } label: { Label("账号与云端", systemImage: "person.crop.circle") }
+        Button { open(.about) } label: { Label("关于 Ardelva", systemImage: "info.circle") }
+        if signedIn {
+            Divider()
+            Button(role: .destructive) { confirmSignOut = true } label: {
+                Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
+            }
+        }
     }
 
     private func load() async {
         guard cloud.isActive, let api = cloud.api,
               let me = try? await api.request("GET", "/me", as: CloudMe.self, timeout: 15) else { return }
         name = me.name ?? me.email ?? ""
+        email = me.email ?? ""
     }
 }
 
