@@ -51,6 +51,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         }
     }
 
+    /// 菜单栏图标可能看不到（刘海屏上图标太多被挡住、「系统设置 → 菜单栏」里没允许）：
+    /// 再打开一次 App（访达、聚焦搜索、启动台）时，用一个普通窗口显示同一个面板
+    private var panelWindow: NSWindow?
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        MainActor.assumeIsolated { showPanelWindow() }
+        return false
+    }
+
+    @MainActor private func showPanelWindow() {
+        if panelWindow == nil {
+            let root = MenuView()
+                .environment(Account.shared)
+                .environment(Recorder.shared)
+                .environment(Uploader.shared)
+            let w = NSWindow(contentViewController: NSHostingController(rootView: root))
+            w.title = String(localized: "Ardelva 录音助手")
+            w.styleMask = [.titled, .closable, .miniaturizable]
+            w.isReleasedWhenClosed = false
+            w.center()
+            panelWindow = w
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        panelWindow?.makeKeyAndOrderFront(nil)
+    }
+
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         // 退出前把正在录的这一段收尾放进上传队列（没传完的下次打开接着传）
         MainActor.assumeIsolated { Recorder.shared.stop() }
