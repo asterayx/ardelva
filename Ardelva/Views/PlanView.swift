@@ -85,6 +85,7 @@ struct PlanView: View {
                 }
             }
         }
+        .modifier(TaskUndoBar(active: path.isEmpty))
     }
 }
 

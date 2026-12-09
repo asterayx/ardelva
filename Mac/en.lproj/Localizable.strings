@@ -23,6 +23,7 @@
 "%lld 个对话在运行" = "%lld chats running";
 "%lld 个文件 · %@" = "%lld files · %@";
 "%lld 个文档 · %lld 段对话" = "%lld documents · %lld chat passages";
+"%lld 人" = "%lld people";
 "%lld 分 %lld 秒" = "%lld min %lld s";
 "%lld 分钟" = "%lld min";
 "%lld 封" = "%lld emails";
@@ -144,11 +145,13 @@
 "「%@」超过 20 MB，没有同步" = "\"%@\" is larger than 20 MB and wasn't synced";
 "「导出 PDF 时套用品牌」是关着的，导出的 PDF 不会有品牌页眉、页脚和 Logo。" = "\"Apply brand to PDF exports\" is off, so exported PDFs won't have the brand header, footer or logo.";
 "「每天最多分析」是交给模型的邮件数，群发和通知不算。" = "\"Max analyzed per day\" is the number of emails sent to the model; bulk mail and notifications don't count.";
+"一句话新建日程，例如：明天下午三点评审" = "New event in one sentence, e.g. \"Review tomorrow at 3pm\"";
 "一次" = "Once";
 "一次 %@" = "Once on %@";
 "一次最多显示 %lld 天" = "At most %lld days can be shown at once";
 "一直保留" = "Keep forever";
 "上一个任务还没停下来，请稍后再说一次。" = "The previous task hasn't stopped yet. Please say it again in a moment.";
+"上一个（K 或 ⌘←）" = "Previous (K or ⌘←)";
 "上一个（⌘←）" = "Previous (⌘←)";
 "上一格" = "Previous cell";
 "上传" = "Upload";
@@ -160,6 +163,7 @@
 "上次：%@%@" = "Last: %1$@%2$@";
 "上移" = "Move Up";
 "上级是「%@」" = "Parent: “%@”";
+"下一个（J 或 ⌘→）" = "Next (J or ⌘→)";
 "下一个（⌘→）" = "Next (⌘→)";
 "下一格" = "Next cell";
 "下个月" = "Next month";
@@ -459,6 +463,7 @@
 "品牌" = "Brand";
 "回传工具结果失败，重连后重试：%@" = "Couldn't send tool result, will retry after reconnecting: %@";
 "回传工具结果失败：%@" = "Couldn't send tool result: %@";
+"回到今天（T 或 ⌘T）" = "Today (T or ⌘T)";
 "回到今天（⌘T）" = "Go to today (⌘T)";
 "回声消除（用外放开会时打开）" = "Echo cancellation (turn on when using speakers)";
 "回复正文" = "Reply text";
@@ -575,12 +580,15 @@
 "已关闭" = "Off";
 "已关闭上下文增强，文档按原文切段入库。" = "Contextual enrichment is off; documents are split and stored as is.";
 "已删除「%@」，它的对话仍然保留。" = "Deleted \"%@\". Its chat is kept.";
+"已去掉日期" = "Date removed";
 "已发送到 Ardelva" = "Sent to Ardelva";
 "已取消" = "Cancelled";
+"已取消完成：%@" = "Marked not done: %@";
 "已在笔记里新建「%@」，请打开填写（颜色、字体、Logo 和模板文件）。" = "Created \"%@\" in your notes. Open it and fill in your colors and fonts, and add your logo and template files.";
 "已复制" = "Copied";
 "已存为笔记" = "Saved to notes";
 "已完成" = "Done";
+"已完成：%@" = "Completed: %@";
 "已导入「%@」" = "Imported \"%@\"";
 "已展开" = "Expanded";
 "已建立向量索引" = "Vector indexed";
@@ -589,6 +597,7 @@
 "已排队，下一步会看到" = "Queued, will be seen at the next step";
 "已接受" = "Accepted";
 "已收起" = "Collapsed";
+"已改到 %@" = "Moved to %@";
 "已暂停" = "Paused";
 "已更新记忆：%@（可在 设置 > 记忆 > 修改记录 中撤销）" = "Memory updated: %@ (undo in Settings > Memory > Change log)";
 "已添加「%@」" = "Added \"%@\"";
@@ -842,6 +851,7 @@
 "日语" = "Japanese";
 "时间" = "Time";
 "时间只能写一个：%@" = "Only one time range is allowed: %@";
+"时间网格" = "Time grid";
 "明天" = "Tomorrow";
 "明天 %@" = "Tomorrow %@";
 "昨天" = "Yesterday";
@@ -1250,6 +1260,7 @@
 "要在这里写什么？" = "What should go here?";
 "要怎么改这段？" = "How should this be changed?";
 "视图" = "View";
+"视频会议" = "Video call";
 "解析中" = "Parsing";
 "解析中…" = "Parsing…";
 "触发" = "Trigger";
@@ -1417,6 +1428,7 @@
 "选中：%@" = "Selected: %@";
 "选择日期" = "Choose date";
 "选择模型" = "Choose model";
+"选日期" = "Pick date";
 "选日期…" = "Pick a date…";
 "邀请 · %@" = "Invitation · %@";
 "邀请：%@" = "Invitation: %@";

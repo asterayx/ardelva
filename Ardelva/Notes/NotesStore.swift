@@ -298,6 +298,14 @@ final class NotesStore {
 
     /// 快速添加的待办记进今天手帐的「随手记」（「- [ ] 事项 📅 日期」），返回记到的那篇
     func addTask(_ text: String, due: String?, _ s: NoteTemplates.Settings) async throws -> String {
+        if let api = cloudAPI {
+            // 云端模式由服务器写（同网页），避免本机副本还没同步到今天手帐时写出冲突
+            struct B: Encodable { var text: String; var due: String? }
+            struct R: Decodable { var note: CloudNoteMeta }
+            let r: R = try await api.request("POST", "/notes/tasks/add", body: B(text: text, due: due))
+            scheduleSync()
+            return r.note.path
+        }
         let p = try await today(s).path
         let line = "- [ ] " + text + (due.map { " 📅 " + $0 } ?? "")
         try write(p, NoteJournal.appendItem(read(p), item: [line], lang: s.lang))
@@ -391,6 +399,10 @@ final class NotesStore {
         guard let r = NoteTodo.toggle(text, line: try taskLine(text, t), today: NoteTodo.today()) else { throw NotesError.taskMoved }
         try write(t.path, r.text)
         bump(t.path)
+        let name = TodoRow.plain(t.text)
+        remember(TaskUndo(path: t.path, before: text, after: r.text,
+                          message: t.done ? String(localized: "已取消完成：\(name)") : String(localized: "已完成：\(name)"),
+                          completed: !t.done))
     }
 
     func setTaskDate(_ t: NoteTodo.Task, _ field: NoteTodo.DateField, _ value: String?) throws {
@@ -398,6 +410,36 @@ final class NotesStore {
         guard let r = NoteTodo.setDateInNote(text, line: try taskLine(text, t), field, value) else { throw NotesError.taskMoved }
         try write(t.path, r)
         bump(t.path)
+        remember(TaskUndo(path: t.path, before: text, after: r,
+                          message: value.map { String(localized: "已改到 \(NoteTodo.relDate($0, today: NoteTodo.today()))") } ?? String(localized: "已去掉日期"),
+                          completed: false))
+    }
+
+    /// 最近一次待办改动（勾掉、改期），「计划」页底下的提示条可以撤销
+    struct TaskUndo: Identifiable, Equatable {
+        let id = UUID()
+        let path: String
+        let before: String
+        let after: String
+        let message: String
+        let completed: Bool
+    }
+    var lastTaskUndo: TaskUndo?
+
+    private func remember(_ u: TaskUndo) {
+        lastTaskUndo = u
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(5))
+            if self?.lastTaskUndo?.id == u.id { self?.lastTaskUndo = nil }
+        }
+    }
+
+    /// 撤销：笔记还是改完时的样子才恢复（之后又改过就不动，免得盖掉别的修改）
+    func undoTask(_ u: TaskUndo) throws {
+        if lastTaskUndo?.id == u.id { lastTaskUndo = nil }
+        guard read(u.path) == u.after else { throw NotesError.taskMoved }
+        try write(u.path, u.before)
+        bump(u.path)
     }
 
     /// 给另一篇笔记第 line 行所在的段落加上块 ID（[[笔记#^ 补全时用）

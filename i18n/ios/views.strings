@@ -434,3 +434,17 @@
 "双击打开所在笔记；拖到时间格里排进日程" = "Double-click to open the note; drag onto the time grid to schedule it";
 "还有 %lld 项" = "%lld more";
 "查看这一天" = "View this day";
+
+// 计划：待办滑动、撤销条；手机日视图时间网格、长按预览、月历彩色点、一句话新建；Mac 单字母快捷键
+"已完成：%@" = "Completed: %@";
+"已取消完成：%@" = "Marked not done: %@";
+"已改到 %@" = "Moved to %@";
+"已去掉日期" = "Date removed";
+"选日期" = "Pick date";
+"时间网格" = "Time grid";
+"视频会议" = "Video call";
+"%lld 人" = "%lld people";
+"一句话新建日程，例如：明天下午三点评审" = "New event in one sentence, e.g. \"Review tomorrow at 3pm\"";
+"上一个（K 或 ⌘←）" = "Previous (K or ⌘←)";
+"回到今天（T 或 ⌘T）" = "Today (T or ⌘T)";
+"下一个（J 或 ⌘→）" = "Next (J or ⌘→)";

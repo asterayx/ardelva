@@ -140,6 +140,9 @@ struct CalendarAgendaView: View {
     /// 宽屏（iPad、Mac）：右边详情栏里的事件；手机上用弹出的详情页
     @State private var inspected: EKEvent?
     @State private var deleting: EKEvent?
+    /// 手机日视图：时间网格（默认，同系统「日历」）还是列表
+    @AppStorage("calendarDayGrid") private var dayGrid = true
+    @FocusState private var keysFocused: Bool
 
     private var wide: Bool { hsize == .regular }
 
@@ -183,6 +186,12 @@ struct CalendarAgendaView: View {
         .toolbar {
             if model.authorized {
                 ToolbarItemGroup(placement: .primaryAction) {
+                    if !wide && model.mode == .day {
+                        Button { dayGrid.toggle() } label: {
+                            Image(systemName: dayGrid ? "list.bullet" : "calendar.day.timeline.left")
+                        }
+                        .accessibilityLabel(dayGrid ? String(localized: "列表") : String(localized: "时间网格"))
+                    }
                     if notes.cloudAPI != nil {
                         Menu {
                             Button { sheet = .assist } label: { Label("助理填写", systemImage: "sparkles") }
@@ -238,12 +247,21 @@ struct CalendarAgendaView: View {
             switch model.mode {
             case .day:
                 WeekStrip(selected: model.day, onSelect: { model.select($0) }, onToday: { model.select(.now) })
+                EventQuickAdd(api: notes.cloudAPI, store: model.store) { sheet = .new($0) }
                 Divider()
-                List {
-                    daySection(model.day, dues: dues[NoteTodo.today(model.day)] ?? [], header: false)
+                if dayGrid {
+                    // 同系统「日历」：一天的时间网格，长按空白处在那个时间新建，长按日程预览 + 菜单
+                    TimeGrid(days: [model.day], events: model.events, dues: dues, selected: nil,
+                             onOpen: openEvent, onDelete: { deleting = $0 },
+                             onCreate: create(at:title:), onDay: { _ in }, task: taskChip, showHeader: false)
+                        .id(NoteTodo.today(model.day))
+                } else {
+                    List {
+                        daySection(model.day, dues: dues[NoteTodo.today(model.day)] ?? [], header: false)
+                    }
+                    .listStyle(.plain)
+                    .refreshable { model.reload() }
                 }
-                .listStyle(.plain)
-                .refreshable { model.reload() }
             case .week:
                 PeriodHeader(title: weekTitle, onPrev: { model.shift(-1) }, onNext: { model.shift(1) }, onToday: { model.select(.now) })
                 Divider()
@@ -258,7 +276,16 @@ struct CalendarAgendaView: View {
                 PeriodHeader(title: model.day.formatted(.dateTime.year().month(.wide)),
                              onPrev: { model.shift(-1) }, onNext: { model.shift(1) }, onToday: { model.select(.now) })
                 MonthGrid(month: model.range, selected: model.day,
-                          busy: { !model.events(on: $0).isEmpty || dues[NoteTodo.today($0)] != nil },
+                          dots: { d in
+                              // 最多 3 个点，按日历颜色（同一日历只算一个），有到期待办加一个橙点
+                              var out: [Color] = []
+                              var seen = Set<String>()
+                              for e in model.events(on: d) where out.count < 3 {
+                                  if seen.insert(e.calendar?.calendarIdentifier ?? "").inserted { out.append(e.color) }
+                              }
+                              if dues[NoteTodo.today(d)] != nil, out.count < 3 { out.append(.orange) }
+                              return out
+                          },
                           onSelect: { model.select($0) })
                 Divider()
                 List {
@@ -317,7 +344,7 @@ struct CalendarAgendaView: View {
         ForEach(events, id: \.self) { e in
             Button { openEvent(e) } label: { EventRow(event: e, day: day) }
                 .buttonStyle(.plain)
-                .contextMenu { EventMenu(event: e, onOpen: { openEvent(e) }, onDelete: { deleting = e }) }
+                .contextMenu { EventMenu(event: e, onOpen: { openEvent(e) }, onDelete: { deleting = e }) } preview: { EventPreview(event: e) }
         }
     }
 
@@ -367,13 +394,13 @@ struct CalendarAgendaView: View {
             HStack(spacing: 2) {
                 Button { model.shift(-1) } label: { Image(systemName: "chevron.left").frame(width: 22, height: 18) }
                     .keyboardShortcut(.leftArrow, modifiers: .command)
-                    .help(Text("上一个（⌘←）"))
+                    .help(Text("上一个（K 或 ⌘←）"))
                 Button("今天") { model.select(.now) }
                     .keyboardShortcut("t", modifiers: .command)
-                    .help(Text("回到今天（⌘T）"))
+                    .help(Text("回到今天（T 或 ⌘T）"))
                 Button { model.shift(1) } label: { Image(systemName: "chevron.right").frame(width: 22, height: 18) }
                     .keyboardShortcut(.rightArrow, modifiers: .command)
-                    .help(Text("下一个（⌘→）"))
+                    .help(Text("下一个（J 或 ⌘→）"))
             }
             .buttonStyle(.bordered)
             Picker("视图", selection: $mode) {
@@ -386,7 +413,7 @@ struct CalendarAgendaView: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
         .background {
-            // ⌘1 / ⌘2 / ⌘3 切换 日 / 周 / 月，⌘N 新建
+            // ⌘1 / ⌘2 / ⌘3 切换 日 / 周 / 月，⌘N 新建（单字母快捷键见 wideContent）
             Group {
                 Button("") { mode = .day }.keyboardShortcut("1", modifiers: .command)
                 Button("") { mode = .week }.keyboardShortcut("2", modifiers: .command)
@@ -430,9 +457,29 @@ struct CalendarAgendaView: View {
             }
         }
         .animation(.snappy(duration: 0.2), value: inspected)
+        .focusable()
+        .focusEffectDisabled()
+        .focused($keysFocused)
+        .onAppear { keysFocused = true }
         .onKeyPress(.escape) {
             guard inspected != nil else { return .ignored }
             inspected = nil
+            return .handled
+        }
+        // 单字母快捷键（同 Google 日历、网页版）：D / W / M 切视图，T 今天，J / K 后一个 / 前一个，C 新建。
+        // 只在日历本身有焦点时生效，在输入框里打字不受影响
+        .onKeyPress(characters: .letters, phases: .down) { press in
+            guard press.modifiers.isEmpty || press.modifiers == .shift else { return .ignored }
+            switch press.characters.lowercased() {
+            case "d": mode = .day
+            case "w": mode = .week
+            case "m": mode = .month
+            case "t": model.select(.now)
+            case "j", "n": model.shift(1)
+            case "k", "p": model.shift(-1)
+            case "c": sheet = .new(nil)
+            default: return .ignored
+            }
             return .handled
         }
     }
@@ -549,11 +596,11 @@ private struct PeriodHeader: View {
     }
 }
 
-/// 月历：周一开头，有日程或到期待办的日子下面一个小点；点一天在下面列出那天的日程
+/// 月历：周一开头，日子下面最多 3 个日历颜色的小点（橙点是到期待办）；点一天在下面列出那天的日程
 private struct MonthGrid: View {
     let month: DateInterval
     let selected: Date
-    let busy: (Date) -> Bool
+    let dots: (Date) -> [Color]
     let onSelect: (Date) -> Void
 
     private var cells: [Date?] {
@@ -592,7 +639,12 @@ private struct MonthGrid: View {
                                     .frame(width: 32, height: 32)
                                     .background(Circle().fill(isSel ? Color.accentColor : .clear))
                                     .foregroundStyle(isSel ? Color.white : isToday ? Color.accentColor : Color.primary)
-                                Circle().fill(busy(d) ? Color.secondary : .clear).frame(width: 4, height: 4)
+                                HStack(spacing: 2) {
+                                    ForEach(Array(dots(d).enumerated()), id: \.offset) { _, c in
+                                        Circle().fill(c).frame(width: 5, height: 5)
+                                    }
+                                }
+                                .frame(height: 5)
                             }
                             .frame(maxWidth: .infinity)
                         }
@@ -711,6 +763,8 @@ private struct TimeGrid: View {
     let onCreate: (Date, String?) -> Void
     let onDay: (Date) -> Void
     let task: (NoteTodo.Task) -> TaskChip
+    /// 手机日视图上面已经有一周日期条，不再显示日期标题
+    var showHeader = true
 
     static let hourHeight: CGFloat = 48
     static let gutter: CGFloat = 52
@@ -725,7 +779,7 @@ private struct TimeGrid: View {
         let allDay = days.map { d in (dayEvents(d).filter(\.isAllDay), dues[NoteTodo.today(d)] ?? []) }
         let hasAllDay = allDay.contains { !$0.0.isEmpty || !$0.1.isEmpty }
         VStack(spacing: 0) {
-            header
+            if showHeader { header }
             if hasAllDay {
                 HStack(alignment: .top, spacing: 0) {
                     Text("全天").appFont(.caption2).foregroundStyle(Theme.tertiaryInk)
@@ -822,6 +876,7 @@ private struct DayColumn: View {
     let onDelete: (EKEvent) -> Void
     let onCreate: (Date, String?) -> Void
     @State private var dropping = false
+    @State private var pressed = false
 
     private var h: CGFloat { TimeGrid.hourHeight }
 
@@ -880,6 +935,15 @@ private struct DayColumn: View {
                         let m = Calendar.current.component(.minute, from: t)
                         onCreate(t.addingTimeInterval(TimeInterval(-(m % 30) * 60)), nil)
                     }
+                    // 手机上长按空白处（同系统「日历」）：在按住的时间新建，按 15 分钟取整
+                    .gesture(LongPressGesture(minimumDuration: 0.45)
+                        .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .local))
+                        .onEnded { v in
+                            guard case .second(true, let drag?) = v else { return }
+                            pressed.toggle()
+                            onCreate(time(at: drag.startLocation.y), nil)
+                        })
+                    .sensoryFeedback(.impact(weight: .medium), trigger: pressed)
                 ForEach(Array(layout().enumerated()), id: \.offset) { _, p in
                     let colW = (w - 4) / CGFloat(p.cols)
                     EventBlock(event: p.event, compact: p.height < 36, selected: selected == p.event,
@@ -954,7 +1018,7 @@ private struct EventBlock: View {
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture(perform: onOpen)
-        .contextMenu { EventMenu(event: event, onOpen: onOpen, onDelete: onDelete) }
+        .contextMenu { EventMenu(event: event, onOpen: onOpen, onDelete: onDelete) } preview: { EventPreview(event: event) }
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isButton)
     }
@@ -1136,6 +1200,97 @@ private struct EventInspector: UIViewControllerRepresentable {
         func eventViewController(_ controller: EKEventViewController, didCompleteWith action: EKEventViewAction) {
             // 删除了、或者点了「完成」：收起
             onClose()
+        }
+    }
+}
+
+/// 长按日程时的预览（同系统「日历」）：标题、时间、地点、日历、参与人数、备注开头
+private struct EventPreview: View {
+    let event: EKEvent
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .top, spacing: 8) {
+                RoundedRectangle(cornerRadius: 2).fill(event.color).frame(width: 4)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(event.displayTitle).appFont(.headline).strikethrough(event.declinedByMe)
+                    Text(timeText).appFont(.subheadline).foregroundStyle(.secondary)
+                }
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            if let loc = event.location, !loc.isEmpty {
+                Label(loc, systemImage: "mappin").appFont(.subheadline).lineLimit(2)
+            }
+            if CalendarLinks.meeting(event) != nil {
+                Label("视频会议", systemImage: "video").appFont(.subheadline)
+            }
+            HStack(spacing: 12) {
+                Label(event.calendar?.title ?? "", systemImage: "calendar")
+                if let n = event.attendees?.count, n > 0 { Label("\(n) 人", systemImage: "person.2") }
+                if event.hasRecurrenceRules { Image(systemName: "repeat") }
+            }
+            .appFont(.caption).foregroundStyle(.secondary)
+            if let notes = event.notes?.trimmingCharacters(in: .whitespacesAndNewlines), !notes.isEmpty {
+                Divider()
+                Text(notes).appFont(.footnote).foregroundStyle(.secondary).lineLimit(4)
+            }
+        }
+        .padding(16)
+        .frame(width: 300, alignment: .leading)
+    }
+
+    private var timeText: String {
+        if event.isAllDay { return event.startDate.formatted(.dateTime.month().day().weekday(.wide)) + " · " + String(localized: "全天") }
+        let day = event.startDate.formatted(.dateTime.month().day().weekday(.abbreviated))
+        return "\(day) \(event.startDate.formatted(.dateTime.hour().minute())) – \(event.endDate.formatted(.dateTime.hour().minute()))"
+    }
+}
+
+/// 手机日视图日期条下面的一行快速新建：云端模式一句话让助理填好（参考忙闲），打开系统编辑界面确认；
+/// 本机模式点一下打开手动新建
+private struct EventQuickAdd: View {
+    let api: CloudAPI?
+    let store: EKEventStore
+    let onDraft: (CalendarEventDraft?) -> Void
+    @State private var text = ""
+    @State private var busy = false
+    @State private var errorText: String?
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: busy ? "hourglass" : api == nil ? "plus.circle.fill" : "sparkles")
+                .foregroundStyle(Color.accentColor)
+            if api != nil {
+                TextField("一句话新建日程，例如：明天下午三点评审", text: $text)
+                    .submitLabel(.done)
+                    .onSubmit { Task { await run() } }
+                    .disabled(busy)
+            } else {
+                Button { onDraft(nil) } label: {
+                    Text("新建日程").foregroundStyle(Theme.secondaryInk).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .appFont(.subheadline)
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
+        .padding(.horizontal, 16).padding(.bottom, 8)
+        .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: { Text(errorText ?? "") }
+    }
+
+    private func run() async {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let api, !t.isEmpty else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            onDraft(try await EventAssistSheet.draft(api: api, store: store, text: t))
+            text = ""
+        } catch {
+            errorText = error.localizedDescription
         }
     }
 }
@@ -1327,24 +1482,29 @@ private struct EventAssistSheet: View {
     }
 
     private func run() async {
-        struct Interval: Encodable { let start: Int64; let end: Int64 }
-        struct Body: Encodable { let text: String; let busy: [Interval] }
-        struct Reply: Decodable { let draft: CalendarEventDraft }
         busy = true
         errorText = nil
         defer { busy = false }
+        do {
+            onDraft(try await Self.draft(api: api, store: store, text: trimmed))
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+
+    /// 让助理按一句话填好日程（带上之后两周的忙碌时段，免得排到冲突的时间）
+    static func draft(api: CloudAPI, store: EKEventStore, text: String) async throws -> CalendarEventDraft {
+        struct Interval: Encodable { let start: Int64; let end: Int64 }
+        struct Body: Encodable { let text: String; let busy: [Interval] }
+        struct Reply: Decodable { let draft: CalendarEventDraft }
         let now = Date.now
         let pred = store.predicateForEvents(withStart: now.addingTimeInterval(-86400), end: now.addingTimeInterval(16 * 86400), calendars: nil)
         let intervals = store.events(matching: pred)
             .filter { !$0.isAllDay && $0.availability != .free && $0.status != .canceled }
             .prefix(500)
             .map { Interval(start: Int64($0.startDate.timeIntervalSince1970 * 1000), end: Int64($0.endDate.timeIntervalSince1970 * 1000)) }
-        do {
-            let r = try await api.request("POST", "/calendar/draft", body: Body(text: trimmed, busy: Array(intervals)), as: Reply.self, timeout: 90)
-            onDraft(r.draft)
-        } catch {
-            errorText = error.localizedDescription
-        }
+        let r = try await api.request("POST", "/calendar/draft", body: Body(text: text, busy: Array(intervals)), as: Reply.self, timeout: 90)
+        return r.draft
     }
 }
 

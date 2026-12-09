@@ -239,8 +239,18 @@ struct TodoRow: View {
             Button { UIPasteboard.general.string = TodoRow.plain(t.text) } label: { Label("拷贝", systemImage: "doc.on.doc") }
         }
         .modifier(TaskDrag(text: TodoRow.plain(t.text), on: hsize == .regular))
-        .swipeActions(edge: .leading) {
-            Button { onDate() } label: { Label("到期日", systemImage: "calendar") }.tint(.orange)
+        // 同「提醒事项」/ Things：右滑勾掉（滑到底直接完成），左滑改期（明天、选日期）
+        .swipeActions(edge: .leading, allowsFullSwipe: true) {
+            Button(action: onToggle) {
+                if t.done { Label("取消完成", systemImage: "arrow.uturn.backward") } else { Label("完成", systemImage: "checkmark") }
+            }
+            .tint(.green)
+        }
+        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+            Button(action: onDate) { Label("选日期", systemImage: "calendar") }.tint(.orange)
+            if let onSetDue, !finished, let tomorrow = NoteTodo.dateFromWord("明天", today: today), t.due != tomorrow {
+                Button { onSetDue(tomorrow) } label: { Label("明天", systemImage: "sunrise") }.tint(.blue)
+            }
         }
     }
 
@@ -272,6 +282,46 @@ struct TaskKeys: ViewModifier {
                     path.append(.note(notes.openTarget(t)))
                 }
                 return .handled
+            }
+            .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
+                Button("好", role: .cancel) {}
+            } message: { Text(errorText ?? "") }
+    }
+}
+
+/// 勾掉、改期后底下出一条提示，5 秒内可以「撤销」；完成时轻触反馈（同网页的提示条）
+struct TaskUndoBar: ViewModifier {
+    /// 打开了笔记就不显示（⌘Z 留给编辑器）
+    var active = true
+    @Environment(NotesStore.self) private var notes
+    @State private var errorText: String?
+
+    func body(content: Content) -> some View {
+        content
+            .overlay(alignment: .bottom) {
+                if active, let u = notes.lastTaskUndo {
+                    HStack(spacing: 14) {
+                        Text(u.message).appFont(.subheadline).foregroundStyle(.white).lineLimit(1)
+                        Button {
+                            do { try notes.undoTask(u) } catch { errorText = error.localizedDescription }
+                        } label: {
+                            Text("撤销").appFont(.subheadline, weight: FontWeight.semibold).foregroundStyle(Color.accentColor)
+                        }
+                        .buttonStyle(.plain)
+                        .keyboardShortcut("z", modifiers: .command)
+                    }
+                    .padding(.horizontal, 18).padding(.vertical, 11)
+                    .background(Capsule().fill(Color.black.opacity(0.86)))
+                    .shadow(color: .black.opacity(0.18), radius: 10, y: 4)
+                    .padding(.horizontal, 24).padding(.bottom, 18)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .id(u.id)
+                }
+            }
+            .animation(.snappy, value: notes.lastTaskUndo)
+            .sensoryFeedback(trigger: notes.lastTaskUndo) { _, new in
+                guard let new else { return nil }
+                return new.completed ? .success : .selection
             }
             .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
                 Button("好", role: .cancel) {}
