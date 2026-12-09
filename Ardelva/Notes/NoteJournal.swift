@@ -82,7 +82,11 @@ enum NoteJournal {
     /// heading 是两节里的哪一节（中英文写法都行）；找已有的小节时两种语言都认。
     /// 新建小节的标题：这篇已经有随手记（或随心聊）时跟着它的语言，否则按 lang
     static func append(_ md: String, text: String, time: String, heading wanted: String = heading, lang: NoteLang = .zh) -> String {
-        let item = line(text, time: time)
+        appendItem(md, item: line(text, time: time), heading: wanted, lang: lang)
+    }
+
+    /// 把现成的几行（比如「- [ ] 事项 📅 2026-12-10」）加到这一节最后；规则同 append
+    static func appendItem(_ md: String, item: [String], heading wanted: String = heading, lang: NoteLang = .zh) -> String {
         var lines = md.components(separatedBy: "\n")
         let chat = chatAliases.contains(wanted)
         let mine: (start: Int, end: Int)? = sectionOf(lines, chat ? chatAliases : jotAliases).map { (start: $0.start, end: $0.end) }

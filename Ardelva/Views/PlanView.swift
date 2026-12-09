@@ -21,6 +21,9 @@ struct PlanView: View {
     @State private var path: [NotesRoute] = []
 
     @AppStorage("calendarMode") private var calendarMode = CalendarMode.day
+    @Environment(\.horizontalSizeClass) private var hsize
+    /// 宽屏的日历页顶上有自己的 日 / 周 / 月 分段切换，这里不再循环
+    private var cycles: Bool { hsize != .regular }
 
     /// 顶上的切换条：已经在「日历」时再点一次，按 日 → 周 → 月 循环（选中时标出当前是哪种）
     private var tabPicker: some View {
@@ -28,10 +31,10 @@ struct PlanView: View {
             ForEach(PlanTab.allCases, id: \.self) { t in
                 let on = tab == t
                 Button {
-                    if on && t == .calendar { calendarMode = calendarMode.next } else { tab = t }
+                    if on && t == .calendar && cycles { calendarMode = calendarMode.next } else { tab = t }
                 } label: {
                     Group {
-                        if t == .calendar && on { Text("\(t.label) · \(calendarMode.label)") } else { Text(t.label) }
+                        if t == .calendar && on && cycles { Text("\(t.label) · \(calendarMode.label)") } else { Text(t.label) }
                     }
                     .appFont(.subheadline, weight: on ? FontWeight.semibold : nil)
                     .foregroundStyle(Theme.ink)
@@ -42,7 +45,7 @@ struct PlanView: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(on ? .isSelected : [])
-                .accessibilityHint(t == .calendar && on ? String(localized: "再点一次切换日、周、月视图") : "")
+                .accessibilityHint(t == .calendar && on && cycles ? String(localized: "再点一次切换日、周、月视图") : "")
             }
         }
         .padding(3)
@@ -54,7 +57,8 @@ struct PlanView: View {
         NavigationStack(path: $path) {
             Group {
                 switch tab {
-                case .today: MeetingAgendaView(path: $path, showTodos: true)
+                case .today:
+                    if hsize == .regular { TodayWideView(path: $path) } else { MeetingAgendaView(path: $path, showTodos: true) }
                 case .calendar: CalendarAgendaView()
                 case .todo: TodosView(path: $path)
                 }
@@ -81,5 +85,30 @@ struct PlanView: View {
                 }
             }
         }
+    }
+}
+
+/// 宽屏（iPad、Mac）的「今天」：左边今天和之后几天的日程（会议记笔记），右边近期待办和快速添加，同时看得到
+private struct TodayWideView: View {
+    @Binding var path: [NotesRoute]
+    @State private var selection: String?
+
+    var body: some View {
+        HStack(spacing: 0) {
+            MeetingAgendaView(path: $path, showTodos: true, listTodos: false)
+                .frame(maxWidth: .infinity)
+            Divider()
+            VStack(spacing: 0) {
+                TaskQuickAdd.bar(defaultToday: true)
+                List(selection: $selection) {
+                    TodoSections(path: $path, only: [.overdue, .today, .tomorrow])
+                }
+                .listStyle(.insetGrouped)
+                .modifier(TaskKeys(selection: $selection, path: $path))
+            }
+            .background(Color(uiColor: .systemGroupedBackground))
+            .frame(minWidth: 320, idealWidth: 400, maxWidth: 440)
+        }
+        .navigationTitle("今天")
     }
 }

@@ -149,6 +149,7 @@
 "一次最多显示 %lld 天" = "At most %lld days can be shown at once";
 "一直保留" = "Keep forever";
 "上一个任务还没停下来，请稍后再说一次。" = "The previous task hasn't stopped yet. Please say it again in a moment.";
+"上一个（⌘←）" = "Previous (⌘←)";
 "上一格" = "Previous cell";
 "上传" = "Upload";
 "上传 zip" = "Upload zip";
@@ -159,6 +160,7 @@
 "上次：%@%@" = "Last: %1$@%2$@";
 "上移" = "Move Up";
 "上级是「%@」" = "Parent: “%@”";
+"下一个（⌘→）" = "Next (⌘→)";
 "下一格" = "Next cell";
 "下个月" = "Next month";
 "下周" = "Next week";
@@ -360,6 +362,8 @@
 "删除定时任务" = "Delete scheduled task";
 "删除技能「%@」？" = "Delete skill \"%@\"?";
 "删除记忆" = "Delete memory";
+"删除这一次和以后所有" = "Delete this and all future events";
+"删除这个日程？" = "Delete this event?";
 "删除这条记忆" = "Delete this memory";
 "删除附件" = "Delete attachment";
 "删除：%@" = "Delete: %@";
@@ -375,6 +379,7 @@
 "到点后，这段内容会作为你的消息发给助理。" = "At the scheduled time, this is sent to the assistant as your message.";
 "剪贴板" = "Clipboard";
 "加一行" = "Add row";
+"加入会议" = "Join meeting";
 "加粗" = "Bold";
 "加载失败：%@" = "Couldn't load: %@";
 "加载对话失败：%@" = "Couldn't load chat: %@";
@@ -401,6 +406,7 @@
 "参数名" = "Parameter name";
 "参数说明" = "Parameter description";
 "双击回到今天" = "Double-tap to go to today";
+"双击打开所在笔记；拖到时间格里排进日程" = "Double-click to open the note; drag onto the time grid to schedule it";
 "反向链接" = "Backlinks";
 "发到 App 继续（可以用日历、提醒、生成文件等工具）" = "Continue in the app (with tools like calendar, reminders and file generation)";
 "发送" = "Send";
@@ -414,6 +420,7 @@
 "取消核心" = "Remove from core";
 "取消静音" = "Unmute";
 "另有 %lld 条还没到开始日期（🛫）" = "%lld more not started yet (🛫)";
+"只删除这一次" = "Delete this event only";
 "只回答" = "Answer only";
 "只在本机的笔记删除后不能恢复。" = "Notes stored only on this device can't be restored after deletion.";
 "合并重复、修正矛盾、清理过期的计划、调整核心资料。所有修改都可以在修改记录里撤销。" = "Merges duplicates, fixes contradictions, clears out expired plans and adjusts core facts. Every change can be undone in Change history.";
@@ -452,6 +459,7 @@
 "品牌" = "Brand";
 "回传工具结果失败，重连后重试：%@" = "Couldn't send tool result, will retry after reconnecting: %@";
 "回传工具结果失败：%@" = "Couldn't send tool result: %@";
+"回到今天（⌘T）" = "Go to today (⌘T)";
 "回声消除（用外放开会时打开）" = "Echo cancellation (turn on when using speakers)";
 "回复正文" = "Reply text";
 "回复被服务商的内容过滤拦截。" = "The reply was blocked by the provider's content filter.";
@@ -678,6 +686,7 @@
 "打开今天的手帐" = "Open today's journal";
 "打开后，正在查看的对话里助理的回复会边生成边读出来。声音在「外部服务 > 朗读」中选择；长按任意回复也可以选「朗读」。" = "When on, the assistant's replies in the chat you're viewing are read aloud as they're written. Choose the voice in Services > Read aloud; you can also long-press any reply and choose Read aloud.";
 "打开对话" = "Open chat";
+"打开所在笔记" = "Open note";
 "打开系统设置" = "Open System Settings";
 "打开网页、地图、电话等（需确认）" = "Open web pages, maps, phone numbers and more (needs confirmation)";
 "打开设置" = "Open Settings";
@@ -704,6 +713,8 @@
 "抓取并渲染网页，输出 Markdown。Base URL 可改成自建实例。" = "Fetches and renders pages, outputs Markdown. You can point the Base URL at a self-hosted instance.";
 "拒答时自动回退模型（仅官方 API）" = "Fall back to another model on refusal (official API only)";
 "拒绝" = "Deny";
+"拷贝" = "Copy";
+"拷贝标题" = "Copy title";
 "按名字筛选" = "Filter by name";
 "按问题自动" = "Auto per question";
 "按问题自动选择，简单的少想、复杂的多想" = "Chosen per question: less thinking for simple ones, more for complex ones";
@@ -746,6 +757,7 @@
 "改写「%@」这一节" = "Rewrite the “%@” section";
 "改写这一节" = "Replace this section";
 "改写页面" = "Rewrite the page";
+"改期" = "Reschedule";
 "改用应用专用密码连接（IMAP）" = "Use an app password instead (IMAP)";
 "放在" = "Location";
 "放弃" = "Discard";
@@ -896,6 +908,7 @@
 "未连接" = "Not connected";
 "未配置向量服务，只用关键词检索" = "No embedding service set up, using keyword search only";
 "未配置搜索服务时使用；可填 Key 提高额度" = "Used when no search service is configured; add a key for higher limits";
+"本周末" = "This weekend";
 "本地通知" = "Local notifications";
 "本机" = "This device";
 "本机提取" = "On-device extraction";
@@ -912,6 +925,7 @@
 "查看日程" = "View events";
 "查看时间" = "Check the time";
 "查看结果" = "View result";
+"查看这一天" = "View this day";
 "查询、创建、完成提醒事项" = "Look up, create and complete reminders";
 "查询和创建日历事件" = "Look up and create calendar events";
 "标签" = "Tags";
@@ -1049,6 +1063,7 @@
 "添加一项" = "Add item";
 "添加参数" = "Add parameter";
 "添加属性（名字）" = "Add property (name)";
+"添加待办，末尾写 @明天 设到期日" = "Add a to-do; end with @tomorrow to set a due date";
 "添加提醒事项" = "Add reminder";
 "添加日程" = "Add event";
 "添加记忆" = "Add memory";
@@ -1234,6 +1249,7 @@
 "要写进页面的文字" = "Text to add to the page";
 "要在这里写什么？" = "What should go here?";
 "要怎么改这段？" = "How should this be changed?";
+"视图" = "View";
 "解析中" = "Parsing";
 "解析中…" = "Parsing…";
 "触发" = "Trigger";
@@ -1340,6 +1356,7 @@
 "返回 Google 搜索结果。" = "Returns Google search results.";
 "还剩 %lld 天" = "%lld days left";
 "还有 %lld 段在上传" = "%lld segments still uploading";
+"还有 %lld 项" = "%lld more";
 "还没收到电脑播放的声音。会议里已经有人说话的话，请在「系统设置 → 隐私与安全性 → 屏幕与系统录音」的「仅系统录音」里打开 Ardelva 录音助手，然后停止再重新开始录音。" = "No audio from your computer yet. If people have already spoken in the meeting, turn on Ardelva Recorder under \"System Audio Recording Only\" in System Settings → Privacy & Security → Screen & System Audio Recording, then stop and start recording again.";
 "还没有%@服务" = "No %@ services yet";
 "还没有修改记录" = "No changes yet";
@@ -1400,6 +1417,7 @@
 "选中：%@" = "Selected: %@";
 "选择日期" = "Choose date";
 "选择模型" = "Choose model";
+"选日期…" = "Pick a date…";
 "邀请 · %@" = "Invitation · %@";
 "邀请：%@" = "Invitation: %@";
 "邮件" = "Mail";

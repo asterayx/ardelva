@@ -296,6 +296,14 @@ final class NotesStore {
         return .init(id: p, path: p)
     }
 
+    /// 快速添加的待办记进今天手帐的「随手记」（「- [ ] 事项 📅 日期」），返回记到的那篇
+    func addTask(_ text: String, due: String?, _ s: NoteTemplates.Settings) async throws -> String {
+        let p = try await today(s).path
+        let line = "- [ ] " + text + (due.map { " 📅 " + $0 } ?? "")
+        try write(p, NoteJournal.appendItem(read(p), item: [line], lang: s.lang))
+        return p
+    }
+
     /// 新建笔记后光标放到哪里（按路径，打开时取走）
     @ObservationIgnored var pendingCursor: [String: Int] = [:]
     /// 打开后滚到哪里（UTF-16 偏移；从待办列表打开时用）

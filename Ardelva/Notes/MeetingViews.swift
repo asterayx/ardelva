@@ -27,6 +27,8 @@ func openMeetingNote(_ r: MeetingAPI.Opened, notes: NotesStore, open: (String) -
 struct MeetingAgendaView: View {
     @Binding var path: [NotesRoute]
     var showTodos = false
+    /// 今天页把待办列在日程上面；宽屏时待办在右边一栏（PlanView 的 TodayWideView），这里只列日程
+    var listTodos = true
     @Environment(NotesStore.self) private var notes
     @Environment(CloudSession.self) private var cloud
     @State private var model = CalendarAgendaModel()
@@ -67,7 +69,10 @@ struct MeetingAgendaView: View {
 
     private var list: some View {
         List {
-            if showTodos { TodoSections(path: $path, only: [.overdue, .today, .tomorrow]) }
+            if showTodos && listTodos {
+                Section { TaskQuickAdd(defaultToday: true) }
+                TodoSections(path: $path, only: [.overdue, .today, .tomorrow])
+            }
             if cloud.isActive {
             Section {
                 Button {

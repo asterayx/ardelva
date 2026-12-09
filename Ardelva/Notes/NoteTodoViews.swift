@@ -14,9 +14,17 @@ struct TodosView: View {
     @Environment(CloudSession.self) private var cloud
     @AppStorage(TodoReminders.enabledKey) private var reminders = false
 
+    @State private var selection: String?
+
     var body: some View {
-        List { TodoSections(path: $path) }
-            .listStyle(.insetGrouped)
+        VStack(spacing: 0) {
+            // 快速添加放在列表外面：在输入框里打空格不会被列表的键盘操作拿去勾待办
+            TaskQuickAdd.bar(defaultToday: false)
+            List(selection: $selection) { TodoSections(path: $path) }
+                .listStyle(.insetGrouped)
+                .modifier(TaskKeys(selection: $selection, path: $path))
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
             .navigationTitle("待办")
             .refreshable { if cloud.isActive { await notes.sync() } else { notes.reload() } }
             .toolbar {
@@ -99,7 +107,9 @@ struct TodoSections: View {
                     TodoRow(task: t, today: today,
                             onToggle: { act { try notes.toggleTask(t) } },
                             onDate: { editing = (t, .due) },
-                            onOpen: { open(t) })
+                            onOpen: { open(t) },
+                            onSetDue: { v in act { try notes.setTaskDate(t, .due, v) } })
+                        .tag(t.id)
                 }
             }
         } header: {
@@ -136,6 +146,41 @@ struct TodoRow: View {
     var onDate: () -> Void
     var onOpen: () -> Void
     var showPath = true
+    /// 直接改到期日（右键菜单、悬停按钮的「今天 / 明天 / 本周末 / 下周一 / 去掉日期」）；nil 时只能用 onDate 选日期
+    var onSetDue: ((String?) -> Void)? = nil
+    @Environment(\.horizontalSizeClass) private var hsize
+    @State private var hovering = false
+
+    /// Mac 上单击选中（键盘可以上下移、空格勾掉），双击打开所在笔记，和「提醒事项」一样；手机、iPad 点一下打开
+    #if targetEnvironment(macCatalyst)
+    static let openTaps = 2
+    #else
+    static let openTaps = 1
+    #endif
+
+    /// 改期的快捷选项：(显示, 日期)
+    struct QuickDate: Hashable { let label: String; let date: String }
+    static func quickDates(today: String) -> [QuickDate] {
+        let words: [(String, String)] = [(String(localized: "今天"), "今天"), (String(localized: "明天"), "明天"),
+                                         (String(localized: "本周末"), "周六"), (String(localized: "下周一"), "下周一")]
+        return words.compactMap { w in NoteTodo.dateFromWord(w.1, today: today).map { QuickDate(label: w.0, date: $0) } }
+    }
+
+    /// 改期菜单的内容（右键菜单和悬停按钮共用）
+    @ViewBuilder private var rescheduleItems: some View {
+        if let onSetDue {
+            ForEach(TodoRow.quickDates(today: today), id: \.label) { q in
+                Button { onSetDue(q.date) } label: {
+                    Text(verbatim: "\(q.label)  ·  \(NoteTodo.localDate(q.date)?.formatted(.dateTime.month().day().weekday(.abbreviated)) ?? q.date)")
+                }
+                .disabled(task.due == q.date)
+            }
+        }
+        Button(action: onDate) { Label("选日期…", systemImage: "calendar") }
+        if task.due != nil, let onSetDue {
+            Button(role: .destructive) { onSetDue(nil) } label: { Label("去掉日期", systemImage: "calendar.badge.minus") }
+        }
+    }
 
     var body: some View {
         let t = task
@@ -171,9 +216,29 @@ struct TodoRow: View {
                 }
             }
             Spacer(minLength: 0)
+            if hsize == .regular, onSetDue != nil, hovering, !finished {
+                // 宽屏（iPad、Mac）鼠标移上来时右边出一个改期按钮
+                Menu { rescheduleItems } label: {
+                    Image(systemName: "calendar.badge.clock").foregroundStyle(Theme.secondaryInk)
+                }
+                .buttonStyle(.borderless)
+                .fixedSize()
+                .accessibilityLabel("改期")
+            }
         }
         .contentShape(Rectangle())
-        .onTapGesture(perform: onOpen)
+        .onTapGesture(count: TodoRow.openTaps, perform: onOpen)
+        .onHover { hovering = $0 }
+        .contextMenu {
+            Button(action: onToggle) {
+                if t.done { Label("取消完成", systemImage: "circle") } else { Label("完成", systemImage: "checkmark.circle") }
+            }
+            Menu { rescheduleItems } label: { Label("改期", systemImage: "calendar.badge.clock") }
+            Divider()
+            Button(action: onOpen) { Label("打开所在笔记", systemImage: "doc.text") }
+            Button { UIPasteboard.general.string = TodoRow.plain(t.text) } label: { Label("拷贝", systemImage: "doc.on.doc") }
+        }
+        .modifier(TaskDrag(text: TodoRow.plain(t.text), on: hsize == .regular))
         .swipeActions(edge: .leading) {
             Button { onDate() } label: { Label("到期日", systemImage: "calendar") }.tint(.orange)
         }
@@ -184,6 +249,111 @@ struct TodoRow: View {
         var s = text.replacingOccurrences(of: #"!?\[\[([^\]|]+)\|([^\]]+)\]\]"#, with: "$2", options: .regularExpression)
         s = s.replacingOccurrences(of: #"!?\[\[([^\]]+)\]\]"#, with: "$1", options: .regularExpression)
         return s.isEmpty ? String(localized: "（空）") : s
+    }
+}
+
+/// 待办列表的键盘操作：↑↓ 选（List 自带），空格勾掉 / 取消，回车打开所在笔记（同「提醒事项」）
+struct TaskKeys: ViewModifier {
+    @Binding var selection: String?
+    @Binding var path: [NotesRoute]
+    @Environment(NotesStore.self) private var notes
+    @Environment(AppStore.self) private var store
+    @State private var errorText: String?
+
+    func body(content: Content) -> some View {
+        content
+            .onKeyPress(keys: [.space, .return]) { press in
+                guard let id = selection,
+                      let t = notes.allTasks(excluding: NoteTemplates.settings(store.settings).templateFolder).first(where: { $0.id == id })
+                else { return .ignored }
+                if press.key == .space {
+                    do { try notes.toggleTask(t) } catch { errorText = error.localizedDescription }
+                } else {
+                    path.append(.note(notes.openTarget(t)))
+                }
+                return .handled
+            }
+            .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
+                Button("好", role: .cancel) {}
+            } message: { Text(errorText ?? "") }
+    }
+}
+
+/// 顶上的快速添加：回车加一条，末尾的「@明天」「@周五」「@12-20」设到期日（规则同编辑器里的 @ 补全）。
+/// 记进今天手帐的「随手记」（「- [ ] 事项 📅 日期」）；defaultToday 时没写日期就是今天（「计划 → 今天」用）
+struct TaskQuickAdd: View {
+    var defaultToday: Bool
+    @Environment(NotesStore.self) private var notes
+    @Environment(AppStore.self) private var store
+    @State private var text = ""
+    @State private var busy = false
+    @State private var errorText: String?
+    @FocusState private var focused: Bool
+
+    /// 放在列表上面的一条输入框
+    static func bar(defaultToday: Bool) -> some View {
+        TaskQuickAdd(defaultToday: defaultToday)
+            .padding(.horizontal, 12).padding(.vertical, 9)
+            .background(RoundedRectangle(cornerRadius: 10).fill(Theme.card))
+            .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.hairline, lineWidth: 0.5))
+            .padding(.horizontal, 16).padding(.top, 10).padding(.bottom, 4)
+    }
+
+    /// 去掉末尾「@词」后的文字和解析出的日期
+    static func parse(_ raw: String, today: String) -> (text: String, due: String?) {
+        var words = raw.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: " ")
+        var due: String?
+        if let last = words.last, last.hasPrefix("@"), let d = NoteTodo.dateFromWord(String(last.dropFirst()), today: today) {
+            due = d
+            words.removeLast()
+        }
+        return (words.joined(separator: " ").trimmingCharacters(in: .whitespaces), due)
+    }
+
+    private var preview: String? {
+        let p = Self.parse(text, today: NoteTodo.today())
+        return p.due.map { "📅 " + NoteTodo.relDate($0, today: NoteTodo.today()) }
+    }
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Image(systemName: busy ? "hourglass" : "plus.circle.fill").font(.title3).foregroundStyle(Color.accentColor)
+            TextField("添加待办，末尾写 @明天 设到期日", text: $text)
+                .focused($focused)
+                .submitLabel(.done)
+                .onSubmit { Task { await add() } }
+                .disabled(busy)
+            if let preview {
+                Text(preview).font(.caption).foregroundStyle(Theme.secondaryInk)
+            }
+        }
+        .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: { Text(errorText ?? "") }
+    }
+
+    private func add() async {
+        let today = NoteTodo.today()
+        let p = Self.parse(text, today: today)
+        guard !p.text.isEmpty else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            _ = try await notes.addTask(p.text, due: p.due ?? (defaultToday ? today : nil), NoteTemplates.settings(store.settings))
+            text = ""
+            focused = true
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+}
+
+/// 宽屏上待办可以拖到日历的时间格里排时间（CalendarViews 的 TimeGrid 接收文字）；手机上长按留给右键菜单
+private struct TaskDrag: ViewModifier {
+    let text: String
+    let on: Bool
+    func body(content: Content) -> some View {
+        if on { content.draggable(text) } else { content }
     }
 }
 

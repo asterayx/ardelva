@@ -414,3 +414,23 @@
 "%@ · %@" = "%@ · %@";
 "双击回到今天" = "Double-tap to go to today";
 "再点一次切换日、周、月视图" = "Tap again to switch between day, week and month";
+
+// 计划 · 宽屏日历（时间网格、月历看板、详情栏）、待办改期和快速添加
+"本周末" = "This weekend";
+"选日期…" = "Pick a date…";
+"改期" = "Reschedule";
+"打开所在笔记" = "Open note";
+"拷贝" = "Copy";
+"添加待办，末尾写 @明天 设到期日" = "Add a to-do; end with @tomorrow to set a due date";
+"删除这个日程？" = "Delete this event?";
+"只删除这一次" = "Delete this event only";
+"删除这一次和以后所有" = "Delete this and all future events";
+"上一个（⌘←）" = "Previous (⌘←)";
+"回到今天（⌘T）" = "Go to today (⌘T)";
+"下一个（⌘→）" = "Next (⌘→)";
+"视图" = "View";
+"加入会议" = "Join meeting";
+"拷贝标题" = "Copy title";
+"双击打开所在笔记；拖到时间格里排进日程" = "Double-click to open the note; drag onto the time grid to schedule it";
+"还有 %lld 项" = "%lld more";
+"查看这一天" = "View this day";
