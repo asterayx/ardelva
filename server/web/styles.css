@@ -1645,7 +1645,6 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
 /* 计划三页顶上的快速添加：同样的位置、宽度、高度 */
 .plan-add { width: 100%; max-width: 760px; margin: 14px auto 2px; padding: 0 18px; box-sizing: border-box; flex: none; }
 .plan-add .todo-add { margin: 0; padding: 9px 12px; border-radius: 12px; }
-.plan-add .todo-add-input { font-size: 14.5px; }
 .plan-add .todo-add .todo-date { display: inline-flex; align-items: center; gap: 4px; }
 .cal-page > .plan-add { padding: 0; }
 .plan-page > .plan-add + .plan-today, .plan-page > .plan-add + .plan-single { padding-top: 10px; }
