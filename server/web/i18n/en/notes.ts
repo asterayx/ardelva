@@ -207,6 +207,7 @@ export const notes: Record<string, string> = {
   "清除": "Clear",
   "新建页面（⌥N）": "New page (⌥N)",
   "拖动调整顺序": "Drag to reorder",
+  "把你记的要点和转写稿合成纪要": "Combine your notes and the transcript into minutes",
   "文件": "Files",
   "标签": "Tags",
   "正在加载…": "Loading…",

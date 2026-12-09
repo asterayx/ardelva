@@ -502,7 +502,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             <>
               {!reading && <FormatBar get={() => editor.current} onAI={() => openAgent()} onTemplate={() => setPicker(true)} onAttach={() => pickFile(async (f) => { const n = await upload(f); if (n) editor.current?.insert(`${f.type.startsWith("image/") ? "!" : ""}[[${n}]]`); })} />}
               <ConflictBar note={note} editor={() => editor.current} />
-              <MeetingBar key={note.id} note={note} editor={() => editor.current} onError={setError} meetingPage={pageType?.type === "会议"} />
+              <MeetingBar key={note.id} note={note} editor={() => editor.current} onError={setError} meetingPage={pageType?.type === "会议" || pageType?.type === "Meeting"} />
               <div className="notes-body">
               <div className="notes-scroll">
                 <div className="notes-page">

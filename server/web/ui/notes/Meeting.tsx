@@ -134,6 +134,12 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
   const [importing, setImporting] = useState(false);
   const [enhancing, setEnhancing] = useState(false);
   const [, tick] = useState(0);
+  // 从转写稿点「整理笔记」跳过来的（?enhance=1）：会议笔记打开后直接弹出整理
+  useEffect(() => {
+    if (!m || m.noteId !== note.id || !new URLSearchParams(location.search).has("enhance")) return;
+    history.replaceState(history.state, "", location.pathname);
+    setEnhancing(true);
+  }, [m?.id, note.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setM(listed); }, [listed?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   // 转写进度
   useEffect(() => {
@@ -213,7 +219,9 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
         ? m.notePath && <button className="btn ghost sm" onClick={() => navigate(`/notes/${m.noteId}`)}><NotebookPen size={13} />{t("会议笔记")}</button>
         : m.transcriptPath && <button className="btn ghost sm" onClick={() => navigate(`/notes/${m.transcriptId}`)}><FileText size={13} />{t("转写稿")}</button>}
       <button className="btn ghost sm" onClick={() => setImporting(true)}><FileUp size={13} />{t("导入转写")}</button>
-      {!isTranscript && <button className="btn ghost sm ai-btn" onClick={() => setEnhancing(true)}><Sparkles size={13} />{t("整理笔记")}</button>}
+      {/* 在转写稿上点：回到会议笔记再整理（纪要写进会议笔记，不写进转写稿） */}
+      <button className="btn ghost sm ai-btn" onClick={() => (isTranscript ? navigate(`/notes/${m.noteId}?enhance=1`) : setEnhancing(true))}
+        title={t("把你记的要点和转写稿合成纪要")}><Sparkles size={13} />{t("整理笔记")}</button>
       {importing && <ImportModal meeting={m} onClose={() => setImporting(false)} />}
       {enhancing && <EnhanceModal meeting={m} editor={editor} onClose={() => setEnhancing(false)} />}
     </div>
