@@ -1,0 +1,85 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1260" height="760" viewBox="0 0 1260 760" role="img" aria-label="组织和团队空间的架构">
+<title>组织和团队空间的架构</title>
+<defs>
+<marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="context-stroke"/></marker>
+<marker id="arrS" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="context-stroke"/></marker>
+</defs>
+<rect width="100%" height="100%" fill="#FFFFFF"/>
+<text x="40" y="46" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="22" fill="#1F2937" font-weight="700" text-anchor="start">组织和团队空间（设计稿）</text>
+<text x="40" y="72" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="13.5" fill="#6B7280" font-weight="400" text-anchor="start">个人数据仍在各自的 UserAgent 里，别人读不到；共享内容放在团队空间（Space），授权在数据所在的 Durable Object 里检查</text>
+<rect x="40" y="130" width="220" height="110" rx="10" fill="#EAF2FB" stroke="#1078C3" stroke-width="1.4"/>
+<text x="54" y="158" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14" fill="#0B5A94" font-weight="700" text-anchor="start">网页 · iPhone · Mac</text>
+<text x="54" y="182.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">「个人 / 组织」切换</text>
+<text x="54" y="201.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">打开空间时多连一个 WebSocket</text>
+<rect x="330" y="115" width="260" height="140" rx="10" fill="#FFFFFF" stroke="#F38020" stroke-width="1.4"/>
+<text x="344" y="143.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14.5" fill="#B45309" font-weight="700" text-anchor="start">Worker</text>
+<text x="344" y="168.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">验证会话（和现在一样）</text>
+<text x="344" y="186.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">/api/… → 自己的 UserAgent</text>
+<text x="344" y="205.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">/api/o/&lt;组织&gt;/… → Org</text>
+<text x="344" y="223.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">/api/o/&lt;组织&gt;/s/&lt;空间&gt;/… → Space</text>
+<rect x="330" y="330" width="260" height="120" rx="10" fill="#FFF7ED" stroke="#F38020" stroke-width="1.4"/>
+<text x="344" y="358" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14" fill="#B45309" font-weight="700" text-anchor="start">Directory（全局一个）</text>
+<text x="344" y="382.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">用户 → 组织</text>
+<text x="344" y="401.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">邮箱 → 待处理邀请</text>
+<text x="344" y="419.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">已验证域名 → 组织（P4）</text>
+<rect x="650" y="100" width="580" height="380" rx="18" fill="#FFFBF7" stroke="#F38020" stroke-width="1.6" stroke-dasharray="7 5"/>
+<text x="668" y="128" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="15" fill="#F38020" font-weight="700" text-anchor="start">每个组织</text>
+<rect x="670" y="145" width="230" height="300" rx="10" fill="#FFF7ED" stroke="#F38020" stroke-width="1.4"/>
+<text x="684" y="173" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14" fill="#B45309" font-weight="700" text-anchor="start">Org（每个组织一个）</text>
+<text x="684" y="197.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">成员、组、角色</text>
+<text x="684" y="216.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">邀请、邀请链接</text>
+<text x="684" y="234.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">策略</text>
+<text x="684" y="253.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">组织配置：模型、向量、</text>
+<text x="684" y="271.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">重排、语音识别、搜索…</text>
+<text x="684" y="290.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">组织 Key（组织 DEK 加密）</text>
+<text x="684" y="308.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">空间列表、快照链接索引</text>
+<text x="684" y="327.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">审计日志（只记操作）</text>
+<text x="684" y="345.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">用量汇总</text>
+<text x="684" y="364.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">version：成员变化时加一</text>
+<rect x="985" y="145" width="225" height="300" rx="10" fill="#FFF7ED" stroke="#F38020" stroke-width="1.4"/>
+<text x="999" y="173" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14" fill="#B45309" font-weight="700" text-anchor="start">Space（每个空间一个）</text>
+<text x="999" y="197.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">grants：人 / 组 / 全员 × 级别</text>
+<text x="999" y="216.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">页面收紧</text>
+<text x="999" y="234.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">成员和组：按 Org 版本缓存</text>
+<text x="999" y="253.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">共享笔记（三方合并）</text>
+<text x="999" y="271.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">空间记忆（组织的向量服务）</text>
+<text x="999" y="290.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">空间对话（runner，带发起人）</text>
+<text x="999" y="308.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">空间说明、技能、定时任务</text>
+<text x="999" y="327.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start"></text>
+<text x="999" y="345.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">复用 notes/、memory/、</text>
+<text x="999" y="364.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">runner.ts 的代码</text>
+<rect x="650" y="510" width="580" height="220" rx="18" fill="#F7FAFE" stroke="#1078C3" stroke-width="1.6" stroke-dasharray="7 5"/>
+<text x="668" y="538" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="15" fill="#1078C3" font-weight="700" text-anchor="start">每个用户（不变）</text>
+<rect x="670" y="555" width="540" height="150" rx="10" fill="#FFF7ED" stroke="#F38020" stroke-width="1.4"/>
+<text x="684" y="583" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14" fill="#B45309" font-weight="700" text-anchor="start">UserAgent</text>
+<text x="684" y="607.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">私人对话、个人记忆、个人笔记、邮箱和日历连接、设备、个人配置</text>
+<text x="684" y="626.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">新增：所在组织和空间的缓存</text>
+<text x="684" y="644.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="400" text-anchor="start">别人永远读写不到；管理员也读不到</text>
+<rect x="30" y="510" width="560" height="220" rx="18" fill="#FAF8FF" stroke="#7A5AF8" stroke-width="1.6" stroke-dasharray="7 5"/>
+<text x="48" y="538" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="15" fill="#7A5AF8" font-weight="700" text-anchor="start">R2 ardelva-files</text>
+<rect x="50" y="555" width="520" height="44" rx="10" fill="#F3EEFB" stroke="#7A5AF8" stroke-width="1.4"/>
+<text x="64" y="581.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#5B3FD1" font-weight="700" text-anchor="start">u/&lt;用户ID&gt;/ — 个人附件、生成的文件（现有）</text>
+<rect x="50" y="609" width="520" height="44" rx="10" fill="#F3EEFB" stroke="#7A5AF8" stroke-width="1.4"/>
+<text x="64" y="635.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#5B3FD1" font-weight="700" text-anchor="start">s/&lt;空间ID&gt;/ — 空间里的附件和文件</text>
+<rect x="50" y="663" width="520" height="44" rx="10" fill="#F3EEFB" stroke="#7A5AF8" stroke-width="1.4"/>
+<text x="64" y="689.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#5B3FD1" font-weight="700" text-anchor="start">o/&lt;组织ID&gt;/ — 快照链接、品牌等组织级文件</text>
+<path d="M260,185 L330,185" fill="none" stroke="#6B7280" stroke-width="1.5" marker-end="url(#arr)"/>
+<rect x="259.2" y="162" width="71.6" height="16" rx="4" fill="#FFFFFF" fill-opacity="0.92"/>
+<text x="295" y="174" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11" fill="#4B5563" font-weight="500" text-anchor="middle">HTTPS · WS</text>
+<path d="M460,255 L460,330" fill="none" stroke="#6B7280" stroke-width="1.5" marker-end="url(#arr)"/>
+<rect x="403.25" y="281.5" width="113.5" height="16.5" rx="4" fill="#FFFFFF" fill-opacity="0.92"/>
+<text x="460" y="294.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#4B5563" font-weight="500" text-anchor="middle">登录时查组织、邀请</text>
+<path d="M590,160 L670,160" fill="none" stroke="#6B7280" stroke-width="1.5" marker-end="url(#arr)"/>
+<path d="M590,230 L630,230 L630,120 L1097,120 L1097,145" fill="none" stroke="#6B7280" stroke-width="1.5" marker-end="url(#arr)"/>
+<path d="M590,245 L640,245 L640,630 L670,630" fill="none" stroke="#6B7280" stroke-width="1.5" marker-end="url(#arr)"/>
+<path d="M985,300 L900,300" fill="none" stroke="#6B7280" stroke-width="1.5" stroke-dasharray="6 5" marker-end="url(#arr)"/>
+<rect x="920.5" y="282" width="43" height="16" rx="4" fill="#FFFFFF" fill-opacity="0.92"/>
+<text x="942" y="294" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11" fill="#4B5563" font-weight="500" text-anchor="middle">查成员</text>
+<path d="M1097,555 L1097,445" fill="none" stroke="#1078C3" stroke-width="1.5" marker-end="url(#arr)"/>
+<rect x="1009.5" y="482" width="175" height="16" rx="4" fill="#FFFFFF" fill-opacity="0.92"/>
+<text x="1097" y="494" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11" fill="#0B5A94" font-weight="500" text-anchor="middle">私人对话检索：只查有权限的空间</text>
+<rect x="1026.0" y="498" width="142" height="16" rx="4" fill="#FFFFFF" fill-opacity="0.92"/>
+<text x="1097" y="510" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11" fill="#0B5A94" font-weight="500" text-anchor="middle">（并行查询，合并后重排）</text>
+<path d="M1000,445 L1000,465 L625,465 L625,631 L570,631" fill="none" stroke="#7A5AF8" stroke-width="1.5" marker-end="url(#arr)"/>
+<path d="M670,690 L605,690 L605,577 L570,577" fill="none" stroke="#7A5AF8" stroke-width="1.5" marker-end="url(#arr)"/>
+</svg>
