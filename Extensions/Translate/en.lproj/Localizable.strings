@@ -820,11 +820,13 @@
 "新建「%@」" = "Create \"%@\"";
 "新建子页面" = "New subpage";
 "新建定时任务" = "New scheduled task";
+"新建待办" = "New task";
 "新建文件夹" = "New folder";
 "新建日程" = "New event";
 "新建日程：例如「明天下午 3 点和张三评审」" = "New event, e.g. \"Review with Sam tomorrow at 3pm\"";
 "新建笔记" = "New note";
 "新建页面" = "New page";
+"新建（菜单）" = "New";
 "新话题" = "New topic";
 "新页面" = "New page";
 "方式" = "Mode";

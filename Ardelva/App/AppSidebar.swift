@@ -1113,6 +1113,7 @@ private struct PhoneMainMenu: View {
     @State private var showSearch = false
     @State private var newPage = false
     @State private var showNewEvent = false
+    @State private var showNewTask = false
     @State private var errorText: String?
     @AppStorage(MainNavOrder.key) private var navOrder = ""
 
@@ -1197,6 +1198,18 @@ private struct PhoneMainMenu: View {
         .sheet(isPresented: $newPage) {
             NewPageSheet(parent: nil, initialFolder: "", onDaily: openDaily) { p in openNote(p) }
         }
+        .sheet(isPresented: $showNewTask) {
+            NavigationStack {
+                VStack(spacing: 0) {
+                    TaskQuickAdd.bar(kind: .task, autoFocus: true)
+                    Spacer(minLength: 0)
+                }
+                .navigationTitle("新建待办")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { showNewTask = false } } }
+            }
+            .presentationDetents([.height(220)])
+        }
         .sheet(isPresented: $showNewEvent) {
             EventEditSheet(store: EventKitService.shared.store, day: .now).ignoresSafeArea()
         }
@@ -1205,9 +1218,10 @@ private struct PhoneMainMenu: View {
         } message: { Text(errorText ?? "") }
     }
 
-    /// 「新建」菜单：对话、页面、日程
+    /// 「新建」菜单：对话、页面、日程、待办
     private var newMenu: some View {
         Menu {
+            Button { showNewTask = true } label: { Label("新建待办", systemImage: "checklist") }
             Button { startNewEvent() } label: { Label("新建日程", systemImage: "calendar.badge.plus") }
             Button { newPage = true } label: { Label("新建页面", systemImage: "doc.badge.plus") }
             Button {
@@ -1215,7 +1229,8 @@ private struct PhoneMainMenu: View {
                 store.openConversationID = UUID()
             } label: { Label("新对话", systemImage: "square.and.pencil") }
         } label: {
-            Label("新建", systemImage: "plus")
+            // 「新建」单独一个键：英文是 New（别处的「新建」按钮是 Create）
+            Label(String(localized: "新建（菜单）", defaultValue: "新建"), systemImage: "plus")
                 .appFont(.body, weight: .medium)
                 .padding(.horizontal, 22).frame(height: 52)
                 .foregroundStyle(Color(.systemBackground))

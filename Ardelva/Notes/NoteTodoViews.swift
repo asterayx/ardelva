@@ -336,6 +336,8 @@ struct TaskQuickAdd: View {
     enum Kind { case task, event, any }
     var kind: Kind = .task
     var defaultToday: Bool = false
+    /// 一出来就把光标放进输入框（主菜单「新建待办」）
+    var autoFocus: Bool = false
     @Environment(NotesStore.self) private var notes
     @Environment(AppStore.self) private var store
     @State private var text = ""
@@ -354,8 +356,8 @@ struct TaskQuickAdd: View {
     }
 
     /// 三个计划页顶上同一条输入框：样式、位置、大小一致
-    static func bar(kind: Kind = .task, defaultToday: Bool = false) -> some View {
-        TaskQuickAdd(kind: kind, defaultToday: defaultToday)
+    static func bar(kind: Kind = .task, defaultToday: Bool = false, autoFocus: Bool = false) -> some View {
+        TaskQuickAdd(kind: kind, defaultToday: defaultToday, autoFocus: autoFocus)
             .padding(.horizontal, 12).padding(.vertical, 9)
             .background(RoundedRectangle(cornerRadius: 10).fill(Theme.card))
             .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.hairline, lineWidth: 0.5))
@@ -412,6 +414,11 @@ struct TaskQuickAdd: View {
         .sheet(item: $pending) { p in
             EventEditSheet(store: EventKitService.shared.store, day: Self.day(of: p.draft), draft: p.draft)
                 .ignoresSafeArea()
+        }
+        .task {
+            guard autoFocus else { return }
+            try? await Task.sleep(for: .milliseconds(350))
+            focused = true
         }
     }
 
