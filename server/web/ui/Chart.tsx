@@ -1,12 +1,13 @@
 // 图表：画 ```chart 块（src/tables/chart.ts）算好的数据。笔记、对话、表格页的「图表」都用它。
 // 形式按数据的用途选：类别比大小 → 横向条形（名字放得下）；日期、数字横轴 → 竖向柱子或折线；占比 → 一条分段的占比条。
 // 颜色按固定顺序分给各组（不循环、不按大小重排），「其他」用灰色；悬停显示这一处所有组的数值；随时可以切到数据表。
-import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import { useContext, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { BarChart3, Copy, Table2 } from "lucide-react";
 import { Tables, tableHost, useTablesVersion, type ChartResult, type TableMeta, type TableView } from "../lib/tables";
 import { chartSource, type ChartMetric, type ChartType } from "../../src/tables/chart";
 import { formatNumber } from "../../src/tables/engine";
 import { Modal, errorText, toast } from "./common";
+import { MarkdownHost } from "../markdown/Markdown";
 import { locale, t } from "../lib/i18n";
 
 const SLOTS = 8;
@@ -260,14 +261,21 @@ export function ChartBlock({ source, delay = 0, copy = false }: { source: string
     return () => { live = false; clearTimeout(h); };
   }, [source, version, delay]);
   const href = data?.table ? `/tables/${data.table.id}${data.view ? `?view=${encodeURIComponent(data.view.id)}` : ""}` : "/tables";
+  // App 的阅读页里剪贴板由 App 写（网页里没有权限）
+  const host = useContext(MarkdownHost);
+  const block = `\`\`\`chart\n${source.trim()}\n\`\`\``;
+  const copyBlock = () => {
+    if (host?.copy) { host.copy(block); toast(t("已复制，粘贴到笔记里就会显示这张图")); return; }
+    navigator.clipboard.writeText(block).then(() => toast(t("已复制，粘贴到笔记里就会显示这张图"))).catch((e) => toast(errorText(e)));
+  };
   return (
     <div className="todo-query chart-block">
       <div className="todo-query-head">
         <BarChart3 size={13} /><span className="chart-title">{data?.title || t("图表")}</span>
         {data?.table && <small>{data.table.name}{data.view ? ` · ${data.view.name}` : ""}</small>}
         <span className="spacer" />
-        {copy && <button className="chart-link" title={t("复制这个图表块，粘贴到笔记里就会显示这张图")} onClick={() => navigator.clipboard.writeText(`\`\`\`chart\n${source.trim()}\n\`\`\``).then(() => toast(t("已复制，粘贴到笔记里就会显示这张图"))).catch((e) => toast(errorText(e)))}><Copy size={12} />{t("复制到笔记")}</button>}
-        {data?.table && <a href={href} onClick={(e) => { e.preventDefault(); tableHost.open(href); }}>{t("打开表格")}</a>}
+        {copy && <button className="chart-link" title={t("复制这个图表块，粘贴到笔记里就会显示这张图")} onClick={copyBlock}><Copy size={12} />{t("复制到笔记")}</button>}
+        {data?.table && <button className="chart-link chart-open" onClick={() => tableHost.open(href)}>{t("打开表格")}</button>}
       </div>
       {error ? <div className="todo-query-err">{error}</div> : data ? <ChartView data={data} /> : <div className="chart-empty">{t("正在载入…")}</div>}
     </div>

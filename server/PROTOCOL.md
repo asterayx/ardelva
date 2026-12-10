@@ -329,6 +329,8 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 
 表格页的助理侧栏：消息带 `context.table: { id, name, view?, rows? }`（`rows` 是勾选的行 id，最多 200 个）。服务器在这一轮的上下文里附上表结构、当前视图的筛选和排序，以及勾选的行（最多 50 行），没勾选时当前视图不超过 30 行就全部附上，否则只说行数、让模型用 `table_query` 查。新建的对话 `subject: { kind: "table", id, path: 表名 }`。「让助理添加行」和笔记助理面板的「加进表格…」都是发给助理的一条普通消息（把文字或附件按表的列整理成行，用 `table_insert` 加进去）。
 
+App 里对话回复中的 ```chart 块也用网页的图表组件画（内置网页 `reader.html`），取数的 `POST /api/tables/chart` 由 App 转给服务器，「打开表格」打开 App 的表格页。
+
 iPhone / iPad / Mac App 里的表格页和笔记里嵌入的表格，是网页端同一套代码（内置网页 `tables.html`、`editor.html`）：网页发出的 `/api/tables/…` 请求由 App 带上登录信息转给服务器，表格只在服务器上，本机模式下不能用。
 
 助理的表格工具：`table_list`（说明里附上全部表格的名字、说明和列，助理据此知道该查哪张表）、`table_query`（筛选、排序、搜索，或者 `group_by` + `aggregates` 分组汇总；日期列可以写「列名:month」按月分组，也可以 year、quarter、week、day）、`table_export`（导出成对话里的文件）直接执行；`table_create`、`table_insert`、`table_update`、`table_import`（把对话里的 CSV / Excel 附件导入成表）有副作用，本轮读过外部内容后要用户确认；`table_alter`（改结构、删整张表）和 `table_delete_rows` 每次都需要用户确认。不让模型写 SQL：查询都是结构化的条件，由服务器执行。

@@ -1931,3 +1931,4 @@ button.dt-chip { cursor: pointer; }
 .chart-form-row { display: flex; gap: 6px; }
 .chart-form .seg { align-self: flex-end; }
 .md .chart-block { margin: 14px 0; }
+.chart-link.chart-open { color: var(--accent); font-weight: 550; }

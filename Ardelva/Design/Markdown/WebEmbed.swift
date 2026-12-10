@@ -306,6 +306,8 @@ struct WebMarkdownView: UIViewRepresentable {
     @Binding var height: CGFloat
     var onFullscreen: (String, String) -> Void = { _, _ in }
     var onLink: (URL) -> Void = { UIApplication.shared.open($0) }
+    /// 回复里的图表点了「打开表格」（/tables/<id>?view=…）
+    var onNav: (String) -> Void = { _ in }
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -344,7 +346,21 @@ struct WebMarkdownView: UIViewRepresentable {
     @MainActor final class Coordinator: NSObject {
         var parent: WebMarkdownView
         weak var host: Host?
-        init(_ parent: WebMarkdownView) { self.parent = parent }
+        private var tablesObserver: NSObjectProtocol?
+
+        init(_ parent: WebMarkdownView) {
+            self.parent = parent
+            super.init()
+            // 服务器上的表格变了：回复里的图重新取数
+            tablesObserver = NotificationCenter.default.addObserver(forName: .tablesChanged, object: nil, queue: .main) { [weak self] n in
+                let id = n.object as? String
+                Task { @MainActor in self?.host?.page.call("changed", id.map { $0 as Any } ?? NSNull()) }
+            }
+        }
+
+        deinit {
+            if let tablesObserver { NotificationCenter.default.removeObserver(tablesObserver) }
+        }
 
         @objc func tapped(_ g: UITapGestureRecognizer) {
             guard let host else { return }
@@ -366,6 +382,21 @@ struct WebMarkdownView: UIViewRepresentable {
                 parent.onLink(url)
             case "copy":
                 UIPasteboard.general.string = body["text"] as? String
+            case "api":
+                // 回复里的 ```chart 块取数：表格的请求带上登录信息转给服务器，别的不支持
+                guard let id = body["id"] as? Int else { return }
+                let path = body["path"] as? String ?? "", page = host.page
+                guard TablesBridge.handles(path) else {
+                    page.call("apiReply", id, 404, "{\"error\":\"not found\"}")
+                    return
+                }
+                let method = body["method"] as? String ?? "GET", text = body["body"] as? String
+                Task {
+                    let (status, json) = await TablesBridge.forward(method: method, path: path, body: text, base64: nil)
+                    page.call("apiReply", id, status, json)
+                }
+            case "nav":
+                if let href = body["href"] as? String { parent.onNav(href) }
             case "fullscreen":
                 parent.onFullscreen(body["html"] as? String ?? "", body["title"] as? String ?? "")
             default: break
