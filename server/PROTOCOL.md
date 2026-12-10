@@ -282,8 +282,6 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 
 助理的待办工具：`note_tasks`（按 已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期 分组列出，或传 `query` 按上面的查询语法查）直接执行；`note_task_update`（勾选或改日期，行号从 1 开始）需要用户确认。
 
-表格公式：表格单元格以 `=` 开头时是公式，文件里只存公式，各端显示时计算。地址和 Excel 一样（表头是第 1 行，分隔行不算），支持 `A1`、`$A$1`、`A2:B5`、整列 `B:B`（不含公式所在格），运算 `+ - * / ^ % &` 和比较，函数 SUM AVERAGE MIN MAX COUNT COUNTA ROUND ABS INT MOD POWER SQRT IF AND OR NOT IFERROR SUMIF COUNTIF AVERAGEIF CONCAT LEN UPPER LOWER TODAY；错误值 `#DIV/0!` `#REF!` `#NAME?` `#VALUE!` `#CYCLE!` `#ERROR!`。规则见 `src/notes/formula.ts`，用例 `test/fixtures/table-formula.json`。进知识库时按计算结果建索引，`note_read` 在原文后附上计算结果。
-
 Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 `search_memory` 的 documents 范围都包含笔记。助理的笔记工具：`note_search`、`note_list`、`note_read`（路径后加 `#标题` / `#^块ID` 只读那一节 / 那一段）、`note_create` 直接执行；`note_daily_append` 记到今天的日记（没有就按日记模板新建，已存在时需要确认）；`note_append`、`note_edit`、`note_move`、`note_delete` 改动已有笔记，需要用户确认。
 
 ## 表格
@@ -324,6 +322,7 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 | `POST /api/tables/:id/import?filename=&sheet=` | 往已有的表追加，按列名对应 → `{ added, skippedCells, unknownColumns }` |
 | `GET /api/tables/backlinks?note=` | 关联到这篇笔记的行：`{ links: [{ table, tableName, column, columnName, rows: [{ id, title }] }] }` |
 | `POST /api/tables/embed` | 笔记里的 ```table 块：`{ source }`（块里的文字：第一行表格名，可加 `view:`、`columns:`、`limit:`，写法见 `src/tables/embed.ts`）→ `{ table, view, columns, rows, total, errors, markdown }`。网页和 App 的编辑器都用它 |
+| `POST /api/tables/from-markdown` | 笔记里的 Markdown 表格转成表格（编辑器表格工具条上的「转成表格…」）：`{ name, markdown }` → `TableMeta`。表头是列名，单元格里的行内 Markdown 只留文字（加粗、代码、`[[笔记\|别名]]`、`[文字](地址)` 等），全空的行跳过，列的类型按内容推断（和导入 CSV 一样），重名时加编号。不是 Markdown 表格时 400。网页随后把笔记里的这张表换成 ```table 嵌入（可以撤销）；App 的编辑器（内置网页）同样，请求由 App 转给服务器 |
 | `POST /api/tables/chart` | ```chart 块：`{ source }`（块里的文字：第一行表格名，`type: bar\|line\|share`、`x: 列名`（日期列可加 `:month` 等）、`y: sum(列)`（count、sum、avg、min、max，可以几个）、`series: 列名`、`where: 列 = 值`、`view:`、`title:`、`limit:`，写法见 `src/tables/chart.ts`）→ `ChartResult`：`{ table, view, type, stacked, title, x, xKind: date\|number\|category, labels, series: [{ name, values }], format, rows, more, errors, markdown }`。数字用和 `table_query` 分组汇总同一套计算；按月、季度、年时补上没有数据的月份；类别按数值从大到小取前 `limit` 组，日期取最近的；拆分最多 6 组，其余并成「其他」。`markdown` 是文字版（标题和数据表）。笔记、网页对话、表格页的「图表」都用它画；助理用 `table_chart` 工具生成这个块放进回答 |
 | `GET /api/tables/changes?since=` | 增量同步：`{ seq, tables（含 deleted）, rows（每行带 tableId、deleted，最多 2000 条）, more }`。`more` 为 true 时用返回的 `seq` 接着拉 |
 

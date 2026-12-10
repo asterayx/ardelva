@@ -996,25 +996,10 @@ enum MDTableRenderer {
             let l = c.hasPrefix(":"), r = c.hasSuffix(":")
             return l && r ? .center : (r ? .right : .left)
         }
-        var head = cells(rows[0])
-        var body = Array(rows.dropFirst(2).map(cells))
+        let head = cells(rows[0])
+        let body = Array(rows.dropFirst(2).map(cells))
         let cols = max(head.count, aligns.count)
         guard cols > 0 else { return nil }
-        // 以「=」开头的单元格是公式：显示计算结果（蓝色，出错红色）
-        var formulaCells = Set<Int>(), errorCells = Set<Int>()
-        let rawGrid = [head] + body
-        if TableFormula.hasFormula(rawGrid) {
-            let vals = TableFormula.evaluate(rawGrid)
-            for (r, row) in rawGrid.enumerated() {
-                for (c, cell) in row.enumerated() where TableFormula.isFormula(cell) {
-                    formulaCells.insert(r * 1000 + c)
-                    if TableFormula.errors.contains(vals[r][c]) { errorCells.insert(r * 1000 + c) }
-                }
-            }
-            head = vals[0]
-            body = Array(vals.dropFirst())
-        }
-
         let size = base * 0.88
         let font = Typography.uiFont(family, .regular, italic: false, size: size)
         let bold = Typography.uiFont(family, .semibold, italic: false, size: size)
@@ -1026,14 +1011,9 @@ enum MDTableRenderer {
         let padX: CGFloat = 10, padY: CGFloat = 7
 
         func attr(_ s: String, header: Bool, col: Int, row: Int) -> NSAttributedString {
-            let isF = formulaCells.contains(row * 1000 + col)
-            let color = errorCells.contains(row * 1000 + col) ? UIColor.systemRed : isF ? accent : ink
-            let a = NSMutableAttributedString(attributedString: isF
-                ? NSAttributedString(string: s, attributes: [.font: header ? bold : font, .foregroundColor: color])
-                : cellText(s, font: header ? bold : font, bold: bold, mono: mono, color: ink, accent: accent))
+            let a = NSMutableAttributedString(attributedString: cellText(s, font: header ? bold : font, bold: bold, mono: mono, color: ink, accent: accent))
             let p = NSMutableParagraphStyle()
             p.alignment = col < aligns.count ? aligns[col] : .left
-            if isF, col >= aligns.count || aligns[col] == .left, Double(s) != nil { p.alignment = .right }
             p.lineBreakMode = .byWordWrapping
             a.addAttribute(.paragraphStyle, value: p, range: NSRange(location: 0, length: a.length))
             return a

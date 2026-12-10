@@ -499,3 +499,18 @@ test("```chart 块：解析、按月汇总补齐、拆分、筛选、占比、�
   const out = await tool.run({ table: "订单", type: "line", x: "日期:month", y: [{ fn: "sum", column: "金额" }] }, {} as never);
   assert.match((out as { text: string }).text, /```chart\n订单\ntype: line\nx: 日期:month\ny: sum\(金额\)\n```/);
 });
+
+test("笔记里的 Markdown 表格转成表格：去掉行内标记、推断类型、重名加编号、不是表格时拒绝", async () => {
+  const { plainCell } = await import("../src/tables/embed");
+  assert.equal(plainCell("**加粗** `代码` [[笔记|别名]] [[项目#进度]] [文字](https://x.y) ~~删~~ ==亮== *斜* a_b_c<br>换行"), "加粗 代码 别名 项目 文字 删 亮 斜 a_b_c 换行");
+  const { svc } = service();
+  const md = "| 名称 | 金额 | 日期 | 备注 |\n| --- | ---: | :-: | --- |\n| **苹果** | 12.5 | 2026-12-01 | a\\|b |\n|  |  |  |  |\n| 香蕉 | 3 | 2026-12-02 | `x` |";
+  const t = svc.fromMarkdown("水果", md);
+  assert.equal(t.name, "水果");
+  assert.deepEqual(t.columns.map((c) => [c.name, c.type]), [["名称", "text"], ["金额", "number"], ["日期", "date"], ["备注", "text"]]);
+  const rows = svc.query(t.id, {}).rows;
+  assert.equal(rows.length, 2, "空行跳过");
+  assert.deepEqual(Object.values(rows[0].values), ["苹果", 12.5, "2026-12-01", "a|b"]);
+  assert.equal(svc.fromMarkdown("水果", md).name, "水果 2");
+  assert.throws(() => svc.fromMarkdown("x", "只是一段文字\n第二行"), /不是 Markdown 表格/);
+});

@@ -334,7 +334,7 @@ test("以前放进去的日记模板补上「随心聊」，只补一次", async
   assert.equal(s.read({ path: "模板/日记.md" }).content, "# {{date}}\n\n## 随手记\n");
 });
 
-test("默认模板只放一次；今天的日记；note_read 带公式结果", async () => {
+test("默认模板只放一次；今天的日记", async () => {
   const { s } = service();
   const r = await s.seedTemplates("Mac");
   assert.equal(r.seeded.length, DEFAULT_TEMPLATES.length);
@@ -363,10 +363,6 @@ test("默认模板只放一次；今天的日记；note_read 带公式结果", a
   assert.match(c, /## 明天\n\n记一笔\n$/);
   assert.doesNotMatch(c, /\{\{/);
 
-  await s.saveMd({ path: "账.md", content: "| a | b |\n|---|---|\n| 1 | 2 |\n| 和 | =A2+B2 |", baseRev: 0 }, null);
-  const out = (await t.note_read.run!({ path: "账" }, {} as never)) as { text: string };
-  assert.match(out.text, /=A2\+B2/);
-  assert.match(out.text, /\| 和 \| 3 \|/);
 });
 
 test("模板：每种类型一个；新加的默认模板补放一次；过时的旧模板一次性进回收站", async () => {

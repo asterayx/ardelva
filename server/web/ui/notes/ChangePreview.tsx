@@ -6,7 +6,6 @@ import type { EditorView } from "@codemirror/view";
 import { Check, MessageSquare, Sparkles, X } from "lucide-react";
 import { blockDiff, compactDiff, lineDiff } from "../../lib/linediff";
 import { Markdown } from "../../markdown/Markdown";
-import { computeTablesInMarkdown } from "../../../src/notes/formula";
 import { t } from "../../lib/i18n";
 
 export interface ChangeRequest {
@@ -123,10 +122,10 @@ export function ChangePreview({ req, onClose, onAdjust }: { req: ChangeRequest; 
   );
 }
 
-/// 预览用：公式表格算出结果，[[双链]] 显示成文字，开头的属性显示成代码块
+/// 预览用：[[双链]] 显示成文字，开头的属性显示成代码块
 function renderable(block: string): string {
   if (/^---\n[\s\S]*\n---$/.test(block)) return "```yaml\n" + block.slice(4, -4) + "\n```";
-  return computeTablesInMarkdown(block)
+  return block
     .replace(/!?\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2")
     .replace(/!?\[\[([^\]]+)\]\]/g, "$1");
 }

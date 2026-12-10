@@ -1409,7 +1409,6 @@ struct NoteDetailView: View {
             t = String(t[end.upperBound...]).trimmingCharacters(in: .newlines)
         }
         t = expandExtensions(t, embed: embed)
-        t = TableFormula.computeTables(in: t)
         // 段落后面缩进的待办 / 列表各占一行（不然 CommonMark 把它们当成段落的续行，挤成一行）
         t = NotePDF.listLines(t)
         let ns = t as NSString

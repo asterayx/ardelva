@@ -486,6 +486,7 @@ const tables: Record<string, string> = {
   "没有叫「{name}」的列": "There's no column called \"{name}\"",
   "没有函数 {name}": "There's no function {name}",
   "括号没有配对": "Unmatched parenthesis",
+  "不是 Markdown 表格": "That isn't a Markdown table",
   "公式是空的": "The formula is empty",
   "公式不完整": "The formula is incomplete",
   "公式写法不对": "The formula isn't written correctly",
