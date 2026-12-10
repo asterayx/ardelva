@@ -500,12 +500,19 @@ final class NotesStore {
 
     /// 对话关联的笔记现在在哪：先按服务器 id 找（改过名也能找到），再按路径
     func localPath(for subject: ConversationSubject) -> String? {
+        // 表格页里开始的对话关联的是表格，不是笔记
+        guard subject.kind != "table" else { return nil }
         if let e = state.entries[subject.id], exists(e.path) { return e.path }
         return exists(subject.path) ? subject.path : nil
     }
 
     /// 服务器接口（回收站、历史版本用）；没登录时为 nil
     var cloudAPI: CloudAPI? { cloud?.api }
+
+    /// 服务器上的笔记 id 对应的本地路径（表格里关联的笔记等；还没同步下来时为 nil）
+    func path(forServerId id: String) -> String? {
+        state.entries[id.uppercased()]?.path
+    }
 
     /// 一篇笔记在服务器上的 id（还没同步上去时为 nil）
     func serverId(_ path: String) -> String? {

@@ -22,6 +22,8 @@ struct WebNoteEditor: UIViewRepresentable {
     var onAI: (NSRange, String?) -> Void = { _, _ in }
     /// 编辑器自己把这篇写进了文件（原生这边不用再存一遍）
     var onSaved: (String) -> Void = { _ in }
+    /// 嵌入的表格（```table 块）里点「打开表格」、关联的行或笔记：/tables/<id>… 或 /notes/<服务器上的 id>
+    var onNav: (String) -> Void = { _ in }
     var readOnly = false
 
     @Environment(\.colorScheme) private var colorScheme
@@ -133,7 +135,21 @@ struct WebNoteEditor: UIViewRepresentable {
         /// 阅读模式里双击选中的文字和范围
         var picked: (text: String, range: NSRange)?
 
-        init(_ parent: WebNoteEditor) { self.parent = parent }
+        private var tablesObserver: NSObjectProtocol?
+
+        init(_ parent: WebNoteEditor) {
+            self.parent = parent
+            super.init()
+            // 服务器上的表格变了：嵌入的表格重新取
+            tablesObserver = NotificationCenter.default.addObserver(forName: .tablesChanged, object: nil, queue: .main) { [weak self] n in
+                let id = n.object as? String
+                Task { @MainActor in self?.page.call("tablesChanged", id.map { $0 as Any } ?? NSNull()) }
+            }
+        }
+
+        deinit {
+            if let tablesObserver { NotificationCenter.default.removeObserver(tablesObserver) }
+        }
 
         // MARK: 笔记清单（网页里的 NoteMeta）
 
@@ -192,6 +208,16 @@ struct WebNoteEditor: UIViewRepresentable {
                 reveal()
             case "api":
                 guard let id = body["id"] as? Int else { return }
+                let path = body["path"] as? String ?? ""
+                if TablesBridge.handles(path) {
+                    // 嵌入的表格：转给服务器（表格只在服务器上）
+                    let method = body["method"] as? String ?? "GET", text = body["body"] as? String
+                    Task { [page] in
+                        let (status, json) = await TablesBridge.forward(method: method, path: path, body: text, base64: nil)
+                        page.call("apiReply", id, status, json)
+                    }
+                    return
+                }
                 let (status, json) = api(method: body["method"] as? String ?? "GET", path: body["path"] as? String ?? "",
                                          body: body["body"] as? String, base64: body["base64"] as? String)
                 page.call("apiReply", id, status, json)
@@ -209,6 +235,8 @@ struct WebNoteEditor: UIViewRepresentable {
                 parent.onAI(r.location == NSNotFound ? selection : r, body["prompt"] as? String)
             case "open":
                 if let t = body["target"] as? String { parent.onOpenLink(t) }
+            case "nav":
+                if let h = body["href"] as? String { parent.onNav(h) }
             case "link":
                 guard let href = body["href"] as? String, !href.isEmpty else { return }
                 if let u = URL(string: href), let s = u.scheme?.lowercased(), ["http", "https", "mailto", "tel"].contains(s) {

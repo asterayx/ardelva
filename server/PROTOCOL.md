@@ -142,7 +142,7 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 
 用户消息可以带 `effort`（`low` / `medium` / `high`）：用户手动选的思考强度，优先于服务器按问题的自动判断；不带或 null 表示自动。服务商不支持思考强度时忽略。
 
-用户消息可以带 `context`（`MessageContext`，Agent 侧栏用）：`{ note?: { id, path }, selection?: 选中的文字, output?: "answer" | "note" | "new_note", anchor?: { selected, before, after } }`。服务端在这一轮的动态上下文里附上：这篇笔记的最新内容（这个对话里已经给过同一版本的只说「没有改动」，最多 2.4 万字）、它 `[[引用]]` 的附件清单、选中的文字，以及结果放哪的要求（`answer` 只回答不改笔记；`note` 用 `note_edit` 改这篇，照常需要用户确认；`note` 且带 `anchor`（网页点 ✨ 时记下的选区或光标，`before` / `after` 是前后各几百字原文）时，模型的回答本身就是要写在那个位置的内容（选中时是替换后的整段），不调用 note_edit，客户端按原文和前后文重新定位后显示改动、用户确认后写入；`new_note` 用 `note_create` 新建并注明来源）。带 `context.note` 新建的随心聊下 `subject: { kind: "note", id, path }`（`Conversation.subject`），笔记页的侧栏据此列出这篇的对话。
+用户消息可以带 `context`（`MessageContext`，Agent 侧栏用）：`{ note?: { id, path }, selection?: 选中的文字, output?: "answer" | "note" | "new_note", anchor?: { selected, before, after } }`。服务端在这一轮的动态上下文里附上：这篇笔记的最新内容（这个对话里已经给过同一版本的只说「没有改动」，最多 2.4 万字）、它 `[[引用]]` 的附件清单、选中的文字，以及结果放哪的要求（`answer` 只回答不改笔记；`note` 用 `note_edit` 改这篇，照常需要用户确认；`note` 且带 `anchor`（网页点 ✨ 时记下的选区或光标，`before` / `after` 是前后各几百字原文）时，模型的回答本身就是要写在那个位置的内容（选中时是替换后的整段），不调用 note_edit，客户端按原文和前后文重新定位后显示改动、用户确认后写入；`new_note` 用 `note_create` 新建并注明来源）。带 `context.note` 新建的随心聊下 `subject: { kind: "note", id, path }`（`Conversation.subject`），笔记页的侧栏据此列出这篇的对话。表格页的侧栏带 `context.table`（见「表格」一节），新建的对话 `subject.kind` 是 `"table"`。
 
 ### `POST /api/conversations/:id/tool-results`
 ```json
@@ -317,10 +317,21 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 | `POST /api/tables/:id/rows/delete` | `{ ids }` → `{ deleted }`。关联到这些行的地方一起断开 |
 | `POST /api/tables/:id/rows/move` | `{ ids, before }`：拖动排序，放到 `before` 这一行前面（null 放最后） |
 | `GET /api/tables/:id/export?format=csv\|xlsx&view=` | 下载（按视图的筛选、排序和显示的列）。CSV 带 BOM |
-| `POST /api/tables/import?filename=&name=&sheet=` | 请求体是 CSV / TSV / .xlsx 文件，新建一张表导入（第一行是列名，列的类型按内容推断）→ `TableMeta` |
+| `POST /api/tables/import?filename=&name=&sheet=&plan=` | 请求体是 CSV / TSV / .xlsx 文件，新建一张表导入 → `TableMeta`。不带 `plan` 时第一行是列名，类型按内容推断；带 `plan`（`ImportPlan` 的 JSON）时按方案导入 |
+| `POST /api/tables/import/preview?filename=&sheet=` | 请求体同上，只预览不导入 → `{ sample: [{ index, cells }]（前 25 行和最后 5 行，带行号）, totalRows, width, plan }`。`plan`（`ImportPlan`，见 `src/tables/importPlan.ts`）是程序猜的方案：`{ name, headerRow, skipRows, skipWhen, columns: [{ source, name, type, keep, time? }], note? }`——表头在第几行（上面的标题行不要）、跳过哪些行、某格正好是哪些文字的行跳过（「合计」）、每列叫什么、什么类型、要不要 |
+| `POST /api/tables/import/suggest` | `{ preview }`（上面的预览，`plan` 可以是用户改过的）→ `ImportPlan`：请模型看预览提整理方案（`note` 是它的说明）。方案先校验（行号、列号在范围内，类型只能是文本、数字、日期、单选、多选、勾选，列名不重复），不合格时把问题告诉模型再试一次，仍不行返回 422。没有模型时 409 |
+| `POST /api/tables/:id/formula/suggest` | `{ prompt, column? }`：一句话写公式。`column` 是正在编辑的公式列。→ `{ formula, name, explain, preview: [{ title, value }] }`（`preview` 是用前 5 行试算的结果）。公式先校验（能解析、不循环引用），不合格时把错误告诉模型再试一次，仍不行 422；不会改表 |
 | `POST /api/tables/:id/import?filename=&sheet=` | 往已有的表追加，按列名对应 → `{ added, skippedCells, unknownColumns }` |
 | `GET /api/tables/backlinks?note=` | 关联到这篇笔记的行：`{ links: [{ table, tableName, column, columnName, rows: [{ id, title }] }] }` |
+| `POST /api/tables/embed` | 笔记里的 ```table 块：`{ source }`（块里的文字：第一行表格名，可加 `view:`、`columns:`、`limit:`，写法见 `src/tables/embed.ts`）→ `{ table, view, columns, rows, total, errors, markdown }`。网页和 App 的编辑器都用它 |
+| `POST /api/tables/chart` | ```chart 块：`{ source }`（块里的文字：第一行表格名，`type: bar\|line\|share`、`x: 列名`（日期列可加 `:month` 等）、`y: sum(列)`（count、sum、avg、min、max，可以几个）、`series: 列名`、`where: 列 = 值`、`view:`、`title:`、`limit:`，写法见 `src/tables/chart.ts`）→ `ChartResult`：`{ table, view, type, stacked, title, x, xKind: date\|number\|category, labels, series: [{ name, values }], format, rows, more, errors, markdown }`。数字用和 `table_query` 分组汇总同一套计算；按月、季度、年时补上没有数据的月份；类别按数值从大到小取前 `limit` 组，日期取最近的；拆分最多 6 组，其余并成「其他」。`markdown` 是文字版（标题和数据表）。笔记、网页对话、表格页的「图表」都用它画；助理用 `table_chart` 工具生成这个块放进回答 |
 | `GET /api/tables/changes?since=` | 增量同步：`{ seq, tables（含 deleted）, rows（每行带 tableId、deleted，最多 2000 条）, more }`。`more` 为 true 时用返回的 `seq` 接着拉 |
+
+表格页的助理侧栏：消息带 `context.table: { id, name, view?, rows? }`（`rows` 是勾选的行 id，最多 200 个）。服务器在这一轮的上下文里附上表结构、当前视图的筛选和排序，以及勾选的行（最多 50 行），没勾选时当前视图不超过 30 行就全部附上，否则只说行数、让模型用 `table_query` 查。新建的对话 `subject: { kind: "table", id, path: 表名 }`。「让助理添加行」和笔记助理面板的「加进表格…」都是发给助理的一条普通消息（把文字或附件按表的列整理成行，用 `table_insert` 加进去）。
+
+App 里对话回复中的 ```chart 块也用网页的图表组件画（内置网页 `reader.html`），取数的 `POST /api/tables/chart` 由 App 转给服务器，「打开表格」打开 App 的表格页。
+
+iPhone / iPad / Mac App 里的表格页和笔记里嵌入的表格，是网页端同一套代码（内置网页 `tables.html`、`editor.html`）：网页发出的 `/api/tables/…` 请求由 App 带上登录信息转给服务器，表格只在服务器上，本机模式下不能用。
 
 助理的表格工具：`table_list`（说明里附上全部表格的名字、说明和列，助理据此知道该查哪张表）、`table_query`（筛选、排序、搜索，或者 `group_by` + `aggregates` 分组汇总；日期列可以写「列名:month」按月分组，也可以 year、quarter、week、day）、`table_export`（导出成对话里的文件）直接执行；`table_create`、`table_insert`、`table_update`、`table_import`（把对话里的 CSV / Excel 附件导入成表）有副作用，本轮读过外部内容后要用户确认；`table_alter`（改结构、删整张表）和 `table_delete_rows` 每次都需要用户确认。不让模型写 SQL：查询都是结构化的条件，由服务器执行。
 

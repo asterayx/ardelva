@@ -414,6 +414,11 @@ final class CloudSession {
                 if let e = try? dec.decode(PdfExportEvent.self, from: data) { PdfExportStore.shared.apply(e.job) }
             case "meeting_changed":
                 MeetingStore.shared.changed()
+            case "tables_changed":
+                // 表格页、笔记里嵌入的表格重新取（见 TablesBridge）
+                struct TablesChangedEvent: Decodable { var tableId: String? }
+                let e = try? dec.decode(TablesChangedEvent.self, from: data)
+                NotificationCenter.default.post(name: .tablesChanged, object: e?.tableId)
             case "memory_changed":
                 let m = memory
                 Task { await m?.refreshFromCloud() }

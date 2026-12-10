@@ -14,6 +14,9 @@ import { rehypeListNumbers } from "./listNumbers";
 import { t } from "../lib/i18n";
 
 /// 嵌在 App 里（iOS 的 WKWebView）时由宿主接管复制和全屏预览：网页的剪贴板、全屏浮层在那里用不了
+/// ```chart 块怎么画：网页端（web/main.tsx）注册成图表；App 的阅读页等没注册的地方照常显示代码
+export const chartBlock: { render: ((source: string) => ReactNode) | null } = { render: null };
+
 export const MarkdownHost = createContext<{ copy?: (text: string) => void; fullscreen?: (html: string, title: string) => void } | null>(null);
 
 /// Markdown 渲染：GFM（表格、任务列表、删除线、自动链接）+ 公式（KaTeX）+ 代码高亮（Shiki，按需加载）。
@@ -46,6 +49,8 @@ const components: Components = {
     const el = (Array.isArray(children) ? children[0] : children) as ReactElement<{ className?: string; children?: ReactNode }>;
     if (!isValidElement(el)) return <pre>{children}</pre>;
     const lang = /language-([\w+#.-]+)/.exec(el.props.className ?? "")?.[1];
+    // 助理画的图（table_chart）：```chart 块由服务器按表格算数据，这里画出来
+    if (lang === "chart" && chartBlock.render) return chartBlock.render(String(el.props.children ?? ""));
     return <CodeBlock code={String(el.props.children ?? "").replace(/\n$/, "")} lang={lang} />;
   },
   code: ({ children }) => <code className="md-inline-code">{children}</code>,

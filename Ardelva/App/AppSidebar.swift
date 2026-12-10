@@ -8,7 +8,7 @@ import SwiftUI
 
 /// 侧栏里的去处（详情栏显示哪个页面）
 enum SidebarItem: String, Hashable {
-    case chats, notes, plan, translate, memory, tasks, stats, tools, settings
+    case chats, notes, plan, translate, tables, memory, tasks, stats, tools, settings
 
     /// 对应的标签页（「更多」里的几项都算 .more）
     var tab: AppTab {
@@ -17,7 +17,7 @@ enum SidebarItem: String, Hashable {
         case .notes: return .notes
         case .plan: return .plan
         case .translate: return .translate
-        case .memory, .tasks, .stats, .tools, .settings: return .more
+        case .tables, .memory, .tasks, .stats, .tools, .settings: return .more
         }
     }
 
@@ -143,6 +143,7 @@ struct SidebarDetail: View {
         case .notes: NotesHomeView()
         case .plan: PlanView()
         case .translate: NavigationStack { TranslateView().mainMenuButton(title: String(localized: "翻译")) }
+        case .tables: NavigationStack { TablesView().mainMenuButton(title: String(localized: "表格")) }
         case .memory: NavigationStack { MemoryView().mainMenuButton(title: String(localized: "记忆")) }
         case .tasks: NavigationStack { ScheduledTasksView().mainMenuButton(title: String(localized: "定时任务")) }
         case .stats: NavigationStack { RunStatsView().mainMenuButton(title: String(localized: "运行统计")) }
@@ -185,6 +186,8 @@ struct AppSidebar: View {
                               action: { navigate(.translate) })
                 SidebarNavRow(String(localized: "记忆"), icon: "brain.head.profile", active: selection == .memory,
                               action: { navigate(.memory) })
+                SidebarNavRow(String(localized: "表格"), icon: "tablecells", active: selection == .tables,
+                              action: { navigate(.tables) })
                 SidebarNavRow(String(localized: "定时任务"), icon: "alarm", active: selection == .tasks,
                               action: { navigate(.tasks) })
                 SidebarNavRow(String(localized: "运行统计"), icon: "chart.bar", active: selection == .stats,
@@ -1168,6 +1171,7 @@ private struct PhoneMainMenu: View {
                         topRow(item).mainNavReorder(item, order: $navOrder)
                     }
                     row("记忆", icon: "brain.head.profile", item: .memory) { navigate(.memory) }
+                    row("表格", icon: "tablecells", item: .tables) { navigate(.tables) }
                     row("定时任务", icon: "alarm", item: .tasks) { navigate(.tasks) }
                     row("运行统计", icon: "chart.bar", item: .stats) { navigate(.stats) }
 

@@ -32,3 +32,8 @@ body { -webkit-tap-highlight-color: transparent; }
 .md-code-body, .md-code-body pre, .md-code-body code { white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: visible; }
 .md-table { overflow-x: visible; }
 .md .katex-display { overflow: visible; }
+
+/* 表格页（tables.html）：整页由网页排版，表格在里面滚动 */
+body.embed-tables, body.embed-tables #root { height: 100%; }
+html:has(body.embed-tables) { height: 100%; background: var(--bg); }
+body.embed-tables { background: var(--bg); }

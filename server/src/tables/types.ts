@@ -127,3 +127,53 @@ export const LIMITS = {
   cellChars: 10000,
   views: 30,
 };
+
+/// 笔记里 ```table 块的结果（POST /api/tables/embed）
+export interface TableEmbedResult {
+  table: { id: string; name: string } | null;
+  view: { id: string; name: string } | null;
+  /// 要显示的列（按顺序）
+  columns: Column[];
+  rows: RowOut[];
+  total: number;
+  /// 写错的地方（已忽略）
+  errors: string[];
+  /// 给 App 编辑器显示的 Markdown
+  markdown: string;
+}
+
+export interface FormulaSuggestion {
+  formula: string;
+  /// 建议的列名
+  name: string;
+  /// 一句话说明公式在算什么
+  explain: string;
+  /// 用前几行试算的结果
+  preview: { title: string; value: string }[];
+}
+
+/// ```chart 块算好的数据（src/tables/chart.ts 说明写法）
+export interface ChartResult {
+  table: { id: string; name: string } | null;
+  view: { id: string; name: string } | null;
+  type: "bar" | "line" | "share";
+  /// 标题（块里写的，或按统计内容生成的）
+  title: string;
+  /// 横轴是什么：列名（按月时带「（月）」）
+  x: string;
+  /// 横轴是日期、数字还是类别（日期、数字按顺序排，不按大小）
+  xKind: "date" | "number" | "category";
+  labels: string[];
+  series: { name: string; values: (number | null)[] }[];
+  /// 拆分出的几组可以叠起来画（计数、合计按拆分列分组时）
+  stacked: boolean;
+  /// 数值的显示格式（统计的是数字列的合计、平均等时沿用那一列的格式）
+  format: NumberFormat | null;
+  /// 参与统计的行数
+  rows: number;
+  /// 超出 limit 没画出来的组数
+  more: number;
+  errors: string[];
+  /// 没有图形时显示的 Markdown（标题和数据表）
+  markdown: string;
+}

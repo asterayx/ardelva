@@ -206,6 +206,37 @@ final class EmbedPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         return nil
     }
 
+    // 网页里的 prompt() / confirm()（例如表格页给视图改名）：用系统的提示框
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo) async -> String? {
+        guard let host = Self.presenter(webView) else { return nil }
+        return await withCheckedContinuation { cont in
+            let alert = UIAlertController(title: nil, message: prompt, preferredStyle: .alert)
+            alert.addTextField { $0.text = defaultText }
+            alert.addAction(UIAlertAction(title: String(localized: "取消"), style: .cancel) { _ in cont.resume(returning: nil) })
+            alert.addAction(UIAlertAction(title: String(localized: "好"), style: .default) { [weak alert] _ in
+                cont.resume(returning: alert?.textFields?.first?.text ?? "")
+            })
+            host.present(alert, animated: true)
+        }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo) async -> Bool {
+        guard let host = Self.presenter(webView) else { return false }
+        return await withCheckedContinuation { cont in
+            let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: String(localized: "取消"), style: .cancel) { _ in cont.resume(returning: false) })
+            alert.addAction(UIAlertAction(title: String(localized: "好"), style: .default) { _ in cont.resume(returning: true) })
+            host.present(alert, animated: true)
+        }
+    }
+
+    /// 弹提示框用的界面：网页所在窗口最上面的那个
+    private static func presenter(_ webView: WKWebView) -> UIViewController? {
+        var vc = webView.window?.rootViewController
+        while let p = vc?.presentedViewController { vc = p }
+        return vc
+    }
+
     /// 调 async 函数并等它完成（例如离开编辑器前保存）
     func callAsync(_ body: String, done: @escaping () -> Void) {
         guard ready else { done(); return }
@@ -283,6 +314,8 @@ struct WebMarkdownView: UIViewRepresentable {
     @Binding var height: CGFloat
     var onFullscreen: (String, String) -> Void = { _, _ in }
     var onLink: (URL) -> Void = { UIApplication.shared.open($0) }
+    /// 回复里的图表点了「打开表格」（/tables/<id>?view=…）
+    var onNav: (String) -> Void = { _ in }
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -321,7 +354,21 @@ struct WebMarkdownView: UIViewRepresentable {
     @MainActor final class Coordinator: NSObject {
         var parent: WebMarkdownView
         weak var host: Host?
-        init(_ parent: WebMarkdownView) { self.parent = parent }
+        private var tablesObserver: NSObjectProtocol?
+
+        init(_ parent: WebMarkdownView) {
+            self.parent = parent
+            super.init()
+            // 服务器上的表格变了：回复里的图重新取数
+            tablesObserver = NotificationCenter.default.addObserver(forName: .tablesChanged, object: nil, queue: .main) { [weak self] n in
+                let id = n.object as? String
+                Task { @MainActor in self?.host?.page.call("changed", id.map { $0 as Any } ?? NSNull()) }
+            }
+        }
+
+        deinit {
+            if let tablesObserver { NotificationCenter.default.removeObserver(tablesObserver) }
+        }
 
         @objc func tapped(_ g: UITapGestureRecognizer) {
             guard let host else { return }
@@ -343,6 +390,21 @@ struct WebMarkdownView: UIViewRepresentable {
                 parent.onLink(url)
             case "copy":
                 UIPasteboard.general.string = body["text"] as? String
+            case "api":
+                // 回复里的 ```chart 块取数：表格的请求带上登录信息转给服务器，别的不支持
+                guard let id = body["id"] as? Int else { return }
+                let path = body["path"] as? String ?? "", page = host.page
+                guard TablesBridge.handles(path) else {
+                    page.call("apiReply", id, 404, "{\"error\":\"not found\"}")
+                    return
+                }
+                let method = body["method"] as? String ?? "GET", text = body["body"] as? String
+                Task {
+                    let (status, json) = await TablesBridge.forward(method: method, path: path, body: text, base64: nil)
+                    page.call("apiReply", id, status, json)
+                }
+            case "nav":
+                if let href = body["href"] as? String { parent.onNav(href) }
             case "fullscreen":
                 parent.onFullscreen(body["html"] as? String ?? "", body["title"] as? String ?? "")
             default: break

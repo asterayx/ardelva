@@ -209,7 +209,7 @@ private struct ConversationRow: View {
             }
             HStack(spacing: 6) {
                 if inNote(conversation), let s = conversation.subject {
-                    Label(NotePaths.baseName(s.path).replacingOccurrences(of: ".md", with: ""), systemImage: "doc.text")
+                    Label(NotePaths.baseName(s.path).replacingOccurrences(of: ".md", with: ""), systemImage: s.kind == "table" ? "tablecells" : "doc.text")
                         .labelStyle(.titleAndIcon)
                         .appFont(.caption)
                         .foregroundStyle(Theme.secondaryInk)

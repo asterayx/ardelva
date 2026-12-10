@@ -9,7 +9,13 @@ import "katex/dist/katex.min.css";
 import "./styles.css";
 import { apply } from "./lib/prefs";
 import { App } from "./App";
+import { createElement } from "react";
+import { chartBlock } from "./markdown/Markdown";
+import { ChartBlock } from "./ui/Chart";
 import type { PrintJob } from "./ui/PrintNote";
+
+// 对话里的 ```chart 块画成图（流式输出时等代码停一会儿再取数据）
+chartBlock.render = (source) => createElement(ChartBlock, { source, delay: 400, copy: true });
 
 apply();
 // iOS 聚焦字号小于 16px 的输入框 / 下拉框时会自动放大页面、不缩回来。加 maximum-scale=1 后不再自动放大，

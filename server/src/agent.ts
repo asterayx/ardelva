@@ -120,7 +120,7 @@ export class UserAgent extends DurableObject<Env> {
       schedule: () => this.schedule(),
       extraTools: () => [...this.tasks.tools(), ...this.notes.tools(), ...this.tables.tools(), ...this.skills.tools(), ...this.calendar.tools(), ...this.mail.tools()],
       skillsSection: () => this.skills.section(this.lang),
-      pageContext: async (c, history) => this.notes.contextFor(c, history),
+      pageContext: async (c, history) => [this.notes.contextFor(c, history), this.tables.contextFor(c)].filter(Boolean).join("\n\n"),
       pageFiles: (c) => this.notes.filesFor(c),
       finished: (run, status, lastText) => {
         if (run.trigger !== "scheduled") return;
@@ -196,6 +196,7 @@ export class UserAgent extends DurableObject<Env> {
       },
       readBlob: (k) => this.readBlob(k),
       lang: () => this.lang,
+      complete: (system, user, signal) => complete(this.assistDeps(), { system, user, label: "表格", effort: "low" }, () => undefined, signal ?? new AbortController().signal),
     });
     this.tables.init();
     this.recent = new RecentService({

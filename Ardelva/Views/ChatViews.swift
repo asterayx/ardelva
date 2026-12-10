@@ -1137,18 +1137,28 @@ struct ReplyTextView: View {
     @State private var lastShown = Date.distantPast
     @State private var pending: Task<Void, Never>?
 
+    /// 回复里的图表点了「打开表格」
+    @State private var table: TableLink?
+
     private struct WebPage: Identifiable {
         let id = UUID()
         let html: String
         let title: String
     }
 
+    private struct TableLink: Identifiable {
+        let path: String
+        var id: String { path }
+    }
+
     var body: some View {
-        // 和网页端同一套渲染（App 内置的网页，见 Design/Markdown/WebEmbed.swift）
+        // 和网页端同一套渲染（App 内置的网页，见 Design/Markdown/WebEmbed.swift）；```chart 块画成图，数据来自服务器上的表格
         WebMarkdownView(text: shown ?? text, height: $height,
-                        onFullscreen: { html, title in web = WebPage(html: html, title: title) })
+                        onFullscreen: { html, title in web = WebPage(html: html, title: title) },
+                        onNav: { href in if href.hasPrefix("/tables") { table = TableLink(path: href) } })
             .frame(height: height)
             .fullScreenCover(item: $web) { WebPreviewScreen(html: $0.html, title: $0.title) }
+            .sheet(item: $table) { TablesSheet(start: $0.path) }
             .onChange(of: text) { _, new in
                 pending?.cancel()
                 let wait = 0.25 - Date().timeIntervalSince(lastShown)
