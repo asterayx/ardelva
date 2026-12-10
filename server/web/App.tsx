@@ -16,6 +16,7 @@ import { watchRuns } from "./lib/runWatch";
 import { adoptLanguage, t } from "./lib/i18n";
 import { useStore } from "./lib/store";
 import { useSidebar } from "./lib/sidebar";
+import { onShellOpen } from "./lib/shell";
 import symbol from "./symbol.svg";
 import { ToastHost } from "./ui/common";
 
@@ -158,6 +159,9 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
   const tree = useSidebar((s) => s.tree);
   useEffect(() => { setOpen(false); useSidebar.getState().setTree(false); }, [location, setOpen]);
   useEffect(() => watchRuns(), []);
+  // App 壳：点系统通知打开对应页面
+  const [, navigate] = useLocation();
+  useEffect(() => onShellOpen((path) => navigate(path)), [navigate]);
   // 界面语言属于账号：别的设备改了（或这台浏览器第一次登录）时跟上
   const configVersion = useStore((s) => s.configVersion);
   useEffect(() => { API.config().then((r) => adoptLanguage(r.config.settings.language)).catch(() => undefined); }, [configVersion]);

@@ -170,17 +170,23 @@ function handoffPage(code: string, nonce: string, account: string, otherSignedIn
 <a href="/" style="margin-left:12px;color:#5c5b57">${t.cancel}</a></form></body>`;
 }
 
-interface LoginState { state: string; verifier: string; nonce: string; client: "web" | "ios" | "mac"; returnTo: string; challenge?: string; name?: string }
+/// 走 PKCE 兑换码登录的 App：iOS、Mac 录音助手、Windows（Tauri 壳）、Android（预留）
+const APP_CLIENTS = ["ios", "mac", "windows", "android"] as const;
+type AppClient = typeof APP_CLIENTS[number];
+const isAppClient = (c: unknown): c is AppClient => (APP_CLIENTS as readonly unknown[]).includes(c);
+const DEFAULT_DEVICE_NAME: Record<AppClient, string> = { ios: "iPhone", mac: "Mac", windows: "Windows", android: "Android" };
+
+interface LoginState { state: string; verifier: string; nonce: string; client: "web" | AppClient; returnTo: string; challenge?: string; name?: string }
 
 async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
   const path = url.pathname;
 
-  // 网页 / iOS / Mac 录音助手发起登录（App 走 PKCE 兑换码）
+  // 网页 / iOS / Mac 录音助手 / Windows 发起登录（App 走 PKCE 兑换码）
   if (path === "/auth/login" && req.method === "GET") {
     if (!oidcEnabled(env)) return authError("服务端还没有配置 OIDC（OIDC_ISSUER、OIDC_CLIENT_ID、OIDC_CLIENT_SECRET）。");
     const d = await discover(env);
     const c = url.searchParams.get("client");
-    const client = c === "ios" || c === "mac" ? c : "web";
+    const client = isAppClient(c) ? c : "web";
     const ret = url.searchParams.get("return") ?? "/";
     const st: LoginState = {
       state: randomToken(16), verifier: randomToken(32), nonce: randomToken(16), client,
@@ -191,7 +197,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
       const challenge = url.searchParams.get("challenge") ?? "";
       if (!/^[A-Za-z0-9_-]{43}$/.test(challenge)) return authError("缺少 PKCE challenge");
       st.challenge = challenge;
-      st.name = (url.searchParams.get("device") ?? (client === "mac" ? "Mac" : "iPhone")).slice(0, 60);
+      st.name = (url.searchParams.get("device") ?? DEFAULT_DEVICE_NAME[client]).slice(0, 60);
     }
     const target = new URL(d.authorization_endpoint);
     target.search = new URLSearchParams({
@@ -221,7 +227,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     const profile = { sub: claims.sub, email: claims.email ?? null, name: claims.name ?? claims.username ?? null };
     const clear = setCookie(url, STATE_COOKIE, "", 0);
 
-    if (st.client === "ios" || st.client === "mac") {
+    if (st.client !== "web") {
       // 一次性兑换码交给 App（ASWebAuthenticationSession 接住 ardelva:// 回调），App 再用 PKCE verifier 兑换会话
       const r = await stub.fetch("https://do/internal/auth-code", {
         method: "POST", headers: { "x-user-id": userId },
@@ -244,7 +250,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     return new Response(null, { status: 302, headers });
   }
 
-  // iOS / Mac：用兑换码 + PKCE verifier 换会话令牌
+  // App（iOS / Mac / Windows）：用兑换码 + PKCE verifier 换会话令牌
   if (path === "/auth/redeem" && req.method === "POST") {
     type Redeem = { code?: string; verifier?: string; name?: string; platform?: string };
     const b = await req.json<Redeem>().catch(() => ({} as Redeem));
@@ -252,7 +258,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     if (!t || !b.verifier) return Response.json({ error: "兑换码无效" }, { status: 400 });
     const r = await userStub(env, t.userId).fetch("https://do/internal/redeem", {
       method: "POST", headers: { "x-user-id": t.userId },
-      body: JSON.stringify({ codeId: t.sessionId, secret: t.secret, challenge: await sha256(b.verifier).then((x) => x), name: b.name, platform: b.platform === "mac" ? "mac" : "ios" }),
+      body: JSON.stringify({ codeId: t.sessionId, secret: t.secret, challenge: await sha256(b.verifier).then((x) => x), name: b.name, platform: isAppClient(b.platform) ? b.platform : "ios" }),
     });
     return new Response(r.body, { status: r.status, headers: { "content-type": "application/json; charset=utf-8" } });
   }

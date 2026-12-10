@@ -10,6 +10,8 @@ Ardelva 是一个会动手做事的个人助理，把**助理、知识库、计�
 | 网页版 | React 单页应用，和 App 功能对齐，由服务器一起提供 | `server/web/` |
 | 服务器 | Agent 主循环、记忆、笔记库、日历和邮件聚合、会议转写、代码沙盒。跑在 Cloudflare Workers 上（云端版），也能原样装到客户自己的服务器（私有化版，数据不出域） | `server/` |
 | Mac 录音助手 | 菜单栏小工具，录线上会议的双方声音交给服务器转写 | `Mac/` |
+| Windows 版（开发中） | Tauri 2 壳，直接加载服务器上的网页版，补上系统浏览器登录、托盘等系统能力，见 [Windows/README.md](Windows/README.md) | `Windows/` |
+| Android 版（开发中） | Capacitor 壳，直接加载服务器上的网页版，补上系统浏览器登录、系统通知、设备工具等原生能力，见 [Android/README.md](Android/README.md) | `Android/` |
 
 模型服务可以任选：默认是 **Inkling 2 Small**（`https://tg.asteraix.com/v1`，另预置 Fireworks、AI/ML API），也支持任何 **OpenAI 格式**（`/chat/completions`）或 **Anthropic 格式**（`/messages`）的服务，例如 OpenAI、Claude、DeepSeek、OpenRouter、通义千问、Kimi、智谱、Groq、Ollama 或自建 vLLM。
 
@@ -320,6 +322,8 @@ Extensions/
   Share/                      分享扩展
   Translate/                  「AI 翻译」操作扩展
 Mac/                          Mac 录音助手（菜单栏 App）
+Windows/                      Windows 版（Tauri 2 壳，加载服务器上的网页版）
+Android/                      Android 版（Capacitor 壳，加载服务器上的网页版）
 server/
   src/                        Worker 和 Durable Object：Agent、工具、记忆、笔记、日历、邮件、会议（见 server/README.md「架构」）
   web/                        网页版（Vite + React）

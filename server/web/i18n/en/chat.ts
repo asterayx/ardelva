@@ -293,4 +293,8 @@ export const chat: Record<string, string> = {
   "拖动调整侧栏宽度（双击恢复默认）": "Drag to resize the sidebar (double-click to reset)",
   "双击展开 / 收起": "Double-click to expand / collapse",
   "加载外部图片": "Load external image",
+  "任务已完成": "Task finished",
+  "任务出错了": "Task failed",
+  "需要你确认：{tool}": "Needs your confirmation: {tool}",
+  "这一步要在这台设备上执行，需要你确认。": "This step runs on this device and needs your confirmation.",
 };

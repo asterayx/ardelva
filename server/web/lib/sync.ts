@@ -1,5 +1,8 @@
 // WebSocket 实时同步：hello / lastSeq 续传、resync、心跳、断线重连
-import { APIError, auth, unauthorized } from "./api";
+import { API, APIError, auth, unauthorized } from "./api";
+import { shell, shellNotifyIfAway } from "./shell";
+import { autoRunnable, runShellTool, setDisabledBuiltins, shellToolSpecs } from "./shellTools";
+import { t } from "./i18n";
 import { useNotes } from "./notes";
 import { usePdfExports } from "./pdfExports";
 import { useSuggestions } from "./suggestions";
@@ -19,6 +22,10 @@ class Sync {
   private stopped = true;
   /// 当前打开的对话（resync 时重新拉它的消息）
   openConversation?: string;
+  /// 这台设备的会话 id（hello_ack 给出），用来判断服务器把设备工具交给了谁
+  sessionId: string | null = null;
+  /// 已经开始自动执行的设备工具调用
+  private running = new Set<string>();
 
   start() {
     if (!this.stopped) return;
@@ -71,8 +78,8 @@ class Sync {
     const ws = new WebSocket(`${proto}://${location.host}/api/ws?client=web${token}`);
     this.ws = ws;
     ws.onopen = () => {
-      // 网页不声明设备工具（剪贴板等在卡片上让用户选择「在此设备执行」）；时区用浏览器的
-      ws.send(JSON.stringify({ type: "hello", lastSeq: this.lastSeq, device: { tools: [], timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } }));
+      // 浏览器里不声明设备工具（剪贴板等在卡片上让用户选择「在此设备执行」）；App 壳里上报壳能执行的工具。时区用浏览器的
+      ws.send(JSON.stringify({ type: "hello", lastSeq: this.lastSeq, device: { tools: shellToolSpecs(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } }));
       clearInterval(this.ping);
       this.lastHeard = Date.now();
       // 心跳：30 秒 ping 一次；75 秒什么都没收到（连 pong 都没有）就当连接已经断了（手机休眠、换网络时 close 事件可能一直不来）
@@ -136,6 +143,8 @@ class Sync {
     switch (ev.type) {
       case "hello_ack":
         this.retry = 0;
+        this.sessionId = ev.sessionId ?? null;
+        if (shell) void this.refreshDeviceTools();
         useStore.setState({ connection: "online" });
         if (useNotes.getState().loaded) void useNotes.getState().refresh(); // 断线期间的笔记变化
         if (useSuggestions.getState().loaded) void useSuggestions.getState().refresh(); // 页面修改建议
@@ -173,6 +182,11 @@ class Sync {
         if (run && !run.pending.some((p) => p.callId === ev.call.callId)) {
           s.setRun(ev.convId, { ...run, pending: [...run.pending, ev.call] });
         }
+        // 需要用户确认的（不会自动执行）：窗口不在前台时发系统通知
+        if (!autoRunnable(ev.call, this.sessionId)) {
+          const conv = s.conversations.find((c) => c.id === ev.convId);
+          shellNotifyIfAway(conv?.title || "Ardelva", t("需要你确认：{tool}", { tool: ev.call.detail || ev.call.name }), `/c/${ev.convId}`);
+        }
         break;
       }
       case "memory_changed":
@@ -180,6 +194,7 @@ class Sync {
         break;
       case "config_changed":
         useStore.setState((x) => ({ configVersion: x.configVersion + 1 }));
+        if (shell) void this.refreshDeviceTools();
         break;
       case "pdf_export":
         usePdfExports.getState().set(ev.job);
@@ -211,6 +226,36 @@ class Sync {
       case "error":
         console.warn("服务端：", ev.message);
         break;
+    }
+    if (shell && (ev.type === "hello_ack" || ev.type === "run" || ev.type === "client_call")) this.runDeviceTools();
+  }
+
+  /// App 壳：账号里关掉的内置工具不上报；有变化时发 device 消息
+  private async refreshDeviceTools() {
+    try {
+      const { config } = await API.config();
+      if (setDisabledBuiltins(config.settings.disabledBuiltins ?? []) && this.ws?.readyState === WebSocket.OPEN) {
+        this.ws.send(JSON.stringify({ type: "device", tools: shellToolSpecs(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone }));
+      }
+    } catch { /* 下次连接再试 */ }
+  }
+
+  /// App 壳：服务器交给这台设备、不需要确认的工具调用直接执行，结果交回服务器
+  private runDeviceTools() {
+    const s = useStore.getState();
+    for (const [convId, run] of Object.entries(s.runs)) {
+      for (const p of run?.pending ?? []) {
+        if (this.running.has(p.callId) || s.handled[p.callId] || !autoRunnable(p, this.sessionId)) continue;
+        this.running.add(p.callId);
+        void (async () => {
+          let text: string, isError = false;
+          try { text = await runShellTool(p.name, p.arguments); } catch (e) { text = e instanceof Error ? e.message : String(e); isError = true; }
+          try {
+            await API.toolResult(convId, p.callId, text, isError);
+            useStore.getState().markHandled(p.callId);
+          } catch { this.running.delete(p.callId); /* 重连后 hello_ack 里还会有，再试 */ }
+        })();
+      }
     }
   }
 }

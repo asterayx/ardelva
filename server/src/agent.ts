@@ -684,7 +684,7 @@ export class UserAgent extends DurableObject<Env> {
         return json({ code: await this.sessions.createCode(String(b.challenge ?? ""), String(b.name ?? "iPhone")) });
       }
       case "/internal/redeem": {
-        const r = await this.sessions.redeem(String(b.codeId ?? ""), String(b.secret ?? ""), String(b.challenge ?? ""), b.name ? String(b.name).slice(0, 80) : undefined, b.platform === "mac" ? "mac" : "ios");
+        const r = await this.sessions.redeem(String(b.codeId ?? ""), String(b.secret ?? ""), String(b.challenge ?? ""), b.name ? String(b.name).slice(0, 80) : undefined, ["mac", "windows", "android"].includes(b.platform) ? String(b.platform) : "ios");
         return "error" in r ? fail(r.error, 400) : json(r);
       }
       case "/internal/tasks-feed": {
