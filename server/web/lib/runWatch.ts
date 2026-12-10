@@ -41,7 +41,7 @@ export function watchRuns() {
       const conv = s.conversations.find((c) => c.id === id);
       if (!conv) continue;
       const last = s.messages[id]?.at(-1);
-      // 桌面壳：窗口不在前台时发系统通知（正在打开的对话也发），点了回到这个对话
+      // App 壳：窗口不在前台时发系统通知（正在打开的对话也发），点了回到这个对话
       shellNotifyIfAway(conv.title || t("新对话"), last?.isError ? t("任务出错了") : t("任务已完成"), `/c/${id}`);
       if (id === sync.openConversation) continue;
       const notice: Notice = { convId: id, title: conv.title || t("新对话"), error: !!last?.isError, at: Date.now() };

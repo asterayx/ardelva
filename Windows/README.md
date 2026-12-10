@@ -12,7 +12,7 @@ Tauri 2（WebView2 + Rust）做的壳：窗口里直接打开用户设置的服�
 - **设备工具**：剪贴板读写、本地定时通知、打开链接（需要确认）。服务器把这些工具交给这台电脑时自动执行；账号里关掉的内置工具不上报。定时通知只在 Ardelva 运行时（包括缩在托盘）有效。
 - **证书**：接口请求用系统 TLS（SChannel），WebView2 也用系统证书库，私有化部署的内网 CA 装进 Windows 证书库就能用。
 
-桥接接口（`window.ardelvaShell`、壳的命令）写在 [server/PROTOCOL.md](../server/PROTOCOL.md)「Windows 版（桌面壳）与网页的桥接」，网页那一侧在 `server/web/lib/shell.ts`。
+桥接接口（`window.ardelvaShell`、壳的命令）写在 [server/PROTOCOL.md](../server/PROTOCOL.md)「App 壳与网页的桥接」，网页那一侧在 `server/web/lib/shell.ts`。
 
 安全上，服务器网页只能调用 `shell_login`、`shell_notify`、`shell_device_tool`，连接页只能读写服务器地址（`src-tauri/build.rs` 声明命令，`capabilities/local.json` 和 `src/lib.rs` 的 `allow_server` 分别授权）。
 

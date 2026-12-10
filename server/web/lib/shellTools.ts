@@ -1,4 +1,4 @@
-// 桌面壳能执行的设备工具（剪贴板、本地通知、打开链接）：在 WebSocket hello 里上报，
+// App 壳（Windows、Android）能执行的设备工具（剪贴板、本地通知、打开链接）：在 WebSocket hello 里上报，
 // 服务器选中这台设备时自动执行（需要确认的在对话里的卡片上点「在此设备执行」）。
 // 说明和参数以服务器的 STANDARD_DEVICE_TOOLS 为准，这里只上报名字。浏览器里不上报任何工具。
 import type { ClientToolSpec, PendingCall } from "../../src/protocol";

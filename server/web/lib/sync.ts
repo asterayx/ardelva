@@ -78,7 +78,7 @@ class Sync {
     const ws = new WebSocket(`${proto}://${location.host}/api/ws?client=web${token}`);
     this.ws = ws;
     ws.onopen = () => {
-      // 浏览器里不声明设备工具（剪贴板等在卡片上让用户选择「在此设备执行」）；桌面壳里上报壳能执行的工具。时区用浏览器的
+      // 浏览器里不声明设备工具（剪贴板等在卡片上让用户选择「在此设备执行」）；App 壳里上报壳能执行的工具。时区用浏览器的
       ws.send(JSON.stringify({ type: "hello", lastSeq: this.lastSeq, device: { tools: shellToolSpecs(), timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } }));
       clearInterval(this.ping);
       this.lastHeard = Date.now();
@@ -230,7 +230,7 @@ class Sync {
     if (shell && (ev.type === "hello_ack" || ev.type === "run" || ev.type === "client_call")) this.runDeviceTools();
   }
 
-  /// 桌面壳：账号里关掉的内置工具不上报；有变化时发 device 消息
+  /// App 壳：账号里关掉的内置工具不上报；有变化时发 device 消息
   private async refreshDeviceTools() {
     try {
       const { config } = await API.config();
@@ -240,7 +240,7 @@ class Sync {
     } catch { /* 下次连接再试 */ }
   }
 
-  /// 桌面壳：服务器交给这台设备、不需要确认的工具调用直接执行，结果交回服务器
+  /// App 壳：服务器交给这台设备、不需要确认的工具调用直接执行，结果交回服务器
   private runDeviceTools() {
     const s = useStore.getState();
     for (const [convId, run] of Object.entries(s.runs)) {

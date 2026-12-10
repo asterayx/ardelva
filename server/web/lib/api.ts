@@ -25,7 +25,7 @@ export const auth = {
     h.set("x-ardelva", "1");
   },
   login(returnTo = location.pathname) {
-    // 桌面壳：内置网页里不能做 Google 等登录，交给壳用系统浏览器走 PKCE，拿到设备令牌后壳写回 ardelva.token 并重新载入
+    // App 壳：内置网页里不能做 Google 等登录，交给壳用系统浏览器走 PKCE，拿到设备令牌后壳写回 ardelva.token 并重新载入
     if (shell) { void shellInvoke("shell_login", { returnTo }); return; }
     const fresh = localStorage.getItem(SIGNED_OUT_KEY) === "1" ? "&prompt=login" : "";
     location.href = `/auth/login?return=${encodeURIComponent(returnTo)}${fresh}`;

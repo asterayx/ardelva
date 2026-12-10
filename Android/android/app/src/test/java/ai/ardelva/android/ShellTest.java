@@ -1,0 +1,70 @@
+package ai.ardelva.android;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
+
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.time.ZonedDateTime;
+import org.junit.Test;
+
+public class ShellTest {
+
+    @Test
+    public void normalizesServerAddresses() {
+        assertEquals("https://agent.ardelva.ai", Shell.normalizeServer("agent.ardelva.ai"));
+        assertEquals("https://agent.ardelva.ai", Shell.normalizeServer(" https://Agent.Ardelva.ai/chat?x=1 "));
+        assertEquals("http://10.0.0.5:8787", Shell.normalizeServer("http://10.0.0.5:8787/"));
+        assertEquals("https://a.example", Shell.normalizeServer("https://a.example:443"));
+        assertThrows(IllegalArgumentException.class, () -> Shell.normalizeServer("ftp://x"));
+        assertThrows(IllegalArgumentException.class, () -> Shell.normalizeServer(""));
+    }
+
+    @Test
+    public void originsMatchWebViewUrls() {
+        assertEquals("https://agent.ardelva.ai", Shell.originOf("https://agent.ardelva.ai/c/123#x"));
+        assertEquals("https://localhost", Shell.originOf("https://localhost/index.html"));
+        assertNull(Shell.originOf("about:blank"));
+        assertNull(Shell.originOf(null));
+    }
+
+    @Test
+    public void onlySitePaths() {
+        assertEquals("/c/1", Shell.sitePath("/c/1", "/"));
+        assertEquals("/", Shell.sitePath("//evil.example", "/"));
+        assertEquals("/", Shell.sitePath("https://evil.example", "/"));
+        assertEquals("/", Shell.sitePath(null, "/"));
+    }
+
+    @Test
+    public void pkceChallengeMatchesServerFormat() {
+        String v = Shell.randomVerifier();
+        assertEquals(43, v.length());
+        assertEquals(43, Shell.challengeFor(v).length());
+        // 和服务器 sha256()（server/src/oidc.ts）、Windows 版对同一个字符串的结果一致
+        assertEquals("lOiDq94PMVGkEQVSDfdNvfzUNyHwjkWxgnz5WXCXDCU", Shell.challengeFor("dBjftJeZ4CVP-mJ92K9qXbIfCgVCZFvD84d4ZdB8Ru0"));
+    }
+
+    @Test
+    public void parsesStandardTimes() {
+        ZoneId zone = ZoneId.of("Asia/Shanghai");
+        ZonedDateTime t = Shell.parseLocalTime("2026-12-11 09:30", zone);
+        assertNotNull(t);
+        assertEquals(9, t.getHour());
+        assertEquals(30, t.getMinute());
+        assertNotNull(Shell.parseLocalTime("2026-12-11T09:30:15", zone));
+        ZonedDateTime z = Shell.parseLocalTime("2026-12-11T01:30:00Z", zone);
+        assertEquals(1, z.withZoneSameInstant(ZoneOffset.UTC).getHour());
+        assertNull(Shell.parseLocalTime("明天早上", zone));
+    }
+
+    @Test
+    public void truncatesAndEscapes() {
+        assertEquals("abc", Shell.truncate("abc", 5));
+        assertTrue(Shell.truncate("字".repeat(10), 3).startsWith("字字字\n"));
+        assertEquals("\"a\\\"b\\n\\u003c/script>\"", Shell.js("a\"b\n</script>"));
+    }
+}

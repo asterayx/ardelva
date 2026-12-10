@@ -438,7 +438,7 @@ function callHint(p: PendingCall, canRun: boolean): string {
 function ClientCallCard({ convId, p }: { convId: string; p: PendingCall }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  // 桌面壳里由壳执行（不受网页剪贴板权限、弹窗拦截限制），否则用网页能力
+  // App 壳里由壳执行（不受网页剪贴板权限、弹窗拦截限制），否则用网页能力
   const inShell = shellExecutable(p.name);
   const canRun = inShell || webExecutable.has(p.name);
   const finish = async (text: string, isError: boolean) => {
