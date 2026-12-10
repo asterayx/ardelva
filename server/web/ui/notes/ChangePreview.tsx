@@ -6,7 +6,7 @@ import type { EditorView } from "@codemirror/view";
 import { Check, MessageSquare, Sparkles, X } from "lucide-react";
 import { blockDiff, compactDiff, lineDiff } from "../../lib/linediff";
 import { Markdown } from "../../markdown/Markdown";
-import { t } from "../../lib/i18n";
+import { keys, t } from "../../lib/i18n";
 
 export interface ChangeRequest {
   id: number;
@@ -115,7 +115,7 @@ export function ChangePreview({ req, onClose, onAdjust }: { req: ChangeRequest; 
         {onAdjust && <button className="btn ghost sm" onClick={() => { onClose(false); onAdjust(); }} title={t("回侧栏告诉助理怎么改")}><MessageSquare size={13} />{t("接着调整")}</button>}
         <span className="grow" />
         <button className="btn ghost sm" onClick={close}>{t("放弃")}</button>
-        <button className="btn primary sm" onClick={accept} title="⌘↩"><Check size={13} />{t("接受")}</button>
+        <button className="btn primary sm" onClick={accept} title={keys("⌘↩")}><Check size={13} />{t("接受")}</button>
       </div>
     </div>,
     document.body,
