@@ -87,9 +87,12 @@ const userStub = (env: Env, userId: string) => env.USER.get(env.USER.idFromName(
 const COOKIE = "ardelva_session";
 const STATE_COOKIE = "ardelva_oidc";
 /// 会话令牌：<用户ID>~<会话ID>~<密钥>。服务端只保存密钥的哈希
+export const LEGACY_SESSION = "legacy";
 export const parseToken = (t: string) => {
   const [userId, sessionId, secret] = t.split("~");
   if (!userId || !sessionId || !secret || !/^[A-Za-z0-9_.-]{1,64}$/.test(userId)) return null;
+  // legacy 是 Worker 校验过 AUTH_TOKENS 固定令牌后才给的标记（Durable Object 见到它不再校验会话），令牌里不能自己带
+  if (sessionId === LEGACY_SESSION) return null;
   return { userId, sessionId, secret };
 };
 
@@ -118,7 +121,7 @@ async function authenticate(req: Request, env: Env, url: URL): Promise<Auth> {
     if (t) return t;
     // 旧版：AUTH_TOKENS 里配置的固定令牌
     const legacy = await resolveLegacy(env, bearer);
-    if (legacy) return { userId: legacy, sessionId: "legacy", secret: "" };
+    if (legacy) return { userId: legacy, sessionId: LEGACY_SESSION, secret: "" };
     return { error: "未授权：令牌无效", status: 401 };
   }
   if (cookie) {

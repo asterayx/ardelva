@@ -258,6 +258,15 @@ async function main() {
     assert.equal(blob.status, 403);
     log("isolation ok");
 
+    // 伪造的「legacy」会话：令牌里自己写会话 ID legacy 不能跳过校验（Bearer 和 Cookie 都不行）
+    for (const uid of ["lt-alice01", "tester", "lt-bob02"]) {
+      assert.equal((await bearer(`${uid}~legacy~x`).api("GET", "/me")).status, 401, `伪造 legacy 令牌（${uid}）`);
+      assert.equal((await fetch(BASE + "/api/me", { headers: { cookie: `ardelva_session=${uid}~legacy~x` } })).status, 401);
+    }
+    // 真正的 AUTH_TOKENS 固定令牌照常可用
+    assert.equal((await (await bearer(LEGACY).api("GET", "/me")).json()).userId, "tester");
+    log("forged legacy rejected");
+
     // 4. 别名：IdP 用户接到旧数据（AUTH_TOKENS 的 tester）
     currentUser = { sub: "old-owner", email: "owner@example.com", name: "Owner" };
     const owner = new Browser();
