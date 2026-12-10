@@ -175,6 +175,25 @@ public class ShellPlugin extends Plugin {
         }
     }
 
+    /**
+     * 网页直接跳到 /auth/login（还不认识壳的旧版网页，或者别的入口）时也改走系统浏览器 + PKCE：
+     * 不能在 WebView 里登录，否则 IdP 的页面被 Capacitor 交给外部浏览器，
+     * 回调时那边没有 WebView 里设置的登录状态 cookie，显示「登录状态已失效」。
+     */
+    @Override
+    public Boolean shouldOverrideLoad(Uri url) {
+        String server = activity().server();
+        if (server == null || !server.equals(Shell.originOf(url.toString())) || !"/auth/login".equals(url.getPath())) return null;
+        String client = url.getQueryParameter("client");
+        if (client != null && !client.equals("web")) return null;
+        try {
+            login(server, url.getQueryParameter("return"));
+        } catch (Exception e) {
+            return null;
+        }
+        return true;
+    }
+
     @Override
     protected void handleOnNewIntent(Intent intent) {
         Uri data = intent.getData();
