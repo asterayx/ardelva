@@ -7,6 +7,7 @@ import { localParts, parseLocalDateTime } from "../tasks";
 import { CalDAVClient, CalDAVError, eventHref, type Fetcher } from "./caldav";
 import { GoogleClient, GoogleError, type GEvent } from "./google";
 import type { GoogleAuth } from "../google/auth";
+import { safeFetch } from "../netguard";
 import {
   addDaysStr, deleteOccurrence, editOccurrence, editWhole, newEventICS, occurrences, parseICS, prop, setPartstat, unescapeText,
   type CalTime, type EventFields,
@@ -278,7 +279,7 @@ export class CalendarService {
   }
 
   private async fetchICS(url: string): Promise<{ text: string; hash: string }> {
-    const f = this.d.fetcher ?? ((u: string, i: RequestInit) => fetch(u, i));
+    const f = this.d.fetcher ?? ((u: string, i: RequestInit) => safeFetch(u, i));
     const r = await f(url, { headers: { accept: "text/calendar, */*" }, redirect: "follow" });
     if (!r.ok) throw new CalDAVError(r.status === 404 || r.status === 401 || r.status === 403 ? "地址无效或已重置，请重新复制私密地址" : `HTTP ${r.status}`, r.status);
     const text = await r.text();
@@ -476,7 +477,8 @@ export class CalendarService {
           title: e.title, location: e.location, description: e.description, status: e.status, transparent: e.transparent ? 1 : 0,
           organizer: e.organizer, is_organizer: isOrganizer ? 1 : 0, self_status: !isOrganizer && self ? self.status : null,
           attendees: JSON.stringify(e.attendees.map((x) => ({ email: x.email, name: x.name, status: x.status }))),
-          recurring: o.recurring ? 1 : 0, agent: e.agent ? 1 : 0, etag: r.etag, url: e.url,
+          // 「助理建的」标记只认用户自己组织的事件：别人发来的邀请可以伪造 X-ARDELVA-AGENT，让助理能改删它
+          recurring: o.recurring ? 1 : 0, agent: e.agent && isOrganizer ? 1 : 0, etag: r.etag, url: e.url,
         });
       }
     }

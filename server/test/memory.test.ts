@@ -1,6 +1,7 @@
 // 记忆系统测试：node:sqlite 模拟 SqlStorage，本地 HTTP 服务模拟 /embeddings 和 /rerank，complete() 返回预设的 JSON。
 // 运行：npx tsx --test test/memory.test.ts
 import { test, before, after } from "node:test";
+import { configureNetGuard } from "../src/netguard";
 import assert from "node:assert/strict";
 import { MemoryService, recallQuery, parseOps, parseTerms, chunkText, KeywordScorer, type MemoryItem } from "../src/memory";
 import { retryConfig } from "../src/memory/http";
@@ -9,6 +10,9 @@ import { consolidateSystem, docSummarySystem, chunkContextSystem, extractSystem,
 import { emptyConfig, type Attachment, type ChatMessage, type UserConfig } from "../src/types";
 import type { ToolContext } from "../src/tool";
 import { fakeSql, startMockServer, type MockServer } from "./memory-helpers";
+
+// 测试用本机的模拟服务器
+configureNetGuard({ ALLOW_PRIVATE_HOSTS: "localhost,127.0.0.1" });
 
 let mock: MockServer;
 before(async () => {

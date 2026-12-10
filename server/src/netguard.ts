@@ -1,0 +1,185 @@
+// 出站请求的地址检查（防 SSRF）：助理工具、自定义工具、MCP、模型服务、日历订阅等用户或模型给的地址，
+// 不能指向本机、内网、链路本地（云元数据）等地址。私有化部署时 Worker 跑在客户机器上，
+// 本机端口上还有 wrangler 的调试接口（/cdn-cgi/，可以读写所有存储），必须挡住。
+//
+// 只检查地址本身（IP 字面量和明显的内网域名），每一跳重定向都重新检查；不做 DNS 解析，
+// 指向内网 IP 的公网域名挡不住，私有化部署时建议再在网络层限制出站。
+//
+// 私有化部署要访问内网服务（本机模型、内网 MCP、内网 CalDAV 等）时，在 ALLOW_PRIVATE_HOSTS 里列出：
+//   ALLOW_PRIVATE_HOSTS=ollama.internal,10.0.0.0/8,*.corp.example.com
+// 写 * 表示关闭检查（只建议单人使用的私有化部署）。
+
+export class NetGuardError extends Error {}
+
+let allowAll = false;
+let allowNames: string[] = [];
+let allowSuffixes: string[] = [];
+let allowCIDRs: [number, number][] = [];
+
+/// 从环境变量读允许的内网地址（Worker 和 Durable Object 启动时各调用一次）
+export function configureNetGuard(env: { ALLOW_PRIVATE_HOSTS?: string }) {
+  const items = String(env.ALLOW_PRIVATE_HOSTS ?? "").split(/[\s,]+/).map((s) => s.trim().toLowerCase()).filter(Boolean);
+  allowAll = items.includes("*");
+  allowNames = [];
+  allowSuffixes = [];
+  allowCIDRs = [];
+  for (const it of items) {
+    const cidr = /^(\d+\.\d+\.\d+\.\d+)\/(\d{1,2})$/.exec(it);
+    if (cidr) {
+      const ip = ipv4(cidr[1]);
+      const bits = Number(cidr[2]);
+      if (ip !== null && bits <= 32) allowCIDRs.push([ip, bits]);
+    } else if (it.startsWith("*.")) allowSuffixes.push(it.slice(1));
+    else if (it !== "*") allowNames.push(it.replace(/^\[|\]$/g, ""));
+  }
+}
+
+function ipv4(s: string): number | null {
+  const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(s);
+  if (!m) return null;
+  const p = m.slice(1).map(Number);
+  if (p.some((n) => n > 255)) return null;
+  return ((p[0] << 24) >>> 0) + (p[1] << 16) + (p[2] << 8) + p[3];
+}
+
+const inCIDR = (ip: number, base: number, bits: number) => bits === 0 || (ip >>> (32 - bits)) === (base >>> (32 - bits));
+
+const PRIVATE_V4: [string, number][] = [
+  ["0.0.0.0", 8], ["10.0.0.0", 8], ["100.64.0.0", 10], ["127.0.0.0", 8], ["169.254.0.0", 16], ["172.16.0.0", 12],
+  ["192.0.0.0", 24], ["192.168.0.0", 16], ["198.18.0.0", 15], ["224.0.0.0", 4], ["240.0.0.0", 4],
+];
+
+function privateV4(ip: number): boolean {
+  return PRIVATE_V4.some(([b, bits]) => inCIDR(ip, ipv4(b)!, bits));
+}
+
+/// IPv6 地址展开成 8 段；不是 IPv6 返回 null
+function ipv6Groups(s: string): number[] | null {
+  if (!s.includes(":")) return null;
+  let tail: number[] = [];
+  let head = s;
+  // 末尾是 IPv4 写法（::ffff:1.2.3.4）
+  const v4 = /(\d+\.\d+\.\d+\.\d+)$/.exec(s);
+  if (v4) {
+    const n = ipv4(v4[1]);
+    if (n === null) return null;
+    tail = [n >>> 16, n & 0xffff];
+    head = s.slice(0, -v4[1].length).replace(/:$/, "") || ":";
+    if (head.endsWith(":") && !head.endsWith("::")) head = head.slice(0, -1);
+  }
+  const parts = head.split("::");
+  if (parts.length > 2) return null;
+  const parse = (x: string) => (x ? x.split(":").map((g) => parseInt(g, 16)) : []);
+  const a = parse(parts[0]), b = parts.length === 2 ? parse(parts[1]) : [];
+  const fill = 8 - tail.length - a.length - b.length;
+  if (parts.length === 1 && fill !== 0) return null;
+  if (fill < 0 || [...a, ...b].some((g) => !Number.isFinite(g) || g < 0 || g > 0xffff)) return null;
+  return [...a, ...Array(parts.length === 2 ? fill : 0).fill(0), ...b, ...tail];
+}
+
+function privateV6(g: number[]): boolean {
+  const v4 = (hi: number, lo: number) => privateV4(((hi << 16) >>> 0) + lo);
+  if (g.every((x) => x === 0)) return true;                                     // ::
+  if (g.slice(0, 7).every((x) => x === 0) && g[7] === 1) return true;            // ::1
+  if (g.slice(0, 5).every((x) => x === 0) && (g[5] === 0xffff || g[5] === 0)) return v4(g[6], g[7]); // ::ffff:a.b.c.d / ::a.b.c.d
+  if (g[0] === 0x64 && g[1] === 0xff9b) return v4(g[6], g[7]);                   // NAT64
+  if (g[0] === 0x2002) return v4(g[1], g[2]);                                    // 6to4
+  if ((g[0] & 0xfe00) === 0xfc00) return true;                                   // fc00::/7 唯一本地
+  if ((g[0] & 0xffc0) === 0xfe80) return true;                                   // fe80::/10 链路本地
+  if ((g[0] & 0xff00) === 0xff00) return true;                                   // 组播
+  return false;
+}
+
+const PRIVATE_SUFFIXES = [".localhost", ".local", ".internal", ".lan", ".home.arpa", ".intranet", ".corp", ".localdomain"];
+
+function allowed(host: string): boolean {
+  if (allowAll) return true;
+  if (allowNames.includes(host)) return true;
+  if (allowSuffixes.some((s) => host.endsWith(s))) return true;
+  const ip = ipv4(host);
+  return ip !== null && allowCIDRs.some(([b, bits]) => inCIDR(ip, b, bits));
+}
+
+/// 主机名指向本机 / 内网时返回原因，否则 null
+export function privateHostReason(hostname: string): string | null {
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (allowed(host)) return null;
+  const v4 = ipv4(host);
+  if (v4 !== null) return privateV4(v4) ? "内网或本机地址" : null;
+  const v6 = ipv6Groups(host);
+  if (v6) return privateV6(v6) ? "内网或本机地址" : null;
+  if (/^[\d.]+$/.test(host) || /^0x/i.test(host)) return "地址格式不支持";
+  if (host === "localhost" || PRIVATE_SUFFIXES.some((s) => host.endsWith(s))) return "内网或本机地址";
+  // 不带点的主机名只在内网里能解析（Docker 服务名等）
+  if (!host.includes(".")) return "内网或本机地址";
+  return null;
+}
+
+/// 地址必须是 http(s) 且不指向内网，否则抛出 NetGuardError
+export function assertPublicURL(input: string | URL): URL {
+  let u: URL;
+  try {
+    u = new URL(String(input));
+  } catch {
+    throw new NetGuardError("地址无效");
+  }
+  if (u.protocol !== "https:" && u.protocol !== "http:") throw new NetGuardError("只支持 http(s) 地址");
+  const reason = privateHostReason(u.hostname);
+  if (reason) {
+    throw new NetGuardError(`不能访问 ${u.hostname}：${reason}${allowAll ? "" : "（私有化部署可以在 ALLOW_PRIVATE_HOSTS 里允许）"}`);
+  }
+  return u;
+}
+
+/// 主机名（IMAP 等非 HTTP 连接用）
+export function assertPublicHost(host: string) {
+  const reason = privateHostReason(host);
+  if (reason) throw new NetGuardError(`不能连接 ${host}：${reason}（私有化部署可以在 ALLOW_PRIVATE_HOSTS 里允许）`);
+}
+
+/// 两个主机是否属于同一个站点（重定向后是否还能带上登录信息；iCloud 会从 caldav.icloud.com 跳到 pXX-caldav.icloud.com）
+export function sameSite(a: string, b: string): boolean {
+  if (a === b) return true;
+  const site = (h: string) => {
+    const p = h.toLowerCase().split(".");
+    // example.co.uk、example.com.cn 这类二级后缀多取一段
+    const n = p.length >= 3 && p[p.length - 2].length <= 3 && p[p.length - 1].length === 2 ? 3 : 2;
+    return p.slice(-n).join(".");
+  };
+  return site(a) === site(b);
+}
+
+const REDIRECTS = new Set([301, 302, 303, 307, 308]);
+
+/// 代替 fetch：每一跳（含重定向）都检查地址；跨站重定向时去掉 Authorization / Cookie
+export async function safeFetch(input: string | URL, init: RequestInit = {}): Promise<Response> {
+  let url = assertPublicURL(input);
+  const follow = (init.redirect ?? "follow") === "follow";
+  let method = (init.method ?? "GET").toUpperCase();
+  let body = init.body;
+  const headers = new Headers(init.headers);
+  for (let hop = 0; ; hop++) {
+    const resp = await fetch(url.toString(), { ...init, method, body, headers, redirect: "manual" });
+    const loc = resp.headers.get("location");
+    if (!follow || !REDIRECTS.has(resp.status) || !loc) return resp;
+    try { await resp.body?.cancel(); } catch { /* 忽略 */ }
+    if (hop >= 10) throw new NetGuardError("重定向次数太多");
+    let next: URL;
+    try {
+      next = new URL(loc, url);
+    } catch {
+      throw new NetGuardError("重定向地址无效");
+    }
+    next = assertPublicURL(next);
+    if (!sameSite(url.hostname, next.hostname) || (url.protocol === "https:" && next.protocol === "http:")) {
+      for (const h of ["authorization", "cookie", "proxy-authorization"]) headers.delete(h);
+    }
+    if (resp.status === 303 || ((resp.status === 301 || resp.status === 302) && method === "POST")) {
+      if (method !== "HEAD") method = "GET";
+      body = undefined;
+      headers.delete("content-type");
+      headers.delete("content-length");
+    }
+    url = next;
+  }
+}

@@ -2,6 +2,7 @@
 import { ToolError, truncate, parseHeaderLines, type ToolContext } from "../tool";
 import type { ServiceCategory, ServiceConfig, UserConfig } from "../types";
 import { serviceCategory } from "../types";
+import { safeFetch } from "../netguard";
 
 // MARK: 服务选择（与 AppStore.servicesOf / activeService 一致）
 
@@ -129,7 +130,7 @@ export function describeFetchError(e: unknown): string {
 
 export async function doFetch(url: string | URL, init: RequestInit): Promise<Response> {
   try {
-    return await fetch(url, init);
+    return await safeFetch(url, init);
   } catch (e) {
     throw new ToolError(describeFetchError(e));
   }

@@ -1,5 +1,6 @@
 import type { ChatMessage, Provider, ToolCall } from "../types";
 import { parseHeaderLines } from "../tool";
+import { NetGuardError, safeFetch } from "../netguard";
 
 export interface LLMToolSpec { name: string; description: string; schema: Record<string, unknown> }
 
@@ -109,7 +110,7 @@ export async function fetchWithRetry(url: string, init: RequestInit, signal?: Ab
   for (let i = 0; i < attempts; i++) {
     if (signal?.aborted) throw signal.reason ?? new Error("aborted");
     try {
-      const resp = await fetch(url, { ...init, signal });
+      const resp = await safeFetch(url, { ...init, signal });
       if (resp.ok) return resp;
       const body = await resp.text();
       const err = new LLMError(`HTTP ${resp.status}：${extractErrorMessage(body)}`, resp.status, RETRYABLE.has(resp.status));
@@ -120,6 +121,7 @@ export async function fetchWithRetry(url: string, init: RequestInit, signal?: Ab
       await sleep(wait, signal);
     } catch (e) {
       if (e instanceof LLMError && !e.retryable) throw e;
+      if (e instanceof NetGuardError) throw new LLMError(e.message);
       if (signal?.aborted) throw e;
       lastErr = e;
       if (i === attempts - 1) break;

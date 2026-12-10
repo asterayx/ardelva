@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { nextRun, normalizeSchedule, zonedTime, localParts, describeSchedule, parseLocalDateTime } from "../src/tasks";
-import { exfilRisk } from "../src/runner";
+import { exfilRisk, urlsIn } from "../src/runner";
 import { withContext } from "../src/llm/core";
 import { newMessage } from "../src/types";
 
@@ -71,6 +71,12 @@ test("exfilRisk：带数据的网址需要确认，正常网址放行", () => {
   assert.ok(exfilRisk("https://example.com/x?" + "a=1&".repeat(40), known));
   assert.ok(exfilRisk("https://evil.test/" + "Q".repeat(90), known));
   assert.ok(exfilRisk("https://" + "a".repeat(45) + ".evil.test/", known));
+});
+
+test("urlsIn：从任意工具参数里找出网址", () => {
+  assert.deepEqual(urlsIn({ q: "看看 https://a.test/x?y=1 和 http://b.test/", opts: { list: ["https://c.test/z"] }, n: 3 }),
+    ["https://a.test/x?y=1", "http://b.test/", "https://c.test/z"]);
+  assert.deepEqual(urlsIn({ q: "没有网址" }), []);
 });
 
 test("withContext：动态上下文放在用户消息前面", () => {

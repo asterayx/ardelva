@@ -372,6 +372,11 @@ table.plain .num { text-align: right; }
 .md blockquote { margin: 0 0 1em; padding: 0.1em 0 0.1em 1em; border-left: 3px solid var(--hairline-strong); color: var(--ink-2); }
 .md a { color: var(--accent); }
 .md img { max-width: 100%; border-radius: 10px; margin: 0.4em 0; }
+.md-image-blocked {
+  font: inherit; font-size: 13px; color: var(--ink-3); background: var(--inline-code-bg); border: 1px dashed var(--hairline-strong);
+  border-radius: 8px; padding: 6px 10px; margin: 0.3em 0; cursor: pointer; max-width: 100%; overflow-wrap: anywhere; text-align: left;
+}
+.md-image-blocked:hover { color: var(--ink-2); }
 .md-inline-code {
   font-family: var(--mono); font-size: 0.84em; background: var(--inline-code-bg); padding: 0.12em 0.38em; border-radius: 5px;
   overflow-wrap: anywhere;

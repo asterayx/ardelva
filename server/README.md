@@ -124,7 +124,9 @@ npm run deploy                     # = vite build（网页 + Worker）&& wrangle
 - **对话、记忆、定时任务**：本来就保存在账号的 Durable Object 里，所有设备通过 WebSocket 实时看到同一份。
 - **配置**（服务商、外部服务、自定义工具、MCP、助理设置）：以服务端为准，各设备只提交改动（`POST /api/config/ops`）。改动按条目合并：两台设备分别改了不同的服务商互不影响，同一条目以后到的为准，助理设置按字段合并。服务端广播 `config_changed`，其他设备拉取最新配置。
 - **密钥**：只写不读。任何设备都能设置或清除，但读不回明文，所以在网页上填的 Key 只在服务端使用；语音识别、朗读、翻译扩展等在手机上直接调用的服务需要在手机上也填一次。删除条目时密钥一起删除。
-- **新账号的默认配置**（`src/defaults.ts`，与 iOS 第一次启动一致）：模型 Inkling 2 Small，语音识别 Qwen3-ASR-1.7B、向量化 Qwen3-Embedding-8B、重排 Qwen3-Reranker-4B（都在 `tg.asteraix.com/v1`），网页提取用服务端直接抓取，地图和朗读用手机系统自带的。网页搜索没有免费默认项，需要自己添加。
+- **新账号的默认配置**（`src/defaults.ts`）：模型服务的地址来自 `DEFAULT_LLM_BASE_URL`（云端版在 `wrangler.jsonc` 里设为 `tg.asteraix.com/v1`）：模型 Inkling 2 Small（`DEFAULT_LLM_MODEL` 可改），语音识别 Qwen3-ASR-1.7B、向量化 Qwen3-Embedding-8B、重排 Qwen3-Reranker-4B；不设置时新账号不带模型服务商。网页提取用服务端直接抓取，地图和朗读用手机系统自带的，搜索默认用 Exa / Parallel 的免 Key MCP（`DEFAULT_SEARCH_MCP=off` 关闭）。
+- **出站地址检查**（`src/netguard.ts`）：服务器替用户或助理发出的请求不能访问本机、内网和云元数据地址，重定向每一跳都检查，跨站重定向时去掉 `Authorization` / `Cookie`。私有化部署用 `ALLOW_PRIVATE_HOSTS` 放行内网服务。
+- **登录会话**：`SESSION_IDLE_DAYS`（默认 90）天没用过就失效。`?token=` 只在 `/api/ws` 上接受。从 App 跳到网页（`/auth/handoff`）时，浏览器没登录同一账号会先显示确认页。App 登录一律要求在 IdP 上重新输入。
 - **只属于设备的**：时区（由设备在 WebSocket hello 里上报，定时任务按最近上报的时区）、手机端工具列表（每台设备各自上报，服务端取最近 90 天活跃设备的并集）、外观、自动朗读、云端模式开关。
 
 模型服务（Inkling、Qwen3-Embedding、Qwen3-Reranker）都需要能从公网访问。
