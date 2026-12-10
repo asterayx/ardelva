@@ -7,7 +7,7 @@
 //   5) workerd 的内存（RSS）和数据目录大小
 // 不需要 Cloudflare 账号，不花钱。用法（在 server/ 下）：
 //   npm run build && SANDBOX=off node selfhost/prepare.mjs && node test/loadtest-org.mjs
-//   USERS=200 CHUNKS=20 CHUNK_MS=100 可以调整
+//   USERS=200 CHUNKS=20 CHUNK_MS=100 可以调整；KEEP_DATA=1 跑完保留数据目录（分析存储占用）
 import http from "node:http";
 import { spawn, execSync } from "node:child_process";
 import { mkdtempSync, writeFileSync, rmSync } from "node:fs";
@@ -212,7 +212,8 @@ async function main() {
     try { process.kill(-server.p.pid, "SIGTERM"); } catch { /* 已退出 */ }
     await sleep(3000);
     llm.close();
-    rmSync(dataDir, { recursive: true, force: true });
+    if (process.env.KEEP_DATA) log("数据目录保留在", dataDir);
+    else rmSync(dataDir, { recursive: true, force: true });
   }
 }
 

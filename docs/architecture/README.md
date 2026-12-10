@@ -263,7 +263,7 @@ sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com
 | 方面 | 云端版 | 私有化版 |
 |---|---|---|
 | 扩容 | Cloudflare 自动处理，每个用户的 Durable Object 分布在不同机器上 | 单台服务器。每个用户的数据库只能在一台机器上运行，多机需要按用户分片（未实现） |
-| 运行时 | Cloudflare 生产环境 | Cloudflare 官方的本地运行时（wrangler / workerd）。单个客户 200 人以内没有问题（初步压测和推荐配置见 `server/selfhost/README.md`）。所有用户的 Durable Object 跑在一个 workerd 进程里，主要用一个 CPU 核，不是为大规模多租户设计的 |
+| 运行时 | Cloudflare 生产环境 | Cloudflare 官方的本地运行时（wrangler / workerd）。单个客户 200 人以内没有问题（初步压测、推荐配置和存储容量见 `server/selfhost/README.md`）。所有用户的 Durable Object 跑在一个 workerd 进程里，主要用一个 CPU 核，不是为大规模多租户设计的 |
 | 推送通知 | 有 | 需要 App 所属开发者账号的 APNs 密钥，默认没有；App 打开时照常收到结果 |
 | 数据迁移 | — | 不提供从云端到私有化的数据迁移，私有化部署从空数据开始。iPhone 上的模型和服务配置会在第一次登录时合并上去 |
 | 沙盒隔离 | Cloudflare 的容器隔离 | 普通 Docker 容器（不联网）。企业环境建议加 gVisor 等更强的隔离，并放在单独的机器上 |

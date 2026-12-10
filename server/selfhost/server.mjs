@@ -51,7 +51,12 @@ function startWorker() {
     "--persist-to", resolve(DATA_DIR, "state"),
     "--env-file", ENV_FILE,
     "--show-interactive-dev-session=false", "--live-reload=false", "--log-level", process.env.LOG_LEVEL || "info",
-  ], { cwd: root, stdio: ["ignore", "inherit", "inherit"], detached: true, env: { ...process.env, WRANGLER_SEND_METRICS: "false" } });
+  ], { cwd: root, stdio: ["ignore", "inherit", "inherit"], detached: true, env: {
+    ...process.env, WRANGLER_SEND_METRICS: "false",
+    // wrangler 默认把每个请求的 trace 和日志记到 state/v3/observability 里（本地调试界面用），从不清理：
+    // 每个对话轮次约 160 KB，200 人一年能到几百 GB。私有化部署不用这个界面（/cdn-cgi 也不对外），关掉
+    X_LOCAL_OBSERVABILITY: process.env.X_LOCAL_OBSERVABILITY ?? "false",
+  } });
   log(`Worker 启动中（pid ${worker.pid}，内部端口 ${INTERNAL_PORT}）`);
   worker.on("exit", (code, sig) => {
     worker = null;
