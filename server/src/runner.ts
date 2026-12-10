@@ -11,7 +11,8 @@ import { type AttachmentCache, type LLMResult, completeText, llmClient, parseJSO
 import { classifyEffort, resolveEffort } from "./llm/effort";
 import type { MemoryService } from "./memory";
 import { loadMCPTools, serverTools } from "./tools";
-import { isDefaultSearchMCP, usesDefaultSearch } from "./defaults";
+import { defaultSearchMCPEnabled, isDefaultSearchMCP, usesDefaultSearch } from "./defaults";
+import { defaultExaSearchTool } from "./tools/search";
 import { bytesToBase64 } from "./secure";
 import { langOf, tr, trError } from "./i18n";
 
@@ -706,12 +707,20 @@ export class Runner {
     }
     // 预置的免费搜索 MCP（Exa / Parallel）只在没有配置搜索服务时使用；能用时不再提供只会报「没有配置」的 search_web
     const fallbackSearch = usesDefaultSearch(cfg);
-    const servers = (cfg.mcpServers ?? []).filter((s) => s.enabled && s.url && (fallbackSearch || !isDefaultSearchMCP(s)));
+    // 服务器配了 Exa Key 时，没有搜索服务的账号用它走 Exa 搜索接口（search_web），不再连免 Key 的 Exa MCP
+    const env = this.h.env;
+    const exaKey = fallbackSearch && defaultSearchMCPEnabled(env) ? (env.DEFAULT_EXA_API_KEY ?? "").trim() : "";
+    if (exaKey) {
+      const i = list.findIndex((t) => t.name === "search_web");
+      if (i >= 0) list[i] = defaultExaSearchTool(exaKey);
+    }
+    const servers = (cfg.mcpServers ?? []).filter((s) => s.enabled && s.url && (fallbackSearch || !isDefaultSearchMCP(s))
+      && !(exaKey && isDefaultSearchMCP(s) && /^https:\/\/mcp\.exa\.ai\//i.test(s.url.trim())));
     if (servers.length) {
       this.setStatus(run, "连接 MCP 服务器…");
       const { tools, errors, defaultSearchTools } = await loadMCPTools(servers, (k) => this.h.secret(k));
       errors.forEach((e) => this.note(convId, e));
-      if (defaultSearchTools > 0) {
+      if (defaultSearchTools > 0 && !exaKey) {
         const i = list.findIndex((t) => t.name === "search_web");
         if (i >= 0) { list.splice(i, 1); names.delete("search_web"); }
       }
