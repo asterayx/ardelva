@@ -90,7 +90,7 @@ const COOKIE = "ardelva_session";
 const STATE_COOKIE = "ardelva_oidc";
 const HANDOFF_COOKIE = "ardelva_handoff";
 /// 会话令牌：<用户ID>~<会话ID>~<密钥>。服务端只保存密钥的哈希
-export const LEGACY_SESSION = "legacy";
+const LEGACY_SESSION = "legacy";
 export const parseToken = (t: string) => {
   const [userId, sessionId, secret] = t.split("~");
   if (!userId || !sessionId || !secret || !/^[A-Za-z0-9_.-]{1,64}$/.test(userId)) return null;
