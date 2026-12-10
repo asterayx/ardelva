@@ -53,7 +53,8 @@ struct NotesHomeView: View {
         // 笔记变了：重排待办的到期提醒（没打开提醒时什么都不做）；最底下那篇被删了、移走了就回到文件夹列表
         .onChange(of: notes.items) {
             rescheduleReminders()
-            if let r = root, !notes.exists(r) { root = nil }
+            // 改名、移动了：跟到新位置；真的删掉了才回到列表
+            if let r = root, !notes.exists(r) { root = notes.currentPath(r) }
         }
         .onAppear { rescheduleReminders() }
         // 上次没传完的会议录音接着传
@@ -121,6 +122,19 @@ struct NotesFolderView: View {
                     }
                 }
             } else {
+                if folder.isEmpty, let n = notes.pendingMassDelete {
+                    // 本机一下子少了很多文件：问清楚再从服务器上删除
+                    VStack(alignment: .leading, spacing: 8) {
+                        Label("本机少了 \(n) 个文件，暂时没有从服务器上删除", systemImage: "exclamationmark.triangle")
+                            .appFont(.footnote).foregroundStyle(.orange)
+                        HStack(spacing: 12) {
+                            Button("重新下载") { notes.restoreMissing() }
+                            Button("也从服务器删除", role: .destructive) { notes.confirmMassDelete() }
+                        }
+                        .appFont(.footnote)
+                        .buttonStyle(.bordered)
+                    }
+                }
                 if folder.isEmpty, let e = notes.syncError {
                     // 冲突时点一下打开副本对照；右边的 × 关掉提示
                     HStack(alignment: .top, spacing: 8) {
@@ -534,6 +548,8 @@ struct NoteDetailView: View {
     @State private var newPage: NewPageInit?
     @State private var showJots = false
     @State private var childCount = 0
+    /// 上次算面包屑时的属性块
+    @State private var lastFront = ""
     @Environment(AppStore.self) private var store
 
     struct NewPageInit: Identifiable {
@@ -607,6 +623,11 @@ struct NoteDetailView: View {
                               onTag: { t in save(); nav.append(.tags(t)) },
                               onSelection: { cursor = $0.location; selection = $0 },
                               onAI: { r, instruction in openAgent(r, instruction: instruction) },
+                              onSaved: { saved in
+                                  lastSaved = saved
+                                  let f = String(Self.frontmatter(saved))
+                                  if f != lastFront { refreshTree(); lastFront = f }
+                              },
                               readOnly: reading)
                     .ignoresSafeArea(.container, edges: .bottom)
             } else {
@@ -889,6 +910,25 @@ struct NoteDetailView: View {
             cursor = 0
             selection = NSRange(location: 0, length: 0)
             jump = nil
+            // 上一篇的弹框、提示、助理面板、待确认的改动都不能带到新的一篇上
+            agent = nil
+            change = nil
+            pendingChange = nil
+            pendingAgent = nil
+            errorText = nil
+            pdfNotice = nil
+            pdf = nil
+            webPage = nil
+            renaming = nil
+            newPage = nil
+            showJots = false
+            showChildren = false
+            showProps = false
+            showOutline = false
+            showHistory = false
+            showIconPicker = false
+            pickTemplate = false
+            confirmReset = false
         }
         notes.touchRecent(p)
         takePending()
@@ -938,12 +978,22 @@ struct NoteDetailView: View {
         do {
             try notes.write(path, text)
             lastSaved = text
-            refreshTree()
+            // 面包屑、子页面数只取决于属性（上级）：属性没变就不用扫一遍整个知识库
+            if String(Self.frontmatter(text)) != lastFront { refreshTree() }
         } catch { errorText = String(localized: "保存失败：\(error.localizedDescription)") }
     }
 
     /// 面包屑和子页面数（属性「上级」决定父子关系）
+    /// 笔记开头的属性块（--- … ---），没有时为空
+    static func frontmatter(_ text: String) -> Substring {
+        guard text.hasPrefix("---") else { return "" }
+        let rest = text.dropFirst(3)
+        guard let end = rest.range(of: "\n---") else { return "" }
+        return text[text.startIndex..<end.upperBound]
+    }
+
     private func refreshTree() {
+        lastFront = String(Self.frontmatter(text))
         crumbs = notes.ancestors(of: path)
         childCount = notes.childPages(of: path, NoteTemplates.settings(store.settings)).count
     }

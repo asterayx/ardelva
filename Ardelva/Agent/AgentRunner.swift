@@ -105,8 +105,9 @@ final class AgentRunner {
         if let id = convID ?? runningConversationID { cloud.cancel(id) }
     }
 
-    func answerApproval(_ ok: Bool) {
-        guard let p = pendingApproval else { return }
+    /// 回答确认。id：回答的是哪一个（弹框关掉时可能已经换成了下一个请求，不能把下一个也当成拒绝）
+    func answerApproval(_ ok: Bool, id: UUID? = nil) {
+        guard let p = pendingApproval, id == nil || p.id == id else { return }
         pendingApproval = nil
         p.continuation.resume(returning: ok)
     }

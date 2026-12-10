@@ -308,6 +308,33 @@ final class CloudSession {
 
     private func convUUID(_ s: String) -> UUID? { UUID(uuidString: s) }
 
+    @ObservationIgnored private var deltaBuffer: [CloudDeltaEvent] = []
+    @ObservationIgnored private var deltaFlush: Task<Void, Never>?
+
+    private func flushDeltas() {
+        deltaFlush?.cancel()
+        deltaFlush = nil
+        let list = deltaBuffer
+        deltaBuffer = []
+        // 同一条消息连续的几段一次写进去
+        var i = 0
+        while i < list.count {
+            let first = list[i]
+            var j = i
+            while j + 1 < list.count, list[j + 1].convId == first.convId, list[j + 1].messageId == first.messageId { j += 1 }
+            if let id = convUUID(first.convId) {
+                let group = list[i...j]
+                store.update(first.messageId, in: id) { m in
+                    for e in group {
+                        if let t = e.text { m.text = CloudDeltaEvent.join(m.text, t, at: e.at) }
+                        if let r = e.reasoning { m.reasoning = CloudDeltaEvent.join(m.reasoning ?? "", r, at: e.at) }
+                    }
+                }
+            }
+            i = j + 1
+        }
+    }
+
     private func handle(_ data: Data) async {
         let dec = CloudAPI.decoder()
         guard let header = try? dec.decode(CloudEventHeader.self, from: data) else { return }
@@ -316,6 +343,8 @@ final class CloudSession {
             await helloAcknowledged(ack)
             return
         }
+        // 其他事件按顺序：先把攒着的流式输出写进去
+        if header.type != "delta", !deltaBuffer.isEmpty { flushDeltas() }
         // 持久化事件按 seq 去重
         if let seq = header.seq {
             if seq <= lastSeq { return }
@@ -329,6 +358,7 @@ final class CloudSession {
                 let e = try dec.decode(CloudConversationDeletedEvent.self, from: data)
                 if let id = convUUID(e.convId) {
                     store.removeConversationLocally(id)
+                    dismissApproval(for: id)
                     runs[id] = nil
                     scheduleStoreSave()
                 }
@@ -347,11 +377,15 @@ final class CloudSession {
                 let e = try dec.decode(CloudMessageDeletedEvent.self, from: data)
                 if let id = convUUID(e.convId) { store.removeMessage(e.messageId, in: id) }
             case "delta":
+                // 流式输出一秒几十段：攒 50 毫秒一起写进对话（每段都改一次会让整个对话列表跟着重绘）
                 let e = try dec.decode(CloudDeltaEvent.self, from: data)
                 if let id = convUUID(e.convId) {
-                    store.update(e.messageId, in: id) { m in
-                        if let t = e.text { m.text = CloudDeltaEvent.join(m.text, t, at: e.at) }
-                        if let r = e.reasoning { m.reasoning = CloudDeltaEvent.join(m.reasoning ?? "", r, at: e.at) }
+                    deltaBuffer.append(e)
+                    if deltaFlush == nil {
+                        deltaFlush = Task { [weak self] in
+                            try? await Task.sleep(nanoseconds: 50_000_000)
+                            self?.flushDeltas()
+                        }
                     }
                     if let t = e.text { tts?.replyDelta(convID: id, messageID: e.messageId, text: t) }
                 }
@@ -585,6 +619,8 @@ final class CloudSession {
     }
 
     private func deleteRemote(_ id: UUID) {
+        // 删掉正在跑的对话：服务器会中断任务；这边的确认框、运行状态一起清掉
+        dismissApproval(for: id)
         runs[id] = nil
         guard let api = self.api else { return }
         Task {

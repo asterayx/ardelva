@@ -116,6 +116,8 @@ export interface EditorHandle {
   insertCode(): void;
   /// 整篇换成 text，光标放到 cursor（插入模板用；可以撤销）
   replaceAll(text: string, cursor: number): void;
+  /// 外面（App 的同步）把内容从 base 改成了 next：把这处修改套到编辑器当前内容上，还没存的输入保留
+  rebase(base: string, next: string, cursor?: number): void;
   /// 给光标所在行的待办设到期日（不是待办先变成待办），在 anchor 旁边弹出日期选择器
   setDue(anchor: HTMLElement): void;
   /// 马上保存没保存的修改；编辑器内容和服务器一致时返回 true（导出 PDF 前用）
@@ -468,6 +470,16 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
       if (jumpRef.current) { const sub = jumpRef.current.sub; requestAnimationFrame(() => jumpToSub(sub)); }
       const ps = takePendingSub(note.id);
       if (ps) requestAnimationFrame(() => jumpToSub(ps));
+      const replaceAll = (text: string, cursor: number) => {
+        const old = view.state.doc.toString();
+        // 只替换变了的部分，撤销时更准确
+        let a = 0;
+        while (a < old.length && a < text.length && old[a] === text[a]) a++;
+        let b = 0;
+        while (b < old.length - a && b < text.length - a && old[old.length - 1 - b] === text[text.length - 1 - b]) b++;
+        view.dispatch({ changes: { from: a, to: old.length - b, insert: text.slice(a, text.length - b) }, selection: { anchor: Math.min(cursor, text.length) }, scrollIntoView: true });
+        view.focus();
+      };
       handle?.({
         view,
         saveNow: async () => {
@@ -531,15 +543,14 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
             view.focus();
           });
         },
-        replaceAll: (text, cursor) => {
-          const old = view.state.doc.toString();
-          // 只替换变了的部分，撤销时更准确
-          let a = 0;
-          while (a < old.length && a < text.length && old[a] === text[a]) a++;
-          let b = 0;
-          while (b < old.length - a && b < text.length - a && old[old.length - 1 - b] === text[text.length - 1 - b]) b++;
-          view.dispatch({ changes: { from: a, to: old.length - b, insert: text.slice(a, text.length - b) }, selection: { anchor: Math.min(cursor, text.length) }, scrollIntoView: true });
-          view.focus();
+        replaceAll,
+        rebase: (base, next, cursor) => {
+          const doc = view.state.doc.toString();
+          const local = serverChange(base, doc, null);
+          // 编辑器里没有还没存的输入：和整篇替换一样，光标放到改动处
+          if (!local) { replaceAll(next, cursor ?? view.state.selection.main.head); return; }
+          const change = serverChange(base, next, local);
+          if (change) view.dispatch({ changes: change });
         },
       });
       const pl = takePendingLine(note.id);

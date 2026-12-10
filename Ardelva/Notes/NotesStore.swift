@@ -63,8 +63,21 @@ final class NotesStore {
     var syncError: String?
     /// 上次同步冲突时另存的副本（提示可以点开它，对照后合并、删除）
     var syncConflictPath: String?
+    /// 本机一下子少了很多文件（文件夹被清空、被别的 App 移走等）：先不在服务器上删除，等用户确认
+    var pendingMassDelete: Int?
+    @ObservationIgnored private var allowMassDelete = false
 
     @ObservationIgnored private var state = SyncState()
+    /// 最近改名 / 移动过的路径（旧 → 新）：打开着的页面据此跟到新位置，不退回列表
+    @ObservationIgnored private(set) var movedPaths: [String: String] = [:]
+
+    /// 旧路径现在在哪里（连续改名时一路跟过去）
+    func currentPath(_ old: String) -> String? {
+        var p = old
+        var seen = Set<String>()
+        while let n = movedPaths[p], !seen.contains(p) { seen.insert(p); p = n }
+        return p == old ? nil : (exists(p) ? p : nil)
+    }
     @ObservationIgnored private var again = false
     @ObservationIgnored private var syncTask: Task<Void, Never>?
     @ObservationIgnored private var hashCache: [String: (size: Int, mtime: Date, hash: String)] = [:]
@@ -457,6 +470,8 @@ final class NotesStore {
             : (NotePaths.isMarkdown(from) ? [(from, to)] : [])
         try fm.createDirectory(at: url(to).deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.moveItem(at: url(from), to: url(to))
+        movedPaths[from] = to
+        for (o, n) in moved { movedPaths[o] = n }
         reload()
         for (o, n) in moved { try? relink(old: o, new: n) }
         scheduleSync(after: 1)
@@ -638,10 +653,14 @@ final class NotesStore {
         if isSyncing { again = true; return }
         isSyncing = true
         defer { isSyncing = false }
-        // 换了服务器或账号：从头同步（不删除本地文件，按路径对上）
+        // 换了服务器或账号：从头同步。上一个账号的笔记不能传到新账号里：整个文件夹挪到一边留作备份，
+        // 新账号的笔记重新下载。第一次同步（以前没登录过）时本机已有的笔记照常上传
         let account = api.base + "|" + (cloud.token.split(separator: "~").first.map(String.init) ?? "")
         if state.account != account {
+            if !state.account.isEmpty { setAsidePreviousAccount() }
             state = SyncState(seq: 0, entries: [:], account: account)
+            hashCache = [:]
+            pendingMassDelete = nil
         }
         repeat {
             again = false
@@ -663,6 +682,42 @@ final class NotesStore {
         } while again
         saveState()
         reload()
+    }
+
+    /// 上一个账号的笔记挪到「文稿/笔记（上一个账号 日期）」，不同步、不删除
+    private func setAsidePreviousAccount() {
+        guard let names = try? fm.contentsOfDirectory(atPath: root.path), !names.filter({ !$0.hasPrefix(".") }).isEmpty else { return }
+        let stamp = Date().formatted(.iso8601.year().month().day().dateSeparator(.dash))
+        let base = root.deletingLastPathComponent()
+        var dest = base.appendingPathComponent(String(localized: "笔记（上一个账号 \(stamp)）"), isDirectory: true)
+        var n = 2
+        while fm.fileExists(atPath: dest.path) {
+            dest = base.appendingPathComponent(String(localized: "笔记（上一个账号 \(stamp)）") + " \(n)", isDirectory: true)
+            n += 1
+        }
+        do {
+            try fm.moveItem(at: root, to: dest)
+            try fm.createDirectory(at: root, withIntermediateDirectories: true)
+            syncError = String(localized: "换了账号：上一个账号的笔记已移到「文件」App 里的「\(dest.lastPathComponent)」")
+        } catch {
+            syncError = String(localized: "换了账号，但没能把上一个账号的笔记移开：\(error.localizedDescription)")
+        }
+        reload()
+    }
+
+    /// 确认把本机删掉的那些文件也从服务器上删除（进回收站，30 天内可恢复）
+    func confirmMassDelete() {
+        allowMassDelete = true
+        pendingMassDelete = nil
+        scheduleSync()
+    }
+
+    /// 不删除：从服务器重新下载本机少了的文件
+    func restoreMissing() {
+        pendingMassDelete = nil
+        state.seq = 0
+        saveState()
+        scheduleSync()
     }
 
     private func saveState() {
@@ -742,6 +797,7 @@ final class NotesStore {
             if let e, e.path != m.path, local[e.path] != nil, local[m.path] == nil {
                 try? fm.createDirectory(at: url(m.path).deletingLastPathComponent(), withIntermediateDirectories: true)
                 if (try? fm.moveItem(at: url(e.path), to: url(m.path))) != nil {
+                    movedPaths[e.path] = m.path
                     local[m.path] = local[e.path].map { var x = $0; x.path = m.path; return x }
                     local[e.path] = nil
                     hashCache[e.path] = nil
@@ -759,7 +815,10 @@ final class NotesStore {
             let localHash = it.flatMap { hash(m.path, $0) }
             let unchanged = it == nil || localHash == m.hash || (cur != nil && localHash == cur!.hash)
             if unchanged {
-                if localHash != m.hash { try await download(m, api) }
+                if localHash != m.hash {
+                    // 下载期间本机又改了（或新建了）这个文件：不覆盖，留给上传时三方合并
+                    guard try await download(m, api, expectLocal: localHash) else { continue }
+                }
                 setEntry(m)
             } else if cur == nil {
                 // 本机同一路径有一个没同步过的文件，内容不一样：上传时由服务器合并或另存副本
@@ -769,15 +828,23 @@ final class NotesStore {
         state.seq = ch.seq
     }
 
-    private func download(_ m: CloudNoteMeta, _ api: CloudAPI) async throws {
+    /// 下载并写到本机。expectLocal：开始下载时本机文件的哈希（nil = 没有这个文件）；写入前本机已经变了就不写，返回 false
+    @discardableResult
+    private func download(_ m: CloudNoteMeta, _ api: CloudAPI, expectLocal: String?? = .none) async throws -> Bool {
+        let data: Data
         if m.kind == "md" {
             struct R: Decodable { var content: String? }
             let r: R = try await api.request("GET", "/notes/file?id=\(m.id)")
-            try writeLocal(m.path, data: Data((r.content ?? "").utf8))
+            data = Data((r.content ?? "").utf8)
         } else {
-            let d = try await api.raw("GET", "/notes/raw?id=\(m.id)&download=1", timeout: 300)
-            try writeLocal(m.path, data: d)
+            data = try await api.raw("GET", "/notes/raw?id=\(m.id)&download=1", timeout: 300)
         }
+        if case .some(let expected) = expectLocal {
+            let now = (try? Data(contentsOf: url(m.path))).map(Self.sha256)
+            if now != expected { return false }
+        }
+        try writeLocal(m.path, data: data)
+        return true
     }
 
     // MARK: 上传
@@ -797,6 +864,16 @@ final class NotesStore {
         let localKeys = Set(local.keys.map(NotePaths.key))
         let missing = state.entries.values.filter { !localKeys.contains(NotePaths.key($0.path)) }
 
+        // 一下子少了很多（超过 20 个且超过一半）：多半不是用户一个个删的，先不在服务器上删除，等确认
+        let removals = missing.filter { e in e.kind == "dir" || !newFiles.contains(where: { !$0.isDir && hashes[$0.path] == e.hash }) }
+        let mass = removals.count >= 20 && removals.count * 2 > state.entries.count
+        if mass && !allowMassDelete {
+            pendingMassDelete = removals.count
+        }
+        let holdDeletes = mass && !allowMassDelete
+        if !mass { pendingMassDelete = nil }
+        defer { if !holdDeletes { allowMassDelete = false } }
+
         // 消失的文件：有内容相同的新文件 → 改名；否则删除
         for e in missing {
             try Task.checkCancellation()
@@ -809,6 +886,7 @@ final class NotesStore {
                 if !r.relinked.isEmpty { again = true }   // 服务器改了别的笔记里的链接，再拉一次
                 continue
             }
+            if holdDeletes { continue }
             do {
                 let q = e.kind == "dir" ? "id=\(e.id)" : "id=\(e.id)&baseRev=\(e.rev)"
                 let _: DeleteResult = try await api.request("DELETE", "/notes/file?\(q)")

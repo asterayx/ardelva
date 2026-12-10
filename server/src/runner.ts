@@ -377,6 +377,8 @@ export class Runner {
           },
         });
       } catch (e) {
+        // 对话已经被删掉（删除时会中断任务）：什么都不写，免得留下没有对话的消息
+        if (signal.aborted && !this.store.conversation(convId)) return;
         // 中断时保留已经输出的文字（按普通文本保存，下次回传不带原始 blocks）
         if (streamed) {
           const partial = { ...placeholder, text: streamed, sourceFormat: null };

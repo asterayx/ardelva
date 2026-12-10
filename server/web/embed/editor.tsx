@@ -150,7 +150,7 @@ function App() {
 }
 
 /// 键盘工具栏的按钮
-function cmd(name: string, a?: unknown, b?: unknown): unknown {
+function cmd(name: string, a?: unknown, b?: unknown, c?: unknown): unknown {
   const h = current();
   const view = h?.view;
   if (!h || !view) return false;
@@ -162,6 +162,7 @@ function cmd(name: string, a?: unknown, b?: unknown): unknown {
     case "insertTable": h.insertTable(); break;
     case "insertCode": h.insertCode(); break;
     case "replaceAll": h.replaceAll(String(a ?? ""), Number(b ?? 0)); break;
+    case "rebase": h.rebase(String(a ?? ""), String(b ?? ""), c === undefined ? undefined : Number(c)); break;
     case "jumpTo": h.jumpTo(Number(a ?? 0)); break;
     case "cursor": {
       const pos = Math.min(Math.max(0, Number(a ?? 0)), view.state.doc.length);

@@ -478,6 +478,9 @@ struct ProviderEditView: View {
                 Text("额外请求头").appFont(.footnote)
             } footer: {
                 Text("每行一个，格式：Header-Name: value。例如 OpenRouter 的 HTTP-Referer。").appFont(.footnote)
+                if HeaderLines.looksSecret(draft.extraHeaders) {
+                    Text("这里的内容会以明文同步到各设备，密钥请填在上面的 API Key 里").appFont(.footnote).foregroundStyle(.orange)
+                }
             }
         }
         .navigationTitle(draft.name.isEmpty ? String(localized: "服务商") : draft.name)
@@ -653,6 +656,10 @@ struct ServiceEditView: View {
                         .autocorrectionDisabled()
                 } header: {
                     Text("额外请求头（每行 Header: value）").appFont(.footnote)
+                } footer: {
+                    if HeaderLines.looksSecret(draft.extraHeaders) {
+                        Text("这里的内容会以明文同步到各设备，密钥请填在上面的 API Key 里").appFont(.footnote).foregroundStyle(.orange)
+                    }
                 }
             }
 
@@ -834,3 +841,14 @@ private struct SafariView: UIViewControllerRepresentable {
     func updateUIViewController(_ vc: SFSafariViewController, context: Context) {}
 }
 #endif
+
+
+/// 额外请求头里像是放了密钥的（Authorization、*-Key、*Token* 等）：提醒改填到 Key 里（Key 单独加密保存，不随配置明文同步）
+enum HeaderLines {
+    static func looksSecret(_ text: String) -> Bool {
+        text.split(separator: "\n").contains { line in
+            guard let name = line.split(separator: ":", maxSplits: 1).first?.trimmingCharacters(in: .whitespaces).lowercased(), !name.isEmpty else { return false }
+            return name == "authorization" || name == "cookie" || name.contains("key") || name.contains("token") || name.contains("secret") || name.contains("password")
+        }
+    }
+}

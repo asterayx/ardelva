@@ -24,15 +24,18 @@ final class SpeechInput {
     private var remoteConfig: ServiceConfig?
     /// 热词：人名、地名、术语等，用来提高识别准确率
     private var hints: [String] = []
+    /// 正在请求权限、准备录音（还没开始）：这时再点一下不能再开一次（同一个输入装两次监听会崩溃）
+    private var isStarting = false
 
     func toggle(config: ServiceConfig?, hints: [String] = []) {
         if isRecording { stop(); return }
-        guard !isTranscribing else { return }
+        guard !isTranscribing, !isStarting else { return }
         self.hints = hints
+        isStarting = true
         if let config, config.kind != .appleSpeech {
-            Task { await startRecording(config) }
+            Task { await startRecording(config); isStarting = false }
         } else {
-            Task { await startApple(language: config?.language ?? "") }
+            Task { await startApple(language: config?.language ?? ""); isStarting = false }
         }
     }
 
@@ -76,6 +79,7 @@ final class SpeechInput {
             request = req
 
             let input = engine.inputNode
+            input.removeTap(onBus: 0)
             input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
                 req.append(buffer)
             }

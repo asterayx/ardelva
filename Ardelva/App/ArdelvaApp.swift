@@ -119,7 +119,8 @@ struct ContentView: View {
                 notes.reload()
                 notes.scheduleSync(after: 1)
             } else {
-                store.save()
+                // 进后台：等存完再说（之后 App 可能随时被系统结束）
+                store.save(wait: true)
             }
         }
     }

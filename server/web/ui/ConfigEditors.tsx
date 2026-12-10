@@ -70,6 +70,13 @@ function Text({ label, value, onChange, placeholder, mono, type = "text", hint }
   );
 }
 
+/// 额外请求头里像是放了密钥：提醒改填到 Key 里（Key 加密单独保存，请求头随配置明文同步到各设备）
+const headerWarning = (text: string) =>
+  text.split("\n").some((l) => {
+    const name = l.split(":")[0].trim().toLowerCase();
+    return !!name && (name === "authorization" || name === "cookie" || /key|token|secret|password/.test(name));
+  }) ? <span style={{ color: "var(--warning, #c77700)" }}>{t("这里的内容会以明文同步到各设备，密钥请填在上面的 API Key 里")}</span> : undefined;
+
 function Area({ label, value, onChange, placeholder, hint, rows }: { label: string; value: string; onChange: (v: string) => void; placeholder?: string; hint?: ReactNode; rows?: number }) {
   return (
     <label className="field">
@@ -222,7 +229,7 @@ function ProviderModal({ provider, hasKey, onClose, onSave }: { provider: Provid
         </select>
         <span className="hint">{t("按问题自动：简单的问题少想、复杂的任务多想（low / medium / high），回答更快。推理模型不指定时通常按 high 思考。OpenAI 格式发送 reasoning_effort，Anthropic 格式发送 output_config.effort；不支持的服务可能报 400，改回默认即可。")}</span>
       </label>
-      <Area label={t("额外请求头")} rows={2} value={p.extraHeaders} onChange={(v) => set("extraHeaders", v)} placeholder={t("每行一个 Header-Name: value")} />
+      <Area label={t("额外请求头")} rows={2} value={p.extraHeaders} onChange={(v) => set("extraHeaders", v)} placeholder={t("每行一个 Header-Name: value")} hint={headerWarning(p.extraHeaders)} />
       {anthropic && <>
         <Text label="anthropic-version" mono value={p.anthropicVersion} onChange={(v) => set("anthropicVersion", v)} />
         <div className="field"><span>{t("认证方式")}</span>
@@ -315,7 +322,7 @@ function ServiceModal({ service, hasKey, onClose, onSave }: { service: ServiceCo
       {kindFlags.acceptsKey(k) && <SecretField label={kindFlags.needsKey(k) ? "API Key" : t("API Key（可选）")} saved={hasKey} value={key} onChange={setKey} />}
       {cat === "embedding" && <Text label={t("截断维度")} type="number" value={s.dimensions ?? ""} onChange={(v) => set("dimensions", Number(v) || null)} placeholder={t("不截断")} hint={t("Qwen3-Embedding 支持 MRL 截断，例如 1024")} />}
       {(cat === "embedding" || cat === "rerank") && <Switch label={t("套用 Qwen3 检索指令模板")} checked={!!s.qwenTemplate} onChange={(v) => set("qwenTemplate", v)} />}
-      {kindFlags.usesBaseURL(k) && <Area label={t("额外请求头")} rows={2} value={s.extraHeaders} onChange={(v) => set("extraHeaders", v)} placeholder={t("每行一个 Header-Name: value")} />}
+      {kindFlags.usesBaseURL(k) && <Area label={t("额外请求头")} rows={2} value={s.extraHeaders} onChange={(v) => set("extraHeaders", v)} placeholder={t("每行一个 Header-Name: value")} hint={headerWarning(s.extraHeaders)} />}
     </EditModal>
   );
 }

@@ -97,17 +97,24 @@ final class AppStore {
         }
     }
 
-    func save() {
+    func save(wait: Bool = false) {
         let s = Persisted(providers: providers, selectedProviderID: selectedProviderID,
                           conversations: legacyLocalConversations, customTools: customTools,
                           memories: memories, settings: settings, mcpServers: mcpServers,
                           services: services, activeServiceIDs: activeServiceIDs,
                           cloudConversations: conversations)
-        if let d = try? JSONEncoder().encode(s) {
-            try? d.write(to: Self.fileURL, options: .atomic)
+        // 编码、写文件放到后台（对话多了以后要几十毫秒，在主线程上会卡输入）；串行队列保证按顺序写
+        let url = Self.fileURL
+        let write = {
+            if let d = try? JSONEncoder().encode(s) {
+                try? d.write(to: url, options: .atomic)
+            }
         }
+        if wait { Self.writeQueue.sync(execute: write) } else { Self.writeQueue.async(execute: write) }
         didSave?()
     }
+
+    private static let writeQueue = DispatchQueue(label: "ardelva.store.write", qos: .utility)
 
     /// 退出登录：清掉本机缓存的对话
     func clearCloudConversations() {
