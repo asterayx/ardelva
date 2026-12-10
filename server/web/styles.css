@@ -646,7 +646,7 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .note-editor .cm-table-w { margin: 6px 0; cursor: text; position: relative; }
 .note-editor .cm-table-scroll { overflow-x: auto; }
 /* 表格工具条：鼠标移上去或正在编辑某一格时显示 */
-.note-editor .cm-table-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 2px; margin-bottom: 4px; visibility: hidden; height: 26px; font-family: var(--sans); }
+.note-editor .cm-table-bar { display: flex; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; align-items: center; gap: 2px; margin-bottom: 4px; visibility: hidden; height: 26px; font-family: var(--sans); }
 .note-editor .cm-table-w:hover .cm-table-bar, .note-editor .cm-table-w.active .cm-table-bar { visibility: visible; }
 @media (hover: none) { .note-editor .cm-table-bar { display: none; } .note-editor .cm-table-w.active .cm-table-bar { display: flex; } }
 .note-editor .cm-table-bar button { border: 1px solid var(--hairline); background: var(--card); color: var(--ink-2); font: inherit; font-size: 12px; line-height: 1; padding: 5px 8px; border-radius: 6px; cursor: pointer; }
@@ -654,6 +654,13 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .note-editor .cm-table-bar button.on { background: var(--ink); color: var(--bg); border-color: var(--ink); }
 .note-editor .cm-table-bar button.danger:hover:not(:disabled) { color: var(--danger); }
 .note-editor .cm-table-bar button:disabled { opacity: 0.35; cursor: default; }
+.note-editor .cm-table-bar > * { flex: none; }
+.note-editor .cm-table-w.converting .cm-table-bar { visibility: visible; display: flex; flex-wrap: wrap; height: auto; min-height: 26px; }
+.cm-table-convert { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-2); }
+.cm-table-convert input { font: inherit; font-size: 13px; padding: 4px 8px; border: 1px solid var(--hairline); border-radius: 6px; background: var(--card); color: var(--ink); width: 14em; max-width: 50vw; }
+.cm-table-convert input:focus { outline: none; border-color: var(--accent); }
+.note-editor .cm-table-bar .cm-table-convert button.primary { background: var(--ink); color: var(--bg); border-color: var(--ink); }
+.cm-table-convert .msg { color: var(--danger); }
 .note-editor .cm-table-bar .sep { width: 1px; height: 16px; background: var(--hairline); margin: 0 4px; }
 .note-editor .cm-table-w th, .note-editor .cm-table-w td { min-width: 3em; }
 .note-editor .cm-table-w td:empty::after, .note-editor .cm-table-w th:empty::after { content: "\200b"; }
@@ -790,8 +797,6 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .props-warn { font-size: 12px; color: var(--danger); align-self: center; }
 
 /* 表格公式 */
-.cm-table-w td.cm-formula, .cm-table-w th.cm-formula { font-variant-numeric: tabular-nums; color: var(--accent); }
-.cm-table-w .cm-formula.error { color: var(--danger); }
 
 /* 笔记 AI 编辑 */
 .ai-edit { position: fixed; z-index: 60; width: min(560px, calc(100vw - 24px)); background: var(--card); border: 1px solid var(--hairline-strong); border-radius: var(--radius); box-shadow: 0 8px 32px rgba(30, 28, 24, 0.16); padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; font-family: var(--sans); }

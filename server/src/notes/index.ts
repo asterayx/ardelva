@@ -22,7 +22,6 @@ import { localName, type FolderKind, type NoteLang } from "./lang";
 import type { PropValue } from "./properties";
 import { extractSubpath, headingRename, parseSubpath, rewriteHeadingLinks } from "./structure";
 import type { NoteKind, NoteMeta, SaveResult, TrashEntry } from "./types";
-import { computeTablesInMarkdown, formulaTableResults } from "./formula";
 import { GROUP_LABEL, GROUP_ORDER, DUE_SYSTEM, compareTasks, dateFromWord, dueInText, dueUserMessage, looksTimed, parseDueReply, parseTaskLine, parseTasks, runTaskQuery, setTaskDateInNote, taskGroup, todoCalendar, toggleTask, type DateField, type NoteTask } from "./todo";
 import { DEFAULT_TEMPLATES, DEFAULT_TEMPLATES_EN, OBSOLETE_TEMPLATES, dailyPath, defaultTemplates, noteSettings, nowParts, renderTemplate, templatePath, type NoteSettings } from "./template";
 export type { NoteKind, NoteMeta, SaveResult, TrashEntry, TrashItem } from "./types";
@@ -1374,8 +1373,7 @@ export class NotesService {
         const due = this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'md' AND indexed_rev < rev LIMIT 10");
         if (!due.length) break;
         for (const r of due) {
-          // 表格公式按计算结果进知识库
-          await this.d.index(r.id, r.path, computeTablesInMarkdown(r.content ?? "", { today: this.today() }));
+          await this.d.index(r.id, r.path, r.content ?? "");
           this.d.sql.exec("UPDATE notes SET indexed_rev = ? WHERE id = ?", r.rev, r.id);
         }
       }
@@ -1721,8 +1719,7 @@ export class NotesService {
             if (part === null) throw new ToolError(`「${r.path}」里没有「${sub}」`);
             return { text: `# ${r.path}#${sub}\n\n${truncate(part, 30000)}` };
           }
-          const results = formulaTableResults(r.content ?? "", { today: this.today() });
-          return { text: `# ${r.path}\n\n${truncate(r.content ?? "", 30000)}${results ? `\n\n---\n（笔记里的表格存的是公式，下面是计算结果，只供参考，修改时请改原文里的公式）\n\n${results}` : ""}` };
+          return { text: `# ${r.path}\n\n${truncate(r.content ?? "", 30000)}` };
         },
       },
       {

@@ -3,7 +3,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildPrintJob, pdfFileName, PRINT_ORIGIN } from "../src/notes/pdf";
 
-test("buildPrintJob：嵌入展开、图片写成文件、公式表格算好、去掉属性和查询块", async () => {
+test("buildPrintJob：嵌入展开、图片写成文件、表格原样、去掉属性和查询块", async () => {
   const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
   const content = "---\ntags: [a]\n---\n正文 [[客户|客户背景]] %%备注%%\n\n![[客户]]\n\n![[图.png]]\n\n![[图.png|300]]\n\n| a | b |\n| - | - |\n| 2 | =A2*3 |\n\n```tasks\nnot done\n```\n";
   const reads: string[] = [];
@@ -21,7 +21,7 @@ test("buildPrintJob：嵌入展开、图片写成文件、公式表格算好、�
   assert.match(job.md, /正文 客户背景 \n/);
   assert.match(job.md, /### 客户\n\n老牌工厂/);
   assert.ok(!job.md.includes("tags") && !job.md.includes("备注") && !job.md.includes("```tasks"));
-  assert.match(job.md, /\| 2 \| 6 \|/);
+  assert.match(job.md, /\| 2 \| =A2\*3 \|/);
   // 同一张图只写一次
   assert.equal(files.length, 1);
   assert.equal(files[0].name, "img-1.png");

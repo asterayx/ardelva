@@ -16,7 +16,8 @@ import { xlsxSheets } from "../attach/office";
 import { formulaDeps, parseFormula, rewriteRefs, FormulaError, isErr, toText, type Val } from "./formula";
 import { AGG_FNS, Engine, TableError, aggregate, findColumn, isComputed, needColumn, nextChoiceColor, normalizeValue, parseNumber, type AggFn, type DataSource, type NormalizeCtx } from "./engine";
 import { inferType, parseCSV, toCSV } from "./csv";
-import { parseTableEmbed } from "./embed";
+import { parseTableEmbed, plainCell } from "./embed";
+import { parseTable as parseMdTable } from "../notes/table";
 import { CHART_MAX_SERIES, CHART_TYPES, chartSource, parseChart, type ChartMetric, type ChartType } from "./chart";
 import { PLAN_SYSTEM, applyPlan, checkPlan, planPrompt, previewOf, type ImportPlan, type ImportPreview } from "./importPlan";
 import { trError } from "../i18n";
@@ -972,6 +973,14 @@ export class TablesService {
     return this.get(t.id)!;
   }
 
+  /// 笔记里的 Markdown 表格转成表格（笔记编辑器「转成表格」）：表头是列名，行内 Markdown 只留文字，列的类型按内容推断
+  fromMarkdown(name: string, markdown: string): TableMeta {
+    const lines = markdown.split("\n").filter((l) => l.trim());
+    if (lines.length < 2 || !/^\s*\|?\s*:?-{1,}/.test(lines[1])) throw new TableError("不是 Markdown 表格");
+    const rows = parseMdTable(markdown).rows.map((r) => r.map(plainCell)).filter((r, i) => i === 0 || r.some((c) => c));
+    return this.importNew(name, rows);
+  }
+
   /// 导入前的预览：前几行、最后几行和程序猜的方案
   importPreview(name: string, rows: string[][]): ImportPreview {
     if (!rows.length) throw new TableError("文件是空的");
@@ -1710,6 +1719,7 @@ export class TablesService {
       }
     }
     if (seg[1] === "chart" && m === "POST" && seg.length === 2) { const b = await body(); return json(this.chart(String(b.source ?? ""))); }
+    if (seg[1] === "from-markdown" && m === "POST" && seg.length === 2) { const b = await body(); return json(this.fromMarkdown(String(b.name ?? ""), String(b.markdown ?? ""))); }
     if (seg[1] === "embed" && m === "POST" && seg.length === 2) { const b = await body(); return json(this.embed(String(b.source ?? ""))); }
     if (seg[1] === "changes" && m === "GET") return json(this.changes(Number(url.searchParams.get("since")) || 0));
     if (seg[1] === "backlinks" && m === "GET") return json({ links: this.backlinks(String(url.searchParams.get("note") ?? "").toUpperCase()) });

@@ -49,6 +49,8 @@ export const Tables = {
   /// 笔记里的 ```table 块
   embed: (source: string) => api<TableEmbedResult>("POST", "/tables/embed", { source }),
   /// ```chart 块：算好画图的数据
+  /// 笔记里的 Markdown 表格转成表格（第一行是列名）
+  fromMarkdown: (name: string, markdown: string) => api<TableMeta>("POST", "/tables/from-markdown", { name, markdown }),
   chart: (source: string) => api<ChartResult>("POST", "/tables/chart", { source }),
   suggestFormula: (id: string, prompt: string, column?: string) => api<FormulaSuggestion>("POST", `/tables/${enc(id)}/formula/suggest`, { prompt, column }),
   get: (id: string) => api<TableMeta>("GET", `/tables/${enc(id)}`),

@@ -1,10 +1,9 @@
 // 导出 PDF 前把笔记的 Markdown 整理成通用的 Markdown（网页 ui/PrintNote.tsx 和服务器导出 PDF 共用）：
 // 去掉属性和 %%注释%%、[[双链]] 换成文字、![[图片]] 换成图片、![[笔记]] 嵌入展开（一层）、
-// 提示框 > [!note] 换成带标题的引用、表格公式换成计算结果、查询块（tasks / pages / calendar）去掉。
+// 提示框 > [!note] 换成带标题的引用、查询块（tasks / pages / calendar）去掉。
 
 import { baseName, isMarkdown, resolveLink, splitFrontmatter } from "./paths";
 import { extractSubpath } from "./structure";
-import { computeTablesInMarkdown } from "./formula";
 
 const CALLOUT_NAMES: Record<string, string> = {
   note: "注意", info: "信息", tip: "提示", hint: "提示", important: "重要", success: "完成", check: "完成", done: "完成",
@@ -90,7 +89,7 @@ export async function printableMarkdown(md: string, path: string, src: PrintSour
     // [[链接|别名]] → 别名；[[笔记#标题]] → 笔记 › 标题
     .replace(/\[\[([^\]|]+)(?:\|([^\]]*))?\]\]/g, (_a, target: string, alias?: string) => linkText(target, alias)));
 
-  return computeTablesInMarkdown(listLines(body), { today: src.today });
+  return listLines(body);
 }
 
 const LIST_ITEM = /^([ \t]*)([-*+]|\d{1,9}[.)])[ \t]+\S/;
