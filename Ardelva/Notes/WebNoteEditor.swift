@@ -2,6 +2,16 @@ import SwiftUI
 import UIKit
 import WebKit
 
+/// 编辑器跳转：到「标题 / ^块ID」或某个位置（UTF-16 偏移）
+struct NoteJump: Equatable {
+    /// cursor：把光标放到这里并开始编辑（新建自模板时 {{cursor}} 的位置）
+    /// apply：助理写回的改动接受后，整篇换成新内容（只替换变了的部分，可以撤销，选中改过的地方）
+    /// insert：在光标处插入文字（插入的图片等）
+    enum Target: Equatable { case sub(String), offset(Int), cursor(Int), apply(String), insert(String) }
+    var target: Target
+    var n: Int
+}
+
 /// 笔记编辑器：网页端同一个 CodeMirror 6 实时预览编辑器（App 内置网页 editor.html，见 Design/Markdown/WebEmbed.swift）。
 /// 排版、列表、表格、嵌入、补全和网页完全一样；笔记的读写、附件、查询块由这里用本机的笔记库回答（网页里的 /api/… 请求转到 App）。
 /// 编辑器停止输入 0.8 秒后自动保存：写进文件，同时更新 text（助理、属性等原生功能读它）。

@@ -286,7 +286,6 @@ Ardelva/
     NotesStore.swift          本地 Markdown 文件夹、和服务器的同步（按 id、三方合并、冲突副本）
     NotesViews.swift          笔记首页（文件 / 标签）、文件夹、笔记页
     WebNoteEditor.swift       笔记编辑器：网页端同一个 CodeMirror 6 实时预览编辑器（App 内置网页），读写、附件、查询块由本机笔记库回答
-    NoteEditor.swift          旧的 TextKit 编辑器（逐步退役）和编辑器共用的类型
     NoteAgent.swift           笔记助理面板；NoteChangeSheet / LineDiff 改动预览
     NoteTodo*.swift           待办规则和视图；NoteCalendarQuery 日程块；NotePages 页面查询块
     NoteTemplates / NotePageTypes / NoteJournal   模板、页面类型、今日手帐
