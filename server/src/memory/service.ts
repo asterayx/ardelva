@@ -19,6 +19,9 @@ import {
   EmbeddingClient, KeywordScorer, RerankClient, RetrievalHTTP, VectorMath, activeService, embeddingSignature,
 } from "./retrieval";
 import { handleMemoryHTTP } from "./routes";
+
+/// 每轮对话前自动召回最多等多久（毫秒）
+const RECALL_BUDGET = 4000;
 import { langOf, tr, trError, type Lang } from "../i18n";
 
 export interface MemoryDeps {
@@ -434,7 +437,13 @@ export class MemoryService {
     if (!q || !(this.memories.length > r.core.length || this.chunks.length > 0)) return r;
     const st = this.settings;
     const wanted = st.recallMemories + st.recallChunks;
-    const { hits, degraded } = await this.search(q, { limit: wanted * 2, excludeConv: convId, includeCore: false, includeStale: true });
+    // 召回卡住回复：向量 / 重排服务慢时最多等 RECALL_BUDGET，超时这一轮只带核心资料
+    const timedOut = { hits: [] as SearchHit[], degraded: `记忆检索超过 ${RECALL_BUDGET / 1000} 秒，这一轮跳过` };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const { hits, degraded } = await Promise.race([
+      this.search(q, { limit: wanted * 2, excludeConv: convId, includeCore: false, includeStale: true }),
+      new Promise<typeof timedOut>((res) => { timer = setTimeout(() => res(timedOut), RECALL_BUDGET); }),
+    ]).finally(() => { if (timer !== undefined) clearTimeout(timer); });
     r.degraded = degraded;
     const reranked = hits.some((h) => h.rerank != null);
     for (const h of hits) {

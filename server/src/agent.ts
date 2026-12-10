@@ -752,7 +752,7 @@ export class UserAgent extends DurableObject<Env> {
 
   private configChanged() {
     const rev = this.store.bumpConfigRev();
-    this.runner.invalidateTools();
+    this.runner.invalidateTools(true);
     this.emit({ type: "config_changed", rev });
     return rev;
   }
