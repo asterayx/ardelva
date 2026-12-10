@@ -21,7 +21,9 @@ export class MCPError extends ToolError {
 }
 
 const CALL_TIMEOUT = 120_000;
-const LIST_TIMEOUT = 30_000;
+const LIST_TIMEOUT = 15_000;
+const TOOL_LIST_TTL = 10 * 60_000;
+const FAILURE_TTL = 2 * 60_000;
 /// 会话闲置多久后丢弃
 export const MCP_SESSION_TTL = 10 * 60_000;
 
@@ -37,7 +39,27 @@ export class MCPClient {
 
   // MARK: 公开接口
 
+  /// 工具列表缓存：每轮对话都要用，不必每次都请求（服务器配置或令牌改了会换一个客户端）
+  private toolList?: { at: number; tools: MCPToolInfo[] };
+  /// 最近一次失败：一段时间内不再重连，直接报同样的错（连不上的服务器不再每轮拖慢回复）
+  private listFailure?: { at: number; error: unknown };
+
   async listTools(signal?: AbortSignal): Promise<MCPToolInfo[]> {
+    const now = Date.now();
+    if (this.toolList && now - this.toolList.at < TOOL_LIST_TTL) return this.toolList.tools;
+    if (this.listFailure && now - this.listFailure.at < FAILURE_TTL) throw this.listFailure.error;
+    try {
+      const tools = await this.fetchTools(signal);
+      this.toolList = { at: Date.now(), tools };
+      this.listFailure = undefined;
+      return tools;
+    } catch (e) {
+      this.listFailure = { at: Date.now(), error: e };
+      throw e;
+    }
+  }
+
+  private async fetchTools(signal?: AbortSignal): Promise<MCPToolInfo[]> {
     await this.ensureInitialized(signal);
     const tools: MCPToolInfo[] = [];
     let cursor: string | undefined;

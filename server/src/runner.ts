@@ -10,7 +10,7 @@ import type { Store } from "./store";
 import { type AttachmentCache, type LLMResult, completeText, llmClient, parseJSONObject } from "./llm";
 import { classifyEffort, resolveEffort } from "./llm/effort";
 import type { MemoryService } from "./memory";
-import { loadMCPTools, serverTools } from "./tools";
+import { clearMCPSessions, loadMCPTools, serverTools } from "./tools";
 import { defaultSearchMCPEnabled, isDefaultSearchMCP, usesDefaultSearch } from "./defaults";
 import { defaultExaSearchTool } from "./tools/search";
 import { bytesToBase64 } from "./secure";
@@ -70,7 +70,8 @@ export class Runner {
   private callStarted = new Map<string, number>();
   private toolCache = new Map<string, { tools: AgentToolDef[]; at: number }>();
   /// 配置或设备工具变化后调用：下一步重新组装工具列表
-  invalidateTools() { this.toolCache.clear(); }
+  /// 工具变了时重新组装；mcp：用户改了配置，MCP 连接（缓存的工具列表、最近的失败）也重新来
+  invalidateTools(mcp = false) { this.toolCache.clear(); if (mcp) clearMCPSessions(); }
   private blobCache = new Map<string, { b64?: string; text?: string }>();
   /// 用户确认后正在执行的服务端工具调用（callId → 所属对话、取消用的信号）
   private inflight = new Map<string, { convId: string; abort: AbortController }>();
