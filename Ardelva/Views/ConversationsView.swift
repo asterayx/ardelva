@@ -148,7 +148,7 @@ struct ConversationsView: View {
                 }
             }
             .navigationTitle(title)
-            .refreshable { if cloud.isActive { await cloud.syncConversations() } }
+            .refreshable { await cloud.syncConversations() }
             .toolbar {
                 Button { open(UUID()) } label: { Image(systemName: "square.and.pencil") }
                     .accessibilityLabel("新对话")

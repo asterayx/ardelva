@@ -121,7 +121,7 @@ struct NotesFolderView: View {
                     }
                 }
             } else {
-                if folder.isEmpty, cloud.isActive, let e = notes.syncError {
+                if folder.isEmpty, let e = notes.syncError {
                     // 冲突时点一下打开副本对照；右边的 × 关掉提示
                     HStack(alignment: .top, spacing: 8) {
                         Button {
@@ -188,7 +188,7 @@ struct NotesFolderView: View {
                 ContentUnavailableView {
                     Label("还没有笔记", systemImage: "note.text")
                 } description: {
-                    Text("用 Markdown 记录想法，[[双链]] 连接笔记。\n对话里的回答长按可以「存为笔记」，助理也能读写你的笔记。\n\(cloud.isActive ? String(localized: "笔记会和网页、其他设备同步。") : String(localized: "文件在「文件」App > 我的 iPhone > Ardelva > 笔记。"))")
+                    Text("用 Markdown 记录想法，[[双链]] 连接笔记。\n对话里的回答长按可以「存为笔记」，助理也能读写你的笔记。\n\(String(localized: "笔记会和网页、其他设备同步。"))")
                         .appFont(.subheadline)
                 }
             }
@@ -197,7 +197,7 @@ struct NotesFolderView: View {
         .navigationTitle(folder.isEmpty ? String(localized: "知识库") : NotePaths.fileName(folder))
         .mainMenuButton(title: String(localized: "知识库"), folder.isEmpty)
         .refreshable {
-            if cloud.isActive { await notes.sync() } else { notes.reload() }
+            await notes.sync()
             await NoteSuggestionStore.shared.refresh()
         }
         .toolbar {
@@ -215,9 +215,7 @@ struct NotesFolderView: View {
                     Button("快速打开", systemImage: "doc.text.magnifyingglass") { showQuickOpen = true }
                         .keyboardShortcut("o", modifiers: .command)
                     Divider()
-                    if cloud.isActive {
-                        Button("回收站", systemImage: "trash") { showTrash = true }
-                    }
+                    Button("回收站", systemImage: "trash") { showTrash = true }
                     Button("笔记设置", systemImage: "gearshape") { showSettings = true }
                 } label: { Image(systemName: "ellipsis.circle") }
                 .accessibilityLabel("更多")
@@ -397,7 +395,7 @@ struct NotesFolderView: View {
     private var deleteMessage: String {
         guard let it = confirmDelete else { return "" }
         var m = it.isDir ? String(localized: "文件夹里的全部内容都会删除。") : it.isMarkdown ? "" : String(localized: "引用它的笔记里会显示成找不到。")
-        if cloud.isActive { m += String(localized: "其他设备上也会删除。删掉的内容放进回收站，可以恢复。") }
+        m += String(localized: "其他设备上也会删除。删掉的内容放进回收站，可以恢复。")
         return m
     }
 
