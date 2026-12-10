@@ -196,6 +196,7 @@
 "主色" = "Primary";
 "主色用在标题下的线、表头和引用；浅色底纹是表头和引用的底色；强调色给图表用（按顺序，最多 6 个）。" = "The primary color is used for heading rules, table headers and quotes; the light tint is the background of table headers and quotes; accents are for charts (in order, up to 6).";
 "主菜单" = "Main menu";
+"也从服务器删除" = "Delete from server too";
 "习惯" = "Habits";
 "事件流结束，但没有收到响应" = "The event stream ended without a response";
 "云端" = "Cloud";
@@ -435,6 +436,7 @@
 "取消日期" = "Cancelled date";
 "取消核心" = "Remove from core";
 "取消静音" = "Unmute";
+"另一个对话" = "Another conversation";
 "另有 %lld 条还没到开始日期（🛫）" = "%lld more not started yet (🛫)";
 "只删除这一次" = "Delete this event only";
 "只回答" = "Answer only";
@@ -743,6 +745,8 @@
 "按问题自动选择，简单的少想、复杂的多想" = "Chosen per question: less thinking for simple ones, more for complex ones";
 "换一种语言" = "Change language";
 "换了声音输出设备后录不了电脑的声音：%@" = "Can't record your computer's audio after the output device changed: %@";
+"换了账号，但没能把上一个账号的笔记移开：%@" = "You switched accounts, but the previous account's notes couldn't be moved: %@";
+"换了账号：上一个账号的笔记已移到「文件」App 里的「%@」" = "You switched accounts. The previous account's notes were moved to \"%@\" in the Files app";
 "授权在浏览器里完成，完成后回到 App。" = "Authorization happens in the browser. Come back to the app when done.";
 "授权码" = "Authorization code";
 "接受" = "Accept";
@@ -940,6 +944,7 @@
 "本周末" = "This weekend";
 "本地通知" = "Local notifications";
 "本机" = "This device";
+"本机少了 %lld 个文件，暂时没有从服务器上删除" = "%lld files are missing on this device. They haven't been deleted from the server yet";
 "本机提取" = "On-device extraction";
 "本机提取（免费）" = "On-device extraction (free)";
 "本机模式" = "Local mode";
@@ -1196,6 +1201,7 @@
 "笔记在这期间变了，请回助理再写一次" = "The note changed in the meantime. Go back to the assistant and write it again.";
 "笔记设置" = "Notes settings";
 "笔记里" = "In notes";
+"笔记（上一个账号 %@）" = "Notes (previous account %@)";
 "笔记（最外层）" = "Notes (top level)";
 "第 %lld 步" = "Step %lld";
 "第 %lld 行光标处" = "the cursor on line %lld";
@@ -1440,6 +1446,7 @@
 "这篇笔记同步到服务器后就有历史版本了。" = "Version history becomes available once this note syncs to the server.";
 "这篇还没有标题。用 # 开头的行写标题，就会出现在这里。" = "This note has no headings yet. Lines starting with # become headings and show up here.";
 "这篇里没有「%@」" = "\"%@\" isn't in this note";
+"这里的内容会以明文同步到各设备，密钥请填在上面的 API Key 里" = "This is synced to your devices in plain text. Put keys in the API Key field above";
 "进行中" = "Running";
 "连不上或令牌不对：%@" = "Couldn't connect, or the token is wrong: %@";
 "连接" = "Connect";
@@ -1485,6 +1492,7 @@
 "重排" = "Rerank";
 "重排服务不可用（%@）" = "Rerank service unavailable (%@)";
 "重排服务地址无效" = "Invalid rerank service URL";
+"重新下载" = "Download again";
 "重新导入全部历史对话" = "Re-import all past chats";
 "重新打开 App 后切换语言" = "Restart the app to switch language";
 "重新生成" = "Regenerate";
