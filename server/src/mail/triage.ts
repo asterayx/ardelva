@@ -168,6 +168,9 @@ export interface MailNoteInput {
   date: string;
   /// 写进笔记用的语言（账号语言，没有为中文）
   lang?: "zh" | "en";
+  /// 认出的发件人（人页）和组织（[[链接]]，见 notes/entities.ts）：写进属性「人」「组织」
+  person?: string | null;
+  orgs?: string[];
 }
 
 const quoteBlock = (s: string) => s.split("\n").map((l) => (l ? `> ${l}` : ">")).join("\n");
@@ -224,6 +227,8 @@ export function detailNote(o: MailNoteInput): string {
     "---",
     en ? "type: Email" : "type: 邮件",
     `from: "${addr(o.m.from).replace(/"/g, "'")}"`,
+    ...(o.person ? [`${en ? "person" : "人"}: ${JSON.stringify(o.person)}`] : []),
+    ...(o.orgs?.length ? [`${en ? "organization" : "组织"}: ${o.orgs.length === 1 ? JSON.stringify(o.orgs[0]) : `[${o.orgs.map((x) => JSON.stringify(x)).join(", ")}]`}`] : []),
     `date: ${o.date}`,
     `category: ${o.v.category}`,
     `account: ${o.accountName}`,

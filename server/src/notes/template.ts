@@ -318,7 +318,7 @@ tags: [组织]
 
 \`\`\`pages
 type: 人
-where: 组织 包含 {{title}}
+where: 组织 包含 this
 view: list
 \`\`\`
 
@@ -600,7 +600,7 @@ tags: [organization]
 
 \`\`\`pages
 type: Person
-where: organization contains {{title}}
+where: organization contains this
 view: list
 \`\`\`
 

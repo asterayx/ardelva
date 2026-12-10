@@ -336,7 +336,7 @@ enum NoteTemplates {
 
         ```pages
         type: 人
-        where: 组织 包含 {{title}}
+        where: 组织 包含 this
         view: list
         ```
 
@@ -609,7 +609,7 @@ enum NoteTemplates {
 
         ```pages
         type: Person
-        where: organization contains {{title}}
+        where: organization contains this
         view: list
         ```
 

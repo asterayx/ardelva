@@ -582,3 +582,17 @@ test("邮件内容不能伪造分隔标签", () => {
   assert.equal(out.match(/<\/email>/g)?.length, 1);
   assert.ok(out.endsWith("</email>"));
 });
+
+test("详情笔记：认得出的发件人写进属性「人」「组织」", async () => {
+  const box: Box = {
+    users: { "me@gmail.com": "pw" }, gmail: true,
+    messages: [{ uid: 5, date: NOW - HOUR, raw: makeMail({ from: "张三 <zhang@client.com>", subject: "A 项目报价", body: "请报 50 套 A 型号，月底前。", messageId: "<q1@client.com>" }) }],
+  };
+  const { s, notes } = setup(box);
+  await notes.saveMd({ path: "人/张三.md", baseRev: 0, content: "---\ntype: 人\n邮箱: zhang@client.com\n---\n# 张三\n" }, null);
+  await notes.saveMd({ path: "组织/客户公司.md", baseRev: 0, content: "---\ntype: 组织\n网站: https://client.com\n---\n# 客户公司\n" }, null);
+  await s.addAccount({ preset: "gmail", username: "me@gmail.com", password: "pw" });
+  await s.checkAll();
+  const detail = text(notes, "邮件/2026-12-05 张三 A 项目报价.md");
+  assert.match(detail, /^---\ntype: 邮件\nfrom: "张三 <zhang@client.com>"\n人: "\[\[张三\]\]"\n组织: "\[\[客户公司\]\]"\ndate:/);
+});

@@ -6,6 +6,7 @@
 //   改的是不同段落就自动合并，改到同一处就把这次的内容存成「冲突副本」，两份都保留，不悄悄覆盖。
 // - 保留最近 50 个历史版本，可以查看和恢复。
 // - Markdown 笔记进知识库（记忆召回、search_memory 的 documents 范围），助理也能用 note_* 工具读写。
+import { EntityIndex } from "./entities";
 import type { AgentToolDef } from "../tool";
 import { ToolError, argString, truncate } from "../tool";
 import type { Attachment, ChatMessage, Conversation, MessageContext, OutputFile } from "../protocol";
@@ -571,6 +572,12 @@ export class NotesService {
       });
     }
     return out;
+  }
+
+  /// 实体识别（人、组织），模板和技能文件夹里的不算；见 entities.ts
+  entities(): EntityIndex {
+    const skip = [this.noteSettings().templateFolder, this.folder("skills")].filter((f): f is string => !!f).map((f) => normalizePath(f)).filter((f): f is string => !!f).map((f) => pathKey(f) + "/");
+    return new EntityIndex(this.pageIndex().filter((e) => !skip.some((f) => pathKey(e.path).startsWith(f))));
   }
 
   /// 没写 type 的页面按所在位置推断：日记文件夹里的是「手帐」

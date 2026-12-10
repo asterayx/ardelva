@@ -37,6 +37,9 @@ enum MeetingAPI {
         var calendar: String?
         var location: String?
         var attendees: [String]?
+        /// 参会人的名字和邮箱：服务器用来认出知识库里的人页、组织页，写成 [[链接]]
+        var people: [Person]?
+        struct Person: Encodable { var name: String?; var email: String? }
     }
     struct Opened: Decodable { var meeting: CloudMeeting; var created: Bool }
     private struct List: Decodable { var meetings: [CloudMeeting] }
@@ -72,9 +75,14 @@ enum MeetingAPI {
             let s = p.url.absoluteString.replacingOccurrences(of: "mailto:", with: "")
             return s.split(separator: "@").first.map(String.init)
         }
+        let people = (e.attendees ?? []).map { p -> Input.Person in
+            let s = p.url.absoluteString
+            let email = s.lowercased().hasPrefix("mailto:") ? String(s.dropFirst(7)).removingPercentEncoding : nil
+            return Input.Person(name: p.name?.isEmpty == false ? p.name : nil, email: email?.contains("@") == true ? email : nil)
+        }
         return Input(eventKey: "ek:\(e.calendarItemIdentifier):\(Int64(start))", title: e.title ?? (AppLanguage.current == .en ? "Meeting" : "会议"),
                      start: e.isAllDay ? nil : start, end: e.isAllDay ? nil : e.endDate.timeIntervalSince1970 * 1000,
-                     allDay: e.isAllDay, calendar: e.calendar?.title, location: e.location, attendees: attendees)
+                     allDay: e.isAllDay, calendar: e.calendar?.title, location: e.location, attendees: attendees, people: people)
     }
 }
 
