@@ -5,9 +5,13 @@
 //! - 登录：内置网页里不能做 Google 等第三方登录，所以和 iOS 一样用系统浏览器走
 //!   `/auth/login?client=windows` + PKCE，服务器跳回 `ardelva://auth?code=…`，壳用 verifier 兑换设备令牌，
 //!   写进网页的 `localStorage["ardelva.token"]`（`server/web/lib/api.ts` 用它发 Bearer）。
-//! - 服务器网页只能调用 `shell_login`；连接页只能调用读写服务器地址的命令（见 build.rs、capabilities/）。
+//! - 服务器网页只能调用 `shell_login`、`shell_notify`、`shell_device_tool`；连接页只能调用读写服务器地址的命令
+//!   （见 build.rs、capabilities/）。
+//! - 系统通知（任务完成、需要确认）点了回到对应对话；设备工具（剪贴板、本地通知、打开链接）见 `device` 模块。
 //! - 站外链接和新窗口一律交给系统浏览器打开。
 //! - 关窗口时缩到托盘，托盘菜单里可以更换服务器、退出。
+
+mod device;
 
 use std::{fs, path::PathBuf, sync::Mutex, time::Duration};
 
@@ -19,6 +23,7 @@ use tauri::{
     ipc::CapabilityBuilder,
     menu::{Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    utils::config::BackgroundThrottlingPolicy,
     webview::NewWindowResponse,
     AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
@@ -114,7 +119,9 @@ fn allow_server(app: &AppHandle, origin: &str) {
     let cap = CapabilityBuilder::new(id)
         .remote(format!("{origin}/*"))
         .window(MAIN)
-        .permission("allow-shell-login");
+        .permission("allow-shell-login")
+        .permission("allow-shell-notify")
+        .permission("allow-shell-device-tool");
     // 已经添加过（例如切换回之前的服务器）时忽略
     let _ = app.add_capability(cap);
 }
@@ -129,7 +136,7 @@ fn main_window(app: &AppHandle) -> Option<WebviewWindow> {
     app.get_webview_window(MAIN)
 }
 
-fn show_main(app: &AppHandle) {
+pub(crate) fn show_main(app: &AppHandle) {
     if let Some(w) = main_window(app) {
         let _ = w.unminimize();
         let _ = w.show();
@@ -149,6 +156,8 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .inner_size(1280.0, 820.0)
         .min_inner_size(720.0, 520.0)
         .initialization_script(init_script(&app.package_info().version.to_string()))
+        // 缩到托盘时网页照常运行：WebSocket 保持连接，任务完成能弹通知、设备工具能执行
+        .background_throttling(BackgroundThrottlingPolicy::Disabled)
         // 只在窗口里打开服务器和连接页，其他地址交给系统浏览器
         .on_navigation(move |url| {
             if is_local(url) || matches!(url.scheme(), "about" | "data" | "blob") {
@@ -244,6 +253,42 @@ async fn shell_set_server(app: AppHandle, url: String) -> Result<String, String>
     Ok(origin)
 }
 
+#[cfg_attr(not(windows), allow(dead_code))]
+/// 让服务器网页打开某个站内页面（点通知时），网页那一侧见 server/web/lib/shell.ts 的 onShellOpen
+pub(crate) fn open_in_page(app: &AppHandle, path: &str) {
+    show_main(app);
+    let (Some(w), Some(server)) = (main_window(app), server(app)) else { return };
+    if !path.starts_with('/') || path.starts_with("//") {
+        return;
+    }
+    match w.url() {
+        Ok(current) if same_origin(&current, &server) => {
+            let _ = w.eval(format!(
+                "window.dispatchEvent(new CustomEvent('ardelva-shell-open',{{detail:{}}}))",
+                serde_json::to_string(path).unwrap()
+            ));
+        }
+        // 窗口里不是服务器网页（比如在连接页）：直接打开那个地址
+        _ => {
+            if let Ok(url) = Url::parse(&server).and_then(|u| u.join(path)) {
+                let _ = w.navigate(url);
+            }
+        }
+    }
+}
+
+/// 网页在窗口不在前台时请求的系统通知（任务完成、需要确认），点了打开 path
+#[tauri::command]
+fn shell_notify(app: AppHandle, title: String, body: String, path: Option<String>) -> Result<(), String> {
+    device::notify(&app, &title, &body, path)
+}
+
+/// 服务器交给这台设备的工具调用，返回给模型的结果文字
+#[tauri::command]
+async fn shell_device_tool(app: AppHandle, name: String, arguments: String) -> Result<String, String> {
+    device::run(&app, &name, &arguments).await
+}
+
 // MARK: 登录回调
 
 #[derive(Deserialize)]
@@ -332,8 +377,16 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
+        // 只用 Rust 接口（设备工具），不给网页授权
+        .plugin(tauri_plugin_clipboard_manager::init())
         .manage(Shell::default())
-        .invoke_handler(tauri::generate_handler![shell_login, shell_get_server, shell_set_server])
+        .invoke_handler(tauri::generate_handler![
+            shell_login,
+            shell_get_server,
+            shell_set_server,
+            shell_notify,
+            shell_device_tool
+        ])
         .setup(|app| {
             let handle = app.handle().clone();
             let config = load_config(&handle);

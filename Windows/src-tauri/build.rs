@@ -2,7 +2,13 @@
 // （本地连接页见 capabilities/local.json；服务器网页的 capability 在运行时按用户设置的地址添加，见 src/lib.rs）。
 fn main() {
     tauri_build::try_build(tauri_build::Attributes::new().app_manifest(
-        tauri_build::AppManifest::new().commands(&["shell_login", "shell_get_server", "shell_set_server"]),
+        tauri_build::AppManifest::new().commands(&[
+            "shell_login",
+            "shell_get_server",
+            "shell_set_server",
+            "shell_notify",
+            "shell_device_tool",
+        ]),
     ))
     .expect("tauri-build 失败");
 }

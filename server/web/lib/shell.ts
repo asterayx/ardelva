@@ -26,3 +26,19 @@ export async function shellInvoke<T = unknown>(cmd: string, args?: Record<string
   if (!invoke) return undefined;
   return (await invoke(cmd, args)) as T;
 }
+
+/// 点系统通知时壳让网页打开某个页面（`ardelva-shell-open` 事件，detail 是站内路径）
+export function onShellOpen(cb: (path: string) => void): () => void {
+  const h = (e: Event) => {
+    const path = (e as CustomEvent<unknown>).detail;
+    if (typeof path === "string" && /^\/(?!\/)/.test(path)) cb(path);
+  };
+  window.addEventListener("ardelva-shell-open", h);
+  return () => window.removeEventListener("ardelva-shell-open", h);
+}
+
+/// 窗口不在前台（缩到托盘、最小化或在别的窗口后面）时发系统通知，点了打开 path
+export function shellNotifyIfAway(title: string, body: string, path: string) {
+  if (!shell || (!document.hidden && document.hasFocus())) return;
+  void shellInvoke("shell_notify", { title, body, path }).catch(() => undefined);
+}

@@ -60,7 +60,10 @@ Worker 是唯一的 OIDC 客户端（Logto「传统网页应用」，client secr
 Windows 版（`Windows/`，Tauri 2）直接加载用户设置的服务器上的网页版，桥接接口只有这几样，改动时两边一起改：
 
 - 壳在每个页面加载前注入 `window.ardelvaShell = { platform: "windows", version }`；网页用 `web/lib/shell.ts` 判断是否在壳里。
-- 只有服务器那个源的页面能调用壳的命令（`window.__TAURI_INTERNALS__.invoke`），目前只有 `shell_login({ returnTo })`：网页的「登录 / 注册」在壳里改为调用它，壳用系统浏览器走上面的 `client=windows` 登录，收到 `ardelva://auth` 后兑换设备令牌，写入 `localStorage["ardelva.token"]`（网页用它发 Bearer）并跳到 `returnTo`。
+- 只有服务器那个源的页面能调用壳的命令（`window.__TAURI_INTERNALS__.invoke`），只有这三个：
+  - `shell_login({ returnTo })`：网页的「登录 / 注册」在壳里改为调用它，壳用系统浏览器走上面的 `client=windows` 登录，收到 `ardelva://auth` 后兑换设备令牌，写入 `localStorage["ardelva.token"]`（网页用它发 Bearer）并跳到 `returnTo`。
+  - `shell_notify({ title, body, path })`：系统通知。网页在窗口不在前台时调用（任务完成、需要确认的 `client_call`）；点通知时壳显示窗口，并在页面上派发 `ardelva-shell-open` 事件（`detail` 是站内路径，如 `/c/<对话 id>`），网页跳过去。
+  - `shell_device_tool({ name, arguments })` → 结果文字：执行设备工具。壳里的网页在 `hello` 里上报 `schedule_notification`、`clipboard_read`、`clipboard_write`、`open_url`（按账号的 `disabledBuiltins` 去掉关掉的，配置变了发 `device`）；`client_call` 的 `deviceId` 是自己（`hello_ack.sessionId`）且不需要确认时自动执行并 `POST tool-results`，需要确认的在对话卡片上点「在此设备执行」。
 - 退出登录和浏览器一样调用 `/auth/logout` 并清掉 `ardelva.token`，壳不参与。
 
 用户 ID 为 `lt-<IdP 的 sub>`；`USER_ALIASES`（`{"<sub>": "<用户ID>"}`）可以把账号映射到已有的用户 ID。

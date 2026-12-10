@@ -7,12 +7,14 @@ Tauri 2（WebView2 + Rust）做的壳：窗口里直接打开用户设置的服�
 - **连接页**（`shell/index.html`）：第一次打开时填服务器地址，壳先请求 `/api/health` 确认是 Ardelva 服务器，保存到 `%APPDATA%\ai.ardelva.windows\config.json`，之后启动直接打开服务器网页。托盘菜单「更换服务器…」回到这一页。
 - **登录**：内置网页里不能做 Google 等第三方登录，所以和 iOS 一样：网页的「登录 / 注册」调用壳的 `shell_login`，壳用系统浏览器打开 `/auth/login?client=windows`（PKCE），服务器跳回 `ardelva://auth?code=…`，壳用 verifier 兑换设备令牌，写进网页的 `localStorage["ardelva.token"]`。设备列表里显示为 Windows。
 - **站外链接**、`target=_blank` 和 `window.open` 都用系统浏览器打开，窗口里只留服务器和连接页。
-- **托盘**：关窗口缩到托盘（网页和 WebSocket 连接保持，之后接系统通知），托盘菜单里打开、更换服务器、退出。
+- **托盘**：关窗口缩到托盘（网页照常运行，WebSocket 连接保持），托盘菜单里打开、更换服务器、退出。
+- **系统通知**：窗口不在前台时，任务完成、出错或需要确认都弹 Windows 通知，点通知回到那个对话。
+- **设备工具**：剪贴板读写、本地定时通知、打开链接（需要确认）。服务器把这些工具交给这台电脑时自动执行；账号里关掉的内置工具不上报。定时通知只在 Ardelva 运行时（包括缩在托盘）有效。
 - **证书**：接口请求用系统 TLS（SChannel），WebView2 也用系统证书库，私有化部署的内网 CA 装进 Windows 证书库就能用。
 
 桥接接口（`window.ardelvaShell`、壳的命令）写在 [server/PROTOCOL.md](../server/PROTOCOL.md)「Windows 版（桌面壳）与网页的桥接」，网页那一侧在 `server/web/lib/shell.ts`。
 
-安全上，服务器网页只能调用 `shell_login`，连接页只能读写服务器地址（`src-tauri/build.rs` 声明命令，`capabilities/local.json` 和 `src/lib.rs` 的 `allow_server` 分别授权）。
+安全上，服务器网页只能调用 `shell_login`、`shell_notify`、`shell_device_tool`，连接页只能读写服务器地址（`src-tauri/build.rs` 声明命令，`capabilities/local.json` 和 `src/lib.rs` 的 `allow_server` 分别授权）。
 
 ## 开发
 
@@ -34,4 +36,4 @@ Linux 上也能编译运行（用来调试，需要 `libwebkit2gtk-4.1-dev` 等�
 
 ## 接下来
 
-按评估报告的顺序：系统通知和点通知打开对话、设备工具（剪贴板、本地通知、打开链接，在 WebSocket `hello` 里上报）、快捷键和高 DPI 等桌面适配、会议录音（WASAPI 环回录系统声音 + 麦克风，移植 `Mac/` 录音助手）、代码签名和自动更新。
+按评估报告的顺序：快捷键和高 DPI 等桌面适配、开机启动、会议录音（WASAPI 环回录系统声音 + 麦克风，移植 `Mac/` 录音助手）、代码签名和自动更新。

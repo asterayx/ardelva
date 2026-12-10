@@ -12,6 +12,7 @@ import type { ConversationSubject, MessageContext } from "../../src/protocol";
 import { useStore } from "../lib/store";
 import { sync } from "../lib/sync";
 import { toolIcon, toolSubject, toolTitle, webExecutable, runWebTool } from "../lib/tools";
+import { runShellTool, shellExecutable } from "../lib/shellTools";
 import { kindOf, process, type Draft } from "../lib/attachments";
 import { Markdown } from "../markdown/Markdown";
 import { SaveToNote } from "./notes/SaveToNote";
@@ -429,6 +430,7 @@ function ApprovalCard({ convId, p }: { convId: string; p: PendingCall }) {
 /// 服务器把设备工具交给了哪台设备（deviceName）；旧数据没有时按手机说
 function callHint(p: PendingCall, canRun: boolean): string {
   const device = p.deviceName;
+  if (canRun && p.deviceId && p.deviceId === sync.sessionId) return t("这一步要在这台设备上执行，需要你确认。");
   if (canRun) return device ? t("这一步原本由「{device}」执行，也可以在这台设备上完成。", { device }) : t("这一步原本由手机执行，也可以在这台设备上完成。");
   return device ? t("这一步需要在「{device}」上完成：打开那台设备上的 Ardelva 就会继续。", { device }) : t("这一步需要在手机上完成：打开那台设备上的 Ardelva 就会继续。");
 }
@@ -436,7 +438,9 @@ function callHint(p: PendingCall, canRun: boolean): string {
 function ClientCallCard({ convId, p }: { convId: string; p: PendingCall }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const canRun = webExecutable.has(p.name);
+  // 桌面壳里由壳执行（不受网页剪贴板权限、弹窗拦截限制），否则用网页能力
+  const inShell = shellExecutable(p.name);
+  const canRun = inShell || webExecutable.has(p.name);
   const finish = async (text: string, isError: boolean) => {
     await API.toolResult(convId, p.callId, text, isError);
     useStore.getState().markHandled(p.callId);
@@ -444,7 +448,7 @@ function ClientCallCard({ convId, p }: { convId: string; p: PendingCall }) {
   const runHere = async () => {
     setBusy(true);
     setError(null);
-    try { await finish(await runWebTool(p.name, p.arguments), false); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+    try { await finish(await (inShell ? runShellTool : runWebTool)(p.name, p.arguments), false); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
   const skip = async () => {
     setBusy(true);
