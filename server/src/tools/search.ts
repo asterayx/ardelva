@@ -25,7 +25,8 @@ export function formatSearch(r: SearchResponse): string {
 
 export async function webSearch(cfg: ServiceConfig, key: string, query: string, count = 6, signal?: AbortSignal): Promise<SearchResponse> {
   const n = Math.max(1, Math.min(Math.trunc(count) || 6, 10));
-  const headers = new Headers();
+  // Workers 的 fetch 默认不带 User-Agent，前面有 Cloudflare 防火墙的服务可能直接 403
+  const headers = new Headers({ "User-Agent": "Ardelva-Search/1.0", Accept: "application/json" });
   let url: string;
   let init: RequestInit = { method: "GET", headers };
   const post = (body: unknown) => {

@@ -32,7 +32,7 @@ export function baseOf(cfg: ServiceConfig | undefined, fallback: string): string
 /// 读取密钥；没有保存或读取失败时返回空字符串
 export async function getSecret(ctx: Pick<ToolContext, "secret">, key: string): Promise<string> {
   try {
-    return (await ctx.secret(key)) ?? "";
+    return ((await ctx.secret(key)) ?? "").trim(); // 粘贴时常带换行
   } catch {
     return "";
   }
