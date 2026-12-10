@@ -1,7 +1,7 @@
 // 笔记编辑器：CodeMirror 6 + 实时预览。停止输入 0.8 秒后自动保存（带 baseRev）；
 // 别处改了同一篇：没有未保存的修改时直接换成新内容，有的话下一次保存由服务器三方合并。
 import { useEffect, useRef, useState } from "react";
-import { Annotation, ChangeSet, Compartment, EditorState, Prec, StateEffect, StateField, Text, type Extension } from "@codemirror/state";
+import { Annotation, ChangeSet, Compartment, EditorState, Prec, StateEffect, StateField, Text, Transaction, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, keymap, placeholder, drawSelection, highlightActiveLine } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
@@ -13,9 +13,12 @@ import { search, searchKeymap } from "@codemirror/search";
 import { tags as t } from "@lezer/highlight";
 import { takePendingCursor, takePendingLine, takePendingSub } from "./Templates";
 import { splitFrontmatterBlock } from "../../../src/notes/properties";
-import { newTable } from "../../../src/notes/table";
-import { focusTableCell } from "./blocks";
-import { livePreview } from "./livePreview";
+import { livePreview, refreshPreview } from "./livePreview";
+import { headingSpec, linkSpec, toggleMarkSpec } from "./format";
+import { insertCode, insertTable, slashSource } from "./slash";
+import { selectionBar } from "./selectionBar";
+import { uploadField, uploadFiles } from "./uploads";
+import { onPrefsChange, prefs } from "../../lib/prefs";
 import { listExtensions, toggleListCommand } from "./listCommands";
 import type { ListKind } from "../../../src/notes/lists";
 import { setSuggestions, suggestionsExtension, type SuggestionActions } from "./Suggestions";
@@ -49,22 +52,17 @@ const highlight = HighlightStyle.define([
   { tag: [t.number, t.bool, t.atom], color: "#b35900" },
 ]);
 
-/// 加粗 / 斜体 / 行内代码：有选区时包起来，再按一次取消
-function wrap(mark: string) {
-  return (view: EditorView) => {
-    const changes = view.state.changeByRange((r) => {
-      const text = view.state.sliceDoc(r.from, r.to);
-      const before = view.state.sliceDoc(r.from - mark.length, r.from), after = view.state.sliceDoc(r.to, r.to + mark.length);
-      if (before === mark && after === mark) {
-        return { changes: [{ from: r.from - mark.length, to: r.from }, { from: r.to, to: r.to + mark.length }], range: { from: r.from - mark.length, to: r.to - mark.length } as never };
-      }
-      return { changes: { from: r.from, to: r.to, insert: mark + text + mark }, range: { from: r.from + mark.length, to: r.to + mark.length } as never };
-    });
-    view.dispatch(changes);
-    return true;
-  };
+/// 加粗 / 斜体 / 删除线 / 高亮 / 行内代码：有选区时包起来，再按一次取消（format.ts）
+function toggleMark(mark: string) {
+  return (view: EditorView) => { view.dispatch(toggleMarkSpec(view.state, mark)); return true; };
 }
 
+/// 设成 N 级标题（已经是这一级时变回正文）
+function setHeading(level: number) {
+  return (view: EditorView) => { view.dispatch(headingSpec(view.state, level)); return true; };
+}
+
+/// 前后不一样的标记（[[ ]] 等）：包起来，选中原来的文字
 function wrapRange(view: EditorView, before: string, after: string) {
   const r = view.state.selection.main;
   const text = view.state.sliceDoc(r.from, r.to);
@@ -106,8 +104,14 @@ export interface EditorHandle {
   /// 跳到「标题」或「^块ID」，找不到返回 false
   jumpToSub(sub: string): boolean;
   insert(text: string): void;
+  /// 前后一样的标记（** * ~~ == `）已经包着时去掉，否则包起来；不一样的（[[ ]]）照常包起来
   wrap(before: string, after: string): void;
+  /// 行首加 / 去掉 prefix；prefix 是「## 」这样的标题时按标题处理（换级别，不叠加）
   linePrefix(prefix: string): void;
+  /// 光标所在（选中的）行设成 level 级标题，0 = 正文；已经是这一级时变回正文
+  heading(level: number): void;
+  /// 上传文件，插到光标处（上传期间显示占位）
+  upload(files: File[]): void;
   /// 选中的每一行变成 kind 列表（全部已经是时变回普通文字），有序列表重新编号
   list(kind: ListKind): void;
   /// 在光标处（单独成段）插入一张空表格，直接编辑第一格
@@ -127,9 +131,13 @@ export interface EditorHandle {
 /// 服务器那边来的修改（保存时合并、别处改了这篇）
 const fromServer = Annotation.define<boolean>();
 
-export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline, jump, onTag, onAI, readOnly }: {
+export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline, jump, onTag, onAI, readOnly, selectionToolbar, onTemplate }: {
   /// 只读（App 的阅读模式）：照常排版、能点链接，不能编辑
   readOnly?: boolean;
+  /// 选中文字后浮出格式条（网页用；App 里有系统的选择菜单和键盘工具栏）
+  selectionToolbar?: boolean;
+  /// 「/」菜单里的「模板」（不给就不显示）
+  onTemplate?: () => void;
   /// ⌘J，或单独一行写「@ai 指令」回车：AI 编辑（instruction 是直接执行的指令）
   onAI?: (view: EditorView, instruction?: string) => void;
   /// 点了 #标签
@@ -180,8 +188,8 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
     reject: async (id) => { await SuggestionsAPI.reject(id); await loadSuggestions(); },
     edit: async (id, patch) => { await SuggestionsAPI.edit(id, patch); await loadSuggestions(); },
   };
-  const cb = useRef({ onOpen, onState, onUpload, onOutline, onTag, onAI });
-  cb.current = { onOpen, onState, onUpload, onOutline, onTag, onAI };
+  const cb = useRef({ onOpen, onState, onUpload, onOutline, onTag, onAI, onTemplate });
+  cb.current = { onOpen, onState, onUpload, onOutline, onTag, onAI, onTemplate };
   const outlineTimer = useRef<number | null>(null);
   const pushOutline = (view: EditorView) => {
     if (outlineTimer.current) clearTimeout(outlineTimer.current);
@@ -213,7 +221,8 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
         const apply = (server: string) => {
           const change = serverChange(content, server, sinceSave.current);
           if (!change) return;
-          if (viewRef.current === view) view.dispatch({ changes: change, annotations: fromServer.of(true) });
+          // 别处的修改不进撤销记录：⌘Z 只撤销自己的
+          if (viewRef.current === view) view.dispatch({ changes: change, annotations: [fromServer.of(true), Transaction.addToHistory.of(false)] });
           else if (detached.current !== null) detached.current = change.apply(Text.of(detached.current.split("\n"))).toString();
         };
         if (r.content !== undefined && !r.conflict) {
@@ -396,10 +405,20 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
         markdown({ base: markdownLanguage, addKeymap: true, codeLanguages: languages }),
         syntaxHighlighting(highlight),
         closeBrackets(),
-        autocompletion({ override: [completeTodo, completeSub, complete], icons: false }),
+        autocompletion({
+          override: [slashSource(() => ({
+            attach: (v) => pickFiles((files) => pasteFiles(files, v)),
+            template: cb.current.onTemplate ? () => cb.current.onTemplate?.() : undefined,
+            ai: cb.current.onAI ? (v) => cb.current.onAI?.(v) : undefined,
+          })), completeTodo, completeSub, complete],
+          icons: false,
+        }),
         search({ top: true }),
-        placeholder(tr("开始写… 用 [[ 链接其他笔记，# 加标签；⌘J 或「@ai 指令」让 AI 帮你改")),
+        placeholder(tr("开始写… 输入「/」插入标题、表格等，[[ 链接其他笔记，# 加标签；⌘J 或「@ai 指令」让 AI 帮你改")),
+        uploadField,
+        ...(selectionToolbar ? [selectionBar((v) => cb.current.onAI?.(v))] : []),
         livePreview({
+          reveal: () => prefs.reveal,
           openLink: (target) => cb.current.onOpen(target),
           exists: (target) => !!resolveLink(target, mdPaths(), note.path) || !!fileByTarget(target),
           host: () => useNotes.getState().notes[note.id] ?? note,
@@ -409,9 +428,14 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
           },
         }),
         Prec.high(keymap.of([
-          { key: "Mod-b", run: wrap("**") },
-          { key: "Mod-i", run: wrap("*") },
-          { key: "Mod-e", run: wrap("`") },
+          { key: "Mod-b", run: toggleMark("**") },
+          { key: "Mod-i", run: toggleMark("*") },
+          { key: "Mod-e", run: toggleMark("`") },
+          { key: "Mod-Shift-x", run: toggleMark("~~") },
+          { key: "Mod-Shift-h", run: toggleMark("==") },
+          { key: "Mod-k", run: (v) => { v.dispatch(linkSpec(v.state)); return true; } },
+          // ⌘⌥0 正文，⌘⌥1…6 标题
+          ...[0, 1, 2, 3, 4, 5, 6].map((n) => ({ key: `Mod-Alt-${n}`, run: setHeading(n) })),
           { key: "Mod-s", run: () => { void save(); return true; } },
           { key: "Mod-j", run: (v) => { if (!cb.current.onAI) return false; cb.current.onAI(v); return true; } },
         ])),
@@ -447,11 +471,11 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
             cb.current.onTag(t);
             return true;
           },
-          paste: (e, view) => pasteFiles(e.clipboardData?.files, view) || pasteHtml(e.clipboardData, view, e),
+          paste: (e, view) => pasteFiles([...(e.clipboardData?.files ?? [])], view) || pasteHtml(e.clipboardData, view, e),
           drop: (e, view) => {
             const pos = view.posAtCoords({ x: e.clientX, y: e.clientY });
             if (pos !== null) view.dispatch({ selection: { anchor: pos } });
-            return pasteFiles(e.dataTransfer?.files, view);
+            return pasteFiles([...(e.dataTransfer?.files ?? [])], view);
           },
         }),
         EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "sentences" }),
@@ -490,35 +514,18 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
         jumpTo: (pos) => scrollToPos(view, Math.min(pos, view.state.doc.length)),
         jumpToSub,
         insert: (text) => { view.dispatch(view.state.replaceSelection(text)); view.focus(); },
-        wrap: (a, b) => wrapRange(view, a, b),
-        insertTable: () => {
-          const st = view.state;
-          const l = st.doc.lineAt(st.selection.main.head);
-          const md = newTable();
-          // 单独成段：前后各空一行；表格后面放光标（表格本身显示成可编辑的样子，第一格进入编辑）
-          const at = l.text.trim() ? l.to : l.from;
-          const before = l.text.trim() ? "\n\n" : at > 0 && st.doc.sliceString(at - 2, at) !== "\n\n" && at > 1 ? "\n" : "";
-          const after = st.doc.sliceString(at, at + 1) === "\n" ? "\n" : "\n\n";
-          const insert = before + md + after;
-          focusTableCell(md, 0, 0, true);
-          view.dispatch({ changes: { from: at, to: l.text.trim() ? at : l.to, insert }, selection: { anchor: at + insert.length }, scrollIntoView: true, userEvent: "input.table" });
+        wrap: (a, b) => {
+          if (a === b && /^(\*\*?|__?|~~|==|`)$/.test(a)) { view.dispatch(toggleMarkSpec(view.state, a)); view.focus(); }
+          else wrapRange(view, a, b);
         },
-        insertCode: () => {
-          const st = view.state;
-          const r = st.selection.main;
-          if (!r.empty) {
-            const a = st.doc.lineAt(r.from), b = st.doc.lineAt(r.to);
-            const body = st.doc.sliceString(a.from, b.to);
-            view.dispatch({ changes: { from: a.from, to: b.to, insert: "```\n" + body + "\n```" }, selection: { anchor: a.from + 4 + body.length }, scrollIntoView: true });
-          } else {
-            const l = st.doc.lineAt(r.head);
-            const pre = l.text.trim() ? "\n" : "";
-            const at = l.text.trim() ? l.to : l.from;
-            view.dispatch({ changes: { from: at, to: l.text.trim() ? at : l.to, insert: pre + "```\n\n```" }, selection: { anchor: at + pre.length + 4 }, scrollIntoView: true });
-          }
-          view.focus();
-        },
+        insertTable: () => insertTable(view),
+        insertCode: () => insertCode(view),
+        heading: (level) => { view.dispatch(headingSpec(view.state, level)); view.focus(); },
+        upload: (files) => { pasteFiles(files, view); },
         linePrefix: (prefix) => {
+          // 「## 」这样的标题：换级别而不是叠加（App 的键盘工具栏也走这里）
+          const hm = /^(#{1,6}) $/.exec(prefix);
+          if (hm) { view.dispatch(headingSpec(view.state, hm[1].length)); view.focus(); return; }
           const l = view.state.doc.lineAt(view.state.selection.main.head);
           const has = l.text.startsWith(prefix);
           view.dispatch({ changes: has ? { from: l.from, to: l.from + prefix.length } : { from: l.from, insert: prefix } });
@@ -575,8 +582,11 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
     window.addEventListener("beforeunload", flush);
     window.addEventListener("pagehide", flush);
     document.addEventListener("visibilitychange", onHidden);
+    // 设置里改了「露出原文的方式」：重新排版
+    const offPrefs = onPrefsChange(() => viewRef.current?.dispatch({ effects: refreshPreview.of(null) }));
     return () => {
       disposed = true;
+      offPrefs();
       window.removeEventListener("beforeunload", flush);
       window.removeEventListener("pagehide", flush);
       document.removeEventListener("visibilitychange", onHidden);
@@ -651,15 +661,10 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
     return true;
   }
 
-  function pasteFiles(files: FileList | undefined, view: EditorView): boolean {
-    const list = [...(files ?? [])];
-    if (!list.length) return false;
-    void (async () => {
-      for (const f of list) {
-        const name = await cb.current.onUpload(f);
-        if (name) view.dispatch(view.state.replaceSelection(`${/^image\//.test(f.type) ? "!" : ""}[[${name}]]\n`));
-      }
-    })();
+  /// 粘贴、拖进来、「/」菜单选的文件：上传期间显示占位，传完插入 ![[文件名]]（uploads.ts）
+  function pasteFiles(files: File[], view: EditorView): boolean {
+    if (!files.length) return false;
+    uploadFiles(view, files, (f) => cb.current.onUpload(f), (msg) => cb.current.onState("error", msg));
     return true;
   }
 
@@ -685,5 +690,14 @@ function replaceDoc(view: EditorView, next: string, prev: string) {
   while (a < prev.length && a < next.length && prev[a] === next[a]) a++;
   let b = 0;
   while (b < prev.length - a && b < next.length - a && prev[prev.length - 1 - b] === next[next.length - 1 - b]) b++;
-  view.dispatch({ changes: { from: a, to: prev.length - b, insert: next.slice(a, next.length - b) }, annotations: fromServer.of(true) });
+  view.dispatch({ changes: { from: a, to: prev.length - b, insert: next.slice(a, next.length - b) }, annotations: [fromServer.of(true), Transaction.addToHistory.of(false)] });
+}
+
+/// 选文件（可以多选）
+function pickFiles(cb: (files: File[]) => void) {
+  const input = document.createElement("input");
+  input.type = "file";
+  input.multiple = true;
+  input.onchange = () => { const list = [...(input.files ?? [])]; if (list.length) cb(list); };
+  input.click();
 }

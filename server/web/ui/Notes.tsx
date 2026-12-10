@@ -23,6 +23,7 @@ import { ChangePreview, type ChangeRequest } from "./notes/ChangePreview";
 import { anchorLabel, captureAnchor, placeText, resolveAnchor, unwrapAnswer, type NoteAnchor } from "../lib/noteAnchor";
 import { MeetingBar, RecordingPill } from "./notes/Meeting";
 import { ConflictBar } from "./notes/ConflictMerge";
+import { compactDiff, lineDiff } from "../lib/linediff";
 import { MeetingsAPI, meetingOfNote, useMeetings } from "../lib/meetings";
 import { useStore } from "../lib/store";
 import { useSuggestions } from "../lib/suggestions";
@@ -516,13 +517,13 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           {saveState.s === "error" && saveState.msg && <div className="notes-error">{saveState.msg}</div>}
           {note && note.kind === "md" ? (
             <>
-              {!reading && <FormatBar get={() => editor.current} onAI={() => openAgent()} onTemplate={() => setPicker(true)} onAttach={() => pickFile(async (f) => { const n = await upload(f); if (n) editor.current?.insert(`${f.type.startsWith("image/") ? "!" : ""}[[${n}]]`); })} />}
+              {!reading && <FormatBar get={() => editor.current} onAI={() => openAgent()} onTemplate={() => setPicker(true)} onAttach={() => pickFile((f) => editor.current?.upload([f]))} />}
               <ConflictBar note={note} editor={() => editor.current} />
               <MeetingBar key={note.id} note={note} editor={() => editor.current} onError={setError} meetingPage={pageType?.type === "会议" || pageType?.type === "Meeting"} />
               <div className="notes-body">
               <div className="notes-scroll">
                 <div className="notes-page">
-                  <NoteEditor key={note.id} note={note} onOpen={openLink} onUpload={upload} readOnly={reading}
+                  <NoteEditor key={note.id} note={note} onOpen={openLink} onUpload={upload} readOnly={reading} selectionToolbar onTemplate={() => setPicker(true)}
                     onTag={(t) => { setQuery(""); setTag(t); navigate("/notes"); }}
                     onAI={(_view, instruction) => openAgent(instruction)}
                     jump={jump?.id === note.id ? jump : undefined}
@@ -634,7 +635,7 @@ function FormatBar({ get, onAttach, onTemplate, onAI }: { get: () => EditorHandl
   return (
     <div className="format-bar">
       <div className="fb-group">
-      {b(t("标题"), <Heading size={15} />, (h) => h.linePrefix("## "))}
+      <HeadingMenu get={get} />
       {b(t("加粗（⌘B）"), <Bold size={15} />, (h) => h.wrap("**", "**"))}
       {b(t("斜体（⌘I）"), <Italic size={15} />, (h) => h.wrap("*", "*"))}
       {b(t("列表"), <List size={15} />, (h) => h.list("bullet"))}
@@ -654,6 +655,37 @@ function FormatBar({ get, onAttach, onTemplate, onAI }: { get: () => EditorHandl
       <button className="icon-btn sm ai-btn" title={t("助理（⌘J）：问这篇，或让它写在选中的地方 / 光标处")} aria-label={t("助理")} onMouseDown={(e) => e.preventDefault()} onClick={onAI}><Sparkles size={15} /></button>
       {b(t("重做（⇧⌘Z）"), <Redo2 size={15} />, (h) => { if (h.view) redo(h.view); })}
       </div>
+    </div>
+  );
+}
+
+/// 格式栏的「标题」：正文 / 一到三级标题（快捷键 ⌘⌥0…3）
+function HeadingMenu({ get }: { get: () => EditorHandle | null }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", esc); };
+  }, [open]);
+  const levels: [number, string, string][] = [[0, t("正文"), "⌘⌥0"], [1, t("一级标题"), "⌘⌥1"], [2, t("二级标题"), "⌘⌥2"], [3, t("三级标题"), "⌘⌥3"]];
+  return (
+    <div className="fb-menu-wrap" ref={box}>
+      <button className={`icon-btn sm ${open ? "on" : ""}`} title={t("标题")} aria-label={t("标题")} aria-haspopup="menu" aria-expanded={open}
+        onMouseDown={(e) => e.preventDefault()} onClick={() => setOpen((v) => !v)}><Heading size={15} /></button>
+      {open && (
+        <div className="fb-menu" role="menu">
+          {levels.map(([n, label, key]) => (
+            <button key={n} role="menuitem" className={`fb-menu-item h${n}`} onMouseDown={(e) => e.preventDefault()}
+              onClick={() => { get()?.heading(n); setOpen(false); }}>
+              <span>{label}</span><kbd>{keys(key)}</kbd>
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -739,11 +771,38 @@ function FilePreview({ note, onMove, onDelete, onOpen }: { note: NoteMeta; onMov
   );
 }
 
+/// 历史版本：选一个版本，看它改了什么（和上一个版本比）、和现在比差在哪，或者看全文；可以恢复
+type HistoryMode = "changes" | "current" | "full";
+
 function HistoryModal({ note, onClose }: { note: NoteMeta; onClose: () => void }) {
   const [revs, setRevs] = useState<{ rev: number; mtime: number; device: string | null; size: number }[] | null>(null);
   const [sel, setSel] = useState<{ rev: number; content: string } | null>(null);
+  const [mode, setMode] = useState<HistoryMode>("changes");
+  /// 比较的对象：上一个版本 / 现在的内容（按需读取）
+  const [base, setBase] = useState<{ key: string; content: string | null } | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => { NotesAPI.revisions(note.id).then(setRevs).catch((e) => setError(errorText(e))); }, [note.id]);
+  // 列表按时间从新到旧：上一个版本是排在它后面的那个
+  const prevRev = useMemo(() => {
+    if (!sel || !revs) return null;
+    const sorted = [...revs].sort((a, b) => b.rev - a.rev);
+    return sorted.find((r) => r.rev < sel.rev)?.rev ?? null;
+  }, [sel, revs]);
+  const latestRev = useMemo(() => (revs?.length ? Math.max(...revs.map((r) => r.rev)) : null), [revs]);
+  const baseKey = !sel || mode === "full" ? null : mode === "changes" ? `rev:${prevRev ?? "none"}` : `rev:${latestRev ?? "none"}`;
+  useEffect(() => {
+    if (!baseKey || base?.key === baseKey) return;
+    const rev = Number(baseKey.slice(4));
+    if (!Number.isFinite(rev)) { setBase({ key: baseKey, content: "" }); return; }
+    let live = true;
+    NotesAPI.revision(note.id, rev).then((r) => { if (live) setBase({ key: baseKey, content: r.content }); }).catch((e) => setError(errorText(e)));
+    return () => { live = false; };
+  }, [baseKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  const diff = useMemo(() => {
+    if (!sel || mode === "full" || !base || base.key !== baseKey || base.content === null) return null;
+    // 「这个版本的修改」：上一个版本 → 它；「和现在比」：它 → 现在（恢复会撤掉的那些）
+    return mode === "changes" ? compactDiff(lineDiff(base.content, sel.content), 3) : compactDiff(lineDiff(sel.content, base.content), 3);
+  }, [sel, base, baseKey, mode]);
   const restore = async () => {
     if (!sel) return;
     try {
@@ -767,7 +826,25 @@ function HistoryModal({ note, onClose }: { note: NoteMeta; onClose: () => void }
             </button>
           ))}
         </div>
-        <pre className="history-view">{sel ? sel.content : t("选择左边的一个版本查看")}</pre>
+        <div className="history-main">
+          {sel && (
+            <div className="segmented history-modes">
+              <button className={mode === "changes" ? "on" : ""} onClick={() => setMode("changes")}>{t("这一版的修改")}</button>
+              <button className={mode === "current" ? "on" : ""} onClick={() => setMode("current")}>{t("和现在比")}</button>
+              <button className={mode === "full" ? "on" : ""} onClick={() => setMode("full")}>{t("全文")}</button>
+            </div>
+          )}
+          {!sel || mode === "full"
+            ? <pre className="history-view">{sel ? sel.content : t("选择左边的一个版本查看")}</pre>
+            : !diff ? <div className="history-view muted">{t("正在比较…")}</div>
+            : <div className="history-view ai-diff history-diff">
+                {diff.every((d) => d.kind === "same" || d.kind === "skip")
+                  ? <div className="ai-diff-skip">{mode === "changes" ? t("这一版和上一版内容一样") : t("和现在的内容一样")}</div>
+                  : diff.map((d, i) => d.kind === "skip"
+                    ? <div key={i} className="ai-diff-skip">⋯ {t("{n} 行没变", { n: d.count })}</div>
+                    : <div key={i} className={`ai-diff-line ${d.kind}`}><span>{d.kind === "add" ? "+" : d.kind === "del" ? "−" : " "}</span>{d.text || " "}</div>)}
+              </div>}
+        </div>
       </div>
     </Modal>
   );

@@ -1,12 +1,12 @@
 // CodeMirror 6 的「实时预览」（类似 Obsidian）：光标不在的那几行隐藏 Markdown 标记，
 // 显示成排好版的样子（标题变大、粗体斜体、链接、引用、列表圆点、勾选框、分隔线、图片）；
-// 光标移到哪一行，那一行就露出原文可以直接改。[[双链]] 显示成可点的链接，![[图片]] 直接显示图片，
+// 光标移到哪一行，那一行就露出原文可以直接改（设置里可以改成只露出光标碰到的那个标记，露出的标记显示得淡一些）。[[双链]] 显示成可点的链接，![[图片]] 直接显示图片，
 // 表格（光标不在表格里时）显示成真正的表格。跨行的块（表格、嵌入、公式块、Mermaid、注释块、折叠的提示框）在 blocks.ts。
 // 行内另外处理：==高亮==、$公式$、[^脚注]、%%注释%%、提示框 > [!note] 的样式。
 import { isExternalLink, openExternal } from "../../lib/links";
 import { SPAN_RE, safeStyle } from "../../lib/inlineStyle";
 import { syntaxTree } from "@codemirror/language";
-import { type EditorState, type Range } from "@codemirror/state";
+import { StateEffect, type EditorState, type Range } from "@codemirror/state";
 import type { NoteMeta } from "../../lib/notes";
 import { blockPreview, CALLOUT, decodeSafe, IMG_EXT, renderMath, toggleCallout, calloutToggled } from "./blocks";
 import { Decoration, type DecorationSet, EditorView, ViewPlugin, type ViewUpdate, WidgetType } from "@codemirror/view";
@@ -24,9 +24,17 @@ export interface LiveOptions {
   imageURL(target: string): Promise<string | null> | null;
   /// 正在编辑的笔记（嵌入时按它解析相对链接）
   host?: () => NoteMeta | null;
+  /// 光标附近露出多少原文：line = 光标所在的整行（默认），element = 只露出光标碰到的那个标记（加粗、链接、标题的 # …）
+  reveal?: () => RevealMode;
 }
 
+export type RevealMode = "line" | "element";
+
+/// 设置变了（比如露出原文的方式），重新排版
+export const refreshPreview = StateEffect.define<null>();
+
 const hidden = Decoration.replace({});
+const markSrc = Decoration.mark({ class: "cm-mark-src" });
 
 /// 代码块顶栏里可选的语言（空 = 纯文本）；原文里写的别的语言也保留显示
 export const CODE_LANGS: [string, string][] = [
@@ -342,7 +350,14 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
   const active = activeLines(state);
   const focused = view.hasFocus && !state.readOnly;
   const isActive = (pos: number) => focused && active.has(doc.lineAt(pos).number);
+  const mode = o.reveal?.() ?? "line";
+  /// [a, b] 这段标记要不要露出原文：line 模式看整行，element 模式看选区碰没碰到这一段
+  const shows = (a: number, b: number) => focused && (mode === "line"
+    ? active.has(doc.lineAt(a).number)
+    : state.selection.ranges.some((r) => r.from <= b && r.to >= a));
   const decos: Range<Decoration>[] = [];
+  /// 露出来的标记显示得淡一些（标题的 # 再小一号），少一点「跳字」
+  const faded = (a: number, b: number) => { if (b > a) decos.push(markSrc.range(a, b)); };
   const codeRanges: [number, number][] = [];
   const line = (pos: number, cls: string) => decos.push(Decoration.line({ class: cls }).range(doc.lineAt(pos).from));
 
@@ -369,26 +384,32 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
         if (h) { line(n.from, `cm-h cm-h${h[1]}`); return; }
         switch (name) {
           case "HeaderMark": {
-            if (isActive(n.from)) return;
             const parent = n.node.parent?.name ?? "";
-            if (parent.startsWith("SetextHeading")) { decos.push(hidden.range(doc.lineAt(n.from).from, n.to)); return; }
+            if (parent.startsWith("SetextHeading")) {
+              if (!isActive(n.from)) decos.push(hidden.range(doc.lineAt(n.from).from, n.to));
+              return;
+            }
             // 「## 」连同后面的空格一起隐藏；结尾的 # 也隐藏
             const end = doc.sliceString(n.to, n.to + 1) === " " ? n.to + 1 : n.to;
+            if (shows(n.from, end)) { faded(n.from, n.to); return; }
             decos.push(hidden.range(n.from, end));
             return;
           }
-          case "EmphasisMark": case "StrikethroughMark":
-            if (!isActive(n.from)) decos.push(hidden.range(n.from, n.to));
+          case "EmphasisMark": case "StrikethroughMark": {
+            const p = n.node.parent;
+            if (shows(p?.from ?? n.from, p?.to ?? n.to)) faded(n.from, n.to);
+            else decos.push(hidden.range(n.from, n.to));
             return;
+          }
           case "Emphasis": decos.push(Decoration.mark({ class: "cm-em" }).range(n.from, n.to)); return;
           case "StrongEmphasis": decos.push(Decoration.mark({ class: "cm-strong" }).range(n.from, n.to)); return;
           case "Strikethrough": decos.push(Decoration.mark({ class: "cm-strike" }).range(n.from, n.to)); return;
           case "InlineCode": {
             codeRanges.push([n.from, n.to]);
             decos.push(Decoration.mark({ class: "cm-inline-code" }).range(n.from, n.to));
-            if (!isActive(n.from)) {
-              n.node.getChildren("CodeMark").forEach((c) => decos.push(hidden.range(c.from, c.to)));
-            }
+            const marks = n.node.getChildren("CodeMark");
+            if (shows(n.from, n.to)) marks.forEach((c) => faded(c.from, c.to));
+            else marks.forEach((c) => decos.push(hidden.range(c.from, c.to)));
             return false;
           }
           case "FencedCode": case "CodeBlock": {
@@ -427,8 +448,8 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
                 p = l.to + 1;
               }
               // 标题行：「> [!note]- 标题」→ 图标（+ 折叠按钮）+ 标题
-              if (!isActive(first.from)) {
-                const markEnd = first.from + co[0].length - co[3].length;
+              const markEnd = first.from + co[0].length - co[3].length;
+              if (!shows(first.from, markEnd)) {
                 const qm = /^\s*>\s*/.exec(first.text)![0].length;
                 decos.push(Decoration.replace({ widget: new CalloutTitleWidget(co[1], co[3], co[2] === "-" || co[2] === "+" ? (folded ? "closed" : "open") : "", first.from) }).range(first.from + qm, markEnd));
                 if (co[3]) decos.push(Decoration.mark({ class: "cm-callout-title" }).range(markEnd, first.to));
@@ -439,8 +460,8 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
             return;
           }
           case "QuoteMark": {
-            if (isActive(n.from)) return;
             const end = doc.sliceString(n.to, n.to + 1) === " " ? n.to + 1 : n.to;
+            if (shows(n.from, end)) { faded(n.from, n.to); return; }
             decos.push(hidden.range(n.from, end));
             return;
           }
@@ -450,10 +471,10 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
             const task = item?.getChild("Task");
             if (task) {
               // 「- [ ] 」：隐藏圆点，勾选框由 TaskMarker 显示
-              if (!isActive(n.from)) decos.push(hidden.range(n.from, Math.min(n.to + 1, task.from)));
+              if (!shows(n.from, task.from + 4)) decos.push(hidden.range(n.from, Math.min(n.to + 1, task.from)));
               return;
             }
-            if (isActive(n.from) || !item) return;
+            if (!item || shows(doc.lineAt(n.from).from, n.to + 1)) return;
             const depth = listDepth(item);
             let inner: WidgetType | null = null, label: string | null = null;
             if (/^[-*+]$/.test(text)) inner = new BulletWidget(depth);
@@ -481,7 +502,9 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
               const l = doc.lineAt(n.from);
               if (n.to < l.to) decos.push(Decoration.mark({ class: "cm-task-done" }).range(n.to, l.to));
             }
-            if (!isActive(n.from)) decos.push(Decoration.replace({ widget: new CheckboxWidget(checked, n.from) }).range(n.from, n.to));
+            // 和前面的「- 」一起露出（ListMark 那里用的是同一段范围）
+            const lead = n.node.parent?.parent?.getChild("ListMark")?.from ?? n.from;
+            if (!shows(lead, n.to + 1)) decos.push(Decoration.replace({ widget: new CheckboxWidget(checked, n.from) }).range(n.from, n.to));
             return;
           }
           case "HorizontalRule":
@@ -494,13 +517,16 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
             const href = doc.sliceString(url.from, url.to);
             const label = doc.sliceString(marks[0].to, marks[1].from);
             if (name === "Image") {
-              if (isActive(n.from)) return;
+              if (shows(n.from, n.to)) return;
               const src = /^https?:/i.test(href) ? Promise.resolve(href) : o.imageURL(decodeSafe(href));
               decos.push(Decoration.replace({ widget: new ImageWidget(href, label, src) }).range(n.from, n.to));
               return false;
             }
             decos.push(Decoration.mark({ class: "cm-link", attributes: { "data-href": href } }).range(marks[0].to, marks[1].from));
-            if (!isActive(n.from)) {
+            if (shows(n.from, n.to)) {
+              faded(n.from, marks[0].to);
+              faded(marks[1].from, n.to);
+            } else {
               decos.push(hidden.range(n.from, marks[0].to));
               decos.push(hidden.range(marks[1].from, n.to));
             }
@@ -536,13 +562,13 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
     for (const m of text.matchAll(/(^|[ \t])(\^[A-Za-z0-9-]+)[ \t]*$/gm)) {
       const a = from + (m.index ?? 0) + m[1].length, b = a + m[2].length;
       if (inCode(a)) continue;
-      if (isActive(a)) decos.push(Decoration.mark({ class: "cm-blockid" }).range(a, b));
+      if (shows(a, b)) decos.push(Decoration.mark({ class: "cm-blockid" }).range(a, b));
       else decos.push(hidden.range(m[1] ? a - m[1].length : a, b));
     }
     // <span style="…">文字</span>：不在编辑时隐藏标签、按样式显示；空的（色块）画成小方块
     for (const m of text.matchAll(SPAN_RE)) {
       const a = from + (m.index ?? 0), b = a + m[0].length;
-      if (inCode(a) || isActive(a)) continue;
+      if (inCode(a) || shows(a, b)) continue;
       const style = safeStyle(m[2]);
       if (!style) continue;
       if (!m[3]) { decos.push(Decoration.replace({ widget: new StyledSpanWidget(style) }).range(a, b)); continue; }
@@ -556,13 +582,14 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
       const a = from + (m.index ?? 0), b = a + m[0].length;
       if (inCode(a)) continue;
       decos.push(Decoration.mark({ class: "cm-hl" }).range(a, b));
-      if (!isActive(a)) { decos.push(hidden.range(a, a + 2)); decos.push(hidden.range(b - 2, b)); }
+      if (!shows(a, b)) { decos.push(hidden.range(a, a + 2)); decos.push(hidden.range(b - 2, b)); }
+      else { faded(a, a + 2); faded(b - 2, b); }
     }
     // $行内公式$（不是 $$，后面不紧跟数字，避免把「$5 和 $10」当公式）
     for (const m of text.matchAll(/(?<![\\$])\$(?![\s$])([^$\n]+?)(?<![\s\\])\$(?![\d$])/g)) {
       const a = from + (m.index ?? 0), b = a + m[0].length;
       if (inCode(a)) continue;
-      if (isActive(a)) decos.push(Decoration.mark({ class: "cm-math-src" }).range(a, b));
+      if (shows(a, b)) decos.push(Decoration.mark({ class: "cm-math-src" }).range(a, b));
       else decos.push(Decoration.replace({ widget: new MathWidget(m[1]) }).range(a, b));
     }
     // [^脚注] 引用和定义
@@ -575,14 +602,14 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
         if (l.from === a) { line(a, "cm-footnote-def"); decos.push(Decoration.mark({ class: "cm-footnote-label" }).range(a, b)); }
         continue;
       }
-      if (isActive(a)) decos.push(Decoration.mark({ class: "cm-footnote-src" }).range(a, b));
+      if (shows(a, b)) decos.push(Decoration.mark({ class: "cm-footnote-src" }).range(a, b));
       else decos.push(Decoration.replace({ widget: new FootnoteWidget(m[1], defs.get(m[1]) ?? null) }).range(a, b));
     }
     // %%行内注释%%：不在编辑时隐藏
     for (const m of text.matchAll(/%%([^\n]*?)%%/g)) {
       const a = from + (m.index ?? 0), b = a + m[0].length;
       if (inCode(a)) continue;
-      if (isActive(a)) decos.push(Decoration.mark({ class: "cm-comment" }).range(a, b));
+      if (shows(a, b)) decos.push(Decoration.mark({ class: "cm-comment" }).range(a, b));
       else decos.push(hidden.range(a, b));
     }
     // 待办里的日期、重复：日期显示成小标签（光标所在行显示原文）
@@ -591,7 +618,7 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
       if (inCode(a)) continue;
       const t = parseTaskLine(doc.lineAt(a).text);
       if (!t) continue;
-      if (isActive(a)) decos.push(Decoration.mark({ class: "cm-task-meta" }).range(a, b));
+      if (shows(a, b)) decos.push(Decoration.mark({ class: "cm-task-meta" }).range(a, b));
       else decos.push(Decoration.replace({ widget: new TaskDateWidget(SIGN_FIELD[m[1]], m[2], t.done || t.cancelled, a, b) }).range(a, b));
     }
     for (const m of text.matchAll(/🔁\uFE0F?[^\n📅📆🗓⏳⌛🛫✅➕❌🔺⏫🔼🔽⏬^]*/gu)) {
@@ -626,7 +653,7 @@ export function livePreview(o: LiveOptions) {
       constructor(view: EditorView) { this.decorations = build(view, o); }
       update(u: ViewUpdate) {
         if (u.docChanged || u.viewportChanged || u.selectionSet || u.focusChanged || u.startState.readOnly !== u.state.readOnly || syntaxTree(u.startState) !== syntaxTree(u.state)
-          || u.transactions.some((tr) => tr.effects.some((e) => e.is(toggleCallout)))) {
+          || u.transactions.some((tr) => tr.effects.some((e) => e.is(toggleCallout) || e.is(refreshPreview)))) {
           this.decorations = build(u.view, o);
         }
       }
@@ -638,8 +665,11 @@ export function livePreview(o: LiveOptions) {
         if (!el) return false;
         const href = el.dataset.href ?? "";
         const pos = view.posAtDOM(el);
-        const onActiveLine = view.hasFocus && activeLines(view.state).has(view.state.doc.lineAt(pos).number);
-        if (onActiveLine && !(e.metaKey || e.ctrlKey)) return false;
+        // 链接正露着原文（光标在这一行 / 碰到这个链接）时，点一下是把光标放进去改；按住 ⌘ 才打开
+        const revealed = view.hasFocus && ((o.reveal?.() ?? "line") === "line"
+          ? activeLines(view.state).has(view.state.doc.lineAt(pos).number)
+          : view.state.selection.ranges.some((r) => r.from <= pos + (el.textContent?.length ?? 0) + 1 && r.to >= pos - 1));
+        if (revealed && !(e.metaKey || e.ctrlKey)) return false;
         e.preventDefault();
         if (isExternalLink(href)) openExternal(href);
         else o.openLink(decodeSafe(href).replace(/^\.\//, "").replace(/#.*$/, ""));
