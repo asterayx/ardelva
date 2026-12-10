@@ -180,7 +180,7 @@ final class PropertiesFixtureTests: XCTestCase {
     }
     private func prop(_ d: [String: Any]) -> NoteProperties.Prop {
         let type = NoteProperties.PropType(rawValue: d["type"] as! String)!
-        return NoteProperties.Prop(key: d["key"] as! String, type: type, value: value(type, d["value"]), raw: nil)
+        return NoteProperties.Prop(key: d["key"] as! String, type: type, value: value(type, d["value"]), raw: d["raw"] as? String)
     }
 
     func testProperties() throws {
