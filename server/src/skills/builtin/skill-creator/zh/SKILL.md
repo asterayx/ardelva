@@ -97,7 +97,7 @@ description: 按团队格式写周报（本周进展、下周计划、风险和�
    python3 skills/技能创建/scripts/skill_check.py pack drafts/<名字>
    ```
    （加载本技能时脚本已经复制进沙盒；路径里的文件夹名以 skill_load 返回的为准。）它检查开头的名字和说明、长度、SKILL.md 里提到的文件是否都在、脚本能否编译、有没有要联网安装的步骤，然后生成 `output/<名字>.zip` 发给用户。
-3. 请用户在「设置 → 技能」里点「上传 zip」导入。同名的技能会整个替换。
+3. 请用户在「知识库 → 技能」里点「上传 zip」导入。同名的技能会整个替换。
 
 文字类技能也可以先在沙盒里写好、用 `skill_check.py check drafts/<名字>` 检查一遍，再用 note_create 保存。
 

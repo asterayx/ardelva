@@ -112,9 +112,6 @@ struct SettingsView: View {
                     // 账户类配置在网页上改（只维护一套界面）：免登录打开网页设置的那一节
                     WebSettingsRow(title: "邮件", systemImage: "envelope", section: "mail")
                     WebSettingsRow(title: "日历", systemImage: "calendar", section: "calendar")
-                    NavigationLink { SkillsSettingsView() } label: {
-                        Label("技能", systemImage: "puzzlepiece.extension")
-                    }
                     NavigationLink { BrandSettingsView() } label: {
                         Label("品牌", systemImage: "paintpalette")
                     }

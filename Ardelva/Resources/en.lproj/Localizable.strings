@@ -1563,3 +1563,31 @@
 "，也可以写到选中处或光标处（写入前请你确认）" = ", and write at the selection or cursor (after you confirm)";
 "；" = "; ";
 "～ %@（调整类别或核心）" = "～ %@ (category or core changed)";
+
+/* 知识库：文档、表格、模板、技能 */
+"文档" = "Documents";
+"还没有表格" = "No tables yet";
+"新模板" = "New template";
+"补回默认模板" = "Restore default templates";
+"默认模板都在，没有要补的" = "All the default templates are already there";
+"已补回 %lld 个默认模板" = "Restored %lld default templates";
+"新建模板" = "New template";
+"还没有模板" = "No templates yet";
+"日记模板" = "Journal template";
+"没有设置类型" = "No type set";
+"类型：%@" = "Type: %@";
+"放在「%@」" = "goes in \"%@\"";
+"删除模板「%@」？" = "Delete the template \"%@\"?";
+"点右上角新建，或者从「⋯」补回默认模板。" = "Tap + to create one, or restore the default templates from ⋯.";
+"新建页面时按类型选一个模板，内容照着它生成。模板就是知识库「%@」文件夹里的笔记：属性 type 是页面类型，「文件夹」是这类页面默认放在哪；正文可以用 {{title}}、{{date}}、{{cursor}} 等变量。模板不会出现在「文档」里。" = "When you create a page you pick a template by type, and the page starts from it. Templates are notes in the \"%@\" folder of your knowledge base: the type property is the page type, and \"folder\" is where pages of that type go by default; the body can use variables such as {{title}}, {{date}} and {{cursor}}. Templates don't show up under Documents.";
+
+/* 表格助理 */
+"表格助理" = "Table assistant";
+"问问这张表，或者让助理改它…" = "Ask about this table, or have the assistant change it…";
+"这张表的对话" = "Chats about this table";
+"助理会看到这张表的列和数据，可以查询、统计、画图，改表之前会先问你。" = "The assistant sees this table's columns and data. It can query, total and chart it, and asks before changing the table.";
+"勾选的 %lld 行" = "%lld selected rows";
+"不带勾选的行" = "Don't include the selected rows";
+"总结这张表的情况" = "Summarize this table";
+"找出重复、缺漏或可疑的行" = "Find duplicate, missing or suspicious rows";
+"对比勾选的这几行" = "Compare the selected rows";

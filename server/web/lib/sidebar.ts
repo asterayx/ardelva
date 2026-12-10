@@ -9,8 +9,9 @@ const WIDTH = "ardelva.sidebar.width";
 const ORDER = "ardelva.sidebar.order";
 
 /// 主菜单最上面几项（和 iOS 的 MainNavOrder 同名）：拖动调整顺序，记在本机
-export type NavKey = "chats" | "notes" | "tables" | "plan" | "translate";
-export const NAV_KEYS: NavKey[] = ["chats", "notes", "tables", "plan", "translate"];
+/// 表格在知识库下面，不单独占一项（旧的顺序里有 tables 的认不出、去掉）
+export type NavKey = "chats" | "notes" | "plan" | "translate";
+export const NAV_KEYS: NavKey[] = ["chats", "notes", "plan", "translate"];
 /// 认不出的去掉，缺的按默认顺序补在后面
 export function normalizeOrder(v: unknown): NavKey[] {
   const out: NavKey[] = [];
@@ -36,7 +37,7 @@ export const clampWidth = (w: number) => Math.round(Math.min(MAX_WIDTH, Math.max
 function initialExpanded(): Record<Section, boolean> {
   const saved = read<Partial<Record<Section, boolean>> | null>(EXPANDED, null);
   if (saved) return { conv: !!saved.conv, notes: !!saved.notes };
-  const notes = typeof location !== "undefined" && location.pathname.startsWith("/notes");
+  const notes = typeof location !== "undefined" && /^\/(notes|tables|templates|skills)/.test(location.pathname);
   return { conv: !notes, notes };
 }
 

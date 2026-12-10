@@ -27,6 +27,8 @@ import { MeetingsAPI, meetingOfNote, useMeetings } from "../lib/meetings";
 import { useStore } from "../lib/store";
 import { useSuggestions } from "../lib/suggestions";
 import { HomeTree, RowMenu, revealFolder, treeActions } from "./notes/Tree";
+import { KnowledgeShortcuts } from "./notes/KnowledgeShortcuts";
+import { inFolder, useSpecialFolders } from "./notes/special";
 import { NoteIcon, registerIconEditor } from "./notes/NoteIcon";
 import { useSidebar } from "../lib/sidebar";
 import type { TaskItem } from "../lib/todo";
@@ -57,6 +59,9 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const loadError = useNotes((s) => s.error);
   const notes = useMemo(() => Object.values(notesMap), [notesMap]);
   const note = id ? notesMap[id] : undefined;
+  // 模板、技能文件夹不在文件树里：面包屑点它们回到各自的管理页
+  const special = useSpecialFolders();
+  const openFolder = (dir: string) => (inFolder(dir, special.templates) ? navigate("/templates") : inFolder(dir, special.skills) ? navigate("/skills") : revealFolder(dir));
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<{ note: NoteMeta; snippet: string }[] | null>(null);
   const [saveState, setSaveState] = useState<{ s: SaveState; msg?: string }>({ s: "saved" });
@@ -463,6 +468,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
         </div>
       ) : (
         <>
+          <KnowledgeShortcuts />
           <div className="segmented notes-home-tabs" role="tablist">
             <button role="tab" aria-selected={homeTab === "files"} className={homeTab === "files" ? "on" : ""} onClick={() => pickHomeTab("files")}>{t("文件")}</button>
             <button role="tab" aria-selected={homeTab === "tags"} className={homeTab === "tags" ? "on" : ""} onClick={() => pickHomeTab("tags")}>{t("标签")}</button>
@@ -482,7 +488,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             return <span key={p}><button className="crumb-link" onClick={() => n && open(n)}>{baseName(p)}</button> › </span>;
           }) : parentDir(note.path) && parentDir(note.path)!.split("/").map((seg, i, all) => {
             const dir = all.slice(0, i + 1).join("/");
-            return <span key={dir}><button className="crumb-link" title={t("在文件树里打开「{name}」", { name: dir })} onClick={() => revealFolder(dir)}>{seg}</button> / </span>;
+            return <span key={dir}><button className="crumb-link" title={t("在文件树里打开「{name}」", { name: dir })} onClick={() => openFolder(dir)}>{seg}</button> / </span>;
           })}{note.kind === "md" && <button className="crumb-icon" title={t("图标…")} aria-label={t("图标…")} onClick={() => treeActions.setIcon(note)}><NoteIcon icon={note.icon} size={15} /></button>}{baseName(note.path)}</span> : <span className="hide-mobile">{t("知识库")}</span>} capsule={note ? undefined : t("知识库")} bordered>
             {note && <SaveBadge state={saveState} />}
             {note && pdfJob && <PdfBadge job={pdfJob} />}

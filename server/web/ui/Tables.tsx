@@ -67,6 +67,9 @@ function TablesHome({ menu }: { menu: ReactNode }) {
   const [showTrash, setShowTrash] = useState(false);
   const [busy, setBusy] = useState(false);
   const [, navigate] = useLocation();
+  // 侧栏「表格」旁的 ＋：/tables?new=1 直接打开新建框
+  const search = useSearch();
+  useEffect(() => { if (new URLSearchParams(search).get("new") === "1") { setCreating(true); navigate("/tables", { replace: true }); } }, [search, navigate]);
   const file = useRef<HTMLInputElement>(null);
   const load = useCallback(() => { Tables.list().then(setData).catch((e) => setError(errorText(e))); }, []);
   useEffect(load, [load, version]);
@@ -370,6 +373,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           <button className="btn sm" onClick={addRow}><Plus size={14} />{t("新建行")}</button>
           <button className="icon-btn" onClick={() => setChartOpen(true)} aria-label={t("图表")} title={t("图表")}><BarChart3 size={16} /></button>
           {tableHost.agent && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title={t("问助理")} aria-label={t("问助理")} aria-pressed={agentOpen} onClick={() => setAgentOpen(!agentOpen)}><Sparkles size={16} /></button>}
+          {!tableHost.agent && tableHost.askAgent && <button className="icon-btn ai-btn" title={t("问助理")} aria-label={t("问助理")}
+            onClick={() => tableHost.askAgent!({ id: meta.id, name: meta.name, view: view.id, viewName: view.name, rows: [...selected].slice(0, 200) })}><Sparkles size={16} /></button>}
           <button className="icon-btn" onClick={(e) => moreMenu(e.currentTarget)} aria-label={t("更多")} title={t("更多")}><Ellipsis size={16} /></button>
           <input ref={file} type="file" accept=".csv,.tsv,.txt,.xlsx" hidden onChange={async (e) => {
             const f = e.target.files?.[0];

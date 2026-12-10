@@ -26,10 +26,13 @@ export const tableHost: {
   save: ((path: string, filename: string) => void) | null;
   /// 表格页带不带助理侧栏（App 里的内置表格页不带，助理在 App 自己的界面里）
   agent: boolean;
+  /// App 里：点 ✨ 交给 App 打开它自己的助理面板，带上这张表、当前视图和勾选的行
+  askAgent: ((ctx: { id: string; name: string; view: string; viewName: string; rows: string[] }) => void) | null;
 } = {
   open: (href) => navigate(href),
   save: null,
   agent: true,
+  askAgent: null,
 };
 
 async function upload<T>(path: string, file: File): Promise<T> {

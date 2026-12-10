@@ -4,7 +4,7 @@ import WebKit
 
 // 「表格」：网页端的表格页（server/web/ui/Tables.tsx）原样放在 App 里（内置网页 tables.html，见 Design/Markdown/WebEmbed.swift），
 // 网格、列设置、视图、导入和网页完全一样。数据在服务器上：网页的 /api/tables/… 请求由 TablesBridge 带上登录信息转给服务器。
-// 跳到关联的笔记、导出文件由这里处理。只在云端模式下出现。
+// 跳到关联的笔记、导出文件、点 ✨ 打开助理（TableAgentSheet）由这里处理。只在云端模式下出现。
 
 struct TablesView: View {
     /// 打开时显示哪一页：/tables（全部表格）或 /tables/<id>?view=…
@@ -15,6 +15,8 @@ struct TablesView: View {
     @Environment(NotesStore.self) private var notes
     @State private var exported: ExportedFile?
     @State private var errorText: String?
+    /// 表格页里点了 ✨：打开助理面板（带上这张表）
+    @State private var agent: TableAgentTarget?
 
     struct ExportedFile: Identifiable {
         let url: URL
@@ -22,8 +24,9 @@ struct TablesView: View {
     }
 
     var body: some View {
-        TablesWebView(start: start, onNav: open, onDownload: download)
+        TablesWebView(start: start, onNav: open, onDownload: download, onAgent: { agent = $0 })
             .sheet(item: $exported) { ShareFileSheet(url: $0.url) }
+            .sheet(item: $agent) { TableAgentSheet(target: $0) }
             .alert(String(localized: "导出失败"), isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
                 Button("好", role: .cancel) {}
             } message: { Text(errorText ?? "") }
@@ -56,6 +59,7 @@ struct TablesWebView: UIViewRepresentable {
     let start: String
     var onNav: (String) -> Void
     var onDownload: (String, String) -> Void
+    var onAgent: (TableAgentTarget) -> Void = { _ in }
 
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dynamicTypeSize) private var dynamicType
@@ -124,6 +128,8 @@ struct TablesWebView: UIViewRepresentable {
                 if let href = body["href"] as? String { parent.onNav(href) }
             case "download":
                 if let path = body["path"] as? String { parent.onDownload(path, body["filename"] as? String ?? "table.csv") }
+            case "agent":
+                if let t = TableAgentTarget(body) { parent.onAgent(t) }
             default: break
             }
         }

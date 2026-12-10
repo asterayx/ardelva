@@ -37,6 +37,8 @@ const NotesPage = lazy(() => loadNotes().then((m) => ({ default: m.NotesPage }))
 }));
 
 const TablesPage = lazy(() => import("./ui/Tables").then((m) => ({ default: m.TablesPage })));
+const TemplatesPage = lazy(() => import("./ui/KnowledgeAdmin").then((m) => ({ default: m.TemplatesPage })));
+const SkillsPage = lazy(() => import("./ui/KnowledgeAdmin").then((m) => ({ default: m.SkillsPage })));
 
 const PrintNote = lazy(() => import("./ui/PrintNote").then((m) => ({ default: m.PrintNote })));
 
@@ -197,6 +199,8 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
         <Switch>
           <Route path="/notes/:id?">{(p) => <PageBoundary label={t("知识库")}><NotesPage id={p.id?.toUpperCase()} menu={menu} /></PageBoundary>}</Route>
           <Route path="/tables/:id?">{(p) => <PageBoundary label={t("表格")}><TablesPage id={p.id} menu={menu} /></PageBoundary>}</Route>
+          <Route path="/templates"><PageBoundary label={t("模板")}><TemplatesPage menu={menu} /></PageBoundary></Route>
+          <Route path="/skills"><PageBoundary label={t("技能")}><SkillsPage menu={menu} /></PageBoundary></Route>
           <Route path="/chats"><ConversationsPage mode="list" menu={menu} /></Route>
           <Route path="/chat"><ConversationsPage mode="new" menu={menu} /></Route>
           <Route path="/translate"><TranslatePage menu={menu} /></Route>

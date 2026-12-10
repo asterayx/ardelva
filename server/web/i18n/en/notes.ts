@@ -310,4 +310,22 @@ export const notes: Record<string, string> = {
   "正在读取…": "Loading…",
   "同一处取写得最完整的版本，副本里多出来的内容补进原文，原文里有的不会删。下面是原文会有的改动；副本移进回收站，30 天内可以恢复。": "Where the versions differ, the most complete one is kept; anything only in a copy is added to the original, and nothing in the original is removed. Below are the changes to the original. The copies go to the trash and can be restored for 30 days.",
   "副本里的内容原文都有了，直接删掉副本就行。": "Everything in the copies is already in the original, so the copies can simply be deleted.",
+  // 知识库：模板、技能管理页，侧栏分组
+  "模板": "Templates",
+  "还没有表格": "No tables yet",
+  "新模板": "New template",
+  "---\ntype: {name}\n---\n# {{title}}\n\n{{cursor}}\n": "---\ntype: {name}\n---\n# {{title}}\n\n{{cursor}}\n",
+  "补回默认模板": "Restore default templates",
+  "已补回 {n} 个默认模板": "Restored {n} default templates",
+  "默认模板都在，没有要补的": "All the default templates are already there",
+  "新建模板": "New template",
+  "还没有模板。": "No templates yet.",
+  "放入默认模板": "Add the default templates",
+  "类型：{type}": "Type: {type}",
+  "没有设置类型": "No type set",
+  "放在「{folder}」": "goes in \"{folder}\"",
+  "新建今日手帐时用这个模板": "Used when creating today's journal",
+  "日记模板": "Journal template",
+  "新建页面时按类型选一个模板，内容照着它生成。模板就是知识库「{folder}」文件夹里的笔记：属性 type 是页面类型，「文件夹」是这类页面默认放在哪；正文可以用 {vars} 等变量。这里的模板不会出现在「文档」里，也不会被页面查询列出。":
+    "When you create a page you pick a template by type, and the page starts from it. Templates are notes in the \"{folder}\" folder of your knowledge base: the type property is the page type, and \"folder\" is where pages of that type go by default; the body can use variables such as {vars}. Templates don't show up under Documents or in page queries.",
 };

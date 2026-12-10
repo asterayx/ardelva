@@ -97,7 +97,7 @@ It depends on whether the skill has non-text files.
    python3 skills/skill-creator/scripts/skill_check.py pack drafts/<name>
    ```
    (The script was copied into the sandbox when this skill was loaded; use the folder name skill_load reported.) It checks the name and description, lengths, that files mentioned in SKILL.md exist, that scripts compile and that nothing needs a network install, then writes `output/<name>.zip`, which is sent to the user.
-3. Ask the user to import it with "Upload zip" in Settings → Skills. A skill with the same name is replaced as a whole.
+3. Ask the user to import it with "Upload zip" in Knowledge → Skills. A skill with the same name is replaced as a whole.
 
 Text-only skills can also be drafted in the sandbox and checked with `skill_check.py check drafts/<name>` before saving with note_create.
 

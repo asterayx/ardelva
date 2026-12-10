@@ -5,7 +5,7 @@ import { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "wouter";
 import {
-  Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarCheck, FileText, MessagesSquare, MessageSquare, Plus, Search, Table2,
+  Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarCheck, FileText, MessagesSquare, MessageSquare, Plus, Search,
   type LucideIcon,
 } from "lucide-react";
 import { useStore } from "../lib/store";
@@ -45,8 +45,7 @@ export function MobileMenu({ open }: { open: boolean }) {
   // 最上面几项按侧栏里拖好的顺序（同一个浏览器里记的顺序）
   const top: Record<NavKey, { href: string; label: string; icon: LucideIcon; active: boolean; badge?: number }> = {
     chats: { href: "/chats", label: t("助理"), icon: MessagesSquare, active: location === "/" || location === "/chat" || location === "/chats" || location.startsWith("/c/"), badge: running },
-    notes: { href: "/notes", label: t("知识库"), icon: NotebookPen, active: location.startsWith("/notes") },
-    tables: { href: "/tables", label: t("表格"), icon: Table2, active: location.startsWith("/tables") },
+    notes: { href: "/notes", label: t("知识库"), icon: NotebookPen, active: ["/notes", "/tables", "/templates", "/skills"].some((p) => location.startsWith(p)) },
     plan: { href: "/plan", label: t("计划"), icon: CalendarCheck, active: location.startsWith("/plan") },
     translate: { href: "/translate", label: t("翻译"), icon: Languages, active: location.startsWith("/translate") },
   };

@@ -1,4 +1,4 @@
-// 内置技能：随应用发布、在「设置 → 技能」里一键添加的技能。文件在这个文件夹里（pptx/、docx/、xlsx/、pdf/、brand/、doc-coauthoring/、internal-comms/、skill-creator/），
+// 内置技能：随应用发布、在「知识库 → 技能」里一键添加的技能。文件在这个文件夹里（pptx/、docx/、xlsx/、pdf/、brand/、doc-coauthoring/、internal-comms/、skill-creator/），
 // 构建时由 bundle.mjs 打包进 files.gen.ts。添加 = 把文件复制进用户的技能文件夹（和导入一样，之后用户可以自己改）；
 // 有的技能还要一篇知识库页面（品牌规范：文字规范和模板文件；颜色、字体、Logo 在设置里），没有时建一篇模板，已有的不覆盖。
 import { BUILTIN_FILES } from "./files.gen";

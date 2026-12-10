@@ -130,6 +130,9 @@ struct MessageContext: Codable, Hashable {
     /// 写到哪里（点 ✨ 时的选区或光标）：有它且 output = note 时，回答本身就是要放在那里的内容，用户确认后由客户端写进笔记
     struct Anchor: Codable, Hashable { var selected: Bool; var before: String; var after: String }
     var anchor: Anchor?
+    /// 在表格页的助理面板里发的：哪张表、哪个视图、勾选的行（服务器附上表结构和数据，见 server/src/tables/index.ts 的 contextFor）
+    struct TableRef: Codable, Hashable { var id: String; var name: String; var view: String?; var rows: [String]? }
+    var table: TableRef?
 
     /// 写到这里时给模型的要求（服务器 src/notes/index.ts 同样的说法）
     var anchorInstruction: String? {

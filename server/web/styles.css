@@ -1381,6 +1381,48 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
 .side-tree .tree-row { margin-left: 8px; height: 28px; font-size: 13.5px; }
 .side-tree .suggest-new { margin: 2px 2px 6px 14px; }
 
+/* 知识库下面的分组：文档（文件树）、表格；底部固定模板、技能 */
+.kb-group { padding: 8px 10px 2px 16px; text-transform: none; }
+.kb-group-row { display: flex; align-items: center; justify-content: space-between; padding-right: 4px; }
+.kb-group-row a { color: inherit; }
+.kb-group-row a:hover, .kb-group-row a.active { color: var(--ink); text-decoration: none; }
+.kb-group-row .icon-btn { opacity: 0; }
+.kb-group-row:hover .icon-btn, .kb-group-row .icon-btn:focus-visible { opacity: 1; }
+@media (hover: none) { .kb-group-row .icon-btn { opacity: 1; } }
+.side-tables { padding: 0 0 6px; }
+.kb-link { display: flex; align-items: center; gap: 7px; height: 28px; margin-left: 14px; padding: 0 8px 0 6px; border-radius: 7px; font-size: 13.5px; color: var(--ink-2); min-width: 0; }
+.kb-link svg { flex: none; color: var(--ink-3); }
+.kb-link span { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kb-link:hover { background: rgba(127, 120, 105, 0.09); color: var(--ink); text-decoration: none; }
+.kb-link.active { background: rgba(127, 120, 105, 0.16); color: var(--ink); }
+.kb-empty { display: block; border: 0; background: none; cursor: pointer; font-family: inherit; font-size: 12.5px; text-align: left; padding: 4px 10px 4px 22px; }
+.kb-fixed { margin: 2px 0 8px; padding-top: 6px; border-top: 1px solid var(--hairline); margin-left: 14px; }
+.kb-fixed .kb-link { margin-left: 0; }
+
+/* 知识库首页上方的入口、模板管理页 */
+.kb-shortcuts { display: grid; grid-template-columns: repeat(3, 1fr); gap: 8px; margin: 4px 0 14px; }
+.kb-shortcut { display: flex; align-items: center; gap: 8px; padding: 10px 12px; border: 1px solid var(--hairline); border-radius: 10px; background: var(--card); color: var(--ink-2); font-size: 14px; min-width: 0; }
+.kb-shortcut svg { flex: none; color: var(--ink-3); }
+.kb-shortcut span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kb-shortcut small { color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.kb-shortcut:hover { color: var(--ink); background: var(--accent-soft); text-decoration: none; }
+.kb-cards { display: flex; flex-direction: column; gap: 8px; margin-top: 16px; }
+.kb-card { display: flex; align-items: center; gap: 4px; border: 1px solid var(--hairline); border-radius: 10px; background: var(--card); padding-right: 6px; }
+.kb-card:hover { border-color: var(--ink-3); }
+.kb-card-main { flex: 1; min-width: 0; display: flex; align-items: center; gap: 12px; padding: 12px 8px 12px 14px; color: var(--ink); }
+.kb-card-main:hover { text-decoration: none; }
+.kb-card-main > svg, .kb-card-main > .note-icon { flex: none; color: var(--ink-3); }
+.kb-card-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.kb-card-text b { font-weight: 600; font-size: 14.5px; }
+.kb-card-text small { color: var(--ink-3); font-size: 12.5px; }
+.kb-card-desc { color: var(--ink-2); font-size: 12.5px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kb-badge { flex: none; display: inline-flex; align-items: center; gap: 4px; font-size: 11.5px; color: var(--ink-2); border: 1px solid var(--hairline); border-radius: 999px; padding: 2px 8px; }
+.kb-card-time { flex: none; font-size: 12px; color: var(--ink-3); }
+@media (max-width: 600px) { .kb-card-time { display: none; } }
+.kb-cards-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 30px 0; color: var(--ink-3); }
+.kb-skills > .section { margin-top: 0; }
+.kb-skills > .section > .section-head { display: none; }
+
 .sidebar-resize { position: absolute; top: 0; bottom: 0; right: -3px; width: 6px; cursor: col-resize; z-index: 5; touch-action: none; }
 .sidebar-resize:hover, body.sidebar-resizing .sidebar-resize { background: var(--accent-soft); }
 body.sidebar-resizing { cursor: col-resize; user-select: none; }

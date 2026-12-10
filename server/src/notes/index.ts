@@ -585,7 +585,7 @@ export class NotesService {
   queryPages(src: string, self?: { path: string; content: string } | null) {
     const props: Record<string, PropValue> = {};
     for (const p of (self ? noteProps(self.content) : null) ?? []) props[p.key] = p.value;
-    return runPageQuery(this.pageIndex(), parsePageQuery(src), { self: self ? { path: self.path, props } : null, today: this.today(), exclude: [this.noteSettings().templateFolder] });
+    return runPageQuery(this.pageIndex(), parsePageQuery(src), { self: self ? { path: self.path, props } : null, today: this.today(), exclude: [this.noteSettings().templateFolder, this.folder("skills")] });
   }
 
   /// 笔记里查询块（```pages、```tasks）的结果，给助理看
@@ -1560,7 +1560,7 @@ export class NotesService {
         return json(res);
       }
       if (sub === "seed-templates" && m === "POST") return json(await this.seedTemplates(device));
-      if (sub === "pages" && m === "GET") return json({ today: this.today(), exclude: [this.noteSettings().templateFolder], pages: this.pageIndex() });
+      if (sub === "pages" && m === "GET") return json({ today: this.today(), exclude: [this.noteSettings().templateFolder, this.folder("skills")], pages: this.pageIndex() });
       if (sub === "types" && m === "GET") return json({ types: this.pageTypes() });
       if (sub === "tasks") {
         const act = seg[2] ?? "";

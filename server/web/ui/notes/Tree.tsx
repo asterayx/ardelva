@@ -19,6 +19,7 @@ import { MoveToDialog } from "./MoveTo";
 import { NoteIcon, NoteIconPicker } from "./NoteIcon";
 import { TrashModal } from "./Trash";
 import { NoteSettingsModal, useNoteSettings } from "./Templates";
+import { documentsOnly, useSpecialFolders } from "./special";
 
 export interface TreeNode { name: string; path: string; dir: boolean; note?: NoteMeta; children: TreeNode[] }
 type Target = NoteMeta | string;
@@ -240,7 +241,8 @@ export function KnowledgeTree({ activeId }: { activeId?: string }) {
   const notesMap = useNotes((s) => s.notes);
   const loaded = useNotes((s) => s.loaded);
   const loadError = useNotes((s) => s.error);
-  const notes = useMemo(() => Object.values(notesMap), [notesMap]);
+  const special = useSpecialFolders();
+  const notes = useMemo(() => documentsOnly(Object.values(notesMap), special), [notesMap, special]);
   const tree = useMemo(() => buildTree(notes), [notes]);
   const [query, setQuery] = useState("");
   const filter = query.trim().toLowerCase();
@@ -282,7 +284,8 @@ export function KnowledgeTree({ activeId }: { activeId?: string }) {
 /// 知识库首页（和 iOS 一样）：建议新建的页面 + 可展开的文件树。展开的文件夹和侧栏共用
 export function HomeTree() {
   const notesMap = useNotes((s) => s.notes);
-  const notes = useMemo(() => Object.values(notesMap), [notesMap]);
+  const special = useSpecialFolders();
+  const notes = useMemo(() => documentsOnly(Object.values(notesMap), special), [notesMap, special]);
   const tree = useMemo(() => buildTree(notes), [notes]);
   useEffect(() => { if (!useSuggestions.getState().loaded) void useSuggestions.getState().refresh(); }, []);
   const open = (n: NoteMeta | string) => navigate(`/notes/${typeof n === "string" ? n : n.id}`);

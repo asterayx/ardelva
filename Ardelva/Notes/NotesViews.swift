@@ -12,6 +12,12 @@ enum NotesRoute: Hashable {
     case todos
     /// 日程（会议记笔记）
     case agenda
+    /// 表格页（/tables 或 /tables/<id>）
+    case tables(String)
+    /// 模板管理
+    case templates
+    /// 技能管理
+    case skills
 }
 
 struct NotesHomeView: View {
@@ -32,6 +38,10 @@ struct NotesHomeView: View {
                     case .tags(let t): TagsView(tag: t, path: $path)
                     case .todos: TodosView(path: $path)
                     case .agenda: MeetingAgendaView(path: $path)
+                    case .tables(let start):
+                        TablesView(start: start).navigationTitle(String(localized: "表格")).navigationBarTitleDisplayMode(.inline)
+                    case .templates: TemplatesManagerView(open: { path.append(.note($0)) })
+                    case .skills: SkillsSettingsView().navigationTitle(String(localized: "技能"))
                     }
                 }
         }
@@ -155,6 +165,9 @@ struct NotesFolderView: View {
                     }
                 }
                 if folder.isEmpty {
+                    KnowledgeShortcuts { path.append($0) }
+                        .listRowSeparator(.hidden)
+                        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 2, trailing: 16))
                     Picker("显示", selection: $sideTab) {
                         Text("文件").tag("files")
                         Text("标签").tag("tags")
@@ -298,8 +311,9 @@ struct NotesFolderView: View {
     private var treeRows: [(item: NotesStore.Item, depth: Int)] {
         let open = SidebarNoteTree.decode(openFolders)
         var out: [(item: NotesStore.Item, depth: Int)] = []
+        let s = NoteTemplates.settings(store.settings)
         func walk(_ dir: String, _ depth: Int) {
-            for it in notes.children(of: dir) {
+            for it in notes.children(of: dir) where !notes.isSpecial(it.path, s) || !folder.isEmpty {
                 out.append((it, depth))
                 if it.isDir, open.contains(NotePaths.key(it.path)) { walk(it.path, depth + 1) }
             }

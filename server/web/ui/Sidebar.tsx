@@ -6,7 +6,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState, type DragEvent, ty
 import { Link, useLocation } from "wouter";
 import {
   Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarCheck, FileText, MessagesSquare, MessageSquare,
-  ChevronDown, ChevronRight, Plus, FolderPlus, Trash2, Settings2, Table2, type LucideIcon,
+  ChevronDown, ChevronRight, Plus, FolderPlus, Trash2, Settings2, Table2, LayoutTemplate, Puzzle, type LucideIcon,
 } from "lucide-react";
 import { NoteIcon } from "./notes/NoteIcon";
 import { useStore } from "../lib/store";
@@ -17,6 +17,7 @@ import { DEFAULT_WIDTH, NAV_KEYS, useSidebar, type NavKey, type Section } from "
 import { t } from "../lib/i18n";
 import { KnowledgeTree, RowMenu, TreeDialogs, treeActions } from "./notes/Tree";
 import { inNote, noteTitle } from "./Conversations";
+import { Tables, useTablesVersion, type TableMeta } from "../lib/tables";
 import symbol from "../symbol.svg";
 
 const RECENT = 10;
@@ -110,7 +111,7 @@ export function Sidebar({ open }: { open: boolean }) {
           ) : k === "notes" ? (
             <Fragment key={k}>
               <NavDrag item="notes">
-                <NavSection section="notes" href="/notes" label={t("知识库")} icon={NotebookPen} active={location.startsWith("/notes")}
+                <NavSection section="notes" href="/notes" label={t("知识库")} icon={NotebookPen} active={KB_PATHS.some((p) => location.startsWith(p))}
                   actions={<>
                     <button className="icon-btn xs" onClick={newPage} title={t("新建页面（⌥N）")} aria-label={t("新建页面")}><Plus size={14} /></button>
                     <RowMenu items={[
@@ -120,14 +121,16 @@ export function Sidebar({ open }: { open: boolean }) {
                     ]} />
                   </>} />
               </NavDrag>
-              {expanded.notes && <KnowledgeTree activeId={activeNote} />}
+              {expanded.notes && <>
+                <div className="side-group kb-group">{t("文档")}</div>
+                <KnowledgeTree activeId={activeNote} />
+                <SideTables location={location} />
+                <div className="kb-fixed">
+                  <Link href="/templates" className={`kb-link ${location.startsWith("/templates") ? "active" : ""}`}><LayoutTemplate size={14} />{t("模板")}</Link>
+                  <Link href="/skills" className={`kb-link ${location.startsWith("/skills") ? "active" : ""}`}><Puzzle size={14} />{t("技能")}</Link>
+                </div>
+              </>}
             </Fragment>
-          ) : k === "tables" ? (
-            <NavDrag key={k} item="tables">
-              <Link href="/tables" className={`nav-item ${location.startsWith("/tables") ? "active" : ""}`}>
-                <Table2 size={16} strokeWidth={1.75} />{t("表格")}
-              </Link>
-            </NavDrag>
           ) : (
             <NavDrag key={k} item="plan">
               <Link href="/plan" className={`nav-item ${location.startsWith("/plan") || location.startsWith("/calendar") ? "active" : ""}`}>
@@ -168,6 +171,32 @@ export function Sidebar({ open }: { open: boolean }) {
       <ResizeHandle />
       <TreeDialogs />
     </aside>
+  );
+}
+
+/// 属于知识库的页面：文档（笔记）、表格、模板、技能
+export const KB_PATHS = ["/notes", "/tables", "/templates", "/skills"];
+
+/// 知识库下面的「表格」分组：列出全部表格，标题点进表格首页，＋ 新建
+function SideTables({ location }: { location: string }) {
+  const version = useTablesVersion((s) => s.list);
+  const [list, setList] = useState<TableMeta[] | null>(null);
+  const [, navigate] = useLocation();
+  useEffect(() => { Tables.list().then((r) => setList(r.tables)).catch(() => setList([])); }, [version]);
+  const go = (href: string) => { useSidebar.getState().setDrawer(false); navigate(href); };
+  return (
+    <div className="side-tables">
+      <div className="side-group kb-group kb-group-row">
+        <Link href="/tables" className={location === "/tables" ? "active" : ""}>{t("表格")}</Link>
+        <button className="icon-btn xs" title={t("新建表格")} aria-label={t("新建表格")} onClick={() => go("/tables?new=1")}><Plus size={13} /></button>
+      </div>
+      {list && list.length === 0 && <button className="side-empty kb-empty" onClick={() => go("/tables")}>{t("还没有表格")}</button>}
+      {list?.map((tb) => (
+        <Link key={tb.id} href={`/tables/${tb.id}`} className={`kb-link ${location.startsWith(`/tables/${tb.id}`) ? "active" : ""}`} title={tb.description || tb.name}>
+          <Table2 size={14} /><span>{tb.name}</span>
+        </Link>
+      ))}
+    </div>
   );
 }
 
