@@ -324,6 +324,7 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 | `POST /api/tables/:id/import?filename=&sheet=` | 往已有的表追加，按列名对应 → `{ added, skippedCells, unknownColumns }` |
 | `GET /api/tables/backlinks?note=` | 关联到这篇笔记的行：`{ links: [{ table, tableName, column, columnName, rows: [{ id, title }] }] }` |
 | `POST /api/tables/embed` | 笔记里的 ```table 块：`{ source }`（块里的文字：第一行表格名，可加 `view:`、`columns:`、`limit:`，写法见 `src/tables/embed.ts`）→ `{ table, view, columns, rows, total, errors, markdown }`。网页和 App 的编辑器都用它 |
+| `POST /api/tables/chart` | ```chart 块：`{ source }`（块里的文字：第一行表格名，`type: bar\|line\|share`、`x: 列名`（日期列可加 `:month` 等）、`y: sum(列)`（count、sum、avg、min、max，可以几个）、`series: 列名`、`where: 列 = 值`、`view:`、`title:`、`limit:`，写法见 `src/tables/chart.ts`）→ `ChartResult`：`{ table, view, type, stacked, title, x, xKind: date\|number\|category, labels, series: [{ name, values }], format, rows, more, errors, markdown }`。数字用和 `table_query` 分组汇总同一套计算；按月、季度、年时补上没有数据的月份；类别按数值从大到小取前 `limit` 组，日期取最近的；拆分最多 6 组，其余并成「其他」。`markdown` 是文字版（标题和数据表）。笔记、网页对话、表格页的「图表」都用它画；助理用 `table_chart` 工具生成这个块放进回答 |
 | `GET /api/tables/changes?since=` | 增量同步：`{ seq, tables（含 deleted）, rows（每行带 tableId、deleted，最多 2000 条）, more }`。`more` 为 true 时用返回的 `seq` 接着拉 |
 
 表格页的助理侧栏：消息带 `context.table: { id, name, view?, rows? }`（`rows` 是勾选的行 id，最多 200 个）。服务器在这一轮的上下文里附上表结构、当前视图的筛选和排序，以及勾选的行（最多 50 行），没勾选时当前视图不超过 30 行就全部附上，否则只说行数、让模型用 `table_query` 查。新建的对话 `subject: { kind: "table", id, path: 表名 }`。「让助理添加行」和笔记助理面板的「加进表格…」都是发给助理的一条普通消息（把文字或附件按表的列整理成行，用 `table_insert` 加进去）。

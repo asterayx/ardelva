@@ -7,11 +7,12 @@ import { createPortal } from "react-dom";
 import { Link, useLocation, useSearch } from "wouter";
 import {
   Table2, ListFilter, ArrowUpDown, EyeOff, Eye, Plus, Trash2,
-  Ellipsis, Maximize2, Download, Upload, Search, X, Pencil, RotateCcw, ArrowUp, ArrowDown, Check, FileText, Copy, ChevronLeft, Sparkles,
+  Ellipsis, Maximize2, Download, Upload, Search, X, Pencil, RotateCcw, ArrowUp, ArrowDown, Check, FileText, Copy, ChevronLeft, Sparkles, BarChart3,
 } from "lucide-react";
 import { Tables, tableHost, useTablesVersion, type CellValue, type Choice, type FormulaSuggestion, type ImportPreview, type Column, type ColumnType, type FilterOp, type LinkRef, type RowOut, type TableMeta, type TableView, type ViewFilter, type ViewSort } from "../lib/tables";
 import { CellView, TYPE_ICON, formatValue } from "./TableCells";
 import { ImportDialog } from "./TableImport";
+import { ChartDialog } from "./Chart";
 import { AddRowsDialog, TableAgentPanel, type TableAgentRequest } from "./TableAgent";
 import { tableEmbedSource } from "../../src/tables/embed";
 import { CHOICE_COLORS, COLUMN_TYPES } from "../../src/tables/types";
@@ -188,6 +189,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const setAgentOpen = (on: boolean) => { setAgentOpenState(on); localStorage.setItem(AGENT_KEY, on ? "1" : "0"); };
   const [agentReq, setAgentReq] = useState<TableAgentRequest | null>(null);
   const [addRows, setAddRows] = useState(false);
+  const [chartOpen, setChartOpen] = useState(false);
   const confirm = useConfirm();
   const ctx = useContextMenu();
   const file = useRef<HTMLInputElement>(null);
@@ -366,6 +368,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           <span style={{ flex: 1 }} />
           {selected.size > 0 && <button className="btn sm danger" onClick={deleteSelected}><Trash2 size={14} />{t("删除 {n} 行", { n: selected.size })}</button>}
           <button className="btn sm" onClick={addRow}><Plus size={14} />{t("新建行")}</button>
+          <button className="icon-btn" onClick={() => setChartOpen(true)} aria-label={t("图表")} title={t("图表")}><BarChart3 size={16} /></button>
           {tableHost.agent && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title={t("问助理")} aria-label={t("问助理")} aria-pressed={agentOpen} onClick={() => setAgentOpen(!agentOpen)}><Sparkles size={16} /></button>}
           <button className="icon-btn" onClick={(e) => moreMenu(e.currentTarget)} aria-label={t("更多")} title={t("更多")}><Ellipsis size={16} /></button>
           <input ref={file} type="file" accept=".csv,.tsv,.txt,.xlsx" hidden onChange={async (e) => {
@@ -406,6 +409,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       {agentOpen && <TableAgentPanel table={meta} view={view} selected={[...selected]} onClearSelected={() => setSelected(new Set())}
         onClose={() => setAgentOpen(false)} request={agentReq} />}
       </div>
+      {chartOpen && <ChartDialog table={meta} view={view} onClose={() => setChartOpen(false)} />}
       {addRows && <AddRowsDialog table={meta} onClose={() => setAddRows(false)}
         onSubmit={(prompt, attachments) => { setAddRows(false); setAgentOpen(true); setAgentReq({ seq: Date.now(), prompt, attachments }); }} />}
       {pop?.kind === "filter" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={480}><FilterEditor table={meta} view={view} onChange={(p) => { setView(p); setPages(1); }} /></Popover>}

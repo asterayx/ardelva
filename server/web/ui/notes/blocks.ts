@@ -12,6 +12,7 @@ import { TaskQueryView } from "./Todos";
 import { CalendarQueryView } from "./CalendarQuery";
 import { PagesQueryView } from "./PagesQuery";
 import { TableEmbedView } from "./TableEmbed";
+import { ChartBlock } from "../Chart";
 import { JOURNAL_HEADINGS } from "../../../src/notes/journal";
 import { JOT_ACTIONS, jotPrompt, useAgentRequest } from "../../lib/agentRequest";
 import type { TaskItem } from "../../lib/todo";
@@ -567,6 +568,24 @@ class TableEmbedWidget extends WidgetType {
   ignoreEvent() { return true; }
 }
 
+/// ```chart 块：用表格的数据画图（src/tables/chart.ts 是写法）
+class ChartWidget extends WidgetType {
+  private root: Root | null = null;
+  constructor(readonly source: string) { super(); }
+  eq(o: ChartWidget) { return o.source === this.source; }
+  toDOM(view: EditorView) {
+    const dom = document.createElement("div");
+    dom.className = "cm-tasks-query";
+    dom.addEventListener("mousedown", (e) => e.stopPropagation());
+    this.root = createRoot(dom);
+    this.root.render(createElement(ChartBlock, { source: this.source }));
+    setTimeout(() => view.requestMeasure(), 50);
+    return dom;
+  }
+  destroy() { const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
+  ignoreEvent() { return true; }
+}
+
 /// ```pages 查询块：按类型、链接、属性、日期列出页面（点一篇打开）
 type PageSelf = { path: string; props: Record<string, PropValue> } | null;
 class PagesQueryWidget extends WidgetType {
@@ -700,6 +719,10 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
       if (fence[2].toLowerCase() === "table" && end <= doc.lines && !touched(line.from, last.to)) {
         const code = end > ln + 1 ? doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to) : "";
         decos.push(Decoration.replace({ widget: new TableEmbedWidget(code), block: true }).range(line.from, last.to));
+      }
+      if (fence[2].toLowerCase() === "chart" && end <= doc.lines && !touched(line.from, last.to)) {
+        const code = end > ln + 1 ? doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to) : "";
+        decos.push(Decoration.replace({ widget: new ChartWidget(code), block: true }).range(line.from, last.to));
       }
       if (fence[2].toLowerCase() === "calendar" && end <= doc.lines && !touched(line.from, last.to)) {
         const code = end > ln + 1 ? doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to) : "";

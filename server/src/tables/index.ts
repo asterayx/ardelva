@@ -14,14 +14,15 @@ import { localParts } from "../tasks";
 import { makeXlsx } from "../export/xlsx";
 import { xlsxSheets } from "../attach/office";
 import { formulaDeps, parseFormula, rewriteRefs, FormulaError, isErr, toText, type Val } from "./formula";
-import { AGG_FNS, Engine, TableError, aggregate, findColumn, isComputed, needColumn, nextChoiceColor, normalizeValue, type AggFn, type DataSource, type NormalizeCtx } from "./engine";
+import { AGG_FNS, Engine, TableError, aggregate, findColumn, isComputed, needColumn, nextChoiceColor, normalizeValue, parseNumber, type AggFn, type DataSource, type NormalizeCtx } from "./engine";
 import { inferType, parseCSV, toCSV } from "./csv";
 import { parseTableEmbed } from "./embed";
+import { CHART_MAX_SERIES, CHART_TYPES, chartSource, parseChart, type ChartMetric, type ChartType } from "./chart";
 import { PLAN_SYSTEM, applyPlan, checkPlan, planPrompt, previewOf, type ImportPlan, type ImportPreview } from "./importPlan";
 import { trError } from "../i18n";
 import {
   COLUMN_TYPES, FILTER_OPS, LIMITS, type CellValue, type Choice, type Column, type ColumnType, type QueryResult, type RowOut,
-  type TableMeta, type TableRow, type TableView, type ViewFilter, type ViewSort, type TableEmbedResult, type FormulaSuggestion, type FilterOp,
+  type TableMeta, type TableRow, type TableView, type ViewFilter, type ViewSort, type TableEmbedResult, type FormulaSuggestion, type ChartResult, type FilterOp,
 } from "./types";
 
 export { TableError } from "./engine";
@@ -1107,6 +1108,145 @@ export class TablesService {
     return out.join("\n\n");
   }
 
+  // MARK: 图表
+
+  /// ```chart 块：按块里写的分组、统计算出画图的数据（写法见 src/tables/chart.ts）
+  chart(source: string): ChartResult {
+    const q = parseChart(source);
+    const en = this.d.lang?.() === "en";
+    const errors = q.errors.map((l) => `看不懂「${l}」`);
+    const empty = (title: string): ChartResult => ({ table: null, view: null, type: q.type, stacked: false, title, x: "", xKind: "category", labels: [], series: [], format: null, rows: 0, more: 0, errors: [], markdown: "" });
+    const fail = (msg: string): ChartResult => {
+      const all = [msg, ...errors];
+      return { ...empty(q.title), errors: all, markdown: all.map((e) => `> ${this.tr(e)}`).join("\n>\n") };
+    };
+    if (!q.table) return fail("写上要画图的表格名");
+    const t = this.find(q.table);
+    if (!t) return fail(`没有找到表格「${q.table}」`);
+    if (!q.x) return fail("写上按哪一列分组（x: 列名）");
+    const xm = /^(.*?)\s*[:：]\s*(year|quarter|month|week|day)$/i.exec(q.x);
+    const xcol = findColumn(t, q.x) ?? (xm ? findColumn(t, xm[1]) : null);
+    if (!xcol) return fail(`表格「${t.name}」里没有「${xm && !findColumn(t, q.x) ? xm[1] : q.x}」这一列`);
+    const bucket = xm && !findColumn(t, q.x) ? xm[2].toLowerCase() : xcol.type === "date" ? (xcol.time ? "day" : null) : null;
+    let view = null as TableView | null;
+    if (q.view) {
+      view = t.views.find((v) => v.id === q.view || v.name === q.view) ?? t.views.find((v) => v.name.toLowerCase() === q.view.toLowerCase()) ?? null;
+      if (!view) errors.push(`表格「${t.name}」里没有「${q.view}」这个视图`);
+    }
+    const metrics: ChartMetric[] = [];
+    for (const m of q.y) {
+      if (!m.column) { metrics.push({ fn: m.fn }); continue; }
+      const c = findColumn(t, m.column);
+      if (c) metrics.push({ fn: m.fn, column: c.id }); else errors.push(`表格「${t.name}」里没有「${m.column}」这一列`);
+    }
+    if (!metrics.length) metrics.push({ fn: "count" });
+    let scol = q.series ? findColumn(t, q.series) : null;
+    if (q.series && !scol) errors.push(`表格「${t.name}」里没有「${q.series}」这一列`);
+    if (scol && scol.id === xcol.id) scol = null;
+    if (scol && metrics.length > 1) { errors.push("拆分（series）只能配一个统计值，没有拆分"); scol = null; }
+    let type = q.type;
+    if (type === "share" && (metrics.length > 1 || scol)) { errors.push("占比图只能有一个统计值、不能拆分，改画成柱状图"); type = "bar"; }
+    const filters: ViewFilter[] = [...(view?.filters ?? [])];
+    for (const w of q.where) {
+      const c = findColumn(t, w.column);
+      if (!c) { errors.push(`表格「${t.name}」里没有「${w.column}」这一列`); continue; }
+      filters.push({ column: c.id, op: w.op, value: w.value });
+    }
+    const match = view?.match === "any" && !q.where.length ? "any" : "all";
+    if (view?.match === "any" && q.where.length) errors.push(`视图「${view.name}」是「满足任一条件」，和 where 一起用时按「全部满足」算`);
+
+    const r = this.summarize(t.id, { filters, match, groupBy: [bucket ? `${xcol.name}:${bucket}` : xcol.name, ...(scol ? [scol.name] : [])], metrics });
+    const xKind: ChartResult["xKind"] = xcol.type === "date" || bucket ? "date" : xcol.type === "number" ? "number" : "category";
+    // 折线只用于有先后顺序的横轴；类别画成条形
+    if (type === "line" && xKind === "category") type = "bar";
+    const num = (v: Val): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
+    const blank = en ? "(empty)" : "（空）";
+    const groups = r.groups.filter((g) => !(xKind === "date" && !g.key[0]));
+    let labels = [...new Set(groups.map((g) => g.key[0]))];
+    if (xKind === "number") labels.sort((a, b) => (parseNumber(a) ?? 0) - (parseNumber(b) ?? 0));
+    // 按月、季度、年时补上中间没有数据的月份（画折线时不断开、不跳）
+    if (xKind === "date" && labels.length > 1 && (bucket === "month" || bucket === "quarter" || bucket === "year")) labels = fillBuckets(labels, bucket);
+    const metricName = (m: ChartMetric) => {
+      const c = m.column ? t.columns.find((x) => x.id === m.column) : null;
+      if (!c || m.fn === "count") return en ? "Rows" : "行数";
+      const fnName = en ? ({ sum: "total", avg: "average", min: "min", max: "max", count_distinct: "distinct" } as Record<string, string>)[m.fn] ?? m.fn
+        : ({ sum: "合计", avg: "平均", min: "最小", max: "最大", count_distinct: "不同值个数" } as Record<string, string>)[m.fn] ?? m.fn;
+      return en ? `${c.name} (${fnName})` : `${c.name}${fnName}`;
+    };
+    let series: ChartResult["series"];
+    if (scol) {
+      const totals = new Map<string, number>();
+      for (const g of groups) totals.set(g.key[1], (totals.get(g.key[1]) ?? 0) + (num(g.values[0]) ?? 0));
+      let names = [...totals.keys()].sort((a, b) => (totals.get(b)! - totals.get(a)!));
+      const other = en ? "Other" : "其他";
+      const keep = names.length > CHART_MAX_SERIES ? new Set(names.slice(0, CHART_MAX_SERIES - 1)) : new Set(names);
+      if (names.length > CHART_MAX_SERIES) names = [...names.slice(0, CHART_MAX_SERIES - 1), other];
+      // 其他：数值相加（计数、合计可以加；平均等加起来没有意义时不画「其他」）
+      const additive = metrics[0].fn === "count" || metrics[0].fn === "sum";
+      if (!additive) names = names.filter((n) => n !== other);
+      series = names.map((n) => ({
+        name: n || blank,
+        values: labels.map((l) => {
+          const hit = groups.filter((g) => g.key[0] === l && (n === other ? !keep.has(g.key[1]) : g.key[1] === n));
+          if (!hit.length) return xKind === "date" && additive ? 0 : null;
+          return hit.reduce((a, g) => a + (num(g.values[0]) ?? 0), 0);
+        }),
+      }));
+    } else {
+      series = metrics.map((m, i) => ({
+        name: metricName(m),
+        values: labels.map((l) => {
+          const g = groups.find((x) => x.key[0] === l);
+          return g ? num(g.values[i]) : m.fn === "count" || m.fn === "sum" ? 0 : null;
+        }),
+      }));
+    }
+    // 组太多：日期、数字取最近（最后）的几组；类别按数值从大到小取前几组
+    let more = 0;
+    if (labels.length > q.limit) {
+      more = labels.length - q.limit;
+      let idx = labels.map((_, i) => i);
+      if (xKind === "date") idx = idx.slice(-q.limit);
+      else if (xKind === "number") idx = idx.slice(0, q.limit);
+      else {
+        const tot = (i: number) => series.reduce((a, s) => a + (s.values[i] ?? 0), 0);
+        idx = idx.sort((a, b) => tot(b) - tot(a)).slice(0, q.limit);
+      }
+      labels = idx.map((i) => labels[i]);
+      series = series.map((s) => ({ ...s, values: idx.map((i) => s.values[i]) }));
+    } else if (xKind === "category" && (type === "share" || type === "bar") && !scol) {
+      // 类别：按数值从大到小排
+      const idx = labels.map((_, i) => i).sort((a, b) => (series[0].values[b] ?? 0) - (series[0].values[a] ?? 0));
+      labels = idx.map((i) => labels[i]);
+      series = series.map((s) => ({ ...s, values: idx.map((i) => s.values[i]) }));
+    }
+    labels = labels.map((l) => l || blank);
+    const m0 = metrics[0];
+    const c0 = m0.column ? t.columns.find((x) => x.id === m0.column) : null;
+    const format = c0 && ["sum", "avg", "min", "max"].includes(m0.fn) && (c0.type === "number" || c0.type === "formula") ? c0.format ?? null : null;
+    const bucketName = bucket ? (en ? { year: "year", quarter: "quarter", month: "month", week: "week", day: "day" } : { year: "年", quarter: "季度", month: "月", week: "周", day: "天" } as Record<string, string>)[bucket] : "";
+    const x = bucket ? (en ? `${xcol.name} (by ${bucketName})` : `${xcol.name}（按${bucketName}）`) : xcol.name;
+    const title = q.title || (scol
+      ? (en ? `${series.length ? metricName(metrics[0]) : ""} by ${x} and ${scol.name}` : `各${scol.name}的${metricName(metrics[0])}（按${bucket ? `${bucketName}` : xcol.name}）`)
+      : (en ? `${series.map((s) => s.name).join(", ")} by ${x}` : `${series.map((s) => s.name).join("、")}（按${bucket ? bucketName : xcol.name}）`));
+    const total = this.summarize(t.id, { filters, match, metrics: [{ fn: "count" }] }).groups[0]?.count ?? 0;
+    // 文字版：给 App 的对话和没有图的地方看
+    const eng = this.engine();
+    const fmt = (v: number | null) => (v === null ? "" : format ? eng.display(t, { ...(c0 as Column), type: "number" }, v) : String(Math.round(v * 100) / 100));
+    const esc = (s: string) => s.replace(/\|/g, "\\|").replace(/\n/g, " ");
+    const lines = [`**${esc(title)}**`, ""];
+    if (labels.length) {
+      lines.push(`| ${esc(x)} | ${series.map((s) => esc(s.name)).join(" | ")} |`, `|---|${series.map(() => "---:").join("|")}|`);
+      labels.forEach((l, i) => lines.push(`| ${esc(l)} | ${series.map((s) => fmt(s.values[i])).join(" | ")} |`));
+    } else lines.push(this.tr("没有符合条件的行"));
+    if (more) lines.push("", this.tr(`还有 ${more} 组没显示`));
+    if (errors.length) lines.push("", ...errors.map((e) => `> ${this.tr(e)}`));
+    return {
+      table: { id: t.id, name: t.name }, view: view ? { id: view.id, name: view.name } : null,
+      type, stacked: !!scol && (metrics[0].fn === "count" || metrics[0].fn === "sum"), title, x, xKind, labels, series, format, rows: total, more, errors: errors.map((e) => this.tr(e)), markdown: lines.join("\n"),
+    };
+  }
+
   // MARK: 一句话写公式
 
   /// 用户说想算什么，请模型写成公式；解析不了就把错误告诉模型再试一次。column 是正在编辑的公式列（新列不传）
@@ -1334,6 +1474,37 @@ export class TablesService {
         }),
       },
       {
+        name: "table_chart",
+        description: "用表格的数据画图（柱状图、折线图、占比）。用户想「画个图」「看趋势」「看占比」时用。数字由服务器按表格算，你不用也不要自己算或编数字。返回一个 ```chart 代码块：把它原样放进回答里，用户就会看到图（放进笔记里也会显示、数据变了图跟着变）；同时返回算好的数据，可以据此用一两句话说说看点。",
+        schema: {
+          type: "object",
+          properties: {
+            table: tableArg,
+            type: { type: "string", enum: CHART_TYPES, description: "bar 柱状图（比较各组，默认）、line 折线图（随时间的变化）、share 占比（各部分占整体多少，用户说饼图时用它）" },
+            x: { type: "string", description: "按哪一列分组（横轴）。日期列要写「列名:month」按月（也可以 year、quarter、week、day）" },
+            y: { type: "array", items: { type: "object", properties: { fn: { type: "string", enum: ["count", "sum", "avg", "min", "max", "count_distinct"] }, column: { type: "string" } }, required: ["fn"] }, description: "统计什么，默认 count（行数）。sum、avg、min、max 要 column。最多 4 个，量级差很多的不要放在一张图里" },
+            series: { type: "string", description: "再按这一列拆成几组（比如按渠道分别画），只能配一个 y" },
+            filters: filterSchema,
+            view: { type: "string", description: "用这个视图的筛选" },
+            title: { type: "string", description: "标题，写图上显示的是什么（不写结论）" },
+            limit: { type: "number", description: "最多几组，默认 24" },
+          },
+          required: ["table", "x"],
+        },
+        where: "server",
+        run: (a) => wrap(() => {
+          const t = this.need(argString(a, "table") ?? "");
+          const type = (CHART_TYPES as string[]).includes(String(a.type)) ? a.type as ChartType : "bar";
+          const y = (Array.isArray(a.y) ? a.y as any[] : []).map((m) => ({ fn: String(m?.fn) as AggFn, column: m?.column ? String(m.column) : undefined }));
+          const where = parseFilters(a).filter((f) => f.op !== "in").map((f) => ({ column: f.column, op: f.op, value: f.value == null ? "" : String(f.value) }));
+          if (parseFilters(a).some((f) => f.op === "in")) throw new ToolError("画图的筛选不支持 in，改用视图或几个 eq");
+          const src = chartSource({ table: t.name, type, x: argString(a, "x") ?? "", y, series: argString(a, "series") ?? "", where, view: argString(a, "view") ?? "", title: argString(a, "title") ?? "", limit: argNumber(a, "limit") ?? undefined });
+          const r = this.chart(src.replace(/^```chart\n|\n```$/g, ""));
+          if (!r.table || !r.labels.length) throw new ToolError(r.errors.length ? r.errors.join("；") : "没有符合条件的行，画不出图");
+          return `把下面的代码块原样放进回答（用户会看到图）：\n\n${src}\n\n算好的数据（${r.rows} 行参与统计）：\n${r.markdown}`;
+        }),
+      },
+      {
         name: "table_create",
         description: "新建表格。用户要长期记录一类结构相同的东西（开销、客户、订单、读书清单……）、或要把一批数据整理成表时用。第一列是每条记录的名字。可以同时用 rows 写入初始数据。",
         schema: {
@@ -1538,6 +1709,7 @@ export class TablesService {
         return json(this.createTable({ name: b.name, description: b.description, columns: Array.isArray(b.columns) ? b.columns : undefined }));
       }
     }
+    if (seg[1] === "chart" && m === "POST" && seg.length === 2) { const b = await body(); return json(this.chart(String(b.source ?? ""))); }
     if (seg[1] === "embed" && m === "POST" && seg.length === 2) { const b = await body(); return json(this.embed(String(b.source ?? ""))); }
     if (seg[1] === "changes" && m === "GET") return json(this.changes(Number(url.searchParams.get("since")) || 0));
     if (seg[1] === "backlinks" && m === "GET") return json({ links: this.backlinks(String(url.searchParams.get("note") ?? "").toUpperCase()) });
@@ -1604,6 +1776,29 @@ export class TablesService {
     }
     return json({ error: "接口不存在" }, 404);
   }
+}
+
+/// 补上中间缺的月份、季度、年（2026-01、2026-03 → 2026-01、2026-02、2026-03）
+export function fillBuckets(labels: string[], bucket: string): string[] {
+  const sorted = [...labels].sort();
+  const parse = (s: string): number | null => {
+    let m = /^(\d{4})-(\d{2})$/.exec(s);
+    if (bucket === "month" && m) return +m[1] * 12 + (+m[2] - 1);
+    m = /^(\d{4})-Q([1-4])$/.exec(s);
+    if (bucket === "quarter" && m) return +m[1] * 4 + (+m[2] - 1);
+    m = /^(\d{4})$/.exec(s);
+    if (bucket === "year" && m) return +m[1];
+    return null;
+  };
+  const a = parse(sorted[0]), b = parse(sorted[sorted.length - 1]);
+  if (a === null || b === null || b - a > 600 || sorted.some((s) => parse(s) === null)) return sorted;
+  const out: string[] = [];
+  for (let i = a; i <= b; i++) {
+    if (bucket === "month") out.push(`${Math.floor(i / 12)}-${String((i % 12) + 1).padStart(2, "0")}`);
+    else if (bucket === "quarter") out.push(`${Math.floor(i / 4)}-Q${(i % 4) + 1}`);
+    else out.push(String(i));
+  }
+  return out;
 }
 
 /// 日期按年、季度、月、周（周一开始）、天归组

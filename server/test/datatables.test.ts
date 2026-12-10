@@ -443,3 +443,59 @@ test("导入预览和整理方案：找表头、跳过合计、按方案导入�
   reply = "不知道";
   await assert.rejects(svc.suggestImportPlan(p), /没能整理出可用的方案/);
 });
+
+test("```chart 块：解析、按月汇总补齐、拆分、筛选、占比、写错的地方", async () => {
+  const { parseChart, parseMetric, parseWhere, chartSource } = await import("../src/tables/chart");
+  assert.deepEqual(parseMetric("sum(金额)"), { fn: "sum", column: "金额" });
+  assert.deepEqual(parseMetric("金额 平均"), { fn: "avg", column: "金额" });
+  assert.deepEqual(parseMetric("count"), { fn: "count" });
+  assert.equal(parseMetric("乱写(金额)"), null);
+  assert.deepEqual(parseWhere("状态 不为空"), { column: "状态", op: "not_empty", value: "" });
+  assert.deepEqual(parseWhere("金额 >= 100"), { column: "金额", op: "gte", value: "100" });
+  const q = parseChart("订单\n图: 饼图\n按: 渠道\n值: sum(金额), 乱\n条件: 状态 = 已付\nfoo");
+  assert.equal(q.type, "share");
+  assert.deepEqual(q.y, [{ fn: "sum", column: "金额" }]);
+  assert.deepEqual(q.errors, ["值: 乱", "foo"]);
+  assert.equal(chartSource({ table: "订单", type: "line", x: "日期:month", y: [{ fn: "sum", column: "金额" }], where: [{ column: "状态", op: "eq", value: "已付" }] }),
+    "```chart\n订单\ntype: line\nx: 日期:month\ny: sum(金额)\nwhere: 状态 = 已付\n```");
+
+  const { svc } = service();
+  const t = svc.createTable({ name: "订单", columns: [{ name: "订单号", type: "text" }, { name: "金额", type: "number", format: { style: "currency", symbol: "¥" } }, { name: "日期", type: "date" }, { name: "渠道", type: "select" }, { name: "状态", type: "select" }] });
+  svc.insertRows(t.id, [
+    { 订单号: "1", 金额: 100, 日期: "2026-01-05", 渠道: "线上", 状态: "已付" },
+    { 订单号: "2", 金额: 50, 日期: "2026-01-20", 渠道: "线下", 状态: "已付" },
+    { 订单号: "3", 金额: 30, 日期: "2026-03-02", 渠道: "线上", 状态: "待付" },
+    { 订单号: "4", 金额: 200, 日期: "2026-03-09", 渠道: "线上", 状态: "已付" },
+  ]);
+
+  const line = svc.chart("订单\ntype: line\nx: 日期:month\ny: sum(金额)");
+  assert.equal(line.xKind, "date");
+  assert.deepEqual(line.labels, ["2026-01", "2026-02", "2026-03"]);
+  assert.deepEqual(line.series, [{ name: "金额合计", values: [150, 0, 230] }]);
+  assert.equal(line.format?.style, "currency");
+  assert.equal(line.rows, 4);
+  assert.match(line.markdown, /\| 2026-03 \| ¥230/);
+
+  const split = svc.chart("订单\nx: 日期:month\nseries: 渠道\nwhere: 状态 = 已付");
+  assert.deepEqual(split.series.map((s) => [s.name, s.values]), [["线上", [1, 0, 1]], ["线下", [1, 0, 0]]]);
+  assert.equal(split.rows, 3);
+
+  const share = svc.chart("订单\ntype: pie\nx: 渠道\ny: sum(金额)");
+  assert.equal(share.type, "share");
+  assert.deepEqual(share.labels, ["线上", "线下"]);
+  assert.deepEqual(share.series[0].values, [330, 50]);
+
+  const top = svc.chart("订单\nx: 订单号\ny: sum(金额)\nlimit: 2");
+  assert.deepEqual(top.labels, ["4", "1"]);
+  assert.equal(top.more, 2);
+
+  const bad = svc.chart("订单\nx: 日期:month\ny: sum(不存在)\nseries: 渠道\ntype: share");
+  assert.equal(bad.type, "bar");
+  assert.ok(bad.errors.some((e) => /不存在/.test(e)));
+  assert.equal(svc.chart("订单").errors[0], "写上按哪一列分组（x: 列名）");
+  assert.equal(svc.chart("没有\nx: a").table, null);
+
+  const tool = svc.tools().find((x) => x.name === "table_chart")!;
+  const out = await tool.run({ table: "订单", type: "line", x: "日期:month", y: [{ fn: "sum", column: "金额" }] }, {} as never);
+  assert.match((out as { text: string }).text, /```chart\n订单\ntype: line\nx: 日期:month\ny: sum\(金额\)\n```/);
+});

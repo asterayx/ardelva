@@ -4,9 +4,9 @@ import { navigate } from "wouter/use-browser-location";
 import { api, auth, APIError } from "./api";
 import { t } from "./i18n";
 import type { ImportPlan, ImportPreview } from "../../src/tables/importPlan";
-import type { Column, FormulaSuggestion, QueryResult, RowOut, TableEmbedResult, TableMeta, TableView, ViewFilter, ViewSort } from "../../src/tables/types";
+import type { ChartResult, Column, FormulaSuggestion, QueryResult, RowOut, TableEmbedResult, TableMeta, TableView, ViewFilter, ViewSort } from "../../src/tables/types";
 
-export type { Column, ColumnType, Choice, QueryResult, RowOut, TableMeta, TableView, ViewFilter, ViewSort, FilterOp, CellValue, LinkRef, TableEmbedResult, FormulaSuggestion } from "../../src/tables/types";
+export type { Column, ColumnType, Choice, QueryResult, RowOut, TableMeta, TableView, ViewFilter, ViewSort, FilterOp, CellValue, LinkRef, TableEmbedResult, FormulaSuggestion, ChartResult } from "../../src/tables/types";
 export type { ImportPlan, ImportPreview } from "../../src/tables/importPlan";
 
 /// 收到 tables_changed 时递增：list 是表格清单，tables[id] 是某张表的内容
@@ -48,6 +48,8 @@ export const Tables = {
   list: () => api<{ tables: TableMeta[]; trash: TableMeta[]; seq: number }>("GET", "/tables"),
   /// 笔记里的 ```table 块
   embed: (source: string) => api<TableEmbedResult>("POST", "/tables/embed", { source }),
+  /// ```chart 块：算好画图的数据
+  chart: (source: string) => api<ChartResult>("POST", "/tables/chart", { source }),
   suggestFormula: (id: string, prompt: string, column?: string) => api<FormulaSuggestion>("POST", `/tables/${enc(id)}/formula/suggest`, { prompt, column }),
   get: (id: string) => api<TableMeta>("GET", `/tables/${enc(id)}`),
   create: (b: { name: string; description?: string; columns?: Partial<Column>[] }) => api<TableMeta>("POST", "/tables", b),
