@@ -8,6 +8,9 @@ fn main() {
             "shell_set_server",
             "shell_notify",
             "shell_device_tool",
+            "shell_record_start",
+            "shell_record_stop",
+            "shell_record_status",
         ]),
     ))
     .expect("tauri-build 失败");

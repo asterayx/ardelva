@@ -27,7 +27,9 @@ reqwest = { version = "0.13", default-features = false, features = ["json", "nat
 rand = "0.9"
 sha2 = "0.10"
 base64 = "0.22"
-tokio = { version = "1", features = ["time"] }
+cpal = "0.18"
+hound = "3.5"
+tokio = { version = "1", features = ["time", "sync", "fs"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 
 # 系统通知用 WinRT Toast（点通知能回调，打开对应对话）

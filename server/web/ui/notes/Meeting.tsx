@@ -8,6 +8,7 @@ import { lang, t, tx } from "../../lib/i18n";
 import { MeetingsAPI, elapsed, meetingOfNote, useMeetings, useRecorder, type Meeting, type MeetingInput } from "../../lib/meetings";
 import { blockDiff, compactDiff, lineDiff } from "../../lib/linediff";
 import { useStore } from "../../lib/store";
+import { shell } from "../../lib/shell";
 import { NotesAPI, type NoteMeta } from "../../lib/notes";
 import { setPendingCursor } from "./Templates";
 import { Markdown } from "../../markdown/Markdown";
@@ -158,7 +159,8 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
   if (!m && !meetingPage) return null;
   const mine = !!m && rec.meetingId === m.id;
   const other = rec.meetingId && !mine;
-  const canShare = typeof navigator !== "undefined" && !!navigator.mediaDevices?.getDisplayMedia && !/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
+  // Windows 版直接录电脑播放的声音，不用共享标签页
+  const canShare = !!shell || (typeof navigator !== "undefined" && !!navigator.mediaDevices?.getDisplayMedia && !/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent));
   /// 还不是会议：先登记（建转写稿、写进属性），再录音或导入
   const ensure = async (): Promise<Meeting> => {
     if (m) return m;
@@ -178,7 +180,7 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
       {menu && (
         <div className="rec-menu" onMouseLeave={() => setMenu(false)}>
           <button onClick={() => void start(false)}><Mic size={15} /><span><b>{t("只录麦克风")}</b><small>{t("现场开会，或者会议声音从扬声器外放")}</small></span></button>
-          <button onClick={() => void start(true)}><MonitorSpeaker size={15} /><span><b>{t("麦克风 + 会议声音")}</b><small>{t("网页版会议（Google Meet、Teams、飞书网页版等）：共享会议所在的标签页，勾选「分享标签页音频」")}</small></span></button>
+          <button onClick={() => void start(true)}><MonitorSpeaker size={15} /><span><b>{t("麦克风 + 会议声音")}</b><small>{shell ? t("电脑上开的会（飞书、腾讯会议、Zoom、Teams 等）：同时录电脑播放的声音，你和对方分开记。戴耳机效果最好") : t("网页版会议（Google Meet、Teams、飞书网页版等）：共享会议所在的标签页，勾选「分享标签页音频」")}</small></span></button>
         </div>
       )}
     </div>
@@ -205,6 +207,7 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
           <span className="rec-time">{elapsed(Date.now() - rec.startedAt)}</span>
           <span className="rec-level"><i style={{ width: `${Math.round(rec.level * 100)}%` }} /></span>
           <span className="muted">{rec.mixed ? t("麦克风 + 会议声音") : t("麦克风")}</span>
+          {rec.notice && <span className="warn">{rec.notice}</span>}
         </>
       ) : startButton}
       {other && <span className="muted">{t("正在录「{title}」", { title: rec.title })}</span>}

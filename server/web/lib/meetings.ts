@@ -3,9 +3,10 @@
 // 只录麦克风时整段算「现场」（不分说话人）；同时共享会议声音（标签页 / 屏幕的声音）时分两轨：麦克风是「我」，共享的声音是「对方」。
 // 上传失败的段留在内存队列里重试（关掉页面前会提醒）。
 import { create } from "zustand";
-import { api, ndjson, type StreamHandlers } from "./api";
+import { api, auth, ndjson, type StreamHandlers } from "./api";
 import { toWavWithLevel } from "./voice";
 import { t } from "./i18n";
+import { shell, shellInvoke } from "./shell";
 
 export interface Meeting {
   id: string;
@@ -88,6 +89,8 @@ interface RecorderState {
   queued: number;
   uploadError: string | null;
   error: string | null;
+  /// 录音中的提示（Windows 版：录不了电脑的声音、一直没听到电脑的声音等）
+  notice: string | null;
   start: (m: Meeting, withSystem: boolean) => Promise<void>;
   stop: () => Promise<void>;
 }
@@ -161,9 +164,11 @@ export const useRecorder = create<RecorderState>((set, get) => ({
   queued: 0,
   uploadError: null,
   error: null,
+  notice: null,
 
   start: async (m, withSystem) => {
     if (get().meetingId) return;
+    if (shell) { await nativeStart(m, withSystem); return; }
     set({ error: null });
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") throw new Error(t("这个浏览器不能录音"));
     let mic: MediaStream;
@@ -209,6 +214,7 @@ export const useRecorder = create<RecorderState>((set, get) => ({
 
   stop: async () => {
     if (!get().meetingId) return;
+    if (shell) { applyNative(await shellInvoke<NativeStatus>("shell_record_stop")); return; }
     const t = tracks;
     tracks = [];
     await Promise.all(t.map((x) => x.stop()));
@@ -290,6 +296,43 @@ async function pump() {
 }
 
 if (typeof window !== "undefined") window.addEventListener("online", () => void pump());
+
+// MARK: Windows 版：录音在壳里做（麦克风 + WASAPI 录电脑播放的声音，分段存盘上传，见 Windows/src-tauri/src/recorder.rs）
+
+interface NativeStatus {
+  recording: boolean; meetingId: string | null; title: string; startedAt: number; mixed: boolean;
+  level: number; systemLevel: number; systemSilent: boolean; queued: number; uploadError: string | null; error: string | null;
+}
+
+let nativeTimer: ReturnType<typeof setTimeout> | undefined;
+
+function applyNative(s: NativeStatus | undefined) {
+  if (!s) return;
+  useRecorder.setState({
+    meetingId: s.recording ? s.meetingId : null, title: s.title, startedAt: s.startedAt, mixed: s.mixed,
+    level: Math.max(s.level, s.systemLevel), queued: s.queued, uploadError: s.uploadError,
+    notice: s.error ?? (s.systemSilent ? t("一直没有听到电脑播放的声音：会议声音如果从别的设备出来，就只能录到麦克风") : null),
+  });
+  // 录音时勤一点刷新音量，只剩上传时慢一点，都没有了就停
+  clearTimeout(nativeTimer);
+  if (s.recording || s.queued > 0) nativeTimer = setTimeout(() => void pollNative(), s.recording ? 250 : 3000);
+}
+
+async function pollNative() {
+  try { applyNative(await shellInvoke<NativeStatus>("shell_record_status")); } catch { nativeTimer = setTimeout(() => void pollNative(), 3000); }
+}
+
+async function nativeStart(m: Meeting, withSystem: boolean) {
+  useRecorder.setState({ error: null, notice: null });
+  try {
+    applyNative(await shellInvoke<NativeStatus>("shell_record_start", { meetingId: m.id, title: m.title, withSystem, token: auth.token }));
+  } catch (e) {
+    throw new Error(e instanceof Error ? e.message : String(e));
+  }
+}
+
+// 网页刷新后接上壳里还在进行的录音
+if (shell) void pollNative();
 
 /// 0:03:12
 export function elapsed(ms: number): string {

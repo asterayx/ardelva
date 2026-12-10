@@ -297,4 +297,6 @@ export const chat: Record<string, string> = {
   "任务出错了": "Task failed",
   "需要你确认：{tool}": "Needs your confirmation: {tool}",
   "这一步要在这台设备上执行，需要你确认。": "This step runs on this device and needs your confirmation.",
+  "一直没有听到电脑播放的声音：会议声音如果从别的设备出来，就只能录到麦克风": "No computer audio heard yet: if the meeting plays on another device, only the microphone is recorded",
+  "电脑上开的会（飞书、腾讯会议、Zoom、Teams 等）：同时录电脑播放的声音，你和对方分开记。戴耳机效果最好": "Meetings on this computer (Lark, Tencent Meeting, Zoom, Teams, etc.): also records the computer's audio, keeping you and others separate. Works best with headphones",
 };

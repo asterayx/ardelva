@@ -12,8 +12,11 @@
 //! - 关窗口时缩到托盘，托盘菜单里可以重新载入、更换服务器、开机启动（启动时只在托盘）、退出。
 //! - 关掉 WebView2 的浏览器快捷键（Ctrl+P 打印、Ctrl+L 等），让网页的 Ctrl 快捷键生效；Ctrl +/- 缩放保留。
 //! - 记住窗口大小和位置。
+//! - 会议录音（麦克风 + 电脑播放的声音两路，分段上传转写），见 `recorder`、`uploader` 模块。
 
 mod device;
+mod recorder;
+mod uploader;
 
 use std::{fs, path::PathBuf, sync::Mutex, time::Duration};
 
@@ -49,6 +52,9 @@ fn init_script(version: &str) -> String {
 struct Config {
     /// 服务器的源（`https://host[:port]`），没设置时打开连接页
     server: Option<String>,
+    /// 上传会议录音用的设备令牌（开始录音时网页交来；和网页 localStorage 里的是同一个）
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    upload_token: Option<String>,
 }
 
 /// 发起登录时记下的 PKCE verifier，等 `ardelva://auth` 回调时兑换
@@ -65,7 +71,10 @@ struct Shell {
 }
 
 fn config_path(app: &AppHandle) -> Option<PathBuf> {
-    app.path().app_config_dir().ok().map(|d| d.join("config.json"))
+    app.path()
+        .app_config_dir()
+        .ok()
+        .map(|d| d.join("config.json"))
 }
 
 fn load_config(app: &AppHandle) -> Config {
@@ -83,6 +92,12 @@ fn save_config(app: &AppHandle, config: &Config) -> Result<(), String> {
     fs::write(&path, serde_json::to_vec_pretty(config).unwrap()).map_err(|e| e.to_string())
 }
 
+/// 上传录音的服务器和令牌
+pub(crate) fn upload_target(app: &AppHandle) -> (Option<String>, Option<String>) {
+    let c = app.state::<Shell>().config.lock().unwrap().clone();
+    (c.server, c.upload_token)
+}
+
 fn server(app: &AppHandle) -> Option<String> {
     app.state::<Shell>().config.lock().unwrap().server.clone()
 }
@@ -90,7 +105,11 @@ fn server(app: &AppHandle) -> Option<String> {
 /// 用户填的地址规范成源：补 https://，只保留协议、主机和端口（网页版的接口都是 /api、/auth 开头的绝对路径）
 fn normalize_server(input: &str) -> Result<String, String> {
     let s = input.trim();
-    let s = if s.contains("://") { s.to_string() } else { format!("https://{s}") };
+    let s = if s.contains("://") {
+        s.to_string()
+    } else {
+        format!("https://{s}")
+    };
     let url = Url::parse(&s).map_err(|_| "地址格式不对".to_string())?;
     if url.scheme() != "https" && url.scheme() != "http" {
         return Err("只支持 http 和 https 地址".into());
@@ -107,26 +126,38 @@ fn same_origin(url: &Url, origin: &str) -> bool {
 
 /// 壳内置页面（连接页）的地址：Windows 上是 http://tauri.localhost，其他平台是 tauri://localhost
 fn local_url(path: &str) -> Url {
-    let base = if cfg!(windows) { "http://tauri.localhost/" } else { "tauri://localhost/" };
+    let base = if cfg!(windows) {
+        "http://tauri.localhost/"
+    } else {
+        "tauri://localhost/"
+    };
     Url::parse(base).unwrap().join(path).unwrap()
 }
 
 fn is_local(url: &Url) -> bool {
     matches!(
         (url.scheme(), url.host_str()),
-        ("tauri", Some("localhost")) | ("http", Some("tauri.localhost")) | ("https", Some("tauri.localhost"))
+        ("tauri", Some("localhost"))
+            | ("http", Some("tauri.localhost"))
+            | ("https", Some("tauri.localhost"))
     )
 }
 
 /// 允许服务器网页调用壳的命令。同一个标识重复添加时 Tauri 会报错，所以每个源用自己的标识
 fn allow_server(app: &AppHandle, origin: &str) {
-    let id = format!("server-{}", origin.replace(|c: char| !c.is_ascii_alphanumeric(), "-"));
+    let id = format!(
+        "server-{}",
+        origin.replace(|c: char| !c.is_ascii_alphanumeric(), "-")
+    );
     let cap = CapabilityBuilder::new(id)
         .remote(format!("{origin}/*"))
         .window(MAIN)
         .permission("allow-shell-login")
         .permission("allow-shell-notify")
-        .permission("allow-shell-device-tool");
+        .permission("allow-shell-device-tool")
+        .permission("allow-shell-record-start")
+        .permission("allow-shell-record-stop")
+        .permission("allow-shell-record-status");
     // 已经添加过（例如切换回之前的服务器）时忽略
     let _ = app.add_capability(cap);
 }
@@ -225,9 +256,17 @@ fn shell_login(app: AppHandle, return_to: Option<String>) -> Result<(), String> 
         .append_pair("challenge", &challenge_for(&verifier))
         .append_pair("device", &device_name());
     // 只接受站内路径，和服务器的 return 参数规则一致
-    let return_to = return_to.filter(|r| r.starts_with('/') && !r.starts_with("//")).unwrap_or_else(|| "/".into());
-    *app.state::<Shell>().pending.lock().unwrap() = Some(PendingLogin { verifier, server, return_to });
-    app.opener().open_url(url.as_str(), None::<&str>).map_err(|e| e.to_string())
+    let return_to = return_to
+        .filter(|r| r.starts_with('/') && !r.starts_with("//"))
+        .unwrap_or_else(|| "/".into());
+    *app.state::<Shell>().pending.lock().unwrap() = Some(PendingLogin {
+        verifier,
+        server,
+        return_to,
+    });
+    app.opener()
+        .open_url(url.as_str(), None::<&str>)
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -245,7 +284,12 @@ async fn shell_set_server(app: AppHandle, url: String) -> Result<String, String>
         .await
         .map_err(|e| format!("连不上服务器：{e}"))?;
     let ok = res.status().is_success()
-        && res.json::<serde_json::Value>().await.ok().and_then(|v| v.get("ok").and_then(|b| b.as_bool())) == Some(true);
+        && res
+            .json::<serde_json::Value>()
+            .await
+            .ok()
+            .and_then(|v| v.get("ok").and_then(|b| b.as_bool()))
+            == Some(true);
     if !ok {
         return Err("这个地址不是 Ardelva 服务器".into());
     }
@@ -257,7 +301,8 @@ async fn shell_set_server(app: AppHandle, url: String) -> Result<String, String>
     }
     allow_server(&app, &origin);
     if let Some(w) = main_window(&app) {
-        w.navigate(Url::parse(&origin).unwrap()).map_err(|e| e.to_string())?;
+        w.navigate(Url::parse(&origin).unwrap())
+            .map_err(|e| e.to_string())?;
     }
     Ok(origin)
 }
@@ -266,7 +311,9 @@ async fn shell_set_server(app: AppHandle, url: String) -> Result<String, String>
 /// 让服务器网页打开某个站内页面（点通知时），网页那一侧见 server/web/lib/shell.ts 的 onShellOpen
 pub(crate) fn open_in_page(app: &AppHandle, path: &str) {
     show_main(app);
-    let (Some(w), Some(server)) = (main_window(app), server(app)) else { return };
+    let (Some(w), Some(server)) = (main_window(app), server(app)) else {
+        return;
+    };
     if !path.starts_with('/') || path.starts_with("//") {
         return;
     }
@@ -288,14 +335,90 @@ pub(crate) fn open_in_page(app: &AppHandle, path: &str) {
 
 /// 网页在窗口不在前台时请求的系统通知（任务完成、需要确认），点了打开 path
 #[tauri::command]
-fn shell_notify(app: AppHandle, title: String, body: String, path: Option<String>) -> Result<(), String> {
+fn shell_notify(
+    app: AppHandle,
+    title: String,
+    body: String,
+    path: Option<String>,
+) -> Result<(), String> {
     device::notify(&app, &title, &body, path)
 }
 
 /// 服务器交给这台设备的工具调用，返回给模型的结果文字
 #[tauri::command]
-async fn shell_device_tool(app: AppHandle, name: String, arguments: String) -> Result<String, String> {
+async fn shell_device_tool(
+    app: AppHandle,
+    name: String,
+    arguments: String,
+) -> Result<String, String> {
     device::run(&app, &name, &arguments).await
+}
+
+// MARK: 会议录音
+
+/// 网页的会议笔记点「开始录音」：在壳里录（麦克风 + 电脑播放的声音）
+#[tauri::command]
+fn shell_record_start(
+    app: AppHandle,
+    meeting_id: String,
+    title: String,
+    with_system: bool,
+    token: String,
+) -> Result<recorder::Status, String> {
+    if token.trim().is_empty() {
+        return Err("请先登录".into());
+    }
+    {
+        let state = app.state::<Shell>();
+        let mut config = state.config.lock().unwrap();
+        if config.upload_token.as_deref() != Some(token.as_str()) {
+            config.upload_token = Some(token);
+            save_config(&app, &config)?;
+        }
+    }
+    let rec = app.state::<recorder::Recorder>();
+    rec.start(&app, meeting_id, title, with_system)?;
+    update_tray(&app);
+    Ok(rec.status(&app))
+}
+
+#[tauri::command]
+fn shell_record_stop(app: AppHandle) -> recorder::Status {
+    let rec = app.state::<recorder::Recorder>();
+    rec.stop();
+    update_tray(&app);
+    rec.status(&app)
+}
+
+#[tauri::command]
+fn shell_record_status(app: AppHandle) -> recorder::Status {
+    app.state::<recorder::Recorder>().status(&app)
+}
+
+/// 托盘：录音时提示文字和「停止录音」可用
+fn update_tray(app: &AppHandle) {
+    let recording = app.state::<recorder::Recorder>().is_recording();
+    if let Some(tray) = app.tray_by_id("main") {
+        let _ = tray.set_tooltip(Some(if recording {
+            "Ardelva · 正在录音"
+        } else {
+            "Ardelva"
+        }));
+    }
+    if let Some(item) = app
+        .state::<TrayItems>()
+        .stop_recording
+        .lock()
+        .unwrap()
+        .as_ref()
+    {
+        let _ = item.set_enabled(recording);
+    }
+}
+
+#[derive(Default)]
+struct TrayItems {
+    stop_recording: Mutex<Option<MenuItem<tauri::Wry>>>,
 }
 
 // MARK: 登录回调
@@ -307,7 +430,13 @@ struct RedeemResponse {
 }
 
 async fn redeem(app: AppHandle, code: String) -> Result<(), String> {
-    let pending = app.state::<Shell>().pending.lock().unwrap().take().ok_or("没有进行中的登录，请在 App 里重新点登录")?;
+    let pending = app
+        .state::<Shell>()
+        .pending
+        .lock()
+        .unwrap()
+        .take()
+        .ok_or("没有进行中的登录，请在 App 里重新点登录")?;
     let res = http()
         .post(format!("{}/auth/redeem", pending.server))
         .json(&serde_json::json!({ "code": code, "verifier": pending.verifier, "name": device_name(), "platform": "windows" }))
@@ -315,7 +444,9 @@ async fn redeem(app: AppHandle, code: String) -> Result<(), String> {
         .await
         .map_err(|e| format!("兑换登录失败：{e}"))?;
     let body: RedeemResponse = res.json().await.map_err(|e| format!("兑换登录失败：{e}"))?;
-    let token = body.token.ok_or_else(|| body.error.unwrap_or_else(|| "兑换登录失败".into()))?;
+    let token = body
+        .token
+        .ok_or_else(|| body.error.unwrap_or_else(|| "兑换登录失败".into()))?;
     let w = main_window(&app).ok_or("主窗口不在")?;
     // 只往服务器那个源的页面里写令牌
     let current = w.url().map_err(|e| e.to_string())?;
@@ -335,7 +466,11 @@ fn handle_deep_link(app: &AppHandle, url: &Url) {
         return;
     }
     show_main(app);
-    let Some(code) = url.query_pairs().find(|(k, _)| k == "code").map(|(_, v)| v.into_owned()) else {
+    let Some(code) = url
+        .query_pairs()
+        .find(|(k, _)| k == "code")
+        .map(|(_, v)| v.into_owned())
+    else {
         return;
     };
     let app = app.clone();
@@ -355,10 +490,31 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let reload = MenuItem::with_id(app, "reload", "重新载入", true, None::<&str>)?;
     let server = MenuItem::with_id(app, "server", "更换服务器…", true, None::<&str>)?;
     let autostart_on = app.autolaunch().is_enabled().unwrap_or(false);
-    let autostart = CheckMenuItem::with_id(app, "autostart", "开机启动", true, autostart_on, None::<&str>)?;
+    let autostart = CheckMenuItem::with_id(
+        app,
+        "autostart",
+        "开机启动",
+        true,
+        autostart_on,
+        None::<&str>,
+    )?;
+    let stop_rec = MenuItem::with_id(app, "stop-recording", "停止录音", false, None::<&str>)?;
+    *app.state::<TrayItems>().stop_recording.lock().unwrap() = Some(stop_rec.clone());
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let menu = Menu::with_items(app, &[&show, &reload, &server, &sep, &autostart, &PredefinedMenuItem::separator(app)?, &quit])?;
+    let menu = Menu::with_items(
+        app,
+        &[
+            &show,
+            &stop_rec,
+            &sep,
+            &reload,
+            &server,
+            &autostart,
+            &PredefinedMenuItem::separator(app)?,
+            &quit,
+        ],
+    )?;
     TrayIconBuilder::with_id("main")
         .icon(app.default_window_icon().cloned().expect("缺少应用图标"))
         .tooltip("Ardelva")
@@ -375,7 +531,11 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             "autostart" => {
                 let manager = app.autolaunch();
                 let on = manager.is_enabled().unwrap_or(false);
-                let _ = if on { manager.disable() } else { manager.enable() };
+                let _ = if on {
+                    manager.disable()
+                } else {
+                    manager.enable()
+                };
                 let _ = autostart.set_checked(manager.is_enabled().unwrap_or(!on));
             }
             "server" => {
@@ -384,11 +544,24 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
                     let _ = w.navigate(local_url("index.html?change=1"));
                 }
             }
-            "quit" => app.exit(0),
+            "stop-recording" => {
+                app.state::<recorder::Recorder>().stop();
+                update_tray(app);
+            }
+            // 退出前把正在录的这一段写进队列，下次打开接着传
+            "quit" => {
+                app.state::<recorder::Recorder>().stop();
+                app.exit(0)
+            }
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
-            if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
                 show_main(tray.app_handle());
             }
         })
@@ -399,25 +572,39 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
 pub fn run() {
     tauri::Builder::default()
         // 必须最先注册：第二次启动（包括浏览器打开 ardelva:// 链接）时把参数交给已经在运行的实例
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main(app)
+        }))
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec![BACKGROUND_ARG])))
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec![BACKGROUND_ARG]),
+        ))
         // 窗口是否显示不记（开机启动时只在托盘）
         .plugin(
             tauri_plugin_window_state::Builder::default()
-                .with_state_flags(tauri_plugin_window_state::StateFlags::all() - tauri_plugin_window_state::StateFlags::VISIBLE)
+                .with_state_flags(
+                    tauri_plugin_window_state::StateFlags::all()
+                        - tauri_plugin_window_state::StateFlags::VISIBLE,
+                )
                 .build(),
         )
         // 只用 Rust 接口（设备工具），不给网页授权
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(Shell::default())
+        .manage(recorder::Recorder::default())
+        .manage(uploader::Uploader::default())
+        .manage(TrayItems::default())
         .invoke_handler(tauri::generate_handler![
             shell_login,
             shell_get_server,
             shell_set_server,
             shell_notify,
-            shell_device_tool
+            shell_device_tool,
+            shell_record_start,
+            shell_record_stop,
+            shell_record_status
         ])
         .setup(|app| {
             let handle = app.handle().clone();
@@ -441,6 +628,7 @@ pub fn run() {
 
             create_main_window(&handle)?;
             setup_tray(&handle)?;
+            uploader::spawn(handle.clone());
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -462,9 +650,18 @@ mod tests {
 
     #[test]
     fn normalizes_server_addresses() {
-        assert_eq!(normalize_server("agent.ardelva.ai").unwrap(), "https://agent.ardelva.ai");
-        assert_eq!(normalize_server(" https://agent.ardelva.ai/chat?x=1 ").unwrap(), "https://agent.ardelva.ai");
-        assert_eq!(normalize_server("http://10.0.0.5:8787/").unwrap(), "http://10.0.0.5:8787");
+        assert_eq!(
+            normalize_server("agent.ardelva.ai").unwrap(),
+            "https://agent.ardelva.ai"
+        );
+        assert_eq!(
+            normalize_server(" https://agent.ardelva.ai/chat?x=1 ").unwrap(),
+            "https://agent.ardelva.ai"
+        );
+        assert_eq!(
+            normalize_server("http://10.0.0.5:8787/").unwrap(),
+            "http://10.0.0.5:8787"
+        );
         assert!(normalize_server("ftp://x").is_err());
         assert!(normalize_server("").is_err());
     }
@@ -476,9 +673,14 @@ mod tests {
         assert_eq!(v.len(), 43);
         let c = challenge_for(&v);
         assert_eq!(c.len(), 43);
-        assert!(c.chars().all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_'));
+        assert!(c
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '-' || ch == '_'));
         // 和服务器 sha256()（server/src/oidc.ts）对同一个字符串的结果一致
-        assert_eq!(challenge_for("dBjftJeZ4CVP-mJ92K9qXbIfCgVCZFvD84d4ZdB8Ru0"), "lOiDq94PMVGkEQVSDfdNvfzUNyHwjkWxgnz5WXCXDCU");
+        assert_eq!(
+            challenge_for("dBjftJeZ4CVP-mJ92K9qXbIfCgVCZFvD84d4ZdB8Ru0"),
+            "lOiDq94PMVGkEQVSDfdNvfzUNyHwjkWxgnz5WXCXDCU"
+        );
     }
 
     #[test]
