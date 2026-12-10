@@ -25,6 +25,7 @@ Ardelva 的服务端有两种部署方式，用的是**同一份代码、同一�
 | iPhone App | 服务器的客户端：登录一台服务器（云端版或私有化部署）后，对话交给服务器，手机锁屏后任务继续运行。日历、提醒、定位、剪贴板这类只有手机能做的事，服务器会交给手机执行 | `Ardelva/` |
 | 网页版 | React 单页应用，由服务器作为静态资源提供，和 iPhone 实时同步 | `server/web/` |
 | Mac 录音助手 | 菜单栏 App，录线上会议的麦克风和系统声音，分段上传给服务器转写 | `Mac/` |
+| Windows 版（开发中） | Tauri 2 壳：窗口里打开用户设置的服务器上的网页版（不内置网页代码，版本跟着服务器走），登录走系统浏览器换设备令牌。不连我们自己的任何服务，私有化客户只要填自己的服务器地址 | `Windows/` |
 | Worker | 入口：提供网页、处理登录、校验会话，把 `/api/*` 转给对应用户的 Durable Object | `server/src/index.ts` |
 | UserAgent | 每个用户一个 Durable Object：SQLite 数据库、Agent 主循环、WebSocket、定时任务、记忆 | `server/src/agent.ts`、`runner.ts`、`store.ts`、`memory/` |
 | Sandbox | 每个对话一个代码沙盒容器，运行 `run_python`（数据分析、画图） | `server/src/tools/sandbox*.ts`、`server/sandbox/` |

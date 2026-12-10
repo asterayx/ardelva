@@ -48,12 +48,20 @@ Worker 是唯一的 OIDC 客户端（Logto「传统网页应用」，client secr
 - `GET /api/preview`（无需鉴权）：网页预览的外壳页。网页把它放进沙箱 iframe，收到 `{type:"ardelva-preview-ready"}` 后 postMessage `{type:"ardelva-preview", html}`，外壳页 document.write 显示（写入前把读不了的 localStorage / sessionStorage 换成内存版本，沙盒里的页面读它们会报错）；消息里带 `snapshot: true` 时外壳页加载 `/vendor/html-to-image.js`，加载后等页面和画布连续两次不再变化（最多约 9 秒，动画、CDN 上的图表库画完）再截图，回 `{type:"ardelva-snapshot", png}`（data URL）或 `{type:"ardelva-snapshot", error}`。响应头 `Content-Security-Policy: sandbox allow-scripts …; default-src * data: blob: 'unsafe-inline' 'unsafe-eval'`：脚本和外部资源能用，但页面是空白来源，读不到本站数据。
 - `GET /api/health`（无需鉴权）→ `{ "ok": true, "login": "oidc" | "token" }`：服务端是否配置了账号登录。
 - `GET /auth/login?return=/路径`：网页登录。跳到 IdP，回到 `/auth/callback` 后设置会话 cookie，再跳回 `return`（只接受本站路径）。可加 `prompt=login` 强制重新输入账号。
-- `GET /auth/login?client=ios|mac&challenge=<S256(verifier)，base64url 43 位>&device=<设备名>`：iOS 和 Mac 录音助手登录。完成后跳到 `ardelva://auth?code=<一次性兑换码>`。
-- `POST /auth/redeem` `{ "code", "verifier", "name", "platform"? }` → `{ "token" }`：App 用 PKCE verifier 兑换设备令牌（`platform` 是 `ios`（默认）或 `mac`，设备列表里据此显示图标）。兑换码 5 分钟有效、只能用一次。
+- `GET /auth/login?client=ios|mac|windows|android&challenge=<S256(verifier)，base64url 43 位>&device=<设备名>`：App 登录（iOS、Mac 录音助手、Windows 版；`android` 预留）。完成后跳到 `ardelva://auth?code=<一次性兑换码>`。
+- `POST /auth/redeem` `{ "code", "verifier", "name", "platform"? }` → `{ "token" }`：App 用 PKCE verifier 兑换设备令牌（`platform` 是 `ios`（默认）、`mac`、`windows` 或 `android`，设备列表里据此显示图标）。兑换码 5 分钟有效、只能用一次。
 - `POST /auth/logout`：作废当前设备的会话（Bearer 或 cookie；cookie 需带 `x-ardelva: 1`），并清除 cookie。
 - `GET /api/me` → `{ "userId", "sessionId", "email", "name" }`（旧版令牌的 `sessionId` 是 `legacy`）
-- `GET /api/sessions` → `[{ "id", "platform": "web"|"ios", "name", "created", "lastSeen", "timeZone", "tools": ["工具名"], "current": bool }]`
+- `GET /api/sessions` → `[{ "id", "platform": "web"|"ios"|"mac"|"windows"|"android", "name", "created", "lastSeen", "timeZone", "tools": ["工具名"], "current": bool }]`
 - `DELETE /api/sessions/:id`：让某台设备退出登录（令牌立即失效、WebSocket 以 4001 断开、它的推送注册一并删除）。
+
+### Windows 版（桌面壳）与网页的桥接
+
+Windows 版（`Windows/`，Tauri 2）直接加载用户设置的服务器上的网页版，桥接接口只有这几样，改动时两边一起改：
+
+- 壳在每个页面加载前注入 `window.ardelvaShell = { platform: "windows", version }`；网页用 `web/lib/shell.ts` 判断是否在壳里。
+- 只有服务器那个源的页面能调用壳的命令（`window.__TAURI_INTERNALS__.invoke`），目前只有 `shell_login({ returnTo })`：网页的「登录 / 注册」在壳里改为调用它，壳用系统浏览器走上面的 `client=windows` 登录，收到 `ardelva://auth` 后兑换设备令牌，写入 `localStorage["ardelva.token"]`（网页用它发 Bearer）并跳到 `returnTo`。
+- 退出登录和浏览器一样调用 `/auth/logout` 并清掉 `ardelva.token`，壳不参与。
 
 用户 ID 为 `lt-<IdP 的 sub>`；`USER_ALIASES`（`{"<sub>": "<用户ID>"}`）可以把账号映射到已有的用户 ID。
 

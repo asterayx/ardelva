@@ -187,7 +187,7 @@ export class Sessions {
   }
 
   /// 兑换：码只能用一次，过期或 verifier 不对都失败
-  async redeem(id: string, secret: string, challenge: string, name?: string, platform: "ios" | "mac" = "ios"): Promise<{ token: string } | { error: string }> {
+  async redeem(id: string, secret: string, challenge: string, name?: string, platform: string = "ios"): Promise<{ token: string } | { error: string }> {
     const r = this.sql.exec<{ secret_hash: string; challenge: string; name: string; expires: number }>(
       "SELECT secret_hash, challenge, name, expires FROM auth_codes WHERE id = ?", id).toArray()[0];
     this.sql.exec("DELETE FROM auth_codes WHERE id = ?", id);

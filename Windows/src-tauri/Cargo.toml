@@ -1,0 +1,32 @@
+[package]
+name = "ardelva-windows"
+version = "0.1.0"
+description = "Ardelva Windows 版：加载服务器上的网页版，补上登录、托盘等系统能力"
+edition = "2021"
+publish = false
+
+[lib]
+name = "ardelva_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8", features = [] }
+
+[dependencies]
+tauri = { version = "2.13", features = ["tray-icon"] }
+tauri-plugin-deep-link = "2.6"
+tauri-plugin-opener = "2.7"
+tauri-plugin-single-instance = { version = "2.5", features = ["deep-link"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# 系统 TLS（Windows 上是 SChannel）：私有化部署常用的内网 CA 装进系统证书库就能用
+reqwest = { version = "0.13", default-features = false, features = ["json", "native-tls"] }
+rand = "0.9"
+sha2 = "0.10"
+base64 = "0.22"
+
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true
