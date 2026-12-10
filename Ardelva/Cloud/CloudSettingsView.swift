@@ -1,7 +1,10 @@
 import SwiftUI
 
-/// 设置 > 云端 Agent：服务器地址、账号登录、云端模式开关、已登录的设备
+/// 设置 > 服务器与账号：服务器地址、账号登录、连接状态、已登录的设备。
+/// 没有登录时 App 只显示这一页（gate = true，见 ContentView）
 struct CloudSettingsView: View {
+    /// 登录页：上面加一段说明，不显示连接状态和设备
+    var gate = false
     @Environment(AppStore.self) private var store
     @Environment(CloudSession.self) private var cloud
     @Environment(AgentRunner.self) private var runner
@@ -21,6 +24,7 @@ struct CloudSettingsView: View {
 
     var body: some View {
         Form {
+            if gate { introSection }
             Section {
                 TextField("https://agent.ardelva.ai", text: $url)
                     .keyboardType(.URL)
@@ -84,38 +88,7 @@ struct CloudSettingsView: View {
                     .appFont(.footnote)
             }
 
-            Section {
-                Toggle("云端模式", isOn: Binding(
-                    get: { cloud.isActive },
-                    set: { on in
-                        cloud.updateCredentials(url: url, token: cloud.token)
-                        cloud.setEnabled(on)
-                    }))
-                    .disabled(!signedIn && !cloud.isActive)
-                if cloud.isActive {
-                    LabeledContent("连接状态", value: cloud.connection.label)
-                    if let d = cloud.lastConfigSync {
-                        LabeledContent("配置已同步", value: d.formatted(date: .omitted, time: .shortened))
-                    }
-                    if let e = cloud.lastError {
-                        Text(e).appFont(.footnote).foregroundStyle(.red)
-                    }
-                    Button("重新连接") {
-                        cloud.updateCredentials(url: url, token: cloud.token)
-                        cloud.reconnectNow()
-                    }
-                    .disabled(!signedIn)
-                }
-            } header: {
-                Text("云端 Agent").appFont(.footnote)
-            } footer: {
-                Text("""
-                开启后，对话交给服务器上的 Agent 处理：手机锁屏或切到其他 App 时任务也会继续运行，完成后推送通知。\
-                日历、提醒事项、定位、剪贴板等只有手机能做的操作，会在需要时交给手机执行（打开 App 时自动处理，需要确认的会弹出确认框）。\
-                密钥加密保存在服务器上，任何设备都读不回来：在网页上填的密钥只在服务器上使用，语音识别、朗读、翻译等在手机上直接调用的服务需要在手机上也填一次。\
-                云端模式和本机模式的对话分开保存。
-                """).appFont(.footnote)
-            }
+            if signedIn && !gate { connectionSection }
 
             if signedIn && !sessions.isEmpty {
                 Section {
@@ -146,13 +119,48 @@ struct CloudSettingsView: View {
                 }
             }
         }
-        .navigationTitle("云端 Agent")
+        .navigationTitle(gate ? String(localized: "登录 Ardelva") : String(localized: "服务器与账号"))
         .onAppear {
             url = store.settings.cloudURL ?? ""
         }
         .task { await refresh() }
         .onDisappear {
             if urlFilled && url != (store.settings.cloudURL ?? "") { cloud.updateCredentials(url: url, token: cloud.token) }
+        }
+    }
+
+    private var introSection: some View {
+        Section {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Ardelva").appFont(.title2, .serif, weight: .semibold)
+                Text("登录 Ardelva 云端版，或者你们公司私有化部署的服务器。对话、笔记、记忆和设置都保存在服务器上，在 iPhone、iPad、Mac 和网页上同步。")
+                    .appFont(.callout).foregroundStyle(.secondary)
+            }
+            .padding(.vertical, 6)
+        }
+    }
+
+    @ViewBuilder private var connectionSection: some View {
+        Section {
+            LabeledContent("连接状态", value: cloud.connection.label)
+            if let d = cloud.lastConfigSync {
+                LabeledContent("配置已同步", value: d.formatted(date: .omitted, time: .shortened))
+            }
+            if let e = cloud.lastError {
+                Text(e).appFont(.footnote).foregroundStyle(.red)
+            }
+            Button("重新连接") {
+                cloud.updateCredentials(url: url, token: cloud.token)
+                cloud.reconnectNow()
+            }
+        } header: {
+            Text("服务器连接").appFont(.footnote)
+        } footer: {
+            Text("""
+            对话交给服务器上的 Agent 处理：手机锁屏或切到其他 App 时任务也会继续运行，完成后推送通知。\
+            日历、提醒事项、定位、剪贴板等只有手机能做的操作，会在需要时交给手机执行（打开 App 时自动处理，需要确认的会弹出确认框）。\
+            密钥加密保存在服务器上，任何设备都读不回来。
+            """).appFont(.footnote)
         }
     }
 
@@ -184,7 +192,6 @@ struct CloudSettingsView: View {
             cloud.updateCredentials(url: url, token: token)
             await refresh()
             show(me?.email.map { String(localized: "已登录：\($0)") } ?? String(localized: "已登录"), ok: true)
-            if cloud.isActive { cloud.reconnectNow() }
         } catch is CancellationError {
             // 用户关掉了登录窗口
         } catch {

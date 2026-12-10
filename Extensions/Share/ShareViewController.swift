@@ -80,7 +80,8 @@ final class ShareModel {
 
     /// 在扩展里直接回答
     func run() {
-        guard let cfg = config else { error = SharedConfigError.notConfigured.localizedDescription; return }
+        guard ServerAssist.current() != nil else { error = ServerAssist.notSignedIn; return }
+        let cfg = config
         task?.cancel()
         answer = ""
         error = nil
@@ -90,23 +91,20 @@ final class ShareModel {
                 // 网页先取正文
                 var pageText: String?
                 if let u = loaded.url {
-                    let svc = cfg.activeService(.extract)
+                    let svc = cfg?.activeService(.extract)
                     pageText = try? await WebExtractClient.extract(u, cfg: svc, key: svc.flatMap { Keychain.get($0.keychainKey) } ?? "").content
                 }
                 let onDelta: (String) async -> Void = { t in await MainActor.run { self.answer += t } }
                 if action == .translate {
-                    guard let p = cfg.translateProvider else { throw SharedConfigError.notConfigured }
                     let source = ([loaded.text, pageText ?? ""] + loaded.attachments.compactMap(AttachmentStore.text))
                         .filter { !$0.isEmpty }.joined(separator: "\n\n")
                     guard !source.isEmpty else { throw ToolError.message(String(localized: "没有可翻译的文字。")) }
                     answer = try await Translator.translateDocument(
-                        source, target: TranslateLanguage.find(cfg.settings?.translateTarget),
-                        provider: p, apiKey: Keychain.get(p.keychainKey) ?? "",
+                        source, target: TranslateLanguage.find(cfg?.settings?.translateTarget),
+                        providerID: cfg?.settings?.translateProviderID,
                         progress: { _, _ in }, onDelta: onDelta)
                 } else {
-                    guard let p = cfg.currentProvider else { throw SharedConfigError.notConfigured }
                     answer = try await QuickAsk.ask(fullPrompt(pageText: pageText), attachments: loaded.attachments,
-                                                    provider: p, apiKey: Keychain.get(p.keychainKey) ?? "",
                                                     onDelta: onDelta)
                 }
             } catch {

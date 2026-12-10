@@ -258,8 +258,7 @@ struct ChatView: View {
             Button {
                 if !speech.isRecording { speechPrefix = input.isEmpty ? "" : input + " " }
                 let speechCfg = store.activeService(.speech)
-                speech.toggle(config: speechCfg, key: speechCfg.map { RetrievalHTTP.key(for: $0, store: store) },
-                              hints: memory.speechHints())
+                speech.toggle(config: speechCfg, hints: memory.speechHints())
             } label: {
                 Image(systemName: speech.isRecording ? "waveform" : "mic")
                     .font(.system(size: 16, weight: .regular))
@@ -430,7 +429,7 @@ struct ChatView: View {
                     guard let data = try await item.loadTransferable(type: Data.self) else { continue }
                     processing += 1
                     defer { processing -= 1 }
-                    pending.append(try await AttachmentStore.importImage(data, parse: !cloud.isActive))
+                    pending.append(try await AttachmentStore.importImage(data, parse: false))
                 } catch {
                     errorText = String(localized: "图片读取失败：\(error.localizedDescription)")
                 }
@@ -444,7 +443,7 @@ struct ChatView: View {
             processing += urls.count
             Task {
                 for url in urls {
-                    do { pending.append(try await AttachmentStore.importFile(url, parse: !cloud.isActive)) }
+                    do { pending.append(try await AttachmentStore.importFile(url, parse: false)) }
                     catch { errorText = error.localizedDescription }
                     processing -= 1
                 }

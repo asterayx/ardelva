@@ -3,8 +3,7 @@ import SwiftUI
 // 笔记的助理面板（和网页笔记页右侧的助理侧栏一致）：自动带上这篇笔记和选中的文字，
 // 可以把这篇引用的附件一起交给助理，选择结果放哪（只回答 / 写进这篇 / 新建笔记）。
 // 在这里开始的对话关联到这篇笔记，下次打开接着聊。
-// 云端模式由服务器读笔记最新内容、按页面类型给助理规矩、改笔记前请你确认；
-// 本机模式把笔记和勾选的附件作为附件发给本机助理，只回答、不改笔记。
+// 服务器读笔记最新内容、按页面类型给助理规矩、改笔记前请你确认。
 
 struct NoteAgentSheet: View {
     let path: String
@@ -38,9 +37,8 @@ struct NoteAgentSheet: View {
 
     private var here: NoteAnchor? { useAnchor && output == "note" && onAnswer != nil ? anchor : nil }
 
-    private var cloudMode: Bool { notes.cloudAPI != nil }
-    /// 关联对话用的 id：云端是服务器的笔记 id（和网页同一个），本机用路径
-    private var subjectId: String { (cloudMode ? notes.serverId(for: path) : nil) ?? path }
+    /// 关联对话用的 id：服务器的笔记 id（和网页同一个）；还没同步上去时用路径
+    private var subjectId: String { notes.serverId(for: path) ?? path }
     private var isFile: Bool { !NotePaths.isMarkdown(path) }
 
     private var typeLabel: String? {
@@ -118,7 +116,7 @@ struct NoteAgentSheet: View {
             if isFile { picked = [path] }
             let t = notes.pageType(of: path, content: text, NoteTemplates.settings(store.settings))
             pageType = t
-            output = initialOutput ?? (anchor != nil && !isFile ? "note" : cloudMode && !isFile ? t.output : "answer")
+            output = initialOutput ?? (isFile ? "answer" : anchor != nil ? "note" : t.output)
             if let p = initialPrompt, !sentInitial {
                 sentInitial = true
                 send(p, [], nil)
@@ -229,7 +227,7 @@ struct NoteAgentSheet: View {
                     .padding(.horizontal, 6)
                 }
             }
-            if !isFile && (cloudMode || anchor != nil) { outputPicker.padding(.horizontal, 6) }
+            if !isFile { outputPicker.padding(.horizontal, 6) }
             if let errorText { Text(errorText).appFont(.caption).foregroundStyle(.red).padding(.horizontal, 6) }
         }
     }
@@ -237,8 +235,8 @@ struct NoteAgentSheet: View {
     /// 结果放哪：回答 / 写到这里（写进这篇）/ 新建笔记
     private var outputPicker: some View {
         var opts: [(String, String)] = [("answer", String(localized: "回答")),
-                                        ("note", anchor != nil && useAnchor ? String(localized: "写到这里") : String(localized: "写进这篇"))]
-        if cloudMode { opts.append(("new_note", String(localized: "新建笔记"))) }
+                                        ("note", anchor != nil && useAnchor ? String(localized: "写到这里") : String(localized: "写进这篇")),
+                                        ("new_note", String(localized: "新建笔记"))]
         return HStack(spacing: 2) {
             ForEach(opts, id: \.0) { o in
                 Button { output = o.0 } label: {
@@ -284,25 +282,13 @@ struct NoteAgentSheet: View {
         let ref = MessageContext.NoteRef(id: subjectId, path: path)
         let chosen = files.filter { picked.contains($0.path) }
         Task {
-            var atts = attachments
-            // 本机模式只能回答，写到这里时由这里写回笔记
-            var ctx = MessageContext(note: ref, selection: sel, output: isFile ? "answer" : here != nil ? "note" : cloudMode ? output : "answer")
+            // 写到这里时，回答结束后由这里写回笔记
+            var ctx = MessageContext(note: ref, selection: sel, output: isFile ? "answer" : here != nil ? "note" : output)
             ctx.anchor = here?.context
-            if !cloudMode, let r = pageType?.rules(NoteLang(store.settings)), !r.isEmpty { ctx.localRules = r }
-            if cloudMode {
-                // 云端：服务器按 id 读笔记附件
-                let ids = chosen.compactMap { notes.serverId(for: $0.path) }
-                if ids.count < chosen.count { errorText = String(localized: "有附件还没同步到云端，先不带上它") }
-                ctx.files = ids.isEmpty ? nil : ids
-            } else {
-                // 本机：笔记本身和勾选的附件作为附件发送
-                do {
-                    if !isFile { atts.insert(try await AttachmentStore.importFile(notes.url(path)), at: 0) }
-                    for f in chosen { atts.append(try await AttachmentStore.importFile(notes.url(f.path))) }
-                } catch {
-                    errorText = String(localized: "读不了附件：\(error.localizedDescription)")
-                }
-            }
+            // 服务器按 id 读笔记附件
+            let ids = chosen.compactMap { notes.serverId(for: $0.path) }
+            if ids.count < chosen.count { errorText = String(localized: "有附件还没同步到云端，先不带上它") }
+            ctx.files = ids.isEmpty ? nil : ids
             if store.conversation(target) == nil {
                 var c = Conversation()
                 c.id = target
@@ -310,7 +296,7 @@ struct NoteAgentSheet: View {
                 store.conversations.append(c)
             }
             if here != nil { pendingFrom = store.conversation(target)?.messages.count ?? 0 }
-            runner.send(text, attachments: atts, effort: effort, context: ctx, in: target)
+            runner.send(text, attachments: attachments, effort: effort, context: ctx, in: target)
         }
     }
 }

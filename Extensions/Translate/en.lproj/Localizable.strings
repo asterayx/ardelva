@@ -144,6 +144,7 @@
 "「%@」超过 1 MB，没有同步" = "\"%@\" is larger than 1 MB and wasn't synced";
 "「%@」超过 20 MB，没有同步" = "\"%@\" is larger than 20 MB and wasn't synced";
 "「导出 PDF 时套用品牌」是关着的，导出的 PDF 不会有品牌页眉、页脚和 Logo。" = "\"Apply brand to PDF exports\" is off, so exported PDFs won't have the brand header, footer or logo.";
+"「按问题自动」由服务器根据每个问题选择：简单的问题少想、复杂的任务多想，回答更快。推理模型不指定时通常按 high 思考。不支持该参数的服务可能报 400，改回默认即可。" = "\"Auto per question\" lets the server choose for each question: less thinking for simple questions, more for complex tasks, so answers come faster. Reasoning models usually think at high when unspecified. Services that don't support this parameter may return 400; switch back to Default if so.";
 "「每天最多分析」是交给模型的邮件数，群发和通知不算。" = "\"Max analyzed per day\" is the number of emails sent to the model; bulk mail and notifications don't count.";
 "一句话新建日程，例如：明天下午三点评审" = "New event in one sentence, e.g. \"Review tomorrow at 3pm\"";
 "一次" = "Once";
@@ -239,6 +240,7 @@
 "以前存成记忆的人、组织、项目的事实，会整理成页面修改建议，确认后写进知识库；其余的继续作为关于你的记忆保留，不会丢。" = "Facts about people, organizations and projects that were saved as memories become page edit suggestions, written to your knowledge base once you confirm them. Everything else stays as memories about you; nothing is lost.";
 "以后" = "Later";
 "任务" = "Task";
+"任务在服务器上运行，锁屏也不会中断；日历、提醒、定位等手机上的操作在需要时由手机执行。" = "Tasks run on the server and keep going when the phone is locked; calendar, reminders, location and other on-phone actions are done by the phone when needed.";
 "任意一句话，例如 我住在哪里" = "Any sentence, e.g. Where do I live?";
 "会把代码写进笔记，并存一份代码文件到附件。" = "The code is written into the note and a copy is saved as an attachment file.";
 "会把源文件存进笔记附件，并截一张预览图放进笔记。" = "The source file is saved to note attachments and a preview screenshot is added to the note.";
@@ -308,6 +310,7 @@
 "关闭" = "Close";
 "关闭主菜单" = "Close main menu";
 "关闭图片输入后，照片和扫描件只发送 OCR 识别出的文字。Word / Excel / PPT / PDF 始终在手机上转成文字发送。" = "With image input off, photos and scans are sent as OCR text only. Word / Excel / PowerPoint / PDF files are always converted to text on the phone.";
+"关闭图片输入后，照片和扫描件只发送 OCR 识别出的文字。Word / Excel / PPT / PDF 由服务器转成文字发送。" = "With image input off, photos and scans are sent only as OCR text. Word / Excel / PPT / PDF files are converted to text by the server.";
 "其他" = "Other";
 "其他 IMAP 邮箱" = "Other IMAP mailbox";
 "其他 emoji：粘贴或用系统 emoji 键盘输入" = "Other emoji: paste one or use the emoji keyboard";
@@ -551,6 +554,7 @@
 "对检索结果精排，决定最终放进对话的记忆。Qwen3-Reranker 在 vLLM 上通常需要套用官方指令模板；用「测试」看相关和无关内容的分数是否拉得开。" = "Re-ranks search results to decide which memories go into the chat. Qwen3-Reranker on vLLM usually needs the official instruction template; use \"Test\" to check that relevant and irrelevant content score clearly apart.";
 "对话" = "Chats";
 "对话 · %lld 个在运行" = "Chats · %lld running";
+"对话交给服务器上的 Agent 处理：手机锁屏或切到其他 App 时任务也会继续运行，完成后推送通知。日历、提醒事项、定位、剪贴板等只有手机能做的操作，会在需要时交给手机执行（打开 App 时自动处理，需要确认的会弹出确认框）。密钥加密保存在服务器上，任何设备都读不回来。" = "Chats are handled by the agent on the server: tasks keep running when your phone is locked or you switch to another app, and you get a notification when they finish. Things only the phone can do, like calendar, reminders, location and clipboard, are handed to the phone when needed (handled automatically when you open the app; anything that needs confirmation shows a prompt). Keys are stored encrypted on the server and can't be read back by any device.";
 "对话列表" = "Chat list";
 "对话片段" = "Chat passages";
 "导入" = "Import";
@@ -907,12 +911,14 @@
 "服务商「%@」还没有填写模型 ID。" = "Model provider \"%@\" has no model ID yet.";
 "服务商没有返回" = "Not reported by provider";
 "服务器" = "Server";
+"服务器与账号" = "Server & account";
 "服务器向模型服务商、向量/重排、搜索、网页提取、地图、MCP、自定义工具等发出的每一次请求，以及每次运行 Python 的 Cloudflare 沙盒（分冷启动 / 热启动，首字节 = 容器准备好的时间）。首字节 = 收到响应头的时间；P95 = 95% 的调用快于这个时间。手机上直接调用的服务（本机模式、语音识别、朗读）不在这里。" = "Every request the server makes to model providers, embeddings/rerank, search, web extract, maps, MCP, custom tools and so on, plus each Python run in the Cloudflare sandbox (split into cold / warm starts; first byte = when the container was ready). First byte = time until response headers arrived; P95 = 95% of calls are faster than this. Services the phone calls directly (on-device mode, speech recognition, read-aloud) aren't listed here.";
 "服务器地址" = "Server address";
 "服务器地址，例如 https://example.com/mcp" = "Server URL, e.g. https://example.com/mcp";
 "服务器返回 HTTP %lld" = "Server returned HTTP %lld";
 "服务器返回了空的音频" = "The server returned empty audio";
 "服务器返回的内容无法识别" = "Couldn't understand the server's response";
+"服务器连接" = "Server connection";
 "服务端 AUTH_TOKENS 里的令牌" = "A token from the server's AUTH_TOKENS";
 "服务端网页搜索 web_search" = "Server-side web search (web_search)";
 "服务端错误" = "Server error";
@@ -1040,6 +1046,7 @@
 "每次运行" = "Each run";
 "每类可以保存多个服务，轻点选择当前使用的。" = "You can save several services of each kind; tap one to use it.";
 "每行一个，格式：Header-Name: value。例如 OpenRouter 的 HTTP-Referer。" = "One per line, as Header-Name: value. For example, OpenRouter's HTTP-Referer.";
+"每轮对话结束后由服务端自动存入，删除对话时一并删除。" = "Saved automatically by the server after each turn, and deleted along with the chat.";
 "每轮对话结束后自动存入，检索时会排除当前正在进行的对话。删除对话时一并删除。" = "Each turn is saved automatically when it ends; the chat in progress is excluded from retrieval. Removed when the chat is deleted.";
 "每轮对话结束后，在后台让模型从这一轮里提取、更新或删除记忆。" = "After each turn, the model extracts, updates or deletes memories from it in the background.";
 "每轮带上 %lld 条相关记忆" = "Include %lld relevant memories per turn";
@@ -1121,9 +1128,11 @@
 "生成语音热词失败：%@" = "Couldn't generate speech keywords: %@";
 "生成语音热词失败：模型输出无法解析" = "Couldn't generate speech keywords: the model output couldn't be parsed";
 "用 Apple 地图搜索地点和地址，不需要密钥。国内数据由高德提供。" = "Searches places and addresses with Apple Maps, no key needed. Data in mainland China comes from Amap.";
+"用 Ardelva 服务器上配置的大模型翻译一段文字。" = "Translate text with the model configured on your Ardelva server.";
 "用 Ardelva 账号登录（首次登录自动注册）。对话、记忆、模型服务、外部服务、工具和助理设置都跟着账号走，在 iPhone 和网页上修改会互相同步。设备令牌只保存在钥匙串中。" = "Sign in with your Ardelva account (you'll be signed up automatically the first time). Chats, memory, model providers, services, tools and assistant settings follow your account and stay in sync between iPhone and the web. The device token is stored only in the Keychain.";
 "用 Google 账号连接" = "Connect with Google";
 "用 Markdown 记录想法，[[双链]] 连接笔记。\n对话里的回答长按可以「存为笔记」，助理也能读写你的笔记。\n%@" = "Capture ideas in Markdown and connect notes with [[links]].\nLong-press a reply in a chat to \"Save to notes\"; the assistant can read and write your notes too.\n%@";
+"用 Markdown 记录想法，[[双链]] 连接笔记。\n对话里的回答长按可以「存为笔记」，助理也能读写你的笔记。\n笔记会和网页、其他设备同步。" = "Capture ideas in Markdown and connect notes with [[links]].\nLong-press a reply in a chat to \"Save to notes\"; the assistant can read and write your notes too.\nNotes sync with the web and your other devices.";
 "用 iOS 自带的声音朗读，不联网、无需 API Key。语言填 zh-CN、en-US 等，留空时按内容自动选择；可以在下面选一个具体的声音（在 系统设置 > 辅助功能 > 朗读内容 > 声音 中可下载更自然的「增强」声音）。" = "Reads aloud with the built-in iOS voices, offline and with no API key. Enter a language such as zh-CN or en-US, or leave empty to choose by content. You can pick a specific voice below (download more natural \"Enhanced\" voices in Settings > Accessibility > Spoken Content > Voices).";
 "用 {{参数名}} 引用参数，用 {{SECRET}} 引用密钥（保存在钥匙串中）。" = "Use {{parameter name}} to insert parameters and {{SECRET}} for the key (stored in the Keychain).";
 "用于搜索附近地点和查询地址。当前位置始终由手机定位获取；路程时间始终用 Apple 地图计算。" = "Used to search nearby places and look up addresses. Your current location always comes from the phone, and travel times are always calculated with Apple Maps.";
@@ -1144,11 +1153,14 @@
 "留空放在最外层" = "Leave empty for top level";
 "登录" = "Sign in";
 "登录 / 注册" = "Sign in / Sign up";
+"登录 Ardelva" = "Sign in to Ardelva";
+"登录 Ardelva 云端版，或者你们公司私有化部署的服务器。对话、笔记、记忆和设置都保存在服务器上，在 iPhone、iPad、Mac 和网页上同步。" = "Sign in to Ardelva Cloud or your company's self-hosted server. Chats, notes, memory and settings are stored on the server and sync across iPhone, iPad, Mac and the web.";
 "登录 Mac 时自动打开" = "Open at login";
 "登录云端时，删掉的笔记、附件和文件夹先放进服务器的回收站，保留期内可以恢复（笔记列表右上角的 + 菜单 → 回收站）。" = "When signed in to the cloud, deleted notes, attachments and folders go to the server's Trash first and can be restored during the retention period (+ menu at the top right of the notes list → Trash).";
 "登录后，在 Mac 上开会时录下的声音会转写进会议笔记。" = "After you sign in, audio recorded during meetings on this Mac is transcribed into your meeting notes.";
 "登录回调缺少兑换码" = "Sign-in callback is missing the authorization code";
 "登录失败：%@" = "Sign-in failed: %@";
+"登录已失效，请打开 Ardelva App 重新登录" = "Your sign-in has expired. Open the Ardelva app and sign in again";
 "登录已失效，请重新登录" = "Your session has expired. Please sign in again.";
 "登录已失效，请重新登录（录音先存在这台 Mac 上）" = "Your session expired. Please sign in again (recordings are kept on this Mac for now)";
 "登录没有完成" = "Sign-in was not completed";
@@ -1327,6 +1339,7 @@
 "说的每句话都会带上时间记进今天的手帐（%@），问题和要办的事交给助理。" = "Everything you say is time-stamped into today's journal (%@); questions and to-dos go to the assistant.";
 "请先在 设置 > 模型服务 中添加服务商。" = "Add a model provider first in Settings > Model providers.";
 "请先开启云端模式" = "Turn on cloud mode first";
+"请先打开 Ardelva App 登录服务器。" = "Open the Ardelva app and sign in to your server first.";
 "请先登录" = "Please sign in first";
 "请填写 URL。" = "Please enter a URL.";
 "请填写服务器地址" = "Enter the server address";

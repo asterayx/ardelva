@@ -63,8 +63,8 @@
 <text x="758" y="568" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="15" fill="#1078C3" font-weight="700" text-anchor="start">iPhone 本机</text>
 <rect x="760" y="578" width="450" height="78" rx="10" fill="#EAF2FB" stroke="#1078C3" stroke-width="1.4"/>
 <text x="774" y="605" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="13" fill="#0B5A94" font-weight="700" text-anchor="start">App 数据 · 钥匙串</text>
-<text x="774" y="630" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="start">本机模式的对话、云端对话的缓存、下载的文件</text>
-<text x="774" y="649" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="start">API Key 存在钥匙串里（云端只存加密后的副本）</text>
+<text x="774" y="630" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="start">对话和笔记的缓存、下载的文件</text>
+<text x="774" y="649" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="start">登录令牌存在钥匙串里</text>
 <path d="M1140,420 L1140,326" fill="none" stroke="#10B981" stroke-width="1.5" marker-end="url(#arr)"/>
 <rect x="1113.84" y="357.5" width="52.32" height="16.5" rx="4" fill="#FFFFFF" fill-opacity="0.92"/>
 <text x="1140" y="370.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="11.5" fill="#047857" font-weight="500" text-anchor="middle">存进 R2</text>

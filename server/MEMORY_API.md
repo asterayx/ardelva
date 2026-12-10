@@ -347,7 +347,7 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
 
 ### GET /api/memory/mirror?since=<cursor>
 
-手机镜像：iPhone 在本机模式（Agent 在手机上运行）下也要用账号的记忆，记忆的正本在服务端，手机保存一份镜像（设计见 `docs/memory-cache.md`「手机上的镜像」）。
+手机镜像（只有旧版本 App 用：新版 App 去掉了本机模式，记忆全部直接调用上面的接口）：iPhone 在本机模式（Agent 在手机上运行）下也要用账号的记忆，记忆的正本在服务端，手机保存一份镜像（设计见 `docs/memory-cache.md`「手机上的镜像」）。
 
 响应：
 

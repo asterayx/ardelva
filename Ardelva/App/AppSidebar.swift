@@ -185,12 +185,10 @@ struct AppSidebar: View {
                               action: { navigate(.translate) })
                 SidebarNavRow(String(localized: "记忆"), icon: "brain.head.profile", active: selection == .memory,
                               action: { navigate(.memory) })
-                if cloud.isActive {
-                    SidebarNavRow(String(localized: "定时任务"), icon: "alarm", active: selection == .tasks,
-                                  action: { navigate(.tasks) })
-                    SidebarNavRow(String(localized: "运行统计"), icon: "chart.bar", active: selection == .stats,
-                                  action: { navigate(.stats) })
-                }
+                SidebarNavRow(String(localized: "定时任务"), icon: "alarm", active: selection == .tasks,
+                              action: { navigate(.tasks) })
+                SidebarNavRow(String(localized: "运行统计"), icon: "chart.bar", active: selection == .stats,
+                              action: { navigate(.stats) })
             }
         }
         .listStyle(.sidebar)
@@ -314,8 +312,8 @@ struct AppSidebar: View {
 
 // MARK: - 左下角：账号和设置
 
-/// 侧栏最下面固定一行：头像、账号名（本机模式显示「本机模式」）。点了弹出账号菜单（同 Claude）：
-/// 账号、设置、语言、账号与云端、版本、退出登录
+/// 侧栏最下面固定一行：头像、账号名、服务器。点了弹出账号菜单（同 Claude）：
+/// 账号、设置、语言、服务器与账号、版本、退出登录
 private struct SidebarAccountBar: View {
     var active: Bool
     let open: (SettingsPane) -> Void
@@ -328,11 +326,16 @@ private struct SidebarAccountBar: View {
     @State private var confirmSignOut = false
     @State private var restart = false
 
-    private var signedIn: Bool { cloud.isActive && !cloud.token.isEmpty && !cloud.signedOut }
+    private var signedIn: Bool { cloud.isSignedIn }
 
     private var label: String {
-        if !cloud.isActive { return String(localized: "本机模式") }
-        return name.isEmpty ? String(localized: "云端账号") : name
+        name.isEmpty ? String(localized: "云端账号") : name
+    }
+
+    /// 第二行：服务器地址（云端版或私有化部署）
+    private var serverText: String {
+        let u = store.settings.cloudURL ?? ""
+        return URL(string: u)?.host ?? u
     }
 
     var body: some View {
@@ -344,7 +347,7 @@ private struct SidebarAccountBar: View {
             .overlay(alignment: .top) { Divider() }
             .accessibilityLabel(String(localized: "账号菜单"))
             .accessibilityValue(label)
-            .task(id: cloud.isActive) { await load() }
+            .task(id: cloud.isSignedIn) { await load() }
             .confirmationDialog("退出登录？", isPresented: $confirmSignOut, titleVisibility: .visible) {
                 Button("退出登录", role: .destructive) {
                     Task {
@@ -372,7 +375,7 @@ private struct SidebarAccountBar: View {
                     .foregroundStyle(Theme.ink)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                Text(cloud.isActive ? String(localized: "云端模式") : String(localized: "模型直接从这台设备调用"))
+                Text(verbatim: serverText)
                     .appFont(.caption2)
                     .foregroundStyle(Theme.tertiaryInk)
                     .lineLimit(1)
@@ -413,7 +416,7 @@ private struct SidebarAccountBar: View {
                 }
             }
         } label: { Label("语言", systemImage: "globe") }
-        Button { open(.account) } label: { Label("账号与云端", systemImage: "person.crop.circle") }
+        Button { open(.account) } label: { Label("服务器与账号", systemImage: "person.crop.circle") }
         Button { open(.about) } label: { Label("关于 Ardelva", systemImage: "info.circle") }
         if signedIn {
             Divider()
@@ -424,7 +427,7 @@ private struct SidebarAccountBar: View {
     }
 
     private func load() async {
-        guard cloud.isActive, let api = cloud.api,
+        guard let api = cloud.api,
               let me = try? await api.request("GET", "/me", as: CloudMe.self, timeout: 15) else { return }
         name = me.name ?? me.email ?? ""
         email = me.email ?? ""
@@ -1165,10 +1168,8 @@ private struct PhoneMainMenu: View {
                         topRow(item).mainNavReorder(item, order: $navOrder)
                     }
                     row("记忆", icon: "brain.head.profile", item: .memory) { navigate(.memory) }
-                    if cloud.isActive {
-                        row("定时任务", icon: "alarm", item: .tasks) { navigate(.tasks) }
-                        row("运行统计", icon: "chart.bar", item: .stats) { navigate(.stats) }
-                    }
+                    row("定时任务", icon: "alarm", item: .tasks) { navigate(.tasks) }
+                    row("运行统计", icon: "chart.bar", item: .stats) { navigate(.stats) }
 
                     Text("最近")
                         .appFont(.subheadline)

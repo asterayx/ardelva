@@ -1,6 +1,6 @@
 # Ardelva 云端 Agent（Cloudflare Workers）
 
-App 开启「云端模式」后，agent 循环跑在这里：手机锁屏、切后台、断网都不影响任务，完成后推送通知。日历、提醒事项、定位、剪贴板这些只能在手机上做的操作，会转交给手机执行。
+iPhone / iPad / Mac App 是这里的客户端（App 没有本机模式，必须登录一台服务器），agent 循环跑在这里：手机锁屏、切后台、断网都不影响任务，完成后推送通知。日历、提醒事项、定位、剪贴板这些只能在手机上做的操作，会转交给手机执行。
 
 同一个 Worker 还提供**网页版**（`web/`，Vite + React）：打开 Worker 的地址、登录账号即可在浏览器里对话，功能见下文「网页版」。
 
@@ -103,7 +103,7 @@ npm run deploy                     # = vite build（网页 + Worker）&& wrangle
 3. GitHub 仓库 Settings > Secrets and variables > Actions，添加 `CLOUDFLARE_API_TOKEN` 和 `CLOUDFLARE_ACCOUNT_ID`。
 4. 可以在 Settings > Environments > production 里加上「需要审批」，部署前先人工确认。
 
-部署后在 App 的 设置 > 云端 Agent 里填 `https://agent.ardelva.ai`，点「登录 / 注册」，再打开「云端模式」。第一次登录时，手机上已有的服务商、外部服务、自定义工具、MCP 和 API Key 会合并到账号里。
+部署后打开 App，在登录页填 `https://agent.ardelva.ai`，点「登录 / 注册」。第一次登录时，手机上已有的服务商、外部服务、自定义工具、MCP 和 API Key 会合并到账号里。
 
 ### 在 Logto 里创建应用
 

@@ -1,6 +1,6 @@
 # Ardelva 云端 Agent 协议
 
-iOS App（云端模式）、网页版与 Cloudflare Worker 之间的接口。服务端为每个用户（账号）分配一个 Durable Object，所有数据（配置、密钥、对话、记忆、运行状态）都存在它的 SQLite 里，生成的文件和附件存在 R2。
+iOS App、网页版与 Cloudflare Worker 之间的接口。服务端为每个用户（账号）分配一个 Durable Object，所有数据（配置、密钥、对话、记忆、运行状态）都存在它的 SQLite 里，生成的文件和附件存在 R2。
 
 ## 通用约定
 
@@ -173,7 +173,7 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 
 ## 翻译、问答、语音
 
-这些单次能力不经过 Agent 循环，也由服务器用**服务器上保存的密钥**调用第三方服务。客户端（云端模式）不需要持有任何 API Key，新设备登录后马上能用；调用也计入「外部 API 调用」统计。
+这些单次能力不经过 Agent 循环，也由服务器用**服务器上保存的密钥**调用第三方服务。客户端不需要持有任何 API Key，新设备登录后马上能用；调用也计入「外部 API 调用」统计。
 
 - `POST /api/translate`：`{ "text", "target"?: "auto"|"zh-Hans"|"en"|…, "document"?: bool, "providerId"? }`。`target` 默认用设置里的 `translateTarget`，模型默认用 `translateProviderID`。`document: true` 时按段落切成约 3000 字的块逐块翻译，块之间输出 `\n\n`。
 - `POST /api/ask`：`{ "prompt", "attachments"?: Attachment[], "providerId"? }`。不带工具的一次性问答（快捷指令、分享扩展）。附件先用 `POST /api/attachments` 上传。
@@ -352,7 +352,7 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 服务器每 10 分钟只读检查用户连接的邮箱（Gmail 可以用 Google 账号授权走 Gmail API，其他用 IMAP）（`src/mail`：`EXAMINE` 收件箱，`BODY.PEEK` 取信，不改已读状态），先按规则跳过群发、通知、自动回复、自己发的（标题里有账单、安全、报价等词的照样分析；Gmail 的推广 / 社交 / 论坛分类直接跳过），其余每 6 封一批交给用户的模型判断要不要跟踪。要跟踪的在 `邮件/邮件待办.md` 加一行待办（`- [ ] 回复张三：A 项目报价 [[邮件/…|详情]] 📅 到期日 ⏫`），并新建一篇详情笔记：摘要、建议操作、建议回复（带「在 Gmail 里回复」或 `mailto:` 链接）、Gmail 的原邮件链接、折叠的原文。到期日：邮件里有截止日期就用，安全事件当天，其他 2 个工作日后。同一会话（Gmail 按 thread id，其他按 References / In-Reply-To）后来的邮件补进原来那篇详情，原来的待办已完成才再加一行。第一次连接只看最近 3 天；每次最多 40 封；每天交给模型的邮件数有上限（默认 200）。模型出错时这批下次重试。密码加密保存（`MASTER_KEY`）。
 
 - **回复后自动勾掉**：每次检查也看一眼「已发送」（IMAP 用 `LIST` 找带 `\Sent` 标记或常见名字的文件夹，例如 `Sent`、`已发送`；Gmail 查 `in:sent`，只取头部）。自己发出的邮件属于跟踪中的会话（Gmail 按 thread id，其他按 In-Reply-To / References 对上收到的邮件），并且晚于这个会话最后一封收到的邮件，就算回复过了：报价要求、项目需求、需要回复这三类的待办自动勾掉，详情笔记末尾加一段「已回复」。每个会话记一次（`mail_threads.replied_at`），对方再来信、又要处理时照常加新待办。账单、安全事件不因为回复而勾掉。
-- **紧急邮件推送**：安全事件和高优先级的邮件（1 天内收到的），偏好 `push` 开着时（默认开）推送到登录了云端模式的 iPhone，通知带 `{ kind: "note", notePath }`，点开在「笔记」里打开详情。
+- **紧急邮件推送**：安全事件和高优先级的邮件（1 天内收到的），偏好 `push` 开着时（默认开）推送到登录了的 iPhone，通知带 `{ kind: "note", notePath }`，点开在「笔记」里打开详情。
 - **助理查邮件**（连了邮箱才出现，结果标记为外部内容）：`mail_search`（`query, from, since, until, category, folder: inbox|sent, source: auto|records|mailbox, limit`）先查处理记录（已经分析过的邮件：摘要、分类、详情笔记路径），记录里没有、问的是已发送、或者时间早于开始记录的时候，自动直接搜邮箱：Gmail 用它自己的搜索（含正文）；IMAP 用 `SEARCH` 按发件人和日期，关键词在本地按主题筛（QQ / 163 等不支持中文全文搜索，所以不搜正文）。结果每封带 id：`g:<账户>:<Gmail id>` 或 `i:<账户>:<inbox|sent>:<uidvalidity>:<uid>`；`mail_read`（`id`）取全文。都是只读的，不能发信。
 
 | 接口 | 说明 |

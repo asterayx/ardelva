@@ -124,7 +124,7 @@ def cloud_overview():
 
     # 客户端
     s.region(30, 110, 230, 420, "客户端", "#1078C3", "#F7FAFE")
-    s.box(50, 160, 190, 150, "client", "iPhone App", ["云端模式：对话交给服务器", "本机模式：直接调用模型", "执行手机端工具：日历、", "提醒、定位、剪贴板…"])
+    s.box(50, 160, 190, 150, "client", "iPhone App", ["对话交给服务器的 Agent", "笔记同步到本机", "执行手机端工具：日历、", "提醒、定位、剪贴板…"])
     s.box(50, 340, 190, 120, "client", "浏览器（网页版）", ["React 单页应用", "和 iPhone 实时同步", "Cookie 会话登录"])
 
     # Cloudflare
@@ -304,7 +304,7 @@ def data_layout():
     s.box(X0 + 20, 420, 450, 80, "sandbox", "/workspace/input · /workspace/output", ["临时：10 分钟无操作回收，文件随之清空", "output/ 里的新文件运行结束后存进 R2"], tsize=13, lsize=12)
 
     s.region(X0, 540, 490, 130, "iPhone 本机", "#1078C3", "#F7FAFE")
-    s.box(X0 + 20, 578, 450, 78, "client", "App 数据 · 钥匙串", ["本机模式的对话、云端对话的缓存、下载的文件", "API Key 存在钥匙串里（云端只存加密后的副本）"], tsize=13, lsize=12)
+    s.box(X0 + 20, 578, 450, 78, "client", "App 数据 · 钥匙串", ["对话和笔记的缓存、下载的文件", "登录令牌存在钥匙串里"], tsize=13, lsize=12)
 
     s.arrow([(X0 + 400, 420), (X0 + 400, 326)], "存进 R2", (X0 + 400, 368), color="#10B981", lcolor="#047857", lsize=11.5)
     s.arrow([(X0 + 120, 326), (X0 + 120, 420)], "复制附件", (X0 + 120, 368), color="#7A5AF8", lcolor="#5B3FD1", lsize=11.5)

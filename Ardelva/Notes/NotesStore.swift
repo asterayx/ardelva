@@ -188,7 +188,7 @@ final class NotesStore {
 
     /// 用服务器的列表重排本地的最近打开：服务器上的在前（笔记 id 按同步状态对应到本地路径），只在本机记过的接在后面
     func applyRecent(_ items: [RecentItem]) {
-        guard cloud?.isActive == true else { return }
+        guard cloud?.api != nil else { return }
         var paths: [String] = []
         var seen = Set<String>()
         for it in items where it.kind == "note" {
@@ -270,49 +270,36 @@ final class NotesStore {
         return (path, cursor)
     }
 
-    /// 首页用的今日手帐：(路径, 关联对话用的 id)。云端模式由服务器建（和网页同一篇，id 是服务器的笔记 id），本机模式直接建文件、id 用路径
+    /// 首页用的今日手帐：(路径, 关联对话用的 id)。由服务器建（和网页同一篇，id 是服务器的笔记 id）
     func today(_ s: NoteTemplates.Settings) async throws -> MessageContext.NoteRef {
-        if let api = cloudAPI {
-            struct R: Decodable { var note: CloudNoteMeta }
-            let r: R = try await api.request("POST", "/notes/today")
-            if !exists(r.note.path) { await sync() }
-            return .init(id: r.note.id, path: r.note.path)
-        }
-        let p = try openDaily(s).path
-        return .init(id: p, path: p)
+        guard let api = cloudAPI else { throw CloudError.notConfigured }
+        struct R: Decodable { var note: CloudNoteMeta }
+        let r: R = try await api.request("POST", "/notes/today")
+        if !exists(r.note.path) { await sync() }
+        return .init(id: r.note.id, path: r.note.path)
     }
 
     /// 首页说的话记进今天手帐的「随心聊」，返回记到的那篇
     func jot(_ text: String, _ s: NoteTemplates.Settings) async throws -> MessageContext.NoteRef {
-        if let api = cloudAPI {
-            struct B: Encodable { var text: String }
-            struct R: Decodable { var note: CloudNoteMeta }
-            let r: R = try await api.request("POST", "/notes/journal", body: B(text: text))
-            scheduleSync()
-            return .init(id: r.note.id, path: r.note.path)
-        }
-        let p = try openDaily(s).path
-        try write(p, NoteJournal.append(read(p), text: text, time: NoteJournal.time(), heading: NoteJournal.chatHeading, lang: s.lang))
-        return .init(id: p, path: p)
+        guard let api = cloudAPI else { throw CloudError.notConfigured }
+        struct B: Encodable { var text: String }
+        struct R: Decodable { var note: CloudNoteMeta }
+        let r: R = try await api.request("POST", "/notes/journal", body: B(text: text))
+        scheduleSync()
+        return .init(id: r.note.id, path: r.note.path)
     }
 
     /// 快速添加的待办记进今天手帐的「随手记」（「- [ ] 事项 📅 日期」），返回记到的那篇
-    /// 返回写进去的那一行的到期日（云端模式下规则认不出的日期由服务器问模型，所以要看服务器写了什么）；
+    /// 返回写进去的那一行的到期日（规则认不出的日期由服务器问模型，所以要看服务器写了什么）；
     /// due 和服务器都没认出日期时用 defaultDue（今天页：今天）
     func addTask(_ text: String, due: String?, defaultDue: String? = nil, _ s: NoteTemplates.Settings) async throws -> String? {
-        if let api = cloudAPI {
-            // 云端模式由服务器写（同网页），避免本机副本还没同步到今天手帐时写出冲突
-            struct B: Encodable { var text: String; var due: String?; var defaultDue: String? }
-            struct R: Decodable { var line: String }
-            let r: R = try await api.request("POST", "/notes/tasks/add", body: B(text: text, due: due, defaultDue: defaultDue), timeout: 30)
-            scheduleSync()
-            return r.line.range(of: #"📅 \d{4}-\d{2}-\d{2}$"#, options: .regularExpression).map { String(r.line[$0].suffix(10)) }
-        }
-        let p = try await today(s).path
-        let d = due ?? defaultDue
-        let line = "- [ ] " + text + (d.map { " 📅 " + $0 } ?? "")
-        try write(p, NoteJournal.appendItem(read(p), item: [line], lang: s.lang))
-        return d
+        guard let api = cloudAPI else { throw CloudError.notConfigured }
+        // 由服务器写（同网页），避免本机副本还没同步到今天手帐时写出冲突
+        struct B: Encodable { var text: String; var due: String?; var defaultDue: String? }
+        struct R: Decodable { var line: String }
+        let r: R = try await api.request("POST", "/notes/tasks/add", body: B(text: text, due: due, defaultDue: defaultDue), timeout: 30)
+        scheduleSync()
+        return r.line.range(of: #"📅 \d{4}-\d{2}-\d{2}$"#, options: .regularExpression).map { String(r.line[$0].suffix(10)) }
     }
 
     /// 新建笔记后光标放到哪里（按路径，打开时取走）
@@ -320,53 +307,19 @@ final class NotesStore {
     /// 打开后滚到哪里（UTF-16 偏移；从待办列表打开时用）
     @ObservationIgnored var pendingOffset: [String: Int] = [:]
 
-    /// 放进默认模板：云端模式由服务器放（服务器记着放过哪些，新加的默认模板会补上一次）；本机模式记着放过的名字，
-    /// 第一次用时模板文件夹已经存在就不放（用户有自己的模板）
+    /// 放进默认模板：由服务器放（服务器记着放过哪些，新加的默认模板会补上一次）
     func seedTemplatesIfNeeded(_ s: NoteTemplates.Settings) async {
-        if let cloud, cloud.isActive, let api = cloud.api {
-            // v6：服务器把过时的默认模板（待办、会议记录、读书笔记、周回顾、文章）移进回收站，补上新的默认模板，
-            // 日记模板补上「随心聊」一节，再调用一次
-            let key = "notes.templatesSeeded.v6." + api.base
-            guard !UserDefaults.standard.bool(forKey: key) else { return }
+        guard let api = cloud?.api else { return }
+        // v6：服务器把过时的默认模板（待办、会议记录、读书笔记、周回顾、文章）移进回收站，补上新的默认模板，
+        // 日记模板补上「随心聊」一节，再调用一次
+        let key = "notes.templatesSeeded.v6." + api.base
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        await sync()
+        do {
+            try await api.perform("POST", "/notes/seed-templates")
+            UserDefaults.standard.set(true, forKey: key)
             await sync()
-            do {
-                try await api.perform("POST", "/notes/seed-templates")
-                UserDefaults.standard.set(true, forKey: key)
-                await sync()
-            } catch {}
-            return
-        }
-        // 以前放进去的日记模板只有「随手记」：补上「随心聊」（只做一次）
-        let chatKey = "notes.dailyChatSection.local"
-        if !UserDefaults.standard.bool(forKey: chatKey) {
-            UserDefaults.standard.set(true, forKey: chatKey)
-            let p = NoteTemplates.templatePath(s, s.dailyTemplate)
-            if exists(p) {
-                let old = read(p), next = NoteJournal.withChatSection(old)
-                if next != old { try? write(p, next, sync: false) }
-            }
-        }
-        let namesKey = "notes.templatesSeededNames.local"
-        let seeded = UserDefaults.standard.stringArray(forKey: namesKey)
-        // 一个笔记库只放一种语言的默认模板：以前放过哪种语言的就接着用那种（切换语言后不会再放一套另一种语言的）
-        let zhNames = NoteTemplates.defaults.map(\.name), enNames = NoteTemplates.defaultsEn.map(\.name)
-        let chosen = (seeded ?? []).contains(where: { zhNames.contains($0) }) ? NoteTemplates.defaults
-            : (seeded ?? []).contains(where: { enNames.contains($0) }) ? NoteTemplates.defaultsEn : NoteTemplates.defaultSet(s.lang)
-        let all = chosen.map(\.name)
-        if seeded == nil {
-            let folder = NotePaths.key(s.templateFolder)
-            if items.contains(where: { NotePaths.key($0.path) == folder || NotePaths.key($0.path).hasPrefix(folder + "/") }) {
-                UserDefaults.standard.set(all, forKey: namesKey)
-                return
-            }
-        }
-        let done = Set(seeded ?? [])
-        guard all.contains(where: { !done.contains($0) }) else { return }
-        for t in chosen where !done.contains(t.name) {
-            let p = NoteTemplates.templatePath(s, t.name)
-            if !exists(p) { try? write(p, t.content, sync: false) }
-        }
-        UserDefaults.standard.set(Array(done.union(all)), forKey: namesKey)
+        } catch {}
     }
 
     // MARK: 待办
@@ -536,8 +489,8 @@ final class NotesStore {
         return exists(subject.path) ? subject.path : nil
     }
 
-    /// 已登录云端时的接口（回收站、历史版本用）
-    var cloudAPI: CloudAPI? { cloud?.isActive == true ? cloud?.api : nil }
+    /// 服务器接口（回收站、历史版本用）；没登录时为 nil
+    var cloudAPI: CloudAPI? { cloud?.api }
 
     /// 一篇笔记在服务器上的 id（还没同步上去时为 nil）
     func serverId(_ path: String) -> String? {
@@ -665,7 +618,7 @@ final class NotesStore {
     // MARK: 同步
 
     func scheduleSync(after seconds: Double = 0) {
-        guard cloud?.isActive == true else { return }
+        guard cloud?.api != nil else { return }
         // 只取消还在等待的那次；已经开始的同步不能取消：上传到一半取消时服务器可能已经收下了，
         // 本机却没记下新的版本号，下次上传就会把自己上一版当成别处的修改（冲突副本、同一句话出现好几个版本）。
         // 正在同步时再调用 sync() 会让它做完这一轮再来一轮
@@ -681,7 +634,7 @@ final class NotesStore {
     private var failStreak = 0
 
     func sync() async {
-        guard let cloud, cloud.isActive, let api = cloud.api else { return }
+        guard let cloud, let api = cloud.api else { return }
         if isSyncing { again = true; return }
         isSyncing = true
         defer { isSyncing = false }

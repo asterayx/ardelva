@@ -2,8 +2,8 @@ import SwiftUI
 
 // MARK: - 记忆首页
 
-/// 记忆页。云端模式分两个页签：「关于你」（个人记忆，可以增、改、删）和「工作知识」（知识库的热缓存，只读）。
-/// 有账号的本机模式（记忆镜像）同样两个页签；没有账号时只有个人记忆。见 docs/memory-cache.md
+/// 记忆页。两个页签：「关于你」（个人记忆，可以增、改、删）和「工作知识」（知识库的热缓存，只读）。
+/// 数据都在服务器上（MemoryManager 转发）。见 docs/memory-cache.md
 struct MemoryView: View {
     @Environment(MemoryManager.self) private var memory
     @State private var filter = ""
@@ -14,7 +14,7 @@ struct MemoryView: View {
 
     enum MemoryTab: Hashable { case personal, knowledge }
 
-    private var showKnowledge: Bool { memory.hasServerMemory && tab == .knowledge }
+    private var showKnowledge: Bool { tab == .knowledge }
 
     private func matches(_ m: MemoryItem) -> Bool {
         filter.isEmpty || m.content.localizedCaseInsensitiveContains(filter) || m.category.contains(filter)
@@ -43,24 +43,21 @@ struct MemoryView: View {
 
     var body: some View {
         List {
-            if memory.hasServerMemory {
-                Section {
-                    Picker("记忆类型", selection: $tab) {
-                        Text("关于你").tag(MemoryTab.personal)
-                        Text("工作知识").tag(MemoryTab.knowledge)
-                    }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
+            Section {
+                Picker("记忆类型", selection: $tab) {
+                    Text("关于你").tag(MemoryTab.personal)
+                    Text("工作知识").tag(MemoryTab.knowledge)
                 }
-                .listRowBackground(Color.clear)
-                .listRowInsets(EdgeInsets())
+                .pickerStyle(.segmented)
+                .labelsHidden()
             }
+            .listRowBackground(Color.clear)
+            .listRowInsets(EdgeInsets())
 
-            if memory.status != nil || memory.lastError != nil || (memory.isMirror && memory.mirrorError != nil) {
+            if memory.status != nil || memory.lastError != nil {
                 Section {
                     if let s = memory.status { Label(s, systemImage: "hourglass") }
                     if let e = memory.lastError { Label(e, systemImage: "exclamationmark.triangle").foregroundStyle(.orange) }
-                    if memory.isMirror, let e = memory.mirrorError { Label(e, systemImage: "icloud.slash").foregroundStyle(.secondary) }
                 }
             }
 
@@ -111,17 +108,11 @@ struct MemoryView: View {
         .confirmationDialog("清空工作知识，从知识库重新提炼？", isPresented: $confirmRebuild, titleVisibility: .visible) {
             Button("重建工作知识") { memory.rebuildKnowledge() }
         }
-        .refreshable {
-            if memory.isMirror { await memory.syncMirror() }
-            await memory.ensureEmbeddings()
-        }
-        .task {
-            if memory.isCloud { await memory.refreshFromCloud() }
-            if memory.isMirror { await memory.syncMirror() }
-        }
+        .refreshable { await memory.refreshFromCloud() }
+        .task { await memory.refreshFromCloud() }
         // 迁移进行中：服务端只在完成时广播 memory_changed，这里定时刷新进度
         .task(id: memory.migration?.state == "running") {
-            while memory.isCloud, memory.migration?.state == "running", !Task.isCancelled {
+            while memory.migration?.state == "running", !Task.isCancelled {
                 try? await Task.sleep(for: .seconds(3))
                 await memory.refreshFromCloud()
             }
@@ -178,7 +169,7 @@ struct MemoryView: View {
 
     /// 旧记忆迁移：还没做过时提示，进行中显示进度（云端）
     @ViewBuilder private var migrationSection: some View {
-        if memory.isCloud, let mig = memory.migration {
+        if let mig = memory.migration {
             if mig.state == "running" {
                 Section {
                     VStack(alignment: .leading, spacing: 6) {
@@ -219,10 +210,8 @@ struct MemoryView: View {
             if let n = memory.knowledgeStats?.queued, n > 0 {
                 LabeledContent("等待重新提炼的页面", value: "\(n)")
             }
-            if memory.isCloud {
-                Button("重建工作知识") { confirmRebuild = true }
-                    .disabled(memory.knowledgeStats?.available?.value == false)
-            }
+            Button("重建工作知识") { confirmRebuild = true }
+                .disabled(memory.knowledgeStats?.available?.value == false)
         } header: {
             Text("工作知识").appFont(.footnote)
         } footer: {
@@ -465,8 +454,8 @@ struct MemoryEditView: View {
         _expiry = State(initialValue: original?.expires ?? Calendar.current.date(byAdding: .day, value: 7, to: Date()) ?? Date())
     }
 
-    /// 到期时间只有云端支持，只给「近期状态」设置
-    private var canExpire: Bool { memory.hasServerMemory && category == MemoryItem.expiringCategory }
+    /// 到期时间只给「近期状态」设置
+    private var canExpire: Bool { category == MemoryItem.expiringCategory }
 
     var body: some View {
         Form {
@@ -509,13 +498,11 @@ struct MemoryEditView: View {
                     let newExpiry: Date? = canExpire && hasExpiry ? expiry : nil
                     Task {
                         if let o = original {
-                            // 到期时间：云端才发；没变时不传
+                            // 到期时间：没变时不传
                             var change: Date?? = nil
-                            if memory.hasServerMemory {
-                                let old = o.expires.map { MemoryManager.dayString($0) }
-                                let new = newExpiry.map { MemoryManager.dayString($0) }
-                                if old != new { change = .some(newExpiry) }
-                            }
+                            let old = o.expires.map { MemoryManager.dayString($0) }
+                            let new = newExpiry.map { MemoryManager.dayString($0) }
+                            if old != new { change = .some(newExpiry) }
                             _ = await memory.update(o.id, content: t, category: category, core: core, expires: change)
                         } else {
                             _ = await memory.add(t, category: category, core: core, expires: newExpiry)
@@ -540,12 +527,8 @@ struct KnowledgeView: View {
             Section {
                 LabeledContent("对话片段", value: "\(memory.conversationChunks)")
                 LabeledContent("已建立向量索引", value: memory.indexedRatio)
-                if !memory.isCloud {
-                    Button("重新导入全部历史对话") { memory.indexAllConversations() }
-                }
             } footer: {
-                Text(memory.isCloud ? LocalizedStringKey("云端模式：每轮对话结束后由服务端自动存入，删除对话时一并删除。")
-                                    : LocalizedStringKey("每轮对话结束后自动存入，检索时会排除当前正在进行的对话。删除对话时一并删除。")).appFont(.footnote)
+                Text("每轮对话结束后由服务端自动存入，删除对话时一并删除。").appFont(.footnote)
             }
             Section {
                 if memory.documents.isEmpty {
@@ -708,9 +691,7 @@ struct MemorySettingsView: View {
                     Text("自动保存").tag(false)
                     Text("先给我确认").tag(true)
                 }
-                if memory.isCloud {
-                    Toggle("页面修改建议直接写入", isOn: bind(\.memoryPageEditsDirect, default: false))
-                }
+                Toggle("页面修改建议直接写入", isOn: bind(\.memoryPageEditsDirect, default: false))
                 Toggle("在对话中提示记忆变化", isOn: bind(\.memoryNotifyInChat, default: true))
                 Picker("整理用的模型", selection: Binding(get: { store.settings.memoryProviderID },
                                                      set: { store.settings.memoryProviderID = $0; store.save() })) {
@@ -722,9 +703,7 @@ struct MemorySettingsView: View {
             } footer: {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("每轮对话结束后，在后台让模型从这一轮里提取、更新或删除记忆。").appFont(.footnote)
-                    if memory.isCloud {
-                        Text("关于人、组织、项目的事实会写进知识库页面。默认先放进待确认列表；直接写入时页面有历史版本，可以退回。读过网页等外部内容的一轮总是先确认。").appFont(.footnote)
-                    }
+                    Text("关于人、组织、项目的事实会写进知识库页面。默认先放进待确认列表；直接写入时页面有历史版本，可以退回。读过网页等外部内容的一轮总是先确认。").appFont(.footnote)
                 }
             }
 
@@ -781,7 +760,7 @@ struct MemorySettingsView: View {
             Section {
                 Toggle("用记忆提升语音识别准确率", isOn: Binding(
                     get: { store.settings.speechUseMemory },
-                    set: { store.settings.speechMemoryHints = $0; store.save(); if $0 { memory.refreshVocabularyIfNeeded() } }))
+                    set: { store.settings.speechMemoryHints = $0; store.save() }))
                 if store.settings.speechUseMemory {
                     DisclosureGroup("记忆热词 · \(memory.speechVocabulary.count) 个") {
                         Text(memory.speechVocabulary.isEmpty ? String(localized: "还没有生成") : memory.speechVocabulary.joined(separator: "、"))

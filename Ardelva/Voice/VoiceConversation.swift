@@ -29,7 +29,7 @@ final class VoiceConversation {
     private(set) var errorMessage: String?
     private(set) var started = false
     private(set) var micMuted = false
-    /// 正在把一句话交给助理（本机模式要先等上一个任务停下）
+    /// 正在把一句话交给助理（上一条还在上传时要先等）
     private(set) var submitting = false
     /// 有工具调用等待确认：暂停听写
     private(set) var pausedForApproval = false
@@ -364,30 +364,13 @@ final class VoiceConversation {
         let convID = self.convID
         Task {
             defer { self.submitting = false }
-            if self.cloud.isActive {
-                // 任务进行中照样发：服务端排队插话。上一条还在上传时稍等
-                var waited = 0
-                while self.cloud.isSending(convID) && waited < 50 {
-                    try? await Task.sleep(nanoseconds: 200_000_000)
-                    waited += 1
-                }
-                self.runner.send(text, in: convID)
-            } else {
-                // 本机一次只跑一个任务：先停下正在进行的
-                if self.runner.isRunning {
-                    self.runner.stop()
-                    var waited = 0
-                    while self.runner.isRunning && waited < 50 {
-                        try? await Task.sleep(nanoseconds: 100_000_000)
-                        waited += 1
-                    }
-                }
-                guard !self.runner.isRunning else {
-                    self.errorMessage = String(localized: "上一个任务还没停下来，请稍后再说一次。")
-                    return
-                }
-                self.runner.send(text, in: convID)
+            // 任务进行中照样发：服务端排队插话。上一条还在上传时稍等
+            var waited = 0
+            while self.cloud.isSending(convID) && waited < 50 {
+                try? await Task.sleep(nanoseconds: 200_000_000)
+                waited += 1
             }
+            self.runner.send(text, in: convID)
         }
     }
 }

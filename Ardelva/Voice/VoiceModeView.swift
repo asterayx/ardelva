@@ -62,9 +62,6 @@ struct VoiceModeView: View {
                         .appFont(.headline)
                         .lineLimit(1)
                     Spacer()
-                    if cloud.isActive {
-                        Label("云端", systemImage: "cloud").appFont(.caption).labelStyle(.titleAndIcon)
-                    }
                 }
                 .foregroundStyle(.white.opacity(0.8))
                 .padding(.horizontal)
