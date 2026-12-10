@@ -136,7 +136,8 @@ export class MCPClient {
     } catch {
       throw new MCPError(`MCP 地址无效：${this.server.url}`);
     }
-    const h = new Headers({ "Content-Type": "application/json", Accept: "application/json, text/event-stream" });
+    // 带上 User-Agent：Workers 的 fetch 默认不带，部分服务（如 Exa，前面有 Cloudflare 防火墙）会把空 UA 当机器人拦掉
+    const h = new Headers({ "Content-Type": "application/json", Accept: "application/json, text/event-stream", "User-Agent": "Ardelva-MCP/1.0" });
     if (this.initialized) h.set("MCP-Protocol-Version", this.protocolVersion);
     if (this.sessionID) h.set("Mcp-Session-Id", this.sessionID);
     if (this.token) h.set(...tokenHeader(this.server, url, this.token));
@@ -158,8 +159,13 @@ export class MCPClient {
     if (code < 200 || code >= 300) {
       let text = "";
       try { text = (await resp.text()).slice(0, 2000); } catch { /* 忽略 */ }
-      if (code === 401 || code === 403) throw new MCPError(`MCP HTTP ${code}：认证失败，请检查访问令牌。${text.slice(0, 300)}`, code);
-      throw new MCPError(`MCP HTTP ${code}：${text.slice(0, 300)}`, code);
+      const html = /^\s*<(!doctype|html)/i.test(text);
+      const detail = html ? "" : text.slice(0, 300);
+      if (html && (code === 403 || code === 503 || code === 429)) {
+        throw new MCPError(`MCP HTTP ${code}：请求被对方网站的防火墙拦截了（返回的是网页而不是 MCP 响应），可能是限流或拦截了云服务器的访问，稍后再试。`, code);
+      }
+      if (code === 401 || code === 403) throw new MCPError(`MCP HTTP ${code}：认证失败${this.token ? "，请检查访问令牌" : "（没有填访问令牌）"}。${detail}`, code);
+      throw new MCPError(`MCP HTTP ${code}${html ? "（返回了网页而不是 MCP 响应）" : ""}：${detail}`, code);
     }
     const id = body.id;
     if (id === undefined) {
@@ -302,6 +308,9 @@ function mcpTool(server: MCPServer, index: number, info: MCPToolInfo): AgentTool
         if (e instanceof MCPError && e.status === 429 && isDefaultSearchMCP(server)) {
           throw new ToolError(`「${server.name}」的免费额度暂时用完了（HTTP 429）。可以换用另一个搜索工具；用户也可以在设置的 MCP 服务器里给它填 Key 提高额度。`);
         }
+        if (e instanceof MCPError && (e.status === 403 || e.status === 503) && isDefaultSearchMCP(server)) {
+          throw new ToolError(`「${server.name}」暂时拒绝了请求（HTTP ${e.status}）。请换用另一个搜索工具。`);
+        }
         throw e;
       }
       const { text, isError } = res;
@@ -319,6 +328,7 @@ export const exposesTool = (server: MCPServer, tool: string) => !isDefaultSearch
 export async function loadMCPTools(servers: MCPServer[], secret: (key: string) => Promise<string>,
   signal?: AbortSignal): Promise<{ tools: AgentToolDef[]; errors: string[]; defaultSearchTools: number }> {
   let defaultSearchTools = 0;
+  const defaultFailed: string[] = [];
   const jobs = servers.map(async (s, i): Promise<[AgentToolDef[], string | undefined]> => {
     if (!s.enabled || !s.url.trim()) return [[], undefined];
     try {
@@ -330,6 +340,8 @@ export async function loadMCPTools(servers: MCPServer[], secret: (key: string) =
       return [tools, undefined];
     } catch (e) {
       const msg = e instanceof Error ? e.message : String(e);
+      // 预置的免费搜索是兜底的，用户没配置过；连不上时只记日志，其他预置搜索能用就不打扰用户
+      if (isDefaultSearchMCP(s)) { console.warn(`default search MCP ${s.name}: ${msg}`); defaultFailed.push(`「${s.name}」：${msg}`); return [[], undefined]; }
       return [[], `MCP 服务器「${s.name}」连接失败：${msg}`];
     }
   });
@@ -344,5 +356,6 @@ export async function loadMCPTools(servers: MCPServer[], secret: (key: string) =
     }
     if (e) errors.push(e);
   }
+  if (defaultSearchTools === 0 && defaultFailed.length) errors.push(`免费搜索暂时连不上（${defaultFailed.join("；")}）。可以在设置里配置搜索服务。`);
   return { tools, errors, defaultSearchTools };
 }
