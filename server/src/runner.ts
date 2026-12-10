@@ -361,6 +361,7 @@ export class Runner {
 
       let result: LLMResult;
       let streamed = "";
+      let thought = 0;
       const t0 = Date.now();
       let firstToken: number | null = null;
       try {
@@ -368,8 +369,11 @@ export class Runner {
           system, messages: history, tools: specs, attachments, signal, effort,
           onDelta: (d) => {
             if (firstToken === null) firstToken = Date.now() - t0;
+            // at：这段文字之前已经输出了多少（客户端中途连上或漏了一段时据此判断能不能接上）
+            const at = d.kind === "text" ? streamed.length : thought;
             if (d.kind === "text") streamed += d.text;
-            this.h.emit({ type: "delta", convId, messageId: placeholder.id, [d.kind === "text" ? "text" : "reasoning"]: d.text }, false);
+            else thought += d.text.length;
+            this.h.emit({ type: "delta", convId, messageId: placeholder.id, [d.kind === "text" ? "text" : "reasoning"]: d.text, at }, false);
           },
         });
       } catch (e) {

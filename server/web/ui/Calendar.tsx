@@ -4,6 +4,7 @@
 // 快捷键：D / W / M 切换日、周、月，T 今天，J / K（← / →）前后，C 新建，? 看全部快捷键，Esc 关闭。
 // 笔记里有到期日、没完成的待办显示在「全天」一栏和月历格子里（可以直接勾掉，点文字打开所在笔记）；
 // 把待办拖到时间格里按它新建日程（排时间），拖到「全天」一栏或月历格子里改到期日。
+import { openExternal } from "../lib/links";
 import { EventMeetingLinks, openEventNote } from "./notes/Meeting";
 import { navigate } from "wouter/use-browser-location";
 import { TASK_MIME, plainTask, rescheduleTask, toggleTask, useTodoSync, useTodos, type TaskItem } from "../lib/todo";
@@ -145,7 +146,7 @@ export function CalendarPage({ menu, top, compact, add }: { menu: ReactNode; top
     const invite = !e.isOrganizer && e.selfStatus !== null && !!cal?.writable;
     const items: MenuItem[] = [
       { label: t("打开"), icon: Info, run: () => setOpen(e) },
-      ...(url ? [{ label: t("加入会议"), icon: Video, run: () => window.open(url, "_blank", "noopener") } as MenuItem] : []),
+      ...(url ? [{ label: t("加入会议"), icon: Video, run: () => openExternal(url) } as MenuItem] : []),
       { label: t("记笔记"), icon: NotebookPen, run: () => void openEventNote(e, cal).catch((x) => toast(errorText(x))) },
       ...(invite ? ["-" as const, { heading: t("回复：") }, ...(["ACCEPTED", "TENTATIVE", "DECLINED"] as const).map((s): MenuItem => ({
         label: statusName(s), icon: e.selfStatus === s ? Check : undefined, disabled: e.selfStatus === s,

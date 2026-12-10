@@ -1,5 +1,5 @@
 // WebSocket 实时同步：hello / lastSeq 续传、resync、心跳、断线重连
-import { auth, unauthorized } from "./api";
+import { APIError, auth, unauthorized } from "./api";
 import { useNotes } from "./notes";
 import { usePdfExports } from "./pdfExports";
 import { useSuggestions } from "./suggestions";
@@ -13,6 +13,7 @@ class Sync {
   private ws?: WebSocket;
   private lastSeq = Number(sessionStorage.getItem(SEQ_KEY)) || 0;
   private ping?: number;
+  private lastHeard = 0;
   private retry = 0;
   private timer?: number;
   private stopped = true;
@@ -39,8 +40,23 @@ class Sync {
     window.removeEventListener("online", this.onVisible);
   }
 
+  /// 认定连接已死：不等浏览器的 close 事件，直接按断线处理并重连
+  private drop(ws: WebSocket) {
+    if (this.ws !== ws) return;
+    ws.onclose = null;
+    ws.onmessage = null;
+    try { ws.close(); } catch { /* 已经关了 */ }
+    clearInterval(this.ping);
+    useStore.setState({ connection: "offline" });
+    if (this.stopped) return;
+    clearTimeout(this.timer);
+    this.timer = window.setTimeout(() => this.connect(), 500);
+  }
+
   private onVisible = () => {
     if (document.visibilityState !== "visible" || this.stopped) return;
+    // 回到前台：连接看着还开着但很久没消息了，多半已经断了
+    if (this.ws && this.ws.readyState === WebSocket.OPEN && Date.now() - this.lastHeard > 45_000) { this.drop(this.ws); return; }
     if (!this.ws || this.ws.readyState > WebSocket.OPEN) {
       clearTimeout(this.timer);
       this.retry = 0;
@@ -58,9 +74,16 @@ class Sync {
       // 网页不声明设备工具（剪贴板等在卡片上让用户选择「在此设备执行」）；时区用浏览器的
       ws.send(JSON.stringify({ type: "hello", lastSeq: this.lastSeq, device: { tools: [], timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone } }));
       clearInterval(this.ping);
-      this.ping = window.setInterval(() => ws.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "ping" })), 30_000);
+      this.lastHeard = Date.now();
+      // 心跳：30 秒 ping 一次；75 秒什么都没收到（连 pong 都没有）就当连接已经断了（手机休眠、换网络时 close 事件可能一直不来）
+      this.ping = window.setInterval(() => {
+        if (ws.readyState !== WebSocket.OPEN) return;
+        if (Date.now() - this.lastHeard > 75_000) { this.drop(ws); return; }
+        ws.send(JSON.stringify({ type: "ping" }));
+      }, 30_000);
     };
     ws.onmessage = (e) => {
+      this.lastHeard = Date.now();
       try { this.handle(JSON.parse(e.data as string)); } catch (err) { console.error(err); }
     };
     ws.onclose = (e) => {
@@ -82,8 +105,29 @@ class Sync {
     }
   }
 
+  // 流式输出一秒几十段：攒到下一帧一起更新，免得每段都重绘整个对话
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  private deltas: any[] = [];
+  private frame = 0;
+  private flushDeltas = () => {
+    cancelAnimationFrame(this.frame);
+    clearTimeout(this.frame);
+    this.frame = 0;
+    const list = this.deltas;
+    this.deltas = [];
+    const s = useStore.getState();
+    for (const d of list) s.appendDelta(d.convId, d.messageId, d.text, d.reasoning, typeof d.at === "number" ? d.at : undefined);
+  };
+
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   private handle(ev: any) {
+    if (ev.type === "delta") {
+      this.deltas.push(ev);
+      // 后台标签页不跑 requestAnimationFrame
+      if (!this.frame) this.frame = document.visibilityState === "visible" ? requestAnimationFrame(this.flushDeltas) : window.setTimeout(this.flushDeltas, 200);
+      return;
+    }
+    if (this.deltas.length) this.flushDeltas(); // 其他事件按顺序：先把攒着的输出接上
     const s = useStore.getState();
     if (typeof ev.seq === "number" && ev.type !== "hello_ack") {
       if (ev.seq <= this.lastSeq) return; // 已处理过
@@ -103,7 +147,8 @@ class Sync {
           // 已经打开过的对话都重新拉取，当前打开的优先
           const open = Object.keys(useStore.getState().messages);
           if (this.openConversation && !open.includes(this.openConversation)) open.unshift(this.openConversation);
-          for (const id of open) void s.loadConversation(id).catch(() => s.removeConversation(id));
+          // 只有对话确实不在了（404）才从列表去掉；网络错误等下次重连再拉
+          for (const id of open) void s.loadConversation(id).catch((e) => { if (e instanceof APIError && e.status === 404) s.removeConversation(id); });
         } else {
           s.setRuns(ev.runs ?? []);
         }
@@ -119,9 +164,6 @@ class Sync {
         break;
       case "message_deleted":
         s.removeMessage(ev.convId, ev.messageId);
-        break;
-      case "delta":
-        s.appendDelta(ev.convId, ev.messageId, ev.text, ev.reasoning);
         break;
       case "run":
         s.setRun(ev.convId, ev.run);

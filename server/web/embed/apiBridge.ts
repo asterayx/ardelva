@@ -5,6 +5,7 @@ import { post } from "./bridge";
 type Reply = { status: number; body: string };
 const waiting = new Map<number, (r: Reply) => void>();
 let seq = 0;
+const TIMEOUT = 60_000;
 
 async function blobBase64(b: Blob): Promise<string> {
   const buf = new Uint8Array(await b.arrayBuffer());
@@ -29,8 +30,12 @@ export function installFetchShim() {
     else if (raw instanceof Blob) base64 = await blobBase64(raw);
     else if (raw instanceof ArrayBuffer) base64 = await blobBase64(new Blob([raw]));
     const id = ++seq;
-    const r = await new Promise<Reply>((resolve) => {
-      waiting.set(id, resolve);
+    // App 没回答（页面被挂起、App 那边出错）时不能一直等：超时后按网络错误处理，调用方会显示错误或重试
+    const r = await new Promise<Reply>((resolve, reject) => {
+      const timer = setTimeout(() => { waiting.delete(id); reject(new TypeError("App did not answer")); }, TIMEOUT);
+      const signal = init?.signal;
+      signal?.addEventListener("abort", () => { clearTimeout(timer); waiting.delete(id); reject(signal.reason ?? new DOMException("Aborted", "AbortError")); }, { once: true });
+      waiting.set(id, (reply) => { clearTimeout(timer); resolve(reply); });
       post("api", { id, method, path: url.pathname.slice("/api".length) + url.search, body, base64 });
     });
     return new Response(r.body, { status: r.status, headers: { "content-type": "application/json" } });

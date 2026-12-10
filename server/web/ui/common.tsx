@@ -4,15 +4,67 @@ import { createPortal } from "react-dom";
 import { API } from "../lib/api";
 import { locale, t } from "../lib/i18n";
 
-export function Modal({ title, children, onClose, actions }: { title: string; children: ReactNode; onClose: () => void; actions?: ReactNode }) {
+// Esc 只关最上面的一层（弹框里再开弹框、全屏预览时，不会一次全关掉）
+const escStack: { current: () => void }[] = [];
+let escListening = false;
+function onEscKey(e: KeyboardEvent) {
+  if (e.key !== "Escape" || e.defaultPrevented || !escStack.length) return;
+  e.preventDefault();
+  e.stopPropagation();
+  escStack[escStack.length - 1].current();
+}
+
+/// 这一层打开期间按 Esc 调用 onClose；只有最上面一层会收到
+export function useEscape(onClose: () => void, active = true) {
+  const ref = useRef(onClose);
+  ref.current = onClose;
   useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", k);
-    return () => window.removeEventListener("keydown", k);
-  }, [onClose]);
+    if (!active) return;
+    const entry = { get current() { return ref.current; } };
+    escStack.push(entry);
+    if (!escListening) { window.addEventListener("keydown", onEscKey); escListening = true; }
+    return () => {
+      const i = escStack.lastIndexOf(entry);
+      if (i >= 0) escStack.splice(i, 1);
+    };
+  }, [active]);
+}
+
+const FOCUSABLE = "button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex='-1'])";
+
+/// 对话框：打开时把焦点移进来，Tab 不跑到后面的页面，关掉后焦点回到原来的地方
+export function useFocusTrap(ref: { current: HTMLElement | null }) {
+  useEffect(() => {
+    const box = ref.current;
+    if (!box) return;
+    const before = document.activeElement as HTMLElement | null;
+    if (!box.contains(document.activeElement)) {
+      const first = box.querySelector<HTMLElement>("[autofocus]") ?? box.querySelector<HTMLElement>(FOCUSABLE);
+      (first ?? box).focus({ preventScroll: true });
+    }
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Tab") return;
+      const items = [...box.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((x) => x.offsetParent !== null);
+      if (!items.length) { e.preventDefault(); return; }
+      const first = items[0], last = items[items.length - 1];
+      if (e.shiftKey && document.activeElement === first) { e.preventDefault(); last.focus(); }
+      else if (!e.shiftKey && document.activeElement === last) { e.preventDefault(); first.focus(); }
+    };
+    box.addEventListener("keydown", onKey);
+    return () => {
+      box.removeEventListener("keydown", onKey);
+      if (before && before.isConnected) before.focus({ preventScroll: true });
+    };
+  }, [ref]);
+}
+
+export function Modal({ title, children, onClose, actions }: { title: string; children: ReactNode; onClose: () => void; actions?: ReactNode }) {
+  useEscape(onClose);
+  const box = useRef<HTMLDivElement>(null);
+  useFocusTrap(box);
   return createPortal(
     <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label={title}>
+      <div className="modal" role="dialog" aria-modal="true" aria-label={title} ref={box} tabIndex={-1}>
         <h3>{title}</h3>
         {children}
         {actions && <div className="modal-actions">{actions}</div>}
@@ -63,11 +115,7 @@ export function AuthImage({ k, className, alt, onClick }: { k: string; className
 }
 
 export function Lightbox({ url, onClose }: { url: string; onClose: () => void }) {
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", k);
-    return () => window.removeEventListener("keydown", k);
-  }, [onClose]);
+  useEscape(onClose);
   return createPortal(<div className="lightbox" onClick={onClose}><img src={url} alt="" /></div>, document.body);
 }
 

@@ -12,7 +12,7 @@ import {
   RefreshCw, Smile,
 } from "lucide-react";
 import { undo, redo } from "@codemirror/commands";
-import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
+import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, openAttachment, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
 import { HtmlCard, HtmlViewer, isHtmlFile } from "./HtmlPreview";
 import { saveBlob } from "../lib/api";
 import { PdfExportsAPI, floatTip, usePdfExports, type PdfExport } from "../lib/pdfExports";
@@ -317,7 +317,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       void cachedText(file).then((html) => setWebFile({ note: file, html })).catch((e) => setError(t("打不开：{error}", { error: errorText(e) })));
       return;
     }
-    if (file) { void cachedRaw(file).then((u) => window.open(u, "_blank")); return; }
+    if (file) { void openAttachment(file).catch((e) => setError(t("打不开：{error}", { error: errorText(e) }))); return; }
     const p = normalizePath(target);
     if (!p) return;
     setNewPage({ name: baseName(p), dir: note ? parentDir(note.path) : "", linkDir: parentDir(p) || null, parent: note?.kind === "md" ? note : null });

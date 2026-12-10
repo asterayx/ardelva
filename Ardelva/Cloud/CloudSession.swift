@@ -350,8 +350,8 @@ final class CloudSession {
                 let e = try dec.decode(CloudDeltaEvent.self, from: data)
                 if let id = convUUID(e.convId) {
                     store.update(e.messageId, in: id) { m in
-                        if let t = e.text { m.text += t }
-                        if let r = e.reasoning { m.reasoning = (m.reasoning ?? "") + r }
+                        if let t = e.text { m.text = CloudDeltaEvent.join(m.text, t, at: e.at) }
+                        if let r = e.reasoning { m.reasoning = CloudDeltaEvent.join(m.reasoning ?? "", r, at: e.at) }
                     }
                     if let t = e.text { tts?.replyDelta(convID: id, messageID: e.messageId, text: t) }
                 }

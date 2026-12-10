@@ -4,6 +4,7 @@
 // 读不到本站的 cookie、localStorage（登录令牌）和接口，也改不了外面的页面。
 // 不用 srcdoc：srcdoc 的页面继承主页面的 CSP（只允许本站脚本），模型生成的页面脚本跑不了。
 import { useEffect, useMemo, useRef, useState } from "react";
+import { useEscape } from "./common";
 import { createPortal } from "react-dom";
 import { Download, Maximize2, X } from "lucide-react";
 import { t } from "../lib/i18n";
@@ -78,11 +79,7 @@ function ShellFrame({ html, title, height }: { html: string; title: string; heig
 
 /// 全屏查看
 export function HtmlViewer({ html, title, onClose, onDownload }: { html: string; title: string; onClose: () => void; onDownload?: () => void }) {
-  useEffect(() => {
-    const k = (e: KeyboardEvent) => e.key === "Escape" && onClose();
-    window.addEventListener("keydown", k);
-    return () => window.removeEventListener("keydown", k);
-  }, [onClose]);
+  useEscape(onClose);
   return createPortal(
     <div className="html-viewer" role="dialog" aria-modal="true" aria-label={title}>
       <div className="html-viewer-head">

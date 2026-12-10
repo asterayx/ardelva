@@ -26,7 +26,10 @@ type Open = { note: NoteMeta; notes: NoteMeta[]; readOnly?: boolean; jump?: stri
 let setOpen: (o: Open) => void = () => undefined;
 let setReadOnly: (b: boolean) => void = () => undefined;
 let setJump: (sub: string) => void = () => undefined;
-let handle: EditorHandle | null = null;
+// 每一层（正在显示的、换篇时在下面准备的）各有自己的编辑器；工具栏、保存、选区只对正在显示的那篇起作用
+const handles = new Map<string, EditorHandle>();
+let shownId: string | null = null;
+const current = (): EditorHandle | null => (shownId ? handles.get(shownId) ?? null : null);
 let pending: Open | null = null;
 
 const host = {
@@ -97,6 +100,13 @@ function App() {
     post("agent", { prompt: r.prompt, selection: r.selection ?? null, output: r.output ?? null });
   }), []);
 
+  shownId = shown?.note.id ?? null;
+  // 已经不在页面上的层：去掉它的编辑器（已销毁）
+  useEffect(() => {
+    const keep = new Set([shown?.note.id, next?.note.id]);
+    for (const id of [...handles.keys()]) if (!keep.has(id)) handles.delete(id);
+  }, [shown, next]);
+
   if (!shown) return null;
   const layers = next && next.note.id !== shown.note.id ? [shown, next] : [shown];
   const target = layers[layers.length - 1];
@@ -125,7 +135,8 @@ function App() {
                 return ((await r.json()) as { name: string }).name;
               }}
               handle={(h) => {
-                handle = h;
+                if (handles.get(o.note.id) === h) return;
+                handles.set(o.note.id, h);
                 if (h.view) watch(h.view);
                 post("loaded");
                 promote(o);
@@ -140,7 +151,7 @@ function App() {
 
 /// 键盘工具栏的按钮
 function cmd(name: string, a?: unknown, b?: unknown): unknown {
-  const h = handle;
+  const h = current();
   const view = h?.view;
   if (!h || !view) return false;
   switch (name) {
@@ -207,7 +218,7 @@ document.addEventListener("click", (e) => {
   else post("link", { href });
 });
 
-readingSelect(() => handle?.view ?? null, (p) => post("selected", p));
+readingSelect(() => current()?.view ?? null, (p) => post("selected", p));
 
 createRoot(document.getElementById("root")!).render(<App />);
 
@@ -221,7 +232,10 @@ Object.assign(window, {
     apiReply,
     cmd,
     /// 马上保存没保存的修改（离开页面前）；内容已经存好时返回 true
-    saveNow: async () => (handle ? handle.saveNow() : true),
+    saveNow: async () => {
+      const h = current();
+      return h ? h.saveNow() : true;
+    },
   },
 });
 post("ready");
