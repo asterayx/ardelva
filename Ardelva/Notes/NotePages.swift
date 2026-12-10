@@ -317,7 +317,8 @@ enum NotePages {
             case "created": c = a.created < b.created ? -1 : a.created > b.created ? 1 : 0
             default:
                 let x = propOf(a, k)?.text ?? "", y = propOf(b, k)?.text ?? ""
-                c = x == y ? 0 : x.localizedStandardCompare(y) == .orderedAscending ? -1 : 1
+                // 和服务器一样按中文排序（拼音），不随手机的系统语言变；数字按大小
+                c = x == y ? 0 : x.compare(y, options: [.numeric, .caseInsensitive], locale: Locale(identifier: "zh")) == .orderedAscending ? -1 : 1
             }
             if c != 0 { return q.sortDesc ? c > 0 : c < 0 }
             return a.mtime > b.mtime

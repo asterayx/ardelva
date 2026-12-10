@@ -321,6 +321,7 @@ Extensions/
   Common/                     扩展共用：读取分享内容、界面嵌入
   Share/                      分享扩展
   Translate/                  「AI 翻译」操作扩展
+ArdelvaTests/                 iOS 单元测试：Swift 版笔记规则（待办、结构、属性、模板、日历 / 页面查询、小节哈希）和服务器跑同一批用例（server/test/fixtures），apple CI 在模拟器上跑
 Mac/                          Mac 录音助手（菜单栏 App）
 Windows/                      Windows 版（Tauri 2 壳，加载服务器上的网页版）
 Android/                      Android 版（Capacitor 壳，加载服务器上的网页版）

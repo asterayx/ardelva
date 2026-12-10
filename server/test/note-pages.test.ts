@@ -1,6 +1,7 @@
 // 页面查询块 ```pages 和页面类型：解析条件、筛选排序、this 引用、模板定义类型
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { excerptOf, pageResultText, parentTarget, parsePageQuery, runPageQuery, withParent, type PageEntry } from "../src/notes/pages";
 import { pageTypes, stripTypeKeys, typeOf } from "../src/notes/pagetypes";
 import { CHAT_HEADING, appendJot, jotSection, withChatSection } from "../src/notes/journal";
@@ -136,4 +137,25 @@ test("where: 组织 包含 this：文字、[[链接]]、别名、多个组织都
   const run = (src: string) => runPageQuery(pages, parsePageQuery(src), { self, today: "2026-12-05" }).pages.map((p) => p.path);
   assert.deepEqual(run("type: 人\nwhere: 组织 包含 this").sort(), ["人/张三.md", "人/李四.md", "人/王五.md"].sort());
   assert.deepEqual(run("type: 人\nwhere: 组织 != this"), ["人/赵六.md"]);
+});
+
+// 和 iOS 共用的用例（fixtures/note-pages.json）
+const FX = JSON.parse(readFileSync(new URL("./fixtures/note-pages.json", import.meta.url), "utf8"));
+
+test("共用用例：解析、筛选排序、上级、摘要", () => {
+  for (const c of FX.parse) {
+    const q = parsePageQuery(c.src) as unknown as Record<string, unknown>;
+    for (const [k, v] of Object.entries(c.expected)) assert.deepEqual(q[k], v, `${c.src} · ${k}`);
+  }
+  for (const g of FX.run) {
+    const pages = g.pages.map((p: Partial<PageEntry> & { path: string }) => page(p.path, p));
+    for (const c of g.queries) {
+      const r = runPageQuery(pages, parsePageQuery(c.src), { self: c.self, today: FX.today, exclude: c.exclude });
+      assert.deepEqual(r.pages.map((p) => p.path), c.expected, `${g.name} · ${c.src}`);
+      assert.equal(r.total, c.total, `${g.name} · ${c.src}`);
+    }
+  }
+  for (const c of FX.parentTarget) assert.equal(parentTarget(c.props), c.expected);
+  for (const c of FX.withParent) assert.equal(withParent(c.md, c.name), c.expected);
+  for (const c of FX.excerpt) assert.equal(excerptOf(c.md), c.expected);
 });
