@@ -1,0 +1,89 @@
+// 选中文字后浮在上方的格式条：加粗、斜体、删除线、高亮、行内代码、链接、问助理。
+// 鼠标拖选的过程中不出现（松开后出现），编辑器失去焦点、只读、选区为空时隐藏。
+import { StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
+import { EditorView, showTooltip, type Tooltip } from "@codemirror/view";
+import { linkSpec, toggleMarkSpec } from "./format";
+import { t } from "../../lib/i18n";
+
+const setBar = StateEffect.define<{ down?: boolean; focus?: boolean }>();
+
+const barFlags = StateField.define({
+  create: () => ({ down: false, focus: false }),
+  update(v, tr) {
+    for (const e of tr.effects) if (e.is(setBar)) v = { ...v, ...e.value };
+    return v;
+  },
+});
+
+type Btn = { label: string; text: string; cls?: string; run: (view: EditorView) => void };
+
+function buttons(ai?: (view: EditorView) => void): Btn[] {
+  const mark = (m: string) => (v: EditorView) => v.dispatch(toggleMarkSpec(v.state, m));
+  const list: Btn[] = [
+    { label: t("加粗（⌘B）"), text: "B", cls: "b", run: mark("**") },
+    { label: t("斜体（⌘I）"), text: "I", cls: "i", run: mark("*") },
+    { label: t("删除线（⇧⌘X）"), text: "S", cls: "s", run: mark("~~") },
+    { label: t("高亮（⇧⌘H）"), text: "H", cls: "h", run: mark("==") },
+    { label: t("行内代码（⌘E）"), text: "</>", cls: "c", run: mark("`") },
+    { label: t("链接（⌘K）"), text: "🔗", cls: "l", run: (v) => v.dispatch(linkSpec(v.state)) },
+  ];
+  if (ai) list.push({ label: t("问助理（⌘J）"), text: "✦ " + t("助理"), cls: "ai", run: ai });
+  return list;
+}
+
+function compute(state: EditorState, ai?: (view: EditorView) => void): Tooltip | null {
+  const f = state.field(barFlags);
+  const r = state.selection.main;
+  if (r.empty || state.readOnly || f.down || !f.focus || state.selection.ranges.length > 1) return null;
+  return {
+    pos: r.from, end: r.to, above: true, arrow: false,
+    create: (view) => {
+      const dom = document.createElement("div");
+      dom.className = "cm-selbar";
+      dom.setAttribute("role", "toolbar");
+      for (const b of buttons(ai)) {
+        const el = document.createElement("button");
+        el.type = "button";
+        el.className = `cm-selbar-btn ${b.cls ?? ""}`;
+        el.title = b.label;
+        el.setAttribute("aria-label", b.label);
+        el.textContent = b.text;
+        // 不让按钮抢走焦点（选区留在编辑器里）
+        el.addEventListener("mousedown", (e) => e.preventDefault());
+        el.addEventListener("click", () => { b.run(view); view.focus(); });
+        dom.append(el);
+      }
+      return { dom, offset: { x: 0, y: 6 } };
+    },
+  };
+}
+
+/// ai：「问助理」按钮做什么（不给就不显示这个按钮）
+export function selectionBar(ai?: (view: EditorView) => void): Extension {
+  const bar = StateField.define<Tooltip | null>({
+    create: (s) => compute(s, ai),
+    update(v, tr) {
+      if (!tr.docChanged && !tr.selection && !tr.effects.some((e) => e.is(setBar)) && tr.startState.readOnly === tr.state.readOnly) return v;
+      return compute(tr.state, ai);
+    },
+    provide: (f) => showTooltip.from(f),
+  });
+  return [
+    barFlags,
+    bar,
+    EditorView.focusChangeEffect.of((_s, focusing) => setBar.of({ focus: focusing })),
+    EditorView.domEventHandlers({
+      mousedown(e, view) {
+        if (e.button !== 0) return false;
+        view.dispatch({ effects: setBar.of({ down: true }) });
+        const up = () => {
+          window.removeEventListener("mouseup", up, true);
+          // 等选区定下来再显示
+          setTimeout(() => { if (view.dom.isConnected) view.dispatch({ effects: setBar.of({ down: false }) }); }, 0);
+        };
+        window.addEventListener("mouseup", up, true);
+        return false;
+      },
+    }),
+  ];
+}

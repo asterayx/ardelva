@@ -88,7 +88,7 @@ function App() {
         onUpload={async (file) => {
           // 粘贴的图片等：App 存进附件文件夹，返回文件名
           const r = await fetch(`/api/notes/attach?filename=${encodeURIComponent(file.name || "image.png")}`, { method: "POST", body: file });
-          if (!r.ok) return null;
+          if (!r.ok) throw new Error(`HTTP ${r.status}`);
           return ((await r.json()) as { name: string }).name;
         }}
         handle={(h) => {

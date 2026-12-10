@@ -406,4 +406,8 @@ export const settings: Record<string, string> = {
   "导出 PDF 时会套用。": "Applied to PDF exports.",
   "「导出 PDF 时套用品牌」是关着的，导出的 PDF 不会有品牌页眉、页脚和 Logo。": "“Apply brand to PDF exports” is off, so exported PDFs have no brand header, footer or logo.",
   "默认：{font}": "Default: {font}",
+  "编辑笔记时显示 Markdown 标记": "Show Markdown marks while editing notes",
+  "「只在光标处」只露出光标碰到的那个标记（加粗、链接、标题的 #），文字跳动更少": "“At the cursor” only reveals the mark the cursor touches (bold, links, a heading’s #), so text shifts less",
+  "光标所在行": "Whole line",
+  "只在光标处": "At the cursor",
 };
