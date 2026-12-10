@@ -27,10 +27,3 @@ struct SharedConfig: Decodable {
         providers.first { $0.id == settings?.translateProviderID } ?? currentProvider
     }
 }
-
-enum SharedConfigError: LocalizedError {
-    case notConfigured
-    var errorDescription: String? {
-        String(localized: "还没有可用的模型服务。请先打开「Ardelva」App，在 设置 > 模型服务 中添加服务商并填写 API Key。")
-    }
-}

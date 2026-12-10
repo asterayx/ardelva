@@ -416,10 +416,18 @@ final class MeetingUploader {
             lastError = nil
             failures = 0
         } else if error == nil, (400..<500).contains(status), status != 401, status != 408, status != 429 {
-            // 服务器不收（会议被删了等）：丢掉这段
-            remove(file)
             struct ErrorBody: Decodable { var error: String? }
             lastError = (try? JSONDecoder().decode(ErrorBody.self, from: body))?.error ?? "HTTP \(status)"
+            if status == 404 || status == 410 {
+                // 会议已经被删了：这段没处可传，丢掉
+                remove(file)
+            } else {
+                // 服务器不收（权限、大小、格式等）：录音不能丢，挪到「未能上传」文件夹留着，不再自动重试
+                let failed = dir.appendingPathComponent("failed", isDirectory: true)
+                try? FileManager.default.createDirectory(at: failed, withIntermediateDirectories: true)
+                try? FileManager.default.moveItem(at: file, to: failed.appendingPathComponent(name))
+                try? FileManager.default.moveItem(at: file.appendingPathExtension("json"), to: failed.appendingPathComponent(name + ".json"))
+            }
         } else if FileManager.default.fileExists(atPath: file.path) {
             failures += 1
             lastError = String(localized: "上传失败，稍后自动重试")

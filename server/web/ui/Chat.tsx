@@ -152,10 +152,16 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
 
+  // 工具结果表：只在工具消息变了时换新的，流式输出时其他消息行（memo）就不用跟着重绘
+  const resultsRef = useRef<{ list: ChatMessage[]; map: Map<string, ChatMessage> }>({ list: [], map: new Map() });
   const results = useMemo(() => {
-    const m = new Map<string, ChatMessage>();
-    for (const x of messages) if (x.role === "tool" && x.toolCallId) m.set(x.toolCallId, x);
-    return m;
+    const list = messages.filter((x) => x.role === "tool" && x.toolCallId);
+    const prev = resultsRef.current;
+    if (list.length === prev.list.length && list.every((x, i) => x === prev.list[i])) return prev.map;
+    const map = new Map<string, ChatMessage>();
+    for (const x of list) map.set(x.toolCallId!, x);
+    resultsRef.current = { list, map };
+    return map;
   }, [messages]);
   const callIds = useMemo(() => new Set(messages.flatMap((m) => m.toolCalls.map((c) => c.id))), [messages]);
   const queued = (run?.queued ?? []).filter((q) => !messages.some((m) => m.id === q.id));

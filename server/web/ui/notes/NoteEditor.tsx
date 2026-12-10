@@ -1,7 +1,7 @@
 // 笔记编辑器：CodeMirror 6 + 实时预览。停止输入 0.8 秒后自动保存（带 baseRev）；
 // 别处改了同一篇：没有未保存的修改时直接换成新内容，有的话下一次保存由服务器三方合并。
 import { useEffect, useRef, useState } from "react";
-import { Annotation, ChangeSet, Compartment, EditorState, Prec, StateEffect, StateField, type Extension } from "@codemirror/state";
+import { Annotation, ChangeSet, Compartment, EditorState, Prec, StateEffect, StateField, Text, type Extension } from "@codemirror/state";
 import { Decoration, EditorView, keymap, placeholder, drawSelection, highlightActiveLine } from "@codemirror/view";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
@@ -23,6 +23,7 @@ import { SuggestionsAPI, useSuggestions, type PendingOp } from "../../lib/sugges
 import type { OutlineItem } from "./Outline";
 import { findBlock, findHeading, headingLinkText, newBlockId, ensureBlockId, parseStructure, parseSubpath } from "../../../src/notes/structure";
 import { NotesAPI, baseName, cachedRaw, resolveLink, useNotes, type NoteMeta } from "../../lib/notes";
+import { APIError } from "../../lib/api";
 import { errorText } from "../common";
 import { TASK_LINE, parseTaskLine, setTaskDate, todoSuggestions } from "../../../src/notes/todo";
 import { localToday, pickDate, shortDateLabel, useTodos } from "../../lib/todo";
@@ -115,6 +116,8 @@ export interface EditorHandle {
   insertCode(): void;
   /// 整篇换成 text，光标放到 cursor（插入模板用；可以撤销）
   replaceAll(text: string, cursor: number): void;
+  /// 外面（App 的同步）把内容从 base 改成了 next：把这处修改套到编辑器当前内容上，还没存的输入保留
+  rebase(base: string, next: string, cursor?: number): void;
   /// 给光标所在行的待办设到期日（不是待办先变成待办），在 anchor 旁边弹出日期选择器
   setDue(anchor: HTMLElement): void;
   /// 马上保存没保存的修改；编辑器内容和服务器一致时返回 true（导出 PDF 前用）
@@ -148,6 +151,8 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
   const timer = useRef<number | null>(null);
   const saving = useRef<Promise<void> | null>(null);
   const sinceSave = useRef<ChangeSet | null>(null); // 保存请求发出后用户又做的修改
+  const detached = useRef<string | null>(null);      // 编辑器已关掉（切换了笔记）但还没保存的最终内容
+  const retry = useRef<number | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
   const editable = useRef(new Compartment());
   const readOnlyRef = useRef(readOnly);
@@ -190,10 +195,11 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
     }, 150);
   };
 
-  const save = async (): Promise<void> => {
+  const save = async (opts?: { keepalive?: boolean }): Promise<void> => {
     const view = viewRef.current;
     if (!view) return;
-    if (saving.current) { await saving.current; return save(); }
+    if (retry.current) { clearTimeout(retry.current); retry.current = null; }
+    if (saving.current) { await saving.current; return save(opts); }
     const content = view.state.doc.toString();
     if (content === saved.current) { cb.current.onState("saved"); return; }
     const path = useNotes.getState().notes[note.id]?.path ?? note.path;
@@ -201,21 +207,33 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
     sinceSave.current = ChangeSet.empty(content.length);
     saving.current = (async () => {
       try {
-        const r = await NotesAPI.save({ id: note.id, path, baseRev: rev.current, content });
+        const r = await NotesAPI.save({ id: note.id, path, baseRev: rev.current, content }, opts);
         rev.current = r.note.rev;
+        // 保存期间编辑器被关掉了（切换了笔记）：服务器的合并结果套到关掉时的最终内容上，不再碰已销毁的编辑器
+        const apply = (server: string) => {
+          const change = serverChange(content, server, sinceSave.current);
+          if (!change) return;
+          if (viewRef.current === view) view.dispatch({ changes: change, annotations: fromServer.of(true) });
+          else if (detached.current !== null) detached.current = change.apply(Text.of(detached.current.split("\n"))).toString();
+        };
         if (r.content !== undefined && !r.conflict) {
           // 服务器合并了别处的修改：换成合并后的内容，保存期间又打的字保留
           saved.current = r.content;
-          applyServer(view, content, r.content, sinceSave.current);
+          apply(r.content);
         } else if (r.conflict) {
           saved.current = r.content ?? "";
-          applyServer(view, content, saved.current, sinceSave.current);
+          apply(saved.current);
           cb.current.onState("error", tr("和别处的修改冲突：你刚才的内容已另存为「{name}」", { name: baseName(r.conflict.path) }));
           return;
         } else saved.current = content;
         cb.current.onState(view.state.doc.toString() === saved.current ? "saved" : "dirty");
       } catch (e) {
         cb.current.onState("error", tr("保存失败：{error}", { error: errorText(e) }));
+        // 网络或服务器暂时的问题：过一会儿自动再试（编辑器还开着时；关掉后的保存由卸载逻辑处理）
+        const status = e instanceof APIError ? e.status : 0;
+        if (status === 0 || status === 429 || status >= 500) {
+          retry.current = window.setTimeout(() => { retry.current = null; if (viewRef.current === view) void save(); }, 5000);
+        }
       } finally {
         saving.current = null;
         sinceSave.current = null;
@@ -452,6 +470,16 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
       if (jumpRef.current) { const sub = jumpRef.current.sub; requestAnimationFrame(() => jumpToSub(sub)); }
       const ps = takePendingSub(note.id);
       if (ps) requestAnimationFrame(() => jumpToSub(ps));
+      const replaceAll = (text: string, cursor: number) => {
+        const old = view.state.doc.toString();
+        // 只替换变了的部分，撤销时更准确
+        let a = 0;
+        while (a < old.length && a < text.length && old[a] === text[a]) a++;
+        let b = 0;
+        while (b < old.length - a && b < text.length - a && old[old.length - 1 - b] === text[text.length - 1 - b]) b++;
+        view.dispatch({ changes: { from: a, to: old.length - b, insert: text.slice(a, text.length - b) }, selection: { anchor: Math.min(cursor, text.length) }, scrollIntoView: true });
+        view.focus();
+      };
       handle?.({
         view,
         saveNow: async () => {
@@ -515,15 +543,14 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
             view.focus();
           });
         },
-        replaceAll: (text, cursor) => {
-          const old = view.state.doc.toString();
-          // 只替换变了的部分，撤销时更准确
-          let a = 0;
-          while (a < old.length && a < text.length && old[a] === text[a]) a++;
-          let b = 0;
-          while (b < old.length - a && b < text.length - a && old[old.length - 1 - b] === text[text.length - 1 - b]) b++;
-          view.dispatch({ changes: { from: a, to: old.length - b, insert: text.slice(a, text.length - b) }, selection: { anchor: Math.min(cursor, text.length) }, scrollIntoView: true });
-          view.focus();
+        replaceAll,
+        rebase: (base, next, cursor) => {
+          const doc = view.state.doc.toString();
+          const local = serverChange(base, doc, null);
+          // 编辑器里没有还没存的输入：和整篇替换一样，光标放到改动处
+          if (!local) { replaceAll(next, cursor ?? view.state.selection.main.head); return; }
+          const change = serverChange(base, next, local);
+          if (change) view.dispatch({ changes: change });
         },
       });
       const pl = takePendingLine(note.id);
@@ -538,23 +565,37 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
       cb.current.onState("saved");
     }).catch((e) => setLoadError(errorText(e)));
 
-    const flush = () => { if (timer.current) { clearTimeout(timer.current); timer.current = null; void save(); } };
+    // 关页面、切到后台：有没保存的修改就立刻发出去（keepalive 让请求在页面关掉后还能发完）
+    const flush = () => {
+      if (timer.current) { clearTimeout(timer.current); timer.current = null; }
+      const v = viewRef.current;
+      if (v && v.state.doc.toString() !== saved.current) void save({ keepalive: true });
+    };
+    const onHidden = () => { if (document.visibilityState === "hidden") flush(); };
     window.addEventListener("beforeunload", flush);
+    window.addEventListener("pagehide", flush);
+    document.addEventListener("visibilitychange", onHidden);
     return () => {
       disposed = true;
       window.removeEventListener("beforeunload", flush);
+      window.removeEventListener("pagehide", flush);
+      document.removeEventListener("visibilitychange", onHidden);
       if (timer.current) { clearTimeout(timer.current); timer.current = null; }
+      if (retry.current) { clearTimeout(retry.current); retry.current = null; }
       const v = viewRef.current;
       viewRef.current = null;
       if (!v) return;
-      // 切换笔记时把没保存的修改发出去（等正在进行的保存结束，用它返回的版本号）
-      const content = v.state.doc.toString();
+      // 切换笔记时把没保存的修改发出去：等正在进行的保存结束（它返回的合并结果会套到 detached 上），用它返回的版本号
+      detached.current = v.state.doc.toString();
       v.destroy();
       void (async () => {
         if (saving.current) await saving.current.catch(() => undefined);
-        if (content === saved.current) return;
+        const content = detached.current;
+        detached.current = null;
+        if (content === null || content === saved.current) return;
         const path = useNotes.getState().notes[note.id]?.path ?? note.path;
-        await NotesAPI.save({ id: note.id, path, baseRev: rev.current, content }).catch(() => undefined);
+        const body = { id: note.id, path, baseRev: rev.current, content };
+        await NotesAPI.save(body).catch(() => NotesAPI.save(body)).catch(() => undefined);
       })();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -626,15 +667,15 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
   return <div className="note-editor" ref={host} />;
 }
 
-/// 服务器返回的内容和提交的不一样：把「提交的 → 服务器的」这处差异，映射到保存期间用户又做的修改之后再应用
-function applyServer(view: EditorView, sent: string, server: string, since: ChangeSet | null) {
-  if (sent === server) return;
+/// 服务器返回的内容和提交的不一样：把「提交的 → 服务器的」这处差异，映射到保存期间用户又做的修改之后
+function serverChange(sent: string, server: string, since: ChangeSet | null): ChangeSet | null {
+  if (sent === server) return null;
   let a = 0;
   while (a < sent.length && a < server.length && sent[a] === server[a]) a++;
   let b = 0;
   while (b < sent.length - a && b < server.length - a && sent[sent.length - 1 - b] === server[server.length - 1 - b]) b++;
   const change = ChangeSet.of([{ from: a, to: sent.length - b, insert: server.slice(a, server.length - b) }], sent.length);
-  view.dispatch({ changes: since ? change.map(since) : change, annotations: fromServer.of(true) });
+  return since ? change.map(since) : change;
 }
 
 /// 把编辑器内容换成 next，尽量让光标留在原来的地方（按差异前后缀映射）

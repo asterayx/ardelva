@@ -49,6 +49,11 @@ final class EmbedSchemeHandler: NSObject, WKURLSchemeHandler {
     /// 笔记里的本机文件（路径是 /file/ 后面的部分，已解码）
     @MainActor var fileResolver: ((String) -> URL?)?
 
+    /// 内置页面（阅读、编辑器）：只运行 App 自带的脚本，模型输出、笔记内容里混进来的脚本一律不执行（页面能调原生桥）
+    private static let pageCSP = "script-src 'self' ardelva-embed: 'unsafe-eval' 'wasm-unsafe-eval'; object-src 'none'; base-uri 'none'"
+    /// 笔记里的附件原文件（SVG、HTML 等）：和内置页面同源，直接打开时不许运行脚本
+    private static let fileCSP = "sandbox; default-src 'none'; img-src * data: blob:; style-src 'unsafe-inline' *; font-src * data:; media-src * data: blob:"
+
     private static let previewCSP = "sandbox allow-scripts allow-forms allow-modals allow-popups allow-popups-to-escape-sandbox; default-src * data: blob: 'unsafe-inline' 'unsafe-eval'"
 
     func webView(_ webView: WKWebView, start task: any WKURLSchemeTask) {
@@ -66,10 +71,13 @@ final class EmbedSchemeHandler: NSObject, WKURLSchemeHandler {
             // 编辑器里的附件（图片、网页文件）：id 就是笔记库里的路径
             let id = WebEmbed.query(url.query(percentEncoded: true))["id"] ?? ""
             file = MainActor.assumeIsolated { fileResolver?(id) }
+            headers["Content-Security-Policy"] = Self.fileCSP
         } else if path.hasPrefix("/file/") {
             file = MainActor.assumeIsolated { fileResolver?(String(path.dropFirst("/file/".count))) }
+            headers["Content-Security-Policy"] = Self.fileCSP
         } else if let root = WebEmbed.root, !path.contains("..") {
             file = root.appendingPathComponent(String(path.drop(while: { $0 == "/" })))
+            if path == "/reader.html" || path == "/editor.html" { headers["Content-Security-Policy"] = Self.pageCSP }
         }
         guard let file, let data = try? Data(contentsOf: file, options: .mappedIfSafe) else {
             task.didFailWithError(URLError(.fileDoesNotExist))

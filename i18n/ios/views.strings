@@ -479,6 +479,8 @@
 "新建待办或日程" = "New task or event";
 "助理判断中…" = "Assistant deciding…";
 "助理判断待办或日程" = "Assistant decides: task or event";
+"另一个对话" = "Another conversation";
+"这里的内容会以明文同步到各设备，密钥请填在上面的 API Key 里" = "This is synced to your devices in plain text. Put keys in the API Key field above";
 
 // 表格（Views/TablesView.swift、Cloud/TablesBridge.swift）
 "表格" = "Tables";

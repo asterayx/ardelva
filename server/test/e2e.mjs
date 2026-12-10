@@ -166,7 +166,7 @@ const userMsg = (text) => ({ id: uuid(), role: "user", text, toolCalls: [], isEr
 
 async function main() {
   await new Promise((r) => llm.listen(LLM_PORT, r));
-  writeFileSync(".dev.vars", `AUTH_TOKENS={"${TOKEN}":"tester"}\nMASTER_KEY=local-master-key\nDEFAULT_SEARCH_MCP=off\n`);
+  writeFileSync(".dev.vars", `AUTH_TOKENS={"${TOKEN}":"tester"}\nMASTER_KEY=local-master-key\nDEFAULT_SEARCH_MCP=off\nALLOW_PRIVATE_HOSTS=127.0.0.1\n`);
   rmSync(".wrangler/state", { recursive: true, force: true });
   let devOut = "";
   const startDev = () => {

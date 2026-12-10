@@ -52,20 +52,15 @@ final class TableListStore {
 
 struct KnowledgeShortcuts: View {
     let go: (NotesRoute) -> Void
-    @Environment(CloudSession.self) private var cloud
     private var tables: TableListStore { .shared }
 
     var body: some View {
         HStack(spacing: 8) {
-            if cloud.isActive {
-                tile(String(localized: "表格"), icon: "tablecells", count: tables.loaded ? tables.tables.count : nil) { go(.tables("/tables")) }
-            }
+            tile(String(localized: "表格"), icon: "tablecells", count: tables.loaded ? tables.tables.count : nil) { go(.tables("/tables")) }
             tile(String(localized: "模板"), icon: "square.on.square.dashed", count: nil) { go(.templates) }
-            if cloud.isActive {
-                tile(String(localized: "技能"), icon: "puzzlepiece.extension", count: nil) { go(.skills) }
-            }
+            tile(String(localized: "技能"), icon: "puzzlepiece.extension", count: nil) { go(.skills) }
         }
-        .task(id: cloud.isActive) { if cloud.isActive { await tables.refresh() } }
+        .task { await tables.refresh() }
     }
 
     private func tile(_ title: String, icon: String, count: Int?, action: @escaping () -> Void) -> some View {
@@ -143,9 +138,7 @@ struct TemplatesManagerView: View {
             }
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
-                    if cloud.isActive {
-                        Button("补回默认模板", systemImage: "arrow.counterclockwise") { restore() }.disabled(busy)
-                    }
+                    Button("补回默认模板", systemImage: "arrow.counterclockwise") { restore() }.disabled(busy)
                     Button("笔记设置", systemImage: "gearshape") { showSettings = true }
                 } label: { Image(systemName: "ellipsis.circle") }
                 .accessibilityLabel("更多")

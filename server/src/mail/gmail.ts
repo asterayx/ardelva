@@ -30,7 +30,7 @@ export interface GmailMessage {
 export const GMAIL_SKIP_LABELS = ["CATEGORY_PROMOTIONS", "CATEGORY_SOCIAL", "CATEGORY_FORUMS"];
 
 export class GmailClient {
-  constructor(private token: () => Promise<string>, private fetcher: Fetcher = (u, i) => fetch(u, i)) {}
+  constructor(private token: () => Promise<string>, private fetcher: Fetcher = (u, i) => fetch(u, { ...i, signal: i?.signal ?? AbortSignal.timeout(60_000) })) {}
 
   private async get(path: string): Promise<any> {
     const res = await this.fetcher(API + path, { method: "GET", headers: { authorization: `Bearer ${await this.token()}` } });

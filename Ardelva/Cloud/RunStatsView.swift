@@ -194,10 +194,6 @@ struct RunStatsView: View {
     }
 
     private func load() async {
-        guard cloud.isActive else {
-            errorText = String(localized: "运行统计需要开启云端模式。")
-            return
-        }
         loading = true
         defer { loading = false }
         do {

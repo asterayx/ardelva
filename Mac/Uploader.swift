@@ -8,7 +8,7 @@ import Network
 final class Uploader {
     static let shared = Uploader()
 
-    struct Meta: Codable {
+    struct Meta: Codable, Sendable {
         var meetingId: String
         var session: String
         var track: String
@@ -37,7 +37,17 @@ final class Uploader {
     }
 
     func enqueue(_ file: URL, _ meta: Meta) {
+        Self.writeMeta(file, meta)
+        enqueued()
+    }
+
+    /// 写上传信息（任何线程）：写好这个文件这一段就算进了队列，App 马上退出也不会丢
+    nonisolated static func writeMeta(_ file: URL, _ meta: Meta) {
         if let d = try? JSONEncoder().encode(meta) { try? d.write(to: file.appendingPathExtension("json"), options: .atomic) }
+    }
+
+    /// 队列里多了一段（信息已经写好）：开始上传
+    func enqueued() {
         pending = items().count
         kick()
     }

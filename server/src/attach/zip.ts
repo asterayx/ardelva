@@ -11,7 +11,12 @@ export interface ZipReader {
   text(name: string): Promise<string | null>;
 }
 
+/// 单个条目、整个包解压后的上限
+export const MAX_ENTRY_BYTES = 100_000_000;
+export const MAX_TOTAL_BYTES = 300_000_000;
+
 export function readZip(data: Uint8Array): ZipReader {
+  let inflated = 0;
   const v = new DataView(data.buffer, data.byteOffset, data.byteLength);
   let eocd = -1;
   for (let i = data.byteLength - 22; i >= Math.max(0, data.byteLength - 65557); i--) {
@@ -42,8 +47,26 @@ export function readZip(data: Uint8Array): ZipReader {
     const raw = data.subarray(start, start + e.compSize);
     if (e.method === 0) return raw;
     if (e.method !== 8) return null;
-    const stream = new Blob([raw]).stream().pipeThrough(new DecompressionStream("deflate-raw"));
-    return new Uint8Array(await new Response(stream).arrayBuffer());
+    // 解压后的大小有上限（压缩炸弹：几 KB 的条目能解出几 GB）。单个条目和整个包各有上限
+    const limit = Math.min(MAX_ENTRY_BYTES, MAX_TOTAL_BYTES - inflated);
+    const reader = new Blob([raw]).stream().pipeThrough(new DecompressionStream("deflate-raw")).getReader();
+    const chunks: Uint8Array[] = [];
+    let total = 0;
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > limit) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error(`压缩包里的「${name}」解压后太大（超过 ${Math.round(limit / 1e6)} MB）`);
+      }
+      chunks.push(value);
+    }
+    inflated += total;
+    const out = new Uint8Array(total);
+    let off = 0;
+    for (const c of chunks) { out.set(c, off); off += c.byteLength; }
+    return out;
   };
 
   return {

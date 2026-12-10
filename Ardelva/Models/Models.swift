@@ -125,70 +125,12 @@ struct MessageContext: Codable, Hashable {
     var files: [String]?
     /// home = 在首页（今日手帐）发的，消息已经记进了「随心聊」
     var source: String?
-    /// 只在本机模式用：这类页面给助理的规矩（云端由服务器按页面类型加）
-    var localRules: String?
     /// 写到哪里（点 ✨ 时的选区或光标）：有它且 output = note 时，回答本身就是要放在那里的内容，用户确认后由客户端写进笔记
     struct Anchor: Codable, Hashable { var selected: Bool; var before: String; var after: String }
     var anchor: Anchor?
     /// 在表格页的助理面板里发的：哪张表、哪个视图、勾选的行（服务器附上表结构和数据，见 server/src/tables/index.ts 的 contextFor）
     struct TableRef: Codable, Hashable { var id: String; var name: String; var view: String?; var rows: [String]? }
     var table: TableRef?
-
-    /// 写到这里时给模型的要求（服务器 src/notes/index.ts 同样的说法）
-    var anchorInstruction: String? {
-        guard let anchor, output == "note" else { return nil }
-        if AppLanguage.current == .en {
-            // 英文账号（和服务器 contextForEn 同样的说法）
-            let around = String(anchor.before.suffix(800)) + "⟨here⟩" + String(anchor.after.prefix(800))
-            return [
-                anchor.selected ? "The user selected the text above and wants the result written there (replacing the selection)." : "The user put the cursor somewhere in the note and wants the result written there (inserted at the cursor).",
-                "The text around the cursor (⟨here⟩ marks the \(anchor.selected ? "selection" : "cursor")):\n<around>\n\(around)\n</around>",
-                "Your answer this time is exactly the content to put there: \(anchor.selected ? "output the whole replaced passage (copy the parts that don't need changing)" : "output only the content to insert"), in Markdown, flowing with the surrounding text; no preamble, explanation or summary, and don't wrap the whole answer in a code block. The user will see a diff and confirm before it's written into the note.",
-            ].joined(separator: "\n")
-        }
-        let around = String(anchor.before.suffix(800)) + "⟨这里⟩" + String(anchor.after.prefix(800))
-        return [
-            anchor.selected ? "用户选中了上面那段文字，要把结果写在那里（替换选中的文字）。" : "用户把光标放在了笔记里的某个位置，要把结果写在那里（插入到光标处）。",
-            "光标前后的原文（⟨这里⟩ 是\(anchor.selected ? "选中的文字" : "光标")的位置）：\n<around>\n\(around)\n</around>",
-            "这次的回答就是要放在那里的内容本身：\(anchor.selected ? "输出替换后的整段文字（不需要改的部分照抄）" : "只输出要插入的内容")，用 Markdown，和前后文衔接；不要加开场白、解释或总结，不要用代码块把整个回答包起来。用户会看到改动对比，确认后才写进笔记。",
-        ].joined(separator: "\n")
-    }
-
-    /// 本机模式：没有服务器读笔记，只给模型一段说明（笔记本身作为附件随消息发送）
-    var localInstruction: String? {
-        // 界面语言就是账号语言（切换后重新打开 App 生效）
-        if AppLanguage.current == .en { return localInstructionEn }
-        if source == "home" {
-            return "（用户是在首页发的这条消息。首页就是今天的手帐\(note.map { "「\($0.path)」" } ?? "")，这句话已经带上时间记进了它的「随心聊」，不要再用 note_jot 记一遍。是问题或请求就直接回答、去做；只是记下一件事、一个想法时，用一句话确认就好。）"
-        }
-        guard let note else { return nil }
-        var out = "（用户正在看笔记「\(note.path)」，这条消息是在它旁边的助理面板里发的，附件里的同名文件就是这篇笔记现在的内容。说「这篇」「这里」时指的就是它。只在这里回答，不会改动笔记。）"
-        if let r = localRules, !r.isEmpty { out += "\n这类页面的规矩：\n\(r)" }
-        if let sel = selection?.trimmingCharacters(in: .whitespacesAndNewlines), !sel.isEmpty {
-            out += "\n用户选中了下面这段文字，问题多半是针对它的：\n<selection>\n\(sel.prefix(8000))\n</selection>"
-        }
-        if let a = anchorInstruction { out += "\n" + a }
-        return out
-    }
-}
-
-extension MessageContext {
-    /// localInstruction 的英文版
-    var localInstructionEn: String? {
-        if source == "home" {
-            let q = "\""
-            let where_ = note.map { " " + q + $0.path + q } ?? ""
-            return "(The user sent this message from the home page. The home page is today's journal\(where_); this message has already been recorded with the time in its \"Quick chat\" section, so don't record it again with note_jot. If it's a question or request, answer it or do it directly; if the user is just noting something down or a thought, confirm in one sentence.)"
-        }
-        guard let note else { return nil }
-        var out = "(The user is looking at the note \"\(note.path)\"; this message was sent from the assistant panel next to it, and the attached file with the same name is the note's current content. \"This page\" and \"here\" refer to it. Only answer here; the note won't be changed.)"
-        if let r = localRules, !r.isEmpty { out += "\nRules for this kind of page:\n\(r)" }
-        if let sel = selection?.trimmingCharacters(in: .whitespacesAndNewlines), !sel.isEmpty {
-            out += "\nThe user selected the text below; the question is most likely about it:\n<selection>\n\(sel.prefix(8000))\n</selection>"
-        }
-        if let a = anchorInstruction { out += "\n" + a }
-        return out
-    }
 }
 
 /// 对话关联的笔记（在笔记旁边或首页开始的对话）
@@ -391,8 +333,9 @@ struct AppSettings: Codable, Hashable {
     var speechMemoryHints: Bool?
     /// 用户自己添加的热词（逗号、顿号或换行分隔）
     var speechCustomWords: String?
-    /// 云端模式：开关与服务器地址（访问令牌在钥匙串 cloud.token）
+    /// 旧版本的「云端模式」开关：只为能解码旧的状态文件，不再使用（App 只作为服务器的客户端）
     var cloudEnabled: Bool?
+    /// 服务器地址（访问令牌在钥匙串 cloud.token）
     var cloudURL: String?
     /// 只在同步给云端时填写：设备时区
     var timeZone: String?
@@ -422,7 +365,6 @@ struct AppSettings: Codable, Hashable {
     var recallMemories: Int { memoryTopK ?? 8 }
     var recallChunks: Int { knowledgeTopK ?? 6 }
     var speechUseMemory: Bool { speechMemoryHints ?? true }
-    var cloudMode: Bool { cloudEnabled ?? false }
     var autoReadReplies: Bool { ttsAutoRead ?? false }
     var speechCustomTerms: [String] {
         (speechCustomWords ?? "")

@@ -1,5 +1,6 @@
 // CalDAV 客户端（iCloud、飞书、其他标准服务器）：发现日历、按时间段取事件、写入（带 ETag 防覆盖）。
 // Worker 里没有 DOMParser，用一个小的 XML 解析器读 WebDAV 的 multistatus。
+import { safeFetch, sameSite } from "../netguard";
 
 // MARK: XML
 
@@ -55,18 +56,23 @@ export class CalDAVError extends Error {
 export interface DavResponse { href: string; status: number; props: Map<string, XNode>; etag: string | null }
 
 export class CalDAVClient {
-  constructor(private auth: CalDAVAuth, private fetcher: Fetcher = (u, i) => fetch(u, i)) {}
+  constructor(private auth: CalDAVAuth, private fetcher: Fetcher = (u, i) => safeFetch(u, { ...i, signal: i?.signal ?? AbortSignal.timeout(60_000) })) {}
 
   private headers(extra: Record<string, string> = {}): Record<string, string> {
     const basic = btoa(String.fromCharCode(...new TextEncoder().encode(`${this.auth.username}:${this.auth.password}`)));
     return { authorization: `Basic ${basic}`, ...extra };
   }
 
-  /// 自己跟重定向（fetch 跨域跟随时会丢掉 Authorization）
+  /// 自己跟重定向（fetch 跨域跟随时会丢掉 Authorization）。密码只发给同一站点的 https 地址
+  /// （iCloud 会从 caldav.icloud.com 跳到 pXX-caldav.icloud.com），跳到别的站点就不再带
   async request(method: string, url: string, init: { body?: string; headers?: Record<string, string> } = {}): Promise<{ res: Response; url: string }> {
     let u = url;
+    const origin = new URL(url);
     for (let i = 0; i < 5; i++) {
-      const res = await this.fetcher(u, { method, headers: this.headers(init.headers), body: init.body, redirect: "manual" });
+      const cur = new URL(u);
+      const trusted = sameSite(origin.hostname, cur.hostname) && (cur.protocol === "https:" || origin.protocol === "http:");
+      const headers = trusted ? this.headers(init.headers) : { ...init.headers };
+      const res = await this.fetcher(u, { method, headers, body: init.body, redirect: "manual" });
       if ([301, 302, 307, 308].includes(res.status) && res.headers.get("location")) {
         u = new URL(res.headers.get("location")!, u).toString();
         continue;

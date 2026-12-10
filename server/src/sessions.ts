@@ -26,7 +26,10 @@ const HANDOFF_TTL = 60_000;
 export class Sessions {
   private cache = new Map<string, { hash: string; lastSeen: number }>();
 
-  constructor(private sql: SqlStorage, private userId: () => string) {}
+  /// idleDays：会话多少天没用过就失效（重新登录）；0 表示不过期
+  constructor(private sql: SqlStorage, private userId: () => string, private idleDays = 90) {}
+
+  private get idleMs() { return this.idleDays > 0 ? this.idleDays * 86400_000 : Infinity; }
 
   init() {
     this.sql.exec(`
@@ -51,6 +54,8 @@ export class Sessions {
     const id = crypto.randomUUID().toUpperCase();
     const secret = randomToken(32);
     const now = Date.now();
+    // 顺手清掉长期没用过的会话
+    if (Number.isFinite(this.idleMs)) this.sql.exec("DELETE FROM sessions WHERE last_seen < ?", now - this.idleMs);
     this.sql.exec("INSERT INTO sessions (id, secret_hash, platform, name, created, last_seen, parent) VALUES (?, ?, ?, ?, ?, ?, ?)",
       id, await sha256(secret), platform, name.slice(0, 80) || platform, now, now, parent);
     return { token: `${this.userId()}~${id}~${secret}`, session: this.get(id)! };
@@ -72,6 +77,11 @@ export class Sessions {
     for (let i = 0; i < Math.min(h.length, c.hash.length); i++) d |= h.charCodeAt(i) ^ c.hash.charCodeAt(i);
     if (d !== 0) return false;
     const now = Date.now();
+    if (now - c.lastSeen > this.idleMs) {
+      this.cache.delete(id);
+      this.sql.exec("DELETE FROM sessions WHERE id = ?", id);
+      return false;
+    }
     if (now - c.lastSeen > SEEN_WRITE_INTERVAL) {
       c.lastSeen = now;
       this.sql.exec("UPDATE sessions SET last_seen = ? WHERE id = ?", now, id);
@@ -141,6 +151,12 @@ export class Sessions {
     this.sql.exec("INSERT INTO handoffs (id, secret_hash, parent, path, expires) VALUES (?, ?, ?, ?, ?)",
       id, await sha256(secret), parent, path, Date.now() + HANDOFF_TTL);
     return `${this.userId()}~${id}~${secret}`;
+  }
+
+  /// 跳转码是否有效（不消耗），确认页用
+  async peekHandoff(id: string, secret: string): Promise<boolean> {
+    const r = this.sql.exec<{ secret_hash: string; expires: number }>("SELECT secret_hash, expires FROM handoffs WHERE id = ?", id).toArray()[0];
+    return !!r && r.expires >= Date.now() && r.secret_hash === await sha256(secret);
   }
 
   /// 兑换跳转码。浏览器里已有这个账号的有效会话（current）就沿用，不再新建；

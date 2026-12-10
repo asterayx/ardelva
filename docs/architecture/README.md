@@ -22,7 +22,7 @@ Ardelva 的服务端有两种部署方式，用的是**同一份代码、同一�
 
 | 部分 | 说明 | 代码 |
 |---|---|---|
-| iPhone App | 两种模式：**本机模式**直接从手机调用模型，数据存在手机上；**云端模式**把对话交给服务器，手机锁屏后任务继续运行。日历、提醒、定位、剪贴板这类只有手机能做的事，服务器会交给手机执行 | `Ardelva/` |
+| iPhone App | 服务器的客户端：登录一台服务器（云端版或私有化部署）后，对话交给服务器，手机锁屏后任务继续运行。日历、提醒、定位、剪贴板这类只有手机能做的事，服务器会交给手机执行 | `Ardelva/` |
 | 网页版 | React 单页应用，由服务器作为静态资源提供，和 iPhone 实时同步 | `server/web/` |
 | Mac 录音助手 | 菜单栏 App，录线上会议的麦克风和系统声音，分段上传给服务器转写 | `Mac/` |
 | Worker | 入口：提供网页、处理登录、校验会话，把 `/api/*` 转给对应用户的 Durable Object | `server/src/index.ts` |
@@ -168,7 +168,7 @@ Cloudflare Workers 的运行时 **workerd** 是开源的。Cloudflare 的 wrangl
 2. **启动器 `selfhost/server.mjs`（8787 端口，systemd 服务 `ardelva`）**：
    - 在内部端口启动 workerd；
    - 对外只转发应用自己的 HTTP 请求和 WebSocket；
-   - 挡掉 `/cdn-cgi/` 开头的路径：这是 wrangler 本地运行时自带的调试接口，可以不登录读写所有存储，绝不能对外；
+   - 挡掉 `/cdn-cgi/` 开头的路径（解码、合并斜杠后判断）：这是 wrangler 本地运行时自带的调试接口，可以不登录读写所有存储，绝不能对外。Worker 自己发出的请求也访问不到它：出站地址检查（`src/netguard.ts`）默认挡掉本机和内网地址，`ALLOW_PRIVATE_HOSTS` 列出允许的内网服务；
    - Worker 异常退出时自动重启。
 3. **workerd（`127.0.0.1:8788`，只监听本机）**：运行和云端完全相同的 Worker 代码。
 4. **Docker 沙盒容器**：每个对话一个，不联网，10 分钟没有操作就回收。
@@ -243,9 +243,9 @@ sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com
 
 | 连接 | 谁发起 | 带用户数据吗 | 怎样留在域内 |
 |---|---|---|---|
-| 模型服务（对话、标题、记忆整理） | 服务器；本机模式下是手机 | 是 | 在「模型服务商」里只配置内部模型（vLLM、Ollama 等兼容 OpenAI 的接口），删除外部服务商 |
-| 向量、重排 | 服务器 | 是（记忆和对话片段） | **新账号默认指向 `tg.asteraix.com`**，要改成内部服务 |
-| 语音识别、朗读、翻译、快捷问答 | 服务器（云端模式下手机把录音、文字交给服务器，`/api/speech/transcribe`、`/api/tts`、`/api/translate`、`/api/ask`）；本机模式下是手机 | 是（录音、文字） | **语音识别默认是 `tg.asteraix.com` 的 Qwen3-ASR**。改成内部服务，或用 Apple 系统识别（在手机上完成）；朗读默认是 Apple 系统朗读，在手机上完成 |
+| 模型服务（对话、标题、记忆整理） | 服务器 | 是 | 在「模型服务商」里只配置内部模型（vLLM、Ollama 等兼容 OpenAI 的接口），删除外部服务商 |
+| 向量、重排 | 服务器 | 是（记忆和对话片段） | 新账号默认用 `DEFAULT_LLM_BASE_URL` 上的服务（私有化部署默认不设置），配置成内部服务 |
+| 语音识别、朗读、翻译、快捷问答 | 服务器（手机把录音、文字交给服务器，`/api/speech/transcribe`、`/api/tts`、`/api/translate`、`/api/ask`） | 是（录音、文字） | 语音识别默认用 `DEFAULT_LLM_BASE_URL` 上的 Qwen3-ASR（私有化部署默认不设置）。改成内部服务，或用 Apple 系统识别（在手机上完成）；朗读默认是 Apple 系统朗读，在手机上完成 |
 | 搜索、网页读取、HTTP 请求、地图 | 服务器 | 搜索词、网址 | 需要上网能力时才开；不需要就在「工具」里关闭搜索、网页、HTTP 请求 |
 | MCP、自定义 API | 服务器 | 是 | 只配置内部服务 |
 | 从 GitHub 导入技能 | 服务器（用户点「从 GitHub 导入」时） | 否（只下载仓库的 zip） | 不用这个功能，或改用上传 zip |
@@ -254,7 +254,7 @@ sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com
 | `https://workers.cloudflare.com/cf.json` | wrangler 启动时 | 否（只下载请求元数据的默认值） | 拿不到时自动用默认值，可以在防火墙上拦掉 |
 | 软件源、npm、Docker 镜像 | 安装和升级时 | 否 | 内网环境可以改用内部镜像源，或做离线安装包 |
 
-> 注意：新账号的默认配置（`server/src/defaults.ts`）里，模型、向量、重排、语音识别都指向 `tg.asteraix.com`。私有化部署给数据不能出域的客户时，要么在每个账号的设置里改掉，要么在部署前把默认值改成客户的内部服务。
+> 新账号默认的模型、向量、重排、语音识别服务由 `DEFAULT_LLM_BASE_URL` 决定（云端版是 `tg.asteraix.com`）。私有化部署不设置时新账号不带这些服务，由用户自己添加；也可以设成客户的内部服务（加进 `ALLOW_PRIVATE_HOSTS`）。
 
 ---
 

@@ -1,6 +1,7 @@
 // 实时预览里跨行的块：表格、嵌入的笔记（![[笔记]] / ![[笔记#标题]] / ![[笔记#^块ID]]）、$$ 公式、Mermaid 图、
 // %% 多行注释 %%、折叠的提示框（> [!note]-）。光标不在块里时换成渲染好的样子，点一下进入原文编辑。
 // 跨行的替换只能放在 StateField 里（ViewPlugin 不允许替换换行）。
+import { isExternalLink, openExternal } from "../../lib/links";
 import { syntaxTree } from "@codemirror/language";
 import { type EditorState, type Range, StateEffect, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
@@ -298,7 +299,7 @@ export function renderInline(text: string, into: HTMLElement, o: LiveOptions) {
       a.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); });
       a.addEventListener("click", (e) => {
         e.preventDefault(); e.stopPropagation();
-        if (/^[a-z][a-z0-9+.-]*:/i.test(href)) window.open(href, "_blank", "noopener,noreferrer");
+        if (isExternalLink(href)) openExternal(href);
         else o.openLink(decodeSafe(href).replace(/^\.\//, "").replace(/#.*$/, ""));
       });
       into.append(a);

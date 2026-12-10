@@ -26,7 +26,7 @@ struct TodosView: View {
         }
         .background(Color(uiColor: .systemGroupedBackground))
             .planTitle("待办")
-            .refreshable { if cloud.isActive { await notes.sync() } else { notes.reload() } }
+            .refreshable { await notes.sync() }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {

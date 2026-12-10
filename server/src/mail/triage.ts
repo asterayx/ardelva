@@ -74,6 +74,9 @@ export function triagePrompt(o: { today: string; weekday: string; timeZone: stri
 
 const addr = (a: Address | null) => (a ? (a.name ? `${a.name} <${a.email}>` : a.email) : "（未知）");
 
+/// 邮件里的内容不能伪造分隔标签（</email><email i="2">…），把标签的尖括号换成相似字符
+const fenceTags = (s: string) => s.replace(/<(\/?)(email)/gi, "‹$1$2");
+
 export function triageUser(items: TriageInput[], fmtDate: (ms: number) => string): string {
   return items.map((x, i) => {
     const m = x.m;
@@ -90,7 +93,7 @@ export function triageUser(items: TriageInput[], fmtDate: (ms: number) => string
       "",
       body || "（没有正文）",
       "</email>",
-    ].filter((l) => l !== "").join("\n");
+    ].filter((l) => l !== "").map((l, k, a) => (k === 0 || k === a.length - 1 ? l : fenceTags(l))).join("\n");
   }).join("\n\n");
 }
 

@@ -1,12 +1,6 @@
 import CryptoKit
 import Foundation
 
-// 账号用户的本机记忆镜像（docs/memory-cache.md「手机上的镜像」，接口见 server/MEMORY_API.md）：
-// - 记忆的正本在服务端；有账号时，就算在本机模式（Agent 在手机上运行）或离线，手机也保存一份镜像
-// - 工作知识在交给本机 Agent 之前，按本机的笔记文件核对小节哈希（SectionHash），对不上就不用，换成一行「去读页面」
-// - 本机改的个人记忆先在镜像里生效并排队，联网后 POST /api/memory/ops，再拉镜像
-// - 本机提取出的页面修改建议（op = "page"）也排在同一个队列里，服务器收到后变成待确认的建议；发出去之前在页面上显示为「待同步」（NoteSuggestions.swift）
-
 // MARK: - 小节哈希
 
 /// 和服务器 server/src/memory/pages.ts 的 sectionText / sectionHash 同一个算法：
@@ -68,44 +62,5 @@ enum SectionHash {
         guard let t = sectionText(md, anchor: anchor) else { return nil }
         let digest = SHA256.hash(data: Data(normalize(t).utf8))
         return digest.prefix(8).map { String(format: "%02x", $0) }.joined()
-    }
-}
-
-// MARK: - 接口
-
-/// GET /api/memory/mirror 的响应（也是 POST /api/memory/ops 响应里的 mirror）
-struct CloudMemoryMirror: Decodable {
-    var cursor: String
-    var full: Bool?
-    var upserts: [CloudMemoryItem]?
-    var deletes: [String]?
-}
-
-struct CloudMemoryOpResult: Decodable {
-    var clientOpId: String
-    /// applied / unchanged / duplicate / missing / rejected；页面修改建议（op = page）：pending（进了待确认）或 applied（直接写进了页面）
-    var status: String
-    var id: String?
-}
-
-struct CloudMemoryOpsResponse: Decodable {
-    var results: [CloudMemoryOpResult]?
-    var cursor: String?
-    var mirror: CloudMemoryMirror?
-}
-
-struct CloudMemoryOpsBody: Encodable {
-    var since: String?
-    var ops: [JSONValue]
-}
-
-extension MemoryItem {
-    /// 工作知识不能用时换成的指引：标题「页面 · 小节」和链接「页面#小节」（和服务器 recall 的 pointers 一样）
-    var knowledgePointer: (title: String, link: String)? {
-        guard isKnowledge, let s = source else { return nil }
-        let name = s.pageName
-        let a = s.anchor ?? ""
-        if a.isEmpty { return (name, name) }
-        return ("\(name) · \(a.hasPrefix("^") ? String(a.dropFirst()) : a)", "\(name)#\(a)")
     }
 }

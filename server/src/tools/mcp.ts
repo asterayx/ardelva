@@ -7,6 +7,7 @@ import { withApiLabel } from "../apilog";
 import type { MCPServer } from "../types";
 import { describeFetchError, fetchSignal, getSecret } from "./util";
 import { isDefaultSearchMCP } from "../defaults";
+import { safeFetch } from "../netguard";
 
 export interface MCPToolInfo {
   name: string;
@@ -145,7 +146,7 @@ export class MCPClient {
     let resp: Response;
     try {
       resp = await withApiLabel({ kind: "mcp", service: this.server.name || url.hostname, note: String((body as { method?: string })?.method ?? "") || undefined },
-        () => fetch(url, { method: "POST", headers: h, body: JSON.stringify(body), signal }));
+        () => safeFetch(url, { method: "POST", headers: h, body: JSON.stringify(body), signal }));
     } catch (e) {
       throw new MCPError(`MCP ${describeFetchError(e)}`);
     }

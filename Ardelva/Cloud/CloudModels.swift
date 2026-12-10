@@ -219,6 +219,19 @@ struct CloudDeltaEvent: Decodable {
     var messageId: UUID
     var text: String?
     var reasoning: String?
+    /// 这段之前服务器已经输出的字数（UTF-16）；旧服务器没有
+    var at: Int?
+
+    /// 接到已有文字后面：重复的部分跳过，中间漏了一段（中途才连上）就先不接，等完整消息
+    static func join(_ cur: String, _ piece: String, at: Int?) -> String {
+        guard let at else { return cur + piece }
+        let n = cur.utf16.count
+        if at == n { return cur + piece }
+        if at > n { return cur }
+        let p = Array(piece.utf16)
+        guard at + p.count > n else { return cur }
+        return cur + String(decoding: p[(n - at)...], as: UTF16.self)
+    }
 }
 struct CloudMessageDeletedEvent: Decodable {
     var convId: String

@@ -2,20 +2,17 @@ import SwiftUI
 
 struct ToolsView: View {
     @Environment(AppStore.self) private var store
-    @Environment(CloudSession.self) private var cloud
     @State private var editing: CustomToolDef?
     @State private var editingMCP: MCPServer?
 
     var body: some View {
         List {
-            if cloud.isActive {
-                Section {
-                    NavigationLink { ScheduledTasksView() } label: {
-                        Label("定时任务", systemImage: "alarm")
-                    }
-                } footer: {
-                    Text("让助理按时自动做事，例如每天早上汇总新闻。").appFont(.footnote)
+            Section {
+                NavigationLink { ScheduledTasksView() } label: {
+                    Label("定时任务", systemImage: "alarm")
                 }
+            } footer: {
+                Text("让助理按时自动做事，例如每天早上汇总新闻。").appFont(.footnote)
             }
             Section {
                 ForEach(BuiltinTools.catalog) { info in
@@ -217,10 +214,6 @@ struct MCPServerEditView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var draft: MCPServer
     @State private var token: String
-    @State private var testing = false
-    @State private var toolNames: [String] = []
-    @State private var message: String?
-
     init(original: MCPServer) {
         _draft = State(initialValue: original)
         _token = State(initialValue: Keychain.get(original.keychainKey) ?? "")
@@ -269,18 +262,6 @@ struct MCPServerEditView: View {
                 Text("额外请求头（每行 Header: value）").appFont(.footnote)
             }
             }
-
-            Section {
-                Button {
-                    Task { await test() }
-                } label: {
-                    if testing { ProgressView() } else { Text("测试连接并列出工具") }
-                }
-                .disabled(draft.url.isEmpty || testing)
-                ForEach(toolNames, id: \.self) { Text($0).appFont(.callout, .mono) }
-            } footer: {
-                if let message { Text(message) }
-            }
         }
         .navigationTitle(draft.isDefaultSearch ? String(localized: String.LocalizationValue(draft.name))
                          : draft.name.isEmpty ? String(localized: "MCP 服务器") : draft.name)
@@ -294,20 +275,6 @@ struct MCPServerEditView: View {
                 }
                 .disabled(draft.url.isEmpty)
             }
-        }
-    }
-
-    private func test() async {
-        testing = true
-        defer { testing = false }
-        let client = MCPClient(server: draft, token: token.trimmingCharacters(in: .whitespacesAndNewlines))
-        do {
-            let tools = try await client.listTools()
-            toolNames = tools.map(\.name)
-            message = String(localized: "连接成功，共 \(tools.count) 个工具")
-        } catch {
-            toolNames = []
-            message = String(localized: "连接失败：\(error.localizedDescription)")
         }
     }
 }

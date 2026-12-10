@@ -1,8 +1,8 @@
-// 新账号的默认配置：与 iOS 第一次启动时自动添加的一致（Provider.presets[0]、AppStore.init 里的默认服务）。
+// 新账号的默认配置。模型服务的地址由部署决定（DEFAULT_LLM_BASE_URL）：云端版指向我们的模型服务，
+// 私有化部署不设置时新账号不带模型服务商，由用户自己在设置里添加（数据不会默认发到域外）。
 // 字段与 iOS 编码结果相同，手机第一次登录时按内容去重，不会重复添加。
 import { emptyConfig, serviceCategory, type MCPServer, type Provider, type ServiceConfig, type ServiceKind, type UserConfig } from "./protocol";
 
-const TG = "https://tg.asteraix.com/v1";
 const id = () => crypto.randomUUID().toUpperCase();
 
 const service = (name: string, kind: ServiceKind, p: Partial<ServiceConfig> = {}): ServiceConfig =>
@@ -50,9 +50,21 @@ export function normalizeDefaultSearchMCP(list: MCPServer[], enabled: boolean): 
   return JSON.stringify(out) === JSON.stringify(list) ? list : out;
 }
 
-export function defaultConfig(searchMCP = true): UserConfig {
+/// 部署给新账号的默认模型服务（OpenAI 兼容）：DEFAULT_LLM_BASE_URL 和可选的 DEFAULT_LLM_MODEL
+export interface DefaultModels { baseURL?: string; model?: string }
+
+export function defaultModelsFromEnv(env: { DEFAULT_LLM_BASE_URL?: string; DEFAULT_LLM_MODEL?: string }): DefaultModels {
+  return { baseURL: (env.DEFAULT_LLM_BASE_URL ?? "").trim().replace(/\/+$/, "") || undefined, model: (env.DEFAULT_LLM_MODEL ?? "").trim() || undefined };
+}
+
+export function defaultConfig(searchMCP = true, models: DefaultModels = {}): UserConfig {
+  const TG = models.baseURL;
+  const basics = [service("本机提取", "localExtract"), service("Apple 地图", "appleMaps"), service("Apple 系统朗读", "appleTTS")];
+  const mcpServers = searchMCP ? DEFAULT_SEARCH_MCP.map((s) => ({ ...s })) : [];
+  if (!TG) return { ...emptyConfig(), providers: [], selectedProviderID: null, services: basics, mcpServers };
+  const model = models.model ?? "inkling-2-small";
   const provider: Provider = {
-    id: id(), name: "Inkling 2 Small", format: "openai", baseURL: TG, model: "inkling-2-small",
+    id: id(), name: model === "inkling-2-small" ? "Inkling 2 Small" : model, format: "openai", baseURL: TG, model,
     maxTokens: 16000, stream: true, extraHeaders: "", anthropicVersion: "2026-10-21", authStyle: "xApiKey",
     thinkingSummary: false, effort: "", refusalFallback: false, serverWebSearch: false,
   };
@@ -64,6 +76,5 @@ export function defaultConfig(searchMCP = true): UserConfig {
     service("Qwen3-Reranker-4B", "rerankAPI", { baseURL: TG, model: "Qwen3-Reranker-4B", qwenTemplate: true }),
     service("Apple 系统朗读", "appleTTS"),
   ];
-  const mcpServers = searchMCP ? DEFAULT_SEARCH_MCP.map((s) => ({ ...s })) : [];
   return { ...emptyConfig(), providers: [provider], selectedProviderID: provider.id, services, mcpServers };
 }

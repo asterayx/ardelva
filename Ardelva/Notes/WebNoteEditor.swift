@@ -20,6 +20,8 @@ struct WebNoteEditor: UIViewRepresentable {
     var onTag: (String) -> Void = { _ in }
     var onSelection: (NSRange) -> Void = { _ in }
     var onAI: (NSRange, String?) -> Void = { _, _ in }
+    /// 编辑器自己把这篇写进了文件（原生这边不用再存一遍）
+    var onSaved: (String) -> Void = { _ in }
     /// 嵌入的表格（```table 块）里点「打开表格」、关联的行或笔记：/tables/<id>… 或 /notes/<服务器上的 id>
     var onNav: (String) -> Void = { _ in }
     var readOnly = false
@@ -83,9 +85,11 @@ struct WebNoteEditor: UIViewRepresentable {
         if reloadToken != c.lastReload {
             c.lastReload = reloadToken
             if text != c.webText {
+                // 网页编辑器里可能还有没存下来的输入（800 ms 后才存）：把 旧→新 的修改套到它当前的内容上，不整篇替换
                 let end = Coordinator.changedEnd(old: c.webText, new: text)
+                let base = c.webText
                 c.webText = text
-                c.page.call("cmd", "replaceAll", text, end)
+                c.page.call("cmd", "rebase", base, text, end)
             }
         }
         if readOnly != c.lastReadOnly {
@@ -294,6 +298,7 @@ struct WebNoteEditor: UIViewRepresentable {
                         try notes.write(id, content)
                         rev += 1
                         webText = content
+                        parent.onSaved(content)
                         if parent.text != content { parent.text = content }
                     } else {
                         try notes.write(id, content)

@@ -870,3 +870,27 @@ test("文件夹图标：隐含的文件夹先建一行，改名、移动时跟�
   assert.equal(s.setFolderIcon("公司/客户", null, null).icon, undefined);
   assert.throws(() => s.setFolderIcon("公司/客户/华东/需求.md", "star", null), /不是文件夹/);
 });
+
+test("diffLines：随机改动按差分还原；差异很大时不耗尽内存", () => {
+  const apply = (a: string[], hunks: ReturnType<typeof diffLines>) => {
+    const out: string[] = [];
+    let i = 0;
+    for (const h of hunks) { out.push(...a.slice(i, h.start), ...h.lines); i = h.end; }
+    return [...out, ...a.slice(i)];
+  };
+  let seed = 7;
+  const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+  for (let t = 0; t < 300; t++) {
+    const a = Array.from({ length: rnd(30) }, () => String(rnd(6)));
+    const b = a.slice();
+    for (let e = rnd(6); e > 0; e--) {
+      const p = rnd(b.length + 1);
+      if (rnd(2)) b.splice(p, 1); else b.splice(p, 0, String(rnd(6)));
+    }
+    assert.deepEqual(apply(a, diffLines(a, b)), b);
+  }
+  const big = Array.from({ length: 60000 }, (_, i) => `a${i}`);
+  const other = Array.from({ length: 60000 }, (_, i) => `b${i}`);
+  const h = diffLines(big, other);
+  assert.deepEqual(apply(big, h), other);
+});

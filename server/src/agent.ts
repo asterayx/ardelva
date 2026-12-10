@@ -1,9 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
 import { connect } from "cloudflare:sockets";
+import { assertPublicHost, configureNetGuard } from "./netguard";
+
+/// 会话闲置多少天后失效（SESSION_IDLE_DAYS，默认 90；0 表示不过期）
+const sessionIdleDays = (env: Env) => { const n = Number(env.SESSION_IDLE_DAYS ?? 90); return Number.isFinite(n) && n >= 0 ? n : 90; };
 import type { ChatMessage, DeviceRef, Env, OutputFile, Provider, RunLog, ScheduledTask, UserConfig } from "./types";
 import { emptyConfig, newMessage } from "./types";
 import { Store } from "./store";
-import { defaultSearchMCPEnabled } from "./defaults";
+import { defaultModelsFromEnv, defaultSearchMCPEnabled } from "./defaults";
 import { Runner } from "./runner";
 import { SecretBox, sendPush } from "./secure";
 import { completeText } from "./llm";
@@ -67,12 +71,13 @@ export class UserAgent extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    this.store = new Store(ctx.storage.sql, { defaultSearchMCP: defaultSearchMCPEnabled(env) });
+    configureNetGuard(env);
+    this.store = new Store(ctx.storage.sql, { defaultSearchMCP: defaultSearchMCPEnabled(env), defaultModels: defaultModelsFromEnv(env) });
     this.store.init();
     this.apiLog = new ApiLog(ctx.storage.sql);
     this.apiLog.init();
     this.userId = this.store.getKV("userId") ?? "";
-    this.sessions = new Sessions(ctx.storage.sql, () => this.userId);
+    this.sessions = new Sessions(ctx.storage.sql, () => this.userId, sessionIdleDays(env));
     this.sessions.init();
     this.box = new SecretBox(env.MASTER_KEY);
     this.memory = new MemoryService({
@@ -102,7 +107,7 @@ export class UserAgent extends DurableObject<Env> {
     });
     this.memory.init();
     this.runner = new Runner({
-      env, userId: this.userId, store: this.store, memory: this.memory,
+      env, userId: () => this.userId, store: this.store, memory: this.memory,
       secret: (k) => this.secret(k),
       saveFile: (b, f, m) => this.saveFile(b, f, m),
       readBlob: (k) => this.readBlob(k),
@@ -252,7 +257,7 @@ export class UserAgent extends DurableObject<Env> {
       sql: ctx.storage.sql,
       notes: this.notes,
       // IMAP 走 TCP（cloudflare:sockets；私有化部署的 workerd 一样支持）
-      connect: (host, port, tls) => connect({ hostname: host, port }, { secureTransport: tls ? "on" : "off", allowHalfOpen: false }),
+      connect: (host, port, tls) => { assertPublicHost(host); return connect({ hostname: host, port }, { secureTransport: tls ? "on" : "off", allowHalfOpen: false }); },
       timeZone: () => this.timeZone(),
       secret: (k) => this.secret(k),
       setSecret: async (k, v) => { this.store.setSecretRaw(k, v ? await this.box.seal(v) : null); },
@@ -623,7 +628,6 @@ export class UserAgent extends DurableObject<Env> {
     if (uid && uid !== this.userId) {
       this.userId = uid;
       this.store.setKV("userId", uid);
-      (this.runner as any).h.userId = uid;
     }
     const url = new URL(req.url);
     try {
@@ -693,6 +697,13 @@ export class UserAgent extends DurableObject<Env> {
         // Google 授权回调（日历、Gmail；Worker 按 state 里的 DO ID 转进来）
         const r = await this.google.callback(String(b.nonce ?? ""), String(b.code ?? ""));
         return json({ ...r, message: this.trError(r.message) });
+      }
+      case "/internal/handoff-peek": {
+        // 确认页：跳转码有效时返回要登录的账号（邮箱或名字），不消耗跳转码
+        if (!await this.sessions.peekHandoff(String(b.codeId ?? ""), String(b.secret ?? ""))) return fail(this.trError("链接已失效，请回到 App 重新打开"), 400);
+        let p: { email?: string | null; name?: string | null } = {};
+        try { p = JSON.parse(this.store.getKV("profile") ?? "{}"); } catch { /* 没有资料 */ }
+        return json({ account: p.email || p.name || this.userId });
       }
       case "/internal/handoff": {
         // 从 App 跳到网页：兑换跳转码（Worker 转进来）
@@ -1040,12 +1051,13 @@ export class UserAgent extends DurableObject<Env> {
       const last = Number(msg.lastSeq) || 0;
       const latest = this.store.latestSeq();
       const oldest = this.store.oldestSeq();
-      const resync = last === 0 || last < oldest - 1 || last > latest;
+      // 落后太多（超过一次能补发的条数）也整体重新同步，不然补发只到一半，客户端以为已经追上
+      const resync = last === 0 || last < oldest - 1 || last > latest || latest - last > Store.REPLAY_LIMIT;
       const sessionId = this.ctx.getTags(ws).find((t) => t.startsWith("s:"))?.slice(2) ?? null;
       const ack: HelloAck = { type: "hello_ack", seq: latest, runs: this.store.runs(), resync, sessionId };
       ws.send(JSON.stringify(ack));
       if (!resync) {
-        for (const e of this.store.eventsAfter(last)) {
+        for (const e of this.store.eventsAfter(last, Store.REPLAY_LIMIT)) {
           ws.send(JSON.stringify({ ...JSON.parse(e.json), seq: e.seq }));
         }
       }

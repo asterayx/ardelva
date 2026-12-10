@@ -33,7 +33,7 @@ let jwks: { at: number; uri: string; keys: JsonWebKey[] } | undefined;
 export async function discover(env: Env): Promise<Discovery> {
   const issuer = env.OIDC_ISSUER!.replace(/\/+$/, "");
   if (discovery && discovery.issuer === issuer && Date.now() - discovery.at < 3600_000) return discovery.doc;
-  const r = await fetch(`${issuer}/.well-known/openid-configuration`);
+  const r = await fetch(`${issuer}/.well-known/openid-configuration`, { signal: AbortSignal.timeout(15_000) });
   if (!r.ok) throw new Error(`读取 OIDC 配置失败（${r.status}）`);
   const doc = await r.json<Discovery>();
   discovery = { at: Date.now(), issuer, doc };
@@ -42,7 +42,7 @@ export async function discover(env: Env): Promise<Discovery> {
 
 async function signingKeys(uri: string, force = false): Promise<JsonWebKey[]> {
   if (!force && jwks && jwks.uri === uri && Date.now() - jwks.at < 3600_000) return jwks.keys;
-  const r = await fetch(uri);
+  const r = await fetch(uri, { signal: AbortSignal.timeout(15_000) });
   if (!r.ok) throw new Error(`读取 JWKS 失败（${r.status}）`);
   const keys = (await r.json<{ keys: JsonWebKey[] }>()).keys ?? [];
   jwks = { at: Date.now(), uri, keys };
@@ -78,6 +78,7 @@ export interface IdClaims { sub: string; email?: string; name?: string; username
 export async function exchangeCode(env: Env, code: string, verifier: string, redirectURI: string): Promise<IdClaims & { nonce?: string }> {
   const d = await discover(env);
   const r = await fetch(d.token_endpoint, {
+    signal: AbortSignal.timeout(15_000),
     method: "POST",
     headers: {
       "content-type": "application/x-www-form-urlencoded",

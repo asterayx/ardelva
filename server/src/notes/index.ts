@@ -157,6 +157,11 @@ export class NotesService {
   private byId(id: string): Row | null { return this.rows("SELECT * FROM notes WHERE id = ?", id)[0] ?? null; }
   private byPath(path: string): Row | null { return this.rows("SELECT * FROM notes WHERE path_key = ?", pathKey(path))[0] ?? null; }
   private live(): Row[] { return this.rows("SELECT * FROM notes WHERE deleted = 0 ORDER BY path"); }
+  /// 和 live() 一样但不读正文（只看路径、标签等时用，笔记多的时候省内存）
+  private liveMeta(): Row[] {
+    return this.rows(`SELECT id, path, path_key, kind, rev, seq, NULL AS content, blob_key, size, hash, mtime, created, deleted, device, title, tags, links, indexed_rev, icon
+      FROM notes WHERE deleted = 0 ORDER BY path`);
+  }
   private mdPaths(): string[] {
     return this.d.sql.exec<{ path: string }>("SELECT path FROM notes WHERE deleted = 0 AND kind = 'md'").toArray().map((r) => r.path);
   }
@@ -403,7 +408,7 @@ export class NotesService {
     const folder = normalizePath(s.templateFolder);
     if (!folder) return { seeded: [] };
     // 第一次：模板文件夹已经存在（用户自己建的）就不放
-    if (!done && (this.byPath(folder) && !this.byPath(folder)!.deleted || this.live().some((r) => pathKey(r.path).startsWith(pathKey(folder) + "/")))) return { seeded: [] };
+    if (!done && (this.byPath(folder) && !this.byPath(folder)!.deleted || this.liveMeta().some((r) => pathKey(r.path).startsWith(pathKey(folder) + "/")))) return { seeded: [] };
     const out: string[] = [];
     for (const t of set) {
       if (seededNames.includes(t.name)) continue;
@@ -772,7 +777,9 @@ export class NotesService {
     const base = own !== undefined ? own : baseRev > 0
       ? this.d.sql.exec<{ content: string }>("SELECT content FROM note_revs WHERE note_id = ? AND rev = ?", cur.id, baseRev).toArray()[0]?.content
       : "";
-    const m = base !== undefined ? merge3(base, cur.content ?? "", content) : { ok: false as const };
+    const merged = base !== undefined ? merge3(base, cur.content ?? "", content) : { ok: false as const };
+    // 合并结果可能比两边都大：超过笔记上限就当冲突处理（另存副本），不写出超大的笔记
+    const m = merged.ok && enc.encode(merged.text).byteLength > MAX_NOTE_BYTES ? { ok: false as const } : merged;
     if (m.ok) {
       const mh = await sha256Hex(m.text);
       const latest = this.byId(cur.id)!; // sha256 期间可能又有修改
@@ -915,9 +922,9 @@ export class NotesService {
 
   /// [[链接]] 指向的笔记或附件（按笔记里的链接规则解析；技能引用知识库页面用）；找不到为 null
   linkedEntry(target: string, from?: string): { id: string; path: string; kind: string; rev: number; size: number; content: string | null; blobKey: string | null; mtime: number } | null {
-    const rows = this.live().filter((r) => r.kind !== "dir");
+    const rows = this.liveMeta().filter((r) => r.kind !== "dir");
     const p = resolveLink(target, rows.map((r) => r.path), from);
-    const r = p ? rows.find((x) => x.path === p) : null;
+    const r = p ? this.byPath(p) : null;
     return r ? { id: r.id, path: r.path, kind: r.kind, rev: r.rev, size: r.size, content: r.content, blobKey: r.blob_key, mtime: r.mtime } : null;
   }
 
@@ -1204,7 +1211,7 @@ export class NotesService {
 
   tags(): { tag: string; count: number }[] {
     const m = new Map<string, number>();
-    for (const r of this.live()) for (const t of safeJSON<string[]>(r.tags, [])) m.set(t, (m.get(t) ?? 0) + 1);
+    for (const r of this.liveMeta()) for (const t of safeJSON<string[]>(r.tags, [])) m.set(t, (m.get(t) ?? 0) + 1);
     return [...m].map(([tag, count]) => ({ tag, count })).sort((a, b) => b.count - a.count || a.tag.localeCompare(b.tag));
   }
 
@@ -1280,12 +1287,12 @@ export class NotesService {
   async storeAttachment(data: Uint8Array, filename: string, contentType: string, device: string | null): Promise<string> {
     if (data.byteLength > MAX_ATTACHMENT_BYTES) throw new NoteError("附件超过 20 MB");
     const hash = await sha256Hex(data);
-    const same = this.live().find((r) => r.kind === "file" && r.hash === hash);
+    const same = this.liveMeta().find((r) => r.kind === "file" && r.hash === hash);
     if (same) return baseName(same.path);
     let clean = safeFileName(filename) || "文件";
     if (isMarkdown(clean)) clean = clean.replace(/\.md$/i, ".md.txt"); // .md 会变成笔记
     const m = /^(.*?)(\.[^.]*)?$/.exec(clean)!;
-    const taken = new Set(this.live().map((r) => baseName(r.path).toLowerCase()));
+    const taken = new Set(this.liveMeta().map((r) => baseName(r.path).toLowerCase()));
     let name = `${m[1]}${m[2] ?? ""}`;
     for (let i = 2; taken.has(name.toLowerCase()); i++) name = `${m[1]} ${i}${m[2] ?? ""}`;
     await this.saveBlob(`${this.folder("attachments")}/${name}`, data, contentType, device);
@@ -1382,11 +1389,17 @@ export class NotesService {
         const due = this.rows("SELECT * FROM notes WHERE deleted = 0 AND kind = 'file' AND indexed_rev < rev LIMIT 5");
         if (!due.length) break;
         for (const r of due) {
-          if (INDEXABLE_FILE.test(r.path)) {
-            const t = await this.attachmentText(r).catch(() => null);
-            if (t?.text) await this.d.index(r.id, r.path, `附件「${r.path}」\n\n${t.text.slice(0, 60_000)}`); // 太长的只取前面，控制向量化的量
-          }
+          // 先记成已处理：解析时进程崩溃（内存耗尽等）不会每次重启都再解析同一个文件
           this.d.sql.exec("UPDATE notes SET indexed_rev = ? WHERE id = ?", r.rev, r.id);
+          if (!INDEXABLE_FILE.test(r.path)) continue;
+          const t = await this.attachmentText(r).catch(() => null);
+          try {
+            if (t?.text) await this.d.index(r.id, r.path, `附件「${r.path}」\n\n${t.text.slice(0, 60_000)}`); // 太长的只取前面，控制向量化的量
+          } catch (e) {
+            // 向量服务暂时失败：稍后重试
+            this.d.sql.exec("UPDATE notes SET indexed_rev = ? WHERE id = ? AND indexed_rev = ?", r.indexed_rev, r.id, r.rev);
+            throw e;
+          }
         }
       }
     } catch {
@@ -1669,7 +1682,7 @@ export class NotesService {
         where: "server",
         run: async (a) => {
           const f = normalizePath(argString(a, "folder") ?? "");
-          const all = this.live().filter((r) => !f || pathKey(r.path).startsWith(pathKey(f) + "/"));
+          const all = this.liveMeta().filter((r) => !f || pathKey(r.path).startsWith(pathKey(f) + "/"));
           if (!all.length) return { text: "笔记库是空的。" };
           const lines = all.slice(0, 300).map((r) => r.kind === "dir" ? `- ${r.path}/` : `- ${r.path}${r.kind === "md" && r.title !== baseName(r.path) ? `（${r.title}）` : ""}${r.tags !== "[]" ? ` ${safeJSON<string[]>(r.tags, []).map((t) => "#" + t).join(" ")}` : ""}`);
           return { text: lines.join("\n") + (all.length > 300 ? `\n…共 ${all.length} 项` : "") };

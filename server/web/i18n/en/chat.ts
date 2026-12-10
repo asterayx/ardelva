@@ -292,4 +292,5 @@ export const chat: Record<string, string> = {
   "拖动调整侧栏宽度": "Drag to resize the sidebar",
   "拖动调整侧栏宽度（双击恢复默认）": "Drag to resize the sidebar (double-click to reset)",
   "双击展开 / 收起": "Double-click to expand / collapse",
+  "加载外部图片": "Load external image",
 };

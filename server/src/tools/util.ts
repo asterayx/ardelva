@@ -2,6 +2,7 @@
 import { ToolError, truncate, parseHeaderLines, type ToolContext } from "../tool";
 import type { ServiceCategory, ServiceConfig, UserConfig } from "../types";
 import { serviceCategory } from "../types";
+import { safeFetch } from "../netguard";
 
 // MARK: 服务选择（与 AppStore.servicesOf / activeService 一致）
 
@@ -127,9 +128,43 @@ export function describeFetchError(e: unknown): string {
   return `网络请求失败：${err?.message ?? String(e)}`;
 }
 
+/// 读完响应体，超过 maxBytes 就中断（对方返回超大或无限长的内容时不把内存耗尽）
+export async function readCapped(resp: Response, maxBytes: number): Promise<Uint8Array> {
+  const declared = Number(resp.headers.get("Content-Length") ?? 0);
+  if (declared > maxBytes) {
+    try { await resp.body?.cancel(); } catch { /* 忽略 */ }
+    throw new ToolError(`响应太大（${Math.round(declared / 1e6)} MB），超过 ${Math.round(maxBytes / 1e6)} MB 上限`);
+  }
+  if (!resp.body) return new Uint8Array(0);
+  const reader = resp.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new ToolError(`响应太大，超过 ${Math.round(maxBytes / 1e6)} MB 上限`);
+      }
+      chunks.push(value);
+    }
+  } catch (e) {
+    throw e instanceof ToolError ? e : new ToolError(describeFetchError(e));
+  }
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const c of chunks) { out.set(c, off); off += c.byteLength; }
+  return out;
+}
+
+/// 工具发出的普通请求最多读多少字节
+export const MAX_RESPONSE_BYTES = 10_000_000;
+
 export async function doFetch(url: string | URL, init: RequestInit): Promise<Response> {
   try {
-    return await fetch(url, init);
+    return await safeFetch(url, init);
   } catch (e) {
     throw new ToolError(describeFetchError(e));
   }
@@ -138,12 +173,7 @@ export async function doFetch(url: string | URL, init: RequestInit): Promise<Res
 /// 发请求并要求返回 JSON 对象（HTTPUtil.sendJSON）
 export async function sendJSON(url: string | URL, init: RequestInit): Promise<Record<string, any>> {
   const resp = await doFetch(url, init);
-  let text: string;
-  try {
-    text = await resp.text();
-  } catch (e) {
-    throw new ToolError(describeFetchError(e));
-  }
+  const text = new TextDecoder().decode(await readCapped(resp, MAX_RESPONSE_BYTES));
   if (resp.status < 200 || resp.status >= 300) throw new ToolError(`HTTP ${resp.status}：${extractMessage(text)}`);
   let obj: unknown;
   try {
@@ -158,12 +188,7 @@ export async function sendJSON(url: string | URL, init: RequestInit): Promise<Re
 /// 执行请求并把结果整理成适合模型阅读的文本（HTTPTools.perform）
 export async function performHTTP(url: string | URL, init: RequestInit, asText = false): Promise<string> {
   const resp = await doFetch(url, init);
-  let data: Uint8Array;
-  try {
-    data = new Uint8Array(await resp.arrayBuffer());
-  } catch (e) {
-    throw new ToolError(describeFetchError(e));
-  }
+  const data = await readCapped(resp, MAX_RESPONSE_BYTES);
   const ctype = resp.headers.get("Content-Type") ?? "";
   let body: string;
   try {

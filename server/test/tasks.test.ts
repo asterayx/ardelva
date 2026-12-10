@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { nextRun, normalizeSchedule, zonedTime, localParts, describeSchedule, parseLocalDateTime } from "../src/tasks";
-import { exfilRisk } from "../src/runner";
+import { exfilRisk, urlsIn } from "../src/runner";
 import { withContext } from "../src/llm/core";
 import { newMessage } from "../src/types";
 
@@ -73,8 +73,23 @@ test("exfilRisk：带数据的网址需要确认，正常网址放行", () => {
   assert.ok(exfilRisk("https://" + "a".repeat(45) + ".evil.test/", known));
 });
 
+test("urlsIn：从任意工具参数里找出网址", () => {
+  assert.deepEqual(urlsIn({ q: "看看 https://a.test/x?y=1 和 http://b.test/", opts: { list: ["https://c.test/z"] }, n: 3 }),
+    ["https://a.test/x?y=1", "http://b.test/", "https://c.test/z"]);
+  assert.deepEqual(urlsIn({ q: "没有网址" }), []);
+});
+
 test("withContext：动态上下文放在用户消息前面", () => {
   const m = newMessage("user", { text: "你好", contextBlock: "用户当前本地时间：…" });
   assert.equal(withContext(m), "<context>\n用户当前本地时间：…\n</context>\n\n你好");
   assert.equal(withContext(newMessage("user", { text: "hi" })), "hi");
+});
+
+test("zonedTime：夏令时跳过的时间顺延（UTC 以西和以东都一样）", () => {
+  const local = (ms: number, tz: string) => { const p = localParts(ms, tz); return `${p.m}-${p.d} ${p.h}:${p.min}`; };
+  assert.equal(local(zonedTime(2026, 3, 8, 2, 30, "America/New_York"), "America/New_York"), "3-8 3:30");
+  assert.equal(local(zonedTime(2026, 3, 29, 2, 30, "Europe/Berlin"), "Europe/Berlin"), "3-29 3:30");
+  // 秋天回拨：重复的那一小时取第一次
+  assert.equal(new Date(zonedTime(2026, 11, 1, 1, 30, "America/New_York")).toISOString(), "2026-11-01T05:30:00.000Z");
+  assert.equal(new Date(zonedTime(2026, 6, 1, 9, 0, "Asia/Shanghai")).toISOString(), "2026-06-01T01:00:00.000Z");
 });

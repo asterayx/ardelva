@@ -232,6 +232,7 @@ table.plain .num { text-align: right; }
 /* 弹窗 */
 .modal-scrim { position: fixed; inset: 0; background: rgba(20, 18, 15, 0.32); z-index: 60; display: grid; place-items: center; padding: 20px; animation: fade 0.15s ease; }
 .modal { width: min(540px, 100%); max-height: calc(100% - 40px); overflow-y: auto; background: var(--card); border-radius: 16px; box-shadow: 0 20px 60px rgba(0,0,0,0.2); padding: 22px 22px 18px; }
+.modal:focus { outline: none; }
 .modal h3 { font-family: var(--serif); font-weight: 600; font-size: 19px; margin: 0 0 16px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
 .modal-actions .spacer, .trash-view-head .spacer { flex: 1; }
@@ -372,6 +373,11 @@ table.plain .num { text-align: right; }
 .md blockquote { margin: 0 0 1em; padding: 0.1em 0 0.1em 1em; border-left: 3px solid var(--hairline-strong); color: var(--ink-2); }
 .md a { color: var(--accent); }
 .md img { max-width: 100%; border-radius: 10px; margin: 0.4em 0; }
+.md-image-blocked {
+  font: inherit; font-size: 13px; color: var(--ink-3); background: var(--inline-code-bg); border: 1px dashed var(--hairline-strong);
+  border-radius: 8px; padding: 6px 10px; margin: 0.3em 0; cursor: pointer; max-width: 100%; overflow-wrap: anywhere; text-align: left;
+}
+.md-image-blocked:hover { color: var(--ink-2); }
 .md-inline-code {
   font-family: var(--mono); font-size: 0.84em; background: var(--inline-code-bg); padding: 0.12em 0.38em; border-radius: 5px;
   overflow-wrap: anywhere;
