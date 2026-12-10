@@ -232,7 +232,7 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 | `GET /api/notes/backlinks?path=` | `[{ note, lines }]`：链接到这篇的笔记和链接所在的行；`path` 是附件时，列出用 `[[附件]]` / `![[附件]]` 引用它的笔记 |
 | `GET /api/notes/search?q=` | `[{ note, snippet }]`：路径、标题、正文包含全部关键词 |
 | `GET /api/notes/tags` | `[{ tag, count }]` |
-| `GET /api/notes/revisions?id=`（`&rev=`） | 历史版本列表 / 某个版本的内容（保留最近 50 个） |
+| `GET /api/notes/revisions?id=`（`&rev=`） | 历史版本列表 / 某个版本的内容（最近 10 分钟的全留；更早的同一客户端连续自动保存每 10 分钟留一版，再往前最多 50 个） |
 | `POST /api/notes/pdf-export` `{id, force?}` | 导出 PDF（后台任务）：马上返回 `{job: PdfExport}`。同一篇正在生成时返回那个任务；上次生成后笔记、读到的嵌入页面和图片、品牌设置、日期都没变时直接返回上次那份（`status: "done"`），`force: true` 时照样重新生成。没有沙盒时 503 |
 | `GET /api/notes/pdf-export?id=<笔记>` | 这篇最近一次导出 `{job: PdfExport \| null}`；`stale: true` 表示生成之后改过 |
 | `GET /api/notes/pdf-export/<任务>/file` | 下载生成好的 PDF（过期或不存在时 404）。每篇笔记只留最新一份，7 天后删除 |
@@ -400,7 +400,7 @@ iPhone / iPad / Mac App 里的表格页和笔记里嵌入的表格，是网页�
 | `GET /api/meetings/:id/enhance` | 最近一次整理的状态：`{ status: "none" }`、`{ status: "running", started }`、`{ status: "done", result: { content, noteId, path, baseRev }, finished }` 或 `{ status: "failed", error, finished }`。整理是服务器后台任务：客户端断开（手机锁屏、切到别的 App）也会做完并存下结果，没有客户端在等时推送「会议笔记整理好了」；正在整理时再 `POST` 会接上那一次。客户端断线后用这个接口等结果 |
 | `DELETE /api/meetings/:id/enhance` | 接受、放弃或取消后清掉结果；正在整理的做完后直接丢掉，不推送 |
 
-录音保留（设置 `meetingAudioRetention`）：`0` 转写完就删（默认），`7` / `30` 天，`-1` 永久；过期的由 alarm 每小时清理。转写进度变化时发 `meeting_changed` 事件。
+录音保留（设置 `meetingAudioRetention`）：`0` 转写完就删（默认），`7` / `30` 天，`-1` 永久；过期的由 alarm 按最早过期的时间清理（清理失败一小时后再试）。转写进度变化时发 `meeting_changed` 事件。
 
 ## 品牌
 

@@ -4,7 +4,7 @@
 //   客户端用 GET /notes?since=<seq> 增量拉取变化（删除留墓碑）。
 // - 保存时带上 baseRev（客户端改之前的版本）。服务器上已经被别的设备改过时，用 baseRev 那一版做三方合并；
 //   改的是不同段落就自动合并，改到同一处就把这次的内容存成「冲突副本」，两份都保留，不悄悄覆盖。
-// - 保留最近 50 个历史版本，可以查看和恢复。
+// - 保留历史版本，可以查看和恢复：最近 10 分钟的全留，更早的同一客户端连续保存按 10 分钟精简，最多 50 个（saveRev）。
 // - Markdown 笔记进知识库（记忆召回、search_memory 的 documents 范围），助理也能用 note_* 工具读写。
 import { EntityIndex } from "./entities";
 import type { AgentToolDef } from "../tool";
@@ -91,6 +91,10 @@ const TRASH_GROUP_MS = 120_000;
 export type NoteTaskItem = NoteTask & { noteId: string; path: string; rev: number };
 
 const KEEP_REVS = 50;
+/// 同一客户端连续保存时，每这么长时间留一个历史版本（见 saveRev）
+const REV_WINDOW = 10 * 60_000;
+/// 最近这么长时间内的版本全部保留（别的设备可能正拿它当合并基准）
+const REV_GRACE = 10 * 60_000;
 /// 写一版的是谁：client 见 saveMd；sent 是服务器合并前客户端交上来的原文
 type Writer = { client: string | null; sent?: string };
 const BUILTIN_TYPE_NAMES = BUILTIN_TYPES.map((t) => `${t.type}（${t.category}）`).join("、");
@@ -132,7 +136,8 @@ export class NotesService {
         mtime INTEGER NOT NULL, device TEXT, PRIMARY KEY (note_id, rev)
       )`);
     // client：写这一版的客户端（登录会话，网页再加上标签页）；sent：服务器合并时，客户端交上来的原文（合并前）
-    for (const col of ["client TEXT", "sent TEXT"]) {
+    // at：服务器写入这一版的时间（精简历史版本用，见 saveRev；以前的版本为空，不参与精简）
+    for (const col of ["client TEXT", "sent TEXT", "at INTEGER"]) {
       try { this.d.sql.exec(`ALTER TABLE note_revs ADD COLUMN ${col}`); } catch { /* 已经有了 */ }
     }
     // 文件夹图标（文件夹没有 frontmatter，图标存在它自己的那一行；改名、移动时跟着走）
@@ -698,10 +703,27 @@ export class NotesService {
     return false;
   }
 
+  /// 记一个历史版本。网页停止输入 0.8 秒就存一次，每次都留一版的话 50 个版本只够回到几分钟前，所以：
+  /// - 最近 REV_GRACE 内的版本全部保留（别的设备正拿它当合并基准）；
+  /// - 更早的、同一个客户端连续写的版本稀疏化：每段连续编辑只留开头、每隔 REV_WINDOW 一版和结尾那一版；
+  /// - 服务器写的（助理、邮件）、合并过的（有 sent）、和前后不是同一客户端的版本都留着；
+  /// - grace 之前的最多留 KEEP_REVS 版（最旧的先删）。
+  /// 合并时 baseRev 那一版被精简掉了就退回到它之前最近的一版（见 saveMd）。
   private saveRev(id: string, rev: number, content: string, hash: string, mtime: number, device: string | null, by?: Writer) {
-    this.d.sql.exec("INSERT OR REPLACE INTO note_revs (note_id, rev, content, hash, mtime, device, client, sent) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-      id, rev, content, hash, mtime, device, by?.client ?? null, by?.sent ?? null);
-    this.d.sql.exec("DELETE FROM note_revs WHERE note_id = ? AND rev <= ?", id, rev - KEEP_REVS);
+    const now = Date.now();
+    this.d.sql.exec("INSERT OR REPLACE INTO note_revs (note_id, rev, content, hash, mtime, device, client, sent, at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      id, rev, content, hash, mtime, device, by?.client ?? null, by?.sent ?? null, now);
+    const rows = this.d.sql.exec<{ rev: number; client: string | null; sent: string | null; at: number | null }>(
+      "SELECT rev, client, sent, at FROM note_revs WHERE note_id = ? ORDER BY rev ASC", id).toArray();
+    const drop = thinRevisions(rows, now, REV_GRACE, REV_WINDOW);
+    // 条数上限只算 grace 之前的（最近的都要留着当合并基准）
+    const set = new Set(drop);
+    const old = rows.filter((r) => !set.has(r.rev) && (r.at == null || now - r.at >= REV_GRACE));
+    if (old.length > KEEP_REVS) drop.push(...old.slice(0, old.length - KEEP_REVS).map((r) => r.rev));
+    for (let i = 0; i < drop.length; i += 50) {
+      const part = drop.slice(i, i + 50);
+      this.d.sql.exec(`DELETE FROM note_revs WHERE note_id = ? AND rev IN (${part.map(() => "?").join(",")})`, id, ...part);
+    }
   }
 
   private writeMd(id: string, path: string, content: string, hash: string, rev: number, mtime: number, device: string | null, created?: number, by?: Writer): Row {
@@ -782,7 +804,8 @@ export class NotesService {
     // 服务器上已经被别处改过：三方合并。baseRev 之后这个客户端自己又写过的，以它最后交上来的原文为基准
     const own = client ? this.ownBase(cur.id, baseRev, cur.rev, client) : undefined;
     const base = own !== undefined ? own : baseRev > 0
-      ? this.d.sql.exec<{ content: string }>("SELECT content FROM note_revs WHERE note_id = ? AND rev = ?", cur.id, baseRev).toArray()[0]?.content
+      // baseRev 那一版可能被连续保存合并掉了（saveRev）：退回到它之前最近的一版，两边都做过的同样修改合并时不算冲突
+      ? this.d.sql.exec<{ content: string }>("SELECT content FROM note_revs WHERE note_id = ? AND rev <= ? ORDER BY rev DESC LIMIT 1", cur.id, baseRev).toArray()[0]?.content
       : "";
     const merged = base !== undefined ? merge3(base, cur.content ?? "", content) : { ok: false as const };
     // 合并结果可能比两边都大：超过笔记上限就当冲突处理（另存副本），不写出超大的笔记
@@ -1077,6 +1100,14 @@ export class NotesService {
   }
 
   /// 过了保留期的彻底删除（定时调用）
+  /// 回收站里最早到期的那一项什么时候该彻底删除（alarm 按它安排）；回收站空着或设成一直保留时为 null
+  nextPurgeAt(): number | null {
+    const days = this.noteSettings().trashDays;
+    if (days < 0) return null;
+    const rows = this.trashRows();
+    return rows.length ? Math.min(...rows.map((t) => t.deleted_at)) + days * 86_400_000 + 1 : null;
+  }
+
   async purgeExpired(): Promise<number> {
     const days = this.noteSettings().trashDays;
     if (days < 0) return 0;
@@ -1996,4 +2027,19 @@ async function sameText(a: string, b: string): Promise<boolean> {
 /// 品牌设置对导出的影响：没打开时都一样
 function brandKey(b: BrandConfig | null): string {
   return b?.enabled ? JSON.stringify(b) : "";
+}
+
+/// 历史版本精简（saveRev）：返回要删掉的版本号。rows 按 rev 升序。
+/// 只动 grace 之前写的、同一客户端连续写的中间版本；每段连续编辑留开头、每隔 window 一版、结尾。
+export function thinRevisions(rows: { rev: number; client: string | null; sent: string | null; at: number | null }[], now: number, grace: number, window: number): number[] {
+  const drop: number[] = [];
+  let keptAt = -Infinity;
+  for (let i = 0; i < rows.length; i++) {
+    const r = rows[i], prev = rows[i - 1], next = rows[i + 1];
+    const middle = !!r.client && !r.sent && r.at != null && now - r.at >= grace
+      && !!prev && prev.client === r.client && !!next && next.client === r.client;
+    if (middle && r.at! - keptAt < window) { drop.push(r.rev); continue; }
+    keptAt = r.at ?? keptAt;
+  }
+  return drop;
 }

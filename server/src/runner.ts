@@ -263,6 +263,13 @@ export class Runner {
 
   /// 进程重启后恢复：上一步里服务端工具执行到一半的，记为中断（不自动重试，避免重复产生副作用）
   private recover(run: RunRecord) {
+    // 流到一半进程没了（部署、被回收）：已经流出的文字只在内存里，开头写的空占位消息留在了对话里。
+    // 删掉它（这一步会重新请求模型），免得界面上多一个空气泡
+    const last = this.store.lastMessage(run.convId);
+    if (last && last.role === "assistant" && !last.text && !last.reasoning && !last.toolCalls?.length && !last.anthropicContent && !last.isNote && !last.files?.length) {
+      this.store.deleteMessage(last.id);
+      this.h.emit({ type: "message_deleted", convId: run.convId, messageId: last.id });
+    }
     if (!run.calls.length) return;
     let changed = false;
     for (const c of run.calls) {

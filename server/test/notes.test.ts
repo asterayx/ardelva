@@ -1,4 +1,5 @@
 // 笔记库：三方合并、路径规则、双链解析、同步接口（保存 / 冲突 / 移动 / 删除 / 反向链接 / 导出）
+import { thinRevisions } from "../src/notes/index";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { diffLines, merge3 } from "../src/notes/merge";
@@ -610,10 +611,14 @@ test("回收站：删除放进回收站，文件夹算一项；恢复用原来�
   await s.remove({ id: x.note.id });
   await s.remove({ id: y.note.id });
   sql.exec("UPDATE note_trash SET deleted_at = ? WHERE id = ?", Date.now() - 8 * 86_400_000, x.note.id);
+  // alarm 按最早到期的那一项安排：保留 30 天时还早，改成 7 天后已经到期
+  assert.ok(s.nextPurgeAt()! > Date.now() + 20 * 86_400_000);
   days = 7;
+  assert.ok(s.nextPurgeAt()! <= Date.now());
   assert.equal(await s.purgeExpired(), 1);
   assert.deepEqual(s.trash().entries.map((e) => e.path), ["新.md"]);
   days = -1;
+  assert.equal(s.nextPurgeAt(), null);
   assert.equal(s.trash().entries[0].expiresAt, null);
   assert.equal(await s.purgeExpired(), 0);
   await s.purge();
@@ -893,4 +898,54 @@ test("diffLines：随机改动按差分还原；差异很大时不耗尽内存",
   const other = Array.from({ length: 60000 }, (_, i) => `b${i}`);
   const h = diffLines(big, other);
   assert.deepEqual(apply(big, h), other);
+});
+
+test("历史版本精简：最近 10 分钟的全留；更早的同一客户端连续编辑留开头、每 10 分钟一版、结尾；别人的、服务器写的、合并过的都留", () => {
+  const M = 60_000;
+  const row = (rev: number, min: number, client: string | null = "W", sent: string | null = null) => ({ rev, client, sent, at: min * M });
+  // 0～30 分钟每分钟存一次，现在是第 35 分钟
+  const rows = Array.from({ length: 31 }, (_, i) => row(i + 1, i));
+  const drop = new Set(thinRevisions(rows, 35 * M, 10 * M, 10 * M));
+  assert.deepEqual(rows.filter((r) => !drop.has(r.rev)).map((r) => r.rev), [1, 11, 21, 27, 28, 29, 30, 31]);
+  // 再精简一次结果不变
+  const left = rows.filter((r) => !drop.has(r.rev));
+  assert.deepEqual(thinRevisions(left, 35 * M, 10 * M, 10 * M), []);
+  // 中间夹着别的客户端、服务器写的、合并过的：都留，并把连续编辑断开
+  const mixed = [row(1, 0), row(2, 1), row(3, 2, "P"), row(4, 3), row(5, 4, null), row(6, 5), row(7, 6, "W", "原文"), row(8, 7), row(9, 8), row(10, 9), { rev: 11, client: "W", sent: null, at: null }, row(12, 10)];
+  assert.deepEqual(thinRevisions(mixed, 60 * M, 10 * M, 10 * M), [8, 9, 10]);
+});
+
+test("历史版本：保存时精简，最近的全留；合并基准被精简掉了就退回到更早的一版", async () => {
+  const { s } = service();
+  const realNow = Date.now;
+  let now = Date.UTC(2026, 11, 10, 2, 0);
+  Date.now = () => now;
+  try {
+    const p = "笔记/长文.md";
+    let rev = 0;
+    let id: string | undefined;
+    const save = async (text: string, client = "W1", device = "网页") => {
+      const r = await s.saveMd({ id, path: p, content: text, baseRev: rev, client, mtime: now }, device);
+      id = r.note.id; rev = r.note.rev;
+      return r;
+    };
+    // 30 分钟里每分钟存一次
+    for (let i = 0; i <= 30; i++) { await save(`# 长文\n\n甲：第 ${i} 版\n\n乙：开头\n`); now += 60_000; }
+    const revs = s.revisions(id!).map((r) => r.rev);
+    assert.ok(revs.length < 20, `留下 ${revs.length} 版`);
+    assert.ok(revs.includes(1) && revs.includes(31));
+    assert.ok(!revs.includes(3)); // 早期的中间版本精简掉了
+    // 手机上还停在 rev 3（已经被精简掉）：退回到 rev 1 做基准，乙那一段的修改照样合并
+    const r = await s.saveMd({ id, path: p, content: "# 长文\n\n甲：第 2 版\n\n乙：手机上补充\n", baseRev: 3, client: "P1" }, "iPhone");
+    assert.ok(r.conflict, "甲那一段两边都改了：基准退回后算冲突，另存副本");
+    // 最近 10 分钟内的版本都在：拿其中一版当基准的设备照常合并
+    const base = 28;
+    assert.ok(s.revisions(id!).some((x) => x.rev === base));
+    const cur = s.read({ id: id! }).content!;
+    const r2 = await s.saveMd({ id, path: p, content: s.revision(id!, base)!.replace("乙：开头", "乙：平板补充"), baseRev: base, client: "T1" }, "iPad");
+    assert.equal(r2.conflict, undefined);
+    assert.equal(r2.content, cur.replace("乙：开头", "乙：平板补充"));
+  } finally {
+    Date.now = realNow;
+  }
 });

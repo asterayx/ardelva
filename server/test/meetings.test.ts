@@ -197,6 +197,10 @@ test("录音保留：7 天后删除，永久不删", async () => {
     await m.addChunk(meeting.id, { session: "s", track: "room", seq: 0, at: T0, start: T0, duration: 1 }, enc.encode("话"), "audio/mp4");
     await m.pump();
     assert.equal(b.m.size, 1);
+    // alarm 按最早过期的录音安排；永久保留不安排
+    const at = m.nextCleanupAt();
+    if (days < 0) assert.equal(at, null);
+    else assert.ok(at! > Date.now() + 6 * 86400_000 && at! <= Date.now() + 7 * 86400_000);
     assert.equal(await m.cleanup(Date.now() + 6 * 86400_000), 0);
     await m.cleanup(Date.now() + 8 * 86400_000);
     assert.equal(b.m.size, left);

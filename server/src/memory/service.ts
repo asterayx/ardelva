@@ -1529,6 +1529,27 @@ export class MemoryService {
     return vals.length ? Math.max(...vals) : null;
   }
 
+  /// 下一次需要 consolidateIfDue 做事的时间（对账、每日整理、更新语音识别词表）；没有要做的为 null。
+  /// DO 的 alarm 按它安排，空闲用户不用每小时醒一次
+  nextMaintenanceAt(): number | null {
+    this.ensureLoaded();
+    if (!this.memories.length) return null;
+    const now = Date.now();
+    const times: number[] = [];
+    const lastRec = Number(this.db.meta("reconcile.at") ?? NaN);
+    times.push(Number.isFinite(lastRec) ? lastRec + 20 * DAY_H : now);
+    if (this.settings.dailyConsolidate && this.personal().length >= 10) {
+      const last = this.lastConsolidation();
+      times.push(last != null ? last + 20 * DAY_H : now);
+    }
+    if (this.settings.speechUseMemory && this.memories.length >= 3) {
+      const at = Number(this.db.meta("speech.vocab.at") ?? NaN);
+      if (!Number.isFinite(at)) times.push(now);
+      else if (this.memories.some((m) => m.updated > at)) times.push(at + 12 * DAY_H);
+    }
+    return Math.min(...times);
+  }
+
   async consolidateIfDue(): Promise<void> {
     this.ensureLoaded();
     const vocab = this.refreshVocabularyIfNeeded();

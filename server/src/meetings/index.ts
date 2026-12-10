@@ -413,6 +413,14 @@ export class MeetingService {
     return next;
   }
 
+  /// 最早一段录音过了保留期的时间（alarm 按它安排清理）；永久保留或没有录音时为 null
+  nextCleanupAt(): number | null {
+    const days = this.d.settings().audioRetention;
+    if (days < 0) return null;
+    const t = this.rows<{ t: number | null }>("SELECT MIN(done_at) AS t FROM meeting_chunks WHERE status != 'pending' AND r2_key IS NOT NULL")[0]?.t ?? null;
+    return t == null ? null : Math.max(t + days * DAY, this.lastCleanup + 3600_000);
+  }
+
   async runDue(): Promise<void> {
     await this.pump();
     if (Date.now() - this.lastCleanup < 3600_000) return;
