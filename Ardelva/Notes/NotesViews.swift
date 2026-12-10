@@ -20,6 +20,26 @@ enum NotesRoute: Hashable {
     case skills
 }
 
+/// 知识库导航栈里的各个页面（知识库首页和计划页共用）
+struct NotesRouteView: View {
+    let route: NotesRoute
+    @Binding var path: [NotesRoute]
+
+    var body: some View {
+        switch route {
+        case .folder(let f): NotesFolderView(folder: f, path: $path)
+        case .note(let p): NoteDetailView(path: p, nav: $path)
+        case .tags(let t): TagsView(tag: t, path: $path)
+        case .todos: TodosView(path: $path)
+        case .agenda: MeetingAgendaView(path: $path)
+        case .tables(let start):
+            TablesView(start: start).navigationTitle(String(localized: "表格")).navigationBarTitleDisplayMode(.inline)
+        case .templates: TemplatesManagerView(open: { path.append(.note($0)) })
+        case .skills: SkillsSettingsView().navigationTitle(String(localized: "技能"))
+        }
+    }
+}
+
 struct NotesHomeView: View {
     @Environment(NotesStore.self) private var notes
     @Environment(\.horizontalSizeClass) private var hsize
@@ -31,19 +51,7 @@ struct NotesHomeView: View {
     var body: some View {
         NavigationStack(path: $path) {
             rootView
-                .navigationDestination(for: NotesRoute.self) { r in
-                    switch r {
-                    case .folder(let f): NotesFolderView(folder: f, path: $path)
-                    case .note(let p): NoteDetailView(path: p, nav: $path)
-                    case .tags(let t): TagsView(tag: t, path: $path)
-                    case .todos: TodosView(path: $path)
-                    case .agenda: MeetingAgendaView(path: $path)
-                    case .tables(let start):
-                        TablesView(start: start).navigationTitle(String(localized: "表格")).navigationBarTitleDisplayMode(.inline)
-                    case .templates: TemplatesManagerView(open: { path.append(.note($0)) })
-                    case .skills: SkillsSettingsView().navigationTitle(String(localized: "技能"))
-                    }
-                }
+                .navigationDestination(for: NotesRoute.self) { NotesRouteView(route: $0, path: $path) }
         }
         .onChange(of: notes.openPath, initial: true) {
             guard let p = notes.openPath else { return }

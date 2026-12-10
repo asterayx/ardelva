@@ -103,15 +103,7 @@ struct PlanView: View {
             #endif
             .navigationBarTitleDisplayMode(.inline)
             .mainMenuButton(title: nil)
-            .navigationDestination(for: NotesRoute.self) { r in
-                switch r {
-                case .folder(let f): NotesFolderView(folder: f, path: $path)
-                case .note(let p): NoteDetailView(path: p, nav: $path)
-                case .tags(let t): TagsView(tag: t, path: $path)
-                case .todos: TodosView(path: $path)
-                case .agenda: MeetingAgendaView(path: $path)
-                }
-            }
+            .navigationDestination(for: NotesRoute.self) { NotesRouteView(route: $0, path: $path) }
         }
         .modifier(TaskUndoBar(active: path.isEmpty))
     }
