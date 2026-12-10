@@ -91,7 +91,7 @@ struct CloudSettingsView: View {
                         cloud.updateCredentials(url: url, token: cloud.token)
                         cloud.setEnabled(on)
                     }))
-                    .disabled((!signedIn && !cloud.isActive) || runner.isLocalBusy)
+                    .disabled(!signedIn && !cloud.isActive)
                 if cloud.isActive {
                     LabeledContent("连接状态", value: cloud.connection.label)
                     if let d = cloud.lastConfigSync {
