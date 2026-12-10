@@ -313,7 +313,7 @@ struct AppSidebar: View {
 // MARK: - 左下角：账号和设置
 
 /// 侧栏最下面固定一行：头像、账号名、服务器。点了弹出账号菜单（同 Claude）：
-/// 账号、设置、语言、账号与云端、版本、退出登录
+/// 账号、设置、语言、服务器与账号、版本、退出登录
 private struct SidebarAccountBar: View {
     var active: Bool
     let open: (SettingsPane) -> Void
@@ -416,7 +416,7 @@ private struct SidebarAccountBar: View {
                 }
             }
         } label: { Label("语言", systemImage: "globe") }
-        Button { open(.account) } label: { Label("账号与云端", systemImage: "person.crop.circle") }
+        Button { open(.account) } label: { Label("服务器与账号", systemImage: "person.crop.circle") }
         Button { open(.about) } label: { Label("关于 Ardelva", systemImage: "info.circle") }
         if signedIn {
             Divider()

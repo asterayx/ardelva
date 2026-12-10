@@ -154,7 +154,7 @@ struct CloudSettingsView: View {
                 cloud.reconnectNow()
             }
         } header: {
-            Text("连接").appFont(.footnote)
+            Text("服务器连接").appFont(.footnote)
         } footer: {
             Text("""
             对话交给服务器上的 Agent 处理：手机锁屏或切到其他 App 时任务也会继续运行，完成后推送通知。\

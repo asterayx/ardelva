@@ -188,7 +188,7 @@ struct NotesFolderView: View {
                 ContentUnavailableView {
                     Label("还没有笔记", systemImage: "note.text")
                 } description: {
-                    Text("用 Markdown 记录想法，[[双链]] 连接笔记。\n对话里的回答长按可以「存为笔记」，助理也能读写你的笔记。\n\(String(localized: "笔记会和网页、其他设备同步。"))")
+                    Text("用 Markdown 记录想法，[[双链]] 连接笔记。\n对话里的回答长按可以「存为笔记」，助理也能读写你的笔记。\n笔记会和网页、其他设备同步。")
                         .appFont(.subheadline)
                 }
             }

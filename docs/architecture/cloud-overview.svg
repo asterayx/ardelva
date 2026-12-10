@@ -11,8 +11,8 @@
 <text x="48" y="138" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="15" fill="#1078C3" font-weight="700" text-anchor="start">客户端</text>
 <rect x="50" y="160" width="190" height="150" rx="10" fill="#EAF2FB" stroke="#1078C3" stroke-width="1.4"/>
 <text x="64" y="188.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="14.5" fill="#0B5A94" font-weight="700" text-anchor="start">iPhone App</text>
-<text x="64" y="214.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">云端模式：对话交给服务器</text>
-<text x="64" y="233.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">本机模式：直接调用模型</text>
+<text x="64" y="214.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">对话交给服务器的 Agent</text>
+<text x="64" y="233.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">笔记同步到本机</text>
 <text x="64" y="253.0" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">执行手机端工具：日历、</text>
 <text x="64" y="272.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12.5" fill="#4B5563" font-weight="400" text-anchor="start">提醒、定位、剪贴板…</text>
 <rect x="50" y="340" width="190" height="120" rx="10" fill="#EAF2FB" stroke="#1078C3" stroke-width="1.4"/>

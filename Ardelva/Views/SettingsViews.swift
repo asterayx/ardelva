@@ -222,7 +222,7 @@ enum SettingsPane: String, CaseIterable, Identifiable {
     var title: LocalizedStringKey {
         switch self {
         case .general: return "通用"
-        case .account: return "账号与云端"
+        case .account: return "服务器与账号"
         case .assistant: return "助理"
         case .models: return "模型与服务"
         case .tools: return "工具"
