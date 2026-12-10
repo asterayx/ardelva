@@ -141,3 +141,13 @@ export interface TableEmbedResult {
   /// 给 App 编辑器显示的 Markdown
   markdown: string;
 }
+
+export interface FormulaSuggestion {
+  formula: string;
+  /// 建议的列名
+  name: string;
+  /// 一句话说明公式在算什么
+  explain: string;
+  /// 用前几行试算的结果
+  preview: { title: string; value: string }[];
+}

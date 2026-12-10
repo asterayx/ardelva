@@ -7,16 +7,19 @@ import { createPortal } from "react-dom";
 import { Link, useLocation, useSearch } from "wouter";
 import {
   Table2, ListFilter, ArrowUpDown, EyeOff, Eye, Plus, Trash2,
-  Ellipsis, Maximize2, Download, Upload, Search, X, Pencil, RotateCcw, ArrowUp, ArrowDown, Check, FileText, Copy, ChevronLeft,
+  Ellipsis, Maximize2, Download, Upload, Search, X, Pencil, RotateCcw, ArrowUp, ArrowDown, Check, FileText, Copy, ChevronLeft, Sparkles,
 } from "lucide-react";
-import { Tables, useTablesVersion, type CellValue, type Choice, type Column, type ColumnType, type FilterOp, type LinkRef, type RowOut, type TableMeta, type TableView, type ViewFilter, type ViewSort } from "../lib/tables";
+import { Tables, tableHost, useTablesVersion, type CellValue, type Choice, type FormulaSuggestion, type ImportPreview, type Column, type ColumnType, type FilterOp, type LinkRef, type RowOut, type TableMeta, type TableView, type ViewFilter, type ViewSort } from "../lib/tables";
 import { CellView, TYPE_ICON, formatValue } from "./TableCells";
+import { ImportDialog } from "./TableImport";
+import { AddRowsDialog, TableAgentPanel, type TableAgentRequest } from "./TableAgent";
 import { tableEmbedSource } from "../../src/tables/embed";
 import { CHOICE_COLORS, COLUMN_TYPES } from "../../src/tables/types";
 import { Modal, TopBar, Toggle, errorText, formatTime, toast, useConfirm, useContextMenu } from "./common";
 import { t, lang } from "../lib/i18n";
 
 const PAGE = 300;
+const AGENT_KEY = "ardelva.tableAgent";
 
 const typeLabel = (k: ColumnType) => ({
   text: t("文本"), number: t("数字"), date: t("日期"), select: t("单选"), multi: t("多选"), checkbox: t("勾选"), relation: t("关联"), formula: t("公式"),
@@ -67,14 +70,13 @@ function TablesHome({ menu }: { menu: ReactNode }) {
   const load = useCallback(() => { Tables.list().then(setData).catch((e) => setError(errorText(e))); }, []);
   useEffect(load, [load, version]);
 
+  /// 先看预览，调整（或请助理整理）后再导入
+  const [importing, setImporting] = useState<{ file: File; preview: ImportPreview } | null>(null);
   const importFile = async (f: File | undefined) => {
     if (!f) return;
     setBusy(true);
-    try {
-      const tb = await Tables.importNew(f);
-      toast(t("已导入 {n} 行", { n: tb.rows }));
-      navigate(`/tables/${tb.id}`);
-    } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+    setError(null);
+    try { setImporting({ file: f, preview: await Tables.importPreview(f) }); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
 
   return (
@@ -94,6 +96,8 @@ function TablesHome({ menu }: { menu: ReactNode }) {
             <input ref={file} type="file" accept=".csv,.tsv,.txt,.xlsx" hidden onChange={(e) => { void importFile(e.target.files?.[0]); e.target.value = ""; }} />
           </div>
           {error && <p className="error-text">{error}</p>}
+          {importing && <ImportDialog file={importing.file} preview={importing.preview} onClose={() => setImporting(null)}
+            onDone={(tb) => { setImporting(null); toast(t("已导入 {n} 行", { n: tb.rows })); navigate(`/tables/${tb.id}`); }} />}
           <div className="list">
             {data && data.tables.length === 0 && <div className="empty">{t("还没有表格。新建一张，或者导入 CSV / Excel 文件。")}</div>}
             {data?.tables.map((tb) => (
@@ -180,6 +184,10 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const [colDialog, setColDialog] = useState<{ column?: Column; after?: string } | null>(null);
   const [pop, setPop] = useState<{ kind: "filter" | "sort" | "fields"; anchor: HTMLElement } | null>(null);
   const [editingName, setEditingName] = useState(false);
+  const [agentOpen, setAgentOpenState] = useState(() => tableHost.agent && localStorage.getItem(AGENT_KEY) === "1");
+  const setAgentOpen = (on: boolean) => { setAgentOpenState(on); localStorage.setItem(AGENT_KEY, on ? "1" : "0"); };
+  const [agentReq, setAgentReq] = useState<TableAgentRequest | null>(null);
+  const [addRows, setAddRows] = useState(false);
   const confirm = useConfirm();
   const ctx = useContextMenu();
   const file = useRef<HTMLInputElement>(null);
@@ -288,6 +296,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       { label: t("导出 Excel"), icon: Download, run: () => void Tables.download(id, "xlsx", view?.id, meta.name).catch((e) => toast(errorText(e))) },
       { label: t("导出 CSV"), icon: Download, run: () => void Tables.download(id, "csv", view?.id, meta.name).catch((e) => toast(errorText(e))) },
       { label: t("从 CSV / Excel 追加行"), icon: Upload, run: () => file.current?.click() },
+      ...(tableHost.agent ? [{ label: t("让助理添加行…"), icon: Sparkles, run: () => setAddRows(true) }] : []),
       "-",
       { label: t("改名"), icon: Pencil, run: () => setEditingName(true) },
       {
@@ -333,6 +342,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
             : <span className="dt-name" onDoubleClick={() => setEditingName(true)} title={t("双击改名")}>{meta.name}</span>}
         </span>
       } />
+      <div className="dt-body">
       <div className="dt-screen">
         <div className="dt-views">
           {meta.views.map((v) => (
@@ -356,6 +366,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           <span style={{ flex: 1 }} />
           {selected.size > 0 && <button className="btn sm danger" onClick={deleteSelected}><Trash2 size={14} />{t("删除 {n} 行", { n: selected.size })}</button>}
           <button className="btn sm" onClick={addRow}><Plus size={14} />{t("新建行")}</button>
+          {tableHost.agent && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title={t("问助理")} aria-label={t("问助理")} aria-pressed={agentOpen} onClick={() => setAgentOpen(!agentOpen)}><Sparkles size={16} /></button>}
           <button className="icon-btn" onClick={(e) => moreMenu(e.currentTarget)} aria-label={t("更多")} title={t("更多")}><Ellipsis size={16} /></button>
           <input ref={file} type="file" accept=".csv,.tsv,.txt,.xlsx" hidden onChange={async (e) => {
             const f = e.target.files?.[0];
@@ -392,6 +403,11 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           {rows.length < total && <button className="btn sm ghost" onClick={() => setPages(pages + 1)}>{t("再显示 {n} 行", { n: Math.min(PAGE, total - rows.length) })}</button>}
         </div>
       </div>
+      {agentOpen && <TableAgentPanel table={meta} view={view} selected={[...selected]} onClearSelected={() => setSelected(new Set())}
+        onClose={() => setAgentOpen(false)} request={agentReq} />}
+      </div>
+      {addRows && <AddRowsDialog table={meta} onClose={() => setAddRows(false)}
+        onSubmit={(prompt, attachments) => { setAddRows(false); setAgentOpen(true); setAgentReq({ seq: Date.now(), prompt, attachments }); }} />}
       {pop?.kind === "filter" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={480}><FilterEditor table={meta} view={view} onChange={(p) => { setView(p); setPages(1); }} /></Popover>}
       {pop?.kind === "sort" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={360}><SortEditor table={meta} view={view} onChange={(p) => setView(p)} /></Popover>}
       {pop?.kind === "fields" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={280}>
@@ -808,6 +824,9 @@ function ColumnDialog({ table, tables, column, after, onClose, onSaved }: {
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const formulaRef = useRef<HTMLTextAreaElement>(null);
+  const [ask, setAsk] = useState("");
+  const [asking, setAsking] = useState(false);
+  const [suggestion, setSuggestion] = useState<FormulaSuggestion | null>(null);
   const isFirst = table.columns[0]?.id === column?.id || (!editing && table.columns.length === 0);
   const relTarget = editing && column?.type === "relation" && type === "relation";
 
@@ -836,6 +855,19 @@ function ColumnDialog({ table, tables, column, after, onClose, onSaved }: {
     const next = formula.slice(0, a) + s + formula.slice(b);
     setFormula(next);
     requestAnimationFrame(() => { el.focus(); el.setSelectionRange(a + s.length, a + s.length); });
+  };
+
+  /// 一句话写公式：模型写好、服务器校验并用前几行试算，填进公式框；名字没填时顺便填上
+  const suggest = async () => {
+    if (!ask.trim() || asking) return;
+    setAsking(true);
+    setError(null);
+    try {
+      const r = await Tables.suggestFormula(table.id, ask, editing && column?.type === "formula" ? column.id : undefined);
+      setFormula(r.formula);
+      if (!name.trim()) setName(r.name);
+      setSuggestion(r);
+    } catch (e) { setError(errorText(e)); } finally { setAsking(false); }
   };
 
   const types = COLUMN_TYPES.filter((k) => !(isFirst && k === "relation"));
@@ -902,6 +934,20 @@ function ColumnDialog({ table, tables, column, after, onClose, onSaved }: {
 
       {type === "formula" && (
         <div className="field"><span>{t("公式")}</span>
+          <div className="dt-ask">
+            <Sparkles size={14} />
+            <input className="input" value={ask} onChange={(e) => setAsk(e.target.value)} placeholder={t("用一句话说要算什么，例如：单价乘数量，打八折")}
+              onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); void suggest(); } }} />
+            <button type="button" className="btn sm" disabled={!ask.trim() || asking} onClick={() => void suggest()}>{asking ? t("正在写…") : t("写公式")}</button>
+          </div>
+          {suggestion && suggestion.formula === formula && (
+            <div className="dt-suggest">
+              {suggestion.explain && <p>{suggestion.explain}</p>}
+              {suggestion.preview.length > 0 && (
+                <table><tbody>{suggestion.preview.map((p, i) => <tr key={i}><td>{p.title || t("（无名称）")}</td><td>{p.value || "—"}</td></tr>)}</tbody></table>
+              )}
+            </div>
+          )}
           <textarea ref={formulaRef} className="textarea dt-formula" rows={3} value={formula} spellCheck={false} onChange={(e) => setFormula(e.target.value)} placeholder="{单价} * {数量}" />
           <div className="dt-chips dt-formula-cols">
             {table.columns.filter((c) => c.id !== column?.id).map((c) => <button key={c.id} type="button" className="dt-chip c-gray" onClick={() => insert(`{${c.name}}`)}>{c.name}</button>)}

@@ -29,6 +29,7 @@ const useLocation = (): [string, (to: string, opts?: { replace?: boolean }) => v
 
 tableHost.open = (href) => go(href);
 tableHost.save = (path, filename) => post("download", { path, filename });
+tableHost.agent = false;
 
 function App() {
   return (

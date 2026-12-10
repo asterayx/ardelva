@@ -248,7 +248,7 @@ function SideConversations({ activeId }: { activeId?: string }) {
               title={inNote(c) ? t("在「{path}」的助理面板里开始的对话", { path: c.subject!.path }) : c.title || t("新对话")}>
               {runs[c.id] ? <i className="live-dot" title={t("正在运行")} /> : unread[c.id] ? <i className="unread-dot" title={t("有新回复")} /> : <span className="dot-space" />}
               <span className="side-conv-title">{c.title || t("新对话")}</span>
-              {inNote(c) && <FileText size={12} className="side-conv-note" aria-label={noteTitle(c.subject!.path)} />}
+              {inNote(c) && (c.subject!.kind === "table" ? <Table2 size={12} className="side-conv-note" aria-label={c.subject!.path} /> : <FileText size={12} className="side-conv-note" aria-label={noteTitle(c.subject!.path)} />)}
             </Link>
           ))}
         </section>

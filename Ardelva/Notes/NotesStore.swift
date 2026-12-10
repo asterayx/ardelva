@@ -532,6 +532,8 @@ final class NotesStore {
 
     /// 对话关联的笔记现在在哪：先按服务器 id 找（改过名也能找到），再按路径
     func localPath(for subject: ConversationSubject) -> String? {
+        // 表格页里开始的对话关联的是表格，不是笔记
+        guard subject.kind != "table" else { return nil }
         if let e = state.entries[subject.id], exists(e.path) { return e.path }
         return exists(subject.path) ? subject.path : nil
     }

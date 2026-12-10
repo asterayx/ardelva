@@ -9,9 +9,10 @@ import { normalizeDate, parseNumber, formatNumber, resolveFilterValue } from "..
 import { parseCSV, toCSV, inferType } from "../src/tables/csv";
 import type { Column } from "../src/tables/types";
 
-function service(notes: Record<string, { title: string; path: string }> = {}) {
+function service(notes: Record<string, { title: string; path: string }> = {}, complete?: (system: string, user: string) => Promise<string>) {
   const events: (string | null)[] = [];
   const svc = new TablesService({
+    complete,
     sql: fakeSql(),
     changed: (id) => events.push(id),
     timeZone: () => "Asia/Shanghai",
@@ -355,4 +356,90 @@ test("笔记里的 ```table 块：解析、视图、列、行数、写错的地�
   assert.equal(missing.table, null);
   assert.deepEqual(missing.errors, ["没有找到表格「没有这张」"]);
   assert.equal(svc.embed("").errors[0], "写上要嵌入的表格名");
+});
+
+test("表格页助理的上下文：表结构、视图、勾选的行", () => {
+  const { svc } = service();
+  assert.equal(svc.contextFor({}), "");
+  const t = svc.createTable({ name: "客户", columns: [{ name: "名称", type: "text" }, { name: "规模", type: "number" }] });
+  svc.insertRows(t.id, [{ 名称: "甲", 规模: 10 }, { 名称: "乙", 规模: 200 }, { 名称: "丙", 规模: 3000 }]);
+  const rows = svc.query(t.id, {}).rows;
+  const view = { id: "vbig", name: "大客户", filters: [{ column: t.columns[1].id, op: "gte" as const, value: 100 }], sorts: [], hidden: [] };
+  svc.updateTable(t.id, { views: [...svc.get(t.id)!.views, view] });
+
+  const plain = svc.contextFor({ table: { id: t.id, name: "客户" } });
+  assert.match(plain, /用户正在看表格「客户」/);
+  assert.match(plain, /- 规模：数字/);
+  assert.match(plain, /全部 3 行/);
+
+  const inView = svc.contextFor({ table: { id: t.id, name: "客户", view: "vbig" } });
+  assert.match(inView, /当前视图「大客户」，筛选：规模 ≥ 100/);
+  assert.match(inView, /全部 2 行/);
+  assert.doesNotMatch(inView.split("<rows>")[1], /甲/);
+
+  const picked = svc.contextFor({ table: { id: t.id, name: "客户", rows: [rows[0].id] } });
+  assert.match(picked, /勾选了这 1 行/);
+  assert.doesNotMatch(picked.split("<rows>")[1], /乙/);
+
+  assert.match(svc.contextFor({ table: { id: "nope", name: "旧表" } }), /已经不存在/);
+});
+
+test("一句话写公式：校验、写错时重试一次、试算", async () => {
+  const replies = [
+    '{"formula": "{单价}*{件数}", "name": "金额"}',
+    '好的：```json\n{"formula": "={单价}*{数量}", "name": "金额", "explain": "单价乘数量"}\n```',
+  ];
+  const asks: string[] = [];
+  const { svc } = service({}, async (_s, u) => { asks.push(u); return replies.shift() ?? "{}"; });
+  const t = svc.createTable({ name: "订单", columns: [{ name: "名称", type: "text" }, { name: "单价", type: "number" }, { name: "数量", type: "number" }] });
+  svc.insertRows(t.id, [{ 名称: "A", 单价: 2.5, 数量: 4 }, { 名称: "B", 单价: 3 }]);
+  const r = await svc.suggestFormula(t.id, "单价乘以数量");
+  assert.equal(r.formula, "{单价}*{数量}");
+  assert.equal(r.name, "金额");
+  assert.equal(r.explain, "单价乘数量");
+  assert.deepEqual(r.preview, [{ title: "A", value: "10" }, { title: "B", value: "0" }]);
+  assert.equal(asks.length, 2);
+  assert.match(asks[1], /件数/);
+  assert.equal(svc.get(t.id)!.columns.length, 3);
+
+  await assert.rejects(svc.suggestFormula(t.id, "乱来"), /没能写出可用的公式/);
+  await assert.rejects(service().svc.suggestFormula(t.id, "x"), /没有可用的模型/);
+});
+
+test("导入预览和整理方案：找表头、跳过合计、按方案导入、助理的方案先校验", async () => {
+  const { previewOf, checkPlan, applyPlan } = await import("../src/tables/importPlan");
+  const rows = [
+    ["2026 年销售报表", "", ""],
+    ["", "", ""],
+    ["客户", "金额", "备注"],
+    ["甲", "1,200", ""],
+    ["乙", "300", ""],
+    ["", "", ""],
+    ["合计", "1500", ""],
+  ];
+  const p = previewOf("销售", rows);
+  assert.equal(p.plan.headerRow, 2);
+  assert.equal(p.width, 3);
+  assert.deepEqual(p.plan.columns.map((c) => [c.name, c.keep]), [["客户", true], ["金额", true], ["备注", true]]);
+
+  assert.throws(() => checkPlan({ headerRow: 99, columns: [] }, 7, 3), /headerRow/);
+  assert.throws(() => checkPlan({ headerRow: 2, columns: [{ source: 0 }, { source: 0 }] }, 7, 3), /两次/);
+  assert.throws(() => checkPlan({ headerRow: 2, columns: [{ source: 0, keep: false }] }, 7, 3), /至少/);
+  const plan = checkPlan({ name: "销售", headerRow: 2, skipWhen: ["合计"], columns: [{ source: 1, name: "金额", type: "number" }, { source: 0, name: "客户", type: "relation" }, { source: 2, name: "备注", keep: false }] }, 7, 3);
+  assert.equal(plan.columns[1].type, "text");
+  const { columns, matrix } = applyPlan(rows, plan);
+  assert.deepEqual(columns.map((c) => c.name), ["金额", "客户"]);
+  assert.deepEqual(matrix, [["金额", "客户"], ["1,200", "甲"], ["300", "乙"]]);
+
+  let reply = '{"headerRow": 2, "skipWhen": ["合计"], "columns": [{"source": 0, "name": "客户", "type": "text"}, {"source": 1, "name": "金额", "type": "number"}], "note": "去掉了标题和合计"}';
+  const { svc } = service({}, async () => reply);
+  const suggested = await svc.suggestImportPlan(p);
+  assert.equal(suggested.name, "销售");
+  assert.equal(suggested.note, "去掉了标题和合计");
+  assert.deepEqual(suggested.columns.find((c) => c.source === 2), { source: 2, name: "备注", type: "text", keep: false });
+  const t = svc.importWithPlan(rows, suggested);
+  assert.equal(t.rows, 2);
+  assert.deepEqual(svc.query(t.id, {}).rows.map((r) => r.values[t.columns[1].id]), [1200, 300]);
+  reply = "不知道";
+  await assert.rejects(svc.suggestImportPlan(p), /没能整理出可用的方案/);
 });

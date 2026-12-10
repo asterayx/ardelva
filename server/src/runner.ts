@@ -102,7 +102,9 @@ export class Runner {
     let conv = this.store.conversation(convId);
     if (!conv) {
       const n = user.context?.note;
-      conv = this.store.createConversation(convId, this.t("新对话"), n?.id && n.path ? { kind: "note", id: n.id, path: n.path, via: user.context?.source === "home" ? "home" : "note" } : null);
+      const tb = user.context?.table;
+      conv = this.store.createConversation(convId, this.t("新对话"), n?.id && n.path ? { kind: "note", id: n.id, path: n.path, via: user.context?.source === "home" ? "home" : "note" }
+        : tb?.id ? { kind: "table", id: tb.id, path: tb.name || tb.id } : null);
       this.h.emit({ type: "conversation", conversation: conv });
     }
     user.role = "user";

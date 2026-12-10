@@ -3,9 +3,11 @@ import { create } from "zustand";
 import { navigate } from "wouter/use-browser-location";
 import { api, auth, APIError } from "./api";
 import { t } from "./i18n";
-import type { Column, QueryResult, RowOut, TableEmbedResult, TableMeta, TableView, ViewFilter, ViewSort } from "../../src/tables/types";
+import type { ImportPlan, ImportPreview } from "../../src/tables/importPlan";
+import type { Column, FormulaSuggestion, QueryResult, RowOut, TableEmbedResult, TableMeta, TableView, ViewFilter, ViewSort } from "../../src/tables/types";
 
-export type { Column, ColumnType, Choice, QueryResult, RowOut, TableMeta, TableView, ViewFilter, ViewSort, FilterOp, CellValue, LinkRef, TableEmbedResult } from "../../src/tables/types";
+export type { Column, ColumnType, Choice, QueryResult, RowOut, TableMeta, TableView, ViewFilter, ViewSort, FilterOp, CellValue, LinkRef, TableEmbedResult, FormulaSuggestion } from "../../src/tables/types";
+export type { ImportPlan, ImportPreview } from "../../src/tables/importPlan";
 
 /// 收到 tables_changed 时递增：list 是表格清单，tables[id] 是某张表的内容
 export const useTablesVersion = create<{ list: number; tables: Record<string, number>; bump(id: string | null): void }>((set) => ({
@@ -22,9 +24,12 @@ export const tableHost: {
   open: (href: string) => void;
   /// 设了就由它下载（path 是 /api 后面的部分）
   save: ((path: string, filename: string) => void) | null;
+  /// 表格页带不带助理侧栏（App 里的内置表格页不带，助理在 App 自己的界面里）
+  agent: boolean;
 } = {
   open: (href) => navigate(href),
   save: null,
+  agent: true,
 };
 
 async function upload<T>(path: string, file: File): Promise<T> {
@@ -43,6 +48,7 @@ export const Tables = {
   list: () => api<{ tables: TableMeta[]; trash: TableMeta[]; seq: number }>("GET", "/tables"),
   /// 笔记里的 ```table 块
   embed: (source: string) => api<TableEmbedResult>("POST", "/tables/embed", { source }),
+  suggestFormula: (id: string, prompt: string, column?: string) => api<FormulaSuggestion>("POST", `/tables/${enc(id)}/formula/suggest`, { prompt, column }),
   get: (id: string) => api<TableMeta>("GET", `/tables/${enc(id)}`),
   create: (b: { name: string; description?: string; columns?: Partial<Column>[] }) => api<TableMeta>("POST", "/tables", b),
   update: (id: string, b: { name?: string; description?: string; views?: TableView[] }) => api<TableMeta>("PATCH", `/tables/${enc(id)}`, b),
@@ -63,6 +69,12 @@ export const Tables = {
   backlinks: (noteId: string) => api<{ links: { table: string; tableName: string; column: string; columnName: string; rows: { id: string; title: string }[] }[] }>("GET", `/tables/backlinks?note=${enc(noteId)}`),
   /// 新建一张表并导入 CSV / Excel
   importNew: (file: File) => upload<TableMeta>(`/tables/import?filename=${enc(file.name)}`, file),
+  /// 导入前预览（前几行、最后几行和猜的方案）
+  importPreview: (file: File) => upload<ImportPreview>(`/tables/import/preview?filename=${enc(file.name)}`, file),
+  /// 请助理看预览提整理方案
+  suggestImport: (preview: ImportPreview) => api<ImportPlan>("POST", "/tables/import/suggest", { preview }),
+  /// 按方案导入成新表
+  importPlan: (file: File, plan: ImportPlan) => upload<TableMeta>(`/tables/import?filename=${enc(file.name)}&plan=${enc(JSON.stringify({ ...plan, note: undefined }))}`, file),
   /// 往已有的表里追加
   importInto: (id: string, file: File) => upload<{ added: number; skippedCells: number; unknownColumns: string[] }>(`/tables/${enc(id)}/import?filename=${enc(file.name)}`, file),
   /// 下载导出的文件（要带登录信息，所以先取回来再存）

@@ -203,7 +203,8 @@ export interface ChatMessage {
 
 /// 对话关联的对象（在笔记的 Agent 侧栏里开始的对话）
 export interface ConversationSubject {
-  kind: "note"; id: string; path: string;
+  /// note = 笔记的助理面板；table = 表格页的助理面板（id 是表格 id，path 是表格名）
+  kind: "note" | "table"; id: string; path: string;
   /// 从哪里开始的：home = 首页（今日手帐）的对话；note = 在笔记的助理面板里开始的。首页只接着 home 的对话
   via?: "home" | "note" | null;
 }
@@ -223,6 +224,8 @@ export interface MessageContext {
   files?: string[] | null;
   /// 从哪里发的：home = 首页（今日手帐），消息已经作为随手记记进了 note
   source?: "home" | null;
+  /// 在表格页的助理面板里发的：哪张表、哪个视图、选中了哪些行（服务端附上表结构和选中的行）
+  table?: { id: string; name: string; view?: string | null; rows?: string[] | null } | null;
 }
 
 export interface Conversation { id: string; title: string; createdAt: number; updatedAt: number; subject?: ConversationSubject | null }

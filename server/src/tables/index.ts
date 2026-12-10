@@ -8,6 +8,7 @@
 // - 每次变化分配一个递增的 seq（表和行共用），客户端可以按 seq 增量拉取；改一行只写传上来的那几格（按格合并，后写的为准）。
 // - 助理用 table_* 工具查询和写入；查询是结构化的条件（筛选、排序、分组汇总），由服务器执行，不让模型写 SQL。
 import type { AgentToolDef, ToolContext } from "../tool";
+import type { MessageContext } from "../protocol";
 import { ToolError, argNumber, argString } from "../tool";
 import { localParts } from "../tasks";
 import { makeXlsx } from "../export/xlsx";
@@ -16,10 +17,11 @@ import { formulaDeps, parseFormula, rewriteRefs, FormulaError, isErr, toText, ty
 import { AGG_FNS, Engine, TableError, aggregate, findColumn, isComputed, needColumn, nextChoiceColor, normalizeValue, type AggFn, type DataSource, type NormalizeCtx } from "./engine";
 import { inferType, parseCSV, toCSV } from "./csv";
 import { parseTableEmbed } from "./embed";
+import { PLAN_SYSTEM, applyPlan, checkPlan, planPrompt, previewOf, type ImportPlan, type ImportPreview } from "./importPlan";
 import { trError } from "../i18n";
 import {
   COLUMN_TYPES, FILTER_OPS, LIMITS, type CellValue, type Choice, type Column, type ColumnType, type QueryResult, type RowOut,
-  type TableMeta, type TableRow, type TableView, type ViewFilter, type ViewSort, type TableEmbedResult,
+  type TableMeta, type TableRow, type TableView, type ViewFilter, type ViewSort, type TableEmbedResult, type FormulaSuggestion, type FilterOp,
 } from "./types";
 
 export { TableError } from "./engine";
@@ -38,7 +40,10 @@ export interface TablesDeps {
   readBlob?: (key: string) => Promise<Uint8Array | null>;
   /// 账号语言：新建表格时默认的列名、视图名
   lang?: () => "zh" | "en";
+  /// 调一次模型（一句话写公式、整理导入的表格）；没有时这些功能不可用
+  complete?: (system: string, user: string, signal?: AbortSignal) => Promise<string>;
 }
+
 
 type TableRowDB = { id: string; name: string; description: string; columns: string; views: string; rev: number; seq: number; created: number; mtime: number; deleted: number };
 type RowDB = { id: string; table_id: string; ord: number; data: string; rev: number; seq: number; created: number; mtime: number; deleted: number };
@@ -966,6 +971,56 @@ export class TablesService {
     return this.get(t.id)!;
   }
 
+  /// 导入前的预览：前几行、最后几行和程序猜的方案
+  importPreview(name: string, rows: string[][]): ImportPreview {
+    if (!rows.length) throw new TableError("文件是空的");
+    return previewOf(name, rows, this.word("列"));
+  }
+
+  /// 按方案新建表格导入（方案来自预览对话框，用户可能改过、也可能是助理提的）
+  importWithPlan(rows: string[][], raw: unknown): TableMeta {
+    let plan: ImportPlan;
+    try { plan = checkPlan(raw, rows.length, Math.max(1, ...rows.slice(0, 200).map((r) => r.length))); } catch (e) { throw new TableError(`导入方案有问题：${(e as Error).message}`); }
+    const { columns, matrix } = applyPlan(rows, plan);
+    const t = this.createTable({ name: plan.name || this.word("未命名表格"), columns });
+    this.appendMatrix(t.id, matrix);
+    return this.get(t.id)!;
+  }
+
+  /// 请模型看预览提一个整理方案（表头、跳过的行、列名、类型、去掉的列）；方案不合格时把问题告诉它再试一次
+  async suggestImportPlan(preview: ImportPreview, signal?: AbortSignal): Promise<ImportPlan> {
+    const complete = this.d.complete;
+    if (!complete) throw new TableError("没有可用的模型，不能自动整理", 409);
+    if (!preview || !Array.isArray(preview.sample) || !preview.sample.length || !(preview.totalRows > 0) || !(preview.width > 0)) throw new TableError("预览数据不完整");
+    const clean: ImportPreview = {
+      totalRows: Math.floor(preview.totalRows), width: Math.min(LIMITS.columns, Math.floor(preview.width)), plan: preview.plan,
+      sample: preview.sample.slice(0, 40).map((r) => ({ index: Number(r.index) || 0, cells: (Array.isArray(r.cells) ? r.cells : []).slice(0, LIMITS.columns).map((c) => String(c ?? "").slice(0, 200)) })),
+    };
+    const system = `${PLAN_SYSTEM}\n${this.d.lang?.() === "en" ? "Write note in English; keep column names in the file's language unless they are unreadable." : "note 用中文。"}`;
+    const base = planPrompt(clean);
+    let user = base;
+    let lastError = "";
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let text: string;
+      try { text = await complete(system, user, signal); } catch (e) {
+        const st = (e as { status?: number }).status;
+        throw new TableError(e instanceof Error ? e.message : String(e), st && st >= 400 && st < 600 ? st : 502);
+      }
+      try {
+        const raw = JSON.parse((/\{[\s\S]*\}/.exec(text) ?? [""])[0]);
+        const plan = checkPlan(raw, clean.totalRows, clean.width);
+        // 模型漏掉的列补上（不要）；名字没给就用原来的
+        for (const c of clean.plan?.columns ?? []) if (!plan.columns.some((x) => x.source === c.source)) plan.columns.push({ ...c, keep: false });
+        if (!plan.name) plan.name = clean.plan?.name ?? "";
+        return plan;
+      } catch (e) {
+        lastError = e instanceof SyntaxError ? "不是合法的 JSON" : (e as Error).message;
+      }
+      user = `${base}\n\n上次给的是：${text.trim().slice(0, 2000)}\n问题：${lastError}。请改正，只输出 JSON。`;
+    }
+    throw new TableError(`没能整理出可用的方案（${lastError}）`, 422);
+  }
+
   /// 往已有的表里追加（按列名对应，没有对应的列跳过）；值不合格的格子留空，返回跳过的格子数
   appendMatrix(tableId: string, rows: string[][]): { added: number; skippedCells: number; unknownColumns: string[] } {
     const t = this.need(tableId);
@@ -1012,6 +1067,107 @@ export class TablesService {
     });
     if (all.length > max) lines.push(`…还有 ${all.length - max} 张，用 table_list 查看全部`);
     return `用户现有的表格：\n${lines.join("\n")}`;
+  }
+
+  /// 表格页助理面板发来的消息：这张表的结构、当前视图、勾选的行（小表连数据一起给）
+  contextFor(ctx: MessageContext): string {
+    const ref = ctx.table;
+    if (!ref?.id) return "";
+    const en = this.d.lang?.() === "en";
+    const t = this.get(ref.id);
+    if (!t) {
+      return en
+        ? `The user sent this message from the page of the table "${ref.name}", but that table no longer exists (it may have been deleted).`
+        : `用户是在表格「${ref.name}」的页面上发的这条消息，但这张表已经不存在了（可能被删除了）。`;
+    }
+    const out: string[] = [en
+      ? `The user is looking at the table "${t.name}" and sent this message from the assistant panel next to it. "This table" or "here" means this table. Look data up with table_query (table: "${t.name}") instead of guessing; change rows with table_insert / table_update and the structure with table_alter. After changing anything, say briefly what changed.`
+      : `用户正在看表格「${t.name}」，这条消息是在表格页旁边的助理面板里发的。说「这张表」「这里」时指的就是它。需要数据时用 table_query（table 写「${t.name}」）去查，不要凭印象；改数据用 table_insert / table_update，改结构用 table_alter。改了之后用一两句话说明改了什么。`];
+    out.push(this.describe(t));
+    const view = ref.view ? t.views.find((v) => v.id === ref.view) ?? null : null;
+    if (view && (view.filters.length || view.sorts.length || view.id !== t.views[0]?.id)) {
+      const name = (id: string) => t.columns.find((c) => c.id === id)?.name ?? id;
+      const ops: Record<FilterOp, string> = { eq: "=", ne: "≠", gt: ">", gte: "≥", lt: "<", lte: "≤", contains: "包含", not_contains: "不包含", empty: "为空", not_empty: "不为空", in: "是其中之一" };
+      const f = view.filters.map((x) => `${name(x.column)} ${ops[x.op] ?? x.op}${x.op === "empty" || x.op === "not_empty" ? "" : ` ${Array.isArray(x.value) ? x.value.join("、") : String(x.value ?? "")}`}`);
+      const so = view.sorts.map((x) => `${name(x.column)}${x.desc ? "降序" : "升序"}`);
+      out.push(`当前视图「${view.name}」${f.length ? `，筛选：${f.join(view.match === "any" ? " 或 " : " 且 ")}` : ""}${so.length ? `，排序：${so.join("、")}` : ""}。用户说「现在看到的」「这些」时指这个视图里的行。`);
+    }
+    const cols = t.columns.slice(0, 30);
+    const picked = (ref.rows ?? []).slice(0, 50);
+    if (picked.length) {
+      const rows = this.query(t.id, { ids: picked, limit: 50 }).rows;
+      out.push(`${en ? `The user selected these ${rows.length} rows; the question is most likely about them:` : `用户勾选了这 ${rows.length} 行，问题多半是针对它们的：`}\n<rows>\n${this.rowsText(t, rows, cols)}\n</rows>`);
+      if ((ref.rows ?? []).length > 50) out.push(`（还勾选了另外 ${(ref.rows ?? []).length - 50} 行，没有列出）`);
+    } else {
+      const q = this.query(t.id, { view: view?.id, limit: 30 });
+      if (q.total > 0 && q.total <= 30) out.push(`${en ? "All rows in the current view:" : `当前视图里的全部 ${q.total} 行：`}\n<rows>\n${this.rowsText(t, q.rows, cols)}\n</rows>`);
+      else if (q.total > 30) out.push(en ? `The current view has ${q.total} rows; use table_query to look at them.` : `当前视图有 ${q.total} 行，需要时用 table_query 查。`);
+      else out.push(en ? "The table has no rows yet." : "这张表还没有数据。");
+    }
+    return out.join("\n\n");
+  }
+
+  // MARK: 一句话写公式
+
+  /// 用户说想算什么，请模型写成公式；解析不了就把错误告诉模型再试一次。column 是正在编辑的公式列（新列不传）
+  async suggestFormula(tableId: string, prompt: string, opts: { column?: string; signal?: AbortSignal } = {}): Promise<FormulaSuggestion> {
+    const complete = this.d.complete;
+    if (!complete) throw new TableError("没有可用的模型，不能自动写公式", 409);
+    const ask = prompt.trim().slice(0, 2000);
+    if (!ask) throw new TableError("先说说这一列要算什么");
+    const t = this.need(tableId);
+    const editing = opts.column ? t.columns.find((c) => c.id === opts.column) ?? null : null;
+    const en = this.d.lang?.() === "en";
+    const others = t.columns.filter((c) => c.id !== editing?.id);
+    // 关联到的表也说明一下，公式可以经关联列取它们的列
+    const related = new Set<string>();
+    for (const c of others) if (c.type === "relation" && c.target && "table" in c.target && c.target.table !== t.id) related.add(c.target.table);
+    const sample = this.query(t.id, { limit: 3 }).rows;
+    const parts = [
+      this.describe({ ...t, columns: others }),
+      ...[...related].map((id) => this.get(id)).filter((x): x is TableMeta => !!x).map((x) => this.describe(x)),
+      sample.length ? `前几行：\n${this.rowsText(t, sample, others.slice(0, 20))}` : "",
+      editing?.formula ? `这一列现在的公式：${editing.formula}` : "",
+      `要算的：${ask}`,
+    ].filter(Boolean);
+    const system = [
+      "你帮用户给表格写公式列。只输出一个 JSON 对象，不要别的文字：{\"formula\": \"...\", \"name\": \"列名\", \"explain\": \"一句话说明\"}。",
+      "公式写法：列名写在花括号里，例如 {单价}*{数量}；关联列取目标表的列写 {关联列.列名}，得到一组值，配合 SUM AVERAGE MIN MAX COUNT COUNTA JOIN 使用。",
+      "文字用双引号，& 连接文字；比较 = <> > >= < <=；日期相减得到天数，日期加数字是往后推几天。",
+      "函数：IF(条件,是,否) IFS(条件1,值1,条件2,值2,…) SWITCH(值,情况1,结果1,…,默认) AND OR NOT IFERROR ISBLANK SUM AVERAGE MIN MAX COUNT COUNTA ROUND(x,位数) ROUNDUP ROUNDDOWN ABS INT MOD POWER SQRT CONCAT JOIN(列表,分隔) LEN UPPER LOWER TRIM LEFT RIGHT MID FIND SUBSTITUTE CONTAINS(文字,找的) TEXT VALUE TODAY() NOW() DATE(年,月,日) YEAR MONTH DAY WEEKDAY DATEADD(日期,数,\"day|week|month|year\") DATEDIF(开始,结束,\"day|month|year\")。",
+      "只能引用表里已有的列，列名照抄。不要发明函数。",
+      en ? "Write name and explain in English." : "name 和 explain 用中文。",
+    ].join("\n");
+    let user = parts.join("\n\n");
+    let lastError = "";
+    for (let attempt = 0; attempt < 2; attempt++) {
+      let text: string;
+      try { text = await complete(system, user, opts.signal); } catch (e) {
+        const st = (e as { status?: number }).status;
+        throw new TableError(e instanceof Error ? e.message : String(e), st && st >= 400 && st < 600 ? st : 502);
+      }
+      let parsed: { formula?: unknown; name?: unknown; explain?: unknown } | null = null;
+      try { parsed = JSON.parse((/\{[\s\S]*\}/.exec(text) ?? [""])[0]); } catch { parsed = null; }
+      const formula = typeof parsed?.formula === "string" ? parsed.formula.trim().replace(/^=/, "") : "";
+      if (!formula) {
+        lastError = "没有给出公式";
+      } else {
+        const tmp: Column = { id: editing?.id ?? "__suggest", name: editing?.name ?? this.uniqueColumnName(t, typeof parsed!.name === "string" ? parsed!.name : this.word("新列")), type: "formula", formula };
+        const next = { ...t, columns: editing ? t.columns.map((c) => (c.id === editing.id ? { ...c, formula } : c)) : [...t.columns, tmp] };
+        try {
+          this.checkFormulas(next);
+          const eng = this.engine();
+          const col = next.columns.find((c) => c.id === tmp.id)!;
+          const preview = [...eng.rowsOf(t.id).values()].slice(0, 5).map((r) => ({ title: eng.title(next, r), value: eng.display(next, col, eng.value(next, r, col)) }));
+          return { formula, name: typeof parsed!.name === "string" && parsed!.name.trim() ? parsed!.name.trim().slice(0, 100) : tmp.name, explain: typeof parsed!.explain === "string" ? parsed!.explain.trim().slice(0, 300) : "", preview };
+        } catch (e) {
+          if (!(e instanceof TableError)) throw e;
+          lastError = e.message;
+        }
+      }
+      user = `${parts.join("\n\n")}\n\n上次写的是：${text.trim().slice(0, 1000)}\n问题：${lastError}。请改正，只输出 JSON。`;
+    }
+    throw new TableError(`没能写出可用的公式（${lastError}），换个说法试试`, 422);
   }
 
   private relTargetName(c: Column): string {
@@ -1385,11 +1541,19 @@ export class TablesService {
     if (seg[1] === "embed" && m === "POST" && seg.length === 2) { const b = await body(); return json(this.embed(String(b.source ?? ""))); }
     if (seg[1] === "changes" && m === "GET") return json(this.changes(Number(url.searchParams.get("since")) || 0));
     if (seg[1] === "backlinks" && m === "GET") return json({ links: this.backlinks(String(url.searchParams.get("note") ?? "").toUpperCase()) });
-    if (seg[1] === "import" && m === "POST" && seg.length === 2) {
+    if (seg[1] === "import" && seg[2] === "suggest" && m === "POST") { const b = await body(); return json(await this.suggestImportPlan(b.preview, req.signal)); }
+    if (seg[1] === "import" && m === "POST" && (seg.length === 2 || (seg.length === 3 && seg[2] === "preview"))) {
       const filename = url.searchParams.get("filename") ?? "data.csv";
       const data = new Uint8Array(await req.arrayBuffer());
       if (data.length > 20 * 1024 * 1024) throw new TableError("文件太大（最多 20 MB）");
       const mx = await this.readMatrix(data, filename, url.searchParams.get("sheet") ?? undefined);
+      if (seg[2] === "preview") return json(this.importPreview(mx.name, mx.rows));
+      const plan = url.searchParams.get("plan");
+      if (plan) {
+        let raw: unknown;
+        try { raw = JSON.parse(plan); } catch { throw new TableError("导入方案不是合法的 JSON"); }
+        return json(this.importWithPlan(mx.rows, raw));
+      }
       return json(this.importNew(url.searchParams.get("name") || mx.name, mx.rows));
     }
     const id = seg[1];
@@ -1415,6 +1579,10 @@ export class TablesService {
       const filename = url.searchParams.get("filename") ?? "data.csv";
       const mx = await this.readMatrix(new Uint8Array(await req.arrayBuffer()), filename, url.searchParams.get("sheet") ?? undefined);
       return json(this.appendMatrix(id, mx.rows));
+    }
+    if (seg[2] === "formula" && seg[3] === "suggest" && m === "POST") {
+      const b = await body();
+      return json(await this.suggestFormula(id, String(b.prompt ?? ""), { column: typeof b.column === "string" ? b.column : undefined, signal: req.signal }));
     }
     if (seg[2] === "columns") {
       if (seg.length === 3 && m === "POST") { const b = await body(); return json(this.addColumn(id, b.column ?? b, b.after)); }
