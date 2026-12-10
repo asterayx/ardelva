@@ -2,6 +2,16 @@ import SwiftUI
 import UIKit
 import WebKit
 
+/// 编辑器跳转：到「标题 / ^块ID」或某个位置（UTF-16 偏移）
+struct NoteJump: Equatable {
+    /// cursor：把光标放到这里并开始编辑（新建自模板时 {{cursor}} 的位置）
+    /// apply：助理写回的改动接受后，整篇换成新内容（只替换变了的部分，可以撤销，选中改过的地方）
+    /// insert：在光标处插入文字（插入的图片等）
+    enum Target: Equatable { case sub(String), offset(Int), cursor(Int), apply(String), insert(String) }
+    var target: Target
+    var n: Int
+}
+
 /// 笔记编辑器：网页端同一个 CodeMirror 6 实时预览编辑器（App 内置网页 editor.html，见 Design/Markdown/WebEmbed.swift）。
 /// 排版、列表、表格、嵌入、补全和网页完全一样；笔记的读写、附件、查询块由这里用本机的笔记库回答（网页里的 /api/… 请求转到 App）。
 /// 编辑器停止输入 0.8 秒后自动保存：写进文件，同时更新 text（助理、属性等原生功能读它）。
@@ -20,6 +30,10 @@ struct WebNoteEditor: UIViewRepresentable {
     var onTag: (String) -> Void = { _ in }
     var onSelection: (NSRange) -> Void = { _ in }
     var onAI: (NSRange, String?) -> Void = { _, _ in }
+    /// 编辑器自己把这篇写进了文件（原生这边不用再存一遍）
+    var onSaved: (String) -> Void = { _ in }
+    /// 嵌入的表格（```table 块）里点「打开表格」、关联的行或笔记：/tables/<id>… 或 /notes/<服务器上的 id>
+    var onNav: (String) -> Void = { _ in }
     var readOnly = false
 
     @Environment(\.colorScheme) private var colorScheme
@@ -57,6 +71,7 @@ struct WebNoteEditor: UIViewRepresentable {
         let sig = notes.items.hashValue
         if c.opened != path {
             // 打开（或换了一篇）
+            let first = c.opened == nil
             c.opened = path
             c.rev += 1
             c.webText = text
@@ -64,6 +79,8 @@ struct WebNoteEditor: UIViewRepresentable {
             c.lastReadOnly = readOnly
             c.notesSig = sig
             c.lastJump = jump?.n
+            // 第一次打开先藏起来，排好版（网页发来 loaded）再淡入；之后换篇时网页在后台排好新的一篇再换下旧的，不用藏
+            if first { c.hideUntilLoaded() }
             var o: [String: Any] = ["note": c.meta(path), "notes": c.metas(), "readOnly": readOnly]
             if let j = jump, case .sub(let sub) = j.target { o["jump"] = sub }
             c.page.call("open", o, sticky: "open")
@@ -78,9 +95,11 @@ struct WebNoteEditor: UIViewRepresentable {
         if reloadToken != c.lastReload {
             c.lastReload = reloadToken
             if text != c.webText {
+                // 网页编辑器里可能还有没存下来的输入（800 ms 后才存）：把 旧→新 的修改套到它当前的内容上，不整篇替换
                 let end = Coordinator.changedEnd(old: c.webText, new: text)
+                let base = c.webText
                 c.webText = text
-                c.page.call("cmd", "replaceAll", text, end)
+                c.page.call("cmd", "rebase", base, text, end)
             }
         }
         if readOnly != c.lastReadOnly {
@@ -94,16 +113,20 @@ struct WebNoteEditor: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
-        // 离开时把还没保存的修改存下来（等网页存完再放掉它）
+        // 离开时把还没保存的修改存下来（等网页存完再放回池里给下一篇用）
         coordinator.page.callAsync("return await window.ardelva.saveNow()") { [coordinator] in
             coordinator.page.onMessage = nil
             coordinator.page.setInputAccessory(nil)
+            if let m = coordinator.editMenu { coordinator.page.webView.removeInteraction(m) }
+            coordinator.page.webView.alpha = 1
+            EditorPool.give(coordinator.page)
         }
     }
 
     @MainActor final class Coordinator: NSObject, UIEditMenuInteractionDelegate {
         var parent: WebNoteEditor
-        let page = EmbedPage(page: "editor.html", scrolls: true)
+        /// 从池里拿一个已经加载好的编辑器网页：换一篇笔记时不用等网页加载（几百毫秒的空白、文字再跳出来）
+        let page = EditorPool.take()
         var opened: String?
         var lookKey = ""
         var notesSig = 0
@@ -117,10 +140,26 @@ struct WebNoteEditor: UIViewRepresentable {
         var selection = NSRange(location: 0, length: 0)
         weak var undoButton: UIButton?
         weak var editMenu: UIEditMenuInteraction?
+        /// hideUntilLoaded 的序号：显示过了、或又换了一篇时，之前的兜底计时作废
+        var shownToken = 0
         /// 阅读模式里双击选中的文字和范围
         var picked: (text: String, range: NSRange)?
 
-        init(_ parent: WebNoteEditor) { self.parent = parent }
+        private var tablesObserver: NSObjectProtocol?
+
+        init(_ parent: WebNoteEditor) {
+            self.parent = parent
+            super.init()
+            // 服务器上的表格变了：嵌入的表格重新取
+            tablesObserver = NotificationCenter.default.addObserver(forName: .tablesChanged, object: nil, queue: .main) { [weak self] n in
+                let id = n.object as? String
+                Task { @MainActor in self?.page.call("tablesChanged", id.map { $0 as Any } ?? NSNull()) }
+            }
+        }
+
+        deinit {
+            if let tablesObserver { NotificationCenter.default.removeObserver(tablesObserver) }
+        }
 
         // MARK: 笔记清单（网页里的 NoteMeta）
 
@@ -154,10 +193,41 @@ struct WebNoteEditor: UIViewRepresentable {
 
         // MARK: 网页发来的消息
 
+        func hideUntilLoaded() {
+            let web = page.webView
+            web.alpha = 0
+            let n = (shownToken &+ 1)
+            shownToken = n
+            // 万一网页没发 loaded（读不到笔记等），过一会儿也要显示出来
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+                guard let self, self.shownToken == n else { return }
+                self.reveal()
+            }
+        }
+
+        func reveal() {
+            shownToken &+= 1
+            let web = page.webView
+            guard web.alpha < 1 else { return }
+            UIView.animate(withDuration: 0.12) { web.alpha = 1 }
+        }
+
         func handle(_ type: String, _ body: [String: Any]) {
             switch type {
+            case "loaded":
+                reveal()
             case "api":
                 guard let id = body["id"] as? Int else { return }
+                let path = body["path"] as? String ?? ""
+                if TablesBridge.handles(path) {
+                    // 嵌入的表格：转给服务器（表格只在服务器上）
+                    let method = body["method"] as? String ?? "GET", text = body["body"] as? String
+                    Task { [page] in
+                        let (status, json) = await TablesBridge.forward(method: method, path: path, body: text, base64: nil)
+                        page.call("apiReply", id, status, json)
+                    }
+                    return
+                }
                 let (status, json) = api(method: body["method"] as? String ?? "GET", path: body["path"] as? String ?? "",
                                          body: body["body"] as? String, base64: body["base64"] as? String)
                 page.call("apiReply", id, status, json)
@@ -175,6 +245,8 @@ struct WebNoteEditor: UIViewRepresentable {
                 parent.onAI(r.location == NSNotFound ? selection : r, body["prompt"] as? String)
             case "open":
                 if let t = body["target"] as? String { parent.onOpenLink(t) }
+            case "nav":
+                if let h = body["href"] as? String { parent.onNav(h) }
             case "link":
                 guard let href = body["href"] as? String, !href.isEmpty else { return }
                 if let u = URL(string: href), let s = u.scheme?.lowercased(), ["http", "https", "mailto", "tel"].contains(s) {
@@ -236,6 +308,7 @@ struct WebNoteEditor: UIViewRepresentable {
                         try notes.write(id, content)
                         rev += 1
                         webText = content
+                        parent.onSaved(content)
                         if parent.text != content { parent.text = content }
                     } else {
                         try notes.write(id, content)
@@ -372,5 +445,29 @@ struct WebNoteEditor: UIViewRepresentable {
             ])
             return bar
         }
+    }
+}
+
+/// 笔记编辑器的网页池：打开 App 时先建好一个；拿走一个就马上再备一个，用完（存好）放回来。
+/// 网页端也是同一个编辑器换着打开不同的笔记（window.ardelva.open），所以用过的可以直接再用
+@MainActor
+enum EditorPool {
+    private static var idle: [EmbedPage] = []
+
+    static func take() -> EmbedPage {
+        let p = idle.popLast() ?? EmbedPage(page: "editor.html", scrolls: true)
+        DispatchQueue.main.async { warm() }
+        return p
+    }
+
+    static func give(_ p: EmbedPage) {
+        p.webView.removeFromSuperview()
+        p.webView.scrollView.setContentOffset(.zero, animated: false)
+        guard idle.count < 2 else { return }
+        idle.append(p)
+    }
+
+    static func warm() {
+        if idle.isEmpty { idle.append(EmbedPage(page: "editor.html", scrolls: true)) }
     }
 }

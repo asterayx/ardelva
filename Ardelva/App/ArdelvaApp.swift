@@ -30,7 +30,7 @@ struct ArdelvaApp: App {
         n.lang = NoteLang(s.settings)
         c.notes = n
         m.notes = n
-        NoteSuggestionStore.shared.attach(cloud: c, notes: n, memory: m)
+        NoteSuggestionStore.shared.attach(cloud: c, notes: n)
         _notes = State(initialValue: n)
         CloudPush.shared.attach(store: s, cloud: c, notes: n)
         _store = State(initialValue: s)
@@ -52,12 +52,15 @@ struct ArdelvaApp: App {
                 .task {
                     // 对话回复的排版网页先建好（第一条回复不用等网页加载）
                     ReaderPool.warm()
+                    // 笔记编辑器的网页也先建好一个（第一次打开笔记、侧栏换笔记时不用等）
+                    EditorPool.warm()
                     cloud.start()
+                }
+                // 登录后：拉记忆；旧版本「本机模式」的对话和记忆存成笔记（只做一次，见 LocalModeMigration）
+                .task(id: cloud.isSignedIn) {
+                    guard cloud.isSignedIn else { return }
                     await memory.load()
-                    // 第一次启用记忆系统时，把以前的对话存进知识库（云端模式由服务端负责）
-                    if !cloud.isActive, store.settings.indexConversations, await memory.needsConversationBackfill() {
-                        memory.indexAllConversations()
-                    }
+                    LocalModeMigration.runIfNeeded(store: store, notes: notes)
                 }
                 // ardelva://inbox （分享扩展的通知、快捷指令会打开这个地址）
                 .onOpenURL { url in
@@ -85,6 +88,11 @@ struct ContentView: View {
     }
 
     var body: some View {
+        // 没有登录（没有服务器地址和令牌，或令牌已失效）：只显示登录页
+        if cloud.isSignedIn { main } else { SignInGate() }
+    }
+
+    private var main: some View {
         Group {
             if useSidebar {
                 SidebarRootView(initial: store.selectedTab)
@@ -107,16 +115,30 @@ struct ContentView: View {
             cloud.scenePhaseChanged(scenePhase)
             if scenePhase == .active {
                 runner.importInbox()
-                memory.consolidateIfDue()
-                // 账号用户在本机模式：拉一次记忆镜像，发出排队的修改
-                memory.scheduleMirrorSync()
                 // 笔记可能在「文件」App 或其他编辑器里改过
                 notes.reload()
                 notes.scheduleSync(after: 1)
             } else {
-                store.save()
+                // 进后台：等存完再说（之后 App 可能随时被系统结束）
+                store.save(wait: true)
             }
         }
+    }
+}
+
+/// 登录页：服务器地址、账号登录或访问令牌（和 设置 > 服务器与账号 同一个界面）。登录成功后 ContentView 换成主界面
+struct SignInGate: View {
+    @Environment(CloudSession.self) private var cloud
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        NavigationStack {
+            CloudSettingsView(gate: true)
+                .frame(maxWidth: 640)
+                .frame(maxWidth: .infinity)
+        }
+        .appFont(.body)
+        .onChange(of: scenePhase, initial: true) { cloud.scenePhaseChanged(scenePhase) }
     }
 }
 

@@ -1,25 +1,6 @@
 import Foundation
 
-struct LLMToolSpec {
-    let name: String
-    let description: String
-    let schema: [String: Any]
-}
-
-enum LLMDelta {
-    case text(String)
-    case reasoning(String)
-}
-
-struct LLMResult {
-    var text = ""
-    var reasoning = ""
-    var toolCalls: [ToolCall] = []
-    var stopReason: String?
-    var rawAnthropicContent: JSONValue?
-    /// 需要展示给用户的提示（拒答、截断等）
-    var notice: String?
-}
+// 模型服务商、外部服务的 HTTP 小工具（设置里获取模型列表、网页提取、地图等用）。对话由服务器调用模型，手机不直接调用。
 
 enum LLMError: LocalizedError {
     case invalidURL(String)
@@ -44,22 +25,6 @@ enum LLMError: LocalizedError {
             if let m = obj["message"] as? String { return m }
         }
         return String(body.prefix(500))
-    }
-}
-
-protocol LLMClient {
-    func complete(system: String,
-                  messages: [ChatMessage],
-                  tools: [LLMToolSpec],
-                  onDelta: @escaping (LLMDelta) async -> Void) async throws -> LLMResult
-}
-
-enum LLMFactory {
-    static func client(for p: Provider, apiKey: String) -> LLMClient {
-        switch p.format {
-        case .anthropic: return AnthropicClient(provider: p, apiKey: apiKey)
-        case .openai: return OpenAIClient(provider: p, apiKey: apiKey)
-        }
     }
 }
 

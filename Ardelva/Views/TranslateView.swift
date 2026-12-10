@@ -13,7 +13,6 @@ final class TranslateJob {
     private var task: Task<Void, Never>?
 
     func start(_ text: String, target: TranslateLanguage, provider: Provider?, document: Bool) {
-        guard let provider else { error = String(localized: "请先在 设置 > 模型服务 中添加服务商。"); return }
         let input = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !input.isEmpty else { return }
         stop()
@@ -21,15 +20,15 @@ final class TranslateJob {
         error = nil
         progress = nil
         running = true
-        let key = Keychain.get(provider.keychainKey) ?? ""
+        let providerID = provider?.id
         task = Task {
             do {
                 let onDelta: (String) async -> Void = { t in await MainActor.run { self.output += t } }
                 if document || input.count > Translator.chunkChars {
-                    output = try await Translator.translateDocument(input, target: target, provider: provider, apiKey: key,
+                    output = try await Translator.translateDocument(input, target: target, providerID: providerID,
                         progress: { d, t in await MainActor.run { self.progress = (d, t) } }, onDelta: onDelta)
                 } else {
-                    output = try await Translator.translate(input, target: target, provider: provider, apiKey: key,
+                    output = try await Translator.translate(input, target: target, providerID: providerID,
                                                             onDelta: onDelta)
                 }
             } catch is CancellationError {

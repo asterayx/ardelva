@@ -4,7 +4,7 @@ import "katex/dist/katex.min.css";
 import "../styles.css";
 import "./embed.css";
 import "./editor.css";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
@@ -18,15 +18,21 @@ import type { ListKind } from "../../src/notes/lists";
 import { applyLook, post, type Look } from "./bridge";
 import { apiReply, installFetchShim } from "./apiBridge";
 import { readingSelect } from "../ui/notes/readingSelect";
+import { tableHost, useTablesVersion } from "../lib/tables";
 
 installFetchShim();
+// 笔记里嵌入的表格（```table 块）：数据由 App 转给服务器取；点「打开表格」、关联的行交给 App
+tableHost.open = (href) => post("nav", { href });
 
 type Open = { note: NoteMeta; notes: NoteMeta[]; readOnly?: boolean; jump?: string };
 
 let setOpen: (o: Open) => void = () => undefined;
 let setReadOnly: (b: boolean) => void = () => undefined;
 let setJump: (sub: string) => void = () => undefined;
-let handle: EditorHandle | null = null;
+// 每一层（正在显示的、换篇时在下面准备的）各有自己的编辑器；工具栏、保存、选区只对正在显示的那篇起作用
+const handles = new Map<string, EditorHandle>();
+let shownId: string | null = null;
+const current = (): EditorHandle | null => (shownId ? handles.get(shownId) ?? null : null);
 let pending: Open | null = null;
 
 const host = {
@@ -56,12 +62,39 @@ function watch(view: EditorView) {
 }
 
 function App() {
-  const [open, set] = useState<Open | null>(pending);
+  // shown：正在显示的一篇；next：换篇时新的一篇先在下面一层隐藏着读内容、排版，好了（handle）再换下旧的——不会先白一下
+  const [shown, setShown] = useState<Open | null>(pending);
+  const [next, setNext] = useState<Open | null>(null);
   const [readOnly, setRO] = useState(!!pending?.readOnly);
   const [jump, setJ] = useState<{ sub: string; n: number } | undefined>(pending?.jump ? { sub: pending.jump, n: 1 } : undefined);
-  setOpen = (o) => { set(o); setRO(!!o.readOnly); setJ(o.jump ? { sub: o.jump, n: 1 } : undefined); };
+  const shownRef = useRef(shown);
+  const nextRef = useRef(next);
+  shownRef.current = shown;
+  nextRef.current = next;
+  setOpen = (o) => {
+    setRO(!!o.readOnly);
+    setJ(o.jump ? { sub: o.jump, n: 1 } : undefined);
+    const cur = shownRef.current;
+    if (!cur || cur.note.id === o.note.id) { setShown(o); setNext(null); }
+    else setNext(o);
+  };
   setReadOnly = setRO;
   setJump = (sub) => setJ((j) => ({ sub, n: (j?.n ?? 0) + 1 }));
+
+  // 新的一篇迟迟读不出来（出错等）：也换过去，让它显示自己的错误
+  useEffect(() => {
+    if (!next) return;
+    const t = setTimeout(() => promote(next), 1500);
+    return () => clearTimeout(t);
+  }, [next]);
+
+  function promote(o: Open) {
+    if (nextRef.current !== o) return;
+    if (!o.jump) window.scrollTo(0, 0);
+    nextRef.current = null;
+    setShown(o);
+    setNext(null);
+  }
 
   // 页面里的按钮（随手记「转成页面」等）请助理做事：交给 App 的助理面板
   useEffect(() => useAgentRequest.subscribe((s) => {
@@ -70,40 +103,58 @@ function App() {
     post("agent", { prompt: r.prompt, selection: r.selection ?? null, output: r.output ?? null });
   }), []);
 
-  if (!open) return null;
+  shownId = shown?.note.id ?? null;
+  // 已经不在页面上的层：去掉它的编辑器（已销毁）
+  useEffect(() => {
+    const keep = new Set([shown?.note.id, next?.note.id]);
+    for (const id of [...handles.keys()]) if (!keep.has(id)) handles.delete(id);
+  }, [shown, next]);
+
+  if (!shown) return null;
+  const layers = next && next.note.id !== shown.note.id ? [shown, next] : [shown];
+  const target = layers[layers.length - 1];
   return (
     <MarkdownHost.Provider value={host}>
-      <NoteEditor
-        key={open.note.id}
-        note={open.note}
-        readOnly={readOnly}
-        jump={jump}
-        onOpen={(target) => post("open", { target })}
-        onTag={(tag) => post("tag", { tag })}
-        onState={(state, msg) => post("state", { state, msg: msg ?? null })}
-        onAI={(view, instruction) => {
-          const r = view.state.selection.main;
-          post("ai", { from: r.from, to: r.to, instruction: instruction ?? null });
-        }}
-        onUpload={async (file) => {
-          // 粘贴的图片等：App 存进附件文件夹，返回文件名
-          const r = await fetch(`/api/notes/attach?filename=${encodeURIComponent(file.name || "image.png")}`, { method: "POST", body: file });
-          if (!r.ok) throw new Error(`HTTP ${r.status}`);
-          return ((await r.json()) as { name: string }).name;
-        }}
-        handle={(h) => {
-          handle = h;
-          if (h.view) watch(h.view);
-          post("loaded");
-        }}
-      />
+      {layers.map((o) => {
+        const hidden = layers.length > 1 && o === next;
+        const active = o === target;
+        return (
+          <div key={o.note.id} style={hidden ? { position: "absolute", top: 0, left: 0, right: 0, visibility: "hidden", pointerEvents: "none" } : undefined}>
+            <NoteEditor
+              note={o.note}
+              readOnly={active ? readOnly : !!o.readOnly}
+              jump={active ? jump : undefined}
+              onOpen={(t) => post("open", { target: t })}
+              onTag={(tag) => post("tag", { tag })}
+              onState={(state, msg) => { if (active) post("state", { state, msg: msg ?? null }); }}
+              onAI={(view, instruction) => {
+                const r = view.state.selection.main;
+                post("ai", { from: r.from, to: r.to, instruction: instruction ?? null });
+              }}
+              onUpload={async (file) => {
+                // 粘贴的图片等：App 存进附件文件夹，返回文件名
+                const r = await fetch(`/api/notes/attach?filename=${encodeURIComponent(file.name || "image.png")}`, { method: "POST", body: file });
+                if (!r.ok) throw new Error(`HTTP ${r.status}`);
+                return ((await r.json()) as { name: string }).name;
+              }}
+              handle={(h) => {
+                if (handles.get(o.note.id) === h) return;
+                handles.set(o.note.id, h);
+                if (h.view) watch(h.view);
+                post("loaded");
+                promote(o);
+              }}
+            />
+          </div>
+        );
+      })}
     </MarkdownHost.Provider>
   );
 }
 
 /// 键盘工具栏的按钮
-function cmd(name: string, a?: unknown, b?: unknown): unknown {
-  const h = handle;
+function cmd(name: string, a?: unknown, b?: unknown, c?: unknown): unknown {
+  const h = current();
   const view = h?.view;
   if (!h || !view) return false;
   switch (name) {
@@ -114,6 +165,7 @@ function cmd(name: string, a?: unknown, b?: unknown): unknown {
     case "insertTable": h.insertTable(); break;
     case "insertCode": h.insertCode(); break;
     case "replaceAll": h.replaceAll(String(a ?? ""), Number(b ?? 0)); break;
+    case "rebase": h.rebase(String(a ?? ""), String(b ?? ""), c === undefined ? undefined : Number(c)); break;
     case "jumpTo": h.jumpTo(Number(a ?? 0)); break;
     case "cursor": {
       const pos = Math.min(Math.max(0, Number(a ?? 0)), view.state.doc.length);
@@ -170,7 +222,7 @@ document.addEventListener("click", (e) => {
   else post("link", { href });
 });
 
-readingSelect(() => handle?.view ?? null, (p) => post("selected", p));
+readingSelect(() => current()?.view ?? null, (p) => post("selected", p));
 
 createRoot(document.getElementById("root")!).render(<App />);
 
@@ -181,10 +233,15 @@ Object.assign(window, {
     readOnly: (b: boolean) => setReadOnly(b),
     jump: (sub: string) => setJump(sub),
     look: (l: Look) => applyLook(l),
+    /// 服务器上的表格变了：嵌入的表格重新取
+    tablesChanged: (tableId: string | null) => useTablesVersion.getState().bump(tableId),
     apiReply,
     cmd,
     /// 马上保存没保存的修改（离开页面前）；内容已经存好时返回 true
-    saveNow: async () => (handle ? handle.saveNow() : true),
+    saveNow: async () => {
+      const h = current();
+      return h ? h.saveNow() : true;
+    },
   },
 });
 post("ready");

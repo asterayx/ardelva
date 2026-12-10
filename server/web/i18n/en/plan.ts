@@ -272,4 +272,12 @@ export const plan: Record<string, string> = {
   "已取消完成": "Marked not done",
   "已改到 {date}": "Moved to {date}",
   "已去掉日期": "Date removed",
+  // 计划三页统一的快速添加
+  "助理判断日期…": "Assistant reading the date…",
+  "助理判断日期": "Assistant will read the date",
+  "助理判断中…": "Assistant deciding…",
+  "助理判断待办或日程": "Assistant decides: task or event",
+  "助理填写中…": "Assistant is filling it in…",
+  "新建日程：例如「明天下午 3 点和张三评审，一小时」": "New event, e.g. \"Review with Sam tomorrow at 3pm, 1 hour\"",
+  "添加待办或日程：交报价单 @周五，明天下午 3 点评审": "Add a to-do or event: \"Send quote @friday\", \"Review tomorrow at 3pm\"",
 };

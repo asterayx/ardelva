@@ -1,6 +1,6 @@
 import Foundation
 
-/// 云端模式下的单次能力：翻译、快捷问答、语音识别、朗读都交给服务器（见 server/PROTOCOL.md「翻译、问答、语音」）。
+/// 单次能力：翻译、快捷问答、语音识别、朗读都交给服务器（见 server/PROTOCOL.md「翻译、问答、语音」）。
 /// 服务器用保存在服务器上的 API Key 调用第三方服务，手机上不需要 Key，调用也计入服务器的统计。
 /// 放在 Shared 里：主 App、快捷指令、分享扩展、翻译扩展都能用。
 struct ServerAssist: Sendable {
@@ -13,13 +13,21 @@ struct ServerAssist: Sendable {
         var errorDescription: String? { message }
     }
 
-    /// 处于云端模式并且已经登录时返回，否则 nil（调用方照旧在本机直接调用）
+    /// 已经登录（有服务器地址和令牌）时返回，否则 nil
     static func current(_ settings: AppSettings? = SharedConfig.load()?.settings) -> ServerAssist? {
-        guard let s = settings, s.cloudMode,
+        guard let s = settings,
               let url = s.cloudURL?.trimmingCharacters(in: .whitespacesAndNewlines), !url.isEmpty,
               let t = Keychain.get("cloud.token"), !t.isEmpty else { return nil }
         return ServerAssist(base: url, token: t)
     }
+
+    /// 没有登录时抛出「请先登录」
+    static func required(_ settings: AppSettings? = SharedConfig.load()?.settings) throws -> ServerAssist {
+        guard let s = current(settings) else { throw Failure(message: notSignedIn) }
+        return s
+    }
+
+    static var notSignedIn: String { String(localized: "请先打开 Ardelva App 登录服务器。") }
 
     init(base: String, token: String) {
         var b = base.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -127,7 +135,7 @@ struct ServerAssist: Sendable {
 
     private static func failure(_ code: Int, _ data: Data) -> Failure {
         let msg = ((try? JSONSerialization.jsonObject(with: data)) as? [String: Any])?["error"] as? String
-        if code == 401 { return Failure(message: String(localized: "云端登录已失效，请在 设置 > 云端 Agent 里重新登录")) }
+        if code == 401 { return Failure(message: String(localized: "登录已失效，请打开 Ardelva App 重新登录")) }
         return Failure(message: msg ?? String(localized: "服务器返回 HTTP \(code)"))
     }
 }

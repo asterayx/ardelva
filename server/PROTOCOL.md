@@ -1,6 +1,6 @@
 # Ardelva 云端 Agent 协议
 
-iOS App（云端模式）、网页版与 Cloudflare Worker 之间的接口。服务端为每个用户（账号）分配一个 Durable Object，所有数据（配置、密钥、对话、记忆、运行状态）都存在它的 SQLite 里，生成的文件和附件存在 R2。
+iOS App、网页版与 Cloudflare Worker 之间的接口。服务端为每个用户（账号）分配一个 Durable Object，所有数据（配置、密钥、对话、记忆、运行状态）都存在它的 SQLite 里，生成的文件和附件存在 R2。
 
 ## 通用约定
 
@@ -48,12 +48,23 @@ Worker 是唯一的 OIDC 客户端（Logto「传统网页应用」，client secr
 - `GET /api/preview`（无需鉴权）：网页预览的外壳页。网页把它放进沙箱 iframe，收到 `{type:"ardelva-preview-ready"}` 后 postMessage `{type:"ardelva-preview", html}`，外壳页 document.write 显示（写入前把读不了的 localStorage / sessionStorage 换成内存版本，沙盒里的页面读它们会报错）；消息里带 `snapshot: true` 时外壳页加载 `/vendor/html-to-image.js`，加载后等页面和画布连续两次不再变化（最多约 9 秒，动画、CDN 上的图表库画完）再截图，回 `{type:"ardelva-snapshot", png}`（data URL）或 `{type:"ardelva-snapshot", error}`。响应头 `Content-Security-Policy: sandbox allow-scripts …; default-src * data: blob: 'unsafe-inline' 'unsafe-eval'`：脚本和外部资源能用，但页面是空白来源，读不到本站数据。
 - `GET /api/health`（无需鉴权）→ `{ "ok": true, "login": "oidc" | "token" }`：服务端是否配置了账号登录。
 - `GET /auth/login?return=/路径`：网页登录。跳到 IdP，回到 `/auth/callback` 后设置会话 cookie，再跳回 `return`（只接受本站路径）。可加 `prompt=login` 强制重新输入账号。
-- `GET /auth/login?client=ios|mac&challenge=<S256(verifier)，base64url 43 位>&device=<设备名>`：iOS 和 Mac 录音助手登录。完成后跳到 `ardelva://auth?code=<一次性兑换码>`。
-- `POST /auth/redeem` `{ "code", "verifier", "name", "platform"? }` → `{ "token" }`：App 用 PKCE verifier 兑换设备令牌（`platform` 是 `ios`（默认）或 `mac`，设备列表里据此显示图标）。兑换码 5 分钟有效、只能用一次。
+- `GET /auth/login?client=ios|mac|windows|android&challenge=<S256(verifier)，base64url 43 位>&device=<设备名>`：App 登录（iOS、Mac 录音助手、Windows 版、Android 版）。完成后跳到 `ardelva://auth?code=<一次性兑换码>`。
+- `POST /auth/redeem` `{ "code", "verifier", "name", "platform"? }` → `{ "token" }`：App 用 PKCE verifier 兑换设备令牌（`platform` 是 `ios`（默认）、`mac`、`windows` 或 `android`，设备列表里据此显示图标）。兑换码 5 分钟有效、只能用一次。
 - `POST /auth/logout`：作废当前设备的会话（Bearer 或 cookie；cookie 需带 `x-ardelva: 1`），并清除 cookie。
 - `GET /api/me` → `{ "userId", "sessionId", "email", "name" }`（旧版令牌的 `sessionId` 是 `legacy`）
-- `GET /api/sessions` → `[{ "id", "platform": "web"|"ios", "name", "created", "lastSeen", "timeZone", "tools": ["工具名"], "current": bool }]`
+- `GET /api/sessions` → `[{ "id", "platform": "web"|"ios"|"mac"|"windows"|"android", "name", "created", "lastSeen", "timeZone", "tools": ["工具名"], "current": bool }]`
 - `DELETE /api/sessions/:id`：让某台设备退出登录（令牌立即失效、WebSocket 以 4001 断开、它的推送注册一并删除）。
+
+### App 壳与网页的桥接（Windows 版、Android 版）
+
+Windows 版（`Windows/`，Tauri 2）和 Android 版（`Android/`，Capacitor）都直接加载用户设置的服务器上的网页版，桥接接口只有这几样，改动时几边一起改：
+
+- 壳在每个页面加载前注入 `window.ardelvaShell = { platform: "windows" | "android", version }`；网页用 `web/lib/shell.ts` 判断是否在壳里。
+- 只有服务器那个源的页面能调用壳的命令。Windows 用 `window.__TAURI_INTERNALS__.invoke(cmd, args)`；Android 用 `window.Capacitor.Plugins.ArdelvaShell.invoke({ cmd, args })`，结果在返回值的 `value` 里（插件检查 WebView 当前页面的源）。命令只有这三个：
+  - `shell_login({ returnTo })`：网页的「登录 / 注册」在壳里改为调用它，壳用系统浏览器（Android 是 Custom Tab）走上面的 `client=windows|android` 登录，收到 `ardelva://auth` 后兑换设备令牌，写入 `localStorage["ardelva.token"]`（网页用它发 Bearer）并跳到 `returnTo`。
+  - `shell_notify({ title, body, path })`：系统通知。网页在窗口不在前台时调用（任务完成、需要确认的 `client_call`）；点通知时壳显示窗口，并在页面上派发 `ardelva-shell-open` 事件（`detail` 是站内路径，如 `/c/<对话 id>`），网页跳过去。
+  - `shell_device_tool({ name, arguments })` → 结果文字：执行设备工具。壳里的网页在 `hello` 里上报 `schedule_notification`、`clipboard_read`、`clipboard_write`、`open_url`（按账号的 `disabledBuiltins` 去掉关掉的，配置变了发 `device`）；`client_call` 的 `deviceId` 是自己（`hello_ack.sessionId`）且不需要确认时自动执行并 `POST tool-results`，需要确认的在对话卡片上点「在此设备执行」。
+- 退出登录和浏览器一样调用 `/auth/logout` 并清掉 `ardelva.token`，壳不参与。
 
 用户 ID 为 `lt-<IdP 的 sub>`；`USER_ALIASES`（`{"<sub>": "<用户ID>"}`）可以把账号映射到已有的用户 ID。
 
@@ -142,7 +153,7 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 
 用户消息可以带 `effort`（`low` / `medium` / `high`）：用户手动选的思考强度，优先于服务器按问题的自动判断；不带或 null 表示自动。服务商不支持思考强度时忽略。
 
-用户消息可以带 `context`（`MessageContext`，Agent 侧栏用）：`{ note?: { id, path }, selection?: 选中的文字, output?: "answer" | "note" | "new_note", anchor?: { selected, before, after } }`。服务端在这一轮的动态上下文里附上：这篇笔记的最新内容（这个对话里已经给过同一版本的只说「没有改动」，最多 2.4 万字）、它 `[[引用]]` 的附件清单、选中的文字，以及结果放哪的要求（`answer` 只回答不改笔记；`note` 用 `note_edit` 改这篇，照常需要用户确认；`note` 且带 `anchor`（网页点 ✨ 时记下的选区或光标，`before` / `after` 是前后各几百字原文）时，模型的回答本身就是要写在那个位置的内容（选中时是替换后的整段），不调用 note_edit，客户端按原文和前后文重新定位后显示改动、用户确认后写入；`new_note` 用 `note_create` 新建并注明来源）。带 `context.note` 新建的随心聊下 `subject: { kind: "note", id, path }`（`Conversation.subject`），笔记页的侧栏据此列出这篇的对话。
+用户消息可以带 `context`（`MessageContext`，Agent 侧栏用）：`{ note?: { id, path }, selection?: 选中的文字, output?: "answer" | "note" | "new_note", anchor?: { selected, before, after } }`。服务端在这一轮的动态上下文里附上：这篇笔记的最新内容（这个对话里已经给过同一版本的只说「没有改动」，最多 2.4 万字）、它 `[[引用]]` 的附件清单、选中的文字，以及结果放哪的要求（`answer` 只回答不改笔记；`note` 用 `note_edit` 改这篇，照常需要用户确认；`note` 且带 `anchor`（网页点 ✨ 时记下的选区或光标，`before` / `after` 是前后各几百字原文）时，模型的回答本身就是要写在那个位置的内容（选中时是替换后的整段），不调用 note_edit，客户端按原文和前后文重新定位后显示改动、用户确认后写入；`new_note` 用 `note_create` 新建并注明来源）。带 `context.note` 新建的随心聊下 `subject: { kind: "note", id, path }`（`Conversation.subject`），笔记页的侧栏据此列出这篇的对话。表格页的侧栏带 `context.table`（见「表格」一节），新建的对话 `subject.kind` 是 `"table"`。
 
 ### `POST /api/conversations/:id/tool-results`
 ```json
@@ -173,7 +184,7 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 
 ## 翻译、问答、语音
 
-这些单次能力不经过 Agent 循环，也由服务器用**服务器上保存的密钥**调用第三方服务。客户端（云端模式）不需要持有任何 API Key，新设备登录后马上能用；调用也计入「外部 API 调用」统计。
+这些单次能力不经过 Agent 循环，也由服务器用**服务器上保存的密钥**调用第三方服务。客户端不需要持有任何 API Key，新设备登录后马上能用；调用也计入「外部 API 调用」统计。
 
 - `POST /api/translate`：`{ "text", "target"?: "auto"|"zh-Hans"|"en"|…, "document"?: bool, "providerId"? }`。`target` 默认用设置里的 `translateTarget`，模型默认用 `translateProviderID`。`document: true` 时按段落切成约 3000 字的块逐块翻译，块之间输出 `\n\n`。
 - `POST /api/ask`：`{ "prompt", "attachments"?: Attachment[], "providerId"? }`。不带工具的一次性问答（快捷指令、分享扩展）。附件先用 `POST /api/attachments` 上传。
@@ -262,7 +273,7 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 | `GET /api/notes/tasks` | `{ today, tasks: [待办] }`，全部笔记里没完成的待办（模板文件夹除外）；`?all=1` 也包括完成和取消的。每条：`noteId, path, rev, line`（从 0 开始）`, raw, status, done, cancelled, text, due, scheduled, start, doneDate, created, cancelledDate, priority, recurrence, blockId, tags` |
 | `POST /api/notes/tasks/toggle` | `{ id: 笔记 ID, line, raw }` 勾选 / 取消勾选（`raw` 是那一行原文，行号挪了按原文找，找不到返回 409），返回保存结果 |
 | `POST /api/notes/tasks/date` | `{ id, line, raw, field: "due"|"scheduled"|"start", value: "2026-12-10" 或 null }` 设置或去掉日期 |
-| `POST /api/notes/tasks/add` | `{ text, due?: "2026-12-10" }` 快速添加一条待办，写进今天手帐的「随手记」（没有手帐按模板新建）；没给 `due` 时末尾的 `@明天`、`@周五`、`@12-20` 当作到期日并从文字里去掉。返回保存结果加 `line`（写进去的那一行） |
+| `POST /api/notes/tasks/add` | `{ text, due?: "2026-12-10", defaultDue?: "2026-12-09" }` 快速添加一条待办，写进今天手帐的「随手记」（没有手帐按模板新建）；没给 `due` 时末尾的 `@明天`、`@周五`、`@12-20` 当作到期日并从文字里去掉，没有 @ 时句子里的「后天」「周五」等也算（原文不动），还认不出但像是写了时间的（「月底前」）问一次模型；都没有时用 `defaultDue`。返回保存结果加 `line`（写进去的那一行） |
 | `GET / POST / DELETE /api/notes/tasks/feed` | （旧功能，界面上已去掉，日历页直接显示到期日；已生成的地址照常可用）日历订阅地址 `{ url }`：GET 查看（没生成为 null），POST 生成或重新生成（旧地址立即失效），DELETE 停用 |
 | `GET /api/cal/<id>/<令牌>.ics` | 订阅地址本身，不需要登录（凭令牌）：有到期日、没完成的待办作为全天事件（iCalendar），UID 按笔记和描述生成，改到期日不会变成新事件 |
 
@@ -282,9 +293,57 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 
 助理的待办工具：`note_tasks`（按 已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期 分组列出，或传 `query` 按上面的查询语法查）直接执行；`note_task_update`（勾选或改日期，行号从 1 开始）需要用户确认。
 
-表格公式：表格单元格以 `=` 开头时是公式，文件里只存公式，各端显示时计算。地址和 Excel 一样（表头是第 1 行，分隔行不算），支持 `A1`、`$A$1`、`A2:B5`、整列 `B:B`（不含公式所在格），运算 `+ - * / ^ % &` 和比较，函数 SUM AVERAGE MIN MAX COUNT COUNTA ROUND ABS INT MOD POWER SQRT IF AND OR NOT IFERROR SUMIF COUNTIF AVERAGEIF CONCAT LEN UPPER LOWER TODAY；错误值 `#DIV/0!` `#REF!` `#NAME?` `#VALUE!` `#CYCLE!` `#ERROR!`。规则见 `src/notes/formula.ts`，用例 `test/fixtures/table-formula.json`。进知识库时按计算结果建索引，`note_read` 在原文后附上计算结果。
-
 Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 `search_memory` 的 documents 范围都包含笔记。助理的笔记工具：`note_search`、`note_list`、`note_read`（路径后加 `#标题` / `#^块ID` 只读那一节 / 那一段）、`note_create` 直接执行；`note_daily_append` 记到今天的日记（没有就按日记模板新建，已存在时需要确认）；`note_append`、`note_edit`、`note_move`、`note_delete` 改动已有笔记，需要用户确认。
+
+## 表格
+
+结构化数据（`src/tables`），和笔记库并行：每张表有带类型的列，一行是一条记录，存在用户自己的 SQLite（`tbl_tables`、`tbl_rows`）。表、列、行、视图的 id 都是服务器生成的短字符串（`t…`、`c…`、`r…`、`v…`）。
+
+- **列** `Column`：`{ id, name, type, choices?, time?, format?, target?, inverse?, single?, formula?, description? }`。`type`：`text` 文本、`number` 数字、`date` 日期（`YYYY-MM-DD`，`time` 为 true 时 `YYYY-MM-DD HH:MM`）、`select` 单选、`multi` 多选（`choices: [{ name, color }]`，写入新值时自动加选项）、`checkbox` 勾选、`relation` 关联、`formula` 公式。`format: { style: plain|percent|currency, decimals, symbol }` 是数字和公式结果的显示方式。第一列是每条记录的名字（不能是关联列）。
+- **关联**：`target: { table }` 指向另一张表的行，或 `{ note: true }` 指向知识库笔记（存笔记 id）。指向别的表时，目标表里自动建一列反向关联（两列的 `inverse` 互相指向），两边存的是同一份关联，改哪边都同步另一边；`single` 为 true 时只能关联一条。删除关联列时反向列一起删除；改成别的类型时对方那一列变成单向关联。
+- **公式**（`src/tables/formula.ts`）：`{列名}` 引用同一行的列，`{关联列.目标列}` 取关联记录的值（一组）；运算 `+ - * / ^ & = <> < > <= >=`；函数 IF IFS SWITCH AND OR NOT IFERROR ISBLANK、SUM AVERAGE MIN MAX COUNT COUNTA ROUND ROUNDUP ROUNDDOWN ABS INT MOD POWER SQRT、CONCAT JOIN LEN UPPER LOWER TRIM LEFT RIGHT MID FIND SUBSTITUTE CONTAINS TEXT VALUE、TODAY NOW DATE YEAR MONTH DAY WEEKDAY DATEADD DATEDIF。读的时候算，不存；写错或循环引用时保存列返回 400；出错的格子在行的 `errors` 里（`#DIV/0!` 等）。列改名时本表和别的表公式里的引用跟着改。
+- **行** `RowOut`：`{ id, rev, seq, created, mtime, values: { 列 id: 值 }, links: { 关联列 id: [{ id, title, missing? }] }, errors? }`。值：文本、日期、单选是字符串，数字是数字，多选和关联是数组，勾选是布尔；公式列是算好的值。写入时按列 id 或列名，值会规整成列的类型（`"1,200"`、`"¥88"`、`"15%"`、`"2026/1/5"`、`"2026年1月5日"` 都认），关联可以写目标记录的名字（第一列）或笔记标题；不合格时 400。改一行只写传上来的那几格（按格合并，后写的为准）。
+- **视图** `TableView`：`{ id, name, filters: [{ column, op, value }], match: all|any, sorts: [{ column, desc }], hidden: [列 id], widths: { 列 id: 像素 } }`。`op`：`eq ne gt gte lt lte contains not_contains empty not_empty in`；多选、关联列的 `eq` 表示含有这一项；日期可以写 `today`、`today-7`、`today+30`。
+- **限制**：每个用户最多 200 张表，每张表最多 120 列、20000 行，一格最多 10000 字。
+
+| 接口 | 说明 |
+|---|---|
+| `GET /api/tables` | `{ tables: TableMeta[], trash, seq }`。`TableMeta`：`{ id, name, description, columns, views, rev, seq, created, mtime, rows }`（`rows` 是行数）；`trash` 是回收站里的表（`mtime` 是删除时间，30 天后彻底删除） |
+| `POST /api/tables` | `{ name, description?, columns?: Column[] }`（列不带 id）→ `TableMeta`。同名时自动加编号 |
+| `GET /api/tables/:id` | `TableMeta` |
+| `PATCH /api/tables/:id` | `{ name?, description?, views? }`（`views` 整份替换，没有 id 的视图新建）→ `TableMeta` |
+| `DELETE /api/tables/:id` | 进回收站；别的表指向它的关联列一起删除 |
+| `POST /api/tables/:id/restore` | 从回收站恢复 |
+| `POST /api/tables/:id/columns` | `{ column, after? }`（`column` 可带 `inverseName`：反向列的名字，默认是本表的名字）→ `TableMeta` |
+| `PATCH /api/tables/:id/columns/:col` | 要改的字段；换类型时已有的值按显示的文字转换。改选项时可带 `renames: { 旧名: 新名 }`，已有的值跟着改，删掉的选项从值里去掉。关联列不能改目标 |
+| `DELETE /api/tables/:id/columns/:col` | 删除列（至少留一列） |
+| `POST /api/tables/:id/columns/order` | `{ ids }` 列的新顺序 |
+| `GET /api/tables/:id/columns/:col/candidates?q=` | 关联列的候选：`{ items: [{ id, title }] }`（目标表的行或笔记） |
+| `POST /api/tables/:id/query` | `{ view?, filters?, match?, sorts?, search?, offset?, limit?（≤1000，默认 200）, ids? }` → `{ total, rows: RowOut[] }`。给了 `view` 时用视图的条件，`filters`/`sorts` 优先 |
+| `POST /api/tables/:id/rows` | `{ rows: [{ 列: 值 }], after? }` → `{ rows }`。`after` 是行 id，新行放在它后面，默认放最后；一次最多 1000 行 |
+| `GET /api/tables/:id/rows/:row` | `RowOut` |
+| `PATCH /api/tables/:id/rows/:row` | `{ values: { 列: 值 } }` → `RowOut` |
+| `POST /api/tables/:id/rows/delete` | `{ ids }` → `{ deleted }`。关联到这些行的地方一起断开 |
+| `POST /api/tables/:id/rows/move` | `{ ids, before }`：拖动排序，放到 `before` 这一行前面（null 放最后） |
+| `GET /api/tables/:id/export?format=csv\|xlsx&view=` | 下载（按视图的筛选、排序和显示的列）。CSV 带 BOM |
+| `POST /api/tables/import?filename=&name=&sheet=&plan=` | 请求体是 CSV / TSV / .xlsx 文件，新建一张表导入 → `TableMeta`。不带 `plan` 时第一行是列名，类型按内容推断；带 `plan`（`ImportPlan` 的 JSON）时按方案导入 |
+| `POST /api/tables/import/preview?filename=&sheet=` | 请求体同上，只预览不导入 → `{ sample: [{ index, cells }]（前 25 行和最后 5 行，带行号）, totalRows, width, plan }`。`plan`（`ImportPlan`，见 `src/tables/importPlan.ts`）是程序猜的方案：`{ name, headerRow, skipRows, skipWhen, columns: [{ source, name, type, keep, time? }], note? }`——表头在第几行（上面的标题行不要）、跳过哪些行、某格正好是哪些文字的行跳过（「合计」）、每列叫什么、什么类型、要不要 |
+| `POST /api/tables/import/suggest` | `{ preview }`（上面的预览，`plan` 可以是用户改过的）→ `ImportPlan`：请模型看预览提整理方案（`note` 是它的说明）。方案先校验（行号、列号在范围内，类型只能是文本、数字、日期、单选、多选、勾选，列名不重复），不合格时把问题告诉模型再试一次，仍不行返回 422。没有模型时 409 |
+| `POST /api/tables/:id/formula/suggest` | `{ prompt, column? }`：一句话写公式。`column` 是正在编辑的公式列。→ `{ formula, name, explain, preview: [{ title, value }] }`（`preview` 是用前 5 行试算的结果）。公式先校验（能解析、不循环引用），不合格时把错误告诉模型再试一次，仍不行 422；不会改表 |
+| `POST /api/tables/:id/import?filename=&sheet=` | 往已有的表追加，按列名对应 → `{ added, skippedCells, unknownColumns }` |
+| `GET /api/tables/backlinks?note=` | 关联到这篇笔记的行：`{ links: [{ table, tableName, column, columnName, rows: [{ id, title }] }] }` |
+| `POST /api/tables/embed` | 笔记里的 ```table 块：`{ source }`（块里的文字：第一行表格名，可加 `view:`、`columns:`、`limit:`，写法见 `src/tables/embed.ts`）→ `{ table, view, columns, rows, total, errors, markdown }`。网页和 App 的编辑器都用它 |
+| `POST /api/tables/from-markdown` | 笔记里的 Markdown 表格转成表格（编辑器表格工具条上的「转成表格…」）：`{ name, markdown }` → `TableMeta`。表头是列名，单元格里的行内 Markdown 只留文字（加粗、代码、`[[笔记\|别名]]`、`[文字](地址)` 等），全空的行跳过，列的类型按内容推断（和导入 CSV 一样），重名时加编号。不是 Markdown 表格时 400。网页随后把笔记里的这张表换成 ```table 嵌入（可以撤销）；App 的编辑器（内置网页）同样，请求由 App 转给服务器 |
+| `POST /api/tables/chart` | ```chart 块：`{ source }`（块里的文字：第一行表格名，`type: bar\|line\|share`、`x: 列名`（日期列可加 `:month` 等）、`y: sum(列)`（count、sum、avg、min、max，可以几个）、`series: 列名`、`where: 列 = 值`、`view:`、`title:`、`limit:`，写法见 `src/tables/chart.ts`）→ `ChartResult`：`{ table, view, type, stacked, title, x, xKind: date\|number\|category, labels, series: [{ name, values }], format, rows, more, errors, markdown }`。数字用和 `table_query` 分组汇总同一套计算；按月、季度、年时补上没有数据的月份；类别按数值从大到小取前 `limit` 组，日期取最近的；拆分最多 6 组，其余并成「其他」。`markdown` 是文字版（标题和数据表）。笔记、网页对话、表格页的「图表」都用它画；助理用 `table_chart` 工具生成这个块放进回答 |
+| `GET /api/tables/changes?since=` | 增量同步：`{ seq, tables（含 deleted）, rows（每行带 tableId、deleted，最多 2000 条）, more }`。`more` 为 true 时用返回的 `seq` 接着拉 |
+
+表格页的助理侧栏：消息带 `context.table: { id, name, view?, rows? }`（`rows` 是勾选的行 id，最多 200 个）。服务器在这一轮的上下文里附上表结构、当前视图的筛选和排序，以及勾选的行（最多 50 行），没勾选时当前视图不超过 30 行就全部附上，否则只说行数、让模型用 `table_query` 查。新建的对话 `subject: { kind: "table", id, path: 表名 }`。「让助理添加行」和笔记助理面板的「加进表格…」都是发给助理的一条普通消息（把文字或附件按表的列整理成行，用 `table_insert` 加进去）。
+
+App 里对话回复中的 ```chart 块也用网页的图表组件画（内置网页 `reader.html`），取数的 `POST /api/tables/chart` 由 App 转给服务器，「打开表格」打开 App 的表格页。
+
+iPhone / iPad / Mac App 里的表格页和笔记里嵌入的表格，是网页端同一套代码（内置网页 `tables.html`、`editor.html`）：网页发出的 `/api/tables/…` 请求由 App 带上登录信息转给服务器，表格只在服务器上，本机模式下不能用。App 的表格页没有网页那样的助理侧栏：点 ✨ 时内置网页发 `agent` 消息（`{ id, name, view, viewName, rows }`），App 用自己的对话界面打开表格助理，消息带 `context.table`，和网页的侧栏一样。
+
+助理的表格工具：`table_list`（说明里附上全部表格的名字、说明和列，助理据此知道该查哪张表）、`table_query`（筛选、排序、搜索，或者 `group_by` + `aggregates` 分组汇总；日期列可以写「列名:month」按月分组，也可以 year、quarter、week、day）、`table_export`（导出成对话里的文件）直接执行；`table_create`、`table_insert`、`table_update`、`table_import`（把对话里的 CSV / Excel 附件导入成表）有副作用，本轮读过外部内容后要用户确认；`table_alter`（改结构、删整张表）和 `table_delete_rows` 每次都需要用户确认。不让模型写 SQL：查询都是结构化的条件，由服务器执行。
 
 ## 日历聚合
 
@@ -301,7 +360,7 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 | `POST /api/calendar/sync` | 立刻同步全部 |
 | `GET /api/calendar/events?from=&to=` | 毫秒，最多 100 天。`{ events, calendars, syncedAt }`；事件：`id, calendar, start, end, allDay, startDate, endDate`（全天，结束日期不含）`, title, location, description, status, transparent, organizer, isOrganizer, selfStatus`（别人的邀请里自己的回复 ACCEPTED/DECLINED/TENTATIVE/NEEDS-ACTION，其他为 null）`, attendees, recurring, agent`（助理建的）`, url` |
 | `POST /api/calendar/events` | `{ calendar, title, start, end }` 或全天 `{ allDay: true, startDate, endDate }`，可带 `location, description` |
-| `POST /api/calendar/draft` | 新建日程「助理填写」：`{ text, busy?: [{start,end}] }`（`busy` 是客户端本机日历的忙碌时段，毫秒，最多 500 段，和服务器同步的忙闲合在一起给模型参考）。返回 `{ draft: { title, allDay, start, end`（毫秒）或全天 `startDate, endDate`（结束不含）`, location, description, attendees, note } }`，只填表单、不建事件；说不清日期或时间返回 400 |
+| `POST /api/calendar/draft` | 新建日程「助理填写」：`{ text, busy?: [{start,end}] }`（`busy` 是客户端本机日历的忙碌时段，毫秒，最多 500 段，和服务器同步的忙闲合在一起给模型参考）。返回 `{ draft: { title, allDay, start, end`（毫秒）或全天 `startDate, endDate`（结束不含）`, location, description, attendees, note } }`，只填表单、不建事件；说不清日期或时间返回 400。带 `classify: true` 时先让模型判断是待办还是日程（今天页、iOS「新建待办或日程」）：待办返回 `{ kind: "task", due }`（截止日期 `YYYY-MM-DD` 或 null），日程返回 `{ kind: "event", draft }` |
 | `PATCH /api/calendar/events` | `{ id, scope: single\|series, notify, …要改的字段 }`。别人的邀请不能改（只能回复）；重复事件 `single` 改这一次（CalDAV 加 RECURRENCE-ID 例外，Google 改实例），`series` 只能改标题、地点、备注，改时间返回 400「请在原来的日历 App 里改」；`notify` 只对 Google 有效（`sendUpdates=all`） |
 | `DELETE /api/calendar/events?id=&scope=&notify=1` | 重复事件 `single` 删这一次（CalDAV 加 EXDATE），`series` 删整个系列 |
 | `POST /api/calendar/rsvp` | `{ id, status: ACCEPTED\|DECLINED\|TENTATIVE }`，只对别人发来的邀请 |
@@ -314,7 +373,7 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 服务器每 10 分钟只读检查用户连接的邮箱（Gmail 可以用 Google 账号授权走 Gmail API，其他用 IMAP）（`src/mail`：`EXAMINE` 收件箱，`BODY.PEEK` 取信，不改已读状态），先按规则跳过群发、通知、自动回复、自己发的（标题里有账单、安全、报价等词的照样分析；Gmail 的推广 / 社交 / 论坛分类直接跳过），其余每 6 封一批交给用户的模型判断要不要跟踪。要跟踪的在 `邮件/邮件待办.md` 加一行待办（`- [ ] 回复张三：A 项目报价 [[邮件/…|详情]] 📅 到期日 ⏫`），并新建一篇详情笔记：摘要、建议操作、建议回复（带「在 Gmail 里回复」或 `mailto:` 链接）、Gmail 的原邮件链接、折叠的原文。到期日：邮件里有截止日期就用，安全事件当天，其他 2 个工作日后。同一会话（Gmail 按 thread id，其他按 References / In-Reply-To）后来的邮件补进原来那篇详情，原来的待办已完成才再加一行。第一次连接只看最近 3 天；每次最多 40 封；每天交给模型的邮件数有上限（默认 200）。模型出错时这批下次重试。密码加密保存（`MASTER_KEY`）。
 
 - **回复后自动勾掉**：每次检查也看一眼「已发送」（IMAP 用 `LIST` 找带 `\Sent` 标记或常见名字的文件夹，例如 `Sent`、`已发送`；Gmail 查 `in:sent`，只取头部）。自己发出的邮件属于跟踪中的会话（Gmail 按 thread id，其他按 In-Reply-To / References 对上收到的邮件），并且晚于这个会话最后一封收到的邮件，就算回复过了：报价要求、项目需求、需要回复这三类的待办自动勾掉，详情笔记末尾加一段「已回复」。每个会话记一次（`mail_threads.replied_at`），对方再来信、又要处理时照常加新待办。账单、安全事件不因为回复而勾掉。
-- **紧急邮件推送**：安全事件和高优先级的邮件（1 天内收到的），偏好 `push` 开着时（默认开）推送到登录了云端模式的 iPhone，通知带 `{ kind: "note", notePath }`，点开在「笔记」里打开详情。
+- **紧急邮件推送**：安全事件和高优先级的邮件（1 天内收到的），偏好 `push` 开着时（默认开）推送到登录了的 iPhone，通知带 `{ kind: "note", notePath }`，点开在「笔记」里打开详情。
 - **助理查邮件**（连了邮箱才出现，结果标记为外部内容）：`mail_search`（`query, from, since, until, category, folder: inbox|sent, source: auto|records|mailbox, limit`）先查处理记录（已经分析过的邮件：摘要、分类、详情笔记路径），记录里没有、问的是已发送、或者时间早于开始记录的时候，自动直接搜邮箱：Gmail 用它自己的搜索（含正文）；IMAP 用 `SEARCH` 按发件人和日期，关键词在本地按主题筛（QQ / 163 等不支持中文全文搜索，所以不搜正文）。结果每封带 id：`g:<账户>:<Gmail id>` 或 `i:<账户>:<inbox|sent>:<uidvalidity>:<uid>`；`mail_read`（`id`）取全文。都是只读的，不能发信。
 
 | 接口 | 说明 |
@@ -328,12 +387,12 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 
 ## 会议笔记
 
-一场会议 = 一篇**会议笔记**（用户自己记）+ 一篇**转写稿**（录音逐段转写或导入的转写），两篇都是普通笔记、互相链接、进知识库（`src/meetings`）。会议笔记在「会议」文件夹（设置 `notesMeetingFolder`），frontmatter 有 `type: 会议`、`date`、`time`、`event`、`calendar`、`location`、`attendees`、`transcript: "[[转写稿]]"`、`tags: [会议]`；转写稿在「会议/转写」，每段一行：`**[00:03:12] 我**：这一段说的话 ^t000312`（时间从这场会议第一次开始录音算起；「我」= 麦克风，「对方」= 共享的会议声音（网页共享标签页，或 Mac 录音助手录的电脑播放的声音），只录现场时不写说话人；块 ID 供纪要引用）。不往原日历里写任何东西。
+一场会议 = 一篇**会议笔记**（用户自己记）+ 一篇**转写稿**（录音逐段转写或导入的转写），两篇都是普通笔记、互相链接、进知识库（`src/meetings`）。会议笔记在「会议」文件夹（设置 `notesMeetingFolder`），frontmatter 有 `type: 会议`、`date`、`time`、`event`、`calendar`、`location`、`attendees`（知识库里认得出的人写成 `[[人]]`）、`组织`（参会人所属的组织，认得出时才有）、`transcript: "[[转写稿]]"`、`tags: [会议]`；转写稿在「会议/转写」，每段一行：`**[00:03:12] 我**：这一段说的话 ^t000312`（时间从这场会议第一次开始录音算起；「我」= 麦克风，「对方」= 共享的会议声音（网页共享标签页，或 Mac 录音助手录的电脑播放的声音），只录现场时不写说话人；块 ID 供纪要引用）。不往原日历里写任何东西。
 
 | 接口 | 说明 |
 |---|---|
 | `GET /api/meetings` | `{ meetings: [Meeting] }`，`Meeting = { id, eventKey, title, start, noteId, notePath, transcriptId, transcriptPath, chunks: { pending, done, failed, recordedMs }, lastAt }`（路径为 null 表示那篇被删了；`lastAt` 是最后一段录音结束的时间，没录过为 null） |
-| `POST /api/meetings` | 新建或找到已有的会议：`{ eventKey?, title?, start?, end?, allDay?, calendar?, location?, attendees? }`，或给已有笔记开会议记录 `{ noteId \| notePath }`（只在 frontmatter 加 `transcript`）。`eventKey` 网页是 `cal:<事件 id>`，iOS 是 `ek:<calendarItemIdentifier>:<开始毫秒>`；同一个 `eventKey` 只建一次，找不到时同标题、开始时间相差 1 分钟内的也算同一场。返回 `{ meeting, created }` |
+| `POST /api/meetings` | 新建或找到已有的会议：`{ eventKey?, title?, start?, end?, allDay?, calendar?, location?, attendees?, people? }`（`people: [{ name?, email? }]` 是参会人的名字和邮箱，没有时按 `attendees` 的文字认人；认得出的参会人在会议笔记的 `attendees` 里写成 `[[人]]`，涉及的组织写进属性 `组织`，规则见 `src/notes/entities.ts`），或给已有笔记开会议记录 `{ noteId \| notePath }`（只在 frontmatter 加 `transcript`）。`eventKey` 网页是 `cal:<事件 id>`，iOS 是 `ek:<calendarItemIdentifier>:<开始毫秒>`；同一个 `eventKey` 只建一次，找不到时同标题、开始时间相差 1 分钟内的也算同一场。返回 `{ meeting, created }` |
 | `GET /api/meetings/:id` | `{ meeting }`（转写进度） |
 | `POST /api/meetings/:id/chunks?session=&track=me\|others\|room&seq=&at=&start=&duration=` | 一段录音（完整的音频文件，≤ 25 MB，`Content-Type` 是音频类型）。`at` 这一段开始的时间、`start` 这次录音开始的时间（毫秒）；同一 `session/track/seq` 重传会忽略。存进 R2（`u/<用户>/meetings/`），按 `at` 顺序逐段用当前的语音识别服务转写（热词加上会议标题、参会人），按时间插进转写稿；失败 30 秒起退避重试，5 次后在转写稿里留一行「（这一段没能转写：原因）」。识别服务对静音给出的套话会丢掉 |
 | `POST /api/meetings/:id/import` | 导入转写：JSON `{ text }`，或文件本体（`?name=xx.txt\|.vtt\|.srt\|.docx`）。认识 WebVTT（`<v 说话人>`）、SRT，以及「张三 00:00:05」下一行是内容、「[00:01:23] 张三：内容」「张三：内容」等写法，插进转写稿 |
@@ -430,6 +489,7 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 | `pdf_export` | `job` | 后台导出 PDF 的状态变了（`pending` → `running` → `done` / `error`，不持久化）。`PdfExport`：`{id, noteId, path, title, status, error?, name?, size?, created, doneAt?, stale?}`。完成或失败时，发起导出的设备不在线就推送通知（`kind: "note"`，`notePath`），点开回到那篇笔记 |
 | `note_suggestions_changed` | `noteIds`, `counts`, `newPages` | 页面修改建议有变化（不持久化）：打开着 `noteIds` 里某一页的客户端重新拉 `GET /api/notes/:id/suggestions`，`counts`（笔记 id → 条数）更新笔记列表的小圆点，见 MEMORY_API.md「页面上的建议」 |
 | `calendar_changed` | | 日历同步或修改后有变化（不持久化），日历页重新拉取 |
+| `tables_changed` | `tableId`, `tablesSeq` | 表格有变化（不持久化）：`tableId` 为 null 时是表格清单变了，否则是这张表的结构或行变了 |
 | `mail_changed` | | 邮件检查有新结果或设置有变化（不持久化），设置页重新拉取 |
 | `recent_changed` | `items` | 最近打开有变化（不持久化），整份替换本地列表（见「最近打开」） |
 | `meeting_changed` | `meetingId` | 会议录音转写有进度（不持久化） |

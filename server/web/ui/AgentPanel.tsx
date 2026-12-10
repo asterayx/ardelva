@@ -2,7 +2,7 @@
 // 可以选结果放哪（只回答 / 写进这篇 / 新建笔记）；在这里开始的对话关联到这篇笔记，下次打开接着聊。
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "wouter";
-import { FileText, History, Maximize2, Minimize2, Paperclip, Plus, Sparkles, TextCursorInput, TextSelect, X } from "lucide-react";
+import { FileText, History, Maximize2, Minimize2, Paperclip, Plus, Sparkles, Table2, TextCursorInput, TextSelect, X } from "lucide-react";
 import { API, type Attachment, type ChatMessage } from "../lib/api";
 import type { MessageContext } from "../../src/protocol";
 import { useStore } from "../lib/store";
@@ -12,6 +12,8 @@ import type { PageType } from "../lib/pages";
 import { useAgentRequest } from "../lib/agentRequest";
 import type { NoteAnchor } from "../lib/noteAnchor";
 import { locale, t } from "../lib/i18n";
+import { Tables, type TableMeta } from "../lib/tables";
+import { extractPrompt } from "./TableAgent";
 
 export type AgentOutput = NonNullable<MessageContext["output"]>;
 
@@ -69,6 +71,8 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   // 每次打开都是新对话（上下文就是这篇）；面板开着时一直接着这个对话。以前的对话在标题旁的列表里
   const [convId, setConvId] = useState<string | undefined>(undefined);
   const [showList, setShowList] = useState(false);
+  /// 「加进表格…」的表格清单（null = 没打开）
+  const [tablePick, setTablePick] = useState<TableMeta[] | null>(null);
   const [withNote, setWithNote] = useState(true);
   const [withSel, setWithSel] = useState(true);
   const [output, setOutput] = useState<AgentOutput>(defaultOutput);
@@ -153,6 +157,17 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ask?.seq]);
 
+  /// 把选中的文字（没选就是整篇）按某张表的列整理成行加进去
+  const openTablePick = () => {
+    if (tablePick) { setTablePick(null); return; }
+    Tables.list().then((r) => setTablePick(r.tables)).catch(() => setTablePick([]));
+  };
+  const addToTable = (tbl: TableMeta) => {
+    setTablePick(null);
+    const prompt = extractPrompt(tbl, sel, false) + (sel ? "" : t("\n\n内容就是当前这篇笔记（只取和这张表有关的部分）。"));
+    void send(prompt, [], null, { selection: "", output: "answer" });
+  };
+
   const newChat = () => { setConvId(undefined); setShowList(false); };
   const conv = related.find((c) => c.id === convId);
 
@@ -173,6 +188,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
       {anchor && output === "note" && <span className="agent-chip here" title={t("回答写到这里，确认后才写进笔记")}><TextCursorInput size={13} />{t("写到{place}", { place: anchorLabel })}<button onClick={onClearAnchor} aria-label={t("不写到这里，让助理自己决定改哪里")}><X size={11} /></button></span>}
       {sel && !(anchor && output === "note" && anchor.text.trim() === sel) && <span className="agent-chip" title={sel}><TextSelect size={13} />{t("选中的「{text}」", { text: selectionLabel(sel, 18) })}<button onClick={() => setWithSel(false)} aria-label={t("不带选中的文字")}><X size={11} /></button></span>}
       {fileChips}
+      <button className="agent-chip add" title={t("让助理把{what}整理成行，加进一张表格", { what: sel ? t("选中的文字") : t("这篇笔记里的记录") })} onClick={openTablePick}><Table2 size={12} />{t("加进表格…")}</button>
     </div>
   ) : (
     <div className="agent-chips"><button className="agent-chip add" onClick={() => setWithNote(true)}><Plus size={12} />{t("带上「{title}」", { title: subject.title })}</button>{fileChips}</div>
@@ -216,6 +232,14 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
         <button className="icon-btn sm mobile-only" onClick={() => setFull((v) => !v)} title={full ? t("收成半屏") : t("展开")} aria-label={full ? t("收成半屏") : t("展开")}>{full ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</button>
         <button className="icon-btn sm" onClick={onClose} title={t("关闭（⌘L）")} aria-label={t("关闭助理")}><X size={15} /></button>
       </div>
+      {tablePick && (
+        <div className="agent-list">
+          {tablePick.length === 0 && <div className="agent-list-empty">{t("还没有表格，先在「表格」里建一张")}</div>}
+          {tablePick.map((x) => (
+            <button key={x.id} onClick={() => addToTable(x)} disabled={!!run}><Table2 size={13} /><span>{x.name}</span><small>{t("{n} 行", { n: x.rows })}</small></button>
+          ))}
+        </div>
+      )}
       {showList && (
         <div className="agent-list">
           <button className={!convId ? "active" : ""} onClick={newChat}><Plus size={13} />{t("新对话")}</button>

@@ -1,0 +1,9 @@
+Ardelva internal-comms skill
+Adapted from the "internal-comms" skill in https://github.com/anthropics/skills (skills/internal-comms),
+Copyright Anthropic, PBC, licensed under the Apache License, Version 2.0 (see LICENSE.txt).
+
+Changes by Ardelva: SKILL.md and the example guides were rewritten (Chinese and English versions).
+Information is gathered with Ardelva's tools (notes, journal, tasks, calendar, mail, memory) instead of
+Slack and Google Drive; the team's own formats are read from a guidelines page in the user's notes when
+there is one; Slack emoji codes were replaced by plain text and emoji that work in any chat app or email.
+New guide: examples/incident-report.md.

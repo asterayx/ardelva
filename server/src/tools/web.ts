@@ -3,7 +3,7 @@ import { Schema, ToolError, argNumber, argString, type AgentToolDef, type ToolCo
 import { MAX_ATTACHMENT_BYTES, pdfText, type AttachmentDeps } from "../attach";
 import { withApiLabel } from "../apilog";
 import type { ServiceConfig, UserConfig } from "../types";
-import { applyHeaderLines, baseOf, describeFetchError, doFetch, fetchSignal, getSecret, htmlToText, pickService, sendJSON, servicesOf } from "./util";
+import { applyHeaderLines, baseOf, doFetch, readCapped, fetchSignal, getSecret, htmlToText, pickService, sendJSON, servicesOf } from "./util";
 
 export interface Page { title?: string; content: string; source: string }
 
@@ -54,17 +54,7 @@ export async function localExtract(url: URL, signal?: AbortSignal, docs?: DocDep
   });
   if (resp.status < 200 || resp.status >= 400) throw new ToolError(`网页返回 HTTP ${resp.status}`);
   const ctype = resp.headers.get("Content-Type") ?? "";
-  const declared = Number(resp.headers.get("Content-Length") ?? 0);
-  if (declared > MAX_ATTACHMENT_BYTES) {
-    try { await resp.body?.cancel(); } catch { /* 忽略 */ }
-    throw new ToolError(`文件太大（${Math.round(declared / 1e6)} MB），超过 ${MAX_ATTACHMENT_BYTES / 1e6} MB 上限`);
-  }
-  let data: Uint8Array;
-  try {
-    data = new Uint8Array(await resp.arrayBuffer());
-  } catch (e) {
-    throw new ToolError(describeFetchError(e));
-  }
+  const data = await readCapped(resp, MAX_ATTACHMENT_BYTES);
   if (isPDF(data)) return pdfPage(url, data, docs);
   const html = decodeBody(data, ctype);
   if (html === null) throw new ToolError(`不是文本网页（${ctype}）`);

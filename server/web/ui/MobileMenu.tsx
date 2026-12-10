@@ -42,10 +42,10 @@ export function MobileMenu({ open }: { open: boolean }) {
   const activeConv = /^\/c\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
   const activeNote = /^\/notes\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
   const order = useSidebar((s) => s.order);
-  // 最上面四项按侧栏里拖好的顺序（同一个浏览器里记的顺序）
+  // 最上面几项按侧栏里拖好的顺序（同一个浏览器里记的顺序）
   const top: Record<NavKey, { href: string; label: string; icon: LucideIcon; active: boolean; badge?: number }> = {
     chats: { href: "/chats", label: t("助理"), icon: MessagesSquare, active: location === "/" || location === "/chat" || location === "/chats" || location.startsWith("/c/"), badge: running },
-    notes: { href: "/notes", label: t("知识库"), icon: NotebookPen, active: location.startsWith("/notes") },
+    notes: { href: "/notes", label: t("知识库"), icon: NotebookPen, active: ["/notes", "/tables", "/templates", "/skills"].some((p) => location.startsWith(p)) },
     plan: { href: "/plan", label: t("计划"), icon: CalendarCheck, active: location.startsWith("/plan") },
     translate: { href: "/translate", label: t("翻译"), icon: Languages, active: location.startsWith("/translate") },
   };

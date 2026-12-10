@@ -448,3 +448,42 @@
 "上一个（K 或 ⌘←）" = "Previous (K or ⌘←)";
 "回到今天（T 或 ⌘T）" = "Today (T or ⌘T)";
 "下一个（J 或 ⌘→）" = "Next (J or ⌘→)";
+
+// 计划页统一的快速添加
+"新建日程：例如「明天下午 3 点和张三评审」" = "New event, e.g. \"Review with Sam tomorrow at 3pm\"";
+"添加待办或日程：交报价单 @周五，明天下午 3 点评审" = "Add a task or event: Send quote @friday, review tomorrow 3pm";
+"助理填写中…" = "Assistant filling in…";
+"已加到「%@」" = "Added to “%@”";
+"助理判断日期…" = "Assistant reading the date…";
+"助理判断日期" = "Assistant will read the date";
+
+// 侧栏左下角
+"本机模式" = "Local mode";
+"云端账号" = "Cloud account";
+
+// 宽屏设置页、侧栏账号菜单
+"通用" = "General";
+"账号与云端" = "Account & cloud";
+"模型与服务" = "Models & services";
+"连接与扩展" = "Connections";
+"关于" = "About";
+"版本" = "Version";
+"账号菜单" = "Account menu";
+"模型直接从这台设备调用" = "Models called from this device";
+"退出登录？" = "Sign out?";
+"关于 Ardelva" = "About Ardelva";
+"退出 Ardelva 再打开就是新的语言。" = "Quit Ardelva and open it again to use the new language.";
+"这台设备上的云端对话缓存会删除，笔记和设置留在服务器上，重新登录就回来。" = "Cached cloud conversations on this device are removed. Notes and settings stay on the server and come back when you sign in again.";
+"内置工具的开关、自定义工具和 MCP 服务器。" = "Built-in tool switches, custom tools and MCP servers.";
+"新建（菜单）" = "New";
+"新建待办或日程" = "New task or event";
+"助理判断中…" = "Assistant deciding…";
+"助理判断待办或日程" = "Assistant decides: task or event";
+"另一个对话" = "Another conversation";
+"这里的内容会以明文同步到各设备，密钥请填在上面的 API Key 里" = "This is synced to your devices in plain text. Put keys in the API Key field above";
+
+// 表格（Views/TablesView.swift、Cloud/TablesBridge.swift）
+"表格" = "Tables";
+"导出失败" = "Export failed";
+"这篇笔记还没同步到这台设备，稍后再试" = "This note hasn't synced to this device yet. Try again in a moment.";
+"表格存在云端服务器上，连接云端后才能使用" = "Tables are stored on your cloud server. Connect to the cloud to use them.";

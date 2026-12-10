@@ -144,6 +144,7 @@
 "「%@」超过 1 MB，没有同步" = "\"%@\" is larger than 1 MB and wasn't synced";
 "「%@」超过 20 MB，没有同步" = "\"%@\" is larger than 20 MB and wasn't synced";
 "「导出 PDF 时套用品牌」是关着的，导出的 PDF 不会有品牌页眉、页脚和 Logo。" = "\"Apply brand to PDF exports\" is off, so exported PDFs won't have the brand header, footer or logo.";
+"「按问题自动」由服务器根据每个问题选择：简单的问题少想、复杂的任务多想，回答更快。推理模型不指定时通常按 high 思考。不支持该参数的服务可能报 400，改回默认即可。" = "\"Auto per question\" lets the server choose for each question: less thinking for simple questions, more for complex tasks, so answers come faster. Reasoning models usually think at high when unspecified. Services that don't support this parameter may return 400; switch back to Default if so.";
 "「每天最多分析」是交给模型的邮件数，群发和通知不算。" = "\"Max analyzed per day\" is the number of emails sent to the model; bulk mail and notifications don't count.";
 "一句话新建日程，例如：明天下午三点评审" = "New event in one sentence, e.g. \"Review tomorrow at 3pm\"";
 "一次" = "Once";
@@ -195,6 +196,7 @@
 "主色" = "Primary";
 "主色用在标题下的线、表头和引用；浅色底纹是表头和引用的底色；强调色给图表用（按顺序，最多 6 个）。" = "The primary color is used for heading rules, table headers and quotes; the light tint is the background of table headers and quotes; accents are for charts (in order, up to 6).";
 "主菜单" = "Main menu";
+"也从服务器删除" = "Delete from server too";
 "习惯" = "Habits";
 "事件流结束，但没有收到响应" = "The event stream ended without a response";
 "云端" = "Cloud";
@@ -208,6 +210,7 @@
 "云端模式：每轮对话结束后由服务端自动存入，删除对话时一并删除。" = "Cloud mode: the server saves each turn automatically when it ends and removes it when the chat is deleted.";
 "云端登录已失效，请在 设置 > 云端 Agent 里重新登录" = "Your cloud sign-in has expired. Sign in again in Settings > Cloud agent";
 "云端记忆操作失败：%@" = "Cloud memory operation failed: %@";
+"云端账号" = "Cloud account";
 "交给助理去做：转成独立页面、并入已有页面或写成博客。改动前会请你确认，原条目后面留下 → [[链接]]。也可以在助理里点「整理今天」一次看全部建议。" = "Let the assistant handle it: turn into its own page, merge into an existing page, or write a blog post. It asks before making changes and leaves → [[link]] after the original item. You can also tap “整理今天” in the assistant to see all suggestions at once.";
 "人际关系" = "Relationships";
 "今天" = "Today";
@@ -238,6 +241,7 @@
 "以前存成记忆的人、组织、项目的事实，会整理成页面修改建议，确认后写进知识库；其余的继续作为关于你的记忆保留，不会丢。" = "Facts about people, organizations and projects that were saved as memories become page edit suggestions, written to your knowledge base once you confirm them. Everything else stays as memories about you; nothing is lost.";
 "以后" = "Later";
 "任务" = "Task";
+"任务在服务器上运行，锁屏也不会中断；日历、提醒、定位等手机上的操作在需要时由手机执行。" = "Tasks run on the server and keep going when the phone is locked; calendar, reminders, location and other on-phone actions are done by the phone when needed.";
 "任意一句话，例如 我住在哪里" = "Any sentence, e.g. Where do I live?";
 "会把代码写进笔记，并存一份代码文件到附件。" = "The code is written into the note and a copy is saved as an attachment file.";
 "会把源文件存进笔记附件，并截一张预览图放进笔记。" = "The source file is saved to note attachments and a preview screenshot is added to the note.";
@@ -297,6 +301,8 @@
 "公司全称" = "Full company name";
 "公司的品牌色、字体和 Logo：导出 PDF 时套用，「品牌」技能做 PPT、Word、Excel 和图表时也按这里来。关掉时导出的 PDF 和以前一样。" = "Your company's brand colors, fonts and logo: applied when exporting PDFs, and followed by the Brand skill for slides, Word, Excel and charts. When off, exported PDFs look as before.";
 "公开仓库的地址，例如 github.com/anthropics/skills/tree/main/skills/pptx。指到仓库时导入里面所有的技能。" = "Address of a public repo, e.g. github.com/anthropics/skills/tree/main/skills/pptx. Pointing at a whole repo imports every skill in it.";
+"关于" = "About";
+"关于 Ardelva" = "About Ardelva";
 "关于人、组织、项目的事实会写进知识库页面。默认先放进待确认列表；直接写入时页面有历史版本，可以退回。读过网页等外部内容的一轮总是先确认。" = "Facts about people, organizations and projects are written to knowledge base pages. By default they wait for your review; when written directly, the page keeps its version history so you can roll back. Turns that read web pages or other outside content always wait for review.";
 "关于你" = "About you";
 "关于这个文件" = "About this file";
@@ -305,6 +311,7 @@
 "关闭" = "Close";
 "关闭主菜单" = "Close main menu";
 "关闭图片输入后，照片和扫描件只发送 OCR 识别出的文字。Word / Excel / PPT / PDF 始终在手机上转成文字发送。" = "With image input off, photos and scans are sent as OCR text only. Word / Excel / PowerPoint / PDF files are always converted to text on the phone.";
+"关闭图片输入后，照片和扫描件只发送 OCR 识别出的文字。Word / Excel / PPT / PDF 由服务器转成文字发送。" = "With image input off, photos and scans are sent only as OCR text. Word / Excel / PPT / PDF files are converted to text by the server.";
 "其他" = "Other";
 "其他 IMAP 邮箱" = "Other IMAP mailbox";
 "其他 emoji：粘贴或用系统 emoji 键盘输入" = "Other emoji: paste one or use the emoji keyboard";
@@ -315,6 +322,7 @@
 "兼容 POST {Base URL}/audio/transcriptions 的服务：OpenAI、Groq、硅基流动、自建 Whisper 等。录完后上传识别。语言填 zh、en 等，留空自动识别。API Key 留空时，自动使用同一地址的模型服务商的 Key。" = "Any service compatible with POST {Base URL}/audio/transcriptions: OpenAI, Groq, SiliconFlow, self-hosted Whisper and more. Audio is uploaded after recording. Enter a language such as zh or en, or leave empty to detect automatically. If the API key is empty, the key of the model provider at the same address is used.";
 "内容预览" = "Preview";
 "内置工具" = "Built-in tools";
+"内置工具的开关、自定义工具和 MCP 服务器。" = "Built-in tool switches, custom tools and MCP servers.";
 "内置技能" = "Built-in skills";
 "再点一次切换日、周、月视图" = "Tap again to switch between day, week and month";
 "写入剪贴板" = "Write to clipboard";
@@ -391,6 +399,11 @@
 "助理" = "Assistant";
 "助理 · %@" = "Assistant · %@";
 "助理 · %lld 个在运行" = "Assistant · %lld running";
+"助理判断中…" = "Assistant deciding…";
+"助理判断待办或日程" = "Assistant decides: task or event";
+"助理判断日期" = "Assistant will read the date";
+"助理判断日期…" = "Assistant reading the date…";
+"助理填写中…" = "Assistant filling in…";
 "助理看得到这篇笔记%@，可以回答问题%@。" = "The assistant can see this note%@ and can answer questions%@.";
 "助理看得到这篇笔记%@，可以回答问题、写到选中处或光标处、写进这篇或存成新笔记（写入前都会请你确认）。" = "The assistant can see this note%@. It can answer questions, write at the selection or cursor, write into this note or save a new note (it always asks you to confirm before writing).";
 "助理通过 fetch_webpage 读取网页。本机提取免费；遇到需要 JavaScript 的页面或反爬网站时，换用 Jina、Firecrawl 等服务效果更好。" = "The assistant reads web pages with fetch_webpage. On-device extraction is free; for pages that need JavaScript or block scrapers, services like Jina or Firecrawl work better.";
@@ -423,6 +436,7 @@
 "取消日期" = "Cancelled date";
 "取消核心" = "Remove from core";
 "取消静音" = "Unmute";
+"另一个对话" = "Another conversation";
 "另有 %lld 条还没到开始日期（🛫）" = "%lld more not started yet (🛫)";
 "只删除这一次" = "Delete this event only";
 "只回答" = "Answer only";
@@ -542,6 +556,7 @@
 "对检索结果精排，决定最终放进对话的记忆。Qwen3-Reranker 在 vLLM 上通常需要套用官方指令模板；用「测试」看相关和无关内容的分数是否拉得开。" = "Re-ranks search results to decide which memories go into the chat. Qwen3-Reranker on vLLM usually needs the official instruction template; use \"Test\" to check that relevant and irrelevant content score clearly apart.";
 "对话" = "Chats";
 "对话 · %lld 个在运行" = "Chats · %lld running";
+"对话交给服务器上的 Agent 处理：手机锁屏或切到其他 App 时任务也会继续运行，完成后推送通知。日历、提醒事项、定位、剪贴板等只有手机能做的操作，会在需要时交给手机执行（打开 App 时自动处理，需要确认的会弹出确认框）。密钥加密保存在服务器上，任何设备都读不回来。" = "Chats are handled by the agent on the server: tasks keep running when your phone is locked or you switch to another app, and you get a notification when they finish. Things only the phone can do, like calendar, reminders, location and clipboard, are handed to the phone when needed (handled automatically when you open the app; anything that needs confirmation shows a prompt). Keys are stored encrypted on the server and can't be read back by any device.";
 "对话列表" = "Chat list";
 "对话片段" = "Chat passages";
 "导入" = "Import";
@@ -553,6 +568,7 @@
 "导出 PDF 时套用品牌" = "Apply brand to PDF exports";
 "导出 PDF 时，没装这些字体的地方退回系统字体（衬线或无衬线跟着品牌字体）。" = "When exporting PDFs, fonts that aren't installed fall back to system fonts (serif or sans-serif to match the brand font).";
 "导出为文件" = "Export as file";
+"导出失败" = "Export failed";
 "导出失败：%@" = "Export failed: %@";
 "导出完成前不能编辑这篇笔记" = "You can't edit this note until the export finishes";
 "导出日期" = "Export date";
@@ -580,6 +596,7 @@
 "已关闭" = "Off";
 "已关闭上下文增强，文档按原文切段入库。" = "Contextual enrichment is off; documents are split and stored as is.";
 "已删除「%@」，它的对话仍然保留。" = "Deleted \"%@\". Its chat is kept.";
+"已加到「%@」" = "Added to “%@”";
 "已去掉日期" = "Date removed";
 "已发送到 Ardelva" = "Sent to Ardelva";
 "已取消" = "Cancelled";
@@ -729,6 +746,8 @@
 "按问题自动选择，简单的少想、复杂的多想" = "Chosen per question: less thinking for simple ones, more for complex ones";
 "换一种语言" = "Change language";
 "换了声音输出设备后录不了电脑的声音：%@" = "Can't record your computer's audio after the output device changed: %@";
+"换了账号，但没能把上一个账号的笔记移开：%@" = "You switched accounts, but the previous account's notes couldn't be moved: %@";
+"换了账号：上一个账号的笔记已移到「文件」App 里的「%@」" = "You switched accounts. The previous account's notes were moved to \"%@\" in the Files app";
 "授权在浏览器里完成，完成后回到 App。" = "Authorization happens in the browser. Come back to the app when done.";
 "授权码" = "Authorization code";
 "接受" = "Accept";
@@ -812,10 +831,13 @@
 "新建「%@」" = "Create \"%@\"";
 "新建子页面" = "New subpage";
 "新建定时任务" = "New scheduled task";
+"新建待办或日程" = "New task or event";
 "新建文件夹" = "New folder";
 "新建日程" = "New event";
+"新建日程：例如「明天下午 3 点和张三评审」" = "New event, e.g. \"Review with Sam tomorrow at 3pm\"";
 "新建笔记" = "New note";
 "新建页面" = "New page";
+"新建（菜单）" = "New";
 "新话题" = "New topic";
 "新页面" = "New page";
 "方式" = "Mode";
@@ -894,12 +916,14 @@
 "服务商「%@」还没有填写模型 ID。" = "Model provider \"%@\" has no model ID yet.";
 "服务商没有返回" = "Not reported by provider";
 "服务器" = "Server";
+"服务器与账号" = "Server & account";
 "服务器向模型服务商、向量/重排、搜索、网页提取、地图、MCP、自定义工具等发出的每一次请求，以及每次运行 Python 的 Cloudflare 沙盒（分冷启动 / 热启动，首字节 = 容器准备好的时间）。首字节 = 收到响应头的时间；P95 = 95% 的调用快于这个时间。手机上直接调用的服务（本机模式、语音识别、朗读）不在这里。" = "Every request the server makes to model providers, embeddings/rerank, search, web extract, maps, MCP, custom tools and so on, plus each Python run in the Cloudflare sandbox (split into cold / warm starts; first byte = when the container was ready). First byte = time until response headers arrived; P95 = 95% of calls are faster than this. Services the phone calls directly (on-device mode, speech recognition, read-aloud) aren't listed here.";
 "服务器地址" = "Server address";
 "服务器地址，例如 https://example.com/mcp" = "Server URL, e.g. https://example.com/mcp";
 "服务器返回 HTTP %lld" = "Server returned HTTP %lld";
 "服务器返回了空的音频" = "The server returned empty audio";
 "服务器返回的内容无法识别" = "Couldn't understand the server's response";
+"服务器连接" = "Server connection";
 "服务端 AUTH_TOKENS 里的令牌" = "A token from the server's AUTH_TOKENS";
 "服务端网页搜索 web_search" = "Server-side web search (web_search)";
 "服务端错误" = "Server error";
@@ -921,8 +945,10 @@
 "本周末" = "This weekend";
 "本地通知" = "Local notifications";
 "本机" = "This device";
+"本机少了 %lld 个文件，暂时没有从服务器上删除" = "%lld files are missing on this device. They haven't been deleted from the server yet";
 "本机提取" = "On-device extraction";
 "本机提取（免费）" = "On-device extraction (free)";
+"本机模式" = "Local mode";
 "本机模式下只能查看和忽略；切换到云端模式后可以接受。" = "In on-device mode you can only view and ignore suggestions; switch to cloud mode to accept them.";
 "条数" = "Items";
 "来自分享的内容，回复任意文字即可开始处理。" = "Shared content. Reply with anything to start processing it.";
@@ -958,11 +984,13 @@
 "概况" = "Overview";
 "模型" = "Model";
 "模型 ID" = "Model ID";
+"模型与服务" = "Models & services";
 "模型拒答" = "Model refused";
 "模型拒绝了这个请求。" = "The model declined this request.";
 "模型拒绝了这个请求：%@" = "The model declined this request: %@";
 "模型支持图片输入" = "Model accepts images";
 "模型服务" = "Model providers";
+"模型直接从这台设备调用" = "Models called from this device";
 "模型耗时" = "Model time";
 "模板" = "Template";
 "模板文件夹" = "Template folder";
@@ -1024,6 +1052,7 @@
 "每次运行" = "Each run";
 "每类可以保存多个服务，轻点选择当前使用的。" = "You can save several services of each kind; tap one to use it.";
 "每行一个，格式：Header-Name: value。例如 OpenRouter 的 HTTP-Referer。" = "One per line, as Header-Name: value. For example, OpenRouter's HTTP-Referer.";
+"每轮对话结束后由服务端自动存入，删除对话时一并删除。" = "Saved automatically by the server after each turn, and deleted along with the chat.";
 "每轮对话结束后自动存入，检索时会排除当前正在进行的对话。删除对话时一并删除。" = "Each turn is saved automatically when it ends; the chat in progress is excluded from retrieval. Removed when the chat is deleted.";
 "每轮对话结束后，在后台让模型从这一轮里提取、更新或删除记忆。" = "After each turn, the model extracts, updates or deletes memories from it in the background.";
 "每轮带上 %lld 条相关记忆" = "Include %lld relevant memories per turn";
@@ -1073,6 +1102,7 @@
 "添加一项" = "Add item";
 "添加参数" = "Add parameter";
 "添加属性（名字）" = "Add property (name)";
+"添加待办或日程：交报价单 @周五，明天下午 3 点评审" = "Add a task or event: Send quote @friday, review tomorrow 3pm";
 "添加待办，末尾写 @明天 设到期日" = "Add a to-do; end with @tomorrow to set a due date";
 "添加提醒事项" = "Add reminder";
 "添加日程" = "Add event";
@@ -1095,6 +1125,7 @@
 "热启动" = "Warm start";
 "照片" = "Photos";
 "父子关系由子页面属性里的「上级」决定，和放在哪个文件夹无关。" = "Subpages are set by the Parent (上级) property on the subpage, not by folders.";
+"版本" = "Version";
 "状态" = "Status";
 "独立索引的搜索引擎，有免费额度。" = "Search engine with its own index and a free tier.";
 "现场" = "Room";
@@ -1103,9 +1134,11 @@
 "生成语音热词失败：%@" = "Couldn't generate speech keywords: %@";
 "生成语音热词失败：模型输出无法解析" = "Couldn't generate speech keywords: the model output couldn't be parsed";
 "用 Apple 地图搜索地点和地址，不需要密钥。国内数据由高德提供。" = "Searches places and addresses with Apple Maps, no key needed. Data in mainland China comes from Amap.";
+"用 Ardelva 服务器上配置的大模型翻译一段文字。" = "Translate text with the model configured on your Ardelva server.";
 "用 Ardelva 账号登录（首次登录自动注册）。对话、记忆、模型服务、外部服务、工具和助理设置都跟着账号走，在 iPhone 和网页上修改会互相同步。设备令牌只保存在钥匙串中。" = "Sign in with your Ardelva account (you'll be signed up automatically the first time). Chats, memory, model providers, services, tools and assistant settings follow your account and stay in sync between iPhone and the web. The device token is stored only in the Keychain.";
 "用 Google 账号连接" = "Connect with Google";
 "用 Markdown 记录想法，[[双链]] 连接笔记。\n对话里的回答长按可以「存为笔记」，助理也能读写你的笔记。\n%@" = "Capture ideas in Markdown and connect notes with [[links]].\nLong-press a reply in a chat to \"Save to notes\"; the assistant can read and write your notes too.\n%@";
+"用 Markdown 记录想法，[[双链]] 连接笔记。\n对话里的回答长按可以「存为笔记」，助理也能读写你的笔记。\n笔记会和网页、其他设备同步。" = "Capture ideas in Markdown and connect notes with [[links]].\nLong-press a reply in a chat to \"Save to notes\"; the assistant can read and write your notes too.\nNotes sync with the web and your other devices.";
 "用 iOS 自带的声音朗读，不联网、无需 API Key。语言填 zh-CN、en-US 等，留空时按内容自动选择；可以在下面选一个具体的声音（在 系统设置 > 辅助功能 > 朗读内容 > 声音 中可下载更自然的「增强」声音）。" = "Reads aloud with the built-in iOS voices, offline and with no API key. Enter a language such as zh-CN or en-US, or leave empty to choose by content. You can pick a specific voice below (download more natural \"Enhanced\" voices in Settings > Accessibility > Spoken Content > Voices).";
 "用 {{参数名}} 引用参数，用 {{SECRET}} 引用密钥（保存在钥匙串中）。" = "Use {{parameter name}} to insert parameters and {{SECRET}} for the key (stored in the Keychain).";
 "用于搜索附近地点和查询地址。当前位置始终由手机定位获取；路程时间始终用 Apple 地图计算。" = "Used to search nearby places and look up addresses. Your current location always comes from the phone, and travel times are always calculated with Apple Maps.";
@@ -1126,11 +1159,14 @@
 "留空放在最外层" = "Leave empty for top level";
 "登录" = "Sign in";
 "登录 / 注册" = "Sign in / Sign up";
+"登录 Ardelva" = "Sign in to Ardelva";
+"登录 Ardelva 云端版，或者你们公司私有化部署的服务器。对话、笔记、记忆和设置都保存在服务器上，在 iPhone、iPad、Mac 和网页上同步。" = "Sign in to Ardelva Cloud or your company's self-hosted server. Chats, notes, memory and settings are stored on the server and sync across iPhone, iPad, Mac and the web.";
 "登录 Mac 时自动打开" = "Open at login";
 "登录云端时，删掉的笔记、附件和文件夹先放进服务器的回收站，保留期内可以恢复（笔记列表右上角的 + 菜单 → 回收站）。" = "When signed in to the cloud, deleted notes, attachments and folders go to the server's Trash first and can be restored during the retention period (+ menu at the top right of the notes list → Trash).";
 "登录后，在 Mac 上开会时录下的声音会转写进会议笔记。" = "After you sign in, audio recorded during meetings on this Mac is transcribed into your meeting notes.";
 "登录回调缺少兑换码" = "Sign-in callback is missing the authorization code";
 "登录失败：%@" = "Sign-in failed: %@";
+"登录已失效，请打开 Ardelva App 重新登录" = "Your sign-in has expired. Open the Ardelva app and sign in again";
 "登录已失效，请重新登录" = "Your session has expired. Please sign in again.";
 "登录已失效，请重新登录（录音先存在这台 Mac 上）" = "Your session expired. Please sign in again (recordings are kept on this Mac for now)";
 "登录没有完成" = "Sign-in was not completed";
@@ -1166,6 +1202,7 @@
 "笔记在这期间变了，请回助理再写一次" = "The note changed in the meantime. Go back to the assistant and write it again.";
 "笔记设置" = "Notes settings";
 "笔记里" = "In notes";
+"笔记（上一个账号 %@）" = "Notes (previous account %@)";
 "笔记（最外层）" = "Notes (top level)";
 "第 %lld 步" = "Step %lld";
 "第 %lld 行光标处" = "the cursor on line %lld";
@@ -1253,6 +1290,8 @@
 "补充说明，助理下一步会看到" = "Add details; the assistant sees them at its next step";
 "补进原来的待办" = "Added to existing task";
 "表头" = "Header";
+"表格" = "Tables";
+"表格存在云端服务器上，连接云端后才能使用" = "Tables are stored on your cloud server. Connect to the cloud to use them.";
 "衬线正文的西文字体" = "Latin font for serif text";
 "衬线（Noto Serif）" = "Serif (Noto Serif)";
 "西班牙语" = "Spanish";
@@ -1309,6 +1348,7 @@
 "说的每句话都会带上时间记进今天的手帐（%@），问题和要办的事交给助理。" = "Everything you say is time-stamped into today's journal (%@); questions and to-dos go to the assistant.";
 "请先在 设置 > 模型服务 中添加服务商。" = "Add a model provider first in Settings > Model providers.";
 "请先开启云端模式" = "Turn on cloud mode first";
+"请先打开 Ardelva App 登录服务器。" = "Open the Ardelva app and sign in to your server first.";
 "请先登录" = "Please sign in first";
 "请填写 URL。" = "Please enter a URL.";
 "请填写服务器地址" = "Enter the server address";
@@ -1334,6 +1374,8 @@
 "调用工具 %@…" = "Calling tool %@…";
 "调用工具前需要我确认" = "Ask me before calling tools";
 "账号" = "Account";
+"账号与云端" = "Account & cloud";
+"账号菜单" = "Account menu";
 "账户" = "Accounts";
 "资料写在笔记的「%@」页面，没有时添加会新建一篇模板" = "Uses the \"%@\" page in your notes; adding the skill creates it from a template if it doesn't exist";
 "资料索引" = "Search index";
@@ -1398,20 +1440,24 @@
 "这个页面开头还标着是模板，读到的可能是示例值。" = "The page is still marked as a template, so these may be example values.";
 "这些属性用了表单不支持的写法（嵌套、多行文本等），直接改 YAML。" = "These properties use syntax the form doesn't support (nesting, multi-line text, etc.). Edit the YAML directly.";
 "这台服务器没有配置账号登录，请使用访问令牌。" = "This server doesn't have account sign-in set up. Please use an access token.";
+"这台设备上的云端对话缓存会删除，笔记和设置留在服务器上，重新登录就回来。" = "Cached cloud conversations on this device are removed. Notes and settings stay on the server and come back when you sign in again.";
 "这是一篇「%@」，上面有这类页面的快捷指令。" = "This is a \"%@\" page; shortcuts for this page type are above.";
 "这条回答" = "This reply";
 "这条待办在别处被改过了，刷新后再试" = "This task was changed elsewhere. Refresh and try again.";
 "这次只录麦克风：会议声音请外放，或者用网页 / iPhone 录。" = "Recording the microphone only this time: play meeting audio through speakers, or record on the web / iPhone.";
 "这篇的对话" = "Chats about this note";
 "这篇笔记同步到服务器后就有历史版本了。" = "Version history becomes available once this note syncs to the server.";
+"这篇笔记还没同步到这台设备，稍后再试" = "This note hasn't synced to this device yet. Try again in a moment.";
 "这篇还没有标题。用 # 开头的行写标题，就会出现在这里。" = "This note has no headings yet. Lines starting with # become headings and show up here.";
 "这篇里没有「%@」" = "\"%@\" isn't in this note";
+"这里的内容会以明文同步到各设备，密钥请填在上面的 API Key 里" = "This is synced to your devices in plain text. Put keys in the API Key field above";
 "进行中" = "Running";
 "连不上或令牌不对：%@" = "Couldn't connect, or the token is wrong: %@";
 "连接" = "Connect";
 "连接 Gmail" = "Connect Gmail";
 "连接 MCP 服务器…" = "Connecting to MCP servers…";
 "连接%@" = "Connect %@";
+"连接与扩展" = "Connections";
 "连接中…" = "Connecting…";
 "连接失败：%@" = "Connection failed: %@";
 "连接成功，共 %lld 个工具" = "Connected, %lld tools";
@@ -1422,7 +1468,9 @@
 "追加到这一节" = "Append to this section";
 "追加到页面末尾" = "Add to the end of the page";
 "退出" = "Quit";
+"退出 Ardelva 再打开就是新的语言。" = "Quit Ardelva and open it again to use the new language.";
 "退出登录" = "Sign out";
+"退出登录？" = "Sign out?";
 "适度思考" = "Moderate thinking";
 "选中的「%@」" = "the selection “%@”";
 "选中：%@" = "Selected: %@";
@@ -1430,6 +1478,7 @@
 "选择模型" = "Choose model";
 "选日期" = "Pick date";
 "选日期…" = "Pick a date…";
+"通用" = "General";
 "邀请 · %@" = "Invitation · %@";
 "邀请：%@" = "Invitation: %@";
 "邮件" = "Mail";
@@ -1447,6 +1496,7 @@
 "重排" = "Rerank";
 "重排服务不可用（%@）" = "Rerank service unavailable (%@)";
 "重排服务地址无效" = "Invalid rerank service URL";
+"重新下载" = "Download again";
 "重新导入全部历史对话" = "Re-import all past chats";
 "重新打开 App 后切换语言" = "Restart the app to switch language";
 "重新生成" = "Regenerate";
@@ -1534,3 +1584,31 @@
 "，也可以写到选中处或光标处（写入前请你确认）" = ", and write at the selection or cursor (after you confirm)";
 "；" = "; ";
 "～ %@（调整类别或核心）" = "～ %@ (category or core changed)";
+
+/* 知识库：文档、表格、模板、技能 */
+"文档" = "Documents";
+"还没有表格" = "No tables yet";
+"新模板" = "New template";
+"补回默认模板" = "Restore default templates";
+"默认模板都在，没有要补的" = "All the default templates are already there";
+"已补回 %lld 个默认模板" = "Restored %lld default templates";
+"新建模板" = "New template";
+"还没有模板" = "No templates yet";
+"日记模板" = "Journal template";
+"没有设置类型" = "No type set";
+"类型：%@" = "Type: %@";
+"放在「%@」" = "goes in \"%@\"";
+"删除模板「%@」？" = "Delete the template \"%@\"?";
+"点右上角新建，或者从「⋯」补回默认模板。" = "Tap + to create one, or restore the default templates from ⋯.";
+"新建页面时按类型选一个模板，内容照着它生成。模板就是知识库「%@」文件夹里的笔记：属性 type 是页面类型，「文件夹」是这类页面默认放在哪；正文可以用 {{title}}、{{date}}、{{cursor}} 等变量。模板不会出现在「文档」里。" = "When you create a page you pick a template by type, and the page starts from it. Templates are notes in the \"%@\" folder of your knowledge base: the type property is the page type, and \"folder\" is where pages of that type go by default; the body can use variables such as {{title}}, {{date}} and {{cursor}}. Templates don't show up under Documents.";
+
+/* 表格助理 */
+"表格助理" = "Table assistant";
+"问问这张表，或者让助理改它…" = "Ask about this table, or have the assistant change it…";
+"这张表的对话" = "Chats about this table";
+"助理会看到这张表的列和数据，可以查询、统计、画图，改表之前会先问你。" = "The assistant sees this table's columns and data. It can query, total and chart it, and asks before changing the table.";
+"勾选的 %lld 行" = "%lld selected rows";
+"不带勾选的行" = "Don't include the selected rows";
+"总结这张表的情况" = "Summarize this table";
+"找出重复、缺漏或可疑的行" = "Find duplicate, missing or suspicious rows";
+"对比勾选的这几行" = "Compare the selected rows";

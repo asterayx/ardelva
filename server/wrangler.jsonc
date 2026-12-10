@@ -81,7 +81,9 @@
 	// 把应用 ID 填到 OIDC_CLIENT_ID，应用密钥用 wrangler secret put OIDC_CLIENT_SECRET 设置
 	"vars": {
 		"OIDC_ISSUER": "https://auth.asteraix.com/oidc",
-		"OIDC_CLIENT_ID": "3cpixoxvn0346364z0rc5"
+		"OIDC_CLIENT_ID": "3cpixoxvn0346364z0rc5",
+		// 新账号默认的模型服务（私有化部署不带这一项，见 selfhost/ardelva.env.example）
+		"DEFAULT_LLM_BASE_URL": "https://tg.asteraix.com/v1"
 	},
 	"r2_buckets": [
 		{

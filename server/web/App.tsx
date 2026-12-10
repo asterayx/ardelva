@@ -16,6 +16,7 @@ import { watchRuns } from "./lib/runWatch";
 import { adoptLanguage, t } from "./lib/i18n";
 import { useStore } from "./lib/store";
 import { useSidebar } from "./lib/sidebar";
+import { onShellOpen } from "./lib/shell";
 import symbol from "./symbol.svg";
 import { ToastHost } from "./ui/common";
 
@@ -35,6 +36,10 @@ const NotesPage = lazy(() => loadNotes().then((m) => ({ default: m.NotesPage }))
   if (reloadForNewVersion()) return new Promise<never>(() => undefined); // 等刷新
   throw e;
 }));
+
+const TablesPage = lazy(() => import("./ui/Tables").then((m) => ({ default: m.TablesPage })));
+const TemplatesPage = lazy(() => import("./ui/KnowledgeAdmin").then((m) => ({ default: m.TemplatesPage })));
+const SkillsPage = lazy(() => import("./ui/KnowledgeAdmin").then((m) => ({ default: m.SkillsPage })));
 
 const PrintNote = lazy(() => import("./ui/PrintNote").then((m) => ({ default: m.PrintNote })));
 
@@ -154,6 +159,9 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
   const tree = useSidebar((s) => s.tree);
   useEffect(() => { setOpen(false); useSidebar.getState().setTree(false); }, [location, setOpen]);
   useEffect(() => watchRuns(), []);
+  // App 壳：点系统通知打开对应页面
+  const [, navigate] = useLocation();
+  useEffect(() => onShellOpen((path) => navigate(path)), [navigate]);
   // 界面语言属于账号：别的设备改了（或这台浏览器第一次登录）时跟上
   const configVersion = useStore((s) => s.configVersion);
   useEffect(() => { API.config().then((r) => adoptLanguage(r.config.settings.language)).catch(() => undefined); }, [configVersion]);
@@ -194,6 +202,9 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
           role="button" aria-label={t("关闭主菜单")} />}
         <Switch>
           <Route path="/notes/:id?">{(p) => <PageBoundary label={t("知识库")}><NotesPage id={p.id?.toUpperCase()} menu={menu} /></PageBoundary>}</Route>
+          <Route path="/tables/:id?">{(p) => <PageBoundary label={t("表格")}><TablesPage id={p.id} menu={menu} /></PageBoundary>}</Route>
+          <Route path="/templates"><PageBoundary label={t("模板")}><TemplatesPage menu={menu} /></PageBoundary></Route>
+          <Route path="/skills"><PageBoundary label={t("技能")}><SkillsPage menu={menu} /></PageBoundary></Route>
           <Route path="/chats"><ConversationsPage mode="list" menu={menu} /></Route>
           <Route path="/chat"><ConversationsPage mode="new" menu={menu} /></Route>
           <Route path="/translate"><TranslatePage menu={menu} /></Route>

@@ -23,19 +23,18 @@ final class AppStore {
     var selectedTab: AppTab = .chats
     /// 设置后对话页回到对话列表（iPad 侧栏的「全部对话…」）
     var showConversationList = false
-    /// 正在显示的对话（聊天页出现时设置），云端模式用来决定刷新哪个对话、是否需要跳转去确认
+    /// 正在显示的对话（聊天页出现时设置），用来决定刷新哪个对话、是否需要跳转去确认
     var visibleConversationID: UUID?
-    /// 删除对话时通知记忆系统清理对应的知识库片段
-    @ObservationIgnored var onDeleteConversation: ((UUID) -> Void)?
-    /// 云端模式：保存后同步配置；用户删除对话时同步删除服务端的对话
+    /// 保存后同步配置；用户删除对话时同步删除服务端的对话
     @ObservationIgnored var didSave: (@MainActor () -> Void)?
     @ObservationIgnored var didDeleteConversation: (@MainActor (UUID) -> Void)?
-    /// 另一种模式下的对话：云端模式时这里是本机对话，本地模式时是云端对话的缓存
-    @ObservationIgnored private var stashedConversations: [Conversation] = []
+    /// 旧版本「本机模式」的对话：只为一次性迁移成笔记（见 LocalModeMigration），迁移完就清空
+    @ObservationIgnored private(set) var legacyLocalConversations: [Conversation] = []
 
     private struct Persisted: Codable {
         var providers: [Provider]
         var selectedProviderID: UUID?
+        /// 旧版本本机模式的对话（迁移完是空的）
         var conversations: [Conversation]
         var customTools: [CustomToolDef]
         var memories: [Memory]
@@ -43,7 +42,7 @@ final class AppStore {
         var mcpServers: [MCPServer]?   // 可选：兼容旧版本数据
         var services: [ServiceConfig]?
         var activeServiceIDs: [String: UUID]?
-        /// 云端对话的本机缓存（conversations 始终是本机对话）
+        /// 服务器上对话的本机缓存（AppStore.conversations）
         var cloudConversations: [Conversation]?
     }
 
@@ -63,8 +62,6 @@ final class AppStore {
         for c in [ServiceCategory.speech, .extract, .maps, .embedding, .rerank, .tts] where servicesOf(c).isEmpty {
             services.append(ServiceConfig.presets(for: c)[0])
         }
-        // 预置的免费搜索 MCP（没有配置搜索服务时使用）。云端模式以服务端为准（私有化部署可能关掉了它们）
-        if !settings.cloudMode { ensureDefaultSearchMCP() }
         // 旧版本的密钥搬到共享钥匙串组，扩展才能用
         Keychain.migrateToShared(keys: providers.map(\.keychainKey) + services.map(\.keychainKey)
                                  + customTools.map(\.keychainKey) + mcpServers.map(\.keychainKey)
@@ -84,13 +81,8 @@ final class AppStore {
             let s = try JSONDecoder().decode(Persisted.self, from: data)
             providers = s.providers
             selectedProviderID = s.selectedProviderID
-            if s.settings.cloudMode {
-                conversations = s.cloudConversations ?? []
-                stashedConversations = s.conversations
-            } else {
-                conversations = s.conversations
-                stashedConversations = s.cloudConversations ?? []
-            }
+            conversations = s.cloudConversations ?? []
+            legacyLocalConversations = s.conversations
             customTools = s.customTools
             memories = s.memories
             settings = s.settings
@@ -105,39 +97,36 @@ final class AppStore {
         }
     }
 
-    func save() {
-        let cloud = settings.cloudMode
+    func save(wait: Bool = false) {
         let s = Persisted(providers: providers, selectedProviderID: selectedProviderID,
-                          conversations: cloud ? stashedConversations : conversations, customTools: customTools,
+                          conversations: legacyLocalConversations, customTools: customTools,
                           memories: memories, settings: settings, mcpServers: mcpServers,
                           services: services, activeServiceIDs: activeServiceIDs,
-                          cloudConversations: cloud ? conversations : stashedConversations)
-        if let d = try? JSONEncoder().encode(s) {
-            try? d.write(to: Self.fileURL, options: .atomic)
+                          cloudConversations: conversations)
+        // 编码、写文件放到后台（对话多了以后要几十毫秒，在主线程上会卡输入）；串行队列保证按顺序写
+        let url = Self.fileURL
+        let write = {
+            if let d = try? JSONEncoder().encode(s) {
+                try? d.write(to: url, options: .atomic)
+            }
         }
+        if wait { Self.writeQueue.sync(execute: write) } else { Self.writeQueue.async(execute: write) }
         didSave?()
     }
 
-    /// 退出云端账号：清掉本机缓存的云端对话（本机模式的对话不动）
+    private static let writeQueue = DispatchQueue(label: "ardelva.store.write", qos: .utility)
+
+    /// 退出登录：清掉本机缓存的对话
     func clearCloudConversations() {
-        if settings.cloudMode {
-            conversations = []
-            openConversationID = nil
-        } else {
-            stashedConversations = []
-        }
+        conversations = []
+        openConversationID = nil
         save()
     }
 
-    /// 切换本地 / 云端模式：两边的对话列表分开保存，互不覆盖
-    func setCloudMode(_ on: Bool) {
-        guard settings.cloudMode != on else { return }
-        let other = stashedConversations
-        stashedConversations = conversations
-        conversations = other
-        openConversationID = nil
-        settings.cloudEnabled = on
-        if !on { ensureDefaultSearchMCP() }
+    /// 旧版本的本机对话和记忆已经存成笔记：从状态文件里删掉
+    func dropLegacyLocalData() {
+        legacyLocalConversations = []
+        memories = []
         save()
     }
 
@@ -177,8 +166,7 @@ final class AppStore {
         // 只删附件；生成的文件留在「导出」文件夹里，用户可能还要用
         conversation(id)?.messages.flatMap { $0.attachments ?? [] }.forEach(AttachmentStore.delete)
         conversations.removeAll { $0.id == id }
-        onDeleteConversation?(id)
-        if settings.cloudMode { didDeleteConversation?(id) }
+        didDeleteConversation?(id)
         save()
     }
 
@@ -259,24 +247,6 @@ final class AppStore {
         save()
     }
 
-    /// 补上预置的免费搜索 MCP，并恢复被改动的名称和地址（与服务端 normalizeDefaultSearchMCP 一致）
-    func ensureDefaultSearchMCP() {
-        for p in MCPServer.defaultSearchPresets {
-            if let i = mcpServers.firstIndex(where: { $0.id == p.id }) {
-                mcpServers[i].name = p.name
-                mcpServers[i].url = p.url
-                mcpServers[i].defaultSearch = true
-            } else {
-                mcpServers.append(p)
-            }
-        }
-    }
-
-    /// 没有配置搜索服务（也没关掉网页搜索）时，助理用预置的免费搜索 MCP
-    var usesDefaultSearch: Bool {
-        servicesOf(.search).isEmpty && !settings.disabledBuiltins.contains("search")
-    }
-
     // MARK: 语音识别 / 搜索等服务
 
     func servicesOf(_ c: ServiceCategory) -> [ServiceConfig] {
@@ -309,23 +279,6 @@ final class AppStore {
             activeServiceIDs[s.kind.category.rawValue] = servicesOf(s.kind.category).first?.id
         }
         save()
-    }
-
-    // MARK: 记忆
-
-    @discardableResult
-    func addMemory(_ content: String) -> Memory {
-        let m = Memory(content: content)
-        memories.append(m)
-        save()
-        return m
-    }
-
-    func deleteMemory(_ id: String) -> Bool {
-        let before = memories.count
-        memories.removeAll { $0.id == id }
-        save()
-        return memories.count != before
     }
 }
 

@@ -1,6 +1,6 @@
 import Foundation
 
-/// 云端模式下只能在手机上执行的工具（日历、提醒、定位、剪贴板等）。
+/// 只能在手机上执行的工具（日历、提醒、定位、剪贴板等）。
 /// 定义在 WebSocket hello（之后有变化时发 device 消息）里上报给服务端，模型调用时服务端通过 client_call 转交手机执行。
 @MainActor
 enum CloudClientTools {
@@ -14,13 +14,13 @@ enum CloudClientTools {
     ]
 
     /// 当前启用的手机端工具（尊重 settings.disabledBuiltins）
-    static func tools(store: AppStore, memory: MemoryManager) -> [any AgentTool] {
+    static func tools(store: AppStore) -> [any AgentTool] {
         // 地点搜索、地理编码只有 Apple 地图需要在手机上做；其他地图服务由服务端直接调用
         let appleMaps = (store.activeService(.maps)?.kind ?? .appleMaps) == .appleMaps
         var out: [any AgentTool] = []
         var names = Set<String>()
         for id in builtinIDs where !store.settings.disabledBuiltins.contains(id) {
-            var list = BuiltinTools.make(id, store: store, memory: memory)
+            var list = BuiltinTools.make(id, store: store)
             if id == "location" {
                 list = list.filter { t in
                     t.name == "get_current_location" || t.name == "travel_time"
@@ -35,8 +35,8 @@ enum CloudClientTools {
         return out
     }
 
-    static func specs(store: AppStore, memory: MemoryManager) -> [ClientToolSpec] {
-        tools(store: store, memory: memory).map { t in
+    static func specs(store: AppStore) -> [ClientToolSpec] {
+        tools(store: store).map { t in
             ClientToolSpec(name: t.name, description: t.description, schema: JSONValue(any: t.schema),
                            sideEffect: sideEffectNames.contains(t.name),
                            requiresApproval: t.needsApproval([:]))

@@ -1,0 +1,16 @@
+Ardelva skill-creator skill
+Adapted from the "skill-creator" skill in https://github.com/anthropics/skills (skills/skill-creator),
+Copyright Anthropic, PBC, licensed under the Apache License, Version 2.0 (see LICENSE.txt).
+
+Changes by Ardelva: SKILL.md was rewritten (Chinese and English versions) for how skills run in
+Ardelva: the skills folder in the user's notes, the 600-character description shown in the system
+prompt, skill_load and the code sandbox (no network), [[links]] to knowledge-base pages and
+attachments, saving with note_create or importing a zip in Settings -> Skills, and built-in skills.
+Testing uses new conversations instead of sub-agents, because Ardelva has none.
+
+Not carried over: the sub-agent eval and benchmark tooling (agents/, eval-viewer/, assets/,
+references/schemas.md, scripts/run_eval.py, run_loop.py, improve_description.py,
+aggregate_benchmark.py, generate_report.py), which needs sub-agents, the `claude` CLI or a browser.
+
+New: scripts/skill_check.py (replaces quick_validate.py and package_skill.py, checks against
+Ardelva's limits and packages a zip for import) and references/examples.md.

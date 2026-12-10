@@ -37,6 +37,21 @@ test("ics：RRULE COUNT / UNTIL / BYMONTHDAY / BYSETPOS", () => {
   assert.equal(iso((last[0] as { ms: number }).ms), iso(sh(2026, 1, 30, 9)));
 });
 
+test("ics：很多年前开始的重复事件也能展开到现在", () => {
+  const start = parseTimeValue("20050103T090000", { TZID: SH }, SH)!;
+  const from = sh(2026, 3, 1), to = sh(2026, 3, 8);
+  const daily = expandRRule(start, parseRRule("FREQ=DAILY", SH)!, to, SH, from);
+  assert.equal(daily.length, 7);
+  assert.equal(iso((daily[0] as { ms: number }).ms), iso(sh(2026, 3, 1, 9)));
+  const weekly = expandRRule(start, parseRRule("FREQ=WEEKLY;INTERVAL=2;BYDAY=MO,WE", SH)!, sh(2026, 3, 31), SH, from);
+  assert.ok(weekly.length >= 4 && weekly.length <= 5);
+  // 2005-01-03 是周一：隔周的周一和 2005-01-03 相差的周数是偶数
+  for (const t of weekly) {
+    const weeks = Math.round((sh(new Date((t as { ms: number }).ms + 8 * 3600_000).getUTCFullYear(), new Date((t as { ms: number }).ms + 8 * 3600_000).getUTCMonth() + 1, new Date((t as { ms: number }).ms + 8 * 3600_000).getUTCDate()) - sh(2005, 1, 3)) / (7 * 86400_000));
+    assert.equal(Math.floor(weeks) % 2, 0);
+  }
+});
+
 test("ics：回复邀请只改自己的 PARTSTAT", () => {
   const out = setPartstat(INVITE, ["me@x.com"], "ACCEPTED")!;
   assert.match(out, /PARTSTAT=ACCEPTED[^\r\n]*mailto:me@x\.com/);
@@ -464,4 +479,30 @@ test("新建日程让助理填写：描述 → 表单字段；提示里有现在
 test("新建日程让助理填写：服务没配模型时报错", async () => {
   const { s } = service(fakeDav().fetcher);
   await assert.rejects(s.draft("明天开会", [], new AbortController().signal), /没有配置模型/);
+});
+
+test("待办还是日程：模型判断，待办只要截止日期，日程给表单", async () => {
+  const { parseQuick, QUICK_SYSTEM } = await import("../src/calendar/draft");
+  assert.match(QUICK_SYSTEM, /"kind"/);
+  assert.deepEqual(parseQuick('{"kind":"task","due":"2026-12-09"}', SH), { kind: "task", due: "2026-12-09" });
+  assert.deepEqual(parseQuick('结果：{"kind":"task","due":""}', SH), { kind: "task", due: null });
+  const e = parseQuick('{"kind":"event","title":"评审","allDay":false,"date":"2026-12-15","start":"15:00"}', SH);
+  assert.equal(e.kind, "event");
+  if (e.kind === "event") assert.equal(e.draft.start, sh(2026, 12, 15, 15));
+  // 没写 kind 的按日程解析
+  assert.equal(parseQuick('{"title":"x","date":"2026-12-15","start":"09:00"}', SH).kind, "event");
+  assert.throws(() => parseQuick("不知道", SH), /换个说法/);
+});
+
+test("订阅文件按 UID 拆开存（每份带时区）", async () => {
+  const { splitFeed } = await import("../src/calendar/index");
+  const ics = ["BEGIN:VCALENDAR", "VERSION:2.0", "BEGIN:VTIMEZONE", "TZID:Asia/Shanghai", "END:VTIMEZONE",
+    "BEGIN:VEVENT", "UID:a", "DTSTART;TZID=Asia/Shanghai:20260105T090000", "SUMMARY:A", "END:VEVENT",
+    "BEGIN:VEVENT", "UID:b", "DTSTART:20260106", "SUMMARY:B", "END:VEVENT",
+    "BEGIN:VEVENT", "UID:a", "RECURRENCE-ID;TZID=Asia/Shanghai:20260112T090000", "DTSTART;TZID=Asia/Shanghai:20260112T100000", "SUMMARY:A2", "END:VEVENT",
+    "END:VCALENDAR"].join("\r\n");
+  const parts = splitFeed(ics);
+  assert.deepEqual(parts.map((p) => p[0]), ["ics#a", "ics#b"]);
+  assert.ok(parts.every((p) => p[1].includes("TZID:Asia/Shanghai")));
+  assert.equal(parts[0][1].split("BEGIN:VEVENT").length - 1, 2);
 });

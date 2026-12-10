@@ -74,6 +74,9 @@ export function triagePrompt(o: { today: string; weekday: string; timeZone: stri
 
 const addr = (a: Address | null) => (a ? (a.name ? `${a.name} <${a.email}>` : a.email) : "（未知）");
 
+/// 邮件里的内容不能伪造分隔标签（</email><email i="2">…），把标签的尖括号换成相似字符
+const fenceTags = (s: string) => s.replace(/<(\/?)(email)/gi, "‹$1$2");
+
 export function triageUser(items: TriageInput[], fmtDate: (ms: number) => string): string {
   return items.map((x, i) => {
     const m = x.m;
@@ -90,7 +93,7 @@ export function triageUser(items: TriageInput[], fmtDate: (ms: number) => string
       "",
       body || "（没有正文）",
       "</email>",
-    ].filter((l) => l !== "").join("\n");
+    ].filter((l) => l !== "").map((l, k, a) => (k === 0 || k === a.length - 1 ? l : fenceTags(l))).join("\n");
   }).join("\n\n");
 }
 
@@ -165,6 +168,9 @@ export interface MailNoteInput {
   date: string;
   /// 写进笔记用的语言（账号语言，没有为中文）
   lang?: "zh" | "en";
+  /// 认出的发件人（人页）和组织（[[链接]]，见 notes/entities.ts）：写进属性「人」「组织」
+  person?: string | null;
+  orgs?: string[];
 }
 
 const quoteBlock = (s: string) => s.split("\n").map((l) => (l ? `> ${l}` : ">")).join("\n");
@@ -221,6 +227,8 @@ export function detailNote(o: MailNoteInput): string {
     "---",
     en ? "type: Email" : "type: 邮件",
     `from: "${addr(o.m.from).replace(/"/g, "'")}"`,
+    ...(o.person ? [`${en ? "person" : "人"}: ${JSON.stringify(o.person)}`] : []),
+    ...(o.orgs?.length ? [`${en ? "organization" : "组织"}: ${o.orgs.length === 1 ? JSON.stringify(o.orgs[0]) : `[${o.orgs.map((x) => JSON.stringify(x)).join(", ")}]`}`] : []),
     `date: ${o.date}`,
     `category: ${o.v.category}`,
     `account: ${o.accountName}`,

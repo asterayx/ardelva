@@ -90,6 +90,17 @@ class Browser {
     if (url.startsWith(BASE)) this.take(r);
     return r;
   }
+  /// 提交跳转确认页上的表单
+  async confirm(page, extra = {}) {
+    const html = await page.text();
+    const field = (n) => new RegExp(`name="${n}" value="([^"]*)"`).exec(html)?.[1];
+    const r = await fetch(BASE + "/auth/handoff", {
+      method: "POST", redirect: "manual", headers: { cookie: this.cookieHeader(), "content-type": "application/x-www-form-urlencoded", ...extra },
+      body: new URLSearchParams({ code: field("code") ?? "", nonce: field("nonce") ?? "" }),
+    });
+    this.take(r);
+    return r;
+  }
   /// 从 /auth/login 开始一路跟随跳转（只在 Worker 域名上带 cookie），返回最后一个指向外部的跳转
   async login(path) {
     let url = BASE + path;
@@ -225,15 +236,26 @@ async function main() {
     const link = await ho("/settings?embed=1#mail");
     assert.match(link, /\/auth\/handoff\?code=lt-alice01~/);
     const safari = new Browser();
-    r = await safari.get(link, { "user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Version/18.0 Safari/604.1" });
-    assert.equal(r.status, 302);
+    const ua = { "user-agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) Version/18.0 Safari/604.1" };
+    // 浏览器里没登录这个账号：先显示确认页（写明账号），不直接登录
+    r = await safari.get(link, ua);
+    assert.equal(r.status, 200);
+    assert.ok(!safari.jar.ardelva_session, "确认前不登录");
+    const page = r.clone();
+    assert.match(await r.text(), /alice@example\.com/);
+    // 跨站自动提交的表单带不上 SameSite=Strict 的确认 cookie
+    const forged = await new Browser().confirm(page.clone());
+    assert.equal(forged.status, 400, "没有确认 cookie 的提交被拒绝");
+    r = await safari.confirm(page, ua);
+    assert.equal(r.status, 303);
     assert.equal(r.headers.get("location"), "/settings?embed=1#mail");
     assert.ok(safari.jar.ardelva_session);
     assert.equal((await (await safari.api("GET", "/me")).json()).userId, "lt-alice01");
     assert.equal((await new Browser().get(link)).status, 400, "跳转码只能用一次");
     assert.equal((await (await new Browser().get(BASE + "/auth/handoff?code=lt-alice01~X~Y")).status), 400);
     // 开放重定向：不是站内路径就回首页
-    r = await new Browser().get(await ho("//evil.example"));
+    const b2 = new Browser();
+    r = await b2.confirm(await b2.get(await ho("//evil.example")));
     assert.equal(r.headers.get("location"), "/");
     const before = (await (await app.api("GET", "/sessions")).json()).length;
     r = await safari.get(await ho("/settings#calendar"));
@@ -257,6 +279,15 @@ async function main() {
     const blob = await fetch(BASE + "/api/blobs/u/lt-alice01/att/x/y.txt", { headers: { cookie: bob.cookieHeader() } });
     assert.equal(blob.status, 403);
     log("isolation ok");
+
+    // 伪造的「legacy」会话：令牌里自己写会话 ID legacy 不能跳过校验（Bearer 和 Cookie 都不行）
+    for (const uid of ["lt-alice01", "tester", "lt-bob02"]) {
+      assert.equal((await bearer(`${uid}~legacy~x`).api("GET", "/me")).status, 401, `伪造 legacy 令牌（${uid}）`);
+      assert.equal((await fetch(BASE + "/api/me", { headers: { cookie: `ardelva_session=${uid}~legacy~x` } })).status, 401);
+    }
+    // 真正的 AUTH_TOKENS 固定令牌照常可用
+    assert.equal((await (await bearer(LEGACY).api("GET", "/me")).json()).userId, "tester");
+    log("forged legacy rejected");
 
     // 4. 别名：IdP 用户接到旧数据（AUTH_TOKENS 的 tester）
     currentUser = { sub: "old-owner", email: "owner@example.com", name: "Owner" };

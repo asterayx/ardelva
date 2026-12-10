@@ -1,9 +1,13 @@
 import { DurableObject } from "cloudflare:workers";
 import { connect } from "cloudflare:sockets";
+import { assertPublicHost, configureNetGuard } from "./netguard";
+
+/// 会话闲置多少天后失效（SESSION_IDLE_DAYS，默认 90；0 表示不过期）
+const sessionIdleDays = (env: Env) => { const n = Number(env.SESSION_IDLE_DAYS ?? 90); return Number.isFinite(n) && n >= 0 ? n : 90; };
 import type { ChatMessage, DeviceRef, Env, OutputFile, Provider, RunLog, ScheduledTask, UserConfig } from "./types";
 import { emptyConfig, newMessage } from "./types";
 import { Store } from "./store";
-import { defaultSearchMCPEnabled } from "./defaults";
+import { defaultModelsFromEnv, defaultSearchMCPEnabled } from "./defaults";
 import { Runner } from "./runner";
 import { SecretBox, sendPush } from "./secure";
 import { completeText } from "./llm";
@@ -28,6 +32,7 @@ import { SkillsService } from "./skills";
 import { BrandLogos } from "./brandlogo";
 import { brandOf, findBrandPage, importBrandPage, normalizeBrand } from "./notes/brand";
 import { MeetingService } from "./meetings";
+import { TablesService } from "./tables";
 import { officeToMarkdown } from "./attach/office";
 import { CalendarService } from "./calendar";
 import { MailService } from "./mail";
@@ -57,6 +62,7 @@ export class UserAgent extends DurableObject<Env> {
   private meetings: MeetingService;
   private calendar: CalendarService;
   private mail: MailService;
+  private tables: TablesService;
   private google: GoogleAuth;
   private userId = "";
   /// alarm 正在驱动任务时，用它唤醒去接手新任务
@@ -65,12 +71,13 @@ export class UserAgent extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    this.store = new Store(ctx.storage.sql, { defaultSearchMCP: defaultSearchMCPEnabled(env) });
+    configureNetGuard(env);
+    this.store = new Store(ctx.storage.sql, { defaultSearchMCP: defaultSearchMCPEnabled(env), defaultModels: defaultModelsFromEnv(env) });
     this.store.init();
     this.apiLog = new ApiLog(ctx.storage.sql);
     this.apiLog.init();
     this.userId = this.store.getKV("userId") ?? "";
-    this.sessions = new Sessions(ctx.storage.sql, () => this.userId);
+    this.sessions = new Sessions(ctx.storage.sql, () => this.userId, sessionIdleDays(env));
     this.sessions.init();
     this.box = new SecretBox(env.MASTER_KEY);
     this.memory = new MemoryService({
@@ -100,7 +107,7 @@ export class UserAgent extends DurableObject<Env> {
     });
     this.memory.init();
     this.runner = new Runner({
-      env, userId: this.userId, store: this.store, memory: this.memory,
+      env, userId: () => this.userId, store: this.store, memory: this.memory,
       secret: (k) => this.secret(k),
       saveFile: (b, f, m) => this.saveFile(b, f, m),
       readBlob: (k) => this.readBlob(k),
@@ -111,9 +118,9 @@ export class UserAgent extends DurableObject<Env> {
       pickDevice: (tool, origin) => this.pickDevice(tool, origin),
       push: (convId, kind, title, body, deviceId) => { this.ctx.waitUntil(this.push(convId, kind, title, body, deviceId)); },
       schedule: () => this.schedule(),
-      extraTools: () => [...this.tasks.tools(), ...this.notes.tools(), ...this.skills.tools(), ...this.calendar.tools(), ...this.mail.tools()],
+      extraTools: () => [...this.tasks.tools(), ...this.notes.tools(), ...this.tables.tools(), ...this.skills.tools(), ...this.calendar.tools(), ...this.mail.tools()],
       skillsSection: () => this.skills.section(this.lang),
-      pageContext: async (c, history) => this.notes.contextFor(c, history),
+      pageContext: async (c, history) => [this.notes.contextFor(c, history), this.tables.contextFor(c)].filter(Boolean).join("\n\n"),
       pageFiles: (c) => this.notes.filesFor(c),
       finished: (run, status, lastText) => {
         if (run.trigger !== "scheduled") return;
@@ -154,6 +161,7 @@ export class UserAgent extends DurableObject<Env> {
       pdf: env.SANDBOX ? (job, files) => renderPDF(this.attachmentDeps(`u/${this.userId}/tmp/`), job, files, this.timeZone()) : undefined,
       pdfChanged: (job) => this.emit({ type: "pdf_export", job: job.error ? { ...job, error: this.trError(job.error) } : job }, false),
       pdfFinished: (job, sid) => { this.ctx.waitUntil(this.pushPdf(job, sid)); },
+      complete: (system, user, signal) => complete(this.assistDeps(), { system, user, label: "待办", effort: "low" }, () => undefined, signal),
       // 后台处理：马上开始；alarm 兜底（Durable Object 中途被回收时接着做）
       pdfKick: () => {
         this.ctx.waitUntil(this.notes.pdfExports?.runDue().catch((e) => console.error("pdf export", e)) ?? Promise.resolve());
@@ -167,6 +175,30 @@ export class UserAgent extends DurableObject<Env> {
       homeMessages: (since) => this.store.homeMessages(since),
     });
     this.notes.init();
+    // 表格（结构化数据）：关联列可以指向笔记
+    this.tables = new TablesService({
+      sql: ctx.storage.sql,
+      changed: (tableId, seq) => this.emit({ type: "tables_changed", tableId, tablesSeq: seq }, false),
+      timeZone: () => this.timeZone(),
+      note: (id) => {
+        const r = this.notes.find({ id });
+        return r && !r.deleted && r.kind === "md" ? { title: r.title || r.path.replace(/\.md$/i, "").split("/").pop()!, path: r.path } : null;
+      },
+      findNote: (ref) => {
+        const p = notesBridge(this.notes, () => this.timeZone()).resolve(ref);
+        return p ? { id: p.id, title: p.title || p.path.replace(/\.md$/i, "").split("/").pop()!, path: p.path } : null;
+      },
+      searchNotes: (q, limit) => {
+        const hits = q.trim()
+          ? this.notes.search(q, limit).map((h) => h.note)
+          : this.notes.changes(0).changes.filter((n) => !n.deleted && n.kind === "md").sort((a, b) => b.mtime - a.mtime).slice(0, limit);
+        return hits.filter((n) => n.kind === "md").map((n) => ({ id: n.id, title: n.title || n.path.replace(/\.md$/i, "").split("/").pop()!, path: n.path }));
+      },
+      readBlob: (k) => this.readBlob(k),
+      lang: () => this.lang,
+      complete: (system, user, signal) => complete(this.assistDeps(), { system, user, label: "表格", effort: "low" }, () => undefined, signal ?? new AbortController().signal),
+    });
+    this.tables.init();
     this.recent = new RecentService({
       sql: ctx.storage.sql,
       note: (ref) => {
@@ -225,7 +257,7 @@ export class UserAgent extends DurableObject<Env> {
       sql: ctx.storage.sql,
       notes: this.notes,
       // IMAP 走 TCP（cloudflare:sockets；私有化部署的 workerd 一样支持）
-      connect: (host, port, tls) => connect({ hostname: host, port }, { secureTransport: tls ? "on" : "off", allowHalfOpen: false }),
+      connect: (host, port, tls) => { assertPublicHost(host); return connect({ hostname: host, port }, { secureTransport: tls ? "on" : "off", allowHalfOpen: false }); },
       timeZone: () => this.timeZone(),
       secret: (k) => this.secret(k),
       setSecret: async (k, v) => { this.store.setSecretRaw(k, v ? await this.box.seal(v) : null); },
@@ -440,6 +472,7 @@ export class UserAgent extends DurableObject<Env> {
       try { await this.meetings.runDue(); } catch (e) { console.error("meetings", e); }
       try { await this.mail.checkIfDue(); } catch (e) { console.error("mail", e); }
       try { await this.notes.purgeExpired(); } catch (e) { console.error("trash", e); }
+      try { this.tables.purgeExpired(); } catch (e) { console.error("tables trash", e); }
       await pdf;
       const nextPdf = this.notes.pdfExports?.nextDueAt() ?? null;
       const nextTask = this.store.nextTaskTime();
@@ -595,7 +628,6 @@ export class UserAgent extends DurableObject<Env> {
     if (uid && uid !== this.userId) {
       this.userId = uid;
       this.store.setKV("userId", uid);
-      (this.runner as any).h.userId = uid;
     }
     const url = new URL(req.url);
     try {
@@ -652,7 +684,7 @@ export class UserAgent extends DurableObject<Env> {
         return json({ code: await this.sessions.createCode(String(b.challenge ?? ""), String(b.name ?? "iPhone")) });
       }
       case "/internal/redeem": {
-        const r = await this.sessions.redeem(String(b.codeId ?? ""), String(b.secret ?? ""), String(b.challenge ?? ""), b.name ? String(b.name).slice(0, 80) : undefined, b.platform === "mac" ? "mac" : "ios");
+        const r = await this.sessions.redeem(String(b.codeId ?? ""), String(b.secret ?? ""), String(b.challenge ?? ""), b.name ? String(b.name).slice(0, 80) : undefined, ["mac", "windows", "android"].includes(b.platform) ? String(b.platform) : "ios");
         return "error" in r ? fail(r.error, 400) : json(r);
       }
       case "/internal/tasks-feed": {
@@ -665,6 +697,13 @@ export class UserAgent extends DurableObject<Env> {
         // Google 授权回调（日历、Gmail；Worker 按 state 里的 DO ID 转进来）
         const r = await this.google.callback(String(b.nonce ?? ""), String(b.code ?? ""));
         return json({ ...r, message: this.trError(r.message) });
+      }
+      case "/internal/handoff-peek": {
+        // 确认页：跳转码有效时返回要登录的账号（邮箱或名字），不消耗跳转码
+        if (!await this.sessions.peekHandoff(String(b.codeId ?? ""), String(b.secret ?? ""))) return fail(this.trError("链接已失效，请回到 App 重新打开"), 400);
+        let p: { email?: string | null; name?: string | null } = {};
+        try { p = JSON.parse(this.store.getKV("profile") ?? "{}"); } catch { /* 没有资料 */ }
+        return json({ account: p.email || p.name || this.userId });
       }
       case "/internal/handoff": {
         // 从 App 跳到网页：兑换跳转码（Worker 转进来）
@@ -713,7 +752,7 @@ export class UserAgent extends DurableObject<Env> {
 
   private configChanged() {
     const rev = this.store.bumpConfigRev();
-    this.runner.invalidateTools();
+    this.runner.invalidateTools(true);
     this.emit({ type: "config_changed", rev });
     return rev;
   }
@@ -919,11 +958,24 @@ export class UserAgent extends DurableObject<Env> {
 
     if (seg[0] === "tasks") return this.tasks.handleHTTP(req, seg);
 
+    // 客户端量的时间（点发送 → 服务器确认 → 第一个字显示），记到这个对话最近一轮上
+    if (path === "/runs/client-timing" && m === "POST") {
+      const b = await req.json().catch(() => null) as { convId?: string; platform?: string; ackMs?: number; firstTextMs?: number } | null;
+      const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) && x >= 0 && x < 3600_000 ? Math.round(x) : null);
+      const convId = typeof b?.convId === "string" ? b.convId.toUpperCase() : "";
+      const l = convId ? this.store.runLogs({ convId, limit: 1, since: Date.now() - 15 * 60_000 })[0] : undefined;
+      if (l && !l.client) {
+        l.client = { platform: String(b?.platform ?? "").slice(0, 20) || "web", ackMs: num(b?.ackMs), firstTextMs: num(b?.firstTextMs) };
+        this.store.saveRunLog(l);
+      }
+      return json({ ok: true });
+    }
+
     if (seg[0] === "runs" && m === "GET") {
       if (seg.length === 1) {
         const limit = Number(url.searchParams.get("limit")) || 50;
         const convId = url.searchParams.get("convId")?.toUpperCase() || undefined;
-        return json(this.store.runLogs({ limit, convId }).map(({ stepDetails: _s, ...l }) => l));
+        return json(this.store.runLogs({ limit, convId }).map(({ stepDetails: _s, phases: _p, ...l }) => l));
       }
       const l = this.store.runLog(seg[1].toUpperCase());
       return l ? json(l) : fail("运行记录不存在", 404);
@@ -984,6 +1036,7 @@ export class UserAgent extends DurableObject<Env> {
     if (seg[0] === "notes" && m === "GET" && seg.length === 3 && seg[2] === "suggestions") return this.memory.handleHTTP(req, `/suggestions/${encodeURIComponent(seg[1])}`);
     if (seg[0] === "notes") return this.notes.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null, sid);
 
+    if (seg[0] === "tables") return this.tables.handleHTTP(req, seg, url);
     if (seg[0] === "memory") return this.memory.handleHTTP(req, path.replace(/^\/memory/, ""));
 
     return fail("接口不存在", 404);
@@ -1011,12 +1064,13 @@ export class UserAgent extends DurableObject<Env> {
       const last = Number(msg.lastSeq) || 0;
       const latest = this.store.latestSeq();
       const oldest = this.store.oldestSeq();
-      const resync = last === 0 || last < oldest - 1 || last > latest;
+      // 落后太多（超过一次能补发的条数）也整体重新同步，不然补发只到一半，客户端以为已经追上
+      const resync = last === 0 || last < oldest - 1 || last > latest || latest - last > Store.REPLAY_LIMIT;
       const sessionId = this.ctx.getTags(ws).find((t) => t.startsWith("s:"))?.slice(2) ?? null;
       const ack: HelloAck = { type: "hello_ack", seq: latest, runs: this.store.runs(), resync, sessionId };
       ws.send(JSON.stringify(ack));
       if (!resync) {
-        for (const e of this.store.eventsAfter(last)) {
+        for (const e of this.store.eventsAfter(last, Store.REPLAY_LIMIT)) {
           ws.send(JSON.stringify({ ...JSON.parse(e.json), seq: e.seq }));
         }
       }

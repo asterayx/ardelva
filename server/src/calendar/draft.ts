@@ -52,6 +52,28 @@ export function draftUserMessage(text: string, now: number, tz: string, prefs: C
   ].join("\n\n");
 }
 
+/// 今天页 / 「新建待办或日程」：先让模型判断是待办还是日程；日程顺便把表单填好，待办只要截止日期
+export const QUICK_SYSTEM = `${DRAFT_SYSTEM}
+
+先判断这句话是「待办」还是「日程」，在 JSON 里加 "kind"：
+- "event"（日程）：在某个时间发生、要占用一段时间的事，例如开会、评审、电话会、约饭、面试、上课、看病、航班，通常有具体钟点或和别人约好。
+- "task"（待办）：要去完成的一件事，例如发邮件、交报价、写方案、买东西、提醒某人；可能有截止日期但不占具体时段。「最晚」「之前」「前」「截止」后面的时间是待办的截止日期，不是日程。
+- kind 是 "task" 时只输出 {"kind": "task", "due": "YYYY-MM-DD"}，due 是截止日期，没有就给空字符串；kind 是 "event" 时按上面的表单字段填。`;
+
+export type QuickResult = { kind: "task"; due: string | null } | { kind: "event"; draft: EventDraft };
+
+/// 模型的输出 → 待办（截止日期）或日程表单
+export function parseQuick(out: string, tz: string): QuickResult {
+  const m = /\{[\s\S]*\}/.exec(out);
+  let j: Record<string, unknown> = {};
+  try { j = JSON.parse(m ? m[0] : out); } catch { /* 下面按日程解析，给出同样的错误 */ }
+  if (j.kind === "task") {
+    const due = str(j.due);
+    return { kind: "task", due: /^\d{4}-\d{2}-\d{2}$/.test(due) ? due : null };
+  }
+  return { kind: "event", draft: parseDraft(out, tz) };
+}
+
 const str = (v: unknown) => (typeof v === "string" ? v.trim() : "");
 
 /// 模型的输出 → 表单字段

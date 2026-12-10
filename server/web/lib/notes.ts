@@ -69,8 +69,10 @@ const TAB_CLIENT = Math.random().toString(36).slice(2, 10);
 
 export const NotesAPI = {
   read: (id: string) => api<{ note: NoteMeta; content: string | null }>("GET", `/notes/file?${q({ id })}`),
-  save: async (body: { id?: string; path: string; baseRev: number; content: string }) => {
-    const r = await api<SaveResult>("PUT", "/notes/file", { ...body, client: TAB_CLIENT });
+  /// keepalive：页面关掉时也把请求发完（浏览器限制请求体 64 KB，超过时不带这个标记）
+  save: async (body: { id?: string; path: string; baseRev: number; content: string }, opts?: { keepalive?: boolean }) => {
+    const keepalive = !!opts?.keepalive && new Blob([body.content]).size < 60_000;
+    const r = await api<SaveResult>("PUT", "/notes/file", { ...body, client: TAB_CLIENT }, keepalive ? { keepalive } : undefined);
     useNotes.getState().apply([r.note, ...(r.conflict ? [r.conflict] : [])]);
     return r;
   },
@@ -179,10 +181,39 @@ export function cachedText(n: NoteMeta): Promise<string> {
 export { normalizePath, baseName, parentDir, isMarkdown, resolveLink, parseLinks, safeFileName, linkKey } from "../../src/notes/paths";
 
 const blobCache = new Map<string, Promise<string>>();
-/// 同一个附件版本只下载一次
+const BLOB_CACHE_MAX = 150;
+/// 同一个附件版本只下载一次；最多留 BLOB_CACHE_MAX 个，最久没用的释放掉（已经显示出来的图片不受影响）
 export function cachedRaw(n: NoteMeta): Promise<string> {
   const k = `${n.id}:${n.rev}`;
   let p = blobCache.get(k);
-  if (!p) { p = NotesAPI.rawURL(n.id); blobCache.set(k, p); p.catch(() => blobCache.delete(k)); }
+  if (p) { blobCache.delete(k); blobCache.set(k, p); return p; }
+  p = NotesAPI.rawURL(n.id);
+  blobCache.set(k, p);
+  p.catch(() => blobCache.delete(k));
+  while (blobCache.size > BLOB_CACHE_MAX) {
+    const [old, url] = blobCache.entries().next().value as [string, Promise<string>];
+    blobCache.delete(old);
+    void url.then((u) => setTimeout(() => URL.revokeObjectURL(u), 60_000), () => undefined);
+  }
   return p;
+}
+
+/// 能直接在新标签页里显示、自己不会运行脚本的类型；其他的（SVG、HTML、XML 等）按下载处理，
+/// 因为 blob 地址和应用同源，服务器给原文件加的 sandbox 在这里不起作用
+const PASSIVE = /^(image\/(png|jpe?g|gif|webp|avif|bmp)|application\/pdf|audio\/|video\/|text\/plain)/i;
+
+/// 在新标签页打开附件
+export async function openAttachment(n: NoteMeta): Promise<void> {
+  const h = new Headers();
+  auth.headers(h);
+  const res = await fetch(`/api/notes/raw?${q({ id: n.id })}`, { headers: h });
+  if (!res.ok) throw new APIError(t("读取失败（{status}）", { status: res.status }), res.status);
+  const blob = await res.blob();
+  const url = URL.createObjectURL(PASSIVE.test(blob.type) ? blob : new Blob([blob], { type: "application/octet-stream" }));
+  setTimeout(() => URL.revokeObjectURL(url), 60_000);
+  if (PASSIVE.test(blob.type)) { window.open(url, "_blank", "noopener"); return; }
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = n.path.split("/").pop() ?? "file";
+  a.click();
 }

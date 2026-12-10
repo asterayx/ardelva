@@ -304,3 +304,9 @@
 "其他 emoji：粘贴或用系统 emoji 键盘输入" = "Other emoji: paste one or use the emoji keyboard";
 "使用" = "Use";
 "设置图标失败" = "Couldn’t set the icon";
+"本机少了 %lld 个文件，暂时没有从服务器上删除" = "%lld files are missing on this device. They haven't been deleted from the server yet";
+"重新下载" = "Download again";
+"也从服务器删除" = "Delete from server too";
+"笔记（上一个账号 %@）" = "Notes (previous account %@)";
+"换了账号：上一个账号的笔记已移到「文件」App 里的「%@」" = "You switched accounts. The previous account's notes were moved to \"%@\" in the Files app";
+"换了账号，但没能把上一个账号的笔记移开：%@" = "You switched accounts, but the previous account's notes couldn't be moved: %@";

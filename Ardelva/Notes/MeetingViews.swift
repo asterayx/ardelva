@@ -45,21 +45,25 @@ struct MeetingAgendaView: View {
 
     var body: some View {
         Group {
-            if !cloud.isActive && !showTodos {
-                ContentUnavailableView("会议记录需要云端", systemImage: "icloud.slash",
-                                       description: Text("录音转写、整理笔记在服务器上完成。请先在「设置 > 云端 Agent」登录。"))
-            } else if model.status == .notDetermined {
+            if model.status == .notDetermined {
                 ProgressView()
+            } else if showTodos && listTodos {
+                // 今天页：顶上和日历、待办页同一条输入框（写了钟点建日程，没写加待办）
+                VStack(spacing: 0) {
+                    TaskQuickAdd.bar(kind: .any, defaultToday: true)
+                    list
+                }
+                .background(Color(uiColor: .systemGroupedBackground))
             } else {
                 list
             }
         }
-        .navigationTitle(showTodos ? "今天" : "日程")
+        .modifier(AgendaTitle(today: showTodos))
         .navigationBarTitleDisplayMode(.inline)
         .task {
             await model.start()
             load()
-            if cloud.isActive { await meetings.refresh() }
+            await meetings.refresh()
         }
         .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)) { _ in load() }
         .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
@@ -70,10 +74,8 @@ struct MeetingAgendaView: View {
     private var list: some View {
         List {
             if showTodos && listTodos {
-                Section { TaskQuickAdd(defaultToday: true) }
                 TodoSections(path: $path, only: [.overdue, .today, .tomorrow])
             }
-            if cloud.isActive {
             Section {
                 Button {
                     go("adhoc") { try await MeetingAPI.open($0, .init(title: "", start: Date().timeIntervalSince1970 * 1000)) }
@@ -83,7 +85,6 @@ struct MeetingAgendaView: View {
                 .disabled(busy != nil)
             } footer: {
                 Text("在手机上录的是现场的声音。用手机开线上会议时，iOS 不允许别的 App 同时录会议声音，请用电脑上的网页录，或会后导入会议软件的转写。")
-            }
             }
             if !model.authorized {
                 Text("没有日历权限：在「设置 > Ardelva > 日历」里允许「完全访问」后，这里会列出最近的日程。")
@@ -98,8 +99,8 @@ struct MeetingAgendaView: View {
         }
         .refreshable {
             load()
-            if cloud.isActive { await meetings.refresh() }
-            if showTodos { if cloud.isActive { await notes.sync() } else { notes.reload() } }
+            await meetings.refresh()
+            if showTodos { await notes.sync() }
         }
     }
 
@@ -116,9 +117,7 @@ struct MeetingAgendaView: View {
                     .appFont(.caption).foregroundStyle(Theme.secondaryInk).lineLimit(1)
             }
             Spacer()
-            if !cloud.isActive {
-                EmptyView()
-            } else if let m, let p = m.notePath {
+            if let m, let p = m.notePath {
                 Button { path.append(.note(p)) } label: { Label("笔记", systemImage: "doc.text") }
                     .buttonStyle(.bordered).controlSize(.small)
             } else if busy == key {
@@ -492,5 +491,13 @@ struct MeetingEnhanceSheet: View {
             }
         }
         phase = .error(fallback)
+    }
+}
+
+/// 计划 → 今天（showTodos）在 Mac 上不重复写标题（顶栏有切换），单独打开的「日程」照常有标题
+private struct AgendaTitle: ViewModifier {
+    let today: Bool
+    func body(content: Content) -> some View {
+        if today { content.planTitle("今天") } else { content.navigationTitle("日程") }
     }
 }

@@ -22,6 +22,10 @@ struct ConversationsView: View {
     @Environment(CloudSession.self) private var cloud
     @Environment(RunWatch.self) private var watch
     @State private var path: [UUID] = []
+    /// 宽屏（iPad、Mac，左边有侧栏）打开的对话直接换掉导航栈最底下这一页（同 NotesHomeView.root）：
+    /// 不经过对话列表、没有推入动画；侧栏的「全部对话」回到列表
+    @State private var root: UUID?
+    @Environment(\.horizontalSizeClass) private var hsize
     @State private var query = ""
     @AppStorage("conversationFilter") private var filter = "all"
     @AppStorage("lastConversation") private var last = ""
@@ -48,6 +52,57 @@ struct ConversationsView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
+            if let root {
+                ConversationScreen(id: root, onNew: { open(UUID()) })
+                    .id(root)
+                    .onAppear { last = root.uuidString }
+                    .navigationDestination(for: UUID.self) { id in
+                        ConversationScreen(id: id, onNew: { open(UUID()) })
+                    }
+            } else {
+                list
+            }
+        }
+        // 打开 App：进上次打开的对话，没有就进最近的随心聊，再没有就是新对话
+        .task {
+            guard !openedRecent else { return }
+            openedRecent = true
+            guard path.isEmpty, root == nil, store.openConversationID == nil else { return }
+            let pick = store.conversations.first { $0.id.uuidString == last }
+                ?? store.conversations.filter { !inNote($0) }.max { $0.updatedAt < $1.updatedAt }
+            open(pick?.id ?? UUID())
+        }
+        // 分享扩展、快捷指令、推送、完成提示、侧栏进来时直接打开对应对话
+        .onChange(of: store.openConversationID, initial: true) {
+            if let id = store.openConversationID {
+                openedRecent = true
+                store.openConversationID = nil
+                open(id)
+            }
+        }
+        // iPad 侧栏的「全部对话…」：回到对话列表
+        .onChange(of: store.showConversationList, initial: true) {
+            if store.showConversationList {
+                openedRecent = true
+                root = nil
+                path = []
+                store.showConversationList = false
+            }
+        }
+    }
+
+    /// 宽屏换掉最底下一页；手机推进去
+    private func open(_ id: UUID) {
+        if hsize == .regular {
+            var t = Transaction()
+            t.disablesAnimations = true
+            withTransaction(t) { root = id; path = [] }
+        } else if path != [id] {
+            path = [id]
+        }
+    }
+
+    private var list: some View {
             List {
                 Picker("筛选", selection: $filter) {
                     Text("全部").tag("all")
@@ -93,42 +148,16 @@ struct ConversationsView: View {
                 }
             }
             .navigationTitle(title)
-            .refreshable { if cloud.isActive { await cloud.syncConversations() } }
+            .refreshable { await cloud.syncConversations() }
             .toolbar {
-                Button { path = [UUID()] } label: { Image(systemName: "square.and.pencil") }
+                Button { open(UUID()) } label: { Image(systemName: "square.and.pencil") }
                     .accessibilityLabel("新对话")
             }
             .mainMenuButton(title: title)
             .navigationDestination(for: UUID.self) { id in
-                ConversationScreen(id: id, onNew: { path = [UUID()] })
+                ConversationScreen(id: id, onNew: { open(UUID()) })
                     .onAppear { last = id.uuidString }
             }
-        }
-        // 打开 App：进上次打开的对话，没有就进最近的随心聊，再没有就是新对话
-        .task {
-            guard !openedRecent else { return }
-            openedRecent = true
-            guard path.isEmpty, store.openConversationID == nil else { return }
-            let pick = store.conversations.first { $0.id.uuidString == last }
-                ?? store.conversations.filter { !inNote($0) }.max { $0.updatedAt < $1.updatedAt }
-            path = [pick?.id ?? UUID()]
-        }
-        // 分享扩展、快捷指令、推送、完成提示进来时直接打开对应对话
-        .onChange(of: store.openConversationID, initial: true) {
-            if let id = store.openConversationID {
-                openedRecent = true
-                path = [id]
-                store.openConversationID = nil
-            }
-        }
-        // iPad 侧栏的「全部对话…」：回到对话列表
-        .onChange(of: store.showConversationList, initial: true) {
-            if store.showConversationList {
-                openedRecent = true
-                path = []
-                store.showConversationList = false
-            }
-        }
     }
 
     private var title: String {
@@ -180,7 +209,7 @@ private struct ConversationRow: View {
             }
             HStack(spacing: 6) {
                 if inNote(conversation), let s = conversation.subject {
-                    Label(NotePaths.baseName(s.path).replacingOccurrences(of: ".md", with: ""), systemImage: "doc.text")
+                    Label(NotePaths.baseName(s.path).replacingOccurrences(of: ".md", with: ""), systemImage: s.kind == "table" ? "tablecells" : "doc.text")
                         .labelStyle(.titleAndIcon)
                         .appFont(.caption)
                         .foregroundStyle(Theme.secondaryInk)

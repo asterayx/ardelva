@@ -6,8 +6,7 @@ import type { EditorView } from "@codemirror/view";
 import { Check, MessageSquare, Sparkles, X } from "lucide-react";
 import { blockDiff, compactDiff, lineDiff } from "../../lib/linediff";
 import { Markdown } from "../../markdown/Markdown";
-import { computeTablesInMarkdown } from "../../../src/notes/formula";
-import { t } from "../../lib/i18n";
+import { keys, t } from "../../lib/i18n";
 
 export interface ChangeRequest {
   id: number;
@@ -116,17 +115,17 @@ export function ChangePreview({ req, onClose, onAdjust }: { req: ChangeRequest; 
         {onAdjust && <button className="btn ghost sm" onClick={() => { onClose(false); onAdjust(); }} title={t("回侧栏告诉助理怎么改")}><MessageSquare size={13} />{t("接着调整")}</button>}
         <span className="grow" />
         <button className="btn ghost sm" onClick={close}>{t("放弃")}</button>
-        <button className="btn primary sm" onClick={accept} title="⌘↩"><Check size={13} />{t("接受")}</button>
+        <button className="btn primary sm" onClick={accept} title={keys("⌘↩")}><Check size={13} />{t("接受")}</button>
       </div>
     </div>,
     document.body,
   );
 }
 
-/// 预览用：公式表格算出结果，[[双链]] 显示成文字，开头的属性显示成代码块
+/// 预览用：[[双链]] 显示成文字，开头的属性显示成代码块
 function renderable(block: string): string {
   if (/^---\n[\s\S]*\n---$/.test(block)) return "```yaml\n" + block.slice(4, -4) + "\n```";
-  return computeTablesInMarkdown(block)
+  return block
     .replace(/!?\[\[([^\]|]+)\|([^\]]+)\]\]/g, "$2")
     .replace(/!?\[\[([^\]]+)\]\]/g, "$1");
 }

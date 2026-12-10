@@ -10,7 +10,7 @@ import { splitFrontmatterBlock } from "../../../src/notes/properties";
 import { focusTableCell } from "./blocks";
 import { toggleListCommand } from "./listCommands";
 import { blockSpec, headingSpec } from "./format";
-import { lang, t } from "../../lib/i18n";
+import { keys, lang, t } from "../../lib/i18n";
 
 /// 在光标处（单独成段）插入一张空表格，直接编辑第一格
 export function insertTable(view: EditorView) {
@@ -139,7 +139,7 @@ export function slashSource(host: () => SlashHost) {
       filter: false,
       options: list.map((it, i): Completion => ({
         label: it.label,
-        detail: it.hint,
+        detail: it.hint && keys(it.hint),
         section: it.section,
         boost: -i,
         type: "slash",

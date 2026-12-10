@@ -1,4 +1,5 @@
 // 检索服务用的 HTTP 小工具：超时 + 429/5xx 时退避重试一次
+import { safeFetch } from "../netguard";
 
 export class HTTPError extends Error {
   constructor(public status: number, message: string) { super(message); }
@@ -13,7 +14,7 @@ export async function sendJSON(url: string, init: RequestInit, timeoutMs = 60000
   for (let attempt = 0; ; attempt++) {
     let res: Response;
     try {
-      res = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+      res = await safeFetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
     } catch (e) {
       const err = e as Error;
       if (err?.name === "TimeoutError") throw new Error(`请求超时（${Math.round(timeoutMs / 1000)} 秒）`);

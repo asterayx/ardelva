@@ -95,13 +95,13 @@ final class Recorder {
         let meetingId = m.id, session = session
         let make = { (track: String) in
             TrackWriter(track: track, directory: dir) { seg in
-                Task { @MainActor in
-                    // 整段都很安静（低于约 -50 dB）或太短的不传
-                    if seg.peak < 0.003 || seg.duration < 0.5 { Uploader.shared.discard(seg.url); return }
-                    Uploader.shared.enqueue(seg.url, .init(meetingId: meetingId, session: session, track: track, seq: seg.seq,
-                                                           at: Int64(seg.at.timeIntervalSince1970 * 1000), start: start,
-                                                           duration: Int(seg.duration * 1000)))
-                }
+                // 在写入线程上同步记下这一段（退出 App 时最后一段也能进队列），再回主线程开始上传
+                // 整段都很安静（低于约 -50 dB）或太短的不传
+                if seg.peak < 0.003 || seg.duration < 0.5 { try? FileManager.default.removeItem(at: seg.url); return }
+                Uploader.writeMeta(seg.url, .init(meetingId: meetingId, session: session, track: track, seq: seg.seq,
+                                                  at: Int64(seg.at.timeIntervalSince1970 * 1000), start: start,
+                                                  duration: Int(seg.duration * 1000)))
+                Task { @MainActor in Uploader.shared.enqueued() }
             }
         }
 

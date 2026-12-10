@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Ardelva</title>
+  <!-- 服务器连不上或返回错误时壳显示的提示页（Capacitor errorPath）。这里没有桥，按钮用 ardelva:// 链接交给壳 -->
+  <style>
+    :root { color-scheme: light dark; --bg: #FBFAF7; --fg: #1f1f1f; --muted: #6b6b6b; --line: #e4e1da; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #161618; --fg: #ececec; --muted: #9a9a9a; --line: #2e2e31; } }
+    body { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; background: var(--bg); color: var(--fg);
+      font: 15px/1.5 system-ui, "Noto Sans CJK SC", sans-serif; }
+    .card { width: min(420px, 88vw); text-align: center; }
+    img { width: 56px; height: 56px; }
+    h1 { font-size: 20px; margin: 12px 0 4px; }
+    p { color: var(--muted); margin: 0 0 20px; }
+    a.button { display: block; margin-top: 10px; height: 44px; line-height: 44px; border-radius: 8px; text-decoration: none; font-weight: 600; }
+    .primary { background: var(--fg); color: var(--bg); }
+    .secondary { border: 1px solid var(--line); color: var(--fg); }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <img src="symbol.svg" alt="" />
+    <h1>连不上服务器</h1>
+    <p>检查一下网络；如果是公司内网的私有化服务器，要先连上公司网络或 VPN。</p>
+    <a class="button primary" href="ardelva://reload">重试</a>
+    <a class="button secondary" href="ardelva://change-server">更换服务器</a>
+  </div>
+</body>
+</html>

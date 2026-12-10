@@ -334,7 +334,7 @@ test("以前放进去的日记模板补上「随心聊」，只补一次", async
   assert.equal(s.read({ path: "模板/日记.md" }).content, "# {{date}}\n\n## 随手记\n");
 });
 
-test("默认模板只放一次；今天的日记；note_read 带公式结果", async () => {
+test("默认模板只放一次；今天的日记", async () => {
   const { s } = service();
   const r = await s.seedTemplates("Mac");
   assert.equal(r.seeded.length, DEFAULT_TEMPLATES.length);
@@ -363,10 +363,6 @@ test("默认模板只放一次；今天的日记；note_read 带公式结果", a
   assert.match(c, /## 明天\n\n记一笔\n$/);
   assert.doesNotMatch(c, /\{\{/);
 
-  await s.saveMd({ path: "账.md", content: "| a | b |\n|---|---|\n| 1 | 2 |\n| 和 | =A2+B2 |", baseRev: 0 }, null);
-  const out = (await t.note_read.run!({ path: "账" }, {} as never)) as { text: string };
-  assert.match(out.text, /=A2\+B2/);
-  assert.match(out.text, /\| 和 \| 3 \|/);
 });
 
 test("模板：每种类型一个；新加的默认模板补放一次；过时的旧模板一次性进回收站", async () => {
@@ -873,4 +869,28 @@ test("文件夹图标：隐含的文件夹先建一行，改名、移动时跟�
   assert.equal(moved.icon, "🏢");
   assert.equal(s.setFolderIcon("公司/客户", null, null).icon, undefined);
   assert.throws(() => s.setFolderIcon("公司/客户/华东/需求.md", "star", null), /不是文件夹/);
+});
+
+test("diffLines：随机改动按差分还原；差异很大时不耗尽内存", () => {
+  const apply = (a: string[], hunks: ReturnType<typeof diffLines>) => {
+    const out: string[] = [];
+    let i = 0;
+    for (const h of hunks) { out.push(...a.slice(i, h.start), ...h.lines); i = h.end; }
+    return [...out, ...a.slice(i)];
+  };
+  let seed = 7;
+  const rnd = (n: number) => { seed = (seed * 1103515245 + 12345) & 0x7fffffff; return seed % n; };
+  for (let t = 0; t < 300; t++) {
+    const a = Array.from({ length: rnd(30) }, () => String(rnd(6)));
+    const b = a.slice();
+    for (let e = rnd(6); e > 0; e--) {
+      const p = rnd(b.length + 1);
+      if (rnd(2)) b.splice(p, 1); else b.splice(p, 0, String(rnd(6)));
+    }
+    assert.deepEqual(apply(a, diffLines(a, b)), b);
+  }
+  const big = Array.from({ length: 60000 }, (_, i) => `a${i}`);
+  const other = Array.from({ length: 60000 }, (_, i) => `b${i}`);
+  const h = diffLines(big, other);
+  assert.deepEqual(apply(big, h), other);
 });

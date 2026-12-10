@@ -1,0 +1,8 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Ardelva</string>
+    <string name="title_activity_main">Ardelva</string>
+    <string name="package_name">ai.ardelva.android</string>
+    <string name="custom_url_scheme">ardelva</string>
+    <string name="change_server">更换服务器</string>
+</resources>

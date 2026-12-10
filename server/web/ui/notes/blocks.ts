@@ -1,6 +1,7 @@
 // 实时预览里跨行的块：表格、嵌入的笔记（![[笔记]] / ![[笔记#标题]] / ![[笔记#^块ID]]）、$$ 公式、Mermaid 图、
 // %% 多行注释 %%、折叠的提示框（> [!note]-）。光标不在块里时换成渲染好的样子，点一下进入原文编辑。
 // 跨行的替换只能放在 StateField 里（ViewPlugin 不允许替换换行）。
+import { isExternalLink, openExternal } from "../../lib/links";
 import { syntaxTree } from "@codemirror/language";
 import { type EditorState, type Range, StateEffect, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
@@ -11,13 +12,16 @@ import { Markdown } from "../../markdown/Markdown";
 import { TaskQueryView } from "./Todos";
 import { CalendarQueryView } from "./CalendarQuery";
 import { PagesQueryView } from "./PagesQuery";
+import { TableEmbedView } from "./TableEmbed";
+import { Tables, useTablesVersion } from "../../lib/tables";
+import { tableEmbedSource, plainCell } from "../../../src/tables/embed";
+import { ChartBlock } from "../Chart";
 import { JOURNAL_HEADINGS } from "../../../src/notes/journal";
 import { JOT_ACTIONS, jotPrompt, useAgentRequest } from "../../lib/agentRequest";
 import type { TaskItem } from "../../lib/todo";
 import { NotesAPI, baseName, cachedRaw, cachedText, resolveLink, useNotes, type NoteMeta } from "../../lib/notes";
 import { CodePreviewCard, HtmlCard, isHtmlFile } from "../HtmlPreview";
 import { extractSubpath } from "../../../src/notes/structure";
-import { evaluateTable, isFormula, FORMULA_ERRORS } from "../../../src/notes/formula";
 import { deleteCol, deleteRow, insertCol, insertRow, parseTable, setAlign, setCell, splitRow, tableMarkdown } from "../../../src/notes/table";
 import { parseProperties, setFrontmatter, splitFrontmatterBlock, type Prop, type PropValue } from "../../../src/notes/properties";
 import { PropertiesPanel } from "./Properties";
@@ -295,7 +299,7 @@ export function renderInline(text: string, into: HTMLElement, o: LiveOptions) {
       a.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); });
       a.addEventListener("click", (e) => {
         e.preventDefault(); e.stopPropagation();
-        if (/^[a-z][a-z0-9+.-]*:/i.test(href)) window.open(href, "_blank", "noopener,noreferrer");
+        if (isExternalLink(href)) openExternal(href);
         else o.openLink(decodeSafe(href).replace(/^\.\//, "").replace(/#.*$/, ""));
       });
       into.append(a);
@@ -313,6 +317,18 @@ export function decodeSafe(s: string) { try { return decodeURIComponent(s); } ca
 /// 正在新建 / 改结构的表格：重新渲染后接着编辑哪一格（按表格的新原文认）
 let pendingCell: { source: string; r: number; c: number; select?: boolean } | null = null;
 export function focusTableCell(source: string, r: number, c: number, select = false) { pendingCell = { source, r, c, select }; }
+
+/// 转成表格时默认的表名：表格上面最近的标题（往上最多 40 行），没有就用笔记名
+function defaultTableName(view: EditorView, from: number, o: LiveOptions): string {
+  const doc = view.state.doc;
+  let n = doc.lineAt(Math.min(from, doc.length)).number - 1;
+  for (let k = 0; n >= 1 && k < 40; n--, k++) {
+    const m = /^#{1,6}\s+(.+?)\s*#*\s*$/.exec(doc.line(n).text);
+    if (m) return plainCell(m[1]).slice(0, 100);
+  }
+  const host = o.host?.();
+  return host ? baseName(host.path).replace(/\.md$/i, "") : "";
+}
 
 const ALIGN_TITLE: Record<"left" | "center" | "right", string> = { left: "这一列左对齐", center: "这一列居中", right: "这一列右对齐" };
 
@@ -337,25 +353,14 @@ class TableWidget extends WidgetType {
     wrap.append(bar, scroll);
     const cellEl = (r: number, c: number) => (table.rows[r]?.cells[c] ?? null) as HTMLTableCellElement | null;
 
-    // 显示：行内 Markdown 排好版；「=」开头的公式显示计算结果，鼠标停留看公式
-    const show = (td: HTMLElement, r: number, c: number, values: string[][]) => {
-      const raw = model.rows[r][c];
+    // 显示：行内 Markdown 排好版
+    const show = (td: HTMLElement, r: number, c: number) => {
       td.textContent = "";
       td.className = "";
-      td.removeAttribute("title");
-      const a = model.aligns[c] ?? "left";
-      td.style.textAlign = a;
-      if (isFormula(raw)) {
-        const v = values[r][c];
-        td.textContent = v;
-        td.classList.add("cm-formula");
-        if (FORMULA_ERRORS.includes(v)) td.classList.add("error");
-        else if (a === "left" && /^-?[\d.]+(e[-+]?\d+)?$/.test(v)) td.style.textAlign = "right";
-        td.title = raw.trim();
-      } else renderInline(raw, td, o);
+      td.style.textAlign = model.aligns[c] ?? "left";
+      renderInline(model.rows[r][c], td, o);
     };
-    const values = () => (model.rows.some((r) => r.some(isFormula)) ? evaluateTable(model.rows) : model.rows);
-    const showAll = () => { const v = values(); model.rows.forEach((row, r) => row.forEach((_, c) => { if (!(cur && cur.r === r && cur.c === c)) { const td = cellEl(r, c); if (td) show(td, r, c, v); } })); };
+    const showAll = () => model.rows.forEach((row, r) => row.forEach((_, c) => { if (!(cur && cur.r === r && cur.c === c)) { const td = cellEl(r, c); if (td) show(td, r, c); } }));
 
     const render = () => {
       table.textContent = "";
@@ -491,6 +496,67 @@ class TableWidget extends WidgetType {
     sep2.className = "sep";
     bar.append(sep2);
     btn(tl("原文"), tl("编辑表格的 Markdown 原文"), () => { finish(); commit(); let from: number; try { from = view.posAtDOM(wrap); } catch { return; } view.dispatch({ selection: { anchor: from } }); view.focus(); });
+    btn(tl("转成表格…"), tl("升级成正式的表格：列有类型，可以筛选、统计、画图，助理也能查询和记录"), () => convert(), "convert");
+    // 转成表格：表名默认用表格上面最近的标题，没有就用笔记名；成功后这里换成 ```table 嵌入（可以撤销）
+    const convert = () => {
+      finish();
+      commit();
+      const md = tableMarkdown(model);
+      let from: number;
+      try { from = view.posAtDOM(wrap); } catch { return; }
+      const items = [...bar.children] as HTMLElement[];
+      items.forEach((el) => { el.style.display = "none"; });
+      wrap.classList.add("converting");
+      const form = document.createElement("span");
+      form.className = "cm-table-convert";
+      const label = document.createElement("span");
+      label.textContent = tl("表名");
+      const input = document.createElement("input");
+      input.value = defaultTableName(view, from, o);
+      input.spellcheck = false;
+      const msg = document.createElement("span");
+      msg.className = "msg";
+      const close = () => { form.remove(); items.forEach((el) => { el.style.display = ""; }); wrap.classList.remove("converting"); };
+      const ok = document.createElement("button");
+      ok.type = "button";
+      ok.textContent = tl("转成表格");
+      ok.className = "primary";
+      const cancel = document.createElement("button");
+      cancel.type = "button";
+      cancel.textContent = tl("取消");
+      const go = async () => {
+        if (ok.disabled) return;
+        ok.disabled = true;
+        msg.textContent = "";
+        try {
+          const t = await Tables.fromMarkdown(input.value.trim(), md);
+          useTablesVersion.getState().bump(null);
+          const doc = view.state.doc;
+          let at = from;
+          if (doc.sliceString(at, at + md.length) !== md) at = doc.toString().indexOf(md);
+          if (at < 0) { msg.textContent = tl("已建好表格「{name}」，但笔记里的表格已经改过，没有替换", { name: t.name }); ok.disabled = false; return; }
+          view.dispatch({ changes: { from: at, to: at + md.length, insert: tableEmbedSource(t.name) }, userEvent: "input.table" });
+        } catch (e) {
+          msg.textContent = (e as Error).message;
+          ok.disabled = false;
+        }
+      };
+      for (const el of [input, ok, cancel]) {
+        el.addEventListener("mousedown", (e) => e.stopPropagation());
+        el.addEventListener("keydown", (e) => {
+          e.stopPropagation();
+          if ((e as KeyboardEvent).isComposing) return;
+          if ((e as KeyboardEvent).key === "Enter") { e.preventDefault(); void go(); }
+          else if ((e as KeyboardEvent).key === "Escape") { e.preventDefault(); close(); }
+        });
+      }
+      ok.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); void go(); });
+      cancel.addEventListener("click", (e) => { e.preventDefault(); e.stopPropagation(); close(); });
+      form.append(label, input, ok, cancel, msg);
+      bar.append(form);
+      input.focus();
+      input.select();
+    };
     const updateBar = () => {
       const { r, c } = at();
       delRow.disabled = r < 1;
@@ -541,6 +607,42 @@ class CalendarQueryWidget extends WidgetType {
     dom.addEventListener("mousedown", (e) => e.stopPropagation());
     this.root = createRoot(dom);
     this.root.render(createElement(CalendarQueryView, { query: this.query }));
+    setTimeout(() => view.requestMeasure(), 50);
+    return dom;
+  }
+  destroy() { const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
+  ignoreEvent() { return true; }
+}
+
+/// ```table 块：嵌入一张表格（只读）
+class TableEmbedWidget extends WidgetType {
+  private root: Root | null = null;
+  constructor(readonly query: string) { super(); }
+  eq(o: TableEmbedWidget) { return o.query === this.query; }
+  toDOM(view: EditorView) {
+    const dom = document.createElement("div");
+    dom.className = "cm-tasks-query";
+    dom.addEventListener("mousedown", (e) => e.stopPropagation());
+    this.root = createRoot(dom);
+    this.root.render(createElement(TableEmbedView, { query: this.query }));
+    setTimeout(() => view.requestMeasure(), 50);
+    return dom;
+  }
+  destroy() { const r = this.root; this.root = null; if (r) setTimeout(() => r.unmount(), 0); }
+  ignoreEvent() { return true; }
+}
+
+/// ```chart 块：用表格的数据画图（src/tables/chart.ts 是写法）
+class ChartWidget extends WidgetType {
+  private root: Root | null = null;
+  constructor(readonly source: string) { super(); }
+  eq(o: ChartWidget) { return o.source === this.source; }
+  toDOM(view: EditorView) {
+    const dom = document.createElement("div");
+    dom.className = "cm-tasks-query";
+    dom.addEventListener("mousedown", (e) => e.stopPropagation());
+    this.root = createRoot(dom);
+    this.root.render(createElement(ChartBlock, { source: this.source }));
     setTimeout(() => view.requestMeasure(), 50);
     return dom;
   }
@@ -677,6 +779,14 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
         const host = o.host?.();
         const self = host ? { path: host.path, props: pageProps } : null;
         decos.push(Decoration.replace({ widget: new PagesQueryWidget(code, self, o.openLink), block: true }).range(line.from, last.to));
+      }
+      if (fence[2].toLowerCase() === "table" && end <= doc.lines && !touched(line.from, last.to)) {
+        const code = end > ln + 1 ? doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to) : "";
+        decos.push(Decoration.replace({ widget: new TableEmbedWidget(code), block: true }).range(line.from, last.to));
+      }
+      if (fence[2].toLowerCase() === "chart" && end <= doc.lines && !touched(line.from, last.to)) {
+        const code = end > ln + 1 ? doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to) : "";
+        decos.push(Decoration.replace({ widget: new ChartWidget(code), block: true }).range(line.from, last.to));
       }
       if (fence[2].toLowerCase() === "calendar" && end <= doc.lines && !touched(line.from, last.to)) {
         const code = end > ln + 1 ? doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to) : "";

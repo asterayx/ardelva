@@ -131,11 +131,18 @@ struct ChatView: View {
         }
         .quickLookPreview($previewURL)
         .sheet(item: approvalBinding) { req in
-            ApprovalView(request: req) { ok in runner.answerApproval(ok) }
+            ApprovalView(request: req, otherConversation: otherConversationTitle(req)) { ok in runner.answerApproval(ok, id: req.id) }
         }
         // 语音对话全屏显示；它打开时确认框由语音对话页自己弹出（见 VoiceModeView），这里不再弹
         .fullScreenCover(isPresented: $showVoice) {
+            // Mac（Catalyst）上全屏页拿不到上层的环境对象（打开就崩溃），显式传进去
             VoiceModeView(conversationID: conversationID)
+                .environment(store)
+                .environment(runner)
+                .environment(memory)
+                .environment(cloud)
+                .environment(tts)
+                .environment(notes)
         }
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoItems, maxSelectionCount: 5, matching: .images)
         .onChange(of: photoItems) { loadPhotos() }
@@ -158,8 +165,15 @@ struct ChatView: View {
     }
 
     private var approvalBinding: Binding<ApprovalRequest?> {
-        Binding(get: { showVoice ? nil : runner.pendingApproval },
-                set: { if $0 == nil { runner.answerApproval(false) } })
+        let shown = showVoice ? nil : runner.pendingApproval
+        return Binding(get: { shown },
+                       set: { if $0 == nil, let id = shown?.id { runner.answerApproval(false, id: id) } })
+    }
+
+    /// 确认请求来自别的对话时，弹框上写明是哪个对话（免得以为是这里的操作）
+    private func otherConversationTitle(_ req: ApprovalRequest) -> String? {
+        guard let c = req.convID, c != conversationID else { return nil }
+        return store.conversations.first { $0.id == c }?.title ?? String(localized: "另一个对话")
     }
 
     // MARK: 输入区
@@ -251,8 +265,7 @@ struct ChatView: View {
             Button {
                 if !speech.isRecording { speechPrefix = input.isEmpty ? "" : input + " " }
                 let speechCfg = store.activeService(.speech)
-                speech.toggle(config: speechCfg, key: speechCfg.map { RetrievalHTTP.key(for: $0, store: store) },
-                              hints: memory.speechHints())
+                speech.toggle(config: speechCfg, hints: memory.speechHints())
             } label: {
                 Image(systemName: speech.isRecording ? "waveform" : "mic")
                     .font(.system(size: 16, weight: .regular))
@@ -423,7 +436,7 @@ struct ChatView: View {
                     guard let data = try await item.loadTransferable(type: Data.self) else { continue }
                     processing += 1
                     defer { processing -= 1 }
-                    pending.append(try await AttachmentStore.importImage(data, parse: !cloud.isActive))
+                    pending.append(try await AttachmentStore.importImage(data, parse: false))
                 } catch {
                     errorText = String(localized: "图片读取失败：\(error.localizedDescription)")
                 }
@@ -437,7 +450,7 @@ struct ChatView: View {
             processing += urls.count
             Task {
                 for url in urls {
-                    do { pending.append(try await AttachmentStore.importFile(url, parse: !cloud.isActive)) }
+                    do { pending.append(try await AttachmentStore.importFile(url, parse: false)) }
                     catch { errorText = error.localizedDescription }
                     processing -= 1
                 }
@@ -549,7 +562,7 @@ struct AttachmentThumb: View {
             let url = AttachmentStore.url(attachment)
             let px = size * 2 * UIScreen.main.scale
             thumb = await Task.detached(priority: .userInitiated) {
-                EmbedImages.thumbnail(CGImageSourceCreateWithURL(url as CFURL, nil), maxPixel: px)
+                ImageThumbnail.make(CGImageSourceCreateWithURL(url as CFURL, nil), maxPixel: px)
             }.value
         }
     }
@@ -867,7 +880,7 @@ struct FileImagePreview: View {
             let url = file.url
             let px = 840 * UIScreen.main.scale
             thumb = await Task.detached(priority: .userInitiated) {
-                EmbedImages.thumbnail(CGImageSourceCreateWithURL(url as CFURL, nil), maxPixel: px)
+                ImageThumbnail.make(CGImageSourceCreateWithURL(url as CFURL, nil), maxPixel: px)
             }.value
         }
         .frame(maxWidth: 420, alignment: .leading)
@@ -1041,7 +1054,15 @@ struct FileCard: View {
 
 struct ApprovalView: View {
     let request: ApprovalRequest
+    /// 请求来自另一个对话时它的标题
+    var otherConversation: String? = nil
     let answer: (Bool) -> Void
+
+    init(request: ApprovalRequest, otherConversation: String? = nil, answer: @escaping (Bool) -> Void) {
+        self.request = request
+        self.otherConversation = otherConversation
+        self.answer = answer
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -1050,6 +1071,11 @@ struct ApprovalView: View {
                     Text("需要你确认")
                         .appFont(.caption, weight: .medium)
                         .foregroundStyle(Theme.tertiaryInk)
+                    if let other = otherConversation {
+                        Label("来自对话「\(other)」", systemImage: "bubble.left.and.bubble.right")
+                            .appFont(.footnote, weight: .medium)
+                            .foregroundStyle(.orange)
+                    }
                     HStack(spacing: 10) {
                         Image(systemName: ToolPresentation.icon(request.toolName))
                             .font(.system(size: 17, weight: .regular))
@@ -1111,18 +1137,28 @@ struct ReplyTextView: View {
     @State private var lastShown = Date.distantPast
     @State private var pending: Task<Void, Never>?
 
+    /// 回复里的图表点了「打开表格」
+    @State private var table: TableLink?
+
     private struct WebPage: Identifiable {
         let id = UUID()
         let html: String
         let title: String
     }
 
+    private struct TableLink: Identifiable {
+        let path: String
+        var id: String { path }
+    }
+
     var body: some View {
-        // 和网页端同一套渲染（App 内置的网页，见 Design/Markdown/WebEmbed.swift）
+        // 和网页端同一套渲染（App 内置的网页，见 Design/Markdown/WebEmbed.swift）；```chart 块画成图，数据来自服务器上的表格
         WebMarkdownView(text: shown ?? text, height: $height,
-                        onFullscreen: { html, title in web = WebPage(html: html, title: title) })
+                        onFullscreen: { html, title in web = WebPage(html: html, title: title) },
+                        onNav: { href in if href.hasPrefix("/tables") { table = TableLink(path: href) } })
             .frame(height: height)
             .fullScreenCover(item: $web) { WebPreviewScreen(html: $0.html, title: $0.title) }
+            .sheet(item: $table) { TablesSheet(start: $0.path) }
             .onChange(of: text) { _, new in
                 pending?.cancel()
                 let wait = 0.25 - Date().timeIntervalSince(lastShown)

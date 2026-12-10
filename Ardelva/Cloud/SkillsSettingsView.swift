@@ -1,7 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-// 设置 > 技能（仅云端模式）：和网页的「设置 → 技能」一样，接口 /api/skills（server/src/skills/index.ts）。
+// 知识库 > 技能（仅云端模式）：和网页的「知识库 → 技能」一样，接口 /api/skills（server/src/skills/index.ts）。
 // 技能在笔记库「技能」文件夹里，每个子文件夹一个（SKILL.md + 脚本、模板、Logo）；助理需要时自己加载。
 // 可以上传 zip（从「文件」选）或填 GitHub 地址导入，从 GitHub 导入的可以更新。
 // 「内置技能」是随应用发布的技能（PPT、品牌规范），一键复制进技能文件夹，之后可以恢复成内置版本。

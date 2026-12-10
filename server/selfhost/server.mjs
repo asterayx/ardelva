@@ -71,13 +71,32 @@ function stopWorker() {
 
 // MARK: 对外转发
 
-/// 只放行应用自己的路径；wrangler / Miniflare 的调试接口一律不对外
-const blocked = (path) => path.startsWith("/cdn-cgi/");
+/// 请求路径规范化：绝对形式（GET http://host/path）只取路径，合并重复的斜杠；无效的返回 null
+function normalize(raw) {
+  try {
+    const r = raw || "/";
+    const u = r.startsWith("/") ? new URL("http://localhost" + r) : new URL(r);
+    return u.pathname.replace(/\/{2,}/g, "/") + u.search;
+  } catch {
+    return null;
+  }
+}
+
+/// 只放行应用自己的路径；wrangler / Miniflare 的调试接口一律不对外（解码后再判断，挡住 /%63dn-cgi/、//cdn-cgi/ 这类写法）
+function blocked(path) {
+  let p = path.split("?")[0];
+  for (let i = 0; i < 3; i++) {
+    try { const d = decodeURIComponent(p); if (d === p) break; p = d; } catch { return true; }
+  }
+  p = p.replace(/\\/g, "/").replace(/\/{2,}/g, "/").toLowerCase();
+  return p === "/cdn-cgi" || p.startsWith("/cdn-cgi/") || /(^|\/)\.\.?(\/|$)/.test(p);
+}
 
 const server = http.createServer((req, res) => {
-  if (blocked(req.url ?? "/")) { res.writeHead(404).end("Not found"); return; }
+  const path = normalize(req.url);
+  if (path === null || blocked(path)) { res.writeHead(404).end("Not found"); return; }
   const up = http.request({
-    host: "127.0.0.1", port: INTERNAL_PORT, method: req.method, path: req.url,
+    host: "127.0.0.1", port: INTERNAL_PORT, method: req.method, path,
     headers: { ...req.headers, "x-forwarded-for": req.socket.remoteAddress ?? "" },
   }, (r) => {
     res.writeHead(r.statusCode ?? 502, r.headers);
@@ -92,9 +111,10 @@ const server = http.createServer((req, res) => {
 
 // WebSocket：把升级请求原样转给 Worker，之后双向转发字节
 server.on("upgrade", (req, socket, head) => {
-  if (blocked(req.url ?? "/")) { socket.end("HTTP/1.1 404 Not Found\r\n\r\n"); return; }
+  const path = normalize(req.url);
+  if (path === null || blocked(path)) { socket.end("HTTP/1.1 404 Not Found\r\n\r\n"); return; }
   const up = net.connect(INTERNAL_PORT, "127.0.0.1", () => {
-    const lines = [`${req.method} ${req.url} HTTP/1.1`];
+    const lines = [`${req.method} ${path} HTTP/1.1`];
     for (let i = 0; i < req.rawHeaders.length; i += 2) lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);
     up.write(lines.join("\r\n") + "\r\n\r\n");
     if (head?.length) up.write(head);

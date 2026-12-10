@@ -1,4 +1,4 @@
-// 内置技能：随应用发布、在「设置 → 技能」里一键添加的技能。文件在这个文件夹里（pptx/、docx/、xlsx/、pdf/、brand/），
+// 内置技能：随应用发布、在「知识库 → 技能」里一键添加的技能。文件在这个文件夹里（pptx/、docx/、xlsx/、pdf/、brand/、doc-coauthoring/、internal-comms/、skill-creator/），
 // 构建时由 bundle.mjs 打包进 files.gen.ts。添加 = 把文件复制进用户的技能文件夹（和导入一样，之后用户可以自己改）；
 // 有的技能还要一篇知识库页面（品牌规范：文字规范和模板文件；颜色、字体、Logo 在设置里），没有时建一篇模板，已有的不覆盖。
 import { BUILTIN_FILES } from "./files.gen";
@@ -71,6 +71,36 @@ export const BUILTIN_SKILLS: BuiltinSkill[] = [
       zh: { name: "品牌规范", src: "brand/starter/品牌规范.md" },
       en: { name: "Brand Guidelines", src: "brand/starter/Brand Guidelines.md" },
     },
+  },
+  {
+    id: "doc-coauthoring",
+    folder: { zh: "文档协作", en: "doc-coauthoring" },
+    title: { zh: "文档协作", en: "Doc co-authoring" },
+    description: {
+      zh: "和你一起写方案、技术设计、需求文档、决策文档这类长文档：先把背景问清楚，再一节一节地头脑风暴、起草和修改，文档直接写在笔记里；最后用新对话做读者测试，看没有上下文的人能不能读懂。改编自 Anthropic 的 doc-coauthoring 技能（Apache 2.0）。",
+      en: "Co-write long documents such as proposals, technical designs, PRDs and decision docs: gather the background first, then brainstorm, draft and refine section by section, with the document written straight into your notes; finally test it in a new conversation to see whether a reader without the context can follow it. Adapted from Anthropic's doc-coauthoring skill (Apache 2.0).",
+    },
+    sources: (lang) => ["doc-coauthoring/common/", `doc-coauthoring/${lang}/`],
+  },
+  {
+    id: "internal-comms",
+    folder: { zh: "内部沟通", en: "internal-comms" },
+    title: { zh: "内部沟通", en: "Internal comms" },
+    description: {
+      zh: "写团队周报（进展 / 计划 / 问题）、给领导的汇报、全员通讯、FAQ 答疑、事故通报和复盘、内部通知。先从笔记、手帐、待办、日历和邮件里收集这段时间的事；知识库里有团队自己的格式或以前写过的就照着写。改编自 Anthropic 的 internal-comms 技能（Apache 2.0）。",
+      en: "Write team weekly updates (progress / plans / problems), status reports for leadership, company newsletters, FAQs, incident reports and post-mortems, and internal notices. Gathers what happened from your notes, journal, tasks, calendar and mail first, and follows your team's own format or earlier updates when they are in your notes. Adapted from Anthropic's internal-comms skill (Apache 2.0).",
+    },
+    sources: (lang) => ["internal-comms/common/", `internal-comms/${lang}/`],
+  },
+  {
+    id: "skill-creator",
+    folder: { zh: "技能创建", en: "skill-creator" },
+    title: { zh: "技能创建", en: "Skill creator" },
+    description: {
+      zh: "让助理帮你做新技能、改已有的技能：问清楚要做什么、什么时候用，写好 SKILL.md 存进技能文件夹（带脚本的打包成 zip 导入），给出测试用的请求，按试用结果反复改进，并检查说明写得够不够让助理想到用它。改编自 Anthropic 的 skill-creator 技能（Apache 2.0）。",
+      en: "Have the assistant create new skills and improve existing ones: it asks what the skill should do and when to use it, writes the SKILL.md into your Skills folder (skills with scripts are packaged as a zip to import), suggests test requests, refines the skill from how they go, and checks the description is clear enough for the assistant to pick it up. Adapted from Anthropic's skill-creator skill (Apache 2.0).",
+    },
+    sources: (lang) => ["skill-creator/common/", `skill-creator/${lang}/`],
   },
 ];
 

@@ -15,7 +15,6 @@ enum NotePDF {
     static func make(path: String, text: String, notes: NotesStore, brand settingsBrand: BrandSettings? = nil) throws -> URL {
         var images: [String: String] = [:]
         var md = prepare(text, path: path, notes: notes, images: &images, depth: 0)
-        md = TableFormula.computeTables(in: md)
 
         // 标题：正文第一行是一级标题就用它，否则用文件名
         var title = NotePaths.baseName(path)

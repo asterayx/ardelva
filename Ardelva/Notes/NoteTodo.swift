@@ -681,6 +681,38 @@ enum NoteTodo {
     }
 
     /// 「明天」「周五」「下周一」「3天后」「12-20」「2026-12-20」→ 日期；看不懂返回 nil
+    /// 快速添加：一句话里写了具体的钟点（「下午 3 点」「15:30」「3pm」「十点半」）就当日程，没写的当待办。
+    /// 和网页 server/src/notes/todo.ts 的 hasClockTime 同一条规则
+    private static let clockPattern = try! NSRegularExpression(
+        pattern: #"(^|[^\d])\d{1,2}\s*[:：]\s*\d{2}(?!\d)|\d{1,2}\s*(点|點|时|時)|[一二两三四五六七八九十]{1,3}\s*(点|點)|\d{1,2}\s*(am|pm|a\.m\.|p\.m\.)(?![a-z])|\b(noon|midnight)\b|(中午|正午)"#,
+        options: [.caseInsensitive])
+    static func hasClockTime(_ text: String) -> Bool {
+        clockPattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+
+    /// 句子里自然写的日期（「最晚后天给客户发邮件」「周五前交报价」「12月20号」「next friday」）→ 到期日；
+    /// 只认不容易误会的写法，取第一个，不改原文。和网页 server/src/notes/todo.ts 的 dueInText 同一条规则
+    private static let dueWordPattern = try! NSRegularExpression(
+        pattern: #"(大后天|后天|明天|明早|今天|下个?月|(?:下)?(?:周|星期|礼拜)[一二三四五六日天末]|下周|\d{1,2}\s*月\s*\d{1,2}\s*[日号]?|\b(?:next\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|\bnext\s+(?:week|month)\b|\btomorrow\b|\btoday\b)"#,
+        options: [.caseInsensitive])
+    /// 规则认不出日期、但像是写了时间（「月底前」「两周内」）：云端模式下服务器会问模型。和 todo.ts 的 looksTimed 同一条规则
+    private static let timeHintPattern = try! NSRegularExpression(
+        pattern: #"[前内底末初旬]|月|周|星期|礼拜|节|元旦|季度|\b(by|before|within|end of|next|this|in \d|weeks?|months?|days?|eow|eom|q[1-4])\b"#,
+        options: [.caseInsensitive])
+    static func looksTimed(_ text: String) -> Bool {
+        timeHintPattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)) != nil
+    }
+
+    static func dueInText(_ text: String, today: String) -> String? {
+        guard let m = dueWordPattern.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+              let r = Range(m.range(at: 1), in: text) else { return nil }
+        var w = text[r].filter { !$0.isWhitespace }
+        if w.hasSuffix("号") { w = String(w.dropLast()) + "日" }
+        if w == "明早" { w = "明天" }
+        if w.hasSuffix("末") { w = String(w.dropLast()) + "六" }
+        return dateFromWord(String(w), today: today)
+    }
+
     static func dateFromWord(_ w: String, today: String) -> String? {
         let s = w.lowercased().filter { !$0.isWhitespace }
         if s.isEmpty { return nil }

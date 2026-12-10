@@ -57,7 +57,6 @@ export function SettingsPage({ menu, onLogout }: { menu: ReactNode; onLogout: ()
           <AccountSection onLogout={onLogout} />
           <CalendarSection />
           <MailSection />
-          <SkillsSection />
           <BrandSection />
           <ConfigSections />
         </div>

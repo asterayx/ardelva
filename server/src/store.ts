@@ -1,11 +1,11 @@
 import type { ChatMessage, Conversation, ConversationSubject, RunLog, RunRecord, ScheduledTask, UserConfig } from "./types";
 import { emptyConfig } from "./types";
-import { defaultConfig, normalizeDefaultSearchMCP } from "./defaults";
+import { defaultConfig, normalizeDefaultSearchMCP, type DefaultModels } from "./defaults";
 
 /// Durable Object 里的 SQLite 存储：配置、密钥、对话、消息、运行状态、事件
 export class Store {
   /// defaultSearchMCP：是否预置免费搜索 MCP（env.DEFAULT_SEARCH_MCP，默认开启）
-  constructor(private sql: SqlStorage, private opts: { defaultSearchMCP?: boolean } = {}) {}
+  constructor(private sql: SqlStorage, private opts: { defaultSearchMCP?: boolean; defaultModels?: DefaultModels } = {}) {}
 
   private get searchMCP() { return this.opts.defaultSearchMCP !== false; }
 
@@ -61,7 +61,7 @@ export class Store {
         }
       }
       // 新账号：带上默认的模型服务商和服务，并立即保存（条目 id 要固定下来，各设备才能对得上）
-      else this.setConfig(defaultConfig(this.searchMCP));
+      else this.setConfig(defaultConfig(this.searchMCP, this.opts.defaultModels));
     }
     return this.configCache!;
   }
@@ -225,6 +225,8 @@ export class Store {
   // MARK: 事件（WebSocket 断线续传）
 
   static readonly KEEP_EVENTS = 5000;
+  /// 重连时一次最多补发多少条事件；落后更多的客户端整体重新同步
+  static readonly REPLAY_LIMIT = 2000;
 
   appendEvent(ev: Record<string, unknown>): number {
     const seq = this.sql.exec<{ seq: number }>("INSERT INTO events (json, created) VALUES (?, ?) RETURNING seq",

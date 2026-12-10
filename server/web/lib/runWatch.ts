@@ -4,6 +4,7 @@ import { create } from "zustand";
 import { useStore } from "./store";
 import { sync } from "./sync";
 import { t } from "./i18n";
+import { shellNotifyIfAway } from "./shell";
 
 interface Notice { convId: string; title: string; error: boolean; at: number }
 
@@ -36,10 +37,13 @@ export function watchRuns() {
   useStore.subscribe((s) => {
     const now = active(s.runs);
     for (const id of prev) {
-      if (now.has(id) || id === sync.openConversation) continue;
+      if (now.has(id)) continue;
       const conv = s.conversations.find((c) => c.id === id);
       if (!conv) continue;
       const last = s.messages[id]?.at(-1);
+      // App 壳：窗口不在前台时发系统通知（正在打开的对话也发），点了回到这个对话
+      shellNotifyIfAway(conv.title || t("新对话"), last?.isError ? t("任务出错了") : t("任务已完成"), `/c/${id}`);
+      if (id === sync.openConversation) continue;
       const notice: Notice = { convId: id, title: conv.title || t("新对话"), error: !!last?.isError, at: Date.now() };
       useRunWatch.setState((w) => ({
         unread: { ...w.unread, [id]: true },

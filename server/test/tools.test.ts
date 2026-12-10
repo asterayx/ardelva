@@ -1,6 +1,7 @@
 // 服务端工具测试：用本地 node:http 模拟各个第三方接口和 MCP 服务器。
 // 运行：npx tsx --test test/tools.test.ts
 import { test, before, after } from "node:test";
+import { configureNetGuard } from "../src/netguard";
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
@@ -12,6 +13,9 @@ import { CoordConvert, mapsTools } from "../src/tools/maps";
 import { exposedName, mcpClient } from "../src/tools/mcp";
 import { timeTool } from "../src/tools/time";
 import { mdLink } from "../src/tools/search";
+
+// 测试用本机的模拟服务器
+configureNetGuard({ ALLOW_PRIVATE_HOSTS: "localhost,127.0.0.1" });
 
 // MARK: 模拟服务器
 

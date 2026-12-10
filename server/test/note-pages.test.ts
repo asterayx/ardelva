@@ -124,3 +124,16 @@ test("旧的日记模板补上「随心聊」：放在随手记后面；已经�
   assert.equal(withChatSection("# x\n\n## 随手记\n"), "# x\n\n## 随手记\n\n## 随心聊\n");
   for (const md of ["# x\n\n## 随手记\n\n## 随心聊\n", "# x\n\n## 随手记\n\n## 对话记\n", "# x\n\n## 明天\n"]) assert.equal(withChatSection(md), md);
 });
+
+test("where: 组织 包含 this：文字、[[链接]]、别名、多个组织都认", () => {
+  const pages = [
+    page("人/张三.md", { type: "人", props: { 组织: "[[华东机械]]" } }),
+    page("人/李四.md", { type: "人", props: { 组织: "华东, 云帆" } }),
+    page("人/王五.md", { type: "人", props: { 组织: ["[[组织/华东机械|华东]]"] } }),
+    page("人/赵六.md", { type: "人", props: { 组织: "华东机械厂" } }),
+  ];
+  const self = { path: "组织/华东机械.md", props: { aliases: ["华东"] } };
+  const run = (src: string) => runPageQuery(pages, parsePageQuery(src), { self, today: "2026-12-05" }).pages.map((p) => p.path);
+  assert.deepEqual(run("type: 人\nwhere: 组织 包含 this").sort(), ["人/张三.md", "人/李四.md", "人/王五.md"].sort());
+  assert.deepEqual(run("type: 人\nwhere: 组织 != this"), ["人/赵六.md"]);
+});

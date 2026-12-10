@@ -1,0 +1,318 @@
+package ai.ardelva.android;
+
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.net.Uri;
+import android.os.Build;
+import android.provider.Settings;
+import android.webkit.WebView;
+import androidx.browser.customtabs.CustomTabsIntent;
+import com.getcapacitor.JSObject;
+import com.getcapacitor.Plugin;
+import com.getcapacitor.PluginCall;
+import com.getcapacitor.PluginMethod;
+import com.getcapacitor.annotation.CapacitorPlugin;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
+import java.nio.charset.StandardCharsets;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import org.json.JSONObject;
+
+/**
+ * 壳和网页之间的桥（Capacitor 插件 `ArdelvaShell`）。
+ *
+ * 服务器网页（只有服务器那个源）通过 `invoke({ cmd, args })` 调用和 Windows 版同名的三个命令，
+ * 协议见 server/PROTOCOL.md「App 壳与网页的桥接」，网页那一侧在 server/web/lib/shell.ts：
+ * - `shell_login({ returnTo })`：系统浏览器（Custom Tab）走 `/auth/login?client=android` + PKCE，
+ *   服务器跳回 `ardelva://auth?code=…`，壳用 verifier 兑换设备令牌，写进网页的 `localStorage["ardelva.token"]`。
+ * - `shell_notify({ title, body, path })`：系统通知，点了打开 path。
+ * - `shell_device_tool({ name, arguments })` → `{ value: 结果文字 }`：设备工具，见 {@link DeviceTools}。
+ *
+ * 内置连接页（https://localhost）只能调用 `getServer`、`setServer`。
+ */
+@CapacitorPlugin(name = "ArdelvaShell")
+public class ShellPlugin extends Plugin {
+
+    /** 连接页的源（Capacitor 默认的本地地址） */
+    private static final String LOCAL_ORIGIN = "https://localhost";
+    private static final String KEY_PENDING_VERIFIER = "pendingVerifier";
+    private static final String KEY_PENDING_SERVER = "pendingServer";
+    private static final String KEY_PENDING_RETURN = "pendingReturn";
+
+    private final ExecutorService io = Executors.newCachedThreadPool();
+
+    private MainActivity activity() {
+        return (MainActivity) getActivity();
+    }
+
+    private interface Action {
+        void run(String server) throws Exception;
+    }
+
+    /** 在主线程检查发起调用的页面（只能用 WebView 当前地址判断），符合要求再执行 */
+    private void fromPage(PluginCall call, boolean serverPage, Action action) {
+        getBridge()
+            .executeOnMainThread(() -> {
+                String origin = Shell.originOf(getBridge().getWebView().getUrl());
+                String server = activity().server();
+                boolean ok = serverPage ? server != null && server.equals(origin) : server == null && LOCAL_ORIGIN.equals(origin);
+                if (!ok) {
+                    call.reject("这个页面不能调用壳的命令");
+                    return;
+                }
+                try {
+                    action.run(server);
+                } catch (Exception e) {
+                    call.reject(e.getMessage() == null ? e.toString() : e.getMessage());
+                }
+            });
+    }
+
+    // MARK: 连接页
+
+    @PluginMethod
+    public void getServer(PluginCall call) {
+        fromPage(call, false, (s) -> {
+            JSObject r = new JSObject();
+            r.put("server", MainActivity.savedServer(getContext()));
+            call.resolve(r);
+        });
+    }
+
+    /** 检查地址上确实是 Ardelva 服务器（/api/health），保存后打开它 */
+    @PluginMethod
+    public void setServer(PluginCall call) {
+        fromPage(call, false, (s) -> {
+            String origin = Shell.normalizeServer(call.getString("url", ""));
+            io.execute(() -> {
+                try {
+                    Response res = request("GET", origin + "/api/health", null);
+                    boolean ok = res.code == 200 && new JSONObject(res.body).optBoolean("ok", false);
+                    if (!ok) {
+                        call.reject("这个地址不是 Ardelva 服务器");
+                        return;
+                    }
+                } catch (Exception e) {
+                    call.reject("连不上服务器：" + e.getMessage());
+                    return;
+                }
+                MainActivity.prefs(getContext()).edit().putString(MainActivity.KEY_SERVER, origin).apply();
+                JSObject r = new JSObject();
+                r.put("server", origin);
+                call.resolve(r);
+                MainActivity.restart(getContext(), false);
+            });
+        });
+    }
+
+    // MARK: 服务器网页
+
+    @PluginMethod
+    public void invoke(PluginCall call) {
+        String cmd = call.getString("cmd", "");
+        JSObject args = call.getObject("args", new JSObject());
+        fromPage(call, true, (server) -> {
+            switch (cmd) {
+                case "shell_login" -> {
+                    login(server, args.optString("returnTo", "/"));
+                    call.resolve();
+                }
+                case "shell_notify" -> {
+                    String path = args.optString("path", "");
+                    DeviceTools.notify(getContext(), args.optString("title", "Ardelva"), args.optString("body", ""), path.isEmpty() ? null : path);
+                    call.resolve();
+                }
+                case "shell_device_tool" -> {
+                    String text = DeviceTools.run(getContext(), args.optString("name", ""), args.optString("arguments", "{}"));
+                    JSObject r = new JSObject();
+                    r.put("value", text);
+                    call.resolve(r);
+                }
+                default -> call.reject("壳没有命令 " + cmd);
+            }
+        });
+    }
+
+    // MARK: 登录
+
+    static String deviceName(Context c) {
+        String name = Settings.Global.getString(c.getContentResolver(), Settings.Global.DEVICE_NAME);
+        if (name == null || name.trim().isEmpty()) {
+            String model = Build.MODEL == null ? "" : Build.MODEL;
+            String maker = Build.MANUFACTURER == null ? "" : Build.MANUFACTURER;
+            name = model.toLowerCase().startsWith(maker.toLowerCase()) ? model : (maker + " " + model).trim();
+        }
+        return name.isEmpty() ? "Android" : name;
+    }
+
+    private void login(String server, String returnTo) throws Exception {
+        String verifier = Shell.randomVerifier();
+        // 进程可能在用户登录的这段时间被系统回收，所以记在 SharedPreferences 里
+        MainActivity.prefs(getContext())
+            .edit()
+            .putString(KEY_PENDING_VERIFIER, verifier)
+            .putString(KEY_PENDING_SERVER, server)
+            .putString(KEY_PENDING_RETURN, Shell.sitePath(returnTo, "/"))
+            .apply();
+        String url =
+            server +
+            "/auth/login?client=android&challenge=" +
+            Shell.challengeFor(verifier) +
+            "&device=" +
+            URLEncoder.encode(deviceName(getContext()), "UTF-8");
+        try {
+            new CustomTabsIntent.Builder().setShowTitle(true).build().launchUrl(getActivity(), Uri.parse(url));
+        } catch (Exception e) {
+            // 没有支持 Custom Tabs 的浏览器：交给默认浏览器
+            getActivity().startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        }
+    }
+
+    /**
+     * 网页直接跳到 /auth/login（还不认识壳的旧版网页，或者别的入口）时也改走系统浏览器 + PKCE：
+     * 不能在 WebView 里登录，否则 IdP 的页面被 Capacitor 交给外部浏览器，
+     * 回调时那边没有 WebView 里设置的登录状态 cookie，显示「登录状态已失效」。
+     */
+    @Override
+    public Boolean shouldOverrideLoad(Uri url) {
+        String server = activity().server();
+        if (server == null || !server.equals(Shell.originOf(url.toString())) || !"/auth/login".equals(url.getPath())) return null;
+        String client = url.getQueryParameter("client");
+        if (client != null && !client.equals("web")) return null;
+        try {
+            login(server, url.getQueryParameter("return"));
+        } catch (Exception e) {
+            return null;
+        }
+        return true;
+    }
+
+    @Override
+    protected void handleOnNewIntent(Intent intent) {
+        Uri data = intent.getData();
+        if (data != null && "ardelva".equals(data.getScheme()) && "auth".equals(data.getHost())) {
+            String code = data.getQueryParameter("code");
+            if (code != null && !code.isEmpty()) io.execute(() -> redeem(code));
+            return;
+        }
+        String path = intent.getStringExtra(MainActivity.EXTRA_OPEN_PATH);
+        if (path != null) openInPage(Shell.sitePath(path, "/"));
+    }
+
+    private void redeem(String code) {
+        SharedPreferences p = MainActivity.prefs(getContext());
+        String verifier = p.getString(KEY_PENDING_VERIFIER, null);
+        String server = p.getString(KEY_PENDING_SERVER, null);
+        String returnTo = p.getString(KEY_PENDING_RETURN, "/");
+        p.edit().remove(KEY_PENDING_VERIFIER).remove(KEY_PENDING_SERVER).remove(KEY_PENDING_RETURN).apply();
+        if (verifier == null || server == null) {
+            alert("没有进行中的登录，请在 App 里重新点登录");
+            return;
+        }
+        String token;
+        try {
+            JSONObject body = new JSONObject()
+                .put("code", code)
+                .put("verifier", verifier)
+                .put("name", deviceName(getContext()))
+                .put("platform", "android");
+            Response res = request("POST", server + "/auth/redeem", body.toString());
+            JSONObject json = new JSONObject(res.body);
+            token = json.optString("token", "");
+            if (token.isEmpty()) {
+                alert(json.optString("error", "兑换登录失败"));
+                return;
+            }
+        } catch (Exception e) {
+            alert("兑换登录失败：" + e.getMessage());
+            return;
+        }
+        // 只往服务器那个源的页面里写令牌；页面还没加载好（冷启动）时稍后再试
+        String js =
+            "(function(){if(location.origin!==" +
+            Shell.js(server) +
+            ")return false;localStorage.setItem('ardelva.token'," +
+            Shell.js(token) +
+            ");localStorage.removeItem('ardelva.signedOut');location.replace(" +
+            Shell.js(returnTo) +
+            ");return true})()";
+        evalUntilTrue(js, 20);
+    }
+
+    private void evalUntilTrue(String js, int tries) {
+        getBridge()
+            .executeOnMainThread(() -> {
+                WebView w = getBridge().getWebView();
+                w.evaluateJavascript(js, (result) -> {
+                    if (!"true".equals(result) && tries > 1) {
+                        w.postDelayed(() -> evalUntilTrue(js, tries - 1), 500);
+                    }
+                });
+            });
+    }
+
+    /** 点通知：页面已经打开时让网页自己跳过去（server/web/lib/shell.ts 的 onShellOpen），否则直接打开那个地址 */
+    private void openInPage(String path) {
+        String server = activity().server();
+        if (server == null) return;
+        String js =
+            "(function(){if(location.origin!==" +
+            Shell.js(server) +
+            "||document.readyState==='loading')return false;window.dispatchEvent(new CustomEvent('ardelva-shell-open',{detail:" +
+            Shell.js(path) +
+            "}));return true})()";
+        getBridge()
+            .executeOnMainThread(() -> {
+                WebView w = getBridge().getWebView();
+                w.evaluateJavascript(js, (result) -> {
+                    if (!"true".equals(result)) w.loadUrl(server + path);
+                });
+            });
+    }
+
+    private void alert(String message) {
+        getBridge().executeOnMainThread(() -> getBridge().getWebView().evaluateJavascript("alert(" + Shell.js(message) + ")", null));
+    }
+
+    // MARK: HTTP
+
+    private record Response(int code, String body) {}
+
+    private static Response request(String method, String url, String json) throws IOException {
+        HttpURLConnection c = (HttpURLConnection) new URL(url).openConnection();
+        try {
+            c.setRequestMethod(method);
+            c.setConnectTimeout(15_000);
+            c.setReadTimeout(15_000);
+            c.setRequestProperty("Accept", "application/json");
+            if (json != null) {
+                c.setDoOutput(true);
+                c.setRequestProperty("Content-Type", "application/json; charset=utf-8");
+                try (OutputStream out = c.getOutputStream()) {
+                    out.write(json.getBytes(StandardCharsets.UTF_8));
+                }
+            }
+            int code = c.getResponseCode();
+            InputStream in = code >= 400 ? c.getErrorStream() : c.getInputStream();
+            String body = "";
+            if (in != null) {
+                try (in) {
+                    ByteArrayOutputStream buf = new ByteArrayOutputStream();
+                    byte[] b = new byte[8192];
+                    for (int n; (n = in.read(b)) > 0; ) buf.write(b, 0, n);
+                    body = buf.toString("UTF-8");
+                }
+            }
+            return new Response(code, body);
+        } finally {
+            c.disconnect();
+        }
+    }
+}

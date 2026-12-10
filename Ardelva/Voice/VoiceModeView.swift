@@ -62,9 +62,6 @@ struct VoiceModeView: View {
                         .appFont(.headline)
                         .lineLimit(1)
                     Spacer()
-                    if cloud.isActive {
-                        Label("云端", systemImage: "cloud").appFont(.caption).labelStyle(.titleAndIcon)
-                    }
                 }
                 .foregroundStyle(.white.opacity(0.8))
                 .padding(.horizontal)
@@ -133,7 +130,7 @@ struct VoiceModeView: View {
         }
         .preferredColorScheme(.dark)
         .sheet(item: approvalBinding) { req in
-            ApprovalView(request: req) { ok in runner.answerApproval(ok) }
+            ApprovalView(request: req) { ok in runner.answerApproval(ok, id: req.id) }
         }
         .onChange(of: runner.pendingApproval?.id) {
             voice?.setPausedForApproval(runner.pendingApproval != nil)
@@ -152,8 +149,9 @@ struct VoiceModeView: View {
     }
 
     private var approvalBinding: Binding<ApprovalRequest?> {
-        Binding(get: { runner.pendingApproval },
-                set: { if $0 == nil { runner.answerApproval(false) } })
+        let shown = runner.pendingApproval
+        return Binding(get: { shown },
+                       set: { if $0 == nil, let id = shown?.id { runner.answerApproval(false, id: id) } })
     }
 
     private func controlButton(_ icon: String, label: String, tint: Color, action: @escaping () -> Void) -> some View {

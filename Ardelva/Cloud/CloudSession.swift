@@ -3,7 +3,7 @@ import Foundation
 import Observation
 import SwiftUI
 
-/// 云端模式：Agent 在 Cloudflare Worker 上运行，App 作为客户端。
+/// Agent 在服务器（云端版或私有化部署）上运行，App 作为客户端。
 /// - WebSocket 接收事件（消息、流式文字、任务状态、需要手机执行的工具），断线自动重连
 /// - 服务端的对话镜像到 AppStore.conversations，现有界面不用改
 /// - 配置按账号同步：本机的改动发给服务端，其他设备的改动收到后套用（见 SyncedConfig）
@@ -98,8 +98,8 @@ final class CloudSession {
 
     // MARK: 状态
 
-    /// 是否处于云端模式
-    var isActive: Bool { store.settings.cloudMode }
+    /// 已登录（有服务器地址和令牌，且令牌没有失效）。没登录时 App 显示登录页
+    var isSignedIn: Bool { api != nil && !signedOut }
 
     var token: String {
         if let t = cachedToken { return t }
@@ -137,7 +137,7 @@ final class CloudSession {
 
     // MARK: 设置
 
-    /// 保存服务器地址和令牌；地址或令牌变了且处于云端模式时重新连接
+    /// 保存服务器地址和令牌；地址或令牌变了时重新连接
     func updateCredentials(url: String, token newToken: String) {
         let u = url.trimmingCharacters(in: .whitespacesAndNewlines)
         let t = newToken.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -152,34 +152,20 @@ final class CloudSession {
         lastDeviceTools = nil
         signedOut = false
         store.save()
-        if isActive { reconnectNow() }
-        // 本机模式下也用账号的记忆镜像：换了账号或刚登录时重新加载
-        let m = memory
-        Task { await m?.modeChanged() }
-    }
-
-    /// 打开 / 关闭云端模式
-    func setEnabled(_ on: Bool) {
-        guard on != isActive else { return }
-        if !on { disconnect() }
-        runs = [:]
-        sending = [:]
-        queuedHints = [:]
-        lastError = nil
-        store.setCloudMode(on)
-        if on {
+        if api != nil {
             CloudPush.shared.requestAuthorizationAndRegister()
             reconnectNow()
         } else {
-            connection = .off
+            disconnect()
         }
+        // 换了账号或刚登录：重新加载记忆
         let m = memory
-        Task { await m?.modeChanged() }
+        Task { await m?.accountChanged() }
     }
 
     /// App 启动时调用
     func start() {
-        guard isActive else { return }
+        guard api != nil else { return }
         CloudPush.shared.registerIfAuthorized()
         if connection == .off { reconnectNow() }
     }
@@ -188,7 +174,7 @@ final class CloudSession {
         switch phase {
         case .active:
             isForeground = true
-            guard isActive else { return }
+            guard api != nil else { return }
             if connection != .connected && connection != .connecting { reconnectNow() }
         case .background:
             // 主动断开，服务端才知道要用推送通知
@@ -216,7 +202,6 @@ final class CloudSession {
         reconnectTask?.cancel()
         reconnectTask = nil
         closeSocket()
-        guard isActive else { connection = .off; return }
         guard isForeground else { return }
         guard !signedOut else { connection = .failed(String(localized: "登录已失效，请重新登录")); return }
         guard let api = self.api else {
@@ -288,7 +273,7 @@ final class CloudSession {
     private func socketFailed(_ gen: Int, _ error: Error) {
         guard gen == generation else { return }
         closeSocket()
-        guard isActive, isForeground else { connection = .off; return }
+        guard api != nil, isForeground else { connection = .off; return }
         connection = .failed(error.localizedDescription)
         scheduleReconnect()
     }
@@ -323,6 +308,33 @@ final class CloudSession {
 
     private func convUUID(_ s: String) -> UUID? { UUID(uuidString: s) }
 
+    @ObservationIgnored private var deltaBuffer: [CloudDeltaEvent] = []
+    @ObservationIgnored private var deltaFlush: Task<Void, Never>?
+
+    private func flushDeltas() {
+        deltaFlush?.cancel()
+        deltaFlush = nil
+        let list = deltaBuffer
+        deltaBuffer = []
+        // 同一条消息连续的几段一次写进去
+        var i = 0
+        while i < list.count {
+            let first = list[i]
+            var j = i
+            while j + 1 < list.count, list[j + 1].convId == first.convId, list[j + 1].messageId == first.messageId { j += 1 }
+            if let id = convUUID(first.convId) {
+                let group = list[i...j]
+                store.update(first.messageId, in: id) { m in
+                    for e in group {
+                        if let t = e.text { m.text = CloudDeltaEvent.join(m.text, t, at: e.at) }
+                        if let r = e.reasoning { m.reasoning = CloudDeltaEvent.join(m.reasoning ?? "", r, at: e.at) }
+                    }
+                }
+            }
+            i = j + 1
+        }
+    }
+
     private func handle(_ data: Data) async {
         let dec = CloudAPI.decoder()
         guard let header = try? dec.decode(CloudEventHeader.self, from: data) else { return }
@@ -331,6 +343,8 @@ final class CloudSession {
             await helloAcknowledged(ack)
             return
         }
+        // 其他事件按顺序：先把攒着的流式输出写进去
+        if header.type != "delta", !deltaBuffer.isEmpty { flushDeltas() }
         // 持久化事件按 seq 去重
         if let seq = header.seq {
             if seq <= lastSeq { return }
@@ -344,6 +358,7 @@ final class CloudSession {
                 let e = try dec.decode(CloudConversationDeletedEvent.self, from: data)
                 if let id = convUUID(e.convId) {
                     store.removeConversationLocally(id)
+                    dismissApproval(for: id)
                     runs[id] = nil
                     scheduleStoreSave()
                 }
@@ -362,11 +377,15 @@ final class CloudSession {
                 let e = try dec.decode(CloudMessageDeletedEvent.self, from: data)
                 if let id = convUUID(e.convId) { store.removeMessage(e.messageId, in: id) }
             case "delta":
+                // 流式输出一秒几十段：攒 50 毫秒一起写进对话（每段都改一次会让整个对话列表跟着重绘）
                 let e = try dec.decode(CloudDeltaEvent.self, from: data)
                 if let id = convUUID(e.convId) {
-                    store.update(e.messageId, in: id) { m in
-                        if let t = e.text { m.text += t }
-                        if let r = e.reasoning { m.reasoning = (m.reasoning ?? "") + r }
+                    deltaBuffer.append(e)
+                    if deltaFlush == nil {
+                        deltaFlush = Task { [weak self] in
+                            try? await Task.sleep(nanoseconds: 50_000_000)
+                            self?.flushDeltas()
+                        }
                     }
                     if let t = e.text { tts?.replyDelta(convID: id, messageID: e.messageId, text: t) }
                 }
@@ -395,6 +414,11 @@ final class CloudSession {
                 if let e = try? dec.decode(PdfExportEvent.self, from: data) { PdfExportStore.shared.apply(e.job) }
             case "meeting_changed":
                 MeetingStore.shared.changed()
+            case "tables_changed":
+                // 表格页、笔记里嵌入的表格重新取（见 TablesBridge）
+                struct TablesChangedEvent: Decodable { var tableId: String? }
+                let e = try? dec.decode(TablesChangedEvent.self, from: data)
+                NotificationCenter.default.post(name: .tablesChanged, object: e?.tableId)
             case "memory_changed":
                 let m = memory
                 Task { await m?.refreshFromCloud() }
@@ -511,10 +535,9 @@ final class CloudSession {
 
     /// 拉取对话列表：更新标题和时间，删掉服务端已经没有的对话（刚新建、还没发送的除外）
     func syncConversations() async {
-        guard isActive, let api = self.api else { return }
+        guard let api = self.api else { return }
         do {
             let list = try await api.request("GET", "/conversations", as: [CloudConversationSummary].self)
-            guard isActive else { return }
             let ids = Set(list.map(\.id))
             let recent = Date().addingTimeInterval(-60)
             store.conversations.removeAll { c in
@@ -549,7 +572,6 @@ final class CloudSession {
 
     /// 聊天页打开时调用：从服务端加载完整消息
     func openConversation(_ id: UUID) async {
-        guard isActive else { return }
         touchRecentConversation(id)
         await loadConversation(id)
     }
@@ -567,7 +589,6 @@ final class CloudSession {
         guard let api = self.api else { return }
         do {
             let d = try await api.request("GET", "/conversations/" + id.uuidString, as: CloudConversationDetail.self)
-            guard isActive else { return }
             if store.conversation(id) == nil {
                 var conv = Conversation()
                 conv.id = id
@@ -603,6 +624,8 @@ final class CloudSession {
     }
 
     private func deleteRemote(_ id: UUID) {
+        // 删掉正在跑的对话：服务器会中断任务；这边的确认框、运行状态一起清掉
+        dismissApproval(for: id)
         runs[id] = nil
         guard let api = self.api else { return }
         Task {
@@ -783,8 +806,7 @@ final class CloudSession {
         func fail(_ text: String) -> CloudToolResultBody {
             CloudToolResultBody(callId: call.callId, text: text, isError: true, files: nil)
         }
-        guard let memory = self.memory else { return fail("手机端暂时无法执行工具") }
-        let tools = CloudClientTools.tools(store: store, memory: memory)
+        let tools = CloudClientTools.tools(store: store)
         guard let tool = tools.first(where: { $0.name == call.name }) else {
             return fail("未知工具：\(call.name)（可能已在手机上关闭）")
         }
@@ -817,7 +839,6 @@ final class CloudSession {
 
     /// AppStore.save 之后调用：防抖 1 秒，内容没变就不发
     func scheduleConfigSync() {
-        guard isActive else { return }
         configTask?.cancel()
         configTask = Task { [weak self] in
             try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -870,7 +891,7 @@ final class CloudSession {
 
     /// 同步配置。force：先从服务端拉取（连接时、其他设备改了配置时）；否则只提交本机的改动
     func syncConfig(force: Bool) async {
-        guard isActive, !signedOut, let api = self.api else { return }
+        guard !signedOut, let api = self.api else { return }
         // 正在同步时又有改动：这一轮结束后再来一轮
         if configSyncing { configAgain = true; return }
         configSyncing = true
@@ -942,7 +963,6 @@ final class CloudSession {
         store.mcpServers = d.mcpServers
         if var s = d.settings {
             let mine = store.settings
-            s.cloudEnabled = mine.cloudEnabled
             s.cloudURL = mine.cloudURL
             s.timeZone = mine.timeZone
             s.ttsAutoRead = mine.ttsAutoRead
@@ -958,8 +978,7 @@ final class CloudSession {
     // MARK: 设备信息
 
     private func deviceInfo() -> (info: CloudHello.Device, toolsData: Data?)? {
-        guard let memory else { return nil }
-        let tools = CloudClientTools.specs(store: store, memory: memory)
+        let tools = CloudClientTools.specs(store: store)
         return (CloudHello.Device(tools: tools, timeZone: TimeZone.current.identifier), try? CloudAPI.encoder(sorted: true).encode(tools))
     }
 
@@ -986,8 +1005,6 @@ final class CloudSession {
     /// 下次登录时让 IdP 重新询问账号（不沿用浏览器里的登录状态），并直接采用那个账号的配置，
     /// 不把本机现有的配置和密钥合并上传（否则换账号登录时，上一个账号的配置和密钥会被传到新账号）
     func signOut() async {
-        // 记忆镜像：先尽量把本机排队的修改发出去，再删掉镜像（属于这个账号的数据）
-        await memory?.forgetAccount()
         if let api { await api.logout() }
         disconnect()
         Keychain.set("", for: Self.tokenKey)
@@ -1002,9 +1019,12 @@ final class CloudSession {
         Self.setExplicitlySignedOut(true, from: syncKey)
         store.clearCloudConversations()
         try? FileManager.default.removeItem(at: ExportStore.dir.appendingPathComponent("云端", isDirectory: true))
-        if isActive { connection = .failed(String(localized: "请先登录")) }
+        runs = [:]
+        sending = [:]
+        queuedHints = [:]
+        connection = .off
         let m = memory
-        Task { await m?.modeChanged() }
+        Task { await m?.accountChanged() }
     }
 
     /// 用户在这台服务器上主动退出过：再登录这台服务器时要求重新输入账号，第一次同步配置时以服务端为准。
@@ -1026,7 +1046,7 @@ final class CloudSession {
     // MARK: 推送 / 热词 / 文件
 
     func registerDevice() async {
-        guard isActive, let api = self.api, let token = CloudPush.shared.deviceToken else { return }
+        guard let api = self.api, let token = CloudPush.shared.deviceToken else { return }
         #if DEBUG
         let env = "sandbox"
         #else
@@ -1041,7 +1061,7 @@ final class CloudSession {
     }
 
     func refreshSpeechHints() async {
-        guard isActive, let api = self.api else { return }
+        guard let api = self.api else { return }
         if let h = try? await api.request("GET", "/speech-hints", as: CloudSpeechHints.self) {
             speechHints = h.hints
         }

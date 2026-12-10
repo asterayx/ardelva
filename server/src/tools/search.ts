@@ -25,7 +25,8 @@ export function formatSearch(r: SearchResponse): string {
 
 export async function webSearch(cfg: ServiceConfig, key: string, query: string, count = 6, signal?: AbortSignal): Promise<SearchResponse> {
   const n = Math.max(1, Math.min(Math.trunc(count) || 6, 10));
-  const headers = new Headers();
+  // Workers 的 fetch 默认不带 User-Agent，前面有 Cloudflare 防火墙的服务可能直接 403
+  const headers = new Headers({ "User-Agent": "Ardelva-Search/1.0", Accept: "application/json" });
   let url: string;
   let init: RequestInit = { method: "GET", headers };
   const post = (body: unknown) => {
@@ -128,6 +129,25 @@ export function searchTool(config: UserConfig): AgentToolDef {
       const cfg = pickService(config, "search", argString(args, "engine"));
       if (!cfg) throw new ToolError("还没有配置搜索服务。请告诉用户到 设置 > 网页搜索 中添加（如 Tavily、Brave）。");
       const key = await getSecret(ctx, `service.${cfg.id}`);
+      const res = await withApiLabel({ kind: "search", service: cfg.name }, () => webSearch(cfg, key, q, argNumber(args, "count") ?? 6, ctx.signal));
+      return { text: `[${cfg.name}] ${formatSearch(res)}` };
+    },
+  };
+}
+
+/// 服务器提供的 Exa 搜索（env.DEFAULT_EXA_API_KEY）：账号没有配置搜索服务时代替免 Key 的 Exa MCP
+/// （Cloudflare Workers 匿名访问 mcp.exa.ai 会被对方防火墙 403）
+export function defaultExaSearchTool(key: string): AgentToolDef {
+  const cfg = { id: "default-exa", kind: "exa", name: "Exa 搜索" } as ServiceConfig;
+  return {
+    name: "search_web",
+    description: "搜索互联网，返回标题、链接和摘要。需要最新信息、新闻、价格、事实核查时使用；需要细节时再用 fetch_webpage 打开结果链接。",
+    schema: Schema.object({ query: Schema.string("搜索关键词"), count: Schema.number("返回结果数，1–10，默认 6") }, ["query"]),
+    where: "server",
+    untrusted: true,
+    async run(args, ctx) {
+      const q = argString(args, "query");
+      if (!q) throw new ToolError("query 为空");
       const res = await withApiLabel({ kind: "search", service: cfg.name }, () => webSearch(cfg, key, q, argNumber(args, "count") ?? 6, ctx.signal));
       return { text: `[${cfg.name}] ${formatSearch(res)}` };
     },

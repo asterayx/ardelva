@@ -1,0 +1,129 @@
+package ai.ardelva.android;
+
+import java.net.URI;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.security.SecureRandom;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.time.ZonedDateTime;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.util.Base64;
+import java.util.Locale;
+
+/**
+ * 不依赖 Android 的小工具（有单元测试）：服务器地址规范化、PKCE、设备工具里的时间格式。
+ * 和 Windows 版 `Windows/src-tauri/src/lib.rs`、`device.rs` 的同名逻辑保持一致。
+ */
+public final class Shell {
+
+    private Shell() {}
+
+    /** 用户填的地址规范成源：补 https://，只保留协议、主机和端口（网页版的接口都是 /api、/auth 开头的绝对路径） */
+    public static String normalizeServer(String input) throws IllegalArgumentException {
+        String s = input == null ? "" : input.trim();
+        if (s.isEmpty()) throw new IllegalArgumentException("请填服务器地址");
+        if (!s.contains("://")) s = "https://" + s;
+        URI uri;
+        try {
+            uri = new URI(s);
+        } catch (Exception e) {
+            throw new IllegalArgumentException("地址格式不对");
+        }
+        String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+        if (!scheme.equals("https") && !scheme.equals("http")) throw new IllegalArgumentException("只支持 http 和 https 地址");
+        String host = uri.getHost();
+        if (host == null || host.isEmpty()) throw new IllegalArgumentException("地址里缺少主机名");
+        return origin(scheme, host, uri.getPort());
+    }
+
+    /** 某个地址的源（`scheme://host[:port]`，默认端口省略）；不是 http(s) 地址时返回 null */
+    public static String originOf(String url) {
+        if (url == null) return null;
+        try {
+            URI uri = new URI(url);
+            String scheme = uri.getScheme() == null ? "" : uri.getScheme().toLowerCase(Locale.ROOT);
+            if ((!scheme.equals("https") && !scheme.equals("http")) || uri.getHost() == null) return null;
+            return origin(scheme, uri.getHost(), uri.getPort());
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static String origin(String scheme, String host, int port) {
+        host = host.toLowerCase(Locale.ROOT);
+        boolean defaultPort = port == -1 || (scheme.equals("https") && port == 443) || (scheme.equals("http") && port == 80);
+        return scheme + "://" + host + (defaultPort ? "" : ":" + port);
+    }
+
+    /** 站内路径（以 / 开头、不是 //）；不是时返回 fallback，和服务器 return 参数的规则一致 */
+    public static String sitePath(String path, String fallback) {
+        return path != null && path.startsWith("/") && !path.startsWith("//") && !path.startsWith("/\\") ? path : fallback;
+    }
+
+    public static String randomVerifier() {
+        byte[] bytes = new byte[32];
+        new SecureRandom().nextBytes(bytes);
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+    }
+
+    /** 服务器用 base64url(SHA-256(verifier))，43 位 */
+    public static String challengeFor(String verifier) {
+        try {
+            byte[] hash = MessageDigest.getInstance("SHA-256").digest(verifier.getBytes(StandardCharsets.UTF_8));
+            return Base64.getUrlEncoder().withoutPadding().encodeToString(hash);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private static final String[] LOCAL_FORMATS = { "yyyy-MM-dd HH:mm", "yyyy-MM-dd HH:mm:ss", "yyyy-MM-dd'T'HH:mm", "yyyy-MM-dd'T'HH:mm:ss" };
+
+    /** 设备工具标准里的时间：本地时间 `yyyy-MM-dd HH:mm[:ss]`（也接受 T 分隔），或带时区的 ISO8601；看不懂返回 null */
+    public static ZonedDateTime parseLocalTime(String s, ZoneId zone) {
+        if (s == null) return null;
+        s = s.trim();
+        try {
+            return OffsetDateTime.parse(s).atZoneSameInstant(zone);
+        } catch (DateTimeParseException ignored) {}
+        for (String f : LOCAL_FORMATS) {
+            try {
+                return LocalDateTime.parse(s, DateTimeFormatter.ofPattern(f)).atZone(zone);
+            } catch (DateTimeParseException ignored) {}
+        }
+        return null;
+    }
+
+    /** 读剪贴板时最多交给模型的字符数（和网页版一致） */
+    public static final int CLIPBOARD_LIMIT = 20_000;
+
+    public static String truncate(String text, int limit) {
+        if (text.codePointCount(0, text.length()) <= limit) return text;
+        return text.substring(0, text.offsetByCodePoints(0, limit)) + "\n…（已截断）";
+    }
+
+    /** 放进 JS 源码的字符串字面量 */
+    public static String js(String s) {
+        StringBuilder b = new StringBuilder("\"");
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            switch (c) {
+                case '"' -> b.append("\\\"");
+                case '\\' -> b.append("\\\\");
+                case '\n' -> b.append("\\n");
+                case '\r' -> b.append("\\r");
+                case '<' -> b.append("\\u003c");
+                case ' ' -> b.append("\\u2028");
+                case ' ' -> b.append("\\u2029");
+                default -> {
+                    if (c < 0x20) b.append(String.format("\\u%04x", (int) c));
+                    else b.append(c);
+                }
+            }
+        }
+        return b.append('"').toString();
+    }
+}

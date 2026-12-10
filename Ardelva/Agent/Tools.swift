@@ -20,7 +20,6 @@ struct ToolOutput {
 extension AgentTool {
     func needsApproval(_ args: [String: Any]) -> Bool { false }
     func runDetailed(_ args: [String: Any]) async throws -> ToolOutput { ToolOutput(text: try await run(args)) }
-    var spec: LLMToolSpec { LLMToolSpec(name: name, description: description, schema: schema) }
 }
 
 /// 用闭包快速定义工具
@@ -148,81 +147,5 @@ enum DateParse {
         f.timeZone = .current
         f.formatOptions = [.withInternetDateTime]
         return f.string(from: d)
-    }
-}
-
-// MARK: - 自定义第三方 API 工具
-
-struct CustomHTTPTool: AgentTool {
-    let def: CustomToolDef
-    let secret: String
-
-    var name: String { def.name }
-    var description: String { def.description.isEmpty ? "调用 \(def.urlTemplate)" : def.description }
-
-    var schema: [String: Any] {
-        var props: [String: [String: Any]] = [:]
-        var required: [String] = []
-        for p in def.params where !p.name.isEmpty {
-            props[p.name] = ["type": p.type, "description": p.description]
-            if p.required { required.append(p.name) }
-        }
-        return Schema.object(props, required: required)
-    }
-
-    func needsApproval(_ args: [String: Any]) -> Bool { def.requiresApproval }
-
-    private enum Mode { case url, json, raw }
-
-    private func fill(_ template: String, _ args: [String: Any], mode: Mode) -> String {
-        var out = template.replacingOccurrences(of: "{{SECRET}}", with: secret)
-        for p in def.params where !p.name.isEmpty {
-            let raw = TextUtil.stringify(args[p.name])
-            let value: String
-            switch mode {
-            case .url: value = raw.addingPercentEncoding(withAllowedCharacters: TextUtil.urlUnreserved) ?? raw
-            case .json: value = JSONText.escape(raw)
-            case .raw: value = raw
-            }
-            out = out.replacingOccurrences(of: "{{\(p.name)}}", with: value)
-        }
-        return out
-    }
-
-    func run(_ args: [String: Any]) async throws -> String {
-        let urlString = fill(def.urlTemplate, args, mode: .url)
-        guard let url = URL(string: urlString) else { throw ToolError.message("URL 无效：\(urlString)") }
-        var req = URLRequest(url: url)
-        req.httpMethod = def.method.uppercased()
-        req.timeoutInterval = 60
-        for (k, v) in HTTPUtil.parseHeaderLines(fill(def.headers, args, mode: .raw)) {
-            req.setValue(v, forHTTPHeaderField: k)
-        }
-        if !def.bodyTemplate.isEmpty && req.httpMethod != "GET" {
-            req.httpBody = fill(def.bodyTemplate, args, mode: .json).data(using: .utf8)
-            if req.value(forHTTPHeaderField: "Content-Type") == nil {
-                req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-            }
-        }
-        return try await HTTPTools.perform(req)
-    }
-}
-
-enum HTTPTools {
-    /// 执行请求并把结果整理成适合模型阅读的文本
-    static func perform(_ req: URLRequest, htmlToText: Bool = false) async throws -> String {
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        let http = resp as? HTTPURLResponse
-        let code = http?.statusCode ?? 0
-        let ctype = http?.value(forHTTPHeaderField: "Content-Type") ?? ""
-        var body: String
-        if let s = String(data: data, encoding: .utf8) {
-            body = s
-            if htmlToText || ctype.contains("html") { body = TextUtil.htmlToText(s) }
-            else if ctype.contains("json") { body = JSONText.pretty(s) }
-        } else {
-            body = "<二进制内容 \(data.count) 字节，类型 \(ctype)>"
-        }
-        return TextUtil.truncate("HTTP \(code)\nContent-Type: \(ctype)\n\n\(body)")
     }
 }

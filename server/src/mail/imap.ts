@@ -223,10 +223,16 @@ export class ImapClient {
       out += line;
       const m = /\{(\d+)\+?\}$/.exec(line);
       if (!m) return out;
-      out += "\r\n" + await this.readBytes(Number(m[1]));
+      // 字面量长度由服务器给出：一次回应合计不超过 MAX_RESPONSE（我们取邮件时本来就限制了每封的字节数）
+      const n = Number(m[1]);
+      if (out.length + n > MAX_RESPONSE) throw new ImapError("回应太大");
+      out += "\r\n" + await this.readBytes(n);
     }
   }
 }
+
+/// 一次回应（含字面量）最多多少字节
+const MAX_RESPONSE = 64 * 1024 * 1024;
 
 async function withTimeout<T>(p: Promise<T>, msg: string, ms = TIMEOUT): Promise<T> {
   let t: ReturnType<typeof setTimeout> | undefined;

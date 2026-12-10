@@ -3,6 +3,7 @@
 // 光标移到哪一行，那一行就露出原文可以直接改（设置里可以改成只露出光标碰到的那个标记，露出的标记显示得淡一些）。[[双链]] 显示成可点的链接，![[图片]] 直接显示图片，
 // 表格（光标不在表格里时）显示成真正的表格。跨行的块（表格、嵌入、公式块、Mermaid、注释块、折叠的提示框）在 blocks.ts。
 // 行内另外处理：==高亮==、$公式$、[^脚注]、%%注释%%、提示框 > [!note] 的样式。
+import { isExternalLink, openExternal } from "../../lib/links";
 import { SPAN_RE, safeStyle } from "../../lib/inlineStyle";
 import { syntaxTree } from "@codemirror/language";
 import { StateEffect, type EditorState, type Range } from "@codemirror/state";
@@ -670,7 +671,7 @@ export function livePreview(o: LiveOptions) {
           : view.state.selection.ranges.some((r) => r.from <= pos + (el.textContent?.length ?? 0) + 1 && r.to >= pos - 1));
         if (revealed && !(e.metaKey || e.ctrlKey)) return false;
         e.preventDefault();
-        if (/^[a-z][a-z0-9+.-]*:/i.test(href)) window.open(href, "_blank", "noopener,noreferrer");
+        if (isExternalLink(href)) openExternal(href);
         else o.openLink(decodeSafe(href).replace(/^\.\//, "").replace(/#.*$/, ""));
         return true;
       },

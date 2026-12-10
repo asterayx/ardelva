@@ -1,17 +1,21 @@
 // 预置的免费搜索 MCP（Exa / Parallel）：默认配置、不能删除 / 改地址、私有化开关、只在没有搜索服务时使用、工具过滤。
 // 运行：npx tsx --test test/default-search.test.ts
 import { test, before, after } from "node:test";
+import { configureNetGuard } from "../src/netguard";
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 import {
-  DEFAULT_SEARCH_MCP, defaultConfig, defaultSearchMCPEnabled, isDefaultSearchMCP, normalizeDefaultSearchMCP, usesDefaultSearch,
+  DEFAULT_SEARCH_MCP, defaultConfig, defaultModelsFromEnv, defaultSearchMCPEnabled, isDefaultSearchMCP, normalizeDefaultSearchMCP, usesDefaultSearch,
 } from "../src/defaults";
 import { applyOps } from "../src/configsync";
 import { Store } from "../src/store";
 import { emptyConfig, type MCPServer, type UserConfig } from "../src/types";
 import { clearMCPSessions, exposedName, loadMCPTools, tokenHeader } from "../src/tools/mcp";
 import { fakeSql } from "./memory-helpers";
+
+// 测试用本机的模拟服务器
+configureNetGuard({ ALLOW_PRIVATE_HOSTS: "localhost,127.0.0.1" });
 
 const [EXA, PARALLEL] = DEFAULT_SEARCH_MCP;
 const other: MCPServer = { id: "OTHER", name: "Mine", url: "https://mcp.example.com/mcp", headers: "", enabled: true, requiresApproval: true };
@@ -29,6 +33,21 @@ test("默认配置带两个预置搜索 MCP；私有化可以关掉", () => {
   assert.equal(defaultSearchMCPEnabled({}), true);
   assert.equal(defaultSearchMCPEnabled({ DEFAULT_SEARCH_MCP: "on" }), true);
   for (const v of ["off", "OFF", "false", "0", " no "]) assert.equal(defaultSearchMCPEnabled({ DEFAULT_SEARCH_MCP: v }), false);
+});
+
+test("默认模型服务由部署决定：不设置时新账号没有模型服务商", () => {
+  const none = defaultConfig(true, defaultModelsFromEnv({}));
+  assert.equal(none.providers.length, 0);
+  assert.equal(none.selectedProviderID, null);
+  assert.ok(none.services.every((s) => !s.baseURL));
+  const cloud = defaultConfig(true, defaultModelsFromEnv({ DEFAULT_LLM_BASE_URL: "https://llm.example.com/v1/" }));
+  assert.equal(cloud.providers[0].baseURL, "https://llm.example.com/v1");
+  assert.equal(cloud.providers[0].model, "inkling-2-small");
+  assert.equal(cloud.selectedProviderID, cloud.providers[0].id);
+  assert.ok(cloud.services.some((s) => s.kind === "openaiEmbedding" && s.baseURL === "https://llm.example.com/v1"));
+  const own = defaultConfig(true, defaultModelsFromEnv({ DEFAULT_LLM_BASE_URL: "http://10.0.0.5/v1", DEFAULT_LLM_MODEL: "qwen3-32b" }));
+  assert.equal(own.providers[0].model, "qwen3-32b");
+  assert.equal(own.providers[0].name, "qwen3-32b");
 });
 
 test("normalize：补上缺的、恢复名称和地址、保留开关和请求头、去掉伪造的", () => {

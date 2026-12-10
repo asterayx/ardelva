@@ -183,6 +183,7 @@ test("内置技能：列表、一键添加 pptx、更新恢复成内置版本", 
   let body = await r.json() as { builtin: { id: string; installed: boolean; folder: string; page: string | null }[] };
   assert.deepEqual(body.builtin.map((b) => [b.id, b.installed, b.folder, b.page]), [
     ["pptx", false, "pptx", null], ["docx", false, "docx", null], ["xlsx", false, "xlsx", null], ["pdf", false, "pdf", null], ["brand", false, "品牌", "品牌规范"],
+    ["doc-coauthoring", false, "文档协作", null], ["internal-comms", false, "内部沟通", null], ["skill-creator", false, "技能创建", null],
   ]);
 
   r = await api(skills, "POST", "skills/builtin", { id: "pptx" });
@@ -235,6 +236,45 @@ test("内置技能：docx、xlsx、pdf 一键添加，脚本和子文件夹都�
   assert.match(section, /- docx：Use this skill whenever the user wants to create, read, edit/);
   assert.match(section, /- xlsx：Use this skill any time a spreadsheet file/);
   assert.match(section, /- pdf：Use this skill whenever the user wants to do anything with PDF files/);
+});
+
+test("内置技能：文档协作、内部沟通、技能创建——按账号语言装中文或英文版，带上各自的文件，加载时不会把说明里的示例链接当成知识库引用", async () => {
+  const expect: Record<"zh" | "en", Record<string, { folder: string; files: string[] }>> = {
+    zh: {
+      "doc-coauthoring": { folder: "文档协作", files: ["SKILL.md", "LICENSE.txt", "NOTICE.txt"] },
+      "internal-comms": { folder: "内部沟通", files: ["SKILL.md", "LICENSE.txt", "NOTICE.txt", "examples/3p-updates.md", "examples/company-newsletter.md", "examples/faq-answers.md", "examples/incident-report.md", "examples/general-comms.md"] },
+      "skill-creator": { folder: "技能创建", files: ["SKILL.md", "LICENSE.txt", "NOTICE.txt", "scripts/skill_check.py", "references/examples.md"] },
+    },
+    en: {
+      "doc-coauthoring": { folder: "doc-coauthoring", files: ["SKILL.md", "LICENSE.txt", "NOTICE.txt"] },
+      "internal-comms": { folder: "internal-comms", files: ["SKILL.md", "LICENSE.txt", "NOTICE.txt", "examples/3p-updates.md", "examples/company-newsletter.md", "examples/faq-answers.md", "examples/incident-report.md", "examples/general-comms.md"] },
+      "skill-creator": { folder: "skill-creator", files: ["SKILL.md", "LICENSE.txt", "NOTICE.txt", "scripts/skill_check.py", "references/examples.md"] },
+    },
+  };
+  for (const lang of ["zh", "en"] as const) {
+    const { notes, skills, written } = setup(undefined, lang === "en" ? "en" : undefined);
+    const dir = lang === "en" ? "Skills" : "技能";
+    for (const [id, { folder, files }] of Object.entries(expect[lang])) {
+      const res = await (await api(skills, "POST", "skills/builtin", { id })).json() as { imported: { name: string; folder: string; source: string }[]; created: string[] };
+      assert.equal(res.imported[0].name, folder, `${lang} ${id}`);
+      assert.equal(res.imported[0].source, `builtin:${id}`);
+      assert.deepEqual(res.created, []);
+      const paths = notes.entriesUnder(`${dir}/${folder}`).filter((e) => e.kind !== "dir").map((e) => e.path.slice(dir.length + folder.length + 2)).sort();
+      assert.deepEqual(paths, [...files].sort(), `${lang} ${id}`);
+      const md = notes.entriesUnder(`${dir}/${folder}`).find((e) => e.path.endsWith("/SKILL.md"))!.content ?? "";
+      assert.equal(parseSkillHeader(md).name, folder);
+      assert.ok(parseSkillHeader(md).description.length <= 600, `${lang} ${id}: the system prompt shows 600 characters`);
+    }
+    const [tool] = skills.tools();
+    const ctx = { env: { SANDBOX: {} }, userId: "U", convId: "C", signal: new AbortController().signal } as unknown as ToolContext;
+    for (const { folder } of Object.values(expect[lang])) {
+      const out = await tool.run!({ name: folder }, ctx);
+      assert.doesNotMatch(out.text, /这些链接在知识库里找不到|引用的知识库页面/, `${lang} ${folder}`);
+    }
+    assert.ok(written.has(`/workspace/skills/${expect[lang]["skill-creator"].folder}/scripts/skill_check.py`));
+    // 示例里的待办写在代码块里，不会出现在用户的待办里
+    assert.deepEqual(notes.allTasks().filter((t) => t.path.startsWith(dir + "/")), []);
+  }
 });
 
 test("内置技能：品牌——没有品牌规范页时建模板，已有的不覆盖；页面里的附件随技能进沙盒", async () => {

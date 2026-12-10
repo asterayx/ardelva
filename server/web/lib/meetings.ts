@@ -31,6 +31,8 @@ export interface MeetingInput {
   calendar?: string | null;
   location?: string | null;
   attendees?: string[] | null;
+  /// 参会人的名字和邮箱：服务器用来认出知识库里的人页、组织页，写成 [[链接]]
+  people?: { name?: string | null; email?: string | null }[] | null;
 }
 
 export type Track = "me" | "others" | "room";

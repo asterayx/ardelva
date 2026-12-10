@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "local",
+  "description": "内置的连接页（shell/index.html）：读取和设置服务器地址",
+  "windows": ["main"],
+  "permissions": ["allow-shell-get-server", "allow-shell-set-server"]
+}

@@ -1,4 +1,5 @@
 import type { Env } from "./types";
+import { configureNetGuard } from "./netguard";
 import { PREVIEW_SHELL } from "./previewShell";
 import { discover, exchangeCode, oidcEnabled, openState, randomToken, sealState, sha256, b64url, userIdFor } from "./oidc";
 export { UserAgent } from "./agent";
@@ -10,6 +11,7 @@ export { Sandbox } from "./tools/sandbox-do";
 /// - 其余路径由静态资源（网页）处理，不会进到这里
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
+    configureNetGuard(env);
     const url = publicURL(req, env);
     if (url.pathname === "/api/health") return Response.json({ ok: true, service: "ardelva-agent", login: oidcEnabled(env) ? "oidc" : "token" });
     if (url.pathname === "/auth/google/callback") return googleCallback(env, url);
@@ -86,10 +88,14 @@ const userStub = (env: Env, userId: string) => env.USER.get(env.USER.idFromName(
 
 const COOKIE = "ardelva_session";
 const STATE_COOKIE = "ardelva_oidc";
+const HANDOFF_COOKIE = "ardelva_handoff";
 /// 会话令牌：<用户ID>~<会话ID>~<密钥>。服务端只保存密钥的哈希
+const LEGACY_SESSION = "legacy";
 export const parseToken = (t: string) => {
   const [userId, sessionId, secret] = t.split("~");
   if (!userId || !sessionId || !secret || !/^[A-Za-z0-9_.-]{1,64}$/.test(userId)) return null;
+  // legacy 是 Worker 校验过 AUTH_TOKENS 固定令牌后才给的标记（Durable Object 见到它不再校验会话），令牌里不能自己带
+  if (sessionId === LEGACY_SESSION) return null;
   return { userId, sessionId, secret };
 };
 
@@ -110,7 +116,9 @@ type Auth = { userId: string; sessionId: string; secret: string } | { error: str
 
 async function authenticate(req: Request, env: Env, url: URL): Promise<Auth> {
   const header = req.headers.get("authorization") ?? "";
-  const bearer = header.startsWith("Bearer ") ? header.slice(7).trim() : (url.searchParams.get("token") ?? "");
+  // 查询参数里的令牌只用于 WebSocket（浏览器建 WebSocket 时加不了请求头）；其他接口放在地址里容易进日志、历史记录
+  const query = url.pathname === "/api/ws" ? url.searchParams.get("token") ?? "" : "";
+  const bearer = header.startsWith("Bearer ") ? header.slice(7).trim() : query;
   const cookie = cookies(req)[COOKIE];
 
   if (bearer) {
@@ -118,7 +126,7 @@ async function authenticate(req: Request, env: Env, url: URL): Promise<Auth> {
     if (t) return t;
     // 旧版：AUTH_TOKENS 里配置的固定令牌
     const legacy = await resolveLegacy(env, bearer);
-    if (legacy) return { userId: legacy, sessionId: "legacy", secret: "" };
+    if (legacy) return { userId: legacy, sessionId: LEGACY_SESSION, secret: "" };
     return { error: "未授权：令牌无效", status: 401 };
   }
   if (cookie) {
@@ -146,17 +154,39 @@ const authError = (message: string) => new Response(
   { status: 400, headers: { "content-type": "text/html; charset=utf-8" } },
 );
 
-interface LoginState { state: string; verifier: string; nonce: string; client: "web" | "ios" | "mac"; returnTo: string; challenge?: string; name?: string }
+const esc = (s: string) => s.replace(/[<>&"']/g, (c) => `&#${c.charCodeAt(0)};`);
+
+/// 从 App 跳到网页前的确认页
+function handoffPage(code: string, nonce: string, account: string, otherSignedIn: boolean, en: boolean): string {
+  const t = en
+    ? { title: "Sign in to Ardelva", body: `Sign in to this browser as <b>${esc(account)}</b>?`, other: "This browser is signed in to another account. Continuing will switch accounts.", hint: "Only continue if you opened this link from your own Ardelva app.", go: "Continue", cancel: "Cancel" }
+    : { title: "登录 Ardelva", body: `在这个浏览器登录账号 <b>${esc(account)}</b>？`, other: "这个浏览器已经登录了另一个账号，继续会切换账号。", hint: "只有从你自己的 Ardelva App 打开的链接才继续。", go: "继续", cancel: "取消" };
+  return `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>${t.title}</title>
+<body style="font-family:system-ui;max-width:420px;margin:15vh auto;padding:0 20px;color:#1f1f1e">
+<h2 style="font-weight:600">${t.title}</h2><p>${t.body}</p>${otherSignedIn ? `<p style="color:#b4541a">${t.other}</p>` : ""}
+<p style="color:#5c5b57;font-size:14px">${t.hint}</p>
+<form method="post" action="/auth/handoff"><input type="hidden" name="code" value="${esc(code)}"><input type="hidden" name="nonce" value="${esc(nonce)}">
+<button type="submit" style="font:inherit;padding:8px 18px;border-radius:8px;border:0;background:#1f1f1e;color:#fff">${t.go}</button>
+<a href="/" style="margin-left:12px;color:#5c5b57">${t.cancel}</a></form></body>`;
+}
+
+/// 走 PKCE 兑换码登录的 App：iOS、Mac 录音助手、Windows（Tauri 壳）、Android（预留）
+const APP_CLIENTS = ["ios", "mac", "windows", "android"] as const;
+type AppClient = typeof APP_CLIENTS[number];
+const isAppClient = (c: unknown): c is AppClient => (APP_CLIENTS as readonly unknown[]).includes(c);
+const DEFAULT_DEVICE_NAME: Record<AppClient, string> = { ios: "iPhone", mac: "Mac", windows: "Windows", android: "Android" };
+
+interface LoginState { state: string; verifier: string; nonce: string; client: "web" | AppClient; returnTo: string; challenge?: string; name?: string }
 
 async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
   const path = url.pathname;
 
-  // 网页 / iOS / Mac 录音助手发起登录（App 走 PKCE 兑换码）
+  // 网页 / iOS / Mac 录音助手 / Windows 发起登录（App 走 PKCE 兑换码）
   if (path === "/auth/login" && req.method === "GET") {
     if (!oidcEnabled(env)) return authError("服务端还没有配置 OIDC（OIDC_ISSUER、OIDC_CLIENT_ID、OIDC_CLIENT_SECRET）。");
     const d = await discover(env);
     const c = url.searchParams.get("client");
-    const client = c === "ios" || c === "mac" ? c : "web";
+    const client = isAppClient(c) ? c : "web";
     const ret = url.searchParams.get("return") ?? "/";
     const st: LoginState = {
       state: randomToken(16), verifier: randomToken(32), nonce: randomToken(16), client,
@@ -167,7 +197,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
       const challenge = url.searchParams.get("challenge") ?? "";
       if (!/^[A-Za-z0-9_-]{43}$/.test(challenge)) return authError("缺少 PKCE challenge");
       st.challenge = challenge;
-      st.name = (url.searchParams.get("device") ?? (client === "mac" ? "Mac" : "iPhone")).slice(0, 60);
+      st.name = (url.searchParams.get("device") ?? DEFAULT_DEVICE_NAME[client]).slice(0, 60);
     }
     const target = new URL(d.authorization_endpoint);
     target.search = new URLSearchParams({
@@ -176,8 +206,9 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
       code_challenge: b64url(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(st.verifier))),
       code_challenge_method: "S256",
     }).toString();
-    // 默认沿用 IdP 上已有的登录状态；切换账号时传 prompt=login
-    if (url.searchParams.get("prompt") === "login") target.searchParams.set("prompt", "login");
+    // 网页默认沿用 IdP 上已有的登录状态（切换账号时传 prompt=login）。App 登录一律要求重新输入：
+    // 否则别人可以把带着自己 PKCE challenge 的登录链接发给你，借你浏览器里的 IdP 登录状态无声地签发兑换码
+    if (url.searchParams.get("prompt") === "login" || client !== "web") target.searchParams.set("prompt", "login");
     return new Response(null, {
       status: 302,
       headers: { location: target.toString(), "set-cookie": setCookie(url, STATE_COOKIE, await sealState(env, st), 600) },
@@ -196,7 +227,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     const profile = { sub: claims.sub, email: claims.email ?? null, name: claims.name ?? claims.username ?? null };
     const clear = setCookie(url, STATE_COOKIE, "", 0);
 
-    if (st.client === "ios" || st.client === "mac") {
+    if (st.client !== "web") {
       // 一次性兑换码交给 App（ASWebAuthenticationSession 接住 ardelva:// 回调），App 再用 PKCE verifier 兑换会话
       const r = await stub.fetch("https://do/internal/auth-code", {
         method: "POST", headers: { "x-user-id": userId },
@@ -219,7 +250,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     return new Response(null, { status: 302, headers });
   }
 
-  // iOS / Mac：用兑换码 + PKCE verifier 换会话令牌
+  // App（iOS / Mac / Windows）：用兑换码 + PKCE verifier 换会话令牌
   if (path === "/auth/redeem" && req.method === "POST") {
     type Redeem = { code?: string; verifier?: string; name?: string; platform?: string };
     const b = await req.json<Redeem>().catch(() => ({} as Redeem));
@@ -227,29 +258,58 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     if (!t || !b.verifier) return Response.json({ error: "兑换码无效" }, { status: 400 });
     const r = await userStub(env, t.userId).fetch("https://do/internal/redeem", {
       method: "POST", headers: { "x-user-id": t.userId },
-      body: JSON.stringify({ codeId: t.sessionId, secret: t.secret, challenge: await sha256(b.verifier).then((x) => x), name: b.name, platform: b.platform === "mac" ? "mac" : "ios" }),
+      body: JSON.stringify({ codeId: t.sessionId, secret: t.secret, challenge: await sha256(b.verifier).then((x) => x), name: b.name, platform: isAppClient(b.platform) ? b.platform : "ios" }),
     });
     return new Response(r.body, { status: r.status, headers: { "content-type": "application/json; charset=utf-8" } });
   }
 
-  // 从 App 跳到网页：一次性跳转码换成网页会话（cookie），再转到要打开的页面
-  if (path === "/auth/handoff" && req.method === "GET") {
-    const t = parseToken(url.searchParams.get("code") ?? "");
+  // 从 App 跳到网页：一次性跳转码换成网页会话（cookie），再转到要打开的页面。
+  // 浏览器里已经登录同一个账号时直接跳转；否则先显示确认页（写明要登录哪个账号），用户点继续才登录，
+  // 防止别人把自己账号的跳转链接发过来，让你的浏览器在不知情时登进他的账号（登录 CSRF）。
+  // 确认表单带一次性的 SameSite=Strict cookie，跨站页面自动提交的表单带不上
+  if (path === "/auth/handoff" && (req.method === "GET" || req.method === "POST")) {
+    const form = req.method === "POST" ? await req.formData().catch(() => null) : null;
+    const code = req.method === "POST" ? String(form?.get("code") ?? "") : url.searchParams.get("code") ?? "";
+    const t = parseToken(code);
     if (!t) return authError("链接无效");
     const cur = parseToken(cookies(req)[COOKIE] ?? "");
+    const same = !!cur && cur.userId === t.userId;
+    const en = /^en\b/i.test(req.headers.get("accept-language") ?? "");
+    if (!same && req.method === "GET") {
+      const r = await userStub(env, t.userId).fetch("https://do/internal/handoff-peek", {
+        method: "POST", headers: { "x-user-id": t.userId }, body: JSON.stringify({ codeId: t.sessionId, secret: t.secret }),
+      });
+      const j = await r.json<{ account?: string; error?: string }>().catch(() => ({ error: "登录失败" } as { account?: string; error?: string }));
+      if (!r.ok || !j.account) return authError(j.error ?? "登录失败");
+      const nonce = randomToken(16);
+      return new Response(handoffPage(code, nonce, j.account, !!cur, en), {
+        headers: {
+          "content-type": "text/html; charset=utf-8", "cache-control": "no-store", "referrer-policy": "no-referrer",
+          "content-security-policy": "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'",
+          "x-frame-options": "DENY",
+          "set-cookie": `${HANDOFF_COOKIE}=${nonce}; Path=/auth/handoff; HttpOnly; SameSite=Strict; Max-Age=120${secure(url) ? "; Secure" : ""}`,
+        },
+      });
+    }
+    if (req.method === "POST") {
+      const nonce = cookies(req)[HANDOFF_COOKIE];
+      if (!nonce || nonce !== String(form?.get("nonce") ?? "")) return authError("确认已过期，请回到 App 重新打开");
+    }
     const r = await userStub(env, t.userId).fetch("https://do/internal/handoff", {
       method: "POST", headers: { "x-user-id": t.userId },
       body: JSON.stringify({
         codeId: t.sessionId, secret: t.secret, browser: browserName(req.headers.get("user-agent") ?? ""),
         // 浏览器里已经登录了同一个账号：沿用那个会话
-        current: cur && cur.userId === t.userId ? { sessionId: cur.sessionId, secret: cur.secret } : null,
+        current: same ? { sessionId: cur!.sessionId, secret: cur!.secret } : null,
       }),
     });
     const j = await r.json<{ path?: string; token?: string; error?: string }>().catch(() => ({ error: "登录失败" } as { error: string; path?: string; token?: string }));
     if (!r.ok || !j.path) return authError(j.error ?? "登录失败");
+    // POST 之后用 303 转成 GET
     const headers = new Headers({ location: j.path, "cache-control": "no-store", "referrer-policy": "no-referrer" });
     if (j.token) headers.append("set-cookie", setCookie(url, COOKIE, j.token, 180 * 86400));
-    return new Response(null, { status: 302, headers });
+    if (req.method === "POST") headers.append("set-cookie", `${HANDOFF_COOKIE}=; Path=/auth/handoff; HttpOnly; SameSite=Strict; Max-Age=0${secure(url) ? "; Secure" : ""}`);
+    return new Response(null, { status: req.method === "POST" ? 303 : 302, headers });
   }
 
   // 退出：吊销当前会话

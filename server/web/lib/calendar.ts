@@ -1,4 +1,5 @@
 // 日历接口（/api/calendar/*）：服务器同步的 iCloud、飞书、Google 等日历
+import { create } from "zustand";
 import { api } from "./api";
 import { lang, locale, t } from "./i18n";
 
@@ -90,6 +91,13 @@ export interface EventDraft {
   location: string; description: string; attendees: string[]; note: string;
 }
 
+/// 快速添加里写的日程：助理填好后交给日历打开新建表单（「今天」和「日历」页都挂着日历；数一下 n 让同样的内容也能再打开一次）
+export const useEventFill = create<{ fill: EventDraft | null; n: number; open: (d: EventDraft) => void; clear: () => void }>((set) => ({
+  fill: null, n: 0,
+  open: (fill) => set((s) => ({ fill, n: s.n + 1 })),
+  clear: () => set({ fill: null }),
+}));
+
 export const CalAPI = {
   setup: () => api<CalSetup>("GET", "/calendar/accounts"),
   addCalDAV: (b: { preset: string; url?: string; username: string; password: string; name?: string; email?: string }) => api<{ account: CalAccount }>("POST", "/calendar/accounts", b),
@@ -104,6 +112,8 @@ export const CalAPI = {
   update: (id: string, e: EventInput, scope: Scope, notify: boolean) => api("PATCH", "/calendar/events", { id, ...e, scope, notify }),
   remove: (id: string, scope: Scope, notify: boolean) => api("DELETE", `/calendar/events?id=${encodeURIComponent(id)}&scope=${scope}&notify=${notify ? 1 : 0}`),
   draft: (text: string) => api<{ draft: EventDraft }>("POST", "/calendar/draft", { text }),
+  /// 今天页：助理判断是待办（截止日期）还是日程（表单）
+  quick: (text: string) => api<{ kind: "task"; due: string | null } | { kind: "event"; draft: EventDraft }>("POST", "/calendar/draft", { text, classify: true }),
   rsvp: (id: string, status: "ACCEPTED" | "DECLINED" | "TENTATIVE") => api("POST", "/calendar/rsvp", { id, status }),
 };
 

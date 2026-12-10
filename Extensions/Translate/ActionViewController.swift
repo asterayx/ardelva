@@ -35,10 +35,11 @@ final class TranslateActionModel {
     }
 
     func run() {
-        guard let cfg = SharedConfig.load(), let p = cfg.translateProvider else {
-            error = SharedConfigError.notConfigured.localizedDescription
+        guard ServerAssist.current() != nil else {
+            error = ServerAssist.notSignedIn
             return
         }
+        let providerID = SharedConfig.load()?.settings?.translateProviderID
         task?.cancel()
         output = ""
         error = nil
@@ -48,12 +49,11 @@ final class TranslateActionModel {
         task = Task {
             do {
                 let onDelta: (String) async -> Void = { t in await MainActor.run { self.output += t } }
-                let key = Keychain.get(p.keychainKey) ?? ""
                 if text.count > Translator.chunkChars {
-                    output = try await Translator.translateDocument(text, target: lang, provider: p, apiKey: key,
+                    output = try await Translator.translateDocument(text, target: lang, providerID: providerID,
                                                                     progress: { _, _ in }, onDelta: onDelta)
                 } else {
-                    output = try await Translator.translate(text, target: lang, provider: p, apiKey: key, onDelta: onDelta)
+                    output = try await Translator.translate(text, target: lang, providerID: providerID, onDelta: onDelta)
                 }
             } catch {
                 if !Task.isCancelled { self.error = error.localizedDescription }

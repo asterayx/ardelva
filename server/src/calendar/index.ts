@@ -7,12 +7,13 @@ import { localParts, parseLocalDateTime } from "../tasks";
 import { CalDAVClient, CalDAVError, eventHref, type Fetcher } from "./caldav";
 import { GoogleClient, GoogleError, type GEvent } from "./google";
 import type { GoogleAuth } from "../google/auth";
+import { safeFetch } from "../netguard";
 import {
-  addDaysStr, deleteOccurrence, editOccurrence, editWhole, newEventICS, occurrences, parseICS, prop, setPartstat, unescapeText,
+  addDaysStr, deleteOccurrence, editOccurrence, editWhole, newEventICS, occurrences, parseICS, prop, serializeICS, setPartstat, unescapeText,
   type CalTime, type EventFields,
 } from "./ics";
 import { type CalPrefs, type Interval, findSlots, freeBusy, normalizePrefs } from "./slots";
-import { DRAFT_SYSTEM, DraftError, type EventDraft, draftUserMessage, parseDraft } from "./draft";
+import { DRAFT_SYSTEM, DraftError, type EventDraft, QUICK_SYSTEM, type QuickResult, draftUserMessage, parseDraft, parseQuick } from "./draft";
 
 export interface CalendarDeps {
   sql: SqlStorage;
@@ -278,7 +279,7 @@ export class CalendarService {
   }
 
   private async fetchICS(url: string): Promise<{ text: string; hash: string }> {
-    const f = this.d.fetcher ?? ((u: string, i: RequestInit) => fetch(u, i));
+    const f = this.d.fetcher ?? ((u: string, i: RequestInit) => safeFetch(u, { ...i, signal: i.signal ?? AbortSignal.timeout(60_000) }));
     const r = await f(url, { headers: { accept: "text/calendar, */*" }, redirect: "follow" });
     if (!r.ok) throw new CalDAVError(r.status === 404 || r.status === 401 || r.status === 403 ? "地址无效或已重置，请重新复制私密地址" : `HTTP ${r.status}`, r.status);
     const text = await r.text();
@@ -406,8 +407,10 @@ export class CalendarService {
           const { text, hash } = await this.fetchICS(await this.d.secret(`calendar.${a.id}`));
           // 内容没变、而且最近 6 小时内展开过：跳过
           if (onlyCalendar || row.ctag !== hash || !row.synced_at || this.now() - row.synced_at >= 6 * 3600_000) {
+            // 一行最多 2 MB：订阅按 UID 拆成多份存（每份带上时区定义）
+            const parts = splitFeed(text);
             this.sql.exec("DELETE FROM cal_resources WHERE calendar = ?", c.id);
-            this.sql.exec("INSERT INTO cal_resources (calendar, href, etag, ics) VALUES (?, 'ics', NULL, ?)", c.id, text);
+            for (const [href, ics] of parts) this.sql.exec("INSERT OR REPLACE INTO cal_resources (calendar, href, etag, ics) VALUES (?, ?, NULL, ?)", c.id, href, ics);
             await this.rebuildCalDAV(c.id, a.emails, from, to, true);
             this.sql.exec("UPDATE cal_calendars SET ctag = ?, synced_at = ? WHERE id = ?", hash, this.now(), c.id);
             changed = true;
@@ -458,8 +461,8 @@ export class CalendarService {
   /// feed：整个订阅是一个文件，事件的 id 要带上 UID 区分
   private async rebuildCalDAV(calId: string, emails: string[], from: number, to: number, feed = false) {
     const tz = this.d.timeZone();
-    this.sql.exec("DELETE FROM cal_events WHERE calendar = ?", calId);
     const mine = new Set(emails);
+    const rows: EventRow[] = [];
     for (const r of this.sql.exec<{ href: string; etag: string | null; ics: string }>("SELECT href, etag, ics FROM cal_resources WHERE calendar = ?", calId).toArray()) {
       const cal = parseICS(r.ics);
       if (!cal) continue;
@@ -468,24 +471,33 @@ export class CalendarService {
         const self = e.attendees.find((x) => mine.has(x.email));
         const isOrganizer = !e.organizer || mine.has(e.organizer);
         const allDay = "date" in o.start;
-        await this.insertEvent({
-          id: `${calId.slice(0, 8)}${await shortHash(feed ? `${r.href}|${e.uid}|${o.key}` : `${r.href}|${o.key}`)}`,
+        rows.push({
+          id: `${calId.slice(0, 8)}${await shortHash(feed ? `ics|${e.uid}|${o.key}` : `${r.href}|${o.key}`)}`,
           calendar: calId, ref: r.href, uid: e.uid, occ_key: o.key, series_ref: null,
           start: timeOf(o.start, tz), end: timeOf(o.end, tz), all_day: allDay ? 1 : 0,
           start_date: "date" in o.start ? o.start.date : null, end_date: "date" in o.end ? o.end.date : null,
           title: e.title, location: e.location, description: e.description, status: e.status, transparent: e.transparent ? 1 : 0,
           organizer: e.organizer, is_organizer: isOrganizer ? 1 : 0, self_status: !isOrganizer && self ? self.status : null,
           attendees: JSON.stringify(e.attendees.map((x) => ({ email: x.email, name: x.name, status: x.status }))),
-          recurring: o.recurring ? 1 : 0, agent: e.agent ? 1 : 0, etag: r.etag, url: e.url,
+          // 「助理建的」标记只认用户自己组织的事件：别人发来的邀请可以伪造 X-ARDELVA-AGENT，让助理能改删它
+          recurring: o.recurring ? 1 : 0, agent: e.agent && isOrganizer ? 1 : 0, etag: r.etag, url: e.url,
         });
       }
     }
+    this.replaceEvents(calId, rows);
+  }
+
+  /// 先把新的事件全部算好，再一次性替换（中间没有 await，Durable Object 里是一个原子写入）：
+  /// 展开到一半出错时不会留下一个空日历
+  private replaceEvents(calId: string, rows: EventRow[]) {
+    this.sql.exec("DELETE FROM cal_events WHERE calendar = ?", calId);
+    for (const r of rows) this.insertEvent(r);
   }
 
   private async rebuildGoogle(calId: string, evs: GEvent[], emails: string[]) {
     const tz = this.d.timeZone();
-    this.sql.exec("DELETE FROM cal_events WHERE calendar = ?", calId);
     const mine = new Set(emails);
+    const rows: EventRow[] = [];
     for (const e of evs) {
       if (e.status === "cancelled" || !e.start || !e.end) continue;
       const allDay = !!e.start.date;
@@ -493,7 +505,7 @@ export class CalendarService {
       const end = allDay ? timeOf({ date: e.end.date! }, tz) : Date.parse(e.end.dateTime!);
       const self = e.attendees?.find((x) => x.self || (x.email && mine.has(x.email.toLowerCase())));
       const isOrganizer = e.organizer?.self ?? (!e.organizer || mine.has((e.organizer.email ?? "").toLowerCase()));
-      await this.insertEvent({
+      rows.push({
         id: `${calId.slice(0, 8)}${await shortHash(e.id)}`,
         calendar: calId, ref: e.id, uid: e.id, occ_key: e.originalStartTime?.dateTime ?? e.originalStartTime?.date ?? "", series_ref: e.recurringEventId ?? null,
         start, end, all_day: allDay ? 1 : 0, start_date: e.start.date ?? null, end_date: e.end.date ?? null,
@@ -505,9 +517,10 @@ export class CalendarService {
         recurring: e.recurringEventId ? 1 : 0, agent: e.extendedProperties?.private?.ardelva === "agent" ? 1 : 0, etag: e.etag ?? null, url: e.htmlLink ?? null,
       });
     }
+    this.replaceEvents(calId, rows);
   }
 
-  private async insertEvent(r: EventRow) {
+  private insertEvent(r: EventRow) {
     this.sql.exec(`INSERT OR REPLACE INTO cal_events (id, calendar, ref, uid, occ_key, series_ref, start, end, all_day, start_date, end_date, title, location,
       description, status, transparent, organizer, is_organizer, self_status, attendees, recurring, agent, etag, url)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -531,13 +544,22 @@ export class CalendarService {
 
   /// 新建日程时让助理填写：一句话描述 → 表单字段（不写日历）。extraBusy：客户端本机日历的忙（iPhone 上的系统日历）
   async draft(text: string, extraBusy: Interval[], signal: AbortSignal): Promise<EventDraft> {
+    return this.ask(DRAFT_SYSTEM, text, extraBusy, signal, parseDraft);
+  }
+
+  /// 今天页 / 「新建待办或日程」：模型判断是待办（给截止日期）还是日程（给表单）
+  async quick(text: string, extraBusy: Interval[], signal: AbortSignal): Promise<QuickResult> {
+    return this.ask(QUICK_SYSTEM, text, extraBusy, signal, parseQuick);
+  }
+
+  private async ask<T>(system: string, text: string, extraBusy: Interval[], signal: AbortSignal, parse: (out: string, tz: string) => T): Promise<T> {
     if (!this.d.complete) throw new CalendarError("服务器没有配置模型", 500);
     text = text.trim().slice(0, 2000);
     if (!text) throw new CalendarError("先说说是什么日程");
     const now = this.now(), tz = this.d.timeZone();
     const busy = [...this.busy(now - 86400_000, now + 16 * 86400_000), ...extraBusy];
-    const out = await this.d.complete(DRAFT_SYSTEM, draftUserMessage(text, now, tz, this.prefs(), busy), signal);
-    try { return parseDraft(out, tz); } catch (e) {
+    const out = await this.d.complete(system, draftUserMessage(text, now, tz, this.prefs(), busy), signal);
+    try { return parse(out, tz); } catch (e) {
       if (e instanceof DraftError) throw new CalendarError(e.message, e.status);
       throw e;
     }
@@ -731,6 +753,8 @@ export class CalendarService {
         const extra = Array.isArray(b.busy) ? (b.busy as { start?: unknown; end?: unknown }[])
           .filter((x) => Number.isFinite(x?.start) && Number.isFinite(x?.end) && (x.end as number) > (x.start as number))
           .slice(0, 500).map((x) => ({ start: x.start as number, end: x.end as number })) : [];
+        // classify：先判断是待办还是日程（今天页、「新建待办或日程」）→ { kind: "task", due } 或 { kind: "event", draft }
+        if ((b as { classify?: unknown }).classify === true) return json(await this.quick(String(b.text ?? ""), extra, req.signal));
         return json({ draft: await this.draft(String(b.text ?? ""), extra, req.signal) });
       }
       if (sub === "google" && m === "POST") {
@@ -1015,4 +1039,24 @@ export function normalizeICSUrl(raw: string): string {
 function icsName(cal: { props: { name: string; value: string }[] }): string {
   const v = cal.props.find((p) => p.name === "X-WR-CALNAME")?.value;
   return v ? unescapeText(v).trim() : "";
+}
+
+/// 订阅的整个日历文件按事件 UID 拆开：每份是一个只含同一 UID 事件（主事件和单次修改）的 VCALENDAR，带上全部 VTIMEZONE。
+/// 太大的单份（超过 1.5 MB）丢掉；不认识的文件原样当一份
+export function splitFeed(text: string): [string, string][] {
+  const cal = parseICS(text);
+  if (!cal) return [["ics", text.slice(0, 1_500_000)]];
+  const tzs = cal.children.filter((c) => c.name === "VTIMEZONE");
+  const groups = new Map<string, typeof cal.children>();
+  for (const c of cal.children) {
+    if (c.name !== "VEVENT") continue;
+    const uid = c.props.find((p) => p.name === "UID")?.value ?? "";
+    groups.set(uid, [...(groups.get(uid) ?? []), c]);
+  }
+  const out: [string, string][] = [];
+  for (const [uid, evs] of groups) {
+    const ics = serializeICS({ ...cal, children: [...tzs, ...evs] });
+    if (ics.length <= 1_500_000) out.push([`ics#${uid}`, ics]);
+  }
+  return out;
 }

@@ -42,7 +42,7 @@ export interface SkillInfo {
 
 export interface ImportResult { imported: SkillInfo[]; errors: string[]; /** 新建的知识库页面（内置技能需要的资料页，例如品牌规范） */ created?: string[] }
 
-/// 「设置 → 技能」里的内置技能（随应用发布，一键添加）
+/// 「知识库 → 技能」里的内置技能（随应用发布，一键添加）
 export interface BuiltinSkillInfo {
   id: string;
   name: string;

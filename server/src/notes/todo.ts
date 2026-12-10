@@ -639,3 +639,47 @@ function todoSuggestionsEn(query: string, today: string): TodoSuggestion[] {
   }
   return out.slice(0, 12);
 }
+
+/// 快速添加：一句话里写了具体的钟点（「下午 3 点」「15:30」「3pm」「十点半」），就当作日程交给助理排；
+/// 没写钟点的（「交报价单 @周五」）当作待办。网页和 App（NoteTodo.swift 的 hasClockTime）同一套规则
+const CLOCK = /(^|[^\d])\d{1,2}\s*[:：]\s*\d{2}(?!\d)|\d{1,2}\s*(点|點|时|時)|[一二两三四五六七八九十]{1,3}\s*(点|點)|\d{1,2}\s*(am|pm|a\.m\.|p\.m\.)(?![a-z])|\b(noon|midnight)\b|(中午|正午)/i;
+export function hasClockTime(text: string): boolean {
+  return CLOCK.test(text);
+}
+
+/// 句子里自然写的日期（「最晚后天给客户发邮件」「周五前交报价」「12月20号」「next friday」）→ 到期日。
+/// 只认不容易误会的写法，取第一个；不改原文。快速添加没写末尾 @词 时用它。iOS NoteTodo.dueInText 同一条规则
+const DUE_WORD = /(大后天|后天|明天|明早|今天|下个?月|(?:下)?(?:周|星期|礼拜)[一二三四五六日天末]|下周|\d{1,2}\s*月\s*\d{1,2}\s*[日号]?|\b(?:next\s+)?(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)\b|\bnext\s+(?:week|month)\b|\btomorrow\b|\btoday\b)/i;
+export function dueInText(text: string, today: string): string | null {
+  const m = DUE_WORD.exec(text);
+  if (!m) return null;
+  const w = m[1].replace(/\s+/g, "").replace(/号$/, "日").replace(/^明早$/, "明天").replace(/末$/, "六");
+  return dateFromWord(w, today);
+}
+
+/// 规则认不出日期、但像是写了时间的句子（「月底前」「两周内」「下下周三」「季度末」「元旦前」「by end of month」）：
+/// 云端模式下交给模型判断到期日。没有这些字眼的（「给客户发邮件」）不问模型，回车就加
+const TIME_HINT = /[前内底末初旬]|月|周|星期|礼拜|节|元旦|季度|\b(by|before|within|end of|next|this|in \d|weeks?|months?|days?|eow|eom|q[1-4])\b/i;
+export function looksTimed(text: string): boolean { return TIME_HINT.test(text); }
+
+export const DUE_SYSTEM = `你判断一条待办的到期日。只输出一个 JSON 对象，不要别的文字：{"due": "YYYY-MM-DD"} 或 {"due": null}。
+规则：
+- 按给出的「今天」推算：「月底」是这个月最后一天，「下下周三」是下周之后那一周的周三，「两周内」是今天加 14 天，「季度末」是本季度最后一天，节日用今年（已过则明年）的日期。
+- 「…前」「最晚…」「…之内」取那个期限当天。
+- 句子里没有截止或计划日期（例如「周报模板」「每月账单整理」这类只是提到时间词的）就给 null，不要猜。`;
+
+export function dueUserMessage(text: string, today: string): string {
+  const wd = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"][weekday(today)];
+  return `今天：${today} ${wd}\n\n<待办>\n${text.trim()}\n</待办>`;
+}
+
+/// 模型的回答 → 到期日（不合法的、离今天太远的都当没有）
+export function parseDueReply(out: string, today: string): string | null {
+  const m = /\{[\s\S]*\}/.exec(out);
+  try {
+    const d = (JSON.parse(m ? m[0] : out) as { due?: unknown }).due;
+    if (typeof d !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(d)) return null;
+    if (d < addDays(today, -1) || d > addDays(today, 3 * 366)) return null;
+    return Number.isNaN(toDay(d)) ? null : d;
+  } catch { return null; }
+}

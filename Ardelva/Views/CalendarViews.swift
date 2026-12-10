@@ -157,15 +157,12 @@ struct CalendarAgendaView: View {
 
     enum CalendarSheet: Identifiable {
         case view(EKEvent)
-        /// 新建：手动填写，或带着助理填好的内容
+        /// 新建：空白，或带着内容（双击 / 拖进时间格）
         case new(CalendarEventDraft?)
-        /// 用一句话描述，让助理填写
-        case assist
         var id: String {
             switch self {
             case .view(let e): return "v-\(e.eventIdentifier ?? "")-\(e.startDate.timeIntervalSince1970)"
             case .new(let d): return d == nil ? "new" : "new-draft"
-            case .assist: return "assist"
             }
         }
     }
@@ -181,7 +178,7 @@ struct CalendarAgendaView: View {
                 denied
             }
         }
-        .navigationTitle("日历")
+        .planTitle("日历")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             if model.authorized {
@@ -192,16 +189,9 @@ struct CalendarAgendaView: View {
                         }
                         .accessibilityLabel(dayGrid ? String(localized: "列表") : String(localized: "时间网格"))
                     }
-                    if notes.cloudAPI != nil {
-                        Menu {
-                            Button { sheet = .assist } label: { Label("助理填写", systemImage: "sparkles") }
-                            Button { sheet = .new(nil) } label: { Label("手动填写", systemImage: "square.and.pencil") }
-                        } label: { Image(systemName: "plus") }
-                            .accessibilityLabel("新建日程")
-                    } else {
-                        Button { sheet = .new(nil) } label: { Image(systemName: "plus") }
-                            .accessibilityLabel("新建日程")
-                    }
+                    // 一句话新建在页面顶上的输入框（TaskQuickAdd）；这里直接打开空白的新建界面，自己填每一项
+                    Button { sheet = .new(nil) } label: { Image(systemName: "plus") }
+                        .accessibilityLabel("新建日程")
                 }
             }
         }
@@ -233,10 +223,6 @@ struct CalendarAgendaView: View {
                 EventDetailSheet(event: e).ignoresSafeArea()
             case .new(let d):
                 EventEditSheet(store: model.store, day: model.day, draft: d).ignoresSafeArea()
-            case .assist:
-                if let api = notes.cloudAPI {
-                    EventAssistSheet(api: api, store: model.store) { sheet = .new($0) }
-                }
             }
         }
     }
@@ -244,10 +230,10 @@ struct CalendarAgendaView: View {
     private var content: some View {
         let dues = duesByDay()
         return VStack(spacing: 0) {
+            TaskQuickAdd.bar(kind: .event)
             switch model.mode {
             case .day:
                 WeekStrip(selected: model.day, onSelect: { model.select($0) }, onToday: { model.select(.now) })
-                EventQuickAdd(api: notes.cloudAPI, store: model.store) { sheet = .new($0) }
                 Divider()
                 if dayGrid {
                     // 同系统「日历」：一天的时间网格，长按空白处在那个时间新建，长按日程预览 + 菜单
@@ -432,6 +418,7 @@ struct CalendarAgendaView: View {
         let dues = duesByDay()
         return HStack(spacing: 0) {
             VStack(spacing: 0) {
+                TaskQuickAdd.bar(kind: .event)
                 wideHeader
                 Divider()
                 switch model.mode {
@@ -912,8 +899,17 @@ private struct DayColumn: View {
     private func layout() -> [Placed] {
         let start = Calendar.current.startOfDay(for: day)
         let end = Calendar.current.date(byAdding: .day, value: 1, to: start) ?? start
-        let items = events.map { e in (e, max(e.startDate, start), min(e.endDate, end)) }
-            .sorted { $0.1 < $1.1 || ($0.1 == $1.1 && $0.2 > $1.2) }
+        typealias Item = (event: EKEvent, start: Date, end: Date)
+        let clipped: [Item] = events.map { (e: EKEvent) -> Item in
+            let s: Date = max(e.startDate, start)
+            let x: Date = min(e.endDate, end)
+            return (e, s, x)
+        }
+        // 先开始的在前；同时开始的长的在前
+        let items: [Item] = clipped.sorted { (a: Item, b: Item) -> Bool in
+            if a.start != b.start { return a.start < b.start }
+            return a.end > b.end
+        }
         var out: [Placed] = []
         var group: [(EKEvent, Date, Date, Int)] = []
         var colEnds: [Date] = []
@@ -951,43 +947,10 @@ private struct DayColumn: View {
 
     var body: some View {
         GeometryReader { geo in
-            let w = geo.size.width
             ZStack(alignment: .topLeading) {
-                Rectangle().fill(dropping ? Color.accentColor.opacity(0.08) : Color.clear)
-                    .contentShape(Rectangle())
-                    .onTapGesture(count: 2, coordinateSpace: .local) { p in
-                        // 双击空白：在这个时间新建（按半小时取整）
-                        let t = time(at: p.y)
-                        let m = Calendar.current.component(.minute, from: t)
-                        onCreate(t.addingTimeInterval(TimeInterval(-(m % 30) * 60)), nil)
-                    }
-                    // 手机上长按空白处（同系统「日历」）：在按住的时间新建，按 15 分钟取整
-                    .gesture(LongPressGesture(minimumDuration: 0.45)
-                        .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .local))
-                        .onEnded { v in
-                            guard case .second(true, let drag?) = v else { return }
-                            pressed.toggle()
-                            onCreate(time(at: drag.startLocation.y), nil)
-                        })
-                    .sensoryFeedback(.impact(weight: .medium), trigger: pressed)
-                ForEach(Array(layout().enumerated()), id: \.offset) { _, p in
-                    let colW = (w - 4) / CGFloat(p.cols)
-                    EventBlock(event: p.event, compact: p.height < 36, selected: selected == p.event,
-                               onOpen: { onOpen(p.event) }, onDelete: { onDelete(p.event) })
-                        .frame(width: max(colW - 2, 10), height: p.height - 1)
-                        .offset(x: 2 + CGFloat(p.col) * colW, y: p.top)
-                }
-                if Calendar.current.isDateInToday(day) {
-                    TimelineView(.everyMinute) { ctx in
-                        let y = CGFloat(ctx.date.timeIntervalSince(Calendar.current.startOfDay(for: day)) / 3600) * h
-                        ZStack(alignment: .leading) {
-                            Rectangle().fill(Color.red).frame(height: 1.5)
-                            Circle().fill(Color.red).frame(width: 8, height: 8).offset(x: -4)
-                        }
-                        .offset(y: y - 0.75)
-                        .allowsHitTesting(false)
-                    }
-                }
+                backdrop
+                eventBlocks(width: geo.size.width)
+                if Calendar.current.isDateInToday(day) { nowLine }
             }
             .dropDestination(for: String.self) { items, p in
                 guard let text = items.first?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return false }
@@ -997,6 +960,56 @@ private struct DayColumn: View {
         }
         .frame(maxWidth: .infinity)
         .overlay(alignment: .leading) { Rectangle().fill(Theme.hairline).frame(width: 0.5) }
+    }
+
+    /// 空白处：双击新建（按半小时取整）；手机上长按新建（同系统「日历」，按 15 分钟取整）
+    private var backdrop: some View {
+        let fill: Color = dropping ? Color.accentColor.opacity(0.08) : Color.clear
+        let press = LongPressGesture(minimumDuration: 0.45)
+            .sequenced(before: DragGesture(minimumDistance: 0, coordinateSpace: .local))
+            .onEnded { v in
+                guard case .second(true, let drag?) = v else { return }
+                pressed.toggle()
+                onCreate(time(at: drag.startLocation.y), nil)
+            }
+        return Rectangle().fill(fill)
+            .contentShape(Rectangle())
+            .onTapGesture(count: 2, coordinateSpace: .local) { p in
+                let t = time(at: p.y)
+                let m = Calendar.current.component(.minute, from: t)
+                onCreate(t.addingTimeInterval(TimeInterval(-(m % 30) * 60)), nil)
+            }
+            .gesture(press)
+            .sensoryFeedback(.impact(weight: .medium), trigger: pressed)
+    }
+
+    private func eventBlocks(width w: CGFloat) -> some View {
+        ForEach(Array(layout().enumerated()), id: \.offset) { _, p in
+            placedBlock(p, width: w)
+        }
+    }
+
+    private func placedBlock(_ p: Placed, width w: CGFloat) -> some View {
+        let colW: CGFloat = (w - 4) / CGFloat(p.cols)
+        let x: CGFloat = 2 + CGFloat(p.col) * colW
+        return EventBlock(event: p.event, compact: p.height < 36, selected: selected == p.event,
+                          onOpen: { onOpen(p.event) }, onDelete: { onDelete(p.event) })
+            .frame(width: max(colW - 2, 10), height: p.height - 1)
+            .offset(x: x, y: p.top)
+    }
+
+    /// 红线：现在
+    private var nowLine: some View {
+        TimelineView(.everyMinute) { ctx in
+            let secs: TimeInterval = ctx.date.timeIntervalSince(Calendar.current.startOfDay(for: day))
+            let y: CGFloat = CGFloat(secs / 3600) * h
+            ZStack(alignment: .leading) {
+                Rectangle().fill(Color.red).frame(height: 1.5)
+                Circle().fill(Color.red).frame(width: 8, height: 8).offset(x: -4)
+            }
+            .offset(y: y - 0.75)
+            .allowsHitTesting(false)
+        }
     }
 }
 
@@ -1272,55 +1285,6 @@ private struct EventPreview: View {
     }
 }
 
-/// 手机日视图日期条下面的一行快速新建：云端模式一句话让助理填好（参考忙闲），打开系统编辑界面确认；
-/// 本机模式点一下打开手动新建
-private struct EventQuickAdd: View {
-    let api: CloudAPI?
-    let store: EKEventStore
-    let onDraft: (CalendarEventDraft?) -> Void
-    @State private var text = ""
-    @State private var busy = false
-    @State private var errorText: String?
-
-    var body: some View {
-        HStack(spacing: 10) {
-            Image(systemName: busy ? "hourglass" : api == nil ? "plus.circle.fill" : "sparkles")
-                .foregroundStyle(Color.accentColor)
-            if api != nil {
-                TextField("一句话新建日程，例如：明天下午三点评审", text: $text)
-                    .submitLabel(.done)
-                    .onSubmit { Task { await run() } }
-                    .disabled(busy)
-            } else {
-                Button { onDraft(nil) } label: {
-                    Text("新建日程").foregroundStyle(Theme.secondaryInk).frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .buttonStyle(.plain)
-            }
-        }
-        .appFont(.subheadline)
-        .padding(.horizontal, 12).padding(.vertical, 8)
-        .background(RoundedRectangle(cornerRadius: 10).fill(Color.primary.opacity(0.05)))
-        .padding(.horizontal, 16).padding(.bottom, 8)
-        .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
-            Button("好", role: .cancel) {}
-        } message: { Text(errorText ?? "") }
-    }
-
-    private func run() async {
-        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let api, !t.isEmpty else { return }
-        busy = true
-        defer { busy = false }
-        do {
-            onDraft(try await EventAssistSheet.draft(api: api, store: store, text: t))
-            text = ""
-        } catch {
-            errorText = error.localizedDescription
-        }
-    }
-}
-
 private struct EventRow: View {
     let event: EKEvent
     let day: Date
@@ -1451,75 +1415,8 @@ struct CalendarEventDraft: Decodable {
         }
     }
 
-    private static func day(_ s: String) -> Date? {
-        let f = DateFormatter()
-        f.calendar = Calendar(identifier: .gregorian)
-        f.locale = Locale(identifier: "en_US_POSIX")
-        f.timeZone = .current
-        f.dateFormat = "yyyy-MM-dd"
-        return f.date(from: s)
-    }
-}
-
-/// 新建日程时让助理填写：一句话描述 → 服务器按时间、工作时间和忙闲推出时间地点 → 打开系统编辑界面检查后保存。
-/// 手机上的日历不一定都同步到了服务器，所以把接下来半个月本机日历的忙碌时段一起发过去。
-private struct EventAssistSheet: View {
-    let api: CloudAPI
-    let store: EKEventStore
-    let onDraft: (CalendarEventDraft) -> Void
-    @Environment(\.dismiss) private var dismiss
-    @State private var text = ""
-    @State private var busy = false
-    @State private var errorText: String?
-    @FocusState private var focused: Bool
-
-    private var trimmed: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    var body: some View {
-        NavigationStack {
-            Form {
-                Section {
-                    TextField("例如：下周二下午三点和张三评审方案，一小时，3 楼会议室", text: $text, axis: .vertical)
-                        .lineLimit(3...6)
-                        .focused($focused)
-                        .disabled(busy)
-                } footer: {
-                    Text("助理会参考你的日历和工作时间填好时间、地点，再打开编辑界面让你检查后保存。")
-                }
-                if let errorText {
-                    Section { Text(errorText).foregroundStyle(.red) }
-                }
-            }
-            .navigationTitle("助理填写")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    if busy {
-                        ProgressView()
-                    } else {
-                        Button("填写") { Task { await run() } }.disabled(trimmed.isEmpty)
-                    }
-                }
-            }
-            .onAppear { focused = true }
-        }
-        .presentationDetents([.medium, .large])
-    }
-
-    private func run() async {
-        busy = true
-        errorText = nil
-        defer { busy = false }
-        do {
-            onDraft(try await Self.draft(api: api, store: store, text: trimmed))
-        } catch {
-            errorText = error.localizedDescription
-        }
-    }
-
-    /// 让助理按一句话填好日程（带上之后两周的忙碌时段，免得排到冲突的时间）
-    static func draft(api: CloudAPI, store: EKEventStore, text: String) async throws -> CalendarEventDraft {
+    /// 云端模式：让助理按一句话填好（带上之后两周的忙碌时段，免得排到冲突的时间）
+    static func assist(api: CloudAPI, store: EKEventStore, text: String) async throws -> CalendarEventDraft {
         struct Interval: Encodable { let start: Int64; let end: Int64 }
         struct Body: Encodable { let text: String; let busy: [Interval] }
         struct Reply: Decodable { let draft: CalendarEventDraft }
@@ -1532,10 +1429,109 @@ private struct EventAssistSheet: View {
         let r = try await api.request("POST", "/calendar/draft", body: Body(text: text, busy: Array(intervals)), as: Reply.self, timeout: 90)
         return r.draft
     }
+
+    /// 今天页 / 「新建待办或日程」：助理判断是待办（给截止日期）还是日程（给表单）。
+    /// 没有日历权限时不带忙闲（待办用不到，也不为这一步弹权限）
+    enum Quick { case task(due: String?), event(CalendarEventDraft) }
+    static func quick(api: CloudAPI, store: EKEventStore, text: String) async throws -> Quick {
+        struct Interval: Encodable { let start: Int64; let end: Int64 }
+        struct Body: Encodable { let text: String; let busy: [Interval]; let classify = true }
+        struct Reply: Decodable { let kind: String; let due: String?; let draft: CalendarEventDraft? }
+        var intervals: [Interval] = []
+        if EKEventStore.authorizationStatus(for: .event) == .fullAccess {
+            let now = Date.now
+            let pred = store.predicateForEvents(withStart: now.addingTimeInterval(-86400), end: now.addingTimeInterval(16 * 86400), calendars: nil)
+            intervals = store.events(matching: pred)
+                .filter { !$0.isAllDay && $0.availability != .free && $0.status != .canceled }
+                .prefix(500)
+                .map { Interval(start: Int64($0.startDate.timeIntervalSince1970 * 1000), end: Int64($0.endDate.timeIntervalSince1970 * 1000)) }
+        }
+        let r = try await api.request("POST", "/calendar/draft", body: Body(text: text, busy: intervals), as: Reply.self, timeout: 90)
+        if r.kind == "task" { return .task(due: r.due) }
+        guard let d = r.draft else { throw URLError(.cannotParseResponse) }
+        return .event(d)
+    }
+
+    /// 本机模式（没有助理）：按规则认出日期（今天 / 明天 / 后天 / @周五 等）和钟点，其余文字当标题，一小时，
+    /// 打开系统新建界面让你补全
+    static func local(_ text: String, now: Date = .now) -> CalendarEventDraft {
+        var title = text
+        let cal = Calendar.current
+        var day = cal.startOfDay(for: now)
+        let todayStr = NoteTodo.today(now)
+        // 日期：@词 优先，其次句子里的「明天」「后天」「tomorrow」
+        if let r = title.range(of: #"@(\S+)"#, options: .regularExpression),
+           let d = NoteTodo.dateFromWord(String(title[r].dropFirst()), today: todayStr), let date = NoteTodo.localDate(d) {
+            day = date
+            title.removeSubrange(r)
+        } else {
+            for (w, n) in [("后天", 2), ("明天", 1), ("明早", 1), ("今天", 0), ("tomorrow", 1), ("today", 0)] {
+                if let r = title.range(of: w, options: .caseInsensitive) {
+                    day = cal.date(byAdding: .day, value: n, to: day) ?? day
+                    title.removeSubrange(r)
+                    break
+                }
+            }
+        }
+        // 钟点：15:30、3 点（半）、三点、3pm；下午 / 晚上 / pm 加 12 小时
+        let lower = text.lowercased()
+        let afternoon = ["下午", "晚上", "傍晚", "pm", "p.m."].contains { lower.contains($0) }
+        var hour: Int?, minute = 0
+        let nums: [Character: Int] = ["一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10]
+        func chinese(_ s: Substring) -> Int? {
+            if s == "十" { return 10 }
+            if s.hasPrefix("十") { return 10 + (nums[s.last!] ?? 0) }
+            if s.hasSuffix("十") { return (nums[s.first!] ?? 0) * 10 }
+            if s.count == 3, s.dropFirst().first == "十" { return (nums[s.first!] ?? 0) * 10 + (nums[s.last!] ?? 0) }
+            return s.count == 1 ? nums[s.first!] : nil
+        }
+        if let r = title.range(of: #"\d{1,2}\s*[:：]\s*\d{2}"#, options: .regularExpression) {
+            let parts = title[r].split(whereSeparator: { $0 == ":" || $0 == "：" }).map { $0.trimmingCharacters(in: .whitespaces) }
+            hour = Int(parts[0]); minute = Int(parts[1]) ?? 0
+            title.removeSubrange(r)
+        } else if let r = title.range(of: #"(\d{1,2}|[一二两三四五六七八九十]{1,3})\s*(点|點|时|時)(半|\d{1,2}\s*分?)?|\d{1,2}\s*(am|pm)"#, options: [.regularExpression, .caseInsensitive]) {
+            let m = title[r]
+            let digits = m.prefix { $0.isNumber }
+            let head = m.prefix { nums[$0] != nil }
+            hour = Int(String(digits)) ?? chinese(head)
+            if m.hasSuffix("半") { minute = 30 }
+            else if let mr = m.range(of: #"(点|點|时|時)\s*(\d{1,2})"#, options: .regularExpression),
+                    let v = Int(m[mr].filter(\.isNumber)) { minute = v }
+            title.removeSubrange(r)
+        } else if lower.contains("noon") || text.contains("中午") {
+            hour = 12
+        }
+        for w in ["上午", "下午", "晚上", "傍晚", "中午", "早上", "明早", "noon", " at ", "pm", "am"] {
+            title = title.replacingOccurrences(of: w, with: " ", options: .caseInsensitive)
+        }
+        title = title.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        var d = CalendarEventDraft()
+        d.title = title.isEmpty ? text : title
+        if var h = hour {
+            if afternoon && h < 12 { h += 12 }
+            let start = cal.date(bySettingHour: min(h, 23), minute: min(minute, 59), second: 0, of: day) ?? day
+            d.start = start.timeIntervalSince1970 * 1000
+            d.end = d.start! + 3600 * 1000
+        } else {
+            let start = cal.date(bySettingHour: 9, minute: 0, second: 0, of: day) ?? day
+            d.start = start.timeIntervalSince1970 * 1000
+            d.end = d.start! + 3600 * 1000
+        }
+        return d
+    }
+
+    private static func day(_ s: String) -> Date? {
+        let f = DateFormatter()
+        f.calendar = Calendar(identifier: .gregorian)
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = .current
+        f.dateFormat = "yyyy-MM-dd"
+        return f.date(from: s)
+    }
 }
 
 /// 系统的新建事件界面，默认放在系统设定的默认日历里；draft 是助理填好的内容
-private struct EventEditSheet: UIViewControllerRepresentable {
+struct EventEditSheet: UIViewControllerRepresentable {
     let store: EKEventStore
     let day: Date
     var draft: CalendarEventDraft? = nil

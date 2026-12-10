@@ -1,18 +1,11 @@
-// 表格公式、属性、模板：用例在 fixtures/*.json，iOS 的 TableFormula.swift / NoteProperties.swift / NoteTemplates.swift 对照同一组
+// 属性、模板：用例在 fixtures/*.json，iOS 的 NoteProperties.swift / NoteTemplates.swift 对照同一组
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { computeTablesInMarkdown, evaluateTable } from "../src/notes/formula";
 import { parseProperties, serializeProp, setFrontmatter } from "../src/notes/properties";
 import { dailyPath, formatDate, insertTemplate, noteSettings, renderTemplate } from "../src/notes/template";
 
 const load = (n: string) => JSON.parse(readFileSync(new URL(`./fixtures/${n}`, import.meta.url), "utf8"));
-
-test("表格公式", () => {
-  const F = load("table-formula.json");
-  for (const t of F.tables) assert.deepEqual(evaluateTable(t.rows, { today: F.today }), t.values, t.name);
-  for (const m of F.markdown) assert.equal(computeTablesInMarkdown(m.md, { today: F.today }), m.out);
-});
 
 test("属性", () => {
   const F = load("note-properties.json");

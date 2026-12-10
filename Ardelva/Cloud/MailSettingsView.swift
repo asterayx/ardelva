@@ -293,8 +293,8 @@ struct MailSettingsView: View {
     // MARK: 操作
 
     private func load() async {
-        guard cloud.isActive, let api = cloud.api else {
-            errorText = String(localized: "邮件待办需要开启云端模式（设置 → 云端 Agent）。")
+        guard let api = cloud.api else {
+            errorText = String(localized: "请先登录")
             return
         }
         do {

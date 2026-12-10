@@ -1,0 +1,146 @@
+package ai.ardelva.android;
+
+import android.Manifest;
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.webkit.WebView;
+import androidx.activity.EdgeToEdge;
+import androidx.activity.OnBackPressedCallback;
+import androidx.webkit.WebViewCompat;
+import androidx.webkit.WebViewFeature;
+import com.getcapacitor.BridgeActivity;
+import com.getcapacitor.CapConfig;
+import java.util.Collections;
+
+/**
+ * Ardelva Android 版：Capacitor 壳，直接加载用户设置的服务器（云端版或私有化地址）上的网页版。
+ *
+ * - 没设置服务器（或从「更换服务器」进来）时打开内置的连接页（`shell/index.html`）；
+ *   设置后启动时把服务器地址作为 Capacitor 的 server.url，网页版本永远和服务器一致，换地址不改代码。
+ * - 只有服务器那个源的页面注入 `window.ardelvaShell` 和 Capacitor 桥（见 {@link ShellPlugin}），
+ *   站外链接由 Capacitor 交给系统浏览器打开。
+ * - 返回键先在网页里后退，退到头时把 App 放到后台（不结束，WebSocket 能多保持一会儿）。
+ * - `ardelva://auth`（登录回调）交给 {@link ShellPlugin}；`ardelva://reload`、`ardelva://change-server`
+ *   来自连不上服务器时的提示页（`shell/offline.html`）和桌面快捷方式。
+ */
+public class MainActivity extends BridgeActivity {
+
+    static final String PREFS = "ardelva";
+    static final String KEY_SERVER = "server";
+    private static final String KEY_ASKED_NOTIFICATIONS = "askedNotifications";
+    /** 打开连接页（更换服务器） */
+    static final String EXTRA_CHANGE_SERVER = "ai.ardelva.android.CHANGE_SERVER";
+    /** 点通知时要打开的站内路径 */
+    static final String EXTRA_OPEN_PATH = "ai.ardelva.android.OPEN_PATH";
+
+    /** 这次加载的服务器源；null 表示显示连接页 */
+    private String server;
+
+    static SharedPreferences prefs(Context c) {
+        return c.getSharedPreferences(PREFS, MODE_PRIVATE);
+    }
+
+    static String savedServer(Context c) {
+        return prefs(c).getString(KEY_SERVER, null);
+    }
+
+    String server() {
+        return server;
+    }
+
+    /** 重新启动界面：change 为 true 时显示连接页，否则打开保存的服务器 */
+    static void restart(Context c, boolean change) {
+        Intent i = Intent.makeRestartActivityTask(new ComponentName(c, MainActivity.class));
+        if (change) i.putExtra(EXTRA_CHANGE_SERVER, true);
+        c.startActivity(i);
+    }
+
+    static String versionName(Context c) {
+        try {
+            String v = c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionName;
+            return v == null ? "" : v;
+        } catch (PackageManager.NameNotFoundException e) {
+            return "";
+        }
+    }
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        registerPlugin(ShellPlugin.class);
+        Intent intent = getIntent();
+        boolean change = intent != null && intent.getBooleanExtra(EXTRA_CHANGE_SERVER, false);
+        server = change ? null : savedServer(this);
+        CapConfig.Builder b = new CapConfig.Builder(this)
+            .setAppendedUserAgentString("Ardelva-Android/" + versionName(this))
+            // 服务器连不上或返回错误时显示提示页（重试、更换服务器）
+            .setErrorPath("offline.html");
+        if (server != null) {
+            b.setServerUrl(server);
+        }
+        config = b.create();
+        super.onCreate(savedInstanceState);
+        EdgeToEdge.enable(this);
+        if (bridge == null) return;
+
+        WebView webView = bridge.getWebView();
+        if (server != null && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+            // 网页据此知道自己在壳里（server/web/lib/shell.ts），只注入服务器那个源
+            String script =
+                "if(!window.ardelvaShell)Object.defineProperty(window,'ardelvaShell',{value:Object.freeze({platform:'android',version:" +
+                Shell.js(versionName(this)) +
+                "})});";
+            WebViewCompat.addDocumentStartJavaScript(webView, script, Collections.singleton(server));
+        }
+
+        getOnBackPressedDispatcher().addCallback(
+            this,
+            new OnBackPressedCallback(true) {
+                @Override
+                public void handleOnBackPressed() {
+                    if (webView.canGoBack()) webView.goBack();
+                    else moveTaskToBack(true);
+                }
+            }
+        );
+
+        if (server != null) askNotificationPermission();
+    }
+
+    /** Android 13 起发通知要用户同意；连上服务器后问一次 */
+    private void askNotificationPermission() {
+        if (Build.VERSION.SDK_INT < 33) return;
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return;
+        SharedPreferences p = prefs(this);
+        if (p.getBoolean(KEY_ASKED_NOTIFICATIONS, false)) return;
+        p.edit().putBoolean(KEY_ASKED_NOTIFICATIONS, true).apply();
+        requestPermissions(new String[] { Manifest.permission.POST_NOTIFICATIONS }, 1);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        // 启动时 BridgeActivity 也会用启动它的 Intent 调这里，那时已经按它打开了，不再重启
+        boolean launch = intent == getIntent();
+        Uri data = intent == null ? null : intent.getData();
+        boolean ardelva = data != null && "ardelva".equals(data.getScheme());
+        if (!launch && intent != null) {
+            if (intent.getBooleanExtra(EXTRA_CHANGE_SERVER, false) || (ardelva && "change-server".equals(data.getHost()))) {
+                restart(this, true);
+                return;
+            }
+            if (ardelva && "reload".equals(data.getHost())) {
+                restart(this, false);
+                return;
+            }
+        } else if (launch && ardelva && "change-server".equals(data.getHost()) && server != null) {
+            restart(this, true);
+            return;
+        }
+        super.onNewIntent(intent);
+    }
+}

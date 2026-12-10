@@ -4,7 +4,7 @@ import Foundation
 /// 快捷指令 / Siri：翻译文本。不打开 App，直接返回译文，可以接在其他快捷指令后面。
 struct TranslateTextIntent: AppIntent {
     static var title: LocalizedStringResource = "翻译文本"
-    static var description = IntentDescription("用你在 Ardelva 里配置的大模型翻译一段文字。")
+    static var description = IntentDescription("用 Ardelva 服务器上配置的大模型翻译一段文字。")
 
     @Parameter(title: "文本", inputOptions: String.IntentInputOptions(multiline: true))
     var text: String
@@ -17,9 +17,9 @@ struct TranslateTextIntent: AppIntent {
     }
 
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
-        guard let cfg = SharedConfig.load(), let p = cfg.translateProvider else { throw SharedConfigError.notConfigured }
+        let settings = SharedConfig.load()?.settings
         let out = try await Translator.translate(text, target: TranslateLanguage.find(target.rawValue),
-                                                 provider: p, apiKey: Keychain.get(p.keychainKey) ?? "")
+                                                 providerID: settings?.translateProviderID)
         return .result(value: out, dialog: IntentDialog(stringLiteral: out))
     }
 }
@@ -33,8 +33,7 @@ struct AskAssistantIntent: AppIntent {
     var question: String
 
     func perform() async throws -> some IntentResult & ReturnsValue<String> & ProvidesDialog {
-        guard let cfg = SharedConfig.load(), let p = cfg.currentProvider else { throw SharedConfigError.notConfigured }
-        let out = try await QuickAsk.ask(question, provider: p, apiKey: Keychain.get(p.keychainKey) ?? "")
+        let out = try await QuickAsk.ask(question)
         return .result(value: out, dialog: IntentDialog(stringLiteral: out))
     }
 }

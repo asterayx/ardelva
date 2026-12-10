@@ -5,8 +5,17 @@ import "../styles.css";
 import "./embed.css";
 import { useLayoutEffect, useState } from "react";
 import { createRoot } from "react-dom/client";
-import { Markdown, MarkdownHost } from "../markdown/Markdown";
+import { createElement } from "react";
+import { Markdown, MarkdownHost, chartBlock } from "../markdown/Markdown";
+import { ChartBlock } from "../ui/Chart";
+import { tableHost, useTablesVersion } from "../lib/tables";
 import { applyLook, interceptLinks, post, reportHeight, type Look } from "./bridge";
+import { apiReply, installFetchShim } from "./apiBridge";
+
+// 回复里的 ```chart 块：和网页一样画图。取数的 /api/tables/chart 交给 App 转给服务器；「打开表格」交给 App
+installFetchShim();
+chartBlock.render = (source) => createElement(ChartBlock, { source, delay: 400, copy: true });
+tableHost.open = (href) => post("nav", { href });
 
 const host = {
   copy: (text: string) => post("copy", { text }),
@@ -41,6 +50,9 @@ Object.assign(window, {
     render: (text: string) => { pending = text; setText(text); },
     look: (l: Look) => applyLook(l),
     tap,
+    apiReply,
+    /// 服务器上的表格变了（App 收到 tables_changed）：图重新取数
+    changed: (tableId: string | null) => useTablesVersion.getState().bump(tableId),
   },
 });
 post("ready");

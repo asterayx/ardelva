@@ -63,8 +63,21 @@ final class NotesStore {
     var syncError: String?
     /// 上次同步冲突时另存的副本（提示可以点开它，对照后合并、删除）
     var syncConflictPath: String?
+    /// 本机一下子少了很多文件（文件夹被清空、被别的 App 移走等）：先不在服务器上删除，等用户确认
+    var pendingMassDelete: Int?
+    @ObservationIgnored private var allowMassDelete = false
 
     @ObservationIgnored private var state = SyncState()
+    /// 最近改名 / 移动过的路径（旧 → 新）：打开着的页面据此跟到新位置，不退回列表
+    @ObservationIgnored private(set) var movedPaths: [String: String] = [:]
+
+    /// 旧路径现在在哪里（连续改名时一路跟过去）
+    func currentPath(_ old: String) -> String? {
+        var p = old
+        var seen = Set<String>()
+        while let n = movedPaths[p], !seen.contains(p) { seen.insert(p); p = n }
+        return p == old ? nil : (exists(p) ? p : nil)
+    }
     @ObservationIgnored private var again = false
     @ObservationIgnored private var syncTask: Task<Void, Never>?
     @ObservationIgnored private var hashCache: [String: (size: Int, mtime: Date, hash: String)] = [:]
@@ -188,7 +201,7 @@ final class NotesStore {
 
     /// 用服务器的列表重排本地的最近打开：服务器上的在前（笔记 id 按同步状态对应到本地路径），只在本机记过的接在后面
     func applyRecent(_ items: [RecentItem]) {
-        guard cloud?.isActive == true else { return }
+        guard cloud?.api != nil else { return }
         var paths: [String] = []
         var seen = Set<String>()
         for it in items where it.kind == "note" {
@@ -270,46 +283,36 @@ final class NotesStore {
         return (path, cursor)
     }
 
-    /// 首页用的今日手帐：(路径, 关联对话用的 id)。云端模式由服务器建（和网页同一篇，id 是服务器的笔记 id），本机模式直接建文件、id 用路径
+    /// 首页用的今日手帐：(路径, 关联对话用的 id)。由服务器建（和网页同一篇，id 是服务器的笔记 id）
     func today(_ s: NoteTemplates.Settings) async throws -> MessageContext.NoteRef {
-        if let api = cloudAPI {
-            struct R: Decodable { var note: CloudNoteMeta }
-            let r: R = try await api.request("POST", "/notes/today")
-            if !exists(r.note.path) { await sync() }
-            return .init(id: r.note.id, path: r.note.path)
-        }
-        let p = try openDaily(s).path
-        return .init(id: p, path: p)
+        guard let api = cloudAPI else { throw CloudError.notConfigured }
+        struct R: Decodable { var note: CloudNoteMeta }
+        let r: R = try await api.request("POST", "/notes/today")
+        if !exists(r.note.path) { await sync() }
+        return .init(id: r.note.id, path: r.note.path)
     }
 
     /// 首页说的话记进今天手帐的「随心聊」，返回记到的那篇
     func jot(_ text: String, _ s: NoteTemplates.Settings) async throws -> MessageContext.NoteRef {
-        if let api = cloudAPI {
-            struct B: Encodable { var text: String }
-            struct R: Decodable { var note: CloudNoteMeta }
-            let r: R = try await api.request("POST", "/notes/journal", body: B(text: text))
-            scheduleSync()
-            return .init(id: r.note.id, path: r.note.path)
-        }
-        let p = try openDaily(s).path
-        try write(p, NoteJournal.append(read(p), text: text, time: NoteJournal.time(), heading: NoteJournal.chatHeading, lang: s.lang))
-        return .init(id: p, path: p)
+        guard let api = cloudAPI else { throw CloudError.notConfigured }
+        struct B: Encodable { var text: String }
+        struct R: Decodable { var note: CloudNoteMeta }
+        let r: R = try await api.request("POST", "/notes/journal", body: B(text: text))
+        scheduleSync()
+        return .init(id: r.note.id, path: r.note.path)
     }
 
     /// 快速添加的待办记进今天手帐的「随手记」（「- [ ] 事项 📅 日期」），返回记到的那篇
-    func addTask(_ text: String, due: String?, _ s: NoteTemplates.Settings) async throws -> String {
-        if let api = cloudAPI {
-            // 云端模式由服务器写（同网页），避免本机副本还没同步到今天手帐时写出冲突
-            struct B: Encodable { var text: String; var due: String? }
-            struct R: Decodable { var note: CloudNoteMeta }
-            let r: R = try await api.request("POST", "/notes/tasks/add", body: B(text: text, due: due))
-            scheduleSync()
-            return r.note.path
-        }
-        let p = try await today(s).path
-        let line = "- [ ] " + text + (due.map { " 📅 " + $0 } ?? "")
-        try write(p, NoteJournal.appendItem(read(p), item: [line], lang: s.lang))
-        return p
+    /// 返回写进去的那一行的到期日（规则认不出的日期由服务器问模型，所以要看服务器写了什么）；
+    /// due 和服务器都没认出日期时用 defaultDue（今天页：今天）
+    func addTask(_ text: String, due: String?, defaultDue: String? = nil, _ s: NoteTemplates.Settings) async throws -> String? {
+        guard let api = cloudAPI else { throw CloudError.notConfigured }
+        // 由服务器写（同网页），避免本机副本还没同步到今天手帐时写出冲突
+        struct B: Encodable { var text: String; var due: String?; var defaultDue: String? }
+        struct R: Decodable { var line: String }
+        let r: R = try await api.request("POST", "/notes/tasks/add", body: B(text: text, due: due, defaultDue: defaultDue), timeout: 30)
+        scheduleSync()
+        return r.line.range(of: #"📅 \d{4}-\d{2}-\d{2}$"#, options: .regularExpression).map { String(r.line[$0].suffix(10)) }
     }
 
     /// 新建笔记后光标放到哪里（按路径，打开时取走）
@@ -317,53 +320,19 @@ final class NotesStore {
     /// 打开后滚到哪里（UTF-16 偏移；从待办列表打开时用）
     @ObservationIgnored var pendingOffset: [String: Int] = [:]
 
-    /// 放进默认模板：云端模式由服务器放（服务器记着放过哪些，新加的默认模板会补上一次）；本机模式记着放过的名字，
-    /// 第一次用时模板文件夹已经存在就不放（用户有自己的模板）
+    /// 放进默认模板：由服务器放（服务器记着放过哪些，新加的默认模板会补上一次）
     func seedTemplatesIfNeeded(_ s: NoteTemplates.Settings) async {
-        if let cloud, cloud.isActive, let api = cloud.api {
-            // v6：服务器把过时的默认模板（待办、会议记录、读书笔记、周回顾、文章）移进回收站，补上新的默认模板，
-            // 日记模板补上「随心聊」一节，再调用一次
-            let key = "notes.templatesSeeded.v6." + api.base
-            guard !UserDefaults.standard.bool(forKey: key) else { return }
+        guard let api = cloud?.api else { return }
+        // v6：服务器把过时的默认模板（待办、会议记录、读书笔记、周回顾、文章）移进回收站，补上新的默认模板，
+        // 日记模板补上「随心聊」一节，再调用一次
+        let key = "notes.templatesSeeded.v6." + api.base
+        guard !UserDefaults.standard.bool(forKey: key) else { return }
+        await sync()
+        do {
+            try await api.perform("POST", "/notes/seed-templates")
+            UserDefaults.standard.set(true, forKey: key)
             await sync()
-            do {
-                try await api.perform("POST", "/notes/seed-templates")
-                UserDefaults.standard.set(true, forKey: key)
-                await sync()
-            } catch {}
-            return
-        }
-        // 以前放进去的日记模板只有「随手记」：补上「随心聊」（只做一次）
-        let chatKey = "notes.dailyChatSection.local"
-        if !UserDefaults.standard.bool(forKey: chatKey) {
-            UserDefaults.standard.set(true, forKey: chatKey)
-            let p = NoteTemplates.templatePath(s, s.dailyTemplate)
-            if exists(p) {
-                let old = read(p), next = NoteJournal.withChatSection(old)
-                if next != old { try? write(p, next, sync: false) }
-            }
-        }
-        let namesKey = "notes.templatesSeededNames.local"
-        let seeded = UserDefaults.standard.stringArray(forKey: namesKey)
-        // 一个笔记库只放一种语言的默认模板：以前放过哪种语言的就接着用那种（切换语言后不会再放一套另一种语言的）
-        let zhNames = NoteTemplates.defaults.map(\.name), enNames = NoteTemplates.defaultsEn.map(\.name)
-        let chosen = (seeded ?? []).contains(where: { zhNames.contains($0) }) ? NoteTemplates.defaults
-            : (seeded ?? []).contains(where: { enNames.contains($0) }) ? NoteTemplates.defaultsEn : NoteTemplates.defaultSet(s.lang)
-        let all = chosen.map(\.name)
-        if seeded == nil {
-            let folder = NotePaths.key(s.templateFolder)
-            if items.contains(where: { NotePaths.key($0.path) == folder || NotePaths.key($0.path).hasPrefix(folder + "/") }) {
-                UserDefaults.standard.set(all, forKey: namesKey)
-                return
-            }
-        }
-        let done = Set(seeded ?? [])
-        guard all.contains(where: { !done.contains($0) }) else { return }
-        for t in chosen where !done.contains(t.name) {
-            let p = NoteTemplates.templatePath(s, t.name)
-            if !exists(p) { try? write(p, t.content, sync: false) }
-        }
-        UserDefaults.standard.set(Array(done.union(all)), forKey: namesKey)
+        } catch {}
     }
 
     // MARK: 待办
@@ -501,6 +470,8 @@ final class NotesStore {
             : (NotePaths.isMarkdown(from) ? [(from, to)] : [])
         try fm.createDirectory(at: url(to).deletingLastPathComponent(), withIntermediateDirectories: true)
         try fm.moveItem(at: url(from), to: url(to))
+        movedPaths[from] = to
+        for (o, n) in moved { movedPaths[o] = n }
         reload()
         for (o, n) in moved { try? relink(old: o, new: n) }
         scheduleSync(after: 1)
@@ -529,12 +500,19 @@ final class NotesStore {
 
     /// 对话关联的笔记现在在哪：先按服务器 id 找（改过名也能找到），再按路径
     func localPath(for subject: ConversationSubject) -> String? {
+        // 表格页里开始的对话关联的是表格，不是笔记
+        guard subject.kind != "table" else { return nil }
         if let e = state.entries[subject.id], exists(e.path) { return e.path }
         return exists(subject.path) ? subject.path : nil
     }
 
-    /// 已登录云端时的接口（回收站、历史版本用）
-    var cloudAPI: CloudAPI? { cloud?.isActive == true ? cloud?.api : nil }
+    /// 服务器接口（回收站、历史版本用）；没登录时为 nil
+    var cloudAPI: CloudAPI? { cloud?.api }
+
+    /// 服务器上的笔记 id 对应的本地路径（表格里关联的笔记等；还没同步下来时为 nil）
+    func path(forServerId id: String) -> String? {
+        state.entries[id.uppercased()]?.path
+    }
 
     /// 一篇笔记在服务器上的 id（还没同步上去时为 nil）
     func serverId(_ path: String) -> String? {
@@ -662,7 +640,7 @@ final class NotesStore {
     // MARK: 同步
 
     func scheduleSync(after seconds: Double = 0) {
-        guard cloud?.isActive == true else { return }
+        guard cloud?.api != nil else { return }
         // 只取消还在等待的那次；已经开始的同步不能取消：上传到一半取消时服务器可能已经收下了，
         // 本机却没记下新的版本号，下次上传就会把自己上一版当成别处的修改（冲突副本、同一句话出现好几个版本）。
         // 正在同步时再调用 sync() 会让它做完这一轮再来一轮
@@ -678,14 +656,18 @@ final class NotesStore {
     private var failStreak = 0
 
     func sync() async {
-        guard let cloud, cloud.isActive, let api = cloud.api else { return }
+        guard let cloud, let api = cloud.api else { return }
         if isSyncing { again = true; return }
         isSyncing = true
         defer { isSyncing = false }
-        // 换了服务器或账号：从头同步（不删除本地文件，按路径对上）
+        // 换了服务器或账号：从头同步。上一个账号的笔记不能传到新账号里：整个文件夹挪到一边留作备份，
+        // 新账号的笔记重新下载。第一次同步（以前没登录过）时本机已有的笔记照常上传
         let account = api.base + "|" + (cloud.token.split(separator: "~").first.map(String.init) ?? "")
         if state.account != account {
+            if !state.account.isEmpty { setAsidePreviousAccount() }
             state = SyncState(seq: 0, entries: [:], account: account)
+            hashCache = [:]
+            pendingMassDelete = nil
         }
         repeat {
             again = false
@@ -707,6 +689,42 @@ final class NotesStore {
         } while again
         saveState()
         reload()
+    }
+
+    /// 上一个账号的笔记挪到「文稿/笔记（上一个账号 日期）」，不同步、不删除
+    private func setAsidePreviousAccount() {
+        guard let names = try? fm.contentsOfDirectory(atPath: root.path), !names.filter({ !$0.hasPrefix(".") }).isEmpty else { return }
+        let stamp = Date().formatted(.iso8601.year().month().day().dateSeparator(.dash))
+        let base = root.deletingLastPathComponent()
+        var dest = base.appendingPathComponent(String(localized: "笔记（上一个账号 \(stamp)）"), isDirectory: true)
+        var n = 2
+        while fm.fileExists(atPath: dest.path) {
+            dest = base.appendingPathComponent(String(localized: "笔记（上一个账号 \(stamp)）") + " \(n)", isDirectory: true)
+            n += 1
+        }
+        do {
+            try fm.moveItem(at: root, to: dest)
+            try fm.createDirectory(at: root, withIntermediateDirectories: true)
+            syncError = String(localized: "换了账号：上一个账号的笔记已移到「文件」App 里的「\(dest.lastPathComponent)」")
+        } catch {
+            syncError = String(localized: "换了账号，但没能把上一个账号的笔记移开：\(error.localizedDescription)")
+        }
+        reload()
+    }
+
+    /// 确认把本机删掉的那些文件也从服务器上删除（进回收站，30 天内可恢复）
+    func confirmMassDelete() {
+        allowMassDelete = true
+        pendingMassDelete = nil
+        scheduleSync()
+    }
+
+    /// 不删除：从服务器重新下载本机少了的文件
+    func restoreMissing() {
+        pendingMassDelete = nil
+        state.seq = 0
+        saveState()
+        scheduleSync()
     }
 
     private func saveState() {
@@ -786,6 +804,7 @@ final class NotesStore {
             if let e, e.path != m.path, local[e.path] != nil, local[m.path] == nil {
                 try? fm.createDirectory(at: url(m.path).deletingLastPathComponent(), withIntermediateDirectories: true)
                 if (try? fm.moveItem(at: url(e.path), to: url(m.path))) != nil {
+                    movedPaths[e.path] = m.path
                     local[m.path] = local[e.path].map { var x = $0; x.path = m.path; return x }
                     local[e.path] = nil
                     hashCache[e.path] = nil
@@ -803,7 +822,10 @@ final class NotesStore {
             let localHash = it.flatMap { hash(m.path, $0) }
             let unchanged = it == nil || localHash == m.hash || (cur != nil && localHash == cur!.hash)
             if unchanged {
-                if localHash != m.hash { try await download(m, api) }
+                if localHash != m.hash {
+                    // 下载期间本机又改了（或新建了）这个文件：不覆盖，留给上传时三方合并
+                    guard try await download(m, api, expectLocal: localHash) else { continue }
+                }
                 setEntry(m)
             } else if cur == nil {
                 // 本机同一路径有一个没同步过的文件，内容不一样：上传时由服务器合并或另存副本
@@ -813,15 +835,23 @@ final class NotesStore {
         state.seq = ch.seq
     }
 
-    private func download(_ m: CloudNoteMeta, _ api: CloudAPI) async throws {
+    /// 下载并写到本机。expectLocal：开始下载时本机文件的哈希（nil = 没有这个文件）；写入前本机已经变了就不写，返回 false
+    @discardableResult
+    private func download(_ m: CloudNoteMeta, _ api: CloudAPI, expectLocal: String?? = .none) async throws -> Bool {
+        let data: Data
         if m.kind == "md" {
             struct R: Decodable { var content: String? }
             let r: R = try await api.request("GET", "/notes/file?id=\(m.id)")
-            try writeLocal(m.path, data: Data((r.content ?? "").utf8))
+            data = Data((r.content ?? "").utf8)
         } else {
-            let d = try await api.raw("GET", "/notes/raw?id=\(m.id)&download=1", timeout: 300)
-            try writeLocal(m.path, data: d)
+            data = try await api.raw("GET", "/notes/raw?id=\(m.id)&download=1", timeout: 300)
         }
+        if case .some(let expected) = expectLocal {
+            let now = (try? Data(contentsOf: url(m.path))).map(Self.sha256)
+            if now != expected { return false }
+        }
+        try writeLocal(m.path, data: data)
+        return true
     }
 
     // MARK: 上传
@@ -841,6 +871,16 @@ final class NotesStore {
         let localKeys = Set(local.keys.map(NotePaths.key))
         let missing = state.entries.values.filter { !localKeys.contains(NotePaths.key($0.path)) }
 
+        // 一下子少了很多（超过 20 个且超过一半）：多半不是用户一个个删的，先不在服务器上删除，等确认
+        let removals = missing.filter { e in e.kind == "dir" || !newFiles.contains(where: { !$0.isDir && hashes[$0.path] == e.hash }) }
+        let mass = removals.count >= 20 && removals.count * 2 > state.entries.count
+        if mass && !allowMassDelete {
+            pendingMassDelete = removals.count
+        }
+        let holdDeletes = mass && !allowMassDelete
+        if !mass { pendingMassDelete = nil }
+        defer { if !holdDeletes { allowMassDelete = false } }
+
         // 消失的文件：有内容相同的新文件 → 改名；否则删除
         for e in missing {
             try Task.checkCancellation()
@@ -853,6 +893,7 @@ final class NotesStore {
                 if !r.relinked.isEmpty { again = true }   // 服务器改了别的笔记里的链接，再拉一次
                 continue
             }
+            if holdDeletes { continue }
             do {
                 let q = e.kind == "dir" ? "id=\(e.id)" : "id=\(e.id)&baseRev=\(e.rev)"
                 let _: DeleteResult = try await api.request("DELETE", "/notes/file?\(q)")

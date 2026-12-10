@@ -12,6 +12,7 @@ import type { ConversationSubject, MessageContext } from "../../src/protocol";
 import { useStore } from "../lib/store";
 import { sync } from "../lib/sync";
 import { toolIcon, toolSubject, toolTitle, webExecutable, runWebTool } from "../lib/tools";
+import { runShellTool, shellExecutable } from "../lib/shellTools";
 import { kindOf, process, type Draft } from "../lib/attachments";
 import { Markdown } from "../markdown/Markdown";
 import { SaveToNote } from "./notes/SaveToNote";
@@ -20,6 +21,7 @@ import { ClipContext } from "../lib/clipContext";
 import { clipFile, clipLabel } from "../lib/clip";
 import { AuthImage, Lightbox, Modal, TopBar, errorText, formatSize, useConfirm } from "./common";
 import { t } from "../lib/i18n";
+import { sendAcked, sendFailed, sendStarted } from "../lib/timing";
 import symbol from "../symbol.svg";
 
 const EMPTY: ChatMessage[] = [];
@@ -85,7 +87,9 @@ export async function sendChat(o: {
         }
       }
     }
-    await API.send(convId, msg);
+    sendStarted(convId);
+    const r = await API.send(convId, msg).catch((e) => { sendFailed(convId); throw e; });
+    sendAcked(convId, !!r.queued);
   } catch (e) {
     useStore.getState().upsertMessage(convId, {
       ...msg, id: newID(), role: "assistant", text: t("发送失败：{error}", { error: errorText(e) }), isError: true, attachments: null, createdAt: Date.now(),
@@ -152,10 +156,16 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
 
+  // 工具结果表：只在工具消息变了时换新的，流式输出时其他消息行（memo）就不用跟着重绘
+  const resultsRef = useRef<{ list: ChatMessage[]; map: Map<string, ChatMessage> }>({ list: [], map: new Map() });
   const results = useMemo(() => {
-    const m = new Map<string, ChatMessage>();
-    for (const x of messages) if (x.role === "tool" && x.toolCallId) m.set(x.toolCallId, x);
-    return m;
+    const list = messages.filter((x) => x.role === "tool" && x.toolCallId);
+    const prev = resultsRef.current;
+    if (list.length === prev.list.length && list.every((x, i) => x === prev.list[i])) return prev.map;
+    const map = new Map<string, ChatMessage>();
+    for (const x of list) map.set(x.toolCallId!, x);
+    resultsRef.current = { list, map };
+    return map;
   }, [messages]);
   const callIds = useMemo(() => new Set(messages.flatMap((m) => m.toolCalls.map((c) => c.id))), [messages]);
   const queued = (run?.queued ?? []).filter((q) => !messages.some((m) => m.id === q.id));
@@ -423,6 +433,7 @@ function ApprovalCard({ convId, p }: { convId: string; p: PendingCall }) {
 /// 服务器把设备工具交给了哪台设备（deviceName）；旧数据没有时按手机说
 function callHint(p: PendingCall, canRun: boolean): string {
   const device = p.deviceName;
+  if (canRun && p.deviceId && p.deviceId === sync.sessionId) return t("这一步要在这台设备上执行，需要你确认。");
   if (canRun) return device ? t("这一步原本由「{device}」执行，也可以在这台设备上完成。", { device }) : t("这一步原本由手机执行，也可以在这台设备上完成。");
   return device ? t("这一步需要在「{device}」上完成：打开那台设备上的 Ardelva 就会继续。", { device }) : t("这一步需要在手机上完成：打开那台设备上的 Ardelva 就会继续。");
 }
@@ -430,7 +441,9 @@ function callHint(p: PendingCall, canRun: boolean): string {
 function ClientCallCard({ convId, p }: { convId: string; p: PendingCall }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const canRun = webExecutable.has(p.name);
+  // App 壳里由壳执行（不受网页剪贴板权限、弹窗拦截限制），否则用网页能力
+  const inShell = shellExecutable(p.name);
+  const canRun = inShell || webExecutable.has(p.name);
   const finish = async (text: string, isError: boolean) => {
     await API.toolResult(convId, p.callId, text, isError);
     useStore.getState().markHandled(p.callId);
@@ -438,7 +451,7 @@ function ClientCallCard({ convId, p }: { convId: string; p: PendingCall }) {
   const runHere = async () => {
     setBusy(true);
     setError(null);
-    try { await finish(await runWebTool(p.name, p.arguments), false); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
+    try { await finish(await (inShell ? runShellTool : runWebTool)(p.name, p.arguments), false); } catch (e) { setError(errorText(e)); } finally { setBusy(false); }
   };
   const skip = async () => {
     setBusy(true);

@@ -1,6 +1,6 @@
 // 笔记页：实时预览编辑器 + 反向链接、大纲、助理侧栏。文件树在侧栏「知识库」下面（ui/notes/Tree.tsx）。
 // 没打开笔记时（/notes）是知识库首页：全文搜索、标签、空库说明；手机上文件树在侧栏抽屉里。
-import { lang, t } from "../lib/i18n";
+import { keys, lang, t } from "../lib/i18n";
 import { EditorView } from "@codemirror/view";
 import { OPEN_EVENT as PROPS_OPEN_EVENT } from "./notes/Properties";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -12,7 +12,7 @@ import {
   RefreshCw, Smile,
 } from "lucide-react";
 import { undo, redo } from "@codemirror/commands";
-import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
+import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, openAttachment, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
 import { HtmlCard, HtmlViewer, isHtmlFile } from "./HtmlPreview";
 import { saveBlob } from "../lib/api";
 import { PdfExportsAPI, floatTip, usePdfExports, type PdfExport } from "../lib/pdfExports";
@@ -28,6 +28,8 @@ import { MeetingsAPI, meetingOfNote, useMeetings } from "../lib/meetings";
 import { useStore } from "../lib/store";
 import { useSuggestions } from "../lib/suggestions";
 import { HomeTree, RowMenu, revealFolder, treeActions } from "./notes/Tree";
+import { KnowledgeShortcuts } from "./notes/KnowledgeShortcuts";
+import { inFolder, useSpecialFolders } from "./notes/special";
 import { NoteIcon, registerIconEditor } from "./notes/NoteIcon";
 import { useSidebar } from "../lib/sidebar";
 import type { TaskItem } from "../lib/todo";
@@ -42,6 +44,7 @@ import { parentKey, parentTarget, withParent, type PageEntry } from "../../src/n
 import { linkKey } from "../../src/notes/paths";
 import { DEFAULT_TEMPLATES, DEFAULT_TEMPLATES_EN } from "../../src/notes/template";
 import { existsIn, localName } from "../../src/notes/lang";
+import { NoteTableLinks } from "./TableLinks";
 import {
   TagsPanel, TemplatePicker, insertFromTemplate, notesWithTag, renderFromTemplate, setPendingCursor, setPendingLine,
   templatesIn, todayPath, useNoteSettings,
@@ -57,6 +60,9 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const loadError = useNotes((s) => s.error);
   const notes = useMemo(() => Object.values(notesMap), [notesMap]);
   const note = id ? notesMap[id] : undefined;
+  // 模板、技能文件夹不在文件树里：面包屑点它们回到各自的管理页
+  const special = useSpecialFolders();
+  const openFolder = (dir: string) => (inFolder(dir, special.templates) ? navigate("/templates") : inFolder(dir, special.skills) ? navigate("/skills") : revealFolder(dir));
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<{ note: NoteMeta; snippet: string }[] | null>(null);
   const [saveState, setSaveState] = useState<{ s: SaveState; msg?: string }>({ s: "saved" });
@@ -317,7 +323,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       void cachedText(file).then((html) => setWebFile({ note: file, html })).catch((e) => setError(t("打不开：{error}", { error: errorText(e) })));
       return;
     }
-    if (file) { void cachedRaw(file).then((u) => window.open(u, "_blank")); return; }
+    if (file) { void openAttachment(file).catch((e) => setError(t("打不开：{error}", { error: errorText(e) }))); return; }
     const p = normalizePath(target);
     if (!p) return;
     setNewPage({ name: baseName(p), dir: note ? parentDir(note.path) : "", linkDir: parentDir(p) || null, parent: note?.kind === "md" ? note : null });
@@ -383,7 +389,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   };
   const commands = (): Command[] => {
     const list: Command[] = [
-      { id: "switch", label: t("快速打开笔记"), hint: "⌘O", icon: <Search size={15} />, run: () => setPalette("switch") },
+      { id: "switch", label: t("快速打开笔记"), hint: keys("⌘O"), icon: <Search size={15} />, run: () => setPalette("switch") },
       { id: "new", label: t("新建页面"), icon: <FilePlus size={15} />, run: () => setNewPage({ name: "", dir: note ? parentDir(note.path) : "" }) },
       { id: "folder", label: t("新建文件夹"), icon: <FolderPlus size={15} />, run: () => treeActions.newFolder("") },
       { id: "search", label: t("全文搜索"), icon: <Search size={15} />, run: () => { if (id) navigate("/notes"); setTimeout(() => searchBox.current?.focus(), 60); } },
@@ -399,8 +405,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
         list.push(
           { id: "outline", label: t("显示 / 隐藏大纲"), icon: <ListTree size={15} />, run: toggleOutline },
           { id: "reading", label: reading ? t("切换到编辑") : t("切换到阅读模式"), icon: reading ? <Pencil size={15} /> : <BookOpen size={15} />, run: () => setReading((r) => !r) },
-          { id: "agent", label: t("助理（问这篇、写到选中处或光标处、存成新笔记）"), hint: "⌘J", icon: <Sparkles size={15} />, run: () => setTimeout(() => openAgent(), 0) },
-          { id: "agent-close", label: t("打开 / 关闭助理侧栏"), hint: "⌘L", icon: <Sparkles size={15} />, run: toggleAgent },
+          { id: "agent", label: t("助理（问这篇、写到选中处或光标处、存成新笔记）"), hint: keys("⌘J"), icon: <Sparkles size={15} />, run: () => setTimeout(() => openAgent(), 0) },
+          { id: "agent-close", label: t("打开 / 关闭助理侧栏"), hint: keys("⌘L"), icon: <Sparkles size={15} />, run: toggleAgent },
           { id: "due", label: t("设置到期日（光标所在的待办）"), icon: <CalendarClock size={15} />, run: () => setTimeout(() => { const b = document.querySelector<HTMLElement>(".format-bar .due-btn"); if (b) editor.current?.setDue(b); }, 0) },
           ...(!meetingOfNote(meetings, note.id) ? [{ id: "meeting", label: t("开始会议记录（录音、转写、整理笔记）"), icon: <NotebookPen size={15} />, run: () => void act(() => MeetingsAPI.open({ noteId: note.id })) }] : []),
           { id: "template", label: t("插入模板"), icon: <LayoutTemplate size={15} />, run: () => setPicker(true) },
@@ -463,6 +469,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
         </div>
       ) : (
         <>
+          <KnowledgeShortcuts />
           <div className="segmented notes-home-tabs" role="tablist">
             <button role="tab" aria-selected={homeTab === "files"} className={homeTab === "files" ? "on" : ""} onClick={() => pickHomeTab("files")}>{t("文件")}</button>
             <button role="tab" aria-selected={homeTab === "tags"} className={homeTab === "tags" ? "on" : ""} onClick={() => pickHomeTab("tags")}>{t("标签")}</button>
@@ -482,7 +489,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             return <span key={p}><button className="crumb-link" onClick={() => n && open(n)}>{baseName(p)}</button> › </span>;
           }) : parentDir(note.path) && parentDir(note.path)!.split("/").map((seg, i, all) => {
             const dir = all.slice(0, i + 1).join("/");
-            return <span key={dir}><button className="crumb-link" title={t("在文件树里打开「{name}」", { name: dir })} onClick={() => revealFolder(dir)}>{seg}</button> / </span>;
+            return <span key={dir}><button className="crumb-link" title={t("在文件树里打开「{name}」", { name: dir })} onClick={() => openFolder(dir)}>{seg}</button> / </span>;
           })}{note.kind === "md" && <button className="crumb-icon" title={t("图标…")} aria-label={t("图标…")} onClick={() => treeActions.setIcon(note)}><NoteIcon icon={note.icon} size={15} /></button>}{baseName(note.path)}</span> : <span className="hide-mobile">{t("知识库")}</span>} capsule={note ? undefined : t("知识库")} bordered>
             {note && <SaveBadge state={saveState} />}
             {note && pdfJob && <PdfBadge job={pdfJob} />}
@@ -526,6 +533,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
                     <ChildPages note={note} list={children} onOpen={(p) => { const n = notes.find((x) => x.id === p.id); if (n) open(n); }}
                       onNew={() => setNewPage({ name: "", dir: parentDir(note.path), parent: note })} />
                     <Backlinks note={note} onOpen={open} />
+                    {note.kind === "md" && <NoteTableLinks noteId={note.id} />}
                   </div>
                 </div>
               </div>
@@ -635,7 +643,7 @@ function FormatBar({ get, onAttach, onTemplate, onAI }: { get: () => EditorHandl
       {b(t("待办"), <ListChecks size={15} />, (h) => h.list("todo"))}
       <button className="icon-btn sm due-btn" title={t("到期日（也可以在待办里输入 @明天）")} aria-label={t("到期日")} onMouseDown={(e) => e.preventDefault()} onClick={(e) => get()?.setDue(e.currentTarget)}><CalendarClock size={15} /></button>
       {b(t("链接笔记"), <Brackets size={15} />, (h) => h.wrap("[[", "]]"))}
-      {b(t("表格"), <Table2 size={15} />, (h) => h.insertTable())}
+      {b(t("插入表格"), <Table2 size={15} />, (h) => h.insertTable())}
       {b(t("代码块"), <SquareCode size={15} />, (h) => h.insertCode())}
       {b(t("标签"), <Hash size={15} />, (h) => h.insert("#"))}
       <button className="icon-btn sm" title={t("插入图片或文件")} aria-label={t("插入图片或文件")} onMouseDown={(e) => e.preventDefault()} onClick={onAttach}><Paperclip size={15} /></button>
@@ -673,7 +681,7 @@ function HeadingMenu({ get }: { get: () => EditorHandle | null }) {
           {levels.map(([n, label, key]) => (
             <button key={n} role="menuitem" className={`fb-menu-item h${n}`} onMouseDown={(e) => e.preventDefault()}
               onClick={() => { get()?.heading(n); setOpen(false); }}>
-              <span>{label}</span><kbd>{key}</kbd>
+              <span>{label}</span><kbd>{keys(key)}</kbd>
             </button>
           ))}
         </div>

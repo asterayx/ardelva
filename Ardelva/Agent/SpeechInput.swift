@@ -5,7 +5,7 @@ import Observation
 
 /// 语音输入，两种模式：
 /// - Apple 系统识别：边说边出字
-/// - 云端 API（OpenAI 兼容转写 / Deepgram）：录成 m4a，停止后上传识别
+/// - 服务器识别（OpenAI 兼容转写 / Deepgram 等，服务器上配置）：录成 m4a，停止后交给服务器识别
 @MainActor
 @Observable
 final class SpeechInput {
@@ -22,20 +22,20 @@ final class SpeechInput {
     // 云端识别
     private var recorder: AVAudioRecorder?
     private var remoteConfig: ServiceConfig?
-    private var remoteKey = ""
     /// 热词：人名、地名、术语等，用来提高识别准确率
     private var hints: [String] = []
+    /// 正在请求权限、准备录音（还没开始）：这时再点一下不能再开一次（同一个输入装两次监听会崩溃）
+    private var isStarting = false
 
-    /// key：云端识别用的 API Key（调用方可以传入借用的服务商 Key）；不传时读这个服务自己的
-    func toggle(config: ServiceConfig?, key: String? = nil, hints: [String] = []) {
+    func toggle(config: ServiceConfig?, hints: [String] = []) {
         if isRecording { stop(); return }
-        guard !isTranscribing else { return }
+        guard !isTranscribing, !isStarting else { return }
         self.hints = hints
-        remoteKey = key ?? config.flatMap { Keychain.get($0.keychainKey) } ?? ""
+        isStarting = true
         if let config, config.kind != .appleSpeech {
-            Task { await startRecording(config) }
+            Task { await startRecording(config); isStarting = false }
         } else {
-            Task { await startApple(language: config?.language ?? "") }
+            Task { await startApple(language: config?.language ?? ""); isStarting = false }
         }
     }
 
@@ -79,6 +79,7 @@ final class SpeechInput {
             request = req
 
             let input = engine.inputNode
+            input.removeTap(onBus: 0)
             input.installTap(onBus: 0, bufferSize: 1024, format: input.outputFormat(forBus: 0)) { buffer, _ in
                 req.append(buffer)
             }
@@ -161,7 +162,7 @@ final class SpeechInput {
                 try? FileManager.default.removeItem(at: file)
             }
             do {
-                let text = try await Transcriber.transcribe(file, cfg: cfg, key: remoteKey, hints: hints)
+                let text = try await Transcriber.transcribe(file, cfg: cfg)
                 transcript = text.trimmingCharacters(in: .whitespacesAndNewlines)
                 if transcript.isEmpty { errorMessage = String(localized: "没有识别到内容。") }
             } catch {

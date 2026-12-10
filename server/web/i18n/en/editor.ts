@@ -65,6 +65,10 @@ export const editor: Record<string, string> = {
   "这一列居中": "Center column",
   "这一列右对齐": "Align column right",
   "原文": "Source",
+  "转成表格…": "To table…",
+  "升级成正式的表格：列有类型，可以筛选、统计、画图，助理也能查询和记录": "Turn it into a real table: typed columns, filters, totals and charts, and the assistant can query it and add records",
+  "转成表格": "Convert",
+  "已建好表格「{name}」，但笔记里的表格已经改过，没有替换": "Created the table \"{name}\", but the table in the note has changed, so it wasn't replaced",
   "编辑表格的 Markdown 原文": "Edit the table's Markdown source",
 
   // 随手记的操作

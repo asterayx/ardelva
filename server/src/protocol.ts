@@ -203,7 +203,8 @@ export interface ChatMessage {
 
 /// 对话关联的对象（在笔记的 Agent 侧栏里开始的对话）
 export interface ConversationSubject {
-  kind: "note"; id: string; path: string;
+  /// note = 笔记的助理面板；table = 表格页的助理面板（id 是表格 id，path 是表格名）
+  kind: "note" | "table"; id: string; path: string;
   /// 从哪里开始的：home = 首页（今日手帐）的对话；note = 在笔记的助理面板里开始的。首页只接着 home 的对话
   via?: "home" | "note" | null;
 }
@@ -223,6 +224,8 @@ export interface MessageContext {
   files?: string[] | null;
   /// 从哪里发的：home = 首页（今日手帐），消息已经作为随手记记进了 note
   source?: "home" | null;
+  /// 在表格页的助理面板里发的：哪张表、哪个视图、选中了哪些行（服务端附上表结构和选中的行）
+  table?: { id: string; name: string; view?: string | null; rows?: string[] | null } | null;
 }
 
 export interface Conversation { id: string; title: string; createdAt: number; updatedAt: number; subject?: ConversationSubject | null }
@@ -282,6 +285,11 @@ export interface RunStepLog {
   /// 这一步请求模型时的思考强度（low / medium / high…；没有指定时不记）
   effort?: string;
 }
+/// 一轮里的一段耗时（src/profile.ts）。at：相对这一轮开始（RunLog.startedAt）的毫秒数；depth：嵌套层级；
+/// api：一次外部请求（挂在发出它的那一段下面）
+export interface RunPhase { name: string; at: number; ms: number; depth: number; note?: string; error?: boolean; api?: boolean }
+/// 客户端量的时间（毫秒，从用户点发送算起）：服务器确认收到、第一个字显示出来
+export interface RunClientTiming { platform: string; ackMs: number | null; firstTextMs: number | null }
 export interface RunLog {
   id: string;
   convId: string;
@@ -301,6 +309,8 @@ export interface RunLog {
   toolMs: number;
   error: string | null;
   stepDetails?: RunStepLog[];
+  phases?: RunPhase[];
+  client?: RunClientTiming;
 }
 
 // MARK: 运行状态

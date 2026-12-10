@@ -135,9 +135,10 @@ export async function rescheduleTask(task: TaskItem, due: string | null, toast: 
   });
 }
 
-/// 快速添加：记进今天手帐的「随手记」，末尾的 @明天 由服务器解析成到期日
-export async function addTask(text: string, due?: string | null) {
-  const r = await api<{ line: string; note: { id: string; path: string } }>("POST", "/notes/tasks/add", { text, due: due ?? undefined });
+/// 快速添加：记进今天手帐的「随手记」，末尾的 @明天 由服务器解析成到期日；规则认不出、像是写了时间的（「月底前」）
+/// 服务器问模型；都没有时用 defaultDue
+export async function addTask(text: string, due?: string | null, defaultDue?: string | null) {
+  const r = await api<{ line: string; note: { id: string; path: string } }>("POST", "/notes/tasks/add", { text, due: due ?? undefined, defaultDue: defaultDue ?? undefined });
   void useTodos.getState().refresh().catch(() => undefined);
   return r;
 }

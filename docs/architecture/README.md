@@ -22,9 +22,11 @@ Ardelva 的服务端有两种部署方式，用的是**同一份代码、同一�
 
 | 部分 | 说明 | 代码 |
 |---|---|---|
-| iPhone App | 两种模式：**本机模式**直接从手机调用模型，数据存在手机上；**云端模式**把对话交给服务器，手机锁屏后任务继续运行。日历、提醒、定位、剪贴板这类只有手机能做的事，服务器会交给手机执行 | `Ardelva/` |
+| iPhone App | 服务器的客户端：登录一台服务器（云端版或私有化部署）后，对话交给服务器，手机锁屏后任务继续运行。日历、提醒、定位、剪贴板这类只有手机能做的事，服务器会交给手机执行 | `Ardelva/` |
 | 网页版 | React 单页应用，由服务器作为静态资源提供，和 iPhone 实时同步 | `server/web/` |
 | Mac 录音助手 | 菜单栏 App，录线上会议的麦克风和系统声音，分段上传给服务器转写 | `Mac/` |
+| Windows 版（开发中） | Tauri 2 壳：窗口里打开用户设置的服务器上的网页版（不内置网页代码，版本跟着服务器走），登录走系统浏览器换设备令牌。不连我们自己的任何服务，私有化客户只要填自己的服务器地址 | `Windows/` |
+| Android 版（开发中） | Capacitor 壳，做法和 Windows 版相同：打开用户设置的服务器上的网页版，登录走系统浏览器（Custom Tab）换设备令牌，通知和设备工具由壳原生实现。不连我们自己的任何服务（推送通道以后由用户配置） | `Android/` |
 | Worker | 入口：提供网页、处理登录、校验会话，把 `/api/*` 转给对应用户的 Durable Object | `server/src/index.ts` |
 | UserAgent | 每个用户一个 Durable Object：SQLite 数据库、Agent 主循环、WebSocket、定时任务、记忆 | `server/src/agent.ts`、`runner.ts`、`store.ts`、`memory/` |
 | Sandbox | 每个对话一个代码沙盒容器，运行 `run_python`（数据分析、画图） | `server/src/tools/sandbox*.ts`、`server/sandbox/` |
@@ -71,6 +73,10 @@ Ardelva 的服务端有两种部署方式，用的是**同一份代码、同一�
 
 **笔记库**（`src/notes`）：用户的 Markdown 笔记存在同一个 SQLite 里（附件存 R2），网页和 iPhone 按 `seq` 增量同步，保存时带上改之前的版本号，服务器对并发修改做三方合并（改到同一处另存冲突副本）。笔记进知识库，助理有一组 `note_*` 工具读写笔记。iPhone 上笔记是 App 文稿目录里的普通 `.md` 文件。
 
+**知识库的结构**：网页和 App 的知识库下面分「文档」（笔记文件树）、「表格」，最下面固定「模板」「技能」两个入口（`/templates`、`/skills`，各有管理页）。模板和技能在存储上仍是笔记库里的文件夹（同步、历史版本、助理读写都不变），只是不在文档树里列出、不进页面查询。
+
+**表格**（`src/tables`）：数据库式的表格（列有类型：文本、数字、日期、单选、多选、勾选、关联、公式），存在同一个 SQLite 里（`tbl_tables`、`tbl_rows`、`tbl_meta` 表），每行的值以 JSON 存。关联列可以指向另一张表或笔记，双向关联两边都存、写入时同步；公式（含跨关联的汇总）在读取时计算，不落库。筛选、排序、分组汇总都在 Durable Object 里做。网页按 `seq` 刷新，CSV/Excel 导入导出在服务器完成；助理有一组 `table_*` 工具（改结构、删行需要用户确认）。笔记里可以用 ```table 块嵌入一张表或它的一个视图（只读，实时取数）；笔记里的 Markdown 表格只是排版用的静态表格（不再支持公式），需要计算时在编辑器里「转成表格」，升级成这里的表格并换成嵌入。iPhone、iPad、Mac 上的表格页和嵌入的表格用的是网页端同一套代码（App 内置网页，和笔记编辑器一样），请求由 App 转给服务器。用到模型的地方（表格页的助理侧栏、一句话写公式、导入时的整理方案）都走用户自己配置的模型服务；写公式和整理导入时模型只给出公式或结构方案，服务器校验后再用，数据本身不经模型改写。图表同理：```chart 块只写画什么（哪张表、按什么分组、统计什么），数字由服务器按表格算，网页用自己的 SVG 组件画（不依赖外部图表服务）；App 的对话和笔记里也是这同一个组件（内置网页）。
+
 **日历聚合**（`src/calendar`）：服务器用 CalDAV 连 iCloud、飞书等，用 Google Calendar API 连 Google，定时同步到同一个 SQLite（`cal_*` 表），忙闲和空档在服务器上算。网页上的修改直接写回原日历（带 ETag 防止覆盖别处的修改）。CalDAV 密码和 Google 授权加密保存。Google 授权回调走 `/auth/google/callback`（用 `PUBLIC_URL` 拼地址）。私有化部署时服务器要能访问这些日历服务，数据从客户自己的服务器直接到日历服务商，不经过我们。
 
 **邮件待办**（`src/mail`）：服务器用 IMAP（Workers 的 TCP sockets，`cloudflare:sockets`，私有化部署里 workerd 同样支持）或 Gmail API（用 Google 账号授权，只读，和 Google 日历共用 `src/google/auth.ts` 里的授权）只读检查用户的邮箱，规则先筛掉群发和通知，其余交给用户配置的模型判断，要跟踪的写成待办和详情笔记，由 alarm 每 10 分钟触发；同时看「已发送」，回复过的待办自动勾掉。助理的 `mail_search` / `mail_read` 先查处理记录，再按需只读搜邮箱。邮箱密码加密保存。邮件从客户自己的服务器直接连邮箱服务商，内容只发给客户选的模型。
@@ -103,7 +109,7 @@ Ardelva 的服务端有两种部署方式，用的是**同一份代码、同一�
 
 ![数据存放位置](data-layout.svg)
 
-- **每个用户一个独立的 SQLite 数据库**（Durable Object 自带的存储），包括笔记（`notes`、`note_revs` 表）。按用户 ID 定位，一个用户访问不到另一个用户的数据。
+- **每个用户一个独立的 SQLite 数据库**（Durable Object 自带的存储），包括笔记（`notes`、`note_revs` 表）和表格（`tbl_*` 表）。按用户 ID 定位，一个用户访问不到另一个用户的数据。
 - **向量直接存在 SQLite 里**（`memories`、`memory_chunks` 的 `embedding` 列）。检索在 Durable Object 里完成（关键词 + 向量混合检索，再重排），不需要单独的向量数据库。
 - **API Key 加密存放**：用 AES-GCM 加密，主密钥 `MASTER_KEY` 是 Worker 的密钥，不在数据库里。任何设备都读不回明文。
 - **物理位置**：
@@ -164,7 +170,7 @@ Cloudflare Workers 的运行时 **workerd** 是开源的。Cloudflare 的 wrangl
 2. **启动器 `selfhost/server.mjs`（8787 端口，systemd 服务 `ardelva`）**：
    - 在内部端口启动 workerd；
    - 对外只转发应用自己的 HTTP 请求和 WebSocket；
-   - 挡掉 `/cdn-cgi/` 开头的路径：这是 wrangler 本地运行时自带的调试接口，可以不登录读写所有存储，绝不能对外；
+   - 挡掉 `/cdn-cgi/` 开头的路径（解码、合并斜杠后判断）：这是 wrangler 本地运行时自带的调试接口，可以不登录读写所有存储，绝不能对外。Worker 自己发出的请求也访问不到它：出站地址检查（`src/netguard.ts`）默认挡掉本机和内网地址，`ALLOW_PRIVATE_HOSTS` 列出允许的内网服务；
    - Worker 异常退出时自动重启。
 3. **workerd（`127.0.0.1:8788`，只监听本机）**：运行和云端完全相同的 Worker 代码。
 4. **Docker 沙盒容器**：每个对话一个，不联网，10 分钟没有操作就回收。
@@ -239,9 +245,9 @@ sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com
 
 | 连接 | 谁发起 | 带用户数据吗 | 怎样留在域内 |
 |---|---|---|---|
-| 模型服务（对话、标题、记忆整理） | 服务器；本机模式下是手机 | 是 | 在「模型服务商」里只配置内部模型（vLLM、Ollama 等兼容 OpenAI 的接口），删除外部服务商 |
-| 向量、重排 | 服务器 | 是（记忆和对话片段） | **新账号默认指向 `tg.asteraix.com`**，要改成内部服务 |
-| 语音识别、朗读、翻译、快捷问答 | 服务器（云端模式下手机把录音、文字交给服务器，`/api/speech/transcribe`、`/api/tts`、`/api/translate`、`/api/ask`）；本机模式下是手机 | 是（录音、文字） | **语音识别默认是 `tg.asteraix.com` 的 Qwen3-ASR**。改成内部服务，或用 Apple 系统识别（在手机上完成）；朗读默认是 Apple 系统朗读，在手机上完成 |
+| 模型服务（对话、标题、记忆整理） | 服务器 | 是 | 在「模型服务商」里只配置内部模型（vLLM、Ollama 等兼容 OpenAI 的接口），删除外部服务商 |
+| 向量、重排 | 服务器 | 是（记忆和对话片段） | 新账号默认用 `DEFAULT_LLM_BASE_URL` 上的服务（私有化部署默认不设置），配置成内部服务 |
+| 语音识别、朗读、翻译、快捷问答 | 服务器（手机把录音、文字交给服务器，`/api/speech/transcribe`、`/api/tts`、`/api/translate`、`/api/ask`） | 是（录音、文字） | 语音识别默认用 `DEFAULT_LLM_BASE_URL` 上的 Qwen3-ASR（私有化部署默认不设置）。改成内部服务，或用 Apple 系统识别（在手机上完成）；朗读默认是 Apple 系统朗读，在手机上完成 |
 | 搜索、网页读取、HTTP 请求、地图 | 服务器 | 搜索词、网址 | 需要上网能力时才开；不需要就在「工具」里关闭搜索、网页、HTTP 请求 |
 | MCP、自定义 API | 服务器 | 是 | 只配置内部服务 |
 | 从 GitHub 导入技能 | 服务器（用户点「从 GitHub 导入」时） | 否（只下载仓库的 zip） | 不用这个功能，或改用上传 zip |
@@ -250,7 +256,7 @@ sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com
 | `https://workers.cloudflare.com/cf.json` | wrangler 启动时 | 否（只下载请求元数据的默认值） | 拿不到时自动用默认值，可以在防火墙上拦掉 |
 | 软件源、npm、Docker 镜像 | 安装和升级时 | 否 | 内网环境可以改用内部镜像源，或做离线安装包 |
 
-> 注意：新账号的默认配置（`server/src/defaults.ts`）里，模型、向量、重排、语音识别都指向 `tg.asteraix.com`。私有化部署给数据不能出域的客户时，要么在每个账号的设置里改掉，要么在部署前把默认值改成客户的内部服务。
+> 新账号默认的模型、向量、重排、语音识别服务由 `DEFAULT_LLM_BASE_URL` 决定（云端版是 `tg.asteraix.com`）。私有化部署不设置时新账号不带这些服务，由用户自己添加；也可以设成客户的内部服务（加进 `ALLOW_PRIVATE_HOSTS`）。
 
 ---
 

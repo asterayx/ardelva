@@ -1,5 +1,6 @@
 import type { ChatMessage, Provider, ToolCall } from "../types";
 import { parseHeaderLines } from "../tool";
+import { NetGuardError, safeFetch } from "../netguard";
 
 export interface LLMToolSpec { name: string; description: string; schema: Record<string, unknown> }
 
@@ -109,7 +110,17 @@ export async function fetchWithRetry(url: string, init: RequestInit, signal?: Ab
   for (let i = 0; i < attempts; i++) {
     if (signal?.aborted) throw signal.reason ?? new Error("aborted");
     try {
-      const resp = await fetch(url, { ...init, signal });
+      // 等响应头最多 HEADER_TIMEOUT；拿到响应头后就取消这个计时（流式输出可以很长）
+      const ctl = new AbortController();
+      const timer = setTimeout(() => ctl.abort(new LLMError(`模型服务 ${Math.round(HEADER_TIMEOUT / 1000)} 秒没有响应`, 0, true)), HEADER_TIMEOUT);
+      let resp: Response;
+      try {
+        resp = await safeFetch(url, { ...init, signal: signal ? AbortSignal.any([signal, ctl.signal]) : ctl.signal });
+      } catch (e) {
+        throw ctl.signal.aborted && !signal?.aborted ? ctl.signal.reason : e;
+      } finally {
+        clearTimeout(timer);
+      }
       if (resp.ok) return resp;
       const body = await resp.text();
       const err = new LLMError(`HTTP ${resp.status}：${extractErrorMessage(body)}`, resp.status, RETRYABLE.has(resp.status));
@@ -120,6 +131,7 @@ export async function fetchWithRetry(url: string, init: RequestInit, signal?: Ab
       await sleep(wait, signal);
     } catch (e) {
       if (e instanceof LLMError && !e.retryable) throw e;
+      if (e instanceof NetGuardError) throw new LLMError(e.message);
       if (signal?.aborted) throw e;
       lastErr = e;
       if (i === attempts - 1) break;
@@ -130,13 +142,24 @@ export async function fetchWithRetry(url: string, init: RequestInit, signal?: Ab
   throw new LLMError(String(lastErr));
 }
 
-/// 读取 SSE 流，把每个 data: 行交给 handler
-export async function readSSE(resp: Response, handle: (payload: string) => void): Promise<void> {
+/// 等响应头、流式输出两次数据之间最多等多久（推理模型思考时也会定期发数据或 ping）
+export const HEADER_TIMEOUT = 180_000;
+export const STREAM_IDLE_TIMEOUT = 300_000;
+
+/// 读取 SSE 流，把每个 data: 行交给 handler。长时间收不到数据就放弃（连接卡住时不至于永远等下去）
+export async function readSSE(resp: Response, handle: (payload: string) => void, idleMs = STREAM_IDLE_TIMEOUT): Promise<void> {
   if (!resp.body) return;
   const reader = resp.body.pipeThrough(new TextDecoderStream()).getReader();
+  const read = () => new Promise<ReadableStreamReadResult<string>>((resolve, reject) => {
+    const t = setTimeout(() => {
+      reader.cancel().catch(() => undefined);
+      reject(new LLMError(`模型服务 ${Math.round(idleMs / 1000)} 秒没有输出，已中断`));
+    }, idleMs);
+    reader.read().then((r) => { clearTimeout(t); resolve(r); }, (e) => { clearTimeout(t); reject(e); });
+  });
   let buf = "";
   for (;;) {
-    const { value, done } = await reader.read();
+    const { value, done } = await read();
     if (done) break;
     buf += value;
     let nl: number;

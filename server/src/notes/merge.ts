@@ -6,12 +6,31 @@ interface Hunk { start: number; end: number; lines: string[] }
 
 /// Myers 差分（O((N+M)·D)），返回 a → b 的改动
 export function diffLines(a: string[], b: string[]): Hunk[] {
+  // 先去掉相同的开头和结尾：大多数修改只动一小段，剩下的部分很短
+  let pre = 0;
+  while (pre < a.length && pre < b.length && a[pre] === b[pre]) pre++;
+  let suf = 0;
+  while (suf < a.length - pre && suf < b.length - pre && a[a.length - 1 - suf] === b[b.length - 1 - suf]) suf++;
+  const hunks = myers(a.slice(pre, a.length - suf), b.slice(pre, b.length - suf));
+  return hunks.map((h) => ({ start: h.start + pre, end: h.end + pre, lines: h.lines }));
+}
+
+/// 回溯记录最多保存多少个整数（约 32 MB）。差异大到超过时整段当作一处修改，不至于耗尽内存
+const MAX_TRACE = 8_000_000;
+
+function myers(a: string[], b: string[]): Hunk[] {
   const n = a.length, m = b.length, max = n + m;
+  if (n === 0 && m === 0) return [];
+  if (n === 0 || m === 0) return [{ start: 0, end: n, lines: b }];
   const v = new Int32Array(2 * max + 2);
+  // 第 d 步只用到 k ∈ [-d, d]，只保存这一段（下标 k + d）
   const trace: Int32Array[] = [];
+  let kept = 0;
   let found = false;
   for (let d = 0; d <= max && !found; d++) {
-    trace.push(v.slice());
+    kept += 2 * d + 1;
+    if (kept > MAX_TRACE) return [{ start: 0, end: n, lines: b }];
+    trace.push(v.slice(max - d, max + d + 1));
     for (let k = -d; k <= d; k += 2) {
       let x = k === -d || (k !== d && v[k - 1 + max] < v[k + 1 + max]) ? v[k + 1 + max] : v[k - 1 + max] + 1;
       let y = x - k;
@@ -25,9 +44,10 @@ export function diffLines(a: string[], b: string[]): Hunk[] {
   let x = n, y = m;
   for (let d = trace.length - 1; d >= 0 && (x > 0 || y > 0); d--) {
     const vv = trace[d];
+    const at = (k: number) => vv[k + d];
     const k = x - y;
-    const prevK = k === -d || (k !== d && vv[k - 1 + max] < vv[k + 1 + max]) ? k + 1 : k - 1;
-    const px = vv[prevK + max], py = px - prevK;
+    const prevK = k === -d || (k !== d && at(k - 1) < at(k + 1)) ? k + 1 : k - 1;
+    const px = at(prevK), py = px - prevK;
     while (x > px && y > py) { pairs.push([x - 1, y - 1]); x--; y--; }
     if (d > 0) { x = px; y = py; }
   }

@@ -8,18 +8,21 @@ import SwiftUI
 
 /// 侧栏里的去处（详情栏显示哪个页面）
 enum SidebarItem: String, Hashable {
-    case chats, notes, plan, translate, memory, tasks, stats, tools, settings
+    case chats, notes, plan, translate, tables, templates, skills, memory, tasks, stats, tools, settings
 
-    /// 对应的标签页（「更多」里的几项都算 .more）
+    /// 对应的标签页（「更多」里的几项都算 .more；表格、模板、技能在知识库下面）
     var tab: AppTab {
         switch self {
         case .chats: return .chats
-        case .notes: return .notes
+        case .notes, .tables, .templates, .skills: return .notes
         case .plan: return .plan
         case .translate: return .translate
         case .memory, .tasks, .stats, .tools, .settings: return .more
         }
     }
+
+    /// 属于知识库（侧栏里「知识库」那一行跟着高亮）
+    var inKnowledge: Bool { tab == .notes }
 
     init(tab: AppTab) {
         switch tab {
@@ -105,6 +108,7 @@ extension View {
 
 struct SidebarRootView: View {
     @Environment(AppStore.self) private var store
+    @Environment(NotesStore.self) private var notesStore
     @State private var selection: SidebarItem
     @State private var columns: NavigationSplitViewVisibility = .all
 
@@ -117,13 +121,17 @@ struct SidebarRootView: View {
             AppSidebar(selection: selection, navigate: navigate)
                 .navigationSplitViewColumnWidth(min: 220, ideal: 280, max: 420)
         } detail: {
-            SidebarDetail(item: selection)
+            SidebarDetail(item: selection, navigate: navigate)
                 .id(selection)
         }
         .navigationSplitViewStyle(.balanced)
         // 推送、链接、完成提示等改了 selectedTab：侧栏跟着切换（「更多」里的几项之间切换不受影响）
         .onChange(of: store.selectedTab) { _, tab in
             if selection.tab != tab { selection = SidebarItem(tab: tab) }
+        }
+        // 表格、模板、技能页里打开了一篇笔记（它们和笔记同属知识库，selectedTab 不变）：换到笔记页
+        .onChange(of: notesStore.openPath) { _, p in
+            if p != nil, selection != .notes, selection.inKnowledge { selection = .notes }
         }
     }
 
@@ -136,6 +144,10 @@ struct SidebarRootView: View {
 /// 详情栏：各个页面自己带导航栈（和标签页里的一样）
 struct SidebarDetail: View {
     let item: SidebarItem
+    var navigate: (SidebarItem) -> Void = { _ in }
+    @Environment(NotesStore.self) private var notes
+    /// 侧栏「表格」下面点的那张表（/tables 或 /tables/<id>）
+    @AppStorage(SidebarTables.pathKey) private var tablesPath = "/tables"
 
     var body: some View {
         switch item {
@@ -143,11 +155,18 @@ struct SidebarDetail: View {
         case .notes: NotesHomeView()
         case .plan: PlanView()
         case .translate: NavigationStack { TranslateView().mainMenuButton(title: String(localized: "翻译")) }
+        case .tables: NavigationStack { TablesView(start: tablesPath).mainMenuButton(title: String(localized: "表格")) }
+        case .templates:
+            NavigationStack {
+                TemplatesManagerView(open: { p in navigate(.notes); notes.openPath = p })
+                    .mainMenuButton(title: String(localized: "模板"))
+            }
+        case .skills: NavigationStack { SkillsSettingsView().navigationTitle(String(localized: "技能")).mainMenuButton(title: String(localized: "技能")) }
         case .memory: NavigationStack { MemoryView().mainMenuButton(title: String(localized: "记忆")) }
         case .tasks: NavigationStack { ScheduledTasksView().mainMenuButton(title: String(localized: "定时任务")) }
         case .stats: NavigationStack { RunStatsView().mainMenuButton(title: String(localized: "运行统计")) }
         case .tools: NavigationStack { ToolsView().mainMenuButton(title: String(localized: "工具")) }
-        case .settings: NavigationStack { SettingsView().mainMenuButton(title: String(localized: "设置")) }
+        case .settings: SettingsRoot()
         }
     }
 }
@@ -174,27 +193,31 @@ struct AppSidebar: View {
     var body: some View {
         List {
             Section {
-                ForEach(MainNavOrder.decode(navOrder), id: \.self) { item in
+                // 翻译在「最近打开」下面，和其他工具放一起（手机主菜单里还在上面）
+                ForEach(MainNavOrder.decode(navOrder).filter { $0 != .translate }, id: \.self) { item in
                     topItem(item)
                 }
             }
             SidebarRecentSection(isExpanded: $recentOpen, activePath: activeNote, open: openNote)
             Section {
+                SidebarNavRow(String(localized: "翻译"), icon: "character.bubble", active: selection == .translate,
+                              action: { navigate(.translate) })
                 SidebarNavRow(String(localized: "记忆"), icon: "brain.head.profile", active: selection == .memory,
                               action: { navigate(.memory) })
-                if cloud.isActive {
-                    SidebarNavRow(String(localized: "定时任务"), icon: "alarm", active: selection == .tasks,
-                                  action: { navigate(.tasks) })
-                    SidebarNavRow(String(localized: "运行统计"), icon: "chart.bar", active: selection == .stats,
-                                  action: { navigate(.stats) })
-                }
-                SidebarNavRow(String(localized: "工具"), icon: "wrench.and.screwdriver", active: selection == .tools,
-                              action: { navigate(.tools) })
-                SidebarNavRow(String(localized: "设置"), icon: "gearshape", active: selection == .settings,
-                              action: { navigate(.settings) })
+                SidebarNavRow(String(localized: "定时任务"), icon: "alarm", active: selection == .tasks,
+                              action: { navigate(.tasks) })
+                SidebarNavRow(String(localized: "运行统计"), icon: "chart.bar", active: selection == .stats,
+                              action: { navigate(.stats) })
             }
         }
         .listStyle(.sidebar)
+        // 账号和设置固定在左下角，不随列表滚动
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            SidebarAccountBar(active: selection == .settings) { pane in
+                UserDefaults.standard.set(pane.rawValue, forKey: SettingsPane.storageKey)
+                navigate(.settings)
+            }
+        }
         .environment(\.defaultMinListRowHeight, 28)
         .navigationTitle("Ardelva")
         .sheet(isPresented: $newPage) {
@@ -220,16 +243,19 @@ struct AppSidebar: View {
         case .notes:
             notesRow.mainNavReorder(.notes, order: $navOrder)
             if expanded == .notes {
+                // 知识库下面：文档（文件树）、表格；最下面固定模板、技能
+                SidebarGroupLabel(String(localized: "文档"))
                 SidebarNoteTree(activePath: activeNote, open: openNote)
+                SidebarTables(active: selection == .tables, navigate: navigate)
+                SidebarSubRow(String(localized: "模板"), icon: "square.on.square.dashed", active: selection == .templates) { navigate(.templates) }
+                SidebarSubRow(String(localized: "技能"), icon: "puzzlepiece.extension", active: selection == .skills) { navigate(.skills) }
             }
         case .plan:
             SidebarNavRow(String(localized: "计划"), icon: "calendar.badge.checkmark", active: selection == .plan,
                           action: { navigate(.plan) })
                 .mainNavReorder(.plan, order: $navOrder)
         default:
-            SidebarNavRow(String(localized: "翻译"), icon: "character.bubble", active: selection == .translate,
-                          action: { navigate(.translate) })
-                .mainNavReorder(.translate, order: $navOrder)
+            EmptyView()
         }
     }
 
@@ -245,7 +271,7 @@ struct AppSidebar: View {
     }
 
     private var notesRow: some View {
-        SidebarNavRow(String(localized: "知识库"), icon: "note.text", active: selection == .notes,
+        SidebarNavRow(String(localized: "知识库"), icon: "note.text", active: selection.inKnowledge,
                       onDoubleTap: { toggle(.notes) }, action: openNotesRoot) {
             SidebarIconButton(icon: "plus", label: String(localized: "新建页面"), action: { newPage = true })
             SidebarChevron(open: expanded == .notes) { toggle(.notes) }
@@ -260,10 +286,11 @@ struct AppSidebar: View {
     }
 
     private func newConversation() {
-        navigate(.chats)
-        store.openConversationID = UUID()
+        openConversation(UUID())
     }
 
+    /// 宽屏的对话页把打开的对话直接放在导航栈最底下（ConversationsView.root），不是推入，
+    /// 所以从别的页面切过来时可以同一次更新里打开，不会先闪一下对话列表
     private func openConversation(_ id: UUID) {
         navigate(.chats)
         store.openConversationID = id
@@ -304,6 +331,130 @@ struct AppSidebar: View {
             dir = NotePaths.parent(dir)
         }
         if changed { openFolders = SidebarNoteTree.encode(open) }
+    }
+}
+
+// MARK: - 左下角：账号和设置
+
+/// 侧栏最下面固定一行：头像、账号名、服务器。点了弹出账号菜单（同 Claude）：
+/// 账号、设置、语言、服务器与账号、版本、退出登录
+private struct SidebarAccountBar: View {
+    var active: Bool
+    let open: (SettingsPane) -> Void
+    @Environment(CloudSession.self) private var cloud
+    @Environment(AppStore.self) private var store
+    @Environment(NotesStore.self) private var notes
+    /// 上次取到的账号名和邮箱，打开 App 时先显示它，不闪「…」
+    @AppStorage("sidebar.accountName") private var name = ""
+    @AppStorage("sidebar.accountEmail") private var email = ""
+    @State private var confirmSignOut = false
+    @State private var restart = false
+
+    private var signedIn: Bool { cloud.isSignedIn }
+
+    private var label: String {
+        name.isEmpty ? String(localized: "云端账号") : name
+    }
+
+    /// 第二行：服务器地址（云端版或私有化部署）
+    private var serverText: String {
+        let u = store.settings.cloudURL ?? ""
+        return URL(string: u)?.host ?? u
+    }
+
+    var body: some View {
+        Menu { menu } label: { bar }
+            .menuIndicator(.hidden)
+            .buttonStyle(.plain)
+            .padding(.horizontal, 8).padding(.vertical, 8)
+            .background(.bar)
+            .overlay(alignment: .top) { Divider() }
+            .accessibilityLabel(String(localized: "账号菜单"))
+            .accessibilityValue(label)
+            .task(id: cloud.isSignedIn) { await load() }
+            .confirmationDialog("退出登录？", isPresented: $confirmSignOut, titleVisibility: .visible) {
+                Button("退出登录", role: .destructive) {
+                    Task {
+                        await cloud.signOut()
+                        name = ""
+                        email = ""
+                    }
+                }
+            } message: {
+                Text("这台设备上的云端对话缓存会删除，笔记和设置留在服务器上，重新登录就回来。")
+            }
+            .alert("重新打开 App 后切换语言", isPresented: $restart) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text("退出 Ardelva 再打开就是新的语言。")
+            }
+    }
+
+    private var bar: some View {
+        HStack(spacing: 10) {
+            avatar
+            VStack(alignment: .leading, spacing: 0) {
+                Text(label)
+                    .appFont(.footnote, weight: .medium)
+                    .foregroundStyle(Theme.ink)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(verbatim: serverText)
+                    .appFont(.caption2)
+                    .foregroundStyle(Theme.tertiaryInk)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 4)
+        }
+        .padding(.horizontal, 8).padding(.vertical, 6)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(active ? Color.primary.opacity(0.1) : .clear))
+        .contentShape(Rectangle())
+    }
+
+    private var avatar: some View {
+        Text(String(label.prefix(1)).uppercased())
+            .appFont(.footnote, weight: .semibold)
+            .foregroundStyle(.white)
+            .frame(width: 28, height: 28)
+            .background(Circle().fill(Color.accentColor.gradient))
+    }
+
+    @ViewBuilder private var menu: some View {
+        if signedIn, !email.isEmpty {
+            // 菜单最上面一行灰字显示登录的邮箱（同 Claude）
+            Text(email)
+            Divider()
+        }
+        Button { open(.general) } label: { Label("设置", systemImage: "gearshape") }
+        // 直接列出两种语言（当前的打勾）：Picker 放在子菜单里 Mac 上会再套一层「语言 >」
+        Menu {
+            ForEach(AppLanguage.allCases) { l in
+                Button {
+                    if l != LanguageSection.current(store) { restart = LanguageSection.choose(l, store: store, notes: notes) }
+                } label: {
+                    if l == LanguageSection.current(store) {
+                        Label { Text(verbatim: l.label) } icon: { Image(systemName: "checkmark") }
+                    } else {
+                        Text(verbatim: l.label)
+                    }
+                }
+            }
+        } label: { Label("语言", systemImage: "globe") }
+        Button { open(.account) } label: { Label("服务器与账号", systemImage: "person.crop.circle") }
+        Button { open(.about) } label: { Label("关于 Ardelva", systemImage: "info.circle") }
+        if signedIn {
+            Divider()
+            Button(role: .destructive) { confirmSignOut = true } label: {
+                Label("退出登录", systemImage: "rectangle.portrait.and.arrow.right")
+            }
+        }
+    }
+
+    private func load() async {
+        guard let api = cloud.api,
+              let me = try? await api.request("GET", "/me", as: CloudMe.self, timeout: 15) else { return }
+        name = me.name ?? me.email ?? ""
+        email = me.email ?? ""
     }
 }
 
@@ -569,6 +720,7 @@ struct SidebarNoteTree: View {
     var activePath: String?
     let open: (String) -> Void
     @Environment(NotesStore.self) private var notes
+    @Environment(AppStore.self) private var store
     @State private var query = ""
     /// 展开的文件夹（NotePaths.key，换行分隔）
     @AppStorage(Self.openFoldersKey) private var openFolders = ""
@@ -585,7 +737,9 @@ struct SidebarNoteTree: View {
     }
 
     private var rows: [Row] {
-        let visible = notes.items.filter { $0.isDir || $0.isMarkdown }
+        // 模板、技能文件夹不在「文档」里（各有管理页）
+        let special = NoteTemplates.settings(store.settings)
+        let visible = notes.items.filter { ($0.isDir || $0.isMarkdown) && !notes.isSpecial($0.path, special) }
         let byParent = Dictionary(grouping: visible) { NotePaths.parent($0.path) }
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         var keep: Set<String>?
@@ -682,6 +836,79 @@ private struct SidebarFilterField: View {
 }
 
 /// 文件树的一行：文件夹点了展开 / 收起，笔记点了打开
+/// 知识库下面的分组标题（「文档」「表格」）
+struct SidebarGroupLabel: View {
+    let title: String
+    init(_ title: String) { self.title = title }
+    var body: some View {
+        Text(title)
+            .appFont(.caption, weight: .medium)
+            .foregroundStyle(Theme.tertiaryInk)
+            .padding(.leading, 14)
+            .padding(.top, 4)
+            .listRowBackground(Color.clear)
+            .compactSidebarRow()
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// 知识库下面的一行（表格、模板、技能）：和文件树的行一样缩进和大小
+struct SidebarSubRow: View {
+    let title: String
+    let icon: String
+    let active: Bool
+    let action: () -> Void
+    init(_ title: String, icon: String, active: Bool, action: @escaping () -> Void) {
+        self.title = title; self.icon = icon; self.active = active; self.action = action
+    }
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.footnote)
+                    .foregroundStyle(active ? Color.accentColor : Theme.tertiaryInk)
+                    .frame(width: 18)
+                Text(title)
+                    .appFont(.subheadline, weight: active ? FontWeight.medium : nil)
+                    .foregroundStyle(active ? Theme.ink : Theme.secondaryInk)
+                    .lineLimit(1)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            .padding(.leading, 14)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowBackground(SidebarHighlight(active: active))
+        .compactSidebarRow()
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+/// 知识库下面的「表格」：全部表格，点一张打开表格页（直接到那张表）
+struct SidebarTables: View {
+    static let pathKey = "sidebar.tablesPath"
+    let active: Bool
+    let navigate: (SidebarItem) -> Void
+    @AppStorage(SidebarTables.pathKey) private var tablesPath = "/tables"
+    private var store: TableListStore { .shared }
+
+    var body: some View {
+        SidebarGroupLabel(String(localized: "表格"))
+            .task { await store.refresh() }
+        if store.loaded && store.tables.isEmpty {
+            SidebarSubRow(String(localized: "还没有表格"), icon: "plus", active: false) { open("/tables") }
+        }
+        ForEach(store.tables) { t in
+            SidebarSubRow(t.name, icon: "tablecells", active: active && tablesPath == "/tables/\(t.id)") { open("/tables/\(t.id)") }
+        }
+    }
+
+    private func open(_ path: String) {
+        tablesPath = path
+        navigate(.tables)
+    }
+}
+
 private struct SidebarTreeRow: View {
     let item: NotesStore.Item
     let depth: Int
@@ -706,14 +933,12 @@ private struct SidebarTreeRow: View {
                     }
                 }
                 .frame(width: 10, height: 10)
-                // 打开的文件夹：实心、强调色，名字加深；收起的是灰色空心
+                // 打开的文件夹：翻开的样子、强调色，名字加深；收起的是灰色（同网页）
                 if item.isDir, let ic = notes.folderIcon(item.path) {
                     // 自己设了图标的文件夹：显示图标，打开与否看箭头和名字
                     NoteIconView(icon: ic).frame(width: 18)
                 } else if item.isDir {
-                    Image(systemName: isOpen ? "folder.fill" : "folder")
-                        .font(.subheadline)
-                        .foregroundStyle(isOpen ? Color.accentColor : Theme.tertiaryInk)
+                    FolderIcon(open: isOpen, size: 16)
                         .frame(width: 18)
                 } else {
                     NoteIconView(icon: notes.icon(item), fallback: item.isMarkdown ? "doc.text" : "paperclip")
@@ -904,6 +1129,7 @@ extension View {
 /// 手机的根：页面在上面，主菜单在下面；点左上角的 Ardelva 图标，页面整体右移露出主菜单（和 Claude iOS 一样）
 struct PhoneMenuRoot: View {
     @Environment(AppStore.self) private var store
+    @Environment(NotesStore.self) private var notesStore
     @State private var selection: SidebarItem
     @State private var open = false
     @GestureState private var drag: CGFloat = 0
@@ -931,7 +1157,7 @@ struct PhoneMenuRoot: View {
                     .opacity(progress > 0 ? 0.4 + 0.6 * progress : 0)
                     .accessibilityHidden(!open)
 
-                SidebarDetail(item: selection)
+                SidebarDetail(item: selection, navigate: navigate)
                     .id(selection)
                     .environment(\.mainMenu, MainMenuAction { withAnimation(.snappy) { open = true } })
                     .frame(width: geo.size.width, height: geo.size.height)
@@ -966,6 +1192,10 @@ struct PhoneMenuRoot: View {
         .onChange(of: store.selectedTab) { _, tab in
             if selection.tab != tab { selection = SidebarItem(tab: tab) }
         }
+        // 表格、模板、技能页里打开了一篇笔记（它们和笔记同属知识库，selectedTab 不变）：换到笔记页
+        .onChange(of: notesStore.openPath) { _, p in
+            if p != nil, selection != .notes, selection.inKnowledge { selection = .notes }
+        }
     }
 
     private func close() {
@@ -989,6 +1219,9 @@ private struct PhoneMainMenu: View {
     @Environment(NotesStore.self) private var notes
     @Environment(RunWatch.self) private var watch
     @State private var showSearch = false
+    @State private var newPage = false
+    @State private var showNewTask = false
+    @State private var errorText: String?
     @AppStorage(MainNavOrder.key) private var navOrder = ""
 
     private enum Recent: Identifiable {
@@ -1040,11 +1273,8 @@ private struct PhoneMainMenu: View {
                         topRow(item).mainNavReorder(item, order: $navOrder)
                     }
                     row("记忆", icon: "brain.head.profile", item: .memory) { navigate(.memory) }
-                    if cloud.isActive {
-                        row("定时任务", icon: "alarm", item: .tasks) { navigate(.tasks) }
-                        row("运行统计", icon: "chart.bar", item: .stats) { navigate(.stats) }
-                    }
-                    row("工具", icon: "wrench.and.screwdriver", item: .tools) { navigate(.tools) }
+                    row("定时任务", icon: "alarm", item: .tasks) { navigate(.tasks) }
+                    row("运行统计", icon: "chart.bar", item: .stats) { navigate(.stats) }
 
                     Text("最近")
                         .appFont(.subheadline)
@@ -1070,9 +1300,57 @@ private struct PhoneMainMenu: View {
         .sheet(isPresented: $showSearch) {
             QuickOpenSheet { p in showSearch = false; openNote(p) }
         }
+        .sheet(isPresented: $newPage) {
+            NewPageSheet(parent: nil, initialFolder: "", onDaily: openDaily) { p in openNote(p) }
+        }
+        .sheet(isPresented: $showNewTask) {
+            NavigationStack {
+                VStack(spacing: 0) {
+                    TaskQuickAdd.bar(kind: .any, autoFocus: true)
+                    Spacer(minLength: 0)
+                }
+                .navigationTitle("新建待办或日程")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { showNewTask = false } } }
+            }
+            .presentationDetents([.height(220)])
+        }
+        .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: { Text(errorText ?? "") }
     }
 
-    // 最下面：左边设置，右边新建对话（和 Claude 的头像 + 「新建会话」一样）
+    /// 「新建」菜单：对话、页面、待办或日程（助理判断是哪种）
+    private var newMenu: some View {
+        Menu {
+            Button { showNewTask = true } label: { Label("新建待办或日程", systemImage: "checklist") }
+            Button { newPage = true } label: { Label("新建页面", systemImage: "doc.badge.plus") }
+            Button {
+                navigate(.chats)
+                store.openConversationID = UUID()
+            } label: { Label("新对话", systemImage: "square.and.pencil") }
+        } label: {
+            // 「新建」单独一个键：英文是 New（别处的「新建」按钮是 Create）
+            Label(String(localized: "新建（菜单）", defaultValue: "新建"), systemImage: "plus")
+                .appFont(.body, weight: .medium)
+                .padding(.horizontal, 22).frame(height: 52)
+                .foregroundStyle(Color(.systemBackground))
+                .background(Capsule().fill(Theme.ink))
+        }
+        .menuOrder(.fixed)
+    }
+
+    private func openDaily() {
+        do {
+            let r = try notes.openDaily(NoteTemplates.settings(store.settings))
+            if let c = r.cursor { notes.pendingCursor[r.path] = c }
+            openNote(r.path)
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+
+    // 最下面：左边设置，右边「新建」（对话、页面、日程）
     private var bottomBar: some View {
         HStack {
             Button { navigate(.settings) } label: {
@@ -1085,17 +1363,7 @@ private struct PhoneMainMenu: View {
             .buttonStyle(.plain)
             .accessibilityLabel("设置")
             Spacer()
-            Button {
-                navigate(.chats)
-                store.openConversationID = UUID()
-            } label: {
-                Label("新对话", systemImage: "plus")
-                    .appFont(.body, weight: .medium)
-                    .padding(.horizontal, 22).frame(height: 52)
-                    .foregroundStyle(Color(.systemBackground))
-                    .background(Capsule().fill(Theme.ink))
-            }
-            .buttonStyle(.plain)
+            newMenu
         }
         .padding(.horizontal, 20)
         .padding(.bottom, 8)

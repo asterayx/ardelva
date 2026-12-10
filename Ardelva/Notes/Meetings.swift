@@ -37,6 +37,9 @@ enum MeetingAPI {
         var calendar: String?
         var location: String?
         var attendees: [String]?
+        /// 参会人的名字和邮箱：服务器用来认出知识库里的人页、组织页，写成 [[链接]]
+        var people: [Person]?
+        struct Person: Encodable { var name: String?; var email: String? }
     }
     struct Opened: Decodable { var meeting: CloudMeeting; var created: Bool }
     private struct List: Decodable { var meetings: [CloudMeeting] }
@@ -72,9 +75,14 @@ enum MeetingAPI {
             let s = p.url.absoluteString.replacingOccurrences(of: "mailto:", with: "")
             return s.split(separator: "@").first.map(String.init)
         }
+        let people = (e.attendees ?? []).map { p -> Input.Person in
+            let s = p.url.absoluteString
+            let email = s.lowercased().hasPrefix("mailto:") ? String(s.dropFirst(7)).removingPercentEncoding : nil
+            return Input.Person(name: p.name?.isEmpty == false ? p.name : nil, email: email?.contains("@") == true ? email : nil)
+        }
         return Input(eventKey: "ek:\(e.calendarItemIdentifier):\(Int64(start))", title: e.title ?? (AppLanguage.current == .en ? "Meeting" : "会议"),
                      start: e.isAllDay ? nil : start, end: e.isAllDay ? nil : e.endDate.timeIntervalSince1970 * 1000,
-                     allDay: e.isAllDay, calendar: e.calendar?.title, location: e.location, attendees: attendees)
+                     allDay: e.isAllDay, calendar: e.calendar?.title, location: e.location, attendees: attendees, people: people)
     }
 }
 
@@ -416,10 +424,18 @@ final class MeetingUploader {
             lastError = nil
             failures = 0
         } else if error == nil, (400..<500).contains(status), status != 401, status != 408, status != 429 {
-            // 服务器不收（会议被删了等）：丢掉这段
-            remove(file)
             struct ErrorBody: Decodable { var error: String? }
             lastError = (try? JSONDecoder().decode(ErrorBody.self, from: body))?.error ?? "HTTP \(status)"
+            if status == 404 || status == 410 {
+                // 会议已经被删了：这段没处可传，丢掉
+                remove(file)
+            } else {
+                // 服务器不收（权限、大小、格式等）：录音不能丢，挪到「未能上传」文件夹留着，不再自动重试
+                let failed = dir.appendingPathComponent("failed", isDirectory: true)
+                try? FileManager.default.createDirectory(at: failed, withIntermediateDirectories: true)
+                try? FileManager.default.moveItem(at: file, to: failed.appendingPathComponent(name))
+                try? FileManager.default.moveItem(at: file.appendingPathExtension("json"), to: failed.appendingPathComponent(name + ".json"))
+            }
         } else if FileManager.default.fileExists(atPath: file.path) {
             failures += 1
             lastError = String(localized: "上传失败，稍后自动重试")

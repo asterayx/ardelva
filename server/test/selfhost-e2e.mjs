@@ -136,7 +136,7 @@ async function main() {
   const dataDir = mkdtempSync(join(tmpdir(), "ardelva-selfhost-"));
   writeFileSync(join(dataDir, "ardelva.env"),
     `MASTER_KEY=${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64")}\n` +
-    `PUBLIC_URL=https://agent.example.test\nAUTH_TOKENS={"${TOKEN}":"owner"}\nDEFAULT_SEARCH_MCP=off\n`);
+    `PUBLIC_URL=https://agent.example.test\nAUTH_TOKENS={"${TOKEN}":"owner"}\nDEFAULT_SEARCH_MCP=off\nALLOW_PRIVATE_HOSTS=127.0.0.1\n`);
   let s = startServer(dataDir);
   try {
     await waitUp(s);
@@ -154,7 +154,8 @@ async function main() {
 
     // 默认配置 + 换成模拟模型
     const cfg = (await api("GET", "/api/config")).data;
-    assert.equal(cfg.config.providers[0].name, "Inkling 2 Small", "新账号带默认配置");
+    // 私有化部署没配 DEFAULT_LLM_BASE_URL：新账号不带默认模型（不会把对话发到我们的服务）
+    assert.equal(cfg.config.providers.length, 0, "新账号不带默认模型");
     const pid = uuid();
     const provider = { id: pid, name: "Mock", format: "openai", baseURL: `http://127.0.0.1:${LLM_PORT}/v1`, model: "mock",
       maxTokens: 1000, stream: true, extraHeaders: "", anthropicVersion: "", authStyle: "xApiKey", thinkingSummary: false,

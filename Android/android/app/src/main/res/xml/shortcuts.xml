@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 长按桌面图标的快捷方式：回到连接页更换服务器（Windows 版在托盘菜单里） -->
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut
+        android:shortcutId="change_server"
+        android:enabled="true"
+        android:icon="@mipmap/ic_launcher"
+        android:shortcutShortLabel="@string/change_server"
+        android:shortcutLongLabel="@string/change_server">
+        <intent
+            android:action="android.intent.action.VIEW"
+            android:data="ardelva://change-server"
+            android:targetPackage="ai.ardelva.android"
+            android:targetClass="ai.ardelva.android.MainActivity" />
+    </shortcut>
+</shortcuts>

@@ -5,5 +5,6 @@ import { insights } from "./insights";
 import { notes } from "./notes";
 import { plan } from "./plan";
 import { settings } from "./settings";
+import { tables } from "./tables";
 
-export const en: Record<string, string> = { ...settings, ...notes, ...editor, ...plan, ...chat, ...insights };
+export const en: Record<string, string> = { ...settings, ...notes, ...editor, ...plan, ...chat, ...insights, ...tables };

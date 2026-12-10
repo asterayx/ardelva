@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Ardelva</title>
+  <!-- 壳内置的连接页：第一次打开、或长按桌面图标选「更换服务器」时显示。服务器地址保存后，App 直接打开服务器上的网页版 -->
+  <style>
+    :root { color-scheme: light dark; --bg: #FBFAF7; --fg: #1f1f1f; --muted: #6b6b6b; --line: #e4e1da; --accent: #c2410c; }
+    @media (prefers-color-scheme: dark) { :root { --bg: #161618; --fg: #ececec; --muted: #9a9a9a; --line: #2e2e31; } }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; place-items: center; background: var(--bg); color: var(--fg);
+      font: 15px/1.5 system-ui, "Noto Sans CJK SC", sans-serif; }
+    .card { width: min(420px, 90vw); text-align: center; }
+    img { width: 56px; height: 56px; }
+    h1 { font-size: 22px; margin: 12px 0 4px; }
+    p { color: var(--muted); margin: 0 0 20px; }
+    input { width: 100%; height: 44px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: transparent; color: inherit; font: inherit; }
+    input:focus { outline: 2px solid var(--accent); outline-offset: -1px; }
+    button { margin-top: 10px; width: 100%; height: 44px; border: 0; border-radius: 8px; background: var(--fg); color: var(--bg); font: inherit; font-weight: 600; cursor: pointer; }
+    button:disabled { opacity: .5; cursor: default; }
+    .hint { font-size: 13px; color: var(--muted); margin-top: 14px; }
+    .error { color: #dc2626; font-size: 13px; margin-top: 10px; min-height: 1.5em; }
+    a { color: inherit; }
+  </style>
+</head>
+<body>
+  <form class="card" id="form">
+    <img src="symbol.svg" alt="" />
+    <h1>Ardelva</h1>
+    <p>连接到你的 Ardelva 服务器</p>
+    <input id="url" type="text" inputmode="url" autocomplete="url" spellcheck="false" placeholder="agent.ardelva.ai" autocapitalize="off" />
+    <button id="go" type="submit">连接</button>
+    <div class="error" id="error"></div>
+    <div class="hint">云端版填 <a href="#" id="cloud">agent.ardelva.ai</a>；私有化部署填你们公司的服务器地址（ardelva.env 里的 PUBLIC_URL）。</div>
+  </form>
+  <script>
+    const shell = window.Capacitor.Plugins.ArdelvaShell;
+    const $ = (id) => document.getElementById(id);
+    shell.getServer().then((r) => { if (r.server) $("url").value = r.server; });
+    $("cloud").onclick = (e) => { e.preventDefault(); $("url").value = "agent.ardelva.ai"; $("url").focus(); };
+    $("form").onsubmit = async (e) => {
+      e.preventDefault();
+      const url = $("url").value.trim();
+      if (!url) return;
+      $("go").disabled = true;
+      $("go").textContent = "正在连接…";
+      $("error").textContent = "";
+      try {
+        // 成功后壳保存地址并重新打开，直接进入服务器网页
+        await shell.setServer({ url });
+      } catch (err) {
+        $("error").textContent = err && err.message ? err.message : String(err);
+        $("go").disabled = false;
+        $("go").textContent = "连接";
+      }
+    };
+  </script>
+</body>
+</html>

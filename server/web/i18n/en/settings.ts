@@ -176,6 +176,7 @@ export const settings: Record<string, string> = {
   "按问题自动：简单的问题少想、复杂的任务多想（low / medium / high），回答更快。推理模型不指定时通常按 high 思考。OpenAI 格式发送 reasoning_effort，Anthropic 格式发送 output_config.effort；不支持的服务可能报 400，改回默认即可。": "Automatic per question: less thinking for simple questions, more for complex tasks (low / medium / high), so answers come faster. Reasoning models usually think at high when not set. The OpenAI format sends reasoning_effort and the Anthropic format sends output_config.effort; services that don't support it may return 400 — switch back to Default if so.",
   "额外请求头": "Extra headers",
   "每行一个 Header-Name: value": "One Header-Name: value per line",
+  "这里的内容会以明文同步到各设备，密钥请填在上面的 API Key 里": "This is synced to your devices in plain text. Put keys in the API Key field above",
   "认证方式": "Authentication",
   "显示思考摘要（adaptive thinking）": "Show thinking summary (adaptive thinking)",
   "拒答时自动回退模型（仅官方 API）": "Fall back to another model on refusal (official API only)",

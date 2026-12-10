@@ -294,3 +294,15 @@ test("整理笔记：服务重启后还标着进行中的算中断", async () =>
   const s = m.enhanceState(meeting.id);
   assert.equal(s.status, "failed");
 });
+
+test("建会议：认得出的参会人写成 [[人]]，再记下涉及的组织；人页的往来记录查得到", async () => {
+  const { m, notes } = setup();
+  await notes.saveMd({ path: "人/张三.md", baseRev: 0, content: "---\ntype: 人\n组织: \"[[华东机械]]\"\n邮箱: zs@hx-machine.com\n---\n# 张三\n" }, null);
+  await notes.saveMd({ path: "组织/华东机械.md", baseRev: 0, content: "---\ntype: 组织\n网站: hx-machine.com\n---\n# 华东机械\n" }, null);
+  const { meeting } = await m.open({ eventKey: "cal:E9", title: "方案评审", start: T0, attendees: ["张三", "陈七"], people: [{ name: "张三", email: "zs@hx-machine.com" }, { name: "陈七", email: "chen@other.com" }] }, null);
+  const note = notes.read({ id: meeting.noteId }).content!;
+  assert.match(note, /\nattendees: \["\[\[张三\]\]", 陈七\]\n组织: \["\[\[华东机械\]\]"\]\n/);
+  const hits = (q: string, path: string) => notes.queryPages(q, { path, content: "" }).pages.map((p: { path: string }) => p.path);
+  assert.deepEqual(hits("links: this", "人/张三.md"), [meeting.notePath]);
+  assert.ok(hits("links: this\ntype: 会议", "组织/华东机械.md").includes(meeting.notePath));
+});

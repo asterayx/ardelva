@@ -5,24 +5,31 @@ import SafariServices
 // MARK: - 设置
 
 /// 语言：属于账号（云端模式下各设备同步）；iOS 的界面语言要重新打开 App 才生效
-private struct LanguageSection: View {
+struct LanguageSection: View {
     @Environment(AppStore.self) private var store
     @Environment(NotesStore.self) private var notes
     @State private var restart = false
 
+    static func current(_ store: AppStore) -> AppLanguage {
+        AppLanguage(rawValue: store.settings.language ?? "") ?? AppLanguage.current
+    }
+
+    /// 换语言（设置页和侧栏账号菜单共用）；返回是否要重新打开 App 才生效
+    static func choose(_ l: AppLanguage, store: AppStore, notes: NotesStore) -> Bool {
+        let old = NoteLang(store.settings)
+        store.settings.language = l.rawValue
+        // 还没设置过的笔记文件夹：旧语言的默认文件夹已经存在就固定成它（见 NoteLang.pinFolderSettings）
+        NoteLang.pinFolderSettings(&store.settings, from: old, exists: { notes.existsUnder($0) })
+        notes.lang = NoteLang(store.settings)
+        store.save()
+        return AppLanguage.apply(l.rawValue)
+    }
+
     var body: some View {
         Section {
             Picker("语言", selection: Binding(
-                get: { AppLanguage(rawValue: store.settings.language ?? "") ?? AppLanguage.current },
-                set: { l in
-                    let old = NoteLang(store.settings)
-                    store.settings.language = l.rawValue
-                    // 还没设置过的笔记文件夹：旧语言的默认文件夹已经存在就固定成它（见 NoteLang.pinFolderSettings）
-                    NoteLang.pinFolderSettings(&store.settings, from: old, exists: { notes.existsUnder($0) })
-                    notes.lang = NoteLang(store.settings)
-                    store.save()
-                    restart = AppLanguage.apply(l.rawValue)
-                })) {
+                get: { Self.current(store) },
+                set: { restart = Self.choose($0, store: store, notes: notes) })) {
                 ForEach(AppLanguage.allCases) { Text(verbatim: $0.label).tag($0) }
             }
         } footer: {
@@ -50,41 +57,72 @@ struct SettingsView: View {
     @Environment(CloudSession.self) private var cloud
     @AppStorage(ReadingFont.storageKey) private var readingFont: ReadingFont = .serif
     @AppStorage(LatinSerif.storageKey) private var latinSerif: LatinSerif = .noto
+    /// 宽屏设置页（SettingsSplitView）只显示这一类；nil 是手机上的整页（全部）
+    var pane: SettingsPane? = nil
+
+    private func has(_ p: SettingsPane) -> Bool { pane == nil || pane == p }
 
     var body: some View {
-        @Bindable var store = store
         Form {
-            LanguageSection()
+            if has(.general) { LanguageSection() }
+            if has(.connections) { cloudSection }
+            if has(.models) { modelSections }
+            // 手机上设置是一整页：工具从这里进（宽屏是左边单独一类）
+            if pane == nil {
+                Section {
+                    NavigationLink { ToolsView() } label: {
+                        Label("工具", systemImage: "wrench.and.screwdriver")
+                    }
+                } footer: {
+                    Text("内置工具的开关、自定义工具和 MCP 服务器。").appFont(.footnote)
+                }
+            }
+            if has(.assistant) { assistantSections }
+            if has(.general) { readingSections }
+            if pane == nil { memorySection }
+            if pane == .about { aboutSection }
+        }
+        .navigationTitle(pane?.title ?? "设置")
+        .onDisappear { store.save() }
+    }
+
+    private var aboutSection: some View {
+        Section {
+            LabeledContent("版本") { Text(Self.versionText).textSelection(.enabled) }
+        }
+    }
+
+    @ViewBuilder private var cloudSection: some View {
             Section {
+                if pane == nil {
                 NavigationLink {
                     CloudSettingsView()
                 } label: {
                     Label {
-                        LabeledContent("云端 Agent", value: cloud.isActive ? cloud.connection.label : String(localized: "已关闭"))
+                        LabeledContent("服务器与账号", value: cloud.connection.label)
                     } icon: {
                         Image(systemName: "cloud")
                     }
                 }
-                if cloud.isActive {
-                    NavigationLink { ScheduledTasksView() } label: {
-                        Label("定时任务", systemImage: "alarm")
-                    }
-                    // 账户类配置在网页上改（只维护一套界面）：免登录打开网页设置的那一节
-                    WebSettingsRow(title: "邮件", systemImage: "envelope", section: "mail")
-                    WebSettingsRow(title: "日历", systemImage: "calendar", section: "calendar")
-                    NavigationLink { SkillsSettingsView() } label: {
-                        Label("技能", systemImage: "puzzlepiece.extension")
-                    }
-                    NavigationLink { BrandSettingsView() } label: {
-                        Label("品牌", systemImage: "paintpalette")
-                    }
-                    NavigationLink { RunStatsView() } label: {
-                        Label("运行统计", systemImage: "chart.bar")
-                    }
+                }
+                NavigationLink { ScheduledTasksView() } label: {
+                    Label("定时任务", systemImage: "alarm")
+                }
+                // 账户类配置在网页上改（只维护一套界面）：免登录打开网页设置的那一节
+                WebSettingsRow(title: "邮件", systemImage: "envelope", section: "mail")
+                WebSettingsRow(title: "日历", systemImage: "calendar", section: "calendar")
+                NavigationLink { BrandSettingsView() } label: {
+                    Label("品牌", systemImage: "paintpalette")
+                }
+                NavigationLink { RunStatsView() } label: {
+                    Label("运行统计", systemImage: "chart.bar")
                 }
             } footer: {
-                Text("开启云端模式后，任务在你的服务器上运行，锁屏也不会中断；日历、提醒、定位等手机上的操作在需要时由手机执行。").appFont(.footnote)
+                Text("任务在服务器上运行，锁屏也不会中断；日历、提醒、定位等手机上的操作在需要时由手机执行。").appFont(.footnote)
             }
+    }
+
+    @ViewBuilder private var modelSections: some View {
             Section {
                 NavigationLink {
                     ProviderListView()
@@ -111,6 +149,10 @@ struct SettingsView: View {
             } footer: {
                 Text("每类可以保存多个服务，轻点选择当前使用的。").appFont(.footnote)
             }
+    }
+
+    @ViewBuilder private var assistantSections: some View {
+            @Bindable var store = store
             Section {
                 TextEditor(text: $store.settings.systemPrompt)
                     .frame(minHeight: 100)
@@ -125,6 +167,9 @@ struct SettingsView: View {
             } header: {
                 Text("Agent").appFont(.footnote)
             }
+    }
+
+    @ViewBuilder private var readingSections: some View {
             Section {
                 Picker("回复正文", selection: $readingFont) {
                     ForEach(ReadingFont.allCases) { Text($0.label).tag($0) }
@@ -147,6 +192,9 @@ struct SettingsView: View {
             } footer: {
                 Text("打开后，正在查看的对话里助理的回复会边生成边读出来。声音在「外部服务 > 朗读」中选择；长按任意回复也可以选「朗读」。").appFont(.footnote)
             }
+    }
+
+    private var memorySection: some View {
             Section {
                 NavigationLink { MemoryView() } label: {
                     LabeledContent("记忆", value: String(localized: "\(memory.personalMemories.count) 条"))
@@ -158,9 +206,125 @@ struct SettingsView: View {
                 Text(Self.versionText).appFont(.footnote).textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .center).padding(.top, 24)
             }
+    }
+}
+
+// MARK: - 宽屏设置页（同 Claude）：左边分类，右边内容，字号小一号
+
+enum SettingsPane: String, CaseIterable, Identifiable {
+    case general, account, assistant, models, tools, connections, memory, about
+    var id: String { rawValue }
+    static let storageKey = "settings.pane"
+
+    var title: LocalizedStringKey {
+        switch self {
+        case .general: return "通用"
+        case .account: return "服务器与账号"
+        case .assistant: return "助理"
+        case .models: return "模型与服务"
+        case .tools: return "工具"
+        case .connections: return "连接与扩展"
+        case .memory: return "记忆"
+        case .about: return "关于"
         }
-        .navigationTitle("设置")
-        .onDisappear { store.save() }
+    }
+
+    var icon: String {
+        switch self {
+        case .general: return "gearshape"
+        case .account: return "person.crop.circle"
+        case .assistant: return "sparkles"
+        case .models: return "cpu"
+        case .tools: return "wrench.and.screwdriver"
+        case .connections: return "puzzlepiece.extension"
+        case .memory: return "brain.head.profile"
+        case .about: return "info.circle"
+        }
+    }
+}
+
+/// 设置的入口：手机上是一整页（左上角菜单）；iPad、Mac 是左右两栏
+struct SettingsRoot: View {
+    @Environment(\.horizontalSizeClass) private var hsize
+
+    var body: some View {
+        if hsize == .regular {
+            SettingsSplitView()
+        } else {
+            NavigationStack { SettingsView().mainMenuButton(title: String(localized: "设置")) }
+        }
+    }
+}
+
+struct SettingsSplitView: View {
+    @AppStorage(SettingsPane.storageKey) private var pane: SettingsPane = .general
+    @Environment(CloudSession.self) private var cloud
+
+    private var panes: [SettingsPane] {
+        SettingsPane.allCases
+    }
+
+    private var shown: SettingsPane { panes.contains(pane) ? pane : .general }
+
+    var body: some View {
+        HStack(spacing: 0) {
+            paneList
+            Divider()
+            NavigationStack {
+                content
+                    .scrollContentBackground(.hidden)
+                    .frame(maxWidth: 720)
+                    .frame(maxWidth: .infinity)
+                    .navigationTitle(shown.title)
+                    .navigationBarTitleDisplayMode(.inline)
+            }
+            .id(shown)
+        }
+        .background(Color(uiColor: .systemGroupedBackground))
+        // Claude 的设置页字号比正文小一号
+        .dynamicTypeSize(.small)
+    }
+
+    @ViewBuilder private var content: some View {
+        switch shown {
+        case .account: CloudSettingsView()
+        case .memory: MemoryView()
+        case .tools: ToolsView()
+        default: SettingsView(pane: shown)
+        }
+    }
+
+    private var paneList: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("设置")
+                .appFont(.title3, .serif, weight: .semibold)
+                .foregroundStyle(Theme.ink)
+                .padding(.horizontal, 10).padding(.top, 18).padding(.bottom, 10)
+            ForEach(panes) { p in paneRow(p) }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 10)
+        .frame(width: 210)
+    }
+
+    private func paneRow(_ p: SettingsPane) -> some View {
+        let on = p == shown
+        return Button { pane = p } label: {
+            HStack(spacing: 10) {
+                Image(systemName: p.icon)
+                    .frame(width: 18)
+                    .foregroundStyle(on ? Theme.ink : Theme.secondaryInk)
+                Text(p.title)
+                    .appFont(.subheadline, weight: on ? FontWeight.medium : nil)
+                    .foregroundStyle(on ? Theme.ink : Theme.secondaryInk)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10).padding(.vertical, 7)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(on ? Color.primary.opacity(0.08) : .clear))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
@@ -269,7 +433,7 @@ struct ProviderEditView: View {
                 Text("模型").appFont(.footnote)
             } footer: {
                 if let message { Text(message) } else {
-                    Text("关闭图片输入后，照片和扫描件只发送 OCR 识别出的文字。Word / Excel / PPT / PDF 始终在手机上转成文字发送。")
+                    Text("关闭图片输入后，照片和扫描件只发送 OCR 识别出的文字。Word / Excel / PPT / PDF 由服务器转成文字发送。")
                 }
             }
 
@@ -280,7 +444,7 @@ struct ProviderEditView: View {
                     ForEach(["low", "medium", "high", "xhigh", "max"], id: \.self) { Text($0).tag($0) }
                 }
             } footer: {
-                Text("云端模式下，「按问题自动」由服务器根据每个问题选择：简单的问题少想、复杂的任务多想，回答更快。推理模型不指定时通常按 high 思考。不支持该参数的服务可能报 400，改回默认即可。").appFont(.footnote)
+                Text("「按问题自动」由服务器根据每个问题选择：简单的问题少想、复杂的任务多想，回答更快。推理模型不指定时通常按 high 思考。不支持该参数的服务可能报 400，改回默认即可。").appFont(.footnote)
             }
 
             if draft.format == .anthropic {
@@ -311,6 +475,9 @@ struct ProviderEditView: View {
                 Text("额外请求头").appFont(.footnote)
             } footer: {
                 Text("每行一个，格式：Header-Name: value。例如 OpenRouter 的 HTTP-Referer。").appFont(.footnote)
+                if HeaderLines.looksSecret(draft.extraHeaders) {
+                    Text("这里的内容会以明文同步到各设备，密钥请填在上面的 API Key 里").appFont(.footnote).foregroundStyle(.orange)
+                }
             }
         }
         .navigationTitle(draft.name.isEmpty ? String(localized: "服务商") : draft.name)
@@ -486,10 +653,14 @@ struct ServiceEditView: View {
                         .autocorrectionDisabled()
                 } header: {
                     Text("额外请求头（每行 Header: value）").appFont(.footnote)
+                } footer: {
+                    if HeaderLines.looksSecret(draft.extraHeaders) {
+                        Text("这里的内容会以明文同步到各设备，密钥请填在上面的 API Key 里").appFont(.footnote).foregroundStyle(.orange)
+                    }
                 }
             }
 
-            if draft.kind.category != .speech {
+            if Self.testable.contains(draft.kind.category) {
                 Section {
                     TextField(testPlaceholder, text: $testQuery)
                         .textInputAutocapitalization(.never)
@@ -524,6 +695,9 @@ struct ServiceEditView: View {
         }
     }
 
+    /// 能在这里测试的服务（其余的由服务器调用）
+    static let testable: Set<ServiceCategory> = [.extract, .maps, .tts]
+
     /// Apple 系统朗读可选的声音：按填写的语言筛选，没填时列出中文和英文
     private var appleVoices: [AVSpeechSynthesisVoice] {
         let lang = draft.language.trimmingCharacters(in: .whitespaces).lowercased()
@@ -552,8 +726,6 @@ struct ServiceEditView: View {
         switch draft.kind.category {
         case .extract: return String(localized: "网址，例如 https://example.com")
         case .maps: return String(localized: "地点，例如 天安门 或 咖啡")
-        case .embedding: return String(localized: "任意一句话，例如 我住在哪里")
-        case .rerank: return String(localized: "问题，例如 用户住在哪个城市")
         case .tts: return String(localized: "朗读内容（留空读示例句）")
         default: return String(localized: "关键词，例如 今天的科技新闻")
         }
@@ -572,22 +744,6 @@ struct ServiceEditView: View {
                 let page = try await WebExtractClient.extract(url, cfg: draft, key: k)
                 let pageTitle = page.title ?? String(localized: "无")
                 testResult = String(localized: "成功，\(page.content.count) 字\n标题：\(pageTitle)") + "\n\n" + String(page.content.prefix(300))
-            case .embedding:
-                let t0 = Date()
-                let e = EmbeddingClient(cfg: draft, key: k.isEmpty ? RetrievalHTTP.key(for: draft, store: store) : k)
-                let vs = try await e.embed([testQuery, "用户住在上海", "今天股市大涨"], query: false)
-                let q = try await e.embedOne(testQuery, query: true)
-                testResult = String(format: NSLocalizedString("成功，%d 维，用时 %.0f 毫秒\n与「用户住在上海」相似度 %.3f\n与「今天股市大涨」相似度 %.3f", comment: ""),
-                                    vs.first?.count ?? 0, Date().timeIntervalSince(t0) * 1000,
-                                    VectorMath.dot(q, vs[1]), VectorMath.dot(q, vs[2]))
-            case .rerank:
-                let t0 = Date()
-                let r = RerankClient(cfg: draft, key: k.isEmpty ? RetrievalHTTP.key(for: draft, store: store) : k)
-                let docs = ["用户住在上海浦东，在陆家嘴上班。", "用户喜欢喝冰美式。", "今天的股市大涨。"]
-                let ranked = try await r.rerank(query: testQuery, documents: docs)
-                testResult = String(format: NSLocalizedString("成功，用时 %.0f 毫秒\n", comment: ""), Date().timeIntervalSince(t0) * 1000)
-                    + ranked.map { String(format: "%.3f  ", $0.score) + docs[$0.index] }.joined(separator: "\n")
-                    + "\n\n" + String(localized: "相关内容的分数应明显高于无关内容；如果分数都接近或都很低，试着切换「套用 Qwen3 检索指令模板」。")
             case .tts:
                 let q = testQuery.trimmingCharacters(in: .whitespacesAndNewlines)
                 let text = q.isEmpty ? String(localized: "你好，我是 Ardelva。今天有什么可以帮你的？") : q
@@ -596,8 +752,7 @@ struct ServiceEditView: View {
                 let places = try await MapsClient.geocode(testQuery, cfg: draft, key: k)
                 testResult = places.isEmpty ? String(localized: "没有结果") : String(localized: "成功：") + "\n" + places.prefix(3).enumerated().map { $1.line($0 + 1) }.joined(separator: "\n")
             default:
-                let res = try await WebSearchClient.search(draft, key: k, query: testQuery, count: 3)
-                testResult = String(localized: "成功，返回 \(res.hits.count) 条：") + "\n" + res.hits.map { "• \($0.title)" }.joined(separator: "\n")
+                break
             }
         } catch {
             testResult = String(localized: "失败：\(error.localizedDescription)")
@@ -683,3 +838,14 @@ private struct SafariView: UIViewControllerRepresentable {
     func updateUIViewController(_ vc: SFSafariViewController, context: Context) {}
 }
 #endif
+
+
+/// 额外请求头里像是放了密钥的（Authorization、*-Key、*Token* 等）：提醒改填到 Key 里（Key 单独加密保存，不随配置明文同步）
+enum HeaderLines {
+    static func looksSecret(_ text: String) -> Bool {
+        text.split(separator: "\n").contains { line in
+            guard let name = line.split(separator: ":", maxSplits: 1).first?.trimmingCharacters(in: .whitespaces).lowercased(), !name.isEmpty else { return false }
+            return name == "authorization" || name == "cookie" || name.contains("key") || name.contains("token") || name.contains("secret") || name.contains("password")
+        }
+    }
+}

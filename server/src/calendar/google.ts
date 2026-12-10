@@ -25,7 +25,7 @@ export interface GEvent {
 }
 
 export class GoogleClient {
-  constructor(private token: () => Promise<string>, private fetcher: Fetcher = (u, i) => fetch(u, i)) {}
+  constructor(private token: () => Promise<string>, private fetcher: Fetcher = (u, i) => fetch(u, { ...i, signal: i?.signal ?? AbortSignal.timeout(60_000) })) {}
 
   private async call(method: string, path: string, body?: unknown, headers: Record<string, string> = {}): Promise<any> {
     const res = await this.fetcher(API + path, {
