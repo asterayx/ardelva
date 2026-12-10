@@ -17,6 +17,10 @@ import {
 import { safeFileName } from "../notes/paths";
 import { toggleTask } from "../notes/todo";
 
+/// 笔记上限是 1 MB：邮件追加的笔记超过这个大小就另起一篇（或清掉已完成的待办）
+const NOTE_ROLLOVER = 800_000;
+const byteLength = (s: string) => new TextEncoder().encode(s).byteLength;
+
 export interface MailDeps {
   sql: SqlStorage;
   notes: NotesService;
@@ -584,7 +588,16 @@ export class MailService {
         else if (!v) { this.saveItem(g.itemId, a.id, g.f.uid, g.m, g.key, "failed", null, "模型没有给出结果", null, at, true); }
         else if (!v.track) { this.saveItem(g.itemId, a.id, g.f.uid, g.m, g.key, "ignored", v.category, v.reason, null, at, true); }
         else {
-          const r = await this.writeNotes(a, g.m, g.f, g.key, v, prefs.folder, today);
+          // 单封邮件写笔记失败（笔记太大等）只记这一封失败，不能让整个邮箱以后一直卡在这里
+          let r: Awaited<ReturnType<MailService["writeNotes"]>>;
+          try {
+            r = await this.writeNotes(a, g.m, g.f, g.key, v, prefs.folder, today);
+          } catch (e) {
+            this.saveItem(g.itemId, a.id, g.f.uid, g.m, g.key, "failed", v.category, `写笔记失败：${(e as Error).message.slice(0, 160)}`, null, at, true);
+            processed++;
+            flushPending(g.f.uid);
+            continue;
+          }
           // 一天内收到的安全事件、高优先级：推送到手机（第一次连接时补看的旧邮件不推）
           const got = g.m.date ?? g.f.internalDate ?? at;
           if ((v.category === "安全事件" || v.priority === "high") && at - got < DAY) urgent.push({ v, path: r.path });
@@ -634,7 +647,9 @@ export class MailService {
 
     // 同一会话已经有详情笔记：补一节，原来的待办做完了就再加一条
     const th = this.rows<{ note_id: string }>("SELECT note_id FROM mail_threads WHERE thread_key = ?", key)[0];
-    const existing = th ? notes.find({ id: th.note_id }) : null;
+    const found = th ? notes.find({ id: th.note_id }) : null;
+    // 详情笔记快到大小上限时，同一会话的后续邮件另起一篇
+    const existing = found && byteLength(found.content ?? "") < NOTE_ROLLOVER ? found : null;
     if (existing && !existing.deleted) {
       const section = mailSection(input, followupHeading(date, input.lang));
       await this.save(existing.id, existing.path, (cur) => `${cur.replace(/\s+$/, "")}\n\n${section}\n`);
@@ -661,7 +676,11 @@ export class MailService {
   private async appendTask(todoPath: string, line: string) {
     const n = this.d.notes.find({ path: todoPath });
     if (!n || n.deleted) { await this.d.notes.saveMd({ path: todoPath, baseRev: 0, content: `${this.lang() === "en" ? TODO_HEADER_EN : TODO_HEADER}\n${line}\n` }, "邮件"); return; }
-    await this.save(n.id, n.path, (cur) => `${cur.replace(/\s+$/, "")}\n${line}\n`);
+    await this.save(n.id, n.path, (cur) => {
+      // 待办清单快到大小上限时去掉已经勾掉的
+      const body = byteLength(cur) < NOTE_ROLLOVER ? cur : cur.split("\n").filter((l) => !/^\s*- \[[xX]\]/.test(l)).join("\n");
+      return `${body.replace(/\s+$/, "")}\n${line}\n`;
+    });
   }
 
   /// 改一篇笔记（别处同时改了就重读再改）

@@ -62,7 +62,7 @@ export class GoogleAuth {
   constructor(private d: GoogleAuthDeps) {}
 
   private now() { return this.d.now?.() ?? Date.now(); }
-  private get fetcher(): Fetcher { return this.d.fetcher ?? ((u, i) => fetch(u, i)); }
+  private get fetcher(): Fetcher { return this.d.fetcher ?? ((u, i) => fetch(u, { ...i, signal: i?.signal ?? AbortSignal.timeout(60_000) })); }
   private rows<T>(q: string, ...a: unknown[]): T[] { return this.d.sql.exec(q, ...a).toArray() as T[]; }
 
   init() {

@@ -56,7 +56,7 @@ export class CalDAVError extends Error {
 export interface DavResponse { href: string; status: number; props: Map<string, XNode>; etag: string | null }
 
 export class CalDAVClient {
-  constructor(private auth: CalDAVAuth, private fetcher: Fetcher = (u, i) => safeFetch(u, i)) {}
+  constructor(private auth: CalDAVAuth, private fetcher: Fetcher = (u, i) => safeFetch(u, { ...i, signal: i?.signal ?? AbortSignal.timeout(60_000) })) {}
 
   private headers(extra: Record<string, string> = {}): Record<string, string> {
     const basic = btoa(String.fromCharCode(...new TextEncoder().encode(`${this.auth.username}:${this.auth.password}`)));

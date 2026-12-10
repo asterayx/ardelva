@@ -107,7 +107,7 @@ export class UserAgent extends DurableObject<Env> {
     });
     this.memory.init();
     this.runner = new Runner({
-      env, userId: this.userId, store: this.store, memory: this.memory,
+      env, userId: () => this.userId, store: this.store, memory: this.memory,
       secret: (k) => this.secret(k),
       saveFile: (b, f, m) => this.saveFile(b, f, m),
       readBlob: (k) => this.readBlob(k),
@@ -627,7 +627,6 @@ export class UserAgent extends DurableObject<Env> {
     if (uid && uid !== this.userId) {
       this.userId = uid;
       this.store.setKV("userId", uid);
-      (this.runner as any).h.userId = uid;
     }
     const url = new URL(req.url);
     try {
@@ -1051,12 +1050,13 @@ export class UserAgent extends DurableObject<Env> {
       const last = Number(msg.lastSeq) || 0;
       const latest = this.store.latestSeq();
       const oldest = this.store.oldestSeq();
-      const resync = last === 0 || last < oldest - 1 || last > latest;
+      // 落后太多（超过一次能补发的条数）也整体重新同步，不然补发只到一半，客户端以为已经追上
+      const resync = last === 0 || last < oldest - 1 || last > latest || latest - last > Store.REPLAY_LIMIT;
       const sessionId = this.ctx.getTags(ws).find((t) => t.startsWith("s:"))?.slice(2) ?? null;
       const ack: HelloAck = { type: "hello_ack", seq: latest, runs: this.store.runs(), resync, sessionId };
       ws.send(JSON.stringify(ack));
       if (!resync) {
-        for (const e of this.store.eventsAfter(last)) {
+        for (const e of this.store.eventsAfter(last, Store.REPLAY_LIMIT)) {
           ws.send(JSON.stringify({ ...JSON.parse(e.json), seq: e.seq }));
         }
       }

@@ -225,6 +225,8 @@ export class Store {
   // MARK: 事件（WebSocket 断线续传）
 
   static readonly KEEP_EVENTS = 5000;
+  /// 重连时一次最多补发多少条事件；落后更多的客户端整体重新同步
+  static readonly REPLAY_LIMIT = 2000;
 
   appendEvent(ev: Record<string, unknown>): number {
     const seq = this.sql.exec<{ seq: number }>("INSERT INTO events (json, created) VALUES (?, ?) RETURNING seq",

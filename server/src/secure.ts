@@ -69,6 +69,7 @@ export async function sendPush(cfg: PushConfig, device: { token: string; environ
   const host = device.environment === "production" ? "api.push.apple.com" : "api.sandbox.push.apple.com";
   const jwt = await apnsJWT(cfg.key, cfg.keyId, cfg.teamId);
   const resp = await fetch(`https://${host}/3/device/${device.token}`, {
+    signal: AbortSignal.timeout(15_000),
     method: "POST",
     headers: {
       authorization: `bearer ${jwt}`,

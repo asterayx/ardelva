@@ -353,7 +353,9 @@ function daysInMonth(y: number, m: number, r: RRule, defaultDay: number): number
 }
 
 /// 展开重复事件：返回每一次的开始（和 start 同一种类型），只到 windowEnd 为止，最多 2000 次
-export function expandRRule(start: CalTime, rule: RRule, windowEnd: number, tz: string): CalTime[] {
+/// 展开重复规则到 windowEnd 为止。给了 windowStart 时只返回这之后的（没有 COUNT 的规则直接跳到窗口附近开始算，
+/// 很多年前开始的每天重复的事件也能展开到今天）
+export function expandRRule(start: CalTime, rule: RRule, windowEnd: number, tz: string, windowStart = -Infinity): CalTime[] {
   const out: CalTime[] = [];
   const base: YMD = "date" in start
     ? { y: +start.date.slice(0, 4), m: +start.date.slice(5, 7), d: +start.date.slice(8, 10) }
@@ -371,11 +373,22 @@ export function expandRRule(start: CalTime, rule: RRule, windowEnd: number, tz: 
     if (ms > untilMs || ms > windowEnd) return false;
     if (rule.count !== null && count >= rule.count) return false;
     count++;
+    if (ms < windowStart) return true;
     out.push(t);
     return out.length < 2000;
   };
   const monthOK = (m: number) => !rule.byMonth.length || rule.byMonth.includes(m);
-  for (let i = 0, guard = 0; guard < 5000; i++, guard++) {
+  // 没有 COUNT 时前面的次数不影响结果：从窗口前一个周期开始
+  let i0 = 0;
+  if (rule.count === null && Number.isFinite(windowStart)) {
+    const ws = fromDayNum(Math.floor(windowStart / 86400_000));
+    const periods = rule.freq === "DAILY" ? dayNum(ws) - dayNum(base)
+      : rule.freq === "WEEKLY" ? (dayNum(ws) - dayNum(base)) / 7
+      : rule.freq === "MONTHLY" ? (ws.y * 12 + ws.m) - (base.y * 12 + base.m)
+      : ws.y - base.y;
+    i0 = Math.max(0, Math.floor(periods / rule.interval) - 1);
+  }
+  for (let i = i0, guard = 0; guard < 5000; i++, guard++) {
     let cands: YMD[] = [];
     if (rule.freq === "DAILY") {
       const x = fromDayNum(dayNum(base) + i * rule.interval);
@@ -431,7 +444,9 @@ export function occurrences(cal: Component, from: number, to: number, tz: string
     const overrides = new Map(list.filter((e) => e.recurrenceId).map((e) => [e.recurrenceId!, e]));
     if (master && (master.rrule || master.rdates.length)) {
       const rule = master.rrule ? parseRRule(master.rrule, tz) : null;
-      const starts = rule ? expandRRule(master.start, rule, to, tz) : [master.start];
+      // 往前多留一段：开始在窗口之前、但还没结束的那一次也要算进来
+      const len0 = timeMs(master.end, tz) - timeMs(master.start, tz);
+      const starts = rule ? expandRRule(master.start, rule, to, tz, from - Math.max(0, len0) - 2 * 86400_000) : [master.start];
       for (const r of master.rdates) if (!starts.some((s) => recurrenceKey(s) === recurrenceKey(r))) starts.push(r);
       const len = timeMs(master.end, tz) - timeMs(master.start, tz);
       for (const s of starts) {
@@ -539,7 +554,9 @@ export function editOccurrence(ics: string, uid: string, key: string, f: EventFi
     // 原来那一次的开始、结束
     const rule = master.rrule ? parseRRule(master.rrule, tz) : null;
     const len = timeMs(master.end, tz) - timeMs(master.start, tz);
-    const all = rule ? expandRRule(master.start, rule, Date.UTC(2200, 0, 1), tz) : [];
+    // 只需要展开 key 那一天前后
+    const km = Date.UTC(+key.slice(0, 4), +key.slice(4, 6) - 1, +key.slice(6, 8));
+    const all = rule ? (Number.isFinite(km) ? expandRRule(master.start, rule, km + 3 * 86400_000, tz, km - 3 * 86400_000) : expandRRule(master.start, rule, Date.UTC(2200, 0, 1), tz)) : [];
     const orig = all.find((s) => recurrenceKey(s) === key) ?? master.rdates.find((s) => recurrenceKey(s) === key);
     if (!orig) return null;
     const origEnd: CalTime = "date" in orig ? { date: addDaysStr(orig.date, Math.max(1, Math.round(len / 86400_000))) } : { ms: orig.ms + len, tz: orig.tz, local: orig.local };

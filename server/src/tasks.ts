@@ -32,10 +32,15 @@ export function zonedTime(y: number, m: number, d: number, h: number, min: numbe
     const p = localParts(ms, tz);
     return Date.UTC(p.y, p.m - 1, p.d, p.h, p.min) - Math.floor(ms / 60_000) * 60_000;
   };
-  let t = guess - offset(guess);
-  const o2 = offset(t);
-  if (guess - o2 !== t) t = guess - o2;
-  return t;
+  // 用前后一天的偏移各算一次：本地时间对得上的就是答案（秋天回拨时两个都对得上，取前一个）；
+  // 都对不上说明落在春天跳过的那一段，用跳之前的偏移算，结果就是顺延后的时间（2:30 → 3:30）
+  const before = guess - offset(guess - 86400_000);
+  const after = guess - offset(guess + 86400_000);
+  const ok = (t: number) => { const p = localParts(t, tz); return p.y === y && p.m === m && p.d === d && p.h === h && p.min === min; };
+  if (ok(before) && ok(after)) return Math.min(before, after);
+  if (ok(before)) return before;
+  if (ok(after)) return after;
+  return before;
 }
 
 /// 1 = 周一 … 7 = 周日
