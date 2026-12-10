@@ -1985,3 +1985,17 @@ button.dt-chip { cursor: pointer; }
 .chart-form .seg { align-self: flex-end; }
 .md .chart-block { margin: 14px 0; }
 .chart-link.chart-open { color: var(--accent); font-weight: 550; }
+
+/* 运行详情：分段耗时瀑布图 */
+.waterfall { margin-bottom: 14px; font-size: 12.5px; }
+.waterfall-head { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; font-weight: 600; }
+.waterfall-head label { font-weight: 400; display: flex; gap: 4px; align-items: center; cursor: pointer; }
+.wf-row { display: grid; grid-template-columns: minmax(120px, 38%) 1fr 64px; gap: 8px; align-items: center; padding: 2px 0; }
+.wf-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.wf-track { position: relative; height: 10px; background: color-mix(in srgb, currentColor 6%, transparent); border-radius: 3px; }
+.wf-bar { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: var(--accent); }
+.wf-ms { text-align: right; font-variant-numeric: tabular-nums; color: var(--ink-3); }
+.wf-row.api { opacity: .65; }
+.wf-row.api .wf-bar { background: color-mix(in srgb, var(--accent) 50%, transparent); }
+.wf-row.slow .wf-name, .wf-row.slow .wf-ms { color: var(--danger); font-weight: 600; }
+.wf-row.slow .wf-bar, .wf-row.error .wf-bar { background: var(--danger); }

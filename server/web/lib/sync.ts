@@ -8,6 +8,7 @@ import { usePdfExports } from "./pdfExports";
 import { useSuggestions } from "./suggestions";
 import { useRecent } from "./recent";
 import { useStore } from "./store";
+import { textShown } from "./timing";
 import { useTablesVersion } from "./tables";
 
 const SEQ_KEY = "ardelva.lastSeq";
@@ -124,6 +125,7 @@ class Sync {
     this.deltas = [];
     const s = useStore.getState();
     for (const d of list) s.appendDelta(d.convId, d.messageId, d.text, d.reasoning, typeof d.at === "number" ? d.at : undefined);
+    for (const id of new Set(list.map((d) => d.convId as string))) textShown(id);
   };
 
   // eslint-disable-next-line @typescript-eslint/no-explicit-any

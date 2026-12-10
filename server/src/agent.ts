@@ -958,11 +958,24 @@ export class UserAgent extends DurableObject<Env> {
 
     if (seg[0] === "tasks") return this.tasks.handleHTTP(req, seg);
 
+    // 客户端量的时间（点发送 → 服务器确认 → 第一个字显示），记到这个对话最近一轮上
+    if (path === "/runs/client-timing" && m === "POST") {
+      const b = await req.json().catch(() => null) as { convId?: string; platform?: string; ackMs?: number; firstTextMs?: number } | null;
+      const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) && x >= 0 && x < 3600_000 ? Math.round(x) : null);
+      const convId = typeof b?.convId === "string" ? b.convId.toUpperCase() : "";
+      const l = convId ? this.store.runLogs({ convId, limit: 1, since: Date.now() - 15 * 60_000 })[0] : undefined;
+      if (l && !l.client) {
+        l.client = { platform: String(b?.platform ?? "").slice(0, 20) || "web", ackMs: num(b?.ackMs), firstTextMs: num(b?.firstTextMs) };
+        this.store.saveRunLog(l);
+      }
+      return json({ ok: true });
+    }
+
     if (seg[0] === "runs" && m === "GET") {
       if (seg.length === 1) {
         const limit = Number(url.searchParams.get("limit")) || 50;
         const convId = url.searchParams.get("convId")?.toUpperCase() || undefined;
-        return json(this.store.runLogs({ limit, convId }).map(({ stepDetails: _s, ...l }) => l));
+        return json(this.store.runLogs({ limit, convId }).map(({ stepDetails: _s, phases: _p, ...l }) => l));
       }
       const l = this.store.runLog(seg[1].toUpperCase());
       return l ? json(l) : fail("运行记录不存在", 404);

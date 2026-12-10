@@ -8,6 +8,7 @@ import type { MCPServer } from "../types";
 import { describeFetchError, fetchSignal, getSecret } from "./util";
 import { isDefaultSearchMCP } from "../defaults";
 import { safeFetch } from "../netguard";
+import { span } from "../profile";
 
 export interface MCPToolInfo {
   name: string;
@@ -43,6 +44,8 @@ export class MCPClient {
   private toolList?: { at: number; tools: MCPToolInfo[] };
   /// 最近一次失败：一段时间内不再重连，直接报同样的错（连不上的服务器不再每轮拖慢回复）
   private listFailure?: { at: number; error: unknown };
+
+  hasToolList(): boolean { return !!this.toolList && Date.now() - this.toolList.at < TOOL_LIST_TTL; }
 
   async listTools(signal?: AbortSignal): Promise<MCPToolInfo[]> {
     const now = Date.now();
@@ -356,7 +359,9 @@ export async function loadMCPTools(servers: MCPServer[], secret: (key: string) =
     try {
       const token = await getSecret({ secret }, `mcp.${s.id}`);
       const client = mcpClient(s, token);
-      const infos = await client.listTools(fetchSignal(signal, LIST_TIMEOUT));
+      const cached = client.hasToolList();
+      const infos = await span(`MCP ${s.name || s.url}`, () => client.listTools(fetchSignal(signal, LIST_TIMEOUT)),
+        (t) => `${cached ? "缓存" : "连接"}，${t.length} 个工具`);
       const tools = infos.filter((info) => exposesTool(s, info.name)).map((info) => mcpTool(s, i, info));
       if (isDefaultSearchMCP(s)) defaultSearchTools += tools.length;
       return [tools, undefined];
