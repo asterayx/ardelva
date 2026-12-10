@@ -21,6 +21,8 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager};
 
+use crate::echo::EchoCanceller;
+
 pub const SAMPLE_RATE: u32 = 16_000;
 const SEGMENT_SECONDS: u32 = 30;
 /// 整段最大音量低于这个（约 -50 dB）不上传
@@ -83,6 +85,7 @@ impl TrackWriter {
         start: i64,
         queue: PathBuf,
         on_segment: Arc<dyn Fn() + Send + Sync>,
+        echo: Option<(Arc<EchoCanceller>, Role)>,
     ) -> Self {
         let (tx, rx) = mpsc::channel::<Msg>();
         let meter = Arc::new(Meter::default());
@@ -98,7 +101,7 @@ impl TrackWriter {
         thread::Builder::new()
             .name(format!("ardelva-track-{track}"))
             .spawn(move || {
-                let mut seg = Segmenter::new(base, queue, on_segment);
+                let mut seg = Segmenter::new(base, queue, on_segment, echo);
                 for msg in rx {
                     match msg {
                         Msg::Samples {
@@ -107,7 +110,7 @@ impl TrackWriter {
                             arrived,
                         } => seg.push(&mono, rate, arrived),
                         Msg::Finish(done) => {
-                            seg.flush();
+                            seg.finish();
                             let _ = done.send(());
                             break;
                         }
@@ -205,10 +208,18 @@ impl Resampler {
     }
 }
 
+/// 这一路在回声消除里的角色：电脑的声音是参考信号，麦克风要消回声
+#[derive(Clone, Copy)]
+pub enum Role {
+    Render,
+    Capture,
+}
+
 struct Segmenter {
     meta: Meta,
     queue: PathBuf,
     on_segment: Arc<dyn Fn() + Send + Sync>,
+    echo: Option<(Arc<EchoCanceller>, Role)>,
     resampler: Option<Resampler>,
     buf: Vec<f32>,
     at: i64,
@@ -216,11 +227,17 @@ struct Segmenter {
 }
 
 impl Segmenter {
-    fn new(meta: Meta, queue: PathBuf, on_segment: Arc<dyn Fn() + Send + Sync>) -> Self {
+    fn new(
+        meta: Meta,
+        queue: PathBuf,
+        on_segment: Arc<dyn Fn() + Send + Sync>,
+        echo: Option<(Arc<EchoCanceller>, Role)>,
+    ) -> Self {
         Segmenter {
             meta,
             queue,
             on_segment,
+            echo,
             resampler: None,
             buf: Vec::new(),
             at: 0,
@@ -232,28 +249,60 @@ impl Segmenter {
         if self.resampler.as_ref().map(|r| r.rate) != Some(rate) {
             self.resampler = Some(Resampler::new(rate));
         }
+        let mut out = Vec::with_capacity(mono.len());
+        self.resampler.as_mut().unwrap().process(mono, &mut out);
+        match self.echo.clone() {
+            Some((aec, Role::Render)) => {
+                aec.render(&out, arrived);
+                self.add(&out, arrived);
+            }
+            Some((aec, Role::Capture)) => {
+                let (clean, ts) = aec.capture(&out, arrived, now_ms());
+                if let Some(ts) = ts {
+                    self.add(&clean, ts);
+                }
+            }
+            None => self.add(&out, arrived),
+        }
+    }
+
+    fn add(&mut self, samples: &[f32], ts: i64) {
+        if samples.is_empty() {
+            return;
+        }
         if self.buf.is_empty() {
-            self.at = arrived;
+            self.at = ts;
             self.peak = 0.0;
         }
-        for v in mono {
+        for v in samples {
             self.peak = self.peak.max(v.abs());
         }
-        self.resampler
-            .as_mut()
-            .unwrap()
-            .process(mono, &mut self.buf);
+        self.buf.extend_from_slice(samples);
         if self.buf.len() >= (SEGMENT_SECONDS * SAMPLE_RATE) as usize {
             self.flush();
         }
     }
 
+    /// 停止：回声消除里排队的也写出来，再把最后一段写完
+    fn finish(&mut self) {
+        if let Some((aec, Role::Capture)) = self.echo.clone() {
+            let (clean, ts) = aec.flush();
+            if let Some(ts) = ts {
+                self.add(&clean, ts);
+            }
+        }
+        self.flush();
+    }
+
     fn flush(&mut self) {
+        if self.buf.is_empty() {
+            return;
+        }
         let samples = std::mem::take(&mut self.buf);
         let seconds = samples.len() as f32 / SAMPLE_RATE as f32;
         let seq = self.meta.seq;
         self.meta.seq += 1;
-        // 整段都很安静或太短的不传
+        // 整段都很安静（外放时只有被消掉的回声也算）或太短的不传
         if self.peak < SILENCE_PEAK || seconds < 0.5 {
             return;
         }
@@ -452,7 +501,7 @@ impl Recorder {
         let up = app.clone();
         let on_segment: Arc<dyn Fn() + Send + Sync> =
             Arc::new(move || up.state::<crate::uploader::Uploader>().kick());
-        let writer = |track: &str| {
+        let writer = |track: &str, echo: Option<(Arc<EchoCanceller>, Role)>| {
             Arc::new(TrackWriter::new(
                 track,
                 &meeting_id,
@@ -460,15 +509,19 @@ impl Recorder {
                 start,
                 queue.clone(),
                 on_segment.clone(),
+                echo,
             ))
         };
 
-        let system = if with_system {
-            Some(writer("others"))
-        } else {
-            None
+        // 录电脑的声音时它就是扬声器的参考信号，麦克风那一路消回声（外放开会时对方的声音不会记成「我」）
+        let echo = with_system.then(|| Arc::new(EchoCanceller::new()));
+        let system = echo
+            .as_ref()
+            .map(|e| writer("others", Some((e.clone(), Role::Render))));
+        let mic = match &echo {
+            Some(e) => writer("me", Some((e.clone(), Role::Capture))),
+            None => writer("room", None),
         };
-        let mic = writer(if system.is_some() { "me" } else { "room" });
         let error = Arc::new(Mutex::new(None::<String>));
 
         // cpal 的 Stream 不一定能跨线程：在自己的线程里建、拿着，直到停止
@@ -599,18 +652,33 @@ mod tests {
             Arc::new(move || {
                 c.fetch_add(1, Ordering::Relaxed);
             }),
+            None,
         );
         // 31 秒的声音（48 kHz）：切出一整段 30 秒，剩下 1 秒在停止时写出
+        // 440 Hz（4800 个样本正好 44 个周期，接起来连续）
         let loud: Vec<f32> = (0..4_800)
-            .map(|i| if i % 2 == 0 { 0.3 } else { -0.3 })
+            .map(|i| (i as f32 * 2.0 * std::f32::consts::PI * 440.0 / 48_000.0).sin() * 0.3)
             .collect();
         for i in 0..310 {
             seg.push(&loud, 48_000, i * 100);
         }
-        seg.flush();
-        // 一段静音：不写
-        seg.push(&vec![0.0; 48_000], 48_000, 99_000);
-        seg.flush();
+        seg.finish();
+        // 只有静音：不写
+        let quiet = Meta {
+            session: "q".into(),
+            ..seg.meta.clone()
+        };
+        let c2 = count.clone();
+        let mut silent = Segmenter::new(
+            quiet,
+            dir.clone(),
+            Arc::new(move || {
+                c2.fetch_add(1, Ordering::Relaxed);
+            }),
+            None,
+        );
+        silent.push(&vec![0.0; 48_000], 48_000, 99_000);
+        silent.finish();
         assert_eq!(count.load(Ordering::Relaxed), 2);
         let mut metas: Vec<Meta> = fs::read_dir(&dir)
             .unwrap()

@@ -15,6 +15,7 @@
 //! - 会议录音（麦克风 + 电脑播放的声音两路，分段上传转写），见 `recorder`、`uploader` 模块。
 
 mod device;
+mod echo;
 mod recorder;
 mod uploader;
 

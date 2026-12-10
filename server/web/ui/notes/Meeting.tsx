@@ -180,7 +180,7 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
       {menu && (
         <div className="rec-menu" onMouseLeave={() => setMenu(false)}>
           <button onClick={() => void start(false)}><Mic size={15} /><span><b>{t("只录麦克风")}</b><small>{t("现场开会，或者会议声音从扬声器外放")}</small></span></button>
-          <button onClick={() => void start(true)}><MonitorSpeaker size={15} /><span><b>{t("麦克风 + 会议声音")}</b><small>{shell ? t("电脑上开的会（飞书、腾讯会议、Zoom、Teams 等）：同时录电脑播放的声音，你和对方分开记。戴耳机效果最好") : t("网页版会议（Google Meet、Teams、飞书网页版等）：共享会议所在的标签页，勾选「分享标签页音频」")}</small></span></button>
+          <button onClick={() => void start(true)}><MonitorSpeaker size={15} /><span><b>{t("麦克风 + 会议声音")}</b><small>{shell ? t("电脑上开的会（飞书、腾讯会议、Zoom、Teams 等）：同时录电脑播放的声音，你和对方分开记。外放也可以，会自动消除回声") : t("网页版会议（Google Meet、Teams、飞书网页版等）：共享会议所在的标签页，勾选「分享标签页音频」")}</small></span></button>
         </div>
       )}
     </div>

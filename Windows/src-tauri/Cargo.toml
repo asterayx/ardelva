@@ -28,6 +28,8 @@ rand = "0.9"
 sha2 = "0.10"
 base64 = "0.22"
 cpal = "0.18"
+# WebRTC AEC3 的纯 Rust 移植（外放时的回声消除），不用编译 C++
+sonora = { version = "0.3", default-features = false }
 hound = "3.5"
 tokio = { version = "1", features = ["time", "sync", "fs"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
