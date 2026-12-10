@@ -99,31 +99,29 @@ struct SettingsView: View {
                     CloudSettingsView()
                 } label: {
                     Label {
-                        LabeledContent("云端 Agent", value: cloud.isActive ? cloud.connection.label : String(localized: "已关闭"))
+                        LabeledContent("服务器与账号", value: cloud.connection.label)
                     } icon: {
                         Image(systemName: "cloud")
                     }
                 }
                 }
-                if cloud.isActive {
-                    NavigationLink { ScheduledTasksView() } label: {
-                        Label("定时任务", systemImage: "alarm")
-                    }
-                    // 账户类配置在网页上改（只维护一套界面）：免登录打开网页设置的那一节
-                    WebSettingsRow(title: "邮件", systemImage: "envelope", section: "mail")
-                    WebSettingsRow(title: "日历", systemImage: "calendar", section: "calendar")
-                    NavigationLink { SkillsSettingsView() } label: {
-                        Label("技能", systemImage: "puzzlepiece.extension")
-                    }
-                    NavigationLink { BrandSettingsView() } label: {
-                        Label("品牌", systemImage: "paintpalette")
-                    }
-                    NavigationLink { RunStatsView() } label: {
-                        Label("运行统计", systemImage: "chart.bar")
-                    }
+                NavigationLink { ScheduledTasksView() } label: {
+                    Label("定时任务", systemImage: "alarm")
+                }
+                // 账户类配置在网页上改（只维护一套界面）：免登录打开网页设置的那一节
+                WebSettingsRow(title: "邮件", systemImage: "envelope", section: "mail")
+                WebSettingsRow(title: "日历", systemImage: "calendar", section: "calendar")
+                NavigationLink { SkillsSettingsView() } label: {
+                    Label("技能", systemImage: "puzzlepiece.extension")
+                }
+                NavigationLink { BrandSettingsView() } label: {
+                    Label("品牌", systemImage: "paintpalette")
+                }
+                NavigationLink { RunStatsView() } label: {
+                    Label("运行统计", systemImage: "chart.bar")
                 }
             } footer: {
-                Text("开启云端模式后，任务在你的服务器上运行，锁屏也不会中断；日历、提醒、定位等手机上的操作在需要时由手机执行。").appFont(.footnote)
+                Text("任务在服务器上运行，锁屏也不会中断；日历、提醒、定位等手机上的操作在需要时由手机执行。").appFont(.footnote)
             }
     }
 
@@ -266,7 +264,7 @@ struct SettingsSplitView: View {
     @Environment(CloudSession.self) private var cloud
 
     private var panes: [SettingsPane] {
-        SettingsPane.allCases.filter { $0 != .connections || cloud.isActive }
+        SettingsPane.allCases
     }
 
     private var shown: SettingsPane { panes.contains(pane) ? pane : .general }
@@ -438,7 +436,7 @@ struct ProviderEditView: View {
                 Text("模型").appFont(.footnote)
             } footer: {
                 if let message { Text(message) } else {
-                    Text("关闭图片输入后，照片和扫描件只发送 OCR 识别出的文字。Word / Excel / PPT / PDF 始终在手机上转成文字发送。")
+                    Text("关闭图片输入后，照片和扫描件只发送 OCR 识别出的文字。Word / Excel / PPT / PDF 由服务器转成文字发送。")
                 }
             }
 
@@ -449,7 +447,7 @@ struct ProviderEditView: View {
                     ForEach(["low", "medium", "high", "xhigh", "max"], id: \.self) { Text($0).tag($0) }
                 }
             } footer: {
-                Text("云端模式下，「按问题自动」由服务器根据每个问题选择：简单的问题少想、复杂的任务多想，回答更快。推理模型不指定时通常按 high 思考。不支持该参数的服务可能报 400，改回默认即可。").appFont(.footnote)
+                Text("「按问题自动」由服务器根据每个问题选择：简单的问题少想、复杂的任务多想，回答更快。推理模型不指定时通常按 high 思考。不支持该参数的服务可能报 400，改回默认即可。").appFont(.footnote)
             }
 
             if draft.format == .anthropic {
@@ -658,7 +656,7 @@ struct ServiceEditView: View {
                 }
             }
 
-            if draft.kind.category != .speech {
+            if Self.testable.contains(draft.kind.category) {
                 Section {
                     TextField(testPlaceholder, text: $testQuery)
                         .textInputAutocapitalization(.never)
@@ -693,6 +691,9 @@ struct ServiceEditView: View {
         }
     }
 
+    /// 能在这里测试的服务（其余的由服务器调用）
+    static let testable: Set<ServiceCategory> = [.extract, .maps, .tts]
+
     /// Apple 系统朗读可选的声音：按填写的语言筛选，没填时列出中文和英文
     private var appleVoices: [AVSpeechSynthesisVoice] {
         let lang = draft.language.trimmingCharacters(in: .whitespaces).lowercased()
@@ -721,8 +722,6 @@ struct ServiceEditView: View {
         switch draft.kind.category {
         case .extract: return String(localized: "网址，例如 https://example.com")
         case .maps: return String(localized: "地点，例如 天安门 或 咖啡")
-        case .embedding: return String(localized: "任意一句话，例如 我住在哪里")
-        case .rerank: return String(localized: "问题，例如 用户住在哪个城市")
         case .tts: return String(localized: "朗读内容（留空读示例句）")
         default: return String(localized: "关键词，例如 今天的科技新闻")
         }
@@ -741,22 +740,6 @@ struct ServiceEditView: View {
                 let page = try await WebExtractClient.extract(url, cfg: draft, key: k)
                 let pageTitle = page.title ?? String(localized: "无")
                 testResult = String(localized: "成功，\(page.content.count) 字\n标题：\(pageTitle)") + "\n\n" + String(page.content.prefix(300))
-            case .embedding:
-                let t0 = Date()
-                let e = EmbeddingClient(cfg: draft, key: k.isEmpty ? RetrievalHTTP.key(for: draft, store: store) : k)
-                let vs = try await e.embed([testQuery, "用户住在上海", "今天股市大涨"], query: false)
-                let q = try await e.embedOne(testQuery, query: true)
-                testResult = String(format: NSLocalizedString("成功，%d 维，用时 %.0f 毫秒\n与「用户住在上海」相似度 %.3f\n与「今天股市大涨」相似度 %.3f", comment: ""),
-                                    vs.first?.count ?? 0, Date().timeIntervalSince(t0) * 1000,
-                                    VectorMath.dot(q, vs[1]), VectorMath.dot(q, vs[2]))
-            case .rerank:
-                let t0 = Date()
-                let r = RerankClient(cfg: draft, key: k.isEmpty ? RetrievalHTTP.key(for: draft, store: store) : k)
-                let docs = ["用户住在上海浦东，在陆家嘴上班。", "用户喜欢喝冰美式。", "今天的股市大涨。"]
-                let ranked = try await r.rerank(query: testQuery, documents: docs)
-                testResult = String(format: NSLocalizedString("成功，用时 %.0f 毫秒\n", comment: ""), Date().timeIntervalSince(t0) * 1000)
-                    + ranked.map { String(format: "%.3f  ", $0.score) + docs[$0.index] }.joined(separator: "\n")
-                    + "\n\n" + String(localized: "相关内容的分数应明显高于无关内容；如果分数都接近或都很低，试着切换「套用 Qwen3 检索指令模板」。")
             case .tts:
                 let q = testQuery.trimmingCharacters(in: .whitespacesAndNewlines)
                 let text = q.isEmpty ? String(localized: "你好，我是 Ardelva。今天有什么可以帮你的？") : q
@@ -765,8 +748,7 @@ struct ServiceEditView: View {
                 let places = try await MapsClient.geocode(testQuery, cfg: draft, key: k)
                 testResult = places.isEmpty ? String(localized: "没有结果") : String(localized: "成功：") + "\n" + places.prefix(3).enumerated().map { $1.line($0 + 1) }.joined(separator: "\n")
             default:
-                let res = try await WebSearchClient.search(draft, key: k, query: testQuery, count: 3)
-                testResult = String(localized: "成功，返回 \(res.hits.count) 条：") + "\n" + res.hits.map { "• \($0.title)" }.joined(separator: "\n")
+                break
             }
         } catch {
             testResult = String(localized: "失败：\(error.localizedDescription)")

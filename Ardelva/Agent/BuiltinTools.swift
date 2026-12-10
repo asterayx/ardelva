@@ -27,127 +27,20 @@ enum BuiltinTools {
         .init(id: "memory", title: String(localized: "记忆"), detail: String(localized: "搜索和管理记忆，检索以前的对话和文档")),
     ]
 
+    /// 只在手机上执行的工具（服务器通过 client_call 交给手机，见 CloudClientTools）；其余内置工具由服务器执行
     @MainActor
-    static func make(_ id: String, store: AppStore, memory: MemoryManager) -> [any AgentTool] {
+    static func make(_ id: String, store: AppStore) -> [any AgentTool] {
         switch id {
-        case "time": return [timeTool]
-        case "search": return [searchTool(store)]
-        case "web": return [webTool(store)]
         case "files": return [createFileTool]
         case "location": return locationTools(store)
-        case "http": return [httpTool]
         case "calendar": return calendarTools
         case "reminders": return reminderTools
         case "notify": return [notifyTool]
         case "clipboard": return clipboardTools
         case "open_url": return [openURLTool]
-        case "memory": return memoryTools(memory) + (memory.isMirror ? [noteReadTool(memory)] : [])
         default: return []
         }
     }
-
-    // MARK: 时间
-
-    static let timeTool = FunctionTool(
-        name: "get_current_datetime",
-        description: "获取设备当前的本地日期、时间、星期和时区。",
-        schema: Schema.object([:]),
-        handler: { _ in
-            let now = Date()
-            return "本地时间：\(DateParse.display(now))\nISO8601：\(DateParse.iso(now))\n时区：\(TimeZone.current.identifier)"
-        })
-
-    // MARK: 网页 / HTTP
-
-    @MainActor
-    static func searchTool(_ store: AppStore) -> any AgentTool {
-        let engines = store.servicesOf(.search).map(\.name)
-        var props: [String: [String: Any]] = [
-            "query": Schema.string("搜索关键词"),
-            "count": Schema.number("返回结果数，1–10，默认 6"),
-        ]
-        if engines.count > 1 {
-            props["engine"] = Schema.enumString(engines, "使用哪个搜索服务，默认用当前选中的")
-        }
-        return FunctionTool(
-            name: "search_web",
-            description: "搜索互联网，返回标题、链接和摘要。需要最新信息、新闻、价格、事实核查时使用；需要细节时再用 fetch_webpage 打开结果链接。",
-            schema: Schema.object(props, required: ["query"]),
-            handler: { args in
-                guard let q = args.string("query"), !q.isEmpty else { throw ToolError.message("query 为空") }
-                let engine = args.string("engine")
-                let cfg: ServiceConfig? = await MainActor.run {
-                    store.servicesOf(.search).first { $0.name == engine } ?? store.activeService(.search)
-                }
-                guard let cfg else {
-                    throw ToolError.message("还没有配置搜索服务。请告诉用户到 设置 > 网页搜索 中添加（如 Tavily、Brave）。")
-                }
-                let key = Keychain.get(cfg.keychainKey) ?? ""
-                let res = try await WebSearchClient.search(cfg, key: key, query: q, count: Int(args.number("count") ?? 6))
-                return "[\(cfg.name)] \(res.formatted)"
-            })
-    }
-
-    @MainActor
-    static func webTool(_ store: AppStore) -> any AgentTool {
-        let names = store.servicesOf(.extract).map(\.name)
-        var props: [String: [String: Any]] = [
-            "url": Schema.string("完整的 http(s) 地址"),
-            "offset": Schema.number("从全文的第几个字开始读，默认 0。内容较长时结果末尾会给出下一段的 offset"),
-            "max_chars": Schema.number("这一段最多返回多少字，默认也是上限 \(WebExtractClient.pageChunk)"),
-        ]
-        if names.count > 1 {
-            props["engine"] = Schema.enumString(names, "使用哪个提取服务，默认用当前选中的；某个服务失败时可以换一个再试")
-        }
-        return FunctionTool(
-            name: "fetch_webpage",
-            description: "读取网页或网上 PDF 的正文，返回 Markdown/纯文本（PDF 按页标出页码）。内容长时分段返回：要读完整原文，按结果末尾给出的 offset 接着读，不要只凭开头下结论。",
-            schema: Schema.object(props, required: ["url"]),
-            handler: { args in
-                guard let s = args.string("url"), let url = URL(string: s), url.scheme?.hasPrefix("http") == true else {
-                    throw ToolError.message("需要有效的 http(s) url")
-                }
-                let engine = args.string("engine")
-                let cfg: ServiceConfig? = await MainActor.run {
-                    store.servicesOf(.extract).first { $0.name == engine } ?? store.activeService(.extract)
-                }
-                let key = cfg.flatMap { Keychain.get($0.keychainKey) } ?? ""
-                let page = try await WebExtractClient.cached("\(cfg?.id.uuidString ?? "local")|\(url.absoluteString)") {
-                    try await WebExtractClient.extract(url, cfg: cfg, key: key)
-                }
-                let limit = max(1000, min(Int(args.number("max_chars") ?? Double(WebExtractClient.pageChunk)), WebExtractClient.pageChunk))
-                var out = "来源：\(url.absoluteString)（\(page.source)）\n"
-                if let t = page.title { out += "标题：\(t)\n" }
-                return out + WebExtractClient.slice(page.content, offset: Int(args.number("offset") ?? 0), limit: limit)
-            })
-    }
-
-    static let httpTool = FunctionTool(
-        name: "http_request",
-        description: "发送任意 HTTP 请求调用第三方 API，返回状态码和响应体。GET 以外的方法会先请求用户确认。",
-        schema: Schema.object([
-            "method": Schema.enumString(["GET", "POST", "PUT", "PATCH", "DELETE"], "HTTP 方法"),
-            "url": Schema.string("完整 URL，含查询参数"),
-            "headers": ["type": "object", "description": "请求头键值对", "additionalProperties": ["type": "string"]],
-            "body": Schema.string("请求体（通常为 JSON 字符串）"),
-        ], required: ["method", "url"]),
-        approval: { args in (args.string("method") ?? "GET").uppercased() != "GET" },
-        handler: { args in
-            guard let s = args.string("url"), let url = URL(string: s) else { throw ToolError.message("url 无效") }
-            var req = URLRequest(url: url)
-            req.httpMethod = (args.string("method") ?? "GET").uppercased()
-            req.timeoutInterval = 60
-            if let h = args["headers"] as? [String: Any] {
-                for (k, v) in h { req.setValue(TextUtil.stringify(v), forHTTPHeaderField: k) }
-            }
-            if let body = args.string("body"), !body.isEmpty, req.httpMethod != "GET" {
-                req.httpBody = body.data(using: .utf8)
-                if req.value(forHTTPHeaderField: "Content-Type") == nil {
-                    req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                }
-            }
-            return try await HTTPTools.perform(req)
-        })
 
     // MARK: 生成文件
 
@@ -518,95 +411,6 @@ enum BuiltinTools {
     @MainActor
     private static func openOnMain(_ url: URL) async -> Bool {
         await UIApplication.shared.open(url, options: [:])
-    }
-
-    // MARK: 记忆
-
-    @MainActor
-    static func memoryTools(_ memory: MemoryManager) -> [any AgentTool] {
-        let f = DateFormatter()
-        f.dateFormat = "yyyy-MM-dd"
-        return [
-            FunctionTool(
-                name: "memory_search",
-                description: "搜索用户的记忆、以前的对话和用户发过的文档。系统已自动附上最相关的几条；需要更多细节、查找以前聊过的内容或文档原文时再用。",
-                schema: Schema.object([
-                    "query": Schema.string("要找什么，用一句完整的话描述效果最好"),
-                    "scope": Schema.enumString(SearchScope.allCases.map(\.rawValue), "范围：all 全部（默认）、memories 记忆、conversations 以前的对话、documents 文档"),
-                    "limit": Schema.number("返回条数，默认 8，最多 20"),
-                ], required: ["query"]),
-                handler: { args in
-                    guard let q = args.string("query"), !q.isEmpty else { throw ToolError.message("query 为空") }
-                    let scope = SearchScope(rawValue: args.string("scope") ?? "all") ?? .all
-                    let limit = min(max(Int(args.number("limit") ?? 8), 1), 20)
-                    let (hits, degraded) = await memory.search(q, scope: scope, limit: limit)
-                    if hits.isEmpty { return "没有找到相关内容。" }
-                    var out = degraded.map { "（\($0)）\n" } ?? ""
-                    for (i, h) in hits.enumerated() {
-                        switch h.kind {
-                        case .memory(let m):
-                            out += "\n\(i + 1). [记忆] " + MemoryPrompts.line(m)
-                        case .chunk(let c):
-                            let src = c.source == .document ? "文档「\(c.title)」" : c.title
-                            out += "\n\(i + 1). [\(src)，\(f.string(from: c.created))]\n\(c.content)"
-                        }
-                        out += String(format: "\n   相关度：%.2f", h.score)
-                    }
-                    return out
-                }),
-            FunctionTool(
-                name: "memory_save",
-                description: "保存一条关于用户的长期记忆。系统会在每轮对话后自动提取记忆，通常不需要手动调用；用户明确要求「记住……」时使用。",
-                schema: Schema.object([
-                    "content": Schema.string("要记住的内容，一句话，用第三人称「用户……」"),
-                    "category": Schema.enumString(MemoryItem.categories, "类别"),
-                    "core": Schema.boolean("是否为核心资料（几乎每次对话都用得上的基本信息）"),
-                ], required: ["content"]),
-                handler: { args in
-                    let c = args.string("content") ?? ""
-                    guard !c.isEmpty else { throw ToolError.message("content 为空") }
-                    let m = await memory.add(c, category: args.string("category") ?? "其他",
-                                             core: args.bool("core") ?? false, note: "助理按用户要求保存")
-                    return m.map { "已记住（id: \($0.id)）" } ?? "已有相同的记忆，没有重复保存。"
-                }),
-            FunctionTool(
-                name: "memory_update",
-                description: "修改一条已有的记忆（例如用户纠正了信息）。",
-                schema: Schema.object([
-                    "id": Schema.string("记忆 id"),
-                    "content": Schema.string("修改后的完整内容"),
-                    "category": Schema.enumString(MemoryItem.categories, "类别"),
-                    "core": Schema.boolean("是否为核心资料"),
-                ], required: ["id"]),
-                handler: { args in
-                    let ok = await memory.update(args.string("id") ?? "", content: args.string("content"),
-                                                 category: args.string("category"), core: args.bool("core"),
-                                                 note: "助理按用户要求修改")
-                    return ok ? "已修改" : "没有找到该记忆，或者内容没有变化"
-                }),
-            FunctionTool(
-                name: "memory_delete",
-                description: "删除一条记忆（用户要求忘掉，或信息已经不对）。",
-                schema: Schema.object(["id": Schema.string("记忆 id")], required: ["id"]),
-                handler: { args in
-                    let ok = await memory.delete(args.string("id") ?? "", note: "助理按用户要求删除")
-                    return ok ? "已删除" : "没有找到该记忆"
-                }),
-        ]
-    }
-
-    /// 有账号的本机模式：工作知识在本机核对不上时，提示里让助理用 note_read 读来源页面（和服务端同名的工具，只读本机文件）
-    @MainActor
-    static func noteReadTool(_ memory: MemoryManager) -> any AgentTool {
-        FunctionTool(
-            name: "note_read",
-            description: "读知识库里的一篇笔记或其中一节（只读）。page 写 [[页面名]]、[[页面名#小节]]、[[页面名#^块ID]] 或笔记路径。",
-            schema: Schema.object(["page": Schema.string("页面，例如 [[华东机械#联系人]]")], required: ["page"]),
-            handler: { args in
-                guard let ref = args.string("page"), !ref.isEmpty else { throw ToolError.message("page 为空") }
-                guard let text = await memory.readLocalNote(ref) else { return "没有找到这篇笔记或小节：\(ref)" }
-                return text.count > 12000 ? String(text.prefix(12000)) + "\n…（已截断）" : text
-            })
     }
 }
 

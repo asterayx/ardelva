@@ -107,7 +107,7 @@ final class TTSPlayer {
         stop()
         if config.kind == .openaiTTS {
             let t0 = Date()
-            let data = try await TTSClient.fetch(text, cfg: config, key: key)
+            let data = try await TTSClient.fetch(text, cfg: config)
             let ms = Int(Date().timeIntervalSince(t0) * 1000)
             var item = Item(text: text, cfg: config, key: key, audio: nil)
             item.audio = Task<Data, Error> { data }
@@ -206,8 +206,8 @@ final class TTSPlayer {
     }
 
     private func fetchTask(_ item: Item) -> Task<Data, Error> {
-        let text = item.text, cfg = item.cfg, key = item.key
-        return Task { try await TTSClient.fetch(text, cfg: cfg, key: key) }
+        let text = item.text, cfg = item.cfg
+        return Task { try await TTSClient.fetch(text, cfg: cfg) }
     }
 
     private func playNext() {
@@ -352,41 +352,11 @@ private final class TTSDelegate: NSObject, AVSpeechSynthesizerDelegate, AVAudioP
     }
 }
 
-// MARK: - OpenAI 兼容 /audio/speech
+// MARK: - 服务器朗读（POST /api/tts，用服务器上的 Key）
 
 enum TTSClient {
-    static func fetch(_ text: String, cfg: ServiceConfig, key: String) async throws -> Data {
-        // 云端模式：交给服务器（用服务器上的 Key）
-        if let server = ServerAssist.current() { return try await server.speak(text, serviceID: cfg.id) }
-        var base = cfg.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        while base.hasSuffix("/") { base.removeLast() }
-        let suffix = "/audio/speech"
-        if base.hasSuffix(suffix) { base.removeLast(suffix.count) }
-        guard let url = URL(string: base + suffix), url.scheme?.hasPrefix("http") == true else {
-            throw ToolError.message(String(localized: "Base URL 无效：\(cfg.baseURL)"))
-        }
-        var req = URLRequest(url: url)
-        req.httpMethod = "POST"
-        req.timeoutInterval = 60
-        req.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        if !key.isEmpty { req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization") }
-        for (k, v) in HTTPUtil.parseHeaderLines(cfg.extraHeaders) { req.setValue(v, forHTTPHeaderField: k) }
-        let voice = (cfg.voice ?? "").trimmingCharacters(in: .whitespaces)
-        let body: [String: Any] = [
-            "model": cfg.model.isEmpty ? "gpt-4o-mini-tts" : cfg.model,
-            "input": text,
-            "voice": voice.isEmpty ? "alloy" : voice,
-            "response_format": "mp3",
-        ]
-        req.httpBody = try JSONSerialization.data(withJSONObject: body)
-        let (data, resp) = try await URLSession.shared.data(for: req)
-        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
-        guard (200..<300).contains(code) else {
-            let msg = String(data: data.prefix(300), encoding: .utf8) ?? ""
-            throw ToolError.message("HTTP \(code)：\(msg)")
-        }
-        guard !data.isEmpty else { throw ToolError.message(String(localized: "服务返回了空的音频")) }
-        return data
+    static func fetch(_ text: String, cfg: ServiceConfig) async throws -> Data {
+        try await ServerAssist.required().speak(text, serviceID: cfg.id)
     }
 }
 
