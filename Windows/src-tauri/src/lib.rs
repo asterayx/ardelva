@@ -9,7 +9,9 @@
 //!   （见 build.rs、capabilities/）。
 //! - 系统通知（任务完成、需要确认）点了回到对应对话；设备工具（剪贴板、本地通知、打开链接）见 `device` 模块。
 //! - 站外链接和新窗口一律交给系统浏览器打开。
-//! - 关窗口时缩到托盘，托盘菜单里可以更换服务器、退出。
+//! - 关窗口时缩到托盘，托盘菜单里可以重新载入、更换服务器、开机启动（启动时只在托盘）、退出。
+//! - 关掉 WebView2 的浏览器快捷键（Ctrl+P 打印、Ctrl+L 等），让网页的 Ctrl 快捷键生效；Ctrl +/- 缩放保留。
+//! - 记住窗口大小和位置。
 
 mod device;
 
@@ -21,16 +23,19 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tauri::{
     ipc::CapabilityBuilder,
-    menu::{Menu, MenuItem, PredefinedMenuItem},
+    menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem},
     tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
     utils::config::BackgroundThrottlingPolicy,
     webview::NewWindowResponse,
     AppHandle, Manager, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent,
 };
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt as _};
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_opener::OpenerExt;
 
 const MAIN: &str = "main";
+/// 开机启动时带这个参数：只在托盘里，不弹窗口
+const BACKGROUND_ARG: &str = "--background";
 
 /// 每个页面加载前注入：网页据此知道自己在壳里（`server/web/lib/shell.ts`）
 fn init_script(version: &str) -> String {
@@ -155,6 +160,10 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .title("Ardelva")
         .inner_size(1280.0, 820.0)
         .min_inner_size(720.0, 520.0)
+        .visible(!std::env::args().any(|a| a == BACKGROUND_ARG))
+        // 网页的 Ctrl+P（命令面板）、Ctrl+O、Ctrl+L、Ctrl+J 等不被浏览器快捷键抢走；缩放快捷键保留
+        .browser_accelerator_keys(false)
+        .zoom_hotkeys_enabled(true)
         .initialization_script(init_script(&app.package_info().version.to_string()))
         // 缩到托盘时网页照常运行：WebSocket 保持连接，任务完成能弹通知、设备工具能执行
         .background_throttling(BackgroundThrottlingPolicy::Disabled)
@@ -343,16 +352,32 @@ fn handle_deep_link(app: &AppHandle, url: &Url) {
 
 fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "打开 Ardelva", true, None::<&str>)?;
+    let reload = MenuItem::with_id(app, "reload", "重新载入", true, None::<&str>)?;
     let server = MenuItem::with_id(app, "server", "更换服务器…", true, None::<&str>)?;
+    let autostart_on = app.autolaunch().is_enabled().unwrap_or(false);
+    let autostart = CheckMenuItem::with_id(app, "autostart", "开机启动", true, autostart_on, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &server, &PredefinedMenuItem::separator(app)?, &quit])?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let menu = Menu::with_items(app, &[&show, &reload, &server, &sep, &autostart, &PredefinedMenuItem::separator(app)?, &quit])?;
     TrayIconBuilder::with_id("main")
         .icon(app.default_window_icon().cloned().expect("缺少应用图标"))
         .tooltip("Ardelva")
         .menu(&menu)
         .show_menu_on_left_click(false)
-        .on_menu_event(|app, event| match event.id().as_ref() {
+        .on_menu_event(move |app, event| match event.id().as_ref() {
             "show" => show_main(app),
+            "reload" => {
+                show_main(app);
+                if let Some(w) = main_window(app) {
+                    let _ = w.reload();
+                }
+            }
+            "autostart" => {
+                let manager = app.autolaunch();
+                let on = manager.is_enabled().unwrap_or(false);
+                let _ = if on { manager.disable() } else { manager.enable() };
+                let _ = autostart.set_checked(manager.is_enabled().unwrap_or(!on));
+            }
             "server" => {
                 show_main(app);
                 if let Some(w) = main_window(app) {
@@ -377,6 +402,13 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| show_main(app)))
         .plugin(tauri_plugin_deep_link::init())
         .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, Some(vec![BACKGROUND_ARG])))
+        // 窗口是否显示不记（开机启动时只在托盘）
+        .plugin(
+            tauri_plugin_window_state::Builder::default()
+                .with_state_flags(tauri_plugin_window_state::StateFlags::all() - tauri_plugin_window_state::StateFlags::VISIBLE)
+                .build(),
+        )
         // 只用 Rust 接口（设备工具），不给网页授权
         .plugin(tauri_plugin_clipboard_manager::init())
         .manage(Shell::default())

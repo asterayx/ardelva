@@ -52,13 +52,30 @@ function fill(s: string, vars?: Vars): string {
 
 /// 界面文字
 export function t(zh: string, vars?: Vars): string {
-  if (lang === "zh") return fill(zh.replace(/\{(\w+):[^:{}]*:[^{}]*\}/g, "{$1}"), vars);
-  return fill(en[zh] ?? zh, vars);
+  if (lang === "zh") return keys(fill(zh.replace(/\{(\w+):[^:{}]*:[^{}]*\}/g, "{$1}"), vars));
+  return keys(fill(en[zh] ?? zh, vars));
+}
+
+const apple = typeof navigator !== "undefined" && /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
+
+/// 文字里的快捷键按 Mac 写（⌘J、⇧⌘Z、⌥N）；Windows、Linux 上换成 Ctrl+J、Ctrl+Shift+Z、Alt+N（处理快捷键的代码本来就同时认 ⌘ 和 Ctrl）
+export function keys(s: string): string {
+  if (apple || !/[⌘⌥⇧]/.test(s)) return s;
+  return s
+    .replace(/⌘\/Ctrl ?\+ ?/g, "Ctrl+")
+    .replace(/⌘\/Ctrl/g, "Ctrl")
+    .replace(/⌘Z \/ Ctrl\+Z/g, "Ctrl+Z")
+    .replace(/⇧⌘/g, "Ctrl+Shift+")
+    .replace(/⌘↩/g, "Ctrl+Enter")
+    .replace(/⌥(?=[-\s])/g, "Alt")
+    .replace(/⌘/g, "Ctrl+")
+    .replace(/⌥/g, "Alt+")
+    .replace(/⇧/g, "Shift+");
 }
 
 /// 句子里夹着元素：占位符 {name} 换成 parts[name]
 export function tx(zh: string, parts: Record<string, ReactNode>): ReactNode {
-  const s = lang === "zh" ? zh : (en[zh] ?? zh);
+  const s = keys(lang === "zh" ? zh : (en[zh] ?? zh));
   const out: ReactNode[] = [];
   let last = 0, i = 0;
   for (const m of s.matchAll(/\{(\w+)\}/g)) {
