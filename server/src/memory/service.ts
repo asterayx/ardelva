@@ -20,6 +20,8 @@ import {
 } from "./retrieval";
 import { handleMemoryHTTP } from "./routes";
 
+import { span } from "../profile";
+
 /// 每轮对话前自动召回最多等多久（毫秒）
 const RECALL_BUDGET = 4000;
 import { langOf, tr, trError, type Lang } from "../i18n";
@@ -345,8 +347,9 @@ export class MemoryService {
 
   /// 混合检索：向量 + 关键词，按排名融合，再交给重排模型精排
   async search(query: string, opts: SearchOptions = {}): Promise<{ hits: SearchHit[]; degraded: string | null }> {
-    await this.settled();
-    this.ensureLoaded();
+    if (this.invalidating.size > 0) await span("等待页面缓存检查", () => this.settled());
+    const first = !this.loaded;
+    await span("加载记忆和向量", () => this.ensureLoaded(), () => (first ? "首次，从数据库读" : undefined));
     const scope = opts.scope ?? "all";
     const limit = opts.limit ?? 10;
     const includeCore = opts.includeCore ?? true;
@@ -358,7 +361,7 @@ export class MemoryService {
     const e = await this.embedder();
     if (e) {
       try {
-        qvec = await e.embedOne(query, true);
+        qvec = await span("查询向量", () => e.embedOne(query, true));
       } catch (err) {
         degraded = `向量服务不可用，已退回关键词检索（${errText(err)}）`;
       }
@@ -394,7 +397,7 @@ export class MemoryService {
     }
     if (cands.length === 0) return { hits: [], degraded };
 
-    const kw = KeywordScorer.scores(query, cands.map((c) => c.text));
+    const kw = await span("关键词打分", () => KeywordScorer.scores(query, cands.map((c) => c.text)), () => `${cands.length} 个候选`);
     cands.forEach((c, i) => { c.keyword = kw[i]; });
 
     // 排名融合（RRF，k=60）
@@ -415,7 +418,7 @@ export class MemoryService {
       const r = await this.reranker();
       if (r) {
         try {
-          const ranked = await r.rerank(query, top.map((h) => h.text));
+          const ranked = await span("重排", () => r.rerank(query, top.map((h) => h.text)), () => `${top.length} 条`);
           for (const { index, score } of ranked) {
             if (index >= 0 && index < top.length) { top[index].rerank = score; top[index].score = score; }
           }

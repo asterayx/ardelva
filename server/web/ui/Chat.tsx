@@ -20,6 +20,7 @@ import { ClipContext } from "../lib/clipContext";
 import { clipFile, clipLabel } from "../lib/clip";
 import { AuthImage, Lightbox, Modal, TopBar, errorText, formatSize, useConfirm } from "./common";
 import { t } from "../lib/i18n";
+import { sendAcked, sendFailed, sendStarted } from "../lib/timing";
 import symbol from "../symbol.svg";
 
 const EMPTY: ChatMessage[] = [];
@@ -85,7 +86,9 @@ export async function sendChat(o: {
         }
       }
     }
-    await API.send(convId, msg);
+    sendStarted(convId);
+    const r = await API.send(convId, msg).catch((e) => { sendFailed(convId); throw e; });
+    sendAcked(convId, !!r.queued);
   } catch (e) {
     useStore.getState().upsertMessage(convId, {
       ...msg, id: newID(), role: "assistant", text: t("发送失败：{error}", { error: errorText(e) }), isError: true, attachments: null, createdAt: Date.now(),

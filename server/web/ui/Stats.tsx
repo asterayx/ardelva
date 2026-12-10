@@ -159,6 +159,13 @@ function RunDetail({ r, onClose }: { r: RunLog; onClose: () => void }) {
         <span>{formatTime(r.startedAt)}</span><span>{r.model}</span><span>{t("大模型 {t}", { t: ms(r.llmMs) })}</span><span>{t("工具 {t}", { t: ms(r.toolMs) })}</span>
       </div>
       {r.error && <p className="error-text">{r.error}</p>}
+      {r.client && (
+        <div className="row-meta" style={{ marginBottom: 12 }}>
+          <span>{t("客户端：点发送到服务器确认 {t}", { t: ms(r.client.ackMs) })}</span>
+          <span>{t("点发送到第一个字显示 {t}", { t: ms(r.client.firstTextMs) })}</span>
+        </div>
+      )}
+      {!!r.phases?.length && <Waterfall r={r} />}
       <div className="list">
         <table className="plain">
           <thead><tr><th>{t("步")}</th><th>{t("思考")}</th><th>{t("首字")}</th><th>{t("耗时")}</th><th>{t("用量")}</th><th>{t("工具")}</th></tr></thead>
@@ -175,6 +182,48 @@ function RunDetail({ r, onClose }: { r: RunLog; onClose: () => void }) {
       </div>
     </Modal>
   );
+}
+
+/// 分段耗时的瀑布图：每段一条横条，按开始时间排列；占总时长 30% 以上的标红
+function Waterfall({ r }: { r: RunLog }) {
+  const [showApi, setShowApi] = useState(false);
+  const phases = r.phases ?? [];
+  const total = Math.max(r.endedAt ? r.endedAt - r.startedAt : 0, ...phases.map((p) => p.at + p.ms), 1);
+  const shown = phases.filter((p) => showApi || !p.api);
+  return (
+    <div className="waterfall">
+      <div className="waterfall-head">
+        <span>{t("分段耗时")} · {t("共 {t}", { t: ms(total) })}</span>
+        <label className="muted"><input type="checkbox" checked={showApi} onChange={(e) => setShowApi(e.target.checked)} /> {t("显示外部请求")}</label>
+      </div>
+      {shown.map((p, i) => {
+        const slow = !p.api && (p.name === "排队" ? p.ms >= 2000 : p.ms >= total * 0.3);
+        return (
+          <div key={i} className={`wf-row${p.api ? " api" : ""}${p.error ? " error" : ""}${slow ? " slow" : ""}`}
+            title={[phaseLabel(p.name), `${t("开始于 {t}", { t: ms(p.at) })}`, ms(p.ms), p.note].filter(Boolean).join("\n")}>
+            <div className="wf-name" style={{ paddingLeft: p.depth * 12 }}>{phaseLabel(p.name)}</div>
+            <div className="wf-track">
+              <div className="wf-bar" style={{ left: `${(p.at / total) * 100}%`, width: `max(2px, ${(p.ms / total) * 100}%)` }} />
+            </div>
+            <div className="wf-ms">{ms(p.ms)}</div>
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+/// 服务器记的段名是中文，换成当前语言
+function phaseLabel(name: string): string {
+  let m = name.match(/^第 (\d+) 步：(.+)$/);
+  if (m) return t("第 {n} 步：{what}", { n: m[1], what: t(m[2]) });
+  m = name.match(/^工具 (.+)$/);
+  if (m) return t("工具 {name}", { name: toolTitle(m[1]) });
+  m = name.match(/^(模型|向量|重排|MCP) · (.+)$/);
+  if (m) return `${t(m[1])} · ${m[2]}`;
+  m = name.match(/^MCP (.+)$/);
+  if (m) return `MCP ${m[1]}`;
+  return t(name);
 }
 
 const kindLabel: Record<string, string> = {

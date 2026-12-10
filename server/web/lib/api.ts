@@ -167,6 +167,7 @@ export const API = {
   runTask: (id: string) => api("POST", `/tasks/${id}/run`),
 
   runs: (limit = 50) => api<RunLog[]>("GET", `/runs?limit=${limit}`),
+  clientTiming: (b: { convId: string; platform: string; ackMs: number | null; firstTextMs: number | null }) => api("POST", "/runs/client-timing", b),
   run: (id: string) => api<RunLog>("GET", `/runs/${id}`),
   stats: (days = 7) => api<Stats>("GET", `/stats?days=${days}`),
   sandboxStats: (days = 7) => api<SandboxStats>("GET", `/sandbox-stats?days=${days}`),

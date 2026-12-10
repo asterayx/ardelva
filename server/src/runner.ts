@@ -11,6 +11,7 @@ import { type AttachmentCache, type LLMResult, completeText, llmClient, parseJSO
 import { classifyEffort, resolveEffort } from "./llm/effort";
 import type { MemoryService } from "./memory";
 import { clearMCPSessions, loadMCPTools, serverTools } from "./tools";
+import { Profiler, mark, span, summaryLine, withProfiler } from "./profile";
 import { defaultSearchMCPEnabled, isDefaultSearchMCP, usesDefaultSearch } from "./defaults";
 import { defaultExaSearchTool } from "./tools/search";
 import { bytesToBase64 } from "./secure";
@@ -274,15 +275,30 @@ export class Runner {
   }
 
   private async drive(convId: string, signal: AbortSignal) {
+    // 分段耗时：这一次执行（一个时间片）里的各段记到运行记录的 phases
+    const logId = this.store.run(convId)?.logId;
+    const log = logId ? this.store.runLog(logId) : null;
+    const prof = new Profiler(log?.startedAt ?? Date.now());
+    if (log && !log.phases?.length) mark(prof, "排队", log.startedAt, Date.now() - log.startedAt);
     try {
-      await this.loop(convId, signal);
+      await withProfiler(prof, () => this.loop(convId, signal));
     } catch (e) {
       if (!signal.aborted) {
         console.error("run failed", e);
         this.note(convId, `任务出错：${(e as Error)?.message ?? e}`);
         this.finish(convId, "error", String((e as Error)?.message ?? e));
       }
+    } finally {
+      if (logId && prof.phases.length) this.savePhases(logId, prof);
     }
+  }
+
+  /// 把这一次执行记下的分段追加到运行记录；这一轮已经结束时在日志里打一行汇总
+  private savePhases(logId: string, prof: Profiler) {
+    this.updateLog(logId, (l) => {
+      l.phases = [...(l.phases ?? []), ...prof.phases].slice(0, 400);
+      if (l.endedAt) console.log(summaryLine(l.id, l.endedAt - l.startedAt, l.phases));
+    });
   }
 
   // MARK: 主循环
@@ -304,11 +320,12 @@ export class Runner {
     // 本轮的动态上下文（时间、召回的记忆）写进触发这一轮的用户消息，只算一次。
     // 系统提示和历史因此保持不变，模型服务的前缀缓存可以命中。记忆检索和工具加载同时进行
     const trigger = this.lastUserMessage(convId);
-    if (trigger && trigger.contextBlock == null) {
-      this.setStatus(run, "回忆中…");
+    if (trigger && trigger.contextBlock == null) await span("准备", async () => {
+      this.setStatus(run!, "回忆中…");
       const [recall] = await Promise.all([
-        this.h.memory.recall(convId, this.recallQuery(convId)).catch(() => undefined),
-        this.tools(convId, run),
+        span("召回记忆", () => this.h.memory.recall(convId, this.recallQuery(convId)),
+          (r) => `${r.memories.length} 条记忆，${r.chunks.length} 段资料${r.degraded ? `；${r.degraded}` : ""}`).catch(() => undefined),
+        span("加载工具", () => this.tools(convId, run!), (t) => `${t.length} 个`),
       ]);
       let block = `用户当前本地时间：${this.nowText()}（时区 ${this.timeZone()}）`;
       if (trigger.origin === "scheduled") block += "\n这条消息由用户设定的定时任务自动发出，用户此刻可能不在手机前：直接完成任务、给出结果，不要向用户提问。";
@@ -316,13 +333,13 @@ export class Runner {
       if (rs) block += "\n\n" + rs;
       if (trigger.context && this.h.pageContext) {
         const before = this.store.messages(convId).filter((m) => m.id !== trigger.id);
-        const pc = await this.h.pageContext(trigger.context, before).catch((e) => `（没能读取当前页面的内容：${(e as Error).message}）`);
+        const pc = await span("读取当前页面", () => this.h.pageContext!(trigger.context!, before)).catch((e) => `（没能读取当前页面的内容：${(e as Error).message}）`);
         if (pc) block += "\n\n" + pc;
       }
       let extra: Attachment[] = [];
       if (trigger.context?.files?.length && this.h.pageFiles) {
-        this.setStatus(run, "读取附件…");
-        const f = await this.h.pageFiles(trigger.context).catch((e) => ({ attachments: [], errors: [(e as Error).message] }));
+        this.setStatus(run!, "读取附件…");
+        const f = await span("读取附件", () => this.h.pageFiles!(trigger.context!)).catch((e) => ({ attachments: [], errors: [(e as Error).message] }));
         extra = f.attachments;
         if (f.errors.length) block += `\n\n有的附件没能读取：${f.errors.join("；")}`;
       }
@@ -333,8 +350,9 @@ export class Runner {
         this.store.upsertMessage(convId, fresh);
         if (extra.length) this.h.emit({ type: "message", convId, message: fresh }); // 各端显示这条消息带上的附件
       }
-    }
+    });
     const tools = await this.tools(convId, run);
+    let stepNo = this.store.runLog(run.logId ?? "")?.steps ?? 0;
     const specs = tools.map((t) => ({ name: t.name, description: t.description, schema: t.schema }));
 
     for (;;) {
@@ -350,9 +368,11 @@ export class Runner {
       this.drainQueued(convId);
 
       this.setStatus(run, "思考中…");
-      const history = await this.context(convId, provider, signal);
-      const system = this.systemPrompt(convId, tools.length > 0);
-      const attachments = await this.attachmentCache(history);
+      stepNo += 1;
+      const { history, system, attachments } = await span(`第 ${stepNo} 步：组装请求`, async () => {
+        const history = await this.context(convId, provider, signal);
+        return { history, system: this.systemPrompt(convId, tools.length > 0), attachments: await this.attachmentCache(history) };
+      });
       // 思考强度：按触发这一轮的用户消息判断（插话后按插话的那条）；之后处理工具结果的各步沿用同一档
       const trig = this.lastUserMessage(convId);
       const effort = resolveEffort(provider,
@@ -369,7 +389,7 @@ export class Runner {
       const t0 = Date.now();
       let firstToken: number | null = null;
       try {
-        result = await client.complete({
+        result = await span(`第 ${stepNo} 步：模型`, () => client.complete({
           system, messages: history, tools: specs, attachments, signal, effort,
           onDelta: (d) => {
             if (firstToken === null) firstToken = Date.now() - t0;
@@ -379,7 +399,7 @@ export class Runner {
             else thought += d.text.length;
             this.h.emit({ type: "delta", convId, messageId: placeholder.id, [d.kind === "text" ? "text" : "reasoning"]: d.text, at }, false);
           },
-        });
+        }), (r) => `首字 ${firstToken ?? "—"}ms，输出 ${r.usage?.output ?? "?"} tokens${r.toolCalls.length ? `，调用 ${r.toolCalls.length} 个工具` : ""}`);
       } catch (e) {
         // 对话已经被删掉（删除时会中断任务）：什么都不写，免得留下没有对话的消息
         if (signal.aborted && !this.store.conversation(convId)) return;
@@ -427,7 +447,7 @@ export class Runner {
       run.results = {};
       run.pending = [];
       this.store.saveRun(run);
-      await this.executeCalls(run, tools, signal);
+      await span(`第 ${stepNo} 步：工具`, () => this.executeCalls(run!, tools, signal));
       if (signal.aborted) return;
       run = this.store.run(convId);
       if (!run) return;
@@ -492,7 +512,7 @@ export class Runner {
       jobs.push((async () => {
         this.setStatus(run, `调用工具 ${call.name}…`);
         const t0 = Date.now();
-        const out = await this.runServerTool(tool, call, run.convId, signal);
+        const out = await span(`工具 ${call.name}`, () => this.runServerTool(tool, call, run.convId, signal));
         if (out !== DELEGATE) this.logTool(run, call.name, "server", Date.now() - t0, !!out.isError, false);
         if (out === DELEGATE) {
           run.pending.push({ callId: call.id, name: call.name, arguments: call.arguments, kind: "client_tool", confirm: false, detail: prettyArgs(call.arguments), ...this.device(call.name, run.convId) });

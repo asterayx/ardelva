@@ -6,6 +6,7 @@
 import { AsyncLocalStorage } from "node:async_hooks";
 
 import type { ApiCall, ApiKind } from "./protocol";
+import { currentFrame, recordApiPhase } from "./profile";
 export type { ApiCall, ApiKind };
 
 export interface ApiSink { record(c: ApiCall): void }
@@ -87,6 +88,7 @@ export function installApiTracking() {
     let url: URL;
     try { url = new URL(req ? req.url : String(input)); } catch { return original(input, init); }
     const method = (init?.method ?? req?.method ?? "GET").toUpperCase();
+    const frame = currentFrame(); // 这一轮的分段耗时：请求挂在发出时所在的段下面
     const start = Date.now();
     const call: ApiCall = {
       ts: start, kind: label?.kind ?? inferKind(url.hostname, url.pathname), service: label?.service ?? url.hostname,
@@ -100,6 +102,7 @@ export function installApiTracking() {
       done = true;
       call.durationMs = Date.now() - start;
       if (error !== undefined && call.error == null) { call.error = short(error); call.ok = false; }
+      recordApiPhase(frame, call);
       if (label?.defer) label.defer.push(call);
       else sink.record(call);
     };
