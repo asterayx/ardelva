@@ -323,6 +323,12 @@ struct NoteAgentSheet: View {
     /// 挑好了，发出去；extra 是在输入框里补充的话
     private func startStaged(_ extra: String = "", _ attachments: [Attachment] = [], _ effort: String? = nil) {
         guard var prompt = initialPrompt else { return }
+        // 挑了好几问：发出去的话里把这几条都列出来，不再只说点进来的那一条（和网页一致）
+        let chosen = (material ?? []).filter { chatPicked.contains($0.id) }
+        if let jot, chosen.count > 1 {
+            let folder = NotePages.defaultFolder(templateContent: "---\ntype: 博客\n---\n", lang: notes.lang, exists: { notes.existsUnder($0) }) ?? "Blog"
+            prompt = jot.prompt(items: chosen.map { (time: $0.time, text: $0.text) }, lang: notes.lang, blogFolder: folder)
+        }
         if let t = mergeTarget {
             prompt += "\n" + String(localized: "用户已经选好并入「[[\(t)]]」，不用再找，直接说明放在哪一节、写成什么样。")
         }

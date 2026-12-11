@@ -9,7 +9,7 @@ import { useStore } from "../lib/store";
 import { Composer, MessageList, selectionLabel, sendChat } from "./Chat";
 import { Lightbox } from "./common";
 import type { PageType } from "../lib/pages";
-import { useAgentRequest, type AgentRequest, type JotAction } from "../lib/agentRequest";
+import { jotPromptMany, useAgentRequest, type AgentRequest, type JotAction } from "../lib/agentRequest";
 import { NotesAPI, type JotChat } from "../lib/notes";
 import { jotKey } from "../../src/notes/journal";
 import { JotMaterial } from "./JotMaterial";
@@ -199,7 +199,9 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
     const st = staged;
     if (!st) return;
     setStaged(null);
-    let prompt = st.req.prompt;
+    // 挑了好几问：发出去的话里把这几条都列出来，不再只说点进来的那一条
+    const chosen = (st.items ?? []).filter((x) => st.picked.includes(x.id));
+    let prompt = chosen.length > 1 ? jotPromptMany(st.kind, chosen) : st.req.prompt;
     if (st.target) prompt += "\n" + t("用户已经选好并入「[[{page}]]」，不用再找，直接说明放在哪一节、写成什么样。", { page: st.target });
     if (extra?.trim()) prompt += "\n\n" + extra.trim();
     void send(prompt, attachments, effort, { selection: st.req.selection, output: st.req.output, chats: st.picked });

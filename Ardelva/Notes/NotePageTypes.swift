@@ -177,7 +177,7 @@ enum JotAction: String, CaseIterable, Identifiable {
 
     /// lang：英文账号用英文的说法（和网页的英文一致）；blogFolder：英文账号博客放哪（Blog，已有「博客」文件夹时用它）
     func prompt(_ text: String, lang: NoteLang = .zh, blogFolder: String = "Blog") -> String {
-        let flat = text.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        let flat = Self.stripLinks(text)
         if lang == .en {
             let item = "\"\(flat.prefix(400))\""
             switch self {
@@ -197,6 +197,37 @@ enum JotAction: String, CaseIterable, Identifiable {
             return "把手帐里这条记录并入一篇已有页面：\(item)\n先用 note_search 找最相关的页面（人、组织、项目、文档等），告诉我打算并入哪篇、放在哪一节、写成什么样，等我确认。确认后用 note_edit 写进去（注明日期和来源：今天的手帐），再在手帐里这一条的末尾加上「→ [[那篇]]」，原文不删。"
         case .blog:
             return "把手帐里这条记录写成一篇博客：\(item)\n保留我的口吻和观点，只扩写和理顺，不要编造事实，需要我补充的地方用「（待补：…）」标出来。用 note_create 新建在「博客」文件夹，属性写 type: 博客、date: 今天；然后在手帐里这一条的末尾加上「→ [[新页面]]」。"
+        }
+    }
+
+    /// 手帐条目末尾已经加过的「→ [[页面]]」不算原话
+    static func stripLinks(_ text: String) -> String {
+        text.replacingOccurrences(of: "\\s*→\\s*\\[\\[[^\\]]*\\]\\]", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+    }
+
+    /// 挑了好几问当素材时发给助理的话：把挑中的几条都列出来，和用户看到的一致（每一条的问答由服务器附上）。和网页 jotPromptMany 一致
+    func prompt(items: [(time: String?, text: String)], lang: NoteLang = .zh, blogFolder: String = "Blog") -> String {
+        let n = items.count
+        let list = items.map { "- \($0.time.map { $0 + " " } ?? "")\(Self.stripLinks($0.text).prefix(200))" }.joined(separator: "\n")
+        if lang == .en {
+            switch self {
+            case .page:
+                return "Turn these \(n) journal entries together into one page:\n\(list)\nPick a suitable page type and template based on the content (meeting, person, organization, project, document, blog, etc.). Fill in what you can be sure of, leave uncertain parts blank or mark them, and don't make anything up; create it with note_create. Then use note_edit to append \"→ [[new page]]\" to the end of each of these entries in the journal, without deleting the original text."
+            case .merge:
+                return "Merge these \(n) journal entries together into an existing page:\n\(list)\nFirst use note_search to find the most relevant page (person, organization, project, document, etc.), then tell me which page you plan to merge them into, which section, and what it will look like, and wait for my confirmation. Once I confirm, write it in with note_edit (noting the date and source: today's journal), then append \"→ [[that page]]\" to the end of each of these entries in the journal, without deleting the original text."
+            case .blog:
+                return "Write these \(n) journal entries together as one blog post:\n\(list)\nKeep my voice and opinions; only expand and smooth it out, don't invent facts, and mark anything I need to fill in with \"(TODO: …)\". Create it with note_create in the \"\(blogFolder)\" folder with properties type: Blog and date: today; then append \"→ [[new page]]\" to the end of each of these entries in the journal."
+            }
+        }
+        switch self {
+        case .page:
+            return "把手帐里这 \(n) 条记录合起来转成一篇独立页面：\n\(list)\n按内容选合适的类型和模板（会议、人、组织、项目、文档、博客等），把能确定的信息整理进去，不确定的留空或标出来，不要编造；用 note_create 新建。然后用 note_edit 在手帐里这几条的末尾都加上「→ [[新页面]]」，原文不删。"
+        case .merge:
+            return "把手帐里这 \(n) 条记录合起来并入一篇已有页面：\n\(list)\n先用 note_search 找最相关的页面（人、组织、项目、文档等），告诉我打算并入哪篇、放在哪一节、写成什么样，等我确认。确认后用 note_edit 写进去（注明日期和来源：今天的手帐），再在手帐里这几条的末尾都加上「→ [[那篇]]」，原文不删。"
+        case .blog:
+            return "把手帐里这 \(n) 条记录合起来写成一篇博客：\n\(list)\n保留我的口吻和观点，只扩写和理顺，不要编造事实，需要我补充的地方用「（待补：…）」标出来。用 note_create 新建在「博客」文件夹，属性写 type: 博客、date: 今天；然后在手帐里这几条的末尾都加上「→ [[新页面]]」。"
         }
     }
 }
