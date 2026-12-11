@@ -178,6 +178,7 @@
 "下载失败：%@" = "Download failed: %@";
 "下面挑一下要用的 Logo。" = "Pick the logos to use below.";
 "不再检查这个邮箱。已经生成的待办和笔记保留。" = "This mailbox will no longer be checked. Tasks and notes already created are kept.";
+"不带勾选的行" = "Don't include the selected rows";
 "不截断" = "No truncation";
 "不支持的 Office 格式：%@" = "Unsupported Office format: %@";
 "不支持的文件类型：%@" = "Unsupported file type: %@";
@@ -373,6 +374,7 @@
 "删除失败：%@" = "Couldn't delete: %@";
 "删除定时任务" = "Delete scheduled task";
 "删除技能「%@」？" = "Delete skill \"%@\"?";
+"删除模板「%@」？" = "Delete the template \"%@\"?";
 "删除记忆" = "Delete memory";
 "删除这一次和以后所有" = "Delete this and all future events";
 "删除这个日程？" = "Delete this event?";
@@ -399,6 +401,7 @@
 "助理" = "Assistant";
 "助理 · %@" = "Assistant · %@";
 "助理 · %lld 个在运行" = "Assistant · %lld running";
+"助理会看到这张表的列和数据，可以查询、统计、画图，改表之前会先问你。" = "The assistant sees this table's columns and data. It can query, total and chart it, and asks before changing the table.";
 "助理判断中…" = "Assistant deciding…";
 "助理判断待办或日程" = "Assistant decides: task or event";
 "助理判断日期" = "Assistant will read the date";
@@ -410,6 +413,7 @@
 "助理通过 search_web 工具搜索；保存多个时，助理也可以指定用哪一个。" = "The assistant searches with the search_web tool; if you save several, it can pick which one to use.";
 "助理（写到这里）" = "Assistant (write here)";
 "勾选" = "Checkbox";
+"勾选的 %lld 行" = "%lld selected rows";
 "单次任务最大步数：%lld" = "Max steps per task: %lld";
 "危险" = "Danger";
 "历史版本" = "Version history";
@@ -555,6 +559,7 @@
 "对方" = "Others";
 "对检索出的候选内容精排，决定最终放进对话的是哪几条。不配置也能用，但准确度会下降。" = "Re-ranks retrieved candidates to decide which ones go into the chat. Optional, but accuracy drops without it.";
 "对检索结果精排，决定最终放进对话的记忆。Qwen3-Reranker 在 vLLM 上通常需要套用官方指令模板；用「测试」看相关和无关内容的分数是否拉得开。" = "Re-ranks search results to decide which memories go into the chat. Qwen3-Reranker on vLLM usually needs the official instruction template; use \"Test\" to check that relevant and irrelevant content score clearly apart.";
+"对比勾选的这几行" = "Compare the selected rows";
 "对话" = "Chats";
 "对话 · %lld 个在运行" = "Chats · %lld running";
 "对话交给服务器上的 Agent 处理：手机锁屏或切到其他 App 时任务也会继续运行，完成后推送通知。日历、提醒事项、定位、剪贴板等只有手机能做的操作，会在需要时交给手机执行（打开 App 时自动处理，需要确认的会弹出确认框）。密钥加密保存在服务器上，任何设备都读不回来。" = "Chats are handled by the agent on the server: tasks keep running when your phone is locked or you switch to another app, and you get a notification when they finish. Things only the phone can do, like calendar, reminders, location and clipboard, are handed to the phone when needed (handled automatically when you open the app; anything that needs confirmation shows a prompt). Keys are stored encrypted on the server and can't be read back by any device.";
@@ -622,6 +627,7 @@
 "已登录" = "Signed in";
 "已登录的设备" = "Signed-in devices";
 "已登录：%@" = "Signed in: %@";
+"已补回 %lld 个默认模板" = "Restored %lld default templates";
 "已装的技能" = "Installed skills";
 "已跳过（上次还没跑完）" = "Skipped (previous run still in progress)";
 "已转写 %@" = "Transcribed %@";
@@ -686,6 +692,7 @@
 "思考强度：%@" = "Reasoning effort: %@";
 "思考过程" = "Thinking";
 "总结" = "Summarize";
+"总结这张表的情况" = "Summarize this table";
 "总耗时" = "Total duration";
 "总计" = "Totals";
 "恢复" = "Restore";
@@ -724,6 +731,7 @@
 "找不到「%@」。" = "Couldn't find \"%@\".";
 "找不到声音输出设备" = "No audio output device found";
 "找不到当时选中的位置了（那段文字可能被改过），请重新选中再点 ✨" = "Couldn't find the selected position anymore (the text may have changed). Select it again and tap ✨.";
+"找出重复、缺漏或可疑的行" = "Find duplicate, missing or suspicious rows";
 "找默认的声音输出设备" = "Finding the default output device";
 "技能" = "Skills";
 "技能文件夹里的文件换成应用自带的最新版本，你对这些文件的修改会丢失（引用的知识库页面不受影响）。" = "The files in the skill's folder are replaced with the latest version that comes with the app. Your changes to those files are lost (pages it links to in your notes are not touched).";
@@ -789,6 +797,7 @@
 "改期" = "Reschedule";
 "改用应用专用密码连接（IMAP）" = "Use an app password instead (IMAP)";
 "放在" = "Location";
+"放在「%@」" = "goes in \"%@\"";
 "放弃" = "Discard";
 "放弃修改" = "Discard changes";
 "放弃没保存的修改？" = "Discard unsaved changes?";
@@ -817,6 +826,7 @@
 "文字" = "Text";
 "文本" = "Text";
 "文本 · %lld 字" = "Text · %lld characters";
+"文档" = "Documents";
 "文档 · %@" = "Document · %@";
 "文档上下文增强" = "Contextual document enrichment";
 "文档（%lld）" = "Documents (%lld)";
@@ -836,9 +846,12 @@
 "新建文件夹" = "New folder";
 "新建日程" = "New event";
 "新建日程：例如「明天下午 3 点和张三评审」" = "New event, e.g. \"Review with Sam tomorrow at 3pm\"";
+"新建模板" = "New template";
 "新建笔记" = "New note";
 "新建页面" = "New page";
+"新建页面时按类型选一个模板，内容照着它生成。模板就是知识库「%@」文件夹里的笔记：属性 type 是页面类型，「文件夹」是这类页面默认放在哪；正文可以用 {{title}}、{{date}}、{{cursor}} 等变量。模板不会出现在「文档」里。" = "When you create a page you pick a template by type, and the page starts from it. Templates are notes in the \"%@\" folder of your knowledge base: the type property is the page type, and \"folder\" is where pages of that type go by default; the body can use variables such as {{title}}, {{date}} and {{cursor}}. Templates don't show up under Documents.";
 "新建（菜单）" = "New";
+"新模板" = "New template";
 "新话题" = "New topic";
 "新页面" = "New page";
 "方式" = "Mode";
@@ -871,6 +884,7 @@
 "日程" = "Events";
 "日程 · %@" = "Events · %@";
 "日记" = "Daily notes";
+"日记模板" = "Journal template";
 "日语" = "Japanese";
 "时间" = "Time";
 "时间只能写一个：%@" = "Only one time range is allowed: %@";
@@ -1078,6 +1092,7 @@
 "没有符合条件的页面" = "No matching pages";
 "没有结果" = "No results";
 "没有记录" = "No records";
+"没有设置类型" = "No type set";
 "没有识别到内容。" = "Nothing was recognized.";
 "没有读到可用的内容" = "Nothing usable was found";
 "没有近期的待办。在笔记里写「- [ ] 事项 📅 2026-12-10」，或者在待办后面输入 @明天 选日期，就会出现在这里。" = "No upcoming tasks. Write “- [ ] Something 📅 2026-12-10” in a note, or type @明天 after a task to pick a date, and it will show up here.";
@@ -1122,6 +1137,7 @@
 "点右上角 + 从模板添加" = "Tap + in the top-right corner to add one from a template";
 "点右上角 + 新建，或者让助理帮你安排" = "Tap + to create one, or ask the assistant to set it up";
 "点右上角开始，让 Ardelva 帮你做事" = "Tap the top-right button to get Ardelva working for you";
+"点右上角新建，或者从「⋯」补回默认模板。" = "Tap + to create one, or restore the default templates from ⋯.";
 "点按打开，继续处理：%@" = "Tap to open and continue: %@";
 "热启动" = "Warm start";
 "照片" = "Photos";
@@ -1219,6 +1235,7 @@
 "简体中文" = "Simplified Chinese";
 "类别" = "Category";
 "类型" = "Type";
+"类型：%@" = "Type: %@";
 "粘贴" = "Paste";
 "粘贴转写" = "Paste transcript";
 "粘贴转写…" = "Paste transcript…";
@@ -1289,9 +1306,11 @@
 "获取当前日期、时间和时区" = "Get the current date, time and time zone";
 "补充说明" = "Additional instructions";
 "补充说明，助理下一步会看到" = "Add details; the assistant sees them at its next step";
+"补回默认模板" = "Restore default templates";
 "补进原来的待办" = "Added to existing task";
 "表头" = "Header";
 "表格" = "Tables";
+"表格助理" = "Table assistant";
 "表格存在云端服务器上，连接云端后才能使用" = "Tables are stored on your cloud server. Connect to the cloud to use them.";
 "衬线正文的西文字体" = "Latin font for serif text";
 "衬线（Noto Serif）" = "Serif (Noto Serif)";
@@ -1427,9 +1446,11 @@
 "还没有技能。" = "No skills yet.";
 "还没有标签。在笔记里写 #标签，或在属性里加 tags，就会出现在这里；用「项目/甲」这样的写法可以分层。" = "No tags yet. Write #tag in a note or add tags in its properties and they'll show up here; use \"project/a\" to nest them.";
 "还没有核心资料" = "No core facts yet";
+"还没有模板" = "No templates yet";
 "还没有生成" = "Not generated yet";
 "还没有笔记" = "No notes yet";
 "还没有笔记引用这个附件。在笔记里写 [[%@]] 或 ![[%@]] 就会出现在这里。" = "No notes reference this attachment yet. Write [[%@]] or ![[%@]] in a note and it will show up here.";
+"还没有表格" = "No tables yet";
 "还没有运行记录" = "No runs yet";
 "这一列右对齐" = "Align column right";
 "这一列居中" = "Center column";
@@ -1442,6 +1463,7 @@
 "这些属性用了表单不支持的写法（嵌套、多行文本等），直接改 YAML。" = "These properties use syntax the form doesn't support (nesting, multi-line text, etc.). Edit the YAML directly.";
 "这台服务器没有配置账号登录，请使用访问令牌。" = "This server doesn't have account sign-in set up. Please use an access token.";
 "这台设备上的云端对话缓存会删除，笔记和设置留在服务器上，重新登录就回来。" = "Cached cloud conversations on this device are removed. Notes and settings stay on the server and come back when you sign in again.";
+"这张表的对话" = "Chats about this table";
 "这是一篇「%@」，上面有这类页面的快捷指令。" = "This is a \"%@\" page; shortcuts for this page type are above.";
 "这条回答" = "This reply";
 "这条待办在别处被改过了，刷新后再试" = "This task was changed elsewhere. Refresh and try again.";
@@ -1516,6 +1538,7 @@
 "问点什么，或让 Ardelva 帮你做事" = "Ask anything, or have Ardelva do something for you";
 "问这个文件…" = "Ask about this file…";
 "问这篇笔记…" = "Ask about this note…";
+"问问这张表，或者让助理改它…" = "Ask about this table, or have the assistant change it…";
 "问题" = "Question";
 "问题，例如 用户住在哪个城市" = "Question, e.g. Which city does the user live in?";
 "间隔" = "Interval";
@@ -1565,6 +1588,7 @@
 "默认字体规范：标题 Georgia + Noto Sans CJK SC，正文 Calibri + Noto Sans CJK SC。哪一格清空了，保存时就填回默认的。填字体在系统里的名字；导出 PDF 时没装的字体退回 Noto。" = "Default font spec: headings Georgia + Noto Sans CJK SC, body Calibri + Noto Sans CJK SC. A field left empty is filled back with the default when you save. Use the font's system name; in PDF exports, Noto stands in for fonts that aren't installed.";
 "默认搜索" = "Default search";
 "默认放在模板类型的文件夹（人、组织、项目、会议、文档、博客等），否则和当前页面放在一起。" = "By default, pages go into the folder for their template type (people, organizations, projects, meetings, documents, blog, etc.); otherwise next to the current page.";
+"默认模板都在，没有要补的" = "All the default templates are already there";
 "默认（不指定）" = "Default (unspecified)";
 "默认（按问题自动）" = "Default (auto per question)";
 "한국어" = "Korean";
