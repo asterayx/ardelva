@@ -53,6 +53,7 @@ struct WebNoteEditor: UIViewRepresentable {
         }
         c.page.onMessage = { [weak c] type, body in c?.handle(type, body) }
         c.page.setInputAccessory(c.makeAccessory())
+        (c.page.webView as? EmbedWebView)?.editMenu = { [weak c] b in c?.buildEditMenu(b) }
         // 阅读模式连续双击选中后弹出的「拷贝」菜单
         let menu = UIEditMenuInteraction(delegate: c)
         c.page.webView.addInteraction(menu)
@@ -119,6 +120,7 @@ struct WebNoteEditor: UIViewRepresentable {
         coordinator.page.callAsync("return await window.ardelva.saveNow()") { [coordinator] in
             coordinator.page.onMessage = nil
             coordinator.page.setInputAccessory(nil)
+            (coordinator.page.webView as? EmbedWebView)?.editMenu = nil
             if let m = coordinator.editMenu { coordinator.page.webView.removeInteraction(m) }
             coordinator.page.webView.alpha = 1
             EditorPool.give(coordinator.page)
@@ -140,7 +142,6 @@ struct WebNoteEditor: UIViewRepresentable {
         /// 编辑器最后一次存下来的内容（和 text 不一样说明是原生这边改的）
         var webText = ""
         var selection = NSRange(location: 0, length: 0)
-        weak var undoButton: UIButton?
         weak var editMenu: UIEditMenuInteraction?
         /// hideUntilLoaded 的序号：显示过了、或又换了一篇时，之前的兜底计时作废
         var shownToken = 0
@@ -218,6 +219,9 @@ struct WebNoteEditor: UIViewRepresentable {
             switch type {
             case "loaded":
                 reveal()
+                loadTools()
+            case "pickImage":
+                parent.onPickImage()
             case "api":
                 guard let id = body["id"] as? Int else { return }
                 let path = body["path"] as? String ?? ""
@@ -379,7 +383,33 @@ struct WebNoteEditor: UIViewRepresentable {
             return b.count - s
         }
 
-        // MARK: 键盘上方的工具栏
+        // MARK: 键盘上方的工具栏、选中文字的菜单
+
+        /// 网页给的按钮清单（server/web/ui/notes/tools.ts，和网页的编辑栏、选中格式条同一份）。各个编辑器网页都一样，要一次就够
+        struct ToolSpec {
+            struct Tool { var id: String; var label: String; var sf: String; var group: String; var menu: [String]? }
+            struct Mark { var id: String; var label: String; var sf: String }
+            var bar: [Tool]
+            var selection: [Mark]
+
+            init?(_ v: Any?) {
+                guard let d = v as? [String: Any], let bar = d["bar"] as? [[String: Any]], let sel = d["selection"] as? [[String: Any]] else { return nil }
+                self.bar = bar.compactMap { t in
+                    guard let id = t["id"] as? String else { return nil }
+                    return Tool(id: id, label: t["label"] as? String ?? id, sf: t["sf"] as? String ?? "circle",
+                                group: t["group"] as? String ?? "main", menu: t["menu"] as? [String])
+                }
+                self.selection = sel.compactMap { t in
+                    guard let id = t["id"] as? String else { return nil }
+                    return Mark(id: id, label: t["label"] as? String ?? id, sf: t["sf"] as? String ?? "circle")
+                }
+            }
+        }
+        static var toolSpec: ToolSpec?
+
+        /// 工具栏里放网页按钮的两组（左边可以左右滑，右边固定）
+        private weak var mainTools: UIStackView?
+        private weak var histTools: UIStackView?
 
         func makeAccessory() -> UIView {
             let bar = UIInputView(frame: CGRect(x: 0, y: 0, width: 320, height: 44), inputViewStyle: .keyboard)
@@ -387,33 +417,6 @@ struct WebNoteEditor: UIViewRepresentable {
             let tools = UIStackView()
             tools.axis = .horizontal
             tools.spacing = 2
-            let items: [(String, String, () -> Void)] = [
-                ("sparkles", String(localized: "助理（写到这里）"), { [weak self] in
-                    guard let self else { return }
-                    self.parent.onAI(self.selection, nil)
-                }),
-                ("number", String(localized: "标题"), { [weak self] in self?.page.call("cmd", "linePrefix", "## ") }),
-                ("bold", String(localized: "加粗"), { [weak self] in self?.page.call("cmd", "wrap", "**", "**") }),
-                ("italic", String(localized: "斜体"), { [weak self] in self?.page.call("cmd", "wrap", "*", "*") }),
-                ("list.bullet", String(localized: "列表"), { [weak self] in self?.page.call("cmd", "list", "bullet") }),
-                ("list.number", String(localized: "编号列表"), { [weak self] in self?.page.call("cmd", "list", "ordered") }),
-                ("checklist", String(localized: "toolbar.todo", defaultValue: "待办"), { [weak self] in self?.page.call("cmd", "list", "todo") }),
-                ("calendar.badge.clock", String(localized: "到期日"), { [weak self] in self?.page.call("cmd", "setDue") }),
-                ("link", String(localized: "链接笔记"), { [weak self] in self?.page.call("cmd", "wrap", "[[", "]]") }),
-                ("tag", String(localized: "标签"), { [weak self] in self?.page.call("cmd", "insert", "#") }),
-                ("tablecells", String(localized: "插入表格"), { [weak self] in self?.page.call("cmd", "insertTable") }),
-                ("curlybraces.square", String(localized: "代码块"), { [weak self] in self?.page.call("cmd", "insertCode") }),
-                ("photo", String(localized: "插入图片"), { [weak self] in self?.parent.onPickImage() }),
-                ("increase.indent", String(localized: "缩进"), { [weak self] in self?.page.call("cmd", "indent", 1) }),
-                ("decrease.indent", String(localized: "减少缩进"), { [weak self] in self?.page.call("cmd", "indent", -1) }),
-            ]
-            for (icon, label, run) in items {
-                let b = UIButton(type: .system, primaryAction: UIAction(image: UIImage(systemName: icon)) { _ in run() })
-                b.accessibilityLabel = label
-                b.tintColor = UIColor(Theme.ink)
-                b.widthAnchor.constraint(equalToConstant: 40).isActive = true
-                tools.addArrangedSubview(b)
-            }
             let toolScroll = UIScrollView()
             toolScroll.showsHorizontalScrollIndicator = false
             toolScroll.addSubview(tools)
@@ -425,17 +428,12 @@ struct WebNoteEditor: UIViewRepresentable {
                 tools.bottomAnchor.constraint(equalTo: toolScroll.contentLayoutGuide.bottomAnchor),
                 tools.heightAnchor.constraint(equalTo: toolScroll.frameLayoutGuide.heightAnchor),
             ])
-            func button(_ icon: String, _ label: String, _ run: @escaping () -> Void) -> UIButton {
-                let b = UIButton(type: .system, primaryAction: UIAction(image: UIImage(systemName: icon)) { _ in run() })
-                b.accessibilityLabel = label
-                b.tintColor = UIColor(Theme.ink)
-                b.widthAnchor.constraint(equalToConstant: 40).isActive = true
-                return b
-            }
-            let undo = button("arrow.uturn.backward", String(localized: "撤销")) { [weak self] in self?.page.call("cmd", "undo") }
-            let redo = button("arrow.uturn.forward", String(localized: "重做")) { [weak self] in self?.page.call("cmd", "redo") }
-            let done = button("keyboard.chevron.compact.down", String(localized: "收起键盘")) { [weak self] in self?.page.call("cmd", "blur") }
-            let right = UIStackView(arrangedSubviews: [undo, redo, done])
+            let hist = UIStackView()
+            hist.axis = .horizontal
+            hist.spacing = 2
+            // 收起键盘只有 App 里有（网页没有键盘可收）
+            let done = Self.button("keyboard.chevron.compact.down", String(localized: "收起键盘")) { [weak self] in self?.page.call("cmd", "blur") }
+            let right = UIStackView(arrangedSubviews: [hist, done])
             right.axis = .horizontal
             right.spacing = 2
             let row = UIStackView(arrangedSubviews: [toolScroll, right])
@@ -450,7 +448,78 @@ struct WebNoteEditor: UIViewRepresentable {
                 row.bottomAnchor.constraint(equalTo: bar.bottomAnchor),
                 row.heightAnchor.constraint(equalToConstant: 44),
             ])
+            mainTools = tools
+            histTools = hist
+            if let spec = Self.toolSpec { fillTools(spec) }
             return bar
+        }
+
+        private static func button(_ icon: String, _ label: String, menu: UIMenu? = nil, _ run: (() -> Void)? = nil) -> UIButton {
+            let b: UIButton
+            if let menu {
+                b = UIButton(type: .system)
+                b.setImage(UIImage(systemName: icon), for: .normal)
+                b.menu = menu
+                b.showsMenuAsPrimaryAction = true
+            } else {
+                b = UIButton(type: .system, primaryAction: UIAction(image: UIImage(systemName: icon)) { _ in run?() })
+            }
+            b.accessibilityLabel = label
+            b.tintColor = UIColor(Theme.ink)
+            b.widthAnchor.constraint(equalToConstant: 40).isActive = true
+            return b
+        }
+
+        /// 网页打开了一篇（loaded）：还没有按钮清单就向网页要
+        func loadTools() {
+            if let spec = Self.toolSpec {
+                if mainTools?.arrangedSubviews.isEmpty == true { fillTools(spec) }
+                return
+            }
+            page.evaluate("tools") { [weak self] v in
+                guard let spec = ToolSpec(v) else { return }
+                Self.toolSpec = spec
+                self?.fillTools(spec)
+            }
+        }
+
+        private func fillTools(_ spec: ToolSpec) {
+            guard let mainTools, let histTools else { return }
+            for v in mainTools.arrangedSubviews + histTools.arrangedSubviews { v.removeFromSuperview() }
+            for t in spec.bar {
+                let b: UIButton
+                if let items = t.menu {
+                    // 标题：正文 / 一到三级，点了弹出菜单
+                    let menu = UIMenu(children: items.enumerated().map { i, label in
+                        UIAction(title: label) { [weak self] _ in self?.page.call("tool", t.id, i) }
+                    })
+                    b = Self.button(t.sf, t.label, menu: menu)
+                } else if t.id == "ai" {
+                    b = Self.button(t.sf, t.label) { [weak self] in
+                        guard let self else { return }
+                        self.parent.onAI(self.selection, nil)
+                    }
+                    b.tintColor = .tintColor
+                } else {
+                    b = Self.button(t.sf, t.label) { [weak self] in self?.page.call("tool", t.id) }
+                }
+                (t.group == "hist" ? histTools : mainTools).addArrangedSubview(b)
+            }
+        }
+
+        /// 编辑时选中文字后系统弹出的菜单（拷贝、粘贴那一排）：后面接上和网页选中格式条一样的几项
+        func buildEditMenu(_ builder: UIMenuBuilder) {
+            guard builder.system == .context, !parent.readOnly, selection.length > 0, let spec = Self.toolSpec else { return }
+            // 系统给网页编辑区的「BIU」格式菜单改的是网页的样式，不是 Markdown：去掉
+            builder.remove(menu: .textStyle)
+            builder.remove(menu: .format)
+            let actions = spec.selection.map { m in
+                UIAction(title: m.label, image: UIImage(systemName: m.sf)) { [weak self] _ in
+                    guard let self else { return }
+                    if m.id == "ai" { self.parent.onAI(self.selection, nil) } else { self.page.call("selTool", m.id) }
+                }
+            }
+            builder.insertSibling(UIMenu(options: .displayInline, children: actions), afterMenu: .standardEdit)
         }
     }
 }

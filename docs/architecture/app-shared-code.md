@@ -58,7 +58,7 @@ server/src/memory/pages.ts ┘                                                  
 
 ## 界面：内置网页
 
-App 里已经是网页的部分：对话回复的阅读器（`reader.html`）、笔记编辑器（`editor.html`）、表格页（`tables.html`），以及整屏用网页的页面（`screen.html`）：记忆、定时任务、运行统计、技能、品牌设置、待办。网页和 App 之间：
+App 里已经是网页的部分：对话回复的阅读器（`reader.html`）、笔记编辑器（`editor.html`）、表格页（`tables.html`），以及整屏用网页的页面（`screen.html`）：记忆、定时任务、运行统计、技能、品牌设置、待办。笔记编辑器外面的标题栏、菜单还是原生的；键盘上方的工具栏和选中文字的菜单虽然是原生控件，按钮清单（名字、图标、顺序、做什么）向编辑器要（`window.ardelva.tools`，和网页编辑栏、选中格式条同一份 `server/web/ui/notes/tools.ts`），点了按 id 调回去。网页和 App 之间：
 
 - 网页 → App：`webkit.messageHandlers.ardelva.postMessage({ type, … })`（`server/web/embed/bridge.ts`）。
 - App → 网页：调 `window.ardelva` 上的方法。

@@ -565,11 +565,16 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .fb-menu-item.h3 span { font-weight: 600; }
 .fb-menu-item kbd { font: 11.5px var(--sans); color: var(--ink-3); }
 /* 窄屏上第二行：撤销 · 助理 · 重做，居中，不要左边的分隔线 */
-/* 手机上一行放下（不能 overflow 滚动：会把「标题」弹出的菜单裁掉） */
+/* 缩进两个只在触屏上有（手机键盘没有 Tab 键） */
+.format-bar .touch-only { display: none; }
+@media (pointer: coarse) { .format-bar .touch-only { display: inline-flex; } }
+/* 手机上一行放下：按钮按个数平分宽度（不能 overflow 滚动：会把「标题」弹出的菜单裁掉） */
 @media (max-width: 560px) {
-  .format-bar { flex-wrap: nowrap; justify-content: space-between; padding-left: 6px; padding-right: 6px; }
-  .format-bar .fb-group { flex-wrap: nowrap; flex: none; }
+  .format-bar { flex-wrap: nowrap; padding-left: 4px; padding-right: 4px; gap: 0; }
+  .format-bar .fb-group { flex-wrap: nowrap; flex: var(--n) 1 0; justify-content: space-between; gap: 0; min-width: 0; }
   .format-bar .fb-hist { margin-left: 4px; padding-left: 4px; }
+  .format-bar .icon-btn, .format-bar .fb-menu-wrap { width: auto; min-width: 26px; flex: 1 1 0; }
+  .format-bar .fb-menu-wrap .icon-btn { width: 100%; }
 }
 .backlinks { margin-top: auto; padding-top: 24px; }
 .backlinks.open { margin-top: 24px; padding: 10px 0 40px; border-top: 1px solid var(--hairline); }
@@ -739,6 +744,9 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
   .tree-row { height: 38px; font-size: 15px; }
   .row-menu { opacity: 1; }
   .format-bar { order: 10; border-bottom: 0; border-top: 1px solid var(--hairline); padding-bottom: calc(4px + env(safe-area-inset-bottom)); background: var(--bg); }
+  /* 编辑栏在底部：标题的小菜单往上弹；没有键盘快捷键可用，不显示 */
+  .format-bar .fb-menu { top: auto; bottom: calc(100% + 4px); }
+  .format-bar .fb-menu-item kbd { display: none; }
 }
 
 /* 消息上的「存为笔记」 */

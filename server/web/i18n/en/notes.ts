@@ -264,6 +264,8 @@ export const notes: Record<string, string> = {
   "到期日（也可以在待办里输入 @明天）": "Due date (or type @tomorrow in a task)",
   "到期日": "Due date",
   "链接笔记": "Link to note",
+  "缩进": "Indent",
+  "减少缩进": "Outdent",
   "插入表格": "Insert table",
   "代码块": "Code block",
   "插入图片或文件": "Insert image or file",

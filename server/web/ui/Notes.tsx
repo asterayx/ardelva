@@ -3,15 +3,15 @@
 import { keys, lang, t } from "../lib/i18n";
 import { EditorView } from "@codemirror/view";
 import { OPEN_EVENT as PROPS_OPEN_EVENT } from "./notes/Properties";
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { formatTools, plainLabel, type Tool, type ToolMenuItem } from "./notes/tools";
 import { useLocation } from "wouter";
 import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, FileUp, FolderPlus, History, FolderTree,
-  Link2, Paperclip, Pencil, BookOpen, Search, Trash2, Download, Heading, List, ListChecks, Hash, Brackets, X,
-  ListTree, Command as CommandIcon, SquarePen, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput, RotateCcw, FileDown, Loader2, Undo2, Redo2,
+  Link2, Pencil, BookOpen, Search, Trash2, Download, Hash, X,
+  ListTree, Command as CommandIcon, SquarePen, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput, RotateCcw, FileDown, Loader2,
   RefreshCw, Smile,
 } from "lucide-react";
-import { undo, redo } from "@codemirror/commands";
 import { pinMenuItem, usePins } from "../lib/pins";
 import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, openAttachment, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
 import { HtmlCard, HtmlViewer, isHtmlFile } from "./HtmlPreview";
@@ -655,34 +655,26 @@ function SaveBadge({ state }: { state: { s: SaveState; msg?: string } }) {
   return <span className={`save-badge ${state.s}`} title={state.msg}>{text}</span>;
 }
 
-/// 编辑栏只放打字时随手要用的：标题、列表、待办、到期日、链接笔记、附件，和撤销 / 助理 / 重做，手机上一行放得下。
-/// 加粗、斜体、删除线在选中文字后浮出的格式条里（也有 ⌘B / ⌘I）；编号列表、表格、代码块、标签、模板等用「/」插入
+/// 编辑栏：按钮在 notes/tools.ts（App 键盘上方的工具栏也用那一份）。左边一组，右边撤销 / 助理 / 重做；缩进两个只在触屏上有
 function FormatBar({ get, onAttach, onAI }: { get: () => EditorHandle | null; onAttach: () => void; onAI: () => void }) {
-  const b = (label: string, icon: ReactNode, run: (h: EditorHandle) => void) => (
-    <button className="icon-btn sm" title={label} aria-label={label} onMouseDown={(e) => e.preventDefault()} onClick={() => { const h = get(); if (h) run(h); }}>{icon}</button>
-  );
-  return (
-    <div className="format-bar">
-      <div className="fb-group">
-      <HeadingMenu get={get} />
-      {b(t("列表"), <List size={15} />, (h) => h.list("bullet"))}
-      {b(t("待办"), <ListChecks size={15} />, (h) => h.list("todo"))}
-      <button className="icon-btn sm due-btn" title={t("到期日（也可以在待办里输入 @明天）")} aria-label={t("到期日")} onMouseDown={(e) => e.preventDefault()} onClick={(e) => get()?.setDue(e.currentTarget)}><CalendarClock size={15} /></button>
-      {b(t("链接笔记"), <Brackets size={15} />, (h) => h.wrap("[[", "]]"))}
-      <button className="icon-btn sm" title={t("插入图片或文件")} aria-label={t("插入图片或文件")} onMouseDown={(e) => e.preventDefault()} onClick={onAttach}><Paperclip size={15} /></button>
+  const tools = useMemo(formatTools, []);
+  const run = (tool: Tool | ToolMenuItem, anchor?: HTMLElement) => { const h = get(); if (h) tool.run?.({ h, anchor, attach: onAttach, ai: onAI }); };
+  const group = (g: Tool["group"]) => {
+    const list = tools.filter((x) => x.group === g);
+    return (
+      <div className={`fb-group ${g === "hist" ? "fb-hist" : ""}`} style={{ "--n": list.length } as CSSProperties}>
+        {list.map((tool) => tool.menu
+          ? <ToolMenu key={tool.id} tool={tool} run={run} />
+          : <button key={tool.id} className={`icon-btn sm ${tool.id === "ai" ? "ai-btn" : ""} ${tool.id === "due" ? "due-btn" : ""} ${tool.touch ? "touch-only" : ""}`} title={tool.label} aria-label={plainLabel(tool.label)}
+              onMouseDown={(e) => e.preventDefault()} onClick={(e) => run(tool, e.currentTarget)}><tool.icon size={15} /></button>)}
       </div>
-      {/* 放不下一行时这一组整体换到第二行、居中 */}
-      <div className="fb-group fb-hist">
-      {b(t("撤销（⌘Z）"), <Undo2 size={15} />, (h) => { if (h.view) undo(h.view); })}
-      <button className="icon-btn sm ai-btn" title={t("助理（⌘J）：问这篇，或让它写在选中的地方 / 光标处")} aria-label={t("助理")} onMouseDown={(e) => e.preventDefault()} onClick={onAI}><Sparkles size={15} /></button>
-      {b(t("重做（⇧⌘Z）"), <Redo2 size={15} />, (h) => { if (h.view) redo(h.view); })}
-      </div>
-    </div>
-  );
+    );
+  };
+  return <div className="format-bar">{group("main")}{group("hist")}</div>;
 }
 
-/// 格式栏的「标题」：正文 / 一到三级标题（快捷键 ⌘⌥0…3）
-function HeadingMenu({ get }: { get: () => EditorHandle | null }) {
+/// 编辑栏上点了弹出小菜单的按钮（标题：正文 / 一到三级标题）
+function ToolMenu({ tool, run }: { tool: Tool; run: (item: ToolMenuItem) => void }) {
   const [open, setOpen] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -693,17 +685,16 @@ function HeadingMenu({ get }: { get: () => EditorHandle | null }) {
     document.addEventListener("keydown", esc);
     return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", esc); };
   }, [open]);
-  const levels: [number, string, string][] = [[0, t("正文"), "⌘⌥0"], [1, t("一级标题"), "⌘⌥1"], [2, t("二级标题"), "⌘⌥2"], [3, t("三级标题"), "⌘⌥3"]];
   return (
     <div className="fb-menu-wrap" ref={box}>
-      <button className={`icon-btn sm ${open ? "on" : ""}`} title={t("标题")} aria-label={t("标题")} aria-haspopup="menu" aria-expanded={open}
-        onMouseDown={(e) => e.preventDefault()} onClick={() => setOpen((v) => !v)}><Heading size={15} /></button>
+      <button className={`icon-btn sm ${open ? "on" : ""}`} title={tool.label} aria-label={tool.label} aria-haspopup="menu" aria-expanded={open}
+        onMouseDown={(e) => e.preventDefault()} onClick={() => setOpen((v) => !v)}><tool.icon size={15} /></button>
       {open && (
         <div className="fb-menu" role="menu">
-          {levels.map(([n, label, key]) => (
-            <button key={n} role="menuitem" className={`fb-menu-item h${n}`} onMouseDown={(e) => e.preventDefault()}
-              onClick={() => { get()?.heading(n); setOpen(false); }}>
-              <span>{label}</span><kbd>{keys(key)}</kbd>
+          {tool.menu!.map((m) => (
+            <button key={m.label} role="menuitem" className={`fb-menu-item ${m.cls ?? ""}`} onMouseDown={(e) => e.preventDefault()}
+              onClick={() => { run(m); setOpen(false); }}>
+              <span>{m.label}</span>{m.keys && <kbd>{m.keys}</kbd>}
             </button>
           ))}
         </div>

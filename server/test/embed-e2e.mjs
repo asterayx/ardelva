@@ -168,6 +168,27 @@ await test("编辑器：打字后自动保存到 App（带 baseRev），工具�
   assert.notEqual(await e.call("cmd", "text"), bold);
   await e.call("cmd", "redo");
   assert.equal(await e.call("cmd", "text"), bold);
+  // 按钮清单和网页编辑栏、选中格式条是同一份（ui/notes/tools.ts）；App 按 id 调回来
+  const spec = await e.call("tools");
+  assert.deepEqual(spec.bar.map((x) => x.id), ["heading", "list", "todo", "due", "link", "attach", "outdent", "indent", "undo", "ai", "redo"]);
+  assert.equal(spec.bar[0].label, "标题");
+  assert.deepEqual(spec.bar[0].menu, ["正文", "一级标题", "二级标题", "三级标题"]);
+  assert.equal(spec.bar.find((x) => x.id === "undo").label, "撤销", "名字去掉快捷键");
+  assert.deepEqual(spec.selection.map((x) => x.id), ["bold", "italic", "strike", "highlight", "code", "link", "ai"]);
+  await e.call("cmd", "replaceAll", "一行字\n", 0);
+  await e.call("cmd", "cursor", 1);
+  await e.call("tool", "heading", 2);
+  assert.equal(await e.call("cmd", "text"), "## 一行字\n");
+  await e.call("tool", "todo");
+  assert.match(await e.call("cmd", "text"), /- \[ \] /);
+  await e.call("cmd", "select", 0, 0);
+  const n = (await e.call("cmd", "text")).length;
+  await e.call("cmd", "select", n - 4, n - 1);
+  await e.call("selTool", "strike");
+  assert.match(await e.call("cmd", "text"), /~~一行字~~/);
+  const from = e.messages.length;
+  await e.call("tool", "attach");
+  await e.wait("pickImage", () => true, { from });
   // 离开页面前马上保存
   await e.call("cmd", "replaceAll", "全新内容\n", 0);
   assert.equal(await e.call("saveNow"), true);

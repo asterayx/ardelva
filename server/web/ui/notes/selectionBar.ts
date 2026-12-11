@@ -1,9 +1,8 @@
-// 选中文字后浮在上方的格式条：加粗、斜体、删除线、高亮、行内代码、链接、问助理。
+// 选中文字后浮在上方的格式条：加粗、斜体、删除线、高亮、行内代码、链接、问助理（按钮在 tools.ts，App 的选中菜单也用那一份）。
 // 鼠标拖选的过程中不出现（松开后出现），编辑器失去焦点、只读、选区为空时隐藏。
 import { StateEffect, StateField, type EditorState, type Extension } from "@codemirror/state";
 import { EditorView, showTooltip, type Tooltip } from "@codemirror/view";
-import { linkSpec, toggleMarkSpec } from "./format";
-import { t } from "../../lib/i18n";
+import { selectionTools } from "./tools";
 
 const setBar = StateEffect.define<{ down?: boolean; focus?: boolean }>();
 
@@ -15,22 +14,6 @@ const barFlags = StateField.define({
   },
 });
 
-type Btn = { label: string; text: string; cls?: string; run: (view: EditorView) => void };
-
-function buttons(ai?: (view: EditorView) => void): Btn[] {
-  const mark = (m: string) => (v: EditorView) => v.dispatch(toggleMarkSpec(v.state, m));
-  const list: Btn[] = [
-    { label: t("加粗（⌘B）"), text: "B", cls: "b", run: mark("**") },
-    { label: t("斜体（⌘I）"), text: "I", cls: "i", run: mark("*") },
-    { label: t("删除线（⇧⌘X）"), text: "S", cls: "s", run: mark("~~") },
-    { label: t("高亮（⇧⌘H）"), text: "H", cls: "h", run: mark("==") },
-    { label: t("行内代码（⌘E）"), text: "</>", cls: "c", run: mark("`") },
-    { label: t("链接（⌘K）"), text: "🔗", cls: "l", run: (v) => v.dispatch(linkSpec(v.state)) },
-  ];
-  if (ai) list.push({ label: t("问助理（⌘J）"), text: "✦ " + t("助理"), cls: "ai", run: ai });
-  return list;
-}
-
 function compute(state: EditorState, ai?: (view: EditorView) => void): Tooltip | null {
   const f = state.field(barFlags);
   const r = state.selection.main;
@@ -41,7 +24,7 @@ function compute(state: EditorState, ai?: (view: EditorView) => void): Tooltip |
       const dom = document.createElement("div");
       dom.className = "cm-selbar";
       dom.setAttribute("role", "toolbar");
-      for (const b of buttons(ai)) {
+      for (const b of selectionTools(ai)) {
         const el = document.createElement("button");
         el.type = "button";
         el.className = `cm-selbar-btn ${b.cls ?? ""}`;

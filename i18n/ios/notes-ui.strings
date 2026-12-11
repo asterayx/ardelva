@@ -141,22 +141,11 @@
 "完成日期" = "Done date";
 "创建日期" = "Created date";
 "取消日期" = "Cancelled date";
-"助理（写到这里）" = "Assistant (write here)";
-"加粗" = "Bold";
-"斜体" = "Italic";
 "列表" = "List";
-"编号列表" = "Numbered list";
-"toolbar.todo" = "Task";
 "到期日" = "Due date";
-"链接笔记" = "Link to note";
-"插入表格" = "Insert table";
-"代码块" = "Code block";
-"插入图片" = "Insert image";
-"缩进" = "Indent";
-"减少缩进" = "Outdent";
+// 笔记键盘工具栏和选中菜单的按钮名字来自内置编辑器（server/web/ui/notes/tools.ts，用网页的词典），这里只有 App 自己的
 "收起键盘" = "Hide keyboard";
 "撤销" = "Undo";
-"重做" = "Redo";
 
 // TableEditor.swift
 "编辑表格" = "Edit table";

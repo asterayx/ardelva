@@ -117,7 +117,6 @@
 "tags、aliases 默认是列表，date、due 等默认是日期；点左边的图标可以改类型。左滑删除。" = "tags and aliases are lists by default; date, due and similar are dates. Tap the icon on the left to change the type. Swipe left to delete.";
 "tokens 入 %@ · 出 %@" = "tokens in %@ · out %@";
 "tokens 入 %@ · 出 %@ · 缓存 %@ · 首字 %@ · 平均 %@" = "tokens in %@ · out %@ · cache %@ · first token %@ · avg. %@";
-"toolbar.todo" = "Task";
 "zip 或 GitHub 公开仓库里每个带 SKILL.md 的文件夹是一个技能（Anthropic Agent Skills 格式）。同名的技能会整个替换。" = "Each folder with a SKILL.md in the zip or public GitHub repo is one skill (Anthropic Agent Skills format). A skill with the same name is replaced entirely.";
 "Русский" = "Russian";
 "العربية" = "Arabic";
@@ -237,7 +236,6 @@
 "从知识库里人、组织、项目的页面提炼出的常用事实，只读。要修改，请编辑来源页面；页面一改，相关条目会自动更新。" = "Frequently used facts extracted from the people, organization and project pages in your knowledge base. Read-only: to change one, edit its source page, and related items update automatically.";
 "从记忆里提取人名、地名、公司和专业术语等词，识别时交给语音服务，减少同音字错误。系统识别用 contextualStrings，OpenAI 兼容接口用 prompt，Deepgram 用 keyterm。记忆有变化时会自动更新。" = "Pulls names of people, places, companies and technical terms from memory and passes them to the speech service to reduce misheard words. System recognition uses contextualStrings, OpenAI-compatible APIs use prompt, Deepgram uses keyterm. Updated automatically when memory changes.";
 "代码" = "Code";
-"代码块" = "Code block";
 "代码沙盒" = "Code sandbox";
 "代码语言" = "Code language";
 "令牌无效：%@" = "Invalid token: %@";
@@ -343,7 +341,6 @@
 "写进页面" = "Add to page";
 "冷启动" = "Cold starts";
 "准备中…" = "Getting ready…";
-"减少缩进" = "Outdent";
 "出错" = "Error";
 "出错 %@" = "%@ errors";
 "出错 %@ · 平均 %@" = "%@ errors · avg. %@";
@@ -405,7 +402,6 @@
 "剪贴板" = "Clipboard";
 "加一行" = "Add row";
 "加入会议" = "Join meeting";
-"加粗" = "Bold";
 "加载失败：%@" = "Couldn't load: %@";
 "加载对话失败：%@" = "Couldn't load chat: %@";
 "加载详情失败：%@" = "Couldn't load details: %@";
@@ -422,7 +418,6 @@
 "助理看得到这篇笔记%@，可以回答问题、写到选中处或光标处、写进这篇或存成新笔记（写入前都会请你确认）。" = "The assistant can see this note%@. It can answer questions, write at the selection or cursor, write into this note or save a new note (it always asks you to confirm before writing).";
 "助理通过 fetch_webpage 读取网页。本机提取免费；遇到需要 JavaScript 的页面或反爬网站时，换用 Jina、Firecrawl 等服务效果更好。" = "The assistant reads web pages with fetch_webpage. On-device extraction is free; for pages that need JavaScript or block scrapers, services like Jina or Firecrawl work better.";
 "助理通过 search_web 工具搜索；保存多个时，助理也可以指定用哪一个。" = "The assistant searches with the search_web tool; if you save several, it can pick which one to use.";
-"助理（写到这里）" = "Assistant (write here)";
 "勾选" = "Checkbox";
 "勾选的 %lld 行" = "%lld selected rows";
 "单次任务最大步数：%lld" = "Max steps per task: %lld";
@@ -799,10 +794,8 @@
 "提醒" = "Reminder";
 "提醒事项" = "Reminders";
 "提问" = "Ask";
-"插入图片" = "Insert image";
 "插入图片失败：%@" = "Couldn't insert image: %@";
 "插入模板" = "Insert template";
-"插入表格" = "Insert table";
 "插话（助理下一步会看到）" = "Interject (the assistant sees it at its next step)";
 "搜标题、内容或笔记名" = "Search titles, content or note names";
 "搜索" = "Search";
@@ -856,7 +849,6 @@
 "文档 · %@" = "Document · %@";
 "文档上下文增强" = "Contextual document enrichment";
 "文档（%lld）" = "Documents (%lld)";
-"斜体" = "Italic";
 "断开" = "Disconnect";
 "断开「%@」？" = "Disconnect \"%@\"?";
 "新" = "Added";
@@ -1282,14 +1274,12 @@
 "缓存命中" = "Cache hits";
 "缓存命中率" = "Cache hit rate";
 "缓存命中率 = 命中缓存的输入 tokens ÷ 全部输入 tokens，只有服务商在用量里返回缓存命中数时才有意义（vLLM 需开启前缀缓存）。" = "Cache hit rate = cached input tokens ÷ all input tokens. Only meaningful when the provider reports cache hits in its usage data (vLLM needs prefix caching enabled).";
-"编号列表" = "Numbered list";
 "编辑" = "Edit";
 "编辑 YAML 原文" = "Edit raw YAML";
 "编辑定时任务" = "Edit scheduled task";
 "编辑表格" = "Edit table";
 "编辑表格的 Markdown 原文" = "Edit the table's Markdown source";
 "编辑记忆" = "Edit memory";
-"缩进" = "Indent";
 "缺陷" = "Bug";
 "网址无效" = "Invalid URL";
 "网址，例如 https://example.com" = "URL, e.g. https://example.com";
@@ -1548,7 +1538,6 @@
 "都不选表示每天" = "Select none for every day";
 "配置已同步" = "Settings synced";
 "里面的内容会被彻底删除，找不回来。" = "Everything in it will be permanently deleted and can't be recovered.";
-"重做" = "Redo";
 "重命名" = "Rename";
 "重复" = "Repeat";
 "重建向量索引" = "Rebuild vector index";
@@ -1567,7 +1556,6 @@
 "重要" = "Important";
 "重试" = "Retry";
 "钉钉" = "DingTalk";
-"链接笔记" = "Link to note";
 "链接颜色" = "Links";
 "错误" = "Error";
 "错误 %@；%@" = "Error %1$@; %2$@";

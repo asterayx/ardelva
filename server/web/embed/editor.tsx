@@ -1,5 +1,6 @@
 // iOS App 内置的笔记编辑器：就是网页端的 NoteEditor（CodeMirror 6 + 实时预览），排版和操作和网页完全一样。
-// 笔记的读写、附件、查询块由 App 用本机的笔记库回答（apiBridge.ts）；键盘上的工具栏是原生的，按钮调 window.ardelva.cmd
+// 笔记的读写、附件、查询块由 App 用本机的笔记库回答（apiBridge.ts）。
+// 键盘上方的工具栏和选中文字的菜单由 App 画，按钮清单从这里要（window.ardelva.tools，和网页编辑栏、选中格式条同一份 ui/notes/tools.ts），点了按 id 调回来（tool / selTool）
 import "katex/dist/katex.min.css";
 import "../styles.css";
 import "./embed.css";
@@ -10,7 +11,7 @@ import { StateEffect } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { redo, undo } from "@codemirror/commands";
 import { NoteEditor, type EditorHandle } from "../ui/notes/NoteEditor";
-import { indentListCommand } from "../ui/notes/listCommands";
+import { formatTools, plainLabel, selectionTools } from "../ui/notes/tools";
 import { useNotes, type NoteMeta } from "../lib/notes";
 import { useAgentRequest } from "../lib/agentRequest";
 import { MarkdownHost } from "../markdown/Markdown";
@@ -153,7 +154,40 @@ function App() {
   );
 }
 
-/// 键盘工具栏的按钮
+/// 给 App 的按钮清单：名字（去掉快捷键）、SF Symbols 图标、分组；标题等有小菜单的带菜单项的名字
+function tools() {
+  return {
+    bar: formatTools().map((x) => ({ id: x.id, label: plainLabel(x.label), sf: x.sf, group: x.group, menu: x.menu?.map((m) => m.label) ?? null })),
+    selection: selectionTools(() => undefined).map((x) => ({ id: x.id, label: plainLabel(x.label), sf: x.sf })),
+  };
+}
+
+/// App 键盘上方工具栏的按钮：item 是小菜单里的第几项
+function tool(id: string, item?: number): boolean {
+  const h = current();
+  const x = formatTools().find((v) => v.id === id);
+  if (!h?.view || !x) return false;
+  const c = {
+    h,
+    attach: () => post("pickImage"),
+    ai: () => { const r = h.view!.state.selection.main; post("ai", { from: r.from, to: r.to, instruction: null }); },
+  };
+  if (x.menu) x.menu[item ?? 0]?.run(c);
+  else x.run?.(c);
+  return true;
+}
+
+/// App 选中菜单里的格式（加粗、斜体……）；问助理由 App 自己处理
+function selTool(id: string): boolean {
+  const view = current()?.view;
+  const x = selectionTools().find((v) => v.id === id);
+  if (!view || !x) return false;
+  x.run(view);
+  view.focus();
+  return true;
+}
+
+/// 原生这边的命令（换内容、跳转、光标……）
 function cmd(name: string, a?: unknown, b?: unknown, c?: unknown): unknown {
   const h = current();
   const view = h?.view;
@@ -177,29 +211,6 @@ function cmd(name: string, a?: unknown, b?: unknown, c?: unknown): unknown {
     case "select": {
       const len = view.state.doc.length;
       view.dispatch({ selection: { anchor: Math.min(Number(a ?? 0), len), head: Math.min(Number(b ?? 0), len) }, scrollIntoView: true });
-      break;
-    }
-    case "setDue": {
-      // 日期选择器挨着光标弹出
-      const at = view.coordsAtPos(view.state.selection.main.head);
-      const anchor = document.createElement("div");
-      Object.assign(anchor.style, { position: "fixed", left: `${at?.left ?? 20}px`, top: `${at?.top ?? 80}px`, width: "1px", height: `${at ? at.bottom - at.top : 16}px` });
-      document.body.appendChild(anchor);
-      h.setDue(anchor);
-      setTimeout(() => anchor.remove(), 1000);
-      break;
-    }
-    case "indent": {
-      const dir = Number(a) < 0 ? -1 : 1;
-      if (!indentListCommand(dir)(view)) {
-        // 不在列表里：整行加 / 减两个空格
-        const l = view.state.doc.lineAt(view.state.selection.main.head);
-        if (dir > 0) view.dispatch({ changes: { from: l.from, insert: "  " } });
-        else {
-          const n = /^ {1,2}|^\t/.exec(l.text)?.[0].length ?? 0;
-          if (n) view.dispatch({ changes: { from: l.from, to: l.from + n } });
-        }
-      }
       break;
     }
     case "undo": undo(view); break;
@@ -238,6 +249,9 @@ Object.assign(window, {
     tablesChanged: (tableId: string | null) => useTablesVersion.getState().bump(tableId),
     apiReply,
     cmd,
+    tools,
+    tool,
+    selTool,
     /// 马上保存没保存的修改（离开页面前）；内容已经存好时返回 true
     saveNow: async () => {
       const h = current();

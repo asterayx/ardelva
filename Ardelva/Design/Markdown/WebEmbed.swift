@@ -123,6 +123,16 @@ private final class WeakMessageProxy: NSObject, WKScriptMessageHandler {
     }
 }
 
+/// 内置网页用的 WKWebView：可以往系统的选中菜单（拷贝、粘贴那一排）里加东西（笔记编辑器加加粗、斜体……）
+final class EmbedWebView: WKWebView {
+    var editMenu: ((UIMenuBuilder) -> Void)?
+
+    override func buildMenu(with builder: UIMenuBuilder) {
+        super.buildMenu(with: builder)
+        editMenu?(builder)
+    }
+}
+
 /// 一个加载好内置网页的 WKWebView。页面准备好之前的调用先记下来，准备好后按顺序执行；
 /// 网页进程被系统回收后自动重新加载，并重放最近一次的设置和内容
 @MainActor
@@ -146,7 +156,7 @@ final class EmbedPage: NSObject, WKNavigationDelegate, WKUIDelegate {
         cfg.userContentController.addUserScript(WKUserScript(source: "try{localStorage.setItem('ardelva.lang','\(lang)')}catch(e){}",
                                                              injectionTime: .atDocumentStart, forMainFrameOnly: true))
         cfg.dataDetectorTypes = []
-        webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 20), configuration: cfg)
+        webView = EmbedWebView(frame: CGRect(x: 0, y: 0, width: 320, height: 20), configuration: cfg)
         super.init()
         proxy.target = self
         webView.isOpaque = false
