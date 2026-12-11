@@ -145,6 +145,12 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
     setEnhancing(true);
   }, [m?.id, note.id]); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => { setM(listed); }, [listed?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  // 录音时的提示（共享里没声音、只录麦克风；麦克风断开了）：显示在笔记上方
+  useEffect(() => {
+    if (!rec.error || !m || rec.meetingId && rec.meetingId !== m.id) return;
+    onError(rec.error);
+    useRecorder.setState({ error: null });
+  }, [rec.error]); // eslint-disable-line react-hooks/exhaustive-deps
   // 转写进度
   useEffect(() => {
     if (!listed) return;
