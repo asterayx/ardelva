@@ -562,7 +562,7 @@ struct AttachmentThumb: View {
             let url = AttachmentStore.url(attachment)
             let px = size * 2 * UIScreen.main.scale
             thumb = await Task.detached(priority: .userInitiated) {
-                EmbedImages.thumbnail(CGImageSourceCreateWithURL(url as CFURL, nil), maxPixel: px)
+                ImageThumbnail.make(CGImageSourceCreateWithURL(url as CFURL, nil), maxPixel: px)
             }.value
         }
     }
@@ -880,7 +880,7 @@ struct FileImagePreview: View {
             let url = file.url
             let px = 840 * UIScreen.main.scale
             thumb = await Task.detached(priority: .userInitiated) {
-                EmbedImages.thumbnail(CGImageSourceCreateWithURL(url as CFURL, nil), maxPixel: px)
+                ImageThumbnail.make(CGImageSourceCreateWithURL(url as CFURL, nil), maxPixel: px)
             }.value
         }
         .frame(maxWidth: 420, alignment: .leading)

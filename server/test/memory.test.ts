@@ -693,3 +693,14 @@ test("HTTP 接口", async () => {
   assert.equal((await http(h, "PUT", "")).status, 404);
   assert.ok(h.changed > 0);
 });
+
+test("下一次整理的时间：没有记忆时不用醒；对账、每日整理按上次的时间往后排", async () => {
+  const h = harness();
+  assert.equal(h.svc.nextMaintenanceAt(), null);
+  await h.svc.add("用户喜欢猫", "偏好");
+  const before = Date.now();
+  assert.ok(h.svc.nextMaintenanceAt()! <= Date.now()); // 从没对过账：马上
+  await h.svc.consolidateIfDue();
+  const next = h.svc.nextMaintenanceAt()!;
+  assert.ok(next >= before + 19 * 3600_000 && next <= Date.now() + 20 * 3600_000 + 1000, `下一次 ${new Date(next).toISOString()}`);
+});

@@ -296,7 +296,12 @@ test("导入导出、增量同步、回收站", async () => {
   svc.restoreTable(t.id);
   assert.equal(svc.get(t.id)!.rows, 7);
   svc.deleteTable(t.id);
+  // alarm 按最早到期的那一项安排
+  const due = svc.nextPurgeAt()!;
+  assert.ok(due > Date.now() + 29 * 86400_000 && due < Date.now() + 31 * 86400_000);
+  assert.equal(svc.purgeExpired(due - 2), 0);
   assert.equal(svc.purgeExpired(Date.now() + 31 * 86400_000), 1);
+  assert.equal(svc.nextPurgeAt(), null);
   assert.equal(svc.trash().length, 0);
 });
 

@@ -226,8 +226,37 @@ enum NotePages {
         }
     }
 
+    /// 「where: 组织 包含 this」：属性值（文字或 [[链接]]，可以写多个）指的是当前页面——文件名或别名对得上
+    private static func refersToSelf(_ pv: PV?, _ ctx: Context) -> Bool {
+        guard let selfPath = ctx.selfPath else { return false }
+        func norm(_ s: String) -> String { s.precomposedStringWithCompatibilityMapping.trimmingCharacters(in: .whitespaces).lowercased() }
+        func base(_ p: String) -> String {
+            let last = p.split(separator: "/").last.map(String.init) ?? p
+            return last.lowercased().hasSuffix(".md") ? String(last.dropLast(3)) : last
+        }
+        var names = Set([norm(base(selfPath))])
+        for k in ["aliases", "alias"] {
+            switch ctx.selfProps[k] { case .s(let x)?: names.insert(norm(x)); case .l(let a)?: a.forEach { names.insert(norm($0)) }; default: break }
+        }
+        names.remove("")
+        let raw: [String]
+        switch pv { case .s(let x)?: raw = [x]; case .l(let a)?: raw = a; default: raw = [] }
+        return raw.flatMap { $0.split(whereSeparator: { ",，、".contains($0) }).map(String.init) }.contains { item in
+            var t = item.trimmingCharacters(in: .whitespaces)
+            if t.hasPrefix("[["), t.hasSuffix("]]") {
+                t = String(t.dropFirst(2).dropLast(2))
+                if let cut = t.firstIndex(where: { $0 == "|" || $0 == "#" }) { t = String(t[..<cut]) }
+            }
+            return names.contains(norm(base(t)))
+        }
+    }
+
     private static func matchWhere(_ e: Entry, _ w: Where, _ ctx: Context) -> Bool {
         let pv = propOf(e, w.key)
+        if w.value.trimmingCharacters(in: .whitespaces).lowercased() == "this", !["<", ">", "<=", ">="].contains(w.op) {
+            let hit = refersToSelf(pv, ctx)
+            return w.op == "!=" ? !hit : hit
+        }
         let target = resolveThis(w.value, ctx)
         if w.op == "包含" {
             if case .l(let a)? = pv { return a.contains { $0 == target || $0.contains(target) } }
@@ -288,7 +317,8 @@ enum NotePages {
             case "created": c = a.created < b.created ? -1 : a.created > b.created ? 1 : 0
             default:
                 let x = propOf(a, k)?.text ?? "", y = propOf(b, k)?.text ?? ""
-                c = x == y ? 0 : x.localizedStandardCompare(y) == .orderedAscending ? -1 : 1
+                // 和服务器一样按中文排序（拼音），不随手机的系统语言变；数字按大小
+                c = x == y ? 0 : x.compare(y, options: [.numeric, .caseInsensitive], locale: Locale(identifier: "zh")) == .orderedAscending ? -1 : 1
             }
             if c != 0 { return q.sortDesc ? c > 0 : c < 0 }
             return a.mtime > b.mtime

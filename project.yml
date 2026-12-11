@@ -42,11 +42,28 @@ targetTemplates:
       - Extensions/Common
 
 targets:
+  # 单元测试：和服务器共用的对照用例（server/test/fixtures，打进测试包的 fixtures 文件夹），在模拟器上跑
+  ArdelvaTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources:
+      - path: ArdelvaTests
+      - path: server/test/fixtures
+        type: folder
+        buildPhase: resources
+    dependencies:
+      - target: Ardelva
+    settings:
+      base:
+        GENERATE_INFOPLIST_FILE: YES
+
   Ardelva:
     type: application
     platform: iOS
-    # 共享 scheme（CI 用 xcodebuild -scheme 编译）
-    scheme: {}
+    # 共享 scheme（CI 用 xcodebuild -scheme 编译、测试）
+    scheme:
+      testTargets:
+        - ArdelvaTests
     sources:
       - path: Ardelva
         excludes:

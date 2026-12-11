@@ -21,6 +21,7 @@ export function eventMeetingInput(e: CalEvent, calendar?: CalCalendar): MeetingI
     eventKey: `cal:${e.id}`, title: e.title || (lang === "en" ? "Meeting" : "会议"), start: e.allDay ? null : e.start, end: e.allDay ? null : e.end, allDay: e.allDay,
     calendar: calendar?.name ?? null, location: e.location || null,
     attendees: e.attendees.map((a) => a.name || a.email.split("@")[0]).filter(Boolean),
+    people: e.attendees.map((a) => ({ name: a.name, email: a.email || null })),
   };
 }
 

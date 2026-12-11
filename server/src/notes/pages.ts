@@ -9,6 +9,7 @@
 //   links: this                 链接到这篇（或 [[某篇]]）            链接到: …
 //   children: this              属性「上级」是这篇的页面（子页面）      子页面: …
 //   where: 状态 = 草稿          属性条件（= != > < >= <= 包含），可以写多行   条件: …
+//   where: 组织 包含 this       属性值指的是这篇（文件名或别名，文字或 [[链接]] 都行）
 //   from: 2026-11-01 / to: …    日期范围（含），值可以是 this.属性      从: / 到: …
 //   days: 30                    最近 N 天                            最近: …
 //   sort: date desc             排序：date / updated / created / title / 任意属性，asc 或 desc   排序: …
@@ -18,7 +19,7 @@
 //
 // 属性名两种语言都认：条件、排序、列、this.属性 里写的属性名在页面上找不到时，按 PROP_ALIASES 找另一种语言的写法
 // （where: organization contains X 也能查到写了「组织」的页面）。类型名按 canonicalType 统一。
-import { linkKey, pathKey } from "./paths";
+import { baseName, linkKey, pathKey } from "./paths";
 import type { PropValue } from "./properties";
 import { canonicalType, typeName } from "./pagetypes";
 import type { NoteLang } from "./lang";
@@ -26,7 +27,7 @@ import type { NoteLang } from "./lang";
 /// app 自己读写的属性名：中文 ↔ 英文（英文账号新写的笔记用英文）
 export const PROP_NAMES_EN: Record<string, string> = {
   上级: "parent", 读者: "audience", 来源: "source", 状态: "status", 从: "from", 到: "to", 组织: "organization", 职位: "role",
-  电话: "phone", 邮箱: "email", 关系: "relationship", 行业: "industry", 网站: "website", 日期: "date",
+  电话: "phone", 邮箱: "email", 人: "person", 关系: "relationship", 行业: "industry", 网站: "website", 日期: "date",
 };
 const PROP_ALIASES: Record<string, string> = Object.fromEntries(Object.entries(PROP_NAMES_EN).flatMap(([zh, en]) => [[zh, en], [en, zh]]));
 /// 读属性：key 没有时试另一种语言的写法
@@ -160,8 +161,21 @@ function propOf(e: PageEntry, key: string): PropValue | undefined {
   }
 }
 
+/// 「where: 组织 包含 this」：属性值（文字或 [[链接]]，可以写多个）指的是当前页面——文件名或别名对得上
+function refersToSelf(pv: PropValue | undefined, ctx: PageQueryContext): boolean {
+  if (!ctx.self) return false;
+  const norm = (s: string) => s.normalize("NFKC").trim().toLowerCase();
+  const names = new Set([baseName(ctx.self.path), ...[ctx.self.props.aliases, ctx.self.props.alias].flatMap((v) => (Array.isArray(v) ? v.map(String) : typeof v === "string" ? [v] : []))].map(norm).filter(Boolean));
+  const items = (Array.isArray(pv) ? pv.map(String) : typeof pv === "string" ? [pv] : []).flatMap((x) => x.split(/[,，、]/));
+  return items.some((x) => names.has(norm(baseName(x.trim().replace(/^\[\[([^\]|#]+)(?:[#|][^\]]*)?\]\]$/, "$1")))));
+}
+
 function matchWhere(e: PageEntry, w: WhereCond, ctx: PageQueryContext): boolean {
   const pv = propOf(e, w.key);
+  if (/^this$/i.test(w.value.trim()) && w.op !== ">" && w.op !== "<" && w.op !== ">=" && w.op !== "<=") {
+    const hit = refersToSelf(pv, ctx);
+    return w.op === "!=" ? !hit : hit;
+  }
   const target = resolveThis(w.value, ctx);
   if (w.op === "包含") return Array.isArray(pv) ? pv.some((x) => String(x) === target || String(x).includes(target)) : asText(pv).includes(target);
   const a = Array.isArray(pv) ? null : pv;

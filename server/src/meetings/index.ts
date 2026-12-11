@@ -3,6 +3,7 @@
 // 失败的段由 alarm 退避重试。录音按用户设置保留（转写完就删 / 7 天 / 30 天 / 永久）。
 // 「整理笔记」把用户的笔记和转写稿交给模型，生成纪要（不直接保存，客户端预览差异后再保存）。
 
+import { linkAttendees, parseAddress } from "../notes/entities";
 import type { NotesService } from "../notes";
 import { NoteError } from "../notes";
 import type { NoteSettings } from "../notes/template";
@@ -72,6 +73,8 @@ export interface MeetingInput {
   calendar?: string | null;
   location?: string | null;
   attendees?: string[] | null;
+  /// 参会人的名字和邮箱（日历里有邮箱时客户端一起带上，用来认出知识库里的人页、组织页）；没有时按 attendees 的文字认
+  people?: { name?: string | null; email?: string | null }[] | null;
 }
 
 const TRACKS: Record<string, string | null> = { me: "我", others: "对方", room: null };
@@ -247,6 +250,12 @@ export class MeetingService {
       calendar: input.calendar?.trim() || null, location: input.location?.trim() || null,
       attendees: (input.attendees ?? []).map((a) => String(a).trim()).filter(Boolean).slice(0, 50),
     };
+    const people = (Array.isArray(input.people) && input.people.length
+      ? input.people.map((p) => ({ name: typeof p?.name === "string" ? p.name.trim() || null : null, email: typeof p?.email === "string" ? p.email.trim() || null : null }))
+      : info.attendees.map(parseAddress)).filter((p) => p.name || p.email).slice(0, 50);
+    if (!info.attendees.length) info.attendees = people.map((p) => p.name || p.email!.split("@")[0]);
+    // 会议笔记里认得出的参会人写成 [[人]]，再记下涉及的组织（人页、组织页的往来记录就能列出这场会）
+    const linked = typeof this.d.notes.entities === "function" ? linkAttendees(this.d.notes.entities(), people) : { attendees: info.attendees, orgs: [] };
     const folder = s.meetingFolder;
     const notePath = existing ? existing.path : this.d.notes.freePath(folder, `${date} ${fileName(name)}`);
     const trPath = this.d.notes.freePath(`${folder}/${this.transcriptsDir(folder)}`, `${date} ${fileName(name)} · ${lang === "en" ? "Transcript" : "转写"}`);
@@ -259,7 +268,7 @@ export class MeetingService {
       const content = addTranscriptProp(existing.content ?? "", link(trPath));
       if (content !== existing.content) await this.d.notes.saveMd({ id: existing.id, path: existing.path, baseRev: existing.rev, content }, device);
     } else {
-      noteId = (await this.d.notes.saveMd({ path: notePath, baseRev: 0, content: meetingNoteContent(info, link(trPath), lang) }, device)).note.id;
+      noteId = (await this.d.notes.saveMd({ path: notePath, baseRev: 0, content: meetingNoteContent({ ...info, attendees: linked.attendees }, link(trPath), lang, linked.orgs) }, device)).note.id;
     }
     const id = crypto.randomUUID().toUpperCase();
     this.d.sql.exec(
@@ -402,6 +411,14 @@ export class MeetingService {
   nextDueAt(): number | null {
     const next = this.rows<{ t: number | null }>("SELECT MIN(next_try) AS t FROM meeting_chunks WHERE status = 'pending'")[0]?.t ?? null;
     return next;
+  }
+
+  /// 最早一段录音过了保留期的时间（alarm 按它安排清理）；永久保留或没有录音时为 null
+  nextCleanupAt(): number | null {
+    const days = this.d.settings().audioRetention;
+    if (days < 0) return null;
+    const t = this.rows<{ t: number | null }>("SELECT MIN(done_at) AS t FROM meeting_chunks WHERE status != 'pending' AND r2_key IS NOT NULL")[0]?.t ?? null;
+    return t == null ? null : Math.max(t + days * DAY, this.lastCleanup + 3600_000);
   }
 
   async runDue(): Promise<void> {

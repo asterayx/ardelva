@@ -1,0 +1,49 @@
+# Android 版（Capacitor 壳，Android/）：推送和 PR 时跑单元测试、打出调试版 APK，作为构建产物上传。
+# 只为尽早发现编译和打包问题；发布签名、上架以后再加。
+name: android
+
+on:
+  push:
+    paths: ["Android/**", ".github/workflows/android.yml"]
+  pull_request:
+    paths: ["Android/**", ".github/workflows/android.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+defaults:
+  run:
+    working-directory: Android
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: Android/package-lock.json
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - uses: gradle/actions/setup-gradle@v4
+      - run: npm ci
+      - run: npx cap sync android
+      - name: 单元测试
+        run: ./gradlew --no-daemon testDebugUnitTest
+        working-directory: Android/android
+      - name: 打调试版 APK
+        run: ./gradlew --no-daemon assembleDebug
+        working-directory: Android/android
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ardelva-android-${{ github.sha }}
+          path: Android/android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error
+          retention-days: 14

@@ -48,20 +48,20 @@ Worker 是唯一的 OIDC 客户端（Logto「传统网页应用」，client secr
 - `GET /api/preview`（无需鉴权）：网页预览的外壳页。网页把它放进沙箱 iframe，收到 `{type:"ardelva-preview-ready"}` 后 postMessage `{type:"ardelva-preview", html}`，外壳页 document.write 显示（写入前把读不了的 localStorage / sessionStorage 换成内存版本，沙盒里的页面读它们会报错）；消息里带 `snapshot: true` 时外壳页加载 `/vendor/html-to-image.js`，加载后等页面和画布连续两次不再变化（最多约 9 秒，动画、CDN 上的图表库画完）再截图，回 `{type:"ardelva-snapshot", png}`（data URL）或 `{type:"ardelva-snapshot", error}`。响应头 `Content-Security-Policy: sandbox allow-scripts …; default-src * data: blob: 'unsafe-inline' 'unsafe-eval'`：脚本和外部资源能用，但页面是空白来源，读不到本站数据。
 - `GET /api/health`（无需鉴权）→ `{ "ok": true, "login": "oidc" | "token" }`：服务端是否配置了账号登录。
 - `GET /auth/login?return=/路径`：网页登录。跳到 IdP，回到 `/auth/callback` 后设置会话 cookie，再跳回 `return`（只接受本站路径）。可加 `prompt=login` 强制重新输入账号。
-- `GET /auth/login?client=ios|mac|windows|android&challenge=<S256(verifier)，base64url 43 位>&device=<设备名>`：App 登录（iOS、Mac 录音助手、Windows 版；`android` 预留）。完成后跳到 `ardelva://auth?code=<一次性兑换码>`。
+- `GET /auth/login?client=ios|mac|windows|android&challenge=<S256(verifier)，base64url 43 位>&device=<设备名>`：App 登录（iOS、Mac 录音助手、Windows 版、Android 版）。完成后跳到 `ardelva://auth?code=<一次性兑换码>`。
 - `POST /auth/redeem` `{ "code", "verifier", "name", "platform"? }` → `{ "token" }`：App 用 PKCE verifier 兑换设备令牌（`platform` 是 `ios`（默认）、`mac`、`windows` 或 `android`，设备列表里据此显示图标）。兑换码 5 分钟有效、只能用一次。
 - `POST /auth/logout`：作废当前设备的会话（Bearer 或 cookie；cookie 需带 `x-ardelva: 1`），并清除 cookie。
 - `GET /api/me` → `{ "userId", "sessionId", "email", "name" }`（旧版令牌的 `sessionId` 是 `legacy`）
 - `GET /api/sessions` → `[{ "id", "platform": "web"|"ios"|"mac"|"windows"|"android", "name", "created", "lastSeen", "timeZone", "tools": ["工具名"], "current": bool }]`
 - `DELETE /api/sessions/:id`：让某台设备退出登录（令牌立即失效、WebSocket 以 4001 断开、它的推送注册一并删除）。
 
-### Windows 版（桌面壳）与网页的桥接
+### App 壳与网页的桥接（Windows 版、Android 版）
 
-Windows 版（`Windows/`，Tauri 2）直接加载用户设置的服务器上的网页版，桥接接口只有这几样，改动时两边一起改：
+Windows 版（`Windows/`，Tauri 2）和 Android 版（`Android/`，Capacitor）都直接加载用户设置的服务器上的网页版，桥接接口只有这几样，改动时几边一起改：
 
-- 壳在每个页面加载前注入 `window.ardelvaShell = { platform: "windows", version }`；网页用 `web/lib/shell.ts` 判断是否在壳里。
-- 只有服务器那个源的页面能调用壳的命令（`window.__TAURI_INTERNALS__.invoke`），只有这三个：
-  - `shell_login({ returnTo })`：网页的「登录 / 注册」在壳里改为调用它，壳用系统浏览器走上面的 `client=windows` 登录，收到 `ardelva://auth` 后兑换设备令牌，写入 `localStorage["ardelva.token"]`（网页用它发 Bearer）并跳到 `returnTo`。
+- 壳在每个页面加载前注入 `window.ardelvaShell = { platform: "windows" | "android", version }`；网页用 `web/lib/shell.ts` 判断是否在壳里。
+- 只有服务器那个源的页面能调用壳的命令。Windows 用 `window.__TAURI_INTERNALS__.invoke(cmd, args)`；Android 用 `window.Capacitor.Plugins.ArdelvaShell.invoke({ cmd, args })`，结果在返回值的 `value` 里（插件检查 WebView 当前页面的源）。命令只有这三个：
+  - `shell_login({ returnTo })`：网页的「登录 / 注册」在壳里改为调用它，壳用系统浏览器（Android 是 Custom Tab）走上面的 `client=windows|android` 登录，收到 `ardelva://auth` 后兑换设备令牌，写入 `localStorage["ardelva.token"]`（网页用它发 Bearer）并跳到 `returnTo`。
   - `shell_notify({ title, body, path })`：系统通知。网页在窗口不在前台时调用（任务完成、需要确认的 `client_call`）；点通知时壳显示窗口，并在页面上派发 `ardelva-shell-open` 事件（`detail` 是站内路径，如 `/c/<对话 id>`），网页跳过去。
   - `shell_device_tool({ name, arguments })` → 结果文字：执行设备工具。壳里的网页在 `hello` 里上报 `schedule_notification`、`clipboard_read`、`clipboard_write`、`open_url`（按账号的 `disabledBuiltins` 去掉关掉的，配置变了发 `device`）；`client_call` 的 `deviceId` 是自己（`hello_ack.sessionId`）且不需要确认时自动执行并 `POST tool-results`，需要确认的在对话卡片上点「在此设备执行」。
 - 录音（Windows 版）：`shell_record_start({ meetingId, title, withSystem, token })`、`shell_record_stop()`、`shell_record_status()`，都返回 `{ recording, meetingId, title, startedAt, mixed, level, systemLevel, systemSilent, queued, uploadError, error }`。网页的会议录音条在壳里改用它们（`web/lib/meetings.ts`），录音和分段上传（同上面的 `chunks` 接口，`audio/wav`）在壳里做，令牌是网页的 `ardelva.token`。
@@ -233,7 +233,7 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 | `GET /api/notes/backlinks?path=` | `[{ note, lines }]`：链接到这篇的笔记和链接所在的行；`path` 是附件时，列出用 `[[附件]]` / `![[附件]]` 引用它的笔记 |
 | `GET /api/notes/search?q=` | `[{ note, snippet }]`：路径、标题、正文包含全部关键词 |
 | `GET /api/notes/tags` | `[{ tag, count }]` |
-| `GET /api/notes/revisions?id=`（`&rev=`） | 历史版本列表 / 某个版本的内容（保留最近 50 个） |
+| `GET /api/notes/revisions?id=`（`&rev=`） | 历史版本列表 / 某个版本的内容（最近 10 分钟的全留；更早的同一客户端连续自动保存每 10 分钟留一版，再往前最多 50 个） |
 | `POST /api/notes/pdf-export` `{id, force?}` | 导出 PDF（后台任务）：马上返回 `{job: PdfExport}`。同一篇正在生成时返回那个任务；上次生成后笔记、读到的嵌入页面和图片、品牌设置、日期都没变时直接返回上次那份（`status: "done"`），`force: true` 时照样重新生成。没有沙盒时 503 |
 | `GET /api/notes/pdf-export?id=<笔记>` | 这篇最近一次导出 `{job: PdfExport \| null}`；`stale: true` 表示生成之后改过 |
 | `GET /api/notes/pdf-export/<任务>/file` | 下载生成好的 PDF（过期或不存在时 404）。每篇笔记只留最新一份，7 天后删除 |
@@ -388,12 +388,12 @@ iPhone / iPad / Mac App 里的表格页和笔记里嵌入的表格，是网页�
 
 ## 会议笔记
 
-一场会议 = 一篇**会议笔记**（用户自己记）+ 一篇**转写稿**（录音逐段转写或导入的转写），两篇都是普通笔记、互相链接、进知识库（`src/meetings`）。会议笔记在「会议」文件夹（设置 `notesMeetingFolder`），frontmatter 有 `type: 会议`、`date`、`time`、`event`、`calendar`、`location`、`attendees`、`transcript: "[[转写稿]]"`、`tags: [会议]`；转写稿在「会议/转写」，每段一行：`**[00:03:12] 我**：这一段说的话 ^t000312`（时间从这场会议第一次开始录音算起；「我」= 麦克风，「对方」= 共享的会议声音（网页共享标签页，或 Mac 录音助手录的电脑播放的声音），只录现场时不写说话人；块 ID 供纪要引用）。不往原日历里写任何东西。
+一场会议 = 一篇**会议笔记**（用户自己记）+ 一篇**转写稿**（录音逐段转写或导入的转写），两篇都是普通笔记、互相链接、进知识库（`src/meetings`）。会议笔记在「会议」文件夹（设置 `notesMeetingFolder`），frontmatter 有 `type: 会议`、`date`、`time`、`event`、`calendar`、`location`、`attendees`（知识库里认得出的人写成 `[[人]]`）、`组织`（参会人所属的组织，认得出时才有）、`transcript: "[[转写稿]]"`、`tags: [会议]`；转写稿在「会议/转写」，每段一行：`**[00:03:12] 我**：这一段说的话 ^t000312`（时间从这场会议第一次开始录音算起；「我」= 麦克风，「对方」= 共享的会议声音（网页共享标签页，或 Mac 录音助手录的电脑播放的声音），只录现场时不写说话人；块 ID 供纪要引用）。不往原日历里写任何东西。
 
 | 接口 | 说明 |
 |---|---|
 | `GET /api/meetings` | `{ meetings: [Meeting] }`，`Meeting = { id, eventKey, title, start, noteId, notePath, transcriptId, transcriptPath, chunks: { pending, done, failed, recordedMs }, lastAt }`（路径为 null 表示那篇被删了；`lastAt` 是最后一段录音结束的时间，没录过为 null） |
-| `POST /api/meetings` | 新建或找到已有的会议：`{ eventKey?, title?, start?, end?, allDay?, calendar?, location?, attendees? }`，或给已有笔记开会议记录 `{ noteId \| notePath }`（只在 frontmatter 加 `transcript`）。`eventKey` 网页是 `cal:<事件 id>`，iOS 是 `ek:<calendarItemIdentifier>:<开始毫秒>`；同一个 `eventKey` 只建一次，找不到时同标题、开始时间相差 1 分钟内的也算同一场。返回 `{ meeting, created }` |
+| `POST /api/meetings` | 新建或找到已有的会议：`{ eventKey?, title?, start?, end?, allDay?, calendar?, location?, attendees?, people? }`（`people: [{ name?, email? }]` 是参会人的名字和邮箱，没有时按 `attendees` 的文字认人；认得出的参会人在会议笔记的 `attendees` 里写成 `[[人]]`，涉及的组织写进属性 `组织`，规则见 `src/notes/entities.ts`），或给已有笔记开会议记录 `{ noteId \| notePath }`（只在 frontmatter 加 `transcript`）。`eventKey` 网页是 `cal:<事件 id>`，iOS 是 `ek:<calendarItemIdentifier>:<开始毫秒>`；同一个 `eventKey` 只建一次，找不到时同标题、开始时间相差 1 分钟内的也算同一场。返回 `{ meeting, created }` |
 | `GET /api/meetings/:id` | `{ meeting }`（转写进度） |
 | `POST /api/meetings/:id/chunks?session=&track=me\|others\|room&seq=&at=&start=&duration=` | 一段录音（完整的音频文件，≤ 25 MB，`Content-Type` 是音频类型）。`at` 这一段开始的时间、`start` 这次录音开始的时间（毫秒）；同一 `session/track/seq` 重传会忽略。存进 R2（`u/<用户>/meetings/`），按 `at` 顺序逐段用当前的语音识别服务转写（热词加上会议标题、参会人），按时间插进转写稿；失败 30 秒起退避重试，5 次后在转写稿里留一行「（这一段没能转写：原因）」。识别服务对静音给出的套话会丢掉 |
 | `POST /api/meetings/:id/import` | 导入转写：JSON `{ text }`，或文件本体（`?name=xx.txt\|.vtt\|.srt\|.docx`）。认识 WebVTT（`<v 说话人>`）、SRT，以及「张三 00:00:05」下一行是内容、「[00:01:23] 张三：内容」「张三：内容」等写法，插进转写稿 |
@@ -401,7 +401,7 @@ iPhone / iPad / Mac App 里的表格页和笔记里嵌入的表格，是网页�
 | `GET /api/meetings/:id/enhance` | 最近一次整理的状态：`{ status: "none" }`、`{ status: "running", started }`、`{ status: "done", result: { content, noteId, path, baseRev }, finished }` 或 `{ status: "failed", error, finished }`。整理是服务器后台任务：客户端断开（手机锁屏、切到别的 App）也会做完并存下结果，没有客户端在等时推送「会议笔记整理好了」；正在整理时再 `POST` 会接上那一次。客户端断线后用这个接口等结果 |
 | `DELETE /api/meetings/:id/enhance` | 接受、放弃或取消后清掉结果；正在整理的做完后直接丢掉，不推送 |
 
-录音保留（设置 `meetingAudioRetention`）：`0` 转写完就删（默认），`7` / `30` 天，`-1` 永久；过期的由 alarm 每小时清理。转写进度变化时发 `meeting_changed` 事件。
+录音保留（设置 `meetingAudioRetention`）：`0` 转写完就删（默认），`7` / `30` 天，`-1` 永久；过期的由 alarm 按最早过期的时间清理（清理失败一小时后再试）。转写进度变化时发 `meeting_changed` 事件。
 
 ## 品牌
 

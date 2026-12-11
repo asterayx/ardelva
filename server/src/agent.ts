@@ -441,7 +441,24 @@ export class UserAgent extends DurableObject<Env> {
   async fetch(req: Request): Promise<Response> { return withApiSink(this.apiLog, () => this.handleFetch(req)); }
   async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) { return withApiSink(this.apiLog, () => this.onSocketMessage(ws, message)); }
 
+  /// 这次激活里是否已经确认过 alarm（用户来了：空闲时没设 alarm 的，安排一次，让 runAlarm 重新算下一件到期的事）
+  private alarmEnsured = false;
+  private inAlarm = false;
+  private ensureAlarm() {
+    if (this.alarmEnsured || this.inAlarm) return;
+    this.alarmEnsured = true;
+    this.ctx.waitUntil((async () => {
+      if (this.inAlarm || (await this.ctx.storage.getAlarm()) != null) return;
+      await this.ctx.storage.setAlarm(Date.now() + 5000);
+    })().catch(() => undefined));
+  }
+
   private async runAlarm() {
+    this.inAlarm = true;
+    try { await this.runAlarmInner(); } finally { this.inAlarm = false; }
+  }
+
+  private async runAlarmInner() {
     // 后台导出 PDF 和对话任务各跑各的（导出不用等对话跑完）
     const pdf = this.notes.pdfExports?.runDue().catch((e) => console.error("pdf export", e));
     this.pumping = true;
@@ -462,7 +479,8 @@ export class UserAgent extends DurableObject<Env> {
     } finally {
       this.pumping = false;
     }
-    // 还有没跑完的（时间片到了）就马上接着跑；否则到下一个定时任务，最多一小时后检查一次记忆整理
+    // 还有没跑完的（时间片到了）就马上接着跑；否则按下一件到期的事安排（定时任务、日历、邮件、记忆整理、回收站……），
+    // 什么都没有就不设 alarm：空闲用户不再每小时醒一次，用户下次来时 ensureAlarm 再安排
     if (this.store.runs().some((r) => r.state === "running")) {
       await this.ctx.storage.setAlarm(Date.now() + 500);
     } else {
@@ -480,10 +498,20 @@ export class UserAgent extends DurableObject<Env> {
       const nextMeeting = this.meetings.nextDueAt();
       const nextMail = this.mail.nextCheckAt();
       const nextMemory = this.memory.nextDueAt();
+      // 整理、清理这一轮刚做过：还显示到期说明没做成（模型不可用、删除失败、节流），一小时后再试，不要每秒醒一次
+      const retry = Date.now() + 3600_000;
+      const later = (t: number | null) => (t != null && t <= Date.now() + 1000 ? retry : t);
+      const nextMaint = later(this.memory.nextMaintenanceAt());
+      const nextTrash = later(this.notes.nextPurgeAt());
+      const nextTables = later(this.tables.nextPurgeAt());
+      const nextAudio = later(this.meetings.nextCleanupAt());
       // 上面这些做的时候可能来了新消息（schedule() 把 alarm 设成了现在）：不能把它推后，否则对话一直停在「准备中」
       if (this.store.runs().some((r) => r.state === "running")) { await this.ctx.storage.setAlarm(Date.now()); return; }
-      const next = Math.max(Date.now() + 1000, Math.min(nextTask ?? Infinity, nextCal ?? Infinity, nextMeeting ?? Infinity, nextMail ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity, Date.now() + 3600_000));
+      const due = Math.min(nextTask ?? Infinity, nextCal ?? Infinity, nextMeeting ?? Infinity, nextMail ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
+        nextMaint ?? Infinity, nextTrash ?? Infinity, nextTables ?? Infinity, nextAudio ?? Infinity);
       const cur = await this.ctx.storage.getAlarm();
+      if (due === Infinity) return; // 没有到期的事：不设（这期间别处设的 alarm 保留）
+      const next = Math.max(Date.now() + 1000, due);
       await this.ctx.storage.setAlarm(cur != null && cur < next ? Math.max(cur, Date.now()) : next);
     }
   }
@@ -624,6 +652,7 @@ export class UserAgent extends DurableObject<Env> {
   // MARK: HTTP
 
   private async handleFetch(req: Request): Promise<Response> {
+    this.ensureAlarm();
     const uid = req.headers.get("x-user-id") ?? "";
     if (uid && uid !== this.userId) {
       this.userId = uid;
@@ -752,7 +781,7 @@ export class UserAgent extends DurableObject<Env> {
 
   private configChanged() {
     const rev = this.store.bumpConfigRev();
-    this.runner.invalidateTools();
+    this.runner.invalidateTools(true);
     this.emit({ type: "config_changed", rev });
     return rev;
   }
@@ -958,11 +987,24 @@ export class UserAgent extends DurableObject<Env> {
 
     if (seg[0] === "tasks") return this.tasks.handleHTTP(req, seg);
 
+    // 客户端量的时间（点发送 → 服务器确认 → 第一个字显示），记到这个对话最近一轮上
+    if (path === "/runs/client-timing" && m === "POST") {
+      const b = await req.json().catch(() => null) as { convId?: string; platform?: string; ackMs?: number; firstTextMs?: number } | null;
+      const num = (x: unknown) => (typeof x === "number" && Number.isFinite(x) && x >= 0 && x < 3600_000 ? Math.round(x) : null);
+      const convId = typeof b?.convId === "string" ? b.convId.toUpperCase() : "";
+      const l = convId ? this.store.runLogs({ convId, limit: 1, since: Date.now() - 15 * 60_000 })[0] : undefined;
+      if (l && !l.client) {
+        l.client = { platform: String(b?.platform ?? "").slice(0, 20) || "web", ackMs: num(b?.ackMs), firstTextMs: num(b?.firstTextMs) };
+        this.store.saveRunLog(l);
+      }
+      return json({ ok: true });
+    }
+
     if (seg[0] === "runs" && m === "GET") {
       if (seg.length === 1) {
         const limit = Number(url.searchParams.get("limit")) || 50;
         const convId = url.searchParams.get("convId")?.toUpperCase() || undefined;
-        return json(this.store.runLogs({ limit, convId }).map(({ stepDetails: _s, ...l }) => l));
+        return json(this.store.runLogs({ limit, convId }).map(({ stepDetails: _s, phases: _p, ...l }) => l));
       }
       const l = this.store.runLog(seg[1].toUpperCase());
       return l ? json(l) : fail("运行记录不存在", 404);
@@ -1040,6 +1082,7 @@ export class UserAgent extends DurableObject<Env> {
   }
 
   private async onSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
+    this.ensureAlarm();
     if (typeof message !== "string") return;
     let msg: any;
     try { msg = JSON.parse(message); } catch { return; }

@@ -230,7 +230,8 @@ export interface MeetingInfo {
 }
 
 /// lang：写进笔记用的语言（英文账号：type: Meeting、tags: [meeting]）
-export function meetingNoteContent(i: MeetingInfo, transcriptLink: string, lang: "zh" | "en" = "zh"): string {
+/// orgs：参会人所属的组织（[[链接]]），有时写进属性「组织」
+export function meetingNoteContent(i: MeetingInfo, transcriptLink: string, lang: "zh" | "en" = "zh", orgs: string[] = []): string {
   const en = lang === "en";
   const fm = [
     "---", en ? "type: Meeting" : "type: 会议", `date: ${i.date}`,
@@ -239,6 +240,7 @@ export function meetingNoteContent(i: MeetingInfo, transcriptLink: string, lang:
     ...(i.calendar ? [`calendar: ${yamlStr(i.calendar)}`] : []),
     ...(i.location ? [`location: ${yamlStr(i.location)}`] : []),
     `attendees: ${yamlList(i.attendees)}`,
+    ...(orgs.length ? [`${en ? "organization" : "组织"}: ${yamlList(orgs)}`] : []),
     `transcript: ${yamlStr(`[[${transcriptLink}]]`)}`,
     en ? "tags: [meeting]" : "tags: [会议]", "---",
   ];

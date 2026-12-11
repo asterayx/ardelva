@@ -285,6 +285,11 @@ export interface RunStepLog {
   /// 这一步请求模型时的思考强度（low / medium / high…；没有指定时不记）
   effort?: string;
 }
+/// 一轮里的一段耗时（src/profile.ts）。at：相对这一轮开始（RunLog.startedAt）的毫秒数；depth：嵌套层级；
+/// api：一次外部请求（挂在发出它的那一段下面）
+export interface RunPhase { name: string; at: number; ms: number; depth: number; note?: string; error?: boolean; api?: boolean }
+/// 客户端量的时间（毫秒，从用户点发送算起）：服务器确认收到、第一个字显示出来
+export interface RunClientTiming { platform: string; ackMs: number | null; firstTextMs: number | null }
 export interface RunLog {
   id: string;
   convId: string;
@@ -304,6 +309,8 @@ export interface RunLog {
   toolMs: number;
   error: string | null;
   stepDetails?: RunStepLog[];
+  phases?: RunPhase[];
+  client?: RunClientTiming;
 }
 
 // MARK: 运行状态

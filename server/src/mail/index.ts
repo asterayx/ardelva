@@ -666,6 +666,13 @@ export class MailService {
     const base = safeFileName(`${date.slice(0, 10)} ${who} ${m.subject || v.title}`).slice(0, 70).trim();
     let path = `${folder}/${base}.md`;
     for (let n = 2; notes.find({ path }) && !notes.find({ path })!.deleted; n++) path = `${folder}/${base} ${n}.md`;
+    // 发件人认得出时写成 [[人]]、[[组织]]：人页、组织页的往来记录列出这封邮件
+    if (m.from && typeof notes.entities === "function") {
+      const idx = notes.entities();
+      const r = idx.resolve({ name: m.from.name, email: m.from.email });
+      input.person = r.person ? idx.link(r.person) : null;
+      input.orgs = r.orgs.map((o) => idx.link(o));
+    }
     const res = await notes.saveMd({ path, baseRev: 0, content: detailNote(input) }, "邮件");
     const saved = res.note;
     this.sql.exec("INSERT OR REPLACE INTO mail_threads (thread_key, note_id, updated) VALUES (?, ?, ?)", key, saved.id, this.now());

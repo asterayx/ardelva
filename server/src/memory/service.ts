@@ -19,6 +19,11 @@ import {
   EmbeddingClient, KeywordScorer, RerankClient, RetrievalHTTP, VectorMath, activeService, embeddingSignature,
 } from "./retrieval";
 import { handleMemoryHTTP } from "./routes";
+
+import { span } from "../profile";
+
+/// 每轮对话前自动召回最多等多久（毫秒）
+const RECALL_BUDGET = 4000;
 import { langOf, tr, trError, type Lang } from "../i18n";
 
 export interface MemoryDeps {
@@ -342,8 +347,9 @@ export class MemoryService {
 
   /// 混合检索：向量 + 关键词，按排名融合，再交给重排模型精排
   async search(query: string, opts: SearchOptions = {}): Promise<{ hits: SearchHit[]; degraded: string | null }> {
-    await this.settled();
-    this.ensureLoaded();
+    if (this.invalidating.size > 0) await span("等待页面缓存检查", () => this.settled());
+    const first = !this.loaded;
+    await span("加载记忆和向量", () => this.ensureLoaded(), () => (first ? "首次，从数据库读" : undefined));
     const scope = opts.scope ?? "all";
     const limit = opts.limit ?? 10;
     const includeCore = opts.includeCore ?? true;
@@ -355,7 +361,7 @@ export class MemoryService {
     const e = await this.embedder();
     if (e) {
       try {
-        qvec = await e.embedOne(query, true);
+        qvec = await span("查询向量", () => e.embedOne(query, true));
       } catch (err) {
         degraded = `向量服务不可用，已退回关键词检索（${errText(err)}）`;
       }
@@ -391,7 +397,7 @@ export class MemoryService {
     }
     if (cands.length === 0) return { hits: [], degraded };
 
-    const kw = KeywordScorer.scores(query, cands.map((c) => c.text));
+    const kw = await span("关键词打分", () => KeywordScorer.scores(query, cands.map((c) => c.text)), () => `${cands.length} 个候选`);
     cands.forEach((c, i) => { c.keyword = kw[i]; });
 
     // 排名融合（RRF，k=60）
@@ -412,7 +418,7 @@ export class MemoryService {
       const r = await this.reranker();
       if (r) {
         try {
-          const ranked = await r.rerank(query, top.map((h) => h.text));
+          const ranked = await span("重排", () => r.rerank(query, top.map((h) => h.text)), () => `${top.length} 条`);
           for (const { index, score } of ranked) {
             if (index >= 0 && index < top.length) { top[index].rerank = score; top[index].score = score; }
           }
@@ -434,7 +440,13 @@ export class MemoryService {
     if (!q || !(this.memories.length > r.core.length || this.chunks.length > 0)) return r;
     const st = this.settings;
     const wanted = st.recallMemories + st.recallChunks;
-    const { hits, degraded } = await this.search(q, { limit: wanted * 2, excludeConv: convId, includeCore: false, includeStale: true });
+    // 召回卡住回复：向量 / 重排服务慢时最多等 RECALL_BUDGET，超时这一轮只带核心资料
+    const timedOut = { hits: [] as SearchHit[], degraded: `记忆检索超过 ${RECALL_BUDGET / 1000} 秒，这一轮跳过` };
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const { hits, degraded } = await Promise.race([
+      this.search(q, { limit: wanted * 2, excludeConv: convId, includeCore: false, includeStale: true }),
+      new Promise<typeof timedOut>((res) => { timer = setTimeout(() => res(timedOut), RECALL_BUDGET); }),
+    ]).finally(() => { if (timer !== undefined) clearTimeout(timer); });
     r.degraded = degraded;
     const reranked = hits.some((h) => h.rerank != null);
     for (const h of hits) {
@@ -1515,6 +1527,27 @@ export class MemoryService {
     const fromSettings = this.settings.lastConsolidation;
     const vals = [Number.isFinite(meta) ? meta : null, fromSettings].filter((x): x is number => typeof x === "number");
     return vals.length ? Math.max(...vals) : null;
+  }
+
+  /// 下一次需要 consolidateIfDue 做事的时间（对账、每日整理、更新语音识别词表）；没有要做的为 null。
+  /// DO 的 alarm 按它安排，空闲用户不用每小时醒一次
+  nextMaintenanceAt(): number | null {
+    this.ensureLoaded();
+    if (!this.memories.length) return null;
+    const now = Date.now();
+    const times: number[] = [];
+    const lastRec = Number(this.db.meta("reconcile.at") ?? NaN);
+    times.push(Number.isFinite(lastRec) ? lastRec + 20 * DAY_H : now);
+    if (this.settings.dailyConsolidate && this.personal().length >= 10) {
+      const last = this.lastConsolidation();
+      times.push(last != null ? last + 20 * DAY_H : now);
+    }
+    if (this.settings.speechUseMemory && this.memories.length >= 3) {
+      const at = Number(this.db.meta("speech.vocab.at") ?? NaN);
+      if (!Number.isFinite(at)) times.push(now);
+      else if (this.memories.some((m) => m.updated > at)) times.push(at + 12 * DAY_H);
+    }
+    return Math.min(...times);
   }
 
   async consolidateIfDue(): Promise<void> {

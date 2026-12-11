@@ -159,7 +159,7 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
   const tree = useSidebar((s) => s.tree);
   useEffect(() => { setOpen(false); useSidebar.getState().setTree(false); }, [location, setOpen]);
   useEffect(() => watchRuns(), []);
-  // 桌面壳：点系统通知打开对应页面
+  // App 壳：点系统通知打开对应页面
   const [, navigate] = useLocation();
   useEffect(() => onShellOpen((path) => navigate(path)), [navigate]);
   // 界面语言属于账号：别的设备改了（或这台浏览器第一次登录）时跟上

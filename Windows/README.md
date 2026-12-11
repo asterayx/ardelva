@@ -14,7 +14,7 @@ Tauri 2（WebView2 + Rust）做的壳：窗口里直接打开用户设置的服�
 - **会议录音**（移植 `Mac/` 录音助手）：会议笔记上「开始录音 → 麦克风 + 会议声音」在壳里录，麦克风记成「我」，电脑播放的声音（WASAPI 环回，飞书、腾讯会议、Zoom、Teams 等桌面版都能录到）记成「对方」；录不了电脑声音时只录麦克风，记成「现场」。转成 16 kHz 单声道，每 30 秒一段 WAV，静音段不传，先存进 `%APPDATA%\ai.ardelva.windows\meetings\queue` 再按时间顺序上传到 `/api/meetings/:id/chunks`，断网、退出都不丢。换耳机等改了默认输出设备时自动重新接上。用外放开会时有回声消除（WebRTC AEC3 的纯 Rust 移植 sonora，`src/echo.rs`）：电脑播放的声音就是参考信号，从麦克风里减掉，对方的话不会再记成「我」说的；只剩回声的段整段不传。网页刷新、窗口缩到托盘不影响录音，托盘菜单里可以「停止录音」。上传用开始录音时网页交来的设备令牌（存在 `config.json`）。
 - **证书**：接口请求用系统 TLS（SChannel），WebView2 也用系统证书库，私有化部署的内网 CA 装进 Windows 证书库就能用。
 
-桥接接口（`window.ardelvaShell`、壳的命令）写在 [server/PROTOCOL.md](../server/PROTOCOL.md)「Windows 版（桌面壳）与网页的桥接」，网页那一侧在 `server/web/lib/shell.ts`。
+桥接接口（`window.ardelvaShell`、壳的命令）写在 [server/PROTOCOL.md](../server/PROTOCOL.md)「App 壳与网页的桥接」，网页那一侧在 `server/web/lib/shell.ts`。
 
 安全上，服务器网页只能调用 `shell_login`、`shell_notify`、`shell_device_tool` 和三个录音命令，连接页只能读写服务器地址（`src-tauri/build.rs` 声明命令，`capabilities/local.json` 和 `src/lib.rs` 的 `allow_server` 分别授权）。
 

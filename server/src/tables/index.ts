@@ -278,6 +278,14 @@ export class TablesService {
   }
 
   /// 回收站里超过 30 天的表彻底删除
+  /// 回收站里的表、删掉的行留的墓碑最早什么时候到期（alarm 按它安排）；没有时为 null
+  nextPurgeAt(): number | null {
+    const tables = this.trash().map((t) => t.mtime);
+    const row = this.d.sql.exec<{ m: number | null }>("SELECT MIN(mtime) AS m FROM tbl_rows WHERE deleted = 1").toArray()[0]?.m ?? null;
+    const all = [...tables, ...(row != null ? [row] : [])];
+    return all.length ? Math.min(...all) + TRASH_DAYS * 86400_000 + 1 : null;
+  }
+
   purgeExpired(now = Date.now()): number {
     const old = this.trash().filter((t) => now - t.mtime > TRASH_DAYS * 86400_000);
     for (const t of old) {

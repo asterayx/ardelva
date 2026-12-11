@@ -10,8 +10,10 @@ import type { Store } from "./store";
 import { type AttachmentCache, type LLMResult, completeText, llmClient, parseJSONObject } from "./llm";
 import { classifyEffort, resolveEffort } from "./llm/effort";
 import type { MemoryService } from "./memory";
-import { loadMCPTools, serverTools } from "./tools";
-import { isDefaultSearchMCP, usesDefaultSearch } from "./defaults";
+import { clearMCPSessions, loadMCPTools, serverTools } from "./tools";
+import { Profiler, mark, span, summaryLine, withProfiler } from "./profile";
+import { defaultSearchMCPEnabled, isDefaultSearchMCP, usesDefaultSearch } from "./defaults";
+import { defaultExaSearchTool } from "./tools/search";
 import { bytesToBase64 } from "./secure";
 import { langOf, tr, trError } from "./i18n";
 
@@ -69,7 +71,8 @@ export class Runner {
   private callStarted = new Map<string, number>();
   private toolCache = new Map<string, { tools: AgentToolDef[]; at: number }>();
   /// 配置或设备工具变化后调用：下一步重新组装工具列表
-  invalidateTools() { this.toolCache.clear(); }
+  /// 工具变了时重新组装；mcp：用户改了配置，MCP 连接（缓存的工具列表、最近的失败）也重新来
+  invalidateTools(mcp = false) { this.toolCache.clear(); if (mcp) clearMCPSessions(); }
   private blobCache = new Map<string, { b64?: string; text?: string }>();
   /// 用户确认后正在执行的服务端工具调用（callId → 所属对话、取消用的信号）
   private inflight = new Map<string, { convId: string; abort: AbortController }>();
@@ -260,6 +263,13 @@ export class Runner {
 
   /// 进程重启后恢复：上一步里服务端工具执行到一半的，记为中断（不自动重试，避免重复产生副作用）
   private recover(run: RunRecord) {
+    // 流到一半进程没了（部署、被回收）：已经流出的文字只在内存里，开头写的空占位消息留在了对话里。
+    // 删掉它（这一步会重新请求模型），免得界面上多一个空气泡
+    const last = this.store.lastMessage(run.convId);
+    if (last && last.role === "assistant" && !last.text && !last.reasoning && !last.toolCalls?.length && !last.anthropicContent && !last.isNote && !last.files?.length) {
+      this.store.deleteMessage(last.id);
+      this.h.emit({ type: "message_deleted", convId: run.convId, messageId: last.id });
+    }
     if (!run.calls.length) return;
     let changed = false;
     for (const c of run.calls) {
@@ -272,15 +282,30 @@ export class Runner {
   }
 
   private async drive(convId: string, signal: AbortSignal) {
+    // 分段耗时：这一次执行（一个时间片）里的各段记到运行记录的 phases
+    const logId = this.store.run(convId)?.logId;
+    const log = logId ? this.store.runLog(logId) : null;
+    const prof = new Profiler(log?.startedAt ?? Date.now());
+    if (log && !log.phases?.length) mark(prof, "排队", log.startedAt, Date.now() - log.startedAt);
     try {
-      await this.loop(convId, signal);
+      await withProfiler(prof, () => this.loop(convId, signal));
     } catch (e) {
       if (!signal.aborted) {
         console.error("run failed", e);
         this.note(convId, `任务出错：${(e as Error)?.message ?? e}`);
         this.finish(convId, "error", String((e as Error)?.message ?? e));
       }
+    } finally {
+      if (logId && prof.phases.length) this.savePhases(logId, prof);
     }
+  }
+
+  /// 把这一次执行记下的分段追加到运行记录；这一轮已经结束时在日志里打一行汇总
+  private savePhases(logId: string, prof: Profiler) {
+    this.updateLog(logId, (l) => {
+      l.phases = [...(l.phases ?? []), ...prof.phases].slice(0, 400);
+      if (l.endedAt) console.log(summaryLine(l.id, l.endedAt - l.startedAt, l.phases));
+    });
   }
 
   // MARK: 主循环
@@ -302,11 +327,12 @@ export class Runner {
     // 本轮的动态上下文（时间、召回的记忆）写进触发这一轮的用户消息，只算一次。
     // 系统提示和历史因此保持不变，模型服务的前缀缓存可以命中。记忆检索和工具加载同时进行
     const trigger = this.lastUserMessage(convId);
-    if (trigger && trigger.contextBlock == null) {
-      this.setStatus(run, "回忆中…");
+    if (trigger && trigger.contextBlock == null) await span("准备", async () => {
+      this.setStatus(run!, "回忆中…");
       const [recall] = await Promise.all([
-        this.h.memory.recall(convId, this.recallQuery(convId)).catch(() => undefined),
-        this.tools(convId, run),
+        span("召回记忆", () => this.h.memory.recall(convId, this.recallQuery(convId)),
+          (r) => `${r.memories.length} 条记忆，${r.chunks.length} 段资料${r.degraded ? `；${r.degraded}` : ""}`).catch(() => undefined),
+        span("加载工具", () => this.tools(convId, run!), (t) => `${t.length} 个`),
       ]);
       let block = `用户当前本地时间：${this.nowText()}（时区 ${this.timeZone()}）`;
       if (trigger.origin === "scheduled") block += "\n这条消息由用户设定的定时任务自动发出，用户此刻可能不在手机前：直接完成任务、给出结果，不要向用户提问。";
@@ -314,13 +340,13 @@ export class Runner {
       if (rs) block += "\n\n" + rs;
       if (trigger.context && this.h.pageContext) {
         const before = this.store.messages(convId).filter((m) => m.id !== trigger.id);
-        const pc = await this.h.pageContext(trigger.context, before).catch((e) => `（没能读取当前页面的内容：${(e as Error).message}）`);
+        const pc = await span("读取当前页面", () => this.h.pageContext!(trigger.context!, before)).catch((e) => `（没能读取当前页面的内容：${(e as Error).message}）`);
         if (pc) block += "\n\n" + pc;
       }
       let extra: Attachment[] = [];
       if (trigger.context?.files?.length && this.h.pageFiles) {
-        this.setStatus(run, "读取附件…");
-        const f = await this.h.pageFiles(trigger.context).catch((e) => ({ attachments: [], errors: [(e as Error).message] }));
+        this.setStatus(run!, "读取附件…");
+        const f = await span("读取附件", () => this.h.pageFiles!(trigger.context!)).catch((e) => ({ attachments: [], errors: [(e as Error).message] }));
         extra = f.attachments;
         if (f.errors.length) block += `\n\n有的附件没能读取：${f.errors.join("；")}`;
       }
@@ -331,8 +357,9 @@ export class Runner {
         this.store.upsertMessage(convId, fresh);
         if (extra.length) this.h.emit({ type: "message", convId, message: fresh }); // 各端显示这条消息带上的附件
       }
-    }
+    });
     const tools = await this.tools(convId, run);
+    let stepNo = this.store.runLog(run.logId ?? "")?.steps ?? 0;
     const specs = tools.map((t) => ({ name: t.name, description: t.description, schema: t.schema }));
 
     for (;;) {
@@ -348,9 +375,11 @@ export class Runner {
       this.drainQueued(convId);
 
       this.setStatus(run, "思考中…");
-      const history = await this.context(convId, provider, signal);
-      const system = this.systemPrompt(convId, tools.length > 0);
-      const attachments = await this.attachmentCache(history);
+      stepNo += 1;
+      const { history, system, attachments } = await span(`第 ${stepNo} 步：组装请求`, async () => {
+        const history = await this.context(convId, provider, signal);
+        return { history, system: this.systemPrompt(convId, tools.length > 0), attachments: await this.attachmentCache(history) };
+      });
       // 思考强度：按触发这一轮的用户消息判断（插话后按插话的那条）；之后处理工具结果的各步沿用同一档
       const trig = this.lastUserMessage(convId);
       const effort = resolveEffort(provider,
@@ -367,7 +396,7 @@ export class Runner {
       const t0 = Date.now();
       let firstToken: number | null = null;
       try {
-        result = await client.complete({
+        result = await span(`第 ${stepNo} 步：模型`, () => client.complete({
           system, messages: history, tools: specs, attachments, signal, effort,
           onDelta: (d) => {
             if (firstToken === null) firstToken = Date.now() - t0;
@@ -377,7 +406,7 @@ export class Runner {
             else thought += d.text.length;
             this.h.emit({ type: "delta", convId, messageId: placeholder.id, [d.kind === "text" ? "text" : "reasoning"]: d.text, at }, false);
           },
-        });
+        }), (r) => `首字 ${firstToken ?? "—"}ms，输出 ${r.usage?.output ?? "?"} tokens${r.toolCalls.length ? `，调用 ${r.toolCalls.length} 个工具` : ""}`);
       } catch (e) {
         // 对话已经被删掉（删除时会中断任务）：什么都不写，免得留下没有对话的消息
         if (signal.aborted && !this.store.conversation(convId)) return;
@@ -425,7 +454,7 @@ export class Runner {
       run.results = {};
       run.pending = [];
       this.store.saveRun(run);
-      await this.executeCalls(run, tools, signal);
+      await span(`第 ${stepNo} 步：工具`, () => this.executeCalls(run!, tools, signal));
       if (signal.aborted) return;
       run = this.store.run(convId);
       if (!run) return;
@@ -490,7 +519,7 @@ export class Runner {
       jobs.push((async () => {
         this.setStatus(run, `调用工具 ${call.name}…`);
         const t0 = Date.now();
-        const out = await this.runServerTool(tool, call, run.convId, signal);
+        const out = await span(`工具 ${call.name}`, () => this.runServerTool(tool, call, run.convId, signal));
         if (out !== DELEGATE) this.logTool(run, call.name, "server", Date.now() - t0, !!out.isError, false);
         if (out === DELEGATE) {
           run.pending.push({ callId: call.id, name: call.name, arguments: call.arguments, kind: "client_tool", confirm: false, detail: prettyArgs(call.arguments), ...this.device(call.name, run.convId) });
@@ -706,12 +735,20 @@ export class Runner {
     }
     // 预置的免费搜索 MCP（Exa / Parallel）只在没有配置搜索服务时使用；能用时不再提供只会报「没有配置」的 search_web
     const fallbackSearch = usesDefaultSearch(cfg);
-    const servers = (cfg.mcpServers ?? []).filter((s) => s.enabled && s.url && (fallbackSearch || !isDefaultSearchMCP(s)));
+    // 服务器配了 Exa Key 时，没有搜索服务的账号用它走 Exa 搜索接口（search_web），不再连免 Key 的 Exa MCP
+    const env = this.h.env;
+    const exaKey = fallbackSearch && defaultSearchMCPEnabled(env) ? (env.DEFAULT_EXA_API_KEY ?? "").trim() : "";
+    if (exaKey) {
+      const i = list.findIndex((t) => t.name === "search_web");
+      if (i >= 0) list[i] = defaultExaSearchTool(exaKey);
+    }
+    const servers = (cfg.mcpServers ?? []).filter((s) => s.enabled && s.url && (fallbackSearch || !isDefaultSearchMCP(s))
+      && !(exaKey && isDefaultSearchMCP(s) && /^https:\/\/mcp\.exa\.ai\//i.test(s.url.trim())));
     if (servers.length) {
       this.setStatus(run, "连接 MCP 服务器…");
       const { tools, errors, defaultSearchTools } = await loadMCPTools(servers, (k) => this.h.secret(k));
       errors.forEach((e) => this.note(convId, e));
-      if (defaultSearchTools > 0) {
+      if (defaultSearchTools > 0 && !exaKey) {
         const i = list.findIndex((t) => t.name === "search_web");
         if (i >= 0) { list.splice(i, 1); names.delete("search_web"); }
       }

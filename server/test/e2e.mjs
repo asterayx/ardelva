@@ -535,6 +535,18 @@ async function main() {
     assert.equal(detail17.cacheReadTokens, 240);
     assert.deepEqual(detail17.stepDetails.flatMap((s) => s.tools.map((t) => t.name)), ["fetch_webpage", "fetch_webpage"]);
     assert.ok(detail17.firstTokenMs != null);
+    // 分段耗时：排队、准备（召回记忆、加载工具）、每步的组装请求 / 模型 / 工具，模型请求挂在模型那一段下面
+    assert.equal(r17.phases, undefined);
+    const names17 = detail17.phases.map((p) => p.name);
+    for (const n of ["排队", "准备", "召回记忆", "加载工具", "第 1 步：组装请求", "第 1 步：模型", "第 1 步：工具", "工具 fetch_webpage", "第 3 步：模型"]) {
+      assert.ok(names17.includes(n), `缺少分段「${n}」：${names17.join("、")}`);
+    }
+    const model1 = detail17.phases.find((p) => p.name === "第 1 步：模型");
+    assert.ok(detail17.phases.some((p) => p.api && p.depth === model1.depth + 1 && p.at >= model1.at), "模型请求应挂在模型段下");
+    assert.ok(detail17.phases.every((p) => p.at >= 0 && p.ms >= 0));
+    // 客户端耗时
+    await api("POST", "/api/runs/client-timing", { convId: conv17, platform: "web", ackMs: 120, firstTextMs: 900 });
+    assert.deepEqual((await api("GET", `/api/runs/${r17.id}`)).data.client, { platform: "web", ackMs: 120, firstTextMs: 900 });
     assert.ok(runs.some((r) => r.convId === conv7 && r.status === "cancelled"));
     const stats = (await api("GET", "/api/stats?days=7")).data;
     assert.equal(stats.days.length, 7);

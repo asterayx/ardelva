@@ -8,7 +8,7 @@ import { MailSection } from "./MailSettings";
 import { SkillsSection } from "./SkillsSettings";
 import { BrandSection } from "./BrandSettings";
 import { lang, setLocalLanguage, t, type Lang } from "../lib/i18n";
-import { prefs, usePrefs, type ReadingFont, type ThemePref } from "../lib/prefs";
+import { prefs, usePrefs, type ReadingFont, type RevealPref, type ThemePref } from "../lib/prefs";
 import { Markdown } from "../markdown/Markdown";
 import { TopBar, errorText, formatTime, useConfirm } from "./common";
 
@@ -44,6 +44,13 @@ export function SettingsPage({ menu, onLogout }: { menu: ReactNode; onLogout: ()
                 </div>
               </div>
               <div className="row"><div className="row-main"><Markdown text={SAMPLE} /></div></div>
+              <div className="row" style={{ alignItems: "center" }}>
+                <div className="row-main">{t("编辑笔记时显示 Markdown 标记")}<div className="row-meta">{t("「只在光标处」只露出光标碰到的那个标记（加粗、链接、标题的 #），文字跳动更少")}</div></div>
+                <div className="segmented">
+                  {([["line", t("光标所在行")], ["element", t("只在光标处")]] as [RevealPref, string][]).map(([k, l]) =>
+                    <button key={k} className={prefs.reveal === k ? "on" : ""} onClick={() => prefs.setReveal(k)}>{l}</button>)}
+                </div>
+              </div>
             </div>
           </div>
 
