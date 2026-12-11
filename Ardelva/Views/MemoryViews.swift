@@ -2,7 +2,8 @@ import SwiftUI
 
 // MARK: - 记忆首页
 
-/// 记忆页。两个页签：「关于你」（个人记忆，可以增、改、删）和「工作知识」（知识库的热缓存，只读）。
+/// 记忆页。三个页签：「关于你」（个人记忆，可以增、改、删）、「工作知识」（知识库的热缓存，只读）、
+/// 「语音纠错」（会议转写用的纠错表）。
 /// 数据都在服务器上（MemoryManager 转发）。见 docs/memory-cache.md
 struct MemoryView: View {
     @Environment(MemoryManager.self) private var memory
@@ -12,9 +13,8 @@ struct MemoryView: View {
     @State private var tab: MemoryTab = .personal
     @State private var confirmRebuild = false
 
-    enum MemoryTab: Hashable { case personal, knowledge }
+    enum MemoryTab: Hashable { case personal, knowledge, speech }
 
-    private var showKnowledge: Bool { tab == .knowledge }
 
     private func matches(_ m: MemoryItem) -> Bool {
         filter.isEmpty || m.content.localizedCaseInsensitiveContains(filter) || m.category.contains(filter)
@@ -47,6 +47,7 @@ struct MemoryView: View {
                 Picker("记忆类型", selection: $tab) {
                     Text("关于你").tag(MemoryTab.personal)
                     Text("工作知识").tag(MemoryTab.knowledge)
+                    Text("语音纠错").tag(MemoryTab.speech)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
@@ -61,7 +62,7 @@ struct MemoryView: View {
                 }
             }
 
-            if !showKnowledge { migrationSection }
+            if tab == .personal { migrationSection }
 
             if !memory.pending.isEmpty {
                 Section {
@@ -93,12 +94,16 @@ struct MemoryView: View {
                 NavigationLink { MemorySettingsView() } label: { Text("记忆设置") }
             }
 
-            if showKnowledge { knowledgeSections } else { personalSections }
+            switch tab {
+            case .personal: personalSections
+            case .knowledge: knowledgeSections
+            case .speech: SpeechFixesSection()
+            }
         }
         .searchable(text: $filter, prompt: "筛选记忆")
         .navigationTitle("记忆")
         .toolbar {
-            if !showKnowledge {
+            if tab == .personal {
                 Button { creating = true } label: { Image(systemName: "plus") }
                     .accessibilityLabel("添加记忆")
             }
@@ -676,8 +681,6 @@ struct MemorySettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(MemoryManager.self) private var memory
     @State private var confirmWipe: WipeTarget?
-    @State private var fixWrong = ""
-    @State private var fixRight = ""
 
     enum WipeTarget: String, Identifiable {
         case memories, knowledge
@@ -780,8 +783,6 @@ struct MemorySettingsView: View {
                 Text("从记忆里提取人名、地名、公司和专业术语等词，识别时交给语音服务，减少同音字错误。系统识别用 contextualStrings，OpenAI 兼容接口用 prompt，Deepgram 用 keyterm。记忆有变化时会自动更新。").appFont(.footnote)
             }
 
-            speechFixSection
-
             Section {
                 Button("清空所有记忆", role: .destructive) { confirmWipe = .memories }
                 Button("清空资料索引", role: .destructive) { confirmWipe = .knowledge }
@@ -796,8 +797,22 @@ struct MemorySettingsView: View {
         }
     }
 
-    /// 语音识别纠错表（和网页记忆页一致）：查看、左滑删除、手动添加
-    private var speechFixSection: some View {
+    /// 可选布尔设置的绑定，修改后立即保存
+    private func bind(_ kp: WritableKeyPath<AppSettings, Bool?>, default d: Bool) -> Binding<Bool> {
+        Binding(get: { store.settings[keyPath: kp] ?? d },
+                set: { store.settings[keyPath: kp] = $0; store.save() })
+    }
+}
+
+// MARK: - 语音识别纠错
+
+/// 语音识别纠错表（和网页记忆页的「语音纠错」页签一致）：查看、左滑删除、手动添加
+struct SpeechFixesSection: View {
+    @Environment(MemoryManager.self) private var memory
+    @State private var fixWrong = ""
+    @State private var fixRight = ""
+
+    var body: some View {
         Section {
             if memory.speechFixes.isEmpty {
                 Text("还没有纠错。").foregroundStyle(.secondary)
@@ -828,11 +843,5 @@ struct MemorySettingsView: View {
         Task {
             if await memory.addSpeechFix(wrong: w, right: r) { fixWrong = ""; fixRight = "" }
         }
-    }
-
-    /// 可选布尔设置的绑定，修改后立即保存
-    private func bind(_ kp: WritableKeyPath<AppSettings, Bool?>, default d: Bool) -> Binding<Bool> {
-        Binding(get: { store.settings[keyPath: kp] ?? d },
-                set: { store.settings[keyPath: kp] = $0; store.save() })
     }
 }

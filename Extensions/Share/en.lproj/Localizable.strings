@@ -1388,6 +1388,7 @@
 "语音" = "Speech";
 "语音对话" = "Voice chat";
 "语音对话需要麦克风和语音识别权限，请到 设置 > 隐私与安全性 中允许 Ardelva。" = "Voice chat needs microphone and speech recognition access. Allow Ardelva in Settings > Privacy & Security.";
+"语音纠错" = "Speech fixes";
 "语音识别" = "Speech recognition";
 "语音识别暂时不可用。" = "Speech recognition is unavailable right now.";
 "语音识别暂时不可用，请检查网络或在系统设置中下载听写语言。" = "Speech recognition is unavailable right now. Check your network or download the dictation language in system Settings.";

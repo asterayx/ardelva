@@ -54,7 +54,7 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
   const version = useStore((s) => s.memoryVersion);
   const [state, setState] = useState<MemoryState | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<"personal" | "knowledge" | "log">("personal");
+  const [tab, setTab] = useState<"personal" | "knowledge" | "speech" | "log">("personal");
   const [editing, setEditing] = useState<Partial<MemoryItem> | null>(null);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<{ hits: SearchHit[]; degraded: string | null } | null>(null);
@@ -166,6 +166,7 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
           <div className="tabs">
             <button className={tab === "personal" ? "on" : ""} onClick={() => setTab("personal")}>{t("关于你")}{state ? ` ${personal.length}` : ""}</button>
             <button className={tab === "knowledge" ? "on" : ""} onClick={() => setTab("knowledge")}>{t("工作知识")}{state ? ` ${knowledge.length}` : ""}</button>
+            <button className={tab === "speech" ? "on" : ""} onClick={() => setTab("speech")}>{t("语音纠错")}{state?.speechFixes ? ` ${state.speechFixes.length}` : ""}</button>
             <button className={tab === "log" ? "on" : ""} onClick={() => setTab("log")}>{t("修改记录")}</button>
           </div>
 
@@ -224,7 +225,7 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
             }} />
           )}
 
-          {tab === "personal" && state?.speechFixes && <SpeechFixes fixes={state.speechFixes} onChanged={load} />}
+          {tab === "speech" && state && <SpeechFixes fixes={state.speechFixes ?? []} onChanged={load} />}
 
           {tab === "log" && <MemoryLog version={version} onUndo={load} />}
         </div>
