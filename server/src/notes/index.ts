@@ -250,8 +250,11 @@ export class NotesService {
     }
     if (ctx.files?.length) out.push("用户把这条消息的附件选作输入，它们来自笔记库，是这篇笔记引用的文件。");
     const sel = ctx.selection?.trim();
-    if (sel) out.push(`用户选中了下面这段文字，问题多半是针对它的：\n<selection>\n${truncate(sel, 8000)}\n</selection>`);
-    const chat = Array.isArray(ctx.chats) ? this.pickedChats(ctx.chats, false) : sel ? this.chatOfJot(sel, false) : null;
+    const picked = Array.isArray(ctx.chats) ? this.pickedChats(ctx.chats, false) : null;
+    // 挑了好几问当素材时，选中的只是点进来的那一条：不说「问题多半是针对它的」，免得助理只围绕这一条写
+    if (sel && picked && picked.n > 1) out.push(`用户是从手帐里下面这一条点进来的（请求里说的「这条记录」就是它），但这次挑了 ${picked.n} 问当素材，要写的是这几问合起来的一篇，不是只写这一条：\n<selection>\n${truncate(sel, 8000)}\n</selection>`);
+    else if (sel) out.push(`用户选中了下面这段文字，问题多半是针对它的：\n<selection>\n${truncate(sel, 8000)}\n</selection>`);
+    const chat = Array.isArray(ctx.chats) ? picked?.text ?? null : sel ? this.chatOfJot(sel, false) : null;
     if (chat) out.push(chat);
     const where = live?.kind === "md" ? live.path : null;
     const anchor = ctx.anchor;
@@ -310,8 +313,10 @@ export class NotesService {
     }
     if (ctx.files?.length) out.push("The user selected this message's attachments as input; they come from the notes library and are files referenced by this note.");
     const sel = ctx.selection?.trim();
-    if (sel) out.push(`The user selected the text below; the question is most likely about it:\n<selection>\n${truncate(sel, 8000)}\n</selection>`);
-    const chat = Array.isArray(ctx.chats) ? this.pickedChats(ctx.chats, true) : sel ? this.chatOfJot(sel, true) : null;
+    const picked = Array.isArray(ctx.chats) ? this.pickedChats(ctx.chats, true) : null;
+    if (sel && picked && picked.n > 1) out.push(`The user came here from the journal entry below (it's "this entry" in the request), but picked ${picked.n} questions as material this time: write one piece that covers all of them together, not just this entry:\n<selection>\n${truncate(sel, 8000)}\n</selection>`);
+    else if (sel) out.push(`The user selected the text below; the question is most likely about it:\n<selection>\n${truncate(sel, 8000)}\n</selection>`);
+    const chat = Array.isArray(ctx.chats) ? picked?.text ?? null : sel ? this.chatOfJot(sel, true) : null;
     if (chat) out.push(chat);
     const where = live?.kind === "md" ? live.path : null;
     const anchor = ctx.anchor;
@@ -391,7 +396,7 @@ export class NotesService {
   }
 
   /// 用户挑的素材（首页说的那几句话的 id）：每一问连同助理对它的回答，按对话分组、按时间排好
-  private pickedChats(ids: string[], en: boolean): string | null {
+  private pickedChats(ids: string[], en: boolean): { text: string; n: number } | null {
     if (!ids.length) return null;
     const want = new Set(ids.map((x) => String(x).toUpperCase()));
     const convs = [...new Set(this.recentHome().filter((m) => want.has(String(m.id).toUpperCase())).map((m) => m.convId!))];
@@ -417,16 +422,17 @@ export class NotesService {
     if (!n) return null;
     groups.sort((a, b) => a.at - b.at);
     const text = truncate(groups.map((g) => `<conversation title="${g.title}">\n${g.body.join("\n\n")}\n</conversation>`).join("\n\n"), 60000);
-    if (en) return [
+    const all = n > 1;
+    if (en) return { n, text: [
       `For this request the user picked the questions and answers below as material (${n} question(s) from ${groups.length} conversation(s) on the home page, each recorded as an entry in the journal's "Quick chat").`,
       text,
-      "Use only these, and don't look for other conversations: the user's questions and views are the main thread, follow them in time order, and the analysis and conclusions in your answers can be absorbed and organized into it (for a blog post, written in the user's voice). Don't add facts that aren't here. When appending \"→ [[page]]\" to the journal (the new page, or the page it was merged into), append it to the journal entries of all these questions (match them by the time and wording).",
-    ].join("\n");
-    return [
+      (all ? `Every one of these ${n} questions belongs in the piece, whichever entry the user came from: start from the earliest question, follow the discussion in time order, and give the title and structure to the discussion as a whole rather than to one question. ` : "") + "Use only these, and don't look for other conversations: the user's questions and views are the main thread, follow them in time order, and the analysis and conclusions in your answers can be absorbed and organized into it (for a blog post, written in the user's voice). Don't add facts that aren't here. When appending \"→ [[page]]\" to the journal (the new page, or the page it was merged into), append it to the journal entries of all these questions (match them by the time and wording).",
+    ].join("\n") };
+    return { n, text: [
       `用户为这次请求挑了下面这些问答作为素材（首页的 ${groups.length} 次对话里的 ${n} 问，手帐「随心聊」里各记了一条）。`,
       text,
-      "只用这些，不要再去找别的对话：以用户的问题和观点为主线，按时间先后理顺，你在回答里的分析、结论可以吸收整理进去（写博客时用用户的口吻）；不要加这里没有的事实。在手帐里加「→ [[页面]]」（新建的页面，或并入的那篇）时，这几问在手帐里的条目（按时间和原话对上）末尾都加上。",
-    ].join("\n");
+      (all ? `这 ${n} 问每一问都要写进去，不管用户是从哪一条点进来的：从最早的一问写起，按讨论的先后理顺，标题和结构概括这几问的整体讨论，不要只围绕其中一问。` : "") + "只用这些，不要再去找别的对话：以用户的问题和观点为主线，按时间先后理顺，你在回答里的分析、结论可以吸收整理进去（写博客时用用户的口吻）；不要加这里没有的事实。在手帐里加「→ [[页面]]」（新建的页面，或并入的那篇）时，这几问在手帐里的条目（按时间和原话对上）末尾都加上。",
+    ].join("\n") };
   }
 
   /// 笔记里 [[附件]] / ![[附件]] 引用的、库里确实存在的附件

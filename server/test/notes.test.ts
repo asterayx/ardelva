@@ -1015,6 +1015,14 @@ test("随心聊挑素材：列出手帐里对得上的条目（所在对话、�
   assert.match(c, /2 次对话里的 3 问/);
   assert.match(c, /<conversation title="随便问问">[\s\S]*有价值，可以按数据分级路由。[\s\S]*要先定规则。[\s\S]*<conversation title="网关">[\s\S]*信封里带分级/);
   assert.doesNotMatch(c, /你在上海/);
+  // 挑了好几问：要写的是这几问合起来的一篇，选中的那一条只是入口
+  assert.match(c, /这 3 问每一问都要写进去/);
+  assert.match(c, /要写的是这几问合起来的一篇，不是只写这一条/);
+  assert.doesNotMatch(c, /问题多半是针对它的/);
+  // 只挑了一问：照旧
+  const one = s.contextFor({ note, selection: "13:00 AI Gateway 做语义分析有价值吗？", chats: ["Q2"] }, []);
+  assert.match(one, /问题多半是针对它的/);
+  assert.doesNotMatch(one, /每一问都要写进去/);
   // 全叉掉：不附对话，也不再按选中的文字去找
   assert.doesNotMatch(s.contextFor({ note, selection: "13:00 AI Gateway 做语义分析有价值吗？", chats: [] }, []), /<conversation/);
   // 没给 chats（旧版客户端）：照旧按选中的那一条找整次对话
