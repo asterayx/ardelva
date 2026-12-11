@@ -499,3 +499,4 @@
 "删除这篇的全部 %lld 个对话？" = "Delete all %lld chats about this note?";
 "删除这个对话" = "Delete this chat";
 "删除这篇的全部对话" = "Delete all chats about this note";
+"笔记助理栏里 %lld 天没动过的对话会自动放到这里，内容都还在。点「恢复」回到对话列表，打开后再说话也会自动恢复。" = "Chats from a note's assistant panel that haven't been used for %lld days are moved here automatically. Nothing is lost: restore one to put it back in your chats, or just send a new message in it.";

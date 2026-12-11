@@ -1237,6 +1237,7 @@
 "端口（SSL）" = "Port (SSL)";
 "笔记" = "Notes";
 "笔记会和网页、其他设备同步。" = "Notes sync with the web and your other devices.";
+"笔记助理栏里 %lld 天没动过的对话会自动放到这里，内容都还在。点「恢复」回到对话列表，打开后再说话也会自动恢复。" = "Chats from a note's assistant panel that haven't been used for %lld days are moved here automatically. Nothing is lost: restore one to put it back in your chats, or just send a new message in it.";
 "笔记同步失败：%@" = "Notes sync failed: %@";
 "笔记在这期间变了，请回助理再写一次" = "The note changed in the meantime. Go back to the assistant and write it again.";
 "笔记设置" = "Notes settings";

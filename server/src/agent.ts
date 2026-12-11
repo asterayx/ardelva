@@ -502,7 +502,7 @@ export class UserAgent extends DurableObject<Env> {
       try { await this.notes.purgeExpired(); } catch (e) { console.error("trash", e); }
       try { this.tables.purgeExpired(); } catch (e) { console.error("tables trash", e); }
       let nextNoteChats: number | null = null;
-      try { nextNoteChats = this.purgeStaleNoteChats(); } catch (e) { console.error("note chats", e); nextNoteChats = Date.now() + 3600_000; }
+      try { nextNoteChats = this.trashStaleNoteChats(); } catch (e) { console.error("note chats", e); nextNoteChats = Date.now() + 3600_000; }
       await pdf;
       const nextPdf = this.notes.pdfExports?.nextDueAt() ?? null;
       const nextTask = this.store.nextTaskTime();
@@ -538,11 +538,17 @@ export class UserAgent extends DurableObject<Env> {
     this.emit({ type: "conversation_deleted", convId: id });
   }
 
-  /// 笔记助理栏里的对话多少天没动过就删掉（NOTE_CHAT_RETENTION_DAYS，见 noteChats.ts）；返回下一个到期的时间
-  private purgeStaleNoteChats(): number | null {
+  /// 笔记助理栏里的对话多少天没动过就放进回收站（NOTE_CHAT_RETENTION_DAYS，见 noteChats.ts）：内容、附件、记忆都不动，
+  /// 只是列表里看不见，可以恢复；返回下一个到期的时间
+  private trashStaleNoteChats(): number | null {
     const busy = (id: string) => this.store.run(id)?.state === "running" || this.store.queued(id).length > 0;
     const { due, next } = staleNoteChats(this.store.conversations(), Date.now(), noteChatRetentionDays(this.env), busy);
-    for (const id of due) this.removeConversation(id);
+    const now = Date.now();
+    for (const id of due) {
+      this.store.setConversationTrashed(id, now);
+      // 各端按「删除」把它从列表里去掉（旧版本 App 也认得）；数据还在服务器上
+      this.emit({ type: "conversation_deleted", convId: id });
+    }
     return next;
   }
 
@@ -884,10 +890,13 @@ export class UserAgent extends DurableObject<Env> {
       if (seg.length === 1) {
         if (m === "GET") {
           const runs = new Map(this.store.runs().map((r) => [r.convId, r]));
-          return json(this.store.conversations().map((c) => {
+          // ?trashed=1：回收站里的对话，带上自动清理的天数（界面上的说明用）
+          const trashed = url.searchParams.get("trashed") === "1";
+          const list = this.store.conversations({ trashed }).map((c) => {
             const last = this.store.lastMessage(c.id);
             return { ...c, preview: last?.text.slice(0, 80) ?? "", run: runs.get(c.id) ?? null };
-          }));
+          });
+          return json(trashed ? { days: noteChatRetentionDays(this.env), conversations: list } : list);
         }
         if (m === "POST") {
           const body = await req.json<{ id?: string; title?: string }>().catch(() => ({} as { id?: string; title?: string }));
@@ -905,10 +914,16 @@ export class UserAgent extends DurableObject<Env> {
         }
         if (m === "PATCH") {
           if (!conv) return fail("对话不存在", 404);
-          const body = await req.json<{ title?: string }>();
+          const body = await req.json<{ title?: string; trashed?: boolean }>();
           if (body.title) {
             this.store.renameConversation(id, body.title);
             this.emit({ type: "conversation", conversation: this.store.conversation(id) });
+          }
+          // 从回收站恢复（或放进回收站）
+          if (typeof body.trashed === "boolean") {
+            this.store.setConversationTrashed(id, body.trashed ? Date.now() : null);
+            if (body.trashed) this.emit({ type: "conversation_deleted", convId: id });
+            else this.emit({ type: "conversation", conversation: this.store.conversation(id) });
           }
           return json({ ok: true });
         }

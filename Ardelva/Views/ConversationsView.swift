@@ -140,10 +140,14 @@ struct ConversationsView: View {
                     Text("全部").tag("all")
                     Text("随心聊").tag("home")
                     Text("笔记里").tag("note")
+                    if cloud.api != nil { Text("回收站").tag("trash") }
                 }
                 .pickerStyle(.segmented)
                 .listRowSeparator(.hidden)
                 .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 6, trailing: 16))
+                if filter == "trash" {
+                    ConversationTrashSection(query: query)
+                } else {
                 ForEach(groups, id: \.label) { g in
                     Section {
                         ForEach(g.items) { c in
@@ -163,12 +167,15 @@ struct ConversationsView: View {
                         Text(g.label).appFont(.caption).foregroundStyle(Theme.tertiaryInk)
                     }
                 }
+                }
             }
             .listStyle(.plain)
             .confirmDeleteConversations($deleting)
             .searchable(text: $query, prompt: "搜标题、内容或笔记名")
             .overlay {
-                if store.conversations.isEmpty {
+                if filter == "trash" {
+                    EmptyView()
+                } else if store.conversations.isEmpty {
                     ContentUnavailableView {
                         Label {
                             Text("还没有对话").appFont(.title3, .serif, weight: .semibold)
@@ -209,6 +216,118 @@ struct ConversationsView: View {
         if let d = cal.dateComponents([.day], from: cal.startOfDay(for: date), to: cal.startOfDay(for: .now)).day, d < 7 { return String(localized: "最近 7 天") }
         if cal.isDate(date, equalTo: .now, toGranularity: .year) { return date.formatted(.dateTime.month(.wide)) }
         return date.formatted(.dateTime.year())
+    }
+}
+
+/// 对话的回收站（云端）：笔记助理栏里多天没动过的对话自动放进来（服务器 NOTE_CHAT_RETENTION_DAYS），内容都在。
+/// 可以恢复（回到对话列表）或彻底删除；在对话里再说话也会自动恢复
+private struct ConversationTrashSection: View {
+    let query: String
+    @Environment(AppStore.self) private var store
+    @Environment(CloudSession.self) private var cloud
+    @State private var list: [CloudConversationSummary]?
+    @State private var days = 0
+    @State private var errorText: String?
+    @State private var deleting: CloudConversationSummary?
+
+    private var shown: [CloudConversationSummary] {
+        let q = query.trimmingCharacters(in: .whitespaces).lowercased()
+        return (list ?? []).filter { c in
+            q.isEmpty || "\(c.title) \(c.preview ?? "") \(c.subject?.path ?? "")".lowercased().contains(q)
+        }
+    }
+
+    var body: some View {
+        Section {
+            if days > 0 {
+                Text("笔记助理栏里 \(days) 天没动过的对话会自动放到这里，内容都还在。点「恢复」回到对话列表，打开后再说话也会自动恢复。")
+                    .appFont(.footnote)
+                    .foregroundStyle(Theme.secondaryInk)
+                    .listRowSeparator(.hidden)
+            }
+            if let errorText {
+                Text(errorText).appFont(.footnote).foregroundStyle(.red)
+            }
+            if list != nil && shown.isEmpty {
+                Group {
+                    if query.isEmpty { Text("回收站是空的") } else { Text("没有找到") }
+                }
+                .appFont(.subheadline)
+                .foregroundStyle(Theme.tertiaryInk)
+            }
+            ForEach(shown, id: \.id) { c in
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(c.title.isEmpty ? String(localized: "新对话") : c.title)
+                        .appFont(.body, weight: .medium)
+                        .foregroundStyle(Theme.ink)
+                        .lineLimit(1)
+                    if let s = c.subject {
+                        Label(NotePaths.baseName(s.path).replacingOccurrences(of: ".md", with: ""), systemImage: "doc.text")
+                            .appFont(.caption)
+                            .foregroundStyle(Theme.tertiaryInk)
+                            .lineLimit(1)
+                    }
+                    HStack(spacing: 16) {
+                        Button("恢复", systemImage: "arrow.uturn.backward") { restore(c) }
+                        Button("彻底删除", systemImage: "trash", role: .destructive) { deleting = c }
+                            .foregroundStyle(.red)
+                    }
+                    .buttonStyle(.borderless)
+                    .appFont(.subheadline)
+                    .padding(.top, 2)
+                }
+                .padding(.vertical, 4)
+                .contextMenu {
+                    Button("恢复", systemImage: "arrow.uturn.backward") { restore(c) }
+                    Button("彻底删除", systemImage: "trash", role: .destructive) { deleting = c }
+                }
+            }
+        }
+        .task(id: store.conversations.count) { await load() }
+        .confirmationDialog("删除这个对话？", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                if let c = deleting { remove(c) }
+                deleting = nil
+            }
+        } message: {
+            Text("对话里的附件和生成的文件也会一起删除，无法恢复。")
+        }
+    }
+
+    private func load() async {
+        guard let api = cloud.api else { return }
+        do {
+            let r = try await api.request("GET", "/conversations?trashed=1", as: CloudTrashedConversations.self)
+            list = r.conversations
+            days = r.days
+            errorText = nil
+        } catch {
+            errorText = error.localizedDescription
+        }
+    }
+
+    private func restore(_ c: CloudConversationSummary) {
+        act(c) { api in
+            try await api.perform("PATCH", "/conversations/" + c.id.uuidString, body: CloudConversationPatch(trashed: false))
+            // 回到对话列表：服务器会发 conversation 事件；这里再同步一次，断线时也能马上看到
+            await cloud.syncConversations()
+        }
+    }
+
+    private func remove(_ c: CloudConversationSummary) {
+        act(c) { api in try await api.perform("DELETE", "/conversations/" + c.id.uuidString) }
+    }
+
+    private func act(_ c: CloudConversationSummary, _ fn: @escaping (CloudAPI) async throws -> Void) {
+        guard let api = cloud.api else { return }
+        Task {
+            do {
+                try await fn(api)
+                list?.removeAll { $0.id == c.id }
+            } catch {
+                errorText = error.localizedDescription
+            }
+        }
     }
 }
 
