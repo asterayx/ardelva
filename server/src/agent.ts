@@ -7,6 +7,7 @@ const sessionIdleDays = (env: Env) => { const n = Number(env.SESSION_IDLE_DAYS ?
 import type { ChatMessage, DeviceRef, Env, OutputFile, Provider, RunLog, ScheduledTask, UserConfig } from "./types";
 import { emptyConfig, newMessage } from "./types";
 import { Store } from "./store";
+import { noteChatRetentionDays, staleNoteChats } from "./noteChats";
 import { defaultModelsFromEnv, defaultSearchMCPEnabled } from "./defaults";
 import { Runner } from "./runner";
 import { SecretBox, sendPush } from "./secure";
@@ -500,6 +501,8 @@ export class UserAgent extends DurableObject<Env> {
       try { await this.mail.checkIfDue(); } catch (e) { console.error("mail", e); }
       try { await this.notes.purgeExpired(); } catch (e) { console.error("trash", e); }
       try { this.tables.purgeExpired(); } catch (e) { console.error("tables trash", e); }
+      let nextNoteChats: number | null = null;
+      try { nextNoteChats = this.purgeStaleNoteChats(); } catch (e) { console.error("note chats", e); nextNoteChats = Date.now() + 3600_000; }
       await pdf;
       const nextPdf = this.notes.pdfExports?.nextDueAt() ?? null;
       const nextTask = this.store.nextTaskTime();
@@ -517,12 +520,30 @@ export class UserAgent extends DurableObject<Env> {
       // 上面这些做的时候可能来了新消息（schedule() 把 alarm 设成了现在）：不能把它推后，否则对话一直停在「准备中」
       if (this.store.runs().some((r) => r.state === "running")) { await this.ctx.storage.setAlarm(Date.now()); return; }
       const due = Math.min(nextTask ?? Infinity, nextCal ?? Infinity, nextMeeting ?? Infinity, nextMail ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
-        nextMaint ?? Infinity, nextTrash ?? Infinity, nextTables ?? Infinity, nextAudio ?? Infinity);
+        nextMaint ?? Infinity, nextTrash ?? Infinity, nextTables ?? Infinity, nextAudio ?? Infinity, nextNoteChats ?? Infinity);
       const cur = await this.ctx.storage.getAlarm();
       if (due === Infinity) return; // 没有到期的事：不设（这期间别处设的 alarm 保留）
       const next = Math.max(Date.now() + 1000, due);
       await this.ctx.storage.setAlarm(cur != null && cur < next ? Math.max(cur, Date.now()) : next);
     }
+  }
+
+  /// 删除对话：中断任务，删消息、附件和生成的文件，忘掉从它提取的记忆，通知各端
+  private removeConversation(id: string) {
+    this.runner.cancel(id);
+    const msgs = [...this.store.messages(id), ...this.store.queued(id)];
+    this.store.deleteConversation(id);
+    this.ctx.waitUntil(this.deleteBlobs(msgs));
+    this.memory.forgetConversation(id);
+    this.emit({ type: "conversation_deleted", convId: id });
+  }
+
+  /// 笔记助理栏里的对话多少天没动过就删掉（NOTE_CHAT_RETENTION_DAYS，见 noteChats.ts）；返回下一个到期的时间
+  private purgeStaleNoteChats(): number | null {
+    const busy = (id: string) => this.store.run(id)?.state === "running" || this.store.queued(id).length > 0;
+    const { due, next } = staleNoteChats(this.store.conversations(), Date.now(), noteChatRetentionDays(this.env), busy);
+    for (const id of due) this.removeConversation(id);
+    return next;
   }
 
   /// 删除对话时一并删除 R2 里的附件和生成的文件
@@ -892,12 +913,7 @@ export class UserAgent extends DurableObject<Env> {
           return json({ ok: true });
         }
         if (m === "DELETE") {
-          this.runner.cancel(id);
-          const msgs = [...this.store.messages(id), ...this.store.queued(id)];
-          this.store.deleteConversation(id);
-          this.ctx.waitUntil(this.deleteBlobs(msgs));
-          this.memory.forgetConversation(id);
-          this.emit({ type: "conversation_deleted", convId: id });
+          this.removeConversation(id);
           return json({ ok: true });
         }
       }
