@@ -8,6 +8,9 @@ import { toWavWithLevel } from "./voice";
 import { t } from "./i18n";
 import { shell, shellInvoke } from "./shell";
 
+/// Windows 版在壳里录音（麦克风 + 电脑播放的声音）；Android 等其他壳和浏览器一样用网页录音
+const nativeRecorder = shell?.platform === "windows";
+
 export interface Meeting {
   id: string;
   eventKey: string | null;
@@ -170,7 +173,7 @@ export const useRecorder = create<RecorderState>((set, get) => ({
 
   start: async (m, withSystem) => {
     if (get().meetingId) return;
-    if (shell) { await nativeStart(m, withSystem); return; }
+    if (nativeRecorder) { await nativeStart(m, withSystem); return; }
     set({ error: null });
     if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") throw new Error(t("这个浏览器不能录音"));
     let mic: MediaStream;
@@ -216,7 +219,7 @@ export const useRecorder = create<RecorderState>((set, get) => ({
 
   stop: async () => {
     if (!get().meetingId) return;
-    if (shell) { applyNative(await shellInvoke<NativeStatus>("shell_record_stop")); return; }
+    if (nativeRecorder) { applyNative(await shellInvoke<NativeStatus>("shell_record_stop")); return; }
     const t = tracks;
     tracks = [];
     await Promise.all(t.map((x) => x.stop()));
@@ -334,7 +337,7 @@ async function nativeStart(m: Meeting, withSystem: boolean) {
 }
 
 // 网页刷新后接上壳里还在进行的录音
-if (shell) void pollNative();
+if (nativeRecorder) void pollNative();
 
 /// 0:03:12
 export function elapsed(ms: number): string {
