@@ -69,7 +69,7 @@ const DESCRIPTION = `在隔离的 Python 3 沙箱（Linux 容器）里运行代�
 - 要交给用户的文件（图表、表格、报告）保存到 output/，例如 plt.savefig('output/chart.png')、df.to_excel('output/结果.xlsx', index=False)。运行结束后 output/ 里新增或修改的文件会自动发给用户（最多 10 个，每个不超过 20 MB）。
 - 已安装 numpy、pandas、matplotlib、seaborn、scipy、openpyxl、xlrd、tabulate、pymupdf（读写 PDF）、Pillow、python-pptx（读写 PPT）、python-docx（读写 Word）、PyYAML。matplotlib 已配置中文字体（Noto Sans CJK），可以直接用中文标题和坐标轴标签，不需要再设置字体。
 - 用 print 输出需要看的结果；输出过长会被截断，大表格请先汇总，或只打印 head() / describe()。
-- 每次调用都是新的 Python 进程，变量不会保留；同一对话里的文件会保留一段时间（沙箱约 10 分钟无操作后回收，文件随之清空），需要在后续调用里复用的中间结果请写到文件。
+- 每次调用都是新的 Python 进程，变量和 import 都不会保留（re、os、sys、json、math、csv、glob 已经预先导入，其他模块每次都要自己 import）；同一对话里的文件会保留一段时间（沙箱约 10 分钟无操作后回收，文件随之清空），需要在后续调用里复用的中间结果请写到文件。
 - 用 skill_load 加载的技能，文件在 skills/<技能文件夹>/ 下，可以直接运行里面的脚本（subprocess 调 python3）、读模板和 Logo。
 - 沙箱不能联网，不能 pip install。`;
 
@@ -89,6 +89,20 @@ export function sandboxTool(env: Env, getSandbox: SandboxGetter = defaultSandbox
     untrusted: false,
     run: (args, ctx) => runPython(args, ctx, getSandbox(ctx.env, sandboxName(ctx.userId, ctx.convId))),
   };
+}
+
+/// 每次运行前预先导入的常用标准库：模型常以为上一次调用的 import 还在（NameError: name 're' is not defined）
+const PRELUDE = "import re, os, sys, json, math, csv, glob\n";
+
+/// 加上预先导入的一行；from __future__ 必须在最前面，有它时不加
+export function withPrelude(code: string): { code: string; offset: number } {
+  return /^\s*from\s+__future__\s+import/m.test(code) ? { code, offset: 0 } : { code: PRELUDE + code, offset: 1 };
+}
+
+/// 报错里指向这次代码的行号减去预先导入的行，和模型写的代码对得上
+export function shiftTraceback(stderr: string, offset: number): string {
+  if (!offset) return stderr;
+  return stderr.replace(/(File "[^"]*\/\.runs\/[^"]*\.py", line )(\d+)/g, (_, head: string, n: string) => head + Math.max(1, Number(n) - offset));
 }
 
 async function runPython(args: Record<string, unknown>, ctx: ToolContext, box: SandboxHandle): Promise<ToolOutput> {
@@ -147,7 +161,9 @@ async function runPython(args: Record<string, unknown>, ctx: ToolContext, box: S
     ctx.signal.addEventListener("abort", onAbort, { once: true });
     let result: RunResult;
     try {
-      result = await box.runPython(runId, code, timeout);
+      const prepared = withPrelude(code);
+      result = await box.runPython(runId, prepared.code, timeout);
+      result = { ...result, stderr: shiftTraceback(result.stderr, prepared.offset) };
     } finally {
       ctx.signal.removeEventListener("abort", onAbort);
     }

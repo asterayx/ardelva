@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { ToolContext } from "../src/tool";
 import { emptyConfig, type Attachment, type Env, type OutputFile } from "../src/types";
-import { sandboxTool, sandboxName, pickAttachments, mimeType, type RunResult, type SandboxEntry, type SandboxHandle } from "../src/tools/sandbox";
+import { sandboxTool, sandboxName, pickAttachments, mimeType, withPrelude, shiftTraceback, type RunResult, type SandboxEntry, type SandboxHandle } from "../src/tools/sandbox";
 import { serverTools } from "../src/tools";
 import { withApiSink } from "../src/apilog";
 import type { ApiCall } from "../src/protocol";
@@ -136,7 +136,7 @@ test("pickAttachments：同名保留最新、最多 10 个、文件名不能带�
 
 test("收集 output/ 里新增和修改的文件，带正确的 MIME", async () => {
   const box = new FakeSandbox((b, code, timeout) => {
-    assert.equal(code, "import matplotlib");
+    assert.equal(code, "import re, os, sys, json, math, csv, glob\nimport matplotlib"); // 预先导入常用标准库
     assert.equal(timeout, 60);
     b.put("/workspace/output/chart.png", new Uint8Array([137, 80, 78, 71]));
     b.put("/workspace/output/sub/结果.xlsx", "xlsx");
@@ -244,4 +244,15 @@ test("每次运行记一条沙盒调用统计：冷 / 热启动、状态、输�
   assert.equal(calls[0].bytesIn, 6);
   assert.match(calls[1].error!, /退出码 1：NameError: x/);
   assert.match(calls[2].error!, /启动失败：no capacity/);
+});
+
+test("run_python：每次预先导入常用标准库，报错的行号对得上模型写的代码", () => {
+  const p = withPrelude("note = re.sub(r'a', 'b', 'abc')\nprint(note)");
+  assert.equal(p.offset, 1);
+  assert.match(p.code, /^import re, os, sys, json, math, csv, glob\nnote = re\.sub/);
+  // from __future__ 必须在最前面：不加
+  assert.deepEqual(withPrelude("from __future__ import annotations\nx = 1"), { code: "from __future__ import annotations\nx = 1", offset: 0 });
+  const err = 'Traceback (most recent call last):\n  File "/workspace/.runs/c7e8.py", line 140, in <module>\n  File "/usr/lib/python3/re.py", line 9, in sub\nNameError';
+  assert.equal(shiftTraceback(err, 1), 'Traceback (most recent call last):\n  File "/workspace/.runs/c7e8.py", line 139, in <module>\n  File "/usr/lib/python3/re.py", line 9, in sub\nNameError');
+  assert.equal(shiftTraceback(err, 0), err);
 });
