@@ -1441,7 +1441,7 @@
 "近期状态" = "Current status";
 "返回 Google 搜索结果。" = "Returns Google search results.";
 "还剩 %lld 天" = "%lld days left";
-"还有 %lld 段在上传" = "%lld segments still uploading";
+"还有 %lld 段在上传" = "Still uploading: %lld";
 "还有 %lld 项" = "%lld more";
 "还没收到电脑播放的声音。会议里已经有人说话的话，请在「系统设置 → 隐私与安全性 → 屏幕与系统录音」的「仅系统录音」里打开 Ardelva 录音助手，然后停止再重新开始录音。" = "No audio from your computer yet. If people have already spoken in the meeting, turn on Ardelva Recorder under \"System Audio Recording Only\" in System Settings → Privacy & Security → Screen & System Audio Recording, then stop and start recording again.";
 "还没有%@服务" = "No %@ services yet";
