@@ -131,6 +131,8 @@ struct MessageContext: Codable, Hashable {
     /// 在表格页的助理面板里发的：哪张表、哪个视图、勾选的行（服务器附上表结构和数据，见 server/src/tables/index.ts 的 contextFor）
     struct TableRef: Codable, Hashable { var id: String; var name: String; var view: String?; var rows: [String]? }
     var table: TableRef?
+    /// 手帐里随心聊的一条交给助理时用户挑的素材：首页那几句话（用户消息的 id）。给了（哪怕是空的）服务器就只附这些问答
+    var chats: [String]?
 }
 
 /// 对话关联的笔记（在笔记旁边或首页开始的对话）

@@ -302,6 +302,25 @@ final class NotesStore {
         return .init(id: r.note.id, path: r.note.path)
     }
 
+    /// 手帐里能当素材的一条：首页说的那句话（id 是那条用户消息）、所在对话、已经写成的页面（→ [[页面]]）
+    struct JotChat: Decodable, Identifiable, Hashable {
+        var id: String
+        var convId: String
+        var title: String
+        var time: String?
+        var text: String
+        var links: [String]
+    }
+
+    /// 这篇手帐里能当素材的随心聊条目（写成博客、转成页面、并入前挑）。id 是服务器的笔记 id
+    func journalChats(noteId: String) async throws -> [JotChat] {
+        guard let api = cloudAPI else { throw CloudError.notConfigured }
+        struct R: Decodable { var items: [JotChat] }
+        let q = noteId.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed.subtracting(CharacterSet(charactersIn: "&=+?"))) ?? noteId
+        let r: R = try await api.request("GET", "/notes/journal/chats?id=\(q)")
+        return r.items
+    }
+
     /// 快速添加的待办记进今天手帐的「随手记」（「- [ ] 事项 📅 日期」），返回记到的那篇
     /// 返回写进去的那一行的到期日（规则认不出的日期由服务器问模型，所以要看服务器写了什么）；
     /// due 和服务器都没认出日期时用 defaultDue（今天页：今天）

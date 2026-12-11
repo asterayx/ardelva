@@ -594,6 +594,8 @@ struct NoteDetailView: View {
         var prompt: String? = nil
         var output: String? = nil
         var anchor: NoteAnchor? = nil
+        /// 手帐里一条的「转成页面 / 并入… / 写成博客」：助理面板先让你挑素材再发出
+        var jot: JotAction? = nil
     }
 
     /// 点 ✨（选中文字的菜单、键盘上方的工具条，或单独一行写「@ai 指令」回车）：打开助理，记下选区 / 光标，回答写回这里
@@ -626,7 +628,7 @@ struct NoteDetailView: View {
     private func jotAction(_ a: JotAction, _ item: String) {
         save()
         showJots = false
-        agent = AgentRequest(selection: item, text: text, prompt: a.prompt(item, lang: notes.lang, blogFolder: NotePages.defaultFolder(templateContent: "---\ntype: 博客\n---\n", lang: notes.lang, exists: { notes.existsUnder($0) }) ?? "Blog"), output: "note")
+        agent = AgentRequest(selection: item, text: text, prompt: a.prompt(item, lang: notes.lang, blogFolder: NotePages.defaultFolder(templateContent: "---\ntype: 博客\n---\n", lang: notes.lang, exists: { notes.existsUnder($0) }) ?? "Blog"), output: "note", jot: a)
     }
 
 
@@ -651,6 +653,7 @@ struct NoteDetailView: View {
                               onTag: { t in save(); nav.append(.tags(t)) },
                               onSelection: { cursor = $0.location; selection = $0 },
                               onAI: { r, instruction in openAgent(r, instruction: instruction) },
+                              onJot: { kind, item in if let a = JotAction(rawValue: kind) { jotAction(a, item) } },
                               onSaved: { saved in
                                   lastSaved = saved
                                   let f = String(Self.frontmatter(saved))
@@ -775,7 +778,7 @@ struct NoteDetailView: View {
             if let c = pendingChange { pendingChange = nil; change = c }
         }) { a in
             NoteAgentSheet(path: path, selection: a.selection, text: a.text, initialPrompt: a.prompt, initialOutput: a.output,
-                           anchor: a.anchor, onAnswer: a.anchor == nil ? nil : { t in answered(t, anchor: a.anchor) })
+                           jot: a.jot, anchor: a.anchor, onAnswer: a.anchor == nil ? nil : { t in answered(t, anchor: a.anchor) })
                 .presentationDetents([.medium, .large])
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
