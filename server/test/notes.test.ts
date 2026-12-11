@@ -949,3 +949,34 @@ test("历史版本：保存时精简，最近的全留；合并基准被精简�
     Date.now = realNow;
   }
 });
+
+test("随心聊的一条交给助理（写成博客）：附上它所在的整次对话，其他几问也一并标出", async () => {
+  const t0 = Date.now() - 3600_000;
+  const msg = (role: "user" | "assistant", text: string, at: number, home = true) =>
+    ({ id: String(at), role, text, toolCalls: [], isError: false, isNote: false, createdAt: at, context: role === "user" && home ? { source: "home" as const } : null });
+  const messages = [
+    msg("user", "你认为 AI Gateway 做语义分析，或者用一个嵌入式模型，有价值吗？", t0),
+    msg("assistant", "有价值：可以按数据分级路由，L0 到 L3。", t0 + 1),
+    msg("user", "我的场景包括企业内部 agent 外出，\n以及放到我私有部署前端。", t0 + 420_000),
+    msg("assistant", "那网关要收口所有 MCP 调用。", t0 + 420_001),
+  ];
+  const conv = { id: "C1", title: "AI Gateway", createdAt: t0, updatedAt: t0 };
+  const homeMessages = () => messages.filter((m) => m.role === "user").map((m) => ({ text: m.text, createdAt: m.createdAt, convId: "C1" }));
+  const { s } = service({ homeMessages, conversation: (id) => (id === "C1" ? { conv, messages } : null) });
+  const j = await s.saveMd({ path: "日记/2026-12-11.md", baseRev: 0, content: "# 今天\n\n## 随心聊\n\n- 13:00 你认为 AI Gateway 做语义分析，或者用一个嵌入式模型，有价值吗？ → [[旧博客]]\n" }, null);
+  const note = { id: j.note.id, path: j.note.path };
+
+  // 手帐里的这一条（带时间、后来加的链接）对上首页那句话
+  const c = s.contextFor({ note, output: "note", selection: "13:00 你认为 AI Gateway 做语义分析，或者用一个嵌入式模型，有价值吗？ → [[旧博客]]" }, []);
+  assert.match(c, /<conversation title="AI Gateway">/);
+  assert.match(c, /（选中的这一条）\n你认为 AI Gateway/);
+  assert.match(c, /\[助理\]\n那网关要收口所有 MCP 调用。/);
+  assert.match(c, /还问了 1 条/);
+  // 多行的消息：手帐里接成一行也对得上
+  assert.match(s.contextFor({ note, selection: "13:07 我的场景包括企业内部 agent 外出，\n以及放到我私有部署前端。" }, []), /<conversation/);
+  // 只认出了第一段：按开头对上
+  assert.match(s.contextFor({ note, selection: "13:07 我的场景包括企业内部 agent 外出，" }, []), /<conversation/);
+  // 手写的随手记、普通选中的文字：不附对话
+  assert.doesNotMatch(s.contextFor({ note, selection: "下午三点约了王总" }, []), /<conversation/);
+  assert.doesNotMatch(s.contextFor({ note, selection: "AI" }, []), /<conversation/);
+});

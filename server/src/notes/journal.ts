@@ -20,6 +20,12 @@ export const journalHeadings = (lang: NoteLang) => (lang === "en" ? { jot: JOT_H
 const TRIVIAL = /^(好的?|好吧|嗯+|哦+|噢+|行|可以|收到|知道了|明白了?|谢谢(你|啦)?|多谢|辛苦了|ok(ay)?|thanks?( you)?|thx|👍|🙏)[\s!！。.~～]*$/i;
 export const worthJotting = (t: string) => !!t.trim() && !TRIVIAL.test(t.trim());
 
+/// 随心聊一条和首页那句原话比较用的样子：去掉开头的时间、后来加上的「→ [[页面]]」，空白合并。
+/// 手帐里的一条（多行的接在一起）和对话里的用户消息得到同一个结果，就是同一句话
+export function jotKey(text: string): string {
+  return text.replace(/^\s*\d{1,2}:\d{2}\s+/, "").replace(/\s*→\s*\[\[[^\]\n]*\]\]/g, "").replace(/\s+/g, " ").trim();
+}
+
 
 /// 「## 随手记」（或别的标题）这一节的范围（标题行的下一行到下一个同级或更高级标题之前）；没有这一节为 null。偏移是字符下标
 export function jotSection(md: string, heading = JOT_HEADING): { headingEnd: number; end: number } | null {
