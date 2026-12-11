@@ -18,6 +18,9 @@ import { filterCalEvents, parseCalQuery, type CalQuery, type CalQueryEvent } fro
 import { defaultTemplates, formatDate, insertTemplate, renderTemplate, type DateParts } from "../src/notes/template";
 import { stripTypeKeys } from "../src/notes/pagetypes";
 import type { NoteLang } from "../src/notes/lang";
+import { appendJot, appendJotItem, journalItems, jotKey, withChatSection, worthJotting } from "../src/notes/journal";
+import { sectionText } from "../src/memory/pages";
+import { sha256Hex } from "./sha256";
 
 type Task = NoteTask & { path: string };
 
@@ -79,6 +82,22 @@ export const methods = {
     insertTemplate(current, at, { text: rendered.text, cursor: rendered.cursor ?? null }),
   /// 某种语言的默认模板（每种页面类型一个）
   "template.defaults": (lang: NoteLang) => defaultTemplates(lang),
+
+  // MARK: 手帐的随手记 / 随心聊（src/notes/journal.ts）
+  "journal.worthJotting": (text: string) => worthJotting(text),
+  "journal.jotKey": (text: string) => jotKey(text),
+  "journal.items": (md: string) => journalItems(md),
+  "journal.append": (md: string, text: string, time: string, heading: string, lang: NoteLang) => appendJot(md, text, time, heading, lang),
+  "journal.appendItem": (md: string, item: string, heading: string, lang: NoteLang) => appendJotItem(md, item, heading, lang),
+  "journal.withChatSection": (md: string) => withChatSection(md),
+
+  // MARK: 记忆对应的小节（src/memory/pages.ts）
+  "memory.sectionText": (md: string, anchor: string) => sectionText(md, anchor),
+  /// 和服务器的 sectionHash 同一个算法（那边是异步的 crypto.subtle，这里同步算）
+  "memory.sectionHash": (md: string, anchor: string) => {
+    const t = sectionText(md, anchor);
+    return t === null ? null : sha256Hex(t.replace(/\s+/g, " ").trim()).slice(0, 16);
+  },
 } satisfies Record<string, (...args: never[]) => unknown>;
 
 export type CoreMethod = keyof typeof methods;

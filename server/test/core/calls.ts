@@ -85,4 +85,34 @@ export function templateCalls(): Call[] {
   return calls;
 }
 
-export const allCalls = (): Call[] => [...todoCalls(), ...structureCalls(), ...propertiesCalls(), ...calqueryCalls(), ...templateCalls()];
+export function journalCalls(): Call[] {
+  const calls: Call[] = [];
+  const daily = defaultTemplates("zh")[0].content, dailyEn = defaultTemplates("en")[0].content;
+  const pages = [
+    "", "# 今天\n", daily, dailyEn,
+    "## 随手记\n\n- 09:00 第一条\n  接着写\n- [ ] 待办不算\n\n## 明天\n- 事\n",
+    "## Jottings\n\n- 10:00 hi → [[Page]]\n\n## Quick chat\n\n- 10:05 hello\n",
+    "## 对话记\n- 08:00 旧名字的小节\n```\n## 随手记\n- 代码块里的不算\n```\n",
+  ];
+  for (const md of pages) {
+    calls.push(["journal.items", [md]], ["journal.withChatSection", [md]]);
+    for (const lang of ["zh", "en"]) {
+      for (const heading of ["随手记", "随心聊", "Jottings", "Quick chat"]) {
+        calls.push(["journal.append", [md, "新的一条\r\n第二行", "12:34", heading, lang]], ["journal.appendItem", [md, "- [ ] 事项 📅 2026-12-10", heading, lang]]);
+      }
+    }
+  }
+  for (const t of ["好的", "OK!", "谢谢你", "帮我订明天的机票", "", "  ", "09:15 说过的话 → [[页面]]", "多  个\n空白"]) calls.push(["journal.worthJotting", [t]], ["journal.jotKey", [t]]);
+  return calls;
+}
+
+export function memoryCalls(): Call[] {
+  const fx = fixture("memory-section-hash");
+  const calls: Call[] = [];
+  for (const c of fx.cases) calls.push(["memory.sectionText", [c.md, c.anchor]], ["memory.sectionHash", [c.md, c.anchor]]);
+  return calls;
+}
+
+export const allCalls = (): Call[] => [
+  ...todoCalls(), ...structureCalls(), ...propertiesCalls(), ...calqueryCalls(), ...templateCalls(), ...journalCalls(), ...memoryCalls(),
+];

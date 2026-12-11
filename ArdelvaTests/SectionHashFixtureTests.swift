@@ -2,6 +2,8 @@ import XCTest
 @testable import Ardelva
 
 final class SectionHashFixtureTests: XCTestCase {
+    override func tearDown() { XCTAssertNil(JSCore.lastError) }
+
     func testSectionHash() throws {
         let fx = try fixture("memory-section-hash")
         let cases = list(fx["cases"])

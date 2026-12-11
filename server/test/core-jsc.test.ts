@@ -42,3 +42,17 @@ test("出错不会抛到 App：未知方法、参数不是 JSON、函数里出�
   assert.match(unknown.error ?? "", /unknown method/);
   assert.ok(thrown.error, "参数不对时回 error");
 });
+
+test("同步的 SHA-256 和 crypto.subtle 一样；小节哈希和服务器（对照用例）一样", async () => {
+  const { sha256Hex: sync, utf8 } = await import("../core/sha256");
+  const { sha256Hex: subtle } = await import("../src/notes/paths");
+  const samples = ["", "abc", "中文 👨‍👩‍👧 mixed", "a".repeat(55), "a".repeat(56), "a".repeat(64), "a".repeat(1000), "\ud800 lone"];
+  for (const s of samples) {
+    assert.deepEqual([...utf8(s)], [...new TextEncoder().encode(s)], JSON.stringify(s));
+    assert.equal(sync(s), await subtle(s), JSON.stringify(s.slice(0, 20)));
+  }
+  const { readFileSync } = await import("node:fs");
+  const fx = JSON.parse(readFileSync(new URL("./fixtures/memory-section-hash.json", import.meta.url), "utf8"));
+  const got = runCore(fx.cases.map((c: { md: string; anchor: string }) => ["memory.sectionHash", [c.md, c.anchor]]));
+  fx.cases.forEach((c: { name: string; hash: string | null }, i: number) => assert.equal(got[i].ok, c.hash, c.name));
+});

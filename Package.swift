@@ -27,6 +27,8 @@ let package = Package(
                 "Notes/NoteProperties.swift",
                 "Notes/NoteCalendarQuery.swift",
                 "Notes/NoteTemplates.swift",
+                "Notes/NoteJournal.swift",
+                "Memory/SectionHash.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
@@ -41,6 +43,8 @@ let package = Package(
                 "PropertiesFixtureTests.swift",
                 "CalendarQueryFixtureTests.swift",
                 "TemplateFixtureTests.swift",
+                "SectionHashFixtureTests.swift",
+                "JournalTests.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
