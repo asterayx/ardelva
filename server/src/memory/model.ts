@@ -125,12 +125,22 @@ export interface PendingOp {
   convID: string | null;
   /// 服务端新增：给用户看的说明（update / delete 显示原内容）
   detail?: string;
-  /// memory：个人记忆的修改；page：页面修改建议。没有时按 memory
-  kind?: "memory" | "page";
+  /// memory：个人记忆的修改；page：页面修改建议；speech：语音识别纠错（op 写成 { op: "speech", content: "错 → 对" }，旧客户端照常能显示）。没有时按 memory
+  kind?: "memory" | "page" | "speech";
+  speech?: SpeechFix;
   page?: PageSuggestion;
   preview?: PagePreview;
   /// kind = page：建议的目标笔记 id（创建时解析，读的时候重新核对；页面改名、移动不受影响）。找不到页面（包括要新建的）为 null
   noteId?: string | null;
+}
+
+/// 语音识别纠错：识别常把 right 听成 wrong。助理从对话里记下（用户说「转写里的 X → Y」），先待确认：
+/// 待确认时 right 已经放进识别热词、交给整理纪要的模型参考；确认后转写时直接把 wrong 换成 right
+export interface SpeechFix {
+  wrong: string;
+  right: string;
+  /// 确认的时间（待确认的没有）
+  at?: number;
 }
 
 /// 某篇笔记上的页面修改建议（GET /api/memory/suggestions/:noteId；页面上就地显示）

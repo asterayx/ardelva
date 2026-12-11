@@ -132,7 +132,7 @@ test("解析提取输出：个人记忆 + 页面修改建议，旧格式也认�
   assert.equal(p.pages.length, 2);
   assert.deepEqual(p.pages[0], { page: "华东机械", anchor: "联系人", action: "append", text: "- 王总离职了", newPage: null, reason: null });
   assert.equal(p.pages[1].newPage!.title, "李 雷");
-  assert.deepEqual(parseExtraction('{"operations":[]}', "UTC"), { ops: [], pages: [] });
+  assert.deepEqual(parseExtraction('{"operations":[]}', "UTC"), { ops: [], pages: [], speech: [] });
   assert.equal(expiresAt("2026-01-01", "UTC"), Date.parse("2026-01-02T00:00:00Z"));
   assert.equal(expiresAt("明天", "UTC"), null);
 });
@@ -530,4 +530,12 @@ test("页面修改建议按标题或别名找到已有的实体页", async () =>
   const pv = h.svc.previewPage({ page: "华东机械有限公司", anchor: "联系人", action: "append", text: "- 李经理", newPage: { type: "组织", title: "华东机械有限公司" } });
   assert.equal(pv.noteId, note.id);
   assert.equal(h.svc.previewPage({ page: "华东机械", anchor: "", action: "append", text: "- x" }).noteId, note.id);
+});
+
+test("解析提取输出：语音识别纠错（两边都有字、不一样，错误写法不超过 20 个字，同一个错误写法只留一条）", () => {
+  const out = parseExtraction(JSON.stringify({ operations: [], pages: [], speech: [
+    { wrong: "安德瓦", right: "Ardelva" }, { wrong: " 张伟 ", right: "章玮" }, { wrong: "安德瓦", right: "Ardelva2" },
+    { wrong: "一样", right: "一样" }, { wrong: "", right: "x" }, { wrong: "这是一整句话被改写了而不是识别错了的那种很长很长的内容", right: "短" },
+  ] }), "UTC");
+  assert.deepEqual(out?.speech, [{ wrong: "安德瓦", right: "Ardelva" }, { wrong: "张伟", right: "章玮" }]);
 });

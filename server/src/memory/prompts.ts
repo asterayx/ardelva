@@ -1,4 +1,4 @@
-import { MEMORY_CATEGORIES, type MemoryItem, type MemoryOp, type PageSuggestion } from "./model";
+import { MEMORY_CATEGORIES, type MemoryItem, type MemoryOp, type PageSuggestion, type SpeechFix } from "./model";
 
 // MARK: 字符串小工具（按 Unicode 码点计数，接近 Swift 的 Character）
 
@@ -101,6 +101,8 @@ ${personalRules}
    anchor 写要改的小节标题（例如「基本情况」「联系人」「进展」），action 一般用 append（追加一条），只有原文已经不对时才用 replace（替换整节正文）。
    text 写要写进页面的 Markdown（一条事实一行，用「- 」开头，不用写日期和来源，系统会补上）。用户说的和页面矛盾时，以用户的话为准写成建议。
 6. 宁缺毋滥：只是闲聊或一次性的问答，什么都不写。
+7. 语音识别纠错（speech）：用户告诉助理，语音识别（会议转写稿、录音、语音输入）把某个词写错了、应该是另一个写法时（例如「安德瓦 → Ardelva」「转写里的张伟其实是章玮」「把稿子里的 K8 改成 K8s」），每一对写一条：wrong 是识别出来的错误写法，right 是正确写法，都照用户的原话。
+   只记识别错误，不记用户自己打错的字、改写措辞、翻译。一次说了好几对就写好几条。这类纠正不要再写成个人记忆或页面修改建议。
 
 只输出一个 JSON 对象，不要输出其他文字、不要用代码块：
 {"operations":[
@@ -112,8 +114,11 @@ ${personalRules}
 "pages":[
   {"page":"客户/华东机械.md","anchor":"联系人","action":"append","text":"- 王总负责采购"},
   {"page":"李雷","anchor":"基本情况","action":"append","text":"- 在华东机械做采购经理","newPage":{"type":"人","title":"李雷"}}
+],
+"speech":[
+  {"wrong":"安德瓦","right":"Ardelva"}
 ]}
-没有需要修改的就输出 {"operations":[],"pages":[]}。
+没有需要修改的就输出 {"operations":[],"pages":[],"speech":[]}。
 category 只能是：${MEMORY_CATEGORIES.join("、")}。`;
 
 /// 知识缓存的提炼：一节原文 → 0 到 5 条一句话的条目
@@ -254,8 +259,8 @@ export function pageSuggestion(raw: Record<string, unknown>): PageSuggestion | n
   };
 }
 
-/// 提取的输出：个人记忆的修改 + 页面修改建议（没有 pages 的旧格式也认）
-export function parseExtraction(text: string, tz: string): { ops: MemoryOp[]; pages: PageSuggestion[] } | null {
+/// 提取的输出：个人记忆的修改 + 页面修改建议 + 语音识别纠错（没有 pages、speech 的旧格式也认）
+export function parseExtraction(text: string, tz: string): { ops: MemoryOp[]; pages: PageSuggestion[]; speech: SpeechFix[] } | null {
   const ops = parseOps(text, tz);
   if (!ops) return null;
   const obj = jsonObject(text);
@@ -267,7 +272,22 @@ export function parseExtraction(text: string, tz: string): { ops: MemoryOp[]; pa
       if (p) pages.push(p);
     }
   }
-  return { ops, pages };
+  return { ops, pages, speech: obj ? speechFixes(obj.speech) : [] };
+}
+
+/// 识别纠错：两边都有字、不一样；错误写法不超过 20 个字（太长的是整句改写，不是识别错误），正确写法不超过 40 个字
+export function speechFixes(raw: unknown): SpeechFix[] {
+  if (!Array.isArray(raw)) return [];
+  const out: SpeechFix[] = [];
+  for (const x of raw) {
+    if (!x || typeof x !== "object") continue;
+    const wrong = typeof (x as Record<string, unknown>).wrong === "string" ? ((x as Record<string, unknown>).wrong as string).trim() : "";
+    const right = typeof (x as Record<string, unknown>).right === "string" ? ((x as Record<string, unknown>).right as string).trim() : "";
+    if (!wrong || !right || wrong === right || cpLen(wrong) > 20 || cpLen(right) > 40) continue;
+    if (out.some((f) => f.wrong === wrong)) continue;
+    out.push({ wrong, right });
+  }
+  return out;
 }
 
 /// 提炼的输出：最多 5 条，每条一句话

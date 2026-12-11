@@ -1,4 +1,4 @@
-import type { ClientOpResult, MemoryMirror, ChunkSource, DocumentSummary, KnowledgeChunk, MemoryItem, MemoryLogEntry, MemoryOp, MemorySource, PageSuggestion, PendingOp } from "./model";
+import type { ClientOpResult, MemoryMirror, ChunkSource, DocumentSummary, KnowledgeChunk, MemoryItem, MemoryLogEntry, MemoryOp, MemorySource, PageSuggestion, PendingOp, SpeechFix } from "./model";
 import { VectorMath } from "./retrieval";
 
 // Durable Object 里的 SQLite 记忆库。表名都带 memory 前缀，避免和同一个 DO 里的其他表冲突。
@@ -82,6 +82,8 @@ export class MemoryDB {
     // 页面修改建议按目标笔记 id 建索引（创建时解析，读的时候重新核对；改名、移动不受影响）
     try { this.run("ALTER TABLE memory_pending ADD COLUMN note_id TEXT"); } catch { /* 已有这一列 */ }
     this.run("CREATE INDEX IF NOT EXISTS memory_pending_note ON memory_pending(note_id)");
+    // 语音识别纠错（kind = speech，内容在 speech 列）
+    try { this.run("ALTER TABLE memory_pending ADD COLUMN speech TEXT"); } catch { /* 已有这一列 */ }
     // 手机镜像（GET /api/memory/mirror）：每次改动给这一行一个递增的序号，删除记进 memory_tombs
     try { this.run("ALTER TABLE memories ADD COLUMN mseq INTEGER DEFAULT 0"); } catch { /* 已有这一列 */ }
     this.run("CREATE INDEX IF NOT EXISTS memories_mseq ON memories(mseq)");
@@ -298,6 +300,14 @@ export class MemoryDB {
     }
   }
 
+  addPendingSpeech(fixes: SpeechFix[], batch: string, conv: string | null): void {
+    const ts = Date.now();
+    for (const f of fixes) {
+      this.run("INSERT INTO memory_pending(id, batch, ts, op, conv, kind, speech) VALUES(?,?,?,?,?,?,?)",
+        crypto.randomUUID().toUpperCase(), batch, ts, JSON.stringify({ op: "speech", content: `${f.wrong} → ${f.right}` }), conv, "speech", JSON.stringify({ wrong: f.wrong, right: f.right }));
+    }
+  }
+
   /// noteIds：每条建议解析到的目标笔记 id（找不到页面时为 null）
   addPendingPages(pages: PageSuggestion[], batch: string, conv: string | null, noteIds: (string | null)[] = []): string[] {
     const ts = Date.now();
@@ -323,18 +333,20 @@ export class MemoryDB {
 
   pending(): PendingOp[] {
     const out: PendingOp[] = [];
-    for (const r of this.rows("SELECT id, batch, ts, op, conv, kind, page, note_id FROM memory_pending ORDER BY ts, rowid")) {
+    for (const r of this.rows("SELECT id, batch, ts, op, conv, kind, page, note_id, speech FROM memory_pending ORDER BY ts, rowid")) {
       let op: MemoryOp;
       let page: PageSuggestion | undefined;
+      let speech: SpeechFix | undefined;
       try {
         op = JSON.parse(str(r.op));
         if (str(r.kind) === "page") page = JSON.parse(str(r.page)) as PageSuggestion;
+        if (str(r.kind) === "speech") speech = JSON.parse(str(r.speech)) as SpeechFix;
       } catch {
         continue;
       }
       out.push({
         id: str(r.id), batch: str(r.batch), ts: num(r.ts), op, convID: strOrNull(r.conv),
-        kind: page ? "page" : "memory", ...(page ? { page, noteId: strOrNull(r.note_id) } : {}),
+        kind: page ? "page" : speech ? "speech" : "memory", ...(page ? { page, noteId: strOrNull(r.note_id) } : {}), ...(speech ? { speech } : {}),
       });
     }
     return out;

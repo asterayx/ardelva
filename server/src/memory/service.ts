@@ -4,7 +4,7 @@ import { MemoryDB } from "./db";
 import {
   MEMORY_CATEGORIES, embedText, emptyRecall, isExpired, isKnowledge,
   type DocumentSummary, type KnowledgeChunk, type MemoryItem, type MemoryLogEntry, type MemoryOp, type PagePreview,
-  type PageSuggestion, type PendingOp, type Recall, type SearchHit, type SearchScope,
+  type PageSuggestion, type PendingOp, type SpeechFix, type Recall, type SearchHit, type SearchScope,
   type ClientOp, type ClientOpResult, type MemoryMirror, type NoteSuggestions, type SuggestionSummary,
 } from "./model";
 import {
@@ -761,7 +761,9 @@ export class MemoryService {
     this.ensureLoaded();
     return this.db.pending().map((p) => p.kind === "page" && p.page
       ? this.pageView(p)
-      : { ...p, kind: "memory" as const, detail: this.describe(p.op) });
+      : p.kind === "speech" && p.speech
+        ? { ...p, detail: this.t("语音识别纠错：「{wrong}」→「{right}」\n已经用在识别热词里；保存后，转写时会把「{wrong}」直接换成「{right}」。", { wrong: p.speech.wrong, right: p.speech.right }) }
+        : { ...p, kind: "memory" as const, detail: this.describe(p.op) });
   }
 
   /// 一条页面修改建议给客户端看的样子：重新核对目标页面（记下的 id 不在了、或者页面后来才建），按页面当前内容现算预览
@@ -823,6 +825,8 @@ export class MemoryService {
     let noteId: string | null = null;
     if (p.kind === "page" && p.page) {
       noteId = (await this.applyPage(p.page, p.batch, p.noteId)).id;
+    } else if (p.kind === "speech" && p.speech) {
+      this.saveSpeechFix(p.speech);
     } else {
       await this.apply([p.op], p.batch, p.convID, "确认后保存");
     }
@@ -998,6 +1002,8 @@ export class MemoryService {
     if (pages !== null) input += `\n\n## 知识库里的相关页面\n${pages || "（没有找到相关页面）"}`;
     if (prior) input += `\n\n## 之前的对话（仅作上下文）\n${prior}`;
     input += `\n\n## 最近一轮对话\n用户：${u}`;
+    const where = user.context?.note?.path;
+    if (where) input += `\n（用户是在笔记「${where}」旁边的助理侧栏里说的）`;
     const atts = user.attachments ?? [];
     if (atts.length > 0) input += `\n（附件：${atts.map((a) => a.filename).join("、")}）`;
     input += `\n助理：${cpPrefix(reply, 3000)}`;
@@ -1009,6 +1015,7 @@ export class MemoryService {
       const batch = newBatch();
       const st = this.settings;
       if (parsed.pages.length > 0 && this.notes) await this.suggestPages(convId, title, parsed.pages, batch, untrusted);
+      if (parsed.speech.length > 0) this.queueSpeechFixes(parsed.speech, batch, convId);
       const ops = parsed.ops;
       if (ops.length === 0) { this.lastError = null; return; }
       if (st.confirmMemory || untrusted) {
@@ -1717,7 +1724,8 @@ export class MemoryService {
     this.ensureLoaded();
     const seen = new Set<string>();
     const out: string[] = [];
-    for (const w of [...st.speechCustomTerms, ...this.speechVocabulary]) {
+    // 识别纠错的正确写法最优先（待确认的也算：多一个热词无害）
+    for (const w of [...this.allSpeechFixes().map((f) => f.right), ...st.speechCustomTerms, ...this.speechVocabulary]) {
       const k = w.toLowerCase();
       if (seen.has(k)) continue;
       seen.add(k);
@@ -1725,6 +1733,54 @@ export class MemoryService {
       if (out.length >= limit) break;
     }
     return out;
+  }
+
+  // MARK: 语音识别纠错
+
+  /// 确认过的识别纠错（转写时直接替换）
+  speechFixes(): SpeechFix[] {
+    try {
+      const arr = JSON.parse(this.db.meta("speech.fixes") ?? "[]");
+      return Array.isArray(arr) ? arr.filter((f): f is SpeechFix => !!f && typeof f.wrong === "string" && typeof f.right === "string" && !!f.wrong && !!f.right) : [];
+    } catch { return []; }
+  }
+
+  /// 确认过的和待确认的（热词、整理纪要参考用）
+  allSpeechFixes(): (SpeechFix & { confirmed: boolean })[] {
+    const out = this.speechFixes().map((f) => ({ ...f, confirmed: true }));
+    for (const p of this.db.pending()) {
+      if (p.kind === "speech" && p.speech && !out.some((f) => f.wrong === p.speech!.wrong)) out.push({ ...p.speech, confirmed: false });
+    }
+    return out;
+  }
+
+  private writeSpeechFixes(list: SpeechFix[]): void {
+    this.db.setMeta("speech.fixes", JSON.stringify(list));
+    this.deps.changed();
+  }
+
+  /// 确认一条纠错：同一个错误写法只留最新的
+  saveSpeechFix(f: SpeechFix): void {
+    this.writeSpeechFixes([...this.speechFixes().filter((x) => x.wrong !== f.wrong), { wrong: f.wrong, right: f.right, at: Date.now() }]);
+  }
+
+  removeSpeechFix(wrong: string): boolean {
+    const list = this.speechFixes();
+    const next = list.filter((x) => x.wrong !== wrong);
+    if (next.length === list.length) return false;
+    this.writeSpeechFixes(next);
+    return true;
+  }
+
+  /// 从对话里提取到的纠错进待确认（已经确认过、已经在等确认的同一对不重复），在对话里说一声记了什么
+  private queueSpeechFixes(fixes: SpeechFix[], batch: string, convId: string): void {
+    const known = this.allSpeechFixes();
+    const fresh = fixes.filter((f) => !known.some((k) => k.wrong === f.wrong && k.right === f.right));
+    if (!fresh.length) return;
+    this.db.addPendingSpeech(fresh, batch, convId);
+    const list = fresh.map((f) => this.t("「{wrong}」→「{right}」", { wrong: f.wrong, right: f.right })).join(this.lang === "en" ? ", " : "、");
+    this.deps.note(convId, this.t("记下了语音识别纠错：{list}。已经用在识别热词里；到 设置 > 记忆 的待确认里保存后，转写时会直接替换。", { list }));
+    this.deps.changed();
   }
 
   /// 没有词表，或者记忆有了明显变化时重新生成
@@ -1789,6 +1845,7 @@ export class MemoryService {
       conversationChunks: this.chunks.filter((c) => c.source === "conversation").length,
       indexed: this.indexedRatio(),
       vocabulary: [...this.speechVocabulary],
+      speechFixes: this.speechFixes(),
       status: this.status && trError(this.lang, this.status),
       lastError: this.lastError && trError(this.lang, this.lastError),
       lastConsolidation: this.lastConsolidation(),
