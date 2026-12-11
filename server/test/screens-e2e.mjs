@@ -110,6 +110,23 @@ try {
     await e.close();
   });
 
+  await test("品牌设置：上传 Logo（二进制来回都经过 App）、保存", async () => {
+    const e = await open("/settings/brand");
+    const png = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==", "base64");
+    await e.page.locator(".brand-logo-slot input[type=file]").first().setInputFiles({ name: "logo.png", mimeType: "image/png", buffer: png });
+    const upload = await e.wait("api", (m) => m.method === "POST" && m.path.startsWith("/brand/logo"));
+    assert.equal(upload.contentType, "image/png");
+    // 上传后的预览：网页向 App 要图片原文件，拿到的字节和上传的一样
+    const img = e.page.locator(".brand-logo-slot img").first();
+    await img.waitFor();
+    const bytes = await img.evaluate(async (el) => Array.from(new Uint8Array(await (await fetch(el.src)).arrayBuffer())));
+    assert.deepEqual(Buffer.from(bytes), png);
+    await e.page.getByRole("button", { name: "保存品牌设置" }).click();
+    await waitFor(async () => !!(await dev.api("GET", "/config")).config.settings.brand?.logo?.light, "品牌设置没有保存到服务器");
+    assert.deepEqual(e.errors, []);
+    await e.close();
+  });
+
   await test("连不上服务器：页面上显示 App 给的原因", async () => {
     const e = await open("/tasks", { api: () => ({ status: 503, body: { error: "连接云端后才能使用" } }) });
     await e.page.getByText("连接云端后才能使用").waitFor();

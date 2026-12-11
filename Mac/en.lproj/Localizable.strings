@@ -1508,6 +1508,7 @@
 "这篇笔记还没同步到这台设备，稍后再试" = "This note hasn't synced to this device yet. Try again in a moment.";
 "这篇还没有标题。用 # 开头的行写标题，就会出现在这里。" = "No headings yet. Start a line with # to add a heading and it will show up here.";
 "这篇里没有「%@」" = "\"%@\" isn't in this note";
+"这里显示不了这种文件" = "This kind of file can't be shown here";
 "这里的内容会以明文同步到各设备，密钥请填在上面的 API Key 里" = "This is synced to your devices in plain text. Put keys in the API Key field above";
 "进行中" = "Running";
 "连不上或令牌不对：%@" = "Couldn't connect, or the token is wrong: %@";

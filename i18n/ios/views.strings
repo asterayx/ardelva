@@ -500,6 +500,7 @@
 "表格存在云端服务器上，连接云端后才能使用" = "Tables are stored on your cloud server. Connect to the cloud to use them.";
 "这一页的数据在云端服务器上，连接云端后才能使用" = "This page's data is stored on your cloud server. Connect to the cloud to use it.";
 "打不开" = "Couldn't open";
+"这里显示不了这种文件" = "This kind of file can't be shown here";
 "删除这个对话？" = "Delete this chat?";
 "对话里的附件和生成的文件也会一起删除，无法恢复。" = "Attachments and generated files in this chat will be deleted too. This can't be undone.";
 "删除这篇的全部 %lld 个对话？" = "Delete all %lld chats about this note?";

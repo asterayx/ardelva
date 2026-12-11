@@ -1,4 +1,4 @@
-// iPhone / iPad / Mac App 里整屏用网页的页面：记忆、定时任务、运行统计、技能。
+// iPhone / iPad / Mac App 里整屏用网页的页面：记忆、定时任务、运行统计、技能、品牌设置。
 // 就是网页端的同一个页面（web/ui/*.tsx），原生只留导航栏。数据都在服务器上：
 // /api/… 的请求交给 App（apiBridge.ts），App 带上登录信息转给服务器（Ardelva/Cloud/CloudBridge.swift）；
 // 服务器推来的变化（WebSocket 在 App 手里）由 App 调 window.ardelva.changed 告诉页面；
@@ -13,6 +13,7 @@ import { MemoryPage } from "../ui/Memory";
 import { TasksPage } from "../ui/Tasks";
 import { StatsPage } from "../ui/Stats";
 import { SkillsPage } from "../ui/KnowledgeAdmin";
+import { BrandSection } from "../ui/BrandSettings";
 import { ToastHost } from "../ui/common";
 import { useStore } from "../lib/store";
 import { useNotes } from "../lib/notes";
@@ -26,6 +27,8 @@ export const SCREENS: Record<string, () => ReactNode> = {
   "/tasks": () => <TasksPage menu={null} />,
   "/stats": () => <StatsPage menu={null} />,
   "/skills": () => <SkillsPage menu={null} />,
+  // 设置里的一节（网页设置页的同一个组件）
+  "/settings/brand": () => <div className="page"><div className="page-inner"><BrandSection /></div></div>,
 };
 
 const mem = memoryLocation({ path: "/" });

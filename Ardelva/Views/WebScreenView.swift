@@ -2,13 +2,13 @@ import SwiftUI
 import UIKit
 import WebKit
 
-// 整屏用网页的页面：记忆、定时任务、运行统计、技能。就是网页端的同一个页面（server/web/embed/screen.tsx，
+// 整屏用网页的页面：记忆、定时任务、运行统计、技能、品牌设置。就是网页端的同一个页面（server/web/embed/screen.tsx，
 // 内置网页 screen.html，见 Design/Markdown/WebEmbed.swift），界面和网页完全一样，原生只留导航栏。
 // 数据在服务器上：网页的 /api/… 请求由 CloudBridge 带上登录信息转给服务器；服务器推来的变化（.serverChanged）告诉网页重新取数；
 // 网页里点了对话、笔记由这里打开。自动测试在 server/test/screens-e2e.mjs（浏览器 + 本机服务器，不需要 Mac）。
 
 struct WebScreenView: View {
-    /// 哪一屏：/memory、/tasks、/stats、/skills（server/web/embed/screen.tsx 的 SCREENS）
+    /// 哪一屏：/memory、/tasks、/stats、/skills、/settings/brand（server/web/embed/screen.tsx 的 SCREENS）
     let path: String
     var title: String?
     @Environment(AppStore.self) private var store
@@ -111,9 +111,10 @@ struct WebScreenWebView: UIViewRepresentable {
                 guard let id = body["id"] as? Int else { return }
                 let method = body["method"] as? String ?? "GET", path = body["path"] as? String ?? ""
                 let text = body["body"] as? String, base64 = body["base64"] as? String
+                let contentType = body["contentType"] as? String
                 Task { [page] in
-                    let (status, json) = await CloudBridge.forward(method: method, path: path, body: text, base64: base64)
-                    page.call("apiReply", id, status, json)
+                    let r = await CloudBridge.send(method: method, path: path, body: text, base64: base64, contentType: contentType)
+                    page.call("apiReply", id, r.status, r.body, r.base64)
                 }
             case "nav":
                 if let href = body["href"] as? String { parent.onNav(href) }
@@ -138,6 +139,11 @@ struct RunStatsView: View {
 /// 技能（网页的 /skills）。标题由打开它的地方给
 struct SkillsSettingsView: View {
     var body: some View { WebScreenView(path: "/skills") }
+}
+
+/// 品牌设置（网页设置页的「品牌」一节）
+struct BrandSettingsView: View {
+    var body: some View { WebScreenView(path: "/settings/brand", title: String(localized: "品牌")) }
 }
 
 /// 记忆（网页的 /memory）。右上角是这台设备上的记忆设置（MemorySettingsView）

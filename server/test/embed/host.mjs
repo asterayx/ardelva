@@ -51,10 +51,12 @@ export async function openEmbed(browser, origin, name, opts = {}) {
     for (const w of [...waiters]) if (w.match(m)) { waiters.splice(waiters.indexOf(w), 1); w.resolve(m); }
     if (m.type !== "api") return;
     let reply;
-    try { reply = await opts.api?.(m.method, m.path, m.body === undefined ? undefined : safeJSON(m.body), m.base64); }
+    try { reply = await opts.api?.(m.method, m.path, m.body === undefined ? undefined : safeJSON(m.body), m.base64, m.contentType); }
     catch (e) { reply = { status: 500, body: { error: String(e?.message ?? e) } }; }
     reply ??= { status: 404, body: { error: "not found" } };
-    await page.evaluate(([id, status, body]) => window.ardelva.apiReply(id, status, body), [m.id, reply.status ?? 200, JSON.stringify(reply.body ?? {})]).catch(() => undefined);
+    // 二进制内容（reply.base64）原样用 base64 送回去，和 App 一样
+    const text = reply.base64 || typeof reply.body === "string" ? reply.body : JSON.stringify(reply.body ?? {});
+    await page.evaluate(([id, status, body, b64]) => window.ardelva.apiReply(id, status, body, b64), [m.id, reply.status ?? 200, text, !!reply.base64]).catch(() => undefined);
   });
   await page.addInitScript(() => {
     window.webkit = { messageHandlers: { ardelva: { postMessage: (m) => { window.__ardelvaApp(JSON.parse(JSON.stringify(m))); } } } };
@@ -84,14 +86,17 @@ function safeJSON(s) { try { return JSON.parse(s); } catch { return s; } }
 /// 把网页的 /api/… 请求转给一台真的服务器（本机的开发服务器），带上访问令牌：
 /// 和 App 的 CloudBridge.forward 做的一样。用作 openEmbed 的 opts.api
 export function forwardApi(base, token) {
-  return async (method, path, body, base64) => {
+  return async (method, path, body, base64, contentType) => {
     const headers = { authorization: `Bearer ${token}` };
     let payload;
-    if (base64 !== undefined) { payload = Buffer.from(base64, "base64"); headers["content-type"] = "application/octet-stream"; }
+    if (base64 !== undefined) { payload = Buffer.from(base64, "base64"); headers["content-type"] = contentType ?? "application/octet-stream"; }
     else if (body !== undefined) { payload = typeof body === "string" ? body : JSON.stringify(body); headers["content-type"] = "application/json"; }
     const res = await fetch(`${base}/api${path}`, { method, headers, body: payload });
-    const text = await res.text();
-    return { status: res.status, body: safeJSON(text) };
+    const buf = Buffer.from(await res.arrayBuffer());
+    // 和 CloudBridge.send 一样：是文字就当文字（JSON），不是就 base64
+    const text = buf.toString("utf8");
+    if (Buffer.from(text, "utf8").equals(buf)) return { status: res.status, body: safeJSON(text) };
+    return { status: res.status, body: buf.toString("base64"), base64: true };
   };
 }
 
