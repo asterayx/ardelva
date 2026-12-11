@@ -125,17 +125,34 @@ fn same_origin(url: &Url, origin: &str) -> bool {
     url.origin().ascii_serialization() == origin
 }
 
-/// 壳内置页面（连接页）的地址：Windows 上是 http://tauri.localhost，其他平台是 tauri://localhost
-fn local_url(path: &str) -> Url {
-    let base = if cfg!(windows) {
-        "http://tauri.localhost/"
+/// 调试运行（`tauri dev`）时连接页由 Tauri CLI 的开发服务器提供（没配 devUrl 时是 http://127.0.0.1:1430），
+/// 打包后是内置协议
+fn dev_url(app: &AppHandle) -> Option<Url> {
+    if tauri::is_dev() {
+        app.config().build.dev_url.clone()
     } else {
-        "tauri://localhost/"
-    };
-    Url::parse(base).unwrap().join(path).unwrap()
+        None
+    }
 }
 
-fn is_local(url: &Url) -> bool {
+/// 壳内置页面（连接页）的地址：Windows 上是 http://tauri.localhost，其他平台是 tauri://localhost，调试时是开发服务器
+fn local_url(app: &AppHandle, path: &str) -> Url {
+    let base = dev_url(app).unwrap_or_else(|| {
+        Url::parse(if cfg!(windows) {
+            "http://tauri.localhost/"
+        } else {
+            "tauri://localhost/"
+        })
+        .unwrap()
+    });
+    base.join(path).unwrap()
+}
+
+fn is_local(app: &AppHandle, url: &Url) -> bool {
+    is_bundled(url) || dev_url(app).is_some_and(|d| d.origin() == url.origin())
+}
+
+fn is_bundled(url: &Url) -> bool {
     matches!(
         (url.scheme(), url.host_str()),
         ("tauri", Some("localhost"))
@@ -201,7 +218,7 @@ fn create_main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .background_throttling(BackgroundThrottlingPolicy::Disabled)
         // 只在窗口里打开服务器和连接页，其他地址交给系统浏览器
         .on_navigation(move |url| {
-            if is_local(url) || matches!(url.scheme(), "about" | "data" | "blob") {
+            if is_local(&nav, url) || matches!(url.scheme(), "about" | "data" | "blob") {
                 return true;
             }
             if server(&nav).is_some_and(|s| same_origin(url, &s)) {
@@ -542,7 +559,7 @@ fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
             "server" => {
                 show_main(app);
                 if let Some(w) = main_window(app) {
-                    let _ = w.navigate(local_url("index.html?change=1"));
+                    let _ = w.navigate(local_url(app, "index.html?change=1"));
                 }
             }
             "stop-recording" => {
@@ -686,7 +703,14 @@ mod tests {
 
     #[test]
     fn local_urls_are_local() {
-        assert!(is_local(&local_url("index.html")));
-        assert!(!is_local(&Url::parse("https://agent.ardelva.ai/").unwrap()));
+        assert!(is_bundled(
+            &Url::parse("http://tauri.localhost/index.html").unwrap()
+        ));
+        assert!(is_bundled(
+            &Url::parse("tauri://localhost/index.html").unwrap()
+        ));
+        assert!(!is_bundled(
+            &Url::parse("https://agent.ardelva.ai/").unwrap()
+        ));
     }
 }
