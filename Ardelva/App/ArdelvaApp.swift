@@ -26,6 +26,8 @@ struct ArdelvaApp: App {
         r.tts = t
         c.tts = t
         let n = NotesStore()
+        // 离线可用的网页页面（待办等）用这个笔记库回答 /api/notes/…
+        LocalNotesAPI.attach(n)
         n.cloud = c
         n.lang = NoteLang(s.settings)
         c.notes = n

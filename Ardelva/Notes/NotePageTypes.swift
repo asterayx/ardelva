@@ -232,34 +232,6 @@ enum JotAction: String, CaseIterable, Identifiable {
     }
 }
 
-extension NoteJournal {
-    /// 「## 随手记」和「## 随心聊」里的条目（多行的接在一起，待办除外）
-    static func items(_ md: String) -> [String] {
-        var out: [String] = []
-        var level = 0
-        var fence = false
-        for line in md.components(separatedBy: "\n") {
-            let t = line.trimmingCharacters(in: .whitespaces)
-            if t.hasPrefix("```") || t.hasPrefix("~~~") { fence.toggle(); continue }
-            if fence { continue }
-            if let m = line.range(of: "^#{1,6}[ \\t]+", options: .regularExpression) {
-                let lv = line[m].filter { $0 == "#" }.count
-                let title = line[m.upperBound...].trimmingCharacters(in: .whitespaces)
-                if level > 0 && lv <= level { level = 0 }
-                if level == 0 && headings.contains(title) { level = lv }
-                continue
-            }
-            guard level > 0 else { continue }
-            if line.range(of: "^[-*+][ \\t]+(?!\\[[ xX]\\])\\S", options: .regularExpression) != nil {
-                out.append(String(line.drop { $0 != " " && $0 != "\t" }).trimmingCharacters(in: .whitespaces))
-            } else if line.range(of: "^[ \\t]+\\S", options: .regularExpression) != nil, !out.isEmpty {
-                out[out.count - 1] += "\n" + t
-            }
-        }
-        return out
-    }
-}
-
 /// 手帐里的随手记，逐条交给助理：转成页面 / 并入… / 写成博客（改动前会请你确认，原条目后面留下 → [[链接]]）
 struct JotItemsSheet: View {
     let items: [String]

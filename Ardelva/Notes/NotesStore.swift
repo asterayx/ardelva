@@ -25,15 +25,7 @@ final class NotesStore {
     }
 
     /// 同步状态里的一项：上次和服务器一致时的样子
-    struct Entry: Codable, Hashable {
-        var id: String
-        var path: String
-        var kind: String
-        var rev: Int
-        var hash: String
-        /// 文件夹图标（服务器上存的；笔记的图标在 frontmatter 里，不用这个）
-        var icon: String?
-    }
+    typealias Entry = NoteSync.Entry
 
     private struct SyncState: Codable {
         var seq = 0
@@ -80,15 +72,17 @@ final class NotesStore {
     }
     @ObservationIgnored private var again = false
     @ObservationIgnored private var syncTask: Task<Void, Never>?
-    @ObservationIgnored private var hashCache: [String: (size: Int, mtime: Date, hash: String)] = [:]
 
     let root: URL
+    /// 同步用的文件读写（规则在 server/core/sync.ts，见 NoteSync）
+    private let syncFiles: NoteSync.Files
     private let stateURL: URL
     private let fm = FileManager.default
 
     init() {
         let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
         root = docs.appendingPathComponent("笔记", isDirectory: true)
+        syncFiles = NoteSync.Files.folder(root, sha256: NotesStore.sha256)
         let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
         stateURL = support.appendingPathComponent("notes-sync.json")
@@ -105,6 +99,7 @@ final class NotesStore {
     /// 重新扫描文件夹
     func reload() {
         items = scan().values.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        NotificationCenter.default.post(name: .localNotesChanged, object: nil)
     }
 
     private func scan() -> [String: Item] {
@@ -574,6 +569,8 @@ final class NotesStore {
     }
 
     private func bump(_ path: String) { contentVersion[path, default: 0] += 1 }
+    /// 这篇笔记的内容在编辑器以外被改了（网页页面经本机接口写的）：打开着的编辑器重新载入
+    func contentChanged(_ path: String) { bump(path) }
 
     // MARK: 链接、搜索
 
@@ -711,29 +708,71 @@ final class NotesStore {
         if state.account != account {
             if !state.account.isEmpty { setAsidePreviousAccount() }
             state = SyncState(seq: 0, entries: [:], account: account)
-            hashCache = [:]
             pendingMassDelete = nil
         }
         repeat {
             again = false
+            let r: NoteSync.Outcome
             do {
-                try await pull(api)
-                try await push(api)
-                failStreak = 0
-                lastSync = Date()
-            } catch is CancellationError {
-                break
+                r = try await NoteSync.run(files: syncFiles, state: NoteSync.State(seq: state.seq, entries: state.entries),
+                                           allowMassDelete: allowMassDelete, transport: Self.transport(api))
             } catch {
-                // 网络同步失败：不在界面上提示，记进统计，过一会儿自动再试
+                // 规则包本身出了问题（不该发生）：当作一次失败，状态不动
                 SyncFailures.shared.record(.notes, error)
                 failStreak += 1
                 scheduleSync(after: SyncFailures.backoff(failStreak))
                 break
             }
+            apply(r)
             saveState()
+            if r.cancelled == true { break }
+            if let e = r.error {
+                // 网络同步失败：不在界面上提示，记进统计，过一会儿自动再试
+                SyncFailures.shared.record(.notes, r.underlying ?? CloudError.http(e.status ?? 0, e.message))
+                failStreak += 1
+                scheduleSync(after: SyncFailures.backoff(failStreak))
+                break
+            }
+            failStreak = 0
+            lastSync = Date()
         } while again
-        saveState()
         reload()
+    }
+
+    /// 一次同步的结果记到界面上：新的同步状态、改写了哪些文件、要提示用户的事
+    private func apply(_ r: NoteSync.Outcome) {
+        state.seq = r.state.seq
+        state.entries = r.state.entries
+        allowMassDelete = r.allowMassDelete
+        if r.massDeleteKnown { pendingMassDelete = r.pendingMassDelete }
+        for (old, new) in r.moved { movedPaths[old] = new }
+        for p in r.written { bump(p) }
+        if let c = r.conflictPath { syncConflictPath = c }
+        for n in r.notices {
+            switch n.kind {
+            case "noteTooBig": syncError = String(localized: "「\(n.path)」超过 1 MB，没有同步")
+            case "notText": syncError = String(localized: "「\(n.path)」不是 UTF-8 文本，没有同步")
+            case "fileTooBig": syncError = String(localized: "「\(n.path)」超过 20 MB，没有同步")
+            case "conflict":
+                syncError = String(localized: "「\(NotePaths.baseName(n.path))」在别处也改了同一处，你的版本另存为「\(NotePaths.baseName(n.copy ?? ""))」")
+            default: break
+            }
+        }
+    }
+
+    /// 同步规则要发的请求，带上登录信息发给服务器。服务器的回答（包括 4xx）原样交回去，没连上才抛错
+    private static func transport(_ api: CloudAPI) -> NoteSync.Transport {
+        @Sendable func send(_ method: String, _ path: String, _ body: Data?, _ type: String, _ timeout: TimeInterval) async throws -> (status: Int, body: Data) {
+            do {
+                return (200, try await api.raw(method, path, body: body, contentType: type, timeout: timeout))
+            } catch CloudError.http(let code, let msg) {
+                return (code, (try? JSONSerialization.data(withJSONObject: ["error": msg])) ?? Data("{}".utf8))
+            }
+        }
+        return NoteSync.Transport(
+            json: { method, path, body in try await send(method, path, body.map { Data($0.utf8) }, "application/json", 60) },
+            download: { path in try await send("GET", path, nil, "application/json", 300) },
+            upload: { path, data, type in try await send("PUT", path, data, type, 300) })
     }
 
     /// 上一个账号的笔记挪到「文稿/笔记（上一个账号 日期）」，不同步、不删除
@@ -767,7 +806,9 @@ final class NotesStore {
     /// 不删除：从服务器重新下载本机少了的文件
     func restoreMissing() {
         pendingMassDelete = nil
-        state.seq = 0
+        let s = NoteSync.forgetMissing(files: syncFiles, state: NoteSync.State(seq: state.seq, entries: state.entries))
+        state.seq = s.seq
+        state.entries = s.entries
         saveState()
         scheduleSync()
     }
@@ -801,231 +842,12 @@ final class NotesStore {
         saveState()
     }
 
-    private func hash(_ path: String, _ item: Item) -> String? {
-        if let c = hashCache[path], c.size == item.size, c.mtime == item.modified { return c.hash }
-        guard let d = try? Data(contentsOf: url(path)) else { return nil }
-        let h = Self.sha256(d)
-        hashCache[path] = (item.size, item.modified, h)
-        return h
-    }
-
     static func sha256(_ d: Data) -> String { SHA256.hash(data: d).map { String(format: "%02x", $0) }.joined() }
 
     private func setEntry(_ m: CloudNoteMeta) {
         state.entries[m.id] = Entry(id: m.id, path: m.path, kind: m.kind, rev: m.rev, hash: m.hash, icon: m.kind == "dir" ? m.icon : nil)
     }
 
-    private func writeLocal(_ path: String, data: Data) throws {
-        let u = url(path)
-        try fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try data.write(to: u, options: .atomic)
-        hashCache[path] = nil
-        bump(path)
-    }
-
-    // MARK: 拉取
-
-    private func pull(_ api: CloudAPI) async throws {
-        let ch: CloudNoteChanges = try await api.request("GET", "/notes?since=\(state.seq)")
-        var local = scan()
-        for m in ch.changes {
-            try Task.checkCancellation()
-            let e = state.entries[m.id]
-            if m.deleted {
-                guard let e else { continue }
-                if let it = local[e.path] {
-                    if it.isDir {
-                        if (try? fm.contentsOfDirectory(atPath: url(e.path).path))?.isEmpty == true { try? fm.removeItem(at: url(e.path)) }
-                    } else if hash(e.path, it) == e.hash {
-                        try? fm.removeItem(at: url(e.path))   // 本机没改过：跟着删除
-                        local[e.path] = nil
-                    }
-                    // 本机改过：保留，之后当作新笔记上传
-                }
-                state.entries[m.id] = nil
-                continue
-            }
-            // 别处改了名 / 移动：本机文件跟着移动
-            if let e, e.path != m.path, local[e.path] != nil, local[m.path] == nil {
-                try? fm.createDirectory(at: url(m.path).deletingLastPathComponent(), withIntermediateDirectories: true)
-                if (try? fm.moveItem(at: url(e.path), to: url(m.path))) != nil {
-                    movedPaths[e.path] = m.path
-                    local[m.path] = local[e.path].map { var x = $0; x.path = m.path; return x }
-                    local[e.path] = nil
-                    hashCache[e.path] = nil
-                    state.entries[m.id]?.path = m.path
-                }
-            }
-            if m.kind == "dir" {
-                try? fm.createDirectory(at: url(m.path), withIntermediateDirectories: true)
-                setEntry(m)
-                continue
-            }
-            let cur = state.entries[m.id]
-            if let cur, cur.rev == m.rev, cur.path == m.path, local[m.path] != nil { continue }
-            let it = local[m.path]
-            let localHash = it.flatMap { hash(m.path, $0) }
-            let unchanged = it == nil || localHash == m.hash || (cur != nil && localHash == cur!.hash)
-            if unchanged {
-                if localHash != m.hash {
-                    // 下载期间本机又改了（或新建了）这个文件：不覆盖，留给上传时三方合并
-                    guard try await download(m, api, expectLocal: localHash) else { continue }
-                }
-                setEntry(m)
-            } else if cur == nil {
-                // 本机同一路径有一个没同步过的文件，内容不一样：上传时由服务器合并或另存副本
-            }
-            // 否则本机也改了：保留旧的 rev，上传时服务器做三方合并
-        }
-        state.seq = ch.seq
-    }
-
-    /// 下载并写到本机。expectLocal：开始下载时本机文件的哈希（nil = 没有这个文件）；写入前本机已经变了就不写，返回 false
-    @discardableResult
-    private func download(_ m: CloudNoteMeta, _ api: CloudAPI, expectLocal: String?? = .none) async throws -> Bool {
-        let data: Data
-        if m.kind == "md" {
-            struct R: Decodable { var content: String? }
-            let r: R = try await api.request("GET", "/notes/file?id=\(m.id)")
-            data = Data((r.content ?? "").utf8)
-        } else {
-            data = try await api.raw("GET", "/notes/raw?id=\(m.id)&download=1", timeout: 300)
-        }
-        if case .some(let expected) = expectLocal {
-            let now = (try? Data(contentsOf: url(m.path))).map(Self.sha256)
-            if now != expected { return false }
-        }
-        try writeLocal(m.path, data: data)
-        return true
-    }
-
-    // MARK: 上传
-
-    private struct MoveResult: Decodable { var moved: [CloudNoteMeta]; var relinked: [CloudNoteMeta] }
-    private struct DeleteResult: Decodable { var deleted: [CloudNoteMeta] }
-    private struct BlobResult: Decodable { var note: CloudNoteMeta }
-
-    private func push(_ api: CloudAPI) async throws {
-        let local = scan()
-        var hashes: [String: String] = [:]
-        for (p, it) in local where !it.isDir {
-            if let h = hash(p, it) { hashes[p] = h }
-        }
-        let trackedKeys = Set(state.entries.values.map { NotePaths.key($0.path) })
-        var newFiles = local.values.filter { !trackedKeys.contains(NotePaths.key($0.path)) }
-        let localKeys = Set(local.keys.map(NotePaths.key))
-        let missing = state.entries.values.filter { !localKeys.contains(NotePaths.key($0.path)) }
-
-        // 一下子少了很多（超过 20 个且超过一半）：多半不是用户一个个删的，先不在服务器上删除，等确认
-        let removals = missing.filter { e in e.kind == "dir" || !newFiles.contains(where: { !$0.isDir && hashes[$0.path] == e.hash }) }
-        let mass = removals.count >= 20 && removals.count * 2 > state.entries.count
-        if mass && !allowMassDelete {
-            pendingMassDelete = removals.count
-        }
-        let holdDeletes = mass && !allowMassDelete
-        if !mass { pendingMassDelete = nil }
-        defer { if !holdDeletes { allowMassDelete = false } }
-
-        // 消失的文件：有内容相同的新文件 → 改名；否则删除
-        for e in missing {
-            try Task.checkCancellation()
-            if e.kind != "dir", let i = newFiles.firstIndex(where: { !$0.isDir && hashes[$0.path] == e.hash }) {
-                let to = newFiles[i].path
-                newFiles.remove(at: i)
-                struct Body: Encodable { var id: String; var to: String }
-                let r: MoveResult = try await api.request("POST", "/notes/move", body: Body(id: e.id, to: to))
-                for m in r.moved { setEntry(m) }
-                if !r.relinked.isEmpty { again = true }   // 服务器改了别的笔记里的链接，再拉一次
-                continue
-            }
-            if holdDeletes { continue }
-            do {
-                let q = e.kind == "dir" ? "id=\(e.id)" : "id=\(e.id)&baseRev=\(e.rev)"
-                let _: DeleteResult = try await api.request("DELETE", "/notes/file?\(q)")
-                state.entries[e.id] = nil
-            } catch let err as CloudError where err.statusCode == 409 {
-                // 别处刚改过：不删，取回最新内容
-                struct R: Decodable { var note: CloudNoteMeta; var content: String? }
-                let r: R = try await api.request("GET", "/notes/file?id=\(e.id)")
-                if r.note.kind == "md" { try writeLocal(r.note.path, data: Data((r.content ?? "").utf8)) } else { try await download(r.note, api) }
-                setEntry(r.note)
-            } catch let err as CloudError where err.statusCode == 404 {
-                state.entries[e.id] = nil
-            }
-        }
-
-        // 改过的文件
-        var byPath: [String: Entry] = [:]
-        for e in state.entries.values { byPath[NotePaths.key(e.path)] = e }
-        for (p, it) in local where !it.isDir {
-            guard let e = byPath[NotePaths.key(p)], let h = hashes[p], h != e.hash else { continue }
-            try Task.checkCancellation()
-            if e.kind == "md" { try await uploadMarkdown(p, id: e.id, baseRev: e.rev, sentHash: h, api) }
-            else { try await uploadFile(p, id: e.id, api) }
-        }
-
-        // 新文件、新的空文件夹
-        for it in newFiles.sorted(by: { $0.path < $1.path }) {
-            try Task.checkCancellation()
-            if it.isDir {
-                let empty = (try? fm.contentsOfDirectory(atPath: url(it.path).path))?.isEmpty ?? false
-                guard empty else { continue }
-                struct Body: Encodable { var path: String }
-                let r: BlobResult = try await api.request("POST", "/notes/dir", body: Body(path: it.path))
-                setEntry(r.note)
-            } else if it.isMarkdown {
-                guard let h = hashes[it.path] else { continue }
-                try await uploadMarkdown(it.path, id: UUID().uuidString, baseRev: 0, sentHash: h, api)
-            } else {
-                try await uploadFile(it.path, id: nil, api)
-            }
-        }
-    }
-
-    private func uploadMarkdown(_ path: String, id: String, baseRev: Int, sentHash: String, _ api: CloudAPI) async throws {
-        guard let data = try? Data(contentsOf: url(path)) else { return }
-        guard data.count <= NotePaths.maxNoteBytes else { syncError = String(localized: "「\(path)」超过 1 MB，没有同步"); return }
-        guard let content = String(data: data, encoding: .utf8) else { syncError = String(localized: "「\(path)」不是 UTF-8 文本，没有同步"); return }
-        let r: CloudNoteSaveResult = try await api.request("PUT", "/notes/file",
-            body: CloudNoteSaveBody(id: id, path: path, baseRev: baseRev, content: content, mtime: Date().timeIntervalSince1970 * 1000))
-        // 上传期间本机又改了：先不覆盖，保留旧的 baseRev，下次上传时再合并
-        let changedMeanwhile = (try? Data(contentsOf: url(path))).map { Self.sha256($0) } != sentHash
-        if changedMeanwhile {
-            if r.content == nil && r.conflict == nil {
-                setEntry(r.note)
-            } else if r.conflict == nil, let merged = r.content, r.note.path == path,
-                      let now = try? String(contentsOf: url(path), encoding: .utf8),
-                      let m = NoteMerge.merge3(base: content, ours: merged, theirs: now) {
-                // 服务器把这次上传和别处的修改合并了，而本机又接着改了：把本机的新修改合进服务器的结果，
-                // 版本号跟上服务器，下次只上传新修改。以前这里留着旧版本号，下次上传会把自己的修改当成冲突，
-                // 原文换成服务器的版本，刚写的内容被挪进冲突副本，看起来像被改回去了
-                try writeLocal(path, data: Data(m.utf8))
-                setEntry(r.note)
-            }
-            again = true
-            return
-        }
-        if let c = r.content, r.note.path == path || r.conflict != nil {
-            try writeLocal(r.note.path, data: Data(c.utf8))   // 合并后的内容，或冲突时服务器上的版本
-        }
-        setEntry(r.note)
-        if let cf = r.conflict {
-            try writeLocal(cf.path, data: Data(content.utf8))
-            setEntry(cf)
-            syncConflictPath = cf.path
-            syncError = String(localized: "「\(NotePaths.baseName(path))」在别处也改了同一处，你的版本另存为「\(NotePaths.baseName(cf.path))」")
-        }
-    }
-
-    private func uploadFile(_ path: String, id: String?, _ api: CloudAPI) async throws {
-        guard let data = try? Data(contentsOf: url(path)) else { return }
-        guard data.count <= NotePaths.maxAttachmentBytes else { syncError = String(localized: "「\(path)」超过 20 MB，没有同步"); return }
-        var q = URLComponents()
-        q.queryItems = [URLQueryItem(name: "path", value: path)] + (id.map { [URLQueryItem(name: "id", value: $0)] } ?? [])
-        let type = NotePaths.isImage(path) ? "image/\((path as NSString).pathExtension.lowercased().replacingOccurrences(of: "jpg", with: "jpeg"))" : "application/octet-stream"
-        let d = try await api.raw("PUT", "/notes/blob?" + (q.percentEncodedQuery ?? ""), body: data, contentType: type, timeout: 300)
-        setEntry(try CloudAPI.decoder().decode(BlobResult.self, from: d).note)
-    }
 }
 
 enum NotesError: LocalizedError {
@@ -1038,146 +860,6 @@ enum NotesError: LocalizedError {
         case .badPath: return String(localized: "名字不合法：不能以 . 开头，不能包含 / \\ : * ? \" < > | 等字符")
         case .exists(let p): return String(localized: "「\(NotePaths.fileName(p))」已经存在")
         }
-    }
-}
-
-// MARK: - 按行的三方合并（和服务器 src/notes/merge.ts 同一套规则）
-
-enum NoteMerge {
-    /// 一处改动：把 base 的 [start, end) 行换成 lines
-    struct Hunk { var start: Int; var end: Int; var lines: [String] }
-
-    /// Myers 差分，返回 a → b 的改动
-    static func diff(_ a: [String], _ b: [String]) -> [Hunk] {
-        let n = a.count, m = b.count, mx = n + m
-        var v = [Int](repeating: 0, count: 2 * mx + 2)
-        var trace: [[Int]] = []
-        var found = false
-        var d = 0
-        while d <= mx && !found {
-            trace.append(v)
-            var k = -d
-            while k <= d {
-                var x = (k == -d || (k != d && v[k - 1 + mx] < v[k + 1 + mx])) ? v[k + 1 + mx] : v[k - 1 + mx] + 1
-                var y = x - k
-                while x < n && y < m && a[x] == b[y] { x += 1; y += 1 }
-                v[k + mx] = x
-                if x >= n && y >= m { found = true; break }
-                k += 2
-            }
-            d += 1
-        }
-        // 回溯出对齐的行对
-        var pairs: [(Int, Int)] = []
-        var x = n, y = m
-        var dd = trace.count - 1
-        while dd >= 0 && (x > 0 || y > 0) {
-            let vv = trace[dd]
-            let k = x - y
-            let prevK = (k == -dd || (k != dd && vv[k - 1 + mx] < vv[k + 1 + mx])) ? k + 1 : k - 1
-            let px = vv[prevK + mx], py = px - prevK
-            while x > px && y > py { pairs.append((x - 1, y - 1)); x -= 1; y -= 1 }
-            if dd > 0 { x = px; y = py }
-            dd -= 1
-        }
-        while x > 0 && y > 0 { pairs.append((x - 1, y - 1)); x -= 1; y -= 1 }
-        pairs.reverse()
-        var hunks: [Hunk] = []
-        var ai = 0, bi = 0
-        for (pa, pb) in pairs + [(n, m)] {
-            if pa > ai || pb > bi { hunks.append(Hunk(start: ai, end: pa, lines: Array(b[bi..<pb]))) }
-            ai = pa + 1; bi = pb + 1
-        }
-        return hunks
-    }
-
-    /// 三方合并：两边的改动不重叠时返回合并结果，重叠或紧挨着（两边只在同一处插入新行除外）返回 nil
-    static func merge3(base: String, ours: String, theirs: String) -> String? {
-        if ours == theirs { return ours }
-        if base == ours { return theirs }
-        if base == theirs { return ours }
-        let b = base.components(separatedBy: "\n")
-        let ha = diff(b, ours.components(separatedBy: "\n"))
-        let hb = diff(b, theirs.components(separatedBy: "\n"))
-        var out: [String] = []
-        var pos = 0, i = 0, j = 0
-        func touches(_ x: Hunk, _ y: Hunk) -> Bool { x.start <= y.end && y.start <= x.end }
-        while i < ha.count || j < hb.count {
-            let x = i < ha.count ? ha[i] : nil, y = j < hb.count ? hb[j] : nil
-            let h: Hunk
-            if let x, let y, touches(x, y) {
-                if x.start == y.start && x.end == y.end && x.lines == y.lines { h = x; i += 1; j += 1 }
-                else if x.start == x.end && y.start == y.end && x.start == y.start && !versionsOfSameText(x.lines, y.lines) {
-                    h = Hunk(start: x.start, end: x.end, lines: insertBoth(x.lines, y.lines)); i += 1; j += 1
-                } else { return nil }
-            } else if let x, y == nil || x.start < y!.start { h = x; i += 1 }
-            else { h = y!; j += 1 }
-            out += b[pos..<h.start]
-            out += h.lines
-            pos = h.end
-        }
-        out += b[pos...]
-        return out.joined(separator: "\n")
-    }
-
-    /// 两边插入的行像是同一段话的不同版本（一行是另一行的开头）：不能都留下，按冲突处理
-    private static func versionsOfSameText(_ a: [String], _ b: [String]) -> Bool {
-        let xs = a.map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.count >= 2 }
-        let ys = b.map { $0.trimmingCharacters(in: .whitespaces) }.filter { $0.count >= 2 }
-        return xs.contains { x in ys.contains { y in x.hasPrefix(y) || y.hasPrefix(x) } }
-    }
-
-    /// 同一处两边各插入的行：一份是另一份的开头时取长的，否则先 a 后 b（中间的空行不重复）
-    private static func insertBoth(_ a: [String], _ b: [String]) -> [String] {
-        func starts(_ x: [String], _ y: [String]) -> Bool { y.count <= x.count && Array(x.prefix(y.count)) == y }
-        if starts(a, b) { return a }
-        if starts(b, a) { return b }
-        var a2 = a
-        while let last = a2.last, last.trimmingCharacters(in: .whitespaces).isEmpty, let first = b.first, first.trimmingCharacters(in: .whitespaces).isEmpty { a2.removeLast() }
-        return a2 + b
-    }
-}
-
-// MARK: - 合并冲突副本（和服务器 src/notes/merge.ts 的 absorbCopy 同一套规则）
-
-extension NoteMerge {
-    private static func trim(_ s: String) -> String { s.trimmingCharacters(in: .whitespacesAndNewlines) }
-
-    /// 把一份冲突副本并回原文：副本多出来的行补进来（只是原文某行写到一半的不补）；同一处不一样时取写得完整的那份，
-    /// 分不出来就两份都留（原文在前）；副本里删掉的行原文照留
-    static func absorbCopy(_ original: String, _ copy: String) -> String {
-        let o = original.components(separatedBy: "\n")
-        func norm(_ l: [String]) -> String {
-            l.map(trim).filter { !$0.isEmpty }.joined(separator: " ").replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
-        }
-        func partial(_ line: String, _ others: [String]) -> Bool {
-            let x = trim(line)
-            return !x.isEmpty && others.contains { trim($0).hasPrefix(x) }
-        }
-        var out: [String] = []
-        var pos = 0
-        for h in diff(o, copy.components(separatedBy: "\n")) {
-            out += o[pos..<h.start]
-            let mine = Array(o[h.start..<h.end])
-            let near = mine + Array(o[max(0, h.start - 1)..<h.start]) + Array(o[h.end..<min(o.count, h.end + 1)])
-            let theirs = h.lines.filter { trim($0).isEmpty || !partial($0, near) }
-            if !theirs.contains(where: { !trim($0).isEmpty }) { out += mine }
-            else if !mine.contains(where: { !trim($0).isEmpty }) { out += mine + theirs }
-            else {
-                let a = norm(mine), b = norm(h.lines)
-                if b.hasPrefix(a) || b.contains(a) { out += h.lines }
-                else if a.hasPrefix(b) || a.contains(b) { out += mine }
-                else { out += mine + theirs }
-            }
-            pos = h.end
-        }
-        out += o[pos...]
-        return out.joined(separator: "\n")
-    }
-
-    /// 按副本名里的时间从早到晚依次并回原文
-    static func absorbCopies(_ original: String, _ copies: [(path: String, content: String)]) -> String {
-        copies.sorted { $0.path < $1.path }.reduce(original) { absorbCopy($0, $1.content) }
     }
 }
 

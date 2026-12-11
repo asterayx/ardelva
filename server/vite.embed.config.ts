@@ -35,7 +35,7 @@ export default defineConfig({
     chunkSizeWarningLimit: 3000,
     reportCompressedSize: false,
     rolldownOptions: {
-      input: { reader: dir("./web/embed/reader.html"), editor: dir("./web/embed/editor.html"), tables: dir("./web/embed/tables.html") },
+      input: { reader: dir("./web/embed/reader.html"), editor: dir("./web/embed/editor.html"), tables: dir("./web/embed/tables.html"), screen: dir("./web/embed/screen.html") },
       // 文件名不带哈希（App 里不存在缓存问题），重新构建时仓库里只有真的变了的文件有改动
       output: { entryFileNames: "assets/[name].js", chunkFileNames: "assets/[name].js", assetFileNames: "assets/[name][extname]" },
     },

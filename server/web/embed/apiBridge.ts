@@ -2,7 +2,7 @@
 // 附件原文件（/api/notes/raw）和预览外壳页（/api/preview）直接由 App 的自定义地址提供，不经过这里
 import { post } from "./bridge";
 
-type Reply = { status: number; body: string };
+type Reply = { status: number; body: string; base64?: boolean };
 const waiting = new Map<number, (r: Reply) => void>();
 let seq = 0;
 const TIMEOUT = 60_000;
@@ -23,6 +23,8 @@ export function installFetchShim() {
       return original(input, init);
     }
     const method = (init?.method ?? (input instanceof Request ? input.method : "GET")).toUpperCase();
+    // 上传文件时的类型（服务器按它认图片格式等），App 转发时带上
+    const contentType = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)).get("content-type") ?? undefined;
     const raw = init?.body;
     let body: string | undefined;
     let base64: string | undefined;
@@ -36,15 +38,17 @@ export function installFetchShim() {
       const signal = init?.signal;
       signal?.addEventListener("abort", () => { clearTimeout(timer); waiting.delete(id); reject(signal.reason ?? new DOMException("Aborted", "AbortError")); }, { once: true });
       waiting.set(id, (reply) => { clearTimeout(timer); resolve(reply); });
-      post("api", { id, method, path: url.pathname.slice("/api".length) + url.search, body, base64 });
+      post("api", { id, method, path: url.pathname.slice("/api".length) + url.search, body, base64, contentType: base64 === undefined ? undefined : contentType });
     });
+    // 图片等二进制内容 App 用 base64 送回来
+    if (r.base64) return new Response(Uint8Array.from(atob(r.body), (c) => c.charCodeAt(0)), { status: r.status });
     return new Response(r.body, { status: r.status, headers: { "content-type": "application/json" } });
   };
 }
 
 /// App 回答了第 id 个请求
-export function apiReply(id: number, status: number, body: string) {
+export function apiReply(id: number, status: number, body: string, base64 = false) {
   const done = waiting.get(id);
   waiting.delete(id);
-  done?.({ status, body });
+  done?.({ status, body, base64 });
 }

@@ -1,0 +1,6 @@
+// Linux 上的 JavaScriptCore（WebKitGTK）：和 Apple 平台 JavaScriptCore.framework 里的 C 接口一样
+module CJavaScriptCore [system] {
+    header "shim.h"
+    link "javascriptcoregtk-4.1"
+    export *
+}

@@ -1,0 +1,339 @@
+// 运行：npx tsx --test test/note-sync.test.ts
+// 设备和服务器的同步（core/sync.ts，App 里用的就是这一份）：内存里的笔记库对着真正的 NotesService 跑，
+// 离线时在设备上写、别处同时也改了，联网后同步的各种情况。
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { forgetMissing, runSync, type SyncDone, type SyncFile, type SyncFiles, type SyncReply, type SyncRequest, type SyncState } from "../core/sync";
+import { NotesService } from "../src/notes/index";
+import { noteSettings } from "../src/notes/template";
+import { fakeSql } from "./memory-helpers";
+
+const enc = new TextEncoder(), dec = new TextDecoder("utf-8", { fatal: true });
+const sha = (d: Uint8Array) => createHash("sha256").update(d).digest("hex");
+
+/// 假的 R2：只要 put / get / delete
+function fakeBucket() {
+  const m = new Map<string, { data: Uint8Array; type?: string }>();
+  return {
+    put: async (k: string, d: Uint8Array, o?: { httpMetadata?: { contentType?: string } }) => { m.set(k, { data: new Uint8Array(d), type: o?.httpMetadata?.contentType }); },
+    get: async (k: string) => {
+      const o = m.get(k);
+      return o ? { body: o.data, httpMetadata: { contentType: o.type }, arrayBuffer: async () => o.data.buffer } : null;
+    },
+    delete: async (k: string | string[]) => { for (const x of [k].flat()) m.delete(x); },
+  } as unknown as R2Bucket;
+}
+
+function server() {
+  const s = new NotesService({
+    sql: fakeSql(), bucket: fakeBucket(), blobPrefix: () => "u/U/notes/", changed: () => undefined,
+    index: async () => undefined, unindex: () => undefined, timeZone: () => "Asia/Shanghai", conversation: () => null,
+    settings: () => noteSettings({ language: "zh" }),
+  });
+  s.init();
+  const http = async (method: string, path: string, body?: BodyInit, type = "application/json", device = "设备") => {
+    const url = new URL("http://x/api" + path);
+    return s.handleHTTP(new Request(url, { method, body, headers: { "content-type": type } }), url.pathname.split("/").slice(2), url, device);
+  };
+  return { s, http };
+}
+type Server = ReturnType<typeof server>;
+
+/// 一台设备：内存里的笔记库 + 同步状态
+function device(sv: Server, name: string) {
+  const files = new Map<string, Uint8Array>();
+  const dirs = new Set<string>();
+  const parents = (p: string) => { const a = p.split("/"); for (let i = 1; i < a.length; i++) dirs.add(a.slice(0, i).join("/")); };
+  const fs: SyncFiles = {
+    list() {
+      const out: SyncFile[] = [];
+      for (const [path, d] of files) out.push({ path, dir: false, size: d.length });
+      for (const d of dirs) out.push({ path: d, dir: true, size: 0 });
+      return out;
+    },
+    hash: (p) => (files.has(p) ? sha(files.get(p)!) : null),
+    read: (p) => { try { return files.has(p) ? dec.decode(files.get(p)!) : null; } catch { return null; } },
+    write: (p, c) => { parents(p); files.set(p, enc.encode(c)); },
+    remove: (p) => { files.delete(p); dirs.delete(p); },
+    move: (a, b) => {
+      if (!files.has(a) && !dirs.has(a)) return false;
+      parents(b);
+      if (dirs.has(a)) {
+        dirs.delete(a); dirs.add(b);
+        for (const [p, d] of [...files]) if (p.startsWith(a + "/")) { files.delete(p); files.set(b + p.slice(a.length), d); }
+        for (const d of [...dirs]) if (d.startsWith(a + "/")) { dirs.delete(d); dirs.add(b + d.slice(a.length)); }
+      } else { files.set(b, files.get(a)!); files.delete(a); }
+      return true;
+    },
+    mkdir: (p) => { parents(p + "/x"); },
+    isEmptyDir: (p) => dirs.has(p) && ![...files.keys(), ...dirs].some((x) => x.startsWith(p + "/")),
+  };
+  let state: SyncState = { seq: 0, entries: {} };
+  let allow = false;
+  /// 同步一次。hook：每个请求发出、服务器答完之后调用（模拟「上传期间本机又改了」「断网」）
+  const sync = async (hook?: (req: SyncRequest, n: number) => SyncReply | void | Promise<void>): Promise<SyncDone & { requests: SyncRequest[] }> => {
+    const run = runSync(fs, { state: structuredClone(state), allowMassDelete: allow });
+    const requests: SyncRequest[] = [];
+    let step = run.next();
+    while (!step.done) {
+      const req = step.value;
+      requests.push(req);
+      let reply: SyncReply;
+      const forced = await hook?.(req, requests.length);
+      if (forced && (forced.error !== undefined || forced.cancelled)) {
+        reply = forced;
+      } else if (req.kind === "json") {
+        const res = await sv.http(req.method, req.path, req.body, "application/json", name);
+        reply = { status: res.status, body: await res.text() };
+      } else if (req.kind === "download") {
+        const res = await sv.http("GET", req.path, undefined, "application/json", name);
+        if (res.status >= 300) reply = { status: res.status, body: await res.text() };
+        else {
+          const data = new Uint8Array(await res.arrayBuffer());
+          if (req.check && fs.hash(req.to) !== req.expect) reply = { status: 200, written: false };
+          else { parents(req.to); files.set(req.to, data); reply = { status: 200, written: true }; }
+        }
+      } else {
+        const res = await sv.http("PUT", req.path, files.get(req.from)!, req.contentType, name);
+        reply = { status: res.status, body: await res.text() };
+      }
+      step = run.next(reply);
+    }
+    state = step.value.state;
+    allow = step.value.allowMassDelete;
+    return { ...step.value, requests };
+  };
+  return {
+    fs, files, dirs, sync,
+    get state() { return state; },
+    put: (p: string, c: string | Uint8Array) => { parents(p); files.set(p, typeof c === "string" ? enc.encode(c) : c); },
+    text: (p: string) => fs.read(p),
+    paths: () => [...files.keys()].sort(),
+    confirmMassDelete: () => { allow = true; },
+    restoreMissing: () => { state = forgetMissing(fs, state); },
+  };
+}
+
+const live = (sv: Server) => sv.s.changes(0).changes.filter((n) => !n.deleted && n.kind !== "dir").map((n) => n.path).sort();
+const onServer = (sv: Server, path: string) => sv.s.read({ path }).content;
+
+test("离线写的笔记传上去，别的设备拉下来；再同步一次什么都不用传", async () => {
+  const sv = server(), a = device(sv, "手机"), b = device(sv, "电脑");
+  a.put("日记/今天.md", "# 今天\n\n- [ ] 买菜\n");
+  a.put("附件/图.png", new Uint8Array([1, 2, 3, 250]));
+  a.fs.mkdir("空文件夹");
+  const r = await a.sync();
+  assert.equal(r.error, undefined);
+  assert.deepEqual(live(sv), ["日记/今天.md", "附件/图.png"]);
+  assert.equal(onServer(sv, "日记/今天.md"), "# 今天\n\n- [ ] 买菜\n");
+  await b.sync();
+  assert.deepEqual(b.paths(), ["日记/今天.md", "附件/图.png"]);
+  assert.deepEqual([...b.files.get("附件/图.png")!], [1, 2, 3, 250]);
+  assert.ok(b.dirs.has("空文件夹"));
+  const again = await a.sync();
+  assert.deepEqual(again.requests.map((q) => q.kind === "json" ? q.method : q.kind), ["GET"], "没有变化时只问一次有没有新东西");
+  assert.deepEqual(again.written, []);
+});
+
+test("两台设备离线改了同一篇的不同段落：自动合并，两边最后一样", async () => {
+  const sv = server(), a = device(sv, "手机"), b = device(sv, "电脑");
+  const base = "# 计划\n\n第一段\n\n第二段\n\n第三段\n";
+  a.put("计划.md", base);
+  await a.sync(); await b.sync();
+  a.put("计划.md", base.replace("第一段", "第一段（手机改的）"));
+  b.put("计划.md", base.replace("第三段", "第三段（电脑改的）"));
+  await a.sync();
+  const r = await b.sync();
+  assert.equal(r.conflictPath, undefined);
+  const merged = "# 计划\n\n第一段（手机改的）\n\n第二段\n\n第三段（电脑改的）\n";
+  assert.equal(b.text("计划.md"), merged);
+  assert.deepEqual(r.written, ["计划.md"]);
+  await a.sync();
+  assert.equal(a.text("计划.md"), merged);
+  assert.equal(onServer(sv, "计划.md"), merged);
+});
+
+test("两边改了同一行：服务器上的留在原处，本机的另存为冲突副本，两份都在", async () => {
+  const sv = server(), a = device(sv, "手机"), b = device(sv, "电脑");
+  a.put("会议.md", "# 会议\n\n时间：周一\n");
+  await a.sync(); await b.sync();
+  a.put("会议.md", "# 会议\n\n时间：周二\n");
+  b.put("会议.md", "# 会议\n\n时间：周三\n");
+  await a.sync();
+  const r = await b.sync();
+  assert.ok(r.conflictPath && /冲突副本/.test(r.conflictPath));
+  assert.deepEqual(r.notices, [{ kind: "conflict", path: "会议.md", copy: r.conflictPath }]);
+  assert.equal(b.text("会议.md"), "# 会议\n\n时间：周二\n");
+  assert.equal(b.text(r.conflictPath!), "# 会议\n\n时间：周三\n");
+  await a.sync();
+  assert.equal(a.text(r.conflictPath!), "# 会议\n\n时间：周三\n");
+  assert.equal((await b.sync()).requests.length, 1, "冲突处理完之后不再反复上传");
+});
+
+test("改名和移动：本机改名按内容认出来（不是删了再建），别处改名本机跟着移动", async () => {
+  const sv = server(), a = device(sv, "手机"), b = device(sv, "电脑");
+  a.put("草稿.md", "# 草稿\n\n内容\n");
+  await a.sync(); await b.sync();
+  const id = Object.values(a.state.entries).find((e) => e.path === "草稿.md")!.id;
+  a.fs.move("草稿.md", "归档/定稿.md");
+  const r = await a.sync();
+  assert.ok(r.requests.some((q) => q.kind === "json" && q.path === "/notes/move"));
+  assert.ok(!r.requests.some((q) => q.kind === "json" && q.method === "DELETE"));
+  assert.equal(a.state.entries[id].path, "归档/定稿.md", "还是同一篇（历史版本、对话都跟着）");
+  const rb = await b.sync();
+  assert.deepEqual(b.paths(), ["归档/定稿.md"]);
+  assert.deepEqual(rb.moved, { "草稿.md": "归档/定稿.md" });
+});
+
+test("删除：本机删了服务器跟着删；别处删了而本机没改过的跟着删，本机改过的留下并重新上传", async () => {
+  const sv = server(), a = device(sv, "手机"), b = device(sv, "电脑");
+  a.put("一.md", "一\n"); a.put("二.md", "二\n"); a.put("三.md", "三\n");
+  await a.sync(); await b.sync();
+  a.fs.remove("一.md"); a.fs.remove("二.md");
+  b.put("二.md", "二\n\n电脑上接着写的\n");
+  await a.sync();
+  assert.deepEqual(live(sv), ["三.md"]);
+  await b.sync();
+  assert.deepEqual(b.paths(), ["三.md", "二.md"]);
+  assert.deepEqual(live(sv), ["三.md", "二.md"]);
+  assert.equal(onServer(sv, "二.md"), "二\n\n电脑上接着写的\n");
+});
+
+test("本机删了、别处刚好改了：不删，把最新内容取回来", async () => {
+  const sv = server(), a = device(sv, "手机"), b = device(sv, "电脑");
+  a.put("稿.md", "第一版\n");
+  await a.sync(); await b.sync();
+  b.put("稿.md", "第二版\n");
+  a.fs.remove("稿.md");
+  // 手机拉取时还不知道电脑的修改，轮到删除时电脑刚好传上去了
+  const r = await a.sync(async (q) => {
+    if (q.kind === "json" && q.method === "DELETE") await b.sync();
+  });
+  assert.ok(r.requests.some((q) => q.kind === "json" && q.method === "DELETE"));
+  assert.equal(r.error, undefined);
+  assert.equal(a.text("稿.md"), "第二版\n");
+  assert.deepEqual(live(sv), ["稿.md"]);
+});
+
+test("本机一下子少了很多文件：先不在服务器上删除，确认后才删；不确认可以重新下载", async () => {
+  const sv = server(), a = device(sv, "手机");
+  for (let i = 0; i < 30; i++) a.put(`笔记/${i}.md`, `第 ${i} 篇\n`);
+  await a.sync();
+  for (let i = 0; i < 25; i++) a.fs.remove(`笔记/${i}.md`);
+  const r = await a.sync();
+  assert.equal(r.pendingMassDelete, 25);
+  assert.equal(live(sv).length, 30, "服务器上一篇都没删");
+  assert.equal((await a.sync()).pendingMassDelete, 25, "没确认之前每次同步都不删");
+  a.confirmMassDelete();
+  const done = await a.sync();
+  assert.equal(done.allowMassDelete, false, "确认只管这一次");
+  assert.equal(live(sv).length, 5);
+  assert.equal((await a.sync()).pendingMassDelete, null);
+});
+
+test("少了很多文件、选「不删除」：重新下载回来", async () => {
+  const sv = server(), a = device(sv, "手机");
+  for (let i = 0; i < 30; i++) a.put(`笔记/${i}.md`, `第 ${i} 篇\n`);
+  await a.sync();
+  for (let i = 0; i < 25; i++) a.fs.remove(`笔记/${i}.md`);
+  assert.equal((await a.sync()).pendingMassDelete, 25);
+  a.restoreMissing();
+  const r = await a.sync();
+  assert.equal(r.pendingMassDelete, null);
+  assert.equal(a.paths().length, 30);
+  assert.equal(a.text("笔记/3.md"), "第 3 篇\n");
+  assert.equal(live(sv).length, 30);
+});
+
+test("刚传上去的笔记马上在本机删掉：下次同步是删除，不会又被下载回来", async () => {
+  const sv = server(), a = device(sv, "手机");
+  a.put("临时.md", "写错了\n");
+  a.fs.mkdir("空的");
+  await a.sync();
+  a.fs.remove("临时.md"); a.fs.remove("空的");
+  await a.sync();
+  assert.deepEqual(a.paths(), []);
+  assert.ok(!a.dirs.has("空的"));
+  assert.deepEqual(live(sv), []);
+});
+
+test("上传到一半断网：已经做完的记下来，下次接着传，不重复、不出冲突副本", async () => {
+  const sv = server(), a = device(sv, "手机");
+  a.put("a.md", "甲\n"); a.put("b.md", "乙\n"); a.put("c.md", "丙\n");
+  let puts = 0;
+  const r = await a.sync((q) => (q.kind === "json" && q.method === "PUT" && ++puts === 2 ? { error: "The Internet connection appears to be offline." } : undefined));
+  assert.deepEqual(r.error, { message: "The Internet connection appears to be offline." });
+  assert.equal(Object.keys(r.state.entries).length, 1);
+  const again = await a.sync();
+  assert.equal(again.error, undefined);
+  assert.equal(again.requests.filter((q) => q.kind === "json" && q.method === "PUT").length, 2);
+  assert.deepEqual(live(sv), ["a.md", "b.md", "c.md"]);
+  // 取消也一样：停在那里，状态留着
+  a.put("d.md", "丁\n");
+  const c = await a.sync((q) => (q.kind === "json" && q.method === "PUT" ? { cancelled: true } : undefined));
+  assert.equal(c.cancelled, true);
+  assert.equal(c.error, undefined);
+});
+
+test("上传期间本机又接着写：不覆盖正在写的内容，下一轮把新写的也传上去，不出冲突副本", async () => {
+  const sv = server(), a = device(sv, "手机"), b = device(sv, "电脑");
+  const base = "# 稿\n\n开头\n\n中间\n\n结尾\n";
+  a.put("稿.md", base);
+  await a.sync(); await b.sync();
+  b.put("稿.md", base.replace("结尾", "结尾（电脑）"));
+  await b.sync();
+  a.put("稿.md", base.replace("开头", "开头（手机）"));
+  let typed = false;
+  const r = await a.sync((q) => {
+    // 手机还没拉到电脑的修改就开始上传（拉取那一步假装在电脑上传之前发生），上传回来之前又打了几个字
+    if (q.kind === "json" && q.method === "PUT" && !typed) { typed = true; a.put("稿.md", a.text("稿.md")!.replace("中间", "中间（手机接着写）")); }
+  });
+  assert.equal(r.error, undefined);
+  assert.equal(r.conflictPath, undefined);
+  const final = "# 稿\n\n开头（手机）\n\n中间（手机接着写）\n\n结尾（电脑）\n";
+  assert.equal(a.text("稿.md"), final);
+  assert.equal(onServer(sv, "稿.md"), final);
+  assert.deepEqual(a.paths(), ["稿.md"]);
+});
+
+test("下载期间本机新建了同名文件：不覆盖", async () => {
+  const sv = server(), a = device(sv, "手机"), b = device(sv, "电脑");
+  b.put("新.md", "电脑上的\n");
+  b.put("图.png", new Uint8Array([9, 9]));
+  await b.sync();
+  const r = await a.sync((q) => {
+    if (q.kind === "json" && q.path.startsWith("/notes/file?id=")) a.put("新.md", "手机上刚写的\n");
+    if (q.kind === "download") a.put("图.png", new Uint8Array([7]));
+  });
+  assert.equal(r.error, undefined);
+  assert.ok(a.text("新.md")!.includes("手机上刚写的") || a.paths().some((p) => /冲突副本/.test(p)), "手机上刚写的还在");
+  assert.ok(!r.written.includes("图.png"));
+});
+
+test("太大的、不是文本的 .md 不上传，告诉用户；附件改了重新上传", async () => {
+  const sv = server(), a = device(sv, "手机");
+  a.put("大.md", "x".repeat(1024 * 1024 + 1));
+  a.put("坏.md", new Uint8Array([0xff, 0xfe, 0x00]));
+  a.put("图.jpg", new Uint8Array([1]));
+  const r = await a.sync();
+  assert.deepEqual(r.notices.sort((x, y) => x.path.localeCompare(y.path)), [{ kind: "notText", path: "坏.md" }, { kind: "noteTooBig", path: "大.md" }].sort((x, y) => x.path.localeCompare(y.path)));
+  assert.deepEqual(live(sv), ["图.jpg"]);
+  const up = r.requests.find((q) => q.kind === "upload");
+  assert.equal(up?.kind === "upload" && up.contentType, "image/jpeg");
+  a.put("图.jpg", new Uint8Array([1, 2]));
+  const r2 = await a.sync();
+  assert.equal(r2.requests.filter((q) => q.kind === "upload").length, 1);
+  assert.equal(sv.s.read({ path: "图.jpg" }).note.rev, 2);
+});
+
+test("服务器报错（不是断网）：带着状态码结束", async () => {
+  const sv = server(), a = device(sv, "手机");
+  a.put("a.md", "甲\n");
+  const run = runSync(a.fs, { state: { seq: 0, entries: {} } });
+  run.next();
+  const done = run.next({ status: 401, body: JSON.stringify({ error: "登录已过期" }) });
+  assert.ok(done.done);
+  assert.deepEqual((done.value as SyncDone).error, { status: 401, message: "登录已过期" });
+  void sv;
+});
