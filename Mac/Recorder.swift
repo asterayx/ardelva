@@ -1,6 +1,7 @@
 import AVFoundation
 import AppKit
 import Foundation
+import os
 
 // 录音：麦克风（「我」）和系统声音（「对方」）各一路，各自 30 秒一段上传。
 // 系统声音录不了（系统太旧、没给权限）时只录麦克风，这一路记成「现场」（不分说话人）。
@@ -40,6 +41,8 @@ final class Recorder {
     @ObservationIgnored private var engineObserver: NSObjectProtocol?
     @ObservationIgnored private var sleepObserver: NSObjectProtocol?
     @ObservationIgnored private var voiceProcessing = false
+    /// 引擎上一次起不来时系统给的原始错误（带错误码）
+    @ObservationIgnored private var lastEngineError: Error?
 
     // MARK: 开始 / 停止
 
@@ -161,10 +164,20 @@ final class Recorder {
         let wantVP = echoCancellation && withSystem
         do { try startEngine(voiceProcessing: wantVP) } catch where wantVP {
             // 回声消除起不来（报 -10875 之类：输入、输出设备的采样率对不上，蓝牙耳机，或者会议 App 自己也开着回声消除）：
-            // 这次不做回声消除，至少把麦克风录上
+            // 这次不做回声消除，至少把麦克风录上。把错误码和当时的设备记下来，方便定位
+            let detail = diagnostics(error)
+            Self.log.error("voice processing failed: \(detail, privacy: .public)")
             try startEngine(voiceProcessing: false)
-            self.error = String(localized: "回声消除没能打开，这次不做回声消除（用外放时，对方的话可能也会记成「我」说的）")
+            self.error = String(localized: "回声消除没能打开，这次不做回声消除（用外放时，对方的话可能也会记成「我」说的）") + "\n" + detail
         }
+    }
+
+    private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Recorder", category: "audio")
+
+    /// 错误码 + 当前的麦克风和输出设备
+    private func diagnostics(_ error: Error) -> String {
+        let code = (lastEngineError as NSError?)?.code ?? (error as NSError).code
+        return String(localized: "错误 \(code)；\(SystemAudioTap.deviceSummary())")
     }
 
     /// 每次都用一个新的引擎：同一个引擎停了再开（尤其开过回声消除、中间换过设备）时，常常起不来（-10875）
@@ -172,8 +185,14 @@ final class Recorder {
         stopEngine()
         let engine = AVAudioEngine()
         self.engine = engine
+        lastEngineError = nil
         let input = engine.inputNode
-        if wantVP { try? input.setVoiceProcessingEnabled(true) }
+        if wantVP {
+            do { try input.setVoiceProcessingEnabled(true) } catch {
+                lastEngineError = error
+                Self.log.error("setVoiceProcessingEnabled failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
         voiceProcessing = input.isVoiceProcessingEnabled
         if voiceProcessing {
             // 不要把会议的声音压低
@@ -201,7 +220,9 @@ final class Recorder {
         do { try engine.start() } catch {
             input.removeTap(onBus: 0)
             engine.stop()
-            throw SystemAudioTap.Failure(message: String(localized: "无法开始录音（麦克风可能正被其他 App 独占）：\(error.localizedDescription)"))
+            lastEngineError = error
+            Self.log.error("engine start failed (voice processing \(wantVP)): \(error.localizedDescription, privacy: .public); \(SystemAudioTap.deviceSummary(), privacy: .public)")
+            throw SystemAudioTap.Failure(message: String(localized: "无法开始录音（麦克风可能正被其他 App 独占）：\(error.localizedDescription)") + "\n" + SystemAudioTap.deviceSummary())
         }
         // 麦克风换了（插拔耳机）：重启引擎
         engineObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { _ in

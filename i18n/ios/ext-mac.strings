@@ -77,6 +77,8 @@
 "没有找到麦克风" = "No microphone found";
 "无法开始录音（麦克风可能正被其他 App 独占）：%@" = "Couldn't start recording (another app may be using the microphone exclusively): %@";
 "回声消除没能打开，这次不做回声消除（用外放时，对方的话可能也会记成「我」说的）" = "Couldn't turn on echo cancellation, so this recording won't use it (on speakers, the other side may also be labeled “Me”)";
+"错误 %lld；%@" = "Error %lld; %@";
+"麦克风：%@；输出：%@" = "Microphone: %1$@; output: %2$@";
 "换了声音输出设备后录不了电脑的声音：%@" = "Can't record your computer's audio after the output device changed: %@";
 "%@ 会议 %@" = "%1$@ meeting %2$@";
 "会议 %@" = "Meeting %@";

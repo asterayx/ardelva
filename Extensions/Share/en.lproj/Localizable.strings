@@ -1546,6 +1546,7 @@
 "链接笔记" = "Link to note";
 "链接颜色" = "Links";
 "错误" = "Error";
+"错误 %lld；%@" = "Error %lld; %@";
 "问助理" = "Ask assistant";
 "问点什么，或者记一笔…" = "Ask something, or jot something down…";
 "问点什么，或让 Ardelva 帮你做事" = "Ask anything, or have Ardelva do something for you";
@@ -1597,6 +1598,7 @@
 "高级" = "Advanced";
 "麦克风中断：%@" = "Microphone interrupted: %@";
 "麦克风已静音" = "Microphone muted";
+"麦克风：%@；输出：%@" = "Microphone: %1$@; output: %2$@";
 "默认从第二页开始；第一页标题上面放大的 Logo（有浅色背景用的 Logo 时）。" = "By default the header starts on page 2; page 1 shows a larger logo above the title (when a light-background logo is set).";
 "默认字体规范：标题 Georgia + Noto Sans CJK SC，正文 Calibri + Noto Sans CJK SC。哪一格清空了，保存时就填回默认的。填字体在系统里的名字；导出 PDF 时没装的字体退回 Noto。" = "Default font spec: headings Georgia + Noto Sans CJK SC, body Calibri + Noto Sans CJK SC. A field left empty is filled back with the default when you save. Use the font's system name; in PDF exports, Noto stands in for fonts that aren't installed.";
 "默认搜索" = "Default search";
