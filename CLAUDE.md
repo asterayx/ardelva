@@ -12,3 +12,13 @@
 - 不把用户数据发到我们自己的服务（遥测、推送转发等）而没有可关闭的开关；第三方服务（模型、搜索等）都由用户在配置里自己选择。
 
 为了节省时间，私有化部署的端到端测试不随每次推送运行（`.github/workflows/selfhost.yml`，手动触发）。只有改动了运行环境相关的代码（绑定、存储、沙盒、启动方式、登录回调等）时才需要跑：`npm run build && npm run selfhost:prepare && npm run test:selfhost`（在 `server/` 下，需要 Docker）。
+
+## 界面英文：iOS、网页、服务器用同一个译法
+
+界面文字都用中文写，英文在三本词典里按中文原文查：iOS 在 `i18n/ios/*.strings`，网页在 `server/web/i18n/en/*.ts`，服务器在 `server/src/i18n/en.ts`（Windows、Android 是网页的壳，跟着网页走）。
+
+- 同一个中文在几端都有时，英文必须一样。加新词或改译法前，先在另外两本里搜同一个中文，有就照着用、要改就一起改。
+- 变量、单复数、引号的写法按各端自己的格式（iOS `%@` / `%lld`，网页和服务器 `{name}`、`{n:item:items}`），不算不一致。
+- 确实因为上下文不同必须不同的（比如按钮「Edit」和记录里的「Updated」都是「修改」），加进 `i18n/shared-exceptions.json` 并写明原因。
+- iOS 的翻译只写在 `i18n/ios/*.strings`，写完运行 `python3 i18n/ios/build.py`；不要直接改各个 `en.lproj/Localizable.strings`（生成文件）。
+- `server/test/i18n-consistency.test.ts` 检查以上几条（服务器 CI 里跑，改了 `i18n/` 也会触发）：`cd server && npx tsx --test test/i18n-consistency.test.ts`。

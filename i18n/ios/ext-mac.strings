@@ -26,7 +26,7 @@
 
 // Extensions/Translate
 "没有收到文字。请先选中一段文字再使用翻译。" = "No text received. Select some text first, then use Translate.";
-"译成" = "Translate into";
+"译成" = "Translate to";
 "替换原文" = "Replace original";
 
 // Mac: menu bar recorder
@@ -36,7 +36,7 @@
 "服务器地址" = "Server address";
 "访问令牌" = "Access token";
 "用令牌登录" = "Sign in with token";
-"登录" = "Sign in";
+"登录" = "Sign-in";
 "用账号登录" = "Sign in with account";
 "私有化部署：用访问令牌登录" = "Self-hosted: sign in with an access token";
 "日程" = "Events";
@@ -93,7 +93,7 @@
 "登录已失效，请重新登录（录音先存在这台 Mac 上）" = "Your session expired. Please sign in again (recordings are kept on this Mac for now)";
 "上传失败，稍后自动重试" = "Upload failed; retrying automatically";
 "腾讯会议" = "VooV Meeting";
-"飞书" = "Lark";
+"飞书" = "Feishu";
 "钉钉" = "DingTalk";
 "在开%@会议？" = "In a %@ meeting?";
 "录下来记进「%@」的会议笔记：你说的记成「我」，电脑里传出的声音记成「对方」。" = "Record into the meeting notes for “%@”: your voice is labeled “Me”, sound from your computer “Others”.";

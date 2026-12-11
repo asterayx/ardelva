@@ -6,12 +6,12 @@
 "没有近期的待办。在笔记里写「- [ ] 事项 📅 2026-12-10」，或者在待办后面输入 @明天 选日期，就会出现在这里。" = "No upcoming tasks. Write “- [ ] Something 📅 2026-12-10” in a note, or type @明天 after a task to pick a date, and it will show up here.";
 "今天和明天没有要办的事。之后还有 %lld 条，见「待办」。" = "Nothing due today or tomorrow. %lld more later — see Tasks.";
 "待办 · %@" = "Tasks · %@";
-"今天完成" = "Completed today";
+"今天完成" = "Done today";
 "待办 · 今天完成" = "Tasks · Completed today";
-"另有 %lld 条还没到开始日期（🛫）" = "%lld more not started yet (🛫)";
+"另有 %lld 条还没到开始日期（🛫）" = "%lld more tasks haven't reached the start date (🛫)";
 "出错了" = "Something went wrong";
 "好" = "OK";
-"取消完成" = "Mark as not done";
+"取消完成" = "Mark not done";
 "完成" = "Done";
 "到期日" = "Due date";
 "（空）" = "(Empty)";
@@ -76,7 +76,7 @@
 "已接受" = "Accepted";
 "已拒绝" = "Declined";
 "待定" = "Maybe";
-"未回复" = "Not responded";
+"未回复" = "Not replied";
 "**📅 日程** · %@" = "**📅 Events** · %@";
 "没有日历权限：在「工具 → 日历」里允许访问后，这里会显示手机上的日程。" = "No calendar access. Allow access in Tools → Calendar to see your phone's events here.";
 "全天" = "All day";
@@ -93,6 +93,7 @@
 "空白页" = "Blank page";
 "名字" = "Name";
 "页面名字" = "Page name";
+"填上页面名字后才能新建。" = "Enter a page name to create the page.";
 "这个文件夹里已经有同名页面，会自动加上编号。" = "A page with this name already exists in this folder; a number will be added.";
 "（最外层）" = "(Top level)";
 "放在" = "Location";
@@ -107,7 +108,7 @@
 "写成博客" = "Write a blog post";
 "整理成一篇独立页面（会议、人、项目、文档……），这里留下链接" = "Turn it into its own page (meeting, person, project, document…) and leave a link here";
 "并入一篇已有页面（助理先找到那篇，请你确认）" = "Merge into an existing page (the assistant finds it first and asks you to confirm)";
-"保留你的口吻扩写成一篇博客" = "Expand into a blog post in your own voice";
+"保留你的口吻扩写成一篇博客" = "Expand it into a blog post in your own voice";
 "交给助理去做：转成独立页面、并入已有页面或写成博客。改动前会请你确认，原条目后面留下 → [[链接]]。也可以在助理里点「整理今天」一次看全部建议。" = "Let the assistant handle it: turn into its own page, merge into an existing page, or write a blog post. It asks before making changes and leaves → [[link]] after the original item. You can also tap “整理今天” in the assistant to see all suggestions at once.";
 "处理随手记和随心聊" = "Process jottings and quick chats";
 
@@ -157,7 +158,7 @@
 "正在结合转写稿整理你的笔记…" = "Tidying up your notes with the transcript…";
 "服务器返回的内容无法识别" = "Couldn't understand the server's response";
 "重新生成" = "Regenerate";
-"你写的每一条都保留了；原始记录放在最后的折叠块里。时间点可以点开转写稿对应的段落。" = "Everything you wrote is kept; the original notes are in a collapsed block at the end. Tap a timestamp to open that part of the transcript.";
+"你写的每一条都保留了；原始记录放在最后的折叠块里。时间点可以点开转写稿对应的段落。" = "Everything you wrote is kept; your original notes are in a collapsed block at the end. Timestamps link to the matching part of the transcript.";
 "显示" = "Show";
 "效果" = "Preview";
 "源码" = "Source";
