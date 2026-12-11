@@ -254,6 +254,7 @@
 "会议笔记不见了" = "The meeting notes are missing";
 "会议笔记还没同步下来，下拉刷新后再试" = "The meeting notes haven't synced yet. Pull to refresh and try again.";
 "会议记录需要云端" = "Meeting notes need the cloud";
+"会议软件在用回声消除，这里就不开了；外放时漏进麦克风的对方说话会在转写时去掉" = "The meeting app is using echo cancellation, so it's off here. On speakers, the other side's voice picked up by the mic will be removed when transcribing";
 "会附加到系统提示词中，例如你的称呼、所在城市、回答风格等。" = "Added to the system prompt, e.g. how to address you, your city, or the answer style you like.";
 "估算路程" = "Estimate travel time";
 "位置与地图" = "Location & maps";
@@ -484,7 +485,6 @@
 "回传工具结果失败：%@" = "Couldn't send tool result: %@";
 "回到今天（T 或 ⌘T）" = "Today (T or ⌘T)";
 "回到今天（⌘T）" = "Go to today (⌘T)";
-"回声消除没能打开（会议软件多半自己开着回声消除）。用外放时漏进麦克风的对方说话，转写时会去掉" = "Couldn't turn on echo cancellation (the meeting app is probably using it). On speakers, the other side's voice picked up by the mic will be removed when transcribing";
 "回声消除（用外放开会时打开）" = "Echo cancellation (turn on when using speakers)";
 "回复正文" = "Reply text";
 "回复被服务商的内容过滤拦截。" = "The reply was blocked by the provider's content filter.";

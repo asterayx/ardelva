@@ -30,6 +30,9 @@ struct MenuView: View {
                 Text(e).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
                     .textSelection(.enabled)  // 可以选中复制，发给我们定位问题
             }
+            if recorder.isRecording, let n = recorder.notice {
+                Text(n).font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
             Divider()
             FooterView()
         }

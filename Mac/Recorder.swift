@@ -21,6 +21,8 @@ final class Recorder {
     /// 一直没收到系统声音（多半是没给权限）
     private(set) var systemSilent = false
     var error: String?
+    /// 不影响录音的说明（回声消除没开成等），灰色显示，只在录音时显示
+    private(set) var notice: String?
     var busy = false
 
     var isRecording: Bool { meeting != nil }
@@ -74,6 +76,7 @@ final class Recorder {
         guard Account.shared.signedIn else { error = String(localized: "请先登录"); return }
         busy = true
         error = nil
+        notice = nil
         defer { busy = false }
         guard await AVCaptureDevice.requestAccess(for: .audio) else {
             error = String(localized: "没有麦克风权限：请在「系统设置 → 隐私与安全性 → 麦克风」里允许 Ardelva 录音助手")
@@ -152,6 +155,7 @@ final class Recorder {
         mic = nil
         system = nil
         meeting = nil
+        notice = nil
         micLevel = 0
         systemLevel = 0
         withSystem = false
@@ -168,7 +172,8 @@ final class Recorder {
             let detail = diagnostics(error)
             Self.log.error("voice processing failed: \(detail, privacy: .public)")
             try startEngine(voiceProcessing: false)
-            self.error = String(localized: "回声消除没能打开（会议软件多半自己开着回声消除）。用外放时漏进麦克风的对方说话，转写时会去掉") + "\n" + detail
+            // 会议软件自己开着回声消除时总是这样，录音不受影响（回声在转写时去掉）：不当错误显示，诊断只写日志
+            notice = String(localized: "会议软件在用回声消除，这里就不开了；外放时漏进麦克风的对方说话会在转写时去掉")
         }
     }
 
