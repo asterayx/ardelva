@@ -181,7 +181,6 @@ export const chat: Record<string, string> = {
   "主菜单": "Main menu",
   "快速打开": "Quick open",
   "最近": "Recent",
-  "最近的对话和打开过的笔记会列在这里": "Recent chats and notes you opened show up here",
   "关闭主菜单": "Close main menu",
   "打开过的笔记会列在这里": "Notes you open will show up here",
   "后退": "Back",
@@ -301,13 +300,12 @@ export const chat: Record<string, string> = {
   "列出没完成的事": "List unfinished items",
 
   // ui/Sidebar.tsx (expandable sections, resizable)
-  "（按住 ⌥ 点击可同时展开两组）": " (⌥-click to keep both open)",
   "更早": "Earlier",
   "还没有对话": "No chats yet",
+  "全部文档": "All documents",
   "全部对话…": "All chats…",
   "拖动调整侧栏宽度": "Drag to resize the sidebar",
   "拖动调整侧栏宽度（双击恢复默认）": "Drag to resize the sidebar (double-click to reset)",
-  "双击展开 / 收起": "Double-click to expand / collapse",
   "加载外部图片": "Load external image",
   "任务已完成": "Task finished",
   "任务出错了": "Task failed",

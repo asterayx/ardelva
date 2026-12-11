@@ -16,7 +16,6 @@
 "主菜单" = "Main menu";
 "关闭主菜单" = "Close main menu";
 "最近" = "Recent";
-"最近的对话和打开过的笔记会列在这里" = "Recent chats and notes you opened show up here";
 "已收起" = "Collapsed";
 "清除" = "Clear";
 "打开过的笔记会列在这里" = "Notes you open will show up here";
@@ -68,8 +67,6 @@
 "Noto Serif（默认）" = "Noto Serif (default)";
 
 // 主菜单顶层几项调整顺序（App/AppSidebar.swift MainNavOrder）
-"上移" = "Move up";
-"下移" = "Move down";
 
 "打开 PDF（%@生成）" = "Open PDF (made %@)";
 "分享 PDF…" = "Share PDF…";
@@ -79,3 +76,4 @@
 "后退" = "Back";
 "前进" = "Forward";
 "全部对话" = "All chats";
+"全部文档" = "All documents";

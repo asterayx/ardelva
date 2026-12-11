@@ -41,7 +41,7 @@ function useBuildVersion() {
   return v;
 }
 
-const MODE_ITEMS: { mode: Mode; label: string; icon: LucideIcon }[] = [
+export const MODE_ITEMS: { mode: Mode; label: string; icon: LucideIcon }[] = [
   { mode: "notes", label: t("知识库"), icon: NotebookPen },
   { mode: "chats", label: t("助理"), icon: MessagesSquare },
   { mode: "plan", label: t("计划"), icon: CalendarCheck },
@@ -197,13 +197,13 @@ interface NavigationAPI { canGoBack: boolean; canGoForward: boolean }
 const navigationAPI = (): NavigationAPI | undefined => (window as unknown as { navigation?: NavigationAPI }).navigation;
 
 /// 后退 / 前进（同浏览器的，装成应用、没有浏览器按钮时也能用）。地址变了组件会重画，所以每次画时读一下能不能点
-function HistoryButtons() {
+export function HistoryButtons({ onGo }: { onGo?: () => void }) {
   useLocation();
   const nav = navigationAPI();
   return (
     <span className="history-btns">
-      <button className="icon-btn" disabled={nav ? !nav.canGoBack : false} onClick={() => history.back()} title={t("后退")} aria-label={t("后退")}><ChevronLeft size={17} /></button>
-      <button className="icon-btn" disabled={nav ? !nav.canGoForward : false} onClick={() => history.forward()} title={t("前进")} aria-label={t("前进")}><ChevronRight size={17} /></button>
+      <button className="icon-btn" disabled={nav ? !nav.canGoBack : false} onClick={() => { onGo?.(); history.back(); }} title={t("后退")} aria-label={t("后退")}><ChevronLeft size={17} /></button>
+      <button className="icon-btn" disabled={nav ? !nav.canGoForward : false} onClick={() => { onGo?.(); history.forward(); }} title={t("前进")} aria-label={t("前进")}><ChevronRight size={17} /></button>
     </span>
   );
 }

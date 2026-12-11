@@ -166,7 +166,6 @@
 "上次检查 %@" = "Last checked %@";
 "上次的对话" = "Last chat";
 "上次：%@%@" = "Last: %1$@%2$@";
-"上移" = "Move up";
 "上级是「%@」" = "Parent: “%@”";
 "下一个（J 或 ⌘→）" = "Next (J or ⌘→)";
 "下一个（⌘→）" = "Next (⌘→)";
@@ -176,7 +175,6 @@
 "下周一" = "Next Monday";
 "下周五" = "Next Friday";
 "下次：%@" = "Next: %@";
-"下移" = "Move down";
 "下级标签" = "Child tags";
 "下载 PDF 失败：%@" = "Couldn't download the PDF: %@";
 "下载失败：%@" = "Download failed: %@";
@@ -306,6 +304,7 @@
 "全部" = "All";
 "全部对话" = "All chats";
 "全部对话…" = "All chats…";
+"全部文档" = "All documents";
 "公司" = "Company";
 "公司全称" = "Full company name";
 "公司的品牌色、字体和 Logo：导出 PDF 时套用，「品牌」技能做 PPT、Word、Excel 和图表时也按这里来。关掉时导出的 PDF 和以前一样。" = "Your company's brand colors, fonts and logo: applied when exporting PDFs, and followed by the Brand skill for slides, Word, Excel and charts. When off, exported PDFs look as before.";
@@ -941,7 +940,6 @@
 "最近活跃 %@" = "Last active %@";
 "最近的会议" = "Recent meetings";
 "最近的处理记录" = "Recent activity";
-"最近的对话和打开过的笔记会列在这里" = "Recent chats and notes you opened show up here";
 "最近运行" = "Recent runs";
 "最长一次" = "Longest run";
 "最高优先级" = "Highest priority";
