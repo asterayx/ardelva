@@ -393,6 +393,7 @@
 "助理" = "Assistant";
 "导出失败：%@" = "Export failed: %@";
 "图片读取失败：%@" = "Couldn't read the image: %@";
+"「%@」添加失败：%@" = "Couldn't add “%@”: %@";
 "存为笔记" = "Save to notes";
 "这条回答" = "This reply";
 "整段对话" = "Whole conversation";

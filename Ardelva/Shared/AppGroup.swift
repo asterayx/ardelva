@@ -6,14 +6,26 @@ enum AppGroup {
     static let id = "group.com.ardelva.app"
 
     /// App Group 未配置（例如签名时没勾选）时退回 App 自己的 Documents，主 App 仍能正常工作
-    static var container: URL {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: id)
-            ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0]
-    }
+    static var container: URL { groupContainer ?? FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
 
-    static var isAvailable: Bool {
-        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: id) != nil
-    }
+    static var isAvailable: Bool { groupContainer != nil }
+
+    /// 可用的 App Group 容器。Mac（Catalyst）上即使签名没带上这个 App Group，系统也会返回一个路径，
+    /// 但沙盒不让写（附件存不进去，报「没有权限」），所以 Mac 上先试写一次，写不进去就当作没有
+    private static let groupContainer: URL? = {
+        guard let url = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: id) else { return nil }
+        #if targetEnvironment(macCatalyst)
+        let probe = url.appendingPathComponent(".write-test-\(UUID().uuidString)")
+        do {
+            try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            try Data().write(to: probe)
+            try? FileManager.default.removeItem(at: probe)
+        } catch {
+            return nil
+        }
+        #endif
+        return url
+    }()
 
     static var stateURL: URL { container.appendingPathComponent("state.json") }
 

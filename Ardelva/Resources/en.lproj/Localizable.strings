@@ -139,6 +139,7 @@
 "「%@」有密码保护，请先解除密码。" = "\"%@\" is password-protected. Remove the password first.";
 "「%@」朗读失败，已改用系统声音：%@" = "Read-aloud with \"%1$@\" failed, switched to the system voice: %2$@";
 "「%@」没能导入：%@" = "Couldn't import “%@”: %@";
+"「%@」添加失败：%@" = "Couldn't add “%@”: %@";
 "「%@」的图标" = "Icon for “%@”";
 "「%@」的录音已暂停，回到 Ardelva 点「继续录音」。" = "Recording of “%@” is paused. Go back to Ardelva and tap Resume recording.";
 "「%@」识别失败：%@" = "Transcription with \"%1$@\" failed: %2$@";
