@@ -2,6 +2,8 @@ import XCTest
 @testable import Ardelva
 
 final class StructureFixtureTests: XCTestCase {
+    override func tearDown() { XCTAssertNil(JSCore.lastError) }
+
     func testStructure() throws {
         let fx = try fixture("note-structure")
         for c in list(fx["structure"]) {

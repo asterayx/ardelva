@@ -23,6 +23,9 @@ let package = Package(
                 "Core/LinuxCompat.swift",
                 "Notes/NoteLang.swift",
                 "Notes/NoteTodo.swift",
+                "Notes/NoteStructure.swift",
+                "Notes/NoteProperties.swift",
+                "Notes/NoteCalendarQuery.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
@@ -33,6 +36,9 @@ let package = Package(
             sources: [
                 "FixtureSupport.swift",
                 "TodoFixtureTests.swift",
+                "StructureFixtureTests.swift",
+                "PropertiesFixtureTests.swift",
+                "CalendarQueryFixtureTests.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),

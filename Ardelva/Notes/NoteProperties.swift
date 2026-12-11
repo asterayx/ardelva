@@ -1,11 +1,12 @@
 import Foundation
 
 // 属性（笔记开头的 YAML frontmatter）：解析成「键 + 类型 + 值」给属性面板编辑，改完再写回。
-// 和服务器 server/src/notes/properties.ts 同一套规则，用例见 server/test/fixtures/note-properties.json。
+// 规则只有一份：服务器的 server/src/notes/properties.ts，由 JSCore 运行（方法登记在 server/core/methods.ts 的 properties.*）；
+// 用例见 server/test/fixtures/note-properties.json。
 // 只支持一层的「键: 值」「键: [a, b]」「键:\n  - a」；有嵌套、多行文本、注释等返回 nil（界面上退回直接改原文）。
 
 enum NoteProperties {
-    enum PropType: String, CaseIterable, Identifiable {
+    enum PropType: String, CaseIterable, Identifiable, Codable {
         case text, list, number, checkbox, date, datetime
         var id: String { rawValue }
         var label: String {
@@ -32,9 +33,30 @@ enum NoteProperties {
 
     enum Value: Equatable {
         case text(String?), list([String]), number(Double?), checkbox(Bool), date(String?)
+
+        /// properties.ts 里的值就是普通的 JSON 值（字符串、数组、数字、布尔、null），是哪一种看属性的类型
+        fileprivate func encode(to c: inout SingleValueEncodingContainer) throws {
+            switch self {
+            case .text(let s): try c.encode(s)
+            case .list(let l): try c.encode(l)
+            case .number(let n): try c.encode(n)
+            case .checkbox(let b): try c.encode(b)
+            case .date(let d): try c.encode(d)
+            }
+        }
+
+        fileprivate init(from c: SingleValueDecodingContainer, type: PropType) {
+            switch type {
+            case .text: self = .text(try? c.decode(String.self))
+            case .list: self = .list((try? c.decode([String].self)) ?? [])
+            case .number: self = .number(try? c.decode(Double.self))
+            case .checkbox: self = .checkbox((try? c.decode(Bool.self)) ?? false)
+            case .date, .datetime: self = .date(try? c.decode(String.self))
+            }
+        }
     }
 
-    struct Prop: Equatable, Identifiable {
+    struct Prop: Equatable, Identifiable, Codable {
         var id = UUID()
         var key: String
         var type: PropType
@@ -43,145 +65,59 @@ enum NoteProperties {
         var raw: String?
 
         static func == (a: Prop, b: Prop) -> Bool { a.key == b.key && a.type == b.type && a.value == b.value && a.raw == b.raw }
+
+        init(id: UUID = UUID(), key: String, type: PropType, value: Value, raw: String? = nil) {
+            self.id = id
+            self.key = key
+            self.type = type
+            self.value = value
+            self.raw = raw
+        }
+
+        enum CodingKeys: String, CodingKey { case key, type, value, raw }
+
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            key = try c.decode(String.self, forKey: .key)
+            type = try c.decode(PropType.self, forKey: .type)
+            raw = try c.decodeIfPresent(String.self, forKey: .raw)
+            value = Value(from: try c.superDecoder(forKey: .value).singleValueContainer(), type: type)
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(key, forKey: .key)
+            try c.encode(type, forKey: .type)
+            try c.encodeIfPresent(raw, forKey: .raw)
+            var v = c.superEncoder(forKey: .value).singleValueContainer()
+            try value.encode(to: &v)
+        }
     }
+
+    /// 单独传一个值（换类型时）
+    private struct ValueBox: Encodable {
+        var value: Value
+        var type: PropType
+        init(_ value: Value, _ type: PropType) { self.value = value; self.type = type }
+        func encode(to encoder: any Encoder) throws {
+            var c = encoder.singleValueContainer()
+            try value.encode(to: &c)
+        }
+    }
+
+    private struct Split: Decodable { var fm: String; var end: Int }
 
     /// 开头的 frontmatter：fm 是两条 --- 之间的原文，end 是第二条 --- 那一行（含换行）之后的位置（UTF-16）
     static func split(_ md: String) -> (fm: String, end: Int)? {
-        let r = try! NSRegularExpression(pattern: #"^---[ \t]*\r?\n(?:([\s\S]*?)\r?\n)?---[ \t]*(?:\r?\n|$)"#)
-        let ns = md as NSString
-        guard let m = r.firstMatch(in: md, range: NSRange(location: 0, length: ns.length)) else { return nil }
-        let fm = m.range(at: 1).location == NSNotFound ? "" : ns.substring(with: m.range(at: 1))
-        return (fm, m.range.length)
+        // 绝大多数调用是「这篇有没有属性」：不以 --- 开头的直接回答，不用过一遍 JSCore
+        guard md.hasPrefix("---") else { return nil }
+        let r: Split? = JSCore.call("properties.split", md)
+        return r.map { ($0.fm, $0.end) }
     }
 
-    private static let listKeys: Set<String> = ["tags", "aliases", "alias", "cssclasses"]
-    private static func re(_ p: String) -> NSRegularExpression { try! NSRegularExpression(pattern: p) }
-    private static let dateRe = re(#"^\d{4}-\d{2}-\d{2}$"#)
-    private static let datetimeRe = re(#"^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?$"#)
-    private static let numberRe = re(#"^-?(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?$"#)
-    private static let keyRe = re(#"^([^\s:#\-'"\[{][^:]*?|"[^"]*"|'[^']*'):(?:[ \t]+(.*?))?[ \t]*$"#)
-    private static let itemRe = re(#"^[ \t]*-([ \t]|$)"#)
-
-    private static func test(_ r: NSRegularExpression, _ s: String) -> Bool {
-        r.firstMatch(in: s, range: NSRange(location: 0, length: (s as NSString).length)) != nil
-    }
-
-    static func isDate(_ s: String) -> Bool { test(dateRe, s) }
-    static func isDatetime(_ s: String) -> Bool { test(datetimeRe, s) }
-
-    static func unquote(_ s: String) -> String {
-        let t = s.trimmingCharacters(in: .whitespaces)
-        if t.count >= 2, t.hasPrefix("\""), t.hasSuffix("\"") {
-            if let d = t.data(using: .utf8), let v = try? JSONDecoder().decode(String.self, from: d) { return v }
-            return String(t.dropFirst().dropLast())
-        }
-        if t.count >= 2, t.hasPrefix("'"), t.hasSuffix("'") { return String(t.dropFirst().dropLast()).replacingOccurrences(of: "''", with: "'") }
-        return t
-    }
-
-    static func splitInlineList(_ s: String) -> [String] {
-        var out: [String] = []
-        var cur = ""
-        var q: Character?
-        for ch in s {
-            if let qq = q { cur.append(ch); if ch == qq { q = nil }; continue }
-            if ch == "\"" || ch == "'" { q = ch; cur.append(ch); continue }
-            if ch == "," { out.append(cur); cur = ""; continue }
-            cur.append(ch)
-        }
-        out.append(cur)
-        return out.map(unquote).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
-    }
-
-    private static func scalar(_ key: String, _ v: String) -> (PropType, Value)? {
-        let lk = key.lowercased()
-        if v.isEmpty || v == "~" || v == "null" { return listKeys.contains(lk) ? (.list, .list([])) : (.text, .text(nil)) }
-        if v.hasPrefix("[") {
-            guard v.hasSuffix("]") else { return nil }
-            return (.list, .list(splitInlineList(String(v.dropFirst().dropLast()))))
-        }
-        if let f = v.first, "{|>&*!".contains(f) { return nil }
-        let quoted = v.hasPrefix("\"") || v.hasPrefix("'")
-        if quoted && !(v.count >= 2 && v.last == v.first) { return nil }
-        let u = unquote(v)
-        if listKeys.contains(lk) {
-            if quoted { return (.list, .list([u])) }
-            let parts: [String]
-            if lk == "tags" { parts = u.components(separatedBy: CharacterSet(charactersIn: ", \t")) }
-            else { parts = u.components(separatedBy: ",") }
-            return (.list, .list(parts.map { $0.trimmingCharacters(in: .whitespaces) }.map { $0.hasPrefix("#") ? String($0.dropFirst()) : $0 }.filter { !$0.isEmpty }))
-        }
-        if quoted { return (.text, .text(u)) }
-        if v.hasPrefix("#") || v.contains(" #") { return nil }
-        if v == "true" || v == "false" { return (.checkbox, .checkbox(v == "true")) }
-        if test(numberRe, v) { return (.number, .number(Double(v))) }
-        if test(dateRe, v) { return (.date, .date(v)) }
-        if test(datetimeRe, v) { return (.datetime, .date(v.replacingOccurrences(of: " ", with: "T"))) }
-        return (.text, .text(v))
-    }
-
-    /// 解析 frontmatter 原文（不含 --- 行）。不支持的写法返回 nil
+    /// 解析两条 --- 之间的原文；有嵌套、多行文本等这里不支持的写法返回 nil
     static func parse(_ fm: String) -> [Prop]? {
-        let lines = fm.components(separatedBy: "\n").map { $0.hasSuffix("\r") ? String($0.dropLast()) : $0 }
-        var out: [Prop] = []
-        var i = 0
-        while i < lines.count {
-            defer { i += 1 }
-            let line = lines[i]
-            if line.trimmingCharacters(in: .whitespaces).isEmpty { continue }
-            let ns = line as NSString
-            guard let m = keyRe.firstMatch(in: line, range: NSRange(location: 0, length: ns.length)) else { return nil }
-            let key = unquote(ns.substring(with: m.range(at: 1))).trimmingCharacters(in: .whitespaces)
-            let v = m.range(at: 2).location == NSNotFound ? "" : ns.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespaces)
-            if key.isEmpty || out.contains(where: { $0.key == key }) { return nil }
-            if v.isEmpty, i + 1 < lines.count, test(itemRe, lines[i + 1]) {
-                var items: [String] = []
-                var j = i + 1
-                while j < lines.count, test(itemRe, lines[j]) {
-                    var item = lines[j].trimmingCharacters(in: .whitespaces)
-                    item = String(item.dropFirst()).trimmingCharacters(in: .whitespaces)
-                    if item.hasPrefix("[") || item.hasPrefix("{") { return nil }
-                    if !item.hasPrefix("\"") && !item.hasPrefix("'"), let c = item.range(of: ": "), !item[..<c.lowerBound].contains(":") { return nil }
-                    if !item.isEmpty {
-                        var u = unquote(item)
-                        if key.lowercased() == "tags", u.hasPrefix("#") { u.removeFirst() }
-                        items.append(u)
-                    }
-                    j += 1
-                }
-                out.append(Prop(key: key, type: .list, value: .list(items), raw: lines[i..<j].joined(separator: "\n")))
-                i = j - 1
-                continue
-            }
-            if i + 1 < lines.count, let f = lines[i + 1].first, f == " " || f == "\t", !lines[i + 1].trimmingCharacters(in: .whitespaces).isEmpty { return nil }
-            guard let (t, val) = scalar(key, v) else { return nil }
-            out.append(Prop(key: key, type: t, value: val, raw: line))
-        }
-        return out
-    }
-
-    static func needsQuote(_ s: String) -> Bool {
-        if s.isEmpty || s != s.trimmingCharacters(in: .whitespaces) { return true }
-        if let f = s.first, "-?:,[]{}#&*!|>'\"%@`".contains(f) { return true }
-        if s.contains(": ") || s.contains(" #") || s.contains("\t#") || s.hasSuffix(":") { return true }
-        if ["true", "false", "null", "~", "yes", "no", "on", "off"].contains(s.lowercased()) { return true }
-        if test(numberRe, s) || test(dateRe, s) || test(datetimeRe, s) { return true }
-        return false
-    }
-
-    static func jsonQuote(_ s: String) -> String {
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.withoutEscapingSlashes]
-        if let d = try? enc.encode(s), let t = String(data: d, encoding: .utf8) { return t }
-        return "\"\(s)\""
-    }
-
-    static func yamlString(_ s: String) -> String { needsQuote(s) ? jsonQuote(s) : s }
-
-    static func yamlKey(_ k: String) -> String {
-        guard let f = k.first else { return jsonQuote(k) }
-        let ok = k == k.trimmingCharacters(in: .whitespaces) && !k.contains(":") && !"#-'\"[{".contains(f)
-        return ok ? k : jsonQuote(k)
+        JSCore.call("properties.parse", fm)
     }
 
     static func number(_ n: Double) -> String {
@@ -190,52 +126,28 @@ enum NoteProperties {
     }
 
     static func serialize(_ p: Prop) -> String {
-        if let raw = p.raw { return raw }
-        let k = yamlKey(p.key)
-        switch p.value {
-        case .list(let items):
-            let l = items.filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-            if l.isEmpty { return "\(k): []" }
-            return "\(k):\n" + l.map { "  - \(yamlString($0))" }.joined(separator: "\n")
-        case .checkbox(let b): return "\(k): \(b ? "true" : "false")"
-        case .number(let n): return n.map { "\(k): \(number($0))" } ?? "\(k):"
-        case .date(let d): return (d?.isEmpty == false) ? "\(k): \(d!)" : "\(k):"
-        case .text(let t): return (t?.isEmpty == false) ? "\(k): \(yamlString(t!))" : "\(k):"
-        }
+        JSCore.call("properties.serialize", p) ?? ""
     }
 
     /// 用 props 替换笔记的 frontmatter；props 为空时去掉 frontmatter
     static func setFrontmatter(_ md: String, _ props: [Prop]) -> String {
-        let cur = split(md)
-        var body = cur.map { (md as NSString).substring(from: $0.end) } ?? md
-        if props.isEmpty { if body.hasPrefix("\n") { body.removeFirst() }; return body }
-        let fm = "---\n" + props.map(serialize).joined(separator: "\n") + "\n---\n"
-        return fm + (cur != nil ? body : body.isEmpty ? "" : "\n" + body)
+        JSCore.call("properties.setFrontmatter", md, props) ?? md
+    }
+
+    private struct Converted: Decodable {
+        var value: Value
+        init(from decoder: any Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let type = try c.decode(PropType.self, forKey: .type)
+            value = Value(from: try c.superDecoder(forKey: .value).singleValueContainer(), type: type)
+        }
+        enum CodingKeys: String, CodingKey { case value, type }
     }
 
     /// 换类型时尽量保留内容
     static func convert(_ v: Value, to t: PropType) -> Value {
-        let asText: String = {
-            switch v {
-            case .text(let s): return s ?? ""
-            case .list(let l): return l.joined(separator: ", ")
-            case .number(let n): return n.map(number) ?? ""
-            case .checkbox(let b): return b ? "true" : "false"
-            case .date(let d): return d ?? ""
-            }
-        }()
-        switch t {
-        case .list:
-            if case .list = v { return v }
-            return .list(asText.isEmpty ? [] : asText.components(separatedBy: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty })
-        case .checkbox:
-            if case .checkbox = v { return v }
-            return .checkbox(asText == "true")
-        case .number: return .number(asText.isEmpty ? nil : Double(asText))
-        case .date: return .date(isDate(asText) ? asText : isDatetime(asText) ? String(asText.prefix(10)) : nil)
-        case .datetime: return .date(isDatetime(asText) ? asText.replacingOccurrences(of: " ", with: "T") : isDate(asText) ? asText + "T00:00" : nil)
-        case .text: return .text(asText.isEmpty ? nil : asText)
-        }
+        let r: Converted? = JSCore.call("properties.convert", ValueBox(v, t), t)
+        return r?.value ?? emptyValue(t)
     }
 
     static func emptyValue(_ t: PropType) -> Value {

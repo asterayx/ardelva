@@ -8,6 +8,14 @@ import {
   type DateField, type NoteTask, type Priority, type Recurrence,
 } from "../src/notes/todo";
 
+import {
+  ensureBlockId, extractSubpath, findBlock, findHeading, findSection, headingKey, headingLinkText, parseStructure, parseSubpath,
+} from "../src/notes/structure";
+import {
+  convertValue, parseProperties, serializeProp, setFrontmatter, splitFrontmatterBlock, type Prop, type PropType, type PropValue,
+} from "../src/notes/properties";
+import { filterCalEvents, parseCalQuery, type CalQuery, type CalQueryEvent } from "../src/notes/calquery";
+
 type Task = NoteTask & { path: string };
 
 export const methods = {
@@ -32,6 +40,33 @@ export const methods = {
   "todo.hasClockTime": (text: string) => hasClockTime(text),
   "todo.looksTimed": (text: string) => looksTimed(text),
   "todo.suggestions": (query: string, today: string, lang: "zh" | "en" = "zh") => todoSuggestions(query, today, lang),
+
+  // MARK: 结构：标题、块、章节（src/notes/structure.ts）。位置都是 UTF-16 偏移
+  "structure.parse": (md: string) => parseStructure(md),
+  "structure.headingKey": (s: string) => headingKey(s),
+  "structure.headingLinkText": (s: string) => headingLinkText(s),
+  "structure.parseSubpath": (sub: string | null) => parseSubpath(sub ?? undefined),
+  "structure.findHeading": (md: string, heading: string) => findHeading(md, heading),
+  "structure.findSection": (md: string, heading: string) => findSection(md, heading),
+  "structure.findBlock": (md: string, id: string) => findBlock(md, id),
+  "structure.extract": (md: string, sub: string | null) => extractSubpath(md, sub ?? undefined),
+  "structure.ensureBlockId": (md: string, line: number, id: string) => ensureBlockId(md, line, id),
+
+  // MARK: 属性（src/notes/properties.ts）
+  "properties.split": (md: string) => splitFrontmatterBlock(md),
+  "properties.parse": (fm: string) => parseProperties(fm),
+  "properties.serialize": (p: Prop) => serializeProp(p),
+  "properties.setFrontmatter": (md: string, props: Prop[]) => setFrontmatter(md, props),
+  /// 带上类型一起回（App 按类型解码值）
+  "properties.convert": (v: PropValue, to: PropType) => ({ value: convertValue(v, to), type: to }),
+
+  // MARK: 日历查询块（src/notes/calquery.ts）
+  "calquery.parse": (src: string, today: string) => parseCalQuery(src, today),
+  /// 留下的各条在传入列表里的下标
+  "calquery.filter": (events: CalQueryEvent[], q: CalQuery) => {
+    const index = new Map(events.map((e, i) => [e, i]));
+    return filterCalEvents(events, q).map((e) => index.get(e)!);
+  },
 } satisfies Record<string, (...args: never[]) => unknown>;
 
 export type CoreMethod = keyof typeof methods;

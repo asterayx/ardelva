@@ -2,6 +2,8 @@ import XCTest
 @testable import Ardelva
 
 final class CalendarQueryFixtureTests: XCTestCase {
+    override func tearDown() { XCTAssertNil(JSCore.lastError) }
+
     func testCalendarQuery() throws {
         let fx = try fixture("note-calquery")
         let today = fx["today"] as! String

@@ -2,6 +2,8 @@ import XCTest
 @testable import Ardelva
 
 final class PropertiesFixtureTests: XCTestCase {
+    override func tearDown() { XCTAssertNil(JSCore.lastError) }
+
     private func value(_ type: NoteProperties.PropType, _ v: Any?) -> NoteProperties.Value {
         switch type {
         case .text: return .text(str(v))

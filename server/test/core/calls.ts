@@ -3,6 +3,7 @@
 import { readFileSync } from "node:fs";
 import type { Call } from "./jsc";
 import { parseTasks, parseRecurrence } from "../../src/notes/todo";
+import { parseCalQuery } from "../../src/notes/calquery";
 
 const fixture = (name: string) => JSON.parse(readFileSync(new URL(`../fixtures/${name}.json`, import.meta.url), "utf8"));
 
@@ -34,4 +35,39 @@ export function todoCalls(): Call[] {
   return calls;
 }
 
-export const allCalls = (): Call[] => [...todoCalls()];
+export function structureCalls(): Call[] {
+  const fx = fixture("note-structure");
+  const calls: Call[] = [];
+  for (const c of fx.structure) calls.push(["structure.parse", [c.md]]);
+  for (const [a] of fx.headingKey) calls.push(["structure.headingKey", [a]], ["structure.headingLinkText", [a]]);
+  for (const c of fx.section) calls.push(["structure.findSection", [c.md, c.heading]], ["structure.findHeading", [c.md, c.heading]]);
+  for (const c of fx.subpath) calls.push(["structure.extract", [c.md, c.sub ?? null]], ["structure.parseSubpath", [c.sub ?? null]]);
+  for (const c of fx.ensureBlockId) calls.push(["structure.ensureBlockId", [c.md, c.line, c.id]], ["structure.findBlock", [c.text ?? c.md, c.result ?? "x"]]);
+  // 位置按 UTF-16 算：表情、合字、中文混在一起
+  const odd = "---\na: 1\n---\n# 标题 👨‍👩‍👧 one\n\n段落 😀 ^b1\n\n## 第二节\n- 列表 ^b2\n";
+  calls.push(["structure.parse", [odd]], ["structure.findSection", [odd, "第二节"]], ["structure.findBlock", [odd, "b1"]], ["structure.extract", [odd, null]], ["structure.extract", [odd, "^b2"]]);
+  return calls;
+}
+
+export function propertiesCalls(): Call[] {
+  const fx = fixture("note-properties");
+  const calls: Call[] = [];
+  for (const c of fx.parse) calls.push(["properties.parse", [c.fm]], ["properties.split", [`---\n${c.fm}\n---\n正文`]]);
+  for (const c of fx.serialize) {
+    calls.push(["properties.serialize", [c.prop]]);
+    for (const to of ["text", "list", "number", "checkbox", "date", "datetime"]) calls.push(["properties.convert", [c.prop.value, to]]);
+  }
+  for (const c of fx.setFrontmatter) calls.push(["properties.setFrontmatter", [c.md, c.props]], ["properties.split", [c.md]]);
+  calls.push(["properties.split", ["没有属性"]], ["properties.split", ["---\n---\n"]], ["properties.convert", [null, "list"]], ["properties.convert", ["2026-01-02 03:04", "datetime"]]);
+  return calls;
+}
+
+export function calqueryCalls(): Call[] {
+  const fx = fixture("note-calquery");
+  const calls: Call[] = [];
+  for (const c of fx.parse) calls.push(["calquery.parse", [c.src, fx.today]]);
+  for (const c of fx.filter.cases) calls.push(["calquery.filter", [fx.filter.events, parseCalQuery(c.src, fx.today)]]);
+  return calls;
+}
+
+export const allCalls = (): Call[] => [...todoCalls(), ...structureCalls(), ...propertiesCalls(), ...calqueryCalls()];
