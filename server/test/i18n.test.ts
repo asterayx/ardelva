@@ -35,7 +35,7 @@ test("trError：完全相同的词条", () => {
 
 test("trError：按模板认出变量", () => {
   assert.equal(trError("en", "「周报.md」已经存在"), "\"周报.md\" already exists");
-  assert.equal(trError("en", "服务商「Claude」还没有填写模型 ID。"), "Provider \"Claude\" has no model ID yet.");
+  assert.equal(trError("en", "服务商「Claude」还没有填写模型 ID。"), "Model provider \"Claude\" has no model ID yet.");
   assert.equal(trError("en", "已达到最大步数（20），任务暂停。可以回复“继续”。"), "Reached the step limit (20); the task is paused. Reply \"continue\" to go on.");
   assert.equal(trError("en", "日历服务器返回 503"), "The calendar server returned 503");
 });

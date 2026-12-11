@@ -15,8 +15,8 @@
 "回忆中…" = "Recalling…";
 "思考中…" = "Thinking…";
 "请求失败：%@" = "Request failed: %@";
-"调用工具 %@…" = "Calling tool %@…";
-"已达到最大步数（%lld），任务暂停。可以回复“继续”。" = "Reached the step limit (%lld), so the task is paused. Reply \"continue\" to keep going.";
+"调用工具 %@…" = "Running %@…";
+"已达到最大步数（%lld），任务暂停。可以回复“继续”。" = "Reached the step limit (%lld); the task is paused. Reply \"continue\" to go on.";
 "等待你的确认…" = "Waiting for your confirmation…";
 // Agent/SpeechInput
 "需要麦克风和语音识别权限，请到 设置 > 隐私与安全性 中允许。" = "Microphone and speech recognition access is needed. Allow it in Settings > Privacy & Security.";
@@ -37,8 +37,8 @@
 "生成 Word、Excel、PPT、PDF 等文件" = "Create Word, Excel, PowerPoint, PDF and other files";
 "位置与地图" = "Location & maps";
 "当前位置、附近地点、地址查询、路程时间" = "Current location, nearby places, address lookup, travel time";
-"HTTP 请求" = "HTTP requests";
-"调用任意 HTTP API（非 GET 请求需确认）" = "Call any HTTP API (non-GET requests need confirmation)";
+"HTTP 请求" = "HTTP request";
+"调用任意 HTTP API（非 GET 请求需确认）" = "Call any HTTP API (non-GET requests need approval)";
 "日历" = "Calendar";
 "查询和创建日历事件" = "Look up and create calendar events";
 "提醒事项" = "Reminders";
@@ -48,9 +48,9 @@
 "剪贴板" = "Clipboard";
 "读取和写入剪贴板" = "Read and write the clipboard";
 "打开链接/App" = "Open links/apps";
-"打开网页、地图、电话等（需确认）" = "Open web pages, maps, phone numbers and more (needs confirmation)";
+"打开网页、地图、电话等（需确认）" = "Open web pages, maps, phone numbers, etc. (needs approval)";
 "记忆" = "Memory";
-"搜索和管理记忆，检索以前的对话和文档" = "Search and manage memory, look up past chats and documents";
+"搜索和管理记忆，检索以前的对话和文档" = "Search and manage memory, search past chats and documents";
 "新事件" = "New event";
 "提醒" = "Reminder";
 // Design/ToolPresentation
@@ -65,7 +65,7 @@
 "完成提醒事项" = "Complete reminder";
 "设置通知" = "Set notification";
 "读取剪贴板" = "Read clipboard";
-"写入剪贴板" = "Write to clipboard";
+"写入剪贴板" = "Copy to clipboard";
 "打开链接" = "Open link";
 "发送请求" = "Send request";
 "搜索地点" = "Search places";
@@ -85,10 +85,10 @@
 "正在建立索引 %lld/%lld" = "Indexing %1$lld/%2$lld";
 "建立索引失败：%@" = "Indexing failed: %@";
 "正在重建索引…" = "Rebuilding index…";
-"向量服务不可用，已退回关键词检索（%@）" = "Embedding service unavailable, fell back to keyword search (%@)";
-"未配置向量服务，只用关键词检索" = "No embedding service set up, using keyword search only";
+"向量服务不可用，已退回关键词检索（%@）" = "The embedding service is unavailable; fell back to keyword search (%@)";
+"未配置向量服务，只用关键词检索" = "No embedding service configured; using keyword search only";
 "；" = "; ";
-"重排服务不可用（%@）" = "Rerank service unavailable (%@)";
+"重排服务不可用（%@）" = "The reranking service is unavailable (%@)";
 "新增「%@」" = "added \"%@\"";
 "修改「%@」→「%@」" = "changed \"%1$@\" → \"%2$@\"";
 "调整「%@」" = "adjusted \"%@\"";
@@ -100,18 +100,18 @@
 "读取云端修改记录失败：%@" = "Couldn't load the cloud change log: %@";
 "同步记忆失败：%@" = "Couldn't sync memory: %@";
 "读取笔记" = "Read note";
-"确认后保存" = "Saved after confirmation";
+"确认后保存" = "Saved after review";
 "（已不存在）" = "(no longer exists)";
 "新增：%@" = "Add: %@";
 "修改：%@\n→ %@" = "Change: %1$@\n→ %2$@";
 "删除：%@" = "Delete: %@";
 "\n原因：%@" = "\nReason: %@";
-"有 %lld 条记忆等待确认，到 设置 > 记忆 中查看。" = "%lld memories are waiting for confirmation. Review them in Settings > Memory.";
+"有 %lld 条记忆等待确认，到 设置 > 记忆 中查看。" = "%lld memories are waiting for review in Settings > Memory.";
 "从对话「%@」中提取" = "Extracted from chat \"%@\"";
-"已更新记忆：%@（可在 设置 > 记忆 > 修改记录 中撤销）" = "Memory updated: %@ (undo in Settings > Memory > Change log)";
+"已更新记忆：%@（可在 设置 > 记忆 > 修改记录 中撤销）" = "Memory updated: %@ (undo in Settings > Memory > Change history)";
 "提取记忆失败：%@" = "Memory extraction failed: %@";
-"正在整理历史对话（%lld 段）" = "Processing past chats (%lld exchanges)";
-"向量化失败，稍后会自动补上：%@" = "Embedding failed, will retry automatically later: %@";
+"正在整理历史对话（%lld 段）" = "Processing past chats (%lld segments)";
+"向量化失败，稍后会自动补上：%@" = "Embedding failed; it will be retried automatically: %@";
 "正在把「%@」加入知识库" = "Adding \"%@\" to the knowledge base";
 "正在分析「%@」%lld/%lld" = "Analyzing \"%1$@\" %2$lld/%3$lld";
 "正在整理记忆…" = "Consolidating memory…";
@@ -127,7 +127,7 @@
 // Memory/RetrievalClients
 "向量化返回为空" = "The embedding service returned nothing";
 "向量化服务地址无效" = "Invalid embedding service URL";
-"重排服务地址无效" = "Invalid rerank service URL";
+"重排服务地址无效" = "Invalid reranking service URL";
 // Models
 "OpenAI 格式 (Chat Completions)" = "OpenAI format (Chat Completions)";
 "Anthropic 格式 (Messages)" = "Anthropic format (Messages)";
@@ -144,7 +144,7 @@
 "新对话" = "New chat";
 // Models/Services
 "语音识别" = "Speech recognition";
-"网页提取" = "Web extract";
+"网页提取" = "Web extraction";
 "地图与位置" = "Maps & location";
 "向量化" = "Embeddings";
 "重排" = "Rerank";
@@ -153,7 +153,7 @@
 "OpenAI 兼容转写接口" = "OpenAI-compatible transcription API";
 "Serper（Google 结果）" = "Serper (Google results)";
 "SearXNG（自建）" = "SearXNG (self-hosted)";
-"本机提取（免费）" = "On-device extraction (free)";
+"本机提取（免费）" = "Local extraction (free)";
 "Apple 地图（免费）" = "Apple Maps (free)";
 "高德地图 Web 服务" = "Amap Web Service";
 "OpenAI 兼容 /embeddings" = "OpenAI-compatible /embeddings";
@@ -162,7 +162,7 @@
 "OpenAI 兼容 /audio/speech" = "OpenAI-compatible /audio/speech";
 "实时显示识别结果，无需 API Key。语言填地区代码，如 zh-CN、en-US，留空跟随系统。" = "Shows results live, no API key needed. Enter a locale code for the language, such as zh-CN or en-US; leave empty to follow the system.";
 "兼容 POST {Base URL}/audio/transcriptions 的服务：OpenAI、Groq、硅基流动、自建 Whisper 等。录完后上传识别。语言填 zh、en 等，留空自动识别。API Key 留空时，自动使用同一地址的模型服务商的 Key。" = "Any service compatible with POST {Base URL}/audio/transcriptions: OpenAI, Groq, SiliconFlow, self-hosted Whisper and more. Audio is uploaded after recording. Enter a language such as zh or en, or leave empty to detect automatically. If the API key is empty, the key of the model provider at the same address is used.";
-"录完后上传识别。语言填 zh、en 等，留空自动检测。" = "Audio is uploaded after recording. Enter a language such as zh or en, or leave empty to detect automatically.";
+"录完后上传识别。语言填 zh、en 等，留空自动检测。" = "Audio is uploaded after recording. Set the language to zh, en, etc., or leave blank to detect automatically.";
 "专为 AI 设计的搜索，会附带答案摘要。" = "Search built for AI, includes an answer summary.";
 "独立索引的搜索引擎，有免费额度。" = "Search engine with its own index and a free tier.";
 "返回 Google 搜索结果。" = "Returns Google search results.";
@@ -170,8 +170,8 @@
 "自建的元搜索引擎，需要在 settings.yml 中开启 json 格式。密钥可选（作为 Bearer 发送）。" = "Self-hosted metasearch engine; enable the json format in settings.yml. The key is optional (sent as Bearer).";
 "在手机上直接下载网页并去掉标签。不需要密钥，但读不了需要 JavaScript 渲染的页面。" = "Downloads the page on your phone and strips the markup. No key needed, but can't read pages that need JavaScript to render.";
 "把网页转成干净的 Markdown，能处理 JavaScript 页面和 PDF。密钥可选，有密钥额度更高。" = "Turns web pages into clean Markdown and handles JavaScript pages and PDFs. The key is optional; with a key you get a higher quota.";
-"抓取并渲染网页，输出 Markdown。Base URL 可改成自建实例。" = "Fetches and renders pages, outputs Markdown. You can point the Base URL at a self-hosted instance.";
-"Tavily 的正文提取接口，可以和 Tavily 搜索共用同一个 API Key。" = "Tavily's content extraction API; can share the API key with Tavily search.";
+"抓取并渲染网页，输出 Markdown。Base URL 可改成自建实例。" = "Fetches and renders pages, outputs Markdown. Base URL can point to a self-hosted instance.";
+"Tavily 的正文提取接口，可以和 Tavily 搜索共用同一个 API Key。" = "Tavily's content extraction API; can share the same API key as Tavily search.";
 "用 Apple 地图搜索地点和地址，不需要密钥。国内数据由高德提供。" = "Searches places and addresses with Apple Maps, no key needed. Data in mainland China comes from Amap.";
 "需要在高德开放平台申请「Web 服务」类型的 Key。国内地点更全，坐标为 GCJ-02。" = "Needs a \"Web Service\" key from the Amap Open Platform. Better coverage in mainland China; coordinates are GCJ-02.";
 "需要开通 Places API (New) 和 Geocoding API。适合国外地点。" = "Needs Places API (New) and Geocoding API enabled. Best for places outside mainland China.";
@@ -182,11 +182,11 @@
 "Apple 系统识别" = "Apple speech recognition";
 "OpenAI 转写" = "OpenAI transcription";
 "硅基流动 SenseVoice" = "SiliconFlow SenseVoice";
-"本机提取" = "On-device extraction";
+"本机提取" = "Local extraction";
 "Apple 地图" = "Apple Maps";
 "高德地图" = "Amap";
 "自定义向量模型" = "Custom embedding model";
-"自定义重排模型" = "Custom rerank model";
+"自定义重排模型" = "Custom reranking model";
 "Apple 系统朗读" = "Apple text-to-speech";
 "自定义 OpenAI 兼容朗读" = "Custom OpenAI-compatible TTS";
 // Storage
@@ -198,7 +198,7 @@
 "文本 · %lld 字" = "Text · %lld characters";
 "无法读取图片" = "Couldn't read the image";
 "图片编码失败" = "Couldn't encode the image";
-"图片 · 含文字" = "Image · contains text";
+"图片 · 含文字" = "Image · with text";
 "无法打开 PDF：%@" = "Couldn't open PDF: %@";
 "「%@」有密码保护，请先解除密码。" = "\"%@\" is password-protected. Remove the password first.";
 "PDF · %lld 页" = "PDF · %lld pages";
@@ -222,8 +222,8 @@
 "[服务端工具 %@]" = "[Server tool %@]";
 "模型拒绝了这个请求：%@" = "The model declined this request: %@";
 "模型拒绝了这个请求。" = "The model declined this request.";
-"输出达到 max_tokens 上限被截断，可在服务商设置中调大。" = "Output was cut off at the max_tokens limit. You can raise it in the provider settings.";
-"输出达到长度上限被截断。" = "Output was cut off at the length limit.";
+"输出达到 max_tokens 上限被截断，可在服务商设置中调大。" = "The output hit the max_tokens limit and was cut off. You can raise it in the provider settings.";
+"输出达到长度上限被截断。" = "The output hit the length limit and was cut off.";
 "回复被服务商的内容过滤拦截。" = "The reply was blocked by the provider's content filter.";
 // Export
 "网页 HTML" = "Web page (HTML)";
@@ -259,7 +259,7 @@
 "文本" = "Text";
 "目标语言" = "Target language";
 "把 ${text} 翻译成 ${target}" = "Translate ${text} into ${target}";
-"问助理" = "Ask Assistant";
+"问助理" = "Ask assistant";
 "向大模型提一个问题并返回回答（不使用工具）。需要日历、提醒等操作时请打开 App。" = "Ask the model a question and get the answer back (no tools). Open the app for calendar, reminders and other actions.";
 "问题" = "Question";
 "简体中文" = "Simplified Chinese";

@@ -35,9 +35,9 @@
 "引用它的笔记里会显示成找不到。" = "Notes that reference it will show it as missing.";
 "其他设备上也会删除。删掉的内容放进回收站，可以恢复。" = "It will also be deleted on your other devices. Deleted items go to the Trash and can be restored.";
 "新建笔记" = "New note";
-"把「%@」模板恢复成默认？" = "Reset the \"%@\" template to the default?";
+"把「%@」模板恢复成默认？" = "Reset the \"%@\" template to default?";
 "恢复默认" = "Reset to default";
-"你对这个模板的修改会被替换成默认内容；之后可以在历史版本里找回。" = "Your changes to this template will be replaced with the default content; you can get them back from version history.";
+"你对这个模板的修改会被替换成默认内容；之后可以在历史版本里找回。" = "Your changes to this template will be replaced with the default content. You can get them back from version history.";
 "正在生成 PDF…" = "Creating PDF…";
 "导出完成前不能编辑这篇笔记" = "You can't edit this note until the export finishes";
 "找不到当时选中的位置了（那段文字可能被改过），请重新选中再点 ✨" = "Couldn't find the selected position anymore (the text may have changed). Select it again and tap ✨.";
@@ -45,7 +45,7 @@
 "写到第 %lld 行" = "Write at line %lld";
 "整理期间笔记又改过了，请重新生成" = "The note changed while it was being tidied up. Please generate again.";
 "录音" = "Record";
-"录音、导入转写后可以「整理笔记」" = "After recording or importing a transcript, you can \"Tidy up notes\"";
+"录音、导入转写后可以「整理笔记」" = "Record or import a transcript, then \"Tidy up notes\"";
 "编辑" = "Edit";
 "阅读" = "Read";
 "大纲" = "Outline";
@@ -79,12 +79,12 @@
 "附件名称" = "Attachment name";
 "内容预览" = "Preview";
 "存为笔记" = "Save to notes";
-"存到笔记" = "Save to a note";
+"存到笔记" = "Save to notes";
 "保存" = "Save";
 "已存为笔记" = "Saved to notes";
 "打开" = "Open";
 "保存在「%@」，也会进入助理的知识库。" = "Saved in \"%@\" and added to the assistant's knowledge base.";
-"这篇还没有标题。用 # 开头的行写标题，就会出现在这里。" = "This note has no headings yet. Lines starting with # become headings and show up here.";
+"这篇还没有标题。用 # 开头的行写标题，就会出现在这里。" = "No headings yet. Start a line with # to add a heading and it will show up here.";
 "完成" = "Done";
 "别名 · %@" = "Alias · %@";
 "新建「%@」" = "Create \"%@\"";
@@ -93,7 +93,7 @@
 // NotesExtraViews.swift
 "下级标签" = "Child tags";
 "%lld 篇笔记" = "%lld notes";
-"还没有标签。在笔记里写 #标签，或在属性里加 tags，就会出现在这里；用「项目/甲」这样的写法可以分层。" = "No tags yet. Write #tag in a note or add tags in its properties and they'll show up here; use \"project/a\" to nest them.";
+"还没有标签。在笔记里写 #标签，或在属性里加 tags，就会出现在这里；用「项目/甲」这样的写法可以分层。" = "No tags yet. Write #tag in a note or add tags in properties and they'll show up here. Use \"project/alpha\" to nest tags.";
 "空白" = "Blank";
 "「%@」文件夹里还没有模板。在那里新建笔记就是模板，可以用 {{title}}、{{date}}、{{time}}、{{cursor}} 等变量。" = "There are no templates in the \"%@\" folder yet. Any note you create there is a template and can use variables like {{title}}, {{date}}, {{time}} and {{cursor}}.";
 "这些属性用了表单不支持的写法（嵌套、多行文本等），直接改 YAML。" = "These properties use syntax the form doesn't support (nesting, multi-line text, etc.). Edit the YAML directly.";
@@ -108,10 +108,10 @@
 "空" = "Empty";
 "选择日期" = "Choose date";
 "模板" = "Template";
-"模板文件夹" = "Template folder";
+"模板文件夹" = "Templates folder";
 "留空放在最外层" = "Leave empty for top level";
 "文件名格式" = "File name format";
-"日记" = "Daily notes";
+"日记" = "Daily note";
 "今天的日记：%@\n格式里可以用 YYYY（年）MM / M（月）DD / D（日）dddd（星期六）ddd（周六）WW（周数），方括号里的原样保留；用斜杠可以按年、月分文件夹。" = "Today's daily note: %@\nThe format can use YYYY (year), MM / M (month), DD / D (day), dddd (Saturday), ddd (Sat), WW (week number); text in square brackets is kept as is. Use slashes to make folders by year or month.";
 "录音保留" = "Keep recordings";
 "转写完就删" = "Delete after transcription";
@@ -147,7 +147,7 @@
 "编号列表" = "Numbered list";
 "toolbar.todo" = "Task";
 "到期日" = "Due date";
-"链接笔记" = "Link note";
+"链接笔记" = "Link to note";
 "插入表格" = "Insert table";
 "代码块" = "Code block";
 "插入图片" = "Insert image";
@@ -208,7 +208,7 @@
 "确认后写进笔记，可以撤销" = "Written to the note after you confirm; you can undo it";
 "效果" = "Preview";
 "源码" = "Source";
-"接着调整" = "Keep adjusting";
+"接着调整" = "Keep refining";
 "放弃" = "Discard";
 "接受" = "Accept";
 "⋯ %lld 段没变" = "⋯ %lld unchanged paragraphs";
@@ -220,9 +220,9 @@
 "网页" = "Web page";
 "SVG 图" = "SVG image";
 "代码" = "Code";
-"会把源文件存进笔记附件，并截一张预览图放进笔记。" = "The source file is saved to note attachments and a preview screenshot is added to the note.";
-"会把代码写进笔记，并存一份代码文件到附件。" = "The code is written into the note and a copy is saved as an attachment file.";
-"会把这个文件复制进笔记附件。" = "This file is copied into note attachments.";
+"会把源文件存进笔记附件，并截一张预览图放进笔记。" = "Saves the source file to note attachments and puts a preview screenshot in the note.";
+"会把代码写进笔记，并存一份代码文件到附件。" = "Writes the code into the note and saves a copy as a file in attachments.";
+"会把这个文件复制进笔记附件。" = "Copies this file into note attachments.";
 
 // NoteTrash.swift
 "今天到期" = "Expires today";
@@ -237,10 +237,10 @@
 "删掉的笔记、附件和文件夹一直保留，直到你清空。" = "Deleted notes, attachments and folders are kept until you empty the Trash.";
 "删掉的笔记、附件和文件夹保留 %lld 天，过期自动彻底删除。天数在 笔记设置 里改。" = "Deleted notes, attachments and folders are kept for %lld days, then deleted permanently. Change this in Notes settings.";
 "清空" = "Empty";
-"清空回收站？" = "Empty Trash?";
+"清空回收站？" = "Empty trash?";
 "里面的内容会被彻底删除，找不回来。" = "Everything in it will be permanently deleted and can't be recovered.";
 "彻底删除「%@」？" = "Permanently delete \"%@\"?";
-"彻底删除后就找不回来了，历史版本也一起删除。" = "Once permanently deleted it can't be recovered, and its version history is deleted too.";
+"彻底删除后就找不回来了，历史版本也一起删除。" = "It can't be recovered afterwards, and its version history is deleted too.";
 "%@ · %lld 个文件" = "%@ · %lld files";
 "附件 · %@。恢复后可以打开。" = "Attachment · %@. Restore it to open.";
 "（读不到内容）" = "(Couldn't load content)";
