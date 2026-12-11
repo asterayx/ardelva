@@ -733,6 +733,7 @@
 "手动删除" = "Deleted manually";
 "手动添加" = "Added manually";
 "手机" = "Phone";
+"打不开" = "Couldn't open";
 "打开" = "Open";
 "打开 Ardelva 时先看到的页面" = "The page you see first when Ardelva opens";
 "打开 PDF（%@生成）" = "Open PDF (made %@)";
@@ -1388,7 +1389,6 @@
 "语音" = "Speech";
 "语音对话" = "Voice chat";
 "语音对话需要麦克风和语音识别权限，请到 设置 > 隐私与安全性 中允许 Ardelva。" = "Voice chat needs microphone and speech recognition access. Allow Ardelva in Settings > Privacy & Security.";
-"语音纠错" = "Speech fixes";
 "语音识别" = "Speech recognition";
 "语音识别暂时不可用。" = "Speech recognition is unavailable right now.";
 "语音识别暂时不可用，请检查网络或在系统设置中下载听写语言。" = "Speech recognition is unavailable right now. Check your network or download the dictation language in system Settings.";
@@ -1489,6 +1489,7 @@
 "这一列左对齐" = "Align column left";
 "这一天没有日程" = "No events on this day";
 "这一页已经没有「%@」这一节了，接受后会在页面末尾新建这一节。" = "This page no longer has a “%@” section; accepting adds it as a new section at the end of the page.";
+"这一页的数据在云端服务器上，连接云端后才能使用" = "This page's data is stored on your cloud server. Connect to the cloud to use it.";
 "这个对话已有任务在云端进行，请等它完成或先停止。" = "This chat already has a task running in the cloud. Wait for it to finish or stop it first.";
 "这个文件夹里已经有同名页面，会自动加上编号。" = "A page with this name already exists in this folder; a number will be added.";
 "这个页面开头还标着是模板，读到的可能是示例值。" = "The page is still marked as a template, so these may be example values.";
@@ -1505,6 +1506,7 @@
 "这篇笔记还没同步到这台设备，稍后再试" = "This note hasn't synced to this device yet. Try again in a moment.";
 "这篇还没有标题。用 # 开头的行写标题，就会出现在这里。" = "No headings yet. Start a line with # to add a heading and it will show up here.";
 "这篇里没有「%@」" = "\"%@\" isn't in this note";
+"这里显示不了这种文件" = "This kind of file can't be shown here";
 "这里的内容会以明文同步到各设备，密钥请填在上面的 API Key 里" = "This is synced to your devices in plain text. Put keys in the API Key field above";
 "进行中" = "Running";
 "连不上或令牌不对：%@" = "Couldn't connect, or the token is wrong: %@";

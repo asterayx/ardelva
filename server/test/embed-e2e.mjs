@@ -1,0 +1,249 @@
+// App 内置网页（阅读器、笔记编辑器、表格）的端到端测试：不需要 Mac 和模拟器。
+// 用浏览器打开构建产物（Ardelva/Resources/WebEmbed），测试顶替 App 那一侧（test/embed/host.mjs）：
+// 收网页发来的消息、回答 /api/… 请求、调 window.ardelva 上的方法，检查网页显示和发回来的东西。
+// 用法：npm run embed:build && node test/embed-e2e.mjs
+import assert from "node:assert/strict";
+import { launchBrowser, openEmbed, startEmbedServer } from "./embed/host.mjs";
+
+const log = (...a) => console.log("[embed]", ...a);
+const PNG = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==", "base64");
+
+const server = await startEmbedServer({ "/api/notes/raw": { type: "image/png", body: PNG } });
+const browser = await launchBrowser();
+let failed = 0;
+
+async function waitFor(cond, what, timeout = 15_000) {
+  const end = Date.now() + timeout;
+  while (!(await cond())) {
+    if (Date.now() > end) throw new Error(what);
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+async function test(name, fn) {
+  try { await fn(); log("✓", name); }
+  catch (e) { failed++; console.error("[embed] ✗", name, "\n", e); }
+}
+
+const noteMeta = (path, over = {}) => ({
+  id: path, path, kind: "md", rev: 1, seq: 1, hash: "", size: 0, mtime: 1765400000000, deleted: false,
+  title: path.split("/").pop().replace(/\.md$/, ""), tags: [], ...over,
+});
+
+// MARK: 阅读器（对话回复）
+
+await test("阅读器：Markdown、公式、代码高亮、表格，高度告诉 App", async () => {
+  const e = await openEmbed(browser, server.origin, "reader");
+  await e.call("look", { theme: "dark", reading: "sans", fontSize: 17 });
+  await e.call("render", "# 标题\n\n正文 **加粗**，公式 $E=mc^2$。\n\n```ts\nconst a: number = 1;\n```\n\n| 甲 | 乙 |\n|---|---|\n| 1 | 2 |\n");
+  await e.page.waitForSelector("h1");
+  assert.equal(await e.page.textContent("h1"), "标题");
+  assert.equal(await e.page.textContent("strong"), "加粗");
+  await e.page.waitForSelector(".katex");
+  await e.page.waitForSelector("table td");
+  // 代码高亮（Shiki）是异步的：出现带颜色的 span
+  await e.page.waitForSelector("pre.shiki span[style*='--shiki']");
+  assert.equal(await e.page.evaluate(() => document.documentElement.dataset.theme), "dark");
+  const from = e.messages.length;
+  const h = await e.wait("height", (m) => m.height > 100);
+  // 换了内容：高度再报一次，而且和页面上真实的高度一样
+  await e.call("render", "短");
+  const h2 = await e.wait("height", (m) => m.height < h.height, { from });
+  assert.equal(h2.height, await e.page.evaluate(() => Math.ceil(document.getElementById("root").getBoundingClientRect().height)));
+  assert.deepEqual(e.errors, []);
+  await e.close();
+});
+
+await test("阅读器：链接、[[笔记]]、复制代码交给 App；点按由 App 转过来", async () => {
+  const e = await openEmbed(browser, server.origin, "reader");
+  await e.call("render", "看 [网站](https://example.com/a) 和 [[项目/计划]]。\n\n```js\nlet x = 1\n```\n");
+  await e.page.waitForSelector("a[href='https://example.com/a']");
+  // App 的原生视图不让网页接触摸：点按的位置由 App 转过来（tap）
+  const box = await e.page.locator("a[href='https://example.com/a']").boundingBox();
+  assert.equal(await e.call("tap", box.x + box.width / 2, box.y + box.height / 2), true);
+  assert.equal((await e.wait("link")).href, "https://example.com/a");
+  assert.equal(e.page.url(), `${server.origin}/reader.html`, "网页里不能跳走");
+  await e.page.locator("a", { hasText: "计划" }).click();
+  assert.equal((await e.wait("nav")).href, `/notes/link?target=${encodeURIComponent("项目/计划")}`);
+  assert.equal(await e.call("tap", 1, 1), false, "点在空白处：告诉 App 没点到东西");
+  await e.page.locator(".md-code-copy").click();
+  assert.match((await e.wait("copy")).text, /let x = 1/);
+  await e.close();
+});
+
+await test("阅读器：```chart 块向 App 要数据，表格变了重新取", async () => {
+  let calls = 0;
+  const e = await openEmbed(browser, server.origin, "reader", {
+    api: (method, path, body) => {
+      if (method === "POST" && path === "/tables/chart") {
+        calls++;
+        assert.match(body.source, /销售/);
+        return {
+          body: {
+            table: { id: "t1", name: "销售" }, view: null, type: "bar", title: "每月销售额", x: "月份", xKind: "category",
+            labels: ["一月", "二月"], series: [{ name: "金额", values: [100 * calls, 250] }], stacked: false, format: null, rows: 2, more: 0, errors: [], markdown: "",
+          },
+        };
+      }
+    },
+  });
+  await e.call("render", "```chart\ntable: 销售\nx: 月份\ny: 金额\n```\n");
+  await e.wait("api", (m) => m.path === "/tables/chart");
+  await e.page.waitForFunction(() => document.body.innerText.includes("每月销售额") && !!document.querySelector("svg"));
+  const before = calls;
+  await e.call("changed", "t1");
+  await e.wait("api", (m) => m.path === "/tables/chart", { from: e.messages.length });
+  assert.ok(calls > before, "tables_changed 之后图要重新取数");
+  assert.deepEqual(e.errors, []);
+  await e.close();
+});
+
+// MARK: 笔记编辑器
+
+function vault(files) {
+  const saved = [];
+  const metas = () => Object.keys(files).map((p) => noteMeta(p));
+  const api = (method, raw, body, base64) => {
+    const url = new URL("http://x" + raw);
+    const q = (k) => url.searchParams.get(k);
+    switch (`${method} ${url.pathname}`) {
+      case "GET /notes": return { body: { seq: 1, changes: metas() } };
+      case "GET /notes/file":
+        if (!(q("id") in files)) return { status: 404, body: { error: "笔记不存在" } };
+        return { body: { note: noteMeta(q("id")), content: files[q("id")] } };
+      case "PUT /notes/file": {
+        const id = body.id ?? body.path;
+        files[id] = body.content;
+        saved.push({ id, content: body.content, baseRev: body.baseRev });
+        return { body: { note: noteMeta(id, { rev: 1 + saved.length }) } };
+      }
+      case "POST /notes/attach": saved.push({ attach: q("filename"), bytes: Buffer.from(base64, "base64").length }); return { body: { name: "粘贴的图.png" } };
+      case "POST /embed/query": return { body: { markdown: body.lang === "tasks" ? "- [ ] 买菜 [[清单]]\n- [x] 写周报" : null } };
+      case "GET /notes/tasks": return { body: { today: "2026-12-11", tasks: [] } };
+      case "GET /notes/suggestions": return { body: { counts: {}, newPages: [] } };
+    }
+    if (method === "GET" && url.pathname.endsWith("/suggestions")) return { body: { suggestions: [] } };
+  };
+  return { files, saved, api, metas };
+}
+
+async function openNote(v, path, extra = {}) {
+  const e = await openEmbed(browser, server.origin, "editor", { api: v.api });
+  await e.call("open", { note: noteMeta(path), notes: v.metas(), ...extra });
+  await e.wait("loaded");
+  await e.page.waitForSelector(".cm-content");
+  return e;
+}
+
+await test("编辑器：打开笔记，内容来自 App 的笔记库，排版成实时预览", async () => {
+  const v = vault({ "日记.md": "# 今天\n\n- [ ] 写测试\n- [x] 开会\n\n链到 [[清单]]。\n", "清单.md": "# 清单\n" });
+  const e = await openNote(v, "日记.md");
+  assert.equal(await e.call("cmd", "text"), v.files["日记.md"]);
+  assert.ok(e.messages.some((m) => m.type === "api" && m.method === "GET" && m.path.startsWith("/notes/file?")), "内容要向 App 要");
+  // 待办渲染成勾选框（光标不在那一行时）
+  await e.page.waitForSelector(".cm-content input[type=checkbox]");
+  assert.equal(await e.page.locator(".cm-content input[type=checkbox]").count(), 2);
+  assert.deepEqual(e.errors, []);
+  await e.close();
+});
+
+await test("编辑器：打字后自动保存到 App（带 baseRev），工具栏命令能用", async () => {
+  const v = vault({ "a.md": "第一行\n" });
+  const e = await openNote(v, "a.md");
+  await e.call("cmd", "cursor", 3);
+  await e.page.waitForFunction(() => document.activeElement?.classList.contains("cm-content"));
+  await e.page.keyboard.type("，接着写");
+  assert.equal(await e.call("cmd", "text"), "第一行，接着写\n");
+  assert.equal((await e.wait("selection", (m) => m.focused)).focused, true);
+  await waitFor(() => v.saved.length > 0, "编辑器没有把修改存给 App");
+  assert.equal(v.saved.at(-1).content, "第一行，接着写\n");
+  assert.equal(v.saved.at(-1).baseRev, 1);
+  // 键盘工具栏（原生按钮调 cmd）
+  await e.call("cmd", "cursor", 3);
+  await e.call("cmd", "wrap", "**", "**");
+  await e.call("cmd", "insert", "粗");
+  assert.match(await e.call("cmd", "text"), /\*\*粗\*\*/);
+  const bold = await e.call("cmd", "text");
+  await e.call("cmd", "undo");
+  assert.notEqual(await e.call("cmd", "text"), bold);
+  await e.call("cmd", "redo");
+  assert.equal(await e.call("cmd", "text"), bold);
+  // 离开页面前马上保存
+  await e.call("cmd", "replaceAll", "全新内容\n", 0);
+  assert.equal(await e.call("saveNow"), true);
+  assert.equal(v.files["a.md"], "全新内容\n");
+  await e.close();
+});
+
+await test("编辑器：只读、换篇、[[链接]] 和标签交给 App", async () => {
+  const v = vault({ "a.md": "甲 [[b]] #标签一\n", "b.md": "乙\n" });
+  const e = await openNote(v, "a.md", { readOnly: true });
+  assert.equal(await e.page.locator(".cm-content").getAttribute("contenteditable"), "false");
+  await e.page.locator(".cm-content a, .cm-content .cm-wikilink, .cm-content [data-wikilink]").first().click();
+  assert.equal((await e.wait("open")).target, "b");
+  // 换一篇：新的一篇准备好才换上来
+  const from = e.messages.length;
+  await e.call("open", { note: noteMeta("b.md"), notes: v.metas() });
+  await e.wait("loaded", () => true, { from });
+  await e.page.waitForFunction(() => window.ardelva.cmd("text") === "乙\n");
+  await e.call("readOnly", false);
+  await e.page.waitForFunction(() => document.querySelector(".cm-content")?.getAttribute("contenteditable") === "true");
+  await e.close();
+});
+
+await test("编辑器：查询块的结果由 App 算，粘贴的图片交给 App 存", async () => {
+  const v = vault({ "a.md": "待办：\n\n```tasks\nnot done\n```\n\n结尾\n", "清单.md": "" });
+  const e = await openNote(v, "a.md");
+  await e.wait("api", (m) => m.path === "/embed/query");
+  await e.page.waitForSelector(".embed-query li");
+  assert.match(await e.page.textContent(".embed-query"), /买菜/);
+  await e.page.locator(".embed-query a", { hasText: "清单" }).click();
+  assert.equal((await e.wait("open")).target, "清单");
+  // 粘贴图片
+  await e.call("cmd", "cursor", 3);
+  await e.page.evaluate((b64) => {
+    const bytes = Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
+    const dt = new DataTransfer();
+    dt.items.add(new File([bytes], "shot.png", { type: "image/png" }));
+    document.querySelector(".cm-content").dispatchEvent(new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true }));
+  }, PNG.toString("base64"));
+  await e.wait("api", (m) => m.path.startsWith("/notes/attach"));
+  await e.page.waitForFunction(() => window.ardelva.cmd("text").includes("粘贴的图.png"));
+  assert.equal(v.saved.find((s) => s.attach)?.bytes, PNG.length);
+  await e.close();
+});
+
+// MARK: 表格页
+
+await test("表格页：列表和表格内容都向 App 要（App 转给服务器），跳出表格交给 App", async () => {
+  const table = {
+    id: "t1", name: "客户", description: "", rev: 1, seq: 1, created: 1, mtime: 1, rows: 2,
+    columns: [{ id: "c1", name: "名称", type: "text" }, { id: "c2", name: "金额", type: "number" }],
+    views: [{ id: "v1", name: "全部", filters: [], sorts: [], hidden: [] }],
+  };
+  const asked = [];
+  const e = await openEmbed(browser, server.origin, "tables", {
+    viewport: { width: 1024, height: 768 },
+    api: (method, path, body) => {
+      asked.push(`${method} ${path.split("?")[0]}`);
+      if (method === "GET" && path === "/tables") return { body: { tables: [table], trash: [], seq: 1 } };
+      if (method === "GET" && path === "/tables/t1") return { body: table };
+      if (method === "POST" && path === "/tables/t1/query") {
+        const row = (id, c1, c2) => ({ id, rev: 1, seq: 1, created: 1, mtime: 1, values: { c1, c2 }, links: {} });
+        return { body: { total: 2, rows: [row("r1", "甲公司", 100), row("r2", "乙公司", 250)] } };
+      }
+    },
+  });
+  await e.page.waitForFunction(() => document.body.innerText.includes("客户"));
+  assert.ok(asked.includes("GET /tables"));
+  await e.call("go", "/tables/t1");
+  await e.wait("api", (m) => m.path.startsWith("/tables/t1"));
+  await e.page.waitForFunction(() => document.body.innerText.includes("甲公司") && document.body.innerText.includes("250"), null, { timeout: 10_000 });
+  assert.deepEqual(e.errors, []);
+  await e.close();
+});
+
+await browser.close();
+await server.close();
+if (failed) { console.error(`[embed] ${failed} 项没通过`); process.exit(1); }
+log("全部通过");

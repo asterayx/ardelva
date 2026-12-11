@@ -1,0 +1,405 @@
+// 设备上的笔记库和服务器的双向同步（App 里离线写的笔记、待办，联网后靠它传上去）。
+// 「拉下来什么、传上去什么、哪些算改名、哪些要合并、冲突了怎么办」全在这里；
+// App（Ardelva/Notes/NoteSync.swift）只做两件事：读写文件、发请求。测试里用内存里的文件夹对着真正的 NotesService 跑（test/note-sync.test.ts）。
+//
+// 规则：
+// - 按 id 跟踪每个文件：上次和服务器一致时的路径、版本（rev）、内容哈希
+// - 拉取：GET /notes?since=<seq>，本机没改过的直接覆盖 / 移动 / 删除；本机也改了的留给上传时由服务器三方合并
+// - 上传：哈希变了的带 baseRev 上传；新文件带新 id 上传；消失的文件如果有同内容的新文件就当成改名，否则删除
+// - 冲突（两边改了同一处）：服务器上的版本留在原处，本机这次的内容另存为「冲突副本」，两份都在
+//
+// JavaScriptCore 里没有事件循环，所以写成一步一步的：每一步交出一个请求，App 发完把回答送回来（sync.start / sync.resume）。
+import type { NoteMeta, NoteSaveResult } from "../src/protocol";
+import { MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, isMarkdown, normalizePath, pathKey } from "../src/notes/paths";
+import { merge3 } from "../src/notes/merge";
+import { host } from "./host";
+
+/// 同步状态里的一项：上次和服务器一致时的样子
+export interface SyncEntry { id: string; path: string; kind: string; rev: number; hash: string; icon?: string | null }
+export interface SyncState { seq: number; entries: Record<string, SyncEntry> }
+
+export interface SyncFile { path: string; dir: boolean; size: number }
+
+/// 设备上的笔记库。路径相对笔记库、用 / 分隔
+export interface SyncFiles {
+  /// 现在的全部文件和文件夹（重新扫描，不用缓存）
+  list(): SyncFile[];
+  /// 文件内容的 SHA-256（十六进制小写）；不存在或是文件夹时为 null
+  hash(path: string): string | null;
+  /// 读成文本；不存在或不是 UTF-8 时为 null
+  read(path: string): string | null;
+  write(path: string, content: string): void;
+  /// 删除文件或空文件夹
+  remove(path: string): void;
+  /// 移动（上级文件夹不存在时建好）；没移成返回 false
+  move(from: string, to: string): boolean;
+  mkdir(path: string): void;
+  isEmptyDir(path: string): boolean;
+}
+
+/// App 提供的笔记库（Ardelva/Notes/NoteSync.swift）
+export const hostFiles: SyncFiles = {
+  list: () => host<SyncFile[]>("sync.list"),
+  hash: (p) => host<string | null>("sync.hash", p),
+  read: (p) => host<string | null>("sync.read", p),
+  write: (p, c) => { host<null>("sync.write", p, c); },
+  remove: (p) => { host<null>("sync.remove", p); },
+  move: (a, b) => host<boolean>("sync.move", a, b),
+  mkdir: (p) => { host<null>("sync.mkdir", p); },
+  isEmptyDir: (p) => host<boolean>("sync.isEmptyDir", p),
+};
+
+/// 要 App 发的请求。path 是 /api 后面的部分
+export type SyncRequest =
+  /// body 是 JSON 文本
+  | { kind: "json"; method: string; path: string; body?: string }
+  /// 下载到 to。check 为 true 时：写入前本机这个文件的哈希必须还是 expect（null = 没有这个文件），变了就不写，回答 written: false
+  | { kind: "download"; path: string; to: string; check: boolean; expect: string | null }
+  /// 把 from 这个文件的内容原样 PUT 上去
+  | { kind: "upload"; path: string; from: string; contentType: string };
+
+/// App 的回答。body 是回答的正文（JSON 文本）；没连上时给 error；用户取消了给 cancelled
+export interface SyncReply { status?: number; body?: string; written?: boolean; error?: string; cancelled?: boolean }
+
+/// 要告诉用户的事（文字由 App 按界面语言写）
+export type SyncNotice =
+  | { kind: "noteTooBig" | "notText" | "fileTooBig"; path: string }
+  | { kind: "conflict"; path: string; copy: string };
+
+export interface SyncStart {
+  state: SyncState;
+  /// 用户确认过：本机少了的那一大批文件确实要从服务器上删除
+  allowMassDelete?: boolean;
+}
+
+export interface SyncDone {
+  state: SyncState;
+  /// 没做完的原因：请求失败（status 是服务器的状态码，没连上时没有）
+  error?: { status?: number; message: string };
+  cancelled?: boolean;
+  notices: SyncNotice[];
+  /// 跟着服务器移动了的文件（旧路径 → 新路径）
+  moved: Record<string, string>;
+  /// 内容被同步改写了的文件（打开着的编辑器要重新载入）
+  written: string[];
+  /// 这次冲突时另存的副本
+  conflictPath?: string;
+  /// 本机一下子少了很多文件、先没在服务器上删除：少了几个。null = 没有这回事；没有这一项 = 这次没走到那一步，保持原样
+  pendingMassDelete?: number | null;
+  allowMassDelete: boolean;
+}
+
+export type SyncStep = { request: SyncRequest } | { done: SyncDone };
+
+class HttpError extends Error {
+  constructor(public status: number, message: string) { super(message); }
+}
+class Cancelled extends Error {}
+class Unreachable extends Error {}
+
+type Run<T> = Generator<SyncRequest, T, SyncReply>;
+
+const IMAGE = /\.(png|jpe?g|gif|webp|heic|bmp)$/i;
+function contentType(path: string): string {
+  const m = IMAGE.exec(path);
+  return m ? "image/" + m[1].toLowerCase().replace("jpg", "jpeg") : "application/octet-stream";
+}
+
+/// 新笔记的 id（JavaScriptCore 里没有 crypto.randomUUID）
+function newId(): string {
+  let s = "";
+  for (let i = 0; i < 32; i++) {
+    const r = Math.floor(Math.random() * 16);
+    s += (i === 12 ? 4 : i === 16 ? (r & 3) | 8 : r).toString(16);
+    if (i === 7 || i === 11 || i === 15 || i === 19) s += "-";
+  }
+  return s.toUpperCase();
+}
+
+function parse(body: string | undefined): unknown {
+  if (!body) return null;
+  try { return JSON.parse(body); } catch { return null; }
+}
+
+function checked(r: SyncReply): SyncReply {
+  if (r.cancelled) throw new Cancelled();
+  if (r.error !== undefined) throw new Unreachable(r.error);
+  const status = r.status ?? 0;
+  if (status < 200 || status >= 300) {
+    const b = parse(r.body) as { error?: unknown } | null;
+    throw new HttpError(status, typeof b?.error === "string" ? b.error : "");
+  }
+  return r;
+}
+
+/// 同步一次（拉取、上传；过程中又有变化就再来一轮）。每次 yield 一个请求，next(回答) 接着走
+export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
+  const state: SyncState = { seq: start.state.seq || 0, entries: { ...(start.state.entries ?? {}) } };
+  const out: SyncDone = { state, notices: [], moved: {}, written: [], allowMassDelete: !!start.allowMassDelete };
+  let again = false;
+
+  function* json<T>(method: string, path: string, body?: unknown): Run<T> {
+    const r = checked(yield body === undefined ? { kind: "json", method, path } : { kind: "json", method, path, body: JSON.stringify(body) });
+    return parse(r.body) as T;
+  }
+  const setEntry = (m: NoteMeta) => {
+    state.entries[m.id] = { id: m.id, path: m.path, kind: m.kind, rev: m.rev, hash: m.hash, ...(m.kind === "dir" && m.icon ? { icon: m.icon } : {}) };
+  };
+  const writeLocal = (path: string, content: string) => {
+    files.write(path, content);
+    out.written.push(path);
+  };
+  /// 扫描笔记库：路径 → 文件（不合规的路径不同步）
+  const scan = () => {
+    const m = new Map<string, SyncFile>();
+    for (const f of files.list()) {
+      const p = normalizePath(f.path);
+      if (p) m.set(p, { ...f, path: p });
+    }
+    return m;
+  };
+
+  /// 下载并写到本机。expect：开始下载时本机文件的哈希（null = 没有这个文件）；写入前本机已经变了就不写，返回 false
+  function* download(m: NoteMeta, expect?: string | null): Run<boolean> {
+    const id = encodeURIComponent(m.id);
+    if (m.kind === "md") {
+      const r = yield* json<{ content?: string | null }>("GET", `/notes/file?id=${id}`);
+      if (expect !== undefined && files.hash(m.path) !== expect) return false;
+      writeLocal(m.path, r.content ?? "");
+      return true;
+    }
+    const r = checked(yield { kind: "download", path: `/notes/raw?id=${id}&download=1`, to: m.path, check: expect !== undefined, expect: expect ?? null });
+    if (r.written === false) return false;
+    out.written.push(m.path);
+    return true;
+  }
+
+  function* pull(): Run<void> {
+    const ch = yield* json<{ seq: number; changes: NoteMeta[] }>("GET", `/notes?since=${state.seq}`);
+    const local = scan();
+    for (const m of ch.changes) {
+      const e = state.entries[m.id];
+      if (m.deleted) {
+        if (!e) continue;
+        const it = local.get(e.path);
+        if (it) {
+          if (it.dir) {
+            if (files.isEmptyDir(e.path)) files.remove(e.path);
+          } else if (files.hash(e.path) === e.hash) {
+            files.remove(e.path);   // 本机没改过：跟着删除
+            local.delete(e.path);
+          }
+          // 本机改过：保留，之后当作新笔记上传
+        }
+        delete state.entries[m.id];
+        continue;
+      }
+      // 别处改了名 / 移动：本机文件跟着移动
+      if (e && e.path !== m.path && local.has(e.path) && !local.has(m.path)) {
+        if (files.move(e.path, m.path)) {
+          out.moved[e.path] = m.path;
+          local.set(m.path, { ...local.get(e.path)!, path: m.path });
+          local.delete(e.path);
+          state.entries[m.id] = { ...e, path: m.path };
+        }
+      }
+      // 这一版本机已经有了（多半是自己刚传上去的）。本机没有这个文件 = 之后在本机删了，留给上传那一步去删，不能再下载回来
+      const cur = state.entries[m.id];
+      if (cur && cur.rev === m.rev && cur.path === m.path) continue;
+      if (m.kind === "dir") {
+        files.mkdir(m.path);
+        setEntry(m);
+        continue;
+      }
+      const it = local.get(m.path);
+      const localHash = it ? files.hash(m.path) : null;
+      const unchanged = !it || localHash === m.hash || (!!cur && localHash === cur.hash);
+      if (unchanged) {
+        if (localHash !== m.hash) {
+          // 下载期间本机又改了（或新建了）这个文件：不覆盖，留给上传时三方合并
+          if (!(yield* download(m, localHash))) continue;
+        }
+        setEntry(m);
+      }
+      // 否则本机也改了（或本机同一路径有一个没同步过、内容不一样的文件）：保留旧的 rev，上传时由服务器合并或另存副本
+    }
+    state.seq = ch.seq;
+  }
+
+  function* uploadMarkdown(f: SyncFile, id: string, baseRev: number, sentHash: string): Run<void> {
+    const path = f.path;
+    if (f.size > MAX_NOTE_BYTES) { out.notices.push({ kind: "noteTooBig", path }); return; }
+    const content = files.read(path);
+    if (content === null) {
+      if (files.hash(path) !== null) out.notices.push({ kind: "notText", path });
+      return;
+    }
+    const r = yield* json<NoteSaveResult>("PUT", "/notes/file", { id, path, baseRev, content, mtime: Date.now() });
+    // 上传期间本机又改了：先不覆盖，下次上传时再合并
+    if (files.hash(path) !== sentHash) {
+      if (r.content == null && !r.conflict) {
+        setEntry(r.note);
+      } else if (!r.conflict && r.content != null && r.note.path === path) {
+        // 服务器把这次上传和别处的修改合并了，而本机又接着改了：把本机的新修改合进服务器的结果，
+        // 版本号跟上服务器，下次只上传新修改。不这样做的话下次上传会把自己的修改当成冲突，
+        // 原文换成服务器的版本，刚写的内容被挪进冲突副本，看起来像被改回去了
+        const now = files.read(path);
+        const m = now === null ? null : merge3(content, r.content, now);
+        if (m?.ok) {
+          writeLocal(path, m.text);
+          setEntry(r.note);
+        }
+      }
+      again = true;
+      return;
+    }
+    if (r.content != null && (r.note.path === path || r.conflict)) {
+      writeLocal(r.note.path, r.content);   // 合并后的内容，或冲突时服务器上的版本
+    }
+    setEntry(r.note);
+    if (r.conflict) {
+      writeLocal(r.conflict.path, content);
+      setEntry(r.conflict);
+      out.conflictPath = r.conflict.path;
+      out.notices.push({ kind: "conflict", path, copy: r.conflict.path });
+    }
+  }
+
+  function* uploadFile(f: SyncFile, id: string | null): Run<void> {
+    if (f.size > MAX_ATTACHMENT_BYTES) { out.notices.push({ kind: "fileTooBig", path: f.path }); return; }
+    if (files.hash(f.path) === null) return;
+    const q = `path=${encodeURIComponent(f.path)}` + (id ? `&id=${encodeURIComponent(id)}` : "");
+    const r = checked(yield { kind: "upload", path: `/notes/blob?${q}`, from: f.path, contentType: contentType(f.path) });
+    const b = parse(r.body) as { note?: NoteMeta } | null;
+    if (!b?.note) throw new HttpError(r.status ?? 0, "bad reply");
+    setEntry(b.note);
+  }
+
+  function* push(): Run<void> {
+    const local = scan();
+    const hashes = new Map<string, string>();
+    for (const [p, it] of local) {
+      if (it.dir) continue;
+      const h = files.hash(p);
+      if (h) hashes.set(p, h);
+    }
+    const entries = Object.values(state.entries);
+    const trackedKeys = new Set(entries.map((e) => pathKey(e.path)));
+    let newFiles = [...local.values()].filter((f) => !trackedKeys.has(pathKey(f.path)));
+    const localKeys = new Set([...local.keys()].map(pathKey));
+    const missing = entries.filter((e) => !localKeys.has(pathKey(e.path)));
+    const sameContent = (e: SyncEntry) => newFiles.findIndex((f) => !f.dir && hashes.get(f.path) === e.hash);
+
+    // 一下子少了很多（超过 20 个且超过一半）：多半不是用户一个个删的，先不在服务器上删除，等确认
+    const removals = missing.filter((e) => e.kind === "dir" || sameContent(e) < 0);
+    const mass = removals.length >= 20 && removals.length * 2 > entries.length;
+    const holdDeletes = mass && !out.allowMassDelete;
+    if (holdDeletes) out.pendingMassDelete = removals.length;
+    if (!mass) out.pendingMassDelete = null;
+    try {
+      // 消失的文件：有内容相同的新文件 → 改名；否则删除
+      for (const e of missing) {
+        const i = e.kind !== "dir" ? sameContent(e) : -1;
+        if (i >= 0) {
+          const to = newFiles[i].path;
+          newFiles = newFiles.filter((_, k) => k !== i);
+          const r = yield* json<{ moved: NoteMeta[]; relinked: NoteMeta[] }>("POST", "/notes/move", { id: e.id, to });
+          for (const m of r.moved) setEntry(m);
+          if (r.relinked.length) again = true;   // 服务器改了别的笔记里的链接，再拉一次
+          continue;
+        }
+        if (holdDeletes) continue;
+        const id = encodeURIComponent(e.id);
+        try {
+          yield* json("DELETE", `/notes/file?id=${id}` + (e.kind === "dir" ? "" : `&baseRev=${e.rev}`));
+          delete state.entries[e.id];
+        } catch (err) {
+          if (err instanceof HttpError && err.status === 409) {
+            // 别处刚改过：不删，取回最新内容
+            const r = yield* json<{ note: NoteMeta; content?: string | null }>("GET", `/notes/file?id=${id}`);
+            if (r.note.kind === "md") writeLocal(r.note.path, r.content ?? "");
+            else yield* download(r.note);
+            setEntry(r.note);
+          } else if (err instanceof HttpError && err.status === 404) {
+            delete state.entries[e.id];
+          } else {
+            throw err;
+          }
+        }
+      }
+
+      // 改过的文件
+      const byPath = new Map<string, SyncEntry>();
+      for (const e of Object.values(state.entries)) byPath.set(pathKey(e.path), e);
+      for (const [p, it] of local) {
+        if (it.dir) continue;
+        const e = byPath.get(pathKey(p)), h = hashes.get(p);
+        if (!e || !h || h === e.hash) continue;
+        if (e.kind === "md") yield* uploadMarkdown(it, e.id, e.rev, h);
+        else yield* uploadFile(it, e.id);
+      }
+
+      // 新文件、新的空文件夹
+      for (const it of newFiles.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
+        if (it.dir) {
+          if (!files.isEmptyDir(it.path)) continue;
+          const r = yield* json<{ note: NoteMeta }>("POST", "/notes/dir", { path: it.path });
+          setEntry(r.note);
+        } else if (isMarkdown(it.path)) {
+          const h = hashes.get(it.path);
+          if (h) yield* uploadMarkdown(it, newId(), 0, h);
+        } else {
+          yield* uploadFile(it, null);
+        }
+      }
+    } finally {
+      if (!holdDeletes) out.allowMassDelete = false;
+    }
+  }
+
+  try {
+    do {
+      again = false;
+      yield* pull();
+      yield* push();
+    } while (again);
+  } catch (e) {
+    if (e instanceof Cancelled) out.cancelled = true;
+    else if (e instanceof HttpError) out.error = { status: e.status, message: e.message };
+    else out.error = { message: e instanceof Error ? e.message : String(e) };
+  }
+  return out;
+}
+
+/// 「不删除，把本机少了的文件重新下载」：忘掉这些文件的同步记录、从头拉取，下次同步就会把它们当成服务器上新来的下载回来
+export function forgetMissing(files: SyncFiles, state: SyncState): SyncState {
+  const have = new Set<string>();
+  for (const f of files.list()) {
+    const p = normalizePath(f.path);
+    if (p) have.add(pathKey(p));
+  }
+  const entries: Record<string, SyncEntry> = {};
+  for (const e of Object.values(state.entries ?? {})) if (have.has(pathKey(e.path))) entries[e.id] = e;
+  return { seq: 0, entries };
+}
+
+// MARK: 给 App 的两步接口
+
+let running: Run<SyncDone> | null = null;
+
+function step(r: IteratorResult<SyncRequest, SyncDone>): SyncStep {
+  if (r.done) { running = null; return { done: r.value }; }
+  return { request: r.value };
+}
+
+/// 开始同步：返回第一个请求（或者直接结束）。上一次没走完的作废
+export function syncStart(start: SyncStart): SyncStep {
+  running = runSync(hostFiles, start);
+  return step(running.next());
+}
+
+/// 送回上一个请求的回答，返回下一个请求或结果
+export function syncResume(reply: SyncReply): SyncStep {
+  if (!running) throw new Error("sync is not running");
+  return step(running.next(reply));
+}

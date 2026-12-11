@@ -397,10 +397,17 @@ final class CloudSession {
                 if let id = convUUID(e.convId) { handleCall(e.call, convID: id) }
             case "config_changed":
                 Task { await self.syncConfig(force: true) }
+                NotificationCenter.default.post(name: .serverChanged, object: "config")
             case "tasks_changed":
                 tasksVersion += 1
+                NotificationCenter.default.post(name: .serverChanged, object: "tasks")
+            case "calendar_changed":
+                NotificationCenter.default.post(name: .serverChanged, object: "calendar")
+            case "mail_changed":
+                NotificationCenter.default.post(name: .serverChanged, object: "mail")
             case "notes_changed":
                 notes?.scheduleSync(after: 0.5)
+                NotificationCenter.default.post(name: .serverChanged, object: "notes")
             case "note_suggestions_changed":
                 // 页面修改建议变了：笔记列表的小圆点、打开着的页面上的建议
                 let e = try? dec.decode(CloudNoteSuggestionsEvent.self, from: data)
@@ -414,12 +421,14 @@ final class CloudSession {
                 if let e = try? dec.decode(PdfExportEvent.self, from: data) { PdfExportStore.shared.apply(e.job) }
             case "meeting_changed":
                 MeetingStore.shared.changed()
+                NotificationCenter.default.post(name: .serverChanged, object: "meeting")
             case "tables_changed":
                 // 表格页、笔记里嵌入的表格重新取（见 TablesBridge）
                 struct TablesChangedEvent: Decodable { var tableId: String? }
                 let e = try? dec.decode(TablesChangedEvent.self, from: data)
                 NotificationCenter.default.post(name: .tablesChanged, object: e?.tableId)
             case "memory_changed":
+                NotificationCenter.default.post(name: .serverChanged, object: "memory")
                 let m = memory
                 Task { await m?.refreshFromCloud() }
                 Task { await self.refreshSpeechHints() }

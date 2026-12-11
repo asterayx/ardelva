@@ -1,6 +1,8 @@
 # 服务端（Worker + 网页版）：PR 和推送时测试；推送到 master 且测试通过后自动部署到 Cloudflare。
 # 私有化部署的测试在 selfhost.yml，需要时手动运行。
 # iOS 的协议结构（CloudModels.swift）改动时也跑：test/protocol.test.ts 检查它与 src/protocol.ts 一致。
+# App 内置网页（server/web/embed → Ardelva/Resources/WebEmbed）：检查提交的构建产物没过期，并用浏览器加假的 App 一侧跑一遍（test/embed-e2e.mjs）。
+# App 和服务器共用的规则（server/core → Ardelva/Resources/ArdelvaCore.js）：同样检查没过期，并在 Linux 的 JavaScriptCore 里跑一遍。
 # iOS 的英文翻译（i18n/、各 en.lproj）改动时也跑：test/i18n-consistency.test.ts 检查三端英文一致、生成文件没过期。
 # 需要在仓库 Settings > Secrets and variables > Actions 里配置：
 #   CLOUDFLARE_API_TOKEN   Cloudflare API 令牌（模板「Edit Cloudflare Workers」，另加 R2 编辑、容器编辑权限）
@@ -11,9 +13,9 @@ name: server
 on:
   push:
     branches: [master]
-    paths: ["server/**", "Ardelva/Cloud/CloudModels.swift", "i18n/**", "Ardelva/Resources/en.lproj/**", "Extensions/*/en.lproj/**", "Mac/en.lproj/**", ".github/workflows/server.yml"]
+    paths: ["server/**", "Ardelva/Cloud/CloudModels.swift", "i18n/**", "Ardelva/Resources/en.lproj/**", "Extensions/*/en.lproj/**", "Mac/en.lproj/**", "Ardelva/Resources/WebEmbed/**", "Ardelva/Resources/ArdelvaCore.js", ".github/workflows/server.yml"]
   pull_request:
-    paths: ["server/**", "Ardelva/Cloud/CloudModels.swift", "i18n/**", "Ardelva/Resources/en.lproj/**", "Extensions/*/en.lproj/**", "Mac/en.lproj/**", ".github/workflows/server.yml"]
+    paths: ["server/**", "Ardelva/Cloud/CloudModels.swift", "i18n/**", "Ardelva/Resources/en.lproj/**", "Extensions/*/en.lproj/**", "Mac/en.lproj/**", "Ardelva/Resources/WebEmbed/**", "Ardelva/Resources/ArdelvaCore.js", ".github/workflows/server.yml"]
   workflow_dispatch:
 
 concurrency:
@@ -40,12 +42,23 @@ jobs:
         with:
           python-version: "3.12"
       - run: pip install python-docx openpyxl python-pptx
+      # App 用 JavaScriptCore 运行和服务器共用的规则（ArdelvaCore.js）：这里用 Linux 上的 JavaScriptCore 跑一遍（test/core-jsc.test.ts）
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq libjavascriptcoregtk-bin
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
       - name: 端到端测试（本地 workerd + 模拟模型服务 / 模拟 Logto）
         run: npm run test:e2e
       - run: npm run build
+      - name: App 内置网页和共用规则：构建产物和源码一致
+        run: |
+          npm run embed:build
+          npm run core:build
+          git diff --exit-code --stat -- ../Ardelva/Resources/WebEmbed ../Ardelva/Resources/ArdelvaCore.js || { echo "::error::App 里的构建产物过期了：在 server/ 下运行 npm run embed:build && npm run core:build 后提交 Ardelva/Resources"; exit 1; }
+      - name: App 内置网页：端到端测试（浏览器 + 假的 App 一侧）
+        run: |
+          npx playwright install --with-deps chromium
+          npm run test:embed
 
   deploy:
     needs: test

@@ -14,19 +14,10 @@ struct TodosView: View {
     @Environment(CloudSession.self) private var cloud
     @AppStorage(TodoReminders.enabledKey) private var reminders = false
 
-    @State private var selection: String?
-
     var body: some View {
-        VStack(spacing: 0) {
-            // 快速添加放在列表外面：在输入框里打空格不会被列表的键盘操作拿去勾待办
-            TaskQuickAdd.bar(kind: .task)
-            List(selection: $selection) { TodoSections(path: $path) }
-                .listStyle(.insetGrouped)
-                .modifier(TaskKeys(selection: $selection, path: $path))
-        }
-        .background(Color(uiColor: .systemGroupedBackground))
+        // 界面是网页端的待办页（server/web/embed/screen.tsx 的 /plan/todo），数据来自设备上的笔记库（LocalNotesAPI），离线可用
+        WebScreenView(path: "/plan/todo", local: true, onOpenNote: { path.append(.note($0)) })
             .planTitle("待办")
-            .refreshable { await notes.sync() }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {

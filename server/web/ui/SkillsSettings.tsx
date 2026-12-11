@@ -1,7 +1,7 @@
 // 设置页的「技能」：笔记库「技能」文件夹里装好的技能（每个子文件夹一个，SKILL.md + 脚本、模板、Logo 等），
 // 上传 zip 或填 GitHub 地址导入，从 GitHub 导入的可以「更新」，删除进回收站。助理需要时自己加载（skill_load）。
 import { useCallback, useEffect, useRef, useState } from "react";
-import { navigate } from "wouter/use-browser-location";
+import { useLocation } from "wouter";
 import { FileText, Link2, Plus, RefreshCw, Trash2, Upload } from "lucide-react";
 import { api } from "../lib/api";
 import { useNotes } from "../lib/notes";
@@ -36,6 +36,8 @@ export function SkillsSection() {
   const fileRef = useRef<HTMLInputElement>(null);
   const seq = useNotes((s) => s.seq);
   const confirm = useConfirm();
+  // 用路由的跳转（内置在 App 里时由 App 打开笔记）
+  const [, navigate] = useLocation();
   const load = useCallback(() => { SkillsAPI.list().then(setData).catch((e) => setError(errorText(e))); }, []);
   useEffect(load, [load, seq]);
 

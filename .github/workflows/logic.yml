@@ -1,0 +1,29 @@
+# App 里不涉及界面的逻辑（Package.swift 列出的那些 Swift 文件）：在 Linux 上编译、跑测试，几分钟出结果，不需要 macOS。
+# 规则本身在 ArdelvaCore.js 里（和服务器同一份 TypeScript），这里用 Linux 上的 JavaScriptCore 运行，
+# 测试和 iOS 模拟器上跑的是同一份（ArdelvaTests/，对照用例 server/test/fixtures）。
+# 界面、WebKit、系统框架相关的仍在 apple.yml（macOS）里编译和测试。
+name: logic
+
+on:
+  push:
+    branches: [master]
+    paths: ["Ardelva/**", "ArdelvaTests/**", "Package.swift", "swiftpm/**", "server/test/fixtures/**", ".github/workflows/logic.yml"]
+  pull_request:
+    paths: ["Ardelva/**", "ArdelvaTests/**", "Package.swift", "swiftpm/**", "server/test/fixtures/**", ".github/workflows/logic.yml"]
+  workflow_dispatch:
+
+concurrency:
+  group: logic-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Swift 逻辑（Linux）
+    runs-on: ubuntu-latest
+    container: swift:6.2-noble
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - name: JavaScriptCore（WebKitGTK）
+        run: apt-get update -qq && apt-get install -y -qq libjavascriptcoregtk-4.1-dev pkg-config
+      - run: swift test
