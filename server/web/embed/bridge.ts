@@ -41,6 +41,9 @@ export function interceptLinks() {
     const a = (e.target as HTMLElement | null)?.closest?.("a[href]") as HTMLAnchorElement | null;
     if (!a) return;
     e.preventDefault();
-    post("link", { href: a.getAttribute("href") ?? "" });
+    const href = a.getAttribute("href") ?? "";
+    // [[笔记]] 链接由 Markdown 里的点击处理交给 App（MarkdownHost.openNote）
+    if (href.startsWith("#note=")) return;
+    post("link", { href });
   }, true);
 }

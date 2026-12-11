@@ -20,6 +20,8 @@ tableHost.open = (href) => post("nav", { href });
 const host = {
   copy: (text: string) => post("copy", { text }),
   fullscreen: (html: string, title: string) => post("fullscreen", { html, title }),
+  // 回复里的 [[笔记]]：交给 App 打开
+  openNote: (target: string) => post("nav", { href: `/notes/link?target=${encodeURIComponent(target)}` }),
 };
 
 let setText: (t: string) => void = () => undefined;

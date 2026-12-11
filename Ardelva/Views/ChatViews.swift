@@ -1155,7 +1155,14 @@ struct ReplyTextView: View {
         // 和网页端同一套渲染（App 内置的网页，见 Design/Markdown/WebEmbed.swift）；```chart 块画成图，数据来自服务器上的表格
         WebMarkdownView(text: shown ?? text, height: $height,
                         onFullscreen: { html, title in web = WebPage(html: html, title: title) },
-                        onNav: { href in if href.hasPrefix("/tables") { table = TableLink(path: href) } })
+                        onNav: { href in
+                            if href.hasPrefix("/tables") { table = TableLink(path: href) }
+                            // 回复里的 [[笔记]]：到「知识库」打开那篇
+                            else if href.hasPrefix("/notes/link?"),
+                                    let target = URLComponents(string: href)?.queryItems?.first(where: { $0.name == "target" })?.value {
+                                CloudPush.shared.openNoteLink(target)
+                            }
+                        })
             .frame(height: height)
             .fullScreenCover(item: $web) { WebPreviewScreen(html: $0.html, title: $0.title) }
             .sheet(item: $table) { TablesSheet(start: $0.path) }

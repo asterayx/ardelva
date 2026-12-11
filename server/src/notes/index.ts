@@ -15,7 +15,7 @@ import { buildPrintJob, pdfFileName, type PrintJob } from "./pdf";
 import { withTitle } from "./print";
 import { PdfExportError, PdfExports, type PdfExport, type PdfFingerprint } from "./pdfexports";
 import type { BrandConfig, LogoRef } from "./brand";
-import { CHAT_HEADING, JOT_HEADING, appendJot, appendJotItem, withChatSection, withChats } from "./journal";
+import { CHAT_HEADING, JOT_HEADING, appendJot, jotKey, appendJotItem, withChatSection, withChats } from "./journal";
 import { parentKey, parentTarget, withParent, excerptOf, pageResultText, parsePageQuery, runPageQuery, type PageEntry } from "./pages";
 import { BUILTIN_TYPES, categoryInstructions, noteProps, noteType, pageTypes, typeName, typeOf, CATEGORY_NAMES_EN, type PageType } from "./pagetypes";
 import { localName, type FolderKind, type NoteLang } from "./lang";
@@ -61,8 +61,9 @@ export interface NotesDeps {
   /// 用户的笔记设置（模板文件夹、日记文件夹和文件名格式）
   settings?: () => NoteSettings;
   conversation: (id: string) => { conv: Conversation; messages: ChatMessage[] } | null;
-  /// 从 since（毫秒）以来在首页发的用户消息（context.source = home），按时间排序：今天的手帐重建时补回随心聊
-  homeMessages?: (since: number) => { text: string; createdAt: number }[];
+  /// 从 since（毫秒）以来在首页发的用户消息（context.source = home），按时间排序：今天的手帐重建时补回随心聊；
+  /// 随心聊的一条交给助理（转成页面、写成博客……）时，凭它找到那次对话
+  homeMessages?: (since: number) => { text: string; createdAt: number; convId?: string }[];
   /// 本用户 Durable Object 的 ID（日历订阅地址里用，Worker 凭它找到用户）
   objectId?: () => string;
   /// 解析附件（和对话附件同一套：PDF、Office、文本、图片），结果的文件存在 R2，不随对话删除
@@ -242,6 +243,8 @@ export class NotesService {
     if (ctx.files?.length) out.push("用户把这条消息的附件选作输入，它们来自笔记库，是这篇笔记引用的文件。");
     const sel = ctx.selection?.trim();
     if (sel) out.push(`用户选中了下面这段文字，问题多半是针对它的：\n<selection>\n${truncate(sel, 8000)}\n</selection>`);
+    const chat = sel ? this.chatOfJot(sel, false) : null;
+    if (chat) out.push(chat);
     const where = live?.kind === "md" ? live.path : null;
     const anchor = ctx.anchor;
     if (ctx.output === "note" && where && anchor) {
@@ -300,6 +303,8 @@ export class NotesService {
     if (ctx.files?.length) out.push("The user selected this message's attachments as input; they come from the notes library and are files referenced by this note.");
     const sel = ctx.selection?.trim();
     if (sel) out.push(`The user selected the text below; the question is most likely about it:\n<selection>\n${truncate(sel, 8000)}\n</selection>`);
+    const chat = sel ? this.chatOfJot(sel, true) : null;
+    if (chat) out.push(chat);
     const where = live?.kind === "md" ? live.path : null;
     const anchor = ctx.anchor;
     if (ctx.output === "note" && where && anchor) {
@@ -312,6 +317,40 @@ export class NotesService {
     else if (ctx.output === "new_note") out.push(`The user wants the result saved as a new note: create it with note_create${where ? ` (put it in "${parentDir(where) || "the top level"}" and start the body with "Source: [[${baseName(where)}]]")` : ""}, then tell the user the new note's path; keep your answer to a brief summary.`);
     else if (where) out.push("By default only answer in the sidebar; don't change the note. Use note_edit only when the user explicitly asks for changes.");
     return out.join("\n\n");
+  }
+
+  /// 选中的是随心聊里的一条（首页说的一句话，比如点了它后面的「写成博客」）：找到那次对话，把整次问答附上，
+  /// 这样写博客、转成页面时用的是整次讨论，而不只是这一句问题。找不到（手写的随手记、对话已删）返回 null
+  private chatOfJot(sel: string, en: boolean): string | null {
+    const key = jotKey(sel);
+    if (key.length < 2 || !this.d.homeMessages) return null;
+    const msgs = this.d.homeMessages(Date.now() - 90 * 86400_000).filter((m) => m.convId);
+    // 多段的消息在手帐里可能只认出第一段：对不上整句时，认开头一样的（够长才算）
+    const hit = msgs.filter((m) => jotKey(m.text) === key).at(-1) ?? (key.length >= 12 ? msgs.filter((m) => jotKey(m.text).startsWith(key)).at(-1) : undefined);
+    const own = hit ? jotKey(hit.text) : key;
+    const found = hit?.convId ? this.d.conversation(hit.convId) : null;
+    if (!found) return null;
+    const tz = this.d.timeZone();
+    const hm = (ms: number) => { const d = nowParts(tz, new Date(ms)); return `${d.year}-${String(d.month).padStart(2, "0")}-${String(d.day).padStart(2, "0")} ${String(d.hour).padStart(2, "0")}:${String(d.minute).padStart(2, "0")}`; };
+    const turns = found.messages.filter((m) => (m.role === "user" || m.role === "assistant") && !m.isNote && !m.isError && m.text?.trim());
+    if (!turns.some((m) => m.role === "assistant")) return null;
+    const others = turns.filter((m) => m.role === "user" && m.context?.source === "home" && jotKey(m.text) !== own);
+    const me = en ? "User" : "用户", ai = en ? "Assistant" : "助理";
+    let body = turns.map((m) => m.role === "user"
+      ? `[${hm(m.createdAt)} ${me}]${jotKey(m.text) === own ? (en ? " (the selected entry)" : "（选中的这一条）") : ""}\n${truncate(m.text.trim(), 4000)}`
+      : `[${ai}]\n${truncate(m.text.trim(), 8000)}`).join("\n\n");
+    body = truncate(body, 60000);
+    const title = found.conv.title.replace(/"/g, "'");
+    if (en) return [
+      `The selected text is an entry in the journal's "Quick chat": something the user said on the home page in a conversation with you (the assistant). The whole conversation it came from is below${others.length ? `; in it the user also asked ${others.length} more question(s), each recorded as its own Quick chat entry` : ""}.`,
+      `<conversation title="${title}">\n${body}\n</conversation>`,
+      "When asked to turn this entry into a page, merge it, or write it up as a blog post, use as material every question and answer in this conversation on the same topic as this entry, not just this one line: whichever question of the topic was selected, start from the topic's first question and follow the discussion in order; leave out other topics in the same conversation (such as directions or finding a restaurant). The user's questions and views are the main thread, and the analysis and conclusions in your answers can be absorbed and organized into it (for a blog post, written in the user's voice). Don't add facts that aren't in the conversation." + (others.length ? " When appending \"→ [[new page]]\" to the journal, append it to the journal entries of all the questions you used (match them by the time and wording), and not to the ones you didn't use." : ""),
+    ].join("\n");
+    return [
+      `选中的这段是手帐「随心聊」里的一条：用户在首页和你（助理）对话时说的话。下面是它所在的整次对话${others.length ? `，用户在这次对话里还问了 ${others.length} 条，手帐里各记了一条` : ""}。`,
+      `<conversation title="${title}">\n${body}\n</conversation>`,
+      "要把这一条转成页面、并入已有页面或写成博客时，以这次对话里和它同一个话题的全部问答为素材，不要只看这一句：不管选中的是这个话题的第几问，都从这个话题的第一问写起，按讨论的先后理顺；同一次对话里别的话题（比如问路、找餐馆）不要写进来。以用户的问题和观点为主线，你在回答里的分析、结论可以吸收整理进去（写博客时用用户的口吻）；不要加对话里没有的事实。" + (others.length ? "在手帐里加「→ [[新页面]]」时，用到的这几问在手帐里的条目（按时间和原话对上）末尾都加上，没用到的不加。" : ""),
+    ].join("\n");
   }
 
   /// 笔记里 [[附件]] / ![[附件]] 引用的、库里确实存在的附件

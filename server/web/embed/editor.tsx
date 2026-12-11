@@ -38,6 +38,7 @@ let pending: Open | null = null;
 const host = {
   copy: (text: string) => post("copy", { text }),
   fullscreen: (html: string, title: string) => post("fullscreen", { html, title }),
+  openNote: (target: string) => post("open", { target }),
 };
 
 function setNotes(list: NoteMeta[]) {
