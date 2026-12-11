@@ -11,7 +11,7 @@ import { nowParts } from "../notes/template";
 import { safeFileName } from "../notes/paths";
 import type { StreamEvent } from "../assist";
 import {
-  enhancePrompt, enhanceUserMessage, insertLines, linkCitations, meetingNoteContent, originalCallout, parseEntries, parseImport,
+  enhancePrompt, enhanceUserMessage, insertLines, linkCitations, meetingNoteContent, originalCallout, parseEntries, parseImport, removeEcho,
   TRANSCRIPT_INTRO, speakerNames, splitMeetingNote, stripTitle, transcriptForPrompt, transcriptNoteContent, type MeetingInfo, type TranscriptLine,
 } from "./transcript";
 
@@ -102,6 +102,10 @@ const AUDIO_EXT: Record<string, string> = {
 /// 不经过 ffmpeg 时识别服务能直接收的格式
 const DIRECT_TYPES = /^audio\/(mpeg|mp4|m4a|x-m4a|wav|x-wav|webm|ogg|flac)$/;
 const MAX_ATTEMPTS = 5;
+/// 找同一时间「对方」的话时前后多看几秒（两路各自切段，边界对不齐）
+const ECHO_PAD = 3000;
+/// 「我」这一段结束后最多等「对方」同一时间的那一段多久
+const ECHO_WAIT = 60_000;
 const DAY = 86400_000;
 
 export class MeetingError extends Error {
@@ -380,6 +384,15 @@ export class MeetingService {
       for (;;) {
         const c = this.rows<ChunkRow>("SELECT * FROM meeting_chunks WHERE status = 'pending' AND next_try <= ? ORDER BY session LIKE 'imp-%', at, track LIMIT 1", Date.now())[0];
         if (!c) break;
+        // 「我」这一段要拿同一时间「对方」的话去掉回声：对方的先转写；对方那一段还没传上来时等一会儿
+        if (c.track === "me") {
+          const first = this.rows<ChunkRow>(
+            `SELECT * FROM meeting_chunks WHERE meeting = ? AND session = ? AND track = 'others' AND status = 'pending' AND next_try <= ?
+             AND at < ? AND at + duration > ? ORDER BY at LIMIT 1`, c.meeting, c.session, Date.now(), c.at + c.duration + ECHO_PAD, c.at - ECHO_PAD)[0];
+          if (first) { await this.process(first, signal); continue; }
+          const wait = this.echoWait(c);
+          if (wait) { this.d.sql.exec("UPDATE meeting_chunks SET next_try = ? WHERE meeting = ? AND session = ? AND track = ? AND seq = ?", wait, c.meeting, c.session, c.track, c.seq); continue; }
+        }
         await this.process(c, signal);
       }
     } finally {
@@ -387,6 +400,25 @@ export class MeetingService {
     }
     const next = this.rows<{ t: number | null }>("SELECT MIN(next_try) AS t FROM meeting_chunks WHERE status = 'pending'")[0]?.t;
     if (next != null) this.d.wakeAt(next);
+  }
+
+  /// 「对方」那一路还没录到这一段结束的时候（那一段还没传上来）：等到什么时候；不用等返回 null。
+  /// 对方一直没说话时客户端不传静音段，所以最多等到这一段结束后 ECHO_WAIT
+  private echoWait(c: ChunkRow): number | null {
+    const end = c.at + c.duration;
+    const until = end + ECHO_WAIT;
+    if (c.attempts > 0 || Date.now() >= until) return null;
+    const later = this.rows<{ n: number }>("SELECT COUNT(*) AS n FROM meeting_chunks WHERE meeting = ? AND session = ? AND track = 'others' AND at + duration >= ?",
+      c.meeting, c.session, end)[0]?.n ?? 0;
+    return later ? null : until;
+  }
+
+  /// 同一时间「对方」已经转写出来的话
+  private othersText(c: ChunkRow): string {
+    return this.rows<{ text: string | null }>(
+      `SELECT text FROM meeting_chunks WHERE meeting = ? AND session = ? AND track = 'others' AND status = 'done'
+       AND at < ? AND at + duration > ? ORDER BY at`, c.meeting, c.session, c.at + c.duration + ECHO_PAD, c.at - ECHO_PAD)
+      .map((x) => x.text ?? "").join("\n");
   }
 
   private async process(c: ChunkRow, signal: AbortSignal) {
@@ -417,7 +449,13 @@ export class MeetingService {
       return;
     }
     this.d.sql.exec(`UPDATE meeting_chunks SET status = 'done', text = ?, error = NULL, done_at = ? WHERE ${where}`, text, Date.now(), ...ids);
-    if (text && !isNoise(text)) await this.appendLines(r, [{ ms: Math.max(0, c.at - (r.rec_start ?? c.at)), speaker: this.speaker(c.track), text }]);
+    // 对方这一段好了：在等它的「我」不用再等
+    if (c.track === "others") {
+      this.d.sql.exec("UPDATE meeting_chunks SET next_try = 0 WHERE meeting = ? AND session = ? AND track = 'me' AND status = 'pending' AND attempts = 0 AND at < ?",
+        c.meeting, c.session, c.at + c.duration + ECHO_PAD);
+    }
+    const line = c.track === "me" ? removeEcho(text, this.othersText(c)) : text;
+    if (line && !isNoise(line)) await this.appendLines(r, [{ ms: Math.max(0, c.at - (r.rec_start ?? c.at)), speaker: this.speaker(c.track), text: line }]);
     if (this.d.settings().audioRetention === 0) await this.dropAudio(c);
     this.d.changed(r.id);
   }

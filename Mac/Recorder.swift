@@ -168,7 +168,7 @@ final class Recorder {
             let detail = diagnostics(error)
             Self.log.error("voice processing failed: \(detail, privacy: .public)")
             try startEngine(voiceProcessing: false)
-            self.error = String(localized: "回声消除没能打开，这次不做回声消除（用外放时，对方的话可能也会记成「我」说的）") + "\n" + detail
+            self.error = String(localized: "回声消除没能打开（会议软件多半自己开着回声消除）。用外放时漏进麦克风的对方说话，转写时会去掉") + "\n" + detail
         }
     }
 

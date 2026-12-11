@@ -76,7 +76,7 @@
 "录不了电脑播放的声音，这次只录麦克风：%@" = "Can't record your computer's audio, recording the microphone only this time: %@";
 "没有找到麦克风" = "No microphone found";
 "无法开始录音（麦克风可能正被其他 App 独占）：%@" = "Couldn't start recording (another app may be using the microphone exclusively): %@";
-"回声消除没能打开，这次不做回声消除（用外放时，对方的话可能也会记成「我」说的）" = "Couldn't turn on echo cancellation, so this recording won't use it (on speakers, the other side may also be labeled “Me”)";
+"回声消除没能打开（会议软件多半自己开着回声消除）。用外放时漏进麦克风的对方说话，转写时会去掉" = "Couldn't turn on echo cancellation (the meeting app is probably using it). On speakers, the other side's voice picked up by the mic will be removed when transcribing";
 "错误 %@；%@" = "Error %1$@; %2$@";
 "麦克风：%@；输出：%@" = "Microphone: %1$@; output: %2$@";
 "换了声音输出设备后录不了电脑的声音：%@" = "Can't record your computer's audio after the output device changed: %@";
