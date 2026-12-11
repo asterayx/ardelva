@@ -2045,6 +2045,12 @@ button.dt-chip { cursor: pointer; }
 .jot-material-hint { align-self: center; }
 .jot-material-group small { color: var(--ink-3); font-size: 11.5px; display: block; margin-bottom: 3px; }
 .jot-material .agent-chip b { font-weight: 500; margin-right: 4px; opacity: 0.8; }
+.jot-material-rows { display: flex; flex-direction: column; gap: 4px; }
+.jot-material-row { display: flex; align-items: flex-start; gap: 6px; padding: 5px 4px 5px 8px; border-radius: 8px; background: var(--accent-soft); font-size: 12.5px; line-height: 1.45; }
+.jot-material-row b { color: var(--accent); font-weight: 500; flex: none; font-variant-numeric: tabular-nums; }
+.jot-material-row span { flex: 1; min-width: 0; color: var(--ink); display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.jot-material-row button { flex: none; border: 0; background: none; color: var(--ink-3); cursor: pointer; display: inline-flex; padding: 2px; border-radius: 4px; }
+.jot-material-row button:hover { color: var(--ink); background: rgba(127, 120, 105, 0.15); }
 .jot-material-more { align-self: flex-start; }
 .jot-material-list.agent-list { position: static; box-shadow: none; max-height: 220px; overflow-y: auto; margin: 0; }
 .jot-material-list .agent-list-empty { padding: 4px 10px 2px; font-size: 11.5px; }

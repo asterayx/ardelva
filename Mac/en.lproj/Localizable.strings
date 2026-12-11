@@ -189,6 +189,7 @@
 "不是有效的 Word 文档" = "Not a valid Word document";
 "不显示" = "None";
 "不用" = "Don't use";
+"不用「%@」" = "Don't use \"%@\"";
 "不用跟踪" = "No follow-up needed";
 "专为 AI 设计的搜索，会附带答案摘要。" = "Search built for AI, includes an answer summary.";
 "丢弃" = "Discard";

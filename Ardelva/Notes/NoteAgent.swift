@@ -228,7 +228,8 @@ struct NoteAgentSheet: View {
                 }
             }
             let showAnchor = anchor != nil && useAnchor && output == "note" && onAnswer != nil
-            let showSel = !selection.isEmpty && withSelection && here?.text != selection
+            // 挑素材时：素材卡片已经说清楚用哪几问、结果放哪由这个动作自己决定，不再显示选中的文字和「结果放哪」
+            let showSel = !staging && !selection.isEmpty && withSelection && here?.text != selection
             if showAnchor || showSel || !files.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -255,7 +256,7 @@ struct NoteAgentSheet: View {
                     .padding(.horizontal, 6)
                 }
             }
-            if !isFile { outputPicker.padding(.horizontal, 6) }
+            if !isFile && !staging { outputPicker.padding(.horizontal, 6) }
             if let errorText { Text(errorText).appFont(.caption).foregroundStyle(.red).padding(.horizontal, 6) }
         }
     }
@@ -282,6 +283,23 @@ struct NoteAgentSheet: View {
     }
 
     /// 带上的内容：点 × 不带
+    /// 挑中的一问：时间 + 原话（最多两行），× 不用这一问
+    private func materialRow(_ x: NotesStore.JotChat) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            if let t = x.time { Text(t).monospacedDigit().foregroundStyle(Color.accentColor) }
+            Text(x.text).foregroundStyle(Theme.ink).lineLimit(2).frame(maxWidth: .infinity, alignment: .leading)
+            Button { chatPicked.removeAll { $0 == x.id } } label: {
+                Image(systemName: "xmark").font(.system(size: 9, weight: .semibold))
+            }
+            .buttonStyle(.plain)
+            .foregroundStyle(Theme.secondaryInk)
+            .accessibilityLabel(String(localized: "不用「\(Self.short(x.text))」"))
+        }
+        .appFont(.caption)
+        .padding(.horizontal, 8).padding(.vertical, 5)
+        .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+    }
+
     private func chip(_ label: String, system: String, remove: @escaping () -> Void) -> some View {
         HStack(spacing: 4) {
             Image(systemName: system)
@@ -389,13 +407,8 @@ struct NoteAgentSheet: View {
                 ForEach(Self.groups(chosen)) { g in
                     VStack(alignment: .leading, spacing: 4) {
                         Text("对话「\(g.title)」").appFont(.caption2).foregroundStyle(Theme.secondaryInk).lineLimit(1)
-                        ScrollView(.horizontal, showsIndicators: false) {
-                            HStack(spacing: 6) {
-                                ForEach(g.items) { x in
-                                    chip(Self.itemLabel(x), system: "text.bubble") { chatPicked.removeAll { $0 == x.id } }
-                                }
-                            }
-                        }
+                        // 一问一行，竖着排（横着排要左右滑才看得全）
+                        ForEach(g.items) { x in materialRow(x) }
                     }
                 }
                 if !rest.isEmpty {

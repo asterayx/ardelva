@@ -708,6 +708,8 @@ struct NoteDetailView: View {
             // 侧栏关掉（写到这里的回答出来时也会关掉）：显示待确认的改动（弹出面板时由 sheet 的 onDismiss 做）
             if sideAgent, id == nil, let c = pendingChange { pendingChange = nil; change = c }
         }
+        // 助理栏打开时：标题栏下面显示分隔线，和助理栏左边的竖线接上，两栏界限分明
+        .toolbarBackground(sideAgent && agent != nil ? .visible : .automatic, for: .navigationBar)
     }
 
     /// 弹出的助理面板只在 iPhone（窄屏）上用

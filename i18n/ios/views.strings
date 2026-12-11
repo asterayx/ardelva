@@ -177,6 +177,7 @@
 "记忆热词 · %lld 个" = "Memory keywords · %lld";
 "还没有生成" = "Not generated yet";
 "语音识别纠错" = "Speech recognition fixes";
+"不用「%@」" = "Don't use \"%@\"";
 "还没有纠错。" = "No fixes yet.";
 "「%@」→「%@」" = "\"%@\" → \"%@\"";
 "识别错的写法" = "Misrecognized as";

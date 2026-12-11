@@ -56,12 +56,13 @@ export function JotMaterial({ kind, items, picked, onPicked, target, onTarget, o
           {groups(chosen).map((g) => (
             <div key={g.convId} className="jot-material-group">
               <small title={g.title}>{t("对话「{title}」", { title: short(g.title || t("新对话"), 30) })}</small>
-              <div className="agent-chips">
+              {/* 一问一行，竖着排 */}
+              <div className="jot-material-rows">
                 {g.list.map((x) => (
-                  <span key={x.id} className="agent-chip" title={x.text}>
-                    {x.time && <b>{x.time}</b>}{short(x.text)}
+                  <div key={x.id} className="jot-material-row" title={x.text}>
+                    {x.time && <b>{x.time}</b>}<span>{x.text}</span>
                     <button onClick={() => remove(x.id)} aria-label={t("不用「{text}」", { text: short(x.text, 12) })}><X size={11} /></button>
-                  </span>
+                  </div>
                 ))}
               </div>
             </div>
