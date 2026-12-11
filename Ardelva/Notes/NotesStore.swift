@@ -674,6 +674,32 @@ final class NotesStore {
     /// 连续同步失败的次数（决定下次重试等多久）
     private var failStreak = 0
 
+    struct ImportResult: Decodable {
+        struct Skipped: Decodable { var name: String; var reason: String }
+        var notes: [String]
+        var files: [String]
+        var root: String
+        var skipped: [Skipped]
+    }
+
+    /// 导入文档（.md、.docx 或装着它们的 .zip）到 folder：服务器转成笔记，导入完同步下来
+    func importDocument(_ file: URL, name: String, into folder: String) async throws -> ImportResult {
+        guard let api = cloudAPI else { throw CloudError.notConfigured }
+        var q = URLComponents()
+        q.queryItems = [URLQueryItem(name: "name", value: name), URLQueryItem(name: "folder", value: folder)]
+        var req = try api.authorizedRequest("POST", "/notes/import?" + (q.percentEncodedQuery ?? ""), contentType: "application/octet-stream")
+        req.timeoutInterval = 600
+        let (data, resp) = try await URLSession.shared.upload(for: req, fromFile: file)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(code) else {
+            struct ErrorBody: Decodable { var error: String? }
+            throw CloudError.http(code, (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error ?? (code == 413 ? String(localized: "文件太大") : ""))
+        }
+        let r = try JSONDecoder().decode(ImportResult.self, from: data)
+        await sync()
+        return r
+    }
+
     func sync() async {
         guard let cloud, let api = cloud.api else { return }
         if isSyncing { again = true; return }

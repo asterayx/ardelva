@@ -8,10 +8,11 @@ FROM python:3.12-slim-bookworm
 # 可选：构建机走 TLS 检查代理时，用 --secret id=extra_ca,src=<ca.pem> 传入根证书（正常构建不需要）
 # 中文字体：fonts-noto-cjk（matplotlib 图表里的中文标签）
 # tesseract：附件处理时识别扫描页和图片里的文字（src/attach）
+# ffmpeg：会议导入的音频切成 30 秒一段再转写（src/meetings/audio.ts）
 RUN --mount=type=secret,id=extra_ca \
     if [ -s /run/secrets/extra_ca ]; then cp /run/secrets/extra_ca /usr/local/share/ca-certificates/extra.crt && update-ca-certificates; fi; \
     apt-get update \
-    && apt-get install -y --no-install-recommends fonts-noto-cjk fonts-dejavu-core tesseract-ocr tesseract-ocr-chi-sim \
+    && apt-get install -y --no-install-recommends fonts-noto-cjk fonts-dejavu-core tesseract-ocr tesseract-ocr-chi-sim ffmpeg \
     && rm -rf /var/lib/apt/lists/*
 
 RUN --mount=type=secret,id=extra_ca \

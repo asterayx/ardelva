@@ -2049,3 +2049,8 @@ button.dt-chip { cursor: pointer; }
 .jot-material-list button span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .jot-material-foot { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
 .jot-material-foot span { flex: 1; min-width: 0; color: var(--ink-3); font-size: 12px; }
+
+/* 导入文档的结果列表 */
+.import-list { margin: 4px 0 10px; padding-left: 18px; max-height: 220px; overflow: auto; font-size: 13px; color: var(--muted); }
+.import-list li { margin: 2px 0; word-break: break-all; }
+.float-tip .spin { vertical-align: -2px; }

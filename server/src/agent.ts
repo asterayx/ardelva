@@ -21,6 +21,7 @@ import type { ApprovalBody, DeviceInfo, HelloAck, SandboxStats, ToolResultBody }
 import { AttachmentError, processAttachment } from "./attach";
 import { renderPDF } from "./notes/pdf";
 import type { PdfExport } from "./notes/pdfexports";
+import { splitAudioInSandbox } from "./meetings/audio";
 import { AssistError, ask, complete, ndjsonStream, noteEdit, speak, transcribe, translate, type AssistDeps } from "./assist";
 import { defaultSandboxGetter } from "./tools/sandbox";
 import { pickDevice } from "./devicetools";
@@ -31,7 +32,7 @@ import { RecentService } from "./recent";
 import { SkillsService } from "./skills";
 import { BrandLogos } from "./brandlogo";
 import { brandOf, findBrandPage, importBrandPage, normalizeBrand } from "./notes/brand";
-import { MeetingService } from "./meetings";
+import { DEFAULT_AUDIO_IMPORT_MB, MeetingService } from "./meetings";
 import { TablesService } from "./tables";
 import { officeToMarkdown } from "./attach/office";
 import { CalendarService } from "./calendar";
@@ -228,6 +229,12 @@ export class UserAgent extends DurableObject<Env> {
       },
       complete: (system, user, emit, signal) => complete(this.assistDeps(), { system, user, label: "会议纪要", effort: "medium" }, emit, signal),
       fileText: async (data) => (await officeToMarkdown(data, "docx")).out.markdown,
+      // 导入的音频在处理附件用的沙盒里用 ffmpeg 切段（没有沙盒时只收 25 MB 以内、识别服务能直接收的格式）
+      splitAudio: env.SANDBOX ? (src, outPrefix, signal) => {
+        const a = this.attachmentDeps();
+        return splitAudioInSandbox({ box: a.sandbox()!, bucket: env.FILES, newId: a.newId, recordSandbox: a.recordSandbox }, src, outPrefix, signal);
+      } : null,
+      maxAudioMB: () => Math.max(1, Number(env.MAX_AUDIO_IMPORT_MB) || DEFAULT_AUDIO_IMPORT_MB),
       wakeAt: (at) => { this.ctx.waitUntil(this.wakeAt(at)); },
       changed: (id) => this.emit({ type: "meeting_changed", meetingId: id }, false),
       notify: (title, body, notePath) => { this.ctx.waitUntil(this.pushNote(this.trError(title), body, notePath)); },

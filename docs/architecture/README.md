@@ -65,7 +65,7 @@ Ardelva 的服务端有两种部署方式，用的是**同一份代码、同一�
 
 **Sandbox（Durable Object + Cloudflare Container，每个对话一个；另外每个用户一个处理附件用）**：
 
-- 运行 `run_python`。镜像里装好了 pandas、matplotlib、seaborn、scipy、openpyxl、PyMuPDF、tesseract（中英文 OCR）、Playwright + Chromium、中文字体等。
+- 运行 `run_python`。镜像里装好了 pandas、matplotlib、seaborn、scipy、openpyxl、PyMuPDF、tesseract（中英文 OCR）、ffmpeg（会议导入的音频切段）、Playwright + Chromium、中文字体等。
 - 处理附件：渲染 PDF 扫描页、识别文字、转换图片格式。
 - 技能：助理加载技能（`skill_load`）时，把笔记库「技能」文件夹里那个技能的脚本、模板等文件复制到 `skills/<文件夹>/`，`run_python` 直接用。
 - 导出笔记 PDF：用镜像里的无界面 Chromium 打开网页端的排版页（`/opt/print-web`，paged.js 按 A4 分页），存成 PDF。

@@ -5,6 +5,8 @@ export interface Env {
   FILES: R2Bucket;
   /// 可选：对外地址，例如 https://agent.example.com。私有化部署在反向代理后面时设置（云端版不需要）
   PUBLIC_URL?: string;
+  /// 可选：会议导入音频文件的大小上限（MB），默认 100（Cloudflare 免费版请求体上限）；私有化部署可以调大
+  MAX_AUDIO_IMPORT_MB?: string;
   /// 可选（旧版 / 管理用）：JSON {"令牌": "用户ID"}，用 wrangler secret put AUTH_TOKENS 设置
   AUTH_TOKENS?: string;
   /// OIDC 登录（Logto 等）：签发者，例如 https://auth.example.com/oidc

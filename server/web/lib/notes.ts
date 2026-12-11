@@ -1,7 +1,7 @@
 // 网页端的笔记库：清单按 seq 增量同步（收到 notes_changed 就拉一次），内容按需读取。
 import { t } from "./i18n";
 import { create } from "zustand";
-import { api, auth, APIError } from "./api";
+import { api, auth, APIError, upload } from "./api";
 import type { NoteMeta, SaveResult, TrashEntry } from "../../src/notes/types";
 
 export type { NoteMeta, SaveResult, TrashEntry };
@@ -69,8 +69,12 @@ const TAB_CLIENT = Math.random().toString(36).slice(2, 10);
 
 /// 手帐里能交给助理当素材的一条：首页说的那句话（id 是那条用户消息）、所在对话、已经写成的页面（→ [[页面]]）
 export interface JotChat { id: string; convId: string; title: string; time: string | null; text: string; links: string[] }
+export interface ImportResult { notes: string[]; files: string[]; root: string; skipped: { name: string; reason: string }[] }
 
 export const NotesAPI = {
+  /// 导入文档（.md、.docx、.zip）到文件夹
+  importFile: (file: File, folder: string, onProgress?: (loaded: number, total: number) => void) =>
+    upload<ImportResult>(`/notes/import?${q({ name: file.name, folder })}`, file, onProgress),
   read: (id: string) => api<{ note: NoteMeta; content: string | null }>("GET", `/notes/file?${q({ id })}`),
   /// keepalive：页面关掉时也把请求发完（浏览器限制请求体 64 KB，超过时不带这个标记）
   save: async (body: { id?: string; path: string; baseRev: number; content: string }, opts?: { keepalive?: boolean }) => {

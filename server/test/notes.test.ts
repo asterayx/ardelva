@@ -1020,3 +1020,25 @@ test("随心聊挑素材：列出手帐里对得上的条目（所在对话、�
   // 没给 chats（旧版客户端）：照旧按选中的那一条找整次对话
   assert.match(s.contextFor({ note, selection: "13:00 AI Gateway 做语义分析有价值吗？" }, []), /<conversation title="随便问问">/);
 });
+
+test("导入接口：zip 存进知识库，图片按路径存成文件，已存在的文件夹不混进去", async () => {
+  const { ZipWriter } = await import("../src/export/zip");
+  const { s } = service();
+  await s.saveMd({ path: "资料/旧.md", content: "旧", baseRev: 0 }, "web");
+  const z = new ZipWriter();
+  z.add("资料/页.md", "看图 ![](img/a.png)");
+  z.add("资料/img/a.png", new Uint8Array([1, 2, 3]));
+  const body = z.finish();
+  const url = new URL("https://x.test/api/notes/import?name=资料.zip&folder=");
+  const res = await s.handleHTTP(new Request(url, { method: "POST", body }), ["notes", "import"], url, "web");
+  assert.equal(res.status, 200);
+  const out = await res.json() as { notes: string[]; files: string[]; root: string };
+  assert.equal(out.root, "资料 2");
+  assert.deepEqual(out.notes, ["资料 2/页.md"]);
+  assert.equal(s.read({ path: "资料 2/页.md" }).content, "看图 ![[资料 2/img/a.png]]");
+  assert.equal(s.read({ path: "资料 2/img/a.png" }).note.kind, "file");
+  // 不能导入到一篇笔记「里面」
+  const bad = new URL("https://x.test/api/notes/import?name=a.md&folder=资料/旧.md");
+  const r2 = await s.handleHTTP(new Request(bad, { method: "POST", body: "x" }), ["notes", "import"], bad, "web");
+  assert.equal(r2.status, 400);
+});

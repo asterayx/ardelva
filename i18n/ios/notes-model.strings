@@ -168,3 +168,11 @@
 "「%@」的录音已暂停，回到 Ardelva 点「继续录音」。" = "Recording of “%@” is paused. Go back to Ardelva and tap Resume recording.";
 "没有登录云端，录音先存在手机上" = "Not signed in to the cloud; recordings are kept on the phone for now";
 "上传失败，稍后自动重试" = "Upload failed; retrying automatically";
+
+// 导入音频
+"导入音频…" = "Import audio…";
+"导入音频" = "Import audio";
+"正在上传音频…" = "Uploading audio…";
+"正在切分音频" = "Preparing audio";
+"「%@」没能导入：%@" = "Couldn't import “%@”: %@";
+"文件太大" = "The file is too large";

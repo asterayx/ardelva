@@ -2,7 +2,7 @@
 // 会议笔记上方的录音条（录音、转写进度、转写稿、导入转写、整理笔记）、整理笔记的预览。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { navigate } from "wouter/use-browser-location";
-import { Check, FileText, FileUp, Loader2, Mic, MonitorSpeaker, NotebookPen, Plus, RotateCcw, Sparkles, Square } from "lucide-react";
+import { Check, FileAudio, FileText, FileUp, Loader2, Mic, MonitorSpeaker, NotebookPen, Plus, RotateCcw, Sparkles, Square, X } from "lucide-react";
 import { CalAPI, addDays, fmtDay, fmtTime, startOfDay, ymd, type CalCalendar, type CalEvent } from "../../lib/calendar";
 import { lang, t, tx } from "../../lib/i18n";
 import { MeetingsAPI, elapsed, meetingOfNote, useMeetings, useRecorder, type Meeting, type MeetingInput } from "../../lib/meetings";
@@ -134,6 +134,8 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
   const [m, setM] = useState<Meeting | null>(listed);
   const [menu, setMenu] = useState(false);
   const [importing, setImporting] = useState(false);
+  const [audioUp, setAudioUp] = useState<{ name: string; pct: number } | null>(null);
+  const audioInput = useRef<HTMLInputElement>(null);
   const [enhancing, setEnhancing] = useState(false);
   const [, tick] = useState(0);
   // 从转写稿点「整理笔记」跳过来的（?enhance=1）：会议笔记打开后直接弹出整理
@@ -157,6 +159,21 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
   }, [rec.meetingId]);
 
   if (!m && !meetingPage) return null;
+  /// 导入音频：先登记成会议，再上传（服务器切段后和录音一样转写）
+  const importAudio = async (f: File) => {
+    setAudioUp({ name: f.name, pct: 0 });
+    try {
+      const mt = await ensure();
+      await MeetingsAPI.importAudio(mt.id, f, (done, total) => setAudioUp({ name: f.name, pct: total ? done / total : 0 }));
+      setM(await MeetingsAPI.get(mt.id));
+    } catch (e) { onError(errorText(e)); } finally { setAudioUp(null); }
+  };
+  const audioButton = <>
+    <button className="btn ghost sm" disabled={!!audioUp} onClick={() => audioInput.current?.click()} title={t("会议录音、电话录音、手机录音等音频文件，转写进转写稿")}><FileAudio size={13} />{t("导入音频")}</button>
+    <input ref={audioInput} type="file" hidden accept="audio/*,video/mp4,video/quicktime,.m4a,.mp3,.wav,.aac,.ogg,.opus,.flac,.amr,.webm,.3gp,.wma"
+      onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; if (f) void importAudio(f); }} />
+  </>;
+  const audioStat = audioUp && <><Loader2 size={12} className="spin" />{audioUp.pct < 1 ? t("正在上传音频 {pct}%", { pct: Math.round(audioUp.pct * 100) }) : t("正在上传音频…")} · </>;
   const mine = !!m && rec.meetingId === m.id;
   const other = rec.meetingId && !mine;
   const canShare = typeof navigator !== "undefined" && !!navigator.mediaDevices?.getDisplayMedia && !/Mobi|Android|iPhone|iPad/i.test(navigator.userAgent);
@@ -189,8 +206,9 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
       <div className="meeting-bar">
         {startButton}
         {other && <span className="muted">{t("正在录「{title}」", { title: rec.title })}</span>}
-        <span className="meeting-stat">{t("录音、导入转写后可以「整理笔记」")}</span>
+        <span className="meeting-stat">{audioStat}{t("录音、导入转写后可以「整理笔记」")}</span>
         <span className="grow" />
+        {audioButton}
         <button className="btn ghost sm" onClick={() => void ensure().then(() => setImporting(true)).catch((e) => onError(errorText(e)))}><FileUp size={13} />{t("导入转写")}</button>
       </div>
     );
@@ -210,16 +228,24 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
       ) : startButton}
       {other && <span className="muted">{t("正在录「{title}」", { title: rec.title })}</span>}
       <span className="meeting-stat">
+        {audioStat}
+        {!!m.imports?.pending && <><Loader2 size={12} className="spin" />{t("正在切分音频")} · </>}
         {c.pending > 0 && <><Loader2 size={12} className="spin" />{t("转写中 {n} 段", { n: c.pending })} · </>}
         {mine && rec.queued > 0 && <>{t("待上传 {n} 段", { n: rec.queued })} · </>}
         {c.done > 0 && <>{t("已转写 {time}", { time: elapsed(c.recordedMs) })}</>}
         {c.failed > 0 && <span className="warn"> · {t("{n} 段失败", { n: c.failed })}</span>}
+        {m.imports?.failed.map((f) => (
+          <span key={f.name} className="warn" title={f.error}> · {t("「{name}」没能导入：{error}", { name: f.name, error: f.error })}
+            <button className="icon-btn xs" aria-label={t("知道了")} title={t("知道了")} onClick={() => void MeetingsAPI.clearAudioErrors(m.id).then(() => MeetingsAPI.get(m.id)).then(setM).catch(() => undefined)}><X size={11} /></button>
+          </span>
+        ))}
       </span>
       {mine && rec.uploadError && <span className="warn">{rec.uploadError}</span>}
       <span className="grow" />
       {isTranscript
         ? m.notePath && <button className="btn ghost sm" onClick={() => navigate(`/notes/${m.noteId}`)}><NotebookPen size={13} />{t("会议笔记")}</button>
         : m.transcriptPath && <button className="btn ghost sm" onClick={() => navigate(`/notes/${m.transcriptId}`)}><FileText size={13} />{t("转写稿")}</button>}
+      {audioButton}
       <button className="btn ghost sm" onClick={() => setImporting(true)}><FileUp size={13} />{t("导入转写")}</button>
       {/* 在转写稿上点：回到会议笔记再整理（纪要写进会议笔记，不写进转写稿） */}
       <button className="btn ghost sm ai-btn" onClick={() => (isTranscript ? navigate(`/notes/${m.noteId}?enhance=1`) : setEnhancing(true))}
