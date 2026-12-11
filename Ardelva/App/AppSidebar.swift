@@ -186,6 +186,7 @@ struct AppSidebar: View {
     @AppStorage(SidebarNoteTree.openFoldersKey) private var openFolders = ""
     @State private var newPage = false
     @State private var errorText: String?
+    @State private var deletingConversations: [UUID]?
 
     /// 文件树里高亮的笔记：只在知识库页面时高亮
     private var activeNote: String? { selection == .notes ? notes.visiblePath : nil }
@@ -211,6 +212,10 @@ struct AppSidebar: View {
             }
         }
         .listStyle(.sidebar)
+        .confirmDeleteConversations($deletingConversations) { ids in
+            // 删的是正在看的对话：换成新对话
+            if selection == .chats, let a = store.visibleConversationID, ids.contains(a) { openConversation(UUID()) }
+        }
         // 账号和设置固定在左下角，不随列表滚动
         .safeAreaInset(edge: .bottom, spacing: 0) {
             SidebarAccountBar(active: selection == .settings) { pane in
@@ -238,7 +243,7 @@ struct AppSidebar: View {
             chatsRow.mainNavReorder(.chats, order: $navOrder)
             if expanded == .conv {
                 SidebarConversations(activeID: selection == .chats ? store.visibleConversationID : nil,
-                                     open: openConversation, showAll: showAllConversations)
+                                     open: openConversation, showAll: showAllConversations, deleting: $deletingConversations)
             }
         case .notes:
             notesRow.mainNavReorder(.notes, order: $navOrder)
@@ -594,6 +599,8 @@ private struct SidebarConversations: View {
     @Environment(AppStore.self) private var store
     @Environment(AgentRunner.self) private var runner
     @Environment(RunWatch.self) private var watch
+    /// 右键「删除」的对话：确认框挂在整个侧栏上（AppSidebar），不挂在每一行上
+    @Binding var deleting: [UUID]?
 
     /// 侧栏里列出的对话个数（其余的在对话列表里）
     static let limit = 20
@@ -649,6 +656,9 @@ private struct SidebarConversations: View {
             case .conversation(let c):
                 SidebarConversationRow(conversation: c, running: runner.isBusy(in: c.id),
                                        unread: watch.unread.contains(c.id), active: c.id == activeID) { open(c.id) }
+                    .contextMenu {
+                        Button("删除", systemImage: "trash", role: .destructive) { deleting = [c.id] }
+                    }
             }
         }
         if !store.conversations.isEmpty {

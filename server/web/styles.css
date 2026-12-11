@@ -1106,6 +1106,13 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .agent-list button:hover { background: rgba(127, 120, 105, 0.1); }
 .agent-list button.active { color: var(--accent); }
 .agent-list-empty { padding: 8px 10px; font-size: 13px; color: var(--ink-3); }
+.agent-list-row { display: flex; align-items: center; }
+.agent-list-row > button:first-child { flex: 1; min-width: 0; }
+.agent-list .agent-list-del { width: auto; flex: none; padding: 6px 8px; color: var(--ink-3); opacity: 0; }
+.agent-list-row:hover .agent-list-del, .agent-list .agent-list-del:focus-visible { opacity: 1; }
+.agent-list .agent-list-del:hover { color: var(--danger); }
+@media (hover: none) { .agent-list .agent-list-del { opacity: 1; } }
+.agent-list .agent-list-danger { color: var(--danger); border-top: 1px solid var(--hairline); border-radius: 0 0 7px 7px; margin-top: 4px; }
 .agent-panel .chat-inner { padding: 12px 14px 24px; gap: 16px; }
 .agent-panel .md { font-size: 14.5px; line-height: 1.68; }
 .agent-panel .bubble { font-size: 14px; }

@@ -382,8 +382,12 @@
 "删除模板「%@」？" = "Delete the template \"%@\"?";
 "删除记忆" = "Delete memory";
 "删除这一次和以后所有" = "Delete this and all future events";
+"删除这个对话" = "Delete this chat";
+"删除这个对话？" = "Delete this chat?";
 "删除这个日程？" = "Delete this event?";
 "删除这条记忆" = "Delete this memory";
+"删除这篇的全部 %lld 个对话？" = "Delete all %lld chats about this note?";
+"删除这篇的全部对话" = "Delete all chats about this note";
 "删除附件" = "Delete attachment";
 "删除：%@" = "Delete: %@";
 "别名 · %@" = "Alias · %@";
@@ -571,6 +575,7 @@
 "对话交给服务器上的 Agent 处理：手机锁屏或切到其他 App 时任务也会继续运行，完成后推送通知。日历、提醒事项、定位、剪贴板等只有手机能做的操作，会在需要时交给手机执行（打开 App 时自动处理，需要确认的会弹出确认框）。密钥加密保存在服务器上，任何设备都读不回来。" = "Chats are handled by the agent on the server: tasks keep running when your phone is locked or you switch to another app, and you get a notification when they finish. Things only the phone can do, like calendar, reminders, location and clipboard, are handed to the phone when needed (handled automatically when you open the app; anything that needs confirmation shows a prompt). Keys are stored encrypted on the server and can't be read back by any device.";
 "对话列表" = "Chat list";
 "对话片段" = "Chat passages";
+"对话里的附件和生成的文件也会一起删除，无法恢复。" = "Attachments and generated files in this chat will be deleted too. This can't be undone.";
 "导入" = "Import";
 "导入了 %lld 篇笔记、%lld 个文件" = "Imported %lld notes and %lld files";
 "导入了 %lld 篇笔记、%lld 个文件，跳过 %lld 个" = "Imported %lld notes and %lld files, skipped %lld";

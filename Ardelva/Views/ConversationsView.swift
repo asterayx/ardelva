@@ -16,6 +16,37 @@ extension Conversation {
     }
 }
 
+/// 删除对话前确认（对话页、对话列表、侧栏、笔记的助理栏共用）。删除后服务器那边一起删（AppStore.didDeleteConversation）
+struct ConfirmDeleteConversations: ViewModifier {
+    @Binding var ids: [UUID]?
+    var onDeleted: ([UUID]) -> Void = { _ in }
+    @Environment(AppStore.self) private var store
+
+    func body(content: Content) -> some View {
+        content.confirmationDialog(title, isPresented: Binding(get: { ids != nil }, set: { if !$0 { ids = nil } }), titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                let list = ids ?? []
+                ids = nil
+                list.forEach { store.deleteConversation($0) }
+                onDeleted(list)
+            }
+        } message: {
+            Text("对话里的附件和生成的文件也会一起删除，无法恢复。")
+        }
+    }
+
+    private var title: String {
+        let n = ids?.count ?? 0
+        return n > 1 ? String(localized: "删除这篇的全部 \(n) 个对话？") : String(localized: "删除这个对话？")
+    }
+}
+
+extension View {
+    func confirmDeleteConversations(_ ids: Binding<[UUID]?>, onDeleted: @escaping ([UUID]) -> Void = { _ in }) -> some View {
+        modifier(ConfirmDeleteConversations(ids: ids, onDeleted: onDeleted))
+    }
+}
+
 struct ConversationsView: View {
     @Environment(AppStore.self) private var store
     @Environment(AgentRunner.self) private var runner
@@ -30,6 +61,7 @@ struct ConversationsView: View {
     @AppStorage("conversationFilter") private var filter = "all"
     @AppStorage("lastConversation") private var last = ""
     @State private var openedRecent = false
+    @State private var deleting: [UUID]?
 
     private var sorted: [Conversation] {
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
@@ -119,6 +151,10 @@ struct ConversationsView: View {
                                 ConversationRow(conversation: c, running: runner.isBusy(in: c.id), unread: watch.unread.contains(c.id))
                             }
                             .listRowInsets(EdgeInsets(top: 10, leading: 20, bottom: 10, trailing: 16))
+                            // Mac 上没有左滑：右键删除
+                            .contextMenu {
+                                Button("删除", systemImage: "trash", role: .destructive) { deleting = [c.id] }
+                            }
                         }
                         .onDelete { offsets in
                             offsets.map { g.items[$0].id }.forEach { store.deleteConversation($0) }
@@ -129,6 +165,7 @@ struct ConversationsView: View {
                 }
             }
             .listStyle(.plain)
+            .confirmDeleteConversations($deleting)
             .searchable(text: $query, prompt: "搜标题、内容或笔记名")
             .overlay {
                 if store.conversations.isEmpty {
@@ -247,6 +284,7 @@ private struct ConversationScreen: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var note: MessageContext.NoteRef?
     @State private var errorText: String?
+    @State private var deleting: [UUID]?
 
     private var settings: NoteTemplates.Settings { NoteTemplates.settings(store.settings) }
     private var conversation: Conversation? { store.conversation(id) }
@@ -272,7 +310,16 @@ private struct ConversationScreen: View {
                             .accessibilityLabel("新对话")
                     }
                 }
+                if conversation != nil {
+                    ToolbarItem(placement: .topBarTrailing) {
+                        Menu {
+                            Button("删除这个对话", systemImage: "trash", role: .destructive) { deleting = [id] }
+                        } label: { Image(systemName: "ellipsis.circle") }
+                        .accessibilityLabel("更多")
+                    }
+                }
             }
+            .confirmDeleteConversations($deleting) { _ in onNew() }
             .safeAreaInset(edge: .top) {
                 if let errorText {
                     Text(errorText).appFont(.caption).foregroundStyle(.red).padding(.horizontal)

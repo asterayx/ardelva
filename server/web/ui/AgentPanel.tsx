@@ -2,12 +2,12 @@
 // 可以选结果放哪（只回答 / 写进这篇 / 新建笔记）；在这里开始的对话关联到这篇笔记，下次打开接着聊。
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "wouter";
-import { FileText, History, Maximize2, Minimize2, Paperclip, Plus, Sparkles, Table2, TextCursorInput, TextSelect, X } from "lucide-react";
+import { FileText, History, Maximize2, Minimize2, Paperclip, Plus, Sparkles, Table2, TextCursorInput, TextSelect, Trash2, X } from "lucide-react";
 import { API, type Attachment, type ChatMessage } from "../lib/api";
 import type { MessageContext } from "../../src/protocol";
 import { useStore } from "../lib/store";
 import { Composer, MessageList, selectionLabel, sendChat } from "./Chat";
-import { Lightbox } from "./common";
+import { Lightbox, useConfirm } from "./common";
 import type { PageType } from "../lib/pages";
 import { jotPromptMany, useAgentRequest, type AgentRequest, type JotAction } from "../lib/agentRequest";
 import { NotesAPI, type JotChat } from "../lib/notes";
@@ -208,6 +208,18 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   };
 
   const newChat = () => { setConvId(undefined); setShowList(false); setStaged(null); };
+
+  // 从笔记里开的对话多半是一次性的：列表里可以一条条删，也可以把这篇的全部删掉
+  const confirm = useConfirm();
+  const removeConvs = async (ids: string[]) => {
+    const title = ids.length === 1 ? t("删除这个对话？") : t("删除这篇的全部 {n} 个对话？", { n: ids.length });
+    if (!(await confirm.ask(title, { body: t("对话里的附件和生成的文件也会一起删除，无法恢复。"), confirm: t("删除"), danger: true }))) return;
+    for (const id of ids) {
+      await API.remove(id);
+      useStore.getState().removeConversation(id);
+    }
+    if (convId && ids.includes(convId)) newChat();
+  };
   const conv = related.find((c) => c.id === convId);
 
   // 对话已经开始后，这类页面的快捷指令收在输入框上面
@@ -283,12 +295,19 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
         <div className="agent-list">
           <button className={!convId ? "active" : ""} onClick={newChat}><Plus size={13} />{t("新对话")}</button>
           {related.map((c) => (
-            <button key={c.id} className={c.id === convId ? "active" : ""} onClick={() => { setConvId(c.id); setShowList(false); }}>
-              <span>{c.title}</span><small>{new Date(c.updatedAt).toLocaleDateString(locale)}</small>
-            </button>
+            <div key={c.id} className="agent-list-row">
+              <button className={c.id === convId ? "active" : ""} onClick={() => { setConvId(c.id); setShowList(false); }}>
+                <span>{c.title}</span><small>{new Date(c.updatedAt).toLocaleDateString(locale)}</small>
+              </button>
+              <button className="agent-list-del" onClick={() => void removeConvs([c.id])} title={t("删除")} aria-label={t("删除")}><Trash2 size={13} /></button>
+            </div>
           ))}
+          {related.length > 1 && (
+            <button className="agent-list-danger" onClick={() => void removeConvs(related.map((c) => c.id))}><Trash2 size={13} />{t("删除这篇的全部对话")}</button>
+          )}
         </div>
       )}
+      {confirm.node}
       <MessageList id={convId} messages={messages ?? EMPTY} run={run} loading={!!convId && !messages} onImage={setLightbox} empty={empty} onInsert={onInsert} />
       {staged && (
         <JotMaterial kind={staged.kind} items={staged.items} picked={staged.picked} target={staged.target}
