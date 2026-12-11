@@ -15,6 +15,9 @@ import {
   convertValue, parseProperties, serializeProp, setFrontmatter, splitFrontmatterBlock, type Prop, type PropType, type PropValue,
 } from "../src/notes/properties";
 import { filterCalEvents, parseCalQuery, type CalQuery, type CalQueryEvent } from "../src/notes/calquery";
+import { defaultTemplates, formatDate, insertTemplate, renderTemplate, type DateParts } from "../src/notes/template";
+import { stripTypeKeys } from "../src/notes/pagetypes";
+import type { NoteLang } from "../src/notes/lang";
 
 type Task = NoteTask & { path: string };
 
@@ -67,6 +70,15 @@ export const methods = {
     const index = new Map(events.map((e, i) => [e, i]));
     return filterCalEvents(events, q).map((e) => index.get(e)!);
   },
+
+  // MARK: 模板（src/notes/template.ts）
+  "template.format": (fmt: string, d: DateParts) => formatDate(fmt, d),
+  "template.stripTypeKeys": (tpl: string) => stripTypeKeys(tpl),
+  "template.render": (tpl: string, title: string, date: DateParts) => renderTemplate(tpl, { title, date }),
+  "template.insert": (current: string, at: number, rendered: { text: string; cursor?: number | null }) =>
+    insertTemplate(current, at, { text: rendered.text, cursor: rendered.cursor ?? null }),
+  /// 某种语言的默认模板（每种页面类型一个）
+  "template.defaults": (lang: NoteLang) => defaultTemplates(lang),
 } satisfies Record<string, (...args: never[]) => unknown>;
 
 export type CoreMethod = keyof typeof methods;

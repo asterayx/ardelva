@@ -39,3 +39,20 @@ extension NotesStore {
         lang.localName(kind, exists: { existsUnder($0) }, parent: parent)
     }
 }
+
+extension NoteTemplates {
+    /// 账号设置（notes* 字段）→ 带默认值的笔记设置
+    static func settings(_ s: AppSettings) -> Settings {
+        func clean(_ v: String?, _ d: String) -> String {
+            let t = (v ?? "").trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+            return t.isEmpty ? d : t
+        }
+        let lang = NoteLang(s)
+        return Settings(
+            templateFolder: clean(s.notesTemplateFolder, lang.name(.templates)),
+            dailyFolder: (s.notesDailyFolder ?? lang.name(.daily)).trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "/")),
+            dailyFormat: clean(s.notesDailyFormat, defaultDailyFormat),
+            dailyTemplate: clean(s.notesDailyTemplate, lang.name(.dailyTemplate)),
+            lang: lang)
+    }
+}

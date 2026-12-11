@@ -2,6 +2,16 @@ import XCTest
 @testable import Ardelva
 
 final class TemplateFixtureTests: XCTestCase {
+    override func tearDown() { XCTAssertNil(JSCore.lastError) }
+
+    /// 默认模板的内容来自共用的规则包（不再在 Swift 里抄一份）
+    func testDefaultTemplates() {
+        XCTAssertEqual(NoteTemplates.defaults.first?.name, "日记")
+        XCTAssertTrue(NoteTemplates.defaults.count >= 8 && NoteTemplates.defaults.count == NoteTemplates.defaultsEn.count)
+        XCTAssertTrue(NoteTemplates.defaults.allSatisfy { !$0.content.isEmpty })
+        XCTAssertEqual(NoteTemplates.defaultSet(.en).map(\.name), NoteTemplates.defaultsEn.map(\.name))
+    }
+
     func testTemplates() throws {
         let fx = try fixture("note-template")
         let d = fx["date"] as! [String: Any]

@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import type { Call } from "./jsc";
 import { parseTasks, parseRecurrence } from "../../src/notes/todo";
 import { parseCalQuery } from "../../src/notes/calquery";
+import { defaultTemplates, renderTemplate } from "../../src/notes/template";
 
 const fixture = (name: string) => JSON.parse(readFileSync(new URL(`../fixtures/${name}.json`, import.meta.url), "utf8"));
 
@@ -70,4 +71,18 @@ export function calqueryCalls(): Call[] {
   return calls;
 }
 
-export const allCalls = (): Call[] => [...todoCalls(), ...structureCalls(), ...propertiesCalls(), ...calqueryCalls()];
+export function templateCalls(): Call[] {
+  const fx = fixture("note-template");
+  const calls: Call[] = [["template.defaults", ["zh"]], ["template.defaults", ["en"]]];
+  for (const [fmt] of fx.format) calls.push(["template.format", [fmt, fx.date]]);
+  for (const c of fx.render) calls.push(["template.render", [c.tpl, c.title, fx.date]], ["template.stripTypeKeys", [c.tpl]]);
+  for (const c of fx.insert) {
+    const rendered = renderTemplate(c.rendered, { title: "", date: fx.date });
+    // App 那边没有光标时不带 cursor 这个键
+    calls.push(["template.insert", [c.current, c.at, rendered]], ["template.insert", [c.current, c.at, { text: rendered.text }]]);
+  }
+  for (const t of [...defaultTemplates("zh"), ...defaultTemplates("en")]) calls.push(["template.render", [t.content, t.name, fx.date]], ["template.stripTypeKeys", [t.content]]);
+  return calls;
+}
+
+export const allCalls = (): Call[] => [...todoCalls(), ...structureCalls(), ...propertiesCalls(), ...calqueryCalls(), ...templateCalls()];
