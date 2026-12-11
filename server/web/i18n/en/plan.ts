@@ -280,4 +280,11 @@ export const plan: Record<string, string> = {
   "助理填写中…": "Assistant is filling it in…",
   "新建日程：例如「明天下午 3 点和张三评审，一小时」": "New event, e.g. \"Review with Sam tomorrow at 3pm, 1 hour\"",
   "添加待办或日程：交报价单 @周五，明天下午 3 点评审": "Add a to-do or event: \"Send quote @friday\", \"Review tomorrow at 3pm\"",
+  "导入音频": "Import audio",
+  "会议录音、电话录音、手机录音等音频文件，转写进转写稿": "Meeting, phone or voice-memo recordings, transcribed into the transcript",
+  "正在上传音频 {pct}%": "Uploading audio {pct}%",
+  "正在上传音频…": "Uploading audio…",
+  "正在切分音频": "Preparing audio",
+  "「{name}」没能导入：{error}": "Couldn't import \"{name}\": {error}",
+  "知道了": "Dismiss",
 };

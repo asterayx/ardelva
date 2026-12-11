@@ -1,6 +1,7 @@
 // 端到端测试：本地 wrangler dev + 模拟的 OpenAI 兼容模型服务
 // 用法：node test/e2e.mjs（会自己启动开发服务器（vite + workerd） 和模拟服务）
 import { makePDF } from "./fixtures.mjs";
+import zlib from "node:zlib";
 import http from "node:http";
 import { spawn } from "node:child_process";
 import { writeFileSync, rmSync } from "node:fs";
@@ -122,6 +123,31 @@ const llm = http.createServer((req, res) => {
 });
 
 // MARK: 辅助
+
+/// 最小的 zip（不压缩）：utf8 为 false 时文件名按原样字节写、不标 UTF-8（模拟中文 Windows 打的包）
+function makeZip(entries) {
+  const local = [], central = [];
+  let offset = 0;
+  for (const e of entries) {
+    const crc = zlib.crc32(e.data);
+    const flag = e.utf8 ? 0x0800 : 0;
+    const h = Buffer.alloc(30);
+    h.writeUInt32LE(0x04034b50, 0); h.writeUInt16LE(20, 4); h.writeUInt16LE(flag, 6); h.writeUInt16LE(0, 8);
+    h.writeUInt32LE(crc, 14); h.writeUInt32LE(e.data.length, 18); h.writeUInt32LE(e.data.length, 22); h.writeUInt16LE(e.name.length, 26);
+    local.push(h, e.name, e.data);
+    const c = Buffer.alloc(46);
+    c.writeUInt32LE(0x02014b50, 0); c.writeUInt16LE(20, 4); c.writeUInt16LE(20, 6); c.writeUInt16LE(flag, 8);
+    c.writeUInt32LE(crc, 16); c.writeUInt32LE(e.data.length, 20); c.writeUInt32LE(e.data.length, 24); c.writeUInt16LE(e.name.length, 28);
+    c.writeUInt32LE(offset, 42);
+    central.push(c, e.name);
+    offset += 30 + e.name.length + e.data.length;
+  }
+  const cd = Buffer.concat(central);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10);
+  end.writeUInt32LE(cd.length, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...local, cd, end]);
+}
 
 const api = async (method, path, body) => {
   const r = await fetch(BASE + path, {
@@ -645,6 +671,37 @@ async function main() {
     assert.equal((await api("GET", `/api/notes/pdf-export/${sub.data.job.id}/file`)).status, 404);
     pdfWs.close();
     log("background pdf export ok (no container → error)");
+    // 导入文档：zip（一个文件名是 GBK 编码，中文 Windows 自带压缩打的包）里的 Markdown 和图片，相对链接改成双链
+    {
+      const zipped = makeZip([
+        { name: Buffer.from("资料/首页.md"), utf8: true, data: Buffer.from("见 ![](图/a.png) 和 [子页](子页.md)") },
+        { name: Buffer.from([0xd7, 0xca, 0xc1, 0xcf, 0x2f, 0xd7, 0xd3, 0xd2, 0xb3, 0x2e, 0x6d, 0x64]) /* GBK「资料/子页.md」 */, utf8: false, data: Buffer.from("子页内容") },
+        { name: Buffer.from("资料/图/a.png"), utf8: true, data: Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]) },
+      ]);
+      const r = await fetch(`${BASE}/api/notes/import?name=${encodeURIComponent("资料.zip")}&folder=`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/zip" }, body: zipped });
+      const out = await r.json();
+      assert.equal(r.status, 200, JSON.stringify(out));
+      assert.equal(out.root, "资料");
+      assert.deepEqual(out.notes.sort(), ["资料/子页.md", "资料/首页.md"]);
+      assert.deepEqual(out.files, ["资料/图/a.png"]);
+      const home = (await api("GET", `/api/notes/file?path=${encodeURIComponent("资料/首页.md")}`)).data.content;
+      assert.equal(home, "见 ![[资料/图/a.png]] 和 [[资料/子页]]");
+      log("import documents ok");
+    }
+    // 导入音频：大文件直接流进 R2，记一条待切分（本地没有容器，切分在后台失败重试，这里只看收下了）
+    {
+      const mt = (await api("POST", "/api/meetings", { title: "导入音频测试" })).data.meeting;
+      const audio = new Uint8Array(3 * 1024 * 1024).fill(7);
+      const r = await fetch(`${BASE}/api/meetings/${mt.id}/audio?name=${encodeURIComponent("录音.m4a")}`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "audio/mp4" }, body: audio });
+      const out = await r.json();
+      assert.equal(r.status, 200, JSON.stringify(out));
+      assert.match(out.id, /^imp-/);
+      const bad = await fetch(`${BASE}/api/meetings/${mt.id}/audio?name=a.pdf`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/pdf" }, body: "x" });
+      assert.equal(bad.status, 415);
+      const m2 = (await api("GET", `/api/meetings/${mt.id}`)).data.meeting;
+      assert.ok(m2.imports.pending + m2.imports.failed.length === 1, JSON.stringify(m2.imports));
+      log("import audio accepted ok");
+    }
     // 品牌：手机端从「品牌规范」页导入走服务器解析（和网页同一套规则），图片附件带上 id
     assert.equal((await api("GET", "/api/brand/import")).status, 404);
     await api("PUT", "/api/notes/file", { path: "品牌规范.md", baseRev: 0, content: "## 字体\n\n| 用途 | 西文 | 中文 |\n| --- | --- | --- |\n| 标题 | Georgia | Noto Sans CJK SC |\n| 正文 | Calibri | Noto Sans CJK SC |\n\n## Logo\n\n![[附件/a.png]]\n" });

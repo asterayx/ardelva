@@ -310,3 +310,10 @@
 "笔记（上一个账号 %@）" = "Notes (previous account %@)";
 "换了账号：上一个账号的笔记已移到「文件」App 里的「%@」" = "You switched accounts. The previous account's notes were moved to \"%@\" in the Files app";
 "换了账号，但没能把上一个账号的笔记移开：%@" = "You switched accounts, but the previous account's notes couldn't be moved: %@";
+
+// 导入文档
+"导入文档…" = "Import documents…";
+"正在导入 %lld/%lld：%@" = "Importing %lld/%lld: %@";
+"正在导入「%@」…" = "Importing “%@”…";
+"导入了 %lld 篇笔记、%lld 个文件，跳过 %lld 个" = "Imported %lld notes and %lld files, skipped %lld";
+"导入了 %lld 篇笔记、%lld 个文件" = "Imported %lld notes and %lld files";

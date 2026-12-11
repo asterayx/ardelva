@@ -1,7 +1,7 @@
 // 网页端的笔记库：清单按 seq 增量同步（收到 notes_changed 就拉一次），内容按需读取。
 import { t } from "./i18n";
 import { create } from "zustand";
-import { api, auth, APIError } from "./api";
+import { api, auth, APIError, upload } from "./api";
 import type { NoteMeta, SaveResult, TrashEntry } from "../../src/notes/types";
 
 export type { NoteMeta, SaveResult, TrashEntry };
@@ -67,7 +67,12 @@ const q = (o: Record<string, string | number | undefined | null>) =>
 /// 这个标签页的标识：服务器据此认出同一个标签页接连上传的各版（同一个浏览器的不同标签页算不同的客户端）
 const TAB_CLIENT = Math.random().toString(36).slice(2, 10);
 
+export interface ImportResult { notes: string[]; files: string[]; root: string; skipped: { name: string; reason: string }[] }
+
 export const NotesAPI = {
+  /// 导入文档（.md、.docx、.zip）到文件夹
+  importFile: (file: File, folder: string, onProgress?: (loaded: number, total: number) => void) =>
+    upload<ImportResult>(`/notes/import?${q({ name: file.name, folder })}`, file, onProgress),
   read: (id: string) => api<{ note: NoteMeta; content: string | null }>("GET", `/notes/file?${q({ id })}`),
   /// keepalive：页面关掉时也把请求发完（浏览器限制请求体 64 KB，超过时不带这个标记）
   save: async (body: { id?: string; path: string; baseRev: number; content: string }, opts?: { keepalive?: boolean }) => {

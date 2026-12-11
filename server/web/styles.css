@@ -2034,3 +2034,8 @@ button.dt-chip { cursor: pointer; }
 .wf-row.api .wf-bar { background: color-mix(in srgb, var(--accent) 50%, transparent); }
 .wf-row.slow .wf-name, .wf-row.slow .wf-ms { color: var(--danger); font-weight: 600; }
 .wf-row.slow .wf-bar, .wf-row.error .wf-bar { background: var(--danger); }
+
+/* 导入文档的结果列表 */
+.import-list { margin: 4px 0 10px; padding-left: 18px; max-height: 220px; overflow: auto; font-size: 13px; color: var(--muted); }
+.import-list li { margin: 2px 0; word-break: break-all; }
+.float-tip .spin { vertical-align: -2px; }

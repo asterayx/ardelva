@@ -190,6 +190,9 @@ struct MeetingBar: View {
     let onEnhanced: (_ old: String, _ new: String) -> Void
     @Environment(NotesStore.self) private var notes
     @State private var stats: CloudMeeting.Chunks?
+    @State private var imports: CloudMeeting.Imports?
+    @State private var pickingAudio = false
+    @State private var uploadingAudio = false
     @State private var errorText: String?
     @State private var importing = false
     @State private var pasting = false
@@ -230,6 +233,8 @@ struct MeetingBar: View {
                 } else if let p = meeting.transcriptPath {
                     Button("转写稿", systemImage: "text.quote") { onOpen(p) }
                 }
+                Button("导入音频…", systemImage: "waveform.badge.plus") { pickingAudio = true }
+                    .disabled(uploadingAudio)
                 Button("导入转写文件…", systemImage: "square.and.arrow.down") { importing = true }
                 Button("粘贴转写…", systemImage: "doc.on.clipboard") { pasting = true }
                 if !isTranscript {
@@ -257,6 +262,13 @@ struct MeetingBar: View {
             guard case .success(let url) = r else { return }
             importFile(url)
         }
+        .background {
+            // 第二个文件选择器挂在背景上（同一个视图上挂两个 fileImporter 只有一个生效）
+            Color.clear.fileImporter(isPresented: $pickingAudio, allowedContentTypes: Self.audioTypes) { r in
+                guard case .success(let url) = r else { return }
+                importAudio(url)
+            }
+        }
         .sheet(isPresented: $pasting) {
             PasteTranscriptSheet { text in try await importText(text) }
         }
@@ -271,15 +283,31 @@ struct MeetingBar: View {
     private static let importTypes: [UTType] = [.plainText, .text, .utf8PlainText]
         + ["vtt", "srt", "docx", "md"].compactMap { UTType(filenameExtension: $0) }
 
+    static let audioTypes: [UTType] = [.audio, .movie]
+        + ["m4a", "mp3", "wav", "aac", "ogg", "opus", "flac", "amr", "webm", "3gp"].compactMap { UTType(filenameExtension: $0) }
+
     @ViewBuilder private var statusText: some View {
         let c = stats ?? meeting.chunks
+        let im = imports ?? meeting.imports
         let parts: [String] = [
+            uploadingAudio ? String(localized: "正在上传音频…") : nil,
+            (im?.pending ?? 0) > 0 ? String(localized: "正在切分音频") : nil,
             c.pending > 0 ? String(localized: "转写中 \(c.pending) 段") : nil,
             mine && uploader.pending > 0 ? String(localized: "待上传 \(uploader.pending) 段") : nil,
             c.done > 0 ? String(localized: "已转写 \(meetingElapsed(Double(c.recordedMs) / 1000))") : nil,
             c.failed > 0 ? String(localized: "\(c.failed) 段失败") : nil,
         ].compactMap { $0 }
-        if !parts.isEmpty {
+        if let f = im?.failed.first {
+            Button {
+                Task {
+                    if let api = MeetingStore.shared.api { try? await MeetingAPI.clearAudioErrors(api, meeting.id) }
+                    await refreshStats()
+                }
+            } label: {
+                Label(String(localized: "「\(f.name)」没能导入：\(f.error)"), systemImage: "xmark.circle")
+                    .appFont(.caption).foregroundStyle(.orange).lineLimit(1)
+            }.buttonStyle(.plain)
+        } else if !parts.isEmpty {
             Text(parts.joined(separator: " · ")).appFont(.caption).foregroundStyle(c.failed > 0 ? .orange : Theme.secondaryInk).lineLimit(1)
         } else if let e = uploader.lastError, mine {
             Text(e).appFont(.caption).foregroundStyle(.orange).lineLimit(1)
@@ -295,6 +323,28 @@ struct MeetingBar: View {
     private func refreshStats() async {
         guard let api = MeetingStore.shared.api, let m = try? await MeetingAPI.get(api, meeting.id) else { return }
         stats = m.chunks
+        imports = m.imports
+    }
+
+    private func importAudio(_ url: URL) {
+        guard let tmp = MeetingBar.copyPicked(url) else { errorText = String(localized: "读不了这个文件"); return }
+        uploadingAudio = true
+        Task {
+            defer { try? FileManager.default.removeItem(at: tmp); uploadingAudio = false }
+            do {
+                guard let api = MeetingStore.shared.api else { throw MeetingRecorder.Failure(message: String(localized: "没有登录云端")) }
+                try await MeetingAPI.importAudio(api, meeting.id, file: tmp, name: url.lastPathComponent)
+                await refreshStats()
+            } catch { errorText = error.localizedDescription }
+        }
+    }
+
+    /// 文件选择器给的地址只能在这一刻访问：先复制到临时目录，再从文件上传（用完删掉）
+    static func copyPicked(_ url: URL) -> URL? {
+        let ok = url.startAccessingSecurityScopedResource()
+        defer { if ok { url.stopAccessingSecurityScopedResource() } }
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "-" + url.lastPathComponent)
+        return (try? FileManager.default.copyItem(at: url, to: tmp)) != nil ? tmp : nil
     }
 
     private func importFile(_ url: URL) {

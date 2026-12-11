@@ -137,6 +137,7 @@
 "「%@」是旧版 Office 格式，请在 Office 或 WPS 中另存为 .%@x 后再试。" = "\"%1$@\" is in an old Office format. Save it as .%2$@x in Office or WPS and try again.";
 "「%@」有密码保护，请先解除密码。" = "\"%@\" is password-protected. Remove the password first.";
 "「%@」朗读失败，已改用系统声音：%@" = "Read-aloud with \"%1$@\" failed, switched to the system voice: %2$@";
+"「%@」没能导入：%@" = "Couldn't import “%@”: %@";
 "「%@」的图标" = "Icon for “%@”";
 "「%@」的录音已暂停，回到 Ardelva 点「继续录音」。" = "Recording of “%@” is paused. Go back to Ardelva and tap Resume recording.";
 "「%@」识别失败：%@" = "Transcription with \"%1$@\" failed: %2$@";
@@ -560,7 +561,12 @@
 "对话列表" = "Chat list";
 "对话片段" = "Chat passages";
 "导入" = "Import";
+"导入了 %lld 篇笔记、%lld 个文件" = "Imported %lld notes and %lld files";
+"导入了 %lld 篇笔记、%lld 个文件，跳过 %lld 个" = "Imported %lld notes and %lld files, skipped %lld";
+"导入文档…" = "Import documents…";
 "导入转写文件…" = "Import transcript file…";
+"导入音频" = "Import audio";
+"导入音频…" = "Import audio…";
 "导出" = "Export";
 "导出 PDF" = "Export PDF";
 "导出 PDF 失败：%@" = "Couldn't export PDF: %@";
@@ -806,6 +812,7 @@
 "文件" = "Files";
 "文件名格式" = "File name format";
 "文件在「文件」App > 我的 iPhone > Ardelva > 笔记。" = "Files are in the Files app > On My iPhone > Ardelva > 笔记.";
+"文件太大" = "The file is too large";
 "文件太小，不是有效的 Office 文档" = "The file is too small to be a valid Office document";
 "文件夹" = "Folder";
 "文件夹里的全部内容都会删除。" = "Everything in the folder will be deleted.";
@@ -994,12 +1001,16 @@
 "模型耗时" = "Model time";
 "模板" = "Template";
 "模板文件夹" = "Template folder";
+"正在上传音频…" = "Uploading audio…";
 "正在下载 PDF…" = "Downloading PDF…";
 "正在下载…" = "Downloading…";
 "正在分析「%@」%lld/%lld" = "Analyzing \"%1$@\" %2$lld/%3$lld";
+"正在切分音频" = "Preparing audio";
 "正在后台生成 PDF，好了会提示；可以继续编辑或者离开" = "Creating the PDF in the background. You'll be told when it's ready; keep editing or leave.";
 "正在听" = "Listening";
 "正在听…" = "Listening…";
+"正在导入 %lld/%lld：%@" = "Importing %lld/%lld: %@";
+"正在导入「%@」…" = "Importing “%@”…";
 "正在建立索引 %lld/%lld" = "Indexing %1$lld/%2$lld";
 "正在把「%@」加入知识库" = "Adding \"%@\" to the knowledge base";
 "正在整理历史对话（%lld 段）" = "Processing past chats (%lld exchanges)";
@@ -1584,31 +1595,3 @@
 "，也可以写到选中处或光标处（写入前请你确认）" = ", and write at the selection or cursor (after you confirm)";
 "；" = "; ";
 "～ %@（调整类别或核心）" = "～ %@ (category or core changed)";
-
-/* 知识库：文档、表格、模板、技能 */
-"文档" = "Documents";
-"还没有表格" = "No tables yet";
-"新模板" = "New template";
-"补回默认模板" = "Restore default templates";
-"默认模板都在，没有要补的" = "All the default templates are already there";
-"已补回 %lld 个默认模板" = "Restored %lld default templates";
-"新建模板" = "New template";
-"还没有模板" = "No templates yet";
-"日记模板" = "Journal template";
-"没有设置类型" = "No type set";
-"类型：%@" = "Type: %@";
-"放在「%@」" = "goes in \"%@\"";
-"删除模板「%@」？" = "Delete the template \"%@\"?";
-"点右上角新建，或者从「⋯」补回默认模板。" = "Tap + to create one, or restore the default templates from ⋯.";
-"新建页面时按类型选一个模板，内容照着它生成。模板就是知识库「%@」文件夹里的笔记：属性 type 是页面类型，「文件夹」是这类页面默认放在哪；正文可以用 {{title}}、{{date}}、{{cursor}} 等变量。模板不会出现在「文档」里。" = "When you create a page you pick a template by type, and the page starts from it. Templates are notes in the \"%@\" folder of your knowledge base: the type property is the page type, and \"folder\" is where pages of that type go by default; the body can use variables such as {{title}}, {{date}} and {{cursor}}. Templates don't show up under Documents.";
-
-/* 表格助理 */
-"表格助理" = "Table assistant";
-"问问这张表，或者让助理改它…" = "Ask about this table, or have the assistant change it…";
-"这张表的对话" = "Chats about this table";
-"助理会看到这张表的列和数据，可以查询、统计、画图，改表之前会先问你。" = "The assistant sees this table's columns and data. It can query, total and chart it, and asks before changing the table.";
-"勾选的 %lld 行" = "%lld selected rows";
-"不带勾选的行" = "Don't include the selected rows";
-"总结这张表的情况" = "Summarize this table";
-"找出重复、缺漏或可疑的行" = "Find duplicate, missing or suspicious rows";
-"对比勾选的这几行" = "Compare the selected rows";

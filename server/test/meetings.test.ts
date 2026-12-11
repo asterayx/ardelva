@@ -111,6 +111,7 @@ function setup(over: Partial<MeetingDeps> = {}, settings: Record<string, unknown
     fileText: async () => "张三：docx 里的话",
     wakeAt: (at) => { calls.wake.push(at); },
     changed: () => undefined,
+    splitAudio: null,
     ...over,
   });
   m.init();
@@ -309,4 +310,63 @@ test("建会议：认得出的参会人写成 [[人]]，再记下涉及的组织
   const hits = (q: string, path: string) => notes.queryPages(q, { path, content: "" }).pages.map((p: { path: string }) => p.path);
   assert.deepEqual(hits("links: this", "人/张三.md"), [meeting.notePath]);
   assert.ok(hits("links: this\ntype: 会议", "组织/华东机械.md").includes(meeting.notePath));
+});
+
+test("导入音频：沙盒切段后按时间进转写稿，原文件删掉；接在已有录音后面", async () => {
+  const splits: { key: string; name: string; size: number }[] = [];
+  let bucket: R2Bucket | null = null;
+  const { m, notes, b } = setup({
+    splitAudio: async (src, prefix) => {
+      splits.push(src);
+      const out = [];
+      for (const [i, t] of ["导入第一段", "导入第二段"].entries()) {
+        const key = `${prefix}${String(i).padStart(5, "0")}`;
+        await bucket!.put(key, enc.encode(t));
+        out.push({ key, ms: i * 30_000, duration: 30_000, type: "audio/mpeg" });
+      }
+      return out;
+    },
+  });
+  bucket = b.bucket;
+  const { meeting } = await m.open({ title: "访谈", start: T0 }, null);
+  // 先录过一段（0～30 秒）
+  await m.addChunk(meeting.id, { session: "s1", track: "room", seq: 0, at: T0, start: T0, duration: 30_000 }, enc.encode("现场录音"), "audio/webm");
+  await assert.rejects(m.addAudio(meeting.id, "a.pdf", "application/pdf", enc.encode("x"), 1), /支持 mp3/);
+  await assert.rejects(m.addAudio(meeting.id, "a.mp3", "", enc.encode("x"), 200 * 1024 * 1024), /超过 100 MB/);
+  const r = await m.addAudio(meeting.id, "访谈录音.m4a", "", enc.encode("原始音频"), 12);
+  assert.match(r.id, /^imp-/);
+  assert.equal(m.get(meeting.id).imports.pending, 1);
+  await m.runDue();
+  assert.deepEqual(splits.map((x) => [x.name, x.size]), [["访谈录音.m4a", 12]]);
+  assert.equal(m.get(meeting.id).imports.pending, 0);
+  const tr = notes.read({ id: meeting.transcriptId }).content!;
+  assert.deepEqual(parseEntries(tr).map((e) => `${clock(e.ms)} ${e.text}`), ["00:00:00 现场录音", "00:00:31 导入第一段", "00:01:01 导入第二段"]);
+  assert.equal(b.m.size, 0); // 原文件和各段都删了（默认转写完就删）
+});
+
+test("导入音频：没有沙盒时小文件整个转写，大文件或识别服务不收的格式报错", async () => {
+  const { m, notes, calls } = setup({}, { meetings: { audioRetention: 0 } });
+  const { meeting } = await m.open({ title: "电话", start: T0 }, null);
+  await m.addAudio(meeting.id, "call.mp3", "", enc.encode("整段内容"), 8);
+  await m.addAudio(meeting.id, "call.amr", "", enc.encode("x"), 1);
+  await m.addAudio(meeting.id, "big.wav", "", enc.encode("x"), 30 * 1024 * 1024);
+  await m.runDue();
+  assert.equal(calls.transcribe[0].type, "audio/mpeg");
+  assert.match(notes.read({ id: meeting.transcriptId }).content!, /整段内容/);
+  const v = m.get(meeting.id);
+  assert.deepEqual(v.imports.failed.map((f) => f.name), ["call.amr", "big.wav"]);
+  assert.match(v.imports.failed[0].error, /沙盒/);
+});
+
+test("导入音频：切分失败重试，三次后标失败", async () => {
+  let n = 0;
+  const { m } = setup({ splitAudio: async () => { n++; throw new Error("读不出这个音频：Invalid data"); } });
+  const { meeting } = await m.open({ title: "坏文件", start: T0 }, null);
+  await m.addAudio(meeting.id, "bad.mp3", "", enc.encode("x"), 1);
+  for (let i = 0; i < 3; i++) {
+    await m.runDue();
+    (m as unknown as { d: { sql: SqlStorage } }).d.sql.exec("UPDATE meeting_imports SET next_try = 0");
+  }
+  assert.equal(n, 3);
+  assert.deepEqual(m.get(meeting.id).imports, { pending: 0, failed: [{ name: "bad.mp3", error: "读不出这个音频：Invalid data" }] });
 });

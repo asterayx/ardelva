@@ -1,6 +1,7 @@
 import AVFoundation
 import EventKit
 import Foundation
+import UniformTypeIdentifiers
 import Network
 import UIKit
 import UserNotifications
@@ -21,6 +22,13 @@ struct CloudMeeting: Codable, Identifiable, Hashable {
     var transcriptId: String
     var transcriptPath: String?
     var chunks: Chunks
+    /// 导入的音频：还在切分的个数、切分失败的文件（旧服务器没有）
+    struct Imports: Codable, Hashable {
+        struct Failed: Codable, Hashable { var name: String; var error: String }
+        var pending: Int
+        var failed: [Failed]
+    }
+    var imports: Imports?
 }
 
 enum MeetingAPI {
@@ -65,6 +73,26 @@ enum MeetingAPI {
             ? "application/vnd.openxmlformats-officedocument.wordprocessingml.document" : "text/plain"
         let d = try await api.raw("POST", "/meetings/\(CloudAPI.segment(id))/import?" + (q.percentEncodedQuery ?? ""), body: data, contentType: type, timeout: 120)
         return try CloudAPI.decoder().decode(Imported.self, from: d).lines
+    }
+
+    /// 导入音频文件：直接从文件上传（大文件不读进内存），服务器切成 30 秒一段，和录音一样转写进转写稿
+    static func importAudio(_ api: CloudAPI, _ id: String, file: URL, name: String) async throws {
+        var q = URLComponents()
+        q.queryItems = [URLQueryItem(name: "name", value: name)]
+        let type = UTType(filenameExtension: (name as NSString).pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+        var req = try api.authorizedRequest("POST", "/meetings/\(CloudAPI.segment(id))/audio?" + (q.percentEncodedQuery ?? ""), contentType: type)
+        req.timeoutInterval = 900
+        let (data, resp) = try await URLSession.shared.upload(for: req, fromFile: file)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(code) else {
+            struct ErrorBody: Decodable { var error: String? }
+            let msg = (try? JSONDecoder().decode(ErrorBody.self, from: data))?.error
+                ?? (code == 413 ? String(localized: "文件太大") : String(data: data.prefix(300), encoding: .utf8) ?? "")
+            throw CloudError.http(code, msg)
+        }
+    }
+    static func clearAudioErrors(_ api: CloudAPI, _ id: String) async throws {
+        try await api.perform("DELETE", "/meetings/\(CloudAPI.segment(id))/audio")
     }
 
     /// 手机日历里的日程 → 会议（日程 ID 加开始时间，重复日程的每一次各算一场）

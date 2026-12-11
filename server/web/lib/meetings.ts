@@ -3,7 +3,7 @@
 // 只录麦克风时整段算「现场」（不分说话人）；同时共享会议声音（标签页 / 屏幕的声音）时分两轨：麦克风是「我」，共享的声音是「对方」。
 // 上传失败的段留在内存队列里重试（关掉页面前会提醒）。
 import { create } from "zustand";
-import { api, ndjson, type StreamHandlers } from "./api";
+import { api, ndjson, upload, type StreamHandlers } from "./api";
 import { toWavWithLevel } from "./voice";
 import { t } from "./i18n";
 
@@ -19,6 +19,8 @@ export interface Meeting {
   chunks: { pending: number; done: number; failed: number; recordedMs: number };
   /// 最后一段录音结束的时间（毫秒）
   lastAt?: number | null;
+  /// 导入的音频：还在切分的个数、切分失败的文件
+  imports?: { pending: number; failed: { name: string; error: string }[] };
 }
 
 export interface MeetingInput {
@@ -52,6 +54,10 @@ export const MeetingsAPI = {
   importText: (id: string, text: string) => api<{ lines: number }>("POST", `/meetings/${id}/import`, { text }),
   importFile: (id: string, file: File) =>
     api<{ lines: number }>("POST", `/meetings/${id}/import?${qs({ name: file.name })}`, file, { headers: { "content-type": file.type || "application/octet-stream" } }),
+  /// 导入音频文件：服务器切成 30 秒一段，和录音一样转写进转写稿
+  importAudio: (id: string, file: File, onProgress?: (loaded: number, total: number) => void) =>
+    upload<{ id: string; status: string }>(`/meetings/${id}/audio?${qs({ name: file.name })}`, file, onProgress),
+  clearAudioErrors: (id: string) => api("DELETE", `/meetings/${id}/audio`),
   /// 整理在服务器后台做（断开了也会做完）：最近一次的状态和结果
   enhanceState: (id: string) => api<{ status: "none" | "running" | "done" | "failed"; result?: { content: string }; error?: string }>("GET", `/meetings/${id}/enhance`),
   clearEnhance: (id: string) => api("DELETE", `/meetings/${id}/enhance`).catch(() => undefined),

@@ -1,5 +1,6 @@
 import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 // 笔记标签页：按文件夹浏览、搜索、新建；打开笔记进入实时预览编辑器，底部看反向链接。
 
@@ -103,6 +104,8 @@ struct NotesFolderView: View {
     @State private var query = ""
     @State private var prompt: NamePrompt?
     @State private var errorText: String?
+    @State private var pickingDocs = false
+    @State private var importStatus: String?
     @State private var confirmDelete: NotesStore.Item?
     @State private var showQuickOpen = false
     @State private var pickTemplate = false
@@ -247,6 +250,9 @@ struct NotesFolderView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("新建文件夹", systemImage: "folder.badge.plus") { prompt = NamePrompt(kind: .folder) }
+                    if notes.cloudAPI != nil {
+                        Button("导入文档…", systemImage: "square.and.arrow.down") { pickingDocs = true }
+                    }
                     Button("快速打开", systemImage: "doc.text.magnifyingglass") { showQuickOpen = true }
                         .keyboardShortcut("o", modifiers: .command)
                     Divider()
@@ -254,6 +260,17 @@ struct NotesFolderView: View {
                     Button("笔记设置", systemImage: "gearshape") { showSettings = true }
                 } label: { Image(systemName: "ellipsis.circle") }
                 .accessibilityLabel("更多")
+            }
+        }
+        .fileImporter(isPresented: $pickingDocs, allowedContentTypes: Self.docTypes, allowsMultipleSelection: true) { r in
+            guard case .success(let urls) = r, !urls.isEmpty else { return }
+            importDocs(urls)
+        }
+        .overlay(alignment: .bottom) {
+            if let msg = importStatus {
+                Text(msg).appFont(.footnote).padding(.horizontal, 14).padding(.vertical, 9)
+                    .background(.regularMaterial, in: Capsule()).padding(.bottom, 24)
+                    .onTapGesture { importStatus = nil }
             }
         }
         .alert(promptTitle, isPresented: Binding(get: { prompt != nil }, set: { if !$0 { prompt = nil } })) {
@@ -462,6 +479,39 @@ struct NotesFolderView: View {
         act { try notes.move(it.path, to: NotePaths.join(dir, it.name)) }
     }
 
+    private static let docTypes: [UTType] = [.zip, .plainText]
+        + ["md", "markdown", "docx"].compactMap { UTType(filenameExtension: $0) }
+
+    /// 导入文档：一个个复制出来上传，服务器转成笔记；做完提示导入了多少
+    private func importDocs(_ urls: [URL]) {
+        let picked = urls.compactMap { u in MeetingBar.copyPicked(u).map { (tmp: $0, name: u.lastPathComponent) } }
+        guard !picked.isEmpty else { errorText = String(localized: "读不了这个文件"); return }
+        Task {
+            var notesCount = 0, filesCount = 0, skipped = 0
+            var failures: [String] = []
+            var single: String?
+            for (i, f) in picked.enumerated() {
+                importStatus = picked.count > 1 ? String(localized: "正在导入 \(i + 1)/\(picked.count)：\(f.name)") : String(localized: "正在导入「\(f.name)」…")
+                do {
+                    let r = try await notes.importDocument(f.tmp, name: f.name, into: folder)
+                    notesCount += r.notes.count; filesCount += r.files.count; skipped += r.skipped.count
+                    single = picked.count == 1 && r.notes.count == 1 && r.files.isEmpty ? r.notes[0] : nil
+                } catch { failures.append("\(f.name)：\(error.localizedDescription)") }
+                try? FileManager.default.removeItem(at: f.tmp)
+            }
+            importStatus = nil
+            if !failures.isEmpty { errorText = failures.joined(separator: "\n") }
+            if let single, failures.isEmpty, skipped == 0 { open(single); return }
+            if notesCount + filesCount > 0 {
+                importStatus = skipped > 0
+                    ? String(localized: "导入了 \(notesCount) 篇笔记、\(filesCount) 个文件，跳过 \(skipped) 个")
+                    : String(localized: "导入了 \(notesCount) 篇笔记、\(filesCount) 个文件")
+                try? await Task.sleep(for: .seconds(4))
+                importStatus = nil
+            }
+        }
+    }
+
     private func submitPrompt() {
         guard let p = prompt else { return }
         let v = p.value.trimmingCharacters(in: .whitespaces)
@@ -528,6 +578,8 @@ struct NoteDetailView: View {
     /// 底部的提示：已提交后台导出
     @State private var pdfNotice: String?
     @State private var errorText: String?
+    @State private var pickingAudio = false
+    @State private var importingAudio = false
     @State private var saveTask: Task<Void, Never>?
     @State private var lastSaved = ""
     @State private var reloadToken = 0
@@ -692,8 +744,16 @@ struct NoteDetailView: View {
                     Button { startMeeting(record: true) } label: { Label("录音", systemImage: "mic.fill") }
                         .buttonStyle(.borderedProminent).controlSize(.small)
                         .disabled(MeetingRecorder.shared.meetingID != nil)
-                    Text("录音、导入转写后可以「整理笔记」").appFont(.caption).foregroundStyle(Theme.secondaryInk).lineLimit(1)
+                    Text(importingAudio ? String(localized: "正在上传音频…") : String(localized: "录音、导入转写后可以「整理笔记」"))
+                        .appFont(.caption).foregroundStyle(Theme.secondaryInk).lineLimit(1)
                     Spacer(minLength: 0)
+                    Button { pickingAudio = true } label: { Image(systemName: "waveform.badge.plus") }
+                        .accessibilityLabel("导入音频")
+                        .disabled(importingAudio)
+                        .fileImporter(isPresented: $pickingAudio, allowedContentTypes: MeetingBar.audioTypes) { r in
+                            guard case .success(let url) = r else { return }
+                            startMeeting(audio: url)
+                        }
                 }
                 .padding(.horizontal, 16).padding(.vertical, 8)
                 .background(.bar)
@@ -973,13 +1033,19 @@ struct NoteDetailView: View {
     }
 
     /// 登记成会议（建转写稿、写进属性）；record：登记后马上开始录音
-    private func startMeeting(record: Bool = false) {
+    /// 登记成会议（建转写稿），然后录音或导入音频
+    private func startMeeting(record: Bool = false, audio: URL? = nil) {
         save()
+        let tmp = audio.flatMap(MeetingBar.copyPicked)
+        if audio != nil && tmp == nil { errorText = String(localized: "读不了这个文件"); return }
+        if tmp != nil { importingAudio = true }
         Task {
+            defer { if let tmp { try? FileManager.default.removeItem(at: tmp); importingAudio = false } }
             await notes.sync()
             guard let api = MeetingStore.shared.api else { return }
             do {
                 let r = try await MeetingAPI.open(api, .init(notePath: path))
+                if let tmp, let audio { try await MeetingAPI.importAudio(api, r.meeting.id, file: tmp, name: audio.lastPathComponent) }
                 MeetingStore.shared.upsert(r.meeting)
                 if record { try await MeetingRecorder.shared.start(r.meeting) }
                 await notes.sync()
