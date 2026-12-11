@@ -201,6 +201,14 @@ struct ChatView: View {
                         .appFont(.body)
                         .lineLimit(1...6)
                         .focused($inputFocused)
+                        #if targetEnvironment(macCatalyst)
+                        // Mac：回车发送，Shift / Option + 回车换行（和网页一样）
+                        .onKeyPress(keys: [.return]) { press in
+                            if press.modifiers.contains(.shift) || press.modifiers.contains(.option) { return .ignored }
+                            if canSend { send() }
+                            return .handled
+                        }
+                        #endif
                         .padding(.vertical, 9)
                         .padding(.leading, 2)
                     if store.currentProvider?.supportsEffort == true {

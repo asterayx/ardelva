@@ -266,8 +266,41 @@ final class EmbedPage: NSObject, WKNavigationDelegate, WKUIDelegate {
     nonisolated(unsafe) static var accessoryKey: UInt8 = 0
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        reload()
+    }
+
+    /// 重新加载页面；准备好后重放最近的设置和内容
+    func reload() {
         ready = false
+        probe = nil
+        loadStarted = Date()
         webView.load(URLRequest(url: WebEmbed.url(page)))
+    }
+
+    private var probe: UUID?
+    private var loadStarted = Date()
+
+    /// 网页进程可能被系统冻结或悄悄回收（Mac 上常见），这时收不到进程退出的回调，回复一直是空白：
+    /// 显示出来时问一下网页，1.5 秒内没回应就重新加载
+    func checkAlive() {
+        guard ready else {
+            // 加载卡住了（进程在加载中途被冻结）
+            if Date().timeIntervalSince(loadStarted) > 5 { reload() }
+            return
+        }
+        guard probe == nil else { return }
+        let id = UUID()
+        probe = id
+        webView.evaluateJavaScript("window.ardelva ? 1 : 0") { [weak self] r, err in
+            guard let self, self.probe == id else { return }
+            self.probe = nil
+            if err != nil || (r as? NSNumber)?.intValue != 1 { self.reload() }
+        }
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard let self, self.probe == id else { return }
+            self.reload()
+        }
     }
 }
 
@@ -331,14 +364,40 @@ struct WebMarkdownView: UIViewRepresentable {
         var onHeight: ((CGFloat) -> Void)?
         var lastWidth: CGFloat = 0
 
+        private var activeObserver: NSObjectProtocol?
+
         init(page: EmbedPage) {
             self.page = page
             super.init(frame: .zero)
             clipsToBounds = true
-            page.webView.isUserInteractionEnabled = false
+            // 手机、iPad：网页不接收触摸（长按菜单是原生的，点按转给网页）。
+            // Mac：网页直接接收鼠标，可以拖选文字、右键拷贝
+            page.webView.isUserInteractionEnabled = Self.directInput
             addSubview(page.webView)
+            // App 回到前台时看看网页还活着没有
+            activeObserver = NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.window != nil else { return }
+                    self.page.checkAlive()
+                }
+            }
         }
         required init?(coder: NSCoder) { fatalError() }
+
+        deinit {
+            if let activeObserver { NotificationCenter.default.removeObserver(activeObserver) }
+        }
+
+        #if targetEnvironment(macCatalyst)
+        static let directInput = true
+        #else
+        static let directInput = false
+        #endif
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil { page.checkAlive() }
+        }
 
         override func layoutSubviews() {
             super.layoutSubviews()
@@ -430,9 +489,11 @@ struct WebMarkdownView: UIViewRepresentable {
         context.coordinator.host = host
         host.page.onMessage = { [weak coordinator = context.coordinator] type, body in coordinator?.handle(type, body) }
         host.onHeight = { [weak coordinator = context.coordinator] h in coordinator?.setHeight(h) }
-        let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
-        tap.cancelsTouchesInView = false
-        host.addGestureRecognizer(tap)
+        if !Host.directInput {
+            let tap = UITapGestureRecognizer(target: context.coordinator, action: #selector(Coordinator.tapped(_:)))
+            tap.cancelsTouchesInView = false
+            host.addGestureRecognizer(tap)
+        }
         host.setContentHuggingPriority(.defaultLow, for: .vertical)
         host.setContentCompressionResistancePriority(.defaultLow, for: .vertical)
         return host
