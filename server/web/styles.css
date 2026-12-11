@@ -1594,7 +1594,10 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
     padding: 12px; border-radius: 16px; color: var(--ink); font-size: 19px; min-width: 0;
   }
   .mmenu-row > svg { flex: none; width: 28px; }
-  .mmenu-row > span:not(.nav-badge) { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  /* emoji 图标的宽度写在行内样式里（NoteIcon），这里和文档图标一样宽，才对得齐 */
+  .mmenu-row > .note-emoji { width: 28px !important; }
+  /* 标题占满剩下的宽度（笔记的 emoji 图标也是 span，不能一起撑开，否则标题被挤到中间） */
+  .mmenu-row > span:not(.nav-badge):not(.note-emoji) { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .mmenu-row.recent > svg { color: var(--ink-2); }
   .mmenu-row.active { background: rgba(127, 120, 105, 0.14); }
   .mmenu-row:active { background: rgba(127, 120, 105, 0.1); }
