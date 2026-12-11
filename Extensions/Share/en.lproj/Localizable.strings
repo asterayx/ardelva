@@ -1546,7 +1546,7 @@
 "链接笔记" = "Link to note";
 "链接颜色" = "Links";
 "错误" = "Error";
-"错误 %lld；%@" = "Error %lld; %@";
+"错误 %@；%@" = "Error %1$@; %2$@";
 "问助理" = "Ask assistant";
 "问点什么，或者记一笔…" = "Ask something, or jot something down…";
 "问点什么，或让 Ardelva 帮你做事" = "Ask anything, or have Ardelva do something for you";

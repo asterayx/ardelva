@@ -177,7 +177,7 @@ final class Recorder {
     /// 错误码 + 当前的麦克风和输出设备
     private func diagnostics(_ error: Error) -> String {
         let code = (lastEngineError as NSError?)?.code ?? (error as NSError).code
-        return String(localized: "错误 \(code)；\(SystemAudioTap.deviceSummary())")
+        return String(localized: "错误 \(String(code))；\(SystemAudioTap.deviceSummary())")
     }
 
     /// 每次都用一个新的引擎：同一个引擎停了再开（尤其开过回声消除、中间换过设备）时，常常起不来（-10875）
