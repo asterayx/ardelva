@@ -43,6 +43,15 @@ export const HOST_JS = `
     },
     "vault.read": function (p) { return files[p] ? files[p].content : null; },
     "vault.write": function (p, content) { files[p] = { content: content, mtime: ++clock }; return null; },
+    // 同步用的那几个（core/sync.ts 的 hostFiles）。哈希用一个简单的替身：这里只比较两个引擎的结果是否一样
+    "sync.list": function () { return fns["vault.list"]().map(function (f) { return { path: f.path, dir: f.dir, size: f.size }; }); },
+    "sync.hash": function (p) { return files[p] ? "h" + size(files[p].content) + ":" + files[p].content.slice(0, 8) : null; },
+    "sync.read": function (p) { return files[p] ? files[p].content : null; },
+    "sync.write": function (p, content) { files[p] = { content: content, mtime: ++clock }; return null; },
+    "sync.remove": function (p) { delete files[p]; return null; },
+    "sync.move": function (a, b) { if (!files[a]) return false; files[b] = files[a]; delete files[a]; return true; },
+    "sync.mkdir": function () { return null; },
+    "sync.isEmptyDir": function () { return false; },
   };
   reset();
   globalThis.ArdelvaHost = {

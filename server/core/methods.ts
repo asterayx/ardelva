@@ -22,6 +22,8 @@ import { appendJot, appendJotItem, journalItems, jotKey, withChatSection, worthJ
 import { sectionText } from "../src/memory/pages";
 import { sha256Hex } from "./sha256";
 import { localRequest, type LocalRequest } from "./local";
+import { forgetMissing, hostFiles, syncResume, syncStart, type SyncReply, type SyncStart, type SyncState } from "./sync";
+import { absorbCopies, diffLines, merge3 } from "../src/notes/merge";
 
 type Task = NoteTask & { path: string };
 
@@ -101,6 +103,16 @@ export const methods = {
   },
   // MARK: 本机的 /api/notes/…（local.ts）：离线可用的网页页面的请求，用设备上的笔记库回答
   "local.request": (req: LocalRequest) => localRequest(req),
+
+  // 同步（见 core/sync.ts）：一步一个请求
+  "sync.start": (start: SyncStart) => syncStart(start),
+  "sync.resume": (reply: SyncReply) => syncResume(reply),
+  "sync.forgetMissing": (state: SyncState) => forgetMissing(hostFiles, state),
+
+  // 按行合并。merge3 合不了（两边改了同一处）返回 null
+  "merge.merge3": (base: string, ours: string, theirs: string) => { const r = merge3(base, ours, theirs); return r.ok ? r.text : null; },
+  "merge.diff": (a: string[], b: string[]) => diffLines(a, b),
+  "merge.absorbCopies": (original: string, copies: { path: string; content: string }[]) => absorbCopies(original, copies),
 } satisfies Record<string, (...args: never[]) => unknown>;
 
 export type CoreMethod = keyof typeof methods;

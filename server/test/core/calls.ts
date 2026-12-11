@@ -150,6 +150,30 @@ export function localCalls(): Call[] {
   ];
 }
 
+/// 合并和同步（core/sync.ts）。同步的各种情况在 test/note-sync.test.ts 里对着服务器测，这里只走几步，看两个引擎一致
+export function syncCalls(): Call[] {
+  const base = "# 稿\n\n开头\n\n中间\n\n结尾\n";
+  const meta = (id: string, path: string, kind: string) =>
+    ({ id, path, kind, rev: 1, seq: 1, hash: "x", size: 0, mtime: 0, deleted: false, title: "", tags: [] });
+  return [
+    ["merge.merge3", [base, base.replace("开头", "开头（甲）"), base.replace("结尾", "结尾（乙）")]],
+    ["merge.merge3", [base, base.replace("中间", "甲"), base.replace("中间", "乙")]],
+    ["merge.merge3", [base, base, base + "多一行\n"]],
+    ["merge.diff", [base.split("\n"), base.replace("中间", "改了").split("\n")]],
+    ["merge.diff", [[], ["a"]]],
+    ["merge.absorbCopies", ["# 稿\n\n第一句\n", [{ path: "稿（冲突副本 手机 12-10 0930）.md", content: "# 稿\n\n第一句，写完了\n\n多的一句\n" }]]],
+    ["merge.absorbCopies", ["一样\n", [{ path: "a.md", content: "一样\n" }]]],
+    // 服务器报错：带着状态码结束
+    ["sync.start", [{ state: { seq: 0, entries: {} } }]],
+    ["sync.resume", [{ status: 401, body: JSON.stringify({ error: "登录已过期" }) }]],
+    // 拉到一个文件夹和一篇笔记，下载那一篇时取消：已经做了的留在状态里
+    ["sync.start", [{ state: { seq: 0, entries: {} }, allowMassDelete: true }]],
+    ["sync.resume", [{ status: 200, body: JSON.stringify({ seq: 2, changes: [meta("D1", "新文件夹", "dir"), meta("N1", "新文件夹/一篇.md", "md")] }) }]],
+    ["sync.resume", [{ cancelled: true }]],
+    ["sync.forgetMissing", [{ seq: 9, entries: { A: { id: "A", path: "人/张三.md", kind: "md", rev: 1, hash: "h" }, B: { id: "B", path: "不在了.md", kind: "md", rev: 1, hash: "h" } } }]],
+  ];
+}
+
 export const allCalls = (): Call[] => [
-  ...todoCalls(), ...structureCalls(), ...propertiesCalls(), ...calqueryCalls(), ...templateCalls(), ...journalCalls(), ...memoryCalls(), ...localCalls(),
+  ...todoCalls(), ...structureCalls(), ...propertiesCalls(), ...calqueryCalls(), ...templateCalls(), ...journalCalls(), ...memoryCalls(), ...localCalls(), ...syncCalls(),
 ];

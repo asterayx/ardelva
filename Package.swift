@@ -29,6 +29,8 @@ let package = Package(
                 "Notes/NoteTemplates.swift",
                 "Notes/NoteJournal.swift",
                 "Notes/LocalNotesAPI.swift",
+                "Notes/NoteMerge.swift",
+                "Notes/NoteSync.swift",
                 "Memory/SectionHash.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v5)]
@@ -47,6 +49,7 @@ let package = Package(
                 "SectionHashFixtureTests.swift",
                 "JournalTests.swift",
                 "LocalNotesTests.swift",
+                "NoteSyncTests.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),

@@ -28,7 +28,8 @@
 目标：iOS / Mac App 的界面和网页一致、离线可用，而且绝大部分改动不需要 Mac 就能自动测试。做法见 `docs/architecture/app-shared-code.md`，要点：
 
 - **规则只写一份 TypeScript**（`server/src/notes/*` 等）。App 用 JavaScriptCore 运行打包好的 `Ardelva/Resources/ArdelvaCore.js`（`Ardelva/Core/JSCore.swift`），不要再用 Swift 重写规则。要给 App 用一个新函数：在 `server/core/methods.ts` 登记，`server/test/core/calls.ts` 加调用用例，`npm run core:build`，Swift 里用 `JSCore.call("模块.方法", 参数…)`。登记的函数只能用 ECMAScript 自带的东西（没有 `fetch`、`crypto`、`TextEncoder`、定时器）。
-- **界面用内置网页**（`server/web/embed` → `Ardelva/Resources/WebEmbed`，`npm run embed:build`），原生只做外壳和系统能力。网页代码打在 App 里，不从服务器加载（离线可用，也是 App Store 审核的要求）。
+- **界面用内置网页**（`server/web/embed` → `Ardelva/Resources/WebEmbed`，`npm run embed:build`），原生只做外壳和系统能力。网页代码打在 App 里，不从服务器加载（离线可用，也是 App Store 审核的要求）。把一个页面换成网页：在 `server/web/embed/screen.tsx` 登记，Swift 里用 `WebScreenView(path:)`，在 `server/test/screens-e2e.mjs` 加用例。
+- **离线和同步也是那一份 TypeScript**：离线可用的页面请求的 `/api/notes/…` 由 `server/core/local.ts` 用设备上的笔记库回答（`WebScreenView(local: true)`），和服务器的同步规则在 `server/core/sync.ts`；Swift（`LocalNotesAPI`、`NoteSync`）只读写文件、发请求。改这两处时在 `server/test/local-notes.test.ts`、`server/test/note-sync.test.ts` 加用例，不要在 Swift 里加判断。
 - 两个构建产物都提交到仓库，CI 检查没过期：改了 `server/web`、`server/src/notes`、`server/core` 之后运行 `npm run embed:build && npm run core:build`。
 - **不涉及界面的 Swift 文件只用 Foundation**，和设置、笔记库、界面有关的部分放到单独的文件（例如 `NoteLang+App.swift`），并把纯逻辑文件加进仓库根目录 `Package.swift` 的列表，这样它能在 Linux 上编译、测试。
 - 留在 Swift 里的只有三类：数据结构、和本机有关的东西（时区、系统日历、界面文字）、界面刷新时对每一项都要算的小函数（过一遍 JSON 太慢的，例如待办的分组、排序）。最后一类必须有和服务器共用的对照用例（`server/test/fixtures`）。
@@ -37,5 +38,6 @@
 
 - 规则包在真正的 JavaScriptCore 里：`cd server && npx tsx --test test/core-jsc.test.ts`（Linux 需要 `apt install libjavascriptcoregtk-bin`）。
 - 内置网页加假的 App 一侧：`cd server && npm run test:embed`。
+- 本机接口、同步：`cd server && npx tsx --test test/local-notes.test.ts test/note-sync.test.ts`。
 - Swift 逻辑：`swift test`（Linux 需要 Swift 6 和 `apt install libjavascriptcoregtk-4.1-dev pkg-config`；CI 是 `.github/workflows/logic.yml`）。
 - 原生外壳、WebKit 行为、系统框架仍然要在 macOS 上编译和测试（`.github/workflows/apple.yml`）。
