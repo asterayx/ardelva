@@ -31,11 +31,23 @@ export interface MeetingDeps {
   fileText: (data: Uint8Array, name: string, type: string) => Promise<string>;
   /// 整理笔记在后台做完了、发起的客户端已经断开（App 锁屏、切走）：推送通知，点开打开会议笔记
   notify?: (title: string, body: string, notePath: string) => void;
+  /// 导入的音频文件切成 30 秒一段（沙盒里的 ffmpeg），各段存进 R2（outPrefix + 序号），返回各段的 key 和在原文件里的起止。
+  /// 没有沙盒时为 null：不大于 25 MB 的文件整个交给识别服务
+  splitAudio: ((src: { key: string; name: string; size: number }, outPrefix: string, signal: AbortSignal) => Promise<AudioSegment[]>) | null;
+  /// 导入音频的大小上限（MB）
+  maxAudioMB?: () => number;
   /// 有失败的段要在 at 时重试：让 alarm 不晚于这个时间
   wakeAt: (at: number) => void;
   /// 转写状态变了（客户端刷新进度）
   changed: (meetingId: string) => void;
 }
+
+export interface AudioSegment { key: string; ms: number; duration: number; type: string }
+
+type ImportRow = {
+  id: string; meeting: string; name: string; key: string; type: string; size: number; status: string; error: string | null;
+  attempts: number; next_try: number; created: number;
+};
 
 type MeetingRow = {
   id: string; note_id: string; transcript_id: string; event_key: string | null; title: string; start: number | null;
@@ -59,6 +71,8 @@ export interface Meeting {
   chunks: { pending: number; done: number; failed: number; recordedMs: number };
   /// 最后一段录音结束的时间（毫秒，没录过为 null）：客户端用它判断是不是刚录过、还要不要突出「接着录」
   lastAt: number | null;
+  /// 导入的音频：还在切分的个数，切分失败的文件
+  imports: { pending: number; failed: { name: string; error: string }[] };
 }
 
 export interface MeetingInput {
@@ -79,6 +93,14 @@ export interface MeetingInput {
 
 const TRACKS: Record<string, string | null> = { me: "我", others: "对方", room: null };
 const MAX_CHUNK = 25 * 1024 * 1024;
+/// 导入音频的大小上限（MB）默认值；私有化部署可以用 MAX_AUDIO_IMPORT_MB 调大（Cloudflare 免费版请求体最多 100 MB）
+export const DEFAULT_AUDIO_IMPORT_MB = 100;
+const AUDIO_EXT: Record<string, string> = {
+  mp3: "audio/mpeg", m4a: "audio/mp4", mp4: "audio/mp4", aac: "audio/aac", wav: "audio/wav", webm: "audio/webm", ogg: "audio/ogg",
+  oga: "audio/ogg", opus: "audio/ogg", flac: "audio/flac", amr: "audio/amr", mov: "video/quicktime", "3gp": "audio/3gpp", wma: "audio/x-ms-wma", caf: "audio/x-caf",
+};
+/// 不经过 ffmpeg 时识别服务能直接收的格式
+const DIRECT_TYPES = /^audio\/(mpeg|mp4|m4a|x-m4a|wav|x-wav|webm|ogg|flac)$/;
 const MAX_ATTEMPTS = 5;
 const DAY = 86400_000;
 
@@ -94,11 +116,14 @@ export type EnhanceState =
 
 export class MeetingService {
   private busy = false;
+  private splitting = false;
   private lastCleanup = 0;
   /// 正在整理的会议：手机锁屏、切走断开了也接着做完，结果存起来；重新连上的客户端接着收进度
   private jobs = new Map<string, { listeners: Set<(e: StreamEvent) => void>; promise: Promise<string>; discarded?: boolean }>();
 
   constructor(private d: MeetingDeps) {}
+
+  private maxAudioMB(): number { return this.d.maxAudioMB?.() ?? DEFAULT_AUDIO_IMPORT_MB; }
 
   init() {
     this.d.sql.exec(`
@@ -115,6 +140,11 @@ export class MeetingService {
         PRIMARY KEY (meeting, session, track, seq)
       )`);
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS meeting_chunks_status ON meeting_chunks(status, next_try)");
+    this.d.sql.exec(`
+      CREATE TABLE IF NOT EXISTS meeting_imports (
+        id TEXT PRIMARY KEY, meeting TEXT NOT NULL, name TEXT NOT NULL, key TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL,
+        status TEXT NOT NULL, error TEXT, attempts INTEGER NOT NULL DEFAULT 0, next_try INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL
+      )`);
     this.d.sql.exec(`
       CREATE TABLE IF NOT EXISTS meeting_enhance (
         meeting TEXT PRIMARY KEY, status TEXT NOT NULL, result TEXT, error TEXT, started INTEGER NOT NULL, finished INTEGER
@@ -189,6 +219,11 @@ export class MeetingService {
       transcriptId: r.transcript_id, transcriptPath: tr && !tr.deleted ? tr.path : null,
       chunks: { pending: count("pending"), done: count("done"), failed: count("failed"), recordedMs: c.reduce((a, x) => a + x.ms, 0) },
       lastAt: last,
+      imports: {
+        pending: this.rows<{ n: number }>("SELECT COUNT(*) AS n FROM meeting_imports WHERE meeting = ? AND status = 'pending'", r.id)[0]?.n ?? 0,
+        failed: this.rows<{ name: string; error: string | null }>("SELECT name, error FROM meeting_imports WHERE meeting = ? AND status = 'failed' ORDER BY created", r.id)
+          .map((x) => ({ name: x.name, error: x.error ?? "" })),
+      },
     };
   }
 
@@ -343,7 +378,7 @@ export class MeetingService {
     this.busy = true;
     try {
       for (;;) {
-        const c = this.rows<ChunkRow>("SELECT * FROM meeting_chunks WHERE status = 'pending' AND next_try <= ? ORDER BY at, track LIMIT 1", Date.now())[0];
+        const c = this.rows<ChunkRow>("SELECT * FROM meeting_chunks WHERE status = 'pending' AND next_try <= ? ORDER BY session LIKE 'imp-%', at, track LIMIT 1", Date.now())[0];
         if (!c) break;
         await this.process(c, signal);
       }
@@ -409,8 +444,9 @@ export class MeetingService {
   // MARK: 定时：重试、按保留期删录音
 
   nextDueAt(): number | null {
-    const next = this.rows<{ t: number | null }>("SELECT MIN(next_try) AS t FROM meeting_chunks WHERE status = 'pending'")[0]?.t ?? null;
-    return next;
+    const a = this.rows<{ t: number | null }>("SELECT MIN(next_try) AS t FROM meeting_chunks WHERE status = 'pending'")[0]?.t ?? null;
+    const b = this.rows<{ t: number | null }>("SELECT MIN(next_try) AS t FROM meeting_imports WHERE status = 'pending'")[0]?.t ?? null;
+    return a == null ? b : b == null ? a : Math.min(a, b);
   }
 
   /// 最早一段录音过了保留期的时间（alarm 按它安排清理）；永久保留或没有录音时为 null
@@ -422,6 +458,7 @@ export class MeetingService {
   }
 
   async runDue(): Promise<void> {
+    await this.splitImports();
     await this.pump();
     if (Date.now() - this.lastCleanup < 3600_000) return;
     this.lastCleanup = Date.now();
@@ -440,6 +477,94 @@ export class MeetingService {
       this.d.sql.exec("UPDATE meeting_chunks SET r2_key = NULL WHERE meeting = ? AND session = ? AND track = ? AND seq = ?", c.meeting, c.session, c.track, c.seq);
     }
     return old.length;
+  }
+
+  // MARK: 导入音频
+
+  /// 收下一个音频文件：原样存进 R2，记一条待切分；切分在后台做（splitImports），切好的段走和录音一样的转写流程
+  async addAudio(id: string, name: string, type: string, body: Uint8Array | ReadableStream, size: number, maxMB = DEFAULT_AUDIO_IMPORT_MB): Promise<{ id: string; status: string }> {
+    const r = this.row(id.toUpperCase());
+    if (!r) throw new MeetingError("会议不存在", 404);
+    const ext = (/\.([a-z0-9]+)$/i.exec(name)?.[1] ?? "").toLowerCase();
+    const t = AUDIO_EXT[ext] ?? (/^(audio|video)\//.test(type) ? type : "");
+    if (!t) throw new MeetingError("支持 mp3、m4a、wav、aac、ogg、webm、flac、amr 等音频文件", 415);
+    if (!size) throw new MeetingError("文件是空的");
+    if (size > maxMB * 1024 * 1024) throw new MeetingError(`音频超过 ${maxMB} MB`, 413);
+    const imp = `imp-${crypto.randomUUID().replace(/-/g, "").slice(0, 16)}`;
+    const key = `${this.d.blobPrefix()}${r.id}/${imp}.${ext || "audio"}`;
+    await this.d.bucket.put(key, body, { httpMetadata: { contentType: t } });
+    this.d.sql.exec(
+      "INSERT INTO meeting_imports (id, meeting, name, key, type, size, status, attempts, next_try, created) VALUES (?, ?, ?, ?, ?, ?, 'pending', 0, 0, ?)",
+      imp, r.id, name.slice(0, 200) || "audio", key, t, size, Date.now(),
+    );
+    this.d.changed(r.id);
+    return { id: imp, status: "pending" };
+  }
+
+  /// 切分待处理的导入（一次一个）；切好后插入录音段，接着转写
+  async splitImports(signal: AbortSignal = new AbortController().signal): Promise<void> {
+    if (this.splitting) return;
+    this.splitting = true;
+    try {
+      for (;;) {
+        const im = this.rows<ImportRow>("SELECT * FROM meeting_imports WHERE status = 'pending' AND next_try <= ? ORDER BY created LIMIT 1", Date.now())[0];
+        if (!im) break;
+        await this.splitOne(im, signal);
+      }
+    } finally {
+      this.splitting = false;
+    }
+    const next = this.rows<{ t: number | null }>("SELECT MIN(next_try) AS t FROM meeting_imports WHERE status = 'pending'")[0]?.t;
+    if (next != null) this.d.wakeAt(next);
+  }
+
+  private async splitOne(im: ImportRow, signal: AbortSignal) {
+    const r = this.row(im.meeting);
+    const fail = async (error: string) => {
+      this.d.sql.exec("UPDATE meeting_imports SET status = 'failed', error = ? WHERE id = ?", error, im.id);
+      await this.d.bucket.delete(im.key).catch(() => undefined);
+      if (r) this.d.changed(r.id);
+    };
+    if (!r) { this.d.sql.exec("DELETE FROM meeting_imports WHERE id = ?", im.id); await this.d.bucket.delete(im.key).catch(() => undefined); return; }
+    let segs: AudioSegment[] | null = null;
+    let keepOriginal = false;
+    if (this.d.splitAudio) {
+      try {
+        segs = await this.d.splitAudio({ key: im.key, name: im.name, size: im.size }, `${this.d.blobPrefix()}${r.id}/${im.id}-`, signal);
+      } catch (e) {
+        const msg = (e instanceof Error ? e.message : String(e)).slice(0, 300);
+        const attempts = im.attempts + 1;
+        if (attempts < 3) {
+          this.d.sql.exec("UPDATE meeting_imports SET attempts = ?, error = ?, next_try = ? WHERE id = ?", attempts, msg, Date.now() + 60_000 * attempts, im.id);
+          return;
+        }
+        return fail(msg);
+      }
+      if (!segs.length) return fail(this.d.settings().lang === "en" ? "No audio found in the file" : "文件里没有读到声音");
+    } else {
+      // 没有沙盒：小文件整个交给识别服务（时间点只有开头一个）
+      if (im.size > MAX_CHUNK || !DIRECT_TYPES.test(im.type)) {
+        return fail(this.d.settings().lang === "en"
+          ? "The server has no sandbox (ffmpeg), so only mp3 / m4a / wav / webm / ogg / flac files up to 25 MB can be imported"
+          : "服务器没有启用沙盒（ffmpeg），只能导入 25 MB 以内的 mp3、m4a、wav、webm、ogg、flac 文件");
+      }
+      segs = [{ key: im.key, ms: 0, duration: 0, type: im.type }];
+      keepOriginal = true;
+    }
+    // 接在已有录音后面；第一次就从现在算起
+    const lastEnd = this.rows<{ t: number | null }>("SELECT MAX(at + duration) AS t FROM meeting_chunks WHERE meeting = ?", r.id)[0]?.t ?? null;
+    const base = lastEnd != null ? lastEnd + 1000 : r.rec_start ?? Date.now();
+    if (r.rec_start == null) this.d.sql.exec("UPDATE meetings SET rec_start = ? WHERE id = ?", base, r.id);
+    for (const [i, sg] of segs.entries()) {
+      this.d.sql.exec(
+        `INSERT OR IGNORE INTO meeting_chunks (meeting, session, track, seq, at, duration, r2_key, type, status, attempts, next_try)
+         VALUES (?, ?, 'room', ?, ?, ?, ?, ?, 'pending', 0, 0)`,
+        r.id, im.id, i, Math.round(base + sg.ms), Math.max(0, Math.round(sg.duration)), sg.key, sg.type,
+      );
+    }
+    this.d.sql.exec("UPDATE meeting_imports SET status = 'done', error = NULL WHERE id = ?", im.id);
+    if (!keepOriginal) await this.d.bucket.delete(im.key).catch(() => undefined);
+    this.d.changed(r.id);
   }
 
   // MARK: 导入转写
@@ -519,6 +644,32 @@ export class MeetingService {
         defer(this.pump());
         this.d.wakeAt(Date.now() + 60_000); // 万一这次没跑完（对象被回收），alarm 接着跑
         return json(res);
+      }
+      if (act === "audio" && m === "POST") {
+        // 导入音频文件：请求体是文件本身，?name=文件名。大文件直接流进 R2，不在内存里整个放一份
+        const type = (req.headers.get("content-type") ?? "").split(";")[0].trim();
+        const len = Number(req.headers.get("content-length")) || 0;
+        const FLS = (globalThis as { FixedLengthStream?: new (n: number) => TransformStream }).FixedLengthStream;
+        let body: Uint8Array | ReadableStream;
+        let size = len;
+        if (len && req.body && FLS) {
+          if (len > this.maxAudioMB() * 1024 * 1024) throw new MeetingError(`音频超过 ${this.maxAudioMB()} MB`, 413);
+          const s = new FLS(len);
+          void req.body.pipeTo(s.writable).catch(() => undefined);
+          body = s.readable;
+        } else {
+          body = new Uint8Array(await req.arrayBuffer());
+          size = body.byteLength;
+        }
+        const res = await this.addAudio(id, q.get("name") ?? "", type, body, size, this.maxAudioMB());
+        defer(this.splitImports().then(() => this.pump()));
+        this.d.wakeAt(Date.now() + 60_000);
+        return json(res);
+      }
+      if (act === "audio" && m === "DELETE") {
+        // 清掉切分失败的记录
+        this.d.sql.exec("DELETE FROM meeting_imports WHERE meeting = ? AND status = 'failed'", this.get(id).id);
+        return json({ ok: true });
       }
       if (act === "import" && m === "POST") {
         const type = (req.headers.get("content-type") ?? "").split(";")[0].trim();

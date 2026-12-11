@@ -137,6 +137,7 @@
 "「%@」是旧版 Office 格式，请在 Office 或 WPS 中另存为 .%@x 后再试。" = "\"%1$@\" is in an old Office format. Save it as .%2$@x in Office or WPS and try again.";
 "「%@」有密码保护，请先解除密码。" = "\"%@\" is password-protected. Remove the password first.";
 "「%@」朗读失败，已改用系统声音：%@" = "Read-aloud with \"%1$@\" failed, switched to the system voice: %2$@";
+"「%@」没能导入：%@" = "Couldn't import “%@”: %@";
 "「%@」的图标" = "Icon for “%@”";
 "「%@」的录音已暂停，回到 Ardelva 点「继续录音」。" = "Recording of “%@” is paused. Go back to Ardelva and tap Resume recording.";
 "「%@」识别失败：%@" = "Transcription with \"%1$@\" failed: %2$@";
@@ -518,6 +519,7 @@
 "处理附件" = "Attachment processing";
 "处理随手记和随心聊" = "Process jottings and quick chats";
 "复制" = "Copy";
+"复制全文" = "Copy All Text";
 "复制译文" = "Copy translation";
 "复杂任务，想得更久更周全" = "For complex tasks: thinks longer and more thoroughly";
 "外部 API 调用" = "External API calls";
@@ -560,7 +562,12 @@
 "对话列表" = "Chat list";
 "对话片段" = "Chat passages";
 "导入" = "Import";
+"导入了 %lld 篇笔记、%lld 个文件" = "Imported %lld notes and %lld files";
+"导入了 %lld 篇笔记、%lld 个文件，跳过 %lld 个" = "Imported %lld notes and %lld files, skipped %lld";
+"导入文档…" = "Import documents…";
 "导入转写文件…" = "Import transcript file…";
+"导入音频" = "Import audio";
+"导入音频…" = "Import audio…";
 "导出" = "Export";
 "导出 PDF" = "Export PDF";
 "导出 PDF 失败：%@" = "Couldn't export PDF: %@";
@@ -806,6 +813,7 @@
 "文件" = "Files";
 "文件名格式" = "File name format";
 "文件在「文件」App > 我的 iPhone > Ardelva > 笔记。" = "Files are in the Files app > On My iPhone > Ardelva > 笔记.";
+"文件太大" = "The file is too large";
 "文件太小，不是有效的 Office 文档" = "The file is too small to be a valid Office document";
 "文件夹" = "Folder";
 "文件夹里的全部内容都会删除。" = "Everything in the folder will be deleted.";
@@ -994,12 +1002,16 @@
 "模型耗时" = "Model time";
 "模板" = "Template";
 "模板文件夹" = "Template folder";
+"正在上传音频…" = "Uploading audio…";
 "正在下载 PDF…" = "Downloading PDF…";
 "正在下载…" = "Downloading…";
 "正在分析「%@」%lld/%lld" = "Analyzing \"%1$@\" %2$lld/%3$lld";
+"正在切分音频" = "Preparing audio";
 "正在后台生成 PDF，好了会提示；可以继续编辑或者离开" = "Creating the PDF in the background. You'll be told when it's ready; keep editing or leave.";
 "正在听" = "Listening";
 "正在听…" = "Listening…";
+"正在导入 %lld/%lld：%@" = "Importing %lld/%lld: %@";
+"正在导入「%@」…" = "Importing “%@”…";
 "正在建立索引 %lld/%lld" = "Indexing %1$lld/%2$lld";
 "正在把「%@」加入知识库" = "Adding \"%@\" to the knowledge base";
 "正在整理历史对话（%lld 段）" = "Processing past chats (%lld exchanges)";

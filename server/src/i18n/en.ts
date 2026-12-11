@@ -208,6 +208,17 @@ const notes: Record<string, string> = {
   "这个版本不存在": "This version doesn't exist",
   "知识库里没有「品牌规范」页面": "There’s no “Brand Guidelines” page in the knowledge base",
   "「{page}」里没有找到颜色、字体、Logo 或页脚文字": "No colors, fonts, logo or footer text found in “{page}”",
+  "文件超过 {n} MB": "The file is over {n} MB",
+  "不是有效的 zip 文件": "Not a valid zip file",
+  "压缩包里没有可以导入的文件": "The zip has nothing that can be imported",
+  "压缩包里的文件太多（最多 {n} 个）": "Too many files in the zip (at most {n})",
+  "「{name}」是旧版 Word 格式，请在 Word 或 WPS 中另存为 .docx 后再导入": "\"{name}\" is an old Word file. Save it as .docx in Word or WPS, then import it",
+  "支持导入 Markdown（.md）、Word（.docx）文件，或者装着它们的 .zip": "You can import Markdown (.md) and Word (.docx) files, or a .zip containing them",
+  "没有可以导入的内容": "Nothing to import",
+  "没有导入任何内容：{list}": "Nothing was imported: {list}",
+  "文档里没有可以导入的内容": "The document has nothing to import",
+  "文件夹路径不合法": "Invalid folder path",
+  "只能导入到文件夹里": "You can only import into a folder",
 };
 
 const meetings: Record<string, string> = {
@@ -224,6 +235,14 @@ const meetings: Record<string, string> = {
   "会议笔记不存在": "Meeting note not found",
   "笔记和转写稿都是空的，先记一点或者录一段": "Both the notes and the transcript are empty. Write something or record first",
   "模型没有给出内容": "The model returned nothing",
+  "支持 mp3、m4a、wav、aac、ogg、webm、flac、amr 等音频文件": "Supported: audio files such as mp3, m4a, wav, aac, ogg, webm, flac and amr",
+  "音频超过 {n} MB": "The audio file is over {n} MB",
+  "文件里没有读到声音": "No audio found in the file",
+  "服务器没有启用沙盒（ffmpeg），只能导入 25 MB 以内的 mp3、m4a、wav、webm、ogg、flac 文件": "The server has no sandbox (ffmpeg), so only mp3 / m4a / wav / webm / ogg / flac files up to 25 MB can be imported",
+  "读不出这个音频：{error}": "Couldn't read this audio: {error}",
+  "切分音频超时": "Splitting the audio timed out",
+  "沙盒里没有 ffmpeg": "ffmpeg isn't installed in the sandbox",
+  "音频文件不见了": "The audio file is missing",
 };
 
 const calendar: Record<string, string> = {

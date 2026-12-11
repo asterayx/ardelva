@@ -15,6 +15,13 @@ export interface ZipReader {
 export const MAX_ENTRY_BYTES = 100_000_000;
 export const MAX_TOTAL_BYTES = 300_000_000;
 
+/// 文件名：标了 UTF-8 或本身就是合法 UTF-8 时按 UTF-8；否则多半是中文 Windows 自带压缩打的包（GBK）
+function entryName(b: Uint8Array, utf8: boolean): string {
+  if (utf8) return new TextDecoder().decode(b);
+  try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(b); } catch { /* 不是 UTF-8 */ }
+  try { return new TextDecoder("gbk").decode(b); } catch { return new TextDecoder().decode(b); }
+}
+
 export function readZip(data: Uint8Array): ZipReader {
   let inflated = 0;
   const v = new DataView(data.buffer, data.byteOffset, data.byteLength);
@@ -33,7 +40,7 @@ export function readZip(data: Uint8Array): ZipReader {
     const size = v.getUint32(p + 24, true);
     const nameLen = v.getUint16(p + 28, true), extraLen = v.getUint16(p + 30, true), commentLen = v.getUint16(p + 32, true);
     const offset = v.getUint32(p + 42, true);
-    const name = dec.decode(data.subarray(p + 46, p + 46 + nameLen));
+    const name = entryName(data.subarray(p + 46, p + 46 + nameLen), (v.getUint16(p + 8, true) & 0x800) !== 0);
     map.set(name, { name, method, compSize, size, offset });
     p += 46 + nameLen + extraLen + commentLen;
   }

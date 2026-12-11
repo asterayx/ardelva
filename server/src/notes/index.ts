@@ -25,6 +25,7 @@ import { extractSubpath, headingRename, parseSubpath, rewriteHeadingLinks } from
 import type { NoteKind, NoteMeta, SaveResult, TrashEntry } from "./types";
 import { GROUP_LABEL, GROUP_ORDER, DUE_SYSTEM, compareTasks, dateFromWord, dueInText, dueUserMessage, looksTimed, parseDueReply, parseTaskLine, parseTasks, runTaskQuery, setTaskDateInNote, taskGroup, todoCalendar, toggleTask, type DateField, type NoteTask } from "./todo";
 import { DEFAULT_TEMPLATES, DEFAULT_TEMPLATES_EN, OBSOLETE_TEMPLATES, dailyPath, defaultTemplates, noteSettings, nowParts, renderTemplate, templatePath, type NoteSettings } from "./template";
+import { ImportError, MAX_IMPORT_BYTES, importDocuments, type ImportResult } from "./importer";
 export type { NoteKind, NoteMeta, SaveResult, TrashEntry, TrashItem } from "./types";
 import {
   MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, baseName, conflictPath, isMarkdown, linkKey, noteTitle, normalizePath,
@@ -997,6 +998,29 @@ export class NotesService {
     return this.meta(this.byId(id)!);
   }
 
+  /// 导入现有文档（Markdown、Word、zip）到 folder，见 importer.ts
+  async importFile(name: string, data: Uint8Array, rawFolder: string, device: string | null): Promise<ImportResult> {
+    const folder = rawFolder.trim() ? normalizePath(rawFolder) : "";
+    if (folder == null) throw new NoteError("文件夹路径不合法");
+    const f = folder ? this.byPath(folder) : null;
+    if (f && !f.deleted && f.kind !== "dir") throw new NoteError("只能导入到文件夹里");
+    const keys = new Set<string>();
+    for (const r of this.liveMeta()) {
+      for (let p = r.path; p; p = parentDir(p)) keys.add(pathKey(p));
+    }
+    try {
+      return await importDocuments(name, data, folder, {
+        taken: (p) => keys.has(pathKey(p)) || this.occupied(p),
+        saveNote: async (path, content) => { await this.saveMd({ path, baseRev: 0, content }, device); },
+        saveFile: async (path, bytes, type) => { await this.saveBlob(path, bytes, type, device); },
+        storeAttachment: (bytes, filename, type) => this.storeAttachment(bytes, filename, type, device),
+      });
+    } catch (e) {
+      if (e instanceof ImportError) throw new NoteError(e.message, e.status);
+      throw e;
+    }
+  }
+
   /// 新建空文件夹（有内容的文件夹不需要单独建，由文件路径隐含）
   mkdir(rawPath: string, device: string | null): NoteMeta {
     const path = this.requirePath(rawPath);
@@ -1690,6 +1714,12 @@ export class NotesService {
       if (sub === "folder-icon" && m === "POST") {
         const b = await req.json<{ path?: string; icon?: string | null }>();
         return json({ note: this.setFolderIcon(b.path ?? "", b.icon ?? null, device) });
+      }
+      if (sub === "import" && m === "POST") {
+        // 导入文档：请求体是文件本身（.md、.docx 或 .zip），?name=文件名&folder=导入到的文件夹
+        const len = Number(req.headers.get("content-length")) || 0;
+        if (len > MAX_IMPORT_BYTES) throw new NoteError(`文件超过 ${MAX_IMPORT_BYTES / 1024 / 1024} MB`, 413);
+        return json(await this.importFile(q.get("name") ?? "", new Uint8Array(await req.arrayBuffer()), q.get("folder") ?? "", device));
       }
       if (sub === "dir" && m === "POST") {
         const b = await req.json<{ path?: string }>();

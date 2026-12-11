@@ -7,10 +7,10 @@ import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { create } from "zustand";
 import { navigate } from "wouter/use-browser-location";
 import {
-  ChevronDown, ChevronRight, FilePlus, FileText, Folder, FolderInput, FolderOpen, FolderPlus, Image as ImageIcon, MoreHorizontal, Paperclip, Pencil, Search, Smile, Trash2, X,
+  ChevronDown, ChevronRight, FilePlus, FileText, FileUp, Loader2, Folder, FolderInput, FolderOpen, FolderPlus, Image as ImageIcon, MoreHorizontal, Paperclip, Pencil, Search, Smile, Trash2, X,
 } from "lucide-react";
 import { lang, t } from "../../lib/i18n";
-import { NotesAPI, baseName, normalizePath, parentDir, safeFileName, useNotes, type NoteMeta } from "../../lib/notes";
+import { NotesAPI, baseName, normalizePath, parentDir, safeFileName, useNotes, type ImportResult, type NoteMeta } from "../../lib/notes";
 import { SuggestionsAPI, useSuggestions } from "../../lib/suggestions";
 import { useNewPageRequest } from "../../lib/newPage";
 import { useSidebar } from "../../lib/sidebar";
@@ -60,8 +60,34 @@ interface TreeUI {
   /// 选图标的笔记或文件夹
   icon: NoteMeta | { folder: string; icon?: string } | null;
   error: string | null;
+  /// 导入文档：正在上传 / 导入的文件，做完后的结果
+  importing: null | { name: string; index: number; count: number; pct: number };
+  imported: null | { dir: string; results: (ImportResult & { name: string })[]; errors: { name: string; error: string }[] };
 }
-const useTreeUI = create<TreeUI>(() => ({ dialog: null, moving: null, deleting: null, trash: false, settings: false, icon: null, error: null }));
+const useTreeUI = create<TreeUI>(() => ({ dialog: null, moving: null, deleting: null, trash: false, settings: false, icon: null, error: null, importing: null, imported: null }));
+
+/// 导入 Markdown / Word / zip 到 dir：一个个上传，导入完显示结果
+async function importDocs(dir: string, files: File[]) {
+  const results: (ImportResult & { name: string })[] = [];
+  const errors: { name: string; error: string }[] = [];
+  for (const [i, f] of files.entries()) {
+    useTreeUI.setState({ importing: { name: f.name, index: i, count: files.length, pct: 0 } });
+    try {
+      const r = await NotesAPI.importFile(f, dir, (done, total) => useTreeUI.setState({ importing: { name: f.name, index: i, count: files.length, pct: total ? done / total : 0 } }));
+      results.push({ ...r, name: f.name });
+    } catch (e) { errors.push({ name: f.name, error: errorText(e) }); }
+  }
+  useTreeUI.setState({ importing: null, imported: { dir, results, errors } });
+  // 只导入了一篇笔记：直接打开（等同步把它带过来）
+  const only = results.length === 1 && !errors.length && results[0].notes.length === 1 && !results[0].files.length && !results[0].skipped.length ? results[0].notes[0] : null;
+  if (only) {
+    for (let k = 0; k < 20; k++) {
+      const n = Object.values(useNotes.getState().notes).find((x) => x.path === only);
+      if (n) { useTreeUI.setState({ imported: null }); navigate(`/notes/${n.id}`); return; }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  }
+}
 const fail = (e: unknown) => useTreeUI.setState({ error: errorText(e) });
 
 /// 打开着的笔记（地址 /notes/:id）
@@ -83,6 +109,15 @@ export const treeActions = {
   /// 文件夹图标（存在服务器上这个文件夹的那一行，改名、移动时跟着走）
   setFolderIcon: (folder: string, icon?: string) => useTreeUI.setState({ icon: { folder, icon } }),
   settings: () => useTreeUI.setState({ settings: true }),
+  /// 导入文档：选文件（可以多选）后导入到 dir
+  importDocs(dir = "") {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.multiple = true;
+    input.accept = ".md,.markdown,.docx,.zip,text/markdown,application/zip,application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+    input.onchange = () => { const files = [...(input.files ?? [])]; if (files.length) void importDocs(dir, files); };
+    input.click();
+  },
   async move(from: Target, toDir: string) {
     const path = typeof from === "string" ? from : from.path;
     const name = path.split("/").pop()!;
@@ -171,9 +206,44 @@ export function TreeDialogs() {
       onMove={(dir) => { const m = ui.moving!; useTreeUI.setState({ moving: null }); void treeActions.move(m, dir); }} />}
     {ui.trash && <TrashModal onClose={() => useTreeUI.setState({ trash: false })} onOpen={(nid) => navigate(`/notes/${nid}`)} />}
     {ui.settings && <NoteSettingsModal onClose={() => useTreeUI.setState({ settings: false })} />}
+    {ui.importing && (
+      <div className="float-tip" role="status">
+        <Loader2 size={13} className="spin" /> {ui.importing.count > 1 ? `${ui.importing.index + 1}/${ui.importing.count} · ` : ""}
+        {ui.importing.pct < 1 ? t("正在上传「{name}」{pct}%", { name: ui.importing.name, pct: Math.round(ui.importing.pct * 100) }) : t("正在导入「{name}」…", { name: ui.importing.name })}
+      </div>
+    )}
+    {ui.imported && <ImportResultModal r={ui.imported} onClose={() => useTreeUI.setState({ imported: null })} />}
     {ui.error && <div className="float-tip error" role="alert" onClick={() => useTreeUI.setState({ error: null })}>{ui.error}</div>}
     {confirm.node}
   </>;
+}
+
+function ImportResultModal({ r, onClose }: { r: NonNullable<TreeUI["imported"]>; onClose: () => void }) {
+  const notes = r.results.reduce((a, x) => a + x.notes.length, 0);
+  const files = r.results.reduce((a, x) => a + x.files.length, 0);
+  const skipped = r.results.flatMap((x) => x.skipped);
+  const open = () => {
+    onClose();
+    const first = r.results[0];
+    if (!first) return;
+    const note = Object.values(useNotes.getState().notes).find((x) => x.path === first.root);
+    if (note) navigate(`/notes/${note.id}`);
+    else revealFolder(first.root || r.dir);
+  };
+  return (
+    <Modal title={t("导入文档")} onClose={onClose} actions={<>
+      <button className="btn ghost" onClick={onClose}>{t("关闭")}</button>
+      {r.results.length > 0 && <button className="btn primary" onClick={open}>{t("打开")}</button>}
+    </>}>
+      {r.results.length > 0 && <p style={{ marginTop: 0 }}>{t("导入了 {notes} 篇笔记、{files} 个文件", { notes, files })}{r.dir ? t("，在「{dir}」里", { dir: r.dir }) : ""}。</p>}
+      {r.results.length > 1 && <ul className="import-list">{r.results.map((x) => <li key={x.name}>{x.name} → {x.root}</li>)}</ul>}
+      {skipped.length > 0 && <>
+        <p className="muted">{t("跳过了 {n} 个：", { n: skipped.length })}</p>
+        <ul className="import-list">{skipped.slice(0, 20).map((x, i) => <li key={i}>{x.name}（{x.reason}）</li>)}{skipped.length > 20 && <li>…</li>}</ul>
+      </>}
+      {r.errors.map((e) => <div key={e.name} className="todo-err">{e.name}：{e.error}</div>)}
+    </Modal>
+  );
 }
 
 // MARK: 展开状态
@@ -343,6 +413,7 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
           <RowMenu open={menu} setOpen={setMenu} items={[
             { label: t("新建笔记"), icon: FilePlus, run: () => treeActions.newPage(node.path) },
             { label: t("新建文件夹"), icon: FolderPlus, run: () => treeActions.newFolder(node.path) },
+            { label: t("导入文档…"), icon: FileUp, run: () => treeActions.importDocs(node.path) },
             { label: t("重命名"), icon: Pencil, run: () => treeActions.rename(node.path) },
             { label: t("图标…"), icon: Smile, run: () => treeActions.setFolderIcon(node.path, node.note?.icon) },
             { label: t("移动到…"), icon: FolderInput, run: () => treeActions.moveTo(node.path) },

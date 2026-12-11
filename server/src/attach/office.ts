@@ -11,10 +11,10 @@ export interface OfficeOutput {
 
 const MAX_ROWS_PER_SHEET = 2000;
 
-export async function officeToMarkdown(data: Uint8Array, ext: string): Promise<{ out: OfficeOutput; zip: ZipReader }> {
+export async function officeToMarkdown(data: Uint8Array, ext: string, opts: OfficeOptions = {}): Promise<{ out: OfficeOutput; zip: ZipReader }> {
   const zip = readZip(data);
   switch (ext) {
-    case "docx": return { out: await docx(zip), zip };
+    case "docx": return { out: await docx(zip, opts), zip };
     case "xlsx": return { out: await xlsx(zip), zip };
     case "pptx": return { out: await pptx(zip), zip };
     default: throw new Error(`不支持的 Office 格式：${ext}`);
@@ -61,24 +61,81 @@ export function walkXML(xml: string, h: Handlers) {
 
 // MARK: - Word
 
-async function docx(zip: ZipReader): Promise<OfficeOutput> {
+export interface OfficeOptions {
+  /// Word 里的图片：返回在图片位置插入的文字（导入成笔记时是 ![[附件]] 的占位）；不给时图片不进正文
+  image?: (path: string) => string;
+}
+
+interface Run { text: string; b: boolean; i: boolean; link: string | null }
+
+/// 相邻同样格式的片段合并后加上 Markdown 标记
+function renderRuns(runs: Run[]): string {
+  const merged: Run[] = [];
+  for (const r of runs) {
+    const last = merged[merged.length - 1];
+    if (last && last.b === r.b && last.i === r.i && last.link === r.link) last.text += r.text;
+    else merged.push({ ...r });
+  }
+  return merged.map((r) => {
+    let t = r.text;
+    const m = /^(\s*)([\s\S]*?)(\s*)$/.exec(t)!;
+    if ((r.b || r.i) && m[2] && !m[2].includes("\n")) {
+      const mark = r.b && r.i ? "***" : r.b ? "**" : "*";
+      t = `${m[1]}${mark}${m[2]}${mark}${m[3]}`;
+    }
+    if (r.link && t.trim()) t = `[${t.trim()}](${r.link.replace(/[()\s]/g, (c) => encodeURIComponent(c))})`;
+    return t;
+  }).join("");
+}
+
+async function docx(zip: ZipReader, opts: OfficeOptions = {}): Promise<OfficeOutput> {
   const xml = await zip.text("word/document.xml");
   if (!xml) throw new Error("不是有效的 Word 文档");
+  // 关系：图片（包内路径）和超链接（外部地址）
+  const rels = new Map<string, { target: string; external: boolean }>();
+  const relXML = await zip.text("word/_rels/document.xml.rels");
+  if (relXML) walkXML(relXML, {
+    start(name, a) {
+      if (name === "Relationship" && a.Id && a.Target) {
+        const external = a.TargetMode === "External";
+        rels.set(a.Id, { target: external ? a.Target : resolve("word", a.Target), external });
+      }
+    },
+  });
   const out: string[] = [];
-  let para = "", style = "", isList = false, inText = false;
+  let runs: Run[] = [], style = "", isList = false, level = 0, inText = false;
+  let inRPr = false, b = false, i = false, link: string | null = null;
   let tableDepth = 0;
   let rows: string[][] = [], row: string[] = [], cell = "";
   let paraCount = 0, tableCount = 0;
+  const on = (a: Record<string, string>) => !/^(0|false|off|none)$/i.test(a["w:val"] ?? "");
+  const push = (text: string) => runs.push({ text, b, i, link });
 
   walkXML(xml, {
     start(name, attrs) {
       switch (name) {
-        case "w:p": para = ""; style = ""; isList = false; break;
+        case "w:p": runs = []; style = ""; isList = false; level = 0; break;
         case "w:pStyle": style = attrs["w:val"] ?? ""; break;
         case "w:numPr": isList = true; break;
+        case "w:ilvl": level = Math.min(8, Number(attrs["w:val"]) || 0); break;
+        case "w:r": b = false; i = false; break;
+        case "w:rPr": inRPr = true; break;
+        case "w:b": if (inRPr) b = on(attrs); break;
+        case "w:i": if (inRPr) i = on(attrs); break;
+        case "w:hyperlink": {
+          const r = attrs["r:id"] ? rels.get(attrs["r:id"]) : undefined;
+          link = r?.external && /^(https?|mailto):/i.test(r.target) ? r.target : null;
+          break;
+        }
         case "w:t": inText = true; break;
-        case "w:tab": para += "\t"; break;
-        case "w:br": case "w:cr": para += "\n"; break;
+        case "w:tab": push("\t"); break;
+        case "w:br": case "w:cr": push("\n"); break;
+        case "a:blip": case "v:imagedata": {
+          const id = attrs["r:embed"] ?? attrs["r:id"];
+          const r = id ? rels.get(id) : undefined;
+          if (r && !r.external && opts.image) runs.push({ text: opts.image(r.target), b: false, i: false, link: null });
+          break;
+        }
         case "w:tbl": tableDepth += 1; if (tableDepth === 1) rows = []; break;
         case "w:tr": if (tableDepth === 1) row = []; break;
         case "w:tc": if (tableDepth === 1) cell = ""; break;
@@ -87,11 +144,19 @@ async function docx(zip: ZipReader): Promise<OfficeOutput> {
     end(name) {
       switch (name) {
         case "w:t": inText = false; break;
+        case "w:rPr": inRPr = false; break;
+        case "w:hyperlink": link = null; break;
         case "w:p": {
-          const t = para.trim();
+          const prefix = headingPrefix(style, isList);
+          // 整段加粗的标题、表格格子不再加 **（标题和表头本来就是粗体）
+          const plain = tableDepth > 0 || prefix.startsWith("#");
+          const t = renderRuns(plain ? runs.map((r) => ({ ...r, b: false })) : runs).trim();
           if (!t) break;
           if (tableDepth > 0) cell += (cell ? " " : "") + t;
-          else { paraCount += 1; out.push(headingPrefix(style, isList) + t); }
+          else {
+            paraCount += 1;
+            out.push((prefix === "- " ? "  ".repeat(level) : "") + prefix + t);
+          }
           break;
         }
         case "w:tc": if (tableDepth === 1) row.push(cell); break;
@@ -102,12 +167,19 @@ async function docx(zip: ZipReader): Promise<OfficeOutput> {
           break;
       }
     },
-    text(s) { if (inText) para += s; },
+    text(s) { if (inText) push(s); },
   });
 
+  // 连续的列表项之间不空行
+  const blocks: string[] = [];
+  for (const line of out.filter(Boolean)) {
+    const prev = blocks[blocks.length - 1];
+    if (prev !== undefined && /^\s*- /.test(line) && /(^|\n)\s*- [^\n]*$/.test(prev)) blocks[blocks.length - 1] = `${prev}\n${line}`;
+    else blocks.push(line);
+  }
   const images = mediaFiles(zip, "word/media/");
   return {
-    markdown: out.filter(Boolean).join("\n\n"),
+    markdown: blocks.join("\n\n"),
     images,
     summary: `Word · ${paraCount} 段 · ${tableCount} 个表格 · ${images.length} 张图片`,
   };
