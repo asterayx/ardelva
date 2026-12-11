@@ -1106,6 +1106,13 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .agent-list button:hover { background: rgba(127, 120, 105, 0.1); }
 .agent-list button.active { color: var(--accent); }
 .agent-list-empty { padding: 8px 10px; font-size: 13px; color: var(--ink-3); }
+.agent-list-row { display: flex; align-items: center; }
+.agent-list-row > button:first-child { flex: 1; min-width: 0; }
+.agent-list .agent-list-del { width: auto; flex: none; padding: 6px 8px; color: var(--ink-3); opacity: 0; }
+.agent-list-row:hover .agent-list-del, .agent-list .agent-list-del:focus-visible { opacity: 1; }
+.agent-list .agent-list-del:hover { color: var(--danger); }
+@media (hover: none) { .agent-list .agent-list-del { opacity: 1; } }
+.agent-list .agent-list-danger { color: var(--danger); border-top: 1px solid var(--hairline); border-radius: 0 0 7px 7px; margin-top: 4px; }
 .agent-panel .chat-inner { padding: 12px 14px 24px; gap: 16px; }
 .agent-panel .md { font-size: 14.5px; line-height: 1.68; }
 .agent-panel .bubble { font-size: 14px; }
@@ -1307,6 +1314,12 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
 .convs-filter { padding-top: 4px; }
 .convs-list { flex: 1; overflow-y: auto; padding: 0 6px 16px; }
 .convs-list .conv-item { margin-bottom: 1px; }
+.convs-trash-hint { font-size: 12px; color: var(--ink-3); padding: 4px 10px 10px; line-height: 1.5; }
+.conv-trashed { display: block; }
+.conv-trashed-main { display: block; color: inherit; text-decoration: none; }
+.conv-trashed-main:hover { text-decoration: none; }
+.conv-trashed-actions { display: flex; gap: 4px; margin-top: 4px; margin-left: -8px; }
+.conv-trashed-actions .danger-text { color: var(--danger); }
 .convs-list .conv-title small { margin-left: auto; color: var(--ink-3); font-weight: 400; font-size: 11.5px; flex: none; padding-left: 6px; }
 .conv-note { display: inline-flex; align-items: center; gap: 3px; margin-right: 6px; color: var(--ink-2); }
 .unread-dot { width: 7px; height: 7px; border-radius: 50%; background: var(--accent); flex: none; }

@@ -4,7 +4,7 @@
 // 多个对话可以同时运行，切走不影响；别的对话跑完了会弹出「“标题”已完成」（见 lib/runWatch.ts）。
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "wouter";
-import { FileText, NotebookTabs, Search, SquarePen, Table2, X } from "lucide-react";
+import { FileText, NotebookTabs, RotateCcw, Search, SquarePen, Table2, Trash2, X } from "lucide-react";
 import { API, type Attachment, type ChatMessage, type ConversationSummary } from "../lib/api";
 import { useStore } from "../lib/store";
 import { sync } from "../lib/sync";
@@ -12,7 +12,7 @@ import { useRunWatch } from "../lib/runWatch";
 import { useRecent } from "../lib/recent";
 import { NotesAPI, subjectNoteId, type NoteMeta } from "../lib/notes";
 import { Composer, ConversationMenu, MessageList, sendChat } from "./Chat";
-import { Lightbox, TopBar, errorText } from "./common";
+import { Lightbox, TopBar, errorText, useConfirm } from "./common";
 import { worthJotting } from "../../src/notes/journal";
 import { lang, locale, t, tx } from "../lib/i18n";
 import { prefs } from "../lib/prefs";
@@ -27,8 +27,8 @@ export function lastConversationHref(conversations: ConversationSummary[]): stri
   const pick = conversations.find((c) => c.id === last) ?? conversations.find((c) => !inNote(c));
   return pick ? `/c/${pick.id}` : "/chat";
 }
-type Filter = "all" | "home" | "note";
-const FILTERS: { key: Filter; label: string }[] = [{ key: "all", label: t("全部") }, { key: "home", label: t("随心聊") }, { key: "note", label: t("笔记里") }];
+type Filter = "all" | "home" | "note" | "trash";
+const FILTERS: { key: Filter; label: string }[] = [{ key: "all", label: t("全部") }, { key: "home", label: t("随心聊") }, { key: "note", label: t("笔记里") }, { key: "trash", label: t("回收站") }];
 
 export const noteTitle = (p: string) => p.split("/").pop()!.replace(/\.md$/i, "");
 /// 在笔记的助理面板里开始的对话（其余都算随心聊）
@@ -144,7 +144,7 @@ function ConversationList({ id, menu }: { id?: string; menu: ReactNode }) {
       <div className="notes-tabs convs-filter">
         {FILTERS.map((f) => <button key={f.key} className={filter === f.key ? "active" : ""} onClick={() => setFilter(f.key)}>{f.label}</button>)}
       </div>
-      <div className="convs-list">
+      {filter === "trash" ? <TrashList q={q} activeId={id} /> : <div className="convs-list">
         {loaded && conversations.length === 0 && <div className="notes-empty">{t("还没有对话")}</div>}
         {loaded && conversations.length > 0 && groups.length === 0 && <div className="notes-empty">{t("没有找到")}</div>}
         {groups.map((g) => (
@@ -164,8 +164,55 @@ function ConversationList({ id, menu }: { id?: string; menu: ReactNode }) {
             ))}
           </section>
         ))}
-      </div>
+      </div>}
     </aside>
+  );
+}
+
+/// 对话的回收站：笔记助理栏里多天没动过的对话自动放到这里（服务器 NOTE_CHAT_RETENTION_DAYS），内容都在，可以恢复或彻底删除
+function TrashList({ q, activeId }: { q: string; activeId?: string }) {
+  const [list, setList] = useState<ConversationSummary[] | null>(null);
+  const [days, setDays] = useState<number | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const confirm = useConfirm();
+  // 列表里的对话变了（恢复、别处有新消息）：重新取
+  const count = useStore((s) => s.conversations.length);
+  useEffect(() => {
+    let live = true;
+    API.trashedConversations().then((r) => { if (live) { setList(r.conversations); setDays(r.days); } }, (e) => live && setError(errorText(e)));
+    return () => { live = false; };
+  }, [count]);
+  const k = q.trim().toLowerCase();
+  const shown = (list ?? []).filter((c) => !k || `${c.title} ${c.preview ?? ""} ${c.subject?.path ?? ""}`.toLowerCase().includes(k));
+  const act = async (fn: () => Promise<unknown>, id: string) => {
+    try { await fn(); setList((l) => l?.filter((c) => c.id !== id) ?? null); } catch (e) { setError(errorText(e)); }
+  };
+  const remove = async (c: ConversationSummary) => {
+    if (!(await confirm.ask(t("删除这个对话？"), { body: t("对话里的附件和生成的文件也会一起删除，无法恢复。"), confirm: t("删除"), danger: true }))) return;
+    await act(() => API.remove(c.id), c.id);
+  };
+  return (
+    <div className="convs-list">
+      {days != null && days > 0 && <div className="convs-trash-hint">{t("笔记助理栏里 {n} 天没动过的对话会自动放到这里，内容都还在。点「恢复」回到对话列表，打开后再说话也会自动恢复。", { n: days })}</div>}
+      {error && <div className="notes-empty">{error}</div>}
+      {list && shown.length === 0 && <div className="notes-empty">{k ? t("没有找到") : t("回收站是空的")}</div>}
+      {shown.map((c) => (
+        <div key={c.id} className={`conv-item conv-trashed ${c.id === activeId ? "active" : ""}`}>
+          <Link href={`/c/${c.id}`} className="conv-trashed-main">
+            <div className="conv-title"><span>{c.title || t("新对话")}</span><small>{timeOf(c.updatedAt)}</small></div>
+            <div className="conv-preview">
+              {c.subject && <span className="conv-note">{c.subject.kind === "table" ? <Table2 size={11} /> : <FileText size={11} />}{noteTitle(c.subject.path)}</span>}
+              {c.preview}
+            </div>
+          </Link>
+          <div className="conv-trashed-actions">
+            <button className="btn ghost sm" onClick={() => void act(() => API.restore(c.id), c.id)}><RotateCcw size={13} />{t("恢复")}</button>
+            <button className="btn ghost sm danger-text" onClick={() => void remove(c)}><Trash2 size={13} />{t("彻底删除")}</button>
+          </div>
+        </div>
+      ))}
+      {confirm.node}
+    </div>
   );
 }
 

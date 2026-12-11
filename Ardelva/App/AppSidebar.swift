@@ -339,6 +339,7 @@ struct AppSidebar: View {
     @AppStorage("planTab") private var planTab = PlanTab.today
     @State private var newPage = false
     @State private var errorText: String?
+    @State private var deletingConversations: [UUID]?
 
     private var mode: SidebarMode { SidebarMode(item: selection) ?? storedMode }
 
@@ -366,6 +367,10 @@ struct AppSidebar: View {
         .listStyle(.sidebar)
         .safeAreaInset(edge: .top, spacing: 0) {
             SidebarModeSwitch(mode: mode, running: runner.busyConversationIDs.count, pick: pick)
+        }
+        .confirmDeleteConversations($deletingConversations) { ids in
+            // 删的是正在看的对话：换成新对话
+            if selection == .chats, let a = store.visibleConversationID, ids.contains(a) { openConversation(UUID()) }
         }
         // 账号和设置固定在左下角，不随列表滚动
         .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -419,7 +424,7 @@ struct AppSidebar: View {
         }
         Section {
             SidebarConversations(activeID: selection == .chats ? store.visibleConversationID : nil,
-                                 open: openConversation, showAll: showAllConversations)
+                                 open: openConversation, showAll: showAllConversations, deleting: $deletingConversations)
         }
     }
 
@@ -794,6 +799,8 @@ private struct SidebarConversations: View {
     @Environment(AppStore.self) private var store
     @Environment(AgentRunner.self) private var runner
     @Environment(RunWatch.self) private var watch
+    /// 右键「删除」的对话：确认框挂在整个侧栏上（AppSidebar），不挂在每一行上
+    @Binding var deleting: [UUID]?
 
     /// 侧栏里列出的对话个数（其余的在对话列表里）
     static let limit = 20
@@ -849,6 +856,9 @@ private struct SidebarConversations: View {
             case .conversation(let c):
                 SidebarConversationRow(conversation: c, running: runner.isBusy(in: c.id),
                                        unread: watch.unread.contains(c.id), active: c.id == activeID) { open(c.id) }
+                    .contextMenu {
+                        Button("删除", systemImage: "trash", role: .destructive) { deleting = [c.id] }
+                    }
             }
         }
         if !store.conversations.isEmpty {

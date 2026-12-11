@@ -68,6 +68,8 @@ struct NoteAgentSheet: View {
     /// 这个对话已经开始了（快捷指令收到输入框上方）。记成状态、不在 body 里读对话的消息：
     /// 回复生成中消息每来一小段都在变，读了整个面板连同标题栏都会跟着重画，看起来一闪一闪
     @State private var started = false
+    /// 要删的对话（这一个，或这篇的全部）
+    @State private var deleting: [UUID]?
 
     private var placeholder: String {
         if staging && material != nil { return String(localized: "可以补充要求（选填），或者直接点「开始」") }
@@ -118,6 +120,10 @@ struct NoteAgentSheet: View {
                 }
             }
         }
+        .confirmDeleteConversations($deleting) { ids in
+            // 删了正在看的对话：换成新对话
+            if ids.contains(convID) { convID = UUID() }
+        }
         .onChange(of: runner.isBusy(in: convID)) { _, busy in if !busy { answerFinished() } }
         .onChange(of: convID) { _, id in started = !(store.conversation(id)?.messages.isEmpty ?? true) }
         .onAppear {
@@ -150,7 +156,7 @@ struct NoteAgentSheet: View {
     /// 和网页一样：这篇的对话、新对话、关闭
     @ViewBuilder
     private func headerButtons(close: @escaping () -> Void) -> some View {
-        NoteConversationsMenu(subjectId: subjectId, path: path, convID: $convID)
+        NoteConversationsMenu(subjectId: subjectId, path: path, convID: $convID, started: started, deleting: $deleting)
         Button { convID = UUID() } label: { Image(systemName: "plus") }
             .accessibilityLabel("新对话")
         Button(action: close) { Image(systemName: "xmark") }
@@ -509,17 +515,33 @@ private struct NoteConversationsMenu: View {
     let subjectId: String
     let path: String
     @Binding var convID: UUID
+    /// 当前这个对话已经开始了（有消息，可以删）
+    let started: Bool
+    @Binding var deleting: [UUID]?
     @Environment(AppStore.self) private var store
 
     var body: some View {
-        let others = store.conversations
-            .filter { ($0.subject?.id == subjectId || $0.subject?.path == path) && $0.id != convID }
+        // 这篇的全部对话（含当前这个）
+        let all = store.conversations
+            .filter { $0.subject?.id == subjectId || $0.subject?.path == path || ($0.id == convID && started) }
             .sorted { $0.updatedAt > $1.updatedAt }
-        if !others.isEmpty {
+        let others = all.filter { $0.id != convID }
+        if !all.isEmpty {
             Menu {
-                Section("这篇的对话") {
-                    ForEach(others.prefix(10)) { c in
-                        Button(c.title) { convID = c.id }
+                if !others.isEmpty {
+                    Section("这篇的对话") {
+                        ForEach(others.prefix(10)) { c in
+                            Button(c.title) { convID = c.id }
+                        }
+                    }
+                }
+                // 从笔记里开的对话多半是一次性的：用完可以删掉
+                Section {
+                    if started {
+                        Button("删除这个对话", systemImage: "trash", role: .destructive) { deleting = [convID] }
+                    }
+                    if all.count > 1 {
+                        Button("删除这篇的全部对话", systemImage: "trash", role: .destructive) { deleting = all.map(\.id) }
                     }
                 }
             } label: { Image(systemName: "clock.arrow.circlepath") }

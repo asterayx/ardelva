@@ -192,25 +192,40 @@ struct ChatView: View {
                     .padding(.horizontal, 6)
             }
             HStack(alignment: .bottom, spacing: 8) {
-                attachMenu
+                // 「+」、思考强度、语音输入、发送 / 停止都在输入框里面
                 HStack(alignment: .bottom, spacing: 4) {
+                    attachMenu
+                        .padding(.leading, 4)
+                        .padding(.bottom, 3)
                     TextField(placeholder, text: $input, axis: .vertical)
                         .appFont(.body)
                         .lineLimit(1...6)
                         .focused($inputFocused)
+                        #if targetEnvironment(macCatalyst)
+                        // Mac：回车发送，Shift / Option + 回车换行（和网页一样）
+                        .onKeyPress(keys: [.return]) { press in
+                            if press.modifiers.contains(.shift) || press.modifiers.contains(.option) { return .ignored }
+                            if canSend { send() }
+                            return .handled
+                        }
+                        #endif
                         .padding(.vertical, 9)
-                        .padding(.leading, 14)
+                        .padding(.leading, 2)
                     if store.currentProvider?.supportsEffort == true {
                         effortMenu
                             .padding(.bottom, 3)
                     }
                     fieldTrailingButton
-                        .padding(.trailing, 4)
                         .padding(.bottom, 3)
+                    if host?.sendLabel == nil || isRunningHere {
+                        primaryButton
+                            .padding(.bottom, 3)
+                    }
                 }
+                .padding(.trailing, 4)
                 .background(Theme.composer, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
                 .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
-                primaryButton
+                if host?.sendLabel != nil && !isRunningHere { primaryButton }
             }
         }
         .padding(.horizontal, 12)
@@ -223,9 +238,25 @@ struct ChatView: View {
         Menu {
             Button("照片", systemImage: "photo.on.rectangle") { showPhotoPicker = true }
             Button("文件（Word、Excel、PPT、PDF…）", systemImage: "doc") { showFileImporter = true }
+            Divider()
+            Button("语音对话", systemImage: "waveform") {
+                if speech.isRecording { speech.stop() }
+                tts.stop()
+                showVoice = true
+            }
+            .disabled(speech.isTranscribing || isRunningHere)
         } label: {
-            CircleIcon(systemName: "plus", style: .quiet)
+            Image(systemName: "plus")
+                .font(.system(size: 17, weight: .regular))
+                .foregroundStyle(Theme.secondaryInk)
+                .frame(width: 30, height: 30)
+                .contentShape(Rectangle())
         }
+        .menuOrder(.fixed)
+        // Mac 上菜单默认画成带边框和下拉箭头的按钮，这里只要图标
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
         .accessibilityLabel("添加附件")
         .disabled(isRunningHere && !willQueue)
     }
@@ -256,6 +287,10 @@ struct ChatView: View {
                 .contentShape(Rectangle())
         }
         .menuOrder(.fixed)
+        // Mac 上菜单默认画成带边框和下拉箭头的按钮，这里只要图标
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
         .accessibilityLabel("思考强度：\(effort.label)")
     }
 
@@ -282,7 +317,8 @@ struct ChatView: View {
         }
     }
 
-    /// 输入框右边的主按钮：发送 / 插话 / 停止 / 语音对话
+    /// 主按钮：发送 / 插话 / 停止（在输入框里最右边；带自定义文字的发送按钮放在输入框外）。
+    /// 语音对话在「+」菜单里
     @ViewBuilder
     private var primaryButton: some View {
         if let label = host?.sendLabel, !isRunningHere {
@@ -299,25 +335,17 @@ struct ChatView: View {
             .disabled(!canSend)
         } else if hasDraft && (!isRunningHere || willQueue) {
             Button(action: send) {
-                CircleIcon(systemName: "arrow.up", style: canSend ? .prominent : .disabled)
+                CircleIcon(systemName: "arrow.up", style: canSend ? .prominent : .disabled, size: 30)
             }
+            .buttonStyle(.plain)
             .disabled(!canSend)
             .accessibilityLabel(willQueue ? LocalizedStringKey("插话（助理下一步会看到）") : LocalizedStringKey("发送"))
         } else if isRunningHere {
             Button { runner.stop(conversationID) } label: {
-                CircleIcon(systemName: "stop.fill", style: .ink)
+                CircleIcon(systemName: "stop.fill", style: .ink, size: 30)
             }
+            .buttonStyle(.plain)
             .accessibilityLabel("停止")
-        } else {
-            Button {
-                if speech.isRecording { speech.stop() }
-                tts.stop()
-                showVoice = true
-            } label: {
-                CircleIcon(systemName: "waveform", style: .quiet)
-            }
-            .disabled(speech.isTranscribing)
-            .accessibilityLabel("语音对话")
         }
     }
 
@@ -463,10 +491,13 @@ struct ChatView: View {
         switch result {
         case .success(let urls):
             processing += urls.count
+            // Mac（沙盒）上选中的文件要在回调里就开始访问，晚了可能已经没有权限读
+            let scoped = urls.map { $0.startAccessingSecurityScopedResource() }
             Task {
-                for url in urls {
+                for (url, ok) in zip(urls, scoped) {
                     do { pending.append(try await AttachmentStore.importFile(url, parse: false)) }
-                    catch { errorText = error.localizedDescription }
+                    catch { errorText = String(localized: "「\(url.lastPathComponent)」添加失败：\(error.localizedDescription)") }
+                    if ok { url.stopAccessingSecurityScopedResource() }
                     processing -= 1
                 }
             }
@@ -481,12 +512,13 @@ struct CircleIcon: View {
     enum Style { case prominent, ink, quiet, disabled }
     let systemName: String
     var style: Style = .quiet
+    var size: CGFloat = 36
 
     var body: some View {
         Image(systemName: systemName)
-            .font(.system(size: 15, weight: .semibold))
+            .font(.system(size: size * 15 / 36, weight: .semibold))
             .foregroundStyle(foreground)
-            .frame(width: 36, height: 36)
+            .frame(width: size, height: size)
             .background(background, in: Circle())
             .overlay {
                 if style == .quiet { Circle().strokeBorder(Theme.hairline, lineWidth: 0.5) }

@@ -137,6 +137,18 @@ struct CloudConversationSummary: Decodable {
     var run: CloudRunRecord?
 }
 
+/// GET /api/conversations?trashed=1：对话的回收站（笔记助理栏里多天没动过的对话自动放进来，内容都在）
+struct CloudTrashedConversations: Decodable {
+    /// 多少天没动过就放进来（服务器 NOTE_CHAT_RETENTION_DAYS；0 = 不自动清理）
+    var days: Int
+    var conversations: [CloudConversationSummary]
+}
+
+/// PATCH /api/conversations/:id
+struct CloudConversationPatch: Encodable {
+    var trashed: Bool
+}
+
 /// GET /api/conversations/:id
 struct CloudConversationDetail: Decodable {
     var conversation: CloudConversation

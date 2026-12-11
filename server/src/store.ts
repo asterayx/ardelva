@@ -33,6 +33,8 @@ export class Store {
     try { this.sql.exec("ALTER TABLE devices ADD COLUMN session_id TEXT"); } catch { /* 已有这一列 */ }
     // 对话关联的对象（JSON：ConversationSubject）
     try { this.sql.exec("ALTER TABLE conversations ADD COLUMN subject TEXT"); } catch { /* 已有这一列 */ }
+    // 放进回收站的时间（自动清理的笔记助理对话）：列表里不显示，内容都还在，可以恢复
+    try { this.sql.exec("ALTER TABLE conversations ADD COLUMN trashed INTEGER"); } catch { /* 已有这一列 */ }
   }
 
   // MARK: 键值
@@ -99,14 +101,22 @@ export class Store {
   private convRow(r: any): Conversation {
     const c: Conversation = { id: r.id, title: r.title, createdAt: r.created, updatedAt: r.updated };
     if (r.subject) { try { c.subject = JSON.parse(r.subject); } catch { /* 坏数据忽略 */ } }
+    if (r.trashed != null) c.trashedAt = r.trashed;
     return c;
   }
-  conversations(): Conversation[] {
-    return this.sql.exec<any>("SELECT id, title, created, updated, subject FROM conversations ORDER BY updated DESC").toArray().map((r) => this.convRow(r));
+  /// 对话列表：默认不含回收站里的；trashed = true 只列回收站里的
+  conversations(opts: { trashed?: boolean } = {}): Conversation[] {
+    const where = opts.trashed ? "WHERE trashed IS NOT NULL" : "WHERE trashed IS NULL";
+    return this.sql.exec<any>(`SELECT id, title, created, updated, subject, trashed FROM conversations ${where} ORDER BY updated DESC`).toArray().map((r) => this.convRow(r));
   }
+  /// 单个对话（在不在回收站都能取到：链接、关联笔记等照常能打开）
   conversation(id: string): Conversation | null {
-    const rows = this.sql.exec<any>("SELECT id, title, created, updated, subject FROM conversations WHERE id = ?", id).toArray();
+    const rows = this.sql.exec<any>("SELECT id, title, created, updated, subject, trashed FROM conversations WHERE id = ?", id).toArray();
     return rows.length ? this.convRow(rows[0]) : null;
+  }
+  /// 放进回收站（at）或拿出来（null）
+  setConversationTrashed(id: string, at: number | null) {
+    this.sql.exec("UPDATE conversations SET trashed = ? WHERE id = ?", at, id);
   }
   createConversation(id: string, title = "新对话", subject?: ConversationSubject | null): Conversation {
     const now = Date.now();

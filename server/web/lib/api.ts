@@ -145,6 +145,9 @@ export const API = {
   createConversation: (id: string, title?: string) => api<Conversation>("POST", "/conversations", { id, title }),
   rename: (id: string, title: string) => api("PATCH", `/conversations/${id}`, { title }),
   remove: (id: string) => api("DELETE", `/conversations/${id}`),
+  /// 回收站：自动清理的笔记助理对话（列表里看不见，内容都在）
+  trashedConversations: () => api<{ days: number; conversations: ConversationSummary[] }>("GET", "/conversations?trashed=1"),
+  restore: (id: string) => api("PATCH", `/conversations/${id}`, { trashed: false }),
   /// 发消息：网络出错（手机 Safari 复用了已经断开的连接时报「Load failed」、回应在路上丢了、20 秒没回应）自动重发两次。
   /// 消息 id 不变，服务器已经收到过的同一条不会重复处理
   send: async (id: string, message: ChatMessage) => {

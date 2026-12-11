@@ -231,7 +231,11 @@ export interface MessageContext {
   table?: { id: string; name: string; view?: string | null; rows?: string[] | null } | null;
 }
 
-export interface Conversation { id: string; title: string; createdAt: number; updatedAt: number; subject?: ConversationSubject | null }
+export interface Conversation {
+  id: string; title: string; createdAt: number; updatedAt: number; subject?: ConversationSubject | null;
+  /// 放进回收站的时间（自动清理的笔记助理对话）；不在回收站时没有
+  trashedAt?: number | null;
+}
 
 export const newMessage = (role: Role, init: Partial<ChatMessage> = {}): ChatMessage => ({
   id: crypto.randomUUID().toUpperCase(),

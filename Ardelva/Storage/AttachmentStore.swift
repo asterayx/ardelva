@@ -47,6 +47,8 @@ enum AttachmentStore {
 
     private static func write(_ data: Data, ext: String) throws -> String {
         let stored = "\(UUID().uuidString).\(ext)"
+        // 目录建不出来时（例如 Mac 上 App Group 容器不让写）报出真实原因，而不是「文件夹 xxx.docx 不存在」
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         try data.write(to: fileURL(stored), options: .atomic)
         return stored
     }

@@ -108,6 +108,12 @@ export class Runner {
       return { ok: true, queued: true };
     }
     let conv = this.store.conversation(convId);
+    // 回收站里的对话又说话了：拿出来，各端重新列出
+    if (conv?.trashedAt != null) {
+      this.store.setConversationTrashed(convId, null);
+      conv = this.store.conversation(convId)!;
+      this.h.emit({ type: "conversation", conversation: conv });
+    }
     if (!conv) {
       const n = user.context?.note;
       const tb = user.context?.table;

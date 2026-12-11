@@ -139,6 +139,7 @@
 "「%@」有密码保护，请先解除密码。" = "\"%@\" is password-protected. Remove the password first.";
 "「%@」朗读失败，已改用系统声音：%@" = "Read-aloud with \"%1$@\" failed, switched to the system voice: %2$@";
 "「%@」没能导入：%@" = "Couldn't import “%@”: %@";
+"「%@」添加失败：%@" = "Couldn't add “%@”: %@";
 "「%@」的图标" = "Icon for “%@”";
 "「%@」的录音已暂停，回到 Ardelva 点「继续录音」。" = "Recording of “%@” is paused. Go back to Ardelva and tap Resume recording.";
 "「%@」识别失败：%@" = "Transcription with \"%1$@\" failed: %2$@";
@@ -384,8 +385,12 @@
 "删除模板「%@」？" = "Delete the template \"%@\"?";
 "删除记忆" = "Delete memory";
 "删除这一次和以后所有" = "Delete this and all future events";
+"删除这个对话" = "Delete this chat";
+"删除这个对话？" = "Delete this chat?";
 "删除这个日程？" = "Delete this event?";
 "删除这条记忆" = "Delete this memory";
+"删除这篇的全部 %lld 个对话？" = "Delete all %lld chats about this note?";
+"删除这篇的全部对话" = "Delete all chats about this note";
 "删除附件" = "Delete attachment";
 "删除：%@" = "Delete: %@";
 "别名 · %@" = "Alias · %@";
@@ -575,6 +580,7 @@
 "对话交给服务器上的 Agent 处理：手机锁屏或切到其他 App 时任务也会继续运行，完成后推送通知。日历、提醒事项、定位、剪贴板等只有手机能做的操作，会在需要时交给手机执行（打开 App 时自动处理，需要确认的会弹出确认框）。密钥加密保存在服务器上，任何设备都读不回来。" = "Chats are handled by the agent on the server: tasks keep running when your phone is locked or you switch to another app, and you get a notification when they finish. Things only the phone can do, like calendar, reminders, location and clipboard, are handed to the phone when needed (handled automatically when you open the app; anything that needs confirmation shows a prompt). Keys are stored encrypted on the server and can't be read back by any device.";
 "对话列表" = "Chat list";
 "对话片段" = "Chat passages";
+"对话里的附件和生成的文件也会一起删除，无法恢复。" = "Attachments and generated files in this chat will be deleted too. This can't be undone.";
 "导入" = "Import";
 "导入了 %lld 篇笔记、%lld 个文件" = "Imported %lld notes and %lld files";
 "导入了 %lld 篇笔记、%lld 个文件，跳过 %lld 个" = "Imported %lld notes and %lld files, skipped %lld";
@@ -1238,6 +1244,7 @@
 "端口（SSL）" = "Port (SSL)";
 "笔记" = "Notes";
 "笔记会和网页、其他设备同步。" = "Notes sync with the web and your other devices.";
+"笔记助理栏里 %lld 天没动过的对话会自动放到这里，内容都还在。点「恢复」回到对话列表，打开后再说话也会自动恢复。" = "Chats from a note's assistant panel that haven't been used for %lld days are moved here automatically. Nothing is lost: restore one to put it back in your chats, or just send a new message in it.";
 "笔记同步失败：%@" = "Notes sync failed: %@";
 "笔记在这期间变了，请回助理再写一次" = "The note changed in the meantime. Go back to the assistant and write it again.";
 "笔记设置" = "Notes settings";
