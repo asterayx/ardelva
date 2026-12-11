@@ -245,6 +245,10 @@ struct ChatView: View {
                 .contentShape(Rectangle())
         }
         .menuOrder(.fixed)
+        // Mac 上菜单默认画成带边框和下拉箭头的按钮，这里只要图标
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
         .accessibilityLabel("添加附件")
         .disabled(isRunningHere && !willQueue)
     }
@@ -275,6 +279,10 @@ struct ChatView: View {
                 .contentShape(Rectangle())
         }
         .menuOrder(.fixed)
+        // Mac 上菜单默认画成带边框和下拉箭头的按钮，这里只要图标
+        .menuStyle(.button)
+        .buttonStyle(.plain)
+        .menuIndicator(.hidden)
         .accessibilityLabel("思考强度：\(effort.label)")
     }
 
