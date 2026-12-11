@@ -792,6 +792,7 @@ struct NoteDetailView: View {
                     Button("插入模板", systemImage: "doc.on.doc") { save(); pickTemplate = true }
                     Button("快速打开", systemImage: "doc.text.magnifyingglass") { save(); showQuickOpen = true }
                     Button("反向链接", systemImage: "link") { save(); showBacklinks = true }
+                    Button("复制全文", systemImage: "doc.on.clipboard") { save(); copyAll() }
                     if notes.cloudAPI != nil {
                         Button("历史版本", systemImage: "clock.arrow.circlepath") { save(); showHistory = true }
                     }
@@ -1066,6 +1067,13 @@ struct NoteDetailView: View {
     private var defaultTemplate: (name: String, content: String)? {
         let s = NoteTemplates.settings(store.settings)
         return (NoteTemplates.defaults + NoteTemplates.defaultsEn).first { NotePaths.key(NoteTemplates.templatePath(s, $0.name)) == NotePaths.key(path) }
+    }
+
+    /// 复制全文：不含开头的属性块
+    private func copyAll() {
+        let body = (text as NSString).substring(from: min(NotePaths.bodyStart(text), (text as NSString).length))
+        UIPasteboard.general.string = String(body.drop(while: \.isWhitespace))
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
     }
 
     private func save() {

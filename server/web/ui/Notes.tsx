@@ -16,9 +16,9 @@ import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, openAttachmen
 import { HtmlCard, HtmlViewer, isHtmlFile } from "./HtmlPreview";
 import { saveBlob } from "../lib/api";
 import { PdfExportsAPI, floatTip, usePdfExports, type PdfExport } from "../lib/pdfExports";
-import { Modal, TopBar, errorText, formatSize, formatTime, useConfirm } from "./common";
+import { Modal, TopBar, errorText, formatSize, formatTime, toast, useConfirm } from "./common";
 import { NoteEditor, type EditorHandle, type SaveState } from "./notes/NoteEditor";
-import { readingSelect } from "./notes/readingSelect";
+import { bodyRange, readingSelect } from "./notes/readingSelect";
 import { ChangePreview, type ChangeRequest } from "./notes/ChangePreview";
 import { anchorLabel, captureAnchor, placeText, resolveAnchor, unwrapAnswer, type NoteAnchor } from "../lib/noteAnchor";
 import { MeetingBar, RecordingPill } from "./notes/Meeting";
@@ -110,16 +110,25 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const [jump, setJump] = useState<{ id: string; sub: string; n: number } | null>(null);
   const [outline, setOutline] = useState<{ items: OutlineItem[]; active: number }>({ items: [], active: -1 });
   const [showOutline, setShowOutline] = useState(() => localStorage.getItem(OUTLINE_KEY) !== "0");
-  // 阅读模式：同一个编辑器，只是不能改（点到哪里都不露出原文，连续双击扩大选区：词 → 句 → 段 → 全文）
+  // 阅读模式：同一个编辑器，只是不能改（点到哪里都不露出原文）。两种模式都可以连续双击扩大选区：词 → 段 → 全文
   const [reading, setReading] = useState(false);
   useEffect(() => {
     const off = readingSelect(() => editor.current?.view ?? null);
-    // 只读时编辑器拿不到焦点，⌘C 自己复制选中的部分
+    // 只读时编辑器拿不到焦点：⌘A 选正文，⌘C 自己复制选中的部分
     const onKey = (e: KeyboardEvent) => {
       const view = editor.current?.view;
-      if (!view || !view.state.readOnly || !(e.metaKey || e.ctrlKey) || e.key.toLowerCase() !== "c") return;
+      const key = e.key.toLowerCase();
+      if (!view || !view.state.readOnly || !(e.metaKey || e.ctrlKey) || (key !== "c" && key !== "a")) return;
+      const active = document.activeElement as HTMLElement | null;
+      if ((active && /^(INPUT|TEXTAREA)$/.test(active.tagName)) || (active?.isContentEditable && !view.dom.contains(active))) return;
+      if (key === "a") {
+        e.preventDefault();
+        const r = bodyRange(view);
+        view.dispatch({ selection: { anchor: r.from, head: r.to } });
+        return;
+      }
       const r = view.state.selection.main;
-      if (r.empty || (document.activeElement && /^(INPUT|TEXTAREA)$/.test(document.activeElement.tagName))) return;
+      if (r.empty) return;
       e.preventDefault();
       void navigator.clipboard.writeText(view.state.sliceDoc(r.from, r.to));
     };
@@ -387,6 +396,16 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     setPendingLine(n.id, t.line);
     open(n);
   };
+  // 复制全文（不含开头的属性），用编辑器里的最新内容
+  const copyAll = async () => {
+    const view = editor.current?.view;
+    if (!view) return;
+    const r = bodyRange(view);
+    try {
+      await navigator.clipboard.writeText(view.state.sliceDoc(r.from, r.to).replace(/^\s+/, ""));
+      toast(t("已复制全文"));
+    } catch (e) { toast(errorText(e)); }
+  };
   const commands = (): Command[] => {
     const list: Command[] = [
       { id: "switch", label: t("快速打开笔记"), hint: keys("⌘O"), icon: <Search size={15} />, run: () => setPalette("switch") },
@@ -418,6 +437,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             v.scrollDOM.scrollTop = 0;
             setTimeout(() => window.dispatchEvent(new Event(PROPS_OPEN_EVENT)), 0);
           } },
+          { id: "copyall", label: t("复制全文"), icon: <Copy size={15} />, run: () => void copyAll() },
           { id: "copylink", label: t("复制这篇的 [[链接]]"), icon: <Copy size={15} />, run: () => void navigator.clipboard?.writeText(`[[${baseName(note.path)}]]`) },
           { id: "history", label: t("历史版本"), icon: <History size={15} />, run: () => setHistory(note) },
           { id: "download", label: t("下载 .md"), icon: <Download size={15} />, run: () => { void NotesAPI.read(note.id).then((r) => saveBlob(new Blob([r.content ?? ""], { type: "text/markdown" }), note.path.split("/").pop()!)); } },
@@ -510,6 +530,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             {note && <NoteMenu note={note} pdf={pdfJob} onExport={(force) => void runExport(note, force)}
               onRename={() => treeActions.rename(note)}
               onHistory={() => setHistory(note)}
+              onCopyAll={() => void copyAll()}
               onMove={() => treeActions.moveTo(note)}
               onReset={defaultTemplateOf(note) ? () => void resetTemplate(note) : undefined}
               onDelete={() => treeActions.remove(note)} />}
@@ -593,13 +614,14 @@ function PdfBadge({ job }: { job: PdfExport }) {
   return null;
 }
 
-function NoteMenu({ note, pdf, onExport, onRename, onHistory, onMove, onReset, onDelete }: { note: NoteMeta; pdf?: PdfExport; onExport: (force?: boolean) => void; onRename: () => void; onHistory: () => void; onMove: () => void; onReset?: () => void; onDelete: () => void }) {
+function NoteMenu({ note, pdf, onExport, onRename, onHistory, onCopyAll, onMove, onReset, onDelete }: { note: NoteMeta; pdf?: PdfExport; onExport: (force?: boolean) => void; onRename: () => void; onHistory: () => void; onCopyAll: () => void; onMove: () => void; onReset?: () => void; onDelete: () => void }) {
   const md = note.kind === "md";
   return <RowMenu items={[
     { label: t("重命名"), icon: Pencil, run: onRename },
     ...(md ? [{ label: t("图标…"), icon: Smile, run: () => treeActions.setIcon(note) }] : []),
     { label: t("移动到…"), icon: FolderInput, run: onMove },
     ...(md ? [
+      { label: t("复制全文"), icon: Copy, run: onCopyAll },
       { label: t("历史版本"), icon: History, run: onHistory },
       ...(onReset ? [{ label: t("恢复成默认模板"), icon: RotateCcw, run: onReset }] : []),
       ...pdfItems(pdf, onExport),

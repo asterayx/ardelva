@@ -29,6 +29,7 @@
 "笔记（最外层）" = "Notes (top level)";
 "分享" = "Share";
 "反向链接" = "Backlinks";
+"复制全文" = "Copy All Text";
 "删除附件" = "Delete attachment";
 "更多操作" = "More actions";
 "文件夹里的全部内容都会删除。" = "Everything in the folder will be deleted.";

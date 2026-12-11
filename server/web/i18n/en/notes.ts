@@ -198,6 +198,8 @@ export const notes: Record<string, string> = {
   "设置到期日（光标所在的待办）": "Set due date (task at cursor)",
   "开始会议记录（录音、转写、整理笔记）": "Start meeting notes (record, transcribe, tidy up notes)",
   "复制这篇的 [[链接]]": "Copy [[link]] to this note",
+  "复制全文": "Copy all text",
+  "已复制全文": "Copied all text",
   "历史版本": "Version history",
   "下载 .md": "Download .md",
   "重命名": "Rename",
