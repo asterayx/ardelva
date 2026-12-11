@@ -676,6 +676,8 @@ struct MemorySettingsView: View {
     @Environment(AppStore.self) private var store
     @Environment(MemoryManager.self) private var memory
     @State private var confirmWipe: WipeTarget?
+    @State private var fixWrong = ""
+    @State private var fixRight = ""
 
     enum WipeTarget: String, Identifiable {
         case memories, knowledge
@@ -778,6 +780,8 @@ struct MemorySettingsView: View {
                 Text("从记忆里提取人名、地名、公司和专业术语等词，识别时交给语音服务，减少同音字错误。系统识别用 contextualStrings，OpenAI 兼容接口用 prompt，Deepgram 用 keyterm。记忆有变化时会自动更新。").appFont(.footnote)
             }
 
+            speechFixSection
+
             Section {
                 Button("清空所有记忆", role: .destructive) { confirmWipe = .memories }
                 Button("清空资料索引", role: .destructive) { confirmWipe = .knowledge }
@@ -789,6 +793,40 @@ struct MemorySettingsView: View {
             Button(t == .memories ? LocalizedStringKey("清空所有记忆") : LocalizedStringKey("清空资料索引"), role: .destructive) {
                 Task { await memory.wipe(memories: t == .memories, knowledge: t == .knowledge) }
             }
+        }
+    }
+
+    /// 语音识别纠错表（和网页记忆页一致）：查看、左滑删除、手动添加
+    private var speechFixSection: some View {
+        Section {
+            if memory.speechFixes.isEmpty {
+                Text("还没有纠错。").foregroundStyle(.secondary)
+            }
+            ForEach(memory.speechFixes) { f in
+                Text("「\(f.wrong)」→「\(f.right)」")
+                    .swipeActions {
+                        Button("删除", role: .destructive) { Task { await memory.removeSpeechFix(f) } }
+                    }
+            }
+            HStack {
+                TextField("识别错的写法", text: $fixWrong)
+                TextField("正确写法", text: $fixRight)
+                    .onSubmit(addFix)
+                Button("添加", action: addFix)
+                    .disabled(fixWrong.trimmingCharacters(in: .whitespaces).isEmpty || fixRight.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+        } header: {
+            Text("语音识别纠错").appFont(.footnote)
+        } footer: {
+            Text("会议转写时把左边的写法直接换成右边的，整理纪要时也会参考。在助理侧栏里说「安德瓦 → Ardelva」这样的纠正，会自动记下，先出现在记忆的等待确认里。").appFont(.footnote)
+        }
+    }
+
+    private func addFix() {
+        let w = fixWrong.trimmingCharacters(in: .whitespaces), r = fixRight.trimmingCharacters(in: .whitespaces)
+        guard !w.isEmpty, !r.isEmpty else { return }
+        Task {
+            if await memory.addSpeechFix(wrong: w, right: r) { fixWrong = ""; fixRight = "" }
         }
     }
 

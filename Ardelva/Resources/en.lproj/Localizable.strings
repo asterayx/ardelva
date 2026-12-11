@@ -128,6 +128,7 @@
 "⋯ %lld 行没变" = "⋯ %lld unchanged lines";
 "、" = ", ";
 "。%@" = ". %@";
+"「%@」→「%@」" = "\"%@\" → \"%@\"";
 "「%@」不是 UTF-8 文本，没有同步" = "\"%@\" isn't UTF-8 text and wasn't synced";
 "「%@」不是云端语音识别服务" = "\"%@\" is not a cloud speech recognition service";
 "「%@」在别处也改了同一处，你的版本另存为「%@」" = "\"%@\" was changed in the same place elsewhere; your version was saved as \"%@\"";
@@ -254,6 +255,7 @@
 "会议笔记不见了" = "The meeting notes are missing";
 "会议笔记还没同步下来，下拉刷新后再试" = "The meeting notes haven't synced yet. Pull to refresh and try again.";
 "会议记录需要云端" = "Meeting notes need the cloud";
+"会议转写时把左边的写法直接换成右边的，整理纪要时也会参考。在助理侧栏里说「安德瓦 → Ardelva」这样的纠正，会自动记下，先出现在记忆的等待确认里。" = "In meeting transcripts the form on the left is replaced with the one on the right, and minutes take them into account too. Corrections you tell the assistant in the sidebar, like \"Andeva → Ardelva\", are noted automatically and show up first under Awaiting review in Memory.";
 "会议软件在用回声消除，这里就不开了；外放时漏进麦克风的对方说话会在转写时去掉" = "The meeting app is using echo cancellation, so it's off here. On speakers, the other side's voice picked up by the mic will be removed when transcribing";
 "会附加到系统提示词中，例如你的称呼、所在城市、回答风格等。" = "Added to the system prompt, e.g. how to address you, your city, or the answer style you like.";
 "估算路程" = "Estimate travel time";
@@ -1050,6 +1052,7 @@
 "正文颜色" = "Body text";
 "正文（中文）" = "Body (CJK)";
 "正文（西文）" = "Body (Latin)";
+"正确写法" = "Correct form";
 "步数" = "Steps";
 "每 %lld 分钟" = "Every %lld minutes";
 "每 %lld 天" = "Every %lld days";
@@ -1363,6 +1366,7 @@
 "访问令牌" = "Access token";
 "访问令牌（可选，作为 Bearer 发送）" = "Access token (optional, sent as Bearer)";
 "识别中…" = "Transcribing…";
+"识别错的写法" = "Misrecognized as";
 "译成" = "Translate to";
 "译文" = "Translation";
 "试听" = "Preview";
@@ -1375,6 +1379,7 @@
 "语音识别" = "Speech recognition";
 "语音识别暂时不可用。" = "Speech recognition is unavailable right now.";
 "语音识别暂时不可用，请检查网络或在系统设置中下载听写语言。" = "Speech recognition is unavailable right now. Check your network or download the dictation language in system Settings.";
+"语音识别纠错" = "Speech recognition fixes";
 "语音识别连续出错，正在重试…" = "Speech recognition keeps failing, retrying…";
 "语音输入" = "Voice input";
 "说吧，说完停一下就会发送" = "Go ahead. Pause when you're done and it'll be sent";
@@ -1463,6 +1468,7 @@
 "还没有生成" = "Not generated yet";
 "还没有笔记" = "No notes yet";
 "还没有笔记引用这个附件。在笔记里写 [[%@]] 或 ![[%@]] 就会出现在这里。" = "No notes reference this attachment yet. Write [[%@]] or ![[%@]] in a note and it will show up here.";
+"还没有纠错。" = "No fixes yet.";
 "还没有表格" = "No tables yet";
 "还没有运行记录" = "No runs yet";
 "这一列右对齐" = "Align column right";

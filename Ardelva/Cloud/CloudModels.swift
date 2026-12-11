@@ -420,6 +420,13 @@ struct CloudMemoryLogEntry: Decodable {
     }
 }
 
+/// 语音识别纠错：识别常把 right 写成 wrong，会议转写时直接替换（服务器 src/memory/model.ts SpeechFix）
+struct SpeechFix: Codable, Hashable, Identifiable {
+    var wrong: String
+    var right: String
+    var id: String { wrong }
+}
+
 /// GET /api/memory
 struct CloudMemoryState: Decodable {
     var memories: [CloudMemoryItem]?
@@ -428,6 +435,8 @@ struct CloudMemoryState: Decodable {
     var conversationChunks: Int?
     var indexed: JSONValue?
     var vocabulary: [String]?
+    /// 确认过的语音识别纠错（旧服务器没有）
+    var speechFixes: [SpeechFix]?
     var status: String?
     var lastError: String?
     /// 服务端上次定期整理的时间

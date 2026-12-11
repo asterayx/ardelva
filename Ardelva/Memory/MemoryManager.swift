@@ -15,6 +15,8 @@ final class MemoryManager {
     private(set) var conversationChunks = 0
     /// 语音识别热词（服务器从记忆中提取的专有名词）
     private(set) var speechVocabulary: [String] = []
+    /// 确认过的语音识别纠错（会议转写时直接替换）
+    private(set) var speechFixes: [SpeechFix] = []
     var status: String?
     var lastError: String?
 
@@ -52,6 +54,7 @@ final class MemoryManager {
         documents = []
         conversationChunks = 0
         speechVocabulary = []
+        speechFixes = []
         indexedRatio = "—"
         lastConsolidation = nil
         knowledgeStats = nil
@@ -75,6 +78,7 @@ final class MemoryManager {
             coreChars = s.coreChars
             migration = s.migration
             speechVocabulary = s.vocabulary ?? []
+            speechFixes = s.speechFixes ?? []
             status = s.status
             lastError = s.lastError
         } catch {
@@ -140,6 +144,16 @@ final class MemoryManager {
             lastError = String(localized: "读取云端修改记录失败：\(error.localizedDescription)")
             return []
         }
+    }
+
+    /// 手动添加一条语音识别纠错（直接算确认过）
+    @discardableResult
+    func addSpeechFix(wrong: String, right: String) async -> Bool {
+        await cloudCall("POST", "/memory/speech-fixes", body: SpeechFix(wrong: wrong, right: right))
+    }
+
+    func removeSpeechFix(_ f: SpeechFix) async {
+        await cloudCall("DELETE", "/memory/speech-fixes/\(CloudAPI.segment(f.wrong))")
     }
 
     func approve(_ p: PendingOp) async {

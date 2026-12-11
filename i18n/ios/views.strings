@@ -176,6 +176,12 @@
 "用记忆提升语音识别准确率" = "Use memory to improve speech recognition";
 "记忆热词 · %lld 个" = "Memory keywords · %lld";
 "还没有生成" = "Not generated yet";
+"语音识别纠错" = "Speech recognition fixes";
+"还没有纠错。" = "No fixes yet.";
+"「%@」→「%@」" = "\"%@\" → \"%@\"";
+"识别错的写法" = "Misrecognized as";
+"正确写法" = "Correct form";
+"会议转写时把左边的写法直接换成右边的，整理纪要时也会参考。在助理侧栏里说「安德瓦 → Ardelva」这样的纠正，会自动记下，先出现在记忆的等待确认里。" = "In meeting transcripts the form on the left is replaced with the one on the right, and minutes take them into account too. Corrections you tell the assistant in the sidebar, like \"Andeva → Ardelva\", are noted automatically and show up first under Awaiting review in Memory.";
 "重新生成热词" = "Regenerate keywords";
 "自定义热词，用逗号或换行分隔" = "Custom keywords, separated by commas or new lines";
 "语音识别" = "Speech recognition";
