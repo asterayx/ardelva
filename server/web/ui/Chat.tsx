@@ -420,7 +420,9 @@ function ApprovalCard({ convId, p }: { convId: string; p: PendingCall }) {
   return (
     <div className="call-card">
       <h4><ShieldCheck size={17} strokeWidth={1.75} />{t("允许{tool}？", { tool: toolTitle(p.name) })}</h4>
-      <div className="hint">{t("助理想执行下面的操作，需要你确认。")}</div>
+      <div className="hint">{p.deviceId && p.deviceId !== sync.sessionId
+        ? (p.deviceName ? t("已请你在「{device}」上确认，也可以在这里处理。", { device: p.deviceName }) : t("已请你在另一台设备上确认，也可以在这里处理。"))
+        : t("助理想执行下面的操作，需要你确认。")}</div>
       {p.detail && <div className="detail">{p.detail}</div>}
       <div className="actions">
         <button className="btn" disabled={busy} onClick={() => answer(false)}>{t("拒绝")}</button>

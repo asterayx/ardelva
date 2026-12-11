@@ -117,6 +117,7 @@ export class UserAgent extends DurableObject<Env> {
       hasClients: () => this.ctx.getWebSockets().length > 0,
       isOnline: (id) => this.ctx.getWebSockets(`s:${id}`).length > 0,
       pickDevice: (tool, origin) => this.pickDevice(tool, origin),
+      deviceName: (id) => this.sessions.get(id)?.name ?? null,
       push: (convId, kind, title, body, deviceId) => { this.ctx.waitUntil(this.push(convId, kind, title, body, deviceId)); },
       schedule: () => this.schedule(),
       extraTools: () => [...this.tasks.tools(), ...this.notes.tools(), ...this.tables.tools(), ...this.skills.tools(), ...this.calendar.tools(), ...this.mail.tools()],
@@ -1126,6 +1127,9 @@ export class UserAgent extends DurableObject<Env> {
 
   async webSocketClose(ws: WebSocket, code: number) {
     try { ws.close(code, "bye"); } catch { /* 已关闭 */ }
+    // 这台设备没有别的连接了：交给它的确认让其他设备接手
+    const sid = this.ctx.getTags(ws).find((t) => t.startsWith("s:"))?.slice(2);
+    if (sid && !this.ctx.getWebSockets(`s:${sid}`).some((w) => w !== ws && w.readyState === WebSocket.OPEN)) this.runner.releaseApprovals(sid);
   }
 
   async webSocketError() { /* 忽略，客户端会重连 */ }

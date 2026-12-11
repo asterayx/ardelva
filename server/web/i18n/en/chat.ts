@@ -50,6 +50,8 @@ export const chat: Record<string, string> = {
   "发送": "Send",
   "发送（Enter）": "Send (Enter)",
   "{label}（Enter）": "{label} (Enter)",
+  "已请你在「{device}」上确认，也可以在这里处理。": "You were asked to confirm on \"{device}\"; you can also handle it here.",
+  "已请你在另一台设备上确认，也可以在这里处理。": "You were asked to confirm on another device; you can also handle it here.",
   "松开即可添加": "Drop to add",
   "全部": "All",
   "随心聊": "Quick chat",

@@ -39,7 +39,7 @@ iOS App、网页版与 Cloudflare Worker 之间的接口。服务端为每个用
     "detail": "给用户看的说明（approval 时是格式化后的参数）" }
   ```
   - `client_tool`：手机执行这个工具（`confirm` 为 true 时先弹确认框，用户拒绝就回传 `isError: true` 的「用户拒绝了这次操作。」），然后 `POST tool-results`。
-  - `approval`：服务端工具需要用户确认，手机弹框后 `POST approvals`。
+  - `approval`：服务端工具需要用户确认，弹框后 `POST approvals`。`deviceId` 是发出这轮消息的设备（它在线时）：只有这台设备弹框、发系统通知，别的设备只在对话里显示确认卡片（也可以在那里处理）；`deviceId` 为空时哪台设备都弹。这台设备在等待确认时断开（没有别的连接了），服务器把 `deviceId` 清空并重新发 `run` 和 `client_call`，在线的设备接手。
 
 ## 账号与登录
 

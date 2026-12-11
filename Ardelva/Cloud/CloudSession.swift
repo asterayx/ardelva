@@ -470,6 +470,8 @@ final class CloudSession {
         sending[id] = nil
         runs[id] = run
         if let run {
+            // 正在弹的确认已经不在等待了（在别的设备上处理了）：收起
+            if let asking = askingApproval[id], !(run.pending ?? []).contains(where: { $0.callId == asking }) { dismissApproval(for: id) }
             for call in run.pending ?? [] { handleCall(call, convID: id) }
             // 重连、重启后恢复插话提示：服务端还在排队的消息
             for q in run.queued ?? []
@@ -738,6 +740,8 @@ final class CloudSession {
     // MARK: 手机端工具 / 确认
 
     private static let handledKey = "cloud.handledCalls"
+    /// 每个对话正在弹框请用户确认的调用
+    @ObservationIgnored private var askingApproval: [UUID: String] = [:]
 
     private func isHandled(_ callID: String) -> Bool {
         let d = UserDefaults.standard.dictionary(forKey: Self.handledKey) as? [String: Double] ?? [:]
@@ -755,7 +759,8 @@ final class CloudSession {
     func handleCall(_ call: PendingCall, convID: UUID) {
         // 服务器把设备工具交给某一台设备（见 PROTOCOL.md「设备工具」）：不是给自己的就不执行。
         // 还没收到 hello_ack 时不知道自己是谁，先不处理，hello_ack 带回的运行状态里会再给一次
-        if let target = call.deviceId, !call.isApproval, target != sessionID { return }
+        // 确认也一样：服务器交给了发出这轮消息的设备时，别的设备不弹框（那台断开后服务器会改成不指定，再发一次）
+        if let target = call.deviceId, target != sessionID { return }
         guard !inFlight.contains(call.callId) else { return }
         if unsent[call.callId] != nil {
             // 执行过但没送达：只补发结果，不重复执行
@@ -768,6 +773,8 @@ final class CloudSession {
         Task {
             let result: CallResult
             if call.isApproval {
+                self.askingApproval[convID] = call.callId
+                defer { self.askingApproval[convID] = nil }
                 self.bringToFront(convID)
                 let ok = await self.runner?.askApproval(tool: call.name,
                                                         detail: call.detail ?? JSONText.pretty(call.arguments),

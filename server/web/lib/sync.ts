@@ -184,8 +184,9 @@ class Sync {
         if (run && !run.pending.some((p) => p.callId === ev.call.callId)) {
           s.setRun(ev.convId, { ...run, pending: [...run.pending, ev.call] });
         }
-        // 需要用户确认的（不会自动执行）：窗口不在前台时发系统通知
-        if (!autoRunnable(ev.call, this.sessionId)) {
+        // 需要用户确认的（不会自动执行）：窗口不在前台时发系统通知。服务器指定了别的设备时不通知（那台设备会弹）
+        const elsewhere = !!ev.call.deviceId && ev.call.deviceId !== this.sessionId;
+        if (!autoRunnable(ev.call, this.sessionId) && !elsewhere) {
           const conv = s.conversations.find((c) => c.id === ev.convId);
           shellNotifyIfAway(conv?.title || "Ardelva", t("需要你确认：{tool}", { tool: ev.call.detail || ev.call.name }), `/c/${ev.convId}`);
         }

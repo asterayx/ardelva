@@ -37,6 +37,8 @@ export interface RunHost {
   isOnline(deviceId: string): boolean;
   /// 设备工具交给哪台设备执行；origin 是发出这轮消息的设备。没有登记设备（旧版访问令牌）时返回 null
   pickDevice(tool: string, origin: string | null): DeviceRef | null;
+  /// 设备会话的名字（「iPhone」「Chrome · Mac」），确认请求上注明在哪台设备上确认
+  deviceName?(deviceId: string): string | null;
   /// 推送；deviceId 给出时只推给这台设备（它没有登记推送时推给所有设备）
   push(convId: string, kind: "done" | "client_call", title: string, body: string, deviceId?: string | null): void;
   /// 请求尽快驱动等待执行的任务（安排 alarm）
@@ -513,7 +515,7 @@ export class Runner {
         continue;
       }
       if (confirm) {
-        run.pending.push({ callId: call.id, name: call.name, arguments: call.arguments, kind: "approval", detail });
+        run.pending.push({ callId: call.id, name: call.name, arguments: call.arguments, kind: "approval", detail, ...this.approver(run.convId) });
         continue;
       }
       jobs.push((async () => {
@@ -538,6 +540,27 @@ export class Runner {
     }
     this.store.saveRun(run);
     this.flushToolLogs(run);
+  }
+
+  /// 确认交给哪台设备：发出这轮消息的那台在线就只请它确认（别的设备不弹框，只在对话里显示），不在线时不指定，哪台都行
+  private approver(convId: string): { deviceId: string | null; deviceName: string | null } {
+    const origin = this.lastUserMessage(convId)?.deviceId ?? null;
+    if (!origin || !this.h.isOnline(origin)) return { deviceId: null, deviceName: null };
+    return { deviceId: origin, deviceName: this.h.deviceName?.(origin) ?? null };
+  }
+
+  /// 某台设备断开了：交给它的确认改成哪台设备都行，重新通知（在线的设备接着弹框）
+  releaseApprovals(deviceId: string) {
+    for (const run of this.store.runs()) {
+      let changed = false;
+      for (const p of run.pending) {
+        if (p.kind === "approval" && p.deviceId === deviceId) { p.deviceId = null; p.deviceName = null; changed = true; }
+      }
+      if (!changed) continue;
+      this.store.saveRun(run);
+      this.h.emit({ type: "run", convId: run.convId, run });
+      for (const p of run.pending) if (p.kind === "approval" && !p.deviceId) this.h.emit({ type: "client_call", convId: run.convId, call: p });
+    }
   }
 
   /// 设备工具交给哪台设备：默认是发出最近一条用户消息的那台（定位类优先手机），见 agent.ts pickDevice
