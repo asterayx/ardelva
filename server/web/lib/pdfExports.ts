@@ -3,6 +3,7 @@
 import { create } from "zustand";
 import { APIError, api, auth, saveBlob } from "./api";
 import { t } from "./i18n";
+import { shell } from "./shell";
 import type { PdfExport } from "../../src/notes/types";
 
 export type { PdfExport };
@@ -53,10 +54,23 @@ export const PdfExportsAPI = {
     if (job !== undefined) usePdfExports.getState().set(job, noteId);
   },
   download: async (job: PdfExport) => {
+    const url = `/api/notes/pdf-export/${encodeURIComponent(job.id)}/file`;
+    // 浏览器里用 cookie 登录：直接交给浏览器下载，点了马上出现在下载列表里、有进度。
+    // 用令牌登录（App 壳、旧版访问令牌）时请求要带头，只能先取回整个文件再保存：先提示，免得以为点了没反应
+    if (!auth.token && !shell) {
+      const a = document.createElement("a");
+      a.href = url;
+      a.download = job.name ?? "note.pdf";
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      return;
+    }
+    floatTip(t("正在下载「{name}」…", { name: job.name ?? "PDF" }));
     const h = new Headers();
     auth.headers(h);
     try {
-      const res = await fetch(`/api/notes/pdf-export/${encodeURIComponent(job.id)}/file`, { headers: h });
+      const res = await fetch(url, { headers: h });
       if (!res.ok) {
         const msg = await res.json().then((b: { error?: string }) => b.error).catch(() => null);
         throw new Error(msg || t("下载失败（{status}）", { status: res.status }));

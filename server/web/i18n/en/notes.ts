@@ -338,4 +338,5 @@ export const notes: Record<string, string> = {
   "跳过了 {n} 个：": "Skipped {n}:",
   "文件太大": "The file is too large",
   "网络错误，上传失败": "Network error, upload failed",
+  "正在下载「{name}」…": "Downloading \"{name}\"…",
 };
