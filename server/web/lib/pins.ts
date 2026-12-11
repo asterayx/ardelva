@@ -1,0 +1,61 @@
+// 置顶：按账号同步的笔记和对话（GET/POST /api/pins，变化时推送 pins_changed），列在手机主菜单和侧栏的最上面。
+// 本机 localStorage 存一份缓存：启动时先显示；点置顶时先改本机，服务器返回后以它为准。
+import { create } from "zustand";
+import { Pin, PinOff } from "lucide-react";
+import { api } from "./api";
+import { t } from "./i18n";
+import { floatTip } from "./pdfExports";
+import { errorText } from "../ui/common";
+import type { RecentItem as ServerItem } from "../../src/protocol";
+
+const KEY = "ardelva.pins";
+export interface PinItem { kind: "note" | "conv"; id: string }
+
+const load = (): PinItem[] => { try { return JSON.parse(localStorage.getItem(KEY) ?? "[]") as PinItem[]; } catch { return []; } };
+const save = (items: PinItem[]) => { try { localStorage.setItem(KEY, JSON.stringify(items)); } catch { /* 存储已满 */ } };
+const same = (a: PinItem, b: PinItem) => a.kind === b.kind && a.id.toUpperCase() === b.id.toUpperCase();
+
+interface PinsState {
+  items: PinItem[];
+  isPinned(item: PinItem): boolean;
+  /// 置顶或取消置顶（先改本机）；失败时回到原来的样子并抛出错误
+  set(item: PinItem, pinned: boolean): Promise<void>;
+  refresh(): Promise<void>;
+  /// 服务器给出的完整列表（接口返回或 pins_changed 推送）
+  apply(items: ServerItem[]): void;
+}
+
+export const usePins = create<PinsState>((set, get) => {
+  const setItems = (items: PinItem[]) => { save(items); set({ items }); };
+  return {
+    items: load(),
+    isPinned: (item) => get().items.some((x) => same(x, item)),
+    async set(item, pinned) {
+      const before = get().items;
+      setItems(pinned ? (before.some((x) => same(x, item)) ? before : [...before, item]) : before.filter((x) => !same(x, item)));
+      try {
+        const r = await api<{ items: ServerItem[] }>("POST", "/pins", { kind: item.kind, id: item.id, pinned });
+        get().apply(r.items);
+      } catch (e) {
+        setItems(before);
+        throw e;
+      }
+    },
+    async refresh() {
+      try { get().apply((await api<{ items: ServerItem[] }>("GET", "/pins")).items); } catch { /* 离线：先用缓存 */ }
+    },
+    apply(items) {
+      if (!Array.isArray(items)) return;
+      setItems(items.filter((x) => x && (x.kind === "note" || x.kind === "conv") && typeof x.id === "string").map((x) => ({ kind: x.kind, id: x.id })));
+    },
+  };
+});
+
+/// 菜单里的「置顶 / 取消置顶」一项（笔记的 ⋯、文件树右键、对话的 ⋯ 共用）
+export function pinMenuItem(item: PinItem, isPinned: boolean) {
+  return {
+    label: isPinned ? t("取消置顶") : t("置顶"),
+    icon: isPinned ? PinOff : Pin,
+    run: () => { void usePins.getState().set(item, !isPinned).catch((e) => floatTip(errorText(e), undefined, true)); },
+  };
+}

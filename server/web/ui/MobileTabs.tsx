@@ -1,0 +1,88 @@
+// 手机底部四个图标（同 Claude 手机版）：知识库、助理、计划、今日手帐，各自回到上次停的页面；再点一次回到那块的首页。
+// 放在页面最下面（和页面一起被主菜单推开），键盘弹出时收起。桌面上不显示（用左侧栏）。
+import { useEffect, useState } from "react";
+import { useLocation } from "wouter";
+import { CalendarCheck, CalendarDays, MessagesSquare, NotebookPen, type LucideIcon } from "lucide-react";
+import { NotesAPI } from "../lib/notes";
+import { useStore } from "../lib/store";
+import { modeOf, useSidebar, type Mode } from "../lib/sidebar";
+import { t } from "../lib/i18n";
+import { lastConversationHref } from "./Conversations";
+import { errorText } from "./common";
+import { floatTip } from "../lib/pdfExports";
+
+const TODAY = "ardelva.todayJournal";
+const dayKey = () => new Date().toDateString();
+
+/// 今天手帐的笔记 id（打开过才知道；隔天就不算）
+export function todayJournalId(): string | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(TODAY) ?? "null") as { day: string; id: string } | null;
+    return v?.day === dayKey() ? v.id : null;
+  } catch { return null; }
+}
+
+/// 打开今日手帐：有就打开，没有就按日记模板新建（服务器建，和首页记随心聊的是同一篇）
+export function openTodayJournal(navigate: (to: string) => void) {
+  NotesAPI.today().then((n) => {
+    rememberTodayJournal(n.id);
+    navigate(`/notes/${n.id}`);
+  }).catch((e) => floatTip(errorText(e), undefined, true));
+}
+
+/// 记下今天手帐的 id（底部「今日手帐」据此高亮）
+export function rememberTodayJournal(id: string) {
+  try { localStorage.setItem(TODAY, JSON.stringify({ day: dayKey(), id })); } catch { /* 存储已满 */ }
+}
+
+/// 键盘弹出（可视区域比窗口矮很多）
+function useKeyboardOpen() {
+  const [open, setOpen] = useState(false);
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const on = () => setOpen(window.innerHeight - vv.height > 150);
+    vv.addEventListener("resize", on);
+    return () => vv.removeEventListener("resize", on);
+  }, []);
+  return open;
+}
+
+export function MobileTabs() {
+  const [location, navigate] = useLocation();
+  const running = useStore((s) => Object.values(s.runs).filter(Boolean).length);
+  const keyboard = useKeyboardOpen();
+  const here = modeOf(location);
+  const noteId = /^\/notes\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
+  const onToday = !!noteId && noteId === todayJournalId()?.toUpperCase();
+  if (keyboard) return null;
+
+  const home: Record<Mode, () => string> = {
+    notes: () => "/notes",
+    chats: () => "/chats",
+    plan: () => "/plan",
+  };
+  const go = (m: Mode) => {
+    const last = useSidebar.getState().lastHref[m];
+    // 已经在这块（不是在今日手帐）：回到这块的首页；否则回到上次停的页面
+    if (here === m && !onToday) navigate(home[m]());
+    else navigate(last && !(m === "notes" && last.toUpperCase() === `/notes/${todayJournalId()?.toUpperCase()}`) ? last
+      : m === "chats" ? lastConversationHref(useStore.getState().conversations) : home[m]());
+  };
+  const tabs: { key: string; label: string; icon: LucideIcon; active: boolean; run: () => void; dot?: boolean }[] = [
+    { key: "notes", label: t("知识库"), icon: NotebookPen, active: here === "notes" && !onToday, run: () => go("notes") },
+    { key: "chats", label: t("助理"), icon: MessagesSquare, active: here === "chats", run: () => go("chats"), dot: running > 0 },
+    { key: "plan", label: t("计划"), icon: CalendarCheck, active: here === "plan", run: () => go("plan") },
+    { key: "today", label: t("今日手帐"), icon: CalendarDays, active: onToday, run: () => openTodayJournal(navigate) },
+  ];
+  return (
+    <nav className="mtabs mobile-only" aria-label={t("主菜单")}>
+      {tabs.map(({ key, label, icon: Icon, active, run, dot }) => (
+        <button key={key} className={active ? "on" : ""} onClick={run} aria-current={active ? "page" : undefined}>
+          <span className="mtabs-icon"><Icon size={22} strokeWidth={active ? 2 : 1.6} />{dot && <i className="live-dot" />}</span>
+          <span>{label}</span>
+        </button>
+      ))}
+    </nav>
+  );
+}

@@ -102,3 +102,40 @@ test("HTTP：GET 列表，POST 记录，出错返回 4xx", async () => {
   r = await recent.handleHTTP(new Request("http://x/api/recent"));
   assert.deepEqual(((await r.json()) as { items: RecentItem[] }).items.map((x) => x.id), ["C1"]);
 });
+
+test("置顶：按置顶时间排，取消、删除后不再列出，变化推送", async () => {
+  const sql = fakeSql();
+  const notes = new NotesService({
+    sql,
+    bucket: { put: async () => undefined, get: async () => null, delete: async () => undefined } as unknown as R2Bucket,
+    blobPrefix: () => "u/U/notes/",
+    changed: () => undefined,
+    index: async () => undefined,
+    unindex: () => undefined,
+    timeZone: () => "Asia/Shanghai",
+    conversation: () => null,
+  });
+  notes.init();
+  const convs = new Set<string>(["C1"]);
+  const pushed: RecentItem[][] = [];
+  const recent = new RecentService({
+    sql,
+    note: (ref) => { const r = notes.find(ref); return r && !r.deleted && r.kind !== "dir" ? { id: r.id, path: r.path } : null; },
+    conversation: (id) => convs.has(id.toUpperCase()),
+    changed: () => undefined,
+    pinsChanged: (items) => pushed.push(items),
+  });
+  recent.init();
+  const a = (await notes.saveMd({ path: "a.md", content: "# A", baseRev: 0 }, null)).note;
+  recent.pin({ kind: "conv", id: "c1" }, 1000);
+  recent.pin({ kind: "note", path: "a.md" }, 1000);
+  recent.pin({ kind: "note", id: a.id }, 3000); // 重复置顶不改顺序
+  assert.deepEqual(recent.pins().map((x) => [x.kind, x.id, x.path]), [["conv", "C1", undefined], ["note", a.id, "a.md"]]);
+  assert.equal(pushed.length, 3);
+  recent.pin({ kind: "conv", id: "C1", pinned: false });
+  assert.deepEqual(recent.pins().map((x) => x.id), [a.id]);
+  // 删掉的笔记不列出
+  await notes.remove({ id: a.id });
+  assert.deepEqual(recent.pins(), []);
+  assert.throws(() => recent.pin({ kind: "conv", id: "nope" }), /对话不存在/);
+});

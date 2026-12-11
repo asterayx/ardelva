@@ -4,6 +4,7 @@ import { API, auth, unauthorized } from "./lib/api";
 import { sync } from "./lib/sync";
 import { Sidebar } from "./ui/Sidebar";
 import { MobileMenu } from "./ui/MobileMenu";
+import { MobileTabs } from "./ui/MobileTabs";
 import { MemoryPage } from "./ui/Memory";
 import { TasksPage } from "./ui/Tasks";
 import { PlanPage } from "./ui/Plan";
@@ -219,6 +220,7 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
           <Route path="/c/:id">{(p) => <ConversationsPage mode="open" id={p.id.toUpperCase()} menu={menu} />}</Route>
           <Route><ConversationsPage mode="home" menu={menu} /></Route>
         </Switch>
+        <MobileTabs />
       </main>
       <RunNotices />
       <ToastHost />

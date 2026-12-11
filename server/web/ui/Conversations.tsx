@@ -16,6 +16,7 @@ import { Lightbox, TopBar, errorText, useConfirm } from "./common";
 import { worthJotting } from "../../src/notes/journal";
 import { lang, locale, t, tx } from "../lib/i18n";
 import { prefs } from "../lib/prefs";
+import { rememberTodayJournal } from "./MobileTabs";
 import symbol from "../symbol.svg";
 
 const EMPTY: ChatMessage[] = [];
@@ -92,7 +93,7 @@ export function ConversationsPage({ id, mode, menu }: { id?: string; mode: "home
     if (!journal) return;
     let live = true;
     NotesAPI.today()
-      .then((n) => { if (live) navigate(`/notes/${n.id}`, { replace: true }); })
+      .then((n) => { rememberTodayJournal(n.id); if (live) navigate(`/notes/${n.id}`, { replace: true }); })
       .catch(() => { if (live) navigate(lastConversationHref(useStore.getState().conversations), { replace: true }); });
     return () => { live = false; };
   }, [journal, navigate]);

@@ -7,6 +7,7 @@ import { useNotes } from "./notes";
 import { usePdfExports } from "./pdfExports";
 import { useSuggestions } from "./suggestions";
 import { useRecent } from "./recent";
+import { usePins } from "./pins";
 import { useStore } from "./store";
 import { textShown } from "./timing";
 import { useTablesVersion } from "./tables";
@@ -151,6 +152,7 @@ class Sync {
         if (useNotes.getState().loaded) void useNotes.getState().refresh(); // 断线期间的笔记变化
         if (useSuggestions.getState().loaded) void useSuggestions.getState().refresh(); // 页面修改建议
         void useRecent.getState().refresh(); // 最近打开（别的设备打开过的）
+        void usePins.getState().refresh(); // 置顶
         if (ev.resync) {
           this.lastSeq = ev.seq;
           sessionStorage.setItem(SEQ_KEY, String(ev.seq));
@@ -210,6 +212,9 @@ class Sync {
         break;
       case "recent_changed":
         useRecent.getState().apply(ev.items);
+        break;
+      case "pins_changed":
+        usePins.getState().apply(ev.items);
         break;
       case "meeting_changed":
         useStore.setState((x) => ({ meetingsVersion: x.meetingsVersion + 1 }));

@@ -14,6 +14,7 @@ const general: Record<string, string> = {
   "token 无效": "Invalid token",
   // recent.ts
   "kind 只能是 note 或 conv": "kind must be note or conv",
+  "置顶已经满了，先取消几个": "Too many pinned items. Unpin some first",
   "接口不存在": "Not found",
   "需要 WebSocket": "WebSocket required",
   "请求格式不对": "Malformed request",

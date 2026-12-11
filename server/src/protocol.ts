@@ -514,3 +514,11 @@ export interface RecentTouchBody {
 
 /// WebSocket 事件：最近打开有变化（不持久化）
 export interface RecentChangedEvent { type: "recent_changed"; items: RecentItem[] }
+
+/// POST /api/pins：置顶（pinned 省略或 true）或取消置顶（false）。GET /api/pins 返回 {items}（RecentItem，ts 是置顶时间，先置顶的在前）
+export interface PinBody extends RecentTouchBody {
+  pinned?: boolean;
+}
+
+/// WebSocket 事件：置顶有变化（不持久化），带完整列表
+export interface PinsChangedEvent { type: "pins_changed"; items: RecentItem[] }

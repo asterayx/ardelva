@@ -12,6 +12,7 @@ import {
   RefreshCw, Smile,
 } from "lucide-react";
 import { undo, redo } from "@codemirror/commands";
+import { pinMenuItem, usePins } from "../lib/pins";
 import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, openAttachment, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
 import { HtmlCard, HtmlViewer, isHtmlFile } from "./HtmlPreview";
 import { saveBlob } from "../lib/api";
@@ -616,7 +617,9 @@ function PdfBadge({ job }: { job: PdfExport }) {
 
 function NoteMenu({ note, pdf, onExport, onRename, onHistory, onCopyAll, onMove, onReset, onDelete }: { note: NoteMeta; pdf?: PdfExport; onExport: (force?: boolean) => void; onRename: () => void; onHistory: () => void; onCopyAll: () => void; onMove: () => void; onReset?: () => void; onDelete: () => void }) {
   const md = note.kind === "md";
+  const pinned = usePins((s) => s.items.some((x) => x.kind === "note" && x.id === note.id));
   return <RowMenu items={[
+    ...(md ? [pinMenuItem({ kind: "note", id: note.id }, pinned)] : []),
     { label: t("重命名"), icon: Pencil, run: onRename },
     ...(md ? [{ label: t("图标…"), icon: Smile, run: () => treeActions.setIcon(note) }] : []),
     { label: t("移动到…"), icon: FolderInput, run: onMove },

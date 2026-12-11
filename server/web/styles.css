@@ -1426,6 +1426,7 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
 @media (hover: none) { .nav-actions { opacity: 1; } }
 .side-group-toggle { display: flex; align-items: center; gap: 4px; width: 100%; border: 0; background: none; cursor: pointer; font: inherit; font-size: 11.5px; color: var(--ink-3); padding: 12px 10px 4px 6px; letter-spacing: 0.02em; text-align: left; }
 .side-group-toggle:hover { color: var(--ink-2); }
+.side-group-label { font-size: 11.5px; color: var(--ink-3); padding: 12px 10px 4px 6px; letter-spacing: 0.02em; }
 .side-empty { font-size: 12.5px; color: var(--ink-3); padding: 6px 10px 6px 30px; }
 
 .side-convs { padding: 0 0 6px; }
@@ -1584,9 +1585,13 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
   .mmenu-row.active { background: rgba(127, 120, 105, 0.14); }
   .mmenu-row:active { background: rgba(127, 120, 105, 0.1); }
   .mmenu-label { font-size: 15px; color: var(--ink-3); padding: 18px 20px 6px 12px; }
-  .mmenu-head .history-btns .icon-btn { width: 38px; height: 38px; }
-  .mmenu-modes { margin: 0 12px 8px; }
-  .mmenu-modes button { height: 38px; }
+  .mmenu-label.first { padding-top: 4px; }
+  /* 底部四个图标（知识库、助理、计划、今日手帐）：页面最下面一条，和页面一起被主菜单推开 */
+  .mtabs { flex: none; display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--hairline); background: var(--bg); padding: 4px 4px env(safe-area-inset-bottom); }
+  .mtabs button { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 0 4px; border: 0; background: none; color: var(--ink-3); font: inherit; font-size: 11px; cursor: pointer; }
+  .mtabs button.on { color: var(--ink); }
+  .mtabs-icon { position: relative; display: inline-flex; }
+  .mtabs-icon .live-dot { position: absolute; top: -1px; right: -5px; }
   .mmenu-tools { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin: 10px 0 2px; }
   .mmenu-tools button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 58px; border: 0; border-radius: 14px; background: rgba(127, 120, 105, 0.07); color: var(--ink); font: inherit; cursor: pointer; }
   .mmenu-tools button span { font-size: 11.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }

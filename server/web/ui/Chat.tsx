@@ -10,6 +10,7 @@ import { EffortPicker, effortLabel, useEffortChoice, useEffortSupported } from "
 import { API, newID, saveBlob, type ChatMessage, type PendingCall, type RunRecord, type OutputFile, type Attachment } from "../lib/api";
 import type { ConversationSubject, MessageContext } from "../../src/protocol";
 import { useStore } from "../lib/store";
+import { pinMenuItem, usePins } from "../lib/pins";
 import { sync } from "../lib/sync";
 import { toolIcon, toolSubject, toolTitle, webExecutable, runWebTool } from "../lib/tools";
 import { runShellTool, shellExecutable } from "../lib/shellTools";
@@ -112,6 +113,8 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
     return () => window.removeEventListener("mousedown", close);
   }, [open]);
 
+  const pinned = usePins((s) => s.items.some((x) => x.kind === "conv" && x.id.toUpperCase() === id.toUpperCase()));
+  const pin = pinMenuItem({ kind: "conv", id }, pinned);
   const remove = async () => {
     setOpen(false);
     if (!(await confirm.ask(t("删除这个对话？"), { body: t("对话里的附件和生成的文件也会一起删除，无法恢复。"), confirm: t("删除"), danger: true }))) return;
@@ -125,6 +128,7 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
       <button className="icon-btn" onClick={() => setOpen(!open)} aria-label={t("更多")}><MoreHorizontal size={18} /></button>
       {open && (
         <div className="list" style={{ position: "absolute", right: 0, top: 36, zIndex: 20, minWidth: 140, boxShadow: "var(--shadow)", padding: 4 }}>
+          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); pin.run(); }}><pin.icon size={14} />{pin.label}</button>
           <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); setRenaming(title); }}><Pencil size={14} />{t("重命名")}</button>
           <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); setExporting(true); }}><NotebookPen size={14} />{t("存为笔记")}</button>
           <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start", color: "var(--danger)" }} onClick={remove}><Trash2 size={14} />{t("删除")}</button>

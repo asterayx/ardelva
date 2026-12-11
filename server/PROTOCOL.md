@@ -454,6 +454,17 @@ iPhone / iPad / Mac App 里的表格页和笔记里嵌入的表格，是网页�
 
 有变化时推送 `recent_changed` 事件（带完整的 `items`）。离线时客户端先用本机缓存，连上后重新 `GET`。类型见 `src/protocol.ts` 的 `RecentItem`、`RecentTouchBody`。
 
+### 置顶
+
+按账号同步的置顶笔记和对话（先置顶的在前，最多 50 条），列在手机主菜单和侧栏的最上面。和最近打开存在一起（`src/recent.ts`）。
+
+| 方法 | 路径 | 说明 |
+|---|---|---|
+| GET | `/api/pins` | `{items: [RecentItem]}`，`ts` 是置顶时间；已删除的笔记和对话不列出 |
+| POST | `/api/pins` | `{kind, id}` 或 `{kind: "note", path}`，加 `pinned: false` 是取消置顶；返回新的 `{items}`。已经置顶的再置顶不改顺序；满了返回 400 |
+
+有变化时推送 `pins_changed` 事件（带完整的 `items`）。类型见 `src/protocol.ts` 的 `PinBody`、`PinsChangedEvent`。
+
 ## WebSocket
 
 网页客户端连接时带 `?client=web`（iOS 不带，按手机处理）。服务端只在没有**手机**连接时才为「需要手机执行的工具」发推送；确认（approval）和任务完成只要有任意客户端在线就不推送。
@@ -495,6 +506,7 @@ iPhone / iPad / Mac App 里的表格页和笔记里嵌入的表格，是网页�
 | `tables_changed` | `tableId`, `tablesSeq` | 表格有变化（不持久化）：`tableId` 为 null 时是表格清单变了，否则是这张表的结构或行变了 |
 | `mail_changed` | | 邮件检查有新结果或设置有变化（不持久化），设置页重新拉取 |
 | `recent_changed` | `items` | 最近打开有变化（不持久化），整份替换本地列表（见「最近打开」） |
+| `pins_changed` | `items` | 置顶有变化（不持久化），整份替换本地列表（见「置顶」） |
 | `meeting_changed` | `meetingId` | 会议录音转写有进度（不持久化） |
 | `error` | `message` | |
 

@@ -210,6 +210,7 @@ export class UserAgent extends DurableObject<Env> {
       },
       conversation: (id) => !!this.store.conversation(id.toUpperCase()),
       changed: (items) => this.emit({ type: "recent_changed", items }, false),
+      pinsChanged: (items) => this.emit({ type: "pins_changed", items }, false),
     });
     this.recent.init();
     this.skills = new SkillsService({
@@ -1100,6 +1101,7 @@ export class UserAgent extends DurableObject<Env> {
     }
     if (seg[0] === "brand") return this.brandLogos.handleHTTP(req, seg, url);
     if (path === "/recent") return this.recent.handleHTTP(req);
+    if (path === "/pins") return this.recent.handlePins(req);
     // 页面上的页面修改建议（实现在记忆服务）：/api/notes/suggestions、/api/notes/<笔记 id>/suggestions
     if (seg[0] === "notes" && m === "GET" && seg.length === 2 && seg[1] === "suggestions") return this.memory.handleHTTP(req, "/suggestions");
     if (seg[0] === "notes" && m === "GET" && seg.length === 3 && seg[2] === "suggestions") return this.memory.handleHTTP(req, `/suggestions/${encodeURIComponent(seg[1])}`);

@@ -11,6 +11,7 @@ import {
 } from "lucide-react";
 import { lang, t } from "../../lib/i18n";
 import { NotesAPI, baseName, normalizePath, parentDir, safeFileName, useNotes, type ImportResult, type NoteMeta } from "../../lib/notes";
+import { pinMenuItem, usePins } from "../../lib/pins";
 import { SuggestionsAPI, useSuggestions } from "../../lib/suggestions";
 import { useNewPageRequest } from "../../lib/newPage";
 import { useSidebar } from "../../lib/sidebar";
@@ -430,6 +431,8 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
     );
   }
   const n = node.note!;
+  // 不用 hook（上面文件夹那支提前返回了）：右键打开菜单时这一行会重画，读到的是当时的置顶
+  const pinned = usePins.getState().isPinned({ kind: "note", id: n.id });
   const Icon = n.kind === "md" ? FileText : /\.(png|jpe?g|gif|webp|svg|heic)$/i.test(n.path) ? ImageIcon : Paperclip;
   return (
     <div ref={rowRef} className={`tree-row ${active ? "active" : ""}`} style={pad} draggable
@@ -441,6 +444,7 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
       <span className="name">{n.kind === "md" ? baseName(n.path) : node.name}</span>
       {suggested > 0 && <span className="suggest-dot" title={t("{n} 条记忆建议等待确认", { n: suggested })} aria-label={t("{n} 条记忆建议等待确认", { n: suggested })} />}
       <RowMenu open={menu} setOpen={setMenu} items={[
+        ...(n.kind === "md" ? [pinMenuItem({ kind: "note", id: n.id }, pinned)] : []),
         { label: t("重命名"), icon: Pencil, run: () => treeActions.rename(n) },
         ...(n.kind === "md" ? [{ label: t("图标…"), icon: Smile, run: () => treeActions.setIcon(n) }] : []),
         { label: t("移动到…"), icon: FolderInput, run: () => treeActions.moveTo(n) },

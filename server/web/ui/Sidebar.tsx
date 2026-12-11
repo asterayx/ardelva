@@ -13,15 +13,15 @@ import {
 import { NoteIcon } from "./notes/NoteIcon";
 import { useStore } from "../lib/store";
 import { useRecent } from "../lib/recent";
-import { NotesAPI, useNotes } from "../lib/notes";
+import { useNotes } from "../lib/notes";
+import { usePins } from "../lib/pins";
+import { openTodayJournal } from "./MobileTabs";
 import { useRunWatch } from "../lib/runWatch";
 import { DEFAULT_WIDTH, useSidebar, type Mode } from "../lib/sidebar";
 import { t } from "../lib/i18n";
 import { KnowledgeTree, RowMenu, TreeDialogs, treeActions } from "./notes/Tree";
 import { inNote, lastConversationHref, noteTitle } from "./Conversations";
 import { Tables, useTablesVersion, type TableMeta } from "../lib/tables";
-import { errorText } from "./common";
-import { floatTip } from "../lib/pdfExports";
 import symbol from "../symbol.svg";
 
 const RECENT = 10;
@@ -41,7 +41,7 @@ function useBuildVersion() {
   return v;
 }
 
-export const MODE_ITEMS: { mode: Mode; label: string; icon: LucideIcon }[] = [
+const MODE_ITEMS: { mode: Mode; label: string; icon: LucideIcon }[] = [
   { mode: "notes", label: t("知识库"), icon: NotebookPen },
   { mode: "chats", label: t("助理"), icon: MessagesSquare },
   { mode: "plan", label: t("计划"), icon: CalendarCheck },
@@ -104,10 +104,10 @@ export function Sidebar({ open }: { open: boolean }) {
     navigate(here || !sb.lastHref[m] ? home : sb.lastHref[m]!);
   };
 
-  /// 今日手帐：有就打开，没有就按日记模板新建（服务器建，和首页记随心聊的是同一篇）
-  const openToday = () => {
-    NotesAPI.today().then((n) => navigate(`/notes/${n.id}`)).catch((e) => floatTip(errorText(e), undefined, true));
-  };
+  const openToday = () => openTodayJournal(navigate);
+  const pins = usePins((s) => s.items);
+  const pinnedNotes = useMemo(() => pins.filter((p) => p.kind === "note").map((p) => notes[p.id]).filter((n) => n && !n.deleted)
+    .map((n) => ({ id: n!.id, href: `/notes/${n!.id}`, title: n!.path.split("/").pop()!.replace(/\.md$/i, ""), tip: n!.path, icon: n!.icon })), [pins, notes]);
 
   return (
     <aside className={`sidebar ${open ? "open" : ""}`} style={{ ["--sidebar-w" as string]: `${width}px` }}>
@@ -141,12 +141,20 @@ export function Sidebar({ open }: { open: boolean }) {
             </div>
             <button className="nav-item" onClick={openToday}><CalendarDays size={16} strokeWidth={1.75} />{t("今日手帐")}</button>
           </nav>
+          {pinnedNotes.length > 0 && <div className="conv-list side-recent">
+            <div className="side-group-label">{t("已置顶")}</div>
+            {pinnedNotes.map((r) => (
+              <Link key={r.id} href={r.href} className={`conv-item recent-item ${location === r.href ? "active" : ""}`} title={r.tip}>
+                <div className="conv-title"><NoteIcon icon={r.icon} size={13} className="recent-icon" /><span>{r.title}</span></div>
+              </Link>
+            ))}
+          </div>}
           <div className="conv-list side-recent">
             <button className="side-group-toggle" onClick={() => useSidebar.getState().toggleRecent()} aria-expanded={recentOpen}>
               {recentOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}{t("最近打开")}
             </button>
             {recentOpen && notesLoaded && recent.length === 0 && <div className="empty">{t("打开过的笔记会列在这里")}</div>}
-            {recentOpen && recent.map((r) => (
+            {recentOpen && recent.filter((r) => !pins.some((p) => p.kind === "note" && p.id === r.id)).map((r) => (
               <Link key={r.id} href={r.href} className={`conv-item recent-item ${location === r.href ? "active" : ""}`} title={r.tip}>
                 <div className="conv-title"><NoteIcon icon={r.icon} size={13} className="recent-icon" /><span>{r.title}</span></div>
               </Link>
@@ -197,13 +205,13 @@ interface NavigationAPI { canGoBack: boolean; canGoForward: boolean }
 const navigationAPI = (): NavigationAPI | undefined => (window as unknown as { navigation?: NavigationAPI }).navigation;
 
 /// 后退 / 前进（同浏览器的，装成应用、没有浏览器按钮时也能用）。地址变了组件会重画，所以每次画时读一下能不能点
-export function HistoryButtons({ onGo }: { onGo?: () => void }) {
+function HistoryButtons() {
   useLocation();
   const nav = navigationAPI();
   return (
     <span className="history-btns">
-      <button className="icon-btn" disabled={nav ? !nav.canGoBack : false} onClick={() => { onGo?.(); history.back(); }} title={t("后退")} aria-label={t("后退")}><ChevronLeft size={17} /></button>
-      <button className="icon-btn" disabled={nav ? !nav.canGoForward : false} onClick={() => { onGo?.(); history.forward(); }} title={t("前进")} aria-label={t("前进")}><ChevronRight size={17} /></button>
+      <button className="icon-btn" disabled={nav ? !nav.canGoBack : false} onClick={() => history.back()} title={t("后退")} aria-label={t("后退")}><ChevronLeft size={17} /></button>
+      <button className="icon-btn" disabled={nav ? !nav.canGoForward : false} onClick={() => history.forward()} title={t("前进")} aria-label={t("前进")}><ChevronRight size={17} /></button>
     </span>
   );
 }
@@ -245,22 +253,27 @@ function dayGroup(ts: number): string {
 
 /// 侧栏「助理」下面：最近的对话（正在运行的带脉冲点，跑完没看的带未读点），最后一行进全部对话
 function SideConversations({ activeId }: { activeId?: string }) {
-  const conversations = useStore((s) => s.conversations);
+  const all = useStore((s) => s.conversations);
+  const pins = usePins((s) => s.items);
+  // 置顶的对话单独一组放最上面，下面按天分组时不再重复
+  const pinnedIds = useMemo(() => new Set(pins.filter((p) => p.kind === "conv").map((p) => p.id.toUpperCase())), [pins]);
+  const pinned = useMemo(() => pins.filter((p) => p.kind === "conv").map((p) => all.find((c) => c.id.toUpperCase() === p.id.toUpperCase())).filter((c) => !!c), [pins, all]);
+  const conversations = useMemo(() => all.filter((c) => !pinnedIds.has(c.id.toUpperCase())), [all, pinnedIds]);
   const loaded = useStore((s) => s.listLoaded);
   const runs = useStore((s) => s.runs);
   const unread = useRunWatch((s) => s.unread);
   const groups = useMemo(() => {
-    const out: { label: string; items: typeof conversations }[] = [];
+    const out: { label: string; items: typeof conversations }[] = pinned.length ? [{ label: t("已置顶"), items: pinned }] : [];
     for (const c of conversations.slice(0, CONVS)) {
       const g = dayGroup(c.updatedAt);
       if (out[out.length - 1]?.label !== g) out.push({ label: g, items: [] });
       out[out.length - 1].items.push(c);
     }
     return out;
-  }, [conversations]);
+  }, [conversations, pinned]);
   return (
     <div className="side-convs">
-      {loaded && conversations.length === 0 && <div className="side-empty">{t("还没有对话")}</div>}
+      {loaded && all.length === 0 && <div className="side-empty">{t("还没有对话")}</div>}
       {groups.map((g) => (
         <section key={g.label}>
           <div className="side-group">{g.label}</div>
@@ -274,7 +287,7 @@ function SideConversations({ activeId }: { activeId?: string }) {
           ))}
         </section>
       ))}
-      {loaded && conversations.length > 0 && <Link href="/chats" className="side-more">{t("全部对话…")}</Link>}
+      {loaded && all.length > 0 && <Link href="/chats" className="side-more">{t("全部对话…")}</Link>}
     </div>
   );
 }
