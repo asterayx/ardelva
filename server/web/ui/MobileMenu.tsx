@@ -2,10 +2,10 @@
 // 点左上角的 Ardelva 图标，页面整体右移露出下面的主菜单。几块主要的去处在页面底部的四个图标里（MobileTabs），
 // 这里是：最上面置顶的笔记和对话，然后一排小图标（翻译、记忆、定时任务、运行统计），再下面是最近打开的笔记和对话。
 // 最下面左边是设置，右边是「新对话」。点页面露出的部分或往左拖关上。桌面上不显示（用左侧栏）。
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { useLocation } from "wouter";
-import { Brain, AlarmClock, BarChart3, Settings, Languages, MessageSquare, Plus, Search, type LucideIcon } from "lucide-react";
+import { Brain, AlarmClock, BarChart3, FilePlus, ListPlus, Settings, Languages, MessageSquare, Plus, Search, SquarePen, type LucideIcon } from "lucide-react";
 import { useStore } from "../lib/store";
 import { useRecent } from "../lib/recent";
 import { usePins, type PinItem } from "../lib/pins";
@@ -96,7 +96,7 @@ export function MobileMenu({ open }: { open: boolean }) {
       <div className="mmenu-foot">
         <button className={`mmenu-round lg ${location.startsWith("/settings") ? "active" : ""}`} onClick={() => go("/settings")} aria-label={t("设置")}><Settings size={22} /></button>
         {version && <span className="mmenu-ver" title={t("版本 {hash}，构建于 {time}", { hash: version.hash, time: new Date(version.builtAt).toLocaleString() })}>{version.hash.slice(0, 7)}</span>}
-        <button className="mmenu-new" onClick={() => go("/chat")}><Plus size={18} />{t("新对话")}</button>
+        <NewMenu open={open} go={go} close={close} />
       </div>
       {/* 放到 body 下：菜单这一层在页面下面，弹框放在里面会被页面盖住 */}
       {search && createPortal(<QuickSwitcher notes={Object.values(notes).filter((n) => !n.deleted)}
@@ -104,5 +104,41 @@ export function MobileMenu({ open }: { open: boolean }) {
         onCreate={() => { setSearch(false); close(); treeActions.newPage(); }}
         onClose={() => setSearch(false)} />, document.body)}
     </nav>
+  );
+}
+
+/// 主菜单右下角的「新建」：弹出三种（同 iPhone App）——待办或日程（去「今天」页顶上的输入框，助理判断是哪种）、页面、对话
+function NewMenu({ open, go, close }: { open: boolean; go: (href: string) => void; close: () => void }) {
+  const [shown, setShown] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  // 主菜单关上时收起；点到别处收起
+  useEffect(() => { if (!open) setShown(false); }, [open]);
+  useEffect(() => {
+    if (!shown) return;
+    const away = (e: PointerEvent) => { if (!box.current?.contains(e.target as Node)) setShown(false); };
+    document.addEventListener("pointerdown", away);
+    return () => document.removeEventListener("pointerdown", away);
+  }, [shown]);
+  const pick = (run: () => void) => { setShown(false); run(); };
+  const items: { label: string; icon: LucideIcon; run: () => void }[] = [
+    { label: t("新建待办或日程"), icon: ListPlus, run: () => {
+      go("/plan");
+      // 等「今天」页出来再把光标放进顶上的输入框
+      setTimeout(() => document.querySelector<HTMLInputElement>(".todo-add-input")?.focus(), 300);
+    } },
+    { label: t("新建页面"), icon: FilePlus, run: () => { close(); treeActions.newPage(); } },
+    { label: t("新对话"), icon: SquarePen, run: () => go("/chat") },
+  ];
+  return (
+    <div className="mmenu-new-wrap" ref={box}>
+      {shown && (
+        <div className="mmenu-newmenu" role="menu">
+          {items.map(({ label, icon: Icon, run }) => (
+            <button key={label} role="menuitem" onClick={() => pick(run)}><Icon size={18} strokeWidth={1.7} />{label}</button>
+          ))}
+        </div>
+      )}
+      <button className="mmenu-new" aria-haspopup="menu" aria-expanded={shown} onClick={() => setShown((v) => !v)}><Plus size={18} />{t("新建")}</button>
+    </div>
   );
 }

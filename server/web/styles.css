@@ -1624,7 +1624,17 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
     display: inline-flex; flex: none; white-space: nowrap; align-items: center; gap: 8px; height: 52px; padding: 0 22px; border-radius: 26px; border: 0; cursor: pointer;
     background: var(--ink); color: var(--bg); font-size: 16px; font-weight: 500;
   }
-  /* 最窄的手机：「新对话」收窄一点，旁边的版本号放得下 */
+  .mmenu-new-wrap { position: relative; flex: none; }
+  .mmenu-newmenu {
+    position: absolute; right: 0; bottom: calc(100% + 10px); min-width: 210px; padding: 6px; display: flex; flex-direction: column;
+    border: 1px solid var(--hairline); border-radius: 16px; background: var(--card); box-shadow: var(--shadow);
+  }
+  .mmenu-newmenu button {
+    display: flex; align-items: center; gap: 12px; padding: 12px 14px; border: 0; border-radius: 11px; background: none;
+    color: var(--ink); font: inherit; font-size: 16px; text-align: left; white-space: nowrap; cursor: pointer;
+  }
+  .mmenu-newmenu button:active { background: rgba(127, 120, 105, 0.12); }
+  /* 最窄的手机：「新建」收窄一点，旁边的版本号放得下 */
   @media (max-width: 340px) { .mmenu-new { padding: 0 14px; gap: 6px; } .mmenu-foot { padding-left: 14px; padding-right: 14px; } }
 
   /* 一级页面：左上角 Ardelva 图标，标题放在顶栏中间的磨砂胶囊里（页面里的大标题收起） */

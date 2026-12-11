@@ -99,6 +99,7 @@ export const notes: Record<string, string> = {
 
   // NewPage
   "新建页面": "New page",
+  "新建待办或日程": "New task or event",
   "类型": "Type",
   "打开今天的手帐（没有就按日记模板新建）": "Open today's journal (created from the daily template if it doesn't exist)",
   "今日手帐": "Today's journal",
