@@ -56,6 +56,11 @@ struct SettingsView: View {
     @Environment(MemoryManager.self) private var memory
     @Environment(CloudSession.self) private var cloud
     @AppStorage(ReadingFont.storageKey) private var readingFont: ReadingFont = .serif
+    /// 打开时显示（StartPage）；空 = 没选过，按屏幕宽窄决定
+    @AppStorage(StartPage.storageKey) private var startPage = ""
+    @Environment(\.horizontalSizeClass) private var settingsSize
+    /// 有侧栏的宽屏（同 ContentView.useSidebar）
+    private var settingsWide: Bool { settingsSize == .regular && UIDevice.current.userInterfaceIdiom != .phone }
     @AppStorage(LatinSerif.storageKey) private var latinSerif: LatinSerif = .noto
     /// 宽屏设置页（SettingsSplitView）只显示这一类；nil 是手机上的整页（全部）
     var pane: SettingsPane? = nil
@@ -170,6 +175,16 @@ struct SettingsView: View {
     }
 
     @ViewBuilder private var readingSections: some View {
+            Section {
+                Picker("打开时显示", selection: Binding(
+                    get: { StartPage(rawValue: startPage) ?? (settingsWide ? .journal : .chat) },
+                    set: { startPage = $0.rawValue })) {
+                    Text("今日手帐").tag(StartPage.journal)
+                    Text("上次的对话").tag(StartPage.chat)
+                }
+            } footer: {
+                Text("打开 Ardelva 时先看到的页面").appFont(.footnote)
+            }
             Section {
                 Picker("回复正文", selection: $readingFont) {
                     ForEach(ReadingFont.allCases) { Text($0.label).tag($0) }

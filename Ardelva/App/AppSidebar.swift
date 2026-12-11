@@ -1,9 +1,10 @@
 import SwiftUI
 
-// iPad / 宽窗口（水平尺寸类为 regular，且不是手机）：和网页一样用左侧栏代替标签栏（见 server/web/ui/Sidebar.tsx）。
-// 上面是主要去处：「助理」「知识库」旁边有折叠箭头，展开后在下面列出最近的对话 / 知识库文件树；点名字照常进那个页面，
-// 双击名字或点箭头展开 / 收起（一次只展开一组），展开状态记在本机。再下面是「最近打开」的笔记（可收起），最下面是记忆、工具和设置。
-// 手机上用左上角的菜单按钮滑出同一个侧栏（见 PhoneMenuRoot）。store.selectedTab 照常是「当前在哪」：推送、链接、完成提示改它时侧栏跟着切换，侧栏切换时也写回它。
+// iPad / 宽窗口（水平尺寸类为 regular，且不是手机）：和网页一样用左侧栏代替标签栏（见 server/web/ui/Sidebar.tsx），样子学 Claude 桌面版：
+// 标题栏上是后退 / 前进（⌘[ / ⌘]）；最上面三个图标切换知识库、助理、计划，切到哪块就去那块上次停的地方，下面的列表也换成那块的：
+// 知识库是新建页面、今日手帐、最近打开的笔记、文件树、表格、模板、技能；助理是新对话、全部对话和最近的对话；计划是今天、日历、待办。
+// 打开不属于三块的页面（翻译、记忆……）时停在原来那块。最下面是翻译、记忆、定时任务、运行统计，左下角是账号和设置。
+// 手机上用左上角的菜单按钮滑出主菜单（见 PhoneMenuRoot）。store.selectedTab 照常是「当前在哪」：推送、链接、完成提示改它时侧栏跟着切换，侧栏切换时也写回它。
 // 标题一律单行、末尾省略，右边的按钮不会被长标题挤走。
 
 /// 侧栏里的去处（详情栏显示哪个页面）
@@ -33,11 +34,6 @@ enum SidebarItem: String, Hashable {
         case .more: self = .settings
         }
     }
-}
-
-/// 「助理」「知识库」下面展开哪一组（手风琴：一次只展开一组）
-enum SidebarSection: String {
-    case conv, notes, closed
 }
 
 /// 主菜单最上面几项（助理、知识库、计划、翻译）的顺序：拖动或长按菜单「上移 / 下移」调整，记在本机
@@ -104,6 +100,102 @@ extension View {
     }
 }
 
+/// 侧栏顶上的三块（同 Claude 桌面版左上角的几个图标）
+enum SidebarMode: String, CaseIterable {
+    case notes, chats, plan
+
+    var title: String {
+        switch self {
+        case .notes: return String(localized: "知识库")
+        case .chats: return String(localized: "助理")
+        case .plan: return String(localized: "计划")
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .notes: return "note.text"
+        case .chats: return "bubble.left.and.bubble.right"
+        case .plan: return "calendar.badge.checkmark"
+        }
+    }
+
+    /// 页面属于哪一块；翻译、记忆、设置等不属于任何一块
+    init?(item: SidebarItem) {
+        switch item.tab {
+        case .notes: self = .notes
+        case .chats: self = .chats
+        case .plan: self = .plan
+        default: return nil
+        }
+    }
+}
+
+/// 后退 / 前进记的一步
+enum NavPlace: Equatable {
+    case page(SidebarItem)
+    case note(String)
+    case conversation(UUID)
+
+    /// 刚切到某个页面马上又打开了里面的笔记 / 对话：算同一步
+    func refines(_ item: SidebarItem) -> Bool {
+        switch self {
+        case .note: return item == .notes
+        case .conversation: return item == .chats
+        case .page: return false
+        }
+    }
+}
+
+/// 后退 / 前进（同浏览器）：侧栏换页面、打开笔记、打开对话时记一步；后退 / 前进时跳过去，跳的过程中引起的变化不再记
+@MainActor @Observable final class NavHistory {
+    private(set) var entries: [NavPlace] = []
+    private(set) var index = -1
+    @ObservationIgnored private var lastPush = Date.distantPast
+    @ObservationIgnored private var quietUntil = Date.distantPast
+
+    var canBack: Bool { index > 0 }
+    var canForward: Bool { index >= 0 && index < entries.count - 1 }
+
+    func record(_ p: NavPlace) {
+        let now = Date()
+        guard now >= quietUntil else { return }
+        if index >= 0, entries[index] == p { return }
+        if index >= 0, now.timeIntervalSince(lastPush) < 0.8, case .page(let item) = entries[index], p.refines(item) {
+            entries[index] = p
+            lastPush = now
+            return
+        }
+        if index + 1 < entries.count { entries.removeSubrange((index + 1)...) }
+        entries.append(p)
+        if entries.count > 100 { entries.removeFirst(entries.count - 100) }
+        index = entries.count - 1
+        lastPush = now
+    }
+
+    /// 往前 / 往后走一步，返回要去的地方
+    func step(_ d: Int) -> NavPlace? {
+        let i = index + d
+        guard entries.indices.contains(i) else { return nil }
+        index = i
+        quietUntil = Date().addingTimeInterval(0.8)
+        return entries[i]
+    }
+}
+
+/// 打开 App 时先显示什么：今日手帐 / 上次的对话。没选过时宽屏（有侧栏）是今日手帐，手机是对话（首页输入框随手记）
+enum StartPage: String {
+    case journal, chat
+    static let storageKey = "startPage"
+
+    static func resolved(wide: Bool) -> StartPage {
+        StartPage(rawValue: UserDefaults.standard.string(forKey: storageKey) ?? "") ?? (wide ? .journal : .chat)
+    }
+
+    /// 这次启动已经处理过（多个窗口、窗口重建时不再跳）
+    @MainActor static var handled = false
+}
+
 // MARK: - 分栏
 
 struct SidebarRootView: View {
@@ -111,6 +203,7 @@ struct SidebarRootView: View {
     @Environment(NotesStore.self) private var notesStore
     @State private var selection: SidebarItem
     @State private var columns: NavigationSplitViewVisibility = .all
+    @State private var history = NavHistory()
 
     init(initial: AppTab) {
         _selection = State(initialValue: SidebarItem(tab: initial))
@@ -120,11 +213,32 @@ struct SidebarRootView: View {
         NavigationSplitView(columnVisibility: $columns) {
             AppSidebar(selection: selection, navigate: navigate)
                 .navigationSplitViewColumnWidth(min: 220, ideal: 280, max: 420)
+                .toolbar {
+                    ToolbarItemGroup(placement: .topBarTrailing) {
+                        Button { go(-1) } label: { Image(systemName: "chevron.left") }
+                            .disabled(!history.canBack)
+                            .help(String(localized: "后退"))
+                            .accessibilityLabel(String(localized: "后退"))
+                        Button { go(1) } label: { Image(systemName: "chevron.right") }
+                            .disabled(!history.canForward)
+                            .help(String(localized: "前进"))
+                            .accessibilityLabel(String(localized: "前进"))
+                    }
+                }
         } detail: {
             SidebarDetail(item: selection, navigate: navigate)
                 .id(selection)
         }
         .navigationSplitViewStyle(.balanced)
+        // ⌘[ / ⌘]：侧栏收起时也能用
+        .background {
+            Group {
+                Button("") { go(-1) }.keyboardShortcut("[", modifiers: .command)
+                Button("") { go(1) }.keyboardShortcut("]", modifiers: .command)
+            }
+            .opacity(0)
+            .accessibilityHidden(true)
+        }
         // 推送、链接、完成提示等改了 selectedTab：侧栏跟着切换（「更多」里的几项之间切换不受影响）
         .onChange(of: store.selectedTab) { _, tab in
             if selection.tab != tab { selection = SidebarItem(tab: tab) }
@@ -133,11 +247,47 @@ struct SidebarRootView: View {
         .onChange(of: notesStore.openPath) { _, p in
             if p != nil, selection != .notes, selection.inKnowledge { selection = .notes }
         }
+        // 后退 / 前进的记录
+        .onChange(of: selection, initial: true) { _, item in history.record(.page(item)) }
+        .onChange(of: notesStore.visiblePath) { _, p in
+            if selection == .notes, let p { history.record(.note(p)) }
+        }
+        .onChange(of: store.visibleConversationID) { _, id in
+            if selection == .chats, let id { history.record(.conversation(id)) }
+        }
+        .onAppear(perform: openStartPage)
     }
 
     private func navigate(_ item: SidebarItem) {
         selection = item
         if store.selectedTab != item.tab { store.selectedTab = item.tab }
+    }
+
+    private func go(_ d: Int) {
+        guard let p = history.step(d) else { return }
+        switch p {
+        case .page(let item):
+            navigate(item)
+            if item == .notes { notesStore.showRoot = true }
+        case .note(let path):
+            navigate(.notes)
+            notesStore.openPath = notesStore.currentPath(path) ?? path
+        case .conversation(let id):
+            navigate(.chats)
+            store.openConversationID = id
+        }
+    }
+
+    /// 打开 App：设置里选了「今日手帐」（宽屏默认）就打开今天的日记（没有就按日记模板新建）。
+    /// 从推送、分享、链接进来要打开别的东西时不跳
+    private func openStartPage() {
+        guard !StartPage.handled else { return }
+        StartPage.handled = true
+        guard StartPage.resolved(wide: true) == .journal, store.openConversationID == nil, notesStore.openPath == nil else { return }
+        guard let r = try? notesStore.openDaily(NoteTemplates.settings(store.settings)) else { return }
+        if let c = r.cursor { notesStore.pendingCursor[r.path] = c }
+        navigate(.notes)
+        notesStore.openPath = r.path
     }
 }
 
@@ -180,25 +330,28 @@ struct AppSidebar: View {
     @Environment(AgentRunner.self) private var runner
     @Environment(CloudSession.self) private var cloud
     @Environment(NotesStore.self) private var notes
-    @AppStorage("sidebar.expanded") private var expanded: SidebarSection = .conv
-    @AppStorage(MainNavOrder.key) private var navOrder = ""
+    /// 停在哪一块（打开翻译、记忆等不属于三块的页面时侧栏还是这块）
+    @AppStorage("sidebar.mode") private var storedMode = SidebarMode.notes
+    /// 知识库上次停在的笔记：点顶上的「知识库」回到它
+    @AppStorage("sidebar.lastNote") private var lastNote = ""
     @AppStorage("sidebar.recentOpen") private var recentOpen = true
     @AppStorage(SidebarNoteTree.openFoldersKey) private var openFolders = ""
+    @AppStorage("planTab") private var planTab = PlanTab.today
     @State private var newPage = false
     @State private var errorText: String?
+
+    private var mode: SidebarMode { SidebarMode(item: selection) ?? storedMode }
 
     /// 文件树里高亮的笔记：只在知识库页面时高亮
     private var activeNote: String? { selection == .notes ? notes.visiblePath : nil }
 
     var body: some View {
         List {
-            Section {
-                // 翻译在「最近打开」下面，和其他工具放一起（手机主菜单里还在上面）
-                ForEach(MainNavOrder.decode(navOrder).filter { $0 != .translate }, id: \.self) { item in
-                    topItem(item)
-                }
+            switch mode {
+            case .notes: notesList
+            case .chats: chatsList
+            case .plan: planList
             }
-            SidebarRecentSection(isExpanded: $recentOpen, activePath: activeNote, open: openNote)
             Section {
                 SidebarNavRow(String(localized: "翻译"), icon: "character.bubble", active: selection == .translate,
                               action: { navigate(.translate) })
@@ -211,6 +364,9 @@ struct AppSidebar: View {
             }
         }
         .listStyle(.sidebar)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            SidebarModeSwitch(mode: mode, running: runner.busyConversationIDs.count, pick: pick)
+        }
         // 账号和设置固定在左下角，不随列表滚动
         .safeAreaInset(edge: .bottom, spacing: 0) {
             SidebarAccountBar(active: selection == .settings) { pane in
@@ -226,63 +382,78 @@ struct AppSidebar: View {
         .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("好", role: .cancel) {}
         } message: { Text(errorText ?? "") }
-        // 打开了一篇笔记（侧栏、链接、推送、别的页面）：文件树展开到它所在的文件夹
-        .onChange(of: notes.visiblePath, initial: true) { _, p in reveal(p) }
-    }
-
-    // MARK: 顶层几项（顺序可调）
-
-    @ViewBuilder private func topItem(_ item: SidebarItem) -> some View {
-        switch item {
-        case .chats:
-            chatsRow.mainNavReorder(.chats, order: $navOrder)
-            if expanded == .conv {
-                SidebarConversations(activeID: selection == .chats ? store.visibleConversationID : nil,
-                                     open: openConversation, showAll: showAllConversations)
-            }
-        case .notes:
-            notesRow.mainNavReorder(.notes, order: $navOrder)
-            if expanded == .notes {
-                // 知识库下面：文档（文件树）、表格；最下面固定模板、技能
-                SidebarGroupLabel(String(localized: "文档"))
-                SidebarNoteTree(activePath: activeNote, open: openNote)
-                SidebarTables(active: selection == .tables, navigate: navigate)
-                SidebarSubRow(String(localized: "模板"), icon: "square.on.square.dashed", active: selection == .templates) { navigate(.templates) }
-                SidebarSubRow(String(localized: "技能"), icon: "puzzlepiece.extension", active: selection == .skills) { navigate(.skills) }
-            }
-        case .plan:
-            SidebarNavRow(String(localized: "计划"), icon: "calendar.badge.checkmark", active: selection == .plan,
-                          action: { navigate(.plan) })
-                .mainNavReorder(.plan, order: $navOrder)
-        default:
-            EmptyView()
+        // 打开了一篇笔记（侧栏、链接、推送、别的页面）：文件树展开到它所在的文件夹，记下知识库停在这篇
+        .onChange(of: notes.visiblePath, initial: true) { _, p in
+            reveal(p)
+            if selection == .notes, let p { lastNote = p }
+        }
+        // 打开了哪块的页面（链接、推送、后退……）：侧栏停在那块
+        .onChange(of: selection, initial: true) { _, item in
+            if let m = SidebarMode(item: item), m != storedMode { storedMode = m }
         }
     }
 
-    // MARK: 两组的标题行
+    // MARK: 三块的列表
 
-    private var chatsRow: some View {
-        let running = runner.busyConversationIDs.count
-        return SidebarNavRow(String(localized: "助理"), icon: "bubble.left.and.bubble.right", active: selection == .chats,
-                             badge: running, onDoubleTap: { toggle(.conv) }, action: { navigate(.chats) }) {
-            SidebarIconButton(icon: "square.and.pencil", label: String(localized: "新对话"), action: newConversation)
-            SidebarChevron(open: expanded == .conv) { toggle(.conv) }
+    @ViewBuilder private var notesList: some View {
+        Section {
+            SidebarNavRow(String(localized: "新建页面"), icon: "plus", active: false, action: { newPage = true })
+            SidebarNavRow(String(localized: "今日手帐"), icon: "calendar", active: false, action: openDaily)
+        }
+        SidebarRecentSection(isExpanded: $recentOpen, activePath: activeNote, open: openNote)
+        Section {
+            // 文档（文件树）、表格；最下面固定模板、技能
+            SidebarNoteTree(activePath: activeNote, open: openNote)
+            SidebarTables(active: selection == .tables, navigate: navigate)
+            SidebarSubRow(String(localized: "模板"), icon: "square.on.square.dashed", active: selection == .templates) { navigate(.templates) }
+            SidebarSubRow(String(localized: "技能"), icon: "puzzlepiece.extension", active: selection == .skills) { navigate(.skills) }
+        } header: {
+            Text("文档")
         }
     }
 
-    private var notesRow: some View {
-        SidebarNavRow(String(localized: "知识库"), icon: "note.text", active: selection.inKnowledge,
-                      onDoubleTap: { toggle(.notes) }, action: openNotesRoot) {
-            SidebarIconButton(icon: "plus", label: String(localized: "新建页面"), action: { newPage = true })
-            SidebarChevron(open: expanded == .notes) { toggle(.notes) }
+    @ViewBuilder private var chatsList: some View {
+        Section {
+            SidebarNavRow(String(localized: "新对话"), icon: "square.and.pencil", active: false, action: newConversation)
+            SidebarNavRow(String(localized: "全部对话"), icon: "list.bullet", active: false, action: showAllConversations)
+        }
+        Section {
+            SidebarConversations(activeID: selection == .chats ? store.visibleConversationID : nil,
+                                 open: openConversation, showAll: showAllConversations)
+        }
+    }
+
+    @ViewBuilder private var planList: some View {
+        Section {
+            ForEach(PlanTab.allCases, id: \.self) { t in
+                SidebarNavRow(t.label, icon: t.sidebarIcon, active: selection == .plan && planTab == t, action: {
+                    planTab = t
+                    navigate(.plan)
+                })
+            }
         }
     }
 
     // MARK: 动作
 
-    /// 展开一组时收起另一组
-    private func toggle(_ s: SidebarSection) {
-        withAnimation(.snappy) { expanded = expanded == s ? .closed : s }
+    /// 点顶上的图标：切到那块，去它上次停的地方；已经在那块的首页时不动
+    private func pick(_ m: SidebarMode) {
+        storedMode = m
+        switch m {
+        case .notes:
+            if selection == .notes {
+                notes.showRoot = true
+            } else if !lastNote.isEmpty, let p = notes.currentPath(lastNote) ?? (notes.exists(lastNote) ? lastNote : nil) {
+                openNote(p)
+            } else {
+                navigate(.notes)
+            }
+        case .chats:
+            // 对话页打开时会进上次的对话
+            if selection != .chats { navigate(.chats) }
+        case .plan:
+            navigate(.plan)
+        }
     }
 
     private func newConversation() {
@@ -299,11 +470,6 @@ struct AppSidebar: View {
     private func showAllConversations() {
         navigate(.chats)
         store.showConversationList = true
-    }
-
-    private func openNotesRoot() {
-        navigate(.notes)
-        notes.showRoot = true
     }
 
     private func openNote(_ path: String) {
@@ -331,6 +497,59 @@ struct AppSidebar: View {
             dir = NotePaths.parent(dir)
         }
         if changed { openFolders = SidebarNoteTree.encode(open) }
+    }
+}
+
+extension PlanTab {
+    var sidebarIcon: String {
+        switch self {
+        case .today: return "sun.max"
+        case .calendar: return "calendar"
+        case .todo: return "checklist"
+        }
+    }
+}
+
+/// 侧栏顶上三个图标（知识库、助理、计划）：选中的那个有底色；助理有对话在运行时带个小绿点
+private struct SidebarModeSwitch: View {
+    let mode: SidebarMode
+    let running: Int
+    let pick: (SidebarMode) -> Void
+
+    var body: some View {
+        HStack(spacing: 2) {
+            ForEach(SidebarMode.allCases, id: \.self) { m in
+                let on = m == mode
+                Button { pick(m) } label: {
+                    Image(systemName: m.icon)
+                        .font(.body)
+                        .foregroundStyle(on ? Theme.ink : Theme.secondaryInk)
+                        .overlay(alignment: .topTrailing) {
+                            if m == .chats, running > 0 {
+                                Circle().fill(Color.green).frame(width: 6, height: 6).offset(x: 5, y: -3)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, minHeight: 30)
+                        .background {
+                            if on {
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(Color(uiColor: .systemBackground))
+                                    .shadow(color: .black.opacity(0.08), radius: 1, y: 1)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(m.title)
+                .accessibilityLabel(m.title)
+                .accessibilityAddTraits(on ? .isSelected : [])
+            }
+        }
+        .padding(3)
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.06)))
+        .padding(.horizontal, 12)
+        .padding(.top, 4)
+        .padding(.bottom, 6)
     }
 }
 
@@ -562,25 +781,6 @@ struct SidebarIconButton: View {
         }
         .buttonStyle(.borderless)
         .accessibilityLabel(label)
-    }
-}
-
-/// 折叠箭头
-struct SidebarChevron: View {
-    let open: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Image(systemName: "chevron.right")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(Theme.tertiaryInk)
-                .rotationEffect(.degrees(open ? 90 : 0))
-                .frame(width: 24, height: 28)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.borderless)
-        .accessibilityLabel(open ? String(localized: "收起") : String(localized: "展开"))
     }
 }
 
@@ -1196,6 +1396,19 @@ struct PhoneMenuRoot: View {
         .onChange(of: notesStore.openPath) { _, p in
             if p != nil, selection != .notes, selection.inKnowledge { selection = .notes }
         }
+        .onAppear(perform: openStartPage)
+    }
+
+    /// 打开 App：设置里选了「今日手帐」才打开今天的日记（手机默认是对话，首页输入框随手记）
+    private func openStartPage() {
+        guard !StartPage.handled else { return }
+        StartPage.handled = true
+        guard StartPage.resolved(wide: false) == .journal, store.openConversationID == nil, notesStore.openPath == nil else { return }
+        guard let r = try? notesStore.openDaily(NoteTemplates.settings(store.settings)) else { return }
+        if let c = r.cursor { notesStore.pendingCursor[r.path] = c }
+        selection = .notes
+        if store.selectedTab != .notes { store.selectedTab = .notes }
+        notesStore.openPath = r.path
     }
 
     private func close() {

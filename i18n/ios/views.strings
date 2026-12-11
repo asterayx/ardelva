@@ -246,6 +246,9 @@
 "单次任务最大步数：%lld" = "Max steps per task: %lld";
 "每次调用工具前都确认" = "Confirm before every tool call";
 "回复正文" = "Reply text";
+"打开时显示" = "Show on launch";
+"上次的对话" = "Last chat";
+"打开 Ardelva 时先看到的页面" = "The page you see first when Ardelva opens";
 "**Ardelva** 会把回复排成适合阅读的样子：标题、列表、表格、`代码`和公式 $e^{i\\pi}+1=0$ 都能正确显示。" = "**Ardelva** lays out replies for comfortable reading: headings, lists, tables, `code` and formulas like $e^{i\\pi}+1=0$ all display properly.";
 "界面使用 Noto Sans，中文对应 Noto Sans SC；回复正文可选 Noto Serif（中文 Noto Serif SC）。字号跟随系统的「文字大小」设置。" = "The interface uses Noto Sans (Noto Sans SC for Chinese); reply text can use Noto Serif (Noto Serif SC for Chinese). Text size follows the system Text Size setting.";
 "自动朗读回复" = "Read replies aloud automatically";

@@ -163,6 +163,7 @@
 "上传附件…" = "Uploading attachments…";
 "上次整理" = "Last tidied";
 "上次检查 %@" = "Last checked %@";
+"上次的对话" = "Last chat";
 "上次：%@%@" = "Last: %1$@%2$@";
 "上移" = "Move up";
 "上级是「%@」" = "Parent: “%@”";
@@ -302,6 +303,7 @@
 "全天" = "All day";
 "全屏" = "Full screen";
 "全部" = "All";
+"全部对话" = "All chats";
 "全部对话…" = "All chats…";
 "公司" = "Company";
 "公司全称" = "Full company name";
@@ -396,6 +398,7 @@
 "到期时间" = "Expires on";
 "到点后服务器以你的身份把内容发到任务专用的对话里，完成后推送结果（手机不用开着）。轻点打开对话，左滑编辑或删除，右滑立即运行。也可以直接对助理说「每天早上 8 点给我汇总新闻」。" = "At the scheduled time, the server sends the prompt as you to the task's own chat and pushes the result when done (your phone doesn't need to be on). Tap to open the chat, swipe left to edit or delete, swipe right to run now. You can also just tell the assistant \"Summarize the news for me every morning at 8\".";
 "到点后，这段内容会作为你的消息发给助理。" = "At the scheduled time, this is sent to the assistant as your message.";
+"前进" = "Forward";
 "剪贴板" = "Clipboard";
 "加一行" = "Add row";
 "加入会议" = "Join meeting";
@@ -461,6 +464,7 @@
 "名称" = "Name";
 "名称（英文更好，会作为工具名前缀）" = "Name (English preferred; used as the tool name prefix)";
 "后天" = "In 2 days";
+"后退" = "Back";
 "向大模型提一个问题并返回回答（不使用工具）。需要日历、提醒等操作时请打开 App。" = "Ask the model a question and get the answer back (no tools). Open the app for calendar, reminders and other actions.";
 "向量" = "Embedding";
 "向量 %.3f  关键词 %.2f  融合 %.4f" = "Vector %.3f  Keyword %.2f  Fused %.4f";
@@ -725,6 +729,7 @@
 "手动添加" = "Added manually";
 "手机" = "Phone";
 "打开" = "Open";
+"打开 Ardelva 时先看到的页面" = "The page you see first when Ardelva opens";
 "打开 PDF（%@生成）" = "Open PDF (made %@)";
 "打开「%@」" = "Open “%@”";
 "打开上次的 PDF（%@，之后改过）" = "Open previous PDF (%@, changed since)";
@@ -732,6 +737,7 @@
 "打开后，正在查看的对话里助理的回复会边生成边读出来。声音在「外部服务 > 朗读」中选择；长按任意回复也可以选「朗读」。" = "When on, the assistant's replies in the chat you're viewing are read aloud as they're written. Choose the voice in Services > Read aloud; you can also long-press any reply and choose Read aloud.";
 "打开对话" = "Open chat";
 "打开所在笔记" = "Open note";
+"打开时显示" = "Show on launch";
 "打开系统设置" = "Open System Settings";
 "打开网页、地图、电话等（需确认）" = "Open web pages, maps, phone numbers, etc. (needs approval)";
 "打开设置" = "Open Settings";

@@ -76,3 +76,6 @@
 "打开上次的 PDF（%@，之后改过）" = "Open previous PDF (%@, changed since)";
 
 "重新生成 PDF" = "Regenerate PDF";
+"后退" = "Back";
+"前进" = "Forward";
+"全部对话" = "All chats";
