@@ -127,3 +127,47 @@ export async function startDevServer(port, token = "embed-test-token") {
   };
   return { base, token, api, stop, output: () => out };
 }
+
+/// 顶替 App 的本机接口（LocalNotesAPI）：在一个空环境里运行 App 用的那份规则包（Ardelva/Resources/ArdelvaCore.js），
+/// 笔记库是内存里的文件（files：路径 → 内容）。返回 { api, files, write, remove }：api 用作 openEmbed 的 opts.api；
+/// write / remove 相当于别处（同步、「文件」App）改了文件。now：本机时间；online(method, path, body)：
+/// 本机答不了的请求（服务器上才有的）交给它，不给就是没联网（502）
+export async function localApp(files, { now, settings = { language: "zh" }, online } = {}) {
+  const vm = await import("node:vm");
+  const store = new Map(Object.entries(files).map(([p, content]) => [p, { content, mtime: 1000 }]));
+  let clock = 1000;
+  const fns = {
+    "vault.list": () => {
+      const out = [], dirs = new Set();
+      for (const [path, f] of store) {
+        const parts = path.split("/");
+        for (let i = 1; i < parts.length; i++) dirs.add(parts.slice(0, i).join("/"));
+        out.push({ path, dir: false, size: Buffer.byteLength(f.content), mtime: f.mtime });
+      }
+      for (const d of dirs) out.push({ path: d, dir: true, size: 0, mtime: 1000 });
+      return out;
+    },
+    "vault.read": (p) => store.get(p)?.content ?? null,
+    "vault.write": (p, content) => { store.set(p, { content, mtime: ++clock }); return null; },
+  };
+  const ctx = vm.createContext({
+    ArdelvaHost: { call: (name, argsJSON) => { try { return JSON.stringify({ ok: fns[name](...JSON.parse(argsJSON)) ?? null }); } catch (e) { return JSON.stringify({ error: String(e) }); } } },
+  });
+  vm.runInContext(readFileSync(fileURLToPath(new URL("../../../Ardelva/Resources/ArdelvaCore.js", import.meta.url)), "utf8"), ctx);
+  const LOCAL = /^(GET \/notes|GET \/notes\/file|PUT \/notes\/file|POST \/notes\/today|POST \/notes\/journal|GET \/notes\/pages|GET \/notes\/types|POST \/notes\/pages\/query|GET \/notes\/tasks|POST \/notes\/tasks\/(add|toggle|date))$/;
+  const api = async (method, path, body) => {
+    if (!LOCAL.test(`${method} ${path.split("?")[0]}`)) return online ? online(method, path, body) : { status: 502, body: { error: "offline" } };
+    const d = new Date();
+    const req = { method, path, body: body === undefined ? null : JSON.stringify(body), settings,
+      now: now ?? { year: d.getFullYear(), month: d.getMonth() + 1, day: d.getDate(), hour: d.getHours(), minute: d.getMinutes(), second: d.getSeconds() } };
+    const r = JSON.parse(ctx.ArdelvaCore.call("local.request", JSON.stringify([req])));
+    if (r.error) return { status: 500, body: { error: r.error } };
+    return { status: r.ok.status, body: JSON.parse(r.ok.body) };
+  };
+  return {
+    api, files: store,
+    read: (p) => store.get(p)?.content ?? null,
+    write: (p, content) => store.set(p, { content, mtime: ++clock }),
+    remove: (p) => store.delete(p),
+  };
+}

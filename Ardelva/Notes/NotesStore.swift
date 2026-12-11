@@ -105,6 +105,7 @@ final class NotesStore {
     /// 重新扫描文件夹
     func reload() {
         items = scan().values.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        NotificationCenter.default.post(name: .localNotesChanged, object: nil)
     }
 
     private func scan() -> [String: Item] {
@@ -574,6 +575,8 @@ final class NotesStore {
     }
 
     private func bump(_ path: String) { contentVersion[path, default: 0] += 1 }
+    /// 这篇笔记的内容在编辑器以外被改了（网页页面经本机接口写的）：打开着的编辑器重新载入
+    func contentChanged(_ path: String) { bump(path) }
 
     // MARK: 链接、搜索
 

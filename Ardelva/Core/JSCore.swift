@@ -44,8 +44,8 @@ final class JSCore: @unchecked Sendable {
         }
     }
 
-    // 一个引擎实例同一时间只能有一个线程在用：所有调用排队
-    private let lock = NSLock()
+    // 一个引擎实例同一时间只能有一个线程在用：所有调用排队（可重入：规则回调 App 时还在同一个线程上）
+    private let lock = NSRecursiveLock()
     private var context: JSGlobalContextRef?
     private var callFunction: JSObjectRef?
     private var loadError: Failure?
@@ -121,6 +121,52 @@ final class JSCore: @unchecked Sendable {
         return Self.string(context, result)
     }
 
+    // MARK: 规则向 App 要东西
+
+    /// 规则包里用 host("名字", 参数…) 调过来的函数（server/core/host.ts）：读写笔记文件等和本机有关的事。
+    /// 参数是 JSON 数组解出来的值，返回值会转成 JSON（nil 是 null）；抛错时规则那边收到同样的错。
+    /// 调用是同步的，在发起 JSCore.call 的那个线程上执行
+    static func provide(_ name: String, _ handler: @escaping ([Any]) throws -> Any?) {
+        hostLock.lock()
+        hostHandlers[name] = handler
+        hostLock.unlock()
+    }
+
+    private static let hostLock = NSLock()
+    nonisolated(unsafe) private static var hostHandlers: [String: ([Any]) throws -> Any?] = [:]
+
+    private static func answerHost(_ name: String, _ argsJSON: String) -> String {
+        hostLock.lock()
+        let handler = hostHandlers[name]
+        hostLock.unlock()
+        func json(_ v: [String: Any]) -> String {
+            guard let d = try? JSONSerialization.data(withJSONObject: v, options: [.fragmentsAllowed]) else { return "{\"error\":\"result is not JSON\"}" }
+            return String(decoding: d, as: UTF8.self)
+        }
+        guard let handler else { return json(["error": "unknown host function: \(name)"]) }
+        let args = (try? JSONSerialization.jsonObject(with: Data(argsJSON.utf8), options: [.fragmentsAllowed])) as? [Any] ?? []
+        do { return json(["ok": try handler(args) ?? NSNull()]) }
+        catch { return json(["error": "\(error)"]) }
+    }
+
+    /// globalThis.ArdelvaHost.call(名字, JSON 参数数组) → JSON 结果
+    private static let hostCallback: JSObjectCallAsFunctionCallback = { ctx, _, _, argc, argv, _ in
+        guard let ctx else { return nil }
+        guard argc >= 2, let argv, let a = argv[0], let b = argv[1] else { return JSValueMakeUndefined(ctx) }
+        let out = JSCore.jsString(JSCore.answerHost(JSCore.string(ctx, a), JSCore.string(ctx, b)))
+        defer { JSStringRelease(out) }
+        return JSValueMakeString(ctx, out)
+    }
+
+    private static func installHost(_ ctx: JSGlobalContextRef) {
+        let hostName = jsString("ArdelvaHost"), callName = jsString("call")
+        defer { JSStringRelease(hostName); JSStringRelease(callName) }
+        let host = JSObjectMake(ctx, nil, nil)
+        let fn = JSObjectMakeFunctionWithCallback(ctx, callName, hostCallback)
+        JSObjectSetProperty(ctx, host, callName, fn, JSPropertyAttributes(kJSPropertyAttributeNone), nil)
+        JSObjectSetProperty(ctx, JSContextGetGlobalObject(ctx), hostName, host, JSPropertyAttributes(kJSPropertyAttributeNone), nil)
+    }
+
     // MARK: 加载
 
     private func load() throws {
@@ -129,6 +175,7 @@ final class JSCore: @unchecked Sendable {
         do {
             guard let url = Self.scriptURL, let source = try? String(contentsOf: url, encoding: .utf8) else { throw Failure.missingScript }
             guard let ctx = JSGlobalContextCreate(nil) else { throw Failure.script("cannot create context") }
+            Self.installHost(ctx)
             let script = Self.jsString(source)
             defer { JSStringRelease(script) }
             var exception: JSValueRef?
@@ -162,12 +209,12 @@ final class JSCore: @unchecked Sendable {
     }
 
     /// 按 UTF-16 传（和 JavaScript 的字符串一样），文字里有 U+0000 也不会被截断
-    private static func jsString(_ s: String) -> JSStringRef {
+    fileprivate static func jsString(_ s: String) -> JSStringRef {
         let units = Array(s.utf16)
         return units.withUnsafeBufferPointer { JSStringCreateWithCharacters($0.baseAddress, $0.count) }
     }
 
-    private static func string(_ ctx: JSContextRef, _ value: JSValueRef) -> String {
+    fileprivate static func string(_ ctx: JSContextRef, _ value: JSValueRef) -> String {
         guard let s = JSValueToStringCopy(ctx, value, nil) else { return "" }
         defer { JSStringRelease(s) }
         guard let p = JSStringGetCharactersPtr(s) else { return "" }

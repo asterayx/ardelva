@@ -3,7 +3,8 @@
 // 测试顶替 App：把网页的 /api/… 请求带上令牌转给服务器（App 里是 CloudBridge.forward）、把服务器的变化告诉网页、收网页要 App 做的事。
 // 用法：npm run embed:build && node test/screens-e2e.mjs
 import assert from "node:assert/strict";
-import { forwardApi, launchBrowser, openEmbed, startDevServer, startEmbedServer } from "./embed/host.mjs";
+import { readFileSync } from "node:fs";
+import { forwardApi, launchBrowser, localApp, openEmbed, startDevServer, startEmbedServer } from "./embed/host.mjs";
 
 const log = (...a) => console.log("[screens]", ...a);
 const dev = await startDevServer(18797);
@@ -123,6 +124,47 @@ try {
     assert.deepEqual(Buffer.from(bytes), png);
     await e.page.getByRole("button", { name: "保存品牌设置" }).click();
     await waitFor(async () => !!(await dev.api("GET", "/config")).config.settings.brand?.logo?.light, "品牌设置没有保存到服务器");
+    assert.deepEqual(e.errors, []);
+    await e.close();
+  });
+
+  await test("待办（离线）：数据来自设备上的笔记库，勾选、改期、快速添加都写回文件，不联网", async () => {
+    const fx = JSON.parse(readFileSync(new URL("./fixtures/local-vault.json", import.meta.url), "utf8"));
+    const app = await localApp(fx.files, { now: fx.now, settings: fx.settings });
+    const e = await openEmbed(browser, server.origin, "screen", { api: app.api });
+    await e.call("look", { theme: "light", reading: "serif", fontSize: 16 });
+    await e.call("go", "/plan/todo");
+    await e.page.getByText("定稿首页").waitFor();
+    await e.page.getByText("交报告").waitFor();
+    // 已过期、今天分组在；模板里的待办不出现
+    await e.page.getByText("已过期").waitFor();
+    assert.equal(await e.page.getByText("模板里的待办不算").count(), 0);
+
+    // 勾掉一条：写回那篇笔记
+    await e.page.locator(".todo-row", { hasText: "定稿首页" }).locator("input.cm-task").click();
+    await waitFor(() => /- \[x\] 定稿首页 📅 2026-12-08 ⏫ ✅ 2026-12-10/.test(app.read("项目/官网改版.md")), "勾选没有写回笔记：\n" + app.read("项目/官网改版.md"));
+
+    // 快速添加：记进今天的手帐（按日记模板新建）
+    await e.page.locator(".todo-add-input").fill("给李四回电话 @明天");
+    await e.page.locator(".todo-add-input").press("Enter");
+    await waitFor(() => (app.read("日记/2026-12-10.md") ?? "").includes("- [ ] 给李四回电话 📅 2026-12-11"), "快速添加没有写进今天的手帐");
+    await e.page.getByText("给李四回电话").first().waitFor();
+
+    // 别处改了笔记（同步下来、在「文件」里改）：App 告诉网页，列表跟着变
+    app.write("读书/思考快与慢.md", "# 思考快与慢\n\n- [ ] 读完第三章 📅 2026-12-10\n");
+    await e.call("changed", "notes");
+    await e.page.getByText("读完第三章").waitFor();
+
+    // 点一条待办：交给 App 打开那篇笔记，带上行号
+    const from = e.messages.length;
+    await e.page.locator(".todo-row", { hasText: "读完第三章" }).locator(".todo-text").click();
+    const nav = await e.wait("nav", () => true, { from });
+    assert.equal(decodeURIComponent(nav.href), "/notes/读书/思考快与慢.md");
+    assert.equal(nav.line, 2);
+
+    // 全程没有一个请求需要服务器
+    const apis = e.messages.filter((m) => m.type === "api").map((m) => `${m.method} ${m.path.split("?")[0]}`);
+    assert.deepEqual([...new Set(apis)].filter((a) => !/^(GET \/notes|GET \/notes\/tasks|POST \/notes\/tasks\/(add|toggle|date))$/.test(a)), []);
     assert.deepEqual(e.errors, []);
     await e.close();
   });

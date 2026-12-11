@@ -113,6 +113,43 @@ export function memoryCalls(): Call[] {
   return calls;
 }
 
+/// 本机的 /api/notes/…（core/local.ts）：对着假的笔记库（test/core/jsc.ts 的 HOST_JS）依次请求，后面的请求看得到前面的修改
+export function localCalls(): Call[] {
+  const fx = fixture("local-vault");
+  const req = (method: string, path: string, body?: unknown): Call =>
+    ["local.request", [{ method, path, body: body === undefined ? null : JSON.stringify(body), now: fx.now, settings: fx.settings }]];
+  const daily = "日记/2026-12-09.md", project = "项目/官网改版.md";
+  return [
+    req("GET", "/notes?since=0"),
+    req("GET", "/notes/tasks?all=1"),
+    req("GET", "/notes/tasks"),
+    req("GET", "/notes/pages"),
+    req("GET", "/notes/types"),
+    req("POST", "/notes/pages/query", { source: "type: 项目", path: daily }),
+    req("GET", `/notes/file?id=${encodeURIComponent(project)}`),
+    req("GET", "/notes/file?id=" + encodeURIComponent("附件/图.png")),
+    req("GET", "/notes/file?id=nope.md"),
+    req("POST", "/notes/tasks/toggle", { id: project, line: 10, raw: "- [ ] 定稿首页 📅 2026-12-08 ⏫" }),
+    // 行号不对但原文对得上；原文也对不上
+    req("POST", "/notes/tasks/toggle", { id: daily, line: 0, raw: "- [ ] 每周例会 🔁 every week 📅 2026-12-11" }),
+    req("POST", "/notes/tasks/toggle", { id: daily, line: 5, raw: "- [ ] 已经不是这样了" }),
+    req("POST", "/notes/tasks/date", { id: project, line: 11, raw: "- [ ] 没有日期的事", field: "due", value: "2026-12-20" }),
+    req("POST", "/notes/tasks/date", { id: project, line: 11, field: "due", value: "明天" }),
+    req("POST", "/notes/tasks/add", { text: "给李四回电话 @明天" }),
+    req("POST", "/notes/tasks/add", { text: "周五前交方案" }),
+    req("POST", "/notes/tasks/add", { text: "没写日期", defaultDue: "2026-12-10" }),
+    req("POST", "/notes/tasks/add", { text: "   " }),
+    req("POST", "/notes/today"),
+    req("POST", "/notes/journal", { text: "随手记一条" }),
+    req("PUT", "/notes/file", { path: "新建/一篇.md", baseRev: 0, content: "# 一篇\n\n- [ ] 新待办\n" }),
+    req("PUT", "/notes/file", { path: "../x.md", content: "" }),
+    req("GET", "/notes?since=7"),
+    req("GET", "/notes/tasks?all=1"),
+    req("GET", "/nope"),
+    ["local.request", [{ method: "POST", path: "/notes/today", now: fx.now, settings: { language: "en" } }]],
+  ];
+}
+
 export const allCalls = (): Call[] => [
-  ...todoCalls(), ...structureCalls(), ...propertiesCalls(), ...calqueryCalls(), ...templateCalls(), ...journalCalls(), ...memoryCalls(),
+  ...todoCalls(), ...structureCalls(), ...propertiesCalls(), ...calqueryCalls(), ...templateCalls(), ...journalCalls(), ...memoryCalls(), ...localCalls(),
 ];

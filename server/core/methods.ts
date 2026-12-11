@@ -21,6 +21,7 @@ import type { NoteLang } from "../src/notes/lang";
 import { appendJot, appendJotItem, journalItems, jotKey, withChatSection, worthJotting } from "../src/notes/journal";
 import { sectionText } from "../src/memory/pages";
 import { sha256Hex } from "./sha256";
+import { localRequest, type LocalRequest } from "./local";
 
 type Task = NoteTask & { path: string };
 
@@ -98,6 +99,8 @@ export const methods = {
     const t = sectionText(md, anchor);
     return t === null ? null : sha256Hex(t.replace(/\s+/g, " ").trim()).slice(0, 16);
   },
+  // MARK: 本机的 /api/notes/…（local.ts）：离线可用的网页页面的请求，用设备上的笔记库回答
+  "local.request": (req: LocalRequest) => localRequest(req),
 } satisfies Record<string, (...args: never[]) => unknown>;
 
 export type CoreMethod = keyof typeof methods;

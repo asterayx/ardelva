@@ -28,6 +28,7 @@ let package = Package(
                 "Notes/NoteCalendarQuery.swift",
                 "Notes/NoteTemplates.swift",
                 "Notes/NoteJournal.swift",
+                "Notes/LocalNotesAPI.swift",
                 "Memory/SectionHash.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v5)]
@@ -45,6 +46,7 @@ let package = Package(
                 "TemplateFixtureTests.swift",
                 "SectionHashFixtureTests.swift",
                 "JournalTests.swift",
+                "LocalNotesTests.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),

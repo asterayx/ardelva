@@ -5,7 +5,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { methods } from "../core/methods";
 import { allCalls } from "./core/calls";
-import { coreMethods, jscPath, runCore, type Reply } from "./core/jsc";
+import { coreMethods, installTestHost, jscPath, runCore, type Reply } from "./core/jsc";
 
 const table = methods as unknown as Record<string, (...a: unknown[]) => unknown>;
 /// 源码直接算的结果，经过一次 JSON（和 App 拿到的一样：undefined 变成 null 等）
@@ -28,12 +28,14 @@ test("JavaScriptCore 里的结果和源码一样", () => {
   const calls = allCalls();
   const got = runCore(calls);
   assert.equal(got.length, calls.length);
+  installTestHost();
   calls.forEach(([name, args], i) => assert.deepEqual(got[i], direct(name, args), `${name}(${JSON.stringify(args).slice(0, 200)})`));
 });
 
 test("不依赖运行环境：在只有 ECMAScript 自带东西的环境里也能跑", () => {
   const calls = allCalls();
   const got = runCore(calls, "bare");
+  installTestHost();
   calls.forEach(([name, args], i) => assert.deepEqual(got[i], direct(name, args), name));
 });
 

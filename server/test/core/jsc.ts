@@ -7,6 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import vm from "node:vm";
+import { resetLocal } from "../../core/local";
 
 export const CORE_JS = fileURLToPath(new URL("../../../Ardelva/Resources/ArdelvaCore.js", import.meta.url));
 
@@ -17,6 +18,54 @@ const JSC_PATHS = [
 ];
 export const jscPath = (): string | null => process.env.JSC ?? JSC_PATHS.find((p) => existsSync(p)) ?? null;
 
+/// 顶替 App 的那一侧（JSCore.provide 提供的 vault.*）：内存里的一个笔记库，开始时是 test/fixtures/local-vault.json 里的文件。
+/// 写成一段普通的 JavaScript：Node、空环境、jsc 里都用这同一段。修改时间用一个每次写入加一的计数（结果可以重复）
+const VAULT = JSON.parse(readFileSync(fileURLToPath(new URL("../fixtures/local-vault.json", import.meta.url)), "utf8")) as { files: Record<string, string> };
+export const HOST_JS = `
+(function () {
+  var files, clock;
+  function reset() {
+    files = {}; clock = 1000;
+    var init = ${JSON.stringify(VAULT.files)};
+    for (var p in init) files[p] = { content: init[p], mtime: clock };
+  }
+  function size(s) { return unescape(encodeURIComponent(s)).length; }
+  var fns = {
+    "vault.list": function () {
+      var out = [], dirs = {};
+      Object.keys(files).sort().forEach(function (p) {
+        var parts = p.split("/");
+        for (var i = 1; i < parts.length; i++) dirs[parts.slice(0, i).join("/")] = true;
+        out.push({ path: p, dir: false, size: size(files[p].content), mtime: files[p].mtime, created: 1000 });
+      });
+      Object.keys(dirs).sort().forEach(function (d) { out.push({ path: d, dir: true, size: 0, mtime: 1000, created: 1000 }); });
+      return out;
+    },
+    "vault.read": function (p) { return files[p] ? files[p].content : null; },
+    "vault.write": function (p, content) { files[p] = { content: content, mtime: ++clock }; return null; },
+  };
+  reset();
+  globalThis.ArdelvaHost = {
+    reset: reset,
+    call: function (name, argsJSON) {
+      try {
+        if (!fns[name]) return JSON.stringify({ error: "unknown host function" });
+        var r = fns[name].apply(null, JSON.parse(argsJSON));
+        return JSON.stringify({ ok: r === undefined ? null : r });
+      } catch (e) { return JSON.stringify({ error: String(e) }); }
+    },
+  };
+})();
+`;
+
+/// 在 Node 里装上（或重置）这个假的 App 一侧：直接运行源码时用
+export function installTestHost() {
+  resetLocal();
+  const g = globalThis as unknown as { ArdelvaHost?: { reset(): void } };
+  if (g.ArdelvaHost) g.ArdelvaHost.reset();
+  else vm.runInThisContext(HOST_JS);
+}
+
 export type Call = [name: string, args: unknown[]];
 export type Reply = { ok?: unknown; error?: string };
 
@@ -24,6 +73,7 @@ export type Reply = { ok?: unknown; error?: string };
 export function runCore(calls: Call[], engine: "jsc" | "bare" = jscPath() ? "jsc" : "bare"): Reply[] {
   if (engine === "bare") {
     const ctx = vm.createContext(Object.create(null));
+    vm.runInContext(HOST_JS, ctx);
     vm.runInContext(readFileSync(CORE_JS, "utf8"), ctx);
     const core = (ctx as { ArdelvaCore: { call(n: string, a: string): string } }).ArdelvaCore;
     return calls.map(([n, a]) => JSON.parse(core.call(n, JSON.stringify(a))) as Reply);
@@ -32,6 +82,7 @@ export function runCore(calls: Call[], engine: "jsc" | "bare" = jscPath() ? "jsc
   try {
     writeFileSync(join(dir, "calls.json"), JSON.stringify(calls));
     writeFileSync(join(dir, "run.js"), `
+      ${HOST_JS}
       load(${JSON.stringify(CORE_JS)});
       const calls = JSON.parse(readFile(${JSON.stringify(join(dir, "calls.json"))}));
       print(JSON.stringify(calls.map(([n, a]) => JSON.parse(ArdelvaCore.call(n, JSON.stringify(a))))));
