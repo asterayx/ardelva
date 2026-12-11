@@ -516,6 +516,8 @@ struct NoteDetailView: View {
     var switchTo: String? = nil
     @Environment(NotesStore.self) private var notes
     @Environment(\.dismiss) private var dismiss
+    /// 宽屏（Mac、iPad）：助理放在笔记右侧
+    @Environment(\.horizontalSizeClass) private var hsize
     @State private var text = ""
     @State private var loaded = false
     @State private var reading = false
@@ -634,7 +636,37 @@ struct NoteDetailView: View {
 
     var body: some View {
         // 拆成两段：整条修饰链太长，编译器在合理时间内推不出类型
-        lifecycle(page)
+        lifecycle(pageWithAgent)
+    }
+
+    /// Mac 和 iPad 宽屏：助理在笔记右侧（和网页的助理侧栏一样），笔记照样能看、能改；iPhone 上是从底部弹出的面板
+    private var sideAgent: Bool { hsize == .regular }
+
+    private var pageWithAgent: some View {
+        HStack(spacing: 0) {
+            page
+            if sideAgent, let a = agent {
+                Divider().ignoresSafeArea(.container, edges: .bottom)
+                agentView(a, onClose: { agent = nil })
+                    .frame(width: 380)
+                    .id(a.id)
+            }
+        }
+        .onChange(of: agent?.id) { _, id in
+            // 侧栏关掉（写到这里的回答出来时也会关掉）：显示待确认的改动（弹出面板时由 sheet 的 onDismiss 做）
+            if sideAgent, id == nil, let c = pendingChange { pendingChange = nil; change = c }
+        }
+    }
+
+    /// 弹出的助理面板只在 iPhone（窄屏）上用
+    private var agentSheet: Binding<AgentRequest?> {
+        Binding(get: { sideAgent ? nil : agent }, set: { agent = $0 })
+    }
+
+    private func agentView(_ a: AgentRequest, onClose: (() -> Void)?) -> NoteAgentSheet {
+        NoteAgentSheet(path: path, selection: a.selection, text: a.text, initialPrompt: a.prompt, initialOutput: a.output,
+                       jot: a.jot, anchor: a.anchor, onAnswer: a.anchor == nil ? nil : { t in answered(t, anchor: a.anchor) },
+                       onClose: onClose)
     }
 
     private var page: some View {
@@ -774,11 +806,10 @@ struct NoteDetailView: View {
             ChildPagesSheet(path: path) { p in showChildren = false; nav.append(.note(p)) }
                 .presentationDetents([.medium, .large])
         }
-        .sheet(item: $agent, onDismiss: {
+        .sheet(item: agentSheet, onDismiss: {
             if let c = pendingChange { pendingChange = nil; change = c }
         }) { a in
-            NoteAgentSheet(path: path, selection: a.selection, text: a.text, initialPrompt: a.prompt, initialOutput: a.output,
-                           jot: a.jot, anchor: a.anchor, onAnswer: a.anchor == nil ? nil : { t in answered(t, anchor: a.anchor) })
+            agentView(a, onClose: nil)
                 .presentationDetents([.medium, .large])
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }

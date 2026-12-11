@@ -21,6 +21,8 @@ struct NoteAgentSheet: View {
     var anchor: NoteAnchor? = nil
     /// 写到这里的回答出来了：交给笔记页显示改动（会先关掉这个面板）
     var onAnswer: ((String) -> Void)? = nil
+    /// 嵌在笔记右侧（Mac / iPad 宽屏，和网页的助理侧栏一样）：自己画标题栏，点 × 调这个；nil = 弹出的面板
+    var onClose: (() -> Void)? = nil
     @Environment(AppStore.self) private var store
     @Environment(AgentRunner.self) private var runner
     @Environment(NotesStore.self) private var notes
@@ -90,33 +92,27 @@ struct NoteAgentSheet: View {
     }
 
     var body: some View {
-        NavigationStack {
-            ChatView(conversationID: convID, host: ChatHost(
-                title: title,
-                welcomeText: "",
-                placeholder: placeholder,
-                accessory: AnyView(accessory),
-                welcome: AnyView(welcome),
-                onSend: send))
-            .id(convID)
-            .toolbar {
-                // 和网页一样：这篇的对话、新对话、关闭
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    let others = related.filter { $0.id != convID }
-                    if !others.isEmpty {
-                        Menu {
-                            Section("这篇的对话") {
-                                ForEach(others.prefix(10)) { c in
-                                    Button(c.title) { convID = c.id }
-                                }
-                            }
-                        } label: { Image(systemName: "clock.arrow.circlepath") }
-                        .accessibilityLabel("对话")
+        Group {
+            if let onClose {
+                // 笔记右侧的助理栏：自己的标题栏
+                VStack(spacing: 0) {
+                    HStack(spacing: 14) {
+                        Image(systemName: "sparkles").foregroundStyle(Color.accentColor)
+                        Text(title).appFont(.headline).foregroundStyle(Theme.ink).lineLimit(1)
+                        Spacer(minLength: 4)
+                        headerButtons(close: onClose)
                     }
-                    Button { convID = UUID() } label: { Image(systemName: "plus") }
-                        .accessibilityLabel("新对话")
-                    Button { dismiss() } label: { Image(systemName: "xmark") }
-                        .accessibilityLabel("关闭")
+                    .padding(.horizontal, 14)
+                    .frame(height: 44)
+                    Divider()
+                    chat
+                }
+                .background(Color(.systemBackground))
+            } else {
+                NavigationStack {
+                    chat.toolbar {
+                        ToolbarItemGroup(placement: .topBarTrailing) { headerButtons(close: { dismiss() }) }
+                    }
                 }
             }
         }
@@ -132,6 +128,38 @@ struct NoteAgentSheet: View {
                 if jot != nil { stage(p) } else { send(p, [], nil) }
             }
         }
+    }
+
+    private var chat: some View {
+        ChatView(conversationID: convID, host: ChatHost(
+            title: title,
+            welcomeText: "",
+            placeholder: placeholder,
+            accessory: AnyView(accessory),
+            welcome: AnyView(welcome),
+            onSend: send,
+            embedded: onClose != nil))
+        .id(convID)
+    }
+
+    /// 和网页一样：这篇的对话、新对话、关闭
+    @ViewBuilder
+    private func headerButtons(close: @escaping () -> Void) -> some View {
+        let others = related.filter { $0.id != convID }
+        if !others.isEmpty {
+            Menu {
+                Section("这篇的对话") {
+                    ForEach(others.prefix(10)) { c in
+                        Button(c.title) { convID = c.id }
+                    }
+                }
+            } label: { Image(systemName: "clock.arrow.circlepath") }
+            .accessibilityLabel("对话")
+        }
+        Button { convID = UUID() } label: { Image(systemName: "plus") }
+            .accessibilityLabel("新对话")
+        Button(action: close) { Image(systemName: "xmark") }
+            .accessibilityLabel("关闭")
     }
 
     /// 写到这里的回答结束了：交给笔记页
