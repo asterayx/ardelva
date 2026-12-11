@@ -80,3 +80,45 @@ export async function openEmbed(browser, origin, name, opts = {}) {
 }
 
 function safeJSON(s) { try { return JSON.parse(s); } catch { return s; } }
+
+/// 把网页的 /api/… 请求转给一台真的服务器（本机的开发服务器），带上访问令牌：
+/// 和 App 的 CloudBridge.forward 做的一样。用作 openEmbed 的 opts.api
+export function forwardApi(base, token) {
+  return async (method, path, body, base64) => {
+    const headers = { authorization: `Bearer ${token}` };
+    let payload;
+    if (base64 !== undefined) { payload = Buffer.from(base64, "base64"); headers["content-type"] = "application/octet-stream"; }
+    else if (body !== undefined) { payload = typeof body === "string" ? body : JSON.stringify(body); headers["content-type"] = "application/json"; }
+    const res = await fetch(`${base}/api${path}`, { method, headers, body: payload });
+    const text = await res.text();
+    return { status: res.status, body: safeJSON(text) };
+  };
+}
+
+/// 起一台本机的开发服务器（vite + workerd，和 test/e2e.mjs 一样），返回 { base, token, api, stop }
+export async function startDevServer(port, token = "embed-test-token") {
+  const { spawn } = await import("node:child_process");
+  const { writeFileSync, rmSync } = await import("node:fs");
+  const cwd = fileURLToPath(new URL("../../", import.meta.url));
+  writeFileSync(join(cwd, ".dev.vars"), `AUTH_TOKENS={"${token}":"tester"}\nMASTER_KEY=local-master-key\nDEFAULT_SEARCH_MCP=off\nALLOW_PRIVATE_HOSTS=127.0.0.1\n`);
+  rmSync(join(cwd, ".wrangler/state"), { recursive: true, force: true });
+  let out = "";
+  const p = spawn("npx", ["vite", "--port", String(port), "--host", "127.0.0.1", "--strictPort"], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true });
+  p.stdout.on("data", (d) => (out += d));
+  p.stderr.on("data", (d) => (out += d));
+  const base = `http://127.0.0.1:${port}`;
+  // wrangler 会再拉起 workerd 子进程，要整个进程组一起结束
+  const stop = () => { try { process.kill(-p.pid, "SIGTERM"); } catch { /* 已退出 */ } };
+  for (let i = 0; ; i++) {
+    try { if ((await fetch(base + "/api/health")).ok) break; } catch { /* 还没启动 */ }
+    if (i >= 90) { stop(); throw new Error("开发服务器没有启动：\n" + out.slice(-2000)); }
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  const api = async (method, path, body) => {
+    const res = await fetch(`${base}/api${path}`, { method, headers: { authorization: `Bearer ${token}`, ...(body === undefined ? {} : { "content-type": "application/json" }) }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const text = await res.text();
+    if (!res.ok) throw new Error(`${method} ${path} → ${res.status} ${text}`);
+    return safeJSON(text);
+  };
+  return { base, token, api, stop, output: () => out };
+}

@@ -14,32 +14,12 @@ enum TablesBridge {
         path == "/tables" || path.hasPrefix("/tables/") || path.hasPrefix("/tables?")
     }
 
-    static var api: CloudAPI? {
-        guard let s = ServerAssist.current() else { return nil }
-        return CloudAPI(base: s.base, token: s.token)
-    }
+    static var api: CloudAPI? { CloudBridge.api }
 
     /// 转给服务器，返回状态码和响应（JSON 文本）
     static func forward(method: String, path: String, body: String?, base64: String?) async -> (Int, String) {
-        guard let api else {
-            return (503, error(String(localized: "表格存在云端服务器上，连接云端后才能使用")))
-        }
-        var data: Data?
-        var type = "application/json"
-        if let base64 {
-            data = Data(base64Encoded: base64)
-            type = "application/octet-stream"
-        } else if let body {
-            data = Data(body.utf8)
-        }
-        do {
-            let out = try await api.raw(method, path, body: data, contentType: type, timeout: 120)
-            return (200, String(decoding: out, as: UTF8.self))
-        } catch CloudError.http(let code, let msg) {
-            return (code, error(msg.isEmpty ? String(localized: "服务器返回 HTTP \(code)") : msg))
-        } catch {
-            return (502, self.error(error.localizedDescription))
-        }
+        await CloudBridge.forward(method: method, path: path, body: body, base64: base64,
+                                  offline: String(localized: "表格存在云端服务器上，连接云端后才能使用"))
     }
 
     /// 下载导出的文件（CSV / Excel）到临时目录，返回文件地址
@@ -51,10 +31,5 @@ enum TablesBridge {
         let url = dir.appendingPathComponent(filename)
         try data.write(to: url)
         return url
-    }
-
-    private static func error(_ message: String) -> String {
-        let data = (try? JSONSerialization.data(withJSONObject: ["error": message])) ?? Data("{}".utf8)
-        return String(decoding: data, as: UTF8.self)
     }
 }

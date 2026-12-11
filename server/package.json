@@ -15,7 +15,7 @@
     "selfhost:start": "node selfhost/server.mjs",
     "test:selfhost": "node test/selfhost-e2e.mjs",
     "embed:build": "vite build -c vite.embed.config.ts",
-    "test:embed": "node test/embed-e2e.mjs",
+    "test:embed": "node test/embed-e2e.mjs && node test/screens-e2e.mjs",
     "core:build": "vite build -c vite.core.config.ts"
   },
   "devDependencies": {

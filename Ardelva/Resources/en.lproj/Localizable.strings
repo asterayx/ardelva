@@ -734,6 +734,7 @@
 "手动删除" = "Deleted manually";
 "手动添加" = "Added manually";
 "手机" = "Phone";
+"打不开" = "Couldn't open";
 "打开" = "Open";
 "打开 Ardelva 时先看到的页面" = "The page you see first when Ardelva opens";
 "打开 PDF（%@生成）" = "Open PDF (made %@)";
@@ -1490,6 +1491,7 @@
 "这一列左对齐" = "Align column left";
 "这一天没有日程" = "No events on this day";
 "这一页已经没有「%@」这一节了，接受后会在页面末尾新建这一节。" = "This page no longer has a “%@” section; accepting adds it as a new section at the end of the page.";
+"这一页的数据在云端服务器上，连接云端后才能使用" = "This page's data is stored on your cloud server. Connect to the cloud to use it.";
 "这个对话已有任务在云端进行，请等它完成或先停止。" = "This chat already has a task running in the cloud. Wait for it to finish or stop it first.";
 "这个文件夹里已经有同名页面，会自动加上编号。" = "A page with this name already exists in this folder; a number will be added.";
 "这个页面开头还标着是模板，读到的可能是示例值。" = "The page is still marked as a template, so these may be example values.";
