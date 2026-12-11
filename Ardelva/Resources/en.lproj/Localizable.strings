@@ -512,6 +512,7 @@
 "地点，例如 天安门 或 咖啡" = "Place, e.g. Golden Gate Bridge or coffee";
 "均衡" = "Balanced";
 "基本" = "Basics";
+"填上页面名字后才能新建。" = "Enter a page name to create the page.";
 "填邮箱的 IMAP 服务器地址和 SSL 端口（一般是 993）。Outlook / Microsoft 365 已经不支持密码登录 IMAP，暂时连不了。" = "Enter your mailbox's IMAP server address and SSL port (usually 993). Outlook / Microsoft 365 no longer support password sign-in for IMAP, so they can't be connected for now.";
 "声音" = "Voice";
 "声音（voice），例如 alloy" = "Voice, e.g. alloy";

@@ -93,6 +93,7 @@
 "空白页" = "Blank page";
 "名字" = "Name";
 "页面名字" = "Page name";
+"填上页面名字后才能新建。" = "Enter a page name to create the page.";
 "这个文件夹里已经有同名页面，会自动加上编号。" = "A page with this name already exists in this folder; a number will be added.";
 "（最外层）" = "(Top level)";
 "放在" = "Location";
