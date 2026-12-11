@@ -65,7 +65,9 @@ struct NoteAgentSheet: View {
         guard let t = typeLabel else { return String(localized: "助理") }
         return String(localized: "\(t)助理")
     }
-    private var hasMessages: Bool { !(store.conversation(convID)?.messages.isEmpty ?? true) }
+    /// 这个对话已经开始了（快捷指令收到输入框上方）。记成状态、不在 body 里读对话的消息：
+    /// 回复生成中消息每来一小段都在变，读了整个面板连同标题栏都会跟着重画，看起来一闪一闪
+    @State private var started = false
 
     private var placeholder: String {
         if staging && material != nil { return String(localized: "可以补充要求（选填），或者直接点「开始」") }
@@ -117,6 +119,7 @@ struct NoteAgentSheet: View {
             }
         }
         .onChange(of: runner.isBusy(in: convID)) { _, busy in if !busy { answerFinished() } }
+        .onChange(of: convID) { _, id in started = !(store.conversation(id)?.messages.isEmpty ?? true) }
         .onAppear {
             // 每次打开都是新对话（上下文就是这篇）；以前的对话在右上角的对话列表里
             if isFile { picked = [path] }
@@ -145,17 +148,7 @@ struct NoteAgentSheet: View {
     /// 和网页一样：这篇的对话、新对话、关闭
     @ViewBuilder
     private func headerButtons(close: @escaping () -> Void) -> some View {
-        let others = related.filter { $0.id != convID }
-        if !others.isEmpty {
-            Menu {
-                Section("这篇的对话") {
-                    ForEach(others.prefix(10)) { c in
-                        Button(c.title) { convID = c.id }
-                    }
-                }
-            } label: { Image(systemName: "clock.arrow.circlepath") }
-            .accessibilityLabel("对话")
-        }
+        NoteConversationsMenu(subjectId: subjectId, path: path, convID: $convID)
         Button { convID = UUID() } label: { Image(systemName: "plus") }
             .accessibilityLabel("新对话")
         Button(action: close) { Image(systemName: "xmark") }
@@ -171,12 +164,6 @@ struct NoteAgentSheet: View {
               let last = msgs[from...].last(where: { $0.role == .assistant && !$0.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }),
               !last.isError else { return }
         onAnswer?(last.text)
-    }
-
-    private var related: [Conversation] {
-        store.conversations
-            .filter { $0.subject?.id == subjectId || $0.subject?.path == path }
-            .sorted { $0.updatedAt > $1.updatedAt }
     }
 
     // MARK: 空白页（和网页一样：页面类型 + 这类页面的快捷指令）
@@ -221,7 +208,7 @@ struct NoteAgentSheet: View {
     private var accessory: some View {
         VStack(alignment: .leading, spacing: 8) {
             if staging { materialView }
-            if hasMessages, let actions = pageType?.actions, !actions.isEmpty {
+            if started, let actions = pageType?.actions, !actions.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(actions, id: \.self) { a in
@@ -496,8 +483,33 @@ struct NoteAgentSheet: View {
                 store.conversations.append(c)
             }
             if here != nil { pendingFrom = store.conversation(target)?.messages.count ?? 0 }
+            started = true
             runner.send(text, attachments: attachments, effort: effort, context: ctx, in: target)
         }
     }
 }
 
+
+/// 这篇笔记的其他对话（单独一个视图：回复生成中对话列表一直在变，只有这个按钮跟着重画，不连带整个面板和标题栏）
+private struct NoteConversationsMenu: View {
+    let subjectId: String
+    let path: String
+    @Binding var convID: UUID
+    @Environment(AppStore.self) private var store
+
+    var body: some View {
+        let others = store.conversations
+            .filter { ($0.subject?.id == subjectId || $0.subject?.path == path) && $0.id != convID }
+            .sorted { $0.updatedAt > $1.updatedAt }
+        if !others.isEmpty {
+            Menu {
+                Section("这篇的对话") {
+                    ForEach(others.prefix(10)) { c in
+                        Button(c.title) { convID = c.id }
+                    }
+                }
+            } label: { Image(systemName: "clock.arrow.circlepath") }
+            .accessibilityLabel("对话")
+        }
+    }
+}
