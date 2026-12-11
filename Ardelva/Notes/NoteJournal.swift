@@ -32,6 +32,14 @@ enum NoteJournal {
         return trivial.firstMatch(in: t, range: NSRange(t.startIndex..., in: t)) == nil
     }
 
+    /// 随心聊一条和首页那句原话比较用的样子：去掉开头的时间、后来加上的「→ [[页面]]」，空白合并（和服务器的 jotKey 一致）
+    static func jotKey(_ text: String) -> String {
+        text.replacingOccurrences(of: "^\\s*\\d{1,2}:\\d{2}\\s+", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "\\s*→\\s*\\[\\[[^\\]\\n]*\\]\\]", with: "", options: .regularExpression)
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+    }
+
     /// 「## 随手记」（或别的标题）这一节：标题行之后到下一个同级或更高级标题之前（按行号，end 不含）
     private static func section(_ lines: [String], _ name: String) -> (start: Int, end: Int)? {
         var fence = false

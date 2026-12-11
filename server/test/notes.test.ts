@@ -961,7 +961,7 @@ test("随心聊的一条交给助理（写成博客）：附上它所在的整�
     msg("assistant", "那网关要收口所有 MCP 调用。", t0 + 420_001),
   ];
   const conv = { id: "C1", title: "AI Gateway", createdAt: t0, updatedAt: t0 };
-  const homeMessages = () => messages.filter((m) => m.role === "user").map((m) => ({ text: m.text, createdAt: m.createdAt, convId: "C1" }));
+  const homeMessages = () => messages.filter((m) => m.role === "user").map((m) => ({ id: m.id, text: m.text, createdAt: m.createdAt, convId: "C1" }));
   const { s } = service({ homeMessages, conversation: (id) => (id === "C1" ? { conv, messages } : null) });
   const j = await s.saveMd({ path: "日记/2026-12-11.md", baseRev: 0, content: "# 今天\n\n## 随心聊\n\n- 13:00 你认为 AI Gateway 做语义分析，或者用一个嵌入式模型，有价值吗？ → [[旧博客]]\n" }, null);
   const note = { id: j.note.id, path: j.note.path };
@@ -979,4 +979,44 @@ test("随心聊的一条交给助理（写成博客）：附上它所在的整�
   // 手写的随手记、普通选中的文字：不附对话
   assert.doesNotMatch(s.contextFor({ note, selection: "下午三点约了王总" }, []), /<conversation/);
   assert.doesNotMatch(s.contextFor({ note, selection: "AI" }, []), /<conversation/);
+});
+
+test("随心聊挑素材：列出手帐里对得上的条目（所在对话、已链接的页面），只用挑中的问答，可以跨对话", async () => {
+  const t0 = Date.now() - 6 * 3600_000;
+  const msg = (id: string, role: "user" | "assistant", text: string, at: number) =>
+    ({ id, role, text, toolCalls: [], isError: false, isNote: false, createdAt: at, context: role === "user" ? { source: "home" as const } : null });
+  const a = [
+    msg("Q1", "user", "我现在在哪里", t0), msg("A1", "assistant", "你在上海。", t0 + 1),
+    msg("Q2", "user", "AI Gateway 做语义分析有价值吗？", t0 + 3600_000), msg("A2", "assistant", "有价值，可以按数据分级路由。", t0 + 3600_001),
+    msg("Q3", "user", "数据从 L0 到 L3，分级要事先做好吗？", t0 + 3700_000), msg("A3", "assistant", "要先定规则。", t0 + 3700_001),
+  ];
+  const b = [msg("Q4", "user", "单租户还关心请求信封吗？", t0 + 7200_000), msg("A4", "assistant", "关心，信封里带分级。", t0 + 7200_001)];
+  const convs: Record<string, { conv: { id: string; title: string; createdAt: number; updatedAt: number }; messages: typeof a }> = {
+    C1: { conv: { id: "C1", title: "随便问问", createdAt: t0, updatedAt: t0 }, messages: a },
+    C2: { conv: { id: "C2", title: "网关", createdAt: t0, updatedAt: t0 }, messages: b },
+  };
+  const homeMessages = () => [...a.map((m) => ({ ...m, convId: "C1" })), ...b.map((m) => ({ ...m, convId: "C2" }))].filter((m) => m.role === "user");
+  const { s } = service({ homeMessages, conversation: (id) => convs[id] ?? null });
+  const j = await s.saveMd({ path: "日记/2026-12-11.md", baseRev: 0, content: [
+    "# 今天", "", "## 随手记", "", "- 09:00 手写的一条", "", "## 随心聊", "",
+    "- 08:27 我现在在哪里",
+    "- 13:00 AI Gateway 做语义分析有价值吗？ → [[博客/AI Gateway]]",
+    "- 13:19 数据从 L0 到 L3，分级要事先做好吗？",
+    "- 14:00 单租户还关心请求信封吗？", "",
+  ].join("\n") }, null);
+  const { items } = s.journalChats(j.note.id);
+  assert.deepEqual(items.map((x) => [x.id, x.convId, x.title, x.time]), [["Q1", "C1", "随便问问", "08:27"], ["Q2", "C1", "随便问问", "13:00"], ["Q3", "C1", "随便问问", "13:19"], ["Q4", "C2", "网关", "14:00"]]);
+  assert.deepEqual(items[1].links, ["博客/AI Gateway"]);
+  assert.equal(items[1].text, "AI Gateway 做语义分析有价值吗？");
+
+  // 叉掉 08:27，加上另一次对话的 14:00：只附这三问和各自的回答
+  const note = { id: j.note.id, path: j.note.path };
+  const c = s.contextFor({ note, output: "note", selection: "13:00 AI Gateway 做语义分析有价值吗？", chats: ["Q2", "Q3", "Q4"] }, []);
+  assert.match(c, /2 次对话里的 3 问/);
+  assert.match(c, /<conversation title="随便问问">[\s\S]*有价值，可以按数据分级路由。[\s\S]*要先定规则。[\s\S]*<conversation title="网关">[\s\S]*信封里带分级/);
+  assert.doesNotMatch(c, /你在上海/);
+  // 全叉掉：不附对话，也不再按选中的文字去找
+  assert.doesNotMatch(s.contextFor({ note, selection: "13:00 AI Gateway 做语义分析有价值吗？", chats: [] }, []), /<conversation/);
+  // 没给 chats（旧版客户端）：照旧按选中的那一条找整次对话
+  assert.match(s.contextFor({ note, selection: "13:00 AI Gateway 做语义分析有价值吗？" }, []), /<conversation title="随便问问">/);
 });

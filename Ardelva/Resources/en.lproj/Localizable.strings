@@ -1612,3 +1612,14 @@
 "总结这张表的情况" = "Summarize this table";
 "找出重复、缺漏或可疑的行" = "Find duplicate, missing or suspicious rows";
 "对比勾选的这几行" = "Compare the selected rows";
+
+/* 手帐里一条写成博客等：挑素材 */
+"可以补充要求（选填），或者直接点「开始」" = "Add instructions (optional), or just tap Start";
+"用户已经选好并入「[[%@]]」，不用再找，直接说明放在哪一节、写成什么样。" = "I've already chosen to merge it into \"[[%@]]\", so there's no need to search; just tell me which section it goes in and what it will look like.";
+"%@：用哪几问当素材" = "%@: pick the questions to use";
+"没选素材：助理只看这一条记录" = "Nothing picked: the assistant only sees this entry";
+"对话「%@」" = "Conversation \"%@\"";
+"加今天的其他问题（%lld）" = "Add other questions from today (%lld)";
+"并入到（不选就让助理去找）" = "Merge into (or leave it to the assistant to find)";
+"%lld 问，来自 %lld 次对话" = "%lld question(s) from %lld conversation(s)";
+"正在找这一条所在的对话…" = "Finding the conversation this entry came from…";

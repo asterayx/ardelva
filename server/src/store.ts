@@ -145,11 +145,11 @@ export class Store {
       .map((r) => JSON.parse(r.json));
   }
   /// 从 since（毫秒）以来更新过的对话里，在首页发的用户消息（context.source = home），按时间排序
-  homeMessages(since: number): { text: string; createdAt: number; convId: string }[] {
-    const out: { text: string; createdAt: number; convId: string }[] = [];
+  homeMessages(since: number): { id: string; text: string; createdAt: number; convId: string }[] {
+    const out: { id: string; text: string; createdAt: number; convId: string }[] = [];
     for (const c of this.sql.exec<{ id: string }>("SELECT id FROM conversations WHERE updated >= ?", since).toArray()) {
       for (const m of this.messages(c.id)) {
-        if (m.role === "user" && m.context?.source === "home" && m.createdAt >= since && m.text?.trim()) out.push({ text: m.text, createdAt: m.createdAt, convId: c.id });
+        if (m.role === "user" && m.context?.source === "home" && m.createdAt >= since && m.text?.trim()) out.push({ id: m.id, text: m.text, createdAt: m.createdAt, convId: c.id });
       }
     }
     return out.sort((a, b) => a.createdAt - b.createdAt);

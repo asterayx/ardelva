@@ -15,6 +15,8 @@ struct NoteAgentSheet: View {
     var initialPrompt: String? = nil
     /// 结果放哪（nil = 按页面类型的默认）
     var initialOutput: String? = nil
+    /// 手帐里一条的「转成页面 / 并入… / 写成博客」：先挑素材（默认是同一次对话的几问，可以叉掉，也可以加今天别的对话），点「开始」才发出
+    var jot: JotAction? = nil
     /// 点 ✨ 时记下的位置（选中的文字或光标）：结果放「写到这里」时，回答就是要写在那里的内容
     var anchor: NoteAnchor? = nil
     /// 写到这里的回答出来了：交给笔记页显示改动（会先关掉这个面板）
@@ -34,6 +36,13 @@ struct NoteAgentSheet: View {
     @State private var useAnchor = true
     /// 写到这里：等这次回答结束，取这条之后最后的回答
     @State private var pendingFrom: Int?
+    /// 正在挑素材（和网页 web/ui/JotMaterial.tsx 一致）；material 为 nil 时还在找这一条所在的对话
+    @State private var staging = false
+    @State private var material: [NotesStore.JotChat]?
+    /// 挑中的首页那几句话（用户消息的 id）
+    @State private var chatPicked: [String] = []
+    /// 并入时选好的页面（今天已经写成的，条目后面的 → [[页面]]）；nil = 让助理去找
+    @State private var mergeTarget: String?
 
     private var here: NoteAnchor? { useAnchor && output == "note" && onAnswer != nil ? anchor : nil }
 
@@ -57,6 +66,7 @@ struct NoteAgentSheet: View {
     private var hasMessages: Bool { !(store.conversation(convID)?.messages.isEmpty ?? true) }
 
     private var placeholder: String {
+        if staging && material != nil { return String(localized: "可以补充要求（选填），或者直接点「开始」") }
         if isFile { return String(localized: "问这个文件…") }
         if let h = here {
             return h.text.isEmpty ? String(localized: "要在这里写什么？例如：续写一段、插入预算表、把刚才的方案写进来")
@@ -119,7 +129,7 @@ struct NoteAgentSheet: View {
             output = initialOutput ?? (isFile ? "answer" : anchor != nil ? "note" : t.output)
             if let p = initialPrompt, !sentInitial {
                 sentInitial = true
-                send(p, [], nil)
+                if jot != nil { stage(p) } else { send(p, [], nil) }
             }
         }
     }
@@ -182,6 +192,7 @@ struct NoteAgentSheet: View {
 
     private var accessory: some View {
         VStack(alignment: .leading, spacing: 8) {
+            if staging { materialView }
             if hasMessages, let actions = pageType?.actions, !actions.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
@@ -273,9 +284,169 @@ struct NoteAgentSheet: View {
         return t.count > 18 ? String(t.prefix(18)) + "…" : t
     }
 
+    // MARK: 挑素材（手帐里一条的「写成博客」等）
+
+    /// 找到这一条所在的对话，默认带上同一次对话的几问；对不上首页说的话（手写的随手记）或找不到时直接发出
+    private func stage(_ prompt: String) {
+        staging = true
+        Task {
+            let items = (try? await notes.journalChats(noteId: subjectId)) ?? []
+            guard staging else { return }
+            let key = NoteJournal.jotKey(selection)
+            guard let me = items.first(where: { $0.text == key }) ?? (key.count >= 12 ? items.first(where: { $0.text.hasPrefix(key) }) : nil) else {
+                staging = false
+                send(prompt, [], nil)
+                return
+            }
+            material = items
+            chatPicked = items.filter { $0.convId == me.convId }.map(\.id)
+        }
+    }
+
+    /// 挑好了，发出去；extra 是在输入框里补充的话
+    private func startStaged(_ extra: String = "", _ attachments: [Attachment] = [], _ effort: String? = nil) {
+        guard var prompt = initialPrompt else { return }
+        if let t = mergeTarget {
+            prompt += "\n" + String(localized: "用户已经选好并入「[[\(t)]]」，不用再找，直接说明放在哪一节、写成什么样。")
+        }
+        let more = extra.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !more.isEmpty { prompt += "\n\n" + more }
+        let ids = chatPicked
+        staging = false
+        material = nil
+        sendNow(prompt, attachments, effort, chats: ids)
+    }
+
+    private struct ChatGroup: Identifiable {
+        let id: String
+        let title: String
+        var items: [NotesStore.JotChat]
+    }
+
+    /// 按对话分组（保持手帐里的顺序）
+    private static func groups(_ list: [NotesStore.JotChat]) -> [ChatGroup] {
+        var out: [ChatGroup] = []
+        for x in list {
+            if let i = out.firstIndex(where: { $0.id == x.convId }) { out[i].items.append(x) }
+            else { out.append(ChatGroup(id: x.convId, title: x.title.isEmpty ? String(localized: "新对话") : x.title, items: [x])) }
+        }
+        return out
+    }
+
+    /// 今天已经写成的页面（并入时可以直接选）
+    private static func pages(_ items: [NotesStore.JotChat]) -> [String] {
+        var seen = Set<String>()
+        return items.flatMap(\.links).filter { seen.insert($0).inserted }
+    }
+
+    private static func itemLabel(_ x: NotesStore.JotChat, long: Bool = false) -> String {
+        let t = x.text.count > (long ? 40 : 18) ? String(x.text.prefix(long ? 40 : 18)) + "…" : x.text
+        return (x.time.map { "\($0) " } ?? "") + t
+    }
+
+    private var materialView: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 6) {
+                Image(systemName: "bubble.left.and.bubble.right").foregroundStyle(Color.accentColor)
+                Text("\(jot?.label ?? "")：用哪几问当素材").appFont(.caption).foregroundStyle(Theme.ink)
+                Spacer()
+                Button { staging = false; material = nil } label: {
+                    Image(systemName: "xmark").font(.system(size: 11, weight: .semibold))
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(Theme.secondaryInk)
+                .accessibilityLabel("取消")
+            }
+            if let items = material {
+                let chosen = items.filter { chatPicked.contains($0.id) }
+                let rest = items.filter { !chatPicked.contains($0.id) }
+                if chosen.isEmpty {
+                    Text("没选素材：助理只看这一条记录").appFont(.caption).foregroundStyle(Theme.secondaryInk)
+                }
+                ForEach(Self.groups(chosen)) { g in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("对话「\(g.title)」").appFont(.caption2).foregroundStyle(Theme.secondaryInk).lineLimit(1)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                ForEach(g.items) { x in
+                                    chip(Self.itemLabel(x), system: "text.bubble") { chatPicked.removeAll { $0 == x.id } }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !rest.isEmpty {
+                    Menu {
+                        ForEach(Self.groups(rest)) { g in
+                            Section("对话「\(g.title)」") {
+                                ForEach(g.items) { x in
+                                    Button(Self.itemLabel(x, long: true)) {
+                                        // 按手帐里的顺序
+                                        chatPicked = items.map(\.id).filter { $0 == x.id || chatPicked.contains($0) }
+                                    }
+                                }
+                            }
+                        }
+                    } label: {
+                        Label(String(localized: "加今天的其他问题（\(rest.count)）"), systemImage: "plus")
+                            .appFont(.caption)
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .foregroundStyle(Theme.secondaryInk)
+                            .overlay(Capsule().strokeBorder(Theme.secondaryInk.opacity(0.3), style: StrokeStyle(lineWidth: 0.5, dash: [3])))
+                    }
+                }
+                let pages = jot == .merge ? Self.pages(items) : []
+                if !pages.isEmpty {
+                    Text("并入到（不选就让助理去找）").appFont(.caption2).foregroundStyle(Theme.secondaryInk)
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 6) {
+                            ForEach(pages, id: \.self) { p in
+                                let on = mergeTarget == p
+                                Button { mergeTarget = on ? nil : p } label: {
+                                    Label((p as NSString).lastPathComponent, systemImage: on ? "checkmark" : "doc.text")
+                                        .lineLimit(1).appFont(.caption)
+                                        .padding(.horizontal, 10).padding(.vertical, 5)
+                                        .foregroundStyle(on ? Color.accentColor : Theme.secondaryInk)
+                                        .background(on ? Color.accentColor.opacity(0.12) : .clear, in: Capsule())
+                                        .overlay(Capsule().strokeBorder(Theme.secondaryInk.opacity(on ? 0 : 0.3), lineWidth: 0.5))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                }
+                HStack {
+                    if !chosen.isEmpty {
+                        Text("\(chosen.count) 问，来自 \(Set(chosen.map(\.convId)).count) 次对话")
+                            .appFont(.caption2).foregroundStyle(Theme.secondaryInk)
+                    }
+                    Spacer()
+                    Button("开始") { startStaged() }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.small)
+                        .disabled(runner.isBusy(in: convID))
+                }
+            } else {
+                HStack(spacing: 6) {
+                    ProgressView().controlSize(.small)
+                    Text("正在找这一条所在的对话…").appFont(.caption).foregroundStyle(Theme.secondaryInk)
+                }
+            }
+        }
+        .padding(10)
+        .background(Theme.composer, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .padding(.horizontal, 6)
+    }
+
     // MARK: 发送
 
+    /// 输入框发出：正在挑素材时，这段话当作补充要求，和挑好的素材一起发出
     private func send(_ text: String, _ attachments: [Attachment], _ effort: String?) {
+        if staging && material != nil { startStaged(text, attachments, effort) }
+        else { sendNow(text, attachments, effort, chats: nil) }
+    }
+
+    private func sendNow(_ text: String, _ attachments: [Attachment], _ effort: String?, chats: [String]?) {
         let here = self.here
         let sel = here.map { $0.text.isEmpty ? nil : $0.text } ?? (withSelection && !selection.isEmpty ? selection : nil)
         let target = convID
@@ -289,6 +460,7 @@ struct NoteAgentSheet: View {
             let ids = chosen.compactMap { notes.serverId(for: $0.path) }
             if ids.count < chosen.count { errorText = String(localized: "有附件还没同步到云端，先不带上它") }
             ctx.files = ids.isEmpty ? nil : ids
+            ctx.chats = chats
             if store.conversation(target) == nil {
                 var c = Conversation()
                 c.id = target

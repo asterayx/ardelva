@@ -9,7 +9,10 @@ import { useStore } from "../lib/store";
 import { Composer, MessageList, selectionLabel, sendChat } from "./Chat";
 import { Lightbox } from "./common";
 import type { PageType } from "../lib/pages";
-import { useAgentRequest } from "../lib/agentRequest";
+import { useAgentRequest, type AgentRequest, type JotAction } from "../lib/agentRequest";
+import { NotesAPI, type JotChat } from "../lib/notes";
+import { jotKey } from "../../src/notes/journal";
+import { JotMaterial } from "./JotMaterial";
 import type { NoteAnchor } from "../lib/noteAnchor";
 import { locale, t } from "../lib/i18n";
 import { Tables, type TableMeta } from "../lib/tables";
@@ -81,6 +84,11 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   const [lightbox, setLightbox] = useState<string | null>(null);
   /// 手机上：半屏（默认）或全屏
   const [full, setFull] = useState(false);
+  /// 手帐里一条的「写成博客」等：先挑素材，点「开始」才发出
+  const [staged, setStaged] = useState<{ req: AgentRequest; kind: JotAction; items: JotChat[] | null; picked: string[]; target: string | null } | null>(null);
+  /// 正在挑素材的是哪个请求（取消、换笔记后，晚到的结果不再用）
+  const stagedSeq = useRef(0);
+  stagedSeq.current = staged?.req.seq ?? 0;
   const messages = useStore((s) => (convId ? s.messages[convId] : undefined));
   const run = useStore((s) => (convId ? s.runs[convId] ?? null : null));
 
@@ -91,6 +99,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
     setWithNote(true);
     setOutput(defaultOutput);
     setPicked(new Set(subject.kind === "file" ? [subject.id] : []));
+    setStaged(null);
   }, [subject.id, subject.kind, defaultOutput]);
   // 选中的文字变了：默认带上
   useEffect(() => { setWithSel(true); }, [selection]);
@@ -102,7 +111,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   const sel = withSel ? selection.trim() : "";
   /// 写到这里：等这次回答结束，把最后的回答交给 onAnswer
   const pending = useRef<{ after: number; sawRun: boolean } | null>(null);
-  const send = async (text: string, attachments: Attachment[], effort: ChatMessage["effort"], over?: { selection?: string; output?: AgentOutput }) => {
+  const send = async (text: string, attachments: Attachment[], effort: ChatMessage["effort"], over?: { selection?: string; output?: AgentOutput; chats?: string[] }) => {
     const out = over?.output ?? output;
     const here = !over && !isFile && out === "note" && anchor && onAnswer ? anchor : null;
     const useSel = here ? here.text.trim() : over?.selection ?? sel;
@@ -113,6 +122,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
       output: isFile ? (out === "new_note" ? "new_note" : "answer") : withNote || over ? out : out === "new_note" ? "new_note" : "answer",
       files: fileIds.length ? fileIds : null,
       anchor: here ? { selected: !!here.text, before: here.before, after: here.after } : null,
+      ...(over?.chats ? { chats: over.chats } : {}),
     };
     if (here) pending.current = { after: useStore.getState().messages[convId ?? ""]?.length ?? 0, sawRun: false };
     const id = await sendChat({
@@ -130,7 +140,23 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   useEffect(() => {
     if (!req || req.noteId !== subject.id || run) return;
     if (!useAgentRequest.getState().take(req.seq)) return;
-    void send(req.prompt, [], null, { selection: req.selection, output: req.output });
+    if (!req.jot) { void send(req.prompt, [], null, { selection: req.selection, output: req.output }); return; }
+    // 手帐里的一条：找到它所在的对话，默认带上同一次对话的几问，让用户挑；对不上首页说的话（手写的随手记）时直接发出
+    const jot = req.jot;
+    setStaged({ req, kind: jot.kind, items: null, picked: [], target: null });
+    stagedSeq.current = req.seq;
+    NotesAPI.journalChats(subject.id).then(({ items }) => {
+      if (stagedSeq.current !== req.seq) return;
+      const key = jotKey(jot.text);
+      const me = items.find((x) => x.text === key) ?? (key.length >= 12 ? items.find((x) => x.text.startsWith(key)) : undefined);
+      if (me) { setStaged({ req, kind: jot.kind, items, picked: items.filter((x) => x.convId === me.convId).map((x) => x.id), target: null }); return; }
+      setStaged(null);
+      void send(req.prompt, [], null, { selection: req.selection, output: req.output });
+    }).catch(() => {
+      if (stagedSeq.current !== req.seq) return;
+      setStaged(null);
+      void send(req.prompt, [], null, { selection: req.selection, output: req.output });
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [req, subject.id, run]);
 
@@ -168,7 +194,18 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
     void send(prompt, [], null, { selection: "", output: "answer" });
   };
 
-  const newChat = () => { setConvId(undefined); setShowList(false); };
+  /// 挑好素材，发出去；extra 是在输入框里补充的话
+  const startStaged = (extra?: string, attachments: Attachment[] = [], effort: ChatMessage["effort"] = null) => {
+    const st = staged;
+    if (!st) return;
+    setStaged(null);
+    let prompt = st.req.prompt;
+    if (st.target) prompt += "\n" + t("用户已经选好并入「[[{page}]]」，不用再找，直接说明放在哪一节、写成什么样。", { page: st.target });
+    if (extra?.trim()) prompt += "\n\n" + extra.trim();
+    void send(prompt, attachments, effort, { selection: st.req.selection, output: st.req.output, chats: st.picked });
+  };
+
+  const newChat = () => { setConvId(undefined); setShowList(false); setStaged(null); };
   const conv = related.find((c) => c.id === convId);
 
   // 对话已经开始后，这类页面的快捷指令收在输入框上面
@@ -251,8 +288,13 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
         </div>
       )}
       <MessageList id={convId} messages={messages ?? EMPTY} run={run} loading={!!convId && !messages} onImage={setLightbox} empty={empty} onInsert={onInsert} />
-      <Composer key={`${subject.id}:${convId ?? "new"}`} running={!!run} onSend={send} onStop={() => convId && void API.cancel(convId)}
-        placeholder={anchor && output === "note" ? (anchor.text ? t("要怎么改这段？例如：改成正式语气、变成表格") : t("要在这里写什么？例如：续写一段、插入预算表、把刚才的方案写进来")) : sel ? t("针对选中的文字提问或下指令") : t("问问关于这篇的…")} top={<>{quick}{chips}</>} bottom={outputPicker} autoFocus={false} />
+      {staged && (
+        <JotMaterial kind={staged.kind} items={staged.items} picked={staged.picked} target={staged.target} busy={!!run || !staged.items}
+          onPicked={(picked) => setStaged((st) => st && { ...st, picked })} onTarget={(target) => setStaged((st) => st && { ...st, target })}
+          onStart={() => startStaged()} onCancel={() => setStaged(null)} />
+      )}
+      <Composer key={`${subject.id}:${convId ?? "new"}`} running={!!run} onSend={staged?.items ? async (text, att, effort) => startStaged(text, att, effort) : send} onStop={() => convId && void API.cancel(convId)}
+        placeholder={staged?.items ? t("可以补充要求（选填），或者直接点「开始」") : anchor && output === "note" ? (anchor.text ? t("要怎么改这段？例如：改成正式语气、变成表格") : t("要在这里写什么？例如：续写一段、插入预算表、把刚才的方案写进来")) : sel ? t("针对选中的文字提问或下指令") : t("问问关于这篇的…")} top={<>{quick}{chips}</>} bottom={outputPicker} autoFocus={false} />
       {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
     </aside>
   );

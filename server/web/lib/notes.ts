@@ -67,6 +67,9 @@ const q = (o: Record<string, string | number | undefined | null>) =>
 /// 这个标签页的标识：服务器据此认出同一个标签页接连上传的各版（同一个浏览器的不同标签页算不同的客户端）
 const TAB_CLIENT = Math.random().toString(36).slice(2, 10);
 
+/// 手帐里能交给助理当素材的一条：首页说的那句话（id 是那条用户消息）、所在对话、已经写成的页面（→ [[页面]]）
+export interface JotChat { id: string; convId: string; title: string; time: string | null; text: string; links: string[] }
+
 export const NotesAPI = {
   read: (id: string) => api<{ note: NoteMeta; content: string | null }>("GET", `/notes/file?${q({ id })}`),
   /// keepalive：页面关掉时也把请求发完（浏览器限制请求体 64 KB，超过时不带这个标记）
@@ -82,6 +85,8 @@ export const NotesAPI = {
     useNotes.getState().apply([r.note]);
     return r.note;
   },
+  /// 这篇手帐里能当素材的随心聊条目（写成博客、转成页面、并入前挑）
+  journalChats: (id: string) => api<{ items: JotChat[] }>("GET", `/notes/journal/chats?${q({ id })}`),
   /// 首页说的话记进今天手帐的「随心聊」（没有手帐就按日记模板新建）
   jot: async (text: string) => {
     const r = await api<SaveResult>("POST", "/notes/journal", { text });

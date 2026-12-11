@@ -224,6 +224,9 @@ export interface MessageContext {
   files?: string[] | null;
   /// 从哪里发的：home = 首页（今日手帐），消息已经作为随手记记进了 note
   source?: "home" | null;
+  /// 手帐里随心聊的一条交给助理（写成博客、转成页面、并入）时，用户挑的素材：首页那几句话（用户消息的 id）。
+  /// 服务端附上每一问和助理对它的回答；给了（哪怕是空的）就只用这些，不再按选中的文字去找整次对话
+  chats?: string[] | null;
   /// 在表格页的助理面板里发的：哪张表、哪个视图、选中了哪些行（服务端附上表结构和选中的行）
   table?: { id: string; name: string; view?: string | null; rows?: string[] | null } | null;
 }

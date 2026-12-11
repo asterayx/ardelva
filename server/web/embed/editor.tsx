@@ -101,7 +101,7 @@ function App() {
   useEffect(() => useAgentRequest.subscribe((s) => {
     const r = s.req;
     if (!r || !useAgentRequest.getState().take(r.seq)) return;
-    post("agent", { prompt: r.prompt, selection: r.selection ?? null, output: r.output ?? null });
+    post("agent", { prompt: r.prompt, selection: r.selection ?? null, output: r.output ?? null, jot: r.jot?.kind ?? null });
   }), []);
 
   shownId = shown?.note.id ?? null;
