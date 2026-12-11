@@ -11,22 +11,25 @@ import { SaveToNote } from "../ui/notes/SaveToNote";
 import { preprocessMath } from "./math";
 import { highlight, cachedHighlight } from "./highlight";
 import { rehypeListNumbers } from "./listNumbers";
+import { NOTE_HREF, remarkWikiLinks } from "./wikilinks";
+import { openNoteLink } from "../ui/notes/openNoteLink";
 import { t } from "../lib/i18n";
 
 /// 嵌在 App 里（iOS 的 WKWebView）时由宿主接管复制和全屏预览：网页的剪贴板、全屏浮层在那里用不了
 /// ```chart 块怎么画：网页端（web/main.tsx）注册成图表；App 的阅读页等没注册的地方照常显示代码
 export const chartBlock: { render: ((source: string) => ReactNode) | null } = { render: null };
 
-export const MarkdownHost = createContext<{ copy?: (text: string) => void; fullscreen?: (html: string, title: string) => void } | null>(null);
+/// openNote：点了回复里的 [[笔记]]（App 里交给 App 打开；不给就由网页自己打开）
+export const MarkdownHost = createContext<{ copy?: (text: string) => void; fullscreen?: (html: string, title: string) => void; openNote?: (target: string) => void } | null>(null);
 
-/// Markdown 渲染：GFM（表格、任务列表、删除线、自动链接）+ 公式（KaTeX）+ 代码高亮（Shiki，按需加载）。
+/// Markdown 渲染：GFM（表格、任务列表、删除线、自动链接）+ 公式（KaTeX）+ 代码高亮（Shiki，按需加载）+ [[笔记]] 链接。
 /// 不渲染原始 HTML（react-markdown 默认行为），链接只允许 http(s)/mailto 等安全协议。
 export const Markdown = memo(function Markdown({ text, className }: { text: string; className?: string }) {
   const source = useMemo(() => preprocessMath(text), [text]);
   return (
     <div className={`md ${className ?? ""}`}>
       <ReactMarkdown
-        remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: true }]]}
+        remarkPlugins={[remarkGfm, [remarkMath, { singleDollarTextMath: true }], remarkWikiLinks]}
         rehypePlugins={[[rehypeKatex, { throwOnError: false, strict: "ignore", trust: false, output: "htmlAndMathml" }], rehypeListNumbers]}
         components={components}
       >
@@ -37,9 +40,9 @@ export const Markdown = memo(function Markdown({ text, className }: { text: stri
 });
 
 const components: Components = {
-  a: ({ href, children }) => (
-    <a href={href} target="_blank" rel="noopener noreferrer nofollow">{children}</a>
-  ),
+  a: ({ href, children }) => href?.startsWith(NOTE_HREF)
+    ? <NoteLink target={decodeURIComponent(href.slice(NOTE_HREF.length))}>{children}</NoteLink>
+    : <a href={href} target="_blank" rel="noopener noreferrer nofollow">{children}</a>,
   table: ({ children }) => (
     <div className="md-table"><table>{children}</table></div>
   ),
@@ -55,6 +58,17 @@ const components: Components = {
   },
   code: ({ children }) => <code className="md-inline-code">{children}</code>,
 };
+
+/// [[笔记]]：点了打开那篇（App 里交给 App）
+function NoteLink({ target, children }: { target: string; children?: ReactNode }) {
+  const host = useContext(MarkdownHost);
+  return (
+    <a className="md-notelink" href={NOTE_HREF + encodeURIComponent(target)} title={target}
+      onClick={(e) => { e.preventDefault(); if (host?.openNote) host.openNote(target); else void openNoteLink(target); }}>
+      {children}
+    </a>
+  );
+}
 
 /// 站内图片直接显示；外站图片点一下才加载。回复里的内容可能被网页、邮件里的指令左右，
 /// 外站图片地址能把对话内容带出去（![](https://x/?q=…) 一显示就发出请求）

@@ -66,6 +66,28 @@ final class CloudPush {
         store.openConversationID = convID
     }
 
+    /// 点了对话回复里的 [[笔记]]（「笔记#标题」只认前面的笔记名）：按名字找到那篇打开；
+    /// 助理刚新建、本机还没同步下来时先同步，再等一会儿找（最多 5 秒）
+    func openNoteLink(_ full: String) {
+        let target = (full.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first.map(String.init) ?? full)
+            .trimmingCharacters(in: .whitespaces)
+        guard !target.isEmpty, let notes else { return }
+        let find = { () -> String? in
+            let files = notes.items.filter { !$0.isDir }
+            if let p = NotePaths.resolve(target, in: files.filter(\.isMarkdown).map(\.path)) { return p }
+            let name = NotePaths.fileName(target).lowercased()
+            return files.first { $0.path == target || $0.name.lowercased() == name }?.path
+        }
+        if let p = find() { openNote(p); return }
+        notes.scheduleSync(after: 0)
+        Task { @MainActor in
+            for _ in 0..<10 {
+                try? await Task.sleep(for: .milliseconds(500))
+                if let p = find() { self.openNote(p); return }
+            }
+        }
+    }
+
     /// 点紧急邮件的推送：到「笔记」打开那篇详情（还没同步下来时先同步）
     func openNote(_ path: String) {
         guard let store, let notes else {
