@@ -537,6 +537,48 @@ struct ChildPagesSheet: View {
     }
 }
 
+/// 等宽卡片按可用宽度排成几列（每列至少 minWidth），不是 lazy 容器，放在 Form / List 的行里也能一次算好高度
+struct CardGrid: Layout {
+    var minWidth: CGFloat
+    var spacing: CGFloat
+
+    private func columns(_ width: CGFloat, _ n: Int) -> (count: Int, cell: CGFloat) {
+        let c = max(1, min(n, Int((width + spacing) / (minWidth + spacing))))
+        return (c, max(0, (width - spacing * CGFloat(c - 1)) / CGFloat(c)))
+    }
+
+    private func rowHeights(_ subviews: Subviews, _ cols: Int, _ cell: CGFloat) -> [CGFloat] {
+        stride(from: 0, to: subviews.count, by: cols).map { i in
+            subviews[i..<min(i + cols, subviews.count)]
+                .map { $0.sizeThatFits(ProposedViewSize(width: cell, height: nil)).height }.max() ?? 0
+        }
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        guard !subviews.isEmpty else { return .zero }
+        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? (minWidth + spacing) * CGFloat(subviews.count) - spacing
+        let (cols, cell) = columns(width, subviews.count)
+        let rows = rowHeights(subviews, cols, cell)
+        return CGSize(width: width, height: rows.reduce(0, +) + spacing * CGFloat(max(0, rows.count - 1)))
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        guard !subviews.isEmpty else { return }
+        let (cols, cell) = columns(bounds.width, subviews.count)
+        let rows = rowHeights(subviews, cols, cell)
+        var y = bounds.minY
+        for (r, h) in rows.enumerated() {
+            for c in 0..<cols {
+                let i = r * cols + c
+                guard i < subviews.count else { break }
+                subviews[i].place(at: CGPoint(x: bounds.minX + CGFloat(c) * (cell + spacing), y: y), anchor: .topLeading,
+                                  proposal: ProposedViewSize(width: cell, height: h))
+            }
+            y += h + spacing
+        }
+    }
+}
+
 /// 新建页面：上面一排类型卡片（今日手帐 / 各模板类型 / 空白页），下面是名字、放在哪；从某篇点出来时可以写上「上级」。
 /// 笔记页的「＋」、今天页的「＋」、子页面和缺失链接都用它（和网页的新建页面框一致）。
 struct NewPageSheet: View {
@@ -556,6 +598,8 @@ struct NewPageSheet: View {
     @State private var template = ""
     @State private var folder = ""
     @State private var folderTouched = false
+    /// 最近一次按模板自动填的「放在」：手动改成别的才算 folderTouched
+    @State private var autoFolder = ""
     @State private var withParent = true
     @State private var errorText: String?
 
@@ -565,7 +609,8 @@ struct NewPageSheet: View {
         NavigationStack {
             Form {
                 Section("类型") {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 8)], spacing: 8) {
+                    // 不用 LazyVGrid：它放在 Form 的行里，Mac 版（Catalyst）点卡片时行高反复重算，界面卡死（issue #5）
+                    CardGrid(minWidth: 72, spacing: 8) {
                         if let onDaily {
                             typeCard(String(localized: "今日手帐"), icon: "calendar", on: false) { dismiss(); onDaily() }
                         }
@@ -583,7 +628,7 @@ struct NewPageSheet: View {
                 }
                 Section {
                     TextField("（最外层）", text: $folder)
-                        .onChange(of: folder) { folderTouched = true }
+                        .onChange(of: folder) { if folder != autoFolder { folderTouched = true } }
                 } header: { Text("放在") } footer: { Text("默认放在模板类型的文件夹（人、组织、项目、会议、文档、博客等），否则和当前页面放在一起。") }
                 if let parent {
                     Section {
@@ -602,15 +647,16 @@ struct NewPageSheet: View {
             }
             .onAppear {
                 name = initialName
+                autoFolder = initialFolder
                 folder = initialFolder
-                DispatchQueue.main.async { folderTouched = lockFolder }
+                folderTouched = lockFolder
             }
             .onChange(of: template) {
                 guard !folderTouched else { return }
                 let f = template.isEmpty ? nil : NotePages.defaultFolder(templateContent: notes.read(template), lang: NoteLang(store.settings),
                                                                          exists: { notes.existsUnder($0) })
-                folder = f ?? initialFolder
-                DispatchQueue.main.async { folderTouched = lockFolder }
+                autoFolder = f ?? initialFolder
+                folder = autoFolder
             }
         }
     }
