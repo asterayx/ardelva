@@ -78,9 +78,8 @@ export function MobileTabs() {
   return (
     <nav className="mtabs mobile-only" aria-label={t("主菜单")}>
       {tabs.map(({ key, label, icon: Icon, active, run, dot }) => (
-        <button key={key} className={active ? "on" : ""} onClick={run} aria-current={active ? "page" : undefined}>
-          <span className="mtabs-icon"><Icon size={22} strokeWidth={active ? 2 : 1.6} />{dot && <i className="live-dot" />}</span>
-          <span>{label}</span>
+        <button key={key} className={active ? "on" : ""} onClick={run} aria-current={active ? "page" : undefined} aria-label={label} title={label}>
+          <span className="mtabs-icon"><Icon size={24} strokeWidth={active ? 2.1 : 1.6} />{dot && <i className="live-dot" />}</span>
         </button>
       ))}
     </nav>

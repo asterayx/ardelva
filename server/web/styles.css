@@ -1588,7 +1588,7 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
   .mmenu-label.first { padding-top: 4px; }
   /* 底部四个图标（知识库、助理、计划、今日手帐）：页面最下面一条，和页面一起被主菜单推开 */
   .mtabs { flex: none; display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--hairline); background: var(--bg); padding: 4px 4px env(safe-area-inset-bottom); }
-  .mtabs button { display: flex; flex-direction: column; align-items: center; gap: 2px; padding: 6px 0 4px; border: 0; background: none; color: var(--ink-3); font: inherit; font-size: 11px; cursor: pointer; }
+  .mtabs button { display: flex; align-items: center; justify-content: center; min-height: 48px; padding: 0; border: 0; background: none; color: var(--ink-3); cursor: pointer; }
   .mtabs button.on { color: var(--ink); }
   .mtabs-icon { position: relative; display: inline-flex; }
   .mtabs-icon .live-dot { position: absolute; top: -1px; right: -5px; }

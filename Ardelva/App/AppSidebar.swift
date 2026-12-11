@@ -1542,7 +1542,7 @@ private struct PhoneTabBar: View {
             tab("计划", icon: SidebarMode.plan.icon, active: selection == .plan) { navigate(.plan) }
             tab("今日手帐", icon: "calendar", active: onToday, action: openDaily)
         }
-        .padding(.top, 6)
+        .padding(.top, 2)
         .background(.bar)
         .overlay(alignment: .top) { Divider() }
         // 记下知识库停在哪篇（宽屏侧栏也用这个）
@@ -1556,19 +1556,18 @@ private struct PhoneTabBar: View {
 
     private func tab(_ title: LocalizedStringKey, icon: String, active: Bool, running: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            VStack(spacing: 3) {
-                Image(systemName: icon)
-                    .font(.title3)
-                    .overlay(alignment: .topTrailing) {
-                        if running { Circle().fill(Color.accentColor).frame(width: 7, height: 7).offset(x: 5, y: -2) }
-                    }
-                Text(title).appFont(.caption2, weight: active ? FontWeight.medium : nil).lineLimit(1)
-            }
-            .foregroundStyle(active ? Theme.ink : Theme.tertiaryInk)
-            .frame(maxWidth: .infinity, minHeight: 46)
-            .contentShape(Rectangle())
+            // 只有图标（同 Claude 手机版），名字给读屏用
+            Image(systemName: icon)
+                .font(.title2.weight(active ? .semibold : .regular))
+                .overlay(alignment: .topTrailing) {
+                    if running { Circle().fill(Color.accentColor).frame(width: 7, height: 7).offset(x: 5, y: -2) }
+                }
+                .foregroundStyle(active ? Theme.ink : Theme.tertiaryInk)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title)
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
