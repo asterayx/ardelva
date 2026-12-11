@@ -11,6 +11,8 @@ export interface AgentRequest {
   /// 当作「选中的文字」带上
   selection?: string;
   output?: NonNullable<MessageContext["output"]>;
+  /// 手帐里一条的「转成页面 / 并入… / 写成博客」：侧栏先让用户挑素材（同一次对话的几问、今天别的对话），再发出
+  jot?: { kind: JotAction; text: string };
 }
 
 let lastSeq = 0;

@@ -15,7 +15,7 @@ import { buildPrintJob, pdfFileName, type PrintJob } from "./pdf";
 import { withTitle } from "./print";
 import { PdfExportError, PdfExports, type PdfExport, type PdfFingerprint } from "./pdfexports";
 import type { BrandConfig, LogoRef } from "./brand";
-import { CHAT_HEADING, JOT_HEADING, appendJot, jotKey, appendJotItem, withChatSection, withChats } from "./journal";
+import { CHAT_HEADING, JOT_HEADING, appendJot, journalItems, jotKey, jotLinks, jotTime, appendJotItem, withChatSection, withChats } from "./journal";
 import { parentKey, parentTarget, withParent, excerptOf, pageResultText, parsePageQuery, runPageQuery, type PageEntry } from "./pages";
 import { BUILTIN_TYPES, categoryInstructions, noteProps, noteType, pageTypes, typeName, typeOf, CATEGORY_NAMES_EN, type PageType } from "./pagetypes";
 import { localName, type FolderKind, type NoteLang } from "./lang";
@@ -25,6 +25,7 @@ import { extractSubpath, headingRename, parseSubpath, rewriteHeadingLinks } from
 import type { NoteKind, NoteMeta, SaveResult, TrashEntry } from "./types";
 import { GROUP_LABEL, GROUP_ORDER, DUE_SYSTEM, compareTasks, dateFromWord, dueInText, dueUserMessage, looksTimed, parseDueReply, parseTaskLine, parseTasks, runTaskQuery, setTaskDateInNote, taskGroup, todoCalendar, toggleTask, type DateField, type NoteTask } from "./todo";
 import { DEFAULT_TEMPLATES, DEFAULT_TEMPLATES_EN, OBSOLETE_TEMPLATES, dailyPath, defaultTemplates, noteSettings, nowParts, renderTemplate, templatePath, type NoteSettings } from "./template";
+import { ImportError, MAX_IMPORT_BYTES, importDocuments, type ImportResult } from "./importer";
 export type { NoteKind, NoteMeta, SaveResult, TrashEntry, TrashItem } from "./types";
 import {
   MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, baseName, conflictPath, isMarkdown, linkKey, noteTitle, normalizePath,
@@ -38,6 +39,13 @@ type Row = {
   /// 文件夹的图标（笔记的图标在 frontmatter 里）
   icon?: string | null;
 };
+
+/// 手帐里的一条（jotKey 后）对上的首页那句话：整句一样的取最近的；多段的消息在手帐里可能只认出第一段，
+/// 对不上整句时认开头一样的（够长才算）
+function matchHome<T extends { text: string }>(key: string, msgs: T[]): T | undefined {
+  if (key.length < 2) return undefined;
+  return msgs.filter((m) => jotKey(m.text) === key).at(-1) ?? (key.length >= 12 ? msgs.filter((m) => jotKey(m.text).startsWith(key)).at(-1) : undefined);
+}
 
 export class NoteError extends Error {
   constructor(message: string, public status = 400, public extra?: Record<string, unknown>) { super(message); }
@@ -63,7 +71,7 @@ export interface NotesDeps {
   conversation: (id: string) => { conv: Conversation; messages: ChatMessage[] } | null;
   /// 从 since（毫秒）以来在首页发的用户消息（context.source = home），按时间排序：今天的手帐重建时补回随心聊；
   /// 随心聊的一条交给助理（转成页面、写成博客……）时，凭它找到那次对话
-  homeMessages?: (since: number) => { text: string; createdAt: number; convId?: string }[];
+  homeMessages?: (since: number) => { id?: string; text: string; createdAt: number; convId?: string }[];
   /// 本用户 Durable Object 的 ID（日历订阅地址里用，Worker 凭它找到用户）
   objectId?: () => string;
   /// 解析附件（和对话附件同一套：PDF、Office、文本、图片），结果的文件存在 R2，不随对话删除
@@ -243,7 +251,7 @@ export class NotesService {
     if (ctx.files?.length) out.push("用户把这条消息的附件选作输入，它们来自笔记库，是这篇笔记引用的文件。");
     const sel = ctx.selection?.trim();
     if (sel) out.push(`用户选中了下面这段文字，问题多半是针对它的：\n<selection>\n${truncate(sel, 8000)}\n</selection>`);
-    const chat = sel ? this.chatOfJot(sel, false) : null;
+    const chat = Array.isArray(ctx.chats) ? this.pickedChats(ctx.chats, false) : sel ? this.chatOfJot(sel, false) : null;
     if (chat) out.push(chat);
     const where = live?.kind === "md" ? live.path : null;
     const anchor = ctx.anchor;
@@ -303,7 +311,7 @@ export class NotesService {
     if (ctx.files?.length) out.push("The user selected this message's attachments as input; they come from the notes library and are files referenced by this note.");
     const sel = ctx.selection?.trim();
     if (sel) out.push(`The user selected the text below; the question is most likely about it:\n<selection>\n${truncate(sel, 8000)}\n</selection>`);
-    const chat = sel ? this.chatOfJot(sel, true) : null;
+    const chat = Array.isArray(ctx.chats) ? this.pickedChats(ctx.chats, true) : sel ? this.chatOfJot(sel, true) : null;
     if (chat) out.push(chat);
     const where = live?.kind === "md" ? live.path : null;
     const anchor = ctx.anchor;
@@ -324,14 +332,11 @@ export class NotesService {
   private chatOfJot(sel: string, en: boolean): string | null {
     const key = jotKey(sel);
     if (key.length < 2 || !this.d.homeMessages) return null;
-    const msgs = this.d.homeMessages(Date.now() - 90 * 86400_000).filter((m) => m.convId);
-    // 多段的消息在手帐里可能只认出第一段：对不上整句时，认开头一样的（够长才算）
-    const hit = msgs.filter((m) => jotKey(m.text) === key).at(-1) ?? (key.length >= 12 ? msgs.filter((m) => jotKey(m.text).startsWith(key)).at(-1) : undefined);
+    const hit = matchHome(key, this.recentHome());
     const own = hit ? jotKey(hit.text) : key;
     const found = hit?.convId ? this.d.conversation(hit.convId) : null;
     if (!found) return null;
-    const tz = this.d.timeZone();
-    const hm = (ms: number) => { const d = nowParts(tz, new Date(ms)); return `${d.year}-${String(d.month).padStart(2, "0")}-${String(d.day).padStart(2, "0")} ${String(d.hour).padStart(2, "0")}:${String(d.minute).padStart(2, "0")}`; };
+    const hm = this.stamp;
     const turns = found.messages.filter((m) => (m.role === "user" || m.role === "assistant") && !m.isNote && !m.isError && m.text?.trim());
     if (!turns.some((m) => m.role === "assistant")) return null;
     const others = turns.filter((m) => m.role === "user" && m.context?.source === "home" && jotKey(m.text) !== own);
@@ -350,6 +355,77 @@ export class NotesService {
       `选中的这段是手帐「随心聊」里的一条：用户在首页和你（助理）对话时说的话。下面是它所在的整次对话${others.length ? `，用户在这次对话里还问了 ${others.length} 条，手帐里各记了一条` : ""}。`,
       `<conversation title="${title}">\n${body}\n</conversation>`,
       "要把这一条转成页面、并入已有页面或写成博客时，以这次对话里和它同一个话题的全部问答为素材，不要只看这一句：不管选中的是这个话题的第几问，都从这个话题的第一问写起，按讨论的先后理顺；同一次对话里别的话题（比如问路、找餐馆）不要写进来。以用户的问题和观点为主线，你在回答里的分析、结论可以吸收整理进去（写博客时用用户的口吻）；不要加对话里没有的事实。" + (others.length ? "在手帐里加「→ [[新页面]]」时，用到的这几问在手帐里的条目（按时间和原话对上）末尾都加上，没用到的不加。" : ""),
+    ].join("\n");
+  }
+
+  /// 最近 90 天在首页说的话（有对话 id 的）
+  private recentHome() {
+    return (this.d.homeMessages?.(Date.now() - 90 * 86400_000) ?? []).filter((m) => m.convId);
+  }
+  /// 「2026-12-11 13:00」（用户的时区）
+  private stamp = (ms: number) => {
+    const d = nowParts(this.d.timeZone(), new Date(ms));
+    return `${d.year}-${String(d.month).padStart(2, "0")}-${String(d.day).padStart(2, "0")} ${String(d.hour).padStart(2, "0")}:${String(d.minute).padStart(2, "0")}`;
+  };
+
+  /// 一篇手帐里能交给助理当素材的条目：随心聊里对得上首页某句话的（按手帐里的顺序），带上所在对话和已经链接的页面。
+  /// 侧栏据此让用户挑素材（默认带上同一次对话的几问，可以叉掉，也可以加别的对话的）
+  journalChats(id: string): { items: { id: string; convId: string; title: string; time: string | null; text: string; links: string[] }[] } {
+    const r = this.find({ id });
+    if (!r || r.deleted || r.kind !== "md") throw new NoteError("找不到这篇笔记", 404);
+    const msgs = this.recentHome();
+    const titles = new Map<string, string>();
+    const titleOf = (cid: string) => {
+      if (!titles.has(cid)) titles.set(cid, this.d.conversation(cid)?.conv.title ?? "");
+      return titles.get(cid)!;
+    };
+    const items: ReturnType<NotesService["journalChats"]>["items"] = [];
+    const used = new Set<string>();
+    for (const it of journalItems(r.content ?? "")) {
+      const hit = matchHome(jotKey(it), msgs.filter((m) => !used.has(m.id!)));
+      if (!hit?.id || !hit.convId) continue;
+      used.add(hit.id);
+      items.push({ id: hit.id, convId: hit.convId, title: titleOf(hit.convId), time: jotTime(it), text: jotKey(it), links: jotLinks(it) });
+    }
+    return { items };
+  }
+
+  /// 用户挑的素材（首页说的那几句话的 id）：每一问连同助理对它的回答，按对话分组、按时间排好
+  private pickedChats(ids: string[], en: boolean): string | null {
+    if (!ids.length) return null;
+    const want = new Set(ids.map((x) => String(x).toUpperCase()));
+    const convs = [...new Set(this.recentHome().filter((m) => want.has(String(m.id).toUpperCase())).map((m) => m.convId!))];
+    const me = en ? "User" : "用户", ai = en ? "Assistant" : "助理";
+    const groups: { title: string; at: number; body: string[] }[] = [];
+    let n = 0;
+    for (const cid of convs) {
+      const found = this.d.conversation(cid);
+      if (!found) continue;
+      const turns = found.messages.filter((m) => (m.role === "user" || m.role === "assistant") && !m.isNote && !m.isError && m.text?.trim());
+      const body: string[] = [];
+      let at = Infinity;
+      for (let i = 0; i < turns.length; i++) {
+        const q = turns[i];
+        if (q.role !== "user" || !want.has(q.id.toUpperCase())) continue;
+        n++;
+        at = Math.min(at, q.createdAt);
+        body.push(`[${this.stamp(q.createdAt)} ${me}]\n${truncate(q.text.trim(), 4000)}`);
+        for (let j = i + 1; j < turns.length && turns[j].role === "assistant"; j++) body.push(`[${ai}]\n${truncate(turns[j].text.trim(), 8000)}`);
+      }
+      if (body.length) groups.push({ title: found.conv.title.replace(/"/g, "'"), at, body });
+    }
+    if (!n) return null;
+    groups.sort((a, b) => a.at - b.at);
+    const text = truncate(groups.map((g) => `<conversation title="${g.title}">\n${g.body.join("\n\n")}\n</conversation>`).join("\n\n"), 60000);
+    if (en) return [
+      `For this request the user picked the questions and answers below as material (${n} question(s) from ${groups.length} conversation(s) on the home page, each recorded as an entry in the journal's "Quick chat").`,
+      text,
+      "Use only these, and don't look for other conversations: the user's questions and views are the main thread, follow them in time order, and the analysis and conclusions in your answers can be absorbed and organized into it (for a blog post, written in the user's voice). Don't add facts that aren't here. When appending \"→ [[page]]\" to the journal (the new page, or the page it was merged into), append it to the journal entries of all these questions (match them by the time and wording).",
+    ].join("\n");
+    return [
+      `用户为这次请求挑了下面这些问答作为素材（首页的 ${groups.length} 次对话里的 ${n} 问，手帐「随心聊」里各记了一条）。`,
+      text,
+      "只用这些，不要再去找别的对话：以用户的问题和观点为主线，按时间先后理顺，你在回答里的分析、结论可以吸收整理进去（写博客时用用户的口吻）；不要加这里没有的事实。在手帐里加「→ [[页面]]」（新建的页面，或并入的那篇）时，这几问在手帐里的条目（按时间和原话对上）末尾都加上。",
     ].join("\n");
   }
 
@@ -920,6 +996,29 @@ export class NotesService {
     this.scheduleIndex();
     this.notify();
     return this.meta(this.byId(id)!);
+  }
+
+  /// 导入现有文档（Markdown、Word、zip）到 folder，见 importer.ts
+  async importFile(name: string, data: Uint8Array, rawFolder: string, device: string | null): Promise<ImportResult> {
+    const folder = rawFolder.trim() ? normalizePath(rawFolder) : "";
+    if (folder == null) throw new NoteError("文件夹路径不合法");
+    const f = folder ? this.byPath(folder) : null;
+    if (f && !f.deleted && f.kind !== "dir") throw new NoteError("只能导入到文件夹里");
+    const keys = new Set<string>();
+    for (const r of this.liveMeta()) {
+      for (let p = r.path; p; p = parentDir(p)) keys.add(pathKey(p));
+    }
+    try {
+      return await importDocuments(name, data, folder, {
+        taken: (p) => keys.has(pathKey(p)) || this.occupied(p),
+        saveNote: async (path, content) => { await this.saveMd({ path, baseRev: 0, content }, device); },
+        saveFile: async (path, bytes, type) => { await this.saveBlob(path, bytes, type, device); },
+        storeAttachment: (bytes, filename, type) => this.storeAttachment(bytes, filename, type, device),
+      });
+    } catch (e) {
+      if (e instanceof ImportError) throw new NoteError(e.message, e.status);
+      throw e;
+    }
   }
 
   /// 新建空文件夹（有内容的文件夹不需要单独建，由文件路径隐含）
@@ -1616,6 +1715,12 @@ export class NotesService {
         const b = await req.json<{ path?: string; icon?: string | null }>();
         return json({ note: this.setFolderIcon(b.path ?? "", b.icon ?? null, device) });
       }
+      if (sub === "import" && m === "POST") {
+        // 导入文档：请求体是文件本身（.md、.docx 或 .zip），?name=文件名&folder=导入到的文件夹
+        const len = Number(req.headers.get("content-length")) || 0;
+        if (len > MAX_IMPORT_BYTES) throw new NoteError(`文件超过 ${MAX_IMPORT_BYTES / 1024 / 1024} MB`, 413);
+        return json(await this.importFile(q.get("name") ?? "", new Uint8Array(await req.arrayBuffer()), q.get("folder") ?? "", device));
+      }
       if (sub === "dir" && m === "POST") {
         const b = await req.json<{ path?: string }>();
         return json({ note: this.mkdir(b.path ?? "", device) });
@@ -1642,6 +1747,7 @@ export class NotesService {
         }
       }
       if (sub === "today" && m === "POST") return json({ note: await this.ensureToday(device) });
+      if (sub === "journal" && seg[2] === "chats" && m === "GET") return json(this.journalChats(q.get("id") ?? ""));
       if (sub === "journal" && m === "POST") {
         const b = await req.json<{ text?: string }>();
         // 首页说的话：记进「随心聊」（「随手记」留给用户自己写）

@@ -2034,3 +2034,23 @@ button.dt-chip { cursor: pointer; }
 .wf-row.api .wf-bar { background: color-mix(in srgb, var(--accent) 50%, transparent); }
 .wf-row.slow .wf-name, .wf-row.slow .wf-ms { color: var(--danger); font-weight: 600; }
 .wf-row.slow .wf-bar, .wf-row.error .wf-bar { background: var(--danger); }
+/* 手帐里一条「写成博客」等之前挑素材（web/ui/JotMaterial.tsx） */
+.jot-material { margin: 0 10px 8px; padding: 8px 10px 10px; border: 1px solid var(--hairline); border-radius: 12px; background: var(--card); display: flex; flex-direction: column; gap: 6px; font-size: 13px; }
+.jot-material-head { display: flex; align-items: center; gap: 6px; color: var(--ink-2); font-weight: 500; }
+.jot-material-head svg { color: var(--accent); flex: none; }
+.jot-material-head span { flex: 1; min-width: 0; }
+.jot-material-note, .jot-material-hint { color: var(--ink-3); font-size: 12px; }
+.jot-material-hint { align-self: center; }
+.jot-material-group small { color: var(--ink-3); font-size: 11.5px; display: block; margin-bottom: 3px; }
+.jot-material .agent-chip b { font-weight: 500; margin-right: 4px; opacity: 0.8; }
+.jot-material-more { align-self: flex-start; }
+.jot-material-list.agent-list { position: static; box-shadow: none; max-height: 220px; overflow-y: auto; margin: 0; }
+.jot-material-list .agent-list-empty { padding: 4px 10px 2px; font-size: 11.5px; }
+.jot-material-list button span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.jot-material-foot { display: flex; align-items: center; gap: 8px; margin-top: 2px; }
+.jot-material-foot span { flex: 1; min-width: 0; color: var(--ink-3); font-size: 12px; }
+
+/* 导入文档的结果列表 */
+.import-list { margin: 4px 0 10px; padding-left: 18px; max-height: 220px; overflow: auto; font-size: 13px; color: var(--muted); }
+.import-list li { margin: 2px 0; word-break: break-all; }
+.float-tip .spin { vertical-align: -2px; }

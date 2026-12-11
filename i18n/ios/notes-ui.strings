@@ -29,6 +29,7 @@
 "笔记（最外层）" = "Notes (top level)";
 "分享" = "Share";
 "反向链接" = "Backlinks";
+"复制全文" = "Copy all text";
 "删除附件" = "Delete attachment";
 "更多操作" = "More actions";
 "文件夹里的全部内容都会删除。" = "Everything in the folder will be deleted.";
@@ -338,3 +339,10 @@
 "总结这张表的情况" = "Summarize this table";
 "找出重复、缺漏或可疑的行" = "Find duplicate, missing or suspicious rows";
 "对比勾选的这几行" = "Compare the selected rows";
+
+// 导入文档
+"导入文档…" = "Import documents…";
+"正在导入 %lld/%lld：%@" = "Importing %lld/%lld: %@";
+"正在导入「%@」…" = "Importing “%@”…";
+"导入了 %lld 篇笔记、%lld 个文件，跳过 %lld 个" = "Imported %lld notes and %lld files, skipped %lld";
+"导入了 %lld 篇笔记、%lld 个文件" = "Imported %lld notes and %lld files";

@@ -20,6 +20,30 @@ export const journalHeadings = (lang: NoteLang) => (lang === "en" ? { jot: JOT_H
 const TRIVIAL = /^(好的?|好吧|嗯+|哦+|噢+|行|可以|收到|知道了|明白了?|谢谢(你|啦)?|多谢|辛苦了|ok(ay)?|thanks?( you)?|thx|👍|🙏)[\s!！。.~～]*$/i;
 export const worthJotting = (t: string) => !!t.trim() && !TRIVIAL.test(t.trim());
 
+/// 手帐「随手记」「随心聊」两节里的条目（多行的接在一起，待办除外），和网页、iOS 的按钮认的一样
+export function journalItems(md: string): string[] {
+  const out: string[] = [];
+  let level = 0;
+  let fence = false;
+  for (const line of md.split("\n")) {
+    if (/^\s*(```|~~~)/.test(line)) { fence = !fence; continue; }
+    if (fence) continue;
+    const h = /^(#{1,6})[ \t]+(.*?)[ \t]*$/.exec(line);
+    if (h) { if (level && h[1].length <= level) level = 0; if (!level && JOURNAL_HEADINGS.includes(h[2])) level = h[1].length; continue; }
+    if (!level) continue;
+    const item = /^[-*+][ \t]+(?!\[[ xX]\])(\S.*)$/.exec(line);
+    if (item) out.push(item[1]);
+    else if (/^[ \t]+\S/.test(line) && out.length) out[out.length - 1] += "\n" + line.trim();
+  }
+  return out;
+}
+
+/// 一条后面加过的「→ [[页面]]」（之前转成、写成、并入的页面）
+export const jotLinks = (text: string) => [...text.matchAll(/→\s*\[\[([^\]\n|#]+)(?:[#|][^\]\n]*)?\]\]/g)].map((m) => m[1].trim());
+
+/// 一条开头的时间（随心聊记下时带的）
+export const jotTime = (text: string) => /^\s*(\d{1,2}:\d{2})\s/.exec(text)?.[1] ?? null;
+
 /// 随心聊一条和首页那句原话比较用的样子：去掉开头的时间、后来加上的「→ [[页面]]」，空白合并。
 /// 手帐里的一条（多行的接在一起）和对话里的用户消息得到同一个结果，就是同一句话
 export function jotKey(text: string): string {

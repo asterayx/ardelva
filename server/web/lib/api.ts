@@ -65,6 +65,29 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
   return (type.includes("json") ? await res.json() : await res.text()) as T;
 }
 
+/// 上传文件，带上传进度（fetch 拿不到上传进度）。返回 JSON
+export function upload<T = unknown>(path: string, file: Blob, onProgress?: (loaded: number, total: number) => void, signal?: AbortSignal): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api${path}`);
+    const headers = new Headers({ "content-type": file.type || "application/octet-stream" });
+    auth.headers(headers);
+    headers.forEach((v, k) => xhr.setRequestHeader(k, v));
+    xhr.upload.onprogress = (e) => { if (e.lengthComputable) onProgress?.(e.loaded, e.total); };
+    xhr.onload = () => {
+      if (xhr.status === 401) unauthorized.dispatchEvent(new Event("401"));
+      let body: unknown = null;
+      try { body = JSON.parse(xhr.responseText); } catch { /* 不是 JSON */ }
+      if (xhr.status >= 200 && xhr.status < 300) resolve(body as T);
+      else reject(new APIError((body as { error?: string } | null)?.error ?? (xhr.status === 413 ? t("文件太大") : `${xhr.status} ${xhr.statusText}`), xhr.status));
+    };
+    xhr.onerror = () => reject(new APIError(t("网络错误，上传失败"), 0));
+    xhr.onabort = () => reject(new DOMException("已取消", "AbortError"));
+    signal?.addEventListener("abort", () => xhr.abort(), { once: true });
+    xhr.send(file);
+  });
+}
+
 export interface StreamHandlers {
   onDelta?: (text: string) => void;
   onProgress?: (done: number, total: number) => void;

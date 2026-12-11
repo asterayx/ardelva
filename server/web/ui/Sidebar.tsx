@@ -6,7 +6,7 @@ import { Fragment, useCallback, useEffect, useMemo, useState, type DragEvent, ty
 import { Link, useLocation } from "wouter";
 import {
   Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarCheck, FileText, MessagesSquare, MessageSquare,
-  ChevronDown, ChevronRight, Plus, FolderPlus, Trash2, Settings2, Table2, LayoutTemplate, Puzzle, type LucideIcon,
+  ChevronDown, ChevronRight, Plus, FileUp, FolderPlus, Trash2, Settings2, Table2, LayoutTemplate, Puzzle, type LucideIcon,
 } from "lucide-react";
 import { NoteIcon } from "./notes/NoteIcon";
 import { useStore } from "../lib/store";
@@ -116,6 +116,7 @@ export function Sidebar({ open }: { open: boolean }) {
                     <button className="icon-btn xs" onClick={newPage} title={t("新建页面（⌥N）")} aria-label={t("新建页面")}><Plus size={14} /></button>
                     <RowMenu items={[
                       { label: t("新建文件夹"), icon: FolderPlus, run: () => treeActions.newFolder("") },
+                      { label: t("导入文档…"), icon: FileUp, run: () => treeActions.importDocs("") },
                       { label: t("回收站"), icon: Trash2, run: treeActions.trash },
                       { label: t("笔记设置"), icon: Settings2, run: treeActions.settings },
                     ]} />

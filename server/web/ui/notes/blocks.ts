@@ -886,7 +886,7 @@ class JotActionsWidget extends WidgetType {
       b.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); });
       b.addEventListener("click", (e) => {
         e.preventDefault();
-        useAgentRequest.getState().send({ noteId: this.noteId, prompt: jotPrompt(a.kind, this.text), selection: this.text, output: "note" });
+        useAgentRequest.getState().send({ noteId: this.noteId, prompt: jotPrompt(a.kind, this.text), selection: this.text, output: "note", jot: { kind: a.kind, text: this.text } });
       });
       box.append(b);
     }

@@ -30,6 +30,8 @@ struct WebNoteEditor: UIViewRepresentable {
     var onTag: (String) -> Void = { _ in }
     var onSelection: (NSRange) -> Void = { _ in }
     var onAI: (NSRange, String?) -> Void = { _, _ in }
+    /// 手帐里一条的「转成页面 / 并入… / 写成博客」：(哪一种, 这一条的文字)；助理面板先让你挑素材
+    var onJot: ((String, String) -> Void)? = nil
     /// 编辑器自己把这篇写进了文件（原生这边不用再存一遍）
     var onSaved: (String) -> Void = { _ in }
     /// 嵌入的表格（```table 块）里点「打开表格」、关联的行或笔记：/tables/<id>… 或 /notes/<服务器上的 id>
@@ -241,6 +243,10 @@ struct WebNoteEditor: UIViewRepresentable {
             case "agent":
                 // 页面里的按钮（随手记「转成页面」等）：交给助理，带上那段文字
                 let sel = body["selection"] as? String ?? ""
+                if let kind = body["jot"] as? String, !sel.isEmpty, let onJot = parent.onJot {
+                    onJot(kind, sel)
+                    return
+                }
                 let r = sel.isEmpty ? selection : (parent.text as NSString).range(of: sel)
                 parent.onAI(r.location == NSNotFound ? selection : r, body["prompt"] as? String)
             case "open":
@@ -261,7 +267,8 @@ struct WebNoteEditor: UIViewRepresentable {
             case "copy":
                 UIPasteboard.general.string = body["text"] as? String
             case "selected":
-                // 阅读模式双击扩选：在选区上方弹出原生菜单
+                // 连续双击扩选：在选区上方弹出原生菜单（编辑时第一次双击是系统自己选词，它会弹自己的菜单）
+                if body["readOnly"] as? Bool == false, (body["level"] as? Int ?? 0) == 0 { return }
                 let text = body["text"] as? String ?? ""
                 let from = body["from"] as? Int ?? 0, to = body["to"] as? Int ?? 0
                 guard !text.isEmpty, let menu = editMenu else { return }

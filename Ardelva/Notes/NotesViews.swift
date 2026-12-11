@@ -1,5 +1,6 @@
 import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
 
 // 笔记标签页：按文件夹浏览、搜索、新建；打开笔记进入实时预览编辑器，底部看反向链接。
 
@@ -103,6 +104,8 @@ struct NotesFolderView: View {
     @State private var query = ""
     @State private var prompt: NamePrompt?
     @State private var errorText: String?
+    @State private var pickingDocs = false
+    @State private var importStatus: String?
     @State private var confirmDelete: NotesStore.Item?
     @State private var showQuickOpen = false
     @State private var pickTemplate = false
@@ -247,6 +250,9 @@ struct NotesFolderView: View {
             ToolbarItem(placement: .topBarTrailing) {
                 Menu {
                     Button("新建文件夹", systemImage: "folder.badge.plus") { prompt = NamePrompt(kind: .folder) }
+                    if notes.cloudAPI != nil {
+                        Button("导入文档…", systemImage: "square.and.arrow.down") { pickingDocs = true }
+                    }
                     Button("快速打开", systemImage: "doc.text.magnifyingglass") { showQuickOpen = true }
                         .keyboardShortcut("o", modifiers: .command)
                     Divider()
@@ -254,6 +260,17 @@ struct NotesFolderView: View {
                     Button("笔记设置", systemImage: "gearshape") { showSettings = true }
                 } label: { Image(systemName: "ellipsis.circle") }
                 .accessibilityLabel("更多")
+            }
+        }
+        .fileImporter(isPresented: $pickingDocs, allowedContentTypes: Self.docTypes, allowsMultipleSelection: true) { r in
+            guard case .success(let urls) = r, !urls.isEmpty else { return }
+            importDocs(urls)
+        }
+        .overlay(alignment: .bottom) {
+            if let msg = importStatus {
+                Text(msg).appFont(.footnote).padding(.horizontal, 14).padding(.vertical, 9)
+                    .background(.regularMaterial, in: Capsule()).padding(.bottom, 24)
+                    .onTapGesture { importStatus = nil }
             }
         }
         .alert(promptTitle, isPresented: Binding(get: { prompt != nil }, set: { if !$0 { prompt = nil } })) {
@@ -462,6 +479,39 @@ struct NotesFolderView: View {
         act { try notes.move(it.path, to: NotePaths.join(dir, it.name)) }
     }
 
+    private static let docTypes: [UTType] = [.zip, .plainText]
+        + ["md", "markdown", "docx"].compactMap { UTType(filenameExtension: $0) }
+
+    /// 导入文档：一个个复制出来上传，服务器转成笔记；做完提示导入了多少
+    private func importDocs(_ urls: [URL]) {
+        let picked = urls.compactMap { u in MeetingBar.copyPicked(u).map { (tmp: $0, name: u.lastPathComponent) } }
+        guard !picked.isEmpty else { errorText = String(localized: "读不了这个文件"); return }
+        Task {
+            var notesCount = 0, filesCount = 0, skipped = 0
+            var failures: [String] = []
+            var single: String?
+            for (i, f) in picked.enumerated() {
+                importStatus = picked.count > 1 ? String(localized: "正在导入 \(i + 1)/\(picked.count)：\(f.name)") : String(localized: "正在导入「\(f.name)」…")
+                do {
+                    let r = try await notes.importDocument(f.tmp, name: f.name, into: folder)
+                    notesCount += r.notes.count; filesCount += r.files.count; skipped += r.skipped.count
+                    single = picked.count == 1 && r.notes.count == 1 && r.files.isEmpty ? r.notes[0] : nil
+                } catch { failures.append("\(f.name)：\(error.localizedDescription)") }
+                try? FileManager.default.removeItem(at: f.tmp)
+            }
+            importStatus = nil
+            if !failures.isEmpty { errorText = failures.joined(separator: "\n") }
+            if let single, failures.isEmpty, skipped == 0 { open(single); return }
+            if notesCount + filesCount > 0 {
+                importStatus = skipped > 0
+                    ? String(localized: "导入了 \(notesCount) 篇笔记、\(filesCount) 个文件，跳过 \(skipped) 个")
+                    : String(localized: "导入了 \(notesCount) 篇笔记、\(filesCount) 个文件")
+                try? await Task.sleep(for: .seconds(4))
+                importStatus = nil
+            }
+        }
+    }
+
     private func submitPrompt() {
         guard let p = prompt else { return }
         let v = p.value.trimmingCharacters(in: .whitespaces)
@@ -516,6 +566,8 @@ struct NoteDetailView: View {
     var switchTo: String? = nil
     @Environment(NotesStore.self) private var notes
     @Environment(\.dismiss) private var dismiss
+    /// 宽屏（Mac、iPad）：助理放在笔记右侧
+    @Environment(\.horizontalSizeClass) private var hsize
     @State private var text = ""
     @State private var loaded = false
     @State private var reading = false
@@ -528,6 +580,8 @@ struct NoteDetailView: View {
     /// 底部的提示：已提交后台导出
     @State private var pdfNotice: String?
     @State private var errorText: String?
+    @State private var pickingAudio = false
+    @State private var importingAudio = false
     @State private var saveTask: Task<Void, Never>?
     @State private var lastSaved = ""
     @State private var reloadToken = 0
@@ -594,6 +648,8 @@ struct NoteDetailView: View {
         var prompt: String? = nil
         var output: String? = nil
         var anchor: NoteAnchor? = nil
+        /// 手帐里一条的「转成页面 / 并入… / 写成博客」：助理面板先让你挑素材再发出
+        var jot: JotAction? = nil
     }
 
     /// 点 ✨（选中文字的菜单、键盘上方的工具条，或单独一行写「@ai 指令」回车）：打开助理，记下选区 / 光标，回答写回这里
@@ -626,13 +682,43 @@ struct NoteDetailView: View {
     private func jotAction(_ a: JotAction, _ item: String) {
         save()
         showJots = false
-        agent = AgentRequest(selection: item, text: text, prompt: a.prompt(item, lang: notes.lang, blogFolder: NotePages.defaultFolder(templateContent: "---\ntype: 博客\n---\n", lang: notes.lang, exists: { notes.existsUnder($0) }) ?? "Blog"), output: "note")
+        agent = AgentRequest(selection: item, text: text, prompt: a.prompt(item, lang: notes.lang, blogFolder: NotePages.defaultFolder(templateContent: "---\ntype: 博客\n---\n", lang: notes.lang, exists: { notes.existsUnder($0) }) ?? "Blog"), output: "note", jot: a)
     }
 
 
     var body: some View {
         // 拆成两段：整条修饰链太长，编译器在合理时间内推不出类型
-        lifecycle(page)
+        lifecycle(pageWithAgent)
+    }
+
+    /// Mac 和 iPad 宽屏：助理在笔记右侧（和网页的助理侧栏一样），笔记照样能看、能改；iPhone 上是从底部弹出的面板
+    private var sideAgent: Bool { hsize == .regular }
+
+    private var pageWithAgent: some View {
+        HStack(spacing: 0) {
+            page
+            if sideAgent, let a = agent {
+                Divider().ignoresSafeArea(.container, edges: .bottom)
+                agentView(a, onClose: { agent = nil })
+                    .frame(width: 380)
+                    .id(a.id)
+            }
+        }
+        .onChange(of: agent?.id) { _, id in
+            // 侧栏关掉（写到这里的回答出来时也会关掉）：显示待确认的改动（弹出面板时由 sheet 的 onDismiss 做）
+            if sideAgent, id == nil, let c = pendingChange { pendingChange = nil; change = c }
+        }
+    }
+
+    /// 弹出的助理面板只在 iPhone（窄屏）上用
+    private var agentSheet: Binding<AgentRequest?> {
+        Binding(get: { sideAgent ? nil : agent }, set: { agent = $0 })
+    }
+
+    private func agentView(_ a: AgentRequest, onClose: (() -> Void)?) -> NoteAgentSheet {
+        NoteAgentSheet(path: path, selection: a.selection, text: a.text, initialPrompt: a.prompt, initialOutput: a.output,
+                       jot: a.jot, anchor: a.anchor, onAnswer: a.anchor == nil ? nil : { t in answered(t, anchor: a.anchor) },
+                       onClose: onClose)
     }
 
     private var page: some View {
@@ -651,6 +737,7 @@ struct NoteDetailView: View {
                               onTag: { t in save(); nav.append(.tags(t)) },
                               onSelection: { cursor = $0.location; selection = $0 },
                               onAI: { r, instruction in openAgent(r, instruction: instruction) },
+                              onJot: { kind, item in if let a = JotAction(rawValue: kind) { jotAction(a, item) } },
                               onSaved: { saved in
                                   lastSaved = saved
                                   let f = String(Self.frontmatter(saved))
@@ -692,8 +779,16 @@ struct NoteDetailView: View {
                     Button { startMeeting(record: true) } label: { Label("录音", systemImage: "mic.fill") }
                         .buttonStyle(.borderedProminent).controlSize(.small)
                         .disabled(MeetingRecorder.shared.meetingID != nil)
-                    Text("录音、导入转写后可以「整理笔记」").appFont(.caption).foregroundStyle(Theme.secondaryInk).lineLimit(1)
+                    Text(importingAudio ? String(localized: "正在上传音频…") : String(localized: "录音、导入转写后可以「整理笔记」"))
+                        .appFont(.caption).foregroundStyle(Theme.secondaryInk).lineLimit(1)
                     Spacer(minLength: 0)
+                    Button { pickingAudio = true } label: { Image(systemName: "waveform.badge.plus") }
+                        .accessibilityLabel("导入音频")
+                        .disabled(importingAudio)
+                        .fileImporter(isPresented: $pickingAudio, allowedContentTypes: MeetingBar.audioTypes) { r in
+                            guard case .success(let url) = r else { return }
+                            startMeeting(audio: url)
+                        }
                 }
                 .padding(.horizontal, 16).padding(.vertical, 8)
                 .background(.bar)
@@ -732,6 +827,7 @@ struct NoteDetailView: View {
                     Button("插入模板", systemImage: "doc.on.doc") { save(); pickTemplate = true }
                     Button("快速打开", systemImage: "doc.text.magnifyingglass") { save(); showQuickOpen = true }
                     Button("反向链接", systemImage: "link") { save(); showBacklinks = true }
+                    Button("复制全文", systemImage: "doc.on.clipboard") { save(); copyAll() }
                     if notes.cloudAPI != nil {
                         Button("历史版本", systemImage: "clock.arrow.circlepath") { save(); showHistory = true }
                     }
@@ -771,11 +867,10 @@ struct NoteDetailView: View {
             ChildPagesSheet(path: path) { p in showChildren = false; nav.append(.note(p)) }
                 .presentationDetents([.medium, .large])
         }
-        .sheet(item: $agent, onDismiss: {
+        .sheet(item: agentSheet, onDismiss: {
             if let c = pendingChange { pendingChange = nil; change = c }
         }) { a in
-            NoteAgentSheet(path: path, selection: a.selection, text: a.text, initialPrompt: a.prompt, initialOutput: a.output,
-                           anchor: a.anchor, onAnswer: a.anchor == nil ? nil : { t in answered(t, anchor: a.anchor) })
+            agentView(a, onClose: nil)
                 .presentationDetents([.medium, .large])
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
@@ -973,13 +1068,19 @@ struct NoteDetailView: View {
     }
 
     /// 登记成会议（建转写稿、写进属性）；record：登记后马上开始录音
-    private func startMeeting(record: Bool = false) {
+    /// 登记成会议（建转写稿），然后录音或导入音频
+    private func startMeeting(record: Bool = false, audio: URL? = nil) {
         save()
+        let tmp = audio.flatMap(MeetingBar.copyPicked)
+        if audio != nil && tmp == nil { errorText = String(localized: "读不了这个文件"); return }
+        if tmp != nil { importingAudio = true }
         Task {
+            defer { if let tmp { try? FileManager.default.removeItem(at: tmp); importingAudio = false } }
             await notes.sync()
             guard let api = MeetingStore.shared.api else { return }
             do {
                 let r = try await MeetingAPI.open(api, .init(notePath: path))
+                if let tmp, let audio { try await MeetingAPI.importAudio(api, r.meeting.id, file: tmp, name: audio.lastPathComponent) }
                 MeetingStore.shared.upsert(r.meeting)
                 if record { try await MeetingRecorder.shared.start(r.meeting) }
                 await notes.sync()
@@ -1000,6 +1101,13 @@ struct NoteDetailView: View {
     private var defaultTemplate: (name: String, content: String)? {
         let s = NoteTemplates.settings(store.settings)
         return (NoteTemplates.defaults + NoteTemplates.defaultsEn).first { NotePaths.key(NoteTemplates.templatePath(s, $0.name)) == NotePaths.key(path) }
+    }
+
+    /// 复制全文：不含开头的属性块
+    private func copyAll() {
+        let body = (text as NSString).substring(from: min(NotePaths.bodyStart(text), (text as NSString).length))
+        UIPasteboard.general.string = String(body.drop(while: \.isWhitespace))
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
     }
 
     private func save() {

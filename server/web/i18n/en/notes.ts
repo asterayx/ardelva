@@ -198,6 +198,8 @@ export const notes: Record<string, string> = {
   "设置到期日（光标所在的待办）": "Set due date (task at cursor)",
   "开始会议记录（录音、转写、整理笔记）": "Start meeting notes (record, transcribe, tidy up notes)",
   "复制这篇的 [[链接]]": "Copy [[link]] to this note",
+  "复制全文": "Copy all text",
+  "已复制全文": "Copied all text",
   "历史版本": "Version history",
   "下载 .md": "Download .md",
   "重命名": "Rename",
@@ -326,4 +328,14 @@ export const notes: Record<string, string> = {
   "日记模板": "Journal template",
   "新建页面时按类型选一个模板，内容照着它生成。模板就是知识库「{folder}」文件夹里的笔记：属性 type 是页面类型，「文件夹」是这类页面默认放在哪；正文可以用 {vars} 等变量。这里的模板不会出现在「文档」里，也不会被页面查询列出。":
     "When you create a page you pick a template by type, and the page starts from it. Templates are notes in the \"{folder}\" folder of your knowledge base: the type property is the page type, and \"folder\" is where pages of that type go by default; the body can use variables such as {vars}. Templates don't show up under Documents or in page queries.",
+  "导入文档…": "Import documents…",
+  "导入文档": "Import documents",
+  "导入文档（Markdown、Word、zip）": "Import documents (Markdown, Word, zip)",
+  "正在上传「{name}」{pct}%": "Uploading \"{name}\" {pct}%",
+  "正在导入「{name}」…": "Importing \"{name}\"…",
+  "导入了 {notes} 篇笔记、{files} 个文件": "Imported {notes} {notes:note:notes} and {files} {files:file:files}",
+  "，在「{dir}」里": " into \"{dir}\"",
+  "跳过了 {n} 个：": "Skipped {n}:",
+  "文件太大": "The file is too large",
+  "网络错误，上传失败": "Network error, upload failed",
 };
