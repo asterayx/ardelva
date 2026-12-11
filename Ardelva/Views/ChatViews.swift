@@ -18,6 +18,8 @@ struct ChatHost {
     /// 自己的空白页（笔记助理：页面类型和快捷指令）；没有就用标题 + 说明
     var welcome: AnyView? = nil
     var onSend: (_ text: String, _ attachments: [Attachment], _ effort: String?) -> Void
+    /// 嵌在别的页面里（Mac / iPad 笔记右侧的助理栏）：不设导航标题和工具栏，免得占了那个页面的
+    var embedded = false
 }
 
 struct ChatView: View {
@@ -105,9 +107,7 @@ struct ChatView: View {
             composer
         }
         .background(Color(.systemBackground))
-        .navigationTitle(host?.title ?? conversation?.title ?? String(localized: "对话"))
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
+        .chatChrome(embedded: host?.embedded == true, title: host?.title ?? conversation?.title ?? String(localized: "对话")) {
             if tts.isSpeaking && !showVoice {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { tts.stop() } label: { Image(systemName: "speaker.slash") }
@@ -1182,5 +1182,19 @@ struct ReplyTextView: View {
                 }
             }
             .onDisappear { pending?.cancel() }
+    }
+}
+
+extension View {
+    /// 对话页的导航标题和工具栏；嵌在别的页面里时都不设
+    @ViewBuilder
+    func chatChrome<T: ToolbarContent>(embedded: Bool, title: String, @ToolbarContentBuilder toolbar: () -> T) -> some View {
+        if embedded {
+            self
+        } else {
+            self.navigationTitle(title)
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar(content: toolbar)
+        }
     }
 }
