@@ -12,6 +12,8 @@ import { errorText } from "./common";
 import { floatTip } from "../lib/pdfExports";
 
 const TODAY = "ardelva.todayJournal";
+/// 知识库上次停的页面（不算今日手帐：从今日手帐点「知识库」要回到别处）
+const LAST_NOTES = "ardelva.mobileTabs.lastNotes";
 const dayKey = () => new Date().toDateString();
 
 /// 今天手帐的笔记 id（打开过才知道；隔天就不算）
@@ -55,6 +57,10 @@ export function MobileTabs() {
   const here = modeOf(location);
   const noteId = /^\/notes\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
   const onToday = !!noteId && noteId === todayJournalId()?.toUpperCase();
+  // 记下知识库停在哪（今日手帐不算）
+  useEffect(() => {
+    if (here === "notes" && !onToday) try { localStorage.setItem(LAST_NOTES, location); } catch { /* 存储已满 */ }
+  }, [here, onToday, location]);
   if (keyboard) return null;
 
   const home: Record<Mode, () => string> = {
@@ -63,11 +69,10 @@ export function MobileTabs() {
     plan: () => "/plan",
   };
   const go = (m: Mode) => {
-    const last = useSidebar.getState().lastHref[m];
-    // 已经在这块（不是在今日手帐）：回到这块的首页；否则回到上次停的页面
-    if (here === m && !onToday) navigate(home[m]());
-    else navigate(last && !(m === "notes" && last.toUpperCase() === `/notes/${todayJournalId()?.toUpperCase()}`) ? last
-      : m === "chats" ? lastConversationHref(useStore.getState().conversations) : home[m]());
+    const last = m === "notes" ? localStorage.getItem(LAST_NOTES) : useSidebar.getState().lastHref[m];
+    // 已经在这块（不是在今日手帐）：回到这块的首页；否则回到上次停的页面（知识库上次停的就是现在这页时也回首页）
+    if ((here === m && !onToday) || (last && last === location)) navigate(home[m]());
+    else navigate(last ? last : m === "chats" ? lastConversationHref(useStore.getState().conversations) : home[m]());
   };
   const tabs: { key: string; label: string; icon: LucideIcon; active: boolean; run: () => void; dot?: boolean }[] = [
     { key: "notes", label: t("知识库"), icon: NotebookPen, active: here === "notes" && !onToday, run: () => go("notes") },

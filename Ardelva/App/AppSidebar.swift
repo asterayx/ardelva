@@ -1575,10 +1575,12 @@ private struct PhoneTabBar: View {
         if selection.inKnowledge && !onToday {
             notes.showRoot = true
             navigate(.notes)
-        } else if !lastNote.isEmpty, let p = notes.currentPath(lastNote) ?? (notes.exists(lastNote) ? lastNote : nil) {
+        } else if !lastNote.isEmpty, let p = notes.currentPath(lastNote) ?? (notes.exists(lastNote) ? lastNote : nil),
+                  todayPath.map({ NotePaths.key($0) != NotePaths.key(p) }) ?? true {
             navigate(.notes)
             notes.openPath = p
         } else {
+            // 上次停的就是今日手帐（或已经删了）：回到全部文档
             notes.showRoot = true
             navigate(.notes)
         }
