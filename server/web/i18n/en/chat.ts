@@ -302,7 +302,6 @@ export const chat: Record<string, string> = {
   // ui/Sidebar.tsx (expandable sections, resizable)
   "更早": "Earlier",
   "还没有对话": "No chats yet",
-  "全部文档": "All documents",
   "置顶": "Pin",
   "已置顶": "Pinned",
   "取消置顶": "Unpin",

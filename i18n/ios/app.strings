@@ -19,6 +19,10 @@
 "已收起" = "Collapsed";
 "清除" = "Clear";
 "打开过的笔记会列在这里" = "Notes you open will show up here";
+"打开过的笔记和对话会列在这里" = "Notes and chats you open will show up here";
+"置顶" = "Pin";
+"已置顶" = "Pinned";
+"取消置顶" = "Unpin";
 "%lld 个对话在运行" = "%lld chats running";
 
 // 品牌设置、后台导出 PDF、运行统计（之前直接写在生成文件里，补回来源）
@@ -76,4 +80,3 @@
 "后退" = "Back";
 "前进" = "Forward";
 "全部对话" = "All chats";
-"全部文档" = "All documents";

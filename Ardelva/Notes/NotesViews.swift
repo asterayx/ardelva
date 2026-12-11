@@ -380,6 +380,7 @@ struct NotesFolderView: View {
         }
         if !it.isDir { ShareLink(item: notes.url(it.path)) { Label("分享", systemImage: "square.and.arrow.up") } }
         if !it.isDir { Button("反向链接", systemImage: "link") { backlinksOf = it.path } }
+        if it.isMarkdown, notes.cloudAPI != nil { PinButton(note: it.path) }
         Button(it.isDir || it.isMarkdown ? String(localized: "删除") : String(localized: "删除附件"), systemImage: "trash", role: .destructive) { confirmDelete = it }
     }
 
@@ -897,6 +898,7 @@ struct NoteDetailView: View {
                     Button("插入模板", systemImage: "doc.on.doc") { save(); pickTemplate = true }
                     Button("快速打开", systemImage: "doc.text.magnifyingglass") { save(); showQuickOpen = true }
                     Button("反向链接", systemImage: "link") { save(); showBacklinks = true }
+                    if notes.cloudAPI != nil { PinButton(note: path) }
                     Button("复制全文", systemImage: "doc.on.clipboard") { save(); copyAll() }
                     if notes.cloudAPI != nil {
                         Button("历史版本", systemImage: "clock.arrow.circlepath") { save(); showHistory = true }

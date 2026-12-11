@@ -177,8 +177,8 @@ final class NotesStore {
         }
     }
 
-    /// 服务器上的「最近打开」（GET /api/recent；见 server/src/protocol.ts 的 RecentItem）
-    struct RecentItem: Decodable {
+    /// 服务器上的「最近打开」（GET /api/recent；见 server/src/protocol.ts 的 RecentItem）。置顶（/api/pins）也是这个样子
+    struct RecentItem: Codable, Hashable {
         var kind: String
         var id: String
         var ts: Double?
@@ -194,9 +194,76 @@ final class NotesStore {
         if let r = try? await api.request("GET", "/recent", as: RecentList.self) { applyRecent(r.items) }
     }
 
+    /// 服务器的「最近打开」原样（笔记和对话混在一起，按打开时间）：手机主菜单的「最近」用它
+    private(set) var serverRecent: [RecentItem] = []
+
+    /// 笔记在本机的路径（服务器给的 id 按同步状态对应，找不到就用服务器给的路径）
+    func localPath(_ it: RecentItem) -> String? {
+        guard it.kind == "note" else { return nil }
+        return [state.entries[it.id.uppercased()]?.path, it.path].compactMap { $0 }.first(where: { exists($0) })
+    }
+
+    // MARK: 置顶（GET/POST /api/pins，按账号同步；变化时推送 pins_changed）
+
+    private static let pinsKey = "notes.pins"
+    /// 置顶的笔记和对话（先置顶的在前）。本机存一份缓存，启动时先显示
+    private(set) var pins: [RecentItem] = {
+        guard let d = UserDefaults.standard.data(forKey: "notes.pins") else { return [] }
+        return (try? JSONDecoder().decode([RecentItem].self, from: d)) ?? []
+    }()
+
+    private func setPins(_ items: [RecentItem]) {
+        pins = items
+        if let d = try? JSONEncoder().encode(items) { UserDefaults.standard.set(d, forKey: Self.pinsKey) }
+    }
+
+    func isPinned(note path: String) -> Bool {
+        pins.contains { localPath($0).map { NotePaths.key($0) == NotePaths.key(path) } == true }
+    }
+
+    func isPinned(conversation id: UUID) -> Bool {
+        pins.contains { $0.kind == "conv" && $0.id.uppercased() == id.uuidString.uppercased() }
+    }
+
+    /// 置顶失败的提示（PinErrorAlert 显示）
+    var pinError: String?
+
+    func refreshPins() async {
+        guard let api = cloudAPI else { return }
+        if let r = try? await api.request("GET", "/pins", as: RecentList.self) { setPins(r.items) }
+    }
+
+    /// WebSocket 的 pins_changed 事件
+    func applyPins(_ items: [RecentItem]) { setPins(items) }
+
+    /// 置顶或取消置顶一篇笔记（按路径）或一个对话；先改本机，服务器返回后以它为准，失败时改回去
+    func setPinned(note path: String? = nil, conversation id: UUID? = nil, _ pinned: Bool) async throws {
+        guard let api = cloudAPI else { throw CloudError.notConfigured }
+        struct B: Encodable { var kind: String; var id: String?; var path: String?; var pinned: Bool }
+        let before = pins
+        let body: B
+        if let path {
+            body = B(kind: "note", id: nil, path: path, pinned: pinned)
+            if pinned, !isPinned(note: path) { setPins(pins + [RecentItem(kind: "note", id: "", ts: nil, path: path)]) }
+            if !pinned { setPins(pins.filter { localPath($0).map { NotePaths.key($0) != NotePaths.key(path) } ?? true }) }
+        } else if let id {
+            body = B(kind: "conv", id: id.uuidString, path: nil, pinned: pinned)
+            if pinned, !isPinned(conversation: id) { setPins(pins + [RecentItem(kind: "conv", id: id.uuidString, ts: nil, path: nil)]) }
+            if !pinned { setPins(pins.filter { !($0.kind == "conv" && $0.id.uppercased() == id.uuidString.uppercased()) }) }
+        } else { return }
+        do {
+            let r = try await api.request("POST", "/pins", body: body, as: RecentList.self)
+            setPins(r.items)
+        } catch {
+            setPins(before)
+            throw error
+        }
+    }
+
     /// 用服务器的列表重排本地的最近打开：服务器上的在前（笔记 id 按同步状态对应到本地路径），只在本机记过的接在后面
     func applyRecent(_ items: [RecentItem]) {
         guard cloud?.api != nil else { return }
+        serverRecent = items
         var paths: [String] = []
         var seen = Set<String>()
         for it in items where it.kind == "note" {

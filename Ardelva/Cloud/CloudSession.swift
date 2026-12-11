@@ -415,6 +415,9 @@ final class CloudSession {
             case "recent_changed":
                 let e = try dec.decode(NotesStore.RecentChangedEvent.self, from: data)
                 notes?.applyRecent(e.items)
+            case "pins_changed":
+                let e = try dec.decode(NotesStore.RecentChangedEvent.self, from: data)
+                notes?.applyPins(e.items)
             case "pdf_export":
                 // 后台导出 PDF 的进度（笔记菜单里的「正在生成」「分享 PDF」）
                 struct PdfExportEvent: Decodable { var job: PdfExport }
@@ -465,6 +468,7 @@ final class CloudSession {
             await self.refreshSpeechHints()
             await self.memory?.refreshFromCloud()
             await self.notes?.refreshRecent()
+            await self.notes?.refreshPins()
         }
         for (callID, _) in unsent where !inFlight.contains(callID) {
             inFlight.insert(callID)

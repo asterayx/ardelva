@@ -157,6 +157,7 @@ struct ConversationsView: View {
                             .listRowInsets(EdgeInsets(top: 10, leading: 20, bottom: 10, trailing: 16))
                             // Mac 上没有左滑：右键删除
                             .contextMenu {
+                                PinButton(conversation: c.id)
                                 Button("删除", systemImage: "trash", role: .destructive) { deleting = [c.id] }
                             }
                         }
@@ -432,6 +433,7 @@ private struct ConversationScreen: View {
                 if conversation != nil {
                     ToolbarItem(placement: .topBarTrailing) {
                         Menu {
+                            PinButton(conversation: id)
                             Button("删除这个对话", systemImage: "trash", role: .destructive) { deleting = [id] }
                         } label: { Image(systemName: "ellipsis.circle") }
                         .accessibilityLabel("更多")

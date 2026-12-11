@@ -304,7 +304,6 @@
 "全部" = "All";
 "全部对话" = "All chats";
 "全部对话…" = "All chats…";
-"全部文档" = "All documents";
 "公司" = "Company";
 "公司全称" = "Full company name";
 "公司的品牌色、字体和 Logo：导出 PDF 时套用，「品牌」技能做 PPT、Word、Excel 和图表时也按这里来。关掉时导出的 PDF 和以前一样。" = "Your company's brand colors, fonts and logo: applied when exporting PDFs, and followed by the Brand skill for slides, Word, Excel and charts. When off, exported PDFs look as before.";
@@ -451,6 +450,7 @@
 "取消完成" = "Mark not done";
 "取消日期" = "Cancelled date";
 "取消核心" = "Remove from core";
+"取消置顶" = "Unpin";
 "取消静音" = "Unmute";
 "另一个对话" = "Another conversation";
 "另有 %lld 条还没到开始日期（🛫）" = "%lld more tasks haven't reached the start date (🛫)";
@@ -647,6 +647,7 @@
 "已登录" = "Signed in";
 "已登录的设备" = "Signed-in devices";
 "已登录：%@" = "Signed in: %@";
+"已置顶" = "Pinned";
 "已补回 %lld 个默认模板" = "Restored %lld default templates";
 "已装的技能" = "Installed skills";
 "已跳过（上次还没跑完）" = "Skipped (previous run still in progress)";
@@ -748,6 +749,7 @@
 "打开网页、地图、电话等（需确认）" = "Open web pages, maps, phone numbers, etc. (needs approval)";
 "打开设置" = "Open Settings";
 "打开过的笔记会列在这里" = "Notes you open will show up here";
+"打开过的笔记和对话会列在这里" = "Notes and chats you open will show up here";
 "打开链接" = "Open link";
 "打开链接/App" = "Open links/apps";
 "打断" = "Interrupt";
@@ -1298,6 +1300,7 @@
 "网页提取" = "Web extraction";
 "网页搜索" = "Web search";
 "网页预览" = "Web preview";
+"置顶" = "Pin";
 "翻译" = "Translate";
 "翻译中 %lld/%lld 段，点此停止" = "Translating section %lld/%lld, tap to stop";
 "翻译中，点此停止" = "Translating, tap to stop";
