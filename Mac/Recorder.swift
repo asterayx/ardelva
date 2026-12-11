@@ -1,6 +1,7 @@
 import AVFoundation
 import AppKit
 import Foundation
+import os
 
 // 录音：麦克风（「我」）和系统声音（「对方」）各一路，各自 30 秒一段上传。
 // 系统声音录不了（系统太旧、没给权限）时只录麦克风，这一路记成「现场」（不分说话人）。
@@ -20,6 +21,8 @@ final class Recorder {
     /// 一直没收到系统声音（多半是没给权限）
     private(set) var systemSilent = false
     var error: String?
+    /// 不影响录音的说明（回声消除没开成等），灰色显示，只在录音时显示
+    private(set) var notice: String?
     var busy = false
 
     var isRecording: Bool { meeting != nil }
@@ -31,7 +34,7 @@ final class Recorder {
         set { withMutation(keyPath: \.echoCancellation) { UserDefaults.standard.set(newValue, forKey: "echoCancellation") } }
     }
 
-    @ObservationIgnored private let engine = AVAudioEngine()
+    @ObservationIgnored private var engine = AVAudioEngine()
     @ObservationIgnored private let tap = SystemAudioTap()
     @ObservationIgnored private var mic: TrackWriter?
     @ObservationIgnored private var system: TrackWriter?
@@ -40,6 +43,8 @@ final class Recorder {
     @ObservationIgnored private var engineObserver: NSObjectProtocol?
     @ObservationIgnored private var sleepObserver: NSObjectProtocol?
     @ObservationIgnored private var voiceProcessing = false
+    /// 引擎上一次起不来时系统给的原始错误（带错误码）
+    @ObservationIgnored private var lastEngineError: Error?
 
     // MARK: 开始 / 停止
 
@@ -71,6 +76,7 @@ final class Recorder {
         guard Account.shared.signedIn else { error = String(localized: "请先登录"); return }
         busy = true
         error = nil
+        notice = nil
         defer { busy = false }
         guard await AVCaptureDevice.requestAccess(for: .audio) else {
             error = String(localized: "没有麦克风权限：请在「系统设置 → 隐私与安全性 → 麦克风」里允许 Ardelva 录音助手")
@@ -125,10 +131,6 @@ final class Recorder {
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
             Task { @MainActor in Recorder.shared.tick() }
         }
-        // 麦克风换了（插拔耳机）：重启引擎
-        engineObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { _ in
-            Task { @MainActor in Recorder.shared.restartEngine() }
-        }
         // 合上盖子：先停（醒来时会议多半已经结束）
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in
             Task { @MainActor in Recorder.shared.stop() }
@@ -143,19 +145,17 @@ final class Recorder {
 
     private func stopCapture() {
         timer?.invalidate(); timer = nil
-        if let o = engineObserver { NotificationCenter.default.removeObserver(o) }
         if let o = sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(o) }
-        engineObserver = nil
         sleepObserver = nil
         tap.removeOutputListener()
         tap.stop()
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        stopEngine()
         mic?.finish()
         system?.finish()
         mic = nil
         system = nil
         meeting = nil
+        notice = nil
         micLevel = 0
         systemLevel = 0
         withSystem = false
@@ -165,11 +165,38 @@ final class Recorder {
     // MARK: 麦克风
 
     private func startEngine() throws {
-        let input = engine.inputNode
-        input.removeTap(onBus: 0)
         let wantVP = echoCancellation && withSystem
-        if input.isVoiceProcessingEnabled != wantVP {
-            try? input.setVoiceProcessingEnabled(wantVP)
+        do { try startEngine(voiceProcessing: wantVP) } catch where wantVP {
+            // 回声消除起不来（报 -10875 之类：输入、输出设备的采样率对不上，蓝牙耳机，或者会议 App 自己也开着回声消除）：
+            // 这次不做回声消除，至少把麦克风录上。把错误码和当时的设备记下来，方便定位
+            let detail = diagnostics(error)
+            Self.log.error("voice processing failed: \(detail, privacy: .public)")
+            try startEngine(voiceProcessing: false)
+            // 会议软件自己开着回声消除时总是这样，录音不受影响（回声在转写时去掉）：不当错误显示，诊断只写日志
+            notice = String(localized: "会议软件在用回声消除，这里就不开了；外放时漏进麦克风的对方说话会在转写时去掉")
+        }
+    }
+
+    private static let log = Logger(subsystem: Bundle.main.bundleIdentifier ?? "Recorder", category: "audio")
+
+    /// 错误码 + 当前的麦克风和输出设备
+    private func diagnostics(_ error: Error) -> String {
+        let code = (lastEngineError as NSError?)?.code ?? (error as NSError).code
+        return String(localized: "错误 \(String(code))；\(SystemAudioTap.deviceSummary())")
+    }
+
+    /// 每次都用一个新的引擎：同一个引擎停了再开（尤其开过回声消除、中间换过设备）时，常常起不来（-10875）
+    private func startEngine(voiceProcessing wantVP: Bool) throws {
+        stopEngine()
+        let engine = AVAudioEngine()
+        self.engine = engine
+        lastEngineError = nil
+        let input = engine.inputNode
+        if wantVP {
+            do { try input.setVoiceProcessingEnabled(true) } catch {
+                lastEngineError = error
+                Self.log.error("setVoiceProcessingEnabled failed: \(error.localizedDescription, privacy: .public)")
+            }
         }
         voiceProcessing = input.isVoiceProcessingEnabled
         if voiceProcessing {
@@ -197,13 +224,26 @@ final class Recorder {
         engine.prepare()
         do { try engine.start() } catch {
             input.removeTap(onBus: 0)
-            throw SystemAudioTap.Failure(message: String(localized: "无法开始录音（麦克风可能正被其他 App 独占）：\(error.localizedDescription)"))
+            engine.stop()
+            lastEngineError = error
+            Self.log.error("engine start failed (voice processing \(wantVP)): \(error.localizedDescription, privacy: .public); \(SystemAudioTap.deviceSummary(), privacy: .public)")
+            throw SystemAudioTap.Failure(message: String(localized: "无法开始录音（麦克风可能正被其他 App 独占）：\(error.localizedDescription)") + "\n" + SystemAudioTap.deviceSummary())
         }
+        // 麦克风换了（插拔耳机）：重启引擎
+        engineObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { _ in
+            Task { @MainActor in Recorder.shared.restartEngine() }
+        }
+    }
+
+    private func stopEngine() {
+        if let o = engineObserver { NotificationCenter.default.removeObserver(o) }
+        engineObserver = nil
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
     }
 
     private func restartEngine() {
         guard isRecording else { return }
-        engine.stop()
         do { try startEngine() } catch {
             self.error = error.localizedDescription
             stop()

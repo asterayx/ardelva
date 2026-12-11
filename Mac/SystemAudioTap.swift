@@ -138,6 +138,75 @@ final class SystemAudioTap: @unchecked Sendable {
         return running != 0
     }
 
+    // MARK: 诊断
+
+    /// 当前的麦克风和声音输出设备：名字、采样率、声道、连接方式。回声消除或麦克风起不来时显示出来，方便定位
+    static func deviceSummary() -> String {
+        String(localized: "麦克风：\(describe(defaultDevice(input: true), input: true))；输出：\(describe(defaultDevice(input: false), input: false))")
+    }
+
+    private static func defaultDevice(input: Bool) -> AudioObjectID {
+        var device = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        var addr = AudioObjectPropertyAddress(mSelector: input ? kAudioHardwarePropertyDefaultInputDevice : kAudioHardwarePropertyDefaultOutputDevice,
+                                              mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        _ = AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &addr, 0, nil, &size, &device)
+        return device
+    }
+
+    private static func describe(_ device: AudioObjectID, input: Bool) -> String {
+        guard device != kAudioObjectUnknown else { return "—" }
+        func address(_ selector: AudioObjectPropertySelector, _ scope: AudioObjectPropertyScope = kAudioObjectPropertyScopeGlobal) -> AudioObjectPropertyAddress {
+            AudioObjectPropertyAddress(mSelector: selector, mScope: scope, mElement: kAudioObjectPropertyElementMain)
+        }
+        var name: Unmanaged<CFString>?
+        var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+        var addr = address(kAudioObjectPropertyName)
+        let label = AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &name) == noErr ? (name?.takeRetainedValue() as String? ?? "?") : "?"
+
+        var rate: Float64 = 0
+        size = UInt32(MemoryLayout<Float64>.size)
+        addr = address(kAudioDevicePropertyNominalSampleRate)
+        _ = AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &rate)
+
+        // 声道数：把这一侧所有 buffer 的声道加起来
+        var channels = 0
+        addr = address(kAudioDevicePropertyStreamConfiguration, input ? kAudioObjectPropertyScopeInput : kAudioObjectPropertyScopeOutput)
+        if AudioObjectGetPropertyDataSize(device, &addr, 0, nil, &size) == noErr, size > 0 {
+            let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+            defer { raw.deallocate() }
+            if AudioObjectGetPropertyData(device, &addr, 0, nil, &size, raw) == noErr {
+                let list = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
+                channels = list.reduce(0) { $0 + Int($1.mNumberChannels) }
+            }
+        }
+
+        var transport: UInt32 = 0
+        size = UInt32(MemoryLayout<UInt32>.size)
+        addr = address(kAudioDevicePropertyTransportType)
+        _ = AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &transport)
+        let kind: String = switch transport {
+        case kAudioDeviceTransportTypeBuiltIn: "Built-in"
+        case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE: "Bluetooth"
+        case kAudioDeviceTransportTypeUSB: "USB"
+        case kAudioDeviceTransportTypeAggregate: "Aggregate"
+        case kAudioDeviceTransportTypeVirtual: "Virtual"
+        case kAudioDeviceTransportTypeAirPlay: "AirPlay"
+        case kAudioDeviceTransportTypeHDMI: "HDMI"
+        case kAudioDeviceTransportTypeDisplayPort: "DisplayPort"
+        case kAudioDeviceTransportTypeThunderbolt: "Thunderbolt"
+        case kAudioDeviceTransportTypeContinuityCaptureWired, kAudioDeviceTransportTypeContinuityCaptureWireless: "Continuity"
+        default: transport == 0 ? "?" : String(transport, radix: 16)
+        }
+
+        var running: UInt32 = 0
+        size = UInt32(MemoryLayout<UInt32>.size)
+        addr = address(kAudioDevicePropertyDeviceIsRunningSomewhere)
+        _ = AudioObjectGetPropertyData(device, &addr, 0, nil, &size, &running)
+
+        return "\(label) (\(Int(rate)) Hz, \(channels) ch, \(kind)\(running != 0 ? ", in use" : ""))"
+    }
+
     private static func check(_ status: OSStatus, _ what: String) throws {
         guard status != noErr else { return }
         throw Failure(message: String(localized: "\(what)失败（错误 \(Int(status))）。需要 macOS 14.4 或更新的系统"))

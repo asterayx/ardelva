@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { NotesService } from "../src/notes/index";
 import { MeetingService, type MeetingDeps } from "../src/meetings/index";
 import {
-  clock, insertLines, linkCitations, originalCallout, parseEntries, parseImport, shortClock, splitMeetingNote,
+  clock, insertLines, linkCitations, originalCallout, parseEntries, parseImport, removeEcho, shortClock, splitMeetingNote,
 } from "../src/meetings/transcript";
 import { noteSettings } from "../src/notes/template";
 import { fakeSql } from "./memory-helpers";
@@ -172,6 +172,41 @@ test("分段转写：按时间进转写稿，重传不重复，转写完删录�
   assert.equal(b.m.size, 0);
   assert.deepEqual(m.get(meeting.id).chunks, { pending: 0, done: 2, failed: 0, recordedMs: 60_000 });  // 最后一段录音结束的时间：第二段 30 秒开始、长 30 秒
   assert.equal(m.get(meeting.id).lastAt, T0 + 60_000);
+});
+
+test("去掉回声：「我」里和同一时间「对方」重合的句子去掉，短句看前后", () => {
+  const others = "我们下周三上线新版本，测试那边已经过了。张三负责发布说明。";
+  // 整段都是回声
+  assert.equal(removeEcho("我们下周三上线新版本，测试那边已经过了。", others), "");
+  // 识别得不完全一样也算；自己说的留下
+  assert.equal(removeEcho("我们下周三上线新版本，测试那边也过了。好的，那我这边准备一下监控。", others), "好的，那我这边准备一下监控。");
+  // 夹在回声中间的短句一起去掉；只是附和的短句留下
+  assert.equal(removeEcho("我们下周三上线新版本，嗯，张三负责发布说明。", others), "");
+  assert.equal(removeEcho("好的。", others), "好的。");
+  // 对方没说话：原样
+  assert.equal(removeEcho("我说的话，一句都不少。", ""), "我说的话，一句都不少。");
+  // 英文按单词
+  assert.equal(removeEcho("We ship the new version next Wednesday. I will prepare the dashboards.", "we ship the new version next wednesday"), "I will prepare the dashboards.");
+});
+
+test("去掉回声：先转写同一时间的「对方」；对方那一段还没传上来时等一会儿", async () => {
+  const { m, notes, calls } = setup();
+  const { meeting } = await m.open({ title: "会", start: T0 }, null);
+  const now = Date.now();
+  const up = (track: string, seq: number, at: number, text: string) =>
+    m.addChunk(meeting.id, { session: "s", track, seq, at, start: now - 60_000, duration: 30_000 }, enc.encode(text), "audio/webm");
+  // 「我」刚录完的一段先到，对方的还没到：等
+  await up("me", 0, now - 60_000, "我们下周三上线新版本，测试那边已经过了。我准备一下监控。");
+  await m.pump();
+  assert.equal(calls.transcribe.length, 0);
+  assert.equal(m.get(meeting.id).chunks.pending, 1);
+  assert.ok(calls.wake.at(-1)! > now);
+  // 对方的到了：先转写对方，再转写「我」，去掉回声
+  await up("others", 0, now - 59_500, "我们下周三上线新版本，测试那边已经过了。");
+  await m.pump();
+  assert.equal(calls.transcribe.length, 2);
+  assert.deepEqual(parseEntries(notes.read({ id: meeting.transcriptId }).content!).map((e) => `${e.speaker} ${e.text}`),
+    ["对方 我们下周三上线新版本，测试那边已经过了。", "我 我准备一下监控。"]);
 });
 
 test("转写失败：退避重试，五次后在转写稿里留一行", async () => {

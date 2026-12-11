@@ -23,7 +23,7 @@
 "正在运行" = "Running";
 "有新回复" = "New reply";
 "说的每句话都会带上时间记进今天的手帐（%@），问题和要办的事交给助理。" = "Everything you say is time-stamped into today's journal (%@); questions and to-dos go to the assistant.";
-"问点什么，或者记一笔…" = "Ask something, or jot it down…";
+"问点什么，或者记一笔…" = "Ask something, or jot something down…";
 "打开今天的手帐" = "Open today's journal";
 "没能记进手帐：%@" = "Couldn't save to the journal: %@";
 "“%@”出错了" = "“%@” failed";
@@ -50,13 +50,13 @@
 "已接受" = "Accepted";
 "已拒绝" = "Declined";
 "待定" = "Maybe";
-"未回复" = "Not responded";
+"未回复" = "Not replied";
 "（无标题）" = "(Untitled)";
 "邀请 · %@" = "Invitation · %@";
 
 // 翻译
 "请先在 设置 > 模型服务 中添加服务商。" = "Add a model provider first in Settings > Model providers.";
-"译成" = "Translate into";
+"译成" = "Translate to";
 "模型" = "Model";
 "跟随当前服务商" = "Same as current provider";
 "移除" = "Remove";
@@ -158,7 +158,7 @@
 "提取" = "Extraction";
 "每轮对话结束后，在后台让模型从这一轮里提取、更新或删除记忆。" = "After each turn, the model extracts, updates or deletes memories from it in the background.";
 "每天自动整理" = "Tidy up daily";
-"立即整理" = "Tidy up now";
+"立即整理" = "Consolidate now";
 "上次整理" = "Last tidied";
 "整理" = "Upkeep";
 "合并重复、修正矛盾、清理过期的计划、调整核心资料。所有修改都可以在修改记录里撤销。" = "Merges duplicates, fixes contradictions, clears out expired plans and adjusts core facts. Every change can be undone in Change history.";
@@ -193,7 +193,7 @@
 "核心资料共 %lld 字，超过了约 1500 字，建议精简。" = "Core facts total %lld characters, more than about 1,500. Consider trimming them.";
 "到期 %@" = "Expires %@";
 "正在整理旧记忆…" = "Organizing old memories…";
-"整理旧记忆" = "Organize old memories";
+"整理旧记忆" = "Organize older memories";
 "以前存成记忆的人、组织、项目的事实，会整理成页面修改建议，确认后写进知识库；其余的继续作为关于你的记忆保留，不会丢。" = "Facts about people, organizations and projects that were saved as memories become page edit suggestions, written to your knowledge base once you confirm them. Everything else stays as memories about you; nothing is lost.";
 "开始整理" = "Start";
 "条数" = "Items";
@@ -226,7 +226,7 @@
 "已关闭" = "Off";
 "云端 Agent" = "Cloud agent";
 "定时任务" = "Scheduled tasks";
-"邮件" = "Mail";
+"邮件" = "Email";
 "技能" = "Skills";
 "运行统计" = "Stats";
 "开启云端模式后，任务在你的服务器上运行，锁屏也不会中断；日历、提醒、定位等手机上的操作在需要时由手机执行。" = "In cloud mode, tasks run on your server and keep going when the phone is locked; phone-only actions such as calendar, reminders and location are done by the phone when needed.";
@@ -260,8 +260,8 @@
 "关闭图片输入后，照片和扫描件只发送 OCR 识别出的文字。Word / Excel / PPT / PDF 始终在手机上转成文字发送。" = "With image input off, photos and scans are sent as OCR text only. Word / Excel / PowerPoint / PDF files are always converted to text on the phone.";
 "思考强度" = "Reasoning effort";
 "默认（按问题自动）" = "Default (auto per question)";
-"默认（不指定）" = "Default (unspecified)";
-"按问题自动" = "Auto per question";
+"默认（不指定）" = "Default (not set)";
+"按问题自动" = "Automatic per question";
 "云端模式下，「按问题自动」由服务器根据每个问题选择：简单的问题少想、复杂的任务多想，回答更快。推理模型不指定时通常按 high 思考。不支持该参数的服务可能报 400，改回默认即可。" = "In cloud mode, Auto per question lets the server choose for each question: less thinking for simple questions, more for complex tasks, so answers come faster. Reasoning models usually think at high when unspecified. Services that don't support this parameter may return a 400 error; switch back to Default if so.";
 "认证方式" = "Authentication";
 "显示思考摘要（adaptive thinking）" = "Show thinking summaries (adaptive thinking)";
@@ -284,7 +284,7 @@
 "对检索出的候选内容精排，决定最终放进对话的是哪几条。不配置也能用，但准确度会下降。" = "Re-ranks retrieved candidates to decide which ones go into the chat. Optional, but accuracy drops without it.";
 "用于朗读回复和语音对话。Apple 系统朗读免费、不联网；OpenAI 兼容服务声音更自然，逐句请求音频。" = "Used to read replies aloud and for voice chat. Apple's built-in voices are free and work offline; OpenAI-compatible services sound more natural and fetch audio sentence by sentence.";
 "类型" = "Type";
-"API Key（可选）" = "API Key (optional)";
+"API Key（可选）" = "API key (optional)";
 "保留维度" = "Dimensions kept";
 "不截断" = "No truncation";
 "套用 Qwen3 检索指令模板" = "Use the Qwen3 retrieval instruction template";
@@ -360,7 +360,7 @@
 "支持 Streamable HTTP 传输的远程 MCP 服务器。需要 OAuth 登录的服务器，请在服务商后台生成访问令牌后填入。" = "Remote MCP servers that support Streamable HTTP transport. For servers that need OAuth sign-in, generate an access token in the provider's dashboard and enter it here.";
 "测试连接并列出工具" = "Test connection and list tools";
 "连接成功，共 %lld 个工具" = "Connected, %lld tools";
-"连接失败：%@" = "Connection failed: %@";
+"连接失败：%@" = "Couldn't connect: %@";
 
 // 聊天页
 "有什么可以帮你？" = "How can I help?";
@@ -370,7 +370,7 @@
 "添加附件" = "Add attachment";
 "思考强度：%@" = "Reasoning effort: %@";
 "停止语音输入" = "Stop dictation";
-"语音输入" = "Dictation";
+"语音输入" = "Voice input";
 "插话（助理下一步会看到）" = "Interject (the assistant sees it at its next step)";
 "发送" = "Send";
 "停止" = "Stop";
@@ -451,8 +451,8 @@
 
 // 计划页统一的快速添加
 "新建日程：例如「明天下午 3 点和张三评审」" = "New event, e.g. \"Review with Sam tomorrow at 3pm\"";
-"添加待办或日程：交报价单 @周五，明天下午 3 点评审" = "Add a task or event: Send quote @friday, review tomorrow 3pm";
-"助理填写中…" = "Assistant filling in…";
+"添加待办或日程：交报价单 @周五，明天下午 3 点评审" = "Add a to-do or event: \"Send quote @friday\", \"Review tomorrow at 3pm\"";
+"助理填写中…" = "Assistant is filling it in…";
 "已加到「%@」" = "Added to “%@”";
 "助理判断日期…" = "Assistant reading the date…";
 "助理判断日期" = "Assistant will read the date";

@@ -184,6 +184,7 @@ export const useRecorder = create<RecorderState>((set, get) => ({
       throw new Error(window.isSecureContext ? t("无法打开麦克风") : t("无法打开麦克风（需要 HTTPS 访问）"));
     }
     let sys: MediaStream | null = null;
+    let warning: string | null = null;
     if (withSystem) {
       try {
         sys = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, systemAudio: "include" } as DisplayMediaStreamOptions);
@@ -191,10 +192,11 @@ export const useRecorder = create<RecorderState>((set, get) => ({
         mic.getTracks().forEach((t) => t.stop());
         throw new Error(t("没有共享会议声音（取消了共享）"));
       }
+      // 共享里没有声音（共享了窗口或整个屏幕，或者没勾「分享标签页音频」）：不停下，只录麦克风，同时提示
       if (!sys.getAudioTracks().length) {
         sys.getTracks().forEach((t) => t.stop());
-        mic.getTracks().forEach((t) => t.stop());
-        throw new Error(t("共享里没有声音：请选择会议所在的标签页，并打开「同时分享标签页音频」。Mac 上的 Chrome 只能分享标签页的声音；用桌面版飞书、腾讯会议、Zoom 开会时请用 Mac 录音助手，或者只录麦克风"));
+        sys = null;
+        warning = t("共享里没有声音，这次只录麦克风：要录会议声音，请选择会议所在的标签页，并打开「同时分享标签页音频」。Mac 上的 Chrome 只能分享标签页的声音；用桌面版飞书、腾讯会议、Zoom 开会时请用 Mac 录音助手");
       }
     }
     session = Math.random().toString(36).slice(2, 10);
@@ -211,7 +213,7 @@ export const useRecorder = create<RecorderState>((set, get) => ({
     sys?.getAudioTracks()[0]?.addEventListener("ended", () => { void tracks.find((t) => t.track === "others")?.stop(); set({ mixed: false }); });
     mic.getAudioTracks()[0]?.addEventListener("ended", () => { void get().stop(); set({ error: t("麦克风断开了，录音已停止") }); });
     startMeter(mic, (level) => set({ level }));
-    set({ meetingId: m.id, title: m.title, startedAt: sessionStart, mixed: !!sys, level: 0 });
+    set({ meetingId: m.id, title: m.title, startedAt: sessionStart, mixed: !!sys, level: 0, error: warning });
     window.addEventListener("beforeunload", warnUnload);
   },
 

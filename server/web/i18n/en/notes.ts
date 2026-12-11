@@ -26,7 +26,7 @@ export const notes: Record<string, string> = {
 
   // lib/noteAnchor.ts
   "第 {line} 行光标处": "the cursor on line {line}",
-  "选中的「{text}」": "the selected “{text}”",
+  "选中的「{text}」": "the selection “{text}”",
 
   // lib/notes.ts
   "读取失败（{status}）": "Couldn't load ({status})",
@@ -45,10 +45,10 @@ export const notes: Record<string, string> = {
   "（空标题）": "(empty heading)",
 
   // Trash
-  "一直保留": "Kept forever",
+  "一直保留": "Keep forever",
   "今天到期": "Expires today",
   "还剩 {n} 天": "{n} {n:day:days} left",
-  "彻底删除「{name}」？": "Delete “{name}” permanently?",
+  "彻底删除「{name}」？": "Permanently delete “{name}”?",
   "彻底删除后就找不回来了，历史版本也一起删除。": "It can't be recovered afterwards, and its version history is deleted too.",
   "彻底删除": "Delete permanently",
   "清空回收站？": "Empty trash?",
@@ -107,7 +107,7 @@ export const notes: Record<string, string> = {
   "已经有同名页面「{path}」等 {n} 篇。[[{name}]] 会优先指向离得近的那篇，换个名字更稳妥。": "There are already {n} pages with this name, including “{path}”. [[{name}]] links to the closest one first, so a different name is safer.",
   "已经有同名页面「{path}」。[[{name}]] 会优先指向离得近的那篇，换个名字更稳妥。": "There's already a page named “{path}”. [[{name}]] links to the closest one first, so a different name is safer.",
   "放在": "Location",
-  "（最外层）": "(top level)",
+  "（最外层）": "(Top level)",
   "新页面的属性里会写上「上级」，它就成了这篇的子页面（和放在哪个文件夹无关）": "The new page gets a Parent property, making it a subpage of this one (regardless of which folder it's in)",
   "上级：{name}": "Parent: {name}",
   "不设上级": "No parent",
@@ -164,7 +164,7 @@ export const notes: Record<string, string> = {
   "未命名": "Untitled",
   "这篇里没有「{name}」": "“{name}” isn't in this note",
   "打不开：{error}": "Couldn't open: {error}",
-  "图片": "image",
+  "图片": "Image",
   "上传失败：{error}": "Upload failed: {error}",
   "把「{name}」模板恢复成默认？": "Reset the “{name}” template to default?",
   "你对这个模板的修改会被替换成默认内容；之后可以在历史版本里找回。": "Your changes to this template will be replaced with the default content. You can get them back from version history.",
@@ -234,10 +234,10 @@ export const notes: Record<string, string> = {
   "移动到…": "Move to…",
   "删除附件": "Delete attachment",
   "更多": "More",
-  "正在生成 PDF…": "Generating PDF…",
+  "正在生成 PDF…": "Creating PDF…",
   "笔记还没保存好，没有导出。请稍后再试": "The note hasn't been saved yet, so it wasn't exported. Please try again shortly",
   "导出 PDF 失败：{error}": "Couldn't export PDF: {error}",
-  "正在后台生成 PDF，好了会提示；可以继续编辑或者离开": "Creating the PDF in the background. You'll be told when it's ready; keep editing or leave",
+  "正在后台生成 PDF，好了会提示；可以继续编辑或者离开": "Creating the PDF in the background. You'll be told when it's ready; keep editing or leave.",
   "「{title}」的 PDF 已生成": "The PDF of \"{title}\" is ready",
   "下载失败（{status}）": "Download failed ({status})",
   "下载 {name}": "Download {name}",
@@ -309,11 +309,9 @@ export const notes: Record<string, string> = {
   "原文在这期间改过了，请关掉再合并一次": "The original changed in the meantime. Close this and merge again.",
   "合并冲突副本": "Merge conflict copies",
   "合并并删除副本": "Merge and delete copies",
-  "正在读取…": "Loading…",
   "同一处取写得最完整的版本，副本里多出来的内容补进原文，原文里有的不会删。下面是原文会有的改动；副本移进回收站，30 天内可以恢复。": "Where the versions differ, the most complete one is kept; anything only in a copy is added to the original, and nothing in the original is removed. Below are the changes to the original. The copies go to the trash and can be restored for 30 days.",
   "副本里的内容原文都有了，直接删掉副本就行。": "Everything in the copies is already in the original, so the copies can simply be deleted.",
   // 知识库：模板、技能管理页，侧栏分组
-  "模板": "Templates",
   "还没有表格": "No tables yet",
   "新模板": "New template",
   "---\ntype: {name}\n---\n# {{title}}\n\n{{cursor}}\n": "---\ntype: {name}\n---\n# {{title}}\n\n{{cursor}}\n",

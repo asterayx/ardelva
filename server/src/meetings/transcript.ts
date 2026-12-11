@@ -302,3 +302,53 @@ export function enhanceUserMessage(i: MeetingInfo, notes: string, transcript: st
   if (i.location) head.push(`地点：${i.location}`);
   return `${head.join("\n")}\n\n<用户的笔记>\n${notes.trim() || "（没有记）"}\n</用户的笔记>\n\n<转写稿>\n${transcript.trim() || "（没有转写稿）"}\n</转写稿>`;
 }
+
+// MARK: 去掉漏进麦克风的对方说话
+
+// 外放开会时，扬声器里对方的声音会被麦克风再录一遍，记成「我」说的。会议软件（飞书、腾讯会议、Zoom…）
+// 自己开着系统的回声消除时，录音助手就开不了（macOS 报 -10875），所以在转写后按文字去掉：
+// 「我」这一段里，和同一时间「对方」说的话大部分重合的句子，是回声。
+
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+/// 比较用的词：中日韩文字按相邻两个字，其他按单词（小写）
+function echoTokens(s: string): string[] {
+  const out: string[] = [];
+  for (const [w] of s.toLowerCase().matchAll(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]+|[\p{L}\p{N}]+/gu)) {
+    if (!CJK.test(w)) out.push(w);
+    else if (w.length === 1) out.push(w);
+    else for (let i = 0; i + 1 < w.length; i++) out.push(w.slice(i, i + 2));
+  }
+  return out;
+}
+
+/// 至少这么多个词才判断（太短的「好的」「对」两边都常说，不能算回声）
+const ECHO_MIN_TOKENS = 3;
+/// 一句里这么多的词在对方的话里出现过，就算回声
+const ECHO_RATIO = 0.6;
+
+/// 从「我」这一段的文字里去掉对方说话的回声；对方的话是同一时间（前后各留几秒）转写出来的文字
+export function removeEcho(mine: string, others: string): string {
+  const ref = new Set(echoTokens(others));
+  if (!ref.size) return mine;
+  // 按句子、逗号切开，分隔符跟在前一句后面
+  const parts = mine.split(/([。！？!?；;，,、…]+\s*|\.\s+|\n+)/);
+  const clauses: { text: string; n: number; echo: boolean }[] = [];
+  for (let i = 0; i < parts.length; i += 2) {
+    const text = parts[i] + (parts[i + 1] ?? "");
+    const t = echoTokens(parts[i]);
+    const hit = t.filter((x) => ref.has(x)).length;
+    clauses.push({ text, n: t.length, echo: t.length >= ECHO_MIN_TOKENS && hit / t.length >= ECHO_RATIO });
+  }
+  // 太短、判断不了的一句：前后（最近的能判断的句子）都是回声时也算回声
+  const decided = clauses.map((c, i) => ({ c, i })).filter(({ c }) => c.n >= ECHO_MIN_TOKENS);
+  for (const [i, c] of clauses.entries()) {
+    if (c.n >= ECHO_MIN_TOKENS || !c.n) continue;
+    const before = decided.filter((d) => d.i < i).at(-1)?.c;
+    const after = decided.find((d) => d.i > i)?.c;
+    c.echo = (before?.echo ?? true) && (after?.echo ?? true) && !!(before || after);
+  }
+  if (!clauses.some((c) => c.echo)) return mine;
+  const kept = clauses.filter((c) => !c.echo && c.n).map((c) => c.text).join("");
+  return kept.replace(/^[\s。！？!?；;，,、….]+/, "").trim();
+}

@@ -537,6 +537,13 @@ struct ChildPagesSheet: View {
     }
 }
 
+/// 弹出框按内容的理想大小显示（iOS 18 起才有 presentationSizing）
+struct FittedSheet: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) { content.presentationSizing(.fitted) } else { content }
+    }
+}
+
 /// 新建页面：上面一排类型卡片（今日手帐 / 各模板类型 / 空白页），下面是名字、放在哪；从某篇点出来时可以写上「上级」。
 /// 笔记页的「＋」、今天页的「＋」、子页面和缺失链接都用它（和网页的新建页面框一致）。
 struct NewPageSheet: View {
@@ -556,8 +563,13 @@ struct NewPageSheet: View {
     @State private var template = ""
     @State private var folder = ""
     @State private var folderTouched = false
+    /// 最近一次按模板自动填的「放在」：手动改成别的才算 folderTouched
+    @State private var autoFolder = ""
     @State private var withParent = true
     @State private var errorText: String?
+    @FocusState private var nameFocused: Bool
+
+    private var canCreate: Bool { !name.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var body: some View {
         let s = NoteTemplates.settings(store.settings)
@@ -579,11 +591,14 @@ struct NewPageSheet: View {
                 }
                 Section("名字") {
                     TextField("页面名字", text: $name)
+                        .focused($nameFocused)
+                        .submitLabel(.done)
+                        .onSubmit { if canCreate { create(s) } }
                     if exists(s) { Text("这个文件夹里已经有同名页面，会自动加上编号。").appFont(.caption).foregroundStyle(.orange) }
                 }
                 Section {
                     TextField("（最外层）", text: $folder)
-                        .onChange(of: folder) { folderTouched = true }
+                        .onChange(of: folder) { if folder != autoFolder { folderTouched = true } }
                 } header: { Text("放在") } footer: { Text("默认放在模板类型的文件夹（人、组织、项目、会议、文档、博客等），否则和当前页面放在一起。") }
                 if let parent {
                     Section {
@@ -591,26 +606,46 @@ struct NewPageSheet: View {
                     }
                 }
                 if let errorText { Text(errorText).foregroundStyle(.red) }
+                // 「新建」放在最下面：先选类型、填名字（必填），最后点它
+                Section {
+                    Button { create(s) } label: {
+                        Text("新建").fontWeight(.semibold).frame(maxWidth: .infinity).padding(.vertical, 4)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canCreate)
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                } footer: {
+                    if !canCreate { Text("填上页面名字后才能新建。") }
+                }
             }
             .navigationTitle("新建页面")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("新建") { create(s) }.disabled(name.trimmingCharacters(in: .whitespaces).isEmpty)
+                // 用 × 图标：Mac 上工具栏的圆形按钮放不下「取消」两个字，会显示成「C…」
+                ToolbarItem(placement: .cancellationAction) {
+                    Button { dismiss() } label: { Image(systemName: "xmark") }
+                        .accessibilityLabel("关闭")
                 }
             }
+            #if targetEnvironment(macCatalyst)
+            // Mac 上默认的表单窗口太小，类型卡片和下面的输入框挤在一起、要滚动才看得到「新建」
+            .frame(minWidth: 520, idealWidth: 580, minHeight: 640, idealHeight: 760)
+            .modifier(FittedSheet())
+            #endif
             .onAppear {
                 name = initialName
+                autoFolder = initialFolder
                 folder = initialFolder
-                DispatchQueue.main.async { folderTouched = lockFolder }
+                folderTouched = lockFolder
+                nameFocused = initialName.isEmpty
             }
             .onChange(of: template) {
                 guard !folderTouched else { return }
                 let f = template.isEmpty ? nil : NotePages.defaultFolder(templateContent: notes.read(template), lang: NoteLang(store.settings),
                                                                          exists: { notes.existsUnder($0) })
-                folder = f ?? initialFolder
-                DispatchQueue.main.async { folderTouched = lockFolder }
+                autoFolder = f ?? initialFolder
+                folder = autoFolder
             }
         }
     }
@@ -643,6 +678,8 @@ struct NewPageSheet: View {
             .foregroundStyle(on ? Color.accentColor : Theme.secondaryInk)
             .background(on ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(on ? Color.accentColor : Theme.secondaryInk.opacity(0.25), lineWidth: on ? 1 : 0.5))
+            // 没选中的卡片背景是透明的，.plain 按钮只认图标、文字和细边框，点到空白处没反应（Mac 上尤其明显，#5）
+            .contentShape(RoundedRectangle(cornerRadius: 10))
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(on ? .isSelected : [])
