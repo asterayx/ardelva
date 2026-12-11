@@ -655,7 +655,7 @@
 "建议新建页面" = "Suggested new pages";
 "开启云端模式后，任务在你的服务器上运行，锁屏也不会中断；日历、提醒、定位等手机上的操作在需要时由手机执行。" = "In cloud mode, tasks run on your server and keep going when the phone is locked; phone-only actions such as calendar, reminders and location are done by the phone when needed.";
 "开启后，对话交给服务器上的 Agent 处理：手机锁屏或切到其他 App 时任务也会继续运行，完成后推送通知。日历、提醒事项、定位、剪贴板等只有手机能做的操作，会在需要时交给手机执行（打开 App 时自动处理，需要确认的会弹出确认框）。密钥加密保存在服务器上，任何设备都读不回来：在网页上填的密钥只在服务器上使用，语音识别、朗读、翻译等在手机上直接调用的服务需要在手机上也填一次。\n云端模式和本机模式的对话分开保存。" = "When on, chats are handled by the agent on the server: tasks keep running when your phone is locked or you switch to another app, and you get a notification when they finish. Things only the phone can do, like calendar, reminders, location and clipboard, are handed to the phone when needed (handled automatically when you open the app; anything that needs confirmation shows a prompt). Keys are stored encrypted on the server and can't be read back by any device: keys entered on the web are only used on the server, and services the phone calls directly, such as speech recognition, read-aloud and translation, need their keys entered on the phone too.\nCloud mode and on-device mode chats are stored separately.";
-"开始" = "Started";
+"开始" = "Start";
 "开始%@" = "Start %@";
 "开始会议记录" = "Start meeting notes";
 "开始录系统声音" = "Starting system audio recording";

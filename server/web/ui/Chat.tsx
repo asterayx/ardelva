@@ -473,7 +473,7 @@ function ClientCallCard({ convId, p }: { convId: string; p: PendingCall }) {
 
 // MARK: 输入框
 
-export function Composer({ running, onSend, onStop, placeholder, top, bottom, autoFocus = true }: {
+export function Composer({ running, onSend, onStop, placeholder, top, bottom, autoFocus = true, sendLabel }: {
   running: boolean; onSend: (text: string, atts: Attachment[], effort: ChatMessage["effort"]) => Promise<void>; onStop: () => void;
   placeholder?: string;
   /// 输入框上方（Agent 侧栏放带上的内容）
@@ -481,6 +481,8 @@ export function Composer({ running, onSend, onStop, placeholder, top, bottom, au
   /// 工具条左侧附加的控件（Agent 侧栏放输出位置）
   bottom?: ReactNode;
   autoFocus?: boolean;
+  /// 发送按钮换成带字的按钮（如手帐挑素材时的「开始」），输入框空着也能点
+  sendLabel?: string;
 }) {
   const [effort, setEffort] = useEffortChoice();
   const effortOK = useEffortSupported();
@@ -531,7 +533,7 @@ export function Composer({ running, onSend, onStop, placeholder, top, bottom, au
 
   const busy = drafts.some((d) => d.status === "processing");
   const ready = drafts.filter((d) => d.status === "ready");
-  const canSend = !busy && (text.trim().length > 0 || ready.length > 0);
+  const canSend = !busy && (!!sendLabel || text.trim().length > 0 || ready.length > 0);
 
   const submit = async () => {
     if (!canSend) return;
@@ -595,7 +597,9 @@ export function Composer({ running, onSend, onStop, placeholder, top, bottom, au
           <MicButton onText={insertText} onError={setNotice} onState={setVoice} />
           {showStop
             ? <button className="circle primary" onClick={onStop} aria-label={t("停止")} title={t("停止")}><Square size={13} fill="currentColor" /></button>
-            : <button className="circle primary" onClick={submit} disabled={!canSend} aria-label={t("发送")} title={t("发送（Enter）")}><ArrowUp size={18} /></button>}
+            : sendLabel
+              ? <button className="btn sm primary composer-send-label" onClick={submit} disabled={!canSend} title={t("{label}（Enter）", { label: sendLabel })}>{sendLabel}</button>
+              : <button className="circle primary" onClick={submit} disabled={!canSend} aria-label={t("发送")} title={t("发送（Enter）")}><ArrowUp size={18} /></button>}
         </div>
       </div>
       <div className={`composer-foot ${notice && voice === null ? "warn" : ""}`}>{voiceStatus(voice) ?? notice ?? (drag ? t("松开即可添加") : "")}</div>

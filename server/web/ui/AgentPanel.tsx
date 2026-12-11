@@ -289,12 +289,12 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
       )}
       <MessageList id={convId} messages={messages ?? EMPTY} run={run} loading={!!convId && !messages} onImage={setLightbox} empty={empty} onInsert={onInsert} />
       {staged && (
-        <JotMaterial kind={staged.kind} items={staged.items} picked={staged.picked} target={staged.target} busy={!!run || !staged.items}
+        <JotMaterial kind={staged.kind} items={staged.items} picked={staged.picked} target={staged.target}
           onPicked={(picked) => setStaged((st) => st && { ...st, picked })} onTarget={(target) => setStaged((st) => st && { ...st, target })}
-          onStart={() => startStaged()} onCancel={() => setStaged(null)} />
+          onCancel={() => setStaged(null)} />
       )}
       <Composer key={`${subject.id}:${convId ?? "new"}`} running={!!run} onSend={staged?.items ? async (text, att, effort) => startStaged(text, att, effort) : send} onStop={() => convId && void API.cancel(convId)}
-        placeholder={staged?.items ? t("可以补充要求（选填），或者直接点「开始」") : anchor && output === "note" ? (anchor.text ? t("要怎么改这段？例如：改成正式语气、变成表格") : t("要在这里写什么？例如：续写一段、插入预算表、把刚才的方案写进来")) : sel ? t("针对选中的文字提问或下指令") : t("问问关于这篇的…")} top={<>{quick}{chips}</>} bottom={outputPicker} autoFocus={false} />
+        placeholder={staged?.items ? t("可以补充要求（选填），或者直接点「开始」") : anchor && output === "note" ? (anchor.text ? t("要怎么改这段？例如：改成正式语气、变成表格") : t("要在这里写什么？例如：续写一段、插入预算表、把刚才的方案写进来")) : sel ? t("针对选中的文字提问或下指令") : t("问问关于这篇的…")} top={<>{quick}{chips}</>} bottom={outputPicker} autoFocus={false} sendLabel={staged?.items ? t("开始") : undefined} />
       {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
     </aside>
   );

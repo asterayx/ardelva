@@ -49,6 +49,7 @@ export const chat: Record<string, string> = {
   "停止": "Stop",
   "发送": "Send",
   "发送（Enter）": "Send (Enter)",
+  "{label}（Enter）": "{label} (Enter)",
   "松开即可添加": "Drop to add",
   "全部": "All",
   "随心聊": "Quick chat",

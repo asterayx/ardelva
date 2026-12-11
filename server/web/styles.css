@@ -327,6 +327,8 @@ table.plain .num { text-align: right; }
 .circle { width: 34px; height: 34px; border-radius: 50%; border: 0; display: inline-flex; align-items: center; justify-content: center; cursor: pointer; flex: none; }
 .circle.primary { background: var(--ink); color: var(--bg); }
 .circle.primary:disabled { opacity: 0.25; cursor: default; }
+.composer-send-label { height: 34px; padding: 0 16px; border-radius: 17px; flex: none; }
+.composer-send-label:disabled { opacity: 0.25; cursor: default; }
 .circle.plain { background: none; color: var(--ink-2); }
 .circle.plain:hover { background: rgba(127, 120, 105, 0.1); color: var(--ink); }
 .drafts { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 0 6px; }

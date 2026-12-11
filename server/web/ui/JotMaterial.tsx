@@ -10,7 +10,8 @@ import { t } from "../lib/i18n";
 const short = (s: string, n = 22) => (s.length > n ? s.slice(0, n) + "…" : s);
 const pageName = (p: string) => p.split("/").pop() ?? p;
 
-export function JotMaterial({ kind, items, picked, onPicked, target, onTarget, busy, onStart, onCancel }: {
+// 「开始」就是下面输入框的发送按钮（挑素材时换成带字的按钮），卡片里不再放一个，免得两个按钮分不清。
+export function JotMaterial({ kind, items, picked, onPicked, target, onTarget, onCancel }: {
   kind: JotAction;
   /// 这篇手帐里对得上首页某句话的条目（按手帐里的顺序）；null = 还在找
   items: JotChat[] | null;
@@ -19,8 +20,6 @@ export function JotMaterial({ kind, items, picked, onPicked, target, onTarget, b
   /// 并入到哪篇（今天已经写成的页面里选；null = 让助理去找）
   target: string | null;
   onTarget: (p: string | null) => void;
-  busy: boolean;
-  onStart: () => void;
   onCancel: () => void;
 }) {
   const [adding, setAdding] = useState(false);
@@ -97,10 +96,9 @@ export function JotMaterial({ kind, items, picked, onPicked, target, onTarget, b
               </div>
             </div>
           )}
-          <div className="jot-material-foot">
-            <span>{chosen.length ? t("{n} 问，来自 {c} 次对话；也可以在下面补充要求", { n: chosen.length, c: convs }) : ""}</span>
-            <button className="btn sm primary" disabled={busy} onClick={onStart}>{t("开始")}</button>
-          </div>
+          {chosen.length > 0 && <div className="jot-material-foot">
+            <span>{t("{n} 问，来自 {c} 次对话；也可以在下面补充要求", { n: chosen.length, c: convs })}</span>
+          </div>}
         </>
       )}
     </div>

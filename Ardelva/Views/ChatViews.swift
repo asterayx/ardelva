@@ -20,6 +20,8 @@ struct ChatHost {
     var onSend: (_ text: String, _ attachments: [Attachment], _ effort: String?) -> Void
     /// 嵌在别的页面里（Mac / iPad 笔记右侧的助理栏）：不设导航标题和工具栏，免得占了那个页面的
     var embedded = false
+    /// 发送按钮换成带字的按钮（如手帐挑素材时的「开始」），输入框空着也能点
+    var sendLabel: String? = nil
 }
 
 struct ChatView: View {
@@ -65,7 +67,7 @@ struct ChatView: View {
         !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !pending.isEmpty
     }
     private var canSend: Bool {
-        runner.canSend(in: conversationID) && processing == 0 && hasDraft
+        runner.canSend(in: conversationID) && processing == 0 && (hasDraft || host?.sendLabel != nil)
     }
     private var scrollKey: Int {
         let msgs = conversation?.messages ?? []
@@ -283,7 +285,19 @@ struct ChatView: View {
     /// 输入框右边的主按钮：发送 / 插话 / 停止 / 语音对话
     @ViewBuilder
     private var primaryButton: some View {
-        if hasDraft && (!isRunningHere || willQueue) {
+        if let label = host?.sendLabel, !isRunningHere {
+            Button(action: send) {
+                Text(label)
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundStyle(canSend ? Color.white : Theme.tertiaryInk)
+                    .padding(.horizontal, 16)
+                    .frame(height: 36)
+                    .background(canSend ? Color.accentColor : Theme.hairline, in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain)
+            .disabled(!canSend)
+        } else if hasDraft && (!isRunningHere || willQueue) {
             Button(action: send) {
                 CircleIcon(systemName: "arrow.up", style: canSend ? .prominent : .disabled)
             }
@@ -353,7 +367,7 @@ struct ChatView: View {
     private func send() {
         if speech.isRecording { speech.stop() }
         let t = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !t.isEmpty || !pending.isEmpty else { return }
+        guard !t.isEmpty || !pending.isEmpty || host?.sendLabel != nil else { return }
         input = ""
         speechPrefix = ""
         speech.transcript = ""

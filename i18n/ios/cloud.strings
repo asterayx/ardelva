@@ -192,7 +192,7 @@
 "状态" = "Status";
 "触发" = "Trigger";
 "用户" = "User";
-"开始" = "Started";
+"开始" = "Start";
 "总耗时" = "Total duration";
 "步数" = "Steps";
 "首字延迟" = "Time to first token";

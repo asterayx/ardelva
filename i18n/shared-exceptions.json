@@ -8,7 +8,6 @@
   "参数名": "iOS 是输入框占位「Parameter name」，网页是写在 {{name}} 示例里的变量名",
   "失败": "iOS 是 callout 类型名「Failure」，网页是运行状态「Failed」",
   "工具": "iOS 是设置分组「Tools」，网页是表格列名和单个工具的默认名「Tool」",
-  "开始": "iOS 是待办的日期字段「Started」，网页日历是开始时间「Start」",
   "找不到当时选中的位置了（那段文字可能被改过），请重新选中再点 ✨": "iOS 说 tap，网页说 click",
   "文档": "iOS 是知识库分组「Documents」，网页的「文档」同时是页面类型「Document」",
   "新建": "iOS 是表单底部的「Create」按钮，网页日历工具栏带 + 图标的是「New」",

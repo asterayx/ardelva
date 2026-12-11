@@ -141,7 +141,9 @@ struct NoteAgentSheet: View {
             accessory: AnyView(accessory),
             welcome: AnyView(welcome),
             onSend: send,
-            embedded: onClose != nil))
+            embedded: onClose != nil,
+            // 挑素材时输入框的发送按钮就是「开始」，卡片里不再另放一个，免得两个按钮分不清
+            sendLabel: staging && material != nil ? String(localized: "开始") : nil))
         .id(convID)
     }
 
@@ -430,16 +432,9 @@ struct NoteAgentSheet: View {
                         }
                     }
                 }
-                HStack {
-                    if !chosen.isEmpty {
-                        Text("\(chosen.count) 问，来自 \(Set(chosen.map(\.convId)).count) 次对话")
-                            .appFont(.caption2).foregroundStyle(Theme.secondaryInk)
-                    }
-                    Spacer()
-                    Button("开始") { startStaged() }
-                        .buttonStyle(.borderedProminent)
-                        .controlSize(.small)
-                        .disabled(runner.isBusy(in: convID))
+                if !chosen.isEmpty {
+                    Text("\(chosen.count) 问，来自 \(Set(chosen.map(\.convId)).count) 次对话")
+                        .appFont(.caption2).foregroundStyle(Theme.secondaryInk)
                 }
             } else {
                 HStack(spacing: 6) {
