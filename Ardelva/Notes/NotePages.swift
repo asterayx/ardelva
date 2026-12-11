@@ -537,48 +537,6 @@ struct ChildPagesSheet: View {
     }
 }
 
-/// 等宽卡片按可用宽度排成几列（每列至少 minWidth），不是 lazy 容器，放在 Form / List 的行里也能一次算好高度
-struct CardGrid: Layout {
-    var minWidth: CGFloat
-    var spacing: CGFloat
-
-    private func columns(_ width: CGFloat, _ n: Int) -> (count: Int, cell: CGFloat) {
-        let c = max(1, min(n, Int((width + spacing) / (minWidth + spacing))))
-        return (c, max(0, (width - spacing * CGFloat(c - 1)) / CGFloat(c)))
-    }
-
-    private func rowHeights(_ subviews: Subviews, _ cols: Int, _ cell: CGFloat) -> [CGFloat] {
-        stride(from: 0, to: subviews.count, by: cols).map { i in
-            subviews[i..<min(i + cols, subviews.count)]
-                .map { $0.sizeThatFits(ProposedViewSize(width: cell, height: nil)).height }.max() ?? 0
-        }
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        guard !subviews.isEmpty else { return .zero }
-        let width = proposal.width.flatMap { $0.isFinite ? $0 : nil } ?? (minWidth + spacing) * CGFloat(subviews.count) - spacing
-        let (cols, cell) = columns(width, subviews.count)
-        let rows = rowHeights(subviews, cols, cell)
-        return CGSize(width: width, height: rows.reduce(0, +) + spacing * CGFloat(max(0, rows.count - 1)))
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        guard !subviews.isEmpty else { return }
-        let (cols, cell) = columns(bounds.width, subviews.count)
-        let rows = rowHeights(subviews, cols, cell)
-        var y = bounds.minY
-        for (r, h) in rows.enumerated() {
-            for c in 0..<cols {
-                let i = r * cols + c
-                guard i < subviews.count else { break }
-                subviews[i].place(at: CGPoint(x: bounds.minX + CGFloat(c) * (cell + spacing), y: y), anchor: .topLeading,
-                                  proposal: ProposedViewSize(width: cell, height: h))
-            }
-            y += h + spacing
-        }
-    }
-}
-
 /// 新建页面：上面一排类型卡片（今日手帐 / 各模板类型 / 空白页），下面是名字、放在哪；从某篇点出来时可以写上「上级」。
 /// 笔记页的「＋」、今天页的「＋」、子页面和缺失链接都用它（和网页的新建页面框一致）。
 struct NewPageSheet: View {
@@ -609,8 +567,7 @@ struct NewPageSheet: View {
         NavigationStack {
             Form {
                 Section("类型") {
-                    // 不用 LazyVGrid：它放在 Form 的行里，Mac 版（Catalyst）点卡片时行高反复重算，界面卡死（issue #5）
-                    CardGrid(minWidth: 72, spacing: 8) {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 72), spacing: 8)], spacing: 8) {
                         if let onDaily {
                             typeCard(String(localized: "今日手帐"), icon: "calendar", on: false) { dismiss(); onDaily() }
                         }
@@ -689,6 +646,8 @@ struct NewPageSheet: View {
             .foregroundStyle(on ? Color.accentColor : Theme.secondaryInk)
             .background(on ? Color.accentColor.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 10))
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(on ? Color.accentColor : Theme.secondaryInk.opacity(0.25), lineWidth: on ? 1 : 0.5))
+            // 没选中的卡片背景是透明的，.plain 按钮只认图标、文字和细边框，点到空白处没反应（Mac 上尤其明显，#5）
+            .contentShape(RoundedRectangle(cornerRadius: 10))
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(on ? .isSelected : [])
