@@ -4,6 +4,56 @@ import UniformTypeIdentifiers
 
 // 笔记标签页：按文件夹浏览、搜索、新建；打开笔记进入实时预览编辑器，底部看反向链接。
 
+/// 笔记右侧的助理栏（Mac、iPad 宽屏）：放在导航栈外面的 inspector 里，从窗口顶部到底部是完整的一栏，
+/// 顶部标题栏在分隔线处分开（笔记的按钮留在左边）。笔记页打开助理时把面板交给它（owner 是那个笔记页），关掉时收回；
+/// 用户在 inspector 上关掉（拖窄、系统手势）时调用笔记页给的 close，让笔记页的状态也跟着清掉
+@Observable final class NoteSidePanel {
+    private(set) var owner: UUID?
+    private(set) var content: AnyView?
+    @ObservationIgnored private var close: (() -> Void)?
+
+    func show(owner: UUID, _ view: AnyView, close: @escaping () -> Void) {
+        self.owner = owner
+        content = view
+        self.close = close
+    }
+
+    /// 只收回自己交出去的（别的笔记页的不动）
+    func hide(owner: UUID) {
+        guard self.owner == owner else { return }
+        self.owner = nil
+        content = nil
+        close = nil
+    }
+
+    /// inspector 被关掉
+    func dismiss() {
+        let c = close
+        owner = nil
+        content = nil
+        close = nil
+        c?()
+    }
+}
+
+/// 给一个装着笔记页的导航栈加上右侧助理栏（宽屏）。窄屏不用：助理照旧从底部弹出
+struct NoteSidePanelHost: ViewModifier {
+    @State private var side = NoteSidePanel()
+    @Environment(\.horizontalSizeClass) private var hsize
+
+    func body(content: Content) -> some View {
+        content
+            .inspector(isPresented: Binding(get: { hsize == .regular && side.content != nil },
+                                            set: { if !$0 { side.dismiss() } })) {
+                Group {
+                    if let v = side.content { v } else { Color.clear }
+                }
+                .inspectorColumnWidth(min: 320, ideal: 380, max: 520)
+            }
+            .environment(side)
+    }
+}
+
 enum NotesRoute: Hashable {
     case folder(String)
     case note(String)
@@ -54,6 +104,7 @@ struct NotesHomeView: View {
             rootView
                 .navigationDestination(for: NotesRoute.self) { NotesRouteView(route: $0, path: $path) }
         }
+        .modifier(NoteSidePanelHost())
         .onChange(of: notes.openPath, initial: true) {
             guard let p = notes.openPath else { return }
             notes.openPath = nil
@@ -624,6 +675,9 @@ struct NoteDetailView: View {
         let title: String
     }
     @State private var agent: AgentRequest?
+    /// 宽屏时助理栏交给导航栈外面的 inspector（NoteSidePanelHost）；没有时（别处打开的笔记页）退回放在笔记右边
+    @Environment(NoteSidePanel.self) private var side: NoteSidePanel?
+    @State private var panelOwner = UUID()
     /// 面包屑：顺着「上级」往上的页面
     @State private var crumbs: [String] = []
     @State private var showChildren = false
@@ -697,7 +751,8 @@ struct NoteDetailView: View {
     private var pageWithAgent: some View {
         HStack(spacing: 0) {
             page
-            if sideAgent, let a = agent {
+            // 没有 inspector 可用时（不在笔记首页、计划页的导航栈里）：放在笔记右边
+            if sideAgent, side == nil, let a = agent {
                 Divider().ignoresSafeArea(.container, edges: .bottom)
                 agentView(a, onClose: { agent = nil })
                     .frame(width: 380)
@@ -705,11 +760,24 @@ struct NoteDetailView: View {
             }
         }
         .onChange(of: agent?.id) { _, id in
+            syncSidePanel()
             // 侧栏关掉（写到这里的回答出来时也会关掉）：显示待确认的改动（弹出面板时由 sheet 的 onDismiss 做）
             if sideAgent, id == nil, let c = pendingChange { pendingChange = nil; change = c }
         }
-        // 助理栏打开时：标题栏下面显示分隔线，和助理栏左边的竖线接上，两栏界限分明
-        .toolbarBackground(sideAgent && agent != nil ? .visible : .automatic, for: .navigationBar)
+        .onChange(of: sideAgent) { syncSidePanel() }
+        // 推入下一页时收起，回来时再放出来（agent 还在）
+        .onAppear { syncSidePanel() }
+        .onDisappear { side?.hide(owner: panelOwner) }
+    }
+
+    /// 宽屏、有助理请求时把助理栏交给 inspector，否则收回
+    private func syncSidePanel() {
+        guard let side else { return }
+        if sideAgent, let a = agent {
+            side.show(owner: panelOwner, AnyView(agentView(a, onClose: { agent = nil }).id(a.id))) { agent = nil }
+        } else {
+            side.hide(owner: panelOwner)
+        }
     }
 
     /// 弹出的助理面板只在 iPhone（窄屏）上用

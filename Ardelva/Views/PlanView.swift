@@ -105,6 +105,7 @@ struct PlanView: View {
             .mainMenuButton(title: nil)
             .navigationDestination(for: NotesRoute.self) { NotesRouteView(route: $0, path: $path) }
         }
+        .modifier(NoteSidePanelHost())
         .modifier(TaskUndoBar(active: path.isEmpty))
     }
 }
