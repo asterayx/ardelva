@@ -177,6 +177,7 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
   "conversationChunks": 42,          // 对话知识库片段数
   "indexed": "120/123",              // 已有向量 / 总数（记忆 + 片段）；都为空时为 "—"
   "vocabulary": ["张三", "Ardelva"], // 从记忆里提取的语音识别热词（不含用户自定义热词）
+  "speechFixes": [{"wrong": "安德瓦", "right": "Ardelva", "at": 1765400000000}], // 确认过的语音识别纠错
   "status": "正在建立索引 32/120" | null,   // 后台任务进度
   "lastError": "提取记忆失败：…" | null,
   "lastConsolidation": 1764800000000 | null,  // 服务端新增：上次定期整理时间
@@ -312,6 +313,14 @@ Swift 端 `SearchHit.Kind` 是带关联值的枚举，这里展开成 `kind` + `
 一次性迁移：由模型把现有个人记忆分成两类——个人记忆补上类别（近期状态补上到期时间，`core` 不变）；关于人、组织、项目的客观事实按目标页面分组，生成页面修改建议放进待确认列表（`sourceIds` 是来源记忆，确认写进页面后才删除；不确认的继续作为个人记忆保留）。
 
 请求：`{"force"?: false}`。已经做过（`migration.state == "done"`）时不再执行，除非 `force: true`（只处理之前没处理过、也不在待确认建议里的记忆）。进度在 `GET /api/memory` 的 `migration`。响应 `{"ok": true, "queued": true, "migration": {...}}`。
+
+### 语音识别纠错
+
+用户在助理侧栏里告诉助理「转写里的 X → Y」这类识别错误时，每轮对话后的自动提取把它记成一条纠错（提取输出里的 `speech: [{ wrong, right }]`），进待确认列表：`kind: "speech"`、`speech: { wrong, right }`，`op` 写成 `{ "op": "speech", "content": "X → Y" }`、`detail` 是说明（旧客户端按普通条目显示，`approve` / `reject` 照常可用），并在对话里留一条说明。
+待确认时正确写法已经放在识别热词最前面，整理会议纪要时也交给模型参考；`approve` 后进纠错表，会议转写（录音逐段转写和导入的转写）时把错误写法直接换成正确写法（英文字母、数字的只换整个词）。
+
+- `POST /api/memory/speech-fixes`，`{ "wrong", "right" }`：手动添加（直接算确认过），返回 `{ "speechFixes": [...] }`。
+- `DELETE /api/memory/speech-fixes/:wrong`：删除，返回 `{ "speechFixes": [...] }`；没有这一条时 404。
 
 ### POST /api/memory/vocabulary/refresh → 202
 

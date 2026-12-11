@@ -1,6 +1,6 @@
 import { MEMORY_CATEGORIES, type ClientOp, type SearchScope } from "./model";
 import { PageEditError, type MemoryService } from "./service";
-import { expiresAt } from "./prompts";
+import { expiresAt, speechFixes } from "./prompts";
 
 // /api/memory 下的 HTTP 接口，subpath 是 "/api/memory" 之后的部分
 
@@ -165,6 +165,18 @@ export async function handleMemoryHTTP(svc: MemoryService, req: Request, subpath
       if (!svc.hasNotes) return json({ error: "笔记库不可用" }, 409);
       void svc.rebuildKnowledge();
       return json({ ok: true, queued: true }, 202);
+    }
+
+    // 语音识别纠错表：POST 添加（{ wrong, right }，直接算确认过），DELETE /speech-fixes/<错误写法> 删除
+    if (head === "speech-fixes") {
+      if (seg.length === 1 && method === "POST") {
+        const f = speechFixes([b])[0];
+        if (!f) return bad("wrong 和 right 都要填，且不能一样（错误写法不超过 20 个字）");
+        svc.saveSpeechFix(f);
+        return json({ speechFixes: svc.speechFixes() });
+      }
+      if (seg.length === 2 && method === "DELETE") return svc.removeSpeechFix(a1) ? json({ speechFixes: svc.speechFixes() }) : notFound();
+      return notFound();
     }
 
     if (head === "vocabulary" && a1 === "refresh" && seg.length === 2 && method === "POST") {

@@ -228,6 +228,7 @@ export class UserAgent extends DurableObject<Env> {
         const deps = this.assistDeps();
         return transcribe({ ...deps, speechHints: () => [...hints.filter(Boolean), ...deps.speechHints()] }, audio, type, null, signal);
       },
+      speechFixes: () => this.memory.allSpeechFixes(),
       complete: (system, user, emit, signal) => complete(this.assistDeps(), { system, user, label: "会议纪要", effort: "medium" }, emit, signal),
       fileText: async (data) => (await officeToMarkdown(data, "docx")).out.markdown,
       // 导入的音频在处理附件用的沙盒里用 ffmpeg 切段（没有沙盒时只收 25 MB 以内、识别服务能直接收的格式）

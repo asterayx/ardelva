@@ -11,7 +11,7 @@ import { nowParts } from "../notes/template";
 import { safeFileName } from "../notes/paths";
 import type { StreamEvent } from "../assist";
 import {
-  enhancePrompt, enhanceUserMessage, insertLines, linkCitations, meetingNoteContent, originalCallout, parseEntries, parseImport, removeEcho,
+  applySpeechFixes, enhancePrompt, enhanceUserMessage, type SpeechFixRef, insertLines, linkCitations, meetingNoteContent, originalCallout, parseEntries, parseImport, removeEcho,
   TRANSCRIPT_INTRO, speakerNames, splitMeetingNote, stripTitle, transcriptForPrompt, transcriptNoteContent, type MeetingInfo, type TranscriptLine,
 } from "./transcript";
 
@@ -25,6 +25,8 @@ export interface MeetingDeps {
   timeZone: () => string;
   /// 语音识别（hints 是这场会议的标题、参会人，追加在用户的识别提示词前面）
   transcribe: (audio: Uint8Array, contentType: string, hints: string[], signal: AbortSignal) => Promise<string>;
+  /// 语音识别纠错（记忆里的纠错表）：confirmed 的转写时直接替换，全部交给整理纪要的模型参考
+  speechFixes?: () => SpeechFixRef[];
   /// 文字生成（流式）
   complete: (system: string, user: string, emit: (e: StreamEvent) => void, signal: AbortSignal) => Promise<string>;
   /// docx 等文件转成文字
@@ -448,6 +450,7 @@ export class MeetingService {
       this.d.changed(r.id);
       return;
     }
+    text = this.fix(text);
     this.d.sql.exec(`UPDATE meeting_chunks SET status = 'done', text = ?, error = NULL, done_at = ? WHERE ${where}`, text, Date.now(), ...ids);
     // 对方这一段好了：在等它的「我」不用再等
     if (c.track === "others") {
@@ -458,6 +461,12 @@ export class MeetingService {
     if (line && !isNoise(line)) await this.appendLines(r, [{ ms: Math.max(0, c.at - (r.rec_start ?? c.at)), speaker: this.speaker(c.track), text: line }]);
     if (this.d.settings().audioRetention === 0) await this.dropAudio(c);
     this.d.changed(r.id);
+  }
+
+  /// 按确认过的识别纠错替换
+  private fix(text: string): string {
+    const fixes = (this.d.speechFixes?.() ?? []).filter((f) => f.confirmed);
+    return fixes.length ? applySpeechFixes(text, fixes) : text;
   }
 
   private async dropAudio(c: ChunkRow) {
@@ -617,7 +626,7 @@ export class MeetingService {
       else if (/\.docx$/i.test(name)) text = await this.d.fileText(input.data, name, input.type ?? "");
       else throw new MeetingError("支持 txt、docx、vtt、srt 文件，或者直接粘贴文字");
     }
-    const lines = parseImport(text);
+    const lines = parseImport(text).map((l) => ({ ...l, text: this.fix(l.text) }));
     if (!lines.length) throw new MeetingError("没有读到转写内容");
     if (lines.length > 20_000) throw new MeetingError("转写太长了");
     await this.appendLines(r, lines);
@@ -645,7 +654,7 @@ export class MeetingService {
     if (!notes.trim() && !hasTranscript) throw new MeetingError("笔记和转写稿都是空的，先记一点或者录一段");
     const info = { ...this.info(r), title: title ?? this.info(r).title };
     const lang = this.d.settings().lang ?? "zh";
-    const out = await this.d.complete(enhancePrompt(lang), enhanceUserMessage(info, notes, hasTranscript ? transcript : "", lang), emit, signal);
+    const out = await this.d.complete(enhancePrompt(lang), enhanceUserMessage(info, notes, hasTranscript ? transcript : "", lang, this.d.speechFixes?.() ?? []), emit, signal);
     let gen = out.trim().replace(/^```(?:markdown|md)?\n([\s\S]*?)\n```$/, "$1").replace(/^#[ \t]+.+\n+/, "").trim();
     if (!gen) throw new MeetingError("模型没有给出内容", 502);
     if (tr && !tr.deleted) gen = linkCitations(gen, tr.path.replace(/\.md$/i, ""), entries);

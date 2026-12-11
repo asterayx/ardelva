@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { NotesService } from "../src/notes/index";
 import { MeetingService, type MeetingDeps } from "../src/meetings/index";
 import {
-  clock, insertLines, linkCitations, originalCallout, parseEntries, parseImport, removeEcho, shortClock, splitMeetingNote,
+  applySpeechFixes, clock, enhancePrompt, enhanceUserMessage, insertLines, linkCitations, originalCallout, parseEntries, parseImport, removeEcho, shortClock, splitMeetingNote,
 } from "../src/meetings/transcript";
 import { noteSettings } from "../src/notes/template";
 import { fakeSql } from "./memory-helpers";
@@ -404,4 +404,14 @@ test("导入音频：切分失败重试，三次后标失败", async () => {
   }
   assert.equal(n, 3);
   assert.deepEqual(m.get(meeting.id).imports, { pending: 0, failed: [{ name: "bad.mp3", error: "读不出这个音频：Invalid data" }] });
+});
+
+test("识别纠错：转写按确认过的纠错替换（英文只换整个词），整理纪要时交给模型参考", () => {
+  assert.equal(applySpeechFixes("我们讨论了安德瓦和AI网关，MAIL 不变", [{ wrong: "安德瓦", right: "Ardelva" }, { wrong: "AI", right: "A.I." }]), "我们讨论了Ardelva和A.I.网关，MAIL 不变");
+  // 长的先换
+  assert.equal(applySpeechFixes("安德瓦网关", [{ wrong: "安德", right: "X" }, { wrong: "安德瓦", right: "Ardelva" }]), "Ardelva网关");
+  const info = { title: "周会", date: "2026-12-11", time: null, event: null, calendar: null, location: null, attendees: [] };
+  assert.match(enhanceUserMessage(info, "", "安德瓦", "zh", [{ wrong: "安德瓦", right: "Ardelva" }]), /<识别纠错>\n安德瓦 → Ardelva\n<\/识别纠错>/);
+  assert.doesNotMatch(enhanceUserMessage(info, "", "安德瓦", "zh"), /识别纠错/);
+  assert.match(enhancePrompt("zh"), /<识别纠错>/);
 });

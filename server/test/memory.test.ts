@@ -704,3 +704,41 @@ test("下一次整理的时间：没有记忆时不用醒；对账、每日整�
   const next = h.svc.nextMaintenanceAt()!;
   assert.ok(next >= before + 19 * 3600_000 && next <= Date.now() + 20 * 3600_000 + 1000, `下一次 ${new Date(next).toISOString()}`);
 });
+
+test("语音识别纠错：对话里说的「错 → 对」进待确认，正确写法马上进热词；保存后进纠错表，删除、手动添加", async () => {
+  const h = harness();
+  h.complete = (s) => s.startsWith(extractSystem)
+    ? JSON.stringify({ operations: [], pages: [], speech: [{ wrong: "安德瓦", right: "Ardelva" }] })
+    : s === vocabSystem ? '{"terms":[]}' : '{"operations":[]}';
+  const user = msg("user", "转写里的 安德瓦 → Ardelva", { context: { note: { id: "N1", path: "会议/2026-12-11 转写.md" } } });
+  await h.svc.afterTurn("C", [user, msg("assistant", "好的，已经改了")]);
+  // 提取时告诉模型是在哪篇笔记旁边说的
+  assert.match(h.calls.find((c) => c.system.startsWith(extractSystem))!.user, /会议\/2026-12-11 转写\.md/);
+  const pending = snapshot(h).pending;
+  assert.equal(pending.length, 1);
+  assert.equal(pending[0].kind, "speech");
+  assert.deepEqual(pending[0].op, { op: "speech", content: "安德瓦 → Ardelva" }); // 旧客户端照常显示
+  assert.match(pending[0].detail!, /「安德瓦」→「Ardelva」/);
+  assert.match(h.notes.at(-1)!.text, /记下了语音识别纠错：「安德瓦」→「Ardelva」/);
+  // 待确认时：热词里已经有了，但还不替换
+  assert.equal(h.svc.speechHints()[0], "Ardelva");
+  assert.deepEqual(h.svc.speechFixes(), []);
+  assert.deepEqual(h.svc.allSpeechFixes(), [{ wrong: "安德瓦", right: "Ardelva", confirmed: false }]);
+  // 同一对再说一次：不重复
+  await h.svc.afterTurn("C", [user, msg("assistant", "好的")]);
+  assert.equal(snapshot(h).pending.length, 1);
+
+  assert.ok(await h.svc.approve(pending[0].id));
+  assert.equal(snapshot(h).pending.length, 0);
+  assert.deepEqual(snapshot(h).speechFixes!.map((f) => [f.wrong, f.right]), [["安德瓦", "Ardelva"]]);
+  assert.deepEqual(h.svc.allSpeechFixes().map((f) => f.confirmed), [true]);
+
+  // 接口：手动添加（直接算确认过）、删除
+  const post = await h.svc.handleHTTP(new Request("https://x/memory/speech-fixes", { method: "POST", body: JSON.stringify({ wrong: "K8", right: "K8s" }) }), "/speech-fixes");
+  assert.equal(post.status, 200);
+  assert.deepEqual(h.svc.speechFixes().map((f) => f.wrong), ["安德瓦", "K8"]);
+  assert.equal((await h.svc.handleHTTP(new Request("https://x/memory/speech-fixes", { method: "POST", body: JSON.stringify({ wrong: "x", right: "x" }) }), "/speech-fixes")).status, 400);
+  assert.equal((await h.svc.handleHTTP(new Request("https://x", { method: "DELETE" }), `/speech-fixes/${encodeURIComponent("安德瓦")}`)).status, 200);
+  assert.deepEqual(h.svc.speechFixes().map((f) => f.wrong), ["K8"]);
+  assert.equal((await h.svc.handleHTTP(new Request("https://x", { method: "DELETE" }), "/speech-fixes/nope")).status, 404);
+});

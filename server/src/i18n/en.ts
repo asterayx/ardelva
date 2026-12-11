@@ -384,6 +384,10 @@ const memory: Record<string, string> = {
   // 对话里的提示、修改记录
   "这一轮读取过网页等外部内容，为防止其中夹带的信息被直接写进记忆，有 {n} 条记忆等待你确认（设置 > 记忆）。": "This turn read web pages or other external content. To keep anything hidden in it from going straight into memory, {n} {n:memory is:memories are} waiting for your review (Settings > Memory).",
   "有 {n} 条记忆等待确认，到 设置 > 记忆 中查看。": "{n} {n:memory is:memories are} waiting for review in Settings > Memory.",
+  "语音识别纠错：「{wrong}」→「{right}」\n已经用在识别热词里；保存后，转写时会把「{wrong}」直接换成「{right}」。": "Speech recognition fix: \"{wrong}\" → \"{right}\"\nAlready used as a recognition hint; once saved, \"{wrong}\" will be replaced with \"{right}\" in transcripts.",
+  "「{wrong}」→「{right}」": "\"{wrong}\" → \"{right}\"",
+  "记下了语音识别纠错：{list}。已经用在识别热词里；到 设置 > 记忆 的待确认里保存后，转写时会直接替换。": "Noted speech recognition fixes: {list}. They're already used as recognition hints; save them under Settings > Memory (waiting for review) and transcripts will be corrected automatically.",
+  "wrong 和 right 都要填，且不能一样（错误写法不超过 20 个字）": "Both wrong and right are required and must differ (the wrong form can be at most 20 characters)",
   "已更新记忆：{summary}（可在 设置 > 记忆 > 修改记录 中撤销）": "Memory updated: {summary} (undo in Settings > Memory > Change history)",
   "新增「{content}」": "added \"{content}\"",
   "修改「{before}」→「{after}」": "changed \"{before}\" → \"{after}\"",

@@ -268,6 +268,7 @@ Principles:
 - Keep every point the user wrote (you may fix typos, complete half sentences, move it into a suitable section), and add details and context from the transcript around it. What the user wrote down is what they consider important: use it as the backbone.
 - Also add important things from the transcript the user didn't write down (decisions, numbers, assignments, deadlines, risks, disagreements).
 - Only write what is in the transcript and notes; don't make things up. Where the transcript is inaudible, obviously misrecognized or contradictory, write "(unclear in the recording)" instead of guessing.
+- <speech_fixes>, when given, lists words speech recognition is known to get wrong, as "misrecognized → correct". Where the transcript has the misrecognized form or something that sounds like it, write the correct form; don't treat it as unclear.
 - When citing the transcript, put the time at the end of the sentence in square brackets, as in the transcript, e.g. [03:12]. At most one or two times per point.
 - Write action items as a task list: "- [ ] Owner: task"; if a date was mentioned, append " 📅 YYYY-MM-DD" (work out the actual date from the meeting date); don't add a date if none was mentioned. Leave out the owner if it's unclear.
 - With notes but no transcript, only organize the notes; don't add facts that aren't in them.
@@ -281,6 +282,7 @@ Output only the minutes: no frontmatter, no top-level heading (# Title), no open
 - 用户写下的每一条都要保留（可以改正错别字、补全半句话、调整到合适的小节里），在它周围补充转写稿里的细节和上下文。用户记下的就是他认为重要的，以它为主线。
 - 转写稿里重要但用户没记的（决定、数字、分工、截止时间、风险、分歧），也要补上。
 - 只写转写稿和笔记里有的内容，不要编造。转写稿里听不清、明显识别错、或者前后矛盾的地方，写「（录音里没听清）」，不要猜。
+- 给了 <识别纠错> 时，里面是用户纠正过的语音识别错误（「识别错的写法 → 正确写法」）：转写稿里出现左边的写法或读音相近的写法时，按右边的正确写法写，不要当成没听清。
 - 引用转写稿时在句末标出时间，格式是方括号里的时间，和转写稿一样，例如 [03:12]。每个要点最多标一两个时间。
 - 待办写成任务列表：「- [ ] 负责人：事情」，会上说了日期的在后面加「 📅 YYYY-MM-DD」（按会议日期推算出具体日期），没说日期的不要加。负责人不明确的不写负责人。
 - 只有笔记没有转写稿时，只整理笔记，不添加笔记里没有的事实。
@@ -290,17 +292,40 @@ Output only the minutes: no frontmatter, no top-level heading (# Title), no open
 只输出纪要正文：不要 frontmatter，不要一级标题（# 标题），不要「以下是纪要」之类的开场白和结尾说明。`;
 }
 
-export function enhanceUserMessage(i: MeetingInfo, notes: string, transcript: string, lang: "zh" | "en" = "zh"): string {
+export interface SpeechFixRef { wrong: string; right: string; confirmed?: boolean }
+
+/// 转写出来的文字按确认过的识别纠错替换：长的错误写法先换（免得短的先换掉一部分）；
+/// 错误写法是英文字母、数字时只换整个词（「AI」不换掉「MAIL」里的 AI），中文按原样匹配
+export function applySpeechFixes(text: string, fixes: SpeechFixRef[]): string {
+  let out = text;
+  for (const f of [...fixes].filter((x) => x.wrong && x.right && x.wrong !== x.right).sort((a, b) => b.wrong.length - a.wrong.length)) {
+    if (!out.includes(f.wrong)) continue;
+    const esc = f.wrong.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    out = /^[\x20-\x7e]+$/.test(f.wrong)
+      ? out.replace(new RegExp(`(?<![A-Za-z0-9])${esc}(?![A-Za-z0-9])`, "g"), () => f.right)
+      : out.split(f.wrong).join(f.right);
+  }
+  return out;
+}
+
+/// 整理纪要时交给模型的识别纠错（确认过的和待确认的都给，让它把谐音、近似的错误也按正确写法写）
+function fixesBlock(fixes: SpeechFixRef[], lang: "zh" | "en"): string {
+  if (!fixes.length) return "";
+  const list = fixes.map((f) => `${f.wrong} → ${f.right}`).join("\n");
+  return lang === "en" ? `\n\n<speech_fixes>\n${list}\n</speech_fixes>` : `\n\n<识别纠错>\n${list}\n</识别纠错>`;
+}
+
+export function enhanceUserMessage(i: MeetingInfo, notes: string, transcript: string, lang: "zh" | "en" = "zh", fixes: SpeechFixRef[] = []): string {
   if (lang === "en") {
     const head = [`Meeting: ${i.title}`, `Date: ${i.date}${i.time ? ` ${i.time}` : ""}`];
     if (i.attendees.length) head.push(`Attendees: ${i.attendees.join(", ")}`);
     if (i.location) head.push(`Location: ${i.location}`);
-    return `${head.join("\n")}\n\n<user_notes>\n${notes.trim() || "(none)"}\n</user_notes>\n\n<transcript>\n${transcript.trim() || "(no transcript)"}\n</transcript>`;
+    return `${head.join("\n")}\n\n<user_notes>\n${notes.trim() || "(none)"}\n</user_notes>\n\n<transcript>\n${transcript.trim() || "(no transcript)"}\n</transcript>${fixesBlock(fixes, lang)}`;
   }
   const head = [`会议：${i.title}`, `日期：${i.date}${i.time ? ` ${i.time}` : ""}`];
   if (i.attendees.length) head.push(`参会人：${i.attendees.join("、")}`);
   if (i.location) head.push(`地点：${i.location}`);
-  return `${head.join("\n")}\n\n<用户的笔记>\n${notes.trim() || "（没有记）"}\n</用户的笔记>\n\n<转写稿>\n${transcript.trim() || "（没有转写稿）"}\n</转写稿>`;
+  return `${head.join("\n")}\n\n<用户的笔记>\n${notes.trim() || "（没有记）"}\n</用户的笔记>\n\n<转写稿>\n${transcript.trim() || "（没有转写稿）"}\n</转写稿>${fixesBlock(fixes, lang)}`;
 }
 
 // MARK: 去掉漏进麦克风的对方说话

@@ -210,7 +210,7 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 ## 记忆
 
 `/api/memory/...`，见 `MEMORY_API.md`（个人记忆 + 工作知识两种 `kind`、页面修改建议、`/knowledge/rebuild`、`/migrate`；设计见 `docs/memory-cache.md`）。另有：
-- `GET /api/speech-hints` → `{ "hints": ["词1", ...] }`（自定义热词 + 记忆热词，已去重，最多 100 个）
+- `GET /api/speech-hints` → `{ "hints": ["词1", ...] }`（语音识别纠错的正确写法 + 自定义热词 + 记忆热词，已去重，最多 100 个；纠错见 `MEMORY_API.md`）
 
 ## 笔记库
 
