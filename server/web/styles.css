@@ -1384,15 +1384,24 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
 .suggest-new-meta { margin-top: 2px; color: var(--ink-3); font-size: 11.5px; }
 .suggest-new-actions { display: flex; gap: 6px; margin-top: 6px; }
 
-/* 侧栏：「助理」「知识库」可以展开（最近的对话 / 文件树），右边缘拖动调整宽度 */
+/* 侧栏顶上：后退 / 前进；下面三个图标切换知识库、助理、计划（同 Claude 桌面版） */
+.history-btns { display: inline-flex; gap: 2px; }
+.history-btns .icon-btn { width: 28px; height: 28px; color: var(--ink-2); }
+.history-btns .icon-btn:disabled { opacity: 0.35; cursor: default; background: none; }
+.mode-switch { display: grid; grid-template-columns: repeat(3, 1fr); gap: 2px; margin: 0 10px 6px; padding: 3px; border-radius: 10px; background: rgba(127, 120, 105, 0.09); }
+.mode-switch button { position: relative; display: flex; align-items: center; justify-content: center; height: 30px; border: 0; border-radius: 7px; background: none; color: var(--ink-3); cursor: pointer; }
+.mode-switch button:hover { color: var(--ink); }
+.mode-switch button.on { background: var(--card); color: var(--ink); box-shadow: 0 1px 2px rgba(0, 0, 0, 0.08); }
+.mode-switch .live-dot { position: absolute; top: 6px; right: calc(50% - 15px); }
+.sidebar-main > button.nav-item, .nav-row > button.nav-item { border: 0; background: none; font: inherit; font-size: 14px; cursor: pointer; text-align: left; width: 100%; }
+.side-kb { padding-bottom: 6px; }
+
+/* 侧栏的列表：右边缘拖动调整宽度 */
 .sidebar-scroll { flex: 1; min-height: 0; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; }
 .sidebar-main { flex: none; grid-template-columns: minmax(0, 1fr); min-width: 0; }
 .sidebar-main > *, .side-convs, .side-tree { min-width: 0; }
 .side-recent { flex: none; overflow: visible; }
 .nav-row { display: flex; align-items: center; gap: 1px; border-radius: 8px; padding-right: 4px; }
-/* 主菜单顶层几项可以拖动换顺序：拖到的那一项上方画一条线 */
-.nav-drag { border-radius: 8px; }
-.nav-drag.drop { box-shadow: inset 0 2px 0 var(--accent); }
 .nav-row:hover { background: rgba(127, 120, 105, 0.08); }
 .nav-row.active { background: rgba(127, 120, 105, 0.14); }
 .nav-row .nav-item { flex: 1; min-width: 0; background: none; }
@@ -1401,7 +1410,6 @@ html.print-page, html.print-page body, html.print-page #root { height: auto; min
 .nav-row:hover .nav-actions, .nav-row.expanded .nav-actions, .nav-actions:focus-within { opacity: 1; }
 .nav-actions .row-menu { opacity: 1; }
 .nav-actions .row-menu > .icon-btn { width: 22px; height: 22px; }
-.nav-chev { color: var(--ink-3); }
 @media (hover: none) { .nav-actions { opacity: 1; } }
 .side-group-toggle { display: flex; align-items: center; gap: 4px; width: 100%; border: 0; background: none; cursor: pointer; font: inherit; font-size: 11.5px; color: var(--ink-3); padding: 12px 10px 4px 6px; letter-spacing: 0.02em; text-align: left; }
 .side-group-toggle:hover { color: var(--ink-2); }

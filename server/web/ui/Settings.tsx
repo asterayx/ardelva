@@ -8,7 +8,7 @@ import { MailSection } from "./MailSettings";
 import { SkillsSection } from "./SkillsSettings";
 import { BrandSection } from "./BrandSettings";
 import { lang, setLocalLanguage, t, type Lang } from "../lib/i18n";
-import { prefs, usePrefs, type ReadingFont, type RevealPref, type ThemePref } from "../lib/prefs";
+import { prefs, usePrefs, type HomePref, type ReadingFont, type RevealPref, type ThemePref } from "../lib/prefs";
 import { Markdown } from "../markdown/Markdown";
 import { TopBar, errorText, formatTime, useConfirm } from "./common";
 
@@ -41,6 +41,13 @@ export function SettingsPage({ menu, onLogout }: { menu: ReactNode; onLogout: ()
                 <div className="segmented">
                   {([["serif", t("衬线")], ["sans", t("无衬线")]] as [ReadingFont, string][]).map(([k, l]) =>
                     <button key={k} className={prefs.reading === k ? "on" : ""} onClick={() => prefs.setReading(k)}>{l}</button>)}
+                </div>
+              </div>
+              <div className="row" style={{ alignItems: "center" }}>
+                <div className="row-main">{t("打开时显示")}<div className="row-meta">{t("打开 Ardelva 时先看到的页面")}</div></div>
+                <div className="segmented">
+                  {([["journal", t("今日手帐")], ["chat", t("上次的对话")]] as [HomePref, string][]).map(([k, l]) =>
+                    <button key={k} className={prefs.home === k ? "on" : ""} onClick={() => prefs.setHome(k)}>{l}</button>)}
                 </div>
               </div>
               <div className="row"><div className="row-main"><Markdown text={SAMPLE} /></div></div>

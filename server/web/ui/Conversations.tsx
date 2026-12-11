@@ -15,10 +15,18 @@ import { Composer, ConversationMenu, MessageList, sendChat } from "./Chat";
 import { Lightbox, TopBar, errorText } from "./common";
 import { worthJotting } from "../../src/notes/journal";
 import { lang, locale, t, tx } from "../lib/i18n";
+import { prefs } from "../lib/prefs";
 import symbol from "../symbol.svg";
 
 const EMPTY: ChatMessage[] = [];
 const LAST = "ardelva.lastConversation";
+
+/// 上次打开的对话，没有就是最近的随心聊，再没有就是新对话（打开网页、侧栏切到「助理」时去这里）
+export function lastConversationHref(conversations: ConversationSummary[]): string {
+  const last = localStorage.getItem(LAST);
+  const pick = conversations.find((c) => c.id === last) ?? conversations.find((c) => !inNote(c));
+  return pick ? `/c/${pick.id}` : "/chat";
+}
 type Filter = "all" | "home" | "note";
 const FILTERS: { key: Filter; label: string }[] = [{ key: "all", label: t("全部") }, { key: "home", label: t("随心聊") }, { key: "note", label: t("笔记里") }];
 
@@ -77,13 +85,21 @@ export function ConversationsPage({ id, mode, menu }: { id?: string; mode: "home
   const conversations = useStore((s) => s.conversations);
   const loaded = useStore((s) => s.listLoaded);
 
-  // 打开网页：进上次打开的对话，没有就进最近的随心聊，再没有就是新对话
+  // 打开网页：设置里选了「今日手帐」（宽屏默认）就打开今天的手帐（没有就按日记模板新建）；
+  // 否则（或手帐打不开）进上次打开的对话，没有就进最近的随心聊，再没有就是新对话
+  const journal = mode === "home" && prefs.home === "journal";
   useEffect(() => {
-    if (mode !== "home" || !loaded) return;
-    const last = localStorage.getItem(LAST);
-    const pick = conversations.find((c) => c.id === last) ?? conversations.find((c) => !inNote(c));
-    navigate(pick ? `/c/${pick.id}` : "/chat", { replace: true });
-  }, [mode, loaded, conversations, navigate]);
+    if (!journal) return;
+    let live = true;
+    NotesAPI.today()
+      .then((n) => { if (live) navigate(`/notes/${n.id}`, { replace: true }); })
+      .catch(() => { if (live) navigate(lastConversationHref(useStore.getState().conversations), { replace: true }); });
+    return () => { live = false; };
+  }, [journal, navigate]);
+  useEffect(() => {
+    if (mode !== "home" || journal || !loaded) return;
+    navigate(lastConversationHref(conversations), { replace: true });
+  }, [mode, journal, loaded, conversations, navigate]);
   useEffect(() => { if (id) { localStorage.setItem(LAST, id); useRecent.getState().touchConversation(id); } }, [id]);
 
   // 最近的对话列在侧栏「助理」下面；全部对话（搜索、按来源筛选）是单独的一页（/chats），打开的对话占满右边

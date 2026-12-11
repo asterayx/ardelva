@@ -1,28 +1,32 @@
-// 侧栏：上面是主要去处（助理、知识库、计划）。「助理」「知识库」旁边有折叠箭头，展开后在下面列出最近的对话 / 知识库文件树；
-// 展开一组会收起另一组（按住 ⌥/Alt 点箭头可以两组都展开），展开状态记在本机。点名字照常进那个页面。
-// 再下面是「最近打开」的笔记和对话（图标区分，可收起），最下面是工具和设置。右边缘可以拖动调整宽度。
-// ⌥N（哪个页面都能用）打开新建页面框；新对话、新页面在两组的标题行上各有一个 ＋。
-import { Fragment, useCallback, useEffect, useMemo, useState, type DragEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+// 侧栏（同 Claude 桌面版）：最上面一行是 Ardelva 和后退 / 前进；下面三个图标切换知识库、助理、计划，
+// 切到哪块就去那块上次停的页面，下面的列表也换成那块的：知识库是新建页面、今日手帐、最近打开的笔记、文件树、表格、模板、技能；
+// 助理是新对话和最近的对话；计划是今天、日历、待办。打开不属于三块的页面（翻译、记忆、设置……）时侧栏停在原来那块。
+// 最下面固定翻译、记忆、定时任务、运行统计、设置。右边缘可以拖动调整宽度。
+// ⌥N（哪个页面都能用）打开新建页面框。
+import { useCallback, useEffect, useMemo, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Link, useLocation } from "wouter";
 import {
-  Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarCheck, FileText, MessagesSquare, MessageSquare,
-  ChevronDown, ChevronRight, Plus, FileUp, FolderPlus, Trash2, Settings2, Table2, LayoutTemplate, Puzzle, type LucideIcon,
+  Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarCheck, CalendarDays, FileText, MessagesSquare, MessageSquare,
+  ChevronDown, ChevronLeft, ChevronRight, Plus, FileUp, FolderPlus, Trash2, Settings2, Table2, LayoutTemplate, Puzzle, SquarePen, Sun, ListTodo,
+  type LucideIcon,
 } from "lucide-react";
 import { NoteIcon } from "./notes/NoteIcon";
 import { useStore } from "../lib/store";
 import { useRecent } from "../lib/recent";
-import { useNotes } from "../lib/notes";
+import { NotesAPI, useNotes } from "../lib/notes";
 import { useRunWatch } from "../lib/runWatch";
-import { DEFAULT_WIDTH, NAV_KEYS, useSidebar, type NavKey, type Section } from "../lib/sidebar";
+import { DEFAULT_WIDTH, useSidebar, type Mode } from "../lib/sidebar";
 import { t } from "../lib/i18n";
 import { KnowledgeTree, RowMenu, TreeDialogs, treeActions } from "./notes/Tree";
-import { inNote, noteTitle } from "./Conversations";
+import { inNote, lastConversationHref, noteTitle } from "./Conversations";
 import { Tables, useTablesVersion, type TableMeta } from "../lib/tables";
+import { errorText } from "./common";
+import { floatTip } from "../lib/pdfExports";
 import symbol from "../symbol.svg";
 
 const RECENT = 10;
 /// 侧栏里列出的对话个数（其余的在「全部对话」页）
-const CONVS = 20;
+const CONVS = 30;
 
 /// 线上部署的版本（提交 hash，构建时写进 /version.json）：读不到或没有 git 信息时不显示
 let versionPromise: Promise<{ hash: string; builtAt: string } | null> | null = null;
@@ -37,35 +41,36 @@ function useBuildVersion() {
   return v;
 }
 
+const MODE_ITEMS: { mode: Mode; label: string; icon: LucideIcon }[] = [
+  { mode: "notes", label: t("知识库"), icon: NotebookPen },
+  { mode: "chats", label: t("助理"), icon: MessagesSquare },
+  { mode: "plan", label: t("计划"), icon: CalendarCheck },
+];
+
 export function Sidebar({ open }: { open: boolean }) {
   const connection = useStore((s) => s.connection);
   const version = useBuildVersion();
   const [location, navigate] = useLocation();
   const recentItems = useRecent((s) => s.items);
-  const conversations = useStore((s) => s.conversations);
-  const runs = useStore((s) => s.runs);
   const notes = useNotes((s) => s.notes);
   const notesLoaded = useNotes((s) => s.loaded);
-  const expanded = useSidebar((s) => s.expanded);
+  const mode = useSidebar((s) => s.mode);
   const recentOpen = useSidebar((s) => s.recentOpen);
   const width = useSidebar((s) => s.width);
   useEffect(() => { if (!useNotes.getState().loaded) void useNotes.getState().refresh(); }, []);
-  // 笔记和对话按打开时间混排；删掉的不显示
+  // 打开了哪块的页面（链接、推送、后退……）：侧栏跟着切到那块，并记下那块停在哪
+  useEffect(() => { useSidebar.getState().visit(location); }, [location]);
+  // 最近打开的笔记（对话在「助理」下面按时间列着）；删掉的不显示
   const recent = useMemo(() => {
-    const byId = new Map(conversations.map((c) => [c.id, c]));
-    const out: { key: string; href: string; title: string; tip: string; kind: "note" | "conv"; id: string; icon?: string }[] = [];
+    const out: { id: string; href: string; title: string; tip: string; icon?: string }[] = [];
     for (const it of recentItems) {
-      if (it.kind === "note") {
-        const n = notes[it.id];
-        if (n && !n.deleted) out.push({ key: `n:${n.id}`, href: `/notes/${n.id}`, title: n.path.split("/").pop()!.replace(/\.md$/i, ""), tip: n.path, kind: "note", id: n.id, icon: n.icon });
-      } else {
-        const c = byId.get(it.id);
-        if (c) out.push({ key: `c:${c.id}`, href: `/c/${c.id}`, title: c.title || t("新对话"), tip: t("对话：{title}", { title: c.title || t("新对话") }), kind: "conv", id: c.id });
-      }
+      if (it.kind !== "note") continue;
+      const n = notes[it.id];
+      if (n && !n.deleted) out.push({ id: n.id, href: `/notes/${n.id}`, title: n.path.split("/").pop()!.replace(/\.md$/i, ""), tip: n.path, icon: n.icon });
       if (out.length >= RECENT) break;
     }
     return out;
-  }, [recentItems, notes, conversations]);
+  }, [recentItems, notes]);
 
   const newPage = useCallback(() => treeActions.newPage(), []);
   // ⌥N 哪个页面都能新建（浏览器不让网页用 ⌘N，装成应用后 ⌘N 也行）
@@ -80,7 +85,6 @@ export function Sidebar({ open }: { open: boolean }) {
   }, [newPage]);
 
   const running = useStore((s) => Object.values(s.runs).filter(Boolean).length);
-  const order = useSidebar((s) => s.order);
   const activeNote = /^\/notes\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
   const activeConv = /^\/c\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
   const tools = [
@@ -91,72 +95,85 @@ export function Sidebar({ open }: { open: boolean }) {
     { href: "/settings", label: t("设置"), icon: Settings, active: location.startsWith("/settings") },
   ];
 
+  /// 点顶上的图标：切到那块，去它上次停的页面（没有就是那块的首页）；已经在那块里时回到那块的首页
+  const switchTo = (m: Mode) => {
+    const sb = useSidebar.getState();
+    const here = sb.mode === m && location === sb.lastHref[m];
+    sb.setMode(m);
+    const home = m === "notes" ? "/notes" : m === "plan" ? "/plan" : lastConversationHref(useStore.getState().conversations);
+    navigate(here || !sb.lastHref[m] ? home : sb.lastHref[m]!);
+  };
+
+  /// 今日手帐：有就打开，没有就按日记模板新建（服务器建，和首页记随心聊的是同一篇）
+  const openToday = () => {
+    NotesAPI.today().then((n) => navigate(`/notes/${n.id}`)).catch((e) => floatTip(errorText(e), undefined, true));
+  };
+
   return (
     <aside className={`sidebar ${open ? "open" : ""}`} style={{ ["--sidebar-w" as string]: `${width}px` }}>
       <div className="sidebar-head">
         <div className="brand"><img src={symbol} alt="" />Ardelva</div>
+        <span className="spacer" />
+        <HistoryButtons />
+      </div>
+      <div className="mode-switch" role="tablist" aria-label={t("主菜单")}>
+        {MODE_ITEMS.map(({ mode: m, label, icon: Icon }) => (
+          <button key={m} role="tab" aria-selected={mode === m} className={mode === m ? "on" : ""} title={label} aria-label={label}
+            onClick={() => switchTo(m)}>
+            <Icon size={17} strokeWidth={1.75} />
+            {m === "chats" && running > 0 && <i className="live-dot" title={t("{n} 个对话在运行", { n: running })} />}
+          </button>
+        ))}
       </div>
       <div className="sidebar-scroll">
-        <nav className="sidebar-main">
-          {order.filter((k) => k !== "translate").map((k) => k === "chats" ? (
-            <Fragment key={k}>
-              <NavDrag item="chats">
-                <NavSection section="conv" href="/" label={t("助理")} icon={MessagesSquare}
-                  active={location === "/" || location === "/chat" || location === "/chats" || location.startsWith("/c/")}
-                  badge={running ? <span className="nav-badge" title={t("{n} 个对话在运行", { n: running })}><i className="live-dot" />{running}</span> : null}
-                  actions={<button className="icon-btn xs" onClick={() => navigate("/chat")} title={t("新对话")} aria-label={t("新对话")}><Plus size={14} /></button>} />
-              </NavDrag>
-              {expanded.conv && <SideConversations activeId={activeConv} />}
-            </Fragment>
-          ) : k === "notes" ? (
-            <Fragment key={k}>
-              <NavDrag item="notes">
-                <NavSection section="notes" href="/notes" label={t("知识库")} icon={NotebookPen} active={KB_PATHS.some((p) => location.startsWith(p))}
-                  actions={<>
-                    <button className="icon-btn xs" onClick={newPage} title={t("新建页面（⌥N）")} aria-label={t("新建页面")}><Plus size={14} /></button>
-                    <RowMenu items={[
-                      { label: t("新建文件夹"), icon: FolderPlus, run: () => treeActions.newFolder("") },
-                      { label: t("导入文档…"), icon: FileUp, run: () => treeActions.importDocs("") },
-                      { label: t("回收站"), icon: Trash2, run: treeActions.trash },
-                      { label: t("笔记设置"), icon: Settings2, run: treeActions.settings },
-                    ]} />
-                  </>} />
-              </NavDrag>
-              {expanded.notes && <>
-                <div className="side-group kb-group">{t("文档")}</div>
-                <KnowledgeTree activeId={activeNote} />
-                <SideTables location={location} />
-                <div className="kb-fixed">
-                  <Link href="/templates" className={`kb-link ${location.startsWith("/templates") ? "active" : ""}`}><LayoutTemplate size={14} />{t("模板")}</Link>
-                  <Link href="/skills" className={`kb-link ${location.startsWith("/skills") ? "active" : ""}`}><Puzzle size={14} />{t("技能")}</Link>
-                </div>
-              </>}
-            </Fragment>
-          ) : (
-            <NavDrag key={k} item="plan">
-              <Link href="/plan" className={`nav-item ${location.startsWith("/plan") || location.startsWith("/calendar") ? "active" : ""}`}>
-                <CalendarCheck size={16} strokeWidth={1.75} />{t("计划")}
+        {mode === "notes" ? <>
+          <nav className="sidebar-main">
+            <div className="nav-row">
+              <button className="nav-item" onClick={newPage} title={t("新建页面（⌥N）")}><Plus size={16} strokeWidth={1.75} /><span className="nav-label">{t("新建页面")}</span></button>
+              <span className="nav-actions">
+                <RowMenu items={[
+                  { label: t("新建文件夹"), icon: FolderPlus, run: () => treeActions.newFolder("") },
+                  { label: t("导入文档…"), icon: FileUp, run: () => treeActions.importDocs("") },
+                  { label: t("回收站"), icon: Trash2, run: treeActions.trash },
+                  { label: t("笔记设置"), icon: Settings2, run: treeActions.settings },
+                ]} />
+              </span>
+            </div>
+            <button className="nav-item" onClick={openToday}><CalendarDays size={16} strokeWidth={1.75} />{t("今日手帐")}</button>
+          </nav>
+          <div className="conv-list side-recent">
+            <button className="side-group-toggle" onClick={() => useSidebar.getState().toggleRecent()} aria-expanded={recentOpen}>
+              {recentOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}{t("最近打开")}
+            </button>
+            {recentOpen && notesLoaded && recent.length === 0 && <div className="empty">{t("打开过的笔记会列在这里")}</div>}
+            {recentOpen && recent.map((r) => (
+              <Link key={r.id} href={r.href} className={`conv-item recent-item ${location === r.href ? "active" : ""}`} title={r.tip}>
+                <div className="conv-title"><NoteIcon icon={r.icon} size={13} className="recent-icon" /><span>{r.title}</span></div>
               </Link>
-            </NavDrag>
-          ))}
-        </nav>
-        <div className="conv-list side-recent">
-          <button className="side-group-toggle" onClick={() => useSidebar.getState().toggleRecent()} aria-expanded={recentOpen}>
-            {recentOpen ? <ChevronDown size={12} /> : <ChevronRight size={12} />}{t("最近打开")}
-          </button>
-          {recentOpen && notesLoaded && recent.length === 0 && <div className="empty">{t("打开过的笔记和对话会列在这里")}</div>}
-          {recentOpen && recent.map((r) => (
-            <Link key={r.key} href={r.href} className={`conv-item recent-item ${location === r.href ? "active" : ""}`} title={r.tip}>
-              <div className="conv-title">
-                {r.kind === "note"
-                  ? <NoteIcon icon={r.icon} size={13} className="recent-icon" />
-                  : <MessageSquare size={13} className="recent-icon conv" aria-label={t("对话")} />}
-                <span>{r.title}</span>
-                {r.kind === "conv" && runs[r.id] && <i className="live-dot" title={t("正在运行")} />}
-              </div>
-            </Link>
-          ))}
-        </div>
+            ))}
+          </div>
+          <div className="side-kb">
+            <div className="side-group kb-group">{t("文档")}</div>
+            <KnowledgeTree activeId={activeNote} />
+            <SideTables location={location} />
+            <div className="kb-fixed">
+              <Link href="/templates" className={`kb-link ${location.startsWith("/templates") ? "active" : ""}`}><LayoutTemplate size={14} />{t("模板")}</Link>
+              <Link href="/skills" className={`kb-link ${location.startsWith("/skills") ? "active" : ""}`}><Puzzle size={14} />{t("技能")}</Link>
+            </div>
+          </div>
+        </> : mode === "chats" ? <>
+          <nav className="sidebar-main">
+            <Link href="/chat" className={`nav-item ${location === "/chat" ? "active" : ""}`}><SquarePen size={16} strokeWidth={1.75} />{t("新对话")}</Link>
+            <Link href="/chats" className={`nav-item ${location === "/chats" ? "active" : ""}`}><MessageSquare size={16} strokeWidth={1.75} />{t("全部对话")}</Link>
+          </nav>
+          <SideConversations activeId={activeConv} />
+        </> : (
+          <nav className="sidebar-main">
+            {([["/plan", t("今天"), Sun], ["/plan/calendar", t("日历"), CalendarDays], ["/plan/todo", t("待办"), ListTodo]] as [string, string, LucideIcon][]).map(([href, label, Icon]) => (
+              <Link key={href} href={href} className={`nav-item ${location === href ? "active" : ""}`}><Icon size={16} strokeWidth={1.75} />{label}</Link>
+            ))}
+          </nav>
+        )}
       </div>
       <nav className="sidebar-nav">
         {tools.map(({ href, label, icon: Icon, active }) => (
@@ -172,6 +189,22 @@ export function Sidebar({ open }: { open: boolean }) {
       <ResizeHandle />
       <TreeDialogs />
     </aside>
+  );
+}
+
+/// 浏览器的 Navigation API（Chromium、Safari 26、Firefox 147 起有）：用来知道能不能后退 / 前进
+interface NavigationAPI { canGoBack: boolean; canGoForward: boolean }
+const navigationAPI = (): NavigationAPI | undefined => (window as unknown as { navigation?: NavigationAPI }).navigation;
+
+/// 后退 / 前进（同浏览器的，装成应用、没有浏览器按钮时也能用）。地址变了组件会重画，所以每次画时读一下能不能点
+function HistoryButtons() {
+  useLocation();
+  const nav = navigationAPI();
+  return (
+    <span className="history-btns">
+      <button className="icon-btn" disabled={nav ? !nav.canGoBack : false} onClick={() => history.back()} title={t("后退")} aria-label={t("后退")}><ChevronLeft size={17} /></button>
+      <button className="icon-btn" disabled={nav ? !nav.canGoForward : false} onClick={() => history.forward()} title={t("前进")} aria-label={t("前进")}><ChevronRight size={17} /></button>
+    </span>
   );
 }
 
@@ -197,48 +230,6 @@ function SideTables({ location }: { location: string }) {
           <Table2 size={14} /><span>{tb.name}</span>
         </Link>
       ))}
-    </div>
-  );
-}
-
-const NAV_MIME = "application/x-ardelva-nav";
-
-/// 主菜单顶层的一项：拖到另一项上换位置（顺序记在本机，见 lib/sidebar.ts 的 order）
-function NavDrag({ item, children }: { item: NavKey; children: ReactNode }) {
-  const [over, setOver] = useState(false);
-  const accepts = (e: DragEvent) => e.dataTransfer.types.includes(NAV_MIME);
-  return (
-    <div className={`nav-drag ${over ? "drop" : ""}`} draggable title={t("拖动调整顺序")}
-      onDragStart={(e) => { e.dataTransfer.setData(NAV_MIME, item); e.dataTransfer.effectAllowed = "move"; }}
-      onDragOver={(e) => { if (accepts(e)) { e.preventDefault(); e.dataTransfer.dropEffect = "move"; setOver(true); } }}
-      onDragLeave={() => setOver(false)}
-      onDrop={(e) => {
-        setOver(false);
-        const k = e.dataTransfer.getData(NAV_MIME) as NavKey;
-        if (!NAV_KEYS.includes(k)) return;
-        e.preventDefault();
-        useSidebar.getState().moveNav(k, item);
-      }}>
-      {children}
-    </div>
-  );
-}
-
-/// 主要去处的一行：点名字进页面，双击名字或点箭头展开 / 收起下面的列表（⌥/Alt 可以两组同时展开）
-function NavSection({ section, href, label, icon: Icon, active, badge, actions }: {
-  section: Section; href: string; label: string; icon: LucideIcon; active: boolean; badge?: ReactNode; actions?: ReactNode;
-}) {
-  const open = useSidebar((s) => s.expanded[section]);
-  const tip = (open ? t("收起") : t("展开")) + t("（按住 ⌥ 点击可同时展开两组）");
-  return (
-    <div className={`nav-row ${active ? "active" : ""} ${open ? "expanded" : ""}`}>
-      <Link href={href} className={`nav-item ${active ? "active" : ""}`} title={t("双击展开 / 收起")}
-        onDoubleClick={(e) => { e.preventDefault(); window.getSelection()?.removeAllRanges(); useSidebar.getState().toggle(section, e.altKey); }}><Icon size={16} strokeWidth={1.75} /><span className="nav-label">{label}</span>{badge}</Link>
-      {actions && <span className="nav-actions">{actions}</span>}
-      <button className="icon-btn xs nav-chev" aria-expanded={open} aria-label={tip} title={tip}
-        onClick={(e) => useSidebar.getState().toggle(section, e.altKey)}>
-        {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-      </button>
     </div>
   );
 }
