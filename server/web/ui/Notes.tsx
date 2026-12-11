@@ -7,8 +7,8 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useLocation } from "wouter";
 import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, FileUp, FolderPlus, History, FolderTree,
-  Link2, Paperclip, Pencil, BookOpen, Search, Trash2, Download, Bold, Italic, Heading, List, ListChecks, ListOrdered, Hash, Brackets, X,
-  ListTree, Command as CommandIcon, SquarePen, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput, RotateCcw, Table2, SquareCode, FileDown, Loader2, Undo2, Redo2,
+  Link2, Paperclip, Pencil, BookOpen, Search, Trash2, Download, Heading, List, ListChecks, Hash, Brackets, X,
+  ListTree, Command as CommandIcon, SquarePen, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput, RotateCcw, FileDown, Loader2, Undo2, Redo2,
   RefreshCw, Smile,
 } from "lucide-react";
 import { undo, redo } from "@codemirror/commands";
@@ -541,7 +541,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           {saveState.s === "error" && saveState.msg && <div className="notes-error">{saveState.msg}</div>}
           {note && note.kind === "md" ? (
             <>
-              {!reading && <FormatBar get={() => editor.current} onAI={() => openAgent()} onTemplate={() => setPicker(true)} onAttach={() => pickFile((f) => editor.current?.upload([f]))} />}
+              {!reading && <FormatBar get={() => editor.current} onAI={() => openAgent()} onAttach={() => pickFile((f) => editor.current?.upload([f]))} />}
               <ConflictBar note={note} editor={() => editor.current} />
               <MeetingBar key={note.id} note={note} editor={() => editor.current} onError={setError} meetingPage={pageType?.type === "会议" || pageType?.type === "Meeting"} />
               <div className="notes-body">
@@ -655,7 +655,9 @@ function SaveBadge({ state }: { state: { s: SaveState; msg?: string } }) {
   return <span className={`save-badge ${state.s}`} title={state.msg}>{text}</span>;
 }
 
-function FormatBar({ get, onAttach, onTemplate, onAI }: { get: () => EditorHandle | null; onAttach: () => void; onTemplate: () => void; onAI: () => void }) {
+/// 编辑栏只放打字时随手要用的：标题、列表、待办、到期日、链接笔记、附件，和撤销 / 助理 / 重做，手机上一行放得下。
+/// 加粗、斜体、删除线在选中文字后浮出的格式条里（也有 ⌘B / ⌘I）；编号列表、表格、代码块、标签、模板等用「/」插入
+function FormatBar({ get, onAttach, onAI }: { get: () => EditorHandle | null; onAttach: () => void; onAI: () => void }) {
   const b = (label: string, icon: ReactNode, run: (h: EditorHandle) => void) => (
     <button className="icon-btn sm" title={label} aria-label={label} onMouseDown={(e) => e.preventDefault()} onClick={() => { const h = get(); if (h) run(h); }}>{icon}</button>
   );
@@ -663,18 +665,11 @@ function FormatBar({ get, onAttach, onTemplate, onAI }: { get: () => EditorHandl
     <div className="format-bar">
       <div className="fb-group">
       <HeadingMenu get={get} />
-      {b(t("加粗（⌘B）"), <Bold size={15} />, (h) => h.wrap("**", "**"))}
-      {b(t("斜体（⌘I）"), <Italic size={15} />, (h) => h.wrap("*", "*"))}
       {b(t("列表"), <List size={15} />, (h) => h.list("bullet"))}
-      {b(t("编号列表"), <ListOrdered size={15} />, (h) => h.list("ordered"))}
       {b(t("待办"), <ListChecks size={15} />, (h) => h.list("todo"))}
       <button className="icon-btn sm due-btn" title={t("到期日（也可以在待办里输入 @明天）")} aria-label={t("到期日")} onMouseDown={(e) => e.preventDefault()} onClick={(e) => get()?.setDue(e.currentTarget)}><CalendarClock size={15} /></button>
       {b(t("链接笔记"), <Brackets size={15} />, (h) => h.wrap("[[", "]]"))}
-      {b(t("插入表格"), <Table2 size={15} />, (h) => h.insertTable())}
-      {b(t("代码块"), <SquareCode size={15} />, (h) => h.insertCode())}
-      {b(t("标签"), <Hash size={15} />, (h) => h.insert("#"))}
       <button className="icon-btn sm" title={t("插入图片或文件")} aria-label={t("插入图片或文件")} onMouseDown={(e) => e.preventDefault()} onClick={onAttach}><Paperclip size={15} /></button>
-      <button className="icon-btn sm" title={t("插入模板")} aria-label={t("插入模板")} onMouseDown={(e) => e.preventDefault()} onClick={onTemplate}><LayoutTemplate size={15} /></button>
       </div>
       {/* 放不下一行时这一组整体换到第二行、居中 */}
       <div className="fb-group fb-hist">

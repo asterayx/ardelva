@@ -565,7 +565,12 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .fb-menu-item.h3 span { font-weight: 600; }
 .fb-menu-item kbd { font: 11.5px var(--sans); color: var(--ink-3); }
 /* 窄屏上第二行：撤销 · 助理 · 重做，居中，不要左边的分隔线 */
-@media (max-width: 560px) { .format-bar { row-gap: 2px; } .format-bar .fb-hist { flex-basis: 100%; margin-left: 0; padding-left: 0; border-left: 0; gap: 24px; } }
+/* 手机上一行放下（不能 overflow 滚动：会把「标题」弹出的菜单裁掉） */
+@media (max-width: 560px) {
+  .format-bar { flex-wrap: nowrap; justify-content: space-between; padding-left: 6px; padding-right: 6px; }
+  .format-bar .fb-group { flex-wrap: nowrap; flex: none; }
+  .format-bar .fb-hist { margin-left: 4px; padding-left: 4px; }
+}
 .backlinks { margin-top: auto; padding-top: 24px; }
 .backlinks.open { margin-top: 24px; padding: 10px 0 40px; border-top: 1px solid var(--hairline); }
 .backlinks-toggle { display: inline-flex; align-items: center; gap: 5px; border: 0; background: none; padding: 3px 8px; margin-left: -8px; border-radius: 6px; font: inherit; font-size: 12.5px; color: var(--ink-3); cursor: pointer; }
