@@ -69,7 +69,8 @@ struct ChatView: View {
     }
     private var scrollKey: Int {
         let msgs = conversation?.messages ?? []
-        return msgs.count &* 1_000_003 &+ (msgs.last?.text.count ?? 0) &+ (msgs.last?.reasoning?.count ?? 0)
+        // 思考过程默认收起，它变长时界面没变，不跟着滚（每来一小段思考就滚一次，界面会一跳一跳）
+        return msgs.count &* 1_000_003 &+ (msgs.last?.text.count ?? 0)
     }
 
     var body: some View {
