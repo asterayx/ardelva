@@ -1,0 +1,37 @@
+// App（iOS / Mac）和服务器共用的规则：App 不再用 Swift 重写一遍，而是用系统自带的 JavaScriptCore 直接运行这里的代码
+//（构建成一个文件 Ardelva/Resources/ArdelvaCore.js，离线可用；Swift 那一侧是 Ardelva/Shared/JSCore.swift）。
+// 这里只登记「名字 → 函数」。参数和返回值都必须能转成 JSON；函数只能用 ECMAScript 自带的东西
+//（JavaScriptCore 里没有 fetch、crypto、TextEncoder、定时器等，需要时由 App 提供，见 host.ts）。
+import {
+  dateFromWord, dueInText, hasClockTime, looksTimed, nextDate, nextOccurrence, parseRecurrence, parseTaskLine, parseTasks,
+  runTaskQuery, setTaskDate, setTaskDateInNote, setTaskPriority, todoSuggestions, toggleTask,
+  type DateField, type NoteTask, type Priority, type Recurrence,
+} from "../src/notes/todo";
+
+type Task = NoteTask & { path: string };
+
+export const methods = {
+  // MARK: 待办（src/notes/todo.ts）
+  "todo.parseLine": (raw: string, line = 0) => parseTaskLine(raw, line),
+  "todo.parse": (md: string) => parseTasks(md),
+  "todo.setDate": (raw: string, field: DateField, value: string | null) => setTaskDate(raw, field, value),
+  "todo.setPriority": (raw: string, p: Priority | null) => setTaskPriority(raw, p),
+  "todo.toggle": (md: string, line: number, today: string) => toggleTask(md, line, today),
+  "todo.setDateInNote": (md: string, line: number, field: DateField, value: string | null) => setTaskDateInNote(md, line, field, value),
+  "todo.parseRecurrence": (src: string) => parseRecurrence(src),
+  "todo.nextDate": (r: Recurrence, from: string) => nextDate(r, from),
+  "todo.nextOccurrence": (t: NoteTask, today: string) => nextOccurrence(t, today),
+  /// 结果里只回各条在传入列表里的下标（App 自己留着那些待办，不用整份传回去）
+  "todo.runQuery": (tasks: Task[], src: string, today: string) => {
+    const index = new Map(tasks.map((t, i) => [t, i]));
+    const r = runTaskQuery(tasks, src, today);
+    return { order: r.tasks.map((t) => index.get(t)!), total: r.total, errors: r.errors };
+  },
+  "todo.dateFromWord": (w: string, today: string) => dateFromWord(w, today),
+  "todo.dueInText": (text: string, today: string) => dueInText(text, today),
+  "todo.hasClockTime": (text: string) => hasClockTime(text),
+  "todo.looksTimed": (text: string) => looksTimed(text),
+  "todo.suggestions": (query: string, today: string, lang: "zh" | "en" = "zh") => todoSuggestions(query, today, lang),
+} satisfies Record<string, (...args: never[]) => unknown>;
+
+export type CoreMethod = keyof typeof methods;

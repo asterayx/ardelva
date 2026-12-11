@@ -12,9 +12,6 @@ import Foundation
 enum NoteLang: String {
     case zh, en
 
-    /// 账号设置 → 笔记内容的语言（没设置时是中文）
-    init(_ s: AppSettings) { self = s.language == "en" ? .en : .zh }
-
     enum Folder { case templates, daily, dailyTemplate, meetings, transcripts, attachments, skills, mail, mailTodo, aiChats }
 
     /// 默认文件夹（和文件）名
@@ -41,39 +38,7 @@ enum NoteLang: String {
         return exists(parent.isEmpty ? zh : "\(parent)/\(zh)") ? zh : name(kind)
     }
 
-    private static func unset(_ v: String?) -> Bool {
+    static func unset(_ v: String?) -> Bool {
         (v ?? "").trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/")).isEmpty
-    }
-
-    /// 账号语言从 from 变成 s.language 时：还没设置（为空）的文件夹，旧语言的默认文件夹已经存在就把设置固定成它。
-    /// 日记文件夹的空字符串表示放在最外层，算设置过。日记模板名：模板文件夹（固定之后的）里有旧语言的默认日记模板就固定。
-    /// 云端模式服务器收到设置后也做同样的事（已经固定的不会再变）
-    static func pinFolderSettings(_ s: inout AppSettings, from: NoteLang, exists: (String) -> Bool) {
-        let to = NoteLang(s)
-        guard from != to else { return }
-        let tpl = from.name(.templates), daily = from.name(.daily), meet = from.name(.meetings)
-        if unset(s.notesTemplateFolder), tpl != to.name(.templates), exists(tpl) { s.notesTemplateFolder = tpl }
-        if s.notesDailyFolder == nil, daily != to.name(.daily), exists(daily) { s.notesDailyFolder = daily }
-        if unset(s.notesMeetingFolder), meet != to.name(.meetings), exists(meet) { s.notesMeetingFolder = meet }
-        if unset(s.notesDailyTemplate) {
-            let tf = unset(s.notesTemplateFolder) ? to.name(.templates)
-                : (s.notesTemplateFolder ?? "").trimmingCharacters(in: .whitespacesAndNewlines).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-            let old = from.name(.dailyTemplate)
-            if old != to.name(.dailyTemplate), exists("\(tf)/\(old).md") { s.notesDailyTemplate = old }
-        }
-    }
-}
-
-extension NotesStore {
-    /// 笔记库里有没有这个文件夹或文件（路径本身，或它下面有东西；不分大小写）
-    func existsUnder(_ path: String) -> Bool {
-        let k = NotePaths.key(path.trimmingCharacters(in: CharacterSet(charactersIn: "/")))
-        guard !k.isEmpty else { return false }
-        return items.contains { let x = NotePaths.key($0.path); return x == k || x.hasPrefix(k + "/") }
-    }
-
-    /// 没有设置项的默认文件夹（附件、AI 对话、会议转写…）：规则见 NoteLang.localName
-    func folder(_ kind: NoteLang.Folder, parent: String = "") -> String {
-        lang.localName(kind, exists: { existsUnder($0) }, parent: parent)
     }
 }
