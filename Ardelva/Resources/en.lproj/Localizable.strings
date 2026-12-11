@@ -484,6 +484,7 @@
 "回传工具结果失败：%@" = "Couldn't send tool result: %@";
 "回到今天（T 或 ⌘T）" = "Today (T or ⌘T)";
 "回到今天（⌘T）" = "Go to today (⌘T)";
+"回声消除没能打开，这次不做回声消除（用外放时，对方的话可能也会记成「我」说的）" = "Couldn't turn on echo cancellation, so this recording won't use it (on speakers, the other side may also be labeled “Me”)";
 "回声消除（用外放开会时打开）" = "Echo cancellation (turn on when using speakers)";
 "回复正文" = "Reply text";
 "回复被服务商的内容过滤拦截。" = "The reply was blocked by the provider's content filter.";

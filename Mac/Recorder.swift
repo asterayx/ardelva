@@ -31,7 +31,7 @@ final class Recorder {
         set { withMutation(keyPath: \.echoCancellation) { UserDefaults.standard.set(newValue, forKey: "echoCancellation") } }
     }
 
-    @ObservationIgnored private let engine = AVAudioEngine()
+    @ObservationIgnored private var engine = AVAudioEngine()
     @ObservationIgnored private let tap = SystemAudioTap()
     @ObservationIgnored private var mic: TrackWriter?
     @ObservationIgnored private var system: TrackWriter?
@@ -125,10 +125,6 @@ final class Recorder {
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
             Task { @MainActor in Recorder.shared.tick() }
         }
-        // 麦克风换了（插拔耳机）：重启引擎
-        engineObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { _ in
-            Task { @MainActor in Recorder.shared.restartEngine() }
-        }
         // 合上盖子：先停（醒来时会议多半已经结束）
         sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { _ in
             Task { @MainActor in Recorder.shared.stop() }
@@ -143,14 +139,11 @@ final class Recorder {
 
     private func stopCapture() {
         timer?.invalidate(); timer = nil
-        if let o = engineObserver { NotificationCenter.default.removeObserver(o) }
         if let o = sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(o) }
-        engineObserver = nil
         sleepObserver = nil
         tap.removeOutputListener()
         tap.stop()
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        stopEngine()
         mic?.finish()
         system?.finish()
         mic = nil
@@ -165,12 +158,22 @@ final class Recorder {
     // MARK: 麦克风
 
     private func startEngine() throws {
-        let input = engine.inputNode
-        input.removeTap(onBus: 0)
         let wantVP = echoCancellation && withSystem
-        if input.isVoiceProcessingEnabled != wantVP {
-            try? input.setVoiceProcessingEnabled(wantVP)
+        do { try startEngine(voiceProcessing: wantVP) } catch where wantVP {
+            // 回声消除起不来（报 -10875 之类：输入、输出设备的采样率对不上，蓝牙耳机，或者会议 App 自己也开着回声消除）：
+            // 这次不做回声消除，至少把麦克风录上
+            try startEngine(voiceProcessing: false)
+            self.error = String(localized: "回声消除没能打开，这次不做回声消除（用外放时，对方的话可能也会记成「我」说的）")
         }
+    }
+
+    /// 每次都用一个新的引擎：同一个引擎停了再开（尤其开过回声消除、中间换过设备）时，常常起不来（-10875）
+    private func startEngine(voiceProcessing wantVP: Bool) throws {
+        stopEngine()
+        let engine = AVAudioEngine()
+        self.engine = engine
+        let input = engine.inputNode
+        if wantVP { try? input.setVoiceProcessingEnabled(true) }
         voiceProcessing = input.isVoiceProcessingEnabled
         if voiceProcessing {
             // 不要把会议的声音压低
@@ -197,13 +200,24 @@ final class Recorder {
         engine.prepare()
         do { try engine.start() } catch {
             input.removeTap(onBus: 0)
+            engine.stop()
             throw SystemAudioTap.Failure(message: String(localized: "无法开始录音（麦克风可能正被其他 App 独占）：\(error.localizedDescription)"))
         }
+        // 麦克风换了（插拔耳机）：重启引擎
+        engineObserver = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { _ in
+            Task { @MainActor in Recorder.shared.restartEngine() }
+        }
+    }
+
+    private func stopEngine() {
+        if let o = engineObserver { NotificationCenter.default.removeObserver(o) }
+        engineObserver = nil
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
     }
 
     private func restartEngine() {
         guard isRecording else { return }
-        engine.stop()
         do { try startEngine() } catch {
             self.error = error.localizedDescription
             stop()
