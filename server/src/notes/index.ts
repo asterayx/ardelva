@@ -344,12 +344,12 @@ export class NotesService {
     if (en) return [
       `The selected text is an entry in the journal's "Quick chat": something the user said on the home page in a conversation with you (the assistant). The whole conversation it came from is below${others.length ? `; in it the user also asked ${others.length} more question(s), each recorded as its own Quick chat entry` : ""}.`,
       `<conversation title="${title}">\n${body}\n</conversation>`,
-      "When asked to turn this entry into a page, merge it, or write it up as a blog post, use the whole conversation as material, not just this one line: the user's questions and views are the main thread, and the analysis and conclusions in your answers can be absorbed and organized into it (for a blog post, written in the user's voice). Don't add facts that aren't in the conversation." + (others.length ? " When appending \"→ [[new page]]\" to the journal, also append it to the other entries of this conversation that are in the journal (match them by the time and wording)." : ""),
+      "When asked to turn this entry into a page, merge it, or write it up as a blog post, use as material every question and answer in this conversation on the same topic as this entry, not just this one line: whichever question of the topic was selected, start from the topic's first question and follow the discussion in order; leave out other topics in the same conversation (such as directions or finding a restaurant). The user's questions and views are the main thread, and the analysis and conclusions in your answers can be absorbed and organized into it (for a blog post, written in the user's voice). Don't add facts that aren't in the conversation." + (others.length ? " When appending \"→ [[new page]]\" to the journal, append it to the journal entries of all the questions you used (match them by the time and wording), and not to the ones you didn't use." : ""),
     ].join("\n");
     return [
       `选中的这段是手帐「随心聊」里的一条：用户在首页和你（助理）对话时说的话。下面是它所在的整次对话${others.length ? `，用户在这次对话里还问了 ${others.length} 条，手帐里各记了一条` : ""}。`,
       `<conversation title="${title}">\n${body}\n</conversation>`,
-      "要把这一条转成页面、并入已有页面或写成博客时，以整次对话为素材，不要只看这一句：以用户的问题和观点为主线，你在回答里的分析、结论可以吸收整理进去（写博客时用用户的口吻）；不要加对话里没有的事实。" + (others.length ? "在手帐里加「→ [[新页面]]」时，这次对话的其他几条（在手帐里按时间和原话对上）末尾也一并加上。" : ""),
+      "要把这一条转成页面、并入已有页面或写成博客时，以这次对话里和它同一个话题的全部问答为素材，不要只看这一句：不管选中的是这个话题的第几问，都从这个话题的第一问写起，按讨论的先后理顺；同一次对话里别的话题（比如问路、找餐馆）不要写进来。以用户的问题和观点为主线，你在回答里的分析、结论可以吸收整理进去（写博客时用用户的口吻）；不要加对话里没有的事实。" + (others.length ? "在手帐里加「→ [[新页面]]」时，用到的这几问在手帐里的条目（按时间和原话对上）末尾都加上，没用到的不加。" : ""),
     ].join("\n");
   }
 
