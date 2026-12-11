@@ -643,6 +643,13 @@ private struct SidebarAccountBar: View {
                     .lineLimit(1)
             }
             Spacer(minLength: 4)
+            // 版本号（同网页侧栏底部）
+            Text(verbatim: SettingsView.shortVersionText)
+                .appFont(.caption2)
+                .monospacedDigit()
+                .foregroundStyle(Theme.tertiaryInk)
+                .lineLimit(1)
+                .fixedSize()
         }
         .padding(.horizontal, 8).padding(.vertical, 6)
         .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(active ? Color.primary.opacity(0.1) : .clear))
@@ -1815,7 +1822,15 @@ private struct PhoneMainMenu: View {
             }
             .buttonStyle(.plain)
             .accessibilityLabel("设置")
-            Spacer()
+            // 版本号（同网页手机版主菜单）
+            Text(verbatim: SettingsView.shortVersionText)
+                .appFont(.caption)
+                .monospacedDigit()
+                .foregroundStyle(Theme.tertiaryInk)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
+                .padding(.leading, 6)
+            Spacer(minLength: 8)
             newMenu
         }
         .padding(.horizontal, 20)

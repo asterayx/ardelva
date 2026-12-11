@@ -45,9 +45,12 @@ struct LanguageSection: View {
 
 struct SettingsView: View {
     /// 「Ardelva 1.1 (1042) · 3fab374」：提交 hash 由 CI 编译时写进 Info.plist（ArdelvaCommit），本机编译时没有
-    static var versionText: String {
+    static var versionText: String { "Ardelva " + shortVersionText }
+
+    /// 「1.1 (1042) · 3fab374」：主菜单、侧栏左下角设置旁边显示
+    static var shortVersionText: String {
         let info = Bundle.main.infoDictionary ?? [:]
-        var s = "Ardelva \(info["CFBundleShortVersionString"] as? String ?? "") (\(info["CFBundleVersion"] as? String ?? ""))"
+        var s = "\(info["CFBundleShortVersionString"] as? String ?? "") (\(info["CFBundleVersion"] as? String ?? ""))"
         if let c = info["ArdelvaCommit"] as? String, c.count >= 7 { s += " · " + String(c.prefix(7)) }
         return s
     }

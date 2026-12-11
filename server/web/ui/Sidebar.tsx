@@ -23,23 +23,11 @@ import { KnowledgeTree, RowMenu, TreeDialogs, treeActions } from "./notes/Tree";
 import { inNote, lastConversationHref, noteTitle } from "./Conversations";
 import { Tables, useTablesVersion, type TableMeta } from "../lib/tables";
 import symbol from "../symbol.svg";
+import { useBuildVersion } from "../lib/version";
 
 const RECENT = 10;
 /// 侧栏里列出的对话个数（其余的在「全部对话」页）
 const CONVS = 30;
-
-/// 线上部署的版本（提交 hash，构建时写进 /version.json）：读不到或没有 git 信息时不显示
-let versionPromise: Promise<{ hash: string; builtAt: string } | null> | null = null;
-function useBuildVersion() {
-  const [v, setV] = useState<{ hash: string; builtAt: string } | null>(null);
-  useEffect(() => {
-    versionPromise ??= fetch("/version.json", { cache: "no-store" }).then((r) => (r.ok ? r.json() : null)).catch(() => null);
-    let live = true;
-    void versionPromise.then((x) => { if (live && x?.hash) setV(x); });
-    return () => { live = false; };
-  }, []);
-  return v;
-}
 
 const MODE_ITEMS: { mode: Mode; label: string; icon: LucideIcon }[] = [
   { mode: "notes", label: t("知识库"), icon: NotebookPen },
