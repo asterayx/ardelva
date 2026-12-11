@@ -10,27 +10,7 @@ const MODE = "ardelva.sidebar.mode";
 const LAST_HREF = "ardelva.sidebar.lastHref";
 const RECENT = "ardelva.sidebar.recent";
 const WIDTH = "ardelva.sidebar.width";
-const ORDER = "ardelva.sidebar.order";
 
-/// 主菜单最上面几项（和 iOS 的 MainNavOrder 同名）：拖动调整顺序，记在本机
-/// 表格在知识库下面，不单独占一项（旧的顺序里有 tables 的认不出、去掉）
-export type NavKey = "chats" | "notes" | "plan" | "translate";
-export const NAV_KEYS: NavKey[] = ["chats", "notes", "plan", "translate"];
-/// 认不出的去掉，缺的按默认顺序补在后面
-export function normalizeOrder(v: unknown): NavKey[] {
-  const out: NavKey[] = [];
-  for (const k of Array.isArray(v) ? v : []) if (NAV_KEYS.includes(k as NavKey) && !out.includes(k as NavKey)) out.push(k as NavKey);
-  for (const k of NAV_KEYS) if (!out.includes(k)) out.push(k);
-  return out;
-}
-/// 把 dragged 放到 target 的位置（往下拖放在它后面，往上拖放在它前面）
-export function moveInOrder(order: NavKey[], dragged: NavKey, target: NavKey): NavKey[] {
-  const from = order.indexOf(dragged), to = order.indexOf(target);
-  if (from < 0 || to < 0 || from === to) return order;
-  const next = order.filter((k) => k !== dragged);
-  next.splice(to, 0, dragged);
-  return next;
-}
 export const MIN_WIDTH = 200, MAX_WIDTH = 480, DEFAULT_WIDTH = 272;
 
 const read = <T,>(key: string, fallback: T): T => { try { return (JSON.parse(localStorage.getItem(key) ?? "null") as T) ?? fallback; } catch { return fallback; } };
@@ -70,8 +50,6 @@ interface SidebarState {
   toggleRecent(): void;
   width: number;
   setWidth(w: number, save?: boolean): void;
-  order: NavKey[];
-  moveNav(dragged: NavKey, target: NavKey): void;
 }
 
 export const useSidebar = create<SidebarState>((set, get) => ({
@@ -108,11 +86,5 @@ export const useSidebar = create<SidebarState>((set, get) => ({
     const width = clampWidth(w);
     if (save) write(WIDTH, width);
     set({ width });
-  },
-  order: normalizeOrder(read<unknown>(ORDER, null)),
-  moveNav(dragged, target) {
-    const order = moveInOrder(get().order, dragged, target);
-    write(ORDER, order);
-    set({ order });
   },
 }));

@@ -36,70 +36,6 @@ enum SidebarItem: String, Hashable {
     }
 }
 
-/// 主菜单最上面几项（助理、知识库、计划、翻译）的顺序：拖动或长按菜单「上移 / 下移」调整，记在本机
-enum MainNavOrder {
-    static let key = "sidebar.order"
-    static let items: [SidebarItem] = [.chats, .notes, .plan, .translate]
-
-    /// 存的是「chats,notes,…」；认不出的去掉，缺的按默认顺序补在后面
-    static func decode(_ s: String) -> [SidebarItem] {
-        var out: [SidebarItem] = []
-        for part in s.split(separator: ",") {
-            if let i = SidebarItem(rawValue: String(part)), items.contains(i), !out.contains(i) { out.append(i) }
-        }
-        for i in items where !out.contains(i) { out.append(i) }
-        return out
-    }
-
-    static func encode(_ list: [SidebarItem]) -> String { list.map(\.rawValue).joined(separator: ",") }
-
-    /// 把 dragged 放到 target 的位置（往下拖放在它后面，往上拖放在它前面）
-    static func move(_ s: String, _ dragged: SidebarItem, to target: SidebarItem) -> String {
-        var list = decode(s)
-        guard dragged != target, let from = list.firstIndex(of: dragged), let to = list.firstIndex(of: target) else { return s }
-        list.remove(at: from)
-        list.insert(dragged, at: to)
-        return encode(list)
-    }
-
-    /// 上移（-1）/ 下移（+1）一位
-    static func shift(_ s: String, _ item: SidebarItem, by d: Int) -> String {
-        let list = decode(s)
-        guard let i = list.firstIndex(of: item), list.indices.contains(i + d) else { return s }
-        return move(s, item, to: list[i + d])
-    }
-
-    static func canShift(_ s: String, _ item: SidebarItem, by d: Int) -> Bool {
-        guard let i = decode(s).firstIndex(of: item) else { return false }
-        return items.indices.contains(i + d)
-    }
-}
-
-extension View {
-    /// 主菜单顶层的一项可以拖到另一项上换位置；长按（Mac 上右键）也有「上移 / 下移」
-    func mainNavReorder(_ item: SidebarItem, order: Binding<String>) -> some View {
-        self
-            .draggable(item.rawValue)
-            .dropDestination(for: String.self) { got, _ in
-                guard let raw = got.first, let dragged = SidebarItem(rawValue: raw), MainNavOrder.items.contains(dragged) else { return false }
-                withAnimation(.snappy) { order.wrappedValue = MainNavOrder.move(order.wrappedValue, dragged, to: item) }
-                return true
-            }
-            .contextMenu {
-                if MainNavOrder.canShift(order.wrappedValue, item, by: -1) {
-                    Button { withAnimation(.snappy) { order.wrappedValue = MainNavOrder.shift(order.wrappedValue, item, by: -1) } } label: {
-                        Label("上移", systemImage: "arrow.up")
-                    }
-                }
-                if MainNavOrder.canShift(order.wrappedValue, item, by: 1) {
-                    Button { withAnimation(.snappy) { order.wrappedValue = MainNavOrder.shift(order.wrappedValue, item, by: 1) } } label: {
-                        Label("下移", systemImage: "arrow.down")
-                    }
-                }
-            }
-    }
-}
-
 /// 侧栏顶上的三块（同 Claude 桌面版左上角的几个图标）
 enum SidebarMode: String, CaseIterable {
     case notes, chats, plan
@@ -183,6 +119,73 @@ enum NavPlace: Equatable {
     }
 }
 
+extension NavHistory {
+    /// 后退（-1）/ 前进（1）：跳到记下的地方
+    func go(_ d: Int, navigate: (SidebarItem) -> Void, store: AppStore, notes: NotesStore) {
+        guard let p = step(d) else { return }
+        switch p {
+        case .page(let item):
+            navigate(item)
+            if item == .notes { notes.showRoot = true }
+        case .note(let path):
+            navigate(.notes)
+            notes.openPath = notes.currentPath(path) ?? path
+        case .conversation(let id):
+            navigate(.chats)
+            store.openConversationID = id
+        }
+    }
+}
+
+/// 记后退 / 前进：换页面、打开笔记、打开对话时各记一步（宽屏侧栏和手机主菜单共用）
+struct NavHistoryTracking: ViewModifier {
+    let history: NavHistory
+    let selection: SidebarItem
+    @Environment(AppStore.self) private var store
+    @Environment(NotesStore.self) private var notes
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: selection, initial: true) { _, item in history.record(.page(item)) }
+            .onChange(of: notes.visiblePath) { _, p in
+                if selection == .notes, let p { history.record(.note(p)) }
+            }
+            .onChange(of: store.visibleConversationID) { _, id in
+                if selection == .chats, let id { history.record(.conversation(id)) }
+            }
+    }
+}
+
+/// 后退 / 前进两个按钮（宽屏在侧栏标题栏上，手机在主菜单顶上）
+struct NavHistoryButtons: View {
+    let history: NavHistory
+    var size: CGFloat = 0
+    let go: (Int) -> Void
+
+    var body: some View {
+        button(-1, icon: "chevron.left", label: String(localized: "后退"), enabled: history.canBack)
+        button(1, icon: "chevron.right", label: String(localized: "前进"), enabled: history.canForward)
+    }
+
+    @ViewBuilder private func button(_ d: Int, icon: String, label: String, enabled: Bool) -> some View {
+        Button { go(d) } label: {
+            if size > 0 {
+                Image(systemName: icon)
+                    .font(.body.weight(.medium))
+                    .foregroundStyle(Theme.ink)
+                    .frame(width: size, height: size)
+                    .contentShape(Rectangle())
+            } else {
+                Image(systemName: icon)
+            }
+        }
+        .buttonStyle(.borderless)
+        .disabled(!enabled)
+        .help(label)
+        .accessibilityLabel(label)
+    }
+}
+
 /// 打开 App 时先显示什么：今日手帐 / 上次的对话。没选过时宽屏（有侧栏）是今日手帐，手机是对话（首页输入框随手记）
 enum StartPage: String {
     case journal, chat
@@ -215,14 +218,7 @@ struct SidebarRootView: View {
                 .navigationSplitViewColumnWidth(min: 220, ideal: 280, max: 420)
                 .toolbar {
                     ToolbarItemGroup(placement: .topBarTrailing) {
-                        Button { go(-1) } label: { Image(systemName: "chevron.left") }
-                            .disabled(!history.canBack)
-                            .help(String(localized: "后退"))
-                            .accessibilityLabel(String(localized: "后退"))
-                        Button { go(1) } label: { Image(systemName: "chevron.right") }
-                            .disabled(!history.canForward)
-                            .help(String(localized: "前进"))
-                            .accessibilityLabel(String(localized: "前进"))
+                        NavHistoryButtons(history: history, go: go)
                     }
                 }
         } detail: {
@@ -247,14 +243,7 @@ struct SidebarRootView: View {
         .onChange(of: notesStore.openPath) { _, p in
             if p != nil, selection != .notes, selection.inKnowledge { selection = .notes }
         }
-        // 后退 / 前进的记录
-        .onChange(of: selection, initial: true) { _, item in history.record(.page(item)) }
-        .onChange(of: notesStore.visiblePath) { _, p in
-            if selection == .notes, let p { history.record(.note(p)) }
-        }
-        .onChange(of: store.visibleConversationID) { _, id in
-            if selection == .chats, let id { history.record(.conversation(id)) }
-        }
+        .modifier(NavHistoryTracking(history: history, selection: selection))
         .onAppear(perform: openStartPage)
     }
 
@@ -264,18 +253,7 @@ struct SidebarRootView: View {
     }
 
     private func go(_ d: Int) {
-        guard let p = history.step(d) else { return }
-        switch p {
-        case .page(let item):
-            navigate(item)
-            if item == .notes { notesStore.showRoot = true }
-        case .note(let path):
-            navigate(.notes)
-            notesStore.openPath = notesStore.currentPath(path) ?? path
-        case .conversation(let id):
-            navigate(.chats)
-            store.openConversationID = id
-        }
+        history.go(d, navigate: navigate, store: store, notes: notesStore)
     }
 
     /// 打开 App：设置里选了「今日手帐」（宽屏默认）就打开今天的日记（没有就按日记模板新建）。
@@ -519,6 +497,7 @@ extension PlanTab {
 private struct SidebarModeSwitch: View {
     let mode: SidebarMode
     let running: Int
+    var height: CGFloat = 30
     let pick: (SidebarMode) -> Void
 
     var body: some View {
@@ -534,7 +513,7 @@ private struct SidebarModeSwitch: View {
                                 Circle().fill(Color.green).frame(width: 6, height: 6).offset(x: 5, y: -3)
                             }
                         }
-                        .frame(maxWidth: .infinity, minHeight: 30)
+                        .frame(maxWidth: .infinity, minHeight: height)
                         .background {
                             if on {
                                 RoundedRectangle(cornerRadius: 7, style: .continuous)
@@ -1342,6 +1321,7 @@ struct PhoneMenuRoot: View {
     @Environment(NotesStore.self) private var notesStore
     @State private var selection: SidebarItem
     @State private var open = false
+    @State private var history = NavHistory()
     @GestureState private var drag: CGFloat = 0
 
     init(initial: AppTab) {
@@ -1358,7 +1338,8 @@ struct PhoneMenuRoot: View {
             let shift = open ? max(0, width + min(0, drag)) : 0
             let progress = shift / width
             ZStack(alignment: .topLeading) {
-                PhoneMainMenu(selection: selection, navigate: navigate)
+                PhoneMainMenu(selection: selection, open: open, history: history, navigate: navigate,
+                              go: { history.go($0, navigate: navigate, store: store, notes: notesStore) })
                     // 整体铺满了屏幕：菜单自己让开状态栏和主屏指示条
                     .padding(.top, insets.top)
                     .padding(.bottom, insets.bottom)
@@ -1406,6 +1387,7 @@ struct PhoneMenuRoot: View {
         .onChange(of: notesStore.openPath) { _, p in
             if p != nil, selection != .notes, selection.inKnowledge { selection = .notes }
         }
+        .modifier(NavHistoryTracking(history: history, selection: selection))
         .onAppear(perform: openStartPage)
     }
 
@@ -1432,10 +1414,15 @@ struct PhoneMenuRoot: View {
     }
 }
 
-/// 手机主菜单：上面是各个去处，下面「最近」是最近的对话和笔记，全部同一个缩进；点了换到那个页面
+/// 手机主菜单（同宽屏侧栏、Claude 手机版）：顶上是 Ardelva、后退 / 前进、快速打开；下面三个图标切换知识库、助理、计划，
+/// 点图标只换下面的列表（菜单不关），点列表里的才过去。再下面一排小图标是翻译、记忆、定时任务、运行统计，
+/// 然后是那块的「最近」：知识库是最近打开的笔记，助理是最近的对话。最下面左边设置，右边「新建」
 private struct PhoneMainMenu: View {
     let selection: SidebarItem
+    let open: Bool
+    let history: NavHistory
     let navigate: (SidebarItem) -> Void
+    let go: (Int) -> Void
     @Environment(AppStore.self) private var store
     @Environment(AgentRunner.self) private var runner
     @Environment(CloudSession.self) private var cloud
@@ -1445,39 +1432,30 @@ private struct PhoneMainMenu: View {
     @State private var newPage = false
     @State private var showNewTask = false
     @State private var errorText: String?
-    @AppStorage(MainNavOrder.key) private var navOrder = ""
+    /// 菜单里点图标看的那块（还没去那块的页面）；换了页面、重新打开菜单时回到当前页面所在的那块
+    @State private var shown: SidebarMode?
+    @AppStorage("sidebar.mode") private var storedMode = SidebarMode.notes
+    @AppStorage("planTab") private var planTab = PlanTab.today
 
-    private enum Recent: Identifiable {
-        case conversation(Conversation)
-        case note(String, Date)
-        var id: String {
-            switch self {
-            case .conversation(let c): return c.id.uuidString
-            case .note(let p, _): return "n:" + p
-            }
-        }
-        var date: Date {
-            switch self {
-            case .conversation(let c): return c.updatedAt
-            case .note(_, let d): return d
-            }
-        }
+    private var mode: SidebarMode { shown ?? SidebarMode(item: selection) ?? storedMode }
+
+    /// 最近打开的笔记
+    private var recentNotes: [String] {
+        let byKey = Dictionary(notes.items.map { (NotePaths.key($0.path), $0) }, uniquingKeysWith: { a, _ in a })
+        return Array(notes.recent.lazy.filter { NotePaths.isMarkdown($0) }.compactMap { byKey[NotePaths.key($0)]?.path }.prefix(20))
     }
 
-    /// 最近的对话和笔记合在一起，按时间排（笔记用修改时间）
-    private var recent: [Recent] {
-        let convs = store.conversations.sorted { $0.updatedAt > $1.updatedAt }.prefix(20).map(Recent.conversation)
-        let byKey = Dictionary(notes.items.map { (NotePaths.key($0.path), $0) }, uniquingKeysWith: { a, _ in a })
-        let paths = notes.recent.lazy.filter { NotePaths.isMarkdown($0) }.compactMap { byKey[NotePaths.key($0)] }.prefix(10)
-        let ns = paths.map { Recent.note($0.path, $0.modified) }
-        return Array((convs + ns).sorted { $0.date > $1.date }.prefix(30))
+    /// 最近的对话
+    private var recentConversations: [Conversation] {
+        Array(store.conversations.sorted { $0.updatedAt > $1.updatedAt }.prefix(30))
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            HStack {
+            HStack(spacing: 4) {
                 Text("Ardelva").appFont(.title, .serif, weight: .semibold).foregroundStyle(Theme.ink)
                 Spacer()
+                NavHistoryButtons(history: history, size: 40, go: go)
                 Button { showSearch = true } label: {
                     Image(systemName: "magnifyingglass")
                         .font(.title3)
@@ -1490,28 +1468,43 @@ private struct PhoneMainMenu: View {
             }
             .padding(.leading, 20).padding(.trailing, 12).padding(.vertical, 8)
 
+            SidebarModeSwitch(mode: mode, running: runner.busyConversationIDs.count, height: 38) { m in
+                withAnimation(.snappy) { shown = m }
+            }
+            .padding(.horizontal, 8)
+
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 2) {
-                    ForEach(MainNavOrder.decode(navOrder), id: \.self) { item in
-                        topRow(item).mainNavReorder(item, order: $navOrder)
+                    switch mode {
+                    case .notes:
+                        row("今日手帐", icon: "calendar", active: false, action: openDaily)
+                        row("全部文档", icon: "folder", active: selection == .notes && notes.visiblePath == nil) {
+                            notes.showRoot = true
+                            navigate(.notes)
+                        }
+                        row("表格", icon: "tablecells", active: selection == .tables) { navigate(.tables) }
+                    case .chats:
+                        row("全部对话", icon: "list.bullet", active: false) {
+                            store.showConversationList = true
+                            navigate(.chats)
+                        }
+                    case .plan:
+                        ForEach(PlanTab.allCases, id: \.self) { t in
+                            row(LocalizedStringKey(t.label), icon: t.sidebarIcon, active: selection == .plan && planTab == t) {
+                                planTab = t
+                                navigate(.plan)
+                            }
+                        }
                     }
-                    row("记忆", icon: "brain.head.profile", item: .memory) { navigate(.memory) }
-                    row("定时任务", icon: "alarm", item: .tasks) { navigate(.tasks) }
-                    row("运行统计", icon: "chart.bar", item: .stats) { navigate(.stats) }
 
-                    Text("最近")
-                        .appFont(.subheadline)
-                        .foregroundStyle(Theme.tertiaryInk)
-                        .padding(.horizontal, 20)
-                        .padding(.top, 18).padding(.bottom, 6)
-                        .accessibilityAddTraits(.isHeader)
-                    let list = recent
-                    if list.isEmpty {
-                        Text("最近的对话和打开过的笔记会列在这里")
-                            .appFont(.footnote).foregroundStyle(Theme.tertiaryInk)
-                            .padding(.horizontal, 20)
+                    toolStrip
+                        .padding(.vertical, 10)
+
+                    switch mode {
+                    case .notes: recentNotesList
+                    case .chats: recentConversationsList
+                    case .plan: EmptyView()
                     }
-                    ForEach(list) { r in recentRow(r) }
                 }
                 .padding(.horizontal, 8)
                 .padding(.bottom, 90)
@@ -1520,6 +1513,11 @@ private struct PhoneMainMenu: View {
         }
         .overlay(alignment: .bottom) { bottomBar }
         .background(Color(.systemBackground))
+        .onChange(of: selection) { _, item in
+            shown = nil
+            if let m = SidebarMode(item: item), m != storedMode { storedMode = m }
+        }
+        .onChange(of: open) { _, o in if o { shown = nil } }
         .sheet(isPresented: $showSearch) {
             QuickOpenSheet { p in showSearch = false; openNote(p) }
         }
@@ -1541,6 +1539,72 @@ private struct PhoneMainMenu: View {
         .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("好", role: .cancel) {}
         } message: { Text(errorText ?? "") }
+    }
+
+    /// 翻译、记忆、定时任务、运行统计：一排小图标（下面带名字），不被很长的「最近」挤到底下
+    private var toolStrip: some View {
+        HStack(spacing: 4) {
+            tool("翻译", icon: "character.bubble", item: .translate)
+            tool("记忆", icon: "brain.head.profile", item: .memory)
+            tool("定时任务", icon: "alarm", item: .tasks)
+            tool("运行统计", icon: "chart.bar", item: .stats)
+        }
+    }
+
+    private func tool(_ title: LocalizedStringKey, icon: String, item: SidebarItem) -> some View {
+        let active = selection == item
+        return Button { navigate(item) } label: {
+            VStack(spacing: 4) {
+                Image(systemName: icon).font(.title3).foregroundStyle(Theme.ink)
+                Text(title).appFont(.caption).foregroundStyle(Theme.secondaryInk).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .frame(maxWidth: .infinity, minHeight: 58)
+            .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.primary.opacity(active ? 0.12 : 0.05)))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private func sectionLabel(_ title: LocalizedStringKey) -> some View {
+        Text(title)
+            .appFont(.subheadline)
+            .foregroundStyle(Theme.tertiaryInk)
+            .padding(.horizontal, 20)
+            .padding(.top, 8).padding(.bottom, 6)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    @ViewBuilder private var recentNotesList: some View {
+        sectionLabel("最近打开")
+        let list = recentNotes
+        if list.isEmpty {
+            Text("打开过的笔记会列在这里")
+                .appFont(.footnote).foregroundStyle(Theme.tertiaryInk)
+                .padding(.horizontal, 20)
+        }
+        ForEach(list, id: \.self) { p in
+            let active = selection == .notes && notes.visiblePath.map { NotePaths.key($0) == NotePaths.key(p) } == true
+            recentButton(title: NotePaths.baseName(p), icon: "doc.text", active: active, running: false, unread: false) { openNote(p) }
+        }
+    }
+
+    @ViewBuilder private var recentConversationsList: some View {
+        sectionLabel("最近")
+        let list = recentConversations
+        if list.isEmpty {
+            Text("还没有对话")
+                .appFont(.footnote).foregroundStyle(Theme.tertiaryInk)
+                .padding(.horizontal, 20)
+        }
+        ForEach(list) { c in
+            let active = selection == .chats && store.visibleConversationID == c.id
+            recentButton(title: c.title.isEmpty ? String(localized: "新对话") : c.title, icon: "bubble.left", active: active,
+                         running: runner.isBusy(in: c.id), unread: watch.unread.contains(c.id)) {
+                navigate(.chats)
+                store.openConversationID = c.id
+            }
+        }
     }
 
     /// 「新建」菜单：对话、页面、待办或日程（助理判断是哪种）
@@ -1598,20 +1662,8 @@ private struct PhoneMainMenu: View {
         }
     }
 
-    @ViewBuilder private func topRow(_ item: SidebarItem) -> some View {
-        switch item {
-        case .chats:
-            row("助理", icon: "bubble.left.and.bubble.right", item: .chats,
-                badge: runner.busyConversationIDs.count) { store.showConversationList = true; navigate(.chats) }
-        case .notes: row("知识库", icon: "note.text", item: .notes) { notes.showRoot = true; navigate(.notes) }
-        case .plan: row("计划", icon: "calendar.badge.checkmark", item: .plan) { navigate(.plan) }
-        default: row("翻译", icon: "character.bubble", item: .translate) { navigate(.translate) }
-        }
-    }
-
-    private func row(_ title: LocalizedStringKey, icon: String, item: SidebarItem, badge: Int = 0, action: @escaping () -> Void) -> some View {
-        let active = selection == item
-        return Button(action: action) {
+    private func row(_ title: LocalizedStringKey, icon: String, active: Bool, badge: Int = 0, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
             HStack(spacing: 14) {
                 Image(systemName: icon)
                     .font(.title3)
@@ -1632,21 +1684,6 @@ private struct PhoneMainMenu: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(active ? .isSelected : [])
-    }
-
-    @ViewBuilder private func recentRow(_ r: Recent) -> some View {
-        switch r {
-        case .conversation(let c):
-            let active = selection == .chats && store.visibleConversationID == c.id
-            recentButton(title: c.title.isEmpty ? String(localized: "新对话") : c.title, icon: "bubble.left", active: active,
-                         running: runner.isBusy(in: c.id), unread: watch.unread.contains(c.id)) {
-                navigate(.chats)
-                store.openConversationID = c.id
-            }
-        case .note(let p, _):
-            let active = selection == .notes && notes.visiblePath.map { NotePaths.key($0) == NotePaths.key(p) } == true
-            recentButton(title: NotePaths.baseName(p), icon: "doc.text", active: active, running: false, unread: false) { openNote(p) }
-        }
     }
 
     private func recentButton(title: String, icon: String, active: Bool, running: Bool, unread: Bool, action: @escaping () -> Void) -> some View {
