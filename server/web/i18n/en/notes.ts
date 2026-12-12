@@ -5,6 +5,8 @@ export const notes: Record<string, string> = {
   "结束听写（Esc）": "Stop dictation (Esc)",
   "听写：从光标处开始，说的话转成文字插进来": "Dictate: speech is transcribed and inserted at the cursor",
   "听写中 {time}…": "Dictating {time}…",
+  "实时识别出错：{error}": "Real-time recognition failed: {error}",
+  "识别服务断开了": "The speech recognition service disconnected",
   // Page types and default template names (shown as card / badge labels; the stored value stays Chinese)
   "手帐": "Journal",
   "日记": "Daily note",

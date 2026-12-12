@@ -26,6 +26,7 @@ export interface AssistDeps {
 // MARK: 翻译
 
 import { TRANSLATE_LANGUAGES } from "./protocol";
+import type { StreamTarget } from "./speech-stream";
 export { TRANSLATE_LANGUAGES };
 
 /// 给模型看的目标语言名。auto：中文译成英文，其他语言译成简体中文
@@ -263,6 +264,26 @@ export async function transcribe(deps: AssistDeps, audio: Uint8Array, contentTyp
     const obj = await sendJSON(`${base}/audio/transcriptions`, { method: "POST", headers, body: form, signal: timeout });
     return String(obj.text ?? "");
   });
+}
+
+/// 实时识别（见 speech-stream.ts）的连接参数：OpenAI 兼容转写服务的 {Base URL}/realtime（vLLM 的实时接口）
+export async function speechStreamTarget(deps: AssistDeps, serviceId: string | null): Promise<StreamTarget> {
+  const config = deps.config();
+  const cfg = speechService(config, serviceId);
+  if (cfg.kind !== "openaiTranscription") throw new AssistError("这个识别服务没有实时接口", 409);
+  const key = await RetrievalHTTP.key(cfg, config, deps.secret);
+  const headers = new Headers();
+  applyHeaderLines(headers, cfg.extraHeaders);
+  if (key) headers.set("authorization", `Bearer ${key}`);
+  const base = baseOf(cfg, "https://api.openai.com/v1").replace(/\/audio\/transcriptions$/, "").replace(/\/+$/, "");
+  return {
+    key: `${base}|${cfg.model}|${key ? "k" : ""}`,
+    url: `${base}/realtime`,
+    headers,
+    model: cfg.model || "whisper-1",
+    language: cfg.language || null,
+    prompt: hintPrompt(deps.speechHints()),
+  };
 }
 
 function extFor(type: string): string {
