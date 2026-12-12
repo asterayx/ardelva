@@ -335,3 +335,4 @@
 "正在导入「%@」…" = "Importing “%@”…";
 "导入了 %lld 篇笔记、%lld 个文件，跳过 %lld 个" = "Imported %lld notes and %lld files, skipped %lld";
 "导入了 %lld 篇笔记、%lld 个文件" = "Imported %lld notes and %lld files";
+"录音助手在录：我 + 对方" = "Ardelva Recorder is recording: Me + Others";

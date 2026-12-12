@@ -83,6 +83,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, UNUserNotificationCent
         return .terminateNow
     }
 
+    /// Ardelva App 交过来的录音（ardelva-recorder://record、stop），见 AppHandoff
+    func application(_ application: NSApplication, open urls: [URL]) {
+        Task { @MainActor in for u in urls { await AppHandoff.handle(u) } }
+    }
+
     // 「检测到会议」通知上点了「开始录音」
     func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
                                 withCompletionHandler completionHandler: @escaping () -> Void) {

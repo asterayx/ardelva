@@ -68,6 +68,8 @@ struct ArdelvaApp: App {
                 .onOpenURL { url in
                     if url.host == "inbox" { runner.importInbox() }
                     if url.host == "translate" { store.selectedTab = .translate }
+                    // Mac：录音助手回话（交给它录音开始了、开始不了、停了）
+                    if url.host == "recorder" { MeetingRecorder.shared.handleHelperURL(url) }
                 }
         }
     }

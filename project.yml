@@ -151,6 +151,9 @@ targets:
           - CFBundleURLName: com.ardelva.app
             CFBundleURLSchemes:
               - ardelva
+        # Mac 上点录音时先看装没装录音助手（canOpenURL）
+        LSApplicationQueriesSchemes:
+          - ardelva-recorder
         NSCalendarsFullAccessUsageDescription: 助理需要读取和创建日历事件来帮你安排日程。
         NSRemindersFullAccessUsageDescription: 助理需要读取和创建提醒事项来帮你管理待办。
         NSMicrophoneUsageDescription: 用于语音输入和会议录音，把说的话转成文字。
@@ -255,6 +258,11 @@ targets:
       path: Mac/Info.plist
       properties:
         CFBundleDisplayName: Ardelva 录音助手
+        # Mac 上的 Ardelva App 点录音时交给录音助手（见 Mac/AppHandoff.swift）
+        CFBundleURLTypes:
+          - CFBundleURLName: com.ardelva.recorder
+            CFBundleURLSchemes:
+              - ardelva-recorder
         # 只在菜单栏，不进程序坞
         LSUIElement: true
         LSApplicationCategoryType: public.app-category.productivity

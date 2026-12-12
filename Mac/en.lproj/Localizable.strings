@@ -684,6 +684,10 @@
 "录音、导入转写后可以「整理笔记」" = "Record or import a transcript, then \"Tidy up notes\"";
 "录音中 · %@" = "Recording · %@";
 "录音保留" = "Keep recordings";
+"录音助手在录：我 + 对方" = "Ardelva Recorder is recording: Me + Others";
+"录音助手正在录另一场会议" = "Ardelva Recorder is recording another meeting";
+"录音助手没有登录" = "Ardelva Recorder isn't signed in";
+"录音助手登录的账号里找不到这场会议" = "This meeting isn't in the account Ardelva Recorder is signed in to";
 "录音启动失败" = "Couldn't start recording";
 "录音被打断了" = "Recording was interrupted";
 "录音被打断了 · %@" = "Recording interrupted · %@";
