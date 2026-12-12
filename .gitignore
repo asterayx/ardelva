@@ -1,4 +1,6 @@
 # Xcode / XcodeGen
+# 本机的开发团队（见 Local.xcconfig.example）
+Local.xcconfig
 *.xcodeproj
 *.xcworkspace
 xcuserdata/

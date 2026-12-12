@@ -16,6 +16,11 @@ packages:
     url: https://github.com/mgriebling/SwiftMath
     exactVersion: 1.8.0
 
+# 本机签名：开发团队写在 Local.xcconfig（不提交，见 Local.xcconfig.example），重新生成工程后不用再选 Team
+configFiles:
+  Debug: Signing.xcconfig
+  Release: Signing.xcconfig
+
 settings:
   base:
     SWIFT_VERSION: "5.0"
