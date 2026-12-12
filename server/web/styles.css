@@ -2158,3 +2158,7 @@ button.dt-chip { cursor: pointer; }
   .dt-sug-hint { display: none; }
   .dt-change-name { width: 72px; }
 }
+
+/* 听写（notes/dictation.ts）：编辑栏上的按钮听写中变红；插入处的占位 */
+.format-bar .dictate-on { color: var(--danger); }
+.note-editor .cm-dictating { background: var(--danger-soft); }

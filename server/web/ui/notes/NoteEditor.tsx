@@ -18,6 +18,7 @@ import { headingSpec, linkSpec, toggleMarkSpec } from "./format";
 import { insertCode, insertTable, slashSource } from "./slash";
 import { selectionBar } from "./selectionBar";
 import { uploadField, uploadFiles } from "./uploads";
+import { dictationField } from "./dictation";
 import { onPrefsChange, prefs } from "../../lib/prefs";
 import { listExtensions, toggleListCommand } from "./listCommands";
 import type { ListKind } from "../../../src/notes/lists";
@@ -416,6 +417,7 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
         search({ top: true }),
         placeholder(tr("开始写… 输入「/」插入标题、表格等，[[ 链接其他笔记，# 加标签；⌘J 或「@ai 指令」让 AI 帮你改")),
         uploadField,
+        dictationField,
         ...(selectionToolbar ? [selectionBar((v) => cb.current.onAI?.(v))] : []),
         livePreview({
           reveal: () => prefs.reveal,

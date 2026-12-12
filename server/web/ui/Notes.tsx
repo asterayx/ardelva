@@ -10,7 +10,7 @@ import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, FileUp, FolderPlus, History, FolderTree,
   Link2, Pencil, BookOpen, Search, Trash2, Download, Hash, X,
   ListTree, Command as CommandIcon, SquarePen, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput, RotateCcw, FileDown, Loader2,
-  RefreshCw, Smile,
+  RefreshCw, Smile, Mic, Square,
 } from "lucide-react";
 import { pinMenuItem, usePins } from "../lib/pins";
 import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, openAttachment, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
@@ -23,6 +23,8 @@ import { bodyRange, readingSelect } from "./notes/readingSelect";
 import { undo } from "@codemirror/commands";
 import { anchorLabel, captureAnchor, placeText, resolveAnchor, unwrapAnswer, type NoteAnchor } from "../lib/noteAnchor";
 import { MeetingBar, RecordingPill } from "./notes/Meeting";
+import { Dictation } from "./notes/dictation";
+import { voiceSupported } from "../lib/voice";
 import { ConflictBar } from "./notes/ConflictMerge";
 import { compactDiff, lineDiff } from "../lib/linediff";
 import { MeetingsAPI, meetingOfNote, useMeetings } from "../lib/meetings";
@@ -157,6 +159,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     const t = pagesIdx.pages.find((p) => p.id === note?.id)?.type;
     return t ? pagesIdx.types.find((x) => x.type === t) ?? null : null;
   }, [pagesIdx.pages, pagesIdx.types, note?.id]);
+  /// 会议类型的页面（从会议模板新建的等）：有录音条，没有听写
+  const isMeetingPage = pageType?.type === "会议" || pageType?.type === "Meeting";
   const toggleAgent = () => setAgentOpen((v) => { localStorage.setItem(AGENT_KEY, v ? "0" : "1"); return !v; });
   /// 点 ✨（⌘J，或单独一行写「@ai 指令」回车）：打开助理侧栏，记下选中的文字或光标位置，回答写回这里
   const [anchor, setAnchor] = useState<NoteAnchor | null>(null);
@@ -442,7 +446,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           { id: "agent", label: t("助理（问这篇、写到选中处或光标处、存成新笔记）"), hint: keys("⌘J"), icon: <Sparkles size={15} />, run: () => setTimeout(() => openAgent(), 0) },
           { id: "agent-close", label: t("打开 / 关闭助理侧栏"), hint: keys("⌘L"), icon: <Sparkles size={15} />, run: toggleAgent },
           { id: "due", label: t("设置到期日（光标所在的待办）"), icon: <CalendarClock size={15} />, run: () => setTimeout(() => { const b = document.querySelector<HTMLElement>(".format-bar .due-btn"); if (b) editor.current?.setDue(b); }, 0) },
-          ...(!meetingOfNote(meetings, note.id) ? [{ id: "meeting", label: t("开始会议记录（录音、转写、整理笔记）"), icon: <NotebookPen size={15} />, run: () => void act(() => MeetingsAPI.open({ noteId: note.id })) }] : []),
+          // 只在会议类型的页面上开会议记录：普通笔记录音会被整理成会议纪要，普通笔记用编辑栏上的听写
+          ...(isMeetingPage && !meetingOfNote(meetings, note.id) ? [{ id: "meeting", label: t("开始会议记录（录音、转写、整理笔记）"), icon: <NotebookPen size={15} />, run: () => void act(() => MeetingsAPI.open({ noteId: note.id })) }] : []),
           { id: "template", label: t("插入模板"), icon: <LayoutTemplate size={15} />, run: () => setPicker(true) },
           { id: "props", label: t("添加属性"), icon: <Hash size={15} />, run: () => {
             const v = editor.current?.view;
@@ -554,9 +559,11 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           {saveState.s === "error" && saveState.msg && <div className="notes-error">{saveState.msg}</div>}
           {note && note.kind === "md" ? (
             <>
-              {!reading && <FormatBar get={() => editor.current} onAI={() => openAgent()} onAttach={() => pickFile((f) => editor.current?.upload([f]))} />}
+              {/* 听写只在不是会议的笔记上有（会议笔记用上面的录音条，录音转写进转写稿） */}
+              {!reading && <FormatBar key={note.id} get={() => editor.current} onAI={() => openAgent()} onAttach={() => pickFile((f) => editor.current?.upload([f]))}
+                onError={setError} dictate={!isMeetingPage && !meetingOfNote(meetings, note.id)} />}
               <ConflictBar note={note} editor={() => editor.current} />
-              <MeetingBar key={note.id} note={note} editor={() => editor.current} onError={setError} meetingPage={pageType?.type === "会议" || pageType?.type === "Meeting"} />
+              <MeetingBar key={note.id} note={note} editor={() => editor.current} onError={setError} meetingPage={isMeetingPage} />
               <div className="notes-body">
               <div className="notes-scroll">
                 <div className="notes-page">
@@ -661,8 +668,32 @@ function SaveBadge({ state }: { state: { s: SaveState; msg?: string } }) {
 }
 
 /// 编辑栏：按钮在 notes/tools.ts（App 键盘上方的工具栏也用那一份）。左边一组，右边撤销 / 助理 / 重做；缩进两个只在触屏上有
-function FormatBar({ get, onAttach, onAI }: { get: () => EditorHandle | null; onAttach: () => void; onAI: () => void }) {
+function FormatBar({ get, onAttach, onAI, onError, dictate }: {
+  get: () => EditorHandle | null; onAttach: () => void; onAI: () => void;
+  onError: (msg: string | null) => void;
+  /// 显示听写按钮（不是会议的笔记）
+  dictate?: boolean;
+}) {
   const tools = useMemo(formatTools, []);
+  const [dict, setDict] = useState<Dictation | null>(null);
+  // 换笔记、关掉编辑栏时停掉；Esc 结束
+  useEffect(() => () => dict?.cancel(), [dict]);
+  useEffect(() => {
+    if (!dict) return;
+    const key = (e: KeyboardEvent) => { if (e.key === "Escape") dict.stop(); };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [dict]);
+  const toggleDictation = async () => {
+    if (dict) { dict.stop(); return; }
+    const view = get()?.view;
+    if (!view) return;
+    onError(null);
+    const d: Dictation = new Dictation(view, (msg) => onError(msg), () => setDict((cur) => (cur === d ? null : cur)));
+    try { await d.start(); } catch (e) { onError(errorText(e)); return; }
+    view.focus();
+    setDict(d);
+  };
   const run = (tool: Tool | ToolMenuItem, anchor?: HTMLElement) => { const h = get(); if (h) tool.run?.({ h, anchor, attach: onAttach, ai: onAI }); };
   const group = (g: Tool["group"]) => {
     const list = tools.filter((x) => x.group === g);
@@ -675,7 +706,15 @@ function FormatBar({ get, onAttach, onAI }: { get: () => EditorHandle | null; on
       </div>
     );
   };
-  return <div className="format-bar">{group("main")}{group("hist")}</div>;
+  const dictButton = dictate && voiceSupported() && (
+    <div className="fb-group" style={{ "--n": 1 } as CSSProperties}>
+      <button className={`icon-btn sm ${dict ? "dictate-on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => void toggleDictation()}
+        title={dict ? t("结束听写（Esc）") : t("听写：从光标处开始，说的话转成文字插进来")} aria-label={dict ? t("结束听写") : t("听写")}>
+        {dict ? <Square size={13} fill="currentColor" /> : <Mic size={15} />}
+      </button>
+    </div>
+  );
+  return <div className="format-bar">{group("main")}{dictButton}{group("hist")}</div>;
 }
 
 /// 编辑栏上点了弹出小菜单的按钮（标题：正文 / 一到三级标题）

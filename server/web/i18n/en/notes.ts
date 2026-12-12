@@ -1,5 +1,10 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const notes: Record<string, string> = {
+  "听写": "Dictate",
+  "结束听写": "Stop dictation",
+  "结束听写（Esc）": "Stop dictation (Esc)",
+  "听写：从光标处开始，说的话转成文字插进来": "Dictate: speech is transcribed and inserted at the cursor",
+  "听写中 {time}…": "Dictating {time}…",
   // Page types and default template names (shown as card / badge labels; the stored value stays Chinese)
   "手帐": "Journal",
   "日记": "Daily note",
