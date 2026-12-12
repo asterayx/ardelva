@@ -19,7 +19,7 @@ function fakeBucket(): R2Bucket {
   } as unknown as R2Bucket;
 }
 
-type Complete = (system: string, user: string) => string;
+type Complete = (system: string, user: string) => string | Promise<string>;
 
 /// 假的提炼：把这一节原文里「- 」开头的行（去掉括号里的日期来源）当作条目
 const fakeDerive = (user: string) => {
@@ -268,14 +268,18 @@ test("笔记删除：缓存全部删除；从回收站恢复：重新提炼", as
 test("提炼期间页面又改了：结果不算，保持过期", async () => {
   const h = harness();
   const note = await savePage(h, "客户/华东机械.md", ORG);
-  h.complete = (s, u) => {
+  let saved = false;
+  h.complete = async (s, u) => {
     if (s !== deriveSystem) return '{"operations":[]}';
-    // 模拟提炼时用户又保存了一次
-    void h.notes.saveMd({ id: note.id, path: note.path, baseRev: h.notes.find({ id: note.id })!.rev, content: ORG + "\n补充\n" }, "Mac");
+    // 在第二节模型响应返回前完成保存，不依赖两次异步哈希的执行顺序。
+    if (u.includes("小节：联系人")) {
+      await savePage(h, note.path, ORG + "\n补充\n");
+      saved = true;
+    }
     return fakeDerive(u);
   };
   await h.svc.deriveNote(note.id, true);
-  // 第一节提炼完时保存还没落地；第二节发现版本变了，不写，等下一次
+  assert.ok(saved);
   assert.ok(!knowledge(h).some((m) => m.source!.anchor === "联系人"));
   assert.ok(h.svc.nextDueAt() != null);
 });

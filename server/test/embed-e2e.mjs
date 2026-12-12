@@ -399,9 +399,10 @@ await test("编辑器：听写期间改过正文，停止时不整段替换，�
   const { e, tidied, open, speak } = await startDictation();
   await e.call("speechSocket", open.id, "close");
   await speak(20);
-  await waitFor(async () => /^开头。第\d+段结尾/.test(await e.call("cmd", "text")), "到时间没有写正文");
-  // 用户在听写写进去的正文中间改了字
-  const at = (await e.call("cmd", "text")).indexOf("段");
+  await waitFor(async () => /^开头。第\d+段/.test(await e.call("cmd", "text")), "到时间没有写正文");
+  // 在第一段中间改字。慢机器上说话和停止之间可能触发额外的定时写入。
+  const beforeEdit = await e.call("cmd", "text");
+  const at = beforeEdit.indexOf("段");
   await e.call("cmd", "cursor", at);
   await e.page.keyboard.insertText("改");
   await speak(5);
@@ -410,7 +411,12 @@ await test("编辑器：听写期间改过正文，停止时不整段替换，�
   await e.wait("dictating", (m) => m.on === false && !m.busy, { from: stopAt });
   assert.equal(tidied.length, 0);
   const text = await e.call("cmd", "text");
-  assert.match(text, /^开头。第\d+改段第\d+段结尾/, text);
+  assert.match(text.trimEnd(), /^开头。第\d+改段(?:第\d+段)+结尾$/, text);
+  const edited = beforeEdit.slice(0, at) + "改" + beforeEdit.slice(at);
+  assert.ok(text.startsWith(edited.slice(0, edited.indexOf("结尾"))), text);
+  // 灰字预览也会占用识别序号，正文允许跳号，但不能重复或倒序。
+  const seq = [...text.matchAll(/第(\d+)/g)].map(m => Number(m[1]));
+  assert.ok(seq.every((n, i) => !i || n > seq[i - 1]), text);
   assert.deepEqual(e.errors, []);
   await e.close();
 });
