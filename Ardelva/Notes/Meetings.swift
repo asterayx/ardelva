@@ -434,6 +434,7 @@ final class MeetingUploader {
     }()
     /// 已经交给系统在传的文件名
     @ObservationIgnored private var inFlight: Set<String> = []
+    @ObservationIgnored private var sessionMade = false
     @ObservationIgnored private var scanning = false
     @ObservationIgnored private var failures = 0
     @ObservationIgnored private var retryTask: Task<Void, Never>?
@@ -466,6 +467,7 @@ final class MeetingUploader {
     /// 系统在后台传完后唤醒 App（AppDelegate 转过来）：接上同一个后台会话，处理完事件后调用 completion
     func handleBackgroundEvents(_ completion: @escaping () -> Void) {
         backgroundCompletion = completion
+        sessionMade = true
         _ = session
     }
 
@@ -478,6 +480,10 @@ final class MeetingUploader {
     /// 有网、App 回到前台、录完一段时调用：还没交给系统的段都交出去
     func kick() {
         guard !scanning else { return }
+        // 没有要传的就不建后台上传的 URLSession（第一次建要加载系统组件，在主线程上会卡一两秒）；
+        // 队列里有文件（包括系统在后台传着、还没回来删的）才需要它
+        guard sessionMade || !items().isEmpty else { pending = 0; return }
+        sessionMade = true
         scanning = true
         session.getAllTasks { tasks in
             let busy = Set(tasks.filter { $0.state == .running || $0.state == .suspended }.compactMap(\.taskDescription))
