@@ -43,8 +43,20 @@ enum CloudBridge {
             }
         }
         #endif
+        #if DEBUG
+        let metrics: URLSessionTaskDelegate? = path.hasPrefix("/speech/") ? NetworkLog(label: path) : nil
+        #else
+        let metrics: URLSessionTaskDelegate? = nil
+        #endif
         do {
-            let out = try await api.raw(method, path, body: data, contentType: type, timeout: 120)
+            let out: Data
+            do {
+                out = try await api.raw(method, path, body: data, contentType: type, timeout: 120, delegate: metrics)
+            } catch let e as URLError where e.code == .networkConnectionLost && path.hasPrefix("/speech/") {
+                // 复用的连接已经断了（日志里常见：HTTP/3 连接在空闲时断掉，上传写到 512 KB 就卡住）。
+                // 系统这时已经换一条连接，马上重试一次（识别请求重复发没有副作用）
+                out = try await api.raw(method, path, body: data, contentType: type, timeout: 120, delegate: metrics)
+            }
             if let text = String(data: out, encoding: .utf8) { return Reply(status: 200, body: text) }
             return Reply(status: 200, body: out.base64EncodedString(), base64: true)
         } catch CloudError.http(let code, let msg) {
@@ -98,3 +110,20 @@ enum CloudBridge {
         return String(decoding: data, as: UTF8.self)
     }
 }
+
+#if DEBUG
+/// 调试日志：识别请求实际走的协议（h3 = HTTP/3、h2）、是否复用连接、是否经过代理，用来查上传中断
+final class NetworkLog: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
+    let label: String
+    init(label: String) { self.label = label }
+    func urlSession(_ session: URLSession, task: URLSessionTask, didFinishCollecting metrics: URLSessionTaskMetrics) {
+        for t in metrics.transactionMetrics {
+            let start = t.fetchStartDate ?? metrics.taskInterval.start
+            let took = (t.responseEndDate ?? Date()).timeIntervalSince(start)
+            print("[Ardelva 网络] \(label) 协议 \(t.networkProtocolName ?? "?") 复用连接 \(t.isReusedConnection) 代理 \(t.isProxyConnection) "
+                + "发出 \(t.countOfRequestBodyBytesSent) 字节 收到 \(t.countOfResponseBodyBytesReceived) 字节 用了 \(String(format: "%.1f", took)) 秒"
+                + (t.response == nil ? "（没有回应）" : ""))
+        }
+    }
+}
+#endif

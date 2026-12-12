@@ -269,29 +269,38 @@ await test("编辑器：听写（App 录音，灰字回显，定时写正文，�
   await e.close();
 });
 
-await test("编辑器：听写的灰字来自实时识别（App 转发），写进正文的部分从灰字里去掉", async () => {
-  const { e, heard, tidied, open, speak, gray } = await startDictation({ refreshMs: 2500 });
+await test("编辑器：听写的灰字来自实时识别（App 转发），出字前先用回显，写进正文的部分从灰字里去掉", async () => {
+  // 识别服务一律答「第1段」（回显、定时写正文都是），整段识别答「全文」
+  let stopping = false;
+  const { e, heard, tidied, open, speak, gray } = await startDictation({
+    refreshMs: 3500, transcribe: () => ({ body: { text: stopping ? "全文" : "第1段" } }),
+  });
   await e.call("speechSocket", open.id, "open");
   await e.call("speechSocket", open.id, "message", JSON.stringify({ type: "ready" }));
   await speak(5);
   // 声音原样（PCM16）交给 App 发出去
   const sent = await e.wait("speechSend", (m) => m.id === open.id && m.b64);
   assert.equal(Buffer.from(sent.b64, "base64").length, 3200);
+  // 实时接口还没出字（要攒够一段）：灰字先用整段识别回显
+  await waitFor(async () => (await gray()) === "第1段", "实时接口出字前没有回显灰字");
   await e.call("speechSocket", open.id, "message", JSON.stringify({ type: "delta", text: "第1" }));
   await e.call("speechSocket", open.id, "message", JSON.stringify({ type: "delta", text: "段，后面" }));
   await waitFor(async () => (await gray()) === "第1段，后面", "实时识别的文字没有显示成灰字");
-  assert.equal(heard.length, 0, "有实时识别时不用整段识别回显");
+  // 出字以后不再回显：之后的识别只有定时写正文
+  const echoed = heard.length;
   // 到时间写正文（识别出「第1段」）：灰字里对上的部分去掉
   await speak(22);
   await waitFor(async () => /^开头。第1段结尾/.test(await e.call("cmd", "text")), "到时间没有写正文");
   await waitFor(async () => (await gray()) === "后面", "写进正文的部分没有从灰字里去掉");
+  assert.equal(heard.length, echoed + 1, "出字以后还在回显");
   // 停止：告诉实时接口说完了；整段重新识别、整理后替换
+  stopping = true;
   const stopAt = e.messages.length;
   await e.call("tool", "dictate");
   await e.wait("speechSend", (m) => m.id === open.id && m.text === JSON.stringify({ type: "end" }), { from: stopAt });
   await e.wait("dictating", (m) => m.on === false, { from: stopAt });
-  assert.equal(tidied.length, 1);
-  assert.match(await e.call("cmd", "text"), /^开头。整理：第2段结尾/);
+  assert.deepEqual(tidied, ["全文"]);
+  assert.match(await e.call("cmd", "text"), /^开头。整理：全文结尾/);
   assert.deepEqual(e.errors, []);
   await e.close();
 });

@@ -10,6 +10,7 @@
 // 灰字：
 // - 识别服务有实时接口（vLLM 部署的 Qwen3-ASR 等，见 server/src/speech-stream.ts）时，声音同时一路送过去，实时接口的文字就是灰字；
 //   已经写进正文的部分按文字对齐去掉（lib/livealign.ts）。实时接口断了只是灰字改用下面的回显。
+//   实时接口要攒够一段声音才出第一批字（vLLM 的 Qwen3-ASR 是 5 秒一段），出字之前灰字先用下面的回显，不空着。
 // - 没有实时接口时，把还没写进正文的声音反复送去整段识别（同时只有一个请求，回来了再发下一个，至少隔 1.2 秒），结果作为灰字。
 // 不用浏览器自带的语音识别：Chrome 的会把声音发给 Google，数据要留在用户自己选的服务里。
 import { StateEffect, StateField, type Extension } from "@codemirror/state";
@@ -215,6 +216,8 @@ export class Dictation {
   /// 灰字从哪来。probe：正在连实时接口；stream：实时接口；segments：整段识别回显
   private mode: "probe" | "stream" | "segments" = "segments";
   private ws: SpeechSocket | null = null;
+  /// 实时接口已经答应了（还没出字时灰字仍用回显）
+  private streamReady = false;
   private openStream: OpenSpeechStream;
   private outbox: ArrayBuffer[] = [];
   private endPending = false;
@@ -564,7 +567,7 @@ export class Dictation {
 
   private probeStream() {
     const ws = this.openStream((e) => this.onStream(e), () => this.onStreamClose());
-    setTimeout(() => { if (!this.ended && this.mode === "probe") this.fallback(); }, PROBE_MS);
+    setTimeout(() => { if (!this.ended && this.mode === "probe" && !this.streamReady) this.fallback(); }, PROBE_MS);
     ws.onopen = () => {
       for (const b of this.outbox) ws.send(b);
       this.outbox = [];
@@ -594,7 +597,8 @@ export class Dictation {
     if (this.ended) return;
     switch (e.type) {
       case "ready":
-        this.streaming();
+        // 答应了，但要等出了字才改用它的灰字（之前继续回显）
+        this.streamReady = true;
         break;
       case "delta":
         this.streaming();
