@@ -23,7 +23,7 @@ import { AttachmentError, processAttachment } from "./attach";
 import { renderPDF } from "./notes/pdf";
 import type { PdfExport } from "./notes/pdfexports";
 import { splitAudioInSandbox } from "./meetings/audio";
-import { AssistError, ask, complete, ndjsonStream, noteEdit, speak, speechStreamTarget, transcribe, translate, type AssistDeps } from "./assist";
+import { AssistError, ask, complete, ndjsonStream, noteEdit, speak, speechStreamTarget, tidyDictation, transcribe, translate, type AssistDeps } from "./assist";
 import { relaySpeech, type SocketLike } from "./speech-stream";
 import { safeFetch } from "./netguard";
 import { defaultSandboxGetter } from "./tools/sandbox";
@@ -977,6 +977,14 @@ export class UserAgent extends DurableObject<Env> {
     if (m === "POST" && path === "/notes/ai-edit") {
       const body = await req.json<Record<string, any>>().catch(() => ({}));
       return ndjsonStream(req.signal, (emit, signal) => noteEdit(this.assistDeps(), body, emit, signal), this.trError);
+    }
+    if (m === "POST" && path === "/speech/tidy") {
+      try {
+        return json({ text: await tidyDictation(this.assistDeps(), await req.json<Record<string, any>>().catch(() => ({})), req.signal) });
+      } catch (e) {
+        if (e instanceof AssistError) return fail(e.message, e.status);
+        return fail(e instanceof Error ? e.message : String(e), 502);
+      }
     }
     if (m === "POST" && (path === "/speech/transcribe" || path === "/tts")) {
       try {

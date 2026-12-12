@@ -1,17 +1,18 @@
-// 听写：从光标处开始，边说边在光标处显示识别出的文字（灰字，不写进原文），定稿的文字按顺序插进笔记。
+// 听写：从光标处开始，边说边显示灰字（预览，不写进原文），隔一阵把新说的写成正文，停止时整段重新识别、整理一遍。
 //
 // 声音来源是 16 kHz 单声道 PCM（PcmSource）：网页用浏览器的麦克风（micSource），App 由原生录音后交给内置网页（embed/editor.tsx）。
 //
-// 定稿一律用整段识别（POST /api/speech/transcribe，设置里选的识别服务）：
-// - 一句话一段：检测到停顿（约 0.7 秒）就切到下一段，一段最长 20 秒；
-// - 这一段结束后整段识别一次，按顺序插到开始时光标的位置（期间别处的编辑会映射过去），灰字换成正式文字。
-// 灰字（说话时的预览，不写进原文）：
+// 正文（POST /api/speech/transcribe，设置里选的识别服务）不按停顿切句（想事情时停很久也是一句）：
+// - 每 30 秒把上次之后新录的声音整段识别一次，接在这次听写的正文后面；切点放在 30 秒附近最安静的一刻，免得把一个字切成两半；
+// - 停止时把这次听写的全部录音重新识别（太长时在安静处分几块），再交给模型整理（POST /api/speech/tidy：去口头语、改识别错误、
+//   标点、分段），替换掉这次听写写进去的正文。替换时只换有出入的部分，换上的字有一道从左往右扫过的高亮。
+//   听写期间改过这段正文的，停止时不整段替换（免得冲掉修改），只把最后没写进去的部分接上。
+// 灰字：
 // - 识别服务有实时接口（vLLM 部署的 Qwen3-ASR 等，见 server/src/speech-stream.ts）时，声音同时一路送过去，实时接口的文字就是灰字；
-//   已经定稿的部分按文字对齐去掉（lib/livealign.ts），剩下的显示成灰字。实时接口断了只是没有灰字，改用下面的回显，定稿不受影响。
-// - 没有实时接口时，把这一段已经录到的部分反复送去整段识别（同时只有一个请求，回来了再发下一个，至少隔 1.2 秒），结果作为灰字。
-// 先连实时接口；服务器说没有（unavailable）或者连不上，就用整段识别回显。
+//   已经写进正文的部分按文字对齐去掉（lib/livealign.ts）。实时接口断了只是灰字改用下面的回显。
+// - 没有实时接口时，把还没写进正文的声音反复送去整段识别（同时只有一个请求，回来了再发下一个，至少隔 1.2 秒），结果作为灰字。
 // 不用浏览器自带的语音识别：Chrome 的会把声音发给 Google，数据要留在用户自己选的服务里。
-import { StateEffect, StateField } from "@codemirror/state";
+import { StateEffect, StateField, type Extension } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { t } from "../../lib/i18n";
 import { API, APIError } from "../../lib/api";
@@ -19,12 +20,12 @@ import { liveTail, trimAligned } from "../../lib/livealign";
 import { PcmCapture, STREAM_RATE, markStreamUnavailable, openSpeechStream, pcmWav, streamRecentlyUnavailable, streamWorthTrying,
   type OpenSpeechStream, type SpeechSocket, type StreamEvent } from "../../lib/speechstream";
 
-/// 一段最长
-const MAX_SEGMENT = STREAM_RATE * 20;
-/// 停顿这么久算一句说完
-const PAUSE_MS = 700;
-/// 一句至少这么长才按停顿切（太短的「嗯」并到下一句）
-const MIN_SEGMENT = STREAM_RATE * 1.2;
+/// 隔多久把新说的写成正文
+const REFRESH_MS = 30_000;
+/// 写正文的切点：在最后这么长里找最安静的一刻
+const CUT_SEARCH = STREAM_RATE * 2;
+/// 停止时整段识别，一次最多送这么长（识别服务一般限 25 MB），再长在安静处分块
+const MAX_CHUNK = STREAM_RATE * 300;
 /// 回显：两次识别至少隔这么久
 const INTERIM_EVERY_MS = 1200;
 /// 音量（均方根）高于这个算在说话
@@ -96,9 +97,10 @@ function peak(parts: Int16Array[]): number {
   return Math.sqrt(best) / 32768;
 }
 
-interface Mark { pos: number; status: string; text: string }
+/// 这次听写写进去的正文 [from, pos)、灰字和状态显示在 pos；edited：用户改过这段正文
+interface Mark { from: number; pos: number; status: string; text: string; edited: boolean }
 
-const setMark = StateEffect.define<Mark | null>({ map: (v, m) => (v ? { ...v, pos: m.mapPos(v.pos) } : v) });
+const setMark = StateEffect.define<Mark | null>({ map: (v, m) => (v ? { ...v, from: m.mapPos(v.from, -1), pos: m.mapPos(v.pos) } : v) });
 
 class MarkWidget extends WidgetType {
   constructor(readonly status: string, readonly text: string) { super(); }
@@ -121,10 +123,16 @@ class MarkWidget extends WidgetType {
   ignoreEvent() { return true; }
 }
 
-export const dictationField = StateField.define<Mark | null>({
+const markField = StateField.define<Mark | null>({
   create: () => null,
   update(v, tr) {
-    if (v) v = { ...v, pos: tr.changes.mapPos(v.pos, -1) };
+    if (v && tr.docChanged) {
+      // 别人（用户）改到了这次听写写进去的正文里
+      let edited = v.edited;
+      const { from, pos } = v;
+      if (!tr.isUserEvent("input.dictate")) tr.changes.iterChangedRanges((a, b) => { if (a < pos && b > from) edited = true; });
+      v = { ...v, from: tr.changes.mapPos(v.from, -1), pos: tr.changes.mapPos(v.pos, -1), edited };
+    }
     for (const e of tr.effects) if (e.is(setMark)) v = e.value;
     return v;
   },
@@ -132,22 +140,33 @@ export const dictationField = StateField.define<Mark | null>({
     v ? Decoration.set([Decoration.widget({ widget: new MarkWidget(v.status, v.text), side: -1 }).range(v.pos)]) : Decoration.none),
 });
 
+/// 刚换上的正文：一道从左往右扫过的高亮（CSS 动画），过一会儿去掉
+const setFlash = StateEffect.define<{ from: number; to: number } | null>();
+const flashMark = Decoration.mark({ class: "cm-dictate-new" });
+const flashField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(d, tr) {
+    d = d.map(tr.changes);
+    for (const e of tr.effects) if (e.is(setFlash)) d = e.value && e.value.to > e.value.from ? Decoration.set([flashMark.range(e.value.from, e.value.to)]) : Decoration.none;
+    return d;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+export const dictationField: Extension = [markField, flashField];
+
 /// 两段文字接在一起时要不要空格：两边都是拉丁字母或数字才加
 function joiner(before: string, text: string): string {
   return /[A-Za-z0-9.,!?;:]$/.test(before) && /^[A-Za-z0-9]/.test(text) ? " " : "";
 }
 
-interface Segment {
-  parts: Int16Array[];
-  samples: number;
-  /// 这一段里说过话
-  voiced: boolean;
-  /// 回显用：上次送去识别时有多少样本
-  sentSamples: number;
-  /// 回显或定稿的文字（还没插进笔记）
-  text: string;
-  /// 已经结束，等定稿
-  closed: boolean;
+/// 新旧两版前后一样的部分不动，只换中间
+function diffRange(a: string, b: string): { start: number; endA: number; endB: number } {
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let endA = a.length, endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) { endA--; endB--; }
+  return { start, endA, endB };
 }
 
 export interface DictationOptions {
@@ -157,45 +176,56 @@ export interface DictationOptions {
   stream?: boolean;
   /// 实时识别的连接（App 里由 App 转发；默认浏览器的 WebSocket）。给了就默认先试实时识别
   openStream?: OpenSpeechStream;
+  /// 隔多久写一次正文（测试用，默认 30 秒）
+  refreshMs?: number;
 }
 
 export class Dictation {
   private source: PcmSource;
   private tryStream: boolean;
+  private refreshMs: number;
   private loop: ReturnType<typeof setInterval> | null = null;
-  private segments: Segment[] = [];
-  private finals: Promise<void> = Promise.resolve();
+  /// 全部录音（[起点样本, 数据]）和一共多少样本
+  private audio: [number, Int16Array][] = [];
+  private samples = 0;
+  /// 已经写成正文的声音到哪（样本）
+  private written = 0;
+  private writing: Promise<void> | null = null;
+  private lastWrite = 0;
   private interimBusy = false;
   private lastInterim = 0;
   /// 上一次回显识别用了多久：识别服务慢时回显跟着放慢
   private interimTook = 0;
+  private voicedSince = false;
   /// 已经提示过的错误（同一个错误一次听写只提示一次）
   private shownErrors = new Set<string>();
-  private lastVoice = 0;
   private stopped = false;
   private ended = false;
   private startedAt = 0;
+  private tidying = false;
   /// 灰字从哪来。probe：正在连实时接口；stream：实时接口；segments：整段识别回显
   private mode: "probe" | "stream" | "segments" = "segments";
   private ws: SpeechSocket | null = null;
   private openStream: OpenSpeechStream;
   private outbox: ArrayBuffer[] = [];
   private endPending = false;
-  /// 实时接口给的全部文字、已经定稿插进去的全部文字（对齐用，前面对齐过的会去掉），灰字
+  /// 对齐用：实时接口给的文字、已经写进正文的文字（前面对齐过的会去掉）；灰字
   private rt = "";
   private fin = "";
   private live = "";
+  /// 回显的灰字是哪段声音的（写了正文以后作废）
+  private liveGen = 0;
 
   constructor(private view: EditorView, private onError: (msg: string) => void, private onEnd: () => void, opts: DictationOptions = {}) {
     this.source = opts.source ?? micSource();
     this.openStream = opts.openStream ?? openSpeechStream;
     this.tryStream = opts.stream ?? (opts.openStream ? !streamRecentlyUnavailable() : streamWorthTrying());
+    this.refreshMs = opts.refreshMs ?? REFRESH_MS;
   }
 
   get active() { return !this.stopped; }
 
   async start() {
-    this.begin();
     if (this.tryStream) this.mode = "probe";
     try {
       await this.source.start((pcm) => this.onPcm(pcm));
@@ -204,30 +234,28 @@ export class Dictation {
       this.ended = true;
       throw e;
     }
-    this.startedAt = Date.now();
-    this.view.dispatch({ effects: setMark.of({ pos: this.view.state.selection.main.head, status: this.status(), text: "" }) });
+    this.startedAt = this.lastWrite = Date.now();
+    const pos = this.view.state.selection.main.head;
+    this.view.dispatch({ effects: setMark.of({ from: pos, pos, status: this.status(), text: "", edited: false }) });
     if (this.tryStream) this.probeStream();
     this.loop = setInterval(() => this.tick(), 100);
   }
 
-  /// 结束：最后一句识别完再收起
+  /// 结束：没写进去的识别完，整段重新识别、整理后替换
   stop() {
     if (this.stopped) return;
     this.stopped = true;
     this.halt();
-    // 实时接口把最后不满一段的识别完（灰字），定稿照样等整段识别
+    // 实时接口把最后不满一段的识别完（灰字），正文照样等整段识别
     if (this.mode !== "segments") this.sendEnd();
-    this.close(this.current());
     this.refresh();
-    void this.drain().then(() => this.finish());
+    void this.wrapUp().finally(() => this.finish());
   }
 
-  /// 取消：丢掉还没插进去的
+  /// 取消：丢掉还没写进去的
   cancel() {
     this.stopped = true;
     this.halt();
-    this.dropSocket();
-    this.segments = [];
     this.finish();
   }
 
@@ -237,55 +265,45 @@ export class Dictation {
     this.loop = null;
   }
 
-  /// 等所有段定稿插完
-  private async drain() {
-    for (let i = 0; this.segments.length && i < 600; i++) {
-      await this.finals;
-      if (this.segments.length) await new Promise((r) => setTimeout(r, 50));
-    }
-  }
-
   private finish() {
     if (this.ended) return;
     this.ended = true;
     this.dropSocket();
-    if (this.view.dom.isConnected && this.view.state.field(dictationField, false)) this.view.dispatch({ effects: setMark.of(null) });
+    if (this.view.dom.isConnected && this.view.state.field(markField, false)) this.view.dispatch({ effects: setMark.of(null) });
     this.onEnd();
   }
 
-  private current(): Segment | undefined {
-    const s = this.segments.at(-1);
-    return s && !s.closed ? s : undefined;
+  private mark(): Mark | null {
+    return this.view.dom.isConnected ? this.view.state.field(markField, false) ?? null : null;
   }
 
   private status(): string {
+    if (this.tidying) return t("正在整理…");
     if (this.stopped) return t("正在识别…");
     const s = Math.floor((Date.now() - this.startedAt) / 1000);
     return t("听写中 {time}…", { time: `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` });
   }
 
-  /// 更新占位：还没插进去的文字（按顺序）+ 状态
+  /// 更新占位：灰字 + 状态
   private refresh() {
-    const m = this.view.state.field(dictationField, false);
-    if (!m || !this.view.dom.isConnected) return;
-    const text = this.segments.map((s) => s.text).filter(Boolean).join("") + this.live;
+    const m = this.mark();
+    if (!m) return;
     const status = this.status();
-    if (m.text === text && m.status === status) return;
-    this.view.dispatch({ effects: setMark.of({ pos: m.pos, status, text }) });
+    if (m.text === this.live && m.status === status) return;
+    this.view.dispatch({ effects: setMark.of({ ...m, status, text: this.live }) });
+  }
+
+  private setLive(text: string) {
+    if (text === this.live) return;
+    this.live = text;
+    this.refresh();
   }
 
   private onPcm(pcm: Int16Array) {
     if (this.ended || !pcm.length) return;
-    const now = Date.now();
-    const loud = rms(pcm) > VOICE_LEVEL;
-    if (loud) this.lastVoice = now;
-    // 定稿用的整段识别
-    const seg = this.current();
-    if (seg) {
-      seg.parts.push(pcm);
-      seg.samples += pcm.length;
-      if (loud) seg.voiced = true;
-    }
+    if (rms(pcm) > VOICE_LEVEL) this.voicedSince = true;
+    this.audio.push([this.samples, pcm]);
+    this.samples += pcm.length;
     // 灰字用的实时接口：声音原样发出去
     if (this.mode !== "segments") {
       const ws = this.ws;
@@ -296,11 +314,212 @@ export class Dictation {
   }
 
   private tick() {
-    this.segmentTick();
-    if (Date.now() % 1000 < 100) this.refresh();
+    const now = Date.now();
+    if (!this.stopped && !this.writing && now - this.lastWrite >= this.refreshMs) {
+      this.writing = this.writeNew().finally(() => { this.writing = null; });
+    }
+    if (this.mode !== "stream" && !this.stopped && this.voicedSince && this.interimDue(now) && this.samples - this.written >= STREAM_RATE / 2) {
+      void this.interim();
+    }
+    if (now % 1000 < 100) this.refresh();
   }
 
-  // MARK: 实时识别
+  private report(msg: string) {
+    if (this.shownErrors.has(msg)) return;
+    this.shownErrors.add(msg);
+    this.onError(msg);
+  }
+
+  // MARK: 录音
+
+  /// [from, to) 这段声音
+  private slice(from: number, to: number): Int16Array[] {
+    const out: Int16Array[] = [];
+    for (const [start, pcm] of this.audio) {
+      const end = start + pcm.length;
+      if (end <= from || start >= to) continue;
+      out.push(pcm.subarray(Math.max(0, from - start), Math.min(pcm.length, to - start)));
+    }
+    return out;
+  }
+
+  /// to 之前 CUT_SEARCH 里最安静的 50 毫秒的结尾（不早于 from）
+  private quietCut(from: number, to: number): number {
+    const lo = Math.max(from, to - CUT_SEARCH);
+    const win = STREAM_RATE / 20;
+    if (to - lo < win * 2) return to;
+    let best = to, bestLevel = Infinity, sum = 0, n = 0, pos = lo;
+    for (const part of this.slice(lo, to)) {
+      for (let i = 0; i < part.length; i++) {
+        sum += part[i] * part[i];
+        pos++;
+        if (++n === win) {
+          if (sum <= bestLevel) { bestLevel = sum; best = pos; }
+          sum = 0; n = 0;
+        }
+      }
+    }
+    return best;
+  }
+
+  /// 识别一段声音（全是安静的不送）
+  private async recognize(from: number, to: number): Promise<string> {
+    const parts = this.slice(from, to);
+    if (peak(parts) < SILENCE) return "";
+    return (await API.transcribe(pcmWav(parts))).text.trim();
+  }
+
+  private transcribeError(e: unknown) {
+    // 409：选中的识别服务只在设备上识别（Apple 系统识别），或者还没配置
+    this.report(e instanceof APIError && e.status === 409
+      ? t("{error}。听写需要服务器端的识别服务，请在 设置 > 外部服务 > 语音识别 里选一个", { error: e.message })
+      : e instanceof Error ? e.message : String(e));
+  }
+
+  // MARK: 正文
+
+  /// 每 30 秒：上次之后新录的声音识别出来接在正文后面
+  private async writeNew() {
+    this.lastWrite = Date.now();
+    const from = this.written;
+    const to = this.quietCut(from, this.samples);
+    if (to <= from) return;
+    let text: string;
+    try {
+      text = await this.recognize(from, to);
+    } catch (e) {
+      this.transcribeError(e);
+      return;
+    }
+    if (this.ended || this.stopped) return;
+    this.written = to;
+    this.append(text);
+  }
+
+  /// 高亮动画放完后去掉（免得重绘时又扫一遍）
+  private clearFlashLater() {
+    setTimeout(() => { if (this.view.dom.isConnected) this.view.dispatch({ effects: setFlash.of(null) }); }, 1300);
+  }
+
+  /// 接在这次听写的正文后面
+  private append(text: string) {
+    const m = this.mark();
+    if (!m || !text) { this.afterWrite(); return; }
+    const v = this.view;
+    const insert = joiner(v.state.sliceDoc(Math.max(0, m.pos - 1), m.pos), text) + text;
+    this.fin += insert;
+    const sel = v.state.selection.main;
+    const follow = sel.empty && sel.head === m.pos;
+    v.dispatch({
+      changes: { from: m.pos, insert },
+      ...(follow ? { selection: { anchor: m.pos + insert.length } } : {}),
+      effects: [setMark.of({ ...m, pos: m.pos + insert.length }), setFlash.of({ from: m.pos, to: m.pos + insert.length })],
+      userEvent: "input.dictate",
+      scrollIntoView: follow,
+    });
+    this.clearFlashLater();
+    this.afterWrite();
+  }
+
+  /// 写了正文：回显的灰字作废，实时接口的灰字去掉写进去的部分
+  private afterWrite() {
+    this.liveGen++;
+    this.voicedSince = this.samples > this.written;
+    if (this.mode === "stream") this.updateLive();
+    else this.setLive("");
+  }
+
+  /// 停止：整段重新识别、整理，替换这次听写的正文；用户改过正文时只把没写进去的接上
+  private async wrapUp() {
+    await this.writing;
+    const m = this.mark();
+    if (!m) return;
+    if (m.edited || this.samples === 0) {
+      try { this.written < this.samples && this.append(await this.recognize(this.written, this.samples)); } catch (e) { this.transcribeError(e); }
+      return;
+    }
+    let full = "";
+    try {
+      for (let from = 0; from < this.samples;) {
+        const to = this.samples - from > MAX_CHUNK ? this.quietCut(from, from + MAX_CHUNK) : this.samples;
+        const text = await this.recognize(from, to);
+        if (text) full += (full ? joiner(full, text) : "") + text;
+        from = to;
+      }
+    } catch (e) {
+      // 整段识别不了：至少把最后没写进去的接上
+      this.transcribeError(e);
+      try { this.written < this.samples && this.append(await this.recognize(this.written, this.samples)); } catch { /* 已经提示过 */ }
+      return;
+    }
+    if (!full) return;
+    this.tidying = true;
+    this.refresh();
+    let tidy = full;
+    try {
+      tidy = (await API.tidyDictation(full)).text.trim() || full;
+    } catch (e) {
+      this.report(t("听写没有整理：{error}", { error: e instanceof Error ? e.message : String(e) }));
+    }
+    this.replaceBody(tidy);
+  }
+
+  /// 整段替换这次听写写进去的正文（期间用户改过就不换）
+  private replaceBody(text: string) {
+    const m = this.mark();
+    if (!m || m.edited) return;
+    const v = this.view;
+    const old = v.state.sliceDoc(m.from, m.pos);
+    const next = joiner(v.state.sliceDoc(Math.max(0, m.from - 1), m.from), text) + text;
+    this.setLive("");
+    if (old === next) return;
+    const d = diffRange(old, next);
+    const sel = v.state.selection.main;
+    const follow = sel.empty && sel.head === m.pos;
+    const end = m.from + next.length;
+    v.dispatch({
+      changes: { from: m.from + d.start, to: m.from + d.endA, insert: next.slice(d.start, d.endB) },
+      ...(follow ? { selection: { anchor: end } } : {}),
+      effects: [setMark.of({ ...m, pos: end }), setFlash.of({ from: m.from + d.start, to: m.from + d.endB })],
+      userEvent: "input.dictate",
+      scrollIntoView: follow,
+    });
+    this.clearFlashLater();
+  }
+
+  // MARK: 灰字
+
+  /// 没有实时接口：把还没写进正文的声音送去识别，结果显示成灰字
+  private async interim() {
+    this.interimBusy = true;
+    this.voicedSince = false;
+    this.lastInterim = Date.now();
+    const sent = this.lastInterim;
+    const gen = this.liveGen;
+    try {
+      const text = await this.recognize(this.written, this.samples);
+      if (gen === this.liveGen && !this.ended && this.mode !== "stream" && text) this.setLive(text);
+    } catch {
+      // 回显失败不提示，等正文
+    } finally {
+      this.interimBusy = false;
+      this.lastInterim = Date.now();
+      this.interimTook = this.lastInterim - sent;
+    }
+  }
+
+  /// 可以发回显了吗：上一个回来了、隔得够久（识别服务慢时隔得更久）
+  private interimDue(now: number): boolean {
+    return !this.interimBusy && now - this.lastInterim >= Math.max(INTERIM_EVERY_MS, this.interimTook * 1.5);
+  }
+
+  /// 实时接口的灰字 = 它的文字里还没写进正文的部分
+  private updateLive() {
+    const t2 = trimAligned(this.fin, this.rt);
+    this.fin = t2.fin;
+    this.rt = t2.rt;
+    this.setLive(liveTail(this.fin, this.rt));
+  }
 
   private probeStream() {
     const ws = this.openStream((e) => this.onStream(e), () => this.onStreamClose());
@@ -338,7 +557,7 @@ export class Dictation {
         break;
       case "delta":
         this.streaming();
-        if (this.mode === "stream") { this.rt += e.text; this.updateLive(); }
+        if (this.mode === "stream" && !this.tidying) { this.rt += e.text; this.updateLive(); }
         break;
       case "done":
         break;
@@ -350,135 +569,24 @@ export class Dictation {
     }
   }
 
-  /// 实时接口断了：灰字改用整段识别回显（定稿不受影响，不用提示）
+  /// 实时接口断了：灰字改用整段识别回显（正文不受影响，不用提示）
   private onStreamClose() {
     if (!this.ended) this.fallback();
   }
 
-  /// 实时接口可以用：灰字改由它给（之前回显的灰字不要了，实时接口从头识别过）
+  /// 实时接口可以用：灰字改由它给
   private streaming() {
     if (this.mode !== "probe") return;
     this.mode = "stream";
-    for (const seg of this.segments) seg.text = "";
-    this.refresh();
+    this.liveGen++;
+    this.updateLive();
   }
 
   /// 没有实时接口（或断了）：灰字用整段识别回显
   private fallback() {
     if (this.mode === "segments") return;
     this.mode = "segments";
-    this.live = "";
     this.dropSocket();
-    this.refresh();
-  }
-
-  /// 灰字 = 实时接口的文字里还没定稿的部分
-  private updateLive() {
-    const t = trimAligned(this.fin, this.rt);
-    this.fin = t.fin;
-    this.rt = t.rt;
-    const live = liveTail(this.fin, this.rt);
-    if (live === this.live) return;
-    this.live = live;
-    this.refresh();
-  }
-
-  private report(msg: string) {
-    if (this.shownErrors.has(msg)) return;
-    this.shownErrors.add(msg);
-    this.onError(msg);
-  }
-
-  // MARK: 整段识别
-
-  private begin() {
-    this.segments.push({ parts: [], samples: 0, voiced: false, sentSamples: 0, text: "", closed: false });
-  }
-
-  private close(seg: Segment | undefined) {
-    if (!seg || seg.closed) return;
-    seg.closed = true;
-    this.finalize(seg);
-  }
-
-  private segmentTick() {
-    const seg = this.current();
-    if (!seg) return;
-    const now = Date.now();
-    // 一句说完（停顿）或者太长：切段
-    if (seg.samples >= MAX_SEGMENT || (seg.voiced && seg.samples >= MIN_SEGMENT && now - this.lastVoice >= PAUSE_MS)) {
-      this.close(seg);
-      if (!this.stopped) this.begin();
-    } else if (this.mode !== "stream" && seg.voiced && this.interimDue(now) && seg.samples > seg.sentSamples) {
-      void this.interim(seg);
-    }
-  }
-
-  /// 回显：把这一段已经录到的送去识别（结果只显示，不插入）
-  private async interim(seg: Segment) {
-    this.interimBusy = true;
-    this.lastInterim = Date.now();
-    const sent = this.lastInterim;
-    seg.sentSamples = seg.samples;
-    const parts = seg.parts.slice();
-    try {
-      if (peak(parts) < SILENCE) return;
-      const text = (await API.transcribe(pcmWav(parts))).text.trim();
-      // 定稿已经回来了、灰字改由实时接口给了，就不用回显
-      if (!seg.closed && text && this.mode !== "stream") { seg.text = text; this.refresh(); }
-    } catch {
-      // 回显失败不提示，等定稿
-    } finally {
-      this.interimBusy = false;
-      this.lastInterim = Date.now();
-      this.interimTook = this.lastInterim - sent;
-    }
-  }
-
-  /// 可以发回显了吗：上一个回来了、隔得够久（识别服务慢时隔得更久）
-  private interimDue(now: number): boolean {
-    return !this.interimBusy && now - this.lastInterim >= Math.max(INTERIM_EVERY_MS, this.interimTook * 1.5);
-  }
-
-  /// 一段结束：整段识别，按顺序插进笔记
-  private finalize(seg: Segment) {
-    const job = (async () => {
-      if (!seg.voiced || peak(seg.parts) < SILENCE) return "";
-      try {
-        return (await API.transcribe(pcmWav(seg.parts))).text.trim();
-      } catch (e) {
-        // 409：选中的识别服务只在设备上识别（Apple 系统识别），或者还没配置
-        this.report(e instanceof APIError && e.status === 409
-          ? t("{error}。听写需要服务器端的识别服务，请在 设置 > 外部服务 > 语音识别 里选一个", { error: e.message })
-          : e instanceof Error ? e.message : String(e));
-        return "";
-      }
-    })();
-    // 识别可以同时进行，插入按段的顺序
-    this.finals = this.finals.then(async () => {
-      const text = await job;
-      this.segments = this.segments.filter((s) => s !== seg);
-      if (text) { this.insert(text); this.fin += text; }
-      if (this.mode !== "segments") this.updateLive();
-      this.refresh();
-    });
-  }
-
-  private insert(text: string) {
-    const v = this.view;
-    const m = v.state.field(dictationField, false);
-    if (!m || !v.dom.isConnected) return;
-    text = text.trimStart();
-    if (!text) return;
-    const insert = joiner(v.state.sliceDoc(Math.max(0, m.pos - 1), m.pos), text) + text;
-    const sel = v.state.selection.main;
-    const follow = sel.empty && sel.head === m.pos;
-    v.dispatch({
-      changes: { from: m.pos, insert },
-      ...(follow ? { selection: { anchor: m.pos + insert.length } } : {}),
-      effects: setMark.of({ ...m, pos: m.pos + insert.length }),
-      userEvent: "input.dictate",
-      scrollIntoView: follow,
-    });
+    if (!this.stopped) { this.setLive(""); this.voicedSince = this.samples > this.written; }
   }
 }
