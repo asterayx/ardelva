@@ -194,10 +194,11 @@ final class MeetingRecorder {
 
     func isRecording(_ meetingID: String) -> Bool { state != .idle && self.meetingID == meetingID }
 
-    func start(_ m: CloudMeeting) async throws {
+    /// from：在哪篇笔记上点的录音（Mac 上交给录音助手时，录音助手里点「会议笔记」回到这篇）
+    func start(_ m: CloudMeeting, from notePath: String? = nil) async throws {
         if state == .recording || state == .helper { return }
         // Mac 上先交给录音助手（能分出「我 / 对方」）；没装、没登录同一个账号、开不了时 App 自己录
-        if Self.onMac, await startInHelper(m) { return }
+        if Self.onMac, await startInHelper(m, from: notePath ?? m.notePath) { return }
         guard await AVAudioApplication.requestRecordPermission() else {
             throw Failure(message: String(localized: "没有麦克风权限：请在「设置 > Ardelva」里允许使用麦克风"))
         }
@@ -262,9 +263,20 @@ final class MeetingRecorder {
 
     /// 打开 ardelva-recorder://record，等录音助手回话（ardelva://recorder?event=…，见 Mac/AppHandoff.swift）。
     /// 开始了返回 true；没装、回了失败、20 秒没回话返回 false
-    private func startInHelper(_ m: CloudMeeting) async -> Bool {
-        let t = Int64(Date().timeIntervalSince1970 * 1000)
-        guard let url = URL(string: "ardelva-recorder://record?meeting=\(m.id)&t=\(t)"), UIApplication.shared.canOpenURL(url) else { return false }
+    private func startInHelper(_ m: CloudMeeting, from notePath: String?) async -> Bool {
+        var c = URLComponents()
+        c.scheme = "ardelva-recorder"
+        c.host = "record"
+        c.queryItems = [URLQueryItem(name: "meeting", value: m.id), URLQueryItem(name: "t", value: String(Int64(Date().timeIntervalSince1970 * 1000)))]
+        // 录音助手里点「会议笔记」时回到这篇（ardelva://note?path=…）
+        if let notePath {
+            var back = URLComponents()
+            back.scheme = "ardelva"
+            back.host = "note"
+            back.queryItems = [URLQueryItem(name: "path", value: notePath)]
+            if let b = back.url?.absoluteString { c.queryItems?.append(URLQueryItem(name: "return", value: b)) }
+        }
+        guard let url = c.url, UIApplication.shared.canOpenURL(url) else { return false }
         helperWaiter?.done.resume(returning: false)
         let ok = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
             helperWaiter = (m.id, c)

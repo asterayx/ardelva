@@ -70,6 +70,10 @@ struct ArdelvaApp: App {
                     if url.host == "translate" { store.selectedTab = .translate }
                     // Mac：录音助手回话（交给它录音开始了、开始不了、停了）
                     if url.host == "recorder" { MeetingRecorder.shared.handleHelperURL(url) }
+                    // ardelva://note?path=… （Mac 录音助手里点「会议笔记」）
+                    if url.host == "note", let p = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "path" })?.value {
+                        CloudPush.shared.openNote(p)
+                    }
                 }
         }
     }

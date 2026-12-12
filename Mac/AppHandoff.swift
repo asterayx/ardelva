@@ -25,6 +25,13 @@ enum AppHandoff {
         switch url.host {
         case "record":
             let t = q.first { $0.name == "t" }?.value.flatMap(Double.init).map { Date(timeIntervalSince1970: $0 / 1000) } ?? Date()
+            // 从哪篇笔记交过来的：之后点「会议笔记」回到那篇（只认 App 的 ardelva:// 地址）
+            if let r = q.first(where: { $0.name == "return" })?.value, let u = URL(string: r), u.scheme == "ardelva", !id.isEmpty {
+                var all = UserDefaults.standard.dictionary(forKey: returnKey) as? [String: String] ?? [:]
+                all[id] = r
+                if all.count > 50 { all = Dictionary(uniqueKeysWithValues: all.suffix(50).map { ($0.key, $0.value) }) }
+                UserDefaults.standard.set(all, forKey: returnKey)
+            }
             await record(id, requestedAt: t)
         case "stop":
             if Recorder.shared.isRecording, Recorder.shared.meeting?.id == id { Recorder.shared.stop() }
@@ -60,6 +67,30 @@ enum AppHandoff {
         } else {
             reply("failed", id, reason: r.error ?? "")
         }
+    }
+
+    private static let returnKey = "handoffReturn"
+
+    // MARK: 打开会议笔记
+
+    /// 菜单里点「会议笔记」：App 交过来录的，回到当时点录音的那篇；否则装了 Ardelva App 就在 App 里打开会议笔记；都没有才开网页
+    static func openNote(_ m: Meeting) {
+        let saved = (UserDefaults.standard.dictionary(forKey: returnKey) as? [String: String])?[m.id].flatMap(URL.init(string:))
+        if let saved, appInstalled { NSWorkspace.shared.open(saved); return }
+        if let path = m.notePath, appInstalled {
+            var c = URLComponents()
+            c.scheme = "ardelva"
+            c.host = "note"
+            c.queryItems = [URLQueryItem(name: "path", value: path)]
+            if let u = c.url { NSWorkspace.shared.open(u); return }
+        }
+        if m.notePath != nil, let u = Account.shared.webURL("/notes/\(API.segment(m.noteId))") { NSWorkspace.shared.open(u) }
+    }
+
+    /// 这台 Mac 上装了 Ardelva App（能打开 ardelva:// 地址）
+    static var appInstalled: Bool {
+        guard let u = URL(string: "ardelva://note") else { return false }
+        return NSWorkspace.shared.urlForApplication(toOpen: u) != nil
     }
 
     /// 录音停了（Recorder.stopCapture 调用）：是 App 交过来的就告诉 App

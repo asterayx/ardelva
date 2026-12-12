@@ -325,7 +325,7 @@ struct MeetingBar: View {
 
     private func start() {
         Task {
-            do { try await rec.start(meeting) } catch { errorText = error.localizedDescription }
+            do { try await rec.start(meeting, from: path) } catch { errorText = error.localizedDescription }
         }
     }
 
