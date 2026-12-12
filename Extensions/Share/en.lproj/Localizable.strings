@@ -250,6 +250,7 @@
 "会把这个文件复制进笔记附件。" = "Copies this file into note attachments.";
 "会议" = "Meeting";
 "会议 %@" = "Meeting %@";
+"会议录音时显示实时字幕" = "Show live captions while recording meetings";
 "会议笔记" = "Meeting notes";
 "会议笔记不见了" = "The meeting notes are missing";
 "会议笔记还没同步下来，下拉刷新后再试" = "The meeting notes haven't synced yet. Pull to refresh and try again.";
@@ -562,6 +563,8 @@
 "定时任务需要开启云端模式。" = "Scheduled tasks require cloud mode.";
 "定时推送一条通知" = "Schedule a notification";
 "定期整理" = "Scheduled consolidation";
+"实时字幕用实时语音识别边录边显示最近说的话，只是方便看，转写稿照旧以逐段识别为准；会多占用识别服务。" = "Live captions use real-time speech recognition to show what was just said. They are only for reading along: the transcript still comes from segment-by-segment recognition. Uses more of your speech service.";
+"实时字幕：%@" = "Live captions: %@";
 "实时显示识别结果，无需 API Key。语言填地区代码，如 zh-CN、en-US，留空跟随系统。" = "Shows results live, no API key needed. Enter a locale code for the language, such as zh-CN or en-US; leave empty to follow the system.";
 "实时识别" = "Live transcription";
 "实时识别每隔几秒出一段灰字。越短出字越快，但错字、漏字会多一些" = "How often live transcription shows a new piece of preview text. Shorter is faster but has more wrong or missing words";

@@ -1,10 +1,14 @@
 // 会议笔记：接口（/api/meetings/*）和网页录音。
-// 录音每 30 秒切一段（每段是完整的音频文件），在浏览器里转成 16 kHz WAV 上传；服务器按顺序转写进转写稿。
+// 录音取 16 kHz PCM，在停顿处切段（15～30 秒，见 src/speech-cutter.ts，和 App、Mac 录音助手同一套），
+// 每段编码成 Ogg Opus 上传（浏览器不支持时用 WAV）；服务器按顺序转写进转写稿。设置里打开了实时字幕时边录边显示最近说的话（meetingCaptions.ts）。
 // 只录麦克风时整段算「现场」（不分说话人）；同时共享会议声音（标签页 / 屏幕的声音）时分两轨：麦克风是「我」，共享的声音是「对方」。
 // 上传失败的段留在内存队列里重试（关掉页面前会提醒）。
 import { create } from "zustand";
 import { api, ndjson, upload, type StreamHandlers } from "./api";
-import { toWavWithLevel } from "./voice";
+import { PcmCapture, pcmWav } from "./speechstream";
+import { encodeOggOpus } from "./oggopus";
+import { LiveCaptions } from "./meetingCaptions";
+import { SpeechCutter, pcmRms } from "../../src/speech-cutter";
 import { t } from "./i18n";
 
 export interface Meeting {
@@ -79,9 +83,10 @@ export const meetingOfNote = (list: Meeting[], noteId: string | undefined) =>
 
 // MARK: 录音
 
-const SEGMENT_MS = 30_000;
 /// 低于这个音量的整段不上传（静音）
 const SILENCE = 0.006;
+/// 切段时看音量的一帧：20 ms（16 kHz）
+const FRAME = 320;
 
 interface Pending { meetingId: string; track: Track; seq: number; at: number; duration: number; blob: Blob; tries: number }
 
@@ -96,67 +101,86 @@ interface RecorderState {
   queued: number;
   uploadError: string | null;
   error: string | null;
-  start: (m: Meeting, withSystem: boolean) => Promise<void>;
+  /// 实时字幕：最近说的一两句（没开为空）
+  caption: string;
+  start: (m: Meeting, withSystem: boolean, opts?: { captions?: boolean }) => Promise<void>;
   stop: () => Promise<void>;
 }
 
+/// 一路声音：取 PCM、每帧看音量决定在哪里切（SpeechCutter），切下的一段交给 emit
 class TrackRecorder {
-  private rec: MediaRecorder | null = null;
-  private segStart = 0;
-  private timer: ReturnType<typeof setInterval> | null = null;
-  private last: Promise<void> = Promise.resolve();
+  private cap: PcmCapture | null = null;
+  private cutter = new SpeechCutter();
+  private chunks: Int16Array[] = [];
+  private samples = 0;
+  private peak = 0;
+  private segAt = 0;
+  private rest = new Int16Array(0);
   seq = 0;
 
-  constructor(private stream: MediaStream, readonly track: Track, private emit: (blob: Blob, at: number, duration: number, seq: number) => void) {}
+  constructor(private ctx: AudioContext, private stream: MediaStream, readonly track: Track,
+    private emit: (chunks: Int16Array[], at: number, duration: number, seq: number, peak: number) => void,
+    private onLevel?: (level: number) => void) {}
 
   start() {
-    this.begin();
-    this.timer = setInterval(() => this.rotate(), SEGMENT_MS);
+    this.segAt = Date.now();
+    this.cap = new PcmCapture(this.ctx, this.stream, (pcm) => this.push(pcm));
   }
 
-  private begin(): MediaRecorder | null {
-    if (!this.stream.getAudioTracks().some((t) => t.readyState === "live")) return null;
-    const rec = new MediaRecorder(this.stream);
-    const parts: Blob[] = [];
-    const at = Date.now();
-    const seq = this.seq++;
-    rec.ondataavailable = (e) => { if (e.data.size) parts.push(e.data); };
-    this.last = new Promise((done) => {
-      rec.onstop = () => {
-        if (parts.length) this.emit(new Blob(parts, { type: rec.mimeType || "audio/webm" }), at, Date.now() - at, seq);
-        done();
-      };
-    });
-    rec.start();
-    this.rec = rec;
-    this.segStart = at;
-    return rec;
+  private push(pcm: Int16Array) {
+    const all = this.rest.length ? concat(this.rest, pcm) : pcm;
+    let i = 0;
+    for (; i + FRAME <= all.length; i += FRAME) {
+      const f = all.slice(i, i + FRAME);
+      const rms = pcmRms(f);
+      this.onLevel?.(Math.min(1, rms / 32768 * 6));
+      const step = this.cutter.push(rms);
+      this.add(f);
+      if (step.cut) this.flush();
+    }
+    this.rest = all.slice(i);
   }
 
-  /// 切下一段：先开新的再停旧的，中间不丢声音
-  private rotate() {
-    const old = this.rec;
-    this.begin();
-    if (old && old.state !== "inactive") old.stop();
+  private add(f: Int16Array) {
+    let p = 0;
+    for (let k = 0; k < f.length; k++) { const a = Math.abs(f[k]); if (a > p) p = a; }
+    this.peak = Math.max(this.peak, p / 32768);
+    this.chunks.push(f);
+    this.samples += f.length;
+  }
+
+  /// 切下当前这一段（时间接着上一段算，中间不丢声音）
+  private flush() {
+    if (!this.samples) return;
+    const duration = Math.round(this.samples / 16);
+    this.emit(this.chunks, this.segAt, duration, this.seq++, this.peak);
+    this.segAt += duration;
+    this.chunks = [];
+    this.samples = 0;
+    this.peak = 0;
   }
 
   async stop() {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = null;
-    const r = this.rec;
-    this.rec = null;
-    if (r && r.state !== "inactive") r.stop();
-    await this.last;
+    this.cap?.stop();
+    this.cap = null;
+    if (this.rest.length) { this.add(this.rest); this.rest = new Int16Array(0); }
+    this.flush();
   }
+}
 
-  get since() { return this.segStart; }
+function concat(a: Int16Array, b: Int16Array): Int16Array {
+  const r = new Int16Array(a.length + b.length);
+  r.set(a);
+  r.set(b, a.length);
+  return r;
 }
 
 let streams: MediaStream[] = [];
 let tracks: TrackRecorder[] = [];
 let session = "";
 let sessionStart = 0;
-let meter: { ctx: AudioContext; raf: number } | null = null;
+let ctx: AudioContext | null = null;
+let captions: LiveCaptions | null = null;
 const queue: Pending[] = [];
 let pumping = false;
 
@@ -169,11 +193,12 @@ export const useRecorder = create<RecorderState>((set, get) => ({
   queued: 0,
   uploadError: null,
   error: null,
+  caption: "",
 
-  start: async (m, withSystem) => {
+  start: async (m, withSystem, opts) => {
     if (get().meetingId) return;
     set({ error: null });
-    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === "undefined") throw new Error(t("这个浏览器不能录音"));
+    if (!navigator.mediaDevices?.getUserMedia || typeof AudioContext === "undefined") throw new Error(t("这个浏览器不能录音"));
     let mic: MediaStream;
     try {
       mic = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
@@ -202,18 +227,34 @@ export const useRecorder = create<RecorderState>((set, get) => ({
     session = Math.random().toString(36).slice(2, 10);
     sessionStart = Date.now();
     streams = sys ? [mic, sys] : [mic];
-    const emit = (track: Track) => (blob: Blob, at: number, duration: number, seq: number) => {
-      void enqueue({ meetingId: m.id, track, seq, at, duration, blob, tries: 0 });
+    const emit = (track: Track) => (chunks: Int16Array[], at: number, duration: number, seq: number, peak: number) => {
+      if (peak < SILENCE || duration < 500) return;
+      void enqueue({ meetingId: m.id, track, seq, at, duration, chunks, tries: 0 });
     };
-    tracks = sys
-      ? [new TrackRecorder(mic, "me", emit("me")), new TrackRecorder(new MediaStream(sys.getAudioTracks()), "others", emit("others"))]
-      : [new TrackRecorder(mic, "room", emit("room"))];
+    ctx = new AudioContext();
+    const c = ctx;
+    const level = (v: number) => set({ level: v });
+    const sysAudio = sys ? new MediaStream(sys.getAudioTracks()) : null;
+    tracks = sysAudio
+      ? [new TrackRecorder(c, mic, "me", emit("me"), level), new TrackRecorder(c, sysAudio, "others", emit("others"))]
+      : [new TrackRecorder(c, mic, "room", emit("room"), level)];
     tracks.forEach((t) => t.start());
+    // 实时字幕：两轨时把两路声音混在一起送
+    if (opts?.captions) {
+      let src = mic;
+      if (sysAudio) {
+        const dest = c.createMediaStreamDestination();
+        c.createMediaStreamSource(mic).connect(dest);
+        c.createMediaStreamSource(sysAudio).connect(dest);
+        src = dest.stream;
+      }
+      captions = new LiveCaptions(c, src, (text) => set({ caption: text }));
+      captions.start();
+    }
     // 停止共享（浏览器的「停止共享」按钮）：只停对方那一轨
     sys?.getAudioTracks()[0]?.addEventListener("ended", () => { void tracks.find((t) => t.track === "others")?.stop(); set({ mixed: false }); });
     mic.getAudioTracks()[0]?.addEventListener("ended", () => { void get().stop(); set({ error: t("麦克风断开了，录音已停止") }); });
-    startMeter(mic, (level) => set({ level }));
-    set({ meetingId: m.id, title: m.title, startedAt: sessionStart, mixed: !!sys, level: 0, error: warning });
+    set({ meetingId: m.id, title: m.title, startedAt: sessionStart, mixed: !!sys, level: 0, error: warning, caption: "" });
     window.addEventListener("beforeunload", warnUnload);
   },
 
@@ -221,11 +262,13 @@ export const useRecorder = create<RecorderState>((set, get) => ({
     if (!get().meetingId) return;
     const t = tracks;
     tracks = [];
+    captions?.stop();
+    captions = null;
     await Promise.all(t.map((x) => x.stop()));
     streams.forEach((s) => s.getTracks().forEach((x) => x.stop()));
     streams = [];
-    if (meter) { cancelAnimationFrame(meter.raf); void meter.ctx.close(); meter = null; }
-    set({ meetingId: null, level: 0, mixed: false });
+    if (ctx) { void ctx.close(); ctx = null; }
+    set({ meetingId: null, level: 0, mixed: false, caption: "" });
     if (!queue.length) window.removeEventListener("beforeunload", warnUnload);
   },
 }));
@@ -236,36 +279,11 @@ function warnUnload(e: BeforeUnloadEvent) {
   e.returnValue = "";
 }
 
-function startMeter(stream: MediaStream, on: (level: number) => void) {
-  try {
-    const ctx = new AudioContext();
-    const an = ctx.createAnalyser();
-    an.fftSize = 1024;
-    ctx.createMediaStreamSource(stream).connect(an);
-    const buf = new Float32Array(an.fftSize);
-    let last = 0;
-    const tick = (t: number) => {
-      if (!meter) return;
-      meter.raf = requestAnimationFrame(tick);
-      if (t - last < 100) return;
-      last = t;
-      an.getFloatTimeDomainData(buf);
-      let sum = 0;
-      for (const v of buf) sum += v * v;
-      on(Math.min(1, Math.sqrt(sum / buf.length) * 6));
-    };
-    meter = { ctx, raf: requestAnimationFrame(tick) };
-  } catch { /* 没有音量条也能录 */ }
-}
-
-async function enqueue(p: Pending) {
-  // 转成 WAV（各家识别服务都认），顺便跳过整段静音
-  try {
-    const r = await toWavWithLevel(p.blob);
-    if (r.peak < SILENCE) return;
-    p.blob = r.wav;
-    p.duration = Math.round(r.seconds * 1000) || p.duration;
-  } catch { /* 解码不了就原样上传 */ }
+async function enqueue(c: Omit<Pending, "blob"> & { chunks: Int16Array[] }) {
+  // Ogg Opus（30 秒约 120 KB，WAV 要 960 KB）；浏览器编不了时用 WAV（各家识别服务都认）
+  const { chunks, ...rest } = c;
+  const blob = (await encodeOggOpus(chunks).catch(() => null)) ?? pcmWav(chunks);
+  const p: Pending = { ...rest, blob };
   queue.push(p);
   useRecorder.setState({ queued: queue.length });
   void pump();

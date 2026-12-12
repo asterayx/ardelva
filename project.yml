@@ -76,6 +76,8 @@ targets:
           - "Resources/ArdelvaCore.js"
           - "Resources/WebEmbed"
           - "Resources/WebEmbed/**"
+      # 会议录音的分段写入（和 Mac 录音助手同一份）
+      - path: Mac/TrackWriter.swift
       # 笔记 / 聊天里的 Mermaid 图（本地渲染，不联网）
       - path: Ardelva/Resources/mermaid.min.js
         buildPhase: resources
@@ -254,6 +256,8 @@ targets:
     scheme: {}
     sources:
       - Mac
+      # 会议录音在停顿处切段（和 App、网页同一套规则）
+      - path: Ardelva/Notes/SpeechCutter.swift
     entitlements:
       path: Mac/ArdelvaRecorder.entitlements
       properties:

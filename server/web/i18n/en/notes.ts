@@ -159,6 +159,8 @@ export const notes: Record<string, string> = {
   "日记用的模板": "Daily note template",
   "会议笔记文件夹": "Meeting notes folder",
   "会议录音保留": "Keep meeting recordings",
+  "会议录音时显示实时字幕": "Show live captions while recording meetings",
+  "实时字幕用实时语音识别边录边显示最近说的话，只是方便看，转写稿照旧以逐段识别为准；会多占用识别服务。": "Live captions use real-time speech recognition to show what was just said. They are only for reading along: the transcript still comes from segment-by-segment recognition. Uses more of your speech service.",
   "转写完就删": "Delete after transcription",
   "保留 {n} 天": "Keep for {n} {n:day:days}",
   "永久保留": "Keep forever",

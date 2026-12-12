@@ -7,7 +7,8 @@ import UIKit
 import UserNotifications
 
 // 会议笔记（iOS）：和网页一样，一场会议 = 会议笔记 + 转写稿，由服务器建、转写、整理（见 server/PROTOCOL.md「会议笔记」）。
-// 手机上录的是现场的声音（一轨，不分「我 / 对方」）：每 30 秒切一段 m4a，先存到磁盘队列，再按顺序上传；
+// 手机上录的是现场的声音（一轨，不分「我 / 对方」）：在停顿处切段（15～30 秒，见 SpeechCutter，和网页、Mac 录音助手同一套），
+// 每段一个 m4a（Mac/TrackWriter.swift，和录音助手共用），先存到磁盘队列，再按顺序上传；
 // 断网、被杀掉都不丢，下次打开接着传。录音在后台、锁屏时继续（UIBackgroundModes: audio）；
 // 来电等打断时这一段先存下，提示用户回来继续。
 
@@ -173,19 +174,21 @@ final class MeetingRecorder {
     private(set) var level: Float = 0
     var error: String?
 
-    @ObservationIgnored private var recorder: AVAudioRecorder?
-    @ObservationIgnored private var segmentStart = Date()
-    @ObservationIgnored private var segmentPeak: Float = -160
+    /// 实时字幕（设置里打开才有）：最近说的一两句
+    private(set) var caption = ""
+    /// 设置里打开了实时字幕（App 启动、设置改了时由 ArdelvaApp 设置）
+    @ObservationIgnored var liveCaptions = false
+
+    @ObservationIgnored private var engine: AVAudioEngine?
+    @ObservationIgnored private var writer: TrackWriter?
+    @ObservationIgnored private var captions: MeetingCaptions?
     @ObservationIgnored private var session = ""
     @ObservationIgnored private var sessionStart = Date()
-    @ObservationIgnored private var seq = 0
-    @ObservationIgnored private var rotateTimer: Timer?
     @ObservationIgnored private var meterTimer: Timer?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
-    static let segmentSeconds: TimeInterval = 30
-    /// 整段都低于这个音量（分贝）就不上传
-    private static let silenceDB: Float = -50
+    /// 整段都低于这个音量（最大值，0–1，约 -50 dB）就不上传
+    private static let silencePeak: Float = 0.003
 
     struct Failure: LocalizedError {
         let message: String
@@ -208,15 +211,14 @@ final class MeetingRecorder {
         session = String(UUID().uuidString.prefix(8)).lowercased()
         sessionStart = Date()
         startedAt = sessionStart
-        seq = 0
         error = nil
-        try beginSegment()
-        state = .recording
-        let t = Timer(timeInterval: Self.segmentSeconds, repeats: true) { [weak self] _ in
-            Task { @MainActor in self?.rotate() }
+        caption = ""
+        do { try await beginEngine() } catch {
+            AudioSessionQueue.deactivate()
+            meetingID = nil
+            throw error
         }
-        RunLoop.main.add(t, forMode: .common)
-        rotateTimer = t
+        state = .recording
         let mt = Timer(timeInterval: 0.1, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.meter() }
         }
@@ -242,14 +244,14 @@ final class MeetingRecorder {
             meetingID = nil
             return
         }
-        finishSegment()
-        rotateTimer?.invalidate(); rotateTimer = nil
+        endEngine()
         meterTimer?.invalidate(); meterTimer = nil
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         observers = []
         state = .idle
         meetingID = nil
         level = 0
+        caption = ""
         AudioSessionQueue.deactivate()
     }
 
@@ -312,52 +314,63 @@ final class MeetingRecorder {
         }
     }
 
-    private func beginSegment() throws {
-        let url = MeetingUploader.shared.newFileURL()
-        let settings: [String: Any] = [
-            AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 16_000, AVNumberOfChannelsKey: 1,
-            AVEncoderBitRateKey: 32_000, AVEncoderAudioQualityKey: AVAudioQuality.medium.rawValue,
-        ]
-        let r = try AVAudioRecorder(url: url, settings: settings)
-        r.isMeteringEnabled = true
-        guard r.record() else { throw Failure(message: String(localized: "无法开始录音（麦克风可能正被其他 App 占用）")) }
-        recorder = r
-        segmentStart = Date()
-        segmentPeak = -160
+    /// 开录音引擎：麦克风的声音交给 TrackWriter（转成 16 kHz、在停顿处切段、写 m4a）；打开了实时字幕时每帧也交给字幕
+    private func beginEngine() async throws {
+        guard let id = meetingID else { return }
+        let session = self.session, start = Int64(sessionStart.timeIntervalSince1970 * 1000)
+        let caps = liveCaptions ? MeetingCaptions { [weak self] text in self?.caption = text } : nil
+        let onFrame: (([Float], SpeechCutter.Step) -> Void)? = caps.map { c in { frame, step in c.push(frame, step) } }
+        let writer = TrackWriter(track: "room", directory: MeetingUploader.shared.directory, onFrame: onFrame) { seg in
+            Task { @MainActor in
+                if seg.peak < Self.silencePeak || seg.duration < 0.5 { try? FileManager.default.removeItem(at: seg.url); return }
+                MeetingUploader.shared.enqueue(file: seg.url, meta: .init(
+                    meetingId: id, session: session, track: "room", seq: seg.seq,
+                    at: Int64(seg.at.timeIntervalSince1970 * 1000), start: start, duration: Int(seg.duration * 1000)))
+            }
+        }
+        // 建录音引擎、第一次取麦克风会卡一两秒：放到录音会话的队列上做（同听写）
+        let box: MeetingEngineBox
+        do {
+            box = try await AudioSessionQueue.perform { () throws -> MeetingEngineBox in
+                let engine = AVAudioEngine()
+                let input = engine.inputNode
+                let format = input.outputFormat(forBus: 0)
+                guard format.sampleRate > 0, format.channelCount > 0 else { throw Failure(message: "") }
+                input.installTap(onBus: 0, bufferSize: 4096, format: format) { buffer, _ in writer.append(buffer) }
+                do {
+                    engine.prepare()
+                    try engine.start()
+                } catch {
+                    input.removeTap(onBus: 0)
+                    throw error
+                }
+                return MeetingEngineBox(engine: engine)
+            }
+        } catch {
+            throw Failure(message: String(localized: "无法开始录音（麦克风可能正被其他 App 占用）"))
+        }
+        engine = box.engine
+        self.writer = writer
+        captions = caps
+        caps?.start()
     }
 
-    /// 结束当前这一段，交给上传队列（整段静音的不传）
-    private func finishSegment() {
-        guard let r = recorder, let id = meetingID else { return }
-        r.stop()
-        recorder = nil
-        let duration = Date().timeIntervalSince(segmentStart)
-        defer { seq += 1 }
-        if segmentPeak < Self.silenceDB || duration < 0.5 {
-            try? FileManager.default.removeItem(at: r.url)
-            return
+    /// 停录音引擎，把最后一段收尾交给上传队列
+    private func endEngine() {
+        if let engine {
+            let e = MeetingEngineBox(engine: engine)
+            AudioSessionQueue.later { e.engine.inputNode.removeTap(onBus: 0); e.engine.stop() }
         }
-        MeetingUploader.shared.enqueue(file: r.url, meta: .init(
-            meetingId: id, session: session, track: "room", seq: seq,
-            at: Int64(segmentStart.timeIntervalSince1970 * 1000), start: Int64(sessionStart.timeIntervalSince1970 * 1000),
-            duration: Int(duration * 1000)))
-    }
-
-    private func rotate() {
-        guard state == .recording else { return }
-        finishSegment()
-        do { try beginSegment() } catch {
-            self.error = error.localizedDescription
-            stop()
-        }
+        engine = nil
+        writer?.finish()
+        writer = nil
+        captions?.stop()
+        captions = nil
     }
 
     private func meter() {
-        guard let r = recorder else { return }
-        r.updateMeters()
-        let db = r.averagePower(forChannel: 0)
-        segmentPeak = max(segmentPeak, db)
-        level = max(0, min(1, (db + 55) / 50))
+        guard let w = writer else { return }
+        level = w.level
     }
 
     private func observe() {
@@ -377,8 +390,7 @@ final class MeetingRecorder {
         switch type {
         case .began:
             guard state == .recording else { return }
-            finishSegment()
-            rotateTimer?.invalidate(); rotateTimer = nil
+            endEngine()
             meterTimer?.invalidate(); meterTimer = nil
             level = 0
             state = .interrupted
@@ -457,6 +469,8 @@ final class MeetingUploader {
     }
 
     func newFileURL() -> URL { dir.appendingPathComponent("\(UUID().uuidString).m4a") }
+    /// 录好的段放在这里（TrackWriter 直接写进来）
+    var directory: URL { dir }
 
     func enqueue(file: URL, meta: Meta) {
         if let d = try? JSONEncoder().encode(meta) { try? d.write(to: file.appendingPathExtension("json"), options: .atomic) }
@@ -596,3 +610,6 @@ func meetingElapsed(_ seconds: Double) -> String {
     let s = max(0, Int(seconds))
     return String(format: "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
 }
+
+/// 录音引擎从录音会话的队列交回主线程
+private struct MeetingEngineBox: @unchecked Sendable { let engine: AVAudioEngine }

@@ -1,8 +1,8 @@
 import AVFoundation
 import Foundation
 
-// 一路声音（「我」= 麦克风，「对方」= 系统声音）：转成 16 kHz 单声道，每 30 秒写成一个 m4a（AAC 32 kbps），
-// 写完一段交给上传队列。声音从音频线程送进来，在这里马上拷成单声道样本，编码放到自己的串行队列里做。
+// 一路声音（Mac 录音助手：「我」= 麦克风，「对方」= 系统声音；iPhone / iPad 的会议录音也用它，一路「现场」）：转成 16 kHz 单声道，在停顿处切段（15～30 秒，见 SpeechCutter），
+// 每段写成一个 m4a（AAC 32 kbps），写完一段交给上传队列。声音从音频线程送进来，在这里马上拷成单声道样本，编码放到自己的串行队列里做。
 
 final class TrackWriter: @unchecked Sendable {
     struct Segment {
@@ -17,11 +17,14 @@ final class TrackWriter: @unchecked Sendable {
 
     let track: String
     static let sampleRate: Double = 16_000
-    static let segmentSeconds: Double = 30
+    /// 切段时看音量的一帧（20 ms）
+    private static let frameSamples = 320
 
     private let queue: DispatchQueue
     private let directory: URL
     private let onSegment: (Segment) -> Void
+    /// 每 20 ms 一帧（16 kHz 单声道）和这一帧的说话检测结果（在写入队列上调用）：会议的实时字幕用
+    private let onFrame: (([Float], SpeechCutter.Step) -> Void)?
     private let target = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: TrackWriter.sampleRate, channels: 1, interleaved: false)!
 
     // 只在 queue 上访问
@@ -34,6 +37,10 @@ final class TrackWriter: @unchecked Sendable {
     private var segmentPeak: Float = 0
     private var seq = 0
     private var finished = false
+    private var cutter = SpeechCutter()
+    /// 还没凑满一帧的样本（凑满了才判断要不要切、写进文件）和第一个样本到达的时间
+    private var pending: [Float] = []
+    private var pendingAt = Date()
 
     // 音量（给界面用）和有没有收到过非零的声音（系统声音权限检查）
     private let lock = NSLock()
@@ -42,9 +49,10 @@ final class TrackWriter: @unchecked Sendable {
     var level: Float { lock.withLock { _level } }
     var heardAnything: Bool { lock.withLock { _heardAnything } }
 
-    init(track: String, directory: URL, onSegment: @escaping (Segment) -> Void) {
+    init(track: String, directory: URL, onFrame: (([Float], SpeechCutter.Step) -> Void)? = nil, onSegment: @escaping (Segment) -> Void) {
         self.track = track
         self.directory = directory
+        self.onFrame = onFrame
         self.onSegment = onSegment
         queue = DispatchQueue(label: "ardelva.recorder.writer.\(track)", qos: .userInitiated)
     }
@@ -73,6 +81,8 @@ final class TrackWriter: @unchecked Sendable {
     func finish() {
         queue.sync {
             finished = true
+            if !pending.isEmpty { writeFrame(pending) }
+            pending = []
             closeSegment()
         }
         lock.withLock { _level = 0 }
@@ -101,13 +111,36 @@ final class TrackWriter: @unchecked Sendable {
             status.pointee = .haveData
             return input
         }
-        guard error == nil, output.frameLength > 0 else { return }
+        guard error == nil, output.frameLength > 0, let ch = output.floatChannelData else { return }
 
-        if file == nil { openSegment(at: arrived) }
-        do { try file?.write(from: output) } catch { closeSegment(); return }
-        segmentFrames += output.frameLength
+        if pending.isEmpty { pendingAt = arrived }
+        pending.append(contentsOf: UnsafeBufferPointer(start: ch[0], count: Int(output.frameLength)))
+        // 一帧一帧：看音量决定切不切，写进当前这一段
+        var used = 0
+        while pending.count - used >= Self.frameSamples {
+            let frame = Array(pending[used..<(used + Self.frameSamples)])
+            used += Self.frameSamples
+            var sum: Float = 0
+            for v in frame { sum += v * v }
+            let step = cutter.push(Double((sum / Float(frame.count)).squareRoot()) * 32768)
+            writeFrame(frame)
+            onFrame?(frame, step)
+            pendingAt = pendingAt.addingTimeInterval(Double(Self.frameSamples) / Self.sampleRate)
+            if step.cut { closeSegment() }
+        }
+        pending.removeFirst(used)
+    }
+
+    private func writeFrame(_ frame: [Float]) {
+        if file == nil { openSegment(at: pendingAt) }
+        guard let file, let buf = AVAudioPCMBuffer(pcmFormat: target, frameCapacity: AVAudioFrameCount(frame.count)) else { return }
+        buf.frameLength = AVAudioFrameCount(frame.count)
+        frame.withUnsafeBufferPointer { buf.floatChannelData![0].update(from: $0.baseAddress!, count: frame.count) }
+        do { try file.write(from: buf) } catch { closeSegment(); return }
+        segmentFrames += buf.frameLength
+        var peak: Float = 0
+        for v in frame { peak = max(peak, abs(v)) }
         segmentPeak = max(segmentPeak, peak)
-        if Double(segmentFrames) >= Self.segmentSeconds * Self.sampleRate { closeSegment() }
     }
 
     private func openSegment(at: Date) {

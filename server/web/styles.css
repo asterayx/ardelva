@@ -2181,3 +2181,5 @@ button.dt-chip { cursor: pointer; }
 .note-editor .cm-dictate-new { background-image: linear-gradient(90deg, transparent 0%, transparent 35%, var(--accent-soft) 45%, color-mix(in srgb, var(--accent) 22%, transparent) 50%, var(--accent-soft) 55%, transparent 65%, transparent 100%); background-size: 300% 100%; background-repeat: no-repeat; background-position: 0 0; animation: cm-dictate-sweep 1.1s ease-out; }
 @keyframes cm-dictate-sweep { from { background-position: 100% 0; } to { background-position: 0 0; } }
 .note-editor .cm-dictating-status { display: inline-block; margin-left: 4px; padding: 0 8px; border-radius: 6px; background: var(--danger-soft); color: var(--ink-2); font-size: .82em; animation: cm-uploading 1.2s ease-in-out infinite alternate; }
+/* 会议的实时字幕（设置里打开）：录音条下面单独一行，最近说的一两句 */
+.meeting-bar .rec-caption { flex-basis: 100%; order: 99; font-size: 13.5px; color: var(--ink-2); line-height: 1.5; padding: 4px 2px 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
