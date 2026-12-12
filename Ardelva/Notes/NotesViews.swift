@@ -362,7 +362,8 @@ struct NotesFolderView: View {
         .fullScreenCover(item: $webPage) { p in WebPreviewScreen(html: p.html, title: p.title) }
         .task {
             guard folder.isEmpty else { return }
-            notes.reload()
+            // 后台扫描：笔记多时扫一遍要一两秒，放主线程上会卡住界面
+            await notes.reloadInBackground()
             notes.scheduleSync()
             await NoteSuggestionStore.shared.refresh()
             await notes.seedTemplatesIfNeeded(NoteTemplates.settings(store.settings))
@@ -900,6 +901,8 @@ struct NoteDetailView: View {
                     }
                     Button("属性", systemImage: "list.bullet.rectangle") { save(); showProps = true }
                     Button("图标…", systemImage: "face.smiling") { save(); showIconPicker = true }
+                    // 键盘上方的工具栏不再放附件按钮（WebNoteEditor.fillTools），从这里选图片，插在光标处
+                    Button("插入图片", systemImage: "photo") { save(); showPhotoPicker = true }
                     Button("插入模板", systemImage: "doc.on.doc") { save(); pickTemplate = true }
                     Button("快速打开", systemImage: "doc.text.magnifyingglass") { save(); showQuickOpen = true }
                     Button("反向链接", systemImage: "link") { save(); showBacklinks = true }

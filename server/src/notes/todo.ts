@@ -117,6 +117,11 @@ export function parseTasks(md: string): NoteTask[] {
   return out;
 }
 
+/// 汇总页（待办清单、查询、日历订阅）里列出的待办：只有方括号、没写内容的不算（刚起了个头的空条目）
+export function listedTasks(md: string): NoteTask[] {
+  return parseTasks(md).filter((t) => t.text !== "");
+}
+
 // MARK: 改一行
 
 /// 设置或去掉一个日期（value 为 null 去掉）。新加的放在行尾（块 ID 之前）

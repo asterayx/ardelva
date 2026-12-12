@@ -3,7 +3,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { dateFromWord, dueInText, hasClockTime, looksTimed, parseDueReply, todoSuggestions, nextDate, parseRecurrence, parseTaskLine, parseTasks, runTaskQuery, setTaskDate, setTaskPriority, taskGroup, todoCalendar, toggleTask, type DateField, type Priority } from "../src/notes/todo";
+import { dateFromWord, dueInText, hasClockTime, looksTimed, parseDueReply, todoSuggestions, nextDate, parseRecurrence, parseTaskLine, parseTasks, listedTasks, runTaskQuery, setTaskDate, setTaskPriority, taskGroup, todoCalendar, toggleTask, type DateField, type Priority } from "../src/notes/todo";
 
 const fx = JSON.parse(readFileSync(new URL("./fixtures/note-todo.json", import.meta.url), "utf8"));
 const today: string = fx.today;
@@ -105,4 +105,10 @@ test("快速添加：规则认不出、像是写了时间的才问模型", () =>
   assert.equal(parseDueReply('{"due": null}', today), null);
   assert.equal(parseDueReply('{"due": "2020-01-01"}', today), null);
   assert.equal(parseDueReply("不知道", today), null);
+});
+
+test("汇总页不列没写内容的空条目", () => {
+  const md = "- [ ] 买菜\n- [ ]\n- [ ]   \n- [ ] \n* [x] \n1. [ ]\n- [ ] 📅 2026-12-20\n  - [ ] 子项 ⏫\n- [ ] #标签";
+  assert.equal(parseTasks(md).length, 9);
+  assert.deepEqual(listedTasks(md).map((t) => [t.line, t.text]), [[0, "买菜"], [7, "子项"], [8, "#标签"]]);
 });

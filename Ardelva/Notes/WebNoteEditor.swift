@@ -291,7 +291,7 @@ struct WebNoteEditor: UIViewRepresentable {
             case "copy":
                 UIPasteboard.general.string = body["text"] as? String
             case "dictating":
-                setDictating(body["on"] as? Bool == true)
+                setDictating(body["on"] as? Bool == true, busy: body["busy"] as? Bool == true)
             case "selected":
                 // 连续双击扩选：在选区上方弹出原生菜单（编辑时第一次双击是系统自己选词，它会弹自己的菜单）
                 if body["readOnly"] as? Bool == false, (body["level"] as? Int ?? 0) == 0 { return }
@@ -430,16 +430,19 @@ struct WebNoteEditor: UIViewRepresentable {
         }
         static var toolSpec: ToolSpec?
 
-        /// 听写按钮：听写时换成红色的停止
+        /// 听写按钮：听写时换成红色的停止；点了停止、还在识别整理时是灰色的麦克风，不能点
         private weak var dictateButton: UIButton?
         private var dictating = false
+        private var dictateBusy = false
 
-        func setDictating(_ on: Bool) {
+        func setDictating(_ on: Bool, busy: Bool = false) {
             dictating = on
+            dictateBusy = busy
             guard let b = dictateButton else { return }
             b.setImage(UIImage(systemName: on ? "stop.circle.fill" : "mic"), for: .normal)
-            b.tintColor = on ? .systemRed : UIColor(Theme.ink)
-            b.accessibilityLabel = on ? String(localized: "结束听写") : String(localized: "听写")
+            b.tintColor = on ? .systemRed : busy ? UIColor(Theme.tertiaryInk) : UIColor(Theme.ink)
+            b.isEnabled = !busy
+            b.accessibilityLabel = on ? String(localized: "结束听写") : busy ? String(localized: "正在识别和整理…") : String(localized: "听写")
         }
 
         /// 工具栏里放网页按钮的两组（左边可以左右滑，右边固定：撤销 / 重做、助理、听写）
@@ -451,7 +454,7 @@ struct WebNoteEditor: UIViewRepresentable {
             bar.allowsSelfSizing = true
             let tools = UIStackView()
             tools.axis = .horizontal
-            tools.spacing = 2
+            tools.spacing = 6
             let toolScroll = UIScrollView()
             toolScroll.showsHorizontalScrollIndicator = false
             toolScroll.addSubview(tools)
@@ -465,7 +468,7 @@ struct WebNoteEditor: UIViewRepresentable {
             ])
             let hist = UIStackView()
             hist.axis = .horizontal
-            hist.spacing = 2
+            hist.spacing = 6
             // 右边固定：撤销 / 重做（一个按钮，点了选）、助理、听写、收起键盘
             // （iPhone 的键盘没有收起键，编辑器在网页里自己滚动，往下拖也收不了）
             let row = UIStackView(arrangedSubviews: [toolScroll, hist])
@@ -498,8 +501,8 @@ struct WebNoteEditor: UIViewRepresentable {
             }
             b.accessibilityLabel = label
             b.tintColor = UIColor(Theme.ink)
-            // 36 宽：右边固定的四个（撤销、助理、听写、收起键盘）加上以后，左边可以滑的那组仍然露出 6 个左右（以前 40 宽、右边三个时也是 6 个）
-            b.widthAnchor.constraint(equalToConstant: 36).isActive = true
+            // 38 宽、间隔 6：左边一组去掉了附件，按钮之间松一些；右边固定四个（撤销、助理、听写、收起键盘），左边露出 5 个，其余左右滑
+            b.widthAnchor.constraint(equalToConstant: 38).isActive = true
             return b
         }
 
@@ -530,7 +533,8 @@ struct WebNoteEditor: UIViewRepresentable {
                 histTools.addArrangedSubview(b)
             }
             var dictate: UIButton?
-            for t in spec.bar where t.id != "undo" && t.id != "redo" {
+            // 附件不放在键盘上方（清单是和网页编辑栏共用的，网页上还有）：这一行在手机上太挤，插入图片用页面右上角菜单里的「插入图片」（也可以直接粘贴）
+            for t in spec.bar where t.id != "undo" && t.id != "redo" && t.id != "attach" {
                 let b: UIButton
                 if let items = t.menu {
                     // 标题：正文 / 一到三级，点了弹出菜单
@@ -546,7 +550,7 @@ struct WebNoteEditor: UIViewRepresentable {
                     b.tintColor = .tintColor
                 } else {
                     b = Self.button(t.sf, t.label) { [weak self] in self?.page.call("tool", t.id) }
-                    if t.id == "dictate" { dictateButton = b; setDictating(dictating); dictate = b; continue }
+                    if t.id == "dictate" { dictateButton = b; setDictating(dictating, busy: dictateBusy); dictate = b; continue }
                 }
                 (t.group == "hist" ? histTools : mainTools).addArrangedSubview(b)
             }

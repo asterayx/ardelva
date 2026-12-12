@@ -7,7 +7,7 @@ import {
   baseName, isMarkdown, linkKey, normalizePath, noteTitle, parseAliases, parseIconProp, parseLinks, parseTags, pathKey,
 } from "../src/notes/paths";
 import {
-  dateFromWord, dueInText, parseTasks, setTaskDateInNote, toggleTask, type DateField, type NoteTask,
+  dateFromWord, dueInText, listedTasks, setTaskDateInNote, toggleTask, type DateField, type NoteTask,
 } from "../src/notes/todo";
 import { dailyPath, noteSettings, renderTemplate, templatePath, type DateParts, type NoteSettings } from "../src/notes/template";
 import { CHAT_HEADING, JOT_HEADING, appendJot, appendJotItem } from "../src/notes/journal";
@@ -159,7 +159,7 @@ export class LocalNotes {
     const out: (NoteTask & { noteId: string; path: string; rev: number })[] = [];
     for (const c of this.mds()) {
       if (this.under(this.settings.templateFolder, c.file.path)) continue;
-      if (!c.tasks) { const md = this.content(c); c.tasks = md.includes("[") ? parseTasks(md) : []; }
+      if (!c.tasks) { const md = this.content(c); c.tasks = md.includes("[") ? listedTasks(md) : []; }
       for (const t of c.tasks) out.push({ ...t, noteId: c.file.path, path: c.file.path, rev: c.rev });
     }
     return out;

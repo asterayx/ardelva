@@ -169,7 +169,12 @@ async function toggleDictation() {
   if (!view) return;
   const d: Dictation = new Dictation(view, (msg) => toast(msg), () => {
     if (dictation === d) { dictation = null; post("dictating", { on: false }); }
-  }, { ...nativeDictation((reason) => { if (reason) toast(reason); dictation?.stop(); }), refreshMs: (window as { ardelvaTest?: { dictationRefreshMs?: number } }).ardelvaTest?.dictationRefreshMs });
+  }, {
+    ...nativeDictation((reason) => { if (reason) toast(reason); dictation?.stop(); }),
+    refreshMs: (window as { ardelvaTest?: { dictationRefreshMs?: number } }).ardelvaTest?.dictationRefreshMs,
+    // 停了录音、还在识别整理：App 的听写按钮变灰、不能点，结束后（上面的 onEnd）恢复
+    onStopped: () => { if (dictation === d) post("dictating", { on: false, busy: true }); },
+  });
   dictation = d;
   post("dictating", { on: true });
   try {

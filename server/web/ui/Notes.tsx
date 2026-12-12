@@ -686,6 +686,8 @@ function FormatBar({ get, onAttach, onAI, onError, dictate }: {
 }) {
   const tools = useMemo(formatTools, []);
   const [dict, setDict] = useState<Dictation | null>(null);
+  /// 点了停止、还在识别整理：按钮灰着不能点
+  const [stopping, setStopping] = useState(false);
   // 换笔记、关掉编辑栏时停掉；Esc 结束
   useEffect(() => () => dict?.cancel(), [dict]);
   useEffect(() => {
@@ -699,7 +701,8 @@ function FormatBar({ get, onAttach, onAI, onError, dictate }: {
     const view = get()?.view;
     if (!view) return;
     onError(null);
-    const d: Dictation = new Dictation(view, (msg) => onError(msg), () => setDict((cur) => (cur === d ? null : cur)));
+    const d: Dictation = new Dictation(view, (msg) => onError(msg), () => { setDict((cur) => (cur === d ? null : cur)); setStopping(false); },
+      { onStopped: () => setStopping(true) });
     try { await d.start(); } catch (e) { onError(errorText(e)); return; }
     view.focus();
     setDict(d);
@@ -718,9 +721,11 @@ function FormatBar({ get, onAttach, onAI, onError, dictate }: {
   };
   const dictButton = dictate && voiceSupported() && (
     <div className="fb-group" style={{ "--n": 1 } as CSSProperties}>
-      <button className={`icon-btn sm ${dict ? "dictate-on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => void toggleDictation()}
-        title={dict ? t("结束听写（Esc）") : t("听写：从光标处开始，说的话转成文字插进来")} aria-label={dict ? t("结束听写") : t("听写")}>
-        {dict ? <Square size={13} fill="currentColor" /> : <Mic size={15} />}
+      <button className={`icon-btn sm ${dict && !stopping ? "dictate-on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => void toggleDictation()}
+        disabled={stopping}
+        title={stopping ? t("正在识别和整理…") : dict ? t("结束听写（Esc）") : t("听写：从光标处开始，说的话转成文字插进来")}
+        aria-label={stopping ? t("正在识别和整理…") : dict ? t("结束听写") : t("听写")}>
+        {dict && !stopping ? <Square size={13} fill="currentColor" /> : <Mic size={15} />}
       </button>
     </div>
   );

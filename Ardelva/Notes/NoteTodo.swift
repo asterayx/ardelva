@@ -140,6 +140,11 @@ enum NoteTodo {
         JSCore.call("todo.parse", md) ?? []
     }
 
+    /// 汇总页里列出的待办：只有方括号、没写内容的不算
+    static func listed(_ md: String) -> [Task] {
+        JSCore.call("todo.listed", md) ?? []
+    }
+
     /// 设置或去掉一个日期（value 为 nil 去掉）。新加的放在行尾（块 ID 之前）
     static func setDate(_ raw: String, _ field: DateField, _ value: String?) -> String {
         JSCore.call("todo.setDate", raw, field, value) ?? raw

@@ -80,7 +80,7 @@ struct MeetingAgendaView: View {
                 Button {
                     go("adhoc") { try await MeetingAPI.open($0, .init(title: "", start: Date().timeIntervalSince1970 * 1000)) }
                 } label: {
-                    Label("临时会议（不在日历里）", systemImage: "plus.circle")
+                    Label("临时会议（不在日历里）", systemImage: "plus.circle").appFont(.subheadline)
                 }
                 .disabled(busy != nil)
             } footer: {
@@ -112,7 +112,7 @@ struct MeetingAgendaView: View {
         return HStack(spacing: 10) {
             RoundedRectangle(cornerRadius: 2).fill(Color(cgColor: e.calendar?.cgColor ?? UIColor.systemBlue.cgColor)).frame(width: 3)
             VStack(alignment: .leading, spacing: 2) {
-                Text(e.title ?? String(localized: "（无标题）")).appFont(.body).foregroundStyle(e.isDeclined ? Theme.tertiaryInk : Theme.ink).lineLimit(1)
+                Text(e.title ?? String(localized: "（无标题）")).appFont(.subheadline).foregroundStyle(e.isDeclined ? Theme.tertiaryInk : Theme.ink).lineLimit(1)
                 Text(timeText(e) + (e.location.map { $0.isEmpty ? "" : " · \($0)" } ?? "") + (live ? " · " + String(localized: "正在进行") : ""))
                     .appFont(.caption).foregroundStyle(Theme.secondaryInk).lineLimit(1)
             }

@@ -33,6 +33,8 @@ export function TranslatePage({ menu, app }: { menu: ReactNode; app?: TranslateA
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [dict, setDict] = useState<Dictation | null>(null);
+  /// 点了停止、还在识别整理：按钮灰着不能点
+  const [stopping, setStopping] = useState(false);
   const [copied, setCopied] = useState(false);
   const ac = useRef<AbortController | null>(null);
   /// 原文框：一个只放纯文字的 CodeMirror，好用和笔记一样的听写（灰字、定时写正文、停止时整段识别、整理）
@@ -78,8 +80,8 @@ export function TranslatePage({ menu, app }: { menu: ReactNode; app?: TranslateA
     v.dispatch({ changes: sep ? { from: end, insert: sep } : undefined, selection: { anchor: end + sep.length } });
     v.focus();
     setError(null);
-    const opts = app?.dictation((reason) => { if (reason) setError(reason); d.stop(); });
-    const d: Dictation = new Dictation(v, (msg) => setError(msg), () => setDict((cur) => (cur === d ? null : cur)), opts);
+    const opts = { ...app?.dictation((reason) => { if (reason) setError(reason); d.stop(); }), onStopped: () => setStopping(true) };
+    const d: Dictation = new Dictation(v, (msg) => setError(msg), () => { setDict((cur) => (cur === d ? null : cur)); setStopping(false); }, opts);
     try { await d.start(); } catch (e) { setError(errorText(e)); return; }
     setDict(d);
   };
@@ -166,9 +168,9 @@ export function TranslatePage({ menu, app }: { menu: ReactNode; app?: TranslateA
               <div ref={host} className="tr-input tr-editor note-editor" />
               <div className="tr-tools">
                 <button className="circle plain" disabled={busy} onClick={() => void paste()} aria-label={t("粘贴")} title={t("粘贴")}><ClipboardPaste size={17} /></button>
-                <button className={`circle plain${dict ? " recording" : ""}`} disabled={busy} onClick={() => void toggleDictation()}
-                  aria-label={dict ? t("结束听写") : t("听写")} title={dict ? t("结束听写") : t("听写")}>
-                  {dict ? <Square size={14} fill="currentColor" /> : <Mic size={17} />}
+                <button className={`circle plain${dict && !stopping ? " recording" : ""}`} disabled={busy || stopping} onClick={() => void toggleDictation()}
+                  aria-label={stopping ? t("正在识别和整理…") : dict ? t("结束听写") : t("听写")} title={stopping ? t("正在识别和整理…") : dict ? t("结束听写") : t("听写")}>
+                  {dict && !stopping ? <Square size={14} fill="currentColor" /> : <Mic size={17} />}
                 </button>
                 <div className="spacer" />
                 {text && !busy && !dict && <button className="circle plain" onClick={() => { setSource(() => ""); setError(null); }} aria-label={t("清空原文")} title={t("清空原文")}><X size={17} /></button>}

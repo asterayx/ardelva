@@ -55,4 +55,6 @@ export interface Env {
   ALLOWED_EMAIL_DOMAINS?: string;
   /// 可选：1 = IdP 没有给出 email_verified 时也认为邮箱可信（Azure AD 等不提供这个字段）。用于按邮箱邀请、ALLOWED_EMAIL_DOMAINS
   OIDC_TRUST_EMAIL?: string;
+  SPEECH_REALTIME_MAX_SEC?: string;
+  SPEECH_REALTIME_MODE?: string;
 }

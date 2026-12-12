@@ -1,5 +1,6 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const notes: Record<string, string> = {
+  "正在识别和整理…": "Transcribing and tidying…",
   "听写": "Dictate",
   "结束听写": "Stop dictation",
   "结束听写（Esc）": "Stop dictation (Esc)",

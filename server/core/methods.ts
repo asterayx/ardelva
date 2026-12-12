@@ -3,7 +3,7 @@
 // 这里只登记「名字 → 函数」。参数和返回值都必须能转成 JSON；函数只能用 ECMAScript 自带的东西
 //（JavaScriptCore 里没有 fetch、crypto、TextEncoder、定时器等，需要时由 App 提供，见 host.ts）。
 import {
-  dateFromWord, dueInText, hasClockTime, looksTimed, nextDate, nextOccurrence, parseRecurrence, parseTaskLine, parseTasks,
+  dateFromWord, dueInText, hasClockTime, looksTimed, nextDate, nextOccurrence, parseRecurrence, parseTaskLine, parseTasks, listedTasks,
   runTaskQuery, setTaskDate, setTaskDateInNote, setTaskPriority, todoSuggestions, toggleTask,
   type DateField, type NoteTask, type Priority, type Recurrence,
 } from "../src/notes/todo";
@@ -31,6 +31,7 @@ export const methods = {
   // MARK: 待办（src/notes/todo.ts）
   "todo.parseLine": (raw: string, line = 0) => parseTaskLine(raw, line),
   "todo.parse": (md: string) => parseTasks(md),
+  "todo.listed": (md: string) => listedTasks(md),
   "todo.setDate": (raw: string, field: DateField, value: string | null) => setTaskDate(raw, field, value),
   "todo.setPriority": (raw: string, p: Priority | null) => setTaskPriority(raw, p),
   "todo.toggle": (md: string, line: number, today: string) => toggleTask(md, line, today),
