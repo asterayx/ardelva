@@ -70,7 +70,7 @@ struct WebNoteEditor: UIViewRepresentable {
         let c = context.coordinator
         c.parent = self
         let look = WebEmbed.look(dark: colorScheme == .dark, reading: readingFont, latin: latinSerif,
-                                 size: Typography.scaledSize(.body, dynamicType))
+                                 size: Typography.embedSize(dynamicType))
         let lookKey = WebEmbed.js(look)
         if lookKey != c.lookKey {
             c.lookKey = lookKey

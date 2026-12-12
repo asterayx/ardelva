@@ -65,6 +65,24 @@ enum Typography {
     /// 以前整体小一号，理由是 Noto 西文的 x 高度比 SF 大；量下来只大约 3%（0.536 对约 0.52），
     /// 而中文（Noto Sans / Serif SC）和苹方一样撑满字框，小一号就是实打实比别的 App 小
     static func baseSize(_ style: Font.TextStyle) -> CGFloat {
+        #if targetEnvironment(macCatalyst)
+        // Mac 版按 Mac 原生 1:1 绘制，看得也比手机远：界面文字对齐网页电脑版（正文 14，小字 12～13），
+        // 不用手机的 17（Mac 上大一圈）。笔记正文等内置网页另用 embedSize（16，同网页）
+        switch style {
+        case .largeTitle: return 26
+        case .title: return 22
+        case .title2: return 18
+        case .title3: return 16
+        case .headline: return 14
+        case .body: return 14
+        case .callout: return 13.5
+        case .subheadline: return 13
+        case .footnote: return 12
+        case .caption: return 11.5
+        case .caption2: return 10.5
+        @unknown default: return 14
+        }
+        #else
         switch style {
         case .largeTitle: return 34
         case .title: return 28
@@ -79,6 +97,18 @@ enum Typography {
         case .caption2: return 11
         @unknown default: return 17
         }
+        #endif
+    }
+
+    /// 内置网页（笔记编辑器、阅读、回复、待办等页面）的正文字号：手机、iPad 同 App 正文（17）；
+    /// Mac 同网页电脑版的笔记正文（16）。都跟随「动态字体」
+    static func embedSize(_ dynamicType: DynamicTypeSize) -> CGFloat {
+        #if targetEnvironment(macCatalyst)
+        let traits = UITraitCollection(preferredContentSizeCategory: contentSizeCategory(dynamicType))
+        return UIFontMetrics(forTextStyle: .body).scaledValue(for: 16, compatibleWith: traits)
+        #else
+        return scaledSize(.body, dynamicType)
+        #endif
     }
 
     /// 各档默认字重：headline 用半粗，其余常规
@@ -233,10 +263,11 @@ enum Typography {
     static func applyAppearance() {
         let metrics = UIFontMetrics.default
         // 和系统一样：导航栏标题 17、大标题 34、按钮 17
-        let title = metrics.scaledFont(for: uiFont(.sans, .semibold, size: 17))
-        let large = UIFontMetrics(forTextStyle: .largeTitle).scaledFont(for: uiFont(.serif, .semibold, size: 34))
-        let barButton = metrics.scaledFont(for: uiFont(.sans, .regular, size: 17))
-        let barDone = metrics.scaledFont(for: uiFont(.sans, .semibold, size: 17))
+        // （Mac 版按 baseSize 小一号）
+        let title = metrics.scaledFont(for: uiFont(.sans, .semibold, size: baseSize(.headline)))
+        let large = UIFontMetrics(forTextStyle: .largeTitle).scaledFont(for: uiFont(.serif, .semibold, size: baseSize(.largeTitle)))
+        let barButton = metrics.scaledFont(for: uiFont(.sans, .regular, size: baseSize(.body)))
+        let barDone = metrics.scaledFont(for: uiFont(.sans, .semibold, size: baseSize(.body)))
 
         func navAppearance(_ configure: (UINavigationBarAppearance) -> Void) -> UINavigationBarAppearance {
             let a = UINavigationBarAppearance()
