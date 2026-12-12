@@ -187,17 +187,79 @@ struct NavHistoryButtons: View {
     }
 }
 
-/// 打开 App 时先显示什么：今日手帐 / 上次的对话。没选过时宽屏（有侧栏）是今日手帐，手机是对话（首页输入框随手记）
+/// 打开 App（被系统清掉或关掉后重新启动）时先显示什么：回到上次的位置（默认）/ 今日手帐 / 新对话。
+/// 从后台回来时什么都不动，页面本来就还在
 enum StartPage: String {
-    case journal, chat
+    case last, journal, newChat
     static let storageKey = "startPage"
 
-    static func resolved(wide: Bool) -> StartPage {
-        StartPage(rawValue: UserDefaults.standard.string(forKey: storageKey) ?? "") ?? (wide ? .journal : .chat)
+    /// 以前的「上次的对话」（chat）也算回到上次的位置
+    static func resolved() -> StartPage {
+        StartPage(rawValue: UserDefaults.standard.string(forKey: storageKey) ?? "") ?? .last
     }
 
     /// 这次启动已经处理过（多个窗口、窗口重建时不再跳）
     @MainActor static var handled = false
+
+    /// 启动时一开始显示哪个页面（选了回到上次的位置时就是上次那个，免得先闪一下对话页）
+    @MainActor static func initialItem(_ fallback: SidebarItem) -> SidebarItem {
+        guard !handled, resolved() == .last else { return fallback }
+        return LastPlace.item ?? fallback
+    }
+
+    /// 打开 App 时按设置跳过去。从推送、分享、链接进来要打开别的东西时不跳，回到它们要去的那块
+    @MainActor static func open(store: AppStore, notes: NotesStore, navigate: (SidebarItem) -> Void) {
+        guard !handled else { return }
+        handled = true
+        if notes.openPath != nil { navigate(.notes); return }
+        if store.openConversationID != nil { navigate(.chats); return }
+        switch resolved() {
+        case .journal:
+            guard let r = try? notes.openDaily(NoteTemplates.settings(store.settings)) else { navigate(.notes); return }
+            if let c = r.cursor { notes.pendingCursor[r.path] = c }
+            navigate(.notes)
+            notes.openPath = r.path
+        case .newChat:
+            navigate(.chats)
+            store.openConversationID = UUID()
+        case .last:
+            let item = LastPlace.item ?? .chats
+            navigate(item)
+            if item == .notes, let p = LastPlace.note, let cur = notes.currentPath(p) ?? (notes.exists(p) ? p : nil) {
+                notes.openPath = cur
+            }
+        }
+    }
+}
+
+/// 上次停在哪（启动页选「回到上次的位置」时用）：哪个页面、知识库里开着哪篇。
+/// 对话页自己记着上次的对话、是不是停在列表（ConversationsView），点「助理」也回到那里
+enum LastPlace {
+    static let itemKey = "lastPlace.item"
+    static let noteKey = "lastPlace.note"
+    static let chatListKey = "lastPlace.chatList"
+
+    static var item: SidebarItem? { UserDefaults.standard.string(forKey: itemKey).flatMap(SidebarItem.init(rawValue:)) }
+    /// 停在知识库时开着的笔记；nil 是在全部文档
+    static var note: String? { UserDefaults.standard.string(forKey: noteKey).flatMap { $0.isEmpty ? nil : $0 } }
+
+    static func save(_ item: SidebarItem) { UserDefaults.standard.set(item.rawValue, forKey: itemKey) }
+    static func save(note: String?) { UserDefaults.standard.set(note ?? "", forKey: noteKey) }
+}
+
+/// 记下上次停在哪：换页面时记页面，在知识库里换笔记时记笔记（两种根视图共用）
+struct LastPlaceTracking: ViewModifier {
+    let selection: SidebarItem
+    @Environment(NotesStore.self) private var notes
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: selection) { _, item in LastPlace.save(item) }
+            .onChange(of: notes.visiblePath) { _, p in
+                // 离开知识库时笔记页消失、visiblePath 变成 nil，那时 selection 已经换了，不会把记下的笔记清掉
+                if selection == .notes { LastPlace.save(note: p) }
+            }
+    }
 }
 
 // MARK: - 分栏
@@ -210,7 +272,7 @@ struct SidebarRootView: View {
     @State private var history = NavHistory()
 
     init(initial: AppTab) {
-        _selection = State(initialValue: SidebarItem(tab: initial))
+        _selection = State(initialValue: StartPage.initialItem(SidebarItem(tab: initial)))
     }
 
     var body: some View {
@@ -245,8 +307,9 @@ struct SidebarRootView: View {
             if p != nil, selection != .notes, selection.inKnowledge { selection = .notes }
         }
         .modifier(NavHistoryTracking(history: history, selection: selection))
+        .modifier(LastPlaceTracking(selection: selection))
         .modifier(PinErrorAlert())
-        .onAppear(perform: openStartPage)
+        .onAppear { StartPage.open(store: store, notes: notesStore, navigate: navigate) }
     }
 
     private func navigate(_ item: SidebarItem) {
@@ -256,18 +319,6 @@ struct SidebarRootView: View {
 
     private func go(_ d: Int) {
         history.go(d, navigate: navigate, store: store, notes: notesStore)
-    }
-
-    /// 打开 App：设置里选了「今日手帐」（宽屏默认）就打开今天的日记（没有就按日记模板新建）。
-    /// 从推送、分享、链接进来要打开别的东西时不跳
-    private func openStartPage() {
-        guard !StartPage.handled else { return }
-        StartPage.handled = true
-        guard StartPage.resolved(wide: true) == .journal, store.openConversationID == nil, notesStore.openPath == nil else { return }
-        guard let r = try? notesStore.openDaily(NoteTemplates.settings(store.settings)) else { return }
-        if let c = r.cursor { notesStore.pendingCursor[r.path] = c }
-        navigate(.notes)
-        notesStore.openPath = r.path
     }
 }
 
@@ -1423,7 +1474,7 @@ struct PhoneMenuRoot: View {
     @GestureState private var drag: CGFloat = 0
 
     init(initial: AppTab) {
-        _selection = State(initialValue: SidebarItem(tab: initial))
+        _selection = State(initialValue: StartPage.initialItem(SidebarItem(tab: initial)))
     }
 
     var body: some View {
@@ -1492,20 +1543,9 @@ struct PhoneMenuRoot: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboard = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboard = false }
+        .modifier(LastPlaceTracking(selection: selection))
         .modifier(PinErrorAlert())
-        .onAppear(perform: openStartPage)
-    }
-
-    /// 打开 App：设置里选了「今日手帐」才打开今天的日记（手机默认是对话，首页输入框随手记）
-    private func openStartPage() {
-        guard !StartPage.handled else { return }
-        StartPage.handled = true
-        guard StartPage.resolved(wide: false) == .journal, store.openConversationID == nil, notesStore.openPath == nil else { return }
-        guard let r = try? notesStore.openDaily(NoteTemplates.settings(store.settings)) else { return }
-        if let c = r.cursor { notesStore.pendingCursor[r.path] = c }
-        selection = .notes
-        if store.selectedTab != .notes { store.selectedTab = .notes }
-        notesStore.openPath = r.path
+        .onAppear { StartPage.open(store: store, notes: notesStore, navigate: navigate) }
     }
 
     private func close() {

@@ -163,7 +163,6 @@
 "上传附件…" = "Uploading attachments…";
 "上次整理" = "Last tidied";
 "上次检查 %@" = "Last checked %@";
-"上次的对话" = "Last chat";
 "上次：%@%@" = "Last: %1$@%2$@";
 "上级是「%@」" = "Parent: “%@”";
 "下一个（J 或 ⌘→）" = "Next (J or ⌘→)";
@@ -312,6 +311,7 @@
 "关于你" = "About you";
 "关于这个文件" = "About this file";
 "关于这篇" = "About this note";
+"关掉 Ardelva 或被系统清掉后再打开时先看到的页面。从后台切回来时停在原来的地方" = "The page you see when Ardelva starts again after being closed or cleared by the system. Switching back from the background keeps you where you were";
 "关键词，例如 今天的科技新闻" = "Keywords, e.g. today's tech news";
 "关闭" = "Close";
 "关闭主菜单" = "Close main menu";
@@ -492,6 +492,7 @@
 "品牌" = "Brand";
 "回传工具结果失败，重连后重试：%@" = "Couldn't send tool result, will retry after reconnecting: %@";
 "回传工具结果失败：%@" = "Couldn't send tool result: %@";
+"回到上次的位置" = "Where I left off";
 "回到今天（T 或 ⌘T）" = "Today (T or ⌘T)";
 "回到今天（⌘T）" = "Go to today (⌘T)";
 "回声消除（用外放开会时打开）" = "Echo cancellation (turn on when using speakers)";
@@ -738,7 +739,6 @@
 "手机" = "Phone";
 "打不开" = "Couldn't open";
 "打开" = "Open";
-"打开 Ardelva 时先看到的页面" = "The page you see first when Ardelva opens";
 "打开 PDF（%@生成）" = "Open PDF (made %@)";
 "打开「%@」" = "Open “%@”";
 "打开上次的 PDF（%@，之后改过）" = "Open previous PDF (%@, changed since)";
