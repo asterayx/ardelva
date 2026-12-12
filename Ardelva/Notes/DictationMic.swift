@@ -109,6 +109,8 @@ final class SpeechSocketRelay {
         guard let t = openedAt[id] else { return "" }
         return String(format: "%.1f 秒 ", Date().timeIntervalSince(t))
     }
+    /// 上次发文字消息之后送了多少声音（字节；16 kHz 单声道 PCM16 一秒 32000 字节）
+    private var audioBytes: [Int: Int] = [:]
     #endif
     /// 通知网页：(id, open / message / close, 文字)
     var onEvent: ((Int, String, String?) -> Void)?
@@ -165,10 +167,23 @@ final class SpeechSocketRelay {
         if let base64, let d = Data(base64Encoded: base64) { message = .data(d) }
         else if let text { message = .string(text) }
         else { return }
+        #if DEBUG
+        // 声音只记数，发 commit（一句说完）/ end 时打一行，看说话检测分句对不对
+        if case .data(let d) = message {
+            audioBytes[id, default: 0] += d.count
+        } else if let text {
+            let sec = Double(audioBytes[id] ?? 0) / 32000
+            audioBytes[id] = 0
+            print("[Ardelva 实时识别] \(since(id))发出 \(text.prefix(120))（之前送了 \(String(format: "%.1f", sec)) 秒声音）")
+        }
+        #endif
         task.send(message) { _ in }
     }
 
     func close(_ id: Int) {
+        #if DEBUG
+        audioBytes[id] = nil
+        #endif
         tasks.removeValue(forKey: id)?.cancel(with: .normalClosure, reason: nil)
     }
 

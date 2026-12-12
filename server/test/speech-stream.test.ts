@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FixFilter, StreamDisabled, TagFilter, relaySpeech, resetStreamCache, speechChunkMs, speechMaxUtteranceBytes, type SocketLike, type StreamDeps, type StreamTarget } from "../src/speech-stream";
+import { FixFilter, SeamFilter, StreamDisabled, TagFilter, relaySpeech, resetStreamCache, speechChunkMs, speechMaxUtteranceBytes, type SocketLike, type StreamDeps, type StreamTarget } from "../src/speech-stream";
 
 class FakeSocket implements SocketLike {
   sent: unknown[] = [];
@@ -92,7 +92,7 @@ test("实时识别：浏览器说一句说完（commit），马上 commit final�
   await say({ type: "end" });
   assert.equal(up.sent.length, before);
   assert.deepEqual(client.json().slice(1), [
-    { type: "delta", text: "第一句。" }, { type: "delta", text: "第二句。" }, { type: "done", text: "第一句。第二句。" },
+    { type: "delta", text: "第一句" }, { type: "delta", text: "。" }, { type: "delta", text: "第二句" }, { type: "delta", text: "。" }, { type: "done", text: "第一句。第二句。" },
   ]);
   assert.ok(client.closed);
 });
@@ -189,7 +189,7 @@ test("实时识别：设了一句最长（SPEECH_REALTIME_MAX_SEC）时送满就
   await tick();
   assert.deepEqual(up.json().at(-1), { type: "input_audio_buffer.commit", final: true });
   up.msg({ type: "transcription.done", text: "第二句" });
-  assert.deepEqual(client.json().slice(1), [{ type: "delta", text: "第一句。" }, { type: "delta", text: "第二句" }, { type: "done", text: "第一句。第二句" }]);
+  assert.deepEqual(client.json().slice(1), [{ type: "delta", text: "第一句" }, { type: "delta", text: "。" }, { type: "delta", text: "第二句" }, { type: "done", text: "第一句。第二句" }]);
   assert.ok(client.closed);
 });
 
@@ -292,4 +292,59 @@ test("实时识别：一句最长默认不限制，设了至少 10 秒", () => {
   assert.equal(speechMaxUtteranceBytes("abc"), undefined);
   assert.equal(speechMaxUtteranceBytes("50"), 16000 * 2 * 50);
   assert.equal(speechMaxUtteranceBytes("3"), 16000 * 2 * 10);
+});
+
+/// 按识别服务的 delta（一个字一个字地来）喂进去，最后一句说完
+function seamRun(deltas: string[]): string {
+  const f = new SeamFilter();
+  let out = "";
+  for (const d of deltas) out += f.push(d);
+  return out + f.end();
+}
+const chars = (s: string) => [...s];
+
+test("灰字清理：块尾补的「。」去掉，下一块开头重复的字去掉，真说完的句号留着", () => {
+  // 真机日志里的样子
+  assert.equal(seamRun(chars("惊涛拍岸，卷起千。千堆雪，江山如画。")), "惊涛拍岸，卷起千堆雪，江山如画。");
+  assert.equal(seamRun(chars("望长城。内外，惟余莽莽")), "望长城内外，惟余莽莽");
+  assert.equal(seamRun(["遥想", "公瑾", "，", "当", "。", "当年", "，", "小", "乔"]), "遥想公瑾，当年，小乔");
+  assert.equal(seamRun(chars("一。射天狼。射天狼。")), "一射天狼。");
+  assert.equal(seamRun(["与尔同销万", "。", "万古愁"]), "与尔同销万古愁");
+  // 重复到一半不重复了：照原样
+  assert.equal(seamRun(chars("乱石穿空。穿越")), "乱石穿空穿越");
+  assert.equal(seamRun(chars("乱石穿空。空中")), "乱石穿空中");
+  assert.equal(seamRun(chars("看天狼。天空")), "看天狼天空");
+  // 没有块尾标点的地方不动；逗号不动
+  assert.equal(seamRun(chars("大江东去，浪淘尽")), "大江东去，浪淘尽");
+  // 句尾的「。」「？」等到说完才发
+  const f = new SeamFilter();
+  assert.equal(f.push("好吗？"), "好吗");
+  assert.equal(f.end(), "？");
+  assert.equal(f.all, "好吗？");
+});
+
+test("灰字清理：一句说完后重新比对，下一句开头和上一句结尾一样的字不去掉", () => {
+  const f = new SeamFilter();
+  let out = "";
+  for (const d of chars("我们走吧。")) out += f.push(d);
+  out += f.end();
+  for (const d of chars("吧台见。")) out += f.push(d);
+  out += f.end();
+  assert.equal(out, "我们走吧。吧台见。");
+});
+
+test("灰字清理：转发时一句里的块尾「。」不发，换句时发句号", async () => {
+  const { client, up, runTimers } = setup();
+  await tick();
+  up.msg({ type: "session.created", id: "s" });
+  runTimers();
+  client.fire("message", { data: new Uint8Array([1, 0]) });
+  await tick();
+  for (const d of chars("卷起千。千堆雪。")) up.msg({ type: "transcription.delta", delta: d });
+  client.msg({ type: "end" });
+  await tick();
+  up.msg({ type: "transcription.done", text: "卷起千。千堆雪。" });
+  const sent = client.json().slice(1);
+  assert.equal(sent.filter((m: any) => m.type === "delta").map((m: any) => m.text).join(""), "卷起千堆雪。");
+  assert.deepEqual(sent.at(-1), { type: "done", text: "卷起千堆雪。" });
 });

@@ -362,7 +362,8 @@ struct NotesFolderView: View {
         .fullScreenCover(item: $webPage) { p in WebPreviewScreen(html: p.html, title: p.title) }
         .task {
             guard folder.isEmpty else { return }
-            notes.reload()
+            // 后台扫描：笔记多时扫一遍要一两秒，放主线程上会卡住界面
+            await notes.reloadInBackground()
             notes.scheduleSync()
             await NoteSuggestionStore.shared.refresh()
             await notes.seedTemplatesIfNeeded(NoteTemplates.settings(store.settings))

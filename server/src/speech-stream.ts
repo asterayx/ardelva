@@ -138,6 +138,69 @@ export class FixFilter {
   fix(text: string): string { return this.fixes.length ? applySpeechFixes(text, this.fixes) : text; }
 }
 
+/// 实时识别分块处的毛病（灰字用；正文另外整段识别，不受影响）：
+/// 识别服务一块一块地识别，每块都当成话说完了，块尾补一个「。」（偶尔是「！」「？」），被切开的字下一块开头又出一遍，
+/// 例如「卷起千。千堆雪」「望长城。内外」。这里：句尾标点先留着，同一句后面还有字就去掉它，并去掉下一块开头和前面重复的字；
+/// 这一句真说完了（识别服务回 done，浏览器的说话检测停顿 500 ms 时会让它结束一句）才发出句尾标点。
+/// 代价：一句里没停顿、恰好在块尾的真句号也会被去掉；前后真的重复的字（「谢谢。谢谢」）会少一遍。
+const SEAM_PUNCT = /[。！？]+$/;
+/// 下一块开头最多去掉几个重复的字
+const SEAM_OVERLAP = 8;
+export class SeamFilter {
+  /// 这一句已经发出去的文字（找重复用）
+  private said = "";
+  /// 留着的句尾标点
+  private held = "";
+  /// 去掉块尾标点以后，下一块开头还在比对是否和前面重复的文字
+  private probe: string | null = null;
+  /// 全部发出去的文字
+  all = "";
+
+  push(delta: string): string {
+    if (!delta) return "";
+    let s = delta;
+    if (this.held) { this.held = ""; this.probe = ""; }
+    if (this.probe !== null) {
+      this.probe += s;
+      const r = this.resolve(false);
+      if (r === null) return "";
+      s = r;
+    }
+    const m = s.match(SEAM_PUNCT);
+    if (m) { this.held = m[0]; s = s.slice(0, -m[0].length); }
+    return this.emit(s);
+  }
+
+  /// 这一句说完了：留着的都发出去
+  end(): string {
+    let out = "";
+    if (this.probe !== null) out += this.emit(this.resolve(true) ?? "");
+    out += this.emit(this.held);
+    this.held = "";
+    this.said = "";
+    return out;
+  }
+
+  /// 比对完了返回去掉重复后的文字；还可能更长地重复（final 时不等）返回 null
+  private resolve(final: boolean): string | null {
+    const p = this.probe ?? "";
+    const max = Math.min(SEAM_OVERLAP, this.said.length);
+    if (!final) {
+      for (let k = p.length + 1; k <= max; k++) if (this.said.slice(-k).startsWith(p)) return null;
+    }
+    let best = 0;
+    for (let k = Math.min(max, p.length); k >= 1; k--) if (p.startsWith(this.said.slice(-k))) { best = k; break; }
+    this.probe = null;
+    return p.slice(best);
+  }
+
+  private emit(s: string): string {
+    this.said += s;
+    this.all += s;
+    return s;
+  }
+}
+
 export class TagFilter {
   private raw = "";
   private sent = 0;
@@ -185,6 +248,7 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
   let pendingBytes = 0;
   let ended = false;
   const filter = new TagFilter();
+  const seam = new SeamFilter();
   let fixer = new FixFilter([]);
   let timer: unknown = null;
   let key = "";
@@ -209,9 +273,9 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
   };
   const fail = (message: string) => close({ type: "error", message });
   const done = () => {
-    const rest = fixer.push(filter.flush()) + fixer.flush();
+    const rest = fixer.push(seam.push(filter.flush()) + seam.end()) + fixer.flush();
     if (rest) sendClient({ type: "delta", text: rest });
-    close({ type: "done", text: fixer.fix(filter.text).trim() });
+    close({ type: "done", text: fixer.fix(seam.all).trim() });
   };
 
   const utteranceBytes = deps.utteranceBytes ?? Infinity;
@@ -355,14 +419,18 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
       }
       if (type === "transcription.delta" && typeof msg.delta === "string" && msg.delta) {
         ready();
-        const out = fixer.push(filter.push(msg.delta));
+        const out = fixer.push(seam.push(filter.push(msg.delta)));
         if (out) sendClient({ type: "delta", text: out });
         return;
       }
       if (type === "transcription.done") {
         ready();
-        if (switching) nextUtterance();
-        else done();
+        if (switching) {
+          // 一句结束：留着的句尾标点发出去（整个结束时 done() 里发）
+          const out = fixer.push(seam.push(filter.flush()) + seam.end());
+          if (out) sendClient({ type: "delta", text: out });
+          nextUtterance();
+        } else done();
       }
     });
     upstream.addEventListener("close", () => {
