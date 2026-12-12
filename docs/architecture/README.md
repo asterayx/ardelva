@@ -185,7 +185,8 @@ Cloudflare Workers 的运行时 **workerd** 是开源的。Cloudflare 的 wrangl
 
 1. **Caddy（443 端口）**：HTTPS 证书自动申请和续期，转发到 `127.0.0.1:8787`。已经有 Nginx 等反向代理的客户可以不装，转发时打开 WebSocket 即可。
 2. **启动器 `selfhost/server.mjs`（8787 端口，systemd 服务 `ardelva`）**：
-   - 在内部端口启动 workerd；
+   - 在内部端口启动 workerd。启用 Docker 时使用 Wrangler，关闭沙盒时默认由 `selfhost/runtime.mjs` 通过 Miniflare 直接启动。两种方式共用同一份构建产物和 `DATA_DIR/state/v3`。
+   - 拒绝外部 HTTP 和 WebSocket 请求携带的 Miniflare 内部控制头（`MF-*`）。
    - 对外只转发应用自己的 HTTP 请求和 WebSocket；
    - 挡掉 `/cdn-cgi/` 开头的路径（解码、合并斜杠后判断）：这是 wrangler 本地运行时自带的调试接口，可以不登录读写所有存储，绝不能对外。Worker 自己发出的请求也访问不到它：出站地址检查（`src/netguard.ts`）默认挡掉本机和内网地址，`ALLOW_PRIVATE_HOSTS` 列出允许的内网服务；
    - Worker 异常退出时自动重启。
