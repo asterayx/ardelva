@@ -126,6 +126,7 @@ const assist: Record<string, string> = {
   "AI 没有给出修改": "The AI didn't suggest any changes",
   "AI 给出的修改对不上笔记原文，换个说法再试一次": "The AI's edits didn't match the note text. Rephrase and try again",
   "还没有配置语音识别服务": "No speech recognition service is set up yet",
+  "这个识别服务没有实时接口": "This speech recognition service has no real-time API",
   "「{name}」在设备上识别，不经过服务器": "\"{name}\" runs on the device, not through the server",
   "录音是空的": "The recording is empty",
   "录音超过 25 MB": "The recording is over 25 MB",

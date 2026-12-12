@@ -17,13 +17,15 @@ import { TaskService, localParts } from "./tasks";
 import { Sessions, type Profile } from "./sessions";
 import { applyOps, publicConfig, type ConfigOp } from "./configsync";
 import type { ClientToolSpec } from "./types";
-import { ApiLog, installApiTracking, withApiSink } from "./apilog";
+import { ApiLog, installApiTracking, withApiLabel, withApiSink } from "./apilog";
 import type { ApprovalBody, DeviceInfo, HelloAck, SandboxStats, ToolResultBody } from "./protocol";
 import { AttachmentError, processAttachment } from "./attach";
 import { renderPDF } from "./notes/pdf";
 import type { PdfExport } from "./notes/pdfexports";
 import { splitAudioInSandbox } from "./meetings/audio";
-import { AssistError, ask, complete, ndjsonStream, noteEdit, speak, transcribe, translate, type AssistDeps } from "./assist";
+import { AssistError, ask, complete, ndjsonStream, noteEdit, speak, speechStreamTarget, transcribe, translate, type AssistDeps } from "./assist";
+import { relaySpeech, type SocketLike } from "./speech-stream";
+import { safeFetch } from "./netguard";
 import { defaultSandboxGetter } from "./tools/sandbox";
 import { pickDevice } from "./devicetools";
 import { noteSettings } from "./notes/template";
@@ -577,6 +579,7 @@ export class UserAgent extends DurableObject<Env> {
       secret: (k) => this.secret(k),
       readBlob: (k) => this.readBlob(k),
       speechHints: () => this.memory.speechHints(100),
+      speechFixes: () => this.memory.speechFixes(),
       timeZone: () => this.timeZone(),
     };
   }
@@ -709,6 +712,7 @@ export class UserAgent extends DurableObject<Env> {
       }
       const path = url.pathname.replace(/^\/api/, "");
       if (path === "/ws") return this.acceptSocket(req, sid);
+      if (path === "/speech/stream") return this.acceptSpeechStream(req, url);
       return await this.localized(await this.route(req, path, url, sid));
     } catch (e) {
       console.error(e);
@@ -1122,6 +1126,32 @@ export class UserAgent extends DurableObject<Env> {
     const pair = new WebSocketPair();
     const client = new URL(req.url).searchParams.get("client") === "web" ? "web" : "phone";
     this.ctx.acceptWebSocket(pair[1], [client, `s:${sid}`]);
+    return new Response(null, { status: 101, webSocket: pair[0] });
+  }
+
+  /// 实时语音识别（听写）：浏览器 ⇄ 识别服务的转发，见 speech-stream.ts。连接不休眠（转发期间对象一直在运行），结束就关
+  private acceptSpeechStream(req: Request, url: URL): Response {
+    if (req.headers.get("upgrade")?.toLowerCase() !== "websocket") return fail("需要 WebSocket", 426);
+    const pair = new WebSocketPair();
+    const server = pair[1];
+    server.accept();
+    const deps = this.assistDeps();
+    const sink = this.apiLog;
+    relaySpeech(server as unknown as SocketLike, {
+      target: () => speechStreamTarget(deps, url.searchParams.get("serviceId")),
+      connect: (t) => withApiSink(sink, () => withApiLabel({ kind: "speech", model: t.model || undefined, note: "实时语音识别" }, async () => {
+        const u = t.url.replace(/^ws/, "http");
+        const headers = new Headers(t.headers);
+        headers.set("upgrade", "websocket");
+        const resp = await safeFetch(u, { headers, redirect: "manual" });
+        const ws = resp.webSocket;
+        if (!ws) { try { await resp.body?.cancel(); } catch { /* 忽略 */ } return { error: `HTTP ${resp.status}` }; }
+        ws.accept();
+        return { ws: ws as unknown as SocketLike };
+      })),
+      setTimeout: (fn, ms) => setTimeout(fn, ms),
+      clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
+    });
     return new Response(null, { status: 101, webSocket: pair[0] });
   }
 

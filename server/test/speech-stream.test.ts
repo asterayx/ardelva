@@ -1,0 +1,135 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { FixFilter, TagFilter, relaySpeech, resetStreamCache, type SocketLike, type StreamDeps, type StreamTarget } from "../src/speech-stream";
+
+class FakeSocket implements SocketLike {
+  sent: unknown[] = [];
+  closed = false;
+  private handlers: Record<string, ((e: any) => void)[]> = {};
+  send(data: string) { this.sent.push(data); }
+  close() { if (this.closed) return; this.closed = true; this.fire("close", {}); }
+  addEventListener(type: string, fn: (e: any) => void) { (this.handlers[type] ??= []).push(fn); }
+  fire(type: string, e: any) { for (const h of this.handlers[type] ?? []) h(e); }
+  msg(obj: unknown) { this.fire("message", { data: JSON.stringify(obj) }); }
+  json() { return this.sent.map((s) => JSON.parse(String(s))); }
+}
+
+const target: StreamTarget = { key: "k", url: "https://asr.example/v1/realtime", headers: new Headers(), model: "Qwen3-ASR-1.7B", language: "zh", prompt: "以下对话中可能出现这些词：Ardelva。" };
+
+function setup(connect?: StreamDeps["connect"]) {
+  resetStreamCache();
+  const client = new FakeSocket();
+  const up = new FakeSocket();
+  const timers: { fn: () => void; ms: number; done: boolean }[] = [];
+  const deps: StreamDeps = {
+    target: async () => target,
+    connect: connect ?? (async () => ({ ws: up })),
+    setTimeout: (fn, ms) => { const t = { fn, ms, done: false }; timers.push(t); return t; },
+    clearTimeout: (h) => { (h as { done: boolean }).done = true; },
+  };
+  relaySpeech(client, deps);
+  const runTimers = () => { for (const t of timers.splice(0)) if (!t.done) { t.done = true; t.fn(); } };
+  return { client, up, runTimers };
+}
+const tick = () => new Promise((r) => setTimeout(r, 0));
+
+test("实时识别：握手、转发声音和文字、说完收尾", async () => {
+  const { client, up, runTimers } = setup();
+  client.fire("message", { data: new Blob([new Uint8Array([1, 0, 2, 0])]) }); // 握手前的声音先存着（Blob 也行）
+  await tick();
+  up.msg({ type: "session.created", id: "sess-1", created: 1 });
+  assert.deepEqual(up.json(), [
+    { type: "session.update", model: "Qwen3-ASR-1.7B", language: "zh", prompt: "以下对话中可能出现这些词：Ardelva。" },
+    { type: "input_audio_buffer.commit" },
+  ]);
+  runTimers(); // 没有被拒绝：开始
+  assert.deepEqual(client.json(), [{ type: "ready" }]);
+  assert.deepEqual(up.json()[2], { type: "input_audio_buffer.append", audio: Buffer.from([1, 0, 2, 0]).toString("base64") });
+  client.fire("message", { data: new Uint8Array([3, 0]) });
+  await tick();
+  assert.deepEqual(up.json()[3], { type: "input_audio_buffer.append", audio: Buffer.from([3, 0]).toString("base64") });
+  up.msg({ type: "transcription.delta", delta: "你好，" });
+  up.msg({ type: "transcription.delta", delta: "世界" });
+  client.msg({ type: "end" });
+  await tick();
+  assert.deepEqual(up.json().at(-1), { type: "input_audio_buffer.commit", final: true });
+  up.msg({ type: "transcription.done", text: "你好，世界", usage: {} });
+  assert.deepEqual(client.json().slice(1), [{ type: "delta", text: "你好，" }, { type: "delta", text: "世界" }, { type: "done", text: "你好，世界" }]);
+  assert.ok(client.closed && up.closed);
+});
+
+test("实时识别：去掉 Qwen3-ASR 每段前面的语言标记（可能被拆开）", () => {
+  const f = new TagFilter();
+  const out = ["lang", "uage Chi", "nese<asr", "_text>今天天气", "不错。language None<asr_text>", "language Chinese<asr_text>明天", "见"].map((d) => f.push(d)).join("");
+  assert.equal(out + f.flush(), "今天天气不错。明天见");
+  const g = new TagFilter();
+  assert.equal(g.push("language model is great") + g.flush(), "language model is great");
+  const h = new TagFilter();
+  assert.equal(h.push("I feel"), "I fee"); // 末尾的 l 可能是标记开头，先留着
+  assert.equal(h.push(" fine"), "l fine");
+});
+
+test("实时识别：不是 vLLM 的实时接口就回 unavailable，并记住", async () => {
+  const { client } = setup(async () => ({ error: "HTTP 404" }));
+  await tick();
+  assert.deepEqual(client.json(), [{ type: "unavailable", reason: "HTTP 404" }]);
+  // 再连一次：直接回缓存的结果，不再连上游
+  let tried = false;
+  const client2 = new FakeSocket();
+  relaySpeech(client2, { target: async () => target, connect: async () => { tried = true; return { error: "x" }; }, setTimeout: () => 0, clearTimeout: () => undefined });
+  await tick();
+  assert.equal(tried, false);
+  assert.deepEqual(client2.json(), [{ type: "unavailable", reason: "cached" }]);
+});
+
+test("实时识别：OpenAI Realtime 的 session.created 不算", async () => {
+  const { client, up } = setup();
+  await tick();
+  up.msg({ type: "session.created", session: { id: "x" } });
+  assert.equal(client.json()[0].type, "unavailable");
+});
+
+test("实时识别：模型名被拒绝算 unavailable，开始后出错算 error", async () => {
+  const a = setup();
+  await tick();
+  a.up.msg({ type: "session.created", id: "s" });
+  a.up.msg({ type: "error", error: "The model `x` does not exist.", code: "model_not_found" });
+  assert.deepEqual(a.client.json(), [{ type: "unavailable", reason: "The model `x` does not exist." }]);
+
+  const b = setup();
+  await tick();
+  b.up.msg({ type: "session.created", id: "s" });
+  b.runTimers();
+  b.up.msg({ type: "error", error: "processing_error" });
+  assert.deepEqual(b.client.json(), [{ type: "ready" }, { type: "error", message: "processing_error" }]);
+});
+
+test("实时识别：浏览器断开时关掉上游", async () => {
+  const { client, up } = setup();
+  await tick();
+  up.msg({ type: "session.created", id: "s" });
+  client.close();
+  assert.ok(up.closed);
+});
+
+test("实时识别：按识别纠错替换（错误写法可能被拆开）", () => {
+  const f = new FixFilter([{ wrong: "阿德尔瓦", right: "Ardelva" }, { wrong: "AI", right: "人工智能" }]);
+  const out = ["我在用阿", "德", "尔瓦写", "笔记，阿姨", "说 AI 和 MAIL"].map((d) => f.push(d)).join("") + f.flush();
+  assert.equal(out, "我在用Ardelva写笔记，阿姨说 人工智能 和 MAIL");
+  assert.equal(new FixFilter([]).push("原样"), "原样");
+});
+
+test("实时识别：纠错用在转发的文字和全文上", async () => {
+  resetStreamCache();
+  const client = new FakeSocket();
+  const up = new FakeSocket();
+  const timers: (() => void)[] = [];
+  relaySpeech(client, { target: async () => ({ ...target, fixes: [{ wrong: "阿德尔瓦", right: "Ardelva" }] }), connect: async () => ({ ws: up }), setTimeout: (fn) => { timers.push(fn); return 0; }, clearTimeout: () => undefined });
+  await tick();
+  up.msg({ type: "session.created", id: "s" });
+  timers.at(-1)!(); // 发完 session.update 后的等待到了（第一个是握手超时，不触发）
+  up.msg({ type: "transcription.delta", delta: "打开阿德" });
+  up.msg({ type: "transcription.delta", delta: "尔瓦" });
+  up.msg({ type: "transcription.done", text: "" });
+  assert.deepEqual(client.json(), [{ type: "ready" }, { type: "delta", text: "打开" }, { type: "delta", text: "Ardelva" }, { type: "done", text: "打开Ardelva" }]);
+});

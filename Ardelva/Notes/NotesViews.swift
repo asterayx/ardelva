@@ -886,7 +886,8 @@ struct NoteDetailView: View {
                     }
                     Button(childCount > 0 ? String(localized: "子页面（\(childCount)）") : String(localized: "子页面"), systemImage: "list.bullet.below.rectangle") { save(); showChildren = true }
                     Button("助理", systemImage: "sparkles") { openAgent(anchored: false) }
-                    if MeetingStore.shared.meeting(forPath: path) == nil, MeetingStore.shared.api != nil {
+                    // 只在会议类型的页面上开会议记录：普通笔记录音会被整理成会议纪要（普通笔记用键盘上的听写）
+                    if isMeetingPage, MeetingStore.shared.meeting(forPath: path) == nil, MeetingStore.shared.api != nil {
                         Button("开始会议记录", systemImage: "waveform") { startMeeting() }
                     }
                     Button("属性", systemImage: "list.bullet.rectangle") { save(); showProps = true }

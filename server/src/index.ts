@@ -117,7 +117,7 @@ type Auth = { userId: string; sessionId: string; secret: string } | { error: str
 async function authenticate(req: Request, env: Env, url: URL): Promise<Auth> {
   const header = req.headers.get("authorization") ?? "";
   // 查询参数里的令牌只用于 WebSocket（浏览器建 WebSocket 时加不了请求头）；其他接口放在地址里容易进日志、历史记录
-  const query = url.pathname === "/api/ws" ? url.searchParams.get("token") ?? "" : "";
+  const query = (url.pathname === "/api/ws" || url.pathname === "/api/speech/stream") ? url.searchParams.get("token") ?? "" : "";
   const bearer = header.startsWith("Bearer ") ? header.slice(7).trim() : query;
   const cookie = cookies(req)[COOKIE];
 
