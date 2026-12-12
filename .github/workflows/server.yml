@@ -59,6 +59,7 @@ jobs:
         run: |
           npx playwright install --with-deps chromium
           npm run test:embed
+          npm run test:recovery
 
   deploy:
     needs: test

@@ -1,0 +1,82 @@
+// 和 embed 测试共用临时服务器，在独立的测试工作区执行。
+import assert from "node:assert/strict";
+import { launchBrowser, startDevServer } from "./embed/host.mjs";
+
+const dev = await startDevServer(18796);
+let browser;
+try {
+  browser = await launchBrowser();
+  const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1366, height: 844 } });
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  page.on("console", m => { if (m.text().includes("same key")) errors.push(m.text()); });
+  const { note } = await dev.api("PUT", "/notes/file", { path: "离线编辑.md", baseRev: 0, content: "" });
+  await page.goto(dev.base + "/notes/" + note.id);
+  await page.getByPlaceholder("访问令牌").fill(dev.token);
+  await page.getByRole("button", { name: "进入" }).click();
+  const editor = page.locator(".cm-content").first();
+  await editor.waitFor();
+  // 在 fetch 入口模拟 503，包含页面卸载时 Chromium 独立处理的 keepalive 请求。
+  const failSaves = () => {
+    const fetch = window.fetch;
+    window.fetch = (input, init) => String(input).endsWith("/api/notes/file") && init?.method === "PUT" && !window.allowSave
+      ? Promise.resolve(Response.json({ error: "offline" }, { status: 503 })) : fetch(input, init);
+  };
+  await page.addInitScript(failSaves);
+  await page.evaluate(failSaves);
+  await editor.click();
+  await page.keyboard.insertText("不能丢失的内容");
+  await page.locator(".notes-error").filter({ hasText: "offline" }).waitFor();
+  await page.locator('a[href="/settings"]').first().click();
+  await page.goBack();
+  await editor.getByText("不能丢失的内容").waitFor();
+  await page.reload();
+  await editor.getByText("不能丢失的内容").waitFor();
+  await page.locator(".notes-error").filter({ hasText: "offline" }).waitFor();
+  assert.equal((await dev.api("GET", "/notes/file?id=" + note.id)).content, "");
+  await page.evaluate(() => { window.allowSave = true; });
+  await page.getByRole("button", { name: "重试" }).first().click();
+  await page.locator(".save-badge").filter({ hasText: "已同步" }).waitFor();
+  assert.equal((await dev.api("GET", "/notes/file?id=" + note.id)).content, "不能丢失的内容");
+  console.log("✓ 保存失败后切页、刷新、恢复并重试");
+
+  await page.goto(dev.base + "/chat");
+  const ids = [];
+  await page.route("**/api/conversations/*/send", route => {
+    ids.push(route.request().postDataJSON().message.id);
+    return route.fulfill(ids.length === 1 ? { status: 503, json: { error: "offline" } } : { json: { ok: true } });
+  });
+  const text = page.locator(".composer textarea");
+  await text.fill("我的计划");
+  await text.press("Enter");
+  const retry = page.getByRole("button", { name: "重新发送" });
+  await retry.waitFor();
+  await page.reload();
+  await retry.waitFor();
+  await page.getByText("我的计划", { exact: true }).first().waitFor();
+  await retry.click();
+  await retry.waitFor({ state: "hidden" });
+  assert.equal(ids.length, 2);
+  assert.equal(ids[0], ids[1]);
+  console.log("✓ 未发送的消息刷新后沿用同一 ID 重新发送");
+
+  await page.goto(dev.base + "/notes");
+  await page.locator(".recent-doc").filter({ hasText: "离线编辑" }).waitFor();
+  for (const width of [390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    await page.locator(".mtabs-label").first().waitFor();
+    assert.equal(await page.locator(".mtabs-label").count(), 4);
+    await page.locator(".kb-shortcut small").waitFor({ state: "attached" });
+    assert.ok(await page.locator(".kb-shortcut span, .mtabs-label").evaluateAll(
+      labels => labels.every(el => el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight)
+    ), `${width}px 的入口文字被截断`);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+  }
+  await page.goto(dev.base + "/translate");
+  await page.locator(".cm-content").first().waitFor();
+  assert.deepEqual(errors, []);
+  console.log("✓ 最近编辑、窄屏导航和组件键");
+} finally {
+  await browser?.close();
+  dev.stop();
+}

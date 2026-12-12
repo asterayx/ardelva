@@ -32,7 +32,7 @@ export async function startEmbedServer(files = {}) {
 }
 
 /// 浏览器：playwright 装的 Chromium（CI 里 npx playwright install chromium）
-export const launchBrowser = () => chromium.launch();
+export const launchBrowser = () => chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
 
 /// 打开一页内置网页。返回 { page, messages, wait(type), call(name, ...args), errors }
 /// opts.api(method, path, body, base64) → { status, body }（body 是对象，这里转成 JSON）或 undefined（404）
@@ -59,7 +59,7 @@ export async function openEmbed(browser, origin, name, opts = {}) {
     // 流式（网页要了 stream，回答给了 chunks）：和 App 一样 apiStart → apiChunk… → apiEnd，每段之间隔 gap 毫秒
     if (m.stream && reply.chunks) {
       await page.evaluate(([id, status]) => window.ardelva.apiStart(id, status), [m.id, reply.status ?? 200]).catch(() => undefined);
-      for (const c of reply.chunks) {
+      for await (const c of reply.chunks) {
         await new Promise((r) => setTimeout(r, reply.gap ?? 0));
         await page.evaluate(([id, text]) => window.ardelva.apiChunk(id, text), [m.id, c]).catch(() => undefined);
       }
@@ -115,10 +115,18 @@ export function forwardApi(base, token) {
 /// 起一台本机的开发服务器（vite + workerd，和 test/e2e.mjs 一样），返回 { base, token, api, stop }
 export async function startDevServer(port, token = "embed-test-token") {
   const { spawn } = await import("node:child_process");
-  const { writeFileSync, rmSync } = await import("node:fs");
-  const cwd = fileURLToPath(new URL("../../", import.meta.url));
+  const { writeFileSync, rmSync, mkdtempSync, cpSync, symlinkSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  // 测试账号、数据库和 R2 仅在临时目录中创建，不覆盖开发者的 .dev.vars 和本机数据。
+  const root = fileURLToPath(new URL("../../", import.meta.url));
+  const cwd = mkdtempSync(join(tmpdir(), "ardelva-web-"));
+  process.once("exit", () => rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }));
+  for (const entry of ["core", "src", "web", "public", "index.html", "package.json", "tsconfig.json",
+    "tsconfig.web.json", "vite.config.ts", "wrangler.jsonc", "sandbox/Dockerfile"]) {
+    cpSync(join(root, entry), join(cwd, entry), { recursive: true });
+  }
+  symlinkSync(join(root, "node_modules"), join(cwd, "node_modules"), "junction");
   writeFileSync(join(cwd, ".dev.vars"), `AUTH_TOKENS={"${token}":"tester"}\nMASTER_KEY=local-master-key\nDEFAULT_SEARCH_MCP=off\nALLOW_PRIVATE_HOSTS=127.0.0.1\n`);
-  rmSync(join(cwd, ".wrangler/state"), { recursive: true, force: true });
   let out = "";
   const p = spawn("npx", ["vite", "--port", String(port), "--host", "127.0.0.1", "--strictPort"], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true });
   p.stdout.on("data", (d) => (out += d));

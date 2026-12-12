@@ -106,11 +106,18 @@ try {
   await test("翻译：粘贴（App 的剪贴板）、译文由 App 流式转发、复制、清空；听写用 App 的录音", async () => {
     const forward = forwardApi(dev.base, dev.token);
     const asked = [];
+    const nextChunk = Promise.withResolvers();
     const api = async (method, path, body, base64, type, m) => {
       if (method === "POST" && path === "/translate") {
         asked.push({ body, stream: m.stream });
-        const lines = [{ delta: "Hello" }, { delta: " world" }, { done: true, text: "Hello world" }];
-        return { status: 200, chunks: lines.map((l) => JSON.stringify(l) + "\n"), gap: 400 };
+        // 测试确认界面显示首段后才发下一段，避免在较慢的机器上漏掉中间状态。
+        async function* chunks() {
+          yield JSON.stringify({ delta: "Hello" }) + "\n";
+          await nextChunk.promise;
+          yield JSON.stringify({ delta: " world" }) + "\n";
+          yield JSON.stringify({ done: true, text: "Hello world" }) + "\n";
+        }
+        return { status: 200, chunks: chunks() };
       }
       if (method === "POST" && path === "/speech/transcribe") return { body: { text: "听写的话" } };
       if (method === "POST" && path === "/speech/tidy") return { body: { text: `整理：${body.text}` } };
@@ -127,8 +134,10 @@ try {
 
     // 翻译：请 App 流式转发，先出来一半
     await e.page.getByRole("button", { name: "翻译", exact: true }).click();
-    await e.page.locator(".tr-output", { hasText: "Hello" }).waitFor();
-    assert.doesNotMatch(await e.page.locator(".tr-output").innerText(), /world/, "应该边收边显示");
+    try {
+      await e.page.locator(".tr-output", { hasText: "Hello" }).waitFor();
+      assert.doesNotMatch(await e.page.locator(".tr-output").innerText(), /world/, "应该边收边显示");
+    } finally { nextChunk.resolve(); }
     await e.page.locator(".tr-output", { hasText: "Hello world" }).waitFor();
     assert.equal(asked.length, 1);
     assert.equal(asked[0].stream, true);
