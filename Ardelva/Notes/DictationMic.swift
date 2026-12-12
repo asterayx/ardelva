@@ -85,6 +85,65 @@ final class DictationMic {
     }
 }
 
+/// 听写的实时识别：内置网页（ardelva-embed://）连不了服务器，由这里转发 WebSocket /api/speech/stream。
+/// 只开、发、收、关；协议和切句、灰字都在网页里（server/web/embed/editor.tsx 的 nativeStream、ui/notes/dictation.ts）
+@MainActor
+final class SpeechSocketRelay {
+    /// id → 连接（一般同时只有一个）
+    private var tasks: [Int: URLSessionWebSocketTask] = [:]
+    /// 通知网页：(id, open / message / close, 文字)
+    var onEvent: ((Int, String, String?) -> Void)?
+
+    func open(_ id: Int) {
+        guard let api = CloudBridge.api, let req = try? api.webSocketRequest("/speech/stream") else {
+            onEvent?(id, "close", nil)
+            return
+        }
+        let task = URLSession.shared.webSocketTask(with: req)
+        tasks[id] = task
+        task.resume()
+        // 连上之前发的会排队，所以直接当作已连上；连不上时 receive 失败，网页收到 close 后改用整段识别
+        onEvent?(id, "open", nil)
+        receive(id, task)
+    }
+
+    private func receive(_ id: Int, _ task: URLSessionWebSocketTask) {
+        task.receive { [weak self] result in
+            Task { @MainActor in
+                guard let self, self.tasks[id] === task else { return }
+                switch result {
+                case .success(.string(let text)):
+                    self.onEvent?(id, "message", text)
+                    self.receive(id, task)
+                case .success:
+                    self.receive(id, task)
+                case .failure:
+                    self.tasks[id] = nil
+                    self.onEvent?(id, "close", nil)
+                }
+            }
+        }
+    }
+
+    func send(_ id: Int, text: String?, base64: String?) {
+        guard let task = tasks[id] else { return }
+        let message: URLSessionWebSocketTask.Message
+        if let base64, let d = Data(base64Encoded: base64) { message = .data(d) }
+        else if let text { message = .string(text) }
+        else { return }
+        task.send(message) { _ in }
+    }
+
+    func close(_ id: Int) {
+        tasks.removeValue(forKey: id)?.cancel(with: .normalClosure, reason: nil)
+    }
+
+    func closeAll() {
+        for t in tasks.values { t.cancel(with: .normalClosure, reason: nil) }
+        tasks = [:]
+    }
+}
+
 /// 打开、关闭录音会话（AVAudioSession）会卡住线程，系统提示不要在主线程上做：放到一个队列上按顺序执行。
 /// 听写和会议录音共用，先后顺序不会乱（例如刚关掉又马上打开）
 enum AudioSessionQueue {

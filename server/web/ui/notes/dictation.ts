@@ -16,7 +16,8 @@ import { StateEffect, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { t } from "../../lib/i18n";
 import { API, APIError } from "../../lib/api";
-import { PcmCapture, STREAM_RATE, markStreamUnavailable, openSpeechStream, pcmWav, streamWorthTrying, type StreamEvent } from "../../lib/speechstream";
+import { PcmCapture, STREAM_RATE, markStreamUnavailable, openSpeechStream, pcmWav, streamRecentlyUnavailable, streamWorthTrying,
+  type OpenSpeechStream, type SpeechSocket, type StreamEvent } from "../../lib/speechstream";
 
 /// 一段最长
 const MAX_SEGMENT = STREAM_RATE * 20;
@@ -36,6 +37,8 @@ const STREAM_FINISH_MS = 35_000;
 const STREAM_SEGMENT = STREAM_RATE * 5;
 /// 过了段边界这么久还没有文字，当作这一段没说话
 const STREAM_SEGMENT_GRACE_MS = 3000;
+/// 实时接口这么久还没答应（连不上、转发的 App 没回话）：改用整段识别
+const PROBE_MS = 10_000;
 /// 灰字：还没识别的声音至少这么长才送去识别
 const STREAM_INTERIM_MIN = STREAM_RATE / 2;
 
@@ -160,6 +163,8 @@ export interface DictationOptions {
   source?: PcmSource;
   /// 先试实时识别（默认：网页里试，见 streamWorthTrying）
   stream?: boolean;
+  /// 实时识别的连接（App 里由 App 转发；默认浏览器的 WebSocket）。给了就默认先试实时识别
+  openStream?: OpenSpeechStream;
 }
 
 export class Dictation {
@@ -170,10 +175,8 @@ export class Dictation {
   private finals: Promise<void> = Promise.resolve();
   private interimBusy = false;
   private lastInterim = 0;
-  /// 上一次回显识别用了多久：识别服务慢时回显跟着放慢，不和定稿抢
+  /// 上一次回显识别用了多久：识别服务慢时回显跟着放慢
   private interimTook = 0;
-  /// 正在识别的定稿有几段：有定稿在等时不发回显
-  private finalsPending = 0;
   /// 已经提示过的错误（同一个错误一次听写只提示一次）
   private shownErrors = new Set<string>();
   private lastVoice = 0;
@@ -182,7 +185,8 @@ export class Dictation {
   private startedAt = 0;
   /// probe：正在连实时接口（声音同时记在第一句里）；stream：实时识别；segments：整段识别
   private mode: "probe" | "stream" | "segments" = "segments";
-  private ws: WebSocket | null = null;
+  private ws: SpeechSocket | null = null;
+  private openStream: OpenSpeechStream;
   private outbox: ArrayBuffer[] = [];
   private endPending = false;
   private inserted = false;
@@ -199,7 +203,8 @@ export class Dictation {
 
   constructor(private view: EditorView, private onError: (msg: string) => void, private onEnd: () => void, opts: DictationOptions = {}) {
     this.source = opts.source ?? micSource();
-    this.tryStream = opts.stream ?? streamWorthTrying();
+    this.openStream = opts.openStream ?? openSpeechStream;
+    this.tryStream = opts.stream ?? (opts.openStream ? !streamRecentlyUnavailable() : streamWorthTrying());
   }
 
   get active() { return !this.stopped; }
@@ -312,8 +317,8 @@ export class Dictation {
       if (Math.floor(this.captured / STREAM_SEGMENT) > Math.floor(before / STREAM_SEGMENT)) this.boundaryAt = now;
       const ws = this.ws;
       const buf = pcm.buffer.byteLength === pcm.byteLength ? pcm.buffer as ArrayBuffer : pcm.slice().buffer;
-      if (!ws || ws.readyState === WebSocket.CONNECTING) this.outbox.push(buf);
-      else if (ws.readyState === WebSocket.OPEN) ws.send(buf);
+      if (!ws || ws.readyState === 0) this.outbox.push(buf);
+      else if (ws.readyState === 1) ws.send(buf);
     }
   }
 
@@ -326,7 +331,8 @@ export class Dictation {
   // MARK: 实时识别
 
   private probeStream() {
-    const ws = openSpeechStream((e) => this.onStream(e), () => this.onStreamClose());
+    const ws = this.openStream((e) => this.onStream(e), () => this.onStreamClose());
+    setTimeout(() => { if (!this.ended) this.fallback(); }, PROBE_MS);
     ws.onopen = () => {
       for (const b of this.outbox) ws.send(b);
       this.outbox = [];
@@ -337,7 +343,7 @@ export class Dictation {
 
   private sendEnd() {
     const ws = this.ws;
-    if (ws?.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "end" }));
+    if (ws?.readyState === 1) ws.send(JSON.stringify({ type: "end" }));
     else this.endPending = true;
   }
 
@@ -457,9 +463,9 @@ export class Dictation {
     }
   }
 
-  /// 可以发回显了吗：上一个回来了、隔得够久（识别服务慢时隔得更久）、没有定稿在等
+  /// 可以发回显了吗：上一个回来了、隔得够久（识别服务慢时隔得更久）
   private interimDue(now: number): boolean {
-    return !this.interimBusy && this.finalsPending === 0 && now - this.lastInterim >= Math.max(INTERIM_EVERY_MS, this.interimTook * 1.5);
+    return !this.interimBusy && now - this.lastInterim >= Math.max(INTERIM_EVERY_MS, this.interimTook * 1.5);
   }
 
   private report(msg: string) {
@@ -518,7 +524,6 @@ export class Dictation {
   private finalize(seg: Segment) {
     const job = (async () => {
       if (!seg.voiced || peak(seg.parts) < SILENCE) return "";
-      this.finalsPending++;
       try {
         return (await API.transcribe(pcmWav(seg.parts))).text.trim();
       } catch (e) {
@@ -527,8 +532,6 @@ export class Dictation {
           ? t("{error}。听写需要服务器端的识别服务，请在 设置 > 外部服务 > 语音识别 里选一个", { error: e.message })
           : e instanceof Error ? e.message : String(e));
         return "";
-      } finally {
-        this.finalsPending--;
       }
     })();
     // 识别可以同时进行，插入按段的顺序

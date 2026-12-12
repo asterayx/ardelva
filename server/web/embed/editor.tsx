@@ -21,6 +21,7 @@ import { apiReply, installFetchShim } from "./apiBridge";
 import { readingSelect } from "../ui/notes/readingSelect";
 import { tableHost, useTablesVersion } from "../lib/tables";
 import { Dictation, type PcmSource } from "../ui/notes/dictation";
+import type { OpenSpeechStream, SpeechSocket, StreamEvent } from "../lib/speechstream";
 import { ToastHost, toast } from "../ui/common";
 import { t } from "../lib/i18n";
 
@@ -182,13 +183,53 @@ function pcmOf(b64: string): Int16Array {
   return new Int16Array(bytes.buffer);
 }
 
+// 实时识别的连接：网页在 ardelva-embed:// 里连不了服务器，由 App 转发 WebSocket /api/speech/stream
+//（App 一侧只开、发、收、关，见 Ardelva/Notes/DictationMic.swift 的 SpeechSocketRelay）
+let socketSeq = 0;
+const sockets = new Map<number, SpeechSocket & { readyState: number }>();
+
+function bytesB64(buf: ArrayBuffer): string {
+  const bytes = new Uint8Array(buf);
+  let bin = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(bin);
+}
+
+const nativeStream: OpenSpeechStream = (onEvent, onClose) => {
+  const id = ++socketSeq;
+  const sock: SpeechSocket & { readyState: number } = {
+    readyState: 0,
+    onopen: null,
+    onmessage: null,
+    onclose: null,
+    send(data) {
+      if (sock.readyState !== 1) return;
+      post("speechSend", typeof data === "string" ? { id, text: data } : { id, b64: bytesB64(data) });
+    },
+    close() {
+      if (sock.readyState >= 2) return;
+      sock.readyState = 3;
+      sockets.delete(id);
+      post("speechClose", { id });
+    },
+  };
+  sock.onmessage = (e: { data: unknown }) => {
+    if (typeof e.data !== "string") return;
+    try { onEvent(JSON.parse(e.data) as StreamEvent); } catch { /* 忽略 */ }
+  };
+  sock.onclose = () => onClose();
+  sockets.set(id, sock);
+  post("speechOpen", { id });
+  return sock;
+};
+
 async function toggleDictation() {
   if (dictation) { dictation.stop(); return; }
   const view = current()?.view;
   if (!view) return;
   const d: Dictation = new Dictation(view, (msg) => toast(msg), () => {
     if (dictation === d) { dictation = null; post("dictating", { on: false }); }
-  }, { source: nativeMic, stream: false });
+  }, { source: nativeMic, openStream: nativeStream });
   dictation = d;
   post("dictating", { on: true });
   try {
@@ -206,6 +247,14 @@ const dictationHooks = {
   micError: (msg: string) => { const m = mic; mic = null; m?.reject(new Error(msg)); },
   /// 原生那边停了（来电等打断）：已经录到的照样识别完
   micEnded: (reason: string | null) => { mic = null; if (reason) toast(reason); dictation?.stop(); },
+  /// 转发的实时识别连接：open / message（服务器发来的文字）/ close
+  speechSocket: (id: number, type: string, data?: string) => {
+    const s = sockets.get(id);
+    if (!s) return;
+    if (type === "open") { s.readyState = 1; s.onopen?.(); }
+    else if (type === "message") s.onmessage?.({ data });
+    else { s.readyState = 3; sockets.delete(id); s.onclose?.(); }
+  },
   /// 离开这篇笔记：丢掉还没插进去的
   dictationCancel: () => dictation?.cancel(),
 };
