@@ -118,17 +118,12 @@ export const editor: Record<string, string> = {
   "和现在的内容一样": "Same as the current content",
 
   // 助理修改预览
-  "笔记在这期间变了，请回侧栏再写一次": "The note changed in the meantime. Go back to the sidebar and try again",
-  "确认助理的修改": "Review the assistant's changes",
-  "确认后写进笔记，⌘Z 可以撤销": "Accept to write into the note. ⌘Z to undo",
   "效果": "Preview",
   "源码": "Source",
   "{n} 段没变": "{n} unchanged {n:block:blocks}",
   "{n} 行没变": "{n} unchanged {n:line:lines}",
   "新": "Added",
   "删": "Removed",
-  "回侧栏告诉助理怎么改": "Go back to the sidebar and tell the assistant what to change",
-  "接着调整": "Keep refining",
   "放弃": "Discard",
   "接受": "Accept",
 

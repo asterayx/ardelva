@@ -619,7 +619,7 @@ test("记录建议：校验、去重、接受才写进表格、忽略、给提�
     { table: "客户", action: "update", row: c1.id, values: { 预算: 100 } },
     { table: "不存在的表", action: "add", values: { 名称: "x" } },
   ], { source: "周会", conv: "CONV" });
-  assert.deepEqual(added, [{ id: customers.id, name: "客户" }]);
+  assert.deepEqual(added, { written: [], queued: [{ id: customers.id, name: "客户" }] });
   assert.ok(events.includes(customers.id));
   assert.equal(svc.query(customers.id, {}).total, 1, "建议不直接写进表格");
   assert.deepEqual(svc.suggestionCounts(), { [customers.id]: 2 });
@@ -637,7 +637,7 @@ test("记录建议：校验、去重、接受才写进表格、忽略、给提�
   assert.deepEqual(svc.suggestRows([
     { table: "客户", action: "add", values: { 名称: "星河科技", 行业: "软件", 预算: "20万" } },
     { table: "客户", action: "add", values: { 名称: "华东机械" } },
-  ], { source: "周会", conv: "CONV" }), []);
+  ], { source: "周会", conv: "CONV" }), { written: [], queued: [] });
 
   // 接受：写进表格，修改记录里是「接受建议」
   const row = svc.acceptSuggestion(customers.id, add.id);
@@ -658,4 +658,16 @@ test("记录建议：校验、去重、接受才写进表格、忽略、给提�
   assert.equal(list.length, 1);
   assert.equal(list[0].missing, true);
   assert.throws(() => svc.acceptSuggestion(customers.id, list[0].id), /已经不在了/);
+
+  // 直接写：校验过的马上写进表格（修改记录里是助理写的），不留建议
+  const live = svc.insertRows(customers.id, [{ 名称: "甲", 预算: 1 }])[0];
+  const direct = svc.suggestRows([
+    { table: "客户", action: "add", values: { 名称: "丁", 预算: 7 } },
+    { table: "客户", action: "update", row: "甲", values: { 预算: 9 } },
+  ], { source: "", conv: null, direct: true });
+  assert.deepEqual(direct, { written: [{ id: customers.id, name: "客户" }], queued: [] });
+  assert.equal(svc.row(customers.id, live.id)!.values[customers.columns[2].id], 9);
+  assert.ok(svc.query(customers.id, { search: "丁" }).total === 1);
+  assert.deepEqual(svc.history(customers.id, { limit: 2 }).entries.map((e) => [e.action, e.actor]), [["update", "assistant"], ["add", "assistant"]]);
+  assert.equal(svc.suggestions(customers.id).filter((x) => !x.missing).length, 0);
 });

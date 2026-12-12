@@ -27,6 +27,8 @@ const fakeDerive = (user: string) => {
 function harness(opts: { config?: (c: UserConfig) => void } = {}) {
   const sql = fakeSql();
   const config = emptyConfig();
+  // 这些测试大多在测「先确认」的流程：默认关掉直接写（产品默认是直接写，见下面专门的测试）
+  config.settings.memoryPageEditsDirect = false;
   opts.config?.(config);
   const events: { noteIds: string[]; summary: SuggestionSummary }[] = [];
   const chat: string[] = [];
@@ -150,7 +152,7 @@ test("修改建议的目标页面：重新解析笔记 id", async () => {
   assert.equal(h.svc.noteSuggestions(b.id).suggestions.length, 1);
 });
 
-test("手机排队的页面修改建议（op = page）：进待确认，按 clientOpId 去重；直接写的设置；外部内容总是先确认", async () => {
+test("手机排队的页面修改建议（op = page）：进待确认，按 clientOpId 去重；直接写的设置（读过外部内容的也直接写）", async () => {
   const h = harness();
   const note = await save(h, "客户/华东机械.md", ORG);
   const op = { clientOpId: "P1", op: "page", page: "华东机械", anchor: "联系人", action: "append", text: "- 李经理负责售后", from: "本机对话", ts: Date.now() };
@@ -182,22 +184,46 @@ test("手机排队的页面修改建议（op = page）：进待确认，按 clie
     { ...op, clientOpId: "D2", text: "- 赵工负责技术", untrusted: true },
     { ...op, clientOpId: "D3", page: "不存在", text: "- 什么" },
   ] });
-  assert.deepEqual(r3.data.results.map((r) => r.status), ["applied", "pending", "pending"]);
+  assert.deepEqual(r3.data.results.map((r) => r.status), ["applied", "applied", "pending"]);
   assert.equal(r3.data.results[0].id, n2.id);
   assert.match(d.notes.find({ id: n2.id })!.content!, /- 李经理负责售后（/);
-  assert.doesNotMatch(d.notes.find({ id: n2.id })!.content!, /赵工/);
-  assert.equal(d.svc.noteSuggestions(n2.id).suggestions.length, 1);
+  assert.match(d.notes.find({ id: n2.id })!.content!, /赵工/);
+  assert.equal(d.svc.noteSuggestions(n2.id).suggestions.length, 0);
 });
 
-test("对话里该记进表格的事：提取时带上表格概况，结果成为待确认的记录建议；助理这一轮自己写过表格就不提", async () => {
-  const h = harness({ config: (c) => { c.settings.notifyMemoryInChat = true; } });
-  const tables = new TablesService({ sql: fakeSql(), changed: () => {}, timeZone: () => "Asia/Shanghai", note: () => null, findNote: () => null, searchNotes: () => [] });
-  tables.init();
-  const t = tables.createTable({ name: "开销", columns: [{ name: "事项", type: "text" }, { name: "金额", type: "number" }] });
-  h.tables = tables;
-  h.extract = JSON.stringify({ operations: [], rows: [{ table: "开销", action: "add", values: { 事项: "请客户吃饭", 金额: 320 }, reason: "用户说了一笔开销" }, { table: "开销", values: "不是对象" }] });
-  await h.svc.afterTurn("CONV", [msg("user", "中午请客户吃饭花了 320"), msg("assistant", "记下了")], "午饭");
-  assert.match(h.inputs.at(-1)!, /## 用户的表格\n- 表格「开销」/);
+test("对话里该记进表格的事：默认直接写进表格（修改记录里能恢复）；读过外部内容也直接写；关掉直接写时留作建议；助理这一轮自己写过表格就不提", async () => {
+  const mk = (direct: boolean | null) => {
+    const h = harness({ config: (c) => { c.settings.notifyMemoryInChat = true; c.settings.memoryPageEditsDirect = direct; } });
+    const tables = new TablesService({ sql: fakeSql(), changed: () => {}, timeZone: () => "Asia/Shanghai", note: () => null, findNote: () => null, searchNotes: () => [] });
+    tables.init();
+    const t = tables.createTable({ name: "开销", columns: [{ name: "事项", type: "text" }, { name: "金额", type: "number" }] });
+    h.tables = tables;
+    h.extract = JSON.stringify({ operations: [], rows: [{ table: "开销", action: "add", values: { 事项: "请客户吃饭", 金额: 320 }, reason: "用户说了一笔开销" }, { table: "开销", values: "不是对象" }] });
+    return { h, tables, t };
+  };
+  const turn = [msg("user", "中午请客户吃饭花了 320"), msg("assistant", "记下了")];
+
+  // 没设置过（默认）：直接写，对话里提示一句，修改记录里是助理写的、可以恢复
+  const a = mk(null);
+  await a.h.svc.afterTurn("CONV", turn, "午饭");
+  assert.match(a.h.inputs.at(-1)!, /## 用户的表格\n- 表格「开销」/);
+  assert.equal(a.tables.query(a.t.id, {}).total, 1);
+  assert.equal(a.tables.suggestions(a.t.id).length, 0);
+  assert.ok(a.h.chat.some((c) => c.includes("已记进表格「开销」")), JSON.stringify(a.h.chat));
+  const log = a.tables.history(a.t.id).entries[0];
+  assert.deepEqual([log.action, log.actor], ["add", "assistant"]);
+  a.tables.restoreLog(a.t.id, log.n);
+  assert.equal(a.tables.query(a.t.id, {}).total, 0);
+
+  // 这一轮读过外部内容：一样直接写（修改记录兜底）
+  const b = mk(null);
+  await b.h.svc.afterTurn("CONV", turn, "午饭", { untrusted: true });
+  assert.equal(b.tables.query(b.t.id, {}).total, 1);
+  assert.equal(b.tables.suggestions(b.t.id).length, 0);
+
+  // 关掉直接写：留作建议，等用户在表格上确认
+  const { h, tables, t } = mk(false);
+  await h.svc.afterTurn("CONV", turn, "午饭");
   assert.equal(tables.query(t.id, {}).total, 0, "不直接写进表格");
   const list = tables.suggestions(t.id);
   assert.equal(list.length, 1);
@@ -212,4 +238,13 @@ test("对话里该记进表格的事：提取时带上表格概况，结果成�
   await h.svc.afterTurn("CONV", [msg("user", "打车 45，帮我记到开销表"), reply], "打车");
   assert.doesNotMatch(h.inputs.at(-1)!, /## 用户的表格/);
   assert.equal(tables.suggestions(t.id).length, 1);
+});
+
+test("页面修改：没设置过时默认直接写进页面", async () => {
+  const h = harness({ config: (c) => { c.settings.memoryPageEditsDirect = null; } });
+  await save(h, "客户/华东机械.md", ORG);
+  h.extract = JSON.stringify({ operations: [], pages: [{ page: "客户/华东机械.md", anchor: "联系人", action: "append", text: "- 李经理负责售后" }] });
+  await h.svc.afterTurn("CONV", [msg("user", "华东机械的售后现在是李经理"), msg("assistant", "好的")], "售后");
+  await settle(h);
+  assert.match(h.notes.find({ path: "客户/华东机械.md" })!.content ?? "", /李经理负责售后/);
 });

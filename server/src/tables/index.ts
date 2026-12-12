@@ -965,12 +965,16 @@ export class TablesService {
     return out.join("\n");
   }
 
-  /// 新的记录建议（模型给的，逐条校验：表、行、列对不上的丢掉；已经在表里或已经建议过的不重复）。返回加了建议的表
-  suggestRows(list: RowSuggestionInput[], meta: { source: string; conv: string | null }): { id: string; name: string }[] {
+  /// 对话里提取出的记录（模型给的，逐条校验：表、行、列对不上的丢掉；已经在表里或已经建议过的不重复）。
+  /// direct：直接写进表格（记进修改记录，可以恢复），写不进去的留作建议；否则都留作建议等用户确认。
+  /// 返回直接写了的表（written）和加了待确认建议的表（queued）
+  suggestRows(list: RowSuggestionInput[], meta: { source: string; conv: string | null; direct?: boolean }): { written: { id: string; name: string }[]; queued: { id: string; name: string }[] } {
     const touched = new Map<string, string>();
-    const eng = this.engine();
+    const written = new Map<string, string>();
     const now = Date.now();
     for (const s of list.slice(0, 5)) {
+      // 每条重新取：上一条直接写进去以后行变了
+      const eng = this.engine();
       const t = this.find(String(s.table ?? ""));
       if (!t || !s.values || typeof s.values !== "object" || Array.isArray(s.values)) continue;
       const input = s.values as Record<string, unknown>;
@@ -1009,13 +1013,18 @@ export class TablesService {
       if (!rowId && [...rows.values()].some(same)) continue;
       const json = JSON.stringify(vals);
       if (pendingRows.some((p) => p.action === (rowId ? "update" : "add") && (p.row_id ?? null) === rowId && p.vals === json)) continue;
+      const sid = shortId("s");
       this.d.sql.exec("INSERT INTO tbl_suggestions (id, table_id, action, row_id, vals, reason, source, conv, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-        shortId("s"), t.id, rowId ? "update" : "add", rowId, json, String(s.reason ?? "").slice(0, 300), meta.source.slice(0, 200), meta.conv, now);
+        sid, t.id, rowId ? "update" : "add", rowId, json, String(s.reason ?? "").slice(0, 300), meta.source.slice(0, 200), meta.conv, now);
+      if (meta.direct) {
+        try { this.acceptSuggestion(t.id, sid, "assistant"); written.set(t.id, t.name); continue; } catch { /* 写不进去：留作建议 */ }
+      }
       touched.set(t.id, t.name);
     }
     for (const id of touched.keys()) this.d.changed(id, this.seq());
     if (touched.size) this.d.changed(null, this.seq());
-    return [...touched].map(([id, name]) => ({ id, name }));
+    const pairs = (m: Map<string, string>) => [...m].map(([id, name]) => ({ id, name }));
+    return { written: pairs(written), queued: pairs(touched) };
   }
 
   /// 各表待确认的记录建议条数（表格列表上显示）
@@ -1056,7 +1065,7 @@ export class TablesService {
   }
 
   /// 接受一条建议：写进表格（记进修改记录，可以恢复）
-  acceptSuggestion(tableId: string, id: string): RowOut {
+  acceptSuggestion(tableId: string, id: string, by: RowActor = "suggestion"): RowOut {
     const t = this.need(tableId);
     const s = this.d.sql.exec<{ action: string; row_id: string | null; vals: string }>("SELECT action, row_id, vals FROM tbl_suggestions WHERE id = ? AND table_id = ?", id, t.id).toArray()[0];
     if (!s) throw new TableError("这条建议不存在", 404);
@@ -1068,8 +1077,8 @@ export class TablesService {
     let out: RowOut;
     if (s.action === "update") {
       if (!s.row_id || !this.liveRow(t.id, s.row_id)) throw new TableError("要改的那一行已经不在了");
-      out = this.updateRows(t.id, [{ id: s.row_id, values }], "suggestion")[0];
-    } else out = this.insertRows(t.id, [values], { by: "suggestion" })[0];
+      out = this.updateRows(t.id, [{ id: s.row_id, values }], by)[0];
+    } else out = this.insertRows(t.id, [values], { by })[0];
     this.d.sql.exec("DELETE FROM tbl_suggestions WHERE id = ?", id);
     this.d.changed(t.id, this.seq());
     this.d.changed(null, this.seq());
@@ -1871,6 +1880,7 @@ export class TablesService {
         },
         where: "server",
         sideEffect: true,
+        reversible: true,
         run: (a) => wrap(() => {
           const cols = Array.isArray(a.columns) ? (a.columns as unknown[]).map(toColumn) : [];
           const t = this.createTable({ name: argString(a, "name"), description: argString(a, "description"), columns: cols });
@@ -1925,6 +1935,7 @@ export class TablesService {
         schema: { type: "object", properties: { table: tableArg, rows: { type: "array", items: { type: "object" } } }, required: ["table", "rows"] },
         where: "server",
         sideEffect: true,
+        reversible: true,
         run: (a) => wrap(() => {
           const t = this.need(argString(a, "table") ?? "");
           const rows = Array.isArray(a.rows) ? (a.rows as Record<string, unknown>[]) : [];
@@ -1950,6 +1961,7 @@ export class TablesService {
         },
         where: "server",
         sideEffect: true,
+        reversible: true,
         run: (a) => wrap(() => {
           const t = this.need(argString(a, "table") ?? "");
           let list: { id: string; values: Record<string, unknown> }[] = [];
@@ -2014,6 +2026,7 @@ export class TablesService {
         },
         where: "server",
         sideEffect: true,
+        reversible: true,
         run: async (a, ctx: ToolContext) => {
           try {
             const want = argString(a, "attachment");

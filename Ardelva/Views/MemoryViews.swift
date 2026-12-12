@@ -159,7 +159,7 @@ struct MemorySettingsView: View {
                     Text("自动保存").tag(false)
                     Text("先给我确认").tag(true)
                 }
-                Toggle("页面修改建议直接写入", isOn: bind(\.memoryPageEditsDirect, default: false))
+                Toggle("对话里的事实直接写进页面和表格", isOn: bind(\.memoryPageEditsDirect, default: true))
                 Toggle("在对话中提示记忆变化", isOn: bind(\.memoryNotifyInChat, default: true))
                 Picker("整理用的模型", selection: Binding(get: { store.settings.memoryProviderID },
                                                      set: { store.settings.memoryProviderID = $0; store.save() })) {

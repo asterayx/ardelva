@@ -1,46 +1,5 @@
 import SwiftUI
 
-/// 助理写进笔记前的改动确认：按段显示改动（红删绿加），接受后写进编辑器（可以撤销）。
-/// 内容来自笔记助理（点 ✨ 时记下的选区或光标），要调整就回助理接着说。和网页 web/ui/notes/ChangePreview.tsx 一致
-struct NoteChangeSheet: View {
-    let before: String
-    let after: String
-    let summary: String
-    let onAccept: () -> Void
-    let onAdjust: () -> Void
-    @Environment(\.dismiss) private var dismiss
-    @AppStorage("notes.aiEditView") private var mode = "render"
-
-    var body: some View {
-        NavigationStack {
-            VStack(alignment: .leading, spacing: 10) {
-                Text("确认后写进笔记，可以撤销").font(.subheadline).foregroundStyle(Theme.secondaryInk)
-                Picker("显示", selection: $mode) {
-                    Text("效果").tag("render")
-                    Text("源码").tag("source")
-                }
-                .pickerStyle(.segmented)
-                NoteDiffView(old: before, new: after, mode: mode)
-                HStack {
-                    Button("接着调整", systemImage: "bubble.left") { onAdjust(); dismiss() }
-                    Spacer()
-                    Button("放弃", role: .cancel) { dismiss() }
-                    Button("接受") { onAccept(); dismiss() }
-                        .buttonStyle(.borderedProminent)
-                }
-            }
-            .padding(16)
-            .navigationTitle(summary)
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) { Button("接受") { onAccept(); dismiss() }.bold() }
-            }
-        }
-        .presentationDetents([.medium, .large])
-    }
-}
-
 /// 两版笔记的差异：效果（渲染后的块）或源码（按行）。助理写回、整理会议笔记共用
 struct NoteDiffView: View {
     let old: String

@@ -93,7 +93,6 @@ export const chat: Record<string, string> = {
   "回答": "Answer",
   "只在这里回答，不改笔记": "Answer here only; don't change the note",
   "写进这篇": "Write into this note",
-  "让助理写进这篇笔记（点了 ✨ 就写到选中处或光标处；写入前都会请你确认）": "Let the assistant write into this note (after ✨, it writes at the selection or cursor; you always confirm before anything is written)",
   "新建笔记": "New note",
   "结果存成一篇新笔记，注明来源": "Save the result as a new note, with its source",
   "总结这份文件的要点": "Summarize the key points of this file",
@@ -325,4 +324,5 @@ export const chat: Record<string, string> = {
   "{n} 问，来自 {c} 次对话；也可以在下面补充要求": "{n} question(s) from {c} conversation(s); you can add instructions below",
   "可以补充要求（选填），或者直接点「开始」": "Add instructions (optional), or just click Start",
   "用户已经选好并入「[[{page}]]」，不用再找，直接说明放在哪一节、写成什么样。": "I've already chosen to merge it into \"[[{page}]]\", so there's no need to search; just tell me which section it goes in and what it will look like.",
+  "让助理写进这篇笔记（点了 ✨ 就写到选中处或光标处；直接写入，可以撤销）": "Let the assistant write into this note (after ✨, at the selection or cursor). It writes right away and you can undo it",
 };

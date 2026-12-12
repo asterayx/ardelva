@@ -537,6 +537,7 @@ const tables: Record<string, string> = {
   "这一条已经恢复过了": "This change was already restored",
   "这条建议不存在": "Suggestion not found",
   "要改的那一行已经不在了": "The row to update no longer exists",
+  "已记进表格{tables}（表格的「更多 → 修改记录」里可以恢复）": "Recorded in {tables} (you can undo it under More → Change history in the table)",
   "表格{tables}有新的记录建议，打开表格确认后才会写入。": "New row suggestions for {tables}. Nothing is written until you confirm them in the table.",
 };
 

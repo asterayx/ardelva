@@ -20,7 +20,7 @@ import { PdfExportsAPI, floatTip, usePdfExports, type PdfExport } from "../lib/p
 import { Modal, TopBar, errorText, formatSize, formatTime, toast, useConfirm } from "./common";
 import { NoteEditor, type EditorHandle, type SaveState } from "./notes/NoteEditor";
 import { bodyRange, readingSelect } from "./notes/readingSelect";
-import { ChangePreview, type ChangeRequest } from "./notes/ChangePreview";
+import { undo } from "@codemirror/commands";
 import { anchorLabel, captureAnchor, placeText, resolveAnchor, unwrapAnswer, type NoteAnchor } from "../lib/noteAnchor";
 import { MeetingBar, RecordingPill } from "./notes/Meeting";
 import { ConflictBar } from "./notes/ConflictMerge";
@@ -365,10 +365,9 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     else await NotesAPI.save({ id: n.id, path: n.path, baseRev: n.rev, content: tpl.content });
   };
 
-  const [change, setChange] = useState<ChangeRequest | null>(null);
   const openAgentRef = useRef(openAgent);
   openAgentRef.current = openAgent;
-  /// 助理的内容写到记下的位置（没记就写到光标处）：先显示改动，确认后才写进笔记
+  /// 助理的内容写到记下的位置（没记就写到光标处）：直接写进编辑器，选中写进去的那段，提示里可以撤销（⌘Z 也行）
   const applyText = (raw: string, auto = false) => {
     const v = editor.current?.view;
     if (!v) return;
@@ -382,8 +381,22 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     }
     const after = placeText(doc, at.from, at.to, text);
     if (after === doc) return;
-    setChange({ id: Date.now(), view: v, before: doc, after, from: at.from, to: at.to,
-      summary: at.to > at.from ? t("替换选中的 {n} 个字", { n: at.to - at.from }) : t("写到第 {n} 行", { n: v.state.doc.lineAt(at.from).number }) });
+    const done = at.to > at.from ? t("助理替换了选中的 {n} 个字", { n: at.to - at.from }) : t("助理写到了第 {n} 行", { n: v.state.doc.lineAt(at.from).number });
+    // 只换掉变了的那一段
+    let a = 0;
+    while (a < doc.length && a < after.length && doc[a] === after[a]) a++;
+    let b = 0;
+    while (b < doc.length - a && b < after.length - a && doc[doc.length - 1 - b] === after[after.length - 1 - b]) b++;
+    const insert = after.slice(a, after.length - b);
+    // 选中改过的部分：一眼看到改了哪里，接着在侧栏说「再短一点」也是改这一段
+    v.dispatch({
+      changes: { from: a, to: doc.length - b, insert },
+      selection: { anchor: a, head: a + insert.length },
+      scrollIntoView: true, userEvent: "input.ai",
+    });
+    if (anchor) { const c = captureAnchor(v); setAnchor(c); setSelection(c.text); }
+    // 撤销只在内容还是刚写完的样子时做（之后用户又改过的，用 ⌘Z 或历史版本）
+    toast(done, () => { if (editor.current?.view === v && v.state.doc.toString() === after) undo(v); });
   };
   /// 待办列表里点了一条：打开那篇笔记，跳到那一行
   const openTask = (t: TaskItem) => {
@@ -504,7 +517,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
 
   return (
     <>
-      <div className={`notes ${note ? "has-note" : ""} ${note?.kind === "md" && showOutline ? "with-outline" : ""} ${canAgent && agentOpen ? "with-agent" : ""} ${change ? "previewing" : ""}`}>
+      <div className={`notes ${note ? "has-note" : ""} ${note?.kind === "md" && showOutline ? "with-outline" : ""} ${canAgent && agentOpen ? "with-agent" : ""}`}>
         <div className="notes-main">
           <TopBar menu={<>{/* 打开了笔记（二级页面）：手机上和 iOS 一样只有返回 */}{!note && menu}{note && <button className="icon-btn mobile-only" onClick={() => navigate("/notes")} aria-label={t("全部笔记")}><ChevronLeft size={19} /></button>}</>} title={note ? <span className="notes-crumb" title={note.path}>{parents.length ? parents.map((p) => {
             const n = notes.find((x) => x.path === p);
@@ -590,14 +603,6 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       {palette === "switch" && <QuickSwitcher notes={notes} onOpen={open} onClose={() => setPalette(null)}
         onCreate={(name) => { const p = normalizePath(name); if (p) setNewPage({ name: baseName(p), dir: note ? parentDir(note.path) : "", linkDir: parentDir(p) || null }); }} />}
       {palette === "command" && <CommandPalette onClose={() => setPalette(null)} commands={commands()} />}
-      {change && note && <ChangePreview key={change.id} req={change}
-        onClose={(ok) => {
-          setChange(null);
-          // 写进去的那段是选中的：接着在侧栏说「再短一点」就改这一段
-          const v = editor.current?.view;
-          if (ok && v && anchor) { const a = captureAnchor(v); setAnchor(a); setSelection(a.text); }
-        }}
-        onAdjust={() => { setAgentOpen(true); setTimeout(() => document.querySelector<HTMLTextAreaElement>(".agent-panel textarea")?.focus(), 0); }} />}
       {webFile && <HtmlViewer html={webFile.html} title={webFile.note.path.split("/").pop()!} onClose={() => setWebFile(null)} onDownload={() => downloadFile(webFile.note)} />}
       {confirm.node}
     </>
