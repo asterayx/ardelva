@@ -1606,11 +1606,21 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
   .mmenu-label { font-size: 15px; color: var(--ink-3); padding: 18px 20px 6px 12px; }
   .mmenu-label.first { padding-top: 4px; }
   /* 底部四个图标（知识库、助理、计划、今日手帐）：页面最下面一条，和页面一起被主菜单推开 */
-  .mtabs { flex: none; display: grid; grid-template-columns: repeat(4, 1fr); border-top: 1px solid var(--hairline); background: var(--bg); padding: 4px 4px env(safe-area-inset-bottom); }
-  .mtabs button { display: flex; align-items: center; justify-content: center; min-height: 48px; padding: 0; border: 0; background: none; color: var(--ink-3); cursor: pointer; }
+  /* 底部四个图标：毛玻璃底、细线条；选中的后面衬一个浅色胶囊（同 iOS 的标签栏） */
+  .mtabs {
+    flex: none; display: grid; grid-template-columns: repeat(4, 1fr); padding: 5px 10px calc(3px + env(safe-area-inset-bottom));
+    background: color-mix(in srgb, var(--bg) 84%, transparent); backdrop-filter: saturate(1.6) blur(20px); -webkit-backdrop-filter: saturate(1.6) blur(20px);
+    box-shadow: inset 0 0.5px 0 var(--hairline);
+  }
+  .mtabs button { display: flex; align-items: center; justify-content: center; min-height: 46px; padding: 0; border: 0; background: none; color: var(--ink-3); cursor: pointer; -webkit-tap-highlight-color: transparent; }
   .mtabs button.on { color: var(--ink); }
-  .mtabs-icon { position: relative; display: inline-flex; }
-  .mtabs-icon .live-dot { position: absolute; top: -1px; right: -5px; }
+  .mtabs-icon {
+    position: relative; display: inline-flex; align-items: center; justify-content: center; width: 56px; height: 32px; border-radius: 16px;
+    transition: background-color 0.2s ease, transform 0.12s ease;
+  }
+  .mtabs button.on .mtabs-icon { background: rgba(127, 120, 105, 0.14); }
+  .mtabs button:active .mtabs-icon { transform: scale(0.92); }
+  .mtabs-icon .live-dot { position: absolute; top: 5px; right: 13px; }
   .mmenu-tools { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; margin: 10px 0 2px; }
   .mmenu-tools button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; min-height: 58px; border: 0; border-radius: 14px; background: rgba(127, 120, 105, 0.07); color: var(--ink); font: inherit; cursor: pointer; }
   .mmenu-tools button span { font-size: 11.5px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 100%; }
