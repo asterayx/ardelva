@@ -453,8 +453,9 @@ struct NotesFolderView: View {
             .accessibilityValue(isOpen ? String(localized: "已展开") : String(localized: "已收起"))
         } else if it.isMarkdown {
             Button { open(it.path) } label: {
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(spacing: 6) {
+                // 和对话列表一样：标题右边是短日期，第二行是正文开头（空笔记只有标题一行）
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
                         if let icon = notes.icon(it) { NoteIconView(icon: icon, font: .body) }
                         Text(it.displayName).appFont(.body, weight: .medium).foregroundStyle(Theme.ink).lineLimit(1).truncationMode(.tail)
                         // 这一页上有待确认的记忆建议
@@ -462,8 +463,15 @@ struct NotesFolderView: View {
                             Circle().fill(Color.accentColor).frame(width: 7, height: 7)
                                 .accessibilityLabel(Text("有记忆建议"))
                         }
+                        Spacer(minLength: 8)
+                        // 标题再长也不把日期挤掉
+                        Text(it.modified.listShortText)
+                            .appFont(.caption).foregroundStyle(Theme.tertiaryInk)
+                            .fixedSize().layoutPriority(1)
                     }
-                    Text(it.modified.formatted(date: .abbreviated, time: .shortened)).appFont(.caption).foregroundStyle(Theme.tertiaryInk)
+                    if let ex = notes.excerpt(it), !ex.isEmpty {
+                        Text(ex).appFont(.subheadline).foregroundStyle(Theme.secondaryInk).lineLimit(1)
+                    }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(.leading, indent)

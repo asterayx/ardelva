@@ -383,13 +383,17 @@ private struct ConversationRow: View {
         }
     }
 
-    /// 今天显示时间，今年显示月日，更早显示年月日
-    static func shortDate(_ date: Date) -> String {
+    static func shortDate(_ date: Date) -> String { date.listShortText }
+}
+
+extension Date {
+    /// 列表右边的短日期（对话列表、文档列表）：今天显示时间，昨天显示「昨天」，今年显示月日，更早显示年月日
+    var listShortText: String {
         let cal = Calendar.current
-        if cal.isDateInToday(date) { return date.formatted(.dateTime.hour().minute()) }
-        if cal.isDateInYesterday(date) { return String(localized: "昨天") }
-        if cal.isDate(date, equalTo: .now, toGranularity: .year) { return date.formatted(.dateTime.month().day()) }
-        return date.formatted(.dateTime.year().month().day())
+        if cal.isDateInToday(self) { return formatted(.dateTime.hour().minute()) }
+        if cal.isDateInYesterday(self) { return String(localized: "昨天") }
+        if cal.isDate(self, equalTo: .now, toGranularity: .year) { return formatted(.dateTime.month().day()) }
+        return formatted(.dateTime.year().month().day())
     }
 }
 
