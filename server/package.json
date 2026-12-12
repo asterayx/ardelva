@@ -19,7 +19,8 @@
     "test:recovery": "node test/recovery-e2e.mjs",
     "test:org-web": "node test/org-web-e2e.mjs",
     "test:embed": "node test/embed-e2e.mjs && node test/screens-e2e.mjs",
-    "core:build": "vite build -c vite.core.config.ts"
+    "core:build": "vite build -c vite.core.config.ts",
+    "test:session": "node test/web-session.mjs"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^1.72.0",

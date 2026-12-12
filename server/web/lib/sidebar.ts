@@ -1,3 +1,4 @@
+import { accountKey } from "./account";
 // 侧栏的状态：手机上抽屉开没开、顶上三个图标选的是哪一块（知识库 / 助理 / 计划）、每块上次停在哪页、「最近打开」收没收起、宽度（拖右边缘调整）。
 // 这些记在 localStorage；抽屉放在这里是为了让面包屑等地方也能打开它（例如在文件树里定位文件夹）。
 import { create } from "zustand";
@@ -63,7 +64,7 @@ export const useSidebar = create<SidebarState>((set, get) => ({
     write(MODE, mode);
     set({ mode });
   },
-  lastHref: read<Partial<Record<Mode, string>>>(LAST_HREF, {}),
+  lastHref: {},
   visit(path) {
     const m = modeOf(path);
     // 「/」只是打开网页时的跳板（马上换成对话或今日手帐），不记
@@ -71,7 +72,7 @@ export const useSidebar = create<SidebarState>((set, get) => ({
     get().setMode(m);
     if (get().lastHref[m] === path) return;
     const lastHref = { ...get().lastHref, [m]: path };
-    write(LAST_HREF, lastHref);
+    write(accountKey(LAST_HREF), lastHref);
     set({ lastHref });
   },
   expand(s) { get().setMode(s === "conv" ? "chats" : "notes"); },
@@ -88,3 +89,7 @@ export const useSidebar = create<SidebarState>((set, get) => ({
     set({ width });
   },
 }));
+
+export function restoreSidebar() {
+  useSidebar.setState({ lastHref: read<Partial<Record<Mode, string>>>(accountKey(LAST_HREF), {}) });
+}

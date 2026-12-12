@@ -1,3 +1,4 @@
+import { accountKey } from "./account";
 // 最近打开：笔记和对话按打开时间排的混合列表（侧栏「最近打开」），其中的笔记 id 用于 ⌘O 快速切换排序。
 // 以服务器为准（GET /api/recent，按账号同步，别的设备打开的也在里面；变化时推送 recent_changed），
 // 本机 localStorage 存一份缓存：启动时先显示，离线时照常记录。
@@ -5,20 +6,15 @@ import { create } from "zustand";
 import { api, APIError } from "./api";
 import type { RecentItem as ServerRecentItem } from "../../src/protocol";
 
-const KEY = "ardelva.notes.recent";
 const MIXED = "ardelva.recent";
 const MAX = 60;
-/// 已经和服务器同步过（之后以服务器为准）
-const SEEDED = "ardelva.recent.synced";
 export interface RecentItem { kind: "note" | "conv"; id: string }
 
 const load = <T,>(key: string, fallback: T): T => { try { return (JSON.parse(localStorage.getItem(key) ?? "null") as T) ?? fallback; } catch { return fallback; } };
-// 旧版只存了笔记 id：第一次用混合列表时从它开始
-const readMixed = (): RecentItem[] => load<RecentItem[] | null>(MIXED, null) ?? load<string[]>(KEY, []).map((id) => ({ kind: "note" as const, id }));
 const noteIds = (items: RecentItem[]) => items.filter((x) => x.kind === "note").map((x) => x.id);
 
 function save(items: RecentItem[]) {
-  try { localStorage.setItem(MIXED, JSON.stringify(items)); } catch { /* 存储已满 */ }
+  try { localStorage.setItem(accountKey(MIXED), JSON.stringify(items)); } catch { /* 存储已满 */ }
 }
 
 interface RecentState {
@@ -29,7 +25,7 @@ interface RecentState {
   /// 从服务器拉取（连上 WebSocket 时）
   refresh(): Promise<void>;
   /// 服务器给出的完整列表（接口返回或 recent_changed 推送）
-  apply(items: ServerRecentItem[]): void;
+  apply(items: RecentItem[]): void;
 }
 
 export const useRecent = create<RecentState>((set, get) => {
@@ -51,7 +47,7 @@ export const useRecent = create<RecentState>((set, get) => {
         if (retry && e instanceof APIError && e.status === 404) setTimeout(() => post(item, false), 5000);
       });
   };
-  const apply = (items: ServerRecentItem[]) => {
+  const apply = (items: RecentItem[]) => {
     if (!Array.isArray(items)) return;
     const next = items.filter((x) => x && (x.kind === "note" || x.kind === "conv") && typeof x.id === "string")
       .map((x) => ({ kind: x.kind, id: x.id })).slice(0, MAX);
@@ -59,10 +55,9 @@ export const useRecent = create<RecentState>((set, get) => {
     if (next.length === cur.length && next.every((x, i) => x.kind === cur[i].kind && x.id === cur[i].id)) return;
     setItems(next);
   };
-  const initial = readMixed();
   return {
-    ids: noteIds(initial),
-    items: initial,
+    ids: [],
+    items: [],
     touch(id) {
       const item = { kind: "note" as const, id };
       bump(item);
@@ -76,15 +71,6 @@ export const useRecent = create<RecentState>((set, get) => {
     async refresh() {
       try {
         const r = await api<{ items: ServerRecentItem[] }>("GET", "/recent");
-        // 第一次用同步版：服务器上还没有记录时，把本机的最近打开传上去（旧的先传）
-        if (!r.items.length && get().items.length && !localStorage.getItem(SEEDED)) {
-          localStorage.setItem(SEEDED, "1");
-          for (const it of get().items.slice(0, 20).reverse()) {
-            await api("POST", "/recent", { kind: it.kind, id: it.id }).catch(() => undefined);
-          }
-          return;
-        }
-        localStorage.setItem(SEEDED, "1");
         if (pending === 0) apply(r.items);
       } catch { /* 离线：沿用本机缓存 */ }
     },
@@ -94,3 +80,7 @@ export const useRecent = create<RecentState>((set, get) => {
 
 export const recentNotes = () => useRecent.getState().ids;
 export const touchRecent = (id: string) => useRecent.getState().touch(id);
+
+export function restoreRecent() {
+  useRecent.getState().apply(load<RecentItem[]>(accountKey(MIXED), []));
+}

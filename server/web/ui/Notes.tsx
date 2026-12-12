@@ -1,3 +1,4 @@
+import { accountKey } from "../lib/account";
 // 笔记页：实时预览编辑器 + 反向链接、大纲、助理侧栏。文件树在侧栏「知识库」下面（ui/notes/Tree.tsx）。
 // 没打开笔记时（/notes）是知识库首页：全文搜索、标签、空库说明；手机上文件树在侧栏抽屉里。
 import { keys, lang, t } from "../lib/i18n";
@@ -262,8 +263,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   }, [newRequest]);
   // 第一次用时放进默认模板（服务器记着只放一次）
   useEffect(() => {
-    if (!loaded || sessionStorage.getItem("ardelva.notes.seeded")) return;
-    sessionStorage.setItem("ardelva.notes.seeded", "1");
+    if (!loaded || sessionStorage.getItem(accountKey("ardelva.notes.seeded"))) return;
+    sessionStorage.setItem(accountKey("ardelva.notes.seeded"), "1");
     void NotesAPI.seedTemplates().catch(() => undefined);
   }, [loaded]);
 

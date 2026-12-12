@@ -10,6 +10,9 @@ import type { ConfigOrgInfo } from "../../src/org/model";
 export type { ChatMessage, Conversation, RunRecord, UserConfig, ScheduledTask, Schedule, RunLog, OutputFile, MemoryItem, KnowledgeChunk };
 export type { PendingCall, Attachment, ToolCall, RunStepLog } from "../../src/protocol";
 
+const OWNER_KEY = "ardelva.activeAccount";
+let identity: { userId: string; token: string } | undefined;
+const storedToken = () => localStorage.getItem(TOKEN_KEY) ?? "";
 const TOKEN_KEY = "ardelva.token";
 /// 用户主动退出过：下次登录让 Logto 重新询问账号，而不是沿用浏览器里还在的 Logto 登录状态
 const SIGNED_OUT_KEY = "ardelva.signedOut";
@@ -17,10 +20,33 @@ const SIGNED_OUT_KEY = "ardelva.signedOut";
 /// 登录方式：通常是 Logto 登录后的 cookie 会话（脚本读不到）；
 /// 服务端没配 OIDC 时退回旧版访问令牌（存在 localStorage，用 Bearer 发送）
 export const auth = {
-  get token(): string { return localStorage.getItem(TOKEN_KEY) ?? ""; },
+  // 已加载的页面始终使用登录时的身份，不能在旧任务里读到另一标签页的新令牌。
+  get token(): string { return identity?.token ?? storedToken(); },
+  socketQuery() {
+    const params = new URLSearchParams();
+    if (this.token) params.set("token", this.token);
+    if (identity) params.set("expectedUser", identity.userId);
+    return params.toString();
+  },
+  changed() {
+    return identity && (identity.token !== storedToken() || identity.userId !== localStorage.getItem(OWNER_KEY));
+  },
+  watch(fn: () => void) {
+    const check = (e: StorageEvent) => {
+      if (e.storageArea !== localStorage || (e.key !== null && e.key !== TOKEN_KEY && e.key !== OWNER_KEY && e.key !== SIGNED_OUT_KEY)) return;
+      if (!identity || this.changed()) fn();
+    };
+    window.addEventListener("storage", check);
+    return () => window.removeEventListener("storage", check);
+  },
   set(token: string) { localStorage.setItem(TOKEN_KEY, token); },
-  clear() { localStorage.removeItem(TOKEN_KEY); },
+  clear() {
+    if (this.changed()) return;
+    localStorage.removeItem(TOKEN_KEY);
+    if (identity) localStorage.removeItem(OWNER_KEY);
+  },
   headers(h: Headers) {
+    if (identity) h.set("x-ardelva-user", encodeURIComponent(identity.userId));
     if (this.token) h.set("authorization", `Bearer ${this.token}`);
     // cookie 会话的写操作必须带这个头（服务端据此防跨站请求）
     h.set("x-ardelva", "1");
@@ -32,11 +58,16 @@ export const auth = {
     location.href = `/auth/login?return=${encodeURIComponent(returnTo)}${fresh}`;
   },
   /// 登录成功后调用：之后的登录恢复默认（沿用 Logto 登录状态）
-  signedIn() { localStorage.removeItem(SIGNED_OUT_KEY); },
+  signedIn(userId: string) {
+    identity = { userId, token: storedToken() };
+    localStorage.setItem(OWNER_KEY, userId);
+    localStorage.removeItem(SIGNED_OUT_KEY);
+  },
   async logout() {
     const h = new Headers();
     this.headers(h);
-    await fetch("/auth/logout", { method: "POST", headers: h }).catch(() => undefined);
+    const res = await fetch("/auth/logout", { method: "POST", headers: h, signal: AbortSignal.timeout(10000) });
+    if (!res.ok) throw new APIError(res.statusText || String(res.status), res.status);
     this.clear();
     localStorage.setItem(SIGNED_OUT_KEY, "1");
   },

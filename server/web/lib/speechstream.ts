@@ -104,8 +104,8 @@ export type OpenSpeechStream = (onEvent: (e: StreamEvent) => void, onClose: () =
 
 export function openSpeechStream(onEvent: (e: StreamEvent) => void, onClose: () => void): SpeechSocket {
   const proto = location.protocol === "https:" ? "wss" : "ws";
-  const token = auth.token ? `?token=${encodeURIComponent(auth.token)}` : "";
-  const ws = new WebSocket(`${proto}://${location.host}/api/speech/stream${token}`);
+  const token = auth.socketQuery();
+  const ws = new WebSocket(`${proto}://${location.host}/api/speech/stream?${token}`);
   ws.binaryType = "arraybuffer";
   ws.onmessage = (e) => {
     if (typeof e.data !== "string") return;

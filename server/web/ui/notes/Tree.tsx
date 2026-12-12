@@ -1,3 +1,4 @@
+import { accountKey } from "../../lib/account";
 // 知识库文件树：放在侧栏「知识库」下面（展开时），哪个页面都能用。
 // 按名字筛选；文件夹展开状态记在 localStorage；拖动移动；右键或「⋯」菜单（新建、重命名、移动、删除）；打开的笔记高亮并自动展开到它。
 // 重命名、新建文件夹、移动、删除确认、回收站、笔记设置这些对话框由 TreeDialogs（侧栏里一直挂着）统一显示，
@@ -252,7 +253,7 @@ function ImportResultModal({ r, onClose }: { r: NonNullable<TreeUI["imported"]>;
 const OPEN_KEY = "ardelva.notes.open";
 const OPEN_EVENT = "ardelva:notes-open-dirs";
 let revealTarget: string | null = null;
-const readOpen = () => { try { return new Set(JSON.parse(localStorage.getItem(OPEN_KEY) ?? "[]") as string[]); } catch { return new Set<string>(); } };
+const readOpen = () => { try { return new Set(JSON.parse(localStorage.getItem(accountKey(OPEN_KEY)) ?? "[]") as string[]); } catch { return new Set<string>(); } };
 
 /// 展开 dir 和上面各层（返回是否有变化）
 function openDirs(dir: string): boolean {
@@ -261,7 +262,7 @@ function openDirs(dir: string): boolean {
   const parts = dir.split("/");
   parts.forEach((_, i) => n.add(parts.slice(0, i + 1).join("/").toLowerCase()));
   if (n.size === before) return false;
-  localStorage.setItem(OPEN_KEY, JSON.stringify([...n]));
+  localStorage.setItem(accountKey(OPEN_KEY), JSON.stringify([...n]));
   window.dispatchEvent(new Event(OPEN_EVENT));
   return true;
 }
@@ -286,7 +287,7 @@ function useOpenDirs(): [Set<string>, (p: string) => void] {
   return [s, (p) => {
     const n = new Set(s);
     if (n.has(p)) n.delete(p); else n.add(p);
-    localStorage.setItem(OPEN_KEY, JSON.stringify([...n]));
+    localStorage.setItem(accountKey(OPEN_KEY), JSON.stringify([...n]));
     set(n);
   }];
 }

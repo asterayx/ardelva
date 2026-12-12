@@ -1,3 +1,4 @@
+import { accountKey } from "../lib/account";
 // 手机底部四个图标（同 Claude 手机版）：知识库、助理、计划、今日手帐，各自回到上次停的页面；再点一次回到那块的首页。
 // 放在页面最下面（和页面一起被主菜单推开），键盘弹出时收起。桌面上不显示（用左侧栏）。
 import { useEffect, useState } from "react";
@@ -19,7 +20,7 @@ const dayKey = () => new Date().toDateString();
 /// 今天手帐的笔记 id（打开过才知道；隔天就不算）
 export function todayJournalId(): string | null {
   try {
-    const v = JSON.parse(localStorage.getItem(TODAY) ?? "null") as { day: string; id: string } | null;
+    const v = JSON.parse(localStorage.getItem(accountKey(TODAY)) ?? "null") as { day: string; id: string } | null;
     return v?.day === dayKey() ? v.id : null;
   } catch { return null; }
 }
@@ -34,7 +35,7 @@ export function openTodayJournal(navigate: (to: string) => void) {
 
 /// 记下今天手帐的 id（底部「今日手帐」据此高亮）
 export function rememberTodayJournal(id: string) {
-  try { localStorage.setItem(TODAY, JSON.stringify({ day: dayKey(), id })); } catch { /* 存储已满 */ }
+  try { localStorage.setItem(accountKey(TODAY), JSON.stringify({ day: dayKey(), id })); } catch { /* 存储已满 */ }
 }
 
 /// 键盘弹出（可视区域比窗口矮很多）
@@ -59,7 +60,7 @@ export function MobileTabs() {
   const onToday = !!noteId && noteId === todayJournalId()?.toUpperCase();
   // 记下知识库停在哪（今日手帐不算）
   useEffect(() => {
-    if (here === "notes" && !onToday) try { localStorage.setItem(LAST_NOTES, location); } catch { /* 存储已满 */ }
+    if (here === "notes" && !onToday) try { localStorage.setItem(accountKey(LAST_NOTES), location); } catch { /* 存储已满 */ }
   }, [here, onToday, location]);
   if (keyboard) return null;
 
@@ -69,7 +70,7 @@ export function MobileTabs() {
     plan: () => "/plan",
   };
   const go = (m: Mode) => {
-    const last = m === "notes" ? localStorage.getItem(LAST_NOTES) : useSidebar.getState().lastHref[m];
+    const last = m === "notes" ? localStorage.getItem(accountKey(LAST_NOTES)) : useSidebar.getState().lastHref[m];
     // 已经在这块（不是在今日手帐）：回到这块的首页；否则回到上次停的页面（知识库上次停的就是现在这页时也回首页）
     if ((here === m && !onToday) || (last && last === location)) navigate(home[m]());
     else navigate(last ? last : m === "chats" ? lastConversationHref(useStore.getState().conversations) : home[m]());

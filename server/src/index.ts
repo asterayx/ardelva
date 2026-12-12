@@ -33,6 +33,12 @@ export default {
     const auth = await authenticate(req, env, url);
     if ("error" in auth) return Response.json({ error: auth.error }, { status: auth.status });
 
+    // 浏览器在其他标签页切换 cookie 会话后，旧页面不能把写操作投递给新账号。
+    const expected = req.headers.get("x-ardelva-user");
+    const socketOwner = req.headers.get("upgrade")?.toLowerCase() === "websocket" ? url.searchParams.get("expectedUser") : null;
+    if ((expected !== null && expected !== encodeURIComponent(auth.userId)) || (socketOwner !== null && socketOwner !== auth.userId)) {
+      return Response.json({ error: "登录账号已切换" }, { status: 401 });
+    }
     const headers = new Headers(req.headers);
     headers.delete("authorization");
     headers.delete("cookie");
@@ -331,6 +337,8 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     const t = parseToken(raw);
     if (cookies(req)[COOKIE] && req.headers.get("x-ardelva") !== "1") return Response.json({ error: "缺少请求头 x-ardelva" }, { status: 403 });
     if (t) {
+      const expected = req.headers.get("x-ardelva-user");
+      if (expected !== null && expected !== encodeURIComponent(t.userId)) return new Response(null, { status: 401 });
       await userStub(env, t.userId).fetch("https://do/internal/logout", {
         method: "POST", headers: { "x-user-id": t.userId }, body: JSON.stringify(t),
       });

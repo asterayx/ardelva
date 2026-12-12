@@ -1,3 +1,4 @@
+import { accountKey } from "../lib/account";
 // 「对话」：/chats 是全部对话（按时间分组，可搜索、按来源筛选，正在运行的带脉冲点、跑完没看的带未读点）；/c/:id 只显示打开的对话
 // （最近的对话在侧栏「助理」下面）。打开网页（/）直接进上次打开的对话，没有就进最近的随心聊；/chat 是新对话。
 // 新对话和从这里开始的对话（subject.via = home）说的话都记进今天手帐的「随心聊」；在笔记助理面板里开始的对话照常发送。
@@ -25,7 +26,7 @@ const LAST = "ardelva.lastConversation";
 
 /// 上次打开的对话，没有就是最近的随心聊，再没有就是新对话（打开网页、侧栏切到「助理」时去这里）
 export function lastConversationHref(conversations: ConversationSummary[]): string {
-  const last = localStorage.getItem(LAST);
+  const last = localStorage.getItem(accountKey(LAST));
   const pick = conversations.find((c) => c.id === last) ?? conversations.find((c) => !inNote(c));
   return pick ? `/c/${pick.id}` : "/chat";
 }
@@ -102,7 +103,7 @@ export function ConversationsPage({ id, mode, menu }: { id?: string; mode: "home
     if (mode !== "home" || journal || !loaded) return;
     navigate(lastConversationHref(conversations), { replace: true });
   }, [mode, journal, loaded, conversations, navigate]);
-  useEffect(() => { if (id) { localStorage.setItem(LAST, id); useRecent.getState().touchConversation(id); } }, [id]);
+  useEffect(() => { if (id) { localStorage.setItem(accountKey(LAST), id); useRecent.getState().touchConversation(id); } }, [id]);
 
   // 最近的对话列在侧栏「助理」下面；全部对话（搜索、按来源筛选）是单独的一页（/chats），打开的对话占满右边
   if (mode === "list") return <div className="convs list-page"><ConversationList id={id} menu={menu} /></div>;

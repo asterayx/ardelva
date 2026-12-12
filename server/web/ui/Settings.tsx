@@ -148,7 +148,7 @@ function AccountSection({ onLogout }: { onLogout: () => void }) {
             <div className="row-title">{me?.name || me?.email || (legacy ? t("访问令牌") : "…")}</div>
             <div className="row-meta">{me?.email && me.name && <span>{me.email}</span>}{me && <span className="mono">{me.userId}</span>}</div>
           </div>
-          <button className="btn sm" onClick={onLogout}><LogOut size={14} />{t("退出登录")}</button>
+          <button className="btn sm" onClick={async () => { try { await onLogout(); } catch (e) { setError(errorText(e)); } }}><LogOut size={14} />{t("退出登录")}</button>
         </div>
       </div>
       {error && <p className="error-text">{error}</p>}

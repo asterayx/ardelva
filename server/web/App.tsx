@@ -18,7 +18,10 @@ import { ConversationsPage, RunNotices } from "./ui/Conversations";
 import { watchRuns } from "./lib/runWatch";
 import { adoptLanguage, t } from "./lib/i18n";
 import { useStore } from "./lib/store";
-import { useSidebar } from "./lib/sidebar";
+import { bindAccount } from "./lib/account";
+import { restoreRecent } from "./lib/recent";
+import { restorePins } from "./lib/pins";
+import { restoreSidebar, useSidebar } from "./lib/sidebar";
 import { onShellOpen } from "./lib/shell";
 import symbol from "./symbol.svg";
 import { ToastHost } from "./ui/common";
@@ -67,10 +70,15 @@ export function App() {
   const [mode, setMode] = useState<"oidc" | "token">("oidc");
 
   function signedIn(userId: string) {
-    auth.signedIn();
+
     // 令牌过期后换账号登录，丢弃上一位用户的内存缓存。
     if (signedInUser.current && signedInUser.current !== userId) { location.reload(); return; }
     signedInUser.current = userId;
+    auth.signedIn(userId);
+    bindAccount(userId);
+    restoreSidebar();
+    restoreRecent();
+    restorePins();
     setDraftAccount(userId);
     restoreOutbox();
     setState("in");
@@ -79,10 +87,27 @@ export function App() {
   useEffect(() => {
     // 有 cookie 会话或旧版令牌时 /api/me 直接成功；否则看服务端支持哪种登录
     void API.health().then((h) => setMode(h.login)).catch(() => undefined);
-    API.me().then(me => signedIn(me.userId)).catch(() => setState("out"));
-    const off = () => { setDraftAccount(""); auth.clear(); sync.stop(); setState("out"); };
+    const reset = () => {
+      sync.stop();
+      setDraftAccount("");
+      setState("checking");
+      location.replace("/");
+    };
+    const unwatch = auth.watch(reset);
+    const resume = (e: PageTransitionEvent) => { if (e.persisted && auth.changed()) reset(); };
+    window.addEventListener("pageshow", resume);
+    const token = auth.token;
+    API.me().then(me => token === auth.token ? signedIn(me.userId) : reset()).catch(() => setState("out"));
+    const off = () => {
+      if (signedInUser.current) { auth.clear(); reset(); }
+      else if (auth.token === token) auth.clear();
+    };
     unauthorized.addEventListener("401", off);
-    return () => unauthorized.removeEventListener("401", off);
+    return () => {
+      unwatch();
+      window.removeEventListener("pageshow", resume);
+      unauthorized.removeEventListener("401", off);
+    };
   }, []);
 
   // 登录后空闲时先把笔记页的代码下载好（省流量模式不下），点「笔记」时直接显示
@@ -106,8 +131,8 @@ export function App() {
   const print = /^\/print\/([0-9A-Fa-f-]{36})$/.exec(location.pathname);
   if (print) return <PageBoundary label={t("导出页")}><PrintNote id={print[1].toUpperCase()} /></PageBoundary>;
   return <Shell onLogout={async () => {
-    sync.stop();
     await auth.logout();
+    sync.stop();
     // 整页重新载入：清掉内存里上一个账号的对话、配置、记忆和图片缓存
     location.replace("/");
   }} />;
@@ -123,11 +148,13 @@ function Login({ mode, onDone }: { mode: "oidc" | "token"; onDone: (userId: stri
     e.preventDefault();
     setBusy(true);
     setError(null);
-    auth.set(token.trim());
     try {
-      onDone((await API.me()).userId);
+      const res = await fetch("/api/me", { headers: { authorization: "Bearer " + token.trim() }, credentials: "omit" });
+      if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || String(res.status));
+      const me = await res.json();
+      auth.set(token.trim());
+      onDone(me.userId);
     } catch (err) {
-      auth.clear();
       setError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusy(false);

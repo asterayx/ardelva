@@ -1,3 +1,4 @@
+import { accountKey } from "./account";
 // 置顶：按账号同步的笔记和对话（GET/POST /api/pins，变化时推送 pins_changed），列在手机主菜单和侧栏的最上面。
 // 本机 localStorage 存一份缓存：启动时先显示；点置顶时先改本机，服务器返回后以它为准。
 import { create } from "zustand";
@@ -11,8 +12,8 @@ import type { RecentItem as ServerItem } from "../../src/protocol";
 const KEY = "ardelva.pins";
 export interface PinItem { kind: "note" | "conv"; id: string }
 
-const load = (): PinItem[] => { try { return JSON.parse(localStorage.getItem(KEY) ?? "[]") as PinItem[]; } catch { return []; } };
-const save = (items: PinItem[]) => { try { localStorage.setItem(KEY, JSON.stringify(items)); } catch { /* 存储已满 */ } };
+const load = (): PinItem[] => { try { return JSON.parse(localStorage.getItem(accountKey(KEY)) ?? "[]") as PinItem[]; } catch { return []; } };
+const save = (items: PinItem[]) => { try { localStorage.setItem(accountKey(KEY), JSON.stringify(items)); } catch { /* 存储已满 */ } };
 const same = (a: PinItem, b: PinItem) => a.kind === b.kind && a.id.toUpperCase() === b.id.toUpperCase();
 
 interface PinsState {
@@ -22,13 +23,13 @@ interface PinsState {
   set(item: PinItem, pinned: boolean): Promise<void>;
   refresh(): Promise<void>;
   /// 服务器给出的完整列表（接口返回或 pins_changed 推送）
-  apply(items: ServerItem[]): void;
+  apply(items: PinItem[]): void;
 }
 
 export const usePins = create<PinsState>((set, get) => {
   const setItems = (items: PinItem[]) => { save(items); set({ items }); };
   return {
-    items: load(),
+    items: [],
     isPinned: (item) => get().items.some((x) => same(x, item)),
     async set(item, pinned) {
       const before = get().items;
@@ -59,3 +60,5 @@ export function pinMenuItem(item: PinItem, isPinned: boolean) {
     run: () => { void usePins.getState().set(item, !isPinned).catch((e) => floatTip(errorText(e), undefined, true)); },
   };
 }
+
+export function restorePins() { usePins.getState().apply(load()); }

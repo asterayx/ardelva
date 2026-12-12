@@ -43,7 +43,7 @@ class Sync {
     this.stopped = true;
     clearTimeout(this.timer);
     clearInterval(this.ping);
-    this.ws?.close();
+    if (this.ws) { this.ws.onopen = this.ws.onmessage = this.ws.onclose = null; this.ws.close(); }
     this.ws = undefined;
     document.removeEventListener("visibilitychange", this.onVisible);
     window.removeEventListener("online", this.onVisible);
@@ -76,8 +76,8 @@ class Sync {
   private connect() {
     useStore.setState({ connection: "connecting" });
     const proto = location.protocol === "https:" ? "wss" : "ws";
-    const token = auth.token ? `&token=${encodeURIComponent(auth.token)}` : "";
-    const ws = new WebSocket(`${proto}://${location.host}/api/ws?client=web${token}`);
+    const token = auth.socketQuery();
+    const ws = new WebSocket(`${proto}://${location.host}/api/ws?client=web&${token}`);
     this.ws = ws;
     ws.onopen = () => {
       // 浏览器里不声明设备工具（剪贴板等在卡片上让用户选择「在此设备执行」）；App 壳里上报壳能执行的工具。时区用浏览器的
