@@ -1701,6 +1701,8 @@ private struct PhoneMainMenu: View {
     @State private var newPage = false
     @State private var showNewTask = false
     @State private var errorText: String?
+    /// 工具按钮的图标占一样高（各个 SF 符号高矮不同，否则下面的名字对不齐）
+    @ScaledMetric(relativeTo: .title3) private var toolIconHeight: CGFloat = 26
 
     /// 最近：服务器的「最近打开」（笔记和对话混在一起，按打开时间）；本机模式时是最近打开的笔记接最近的对话。去掉已置顶的
     private func recent(excluding pinned: Set<String>) -> [PinnedEntry] {
@@ -1799,6 +1801,7 @@ private struct PhoneMainMenu: View {
         return Button { navigate(item) } label: {
             VStack(spacing: 4) {
                 Image(systemName: icon).font(.title3).foregroundStyle(Theme.ink)
+                    .frame(height: toolIconHeight)
                 Text(title).appFont(.caption).foregroundStyle(Theme.secondaryInk).lineLimit(1).minimumScaleFactor(0.8)
             }
             .frame(maxWidth: .infinity, minHeight: 58)
@@ -1903,8 +1906,9 @@ private struct PhoneMainMenu: View {
                     .font(.title3)
                     .frame(width: 28)
                     .foregroundStyle(Theme.secondaryInk)
+                // 列表行用正文字号（系统标准 17，和「设置」「邮件」的列表一样）
                 Text(title)
-                    .appFont(.title3)
+                    .appFont(.body)
                     .foregroundStyle(Theme.ink)
                     .lineLimit(1)
                     .truncationMode(.tail)
