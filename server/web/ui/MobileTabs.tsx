@@ -2,7 +2,7 @@
 // 放在页面最下面（和页面一起被主菜单推开），键盘弹出时收起。桌面上不显示（用左侧栏）。
 import { useEffect, useState } from "react";
 import { useLocation } from "wouter";
-import { CalendarCheck, CalendarDays, MessagesSquare, NotebookPen, type LucideIcon } from "lucide-react";
+import { CalendarCheck, MessagesSquare, NotebookPen, type LucideIcon, type LucideProps } from "lucide-react";
 import { NotesAPI } from "../lib/notes";
 import { useStore } from "../lib/store";
 import { modeOf, useSidebar, type Mode } from "../lib/sidebar";
@@ -74,19 +74,31 @@ export function MobileTabs() {
     if ((here === m && !onToday) || (last && last === location)) navigate(home[m]());
     else navigate(last ? last : m === "chats" ? lastConversationHref(useStore.getState().conversations) : home[m]());
   };
-  const tabs: { key: string; label: string; icon: LucideIcon; active: boolean; run: () => void; dot?: boolean }[] = [
+  const tabs: { key: string; label: string; icon: LucideIcon | typeof TodayIcon; active: boolean; run: () => void; dot?: boolean }[] = [
     { key: "notes", label: t("知识库"), icon: NotebookPen, active: here === "notes" && !onToday, run: () => go("notes") },
     { key: "chats", label: t("助理"), icon: MessagesSquare, active: here === "chats", run: () => go("chats"), dot: running > 0 },
     { key: "plan", label: t("计划"), icon: CalendarCheck, active: here === "plan", run: () => go("plan") },
-    { key: "today", label: t("今日手帐"), icon: CalendarDays, active: onToday, run: () => openTodayJournal(navigate) },
+    { key: "today", label: t("今日手帐"), icon: TodayIcon, active: onToday, run: () => openTodayJournal(navigate) },
   ];
   return (
     <nav className="mtabs mobile-only" aria-label={t("主菜单")}>
       {tabs.map(({ key, label, icon: Icon, active, run, dot }) => (
         <button key={key} className={active ? "on" : ""} onClick={run} aria-current={active ? "page" : undefined} aria-label={label} title={label}>
-          <span className="mtabs-icon"><Icon size={24} strokeWidth={active ? 2.1 : 1.6} />{dot && <i className="live-dot" />}</span>
+          <span className="mtabs-icon"><Icon size={22} strokeWidth={active ? 1.8 : 1.5} />{dot && <i className="live-dot" />}</span>
         </button>
       ))}
     </nav>
+  );
+}
+
+/// 「今日手帐」的图标：日历上写着今天几号（和 lucide 图标同样的线条）
+function TodayIcon({ size = 22, strokeWidth = 1.5 }: Pick<LucideProps, "size" | "strokeWidth">) {
+  const day = new Date().getDate();
+  return (
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={strokeWidth} strokeLinecap="round" strokeLinejoin="round" aria-hidden>
+      <rect x="3.5" y="4.5" width="17" height="16" rx="3.5" />
+      <path d="M3.5 9h17M8 2.75v3.5M16 2.75v3.5" />
+      <text x="12" y="17.6" textAnchor="middle" fontSize="8.5" fontWeight="650" fill="currentColor" stroke="none" style={{ fontFamily: "var(--sans)", fontVariantNumeric: "tabular-nums" }}>{day}</text>
+    </svg>
   );
 }

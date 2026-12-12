@@ -1547,11 +1547,13 @@ private struct PhoneTabBar: View {
                 if selection == .chats { store.showConversationList = true } else { navigate(.chats) }
             }
             tab("计划", icon: SidebarMode.plan.icon, active: selection == .plan) { navigate(.plan) }
-            tab("今日手帐", icon: "calendar", active: onToday, action: openDaily)
+            tab("今日手帐", icon: nil, active: onToday, action: openDaily)
         }
-        .padding(.top, 2)
+        .padding(.horizontal, 10)
+        .padding(.top, 4)
+        // 毛玻璃底、顶上一条极细的线（同网页 .mtabs）
         .background(.bar)
-        .overlay(alignment: .top) { Divider() }
+        .overlay(alignment: .top) { Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.5) }
         // 记下知识库停在哪篇（宽屏侧栏也用这个）
         .onChange(of: notes.visiblePath, initial: true) { _, p in
             if selection == .notes, let p, !onToday { lastNote = p }
@@ -1561,19 +1563,28 @@ private struct PhoneTabBar: View {
         } message: { Text(errorText ?? "") }
     }
 
-    private func tab(_ title: LocalizedStringKey, icon: String, active: Bool, running: Bool = false, action: @escaping () -> Void) -> some View {
+    /// icon 为 nil 时是「今日手帐」：日历上写着今天几号
+    private func tab(_ title: LocalizedStringKey, icon: String?, active: Bool, running: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            // 只有图标（同 Claude 手机版），名字给读屏用
-            Image(systemName: icon)
-                .font(.title2.weight(active ? .semibold : .regular))
-                .overlay(alignment: .topTrailing) {
-                    if running { Circle().fill(Color.accentColor).frame(width: 7, height: 7).offset(x: 5, y: -2) }
+            // 只有图标（同 Claude 手机版），名字给读屏用；选中的后面衬一个浅色胶囊
+            Group {
+                if let icon {
+                    Image(systemName: icon).font(.system(size: 19, weight: active ? .medium : .light))
+                } else {
+                    TodayGlyph(active: active)
                 }
-                .foregroundStyle(active ? Theme.ink : Theme.tertiaryInk)
-                .frame(maxWidth: .infinity, minHeight: 48)
-                .contentShape(Rectangle())
+            }
+            .frame(width: 56, height: 32)
+            .background(Capsule().fill(Color.primary.opacity(active ? 0.09 : 0)))
+            .overlay(alignment: .topTrailing) {
+                if running { Circle().fill(Color.accentColor).frame(width: 7, height: 7).offset(x: -13, y: 5) }
+            }
+            .foregroundStyle(active ? Theme.ink : Theme.tertiaryInk)
+            .animation(.easeOut(duration: 0.2), value: active)
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(PhoneTabPress())
         .accessibilityLabel(title)
         .accessibilityAddTraits(active ? .isSelected : [])
     }
@@ -1602,6 +1613,41 @@ private struct PhoneTabBar: View {
         } catch {
             errorText = error.localizedDescription
         }
+    }
+}
+
+/// 底栏按下时图标微微缩小
+private struct PhoneTabPress: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.92 : 1)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+/// 「今日手帐」的图标：日历上写着今天几号（同网页 MobileTabs 的 TodayIcon）
+private struct TodayGlyph: View {
+    let active: Bool
+
+    var body: some View {
+        let line: CGFloat = active ? 1.6 : 1.2
+        ZStack(alignment: .top) {
+            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
+                .strokeBorder(lineWidth: line)
+                .frame(width: 19, height: 18)
+                .padding(.top, 2.5)
+            // 两个挂环和顶上一道
+            HStack(spacing: 7) {
+                Capsule().frame(width: line, height: 4)
+                Capsule().frame(width: line, height: 4)
+            }
+            Rectangle().frame(width: 19, height: line).padding(.top, 7.5)
+            Text(verbatim: "\(Calendar.current.component(.day, from: Date()))")
+                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                .monospacedDigit()
+                .padding(.top, 9.5)
+        }
+        .frame(width: 22, height: 22)
     }
 }
 
