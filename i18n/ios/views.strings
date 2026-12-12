@@ -60,14 +60,7 @@
 "模型" = "Model";
 "跟随当前服务商" = "Same as current provider";
 "移除" = "Remove";
-"输入、粘贴或听写要翻译的文字" = "Type, paste or dictate text to translate";
-"粘贴" = "Paste";
-"原文" = "Source";
-"翻译中 %lld/%lld 段，点此停止" = "Translating section %lld/%lld, tap to stop";
-"翻译中，点此停止" = "Translating, tap to stop";
 "译文" = "Translation";
-"清空原文" = "Clear text";
-"清空译文" = "Clear translation";
 "复制" = "Copy";
 "分享" = "Share";
 "导出" = "Export";

@@ -2,7 +2,7 @@ import SwiftUI
 import UIKit
 import WebKit
 
-// 整屏用网页的页面：记忆、定时任务、运行统计、技能、品牌设置、待办。就是网页端的同一个页面（server/web/embed/screen.tsx，
+// 整屏用网页的页面：记忆、定时任务、运行统计、技能、品牌设置、待办、翻译。就是网页端的同一个页面（server/web/embed/screen.tsx，
 // 内置网页 screen.html，见 Design/Markdown/WebEmbed.swift），界面和网页完全一样，原生只留导航栏。
 // 数据在服务器上的页面：网页的 /api/… 请求由 CloudBridge 带上登录信息转给服务器；服务器推来的变化（.serverChanged）告诉网页重新取数。
 // 离线可用的页面（local，待办）：/api/notes/… 由 LocalNotesAPI 用设备上的笔记库回答，不联网。
@@ -91,6 +91,10 @@ struct WebScreenWebView: UIViewRepresentable {
         return c.page.webView
     }
 
+    static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
+        coordinator.stop()
+    }
+
     func updateUIView(_ webView: WKWebView, context: Context) {
         let c = context.coordinator
         c.parent = self
@@ -113,6 +117,17 @@ struct WebScreenWebView: UIViewRepresentable {
         var lookKey = ""
         var started: String?
         private var observer: NSObjectProtocol?
+        /// 翻译页的听写：开关麦克风、转发实时识别
+        let dictation = EmbedDictation()
+        /// 正在流式转发的请求（网页取消时停掉）
+        private var streams: [Int: Task<Void, Never>] = [:]
+
+        /// 离开这一屏：停听写、停还在转发的请求
+        func stop() {
+            dictation.stop()
+            for t in streams.values { t.cancel() }
+            streams = [:]
+        }
 
         init(_ parent: WebScreenWebView) {
             self.parent = parent
@@ -147,15 +162,33 @@ struct WebScreenWebView: UIViewRepresentable {
                 let text = body["body"] as? String, base64 = body["base64"] as? String
                 let contentType = body["contentType"] as? String
                 let local = parent.local, settings = parent.store.settings, notes = parent.notes
+                if body["stream"] as? Bool == true, !local {
+                    // 一行一个 JSON 的接口（翻译）：边收边交给网页
+                    streams[id] = Task { [weak self, page] in
+                        let r = await CloudBridge.stream(method: method, path: path, body: text,
+                            onStart: { page.call("apiStart", id, $0) },
+                            onLine: { page.call("apiChunk", id, $0) })
+                        if let r { page.call("apiReply", id, r.status, r.body, r.base64) } else { page.call("apiEnd", id) }
+                        self?.streams[id] = nil
+                    }
+                    return
+                }
                 Task { [page] in
                     let r = local
                         ? await LocalNotesAPI.answer(method: method, path: path, body: text, base64: base64, contentType: contentType, settings: settings, notes: notes)
                         : await CloudBridge.send(method: method, path: path, body: text, base64: base64, contentType: contentType)
                     page.call("apiReply", id, r.status, r.body, r.base64)
                 }
+            case "copy":
+                UIPasteboard.general.string = body["text"] as? String
+            case "paste":
+                page.call("clipboardText", UIPasteboard.general.string ?? "")
+            case "apiCancel":
+                if let id = body["id"] as? Int { streams.removeValue(forKey: id)?.cancel() }
             case "nav":
                 if let href = body["href"] as? String { parent.onNav(href, (body["line"] as? NSNumber)?.intValue) }
-            default: break
+            default:
+                _ = dictation.handle(type, body, page: page)
             }
         }
     }
@@ -181,6 +214,11 @@ struct SkillsSettingsView: View {
 /// 品牌设置（网页设置页的「品牌」一节）
 struct BrandSettingsView: View {
     var body: some View { WebScreenView(path: "/settings/brand", title: String(localized: "品牌")) }
+}
+
+/// 翻译（网页的 /translate）：原文可以输入、粘贴、听写（和笔记同一套听写，App 开麦克风、转发实时识别），译文流式显示
+struct TranslateScreen: View {
+    var body: some View { WebScreenView(path: "/translate") }
 }
 
 /// 记忆（网页的 /memory）。右上角是这台设备上的记忆设置（MemorySettingsView）

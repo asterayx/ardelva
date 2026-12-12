@@ -103,6 +103,64 @@ try {
     await e.close();
   });
 
+  await test("翻译：粘贴（App 的剪贴板）、译文由 App 流式转发、复制、清空；听写用 App 的录音", async () => {
+    const forward = forwardApi(dev.base, dev.token);
+    const asked = [];
+    const api = async (method, path, body, base64, type, m) => {
+      if (method === "POST" && path === "/translate") {
+        asked.push({ body, stream: m.stream });
+        const lines = [{ delta: "Hello" }, { delta: " world" }, { done: true, text: "Hello world" }];
+        return { status: 200, chunks: lines.map((l) => JSON.stringify(l) + "\n"), gap: 400 };
+      }
+      if (method === "POST" && path === "/speech/transcribe") return { body: { text: "听写的话" } };
+      if (method === "POST" && path === "/speech/tidy") return { body: { text: `整理：${body.text}` } };
+      return forward(method, path, body, base64, type);
+    };
+    const e = await open("/translate", { api, clipboard: "剪贴板里的字" });
+    const editor = e.page.locator(".tr-editor .cm-content");
+    await editor.waitFor();
+    assert.equal(await e.page.getByRole("button", { name: "下载" }).count(), 0, "App 里没有下载");
+    await editor.click();
+    await e.page.keyboard.type("你好");
+    await e.page.getByRole("button", { name: "粘贴" }).click();
+    await waitFor(async () => (await editor.innerText()) === "你好\n剪贴板里的字", "粘贴的不是 App 剪贴板里的字");
+
+    // 翻译：请 App 流式转发，先出来一半
+    await e.page.getByRole("button", { name: "翻译", exact: true }).click();
+    await e.page.locator(".tr-output", { hasText: "Hello" }).waitFor();
+    assert.doesNotMatch(await e.page.locator(".tr-output").innerText(), /world/, "应该边收边显示");
+    await e.page.locator(".tr-output", { hasText: "Hello world" }).waitFor();
+    assert.equal(asked.length, 1);
+    assert.equal(asked[0].stream, true);
+    assert.equal(asked[0].body.text, "你好\n剪贴板里的字");
+
+    const from = e.messages.length;
+    await e.page.getByRole("button", { name: "复制" }).click();
+    assert.equal((await e.wait("copy", () => true, { from })).text, "Hello world");
+    await e.page.getByRole("button", { name: "清空译文" }).click();
+    await e.page.getByText("译文会显示在这里").waitFor();
+
+    // 听写：App 开麦克风；实时识别连不上，停止时整段识别、整理，接在原文后面
+    const micAt = e.messages.length;
+    await e.page.getByRole("button", { name: "听写" }).click();
+    await e.wait("mic", (m) => m.on === true, { from: micAt });
+    await e.call("micStarted");
+    const sock = await e.wait("speechOpen", () => true, { from: micAt });
+    await e.call("speechSocket", sock.id, "close");
+    for (let k = 0; k < 15; k++) {
+      const pcm = new Int16Array(1600);
+      for (let j = 0; j < pcm.length; j++) pcm[j] = Math.round(10000 * Math.sin(2 * Math.PI * 440 * (k * 1600 + j) / 16000));
+      await e.call("pcm", Buffer.from(pcm.buffer).toString("base64"));
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    const stopAt = e.messages.length;
+    await e.page.getByRole("button", { name: "结束听写" }).click();
+    await e.wait("mic", (m) => m.on === false, { from: stopAt });
+    await waitFor(async () => (await editor.innerText()) === "你好\n剪贴板里的字\n整理：听写的话", "听写没有整理后接在原文后面");
+    assert.deepEqual(e.errors, []);
+    await e.close();
+  });
+
   await test("运行统计：宽屏和窄屏都能显示", async () => {
     for (const viewport of [{ width: 390, height: 844 }, { width: 1100, height: 800 }]) {
       const e = await open("/stats", { viewport });

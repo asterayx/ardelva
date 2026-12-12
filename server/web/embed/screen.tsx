@@ -21,7 +21,9 @@ import { ToastHost } from "../ui/common";
 import { useStore } from "../lib/store";
 import { useNotes } from "../lib/notes";
 import { applyLook, post, type Look } from "./bridge";
-import { apiReply, installFetchShim } from "./apiBridge";
+import { apiChunk, apiEnd, apiReply, apiStart, installFetchShim } from "./apiBridge";
+import { nativeClipboard, nativeDictation, speechHooks } from "./nativeSpeech";
+import { TranslatePage } from "../ui/Translate";
 
 installFetchShim();
 
@@ -44,6 +46,8 @@ export const SCREENS: Record<string, () => ReactNode> = {
   "/skills": () => <SkillsPage menu={null} />,
   // 设置里的一节（网页设置页的同一个组件）
   "/plan/todo": () => <TodoScreen />,
+  // 翻译：听写用 App 的录音、转发实时识别，剪贴板由 App 读写；译文由 App 流式转发
+  "/translate": () => <TranslatePage menu={null} app={{ dictation: nativeDictation, ...nativeClipboard }} />,
   "/settings/brand": () => <div className="page"><div className="page-inner"><BrandSection /></div></div>,
 };
 
@@ -94,6 +98,10 @@ Object.assign(window, {
     look: (l: Look) => applyLook(l),
     changed: (kind: string) => CHANGED[kind]?.(),
     apiReply,
+    apiStart,
+    apiChunk,
+    apiEnd,
+    ...speechHooks,
   },
 });
 post("ready");

@@ -54,6 +54,38 @@ enum CloudBridge {
         }
     }
 
+    /// 流式转发（翻译等一行一个 JSON 的接口）：服务器开始回答时 onStart(状态码)，之后每收到一行 onLine（带换行），
+    /// 网页那边边收边显示（见 apiBridge.ts）。开始之前出错（没连云端、服务器返回错误）返回 Reply，照常用 apiReply 回答；
+    /// 开始之后断了，网页收到结束，自己提示连接中断
+    static func stream(method: String, path: String, body: String?,
+                       onStart: @escaping @MainActor (Int) -> Void, onLine: @escaping @MainActor (String) -> Void,
+                       offline: String = String(localized: "这一页的数据在云端服务器上，连接云端后才能使用")) async -> Reply? {
+        guard let api else { return Reply(status: 503, body: error(offline)) }
+        var started = false
+        do {
+            var req = try api.authorizedRequest(method, path, contentType: "application/json")
+            req.httpBody = body.map { Data($0.utf8) }
+            req.setValue("application/x-ndjson", forHTTPHeaderField: "Accept")
+            // 两次收到数据之间最多等这么久（长文翻译一段要几十秒）
+            req.timeoutInterval = 300
+            let (bytes, resp) = try await URLSession.shared.bytes(for: req)
+            let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+            guard (200..<300).contains(code) else {
+                var data = Data()
+                for try await b in bytes { data.append(b) }
+                let text = String(decoding: data, as: UTF8.self)
+                return Reply(status: code, body: text.isEmpty ? error(String(localized: "服务器返回 HTTP \(code)")) : text)
+            }
+            started = true
+            await onStart(code)
+            for try await line in bytes.lines { await onLine(line + "\n") }
+            return nil
+        } catch {
+            if started || error is CancellationError || Task.isCancelled { return nil }
+            return Reply(status: 502, body: self.error(error.localizedDescription))
+        }
+    }
+
     /// 转给服务器，返回状态码和响应（JSON 文本）
     static func forward(method: String, path: String, body: String?, base64: String?,
                         offline: String = String(localized: "这一页的数据在云端服务器上，连接云端后才能使用")) async -> (Int, String) {

@@ -49,11 +49,23 @@ export async function openEmbed(browser, origin, name, opts = {}) {
   await page.exposeBinding("__ardelvaApp", async (_src, m) => {
     messages.push(m);
     for (const w of [...waiters]) if (w.match(m)) { waiters.splice(waiters.indexOf(w), 1); w.resolve(m); }
+    // 剪贴板由 App 读写（opts.clipboard 是 App 的剪贴板里的文字）
+    if (m.type === "paste") { await page.evaluate((t) => window.ardelva.clipboardText(t), opts.clipboard ?? "").catch(() => undefined); return; }
     if (m.type !== "api") return;
     let reply;
-    try { reply = await opts.api?.(m.method, m.path, m.body === undefined ? undefined : safeJSON(m.body), m.base64, m.contentType); }
+    try { reply = await opts.api?.(m.method, m.path, m.body === undefined ? undefined : safeJSON(m.body), m.base64, m.contentType, m); }
     catch (e) { reply = { status: 500, body: { error: String(e?.message ?? e) } }; }
     reply ??= { status: 404, body: { error: "not found" } };
+    // 流式（网页要了 stream，回答给了 chunks）：和 App 一样 apiStart → apiChunk… → apiEnd，每段之间隔 gap 毫秒
+    if (m.stream && reply.chunks) {
+      await page.evaluate(([id, status]) => window.ardelva.apiStart(id, status), [m.id, reply.status ?? 200]).catch(() => undefined);
+      for (const c of reply.chunks) {
+        await new Promise((r) => setTimeout(r, reply.gap ?? 0));
+        await page.evaluate(([id, text]) => window.ardelva.apiChunk(id, text), [m.id, c]).catch(() => undefined);
+      }
+      await page.evaluate((id) => window.ardelva.apiEnd(id), m.id).catch(() => undefined);
+      return;
+    }
     // 二进制内容（reply.base64）原样用 base64 送回去，和 App 一样
     const text = reply.base64 || typeof reply.body === "string" ? reply.body : JSON.stringify(reply.body ?? {});
     await page.evaluate(([id, status, body, b64]) => window.ardelva.apiReply(id, status, body, b64), [m.id, reply.status ?? 200, text, !!reply.base64]).catch(() => undefined);

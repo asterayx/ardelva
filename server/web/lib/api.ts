@@ -96,7 +96,8 @@ export interface StreamHandlers {
 
 /// NDJSON 流：每行 {"delta"} / {"progress":[已完成,总数]}，最后一行 {"done":true,"text"} 或 {"error"}
 export async function ndjson(path: string, body: unknown, h: StreamHandlers): Promise<string> {
-  const headers = new Headers({ "content-type": "application/json" });
+  // accept：App 里的内置网页按这个让 App 流式转发（web/embed/apiBridge.ts）
+  const headers = new Headers({ "content-type": "application/json", accept: "application/x-ndjson" });
   auth.headers(headers);
   const res = await fetch(`/api${path}`, { method: "POST", headers, body: JSON.stringify(body), signal: h.signal });
   if (res.status === 401) unauthorized.dispatchEvent(new Event("401"));

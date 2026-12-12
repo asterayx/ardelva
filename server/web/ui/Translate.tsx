@@ -8,14 +8,22 @@ import { TRANSLATE_LANGUAGES } from "../../src/protocol";
 import { Markdown } from "../markdown/Markdown";
 import { useStore } from "../lib/store";
 import { TopBar, errorText } from "./common";
-import { Dictation, dictationField } from "./notes/dictation";
+import { Dictation, dictationField, type DictationOptions } from "./notes/dictation";
 import { t } from "../lib/i18n";
 
 const TARGET_KEY = "ardelva.translateTarget";
 /// 超过这个长度按长文翻译（分块、显示进度）
 const DOCUMENT_CHARS = 3000;
 
-export function TranslatePage({ menu }: { menu: ReactNode }) {
+/// App 里的内置网页（embed/screen.tsx）：听写用 App 的录音和转发（embed/nativeSpeech.ts，onInterrupted 是 App 那边录音被打断时），
+/// 剪贴板由 App 读写（内置网页读写不了），没有下载
+export interface TranslateApp {
+  dictation: (onInterrupted: (reason: string | null) => void) => DictationOptions;
+  copy: (text: string) => void;
+  paste: () => Promise<string>;
+}
+
+export function TranslatePage({ menu, app }: { menu: ReactNode; app?: TranslateApp }) {
   const configVersion = useStore((s) => s.configVersion);
   const [settingsTarget, setSettingsTarget] = useState<string | null>(null);
   const [target, setTarget] = useState(() => localStorage.getItem(TARGET_KEY) ?? "");
@@ -70,7 +78,8 @@ export function TranslatePage({ menu }: { menu: ReactNode }) {
     v.dispatch({ changes: sep ? { from: end, insert: sep } : undefined, selection: { anchor: end + sep.length } });
     v.focus();
     setError(null);
-    const d: Dictation = new Dictation(v, (msg) => setError(msg), () => setDict((cur) => (cur === d ? null : cur)));
+    const opts = app?.dictation((reason) => { if (reason) setError(reason); d.stop(); });
+    const d: Dictation = new Dictation(v, (msg) => setError(msg), () => setDict((cur) => (cur === d ? null : cur)), opts);
     try { await d.start(); } catch (e) { setError(errorText(e)); return; }
     setDict(d);
   };
@@ -110,7 +119,7 @@ export function TranslatePage({ menu }: { menu: ReactNode }) {
   /// 粘贴：剪贴板里的文字接在原文后面（浏览器不让读剪贴板时提示用 ⌘/Ctrl + V）
   const paste = async () => {
     try {
-      const clip = await navigator.clipboard.readText();
+      const clip = app ? await app.paste() : await navigator.clipboard.readText();
       if (clip) append(clip);
     } catch {
       setError(t("浏览器不让读剪贴板，请在输入框里按 ⌘/Ctrl + V 粘贴"));
@@ -118,7 +127,8 @@ export function TranslatePage({ menu }: { menu: ReactNode }) {
   };
 
   const copy = async () => {
-    await navigator.clipboard.writeText(out);
+    if (app) app.copy(out);
+    else await navigator.clipboard.writeText(out);
     setCopied(true);
     setTimeout(() => setCopied(false), 1500);
   };
@@ -174,7 +184,7 @@ export function TranslatePage({ menu }: { menu: ReactNode }) {
                 <div className="spacer" />
                 {out && !busy && <>
                   <button className="btn ghost sm" onClick={() => void copy()}>{copied ? <><Check size={13} />{t("已复制")}</> : <><Copy size={13} />{t("复制")}</>}</button>
-                  <button className="btn ghost sm" onClick={download}><Download size={13} />{t("下载")}</button>
+                  {!app && <button className="btn ghost sm" onClick={download}><Download size={13} />{t("下载")}</button>}
                   <button className="circle plain" onClick={() => { setOut(""); setError(null); }} aria-label={t("清空译文")} title={t("清空译文")}><Eraser size={16} /></button>
                 </>}
               </div>

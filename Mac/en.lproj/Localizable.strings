@@ -1155,11 +1155,9 @@
 "添加邮箱" = "Add mailbox";
 "添加附件" = "Add attachment";
 "清空" = "Empty";
-"清空原文" = "Clear text";
 "清空回收站？" = "Empty trash?";
 "清空工作知识，从知识库重新提炼？" = "Clear work knowledge and extract it again from the knowledge base?";
 "清空所有记忆" = "Erase all memories";
-"清空译文" = "Clear translation";
 "清空资料索引" = "Erase search index";
 "清除" = "Clear";
 "清零" = "Reset";
@@ -1266,7 +1264,6 @@
 "类别" = "Category";
 "类型" = "Type";
 "类型：%@" = "Type: %@";
-"粘贴" = "Paste";
 "粘贴转写" = "Paste transcript";
 "粘贴转写…" = "Paste transcript…";
 "系统声音的格式不支持" = "The system audio format isn't supported";
@@ -1301,8 +1298,6 @@
 "网页预览" = "Web preview";
 "置顶" = "Pin";
 "翻译" = "Translate";
-"翻译中 %lld/%lld 段，点此停止" = "Translating section %lld/%lld, tap to stop";
-"翻译中，点此停止" = "Translating, tap to stop";
 "翻译文本" = "Translate text";
 "耗时" = "Duration";
 "耗时 %@" = "took %@";
@@ -1444,7 +1439,6 @@
 "轻点建了待办的邮件，到「笔记」里看详情。" = "Tap an email that became a task to see details in Notes.";
 "轻点选择当前使用的服务商，左滑编辑或删除。右上角 + 可从模板添加：任何兼容 OpenAI 或 Anthropic 格式的服务都可以接入。" = "Tap a provider to use it; swipe left to edit or delete. Use + in the top-right corner to add one from a template: any OpenAI- or Anthropic-compatible service works.";
 "输入 tokens" = "Input tokens";
-"输入、粘贴或听写要翻译的文字" = "Type, paste or dictate text to translate";
 "输入一个问题，例如：我下周有什么安排" = "Enter a question, e.g. What's on my schedule next week?";
 "输出 tokens" = "Output tokens";
 "输出达到 max_tokens 上限被截断，可在服务商设置中调大。" = "The output hit the max_tokens limit and was cut off. You can raise it in the provider settings.";

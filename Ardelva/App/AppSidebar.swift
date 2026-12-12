@@ -284,7 +284,7 @@ struct SidebarDetail: View {
         case .chats: ConversationsView()
         case .notes: NotesHomeView()
         case .plan: PlanView()
-        case .translate: NavigationStack { TranslateView().mainMenuButton(title: String(localized: "翻译")) }
+        case .translate: NavigationStack { TranslateScreen().mainMenuButton(title: String(localized: "翻译")) }
         case .tables: NavigationStack { TablesView(start: tablesPath).mainMenuButton(title: String(localized: "表格")) }
         case .templates:
             NavigationStack {
