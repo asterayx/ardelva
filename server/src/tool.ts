@@ -20,6 +20,7 @@ export interface ToolContext {
   attachments(): Attachment[];
   /// 解析文档（PDF 扫描页 OCR）用的沙盒；没有时只取文字层
   docDeps?(): Pick<AttachmentDeps, "sandbox" | "recordSandbox" | "newId">;
+  online?(deviceId: string): boolean;
   /// 分几次调用写完的长内容（create_file 的 more）：存在这一轮任务里，任务结束就清掉。
   draft?: { get(key: string): string; set(key: string, text: string | null): void };
 }

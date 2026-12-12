@@ -110,16 +110,17 @@ export const createFileTool: AgentToolDef = {
     if (content === "" && (sheets ?? []).length === 0 && (slides ?? []).length === 0) {
       throw new ToolError("没有内容：请提供 content，或者 sheets / slides。");
     }
-    // 优先使用服务端排版，未部署沙盒时仍允许已登记的设备代为生成。
+    // 已登记且可用的设备沿用委托流程，纯 Web 会话使用服务端排版。
     let pdf: Uint8Array | null = null;
     if (format === "pdf") {
+      const tool = ctx.config?.clientTools?.find(t => t.name === "create_file");
+      if (!ctx.config || (tool && (!tool.devices?.length || tool.devices.some(d => ctx.online?.(d.id))))) {
+        throw new DelegateToClient("pdf", earlier ? { ...args, content } : undefined);
+      }
       const deps = ctx.docDeps?.();
       if (deps) {
         const today = new Intl.DateTimeFormat("sv-SE", { timeZone: ctx.timeZone }).format(new Date());
         pdf = await renderPDF(deps, { title, md: content, path: name + ".md", updated: Date.now(), today }, [], ctx.timeZone);
-      }
-      if (!pdf && (!ctx.config || ctx.config.clientTools?.some(t => t.name === "create_file"))) {
-        throw new DelegateToClient("pdf", earlier ? { ...args, content } : undefined);
       }
     }
     // 没有排版服务或设备时提供可下载的打印版，避免丢失全文或把 HTML 误标为 PDF。

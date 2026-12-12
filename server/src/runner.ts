@@ -634,6 +634,7 @@ export class Runner {
       signal,
       timeZone: this.timeZone(),
       readBlob: (k) => this.h.readBlob(k),
+      online: id => this.h.isOnline(id),
       docDeps: this.h.docDeps && (() => this.h.docDeps!()),
       attachments: () => this.store.messages(convId).flatMap((m) => m.attachments ?? []),
       // 存在运行记录里（executeCalls 结束时保存），任务结束随记录一起清掉
