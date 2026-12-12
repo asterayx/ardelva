@@ -36,7 +36,12 @@ export interface StreamTarget {
   prompt: string | null;
   /// 确认过的识别纠错：识别出的文字里直接替换
   fixes?: SpeechFixRef[];
+  /// 这个识别服务设置的分段时长（毫秒）；不写用 StreamDeps.chunkMs
+  chunkMs?: number;
 }
+
+/// 用户在识别服务里关掉了实时识别：告诉浏览器 unavailable（带 disabled），浏览器不记成「没有实时接口」，打开后马上就用
+export class StreamDisabled extends Error {}
 
 export interface StreamDeps {
   /// 准备连接参数（出错时抛出的消息作为 unavailable 的原因）
@@ -201,6 +206,8 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
   };
 
   const utteranceBytes = deps.utteranceBytes ?? UTTERANCE_BYTES;
+  /// 请识别服务多少毫秒出一段（target 准备好后定）
+  let chunkMs: number | undefined;
   /// 这一句已经送了多少；正在换句（等上一句的 done）
   let sentBytes = 0;
   let switching = false;
@@ -278,10 +285,11 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
     try {
       t = await deps.target();
     } catch (e) {
-      close({ type: "unavailable", reason: e instanceof Error ? e.message : String(e) });
+      close({ type: "unavailable", reason: e instanceof Error ? e.message : String(e), ...(e instanceof StreamDisabled ? { disabled: true } : {}) });
       return;
     }
     key = t.key;
+    chunkMs = t.chunkMs ?? deps.chunkMs;
     fixer = new FixFilter(t.fixes ?? []);
     const cached = unavailableUntil.get(key);
     if (cached && cached.until > now()) { close({ type: "unavailable", reason: `cached: ${cached.reason}` }); return; }
@@ -301,7 +309,8 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
       phase = "streaming";
       if (timer != null) deps.clearTimeout(timer);
       timer = null;
-      sendClient({ type: "ready" });
+      // 带上请识别服务多久出一段，App 的调试日志里看得到
+      sendClient({ type: "ready", ...(chunkMs ? { chunkMs } : {}) });
       const waiting = pending;
       pending = [];
       for (const p of waiting) appendUp(p);
@@ -318,7 +327,7 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
         if (type !== "session.created" || msg.session !== undefined) { unavailable(String(type ?? "unknown")); return; }
         phase = "settling";
         // chunk_duration_ms：多久出一段灰字。没打这个补丁的 vLLM 不认识这个字段，会忽略它
-        sendUp({ type: "session.update", model: t.model, ...(t.language ? { language: t.language } : {}), ...(t.prompt ? { prompt: t.prompt } : {}), ...(deps.chunkMs ? { chunk_duration_ms: deps.chunkMs } : {}) });
+        sendUp({ type: "session.update", model: t.model, ...(t.language ? { language: t.language } : {}), ...(t.prompt ? { prompt: t.prompt } : {}), ...(chunkMs ? { chunk_duration_ms: chunkMs } : {}) });
         sendUp({ type: "input_audio_buffer.commit" });
         arm(SETTLE_MS, ready);
         return;

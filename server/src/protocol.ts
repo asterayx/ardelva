@@ -43,6 +43,10 @@ export interface ServiceConfig {
   qwenTemplate?: boolean | null;
   /// 朗读（OpenAI 兼容）：声音名称
   voice?: string | null;
+  /// 语音识别（OpenAI 兼容转写）：听写时用不用实时接口出灰字。false 是关掉（灰字改用整段识别回显），不写是开
+  realtime?: boolean | null;
+  /// 实时接口多少秒出一段灰字（2–5）；不写用服务器的默认（SPEECH_REALTIME_CHUNK_MS，2 秒）
+  realtimeChunkSec?: number | null;
 }
 
 export const serviceCategory: Record<ServiceKind, ServiceCategory> = {
