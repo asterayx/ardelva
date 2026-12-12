@@ -197,13 +197,21 @@ llm.on("upgrade", (req, socket, head) => {
   realtime.handleUpgrade(req, socket, head, (ws) => {
     realtimeEvents.push({ type: "connect", auth: req.headers.authorization });
     ws.send(JSON.stringify({ type: "session.created", id: "sess-1", created: 1 }));
+    // 增强版识别服务：session.update 带 transcription_mode 时回 session.updated 确认，rolling 模式发整句的 partial
     let appended = 0;
+    let rolling = false;
     ws.on("message", (raw) => {
       const e = JSON.parse(String(raw));
       realtimeEvents.push(e);
-      if (e.type === "input_audio_buffer.append" && ++appended === 1) ws.send(JSON.stringify({ type: "transcription.delta", delta: "language Chinese<asr_text>你好，" }));
+      if (e.type === "session.update" && e.transcription_mode) {
+        rolling = e.transcription_mode === "rolling";
+        ws.send(JSON.stringify({ type: "session.updated", model: e.model, input_audio_format: "pcm16", transcription_mode: e.transcription_mode, chunk_duration_ms: e.chunk_duration_ms }));
+      }
+      if (e.type === "input_audio_buffer.append" && ++appended === 1) {
+        ws.send(JSON.stringify(rolling ? { type: "transcription.partial", revision: 1, text: "language Chinese<asr_text>你好，" } : { type: "transcription.delta", delta: "language Chinese<asr_text>你好，" }));
+      }
       if (e.type === "input_audio_buffer.commit" && e.final) {
-        ws.send(JSON.stringify({ type: "transcription.delta", delta: "世界" }));
+        ws.send(JSON.stringify(rolling ? { type: "transcription.partial", revision: 2, text: "language Chinese<asr_text>你好，世界" } : { type: "transcription.delta", delta: "世界" }));
         ws.send(JSON.stringify({ type: "transcription.done", text: "language Chinese<asr_text>你好，世界", usage: {} }));
       }
     });
@@ -409,10 +417,11 @@ async function main() {
       await until((e) => e.type === "delta");
       ws.send(JSON.stringify({ type: "end" }));
       await closed;
-      assert.deepEqual(got, [{ type: "ready", chunkMs: 2000 }, { type: "delta", text: "你好，" }, { type: "delta", text: "大家" }, { type: "done", text: "你好，大家" }]);
+      // 识别服务确认了 rolling 模式；这个连接没说认 partial（旧版浏览器），收接得上的追加部分
+      assert.deepEqual(got, [{ type: "ready", chunkMs: 2000, mode: "rolling" }, { type: "delta", text: "你好，" }, { type: "delta", text: "大家" }, { type: "done", text: "你好，大家" }]);
       assert.equal(realtimeEvents[0].auth, "Bearer sk-stt");
       assert.deepEqual(realtimeEvents.slice(1, 3), [
-        { type: "session.update", model: "whisper-1", prompt: "以下对话中可能出现这些词：听出来、大家、陆家嘴、Ardelva。", chunk_duration_ms: 2000 },
+        { type: "session.update", model: "whisper-1", prompt: "以下对话中可能出现这些词：听出来、大家、陆家嘴、Ardelva。", chunk_duration_ms: 2000, transcription_mode: "rolling" },
         { type: "input_audio_buffer.commit" },
       ]);
       assert.equal(realtimeEvents[3].audio, Buffer.from(new Int16Array([100, -100, 200]).buffer).toString("base64"));

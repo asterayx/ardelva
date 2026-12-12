@@ -2,8 +2,10 @@
 //
 // 声音来源是 16 kHz 单声道 PCM（PcmSource）：网页用浏览器的麦克风（micSource），App 由原生录音后交给内置网页（embed/editor.tsx）。
 //
-// 正文（POST /api/speech/transcribe，设置里选的识别服务）不按停顿切句（想事情时停很久也是一句）：
-// - 每 30 秒把上次之后新录的声音整段识别一次，接在这次听写的正文后面；切点放在 30 秒附近最安静的一刻，免得把一个字切成两半；
+// 送去识别的声音编成 Ogg Opus（lib/oggopus.ts，浏览器不支持时用 WAV）。
+// 正文（POST /api/speech/transcribe，设置里选的识别服务）按 15–30 秒一段识别：
+// - 上次写正文后说了 15 秒以上、刚说完一句（说话检测停顿 500 ms）就把这段识别出来接在这次听写的正文后面；
+//   一直没停顿，到 30 秒在最近 2 秒最安静的一刻切，免得把一个字切成两半，同时让实时接口在这里结束一句；
 // - 停止时只识别最后还没写进正文的那段（正在识别的那段不等，同时开始），接上以后把这次听写的正文交给模型整理
 //   （POST /api/speech/tidy：去口头语、改识别错误和切段处的错字、标点、分段），替换掉这次听写写进去的正文。
 //   不再把全部录音重新识别一遍：识别服务慢时（30 秒的声音要识别 20 多秒）停止后要等很久，而且越长越慢。
@@ -12,6 +14,7 @@
 // 灰字：
 // - 识别服务有实时接口（vLLM 部署的 Qwen3-ASR 等，见 server/src/speech-stream.ts）时，声音同时一路送过去，实时接口的文字就是灰字；
 //   只送说话的部分，一句说完（静音 500 ms）马上让它识别完这一句，不用等攒够一个分块（lib/vad.ts）。
+//   识别服务能回头修正时（rolling 模式）服务器按句发最新全文（partial），灰字整句覆盖；不能时只追加（delta）。
 //   已经写进正文的部分按文字对齐去掉（lib/livealign.ts）。实时接口断了只是灰字改用下面的回显。
 //   实时接口要攒够一段声音才出第一批字（vLLM 的 Qwen3-ASR 是 5 秒一段），出字之前灰字先用下面的回显，不空着。
 // - 没有实时接口时，把还没写进正文的声音反复送去整段识别（同时只有一个请求，回来了再发下一个，至少隔 1.2 秒），结果作为灰字。
@@ -22,6 +25,7 @@ import { t } from "../../lib/i18n";
 import { API, APIError } from "../../lib/api";
 import { liveTail, trimAligned } from "../../lib/livealign";
 import { Vad } from "../../lib/vad";
+import { encodeOggOpus } from "../../lib/oggopus";
 import { PcmCapture, STREAM_RATE, markStreamUnavailable, openSpeechStream, pcmWav, streamRecentlyUnavailable, streamWorthTrying,
   type OpenSpeechStream, type SpeechSocket, type StreamEvent } from "../../lib/speechstream";
 
@@ -234,6 +238,14 @@ export class Dictation {
   private rt = "";
   private fin = "";
   private live = "";
+  /// 实时接口按句给的全文（partial，覆盖显示）；从第几句起还没写进正文
+  private byPartial = false;
+  private sentences: string[] = [];
+  private grayFrom = 0;
+  /// 发给实时接口的 commit 数（一句说完）；最近一次说完一句在哪（样本位置）、那时的 commit 数
+  private commits = 0;
+  private lastEnd = 0;
+  private endCommits = 0;
   /// 回显的灰字是哪段声音的（写了正文以后作废）
   private liveGen = 0;
 
@@ -330,10 +342,18 @@ export class Dictation {
     if (rms(pcm) > VOICE_LEVEL) this.voicedSince = true;
     this.audio.push([this.samples, pcm]);
     this.samples += pcm.length;
-    // 灰字用的实时接口：只送说话的部分（开头补上前面 300 ms），一句说完告诉它马上识别完（commit）
-    if (this.mode !== "segments") {
-      for (const e of this.vad.push(pcm)) this.sendStream(e.type === "audio" ? e.pcm.slice().buffer as ArrayBuffer : JSON.stringify({ type: "commit" }));
+    // 灰字用的实时接口：只送说话的部分（开头补上前面 300 ms），一句说完告诉它马上识别完（commit）。
+    // 说完的地方也是写正文的好切点（见 nextCut）
+    for (const e of this.vad.push(pcm)) {
+      if (e.type === "end") { this.lastEnd = this.samples; if (this.mode !== "segments") this.commitStream(); this.endCommits = this.commits; }
+      else if (this.mode !== "segments") this.sendStream(e.pcm.slice().buffer as ArrayBuffer);
     }
+  }
+
+  /// 告诉实时接口一句说完了（句子按发出的 commit 数，和服务器发来的 partial 的序号对应）
+  private commitStream() {
+    this.commits++;
+    this.sendStream(JSON.stringify({ type: "commit" }));
   }
 
   private sendStream(data: ArrayBuffer | string) {
@@ -344,9 +364,8 @@ export class Dictation {
 
   private tick() {
     const now = Date.now();
-    if (!this.stopped && !this.writing && now - this.lastWrite >= this.refreshMs) {
-      this.writing = this.writeNew().finally(() => { this.writing = null; });
-    }
+    const cut = !this.stopped && !this.writing ? this.nextCut(now) : null;
+    if (cut) this.writing = this.writeNew(cut.to, cut.commits).finally(() => { this.writing = null; });
     // 正在写正文时不回显：识别服务差不多是一个一个处理的，回显会把写正文（和停止后最后一段）往后挤
     if (this.mode !== "stream" && !this.stopped && !this.writing && this.voicedSince && this.interimDue(now) && this.samples - this.written >= STREAM_RATE / 2) {
       void this.interim();
@@ -396,10 +415,11 @@ export class Dictation {
   private async recognize(from: number, to: number, retry = false): Promise<string> {
     const parts = this.slice(from, to);
     if (peak(parts) < SILENCE) return "";
-    const wav = pcmWav(parts);
+    // Ogg Opus 比 WAV 小十几倍，识别服务收得快得多；浏览器编不了时送 WAV
+    const audio = (await encodeOggOpus(parts, STREAM_RATE)) ?? pcmWav(parts);
     for (let i = 0; ; i++) {
       try {
-        return (await API.transcribe(wav)).text.trim();
+        return (await API.transcribe(audio)).text.trim();
       } catch (e) {
         if (!retry || i >= RETRY_MS.length || !transient(e)) throw e;
         await new Promise((r) => setTimeout(r, RETRY_MS[i]));
@@ -416,12 +436,27 @@ export class Dictation {
 
   // MARK: 正文
 
-  /// 每 30 秒：上次之后新录的声音识别出来接在正文后面
-  private async writeNew() {
-    this.lastWrite = Date.now();
+  /// 该写正文了吗，写到哪：上次写正文后说了一半时间（15 秒）以上、刚说完一句（停顿 500 ms）就写到那里；
+  /// 一直没停顿，到了时间（30 秒）在最近 2 秒最安静的地方切，同时让实时接口在这里结束一句（灰字和正文按同样的句子对应）。
+  /// commits：写到的地方之前，实时接口那边说完了几句（正文写好后这几句的灰字不再显示）
+  private nextCut(now: number): { to: number; commits: number } | null {
+    const rate = STREAM_RATE / 1000;
+    const since = now - this.lastWrite;
+    if (this.lastEnd > this.written && this.lastEnd - this.written >= this.refreshMs / 2 * rate && since >= this.refreshMs / 2) {
+      return { to: this.lastEnd, commits: this.endCommits };
+    }
+    if (since < this.refreshMs) return null;
     const from = this.written;
     // 前几次失败了的声音这次一起识别，太长时先识别前面一块
     const to = this.samples - from > MAX_CHUNK ? this.quietCut(from, from + MAX_CHUNK) : this.quietCut(from, this.samples);
+    if (this.mode !== "segments" && this.vad.inSpeech) this.commitStream();
+    return { to, commits: this.commits };
+  }
+
+  /// 把 [written, to) 识别出来接在正文后面
+  private async writeNew(to: number, commits: number) {
+    this.lastWrite = Date.now();
+    const from = this.written;
     if (to <= from) return;
     this.writingTo = to;
     let text: string;
@@ -436,6 +471,7 @@ export class Dictation {
     // 停止后也照样接上（wrapUp 等着它，接着识别后面的）；取消了就不要
     if (this.ended) return;
     this.written = to;
+    this.grayFrom = Math.max(this.grayFrom, commits);
     this.append(text);
   }
 
@@ -587,6 +623,9 @@ export class Dictation {
 
   /// 实时接口的灰字 = 它的文字里还没写进正文的部分
   private updateLive() {
+    // 按句给的（partial）：写正文的切点和实时接口的句子对齐，没写进正文的那几句就是灰字
+    if (this.byPartial) { this.setLive(this.sentences.slice(this.grayFrom).join("").replace(/^[\s\p{P}]+/u, "")); return; }
+    // 只追加的（delta）：按文字对齐
     const t2 = trimAligned(this.fin, this.rt);
     this.fin = t2.fin;
     this.rt = t2.rt;
@@ -597,6 +636,8 @@ export class Dictation {
     const ws = this.openStream((e) => this.onStream(e), () => this.onStreamClose());
     setTimeout(() => { if (!this.ended && this.mode === "probe" && !this.streamReady) this.fallback(); }, PROBE_MS);
     ws.onopen = () => {
+      // 认 partial：服务器发每一句的最新全文（识别服务能回头修正时，灰字整句覆盖），不发只能追加的 delta
+      ws.send(JSON.stringify({ type: "hello", partial: true }));
       for (const b of this.outbox) ws.send(b);
       this.outbox = [];
     };
@@ -624,6 +665,12 @@ export class Dictation {
       case "delta":
         this.streaming();
         if (this.mode === "stream" && !this.tidying) { this.rt += e.text; this.updateLive(); }
+        break;
+      case "partial":
+        this.streaming();
+        this.byPartial = true;
+        this.sentences[e.sentence] = e.text;
+        if (this.mode === "stream" && !this.tidying) this.updateLive();
         break;
       case "done":
         break;

@@ -24,7 +24,7 @@ import { renderPDF } from "./notes/pdf";
 import type { PdfExport } from "./notes/pdfexports";
 import { splitAudioInSandbox } from "./meetings/audio";
 import { AssistError, ask, complete, ndjsonStream, noteEdit, speak, speechStreamTarget, tidyDictation, transcribe, translate, type AssistDeps } from "./assist";
-import { relaySpeech, speechChunkMs, speechMaxUtteranceBytes, type SocketLike } from "./speech-stream";
+import { relaySpeech, speechChunkMs, speechMaxUtteranceBytes, speechRealtimeMode, type SocketLike } from "./speech-stream";
 import { safeFetch } from "./netguard";
 import { defaultSandboxGetter } from "./tools/sandbox";
 import { pickDevice } from "./devicetools";
@@ -1161,6 +1161,7 @@ export class UserAgent extends DurableObject<Env> {
       clearTimeout: (h) => clearTimeout(h as ReturnType<typeof setTimeout>),
       chunkMs: speechChunkMs(this.env.SPEECH_REALTIME_CHUNK_MS),
       utteranceBytes: speechMaxUtteranceBytes(this.env.SPEECH_REALTIME_MAX_SEC),
+      mode: speechRealtimeMode(this.env.SPEECH_REALTIME_MODE),
     });
     return new Response(null, { status: 101, webSocket: pair[0] });
   }

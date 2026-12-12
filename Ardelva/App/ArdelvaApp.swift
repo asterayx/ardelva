@@ -130,8 +130,8 @@ struct ContentView: View {
             cloud.scenePhaseChanged(scenePhase)
             if scenePhase == .active {
                 runner.importInbox()
-                // 笔记可能在「文件」App 或其他编辑器里改过
-                notes.reload()
+                // 笔记可能在「文件」App 或其他编辑器里改过（后台扫描，不卡界面）
+                Task { await notes.reloadInBackground() }
                 notes.scheduleSync(after: 1)
             } else {
                 // 进后台：等存完再说（之后 App 可能随时被系统结束）
