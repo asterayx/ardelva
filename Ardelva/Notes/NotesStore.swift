@@ -115,6 +115,7 @@ final class NotesStore {
 
     private func setItems(_ found: [String: Item]) {
         items = found.values.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        childIndex = nil
         NotificationCenter.default.post(name: .localNotesChanged, object: nil)
     }
 
@@ -555,10 +556,17 @@ final class NotesStore {
         bump(path)
     }
 
+    /// 一个文件夹下的（文件夹在前，按名字排）。按上级文件夹分好组缓存起来，笔记列表变了才重算
     func children(of folder: String) -> [Item] {
-        items.filter { NotePaths.parent($0.path) == folder }
-            .sorted { a, b in a.isDir != b.isDir ? a.isDir : a.name.localizedStandardCompare(b.name) == .orderedAscending }
+        let all = items   // 读一下，界面才会在列表变了时刷新
+        if childIndex == nil {
+            childIndex = Dictionary(grouping: all) { NotePaths.parent($0.path) }.mapValues {
+                $0.sorted { a, b in a.isDir != b.isDir ? a.isDir : a.name.localizedStandardCompare(b.name) == .orderedAscending }
+            }
+        }
+        return childIndex?[folder] ?? []
     }
+    @ObservationIgnored private var childIndex: [String: [Item]]?
 
     var folders: [String] { items.filter(\.isDir).map(\.path) }
 

@@ -12,6 +12,10 @@ struct ArdelvaApp: App {
     @State private var notes: NotesStore
 
     init() {
+        // 第一次建 WebSocket 时系统要加载网络组件，在主线程上会卡一两秒（启动时连云端）：先在后台建一个不用的，让它在后台加载
+        DispatchQueue.global(qos: .userInitiated).async {
+            if let u = URL(string: "wss://localhost/") { _ = URLSession.shared.webSocketTask(with: u) }
+        }
         // 导航栏、标签栏等 UIKit 部分的字体（Noto Sans / Noto Serif + 中文 CJK）
         Typography.applyAppearance()
         let s = AppStore()

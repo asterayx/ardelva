@@ -12,8 +12,19 @@ extension NotesStore {
 
     /// 路径是不是在模板或技能文件夹里（或就是它）
     func isSpecial(_ path: String, _ s: NoteTemplates.Settings) -> Bool {
+        isSpecial(path, keys: specialKeys(s))
+    }
+
+    /// 模板、技能文件夹（比较用的写法）。找技能文件夹要看一遍全部笔记：列表里逐项判断时先算好这个，
+    /// 不然每一项都要看一遍全部笔记，笔记多了列表一刷新就卡一秒多
+    func specialKeys(_ s: NoteTemplates.Settings) -> [String] {
+        specialFolders(s).map(NotePaths.key)
+    }
+
+    func isSpecial(_ path: String, keys: [String]) -> Bool {
+        guard !keys.isEmpty else { return false }
         let p = NotePaths.key(path)
-        return specialFolders(s).contains { let f = NotePaths.key($0); return p == f || p.hasPrefix(f + "/") }
+        return keys.contains { p == $0 || p.hasPrefix($0 + "/") }
     }
 }
 
