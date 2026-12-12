@@ -20,6 +20,8 @@ export interface AssistDeps {
   secret(key: string): Promise<string>;
   readBlob(key: string): Promise<Uint8Array | null>;
   speechHints(): string[];
+  /// 确认过的语音识别纠错（识别结果里直接替换，和会议转写一样）
+  speechFixes(): SpeechFixRef[];
   timeZone(): string;
 }
 
@@ -27,6 +29,7 @@ export interface AssistDeps {
 
 import { TRANSLATE_LANGUAGES } from "./protocol";
 import type { StreamTarget } from "./speech-stream";
+import { applySpeechFixes, type SpeechFixRef } from "./meetings/transcript";
 export { TRANSLATE_LANGUAGES };
 
 /// 给模型看的目标语言名。auto：中文译成英文，其他语言译成简体中文
@@ -226,7 +229,14 @@ export function hintPrompt(hints: string[]): string | null {
   return "以下对话中可能出现这些词：" + words.join("、") + "。";
 }
 
+/// 识别：识别服务的结果按确认过的纠错替换
 export async function transcribe(deps: AssistDeps, audio: Uint8Array, contentType: string, serviceId: string | null, signal: AbortSignal): Promise<string> {
+  const text = await transcribeRaw(deps, audio, contentType, serviceId, signal);
+  const fixes = deps.speechFixes();
+  return fixes.length ? applySpeechFixes(text, fixes) : text;
+}
+
+async function transcribeRaw(deps: AssistDeps, audio: Uint8Array, contentType: string, serviceId: string | null, signal: AbortSignal): Promise<string> {
   if (!audio.byteLength) throw new AssistError("录音是空的");
   if (audio.byteLength > 25 * 1024 * 1024) throw new AssistError("录音超过 25 MB", 413);
   const config = deps.config();
@@ -283,6 +293,7 @@ export async function speechStreamTarget(deps: AssistDeps, serviceId: string | n
     model: cfg.model || "whisper-1",
     language: cfg.language || null,
     prompt: hintPrompt(deps.speechHints()),
+    fixes: deps.speechFixes(),
   };
 }
 

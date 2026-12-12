@@ -579,6 +579,7 @@ export class UserAgent extends DurableObject<Env> {
       secret: (k) => this.secret(k),
       readBlob: (k) => this.readBlob(k),
       speechHints: () => this.memory.speechHints(100),
+      speechFixes: () => this.memory.speechFixes(),
       timeZone: () => this.timeZone(),
     };
   }

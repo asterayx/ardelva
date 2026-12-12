@@ -14,6 +14,8 @@
 // 不是 vLLM 的实时接口（没有这个地址、OpenAI 的 Realtime 等别的协议、模型不支持）一律算 unavailable，
 // 结果在这个对象里记 10 分钟，免得每次听写都先试一次。
 
+import { applySpeechFixes, type SpeechFixRef } from "./meetings/transcript";
+
 export interface SocketLike {
   send(data: string): void;
   close(code?: number, reason?: string): void;
@@ -29,6 +31,8 @@ export interface StreamTarget {
   model: string;
   language: string | null;
   prompt: string | null;
+  /// 确认过的识别纠错：识别出的文字里直接替换
+  fixes?: SpeechFixRef[];
 }
 
 export interface StreamDeps {
@@ -66,6 +70,36 @@ function tagStart(tail: string): boolean {
   if (!TAG_PREFIX.test(tail)) return false;
   const lt = tail.indexOf("<");
   return lt < 0 || "<asr_text>".startsWith(tail.slice(lt));
+}
+
+/// 按识别纠错替换。错误写法可能被拆在两次 delta 里：可能是某个错误写法开头的尾巴先留着，
+/// 发出去的是「留下的尾巴之前的全部文字替换后」比上次多出来的部分
+export class FixFilter {
+  private text = "";
+  private sent = 0;
+  private readonly longest: number;
+  constructor(private readonly fixes: SpeechFixRef[]) {
+    this.longest = Math.max(0, ...fixes.map((f) => f.wrong.length));
+  }
+  push(delta: string): string {
+    if (!this.fixes.length) return delta;
+    this.text += delta;
+    let keep = this.text.length;
+    for (let i = Math.max(0, this.text.length - this.longest + 1); i < this.text.length; i++) {
+      const tail = this.text.slice(i);
+      if (this.fixes.some((f) => f.wrong.length > tail.length && f.wrong.startsWith(tail))) { keep = i; break; }
+    }
+    return this.emit(this.text.slice(0, keep));
+  }
+  flush(): string { return this.fixes.length ? this.emit(this.text) : ""; }
+  private emit(upTo: string): string {
+    const out = applySpeechFixes(upTo, this.fixes);
+    if (out.length <= this.sent) return "";
+    const d = out.slice(this.sent);
+    this.sent = out.length;
+    return d;
+  }
+  fix(text: string): string { return this.fixes.length ? applySpeechFixes(text, this.fixes) : text; }
 }
 
 export class TagFilter {
@@ -115,6 +149,7 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
   let pendingBytes = 0;
   let ended = false;
   const filter = new TagFilter();
+  let fixer = new FixFilter([]);
   let timer: unknown = null;
   let key = "";
   const started = now();
@@ -138,9 +173,9 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
   };
   const fail = (message: string) => close({ type: "error", message });
   const done = () => {
-    const rest = filter.flush();
+    const rest = fixer.push(filter.flush()) + fixer.flush();
     if (rest) sendClient({ type: "delta", text: rest });
-    close({ type: "done", text: filter.text.trim() });
+    close({ type: "done", text: fixer.fix(filter.text).trim() });
   };
 
   const appendUp = (bytes: Uint8Array) => {
@@ -195,6 +230,7 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
       return;
     }
     key = t.key;
+    fixer = new FixFilter(t.fixes ?? []);
     if ((unavailableUntil.get(key) ?? 0) > now()) { close({ type: "unavailable", reason: "cached" }); return; }
     arm(HANDSHAKE_MS, () => unavailable("timeout"));
     let r: Awaited<ReturnType<StreamDeps["connect"]>>;
@@ -241,7 +277,7 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
       }
       if (type === "transcription.delta" && typeof msg.delta === "string" && msg.delta) {
         ready();
-        const out = filter.push(msg.delta);
+        const out = fixer.push(filter.push(msg.delta));
         if (out) sendClient({ type: "delta", text: out });
         return;
       }

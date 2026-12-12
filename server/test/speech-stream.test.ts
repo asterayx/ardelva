@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { TagFilter, relaySpeech, resetStreamCache, type SocketLike, type StreamDeps, type StreamTarget } from "../src/speech-stream";
+import { FixFilter, TagFilter, relaySpeech, resetStreamCache, type SocketLike, type StreamDeps, type StreamTarget } from "../src/speech-stream";
 
 class FakeSocket implements SocketLike {
   sent: unknown[] = [];
@@ -110,4 +110,26 @@ test("实时识别：浏览器断开时关掉上游", async () => {
   up.msg({ type: "session.created", id: "s" });
   client.close();
   assert.ok(up.closed);
+});
+
+test("实时识别：按识别纠错替换（错误写法可能被拆开）", () => {
+  const f = new FixFilter([{ wrong: "阿德尔瓦", right: "Ardelva" }, { wrong: "AI", right: "人工智能" }]);
+  const out = ["我在用阿", "德", "尔瓦写", "笔记，阿姨", "说 AI 和 MAIL"].map((d) => f.push(d)).join("") + f.flush();
+  assert.equal(out, "我在用Ardelva写笔记，阿姨说 人工智能 和 MAIL");
+  assert.equal(new FixFilter([]).push("原样"), "原样");
+});
+
+test("实时识别：纠错用在转发的文字和全文上", async () => {
+  resetStreamCache();
+  const client = new FakeSocket();
+  const up = new FakeSocket();
+  const timers: (() => void)[] = [];
+  relaySpeech(client, { target: async () => ({ ...target, fixes: [{ wrong: "阿德尔瓦", right: "Ardelva" }] }), connect: async () => ({ ws: up }), setTimeout: (fn) => { timers.push(fn); return 0; }, clearTimeout: () => undefined });
+  await tick();
+  up.msg({ type: "session.created", id: "s" });
+  timers.at(-1)!(); // 发完 session.update 后的等待到了（第一个是握手超时，不触发）
+  up.msg({ type: "transcription.delta", delta: "打开阿德" });
+  up.msg({ type: "transcription.delta", delta: "尔瓦" });
+  up.msg({ type: "transcription.done", text: "" });
+  assert.deepEqual(client.json(), [{ type: "ready" }, { type: "delta", text: "打开" }, { type: "delta", text: "Ardelva" }, { type: "done", text: "打开Ardelva" }]);
 });

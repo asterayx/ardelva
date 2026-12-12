@@ -379,12 +379,15 @@ async function main() {
         settings: { ...config.settings, speechCustomWords: "陆家嘴，Ardelva" } },
       secrets: { [`service.${sttId}`]: "sk-stt", [`service.${ttsId}`]: "sk-tts" },
     });
+    // 确认过的识别纠错：整段识别和实时识别的结果里直接替换
+    await api("POST", "/api/memory/speech-fixes", { wrong: "识别出来", right: "听出来" });
+    await api("POST", "/api/memory/speech-fixes", { wrong: "世界", right: "大家" });
     let r = await fetch(`${BASE}/api/speech/transcribe`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "audio/m4a" }, body: new Uint8Array([1, 2, 3, 4]) });
-    assert.deepEqual(await r.json(), { text: "识别出来的文字" });
+    assert.deepEqual(await r.json(), { text: "听出来的文字" });
     const stt = audioCalls.find((c) => c.url.endsWith("transcriptions"));
     assert.equal(stt.auth, "Bearer sk-stt");
     assert.match(stt.body, /name="model"\r\n\r\nwhisper-1/);
-    assert.match(Buffer.from(stt.body, "latin1").toString("utf8"), /以下对话中可能出现这些词：陆家嘴、Ardelva/);
+    assert.match(Buffer.from(stt.body, "latin1").toString("utf8"), /以下对话中可能出现这些词：听出来、大家、陆家嘴、Ardelva/);
     r = await fetch(`${BASE}/api/tts`, { method: "POST", headers: { authorization: `Bearer ${TOKEN}`, "content-type": "application/json" }, body: JSON.stringify({ text: "你好" }) });
     assert.equal(r.headers.get("content-type"), "audio/mpeg");
     assert.equal(Buffer.from(await r.arrayBuffer()).toString(), "ID3fake-mp3");
@@ -406,15 +409,17 @@ async function main() {
       await until((e) => e.type === "delta");
       ws.send(JSON.stringify({ type: "end" }));
       await closed;
-      assert.deepEqual(got, [{ type: "ready" }, { type: "delta", text: "你好，" }, { type: "delta", text: "世界" }, { type: "done", text: "你好，世界" }]);
+      assert.deepEqual(got, [{ type: "ready" }, { type: "delta", text: "你好，" }, { type: "delta", text: "大家" }, { type: "done", text: "你好，大家" }]);
       assert.equal(realtimeEvents[0].auth, "Bearer sk-stt");
       assert.deepEqual(realtimeEvents.slice(1, 3), [
-        { type: "session.update", model: "whisper-1", prompt: "以下对话中可能出现这些词：陆家嘴、Ardelva。" },
+        { type: "session.update", model: "whisper-1", prompt: "以下对话中可能出现这些词：听出来、大家、陆家嘴、Ardelva。" },
         { type: "input_audio_buffer.commit" },
       ]);
       assert.equal(realtimeEvents[3].audio, Buffer.from(new Int16Array([100, -100, 200]).buffer).toString("base64"));
       assert.deepEqual(realtimeEvents.at(-1), { type: "input_audio_buffer.commit", final: true });
     }
+    await api("DELETE", `/api/memory/speech-fixes/${encodeURIComponent("识别出来")}`);
+    await api("DELETE", `/api/memory/speech-fixes/${encodeURIComponent("世界")}`);
     await api("PUT", "/api/config", { config });
     log("translate / ask / speech / tts via server ok");
     assert.equal(bytes.length, f.size);
