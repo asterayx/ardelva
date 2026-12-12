@@ -16,7 +16,7 @@ class FakeSocket implements SocketLike {
 
 const target: StreamTarget = { key: "k", url: "https://asr.example/v1/realtime", headers: new Headers(), model: "Qwen3-ASR-1.7B", language: "zh", prompt: "以下对话中可能出现这些词：Ardelva。" };
 
-function setup(connect?: StreamDeps["connect"]) {
+function setup(connect?: StreamDeps["connect"], utteranceBytes?: number) {
   resetStreamCache();
   const client = new FakeSocket();
   const up = new FakeSocket();
@@ -26,6 +26,7 @@ function setup(connect?: StreamDeps["connect"]) {
     connect: connect ?? (async () => ({ ws: up })),
     setTimeout: (fn, ms) => { const t = { fn, ms, done: false }; timers.push(t); return t; },
     clearTimeout: (h) => { (h as { done: boolean }).done = true; },
+    utteranceBytes,
   };
   relaySpeech(client, deps);
   const runTimers = () => { for (const t of timers.splice(0)) if (!t.done) { t.done = true; t.fn(); } };
@@ -56,6 +57,54 @@ test("实时识别：握手、转发声音和文字、说完收尾", async () =>
   up.msg({ type: "transcription.done", text: "你好，世界", usage: {} });
   assert.deepEqual(client.json().slice(1), [{ type: "delta", text: "你好，" }, { type: "delta", text: "世界" }, { type: "done", text: "你好，世界" }]);
   assert.ok(client.closed && up.closed);
+});
+
+test("实时识别：一句送满就换下一句（有的部署限 60 秒一句），换句时的声音不丢，说完照常收尾", async () => {
+  const { client, up, runTimers } = setup(undefined, 4);
+  const b64 = (...b: number[]) => Buffer.from(b).toString("base64");
+  await tick();
+  up.msg({ type: "session.created", id: "s" });
+  runTimers();
+  const from = up.sent.length;
+  const send = async (...b: number[]) => { client.fire("message", { data: new Uint8Array(b) }); await tick(); };
+  await send(1, 0);
+  await send(2, 0); // 满 4 字节：结束这一句
+  up.msg({ type: "transcription.delta", delta: "第一句。" });
+  await send(3, 0); // 等 done 时的声音先存着
+  assert.deepEqual(up.json().slice(from), [
+    { type: "input_audio_buffer.append", audio: b64(1, 0) },
+    { type: "input_audio_buffer.append", audio: b64(2, 0) },
+    { type: "input_audio_buffer.commit", final: true },
+  ]);
+  up.msg({ type: "transcription.done", text: "第一句。" });
+  assert.ok(!client.closed, "换句不结束");
+  assert.deepEqual(up.json().slice(from + 3), [
+    { type: "input_audio_buffer.commit" },
+    { type: "input_audio_buffer.append", audio: b64(3, 0) },
+  ]);
+  up.msg({ type: "transcription.delta", delta: "第二句" });
+  client.msg({ type: "end" });
+  await tick();
+  assert.deepEqual(up.json().at(-1), { type: "input_audio_buffer.commit", final: true });
+  up.msg({ type: "transcription.done", text: "第二句" });
+  assert.deepEqual(client.json().slice(1), [{ type: "delta", text: "第一句。" }, { type: "delta", text: "第二句" }, { type: "done", text: "第一句。第二句" }]);
+  assert.ok(client.closed);
+});
+
+test("实时识别：换句时说完了，等上一句的 done 再收尾", async () => {
+  const { client, up, runTimers } = setup(undefined, 2);
+  await tick();
+  up.msg({ type: "session.created", id: "s" });
+  runTimers();
+  client.fire("message", { data: new Uint8Array([1, 0]) });
+  await tick();
+  client.msg({ type: "end" });
+  await tick();
+  assert.equal(up.json().filter((m) => m.final).length, 1, "只结束一次");
+  up.msg({ type: "transcription.delta", delta: "好" });
+  up.msg({ type: "transcription.done", text: "好" });
+  assert.deepEqual(client.json().at(-1), { type: "done", text: "好" });
+  assert.ok(client.closed);
 });
 
 test("实时识别：去掉 Qwen3-ASR 每段前面的语言标记（可能被拆开）", () => {

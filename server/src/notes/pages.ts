@@ -267,8 +267,11 @@ export function pageResultText(r: PageQueryResult, lang: NoteLang = "zh"): strin
 }
 
 /// 正文开头一段：去掉属性、第一个标题、代码块、Markdown 标记
+/// 摘要只看开头这么多字（UTF-16 长度）：很长的笔记全文跑一遍正则太慢（iOS 列出子页面时每篇都要算）
+export const EXCERPT_SCAN = 20_000;
+
 export function excerptOf(md: string, n = 140): string {
-  let body = md.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)/, "");
+  let body = md.replace(/^---[ \t]*\r?\n[\s\S]*?\r?\n---[ \t]*(\r?\n|$)/, "").slice(0, EXCERPT_SCAN);
   body = body.replace(/```[\s\S]*?(```|$)/g, " ").replace(/^\s*#\s+.*$/m, "");
   const text = body
     .replace(/!\[\[[^\]]*\]\]/g, " ")

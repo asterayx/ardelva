@@ -5,6 +5,9 @@
 //   客户端发 session.update（model、language、prompt）→ input_audio_buffer.commit（开始）→ 一路 input_audio_buffer.append
 //   （base64 的 16 kHz 单声道 PCM16）→ 说完发 input_audio_buffer.commit {"final":true}；
 //   服务端回 transcription.delta（追加的文字，不回改）、transcription.done（全文）、error。
+//   一个连接里可以一句接一句：上一句 commit final、等到 transcription.done 后再 commit 开始下一句。
+//   有的部署限制一句最长 60 秒（超过就报 "Maximum utterance duration is 60 seconds; commit and start another"），
+//   所以每送满 50 秒的声音就换一句；换句时（等 done 的那一会儿）收到的声音先存着，下一句开始后再送，一点不丢。
 //
 // 浏览器这一侧（GET /api/speech/stream，WebSocket）：
 //   浏览器 → 服务器：二进制帧 = 16 kHz 单声道 PCM16（小端），文字帧 {"type":"end"} = 说完了；
@@ -43,6 +46,8 @@ export interface StreamDeps {
   /// 计时器（测试里换掉）
   setTimeout(fn: () => void, ms: number): unknown;
   clearTimeout(h: unknown): void;
+  /// 一句送满这么多字节的声音就换下一句（测试里改小）
+  utteranceBytes?: number;
 }
 
 /// 等上游 session.created
@@ -53,6 +58,8 @@ const SETTLE_MS = 400;
 const FINISH_MS = 30_000;
 /// 握手期间先存着的声音（16 kHz × 2 字节 × 30 秒）
 const MAX_PENDING_BYTES = 16000 * 2 * 30;
+/// 一句最长送多少声音（16 kHz × 2 字节 × 50 秒；有的部署限 60 秒一句）
+const UTTERANCE_BYTES = 16000 * 2 * 50;
 /// 一次听写最长
 const MAX_SESSION_MS = 30 * 60_000;
 /// 「没有实时接口」记多久
@@ -179,8 +186,37 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
     close({ type: "done", text: fixer.fix(filter.text).trim() });
   };
 
+  const utteranceBytes = deps.utteranceBytes ?? UTTERANCE_BYTES;
+  /// 这一句已经送了多少；正在换句（等上一句的 done）
+  let sentBytes = 0;
+  let switching = false;
   const appendUp = (bytes: Uint8Array) => {
-    if (bytes.byteLength) sendUp({ type: "input_audio_buffer.append", audio: base64(bytes) });
+    if (!bytes.byteLength) return;
+    if (switching) { pending.push(bytes.slice()); return; }
+    sendUp({ type: "input_audio_buffer.append", audio: base64(bytes) });
+    sentBytes += bytes.byteLength;
+    if (sentBytes >= utteranceBytes && !ended) {
+      switching = true;
+      sendUp({ type: "input_audio_buffer.commit", final: true });
+      arm(FINISH_MS, () => fail("timeout"));
+    }
+  };
+  /// 上一句的 done 到了：开始下一句，把这期间存着的声音送上去
+  const nextUtterance = () => {
+    switching = false;
+    sentBytes = 0;
+    if (timer != null) deps.clearTimeout(timer);
+    timer = null;
+    const waiting = pending;
+    pending = [];
+    if (waiting.length) {
+      sendUp({ type: "input_audio_buffer.commit" });
+      for (const p of waiting) appendUp(p);
+    }
+    if (ended && !switching) {
+      if (waiting.length) finishUp();
+      else done();
+    }
   };
   const finishUp = () => {
     phase = "finishing";
@@ -193,7 +229,7 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
     const bytes = bytesOf(data);
     if (bytes) {
       if (ended) return;
-      if (now() - started > MAX_SESSION_MS) { ended = true; if (phase === "streaming") finishUp(); return; }
+      if (now() - started > MAX_SESSION_MS) { ended = true; if (phase === "streaming" && !switching) finishUp(); return; }
       if (phase === "streaming") appendUp(bytes);
       else if (pendingBytes + bytes.byteLength <= MAX_PENDING_BYTES) {
         // 先复制：底层缓冲区可能被复用
@@ -206,7 +242,8 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
     try { msg = JSON.parse(String(data)); } catch { return; }
     if (msg?.type === "end" && !ended) {
       ended = true;
-      if (phase === "streaming") finishUp();
+      // 正在换句时等上一句的 done 再收尾（nextUtterance）
+      if (phase === "streaming" && !switching) finishUp();
     }
   };
   // 二进制帧有时是 Blob（经过开发服务器的代理时）：要异步读，所以按顺序排队处理，免得 end 跑到声音前面
@@ -251,9 +288,10 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
       if (timer != null) deps.clearTimeout(timer);
       timer = null;
       sendClient({ type: "ready" });
-      for (const p of pending) appendUp(p);
+      const waiting = pending;
       pending = [];
-      if (ended) finishUp();
+      for (const p of waiting) appendUp(p);
+      if (ended && !switching) finishUp();
     };
 
     upstream.addEventListener("message", (e) => {
@@ -285,7 +323,8 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
       }
       if (type === "transcription.done") {
         ready();
-        done();
+        if (switching) nextUtterance();
+        else done();
       }
     });
     upstream.addEventListener("close", () => {

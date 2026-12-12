@@ -197,14 +197,14 @@ await test("编辑器：打字后自动保存到 App（带 baseRev），工具�
 });
 
 /// 听写测试共用：笔记、假的识别服务（按调用次数给「第N段」，整理加上「整理：」）、开始听写
-async function startDictation({ refreshMs = 1500 } = {}) {
+async function startDictation({ refreshMs = 1500, transcribe } = {}) {
   const v = vault({ "a.md": "开头。结尾\n" });
   const heard = [];
   const tidied = [];
   const api = (method, path, body, base64, type) => {
     if (method === "POST" && path === "/speech/transcribe") {
       heard.push({ bytes: Buffer.from(base64, "base64").length, type });
-      return { body: { text: `第${heard.length}段` } };
+      return transcribe?.(heard.length) ?? { body: { text: `第${heard.length}段` } };
     }
     if (method === "POST" && path === "/speech/tidy") { tidied.push(body.text); return { body: { text: `整理：${body.text}` } }; }
     return v.api(method, path, body, base64);
@@ -312,6 +312,36 @@ await test("编辑器：听写期间改过正文，停止时不整段替换，�
   assert.equal(tidied.length, 0);
   const text = await e.call("cmd", "text");
   assert.match(text, /^开头。第\d+改段第\d+段结尾/, text);
+  assert.deepEqual(e.errors, []);
+  await e.close();
+});
+
+await test("编辑器：听写的识别临时出错不提示、下次一起识别；停止时识别服务一直出错，把实时识别的灰字写进正文", async () => {
+  let failing = false;
+  const fail = { status: 502, body: { error: "error code: 502" } };
+  // 第 1 次（定时写正文）网关出错；停止后一直出错
+  const { e, heard, tidied, open, speak, gray } = await startDictation({ refreshMs: 1500, transcribe: (n) => (n === 1 || failing ? fail : null) });
+  await e.call("speechSocket", open.id, "open");
+  await e.call("speechSocket", open.id, "message", JSON.stringify({ type: "ready" }));
+  await speak(18);
+  // 第一次定时写正文失败：不提示，下一次连同这段一起识别
+  await waitFor(async () => heard.length >= 2, "第一次失败后没有再识别");
+  await waitFor(async () => /^开头。第2段结尾/.test(await e.call("cmd", "text")), "失败的那段没有在下一次写进正文");
+  assert.ok(heard[1].bytes > heard[0].bytes, "下一次应该连同失败的那段一起识别");
+  assert.equal(await e.page.getByText("error code: 502").count(), 0, "临时的错误不提示");
+  // 实时识别的灰字（还没写进正文的部分）
+  await e.call("speechSocket", open.id, "message", JSON.stringify({ type: "delta", text: "第2段，最后几句" }));
+  await waitFor(async () => (await gray()) === "最后几句", "灰字不对");
+  await speak(3);
+  failing = true;
+  const before = heard.length;
+  const stopAt = e.messages.length;
+  await e.call("tool", "dictate");
+  await e.wait("dictating", (m) => m.on === false, { from: stopAt, timeout: 30000 });
+  assert.ok(heard.length - before >= 6, `重试了：${heard.length - before} 次`);
+  assert.equal(tidied.length, 0);
+  assert.match(await e.call("cmd", "text"), /^开头。第2段最后几句结尾/, "灰字没有写进正文");
+  await e.page.getByText(/最后一段用了灰字/).waitFor();
   assert.deepEqual(e.errors, []);
   await e.close();
 });
