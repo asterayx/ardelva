@@ -4,7 +4,7 @@ export const chat: Record<string, string> = {
   "提炼要点": "Summarize",
   "安排今天": "Plan my day",
   "润色文字": "Polish writing",
-  "解析中": "Processing",
+  "解析中": "Parsing",
   "请总结以下材料，列出关键结论和需要确认的问题。": "Summarize the following material and list key conclusions and open questions.",
   "帮我整理今天的任务，按优先级列出时间安排。": "Help me organize today's tasks into a schedule by priority.",
   "请保留原意，把下面这段话改得更简洁自然。": "Make the following text concise and natural while preserving its meaning.",

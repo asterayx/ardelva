@@ -1,0 +1,127 @@
+// 纯 Web 验收。可用 WEB_ENGINES=chromium 选浏览器，WEB_SHOTS / WEB_BASELINE 保存或比对同环境的快照。
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
+import { chromium, firefox, webkit } from "playwright";
+import { startDevServer } from "./embed/host.mjs";
+
+const engines = { chromium, firefox, webkit };
+const sizes = [[320,568], [375,812], [390,844], [430,932], [768,1024], [1366,768], [1920,1080], [2560,1440]];
+const dev = await startDevServer(18780);
+const failures = [];
+try {
+  for (const engine of (process.env.WEB_ENGINES ?? "chromium,firefox,webkit").split(",")) {
+    const browser = await engines[engine].launch(engine === "chromium" ? { executablePath: process.env.CHROMIUM_PATH } : {});
+    try {
+      const page = await browser.newPage({ locale: "zh-CN", reducedMotion: "reduce", hasTouch: true });
+      const errors = [];
+      page.on("pageerror", e => errors.push(e.message));
+      await page.goto(dev.base + "/chat");
+      await page.getByPlaceholder("访问令牌").fill(dev.token);
+      await page.getByRole("button", { name: "进入" }).click();
+      const input = page.locator(".composer textarea");
+      await input.waitFor();
+      await page.evaluate(() => document.fonts.ready);
+      for (const [width, height] of sizes) {
+        await page.setViewportSize({ width, height });
+        for (const colorScheme of ["light", "dark"]) {
+          const label = `${engine}-${width}x${height}-${colorScheme}`;
+          await page.emulateMedia({ colorScheme });
+          await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, colorScheme);
+          await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+          const clipping = await page.evaluate(() => {
+            const selectors = ".composer,.starters button,.composer-bar button,.mtabs button";
+            const bad = [...document.querySelectorAll(selectors)].filter(el => {
+              const box = el.getBoundingClientRect();
+              return box.width && (box.x < -1 || box.right > innerWidth + 1 || box.y < -1 || box.bottom > innerHeight + 1);
+            }).map(el => el.className || el.textContent);
+            if (document.documentElement.scrollWidth > innerWidth + 1) bad.push("viewport");
+            return bad;
+          });
+          assert.deepEqual(clipping, [], label);
+          assert.equal(await page.locator(".mtabs").isVisible(), width <= 820, label);
+          if (process.env.WEB_SHOTS || process.env.WEB_BASELINE) {
+            const file = label + ".png";
+            const shot = await page.screenshot({
+              animations: "disabled", caret: "hide", style: ".mtabs button:last-child svg, .conn {visibility:hidden!important}",
+              path: process.env.WEB_SHOTS ? join(process.env.WEB_SHOTS, file) : undefined,
+            });
+            if (process.env.WEB_BASELINE && !shot.equals(readFileSync(join(process.env.WEB_BASELINE, file)))) failures.push(file);
+          }
+          console.log("✓", label);
+        }
+      }
+      await page.setViewportSize({ width: 390, height: 844 });
+      await page.getByRole("button", { name: "提炼要点", exact: true }).tap();
+      assert.match(await input.inputValue(), /总结/);
+      await input.fill("未发送草稿");
+      await page.reload();
+      await input.waitFor();
+      assert.equal(await input.inputValue(), "未发送草稿");
+      await page.route("**/api/attachments?*", r => r.fulfill({ status: 503, json: { error: "上传中断" } }), { times: 1 });
+      await page.locator('.composer input[type=file]').setInputFiles(["a","b"].map(name => ({
+        name: name + ".txt", mimeType: "text/plain", buffer: Buffer.from("test " + name),
+      })));
+      await page.locator(".draft.error").waitFor();
+      const send = page.getByRole("button", { name: "发送", exact: true });
+      assert.ok(await send.isDisabled());
+      await page.locator(".draft.error button.btn").click();
+      await page.waitForSelector(".composer button.circle.primary:enabled");
+      assert.equal(await page.locator(".draft").count(), 2);
+      await page.locator(".draft .icon-btn").first().click();
+      await page.locator(".draft .icon-btn").first().click();
+      await page.setViewportSize({ width: 844, height: 390 });
+      assert.equal(await input.inputValue(), "未发送草稿");
+      await page.goto(dev.base + "/settings");
+      await page.setViewportSize({ width: 320, height: 568 });
+      await page.locator(".settings-jump").getByText("模型服务商").click();
+      await page.locator("#settings-providers h2").first().waitFor();
+      assert.equal(await page.evaluate(() => document.activeElement.id), "settings-providers");
+      assert.equal(await page.evaluate(() => document.querySelector(".page").scrollWidth <= innerWidth + 1), true);
+      console.log("✓", engine, "touch, draft, multiple attachments, retry, landscape, settings");
+      if (engine === "chromium") {
+        const { note } = await dev.api("PUT", "/notes/file", { path: "Web打印.md", baseRev: 0, content: "# Web PDF\n\n纯网页打印验证" });
+        await page.setViewportSize({ width: 1366, height: 768 });
+        await page.goto(dev.base + "/print/" + note.id);
+        await page.waitForSelector(".print-bar button.primary:enabled");
+        assert.match(await page.locator(".print-pages").innerText(), /纯网页打印验证/);
+        const pdf = await page.pdf({ preferCSSPageSize: true, printBackground: true });
+        assert.equal(pdf.subarray(0, 5).toString(), "%PDF-");
+        assert.ok(pdf.length > 1000);
+        console.log("✓ Web print preview + PDF", pdf.length);
+      }
+      // 会话列表使用固定数据，附件通过真实的本地对象存储上传、下载。
+      const id = crypto.randomUUID().toUpperCase();
+      const content = Buffer.from("web file roundtrip");
+      const uploaded = await page.request.put(dev.base + "/api/blobs/att/report.txt", {
+        headers: { authorization: "Bearer " + dev.token }, data: content,
+      });
+      assert.ok(uploaded.ok());
+      const { key } = await uploaded.json();
+      const messages = Array.from({ length: 160 }, (_, i) => ({
+        id: crypto.randomUUID().toUpperCase(), role: i % 2 ? "assistant" : "user", toolCalls: [],
+        text: "Message " + i, createdAt: Date.now() + i,
+      }));
+      messages.at(-1).text = "## 结果\n\n| 名称 | 数据 |\n|---|---|\n| A | 42 |\n\n~~~txt\n" + "Wide ".repeat(100) + "\n~~~";
+      messages.at(-1).files = [{ id: "test", filename: "report.txt", remoteKey: key, size: content.length }];
+      await page.route("**/api/conversations/" + id, route => route.fulfill({ json: {
+        conversation: { id, title: "历史对话", createdAt: Date.now(), updatedAt: Date.now() }, messages, run: null,
+      } }));
+      await page.goto(dev.base + "/c/" + id);
+      await page.locator(".md-table").waitFor();
+      assert.equal(await page.locator(".bubble").count(), 80);
+      assert.ok(await page.locator(".convs-main .chat").evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+      const downloaded = page.waitForEvent("download");
+      await page.locator(".file-card").click();
+      const download = await downloaded;
+      assert.equal(download.suggestedFilename(), "report.txt");
+      assert.deepEqual(readFileSync(await download.path()), content);
+      console.log("✓", engine, "160 messages, Markdown table, wide code, download");
+      assert.deepEqual(errors, []);
+    } catch (e) {
+      console.error(engine, e);
+      failures.push(engine);
+    } finally { await browser.close(); }
+  }
+  assert.deepEqual(failures, []);
+} finally { dev.stop(); }

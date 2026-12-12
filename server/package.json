@@ -20,7 +20,8 @@
     "test:org-web": "node test/org-web-e2e.mjs",
     "test:embed": "node test/embed-e2e.mjs && node test/screens-e2e.mjs",
     "core:build": "vite build -c vite.core.config.ts",
-    "test:session": "node test/web-session.mjs"
+    "test:session": "node test/web-session.mjs",
+    "test:web": "node test/web-matrix.mjs"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^1.72.0",

@@ -2278,3 +2278,15 @@ button.dt-chip { cursor: pointer; }
     transition-duration: .01ms !important; scroll-behavior: auto !important;
   }
 }
+:root[data-theme="dark"] :is(.start-panel, .brand, .menu-btn, .login-card) > img { filter: brightness(1.65) saturate(.8); }
+.shell .composer textarea::placeholder { color: var(--ink-3); opacity: 1; }
+.shell .file-card { min-width: 0; max-width: 100%; }
+.shell .file-card .name { overflow: hidden; text-overflow: ellipsis; }
+.shell .file-card .size { overflow-wrap: anywhere; }
+@media (max-width: 820px) and (max-height: 440px) {
+  .shell .home-welcome { padding-block: 8px; }
+  .start-panel > img { display: none; }
+  .start-panel h2 { font-size: 19px; margin: 0; }
+  .starters { margin-top: 8px; }
+  .starters button { flex-direction: row; padding: 9px 3px; }
+}
