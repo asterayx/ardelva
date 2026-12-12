@@ -602,4 +602,7 @@ enum EditorPool {
     static func warm() {
         if idle.isEmpty { idle.append(EmbedPage(page: "editor.html", scrolls: true)) }
     }
+
+    /// 预建的编辑器网页加载好了吗（已经被拿去用了也算好了）
+    static var warmReady: Bool { idle.first?.ready ?? true }
 }
