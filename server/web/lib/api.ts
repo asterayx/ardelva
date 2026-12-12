@@ -21,6 +21,7 @@ const SIGNED_OUT_KEY = "ardelva.signedOut";
 /// 服务端没配 OIDC 时退回旧版访问令牌（存在 localStorage，用 Bearer 发送）
 export const auth = {
   // 已加载的页面始终使用登录时的身份，不能在旧任务里读到另一标签页的新令牌。
+  get userId(): string { return identity?.userId ?? ""; },
   get token(): string { return identity?.token ?? storedToken(); },
   socketQuery() {
     const params = new URLSearchParams();

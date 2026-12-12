@@ -238,7 +238,7 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
         {audioStat}
         {!!m.imports?.pending && <><Loader2 size={12} className="spin" />{t("正在切分音频")} · </>}
         {c.pending > 0 && <><Loader2 size={12} className="spin" />{t("转写中 {n} 段", { n: c.pending })} · </>}
-        {mine && rec.queued > 0 && <>{t("待上传 {n} 段", { n: rec.queued })} · </>}
+        {rec.queued > 0 && <>{t("待上传 {n} 段", { n: rec.queued })} · </>}
         {c.done > 0 && <>{t("已转写 {time}", { time: elapsed(c.recordedMs) })}</>}
         {c.failed > 0 && <span className="warn"> · {t("{n} 段失败", { n: c.failed })}</span>}
         {m.imports?.failed.map((f) => (
@@ -247,7 +247,8 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
           </span>
         ))}
       </span>
-      {mine && rec.uploadError && <span className="warn">{rec.uploadError}</span>}
+      {rec.storageWarning && <span role="alert" className="warn">{t("无法暂存录音，请等上传完成再关闭页面")}</span>}
+      {rec.uploadError && <span className="warn">{rec.uploadError}</span>}
       <span className="grow" />
       {isTranscript
         ? m.notePath && <button className="btn ghost sm" onClick={() => navigate(`/notes/${m.noteId}`)}><NotebookPen size={13} />{t("会议笔记")}</button>

@@ -2,9 +2,10 @@
 // 录音取 16 kHz PCM，在停顿处切段（15～30 秒，见 src/speech-cutter.ts，和 App、Mac 录音助手同一套），
 // 每段编码成 Ogg Opus 上传（浏览器不支持时用 WAV）；服务器按顺序转写进转写稿。设置里打开了实时字幕时边录边显示最近说的话（meetingCaptions.ts）。
 // 只录麦克风时整段算「现场」（不分说话人）；同时共享会议声音（标签页 / 屏幕的声音）时分两轨：麦克风是「我」，共享的声音是「对方」。
-// 上传失败的段留在内存队列里重试（关掉页面前会提醒）。
+// 已登录网页把未上传的段存入 IndexedDB，重登同一账号后恢复（关掉页面前会提醒）。
 import { create } from "zustand";
-import { api, ndjson, upload, type StreamHandlers } from "./api";
+import { recordings, type RecordingKey, type Segment } from "./recordingStore";
+import { api, auth, APIError, ndjson, upload, type StreamHandlers } from "./api";
 import { PcmCapture, pcmWav } from "./speechstream";
 import { encodeOggOpus } from "./oggopus";
 import { LiveCaptions } from "./meetingCaptions";
@@ -54,7 +55,7 @@ export const MeetingsAPI = {
   },
   get: (id: string) => api<{ meeting: Meeting }>("GET", `/meetings/${id}`).then((r) => r.meeting),
   chunk: (id: string, p: { session: string; track: Track; seq: number; at: number; start: number; duration: number }, audio: Blob) =>
-    api<{ status: string }>("POST", `/meetings/${id}/chunks?${qs(p)}`, audio, { headers: { "content-type": audio.type || "audio/wav" } }),
+    api<{ status: string }>("POST", `/meetings/${id}/chunks?${qs(p)}`, audio, { signal: AbortSignal.timeout(90_000), headers: { "content-type": audio.type || "audio/wav" } }),
   importText: (id: string, text: string) => api<{ lines: number }>("POST", `/meetings/${id}/import`, { text }),
   importFile: (id: string, file: File) =>
     api<{ lines: number }>("POST", `/meetings/${id}/import?${qs({ name: file.name })}`, file, { headers: { "content-type": file.type || "application/octet-stream" } }),
@@ -88,7 +89,7 @@ const SILENCE = 0.006;
 /// 切段时看音量的一帧：20 ms（16 kHz）
 const FRAME = 320;
 
-interface Pending { session: string; start: number; meetingId: string; track: Track; seq: number; at: number; duration: number; blob: Promise<Blob>; tries: number }
+interface Pending { key: RecordingKey; ready?: Promise<Segment | undefined>; tries: number }
 
 interface RecorderState {
   meetingId: string | null;
@@ -99,6 +100,7 @@ interface RecorderState {
   level: number;
   /// 还没传上去的段数
   queued: number;
+  storageWarning: boolean;
   uploadError: string | null;
   error: string | null;
   /// 实时字幕：最近说的一两句（没开为空）
@@ -190,6 +192,7 @@ export const useRecorder = create<RecorderState>((set, get) => ({
   mixed: false,
   level: 0,
   queued: 0,
+  storageWarning: false,
   uploadError: null,
   error: null,
   caption: "",
@@ -257,7 +260,7 @@ async function startRecording(m: Meeting, withSystem: boolean, showCaptions: boo
   streams = sys ? [mic, sys] : [mic];
   const emit = (track: Track) => (chunks: Int16Array[], at: number, duration: number, seq: number, peak: number) => {
     if (peak < SILENCE || duration < 500) return;
-    enqueue({ session, start: sessionStart, meetingId: m.id, track, seq, at, duration, chunks, tries: 0 });
+    enqueue({ session, start: sessionStart, meetingId: m.id, track, seq, at, duration, chunks });
   };
   try {
     ctx = new AudioContext();
@@ -311,37 +314,78 @@ function warnUnload(e: BeforeUnloadEvent) {
   e.returnValue = "";
 }
 
-function enqueue(c: Omit<Pending, "blob"> & { chunks: Int16Array[] }) {
-  // Ogg Opus（30 秒约 120 KB，WAV 要 960 KB）；浏览器编不了时用 WAV（各家识别服务都认）
-  const { chunks, ...rest } = c;
-  // 先按采集顺序进入队列，防止停止后异步编码尚未完成就撤销离页提示。
-  const blob = encodeOggOpus(chunks).catch(() => null).then(encoded => encoded ?? pcmWav(chunks));
-  const p: Pending = { ...rest, blob };
-  queue.push(p);
+function enqueue(c: Omit<Segment, "blob"> & { start: number; session: string; track: Track; seq: number; chunks: Int16Array[] }) {
+  const { chunks, start, session, seq, track, ...info } = c;
+  const key: RecordingKey = [auth.userId, start, session, seq, track];
+  // 停止采集时同步排队。即使队首正在重试，也要立即编码并保存后续每一段。
+  const ready = (async () => {
+    const blob = await encodeOggOpus(chunks).catch(() => null) ?? pcmWav(chunks);
+    const segment = { ...info, blob };
+    if (key[0]) {
+      try { await recordings.save(key, segment); return; }
+      catch { useRecorder.setState({ storageWarning: true }); }
+    }
+    // 内置网页、隐私模式或配额不足时仍可在本页继续上传。
+    return segment;
+  })();
+  queue.push({ key, ready, tries: 0 });
   useRecorder.setState({ queued: queue.length });
   void pump();
 }
 
+export function resumeRecordings(keys: RecordingKey[]) {
+  const known = new Set(queue.map(p => JSON.stringify(p.key)));
+  for (const key of keys) {
+    if (key[0] === auth.userId && !known.has(JSON.stringify(key))) queue.push({ key, tries: 0 });
+  }
+  if (!queue.length) return;
+  window.addEventListener("beforeunload", warnUnload);
+  useRecorder.setState({ queued: queue.length });
+  void pump();
+}
+
+async function deliver(p: Pending) {
+  const [owner, start, session, seq, track] = p.key;
+  const memory = await p.ready;
+  const send = async () => {
+    const segment = memory ?? await recordings.read(p.key);
+    if (!segment) return; // 另一个标签页已完成
+    if (owner && (auth.changed() || owner !== auth.userId)) throw new APIError("Account changed", 401);
+    const { meetingId, at, duration, blob } = segment;
+    try {
+      await MeetingsAPI.chunk(meetingId, { session, track, seq, at, start, duration }, blob);
+    } catch (e) {
+      // 仅对明确不可恢复的请求停止补传。会话过期、权限变化保留数据。
+      if (!(e instanceof APIError) || ![400, 404, 410, 413, 415, 422].includes(e.status)) throw e;
+      if (!memory) await recordings.remove(p.key);
+      return e.message;
+    }
+    if (!memory) await recordings.remove(p.key);
+  };
+  // 先加锁再读取，标签页关闭会自动释放锁。不支持 Web Locks 时服务端按会话、轨道和序号去重。
+  return !memory && navigator.locks
+    ? navigator.locks.request("ardelva.recording." + JSON.stringify(p.key), send)
+    : send();
+}
+
+let retryTimer: number | undefined;
 async function pump() {
   if (pumping) return;
+  window.clearTimeout(retryTimer);
   pumping = true;
   try {
     while (queue.length) {
       const p = queue[0];
       try {
-        await MeetingsAPI.chunk(p.meetingId, { session: p.session, track: p.track, seq: p.seq, at: p.at, start: p.start, duration: p.duration }, await p.blob);
+        const failure = await deliver(p);
         queue.shift();
-        useRecorder.setState({ queued: queue.length, uploadError: null });
+        useRecorder.setState({ queued: queue.length, uploadError: failure ?? null,
+          ...(queue.length ? {} : { storageWarning: false }) });
       } catch (e) {
-        const status = (e as { status?: number }).status ?? 0;
-        if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
-          queue.shift(); // 服务器不收（会议被删了等）：丢掉这段
-          useRecorder.setState({ queued: queue.length, uploadError: e instanceof Error ? e.message : String(e) });
-          continue;
-        }
-        p.tries++;
+        if (e instanceof APIError && e.status === 401) return;
         useRecorder.setState({ uploadError: navigator.onLine ? t("上传失败，正在重试") : t("网络断了，恢复后自动补传") });
-        await new Promise((r) => setTimeout(r, Math.min(30_000, 2000 * 2 ** Math.min(p.tries, 4))));
+        retryTimer = window.setTimeout(() => void pump(), Math.min(30_000, 2000 * 2 ** Math.min(++p.tries, 4)));
+        return;
       }
     }
   } finally {

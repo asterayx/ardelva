@@ -215,6 +215,7 @@ export const plan: Record<string, string> = {
   "没有共享会议声音（取消了共享）": "Meeting audio wasn't shared (sharing was cancelled)",
   "共享里没有声音，这次只录麦克风：要录会议声音，请选择会议所在的标签页，并打开「同时分享标签页音频」。Mac 上的 Chrome 只能分享标签页的声音；用桌面版飞书、腾讯会议、Zoom 开会时请用 Mac 录音助手": "The shared content has no audio, so only the microphone is being recorded. To record the meeting audio, choose the meeting's tab and turn on “Also share tab audio”. Chrome on Mac can only share tab audio; for desktop Feishu, Tencent Meeting or Zoom, use the Mac recording helper",
   "麦克风断开了，录音已停止": "Microphone disconnected; recording stopped",
+  "无法暂存录音，请等上传完成再关闭页面": "Audio could not be stored locally. Keep this page open until uploads finish.",
   "上传失败，正在重试": "Upload failed, retrying",
   "网络断了，恢复后自动补传": "Offline — will upload when the connection is back",
   // 计划页：月视图、拖动、右键菜单、快捷键、待办改期和快速添加

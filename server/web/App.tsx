@@ -6,6 +6,7 @@ import { Sidebar } from "./ui/Sidebar";
 import { MobileMenu } from "./ui/MobileMenu";
 import { MobileTabs } from "./ui/MobileTabs";
 import { embedded } from "./lib/embed";
+import { recordings } from "./lib/recordingStore";
 import { restoreOutbox } from "./lib/outbox";
 import { setDraftAccount } from "./lib/drafts";
 import { ConversationsPage, RunNotices } from "./ui/Conversations";
@@ -83,6 +84,9 @@ export function App() {
     restorePins();
     setDraftAccount(userId);
     restoreOutbox();
+    void recordings.keys(userId).then(async keys => {
+      if (keys.length && !auth.changed()) (await import("./lib/meetings")).resumeRecordings(keys);
+    }).catch(() => { /* 存储不可用时，录音器会提示并使用内存队列。 */ });
     setState("in");
   }
 

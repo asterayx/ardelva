@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import { chromium } from "playwright";
 import { startDevServer } from "./embed/host.mjs";
 
-const dev = await startDevServer(18789);
+const dev = await startDevServer(18789, "alice-token", { "bob-token": "bob" });
 let browser;
 try {
   browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH });
-  const page = await browser.newPage({ locale: "zh-CN" });
+  const ctx = await browser.newContext({ locale: "zh-CN" });
+  const page = await ctx.newPage();
   await page.goto(dev.base + "/chat");
   await page.getByPlaceholder("访问令牌").fill(dev.token);
   await page.getByRole("button", { name: "进入" }).click();
@@ -18,6 +19,7 @@ try {
     const { oggOpusSupported } = await import("/web/lib/oggopus.ts");
     const { noteSettings } = await import("/src/notes/template.ts");
     const state = useRecorder.getState;
+    window.realUpload = MeetingsAPI.chunk;
     const nodes = [], tracks = [], uploads = [];
     const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
     const until = async condition => {
@@ -119,6 +121,50 @@ try {
   assert.equal(tail.duration + b.duration, 19000);
   assert.ok(b.duration >= 15000 && b.duration < 19000);
   console.log("✓ Web 录音、停顿切段、跨场重试、离页提醒、字幕降级", first.format, b.format);
+
+  // 在真实的浏览器存储里留下一段，模拟上传请求被中断，随后关闭页面。
+  let interrupted;
+  await ctx.route("**/api/meetings/lost/chunks?*", route => {
+    interrupted = route.request().postDataBuffer();
+    return route.abort("internetdisconnected");
+  });
+  await page.evaluate(async () => {
+    const { useRecorder, MeetingsAPI } = await import("/web/lib/meetings.ts");
+    MeetingsAPI.chunk = window.realUpload;
+    const original = AudioContext.prototype.createScriptProcessor;
+    let processor;
+    AudioContext.prototype.createScriptProcessor = function () { return processor = original.call(this); };
+    await useRecorder.getState().start({ id: "lost", title: "断网" }, false);
+    processor.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array(16000).fill(0.2) } });
+    await useRecorder.getState().stop();
+    window.recorder = useRecorder;
+  });
+  await page.waitForFunction(() => window.recorder.getState().uploadError);
+  assert.ok(interrupted.length > 1000);
+  await ctx.unroute("**/api/meetings/lost/chunks?*");
+  await page.evaluate(() => localStorage.setItem("ardelva.token", "bob-token"));
+  await page.close();
+  const sent = [];
+  await ctx.route("**/api/meetings/lost/chunks?*", async route => {
+    const r = route.request();
+    sent.push([r.headers()["x-ardelva-user"], r.postDataBuffer()]);
+    await new Promise(resolve => setTimeout(resolve, 250));
+    await route.fulfill({ json: { status: "pending" } });
+  });
+  const bob = await ctx.newPage();
+  await bob.goto(dev.base + "/chat", { waitUntil: "networkidle" });
+  assert.equal(await bob.evaluate(() => localStorage.getItem("ardelva.activeAccount")), "bob");
+  assert.equal(sent.length, 0);
+  await bob.evaluate(token => localStorage.setItem("ardelva.token", token), dev.token);
+  await bob.close();
+  const tabs = await Promise.all([ctx.newPage(), ctx.newPage()]);
+  await Promise.all(tabs.map(p => p.goto(dev.base + "/chat", { waitUntil: "networkidle" })));
+  await tabs[0].waitForFunction(async () => {
+    const { recordings } = await import("/web/lib/recordingStore.ts");
+    return (await recordings.keys("tester")).length === 0;
+  });
+  assert.deepEqual(sent, [["tester", interrupted]]);
+  console.log("✓ 断网关页、换账号不补传、原账号双标签恢复一次、音频一致、确认后清理");
 } finally {
   await browser?.close();
   dev.stop();
