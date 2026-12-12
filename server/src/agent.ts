@@ -55,6 +55,22 @@ const fail = (error: string, status = 400) => json({ error }, status);
 
 type DirectoryState = { orgs: OrgSummary[]; invites: PendingInvite[]; canCreate: boolean };
 
+// 仅访问组织和配置的用户无需初始化邮件、日历、笔记等数据库。初始化失败时允许重试。
+function lazyService<T extends { init(): void }>(create: () => T, existingTable?: () => boolean) {
+  let instance: T | undefined;
+  const get = () => {
+    if (!instance) {
+      const service = create();
+      service.init();
+      instance = service;
+    }
+    return instance;
+  };
+  // 没有配置过的账号不需要在每轮对话时为这些后台服务建表。
+  let exists: boolean | undefined;
+  return Object.assign(get, { existing: () => instance ?? ((exists ??= existingTable?.() ?? true) ? get() : undefined) });
+}
+
 /// 每个用户一个 Durable Object：保存全部数据，运行 agent 任务，维护 WebSocket 连接
 export class UserAgent extends DurableObject<Env> {
   private store: Store;
@@ -64,16 +80,24 @@ export class UserAgent extends DurableObject<Env> {
   private memory: MemoryService;
   private runner: Runner;
   private tasks: TaskService;
-  private notes: NotesService;
+  private readonly getNotes: () => NotesService;
+  private get notes() { return this.getNotes(); }
   private notesBridge?: MemoryNotes;
-  private recent: RecentService;
-  private skills: SkillsService;
+  private readonly getRecent: () => RecentService;
+  private get recent() { return this.getRecent(); }
+  private readonly getSkills: () => SkillsService;
+  private get skills() { return this.getSkills(); }
   private brandLogos: BrandLogos;
-  private meetings: MeetingService;
-  private calendar: CalendarService;
-  private mail: MailService;
-  private tables: TablesService;
-  private google: GoogleAuth;
+  private readonly getMeetings: ReturnType<typeof lazyService<MeetingService>>;
+  private get meetings() { return this.getMeetings(); }
+  private readonly getCalendar: ReturnType<typeof lazyService<CalendarService>>;
+  private get calendar() { return this.getCalendar(); }
+  private readonly getMail: ReturnType<typeof lazyService<MailService>>;
+  private get mail() { return this.getMail(); }
+  private readonly getTables: () => TablesService;
+  private get tables() { return this.getTables(); }
+  private readonly getGoogle: () => GoogleAuth;
+  private get google() { return this.getGoogle(); }
   private userId = "";
   /// alarm 正在驱动任务时，用它唤醒去接手新任务
   private pumping = false;
@@ -88,6 +112,7 @@ export class UserAgent extends DurableObject<Env> {
     this.apiLog = new ApiLog(ctx.storage.sql);
     this.apiLog.init();
     this.userId = this.store.getKV("userId") ?? "";
+    this.freshAccount = !this.userId;
     this.sessions = new Sessions(ctx.storage.sql, () => this.userId, sessionIdleDays(env));
     this.sessions.init();
     this.box = new SecretBox(env.MASTER_KEY);
@@ -132,7 +157,7 @@ export class UserAgent extends DurableObject<Env> {
       deviceName: (id) => this.sessions.get(id)?.name ?? null,
       push: (convId, kind, title, body, deviceId) => { this.ctx.waitUntil(this.push(convId, kind, title, body, deviceId)); },
       schedule: () => this.schedule(),
-      extraTools: () => [...this.tasks.tools(), ...this.notes.tools(), ...this.tables.tools(), ...this.skills.tools(), ...this.calendar.tools(), ...this.mail.tools()],
+      extraTools: () => [...this.tasks.tools(), ...this.notes.tools(), ...this.tables.tools(), ...this.skills.tools(), ...(this.getCalendar.existing()?.tools() ?? []), ...(this.getMail.existing()?.tools() ?? [])],
       skillsSection: () => this.skills.section(this.lang),
       pageContext: async (c, history) => [this.notes.contextFor(c, history), this.tables.contextFor(c)].filter(Boolean).join("\n\n"),
       pageFiles: (c) => this.notes.filesFor(c),
@@ -157,7 +182,7 @@ export class UserAgent extends DurableObject<Env> {
         return obj && r ? { data: new Uint8Array(await obj.arrayBuffer()), name: r.path.split("/").pop() ?? "logo" } : null;
       },
     });
-    this.notes = new NotesService({
+    this.getNotes = lazyService(() => new NotesService({
       sql: ctx.storage.sql,
       bucket: env.FILES,
       blobPrefix: () => `u/${this.userId}/notes/`,
@@ -188,10 +213,9 @@ export class UserAgent extends DurableObject<Env> {
         return conv ? { conv, messages: this.store.messages(id) } : null;
       },
       homeMessages: (since) => this.store.homeMessages(since),
-    });
-    this.notes.init();
+    }));
     // 表格（结构化数据）：关联列可以指向笔记
-    this.tables = new TablesService({
+    this.getTables = lazyService(() => new TablesService({
       sql: ctx.storage.sql,
       changed: (tableId, seq) => this.emit({ type: "tables_changed", tableId, tablesSeq: seq }, false),
       timeZone: () => this.timeZone(),
@@ -212,9 +236,8 @@ export class UserAgent extends DurableObject<Env> {
       readBlob: (k) => this.readBlob(k),
       lang: () => this.lang,
       complete: (system, user, signal) => complete(this.assistDeps(), { system, user, label: "表格", effort: "low" }, () => undefined, signal ?? new AbortController().signal),
-    });
-    this.tables.init();
-    this.recent = new RecentService({
+    }));
+    this.getRecent = lazyService(() => new RecentService({
       sql: ctx.storage.sql,
       note: (ref) => {
         const r = this.notes.find(ref);
@@ -223,15 +246,13 @@ export class UserAgent extends DurableObject<Env> {
       conversation: (id) => !!this.store.conversation(id.toUpperCase()),
       changed: (items) => this.emit({ type: "recent_changed", items }, false),
       pinsChanged: (items) => this.emit({ type: "pins_changed", items }, false),
-    });
-    this.recent.init();
-    this.skills = new SkillsService({
+    }));
+    this.getSkills = lazyService(() => new SkillsService({
       sql: ctx.storage.sql, bucket: env.FILES, notes: this.notes, sandbox: env.SANDBOX ? defaultSandboxGetter : null,
       brand: () => brandOf(this.store.config().settings),
       brandLogo: (ref) => this.brandLogos.read(ref),
-    });
-    this.skills.init();
-    this.meetings = new MeetingService({
+    }));
+    this.getMeetings = lazyService(() => new MeetingService({
       sql: ctx.storage.sql,
       bucket: env.FILES,
       blobPrefix: () => `u/${this.userId}/meetings/`,
@@ -254,19 +275,17 @@ export class UserAgent extends DurableObject<Env> {
       wakeAt: (at) => { this.ctx.waitUntil(this.wakeAt(at)); },
       changed: (id) => this.emit({ type: "meeting_changed", meetingId: id }, false),
       notify: (title, body, notePath) => { this.ctx.waitUntil(this.pushNote(this.trError(title), body, notePath)); },
-    });
-    this.meetings.init();
+    }), () => ctx.storage.sql.exec("PRAGMA table_info(meetings)").toArray().length > 0);
     // Google 账号授权：日历和 Gmail 共用
-    this.google = new GoogleAuth({
+    this.getGoogle = lazyService(() => new GoogleAuth({
       sql: ctx.storage.sql,
       app: () => (env.GOOGLE_CLIENT_ID && env.GOOGLE_CLIENT_SECRET ? { clientId: env.GOOGLE_CLIENT_ID, clientSecret: env.GOOGLE_CLIENT_SECRET } : null),
       secret: (k) => this.secret(k),
       setSecret: async (k, v) => { this.store.setSecretRaw(k, v ? await this.box.seal(v) : null); },
       inUse: (email) => this.calendar.usesGoogle(email) || this.mail.usesGoogle(email),
       connected: (email, wanted, granted) => this.googleConnected(email, wanted, granted),
-    });
-    this.google.init();
-    this.calendar = new CalendarService({
+    }));
+    this.getCalendar = lazyService(() => new CalendarService({
       sql: ctx.storage.sql,
       timeZone: () => this.timeZone(),
       secret: (k) => this.secret(k),
@@ -274,9 +293,8 @@ export class UserAgent extends DurableObject<Env> {
       google: this.google,
       changed: () => this.emit({ type: "calendar_changed" }, false),
       complete: (system, user, signal) => complete(this.assistDeps(), { system, user, label: "日历", effort: "low" }, () => undefined, signal),
-    });
-    this.calendar.init();
-    this.mail = new MailService({
+    }), () => ctx.storage.sql.exec("PRAGMA table_info(cal_accounts)").toArray().length > 0);
+    this.getMail = lazyService(() => new MailService({
       sql: ctx.storage.sql,
       notes: this.notes,
       // IMAP 走 TCP（cloudflare:sockets；私有化部署的 workerd 一样支持）
@@ -288,8 +306,7 @@ export class UserAgent extends DurableObject<Env> {
       changed: () => this.emit({ type: "mail_changed" }, false),
       notify: (title, body, notePath) => { this.ctx.waitUntil(this.pushNote(this.trError(title), body, notePath)); },
       google: this.google,
-    });
-    this.mail.init();
+    }), () => ctx.storage.sql.exec("PRAGMA table_info(mail_accounts)").toArray().length > 0);
     this.tasks = new TaskService({
       store: this.store,
       timeZone: () => this.timeZone(),
@@ -616,6 +633,7 @@ export class UserAgent extends DurableObject<Env> {
   }
 
   /// 这次激活里是否已经确认过 alarm（用户来了：空闲时没设 alarm 的，安排一次，让 runAlarm 重新算下一件到期的事）
+  private freshAccount = false;
   private alarmEnsured = false;
   private inAlarm = false;
   private ensureAlarm() {
@@ -633,7 +651,7 @@ export class UserAgent extends DurableObject<Env> {
   }
 
   private async runAlarmInner() {
-    if (this.usageQueue.pending()) await this.flushUsage();
+    if (this.usageQueue.pending()) this.ctx.waitUntil(this.flushUsage());
     try { await this.ensureOrgs(); } catch {
       await this.ctx.storage.setAlarm(Date.now() + 60_000);
       return;
@@ -651,9 +669,10 @@ export class UserAgent extends DurableObject<Env> {
         // 任务跑着的时候也要按时触发定时任务
         const nextTask = this.store.nextTaskTime();
         const wait = Math.max(1000, Math.min(60_000, (nextTask ?? Infinity) - Date.now()));
-        const timer = new Promise<void>((r) => setTimeout(r, wait));
-        await Promise.race([Promise.allSettled(running), woken, timer]);
-        this.wake = undefined;
+        let timeout: ReturnType<typeof setTimeout> | undefined;
+        const timer = new Promise<void>((r) => { timeout = setTimeout(r, wait); });
+        try { await Promise.race([Promise.allSettled(running), woken, timer]); }
+        finally { clearTimeout(timeout); this.wake = undefined; }
       }
     } finally {
       this.pumping = false;
@@ -665,9 +684,9 @@ export class UserAgent extends DurableObject<Env> {
     } else {
       try { await this.memory.runDue(); } catch (e) { console.error("memory derive", e); }
       try { await this.memory.consolidateIfDue(); } catch (e) { console.error("consolidate", e); }
-      try { await this.calendar.syncIfDue(); } catch (e) { console.error("calendar", e); }
-      try { await this.meetings.runDue(); } catch (e) { console.error("meetings", e); }
-      try { await this.mail.checkIfDue(); } catch (e) { console.error("mail", e); }
+      try { await this.getCalendar.existing()?.syncIfDue(); } catch (e) { console.error("calendar", e); }
+      try { await this.getMeetings.existing()?.runDue(); } catch (e) { console.error("meetings", e); }
+      try { await this.getMail.existing()?.checkIfDue(); } catch (e) { console.error("mail", e); }
       try { await this.notes.purgeExpired(); } catch (e) { console.error("trash", e); }
       try { this.tables.purgeExpired(); } catch (e) { console.error("tables trash", e); }
       let nextNoteChats: number | null = null;
@@ -675,9 +694,9 @@ export class UserAgent extends DurableObject<Env> {
       await pdf;
       const nextPdf = this.notes.pdfExports?.nextDueAt() ?? null;
       const nextTask = this.store.nextTaskTime();
-      const nextCal = this.calendar.nextSyncAt();
-      const nextMeeting = this.meetings.nextDueAt();
-      const nextMail = this.mail.nextCheckAt();
+      const nextCal = this.getCalendar.existing()?.nextSyncAt() ?? null;
+      const nextMeeting = this.getMeetings.existing()?.nextDueAt() ?? null;
+      const nextMail = this.getMail.existing()?.nextCheckAt() ?? null;
       const nextMemory = this.memory.nextDueAt();
       // 整理、清理这一轮刚做过：还显示到期说明没做成（模型不可用、删除失败、节流），一小时后再试，不要每秒醒一次
       const retry = Date.now() + 3600_000;
@@ -685,7 +704,7 @@ export class UserAgent extends DurableObject<Env> {
       const nextMaint = later(this.memory.nextMaintenanceAt());
       const nextTrash = later(this.notes.nextPurgeAt());
       const nextTables = later(this.tables.nextPurgeAt());
-      const nextAudio = later(this.meetings.nextCleanupAt());
+      const nextAudio = later(this.getMeetings.existing()?.nextCleanupAt() ?? null);
       // 上面这些做的时候可能来了新消息（schedule() 把 alarm 设成了现在）：不能把它推后，否则对话一直停在「准备中」
       if (this.store.runs().some((r) => r.state === "running")) { await this.ctx.storage.setAlarm(Date.now()); return; }
       const due = Math.min(this.usageQueue.pending() ? Date.now() + 60_000 : Infinity, nextTask ?? Infinity, nextCal ?? Infinity, nextMeeting ?? Infinity, nextMail ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
@@ -858,13 +877,18 @@ export class UserAgent extends DurableObject<Env> {
   // MARK: HTTP
 
   private async handleFetch(req: Request): Promise<Response> {
-    this.ensureAlarm();
     const uid = req.headers.get("x-user-id") ?? "";
     if (uid && uid !== this.userId) {
       this.userId = uid;
       this.store.setKV("userId", uid);
     }
     const url = new URL(req.url);
+    // 新账号仅查配置、组织列表或接收组织通知时，还没有任何待维护的任务。
+    if (!this.freshAccount || (url.pathname !== "/internal/org-changed" && !(req.method === "GET" &&
+        ["/api/config", "/api/orgs", "/api/ws"].includes(url.pathname)))) {
+      this.freshAccount = false;
+      this.ensureAlarm();
+    }
     try {
       // 只有 Worker 会调用（它只把 /api/* 转发进来，外部到不了 /internal）
       if (url.pathname.startsWith("/internal/")) return await this.internal(req, url.pathname);
@@ -1361,7 +1385,7 @@ export class UserAgent extends DurableObject<Env> {
   }
 
   private async onSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
-    this.ensureAlarm();
+    if (!this.freshAccount) this.ensureAlarm();
     if (typeof message !== "string") return;
     let msg: any;
     try { msg = JSON.parse(message); } catch { return; }

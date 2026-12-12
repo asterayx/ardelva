@@ -50,12 +50,19 @@ export class MemoryDB {
   }
 
   init(): void {
+    // 新库一次建齐字段。旧库只补缺失字段，迁移失败交给调用方处理。
+    const memoryColumns = [
+      "kind TEXT DEFAULT 'personal'", "expires REAL", "source_note TEXT", "source_path TEXT", "source_anchor TEXT",
+      "source_hash TEXT", "source_rev INTEGER", "stale INTEGER DEFAULT 0", "hits INTEGER DEFAULT 0", "last_used REAL",
+      "mseq INTEGER DEFAULT 0",
+    ];
+    const pendingColumns = ["kind TEXT DEFAULT 'memory'", "page TEXT", "note_id TEXT", "speech TEXT"];
     for (const q of [
       `CREATE TABLE IF NOT EXISTS memories(id TEXT PRIMARY KEY, content TEXT NOT NULL, category TEXT, core INTEGER,
-        source_conv TEXT, created REAL, updated REAL, embedding BLOB, embed_sig TEXT)`,
+        source_conv TEXT, created REAL, updated REAL, embedding BLOB, embed_sig TEXT, ${memoryColumns.join(", ")})`,
       `CREATE TABLE IF NOT EXISTS memory_log(seq INTEGER PRIMARY KEY AUTOINCREMENT, ts REAL, batch TEXT, action TEXT,
         memory_id TEXT, before TEXT, after TEXT, note TEXT, undone INTEGER DEFAULT 0)`,
-      `CREATE TABLE IF NOT EXISTS memory_pending(id TEXT PRIMARY KEY, batch TEXT, ts REAL, op TEXT, conv TEXT)`,
+      `CREATE TABLE IF NOT EXISTS memory_pending(id TEXT PRIMARY KEY, batch TEXT, ts REAL, op TEXT, conv TEXT, ${pendingColumns.join(", ")})`,
       `CREATE TABLE IF NOT EXISTS memory_chunks(id TEXT PRIMARY KEY, source TEXT, source_id TEXT, conv_id TEXT, title TEXT,
         content TEXT, context TEXT, ord INTEGER, created REAL, embedding BLOB, embed_sig TEXT)`,
       `CREATE INDEX IF NOT EXISTS memory_chunks_source ON memory_chunks(source_id)`,
@@ -68,24 +75,12 @@ export class MemoryDB {
       // 助理用 note_read 读笔记的次数（按天），每晚补热数据用
       `CREATE TABLE IF NOT EXISTS memory_reads(note_id TEXT, day TEXT, n INTEGER, PRIMARY KEY(note_id, day))`,
     ]) this.run(q);
-    // 两种记忆共用一张表（docs/memory-cache.md）：旧数据的 kind 默认是 personal
-    for (const col of [
-      "kind TEXT DEFAULT 'personal'", "expires REAL", "source_note TEXT", "source_path TEXT", "source_anchor TEXT",
-      "source_hash TEXT", "source_rev INTEGER", "stale INTEGER DEFAULT 0", "hits INTEGER DEFAULT 0", "last_used REAL",
-    ]) {
-      try { this.run(`ALTER TABLE memories ADD COLUMN ${col}`); } catch { /* 已有这一列 */ }
+    for (const [table, columns] of [["memories", memoryColumns], ["memory_pending", pendingColumns]] as const) {
+      const existing = new Set(this.rows(`PRAGMA table_info(${table})`).map(c => c.name));
+      for (const col of columns) if (!existing.has(col.split(" ")[0])) this.run(`ALTER TABLE ${table} ADD COLUMN ${col}`);
     }
     this.run("CREATE INDEX IF NOT EXISTS memories_source ON memories(source_note)");
-    // 待确认列表：页面修改建议（kind = page，内容在 page 列）
-    try { this.run("ALTER TABLE memory_pending ADD COLUMN kind TEXT DEFAULT 'memory'"); } catch { /* 已有这一列 */ }
-    try { this.run("ALTER TABLE memory_pending ADD COLUMN page TEXT"); } catch { /* 已有这一列 */ }
-    // 页面修改建议按目标笔记 id 建索引（创建时解析，读的时候重新核对；改名、移动不受影响）
-    try { this.run("ALTER TABLE memory_pending ADD COLUMN note_id TEXT"); } catch { /* 已有这一列 */ }
     this.run("CREATE INDEX IF NOT EXISTS memory_pending_note ON memory_pending(note_id)");
-    // 语音识别纠错（kind = speech，内容在 speech 列）
-    try { this.run("ALTER TABLE memory_pending ADD COLUMN speech TEXT"); } catch { /* 已有这一列 */ }
-    // 手机镜像（GET /api/memory/mirror）：每次改动给这一行一个递增的序号，删除记进 memory_tombs
-    try { this.run("ALTER TABLE memories ADD COLUMN mseq INTEGER DEFAULT 0"); } catch { /* 已有这一列 */ }
     this.run("CREATE INDEX IF NOT EXISTS memories_mseq ON memories(mseq)");
     this.run("CREATE TABLE IF NOT EXISTS memory_tombs(id TEXT PRIMARY KEY, seq INTEGER)");
     // 手机离线时排队的修改（POST /api/memory/ops）：已经执行过的 clientOpId 和结果，重发时原样返回

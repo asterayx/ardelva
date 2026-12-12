@@ -33,8 +33,10 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // MARK: 模拟模型：CHUNKS 段，每段间隔 CHUNK_MS，模拟真实模型的流式速度
 
 let llmCalls = 0, chatCalls = 0;
+const arrived = new Map();
 const llm = http.createServer((req, res) => {
   let body = "";
+  req.setEncoding("utf8");
   req.on("data", (d) => (body += d));
   req.on("end", async () => {
     llmCalls++;
@@ -45,6 +47,9 @@ const llm = http.createServer((req, res) => {
       return;
     }
     chatCalls++;
+    // 用题目里的轮次和编号将模拟模型收到请求的时间与同一台机器的客户端时间对齐。
+    const tag = body.match(/并发 \d+ 的第 \d+ 个问题/g)?.at(-1);
+    if (tag) arrived.set(tag, Date.now());
     res.writeHead(200, { "content-type": "text/event-stream" });
     for (let i = 0; i < CHUNKS; i++) {
       res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: `第${i}段。` } }] })}\n\n`);
@@ -184,13 +189,16 @@ async function main() {
     log(`${USERS} 个 WebSocket 在线，内存 ${workerd().rssMB} MB`);
 
     for (const n of levels) {
-      const start = new Map();
+      const start = new Map(), ack = new Map(), model = new Map();
       const cpu0 = workerd().cpuS;
       t0 = Date.now();
       const convs = await Promise.all(Array.from({ length: n }, async (_, i) => {
         const id = uuid();
         start.set(id, Date.now());
-        const r = await api(i, "POST", `/api/conversations/${id}/send`, { message: userMsg(`并发 ${n} 的第 ${i} 个问题`) });
+        const prompt = `并发 ${n} 的第 ${i} 个问题`;
+        model.set(id, prompt);
+        const r = await api(i, "POST", `/api/conversations/${id}/send`, { message: userMsg(prompt) });
+        ack.set(id, Date.now());
         assert.equal(r.status, 200, JSON.stringify(r.data));
         return id;
       }));
@@ -203,6 +211,9 @@ async function main() {
       const w = workerd();
       report.push([`并发 ${n} 个对话`, `首字 ${stats(ttft)}；除模型外的耗时 ${stats(overhead)}；内存 ${w.rssMB} MB，CPU ${w.cpuS - cpu0} 秒`]);
       log(report.at(-1).join("："));
+      const toModel = convs.map(id => arrived.get(model.get(id)) - start.get(id));
+      assert.ok(toModel.every(Number.isFinite), "缺少模型到达时间");
+      log(`并发 ${n} 分段 P95(ms) 请求确认 ${pct(convs.map(id => ack.get(id) - start.get(id)), 95)}，发出到模型 ${pct(toModel, 95)}，模型到首字 ${pct(convs.map((id, i) => ttft[i] - toModel[i]), 95)}`);
       // 结果核对在计时和采样之后进行。
       await Promise.all(convs.map(async (id, i) => {
         const r = await api(i, "GET", `/api/runs?convId=${id}`);

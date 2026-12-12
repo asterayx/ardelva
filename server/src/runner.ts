@@ -114,10 +114,11 @@ export class Runner {
       conv = this.store.conversation(convId)!;
       this.h.emit({ type: "conversation", conversation: conv });
     }
+    const title = user.text.trim().replace(/\s+/g, " ").slice(0, 24);
     if (!conv) {
       const n = user.context?.note;
       const tb = user.context?.table;
-      conv = this.store.createConversation(convId, this.t("新对话"), n?.id && n.path ? { kind: "note", id: n.id, path: n.path, via: user.context?.source === "home" ? "home" : "note" }
+      conv = this.store.createConversation(convId, title || this.t("新对话"), n?.id && n.path ? { kind: "note", id: n.id, path: n.path, via: user.context?.source === "home" ? "home" : "note" }
         : tb?.id ? { kind: "table", id: tb.id, path: tb.name || tb.id } : null);
       this.h.emit({ type: "conversation", conversation: conv });
     }
@@ -127,8 +128,7 @@ export class Runner {
     if (trigger === "scheduled") user.origin = "scheduled";
     this.store.upsertMessage(convId, user);
     this.h.emit({ type: "message", convId, message: user });
-    if ((conv.title === "新对话" || conv.title === tr("en", "新对话")) && user.text.trim()) {
-      const title = user.text.trim().replace(/\s+/g, " ").slice(0, 24);
+    if ((conv.title === "新对话" || conv.title === tr("en", "新对话")) && title && title !== conv.title) {
       this.store.renameConversation(convId, title);
       this.h.emit({ type: "conversation", conversation: this.store.conversation(convId) });
     }
@@ -334,7 +334,7 @@ export class Runner {
     if (!run) return;
     // 本轮的动态上下文（时间、召回的记忆）写进触发这一轮的用户消息，只算一次。
     // 系统提示和历史因此保持不变，模型服务的前缀缓存可以命中。记忆检索和工具加载同时进行
-    const trigger = this.lastUserMessage(convId);
+    const trigger = this.store.lastUserMessage(convId);
     if (trigger && trigger.contextBlock == null) await span("准备", async () => {
       this.setStatus(run!, "回忆中…");
       const [recall] = await Promise.all([
@@ -358,7 +358,7 @@ export class Runner {
         extra = f.attachments;
         if (f.errors.length) block += `\n\n有的附件没能读取：${f.errors.join("；")}`;
       }
-      const fresh = this.store.messages(convId).find((m) => m.id === trigger.id);
+      const fresh = this.store.message(convId, trigger.id);
       if (fresh) {
         fresh.contextBlock = block;
         if (extra.length) fresh.attachments = [...(fresh.attachments ?? []), ...extra.filter((a) => !fresh.attachments?.some((b) => b.fileKey && b.fileKey === a.fileKey))];
@@ -389,7 +389,7 @@ export class Runner {
         return { history, system: this.systemPrompt(convId, tools.length > 0), attachments: await this.attachmentCache(history) };
       });
       // 思考强度：按触发这一轮的用户消息判断（插话后按插话的那条）；之后处理工具结果的各步沿用同一档
-      const trig = this.lastUserMessage(convId);
+      const trig = this.store.lastUserMessage(convId);
       const effort = resolveEffort(provider,
         () => classifyEffort({ text: trig?.text ?? "", attachments: trig?.attachments, scheduled: trig?.origin === "scheduled" }),
         trig?.effort);
@@ -550,7 +550,7 @@ export class Runner {
 
   /// 确认交给哪台设备：发出这轮消息的那台在线就只请它确认（别的设备不弹框，只在对话里显示），不在线时不指定，哪台都行
   private approver(convId: string): { deviceId: string | null; deviceName: string | null } {
-    const origin = this.lastUserMessage(convId)?.deviceId ?? null;
+    const origin = this.store.lastUserMessage(convId)?.deviceId ?? null;
     if (!origin || !this.h.isOnline(origin)) return { deviceId: null, deviceName: null };
     return { deviceId: origin, deviceName: this.h.deviceName?.(origin) ?? null };
   }
@@ -571,7 +571,7 @@ export class Runner {
 
   /// 设备工具交给哪台设备：默认是发出最近一条用户消息的那台（定位类优先手机），见 agent.ts pickDevice
   private device(tool: string, convId: string): { deviceId: string | null; deviceName: string | null } {
-    const origin = this.lastUserMessage(convId)?.deviceId ?? null;
+    const origin = this.store.lastUserMessage(convId)?.deviceId ?? null;
     const d = this.h.pickDevice(tool, origin);
     return { deviceId: d?.id ?? null, deviceName: d?.name ?? null };
   }
@@ -635,7 +635,8 @@ export class Runner {
     if (!run) return;
     this.endLog(run, status, error);
     const ok = status === "ok" || status === "max_steps";
-    const last = this.store.messages(convId).reverse().find((m) => m.role === "assistant" && !m.isNote && m.text);
+    const msgs = this.store.messages(convId);
+    const last = msgs.slice().reverse().find(m => m.role === "assistant" && !m.isNote && m.text);
     // 定时任务的推送由宿主负责（无论手机是否在线）
     if (run.trigger !== "scheduled" && !this.h.hasClients()) {
       const title = this.store.conversation(convId)?.title ?? "Ardelva";
@@ -644,7 +645,6 @@ export class Runner {
     this.h.finished(run, status, last?.text ?? "");
     // 后台提取记忆、更新知识库。读过外部内容的轮次，提取结果只进待确认（防止网页内容污染记忆）
     if (ok) {
-      const msgs = this.store.messages(convId);
       this.h.memory.afterTurn(convId, msgs, this.store.conversation(convId)?.title, { untrusted: run.tainted })
         .catch((e) => console.error("memory afterTurn", e));
     }
@@ -859,12 +859,6 @@ How to work:
 Time zone: ${this.timeZone()}`;
   }
 
-  private lastUserMessage(convId: string): ChatMessage | undefined {
-    const msgs = this.store.messages(convId);
-    for (let i = msgs.length - 1; i >= 0; i--) if (msgs[i].role === "user" && !msgs[i].isNote) return msgs[i];
-    return undefined;
-  }
-
   /// 用户自己提到过的、以及搜索结果里出现的网站（读这些网站不算可疑）
   private knownHosts(convId: string): Set<string> {
     const hosts = new Set<string>();
@@ -898,7 +892,7 @@ Time zone: ${this.timeZone()}`;
   private async context(convId: string, provider: Provider, signal: AbortSignal): Promise<ChatMessage[]> {
     const budget = Math.max(8000, this.config.settings.contextTokens ?? 60000);
     let sum = this.store.summary(convId);
-    let rows = this.store.indexedMessages(convId).filter((r) => r.idx > sum.upto);
+    let rows = this.store.indexedMessages(convId, sum.upto);
     let history = prepare(rows.map((r) => r.message));
     if (estimateTokens(history) <= budget) return shrinkOldToolResults(history);
 

@@ -29,6 +29,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS devices (token TEXT PRIMARY KEY, environment TEXT NOT NULL, updated INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS run_log (id TEXT PRIMARY KEY, conv_id TEXT NOT NULL, started INTEGER NOT NULL, json TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS run_log_started ON run_log(started);
+      CREATE INDEX IF NOT EXISTS run_log_conversation ON run_log(conv_id, started);
       CREATE TABLE IF NOT EXISTS queued (id TEXT PRIMARY KEY, conv_id TEXT NOT NULL, created INTEGER NOT NULL, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, next_run INTEGER, json TEXT NOT NULL);
     `);
@@ -198,9 +199,19 @@ export class Store {
     return out.sort((a, b) => a.createdAt - b.createdAt);
   }
   /// 带序号的消息，用于上下文压缩
-  indexedMessages(convId: string): { idx: number; message: ChatMessage }[] {
-    return this.sql.exec<{ idx: number; json: string }>("SELECT idx, json FROM messages WHERE conv_id = ? ORDER BY idx", convId).toArray()
+  indexedMessages(convId: string, after = 0): { idx: number; message: ChatMessage }[] {
+    return this.sql.exec<{ idx: number; json: string }>("SELECT idx, json FROM messages WHERE conv_id = ? AND idx > ? ORDER BY idx", convId, after).toArray()
       .map((r) => ({ idx: r.idx, message: JSON.parse(r.json) }));
+  }
+  message(convId: string, id: string): ChatMessage | null {
+    const row = this.sql.exec<{ json: string }>("SELECT json FROM messages WHERE conv_id = ? AND id = ?", convId, id).toArray()[0];
+    return row ? JSON.parse(row.json) : null;
+  }
+  lastUserMessage(convId: string): ChatMessage | undefined {
+    const row = this.sql.exec<{ json: string }>(`SELECT json FROM messages WHERE conv_id = ?
+      AND json_extract(json, '$.role') = 'user' AND NOT COALESCE(json_extract(json, '$.isNote'), 0)
+      ORDER BY idx DESC LIMIT 1`, convId).toArray()[0];
+    return row ? JSON.parse(row.json) : undefined;
   }
   lastMessage(convId: string): ChatMessage | null {
     const rows = this.sql.exec<{ json: string }>("SELECT json FROM messages WHERE conv_id = ? ORDER BY idx DESC LIMIT 1", convId).toArray();
@@ -208,14 +219,10 @@ export class Store {
   }
   /// 新消息追加到末尾；已有同 id 的消息则整条替换（位置不变）
   upsertMessage(convId: string, m: ChatMessage) {
-    const json = JSON.stringify(m);
-    const existing = this.sql.exec<{ idx: number }>("SELECT idx FROM messages WHERE id = ?", m.id).toArray();
-    if (existing.length) {
-      this.sql.exec("UPDATE messages SET json = ? WHERE id = ?", json, m.id);
-    } else {
-      const next = this.sql.exec<{ n: number | null }>("SELECT MAX(idx) AS n FROM messages WHERE conv_id = ?", convId).one().n ?? 0;
-      this.sql.exec("INSERT INTO messages (id, conv_id, idx, json) VALUES (?, ?, ?, ?)", m.id, convId, next + 1, json);
-    }
+    this.sql.exec(`INSERT INTO messages(id, conv_id, idx, json)
+      VALUES (?, ?, (SELECT COALESCE(MAX(idx), 0) + 1 FROM messages WHERE conv_id = ?), ?)
+      ON CONFLICT(id) DO UPDATE SET json = excluded.json WHERE messages.conv_id = excluded.conv_id`,
+      m.id, convId, convId, JSON.stringify(m));
     this.touchConversation(convId);
   }
   deleteMessage(id: string) {
@@ -253,7 +260,7 @@ export class Store {
   }
   /// 这条消息已经收到过（在对话里或者在排队）：客户端重发同一条时不再处理
   hasUserMessage(id: string): boolean {
-    return this.sql.exec("SELECT 1 FROM messages WHERE id = ? UNION SELECT 1 FROM queued WHERE id = ?", id, id).toArray().length > 0;
+    return this.sql.exec("SELECT 1 FROM messages WHERE id = ? UNION ALL SELECT 1 FROM queued WHERE id = ? LIMIT 1", id, id).toArray().length > 0;
   }
   enqueue(convId: string, m: ChatMessage) {
     this.sql.exec("INSERT OR REPLACE INTO queued (id, conv_id, created, json) VALUES (?, ?, ?, ?)", m.id, convId, Date.now(), JSON.stringify(m));

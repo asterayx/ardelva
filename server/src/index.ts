@@ -1,3 +1,4 @@
+import { LegacyTokens } from "./legacyTokens";
 import type { Env } from "./types";
 import { configureNetGuard } from "./netguard";
 import { PREVIEW_SHELL } from "./previewShell";
@@ -92,6 +93,7 @@ const COOKIE = "ardelva_session";
 const STATE_COOKIE = "ardelva_oidc";
 const HANDOFF_COOKIE = "ardelva_handoff";
 /// 会话令牌：<用户ID>~<会话ID>~<密钥>。服务端只保存密钥的哈希
+const legacyTokens = new LegacyTokens();
 const LEGACY_SESSION = "legacy";
 export const parseToken = (t: string) => {
   const [userId, sessionId, secret] = t.split("~");
@@ -127,7 +129,7 @@ async function authenticate(req: Request, env: Env, url: URL): Promise<Auth> {
     const t = parseToken(bearer);
     if (t) return t;
     // 旧版：AUTH_TOKENS 里配置的固定令牌
-    const legacy = await resolveLegacy(env, bearer);
+    const legacy = await legacyTokens.resolve(env.AUTH_TOKENS, bearer);
     if (legacy) return { userId: legacy, sessionId: LEGACY_SESSION, secret: "" };
     return { error: "未授权：令牌无效", status: 401 };
   }
@@ -342,33 +344,4 @@ function browserName(ua: string): string {
   const browser = /Edg\//.test(ua) ? "Edge" : /Firefox\//.test(ua) ? "Firefox" : /Chrome\//.test(ua) ? "Chrome" : /Safari\//.test(ua) ? "Safari" : "浏览器";
   const os = /iPhone|iPad/.test(ua) ? "iOS" : /Android/.test(ua) ? "Android" : /Mac OS X/.test(ua) ? "macOS" : /Windows/.test(ua) ? "Windows" : /Linux/.test(ua) ? "Linux" : "";
   return os ? `${browser} · ${os}` : browser;
-}
-
-// MARK: 旧版固定令牌
-
-let tokens: { raw: string; map: Map<string, string> } | undefined;
-
-async function resolveLegacy(env: Env, token: string): Promise<string | null> {
-  if (!token || !env.AUTH_TOKENS) return null;
-  if (!tokens || tokens.raw !== env.AUTH_TOKENS) {
-    const map = new Map<string, string>();
-    try {
-      for (const [k, v] of Object.entries(JSON.parse(env.AUTH_TOKENS || "{}") as Record<string, string>)) {
-        if (k && typeof v === "string" && /^[A-Za-z0-9_.-]{1,64}$/.test(v)) map.set(k, v);
-      }
-    } catch { /* 配置错误：没有任何有效令牌 */ }
-    tokens = { raw: env.AUTH_TOKENS, map };
-  }
-  // 常量时间比较，避免按耗时猜令牌
-  for (const [k, v] of tokens.map) if (await safeEqual(k, token)) return v;
-  return null;
-}
-
-async function safeEqual(a: string, b: string): Promise<boolean> {
-  const enc = new TextEncoder();
-  const [ha, hb] = await Promise.all([crypto.subtle.digest("SHA-256", enc.encode(a)), crypto.subtle.digest("SHA-256", enc.encode(b))]);
-  const x = new Uint8Array(ha), y = new Uint8Array(hb);
-  let d = 0;
-  for (let i = 0; i < x.length; i++) d |= x[i] ^ y[i];
-  return d === 0;
 }
