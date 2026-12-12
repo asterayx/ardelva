@@ -144,7 +144,13 @@ final class SpeechSocketRelay {
                     self.receive(id, task)
                 case .failure(let error):
                     #if DEBUG
-                    print("[Ardelva 实时识别] \(self.since(id))连接断了：\(error.localizedDescription)")
+                    // 服务器说完（done / unavailable）后会关掉连接：挂着的 receive 也是以失败结束（错误 57 Socket is not connected），
+                    // 这时 closeCode 有值，是正常结束；没有 closeCode 才是真的断了
+                    if task.closeCode != .invalid {
+                        print("[Ardelva 实时识别] \(self.since(id))服务器关了连接（代码 \(task.closeCode.rawValue)）")
+                    } else {
+                        print("[Ardelva 实时识别] \(self.since(id))连接断了：\(error.localizedDescription)")
+                    }
                     #endif
                     self.tasks[id] = nil
                     self.onEvent?(id, "close", nil)
