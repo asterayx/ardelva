@@ -4,7 +4,7 @@ export const notes: Record<string, string> = {
   "听写": "Dictate",
   "结束听写": "Stop dictation",
   "结束听写（Esc）": "Stop dictation (Esc)",
-  "听写：从光标处开始，说的话转成文字插进来": "Dictate: speech is transcribed and inserted at the cursor",
+  "听写（⇧⌘D）：从光标处开始，说的话转成文字插进来": "Dictate (⇧⌘D): speech is transcribed and inserted at the cursor",
   "听写中 {time}…": "Dictating {time}…",
   "正在整理…": "Tidying up…",
   "听写没有整理：{error}": "Dictation wasn't tidied up: {error}",

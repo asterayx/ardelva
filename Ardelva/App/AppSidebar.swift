@@ -51,9 +51,10 @@ enum SidebarMode: String, CaseIterable {
 
     var icon: String {
         switch self {
-        case .notes: return "note.text"
-        case .chats: return "bubble.left.and.bubble.right"
-        case .plan: return "calendar.badge.checkmark"
+        // 和手机底部的图标一样（PhoneTabBar）
+        case .notes: return "rectangle.stack.fill"
+        case .chats: return "bubble.left.and.bubble.right.fill"
+        case .plan: return "list.bullet.clipboard.fill"
         }
     }
 

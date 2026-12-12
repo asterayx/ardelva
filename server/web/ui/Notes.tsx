@@ -3,14 +3,14 @@
 import { keys, lang, t } from "../lib/i18n";
 import { EditorView } from "@codemirror/view";
 import { OPEN_EVENT as PROPS_OPEN_EVENT } from "./notes/Properties";
-import { useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { formatTools, plainLabel, type Tool, type ToolMenuItem } from "./notes/tools";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { FormatBar } from "./notes/FormatBar";
 import { useLocation } from "wouter";
 import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, FileUp, FolderPlus, History, FolderTree,
   Link2, Pencil, BookOpen, Search, Trash2, Download, Hash, X,
   ListTree, Command as CommandIcon, SquarePen, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput, RotateCcw, FileDown, Loader2,
-  RefreshCw, Smile, Mic, Square,
+  RefreshCw, Smile,
 } from "lucide-react";
 import { pinMenuItem, usePins } from "../lib/pins";
 import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, openAttachment, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
@@ -23,8 +23,6 @@ import { bodyRange, readingSelect } from "./notes/readingSelect";
 import { undo } from "@codemirror/commands";
 import { anchorLabel, captureAnchor, placeText, resolveAnchor, unwrapAnswer, type NoteAnchor } from "../lib/noteAnchor";
 import { MeetingBar, RecordingPill } from "./notes/Meeting";
-import { Dictation } from "./notes/dictation";
-import { voiceSupported } from "../lib/voice";
 import { ConflictBar } from "./notes/ConflictMerge";
 import { compactDiff, lineDiff } from "../lib/linediff";
 import { MeetingsAPI, meetingOfNote, useMeetings } from "../lib/meetings";
@@ -675,91 +673,6 @@ const downloadFile = (note: NoteMeta) => void cachedRaw(note).then((u) => { cons
 function SaveBadge({ state }: { state: { s: SaveState; msg?: string } }) {
   const text = { saved: t("已同步"), dirty: t("编辑中"), saving: t("正在保存…"), error: t("未保存") }[state.s];
   return <span className={`save-badge ${state.s}`} title={state.msg}>{text}</span>;
-}
-
-/// 编辑栏：按钮在 notes/tools.ts（App 键盘上方的工具栏也用那一份）。左边一组，右边撤销 / 助理 / 重做；缩进两个只在触屏上有
-function FormatBar({ get, onAttach, onAI, onError, dictate }: {
-  get: () => EditorHandle | null; onAttach: () => void; onAI: () => void;
-  onError: (msg: string | null) => void;
-  /// 显示听写按钮（不是会议的笔记）
-  dictate?: boolean;
-}) {
-  const tools = useMemo(formatTools, []);
-  const [dict, setDict] = useState<Dictation | null>(null);
-  /// 点了停止、还在识别整理：按钮灰着不能点
-  const [stopping, setStopping] = useState(false);
-  // 换笔记、关掉编辑栏时停掉；Esc 结束
-  useEffect(() => () => dict?.cancel(), [dict]);
-  useEffect(() => {
-    if (!dict) return;
-    const key = (e: KeyboardEvent) => { if (e.key === "Escape") dict.stop(); };
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  }, [dict]);
-  const toggleDictation = async () => {
-    if (dict) { dict.stop(); return; }
-    const view = get()?.view;
-    if (!view) return;
-    onError(null);
-    const d: Dictation = new Dictation(view, (msg) => onError(msg), () => { setDict((cur) => (cur === d ? null : cur)); setStopping(false); },
-      { onStopped: () => setStopping(true) });
-    try { await d.start(); } catch (e) { onError(errorText(e)); return; }
-    view.focus();
-    setDict(d);
-  };
-  const run = (tool: Tool | ToolMenuItem, anchor?: HTMLElement) => { const h = get(); if (h) tool.run?.({ h, anchor, attach: onAttach, ai: onAI }); };
-  const group = (g: Tool["group"]) => {
-    const list = tools.filter((x) => x.group === g);
-    return (
-      <div className={`fb-group ${g === "hist" ? "fb-hist" : ""}`} style={{ "--n": list.length } as CSSProperties}>
-        {list.map((tool) => tool.menu
-          ? <ToolMenu key={tool.id} tool={tool} run={run} />
-          : <button key={tool.id} className={`icon-btn sm ${tool.id === "ai" ? "ai-btn" : ""} ${tool.id === "due" ? "due-btn" : ""} ${tool.touch ? "touch-only" : ""}`} title={tool.label} aria-label={plainLabel(tool.label)}
-              onMouseDown={(e) => e.preventDefault()} onClick={(e) => run(tool, e.currentTarget)}><tool.icon size={15} /></button>)}
-      </div>
-    );
-  };
-  const dictButton = dictate && voiceSupported() && (
-    <div className="fb-group" style={{ "--n": 1 } as CSSProperties}>
-      <button className={`icon-btn sm ${dict && !stopping ? "dictate-on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={() => void toggleDictation()}
-        disabled={stopping}
-        title={stopping ? t("正在识别和整理…") : dict ? t("结束听写（Esc）") : t("听写：从光标处开始，说的话转成文字插进来")}
-        aria-label={stopping ? t("正在识别和整理…") : dict ? t("结束听写") : t("听写")}>
-        {dict && !stopping ? <Square size={13} fill="currentColor" /> : <Mic size={15} />}
-      </button>
-    </div>
-  );
-  return <div className="format-bar">{group("main")}{dictButton}{group("hist")}</div>;
-}
-
-/// 编辑栏上点了弹出小菜单的按钮（标题：正文 / 一到三级标题）
-function ToolMenu({ tool, run }: { tool: Tool; run: (item: ToolMenuItem) => void }) {
-  const [open, setOpen] = useState(false);
-  const box = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (!open) return;
-    const close = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
-    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
-    document.addEventListener("mousedown", close);
-    document.addEventListener("keydown", esc);
-    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", esc); };
-  }, [open]);
-  return (
-    <div className="fb-menu-wrap" ref={box}>
-      <button className={`icon-btn sm ${open ? "on" : ""}`} title={tool.label} aria-label={tool.label} aria-haspopup="menu" aria-expanded={open}
-        onMouseDown={(e) => e.preventDefault()} onClick={() => setOpen((v) => !v)}><tool.icon size={15} /></button>
-      {open && (
-        <div className="fb-menu" role="menu">
-          {tool.menu!.map((m) => (
-            <button key={m.label} role="menuitem" className={`fb-menu-item ${m.cls ?? ""}`} onMouseDown={(e) => e.preventDefault()}
-              onClick={() => { run(m); setOpen(false); }}>
-              <span>{m.label}</span>{m.keys && <kbd>{m.keys}</kbd>}
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
 }
 
 function pickFile(cb: (f: File) => void) {

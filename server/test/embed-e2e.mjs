@@ -445,6 +445,45 @@ await test("编辑器：听写的识别临时出错不提示、下次一起识�
   await e.close();
 });
 
+await test("编辑器：Mac 上顶上显示编辑栏（含听写，⇧⌘D 也能开关），右键菜单只在页面上选中了文字时加格式项", async () => {
+  const v = vault({ "a.md": "第一行\n" });
+  const e = await openEmbed(browser, server.origin, "editor", { api: v.api });
+  await e.call("open", { note: noteMeta("a.md"), notes: v.metas() });
+  await e.wait("loaded");
+  assert.equal(await e.page.locator(".embed-format-bar").count(), 0, "默认不显示（iPhone、iPad 用键盘上方原生的一排）");
+  await e.call("bar", true);
+  await e.page.waitForSelector(".embed-format-bar .format-bar");
+  // 点标题菜单的二级标题
+  await e.call("cmd", "cursor", 1);
+  await e.page.click(".embed-format-bar .fb-menu-wrap .icon-btn");
+  await e.page.click(".fb-menu-item.h2");
+  assert.equal(await e.call("cmd", "text"), "## 第一行\n");
+  // 听写按钮：App 录音
+  let from = e.messages.length;
+  await e.page.click(".embed-format-bar .fb-dictate");
+  await e.wait("mic", (m) => m.on === true, { from });
+  await e.wait("dictating", (m) => m.on === true, { from });
+  await e.page.waitForSelector(".embed-format-bar .fb-dictate.dictate-on");
+  from = e.messages.length;
+  await e.page.keyboard.press("Meta+Shift+D");
+  await e.wait("dictating", (m) => m.on === false && !m.busy, { from });
+  await e.page.waitForSelector(".embed-format-bar .fb-dictate:not(.dictate-on)");
+  // 只读时不显示
+  await e.call("readOnly", true);
+  await waitFor(async () => (await e.page.locator(".embed-format-bar").count()) === 0, "只读时还显示编辑栏");
+  await e.call("readOnly", false);
+  // 页面上的选区
+  from = e.messages.length;
+  await e.call("cmd", "select", 3, 6);
+  await e.page.locator(".cm-content").focus();
+  await e.call("cmd", "select", 3, 6);
+  await e.wait("domSelected", (m) => m.on === true, { from });
+  from = e.messages.length;
+  await e.call("cmd", "select", 6, 6);
+  await e.wait("domSelected", (m) => m.on === false, { from });
+  await e.close();
+});
+
 await test("编辑器：字号用 App 给的正文字号（无衬线也一样）", async () => {
   const v = vault({ "a.md": "正文\n" });
   const e = await openNote(v, "a.md");

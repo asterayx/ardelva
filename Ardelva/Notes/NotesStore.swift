@@ -121,6 +121,20 @@ final class NotesStore {
         NotificationCenter.default.post(name: .localNotesChanged, object: nil)
     }
 
+    /// 只更新刚写过的这一项（编辑器每次自动保存都会走到这里，笔记多时重扫整个文件夹要一秒多）。
+    /// 是新文件、或者对不上已有的条目（大小写不同等）时退回整个重扫
+    private func refreshItem(_ path: String) {
+        let keys: Set<URLResourceKey> = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
+        guard let p = NotePaths.normalize(path.precomposedStringWithCanonicalMapping),
+              let i = items.firstIndex(where: { $0.path == p }),
+              let v = try? url(p).resourceValues(forKeys: keys), v.isDirectory != true
+        else { reload(); return }
+        scanGeneration += 1
+        items[i] = Item(path: p, isDir: false, size: v.fileSize ?? 0, modified: v.contentModificationDate ?? .distantPast)
+        childIndex = nil
+        NotificationCenter.default.post(name: .localNotesChanged, object: nil)
+    }
+
     nonisolated private static func scan(_ root: URL) -> [String: Item] {
         let fm = FileManager.default
         var out: [String: Item] = [:]
@@ -622,7 +636,7 @@ final class NotesStore {
         let u = url(path)
         try fm.createDirectory(at: u.deletingLastPathComponent(), withIntermediateDirectories: true)
         try Data(content.utf8).write(to: u, options: .atomic)
-        reload()
+        refreshItem(path)
         if sync { scheduleSync(after: 2) }
     }
 

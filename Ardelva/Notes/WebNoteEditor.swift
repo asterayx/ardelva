@@ -52,7 +52,12 @@ struct WebNoteEditor: UIViewRepresentable {
             return notes.url(p)
         }
         c.page.onMessage = { [weak c] type, body in c?.handle(type, body) }
+        #if targetEnvironment(macCatalyst)
+        // Mac 没有屏幕键盘，键盘上方那一排出不来：编辑栏（含听写）由网页画在顶上
+        c.page.call("bar", true, sticky: "bar")
+        #else
         c.page.setInputAccessory(c.makeAccessory())
+        #endif
         (c.page.webView as? EmbedWebView)?.editMenu = { [weak c] b in c?.buildEditMenu(b) }
         // 阅读模式连续双击选中后弹出的「拷贝」菜单
         let menu = UIEditMenuInteraction(delegate: c)
@@ -65,7 +70,7 @@ struct WebNoteEditor: UIViewRepresentable {
         let c = context.coordinator
         c.parent = self
         let look = WebEmbed.look(dark: colorScheme == .dark, reading: readingFont, latin: latinSerif,
-                                 size: Typography.scaledSize(.body, dynamicType))
+                                 size: Typography.embedSize(dynamicType))
         let lookKey = WebEmbed.js(look)
         if lookKey != c.lookKey {
             c.lookKey = lookKey
@@ -151,6 +156,8 @@ struct WebNoteEditor: UIViewRepresentable {
         /// 编辑器最后一次存下来的内容（和 text 不一样说明是原生这边改的）
         var webText = ""
         var selection = NSRange(location: 0, length: 0)
+        /// 页面上看得到选中的文字（右键菜单的格式项看它：编辑器记的选区有时没跟上）
+        var domSelected = false
         weak var editMenu: UIEditMenuInteraction?
         /// hideUntilLoaded 的序号：显示过了、或又换了一篇时，之前的兜底计时作废
         var shownToken = 0
@@ -290,6 +297,8 @@ struct WebNoteEditor: UIViewRepresentable {
                 parent.onOpenWeb(body["html"] as? String ?? "", body["title"] as? String ?? "")
             case "copy":
                 UIPasteboard.general.string = body["text"] as? String
+            case "domSelected":
+                domSelected = body["on"] as? Bool == true
             case "dictating":
                 setDictating(body["on"] as? Bool == true, busy: body["busy"] as? Bool == true)
             case "selected":
@@ -565,10 +574,21 @@ struct WebNoteEditor: UIViewRepresentable {
 
         /// 编辑时选中文字后系统弹出的菜单（拷贝、粘贴那一排）：后面接上和网页选中格式条一样的几项
         func buildEditMenu(_ builder: UIMenuBuilder) {
-            guard builder.system == .context, !parent.readOnly, selection.length > 0, let spec = Self.toolSpec else { return }
+            guard builder.system == .context else { return }
             // 系统给网页编辑区的「BIU」格式菜单改的是网页的样式，不是 Markdown：去掉
             builder.remove(menu: .textStyle)
             builder.remove(menu: .format)
+            #if targetEnvironment(macCatalyst)
+            // Mac 的右键菜单只留剪切 / 拷贝 / 粘贴和我们的格式项：拼写和语法、替换、朗读、自动填充、从 iPhone 插入（连续互通相机）等都去掉
+            let keep: Set<UIMenu.Identifier> = [.standardEdit]
+            if let root = builder.menu(for: .root) {
+                builder.replace(menu: .root, with: root.replacingChildren(root.children.filter { el in
+                    guard let m = el as? UIMenu else { return false }
+                    return keep.contains(m.identifier)
+                }))
+            }
+            #endif
+            guard !parent.readOnly, selection.length > 0, domSelected, let spec = Self.toolSpec else { return }
             let actions = spec.selection.map { m in
                 UIAction(title: m.label, image: UIImage(systemName: m.sf)) { [weak self] _ in
                     guard let self else { return }
