@@ -450,15 +450,36 @@ extension NotesStore {
         return out
     }
 
+    /// 缓存里没有或已过期的页面在后台读好、解析好（第一次打开笔记要把全库读一遍，放在主线程上会卡几秒）。
+    /// 之后 pageIndex 全部命中缓存，不再读文件
+    func warmPageIndex(_ s: NoteTemplates.Settings) async {
+        let todo = items.filter(\.isMarkdown).compactMap { it -> (Item, PageStamp)? in
+            let stamp = PageStamp(mtime: it.modified, size: Int64(it.size), dailyFolder: s.dailyFolder)
+            return pageCache[it.path]?.stamp == stamp ? nil : (it, stamp)
+        }
+        guard !todo.isEmpty else { return }
+        let root = self.root
+        let built = await Task.detached(priority: .userInitiated) {
+            todo.map { it, stamp in
+                (stamp, Self.pageEntry(it, (try? String(contentsOf: root.appendingPathComponent(it.path), encoding: .utf8)) ?? "", s, root: root))
+            }
+        }.value
+        for (stamp, e) in built { pageCache[e.path] = (stamp, e) }
+    }
+
     struct PageStamp: Equatable { var mtime: Date; var size: Int64; var dailyFolder: String }
 
     func pageEntry(_ it: Item, _ content: String, _ s: NoteTemplates.Settings) -> NotePages.Entry {
+        Self.pageEntry(it, content, s, root: root)
+    }
+
+    nonisolated static func pageEntry(_ it: Item, _ content: String, _ s: NoteTemplates.Settings, root: URL) -> NotePages.Entry {
         let props = NotePages.props(content)
         let pd = ["date", "日期", "start"].compactMap { k -> String? in
             if case .s(let v)? = props[k], v.range(of: "^\\d{4}-\\d{2}-\\d{2}", options: .regularExpression) != nil { return String(v.prefix(10)) }
             return nil
         }.first
-        let created = (try? FileManager.default.attributesOfItem(atPath: url(it.path).path)[.creationDate] as? Date) ?? it.modified
+        let created = (try? FileManager.default.attributesOfItem(atPath: root.appendingPathComponent(it.path).path)[.creationDate] as? Date) ?? it.modified
         let c = Calendar.current.dateComponents([.year, .month, .day], from: created)
         var type = ""
         if case .s(let t)? = props["type"] { type = NotePageType.canonicalType(t) }
@@ -472,7 +493,7 @@ extension NotesStore {
     }
 
     /// 没写 type 的页面：日记文件夹里（不含子文件夹）的是「手帐」
-    static func defaultType(_ path: String, _ s: NoteTemplates.Settings) -> String {
+    nonisolated static func defaultType(_ path: String, _ s: NoteTemplates.Settings) -> String {
         let df = NotePaths.key(s.dailyFolder)
         guard !df.isEmpty else { return "" }
         let pk = NotePaths.key(path)

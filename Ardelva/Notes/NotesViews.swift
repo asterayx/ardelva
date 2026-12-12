@@ -1195,7 +1195,13 @@ struct NoteDetailView: View {
     private func refreshTree() {
         lastFront = String(Self.frontmatter(text))
         crumbs = notes.ancestors(of: path)
-        childCount = notes.childPages(of: path, NoteTemplates.settings(store.settings)).count
+        // 子页面数要用全库的页面索引：第一次在后台读好，不卡打开笔记
+        let s = NoteTemplates.settings(store.settings), p = path
+        Task {
+            await notes.warmPageIndex(s)
+            guard p == path else { return }
+            childCount = notes.childPages(of: p, s).count
+        }
     }
 
     /// 阅读模式：```pages 查询块换成查询结果
