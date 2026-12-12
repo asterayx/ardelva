@@ -34,25 +34,37 @@ final class DictationMic {
         try await AudioSessionQueue.activate()
         guard gen == generation else { AudioSessionQueue.deactivate(); throw CancellationError() }
 
-        let engine = AVAudioEngine()
-        let input = engine.inputNode
-        let format = input.outputFormat(forBus: 0)
-        guard format.sampleRate > 0, format.channelCount > 0,
-              let converter = PcmConverter(from: format) else {
-            AudioSessionQueue.deactivate()
-            throw Failure(message: String(localized: "无法打开麦克风"))
-        }
-        converter.tap(input, format: format) { data in
-            let b64 = data.base64EncodedString()
-            DispatchQueue.main.async { onPcm(b64) }
-        }
+        // 建录音引擎、第一次取麦克风要加载音频组件，在主线程上会卡一两秒：放到录音会话的队列上做
+        let box: EngineBox
         do {
-            engine.prepare()
-            try engine.start()
+            box = try await AudioSessionQueue.perform { () throws -> EngineBox in
+                let engine = AVAudioEngine()
+                let input = engine.inputNode
+                let format = input.outputFormat(forBus: 0)
+                guard format.sampleRate > 0, format.channelCount > 0,
+                      let converter = PcmConverter(from: format) else { throw Failure(message: "") }
+                converter.tap(input, format: format) { data in
+                    let b64 = data.base64EncodedString()
+                    DispatchQueue.main.async { onPcm(b64) }
+                }
+                do {
+                    engine.prepare()
+                    try engine.start()
+                } catch {
+                    input.removeTap(onBus: 0)
+                    throw error
+                }
+                return EngineBox(engine: engine)
+            }
         } catch {
-            input.removeTap(onBus: 0)
             AudioSessionQueue.deactivate()
             throw Failure(message: String(localized: "无法打开麦克风"))
+        }
+        let engine = box.engine
+        guard gen == generation else {
+            AudioSessionQueue.later { engine.inputNode.removeTap(onBus: 0); engine.stop() }
+            AudioSessionQueue.deactivate()
+            throw CancellationError()
         }
         self.engine = engine
         self.onEnd = onEnd
@@ -66,8 +78,7 @@ final class DictationMic {
     func stop() {
         generation += 1
         guard let engine else { return }
-        engine.inputNode.removeTap(onBus: 0)
-        engine.stop()
+        AudioSessionQueue.later { engine.inputNode.removeTap(onBus: 0); engine.stop() }
         self.engine = nil
         onEnd = nil
         observers.forEach { NotificationCenter.default.removeObserver($0) }
@@ -113,11 +124,17 @@ final class SpeechSocketRelay {
                 guard let self, self.tasks[id] === task else { return }
                 switch result {
                 case .success(.string(let text)):
+                    #if DEBUG
+                    print("[Ardelva 实时识别] 收到 \(text.prefix(120))")
+                    #endif
                     self.onEvent?(id, "message", text)
                     self.receive(id, task)
                 case .success:
                     self.receive(id, task)
-                case .failure:
+                case .failure(let error):
+                    #if DEBUG
+                    print("[Ardelva 实时识别] 连接断了：\(error.localizedDescription)")
+                    #endif
                     self.tasks[id] = nil
                     self.onEvent?(id, "close", nil)
                 }
@@ -164,12 +181,29 @@ enum AudioSessionQueue {
         }
     }
 
+    /// 在这个队列上做一件事，等它做完
+    static func perform<T>(_ work: @escaping () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<T, Error>) in
+            queue.async {
+                do { c.resume(returning: try work()) } catch { c.resume(throwing: error) }
+            }
+        }
+    }
+
+    /// 在这个队列上做一件事，不等
+    static func later(_ work: @escaping () -> Void) {
+        queue.async(execute: work)
+    }
+
     static func deactivate() {
         queue.async {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
     }
 }
+
+/// 录音引擎从录音会话的队列交回主线程
+private struct EngineBox: @unchecked Sendable { let engine: AVAudioEngine }
 
 /// 麦克风的格式 → 16 kHz 单声道 PCM16（在录音线程上调用）
 private final class PcmConverter: @unchecked Sendable {
