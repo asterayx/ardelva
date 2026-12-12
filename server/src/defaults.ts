@@ -57,6 +57,17 @@ export function defaultModelsFromEnv(env: { DEFAULT_LLM_BASE_URL?: string; DEFAU
   return { baseURL: (env.DEFAULT_LLM_BASE_URL ?? "").trim().replace(/\/+$/, "") || undefined, model: (env.DEFAULT_LLM_MODEL ?? "").trim() || undefined };
 }
 
+const sameBase = (a: string, b: string) => a.trim().replace(/\/+$/, "").toLowerCase() === b.trim().replace(/\/+$/, "").toLowerCase();
+
+/// 已有账号（一次性）：默认服务上的 Inkling 还是以前默认的 16000 时改成 0（不发送 max_tokens）。
+/// 只改指向这次部署默认模型服务（DEFAULT_LLM_BASE_URL）的：别家托管的 Inkling 不发时的默认上限各不相同，不动。
+/// 没有要改的时候返回原来的数组
+export function unlimitInklingOutput(providers: Provider[], baseURL: string | undefined): Provider[] {
+  if (!baseURL) return providers;
+  const hit = (p: Provider) => p.format === "openai" && p.maxTokens === 16000 && /inkling/i.test(p.model) && sameBase(p.baseURL ?? "", baseURL);
+  return providers.some(hit) ? providers.map((p) => (hit(p) ? { ...p, maxTokens: 0 } : p)) : providers;
+}
+
 export function defaultConfig(searchMCP = true, models: DefaultModels = {}): UserConfig {
   const TG = models.baseURL;
   const basics = [service("本机提取", "localExtract"), service("Apple 地图", "appleMaps"), service("Apple 系统朗读", "appleTTS")];
@@ -65,7 +76,8 @@ export function defaultConfig(searchMCP = true, models: DefaultModels = {}): Use
   const model = models.model ?? "inkling-2-small";
   const provider: Provider = {
     id: id(), name: model === "inkling-2-small" ? "Inkling 2 Small" : model, format: "openai", baseURL: TG, model,
-    maxTokens: 16000, stream: true, extraHeaders: "", anthropicVersion: "2026-10-21", authStyle: "xApiKey",
+    // 0：不发送 max_tokens，输出长度由模型服务决定（默认服务没有固定的输出上限；之前写死 16000，长文档写到一半被截断）
+    maxTokens: 0, stream: true, extraHeaders: "", anthropicVersion: "2026-10-21", authStyle: "xApiKey",
     thinkingSummary: false, effort: "", refusalFallback: false, serverWebSearch: false,
   };
   const services = [

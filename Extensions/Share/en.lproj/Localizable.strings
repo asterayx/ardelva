@@ -111,6 +111,7 @@
 "[服务端工具 %@]" = "[Server tool %@]";
 "\n原因：%@" = "\nReason: %@";
 "max_tokens：%lld" = "max_tokens: %lld";
+"max_tokens：不限制" = "max_tokens: no limit";
 "settings.reading" = "Reading";
 "skills.add" = "Add";
 "skills.restore" = "Restore";

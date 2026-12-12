@@ -255,6 +255,7 @@
 "从服务器获取模型列表" = "Fetch model list from server";
 "选择模型" = "Choose model";
 "max_tokens：%lld" = "max_tokens: %lld";
+"max_tokens：不限制" = "max_tokens: no limit";
 "流式输出" = "Streaming";
 "模型支持图片输入" = "Model accepts images";
 "关闭图片输入后，照片和扫描件只发送 OCR 识别出的文字。Word / Excel / PPT / PDF 始终在手机上转成文字发送。" = "With image input off, photos and scans are sent as OCR text only. Word / Excel / PowerPoint / PDF files are always converted to text on the phone.";

@@ -242,7 +242,7 @@ function ProviderModal({ provider, hasKey, onClose, onSave }: { provider: Provid
       <Text label="Base URL" mono value={p.baseURL} onChange={(v) => set("baseURL", v)} placeholder="https://api.example.com/v1" hint={t("也可以直接填完整的 …/chat/completions 或 …/messages 地址")} />
       <Text label={t("模型")} mono value={p.model} onChange={(v) => set("model", v)} />
       <SecretField label="API Key" saved={hasKey} value={key} onChange={setKey} hint={t("密钥加密保存在服务端，任何设备都读不回明文。")} />
-      <Text label={t("最大输出 tokens")} type="number" value={p.maxTokens} onChange={(v) => set("maxTokens", Number(v) || 0)} />
+      <Text label={t("最大输出 tokens")} type="number" value={p.maxTokens} onChange={(v) => set("maxTokens", Number(v) || 0)} hint={t("填 0 表示不发送 max_tokens，由模型服务决定（Anthropic 格式按 16000）")} />
       <Switch label={t("流式输出")} checked={p.stream} onChange={(v) => set("stream", v)} />
       <Switch label={t("支持图片输入")} checked={p.visionInput ?? true} onChange={(v) => set("visionInput", v)} hint={t("关闭后图片附件只发送文字说明")} />
       <label className="field"><span>{t("思考强度（effort）")}</span>

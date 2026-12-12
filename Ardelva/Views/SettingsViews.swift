@@ -441,7 +441,10 @@ struct ProviderEditView: View {
                         ForEach(models, id: \.self) { Text($0).tag($0) }
                     }
                 }
-                Stepper("max_tokens：\(draft.maxTokens)", value: $draft.maxTokens, in: 1024...128000, step: 1024)
+                // 0：不发送 max_tokens，由模型服务决定
+                Stepper(value: $draft.maxTokens, in: 0...128000, step: 1024) {
+                    if draft.maxTokens == 0 { Text("max_tokens：不限制") } else { Text("max_tokens：\(draft.maxTokens)") }
+                }
                 Toggle("流式输出", isOn: $draft.stream)
                 Toggle("模型支持图片输入", isOn: Binding(get: { draft.supportsVision },
                                                     set: { draft.visionInput = $0 }))
