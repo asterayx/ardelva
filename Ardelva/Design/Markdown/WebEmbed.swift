@@ -332,9 +332,9 @@ enum ReaderPool {
         idle.append(p)
     }
 
-    /// 打开 App 时先建好两个，第一条回复不用等网页加载
+    /// 打开 App 时先建好一个，第一条回复不用等网页加载（更多的用到时再建）
     static func warm() {
-        while idle.count < 2 { idle.append(EmbedPage(page: "reader.html")) }
+        if idle.isEmpty { idle.append(EmbedPage(page: "reader.html")) }
     }
 }
 

@@ -15,28 +15,33 @@ final class DictationMic {
     private var observers: [NSObjectProtocol] = []
     /// 被打断（来电等）或者出错停了：通知网页
     private var onEnd: ((String?) -> Void)?
+    /// 每次 start / stop 加一：start 等权限、等录音会话时用户已经停了（或又开了一次），就不再接着开
+    private var generation = 0
+    /// 打开、关闭录音会话会卡住线程（系统提示不要在主线程上做），放到这个队列上，按顺序执行
+    nonisolated private static let sessionQueue = DispatchQueue(label: "ardelva.dictation.session", qos: .userInitiated)
 
     var running: Bool { engine != nil }
 
     /// onPcm 在主线程调用，参数是 base64 的 PCM16；onEnd：不是自己 stop 而停了（打断），参数是给用户看的原因
     func start(onPcm: @escaping (String) -> Void, onEnd: @escaping (String?) -> Void) async throws {
         stop()
+        let gen = generation
         if MeetingRecorder.shared.state == .recording || MeetingRecorder.shared.state == .interrupted {
             throw Failure(message: String(localized: "正在录会议，先结束会议录音再听写"))
         }
         guard await AVAudioApplication.requestRecordPermission() else {
             throw Failure(message: String(localized: "没有麦克风权限：请在「设置 > Ardelva」里允许使用麦克风"))
         }
-        let s = AVAudioSession.sharedInstance()
-        try s.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .allowBluetooth, .defaultToSpeaker])
-        try s.setActive(true)
+        guard gen == generation else { throw CancellationError() }
+        try await Self.activate()
+        guard gen == generation else { Self.deactivate(); throw CancellationError() }
 
         let engine = AVAudioEngine()
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0,
               let converter = PcmConverter(from: format) else {
-            try? s.setActive(false, options: .notifyOthersOnDeactivation)
+            Self.deactivate()
             throw Failure(message: String(localized: "无法打开麦克风"))
         }
         converter.tap(input, format: format) { data in
@@ -48,7 +53,7 @@ final class DictationMic {
             try engine.start()
         } catch {
             input.removeTap(onBus: 0)
-            try? s.setActive(false, options: .notifyOthersOnDeactivation)
+            Self.deactivate()
             throw Failure(message: String(localized: "无法打开麦克风"))
         }
         self.engine = engine
@@ -61,6 +66,7 @@ final class DictationMic {
     }
 
     func stop() {
+        generation += 1
         guard let engine else { return }
         engine.inputNode.removeTap(onBus: 0)
         engine.stop()
@@ -70,6 +76,27 @@ final class DictationMic {
         observers = []
         // 会议录音在用就别关
         if MeetingRecorder.shared.state == .idle || MeetingRecorder.shared.state == .helper {
+            Self.deactivate()
+        }
+    }
+
+    nonisolated private static func activate() async throws {
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+            sessionQueue.async {
+                do {
+                    let s = AVAudioSession.sharedInstance()
+                    try s.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .allowBluetooth, .defaultToSpeaker])
+                    try s.setActive(true)
+                    c.resume()
+                } catch {
+                    c.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    nonisolated private static func deactivate() {
+        sessionQueue.async {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
     }
