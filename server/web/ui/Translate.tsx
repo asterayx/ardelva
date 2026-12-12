@@ -1,17 +1,18 @@
-// 翻译：输入或说一段话、或者上传文档，由服务器用账号设置里的翻译模型翻译（POST /api/translate，流式）。
-// 与 iOS 的翻译扩展、快捷指令用同一个接口，长文档按段落分块，保留 Markdown 格式。
+// 翻译：输入、粘贴或说一段话，由服务器用账号设置里的翻译模型翻译（POST /api/translate，流式）。
+// 不上传文档：文档解析出来的文字格式不对，翻出来也乱。与 iOS 的翻译页、翻译扩展、快捷指令用同一个接口，长文字按段落分块，保留 Markdown 格式。
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { ArrowRightLeft, Check, Copy, Download, FileUp, Languages, Loader2, Square, X } from "lucide-react";
+import { EditorView, keymap, placeholder } from "@codemirror/view";
+import { ArrowRightLeft, Check, ClipboardPaste, Copy, Download, Eraser, Languages, Mic, Square, X } from "lucide-react";
 import { API, saveBlob } from "../lib/api";
 import { TRANSLATE_LANGUAGES } from "../../src/protocol";
 import { Markdown } from "../markdown/Markdown";
 import { useStore } from "../lib/store";
 import { TopBar, errorText } from "./common";
-import { MicButton, voiceStatus } from "./Voice";
-import { locale, t } from "../lib/i18n";
+import { Dictation, dictationField } from "./notes/dictation";
+import { t } from "../lib/i18n";
 
 const TARGET_KEY = "ardelva.translateTarget";
-/// 超过这个长度按文档翻译（分块、显示进度）
+/// 超过这个长度按长文翻译（分块、显示进度）
 const DOCUMENT_CHARS = 3000;
 
 export function TranslatePage({ menu }: { menu: ReactNode }) {
@@ -19,18 +20,60 @@ export function TranslatePage({ menu }: { menu: ReactNode }) {
   const [settingsTarget, setSettingsTarget] = useState<string | null>(null);
   const [target, setTarget] = useState(() => localStorage.getItem(TARGET_KEY) ?? "");
   const [text, setText] = useState("");
-  const [doc, setDoc] = useState<{ name: string; text: string } | null>(null);
   const [out, setOut] = useState("");
   const [progress, setProgress] = useState<[number, number] | null>(null);
-  const [busy, setBusy] = useState<"reading" | "translating" | null>(null);
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [voice, setVoice] = useState<number | null>(null);
+  const [dict, setDict] = useState<Dictation | null>(null);
   const [copied, setCopied] = useState(false);
   const ac = useRef<AbortController | null>(null);
-  const file = useRef<HTMLInputElement>(null);
+  /// 原文框：一个只放纯文字的 CodeMirror，好用和笔记一样的听写（灰字、定时写正文、停止时整段识别、整理）
+  const host = useRef<HTMLDivElement>(null);
+  const view = useRef<EditorView | null>(null);
+  const runRef = useRef<() => void>(() => undefined);
 
   const lang = target || settingsTarget || "auto";
   useEffect(() => () => ac.current?.abort(), []);
+  useEffect(() => {
+    const v = new EditorView({
+      parent: host.current!,
+      extensions: [
+        EditorView.lineWrapping,
+        placeholder(t("要翻译的内容（⌘/Ctrl + Enter 翻译）")),
+        dictationField,
+        keymap.of([{ key: "Mod-Enter", run: () => { runRef.current(); return true; } }]),
+        EditorView.updateListener.of((u) => { if (u.docChanged) setText(u.state.doc.toString()); }),
+      ],
+    });
+    view.current = v;
+    return () => { v.destroy(); view.current = null; };
+  }, []);
+  useEffect(() => () => dict?.cancel(), [dict]);
+
+  /// 改原文（粘贴、清空）：交给编辑器，onChange 会更新 text
+  const setSource = (next: (x: string) => string) => {
+    const v = view.current;
+    if (!v) return;
+    const cur = v.state.doc.toString();
+    const n = next(cur);
+    v.dispatch({ changes: { from: 0, to: cur.length, insert: n }, selection: { anchor: n.length } });
+  };
+  const append = (more: string) => setSource((x) => (x ? x + (/\s$/.test(x) ? "" : "\n") : "") + more);
+
+  /// 听写：从原文末尾开始（和笔记里的听写同一份）
+  const toggleDictation = async () => {
+    if (dict) { dict.stop(); return; }
+    const v = view.current;
+    if (!v) return;
+    const end = v.state.doc.length;
+    const sep = end && !/\s$/.test(v.state.doc.toString()) ? "\n" : "";
+    v.dispatch({ changes: sep ? { from: end, insert: sep } : undefined, selection: { anchor: end + sep.length } });
+    v.focus();
+    setError(null);
+    const d: Dictation = new Dictation(v, (msg) => setError(msg), () => setDict((cur) => (cur === d ? null : cur)));
+    try { await d.start(); } catch (e) { setError(errorText(e)); return; }
+    setDict(d);
+  };
   // 默认目标语言跟账号设置（iOS 翻译扩展里选的也存在这里）；在这页改过就用这里的
   useEffect(() => {
     API.config().then((c) => setSettingsTarget(c.config.settings.translateTarget ?? null)).catch(() => undefined);
@@ -39,11 +82,12 @@ export function TranslatePage({ menu }: { menu: ReactNode }) {
   const chooseTarget = (v: string) => { setTarget(v); localStorage.setItem(TARGET_KEY, v); };
 
   const run = async () => {
-    const source = doc?.text ?? text;
+    const source = text;
     if (!source.trim() || busy) return;
-    const document = !!doc || source.length > DOCUMENT_CHARS;
+    dict?.stop();
+    const document = source.length > DOCUMENT_CHARS;
     ac.current = new AbortController();
-    setBusy("translating");
+    setBusy(true);
     setError(null);
     setOut("");
     setProgress(null);
@@ -57,27 +101,19 @@ export function TranslatePage({ menu }: { menu: ReactNode }) {
     } catch (e) {
       if (!ac.current?.signal.aborted) setError(errorText(e));
     } finally {
-      setBusy(null);
+      setBusy(false);
       setProgress(null);
       ac.current = null;
     }
   };
 
-  /// 上传文档：服务器解析出文字（PDF、Word、Excel、PPT、文本，扫描件会 OCR），再整篇翻译
-  const openFile = async (f: File) => {
-    setBusy("reading");
-    setError(null);
+  /// 粘贴：剪贴板里的文字接在原文后面（浏览器不让读剪贴板时提示用 ⌘/Ctrl + V）
+  const paste = async () => {
     try {
-      const a = await API.attach(f, f.name);
-      if (!a.textKey) throw new Error(a.kind === "image" ? t("图片里没有识别出文字") : t("没有从文件里读出文字"));
-      const txt = await (await API.blob(a.textKey)).text();
-      if (!txt.trim()) throw new Error(t("没有从文件里读出文字"));
-      setDoc({ name: f.name, text: txt });
-      setOut("");
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(null);
+      const clip = await navigator.clipboard.readText();
+      if (clip) append(clip);
+    } catch {
+      setError(t("浏览器不让读剪贴板，请在输入框里按 ⌘/Ctrl + V 粘贴"));
     }
   };
 
@@ -87,13 +123,11 @@ export function TranslatePage({ menu }: { menu: ReactNode }) {
     setTimeout(() => setCopied(false), 1500);
   };
   const download = () => {
-    const base = doc ? t("{name}（译文）", { name: doc.name.replace(/\.[^.]+$/, "") }) : t("翻译（译文）");
-    saveBlob(new Blob([out], { type: "text/markdown;charset=utf-8" }), `${base}.md`);
+    saveBlob(new Blob([out], { type: "text/markdown;charset=utf-8" }), `${t("翻译（译文）")}.md`);
   };
 
-  const source = doc?.text ?? text;
-  const status = voiceStatus(voice)
-    ?? (busy === "reading" ? t("正在读取文件…") : progress ? t("正在翻译第 {i} / {n} 段…", { i: Math.min(progress[0] + 1, progress[1]), n: progress[1] }) : null);
+  runRef.current = () => void run();
+  const status = (progress ? t("正在翻译第 {i} / {n} 段…", { i: Math.min(progress[0] + 1, progress[1]), n: progress[1] }) : null);
 
   return (
     <>
@@ -101,7 +135,7 @@ export function TranslatePage({ menu }: { menu: ReactNode }) {
       <div className="page">
         <div className="page-inner wide">
           <h1 className="page-title">{t("翻译")}</h1>
-          <p className="page-sub">{t("输入、粘贴、说一段话，或上传文档（PDF、Word、Excel、PPT、文本）。用设置里的翻译模型，保留原文格式。")}</p>
+          <p className="page-sub">{t("输入、粘贴或说一段话。用设置里的翻译模型，保留原文格式。")}</p>
 
           <div className="tr-bar">
             <Languages size={16} strokeWidth={1.75} />
@@ -110,47 +144,30 @@ export function TranslatePage({ menu }: { menu: ReactNode }) {
               {TRANSLATE_LANGUAGES.map((l) => <option key={l.code} value={l.code}>{t(l.name)}</option>)}
             </select>
             <div className="spacer" />
-            {busy === "translating"
+            {busy
               ? <button className="btn" onClick={() => ac.current?.abort()}><Square size={12} fill="currentColor" />{t("停止")}</button>
-              : <button className="btn primary" disabled={!source.trim() || !!busy} onClick={() => void run()}>
+              : <button className="btn primary" disabled={!text.trim()} onClick={() => void run()}>
                   <ArrowRightLeft size={15} />{t("翻译")}
                 </button>}
           </div>
 
           <div className="tr-grid">
             <div className="tr-pane">
-              {doc ? (
-                <div className="tr-doc">
-                  <div className="tr-doc-head">
-                    <FileUp size={15} /><span className="n">{doc.name}</span>
-                    <span className="hint">{t("{n} 字", { n: doc.text.length.toLocaleString(locale) })}</span>
-                    <button className="icon-btn" onClick={() => { setDoc(null); setOut(""); }} aria-label={t("移除文档")}><X size={14} /></button>
-                  </div>
-                  <pre className="tr-doc-body">{doc.text.slice(0, 20_000)}{doc.text.length > 20_000 ? "\n…" : ""}</pre>
-                </div>
-              ) : (
-                <textarea
-                  className="tr-input" value={text} placeholder={t("要翻译的内容（⌘/Ctrl + Enter 翻译）")}
-                  onChange={(e) => setText(e.target.value)}
-                  onKeyDown={(e) => { if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) { e.preventDefault(); void run(); } }}
-                />
-              )}
+              <div ref={host} className="tr-input tr-editor note-editor" />
               <div className="tr-tools">
-                <button className="circle plain" disabled={!!busy} onClick={() => file.current?.click()} aria-label={t("上传文档")} title={t("上传文档")}>
-                  {busy === "reading" ? <Loader2 size={17} className="spin" /> : <FileUp size={17} />}
+                <button className="circle plain" disabled={busy} onClick={() => void paste()} aria-label={t("粘贴")} title={t("粘贴")}><ClipboardPaste size={17} /></button>
+                <button className={`circle plain${dict ? " recording" : ""}`} disabled={busy} onClick={() => void toggleDictation()}
+                  aria-label={dict ? t("结束听写") : t("听写")} title={dict ? t("结束听写") : t("听写")}>
+                  {dict ? <Square size={14} fill="currentColor" /> : <Mic size={17} />}
                 </button>
-                <input ref={file} type="file" hidden
-                  accept=".pdf,.docx,.xlsx,.pptx,.txt,.md,.csv,.json,.html,.htm,.xml,.srt,.vtt,image/*"
-                  onChange={(e) => { const f = e.target.files?.[0]; if (f) void openFile(f); e.target.value = ""; }} />
-                {!doc && <MicButton disabled={!!busy} onText={(t) => setText((x) => (x ? x + (/\s$/.test(x) ? "" : "\n") : "") + t)} onError={setError} onState={setVoice} />}
                 <div className="spacer" />
-                {(text || doc) && !busy && <button className="btn ghost sm" onClick={() => { setText(""); setDoc(null); setOut(""); setError(null); }}>{t("清空")}</button>}
+                {text && !busy && !dict && <button className="circle plain" onClick={() => { setSource(() => ""); setError(null); }} aria-label={t("清空原文")} title={t("清空原文")}><X size={17} /></button>}
               </div>
             </div>
 
             <div className="tr-pane out">
               <div className="tr-output">
-                {out ? <Markdown text={out} /> : <span className="hint">{busy === "translating" ? t("正在翻译…") : t("译文会显示在这里")}</span>}
+                {out ? <Markdown text={out} /> : <span className="hint">{busy ? t("正在翻译…") : t("译文会显示在这里")}</span>}
               </div>
               <div className="tr-tools">
                 <span className="hint">{status}</span>
@@ -158,6 +175,7 @@ export function TranslatePage({ menu }: { menu: ReactNode }) {
                 {out && !busy && <>
                   <button className="btn ghost sm" onClick={() => void copy()}>{copied ? <><Check size={13} />{t("已复制")}</> : <><Copy size={13} />{t("复制")}</>}</button>
                   <button className="btn ghost sm" onClick={download}><Download size={13} />{t("下载")}</button>
+                  <button className="circle plain" onClick={() => { setOut(""); setError(null); }} aria-label={t("清空译文")} title={t("清空译文")}><Eraser size={16} /></button>
                 </>}
               </div>
             </div>

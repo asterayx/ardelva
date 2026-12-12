@@ -1,6 +1,8 @@
 import SwiftUI
-import UniformTypeIdentifiers
 import QuickLook
+
+// 翻译页：原文可以输入、粘贴或者听写（不再上传文档：文档解析出来的文字格式不对，翻出来也乱），
+// 译文可以复制、分享、导出、清空。和网页的翻译页（server/web/ui/Translate.tsx）同样的几项。
 
 /// 翻译状态：流式显示译文，支持中途停止
 @MainActor
@@ -49,11 +51,12 @@ final class TranslateJob {
 
 struct TranslateView: View {
     @Environment(AppStore.self) private var store
+    @Environment(MemoryManager.self) private var memory
     @State private var input = ""
     @State private var job = TranslateJob()
-    @State private var document: Attachment?
-    @State private var importing = false
-    @State private var showImporter = false
+    @State private var speech = SpeechInput()
+    /// 听写开始时原文里已有的文字（听写的结果接在后面）
+    @State private var speechPrefix = ""
     @State private var previewURL: URL?
     @State private var exportError: String?
     @FocusState private var inputFocused: Bool
@@ -76,46 +79,38 @@ struct TranslateView: View {
             }
 
             Section {
-                if let doc = document {
-                    HStack {
-                        AttachmentThumb(attachment: doc, size: 56)
-                        VStack(alignment: .leading) {
-                            Text(doc.filename).lineLimit(1)
-                            Text(doc.summary ?? "").appFont(.caption).foregroundStyle(.secondary)
+                TextEditor(text: $input)
+                    .frame(minHeight: 120)
+                    .focused($inputFocused)
+                    .overlay(alignment: .topLeading) {
+                        if input.isEmpty {
+                            Text("输入、粘贴或听写要翻译的文字").foregroundStyle(.tertiary).padding(.top, 8).padding(.leading, 5)
+                                .allowsHitTesting(false)
                         }
-                        Spacer()
-                        Button("移除", role: .destructive) { clearDocument() }
                     }
-                } else {
-                    TextEditor(text: $input)
-                        .frame(minHeight: 120)
-                        .focused($inputFocused)
-                        .overlay(alignment: .topLeading) {
-                            if input.isEmpty {
-                                Text("输入或粘贴要翻译的文字").foregroundStyle(.tertiary).padding(.top, 8).padding(.leading, 5)
-                                    .allowsHitTesting(false)
-                            }
+                HStack(spacing: 18) {
+                    Button("粘贴", systemImage: "doc.on.clipboard") {
+                        if let s = UIPasteboard.general.string { input = input.isEmpty ? s : input + "\n" + s }
+                    }
+                    dictateButton
+                    Spacer()
+                    if !input.isEmpty {
+                        Button("清空原文", systemImage: "xmark.circle") {
+                            if speech.isRecording { speech.stop() }
+                            input = ""
+                            speech.transcript = ""
                         }
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(.secondary)
+                    }
                 }
-                HStack {
-                    if document == nil {
-                        Button("粘贴", systemImage: "doc.on.clipboard") {
-                            if let s = UIPasteboard.general.string { input = s }
-                        }
-                        .buttonStyle(.borderless)
-                        Spacer()
-                    }
-                    Button(importing ? LocalizedStringKey("解析中…") : LocalizedStringKey("翻译文档"), systemImage: "doc.badge.arrow.up") { showImporter = true }
-                        .buttonStyle(.borderless)
-                        .disabled(importing)
-                    if document != nil { Spacer() }
+                .buttonStyle(.borderless)
+                if speech.isRecording || speech.isTranscribing || speech.errorMessage != nil {
+                    Text(speech.errorMessage ?? (speech.isRecording ? String(localized: "正在听…") : String(localized: "识别中…")))
+                        .appFont(.caption).foregroundStyle(.secondary)
                 }
             } header: {
-                Text(document == nil ? LocalizedStringKey("原文") : LocalizedStringKey("原文档")).appFont(.footnote)
-            } footer: {
-                if document != nil {
-                    Text("支持 Word、Excel、PPT、PDF、图片和文本。长文档会分段翻译，译文可以导出为 Word / PDF。")
-                }
+                Text("原文").appFont(.footnote)
             }
 
             Section {
@@ -133,12 +128,12 @@ struct TranslateView: View {
                 } else {
                     Button {
                         inputFocused = false
-                        let text = document.flatMap(AttachmentStore.text) ?? input
-                        job.start(text, target: target, provider: store.translateProvider, document: document != nil)
+                        if speech.isRecording { speech.stop() }
+                        job.start(input, target: target, provider: store.translateProvider, document: false)
                     } label: {
                         Label("翻译", systemImage: "character.bubble").frame(maxWidth: .infinity)
                     }
-                    .disabled(document == nil && input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                 }
             }
 
@@ -162,6 +157,9 @@ struct TranslateView: View {
                         } label: {
                             Label("导出", systemImage: "arrow.down.doc")
                         }
+                        Spacer()
+                        Button("清空译文", systemImage: "trash") { job.output = ""; job.error = nil }
+                            .labelStyle(.iconOnly)
                     }
                     .appFont(.callout)
                     .padding(.top, 4)
@@ -170,36 +168,36 @@ struct TranslateView: View {
             }
         }
         .navigationTitle("翻译")
-        .fileImporter(isPresented: $showImporter,
-                      allowedContentTypes: [.pdf, .image, .text, .plainText, .rtf, .html, .commaSeparatedText,
-                                            .spreadsheet, .presentation] + AttachmentStore.officeTypes) { result in
-            guard case .success(let url) = result else { return }
-            importing = true
-            Task {
-                do {
-                    let a = try await AttachmentStore.importFile(url)
-                    clearDocument()
-                    document = a
-                } catch {
-                    exportError = error.localizedDescription
-                }
-                importing = false
-            }
+        .onChange(of: speech.transcript) {
+            if speech.isRecording || !speech.transcript.isEmpty { input = speechPrefix + speech.transcript }
         }
         .quickLookPreview($previewURL)
-        .onDisappear { store.save() }
+        .onDisappear { store.save(); if speech.isRecording { speech.stop() } }
     }
 
-    private func clearDocument() {
-        if let d = document { AttachmentStore.delete(d) }
-        document = nil
+    /// 听写：说的话接在原文后面（用设置里的语音识别服务，和对话输入框一样）
+    @ViewBuilder
+    private var dictateButton: some View {
+        if speech.isTranscribing {
+            ProgressView().controlSize(.small)
+        } else {
+            Button {
+                if !speech.isRecording {
+                    speechPrefix = input.isEmpty ? "" : input + (input.hasSuffix("\n") ? "" : "\n")
+                    speech.transcript = ""
+                }
+                speech.toggle(config: store.activeService(.speech), hints: memory.speechHints())
+            } label: {
+                Label(speech.isRecording ? LocalizedStringKey("停止语音输入") : LocalizedStringKey("听写"),
+                      systemImage: speech.isRecording ? "waveform" : "mic")
+                    .symbolEffect(.variableColor.iterative, isActive: speech.isRecording)
+            }
+            .tint(speech.isRecording ? .accentColor : nil)
+        }
     }
 
     private func export(_ f: ExportFormat) {
-        let base = document.map { doc -> String in
-            let name = (doc.filename as NSString).deletingPathExtension
-            return String(localized: "\(name) 译文")
-        } ?? String(localized: "译文")
+        let base = String(localized: "译文")
         do {
             let data = try Exporter.make(f, title: base, content: job.output)
             let file = try ExportStore.save(data, filename: "\(base).\(f.rawValue)")
