@@ -4,7 +4,9 @@ import { navigate } from "wouter/use-browser-location";
 import { api, auth, APIError } from "./api";
 import { t } from "./i18n";
 import type { ImportPlan, ImportPreview } from "../../src/tables/importPlan";
-import type { ChartResult, Column, FormulaSuggestion, QueryResult, RowOut, TableEmbedResult, TableMeta, TableView, ViewFilter, ViewSort } from "../../src/tables/types";
+import type { ChartResult, Column, FormulaSuggestion, QueryResult, RowLogEntry, RowOut, RowSuggestionView, TableEmbedResult, TableMeta, TableView, ViewFilter, ViewSort } from "../../src/tables/types";
+
+export type { RowLogEntry, RowSuggestionView, ChangeField, RowActor } from "../../src/tables/types";
 
 export type { Column, ColumnType, Choice, QueryResult, RowOut, TableMeta, TableView, ViewFilter, ViewSort, FilterOp, CellValue, LinkRef, TableEmbedResult, FormulaSuggestion, ChartResult } from "../../src/tables/types";
 export type { ImportPlan, ImportPreview } from "../../src/tables/importPlan";
@@ -48,7 +50,16 @@ async function upload<T>(path: string, file: File): Promise<T> {
 }
 
 export const Tables = {
-  list: () => api<{ tables: TableMeta[]; trash: TableMeta[]; seq: number }>("GET", "/tables"),
+  /// suggestions：各表待确认的记录建议条数
+  list: () => api<{ tables: TableMeta[]; trash: TableMeta[]; seq: number; suggestions?: Record<string, number> }>("GET", "/tables"),
+  /// 行的修改记录（新的在前）；row 只看这一行，before 翻页
+  history: (id: string, q: { row?: string | null; before?: number | null } = {}) =>
+    api<{ entries: RowLogEntry[]; more: boolean }>("GET", `/tables/${enc(id)}/history?${q.row ? `row=${enc(q.row)}&` : ""}${q.before ? `before=${q.before}` : ""}`),
+  restoreLog: (id: string, n: number) => api<{ ok: true; rowId: string }>("POST", `/tables/${enc(id)}/history/${n}/restore`),
+  /// 助理建议的记录
+  suggestions: (id: string) => api<{ suggestions: RowSuggestionView[] }>("GET", `/tables/${enc(id)}/suggestions`),
+  acceptSuggestion: (id: string, sid: string) => api<{ row: RowOut }>("POST", `/tables/${enc(id)}/suggestions/${enc(sid)}/accept`),
+  rejectSuggestion: (id: string, sid: string) => api<{ ok: boolean }>("POST", `/tables/${enc(id)}/suggestions/${enc(sid)}/reject`),
   /// 笔记里的 ```table 块
   embed: (source: string) => api<TableEmbedResult>("POST", "/tables/embed", { source }),
   /// ```chart 块：算好画图的数据

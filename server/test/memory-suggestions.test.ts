@@ -3,6 +3,7 @@
 // 运行：npx tsx --test test/memory-suggestions.test.ts
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { TablesService } from "../src/tables";
 import { MemoryService, notesBridge, type ClientOpResult, type NoteSuggestions, type SuggestionSummary } from "../src/memory";
 import { deriveSystem, extractSystem } from "../src/memory/prompts";
 import { NotesService } from "../src/notes/index";
@@ -32,6 +33,7 @@ function harness(opts: { config?: (c: UserConfig) => void } = {}) {
   const h = {
     svc: null as unknown as MemoryService, notes: null as unknown as NotesService, events, chat,
     extract: '{"operations":[]}',
+    tables: null as TablesService | null, inputs: [] as string[],
   };
   h.notes = new NotesService({
     sql, bucket: fakeBucket(), blobPrefix: () => "u/U/notes/", changed: () => {},
@@ -44,9 +46,9 @@ function harness(opts: { config?: (c: UserConfig) => void } = {}) {
   const bridge = notesBridge(h.notes, () => "Asia/Shanghai");
   h.svc = new MemoryService({
     sql, config: () => config, secret: async () => "",
-    complete: async (system, user) => (system === deriveSystem ? fakeDerive(user) : system === extractSystem ? h.extract : '{"operations":[]}'),
+    complete: async (system, user) => (system === deriveSystem ? fakeDerive(user) : system === extractSystem ? (h.inputs.push(user), h.extract) : '{"operations":[]}'),
     readText: async () => null, note: (_c, text) => { chat.push(text); }, changed: () => {}, timeZone: () => "Asia/Shanghai",
-    notes: () => bridge, wakeAt: () => {},
+    notes: () => bridge, wakeAt: () => {}, tables: () => h.tables,
     suggestionsChanged: (noteIds, summary) => { events.push({ noteIds, summary }); },
   });
   h.svc.init();
@@ -185,4 +187,29 @@ test("手机排队的页面修改建议（op = page）：进待确认，按 clie
   assert.match(d.notes.find({ id: n2.id })!.content!, /- 李经理负责售后（/);
   assert.doesNotMatch(d.notes.find({ id: n2.id })!.content!, /赵工/);
   assert.equal(d.svc.noteSuggestions(n2.id).suggestions.length, 1);
+});
+
+test("对话里该记进表格的事：提取时带上表格概况，结果成为待确认的记录建议；助理这一轮自己写过表格就不提", async () => {
+  const h = harness({ config: (c) => { c.settings.notifyMemoryInChat = true; } });
+  const tables = new TablesService({ sql: fakeSql(), changed: () => {}, timeZone: () => "Asia/Shanghai", note: () => null, findNote: () => null, searchNotes: () => [] });
+  tables.init();
+  const t = tables.createTable({ name: "开销", columns: [{ name: "事项", type: "text" }, { name: "金额", type: "number" }] });
+  h.tables = tables;
+  h.extract = JSON.stringify({ operations: [], rows: [{ table: "开销", action: "add", values: { 事项: "请客户吃饭", 金额: 320 }, reason: "用户说了一笔开销" }, { table: "开销", values: "不是对象" }] });
+  await h.svc.afterTurn("CONV", [msg("user", "中午请客户吃饭花了 320"), msg("assistant", "记下了")], "午饭");
+  assert.match(h.inputs.at(-1)!, /## 用户的表格\n- 表格「开销」/);
+  assert.equal(tables.query(t.id, {}).total, 0, "不直接写进表格");
+  const list = tables.suggestions(t.id);
+  assert.equal(list.length, 1);
+  assert.equal(list[0].source, "午饭");
+  assert.deepEqual(list[0].fields.map((f) => [f.name, f.value]), [["事项", "请客户吃饭"], ["金额", "320"]]);
+  assert.ok(h.chat.some((c) => c.includes("表格「开销」有新的记录建议")));
+
+  // 助理这一轮已经用工具写过表格：不给表格概况，模型说了也不收
+  h.extract = JSON.stringify({ operations: [], rows: [{ table: "开销", action: "add", values: { 事项: "打车", 金额: 45 } }] });
+  const reply = msg("assistant", "已经记进开销表");
+  reply.toolCalls = [{ id: "T1", name: "table_insert", arguments: "{}", result: "ok" }] as ChatMessage["toolCalls"];
+  await h.svc.afterTurn("CONV", [msg("user", "打车 45，帮我记到开销表"), reply], "打车");
+  assert.doesNotMatch(h.inputs.at(-1)!, /## 用户的表格/);
+  assert.equal(tables.suggestions(t.id).length, 1);
 });

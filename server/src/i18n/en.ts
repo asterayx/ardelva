@@ -527,6 +527,17 @@ const tables: Record<string, string> = {
   "Excel 文件里没有工作表": "The Excel file has no sheets",
   "这一列不是关联列": "This isn't a link column",
   "views 要是数组": "views must be an array",
+  "（已删除）": "(deleted)",
+  "（已删除的列）": "(deleted column)",
+  "已经恢复过了": "Already restored",
+  "这一行已经在表里了": "This row is already in the table",
+  "这一行已经不在了": "This row no longer exists",
+  "这些列已经不在了": "These columns no longer exist",
+  "这条修改记录不存在": "Change record not found",
+  "这一条已经恢复过了": "This change was already restored",
+  "这条建议不存在": "Suggestion not found",
+  "要改的那一行已经不在了": "The row to update no longer exists",
+  "表格{tables}有新的记录建议，打开表格确认后才会写入。": "New row suggestions for {tables}. Nothing is written until you confirm them in the table.",
 };
 
 export const en: Record<string, string> = { ...general, ...run, ...tasks, ...assist, ...attach, ...notes, ...meetings, ...calendar, ...mail, ...skills, ...memory, ...tables };

@@ -519,3 +519,143 @@ test("笔记里的 Markdown 表格转成表格：去掉行内标记、推断类�
   assert.equal(svc.fromMarkdown("水果", md).name, "水果 2");
   assert.throws(() => svc.fromMarkdown("x", "只是一段文字\n第二行"), /不是 Markdown 表格/);
 });
+
+test("修改记录：新增、修改、删除都记下来，各自能恢复；关联跟着回来；导入整张表不记", () => {
+  const { svc } = service();
+  const customers = svc.createTable({ name: "客户", columns: [{ name: "名称", type: "text" }, { name: "行业", type: "select" }] });
+  const orders = svc.createTable({ name: "订单", columns: [{ name: "订单号", type: "text" }, { name: "金额", type: "number" }] });
+  const rel = svc.addColumn(orders.id, { name: "客户", type: "relation", target: { table: "客户" }, single: true }).columns.find((c) => c.name === "客户")!;
+  const inv = svc.get(customers.id)!.columns.find((c) => c.id === rel.inverse)!;
+  const [c1] = svc.insertRows(customers.id, [{ 名称: "华东机械", 行业: "制造" }]);
+  const [a1] = svc.insertRows(orders.id, [{ 订单号: "A001", 金额: 50000, 客户: "华东机械" }], { by: "assistant" });
+
+  // 新增：记一条；客户那边因为关联跟着变的不另记
+  let h = svc.history(orders.id);
+  assert.equal(h.entries.length, 1);
+  assert.equal(h.entries[0].action, "add");
+  assert.equal(h.entries[0].actor, "assistant");
+  assert.equal(h.entries[0].title, "A001");
+  assert.deepEqual(h.entries[0].fields.map((f) => [f.name, f.value]), [["订单号", "A001"], ["金额", "50000"], ["客户", "华东机械"]]);
+  assert.equal(svc.history(customers.id).entries.length, 1, "客户表只有自己那次新增");
+
+  // 修改：只记变了的列，带改之前的值；没变的不记
+  svc.updateRow(orders.id, a1.id, { 金额: 80000 });
+  svc.updateRow(orders.id, a1.id, { 金额: 80000 });
+  h = svc.history(orders.id);
+  assert.equal(h.entries.length, 2);
+  assert.equal(h.entries[0].action, "update");
+  assert.equal(h.entries[0].actor, "user");
+  assert.deepEqual(h.entries[0].fields.map((f) => [f.name, f.old, f.value]), [["金额", "50000", "80000"]]);
+  // 恢复修改：改回去，原记录标成已恢复，恢复本身也记一条
+  svc.restoreLog(orders.id, h.entries[0].n);
+  assert.equal(svc.row(orders.id, a1.id)!.values[orders.columns[1].id], 50000);
+  h = svc.history(orders.id);
+  assert.equal(h.entries[0].actor, "restore");
+  assert.equal(h.entries[1].undone, true);
+  assert.throws(() => svc.restoreLog(orders.id, h.entries[1].n), /已经恢复过了/);
+
+  // 删除：整行的值都留着；恢复后 id 不变，关联两边都回来
+  svc.deleteRows(orders.id, [a1.id]);
+  assert.equal(svc.row(orders.id, a1.id), null);
+  assert.equal(svc.row(customers.id, c1.id)!.values[inv.id], undefined);
+  h = svc.history(orders.id);
+  assert.equal(h.entries[0].action, "delete");
+  assert.equal(h.entries[0].restorable, true);
+  svc.restoreLog(orders.id, h.entries[0].n);
+  const back = svc.row(orders.id, a1.id)!;
+  assert.equal(back.values[orders.columns[0].id], "A001");
+  assert.deepEqual(back.values[rel.id], [c1.id]);
+  assert.deepEqual(svc.row(customers.id, c1.id)!.values[inv.id], [a1.id]);
+  assert.equal(svc.query(orders.id, {}).total, 1);
+
+  // 只看一行的；翻页
+  assert.ok(svc.history(orders.id, { row: a1.id }).entries.every((e) => e.rowId === a1.id));
+  const page = svc.history(orders.id, { limit: 2 });
+  assert.equal(page.entries.length, 2);
+  assert.equal(page.more, true);
+  assert.ok(svc.history(orders.id, { limit: 2, before: page.entries[1].n }).entries[0].n < page.entries[1].n);
+
+  // 恢复新增 = 删掉那一行；行已经不在的修改不能恢复
+  const [a2] = svc.insertRows(orders.id, [{ 订单号: "A002", 金额: 1 }]);
+  svc.updateRow(orders.id, a2.id, { 金额: 2 });
+  const addLog = svc.history(orders.id, { row: a2.id }).entries.find((e) => e.action === "add")!;
+  svc.restoreLog(orders.id, addLog.n);
+  assert.equal(svc.row(orders.id, a2.id), null);
+  const upd = svc.history(orders.id, { row: a2.id }).entries.find((e) => e.action === "update")!;
+  assert.equal(upd.restorable, false);
+  assert.throws(() => svc.restoreLog(orders.id, upd.n), /这一行已经不在了/);
+  assert.throws(() => svc.restoreLog(orders.id, 99999), /不存在/);
+
+  // 列删了：记录还在，列名标成已删除
+  svc.deleteColumn(orders.id, orders.columns[1].id);
+  assert.ok(svc.history(orders.id).entries.some((e) => e.fields.some((f) => f.name === "（已删除的列）")));
+
+  // 导入整张新表不记（几千行的导入不该淹没记录）
+  const imp = svc.importNew("库存", [["名称", "数量"], ["甲", "1"], ["乙", "2"]]);
+  assert.equal(svc.history(imp.id).entries.length, 0);
+  // 往已有的表里追加：记成「导入文件」
+  svc.appendMatrix(imp.id, [["名称", "数量"], ["丙", "3"]]);
+  assert.deepEqual(svc.history(imp.id).entries.map((e) => [e.action, e.actor, e.title]), [["add", "import", "丙"]]);
+});
+
+test("记录建议：校验、去重、接受才写进表格、忽略、给提取用的表格概况", () => {
+  const { svc, events } = service();
+  const customers = svc.createTable({ name: "客户", columns: [{ name: "名称", type: "text" }, { name: "行业", type: "select", choices: [{ id: "x", name: "制造" }] }, { name: "预算", type: "number" }, { name: "翻倍", type: "formula", formula: "{预算}*2" }] });
+  const [c1] = svc.insertRows(customers.id, [{ 名称: "华东机械", 行业: "制造", 预算: 100 }]);
+
+  const ctx = svc.extractContext("今天和华东机械的王总聊了预算");
+  assert.match(ctx, /表格「客户」/);
+  assert.match(ctx, /行业（单选：制造）/);
+  assert.match(ctx, /对话里提到的已有记录/);
+  assert.match(ctx, /华东机械/);
+  assert.doesNotMatch(ctx, /翻倍/, "公式列不让填");
+  assert.doesNotMatch(svc.extractContext("随便聊聊"), /对话里提到的已有记录/);
+
+  events.length = 0;
+  const added = svc.suggestRows([
+    { table: "客户", action: "add", values: { 名称: "星河科技", 行业: "软件", 预算: "20万", 翻倍: 5, 没有的列: 1 }, reason: "新客户" },
+    { table: "客户", action: "update", row: "华东机械", values: { 预算: 300, 行业: "制造" }, reason: "预算涨了" },
+    { table: "客户", action: "update", row: "没有这家", values: { 预算: 1 } },
+    { table: "客户", action: "update", row: c1.id, values: { 预算: 100 } },
+    { table: "不存在的表", action: "add", values: { 名称: "x" } },
+  ], { source: "周会", conv: "CONV" });
+  assert.deepEqual(added, [{ id: customers.id, name: "客户" }]);
+  assert.ok(events.includes(customers.id));
+  assert.equal(svc.query(customers.id, {}).total, 1, "建议不直接写进表格");
+  assert.deepEqual(svc.suggestionCounts(), { [customers.id]: 2 });
+  let list = svc.suggestions(customers.id);
+  assert.equal(list.length, 2);
+  const add = list.find((s) => s.action === "add")!;
+  const upd = list.find((s) => s.action === "update")!;
+  assert.deepEqual(add.fields.map((f) => f.name), ["名称", "行业", "预算"]);
+  assert.equal(add.source, "周会");
+  assert.equal(upd.rowId, c1.id);
+  assert.equal(upd.rowTitle, "华东机械");
+  assert.deepEqual(upd.fields.map((f) => [f.name, f.old, f.value]), [["预算", "100", "300"]], "和现在一样的列不提");
+
+  // 同样的建议不重复；表里已经有的记录不再建议新增
+  assert.deepEqual(svc.suggestRows([
+    { table: "客户", action: "add", values: { 名称: "星河科技", 行业: "软件", 预算: "20万" } },
+    { table: "客户", action: "add", values: { 名称: "华东机械" } },
+  ], { source: "周会", conv: "CONV" }), []);
+
+  // 接受：写进表格，修改记录里是「接受建议」
+  const row = svc.acceptSuggestion(customers.id, add.id);
+  assert.equal(row.values[customers.columns[0].id], "星河科技");
+  assert.equal(row.values[customers.columns[2].id], 200000);
+  assert.equal(svc.history(customers.id).entries[0].actor, "suggestion");
+  svc.acceptSuggestion(customers.id, upd.id);
+  assert.equal(svc.row(customers.id, c1.id)!.values[customers.columns[2].id], 300);
+  assert.deepEqual(svc.suggestionCounts(), {});
+  assert.throws(() => svc.acceptSuggestion(customers.id, upd.id), /建议不存在/);
+
+  // 忽略；要改的行删了
+  svc.suggestRows([{ table: "客户", action: "update", row: "华东机械", values: { 预算: 500 } }, { table: "客户", action: "add", values: { 名称: "丙" } }], { source: "", conv: null });
+  list = svc.suggestions(customers.id);
+  svc.rejectSuggestion(customers.id, list.find((s) => s.action === "add")!.id);
+  svc.deleteRows(customers.id, [c1.id]);
+  list = svc.suggestions(customers.id);
+  assert.equal(list.length, 1);
+  assert.equal(list[0].missing, true);
+  assert.throws(() => svc.acceptSuggestion(customers.id, list[0].id), /已经不在了/);
+});

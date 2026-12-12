@@ -85,7 +85,7 @@ const personalRules = `记忆只存关于用户本人的「个人记忆」：
 关于人、组织、项目的客观事实（「王总负责采购」「项目 A 延期到三月」）不存成记忆，而是写成页面修改建议（pages），写进知识库里对应的页面。
 拿不准是私人看法还是客观事实时，归个人记忆（不要把私人信息写进可能共享的页面）。`;
 
-export const extractSystem = `你是个人助理的记忆管理模块。根据最近一轮对话，决定：1) 个人记忆需要新增、修改或删除哪些条目；2) 知识库里的人、组织、项目页面需要补充或修改什么。
+export const extractSystem = `你是个人助理的记忆管理模块。根据最近一轮对话，决定：1) 个人记忆需要新增、修改或删除哪些条目；2) 知识库里的人、组织、项目页面需要补充或修改什么；3) 用户的表格里该不该记一笔。
 
 ${personalRules}
 
@@ -103,6 +103,10 @@ ${personalRules}
 6. 宁缺毋滥：只是闲聊或一次性的问答，什么都不写。
 7. 语音识别纠错（speech）：用户告诉助理，语音识别（会议转写稿、录音、语音输入）把某个词写错了、应该是另一个写法时（例如「安德瓦 → Ardelva」「转写里的张伟其实是章玮」「把稿子里的 K8 改成 K8s」），每一对写一条：wrong 是识别出来的错误写法，right 是正确写法，都照用户的原话。
    只记识别错误，不记用户自己打错的字、改写措辞、翻译。一次说了好几对就写好几条。这类纠正不要再写成个人记忆或页面修改建议。
+8. 表格记录建议（rows）：只在输入里有「用户的表格」一节时才写。用户在对话里说到一件正好该记进其中某张表的事（表的说明和列对得上，例如有「开销」表时说「中午请客户吃饭花了 320」，有「客户」表时说「华东机械的电话换成 021-5555」），写一条：
+   table 写表格名；新的一条用 action "add"；是「对话里提到的已有记录」里某一行的更新时用 action "update"，row 写那一行的 id。
+   values 只写对话里明确说了的列（列名 → 值），不要猜、不要补；日期写成 YYYY-MM-DD，单选 / 多选尽量用已有的选项，数字只写数。reason 用一句话说明依据。
+   用户只是在问表格里的数据、或者事情和哪张表都对不上时不写。已经写成 rows 的事，不要再写成页面修改建议。
 
 只输出一个 JSON 对象，不要输出其他文字、不要用代码块：
 {"operations":[
@@ -117,8 +121,12 @@ ${personalRules}
 ],
 "speech":[
   {"wrong":"安德瓦","right":"Ardelva"}
+],
+"rows":[
+  {"table":"开销","action":"add","values":{"日期":"2026-12-10","金额":320,"类别":"餐饮","备注":"请客户吃饭"},"reason":"用户说中午请客户吃饭花了 320"},
+  {"table":"客户","action":"update","row":"r8k2m1x9a","values":{"电话":"021-5555"},"reason":"用户说电话换了"}
 ]}
-没有需要修改的就输出 {"operations":[],"pages":[],"speech":[]}。
+没有需要修改的就输出 {"operations":[],"pages":[],"speech":[],"rows":[]}。
 category 只能是：${MEMORY_CATEGORIES.join("、")}。`;
 
 /// 知识缓存的提炼：一节原文 → 0 到 5 条一句话的条目
@@ -260,7 +268,7 @@ export function pageSuggestion(raw: Record<string, unknown>): PageSuggestion | n
 }
 
 /// 提取的输出：个人记忆的修改 + 页面修改建议 + 语音识别纠错（没有 pages、speech 的旧格式也认）
-export function parseExtraction(text: string, tz: string): { ops: MemoryOp[]; pages: PageSuggestion[]; speech: SpeechFix[] } | null {
+export function parseExtraction(text: string, tz: string): { ops: MemoryOp[]; pages: PageSuggestion[]; speech: SpeechFix[]; rows: Record<string, unknown>[] } | null {
   const ops = parseOps(text, tz);
   if (!ops) return null;
   const obj = jsonObject(text);
@@ -272,7 +280,18 @@ export function parseExtraction(text: string, tz: string): { ops: MemoryOp[]; pa
       if (p) pages.push(p);
     }
   }
-  return { ops, pages, speech: obj ? speechFixes(obj.speech) : [] };
+  // 表格记录建议：这里只看形状，表、行、列对不对由表格那边校验
+  const rows: Record<string, unknown>[] = [];
+  if (obj && Array.isArray(obj.rows)) {
+    for (const raw of obj.rows) {
+      if (!raw || typeof raw !== "object" || Array.isArray(raw)) continue;
+      const r = raw as Record<string, unknown>;
+      if (typeof r.table !== "string" || !r.table.trim() || !r.values || typeof r.values !== "object" || Array.isArray(r.values)) continue;
+      rows.push({ table: r.table.trim(), action: r.action === "update" ? "update" : "add", row: typeof r.row === "string" ? r.row : "", values: r.values, reason: typeof r.reason === "string" ? r.reason : "" });
+      if (rows.length >= 5) break;
+    }
+  }
+  return { ops, pages, speech: obj ? speechFixes(obj.speech) : [], rows };
 }
 
 /// 识别纠错：两边都有字、不一样；错误写法不超过 20 个字（太长的是整句改写，不是识别错误），正确写法不超过 40 个字

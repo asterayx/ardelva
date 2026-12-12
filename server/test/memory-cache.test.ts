@@ -132,7 +132,7 @@ test("解析提取输出：个人记忆 + 页面修改建议，旧格式也认�
   assert.equal(p.pages.length, 2);
   assert.deepEqual(p.pages[0], { page: "华东机械", anchor: "联系人", action: "append", text: "- 王总离职了", newPage: null, reason: null });
   assert.equal(p.pages[1].newPage!.title, "李 雷");
-  assert.deepEqual(parseExtraction('{"operations":[]}', "UTC"), { ops: [], pages: [], speech: [] });
+  assert.deepEqual(parseExtraction('{"operations":[]}', "UTC"), { ops: [], pages: [], speech: [], rows: [] });
   assert.equal(expiresAt("2026-01-01", "UTC"), Date.parse("2026-01-02T00:00:00Z"));
   assert.equal(expiresAt("明天", "UTC"), null);
 });

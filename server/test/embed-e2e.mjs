@@ -243,11 +243,26 @@ await test("表格页：列表和表格内容都向 App 要（App 转给服务�
     views: [{ id: "v1", name: "全部", filters: [], sorts: [], hidden: [] }],
   };
   const asked = [];
+  let sug = [
+    { id: "s1", action: "add", rowId: null, rowTitle: "", missing: false, fields: [{ id: "c1", name: "名称", old: "", value: "丙公司" }, { id: "c2", name: "金额", old: "", value: "320" }], reason: "用户说新签了丙公司", source: "周会", ts: Date.now() - 60_000 },
+    { id: "s2", action: "update", rowId: "r1", rowTitle: "甲公司", missing: false, fields: [{ id: "c2", name: "金额", old: "100", value: "180" }], reason: "合同金额改了", source: "周会", ts: Date.now() - 60_000 },
+  ];
+  let logs = [
+    { n: 3, rowId: "r1", ts: Date.now() - 3_600_000, action: "update", actor: "assistant", title: "甲公司", fields: [{ id: "c2", name: "金额", old: "80", value: "100" }], undone: false, restorable: true },
+    { n: 2, rowId: "r9", ts: Date.now() - 7_200_000, action: "delete", actor: "user", title: "丁公司", fields: [{ id: "c1", name: "名称", old: "丁公司", value: "" }, { id: "c2", name: "金额", old: "40", value: "" }], undone: false, restorable: true },
+    { n: 1, rowId: "r1", ts: Date.now() - 86_400_000, action: "add", actor: "import", title: "甲公司", fields: [{ id: "c1", name: "名称", old: "", value: "甲公司" }], undone: false, restorable: true },
+  ];
+  const shot = async (page, name) => { if (process.env.EMBED_SHOTS) await page.screenshot({ path: `${process.env.EMBED_SHOTS}/${name}.png` }); };
   const e = await openEmbed(browser, server.origin, "tables", {
     viewport: { width: 1024, height: 768 },
     api: (method, path, body) => {
       asked.push(`${method} ${path.split("?")[0]}`);
-      if (method === "GET" && path === "/tables") return { body: { tables: [table], trash: [], seq: 1 } };
+      if (method === "GET" && path === "/tables") return { body: { tables: [table], trash: [], seq: 1, suggestions: sug.length ? { t1: sug.length } : {} } };
+      if (method === "GET" && path === "/tables/t1/suggestions") return { body: { suggestions: sug } };
+      if (method === "POST" && path === "/tables/t1/suggestions/s1/accept") { sug = sug.filter((x) => x.id !== "s1"); return { body: { row: {} } }; }
+      if (method === "POST" && path === "/tables/t1/suggestions/s2/reject") { sug = sug.filter((x) => x.id !== "s2"); return { body: { ok: true } }; }
+      if (method === "GET" && path.startsWith("/tables/t1/history")) return { body: { entries: logs, more: false } };
+      if (method === "POST" && path === "/tables/t1/history/3/restore") { logs = logs.map((l) => (l.n === 3 ? { ...l, undone: true, restorable: false } : l)); return { body: { ok: true, rowId: "r1" } }; }
       if (method === "GET" && path === "/tables/t1") return { body: table };
       if (method === "POST" && path === "/tables/t1/query") {
         const row = (id, c1, c2) => ({ id, rev: 1, seq: 1, created: 1, mtime: 1, values: { c1, c2 }, links: {} });
@@ -260,6 +275,25 @@ await test("表格页：列表和表格内容都向 App 要（App 转给服务�
   await e.call("go", "/tables/t1");
   await e.wait("api", (m) => m.path.startsWith("/tables/t1"));
   await e.page.waitForFunction(() => document.body.innerText.includes("甲公司") && document.body.innerText.includes("250"), null, { timeout: 10_000 });
+  // 助理的记录建议：显示在表格上方，接受 / 忽略后消失
+  await e.page.getByText("助理建议 2 条记录").waitFor();
+  assert.match(await e.page.locator(".dt-sug").innerText(), /丙公司[\s\S]*320[\s\S]*100[\s\S]*→[\s\S]*180/);
+  await shot(e.page, "suggestions");
+  await e.page.locator(".dt-sug-item").first().getByRole("button", { name: "接受" }).click();
+  await e.wait("api", (m) => m.path === "/tables/t1/suggestions/s1/accept");
+  await e.page.getByText("助理建议 1 条记录").waitFor();
+  await e.page.locator(".dt-sug-item").first().getByRole("button", { name: "忽略" }).click();
+  await e.page.locator(".dt-sug").waitFor({ state: "detached" });
+  // 修改记录：更多 → 修改记录；恢复一条
+  await e.page.getByRole("button", { name: "更多" }).click();
+  await e.page.getByText("修改记录", { exact: true }).click();
+  await e.page.locator(".dt-log-item").nth(2).waitFor();
+  assert.match(await e.page.locator(".dt-log-item").first().innerText(), /修改[\s\S]*甲公司[\s\S]*助理[\s\S]*80[\s\S]*→[\s\S]*100/);
+  assert.match(await e.page.locator(".dt-log-item").nth(1).innerText(), /删除[\s\S]*丁公司/);
+  await shot(e.page, "history");
+  await e.page.locator(".dt-log-item").first().getByRole("button", { name: "恢复" }).click();
+  await e.wait("api", (m) => m.path === "/tables/t1/history/3/restore");
+  await e.page.locator(".dt-log-item.undone").waitFor();
   assert.deepEqual(e.errors, []);
   await e.close();
 });
