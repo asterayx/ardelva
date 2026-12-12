@@ -2290,3 +2290,5 @@ button.dt-chip { cursor: pointer; }
   .starters { margin-top: 8px; }
   .starters button { flex-direction: row; padding: 9px 3px; }
 }
+/* 会议的实时字幕（设置里打开）：录音条下面单独一行，最近说的一两句 */
+.meeting-bar .rec-caption { flex-basis: 100%; order: 99; font-size: 13.5px; color: var(--ink-2); line-height: 1.5; padding: 4px 2px 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }

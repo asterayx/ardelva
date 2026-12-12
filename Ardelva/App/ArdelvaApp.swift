@@ -70,6 +70,8 @@ struct ArdelvaApp: App {
                     // 页面索引（子页面数、页面查询用）也趁空闲在后台读好，第一次打开笔记时就不用再读全库
                     await notes.warmPageIndex(NoteTemplates.settings(store.settings))
                 }
+                // 会议录音的实时字幕开关（设置里，各设备同步）
+                .onChange(of: store.settings.meetingLiveCaptions, initial: true) { _, v in MeetingRecorder.shared.liveCaptions = v == true }
                 // 登录后：拉记忆；旧版本「本机模式」的对话和记忆存成笔记（只做一次，见 LocalModeMigration）
                 .task(id: cloud.isSignedIn) {
                     guard cloud.isSignedIn else { return }

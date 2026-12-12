@@ -28,7 +28,7 @@ export function useNoteSettings(): [NoteSettings, (patch: Partial<NoteSettings>)
     return () => { listeners.delete(setS); };
   }, []);
   const save = async (patch: Partial<NoteSettings>) => {
-    const p: Record<string, string | number> = {};
+    const p: Record<string, string | number | boolean> = {};
     if (patch.templateFolder !== undefined) p.notesTemplateFolder = patch.templateFolder;
     if (patch.dailyFolder !== undefined) p.notesDailyFolder = patch.dailyFolder;
     if (patch.dailyFormat !== undefined) p.notesDailyFormat = patch.dailyFormat;
@@ -36,6 +36,7 @@ export function useNoteSettings(): [NoteSettings, (patch: Partial<NoteSettings>)
     if (patch.meetingFolder !== undefined) p.notesMeetingFolder = patch.meetingFolder;
     if (patch.audioRetention !== undefined) p.meetingAudioRetention = patch.audioRetention;
     if (patch.trashDays !== undefined) p.notesTrashDays = patch.trashDays;
+    if (patch.liveCaptions !== undefined) p.meetingLiveCaptions = patch.liveCaptions;
     const r = await API.configOps([{ op: "settings", patch: p }]);
     cached = noteSettings(r.config.settings);
     listeners.forEach((f) => f(cached!));
@@ -138,6 +139,7 @@ export function NoteSettingsModal({ onClose }: { onClose: () => void }) {
             <option value={-1}>{t("永久保留")}</option>
           </select>
         </label>
+        <label className="cal-check"><input type="checkbox" checked={form.liveCaptions} onChange={(e) => setForm({ ...form, liveCaptions: e.target.checked })} />{t("会议录音时显示实时字幕")}</label>
         <label>{t("回收站保留")}
           <select className="input" value={form.trashDays} onChange={(e) => setForm({ ...form, trashDays: Number(e.target.value) })}>
             <option value={7}>{t("{n} 天", { n: 7 })}</option>
@@ -148,6 +150,7 @@ export function NoteSettingsModal({ onClose }: { onClose: () => void }) {
         </label>
       </div>
       <p className="page-sub">{t("会议的转写稿放在「{path}」里。录音只用来转写，保留期过后自动删除；转写稿和笔记不受影响。", { path: `${form.meetingFolder || FOLDER_NAMES[form.lang ?? lang].meetings}/${localName("transcripts", form.lang ?? lang, existsIn(Object.values(useNotes.getState().notes).filter((n) => !n.deleted).map((n) => n.path)), form.meetingFolder || FOLDER_NAMES[form.lang ?? lang].meetings)}` })}</p>
+      <p className="page-sub">{t("实时字幕用实时语音识别边录边显示最近说的话，只是方便看，转写稿照旧以逐段识别为准；会多占用识别服务。")}</p>
       <p className="page-sub">{t("今天的日记：{path}", { path: preview })}</p>
       <p className="page-sub">{t("格式里可以用 YYYY（年）MM / M（月）DD / D（日）dddd（星期六）ddd（周六）WW（周数），方括号里的原样保留，例如 {example} 写成 {format}。用斜杠可以按年、月分文件夹。", { example: formatDate(t("YYYY/[第]WW[周]"), today()), format: t("YYYY/[第]WW[周]") })}</p>
     </Modal>

@@ -206,6 +206,7 @@ struct MeetingBar: View {
     private var mine: Bool { rec.isRecording(meeting.id) }
 
     var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
         HStack(spacing: 10) {
             if mine && rec.state == .recording {
                 Button { rec.stop() } label: { Label("停止", systemImage: "stop.fill") }
@@ -254,6 +255,13 @@ struct MeetingBar: View {
             if !isTranscript {
                 Button { enhance = EnhanceRequest(content: currentText()) } label: { Image(systemName: "sparkles") }
                     .accessibilityLabel("整理笔记")
+            }
+        }
+            // 实时字幕（设置里打开了才有）：最近说的一两句
+            if mine && rec.state == .recording && !rec.caption.isEmpty {
+                Text(rec.caption).appFont(.footnote).foregroundStyle(Theme.secondaryInk).lineLimit(2)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityLabel(String(localized: "实时字幕：\(rec.caption)"))
             }
         }
         .padding(.horizontal, 14).padding(.vertical, 8)

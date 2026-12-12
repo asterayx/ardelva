@@ -34,6 +34,8 @@ export interface NoteSettings {
   audioRetention: number;
   /// 删除的笔记在回收站里保留几天（-1 = 一直保留）
   trashDays: number;
+  /// 会议录音时显示实时字幕（默认关）
+  liveCaptions: boolean;
   /// 笔记内容的语言（账号的 language）：新写进笔记的默认内容、默认文件夹名用它
   lang: NoteLang;
 }
@@ -42,6 +44,7 @@ export interface NoteSettings {
 export function noteSettings(s: {
   notesTemplateFolder?: string | null; notesDailyFolder?: string | null; notesDailyFormat?: string | null; notesDailyTemplate?: string | null;
   notesMeetingFolder?: string | null; meetingAudioRetention?: number | null; notesTrashDays?: number | null; language?: string | null;
+  meetingLiveCaptions?: boolean | null;
 } | null | undefined): NoteSettings {
   const clean = (v: string | null | undefined, d: string) => (v ?? "").trim().replace(/^\/+|\/+$/g, "") || d;
   const lang = noteLang(s);
@@ -55,6 +58,7 @@ export function noteSettings(s: {
     lang,
     audioRetention: (AUDIO_RETENTION_CHOICES as readonly number[]).includes(Number(s?.meetingAudioRetention)) ? Number(s?.meetingAudioRetention) : 0,
     trashDays: (TRASH_DAYS_CHOICES as readonly number[]).includes(Number(s?.notesTrashDays)) ? Number(s?.notesTrashDays) : DEFAULT_TRASH_DAYS,
+    liveCaptions: s?.meetingLiveCaptions === true,
   };
 }
 

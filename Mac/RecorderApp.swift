@@ -4,7 +4,7 @@ import UserNotifications
 
 // Ardelva 录音助手（macOS 14.4+，菜单栏小工具）：给桌面版飞书、腾讯会议、Zoom、Teams 等开会时用。
 // 两路分开录：麦克风是「我」，电脑播放的声音（Core Audio 系统音频旁路）是「对方」，
-// 每 30 秒一段上传到服务器，转写进会议笔记的转写稿（和网页、iPhone 是同一场会议、同一套接口，见 server/PROTOCOL.md「会议笔记」）。
+// 在停顿处切段（15～30 秒）上传到服务器，转写进会议笔记的转写稿（和网页、iPhone 是同一场会议、同一套接口，见 server/PROTOCOL.md「会议笔记」）。
 // 只做录音和上传：会议笔记在网页或 iPhone 上看、整理。
 
 @main
