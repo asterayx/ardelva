@@ -113,7 +113,17 @@ final class JSCore: @unchecked Sendable {
         guard let context, let callFunction else { throw loadError ?? Failure.missingScript }
         let a = Self.jsString(name), b = Self.jsString(argsJSON)
         defer { JSStringRelease(a); JSStringRelease(b) }
-        var argv: [JSValueRef?] = [JSValueMakeString(context, a), JSValueMakeString(context, b)]
+        // 两个参数在交给引擎之前要先「保护」起来：垃圾回收只看得到栈上的值，看不到 Swift 数组（在堆上）里的。
+        // 不保护的话，建第二个字符串（参数 JSON 可能很大）时触发回收，就会把刚建好的方法名收走，
+        // 之后 ArdelvaCore.call 里的 hasOwnProperty(name) 读到的是已经释放的内存，App 崩溃
+        // （EXC_BAD_ACCESS，JSRopeString::resolveToBuffer）
+        guard let nameValue = JSValueMakeString(context, a) else { throw Failure.method(name, "no memory") }
+        JSValueProtect(context, nameValue)
+        defer { JSValueUnprotect(context, nameValue) }
+        guard let argsValue = JSValueMakeString(context, b) else { throw Failure.method(name, "no memory") }
+        JSValueProtect(context, argsValue)
+        defer { JSValueUnprotect(context, argsValue) }
+        var argv: [JSValueRef?] = [nameValue, argsValue]
         var exception: JSValueRef?
         let result = JSObjectCallAsFunction(context, callFunction, nil, argv.count, &argv, &exception)
         if let exception { throw Failure.method(name, Self.string(context, exception)) }
