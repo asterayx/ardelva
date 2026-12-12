@@ -31,7 +31,7 @@ export function TasksPage({ menu }: { menu: ReactNode }) {
   const [editing, setEditing] = useState<ScheduledTask | "new" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const confirm = useConfirm();
-  const load = useCallback(() => { API.tasks().then(setTasks).catch((e) => setError(errorText(e))); }, []);
+  const load = useCallback(() => { API.tasks().then(list => { setTasks(list); setError(null); }).catch((e) => setError(errorText(e))); }, []);
   useEffect(load, [load, version]);
   const act = async (f: () => Promise<unknown>) => { try { await f(); load(); } catch (e) { setError(errorText(e)); } };
 
@@ -39,16 +39,17 @@ export function TasksPage({ menu }: { menu: ReactNode }) {
     <>
       <TopBar menu={menu} title="" capsule={t("定时任务")} />
       <div className="page">
-        <div className="page-inner">
-          <div style={{ display: "flex", alignItems: "flex-end", gap: 12 }}>
+        <div className="page-inner task-list">
+          <div className="task-heading">
             <div style={{ flex: 1 }}>
               <h1 className="page-title">{t("定时任务")}</h1>
               <p className="page-sub">{t("到点后服务端自动把内容发给助理，结果追加在任务自己的对话里。也可以直接在对话里说「每天早上 8 点……」。")}</p>
             </div>
-            <button className="btn" style={{ marginBottom: 22 }} onClick={() => setEditing("new")}><Plus size={15} />{t("新建")}</button>
+            <button className="btn primary" onClick={() => setEditing("new")}><Plus size={15} />{t("新建")}</button>
           </div>
-          {error && <p className="error-text">{error}</p>}
+          {error && <p className="error-text" role="alert">{error} <button className="btn sm" onClick={load}>{t("重试")}</button></p>}
           <div className="list">
+            {!tasks && !error && <div className="empty" role="status">{t("正在加载…")}</div>}
             {tasks && tasks.length === 0 && <div className="empty">{t("还没有定时任务")}</div>}
             {tasks?.map((task) => (
               <div className="row" key={task.id}>
@@ -71,7 +72,7 @@ export function TasksPage({ menu }: { menu: ReactNode }) {
                     if (await confirm.ask(t("删除「{title}」？", { title: task.title }), { body: t("任务的对话会保留。"), confirm: t("删除"), danger: true })) act(() => API.deleteTask(task.id));
                   }}><Trash2 size={15} /></button>
                   <span style={{ width: 6 }} />
-                  <Toggle checked={task.enabled} onChange={(v) => act(() => API.updateTask(task.id, { enabled: v }))} />
+                  <Toggle label={task.title} checked={task.enabled} onChange={(v) => act(() => API.updateTask(task.id, { enabled: v }))} />
                 </div>
               </div>
             ))}
@@ -105,52 +106,63 @@ function TaskEditor({ task, onClose, onSaved }: { task: ScheduledTask | null; on
       case "once": return { type, at: new Date(at).getTime() };
       case "daily": return { type, time, weekdays: weekdays.length === 7 ? null : [...weekdays].sort() };
       case "monthly": return { type, day, time };
-      case "interval": return { type, minutes: Math.max(30, minutes) };
+      case "interval": return { type, minutes };
     }
   };
+  const valid = type === "daily" ? !!time && weekdays.length > 0
+    : type === "monthly" ? !!time && Number.isInteger(day) && day >= 1 && day <= 31
+    : type === "interval" ? Number.isInteger(minutes) && minutes >= 30
+    : new Date(at).getTime() > Date.now();
+  const [busy, setBusy] = useState(false);
   const save = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
     try {
       if (task) await API.updateTask(task.id, { title, prompt, notify, schedule: schedule() });
       else await API.createTask({ title, prompt, notify, enabled: true, schedule: schedule() });
       onSaved();
-    } catch (e) { setError(errorText(e)); }
+    } catch (e) { setError(errorText(e)); setBusy(false); }
   };
 
   return (
     <Modal title={task ? t("编辑定时任务") : t("新建定时任务")} onClose={onClose} actions={<>
       <button className="btn ghost" onClick={onClose}>{t("取消")}</button>
-      <button className="btn primary" disabled={!title.trim() || !prompt.trim() || (type === "daily" && !weekdays.length)} onClick={save}>{t("保存")}</button>
+      <button className="btn primary" disabled={busy || !title.trim() || !prompt.trim() || !valid} onClick={save}>{busy ? t("正在保存…") : t("保存")}</button>
     </>}>
-      <label className="field"><span>{t("名称")}</span><input className="input" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t("早间新闻")} /></label>
-      <label className="field"><span>{t("每次发给助理的内容")}</span><textarea className="textarea" value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder={t("汇总今天的科技新闻，三条以内")} /></label>
-      <div className="field"><span>{t("时间")}</span>
-        <div className="segmented" style={{ justifySelf: "start" }}>
-          {([["daily", t("每天/每周")], ["monthly", t("每月")], ["interval", t("间隔")], ["once", t("一次")]] as const).map(([k, l]) =>
-            <button key={k} type="button" className={type === k ? "on" : ""} onClick={() => setType(k)}>{l}</button>)}
+      <div className="modal-scroll">
+        <label className="field"><span>{t("名称")}</span><input className="input" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} placeholder={t("早间新闻")} /></label>
+        <label className="field"><span>{t("每次发给助理的内容")}</span><textarea className="textarea" value={prompt} onChange={(e) => setPrompt(e.target.value)} placeholder={t("汇总今天的科技新闻，三条以内")} /></label>
+        <div className="field"><span>{t("时间")}</span>
+          <div className="segmented schedule-choice">
+            {([["daily", t("每天/每周")], ["monthly", t("每月")], ["interval", t("间隔")], ["once", t("一次")]] as const).map(([k, l]) =>
+              <button key={k} type="button" aria-pressed={type === k} className={type === k ? "on" : ""} onClick={() => setType(k)}>{l}</button>)}
+          </div>
         </div>
+        {(type === "daily" || type === "monthly") && (
+          <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 14, flexWrap: "wrap" }}>
+            {type === "monthly" && tx("{input} 日", { input: <input className="input" type="number" min={1} max={31} value={day} onChange={(e) => setDay(Number(e.target.value))} style={{ width: 80 }} /> })}
+            <input className="input" type="time" aria-label={t("时间")} value={time} onChange={(e) => setTime(e.target.value)} style={{ width: 130 }} />
+            {type === "daily" && (
+              <div className="segmented schedule-days">
+                {WEEK.map((w, i) => (
+                  <button key={w} type="button" aria-pressed={weekdays.includes(i + 1)} className={weekdays.includes(i + 1) ? "on" : ""}
+                    onClick={() => setWeekdays(weekdays.includes(i + 1) ? weekdays.filter((x) => x !== i + 1) : [...weekdays, i + 1])}>{w}</button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+        {type === "interval" && (
+          <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 14 }}>
+            {tx("每 {input} 分钟（最少 30）", { input: <input className="input" type="number" min={30} step={1} value={minutes} onChange={(e) => setMinutes(Number(e.target.value))} style={{ width: 100 }} /> })}
+          </div>
+        )}
+        {type === "once" && <input className="input" type="datetime-local" aria-label={t("时间")} value={at} onChange={(e) => setAt(e.target.value)} style={{ width: 240, marginBottom: 14 }} />}
+        {!valid && <p className="error-text" role="alert">{t("请检查执行日期、时间或间隔，一次性任务需设在未来。")}</p>}
+        <div style={{ display: "flex", alignItems: "center", gap: 10 }}><Toggle label={t("完成后推送到手机")} checked={notify} onChange={setNotify} /><span>{t("完成后推送到手机")}</span></div>
+        {error && <p role="alert" className="error-text">{error}</p>}
       </div>
-      {(type === "daily" || type === "monthly") && (
-        <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 14, flexWrap: "wrap" }}>
-          {type === "monthly" && tx("{input} 日", { input: <input className="input" type="number" min={1} max={31} value={day} onChange={(e) => setDay(Number(e.target.value))} style={{ width: 80 }} /> })}
-          <input className="input" type="time" value={time} onChange={(e) => setTime(e.target.value)} style={{ width: 130 }} />
-          {type === "daily" && (
-            <div className="segmented">
-              {WEEK.map((w, i) => (
-                <button key={w} type="button" className={weekdays.includes(i + 1) ? "on" : ""}
-                  onClick={() => setWeekdays(weekdays.includes(i + 1) ? weekdays.filter((x) => x !== i + 1) : [...weekdays, i + 1])}>{w}</button>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-      {type === "interval" && (
-        <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 14 }}>
-          {tx("每 {input} 分钟（最少 30）", { input: <input className="input" type="number" min={30} step={30} value={minutes} onChange={(e) => setMinutes(Number(e.target.value))} style={{ width: 100 }} /> })}
-        </div>
-      )}
-      {type === "once" && <input className="input" type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} style={{ width: 240, marginBottom: 14 }} />}
-      <div style={{ display: "flex", alignItems: "center", gap: 10 }}><Toggle checked={notify} onChange={setNotify} /><span>{t("完成后推送到手机")}</span></div>
-      {error && <p className="error-text">{error}</p>}
     </Modal>
   );
 }

@@ -163,11 +163,11 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
             </div>
           )}
 
-          <div className="tabs">
-            <button className={tab === "personal" ? "on" : ""} onClick={() => setTab("personal")}>{t("关于你")}{state ? ` ${personal.length}` : ""}</button>
-            <button className={tab === "knowledge" ? "on" : ""} onClick={() => setTab("knowledge")}>{t("工作知识")}{state ? ` ${knowledge.length}` : ""}</button>
-            <button className={tab === "speech" ? "on" : ""} onClick={() => setTab("speech")}>{t("语音纠错")}{state?.speechFixes ? ` ${state.speechFixes.length}` : ""}</button>
-            <button className={tab === "log" ? "on" : ""} onClick={() => setTab("log")}>{t("修改记录")}</button>
+          <div className="tabs memory-tabs">
+            <button aria-pressed={tab === "personal"} className={tab === "personal" ? "on" : ""} onClick={() => setTab("personal")}>{t("关于你")}{state ? ` ${personal.length}` : ""}</button>
+            <button aria-pressed={tab === "knowledge"} className={tab === "knowledge" ? "on" : ""} onClick={() => setTab("knowledge")}>{t("工作知识")}{state ? ` ${knowledge.length}` : ""}</button>
+            <button aria-pressed={tab === "speech"} className={tab === "speech" ? "on" : ""} onClick={() => setTab("speech")}>{t("语音纠错")}{state?.speechFixes ? ` ${state.speechFixes.length}` : ""}</button>
+            <button aria-pressed={tab === "log"} className={tab === "log" ? "on" : ""} onClick={() => setTab("log")}>{t("修改记录")}</button>
           </div>
 
           {tab === "personal" && state && (
@@ -466,18 +466,22 @@ function MemoryEditor({ item, onClose, onSaved }: { item: Partial<MemoryItem>; o
   const [expires, setExpires] = useState(item.expires != null ? dateInput(item.expires) : "");
   const [error, setError] = useState<string | null>(null);
   const showExpires = category === RECENT || item.expires != null;
+  const [busy, setBusy] = useState(false);
   const save = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
     try {
       const exp = showExpires && expires ? expires : null;
       if (item.id) await api("PATCH", `/memory/${item.id}`, { content, category, core, ...(exp !== (item.expires != null ? dateInput(item.expires) : null) ? { expires: exp } : {}) });
       else await api("POST", "/memory", { content, category, core, expires: exp });
       onSaved();
-    } catch (e) { setError(errorText(e)); }
+    } catch (e) { setError(errorText(e)); setBusy(false); }
   };
   return (
     <Modal title={item.id ? t("编辑记忆") : t("添加记忆")} onClose={onClose} actions={<>
       <button className="btn ghost" onClick={onClose}>{t("取消")}</button>
-      <button className="btn primary" disabled={!content.trim()} onClick={save}>{t("保存")}</button>
+      <button className="btn primary" disabled={busy || !content.trim()} onClick={save}>{busy ? t("正在保存…") : t("保存")}</button>
     </>}>
       <label className="field"><span>{t("内容")}</span><textarea className="textarea" autoFocus value={content} onChange={(e) => setContent(e.target.value)} /></label>
       <label className="field"><span>{t("类别")}</span>
@@ -490,8 +494,8 @@ function MemoryEditor({ item, onClose, onSaved }: { item: Partial<MemoryItem>; o
           <input className="input" type="date" value={expires} onChange={(e) => setExpires(e.target.value)} />
         </label>
       )}
-      <div style={{ display: "flex", alignItems: "center", gap: 10 }}><Toggle checked={core} onChange={setCore} /><span>{t("核心资料（每次对话都带上，最多 20 条）")}</span></div>
-      {error && <p className="error-text">{error}</p>}
+      <div style={{ display: "flex", alignItems: "center", gap: 10 }}><Toggle label={t("核心资料")} checked={core} onChange={setCore} /><span>{t("核心资料（每次对话都带上，最多 20 条）")}</span></div>
+      {error && <p role="alert" className="error-text">{error}</p>}
     </Modal>
   );
 }

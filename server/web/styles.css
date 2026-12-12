@@ -120,9 +120,9 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
 .mobile-only, .icon-btn.mobile-only { display: none; }
 
 @media (max-width: 820px) {
-  .sidebar { position: fixed; inset: 0 auto 0 0; z-index: 40; width: min(var(--sidebar-w, 272px), 86vw); transform: translateX(-100%); transition: transform 0.22s ease; box-shadow: var(--shadow); }
+  .sidebar { position: fixed; inset: 0 auto 0 0; z-index: 40; width: min(var(--sidebar-w, 272px), 86vw); transform: translateX(-100%); visibility: hidden; transition: transform 0.22s ease, visibility 0s linear 0.22s; box-shadow: var(--shadow); }
   .sidebar-resize { display: none; }
-  .sidebar.open { transform: none; }
+  .sidebar.open { transform: none; visibility: visible; transition-delay: 0s; }
   .scrim { position: fixed; inset: 0; background: rgba(0, 0, 0, 0.25); z-index: 39; }
   .mobile-only, .icon-btn.mobile-only { display: inline-flex; }
 }
@@ -2299,3 +2299,41 @@ button.dt-chip { cursor: pointer; }
   font-size: 13px; cursor: pointer;
 }
 .more-rows:hover { background: var(--action-bg); border-color: var(--action); }
+
+/* 密集操作和窄屏弹窗 */
+.task-heading { display: flex; gap: 18px; align-items: center; margin-bottom: 20px; }
+.task-heading .page-sub { margin: 0; }
+.task-heading > button { flex: none; }
+.task-list .row-actions:focus-within { opacity: 1; }
+.switch input:focus-visible + span { outline: 2px solid var(--action); outline-offset: 3px; }
+.modal-scrim { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+.modal { overscroll-behavior: contain; }
+.modal .field { min-width: 0; grid-template-columns: minmax(0, 1fr); }
+.modal .error-text { overflow-wrap: anywhere; }
+.schedule-days, .schedule-choice { max-width: 100%; flex-wrap: wrap; }
+.schedule-days button, .schedule-choice button { flex: 1; min-height: 32px; }
+.memory-tabs { flex-wrap: wrap; row-gap: 0; }
+@media (max-width: 600px) {
+  .task-heading { flex-direction: column; align-items: stretch; gap: 12px; margin-bottom: 16px; }
+  .task-heading > button { min-height: 42px; justify-content: center; }
+  .task-list .row { flex-direction: column; align-items: stretch; gap: 4px; }
+  .task-list .row-actions { opacity: 1; gap: 6px; }
+  .task-list .row-actions .icon-btn { width: 42px; height: 42px; }
+  .task-list .switch { margin-left: auto; }
+  .memory-tabs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px; border: 0; }
+  .memory-tabs button { min-height: 42px; border: 1px solid var(--hairline); border-radius: 10px; margin: 0; background: var(--card); }
+  .memory-tabs button.on { background: var(--action-bg); border-color: var(--action); color: var(--action); }
+  .modal-scrim { padding: 12px; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+  .modal { max-height: 100%; padding: 18px 16px 16px; }
+  .modal .modal-scroll { margin-inline: -16px; padding-inline: 16px; }
+  .modal .input, .modal .textarea, .modal .select { font-size: 16px; max-width: 100%; }
+  .modal-actions { flex-wrap: wrap; }
+  .modal-actions .btn { min-height: 42px; }
+  .schedule-choice { display: grid; grid-template-columns: 1fr 1fr; width: 100%; }
+  .schedule-days { width: 100%; }
+  .schedule-days button, .schedule-choice button { padding-inline: 2px; min-height: 38px; }
+  .home-tree .tree-row { min-height: 44px; }
+  .home-tree .row-menu .icon-btn { width: 40px; height: 40px; }
+}
+
+.tree-row:focus-visible { outline: 2px solid var(--action); outline-offset: -2px; }

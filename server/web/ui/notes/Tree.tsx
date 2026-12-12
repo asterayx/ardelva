@@ -16,7 +16,7 @@ import { pinMenuItem, usePins } from "../../lib/pins";
 import { SuggestionsAPI, useSuggestions } from "../../lib/suggestions";
 import { useNewPageRequest } from "../../lib/newPage";
 import { useSidebar } from "../../lib/sidebar";
-import { Modal, errorText, useConfirm } from "../common";
+import { Modal, errorText, useConfirm, useEscape } from "../common";
 import { MoveToDialog } from "./MoveTo";
 import { NoteIcon, NoteIconPicker } from "./NoteIcon";
 import { TrashModal } from "./Trash";
@@ -417,10 +417,23 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
   const active = !node.dir && node.note!.id === p.activeId;
   // 打开的笔记滚到看得见的地方
   useEffect(() => { if (active) rowRef.current?.scrollIntoView({ block: "nearest" }); }, [active]);
+  const keyboard = {
+    tabIndex: 0, role: "button", "aria-label": node.name,
+    onKeyDown: (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.target !== e.currentTarget) return;
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        e.currentTarget.click();
+      } else if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+        e.preventDefault();
+        setMenu(true);
+      }
+    },
+  };
   if (node.dir) {
     return (
       <div>
-        <div ref={rowRef} className={`tree-row dir ${isOpen ? "open" : ""} ${over ? "drop" : ""}`} style={pad} draggable aria-expanded={isOpen}
+        <div ref={rowRef} {...keyboard} className={`tree-row dir ${isOpen ? "open" : ""} ${over ? "drop" : ""}`} style={pad} draggable aria-expanded={isOpen}
           onDragStart={(e) => e.dataTransfer.setData("application/x-note", `dir:${node.path}`)}
           onDragOver={(e) => { e.preventDefault(); setOver(true); }} onDragLeave={() => setOver(false)}
           onDrop={(e) => { setOver(false); onDropTo(e, node.path, p.notes, treeActions.move); }}
@@ -455,7 +468,7 @@ function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => 
   const pinned = usePins.getState().isPinned({ kind: "note", id: n.id });
   const Icon = n.kind === "md" ? FileText : /\.(png|jpe?g|gif|webp|svg|heic)$/i.test(n.path) ? ImageIcon : Paperclip;
   return (
-    <div ref={rowRef} className={`tree-row ${active ? "active" : ""}`} style={pad} draggable
+    <div ref={rowRef} {...keyboard} className={`tree-row ${active ? "active" : ""}`} style={pad} draggable
       onDragStart={(e) => e.dataTransfer.setData("application/x-note", n.id)}
       onContextMenu={(e) => { e.preventDefault(); setMenu(true); }}
       onClick={() => p.onOpen(n)}>
@@ -528,16 +541,23 @@ export function RowMenu({ items, label, icon, ...ctl }: {
   // 文件树的一行右键时由外面打开
   const open = ctl.open ?? own, setOpen = ctl.setOpen ?? setOwn;
   const ref = useRef<HTMLDivElement>(null);
+  useEscape(() => { setOpen(false); ref.current?.querySelector("button")?.focus(); }, open);
   useEffect(() => {
     if (!open) return;
+    ref.current?.querySelector<HTMLButtonElement>(".pop-menu button:enabled")?.focus({ preventScroll: true });
     const close = (e: PointerEvent) => !ref.current?.contains(e.target as Node) && setOpen(false);
+    const away = (e: FocusEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
     window.addEventListener("pointerdown", close);
-    return () => window.removeEventListener("pointerdown", close);
+    window.addEventListener("focusin", away);
+    return () => {
+      window.removeEventListener("pointerdown", close);
+      window.removeEventListener("focusin", away);
+    };
   }, [open]);
   const Icon = icon ?? MoreHorizontal;
   return (
     <div className="row-menu" ref={ref} onClick={(e) => e.stopPropagation()}>
-      <button className="icon-btn sm" onClick={() => setOpen(!open)} aria-label={label ?? t("更多")} title={label}><Icon size={14} /></button>
+      <button className="icon-btn sm" aria-expanded={open} onClick={() => setOpen(!open)} aria-label={label ?? t("更多")} title={label}><Icon size={14} /></button>
       {open && (
         <div className="pop-menu">
           {items.map((it) => (

@@ -50,7 +50,7 @@ export function TaskRow({ t, today, onOpen, showPath = true, selected, onSelect 
       onDragStart={(e) => { e.dataTransfer.setData(TASK_MIME, JSON.stringify({ noteId: t.noteId, line: t.line, text: plainTask(t.text) })); e.dataTransfer.setData("text/plain", plainTask(t.text)); e.dataTransfer.effectAllowed = "copy"; }}
       onMouseDown={() => onSelect?.()}
       onContextMenu={(e) => menu.open(e, items(e.currentTarget))}>
-      <input type="checkbox" className="cm-task" checked={t.done} onChange={() => { setErr(null); void toggleTask(t, toast).catch(fail); }} />
+      <input type="checkbox" className="cm-task" aria-label={plainTask(t.text)} checked={t.done} onChange={() => { setErr(null); void toggleTask(t, toast).catch(fail); }} />
       <div className="todo-main" onClick={() => onOpen?.(t)} role={onOpen ? "button" : undefined}>
         <span className="todo-text">{t.priority && <span className="todo-prio">{PRIORITY_SIGN[t.priority]}</span>}<TaskText text={t.text} /></span>
         <span className="todo-meta">

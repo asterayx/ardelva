@@ -255,6 +255,7 @@ export const insights: Record<string, string> = {
   "删除「{title}」？": "Delete “{title}”?",
   "任务的对话会保留。": "The task's chat will be kept.",
   "编辑定时任务": "Edit scheduled task",
+  "请检查执行日期、时间或间隔，一次性任务需设在未来。": "Check the date, time or interval. One-time tasks must be in the future.",
   "新建定时任务": "New scheduled task",
   "名称": "Name",
   "早间新闻": "Morning news",

@@ -150,20 +150,24 @@ function NewTableDialog({ onClose, onCreated }: { onClose: () => void; onCreated
   const [name, setName] = useState("");
   const [desc, setDesc] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
   const save = async () => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
     try {
       onCreated(await Tables.create({ name: name.trim(), description: desc.trim(), columns: [{ name: t("名称"), type: "text" }] }));
-    } catch (e) { setError(errorText(e)); }
+    } catch (e) { setError(errorText(e)); setBusy(false); }
   };
   return (
     <Modal title={t("新建表格")} onClose={onClose} actions={<>
       <button className="btn ghost" onClick={onClose}>{t("取消")}</button>
-      <button className="btn primary" disabled={!name.trim()} onClick={save}>{t("新建")}</button>
+      <button className="btn primary" disabled={busy || !name.trim()} onClick={save}>{busy ? t("正在保存…") : t("新建")}</button>
     </>}>
       <label className="field"><span>{t("名称")}</span><input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} placeholder={t("客户")}
-        onKeyDown={(e) => { if (e.key === "Enter" && name.trim()) void save(); }} /></label>
+        onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && name.trim()) void save(); }} /></label>
       <label className="field"><span>{t("说明（可选，助理据此判断该查哪张表）")}</span><textarea className="textarea" rows={2} value={desc} onChange={(e) => setDesc(e.target.value)} placeholder={t("合作过和在谈的客户")} /></label>
-      {error && <p className="error-text">{error}</p>}
+      {error && <p role="alert" className="error-text">{error}</p>}
     </Modal>
   );
 }
