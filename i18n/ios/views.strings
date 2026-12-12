@@ -22,7 +22,15 @@
 "最近 7 天" = "Previous 7 days";
 "正在运行" = "Running";
 "有新回复" = "New reply";
-"说的每句话都会带上时间记进今天的手帐（%@），问题和要办的事交给助理。" = "Everything you say is time-stamped into today's journal (%@); questions and to-dos go to the assistant.";
+"对话会记入%@的「随心聊」。" = "Messages are saved to Quick chat in %@.";
+"提炼要点" = "Summarize";
+"安排今天" = "Plan my day";
+"润色文字" = "Polish writing";
+"请总结以下材料，列出关键结论和需要确认的问题。" = "Summarize the following material and list key conclusions and open questions.";
+"帮我整理今天的任务，按优先级列出时间安排。" = "Help me organize today's tasks into a schedule by priority.";
+"请保留原意，把下面这段话改得更简洁自然。" = "Make the following text concise and natural while preserving its meaning.";
+"查看更早的消息" = "Show earlier messages";
+"回到最新消息" = "Jump to latest message";
 "问点什么，或者记一笔…" = "Ask something, or jot something down…";
 "打开今天的手帐" = "Open today's journal";
 "没能记进手帐：%@" = "Couldn't save to the journal: %@";

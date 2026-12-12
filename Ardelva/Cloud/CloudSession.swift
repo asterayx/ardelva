@@ -611,7 +611,9 @@ final class CloudSession {
             }
             guard let i = store.conversations.firstIndex(where: { $0.id == id }) else { return }
             let old = store.conversations[i].messages
-            var merged = d.messages.map { m in m.toLocal(existing: old.first { $0.id == m.id }) }
+            // 按 id 保留本机附件，避免长对话的每条消息都从头扫描旧记录。
+            let indices = Dictionary(old.indices.map { (old[$0].id, $0) }, uniquingKeysWith: { first, _ in first })
+            var merged = d.messages.map { m in m.toLocal(existing: indices[m.id].map { old[$0] }) }
             // 拉取期间通过 WebSocket 收到的更新的消息（或者还没发出去的用户消息）保留下来
             let serverIDs = Set(merged.map(\.id))
             for (mid, h) in queuedHints where h.convID == id && serverIDs.contains(mid) { queuedHints[mid] = nil }

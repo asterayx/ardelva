@@ -58,6 +58,7 @@ struct ChatView: View {
     /// 实时语音对话（全屏）
     @State private var showVoice = false
     @FocusState private var inputFocused: Bool
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     private var conversation: Conversation? { store.conversation(conversationID) }
     private var isRunningHere: Bool { runner.isBusy(in: conversationID) }
@@ -69,44 +70,13 @@ struct ChatView: View {
     private var canSend: Bool {
         runner.canSend(in: conversationID) && processing == 0 && (hasDraft || host?.sendLabel != nil)
     }
-    private var scrollKey: Int {
-        let msgs = conversation?.messages ?? []
-        // 思考过程默认收起，它变长时界面没变，不跟着滚（每来一小段思考就滚一次，界面会一跳一跳）
-        return msgs.count &* 1_000_003 &+ (msgs.last?.text.count ?? 0)
-    }
+    @State private var history = ChatHistory()
+    @State private var viewport: ChatViewport?
+    @State private var restoreTop: UUID?
 
     var body: some View {
         VStack(spacing: 0) {
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 22) {
-                        if let host, (conversation?.messages ?? []).isEmpty, !isRunningHere {
-                            hostWelcome(host)
-                        }
-                        ForEach(conversation?.messages ?? []) { m in
-                            MessageRow(message: m,
-                                       hint: m.role == .user ? cloud.hint(for: m.id) : nil,
-                                       onTranslate: { translating = TranslateText(text: $0) },
-                                       onExport: export,
-                                       onPreview: { previewURL = $0 },
-                                       onSpeak: { tts.speak($0) },
-                                       onSaveNote: { savingNote = NoteDraft(text: $0 ?? conversationMarkdown(), files: $0 == nil ? allFiles() : turnFiles(of: m.id)) })
-                                .id(m.id)
-                        }
-                        if isRunningHere {
-                            WorkingIndicator(text: runner.statusText(in: conversationID))
-                        }
-                        Color.clear.frame(height: 1).id("bottom")
-                    }
-                    .padding(.horizontal, 20)
-                    .padding(.top, 16)
-                    .padding(.bottom, 12)
-                    .environment(\.clipToNote, startClip)
-                }
-                .scrollDismissesKeyboard(.interactively)
-                .onChange(of: scrollKey) { proxy.scrollTo("bottom", anchor: .bottom) }
-                .onAppear { proxy.scrollTo("bottom", anchor: .bottom) }
-            }
+            transcript
             composer
         }
         .background(Color(.systemBackground))
@@ -167,6 +137,89 @@ struct ChatView: View {
         .task(id: conversationID) { await cloud.openConversation(conversationID) }
     }
 
+    private var transcript: some View {
+        let messages = conversation?.messages ?? []
+        let first = history.start(in: messages)
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 22) {
+                    if let host, messages.isEmpty, !isRunningHere {
+                        hostWelcome(host)
+                    }
+                    if first > 0 {
+                        Button {
+                            restoreTop = history.earlier(in: messages)
+                        } label: {
+                            Label("查看更早的消息", systemImage: "chevron.up")
+                                .appFont(.subheadline)
+                                .frame(maxWidth: .infinity, minHeight: 44)
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .foregroundStyle(Color.accentColor)
+                    }
+                    ForEach(messages[first...]) { m in
+                        messageRow(m).id(m.id)
+                    }
+                    if isRunningHere {
+                        WorkingIndicator(text: runner.statusText(in: conversationID))
+                    }
+                    Color.clear.frame(height: 1).id("bottom")
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 16)
+                .padding(.bottom, 12)
+                .environment(\.clipToNote, startClip)
+                .onGeometryChange(for: ChatViewport?.self) { geometry in
+                    guard let bounds = geometry.bounds(of: .scrollView) else { return nil }
+                    return ChatViewport(height: geometry.size.height, visibleHeight: bounds.height, bottom: bounds.maxY)
+                } action: { current in
+                    guard let current, current.visibleHeight > 0 else { return }
+                    let old = viewport
+                    viewport = current
+                    if restoreTop == nil && history.update(current, from: old, messages: messages) {
+                        proxy.scrollTo("bottom", anchor: .bottom)
+                    }
+                }
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: restoreTop) { _, id in
+                guard let id else { return }
+                proxy.scrollTo(id, anchor: .top)
+                restoreTop = nil
+            }
+            .onChange(of: messages.last?.id, initial: true) {
+                if messages.isEmpty { history.latest() }
+                else if history.following { proxy.scrollTo("bottom", anchor: .bottom) }
+            }
+            .overlay(alignment: .bottomTrailing) {
+                if !history.following {
+                    Button {
+                        history.latest()
+                        proxy.scrollTo("bottom", anchor: .bottom)
+                    } label: {
+                        CircleIcon(systemName: "arrow.down", size: 36)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("回到最新消息")
+                    .help("回到最新消息")
+                    .padding(8)
+                }
+            }
+        }
+    }
+
+    private func messageRow(_ m: ChatMessage) -> some View {
+        MessageRow(message: m,
+                   hint: m.role == .user ? cloud.hint(for: m.id) : nil,
+                   onTranslate: { translating = TranslateText(text: $0) },
+                   onExport: export,
+                   onPreview: { previewURL = $0 },
+                   onSpeak: { tts.speak($0) },
+                   onSaveNote: { savingNote = NoteDraft(text: $0 ?? conversationMarkdown(), files: $0 == nil ? allFiles() : turnFiles(of: m.id)) })
+    }
+
     private var approvalBinding: Binding<ApprovalRequest?> {
         let shown = showVoice ? nil : runner.pendingApproval
         return Binding(get: { shown },
@@ -191,41 +244,36 @@ struct ChatView: View {
                     .foregroundStyle(.red)
                     .padding(.horizontal, 6)
             }
-            HStack(alignment: .bottom, spacing: 8) {
-                // 「+」、思考强度、语音输入、发送 / 停止都在输入框里面
-                HStack(alignment: .bottom, spacing: 4) {
+            VStack(spacing: 2) {
+                TextField(placeholder, text: $input, axis: .vertical)
+                    .appFont(.body)
+                    .lineLimit(1...6)
+                    .focused($inputFocused)
+                    #if targetEnvironment(macCatalyst)
+                    // Mac：回车发送，Shift / Option + 回车换行
+                    .onKeyPress(keys: [.return]) { press in
+                        if press.modifiers.contains(.shift) || press.modifiers.contains(.option) { return .ignored }
+                        if canSend { send() }
+                        return .handled
+                    }
+                    #endif
+                    .padding(.horizontal, 10)
+                    .padding(.top, 10)
+                HStack(spacing: 0) {
                     attachMenu
-                        .padding(.leading, 4)
-                        .padding(.bottom, 3)
-                    TextField(placeholder, text: $input, axis: .vertical)
-                        .appFont(.body)
-                        .lineLimit(1...6)
-                        .focused($inputFocused)
-                        #if targetEnvironment(macCatalyst)
-                        // Mac：回车发送，Shift / Option + 回车换行（和网页一样）
-                        .onKeyPress(keys: [.return]) { press in
-                            if press.modifiers.contains(.shift) || press.modifiers.contains(.option) { return .ignored }
-                            if canSend { send() }
-                            return .handled
-                        }
-                        #endif
-                        .padding(.vertical, 9)
-                        .padding(.leading, 2)
-                    if store.currentProvider?.supportsEffort == true {
-                        effortMenu
-                            .padding(.bottom, 3)
-                    }
+                    if store.currentProvider?.supportsEffort == true { effortMenu }
+                    Spacer(minLength: 0)
                     fieldTrailingButton
-                        .padding(.bottom, 3)
-                    if host?.sendLabel == nil || isRunningHere {
-                        primaryButton
-                            .padding(.bottom, 3)
-                    }
+                    primaryButton
                 }
-                .padding(.trailing, 4)
-                .background(Theme.composer, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
-                .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Theme.hairline, lineWidth: 0.5))
-                if host?.sendLabel != nil && !isRunningHere { primaryButton }
+            }
+            .padding(.horizontal, 5)
+            .padding(.bottom, 3)
+            .background(Theme.composer, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 20, style: .continuous)
+                    .strokeBorder(inputFocused ? Color.accentColor : Theme.hairline, lineWidth: inputFocused ? 1.5 : 0.75)
+                    .allowsHitTesting(false)
             }
         }
         .padding(.horizontal, 12)
@@ -249,7 +297,7 @@ struct ChatView: View {
             Image(systemName: "plus")
                 .font(.system(size: 17, weight: .regular))
                 .foregroundStyle(Theme.secondaryInk)
-                .frame(width: 30, height: 30)
+                .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .menuOrder(.fixed)
@@ -282,8 +330,9 @@ struct ChatView: View {
             Image(systemName: effort.symbol)
                 .font(.system(size: 15, weight: .regular))
                 .foregroundStyle(effort == .auto ? Theme.secondaryInk : Color.accentColor)
-                .frame(width: 30, height: 30)
+                .frame(width: 32, height: 32)
                 .background(effort == .auto ? Color.clear : Color.accentColor.opacity(0.12), in: Circle())
+                .frame(width: 44, height: 44)
                 .contentShape(Rectangle())
         }
         .menuOrder(.fixed)
@@ -298,7 +347,7 @@ struct ChatView: View {
     @ViewBuilder
     private var fieldTrailingButton: some View {
         if speech.isTranscribing {
-            ProgressView().controlSize(.small).frame(width: 30, height: 30)
+            ProgressView().controlSize(.small).frame(width: 44, height: 44)
         } else {
             Button {
                 if !speech.isRecording { speechPrefix = input.isEmpty ? "" : input + " " }
@@ -309,7 +358,7 @@ struct ChatView: View {
                     .font(.system(size: 16, weight: .regular))
                     .foregroundStyle(speech.isRecording ? Color.accentColor : Theme.secondaryInk)
                     .symbolEffect(.variableColor.iterative, isActive: speech.isRecording)
-                    .frame(width: 30, height: 30)
+                    .frame(width: 44, height: 44)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -317,7 +366,7 @@ struct ChatView: View {
         }
     }
 
-    /// 主按钮：发送 / 插话 / 停止（在输入框里最右边；带自定义文字的发送按钮放在输入框外）。
+    /// 主按钮：发送 / 插话 / 停止，挑选手帐素材时显示「开始」。
     /// 语音对话在「+」菜单里
     @ViewBuilder
     private var primaryButton: some View {
@@ -329,20 +378,22 @@ struct ChatView: View {
                     .padding(.horizontal, 16)
                     .frame(height: 36)
                     .background(canSend ? Color.accentColor : Theme.hairline, in: Capsule())
-                    .contentShape(Capsule())
+                    .frame(minHeight: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(!canSend)
-        } else if hasDraft && (!isRunningHere || willQueue) {
+        } else if !isRunningHere || (hasDraft && willQueue) {
             Button(action: send) {
-                CircleIcon(systemName: "arrow.up", style: canSend ? .prominent : .disabled, size: 30)
+                CircleIcon(systemName: "arrow.up", style: canSend ? .prominent : .disabled, size: 36)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .disabled(!canSend)
             .accessibilityLabel(willQueue ? LocalizedStringKey("插话（助理下一步会看到）") : LocalizedStringKey("发送"))
         } else if isRunningHere {
             Button { runner.stop(conversationID) } label: {
-                CircleIcon(systemName: "stop.fill", style: .ink, size: 30)
+                CircleIcon(systemName: "stop.fill", style: .ink, size: 36)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityLabel("停止")
@@ -396,6 +447,7 @@ struct ChatView: View {
         if speech.isRecording { speech.stop() }
         let t = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !t.isEmpty || !pending.isEmpty || host?.sendLabel != nil else { return }
+        history.latest()
         input = ""
         speechPrefix = ""
         speech.transcript = ""
@@ -416,17 +468,53 @@ struct ChatView: View {
     }
 
     private func defaultWelcome(_ host: ChatHost) -> some View {
-        VStack(spacing: 10) {
+        VStack(spacing: 12) {
             Image("ArdelvaSymbol").resizable().scaledToFit().frame(width: 52, height: 52)
+                .accessibilityHidden(true)
             Text(host.welcomeTitle).appFont(.title3, .serif, weight: .semibold).foregroundStyle(Theme.ink)
             Text(host.welcomeText)
                 .appFont(.subheadline)
                 .foregroundStyle(Theme.secondaryInk)
                 .multilineTextAlignment(.center)
+            let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+            layout {
+                starter("提炼要点", icon: "text.viewfinder", prompt: String(localized: "请总结以下材料，列出关键结论和需要确认的问题。"))
+                starter("安排今天", icon: "checklist", prompt: String(localized: "帮我整理今天的任务，按优先级列出时间安排。"))
+                starter("润色文字", icon: "pencil.line", prompt: String(localized: "请保留原意，把下面这段话改得更简洁自然。"))
+            }
+            .padding(.top, 10)
+            .frame(maxWidth: 480)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 80)
-        .padding(.horizontal, 12)
+        .padding(.top, 48)
+    }
+
+    /// 快捷指令只追加到草稿，保留用户的文字和附件，等待确认发送。
+    private func starter(_ title: LocalizedStringKey, icon: String, prompt: String) -> some View {
+        Button {
+            if !input.isEmpty && !input.hasSuffix("\n") { input += "\n" }
+            input += prompt + "\n"
+            inputFocused = true
+        } label: {
+            VStack(spacing: 6) {
+                Image(systemName: icon)
+                    .font(.body).foregroundStyle(Color.accentColor)
+                    .accessibilityHidden(true)
+                Text(title)
+                    .appFont(.footnote, weight: .medium)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 4)
+            .padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 72)
+            .cardBackground()
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(speech.isRecording || speech.isTranscribing)
+        .accessibilityHint(Text(prompt))
+        .help(Text(prompt))
     }
 
     /// 把一条回复导出成文件并预览（预览界面里可以分享、存到「文件」）
@@ -1269,7 +1357,12 @@ struct ReplyTextView: View {
                     lastShown = Date()
                 }
             }
-            .onDisappear { pending?.cancel() }
+            .onDisappear {
+                pending?.cancel()
+                // 重新滚入视野时直接显示最新回复，避免一直停在取消前的片段。
+                shown = nil
+                lastShown = .distantPast
+            }
     }
 }
 

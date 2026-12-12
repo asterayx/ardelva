@@ -417,12 +417,11 @@ private struct ConversationScreen: View {
 
     private var settings: NoteTemplates.Settings { NoteTemplates.settings(store.settings) }
     private var conversation: Conversation? { store.conversation(id) }
-    private var noteTitle: String { note.map { NotePaths.baseName($0.path).replacingOccurrences(of: ".md", with: "") } ?? String(localized: "今天") }
 
     var body: some View {
         ChatView(conversationID: id, host: inNote(conversation) ? nil : ChatHost(
             title: conversation?.title ?? String(localized: "新对话"),
-            welcomeText: String(localized: "说的每句话都会带上时间记进今天的手帐（\(noteTitle)），问题和要办的事交给助理。"),
+            welcomeText: String(localized: "对话会记入\(String(localized: "今日手帐"))的「随心聊」。"),
             placeholder: String(localized: "问点什么，或者记一笔…"),
             onSend: send))
             .id(id)

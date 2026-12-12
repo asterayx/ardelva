@@ -8,6 +8,7 @@
 // iPad 侧栏（Ardelva/App/AppSidebar.swift）
 "更早" = "Earlier";
 "全部对话…" = "All chats…";
+"显示更多（剩余 %lld 项）" = "Show more (%lld remaining)";
 "最近打开" = "Recently opened";
 "按名字筛选" = "Filter by name";
 "展开" = "Expand";

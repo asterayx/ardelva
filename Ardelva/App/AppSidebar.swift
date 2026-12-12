@@ -295,8 +295,14 @@ struct SidebarRootView: View {
             Group {
                 Button("") { go(-1) }.keyboardShortcut("[", modifiers: .command)
                 Button("") { go(1) }.keyboardShortcut("]", modifiers: .command)
+                Button("新对话") {
+                    navigate(.chats)
+                    store.openConversationID = UUID()
+                }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
             }
             .opacity(0)
+            .allowsHitTesting(false)
             .accessibilityHidden(true)
         }
         // 推送、链接、完成提示等改了 selectedTab：侧栏跟着切换（「更多」里的几项之间切换不受影响）
@@ -757,14 +763,19 @@ private struct SidebarAccountBar: View {
 
 // MARK: - 行
 
-/// 选中行的底色
-struct SidebarHighlight: View {
-    var active: Bool
+/// 宽屏侧栏：悬停和选中用不同的底色，避免移过其他行时丢失当前位置。
+private struct SidebarHighlight: ViewModifier {
+    let active: Bool
+    @State private var hovering = false
 
-    var body: some View {
-        RoundedRectangle(cornerRadius: 8, style: .continuous)
-            .fill(active ? Color.primary.opacity(0.1) : Color.clear)
-            .padding(.horizontal, 8)
+    func body(content: Content) -> some View {
+        content
+            .onHover { hovering = $0 }
+            .listRowBackground(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(active ? Color.accentColor.opacity(0.13) : Color.primary.opacity(hovering ? 0.06 : 0))
+                    .padding(.horizontal, 8)
+            )
     }
 }
 
@@ -798,7 +809,7 @@ struct SidebarNavRow<Trailing: View>: View {
                 .fixedSize()
                 .layoutPriority(1)
         }
-        .listRowBackground(SidebarHighlight(active: active))
+        .modifier(SidebarHighlight(active: active))
     }
 
     private var label: some View {
@@ -984,7 +995,8 @@ private struct SidebarConversationRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .listRowBackground(SidebarHighlight(active: active))
+        .help(Text(title))
+        .modifier(SidebarHighlight(active: active))
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
@@ -1015,11 +1027,18 @@ struct SidebarNoteTree: View {
     static func decode(_ raw: String) -> Set<String> { Set(raw.split(separator: "\n").map(String.init)) }
     static func encode(_ set: Set<String>) -> String { set.sorted().joined(separator: "\n") }
 
-    fileprivate struct Row: Identifiable {
-        let item: NotesStore.Item
-        let depth: Int
-        let isOpen: Bool
-        var id: String { item.path }
+    @State private var pages = SidebarPages()
+
+    private enum Row: Identifiable {
+        case item(NotesStore.Item, depth: Int, isOpen: Bool)
+        case more(folder: String, depth: Int, remaining: Int)
+
+        var id: String {
+            switch self {
+            case .item(let item, _, _): return "item:" + item.path
+            case .more(let folder, _, _): return "more:" + folder
+            }
+        }
     }
 
     private var rows: [Row] {
@@ -1039,17 +1058,24 @@ struct SidebarNoteTree: View {
             keep = s
         }
         let opened = Self.decode(openFolders)
+        var reveal: Set<String> = []
+        var path = activePath ?? ""
+        while !path.isEmpty {
+            reveal.insert(NotePaths.key(path))
+            path = NotePaths.parent(path)
+        }
         var out: [Row] = []
         func walk(_ folder: String, _ depth: Int) {
-            let kids = (byParent[folder] ?? []).sorted { a, b in
+            let kids = (byParent[folder] ?? []).filter { keep?.contains($0.path) ?? true }.sorted { a, b in
                 a.isDir != b.isDir ? a.isDir : a.name.localizedStandardCompare(b.name) == .orderedAscending
             }
-            for it in kids {
-                if let keep, !keep.contains(it.path) { continue }
+            let page = pages.page(kids, in: folder) { !reveal.isEmpty && reveal.contains(NotePaths.key($0.path)) }
+            for it in page.items {
                 let isOpen = it.isDir && (keep != nil || opened.contains(NotePaths.key(it.path)))
-                out.append(Row(item: it, depth: depth, isOpen: isOpen))
+                out.append(.item(it, depth: depth, isOpen: isOpen))
                 if isOpen { walk(it.path, depth + 1) }
             }
+            if page.remaining > 0 { out.append(.more(folder: folder, depth: depth, remaining: page.remaining)) }
         }
         walk("", 0)
         return out
@@ -1057,6 +1083,7 @@ struct SidebarNoteTree: View {
 
     var body: some View {
         SidebarFilterField(text: $query)
+            .onChange(of: query) { pages = SidebarPages() }
         let list = rows
         if list.isEmpty {
             Text(query.isEmpty ? String(localized: "还没有笔记") : String(localized: "没有找到"))
@@ -1065,10 +1092,25 @@ struct SidebarNoteTree: View {
                 .padding(.leading, 32)
                 .listRowBackground(Color.clear)
         }
-        ForEach(list) { r in
-            SidebarTreeRow(item: r.item, depth: r.depth, isOpen: r.isOpen,
-                           active: !r.item.isDir && activePath.map { NotePaths.key($0) == NotePaths.key(r.item.path) } == true) {
-                if r.item.isDir { toggle(r.item.path) } else { open(r.item.path) }
+        let activeKey = activePath.map(NotePaths.key)
+        ForEach(list) { row in
+            switch row {
+            case .item(let item, let depth, let isOpen):
+                SidebarTreeRow(item: item, depth: depth, isOpen: isOpen,
+                               active: !item.isDir && activeKey == NotePaths.key(item.path)) {
+                    if item.isDir { toggle(item.path) } else { open(item.path) }
+                }
+            case .more(let folder, let depth, let remaining):
+                Button { pages.more(in: folder) } label: {
+                    Text("显示更多（剩余 \(remaining) 项）")
+                        .appFont(.footnote)
+                        .foregroundStyle(Color.accentColor)
+                        .padding(.leading, 14 + CGFloat(depth) * 14)
+                        .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .compactSidebarRow()
             }
         }
     }
@@ -1091,6 +1133,7 @@ extension View {
 
 private struct SidebarFilterField: View {
     @Binding var text: String
+    @FocusState private var focused: Bool
 
     var body: some View {
         HStack(spacing: 6) {
@@ -1103,6 +1146,11 @@ private struct SidebarFilterField: View {
                 .autocorrectionDisabled()
                 .textInputAutocapitalization(.never)
                 .submitLabel(.search)
+                .focused($focused)
+                .onKeyPress(.escape) {
+                    if text.isEmpty { focused = false } else { text = "" }
+                    return .handled
+                }
             if !text.isEmpty {
                 Button { text = "" } label: {
                     Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.tertiaryInk)
@@ -1115,7 +1163,11 @@ private struct SidebarFilterField: View {
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
         .background(Theme.card, in: RoundedRectangle(cornerRadius: 7, style: .continuous))
-        .overlay(RoundedRectangle(cornerRadius: 7, style: .continuous).stroke(Theme.hairline, lineWidth: 0.5))
+        .overlay {
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .strokeBorder(focused ? Color.accentColor : Theme.hairline, lineWidth: focused ? 1.5 : 0.5)
+                .allowsHitTesting(false)
+        }
         .padding(.leading, 18)
         .listRowBackground(Color.clear)
     }
@@ -1164,7 +1216,7 @@ struct SidebarSubRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .listRowBackground(SidebarHighlight(active: active))
+        .modifier(SidebarHighlight(active: active))
         .compactSidebarRow()
         .accessibilityAddTraits(active ? .isSelected : [])
     }
@@ -1275,7 +1327,8 @@ private struct SidebarTreeRow: View {
             Button("好") { iconError = nil }
         } message: { Text(iconError ?? "") }
         .compactSidebarRow()
-        .listRowBackground(SidebarHighlight(active: active))
+        .help(Text(item.path))
+        .modifier(SidebarHighlight(active: active))
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityValue(item.isDir ? (isOpen ? String(localized: "已展开") : String(localized: "已收起")) : "")
     }
@@ -1339,7 +1392,7 @@ private struct SidebarNoteLink: View {
         }
         .buttonStyle(.plain)
         .compactSidebarRow()
-        .listRowBackground(SidebarHighlight(active: active))
+        .modifier(SidebarHighlight(active: active))
         .accessibilityHint(path)
         .contextMenu { PinButton(note: path) }
     }
@@ -1488,20 +1541,22 @@ struct PhoneMenuRoot: View {
             let width = min(geo.size.width * 0.82, 360)
             // 打开时可以往左拖回去
             let shift = open ? max(0, width + min(0, drag)) : 0
-            let progress = shift / width
+            let progress = shift / max(1, width)
             ZStack(alignment: .topLeading) {
-                PhoneMainMenu(selection: selection, open: open, navigate: navigate)
-                    // 整体铺满了屏幕：菜单自己让开状态栏和主屏指示条
-                    .padding(.top, insets.top)
-                    .padding(.bottom, insets.bottom)
-                    .frame(width: width)
-                    // 关着时完全不显示：页面底部（主屏指示条那一条）有的不画背景，菜单会透出来
-                    .opacity(progress > 0 ? 0.4 + 0.6 * progress : 0)
-                    .accessibilityHidden(!open)
+                // 收起时移除整个菜单，避免后台排序、键盘焦点和读屏访问隐藏的按钮。
+                if open {
+                    PhoneMainMenu(selection: selection, close: close, navigate: navigate)
+                        .padding(.top, insets.top)
+                        .padding(.bottom, insets.bottom)
+                        .frame(width: width)
+                        .opacity(0.4 + 0.6 * progress)
+                        .transition(.opacity)
+                        .accessibilityAction(.escape) { close() }
+                }
 
                 SidebarDetail(item: selection, navigate: navigate)
                     .id(selection)
-                    .environment(\.mainMenu, MainMenuAction { withAnimation(.snappy) { open = true } })
+                    .environment(\.mainMenu, MainMenuAction { showMenu() })
                     .environment(search)
                     // 底部四个图标（同 Claude 手机版）：键盘弹出时让开。
                     // 列表的搜索框也画在这里、紧挨在四个图标上面：页面在自己的导航栈里再加一层底部安全区时，
@@ -1520,6 +1575,8 @@ struct PhoneMenuRoot: View {
                     .background(Color(.systemBackground).ignoresSafeArea())
                     .clipShape(RoundedRectangle(cornerRadius: 28 * progress, style: .continuous))
                     .shadow(color: .black.opacity(0.18 * progress), radius: 16)
+                    .disabled(open)
+                    .accessibilityHidden(open)
                     .overlay {
                         if open {
                             // 盖住页面：点一下或往左拖关上菜单
@@ -1532,12 +1589,10 @@ struct PhoneMenuRoot: View {
                                     .onEnded { v in
                                         if v.translation.width < -width / 4 || v.predictedEndTranslation.width < -width / 2 { close() }
                                     })
-                                .accessibilityLabel("关闭主菜单")
-                                .accessibilityAddTraits(.isButton)
+                                .accessibilityHidden(true)
                         }
                     }
                     .offset(x: shift)
-                    .accessibilityHidden(open)
             }
             .animation(.snappy, value: drag == 0)
         }
@@ -1557,6 +1612,11 @@ struct PhoneMenuRoot: View {
         .modifier(LastPlaceTracking(selection: selection))
         .modifier(PinErrorAlert())
         .onAppear { StartPage.open(store: store, notes: notesStore, navigate: navigate) }
+    }
+
+    private func showMenu() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+        withAnimation(.snappy) { open = true }
     }
 
     private func close() {
@@ -1844,7 +1904,7 @@ enum PinnedEntry: Hashable, Identifiable {
 /// 最下面左边设置，右边「新建」。知识库、助理、计划、今日手帐在页面底部的四个图标上
 private struct PhoneMainMenu: View {
     let selection: SidebarItem
-    let open: Bool
+    let close: () -> Void
     let navigate: (SidebarItem) -> Void
     @Environment(AppStore.self) private var store
     @Environment(AgentRunner.self) private var runner
@@ -1876,7 +1936,8 @@ private struct PhoneMainMenu: View {
         VStack(spacing: 0) {
             HStack(spacing: 4) {
                 Text("Ardelva").appFont(.title, .serif, weight: .semibold).foregroundStyle(Theme.ink)
-                Spacer()
+                    .lineLimit(1).minimumScaleFactor(0.7)
+                Spacer(minLength: 0)
                 Button { showSearch = true } label: {
                     Image(systemName: "magnifyingglass")
                         .font(.title3)
@@ -1886,6 +1947,14 @@ private struct PhoneMainMenu: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("快速打开")
+                Button(action: close) {
+                    Image(systemName: "xmark")
+                        .foregroundStyle(Theme.ink)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .keyboardShortcut(.cancelAction)
+                .accessibilityLabel("关闭主菜单")
             }
             .padding(.leading, 20).padding(.trailing, 12).padding(.vertical, 8)
 
@@ -1939,9 +2008,9 @@ private struct PhoneMainMenu: View {
         } message: { Text(errorText ?? "") }
     }
 
-    /// 翻译、记忆、定时任务、运行统计：一排小图标（下面带名字），不被很长的「最近」挤到底下
+    /// 翻译、记忆、定时任务、运行统计：自适应网格，不被很长的「最近」挤到底下
     private var toolStrip: some View {
-        HStack(spacing: 4) {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 6)], spacing: 6) {
             tool("翻译", icon: "character.bubble", item: .translate)
             tool("记忆", icon: "brain.head.profile", item: .memory)
             tool("定时任务", icon: "alarm", item: .tasks)
@@ -1955,7 +2024,7 @@ private struct PhoneMainMenu: View {
             VStack(spacing: 4) {
                 Image(systemName: icon).font(.title3).foregroundStyle(Theme.ink)
                     .frame(height: toolIconHeight)
-                Text(title).appFont(.caption).foregroundStyle(Theme.secondaryInk).lineLimit(1).minimumScaleFactor(0.8)
+                Text(title).appFont(.caption).foregroundStyle(Theme.secondaryInk).multilineTextAlignment(.center)
             }
             .frame(maxWidth: .infinity, minHeight: 58)
             .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Color.primary.opacity(active ? 0.12 : 0.05)))

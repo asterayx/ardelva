@@ -500,6 +500,7 @@
 "回到上次的位置" = "Where I left off";
 "回到今天（T 或 ⌘T）" = "Today (T or ⌘T)";
 "回到今天（⌘T）" = "Go to today (⌘T)";
+"回到最新消息" = "Jump to latest message";
 "回声消除（用外放开会时打开）" = "Echo cancellation (turn on when using speakers)";
 "回复正文" = "Reply text";
 "回复被服务商的内容过滤拦截。" = "The reply was blocked by the provider's content filter.";
@@ -556,6 +557,7 @@
 "存为笔记" = "Save to notes";
 "存到笔记" = "Save to notes";
 "安全事件和高优先级的邮件，点开看详情" = "Security events and high-priority mail; tap to see details";
+"安排今天" = "Plan my day";
 "完成" = "Done";
 "完成后推送结果" = "Notify with result when done";
 "完成提醒事项" = "Complete reminder";
@@ -584,6 +586,7 @@
 "对话" = "Chats";
 "对话 · %lld 个在运行" = "Chats · %lld running";
 "对话交给服务器上的 Agent 处理：手机锁屏或切到其他 App 时任务也会继续运行，完成后推送通知。日历、提醒事项、定位、剪贴板等只有手机能做的操作，会在需要时交给手机执行（打开 App 时自动处理，需要确认的会弹出确认框）。密钥加密保存在服务器上，任何设备都读不回来。" = "Chats are handled by the agent on the server: tasks keep running when your phone is locked or you switch to another app, and you get a notification when they finish. Things only the phone can do, like calendar, reminders, location and clipboard, are handed to the phone when needed (handled automatically when you open the app; anything that needs confirmation shows a prompt). Keys are stored encrypted on the server and can't be read back by any device.";
+"对话会记入%@的「随心聊」。" = "Messages are saved to Quick chat in %@.";
 "对话列表" = "Chat list";
 "对话片段" = "Chat passages";
 "对话里的事实直接写进页面和表格" = "Write facts from conversations straight into pages and tables";
@@ -664,6 +667,7 @@
 "已过期" = "Overdue";
 "已连接" = "Connected";
 "已连接 %@，正在检查最近 3 天的邮件…" = "Connected %@. Checking mail from the last 3 days…";
+"帮我整理今天的任务，按优先级列出时间安排。" = "Help me organize today's tasks into a schedule by priority.";
 "常用工具" = "Top tools";
 "平均 %@" = "avg. %@";
 "平均耗时" = "Avg. duration";
@@ -806,6 +810,7 @@
 "提取" = "Extraction";
 "提取待办" = "Extract tasks";
 "提取记忆失败：%@" = "Memory extraction failed: %@";
+"提炼要点" = "Summarize";
 "提示" = "Tip";
 "提醒" = "Reminder";
 "提醒事项" = "Reminders";
@@ -930,6 +935,7 @@
 "昨天 %@" = "Yesterday %@";
 "显示" = "Show";
 "显示思考摘要（adaptive thinking）" = "Show thinking summaries (adaptive thinking)";
+"显示更多（剩余 %lld 项）" = "Show more (%lld remaining)";
 "更多" = "More";
 "更多操作" = "More actions";
 "更换" = "Replace";
@@ -1008,6 +1014,7 @@
 "查看提醒事项" = "View reminders";
 "查看日程" = "View events";
 "查看时间" = "Check the time";
+"查看更早的消息" = "Show earlier messages";
 "查看结果" = "View result";
 "查看这一天" = "View this day";
 "查询、创建、完成提醒事项" = "Look up, create and complete reminders";
@@ -1149,6 +1156,7 @@
 "浅色背景用的印在 PDF 的白纸上；深色背景用的（通常是白色或反白版）给「品牌」技能做深色封面。支持 PNG、JPEG、WebP、SVG，不超过 2 MB。" = "The light-background logo is printed on the white PDF page; the dark-background one (usually white or reversed) is for dark covers made by the Brand skill. PNG, JPEG, WebP or SVG, up to 2 MB.";
 "测试" = "Test";
 "测试连接并列出工具" = "Test connection and list tools";
+"润色文字" = "Polish writing";
 "深度思考" = "Deep";
 "深色" = "Dark";
 "深色背景用" = "For dark backgrounds";
@@ -1403,13 +1411,14 @@
 "语音识别连续出错，正在重试…" = "Speech recognition keeps failing, retrying…";
 "语音输入" = "Voice input";
 "说吧，说完停一下就会发送" = "Go ahead. Pause when you're done and it'll be sent";
-"说的每句话都会带上时间记进今天的手帐（%@），问题和要办的事交给助理。" = "Everything you say is time-stamped into today's journal (%@); questions and to-dos go to the assistant.";
+"请保留原意，把下面这段话改得更简洁自然。" = "Make the following text concise and natural while preserving its meaning.";
 "请先在 设置 > 模型服务 中添加服务商。" = "Add a model provider first in Settings > Model providers.";
 "请先开启云端模式" = "Turn on cloud mode first";
 "请先打开 Ardelva App 登录服务器。" = "Open the Ardelva app and sign in to your server first.";
 "请先登录" = "Please sign in first";
 "请填写 URL。" = "Please enter a URL.";
 "请填写服务器地址" = "Enter the server address";
+"请总结以下材料，列出关键结论和需要确认的问题。" = "Summarize the following material and list key conclusions and open questions.";
 "请求" = "Request";
 "请求体模板（JSON）" = "Body template (JSON)";
 "请求失败：%@" = "Request failed: %@";
