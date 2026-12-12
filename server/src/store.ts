@@ -1,6 +1,6 @@
 import type { ChatMessage, Conversation, ConversationSubject, RunLog, RunRecord, ScheduledTask, UserConfig } from "./types";
 import { emptyConfig } from "./types";
-import { defaultConfig, normalizeDefaultSearchMCP, type DefaultModels } from "./defaults";
+import { defaultConfig, normalizeDefaultSearchMCP, unlimitInklingOutput, type DefaultModels } from "./defaults";
 
 /// Durable Object 里的 SQLite 存储：配置、密钥、对话、消息、运行状态、事件
 export class Store {
@@ -57,7 +57,14 @@ export class Store {
         const c: UserConfig = { ...emptyConfig(), ...JSON.parse(raw) };
         this.configCache = c;
         // 已有账号：补上预置的免费搜索 MCP（或者部署关掉了它们时移除），客户端按版本号重新拉取
-        if (normalizeDefaultSearchMCP(c.mcpServers ?? [], this.searchMCP) !== c.mcpServers) {
+        let changed = normalizeDefaultSearchMCP(c.mcpServers ?? [], this.searchMCP) !== c.mcpServers;
+        // 已有账号（只做一次，之后用户自己再设成 16000 也不会被改回去）：默认服务上的 Inkling 不再发送 max_tokens
+        if (!this.getKV("migrated.inklingMaxTokens")) {
+          this.setKV("migrated.inklingMaxTokens", "1");
+          const providers = unlimitInklingOutput(c.providers ?? [], this.opts.defaultModels?.baseURL);
+          if (providers !== c.providers) { c.providers = providers; changed = true; }
+        }
+        if (changed) {
           this.setConfig(c);
           this.bumpConfigRev();
         }

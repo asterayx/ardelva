@@ -169,6 +169,7 @@ export const settings: Record<string, string> = {
   "模型": "Model",
   "密钥加密保存在服务端，任何设备都读不回明文。": "Keys are stored encrypted on the server; no device can read them back.",
   "最大输出 tokens": "Max output tokens",
+  "填 0 表示不发送 max_tokens，由模型服务决定（Anthropic 格式按 16000）": "0 means max_tokens isn't sent and the model service decides (16000 for the Anthropic format)",
   "流式输出": "Streaming",
   "支持图片输入": "Image input",
   "关闭后图片附件只发送文字说明": "When off, image attachments are sent as text descriptions only",
