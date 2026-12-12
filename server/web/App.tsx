@@ -5,15 +5,9 @@ import { sync } from "./lib/sync";
 import { Sidebar } from "./ui/Sidebar";
 import { MobileMenu } from "./ui/MobileMenu";
 import { MobileTabs } from "./ui/MobileTabs";
-import { MemoryPage } from "./ui/Memory";
-import { TasksPage } from "./ui/Tasks";
-import { PlanPage } from "./ui/Plan";
-import { StatsPage } from "./ui/Stats";
-import { EmbeddedSettings, SettingsPage } from "./ui/Settings";
 import { embedded } from "./lib/embed";
 import { restoreOutbox } from "./lib/outbox";
 import { setDraftAccount } from "./lib/drafts";
-import { JoinPage, OrgPage } from "./ui/Org";
 import { ConversationsPage, RunNotices } from "./ui/Conversations";
 import { watchRuns } from "./lib/runWatch";
 import { adoptLanguage, t } from "./lib/i18n";
@@ -48,6 +42,14 @@ const TablesPage = lazy(() => import("./ui/Tables").then((m) => ({ default: m.Ta
 const TemplatesPage = lazy(() => import("./ui/KnowledgeAdmin").then((m) => ({ default: m.TemplatesPage })));
 const SkillsPage = lazy(() => import("./ui/KnowledgeAdmin").then((m) => ({ default: m.SkillsPage })));
 
+const EmbeddedSettings = lazy(() => import("./ui/Settings").then(m => ({ default: m.EmbeddedSettings })));
+const SettingsPage = lazy(() => import("./ui/Settings").then(m => ({ default: m.SettingsPage })));
+const MemoryPage = lazy(() => import("./ui/Memory").then(m => ({ default: m.MemoryPage })));
+const StatsPage = lazy(() => import("./ui/Stats").then(m => ({ default: m.StatsPage })));
+const JoinPage = lazy(() => import("./ui/Org").then(m => ({ default: m.JoinPage })));
+const OrgPage = lazy(() => import("./ui/Org").then(m => ({ default: m.OrgPage })));
+const TasksPage = lazy(() => import("./ui/Tasks").then(m => ({ default: m.TasksPage })));
+const PlanPage = lazy(() => import("./ui/Plan").then(m => ({ default: m.PlanPage })));
 const PrintNote = lazy(() => import("./ui/PrintNote").then((m) => ({ default: m.PrintNote })));
 
 /// 按需加载的页面：加载中显示提示，加载失败显示「刷新」
@@ -113,7 +115,9 @@ export function App() {
   // 登录后空闲时先把笔记页的代码下载好（省流量模式不下），点「笔记」时直接显示
   useEffect(() => {
     if (state !== "in" || (navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return;
-    const run = () => void loadNotes().catch(() => undefined);
+    const connection = (navigator as Navigator & { connection?: { effectiveType?: string } }).connection;
+    if (connection?.effectiveType?.includes("2g")) return;
+    const run = () => { if (document.visibilityState === "visible") void loadNotes().catch(() => undefined); };
     const ric = (window as { requestIdleCallback?: (f: () => void, o?: { timeout: number }) => number }).requestIdleCallback;
     const t = ric ? ric(run, { timeout: 8000 }) : window.setTimeout(run, 3000);
     return () => { if (ric) (window as unknown as { cancelIdleCallback: (n: number) => void }).cancelIdleCallback(t); else clearTimeout(t); };
@@ -230,7 +234,7 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
   };
 
   // 从 App 打开的设置：只有那一节
-  if (embedded() && location === "/settings") return <main className="main embed"><EmbeddedSettings /><RunNotices /></main>;
+  if (embedded() && location === "/settings") return <main className="main embed"><PageBoundary label={t("设置")}><EmbeddedSettings /></PageBoundary><RunNotices /></main>;
 
   return (
     <div className={`shell ${open ? "menu-open" : ""} ${drag ? "dragging" : ""}`} style={drag ? { ["--menu-drag" as string]: `${drag}px` } : undefined}>
@@ -249,16 +253,16 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
           <Route path="/chats"><ConversationsPage mode="list" menu={menu} /></Route>
           <Route path="/chat"><ConversationsPage mode="new" menu={menu} /></Route>
           <Route path="/translate"><PageBoundary label={t("翻译")}><TranslatePage menu={menu} /></PageBoundary></Route>
-          <Route path="/memory"><MemoryPage menu={menu} /></Route>
-          <Route path="/plan"><PlanPage view="today" menu={menu} /></Route>
-          <Route path="/plan/calendar"><PlanPage view="calendar" menu={menu} /></Route>
-          <Route path="/plan/todo"><PlanPage view="todo" menu={menu} /></Route>
+          <Route path="/memory"><PageBoundary label={t("记忆")}><MemoryPage menu={menu} /></PageBoundary></Route>
+          <Route path="/plan"><PageBoundary label={t("计划")}><PlanPage view="today" menu={menu} /></PageBoundary></Route>
+          <Route path="/plan/calendar"><PageBoundary label={t("计划")}><PlanPage view="calendar" menu={menu} /></PageBoundary></Route>
+          <Route path="/plan/todo"><PageBoundary label={t("计划")}><PlanPage view="todo" menu={menu} /></PageBoundary></Route>
           <Route path="/calendar"><Redirect to={`/plan/calendar${window.location.search}`} replace /></Route>
-          <Route path="/tasks"><TasksPage menu={menu} /></Route>
-          <Route path="/stats"><StatsPage menu={menu} /></Route>
-          <Route path="/settings"><SettingsPage menu={menu} onLogout={onLogout} /></Route>
+          <Route path="/tasks"><PageBoundary label={t("定时任务")}><TasksPage menu={menu} /></PageBoundary></Route>
+          <Route path="/stats"><PageBoundary label={t("运行统计")}><StatsPage menu={menu} /></PageBoundary></Route>
+          <Route path="/settings"><PageBoundary label={t("设置")}><SettingsPage menu={menu} onLogout={onLogout} /></PageBoundary></Route>
           <Route path="/org/:id">{(p) => <PageBoundary label={t("组织")}><OrgPage key={p.id} id={p.id} menu={menu} /></PageBoundary>}</Route>
-          <Route path="/join/:code">{(p) => <JoinPage key={p.code} code={p.code} menu={menu} />}</Route>
+          <Route path="/join/:code">{(p) => <PageBoundary label={t("组织")}><JoinPage key={p.code} code={p.code} menu={menu} /></PageBoundary>}</Route>
           <Route path="/c/:id">{(p) => <ConversationsPage mode="open" id={p.id.toUpperCase()} menu={menu} />}</Route>
           <Route><ConversationsPage mode="home" menu={menu} /></Route>
         </Switch>

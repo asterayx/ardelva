@@ -1,5 +1,5 @@
 // 全局状态：对话列表、各对话的消息、运行状态。WebSocket 事件和 REST 结果都汇到这里
-import { joinDelta } from "./joinDelta";
+import { applyDeltas, type Delta } from "./joinDelta";
 import { create } from "zustand";
 import { API, type ChatMessage, type ConversationSummary, type Conversation, type RunRecord } from "./api";
 
@@ -27,7 +27,7 @@ interface State {
   removeConversation(id: string): void;
   upsertMessage(convId: string, m: ChatMessage): void;
   removeMessage(convId: string, messageId: string): void;
-  appendDelta(convId: string, messageId: string, text?: string, reasoning?: string, at?: number): void;
+  appendDeltas(batch: Delta[]): void;
   setRun(convId: string, run: RunRecord | null): void;
   setRuns(runs: RunRecord[]): void;
   markHandled(callId: string): void;
@@ -123,16 +123,10 @@ export const useStore = create<State>((set, get) => ({
     });
   },
 
-  appendDelta(convId, messageId, text, reasoning, at) {
-    set((s) => {
-      const list = s.messages[convId];
-      if (!list) return {};
-      const i = list.findIndex((m) => m.id === messageId);
-      if (i < 0) return {};
-      const m = list[i];
-      const next = { ...m, text: joinDelta(m.text, text, at), reasoning: reasoning ? joinDelta(m.reasoning ?? "", reasoning, at) : m.reasoning };
-      if (next.text === m.text && next.reasoning === m.reasoning) return {};
-      return { messages: { ...s.messages, [convId]: list.map((x, j) => (j === i ? next : x)) } };
+  appendDeltas(batch) {
+    set(s => {
+      const messages = applyDeltas(s.messages, batch);
+      return messages === s.messages ? s : { messages };
     });
   },
 

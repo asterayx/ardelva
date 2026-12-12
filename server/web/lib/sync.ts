@@ -8,6 +8,7 @@ import { usePdfExports } from "./pdfExports";
 import { useSuggestions } from "./suggestions";
 import { useRecent } from "./recent";
 import { usePins } from "./pins";
+import type { Delta } from "./joinDelta";
 import { useStore } from "./store";
 import { textShown } from "./timing";
 import { useTablesVersion } from "./tables";
@@ -41,6 +42,8 @@ class Sync {
 
   stop() {
     this.stopped = true;
+    this.deltas = [];
+    this.cancelFrame();
     clearTimeout(this.timer);
     clearInterval(this.ping);
     if (this.ws) { this.ws.onopen = this.ws.onmessage = this.ws.onclose = null; this.ws.close(); }
@@ -115,17 +118,20 @@ class Sync {
   }
 
   // 流式输出一秒几十段：攒到下一帧一起更新，免得每段都重绘整个对话
-  // eslint-disable-next-line @typescript-eslint/no-explicit-any
-  private deltas: any[] = [];
+  private deltas: Delta[] = [];
   private frame = 0;
-  private flushDeltas = () => {
-    cancelAnimationFrame(this.frame);
-    clearTimeout(this.frame);
+  private timerFrame = false;
+  private cancelFrame() {
+    if (this.timerFrame) clearTimeout(this.frame);
+    else cancelAnimationFrame(this.frame);
     this.frame = 0;
+  }
+  private flushDeltas = () => {
+    this.cancelFrame();
     const list = this.deltas;
     this.deltas = [];
     const s = useStore.getState();
-    for (const d of list) s.appendDelta(d.convId, d.messageId, d.text, d.reasoning, typeof d.at === "number" ? d.at : undefined);
+    s.appendDeltas(list);
     for (const id of new Set(list.map((d) => d.convId as string))) textShown(id);
   };
 
@@ -134,7 +140,10 @@ class Sync {
     if (ev.type === "delta") {
       this.deltas.push(ev);
       // 后台标签页不跑 requestAnimationFrame
-      if (!this.frame) this.frame = document.visibilityState === "visible" ? requestAnimationFrame(this.flushDeltas) : window.setTimeout(this.flushDeltas, 200);
+      if (!this.frame) {
+        this.timerFrame = document.visibilityState !== "visible";
+        this.frame = this.timerFrame ? window.setTimeout(this.flushDeltas, 200) : requestAnimationFrame(this.flushDeltas);
+      }
       return;
     }
     if (this.deltas.length) this.flushDeltas(); // 其他事件按顺序：先把攒着的输出接上

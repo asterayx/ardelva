@@ -169,7 +169,11 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
     resultsRef.current = { list, map };
     return map;
   }, [messages]);
-  const callIds = useMemo(() => new Set(messages.flatMap((m) => m.toolCalls.map((c) => c.id))), [messages]);
+  const callIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const m of messages) for (const c of m.toolCalls) ids.add(c.id);
+    return ids;
+  }, [messages]);
   const queued = (run?.queued ?? []).filter((q) => !messages.some((m) => m.id === q.id));
 
   // 在底部附近时跟随新内容滚动；用户往上翻时不打扰
@@ -183,7 +187,9 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   });
   useEffect(() => { stick.current = true; }, [id]);
   // 自己刚发出的消息：无论翻到哪里都回到底部
-  const lastUser = [...messages].reverse().find((m) => m.role === "user")?.id ?? queued[queued.length - 1]?.id;
+  const lastUser = useMemo(() => {
+    for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === "user") return messages[i].id;
+  }, [messages]) ?? queued[queued.length - 1]?.id;
   useLayoutEffect(() => {
     stick.current = true;
     const el = scroller.current;
