@@ -498,7 +498,8 @@ struct WebNoteEditor: UIViewRepresentable {
             }
             b.accessibilityLabel = label
             b.tintColor = UIColor(Theme.ink)
-            b.widthAnchor.constraint(equalToConstant: 40).isActive = true
+            // 36 宽：右边固定的四个（撤销、助理、听写、收起键盘）加上以后，左边可以滑的那组仍然露出 6 个左右（以前 40 宽、右边三个时也是 6 个）
+            b.widthAnchor.constraint(equalToConstant: 36).isActive = true
             return b
         }
 
