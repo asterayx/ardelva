@@ -6,37 +6,40 @@
 //   改的是不同段落就自动合并，改到同一处就把这次的内容存成「冲突副本」，两份都保留，不悄悄覆盖。
 // - 保留历史版本，可以查看和恢复：最近 10 分钟的全留，更早的同一客户端连续保存按 10 分钟精简，最多 50 个（saveRev）。
 // - Markdown 笔记进知识库（记忆召回、search_memory 的 documents 范围），助理也能用 note_* 工具读写。
+import { NoteError } from "./errors";
+export { NoteError } from "./errors";
+export type { NoteKind, NoteMeta, SaveResult, TrashEntry, TrashItem } from "./types";
+import { handleNotesHTTP } from "./http";
+import { noteTools } from "./tools";
+import { fmtSize } from "./formatSize";
+import { derivedFields, metadata, readManifest } from "./manifest";
 import { EntityIndex } from "./entities";
 import type { AgentToolDef } from "../tool";
-import { ToolError, argString, truncate } from "../tool";
+import { truncate } from "../tool";
 import type { Attachment, ChatMessage, Conversation, MessageContext, OutputFile } from "../protocol";
 import { merge3 } from "./merge";
 import { buildPrintJob, pdfFileName, type PrintJob } from "./pdf";
-import { withTitle } from "./print";
 import { PdfExportError, PdfExports, type PdfExport, type PdfFingerprint } from "./pdfexports";
 import type { BrandConfig, LogoRef } from "./brand";
-import { CHAT_HEADING, JOT_HEADING, appendJot, journalItems, jotKey, jotLinks, jotTime, appendJotItem, withChatSection, withChats } from "./journal";
-import { parentKey, parentTarget, withParent, excerptOf, pageResultText, parsePageQuery, runPageQuery, type PageEntry } from "./pages";
-import { BUILTIN_TYPES, categoryInstructions, noteProps, noteType, pageTypes, typeName, typeOf, CATEGORY_NAMES_EN, type PageType } from "./pagetypes";
+import { JOT_HEADING, appendJot, journalItems, jotKey, jotLinks, jotTime, appendJotItem, withChatSection, withChats } from "./journal";
+import { parentKey, parentTarget, excerptOf, pageResultText, parsePageQuery, runPageQuery, type PageEntry } from "./pages";
+import { categoryInstructions, noteProps, noteType, pageTypes, typeName, typeOf, CATEGORY_NAMES_EN, type PageType } from "./pagetypes";
 import { localName, type FolderKind, type NoteLang } from "./lang";
-
 import type { PropValue } from "./properties";
-import { extractSubpath, headingRename, parseSubpath, rewriteHeadingLinks } from "./structure";
+import { headingRename, rewriteHeadingLinks } from "./structure";
 import type { NoteKind, NoteMeta, SaveResult, TrashEntry } from "./types";
-import { GROUP_LABEL, GROUP_ORDER, DUE_SYSTEM, compareTasks, dateFromWord, dueInText, dueUserMessage, looksTimed, parseDueReply, parseTaskLine, parseTasks, runTaskQuery, setTaskDateInNote, taskGroup, todoCalendar, toggleTask, type DateField, type NoteTask } from "./todo";
+import { DUE_SYSTEM, dateFromWord, dueInText, dueUserMessage, looksTimed, parseDueReply, parseTasks, runTaskQuery, setTaskDateInNote, todoCalendar, toggleTask, type DateField, type NoteTask } from "./todo";
 import { DEFAULT_TEMPLATES, DEFAULT_TEMPLATES_EN, OBSOLETE_TEMPLATES, dailyPath, defaultTemplates, noteSettings, nowParts, renderTemplate, templatePath, type NoteSettings } from "./template";
-import { ImportError, MAX_IMPORT_BYTES, importDocuments, type ImportResult } from "./importer";
-export type { NoteKind, NoteMeta, SaveResult, TrashEntry, TrashItem } from "./types";
-import {
-  MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, baseName, conflictPath, isMarkdown, linkKey, noteTitle, normalizePath,
-  parentDir, parseAliases, parseIconProp, parseLinks, parseTags, pathKey, resolveLink, rewriteLinks, safeFileName, sha256Hex,
-} from "./paths";
+import { ImportError, importDocuments, type ImportResult } from "./importer";
+import { MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, baseName, conflictPath, isMarkdown, linkKey, noteTitle, normalizePath, parentDir, parseLinks, parseTags, pathKey, resolveLink, rewriteLinks, safeFileName, sha256Hex } from "./paths";
 
 type Row = {
-  id: string; path: string; path_key: string | null; kind: string; rev: number; seq: number; content: string | null;
+  id: string; path: string; path_key: string | null; kind: NoteKind; rev: number; seq: number; content: string | null;
   blob_key: string | null; size: number; hash: string; mtime: number; created: number; deleted: number;
   device: string | null; title: string; tags: string; links: string; indexed_rev: number;
-  /// 文件夹的图标（笔记的图标在 frontmatter 里）
+  /// 从 Markdown frontmatter 提取的别名和图标
+  derived?: string | null;
+  /// 文件夹的图标
   icon?: string | null;
 };
 
@@ -45,10 +48,6 @@ type Row = {
 function matchHome<T extends { text: string }>(key: string, msgs: T[]): T | undefined {
   if (key.length < 2) return undefined;
   return msgs.filter((m) => jotKey(m.text) === key).at(-1) ?? (key.length >= 12 ? msgs.filter((m) => jotKey(m.text).startsWith(key)).at(-1) : undefined);
-}
-
-export class NoteError extends Error {
-  constructor(message: string, public status = 400, public extra?: Record<string, unknown>) { super(message); }
 }
 
 export interface NotesDeps {
@@ -106,7 +105,6 @@ const REV_WINDOW = 10 * 60_000;
 const REV_GRACE = 10 * 60_000;
 /// 写一版的是谁：client 见 saveMd；sent 是服务器合并前客户端交上来的原文
 type Writer = { client: string | null; sent?: string };
-const BUILTIN_TYPE_NAMES = BUILTIN_TYPES.map((t) => `${t.type}（${t.category}）`).join("、");
 const UUID = /^[0-9A-F]{8}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{4}-[0-9A-F]{12}$/;
 const enc = new TextEncoder();
 
@@ -149,6 +147,7 @@ export class NotesService {
     for (const col of ["client TEXT", "sent TEXT", "at INTEGER"]) {
       try { this.d.sql.exec(`ALTER TABLE note_revs ADD COLUMN ${col}`); } catch { /* 已经有了 */ }
     }
+    try { this.d.sql.exec("ALTER TABLE notes ADD COLUMN derived TEXT"); } catch { /* 已经有了 */ }
     // 文件夹图标（文件夹没有 frontmatter，图标存在它自己的那一行；改名、移动时跟着走）
     try { this.d.sql.exec("ALTER TABLE notes ADD COLUMN icon TEXT"); } catch { /* 已经有了 */ }
     this.d.sql.exec("CREATE TABLE IF NOT EXISTS notes_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
@@ -174,10 +173,10 @@ export class NotesService {
   private live(): Row[] { return this.rows("SELECT * FROM notes WHERE deleted = 0 ORDER BY path"); }
   /// 和 live() 一样但不读正文（只看路径、标签等时用，笔记多的时候省内存）
   private liveMeta(): Row[] {
-    return this.rows(`SELECT id, path, path_key, kind, rev, seq, NULL AS content, blob_key, size, hash, mtime, created, deleted, device, title, tags, links, indexed_rev, icon
+    return this.rows(`SELECT id, path, path_key, kind, rev, seq, NULL AS content, blob_key, size, hash, mtime, created, deleted, device, title, tags, links, indexed_rev, icon, derived
       FROM notes WHERE deleted = 0 ORDER BY path`);
   }
-  private mdPaths(): string[] {
+  mdPaths(): string[] {
     return this.d.sql.exec<{ path: string }>("SELECT path FROM notes WHERE deleted = 0 AND kind = 'md'").toArray().map((r) => r.path);
   }
 
@@ -186,20 +185,11 @@ export class NotesService {
   }
   private nextSeq(): number { return this.seq() + 1; }
 
-  private meta(r: Row): NoteMeta {
-    const icon = r.kind === "md" && r.content ? parseIconProp(r.content) : r.kind === "dir" ? r.icon ?? null : null;
-    return {
-      id: r.id, path: r.path, kind: r.kind as NoteKind, rev: r.rev, seq: r.seq, hash: r.hash, size: r.size,
-      mtime: r.mtime, deleted: !!r.deleted, title: r.title, tags: safeJSON<string[]>(r.tags, []),
-      ...(r.kind === "md" && r.content?.startsWith("---") ? { aliases: parseAliases(r.content) } : {}),
-      ...(icon ? { icon } : {}),
-    };
-  }
+  private meta(r: Row): NoteMeta { return metadata(r); }
 
-  /// 增量清单：seq 大于 since 的全部变化（含删除）
-  changes(since: number): { seq: number; changes: NoteMeta[] } {
-    this.scheduleIndex(); // 重启后补上没进知识库的修改
-    return { seq: this.seq(), changes: this.rows("SELECT * FROM notes WHERE seq > ? ORDER BY seq", since).map((r) => this.meta(r)) };
+  changes(since: number, limit?: number) {
+    this.scheduleIndex();
+    return readManifest(this.d.sql, since, limit);
   }
 
   /// Agent 侧栏发来的消息：当前笔记的最新内容（这个对话里已经给过同一版本的就不重复）、它引用的附件、选中的文字、结果放哪
@@ -505,7 +495,7 @@ export class NotesService {
     return { note: this.meta(r), content: r.content, blobKey: r.blob_key };
   }
 
-  private noteSettings(): NoteSettings { return this.d.settings?.() ?? noteSettings(null); }
+  noteSettings(): NoteSettings { return this.d.settings?.() ?? noteSettings(null); }
   /// 笔记内容的语言（账号的 language）
   lang(): NoteLang { return this.noteSettings().lang ?? "zh"; }
   /// 笔记库里有没有这个文件夹或文件（没删除的；文件夹可以只是某些笔记路径的前缀）
@@ -517,7 +507,7 @@ export class NotesService {
   }
   /// 没有设置项的默认文件夹（附件、技能、AI 对话…）：规则见 lang.ts 的 localName
   folder(kind: FolderKind, parent = ""): string { return localName(kind, this.lang(), (p) => this.exists(p), parent); }
-  private today(): string { const d = nowParts(this.d.timeZone()); return `${d.year}-${String(d.month).padStart(2, "0")}-${String(d.day).padStart(2, "0")}`; }
+  today(): string { const d = nowParts(this.d.timeZone()); return `${d.year}-${String(d.month).padStart(2, "0")}-${String(d.day).padStart(2, "0")}`; }
 
   /// 放进默认模板：第一次用时（模板文件夹还不存在）全部放进去；以后新加的默认模板补放一次。放过的删掉不会再补回来
   async seedTemplates(device: string | null): Promise<{ seeded: string[] }> {
@@ -656,7 +646,7 @@ export class NotesService {
   }
 
   /// 按日记模板生成今天的手帐（模板不在时用空白）
-  private renderDaily(p: string): string {
+  renderDaily(p: string): string {
     const tpl = this.byPath(normalizePath(templatePath(this.noteSettings(), this.noteSettings().dailyTemplate)) ?? "");
     return tpl && !tpl.deleted && tpl.kind === "md" ? renderTemplate(tpl.content ?? "", { title: baseName(p), date: nowParts(this.d.timeZone()) }).text : "";
   }
@@ -811,7 +801,7 @@ export class NotesService {
   }
 
   /// 路径被占用（被另一篇笔记，或是已有文件夹 / 文件的上级）
-  private occupied(path: string, exceptId?: string): boolean {
+  occupied(path: string, exceptId?: string): boolean {
     const r = this.byPath(path);
     if (r && r.id !== exceptId) return true;
     // 不能把文件放到一个文件的「下面」：a.md/b.md
@@ -852,13 +842,13 @@ export class NotesService {
     const now = Date.now();
     const links = [...new Set(parseLinks(content).map((l) => linkKey(l.target)).filter(Boolean))];
     this.d.sql.exec(
-      `INSERT INTO notes (id, path, path_key, kind, rev, seq, content, blob_key, size, hash, mtime, created, deleted, device, title, tags, links, indexed_rev)
-       VALUES (?, ?, ?, 'md', ?, ?, ?, NULL, ?, ?, ?, ?, 0, ?, ?, ?, ?, 0)
+      `INSERT INTO notes (id, path, path_key, kind, rev, seq, content, blob_key, size, hash, mtime, created, deleted, device, title, tags, links, indexed_rev, derived)
+       VALUES (?, ?, ?, 'md', ?, ?, ?, NULL, ?, ?, ?, ?, 0, ?, ?, ?, ?, 0, ?)
        ON CONFLICT(id) DO UPDATE SET path = excluded.path, path_key = excluded.path_key, kind = 'md', rev = excluded.rev, seq = excluded.seq,
          content = excluded.content, blob_key = NULL, size = excluded.size, hash = excluded.hash, mtime = excluded.mtime, deleted = 0,
-         device = excluded.device, title = excluded.title, tags = excluded.tags, links = excluded.links`,
+         device = excluded.device, title = excluded.title, tags = excluded.tags, links = excluded.links, derived = excluded.derived`,
       id, path, pathKey(path), rev, seq, content, enc.encode(content).byteLength, hash, mtime, created ?? now, device,
-      noteTitle(content, path), JSON.stringify(parseTags(content)), JSON.stringify(links),
+      noteTitle(content, path), JSON.stringify(parseTags(content)), JSON.stringify(links), JSON.stringify(derivedFields(content)),
     );
     this.saveRev(id, rev, content, hash, mtime, device, by);
     this.scheduleIndex();
@@ -1062,8 +1052,14 @@ export class NotesService {
   }
 
   /// 删除一篇笔记或附件（放进回收站）；baseRev 给了且服务器上已有更新的修改时拒绝（409），避免删掉别处刚写的内容
-  async remove(ref: { id?: string | null; path?: string | null }, baseRev?: number | null, device: string | null = null): Promise<NoteMeta[]> {
+  async remove(ref: { id?: string | null; path?: string | null }, baseRev?: number | null, device: string | null = null, emptyOnly = false): Promise<NoteMeta[]> {
     const r = this.find(ref);
+    if (emptyOnly && !r) throw new NoteError("笔记不存在", 404);
+    if (emptyOnly && r && !r.deleted) {
+      const k = pathKey(r.path);
+      if (r.kind !== "dir" || this.rows("SELECT id FROM notes WHERE path_key >= ? AND path_key < ? LIMIT 1", k + "/", k + "0").length)
+        throw new NoteError("文件夹非空", 409);
+    }
     const batch = crypto.randomUUID();
     if (!r || r.deleted) {
       // 文件夹：路径下没有自己的条目时按前缀删除
@@ -1083,7 +1079,7 @@ export class NotesService {
       throw new NoteError("这篇笔记在别处有新的修改，没有删除", 409, { note: this.meta(r) });
     }
     const out: NoteMeta[] = [];
-    if (r.kind === "dir") for (const u of this.under(r.path)) out.push(this.tombstone(u, batch, r.path, device));
+    if (!emptyOnly && r.kind === "dir") for (const u of this.under(r.path)) out.push(this.tombstone(u, batch, r.path, device));
     out.push(this.tombstone(r, batch, r.path, device));
     this.notify();
     return out;
@@ -1103,8 +1099,9 @@ export class NotesService {
   }
 
   private under(dir: string): Row[] {
-    const k = pathKey(dir) + "/";
-    return this.live().filter((x) => pathKey(x.path).startsWith(k));
+    // SQLite 二进制排序中 "/" 后紧接 "0"，半开区间恰好是目录前缀，可使用 path_key 索引。
+    const k = pathKey(dir);
+    return this.rows("SELECT * FROM notes WHERE path_key >= ? AND path_key < ? ORDER BY path", k + "/", k + "0");
   }
 
   /// 标记删除：内容和附件文件移进回收站（同步给各端的仍是一条删除）
@@ -1458,7 +1455,7 @@ export class NotesService {
 
   /// 把对话里生成的文件（R2）存进笔记库的「附件」文件夹，返回文件名（用来写 ![[文件名]]）。
   /// 同样内容的附件已经有了就直接用那个；文件名和已有的重了就加后缀（链接按文件名找）。
-  private async copyChatFile(key: string, filename: string, device: string | null): Promise<string | null> {
+  async copyChatFile(key: string, filename: string, device: string | null): Promise<string | null> {
     if (!key.startsWith(this.d.blobPrefix().replace(/notes\/$/, ""))) return null; // 只复制本用户的文件（u/<uid>/…）
     const obj = await this.d.bucket.get(key);
     if (!obj || obj.size > MAX_ATTACHMENT_BYTES) return null;
@@ -1598,7 +1595,7 @@ export class NotesService {
   // MARK: 导出 PDF
 
   /// 生成一篇笔记的 PDF（content：要导出的内容，后台任务里是提交时的内容）。记下读到的其他笔记和附件，算指纹用
-  private async renderPdf(id: string, content: string): Promise<{ pdf: Uint8Array; name: string; title: string; fingerprint: Omit<PdfFingerprint, "note"> }> {
+  async renderPdf(id: string, content: string): Promise<{ pdf: Uint8Array; name: string; title: string; fingerprint: Omit<PdfFingerprint, "note"> }> {
     const note = this.byId(id);
     if (!note || note.deleted) throw new PdfExportError("笔记已经删除了");
     if (!this.d.pdf) throw new PdfExportError("服务器没有启用沙盒，不能生成 PDF");
@@ -1633,487 +1630,20 @@ export class NotesService {
     return { note: note.hash, deps: d, brand: brandKey(this.d.brand?.() ?? null), today: this.today() };
   }
 
-  async handleHTTP(req: Request, seg: string[], url: URL, device: string | null, session: string | null = null): Promise<Response> {
-    const json = (d: unknown, status = 200) => new Response(JSON.stringify(d), { status, headers: { "content-type": "application/json; charset=utf-8" } });
-    const q = url.searchParams;
-    const m = req.method;
-    const ref = () => ({ id: q.get("id"), path: q.get("path") });
-    try {
-      const sub = seg[1] ?? "";
-      if (!sub && m === "GET") return json(this.changes(Number(q.get("since")) || 0));
-      if (sub === "file") {
-        if (m === "GET") {
-          const r = this.read(ref());
-          return json({ note: r.note, content: r.content });
-        }
-        if (m === "PUT") {
-          const b = await req.json() as Parameters<NotesService["saveMd"]>[0];
-          // 客户端标识：登录会话（每台设备一个），网页每个标签页再带上自己的 client
-          const res = await this.saveMd({ ...b, client: session ? `${session}${typeof b.client === "string" && b.client ? `:${b.client}` : ""}` : null }, device);
-          this.notify();
-          return json(res);
-        }
-        if (m === "DELETE") {
-          const out = await this.remove(ref(), Number(q.get("baseRev")) || null, device);
-          return json({ deleted: out });
-        }
-      }
-      if (sub === "blob" && m === "PUT") {
-        const type = (req.headers.get("content-type") ?? "application/octet-stream").split(";")[0].trim();
-        return json({ note: await this.saveBlob(q.get("path") ?? "", new Uint8Array(await req.arrayBuffer()), type, device, q.get("id")) });
-      }
-      if (sub === "raw" && m === "GET") {
-        const r = this.read(ref());
-        if (r.note.kind === "md") return new Response(r.content ?? "", { headers: { "content-type": "text/markdown; charset=utf-8" } });
-        if (!r.blobKey) throw new NoteError("文件不存在", 404);
-        const obj = await this.d.bucket.get(r.blobKey);
-        if (!obj) throw new NoteError("文件不存在", 404);
-        const type = obj.httpMetadata?.contentType ?? "application/octet-stream";
-        const inline = /^image\/|^application\/pdf$|^audio\/|^video\//.test(type) && q.get("download") !== "1";
-        return new Response(obj.body, {
-          headers: {
-            "content-type": type,
-            "content-disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(baseName(r.note.path))}`,
-            "content-security-policy": "sandbox", "x-content-type-options": "nosniff",
-            "cache-control": "private, max-age=31536000, immutable",
-            etag: `"${r.note.hash}"`,
-          },
-        });
-      }
-      if (sub === "pdf" && m === "GET") {
-        // 旧版客户端：同步等生成完（新版用下面的 pdf-export 后台任务）
-        const r = this.read(ref());
-        if (r.note.kind !== "md" || r.content == null) throw new NoteError("只能导出 Markdown 笔记");
-        if (!this.d.pdf) throw new NoteError("服务器没有启用沙盒，不能生成 PDF", 503);
-        const out = await this.renderPdf(r.note.id, r.content).catch((e) => { throw new NoteError(e instanceof Error ? e.message : String(e), 502); });
-        return new Response(out.pdf, {
-          headers: {
-            "content-type": "application/pdf", "cache-control": "no-store",
-            "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(out.name)}`,
-          },
-        });
-      }
-      if (sub === "pdf-export") {
-        // 后台导出 PDF：POST 提交（马上返回任务），GET ?id=<笔记> 查最近一次，GET /<任务>/file 下载
-        const ex = this.pdfExports;
-        if (!ex) throw new NoteError("服务器没有启用沙盒，不能生成 PDF", 503);
-        if (m === "POST" && !seg[2]) {
-          const b = await req.json<{ id?: string; path?: string; force?: boolean }>();
-          const r = this.read({ id: b.id ?? null, path: b.path ?? null });
-          if (r.note.kind !== "md" || r.content == null) throw new NoteError("只能导出 Markdown 笔记");
-          const job = ex.submit({ id: r.note.id, path: r.note.path, title: withTitle(r.content, r.note.path).title, content: r.content, hash: r.note.hash },
-            req.headers.get("x-session-id"), b.force === true);
-          return json({ job });
-        }
-        if (m === "GET" && !seg[2]) return json({ job: ex.latest(q.get("id") ?? this.read(ref()).note.id) });
-        if (m === "GET" && seg[3] === "file") {
-          const f = await ex.file(seg[2]);
-          if (!f) throw new NoteError("PDF 不存在或已过期，请重新导出", 404);
-          return new Response(f.body, {
-            headers: {
-              "content-type": "application/pdf", "content-length": String(f.size), "cache-control": "private, no-store",
-              "content-disposition": `attachment; filename*=UTF-8''${encodeURIComponent(f.name)}`,
-            },
-          });
-        }
-      }
-      if (sub === "folder-icon" && m === "POST") {
-        const b = await req.json<{ path?: string; icon?: string | null }>();
-        return json({ note: this.setFolderIcon(b.path ?? "", b.icon ?? null, device) });
-      }
-      if (sub === "import" && m === "POST") {
-        // 导入文档：请求体是文件本身（.md、.docx 或 .zip），?name=文件名&folder=导入到的文件夹
-        const len = Number(req.headers.get("content-length")) || 0;
-        if (len > MAX_IMPORT_BYTES) throw new NoteError(`文件超过 ${MAX_IMPORT_BYTES / 1024 / 1024} MB`, 413);
-        return json(await this.importFile(q.get("name") ?? "", new Uint8Array(await req.arrayBuffer()), q.get("folder") ?? "", device));
-      }
-      if (sub === "dir" && m === "POST") {
-        const b = await req.json<{ path?: string }>();
-        return json({ note: this.mkdir(b.path ?? "", device) });
-      }
-      if (sub === "move" && m === "POST") {
-        const b = await req.json<{ id?: string; from?: string; to?: string }>();
-        return json(await this.move({ id: b.id, from: b.from }, b.to ?? "", device));
-      }
-      if (sub === "backlinks" && m === "GET") return json(this.backlinks(q.get("path") ?? ""));
-      if (sub === "search" && m === "GET") return json(this.search(q.get("q") ?? "", Math.min(Number(q.get("limit")) || 20, 100)));
-      if (sub === "tags" && m === "GET") return json(this.tags());
-      if (sub === "trash") {
-        const act = seg[2] ?? "";
-        if (!act && m === "GET") { await this.purgeExpired(); return json(this.trash()); }
-        if (!act && m === "DELETE") return json(await this.purge());
-        if (act === "file" && m === "GET") return json(this.trashContent(q.get("id") ?? ""));
-        if (act === "restore" && m === "POST") {
-          const b = await req.json<{ ids?: string[] }>();
-          return json(await this.restore(Array.isArray(b.ids) ? b.ids.map(String) : [], device));
-        }
-        if (act === "purge" && m === "POST") {
-          const b = await req.json<{ ids?: string[] }>();
-          return json(await this.purge(Array.isArray(b.ids) ? b.ids.map(String) : []));
-        }
-      }
-      if (sub === "today" && m === "POST") return json({ note: await this.ensureToday(device) });
-      if (sub === "journal" && seg[2] === "chats" && m === "GET") return json(this.journalChats(q.get("id") ?? ""));
-      if (sub === "journal" && m === "POST") {
-        const b = await req.json<{ text?: string }>();
-        // 首页说的话：记进「随心聊」（「随手记」留给用户自己写）
-        const res = await this.jot(String(b.text ?? ""), device, CHAT_HEADING);
-        this.notify();
-        return json(res);
-      }
-      if (sub === "seed-templates" && m === "POST") return json(await this.seedTemplates(device));
-      if (sub === "pages" && m === "GET") return json({ today: this.today(), exclude: [this.noteSettings().templateFolder, this.folder("skills")], pages: this.pageIndex() });
-      if (sub === "types" && m === "GET") return json({ types: this.pageTypes() });
-      if (sub === "tasks") {
-        const act = seg[2] ?? "";
-        if (!act && m === "GET") {
-          const all = this.allTasks();
-          return json({ today: this.today(), tasks: q.get("all") === "1" ? all : all.filter((t) => !t.done && !t.cancelled) });
-        }
-        if (act === "add" && m === "POST") {
-          const b = await req.json<{ text?: unknown; due?: unknown; defaultDue?: unknown }>();
-          const res = await this.addTask(String(b.text ?? ""), typeof b.due === "string" && b.due ? b.due : null, device,
-            typeof b.defaultDue === "string" && b.defaultDue ? b.defaultDue : null);
-          this.notify();
-          return json(res);
-        }
-        if (act === "toggle" && m === "POST") {
-          const res = await this.toggleTaskIn(await req.json(), device);
-          this.notify();
-          return json(res);
-        }
-        if (act === "date" && m === "POST") {
-          const res = await this.setTaskDateIn(await req.json(), device);
-          this.notify();
-          return json(res);
-        }
-        if (act === "feed") {
-          if (m === "GET") { const f = this.feed(); return json({ url: f ? this.feedURL(f) : null }); }
-          if (m === "POST") return json({ url: this.resetFeed(url.origin) });
-          if (m === "DELETE") { this.d.sql.exec("DELETE FROM notes_meta WHERE k = 'tasks_feed'"); return json({ url: null }); }
-        }
-      }
-      if (sub === "revisions" && m === "GET") {
-        const id = q.get("id") ?? "";
-        const rev = Number(q.get("rev"));
-        if (rev) {
-          const c = this.revision(id, rev);
-          return c === null ? json({ error: "这个版本不存在" }, 404) : json({ rev, content: c });
-        }
-        return json(this.revisions(id));
-      }
-      // 存一个附件（自动起不重复的名字，同样内容不重复存）：?filename= + 文件内容；或 JSON { key, filename } 复制对话里生成的文件
-      if (sub === "attach" && m === "POST") {
-        const type = (req.headers.get("content-type") ?? "application/octet-stream").split(";")[0].trim();
-        if (type === "application/json") {
-          const b = await req.json<{ key?: string; filename?: string }>();
-          const name = await this.copyChatFile(String(b.key ?? ""), String(b.filename ?? "文件"), device);
-          if (!name) throw new NoteError("文件不存在", 404);
-          return json({ name });
-        }
-        return json({ name: await this.storeAttachment(new Uint8Array(await req.arrayBuffer()), q.get("filename") ?? "文件", type, device) });
-      }
-      if (sub === "clip" && m === "POST") {
-        const b = await req.json<{ convId?: string; markdown?: string; title?: string; folder?: string; appendTo?: string }>();
-        return json(await this.clip({ ...b, markdown: String(b.markdown ?? "") }, device));
-      }
-      if (sub === "chat-files" && m === "POST") {
-        const b = await req.json<{ convId?: string; messageId?: string }>();
-        return json({ names: await this.chatFilesToNotes(String(b.convId ?? ""), String(b.messageId ?? ""), device) });
-      }
-      if (sub === "from-chat" && m === "POST") {
-        const res = await this.fromChat(await req.json(), device);
-        this.notify();
-        return json(res);
-      }
-      return json({ error: "接口不存在" }, 404);
-    } catch (e) {
-      if (e instanceof NoteError) return json({ error: e.message, ...e.extra }, e.status);
-      if (e instanceof SyntaxError) return json({ error: "请求格式不对" }, 400);
-      throw e;
-    }
+  handleHTTP(req: Request, seg: string[], url: URL, device: string | null, session: string | null = null) {
+    return handleNotesHTTP(this, req, seg, url, device, session);
   }
 
-  // MARK: 给助理用的工具：读、新建、修改都直接做（笔记有历史版本，可以退回）；删除、移动已有笔记需要用户确认。
-  // 改内容的工具标了 reversible：这一轮读过网页等外部内容时也直接执行（有历史版本兜底）；删除、移动照旧确认
+  tools(): AgentToolDef[] { return noteTools(this); }
 
-  tools(): AgentToolDef[] {
-    const need = (raw: unknown) => {
-      const r = this.find({ path: typeof raw === "string" ? raw : "" });
-      if (!r || r.deleted) throw new ToolError(`没有找到笔记「${raw}」。可以先用 note_search 或 note_list 查找`);
-      if (r.kind !== "md") throw new ToolError(`「${r.path}」不是 Markdown 笔记`);
-      return r;
-    };
-    const fixPath = (raw: string) => {
-      const p = normalizePath(raw.endsWith(".md") ? raw : `${raw}.md`);
-      if (!p) throw new ToolError("路径不合法");
-      return p;
-    };
-    const done = (r: SaveResult, verb: string) => {
-      this.notify();
-      if (r.conflict) return { text: `笔记在你修改期间被用户改过，没有覆盖；你的内容另存为「${r.conflict.path}」。` };
-      return { text: `${verb}「${r.note.path}」${r.merged ? "（已和用户刚才的修改自动合并）" : ""}。可以用 [[${baseName(r.note.path)}]] 引用它。` };
-    };
-    return [
-      {
-        name: "note_search",
-        description: "在用户的笔记库（Markdown 知识库）里按关键词搜索，返回路径和片段。用户提到「我的笔记」「我记过」时先搜索。语义上的回忆也可以用 search_memory（documents 范围包含笔记）。",
-        schema: { type: "object", properties: { query: { type: "string", description: "关键词，空格分隔多个" } }, required: ["query"] },
-        where: "server",
-        run: async (a) => {
-          const hits = this.search(argString(a, "query") ?? "", 15);
-          return { text: hits.length ? hits.map((h) => `- ${h.note.path}（${h.note.title}）\n  ${h.snippet}`).join("\n") : "没有找到。" };
-        },
-      },
-      {
-        name: "note_list",
-        description: "列出笔记库里的文件（可以只看某个文件夹），带标题和标签。",
-        schema: { type: "object", properties: { folder: { type: "string", description: "文件夹路径，不填为全部" } } },
-        where: "server",
-        run: async (a) => {
-          const f = normalizePath(argString(a, "folder") ?? "");
-          const all = this.liveMeta().filter((r) => !f || pathKey(r.path).startsWith(pathKey(f) + "/"));
-          if (!all.length) return { text: "笔记库是空的。" };
-          const lines = all.slice(0, 300).map((r) => r.kind === "dir" ? `- ${r.path}/` : `- ${r.path}${r.kind === "md" && r.title !== baseName(r.path) ? `（${r.title}）` : ""}${r.tags !== "[]" ? ` ${safeJSON<string[]>(r.tags, []).map((t) => "#" + t).join(" ")}` : ""}`);
-          return { text: lines.join("\n") + (all.length > 300 ? `\n…共 ${all.length} 项` : "") };
-        },
-      },
-      {
-        name: "note_pages",
-        description: [
-          "按条件查找笔记页面（按类型、文件夹、标签、链接、属性、日期），返回日期、路径、类型和开头一段。适合「最近的会议记录」「华东机械相关的页面」「状态是草稿的文章」这类问题；按内容搜索用 note_search。",
-          "条件每行一个：type: 会议, 邮件 / folder: 客户 / tag: 重要 / links: [[华东机械]]（链接到某篇）/ where: 状态 = 草稿（= != > < >= <= 包含）/ from: 2026-11-01 / to: 2026-11-30 / days: 30 / sort: date desc / limit: 20。",
-          `页面的类型（属性 type）：${BUILTIN_TYPE_NAMES}，以及用户在模板里定义的类型。`,
-        ].join("\n"),
-        schema: { type: "object", properties: { query: { type: "string", description: "查询条件，每行一个" } }, required: ["query"] },
-        where: "server",
-        run: async (a) => {
-          const src = argString(a, "query") ?? "";
-          const r = this.queryPages(src);
-          return { text: `今天是 ${this.today()}。${r.errors.length ? `（看不懂的条件已忽略：${r.errors.join("；")}）\n` : ""}${pageResultText(r)}` };
-        },
-      },
-      {
-        name: "note_read",
-        description: "读取一篇笔记的全文；路径后面加「#标题」只读那一节，加「#^块ID」只读那一段。也能读笔记库里的附件（PDF、Word、Excel、PPT、文本），返回其中的文字。",
-        schema: { type: "object", properties: { path: { type: "string", description: "笔记路径，例如「读书/思考快与慢.md」「读书/思考快与慢#要点」" } }, required: ["path"] },
-        where: "server",
-        run: async (a) => {
-          const full = argString(a, "path") ?? "";
-          const hash = full.indexOf("#");
-          const raw = hash >= 0 ? full.slice(0, hash) : full;
-          const sub = hash >= 0 ? full.slice(hash + 1) : undefined;
-          let r = this.find({ path: raw }) ?? this.find({ path: raw + ".md" });
-          if (!r || r.deleted) {
-            const hit = resolveLink(raw, this.mdPaths());
-            r = hit ? this.byPath(hit) : null;
-          }
-          if (!r || r.deleted) throw new ToolError(`没有找到笔记「${raw}」`);
-          if (r.kind === "dir") return { text: `「${r.path}」是文件夹，可以用 note_list 看里面有什么。` };
-          if (r.kind !== "md") {
-            const t = await this.attachmentText(r).catch((e: Error) => ({ att: null, text: null, error: e.message }));
-            if ("error" in t) return { text: `「${r.path}」是附件（${fmtSize(r.size)}），没能读取：${t.error}` };
-            if (!t.text) return { text: `「${r.path}」是附件（${t.att.summary ?? fmtSize(r.size)}），里面没有能读出的文字${t.att.kind === "image" ? "。这是图片，工具看不到图片内容；可以请用户在笔记旁的助理侧栏里把它勾选为输入" : ""}。` };
-            return { text: `# ${r.path}（附件 · ${t.att.summary ?? fmtSize(r.size)}）\n\n${truncate(t.text, 30000)}` };
-          }
-          this.d.read?.(r.id);
-          if (sub && (parseSubpath(sub).heading || parseSubpath(sub).block)) {
-            const part = extractSubpath(r.content ?? "", sub);
-            if (part === null) throw new ToolError(`「${r.path}」里没有「${sub}」`);
-            return { text: `# ${r.path}#${sub}\n\n${truncate(part, 30000)}` };
-          }
-          return { text: `# ${r.path}\n\n${truncate(r.content ?? "", 30000)}` };
-        },
-      },
-      {
-        name: "note_create",
-        description: "在用户的笔记库里新建一篇 Markdown 笔记，用于把对话中的结论、整理的资料、清单等保存下来。可以用 [[笔记名]] 链接其他笔记、用 #标签 分类。路径已存在时会失败（改已有笔记用 note_append / note_edit）。对话里生成的文件（代码沙盒画的图表图片、网页 .html、.svg 等）要放进笔记时，在内容里单独一行写 ![[文件名]]（生成时的文件名），会自动复制进笔记的「附件」并嵌入显示。",
-        schema: {
-          type: "object",
-          properties: {
-            path: { type: "string", description: "路径，可带文件夹，例如「旅行/京都行程.md」" },
-            content: { type: "string", description: "Markdown 正文" },
-            parent: { type: "string", description: "可选：上级页面的名字（写进属性「上级」，这篇就成了它的子页面）。从某篇页面里拆出、展开出来的新页面填那一篇" },
-          },
-          required: ["path", "content"],
-        },
-        where: "server",
-        run: async (a, ctx) => {
-          const p = fixPath(argString(a, "path") ?? "");
-          if (this.occupied(p)) throw new ToolError(`「${p}」已经存在。换一个名字，或用 note_append 追加`);
-          const parent = (argString(a, "parent") ?? "").trim().replace(/^\[\[|\]\]$/g, "").replace(/\.md$/i, "");
-          const content = await this.embedChatFiles(argString(a, "content") ?? "", ctx);
-          return done(await this.saveMd({ path: p, baseRev: 0, content: parent ? withParent(content, parent, this.lang()) : content }, "助理"), "已新建");
-        },
-      },
-      {
-        name: "note_append",
-        description: "在已有笔记末尾追加内容（直接写入，笔记有历史版本可以退回）。对话里生成的文件（代码沙盒画的图表图片、网页 .html、.svg 等）要放进笔记时，在内容里单独一行写 ![[文件名]]（生成时的文件名），会自动复制进笔记的「附件」并嵌入显示。",
-        schema: { type: "object", properties: { path: { type: "string" }, content: { type: "string", description: "追加的 Markdown" } }, required: ["path", "content"] },
-        where: "server",
-        sideEffect: true,
-        reversible: true,
-        run: async (a, ctx) => {
-          const r = need(argString(a, "path"));
-          const cur = r.content ?? "";
-          const add = await this.embedChatFiles(argString(a, "content") ?? "", ctx);
-          const text = cur + (cur && !cur.endsWith("\n") ? "\n\n" : cur ? "\n" : "") + add + (add.endsWith("\n") ? "" : "\n");
-          return done(await this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: text }, "助理"), "已追加到");
-        },
-      },
-      {
-        name: "note_jot",
-        description: "记一条随手记到用户今天的手帐（日记）的「随手记」一节，自动加上当前时间；没有今天的手帐就新建。只在用户明确让你记下一件事时用（「记一下…」「记到手帐」）；不要自己把问答的结论、改笔记的过程记进去。一条讲一件事，简短；长内容用 note_create 新建页面，再记一条链接过去。",
-        schema: { type: "object", properties: { text: { type: "string", description: "这一条的内容（Markdown，可以带 [[链接]]、#标签）" } }, required: ["text"] },
-        where: "server",
-        sideEffect: true,
-        reversible: true,
-        run: async (a) => done(await this.jot(argString(a, "text") ?? "", "助理"), "已记到"),
-      },
-      {
-        name: "note_daily_append",
-        description: "把内容记到用户今天的日记里（没有就按日记模板新建）。用户说「记到今天的日记」「写进日记」时用。",
-        schema: { type: "object", properties: { content: { type: "string", description: "追加的 Markdown" } }, required: ["content"] },
-        where: "server",
-        sideEffect: true,
-        reversible: true,
-        run: async (a, ctx) => {
-          const p = this.dailyNotePath();
-          if (!p) throw new ToolError("日记的文件夹或文件名格式设置不合法");
-          const add = await this.embedChatFiles(argString(a, "content") ?? "", ctx);
-          const r = this.byPath(p);
-          if (r && !r.deleted) {
-            const cur = r.content ?? "";
-            const text = cur + (cur && !cur.endsWith("\n") ? "\n\n" : cur ? "\n" : "") + add + (add.endsWith("\n") ? "" : "\n");
-            return done(await this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: text }, "助理"), "已追加到");
-          }
-          const base = this.renderDaily(p);
-          const text = base + (base && !base.endsWith("\n") ? "\n\n" : base ? "\n" : "") + add + (add.endsWith("\n") ? "" : "\n");
-          return done(await this.saveMd({ path: p, baseRev: 0, content: text }, "助理"), "已新建今天的日记");
-        },
-      },
-      {
-        name: "note_tasks",
-        description: "查用户笔记里的待办（Obsidian Tasks 写法：📅 到期、⏳ 计划、🛫 开始、🔁 重复、⏫ 优先级）。默认列出没完成的，按已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期分组。" +
-          "可以给 query（每行一个条件，例如 due before 2026-12-10、tag includes 工作、path includes 项目、done、priority is high、limit 20），日期可以写 today / tomorrow。",
-        schema: { type: "object", properties: { query: { type: "string", description: "查询条件，每行一个；不填为全部未完成" } } },
-        where: "server",
-        run: async (a) => {
-          const today = this.today();
-          const all = this.allTasks();
-          const fmt = (t: NoteTaskItem) => `- [${t.status}] ${t.text || "（空）"}${t.priority ? `（优先级 ${t.priority}）` : ""}${t.due ? ` 到期 ${t.due}` : ""}${t.scheduled ? ` 计划 ${t.scheduled}` : ""}${t.start ? ` 开始 ${t.start}` : ""}${t.recurrence ? ` 重复 ${t.recurrence}` : ""}${t.doneDate ? ` 完成 ${t.doneDate}` : ""} —「${t.path}」第 ${t.line + 1} 行`;
-          const query = argString(a, "query")?.trim();
-          if (query) {
-            const r = runTaskQuery(all, query, today);
-            const head = `今天是 ${today}。找到 ${r.total} 条${r.tasks.length < r.total ? `，列出前 ${r.tasks.length} 条` : ""}${r.errors.length ? `（看不懂的条件已忽略：${r.errors.join("；")}）` : ""}：`;
-            return { text: r.tasks.length ? `${head}\n${r.tasks.map(fmt).join("\n")}` : `今天是 ${today}。没有符合条件的待办${r.errors.length ? `（看不懂的条件：${r.errors.join("；")}）` : ""}。` };
-          }
-          const groups = new Map<string, NoteTaskItem[]>();
-          let hidden = 0;
-          for (const t of all) {
-            if (t.done || t.cancelled) continue;
-            const g = taskGroup(t, today);
-            if (!g) { hidden++; continue; }
-            groups.set(g, [...(groups.get(g) ?? []), t]);
-          }
-          if (!groups.size) return { text: `今天是 ${today}。没有未完成的待办${hidden ? `（另有 ${hidden} 条还没到开始日期）` : ""}。` };
-          const parts = GROUP_ORDER.filter((g) => groups.has(g)).map((g) => `## ${GROUP_LABEL[g]}\n${groups.get(g)!.sort(compareTasks).slice(0, 50).map(fmt).join("\n")}`);
-          return { text: `今天是 ${today}。\n\n${parts.join("\n\n")}${hidden ? `\n\n另有 ${hidden} 条还没到开始日期。` : ""}` };
-        },
-      },
-      {
-        name: "note_task_update",
-        description: "修改一条待办：勾选完成或取消完成（有 🔁 重复的会自动生成下一次），或者设置 / 清除到期、计划、开始日期。先用 note_tasks 找到它所在的笔记和行号。",
-        schema: {
-          type: "object",
-          properties: {
-            path: { type: "string", description: "笔记路径" },
-            line: { type: "integer", description: "行号（从 1 开始，note_tasks 给出的）" },
-            action: { type: "string", enum: ["toggle", "set_date"], description: "toggle：切换完成状态；set_date：改日期" },
-            field: { type: "string", enum: ["due", "scheduled", "start"], description: "set_date 时改哪个日期" },
-            date: { type: "string", description: "YYYY-MM-DD；留空表示清除" },
-          },
-          required: ["path", "line", "action"],
-        },
-        where: "server",
-        sideEffect: true,
-        reversible: true,
-        run: async (a) => {
-          const r = need(argString(a, "path"));
-          const line = Math.floor(Number(a.line)) - 1;
-          const raw = (r.content ?? "").split("\n")[line]?.replace(/\r$/, "");
-          if (raw === undefined || !parseTaskLine(raw)) throw new ToolError(`「${r.path}」第 ${line + 1} 行不是待办，请先用 note_tasks 查一下`);
-          if (argString(a, "action") === "set_date") {
-            const field = (argString(a, "field") ?? "due") as DateField;
-            const date = argString(a, "date")?.trim() || null;
-            return done(await this.setTaskDateIn({ id: r.id, line, raw, field, value: date }, "助理"), date ? `已把${field === "due" ? "到期" : field === "scheduled" ? "计划" : "开始"}日期设为 ${date}：` : "已清除日期：");
-          }
-          return done(await this.toggleTaskIn({ id: r.id, line, raw }, "助理"), "已切换完成状态：");
-        },
-      },
-      {
-        name: "note_edit",
-        description: "修改已有笔记（直接写入，笔记有历史版本可以退回；改完用一两句话告诉用户改了什么）。给 old_text + new_text 替换其中一段（old_text 必须在笔记里只出现一次）；或给 content 整篇替换。对话里生成的文件（代码沙盒画的图表图片、网页 .html、.svg 等）要放进笔记时，在内容里单独一行写 ![[文件名]]（生成时的文件名），会自动复制进笔记的「附件」并嵌入显示。",
-        schema: {
-          type: "object",
-          properties: {
-            path: { type: "string" },
-            old_text: { type: "string", description: "要替换的原文（逐字一致）" },
-            new_text: { type: "string", description: "替换成的内容" },
-            content: { type: "string", description: "整篇替换时的新内容" },
-          },
-          required: ["path"],
-        },
-        where: "server",
-        sideEffect: true,
-        reversible: true,
-        run: async (a, ctx) => {
-          const r = need(argString(a, "path"));
-          const cur = r.content ?? "";
-          let text: string;
-          const old = argString(a, "old_text");
-          if (old !== undefined && old !== "") {
-            const n = cur.split(old).length - 1;
-            if (n !== 1) throw new ToolError(n ? `old_text 出现了 ${n} 次，请包含更多上下文` : "笔记里没有找到 old_text，请先用 note_read 读取原文");
-            const nt = await this.embedChatFiles(argString(a, "new_text") ?? "", ctx);
-            text = cur.replace(old, () => nt);
-          } else if (typeof a.content === "string") text = await this.embedChatFiles(a.content, ctx);
-          else throw new ToolError("请给出 old_text + new_text，或 content");
-          return done(await this.saveMd({ id: r.id, path: r.path, baseRev: r.rev, content: text }, "助理"), "已修改");
-        },
-      },
-      {
-        name: "note_move",
-        description: "重命名或移动笔记（需要用户确认），其他笔记里指向它的 [[链接]] 会自动更新。",
-        schema: { type: "object", properties: { path: { type: "string" }, to: { type: "string", description: "新路径" } }, required: ["path", "to"] },
-        where: "server",
-        sideEffect: true,
-        needsApproval: () => true,
-        run: async (a) => {
-          const r = need(argString(a, "path"));
-          const res = await this.move({ id: r.id }, fixPath(argString(a, "to") ?? ""), "助理");
-          return { text: `已移动到「${res.moved[0]?.path}」${res.relinked.length ? `，更新了 ${res.relinked.length} 篇笔记里的链接` : ""}。` };
-        },
-      },
-      {
-        name: "note_delete",
-        description: "删除笔记（需要用户确认；删掉的笔记进回收站，保留期内可以恢复）。",
-        schema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
-        where: "server",
-        sideEffect: true,
-        needsApproval: () => true,
-        run: async (a) => {
-          const r = need(argString(a, "path"));
-          await this.remove({ id: r.id });
-          return { text: `已删除「${r.path}」，放进了回收站。` };
-        },
-      },
-    ];
-  }
-}
+  readBlob(key: string) { return this.d.bucket.get(key); }
+  get pdfEnabled() { return !!this.d.pdf; }
+  taskFeedURL() { const f = this.feed(); return f ? this.feedURL(f) : null; }
+  deleteTaskFeed() { this.d.sql.exec("DELETE FROM notes_meta WHERE k = 'tasks_feed'"); }
+  markRead(id: string) { this.d.read?.(id); }
 
-function fmtSize(n: number): string {
-  return n < 1024 ? `${n} 字节` : n < 1024 * 1024 ? `${(n / 1024).toFixed(0)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`;
+  listMetadata() { return this.liveMeta().map(r => this.meta(r)); }
+
 }
 
 function safeJSON<T>(s: string | null, fallback: T): T {

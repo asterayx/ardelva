@@ -221,10 +221,10 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 
 | 接口 | 说明 |
 |---|---|
-| `GET /api/notes?since=<seq>` | `{ seq, changes: [NoteMeta] }`：`seq` 之后的全部变化，删除的带 `deleted: true`（墓碑）。第一次用 0 |
+| `GET /api/notes?since=<seq>` | `{ seq, changes: [NoteMeta] }`：`seq` 之后的全部变化，删除的带 `deleted: true`（墓碑）。第一次用 0。可选 `limit=1..512` 分页，返回 `more: true` 时用本页 `seq` 继续，拉完再上传 |
 | `GET /api/notes/file?id=` 或 `?path=` | `{ note, content }` |
 | `PUT /api/notes/file` | 保存 Markdown，body 是 `NoteSaveBody`。返回 `NoteSaveResult`，见下 |
-| `DELETE /api/notes/file?id=&baseRev=` | 删除；`baseRev` 和服务器不一致（别处刚改过）返回 409。`?path=<文件夹>` 删除整个文件夹 |
+| `DELETE /api/notes/file?id=&baseRev=` | 删除；`baseRev` 和服务器不一致（别处刚改过）返回 409。`?path=<文件夹>` 删除整个文件夹。同步客户端删除已跟踪的目录时传 `id` 和 `emptyOnly=1`，目录非空返回 409 |
 | `PUT /api/notes/blob?path=&id=` | 上传附件，body 是文件内容，`Content-Type` 是文件类型。同路径覆盖 |
 | `GET /api/notes/raw?id=` | 附件原文（图片、PDF 内联显示，带 `download=1` 作为下载；一律 `CSP: sandbox`） |
 | `POST /api/notes/import?name=&folder=` | 导入文档：请求体是文件本身（`.md`、`.docx` 或 `.zip`，最大 50 MB），导入到 `folder`（空是根目录）。返回 `{ notes: [路径], files: [路径], root, skipped: [{ name, reason }] }`；`root` 是导入的那篇笔记或顶层文件夹 |

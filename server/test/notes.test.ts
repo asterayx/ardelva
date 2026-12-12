@@ -1057,3 +1057,24 @@ test("导入接口：zip 存进知识库，图片按路径存成文件，已存�
   const r2 = await s.handleHTTP(new Request(bad, { method: "POST", body: "x" }), ["notes", "import"], bad, "web");
   assert.equal(r2.status, 400);
 });
+
+test("旧库的元数据按需补齐，翻页期间更新不会跳过文件", async () => {
+  const sql = fakeSql();
+  const { s } = service({}, sql);
+  const a = await s.saveMd({ path: "a.md", content: "---\nicon: 🍏\naliases: [青苹果]\n---\n" }, null);
+  await s.saveMd({ path: "b.md", content: "b" }, null);
+  sql.exec("UPDATE notes SET derived = NULL");
+  const first = s.changes(0, 1);
+  assert.equal(first.more, true);
+  assert.deepEqual(first.changes[0].aliases, ["青苹果"]);
+  assert.equal(first.changes[0].icon, "🍏");
+  assert.equal(sql.exec<{n:number}>("SELECT count(*) n FROM notes WHERE derived IS NOT NULL").one().n, 1);
+  await s.saveMd({ path: "a.md", content: "无属性", baseRev: a.note.rev }, null);
+  const second = s.changes(first.seq, 1);
+  assert.equal(second.changes[0].path, "b.md");
+  const last = s.changes(second.seq, 1);
+  assert.equal(last.changes[0].path, "a.md");
+  assert.equal(last.changes[0].icon, undefined);
+  assert.equal(last.changes[0].aliases, undefined);
+  assert.equal(last.more, undefined);
+});

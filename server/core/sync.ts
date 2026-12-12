@@ -12,6 +12,7 @@
 import type { NoteMeta, NoteSaveResult } from "../src/protocol";
 import { MAX_ATTACHMENT_BYTES, MAX_NOTE_BYTES, isMarkdown, normalizePath, pathKey } from "../src/notes/paths";
 import { merge3 } from "../src/notes/merge";
+import { planChanges } from "./syncPlan";
 import { host } from "./host";
 
 /// 同步状态里的一项：上次和服务器一致时的样子
@@ -175,9 +176,18 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
   }
 
   function* pull(): Run<void> {
-    const ch = yield* json<{ seq: number; changes: NoteMeta[] }>("GET", `/notes?since=${state.seq}`);
     const local = scan();
-    for (const m of ch.changes) {
+    while (true) {
+      const ch = yield* json<{ seq: number; changes: NoteMeta[]; more?: boolean }>("GET", `/notes?since=${state.seq}&limit=256`);
+      yield* applyPage(ch.changes, local);
+      if (ch.more && ch.seq <= state.seq) throw new Error("notes cursor did not advance");
+      state.seq = ch.seq;
+      if (!ch.more) return;
+    }
+  }
+
+  function* applyPage(changes: NoteMeta[], local: Map<string, SyncFile>): Run<void> {
+    for (const m of changes) {
       const e = state.entries[m.id];
       if (m.deleted) {
         if (!e) continue;
@@ -197,6 +207,19 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
       // 别处改了名 / 移动：本机文件跟着移动
       if (e && e.path !== m.path && local.has(e.path) && !local.has(m.path)) {
         if (files.move(e.path, m.path)) {
+          if (e.kind === "dir") {
+            // 文件系统已递归移动整棵树，更新快照，避免把修改过的子文件误判为删除。
+            for (const [path, child] of [...local]) {
+              if (!path.startsWith(e.path + "/")) continue;
+              const to = m.path + path.slice(e.path.length);
+              local.delete(path);
+              local.set(to, { ...child, path: to });
+              out.moved[path] = to;
+            }
+            for (const child of Object.values(state.entries)) {
+              if (child.path.startsWith(e.path + "/")) state.entries[child.id] = { ...child, path: m.path + child.path.slice(e.path.length) };
+            }
+          }
           out.moved[e.path] = m.path;
           local.set(m.path, { ...local.get(e.path)!, path: m.path });
           local.delete(e.path);
@@ -223,7 +246,6 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
       }
       // 否则本机也改了（或本机同一路径有一个没同步过、内容不一样的文件）：保留旧的 rev，上传时由服务器合并或另存副本
     }
-    state.seq = ch.seq;
   }
 
   function* uploadMarkdown(f: SyncFile, id: string, baseRev: number, sentHash: string): Run<void> {
@@ -284,37 +306,34 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
       if (h) hashes.set(p, h);
     }
     const entries = Object.values(state.entries);
-    const trackedKeys = new Set(entries.map((e) => pathKey(e.path)));
-    let newFiles = [...local.values()].filter((f) => !trackedKeys.has(pathKey(f.path)));
-    const localKeys = new Set([...local.keys()].map(pathKey));
-    const missing = entries.filter((e) => !localKeys.has(pathKey(e.path)));
-    const sameContent = (e: SyncEntry) => newFiles.findIndex((f) => !f.dir && hashes.get(f.path) === e.hash);
-
-    // 一下子少了很多（超过 20 个且超过一半）：多半不是用户一个个删的，先不在服务器上删除，等确认
-    const removals = missing.filter((e) => e.kind === "dir" || sameContent(e) < 0);
+    const { moves, removals, newFiles } = planChanges(entries, local, hashes);
     const mass = removals.length >= 20 && removals.length * 2 > entries.length;
     const holdDeletes = mass && !out.allowMassDelete;
     if (holdDeletes) out.pendingMassDelete = removals.length;
     if (!mass) out.pendingMassDelete = null;
     try {
-      // 消失的文件：有内容相同的新文件 → 改名；否则删除
-      for (const e of missing) {
-        const i = e.kind !== "dir" ? sameContent(e) : -1;
-        if (i >= 0) {
-          const to = newFiles[i].path;
-          newFiles = newFiles.filter((_, k) => k !== i);
-          const r = yield* json<{ moved: NoteMeta[]; relinked: NoteMeta[] }>("POST", "/notes/move", { id: e.id, to });
-          for (const m of r.moved) setEntry(m);
-          if (r.relinked.length) again = true;   // 服务器改了别的笔记里的链接，再拉一次
-          continue;
+      for (const [e, to] of moves) {
+        const r = yield* json<{ moved: NoteMeta[]; relinked: NoteMeta[] }>("POST", "/notes/move", { id: e.id, to });
+        for (const m of r.moved) {
+          // 移动期间其他设备新增的子项要通过下一轮拉取，不能视为本机删除。
+          if (local.has(m.path)) setEntry(m);
+          else again = true;
         }
-        if (holdDeletes) continue;
+        if (r.relinked.length) again = true;
+      }
+      for (const e of removals) {
+        if (holdDeletes) break;
         const id = encodeURIComponent(e.id);
         try {
-          yield* json("DELETE", `/notes/file?id=${id}` + (e.kind === "dir" ? "" : `&baseRev=${e.rev}`));
+          yield* json("DELETE", `/notes/file?id=${id}` + (e.kind === "dir" ? "&emptyOnly=1" : `&baseRev=${e.rev}`));
           delete state.entries[e.id];
         } catch (err) {
           if (err instanceof HttpError && err.status === 409) {
+            if (e.kind === "dir") {
+              files.mkdir(e.path);
+              again = true;
+              continue;
+            }
             // 别处刚改过：不删，取回最新内容
             const r = yield* json<{ note: NoteMeta; content?: string | null }>("GET", `/notes/file?id=${id}`);
             if (r.note.kind === "md") writeLocal(r.note.path, r.content ?? "");
@@ -340,7 +359,7 @@ export function* runSync(files: SyncFiles, start: SyncStart): Run<SyncDone> {
       }
 
       // 新文件、新的空文件夹
-      for (const it of newFiles.sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0))) {
+      for (const it of newFiles) {
         if (it.dir) {
           if (!files.isEmptyDir(it.path)) continue;
           const r = yield* json<{ note: NoteMeta }>("POST", "/notes/dir", { path: it.path });

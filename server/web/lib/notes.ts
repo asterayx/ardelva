@@ -30,9 +30,10 @@ export const useNotes = create<NotesState>((set, get) => ({
       try {
         do {
           again = false;
-          const r = await api<{ seq: number; changes: NoteMeta[] }>("GET", `/notes?since=${get().seq}`);
+          const r = await api<{ seq: number; changes: NoteMeta[]; more?: boolean }>("GET", `/notes?since=${get().seq}&limit=256`);
           get().apply(r.changes);
-          set({ seq: r.seq, loaded: true, error: null });
+          if (r.more) again = true;
+          set({ seq: r.seq, loaded: get().loaded || !r.more, error: null });
         } while (again);
       } catch (e) {
         set({ error: e instanceof Error ? e.message : String(e) });

@@ -337,3 +337,71 @@ test("服务器报错（不是断网）：带着状态码结束", async () => {
   assert.deepEqual((done.value as SyncDone).error, { status: 401, message: "登录已过期" });
   void sv;
 });
+
+test("同内容的 25 个文件只配对一次，剩余 24 项等待确认", async () => {
+  const sv = server(), a = device(sv, "手机");
+  for (let i = 0; i < 25; i++) a.put(i + ".md", "");
+  await a.sync();
+  a.files.clear();
+  a.put("新.md", "");
+  const r = await a.sync();
+  assert.equal(r.pendingMassDelete, 24);
+  assert.equal(r.requests.filter(q => q.kind === "json" && q.method === "DELETE").length, 0);
+  assert.equal(live(sv).length, 25);
+  a.confirmMassDelete();
+  await a.sync();
+  assert.deepEqual(live(sv), ["新.md"]);
+});
+
+test("整目录改名保留 ID 和另一端正在编辑的子文件", async () => {
+  const sv = server(), a = device(sv, "手机"), b = device(sv, "电脑");
+  a.fs.mkdir("旧"); await a.sync();
+  a.put("旧/a.md", "v1"); await a.sync(); await b.sync();
+  const id = sv.s.read({path: "旧/a.md"}).note.id;
+  b.put("旧/a.md", "正在编辑");
+  a.fs.move("旧", "新");
+  assert.equal((await a.sync()).error, undefined);
+  assert.equal(sv.s.read({path: "新/a.md"}).note.id, id);
+  assert.equal((await b.sync()).error, undefined);
+  assert.equal(b.text("新/a.md"), "正在编辑");
+  assert.equal(onServer(sv, "新/a.md"), "正在编辑");
+  assert.equal(sv.s.read({path: "新/a.md"}).note.id, id);
+});
+
+test("删除空文件夹时另一端写入子文件，撤销删除并拉回", async () => {
+  const sv = server(), a = device(sv, "手机");
+  a.fs.mkdir("目录"); await a.sync();
+  a.fs.remove("目录");
+  const r = await a.sync(async q => {
+    if (q.kind === "json" && q.method === "DELETE") await sv.s.saveMd({path:"目录/a.md",content:"新内容"},null);
+  });
+  assert.equal(r.error, undefined);
+  assert.equal(a.text("目录/a.md"), "新内容");
+});
+
+test("分页游标不跳过笔记，首页和末页保留图标和别名", async () => {
+  const sv = server(), a = device(sv, "手机");
+  for (let i = 0; i < 257; i++) await sv.s.saveMd({ path: i + ".md", content: "---\nicon: 🍎\naliases: [Apple]\n---\n" }, null);
+  const first = sv.s.changes(0, 256), last = sv.s.changes(first.seq, 256);
+  assert.equal(first.more, true);
+  assert.equal(last.changes.length, 1);
+  assert.equal(last.changes[0].icon, "🍎");
+  assert.deepEqual(first.changes[0].aliases, ["Apple"]);
+  assert.equal((await a.sync()).error, undefined);
+  assert.equal(a.paths().length, 257);
+});
+
+test("子文件和父目录的遍历顺序不会改变移动结果", async () => {
+  const { planChanges } = await import("../core/syncPlan");
+  const dir = { id: "d", path: "旧", kind: "dir", rev: 1, hash: "" };
+  const file = { id: "a", path: "旧/a.md", kind: "md", rev: 1, hash: "a" };
+  const fresh = [{ path: "新", dir: true, size: 0 }, { path: "新/a.md", dir: false, size: 1 }];
+  for (const entries of [[dir, file], [file, dir]]) {
+    for (const list of [fresh, [...fresh].reverse()]) {
+      const plan = planChanges(entries, new Map(list.map(f => [f.path, f])), new Map([["新/a.md", "a"]]));
+      assert.deepEqual([...plan.moves], [[dir, "新"]]);
+      assert.deepEqual(plan.newFiles, []);
+      assert.deepEqual(plan.removals, []);
+    }
+  }
+});
