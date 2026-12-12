@@ -1616,6 +1616,13 @@ private struct PhoneTabBar: View {
     }
 }
 
+extension SearchFieldPlacement {
+    /// 手机上搜索框放在标题下面：iOS 26 默认浮在屏幕底部，会被底部四个图标（PhoneTabBar）压住；iPad 照系统默认
+    @MainActor static var phoneTop: SearchFieldPlacement {
+        UIDevice.current.userInterfaceIdiom == .phone ? .navigationBarDrawer(displayMode: .always) : .automatic
+    }
+}
+
 /// 底栏按下时图标微微缩小
 private struct PhoneTabPress: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
