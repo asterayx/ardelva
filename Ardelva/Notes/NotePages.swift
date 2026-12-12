@@ -419,16 +419,14 @@ enum NotePages {
 
 extension NotesStore {
     /// 页面查询用的索引：全部 Markdown 笔记的类型、属性、链接、日期、开头一段
-    /// 每篇按文件的修改时间、大小缓存：没改过的不再读文件、解析（打开笔记时算子页面要过一遍全部笔记）
+    /// 每篇按修改时间、大小缓存（取自扫描笔记库时的 Item，写文件、同步后都会重新扫描）：没改过的不再读文件、解析，也不再逐个查文件属性
     func pageIndex(_ s: NoteTemplates.Settings) -> [NotePages.Entry] {
-        let fm = FileManager.default
         var seen = Set<String>()
         let out = items.filter(\.isMarkdown).map { it -> NotePages.Entry in
             seen.insert(it.path)
-            let attrs = try? fm.attributesOfItem(atPath: url(it.path).path)
-            let stamp = PageStamp(mtime: attrs?[.modificationDate] as? Date, size: (attrs?[.size] as? NSNumber)?.int64Value ?? -1, dailyFolder: s.dailyFolder)
+            let stamp = PageStamp(mtime: it.modified, size: Int64(it.size), dailyFolder: s.dailyFolder)
             if let hit = pageCache[it.path], hit.stamp == stamp { return hit.entry }
-            let e = pageEntry(it, read(it.path), s, created: attrs?[.creationDate] as? Date)
+            let e = pageEntry(it, read(it.path), s)
             pageCache[it.path] = (stamp, e)
             return e
         }
@@ -436,15 +434,15 @@ extension NotesStore {
         return out
     }
 
-    struct PageStamp: Equatable { var mtime: Date?; var size: Int64; var dailyFolder: String }
+    struct PageStamp: Equatable { var mtime: Date; var size: Int64; var dailyFolder: String }
 
-    func pageEntry(_ it: Item, _ content: String, _ s: NoteTemplates.Settings, created knownCreated: Date? = nil) -> NotePages.Entry {
+    func pageEntry(_ it: Item, _ content: String, _ s: NoteTemplates.Settings) -> NotePages.Entry {
         let props = NotePages.props(content)
         let pd = ["date", "日期", "start"].compactMap { k -> String? in
             if case .s(let v)? = props[k], v.range(of: "^\\d{4}-\\d{2}-\\d{2}", options: .regularExpression) != nil { return String(v.prefix(10)) }
             return nil
         }.first
-        let created = knownCreated ?? (try? FileManager.default.attributesOfItem(atPath: url(it.path).path)[.creationDate] as? Date) ?? it.modified
+        let created = (try? FileManager.default.attributesOfItem(atPath: url(it.path).path)[.creationDate] as? Date) ?? it.modified
         let c = Calendar.current.dateComponents([.year, .month, .day], from: created)
         var type = ""
         if case .s(let t)? = props["type"] { type = NotePageType.canonicalType(t) }

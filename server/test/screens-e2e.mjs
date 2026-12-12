@@ -85,6 +85,19 @@ try {
     await e.close();
   });
 
+  await test("记忆：内容比屏幕长时整页能往下滑（由 App 的 WKWebView 滚动）", async () => {
+    for (let i = 0; i < 25; i++) await dev.api("POST", "/memory", { content: `第 ${i} 条记忆，写得长一点，好把页面撑得比手机屏幕还高。`.repeat(2) });
+    const e = await open("/memory");
+    await e.page.getByText("第 24 条记忆").first().waitFor();
+    assert.ok(await e.page.evaluate(() => document.documentElement.scrollHeight > innerHeight * 2), "页面应该比屏幕高");
+    await e.page.mouse.move(200, 500);
+    await e.page.mouse.wheel(0, 1500);
+    await waitFor(() => e.page.evaluate(() => scrollY > 1000), "整页滑不动");
+    for (const m of (await dev.api("GET", "/memory")).memories) await dev.api("DELETE", `/memory/${m.id}`);
+    assert.deepEqual(e.errors, []);
+    await e.close();
+  });
+
   await test("运行统计：宽屏和窄屏都能显示", async () => {
     for (const viewport of [{ width: 390, height: 844 }, { width: 1100, height: 800 }]) {
       const e = await open("/stats", { viewport });
