@@ -52,11 +52,13 @@ struct ArdelvaApp: App {
                 .environment(tts)
                 .environment(notes)
                 .task {
-                    // 对话回复的排版网页先建好（第一条回复不用等网页加载）
-                    ReaderPool.warm()
-                    // 笔记编辑器的网页也先建好一个（第一次打开笔记、侧栏换笔记时不用等）
-                    EditorPool.warm()
                     cloud.start()
+                    // 预先建好网页（第一次打开笔记、第一条回复不用等网页加载）。每个网页是一个单独的进程，
+                    // 和首页一起同时启动会互相抢，每个都要好几秒：先让首页出来，再一个一个建
+                    try? await Task.sleep(for: .milliseconds(800))
+                    EditorPool.warm()
+                    try? await Task.sleep(for: .seconds(1))
+                    ReaderPool.warm()
                 }
                 // 登录后：拉记忆；旧版本「本机模式」的对话和记忆存成笔记（只做一次，见 LocalModeMigration）
                 .task(id: cloud.isSignedIn) {

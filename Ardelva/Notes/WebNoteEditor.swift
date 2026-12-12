@@ -297,6 +297,8 @@ struct WebNoteEditor: UIViewRepresentable {
                                 onPcm: { page.call("pcm", $0) },
                                 onEnd: { page.call("micEnded", $0.map { $0 as Any } ?? NSNull()) })
                             page.call("micStarted")
+                        } catch is CancellationError {
+                            // 还没开好就停了：网页那边已经结束听写
                         } catch {
                             page.call("micError", error.localizedDescription)
                         }
