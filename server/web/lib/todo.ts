@@ -31,6 +31,7 @@ interface TodoState {
   today: string;
   tasks: TaskItem[];
   loaded: boolean;
+  error: string | null;
   seq: number;
   refresh(): Promise<void>;
   toggle(t: TaskItem): Promise<void>;
@@ -44,19 +45,29 @@ export const localToday = () => {
 };
 
 let inflight: Promise<void> | null = null;
+let again = false;
 
 export const useTodos = create<TodoState>((set, get) => ({
   today: localToday(),
   tasks: [],
   loaded: false,
+  error: null,
   seq: -1,
   refresh: async () => {
-    if (inflight) return inflight;
-    const seq = useNotes.getState().seq;
+    if (inflight) { again = true; return inflight; }
     inflight = (async () => {
       try {
-        const r = await api<{ today: string; tasks: TaskItem[] }>("GET", "/notes/tasks?all=1");
-        set({ today: r.today, tasks: r.tasks, loaded: true, seq });
+        do {
+          again = false;
+          const seq = useNotes.getState().seq;
+          try {
+            const r = await api<{ today: string; tasks: TaskItem[] }>("GET", "/notes/tasks?all=1");
+            // 请求期间有新的写入时等待下一次结果，避免先前的列表覆盖新状态。
+            if (!again) set({ today: r.today, tasks: r.tasks, loaded: true, seq, error: null });
+          } catch (e) {
+            set({ error: e instanceof Error ? e.message : String(e) });
+          }
+        } while (again);
       } finally { inflight = null; }
     })();
     return inflight;
@@ -64,8 +75,15 @@ export const useTodos = create<TodoState>((set, get) => ({
   toggle: async (t) => {
     // 先在界面上勾上，再等服务器
     const completing = t.status === " " || t.status === "/";
-    set({ tasks: get().tasks.map((x) => x === t ? { ...x, status: completing ? "x" : " ", done: completing, cancelled: false } : x) });
-    await api("POST", "/notes/tasks/toggle", { id: t.noteId, line: t.line, raw: t.raw }).finally(() => { void get().refresh(); });
+    const optimistic: TaskItem = { ...t, status: completing ? "x" : " ", done: completing, cancelled: false };
+    set({ tasks: get().tasks.map(x => x === t ? optimistic : x) });
+    try {
+      await api("POST", "/notes/tasks/toggle", { id: t.noteId, line: t.line, raw: t.raw });
+    } catch (e) {
+      // 即使断网后刷新也失败，仍立即恢复原项，不能覆盖这期间到达的新版本。
+      set({ tasks: get().tasks.map(x => x === optimistic ? t : x) });
+      throw e;
+    } finally { void get().refresh(); }
   },
   setDate: async (t, field, value) => {
     await api("POST", "/notes/tasks/date", { id: t.noteId, line: t.line, raw: t.raw, field, value }).finally(() => { void get().refresh(); });
@@ -77,8 +95,8 @@ export function useTodoSync() {
   const seq = useNotes((s) => s.seq);
   const st = useTodos();
   useEffect(() => {
-    if (useTodos.getState().seq === seq) return;
-    const t = setTimeout(() => void useTodos.getState().refresh().catch(() => undefined), 300);
+    if (useTodos.getState().seq === seq && !useTodos.getState().error) return;
+    const t = setTimeout(() => void useTodos.getState().refresh(), 300);
     return () => clearTimeout(t);
   }, [seq]);
   return st;
@@ -139,7 +157,7 @@ export async function rescheduleTask(task: TaskItem, due: string | null, toast: 
 /// 服务器问模型；都没有时用 defaultDue
 export async function addTask(text: string, due?: string | null, defaultDue?: string | null) {
   const r = await api<{ line: string; note: { id: string; path: string } }>("POST", "/notes/tasks/add", { text, due: due ?? undefined, defaultDue: defaultDue ?? undefined });
-  void useTodos.getState().refresh().catch(() => undefined);
+  void useTodos.getState().refresh();
   return r;
 }
 

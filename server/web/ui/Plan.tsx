@@ -8,7 +8,7 @@ import { CalendarDays, ChevronRight, ListTodo, Sun } from "lucide-react";
 import { GROUP_LABEL, compareTasks, taskGroup, type TaskGroup } from "../../src/notes/todo";
 import { useTodoSync, type TaskItem } from "../lib/todo";
 import { AgendaPanel } from "./notes/Meeting";
-import { QuickAdd, TaskRow, TodoPanel, taskKey, useTaskKeys } from "./notes/Todos";
+import { QuickAdd, TaskRow, TodoPanel, TodoRetry, taskKey, useTaskKeys } from "./notes/Todos";
 import { setPendingLine } from "./notes/Templates";
 import { parseLinks, resolveLink, useNotes } from "../lib/notes";
 import { CalendarPage } from "./Calendar";
@@ -88,7 +88,7 @@ function PlanToday({ menu }: { menu: ReactNode }) {
 
 /// 已过期、今天、明天的待办和今天完成的；上面快速添加（没写日期就是今天），键盘可以上下选、勾掉、改期
 function SoonTodos({ onOpen }: { onOpen: (t: TaskItem) => void }) {
-  const { tasks, today, loaded } = useTodoSync();
+  const { tasks, today, loaded, error } = useTodoSync();
   const { groups, doneToday, later } = useMemo(() => {
     const g = new Map<TaskGroup, TaskItem[]>();
     let later = 0;
@@ -96,7 +96,8 @@ function SoonTodos({ onOpen }: { onOpen: (t: TaskItem) => void }) {
       const k = taskGroup(t, today);
       if (!k) continue;
       if (k !== "overdue" && k !== "today" && k !== "tomorrow") { later++; continue; }
-      g.set(k, [...(g.get(k) ?? []), t]);
+      const list = g.get(k);
+      if (list) list.push(t); else g.set(k, [t]);
     }
     for (const list of g.values()) list.sort(compareTasks);
     return { groups: g, later, doneToday: tasks.filter((t) => t.done && t.doneDate === today) };
@@ -104,6 +105,7 @@ function SoonTodos({ onOpen }: { onOpen: (t: TaskItem) => void }) {
   const order = (["overdue", "today", "tomorrow"] as const).filter((k) => groups.has(k));
   const visible = useMemo(() => [...order.flatMap((k) => groups.get(k)!), ...doneToday], [groups, doneToday]);
   const keys = useTaskKeys(visible, onOpen, today);
+  if (!loaded && error) return <TodoRetry error={error} />;
   if (!loaded) return <div className="empty">{t("正在载入待办…")}</div>;
   const section = (k: string, label: string, list: TaskItem[]) => (
     <div key={k} className={`todo-group ${k}`}>
@@ -113,6 +115,7 @@ function SoonTodos({ onOpen }: { onOpen: (t: TaskItem) => void }) {
   );
   return (
     <div className="todo-panel" tabIndex={0} onKeyDown={keys.onKeyDown} aria-label={t("待办")}>
+      {error && <TodoRetry error={error} />}
       {groups.size === 0 && <div className="empty">{later > 0 ? t("今天和明天没有要办的事。之后还有 {n} 条，见「全部待办」。", { n: later }) : tx("今天和明天没有要办的事。在笔记里写 {example}，或者输入 {at} 选日期，就会出现在这里。", { example: <code>{t("- [ ] 事项 📅 2026-12-10")}</code>, at: <code>@明天</code> })}</div>}
       {order.map((k) => section(k, t(GROUP_LABEL[k]), groups.get(k)!))}
       {doneToday.length > 0 && section("done", t("今天完成"), doneToday)}

@@ -158,8 +158,12 @@ export function QuickAdd({ kind = "task", defaultToday }: { kind?: "task" | "eve
 
 // MARK: 侧栏
 
+export function TodoRetry({ error }: { error: string }) {
+  return <div className="todo-err" role="alert">{error} <button className="btn sm" onClick={() => void useTodos.getState().refresh()}>{tr("重试")}</button></div>;
+}
+
 export function TodoPanel({ onOpen }: { onOpen: (t: TaskItem) => void }) {
-  const { tasks, today, loaded } = useTodoSync();
+  const { tasks, today, loaded, error } = useTodoSync();
   const [closed, setClosed] = useState<Set<string>>(() => new Set(JSON.parse(localStorage.getItem("ardelva.todoClosed") ?? '["later","nodate"]')));
   useEffect(() => {
     const open = (e: Event) => {
@@ -176,7 +180,8 @@ export function TodoPanel({ onOpen }: { onOpen: (t: TaskItem) => void }) {
       if (t.done || t.cancelled) continue;
       const k = taskGroup(t, today);
       if (!k) { hidden++; continue; }
-      g.set(k, [...(g.get(k) ?? []), t]);
+      const list = g.get(k);
+      if (list) list.push(t); else g.set(k, [t]);
     }
     for (const list of g.values()) list.sort(compareTasks);
     return { groups: g, hidden, doneToday: tasks.filter((t) => t.done && t.doneDate === today) };
@@ -193,6 +198,7 @@ export function TodoPanel({ onOpen }: { onOpen: (t: TaskItem) => void }) {
     ...(closed.has("done") ? [] : doneToday),
   ], [groups, closed, doneToday]);
   const keys = useTaskKeys(visible, onOpen, today);
+  if (!loaded && error) return <TodoRetry error={error} />;
   if (!loaded) return <div className="empty">{tr("正在载入待办…")}</div>;
   const section = (k: string, label: string, list: TaskItem[], cls = "") => (
     <div key={k} className={`todo-group ${cls}`}>
@@ -204,6 +210,7 @@ export function TodoPanel({ onOpen }: { onOpen: (t: TaskItem) => void }) {
   );
   return (
     <div className="todo-panel" tabIndex={0} onKeyDown={keys.onKeyDown} aria-label={tr("待办")}>
+      {error && <TodoRetry error={error} />}
       {groups.size === 0 && <div className="empty">{tx("没有未完成的待办。在笔记里写 {example}，或者输入 {shortcut} 选日期，就会出现在这里。", { example: <code>{tr("- [ ] 事项 📅 2026-12-10")}</code>, shortcut: <code>@明天</code> })}</div>}
       {GROUP_ORDER.filter((k) => groups.has(k)).map((k) => section(k, tr(GROUP_LABEL[k]), groups.get(k)!, k))}
       {doneToday.length > 0 && section("done", tr("今天完成"), doneToday, "done")}
@@ -215,12 +222,12 @@ export function TodoPanel({ onOpen }: { onOpen: (t: TaskItem) => void }) {
 // MARK: ```tasks 查询块
 
 export function TaskQueryView({ query, onOpen }: { query: string; onOpen?: (t: TaskItem) => void }) {
-  const { tasks, today, loaded } = useTodoSync();
+  const { tasks, today, loaded, error } = useTodoSync();
   const r = useMemo(() => runTaskQuery(tasks, query, today), [tasks, query, today]);
   return (
     <div className="todo-query">
       <div className="todo-query-head">{tr("待办查询")}{loaded && <small>{r.tasks.length < r.total ? tr("{total} 条，显示 {n} 条", { total: r.total, n: r.tasks.length }) : tr("{total} 条", { total: r.total })}</small>}</div>
-      {!loaded ? <div className="muted">{tr("正在载入…")}</div>
+      {error ? <TodoRetry error={error} /> : !loaded ? <div className="muted">{tr("正在载入…")}</div>
         : r.tasks.length ? r.tasks.map((t) => <TaskRow key={`${t.noteId}:${t.line}`} t={t} today={today} onOpen={onOpen} />)
         : <div className="muted">{tr("没有符合条件的待办")}</div>}
       {r.errors.length > 0 && <div className="todo-err">{tr("看不懂的条件（已忽略）：{list}", { list: r.errors.join(tr("；")) })}</div>}
