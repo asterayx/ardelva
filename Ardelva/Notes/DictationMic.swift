@@ -17,8 +17,6 @@ final class DictationMic {
     private var onEnd: ((String?) -> Void)?
     /// 每次 start / stop 加一：start 等权限、等录音会话时用户已经停了（或又开了一次），就不再接着开
     private var generation = 0
-    /// 打开、关闭录音会话会卡住线程（系统提示不要在主线程上做），放到这个队列上，按顺序执行
-    nonisolated private static let sessionQueue = DispatchQueue(label: "ardelva.dictation.session", qos: .userInitiated)
 
     var running: Bool { engine != nil }
 
@@ -33,15 +31,15 @@ final class DictationMic {
             throw Failure(message: String(localized: "没有麦克风权限：请在「设置 > Ardelva」里允许使用麦克风"))
         }
         guard gen == generation else { throw CancellationError() }
-        try await Self.activate()
-        guard gen == generation else { Self.deactivate(); throw CancellationError() }
+        try await AudioSessionQueue.activate()
+        guard gen == generation else { AudioSessionQueue.deactivate(); throw CancellationError() }
 
         let engine = AVAudioEngine()
         let input = engine.inputNode
         let format = input.outputFormat(forBus: 0)
         guard format.sampleRate > 0, format.channelCount > 0,
               let converter = PcmConverter(from: format) else {
-            Self.deactivate()
+            AudioSessionQueue.deactivate()
             throw Failure(message: String(localized: "无法打开麦克风"))
         }
         converter.tap(input, format: format) { data in
@@ -53,7 +51,7 @@ final class DictationMic {
             try engine.start()
         } catch {
             input.removeTap(onBus: 0)
-            Self.deactivate()
+            AudioSessionQueue.deactivate()
             throw Failure(message: String(localized: "无法打开麦克风"))
         }
         self.engine = engine
@@ -76,13 +74,25 @@ final class DictationMic {
         observers = []
         // 会议录音在用就别关
         if MeetingRecorder.shared.state == .idle || MeetingRecorder.shared.state == .helper {
-            Self.deactivate()
+            AudioSessionQueue.deactivate()
         }
     }
 
-    nonisolated private static func activate() async throws {
+    private func end(_ reason: String?) {
+        let cb = onEnd
+        stop()
+        cb?(reason)
+    }
+}
+
+/// 打开、关闭录音会话（AVAudioSession）会卡住线程，系统提示不要在主线程上做：放到一个队列上按顺序执行。
+/// 听写和会议录音共用，先后顺序不会乱（例如刚关掉又马上打开）
+enum AudioSessionQueue {
+    private static let queue = DispatchQueue(label: "ardelva.audio-session", qos: .userInitiated)
+
+    static func activate() async throws {
         try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
-            sessionQueue.async {
+            queue.async {
                 do {
                     let s = AVAudioSession.sharedInstance()
                     try s.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .allowBluetooth, .defaultToSpeaker])
@@ -95,16 +105,10 @@ final class DictationMic {
         }
     }
 
-    nonisolated private static func deactivate() {
-        sessionQueue.async {
+    static func deactivate() {
+        queue.async {
             try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
         }
-    }
-
-    private func end(_ reason: String?) {
-        let cb = onEnd
-        stop()
-        cb?(reason)
     }
 }
 

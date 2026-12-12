@@ -202,9 +202,7 @@ final class MeetingRecorder {
         guard await AVAudioApplication.requestRecordPermission() else {
             throw Failure(message: String(localized: "没有麦克风权限：请在「设置 > Ardelva」里允许使用麦克风"))
         }
-        let s = AVAudioSession.sharedInstance()
-        try s.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .allowBluetooth, .defaultToSpeaker])
-        try s.setActive(true)
+        try await AudioSessionQueue.activate()
         meetingID = m.id
         title = m.title
         session = String(UUID().uuidString.prefix(8)).lowercased()
@@ -252,7 +250,7 @@ final class MeetingRecorder {
         state = .idle
         meetingID = nil
         level = 0
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        AudioSessionQueue.deactivate()
     }
 
     // MARK: Mac：交给录音助手

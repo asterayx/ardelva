@@ -170,6 +170,12 @@ export class Dictation {
   private finals: Promise<void> = Promise.resolve();
   private interimBusy = false;
   private lastInterim = 0;
+  /// 上一次回显识别用了多久：识别服务慢时回显跟着放慢，不和定稿抢
+  private interimTook = 0;
+  /// 正在识别的定稿有几段：有定稿在等时不发回显
+  private finalsPending = 0;
+  /// 已经提示过的错误（同一个错误一次听写只提示一次）
+  private shownErrors = new Set<string>();
   private lastVoice = 0;
   private stopped = false;
   private ended = false;
@@ -367,7 +373,7 @@ export class Dictation {
         break;
       case "error":
         if (this.mode === "probe") { this.fallback(); break; }
-        this.onError(t("实时识别出错：{error}", { error: e.message === "closed" || e.message === "error" ? t("识别服务断开了") : e.message }));
+        this.report(t("实时识别出错：{error}", { error: e.message === "closed" || e.message === "error" ? t("识别服务断开了") : e.message }));
         this.streamEnd();
         break;
       case "unavailable":
@@ -381,7 +387,7 @@ export class Dictation {
     if (this.ended) return;
     if (this.mode === "probe") { this.fallback(); return; }
     if (this.mode !== "stream") return;
-    if (!this.stopped) this.onError(t("实时识别出错：{error}", { error: t("识别服务断开了") }));
+    if (!this.stopped) this.report(t("实时识别出错：{error}", { error: t("识别服务断开了") }));
     this.streamEnd();
   }
 
@@ -428,13 +434,14 @@ export class Dictation {
     const now = Date.now();
     const boundary = Math.floor(this.captured / STREAM_SEGMENT) * STREAM_SEGMENT;
     if (boundary > this.committed && now - this.boundaryAt >= STREAM_SEGMENT_GRACE_MS) this.commit(boundary);
-    if (this.mode === "stream" && !this.stopped && this.voicedSince && !this.interimBusy && now - this.lastInterim >= INTERIM_EVERY_MS
+    if (this.mode === "stream" && !this.stopped && this.voicedSince && this.interimDue(now)
       && this.captured - this.committed >= STREAM_INTERIM_MIN) void this.streamInterim();
   }
 
   private async streamInterim() {
     this.interimBusy = true;
     this.lastInterim = Date.now();
+    const sent = this.lastInterim;
     const gen = this.liveGen;
     const from = this.committed;
     const chunks = this.tail.map(([start, pcm]) => (start < from ? pcm.subarray(from - start) : pcm));
@@ -446,7 +453,19 @@ export class Dictation {
     } finally {
       this.interimBusy = false;
       this.lastInterim = Date.now();
+      this.interimTook = this.lastInterim - sent;
     }
+  }
+
+  /// 可以发回显了吗：上一个回来了、隔得够久（识别服务慢时隔得更久）、没有定稿在等
+  private interimDue(now: number): boolean {
+    return !this.interimBusy && this.finalsPending === 0 && now - this.lastInterim >= Math.max(INTERIM_EVERY_MS, this.interimTook * 1.5);
+  }
+
+  private report(msg: string) {
+    if (this.shownErrors.has(msg)) return;
+    this.shownErrors.add(msg);
+    this.onError(msg);
   }
 
   // MARK: 整段识别
@@ -469,7 +488,7 @@ export class Dictation {
     if (seg.samples >= MAX_SEGMENT || (seg.voiced && seg.samples >= MIN_SEGMENT && now - this.lastVoice >= PAUSE_MS)) {
       this.close(seg);
       if (!this.stopped) this.begin();
-    } else if (seg.voiced && !this.interimBusy && now - this.lastInterim >= INTERIM_EVERY_MS && seg.samples > seg.sentSamples) {
+    } else if (seg.voiced && this.interimDue(now) && seg.samples > seg.sentSamples) {
       void this.interim(seg);
     }
   }
@@ -478,6 +497,7 @@ export class Dictation {
   private async interim(seg: Segment) {
     this.interimBusy = true;
     this.lastInterim = Date.now();
+    const sent = this.lastInterim;
     seg.sentSamples = seg.samples;
     const parts = seg.parts.slice();
     try {
@@ -490,6 +510,7 @@ export class Dictation {
     } finally {
       this.interimBusy = false;
       this.lastInterim = Date.now();
+      this.interimTook = this.lastInterim - sent;
     }
   }
 
@@ -497,14 +518,17 @@ export class Dictation {
   private finalize(seg: Segment) {
     const job = (async () => {
       if (!seg.voiced || peak(seg.parts) < SILENCE) return "";
+      this.finalsPending++;
       try {
         return (await API.transcribe(pcmWav(seg.parts))).text.trim();
       } catch (e) {
         // 409：选中的识别服务只在设备上识别（Apple 系统识别），或者还没配置
-        this.onError(e instanceof APIError && e.status === 409
+        this.report(e instanceof APIError && e.status === 409
           ? t("{error}。听写需要服务器端的识别服务，请在 设置 > 外部服务 > 语音识别 里选一个", { error: e.message })
           : e instanceof Error ? e.message : String(e));
         return "";
+      } finally {
+        this.finalsPending--;
       }
     })();
     // 识别可以同时进行，插入按段的顺序

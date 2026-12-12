@@ -98,11 +98,28 @@ final class NotesStore {
 
     /// 重新扫描文件夹
     func reload() {
-        items = scan().values.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        scanGeneration += 1
+        setItems(Self.scan(root))
+    }
+
+    /// 同上，在后台扫描（同步完以后用：笔记多时扫一遍要一会儿，不卡界面）。
+    /// 扫描期间主线程上又重新扫过（新建、改名了笔记）就不用这次的结果，免得盖掉更新的
+    func reloadInBackground() async {
+        scanGeneration += 1
+        let gen = scanGeneration, root = self.root
+        let found = await Task.detached(priority: .userInitiated) { Self.scan(root) }.value
+        guard gen == scanGeneration else { return }
+        setItems(found)
+    }
+    @ObservationIgnored private var scanGeneration = 0
+
+    private func setItems(_ found: [String: Item]) {
+        items = found.values.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
         NotificationCenter.default.post(name: .localNotesChanged, object: nil)
     }
 
-    private func scan() -> [String: Item] {
+    nonisolated private static func scan(_ root: URL) -> [String: Item] {
+        let fm = FileManager.default
         var out: [String: Item] = [:]
         let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
         guard let e = fm.enumerator(at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return out }
@@ -841,7 +858,7 @@ final class NotesStore {
             failStreak = 0
             lastSync = Date()
         } while again
-        reload()
+        await reloadInBackground()
     }
 
     /// 一次同步的结果记到界面上：新的同步状态、改写了哪些文件、要提示用户的事
