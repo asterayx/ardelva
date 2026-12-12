@@ -309,7 +309,7 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 
 | 接口 | 说明 |
 |---|---|
-| `GET /api/tables` | `{ tables: TableMeta[], trash, seq }`。`TableMeta`：`{ id, name, description, columns, views, rev, seq, created, mtime, rows }`（`rows` 是行数）；`trash` 是回收站里的表（`mtime` 是删除时间，30 天后彻底删除） |
+| `GET /api/tables` | `{ tables: TableMeta[], trash, seq, suggestions }`（`suggestions`：`{ 表 id: 待确认的记录建议条数 }`）。`TableMeta`：`{ id, name, description, columns, views, rev, seq, created, mtime, rows }`（`rows` 是行数）；`trash` 是回收站里的表（`mtime` 是删除时间，30 天后彻底删除） |
 | `POST /api/tables` | `{ name, description?, columns?: Column[] }`（列不带 id）→ `TableMeta`。同名时自动加编号 |
 | `GET /api/tables/:id` | `TableMeta` |
 | `PATCH /api/tables/:id` | `{ name?, description?, views? }`（`views` 整份替换，没有 id 的视图新建）→ `TableMeta` |
@@ -325,6 +325,11 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 | `GET /api/tables/:id/rows/:row` | `RowOut` |
 | `PATCH /api/tables/:id/rows/:row` | `{ values: { 列: 值 } }` → `RowOut` |
 | `POST /api/tables/:id/rows/delete` | `{ ids }` → `{ deleted }`。关联到这些行的地方一起断开 |
+| `GET /api/tables/:id/history?row=&before=&limit=` | 行的修改记录，新的在前 → `{ entries: RowLogEntry[], more }`。`RowLogEntry`：`{ n, rowId, ts, action: add\|update\|delete, actor: user\|assistant\|suggestion\|import\|restore, title, fields: [{ id, name, old, value }]（显示用的文字）, undone, restorable, reason? }`。`row` 只看一行；`before` 是上一页最后一条的 `n`；`limit` 默认 50、最多 200。新增、修改、删除行都记（因为关联跟着变的对方那一行、导入整张新表不记），保留 90 天、最多 5 万条 |
+| `POST /api/tables/:id/history/:n/restore` | 把那一次改动撤回去：新增的删掉，修改的改回去，删除的放回来（行 id 不变，关联两边都恢复）→ `{ ok, rowId }`。恢复本身也记一条（`actor: restore`）。已经恢复过、行或列已经不在时返回 400 |
+| `GET /api/tables/:id/suggestions` | 助理从对话里提的记录建议（等用户确认）→ `{ suggestions: RowSuggestionView[] }`：`{ id, action: add\|update, rowId, rowTitle, missing（要改的行已经不在）, fields: [{ id, name, old, value }], reason, source（对话标题）, ts }`。`GET /api/tables` 的 `suggestions` 是各表的条数 |
+| `POST /api/tables/:id/suggestions/:sid/accept` | 接受：写进表格（修改记录里 `actor: suggestion`）→ `{ row }` |
+| `POST /api/tables/:id/suggestions/:sid/reject` | 忽略这条建议 |
 | `POST /api/tables/:id/rows/move` | `{ ids, before }`：拖动排序，放到 `before` 这一行前面（null 放最后） |
 | `GET /api/tables/:id/export?format=csv\|xlsx&view=` | 下载（按视图的筛选、排序和显示的列）。CSV 带 BOM |
 | `POST /api/tables/import?filename=&name=&sheet=&plan=` | 请求体是 CSV / TSV / .xlsx 文件，新建一张表导入 → `TableMeta`。不带 `plan` 时第一行是列名，类型按内容推断；带 `plan`（`ImportPlan` 的 JSON）时按方案导入 |

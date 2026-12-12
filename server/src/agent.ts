@@ -105,6 +105,8 @@ export class UserAgent extends DurableObject<Env> {
       timeZone: () => this.store.config().settings.timeZone || "Asia/Shanghai",
       // notes 在后面创建；用到时（对话后、alarm）早已就绪
       notes: () => (this.notes ? (this.notesBridge ??= notesBridge(this.notes, () => this.timeZone())) : null),
+      // tables 也在后面创建
+      tables: () => this.tables ?? null,
       wakeAt: (at) => { this.ctx.waitUntil(this.wakeAt(at)); },
     });
     this.memory.init();

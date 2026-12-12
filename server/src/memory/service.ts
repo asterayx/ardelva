@@ -46,7 +46,20 @@ export interface MemoryDeps {
   /// 页面修改建议有变化（新增、确认、忽略、修改，或目标页面改了内容）：noteIds 是受影响的笔记，summary 是各页面现在的条数。
   /// agent.ts 广播 note_suggestions_changed，打开着这些页面的客户端重新拉建议，笔记列表更新小圆点
   suggestionsChanged?: (noteIds: string[], summary: SuggestionSummary) => void;
+  /// 表格（记录建议）：对话里提到、该记进某张表但助理没有写的，提取时一起看出来，交给表格等用户确认
+  tables?: () => MemoryTables | null;
 }
+
+/// 记忆提取用到的表格功能（TablesService 实现）
+export interface MemoryTables {
+  /// 有哪些表、名字出现在这段文字里的行；没有表格时为空串
+  extractContext(text: string): string;
+  /// 交出建议（逐条校验、去重），返回加了建议的表
+  suggestRows(list: Record<string, unknown>[], meta: { source: string; conv: string | null }): { id: string; name: string }[];
+}
+
+/// 这一轮里助理自己改过表格的工具：改过就不再提记录建议（免得重复）
+const TABLE_WRITE_TOOLS = new Set(["table_insert", "table_update", "table_delete_rows", "table_import", "table_create", "table_alter"]);
 
 /// 知识缓存的参数（docs/memory-cache.md「已定的参数」）
 export const KNOWLEDGE = {
@@ -1000,6 +1013,12 @@ export class MemoryService {
     input += existing.length === 0 ? "（无）" : existing.map((m) => line(m, tz)).join("\n");
     const pages = this.relatedPages(u + "\n" + reply);
     if (pages !== null) input += `\n\n## 知识库里的相关页面\n${pages || "（没有找到相关页面）"}`;
+    // 表格：助理这一轮自己写过表格的就不给了（模型看不到表格，也就不会提记录建议）
+    const ui = messages.lastIndexOf(user);
+    const wroteTables = messages.slice(ui + 1).some((m) => m.toolCalls?.some((c) => TABLE_WRITE_TOOLS.has(c.name)));
+    const tables = wroteTables ? null : this.deps.tables?.() ?? null;
+    const tablesText = tables ? tables.extractContext(u + "\n" + reply) : "";
+    if (tablesText) input += `\n\n## 用户的表格\n${tablesText}`;
     if (prior) input += `\n\n## 之前的对话（仅作上下文）\n${prior}`;
     input += `\n\n## 最近一轮对话\n用户：${u}`;
     const where = user.context?.note?.path;
@@ -1016,6 +1035,12 @@ export class MemoryService {
       const st = this.settings;
       if (parsed.pages.length > 0 && this.notes) await this.suggestPages(convId, title, parsed.pages, batch, untrusted);
       if (parsed.speech.length > 0) this.queueSpeechFixes(parsed.speech, batch, convId);
+      if (parsed.rows.length > 0 && tables && tablesText) {
+        const added = tables.suggestRows(parsed.rows, { source: title, conv: convId });
+        if (added.length && st.notifyMemoryInChat) {
+          this.deps.note(convId, this.t("表格{tables}有新的记录建议，打开表格确认后才会写入。", { tables: added.map((x) => `「${x.name}」`).join(this.lang === "en" ? ", " : "、") }));
+        }
+      }
       const ops = parsed.ops;
       if (ops.length === 0) { this.lastError = null; return; }
       if (st.confirmMemory || untrusted) {

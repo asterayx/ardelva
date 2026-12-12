@@ -782,6 +782,23 @@ async function main() {
       assert.equal(list.data.trash.length, 1);
       assert.equal((await api("POST", `/api/tables/${impData.id}/restore`)).status, 200);
       assert.equal((await api("GET", "/api/tables/nope")).status, 404);
+      // 修改记录：改过的那一行能看到、能改回去；删掉的行能放回来；记录建议的接口
+      const rid = ins.data.rows[1].id;
+      const hist = await api("GET", `/api/tables/${ord.data.id}/history?row=${rid}`);
+      assert.equal(hist.status, 200, JSON.stringify(hist.data));
+      const updLog = hist.data.entries.find((e) => e.action === "update");
+      assert.ok(updLog && updLog.fields.some((f) => f.name === "金额" && f.value === "35000"), JSON.stringify(hist.data));
+      assert.equal((await api("POST", `/api/tables/${ord.data.id}/history/${updLog.n}/restore`)).status, 200);
+      const reverted = (await api("POST", `/api/tables/${ord.data.id}/query`, { ids: [rid] })).data.rows[0];
+      assert.notEqual(reverted.values[withRel.data.columns[1].id], 35000);
+      assert.equal((await api("POST", `/api/tables/${ord.data.id}/rows/delete`, { ids: [rid] })).status, 200);
+      const delLog = (await api("GET", `/api/tables/${ord.data.id}/history`)).data.entries[0];
+      assert.equal(delLog.action, "delete");
+      assert.equal((await api("POST", `/api/tables/${ord.data.id}/history/${delLog.n}/restore`)).status, 200);
+      assert.equal((await api("POST", `/api/tables/${ord.data.id}/query`, { ids: [rid] })).data.rows.length, 1);
+      assert.equal((await api("POST", `/api/tables/${ord.data.id}/history/${delLog.n}/restore`)).status, 400);
+      assert.deepEqual((await api("GET", `/api/tables/${ord.data.id}/suggestions`)).data.suggestions, []);
+      assert.equal((await api("POST", `/api/tables/${ord.data.id}/suggestions/nope/accept`)).status, 404);
       log("tables ok");
     }
 

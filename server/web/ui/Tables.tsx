@@ -7,9 +7,9 @@ import { createPortal } from "react-dom";
 import { Link, useLocation, useSearch } from "wouter";
 import {
   Table2, ListFilter, ArrowUpDown, EyeOff, Eye, Plus, Trash2,
-  Ellipsis, Maximize2, Download, Upload, Search, X, Pencil, RotateCcw, ArrowUp, ArrowDown, Check, FileText, Copy, ChevronLeft, Sparkles, BarChart3,
+  Ellipsis, Maximize2, Download, Upload, Search, X, Pencil, RotateCcw, ArrowUp, ArrowDown, Check, FileText, Copy, ChevronLeft, Sparkles, BarChart3, History,
 } from "lucide-react";
-import { Tables, tableHost, useTablesVersion, type CellValue, type Choice, type FormulaSuggestion, type ImportPreview, type Column, type ColumnType, type FilterOp, type LinkRef, type RowOut, type TableMeta, type TableView, type ViewFilter, type ViewSort } from "../lib/tables";
+import { Tables, tableHost, useTablesVersion, type CellValue, type Choice, type FormulaSuggestion, type ImportPreview, type Column, type ColumnType, type FilterOp, type LinkRef, type RowOut, type TableMeta, type TableView, type ViewFilter, type ViewSort, type RowLogEntry, type RowSuggestionView, type ChangeField } from "../lib/tables";
 import { CellView, TYPE_ICON, formatValue } from "./TableCells";
 import { ImportDialog } from "./TableImport";
 import { ChartDialog } from "./Chart";
@@ -61,7 +61,7 @@ export function TablesPage({ id, menu }: { id?: string; menu: ReactNode }) {
 
 function TablesHome({ menu }: { menu: ReactNode }) {
   const version = useTablesVersion((s) => s.list);
-  const [data, setData] = useState<{ tables: TableMeta[]; trash: TableMeta[] } | null>(null);
+  const [data, setData] = useState<{ tables: TableMeta[]; trash: TableMeta[]; suggestions?: Record<string, number> } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [creating, setCreating] = useState(false);
   const [showTrash, setShowTrash] = useState(false);
@@ -114,6 +114,7 @@ function TablesHome({ menu }: { menu: ReactNode }) {
                     <span>{t("{n} 行", { n: tb.rows })}</span>
                     <span>{t("{n} 列", { n: tb.columns.length })}</span>
                     <span>{t("修改于 {time}", { time: formatTime(tb.mtime) })}</span>
+                    {!!data.suggestions?.[tb.id] && <span className="dt-sug-chip"><Sparkles size={11} />{t("{n} 条记录建议", { n: data.suggestions[tb.id] })}</span>}
                   </div>
                 </div>
               </Link>
@@ -193,6 +194,9 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const [agentReq, setAgentReq] = useState<TableAgentRequest | null>(null);
   const [addRows, setAddRows] = useState(false);
   const [chartOpen, setChartOpen] = useState(false);
+  /// 修改记录：整张表的，或者只看某一行（row）
+  const [history, setHistory] = useState<{ row?: string } | null>(null);
+  const [suggestions, setSuggestions] = useState<RowSuggestionView[]>([]);
   const confirm = useConfirm();
   const ctx = useContextMenu();
   const file = useRef<HTMLInputElement>(null);
@@ -210,6 +214,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   }, [id]);
   useEffect(() => { void loadMeta(); }, [loadMeta, version]);
   useEffect(() => { Tables.list().then((r) => setAllTables(r.tables)).catch(() => undefined); }, [listVersion]);
+  // 助理建议的记录：表有变化（包括新的建议、接受、忽略）时重新拉
+  useEffect(() => { Tables.suggestions(id).then((r) => setSuggestions(r.suggestions)).catch(() => undefined); }, [id, version]);
 
   // 行：按视图的筛选和排序，加上搜索；变化后稍等再拉，避免连续变化时反复请求
   const viewKey = view ? JSON.stringify([view.filters, view.match, view.sorts]) : "";
@@ -278,7 +284,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const deleteSelected = async () => {
     const ids = [...selected];
     if (!ids.length) return;
-    if (!await confirm.ask(t("删除选中的 {n} 行？", { n: ids.length }), { body: t("删除后不能恢复。"), confirm: t("删除"), danger: true })) return;
+    if (!await confirm.ask(t("删除选中的 {n} 行？", { n: ids.length }), { body: t("之后可以在「更多 → 修改记录」里恢复。"), confirm: t("删除"), danger: true })) return;
     try {
       await Tables.deleteRows(id, ids);
       setSelected(new Set());
@@ -303,6 +309,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       { label: t("从 CSV / Excel 追加行"), icon: Upload, run: () => file.current?.click() },
       ...(tableHost.agent ? [{ label: t("让助理添加行…"), icon: Sparkles, run: () => setAddRows(true) }] : []),
       "-",
+      { label: t("修改记录"), icon: History, run: () => setHistory({}) },
       { label: t("改名"), icon: Pencil, run: () => setEditingName(true) },
       {
         label: t("删除表格"), icon: Trash2, danger: true, run: async () => {
@@ -387,6 +394,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           }} />
         </div>
         {meta.description && <p className="dt-desc">{meta.description}</p>}
+        {suggestions.length > 0 && <SuggestionBar tableId={id} list={suggestions} onDone={(sid) => setSuggestions((l) => l.filter((x) => x.id !== sid))} onOpenRow={setRowDialog} />}
         <Grid table={meta} tables={allTables} view={view} columns={columns} rows={rows} selected={selected} setSelected={setSelected}
           onSave={save} onOpenRow={setRowDialog} onAddRow={addRow}
           onColumnMenu={(el, c) => ctx.open(el, [
@@ -415,6 +423,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         onClose={() => setAgentOpen(false)} request={agentReq} />}
       </div>
       {chartOpen && <ChartDialog table={meta} view={view} onClose={() => setChartOpen(false)} />}
+      {history && <HistoryDialog table={meta} rowId={history.row} onClose={() => setHistory(null)} />}
       {addRows && <AddRowsDialog table={meta} onClose={() => setAddRows(false)}
         onSubmit={(prompt, attachments) => { setAddRows(false); setAgentOpen(true); setAgentReq({ seq: Date.now(), prompt, attachments }); }} />}
       {pop?.kind === "filter" && <Popover anchor={pop.anchor} onClose={() => setPop(null)} width={480}><FilterEditor table={meta} view={view} onChange={(p) => { setView(p); setPages(1); }} /></Popover>}
@@ -424,7 +433,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       </Popover>}
       {colDialog && <ColumnDialog table={meta} tables={allTables} column={colDialog.column} after={colDialog.after} onClose={() => setColDialog(null)}
         onSaved={(m) => { setMeta(m); setColDialog(null); void loadRows(); }} />}
-      {rowDialog && <RowDialog table={meta} tables={allTables} rowId={rowDialog} onClose={() => setRowDialog(null)}
+      {rowDialog && <RowDialog table={meta} tables={allTables} rowId={rowDialog} onClose={() => setRowDialog(null)} onHistory={() => setHistory({ row: rowDialog })}
         onChanged={replaceRow} onDeleted={(rid) => { setRows((l) => l.filter((r) => r.id !== rid)); setTotal((n) => n - 1); setRowDialog(null); }} />}
       {confirm.node}
       {ctx.node}
@@ -978,8 +987,113 @@ function ColumnDialog({ table, tables, column, after, onClose, onSaved }: {
 
 // MARK: 整行
 
-function RowDialog({ table, tables, rowId, onClose, onChanged, onDeleted }: {
-  table: TableMeta; tables: TableMeta[]; rowId: string; onClose: () => void; onChanged: (r: RowOut) => void; onDeleted: (id: string) => void;
+/// 一条修改里的各列：改之前 → 改之后（新增的只有新值，删除的只有原值）
+function ChangeFields({ fields, mode }: { fields: ChangeField[]; mode: "add" | "update" | "delete" }) {
+  if (!fields.length) return null;
+  return (
+    <div className="dt-change">
+      {fields.map((f, i) => (
+        <div key={i} className="dt-change-row">
+          <span className="dt-change-name">{f.name}</span>
+          <span className="dt-change-val">
+            {mode !== "add" && f.old && <span className={mode === "update" ? "dt-change-old" : ""}>{f.old}</span>}
+            {mode === "update" && <span className="dt-change-arrow">→</span>}
+            {mode !== "delete" && <span>{f.value || <i>{t("（空）")}</i>}</span>}
+          </span>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/// 表格上方：助理从对话里看出该记一笔的，等用户确认。接受才写进表格（之后可以在修改记录里恢复）
+function SuggestionBar({ tableId, list, onDone, onOpenRow }: { tableId: string; list: RowSuggestionView[]; onDone: (id: string) => void; onOpenRow: (rowId: string) => void }) {
+  const [open, setOpen] = useState(true);
+  const [busy, setBusy] = useState<string | null>(null);
+  const act = async (s: RowSuggestionView, accept: boolean) => {
+    setBusy(s.id);
+    try {
+      if (accept) { await Tables.acceptSuggestion(tableId, s.id); toast(s.action === "add" ? t("已加进表格") : t("已修改")); }
+      else await Tables.rejectSuggestion(tableId, s.id);
+      onDone(s.id);
+    } catch (e) { toast(errorText(e)); } finally { setBusy(null); }
+  };
+  return (
+    <div className="dt-sug">
+      <button className="dt-sug-head" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <Sparkles size={14} />{t("助理建议 {n} 条记录", { n: list.length })}
+        <span className="dt-sug-hint">{t("来自对话，接受后才写进表格")}</span>
+      </button>
+      {open && list.map((s) => (
+        <div key={s.id} className="dt-sug-item">
+          <div className="dt-sug-main">
+            <div className="dt-sug-title">
+              {s.action === "add" ? t("新增一行") : s.missing ? t("修改一行（这一行已经不在了）") : <>{t("修改")} <button className="link-btn" onClick={() => s.rowId && onOpenRow(s.rowId)}>{s.rowTitle || t("（未命名）")}</button></>}
+            </div>
+            <ChangeFields fields={s.fields} mode={s.action} />
+            {(s.reason || s.source) && <div className="dt-sug-why">{s.reason}{s.reason && s.source ? " · " : ""}{s.source ? t("对话「{title}」", { title: s.source }) : ""} · {formatTime(s.ts)}</div>}
+          </div>
+          <div className="dt-sug-actions">
+            <button className="btn sm primary" disabled={busy === s.id || s.missing} onClick={() => void act(s, true)}><Check size={13} />{t("接受")}</button>
+            <button className="btn sm" disabled={busy === s.id} onClick={() => void act(s, false)}>{t("忽略")}</button>
+          </div>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+/// 修改记录：谁在什么时候加、改、删了哪一行，可以恢复（改的改回去，删的放回来，加的删掉）
+function HistoryDialog({ table, rowId, onClose }: { table: TableMeta; rowId?: string; onClose: () => void }) {
+  const [entries, setEntries] = useState<RowLogEntry[] | null>(null);
+  const [more, setMore] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState<number | null>(null);
+  const load = useCallback(async (before?: number) => {
+    try {
+      const r = await Tables.history(table.id, { row: rowId, before });
+      setEntries((cur) => (before && cur ? [...cur, ...r.entries] : r.entries));
+      setMore(r.more);
+    } catch (e) { setError(errorText(e)); }
+  }, [table.id, rowId]);
+  useEffect(() => { void load(); }, [load]);
+  const restore = async (e: RowLogEntry) => {
+    setBusy(e.n);
+    try {
+      await Tables.restoreLog(table.id, e.n);
+      toast(e.action === "add" ? t("已删掉这一行") : e.action === "delete" ? t("已放回表格") : t("已改回去"));
+      await load();
+    } catch (err) { toast(errorText(err)); } finally { setBusy(null); }
+  };
+  const who: Record<string, string> = { user: t("你"), assistant: t("助理"), suggestion: t("你（接受助理的建议）"), import: t("导入文件"), restore: t("恢复") };
+  const what = { add: t("新增"), update: t("修改"), delete: t("删除") };
+  return (
+    <Modal title={rowId ? t("这一行的修改记录") : t("修改记录")} onClose={onClose} actions={<button className="btn primary" onClick={onClose}>{t("完成")}</button>}>
+      <p className="hint" style={{ marginTop: 0 }}>{t("每次新增、修改、删除行都会记下来，保留 90 天。点「恢复」把那一次改动撤回去。")}</p>
+      {error && <p className="error-text">{error}</p>}
+      {entries && entries.length === 0 && <div className="empty">{t("还没有修改记录。")}</div>}
+      <div className="dt-log">
+        {entries?.map((e) => (
+          <div key={e.n} className={`dt-log-item ${e.undone ? "undone" : ""}`}>
+            <div className="dt-log-main">
+              <div className="dt-log-head">
+                <span className={`dt-log-act ${e.action}`}>{what[e.action]}</span>
+                <b>{e.title || t("（未命名）")}</b>
+                <span className="dt-log-meta">{who[e.actor] ?? e.actor} · {formatTime(e.ts)}{e.undone ? ` · ${t("已恢复")}` : ""}</span>
+              </div>
+              <ChangeFields fields={e.fields} mode={e.action} />
+            </div>
+            {!e.undone && <button className="btn sm" disabled={!e.restorable || busy === e.n} title={e.reason ?? ""} onClick={() => void restore(e)}><RotateCcw size={13} />{t("恢复")}</button>}
+          </div>
+        ))}
+      </div>
+      {more && entries && <button className="btn sm" style={{ marginTop: 10 }} onClick={() => void load(entries[entries.length - 1].n)}>{t("更早的")}</button>}
+    </Modal>
+  );
+}
+
+function RowDialog({ table, tables, rowId, onClose, onChanged, onDeleted, onHistory }: {
+  table: TableMeta; tables: TableMeta[]; rowId: string; onClose: () => void; onChanged: (r: RowOut) => void; onDeleted: (id: string) => void; onHistory: () => void;
 }) {
   const [row, setRow] = useState<RowOut | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -1001,6 +1115,7 @@ function RowDialog({ table, tables, rowId, onClose, onChanged, onDeleted }: {
         if (!await confirm.ask(t("删除这一行？"), { confirm: t("删除"), danger: true })) return;
         try { await Tables.deleteRows(table.id, [rowId]); onDeleted(rowId); } catch (e) { toast(errorText(e)); }
       }}><Trash2 size={14} />{t("删除")}</button>}
+      {row && <button className="btn" onClick={onHistory}><History size={14} />{t("修改记录")}</button>}
       <button className="btn primary" onClick={onClose}>{t("完成")}</button>
     </>}>
       {error && <p className="error-text">{error}</p>}

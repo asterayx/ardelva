@@ -24,6 +24,7 @@ import { trError } from "../i18n";
 import {
   COLUMN_TYPES, FILTER_OPS, LIMITS, type CellValue, type Choice, type Column, type ColumnType, type QueryResult, type RowOut,
   type TableMeta, type TableRow, type TableView, type ViewFilter, type ViewSort, type TableEmbedResult, type FormulaSuggestion, type ChartResult, type FilterOp,
+  type RowActor, type RowLogEntry, type ChangeField, type RowSuggestionView,
 } from "./types";
 
 export { TableError } from "./engine";
@@ -51,6 +52,25 @@ type TableRowDB = { id: string; name: string; description: string; columns: stri
 type RowDB = { id: string; table_id: string; ord: number; data: string; rev: number; seq: number; created: number; mtime: number; deleted: number };
 
 const TRASH_DAYS = 30;
+/// 行的修改记录留多久、最多留多少条
+const LOG_DAYS = 90;
+const LOG_MAX = 50_000;
+
+/// 模型给的一条记录建议（还没校验）
+export interface RowSuggestionInput { table?: unknown; action?: unknown; row?: unknown; values?: unknown; reason?: unknown }
+
+/// 变了的列：改之前和改之后的值（没有值的为 null）；没变时返回 null
+function diffValues(before: Record<string, CellValue>, after: Record<string, CellValue>): { before: Record<string, CellValue | null>; after: Record<string, CellValue | null> } | null {
+  const b: Record<string, CellValue | null> = {}, a: Record<string, CellValue | null> = {};
+  for (const k of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (JSON.stringify(before[k] ?? null) === JSON.stringify(after[k] ?? null)) continue;
+    b[k] = before[k] ?? null;
+    a[k] = after[k] ?? null;
+  }
+  return Object.keys(b).length ? { before: b, after: a } : null;
+}
+
+const plainValue = (v: CellValue | null | undefined): string => (v === null || v === undefined ? "" : Array.isArray(v) ? v.join("、") : String(v));
 const ALPHABET = "0123456789abcdefghijklmnopqrstuvwxyz";
 /// 短 id（给助理看的结果里省字）：前缀 + 随机字符
 export function shortId(prefix: string, n = 9): string {
@@ -66,7 +86,7 @@ const TYPE_NAMES: Record<ColumnType, string> = {
 
 /// 写入过程中改过的行（提交时统一分配 rev、seq）
 class Writer {
-  rows = new Map<string, { tableId: string; row: TableRow; isNew: boolean }>();
+  rows = new Map<string, { tableId: string; row: TableRow; isNew: boolean; before?: Record<string, CellValue> }>();
   tables = new Set<string>();
   constructor(private svc: TablesService) {}
   get(tableId: string, rowId: string): TableRow | null {
@@ -76,7 +96,7 @@ class Writer {
     const r = this.svc.rowsOf(tableId).find((x) => x.id === rowId);
     if (!r) return null;
     const copy: TableRow = { ...r, values: { ...r.values } };
-    this.rows.set(k, { tableId, row: copy, isNew: false });
+    this.rows.set(k, { tableId, row: copy, isNew: false, before: r.values });
     return copy;
   }
   add(tableId: string, row: TableRow) {
@@ -104,6 +124,21 @@ export class TablesService {
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_rows_table ON tbl_rows(table_id, deleted, ord)");
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_rows_seq ON tbl_rows(seq)");
     this.d.sql.exec("CREATE TABLE IF NOT EXISTS tbl_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
+    // 行的修改记录：谁在什么时候加、改、删了哪一行；before / after 只存变了的列（删除存整行），用来恢复
+    this.d.sql.exec(`
+      CREATE TABLE IF NOT EXISTS tbl_row_log (
+        n INTEGER PRIMARY KEY AUTOINCREMENT, table_id TEXT NOT NULL, row_id TEXT NOT NULL, ts INTEGER NOT NULL, action TEXT NOT NULL,
+        actor TEXT NOT NULL, title TEXT NOT NULL DEFAULT '', before TEXT, after TEXT, ord REAL, undone INTEGER NOT NULL DEFAULT 0
+      )`);
+    this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_row_log_table ON tbl_row_log(table_id, n)");
+    this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_row_log_row ON tbl_row_log(row_id, n)");
+    // 助理建议的记录（对话里提到、但没有写进表格的）：等用户在表格页确认
+    this.d.sql.exec(`
+      CREATE TABLE IF NOT EXISTS tbl_suggestions (
+        id TEXT PRIMARY KEY, table_id TEXT NOT NULL, action TEXT NOT NULL, row_id TEXT, vals TEXT NOT NULL,
+        reason TEXT NOT NULL DEFAULT '', source TEXT NOT NULL DEFAULT '', conv TEXT, ts INTEGER NOT NULL
+      )`);
+    this.d.sql.exec("CREATE INDEX IF NOT EXISTS tbl_suggestions_table ON tbl_suggestions(table_id, ts)");
   }
 
   private word(zh: string): string {
@@ -293,6 +328,11 @@ export class TablesService {
       this.d.sql.exec("DELETE FROM tbl_tables WHERE id = ?", t.id);
     }
     if (old.length) this.metaCache = null;
+    // 修改记录留 90 天、最多 5 万条；表没了的建议和记录一起清掉
+    this.d.sql.exec("DELETE FROM tbl_row_log WHERE ts < ?", now - LOG_DAYS * 86400_000);
+    this.d.sql.exec("DELETE FROM tbl_row_log WHERE n <= (SELECT MAX(n) FROM tbl_row_log) - ?", LOG_MAX);
+    this.d.sql.exec("DELETE FROM tbl_row_log WHERE table_id NOT IN (SELECT id FROM tbl_tables)");
+    this.d.sql.exec("DELETE FROM tbl_suggestions WHERE table_id NOT IN (SELECT id FROM tbl_tables)");
     // 删掉的行留的墓碑也只留 30 天（客户端按 seq 增量同步用）
     this.d.sql.exec("DELETE FROM tbl_rows WHERE deleted = 1 AND mtime < ?", now - TRASH_DAYS * 86400_000);
     return old.length;
@@ -600,13 +640,24 @@ export class TablesService {
     }
   }
 
-  private commit(w: Writer, opts: { silent?: boolean } = {}): void {
+  /// log：要记进修改记录的行（「表 id:行 id」）和是谁改的；别的行（关联带着改的对方那一行）不记
+  private commit(w: Writer, opts: { silent?: boolean; log?: { keys: Set<string>; actor: RowActor } } = {}): void {
     if (!w.rows.size) return;
     const now = Date.now();
     const touched = new Set<string>();
-    for (const { tableId, row, isNew } of w.rows.values()) {
+    const eng = opts.log ? this.engine() : null;
+    for (const [key, { tableId, row, isNew, before }] of w.rows) {
       const json = JSON.stringify(row.values);
       if (json.length > 256_000) throw new TableError("这一行的内容太多了");
+      if (opts.log?.keys.has(key)) {
+        const t = this.get(tableId);
+        const title = t ? eng!.title(t, row).slice(0, 200) : "";
+        if (isNew) this.log(tableId, row.id, "add", opts.log.actor, title, null, Object.keys(row.values).length ? row.values : null, null, now);
+        else {
+          const d = diffValues(before ?? {}, row.values);
+          if (d) this.log(tableId, row.id, "update", opts.log.actor, title, d.before, d.after, null, now);
+        }
+      }
       const seq = this.nextSeq();
       if (isNew) {
         this.d.sql.exec("INSERT INTO tbl_rows (id, table_id, ord, data, rev, seq, created, mtime, deleted) VALUES (?, ?, ?, ?, 1, ?, ?, ?, 0)",
@@ -649,7 +700,7 @@ export class TablesService {
     return meta;
   }
 
-  insertRows(tableId: string, list: Record<string, unknown>[], opts: { after?: string | null } = {}): RowOut[] {
+  insertRows(tableId: string, list: Record<string, unknown>[], opts: { after?: string | null; by?: RowActor | null } = {}): RowOut[] {
     let t = this.need(tableId);
     if (list.length > 1000) throw new TableError("一次最多加 1000 行");
     if (t.rows + list.length > LIMITS.rowsPerTable) throw new TableError(`一张表最多 ${LIMITS.rowsPerTable} 行`);
@@ -676,18 +727,18 @@ export class TablesService {
       t = this.applyValues(w, t, row, input ?? {}, eng);
       ids.push(row.id);
     }
-    this.commit(w);
+    this.commit(w, opts.by === null ? {} : { log: { keys: new Set(ids.map((id) => `${t.id}:${id}`)), actor: opts.by ?? "user" } });
     const e2 = this.engine();
     const meta = this.get(t.id)!;
     const rows = e2.rowsOf(t.id);
     return ids.map((id) => e2.out(meta, rows.get(id)!));
   }
 
-  updateRow(tableId: string, rowId: string, input: Record<string, unknown>): RowOut {
-    return this.updateRows(tableId, [{ id: rowId, values: input }])[0];
+  updateRow(tableId: string, rowId: string, input: Record<string, unknown>, by: RowActor = "user"): RowOut {
+    return this.updateRows(tableId, [{ id: rowId, values: input }], by)[0];
   }
 
-  updateRows(tableId: string, list: { id: string; values: Record<string, unknown> }[]): RowOut[] {
+  updateRows(tableId: string, list: { id: string; values: Record<string, unknown> }[], by: RowActor = "user"): RowOut[] {
     let t = this.need(tableId);
     const w = new Writer(this);
     const eng = this.engine();
@@ -696,19 +747,28 @@ export class TablesService {
       if (!row) throw new TableError(`表格「${t.name}」里没有 id 为 ${u.id} 的行`, 404);
       t = this.applyValues(w, t, row, u.values ?? {}, eng);
     }
-    this.commit(w);
+    this.commit(w, { log: { keys: new Set(list.map((u) => `${t.id}:${String(u.id)}`)), actor: by } });
     const e2 = this.engine();
     const meta = this.get(t.id)!;
     const rows = e2.rowsOf(t.id);
     return list.map((u) => e2.out(meta, rows.get(String(u.id))!));
   }
 
-  deleteRows(tableId: string, ids: string[]): number {
+  deleteRows(tableId: string, ids: string[], by: RowActor = "user"): number {
     const t = this.need(tableId);
     const w = new Writer(this);
-    const existing = new Set(this.rowsOf(t.id).map((r) => r.id));
-    const gone = ids.filter((id) => existing.has(id));
+    const existing = new Map(this.rowsOf(t.id).map((r) => [r.id, r]));
+    const gone = [...new Set(ids)].filter((id) => existing.has(id));
     if (!gone.length) return 0;
+    // 修改记录：删之前的整行（恢复时用），连同它排在哪
+    {
+      const eng = this.engine();
+      const now = Date.now();
+      for (const id of gone) {
+        const r = existing.get(id)!;
+        this.log(t.id, id, "delete", by, eng.title(t, r).slice(0, 200), r.values, null, this.ordOf(t.id, id), now);
+      }
+    }
     // 先断开关联（对方的反向列里去掉这些行）
     for (const id of gone) {
       for (const c of t.columns) if (c.type === "relation") this.setLinks(w, t, c, id, []);
@@ -749,6 +809,281 @@ export class TablesService {
     ids.forEach((id, i) => this.d.sql.exec("UPDATE tbl_rows SET ord = ?, seq = ?, mtime = ? WHERE id = ? AND table_id = ?", lo + step * (i + 1), this.nextSeq(), Date.now(), id, t.id));
     this.cache.delete(t.id);
     this.d.changed(t.id, this.seq());
+  }
+
+  // MARK: 修改记录
+
+  private log(tableId: string, rowId: string, action: "add" | "update" | "delete", actor: RowActor, title: string,
+    before: Record<string, CellValue | null> | null, after: Record<string, CellValue | null> | null, ord: number | null, ts: number): void {
+    this.d.sql.exec("INSERT INTO tbl_row_log (table_id, row_id, ts, action, actor, title, before, after, ord) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+      tableId, rowId, ts, action, actor, title, before ? JSON.stringify(before) : null, after ? JSON.stringify(after) : null, ord);
+  }
+
+  /// 一格的值显示成文字（修改记录、记录建议里用）：关联显示名字，多选用顿号隔开
+  private fieldText(eng: Engine, t: TableMeta, col: Column, v: CellValue | null | undefined): string {
+    if (v === null || v === undefined) return "";
+    if (col.type === "relation") {
+      const ids = Array.isArray(v) ? v : [String(v)];
+      return eng.links(t, col, ids).map((l) => (l.missing ? this.tr("（已删除）") : l.title)).join("、");
+    }
+    if (Array.isArray(v)) return v.join("、");
+    const s = eng.display(t, col, v as Val);
+    return s.length > 300 ? s.slice(0, 300) + "…" : s;
+  }
+
+  private liveRow(tableId: string, rowId: string): TableRow | null {
+    return this.rowsOf(tableId).find((r) => r.id === rowId) ?? null;
+  }
+
+  /// 记录里的值还能写回去的部分：列还在、不是公式、值还合格；关联只留还在的那些
+  private restorable(t: TableMeta, vals: Record<string, CellValue | null>, eng: Engine): Record<string, unknown> {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(vals)) {
+      const col = t.columns.find((c) => c.id === k);
+      if (!col || isComputed(col)) continue;
+      let val: unknown = v;
+      if (col.type === "relation" && Array.isArray(v)) val = v.filter((id) => this.resolveLink(eng, col, id) !== null);
+      try {
+        normalizeValue(col, val, { resolveLink: (c, ref) => this.resolveLink(eng, c, ref), addChoice: () => undefined });
+        out[col.id] = val;
+      } catch { /* 列的类型后来改了，这一格写不回去 */ }
+    }
+    return out;
+  }
+
+  /// 修改记录，新的在前。row：只看这一行；before：翻页（上一页最后一条的 n）
+  history(tableId: string, q: { row?: string | null; before?: number | null; limit?: number } = {}): { entries: RowLogEntry[]; more: boolean } {
+    const t = this.need(tableId);
+    const limit = Math.min(Math.max(1, Math.floor(q.limit ?? 50)), 200);
+    type L = { n: number; row_id: string; ts: number; action: string; actor: string; title: string; before: string | null; after: string | null; undone: number };
+    const where = ["table_id = ?"];
+    const args: (string | number)[] = [t.id];
+    if (q.row) { where.push("row_id = ?"); args.push(q.row); }
+    if (q.before) { where.push("n < ?"); args.push(q.before); }
+    const rows = this.d.sql.exec<L>(`SELECT n, row_id, ts, action, actor, title, before, after, undone FROM tbl_row_log WHERE ${where.join(" AND ")} ORDER BY n DESC LIMIT ?`, ...args, limit + 1).toArray();
+    const eng = this.engine();
+    const live = new Set(this.rowsOf(t.id).map((r) => r.id));
+    const parse = (s: string | null): Record<string, CellValue | null> => { try { return s ? JSON.parse(s) : {}; } catch { return {}; } };
+    const entries = rows.slice(0, limit).map((r): RowLogEntry => {
+      const before = parse(r.before), after = parse(r.after);
+      const action = r.action as RowLogEntry["action"];
+      const fields: ChangeField[] = [];
+      const order = (k: string) => { const i = t.columns.findIndex((c) => c.id === k); return i < 0 ? t.columns.length : i; };
+      for (const k of [...new Set([...Object.keys(before), ...Object.keys(after)])].sort((a, b) => order(a) - order(b))) {
+        const col = t.columns.find((c) => c.id === k);
+        if (!col) { fields.push({ id: "", name: this.tr("（已删除的列）"), old: plainValue(before[k]), value: plainValue(after[k]) }); continue; }
+        const old = this.fieldText(eng, t, col, before[k]);
+        const value = this.fieldText(eng, t, col, after[k]);
+        if (action !== "update" && !old && !value) continue;
+        fields.push({ id: col.id, name: col.name, old, value });
+      }
+      let reason = "";
+      if (r.undone) reason = this.tr("已经恢复过了");
+      else if (action === "delete") { if (live.has(r.row_id)) reason = this.tr("这一行已经在表里了"); }
+      else if (!live.has(r.row_id)) reason = this.tr("这一行已经不在了");
+      else if (action === "update" && !Object.keys(this.restorable(t, before, eng)).length) reason = this.tr("这些列已经不在了");
+      return {
+        n: r.n, rowId: r.row_id, ts: r.ts, action, actor: r.actor as RowActor, title: r.title, fields: fields.slice(0, 40),
+        undone: !!r.undone, restorable: !reason, ...(reason ? { reason } : {}),
+      };
+    });
+    return { entries, more: rows.length > limit };
+  }
+
+  /// 按一条修改记录恢复：新增的删掉，改过的改回去，删掉的放回来。恢复本身也记一条
+  restoreLog(tableId: string, n: number): { ok: true; rowId: string } {
+    const t = this.need(tableId);
+    type L = { row_id: string; action: string; title: string; before: string | null; ord: number | null; undone: number };
+    const e = this.d.sql.exec<L>("SELECT row_id, action, title, before, ord, undone FROM tbl_row_log WHERE n = ? AND table_id = ?", n, t.id).toArray()[0];
+    if (!e) throw new TableError("这条修改记录不存在", 404);
+    if (e.undone) throw new TableError("这一条已经恢复过了");
+    let before: Record<string, CellValue | null> = {};
+    try { before = e.before ? JSON.parse(e.before) : {}; } catch { /* 当作没有 */ }
+    const live = this.liveRow(t.id, e.row_id);
+    if (e.action === "add") {
+      if (!live) throw new TableError("这一行已经不在了");
+      this.deleteRows(t.id, [e.row_id], "restore");
+    } else if (e.action === "update") {
+      if (!live) throw new TableError("这一行已经不在了");
+      const values = this.restorable(t, before, this.engine());
+      if (!Object.keys(values).length) throw new TableError("这些列已经不在了");
+      this.updateRows(t.id, [{ id: e.row_id, values }], "restore");
+    } else {
+      if (live) throw new TableError("这一行已经在表里了");
+      if (t.rows + 1 > LIMITS.rowsPerTable) throw new TableError(`一张表最多 ${LIMITS.rowsPerTable} 行`);
+      const now = Date.now();
+      const ord = e.ord ?? now;
+      const tomb = this.d.sql.exec("SELECT id FROM tbl_rows WHERE id = ? AND table_id = ?", e.row_id, t.id).toArray().length > 0;
+      if (tomb) this.d.sql.exec("UPDATE tbl_rows SET deleted = 0, data = '{}', ord = ?, seq = ?, mtime = ? WHERE id = ? AND table_id = ?", ord, this.nextSeq(), now, e.row_id, t.id);
+      else this.d.sql.exec("INSERT INTO tbl_rows (id, table_id, ord, data, rev, seq, created, mtime, deleted) VALUES (?, ?, ?, '{}', 1, ?, ?, ?, 0)", e.row_id, t.id, ord, this.nextSeq(), now, now);
+      this.cache.delete(t.id);
+      this.metaCache = null;
+      const w = new Writer(this);
+      const row = w.get(t.id, e.row_id)!;
+      this.applyValues(w, this.get(t.id)!, row, this.restorable(t, before, this.engine()), this.engine());
+      this.commit(w, { silent: true });
+      this.log(t.id, e.row_id, "add", "restore", e.title, null, Object.keys(row.values).length ? row.values : null, null, now);
+      this.cache.delete(t.id);
+      this.metaCache = null;
+      this.d.changed(t.id, this.seq());
+    }
+    this.d.sql.exec("UPDATE tbl_row_log SET undone = 1 WHERE n = ?", n);
+    return { ok: true, rowId: e.row_id };
+  }
+
+  // MARK: 记录建议（助理从对话里看出该记一笔、但没有写进表格的：等用户在表格页确认）
+
+  /// 给记忆提取用：有哪些表（列、选项），以及名字出现在这段文字里的行。没有表格时为空串
+  extractContext(text: string): string {
+    let all = this.list();
+    if (!all.length) return "";
+    const lower = text.toLowerCase();
+    if (all.length > 10) {
+      const named = all.filter((t) => t.name.length >= 2 && lower.includes(t.name.toLowerCase()));
+      const rest = all.filter((t) => !named.includes(t)).sort((a, b) => b.mtime - a.mtime);
+      all = [...named, ...rest].slice(0, 10);
+    }
+    const eng = this.engine();
+    const out: string[] = [];
+    for (const t of all) {
+      const cols = t.columns.filter((c) => !isComputed(c)).slice(0, 20);
+      const desc = cols.map((c) => {
+        const extra = (c.type === "select" || c.type === "multi") && c.choices?.length ? `：${c.choices.slice(0, 12).map((x) => x.name).join(" / ")}` : c.type === "relation" ? `→${this.relTargetName(c)}` : "";
+        return `${c.name}（${TYPE_NAMES[c.type]}${extra}）`;
+      }).join("、");
+      let block = `- 表格「${t.name}」${t.description ? `：${t.description.slice(0, 120)}` : ""}\n  列：${desc}`;
+      if (t.rows > 0 && t.rows <= 5000) {
+        const hits: TableRow[] = [];
+        for (const r of eng.rowsOf(t.id).values()) {
+          const title = eng.title(t, r).trim().toLowerCase();
+          if (title.length >= 2 && lower.includes(title)) { hits.push(r); if (hits.length >= 5) break; }
+        }
+        if (hits.length) block += `\n  对话里提到的已有记录：\n${this.rowsText(t, hits.map((r) => eng.out(t, r)), cols.slice(0, 12)).split("\n").map((l) => "  " + l).join("\n")}`;
+      }
+      out.push(block);
+    }
+    return out.join("\n");
+  }
+
+  /// 新的记录建议（模型给的，逐条校验：表、行、列对不上的丢掉；已经在表里或已经建议过的不重复）。返回加了建议的表
+  suggestRows(list: RowSuggestionInput[], meta: { source: string; conv: string | null }): { id: string; name: string }[] {
+    const touched = new Map<string, string>();
+    const eng = this.engine();
+    const now = Date.now();
+    for (const s of list.slice(0, 5)) {
+      const t = this.find(String(s.table ?? ""));
+      if (!t || !s.values || typeof s.values !== "object" || Array.isArray(s.values)) continue;
+      const input = s.values as Record<string, unknown>;
+      const pendingRows = this.d.sql.exec<{ action: string; row_id: string | null; vals: string }>("SELECT action, row_id, vals FROM tbl_suggestions WHERE table_id = ?", t.id).toArray();
+      if (pendingRows.length >= 50) continue;
+      const rows = eng.rowsOf(t.id);
+      let rowId: string | null = null;
+      if (s.action === "update") {
+        const ref = String(s.row ?? "").trim();
+        if (!ref) continue;
+        if (rows.has(ref)) rowId = ref;
+        else for (const r of rows.values()) if (eng.title(t, r).trim().toLowerCase() === ref.toLowerCase()) { rowId = r.id; break; }
+        if (!rowId) continue;
+      }
+      // 每一格：列要在、不是公式、值合格；记下规整后的值用来比较
+      const vals: Record<string, unknown> = {};
+      const norm: Record<string, CellValue> = {};
+      for (const [k, raw] of Object.entries(input)) {
+        const col = findColumn(t, k);
+        if (!col || isComputed(col) || raw === null || raw === undefined || raw === "") continue;
+        try {
+          const v = normalizeValue(col, raw, { resolveLink: (c, ref) => this.resolveLink(eng, c, ref), addChoice: () => undefined });
+          if (v === null || v === false) continue;
+          vals[col.id] = raw;
+          norm[col.id] = v;
+        } catch { /* 这一格不合格：丢掉 */ }
+      }
+      const same = (r: TableRow) => Object.entries(norm).every(([k, v]) => JSON.stringify(r.values[k] ?? null) === JSON.stringify(v));
+      if (rowId) {
+        // 修改：和现在一样的格不用提
+        const cur = rows.get(rowId)!;
+        for (const k of Object.keys(norm)) if (JSON.stringify(cur.values[k] ?? null) === JSON.stringify(norm[k])) { delete vals[k]; delete norm[k]; }
+      }
+      if (!Object.keys(vals).length) continue;
+      // 新增：表里已经有一样的记录了
+      if (!rowId && [...rows.values()].some(same)) continue;
+      const json = JSON.stringify(vals);
+      if (pendingRows.some((p) => p.action === (rowId ? "update" : "add") && (p.row_id ?? null) === rowId && p.vals === json)) continue;
+      this.d.sql.exec("INSERT INTO tbl_suggestions (id, table_id, action, row_id, vals, reason, source, conv, ts) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        shortId("s"), t.id, rowId ? "update" : "add", rowId, json, String(s.reason ?? "").slice(0, 300), meta.source.slice(0, 200), meta.conv, now);
+      touched.set(t.id, t.name);
+    }
+    for (const id of touched.keys()) this.d.changed(id, this.seq());
+    if (touched.size) this.d.changed(null, this.seq());
+    return [...touched].map(([id, name]) => ({ id, name }));
+  }
+
+  /// 各表待确认的记录建议条数（表格列表上显示）
+  suggestionCounts(): Record<string, number> {
+    const live = new Set(this.list().map((t) => t.id));
+    const out: Record<string, number> = {};
+    for (const r of this.d.sql.exec<{ table_id: string; n: number }>("SELECT table_id, COUNT(*) AS n FROM tbl_suggestions GROUP BY table_id").toArray()) {
+      if (live.has(r.table_id)) out[r.table_id] = r.n;
+    }
+    return out;
+  }
+
+  suggestions(tableId: string): RowSuggestionView[] {
+    const t = this.need(tableId);
+    const eng = this.engine();
+    const rows = eng.rowsOf(t.id);
+    type S = { id: string; action: string; row_id: string | null; vals: string; reason: string; source: string; ts: number };
+    return this.d.sql.exec<S>("SELECT id, action, row_id, vals, reason, source, ts FROM tbl_suggestions WHERE table_id = ? ORDER BY ts, rowid", t.id).toArray().map((s) => {
+      let vals: Record<string, unknown> = {};
+      try { vals = JSON.parse(s.vals); } catch { /* 当作空的 */ }
+      const cur = s.row_id ? rows.get(s.row_id) ?? null : null;
+      const fields: ChangeField[] = [];
+      for (const [k, raw] of Object.entries(vals)) {
+        const col = t.columns.find((c) => c.id === k);
+        if (!col || isComputed(col)) continue;
+        let value = plainValue(raw as CellValue);
+        try {
+          value = this.fieldText(eng, t, col, normalizeValue(col, raw, { resolveLink: (c, ref) => this.resolveLink(eng, c, ref), addChoice: () => undefined }));
+        } catch { /* 显示原样 */ }
+        fields.push({ id: col.id, name: col.name, old: cur ? this.fieldText(eng, t, col, cur.values[k]) : "", value });
+      }
+      const action = s.action === "update" ? "update" as const : "add" as const;
+      return {
+        id: s.id, action, rowId: s.row_id, rowTitle: cur ? eng.title(t, cur) : "", missing: action === "update" && !cur,
+        fields, reason: s.reason, source: s.source, ts: s.ts,
+      };
+    });
+  }
+
+  /// 接受一条建议：写进表格（记进修改记录，可以恢复）
+  acceptSuggestion(tableId: string, id: string): RowOut {
+    const t = this.need(tableId);
+    const s = this.d.sql.exec<{ action: string; row_id: string | null; vals: string }>("SELECT action, row_id, vals FROM tbl_suggestions WHERE id = ? AND table_id = ?", id, t.id).toArray()[0];
+    if (!s) throw new TableError("这条建议不存在", 404);
+    let vals: Record<string, unknown> = {};
+    try { vals = JSON.parse(s.vals); } catch { /* 当作空的 */ }
+    // 列后来删了、改成公式了：只写还在的
+    const values = Object.fromEntries(Object.entries(vals).filter(([k]) => { const c = t.columns.find((x) => x.id === k); return c && !isComputed(c); }));
+    if (!Object.keys(values).length) throw new TableError("这些列已经不在了");
+    let out: RowOut;
+    if (s.action === "update") {
+      if (!s.row_id || !this.liveRow(t.id, s.row_id)) throw new TableError("要改的那一行已经不在了");
+      out = this.updateRows(t.id, [{ id: s.row_id, values }], "suggestion")[0];
+    } else out = this.insertRows(t.id, [values], { by: "suggestion" })[0];
+    this.d.sql.exec("DELETE FROM tbl_suggestions WHERE id = ?", id);
+    this.d.changed(t.id, this.seq());
+    this.d.changed(null, this.seq());
+    return out;
+  }
+
+  rejectSuggestion(tableId: string, id: string): boolean {
+    const t = this.need(tableId);
+    const had = this.d.sql.exec("SELECT id FROM tbl_suggestions WHERE id = ? AND table_id = ?", id, t.id).toArray().length > 0;
+    if (!had) return false;
+    this.d.sql.exec("DELETE FROM tbl_suggestions WHERE id = ?", id);
+    this.d.changed(t.id, this.seq());
+    this.d.changed(null, this.seq());
+    return true;
   }
 
   // MARK: 查询
@@ -977,7 +1312,7 @@ export class TablesService {
     const first = inferType(body.map((r) => r[0] ?? ""));
     if (first.type === "number" || first.type === "date") Object.assign(cols[0], { type: first.type, ...(first.time ? { time: true } : {}) });
     const t = this.createTable({ name, description, columns: cols });
-    this.appendMatrix(t.id, [header, ...body]);
+    this.appendMatrix(t.id, [header, ...body], null);
     return this.get(t.id)!;
   }
 
@@ -1001,7 +1336,7 @@ export class TablesService {
     try { plan = checkPlan(raw, rows.length, Math.max(1, ...rows.slice(0, 200).map((r) => r.length))); } catch (e) { throw new TableError(`导入方案有问题：${(e as Error).message}`); }
     const { columns, matrix } = applyPlan(rows, plan);
     const t = this.createTable({ name: plan.name || this.word("未命名表格"), columns });
-    this.appendMatrix(t.id, matrix);
+    this.appendMatrix(t.id, matrix, null);
     return this.get(t.id)!;
   }
 
@@ -1040,7 +1375,7 @@ export class TablesService {
   }
 
   /// 往已有的表里追加（按列名对应，没有对应的列跳过）；值不合格的格子留空，返回跳过的格子数
-  appendMatrix(tableId: string, rows: string[][]): { added: number; skippedCells: number; unknownColumns: string[] } {
+  appendMatrix(tableId: string, rows: string[][], by: RowActor | null = "import"): { added: number; skippedCells: number; unknownColumns: string[] } {
     const t = this.need(tableId);
     const header = rows[0] ?? [];
     const map = header.map((h) => findColumn(t, (h ?? "").trim()));
@@ -1067,7 +1402,7 @@ export class TablesService {
         }
         ok.push(clean);
       }
-      this.insertRows(t.id, ok);
+      this.insertRows(t.id, ok, { by });
       added += ok.length;
     }
     return { added, skippedCells: skipped, unknownColumns: unknown };
@@ -1540,7 +1875,7 @@ export class TablesService {
           const cols = Array.isArray(a.columns) ? (a.columns as unknown[]).map(toColumn) : [];
           const t = this.createTable({ name: argString(a, "name"), description: argString(a, "description"), columns: cols });
           const rows = Array.isArray(a.rows) ? (a.rows as Record<string, unknown>[]) : [];
-          if (rows.length) this.insertRows(t.id, rows);
+          if (rows.length) this.insertRows(t.id, rows, { by: "assistant" });
           return `已新建表格「${t.name}」${rows.length ? `，写入 ${rows.length} 行` : ""}。\n${this.describe(this.get(t.id)!)}`;
         }),
       },
@@ -1595,7 +1930,7 @@ export class TablesService {
           const rows = Array.isArray(a.rows) ? (a.rows as Record<string, unknown>[]) : [];
           if (!rows.length) throw new ToolError("rows 是空的");
           if (rows.length > 200) throw new ToolError("一次最多加 200 行");
-          const out = this.insertRows(t.id, rows);
+          const out = this.insertRows(t.id, rows, { by: "assistant" });
           const meta = this.get(t.id)!;
           return `已在「${meta.name}」加了 ${out.length} 行：\n${this.rowsText(meta, out, meta.columns)}`;
         }),
@@ -1627,7 +1962,7 @@ export class TablesService {
           } else throw new ToolError("要写 updates，或者 filters 加 values");
           if (!list.length) return "没有符合条件的行，什么也没改。";
           if (list.length > 1000) throw new ToolError("一次最多改 1000 行");
-          const out = this.updateRows(t.id, list);
+          const out = this.updateRows(t.id, list, "assistant");
           const meta = this.get(t.id)!;
           return `已修改「${meta.name}」的 ${out.length} 行${out.length <= 30 ? `：\n${this.rowsText(meta, out, meta.columns)}` : "。"}`;
         }),
@@ -1642,7 +1977,7 @@ export class TablesService {
         run: (a) => wrap(() => {
           const t = this.need(argString(a, "table") ?? "");
           const ids = Array.isArray(a.ids) ? (a.ids as unknown[]).map(String) : [];
-          const n = this.deleteRows(t.id, ids);
+          const n = this.deleteRows(t.id, ids, "assistant");
           return n ? `已从「${t.name}」删除 ${n} 行。` : "没有找到这些行。";
         }),
       },
@@ -1691,7 +2026,7 @@ export class TablesService {
             const into = argString(a, "table");
             if (into) {
               const t = this.need(into);
-              const r = this.appendMatrix(t.id, m.rows);
+              const r = this.appendMatrix(t.id, m.rows, "assistant");
               return { text: `已往「${t.name}」追加 ${r.added} 行${r.skippedCells ? `，${r.skippedCells} 个格子的值不合格留空了` : ""}${r.unknownColumns.length ? `；表里没有这些列，已跳过：${r.unknownColumns.join("、")}` : ""}。` };
             }
             const t = this.importNew(argString(a, "name") || m.name, m.rows, argString(a, "description") ?? "");
@@ -1720,7 +2055,7 @@ export class TablesService {
     const m = req.method;
     const body = async <T = Record<string, any>>() => (await req.json().catch(() => ({}))) as T;
     if (seg.length === 1) {
-      if (m === "GET") return json({ tables: this.list(), trash: this.trash(), seq: this.seq() });
+      if (m === "GET") return json({ tables: this.list(), trash: this.trash(), seq: this.seq(), suggestions: this.suggestionCounts() });
       if (m === "POST") {
         const b = await body();
         return json(this.createTable({ name: b.name, description: b.description, columns: Array.isArray(b.columns) ? b.columns : undefined }));
@@ -1753,6 +2088,17 @@ export class TablesService {
       if (m === "DELETE") { this.deleteTable(id); return json({ ok: true }); }
     }
     if (seg[2] === "restore" && m === "POST") return json(this.restoreTable(id));
+    if (seg[2] === "history") {
+      if (seg.length === 3 && m === "GET") {
+        return json(this.history(id, { row: url.searchParams.get("row"), before: Number(url.searchParams.get("before")) || null, limit: Number(url.searchParams.get("limit")) || undefined }));
+      }
+      if (seg.length === 5 && seg[4] === "restore" && m === "POST") return json(this.restoreLog(id, Number(seg[3]) || 0));
+    }
+    if (seg[2] === "suggestions") {
+      if (seg.length === 3 && m === "GET") return json({ suggestions: this.suggestions(id) });
+      if (seg.length === 5 && seg[4] === "accept" && m === "POST") return json({ row: this.acceptSuggestion(id, seg[3]) });
+      if (seg.length === 5 && seg[4] === "reject" && m === "POST") return json({ ok: this.rejectSuggestion(id, seg[3]) });
+    }
     if (seg[2] === "query" && m === "POST") {
       const b = await body();
       return json(this.query(id, { view: b.view, filters: b.filters, match: b.match, sorts: b.sorts, search: b.search, offset: b.offset, limit: b.limit, ids: b.ids }));
