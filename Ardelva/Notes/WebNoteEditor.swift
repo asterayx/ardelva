@@ -234,8 +234,8 @@ struct WebNoteEditor: UIViewRepresentable {
             case "api":
                 guard let id = body["id"] as? Int else { return }
                 let path = body["path"] as? String ?? ""
-                if path.hasPrefix("/speech/transcribe") {
-                    // 听写：录音交给服务器识别（用设置里选的语音识别服务）
+                if path.hasPrefix("/speech/transcribe") || path.hasPrefix("/speech/tidy") {
+                    // 听写：录音交给服务器识别（用设置里选的语音识别服务）；停止后整段文字交给服务器整理
                     let method = body["method"] as? String ?? "POST", text = body["body"] as? String
                     let b64 = body["base64"] as? String, type = body["contentType"] as? String
                     Task { [page] in
