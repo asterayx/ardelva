@@ -353,6 +353,8 @@ struct AppSettings: Codable, Hashable {
     /// 会议笔记文件夹（默认「会议」）；会议录音保留天数：0 = 转写完就删（默认），7、30，-1 = 永久
     var notesMeetingFolder: String?
     var meetingAudioRetention: Int?
+    /// 会议录音时显示实时字幕（默认关）
+    var meetingLiveCaptions: Bool?
     /// 删除的笔记在服务器回收站里保留几天：7、30（默认）、90，-1 = 一直保留
     var notesTrashDays: Int?
     /// 界面和助理的语言：zh / en（各设备同步，见 AppLanguage）

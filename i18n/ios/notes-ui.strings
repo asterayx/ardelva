@@ -115,6 +115,8 @@
 "日记" = "Daily note";
 "今天的日记：%@\n格式里可以用 YYYY（年）MM / M（月）DD / D（日）dddd（星期六）ddd（周六）WW（周数），方括号里的原样保留；用斜杠可以按年、月分文件夹。" = "Today's daily note: %@\nThe format can use YYYY (year), MM / M (month), DD / D (day), dddd (Saturday), ddd (Sat), WW (week number); text in square brackets is kept as is. Use slashes to make folders by year or month.";
 "录音保留" = "Keep recordings";
+"会议录音时显示实时字幕" = "Show live captions while recording meetings";
+"实时字幕用实时语音识别边录边显示最近说的话，只是方便看，转写稿照旧以逐段识别为准；会多占用识别服务。" = "Live captions use real-time speech recognition to show what was just said. They are only for reading along: the transcript still comes from segment-by-segment recognition. Uses more of your speech service.";
 "转写完就删" = "Delete after transcription";
 "7 天" = "7 days";
 "30 天" = "30 days";
@@ -343,3 +345,4 @@
 "正在录会议，先结束会议录音再听写" = "A meeting is being recorded. Stop the meeting recording before dictating.";
 "听写被打断了" = "Dictation was interrupted";
 "听写要用云端的语音识别，连接云端后才能使用" = "Dictation uses speech recognition on the cloud server. Connect to the cloud to use it.";
+"实时字幕：%@" = "Live captions: %@";

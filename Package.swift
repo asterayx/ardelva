@@ -32,6 +32,7 @@ let package = Package(
                 "Notes/NoteMerge.swift",
                 "Notes/NoteSync.swift",
                 "Memory/SectionHash.swift",
+                "Notes/SpeechCutter.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
@@ -50,6 +51,7 @@ let package = Package(
                 "JournalTests.swift",
                 "LocalNotesTests.swift",
                 "NoteSyncTests.swift",
+                "SpeechCutterFixtureTests.swift",
             ],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),

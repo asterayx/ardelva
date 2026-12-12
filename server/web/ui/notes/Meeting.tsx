@@ -9,7 +9,7 @@ import { MeetingsAPI, elapsed, meetingOfNote, useMeetings, useRecorder, type Mee
 import { blockDiff, compactDiff, lineDiff } from "../../lib/linediff";
 import { useStore } from "../../lib/store";
 import { NotesAPI, type NoteMeta } from "../../lib/notes";
-import { setPendingCursor } from "./Templates";
+import { setPendingCursor, useNoteSettings } from "./Templates";
 import { Markdown } from "../../markdown/Markdown";
 import { Modal, errorText } from "../common";
 import type { EditorHandle } from "./NoteEditor";
@@ -130,6 +130,7 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
   const meetings = useMeetings((s) => s.list);
   const version = useStore((s) => s.meetingsVersion);
   const rec = useRecorder();
+  const [settings] = useNoteSettings();
   const listed = meetingOfNote(meetings, note.id);
   const [m, setM] = useState<Meeting | null>(listed);
   const [menu, setMenu] = useState(false);
@@ -192,7 +193,7 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
   };
   const start = async (sys: boolean) => {
     setMenu(false);
-    try { await rec.start(await ensure(), sys); } catch (e) { onError(errorText(e)); }
+    try { await rec.start(await ensure(), sys, { captions: settings.liveCaptions }); } catch (e) { onError(errorText(e)); }
   };
   const startButton = (
     <div className="rec-start">
@@ -256,6 +257,7 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
       {/* 在转写稿上点：回到会议笔记再整理（纪要写进会议笔记，不写进转写稿） */}
       <button className="btn ghost sm ai-btn" onClick={() => (isTranscript ? navigate(`/notes/${m.noteId}?enhance=1`) : setEnhancing(true))}
         title={t("把你记的要点和转写稿合成纪要")}><Sparkles size={13} />{t("整理笔记")}</button>
+      {mine && rec.caption && <div className="rec-caption" aria-live="polite">{rec.caption}</div>}
       {importing && <ImportModal meeting={m} onClose={() => setImporting(false)} />}
       {enhancing && <EnhanceModal meeting={m} editor={editor} onClose={() => setEnhancing(false)} />}
     </div>

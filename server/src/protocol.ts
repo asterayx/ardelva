@@ -103,6 +103,8 @@ export interface AppSettings {
   /// 会议笔记：文件夹（默认「会议」），录音保留天数（0 = 转写完就删（默认），7、30，-1 = 永久）
   notesMeetingFolder?: string | null;
   meetingAudioRetention?: number | null;
+  /// 会议录音时显示实时字幕（用实时识别，默认关；转写稿照旧以逐段识别为准）
+  meetingLiveCaptions?: boolean | null;
   /// 删除的笔记在回收站里保留几天（7、30（默认）、90，-1 = 一直保留）
   notesTrashDays?: number | null;
   /// 界面和助理的语言：zh（默认）/ en。界面、模板、默认文件夹名、系统提示跟着它
