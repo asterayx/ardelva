@@ -567,6 +567,8 @@ final class NotesStore {
         return childIndex?[folder] ?? []
     }
     @ObservationIgnored private var childIndex: [String: [Item]]?
+    /// pageIndex 的缓存（NotePages.swift）
+    @ObservationIgnored var pageCache: [String: (stamp: PageStamp, entry: NotePages.Entry)] = [:]
 
     var folders: [String] { items.filter(\.isDir).map(\.path) }
 
