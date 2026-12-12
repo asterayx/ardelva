@@ -246,9 +246,6 @@ export const settings: Record<string, string> = {
   "记忆": "Memory",
   "自动记住对话中的要点": "Automatically remember key points from chats",
   "新记忆需要我确认": "Ask me before saving new memories",
-  "页面修改建议直接写入（不确认）": "Write page suggestions directly (without confirming)",
-  "关于人、组织、项目的事实会写进知识库页面。默认先放进记忆页的待确认列表；打开后直接写入（页面有历史版本，可以退回）。读过网页等外部内容的对话总是先确认。":
-    "Facts about people, organizations and projects are written to knowledge base pages. By default they wait in the pending list on the Memory page; turn this on to write them directly (pages keep version history, so you can roll back). Chats that read web pages or other external content always ask first.",
   "高级": "Advanced",
   "在对话里提示记住了什么": "Show what was remembered in the chat",
   "每天整理一次记忆": "Consolidate memory daily",
@@ -414,4 +411,6 @@ export const settings: Record<string, string> = {
   "「只在光标处」只露出光标碰到的那个标记（加粗、链接、标题的 #），文字跳动更少": "“At the cursor” only reveals the mark the cursor touches (bold, links, a heading’s #), so text shifts less",
   "光标所在行": "Whole line",
   "只在光标处": "At the cursor",
+  "对话里的事实直接写进页面和表格": "Write facts from conversations straight into pages and tables",
+  "关于人、组织、项目的事实写进知识库页面，该记进表格的事记进表格（页面有历史版本、表格有修改记录，都可以退回）。关掉后先放着，等你在页面或表格上确认。读过网页等外部内容的对话总是先确认。": "Facts about people, organizations and projects go into knowledge base pages, and things that belong in a table are recorded there (pages have version history and tables have change history, so both can be undone). When off, they wait for you to confirm on the page or table. Conversations that read web pages or other external content always ask first.",
 };

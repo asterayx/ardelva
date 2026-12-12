@@ -286,7 +286,10 @@ test("HTTP 接口和助理工具", async () => {
   // 工具：新建不需确认，改已有需要确认
   const tools = Object.fromEntries(s.tools().map((t) => [t.name, t]));
   assert.ok(!tools.note_create.needsApproval);
-  for (const n of ["note_append", "note_edit", "note_move", "note_delete"]) assert.equal(tools[n].needsApproval!({}), true, n);
+  // 改内容直接写（有历史版本可以退回）；移动、删除仍然要确认
+  for (const n of ["note_append", "note_edit"]) assert.ok(!tools[n].needsApproval, n);
+  for (const n of ["note_move", "note_delete"]) assert.equal(tools[n].needsApproval!({}), true, n);
+  for (const n of ["note_append", "note_edit", "note_move", "note_delete"]) assert.equal(tools[n].sideEffect, true, n);
   const ctx = {} as never;
   const out = await tools.note_create.run!({ path: "旅行/清单", content: "- 护照" }, ctx);
   assert.match(out.text, /旅行\/清单\.md/);
@@ -347,10 +350,10 @@ test("默认模板只放一次；今天的日记", async () => {
   const t = Object.fromEntries(s.tools().map((x) => [x.name, x]));
   const p = s.dailyNotePath()!;
   assert.match(p, /^日记\/\d{4}-\d{2}-\d{2}\.md$/);
-  assert.equal(t.note_daily_append.needsApproval!({}), false);
+  assert.ok(!t.note_daily_append.needsApproval);
   await t.note_daily_append.run!({ content: "- 买牛奶" }, {} as never);
   assert.equal(s.read({ path: p }).content, "- 买牛奶\n");
-  assert.equal(t.note_daily_append.needsApproval!({}), true);
+
   await t.note_daily_append.run!({ content: "- 跑步" }, {} as never);
   assert.equal(s.read({ path: p }).content, "- 买牛奶\n\n- 跑步\n");
 
@@ -411,7 +414,7 @@ test("待办：汇总、勾选（重复）、改日期、工具、日历订阅",
   assert.match(out, /## 已过期\n- \[ \] 周报 到期 2026-01-09 重复 every week —「工作\.md」第 3 行/);
   assert.match(out, /## 以后\n- \[ \] 报价 到期 2999-02-02/);
   assert.match((await t.note_tasks.run!({ query: "done" }, {} as never)).text, /找到 2 条/);
-  assert.equal(t.note_task_update.needsApproval!({}), true);
+  assert.ok(!t.note_task_update.needsApproval);
   await t.note_task_update.run!({ path: "工作.md", line: 6, action: "toggle" }, {} as never);
   assert.match(s.read({ id: n.note.id }).content!, /- \[ \] 完成的\n/);
   await assert.rejects(t.note_task_update.run!({ path: "工作.md", line: 1, action: "toggle" }, {} as never), /不是待办/);

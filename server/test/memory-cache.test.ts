@@ -31,6 +31,8 @@ const fakeDerive = (user: string) => {
 function harness(opts: { config?: (c: UserConfig) => void } = {}) {
   const sql = fakeSql();
   const config = emptyConfig();
+  // 这些测试大多在测「先确认」的流程：默认关掉直接写（产品默认是直接写，见下面专门的测试）
+  config.settings.memoryPageEditsDirect = false;
   opts.config?.(config);
   const calls: { system: string; user: string }[] = [];
   const chat: { convId: string | null; text: string }[] = [];

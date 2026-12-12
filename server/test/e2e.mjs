@@ -720,9 +720,7 @@ async function main() {
     assert.equal(kyoto.status, 200, "助理新建的笔记");
     assert.match(kyoto.data.content, /清水寺/);
     await api("POST", `/api/conversations/${convN}/send`, { message: userMsg("改一下笔记，加上岚山") });
-    const ask = await c4.wait((e) => e.type === "client_call" && e.convId === convN);
-    assert.equal(ask.call.kind, "approval", "修改已有笔记需要确认");
-    await api("POST", `/api/conversations/${convN}/approvals`, { callId: ask.call.callId, approved: true });
+    // 修改已有笔记直接写（不弹确认；笔记有历史版本可以退回）
     await c4.wait((e) => e.type === "run" && e.convId === convN && e.run === null);
     assert.match((await api("GET", `/api/notes/file?path=${encodeURIComponent("旅行/京都.md")}`)).data.content, /岚山/);
     const exp = await api("POST", "/api/notes/from-chat", { convId: convN });

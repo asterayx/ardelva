@@ -1834,7 +1834,8 @@ export class NotesService {
     }
   }
 
-  // MARK: 给助理用的工具：读和新建随意；修改、删除、移动已有笔记需要用户确认
+  // MARK: 给助理用的工具：读、新建、修改都直接做（笔记有历史版本，可以退回）；删除、移动已有笔记需要用户确认。
+  // 这一轮读过网页等外部内容时，有副作用的工具一律先确认（runner 里统一处理）
 
   tools(): AgentToolDef[] {
     const need = (raw: unknown) => {
@@ -1947,11 +1948,10 @@ export class NotesService {
       },
       {
         name: "note_append",
-        description: "在已有笔记末尾追加内容（需要用户确认）。对话里生成的文件（代码沙盒画的图表图片、网页 .html、.svg 等）要放进笔记时，在内容里单独一行写 ![[文件名]]（生成时的文件名），会自动复制进笔记的「附件」并嵌入显示。",
+        description: "在已有笔记末尾追加内容（直接写入，笔记有历史版本可以退回）。对话里生成的文件（代码沙盒画的图表图片、网页 .html、.svg 等）要放进笔记时，在内容里单独一行写 ![[文件名]]（生成时的文件名），会自动复制进笔记的「附件」并嵌入显示。",
         schema: { type: "object", properties: { path: { type: "string" }, content: { type: "string", description: "追加的 Markdown" } }, required: ["path", "content"] },
         where: "server",
         sideEffect: true,
-        needsApproval: () => true,
         run: async (a, ctx) => {
           const r = need(argString(a, "path"));
           const cur = r.content ?? "";
@@ -1970,11 +1970,10 @@ export class NotesService {
       },
       {
         name: "note_daily_append",
-        description: "把内容记到用户今天的日记里（没有就按日记模板新建；今天的日记已经存在时需要用户确认）。用户说「记到今天的日记」「写进日记」时用。",
+        description: "把内容记到用户今天的日记里（没有就按日记模板新建）。用户说「记到今天的日记」「写进日记」时用。",
         schema: { type: "object", properties: { content: { type: "string", description: "追加的 Markdown" } }, required: ["content"] },
         where: "server",
         sideEffect: true,
-        needsApproval: () => { const p = this.dailyNotePath(); return !!p && !!this.byPath(p) && !this.byPath(p)!.deleted; },
         run: async (a, ctx) => {
           const p = this.dailyNotePath();
           if (!p) throw new ToolError("日记的文件夹或文件名格式设置不合法");
@@ -2021,7 +2020,7 @@ export class NotesService {
       },
       {
         name: "note_task_update",
-        description: "修改一条待办（需要用户确认）：勾选完成或取消完成（有 🔁 重复的会自动生成下一次），或者设置 / 清除到期、计划、开始日期。先用 note_tasks 找到它所在的笔记和行号。",
+        description: "修改一条待办：勾选完成或取消完成（有 🔁 重复的会自动生成下一次），或者设置 / 清除到期、计划、开始日期。先用 note_tasks 找到它所在的笔记和行号。",
         schema: {
           type: "object",
           properties: {
@@ -2035,7 +2034,6 @@ export class NotesService {
         },
         where: "server",
         sideEffect: true,
-        needsApproval: () => true,
         run: async (a) => {
           const r = need(argString(a, "path"));
           const line = Math.floor(Number(a.line)) - 1;
@@ -2051,7 +2049,7 @@ export class NotesService {
       },
       {
         name: "note_edit",
-        description: "修改已有笔记（需要用户确认）。给 old_text + new_text 替换其中一段（old_text 必须在笔记里只出现一次）；或给 content 整篇替换。对话里生成的文件（代码沙盒画的图表图片、网页 .html、.svg 等）要放进笔记时，在内容里单独一行写 ![[文件名]]（生成时的文件名），会自动复制进笔记的「附件」并嵌入显示。",
+        description: "修改已有笔记（直接写入，笔记有历史版本可以退回；改完用一两句话告诉用户改了什么）。给 old_text + new_text 替换其中一段（old_text 必须在笔记里只出现一次）；或给 content 整篇替换。对话里生成的文件（代码沙盒画的图表图片、网页 .html、.svg 等）要放进笔记时，在内容里单独一行写 ![[文件名]]（生成时的文件名），会自动复制进笔记的「附件」并嵌入显示。",
         schema: {
           type: "object",
           properties: {
@@ -2064,7 +2062,6 @@ export class NotesService {
         },
         where: "server",
         sideEffect: true,
-        needsApproval: () => true,
         run: async (a, ctx) => {
           const r = need(argString(a, "path"));
           const cur = r.content ?? "";

@@ -54,8 +54,8 @@ export interface MemoryDeps {
 export interface MemoryTables {
   /// 有哪些表、名字出现在这段文字里的行；没有表格时为空串
   extractContext(text: string): string;
-  /// 交出建议（逐条校验、去重），返回加了建议的表
-  suggestRows(list: Record<string, unknown>[], meta: { source: string; conv: string | null }): { id: string; name: string }[];
+  /// 交出提取到的记录（逐条校验、去重）。direct 时直接写进表格，否则留作建议等确认。返回写了的表和加了建议的表
+  suggestRows(list: Record<string, unknown>[], meta: { source: string; conv: string | null; direct?: boolean }): { written: { id: string; name: string }[]; queued: { id: string; name: string }[] };
 }
 
 /// 这一轮里助理自己改过表格的工具：改过就不再提记录建议（免得重复）
@@ -96,7 +96,7 @@ export interface MemorySettings {
   speechUseMemory: boolean;
   speechCustomTerms: string[];
   lastConsolidation: number | null;
-  /// 页面修改建议直接写进页面（默认先确认）
+  /// 对话后提取出的页面修改、表格记录直接写进去（默认直接写；关掉后先放着等确认）
   pageEditsDirect: boolean;
 }
 
@@ -114,7 +114,7 @@ export function memorySettings(config: UserConfig): MemorySettings {
     speechUseMemory: s.speechMemoryHints ?? true,
     speechCustomTerms: (s.speechCustomWords ?? "").split(/[,，、;；\n]/).map((w) => w.trim()).filter((w) => w),
     lastConsolidation: s.memoryLastConsolidation ?? null,
-    pageEditsDirect: s.memoryPageEditsDirect ?? false,
+    pageEditsDirect: s.memoryPageEditsDirect ?? true,
   };
 }
 
@@ -1036,9 +1036,12 @@ export class MemoryService {
       if (parsed.pages.length > 0 && this.notes) await this.suggestPages(convId, title, parsed.pages, batch, untrusted);
       if (parsed.speech.length > 0) this.queueSpeechFixes(parsed.speech, batch, convId);
       if (parsed.rows.length > 0 && tables && tablesText) {
-        const added = tables.suggestRows(parsed.rows, { source: title, conv: convId });
-        if (added.length && st.notifyMemoryInChat) {
-          this.deps.note(convId, this.t("表格{tables}有新的记录建议，打开表格确认后才会写入。", { tables: added.map((x) => `「${x.name}」`).join(this.lang === "en" ? ", " : "、") }));
+        // 和页面修改一样：默认直接写（表格有修改记录，可以恢复）；读过外部内容的这一轮先确认
+        const r = tables.suggestRows(parsed.rows, { source: title, conv: convId, direct: st.pageEditsDirect && !untrusted });
+        const names = (l: { name: string }[]) => l.map((x) => `「${x.name}」`).join(this.lang === "en" ? ", " : "、");
+        if (st.notifyMemoryInChat) {
+          if (r.written.length) this.deps.note(convId, this.t("已记进表格{tables}（表格的「更多 → 修改记录」里可以恢复）", { tables: names(r.written) }));
+          if (r.queued.length) this.deps.note(convId, this.t("表格{tables}有新的记录建议，打开表格确认后才会写入。", { tables: names(r.queued) }));
         }
       }
       const ops = parsed.ops;

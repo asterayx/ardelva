@@ -224,7 +224,7 @@
 "设置到期时间" = "Set an expiry date";
 "到期时间" = "Expires on";
 "到期后这条记忆不再使用，并在每日整理时删除。" = "After it expires, this memory is no longer used and is deleted during the daily upkeep.";
-"页面修改建议直接写入" = "Write page suggestions directly";
+"对话里的事实直接写进页面和表格" = "Write facts from conversations straight into pages and tables";
 "关于人、组织、项目的事实会写进知识库页面。默认先放进待确认列表；直接写入时页面有历史版本，可以退回。读过网页等外部内容的一轮总是先确认。" = "Facts about people, organizations and projects are written to knowledge base pages. By default they wait for your review; when written directly, the page keeps its version history so you can roll back. Turns that read web pages or other outside content always wait for review.";
 "高级" = "Advanced";
 "资料索引是对话、文档的检索片段，按问题召回。" = "The search index holds passages from chats and documents, retrieved by relevance to each question.";

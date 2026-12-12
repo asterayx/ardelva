@@ -178,8 +178,6 @@ export const notes: Record<string, string> = {
   "删除": "Delete",
   "文件夹名不合法": "Invalid folder name",
   "找不到当时选中的位置了（那段文字可能被改过），请重新选中再点 ✨": "Couldn't find the original selection (the text may have changed). Select it again and click ✨",
-  "替换选中的 {n} 个字": "Replace {n} {n:selected character:selected characters}",
-  "写到第 {n} 行": "Write at line {n}",
   "快速打开笔记": "Quick open note",
   "新建文件夹": "New folder",
   "全文搜索": "Full-text search",
@@ -341,4 +339,6 @@ export const notes: Record<string, string> = {
   "文件太大": "The file is too large",
   "网络错误，上传失败": "Network error, upload failed",
   "正在下载「{name}」…": "Downloading \"{name}\"…",
+  "助理替换了选中的 {n} 个字": "The assistant replaced {n} {n:selected character:selected characters}",
+  "助理写到了第 {n} 行": "The assistant wrote at line {n}",
 };

@@ -292,9 +292,9 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 
 页面查询块：笔记里的 ` ```pages ` 代码块列出符合条件的页面，每行一个条件（中英文键都可以）：`type|类型`（多个是「或」）、`folder|文件夹`、`tag|标签`、`links|链接到`（`this` = 这篇）、`where|条件`（`属性 = 值`，运算 `= != > < >= <= 包含`，可多行）、`from|从` / `to|到`（日期，值可以写 `this.属性`）、`days|最近`、`sort|排序`（`date` / `updated` / `created` / `title` / 属性名，`asc` / `desc`）、`limit|数量`（默认 50）、`view|显示`（`list|cards|timeline|table`）、`fields|列`（表格的列）。页面的日期是属性 `date` / `日期` / `start`，没有就用创建日期；模板文件夹不参与查询，也不列出查询块所在的这篇。`GET /api/notes/pages` → `{today, exclude, pages: PageEntry[]}`（id、path、title、type、props、tags、links、date、mtime、created、excerpt），网页拉一次在本地算（`src/notes/pages.ts` 的 `parsePageQuery` / `runPageQuery`，服务器给助理用同一套）；助理工具 `note_pages` 按同样的写法查询。
 
-助理的待办工具：`note_tasks`（按 已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期 分组列出，或传 `query` 按上面的查询语法查）直接执行；`note_task_update`（勾选或改日期，行号从 1 开始）需要用户确认。
+助理的待办工具：`note_tasks`（按 已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期 分组列出，或传 `query` 按上面的查询语法查）直接执行；`note_task_update`（勾选或改日期，行号从 1 开始）也直接执行。
 
-Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 `search_memory` 的 documents 范围都包含笔记。助理的笔记工具：`note_search`、`note_list`、`note_read`（路径后加 `#标题` / `#^块ID` 只读那一节 / 那一段）、`note_create` 直接执行；`note_daily_append` 记到今天的日记（没有就按日记模板新建，已存在时需要确认）；`note_append`、`note_edit`、`note_move`、`note_delete` 改动已有笔记，需要用户确认。
+Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 `search_memory` 的 documents 范围都包含笔记。助理的笔记工具：`note_search`、`note_list`、`note_read`（路径后加 `#标题` / `#^块ID` 只读那一节 / 那一段）、`note_create` 直接执行；`note_daily_append` 记到今天的日记（没有就按日记模板新建）；`note_append`、`note_edit` 改已有笔记的内容，直接写入（笔记有历史版本，可以退回）；`note_move`、`note_delete` 需要用户确认。这一轮读过网页等外部内容时，所有有副作用的工具照旧先确认。
 
 ## 表格
 

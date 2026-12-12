@@ -334,7 +334,6 @@
 "写入方式" = "How to write";
 "写入时会在后面注明日期和来源对话。" = "The date and source chat are noted after the text when it's written.";
 "写到%@" = "Write to %@";
-"写到第 %lld 行" = "Write at line %lld";
 "写到这里" = "Write here";
 "写成博客" = "Write a blog post";
 "写进这篇" = "Write into this note";
@@ -409,11 +408,13 @@
 "助理 · %@" = "Assistant · %@";
 "助理 · %lld 个在运行" = "Assistant · %lld running";
 "助理会看到这张表的列和数据，可以查询、统计、画图，改表之前会先问你。" = "The assistant sees this table's columns and data. It can query, total and chart it, and asks before changing the table.";
+"助理写到了第 %lld 行" = "The assistant wrote at line %lld";
 "助理判断中…" = "Assistant deciding…";
 "助理判断待办或日程" = "Assistant decides: task or event";
 "助理判断日期" = "Assistant will read the date";
 "助理判断日期…" = "Assistant reading the date…";
 "助理填写中…" = "Assistant is filling it in…";
+"助理替换了选中的 %lld 个字" = "The assistant replaced %lld selected characters";
 "助理看得到这篇笔记%@，可以回答问题%@。" = "The assistant can see this note%@ and can answer questions%@.";
 "助理看得到这篇笔记%@，可以回答问题、写到选中处或光标处、写进这篇或存成新笔记（写入前都会请你确认）。" = "The assistant can see this note%@. It can answer questions, write at the selection or cursor, write into this note or save a new note (it always asks you to confirm before writing).";
 "助理通过 fetch_webpage 读取网页。本机提取免费；遇到需要 JavaScript 的页面或反爬网站时，换用 Jina、Firecrawl 等服务效果更好。" = "The assistant reads web pages with fetch_webpage. On-device extraction is free; for pages that need JavaScript or block scrapers, services like Jina or Firecrawl work better.";
@@ -574,6 +575,7 @@
 "对话交给服务器上的 Agent 处理：手机锁屏或切到其他 App 时任务也会继续运行，完成后推送通知。日历、提醒事项、定位、剪贴板等只有手机能做的操作，会在需要时交给手机执行（打开 App 时自动处理，需要确认的会弹出确认框）。密钥加密保存在服务器上，任何设备都读不回来。" = "Chats are handled by the agent on the server: tasks keep running when your phone is locked or you switch to another app, and you get a notification when they finish. Things only the phone can do, like calendar, reminders, location and clipboard, are handed to the phone when needed (handled automatically when you open the app; anything that needs confirmation shows a prompt). Keys are stored encrypted on the server and can't be read back by any device.";
 "对话列表" = "Chat list";
 "对话片段" = "Chat passages";
+"对话里的事实直接写进页面和表格" = "Write facts from conversations straight into pages and tables";
 "对话里的附件和生成的文件也会一起删除，无法恢复。" = "Attachments and generated files in this chat will be deleted too. This can't be undone.";
 "导入" = "Import";
 "导入了 %lld 篇笔记、%lld 个文件" = "Imported %lld notes and %lld files";
@@ -784,7 +786,6 @@
 "接收系统声音" = "Receiving system audio";
 "接着录" = "Resume";
 "接着录这场会议" = "Resume recording";
-"接着调整" = "Keep refining";
 "推送" = "Push";
 "描述：告诉模型这个工具做什么、何时使用" = "Description: tell the model what this tool does and when to use it";
 "提取" = "Extraction";
@@ -922,7 +923,6 @@
 "更新记忆" = "Update memory";
 "更早" = "Earlier";
 "替换原文" = "Replace original";
-"替换选中的 %lld 个字" = "Replace %lld selected characters";
 "最后修改 %@" = "Last modified %@";
 "最外层" = "Top level";
 "最近" = "Recent";
@@ -1220,7 +1220,6 @@
 "确定" = "OK";
 "确定清空吗？此操作无法撤销。" = "Erase everything? This can't be undone.";
 "确认后保存" = "Saved after review";
-"确认后写进笔记，可以撤销" = "Written to the note after you confirm; you can undo it";
 "示例" = "Example";
 "私有化部署：用访问令牌登录" = "Self-hosted: sign in with an access token";
 "秒" = "Seconds";
@@ -1239,7 +1238,6 @@
 "笔记会和网页、其他设备同步。" = "Notes sync with the web and your other devices.";
 "笔记助理栏里 %lld 天没动过的对话会自动放到这里，内容都还在。点「恢复」回到对话列表，打开后再说话也会自动恢复。" = "Chats from a note's assistant panel that haven't been used for %lld days are moved here automatically. Nothing is lost: restore one to put it back in your chats, or just send a new message in it.";
 "笔记同步失败：%@" = "Notes sync failed: %@";
-"笔记在这期间变了，请回助理再写一次" = "The note changed in the meantime. Go back to the assistant and write it again.";
 "笔记设置" = "Notes settings";
 "笔记里" = "In notes";
 "笔记（上一个账号 %@）" = "Notes (previous account %@)";
@@ -1592,7 +1590,6 @@
 "页脚文字" = "footer text";
 "页脚文字（页脚中间）" = "Footer text (center)";
 "页面" = "Page";
-"页面修改建议直接写入" = "Write page suggestions directly";
 "页面名字" = "Page name";
 "预览" = "Preview";
 "预览文件" = "Preview file";
