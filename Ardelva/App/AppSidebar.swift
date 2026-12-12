@@ -972,8 +972,8 @@ struct SidebarNoteTree: View {
 
     private var rows: [Row] {
         // 模板、技能文件夹不在「文档」里（各有管理页）
-        let special = NoteTemplates.settings(store.settings)
-        let visible = notes.items.filter { ($0.isDir || $0.isMarkdown) && !notes.isSpecial($0.path, special) }
+        let special = notes.specialKeys(NoteTemplates.settings(store.settings))
+        let visible = notes.items.filter { ($0.isDir || $0.isMarkdown) && !notes.isSpecial($0.path, keys: special) }
         let byParent = Dictionary(grouping: visible) { NotePaths.parent($0.path) }
         let q = query.trimmingCharacters(in: .whitespaces).lowercased()
         var keep: Set<String>?

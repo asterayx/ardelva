@@ -79,7 +79,7 @@ test("实时识别：不是 vLLM 的实时接口就回 unavailable，并记住",
   relaySpeech(client2, { target: async () => target, connect: async () => { tried = true; return { error: "x" }; }, setTimeout: () => 0, clearTimeout: () => undefined });
   await tick();
   assert.equal(tried, false);
-  assert.deepEqual(client2.json(), [{ type: "unavailable", reason: "cached" }]);
+  assert.deepEqual(client2.json(), [{ type: "unavailable", reason: "cached: HTTP 404" }]);
 });
 
 test("实时识别：OpenAI Realtime 的 session.created 不算", async () => {

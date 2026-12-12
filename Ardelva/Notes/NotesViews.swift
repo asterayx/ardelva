@@ -400,9 +400,9 @@ struct NotesFolderView: View {
     private var treeRows: [(item: NotesStore.Item, depth: Int)] {
         let open = SidebarNoteTree.decode(openFolders)
         var out: [(item: NotesStore.Item, depth: Int)] = []
-        let s = NoteTemplates.settings(store.settings)
+        let special = folder.isEmpty ? notes.specialKeys(NoteTemplates.settings(store.settings)) : []
         func walk(_ dir: String, _ depth: Int) {
-            for it in notes.children(of: dir) where !notes.isSpecial(it.path, s) || !folder.isEmpty {
+            for it in notes.children(of: dir) where !notes.isSpecial(it.path, keys: special) {
                 out.append((it, depth))
                 if it.isDir, open.contains(NotePaths.key(it.path)) { walk(it.path, depth + 1) }
             }

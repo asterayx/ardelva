@@ -58,7 +58,8 @@ const MAX_SESSION_MS = 30 * 60_000;
 /// 「没有实时接口」记多久
 const UNAVAILABLE_TTL = 10 * 60_000;
 
-const unavailableUntil = new Map<string, number>();
+/// 识别服务 → 到什么时候之前不再试、上次为什么不行（之后的回答里带上原因，方便排查）
+const unavailableUntil = new Map<string, { until: number; reason: string }>();
 
 /// Qwen3-ASR 每段输出前面是「language Chinese<asr_text>」（没指定语言时；静音段是「language None<asr_text>」）。
 /// vLLM 的整段接口会去掉，实时接口原样发出来，这里去掉；标记可能被拆在两次 delta 里，可能是标记开头的尾巴先留着
@@ -168,7 +169,7 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
     pending = [];
   };
   const unavailable = (reason: string) => {
-    if (key) unavailableUntil.set(key, now() + UNAVAILABLE_TTL);
+    if (key) unavailableUntil.set(key, { until: now() + UNAVAILABLE_TTL, reason });
     close({ type: "unavailable", reason });
   };
   const fail = (message: string) => close({ type: "error", message });
@@ -231,7 +232,8 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
     }
     key = t.key;
     fixer = new FixFilter(t.fixes ?? []);
-    if ((unavailableUntil.get(key) ?? 0) > now()) { close({ type: "unavailable", reason: "cached" }); return; }
+    const cached = unavailableUntil.get(key);
+    if (cached && cached.until > now()) { close({ type: "unavailable", reason: `cached: ${cached.reason}` }); return; }
     arm(HANDSHAKE_MS, () => unavailable("timeout"));
     let r: Awaited<ReturnType<StreamDeps["connect"]>>;
     try {
