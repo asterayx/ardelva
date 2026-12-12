@@ -59,10 +59,13 @@ struct ArdelvaApp: App {
                     HangWatch.start()
                     cloud.start()
                     // 预先建好网页（第一次打开笔记、第一条回复不用等网页加载）。每个网页是一个单独的进程，
-                    // 和首页一起同时启动会互相抢，每个都要好几秒：先让首页出来，再一个一个建
+                    // 和首页一起同时启动会互相抢，每个都要好几秒：先让首页出来，再一个一个建。
+                    // 新建网页时要等网页进程起来，主线程会被挡住（启动时网页进程要好几秒才起来，曾经卡住界面 6 秒多）：
+                    // 阅读页等编辑器的网页加载好（网页进程已经起来）、界面再空闲两秒以后才建
                     try? await Task.sleep(for: .milliseconds(800))
                     EditorPool.warm()
-                    try? await Task.sleep(for: .seconds(1))
+                    for _ in 0..<40 where !EditorPool.warmReady { try? await Task.sleep(for: .milliseconds(500)) }
+                    try? await Task.sleep(for: .seconds(2))
                     ReaderPool.warm()
                 }
                 // 登录后：拉记忆；旧版本「本机模式」的对话和记忆存成笔记（只做一次，见 LocalModeMigration）
