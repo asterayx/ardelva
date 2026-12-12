@@ -201,24 +201,38 @@ export class Runner {
     this.h.emit({ type: "run", convId, run });
     const abort = new AbortController();
     this.inflight.set(callId, { convId, abort });
-    let res: ToolOutput;
+    let res: ToolOutput | Delegated;
+    const before = { ...run.drafts };
     let tool: AgentToolDef | undefined;
     const t0 = Date.now();
     try {
       const tools = await this.tools(convId, run);
       tool = tools.find((t) => t.name === p.name);
       const call: ToolCall = { id: p.callId, name: p.name, arguments: p.arguments };
-      const out = tool ? await this.runServerTool(tool, call, run, abort.signal)
+      abort.signal.throwIfAborted();
+      res = tool ? await this.runServerTool(tool, call, run, abort.signal)
                        : { text: `未知工具：${p.name}`, isError: true };
-      res = out instanceof Delegated ? { text: "这个操作需要在手机上完成，请重试。", isError: true } : out;
     } catch (e) {
       res = { text: `工具执行出错：${(e as Error)?.message ?? e}`, isError: true };
     } finally {
-      this.inflight.delete(callId);
+      if (this.inflight.get(callId)?.abort === abort) this.inflight.delete(callId);
     }
     const fresh = this.store.run(convId);
-    if (!fresh || abort.signal.aborted) return { ok: true };
-    if (run.drafts) fresh.drafts = run.drafts; // 工具存下的分段内容记在执行前读出的那份记录上
+    if (!fresh || fresh.logId !== run.logId || abort.signal.aborted) return { ok: true };
+    // 只合并该调用修改过的草稿，保留并行审批期间其他文件的更新。
+    for (const key of new Set([...Object.keys(before), ...Object.keys(run.drafts ?? {})])) {
+      const value = run.drafts?.[key];
+      if (value === before[key] || fresh.drafts?.[key] !== before[key]) continue;
+      if (value == null) delete fresh.drafts?.[key];
+      else (fresh.drafts ??= {})[key] = value;
+    }
+    if (res instanceof Delegated) {
+      const call = this.delegate(fresh, p, res);
+      this.callStarted.set(callId, Date.now());
+      this.afterPendingChange(fresh);
+      this.h.emit({ type: "client_call", convId, call });
+      return { ok: true };
+    }
     fresh.results[callId] = { text: truncate(res.text), isError: !!res.isError, files: res.files ?? null };
     if (tool?.untrusted) fresh.tainted = true;
     this.logTool(fresh, p.name, "server", Date.now() - t0, !!res.isError);
@@ -532,10 +546,10 @@ export class Runner {
         this.setStatus(run, `调用工具 ${call.name}…`);
         const t0 = Date.now();
         const out = await span(`工具 ${call.name}`, () => this.runServerTool(tool, call, run, signal));
+        if (signal.aborted) return;
         if (!(out instanceof Delegated)) this.logTool(run, call.name, "server", Date.now() - t0, !!out.isError, false);
         if (out instanceof Delegated) {
-          const argText = out.args ? JSON.stringify(out.args) : call.arguments;
-          run.pending.push({ callId: call.id, name: call.name, arguments: argText, kind: "client_tool", confirm: false, detail: prettyArgs(argText), ...this.device(call.name, run.convId) });
+          this.delegate(run, { callId: call.id, name: call.name, arguments: call.arguments }, out);
           return;
         }
         run.results[call.id] = { text: truncate(out.text), isError: !!out.isError, files: out.files ?? null };
@@ -543,6 +557,10 @@ export class Runner {
       })());
     }
     await Promise.all(jobs);
+    if (signal.aborted || this.store.run(run.convId)?.logId !== run.logId) {
+      if (run.logId) this.pendingToolLogs.delete(run.logId);
+      return;
+    }
     if (newlyTainted) run.tainted = true;
     // 每个 pending 都要通知客户端
     for (const p of run.pending) {
@@ -551,6 +569,14 @@ export class Runner {
     }
     this.store.saveRun(run);
     this.flushToolLogs(run);
+  }
+
+  private delegate(run: RunRecord, source: Pick<PendingCall, "callId" | "name" | "arguments">, out: Delegated) {
+    const args = out.args ? JSON.stringify(out.args) : source.arguments;
+    const call: PendingCall = { callId: source.callId, name: source.name, arguments: args,
+      kind: "client_tool", confirm: false, detail: prettyArgs(args), ...this.device(source.name, run.convId) };
+    run.pending.push(call);
+    return call;
   }
 
   /// 确认交给哪台设备：发出这轮消息的那台在线就只请它确认（别的设备不弹框，只在对话里显示），不在线时不指定，哪台都行
@@ -1023,7 +1049,9 @@ export function truncatedResults(result: Pick<LLMResult, "stopReason" | "toolCal
       text: `TRUNCATED：这一步的输出达到了长度上限，${c.name} 的参数只写了 ${c.arguments.length} 个字符就被截断，调用没有执行。不要原样重试，同样长的内容还会被截断。`
         + (c.name === "create_file"
           ? "请分几次调用 create_file：filename 和 format 不变，每次在 content 里写一段（不超过大约 6000 字，在段落之间断开）并设 more: true，最后一段不带 more。"
-          : c.name === "note_create" || c.name === "note_append"
+          : c.name === "note_append"
+            ? "请继续向同一篇笔记分段调用 note_append，仅重试未写入的部分，每次不超过大约 6000 字。"
+          : c.name === "note_create"
             ? "请分几次写：先用 note_create 新建笔记并写开头一段，再多次调用 note_append 依次追加后面的内容，每次不超过大约 6000 字，在段落之间断开。"
             : "请把内容分成几次较短的调用，或者先精简内容。"),
       isError: true,

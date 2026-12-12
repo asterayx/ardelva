@@ -973,22 +973,34 @@ export class NotesService {
     const id = cur?.id ?? (reqId && UUID.test(reqId.toUpperCase()) ? reqId.toUpperCase() : crypto.randomUUID().toUpperCase());
     if (this.occupied(path, id)) throw new NoteError("这个路径已被占用", 409);
     const rev = (cur?.rev ?? 0) + 1;
-    const key = `${this.d.blobPrefix()}${id}/${rev}`;
-    await this.d.bucket.put(key, data, { httpMetadata: { contentType } });
+    // 每次尝试独占一个对象。上传期间同路径可能被覆盖、移动或删除。
+    const key = `${this.d.blobPrefix()}${id}/${rev}-${crypto.randomUUID()}`;
     const old = cur?.blob_key;
-    const now = Date.now();
-    this.d.sql.exec(
-      `INSERT INTO notes (id, path, path_key, kind, rev, seq, content, blob_key, size, hash, mtime, created, deleted, device, title)
+    try {
+      await this.d.bucket.put(key, data, { httpMetadata: { contentType } });
+      // 校验和落库之间不能 await。
+      const current = this.byId(id);
+      if (current?.rev !== cur?.rev || current?.path !== cur?.path || current?.seq !== cur?.seq || this.occupied(path, id)) {
+        throw new NoteError("上传期间文件已变化，请刷新后重试", 409);
+      }
+      const now = Date.now();
+      this.d.sql.exec(
+        `INSERT INTO notes (id, path, path_key, kind, rev, seq, content, blob_key, size, hash, mtime, created, deleted, device, title)
        VALUES (?, ?, ?, 'file', ?, ?, NULL, ?, ?, ?, ?, ?, 0, ?, ?)
        ON CONFLICT(id) DO UPDATE SET path = excluded.path, path_key = excluded.path_key, kind = 'file', rev = excluded.rev, seq = excluded.seq,
          content = NULL, blob_key = excluded.blob_key, size = excluded.size, hash = excluded.hash, mtime = excluded.mtime, deleted = 0, device = excluded.device, title = excluded.title`,
-      id, path, pathKey(path), rev, this.nextSeq(), key, data.byteLength, hash, now, now, device, baseName(path),
-    );
+        id, path, pathKey(path), rev, this.nextSeq(), key, data.byteLength, hash, now, now, device, baseName(path),
+      );
+    } catch (e) {
+      await this.d.bucket.delete(key).catch(() => undefined);
+      throw e;
+    }
+    const saved = this.meta(this.byId(id)!);
     if (old && old !== key) await this.d.bucket.delete(old).catch(() => undefined);
     if (cur?.deleted) await this.forgetTrash(id);
     this.scheduleIndex();
     this.notify();
-    return this.meta(this.byId(id)!);
+    return saved;
   }
 
   /// 导入现有文档（Markdown、Word、zip）到 folder，见 importer.ts

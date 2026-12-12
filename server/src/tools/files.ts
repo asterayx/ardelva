@@ -1,5 +1,6 @@
 import { type AgentToolDef, DelegateToClient, Schema, ToolError, argString } from "../tool";
 import { type DocFonts, type ExportFormat, type Sheet, type Slide, exportFormats, makeFile } from "../export";
+import { renderPDF } from "../notes/pdf";
 import { brandOf, withDefaultFonts } from "../notes/brand";
 
 /// 文件大小，按 1000 进制（同 iOS ByteCountFormatter 的 .file 风格）
@@ -85,13 +86,12 @@ export const createFileTool: AgentToolDef = {
       const part = argString(args, "content") ?? "";
       if (!part) throw new ToolError("more 为 true 时要在 content 里写这一段的内容。");
       if (!ctx.draft) throw new ToolError("这里不能分段写，请把内容精简后一次写完。");
-      const all = joinParts(ctx.draft.get(draftKey), part);
+      const all = joinParts(format, ctx.draft.get(draftKey), part);
       ctx.draft.set(draftKey, all);
       return { text: `已收到这一段（累计 ${all.length} 字），文件还没有生成。接着用同样的 filename 和 format 调用 create_file 写下一段；最后一段不带 more。` };
     }
     const earlier = ctx.draft?.get(draftKey) ?? "";
-    ctx.draft?.set(draftKey, null);
-    const content = joinParts(earlier, argString(args, "content") ?? "");
+    const content = joinParts(format, earlier, argString(args, "content") ?? "");
     const sheets: Sheet[] | undefined = dictArray(args.sheets)?.map((d) => {
       const rows = d.rows;
       return {
@@ -110,12 +110,30 @@ export const createFileTool: AgentToolDef = {
     if (content === "" && (sheets ?? []).length === 0 && (slides ?? []).length === 0) {
       throw new ToolError("没有内容：请提供 content，或者 sheets / slides。");
     }
-    // PDF 在手机上用系统排版引擎生成
-    if (format === "pdf") throw new DelegateToClient("pdf", earlier ? { ...args, content } : undefined);
-
-    // 字体跟「设置 → 品牌」（和品牌技能一样，有资料就用，不看导出 PDF 的开关；没填的用默认字体规范）
-    const { bytes, mimeType } = makeFile(format, { title, content, sheets, slides, fonts: brandFonts(ctx.config?.settings) });
-    const file = await ctx.saveFile(bytes, `${name}.${format}`, mimeType);
+    // 优先使用服务端排版，未部署沙盒时仍允许已登记的设备代为生成。
+    let pdf: Uint8Array | null = null;
+    if (format === "pdf") {
+      const deps = ctx.docDeps?.();
+      if (deps) {
+        const today = new Intl.DateTimeFormat("sv-SE", { timeZone: ctx.timeZone }).format(new Date());
+        pdf = await renderPDF(deps, { title, md: content, path: name + ".md", updated: Date.now(), today }, [], ctx.timeZone);
+      }
+      if (!pdf && (!ctx.config || ctx.config.clientTools?.some(t => t.name === "create_file"))) {
+        throw new DelegateToClient("pdf", earlier ? { ...args, content } : undefined);
+      }
+    }
+    // 没有排版服务或设备时提供可下载的打印版，避免丢失全文或把 HTML 误标为 PDF。
+    const output = format === "pdf" && !pdf ? "html" : format;
+    const { bytes, mimeType } = pdf ? { bytes: pdf, mimeType: "application/pdf" }
+      : makeFile(output, { title, content, sheets, slides, fonts: brandFonts(ctx.config?.settings) });
+    ctx.signal?.throwIfAborted();
+    const file = await ctx.saveFile(bytes, `${name}.${output}`, mimeType);
+    // 完成持久化前保留草稿，且不清除保存期间收到的新内容。
+    if (earlier && ctx.draft?.get(draftKey) === earlier) ctx.draft.set(draftKey, null);
+    if (output !== format) return {
+      text: "PDF 排版服务不可用，已生成完整的 HTML 打印版。请下载后在浏览器打开，选择打印并另存为 PDF。",
+      files: [file],
+    };
     return {
       text: `已生成「${file.filename}」（${formatSize(file.size)}）。文件卡片已显示在对话中，用户可以预览和分享。`,
       files: [file],
@@ -124,7 +142,8 @@ export const createFileTool: AgentToolDef = {
 };
 
 /// 两段内容接起来：中间保证有一个换行（模型在段落之间断开，行尾的换行常被省掉）
-function joinParts(a: string, b: string): string {
+function joinParts(format: ExportFormat, a: string, b: string): string {
+  if (format === "txt" || format === "csv" || format === "json") return a + b;
   if (!a || !b) return a + b;
   return a.endsWith("\n") || b.startsWith("\n") ? a + b : `${a}\n${b}`;
 }

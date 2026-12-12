@@ -1,0 +1,174 @@
+// 本地 SQLite、对象存储和异步工具替身，覆盖取消、乱序提交及分段重试。
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { NotesService } from "../src/notes/index.ts";
+import { noteSettings } from "../src/notes/template.ts";
+import { fakeSql } from "./memory-helpers.ts";
+import { createFileTool } from "../src/tools/files.ts";
+import { Runner } from "../src/runner.ts";
+import { Store } from "../src/store.ts";
+import { newMessage } from "../src/types.ts";
+
+test("03 同一附件并发写入后，已提交的哈希和字节一致", async () => {
+  const data = new Map();
+  const waiting = [];
+  let delay = false;
+  const bucket = {
+    async put(key, value) {
+      data.set(key, value);
+      if (delay) await new Promise(resume => waiting.push(resume));
+    },
+    async delete(key) { data.delete(key); },
+  };
+  const notes = new NotesService({
+    sql: fakeSql(), bucket, blobPrefix: () => "u/test/notes/", changed() {},
+    async index() {}, async unindex() {}, timeZone: () => "Asia/Shanghai", conversation: () => null,
+    settings: () => noteSettings({language: "zh"}),
+  });
+  notes.init();
+  const save = text => notes.saveBlob("test.bin", new TextEncoder().encode(text), "application/octet-stream", "mock");
+  const initial = await save("initial");
+  delay = true;
+  async function started(n) {
+    for (let i = 0; i < 100 && waiting.length < n; i++) await new Promise(r => setTimeout(r, 2));
+    return waiting.length >= n;
+  }
+  const a = save("alpha");
+  assert.ok(await started(1));
+  const b = save("bravo-two");
+  const results = Promise.allSettled([a, b]);
+  if (await started(2)) {
+    waiting[1]();
+    await b.catch(() => {});
+  }
+  delay = false;
+  waiting[0]();
+  const finished = await results;
+  const meta = notes.read({id: initial.id});
+  const stored = data.get(meta.blobKey);
+  assert.ok(stored);
+  assert.equal(data.size, 1, "清除未提交的对象和旧版本");
+  assert.equal(meta.note.size, stored.length);
+  assert.equal(meta.note.hash, createHash("sha256").update(stored).digest("hex"));
+  const revisions = finished.filter(r => r.status === "fulfilled").map(r => r.value.rev);
+  assert.equal(revisions.length, 1);
+  assert.equal(finished.find(r => r.status === "rejected").reason.status, 409);
+  assert.equal(new Set(revisions).size, revisions.length);
+});
+
+function agent() {
+  const store = new Store(fakeSql(), {defaultSearchMCP: false});
+  store.init();
+  const events = [];
+  const runner = new Runner({
+    store, env: {}, userId: () => "test", schedule() {}, emit(e) { events.push(e); },
+    finished() {}, pickDevice: () => null, isOnline: () => false,
+  });
+  runner.start("C", newMessage("user", {text: "test"}));
+  return {runner, store, events};
+}
+
+test("04 工具晚于取消返回，不应恢复已经取消的运行", async () => {
+  const {runner, store} = agent();
+  const run = store.run("C");
+  run.calls = [{id: "test", name: "slow", arguments: "{}"}];
+  store.saveRun(run);
+  const abort = new AbortController();
+  runner.active.set("C", {abort, promise: Promise.resolve()});
+  let finish;
+  const slow = {where: "server", name: "slow", run: () => new Promise(r => { finish = r; })};
+  const job = runner.executeCalls(run, [slow], abort.signal);
+  assert.ok(finish);
+  runner.cancel("C");
+  assert.equal(store.run("C"), null);
+  finish({text: "ok"});
+  await job;
+  assert.equal(store.runLog(run.logId).status, "cancelled");
+  assert.equal(store.run("C")?.state, undefined);
+});
+
+function exporter() {
+  const drafts = new Map();
+  const ctx = {
+    draft: {
+      get: k => drafts.get(k) ?? "",
+      set: (k, value) => value === null ? drafts.delete(k) : drafts.set(k, value),
+    },
+    async saveFile(bytes, filename) {
+      if (ctx.fail) throw new Error("simulated storage failure");
+      ctx.saved = new TextDecoder().decode(bytes);
+      return {filename, size: bytes.length};
+    },
+  };
+  const part = (format, content, more = false) =>
+    createFileTool.run({filename: "sample", format, content, more}, ctx);
+  return {ctx, part};
+}
+
+test("05 保存失败后仅重试末段，应保留前文", async () => {
+  const {ctx, part} = exporter();
+  await part("md", "first", true);
+  ctx.fail = true;
+  await assert.rejects(part("md", "last"), /simulated storage failure/);
+  ctx.fail = false;
+  await part("md", "last");
+  assert.equal(ctx.saved, "first\nlast");
+});
+
+test("06 已确认的分段 PDF 应交给在线设备，并保留全文", async () => {
+  const {runner, store, events} = agent();
+  const config = store.config();
+  config.clientTools = [{name: "create_file", description: "PDF", schema: {type: "object"}}];
+  config.settings.confirmAllTools = true;
+  store.setConfig(config);
+  runner.tools = async () => [createFileTool];
+  runner.h.pickDevice = () => ({id: "device", name: "test"});
+  const run = store.run("C");
+  run.drafts = {"sample.pdf": "first"};
+  run.calls = [{id: "c1", name: "create_file", arguments: JSON.stringify({filename: "sample", format: "pdf", content: "last"})}];
+  await runner.executeCalls(run, [createFileTool], new AbortController().signal);
+  assert.equal(store.run("C").pending[0]?.kind, "approval");
+  await runner.approval("C", "c1", true);
+  const call = events.find(e => e.type === "client_call" && e.call.kind === "client_tool");
+  assert.ok(call, "确认后没有设备调用");
+  assert.equal(JSON.parse(call.call.arguments).content, "first\nlast");
+});
+
+test("11 JSON 分段边界不应插入换行", async () => {
+  const {ctx, part} = exporter();
+  await part("json", '{"message":"hello', true);
+  await part("json", ' world"}');
+  assert.deepEqual(JSON.parse(ctx.saved), {message: "hello world"});
+});
+
+for (const format of ["txt", "csv"]) {
+  test(`${format} 分段时保留空格和原始换行`, async () => {
+    const { ctx, part } = exporter();
+    await part(format, '1,"a', true);
+    await part(format, ' b"\r\n2,c');
+    assert.equal(ctx.saved, '1,"a b"\r\n2,c');
+  });
+}
+
+for (const sandbox of [false, true]) {
+  test(`Web 无设备时${sandbox ? "提交完整 PDF 排版任务" : "提供可下载的 HTML 打印版"}`, async () => {
+    const { ctx, part } = exporter();
+    let job;
+    ctx.config = { clientTools: [] };
+    ctx.docDeps = () => ({ newId: () => "pdf", sandbox: () => !sandbox ? null : ({
+      prepare: async () => {},
+      writeFile: async (name, data) => {
+        if (name.endsWith("/print.json")) job = JSON.parse(new TextDecoder().decode(data));
+      },
+      runPython: async () => ({ exitCode: 0 }),
+      readFile: async name => new TextEncoder().encode(name.endsWith(".json") ? '{"pdf":"out.pdf"}' : "%PDF-mock"),
+    }) });
+    await part("pdf", "first", true);
+    const out = await part("pdf", "last");
+    assert.equal(out.files[0].filename, sandbox ? "sample.pdf" : "sample.html");
+    if (sandbox) assert.equal(job.md, "first\nlast");
+    else { assert.match(ctx.saved, /first[\s\S]*last/); assert.match(out.text, /HTML/); }
+    assert.equal(ctx.draft.get("sample.pdf"), "");
+  });
+}

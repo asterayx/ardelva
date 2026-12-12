@@ -24,3 +24,9 @@ test("其他工具给一般的办法；不是截断时不处理", () => {
   assert.deepEqual(truncatedResults({ stopReason: "tool_use", toolCalls: [cut] }), {});
   assert.deepEqual(truncatedResults({ stopReason: "max_tokens", toolCalls: [whole] }), {});
 });
+
+test("追加笔记被截断时保留原笔记", () => {
+  const r = truncatedResults({ stopReason: "length", toolCalls: [{ id: "a", name: "note_append", arguments: "{" }] });
+  assert.match(r.a.text, /同一篇笔记/);
+  assert.doesNotMatch(r.a.text, /note_create/);
+});
