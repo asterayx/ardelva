@@ -2,20 +2,20 @@
 //
 // 声音来源是 16 kHz 单声道 PCM（PcmSource）：网页用浏览器的麦克风（micSource），App 由原生录音后交给内置网页（embed/editor.tsx）。
 //
-// 识别服务有实时接口（vLLM 部署的 Qwen3-ASR 等，见 server/src/speech-stream.ts）时，声音一路送过去，识别出的文字直接插进笔记。
-// 实时接口按 5 秒一段识别（vLLM 的 Qwen3-ASR：从开始算每 80000 个样本一段，文字不回改），段内还没出字的部分照样用整段识别回显成灰字：
-// 收到文字时，最近一个段边界之前的声音算已经识别；边界过了 3 秒还没有文字（这一段没说话）也算。之后的声音反复送去整段识别，结果显示成灰字。
-// 先连实时接口（App 里没有服务器地址，不连）；服务器说没有（unavailable）就改用下面的整段识别，连接期间录到的声音照样在第一句里，不丢。
-//
-// 其他识别服务（设置里选的，OpenAI 兼容接口 / Deepgram，见 POST /api/speech/transcribe）只能整段识别，所以这样做出「流式」：
+// 定稿一律用整段识别（POST /api/speech/transcribe，设置里选的识别服务）：
 // - 一句话一段：检测到停顿（约 0.7 秒）就切到下一段，一段最长 20 秒；
-// - 说话时把这一段已经录到的部分反复送去识别（同时只有一个请求，回来了再发下一个，至少隔 1.2 秒），结果作为灰字回显；
-// - 这一段结束后整段再识别一次，按顺序插到开始时光标的位置（期间别处的编辑会映射过去），灰字换成正式文字。
+// - 这一段结束后整段识别一次，按顺序插到开始时光标的位置（期间别处的编辑会映射过去），灰字换成正式文字。
+// 灰字（说话时的预览，不写进原文）：
+// - 识别服务有实时接口（vLLM 部署的 Qwen3-ASR 等，见 server/src/speech-stream.ts）时，声音同时一路送过去，实时接口的文字就是灰字；
+//   已经定稿的部分按文字对齐去掉（lib/livealign.ts），剩下的显示成灰字。实时接口断了只是没有灰字，改用下面的回显，定稿不受影响。
+// - 没有实时接口时，把这一段已经录到的部分反复送去整段识别（同时只有一个请求，回来了再发下一个，至少隔 1.2 秒），结果作为灰字。
+// 先连实时接口；服务器说没有（unavailable）或者连不上，就用整段识别回显。
 // 不用浏览器自带的语音识别：Chrome 的会把声音发给 Google，数据要留在用户自己选的服务里。
 import { StateEffect, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { t } from "../../lib/i18n";
 import { API, APIError } from "../../lib/api";
+import { liveTail, trimAligned } from "../../lib/livealign";
 import { PcmCapture, STREAM_RATE, markStreamUnavailable, openSpeechStream, pcmWav, streamRecentlyUnavailable, streamWorthTrying,
   type OpenSpeechStream, type SpeechSocket, type StreamEvent } from "../../lib/speechstream";
 
@@ -31,16 +31,8 @@ const INTERIM_EVERY_MS = 1200;
 const VOICE_LEVEL = 0.015;
 /// 整段最响处低于这个（约 -46 dB）不识别
 const SILENCE = 0.005;
-/// 实时识别：说完后最多等这么久
-const STREAM_FINISH_MS = 35_000;
-/// 实时识别一段的长度（vLLM Qwen3-ASR 实时识别固定 5 秒）
-const STREAM_SEGMENT = STREAM_RATE * 5;
-/// 过了段边界这么久还没有文字，当作这一段没说话
-const STREAM_SEGMENT_GRACE_MS = 3000;
-/// 实时接口这么久还没答应（连不上、转发的 App 没回话）：改用整段识别
+/// 实时接口这么久还没答应（连不上、转发的 App 没回话）：灰字改用整段识别回显
 const PROBE_MS = 10_000;
-/// 灰字：还没识别的声音至少这么长才送去识别
-const STREAM_INTERIM_MIN = STREAM_RATE / 2;
 
 /// 声音来源：开始后不断给 16 kHz 单声道 PCM16
 export interface PcmSource {
@@ -183,23 +175,16 @@ export class Dictation {
   private stopped = false;
   private ended = false;
   private startedAt = 0;
-  /// probe：正在连实时接口（声音同时记在第一句里）；stream：实时识别；segments：整段识别
+  /// 灰字从哪来。probe：正在连实时接口；stream：实时接口；segments：整段识别回显
   private mode: "probe" | "stream" | "segments" = "segments";
   private ws: SpeechSocket | null = null;
   private openStream: OpenSpeechStream;
   private outbox: ArrayBuffer[] = [];
   private endPending = false;
-  private inserted = false;
-  private streamTimer: ReturnType<typeof setTimeout> | null = null;
-  /// 实时识别的灰字：从开始一共录了多少样本、哪些已经识别（段边界）、之后的声音（[起点样本, 数据]）
-  private captured = 0;
-  private committed = 0;
-  private boundaryAt = 0;
-  private tail: [number, Int16Array][] = [];
+  /// 实时接口给的全部文字、已经定稿插进去的全部文字（对齐用，前面对齐过的会去掉），灰字
+  private rt = "";
+  private fin = "";
   private live = "";
-  /// 每次段边界前进加一，丢掉过时的灰字
-  private liveGen = 0;
-  private voicedSince = false;
 
   constructor(private view: EditorView, private onError: (msg: string) => void, private onEnd: () => void, opts: DictationOptions = {}) {
     this.source = opts.source ?? micSource();
@@ -230,12 +215,8 @@ export class Dictation {
     if (this.stopped) return;
     this.stopped = true;
     this.halt();
-    if (this.mode !== "segments") {
-      this.sendEnd();
-      this.refresh();
-      this.streamTimer = setTimeout(() => this.streamEnd(), STREAM_FINISH_MS);
-      return;
-    }
+    // 实时接口把最后不满一段的识别完（灰字），定稿照样等整段识别
+    if (this.mode !== "segments") this.sendEnd();
     this.close(this.current());
     this.refresh();
     void this.drain().then(() => this.finish());
@@ -267,7 +248,6 @@ export class Dictation {
   private finish() {
     if (this.ended) return;
     this.ended = true;
-    if (this.streamTimer) clearTimeout(this.streamTimer);
     this.dropSocket();
     if (this.view.dom.isConnected && this.view.state.field(dictationField, false)) this.view.dispatch({ effects: setMark.of(null) });
     this.onEnd();
@@ -299,22 +279,15 @@ export class Dictation {
     const now = Date.now();
     const loud = rms(pcm) > VOICE_LEVEL;
     if (loud) this.lastVoice = now;
-    // 整段识别（连实时接口期间也记着，连不上时就是第一句）
-    if (this.mode !== "stream") {
-      const seg = this.current();
-      if (seg) {
-        seg.parts.push(pcm);
-        seg.samples += pcm.length;
-        if (loud) seg.voiced = true;
-      }
+    // 定稿用的整段识别
+    const seg = this.current();
+    if (seg) {
+      seg.parts.push(pcm);
+      seg.samples += pcm.length;
+      if (loud) seg.voiced = true;
     }
-    // 实时识别：发出去，记下之后的声音（灰字回显用）和段边界的时间
+    // 灰字用的实时接口：声音原样发出去
     if (this.mode !== "segments") {
-      if (loud) this.voicedSince = true;
-      const before = this.captured;
-      this.tail.push([before, pcm]);
-      this.captured += pcm.length;
-      if (Math.floor(this.captured / STREAM_SEGMENT) > Math.floor(before / STREAM_SEGMENT)) this.boundaryAt = now;
       const ws = this.ws;
       const buf = pcm.buffer.byteLength === pcm.byteLength ? pcm.buffer as ArrayBuffer : pcm.slice().buffer;
       if (!ws || ws.readyState === 0) this.outbox.push(buf);
@@ -323,8 +296,7 @@ export class Dictation {
   }
 
   private tick() {
-    if (this.mode === "segments") this.segmentTick();
-    else this.streamTick();
+    this.segmentTick();
     if (Date.now() % 1000 < 100) this.refresh();
   }
 
@@ -332,7 +304,7 @@ export class Dictation {
 
   private probeStream() {
     const ws = this.openStream((e) => this.onStream(e), () => this.onStreamClose());
-    setTimeout(() => { if (!this.ended) this.fallback(); }, PROBE_MS);
+    setTimeout(() => { if (!this.ended && this.mode === "probe") this.fallback(); }, PROBE_MS);
     ws.onopen = () => {
       for (const b of this.outbox) ws.send(b);
       this.outbox = [];
@@ -366,106 +338,49 @@ export class Dictation {
         break;
       case "delta":
         this.streaming();
-        if (this.mode === "stream") {
-          this.insert(e.text, this.inserted);
-          this.commit(Math.floor(this.captured / STREAM_SEGMENT) * STREAM_SEGMENT);
-          // 说完以后来的是最后不满一段的文字：灰字都作废
-          if (this.stopped && this.live) { this.liveGen++; this.live = ""; this.refresh(); }
-        }
-        this.inserted = true;
+        if (this.mode === "stream") { this.rt += e.text; this.updateLive(); }
         break;
       case "done":
-        this.streamEnd();
         break;
       case "error":
-        if (this.mode === "probe") { this.fallback(); break; }
-        this.report(t("实时识别出错：{error}", { error: e.message === "closed" || e.message === "error" ? t("识别服务断开了") : e.message }));
-        this.streamEnd();
-        break;
       case "unavailable":
-        markStreamUnavailable();
+        if (e.type === "unavailable") markStreamUnavailable();
         this.fallback();
         break;
     }
   }
 
+  /// 实时接口断了：灰字改用整段识别回显（定稿不受影响，不用提示）
   private onStreamClose() {
-    if (this.ended) return;
-    if (this.mode === "probe") { this.fallback(); return; }
-    if (this.mode !== "stream") return;
-    if (!this.stopped) this.report(t("实时识别出错：{error}", { error: t("识别服务断开了") }));
-    this.streamEnd();
+    if (!this.ended) this.fallback();
   }
 
-  /// 实时接口可以用：整段识别的那一句不要了
+  /// 实时接口可以用：灰字改由它给（之前回显的灰字不要了，实时接口从头识别过）
   private streaming() {
     if (this.mode !== "probe") return;
     this.mode = "stream";
-    this.segments = [];
-  }
-
-  private streamEnd() {
-    if (this.mode !== "stream" || this.ended) return;
-    this.stopped = true;
-    this.halt();
-    this.finish();
-  }
-
-  /// 没有实时接口：改用整段识别（连接期间的声音已经在第一句里）
-  private fallback() {
-    if (this.mode !== "probe") return;
-    this.mode = "segments";
-    this.tail = [];
-    this.live = "";
-    this.dropSocket();
-    if (this.stopped) {
-      this.close(this.current());
-      void this.drain().then(() => this.finish());
-    }
-  }
-
-  /// 段边界之前的声音已经由实时接口识别：灰字从边界重新算
-  private commit(to: number) {
-    if (to <= this.committed) return;
-    this.committed = to;
-    this.liveGen++;
-    this.live = "";
-    this.voicedSince = false;
-    this.tail = this.tail.filter(([start, pcm]) => start + pcm.length > to);
+    for (const seg of this.segments) seg.text = "";
     this.refresh();
   }
 
-  /// 实时识别期间：没说话的段推进边界、灰字回显
-  private streamTick() {
-    const now = Date.now();
-    const boundary = Math.floor(this.captured / STREAM_SEGMENT) * STREAM_SEGMENT;
-    if (boundary > this.committed && now - this.boundaryAt >= STREAM_SEGMENT_GRACE_MS) this.commit(boundary);
-    if (this.mode === "stream" && !this.stopped && this.voicedSince && this.interimDue(now)
-      && this.captured - this.committed >= STREAM_INTERIM_MIN) void this.streamInterim();
+  /// 没有实时接口（或断了）：灰字用整段识别回显
+  private fallback() {
+    if (this.mode === "segments") return;
+    this.mode = "segments";
+    this.live = "";
+    this.dropSocket();
+    this.refresh();
   }
 
-  private async streamInterim() {
-    this.interimBusy = true;
-    this.lastInterim = Date.now();
-    const sent = this.lastInterim;
-    const gen = this.liveGen;
-    const from = this.committed;
-    const chunks = this.tail.map(([start, pcm]) => (start < from ? pcm.subarray(from - start) : pcm));
-    try {
-      const text = (await API.transcribe(pcmWav(chunks))).text.trim();
-      if (gen === this.liveGen && !this.ended) { this.live = text; this.refresh(); }
-    } catch {
-      // 回显失败不提示，正式文字由实时接口给
-    } finally {
-      this.interimBusy = false;
-      this.lastInterim = Date.now();
-      this.interimTook = this.lastInterim - sent;
-    }
-  }
-
-  /// 可以发回显了吗：上一个回来了、隔得够久（识别服务慢时隔得更久）
-  private interimDue(now: number): boolean {
-    return !this.interimBusy && now - this.lastInterim >= Math.max(INTERIM_EVERY_MS, this.interimTook * 1.5);
+  /// 灰字 = 实时接口的文字里还没定稿的部分
+  private updateLive() {
+    const t = trimAligned(this.fin, this.rt);
+    this.fin = t.fin;
+    this.rt = t.rt;
+    const live = liveTail(this.fin, this.rt);
+    if (live === this.live) return;
+    this.live = live;
+    this.refresh();
   }
 
   private report(msg: string) {
@@ -494,7 +409,7 @@ export class Dictation {
     if (seg.samples >= MAX_SEGMENT || (seg.voiced && seg.samples >= MIN_SEGMENT && now - this.lastVoice >= PAUSE_MS)) {
       this.close(seg);
       if (!this.stopped) this.begin();
-    } else if (seg.voiced && this.interimDue(now) && seg.samples > seg.sentSamples) {
+    } else if (this.mode !== "stream" && seg.voiced && this.interimDue(now) && seg.samples > seg.sentSamples) {
       void this.interim(seg);
     }
   }
@@ -509,8 +424,8 @@ export class Dictation {
     try {
       if (peak(parts) < SILENCE) return;
       const text = (await API.transcribe(pcmWav(parts))).text.trim();
-      // 定稿已经回来了就不用回显
-      if (!seg.closed && text) { seg.text = text; this.refresh(); }
+      // 定稿已经回来了、灰字改由实时接口给了，就不用回显
+      if (!seg.closed && text && this.mode !== "stream") { seg.text = text; this.refresh(); }
     } catch {
       // 回显失败不提示，等定稿
     } finally {
@@ -518,6 +433,11 @@ export class Dictation {
       this.lastInterim = Date.now();
       this.interimTook = this.lastInterim - sent;
     }
+  }
+
+  /// 可以发回显了吗：上一个回来了、隔得够久（识别服务慢时隔得更久）
+  private interimDue(now: number): boolean {
+    return !this.interimBusy && now - this.lastInterim >= Math.max(INTERIM_EVERY_MS, this.interimTook * 1.5);
   }
 
   /// 一段结束：整段识别，按顺序插进笔记
@@ -538,19 +458,19 @@ export class Dictation {
     this.finals = this.finals.then(async () => {
       const text = await job;
       this.segments = this.segments.filter((s) => s !== seg);
-      if (text) this.insert(text);
+      if (text) { this.insert(text); this.fin += text; }
+      if (this.mode !== "segments") this.updateLive();
       this.refresh();
     });
   }
 
-  /// raw：实时识别接着上一次的文字（原样接上，不加空格）
-  private insert(text: string, raw = false) {
+  private insert(text: string) {
     const v = this.view;
     const m = v.state.field(dictationField, false);
     if (!m || !v.dom.isConnected) return;
-    if (!raw) text = text.trimStart();
+    text = text.trimStart();
     if (!text) return;
-    const insert = raw ? text : joiner(v.state.sliceDoc(Math.max(0, m.pos - 1), m.pos), text) + text;
+    const insert = joiner(v.state.sliceDoc(Math.max(0, m.pos - 1), m.pos), text) + text;
     const sel = v.state.selection.main;
     const follow = sel.empty && sel.head === m.pos;
     v.dispatch({
