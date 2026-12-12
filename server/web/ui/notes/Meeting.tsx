@@ -11,7 +11,7 @@ import { useStore } from "../../lib/store";
 import { NotesAPI, type NoteMeta } from "../../lib/notes";
 import { setPendingCursor } from "./Templates";
 import { Markdown } from "../../markdown/Markdown";
-import { Modal, errorText } from "../common";
+import { Modal, errorText, useConfirm } from "../common";
 import type { EditorHandle } from "./NoteEditor";
 
 /// 日程对应的会议输入（网页上的日程来自服务器同步的日历）
@@ -130,6 +130,7 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
   const meetings = useMeetings((s) => s.list);
   const version = useStore((s) => s.meetingsVersion);
   const rec = useRecorder();
+  const confirm = useConfirm();
   const listed = meetingOfNote(meetings, note.id);
   const [m, setM] = useState<Meeting | null>(listed);
   const [menu, setMenu] = useState(false);
@@ -192,6 +193,11 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
   };
   const start = async (sys: boolean) => {
     setMenu(false);
+    // 别的设备（Mac 录音助手、手机、另一个浏览器）正在录：先问一下，免得同一场会录两份、转写稿重复
+    const busy = (await MeetingsAPI.recordingElsewhere())[0];
+    if (busy && !await confirm.ask(t("「{title}」正在录音（{device}）", { title: busy.meeting.title, device: busy.device ?? t("另一台设备") }), {
+      body: t("再在这里录一份，转写稿里会出现重复的内容。仍要开始录音吗？"), confirm: t("仍要开始"),
+    })) return;
     try { await rec.start(await ensure(), sys); } catch (e) { onError(errorText(e)); }
   };
   const startButton = (
@@ -216,6 +222,7 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
         <span className="grow" />
         {audioButton}
         <button className="btn ghost sm" onClick={() => void ensure().then(() => setImporting(true)).catch((e) => onError(errorText(e)))}><FileUp size={13} />{t("导入转写")}</button>
+        {confirm.node}
       </div>
     );
   }
@@ -258,6 +265,7 @@ export function MeetingBar({ note, editor, onError, meetingPage }: { note: NoteM
         title={t("把你记的要点和转写稿合成纪要")}><Sparkles size={13} />{t("整理笔记")}</button>
       {importing && <ImportModal meeting={m} onClose={() => setImporting(false)} />}
       {enhancing && <EnhanceModal meeting={m} editor={editor} onClose={() => setEnhancing(false)} />}
+      {confirm.node}
     </div>
   );
 }

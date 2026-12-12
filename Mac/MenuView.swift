@@ -82,6 +82,11 @@ private struct StartView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            // 别的设备在录：还能在这里开始（比如想改用录音助手分出「我 / 对方」），但先说清楚会重复
+            if let busy = store.recordingElsewhere(except: nil) {
+                Label(String(localized: "「\(busy.meeting.title)」正在录音（\(busy.device)）。再在这里录一份，转写稿里会出现重复的内容。"), systemImage: "exclamationmark.circle")
+                    .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
             if !store.events.isEmpty {
                 Text("日程").font(.caption).foregroundStyle(.secondary)
                 ForEach(store.events.prefix(6)) { e in

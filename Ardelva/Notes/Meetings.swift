@@ -29,6 +29,9 @@ struct CloudMeeting: Codable, Identifiable, Hashable {
         var failed: [Failed]
     }
     var imports: Imports?
+    /// 正在录这场会议的客户端（旧服务器没有）
+    struct Live: Codable, Hashable { var session: String; var device: String? }
+    var recording: [Live]?
 }
 
 enum MeetingAPI {
@@ -129,6 +132,26 @@ final class MeetingStore {
         return CloudAPI(base: s.base, token: s.token)
     }
 
+    /// 别的客户端（Mac 录音助手、网页、另一台设备）正在录的会议和录音端；不算这台设备这次的录音
+    func recordingElsewhere(except session: String?) -> (meeting: CloudMeeting, device: String)? {
+        for m in meetings {
+            if let r = m.recording?.first(where: { $0.session != session }) {
+                return (m, r.device ?? String(localized: "另一台设备"))
+            }
+        }
+        return nil
+    }
+
+    /// 开始 / 停止录音时登记，别的设备（比如 Mac 录音助手）就知道这边在录，不再提醒（旧服务器没有这个接口，失败不管）
+    func setLive(_ meetingID: String, session: String, recording: Bool) async {
+        guard let api else { return }
+        struct Body: Encodable { var session: String; var recording: Bool; var device: String }
+        struct OK: Decodable {}
+        let p = ProcessInfo.processInfo
+        let device = p.isiOSAppOnMac || p.isMacCatalystApp ? String(localized: "Mac 上的 Ardelva") : UIDevice.current.model
+        _ = try? await api.request("POST", "/meetings/\(meetingID)/live", body: Body(session: session, recording: recording, device: device), as: OK.self)
+    }
+
     func refresh() async {
         guard let api, !refreshing else { return }
         refreshing = true
@@ -180,6 +203,7 @@ final class MeetingRecorder {
     @ObservationIgnored private var seq = 0
     @ObservationIgnored private var rotateTimer: Timer?
     @ObservationIgnored private var meterTimer: Timer?
+    @ObservationIgnored private var liveTimer: Timer?
     @ObservationIgnored private var observers: [NSObjectProtocol] = []
 
     static let segmentSeconds: TimeInterval = 30
@@ -220,6 +244,18 @@ final class MeetingRecorder {
         }
         RunLoop.main.add(mt, forMode: .common)
         meterTimer = mt
+        // 告诉别的设备这边在录（静音段不传，所以每 30 秒再说一次；被打断时不说）
+        let meetingID = m.id, session = self.session
+        Task { await MeetingStore.shared.setLive(meetingID, session: session, recording: true) }
+        liveTimer?.invalidate()
+        let lt = Timer(timeInterval: 30, repeats: true) { [weak self] _ in
+            Task { @MainActor in
+                guard self?.state == .recording else { return }
+                await MeetingStore.shared.setLive(meetingID, session: session, recording: true)
+            }
+        }
+        RunLoop.main.add(lt, forMode: .common)
+        liveTimer = lt
         observe()
     }
 
@@ -237,6 +273,11 @@ final class MeetingRecorder {
         finishSegment()
         rotateTimer?.invalidate(); rotateTimer = nil
         meterTimer?.invalidate(); meterTimer = nil
+        liveTimer?.invalidate(); liveTimer = nil
+        if let id = meetingID, state != .idle {
+            let session = self.session
+            Task { await MeetingStore.shared.setLive(id, session: session, recording: false) }
+        }
         observers.forEach { NotificationCenter.default.removeObserver($0) }
         observers = []
         state = .idle

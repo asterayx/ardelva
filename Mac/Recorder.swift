@@ -2,6 +2,7 @@ import AVFoundation
 import AppKit
 import Foundation
 import os
+import UserNotifications
 
 // 录音：麦克风（「我」）和系统声音（「对方」）各一路，各自 30 秒一段上传。
 // 系统声音录不了（系统太旧、没给权限）时只录麦克风，这一路记成「现场」（不分说话人）。
@@ -38,7 +39,9 @@ final class Recorder {
     @ObservationIgnored private let tap = SystemAudioTap()
     @ObservationIgnored private var mic: TrackWriter?
     @ObservationIgnored private var system: TrackWriter?
-    @ObservationIgnored private var session = ""
+    /// 这次录音的 session（上传录音、登记「正在录」用）
+    @ObservationIgnored private(set) var session = ""
+    @ObservationIgnored private var liveTimer: Timer?
     @ObservationIgnored private var timer: Timer?
     @ObservationIgnored private var engineObserver: NSObjectProtocol?
     @ObservationIgnored private var sleepObserver: NSObjectProtocol?
@@ -64,10 +67,18 @@ final class Recorder {
         await begin { meeting }
     }
 
-    /// 「检测到会议」通知里点了开始：正在进行的日程优先，否则建一场临时会议
+    /// 「检测到会议」通知里点了开始：正在进行的日程优先，否则建一场临时会议。
+    /// 别的设备（网页、手机、Mac 上的 App）已经在录：不再开一段（同一场会录两份，转写稿会重复），告诉用户在哪儿录着
     func startDetected(appName: String?) async {
         guard !isRecording else { return }
         await MeetingStore.shared.refresh()
+        if let busy = MeetingStore.shared.recordingElsewhere(except: nil) {
+            let c = UNMutableNotificationContent()
+            c.title = String(localized: "「\(busy.meeting.title)」正在录音（\(busy.device)）")
+            c.body = String(localized: "这里就不再录一份了，免得转写稿重复。要改用录音助手录，先在那边停止，再从菜单栏开始。")
+            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "meeting-busy", content: c, trigger: nil))
+            return
+        }
         if let e = MeetingStore.shared.current { await start(event: e) } else { await start(title: Self.defaultTitle(appName)) }
     }
 
@@ -128,6 +139,11 @@ final class Recorder {
         mic = micWriter
         try startEngine()
         meeting = m
+        // 告诉别的设备这边在录（静音段不传，所以每 30 秒再说一次）
+        Task { await MeetingStore.shared.setLive(meetingId, session: session, recording: true) }
+        liveTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { _ in
+            Task { await MeetingStore.shared.setLive(meetingId, session: session, recording: true) }
+        }
         timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { _ in
             Task { @MainActor in Recorder.shared.tick() }
         }
@@ -145,6 +161,11 @@ final class Recorder {
 
     private func stopCapture() {
         timer?.invalidate(); timer = nil
+        liveTimer?.invalidate(); liveTimer = nil
+        if let id = meeting?.id {
+            let session = self.session
+            Task { await MeetingStore.shared.setLive(id, session: session, recording: false) }
+        }
         if let o = sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(o) }
         sleepObserver = nil
         tap.removeOutputListener()

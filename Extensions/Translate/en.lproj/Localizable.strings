@@ -85,6 +85,7 @@
 "MCP 服务器" = "MCP servers";
 "MCP 服务器「%@」连接失败：%@" = "Couldn't connect to MCP server \"%1$@\": %2$@";
 "MCP 错误：%@" = "MCP error: %@";
+"Mac 上的 Ardelva" = "Ardelva on Mac";
 "Mermaid 图" = "Mermaid diagram";
 "Noto Serif（默认）" = "Noto Serif (default)";
 "OpenAI 兼容 /audio/speech" = "OpenAI-compatible /audio/speech";
@@ -137,6 +138,8 @@
 "「%@」是旧版 Office 格式，请在 Office 或 WPS 中另存为 .%@x 后再试。" = "\"%1$@\" is in an old Office format. Save it as .%2$@x in Office or WPS and try again.";
 "「%@」有密码保护，请先解除密码。" = "\"%@\" is password-protected. Remove the password first.";
 "「%@」朗读失败，已改用系统声音：%@" = "Read-aloud with \"%1$@\" failed, switched to the system voice: %2$@";
+"「%@」正在录音（%@）" = "“%1$@” is being recorded (%2$@)";
+"「%@」正在录音（%@）。再在这里录一份，转写稿里会出现重复的内容。" = "“%1$@” is being recorded (%2$@). Recording here too will duplicate the transcript.";
 "「%@」没能导入：%@" = "Couldn't import “%@”: %@";
 "「%@」添加失败：%@" = "Couldn't add “%@”: %@";
 "「%@」的图标" = "Icon for “%@”";
@@ -226,6 +229,7 @@
 "今天还没有新邮件。" = "No new mail today.";
 "今天：%lld 封新邮件，%lld 封变成待办，%lld 封群发 / 通知直接跳过。" = "Today: %lld new emails, %lld became tasks, %lld bulk mail / notifications skipped.";
 "今日手帐" = "Today's journal";
+"仍要开始" = "Start anyway";
 "从 GitHub 导入" = "Import from GitHub";
 "从品牌规范页导入" = "Import from the Brand Guidelines page";
 "从多任务界面上滑关掉 Ardelva，再打开就是新的语言。" = "Swipe Ardelva away in the app switcher and open it again to use the new language.";
@@ -329,6 +333,7 @@
 "内置工具" = "Built-in tools";
 "内置工具的开关、自定义工具和 MCP 服务器。" = "Built-in tool switches, custom tools and MCP servers.";
 "内置技能" = "Built-in skills";
+"再在这里录一份，转写稿里会出现重复的内容。仍要开始录音吗？" = "Recording here too will duplicate the transcript. Start recording anyway?";
 "再点一次切换日、周、月视图" = "Tap again to switch between day, week and month";
 "写入剪贴板" = "Copy to clipboard";
 "写入方式" = "How to write";
@@ -448,6 +453,7 @@
 "取消置顶" = "Unpin";
 "取消静音" = "Unmute";
 "另一个对话" = "Another conversation";
+"另一台设备" = "another device";
 "另有 %lld 条还没到开始日期（🛫）" = "%lld more tasks haven't reached the start date (🛫)";
 "只删除这一次" = "Delete this event only";
 "只回答" = "Answer only";
@@ -1499,6 +1505,7 @@
 "这篇笔记还没同步到这台设备，稍后再试" = "This note hasn't synced to this device yet. Try again in a moment.";
 "这篇还没有标题。用 # 开头的行写标题，就会出现在这里。" = "No headings yet. Start a line with # to add a heading and it will show up here.";
 "这篇里没有「%@」" = "\"%@\" isn't in this note";
+"这里就不再录一份了，免得转写稿重复。要改用录音助手录，先在那边停止，再从菜单栏开始。" = "Not recording a second copy here, so the transcript isn't duplicated. To use Ardelva Recorder instead, stop recording there first, then start from the menu bar.";
 "这里显示不了这种文件" = "This kind of file can't be shown here";
 "这里的内容会以明文同步到各设备，密钥请填在上面的 API Key 里" = "This is synced to your devices in plain text. Put keys in the API Key field above";
 "进行中" = "Running";

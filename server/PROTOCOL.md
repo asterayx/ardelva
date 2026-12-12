@@ -397,10 +397,11 @@ iPhone / iPad / Mac App 里的表格页和笔记里嵌入的表格，是网页�
 
 | 接口 | 说明 |
 |---|---|
-| `GET /api/meetings` | `{ meetings: [Meeting] }`，`Meeting = { id, eventKey, title, start, noteId, notePath, transcriptId, transcriptPath, chunks: { pending, done, failed, recordedMs }, lastAt }`（路径为 null 表示那篇被删了；`lastAt` 是最后一段录音结束的时间，没录过为 null） |
+| `GET /api/meetings` | `{ meetings: [Meeting] }`，`Meeting = { id, eventKey, title, start, noteId, notePath, transcriptId, transcriptPath, chunks: { pending, done, failed, recordedMs }, lastAt, recording }`（路径为 null 表示那篇被删了；`lastAt` 是最后一段录音结束的时间，没录过为 null；`recording: [{ session, device }]` 是正在录这场会议的客户端，见 `POST /api/meetings/:id/live`） |
 | `POST /api/meetings` | 新建或找到已有的会议：`{ eventKey?, title?, start?, end?, allDay?, calendar?, location?, attendees?, people? }`（`people: [{ name?, email? }]` 是参会人的名字和邮箱，没有时按 `attendees` 的文字认人；认得出的参会人在会议笔记的 `attendees` 里写成 `[[人]]`，涉及的组织写进属性 `组织`，规则见 `src/notes/entities.ts`），或给已有笔记开会议记录 `{ noteId \| notePath }`（只在 frontmatter 加 `transcript`）。`eventKey` 网页是 `cal:<事件 id>`，iOS 是 `ek:<calendarItemIdentifier>:<开始毫秒>`；同一个 `eventKey` 只建一次，找不到时同标题、开始时间相差 1 分钟内的也算同一场。返回 `{ meeting, created }` |
 | `GET /api/meetings/:id` | `{ meeting }`（转写进度） |
 | `POST /api/meetings/:id/chunks?session=&track=me\|others\|room&seq=&at=&start=&duration=` | 一段录音（完整的音频文件，≤ 25 MB，`Content-Type` 是音频类型）。`at` 这一段开始的时间、`start` 这次录音开始的时间（毫秒）；同一 `session/track/seq` 重传会忽略。存进 R2（`u/<用户>/meetings/`），按 `at` 顺序逐段用当前的语音识别服务转写（热词加上会议标题、参会人），按时间插进转写稿；失败 30 秒起退避重试，5 次后在转写稿里留一行「（这一段没能转写：原因）」。识别服务对静音给出的套话会丢掉 |
+| `POST /api/meetings/:id/live` | 开始 / 停止录音时登记：`{ session, recording: true \| false, device? }`（`session` 和上传录音用的一样；`device` 是显示给用户看的录音端，如「网页」「iPhone」「Mac 录音助手」，不给用登录时的设备名）。开始后 75 秒内、或者最近 75 秒内还传过这个 session 的录音，算正在录；说停了就不算。没登记的旧客户端按最近 75 秒内传过录音算。用途：别的设备正在录时，Mac 录音助手不再弹「检测到会议」的提醒，各端开始录音前先提示，免得同一场会录两份、转写稿重复 |
 | `POST /api/meetings/:id/audio?name=` | 导入音频：请求体是音频文件本身（默认最大 100 MB，`MAX_AUDIO_IMPORT_MB`），返回 `{ id, status: "pending" }`。服务器在沙盒里切成 30 秒一段后按录音的流程转写；进度看会议的 `imports: { pending, failed: [{ name, error }] }` 和 `chunks` |
 | `DELETE /api/meetings/:id/audio` | 清掉切分失败的记录 |
 | `POST /api/meetings/:id/import` | 导入转写：JSON `{ text }`，或文件本体（`?name=xx.txt\|.vtt\|.srt\|.docx`）。认识 WebVTT（`<v 说话人>`）、SRT，以及「张三 00:00:05」下一行是内容、「[00:01:23] 张三：内容」「张三：内容」等写法，插进转写稿 |
