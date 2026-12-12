@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import type { RunLog } from "../src/protocol";
 import { canInviteAs } from "../src/org/model";
-import { applyChanges, DirectoryQueue } from "../src/org/sync";
+import { applyChanges, DirectoryQueue, flushNotifications } from "../src/org/sync";
 import { recordUsage, UsageQueue } from "../src/org/usage";
 import { fakeSql } from "./memory-helpers";
 
@@ -96,4 +96,25 @@ test("并行用量上报只投递一次，失败项排到批次尾，重新激�
   await next.flush(async row => { ids.add(row.logId); });
   assert.equal(ids.size, 51);
   assert.equal(next.pending(), false);
+});
+
+test("跨批通知只清理已确认的版本，保留失败通知和同一用户的新版本", async () => {
+  const sql = fakeSql();
+  sql.exec("CREATE TABLE notifications (seq INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT UNIQUE)");
+  const add = (uid: string) => sql.exec("INSERT OR REPLACE INTO notifications(uid) VALUES (?)", uid);
+  for (let i = 0; i < 60; i++) add(String(i));
+  const seen: string[] = [];
+  await flushNotifications(sql, async uid => {
+    if (uid === "0") {
+      if (seen.includes(uid)) return false;
+      add(uid);
+    }
+    seen.push(uid);
+    return uid !== "17";
+  });
+  assert.equal(seen.length, 60);
+  const pending = () => sql.exec("SELECT uid FROM notifications ORDER BY seq").toArray().map(row => row.uid);
+  assert.deepEqual(pending(), ["17", "0"]);
+  await flushNotifications(sql, async () => true);
+  assert.deepEqual(pending(), []);
 });

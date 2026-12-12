@@ -3,7 +3,7 @@
 //
 // 外部请求都经过成员自己的 UserAgent 转发（/api/o/<组织ID>/…）：UserAgent 先校验登录会话，再带上 x-user-* 头（见 stubs.ts）。
 // 内部请求（/internal/…）来自 Directory 和 UserAgent。
-import { DirectoryQueue } from "./sync";
+import { DirectoryQueue, flushNotifications } from "./sync";
 import { recordUsage } from "./usage";
 import { DurableObject } from "cloudflare:workers";
 import type { Env, UserConfig } from "../types";
@@ -141,20 +141,12 @@ export class Org extends DurableObject<Env> {
     this.sql.exec("INSERT OR REPLACE INTO notifications(uid) SELECT user_id FROM members WHERE status = 'active'");
   }
 
-  private async sendNotifications() {
-    let after = 0;
+  private sendNotifications() {
     const orgId = this.id;
-    for (;;) {
-      const batch = this.sql.exec<{ seq: number; uid: string }>("SELECT * FROM notifications WHERE seq > ? ORDER BY seq LIMIT 10", after).toArray();
-      if (!batch.length) return;
-      after = batch[batch.length - 1].seq;
-      await Promise.all(batch.map(async ({ uid, seq }) => {
-        try {
-          const r = await call(userAgentStub(this.env, uid), "/internal/org-changed", { orgId }, { "x-user-id": uid });
-          if (r.ok) this.sql.exec("DELETE FROM notifications WHERE seq = ?", seq);
-        } catch (e) { console.error("org notify", e); }
-      }));
-    }
+    return flushNotifications(this.sql, async uid => {
+      const r = await call(userAgentStub(this.env, uid), "/internal/org-changed", { orgId }, { "x-user-id": uid });
+      return r.ok === true;
+    });
   }
 
   private pending() {
@@ -326,13 +318,17 @@ export class Org extends DurableObject<Env> {
       }
       case "/internal/secrets": {
         // 成员的 UserAgent 调用模型、服务时用（解密后只在服务器内部传递，不会返回给任何客户端）
-        if (!this.member(String(b.userId ?? ""))) return fail("不是组织成员", 403);
+        const uid = String(b.userId ?? "");
+        const checkAccess = () => {
+          const row = this.sql.exec<{ rev: string | null }>(`SELECT (SELECT value FROM kv WHERE key = 'configRev') AS rev
+            FROM members WHERE user_id = ? AND status = 'active'`, uid).toArray()[0];
+          if (!row) throw new HttpError("不是组织成员", 403);
+          if (Number(row.rev ?? 0) !== b.rev) throw new HttpError("组织配置已更新，请刷新后重试", 409);
+        };
+        checkAccess();
         if (typeof b.key !== "string" || !SECRET_KEY.test(b.key)) return fail("组织密钥无效");
-        const current = () => Number(this.kv("configRev") ?? 0) === b.rev;
-        if (!current()) return fail("组织配置已更新，请刷新后重试", 409);
         const value = await this.readSecret(b.key);
-        if (!this.member(String(b.userId ?? ""))) return fail("不是组织成员", 403);
-        if (!current()) return fail("组织配置已更新，请刷新后重试", 409);
+        checkAccess(); // 解密等待期间可能移除成员或轮换密钥。
         return json({ value });
       }
       case "/internal/usage": {

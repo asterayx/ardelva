@@ -42,8 +42,8 @@ function baseConfig(url: string): UserConfig {
 
 type Complete = (system: string, user: string) => string | Promise<string>;
 
-function harness(opts: { config?: (c: UserConfig) => void } = {}) {
-  const sql = fakeSql();
+function harness(opts: { config?: (c: UserConfig) => void; sql?: SqlStorage } = {}) {
+  const sql = opts.sql ?? fakeSql();
   const config = baseConfig(mock.url);
   opts.config?.(config);
   const secrets: Record<string, string> = { "provider.P1": "pk-123" };
@@ -132,6 +132,25 @@ test("recallQuery 带上一轮助理的话和附件名", () => {
   const ms = [msg("user", "你好"), msg("assistant", "你好，我是助理"), msg("assistant", "提示", { isNote: true }),
     msg("user", "看看这个", { attachments: [{ id: "a", kind: "pdf", filename: "合同.pdf", mimeType: "application/pdf" }] })];
   assert.equal(recallQuery(ms), "（上一轮助理说：你好，我是助理）\n看看这个\n附件：合同.pdf");
+});
+
+test("空账号召回和维护不建记忆表，首次写入后可跨重启召回", async () => {
+  const { svc, sql } = harness();
+  const tables = () => sql.exec("PRAGMA table_info(memories)").toArray().length;
+  assert.equal(tables(), 0);
+  assert.equal((await svc.recall("C", "你好")).memories.length, 0);
+  assert.equal(svc.coreSection(), "");
+  await svc.runDue();
+  await svc.consolidateIfDue();
+  assert.equal(svc.nextDueAt(), null);
+  assert.equal(svc.nextMaintenanceAt(), null);
+  assert.equal(tables(), 0);
+  const item = await svc.add("用户喜欢猫", "偏好");
+  assert.ok(item && tables() > 0);
+  assert.equal(svc.getMemory(item.id)?.content, "用户喜欢猫");
+  const restarted = harness({ sql });
+  assert.equal(restarted.svc.getMemory(item.id)?.content, "用户喜欢猫");
+  await restarted.svc.settled();
 });
 
 // MARK: 提取 / 修改记录 / 撤销

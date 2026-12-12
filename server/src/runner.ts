@@ -1,3 +1,4 @@
+import { localClock } from "./localClock";
 import type { AgentToolDef, ToolContext, ToolOutput } from "./tool";
 import { withApiLabel, type ApiLabel } from "./apilog";
 import { DelegateToClient, truncate } from "./tool";
@@ -263,7 +264,7 @@ export class Runner {
       if (run.state !== "running" || this.active.has(run.convId)) continue;
       this.recover(run);
       const abort = new AbortController();
-      const promise = this.drive(run.convId, abort.signal).finally(() => this.active.delete(run.convId));
+      const promise = this.drive(run.convId, abort.signal, run.logId).finally(() => this.active.delete(run.convId));
       this.active.set(run.convId, { abort, promise });
     }
     return [...this.active.values()].map((a) => a.promise);
@@ -291,9 +292,8 @@ export class Runner {
     if (changed) this.store.saveRun(run);
   }
 
-  private async drive(convId: string, signal: AbortSignal) {
+  private async drive(convId: string, signal: AbortSignal, logId?: string | null) {
     // 分段耗时：这一次执行（一个时间片）里的各段记到运行记录的 phases
-    const logId = this.store.run(convId)?.logId;
     const log = logId ? this.store.runLog(logId) : null;
     const prof = new Profiler(log?.startedAt ?? Date.now());
     if (log && !log.phases?.length) mark(prof, "排队", log.startedAt, Date.now() - log.startedAt);
@@ -795,15 +795,11 @@ export class Runner {
   // MARK: 上下文
 
   private timeZone(): string {
-    const tz = this.config.settings.timeZone;
-    try { if (tz) { new Intl.DateTimeFormat("zh-CN", { timeZone: tz }); return tz; } } catch { /* 无效时区 */ }
-    return "Asia/Shanghai";
+    return localClock(this.config.settings.timeZone).zone;
   }
 
   private nowText(): string {
-    return new Intl.DateTimeFormat("zh-CN", {
-      timeZone: this.timeZone(), year: "numeric", month: "2-digit", day: "2-digit", weekday: "short", hour: "2-digit", minute: "2-digit", hour12: false,
-    }).format(new Date());
+    return localClock(this.config.settings.timeZone).formatter.format(new Date());
   }
 
   /// 系统提示只放不常变的内容（不放当前时间、本轮召回），保证每次请求前缀相同、能命中缓存。

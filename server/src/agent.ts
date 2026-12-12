@@ -1,3 +1,4 @@
+import { localClock } from "./localClock";
 import { lazyService, lazyToolService } from "./lazyService";
 import { DurableObject } from "cloudflare:workers";
 import { connect } from "cloudflare:sockets";
@@ -486,13 +487,12 @@ export class UserAgent extends DurableObject<Env> {
   // MARK: 任务调度（alarm 驱动，单次最长 15 分钟，到点让出后再次安排）
 
   private timeZone(): string {
-    const tz = this.store.config().settings.timeZone;
-    try { if (tz) { new Intl.DateTimeFormat("en-US", { timeZone: tz }); return tz; } } catch { /* 无效时区 */ }
-    return "Asia/Shanghai";
+    return localClock(this.store.config().settings.timeZone).zone;
   }
 
   private schedule() {
     if (this.pumping) { this.wake?.(); return; }
+    this.alarmEnsured = true;
     this.ctx.waitUntil(this.ctx.storage.setAlarm(Date.now()));
   }
 
@@ -800,11 +800,13 @@ export class UserAgent extends DurableObject<Env> {
       this.store.setKV("userId", uid);
     }
     const url = new URL(req.url);
+    // 新消息会在保存运行记录时立即安排 alarm，避免先单独写一次 5 秒后的维护闹钟。
+    const sending = req.method === "POST" && /^\/api\/conversations\/[^/]+\/send$/.test(url.pathname);
     // 新账号仅查配置、组织列表或接收组织通知时，还没有任何待维护的任务。
     if (!this.freshAccount || (url.pathname !== "/internal/org-changed" && !(req.method === "GET" &&
         ["/api/config", "/api/orgs", "/api/ws"].includes(url.pathname)))) {
       this.freshAccount = false;
-      this.ensureAlarm();
+      if (!sending) this.ensureAlarm();
     }
     try {
       // 只有 Worker 会调用（它只把 /api/* 转发进来，外部到不了 /internal）
@@ -828,6 +830,9 @@ export class UserAgent extends DurableObject<Env> {
       if (e instanceof InternalError) return this.localized(fail(e.message, e.status));
       console.error(e);
       return this.localized(fail((e as Error)?.message ?? String(e), 500));
+    } finally {
+      // 重发、排队或请求失败时仍要安排必要的后台维护。
+      if (sending) this.ensureAlarm();
     }
   }
 

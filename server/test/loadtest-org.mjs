@@ -215,10 +215,26 @@ async function main() {
       assert.ok(toModel.every(Number.isFinite), "缺少模型到达时间");
       log(`并发 ${n} 分段 P95(ms) 请求确认 ${pct(convs.map(id => ack.get(id) - start.get(id)), 95)}，发出到模型 ${pct(toModel, 95)}，模型到首字 ${pct(convs.map((id, i) => ttft[i] - toModel[i]), 95)}`);
       // 结果核对在计时和采样之后进行。
-      await Promise.all(convs.map(async (id, i) => {
+      const timings = await Promise.all(convs.map(async (id, i) => {
         const r = await api(i, "GET", `/api/runs?convId=${id}`);
         assert.equal(r.data[0]?.status, "ok", `run ${id} failed`);
+        const detail = await api(i, "GET", `/api/runs/${r.data[0].id}`);
+        assert.equal(detail.status, 200);
+        const run = detail.data;
+        const queued = run.phases?.find(p => p.name === "排队");
+        const prep = run.phases?.find(p => p.name === "准备");
+        const provider = run.phases?.find(p => p.name === "第 1 步：模型");
+        if (!queued || !prep || !provider) return null;
+        // workerd 的时钟随 I/O 更新，以下各段为近似值。分位数不能相加。
+        const startMs = run.startedAt - start.get(id);
+        return [startMs, queued.ms, prep.at - queued.ms, prep.ms, provider.at - prep.at - prep.ms,
+          toModel[i] - startMs - provider.at];
       }));
+      const samples = timings.filter(Boolean);
+      assert.ok(samples.length, "未采集到运行分段");
+      log(`并发 ${n} 服务端分段 P95(ms)，样本 ${samples.length}/${n}`,
+        ["发送至创建运行记录", "排队", "进入准备前", "准备", "组装", "模型调用至到达"]
+          .map((label, i) => label + " " + pct(samples.map(row => row[i]), 95)).join("，"));
       await sleep(2000);
     }
     for (const ws of sockets) ws.close();

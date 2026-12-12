@@ -48,3 +48,21 @@ export function applyChanges(sql: SqlStorage, orgId: string, changes: Pending[])
   }
   sql.exec("INSERT OR REPLACE INTO org_sync(org_id, seq) VALUES (?, ?)", orgId, version);
 }
+
+// 每批只提交一次删除。相同账号在发送期间可能再次收到变更，只确认原来的序号。
+export async function flushNotifications(sql: SqlStorage, send: (uid: string) => Promise<boolean>) {
+  let after = 0;
+  for (;;) {
+    const batch = sql.exec<{ seq: number; uid: string }>(
+      "SELECT seq, uid FROM notifications WHERE seq > ? ORDER BY seq LIMIT 25", after).toArray();
+    if (!batch.length) return;
+    after = batch[batch.length - 1].seq;
+    const confirmed = await Promise.all(batch.map(async ({ uid, seq }) => {
+      try { if (await send(uid)) return seq; }
+      catch (e) { console.error("org notify", e); }
+      return null;
+    }));
+    const ids = confirmed.filter(seq => seq !== null);
+    if (ids.length) sql.exec(`DELETE FROM notifications WHERE seq IN (${ids.map(() => "?").join(",")})`, ...ids);
+  }
+}

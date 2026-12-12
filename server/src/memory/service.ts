@@ -1,3 +1,4 @@
+import { lazyService } from "../lazyService";
 import { Schema, ToolError, argBool, argNumber, argString, type AgentToolDef } from "../tool";
 import type { Attachment, ChatMessage, UserConfig } from "../types";
 import { MemoryDB } from "./db";
@@ -152,7 +153,8 @@ const DAY_H = 3600 * 1000;
 /// - 向量化（Qwen3-Embedding）和重排（Qwen3-Reranker）调用自建服务器
 /// - 提取、整理、文档上下文增强调用模型服务商（默认跟随当前服务商）
 export class MemoryService {
-  private readonly db: MemoryDB;
+  private readonly getDB: ReturnType<typeof lazyService<MemoryDB>>;
+  private get db() { return this.getDB(); }
 
   // 检索用的内存索引
   private memories: MemoryItem[] = [];
@@ -176,7 +178,9 @@ export class MemoryService {
   deriveDelayMs = KNOWLEDGE.deriveDelayMs;
 
   constructor(private readonly deps: MemoryDeps) {
-    this.db = new MemoryDB(deps.sql);
+    // memories 与其余记忆表在同一次初始化中创建。空账号只登录、读配置或召回时无需建表。
+    this.getDB = lazyService(() => new MemoryDB(deps.sql),
+      () => deps.sql.exec("PRAGMA table_info(memories)").toArray().length > 0);
   }
 
   private get notes(): MemoryNotes | null { return this.deps.notes?.() ?? null; }
@@ -185,7 +189,7 @@ export class MemoryService {
   private personal(): MemoryItem[] { return this.memories.filter((m) => !isKnowledge(m)); }
 
   init(): void {
-    this.db.init();
+    this.getDB.existing(); // 已有库仍在启动时迁移，写入路径通过 db 自动初始化。
   }
 
   /// 给用户看的文字（对话里的提示、修改记录、状态）按账号语言；记忆内容是数据，按写下时的语言
@@ -274,11 +278,12 @@ export class MemoryService {
 
   private reloadFromDB(): void {
     const sig = this.currentSig();
-    const rows = this.db.allMemories();
+    const db = this.getDB.existing();
+    const rows = db?.allMemories() ?? [];
     this.memories = rows.map((r) => r.item);
     this.memoryVectors = new Map();
     for (const r of rows) if (r.vector && sig && r.sig === sig) this.memoryVectors.set(r.item.id, r.vector);
-    const crows = this.db.allChunks();
+    const crows = db?.allChunks() ?? [];
     this.chunks = crows.map((r) => r.chunk);
     this.chunkVectors = new Map();
     for (const r of crows) if (r.vector && sig && r.sig === sig) this.chunkVectors.set(r.chunk.id, r.vector);
@@ -1346,12 +1351,13 @@ export class MemoryService {
 
   /// 下一次需要后台处理（重新提炼）的时间；没有为 null
   nextDueAt(): number | null {
-    return this.db.nextDerive();
+    return this.getDB.existing()?.nextDerive() ?? null;
   }
 
   /// DO alarm 调用：处理到期的重新提炼
   runDue(): Promise<void> {
-    if (this.db.nextDerive() == null || this.db.nextDerive()! > Date.now()) return Promise.resolve();
+    const due = this.nextDueAt();
+    if (due == null || due > Date.now()) return Promise.resolve();
     return this.enqueue(async () => {
       this.ensureLoaded();
       for (const { noteId, full } of this.db.dueDerivations(Date.now())) {
@@ -1586,6 +1592,7 @@ export class MemoryService {
   }
 
   async consolidateIfDue(): Promise<void> {
+    if (!this.getDB.existing()) return;
     this.ensureLoaded();
     const vocab = this.refreshVocabularyIfNeeded();
     // 每晚对账（知识缓存、到期的近期状态）不受「每日整理」开关影响
@@ -1725,7 +1732,7 @@ export class MemoryService {
   // MARK: 语音识别热词
 
   private loadVocabulary(): void {
-    const s = this.db.meta("speech.vocab");
+    const s = this.getDB.existing()?.meta("speech.vocab");
     if (!s) return;
     try {
       const arr = JSON.parse(s);
