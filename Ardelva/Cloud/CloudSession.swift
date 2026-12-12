@@ -1145,18 +1145,20 @@ enum CloudUploader {
         var out = atts
         var next = 0, done = 0
         try await withThrowingTaskGroup(of: (Int, Attachment).self) { group in
-            func add() {
-                guard next < atts.count else { return }
+            while next < min(3, atts.count) {
                 let i = next, a = atts[i]
                 next += 1
-                group.addTask { (i, try await upload(a, api: api)) }
+                group.addTask { (i, try await CloudUploader.upload(a, api: api)) }
             }
-            for _ in 0..<3 { add() }
-            while let (i, a) = try await group.next() {
-                out[i] = a
+            while let r = try await group.next() {
+                out[r.0] = r.1
                 done += 1
                 progress(done)
-                add()
+                if next < atts.count {
+                    let i = next, a = atts[i]
+                    next += 1
+                    group.addTask { (i, try await CloudUploader.upload(a, api: api)) }
+                }
             }
         }
         return out

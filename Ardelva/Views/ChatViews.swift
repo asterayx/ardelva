@@ -648,8 +648,8 @@ struct TrailingFlow: Layout {
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let width = proposal.width ?? .infinity
         let r = rows(subviews, width: width)
-        let height = r.map(\.height).reduce(0, +) + spacing * CGFloat(max(0, r.count - 1))
-        return CGSize(width: width.isFinite ? width : (r.map(\.width).max() ?? 0), height: height)
+        let height = r.reduce(0) { $0 + $1.height } + spacing * CGFloat(max(0, r.count - 1))
+        return CGSize(width: width.isFinite ? width : (r.map { $0.width }.max() ?? 0), height: height)
     }
 
     func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {

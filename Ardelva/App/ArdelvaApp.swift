@@ -95,7 +95,7 @@ struct ArdelvaApp: App {
 
 extension ArdelvaApp {
     /// 外面的 Markdown 文件导入笔记库后打开那篇笔记
-    func openMarkdownFile(_ url: URL) {
+    @MainActor func openMarkdownFile(_ url: URL) {
         guard ["md", "markdown", "mdown", "txt"].contains(url.pathExtension.lowercased()) else { return }
         do {
             CloudPush.shared.openNote(try notes.importMarkdownFile(url))
