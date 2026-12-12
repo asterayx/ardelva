@@ -660,6 +660,22 @@ struct ServiceEditView: View {
                 Text(draft.kind.hint).appFont(.footnote)
             }
 
+            if draft.kind == .openaiTranscription {
+                Section {
+                    Toggle("实时识别", isOn: Binding(get: { draft.realtime != false }, set: { draft.realtime = $0 }))
+                    if draft.realtime != false {
+                        Picker("灰字间隔", selection: Binding(get: { draft.realtimeChunkSec ?? 2 }, set: { draft.realtimeChunkSec = $0 })) {
+                            ForEach([2, 3, 4, 5], id: \.self) { n in Text("\(n) 秒").tag(n) }
+                        }
+                    }
+                } footer: {
+                    Text(draft.realtime != false
+                         ? LocalizedStringKey("实时识别每隔几秒出一段灰字。越短出字越快，但错字、漏字会多一些")
+                         : LocalizedStringKey("听写时边说边出灰字，需要识别服务有实时接口（例如 vLLM 部署的 Qwen3-ASR）。关掉后灰字改用整段识别的回显"))
+                        .appFont(.footnote)
+                }
+            }
+
             if draft.kind.acceptsKey {
                 Section {
                     TextEditor(text: $draft.extraHeaders)

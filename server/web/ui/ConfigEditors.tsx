@@ -321,6 +321,17 @@ function ServiceModal({ service, hasKey, onClose, onSave }: { service: ServiceCo
       {kindFlags.usesLanguage(k) && <Text label={t("语言")} mono value={s.language} onChange={(v) => set("language", v)} placeholder={t("留空自动")} />}
       {kindFlags.acceptsKey(k) && <SecretField label={kindFlags.needsKey(k) ? "API Key" : t("API Key（可选）")} saved={hasKey} value={key} onChange={setKey} />}
       {cat === "embedding" && <Text label={t("截断维度")} type="number" value={s.dimensions ?? ""} onChange={(v) => set("dimensions", Number(v) || null)} placeholder={t("不截断")} hint={t("Qwen3-Embedding 支持 MRL 截断，例如 1024")} />}
+      {k === "openaiTranscription" && <Switch label={t("实时识别")} checked={s.realtime !== false} onChange={(v) => set("realtime", v)}
+        hint={t("听写时边说边出灰字，需要识别服务有实时接口（例如 vLLM 部署的 Qwen3-ASR）。关掉后灰字改用整段识别的回显")} />}
+      {k === "openaiTranscription" && s.realtime !== false && (
+        <label className="field">
+          <span>{t("灰字间隔")}</span>
+          <select className="select" value={s.realtimeChunkSec ?? 2} onChange={(e) => set("realtimeChunkSec", Number(e.target.value))}>
+            {[2, 3, 4, 5].map((n) => <option key={n} value={n}>{t("{n} 秒", { n })}</option>)}
+          </select>
+          <div className="hint">{t("实时识别每隔几秒出一段灰字。越短出字越快，但错字、漏字会多一些")}</div>
+        </label>
+      )}
       {(cat === "embedding" || cat === "rerank") && <Switch label={t("套用 Qwen3 检索指令模板")} checked={!!s.qwenTemplate} onChange={(v) => set("qwenTemplate", v)} />}
       {kindFlags.usesBaseURL(k) && <Area label={t("额外请求头")} rows={2} value={s.extraHeaders} onChange={(v) => set("extraHeaders", v)} placeholder={t("每行一个 Header-Name: value")} hint={headerWarning(s.extraHeaders)} />}
     </EditModal>

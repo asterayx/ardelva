@@ -608,7 +608,7 @@ export class Dictation {
         break;
       case "error":
       case "unavailable":
-        if (e.type === "unavailable") markStreamUnavailable();
+        if (e.type === "unavailable" && !e.disabled) markStreamUnavailable();
         this.fallback();
         break;
     }

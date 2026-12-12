@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FixFilter, TagFilter, relaySpeech, resetStreamCache, speechChunkMs, type SocketLike, type StreamDeps, type StreamTarget } from "../src/speech-stream";
+import { FixFilter, StreamDisabled, TagFilter, relaySpeech, resetStreamCache, speechChunkMs, type SocketLike, type StreamDeps, type StreamTarget } from "../src/speech-stream";
 
 class FakeSocket implements SocketLike {
   sent: unknown[] = [];
@@ -65,6 +65,40 @@ test("实时识别：设置了分段时长就在 session.update 里带上 chunk_
   await tick();
   up.msg({ type: "session.created", id: "s" });
   assert.deepEqual(up.json()[0], { type: "session.update", model: "Qwen3-ASR-1.7B", language: "zh", prompt: "以下对话中可能出现这些词：Ardelva。", chunk_duration_ms: 2000 });
+});
+
+test("实时识别：识别服务自己设了分段时长时用它，ready 里告诉浏览器", async () => {
+  resetStreamCache();
+  const client = new FakeSocket();
+  const up = new FakeSocket();
+  const timers: (() => void)[] = [];
+  relaySpeech(client, {
+    target: async () => ({ ...target, chunkMs: 4000 }),
+    connect: async () => ({ ws: up }),
+    setTimeout: (fn) => { timers.push(fn); return fn; },
+    clearTimeout: () => undefined,
+    chunkMs: 2000,
+  });
+  await tick();
+  up.msg({ type: "session.created", id: "s" });
+  assert.equal(up.json()[0].chunk_duration_ms, 4000);
+  timers.at(-1)!();
+  assert.deepEqual(client.json(), [{ type: "ready", chunkMs: 4000 }]);
+});
+
+test("实时识别：识别服务里关掉了实时识别，回 unavailable 并带 disabled，不记进缓存", async () => {
+  resetStreamCache();
+  const client = new FakeSocket();
+  let connects = 0;
+  relaySpeech(client, {
+    target: async () => { throw new StreamDisabled("这个识别服务关掉了实时识别"); },
+    connect: async () => { connects++; return { error: "x" }; },
+    setTimeout: (fn) => fn,
+    clearTimeout: () => undefined,
+  });
+  await tick();
+  assert.deepEqual(client.json(), [{ type: "unavailable", reason: "这个识别服务关掉了实时识别", disabled: true }]);
+  assert.equal(connects, 0);
 });
 
 test("实时识别：SPEECH_REALTIME_CHUNK_MS 默认 2000，0 不发，其他值限制在 1000–5000", () => {

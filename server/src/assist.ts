@@ -28,7 +28,7 @@ export interface AssistDeps {
 // MARK: 翻译
 
 import { TRANSLATE_LANGUAGES } from "./protocol";
-import type { StreamTarget } from "./speech-stream";
+import { StreamDisabled, type StreamTarget } from "./speech-stream";
 import { applySpeechFixes, type SpeechFixRef } from "./meetings/transcript";
 export { TRANSLATE_LANGUAGES };
 
@@ -304,6 +304,7 @@ export async function speechStreamTarget(deps: AssistDeps, serviceId: string | n
   const config = deps.config();
   const cfg = speechService(config, serviceId);
   if (cfg.kind !== "openaiTranscription") throw new AssistError("这个识别服务没有实时接口", 409);
+  if (cfg.realtime === false) throw new StreamDisabled("这个识别服务关掉了实时识别");
   const key = await RetrievalHTTP.key(cfg, config, deps.secret);
   const headers = new Headers();
   applyHeaderLines(headers, cfg.extraHeaders);
@@ -317,6 +318,7 @@ export async function speechStreamTarget(deps: AssistDeps, serviceId: string | n
     language: cfg.language || null,
     prompt: hintPrompt(deps.speechHints()),
     fixes: deps.speechFixes(),
+    ...(cfg.realtimeChunkSec ? { chunkMs: Math.min(5, Math.max(2, Math.round(cfg.realtimeChunkSec))) * 1000 } : {}),
   };
 }
 
