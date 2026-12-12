@@ -5,6 +5,34 @@ import { join } from "node:path";
 import { chromium, firefox, webkit } from "playwright";
 import { startDevServer } from "./embed/host.mjs";
 
+// 同一浏览器下文字抗锯齿可能有轻微舍入偏差。不接受尺寸变化，每张图最多容许 4 个像素的通道差值超过 8。
+async function matches(page, shot, baseline) {
+  if (shot.equals(baseline)) return true;
+  return page.evaluate(async images => {
+    const [a, b] = await Promise.all(images.map(async png => {
+      const image = new Image();
+      image.src = "data:image/png;base64," + png;
+      await image.decode();
+      const canvas = document.createElement("canvas");
+      canvas.width = image.width;
+      canvas.height = image.height;
+      const ctx = canvas.getContext("2d");
+      ctx.drawImage(image, 0, 0);
+      return ctx.getImageData(0, 0, image.width, image.height);
+    }));
+    if (a.width !== b.width || a.height !== b.height) return false;
+    let changed = 0;
+    for (let i = 0; i < a.data.length; i += 4) {
+      for (let c = i; c < i + 4; c++) {
+        if (Math.abs(a.data[c] - b.data[c]) <= 8) continue;
+        if (++changed > 4) return false;
+        break;
+      }
+    }
+    return true;
+  }, [shot, baseline].map(buffer => buffer.toString("base64")));
+}
+
 const engines = { chromium, firefox, webkit };
 const sizes = [[320,568], [375,812], [390,844], [430,932], [768,1024], [1366,768], [1920,1080], [2560,1440]];
 const dev = await startDevServer(18780);
@@ -21,7 +49,18 @@ try {
       await page.getByRole("button", { name: "进入" }).click();
       const input = page.locator(".composer textarea");
       await input.waitFor();
-      await page.evaluate(() => document.fonts.ready);
+      await page.locator(".starters button").first().waitFor();
+      await page.evaluate(async () => {
+        await document.fonts.load('500 13px "Noto Sans SC Variable"', document.body.innerText);
+        await document.fonts.ready;
+      });
+      // 在切换主题前关闭过渡，避免 WebKit 截到中间色或尚未隐藏的动态状态。
+      if (process.env.WEB_SHOTS || process.env.WEB_BASELINE) {
+        await page.addStyleTag({ content: `
+          *, *::before, *::after { transition: none !important; animation: none !important; }
+          .mtabs button:last-child svg, .conn, .conn * { visibility: hidden !important; }
+        ` });
+      }
       for (const [width, height] of sizes) {
         await page.setViewportSize({ width, height });
         for (const colorScheme of ["light", "dark"]) {
@@ -43,10 +82,10 @@ try {
           if (process.env.WEB_SHOTS || process.env.WEB_BASELINE) {
             const file = label + ".png";
             const shot = await page.screenshot({
-              animations: "disabled", caret: "hide", style: ".mtabs button:last-child svg, .conn {visibility:hidden!important}",
+              animations: "disabled", caret: "hide",
               path: process.env.WEB_SHOTS ? join(process.env.WEB_SHOTS, file) : undefined,
             });
-            if (process.env.WEB_BASELINE && !shot.equals(readFileSync(join(process.env.WEB_BASELINE, file)))) failures.push(file);
+            if (process.env.WEB_BASELINE && !(await matches(page, shot, readFileSync(join(process.env.WEB_BASELINE, file))))) failures.push(file);
           }
           console.log("✓", label);
         }
