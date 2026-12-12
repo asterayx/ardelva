@@ -153,6 +153,7 @@ final class Recorder {
     }
 
     private func stopCapture() {
+        AppHandoff.stopped(meeting?.id)
         timer?.invalidate(); timer = nil
         if let o = sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(o) }
         sleepObserver = nil

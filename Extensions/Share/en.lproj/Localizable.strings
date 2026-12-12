@@ -514,7 +514,6 @@
 "在手机上录的是现场的声音。用手机开线上会议时，iOS 不允许别的 App 同时录会议声音，请用电脑上的网页录，或会后导入会议软件的转写。" = "Recording on the phone captures the sound in the room. iOS doesn't let other apps record an online meeting held on the phone — record from the web app on a computer, or import the meeting app's transcript afterwards.";
 "在手机上直接下载网页并去掉标签。不需要密钥，但读不了需要 JavaScript 渲染的页面。" = "Downloads the page on your phone and strips the markup. No key needed, but can't read pages that need JavaScript to render.";
 "在浏览器里完成 Google 授权后回到这里，账户会出现在上面（下拉刷新）。" = "Finish Google authorization in the browser and come back here. The account will appear above (pull to refresh).";
-"在网页里打开会议笔记" = "Open meeting notes on the web";
 "在这一列右边加一列" = "Add a column to the right of this one";
 "在这一行下面加一行" = "Add a row below this one";
 "在这里回答" = "Answer here";
@@ -686,6 +685,10 @@
 "录音、导入转写后可以「整理笔记」" = "Record or import a transcript, then \"Tidy up notes\"";
 "录音中 · %@" = "Recording · %@";
 "录音保留" = "Keep recordings";
+"录音助手在录：我 + 对方" = "Ardelva Recorder is recording: Me + Others";
+"录音助手正在录另一场会议" = "Ardelva Recorder is recording another meeting";
+"录音助手没有登录" = "Ardelva Recorder isn't signed in";
+"录音助手登录的账号里找不到这场会议" = "This meeting isn't in the account Ardelva Recorder is signed in to";
 "录音启动失败" = "Couldn't start recording";
 "录音被打断了" = "Recording was interrupted";
 "录音被打断了 · %@" = "Recording interrupted · %@";
@@ -739,6 +742,7 @@
 "打开「%@」" = "Open “%@”";
 "打开上次的 PDF（%@，之后改过）" = "Open previous PDF (%@, changed since)";
 "打开今天的手帐" = "Open today's journal";
+"打开会议笔记" = "Open meeting notes";
 "打开后，正在查看的对话里助理的回复会边生成边读出来。声音在「外部服务 > 朗读」中选择；长按任意回复也可以选「朗读」。" = "When on, the assistant's replies in the chat you're viewing are read aloud as they're written. Choose the voice in Services > Read aloud; you can also long-press any reply and choose Read aloud.";
 "打开对话" = "Open chat";
 "打开所在笔记" = "Open note";

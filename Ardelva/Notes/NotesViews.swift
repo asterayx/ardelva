@@ -1132,7 +1132,7 @@ struct NoteDetailView: View {
                 let r = try await MeetingAPI.open(api, .init(notePath: path))
                 if let tmp, let audio { try await MeetingAPI.importAudio(api, r.meeting.id, file: tmp, name: audio.lastPathComponent) }
                 MeetingStore.shared.upsert(r.meeting)
-                if record { try await MeetingRecorder.shared.start(r.meeting) }
+                if record { try await MeetingRecorder.shared.start(r.meeting, from: path) }
                 await notes.sync()
             } catch { errorText = error.localizedDescription }
         }
