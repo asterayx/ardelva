@@ -2159,6 +2159,7 @@ button.dt-chip { cursor: pointer; }
   .dt-change-name { width: 72px; }
 }
 
-/* 听写（notes/dictation.ts）：编辑栏上的按钮听写中变红；插入处的占位 */
+/* 听写（notes/dictation.ts）：编辑栏上的按钮听写中变红；插入处是还没定稿的灰字 + 状态 */
 .format-bar .dictate-on { color: var(--danger); }
-.note-editor .cm-dictating { background: var(--danger-soft); }
+.note-editor .cm-dictating-text { color: var(--ink-3); }
+.note-editor .cm-dictating-status { display: inline-block; margin-left: 4px; padding: 0 8px; border-radius: 6px; background: var(--danger-soft); color: var(--ink-2); font-size: .82em; animation: cm-uploading 1.2s ease-in-out infinite alternate; }
