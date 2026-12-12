@@ -9,9 +9,13 @@ export function testWorkspace(vars) {
   const cwd = mkdtempSync(join(tmpdir(), "ardelva-web-"));
   process.once("exit", () => rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }));
   for (const entry of ["core", "src", "web", "public", "index.html", "package.json", "tsconfig.json",
-    "tsconfig.web.json", "vite.config.ts", "wrangler.jsonc", "sandbox/Dockerfile"]) {
+    "tsconfig.web.json", "wrangler.jsonc", "sandbox/Dockerfile"]) {
     cpSync(join(root, entry), join(cwd, entry), { recursive: true });
   }
+  // 只共享依赖。并发运行不同的 Vite 测试时，各自优化的依赖不能相互覆盖。
+  cpSync(join(root, "vite.config.ts"), join(cwd, "vite.base.ts"));
+  writeFileSync(join(cwd, "vite.config.ts"),
+    'import config from "./vite.base";\nexport default { ...config, cacheDir: ".vite" };\n');
   symlinkSync(join(root, "node_modules"), join(cwd, "node_modules"), "junction");
   writeFileSync(join(cwd, ".dev.vars"), vars);
   return cwd;
