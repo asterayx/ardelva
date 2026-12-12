@@ -1,5 +1,6 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const chat: Record<string, string> = {
+  "查看更早的消息": "Show earlier messages",
   "对话会记入{journal}的「随心聊」。": "Messages are saved to Quick chat in {journal}.",
   "提炼要点": "Summarize",
   "安排今天": "Plan my day",

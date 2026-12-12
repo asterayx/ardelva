@@ -2292,3 +2292,10 @@ button.dt-chip { cursor: pointer; }
 }
 /* 会议的实时字幕（设置里打开）：录音条下面单独一行，最近说的一两句 */
 .meeting-bar .rec-caption { flex-basis: 100%; order: 99; font-size: 13.5px; color: var(--ink-2); line-height: 1.5; padding: 4px 2px 0; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
+
+.more-rows {
+  display: block; margin: 8px auto; padding: 9px 16px; border: 1px solid var(--hairline);
+  border-radius: 20px; background: var(--card); color: var(--action); font: inherit;
+  font-size: 13px; cursor: pointer;
+}
+.more-rows:hover { background: var(--action-bg); border-color: var(--action); }

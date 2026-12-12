@@ -30,10 +30,18 @@ export const useNotes = create<NotesState>((set, get) => ({
       try {
         do {
           again = false;
-          const r = await api<{ seq: number; changes: NoteMeta[]; more?: boolean }>("GET", `/notes?since=${get().seq}&limit=256`);
-          get().apply(r.changes);
-          if (r.more) again = true;
-          set({ seq: r.seq, loaded: get().loaded || !r.more, error: null });
+          // 一轮清单只发布一次。翻页过程中失败时保留原 seq，下次从已发布的位置重试。
+          let since = get().seq;
+          const changes: NoteMeta[] = [];
+          for (;;) {
+            const r = await api<{ seq: number; changes: NoteMeta[]; more?: boolean }>("GET", `/notes?since=${since}&limit=512`);
+            changes.push(...r.changes);
+            if (r.more && r.seq <= since) throw new Error(t("加载失败"));
+            since = r.seq;
+            if (!r.more) break;
+          }
+          get().apply(changes);
+          set({ seq: since, loaded: true, error: null });
         } while (again);
       } catch (e) {
         set({ error: e instanceof Error ? e.message : String(e) });
@@ -47,8 +55,9 @@ export const useNotes = create<NotesState>((set, get) => ({
     if (!list.length) return;
     const notes = { ...get().notes };
     for (const n of list) {
+      if (notes[n.id]?.seq > n.seq) continue;
       if (n.deleted) delete notes[n.id];
-      else if (!notes[n.id] || notes[n.id].seq <= n.seq) notes[n.id] = n;
+      else notes[n.id] = n;
     }
     set({ notes });
   },

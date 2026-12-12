@@ -147,6 +147,8 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
 
 // MARK: 消息列表
 
+const MESSAGE_PAGE = 160;
+
 export function MessageList({ id, messages, run, loading, onImage, empty, onInsert }: {
   id?: string; messages: ChatMessage[]; run: RunRecord | null; loading: boolean; onImage: (url: string) => void;
   /// 新对话时显示的内容（默认是欢迎语）
@@ -157,6 +159,17 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   const outbox = useOutbox(s => s.items);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  // 仅限制渲染，完整消息仍留在 store 中供工具结果、搜索和导出使用。
+  const [history, setHistory] = useState<{ id?: string; first: string }>();
+  const offset = history && history.id === id ? messages.findIndex(m => m.id === history.first) : -1;
+  const first = offset >= 0 ? offset : Math.max(0, messages.length - MESSAGE_PAGE);
+  const anchor = useRef<{ id?: string; bottom: number } | null>(null);
+  const earlier = () => {
+    const el = scroller.current;
+    if (!el || !first) return;
+    anchor.current = { id, bottom: el.scrollHeight - el.scrollTop };
+    setHistory({ id, first: messages[Math.max(0, first - MESSAGE_PAGE)].id });
+  };
 
   // 工具结果表：只在工具消息变了时换新的，流式输出时其他消息行（memo）就不用跟着重绘
   const resultsRef = useRef<{ list: ChatMessage[]; map: Map<string, ChatMessage> }>({ list: [], map: new Map() });
@@ -183,7 +196,11 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   };
   useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && stick.current) el.scrollTop = el.scrollHeight;
+    if (el && anchor.current && anchor.current.id === id) {
+      el.scrollTop = el.scrollHeight - anchor.current.bottom;
+      stick.current = false;
+    } else if (el && stick.current) el.scrollTop = el.scrollHeight;
+    anchor.current = null;
   });
   useEffect(() => { stick.current = true; }, [id]);
   // 自己刚发出的消息：无论翻到哪里都回到底部
@@ -209,7 +226,8 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
     <div className="chat" ref={scroller} onScroll={onScroll}>
       <div className="chat-inner">
         {loading && <div className="working"><i />{t("正在加载…")}</div>}
-        {messages.map((m) => {
+        {first > 0 && <button className="more-rows" onClick={earlier}>{t("查看更早的消息")}</button>}
+        {messages.slice(first).map((m) => {
           if (m.role === "tool" && m.toolCallId && callIds.has(m.toolCallId)) return null;
           return <MessageRow key={m.id} m={m} convId={id} results={results} onImage={onImage} onInsert={onInsert} />;
         })}

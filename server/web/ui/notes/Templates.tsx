@@ -17,6 +17,7 @@ export const today = () => nowParts(localTZ());
 // MARK: 设置
 
 let cached: NoteSettings | null = null;
+let loading: Promise<void> | undefined;
 const listeners = new Set<(s: NoteSettings) => void>();
 
 /// 笔记设置（存在用户配置里，各设备同步）
@@ -24,7 +25,12 @@ export function useNoteSettings(): [NoteSettings, (patch: Partial<NoteSettings>)
   const [s, setS] = useState<NoteSettings>(cached ?? noteSettings({ language: lang }));
   useEffect(() => {
     listeners.add(setS);
-    if (!cached) API.config().then((c) => { cached = noteSettings(c.config.settings); listeners.forEach((f) => f(cached!)); }).catch(() => undefined);
+    if (cached) setS(cached);
+    else loading ??= API.config().then(c => {
+      if (cached) return; // 请求期间用户已保存新配置
+      cached = noteSettings(c.config.settings);
+      listeners.forEach(f => f(cached!));
+    }).catch(() => undefined).finally(() => { loading = undefined; });
     return () => { listeners.delete(setS); };
   }, []);
   const save = async (patch: Partial<NoteSettings>) => {

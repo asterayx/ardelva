@@ -81,12 +81,35 @@ try {
   await page.locator(".recent-doc").filter({ hasText: "资料1" }).first().waitFor({ timeout: 90000 });
   const treeReady = await frame();
   await report("10000 notes", treeReady);
+  if (!process.env.WEB_DIST) {
+    const tree = page.locator(".side-tree");
+    assert.ok(await tree.locator(".tree-row").count() <= 150);
+    await tree.locator(".more-rows").click();
+    assert.equal(await tree.locator(".tree-row").count(), 300);
+  }
+  const filterStart = await frame();
   const filter = page.getByPlaceholder("按名字筛选").first();
   await filter.fill("资料9999");
   await page.locator(".side-tree .tree-row").filter({ hasText: "资料9999" }).first().waitFor();
-  console.log("filter ms", Math.round(await frame() - treeReady));
+  console.log("filter ms", Math.round(await frame() - filterStart));
   await page.goto(dev.base + "/c/" + id);
   await page.getByText("第 1999 条消息", { exact: false }).first().waitFor({ timeout: 60000 });
   await report("2000 messages", await frame());
+  if (!process.env.WEB_DIST) {
+    const chat = page.locator(".convs-main .chat");
+    const earlier = chat.locator(".more-rows");
+    assert.equal(await chat.locator(".bubble").count(), 80);
+    await earlier.scrollIntoViewIfNeeded();
+    await frame();
+    const row = page.getByText("第 1840 条消息", { exact: true });
+    const y = (await row.boundingBox()).y;
+    await earlier.click();
+    await frame();
+    assert.equal(await chat.locator(".bubble").count(), 160);
+    assert.ok(Math.abs((await row.boundingBox()).y - y) < 3, "翻页后阅读位置变化");
+    while (await earlier.count()) await earlier.click();
+    assert.equal(await chat.locator(".bubble").count(), 1000);
+    await page.getByText("第 0 条消息", { exact: true }).waitFor();
+  }
   assert.deepEqual(errors, []);
 } finally { await browser?.close(); dev.stop(); }

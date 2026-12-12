@@ -26,6 +26,8 @@ import { documentsOnly, useSpecialFolders } from "./special";
 export interface TreeNode { name: string; path: string; dir: boolean; note?: NoteMeta; children: TreeNode[] }
 type Target = NoteMeta | string;
 
+const byName = new Intl.Collator("zh-CN", { numeric: true });
+const TREE_PAGE = 150;
 export function buildTree(notes: NoteMeta[]): TreeNode {
   const root: TreeNode = { name: "", path: "", dir: true, children: [] };
   const dirs = new Map<string, TreeNode>([["", root]]);
@@ -44,7 +46,7 @@ export function buildTree(notes: NoteMeta[]): TreeNode {
     dirOf(parentDir(n.path)).children.push({ name: n.path.split("/").pop()!, path: n.path, dir: false, note: n, children: [] });
   }
   const sort = (d: TreeNode) => {
-    d.children.sort((a, b) => Number(b.dir) - Number(a.dir) || a.name.localeCompare(b.name, "zh-CN", { numeric: true }));
+    d.children.sort((a, b) => Number(b.dir) - Number(a.dir) || byName.compare(a.name, b.name));
     d.children.forEach((c) => c.dir && sort(c));
   };
   sort(root);
@@ -373,7 +375,24 @@ type TreeProps = { node: TreeNode; depth: number; activeId?: string; filter: str
 
 function TreeView(p: TreeProps) {
   const [openSet, toggle] = useOpenDirs();
-  return <>{p.node.children.filter((c) => matches(c, p.filter)).map((c) => <TreeRow key={c.path} {...p} node={c} openDirs={openSet} toggle={toggle} />)}</>;
+  const [page, setPage] = useState({ filter: "", limit: TREE_PAGE });
+  const limit = p.filter === page.filter ? page.limit : TREE_PAGE;
+  const children = p.filter ? p.node.children.filter(c => matches(c, p.filter)) : p.node.children;
+  // 只渲染前几批，但筛选仍查全量。深链接和面包屑定位的目标即使在后面也要挂载。
+  const active = useNotes(s => p.activeId ? s.notes[p.activeId]?.path.toLowerCase() : undefined);
+  const visible = children.slice(0, limit);
+  if (children.length > limit && (active || revealTarget)) {
+    for (let i = limit; i < children.length; i++) {
+      const node = children[i], path = node.path.toLowerCase();
+      if (path === active || (node.dir && (path === revealTarget || active?.startsWith(path + "/") || revealTarget?.startsWith(path + "/")))) visible.push(node);
+    }
+  }
+  return <>
+    {visible.map(c => <TreeRow key={c.path} {...p} node={c} openDirs={openSet} toggle={toggle} />)}
+    {visible.length < children.length && <button className="more-rows" onClick={() => setPage({ filter: p.filter, limit: limit + TREE_PAGE })}>
+      {t("显示更多（剩余 {n} 项）", { n: children.length - visible.length })}
+    </button>}
+  </>;
 }
 
 function TreeRow(p: TreeProps & { openDirs: Set<string>; toggle: (p: string) => void }) {
