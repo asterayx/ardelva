@@ -229,7 +229,7 @@ async function toggleDictation() {
   if (!view) return;
   const d: Dictation = new Dictation(view, (msg) => toast(msg), () => {
     if (dictation === d) { dictation = null; post("dictating", { on: false }); }
-  }, { source: nativeMic, openStream: nativeStream });
+  }, { source: nativeMic, openStream: nativeStream, refreshMs: (window as { ardelvaTest?: { dictationRefreshMs?: number } }).ardelvaTest?.dictationRefreshMs });
   dictation = d;
   post("dictating", { on: true });
   try {
