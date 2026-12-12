@@ -471,7 +471,7 @@ struct WebNoteEditor: UIViewRepresentable {
             b.accessibilityLabel = on ? String(localized: "结束听写") : String(localized: "听写")
         }
 
-        /// 工具栏里放网页按钮的两组（左边可以左右滑，右边固定）
+        /// 工具栏里放网页按钮的两组（左边可以左右滑，右边固定：撤销 / 重做、助理、听写）
         private weak var mainTools: UIStackView?
         private weak var histTools: UIStackView?
 
@@ -495,12 +495,8 @@ struct WebNoteEditor: UIViewRepresentable {
             let hist = UIStackView()
             hist.axis = .horizontal
             hist.spacing = 2
-            // 收起键盘只有 App 里有（网页没有键盘可收）
-            let done = Self.button("keyboard.chevron.compact.down", String(localized: "收起键盘")) { [weak self] in self?.page.call("cmd", "blur") }
-            let right = UIStackView(arrangedSubviews: [hist, done])
-            right.axis = .horizontal
-            right.spacing = 2
-            let row = UIStackView(arrangedSubviews: [toolScroll, right])
+            // 右边固定：撤销 / 重做（一个按钮，点了选）、助理、听写。不放收起键盘（键盘自己能收），省地方
+            let row = UIStackView(arrangedSubviews: [toolScroll, hist])
             row.axis = .horizontal
             row.spacing = 4
             row.translatesAutoresizingMaskIntoConstraints = false
@@ -550,7 +546,18 @@ struct WebNoteEditor: UIViewRepresentable {
         private func fillTools(_ spec: ToolSpec) {
             guard let mainTools, let histTools else { return }
             for v in mainTools.arrangedSubviews + histTools.arrangedSubviews { v.removeFromSuperview() }
-            for t in spec.bar {
+            // 撤销、重做合成一个按钮，点了弹出两项
+            let history = spec.bar.filter { $0.id == "undo" || $0.id == "redo" }
+            if !history.isEmpty {
+                let menu = UIMenu(children: history.map { t in
+                    UIAction(title: t.label, image: UIImage(systemName: t.sf)) { [weak self] _ in self?.page.call("tool", t.id) }
+                })
+                let b = Self.button(history[0].sf, history.map(\.label).joined(separator: " / "), menu: menu)
+                b.preferredMenuElementOrder = .fixed
+                histTools.addArrangedSubview(b)
+            }
+            var dictate: UIButton?
+            for t in spec.bar where t.id != "undo" && t.id != "redo" {
                 let b: UIButton
                 if let items = t.menu {
                     // 标题：正文 / 一到三级，点了弹出菜单
@@ -566,10 +573,12 @@ struct WebNoteEditor: UIViewRepresentable {
                     b.tintColor = .tintColor
                 } else {
                     b = Self.button(t.sf, t.label) { [weak self] in self?.page.call("tool", t.id) }
-                    if t.id == "dictate" { dictateButton = b; setDictating(dictating) }
+                    if t.id == "dictate" { dictateButton = b; setDictating(dictating); dictate = b; continue }
                 }
                 (t.group == "hist" ? histTools : mainTools).addArrangedSubview(b)
             }
+            // 听写固定在最右边
+            if let dictate { histTools.addArrangedSubview(dictate) }
         }
 
         /// 编辑时选中文字后系统弹出的菜单（拷贝、粘贴那一排）：后面接上和网页选中格式条一样的几项
