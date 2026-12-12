@@ -1,6 +1,8 @@
 // 听写：从光标处开始，边说边在光标处显示识别出的文字（灰字，不写进原文），说完一句（停顿约 0.7 秒）定稿插进笔记。
 //
 // 识别服务有实时接口（vLLM 部署的 Qwen3-ASR 等，见 server/src/speech-stream.ts）时，声音一路送过去，识别出的文字直接插进笔记。
+// 实时接口按 5 秒一段识别（vLLM 的 Qwen3-ASR：从开始算每 80000 个样本一段，文字不回改），段内还没出字的部分照样用整段识别回显成灰字：
+// 收到文字时，最近一个段边界之前的声音算已经识别；边界过了 3 秒还没有文字（这一段没说话）也算。之后的声音反复送去整段识别，结果显示成灰字。
 // 先连实时接口；服务器说没有（unavailable）就改用下面的整段识别，连接期间录到的声音作为第一段，不丢。
 //
 // 其他识别服务（设置里选的，OpenAI 兼容接口 / Deepgram，见 POST /api/speech/transcribe）只能整段识别，所以这样做出「流式」：
@@ -29,6 +31,12 @@ const VOICE_LEVEL = 0.015;
 const SILENCE = 0.005;
 /// 实时识别：说完后最多等这么久
 const STREAM_FINISH_MS = 35_000;
+/// 实时识别一段的长度（vLLM Qwen3-ASR 实时识别固定 5 秒）
+const STREAM_SEGMENT = STREAM_RATE * 5;
+/// 过了段边界这么久还没有文字，当作这一段没说话
+const STREAM_SEGMENT_GRACE_MS = 3000;
+/// 灰字：还没识别的声音至少这么长才送去识别
+const STREAM_INTERIM_MIN = STREAM_RATE / 2;
 
 interface Mark { pos: number; status: string; text: string }
 
@@ -113,6 +121,15 @@ export class Dictation {
   private endPending = false;
   private inserted = false;
   private streamTimer: ReturnType<typeof setTimeout> | null = null;
+  /// 实时识别的灰字：从开始一共录了多少样本、哪些已经识别（段边界）、之后的声音（[起点样本, 数据]）
+  private captured = 0;
+  private committed = 0;
+  private boundaryAt = 0;
+  private tail: [number, Int16Array][] = [];
+  private live = "";
+  /// 每次段边界前进加一，丢掉过时的灰字
+  private liveGen = 0;
+  private voicedSince = false;
 
   constructor(private view: EditorView, private onError: (msg: string) => void, private onEnd: () => void) {}
 
@@ -209,7 +226,7 @@ export class Dictation {
   private refresh() {
     const m = this.view.state.field(dictationField, false);
     if (!m || !this.view.dom.isConnected) return;
-    const text = this.segments.map((s) => s.text).filter(Boolean).join("");
+    const text = this.segments.map((s) => s.text).filter(Boolean).join("") + this.live;
     const status = this.status();
     if (m.text === text && m.status === status) return;
     this.view.dispatch({ effects: setMark.of({ pos: m.pos, status, text }) });
@@ -236,11 +253,54 @@ export class Dictation {
   }
 
   private onPcm(pcm: Int16Array) {
+    // 记下之后的声音（灰字回显用）和段边界的时间
+    const before = this.captured;
+    this.tail.push([before, pcm]);
+    this.captured += pcm.length;
+    if (Math.floor(this.captured / STREAM_SEGMENT) > Math.floor(before / STREAM_SEGMENT)) this.boundaryAt = Date.now();
     if (this.mode === "probe" && this.probeSamples < STREAM_RATE * 30) { this.probe.push(pcm); this.probeSamples += pcm.length; }
     const ws = this.ws;
     if (!ws) return;
     if (ws.readyState === WebSocket.OPEN) ws.send(pcm.buffer as ArrayBuffer);
     else if (ws.readyState === WebSocket.CONNECTING) this.outbox.push(pcm.buffer as ArrayBuffer);
+  }
+
+  /// 段边界之前的声音已经由实时接口识别：灰字从边界重新算
+  private commit(to: number) {
+    if (to <= this.committed) return;
+    this.committed = to;
+    this.liveGen++;
+    this.live = "";
+    this.voicedSince = false;
+    this.tail = this.tail.filter(([start, pcm]) => start + pcm.length > to);
+    this.refresh();
+  }
+
+  /// 实时识别期间的定时工作：没说话的段推进边界、灰字回显
+  private streamTick() {
+    const now = Date.now();
+    const boundary = Math.floor(this.captured / STREAM_SEGMENT) * STREAM_SEGMENT;
+    if (boundary > this.committed && now - this.boundaryAt >= STREAM_SEGMENT_GRACE_MS) this.commit(boundary);
+    if (this.level() > VOICE_LEVEL) { this.voicedSince = true; this.lastVoice = now; }
+    if (this.mode === "stream" && !this.stopped && this.voicedSince && !this.interimBusy && now - this.lastInterim >= INTERIM_EVERY_MS
+      && this.captured - this.committed >= STREAM_INTERIM_MIN) void this.streamInterim();
+  }
+
+  private async streamInterim() {
+    this.interimBusy = true;
+    this.lastInterim = Date.now();
+    const gen = this.liveGen;
+    const from = this.committed;
+    const chunks = this.tail.map(([start, pcm]) => (start < from ? pcm.subarray(from - start) : pcm));
+    try {
+      const text = (await API.transcribe(pcmWav(chunks))).text.trim();
+      if (gen === this.liveGen && !this.ended) { this.live = text; this.refresh(); }
+    } catch {
+      // 回显失败不提示，正式文字由实时接口给
+    } finally {
+      this.interimBusy = false;
+      this.lastInterim = Date.now();
+    }
   }
 
   private sendEnd() {
@@ -267,7 +327,12 @@ export class Dictation {
         break;
       case "delta":
         this.streaming();
-        if (this.mode === "stream") this.insert(e.text, this.inserted);
+        if (this.mode === "stream") {
+          this.insert(e.text, this.inserted);
+          this.commit(Math.floor(this.captured / STREAM_SEGMENT) * STREAM_SEGMENT);
+          // 说完以后来的是最后不满一段的文字：灰字都作废
+          if (this.stopped && this.live) { this.liveGen++; this.live = ""; this.refresh(); }
+        }
         this.inserted = true;
         break;
       case "done":
@@ -311,6 +376,8 @@ export class Dictation {
   private fallback() {
     if (this.mode !== "probe") return;
     this.mode = "segments";
+    this.tail = [];
+    this.live = "";
     this.dropSocket();
     this.capture?.stop();
     this.capture = null;
@@ -362,7 +429,7 @@ export class Dictation {
   }
 
   private tick() {
-    if (this.mode !== "segments") { if (Date.now() % 1000 < 100) this.refresh(); return; }
+    if (this.mode !== "segments") { this.streamTick(); if (Date.now() % 1000 < 100) this.refresh(); return; }
     const seg = this.current();
     if (!seg) return;
     const now = Date.now();
