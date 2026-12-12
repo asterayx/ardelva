@@ -172,7 +172,7 @@ sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com   # 重复
 - 每天 03:30 自动备份到 `/var/lib/ardelva/backups`（保留 14 份），包括所有数据和 `ardelva.env`。手动备份：`sudo systemctl start ardelva-backup`
 - 备份时服务会停几秒，保证数据库一致
 - **`ardelva.env` 里的 `MASTER_KEY` 一定要和数据一起保存**：服务器上保存的 API Key 是用它加密的，丢了就解不开
-- 恢复：`systemctl stop ardelva && tar -xzf 备份文件 -C /var/lib/ardelva && systemctl start ardelva`
+- 使用本机生成、来源可信的快照执行 `sudo bash /opt/ardelva/selfhost/restore.sh /var/lib/ardelva/backups/快照.tar.gz`。脚本先在空目录解包，校验后停服切换整套数据和配置，原数据保留在输出的私有目录中。恢复后检查登录、对话、附件和加密配置，再按保留策略处理旧副本。请预留足够空间，避免原地覆盖解包。
 
 ## 运维
 
