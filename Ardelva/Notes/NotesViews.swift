@@ -634,8 +634,6 @@ struct NoteDetailView: View {
     @State private var errorText: String?
     @State private var pickingAudio = false
     @State private var importingAudio = false
-    /// 别的设备正在录：开始录音前先问（标题）
-    @State private var busyRecording: String?
     @State private var saveTask: Task<Void, Never>?
     @State private var lastSaved = ""
     @State private var reloadToken = 0
@@ -1037,10 +1035,6 @@ struct NoteDetailView: View {
         .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("好", role: .cancel) {}
         } message: { Text(errorText ?? "") }
-        .alert(busyRecording ?? "", isPresented: Binding(get: { busyRecording != nil }, set: { if !$0 { busyRecording = nil } })) {
-            Button("取消", role: .cancel) {}
-            Button("仍要开始") { startMeeting(record: true, force: true) }
-        } message: { Text("再在这里录一份，转写稿里会出现重复的内容。仍要开始录音吗？") }
         .photosPicker(isPresented: $showPhotoPicker, selection: $photoItem, matching: .images)
         .onChange(of: photoItem) { insertPhoto() }
     }
@@ -1147,8 +1141,7 @@ struct NoteDetailView: View {
 
     /// 登记成会议（建转写稿、写进属性）；record：登记后马上开始录音
     /// 登记成会议（建转写稿），然后录音或导入音频
-    /// force：别的设备正在录也开始（用户确认过）
-    private func startMeeting(record: Bool = false, audio: URL? = nil, force: Bool = false) {
+    private func startMeeting(record: Bool = false, audio: URL? = nil) {
         save()
         let tmp = audio.flatMap(MeetingBar.copyPicked)
         if audio != nil && tmp == nil { errorText = String(localized: "读不了这个文件"); return }
@@ -1161,14 +1154,6 @@ struct NoteDetailView: View {
                 let r = try await MeetingAPI.open(api, .init(notePath: path))
                 if let tmp, let audio { try await MeetingAPI.importAudio(api, r.meeting.id, file: tmp, name: audio.lastPathComponent) }
                 MeetingStore.shared.upsert(r.meeting)
-                if record && !force {
-                    // 别的设备（Mac 录音助手、网页、另一台手机）正在录：先问一下，免得同一场会录两份、转写稿重复
-                    await MeetingStore.shared.refresh()
-                    if let busy = MeetingStore.shared.recordingElsewhere(except: nil) {
-                        busyRecording = String(localized: "「\(busy.meeting.title)」正在录音（\(busy.device)）")
-                        return
-                    }
-                }
                 if record { try await MeetingRecorder.shared.start(r.meeting) }
                 await notes.sync()
             } catch { errorText = error.localizedDescription }

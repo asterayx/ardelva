@@ -73,8 +73,6 @@ export interface Meeting {
   chunks: { pending: number; done: number; failed: number; recordedMs: number };
   /// 最后一段录音结束的时间（毫秒，没录过为 null）：客户端用它判断是不是刚录过、还要不要突出「接着录」
   lastAt: number | null;
-  /// 正在录这场会议的客户端（session、设备名）
-  recording: { session: string; device: string | null }[];
   /// 导入的音频：还在切分的个数，切分失败的文件
   imports: { pending: number; failed: { name: string; error: string }[] };
 }
@@ -106,8 +104,6 @@ const AUDIO_EXT: Record<string, string> = {
 /// 不经过 ffmpeg 时识别服务能直接收的格式
 const DIRECT_TYPES = /^audio\/(mpeg|mp4|m4a|x-m4a|wav|x-wav|webm|ogg|flac)$/;
 const MAX_ATTEMPTS = 5;
-/// 开始录音后、或者最近一段录音结束后这么久之内，算这个客户端还在录（每 30 秒传一段，静音段不传）
-const LIVE_MS = 75_000;
 /// 找同一时间「对方」的话时前后多看几秒（两路各自切段，边界对不齐）
 const ECHO_PAD = 3000;
 /// 「我」这一段结束后最多等「对方」同一时间的那一段多久
@@ -150,12 +146,6 @@ export class MeetingService {
         PRIMARY KEY (meeting, session, track, seq)
       )`);
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS meeting_chunks_status ON meeting_chunks(status, next_try)");
-    // 正在录音的客户端（同一场或别的会议在别的设备上录着时，录音助手不再提醒、开始前先问一下）
-    this.d.sql.exec(`
-      CREATE TABLE IF NOT EXISTS meeting_live (
-        meeting TEXT NOT NULL, session TEXT NOT NULL, device TEXT, started INTEGER NOT NULL, stopped INTEGER,
-        PRIMARY KEY (meeting, session)
-      )`);
     this.d.sql.exec(`
       CREATE TABLE IF NOT EXISTS meeting_imports (
         id TEXT PRIMARY KEY, meeting TEXT NOT NULL, name TEXT NOT NULL, key TEXT NOT NULL, type TEXT NOT NULL, size INTEGER NOT NULL,
@@ -235,42 +225,12 @@ export class MeetingService {
       transcriptId: r.transcript_id, transcriptPath: tr && !tr.deleted ? tr.path : null,
       chunks: { pending: count("pending"), done: count("done"), failed: count("failed"), recordedMs: c.reduce((a, x) => a + x.ms, 0) },
       lastAt: last,
-      recording: this.recording(r.id),
       imports: {
         pending: this.rows<{ n: number }>("SELECT COUNT(*) AS n FROM meeting_imports WHERE meeting = ? AND status = 'pending'", r.id)[0]?.n ?? 0,
         failed: this.rows<{ name: string; error: string | null }>("SELECT name, error FROM meeting_imports WHERE meeting = ? AND status = 'failed' ORDER BY created", r.id)
           .map((x) => ({ name: x.name, error: x.error ?? "" })),
       },
     };
-  }
-
-  /// 正在录这场会议的客户端：开始录音时登记过、还没说停，而且刚开始或者最近还在传录音；
-  /// 没登记过的旧客户端按最近传上来的录音算
-  private recording(id: string, now = Date.now()): { session: string; device: string | null }[] {
-    const since = now - LIVE_MS;
-    return this.rows<{ session: string; device: string | null }>(
-      `SELECT session, device FROM meeting_live l WHERE meeting = ? AND stopped IS NULL AND (started > ?
-         OR EXISTS (SELECT 1 FROM meeting_chunks c WHERE c.meeting = l.meeting AND c.session = l.session AND c.at + c.duration > ?))
-       UNION
-       SELECT DISTINCT session, NULL FROM meeting_chunks c WHERE meeting = ? AND session NOT LIKE 'imp-%' AND at + duration > ?
-         AND NOT EXISTS (SELECT 1 FROM meeting_live l WHERE l.meeting = c.meeting AND l.session = c.session)`,
-      id, since, since, id, since);
-  }
-
-  /// 客户端开始 / 停止录音时登记
-  setLive(id: string, session: string, on: boolean, device: string | null) {
-    const r = this.row(id.toUpperCase());
-    if (!r) throw new MeetingError("会议不存在", 404);
-    if (!/^[\w-]{1,64}$/.test(session)) throw new MeetingError("session 不合法");
-    if (on) {
-      this.d.sql.exec(`INSERT INTO meeting_live (meeting, session, device, started, stopped) VALUES (?, ?, ?, ?, NULL)
-        ON CONFLICT (meeting, session) DO UPDATE SET device = excluded.device, started = excluded.started, stopped = NULL`, r.id, session, device, Date.now());
-    } else {
-      this.d.sql.exec(`INSERT INTO meeting_live (meeting, session, device, started, stopped) VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT (meeting, session) DO UPDATE SET stopped = excluded.stopped`, r.id, session, device, Date.now(), Date.now());
-    }
-    // 旧的登记（一天前开始的）删掉
-    this.d.sql.exec("DELETE FROM meeting_live WHERE started < ?", Date.now() - DAY);
   }
 
   list(): Meeting[] {
@@ -731,12 +691,6 @@ export class MeetingService {
         defer(this.pump());
         this.d.wakeAt(Date.now() + 60_000); // 万一这次没跑完（对象被回收），alarm 接着跑
         return json(res);
-      }
-      if (act === "live" && m === "POST") {
-        const b = await req.json<{ session?: string; recording?: boolean; device?: string }>();
-        const label = typeof b.device === "string" && b.device.trim() ? b.device.trim().slice(0, 40) : device;
-        this.setLive(id, b.session ?? "", b.recording !== false, label);
-        return json({ ok: true });
       }
       if (act === "audio" && m === "POST") {
         // 导入音频文件：请求体是文件本身，?name=文件名。大文件直接流进 R2，不在内存里整个放一份

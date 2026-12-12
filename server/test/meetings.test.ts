@@ -209,28 +209,6 @@ test("去掉回声：先转写同一时间的「对方」；对方那一段还�
     ["对方 我们下周三上线新版本，测试那边已经过了。", "我 我准备一下监控。"]);
 });
 
-test("正在录音的客户端：开始时登记，说停了或者太久没传录音就不算；旧客户端按最近的录音算", async () => {
-  const { m } = setup();
-  const { meeting } = await m.open({ title: "会", start: T0 }, null);
-  const now = Date.now();
-  assert.deepEqual(m.get(meeting.id).recording, []);
-  m.setLive(meeting.id, "web1", true, "Chrome · Mac");
-  assert.deepEqual(m.get(meeting.id).recording, [{ session: "web1", device: "Chrome · Mac" }]);
-  // 还在传录音：一直算
-  const sql = (m as unknown as { d: MeetingDeps }).d.sql;
-  sql.exec("UPDATE meeting_live SET started = ?", now - 10 * 60_000);
-  assert.deepEqual(m.get(meeting.id).recording, []);
-  await m.addChunk(meeting.id, { session: "web1", track: "me", seq: 0, at: now - 30_000, start: now - 600_000, duration: 30_000 }, enc.encode("x"), "audio/webm");
-  assert.deepEqual(m.get(meeting.id).recording.map((x) => x.session), ["web1"]);
-  // 说停了：后面补传的录音也不算
-  m.setLive(meeting.id, "web1", false, "Chrome · Mac");
-  assert.deepEqual(m.get(meeting.id).recording, []);
-  // 没登记过的旧客户端：按最近传的录音
-  await m.addChunk(meeting.id, { session: "old", track: "room", seq: 0, at: now - 20_000, start: now - 20_000, duration: 20_000 }, enc.encode("x"), "audio/mp4");
-  assert.deepEqual(m.get(meeting.id).recording, [{ session: "old", device: null }]);
-  assert.throws(() => m.setLive(meeting.id, "bad session!", true, null), /session/);
-});
-
 test("转写失败：退避重试，五次后在转写稿里留一行", async () => {
   let fail = true;
   const { m, notes, calls } = setup({ transcribe: async () => { if (fail) throw new Error("服务挂了"); return "好了"; } });

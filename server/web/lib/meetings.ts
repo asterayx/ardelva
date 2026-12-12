@@ -19,8 +19,6 @@ export interface Meeting {
   chunks: { pending: number; done: number; failed: number; recordedMs: number };
   /// 最后一段录音结束的时间（毫秒）
   lastAt?: number | null;
-  /// 正在录这场会议的客户端（旧服务器没有）
-  recording?: { session: string; device: string | null }[];
   /// 导入的音频：还在切分的个数、切分失败的文件
   imports?: { pending: number; failed: { name: string; error: string }[] };
 }
@@ -60,13 +58,6 @@ export const MeetingsAPI = {
   importAudio: (id: string, file: File, onProgress?: (loaded: number, total: number) => void) =>
     upload<{ id: string; status: string }>(`/meetings/${id}/audio?${qs({ name: file.name })}`, file, onProgress),
   clearAudioErrors: (id: string) => api("DELETE", `/meetings/${id}/audio`),
-  /// 开始 / 停止录音时登记（别的设备就知道这边在录；旧服务器没有这个接口，失败不管）
-  live: (id: string, session: string, recording: boolean) => api("POST", `/meetings/${id}/live`, { session, recording, device: t("网页版") }).catch(() => undefined),
-  /// 别的客户端正在录的会议（开始录音前提示，免得同一场会录两份）
-  recordingElsewhere: async (exceptSession?: string) => {
-    const list = await MeetingsAPI.list().catch(() => [] as Meeting[]);
-    return list.flatMap((m) => (m.recording ?? []).filter((r) => r.session !== exceptSession).map((r) => ({ meeting: m, device: r.device })));
-  },
   /// 整理在服务器后台做（断开了也会做完）：最近一次的状态和结果
   enhanceState: (id: string) => api<{ status: "none" | "running" | "done" | "failed"; result?: { content: string }; error?: string }>("GET", `/meetings/${id}/enhance`),
   clearEnhance: (id: string) => api("DELETE", `/meetings/${id}/enhance`).catch(() => undefined),
@@ -166,7 +157,6 @@ let tracks: TrackRecorder[] = [];
 let session = "";
 let sessionStart = 0;
 let meter: { ctx: AudioContext; raf: number } | null = null;
-let liveTimer: ReturnType<typeof setInterval> | null = null;
 const queue: Pending[] = [];
 let pumping = false;
 
@@ -224,19 +214,11 @@ export const useRecorder = create<RecorderState>((set, get) => ({
     mic.getAudioTracks()[0]?.addEventListener("ended", () => { void get().stop(); set({ error: t("麦克风断开了，录音已停止") }); });
     startMeter(mic, (level) => set({ level }));
     set({ meetingId: m.id, title: m.title, startedAt: sessionStart, mixed: !!sys, level: 0, error: warning });
-    // 告诉别的设备这边在录（静音时不传录音，所以每 30 秒再说一次）
-    void MeetingsAPI.live(m.id, session, true);
-    const liveSession = session;
-    liveTimer = setInterval(() => void MeetingsAPI.live(m.id, liveSession, true), 30_000);
     window.addEventListener("beforeunload", warnUnload);
   },
 
   stop: async () => {
-    const id = get().meetingId;
-    if (!id) return;
-    if (liveTimer) clearInterval(liveTimer);
-    liveTimer = null;
-    void MeetingsAPI.live(id, session, false);
+    if (!get().meetingId) return;
     const t = tracks;
     tracks = [];
     await Promise.all(t.map((x) => x.stop()));

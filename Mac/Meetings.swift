@@ -16,9 +16,6 @@ struct Meeting: Codable, Identifiable, Hashable {
     var chunks: Chunks
     /// 最后一段录音结束的时间（毫秒；没录过或旧服务器为 nil）
     var lastAt: Double?
-    /// 正在录这场会议的客户端（旧服务器没有）
-    struct Live: Codable, Hashable { var session: String; var device: String? }
-    var recording: [Live]?
 
     /// 最后一次录音（没录过时用会议开始时间）
     var lastActivity: Date? {
@@ -137,24 +134,6 @@ final class MeetingStore {
         let m = try await api.post("/meetings", input, as: Opened.self).meeting
         if let i = meetings.firstIndex(where: { $0.id == m.id }) { meetings[i] = m } else { meetings.insert(m, at: 0) }
         return m
-    }
-
-    /// 别的客户端（网页、手机、Mac 上的 App）正在录的会议和录音端；不算这个录音助手自己这次的录音
-    func recordingElsewhere(except session: String?) -> (meeting: Meeting, device: String)? {
-        for m in meetings {
-            if let r = m.recording?.first(where: { $0.session != session }) {
-                return (m, r.device ?? String(localized: "另一台设备"))
-            }
-        }
-        return nil
-    }
-
-    /// 开始 / 停止录音时登记，别的设备就知道这边在录（旧服务器没有这个接口，失败不管）
-    func setLive(_ meetingID: String, session: String, recording: Bool) async {
-        guard let api = Account.shared.api else { return }
-        struct Body: Encodable { var session: String; var recording: Bool; var device: String }
-        struct OK: Decodable {}
-        _ = try? await api.post("/meetings/\(meetingID)/live", Body(session: session, recording: recording, device: String(localized: "Ardelva 录音助手")), as: OK.self)
     }
 
     /// 最近几场（继续录、打开笔记）
