@@ -360,6 +360,41 @@ await test("编辑器：听写的实时识别开头说认 partial；partial 按�
   await e.close();
 });
 
+await test("编辑器：说完一句（停顿）且说了一半时间以上就写正文，写进去的那几句（按 commit 数）不再显示成灰字", async () => {
+  const { e, open, speak, gray } = await startDictation({ refreshMs: 4000 });
+  await e.call("speechSocket", open.id, "open");
+  await e.call("speechSocket", open.id, "message", JSON.stringify({ type: "ready", mode: "rolling" }));
+  const part = (sentence, text) => e.call("speechSocket", open.id, "message", JSON.stringify({ type: "partial", sentence, text }));
+  await speak(5);
+  await part(0, "第一句");
+  await waitFor(async () => (await gray()) === "第一句", "partial 没有显示成灰字");
+  await speak(20);
+  const quietAt = e.messages.length;
+  await speak(8, false); // 停顿：一句说完
+  await e.wait("speechSend", (m) => m.id === open.id && m.text === JSON.stringify({ type: "commit" }), { from: quietAt });
+  await part(0, "第一句。");
+  // 说了 2 秒（一半时间）以上又刚说完一句：不等 4 秒，写到这句结尾
+  await waitFor(async () => /^开头。第\d+段结尾/.test(await e.call("cmd", "text")), "说完一句没有写正文");
+  await waitFor(async () => (await gray()) === "", "写进正文的那句还显示成灰字");
+  await speak(3);
+  await part(1, "第二句");
+  await waitFor(async () => (await gray()) === "第二句", "下一句的灰字没有显示");
+  assert.deepEqual(e.errors, []);
+  await e.close();
+});
+
+await test("编辑器：一直没停顿，到了时间照样写正文，同时让实时接口在这里结束一句", async () => {
+  const { e, open, speak } = await startDictation({ refreshMs: 3000 });
+  await e.call("speechSocket", open.id, "open");
+  await e.call("speechSocket", open.id, "message", JSON.stringify({ type: "ready", mode: "rolling" }));
+  const from = e.messages.length;
+  await speak(40); // 一直在说
+  assert.match(await e.call("cmd", "text"), /^开头。第\d+段/, "到时间没有写正文");
+  assert.ok(e.messages.slice(from).some((m) => m.type === "speechSend" && m.text === JSON.stringify({ type: "commit" })), "没有让实时接口结束一句");
+  assert.deepEqual(e.errors, []);
+  await e.close();
+});
+
 await test("编辑器：听写期间改过正文，停止时不整段替换，只接上没写进去的", async () => {
   const { e, tidied, open, speak } = await startDictation();
   await e.call("speechSocket", open.id, "close");

@@ -5,8 +5,9 @@
 //   客户端发 session.update（model、language、prompt，打过补丁的还认 chunk_duration_ms）→ input_audio_buffer.commit（开始）→ 一路 input_audio_buffer.append
 //   （base64 的 16 kHz 单声道 PCM16）→ 说完发 input_audio_buffer.commit {"final":true}；
 //   服务端回 transcription.delta（追加的文字，不回改）、transcription.done（全文）、error。
-//   识别服务的增强版（session.update 带 transcription_mode:"rolling"，见 SPEECH_REALTIME_MODE）回 session.updated 确认，
-//   之后发 transcription.partial {revision, text}：这一句到目前为止的全文，会回头改字、改标点，revision 只增不减、每句从头算。
+//   识别服务的增强版（session.update 带 transcription_mode:"rolling"，默认就请，见 SPEECH_REALTIME_MODE）回 session.updated 确认，
+//   确认了才送声音；没确认（报错、3 秒超时、断开）就重连、不带这个字段照旧版来，6 小时内不再请。
+//   rolling 模式发 transcription.partial {revision, text}：这一句到目前为止的全文，会回头改字、改标点，revision 只增不减、每句从头算。
 //   一个连接里可以一句接一句：上一句 commit final、等到 transcription.done 后再 commit 开始下一句。
 //   浏览器的说话检测（web/lib/vad.ts）判断一句说完（静音 500 ms）时发 {"type":"commit"}，这里就换句：
 //   马上 commit final 让识别服务把这一句识别完（不用等攒够一个分块），下一句等再有声音时才开始；
@@ -18,7 +19,8 @@
 //   浏览器 → 服务器：二进制帧 = 16 kHz 单声道 PCM16（小端），文字帧 {"type":"commit"} = 这一句说完了（接着可能还有下一句），
 //   {"type":"end"} = 整个听写说完了；
 //   浏览器开头可以发 {"type":"hello","partial":true}：认 partial，服务器就改发 {"type":"partial","sentence","text"}
-//   （第 sentence 句现在的全文，覆盖显示；句子从 0 数），不再发 delta；没说的（旧版）照旧收 delta。
+//   （第 sentence 句现在的全文，覆盖显示；句子从 0 数，第 n 句就是浏览器第 n 个 commit 之前说的，
+//   握手期间、换句时收到的 commit 按顺序排着，一个不丢），不再发 delta；没说的（旧版）照旧收 delta。
 //   服务器 → 浏览器：{"type":"ready","chunkMs"?,"mode"?}、{"type":"delta","text"}、{"type":"done","text"}、{"type":"error","message"}，
 //   以及 {"type":"unavailable","reason"}：这个识别服务没有实时接口（只能整段识别），浏览器改用整段识别。
 //
@@ -90,6 +92,10 @@ export function speechMaxUtteranceBytes(raw: string | undefined): number | undef
 const HANDSHAKE_MS = 8000;
 /// 发完 session.update 后等一下，看模型名、语言有没有被拒绝（vLLM 接受时不回消息）
 const SETTLE_MS = 400;
+/// 请识别服务用 rolling 模式后等它确认（session.updated）
+const CONFIRM_MS = 3000;
+/// 识别服务不认 rolling 模式：这么久之内直接照旧版连
+const ENHANCED_RETRY_MS = 6 * 3600_000;
 /// 说完后等 transcription.done
 const FINISH_MS = 30_000;
 /// 握手期间先存着的声音（16 kHz × 2 字节 × 30 秒）
@@ -101,6 +107,10 @@ const UNAVAILABLE_TTL = 10 * 60_000;
 
 /// 识别服务 → 到什么时候之前不再试、上次为什么不行（之后的回答里带上原因，方便排查）
 const unavailableUntil = new Map<string, { until: number; reason: string }>();
+/// 识别服务 → 到什么时候之前不再请它用 rolling 模式（上次没确认）
+const enhancedUnsupported = new Map<string, number>();
+/// 排在声音中间的浏览器的 commit
+const COMMIT = "commit" as const;
 
 /// Qwen3-ASR 每段输出前面是「language Chinese<asr_text>」（没指定语言时；静音段是「language None<asr_text>」）。
 /// vLLM 的整段接口会去掉，实时接口原样发出来，这里去掉；标记可能被拆在两次 delta 里，可能是标记开头的尾巴先留着
@@ -217,10 +227,13 @@ export function stripTags(text: string, final: boolean): string {
   return s;
 }
 
-/// 读 SPEECH_REALTIME_MODE：请识别服务用的识别模式（rolling），没设置不发
+/// 读 SPEECH_REALTIME_MODE：请识别服务用的识别模式。没设置是 rolling（识别服务不认会自动退回旧版，这一阵不再试）；
+/// delta / off / 0 是不请（照旧版连，不发 transcription_mode）
 export function speechRealtimeMode(raw: string | undefined): string | undefined {
-  const m = raw?.trim().toLowerCase();
-  return m && /^[a-z_]+$/.test(m) ? m : undefined;
+  const m = (raw ?? "").trim().toLowerCase();
+  if (!m) return "rolling";
+  if (m === "delta" || m === "off" || m === "0" || m === "false") return undefined;
+  return /^[a-z_]+$/.test(m) ? m : "rolling";
 }
 
 export class TagFilter {
@@ -247,7 +260,7 @@ export class TagFilter {
 }
 
 /// 测试用
-export function resetStreamCache() { unavailableUntil.clear(); }
+export function resetStreamCache() { unavailableUntil.clear(); enhancedUnsupported.clear(); }
 
 function base64(bytes: Uint8Array): string {
   let s = "";
@@ -263,10 +276,11 @@ function bytesOf(data: unknown): Uint8Array | null {
 
 /// 转发一次听写。client 是已经 accept 的浏览器连接
 export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Date.now()): void {
-  type Phase = "connecting" | "settling" | "streaming" | "finishing" | "closed";
+  type Phase = "connecting" | "confirming" | "settling" | "streaming" | "finishing" | "closed";
   let phase: Phase = "connecting";
   let upstream: SocketLike | null = null;
-  let pending: Uint8Array[] = [];
+  /// 还不能送上去的声音和浏览器的 commit（握手期间、换段时），按顺序
+  let pending: (Uint8Array | typeof COMMIT)[] = [];
   let pendingBytes = 0;
   let ended = false;
   const filter = new TagFilter();
@@ -302,15 +316,18 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
   /// 识别服务发 transcription.partial（rolling 模式：这一句的最新全文，会回头改字、改标点）；revision 只增不减，每句从头算
   let rolling = false;
   let revision = 0;
-  /// 第几句、这一句现在的文字、旧版浏览器已经收到的这一句的文字、说完了的句子
+  /// 句子按浏览器的 commit 数：第几句、这一句里前面几段（送满一句最长、换了段的）的文字、这一段的文字、
+  /// 发给浏览器的这一句的文字、旧版浏览器已经收到的这一句的文字、说完了的句子
   let sentence = 0;
-  let cur = "";
+  let base = "";
+  let utt = "";
+  let shown = "";
   let curSent = "";
   const sentences: string[] = [];
   /// 这一句的文字变了
-  const showSentence = (text: string) => {
-    if (text === cur && (partialClient || text === curSent)) return;
-    cur = text;
+  const display = (text: string) => {
+    if (text === shown && (partialClient || text === curSent)) return;
+    shown = text;
     if (partialClient) { sentText = true; sendClient({ type: "partial", sentence, text }); return; }
     // 旧版浏览器只能追加：接着前面的才发，改了前面的字就等它再接上（灰字而已，正文另外识别）
     if (text.length > curSent.length && text.startsWith(curSent)) {
@@ -319,22 +336,29 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
       curSent = text;
     }
   };
+  const showUtt = (text: string) => { utt = text; display(base + text); };
   /// 逐字追加的识别服务来了新字（先去掉语言标记、分块处的毛病，再按纠错替换）
-  const appendText = (out: string) => { if (out) showSentence(cur + out); };
+  const appendText = (out: string) => { if (out) showUtt(utt + out); };
   /// rolling 模式的全文：去掉语言标记，按纠错替换
   const cleanFull = (text: string, final: boolean) => fixer.fix(stripTags(text, final));
-  /// 一句结束。text：识别服务给的这一句的最终文字（rolling 模式）
-  const closeSentence = (text?: unknown) => {
-    if (rolling) { if (typeof text === "string") showSentence(cleanFull(text, true)); }
+  /// 识别服务这一段结束（done）。text：这一段的最终文字（rolling 模式）；sentenceEnds：是浏览器说的一句说完（不是送满了换段）
+  const closeUtterance = (text: unknown, sentenceEnds: boolean) => {
+    if (rolling) { if (typeof text === "string") showUtt(cleanFull(text, true)); }
     else appendText(fixer.push(seam.push(filter.flush()) + seam.end()) + fixer.flush());
-    sentences.push(cur);
-    sentence++;
-    cur = "";
-    curSent = "";
+    base += utt;
+    utt = "";
     revision = 0;
+    if (sentenceEnds) nextSentence();
+  };
+  const nextSentence = () => {
+    sentences.push(base);
+    sentence++;
+    base = "";
+    shown = "";
+    curSent = "";
   };
   const done = (text?: unknown) => {
-    closeSentence(text);
+    closeUtterance(text, true);
     close({ type: "done", text: sentences.join("").trim() });
   };
 
@@ -343,37 +367,51 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
   let chunkMs: number | undefined;
   /// 识别服务确认接受的识别模式（session.updated）
   let acceptedMode: string | undefined;
-  /// 这一句已经送了多少；正在换句（等上一句的 done）；有一句开着（发过开始的 commit、还没 commit final）
+  /// 这一段已经送了多少；正在换段（等上一段的 done）；有一段开着（发过开始的 commit、还没 commit final）；
+  /// 正在结束的这一段是不是一句说完
   let sentBytes = 0;
   let switching = false;
   let open = false;
-  /// 结束这一句（送满了，或者浏览器说这一句说完了），等 done 再开始下一句
-  const endUtterance = () => {
+  let closingSentence = false;
+  /// 结束这一段（送满了，或者浏览器说这一句说完了），等 done 再开始下一段
+  const endUtterance = (sentenceEnds: boolean) => {
     switching = true;
     open = false;
+    closingSentence = sentenceEnds;
     sendUp({ type: "input_audio_buffer.commit", final: true });
     arm(FINISH_MS, () => fail("timeout"));
   };
   const appendUp = (bytes: Uint8Array) => {
     if (!bytes.byteLength) return;
-    if (switching) { pending.push(bytes.slice()); return; }
+    if (switching || phase !== "streaming") { pending.push(bytes.slice()); return; }
     if (!open) { sendUp({ type: "input_audio_buffer.commit" }); open = true; }
     sendUp({ type: "input_audio_buffer.append", audio: base64(bytes) });
     sentBytes += bytes.byteLength;
-    if (sentBytes >= utteranceBytes && !ended) endUtterance();
+    if (sentBytes >= utteranceBytes && !ended) endUtterance(false);
   };
-  /// 上一句的 done 到了：把这期间存着的声音送上去（有的话就开始下一句）
+  /// 浏览器说一句说完了：马上让识别服务把这一句识别完。正在握手、正在换段时按顺序排着，轮到了再结束
+  /// （句子的序号和浏览器发的 commit 一一对应，浏览器据此知道哪几句已经写成正文）
+  const clientCommit = () => {
+    if (switching || phase !== "streaming") { pending.push(COMMIT); return; }
+    if (open) endUtterance(true);
+    else { closeUtterance(undefined, false); nextSentence(); }
+  };
+  /// 把排着的声音和 commit 按顺序送上去（又开始换段时剩下的接着排）
+  const replay = () => {
+    const waiting = pending;
+    pending = [];
+    for (const p of waiting) { if (p === COMMIT) clientCommit(); else appendUp(p); }
+    if (ended && !switching) finishUp();
+  };
+  /// 上一段的 done 到了
   const nextUtterance = () => {
     switching = false;
     sentBytes = 0;
     if (timer != null) deps.clearTimeout(timer);
     timer = null;
-    const waiting = pending;
-    pending = [];
-    for (const p of waiting) appendUp(p);
-    if (ended && !switching) finishUp();
+    replay();
   };
-  /// 整个说完：开着的这一句 commit final 等 done；没有开着的句子就直接结束
+  /// 整个说完：开着的这一段 commit final 等 done；没有开着的就直接结束
   const finishUp = () => {
     if (!open) { done(); return; }
     phase = "finishing";
@@ -402,11 +440,10 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
     if (msg?.type === "hello") { if (!sentText) partialClient = msg.partial === true; return; }
     if (msg?.type === "end" && !ended) {
       ended = true;
-      // 正在换句时等上一句的 done 再收尾（nextUtterance）
+      // 正在换段时等上一段的 done 再收尾（nextUtterance）
       if (phase === "streaming" && !switching) finishUp();
     }
-    // 一句说完（浏览器的说话检测）：马上让识别服务把这一句识别完。还在握手时就不管（声音存着，接着送就是）
-    if (msg?.type === "commit" && !ended && phase === "streaming" && open && !switching) endUtterance();
+    if (msg?.type === "commit" && !ended) clientCommit();
   };
   // 二进制帧有时是 Blob（经过开发服务器的代理时）：要异步读，所以按顺序排队处理，免得 end 跑到声音前面
   let queue: Promise<void> = Promise.resolve();
@@ -434,6 +471,24 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
     fixer = new FixFilter(t.fixes ?? []);
     const cached = unavailableUntil.get(key);
     if (cached && cached.until > now()) { close({ type: "unavailable", reason: `cached: ${cached.reason}` }); return; }
+    const plain = enhancedUnsupported.get(key);
+    await connectUp(t, !!deps.mode && !(plain && plain > now()));
+  })();
+
+  const ready = () => {
+    if (phase !== "settling" && phase !== "confirming") return;
+    phase = "streaming";
+    if (timer != null) deps.clearTimeout(timer);
+    timer = null;
+    // 带上请识别服务多久出一段、它确认的识别模式，App 的调试日志里看得到
+    sendClient({ type: "ready", ...(chunkMs ? { chunkMs } : {}), ...(acceptedMode ? { mode: acceptedMode } : {}) });
+    replay();
+  };
+
+  /// 连识别服务。enhanced：请它用 rolling 模式（session.update 带 transcription_mode），要等它回 session.updated 确认才送声音；
+  /// 确认失败（报错、超时、断开）就记下来（这一阵不再试），重连、照旧版（不带这个字段）来
+  async function connectUp(t: StreamTarget, enhanced: boolean): Promise<void> {
+    phase = "connecting";
     arm(HANDSHAKE_MS, () => unavailable("timeout"));
     let r: Awaited<ReturnType<StreamDeps["connect"]>>;
     try {
@@ -443,37 +498,49 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
     }
     if ((phase as Phase) === "closed") { if ("ws" in r) try { r.ws.close(1000); } catch { /* 忽略 */ } return; }
     if ("error" in r) { unavailable(r.error); return; }
-    upstream = r.ws;
-
-    const ready = () => {
-      if (phase !== "settling") return;
-      phase = "streaming";
-      if (timer != null) deps.clearTimeout(timer);
-      timer = null;
-      // 带上请识别服务多久出一段，App 的调试日志里看得到
-      sendClient({ type: "ready", ...(chunkMs ? { chunkMs } : {}), ...(acceptedMode ? { mode: acceptedMode } : {}) });
-      const waiting = pending;
-      pending = [];
-      for (const p of waiting) appendUp(p);
-      if (ended && !switching) finishUp();
+    const ws = r.ws;
+    upstream = ws;
+    const plainAgain = (why: string) => {
+      if (upstream !== ws) return;
+      enhancedUnsupported.set(key, now() + ENHANCED_RETRY_MS);
+      upstream = null;
+      try { ws.close(1000); } catch { /* 忽略 */ }
+      void connectUp(t, false).catch(() => fail(why));
     };
 
-    upstream.addEventListener("message", (e) => {
-      if (phase === "closed") return;
+    ws.addEventListener("message", (e) => {
+      if (phase === "closed" || upstream !== ws) return;
       let msg: any;
       try { msg = JSON.parse(String(e.data)); } catch { return; }
       const type = msg?.type;
       if (phase === "connecting") {
         // vLLM：{"type":"session.created","id":…}；OpenAI Realtime 也叫 session.created，但带 session 对象、协议不同
         if (type !== "session.created" || msg.session !== undefined) { unavailable(String(type ?? "unknown")); return; }
-        phase = "settling";
         // chunk_duration_ms：多久出一段灰字。没打这个补丁的 vLLM 不认识这个字段，会忽略它
-        // transcription_mode：请识别服务用 rolling 模式（发可以回改的 transcription.partial），见 SPEECH_REALTIME_MODE
-        sendUp({ type: "session.update", model: t.model, ...(t.language ? { language: t.language } : {}), ...(t.prompt ? { prompt: t.prompt } : {}), ...(chunkMs ? { chunk_duration_ms: chunkMs } : {}),
-          ...(deps.mode ? { transcription_mode: deps.mode } : {}) });
+        const update = { type: "session.update", model: t.model, ...(t.language ? { language: t.language } : {}), ...(t.prompt ? { prompt: t.prompt } : {}), ...(chunkMs ? { chunk_duration_ms: chunkMs } : {}) };
+        if (enhanced) {
+          // transcription_mode：请识别服务用 rolling 模式（发可以回改的 transcription.partial），见 SPEECH_REALTIME_MODE
+          phase = "confirming";
+          sendUp({ ...update, transcription_mode: deps.mode });
+          arm(CONFIRM_MS, () => plainAgain("timeout"));
+          return;
+        }
+        phase = "settling";
+        sendUp(update);
         sendUp({ type: "input_audio_buffer.commit" });
         open = true;
         arm(SETTLE_MS, ready);
+        return;
+      }
+      if (phase === "confirming") {
+        if (type === "session.updated") {
+          const m = msg.transcription_mode ?? msg.session?.transcription_mode;
+          if (typeof m === "string") acceptedMode = m;
+          rolling = acceptedMode === "rolling";
+          ready();
+        } else if (type === "error") {
+          plainAgain(String(msg.error?.message ?? msg.error ?? msg.message ?? "error"));
+        }
         return;
       }
       if (type === "error") {
@@ -483,20 +550,13 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
         else fail(message);
         return;
       }
-      // 识别服务确认了设置（新版才有）：记下它接受的识别模式，带在 ready 里
-      if (type === "session.updated") {
-        const m = msg.transcription_mode ?? msg.session?.transcription_mode;
-        if (typeof m === "string") acceptedMode = m;
-        if (acceptedMode === "rolling") rolling = true;
-        ready();
-        return;
-      }
+      if (type === "session.updated") return;
       if (type === "transcription.partial" && typeof msg.text === "string") {
         ready();
         rolling = true;
         const r = Number(msg.revision);
         if (Number.isFinite(r)) { if (r <= revision) return; revision = r; }
-        showSentence(cleanFull(msg.text, false));
+        showUtt(cleanFull(msg.text, false));
         return;
       }
       if (type === "transcription.delta" && typeof msg.delta === "string" && msg.delta) {
@@ -508,20 +568,24 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
       if (type === "transcription.done") {
         ready();
         if (switching) {
-          // 一句结束（整个结束时 done() 里结束最后一句）
-          closeSentence(msg.text);
+          // 一段结束（整个结束时 done() 里结束最后一段）
+          closeUtterance(msg.text, closingSentence);
           nextUtterance();
         } else done(msg.text);
       }
     });
-    upstream.addEventListener("close", () => {
-      if (phase === "connecting" || phase === "settling") unavailable("closed");
+    ws.addEventListener("close", () => {
+      if (upstream !== ws) return;
+      if (phase === "confirming") plainAgain("closed");
+      else if (phase === "connecting" || phase === "settling") unavailable("closed");
       else if (phase === "finishing") done();
       else fail("closed");
     });
-    upstream.addEventListener("error", () => {
-      if (phase === "connecting" || phase === "settling") unavailable("error");
+    ws.addEventListener("error", () => {
+      if (upstream !== ws) return;
+      if (phase === "confirming") plainAgain("error");
+      else if (phase === "connecting" || phase === "settling") unavailable("error");
       else fail("error");
     });
-  })();
+  }
 }

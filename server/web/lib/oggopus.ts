@@ -1,10 +1,11 @@
-// 把 16 kHz 单声道 PCM16 编成 Ogg Opus（audio/ogg）：听写的正文识别用，比 WAV 小十几倍。
-// 识别服务在公网上收 WAV 很慢（28 秒的声音约 900 KB，识别要 28 秒），收 Ogg Opus（24 kbps，约 90 KB）只要 5 秒左右。
+// 把 16 kHz 单声道 PCM16 编成 Ogg Opus（audio/ogg）：听写的正文识别用，比 WAV 小近十倍。
+// 识别服务在公网上收 WAV 很慢（28 秒的声音约 900 KB，识别要 28 秒），收 Ogg Opus（32 kbps，约 110 KB）只要 5 秒左右。
 // 编码用浏览器自带的 WebCodecs AudioEncoder（Chrome、Edge、Firefox、Safari 26 / iOS 26 起）；
 // 不支持的（旧系统的 App 内置网页等）返回 null，调用的地方照旧送 WAV。
 // Ogg 封装按 RFC 7845：第一页 OpusHead、第二页 OpusTags，之后每页放约 1 秒的 Opus 包；granule 按 48 kHz 计。
 
-const BITRATE = 24_000;
+/// 正文识别用 32 kbps（识别服务建议正文 32–48 kbps，比实时识别的 24 kbps 高，先保证识别得准）
+const BITRATE = 32_000;
 /// Opus 每帧 20 ms
 const FRAME_US = 20_000;
 /// 解码时开头要丢掉的样本数（48 kHz）：libopus 编码器的预读

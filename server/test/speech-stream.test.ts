@@ -426,10 +426,113 @@ test("实时识别：认 partial 的浏览器遇到只会追加的识别服务�
 });
 
 test("实时识别：SPEECH_REALTIME_MODE、去掉语言标记", () => {
-  assert.equal(speechRealtimeMode(undefined), undefined);
+  assert.equal(speechRealtimeMode(undefined), "rolling");
+  assert.equal(speechRealtimeMode(""), "rolling");
   assert.equal(speechRealtimeMode(" Rolling "), "rolling");
-  assert.equal(speechRealtimeMode("x;y"), undefined);
+  assert.equal(speechRealtimeMode("delta"), undefined);
+  assert.equal(speechRealtimeMode("off"), undefined);
   assert.equal(stripTags("language Chinese<asr_text>你好language English<asr_text>hi", true), "你好hi");
   assert.equal(stripTags("你好language Chi", false), "你好");
   assert.equal(stripTags("你好language Chi", true), "你好language Chi");
+});
+
+/// 每次连接给一个新的假识别服务
+function multiSetup(mode?: string) {
+  resetStreamCache();
+  const client = new FakeSocket();
+  const ups: FakeSocket[] = [];
+  const timers: { fn: () => void; ms: number; done: boolean }[] = [];
+  const deps: StreamDeps = {
+    target: async () => target,
+    connect: async () => { const u = new FakeSocket(); ups.push(u); return { ws: u }; },
+    setTimeout: (fn, ms) => { const t = { fn, ms, done: false }; timers.push(t); return t; },
+    clearTimeout: (h) => { (h as { done: boolean }).done = true; },
+    mode,
+  };
+  const start = () => relaySpeech(client, deps);
+  const runTimers = () => { for (const t of timers.splice(0)) if (!t.done) { t.done = true; t.fn(); } };
+  return { client, ups, runTimers, start, deps };
+}
+
+test("实时识别 rolling：识别服务没确认（超时）就重连、照旧版来，之后一阵子直接照旧版连", async () => {
+  const m = multiSetup("rolling");
+  m.start();
+  m.client.fire("message", { data: new Uint8Array([1, 0]) });
+  await tick();
+  m.ups[0].msg({ type: "session.created", id: "s" });
+  assert.equal(m.ups[0].json()[0].transcription_mode, "rolling");
+  assert.equal(m.ups[0].json().length, 1, "确认前不送声音");
+  m.runTimers(); // 等确认超时
+  await tick();
+  assert.ok(m.ups[0].closed);
+  m.ups[1].msg({ type: "session.created", id: "s2" });
+  assert.equal(m.ups[1].json()[0].transcription_mode, undefined, "重连时不带 transcription_mode");
+  m.runTimers(); // 没被拒绝：开始
+  assert.deepEqual(m.ups[1].json().slice(1), [
+    { type: "input_audio_buffer.commit" },
+    { type: "input_audio_buffer.append", audio: Buffer.from([1, 0]).toString("base64") },
+  ], "之前的声音一点不丢");
+  assert.deepEqual(m.client.json(), [{ type: "ready" }]);
+  // 下一次听写：直接照旧版连
+  const c2 = new FakeSocket();
+  relaySpeech(c2, m.deps);
+  await tick();
+  m.ups[2].msg({ type: "session.created", id: "s3" });
+  assert.equal(m.ups[2].json()[0].transcription_mode, undefined);
+});
+
+test("实时识别 rolling：确认时报错也重连照旧版", async () => {
+  const m = multiSetup("rolling");
+  m.start();
+  await tick();
+  m.ups[0].msg({ type: "session.created", id: "s" });
+  m.ups[0].msg({ type: "error", error: "unknown field transcription_mode" });
+  await tick();
+  assert.equal(m.ups.length, 2);
+  assert.ok(!m.client.closed);
+});
+
+test("实时识别：握手期间、换句时浏览器的 commit 按顺序排着，句子序号和浏览器发的 commit 一一对应", async () => {
+  const m = multiSetup("rolling");
+  m.start();
+  m.client.msg({ type: "hello", partial: true });
+  const audio = async (b: number) => { m.client.fire("message", { data: new Uint8Array([b, 0]) }); await tick(); };
+  await audio(1);
+  m.client.msg({ type: "commit" }); // 第 0 句说完（还在握手）
+  await audio(2);
+  m.client.msg({ type: "commit" }); // 第 1 句说完
+  await audio(3);
+  await tick();
+  const up = m.ups[0];
+  up.msg({ type: "session.created", id: "s" });
+  up.msg({ type: "session.updated", transcription_mode: "rolling" });
+  const b64 = (b: number) => Buffer.from([b, 0]).toString("base64");
+  // 第 0 句送完就结束，等 done 时后面的排着
+  assert.deepEqual(up.json().slice(1), [
+    { type: "input_audio_buffer.commit" },
+    { type: "input_audio_buffer.append", audio: b64(1) },
+    { type: "input_audio_buffer.commit", final: true },
+  ]);
+  up.msg({ type: "transcription.partial", revision: 1, text: "第一句。" });
+  up.msg({ type: "transcription.done", text: "第一句。" });
+  assert.deepEqual(up.json().slice(4), [
+    { type: "input_audio_buffer.commit" },
+    { type: "input_audio_buffer.append", audio: b64(2) },
+    { type: "input_audio_buffer.commit", final: true },
+  ]);
+  up.msg({ type: "transcription.partial", revision: 1, text: "第二句。" });
+  up.msg({ type: "transcription.done", text: "第二句。" });
+  up.msg({ type: "transcription.partial", revision: 1, text: "第三" });
+  m.client.msg({ type: "commit" }); // 第 2 句说完
+  m.client.msg({ type: "commit" }); // 第 3 句：没有声音（序号也要占上）
+  await audio(4);
+  await tick();
+  up.msg({ type: "transcription.done", text: "第三句。" });
+  up.msg({ type: "transcription.partial", revision: 1, text: "第五句" });
+  m.client.msg({ type: "end" });
+  await tick();
+  up.msg({ type: "transcription.done", text: "第五句。" });
+  const parts = m.client.json().filter((x: any) => x.type === "partial").map((x: any) => `${x.sentence}:${x.text}`);
+  assert.deepEqual(parts, ["0:第一句。", "1:第二句。", "2:第三", "2:第三句。", "4:第五句", "4:第五句。"]);
+  assert.deepEqual(m.client.json().at(-1), { type: "done", text: "第一句。第二句。第三句。第五句。" });
 });
