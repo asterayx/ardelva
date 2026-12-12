@@ -20,8 +20,8 @@ import { applyLook, post, type Look } from "./bridge";
 import { apiReply, installFetchShim } from "./apiBridge";
 import { readingSelect } from "../ui/notes/readingSelect";
 import { tableHost, useTablesVersion } from "../lib/tables";
-import { Dictation, type PcmSource } from "../ui/notes/dictation";
-import type { OpenSpeechStream, SpeechSocket, StreamEvent } from "../lib/speechstream";
+import { Dictation } from "../ui/notes/dictation";
+import { nativeDictation, speechHooks } from "./nativeSpeech";
 import { ToastHost, toast } from "../ui/common";
 import { t } from "../lib/i18n";
 
@@ -159,69 +159,9 @@ function App() {
   );
 }
 
-// MARK: 听写（App 录音，见 Ardelva/Notes/DictationMic.swift；切句、识别、插入和网页同一份 ui/notes/dictation.ts）
+// MARK: 听写（App 录音、转发实时识别，见 nativeSpeech.ts；切句、识别、插入和网页同一份 ui/notes/dictation.ts）
 
-let mic: { onPcm: (pcm: Int16Array) => void; resolve: () => void; reject: (e: Error) => void } | null = null;
 let dictation: Dictation | null = null;
-
-const nativeMic: PcmSource = {
-  start: (onPcm) => new Promise<void>((resolve, reject) => {
-    mic = { onPcm, resolve, reject };
-    post("mic", { on: true });
-  }),
-  stop: () => {
-    if (!mic) return;
-    mic = null;
-    post("mic", { on: false });
-  },
-};
-
-function pcmOf(b64: string): Int16Array {
-  const bin = atob(b64);
-  const bytes = new Uint8Array(bin.length & ~1);
-  for (let i = 0; i < bytes.length; i++) bytes[i] = bin.charCodeAt(i);
-  return new Int16Array(bytes.buffer);
-}
-
-// 实时识别的连接：网页在 ardelva-embed:// 里连不了服务器，由 App 转发 WebSocket /api/speech/stream
-//（App 一侧只开、发、收、关，见 Ardelva/Notes/DictationMic.swift 的 SpeechSocketRelay）
-let socketSeq = 0;
-const sockets = new Map<number, SpeechSocket & { readyState: number }>();
-
-function bytesB64(buf: ArrayBuffer): string {
-  const bytes = new Uint8Array(buf);
-  let bin = "";
-  for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
-  return btoa(bin);
-}
-
-const nativeStream: OpenSpeechStream = (onEvent, onClose) => {
-  const id = ++socketSeq;
-  const sock: SpeechSocket & { readyState: number } = {
-    readyState: 0,
-    onopen: null,
-    onmessage: null,
-    onclose: null,
-    send(data) {
-      if (sock.readyState !== 1) return;
-      post("speechSend", typeof data === "string" ? { id, text: data } : { id, b64: bytesB64(data) });
-    },
-    close() {
-      if (sock.readyState >= 2) return;
-      sock.readyState = 3;
-      sockets.delete(id);
-      post("speechClose", { id });
-    },
-  };
-  sock.onmessage = (e: { data: unknown }) => {
-    if (typeof e.data !== "string") return;
-    try { onEvent(JSON.parse(e.data) as StreamEvent); } catch { /* 忽略 */ }
-  };
-  sock.onclose = () => onClose();
-  sockets.set(id, sock);
-  post("speechOpen", { id });
-  return sock;
-};
 
 async function toggleDictation() {
   if (dictation) { dictation.stop(); return; }
@@ -229,7 +169,7 @@ async function toggleDictation() {
   if (!view) return;
   const d: Dictation = new Dictation(view, (msg) => toast(msg), () => {
     if (dictation === d) { dictation = null; post("dictating", { on: false }); }
-  }, { source: nativeMic, openStream: nativeStream, refreshMs: (window as { ardelvaTest?: { dictationRefreshMs?: number } }).ardelvaTest?.dictationRefreshMs });
+  }, { ...nativeDictation((reason) => { if (reason) toast(reason); dictation?.stop(); }), refreshMs: (window as { ardelvaTest?: { dictationRefreshMs?: number } }).ardelvaTest?.dictationRefreshMs });
   dictation = d;
   post("dictating", { on: true });
   try {
@@ -242,19 +182,7 @@ async function toggleDictation() {
 }
 
 const dictationHooks = {
-  pcm: (b64: string) => mic?.onPcm(pcmOf(b64)),
-  micStarted: () => mic?.resolve(),
-  micError: (msg: string) => { const m = mic; mic = null; m?.reject(new Error(msg)); },
-  /// 原生那边停了（来电等打断）：已经录到的照样识别完
-  micEnded: (reason: string | null) => { mic = null; if (reason) toast(reason); dictation?.stop(); },
-  /// 转发的实时识别连接：open / message（服务器发来的文字）/ close
-  speechSocket: (id: number, type: string, data?: string) => {
-    const s = sockets.get(id);
-    if (!s) return;
-    if (type === "open") { s.readyState = 1; s.onopen?.(); }
-    else if (type === "message") s.onmessage?.({ data });
-    else { s.readyState = 3; sockets.delete(id); s.onclose?.(); }
-  },
+  ...speechHooks,
   /// 离开这篇笔记：丢掉还没插进去的
   dictationCancel: () => dictation?.cancel(),
 };

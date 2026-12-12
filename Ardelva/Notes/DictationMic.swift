@@ -240,3 +240,53 @@ private final class PcmConverter: @unchecked Sendable {
         return Data(bytes: ch[0], count: Int(dst.frameLength) * MemoryLayout<Int16>.size)
     }
 }
+
+/// 内置网页的听写（网页切句、识别、插入，App 只开关麦克风、转发实时识别的连接）：笔记编辑器和整屏网页（翻译）共用
+@MainActor
+final class EmbedDictation {
+    private let relay = SpeechSocketRelay()
+
+    /// 网页发来的听写消息：mic（开 / 关麦克风，PCM 一块块交回网页）、speechOpen / speechSend / speechClose（转发 WebSocket）。
+    /// 不是听写的消息返回 false
+    func handle(_ type: String, _ body: [String: Any], page: EmbedPage) -> Bool {
+        switch type {
+        case "speechOpen":
+            // 听写的实时识别：App 转发 WebSocket（网页连不了服务器）
+            guard let id = body["id"] as? Int else { return true }
+            relay.onEvent = { [weak page] id, type, data in page?.call("speechSocket", id, type, data.map { $0 as Any } ?? NSNull()) }
+            relay.open(id)
+        case "speechSend":
+            guard let id = body["id"] as? Int else { return true }
+            relay.send(id, text: body["text"] as? String, base64: body["b64"] as? String)
+        case "speechClose":
+            guard let id = body["id"] as? Int else { return true }
+            relay.close(id)
+        case "mic":
+            if body["on"] as? Bool == true {
+                Task { [weak page] in
+                    do {
+                        try await DictationMic.shared.start(
+                            onPcm: { page?.call("pcm", $0) },
+                            onEnd: { page?.call("micEnded", $0.map { $0 as Any } ?? NSNull()) })
+                        page?.call("micStarted")
+                    } catch is CancellationError {
+                        // 还没开好就停了：网页那边已经结束听写
+                    } catch {
+                        page?.call("micError", error.localizedDescription)
+                    }
+                }
+            } else {
+                DictationMic.shared.stop()
+            }
+        default:
+            return false
+        }
+        return true
+    }
+
+    /// 离开页面：关麦克风、断开转发的连接
+    func stop() {
+        if DictationMic.shared.running { DictationMic.shared.stop() }
+        relay.closeAll()
+    }
+}

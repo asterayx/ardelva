@@ -14,7 +14,6 @@
 "%@ 次" = "%@ times";
 "%@ 次 · 平均等待 %@" = "%1$@ times · avg. wait %2$@";
 "%@ 秒" = "%@ s";
-"%@ 译文" = "%@ translation";
 "%@失败（错误 %lld）。需要 macOS 14.4 或更新的系统" = "%1$@ failed (error %2$lld). Requires macOS 14.4 or later";
 "%@没有成功" = "%@ failed";
 "%@（%@）" = "%1$@ (%2$@)";
@@ -427,7 +426,6 @@
 "历史版本" = "Version history";
 "历史版本需要登录云端" = "Version history requires signing in to the cloud";
 "原文" = "Source";
-"原文档" = "Source document";
 "去掉图标" = "Remove icon";
 "去掉日期" = "Remove date";
 "去编辑" = "Edit";
@@ -815,7 +813,6 @@
 "撤销" = "Undo";
 "撤销这一批" = "Undo this batch";
 "支持 Streamable HTTP 传输的远程 MCP 服务器。需要 OAuth 登录的服务器，请在服务商后台生成访问令牌后填入。" = "Remote MCP servers that support Streamable HTTP transport. For servers that need OAuth sign-in, generate an access token in the provider's dashboard and enter it here.";
-"支持 Word、Excel、PPT、PDF、图片和文本。长文档会分段翻译，译文可以导出为 Word / PDF。" = "Supports Word, Excel, PowerPoint, PDF, images and text. Long documents are translated in sections, and the translation can be exported as Word / PDF.";
 "收起" = "Collapse";
 "收起键盘" = "Hide keyboard";
 "改写「%@」这一节" = "Rewrite the “%@” section";
@@ -1267,7 +1264,6 @@
 "类别" = "Category";
 "类型" = "Type";
 "类型：%@" = "Type: %@";
-"粘贴" = "Paste";
 "粘贴转写" = "Paste transcript";
 "粘贴转写…" = "Paste transcript…";
 "系统声音的格式不支持" = "The system audio format isn't supported";
@@ -1302,10 +1298,7 @@
 "网页预览" = "Web preview";
 "置顶" = "Pin";
 "翻译" = "Translate";
-"翻译中 %lld/%lld 段，点此停止" = "Translating section %lld/%lld, tap to stop";
-"翻译中，点此停止" = "Translating, tap to stop";
 "翻译文本" = "Translate text";
-"翻译文档" = "Translate a document";
 "耗时" = "Duration";
 "耗时 %@" = "took %@";
 "联网后发给服务器，之后可以接受或忽略。" = "Sent to the server when you're online; then you can accept or ignore it.";
@@ -1353,7 +1346,6 @@
 "视图" = "View";
 "视频会议" = "Video call";
 "解析中" = "Parsing";
-"解析中…" = "Parsing…";
 "触发" = "Trigger";
 "警告" = "Warning";
 "计划" = "Plan";
@@ -1448,7 +1440,6 @@
 "轻点选择当前使用的服务商，左滑编辑或删除。右上角 + 可从模板添加：任何兼容 OpenAI 或 Anthropic 格式的服务都可以接入。" = "Tap a provider to use it; swipe left to edit or delete. Use + in the top-right corner to add one from a template: any OpenAI- or Anthropic-compatible service works.";
 "输入 tokens" = "Input tokens";
 "输入一个问题，例如：我下周有什么安排" = "Enter a question, e.g. What's on my schedule next week?";
-"输入或粘贴要翻译的文字" = "Type or paste text to translate";
 "输出 tokens" = "Output tokens";
 "输出达到 max_tokens 上限被截断，可在服务商设置中调大。" = "The output hit the max_tokens limit and was cut off. You can raise it in the provider settings.";
 "输出达到长度上限被截断。" = "The output hit the length limit and was cut off.";
