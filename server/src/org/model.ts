@@ -1,0 +1,99 @@
+// 组织的数据结构（服务端和网页共用，不能依赖 Workers 运行时类型）。设计见 docs/architecture/organizations.md
+import type { CustomToolDef, MCPServer, Provider, ServiceConfig } from "../protocol";
+
+export type OrgRole = "owner" | "admin" | "member";
+export const ORG_ROLES: OrgRole[] = ["owner", "admin", "member"];
+export const roleRank: Record<OrgRole, number> = { owner: 3, admin: 2, member: 1 };
+export const isAdmin = (r: OrgRole | null | undefined) => r === "owner" || r === "admin";
+
+/// 组织策略
+export interface OrgPolicies {
+  /// 成员的私人对话能否用自己配置的模型服务商和外部服务。off：只能用组织配置的（数据只发到组织指定的服务）
+  membersOwnProviders: "on" | "off";
+  /// 谁能邀请成员：members（所有成员，只能邀请普通成员）/ admins
+  invite: "members" | "admins";
+}
+
+/// 组织配置：管理员配置、成员使用（看不到 Key）。结构和个人配置的对应部分一样
+export interface OrgConfig {
+  providers: Provider[];
+  services: ServiceConfig[];
+  customTools: CustomToolDef[];
+  mcpServers: MCPServer[];
+  /// 默认模型：成员没有选、或者只能用组织配置时用它
+  selectedProviderID?: string | null;
+  /// 每类服务默认用哪个
+  activeServiceIDs: Record<string, string>;
+}
+
+export const emptyOrgConfig = (): OrgConfig => ({ providers: [], services: [], customTools: [], mcpServers: [], selectedProviderID: null, activeServiceIDs: {} });
+
+export interface OrgSummary { id: string; name: string; role: OrgRole }
+
+export interface OrgInfo {
+  id: string;
+  name: string;
+  created: number;
+  /// 当前用户的角色
+  role: OrgRole;
+  policies: OrgPolicies;
+  memberCount: number;
+  /// 是不是部署时设置的默认组织（DEFAULT_ORG）：所有能登录的人自动加入，不能删除，成员不能自己退出
+  isDefault: boolean;
+}
+
+export interface OrgMember {
+  userId: string;
+  email: string | null;
+  name: string | null;
+  role: OrgRole;
+  joined: number;
+  groups: string[];
+}
+
+export interface OrgGroup { id: string; name: string; members: string[] }
+
+export interface OrgInvite {
+  id: string;
+  email: string;
+  role: OrgRole;
+  invitedBy: string;
+  created: number;
+  expires: number;
+}
+
+export interface OrgInviteLink {
+  id: string;
+  role: OrgRole;
+  createdBy: string;
+  created: number;
+  expires: number;
+  maxUses: number;
+  uses: number;
+}
+
+/// 发给当前用户、还没处理的邀请
+export interface PendingInvite { orgId: string; orgName: string; inviteId: string; role: OrgRole; expires: number }
+
+export interface AuditEntry { seq: number; at: number; actor: string; actorName: string | null; action: string; target: string | null; targetName: string | null; detail: string | null }
+
+export interface UsageRow { userId: string; name: string | null; email: string | null; runs: number; inputTokens: number; outputTokens: number }
+export interface UsageReport { days: number; total: { runs: number; inputTokens: number; outputTokens: number }; byUser: UsageRow[]; byDay: { day: string; runs: number; inputTokens: number; outputTokens: number }[] }
+
+/// 用户所在组织给个人配置叠加的部分（UserAgent 保存，见 overlay.ts）
+export interface OrgOverlayEntry {
+  id: string;
+  name: string;
+  role: OrgRole;
+  ownProviders: boolean;
+  config: OrgConfig;
+  /// 组织已经保存了哪些密钥（provider.<ID> 等），值不在这里
+  secretKeys: string[];
+}
+export interface OrgOverlay { orgs: OrgOverlayEntry[] }
+
+/// GET /api/config 附带的组织信息：网页据此把组织管理的条目显示成只读、在只能用组织配置时隐藏「添加」
+export interface ConfigOrgInfo { restricted: boolean; orgs: { id: string; name: string }[] }
+
+/// 组织 ID：o- 加 20 位小写字母和数字
+export const ORG_ID = /^o-[a-z0-9]{20}$/;

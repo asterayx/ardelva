@@ -1,6 +1,8 @@
 import type { ChatMessage, Conversation, ConversationSubject, RunLog, RunRecord, ScheduledTask, UserConfig } from "./types";
 import { emptyConfig } from "./types";
 import { defaultConfig, normalizeDefaultSearchMCP, type DefaultModels } from "./defaults";
+import type { OrgOverlay } from "./org/model";
+import { mergeOverlay, stripOverlay } from "./org/overlay";
 
 /// Durable Object 里的 SQLite 存储：配置、密钥、对话、消息、运行状态、事件
 export class Store {
@@ -50,7 +52,29 @@ export class Store {
   // MARK: 配置
 
   private configCache?: UserConfig;
+  private mergedCache?: UserConfig;
+  private overlayCache?: OrgOverlay | null;
+
+  /// 所在组织给个人配置叠加的部分（见 org/overlay.ts）。UserAgent 从各组织拉取后保存在这里
+  overlay(): OrgOverlay | null {
+    if (this.overlayCache === undefined) this.overlayCache = JSON.parse(this.getKV("orgOverlay") ?? "null") as OrgOverlay | null;
+    return this.overlayCache;
+  }
+  setOverlay(o: OrgOverlay | null) {
+    this.overlayCache = o?.orgs.length ? o : null;
+    this.mergedCache = undefined;
+    this.setKV("orgOverlay", JSON.stringify(this.overlayCache));
+  }
+
+  /// 实际使用的配置：个人配置 + 组织配置（组织的条目只读，带 managedBy）
   config(): UserConfig {
+    const o = this.overlay();
+    if (!o) return this.personalConfig();
+    return (this.mergedCache ??= mergeOverlay(this.personalConfig(), o));
+  }
+
+  /// 个人自己保存的配置（不含组织的条目）
+  personalConfig(): UserConfig {
     if (!this.configCache) {
       const raw = this.getKV("config");
       if (raw) {
@@ -69,6 +93,10 @@ export class Store {
   }
   /// 保存配置。预置的搜索 MCP 不能删除、不能改地址：这里统一纠正，调用方保存后应以 config() 为准
   setConfig(c: UserConfig) {
+    // 传进来的通常是 config()（叠加了组织配置）改过的：去掉组织的条目再保存
+    const o = this.overlay();
+    if (o && this.configCache) c = stripOverlay(c, this.configCache, o);
+    this.mergedCache = undefined;
     const mcpServers = normalizeDefaultSearchMCP(c.mcpServers ?? [], this.searchMCP);
     if (mcpServers !== c.mcpServers) c = { ...c, mcpServers };
     this.configCache = c;

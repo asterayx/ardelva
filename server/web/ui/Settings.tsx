@@ -7,6 +7,7 @@ import { CalendarSection } from "./CalendarSettings";
 import { MailSection } from "./MailSettings";
 import { SkillsSection } from "./SkillsSettings";
 import { BrandSection } from "./BrandSettings";
+import { OrgSection } from "./Org";
 import { lang, setLocalLanguage, t, type Lang } from "../lib/i18n";
 import { prefs, usePrefs, type HomePref, type ReadingFont, type RevealPref, type ThemePref } from "../lib/prefs";
 import { Markdown } from "../markdown/Markdown";
@@ -62,6 +63,7 @@ export function SettingsPage({ menu, onLogout }: { menu: ReactNode; onLogout: ()
           </div>
 
           <AccountSection onLogout={onLogout} />
+          <OrgSection />
           <CalendarSection />
           <MailSection />
           <BrandSection />

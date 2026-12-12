@@ -1,0 +1,416 @@
+// 组织的端到端测试：本地开发服务器（vite + workerd）+ 模拟的 OIDC 身份服务器 + 模拟的模型服务。
+// 第一轮：云端版的用法（自己建组织、按邮箱邀请、邀请链接、组织配置和 Key、策略、角色、组、审计、用量）；
+// 第二轮：私有化部署的默认组织（DEFAULT_ORG、DEFAULT_ORG_OWNER、ALLOWED_EMAIL_DOMAINS、ORG_CREATE）。
+// 用法：node test/org-e2e.mjs
+import http from "node:http";
+import { spawn } from "node:child_process";
+import { writeFileSync, rmSync } from "node:fs";
+import { generateKeyPairSync, createHash, sign, randomBytes } from "node:crypto";
+import assert from "node:assert/strict";
+
+const IDP_PORT = 18961;
+const LLM_PORT = 18962;
+const WORKER_PORT = 18807;
+const BASE = `http://127.0.0.1:${WORKER_PORT}`;
+const ISSUER = `http://127.0.0.1:${IDP_PORT}/oidc`;
+const CLIENT_ID = "ardelva-test", CLIENT_SECRET = "s3cret-for-tests";
+const TOKEN = "org-token-xyz";
+const log = (...a) => console.log("[org-e2e]", ...a);
+const b64url = (b) => Buffer.from(b).toString("base64url");
+
+// MARK: 模拟 IdP（同 auth-e2e，另外带 email_verified）
+
+const { privateKey, publicKey } = generateKeyPairSync("ec", { namedCurve: "P-384" });
+const jwk = { ...publicKey.export({ format: "jwk" }), kid: "k1", alg: "ES384", use: "sig" };
+let currentUser = null;
+const codes = new Map();
+const idToken = (claims) => {
+  const h = b64url(JSON.stringify({ alg: "ES384", kid: "k1", typ: "JWT" }));
+  const p = b64url(JSON.stringify(claims));
+  const sig = sign("sha384", Buffer.from(`${h}.${p}`), { key: privateKey, dsaEncoding: "ieee-p1363" });
+  return `${h}.${p}.${b64url(sig)}`;
+};
+const idp = http.createServer((req, res) => {
+  const url = new URL(req.url, ISSUER);
+  res.setHeader("content-type", "application/json");
+  if (url.pathname === "/oidc/.well-known/openid-configuration") {
+    return res.end(JSON.stringify({ issuer: ISSUER, authorization_endpoint: `${ISSUER}/auth`, token_endpoint: `${ISSUER}/token`, jwks_uri: `${ISSUER}/jwks` }));
+  }
+  if (url.pathname === "/oidc/jwks") return res.end(JSON.stringify({ keys: [jwk] }));
+  if (url.pathname === "/oidc/auth") {
+    const q = url.searchParams;
+    const code = b64url(randomBytes(16));
+    codes.set(code, { user: currentUser, nonce: q.get("nonce") });
+    res.writeHead(302, { location: `${q.get("redirect_uri")}?code=${code}&state=${encodeURIComponent(q.get("state"))}` });
+    return res.end();
+  }
+  if (url.pathname === "/oidc/token") {
+    let body = "";
+    req.on("data", (d) => (body += d));
+    req.on("end", () => {
+      const c = codes.get(new URLSearchParams(body).get("code"));
+      const now = Math.floor(Date.now() / 1000);
+      const u = c.user;
+      res.end(JSON.stringify({ access_token: "x", token_type: "Bearer", id_token: idToken({ iss: ISSUER, aud: CLIENT_ID, sub: u.sub, email: u.email, email_verified: u.verified, name: u.name, nonce: c.nonce, iat: now, exp: now + 3600 }) }));
+    });
+    return;
+  }
+  res.statusCode = 404;
+  res.end("{}");
+});
+
+// MARK: 模拟模型：记下收到的 Key
+
+const llmAuth = [];
+const llm = http.createServer((req, res) => {
+  let body = "";
+  req.on("data", (d) => (body += d));
+  req.on("end", () => {
+    llmAuth.push(req.headers.authorization ?? "");
+    const j = JSON.parse(body || "{}");
+    if (!j.stream) {
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "{\"operations\": []}" }, finish_reason: "stop" }] }));
+    }
+    res.writeHead(200, { "content-type": "text/event-stream" });
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "组织模型的回答" } }] })}\n\n`);
+    res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`);
+    res.write(`data: ${JSON.stringify({ choices: [], usage: { prompt_tokens: 120, completion_tokens: 7 } })}\n\n`);
+    res.end("data: [DONE]\n\n");
+  });
+});
+
+// MARK: 辅助
+
+class User {
+  constructor(label) { this.label = label; this.jar = {}; this.token = null; }
+  cookie() { return Object.entries(this.jar).map(([k, v]) => `${k}=${v}`).join("; "); }
+  take(res) {
+    for (const c of res.headers.getSetCookie?.() ?? []) {
+      const [kv, ...attrs] = c.split(";");
+      const [k, v] = kv.split("=");
+      if (attrs.some((a) => /max-age=0/i.test(a.trim()))) delete this.jar[k.trim()];
+      else this.jar[k.trim()] = v;
+    }
+  }
+  /// OIDC 登录；返回最后一个响应（登录被拒时是 400 的错误页）
+  async login(profile) {
+    currentUser = profile;
+    let url = BASE + "/auth/login?return=/";
+    for (let i = 0; i < 6; i++) {
+      const r = await fetch(url, { redirect: "manual", headers: { cookie: this.cookie() } });
+      if (url.startsWith(BASE)) this.take(r);
+      if (r.status !== 302) return r;
+      url = new URL(r.headers.get("location"), url).toString();
+      if (url.startsWith(BASE) && !url.includes("/auth/")) return r;
+    }
+    throw new Error("跳转太多");
+  }
+  async raw(method, path, body) {
+    const headers = { "content-type": "application/json" };
+    if (this.token) headers.authorization = `Bearer ${this.token}`;
+    else Object.assign(headers, { cookie: this.cookie(), "x-ardelva": "1" });
+    return fetch(BASE + "/api" + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  }
+  /// 期望成功，返回 JSON
+  async ok(method, path, body) {
+    const r = await this.raw(method, path, body);
+    const text = await r.text();
+    if (!r.ok) throw new Error(`${this.label} ${method} ${path} → ${r.status} ${text}`);
+    try { return JSON.parse(text); } catch { return text; }
+  }
+  /// 期望失败，返回状态码和错误
+  async no(method, path, body) {
+    const r = await this.raw(method, path, body);
+    const j = await r.json().catch(() => ({}));
+    assert.ok(!r.ok, `${this.label} ${method} ${path} 应该失败，却返回 ${r.status}`);
+    return { status: r.status, error: j.error };
+  }
+}
+const tokenUser = (label, token) => Object.assign(new User(label), { token });
+
+const waitFor = async (what, pred, ms = 10000) => {
+  const t = Date.now();
+  for (;;) {
+    const v = await pred();
+    if (v) return v;
+    if (Date.now() - t > ms) throw new Error(`等待超时：${what}`);
+    await new Promise((r) => setTimeout(r, 100));
+  }
+};
+const uuid = () => crypto.randomUUID().toUpperCase();
+const provider = (id, name) => ({ id, name, format: "openai", baseURL: `http://127.0.0.1:${LLM_PORT}/v1`, model: "org-model", maxTokens: 1000, stream: true,
+  extraHeaders: "", anthropicVersion: "", authStyle: "bearer", thinkingSummary: false, effort: "", refusalFallback: false, serverWebSearch: false });
+
+async function startServer(vars) {
+  writeFileSync(".dev.vars", [
+    `AUTH_TOKENS={"${TOKEN}":"tester"}`, "MASTER_KEY=local-master-key", "DEFAULT_SEARCH_MCP=off", "ALLOW_PRIVATE_HOSTS=127.0.0.1",
+    `OIDC_ISSUER=${ISSUER}`, `OIDC_CLIENT_ID=${CLIENT_ID}`, `OIDC_CLIENT_SECRET=${CLIENT_SECRET}`, ...vars,
+  ].join("\n") + "\n");
+  rmSync(".wrangler/state", { recursive: true, force: true });
+  const dev = spawn("npx", ["vite", "--port", String(WORKER_PORT), "--host", "127.0.0.1", "--strictPort"], { stdio: ["ignore", "pipe", "pipe"], detached: true });
+  const st = { dev, out: "" };
+  dev.stdout.on("data", (d) => (st.out += d));
+  dev.stderr.on("data", (d) => (st.out += d));
+  for (let i = 0; ; i++) {
+    try { if ((await fetch(BASE + "/api/health")).ok) break; } catch { /* 还没启动 */ }
+    if (i > 60) throw new Error("worker 没有启动\n" + st.out.slice(-2000));
+    await new Promise((r) => setTimeout(r, 1000));
+  }
+  return st;
+}
+const stop = async (st) => {
+  try { process.kill(-st.dev.pid, "SIGTERM"); } catch { /* 已退出 */ }
+  // 等端口空出来，免得下一轮连到还没退出的旧服务器
+  for (let i = 0; i < 100; i++) {
+    try { await fetch(BASE + "/api/health"); } catch { return; }
+    await new Promise((r) => setTimeout(r, 200));
+  }
+  try { process.kill(-st.dev.pid, "SIGKILL"); } catch { /* 已退出 */ }
+};
+
+const ALICE = { sub: "alice", email: "alice@example.com", name: "Alice", verified: true };
+const BOB = { sub: "bob", email: "Bob@Example.com", name: "Bob", verified: true };
+const CAROL = { sub: "carol", email: "carol@example.com", name: "Carol", verified: false };
+const DAVE = { sub: "dave", email: "dave@other.org", name: "Dave", verified: true };
+
+// MARK: 第一轮：云端版
+
+async function cloudRound() {
+  const alice = new User("alice"), bob = new User("bob"), carol = new User("carol"), tester = tokenUser("tester", TOKEN), dave = new User("dave");
+  await alice.login(ALICE);
+  await bob.login(BOB);
+  await carol.login(CAROL);
+  await dave.login(DAVE);
+
+  // 建组织
+  let r = await alice.ok("GET", "/orgs");
+  assert.deepEqual(r.orgs, []);
+  assert.equal(r.canCreate, true);
+  const { org } = await alice.ok("POST", "/orgs", { name: "Acme" });
+  assert.match(org.id, /^o-[a-z0-9]{20}$/);
+  assert.equal(org.role, "owner");
+  const O = `/o/${org.id}`;
+  r = await alice.ok("GET", O);
+  assert.equal(r.name, "Acme");
+  assert.equal(r.role, "owner");
+  assert.equal(r.policies.membersOwnProviders, "on");
+  // 不是成员：看不到
+  assert.equal((await bob.no("GET", O)).status, 404);
+  assert.equal((await bob.no("GET", "/o/o-aaaaaaaaaaaaaaaaaaaa")).status, 404);
+  log("create ok", org.id);
+
+  // 按邮箱邀请：邮箱不分大小写；只有 IdP 确认过的邮箱才看得到、接受得了
+  r = await alice.ok("POST", `${O}/invites`, { emails: ["bob@example.com", "carol@example.com"], role: "member" });
+  assert.deepEqual(r.invited, ["bob@example.com", "carol@example.com"]);
+  assert.equal((await alice.no("POST", `${O}/invites`, { emails: ["not-an-email"] })).status, 400);
+  r = await bob.ok("GET", "/orgs");
+  assert.equal(r.invites.length, 1);
+  assert.equal(r.invites[0].orgName, "Acme");
+  const inv = r.invites[0];
+  assert.equal((await carol.ok("GET", "/orgs")).invites.length, 0);
+  const carolInvite = (await alice.ok("GET", `${O}/invites`)).find((i) => i.email === "carol@example.com");
+  assert.equal((await carol.no("POST", "/orgs/accept", { orgId: org.id, inviteId: carolInvite.id })).status, 403);
+  // 别人的邀请不能接受
+  assert.equal((await dave.no("POST", "/orgs/accept", { orgId: org.id, inviteId: inv.inviteId })).status, 403);
+  r = await bob.ok("POST", "/orgs/accept", { orgId: org.id, inviteId: inv.inviteId });
+  assert.equal(r.org.role, "member");
+  assert.equal((await bob.ok("GET", O)).role, "member");
+  assert.deepEqual((await bob.ok("GET", "/orgs")).orgs.map((o) => o.id), [org.id]);
+  // 用过的邀请失效
+  assert.equal((await bob.no("POST", "/orgs/accept", { orgId: org.id, inviteId: inv.inviteId })).status, 404);
+  log("email invite ok");
+
+  // 邀请链接：只有管理员能建；访问令牌用户（没有邮箱）也能用
+  assert.equal((await bob.no("POST", `${O}/invite-links`, { days: 7 })).status, 403);
+  const link = await alice.ok("POST", `${O}/invite-links`, { days: 7, maxUses: 1 });
+  assert.match(link.code, new RegExp(`^${org.id}\\.`));
+  r = await tester.ok("GET", `/orgs/link?code=${encodeURIComponent(link.code)}`);
+  assert.equal(r.orgName, "Acme");
+  assert.equal(r.member, false);
+  await tester.ok("POST", "/orgs/join", { code: link.code });
+  assert.equal((await tester.ok("GET", O)).role, "member");
+  // 次数用完
+  assert.equal((await dave.no("POST", "/orgs/join", { code: link.code })).status, 404);
+  assert.equal((await dave.no("POST", "/orgs/join", { code: `${org.id}.wrong` })).status, 404);
+  assert.equal((await alice.ok("GET", `${O}/members`)).length, 3);
+  log("invite link ok");
+
+  // 组织配置：只有管理员能看、能改；成员能用，看不到 Key
+  assert.equal((await bob.no("GET", `${O}/config`)).status, 403);
+  const PID = uuid();
+  r = await alice.ok("POST", `${O}/config/ops`, { ops: [{ op: "put", coll: "providers", item: provider(PID, "Acme 模型") }, { op: "select", providerID: PID }], secrets: { [`provider.${PID}`]: "org-secret-key" } });
+  assert.deepEqual(r.secretKeys, [`provider.${PID}`]);
+  assert.equal(r.config.selectedProviderID, PID);
+  const bobProvider = await waitFor("成员看到组织的模型", async () => {
+    const c = await bob.ok("GET", "/config");
+    return c.config.providers.find((p) => p.id === PID);
+  });
+  assert.deepEqual(bobProvider.managedBy, { id: org.id, name: "Acme" });
+  let bc = await bob.ok("GET", "/config");
+  assert.ok(bc.secretKeys.includes(`provider.${PID}`));
+  assert.deepEqual(bc.org, { restricted: false, orgs: [{ id: org.id, name: "Acme" }] });
+  assert.ok(!JSON.stringify(bc).includes("org-secret-key"), "Key 不能出现在成员的配置里");
+  // 允许自己的服务商时，新账号的默认模型还是个人的（策略打开时由个人选择）
+  assert.notEqual(bc.config.selectedProviderID, PID);
+  // 组织的条目不能改、不能删
+  assert.equal((await bob.no("POST", "/config/ops", { ops: [{ op: "delete", coll: "providers", id: PID }] })).status, 403);
+  assert.equal((await bob.no("POST", "/config/ops", { ops: [{ op: "put", coll: "providers", item: { ...provider(PID, "改名") } }] })).status, 403);
+  // 可以选它
+  await bob.ok("POST", "/config/ops", { ops: [{ op: "select", providerID: PID }] });
+  log("org config ok");
+
+  // 用组织的模型对话：请求带组织的 Key；用量记到组织
+  const conv = uuid();
+  llmAuth.length = 0;
+  await bob.ok("POST", "/conversations", { id: conv });
+  await bob.ok("POST", `/conversations/${conv}/send`, { message: { id: uuid(), role: "user", text: "你好", createdAt: Date.now() } });
+  await waitFor("对话完成", async () => {
+    const c = await bob.ok("GET", `/conversations/${conv}`);
+    return !c.run && c.messages.some((m) => m.role === "assistant" && m.text.includes("组织模型的回答"));
+  });
+  assert.ok(llmAuth.includes("Bearer org-secret-key"), `模型请求应带组织的 Key：${llmAuth.join(", ")}`);
+  const usage = await waitFor("用量", async () => {
+    const u = await alice.ok("GET", `${O}/usage?days=7`);
+    return u.byUser.find((x) => x.userId === "lt-bob") && u;
+  });
+  const bu = usage.byUser.find((x) => x.userId === "lt-bob");
+  assert.equal(bu.runs, 1);
+  assert.equal(bu.inputTokens, 120);
+  assert.equal(bu.outputTokens, 7);
+  assert.equal(bu.email, "bob@example.com");
+  log("usage ok");
+
+  // 策略：只能用组织配置的服务
+  await bob.ok("POST", "/config/ops", { ops: [{ op: "put", coll: "providers", item: provider(uuid(), "Bob 自己的") }] });
+  assert.equal((await bob.no("PUT", `${O}/policies`, { membersOwnProviders: "off" })).status, 403);
+  r = await alice.ok("PUT", `${O}/policies`, { membersOwnProviders: "off" });
+  assert.equal(r.policies.membersOwnProviders, "off");
+  bc = await waitFor("成员只剩组织的模型", async () => {
+    const c = await bob.ok("GET", "/config");
+    return c.org?.restricted && c;
+  });
+  assert.deepEqual(bc.config.providers.map((p) => p.id), [PID]);
+  assert.deepEqual(bc.config.mcpServers, []);
+  assert.equal(bc.config.selectedProviderID, PID);
+  r = await bob.no("POST", "/config/ops", { ops: [{ op: "put", coll: "providers", item: provider(uuid(), "又一个") }] });
+  assert.equal(r.status, 403);
+  // 设置照常能改
+  await bob.ok("POST", "/config/ops", { ops: [{ op: "settings", patch: { systemPrompt: "简短回答" } }] });
+  // 打开后，自己的又回来
+  await alice.ok("PUT", `${O}/policies`, { membersOwnProviders: "on" });
+  bc = await waitFor("个人的模型回来", async () => {
+    const c = await bob.ok("GET", "/config");
+    return !c.org.restricted && c;
+  });
+  assert.ok(bc.config.providers.some((p) => p.name === "Bob 自己的"));
+  assert.equal(bc.config.settings.systemPrompt, "简短回答");
+  log("policy ok");
+
+  // 角色：只有 owner 能改角色；管理员能移除普通成员
+  assert.equal((await bob.no("DELETE", `${O}/members/lt-alice`)).status, 403);
+  assert.equal((await bob.no("PATCH", `${O}/members/lt-bob`, { role: "admin" })).status, 403);
+  await alice.ok("PATCH", `${O}/members/lt-bob`, { role: "admin" });
+  assert.equal((await bob.ok("GET", O)).role, "admin");
+  assert.equal((await bob.no("PATCH", `${O}/members/tester`, { role: "admin" })).status, 403);
+  assert.equal((await bob.no("DELETE", `${O}/members/lt-alice`)).status, 403);
+  // 组
+  const g = await bob.ok("POST", `${O}/groups`, { name: "设计组" });
+  assert.equal((await bob.no("POST", `${O}/groups`, { name: "设计组" })).status, 409);
+  await bob.ok("PUT", `${O}/groups/${g.id}/members`, { userIds: ["lt-bob", "tester", "nobody"] });
+  r = await alice.ok("GET", `${O}/groups`);
+  assert.deepEqual(r[0].members.sort(), ["lt-bob", "tester"]);
+  assert.deepEqual((await alice.ok("GET", `${O}/members`)).find((m) => m.userId === "tester").groups, [g.id]);
+  // 移除成员：马上失去访问，组织配置也从他的配置里消失
+  await bob.ok("DELETE", `${O}/members/tester`);
+  assert.equal((await tester.no("GET", O)).status, 404);
+  assert.deepEqual((await tester.ok("GET", "/orgs")).orgs, []);
+  await waitFor("被移除的成员看不到组织的模型", async () => !(await tester.ok("GET", "/config")).config.providers.some((p) => p.id === PID));
+  assert.deepEqual((await alice.ok("GET", `${O}/groups`))[0].members, ["lt-bob"]);
+  // 最后一个 owner 不能退出、不能被降级
+  assert.equal((await alice.no("DELETE", `${O}/members/me`)).status, 409);
+  assert.equal((await alice.no("PATCH", `${O}/members/lt-alice`, { role: "member" })).status, 409);
+  // 普通成员可以自己退出
+  await alice.ok("PATCH", `${O}/members/lt-bob`, { role: "member" });
+  await bob.ok("DELETE", `${O}/members/me`);
+  assert.equal((await bob.no("GET", O)).status, 404);
+  log("roles ok");
+
+  // 改名，审计日志
+  await alice.ok("PATCH", O, { name: "Acme 公司" });
+  assert.equal((await alice.ok("GET", "/orgs")).orgs[0].name, "Acme 公司");
+  const audit = await alice.ok("GET", `${O}/audit?limit=200`);
+  const actions = audit.map((a) => a.action);
+  for (const a of ["org.create", "member.join", "invite.create", "link.create", "config.change", "policy.change", "member.role", "group.create", "member.remove", "member.leave", "org.rename"]) {
+    assert.ok(actions.includes(a), `审计日志应有 ${a}`);
+  }
+  const cfg = audit.find((a) => a.action === "config.change");
+  assert.match(cfg.detail, /Acme 模型/);
+  assert.ok(!JSON.stringify(audit).includes("org-secret-key"), "审计日志不能记 Key");
+  const csv = await alice.ok("GET", `${O}/audit.csv`);
+  assert.match(csv, /org\.create/);
+  log("audit ok");
+}
+
+// MARK: 第二轮：私有化部署的默认组织
+
+async function selfhostRound() {
+  const tester = tokenUser("tester", TOKEN), alice = new User("alice"), dave = new User("dave");
+  // 第一个用到的人（访问令牌用户）：自动加入默认组织；DEFAULT_ORG_OWNER 指定了 owner
+  let r = await tester.ok("GET", "/orgs");
+  assert.equal(r.orgs.length, 1);
+  assert.equal(r.orgs[0].name, "示例公司");
+  assert.equal(r.orgs[0].role, "owner");
+  assert.equal(r.canCreate, false);
+  const O = `/o/${r.orgs[0].id}`;
+  const info = await tester.ok("GET", O);
+  assert.equal(info.isDefault, true);
+  assert.equal(info.policies.membersOwnProviders, "off");
+  assert.equal((await tester.no("POST", "/orgs", { name: "另一个" })).status, 403);
+
+  // 组织配置一个模型：新成员登录后直接用它，个人默认的外部服务不出现
+  const PID = uuid();
+  await tester.ok("POST", `${O}/config/ops`, { ops: [{ op: "put", coll: "providers", item: provider(PID, "内部模型") }, { op: "select", providerID: PID }], secrets: { [`provider.${PID}`]: "internal-key" } });
+  // 允许的域名才能登录
+  r = await dave.login(DAVE);
+  assert.equal(r.status, 400);
+  assert.match(await r.text(), /example\.com/);
+  r = await alice.login(ALICE);
+  assert.equal(r.status, 302);
+  const ac = await waitFor("新成员拿到组织配置", async () => {
+    const c = await alice.ok("GET", "/config");
+    return c.org && c;
+  });
+  assert.deepEqual(ac.config.providers.map((p) => p.id), [PID]);
+  assert.equal(ac.config.selectedProviderID, PID);
+  assert.ok(ac.config.services.every((s) => s.managedBy), "个人默认的外部服务不应出现");
+  assert.equal((await alice.ok("GET", O)).role, "member");
+  // 默认组织不能自己退出；被移除的人下次登录不会自动回来，管理员可以恢复
+  assert.equal((await alice.no("DELETE", `${O}/members/me`)).status, 409);
+  await tester.ok("DELETE", `${O}/members/lt-alice`);
+  await alice.login(ALICE);
+  assert.deepEqual((await alice.ok("GET", "/orgs")).orgs, []);
+  assert.equal((await tester.ok("GET", `${O}/members?removed=1`))[0].userId, "lt-alice");
+  await tester.ok("POST", `${O}/members/lt-alice/restore`);
+  assert.equal((await alice.ok("GET", "/orgs")).orgs.length, 1);
+  log("default org ok");
+}
+
+async function main() {
+  await new Promise((r) => idp.listen(IDP_PORT, r));
+  await new Promise((r) => llm.listen(LLM_PORT, r));
+  // 云端模拟部署显式指定个人默认模型，私有化部署仍不预置模型。
+  let st = await startServer([`DEFAULT_LLM_BASE_URL=http://127.0.0.1:${LLM_PORT}/v1`]);
+  try {
+    log("round 1: cloud");
+    await cloudRound();
+  } catch (e) { console.error(st.out.slice(-4000)); throw e; } finally { await stop(st); }
+  st = await startServer(["DEFAULT_ORG=示例公司", "DEFAULT_ORG_OWNER=tester", "ALLOWED_EMAIL_DOMAINS=example.com"]);
+  try {
+    log("round 2: selfhost default org");
+    await selfhostRound();
+  } catch (e) { console.error(st.out.slice(-4000)); throw e; } finally { await stop(st); }
+  log("ALL PASSED");
+}
+
+main().then(() => { idp.close(); llm.close(); process.exit(0); }, (e) => { console.error(e); process.exit(1); });

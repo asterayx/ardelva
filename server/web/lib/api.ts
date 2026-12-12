@@ -5,6 +5,7 @@ import type {
 import type { MemoryItem, KnowledgeChunk } from "../../src/memory/model";
 import { t } from "./i18n";
 import { shell, shellInvoke } from "./shell";
+import type { ConfigOrgInfo } from "../../src/org/model";
 
 export type { ChatMessage, Conversation, RunRecord, UserConfig, ScheduledTask, Schedule, RunLog, OutputFile, MemoryItem, KnowledgeChunk };
 export type { PendingCall, Attachment, ToolCall, RunStepLog } from "../../src/protocol";
@@ -132,7 +133,7 @@ export type ConversationSummary = Conversation & { preview: string; run: RunReco
 
 export interface Me { userId: string; sessionId: string; email: string | null; name: string | null }
 export interface Session { id: string; platform: string; name: string; created: number; lastSeen: number; timeZone: string | null; tools: string[]; current: boolean }
-export interface ConfigState { config: UserConfig; rev: number; secretKeys: string[] }
+export interface ConfigState { config: UserConfig; rev: number; secretKeys: string[]; org?: ConfigOrgInfo | null }
 
 export const API = {
   health: () => fetch("/api/health").then((r) => r.json() as Promise<{ ok: boolean; login: "oidc" | "token" }>),

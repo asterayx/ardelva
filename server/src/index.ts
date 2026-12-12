@@ -4,6 +4,8 @@ import { PREVIEW_SHELL } from "./previewShell";
 import { discover, exchangeCode, oidcEnabled, openState, randomToken, sealState, sha256, b64url, userIdFor } from "./oidc";
 export { UserAgent } from "./agent";
 export { Sandbox } from "./tools/sandbox-do";
+export { Directory } from "./org/directory";
+export { Org } from "./org/org";
 
 /// 入口：
 /// - /auth/*：登录（OIDC）、iOS 兑换会话、退出
@@ -224,7 +226,13 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     if (claims.nonce !== st.nonce) return authError("登录校验失败（nonce）。");
     const userId = userIdFor(env, claims.sub);
     const stub = userStub(env, userId);
-    const profile = { sub: claims.sub, email: claims.email ?? null, name: claims.name ?? claims.username ?? null };
+    // 邮箱是否可信：IdP 确认过（email_verified），或者部署声明信任 IdP 给的邮箱（OIDC_TRUST_EMAIL=1，Azure AD 等不给这个字段）
+    const emailVerified = !!claims.email && (claims.email_verified === true || (claims.email_verified === undefined && env.OIDC_TRUST_EMAIL === "1"));
+    const domains = (env.ALLOWED_EMAIL_DOMAINS ?? "").split(",").map((d) => d.trim().toLowerCase().replace(/^@/, "")).filter(Boolean);
+    if (domains.length && !(emailVerified && domains.includes(claims.email!.toLowerCase().split("@").pop()!))) {
+      return authError(`这个部署只允许以下域名的邮箱登录：${domains.join("、")}`);
+    }
+    const profile = { sub: claims.sub, email: claims.email ?? null, name: claims.name ?? claims.username ?? null, emailVerified };
     const clear = setCookie(url, STATE_COOKIE, "", 0);
 
     if (st.client !== "web") {

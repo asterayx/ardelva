@@ -20,6 +20,8 @@ export interface Provider {
   refusalFallback: boolean;
   serverWebSearch: boolean;
   visionInput?: boolean | null;
+  /// 由组织管理的条目（服务端叠加进来，只读，见 src/org/overlay.ts）：组织 ID 和名称。个人的条目没有这个字段
+  managedBy?: { id: string; name: string } | null;
 }
 
 export type ServiceCategory = "speech" | "search" | "extract" | "maps" | "embedding" | "rerank" | "tts";
@@ -47,6 +49,8 @@ export interface ServiceConfig {
   realtime?: boolean | null;
   /// 实时接口多少秒出一段灰字（2–5）；不写用服务器的默认（SPEECH_REALTIME_CHUNK_MS，2 秒）
   realtimeChunkSec?: number | null;
+  /// 由组织管理的条目（服务端叠加进来，只读，见 src/org/overlay.ts）：组织 ID 和名称。个人的条目没有这个字段
+  managedBy?: { id: string; name: string } | null;
 }
 
 export const serviceCategory: Record<ServiceKind, ServiceCategory> = {
@@ -62,12 +66,16 @@ export interface CustomToolParam { id: string; name: string; type: string; descr
 export interface CustomToolDef {
   id: string; name: string; description: string; method: string; urlTemplate: string;
   headers: string; bodyTemplate: string; params: CustomToolParam[]; requiresApproval: boolean; enabled: boolean;
+  /// 由组织管理的条目（服务端叠加进来，只读，见 src/org/overlay.ts）：组织 ID 和名称。个人的条目没有这个字段
+  managedBy?: { id: string; name: string } | null;
 }
 
 export interface MCPServer {
   id: string; name: string; url: string; headers: string; enabled: boolean; requiresApproval: boolean;
   /// 预置的免费搜索（Exa / Parallel 的免 Key MCP）：只在账号没有配置搜索服务时使用，只提供其中的搜索工具
   defaultSearch?: boolean | null;
+  /// 由组织管理的条目（服务端叠加进来，只读，见 src/org/overlay.ts）：组织 ID 和名称。个人的条目没有这个字段
+  managedBy?: { id: string; name: string } | null;
 }
 
 export interface AppSettings {

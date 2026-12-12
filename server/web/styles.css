@@ -201,7 +201,7 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
 .row:hover .row-actions { opacity: 1; }
 .empty { padding: 28px 16px; text-align: center; color: var(--ink-3); font-size: 13.5px; }
 /* 记忆页：旧记忆迁移的提示条、工作知识的来源页面标题 */
-.memory-banner { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; margin: 14px 0; border: 1px solid var(--hairline); border-radius: var(--radius); background: var(--accent-soft); font-size: 13.5px; line-height: 1.5; }
+.memory-banner, .notice { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 10px 14px; margin: 14px 0; border: 1px solid var(--hairline); border-radius: var(--radius); background: var(--accent-soft); font-size: 13.5px; line-height: 1.5; }
 .memory-banner > svg { color: var(--accent); flex: none; }
 .memory-banner .grow, .hint.grow { flex: 1; min-width: 200px; }
 .section-head h2 a { color: inherit; text-decoration: none; }

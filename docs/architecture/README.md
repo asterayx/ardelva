@@ -16,6 +16,8 @@ Ardelva 的服务端有两种部署方式，用的是**同一份代码、同一�
 5. [数据不出域检查清单](#5-数据不出域检查清单)
 6. [当前限制](#6-当前限制)
 
+设计中：[组织、多用户和共享](organizations.md)（尚未实现）。
+
 ---
 
 ## 1. 组成部分
@@ -29,6 +31,7 @@ Ardelva 的服务端有两种部署方式，用的是**同一份代码、同一�
 | Android 版（开发中） | Capacitor 壳，做法和 Windows 版相同：打开用户设置的服务器上的网页版，登录走系统浏览器（Custom Tab）换设备令牌，通知和设备工具由壳原生实现。不连我们自己的任何服务（推送通道以后由用户配置） | `Android/` |
 | Worker | 入口：提供网页、处理登录、校验会话，把 `/api/*` 转给对应用户的 Durable Object | `server/src/index.ts` |
 | UserAgent | 每个用户一个 Durable Object：SQLite 数据库、Agent 主循环、WebSocket、定时任务、记忆 | `server/src/agent.ts`、`runner.ts`、`store.ts`、`memory/` |
+| Directory、Org | 组织：Directory 全局一个（用户属于哪些组织、待接受的邀请），Org 每个组织一个（成员、组、邀请、组织配置和密钥、用量、审计日志）。成员的 UserAgent 把组织配置合并进自己的配置（只读）。设计见 [organizations.md](organizations.md) | `server/src/org/` |
 | Sandbox | 每个对话一个代码沙盒容器，运行 `run_python`（数据分析、画图） | `server/src/tools/sandbox*.ts`、`server/sandbox/` |
 | 文件存储 | 附件和生成的文件 | R2 绑定 `FILES` |
 
@@ -142,6 +145,18 @@ Ardelva 的服务端有两种部署方式，用的是**同一份代码、同一�
 
 模型、搜索等外部服务由用户自己的 API Key 付费，不在这里。
 
+**存储容量和费用**（价格按 2026 年 12 月 Cloudflare 公布的，以官网为准）。数据量的估算和私有化部署相同（见 `server/selfhost/README.md`「存储容量」），一人一年约 0.3～1.5 GB，其中附件等文件在 R2，对话、记忆、笔记在 Durable Object 的 SQLite：
+
+| | 价格 | 一年后（200 人，重度） |
+|---|---|---|
+| R2（附件、生成的文件） | 每 GB 每月 0.015 美元，含 10 GB | 约 250 GB，每月约 3.6 美元 |
+| Durable Object SQLite | 每 GB 每月 0.20 美元，含 5 GB | 约 30～50 GB，每月 5～9 美元 |
+
+- 单个 Durable Object 上限 10 GB：一个人的数据库一年约 100～150 MB，附件不进数据库，离上限很远；组织的 Durable Object 只有成员、配置和日志，更小。
+- SQLite 的单价是 R2 的十几倍，大的内容（附件、图片、导出文件）要继续放 R2。
+- 备份：Durable Object 的 SQLite 自带 30 天的时间点恢复（需要时写代码调用，不额外收费）；R2 没有对象版本，误删或被覆盖就找不回来。需要时定期把 R2 复制到另一个桶或客户自己的存储。
+- 日志：`observability` 开着，日志存在 Cloudflare（默认保留 7 天），不占自己的存储，按写入量计费；量大时用采样率控制。
+
 ---
 
 ## 3. 私有化版
@@ -186,6 +201,7 @@ Cloudflare Workers 的运行时 **workerd** 是开源的。Cloudflare 的 wrangl
 - **访问令牌（默认）**：`AUTH_TOKENS={"令牌":"用户ID", …}`。每个用户 ID 有独立的对话、记忆和配置，适合个人或小团队。
 - **OIDC 账号登录**：填 `OIDC_ISSUER`、`OIDC_CLIENT_ID`、`OIDC_CLIENT_SECRET`，对接客户自己的 Keycloak、Authentik、Logto、Azure AD 等。回调地址是 `https://<域名>/auth/callback`。
 - iPhone 和网页填上客户服务器的地址即可使用，客户端不需要改。
+- **多人使用**：设置 `DEFAULT_ORG` 后，所有能登录的人自动加入这个组织，管理员在网页里统一配置模型和服务（默认只能用组织配置的，数据只发到组织指定的服务），看不到成员的私人数据。`ALLOWED_EMAIL_DOMAINS` 可以限制登录的邮箱域名。见 [organizations.md](organizations.md)。
 
 ### 3.4 安装、升级、备份
 
@@ -267,7 +283,7 @@ sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com
 | 方面 | 云端版 | 私有化版 |
 |---|---|---|
 | 扩容 | Cloudflare 自动处理，每个用户的 Durable Object 分布在不同机器上 | 单台服务器。每个用户的数据库只能在一台机器上运行，多机需要按用户分片（未实现） |
-| 运行时 | Cloudflare 生产环境 | Cloudflare 官方的本地运行时（wrangler / workerd）。单个客户、几十人规模没有问题，但它不是为大规模多租户设计的 |
+| 运行时 | Cloudflare 生产环境 | Cloudflare 官方的本地运行时（wrangler / workerd）。单个客户 200 人以内没有问题（初步压测、推荐配置和存储容量见 `server/selfhost/README.md`）。所有用户的 Durable Object 跑在一个 workerd 进程里，主要用一个 CPU 核，不是为大规模多租户设计的 |
 | 推送通知 | 有 | 需要 App 所属开发者账号的 APNs 密钥，默认没有；App 打开时照常收到结果 |
 | 数据迁移 | — | 不提供从云端到私有化的数据迁移，私有化部署从空数据开始。iPhone 上的模型和服务配置会在第一次登录时合并上去 |
 | 沙盒隔离 | Cloudflare 的容器隔离 | 普通 Docker 容器（不联网）。企业环境建议加 gVisor 等更强的隔离，并放在单独的机器上 |

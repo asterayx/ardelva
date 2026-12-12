@@ -543,4 +543,42 @@ const tables: Record<string, string> = {
   "表格{tables}有新的记录建议，打开表格确认后才会写入。": "New row suggestions for {tables}. Nothing is written until you confirm them in the table.",
 };
 
-export const en: Record<string, string> = { ...general, ...run, ...tasks, ...assist, ...attach, ...notes, ...meetings, ...calendar, ...mail, ...skills, ...memory, ...tables };
+// 组织（src/org/）
+const org: Record<string, string> = {
+  "组织成员已达上限": "The organization has reached its member limit",
+  "组织不存在": "Organization not found",
+  "组织已存在": "The organization already exists",
+  "组织 ID 无效": "Invalid organization ID",
+  "组织已有成员": "The organization already has members",
+  "邀请已失效": "This invite is no longer valid",
+  "这个邀请是发给另一个邮箱的": "This invite was sent to a different email address",
+  "邀请链接无效或已过期": "The invite link is invalid or has expired",
+  "不是组织成员": "Not a member of the organization",
+  "需要组织管理员权限": "Organization admin permission required",
+  "请填写组织名称": "Enter an organization name",
+  "只有组织所有者能修改角色": "Only organization owners can change roles",
+  "成员不存在": "Member not found",
+  "角色无效": "Invalid role",
+  "组织至少要有一个所有者": "The organization needs at least one owner",
+  "不能退出部署的默认组织": "You can't leave the deployment's default organization",
+  "只有组织所有者能移除管理员": "Only organization owners can remove admins",
+  "组织至少要有一个所有者，请先把所有者转给别人": "The organization needs at least one owner. Make someone else an owner first",
+  "请填写组名": "Enter a group name",
+  "已经有同名的组": "A group with this name already exists",
+  "组不存在": "Group not found",
+  "缺少 userIds": "Missing userIds",
+  "只有管理员能邀请管理员": "Only admins can invite admins",
+  "只有组织所有者能邀请所有者": "Only owners can invite owners",
+  "请填写邮箱": "Enter an email address",
+  "邮箱格式不对：{list}": "Invalid email address: {list}",
+  "一次最多邀请 200 个邮箱": "You can invite at most 200 emails at a time",
+  "邀请不存在": "Invite not found",
+  "组织密钥解不开（MASTER_KEY 变了？）": "Can't decrypt the organization key (did MASTER_KEY change?)",
+  "这个部署不允许新建组织": "This deployment doesn't allow creating organizations",
+  "缺少用户": "Missing user",
+  "这一项由组织管理，不能修改": "This item is managed by your organization and can't be changed",
+  "组织要求只使用组织配置的模型和服务，不能添加自己的": "Your organization only allows its own models and services; you can't add your own",
+  "这个部署没有启用组织功能": "Organizations aren't enabled on this deployment",
+};
+
+export const en: Record<string, string> = { ...general, ...run, ...tasks, ...assist, ...attach, ...notes, ...meetings, ...calendar, ...mail, ...skills, ...memory, ...tables, ...org };
