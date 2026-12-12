@@ -1,5 +1,6 @@
 // 全局目录（Durable Object，全局一个）：用户属于哪些组织、发给某个邮箱的邀请、组织名称。
 // 只是索引：成员关系以各组织的 Org 为准（Org 增删成员后回写这里）。只在登录、打开组织列表、建组织时访问
+import { applyChanges } from "./sync";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../types";
 import type { OrgRole, OrgSummary, PendingInvite } from "./model";
@@ -24,6 +25,7 @@ export class Directory extends DurableObject<Env> {
     super(ctx, env);
     this.sql = ctx.storage.sql;
     this.sql.exec(`
+      CREATE TABLE IF NOT EXISTS org_sync (org_id TEXT PRIMARY KEY, seq INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS users (user_id TEXT PRIMARY KEY, email TEXT, email_verified INTEGER NOT NULL DEFAULT 0, name TEXT, updated INTEGER NOT NULL);
       CREATE INDEX IF NOT EXISTS users_email ON users(email);
       CREATE TABLE IF NOT EXISTS orgs (id TEXT PRIMARY KEY, name TEXT NOT NULL, created INTEGER NOT NULL);
@@ -57,21 +59,8 @@ export class Directory extends DurableObject<Env> {
           return json({ org: { id, name, role: "owner" } satisfies OrgSummary });
         }
         // 以下由 Org 调用
-        case "/internal/index": {
-          const { orgId, userId, role } = b as { orgId: string; userId: string; role: OrgRole | null };
-          if (role) this.sql.exec("INSERT INTO user_orgs (user_id, org_id, role) VALUES (?, ?, ?) ON CONFLICT(user_id, org_id) DO UPDATE SET role = excluded.role", userId, orgId, role);
-          else this.sql.exec("DELETE FROM user_orgs WHERE user_id = ? AND org_id = ?", userId, orgId);
-          return json({ ok: true });
-        }
-        case "/internal/invite": {
-          const { orgId, email, inviteId, role, expires } = b as { orgId: string; email: string; inviteId: string | null; role: OrgRole; expires: number };
-          if (inviteId) this.sql.exec("INSERT INTO invites (email, org_id, invite_id, role, expires) VALUES (?, ?, ?, ?, ?) ON CONFLICT(email, org_id) DO UPDATE SET invite_id = excluded.invite_id, role = excluded.role, expires = excluded.expires",
-            normEmail(email), orgId, inviteId, role, expires);
-          else this.sql.exec("DELETE FROM invites WHERE email = ? AND org_id = ?", normEmail(email), orgId);
-          return json({ ok: true });
-        }
-        case "/internal/org-name":
-          this.sql.exec("UPDATE orgs SET name = ? WHERE id = ?", String(b.name ?? ""), String(b.orgId ?? ""));
+        case "/internal/sync":
+          this.ctx.storage.transactionSync(() => applyChanges(this.sql, b.orgId, b.changes));
           return json({ ok: true });
       }
       return json({ error: "接口不存在" }, 404);
@@ -92,6 +81,7 @@ export class Directory extends DurableObject<Env> {
       emailVerified: email ? !!u.emailVerified : !!old?.email_verified,
       name: u.name ?? old?.name ?? null,
     };
+    if (old && old.email === out.email && !!old.email_verified === out.emailVerified && old.name === out.name) return out;
     this.sql.exec("INSERT INTO users (user_id, email, email_verified, name, updated) VALUES (?, ?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET email = excluded.email, email_verified = excluded.email_verified, name = excluded.name, updated = excluded.updated",
       out.userId, out.email, out.emailVerified ? 1 : 0, out.name, Date.now());
     return out;
@@ -133,7 +123,6 @@ export class Directory extends DurableObject<Env> {
       id = await this.creatingDefault;
     }
     if (this.sql.exec("SELECT 1 FROM user_orgs WHERE user_id = ? AND org_id = ?", u.userId, id).toArray().length) return;
-    const r = await call<{ role: OrgRole | null }>(orgStub(this.env, id), "/internal/join-default", { user: u });
-    if (r.role) this.sql.exec("INSERT INTO user_orgs (user_id, org_id, role) VALUES (?, ?, ?) ON CONFLICT(user_id, org_id) DO UPDATE SET role = excluded.role", u.userId, id, r.role);
+    await call(orgStub(this.env, id), "/internal/join-default", { user: u });
   }
 }

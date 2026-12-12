@@ -4,7 +4,7 @@
 // 用法：node test/org-e2e.mjs
 import http from "node:http";
 import { spawn } from "node:child_process";
-import { writeFileSync, rmSync } from "node:fs";
+import { testWorkspace } from "./workspace.mjs";
 import { generateKeyPairSync, createHash, sign, randomBytes } from "node:crypto";
 import assert from "node:assert/strict";
 
@@ -62,16 +62,18 @@ const idp = http.createServer((req, res) => {
 // MARK: 模拟模型：记下收到的 Key
 
 const llmAuth = [];
+let pauseReply;
 const llm = http.createServer((req, res) => {
   let body = "";
   req.on("data", (d) => (body += d));
-  req.on("end", () => {
+  req.on("end", async () => {
     llmAuth.push(req.headers.authorization ?? "");
     const j = JSON.parse(body || "{}");
     if (!j.stream) {
       res.writeHead(200, { "content-type": "application/json" });
       return res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "{\"operations\": []}" }, finish_reason: "stop" }] }));
     }
+    await pauseReply;
     res.writeHead(200, { "content-type": "text/event-stream" });
     res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: "组织模型的回答" } }] })}\n\n`);
     res.write(`data: ${JSON.stringify({ choices: [{ delta: {}, finish_reason: "stop" }] })}\n\n`);
@@ -143,12 +145,11 @@ const provider = (id, name) => ({ id, name, format: "openai", baseURL: `http://1
   extraHeaders: "", anthropicVersion: "", authStyle: "bearer", thinkingSummary: false, effort: "", refusalFallback: false, serverWebSearch: false });
 
 async function startServer(vars) {
-  writeFileSync(".dev.vars", [
-    `AUTH_TOKENS={"${TOKEN}":"tester"}`, "MASTER_KEY=local-master-key", "DEFAULT_SEARCH_MCP=off", "ALLOW_PRIVATE_HOSTS=127.0.0.1",
+  const cwd = testWorkspace([
+    `AUTH_TOKENS={"${TOKEN}":"tester","cold-config":"cold","cold-run":"first"}`, "MASTER_KEY=local-master-key", "DEFAULT_SEARCH_MCP=off", "ALLOW_PRIVATE_HOSTS=127.0.0.1",
     `OIDC_ISSUER=${ISSUER}`, `OIDC_CLIENT_ID=${CLIENT_ID}`, `OIDC_CLIENT_SECRET=${CLIENT_SECRET}`, ...vars,
   ].join("\n") + "\n");
-  rmSync(".wrangler/state", { recursive: true, force: true });
-  const dev = spawn("npx", ["vite", "--port", String(WORKER_PORT), "--host", "127.0.0.1", "--strictPort"], { stdio: ["ignore", "pipe", "pipe"], detached: true });
+  const dev = spawn("npx", ["vite", "--port", String(WORKER_PORT), "--host", "127.0.0.1", "--strictPort"], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true });
   const st = { dev, out: "" };
   dev.stdout.on("data", (d) => (st.out += d));
   dev.stderr.on("data", (d) => (st.out += d));
@@ -228,7 +229,8 @@ async function cloudRound() {
   r = await tester.ok("GET", `/orgs/link?code=${encodeURIComponent(link.code)}`);
   assert.equal(r.orgName, "Acme");
   assert.equal(r.member, false);
-  await tester.ok("POST", "/orgs/join", { code: link.code });
+  await Promise.all([1, 2].map(() => tester.ok("POST", "/orgs/join", { code: link.code })));
+  assert.equal((await alice.ok("GET", `${O}/invite-links`))[0].uses, 1);
   assert.equal((await tester.ok("GET", O)).role, "member");
   // 次数用完
   assert.equal((await dave.no("POST", "/orgs/join", { code: link.code })).status, 404);
@@ -239,9 +241,17 @@ async function cloudRound() {
   // 组织配置：只有管理员能看、能改；成员能用，看不到 Key
   assert.equal((await bob.no("GET", `${O}/config`)).status, 403);
   const PID = uuid();
-  r = await alice.ok("POST", `${O}/config/ops`, { ops: [{ op: "put", coll: "providers", item: provider(PID, "Acme 模型") }, { op: "select", providerID: PID }], secrets: { [`provider.${PID}`]: "org-secret-key" } });
+  r = await alice.ok("POST", `${O}/config/ops`, { baseRev: 0, ops: [{ op: "put", coll: "providers", item: provider(PID, "Acme 模型") }, { op: "select", providerID: PID }], secrets: { [`provider.${PID}`]: "org-secret-key" } });
   assert.deepEqual(r.secretKeys, [`provider.${PID}`]);
   assert.equal(r.config.selectedProviderID, PID);
+  const replace = { baseRev: r.rev, ops: [{ op: "delete", coll: "providers", id: PID }] };
+  assert.equal((await alice.no("POST", `${O}/config/ops`, { ...replace, baseRev: 0 })).status, 409);
+  assert.equal((await alice.no("POST", `${O}/config/ops`, { ...replace, secrets: { invalid: "bad" } })).status, 400);
+  assert.deepEqual(await alice.ok("GET", `${O}/config`), r);
+  const race = await Promise.all([1, 2].map(() => alice.raw("POST", `${O}/config/ops`, {
+    baseRev: r.rev, ops: [], secrets: { [`provider.${PID}`]: "org-secret-key" },
+  })));
+  assert.deepEqual(race.map(x => x.status).sort(), [200, 409]);
   const bobProvider = await waitFor("成员看到组织的模型", async () => {
     const c = await bob.ok("GET", "/config");
     return c.config.providers.find((p) => p.id === PID);
@@ -263,8 +273,15 @@ async function cloudRound() {
   // 用组织的模型对话：请求带组织的 Key；用量记到组织
   const conv = uuid();
   llmAuth.length = 0;
+  const own = uuid();
+  await bob.ok("POST", "/config/ops", { ops: [{ op: "put", coll: "providers", item: provider(own, "个人模型") }], secrets: { [`provider.${own}`]: "personal" } });
+  let resume;
+  pauseReply = new Promise(resolve => { resume = resolve; });
   await bob.ok("POST", "/conversations", { id: conv });
   await bob.ok("POST", `/conversations/${conv}/send`, { message: { id: uuid(), role: "user", text: "你好", createdAt: Date.now() } });
+  await waitFor("组织模型已收到请求", () => llmAuth.includes("Bearer org-secret-key"));
+  await bob.ok("POST", "/config/ops", { ops: [{ op: "select", providerID: own }] });
+  resume();
   await waitFor("对话完成", async () => {
     const c = await bob.ok("GET", `/conversations/${conv}`);
     return !c.run && c.messages.some((m) => m.role === "assistant" && m.text.includes("组织模型的回答"));
@@ -279,6 +296,14 @@ async function cloudRound() {
   assert.equal(bu.inputTokens, 120);
   assert.equal(bu.outputTokens, 7);
   assert.equal(bu.email, "bob@example.com");
+  pauseReply = new Promise(resolve => { resume = resolve; });
+  const second = uuid();
+  await bob.ok("POST", `/conversations/${second}/send`, { message: { id: uuid(), role: "user", text: "切换", createdAt: Date.now() } });
+  await waitFor("个人模型收到请求", () => llmAuth.includes("Bearer personal"));
+  await bob.ok("POST", "/config/ops", { ops: [{ op: "select", providerID: PID }] });
+  resume();
+  await waitFor("第二次完成", async () => (await bob.ok("GET", `/runs?convId=${second}`))[0]?.status === "ok");
+  assert.deepEqual((await alice.ok("GET", `${O}/usage`)).total, { runs: 1, inputTokens: 120, outputTokens: 7 });
   log("usage ok");
 
   // 策略：只能用组织配置的服务
@@ -314,6 +339,10 @@ async function cloudRound() {
   assert.equal((await bob.ok("GET", O)).role, "admin");
   assert.equal((await bob.no("PATCH", `${O}/members/tester`, { role: "admin" })).status, 403);
   assert.equal((await bob.no("DELETE", `${O}/members/lt-alice`)).status, 403);
+  for (const path of ["invites", "invite-links"]) {
+    assert.equal((await bob.no("POST", `${O}/${path}`, { emails: ["new@example.org"], role: "admin" })).status, 403);
+    assert.equal((await alice.no("POST", `${O}/${path}`, { emails: ["new@example.org"], role: "owner" })).status, 403);
+  }
   // 组
   const g = await bob.ok("POST", `${O}/groups`, { name: "设计组" });
   assert.equal((await bob.no("POST", `${O}/groups`, { name: "设计组" })).status, 409);
@@ -347,8 +376,16 @@ async function cloudRound() {
   const cfg = audit.find((a) => a.action === "config.change");
   assert.match(cfg.detail, /Acme 模型/);
   assert.ok(!JSON.stringify(audit).includes("org-secret-key"), "审计日志不能记 Key");
+  const once = await alice.ok("POST", `${O}/invite-links`, { maxUses: 1 });
+  const attempts = await Promise.all([tester, dave].map(u => u.raw("POST", "/orgs/join", { code: once.code })));
+  assert.deepEqual(attempts.map(x => x.status).sort(), [200, 404]);
+  const emails = Array.from({ length: 200 }, (_, i) => `batch${i}@example.com`);
+  const start = Date.now();
+  assert.deepEqual((await alice.ok("POST", `${O}/invites`, { emails })).invited, emails);
+  log("batch invite ms", Date.now() - start);
   const csv = await alice.ok("GET", `${O}/audit.csv`);
   assert.match(csv, /org\.create/);
+  assert.equal(csv.match(/,invite.create,"batch/g)?.length, 200);
   log("audit ok");
 }
 
@@ -370,17 +407,22 @@ async function selfhostRound() {
 
   // 组织配置一个模型：新成员登录后直接用它，个人默认的外部服务不出现
   const PID = uuid();
-  await tester.ok("POST", `${O}/config/ops`, { ops: [{ op: "put", coll: "providers", item: provider(PID, "内部模型") }, { op: "select", providerID: PID }], secrets: { [`provider.${PID}`]: "internal-key" } });
+  await tester.ok("POST", `${O}/config/ops`, { baseRev: 0, ops: [{ op: "put", coll: "providers", item: provider(PID, "内部模型") }, { op: "select", providerID: PID }], secrets: { [`provider.${PID}`]: "internal-key" } });
+  const cold = await tokenUser("cold", "cold-config").ok("GET", "/config");
+  assert.equal(cold.org.restricted, true);
+  assert.deepEqual(cold.config.providers.map(p => p.id), [PID]);
+  const first = tokenUser("first", "cold-run");
+  const id = uuid();
+  await first.ok("POST", `/conversations/${id}/send`, { message: { id: uuid(), role: "user", text: "首次调用", createdAt: Date.now() } });
+  await waitFor("首条对话", async () => (await first.ok("GET", `/runs?convId=${id}`))[0]?.status === "ok");
+  assert.ok(llmAuth.includes("Bearer internal-key"));
   // 允许的域名才能登录
   r = await dave.login(DAVE);
   assert.equal(r.status, 400);
   assert.match(await r.text(), /example\.com/);
   r = await alice.login(ALICE);
   assert.equal(r.status, 302);
-  const ac = await waitFor("新成员拿到组织配置", async () => {
-    const c = await alice.ok("GET", "/config");
-    return c.org && c;
-  });
+  const ac = await alice.ok("GET", "/config");
   assert.deepEqual(ac.config.providers.map((p) => p.id), [PID]);
   assert.equal(ac.config.selectedProviderID, PID);
   assert.ok(ac.config.services.every((s) => s.managedBy), "个人默认的外部服务不应出现");

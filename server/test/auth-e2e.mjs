@@ -2,7 +2,7 @@
 // 用法：node test/auth-e2e.mjs
 import http from "node:http";
 import { spawn } from "node:child_process";
-import { writeFileSync, rmSync } from "node:fs";
+import { testWorkspace } from "./workspace.mjs";
 import { generateKeyPairSync, createHash, sign, randomBytes } from "node:crypto";
 import assert from "node:assert/strict";
 
@@ -164,14 +164,13 @@ const provider = (id, name) => ({ id, name, format: "openai", baseURL: "http://1
 
 async function main() {
   await new Promise((r) => idp.listen(IDP_PORT, r));
-  writeFileSync(".dev.vars", [
+  const cwd = testWorkspace([
     `AUTH_TOKENS={"${LEGACY}":"tester"}`, "MASTER_KEY=local-master-key", "DEFAULT_SEARCH_MCP=off",
     `OIDC_ISSUER=${ISSUER}`, `OIDC_CLIENT_ID=${CLIENT_ID}`, `OIDC_CLIENT_SECRET=${CLIENT_SECRET}`,
     `USER_ALIASES={"old-owner":"tester"}`,
   ].join("\n") + "\n");
-  rmSync(".wrangler/state", { recursive: true, force: true });
   let out = "";
-  const dev = spawn("npx", ["vite", "--port", String(WORKER_PORT), "--host", "127.0.0.1", "--strictPort"], { stdio: ["ignore", "pipe", "pipe"], detached: true });
+  const dev = spawn("npx", ["vite", "--port", String(WORKER_PORT), "--host", "127.0.0.1", "--strictPort"], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true });
   dev.stdout.on("data", (d) => (out += d));
   dev.stderr.on("data", (d) => (out += d));
   try {

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { emptyConfig, type Provider, type ServiceConfig, type UserConfig } from "../src/protocol";
 import { emptyOrgConfig, type OrgOverlay } from "../src/org/model";
-import { checkOps, configOrgInfo, mergeOverlay, overlaySecretKeys, secretOrg, stripOverlay } from "../src/org/overlay";
+import { checkOps, configOrgInfo, mergeOverlay, overlaySecretKeys, resolveEntries, secretOrg, stripOverlay } from "../src/org/overlay";
 
 const prov = (id: string, name = id): Provider => ({
   id, name, format: "openai", baseURL: "https://x", model: "m", maxTokens: 1000, stream: true, extraHeaders: "",
@@ -105,4 +105,49 @@ test("修改检查：组织条目不能改；只能用组织配置时不能加�
   // 选择、排序、设置不受限制
   assert.equal(checkOps([{ op: "select" }, { op: "move" }, { op: "settings" }], overlay(false)), null);
   assert.equal(checkOps([{ op: "put", coll: "providers", item: { id: "NEW" } }], null), null);
+});
+
+test("模型和个人服务同名时，保存提示词、编辑服务都不会误删条目", () => {
+  const p = personal(), o = overlay(true);
+  p.services[0].id = "ORG-P";
+  p.activeServiceIDs.embedding = "ORG-P";
+  const view = mergeOverlay(p, o);
+  assert.equal(view.services[1].id, "ORG-P");
+  assert.equal(checkOps([{ op: "delete", coll: "services", id: "ORG-P" }], o), null);
+  assert.equal(secretOrg(o, "service.ORG-P"), null);
+  view.settings = { ...view.settings, systemPrompt: "changed" };
+  const saved = stripOverlay(view, p, o);
+  assert.deepEqual(saved.services, p.services);
+  assert.deepEqual(saved.activeServiceIDs, p.activeServiceIDs);
+});
+
+test("升级前被同类组织项遮盖的个人项，保存后退出组织仍能恢复", () => {
+  const p = personal(), o = overlay(true);
+  p.providers = [prov("ORG-P", "个人")];
+  const saved = stripOverlay(mergeOverlay(p, o), p, o);
+  assert.deepEqual(mergeOverlay(saved, null).providers, p.providers);
+});
+
+test("两个组织和个人三方同名，重排、增量刷新和退出保持来源及密钥映射", () => {
+  const p = personal();
+  p.providers = [prov("ORG-P", "个人")];
+  p.selectedProviderID = "ORG-P";
+  const a = overlay(true).orgs[0], b = { ...overlay(true).orgs[0], id: "o-b", name: "B" };
+  const first = resolveEntries([a, b], p)!;
+  const c = mergeOverlay(p, first);
+  const [aa, bb] = c.providers.map(x => x.id);
+  assert.equal(new Set(c.providers.map(x => x.id)).size, 3);
+  assert.equal(c.selectedProviderID, "ORG-P");
+  assert.equal(first.orgs[0].config.selectedProviderID, aa);
+  assert.equal(first.orgs[1].sourceKeys?.["provider." + bb], "provider.ORG-P");
+  assert.deepEqual(overlaySecretKeys(first), ["provider." + aa, "provider." + bb]);
+  assert.equal(secretOrg(first, "provider." + bb), b.id);
+  assert.equal(secretOrg(first, "provider.ORG-P"), null);
+  const next = resolveEntries([b, first.orgs[0]], p, first)!;
+  assert.deepEqual(next.orgs, [first.orgs[1], first.orgs[0]]);
+  const saved = stripOverlay({ ...c, selectedProviderID: bb }, p, first);
+  assert.deepEqual(saved.providers, p.providers);
+  const remaining = resolveEntries([b], saved, next);
+  assert.equal(mergeOverlay(saved, remaining).selectedProviderID, bb);
+  assert.deepEqual(mergeOverlay(saved, null).providers, p.providers);
 });

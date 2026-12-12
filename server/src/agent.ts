@@ -42,8 +42,9 @@ import { CalendarService } from "./calendar";
 import { MailService } from "./mail";
 import { GoogleAuth, type GoogleFeature } from "./google/auth";
 import { langOf, localizeJSON, tr, trError, type Lang } from "./i18n";
-import { ORG_ID, type OrgOverlay, type OrgOverlayEntry } from "./org/model";
-import { checkOps, configOrgInfo, overlaySecretKeys, secretOrg } from "./org/overlay";
+import { UsageQueue } from "./org/usage";
+import { ORG_ID, type OrgOverlayEntry, type OrgSummary, type PendingInvite } from "./org/model";
+import { checkOps, configOrgInfo, overlaySecretKeys, resolveEntries, restricted, secretOrg } from "./org/overlay";
 import { InternalError, call, callerHeaders, directoryStub, orgStub, orgsEnabled, type Caller } from "./org/stubs";
 
 installApiTracking();
@@ -51,6 +52,8 @@ installApiTracking();
 const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8" } });
 const fail = (error: string, status = 400) => json({ error }, status);
+
+type DirectoryState = { orgs: OrgSummary[]; invites: PendingInvite[]; canCreate: boolean };
 
 /// 每个用户一个 Durable Object：保存全部数据，运行 agent 任务，维护 WebSocket 连接
 export class UserAgent extends DurableObject<Env> {
@@ -81,6 +84,7 @@ export class UserAgent extends DurableObject<Env> {
     configureNetGuard(env);
     this.store = new Store(ctx.storage.sql, { defaultSearchMCP: defaultSearchMCPEnabled(env), defaultModels: defaultModelsFromEnv(env) });
     this.store.init();
+    this.usageQueue = new UsageQueue(ctx.storage.sql);
     this.apiLog = new ApiLog(ctx.storage.sql);
     this.apiLog.init();
     this.userId = this.store.getKV("userId") ?? "";
@@ -306,14 +310,19 @@ export class UserAgent extends DurableObject<Env> {
   private async secret(key: string): Promise<string> {
     // 组织管理的条目：用组织保存的 Key（成员看不到，只在服务器内部使用）
     const org = secretOrg(this.store.overlay(), key);
-    if (org) return (await this.orgSecrets(org).catch((e) => { console.error("org secrets", e); return {} as Record<string, string>; }))[key] ?? "";
+    if (org) {
+      const original = this.store.overlay()?.orgs.find(x => x.id === org)?.sourceKeys?.[key] ?? key;
+      return (await this.orgSecrets(org))[original] ?? "";
+    }
     return this.box.open(this.store.secretRaw(key));
   }
 
   // MARK: 组织
 
   private orgSecretCache = new Map<string, { at: number; values: Promise<Record<string, string>> }>();
-  private orgRefreshing?: Promise<void>;
+  private orgRefreshing?: Promise<DirectoryState | undefined>;
+  // 新激活的实例首次请求必须重新确认策略。热路径只读内存时间戳。
+  private orgCheckedAt = 0;
 
   /// 当前用户（转发组织请求时带给 Org）：资料来自登录时 IdP 给的，客户端改不了
   private caller(): Caller {
@@ -330,33 +339,74 @@ export class UserAgent extends DurableObject<Env> {
     return values;
   }
 
-  /// 重新拉取所在的组织和组织配置（登录后、组织通知变化、定期）。变了就通知各设备重新拉配置
-  private refreshOrgs(): Promise<void> {
-    if (!orgsEnabled(this.env) || !this.userId) return Promise.resolve();
-    this.orgRefreshing ??= (async () => {
-      const { orgs } = await call<{ orgs: { id: string }[] }>(directoryStub(this.env), "/internal/me", { user: this.caller() });
-      const entries = (await Promise.all(orgs.map((o) =>
-        call<{ entry: OrgOverlayEntry | null }>(orgStub(this.env, o.id), "/internal/overlay", { userId: this.userId }).then((r) => r.entry)))).filter((e): e is OrgOverlayEntry => !!e);
-      this.store.setKV("orgOverlayAt", String(Date.now()));
-      const next: OrgOverlay | null = entries.length ? { orgs: entries } : null;
-      this.orgSecretCache.clear();
-      if (JSON.stringify(next) !== JSON.stringify(this.store.overlay())) {
-        this.store.setOverlay(next);
-        this.configChanged();
-      }
-    })().catch((e) => console.error("refresh orgs", e)).finally(() => { this.orgRefreshing = undefined; });
+  private orgDirty = new Set<string>();
+  private async ensureOrgs() {
+    if (!this.userId) return;
+    if (!orgsEnabled(this.env)) {
+      if (this.env.DEFAULT_ORG?.trim()) throw new InternalError("无法确认组织配置，请稍后重试", 503);
+      return;
+    }
+    if (this.orgRefreshing) return this.orgRefreshing;
+    if (Date.now() - this.orgCheckedAt > 600_000) return this.refreshOrgs();
+  }
+
+  // 空串表示完整核对。请求期间的新通知必须在返回前再读一次，不能被旧响应覆盖。
+  private refreshOrgs(changed = ""): Promise<DirectoryState | undefined> {
+    if (!orgsEnabled(this.env) || !this.userId) return Promise.resolve(undefined);
+    this.orgDirty.add(changed);
+    this.orgRefreshing ??= this.drainOrgChanges();
     return this.orgRefreshing;
   }
 
-  /// 用组织的模型服务商跑完一次任务：用量记到组织（只记 tokens 数，不记内容）
+  private async drainOrgChanges() {
+    try {
+      while (this.orgDirty.size) {
+        const dirty = this.orgDirty;
+        this.orgDirty = new Set();
+        const prior = this.store.overlay();
+        const full = dirty.has("") || Date.now() - this.orgCheckedAt > 600_000;
+        const directory = full ? await call<DirectoryState>(directoryStub(this.env), "/internal/me", { user: this.caller() }) : undefined;
+        const ids = directory
+          ? directory.orgs.map(o => o.id)
+          : [...new Set([...(prior?.orgs.map(o => o.id) ?? []), ...dirty])];
+        const entries = await Promise.all(ids.map(async id => {
+          if (!full && !dirty.has(id)) return prior?.orgs.find(o => o.id === id);
+          const { entry } = await call<{ entry: OrgOverlayEntry | null }>(orgStub(this.env, id), "/internal/overlay", { userId: this.userId });
+          this.orgSecretCache.delete(id);
+          return entry;
+        }));
+        if (this.orgDirty.size) {
+          for (const id of dirty) this.orgDirty.add(id);
+          continue;
+        }
+        if (full) this.orgSecretCache.clear();
+        const next = resolveEntries(entries.filter((x): x is OrgOverlayEntry => !!x), this.store.personalConfig(), prior);
+        if (JSON.stringify(next) !== JSON.stringify(prior)) {
+          this.store.setOverlay(next);
+          this.configChanged();
+        }
+        if (full) this.orgCheckedAt = Date.now();
+        return directory;
+      }
+    } catch (e) {
+      console.error("refresh orgs", e);
+      this.orgCheckedAt = 0;
+      throw new InternalError("无法确认组织配置，请稍后重试", 503);
+    } finally { this.orgRefreshing = undefined; }
+  }
+
+  private usageQueue: UsageQueue;
   private reportUsage(logId: string | undefined) {
-    const o = this.store.overlay();
-    if (!o || !logId) return;
-    const log = this.store.runLog(logId);
-    const c = this.store.config();
-    const p = c.providers.find((x) => x.id === c.selectedProviderID) ?? c.providers[0];
-    if (!log || !p?.managedBy) return;
-    this.ctx.waitUntil(call(orgStub(this.env, p.managedBy.id), "/internal/usage", { userId: this.userId, inputTokens: log.inputTokens, outputTokens: log.outputTokens }).catch((e) => console.error("org usage", e)));
+    const log = logId && this.store.runLog(logId);
+    if (log && this.usageQueue.enqueue(log)) this.ctx.waitUntil(this.flushUsage());
+  }
+
+  private async flushUsage() {
+    await this.usageQueue.flush(async row => {
+      const result = await call(orgStub(this.env, row.orgId), "/internal/usage", { ...row, userId: this.userId });
+      if (!result.ok) throw new Error("Usage was not acknowledged");
+    });
+    if (this.usageQueue.pending()) await this.wakeAt(Date.now() + 60_000);
   }
 
   /// /api/orgs/…：我的组织、邀请、建组织、加入
@@ -365,11 +415,15 @@ export class UserAgent extends DurableObject<Env> {
     const m = req.method;
     const user = this.caller();
     const b = m === "POST" ? await req.json<any>().catch(() => ({})) : {};
-    const done = async (r: unknown) => { await this.refreshOrgs(); return json(r); };
+    const done = async (r: { org?: OrgSummary }) => {
+      if (r.org && !this.store.overlay()?.orgs.some(o => o.id === r.org!.id)) await this.refreshOrgs(r.org.id);
+      return json(r);
+    };
     if (seg.length === 1 && m === "GET") {
       const r = await call(directoryStub(this.env), "/internal/me", { user });
-      // 顺便核对组织配置（打开组织列表时）
-      this.ctx.waitUntil(this.refreshOrgs());
+      const cached = this.store.overlay()?.orgs ?? [];
+      if (r.orgs.length !== cached.length || r.orgs.some((o: OrgSummary) =>
+        !cached.some(x => x.id === o.id && x.role === o.role && x.name === o.name))) await this.refreshOrgs();
       return json(r);
     }
     if (seg.length === 1 && m === "POST") return done(await call(directoryStub(this.env), "/internal/create-org", { user, name: b.name }));
@@ -398,7 +452,9 @@ export class UserAgent extends DurableObject<Env> {
     const body = req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer();
     const res = await orgStub(this.env, orgId).fetch(`https://do${url.pathname}${url.search}`, { method: req.method, headers, body });
     // 改了组织（配置、策略、成员）：自己的叠加配置马上更新（其他成员由 Org 通知）
-    if (res.ok && req.method !== "GET") this.ctx.waitUntil(this.refreshOrgs());
+    const [, section, target] = url.pathname.slice(("/api/o/" + orgId).length).split("/");
+    if (res.ok && req.method !== "GET" && (!section || section === "config" || section === "policies" ||
+        (section === "members" && (target === "me" || target === encodeURIComponent(this.userId))))) await this.refreshOrgs(orgId);
     return res;
   }
 
@@ -432,6 +488,7 @@ export class UserAgent extends DurableObject<Env> {
   private async saveSecrets(secrets?: Record<string, string>) {
     for (const [k, v] of Object.entries(secrets ?? {})) {
       if (!/^(provider|service|tool|mcp)\.[A-Za-z0-9-]+$/.test(k)) continue;
+      if (restricted(this.store.overlay()) || secretOrg(this.store.overlay(), k)) continue;
       this.store.setSecretRaw(k, v ? await this.box.seal(v) : null);
     }
   }
@@ -553,7 +610,10 @@ export class UserAgent extends DurableObject<Env> {
   // 每个入口都在 withApiSink 里运行：这里发出的外部请求记到这个用户的 api_calls 表
   async alarm() { return withApiSink(this.apiLog, () => this.runAlarm()); }
   async fetch(req: Request): Promise<Response> { return withApiSink(this.apiLog, () => this.handleFetch(req)); }
-  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) { return withApiSink(this.apiLog, () => this.onSocketMessage(ws, message)); }
+  async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer) {
+    try { await this.ensureOrgs(); } catch { ws.close(1013, "Retry later"); return; }
+    return withApiSink(this.apiLog, () => this.onSocketMessage(ws, message));
+  }
 
   /// 这次激活里是否已经确认过 alarm（用户来了：空闲时没设 alarm 的，安排一次，让 runAlarm 重新算下一件到期的事）
   private alarmEnsured = false;
@@ -573,6 +633,11 @@ export class UserAgent extends DurableObject<Env> {
   }
 
   private async runAlarmInner() {
+    if (this.usageQueue.pending()) await this.flushUsage();
+    try { await this.ensureOrgs(); } catch {
+      await this.ctx.storage.setAlarm(Date.now() + 60_000);
+      return;
+    }
     // 后台导出 PDF 和对话任务各跑各的（导出不用等对话跑完）
     const pdf = this.notes.pdfExports?.runDue().catch((e) => console.error("pdf export", e));
     this.pumping = true;
@@ -623,7 +688,7 @@ export class UserAgent extends DurableObject<Env> {
       const nextAudio = later(this.meetings.nextCleanupAt());
       // 上面这些做的时候可能来了新消息（schedule() 把 alarm 设成了现在）：不能把它推后，否则对话一直停在「准备中」
       if (this.store.runs().some((r) => r.state === "running")) { await this.ctx.storage.setAlarm(Date.now()); return; }
-      const due = Math.min(nextTask ?? Infinity, nextCal ?? Infinity, nextMeeting ?? Infinity, nextMail ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
+      const due = Math.min(this.usageQueue.pending() ? Date.now() + 60_000 : Infinity, nextTask ?? Infinity, nextCal ?? Infinity, nextMeeting ?? Infinity, nextMail ?? Infinity, nextMemory ?? Infinity, nextPdf ?? Infinity,
         nextMaint ?? Infinity, nextTrash ?? Infinity, nextTables ?? Infinity, nextAudio ?? Infinity, nextNoteChats ?? Infinity);
       const cur = await this.ctx.storage.getAlarm();
       if (due === Infinity) return; // 没有到期的事：不设（这期间别处设的 alarm 保留）
@@ -810,10 +875,10 @@ export class UserAgent extends DurableObject<Env> {
         return fail("登录已失效，请重新登录", 401);
       }
       const path = url.pathname.replace(/^\/api/, "");
+      const directory = await this.ensureOrgs();
+      if (directory && path === "/orgs" && req.method === "GET") return json(directory);
       if (path === "/ws") return this.acceptSocket(req, sid);
       if (path === "/speech/stream") return this.acceptSpeechStream(req, url);
-      // 组织配置兜底刷新（正常靠 Org 的通知）：超过 10 分钟没核对过就在后台核对一次
-      if (orgsEnabled(this.env) && Date.now() - Number(this.store.getKV("orgOverlayAt") ?? 0) > 10 * 60_000) this.ctx.waitUntil(this.refreshOrgs());
       const om = /^\/o\/([^/]+)(\/.*)?$/.exec(path);
       if (om) return await this.localized(await this.orgProxy(req, om[1], url));
       return await this.localized(await this.route(req, path, url, sid));
@@ -853,12 +918,12 @@ export class UserAgent extends DurableObject<Env> {
       if (!p?.sub) return;
       this.store.setKV("profile", JSON.stringify(p));
       // 登录后：记到目录、加入默认组织、拉取组织配置
-      this.ctx.waitUntil(this.refreshOrgs());
+      this.orgCheckedAt = 0;
+      this.ctx.waitUntil(this.refreshOrgs().catch(() => undefined));
     };
     switch (path) {
       case "/internal/org-changed": {
-        this.orgSecretCache.delete(String(b.orgId ?? ""));
-        await this.refreshOrgs();
+        await this.refreshOrgs(String(b.orgId ?? ""));
         return json({ ok: true });
       }
       case "/internal/session": {

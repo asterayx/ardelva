@@ -36,7 +36,8 @@ export function applyOps(current: UserConfig, ops: ConfigOp[]): ApplyResult {
         if (!item || typeof item !== "object" || typeof item.id !== "string" || !ID.test(item.id)) { bad("条目缺少有效的 id"); break; }
         const list = c[op.coll] as unknown as { id: string }[];
         const id = item.id.toUpperCase();
-        const next = { ...item, id };
+        const { managedBy: _managedBy, ...values } = item;
+        const next = { ...values, id };
         const at = list.findIndex((x) => x.id.toUpperCase() === id);
         if (at >= 0) list[at] = next; else list.push(next);
         break;

@@ -49,7 +49,7 @@ export class APIError extends Error {
 /// 401 时通知界面回到登录页
 export const unauthorized = new EventTarget();
 
-export async function api<T = unknown>(method: string, path: string, body?: unknown, init?: RequestInit): Promise<T> {
+export async function apiResponse(method: string, path: string, body?: unknown, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers);
   auth.headers(headers);
   let payload: BodyInit | undefined;
@@ -62,6 +62,11 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
     try { const j = await res.json() as { error?: string }; if (j.error) msg = j.error; } catch { /* 不是 JSON */ }
     throw new APIError(msg, res.status);
   }
+  return res;
+}
+
+export async function api<T = unknown>(method: string, path: string, body?: unknown, init?: RequestInit): Promise<T> {
+  const res = await apiResponse(method, path, body, init);
   const type = res.headers.get("content-type") ?? "";
   return (type.includes("json") ? await res.json() : await res.text()) as T;
 }

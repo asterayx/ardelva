@@ -1,3 +1,4 @@
+import { testWorkspace } from "../workspace.mjs";
 // 测试用的「假 App」：顶替 iOS / Mac App 里装内置网页的那一层（Ardelva/Design/Markdown/WebEmbed.swift）。
 // - 从构建产物目录（Ardelva/Resources/WebEmbed）提供网页文件，和 App 的 ardelva-embed:// 一样只有本机文件
 // - 网页 → App 的消息（webkit.messageHandlers.ardelva.postMessage）记在 messages 里
@@ -115,18 +116,7 @@ export function forwardApi(base, token) {
 /// 起一台本机的开发服务器（vite + workerd，和 test/e2e.mjs 一样），返回 { base, token, api, stop }
 export async function startDevServer(port, token = "embed-test-token") {
   const { spawn } = await import("node:child_process");
-  const { writeFileSync, rmSync, mkdtempSync, cpSync, symlinkSync } = await import("node:fs");
-  const { tmpdir } = await import("node:os");
-  // 测试账号、数据库和 R2 仅在临时目录中创建，不覆盖开发者的 .dev.vars 和本机数据。
-  const root = fileURLToPath(new URL("../../", import.meta.url));
-  const cwd = mkdtempSync(join(tmpdir(), "ardelva-web-"));
-  process.once("exit", () => rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }));
-  for (const entry of ["core", "src", "web", "public", "index.html", "package.json", "tsconfig.json",
-    "tsconfig.web.json", "vite.config.ts", "wrangler.jsonc", "sandbox/Dockerfile"]) {
-    cpSync(join(root, entry), join(cwd, entry), { recursive: true });
-  }
-  symlinkSync(join(root, "node_modules"), join(cwd, "node_modules"), "junction");
-  writeFileSync(join(cwd, ".dev.vars"), `AUTH_TOKENS={"${token}":"tester"}\nMASTER_KEY=local-master-key\nDEFAULT_SEARCH_MCP=off\nALLOW_PRIVATE_HOSTS=127.0.0.1\n`);
+  const cwd = testWorkspace(`AUTH_TOKENS={"${token}":"tester"}\nMASTER_KEY=local-master-key\nDEFAULT_SEARCH_MCP=off\nALLOW_PRIVATE_HOSTS=127.0.0.1\n`);
   let out = "";
   const p = spawn("npx", ["vite", "--port", String(port), "--host", "127.0.0.1", "--strictPort"], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true });
   p.stdout.on("data", (d) => (out += d));

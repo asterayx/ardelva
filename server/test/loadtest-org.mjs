@@ -2,7 +2,7 @@
 // 模拟模型按真实速度流式输出，测：
 //   1) 200 人同时第一次登录（建账号、自动加入默认组织）
 //   2) 管理员改组织配置后推送到 200 人（每人的 UserAgent 刷新覆盖层）
-//   3) 200 个 WebSocket 在线，并发 50 / 100 / 200 个对话：首字延迟（扣掉模型自己的时间）和完成时间
+//   3) 200 个 WebSocket 在线，并发 50 / 100 / 200 个对话：首字延迟和扣除模拟输出时间的完成耗时
 //   4) 压测后管理页面的查询（成员、用量、审计日志）
 //   5) workerd 的内存（RSS）和数据目录大小
 // 不需要 Cloudflare 账号，不花钱。用法（在 server/ 下）：
@@ -23,13 +23,16 @@ const BASE = `http://127.0.0.1:${PORT}`;
 const USERS = Number(process.env.USERS ?? 200);
 const CHUNKS = Number(process.env.CHUNKS ?? 20);
 const CHUNK_MS = Number(process.env.CHUNK_MS ?? 100);
+assert.ok(Number.isInteger(USERS) && USERS >= 1 && USERS <= 500, "USERS must be 1..500");
+assert.ok(Number.isSafeInteger(CHUNKS) && CHUNKS > 0 && Number.isSafeInteger(CHUNK_MS) && CHUNK_MS >= 0);
+const levels = [...new Set([50, 100, USERS].map(n => Math.min(n, USERS)))];
 const MODEL_MS = CHUNKS * CHUNK_MS;
 const log = (...a) => console.log("[loadtest]", ...a);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // MARK: 模拟模型：CHUNKS 段，每段间隔 CHUNK_MS，模拟真实模型的流式速度
 
-let llmCalls = 0;
+let llmCalls = 0, chatCalls = 0;
 const llm = http.createServer((req, res) => {
   let body = "";
   req.on("data", (d) => (body += d));
@@ -41,6 +44,7 @@ const llm = http.createServer((req, res) => {
       res.end(JSON.stringify({ choices: [{ message: { role: "assistant", content: "{\"operations\": []}" }, finish_reason: "stop" }] }));
       return;
     }
+    chatCalls++;
     res.writeHead(200, { "content-type": "text/event-stream" });
     for (let i = 0; i < CHUNKS; i++) {
       res.write(`data: ${JSON.stringify({ choices: [{ delta: { content: `第${i}段。` } }] })}\n\n`);
@@ -67,8 +71,8 @@ async function api(i, method, path, body) {
 }
 const uuid = () => crypto.randomUUID().toUpperCase();
 const userMsg = (t) => ({ id: uuid(), role: "user", text: t, toolCalls: [], isError: false, isNote: false, createdAt: Date.now() });
-const pct = (xs, p) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.min(s.length - 1, Math.floor((p / 100) * s.length))] : NaN; };
-const stats = (xs) => `p50 ${pct(xs, 50)} ms，p95 ${pct(xs, 95)} ms，最大 ${Math.max(...xs)} ms`;
+const pct = (xs, p) => { const s = [...xs].sort((a, b) => a - b); return s.length ? s[Math.ceil((p / 100) * s.length) - 1] : NaN; };
+const stats = (xs) => !xs.length ? "无样本" : `p50 ${pct(xs, 50)} ms，p95 ${pct(xs, 95)} ms，最大 ${Math.max(...xs)} ms`;
 
 let server;
 function startServer(dataDir) {
@@ -89,9 +93,20 @@ async function waitUp() {
 }
 // workerd 进程的内存（MB）和累计 CPU 秒数
 function workerd() {
-  const rows = execSync("ps -eo rss,times,args").toString().split("\n").filter((l) => /workerd/.test(l) && !/ps -eo/.test(l));
+  const rows = execSync("ps -eo pid=,ppid=,rss=,times=,comm=").toString().trim().split("\n").map(l => l.trim().split(/\s+/));
+  const descendants = new Set([String(server.p.pid)]);
+  for (;;) {
+    const prev = descendants.size;
+    for (const [pid, parent] of rows) if (descendants.has(parent)) descendants.add(pid);
+    if (prev === descendants.size) break;
+  }
   let rss = 0, cpu = 0;
-  for (const l of rows) { const [r, t] = l.trim().split(/\s+/); rss += Number(r); cpu += Number(t); }
+  for (const [pid, , r, t, name] of rows) {
+    if (!descendants.has(pid) || name !== "workerd") continue;
+    rss += Number(r);
+    cpu += Number(t);
+  }
+  assert.ok(rss > 0, "No workerd process found in the test server process tree");
   return { rssMB: Math.round(rss / 1024), cpuS: cpu };
 }
 
@@ -134,7 +149,7 @@ async function main() {
       effort: "", refusalFallback: false, serverWebSearch: false };
     t0 = Date.now();
     const ops = await api(0, "POST", `/api/o/${orgId}/config/ops`, {
-      ops: [{ op: "put", coll: "providers", item: provider }, { op: "select", providerID: PID }], secrets: { [`provider.${PID}`]: "org-key" },
+      baseRev: 0, ops: [{ op: "put", coll: "providers", item: provider }, { op: "select", providerID: PID }], secrets: { [`provider.${PID}`]: "org-key" },
     });
     assert.equal(ops.status, 200, JSON.stringify(ops.data));
     const saveMs = Date.now() - t0;
@@ -158,7 +173,7 @@ async function main() {
       const ws = new WebSocket(`ws://127.0.0.1:${PORT}/api/ws?token=${token(i)}`);
       ws.onmessage = (e) => {
         const m = JSON.parse(e.data);
-        if (m.type === "delta" && !firstDelta.has(m.convId)) firstDelta.set(m.convId, Date.now());
+        if (m.type === "delta" && m.text && !firstDelta.has(m.convId)) firstDelta.set(m.convId, Date.now());
         if (m.type === "run" && m.run === null) done.set(m.convId, Date.now());
       };
       await new Promise((ok, bad) => { ws.onopen = ok; ws.onerror = bad; });
@@ -168,7 +183,7 @@ async function main() {
     await sleep(1000);
     log(`${USERS} 个 WebSocket 在线，内存 ${workerd().rssMB} MB`);
 
-    for (const n of [50, 100, USERS]) {
+    for (const n of levels) {
       const start = new Map();
       const cpu0 = workerd().cpuS;
       t0 = Date.now();
@@ -182,11 +197,17 @@ async function main() {
       while (convs.some((id) => !done.has(id)) && Date.now() - t0 < 180_000) await sleep(200);
       const missing = convs.filter((id) => !done.has(id));
       assert.equal(missing.length, 0, `${missing.length} 个对话没有完成`);
+      assert.ok(convs.every(id => firstDelta.has(id) && firstDelta.get(id) <= done.get(id)), "部分对话没有收到首字");
       const ttft = convs.map((id) => firstDelta.get(id) - start.get(id));
       const overhead = convs.map((id) => done.get(id) - start.get(id) - MODEL_MS);
       const w = workerd();
       report.push([`并发 ${n} 个对话`, `首字 ${stats(ttft)}；除模型外的耗时 ${stats(overhead)}；内存 ${w.rssMB} MB，CPU ${w.cpuS - cpu0} 秒`]);
       log(report.at(-1).join("："));
+      // 结果核对在计时和采样之后进行。
+      await Promise.all(convs.map(async (id, i) => {
+        const r = await api(i, "GET", `/api/runs?convId=${id}`);
+        assert.equal(r.data[0]?.status, "ok", `run ${id} failed`);
+      }));
       await sleep(2000);
     }
     for (const ws of sockets) ws.close();
@@ -199,11 +220,13 @@ async function main() {
       report.push([`管理页：${name}`, `${Date.now() - t0} ms`]);
     }
     const usage = (await api(0, "GET", `/api/o/${orgId}/usage`)).data;
+    const runs = levels.reduce((sum, n) => sum + n, 0);
+    assert.deepEqual(usage.total, { runs, inputTokens: runs * 500, outputTokens: runs * 100 });
     log("用量：", JSON.stringify(usage).slice(0, 300));
 
     const w = workerd();
     const du = execSync(`du -sm ${join(dataDir, "state")} 2>/dev/null || du -sm ${dataDir}`).toString().split(/\s/)[0];
-    report.push(["压测结束", `workerd 内存 ${w.rssMB} MB，累计 CPU ${w.cpuS} 秒，数据目录 ${du} MB，模型调用 ${llmCalls} 次`]);
+    report.push(["压测结束", `workerd 内存 ${w.rssMB} MB，累计 CPU ${w.cpuS} 秒，数据目录 ${du} MB，流式请求 ${chatCalls} 次，非流式请求 ${llmCalls - chatCalls} 次`]);
     console.log("\n| 项目 | 结果 |\n|---|---|\n" + report.map(([a, b]) => `| ${a} | ${b} |`).join("\n"));
   } catch (e) {
     console.error(server.output().slice(-4000));

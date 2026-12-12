@@ -60,7 +60,7 @@ sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com
 
 ```
 DEFAULT_ORG=示例公司           # 每个登录的人自动加入这个组织
-DEFAULT_ORG_OWNER=zhangsan     # 所有者的用户 ID（令牌映射的 ID 或 OIDC 的 sub）；不填时第一个登录的人是所有者
+DEFAULT_ORG_OWNER=zhangsan     # 所有者的用户 ID（令牌映射的 ID，或 OIDC 登录后 /api/me 的 userId，通常为 lt- 加规范化的 sub，USER_ALIASES 优先）；不填时第一个登录的人是所有者
 ALLOWED_EMAIL_DOMAINS=example.com   # 可选：只允许公司邮箱登录（OIDC）
 ```
 

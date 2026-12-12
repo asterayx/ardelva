@@ -230,8 +230,8 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
           <Route path="/tasks"><TasksPage menu={menu} /></Route>
           <Route path="/stats"><StatsPage menu={menu} /></Route>
           <Route path="/settings"><SettingsPage menu={menu} onLogout={onLogout} /></Route>
-          <Route path="/org/:id">{(p) => <PageBoundary label={t("组织")}><OrgPage id={p.id} menu={menu} /></PageBoundary>}</Route>
-          <Route path="/join/:code">{(p) => <JoinPage code={decodeURIComponent(p.code)} menu={menu} />}</Route>
+          <Route path="/org/:id">{(p) => <PageBoundary label={t("组织")}><OrgPage key={p.id} id={p.id} menu={menu} /></PageBoundary>}</Route>
+          <Route path="/join/:code">{(p) => <JoinPage key={p.code} code={p.code} menu={menu} />}</Route>
           <Route path="/c/:id">{(p) => <ConversationsPage mode="open" id={p.id.toUpperCase()} menu={menu} />}</Route>
           <Route><ConversationsPage mode="home" menu={menu} /></Route>
         </Switch>

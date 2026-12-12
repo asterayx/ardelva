@@ -4,17 +4,61 @@
 // - 保存配置时去掉组织的条目（strip），个人配置里只存个人自己的东西。客户端改了、删了组织的条目，下次读取时恢复原样。
 import type { UserConfig } from "../protocol";
 import { collections, secretPrefix, type Collection } from "../configsync";
-import type { ConfigOrgInfo, OrgOverlay } from "./model";
+import type { ConfigOrgInfo, OrgOverlay, OrgOverlayEntry } from "./model";
 
 type Item = { id: string; managedBy?: { id: string; name: string } | null };
 
 export const restricted = (o: OrgOverlay | null | undefined): boolean => !!o?.orgs.some((x) => !x.ownProviders);
 
-/// 组织条目的 ID → 组织 ID
+// 在刷新边界解决同类 ID 冲突。保留已分配的 UUID，组织排序变化时也不改变选择和密钥归属。
+export function resolveEntries(entries: OrgOverlayEntry[], personal: UserConfig, prior?: OrgOverlay | null): OrgOverlay | null {
+  if (!entries.length) return null;
+  const orgs = structuredClone(entries);
+  for (const coll of collections) {
+    const prefix = secretPrefix[coll] + ".";
+    const used = new Set((personal[coll] as Item[]).map(x => x.id.toUpperCase()));
+    const priorIds = new Map<string, string>();
+    for (const org of prior?.orgs ?? []) {
+      for (const item of org.config[coll] as Item[]) {
+        const key = prefix + item.id.toUpperCase();
+        priorIds.set(org.id + "/" + (org.sourceKeys?.[key] ?? key), item.id.toUpperCase());
+      }
+    }
+    // 先为仍存在的旧项保留 ID，再处理新增项。
+    const assigned = new Map<Item, string>();
+    for (const org of orgs) for (const item of org.config[coll] as Item[]) {
+      const key = prefix + item.id.toUpperCase();
+      const prev = priorIds.get(org.id + "/" + (org.sourceKeys?.[key] ?? key));
+      if (prev && !used.has(prev)) { assigned.set(item, prev); used.add(prev); }
+    }
+    for (const org of orgs) {
+      const ids = new Map<string, string>();
+      for (const item of org.config[coll] as Item[]) {
+        const old = item.id.toUpperCase();
+        const original = org.sourceKeys?.[prefix + old] ?? prefix + old;
+        const id = assigned.get(item) ?? (used.has(old) ? crypto.randomUUID().toUpperCase() : old);
+        used.add(id);
+        item.id = id;
+        if (id === old) continue;
+        ids.set(old, id);
+        (org.sourceKeys ??= {})[prefix + id] = original;
+      }
+      if (!ids.size) continue;
+      const remap = (id: string) => ids.get(id.toUpperCase()) ?? id;
+      org.secretKeys = org.secretKeys.map(k => k.startsWith(prefix) ? prefix + remap(k.slice(prefix.length)) : k);
+      const c = org.config;
+      if (coll === "providers" && c.selectedProviderID) c.selectedProviderID = remap(c.selectedProviderID);
+      if (coll === "services") for (const [cat, id] of Object.entries(c.activeServiceIDs)) c.activeServiceIDs[cat] = remap(id);
+    }
+  }
+  return { orgs };
+}
+
+/// 组织条目的类别和 ID → 组织 ID
 export function managedIndex(o: OrgOverlay | null | undefined): Map<string, string> {
   const m = new Map<string, string>();
   for (const org of o?.orgs ?? []) {
-    for (const coll of collections) for (const it of org.config[coll] as Item[]) m.set(it.id.toUpperCase(), org.id);
+    for (const coll of collections) for (const it of org.config[coll] as Item[]) m.set(coll + "/" + it.id.toUpperCase(), org.id);
   }
   return m;
 }
@@ -34,8 +78,8 @@ export function mergeOverlay(personal: UserConfig, o: OrgOverlay | null | undefi
   if (!o?.orgs.length) return personal;
   const only = restricted(o);
   const out: UserConfig = { ...personal, activeServiceIDs: { ...personal.activeServiceIDs } };
-  const seen = new Set<string>();
   for (const coll of collections) {
+    const seen = new Set<string>();
     const managed: Item[] = [];
     for (const org of o.orgs) {
       for (const it of org.config[coll] as Item[]) {
@@ -76,19 +120,22 @@ export function stripOverlay(edited: UserConfig, personal: UserConfig, o: OrgOve
   for (const coll of collections) {
     (out as unknown as Record<Collection, Item[]>)[coll] = only
       ? personal[coll] as Item[]
-      : (edited[coll] as Item[]).filter((x) => !x.managedBy && !managed.has(x.id.toUpperCase()));
+      : [
+          ...(edited[coll] as Item[]).filter(x => !x.managedBy && !managed.has(coll + "/" + x.id.toUpperCase())),
+          ...(personal[coll] as Item[]).filter(x => managed.has(coll + "/" + x.id.toUpperCase())),
+        ];
   }
   // 模型和服务的选择：和叠加后看到的一样（没动过）就保留个人原来的（叠加时可能换成了组织的默认，策略变了以后要能恢复）；
   // 改过的照常保存（只能用组织配置时，只能选组织的条目）
   const view = mergeOverlay(personal, o);
   const sel = (edited.selectedProviderID ?? null)?.toUpperCase() ?? null;
-  if (sel === (view.selectedProviderID ?? null) || (only && !managed.has(sel ?? ""))) out.selectedProviderID = personal.selectedProviderID;
+  if (sel === (view.selectedProviderID ?? null) || (only && !managed.has("providers/" + sel))) out.selectedProviderID = personal.selectedProviderID;
   out.activeServiceIDs = { ...personal.activeServiceIDs };
   for (const cat of new Set([...Object.keys(edited.activeServiceIDs ?? {}), ...Object.keys(view.activeServiceIDs)])) {
     const id = edited.activeServiceIDs?.[cat]?.toUpperCase();
     if (id === view.activeServiceIDs[cat]) continue;
     if (!id) { if (!only) delete out.activeServiceIDs[cat]; continue; }
-    if (only && !managed.has(id)) continue;
+    if (only && !managed.has("services/" + id)) continue;
     out.activeServiceIDs[cat] = id;
   }
   return out;
@@ -110,7 +157,7 @@ export function checkOps(ops: { op?: string; coll?: string; id?: string; item?: 
   for (const op of ops) {
     if (op?.op !== "put" && op?.op !== "delete") continue;
     const id = String((op.op === "put" ? op.item?.id : op.id) ?? "").toUpperCase();
-    if (managed.has(id)) return "这一项由组织管理，不能修改";
+    if (op.coll ? managed.has(op.coll + "/" + id) : collections.some(c => managed.has(c + "/" + id))) return "这一项由组织管理，不能修改";
     if (only) return "组织要求只使用组织配置的模型和服务，不能添加自己的";
   }
   return null;

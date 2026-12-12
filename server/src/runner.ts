@@ -428,11 +428,11 @@ export class Runner {
           this.h.emit({ type: "message_deleted", convId, messageId: placeholder.id });
         }
         if (signal.aborted) return;
-        this.logStep(convId, provider.model, t0, firstToken, null, effort);
+        this.logStep(convId, provider, t0, firstToken, null, effort);
         this.note(convId, `请求失败：${(e as Error)?.message ?? e}`);
         return this.finish(convId, "error", String((e as Error)?.message ?? e));
       }
-      this.logStep(convId, provider.model, t0, firstToken ?? (Date.now() - t0), result, effort);
+      this.logStep(convId, provider, t0, firstToken ?? (Date.now() - t0), result, effort);
 
       const msg: ChatMessage = {
         ...placeholder,
@@ -692,18 +692,19 @@ export class Runner {
   }
 
   /// 记录一次模型请求
-  private logStep(convId: string, model: string, t0: number, firstToken: number | null, r: LLMResult | null, effort: string | null) {
+  private logStep(convId: string, provider: Provider, t0: number, firstToken: number | null, r: LLMResult | null, effort: string | null) {
     const run = this.store.run(convId);
     this.updateLog(run?.logId, (l) => {
       const dur = Date.now() - t0;
       const steps = l.stepDetails ??= [];
       steps.push({
+        providerID: provider.id, orgId: provider.managedBy?.id,
         index: steps.length + 1, startedAt: t0, firstTokenMs: firstToken, durationMs: dur,
         inputTokens: r?.usage?.input ?? 0, outputTokens: r?.usage?.output ?? 0, cacheReadTokens: r?.usage?.cacheRead ?? 0,
         stopReason: r ? (r.stopReason ?? (r.toolCalls.length ? "tool_calls" : "end")) : "error", tools: [],
         ...(effort ? { effort } : {}),
       });
-      l.model = model;
+      l.model = provider.model;
       l.steps = steps.length;
       l.inputTokens += r?.usage?.input ?? 0;
       l.outputTokens += r?.usage?.output ?? 0;

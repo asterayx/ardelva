@@ -3,6 +3,8 @@
 //
 // 外部请求都经过成员自己的 UserAgent 转发（/api/o/<组织ID>/…）：UserAgent 先校验登录会话，再带上 x-user-* 头（见 stubs.ts）。
 // 内部请求（/internal/…）来自 Directory 和 UserAgent。
+import { DirectoryQueue } from "./sync";
+import { recordUsage } from "./usage";
 import { DurableObject } from "cloudflare:workers";
 import type { Env, UserConfig } from "../types";
 import { emptyConfig } from "../types";
@@ -10,7 +12,7 @@ import { applyOps, collections, publicConfig, secretPrefix, type ConfigOp } from
 import { SecretBox } from "../secure";
 import { randomToken, sha256 } from "../oidc";
 import {
-  emptyOrgConfig, isAdmin, ORG_ID, ORG_ROLES, roleRank,
+  canInviteAs, emptyOrgConfig, isAdmin, ORG_ID, ORG_ROLES, roleRank,
   type AuditEntry, type OrgConfig, type OrgGroup, type OrgInfo, type OrgInvite, type OrgInviteLink, type OrgMember,
   type OrgOverlayEntry, type OrgPolicies, type OrgRole, type UsageReport,
 } from "./model";
@@ -39,6 +41,7 @@ export class Org extends DurableObject<Env> {
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
+    this.queue = new DirectoryQueue(this.sql);
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS members (user_id TEXT PRIMARY KEY, email TEXT, name TEXT, role TEXT NOT NULL, joined INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'active');
@@ -48,8 +51,13 @@ export class Org extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS invite_links (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, role TEXT NOT NULL, created_by TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, max_uses INTEGER NOT NULL, uses INTEGER NOT NULL DEFAULT 0);
       CREATE TABLE IF NOT EXISTS secrets (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT, detail TEXT);
+      CREATE INDEX IF NOT EXISTS audit_at ON audit(at);
+      CREATE INDEX IF NOT EXISTS invites_email ON invites(email);
+      CREATE TABLE IF NOT EXISTS usage_receipts (user_id TEXT, log_id TEXT, PRIMARY KEY(user_id, log_id));
+      CREATE TABLE IF NOT EXISTS notifications (seq INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT UNIQUE);
       CREATE TABLE IF NOT EXISTS usage_daily (day TEXT NOT NULL, user_id TEXT NOT NULL, runs INTEGER NOT NULL, tokens_in INTEGER NOT NULL, tokens_out INTEGER NOT NULL, PRIMARY KEY (day, user_id));
     `);
+    if (this.id) this.ctx.waitUntil(this.scheduleMaintenance());
   }
 
   // MARK: 基本信息
@@ -89,8 +97,21 @@ export class Org extends DurableObject<Env> {
       const dek = await master.open(sealed);
       if (!dek) throw new Error("组织密钥解不开（MASTER_KEY 变了？）");
       return new SecretBox(dek);
-    })();
+    })().catch(e => { this.dek = undefined; throw e; });
     return this.dek;
+  }
+
+  // 同时启动的对话共用一次解密。变更时清掉在途引用，完成后不留明文缓存。
+  private decrypting?: Promise<Record<string, string>>;
+  private readSecrets() {
+    if (this.decrypting) return this.decrypting;
+    const reading = this.box().then(async box => {
+      const values: Record<string, string> = {};
+      for (const r of this.sql.exec<{ key: string; value: string }>("SELECT key, value FROM secrets").toArray()) values[r.key] = await box.open(r.value);
+      return values;
+    }).finally(() => { if (this.decrypting === reading) this.decrypting = undefined; });
+    this.decrypting = reading;
+    return reading;
   }
 
   private member(userId: string): MemberRow | null {
@@ -105,44 +126,94 @@ export class Org extends DurableObject<Env> {
 
   private audit(actor: string, action: string, target: string | null = null, detail: string | null = null) {
     this.sql.exec("INSERT INTO audit (at, actor, action, target, detail) VALUES (?, ?, ?, ?, ?)", Date.now(), actor, action, target, detail);
-    if (Math.random() < 0.02) this.sql.exec("DELETE FROM audit WHERE at < ?", Date.now() - AUDIT_KEEP);
   }
 
-  // MARK: 通知
+  // MARK: 索引与通知。待办与业务变更一起提交，收到对方确认后才删除。
+  private queue: DirectoryQueue;
+  private syncing?: Promise<void>;
+  private notifying?: Promise<void>;
 
-  /// 成员关系变化：回写 Directory
-  private async index(userId: string, role: OrgRole | null) {
-    await call(directoryStub(this.env), "/internal/index", { orgId: this.id, userId, role });
-  }
-
-  /// 通知成员的 UserAgent 重新拉取组织配置（配置、策略、名称、角色变化时）
   private notify(userIds: string[]) {
-    const ids = [...new Set(userIds)];
-    const run = async () => {
-      // 一次最多 10 个并发，200 人约 20 轮
-      for (let i = 0; i < ids.length; i += 10) {
-        await Promise.all(ids.slice(i, i + 10).map((uid) =>
-          userAgentStub(this.env, uid).fetch("https://do/internal/org-changed", {
-            method: "POST", headers: { "x-user-id": uid, "content-type": "application/json" }, body: JSON.stringify({ orgId: this.id }),
-          }).catch((e) => console.error("org notify", uid, e))));
-      }
-    };
-    this.ctx.waitUntil(run());
+    for (const uid of userIds) this.sql.exec("INSERT OR REPLACE INTO notifications(uid) VALUES (?)", uid);
   }
-  private notifyAll() { this.notify(this.activeMembers().map((m) => m.user_id)); }
+  private notifyAll() {
+    this.sql.exec("INSERT OR REPLACE INTO notifications(uid) SELECT user_id FROM members WHERE status = 'active'");
+  }
+
+  private async sendNotifications() {
+    let after = 0;
+    const orgId = this.id;
+    for (;;) {
+      const batch = this.sql.exec<{ seq: number; uid: string }>("SELECT * FROM notifications WHERE seq > ? ORDER BY seq LIMIT 10", after).toArray();
+      if (!batch.length) return;
+      after = batch[batch.length - 1].seq;
+      await Promise.all(batch.map(async ({ uid, seq }) => {
+        try {
+          const r = await call(userAgentStub(this.env, uid), "/internal/org-changed", { orgId }, { "x-user-id": uid });
+          if (r.ok) this.sql.exec("DELETE FROM notifications WHERE seq = ?", seq);
+        } catch (e) { console.error("org notify", e); }
+      }));
+    }
+  }
+
+  private pending() {
+    return !!this.sql.exec("SELECT 1 FROM directory_queue UNION ALL SELECT 1 FROM notifications LIMIT 1").toArray().length;
+  }
+  private async scheduleMaintenance() {
+    const at = Date.now() + (this.pending() ? 60_000 : 86400_000);
+    const current = await this.ctx.storage.getAlarm();
+    if (current == null || at < current) await this.ctx.storage.setAlarm(at);
+  }
+
+  private async sync() {
+    if (!this.pending()) return;
+    this.ctx.waitUntil(this.scheduleMaintenance());
+    // 同一批只发一次。等待期间如果有后续写入，再发下一批。
+    while (this.sql.exec("SELECT 1 FROM directory_queue LIMIT 1").toArray().length) {
+      this.syncing ??= this.queue.flush(async changes => {
+        const r = await call(directoryStub(this.env), "/internal/sync", { orgId: this.id, changes });
+        if (!r.ok) throw new Error("Directory did not acknowledge changes");
+      }).finally(() => { this.syncing = undefined; });
+      try { await this.syncing; }
+      catch (e) { console.error("org sync", e); throw new HttpError("组织目录同步中，请稍后重试", 503); }
+    }
+    if (!this.pending()) return;
+    this.notifying ??= this.sendNotifications().finally(() => { this.notifying = undefined; });
+    this.ctx.waitUntil(this.notifying);
+  }
+
+  async alarm() {
+    try {
+      this.sql.exec("DELETE FROM audit WHERE at < ?", Date.now() - AUDIT_KEEP);
+      this.sql.exec("DELETE FROM invites WHERE expires <= ?", Date.now());
+      // 每天核对成员，包括升级前可能漏写的移除记录。
+      if (Number(this.kv("reconciled")) < Date.now() - 86400_000) {
+        this.ctx.storage.transactionSync(() => {
+          this.queue.add({ kind: "name", name: this.name });
+          for (const r of this.sql.exec<MemberRow>("SELECT * FROM members").toArray()) {
+            this.queue.add({ kind: "member", userId: r.user_id, role: r.status === "active" ? r.role : null });
+          }
+          this.setKV("reconciled", String(Date.now()));
+        });
+      }
+      await this.sync();
+      await this.notifying;
+    } finally { await this.scheduleMaintenance(); }
+  }
 
   // MARK: 加入
 
-  private async addMember(u: DirectoryUser, role: OrgRole, via: string, actor?: string): Promise<boolean> {
+  private addMember(u: DirectoryUser, role: OrgRole, via: string, actor?: string): boolean {
     const cur = this.sql.exec<MemberRow>("SELECT * FROM members WHERE user_id = ?", u.userId).toArray()[0];
     if (cur?.status === "active") return false;
-    if (this.activeMembers().length >= MAX_MEMBERS) throw new HttpError("组织成员已达上限", 409);
+    if (this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM members WHERE status = 'active'").one().n >= MAX_MEMBERS) throw new HttpError("组织成员已达上限", 409);
     this.sql.exec(`INSERT INTO members (user_id, email, name, role, joined, status) VALUES (?, ?, ?, ?, ?, 'active')
       ON CONFLICT(user_id) DO UPDATE SET email = excluded.email, name = excluded.name, role = excluded.role, joined = excluded.joined, status = 'active'`,
     u.userId, u.email ? normEmail(u.email) : null, u.name, role, Date.now());
     this.audit(actor ?? u.userId, "member.join", u.userId, `${role} · ${via}`);
-    await this.index(u.userId, role);
-    this.notify([u.userId]);
+    this.queue.add({ kind: "member", userId: u.userId, role });
+    // 默认加入由 /internal/me 确认后立即拉取。其他加入保留通知，覆盖提交后响应丢失。
+    if (via !== "default") this.notify([u.userId]);
     return true;
   }
 
@@ -151,9 +222,15 @@ export class Org extends DurableObject<Env> {
   async fetch(req: Request): Promise<Response> {
     const url = new URL(req.url);
     try {
-      if (url.pathname.startsWith("/internal/")) return await this.internal(url.pathname, await req.json<any>().catch(() => ({})));
+      if (url.pathname.startsWith("/internal/")) {
+        const res = await this.internal(url.pathname, await req.json<any>().catch(() => ({})));
+        if (res.ok && ["/internal/join", "/internal/join-default", "/internal/accept", "/internal/join-link"].includes(url.pathname)) await this.sync();
+        return res;
+      }
       const m = /^\/api\/o\/([^/]+)(\/.*)?$/.exec(url.pathname);
       if (!m || !this.id || m[1] !== this.id) return fail("组织不存在", 404);
+      // 读完请求体再验证角色，后续同步完成权限检查与写入。
+      const data = req.method === "GET" ? {} : await req.json<any>().catch(() => ({}));
       const caller = callerFrom(req);
       const me = this.member(caller.userId);
       if (!me) return fail("组织不存在", 404);
@@ -161,7 +238,9 @@ export class Org extends DurableObject<Env> {
       if ((caller.email && normEmail(caller.email) !== me.email) || (caller.name && caller.name !== me.name)) {
         this.sql.exec("UPDATE members SET email = COALESCE(?, email), name = COALESCE(?, name) WHERE user_id = ?", caller.email ? normEmail(caller.email) : null, caller.name, caller.userId);
       }
-      return await this.route(req, (m[2] ?? "/").replace(/\/+$/, "") || "/", url, caller, me);
+      const res = await this.route(req, (m[2] ?? "/").replace(/\/+$/, "") || "/", url, caller, me, data);
+      if (req.method !== "GET" && res.ok) await this.sync();
+      return res;
     } catch (e) {
       if (!(e instanceof HttpError)) console.error("org", e);
       return fail((e as Error).message, e instanceof HttpError ? e.status : 500);
@@ -177,6 +256,8 @@ export class Org extends DurableObject<Env> {
         this.setKV("name", String(b.name ?? "").slice(0, 80));
         this.setKV("created", String(Date.now()));
         if (b.isDefault) this.setKV("isDefault", "1");
+        this.setKV("reconciled", String(Date.now()));
+        this.ctx.waitUntil(this.scheduleMaintenance());
         return json({ ok: true });
       }
       case "/internal/join": {
@@ -184,8 +265,10 @@ export class Org extends DurableObject<Env> {
         if (!this.id) return fail("组织不存在", 404);
         const role = ORG_ROLES.includes(b.role) ? b.role as OrgRole : "member";
         if (this.activeMembers().length && role === "owner") return fail("组织已有成员", 409);
-        await this.addMember(b.user, role, b.via ?? "create");
-        if (b.via === "create") this.audit(b.user.userId, "org.create", null, this.name);
+        this.ctx.storage.transactionSync(() => {
+          this.addMember(b.user, role, b.via ?? "create");
+          if (b.via === "create") this.audit(b.user.userId, "org.create", null, this.name);
+        });
         return json({ ok: true });
       }
       case "/internal/join-default": {
@@ -195,43 +278,46 @@ export class Org extends DurableObject<Env> {
         // 被管理员移除过：不自动加回来（管理员可以在成员列表里恢复）
         if (row?.status === "removed") return json({ joined: false });
         const owner = this.env.DEFAULT_ORG_OWNER ? this.env.DEFAULT_ORG_OWNER === u.userId : this.ownerCount() === 0;
-        const joined = await this.addMember(u, owner ? "owner" : "member", "default");
+        const joined = this.ctx.storage.transactionSync(() => {
+          if (row) this.queue.add({ kind: "member", userId: u.userId, role: row.role });
+          return this.addMember(u, owner ? "owner" : "member", "default");
+        });
         // 返回现在的角色（同一个人的两个请求同时进来时，另一个可能已经把他加进来了）
         return json({ joined, role: this.member(u.userId)?.role ?? null });
       }
       case "/internal/accept": {
         const u = b.user as DirectoryUser;
         const inv = this.sql.exec<{ id: string; email: string; role: OrgRole; expires: number; invited_by: string }>("SELECT * FROM invites WHERE id = ?", String(b.inviteId ?? "")).toArray()[0];
-        if (!inv || inv.expires < Date.now()) return fail("邀请已失效", 404);
+        if (!inv || inv.expires <= Date.now()) return fail("邀请已失效", 404);
         if (!u.email || !u.emailVerified || normEmail(u.email) !== inv.email) return fail("这个邀请是发给另一个邮箱的", 403);
-        if (b.decline) {
+        this.ctx.storage.transactionSync(() => {
+          if (b.decline) this.audit(u.userId, "invite.decline", inv.email);
+          else this.addMember(u, inv.role, "invite", u.userId);
           this.deleteInvite(inv.id, inv.email);
-          this.audit(u.userId, "invite.decline", inv.email);
-          return json({ ok: true });
-        }
-        await this.addMember(u, inv.role, "invite", u.userId);
-        this.deleteInvite(inv.id, inv.email);
-        return json({ ok: true, org: { id: this.id, name: this.name, role: inv.role } });
+        });
+        if (b.decline) return json({ ok: true });
+        return json({ ok: true, org: { id: this.id, name: this.name, role: this.member(u.userId)!.role } });
       }
-      case "/internal/link-info": {
-        const l = await this.findLink(String(b.token ?? ""));
-        return l ? json({ orgId: this.id, orgName: this.name, role: l.role, member: !!this.member(String(b.userId ?? "")) }) : fail("邀请链接无效或已过期", 404);
-      }
+      case "/internal/link-info":
       case "/internal/join-link": {
-        const u = b.user as DirectoryUser;
-        const l = await this.findLink(String(b.token ?? ""));
-        if (!l) return fail("邀请链接无效或已过期", 404);
-        if (this.member(u.userId)) return json({ ok: true, org: { id: this.id, name: this.name, role: this.member(u.userId)!.role } });
-        await this.addMember(u, l.role, "link");
-        this.sql.exec("UPDATE invite_links SET uses = uses + 1 WHERE id = ?", l.id);
-        return json({ ok: true, org: { id: this.id, name: this.name, role: l.role } });
+        const hash = await sha256(String(b.token ?? ""));
+        return this.ctx.storage.transactionSync(() => {
+          const l = this.sql.exec<{ id: string; role: OrgRole; expires: number; max_uses: number; uses: number }>("SELECT * FROM invite_links WHERE token_hash = ?", hash).toArray()[0];
+          const joining = path === "/internal/join-link";
+          const member = this.member(joining ? b.user.userId : String(b.userId ?? ""));
+          if (!l || l.expires <= Date.now() || (!member && l.max_uses > 0 && l.uses >= l.max_uses)) return fail("邀请链接无效或已过期", 404);
+          if (!joining) return json({ orgId: this.id, orgName: this.name, role: l.role, member: !!member });
+          if (!member && this.addMember(b.user, l.role, "link")) this.sql.exec("UPDATE invite_links SET uses = uses + 1 WHERE id = ?", l.id);
+          return json({ ok: true, org: { id: this.id, name: this.name, role: member?.role ?? l.role } });
+        });
       }
       case "/internal/overlay": {
         const me = this.member(String(b.userId ?? ""));
         if (!me) return json({ entry: null });
+        const policy = this.policies();
         const entry: OrgOverlayEntry = {
           id: this.id, name: this.name, role: me.role,
-          ownProviders: this.policies().membersOwnProviders === "on",
+          ownProviders: policy.membersOwnProviders === "on", invitePolicy: policy.invite,
           config: this.config(),
           secretKeys: this.sql.exec<{ key: string }>("SELECT key FROM secrets ORDER BY key").toArray().map((r) => r.key),
         };
@@ -240,35 +326,24 @@ export class Org extends DurableObject<Env> {
       case "/internal/secrets": {
         // 成员的 UserAgent 调用模型、服务时用（解密后只在服务器内部传递，不会返回给任何客户端）
         if (!this.member(String(b.userId ?? ""))) return fail("不是组织成员", 403);
-        const box = await this.box();
-        const values: Record<string, string> = {};
-        for (const r of this.sql.exec<{ key: string; value: string }>("SELECT key, value FROM secrets").toArray()) values[r.key] = await box.open(r.value);
+        const values = await this.readSecrets();
+        if (!this.member(String(b.userId ?? ""))) return fail("不是组织成员", 403);
         return json({ values });
       }
       case "/internal/usage": {
         const uid = String(b.userId ?? "");
-        if (!this.member(uid)) return json({ ok: false });
-        const day = new Date().toISOString().slice(0, 10);
-        this.sql.exec(`INSERT INTO usage_daily (day, user_id, runs, tokens_in, tokens_out) VALUES (?, ?, 1, ?, ?)
-          ON CONFLICT(day, user_id) DO UPDATE SET runs = runs + 1, tokens_in = tokens_in + excluded.tokens_in, tokens_out = tokens_out + excluded.tokens_out`,
-        day, uid, Math.max(0, Number(b.inputTokens) || 0), Math.max(0, Number(b.outputTokens) || 0));
+        // 运行完成前可能已退组，按实际调用记录计入原组织。
+        if (!uid || !b.logId || b.orgId !== this.id) return fail("组织 ID 无效");
+        this.ctx.storage.transactionSync(() => recordUsage(this.sql, uid, b));
         return json({ ok: true });
       }
     }
     return fail("接口不存在", 404);
   }
 
-  private async findLink(token: string) {
-    if (!token) return null;
-    const hash = await sha256(token);
-    const l = this.sql.exec<{ id: string; role: OrgRole; expires: number; max_uses: number; uses: number }>("SELECT * FROM invite_links WHERE token_hash = ?", hash).toArray()[0];
-    if (!l || l.expires < Date.now() || (l.max_uses > 0 && l.uses >= l.max_uses)) return null;
-    return l;
-  }
-
   private deleteInvite(id: string, email: string) {
     this.sql.exec("DELETE FROM invites WHERE id = ?", id);
-    this.ctx.waitUntil(call(directoryStub(this.env), "/internal/invite", { orgId: this.id, email, inviteId: null }).catch((e) => console.error(e)));
+    this.queue.add({ kind: "invite", email, inviteId: id });
   }
 
   // MARK: API
@@ -280,26 +355,28 @@ export class Org extends DurableObject<Env> {
     };
   }
 
-  private async route(req: Request, path: string, url: URL, caller: Caller, me: MemberRow): Promise<Response> {
+  private async route(req: Request, path: string, url: URL, caller: Caller, me: MemberRow, data: unknown): Promise<Response> {
     const m = req.method;
     const seg = path.split("/").filter(Boolean).map(decodeURIComponent);
     const admin = isAdmin(me.role);
     const needAdmin = () => { if (!admin) throw new HttpError("需要组织管理员权限", 403); };
-    const body = async <T>() => (await req.json<T>().catch(() => ({} as T)));
+    const body = <T>() => (data ?? {}) as T;
     const actor = caller.userId;
 
     if (path === "/") {
       if (m === "GET") return json(this.info(me));
       if (m === "PATCH") {
         needAdmin();
-        const b = await body<{ name?: string }>();
+        const b = body<{ name?: string }>();
         const name = String(b.name ?? "").trim().slice(0, 80);
         if (!name) return fail("请填写组织名称");
         if (name !== this.name) {
-          this.audit(actor, "org.rename", null, `${this.name} → ${name}`);
-          this.setKV("name", name);
-          await call(directoryStub(this.env), "/internal/org-name", { orgId: this.id, name });
-          this.notifyAll();
+          this.ctx.storage.transactionSync(() => {
+            this.audit(actor, "org.rename", null, `${this.name} → ${name}`);
+            this.setKV("name", name);
+            this.queue.add({ kind: "name", name });
+            this.notifyAll();
+          });
         }
         return json(this.info(me));
       }
@@ -322,15 +399,17 @@ export class Org extends DurableObject<Env> {
       if (seg.length === 2 && m === "PATCH") {
         // 改角色：只有 owner 能做（任命、撤销管理员，转让 owner）
         if (me.role !== "owner") return fail("只有组织所有者能修改角色", 403);
-        const b = await body<{ role?: OrgRole }>();
+        const b = body<{ role?: OrgRole }>();
         if (!target || target.status !== "active") return fail("成员不存在", 404);
         if (!b.role || !ORG_ROLES.includes(b.role)) return fail("角色无效");
         if (target.role === "owner" && b.role !== "owner" && this.ownerCount() <= 1) return fail("组织至少要有一个所有者", 409);
         if (b.role !== target.role) {
-          this.sql.exec("UPDATE members SET role = ? WHERE user_id = ?", b.role, uid);
-          this.audit(actor, "member.role", uid, `${target.role} → ${b.role}`);
-          await this.index(uid, b.role);
-          this.notify([uid]);
+          this.ctx.storage.transactionSync(() => {
+            this.sql.exec("UPDATE members SET role = ? WHERE user_id = ?", b.role!, uid);
+            this.audit(actor, "member.role", uid, `${target.role} → ${b.role}`);
+            this.queue.add({ kind: "member", userId: uid, role: b.role! });
+            this.notify([uid]);
+          });
         }
         return json({ ok: true });
       }
@@ -344,17 +423,19 @@ export class Org extends DurableObject<Env> {
           if (roleRank[target.role] >= roleRank.admin && me.role !== "owner") return fail("只有组织所有者能移除管理员", 403);
         }
         if (target.role === "owner" && this.ownerCount() <= 1) return fail("组织至少要有一个所有者，请先把所有者转给别人", 409);
-        this.sql.exec("UPDATE members SET status = 'removed' WHERE user_id = ?", uid);
-        this.sql.exec("DELETE FROM group_members WHERE user_id = ?", uid);
-        this.audit(actor, self ? "member.leave" : "member.remove", uid, target.email);
-        await this.index(uid, null);
-        this.notify([uid]);
+        this.ctx.storage.transactionSync(() => {
+          this.sql.exec("UPDATE members SET status = 'removed' WHERE user_id = ?", uid);
+          this.sql.exec("DELETE FROM group_members WHERE user_id = ?", uid);
+          this.audit(actor, self ? "member.leave" : "member.remove", uid, target.email);
+          this.queue.add({ kind: "member", userId: uid, role: null });
+          this.notify([uid]);
+        });
         return json({ ok: true });
       }
       if (seg.length === 3 && seg[2] === "restore" && m === "POST") {
         needAdmin();
         if (!target || target.status !== "removed") return fail("成员不存在", 404);
-        await this.addMember({ userId: uid, email: target.email, emailVerified: false, name: target.name }, "member", "restore", actor);
+        this.ctx.storage.transactionSync(() => this.addMember({ userId: uid, email: target.email, emailVerified: false, name: target.name }, "member", "restore", actor));
         return json({ ok: true });
       }
     }
@@ -369,7 +450,7 @@ export class Org extends DurableObject<Env> {
       if (seg.length === 1 && m === "GET") return json(list());
       needAdmin();
       if (seg.length === 1 && m === "POST") {
-        const name = String((await body<{ name?: string }>()).name ?? "").trim().slice(0, 60);
+        const name = String((body<{ name?: string }>()).name ?? "").trim().slice(0, 60);
         if (!name) return fail("请填写组名");
         if (this.sql.exec("SELECT 1 FROM groups WHERE name = ?", name).toArray().length) return fail("已经有同名的组", 409);
         const id = randomId("g-", 12);
@@ -380,7 +461,7 @@ export class Org extends DurableObject<Env> {
       const g = this.sql.exec<{ id: string; name: string }>("SELECT id, name FROM groups WHERE id = ?", seg[1] ?? "").toArray()[0];
       if (!g) return fail("组不存在", 404);
       if (seg.length === 2 && m === "PATCH") {
-        const name = String((await body<{ name?: string }>()).name ?? "").trim().slice(0, 60);
+        const name = String((body<{ name?: string }>()).name ?? "").trim().slice(0, 60);
         if (!name) return fail("请填写组名");
         if (this.sql.exec("SELECT 1 FROM groups WHERE name = ? AND id != ?", name, g.id).toArray().length) return fail("已经有同名的组", 409);
         this.sql.exec("UPDATE groups SET name = ? WHERE id = ?", name, g.id);
@@ -394,7 +475,7 @@ export class Org extends DurableObject<Env> {
         return json({ ok: true });
       }
       if (seg.length === 3 && seg[2] === "members" && m === "PUT") {
-        const ids = (await body<{ userIds?: string[] }>()).userIds;
+        const ids = (body<{ userIds?: string[] }>()).userIds;
         if (!Array.isArray(ids)) return fail("缺少 userIds");
         const valid = [...new Set(ids.map(String))].filter((u) => this.member(u));
         this.sql.exec("DELETE FROM group_members WHERE group_id = ?", g.id);
@@ -406,44 +487,48 @@ export class Org extends DurableObject<Env> {
 
     // 邀请（按邮箱）
     if (seg[0] === "invites") {
-      const canInvite = admin || this.policies().invite === "members";
+      const canInvite = canInviteAs(me.role, "member", this.policies().invite);
       if (seg.length === 1 && m === "GET") {
         if (!canInvite) return fail("需要组织管理员权限", 403);
-        this.sql.exec("DELETE FROM invites WHERE expires < ?", Date.now());
+        this.sql.exec("DELETE FROM invites WHERE expires <= ?", Date.now());
         return json(this.sql.exec<{ id: string; email: string; role: OrgRole; invited_by: string; created: number; expires: number }>("SELECT * FROM invites ORDER BY created DESC").toArray()
           .map((r): OrgInvite => ({ id: r.id, email: r.email, role: r.role, invitedBy: r.invited_by, created: r.created, expires: r.expires })));
       }
       if (seg.length === 1 && m === "POST") {
         if (!canInvite) return fail("需要组织管理员权限", 403);
-        const b = await body<{ emails?: string[]; role?: OrgRole }>();
-        const role: OrgRole = b.role && ORG_ROLES.includes(b.role) ? b.role : "member";
-        if (role !== "member" && !admin) return fail("只有管理员能邀请管理员", 403);
-        if (role === "owner" && me.role !== "owner") return fail("只有组织所有者能邀请所有者", 403);
-        const emails = [...new Set((b.emails ?? []).map(normEmail).filter(Boolean))];
+        const b = body<{ emails?: string[]; role?: OrgRole }>();
+        const role = b.role ?? "member";
+        if (!canInviteAs(me.role, role, this.policies().invite)) return fail("无权邀请该角色", 403);
+        if (!Array.isArray(b.emails) || b.emails.some(e => typeof e !== "string")) return fail("请填写邮箱");
+        const emails = [...new Set(b.emails.map(normEmail).filter(Boolean))];
         if (!emails.length) return fail("请填写邮箱");
-        const bad = emails.filter((e) => !EMAIL.test(e));
+        const bad = emails.filter((e) => e.length > 254 || !EMAIL.test(e));
         if (bad.length) return fail(`邮箱格式不对：${bad.join("、")}`);
         if (emails.length > 200) return fail("一次最多邀请 200 个邮箱");
         const memberEmails = new Set(this.activeMembers().map((x) => x.email).filter(Boolean));
         const out: string[] = [];
-        for (const email of emails) {
-          if (memberEmails.has(email)) continue;
-          const id = randomId("i-", 16);
-          const expires = Date.now() + INVITE_TTL;
-          this.sql.exec("DELETE FROM invites WHERE email = ?", email);
-          this.sql.exec("INSERT INTO invites (id, email, role, invited_by, created, expires) VALUES (?, ?, ?, ?, ?, ?)", id, email, role, actor, Date.now(), expires);
-          await call(directoryStub(this.env), "/internal/invite", { orgId: this.id, email, inviteId: id, role, expires });
-          this.audit(actor, "invite.create", email, role);
-          out.push(email);
-        }
-        return json({ invited: out, skipped: emails.filter((e) => !out.includes(e)) });
+        this.ctx.storage.transactionSync(() => {
+          for (const email of emails) {
+            if (memberEmails.has(email)) continue;
+            const id = randomId("i-", 16);
+            const expires = Date.now() + INVITE_TTL;
+            this.sql.exec("DELETE FROM invites WHERE email = ?", email);
+            this.sql.exec("INSERT INTO invites (id, email, role, invited_by, created, expires) VALUES (?, ?, ?, ?, ?, ?)", id, email, role, actor, Date.now(), expires);
+            this.queue.add({ kind: "invite", email, inviteId: id, role, expires });
+            this.audit(actor, "invite.create", email, role);
+            out.push(email);
+          }
+        });
+        return json({ invited: out, skipped: emails.filter(e => memberEmails.has(e)) });
       }
       if (seg.length === 2 && m === "DELETE") {
         const inv = this.sql.exec<{ id: string; email: string; invited_by: string }>("SELECT * FROM invites WHERE id = ?", seg[1]).toArray()[0];
         if (!inv) return fail("邀请不存在", 404);
         if (!admin && inv.invited_by !== actor) return fail("需要组织管理员权限", 403);
-        this.deleteInvite(inv.id, inv.email);
-        this.audit(actor, "invite.revoke", inv.email);
+        this.ctx.storage.transactionSync(() => {
+          this.deleteInvite(inv.id, inv.email);
+          this.audit(actor, "invite.revoke", inv.email);
+        });
         return json({ ok: true });
       }
     }
@@ -456,14 +541,18 @@ export class Org extends DurableObject<Env> {
           .map((r): OrgInviteLink => ({ id: r.id, role: r.role, createdBy: r.created_by, created: r.created, expires: r.expires, maxUses: r.max_uses, uses: r.uses })));
       }
       if (seg.length === 1 && m === "POST") {
-        const b = await body<{ role?: OrgRole; days?: number; maxUses?: number }>();
-        const role: OrgRole = b.role === "admin" && me.role === "owner" ? "admin" : "member";
+        const b = body<{ role?: OrgRole; days?: number; maxUses?: number }>();
+        const role = b.role ?? "member";
+        if (!canInviteAs(me.role, role, this.policies().invite, true)) return fail("无权邀请该角色", 403);
         const days = Math.min(90, Math.max(1, Number(b.days) || 7));
         const maxUses = Math.min(1000, Math.max(0, Math.floor(Number(b.maxUses) || 0)));
         const token = randomToken(24);
         const id = randomId("l-", 12);
+        const hash = await sha256(token);
+        const current = this.member(actor);
+        if (!current || !canInviteAs(current.role, role, this.policies().invite, true)) return fail("无权邀请该角色", 403);
         this.sql.exec("INSERT INTO invite_links (id, token_hash, role, created_by, created, expires, max_uses) VALUES (?, ?, ?, ?, ?, ?, ?)",
-          id, await sha256(token), role, actor, Date.now(), Date.now() + days * 86400_000, maxUses);
+          id, hash, role, actor, Date.now(), Date.now() + days * 86400_000, maxUses);
         this.audit(actor, "link.create", id, `${role} · ${days}d${maxUses ? ` · ${maxUses}` : ""}`);
         // 链接只在建立时返回一次（服务器只存哈希）
         return json({ id, code: `${this.id}.${token}` });
@@ -485,8 +574,12 @@ export class Org extends DurableObject<Env> {
       if (seg.length === 1 && m === "GET") { needAdmin(); return json(state()); }
       if (seg.length === 2 && seg[1] === "ops" && m === "POST") {
         needAdmin();
-        const b = await body<{ ops?: ConfigOp[]; secrets?: Record<string, string> }>();
-        const ops = (Array.isArray(b.ops) ? b.ops : []).filter((o) => o?.op !== "settings");
+        const b = body<{ ops?: ConfigOp[]; secrets?: Record<string, string>; baseRev?: number }>();
+        const rev = Number(this.kv("configRev") ?? 0);
+        if (b.baseRev !== rev) return fail("组织配置已更新，请刷新后重试", 409);
+        if (b.ops != null && (!Array.isArray(b.ops) || b.ops.some(o => o?.op === "settings"))) return fail("未知的操作");
+        if (b.secrets != null && (typeof b.secrets !== "object" || Array.isArray(b.secrets))) return fail("组织密钥无效");
+        const ops = b.ops ?? [];
         const before = this.config();
         const r = applyOps(this.asUserConfig(before), ops);
         if (r.errors.length) return fail(r.errors.join("；"));
@@ -495,37 +588,45 @@ export class Org extends DurableObject<Env> {
           customTools: r.config.customTools.map(strip), mcpServers: r.config.mcpServers.map(strip),
           selectedProviderID: r.config.selectedProviderID ?? null, activeServiceIDs: r.config.activeServiceIDs,
         };
-        this.setKV("config", JSON.stringify(next));
-        const box = await this.box();
-        for (const k of r.deletedSecrets) this.sql.exec("DELETE FROM secrets WHERE key = ?", k);
-        const changedKeys: string[] = [];
-        for (const [k, v] of Object.entries(b.secrets ?? {})) {
-          if (!SECRET_KEY.test(k)) continue;
-          if (v) this.sql.exec("INSERT INTO secrets (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value", k, await box.seal(v));
-          else this.sql.exec("DELETE FROM secrets WHERE key = ?", k);
-          changedKeys.push(k);
-        }
-        this.setKV("configRev", String(Number(this.kv("configRev") ?? 0) + 1));
-        this.audit(actor, "config.change", null, describeConfigChange(before, next, changedKeys));
-        this.notifyAll();
-        return json(state());
+        const validKeys = new Set(collections.flatMap(c => next[c].map(item => secretPrefix[c] + "." + item.id)));
+        const changes = Object.entries(b.secrets ?? {});
+        if (changes.some(([key, value]) => !SECRET_KEY.test(key) || typeof value !== "string" || (value && !validKeys.has(key)))) return fail("组织密钥无效");
+        const sealed = await Promise.all(changes.map(async ([key, value]) =>
+          [key, value ? await (await this.box()).seal(value) : null] as const));
+        return this.ctx.storage.transactionSync(() => {
+          if (!isAdmin(this.member(actor)?.role)) return fail("需要组织管理员权限", 403);
+          if (Number(this.kv("configRev") ?? 0) !== rev) return fail("组织配置已更新，请刷新后重试", 409);
+          this.setKV("config", JSON.stringify(next));
+          for (const k of r.deletedSecrets) this.sql.exec("DELETE FROM secrets WHERE key = ?", k);
+          for (const [k, value] of sealed) {
+            if (value) this.sql.exec("INSERT OR REPLACE INTO secrets(key, value) VALUES (?, ?)", k, value);
+            else this.sql.exec("DELETE FROM secrets WHERE key = ?", k);
+          }
+          this.decrypting = undefined;
+          this.setKV("configRev", String(rev + 1));
+          this.audit(actor, "config.change", null, describeConfigChange(before, next, changes.map(([k]) => k)));
+          this.notifyAll();
+          return json(state());
+        });
       }
     }
 
     if (path === "/policies" && m === "PUT") {
       needAdmin();
-      const b = await body<Partial<OrgPolicies>>();
+      const b = body<Partial<OrgPolicies>>();
       const cur = this.policies();
       const next: OrgPolicies = {
         membersOwnProviders: b.membersOwnProviders === "off" || b.membersOwnProviders === "on" ? b.membersOwnProviders : cur.membersOwnProviders,
         invite: b.invite === "admins" || b.invite === "members" ? b.invite : cur.invite,
       };
-      this.setKV("policies", JSON.stringify(next));
-      const changes = (Object.keys(next) as (keyof OrgPolicies)[]).filter((k) => next[k] !== cur[k]).map((k) => `${k}: ${cur[k]} → ${next[k]}`);
-      if (changes.length) {
-        this.audit(actor, "policy.change", null, changes.join("；"));
-        if (next.membersOwnProviders !== cur.membersOwnProviders) this.notifyAll();
-      }
+      this.ctx.storage.transactionSync(() => {
+        this.setKV("policies", JSON.stringify(next));
+        const changes = (Object.keys(next) as (keyof OrgPolicies)[]).filter((k) => next[k] !== cur[k]).map((k) => `${k}: ${cur[k]} → ${next[k]}`);
+        if (changes.length) {
+          this.audit(actor, "policy.change", null, changes.join("；"));
+          this.notifyAll();
+        }
+      });
       return json(this.info(me));
     }
 
@@ -537,11 +638,26 @@ export class Org extends DurableObject<Env> {
     }
     if (path === "/audit.csv" && m === "GET") {
       needAdmin();
-      const rows = this.auditRows(Number.MAX_SAFE_INTEGER, 100_000);
-      const q = (s: string | null) => `"${(s ?? "").replace(/"/g, '""')}"`;
-      const lines = ["time,actor,actor_name,action,target,target_name,detail", ...rows.map((r) => [new Date(r.at).toISOString(), q(r.actor), q(r.actorName), r.action, q(r.target), q(r.targetName), q(r.detail)].join(","))];
       this.audit(actor, "audit.export");
-      return new Response("﻿" + lines.join("\n"), { headers: { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename="audit-${this.id}.csv"` } });
+      // 固定上界，导出时新写的记录不混入本次结果。
+      let before = this.sql.exec<{ seq: number }>("SELECT MAX(seq) AS seq FROM audit").one().seq;
+      const since = Date.now() - AUDIT_KEEP;
+      const encoder = new TextEncoder();
+      const q = (s: string | null) => `"${(s ?? "").replace(/"/g, '""')}"`;
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) { controller.enqueue(encoder.encode("\uFEFFtime,actor,actor_name,action,target,target_name,detail\r\n")); },
+        pull: controller => {
+          const rows = this.auditRows(before, 200, since);
+          if (rows.length) {
+            before = rows[rows.length - 1].seq;
+            controller.enqueue(encoder.encode(rows.map(r => [
+              new Date(r.at).toISOString(), q(r.actor), q(r.actorName), r.action, q(r.target), q(r.targetName), q(r.detail),
+            ].join(",") + "\r\n").join("")));
+          }
+          if (rows.length < 200) controller.close();
+        },
+      });
+      return new Response(stream, { headers: { "content-type": "text/csv; charset=utf-8", "content-disposition": `attachment; filename="audit-${this.id}.csv"` } });
     }
 
     if (path === "/usage" && m === "GET") {
@@ -556,11 +672,12 @@ export class Org extends DurableObject<Env> {
     return { ...emptyConfig(), providers: c.providers, services: c.services, customTools: c.customTools, mcpServers: c.mcpServers, selectedProviderID: c.selectedProviderID ?? null, activeServiceIDs: { ...c.activeServiceIDs } };
   }
 
-  private auditRows(before: number, limit: number): AuditEntry[] {
-    const names = new Map(this.sql.exec<{ user_id: string; name: string | null; email: string | null }>("SELECT user_id, name, email FROM members").toArray().map((r) => [r.user_id, r.name ?? r.email]));
-    return this.sql.exec<{ seq: number; at: number; actor: string; action: string; target: string | null; detail: string | null }>(
-      "SELECT * FROM audit WHERE seq < ? ORDER BY seq DESC LIMIT ?", before, limit,
-    ).toArray().map((r) => ({ seq: r.seq, at: r.at, actor: r.actor, actorName: names.get(r.actor) ?? null, action: r.action, target: r.target, targetName: r.target ? names.get(r.target) ?? null : null, detail: r.detail }));
+  private auditRows(before: number, limit: number, since = Date.now() - AUDIT_KEEP): AuditEntry[] {
+    return this.sql.exec<{ [K in keyof AuditEntry]: AuditEntry[K] }>(
+      `SELECT a.*, COALESCE(m.name, m.email) AS actorName, COALESCE(t.name, t.email) AS targetName
+       FROM audit a LEFT JOIN members m ON m.user_id = a.actor LEFT JOIN members t ON t.user_id = a.target
+       WHERE a.seq < ? AND a.at >= ? ORDER BY a.seq DESC LIMIT ?`, before, since, limit,
+    ).toArray();
   }
 
   private usage(days: number): UsageReport {

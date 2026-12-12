@@ -292,6 +292,8 @@ export interface ScheduledTask {
 
 export interface RunToolLog { name: string; where: "server" | "client"; durationMs: number; isError: boolean }
 export interface RunStepLog {
+  providerID?: string;
+  orgId?: string;
   index: number;
   startedAt: number;
   firstTokenMs: number | null;

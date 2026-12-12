@@ -6,6 +6,11 @@ export const ORG_ROLES: OrgRole[] = ["owner", "admin", "member"];
 export const roleRank: Record<OrgRole, number> = { owner: 3, admin: 2, member: 1 };
 export const isAdmin = (r: OrgRole | null | undefined) => r === "owner" || r === "admin";
 
+export function canInviteAs(actor: OrgRole, target: OrgRole, policy: OrgPolicies["invite"], link = false) {
+  if (target === "admin") return actor === "owner";
+  return target === "member" && (isAdmin(actor) || (!link && policy === "members"));
+}
+
 /// 组织策略
 export interface OrgPolicies {
   /// 成员的私人对话能否用自己配置的模型服务商和外部服务。off：只能用组织配置的（数据只发到组织指定的服务）
@@ -86,9 +91,12 @@ export interface OrgOverlayEntry {
   name: string;
   role: OrgRole;
   ownProviders: boolean;
+  invitePolicy?: OrgPolicies["invite"];
   config: OrgConfig;
   /// 组织已经保存了哪些密钥（provider.<ID> 等），值不在这里
   secretKeys: string[];
+  /// 仅 UserAgent 保存。客户端显示的密钥名 → 组织原始密钥名
+  sourceKeys?: Record<string, string>;
 }
 export interface OrgOverlay { orgs: OrgOverlayEntry[] }
 

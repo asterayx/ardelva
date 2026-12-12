@@ -4,7 +4,7 @@ import { makePDF } from "./fixtures.mjs";
 import zlib from "node:zlib";
 import http from "node:http";
 import { spawn } from "node:child_process";
-import { writeFileSync, rmSync } from "node:fs";
+import { testWorkspace } from "./workspace.mjs";
 import assert from "node:assert/strict";
 import { WebSocketServer } from "ws";
 
@@ -214,11 +214,10 @@ llm.on("upgrade", (req, socket, head) => {
 
 async function main() {
   await new Promise((r) => llm.listen(LLM_PORT, r));
-  writeFileSync(".dev.vars", `AUTH_TOKENS={"${TOKEN}":"tester"}\nMASTER_KEY=local-master-key\nDEFAULT_SEARCH_MCP=off\nALLOW_PRIVATE_HOSTS=127.0.0.1\n`);
-  rmSync(".wrangler/state", { recursive: true, force: true });
+  const cwd = testWorkspace(`AUTH_TOKENS={"${TOKEN}":"tester"}\nMASTER_KEY=local-master-key\nDEFAULT_SEARCH_MCP=off\nALLOW_PRIVATE_HOSTS=127.0.0.1\n`);
   let devOut = "";
   const startDev = () => {
-    const p = spawn("npx", ["vite", "--port", String(WORKER_PORT), "--host", "127.0.0.1", "--strictPort"], { stdio: ["ignore", "pipe", "pipe"], detached: true });
+    const p = spawn("npx", ["vite", "--port", String(WORKER_PORT), "--host", "127.0.0.1", "--strictPort"], { cwd, stdio: ["ignore", "pipe", "pipe"], detached: true });
     p.stdout.on("data", (d) => (devOut += d));
     p.stderr.on("data", (d) => (devOut += d));
     return p;

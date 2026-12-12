@@ -2,6 +2,7 @@ import type { ChatMessage, Conversation, ConversationSubject, RunLog, RunRecord,
 import { emptyConfig } from "./types";
 import { defaultConfig, normalizeDefaultSearchMCP, type DefaultModels } from "./defaults";
 import type { OrgOverlay } from "./org/model";
+import { collections } from "./configsync";
 import { mergeOverlay, stripOverlay } from "./org/overlay";
 
 /// Durable Object 里的 SQLite 存储：配置、密钥、对话、消息、运行状态、事件
@@ -96,6 +97,10 @@ export class Store {
     // 传进来的通常是 config()（叠加了组织配置）改过的：去掉组织的条目再保存
     const o = this.overlay();
     if (o && this.configCache) c = stripOverlay(c, this.configCache, o);
+    // 旧客户端可以整份回写配置。组织来源只能由服务端叠加，不能从个人配置声明。
+    for (const coll of collections) {
+      if (c[coll].some(item => item.managedBy)) c = { ...c, [coll]: c[coll].filter(item => !item.managedBy) };
+    }
     this.mergedCache = undefined;
     const mcpServers = normalizeDefaultSearchMCP(c.mcpServers ?? [], this.searchMCP);
     if (mcpServers !== c.mcpServers) c = { ...c, mcpServers };

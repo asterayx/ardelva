@@ -1,11 +1,11 @@
 // 组织：设置页里的「组织」一节（我的组织、邀请、新建、用链接加入）、组织管理页（/org/<ID>）、邀请链接页（/join/<code>）。
 // 权限由服务端检查；这里只按角色决定显示哪些页签。设计见 docs/architecture/organizations.md
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "wouter";
 import { Building2, ChevronRight, Copy, Download, LogOut, Pencil, Plus, Trash2, Undo2, Users, X } from "lucide-react";
-import { APIError, api, type ConfigState } from "../lib/api";
-import { Orgs, joinURL, type AuditEntry, type MyOrgs, type OrgGroup, type OrgInfo, type OrgInvite, type OrgInviteLink, type OrgMember, type OrgRole, type UsageReport } from "../lib/orgs";
-import { isAdmin } from "../../src/org/model";
+import { APIError, api, apiResponse } from "../lib/api";
+import { Orgs, joinURL, type AuditEntry, type OrgGroup, type OrgInfo, type OrgMember, type OrgRole } from "../lib/orgs";
+import { canInviteAs, isAdmin } from "../../src/org/model";
 import { useStore } from "../lib/store";
 import { locale, t } from "../lib/i18n";
 import { Modal, Toggle, TopBar, errorText, formatTime, toast, useConfirm } from "./common";
@@ -24,26 +24,49 @@ function useAct() {
   return { error, busy, act, setError };
 }
 
+// 每次重载或卸载取消前次请求，避免延迟返回的旧组织或旧权限覆盖当前页面。
+function useLoad<T>(request: (signal: AbortSignal) => Promise<T>) {
+  const [data, setData] = useState<T | null>(null);
+  const [failure, setFailure] = useState<unknown>(null);
+  const active = useRef<AbortController | null>(null);
+  const load = useCallback(() => {
+    active.current?.abort();
+    const controller = new AbortController();
+    active.current = controller;
+    setFailure(null);
+    request(controller.signal).then(value => {
+      if (!controller.signal.aborted) setData(value);
+    }).catch(e => {
+      if (!controller.signal.aborted) { setData(null); setFailure(e); }
+    });
+  }, [request]);
+  useEffect(() => {
+    load();
+    return () => active.current?.abort();
+  }, [load]);
+  const status = failure ? <div role="alert" className="error-text">
+    {errorText(failure)} <button className="btn sm" onClick={load}>{t("重试")}</button>
+  </div> : data == null ? <p role="status" className="hint">{t("正在载入…")}</p> : null;
+  return { data, failure, setData, load, status };
+}
+
 // MARK: 设置页的一节
 
 export function OrgSection() {
-  const [mine, setMine] = useState<MyOrgs | null>(null);
-  const [off, setOff] = useState(false);
   const [creating, setCreating] = useState(false);
   const [code, setCode] = useState("");
   const [, go] = useLocation();
   const configVersion = useStore((s) => s.configVersion);
-  const { error, act } = useAct();
-  const load = useCallback(() => {
-    Orgs.mine().then(setMine).catch((e) => { if (e instanceof APIError && e.status === 404) setOff(true); });
-  }, []);
-  useEffect(load, [load, configVersion]);
-  if (off || !mine) return null;
+  const { error, act, setError } = useAct();
+  const { data: mine, load, failure, status } = useLoad(useCallback((signal: AbortSignal) => Orgs.mine(signal), [configVersion]));
+  if (failure instanceof APIError && failure.status === 404) return null;
+  if (!mine) return <div className="section"><h2>{t("组织")}</h2>{status}</div>;
 
   const joinCode = () => {
     // 粘贴整个链接或只粘贴代码都行
     const c = code.trim().replace(/^.*\/join\//, "");
-    if (c) go(`/join/${encodeURIComponent(decodeURIComponent(c))}`);
+    try { if (c) go(`/join/${encodeURIComponent(decodeURIComponent(c))}`); }
+    catch { setError(t("邀请链接格式无效")); }
   };
 
   return (
@@ -105,15 +128,15 @@ function NameModal({ title, label, initial = "", onClose, onSave }: { title: str
 // MARK: 邀请链接页
 
 export function JoinPage({ code, menu }: { code: string; menu: ReactNode }) {
-  const [info, setInfo] = useState<{ orgId: string; orgName: string; role: OrgRole; member: boolean } | null>(null);
+  const { data: info, status } = useLoad(useCallback((signal: AbortSignal) => Orgs.linkInfo(code, signal), [code]));
   const [, go] = useLocation();
-  const { error, busy, act, setError } = useAct();
-  useEffect(() => { Orgs.linkInfo(code).then(setInfo).catch((e) => setError(errorText(e))); }, [code, setError]);
+  const { error, busy, act } = useAct();
   return (
     <>
       <TopBar menu={menu} title="" capsule={t("加入组织")} />
       <div className="page"><div className="page-inner">
         <h1 className="page-title">{info ? info.orgName : t("加入组织")}</h1>
+        {status}
         {info && (info.member
           ? <p className="page-sub">{t("你已经是这个组织的成员。")}</p>
           : <p className="page-sub">{t("你受邀以「{role}」身份加入这个组织。加入后，你的私人对话可以使用组织配置的模型和服务；你的个人数据（对话、记忆、笔记）仍然只有你自己能看到，管理员也看不到。", { role: roleLabel(info.role) })}</p>)}
@@ -134,21 +157,20 @@ export function JoinPage({ code, menu }: { code: string; menu: ReactNode }) {
 type Tab = "members" | "groups" | "invites" | "config" | "policies" | "usage" | "audit";
 
 export function OrgPage({ id, menu }: { id: string; menu: ReactNode }) {
-  const [info, setInfo] = useState<OrgInfo | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  const [tab, setTab] = useState<Tab>("members");
-  const configVersion = useStore((s) => s.configVersion);
-  const reload = useCallback(() => { Orgs.info(id).then((i) => { setInfo(i); setError(null); }).catch((e) => setError(errorText(e))); }, [id]);
-  useEffect(reload, [reload, configVersion]);
-
+  const configVersion = useStore(s => s.configVersion);
+  const { data: info, setData: setInfo, load: reload, status } = useLoad(
+    useCallback((signal: AbortSignal) => Orgs.info(id, signal), [id, configVersion]));
+  const [selection, select] = useState<{ id: string; role: OrgRole; tab: Tab } | null>(null);
   const admin = isAdmin(info?.role);
-  const canInvite = admin || info?.policies.invite === "members";
+  const canInvite = info && canInviteAs(info.role, "member", info.policies.invite);
   const tabs: [Tab, string][] = [
     ["members", t("成员")],
     ...(admin ? [["groups", t("组")]] as [Tab, string][] : []),
     ...(canInvite ? [["invites", t("邀请")]] as [Tab, string][] : []),
     ...(admin ? [["config", t("模型和服务")], ["policies", t("设置")], ["usage", t("用量")], ["audit", t("审计日志")]] as [Tab, string][] : []),
   ];
+  const tab = selection?.id === id && selection.role === info?.role && tabs.some(([key]) => key === selection.tab)
+    ? selection.tab : "members";
 
   return (
     <>
@@ -156,10 +178,10 @@ export function OrgPage({ id, menu }: { id: string; menu: ReactNode }) {
       <div className="page"><div className="page-inner">
         <h1 className="page-title">{info?.name ?? "…"}</h1>
         {info && <p className="page-sub">{t("{n} 位成员", { n: info.memberCount })} · {t("你是{role}", { role: roleLabel(info.role) })}{info.isDefault ? ` · ${t("部署的默认组织")}` : ""}</p>}
-        {error && <p className="error-text">{error}</p>}
-        {info && <>
+        {status}
+        {info?.id === id && <div key={info.role}>
           <div className="tabs" style={{ flexWrap: "wrap", rowGap: 0 }}>
-            {tabs.map(([k, l]) => <button key={k} className={tab === k ? "on" : ""} onClick={() => setTab(k)}>{l}</button>)}
+            {tabs.map(([k, l]) => <button key={k} className={tab === k ? "on" : ""} onClick={() => select({ id, role: info.role, tab: k })}>{l}</button>)}
           </div>
           {tab === "members" && <MembersTab info={info} onChanged={reload} />}
           {tab === "groups" && <GroupsTab info={info} />}
@@ -168,30 +190,27 @@ export function OrgPage({ id, menu }: { id: string; menu: ReactNode }) {
           {tab === "policies" && <PoliciesTab info={info} onChanged={setInfo} />}
           {tab === "usage" && <UsageTab info={info} />}
           {tab === "audit" && <AuditTab info={info} />}
-        </>}
+        </div>}
       </div></div>
     </>
   );
 }
 
 function MembersTab({ info, onChanged }: { info: OrgInfo; onChanged: () => void }) {
-  const [members, setMembers] = useState<OrgMember[] | null>(null);
-  const [removed, setRemoved] = useState<OrgMember[] | null>(null);
-  const [groups, setGroups] = useState<OrgGroup[]>([]);
-  const [me, setMe] = useState<string>("");
   const [filter, setFilter] = useState("");
   const [, go] = useLocation();
   const { ask, node } = useConfirm();
   const { error, act } = useAct();
   const admin = isAdmin(info.role);
-  const load = useCallback(() => {
-    Orgs.members(info.id).then(setMembers).catch(() => setMembers([]));
-    if (admin) Orgs.groups(info.id).then(setGroups).catch(() => undefined);
-    if (admin && info.isDefault) Orgs.members(info.id, true).then(setRemoved).catch(() => undefined);
-  }, [info.id, info.isDefault, admin]);
-  useEffect(load, [load]);
-  useEffect(() => { api<{ userId: string }>("GET", "/me").then((m) => setMe(m.userId)).catch(() => undefined); }, []);
-  const groupName = useMemo(() => new Map(groups.map((g) => [g.id, g.name])), [groups]);
+  const { data, load, status } = useLoad(useCallback((signal: AbortSignal) => Promise.all([
+    Orgs.members(info.id, false, signal),
+    admin ? Orgs.groups(info.id, signal) : [],
+    admin && info.isDefault ? Orgs.members(info.id, true, signal) : [],
+    api<{ userId: string }>("GET", "/me", undefined, { signal }),
+  ]), [info.id, info.isDefault, admin]));
+  if (!data) return status;
+  const [members, groups, removed, { userId: me }] = data;
+  const groupName = new Map(groups.map(g => [g.id, g.name]));
   const shown = (members ?? []).filter((m) => !filter || `${m.name ?? ""} ${m.email ?? ""} ${m.userId}`.toLowerCase().includes(filter.toLowerCase()));
 
   const remove = async (m: OrgMember) => {
@@ -207,7 +226,6 @@ function MembersTab({ info, onChanged }: { info: OrgInfo; onChanged: () => void 
     <div className="section">
       {(members?.length ?? 0) > 8 && <input className="input" style={{ marginBottom: 10 }} placeholder={t("搜索成员")} value={filter} onChange={(e) => setFilter(e.target.value)} />}
       <div className="list">
-        {members === null && <div className="empty">…</div>}
         {shown.map((m) => (
           <div className="row" key={m.userId} style={{ alignItems: "center" }}>
             <div className="row-main">
@@ -248,17 +266,17 @@ function MembersTab({ info, onChanged }: { info: OrgInfo; onChanged: () => void 
 }
 
 function GroupsTab({ info }: { info: OrgInfo }) {
-  const [groups, setGroups] = useState<OrgGroup[] | null>(null);
-  const [members, setMembers] = useState<OrgMember[]>([]);
   const [creating, setCreating] = useState(false);
   const [renaming, setRenaming] = useState<OrgGroup | null>(null);
   const [editing, setEditing] = useState<OrgGroup | null>(null);
   const { ask, node } = useConfirm();
   const { error, act } = useAct();
-  const load = useCallback(() => { Orgs.groups(info.id).then(setGroups).catch(() => setGroups([])); }, [info.id]);
-  useEffect(() => { load(); Orgs.members(info.id).then(setMembers).catch(() => undefined); }, [load, info.id]);
-  const nameOf = new Map(members.map((m) => [m.userId, m.name || m.email || m.userId]));
-
+  const { data, load, status } = useLoad(useCallback((signal: AbortSignal) => Promise.all([
+    Orgs.groups(info.id, signal), Orgs.members(info.id, false, signal),
+  ]), [info.id]));
+  if (!data) return status;
+  const [groups, members] = data;
+  const nameOf = new Map(members.map(m => [m.userId, m.name || m.email || m.userId]));
   return (
     <div className="section">
       <div className="section-head"><h2>{t("组")}</h2><button className="btn sm" onClick={() => setCreating(true)}><Plus size={14} />{t("新建组")}</button></div>
@@ -318,20 +336,19 @@ function GroupMembersModal({ group, members, onClose, onSave }: { group: OrgGrou
 
 function InvitesTab({ info }: { info: OrgInfo }) {
   const admin = isAdmin(info.role);
-  const [invites, setInvites] = useState<OrgInvite[] | null>(null);
-  const [links, setLinks] = useState<OrgInviteLink[] | null>(null);
   const [emails, setEmails] = useState("");
   const [role, setRole] = useState<OrgRole>("member");
   const [linkOpts, setLinkOpts] = useState({ role: "member" as OrgRole, days: 7, maxUses: 0 });
   const [fresh, setFresh] = useState<string | null>(null);
   const { error, busy, act } = useAct();
-  const load = useCallback(() => {
-    Orgs.invites(info.id).then(setInvites).catch(() => setInvites([]));
-    if (admin) Orgs.links(info.id).then(setLinks).catch(() => setLinks([]));
-  }, [info.id, admin]);
-  useEffect(load, [load]);
-  const copy = (s: string) => { void navigator.clipboard?.writeText(s); toast(t("已复制")); };
-
+  const { data, load, status } = useLoad(useCallback((signal: AbortSignal) => Promise.all([
+    Orgs.invites(info.id, signal), admin ? Orgs.links(info.id, signal) : [],
+  ]), [info.id, admin]));
+  const copy = async (s: string) => {
+    try { await navigator.clipboard.writeText(s); toast(t("已复制")); }
+    catch { toast(t("复制失败，请手动复制链接")); }
+  };
+  const [invites, links] = data ?? [null, null];
   return (
     <>
       <div className="section">
@@ -339,7 +356,7 @@ function InvitesTab({ info }: { info: OrgInfo }) {
         <p className="hint" style={{ marginBottom: 8 }}>{t("对方用这个邮箱登录后，在「设置 → 组织」里接受邀请。邮箱要经过登录服务确认。邀请 14 天内有效。")}</p>
         <textarea className="textarea" rows={3} placeholder={t("每行一个邮箱，也可以用逗号分隔")} value={emails} onChange={(e) => setEmails(e.target.value)} />
         <div style={{ display: "flex", gap: 8, marginTop: 8, alignItems: "center" }}>
-          {admin && <select className="select" style={{ width: "auto" }} value={role} onChange={(e) => setRole(e.target.value as OrgRole)}>
+          {canInviteAs(info.role, "admin", info.policies.invite) && <select className="select" style={{ width: "auto" }} value={role} onChange={(e) => setRole(e.target.value as OrgRole)}>
             <option value="member">{roleLabel("member")}</option>
             <option value="admin">{roleLabel("admin")}</option>
           </select>}
@@ -351,6 +368,8 @@ function InvitesTab({ info }: { info: OrgInfo }) {
             load();
           })}>{t("邀请")}</button>
         </div>
+        {status}
+        {invites?.length === 0 && <p className="hint">{t("暂无待处理的邀请")}</p>}
         {invites && invites.length > 0 && <div className="list" style={{ marginTop: 14 }}>
           {invites.map((i) => (
             <div className="row" key={i.id} style={{ alignItems: "center" }}>
@@ -365,7 +384,7 @@ function InvitesTab({ info }: { info: OrgInfo }) {
         <div className="section-head"><h2>{t("邀请链接")}</h2></div>
         <p className="hint" style={{ marginBottom: 8 }}>{t("拿到链接并登录的人可以直接加入，适合没有邮箱或用访问令牌登录的成员。链接只显示一次。")}</p>
         <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
-          {info.role === "owner" && <select className="select" style={{ width: "auto" }} value={linkOpts.role} onChange={(e) => setLinkOpts((o) => ({ ...o, role: e.target.value as OrgRole }))}>
+          {canInviteAs(info.role, "admin", info.policies.invite, true) && <select className="select" style={{ width: "auto" }} value={linkOpts.role} onChange={(e) => setLinkOpts((o) => ({ ...o, role: e.target.value as OrgRole }))}>
             <option value="member">{roleLabel("member")}</option>
             <option value="admin">{roleLabel("admin")}</option>
           </select>}
@@ -400,14 +419,19 @@ function InvitesTab({ info }: { info: OrgInfo }) {
 }
 
 function ConfigTab({ info }: { info: OrgInfo }) {
-  const [state, setState] = useState<ConfigState | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => { Orgs.config(info.id).then(setState).catch((e) => setError(errorText(e))); }, [info.id]);
-  const apply = useCallback(async (ops: Record<string, unknown>[], secrets?: Record<string, string>) => { setState(await Orgs.configOps(info.id, ops, secrets)); }, [info.id]);
+  const { data: state, setData, status, load } = useLoad(useCallback((signal: AbortSignal) => Orgs.config(info.id, signal), [info.id]));
+  const apply = useCallback(async (ops: Record<string, unknown>[], secrets?: Record<string, string>) => {
+    if (!state) return;
+    try { setData(await Orgs.configOps(info.id, state.rev, ops, secrets)); }
+    catch (e) {
+      if (e instanceof APIError && e.status === 409) { toast(errorText(e)); setData(null); load(); }
+      throw e;
+    }
+  }, [info.id, state, load, setData]);
   return (
     <>
       <p className="hint">{t("这里配置的模型服务商、外部服务、工具和 MCP 会出现在每个成员的设置里：成员可以选用，不能修改，也看不到 Key。打勾的是组织的默认。")}</p>
-      {error && <p className="error-text">{error}</p>}
+      {status}
       {state && <OrgConfigSections state={state} apply={apply} />}
     </>
   );
@@ -447,10 +471,9 @@ function PoliciesTab({ info, onChanged }: { info: OrgInfo; onChanged: (i: OrgInf
 
 function UsageTab({ info }: { info: OrgInfo }) {
   const [days, setDays] = useState(30);
-  const [u, setU] = useState<UsageReport | null>(null);
-  const [error, setError] = useState<string | null>(null);
-  useEffect(() => { Orgs.usage(info.id, days).then(setU).catch((e) => setError(errorText(e))); }, [info.id, days]);
-  const max = Math.max(1, ...(u?.byDay ?? []).map((d) => d.inputTokens + d.outputTokens));
+  const { data: report, status } = useLoad(useCallback((signal: AbortSignal) => Orgs.usage(info.id, days, signal), [info.id, days]));
+  const u = report?.days === days ? report : null;
+  const max = Math.max(1, ...(u?.byDay ?? []).map(d => d.inputTokens + d.outputTokens));
   return (
     <div className="section">
       <div className="section-head">
@@ -458,7 +481,7 @@ function UsageTab({ info }: { info: OrgInfo }) {
         <div className="segmented">{[7, 30, 90].map((d) => <button key={d} className={days === d ? "on" : ""} onClick={() => setDays(d)}>{t("{n} 天", { n: d })}</button>)}</div>
       </div>
       <p className="hint" style={{ marginBottom: 10 }}>{t("只统计成员用组织配置的模型完成的对话：次数和 tokens 数，不含内容。")}</p>
-      {error && <p className="error-text">{error}</p>}
+      {status}
       {u && <>
         <div className="list">
           <div className="row"><div className="row-main"><div className="row-title">{t("合计")}</div></div>
@@ -492,18 +515,26 @@ const ACTIONS: Record<string, string> = {
 
 function AuditTab({ info }: { info: OrgInfo }) {
   const [rows, setRows] = useState<AuditEntry[]>([]);
+  const current = useRef<AbortController | null>(null);
   const [more, setMore] = useState(true);
   const { error, busy, act } = useAct();
   const load = (before?: number) => act(async () => {
-    const r = await Orgs.audit(info.id, before);
+    current.current?.abort();
+    const controller = new AbortController();
+    current.current = controller;
+    const r = await Orgs.audit(info.id, before, controller.signal).catch(e => {
+      if (!controller.signal.aborted) throw e;
+      return [];
+    });
+    if (controller.signal.aborted) return;
     setRows((x) => (before ? [...x, ...r] : r));
     setMore(r.length === 50);
   });
-  useEffect(() => { void load(); }, [info.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { void load(); return () => current.current?.abort(); }, [info.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const exportCSV = () => act(async () => {
-    const csv = await api<string>("GET", `/o/${info.id}/audit.csv`);
+    const csv = await apiResponse("GET", `/o/${info.id}/audit.csv`);
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
+    a.href = URL.createObjectURL(await csv.blob());
     a.download = `audit-${info.name}.csv`;
     a.click();
     setTimeout(() => URL.revokeObjectURL(a.href), 10_000);
@@ -521,8 +552,10 @@ function AuditTab({ info }: { info: OrgInfo }) {
             </div>
           </div>
         ))}
-        {!rows.length && !busy && <div className="empty">{t("还没有记录")}</div>}
+        {!rows.length && busy && <p className="hint">{t("正在载入…")}</p>}
+        {!rows.length && !busy && !error && <div className="empty">{t("还没有记录")}</div>}
       </div>
+      {!rows.length && error && <button className="btn sm" onClick={() => load()}>{t("重试")}</button>}
       {more && rows.length > 0 && <button className="btn sm ghost" style={{ marginTop: 10 }} disabled={busy} onClick={() => load(rows[rows.length - 1].seq)}>{t("更多")}</button>}
       {error && <p className="error-text">{error}</p>}
     </div>
