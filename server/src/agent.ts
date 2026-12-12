@@ -1,3 +1,4 @@
+import { lazyService, lazyToolService } from "./lazyService";
 import { DurableObject } from "cloudflare:workers";
 import { connect } from "cloudflare:sockets";
 import { assertPublicHost, configureNetGuard } from "./netguard";
@@ -54,22 +55,6 @@ const json = (data: unknown, status = 200) =>
   new Response(JSON.stringify(data), { status, headers: { "content-type": "application/json; charset=utf-8" } });
 const fail = (error: string, status = 400) => json({ error }, status);
 
-// 仅访问组织和配置的用户无需初始化邮件、日历、笔记等数据库。初始化失败时允许重试。
-function lazyService<T extends { init(): void }>(create: () => T, existingTable?: () => boolean) {
-  let instance: T | undefined;
-  const get = () => {
-    if (!instance) {
-      const service = create();
-      service.init();
-      instance = service;
-    }
-    return instance;
-  };
-  // 没有配置过的账号不需要在每轮对话时为这些后台服务建表。
-  let exists: boolean | undefined;
-  return Object.assign(get, { existing: () => instance ?? ((exists ??= existingTable?.() ?? true) ? get() : undefined) });
-}
-
 /// 每个用户一个 Durable Object：保存全部数据，运行 agent 任务，维护 WebSocket 连接
 export class UserAgent extends DurableObject<Env> {
   private store: Store;
@@ -79,7 +64,7 @@ export class UserAgent extends DurableObject<Env> {
   private memory: MemoryService;
   private runner: Runner;
   private tasks: TaskService;
-  private readonly getNotes: () => NotesService;
+  private readonly getNotes: ReturnType<typeof lazyToolService<NotesService>>;
   private get notes() { return this.getNotes(); }
   private notesBridge?: MemoryNotes;
   private readonly getRecent: () => RecentService;
@@ -93,7 +78,7 @@ export class UserAgent extends DurableObject<Env> {
   private get calendar() { return this.getCalendar(); }
   private readonly getMail: ReturnType<typeof lazyService<MailService>>;
   private get mail() { return this.getMail(); }
-  private readonly getTables: () => TablesService;
+  private readonly getTables: ReturnType<typeof lazyToolService<TablesService>>;
   private get tables() { return this.getTables(); }
   private readonly getGoogle: () => GoogleAuth;
   private get google() { return this.getGoogle(); }
@@ -140,7 +125,7 @@ export class UserAgent extends DurableObject<Env> {
       // notes 在后面创建；用到时（对话后、alarm）早已就绪
       notes: () => (this.notes ? (this.notesBridge ??= notesBridge(this.notes, () => this.timeZone())) : null),
       // tables 也在后面创建
-      tables: () => this.tables ?? null,
+      tables: () => this.getTables.existing() ?? null,
       wakeAt: (at) => { this.ctx.waitUntil(this.wakeAt(at)); },
     });
     this.memory.init();
@@ -157,8 +142,12 @@ export class UserAgent extends DurableObject<Env> {
       deviceName: (id) => this.sessions.get(id)?.name ?? null,
       push: (convId, kind, title, body, deviceId) => { this.ctx.waitUntil(this.push(convId, kind, title, body, deviceId)); },
       schedule: () => this.schedule(),
-      extraTools: () => [...this.tasks.tools(), ...this.notes.tools(), ...this.tables.tools(), ...this.skills.tools(), ...(this.getCalendar.existing()?.tools() ?? []), ...(this.getMail.existing()?.tools() ?? [])],
-      skillsSection: () => this.skills.section(this.lang),
+      extraTools: () => [
+        ...this.tasks.tools(), ...this.getNotes.tools(), ...this.getTables.tools(),
+        ...(this.getNotes.existing() ? this.skills.tools() : []),
+        ...(this.getCalendar.existing()?.tools() ?? []), ...(this.getMail.existing()?.tools() ?? []),
+      ],
+      skillsSection: () => this.getNotes.existing() ? this.skills.section(this.lang) : "",
       pageContext: async (c, history) => [this.notes.contextFor(c, history), this.tables.contextFor(c)].filter(Boolean).join("\n\n"),
       pageFiles: (c) => this.notes.filesFor(c),
       finished: (run, status, lastText) => {
@@ -182,7 +171,7 @@ export class UserAgent extends DurableObject<Env> {
         return obj && r ? { data: new Uint8Array(await obj.arrayBuffer()), name: r.path.split("/").pop() ?? "logo" } : null;
       },
     });
-    this.getNotes = lazyService(() => new NotesService({
+    this.getNotes = lazyToolService(() => new NotesService({
       sql: ctx.storage.sql,
       bucket: env.FILES,
       blobPrefix: () => `u/${this.userId}/notes/`,
@@ -213,9 +202,9 @@ export class UserAgent extends DurableObject<Env> {
         return conv ? { conv, messages: this.store.messages(id) } : null;
       },
       homeMessages: (since) => this.store.homeMessages(since),
-    }));
+    }), () => ctx.storage.sql.exec("PRAGMA table_info(notes)").toArray().length > 0);
     // 表格（结构化数据）：关联列可以指向笔记
-    this.getTables = lazyService(() => new TablesService({
+    this.getTables = lazyToolService(() => new TablesService({
       sql: ctx.storage.sql,
       changed: (tableId, seq) => this.emit({ type: "tables_changed", tableId, tablesSeq: seq }, false),
       timeZone: () => this.timeZone(),
@@ -236,7 +225,7 @@ export class UserAgent extends DurableObject<Env> {
       readBlob: (k) => this.readBlob(k),
       lang: () => this.lang,
       complete: (system, user, signal) => complete(this.assistDeps(), { system, user, label: "表格", effort: "low" }, () => undefined, signal ?? new AbortController().signal),
-    }));
+    }), () => ctx.storage.sql.exec("PRAGMA table_info(tbl_tables)").toArray().length > 0);
     this.getRecent = lazyService(() => new RecentService({
       sql: ctx.storage.sql,
       note: (ref) => {
@@ -584,7 +573,7 @@ export class UserAgent extends DurableObject<Env> {
       return;
     }
     // 后台导出 PDF 和对话任务各跑各的（导出不用等对话跑完）
-    const pdf = this.notes.pdfExports?.runDue().catch((e) => console.error("pdf export", e));
+    const pdf = this.getNotes.existing()?.pdfExports?.runDue().catch((e) => console.error("pdf export", e));
     this.pumping = true;
     this.runner.beginSlice();
     try {
@@ -614,12 +603,12 @@ export class UserAgent extends DurableObject<Env> {
       try { await this.getCalendar.existing()?.syncIfDue(); } catch (e) { console.error("calendar", e); }
       try { await this.getMeetings.existing()?.runDue(); } catch (e) { console.error("meetings", e); }
       try { await this.getMail.existing()?.checkIfDue(); } catch (e) { console.error("mail", e); }
-      try { await this.notes.purgeExpired(); } catch (e) { console.error("trash", e); }
-      try { this.tables.purgeExpired(); } catch (e) { console.error("tables trash", e); }
+      try { await this.getNotes.existing()?.purgeExpired(); } catch (e) { console.error("trash", e); }
+      try { this.getTables.existing()?.purgeExpired(); } catch (e) { console.error("tables trash", e); }
       let nextNoteChats: number | null = null;
       try { nextNoteChats = this.trashStaleNoteChats(); } catch (e) { console.error("note chats", e); nextNoteChats = Date.now() + 3600_000; }
       await pdf;
-      const nextPdf = this.notes.pdfExports?.nextDueAt() ?? null;
+      const nextPdf = this.getNotes.existing()?.pdfExports?.nextDueAt() ?? null;
       const nextTask = this.store.nextTaskTime();
       const nextCal = this.getCalendar.existing()?.nextSyncAt() ?? null;
       const nextMeeting = this.getMeetings.existing()?.nextDueAt() ?? null;
@@ -629,8 +618,8 @@ export class UserAgent extends DurableObject<Env> {
       const retry = Date.now() + 3600_000;
       const later = (t: number | null) => (t != null && t <= Date.now() + 1000 ? retry : t);
       const nextMaint = later(this.memory.nextMaintenanceAt());
-      const nextTrash = later(this.notes.nextPurgeAt());
-      const nextTables = later(this.tables.nextPurgeAt());
+      const nextTrash = later(this.getNotes.existing()?.nextPurgeAt() ?? null);
+      const nextTables = later(this.getTables.existing()?.nextPurgeAt() ?? null);
       const nextAudio = later(this.getMeetings.existing()?.nextCleanupAt() ?? null);
       // 上面这些做的时候可能来了新消息（schedule() 把 alarm 设成了现在）：不能把它推后，否则对话一直停在「准备中」
       if (this.store.runs().some((r) => r.state === "running")) { await this.ctx.storage.setAlarm(Date.now()); return; }

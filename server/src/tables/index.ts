@@ -1711,7 +1711,7 @@ export class TablesService {
     return [header, sep, ...body].join("\n");
   }
 
-  tools(): AgentToolDef[] {
+  tools({ empty = false } = {}): AgentToolDef[] {
     const wrap = async (f: () => Promise<string> | string) => {
       try { return { text: await f() }; } catch (e) {
         if (e instanceof TableError) throw new ToolError(e.message);
@@ -1773,7 +1773,7 @@ export class TablesService {
     return [
       {
         name: "table_list",
-        description: `用户的表格（结构化数据：客户、订单、开销、库存、读书清单等，一行一条记录，列有类型）。列出全部表格；给出 table 时返回这张表的列、类型、选项、公式。需要统计、筛选、精确数字时查表格，不要凭记忆估算。要在笔记里显示表格时，写一个 \`\`\`table 代码块：第一行是表格名，可以再加 view: 视图名、columns: 列1, 列2、limit: 行数。\n${this.catalog()}`,
+        description: `用户的表格（结构化数据：客户、订单、开销、库存、读书清单等，一行一条记录，列有类型）。列出全部表格；给出 table 时返回这张表的列、类型、选项、公式。需要统计、筛选、精确数字时查表格，不要凭记忆估算。要在笔记里显示表格时，写一个 \`\`\`table 代码块：第一行是表格名，可以再加 view: 视图名、columns: 列1, 列2、limit: 行数。\n${empty ? "用户还没有表格。" : this.catalog()}`,
         schema: { type: "object", properties: { table: tableArg } },
         where: "server",
         run: (a) => wrap(() => {
