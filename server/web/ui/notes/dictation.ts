@@ -1,12 +1,14 @@
-// 听写：从光标处开始，边说边在光标处显示识别出的文字（灰字，不写进原文），说完一句（停顿约 0.7 秒）定稿插进笔记。
+// 听写：从光标处开始，边说边在光标处显示识别出的文字（灰字，不写进原文），定稿的文字按顺序插进笔记。
+//
+// 声音来源是 16 kHz 单声道 PCM（PcmSource）：网页用浏览器的麦克风（micSource），App 由原生录音后交给内置网页（embed/editor.tsx）。
 //
 // 识别服务有实时接口（vLLM 部署的 Qwen3-ASR 等，见 server/src/speech-stream.ts）时，声音一路送过去，识别出的文字直接插进笔记。
 // 实时接口按 5 秒一段识别（vLLM 的 Qwen3-ASR：从开始算每 80000 个样本一段，文字不回改），段内还没出字的部分照样用整段识别回显成灰字：
 // 收到文字时，最近一个段边界之前的声音算已经识别；边界过了 3 秒还没有文字（这一段没说话）也算。之后的声音反复送去整段识别，结果显示成灰字。
-// 先连实时接口；服务器说没有（unavailable）就改用下面的整段识别，连接期间录到的声音作为第一段，不丢。
+// 先连实时接口（App 里没有服务器地址，不连）；服务器说没有（unavailable）就改用下面的整段识别，连接期间录到的声音照样在第一句里，不丢。
 //
 // 其他识别服务（设置里选的，OpenAI 兼容接口 / Deepgram，见 POST /api/speech/transcribe）只能整段识别，所以这样做出「流式」：
-// - 一句话一段：同一路麦克风，检测到停顿就切到下一段（先开新的再停旧的，中间不丢声音），一段最长 20 秒；
+// - 一句话一段：检测到停顿（约 0.7 秒）就切到下一段，一段最长 20 秒；
 // - 说话时把这一段已经录到的部分反复送去识别（同时只有一个请求，回来了再发下一个，至少隔 1.2 秒），结果作为灰字回显；
 // - 这一段结束后整段再识别一次，按顺序插到开始时光标的位置（期间别处的编辑会映射过去），灰字换成正式文字。
 // 不用浏览器自带的语音识别：Chrome 的会把声音发给 Google，数据要留在用户自己选的服务里。
@@ -14,15 +16,14 @@ import { StateEffect, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemirror/view";
 import { t } from "../../lib/i18n";
 import { API, APIError } from "../../lib/api";
-import { toWavWithLevel } from "../../lib/voice";
 import { PcmCapture, STREAM_RATE, markStreamUnavailable, openSpeechStream, pcmWav, streamWorthTrying, type StreamEvent } from "../../lib/speechstream";
 
 /// 一段最长
-const MAX_SEGMENT_MS = 20_000;
+const MAX_SEGMENT = STREAM_RATE * 20;
 /// 停顿这么久算一句说完
 const PAUSE_MS = 700;
 /// 一句至少这么长才按停顿切（太短的「嗯」并到下一句）
-const MIN_SEGMENT_MS = 1200;
+const MIN_SEGMENT = STREAM_RATE * 1.2;
 /// 回显：两次识别至少隔这么久
 const INTERIM_EVERY_MS = 1200;
 /// 音量（均方根）高于这个算在说话
@@ -37,6 +38,68 @@ const STREAM_SEGMENT = STREAM_RATE * 5;
 const STREAM_SEGMENT_GRACE_MS = 3000;
 /// 灰字：还没识别的声音至少这么长才送去识别
 const STREAM_INTERIM_MIN = STREAM_RATE / 2;
+
+/// 声音来源：开始后不断给 16 kHz 单声道 PCM16
+export interface PcmSource {
+  /// 打不开时抛出给用户看的错误
+  start(onPcm: (pcm: Int16Array) => void): Promise<void>;
+  stop(): void;
+}
+
+/// 浏览器的麦克风
+export function micSource(): PcmSource {
+  let stream: MediaStream | null = null;
+  let ctx: AudioContext | null = null;
+  let capture: PcmCapture | null = null;
+  const stop = () => {
+    capture?.stop();
+    capture = null;
+    stream?.getTracks().forEach((x) => x.stop());
+    stream = null;
+    void ctx?.close().catch(() => undefined);
+    ctx = null;
+  };
+  return {
+    async start(onPcm) {
+      try {
+        stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      } catch (e) {
+        const name = (e as DOMException)?.name;
+        throw new Error(name === "NotAllowedError" || name === "SecurityError" ? t("没有麦克风权限：请在浏览器地址栏旁允许本网站使用麦克风")
+          : name === "NotFoundError" ? t("没有找到麦克风") : t("无法打开麦克风"));
+      }
+      try {
+        ctx = new AudioContext();
+        capture = new PcmCapture(ctx, stream, onPcm);
+      } catch {
+        stop();
+        throw new Error(t("无法打开麦克风"));
+      }
+    },
+    stop,
+  };
+}
+
+/// 一块声音的音量（均方根）
+function rms(pcm: Int16Array): number {
+  let sum = 0;
+  for (let i = 0; i < pcm.length; i++) sum += pcm[i] * pcm[i];
+  return Math.sqrt(sum / Math.max(1, pcm.length)) / 32768;
+}
+
+/// 最响的 50 毫秒的音量
+function peak(parts: Int16Array[]): number {
+  const win = STREAM_RATE / 20;
+  let best = 0, sum = 0, n = 0;
+  for (const p of parts) {
+    for (let i = 0; i < p.length; i++) {
+      sum += p[i] * p[i];
+      if (++n === win) { best = Math.max(best, sum / n); sum = 0; n = 0; }
+    }
+  }
+  if (n) best = Math.max(best, sum / n);
+  return Math.sqrt(best) / 32768;
+}
 
 interface Mark { pos: number; status: string; text: string }
 
@@ -80,29 +143,30 @@ function joiner(before: string, text: string): string {
 }
 
 interface Segment {
-  id: number;
-  /// 没有：连实时接口期间录到的声音（已经是 WAV）
-  rec: MediaRecorder | null;
-  parts: Blob[];
-  type: string;
-  start: number;
+  parts: Int16Array[];
+  samples: number;
   /// 这一段里说过话
   voiced: boolean;
-  /// 回显用：上次送去识别时有几块
-  sentParts: number;
+  /// 回显用：上次送去识别时有多少样本
+  sentSamples: number;
   /// 回显或定稿的文字（还没插进笔记）
   text: string;
-  /// 已经停止录音，等定稿
+  /// 已经结束，等定稿
   closed: boolean;
 }
 
+export interface DictationOptions {
+  /// 声音来源（默认浏览器麦克风）
+  source?: PcmSource;
+  /// 先试实时识别（默认：网页里试，见 streamWorthTrying）
+  stream?: boolean;
+}
+
 export class Dictation {
-  private stream: MediaStream | null = null;
-  private audio: AudioContext | null = null;
-  private analyser: AnalyserNode | null = null;
+  private source: PcmSource;
+  private tryStream: boolean;
   private loop: ReturnType<typeof setInterval> | null = null;
   private segments: Segment[] = [];
-  private seq = 0;
   private finals: Promise<void> = Promise.resolve();
   private interimBusy = false;
   private lastInterim = 0;
@@ -110,13 +174,9 @@ export class Dictation {
   private stopped = false;
   private ended = false;
   private startedAt = 0;
-  /// probe：正在连实时接口；stream：实时识别；segments：整段识别
+  /// probe：正在连实时接口（声音同时记在第一句里）；stream：实时识别；segments：整段识别
   private mode: "probe" | "stream" | "segments" = "segments";
   private ws: WebSocket | null = null;
-  private capture: PcmCapture | null = null;
-  /// 连实时接口期间录到的声音（改用整段识别时作为第一段）、还没发出去的声音
-  private probe: Int16Array[] = [];
-  private probeSamples = 0;
   private outbox: ArrayBuffer[] = [];
   private endPending = false;
   private inserted = false;
@@ -131,28 +191,26 @@ export class Dictation {
   private liveGen = 0;
   private voicedSince = false;
 
-  constructor(private view: EditorView, private onError: (msg: string) => void, private onEnd: () => void) {}
+  constructor(private view: EditorView, private onError: (msg: string) => void, private onEnd: () => void, opts: DictationOptions = {}) {
+    this.source = opts.source ?? micSource();
+    this.tryStream = opts.stream ?? streamWorthTrying();
+  }
 
   get active() { return !this.stopped; }
 
   async start() {
+    this.begin();
+    if (this.tryStream) this.mode = "probe";
     try {
-      this.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+      await this.source.start((pcm) => this.onPcm(pcm));
     } catch (e) {
-      const name = (e as DOMException)?.name;
       this.stopped = true;
-      throw new Error(name === "NotAllowedError" || name === "SecurityError" ? t("没有麦克风权限：请在浏览器地址栏旁允许本网站使用麦克风")
-        : name === "NotFoundError" ? t("没有找到麦克风") : t("无法打开麦克风"));
+      this.ended = true;
+      throw e;
     }
-    try {
-      this.audio = new AudioContext();
-      this.analyser = this.audio.createAnalyser();
-      this.analyser.fftSize = 1024;
-      this.audio.createMediaStreamSource(this.stream).connect(this.analyser);
-    } catch { this.analyser = null; /* 没有音量就只按 20 秒切段，不回显 */ }
     this.startedAt = Date.now();
     this.view.dispatch({ effects: setMark.of({ pos: this.view.state.selection.main.head, status: this.status(), text: "" }) });
-    if (!(this.audio && streamWorthTrying() && this.probeStream())) { this.mode = "segments"; this.begin(); }
+    if (this.tryStream) this.probeStream();
     this.loop = setInterval(() => this.tick(), 100);
   }
 
@@ -160,15 +218,14 @@ export class Dictation {
   stop() {
     if (this.stopped) return;
     this.stopped = true;
+    this.halt();
     if (this.mode !== "segments") {
-      this.halt();
       this.sendEnd();
       this.refresh();
       this.streamTimer = setTimeout(() => this.streamEnd(), STREAM_FINISH_MS);
       return;
     }
     this.close(this.current());
-    this.halt();
     this.refresh();
     void this.drain().then(() => this.finish());
   }
@@ -178,23 +235,17 @@ export class Dictation {
     this.stopped = true;
     this.halt();
     this.dropSocket();
-    for (const s of this.segments) { if (!s.rec) continue; s.rec.ondataavailable = null; s.rec.onstop = null; if (s.rec.state !== "inactive") s.rec.stop(); }
     this.segments = [];
     this.finish();
   }
 
   private halt() {
-    this.capture?.stop();
-    this.capture = null;
+    this.source.stop();
     if (this.loop) clearInterval(this.loop);
     this.loop = null;
-    this.stream?.getTracks().forEach((x) => x.stop());
-    void this.audio?.close().catch(() => undefined);
-    this.audio = null;
-    this.analyser = null;
   }
 
-  /// 等所有段定稿插完（最后一段停止录音、交给识别要等录音的 onstop）
+  /// 等所有段定稿插完
   private async drain() {
     for (let i = 0; this.segments.length && i < 600; i++) {
       await this.finals;
@@ -222,7 +273,7 @@ export class Dictation {
     return t("听写中 {time}…", { time: `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}` });
   }
 
-  /// 更新占位：还没插进去的各段文字（按顺序）+ 状态
+  /// 更新占位：还没插进去的文字（按顺序）+ 状态
   private refresh() {
     const m = this.view.state.field(dictationField, false);
     if (!m || !this.view.dom.isConnected) return;
@@ -232,16 +283,43 @@ export class Dictation {
     this.view.dispatch({ effects: setMark.of({ pos: m.pos, status, text }) });
   }
 
+  private onPcm(pcm: Int16Array) {
+    if (this.ended || !pcm.length) return;
+    const now = Date.now();
+    const loud = rms(pcm) > VOICE_LEVEL;
+    if (loud) this.lastVoice = now;
+    // 整段识别（连实时接口期间也记着，连不上时就是第一句）
+    if (this.mode !== "stream") {
+      const seg = this.current();
+      if (seg) {
+        seg.parts.push(pcm);
+        seg.samples += pcm.length;
+        if (loud) seg.voiced = true;
+      }
+    }
+    // 实时识别：发出去，记下之后的声音（灰字回显用）和段边界的时间
+    if (this.mode !== "segments") {
+      if (loud) this.voicedSince = true;
+      const before = this.captured;
+      this.tail.push([before, pcm]);
+      this.captured += pcm.length;
+      if (Math.floor(this.captured / STREAM_SEGMENT) > Math.floor(before / STREAM_SEGMENT)) this.boundaryAt = now;
+      const ws = this.ws;
+      const buf = pcm.buffer.byteLength === pcm.byteLength ? pcm.buffer as ArrayBuffer : pcm.slice().buffer;
+      if (!ws || ws.readyState === WebSocket.CONNECTING) this.outbox.push(buf);
+      else if (ws.readyState === WebSocket.OPEN) ws.send(buf);
+    }
+  }
+
+  private tick() {
+    if (this.mode === "segments") this.segmentTick();
+    else this.streamTick();
+    if (Date.now() % 1000 < 100) this.refresh();
+  }
+
   // MARK: 实时识别
 
-  /// 连实时接口，同时开始取声音；开不了 PCM（浏览器不支持）返回 false
-  private probeStream(): boolean {
-    try {
-      this.capture = new PcmCapture(this.audio!, this.stream!, (pcm) => this.onPcm(pcm));
-    } catch {
-      return false;
-    }
-    this.mode = "probe";
+  private probeStream() {
     const ws = openSpeechStream((e) => this.onStream(e), () => this.onStreamClose());
     ws.onopen = () => {
       for (const b of this.outbox) ws.send(b);
@@ -249,58 +327,6 @@ export class Dictation {
       if (this.endPending) ws.send(JSON.stringify({ type: "end" }));
     };
     this.ws = ws;
-    return true;
-  }
-
-  private onPcm(pcm: Int16Array) {
-    // 记下之后的声音（灰字回显用）和段边界的时间
-    const before = this.captured;
-    this.tail.push([before, pcm]);
-    this.captured += pcm.length;
-    if (Math.floor(this.captured / STREAM_SEGMENT) > Math.floor(before / STREAM_SEGMENT)) this.boundaryAt = Date.now();
-    if (this.mode === "probe" && this.probeSamples < STREAM_RATE * 30) { this.probe.push(pcm); this.probeSamples += pcm.length; }
-    const ws = this.ws;
-    if (!ws) return;
-    if (ws.readyState === WebSocket.OPEN) ws.send(pcm.buffer as ArrayBuffer);
-    else if (ws.readyState === WebSocket.CONNECTING) this.outbox.push(pcm.buffer as ArrayBuffer);
-  }
-
-  /// 段边界之前的声音已经由实时接口识别：灰字从边界重新算
-  private commit(to: number) {
-    if (to <= this.committed) return;
-    this.committed = to;
-    this.liveGen++;
-    this.live = "";
-    this.voicedSince = false;
-    this.tail = this.tail.filter(([start, pcm]) => start + pcm.length > to);
-    this.refresh();
-  }
-
-  /// 实时识别期间的定时工作：没说话的段推进边界、灰字回显
-  private streamTick() {
-    const now = Date.now();
-    const boundary = Math.floor(this.captured / STREAM_SEGMENT) * STREAM_SEGMENT;
-    if (boundary > this.committed && now - this.boundaryAt >= STREAM_SEGMENT_GRACE_MS) this.commit(boundary);
-    if (this.level() > VOICE_LEVEL) { this.voicedSince = true; this.lastVoice = now; }
-    if (this.mode === "stream" && !this.stopped && this.voicedSince && !this.interimBusy && now - this.lastInterim >= INTERIM_EVERY_MS
-      && this.captured - this.committed >= STREAM_INTERIM_MIN) void this.streamInterim();
-  }
-
-  private async streamInterim() {
-    this.interimBusy = true;
-    this.lastInterim = Date.now();
-    const gen = this.liveGen;
-    const from = this.committed;
-    const chunks = this.tail.map(([start, pcm]) => (start < from ? pcm.subarray(from - start) : pcm));
-    try {
-      const text = (await API.transcribe(pcmWav(chunks))).text.trim();
-      if (gen === this.liveGen && !this.ended) { this.live = text; this.refresh(); }
-    } catch {
-      // 回显失败不提示，正式文字由实时接口给
-    } finally {
-      this.interimBusy = false;
-      this.lastInterim = Date.now();
-    }
   }
 
   private sendEnd() {
@@ -312,6 +338,7 @@ export class Dictation {
   private dropSocket() {
     const ws = this.ws;
     this.ws = null;
+    this.outbox = [];
     if (!ws) return;
     ws.onmessage = null;
     ws.onclose = null;
@@ -358,11 +385,11 @@ export class Dictation {
     this.streamEnd();
   }
 
+  /// 实时接口可以用：整段识别的那一句不要了
   private streaming() {
     if (this.mode !== "probe") return;
     this.mode = "stream";
-    this.probe = [];
-    this.probeSamples = 0;
+    this.segments = [];
   }
 
   private streamEnd() {
@@ -372,110 +399,110 @@ export class Dictation {
     this.finish();
   }
 
-  /// 没有实时接口：改用整段识别，连接期间录到的声音作为第一段
+  /// 没有实时接口：改用整段识别（连接期间的声音已经在第一句里）
   private fallback() {
     if (this.mode !== "probe") return;
     this.mode = "segments";
     this.tail = [];
     this.live = "";
     this.dropSocket();
-    this.capture?.stop();
-    this.capture = null;
-    const pre = this.probe;
-    this.probe = [];
-    this.probeSamples = 0;
-    if (pre.length) {
-      const seg: Segment = { id: ++this.seq, rec: null, parts: [pcmWav(pre)], type: "audio/wav", start: Date.now(), voiced: true, sentParts: 0, text: "", closed: true };
-      this.segments.push(seg);
-      this.finalize(seg);
+    if (this.stopped) {
+      this.close(this.current());
+      void this.drain().then(() => this.finish());
     }
-    if (!this.stopped) this.begin();
-    else void this.drain().then(() => this.finish());
   }
 
-  // MARK: 整段识别
-
-  private begin() {
-    if (!this.stream) return;
-    const rec = new MediaRecorder(this.stream);
-    const seg: Segment = { id: ++this.seq, rec, parts: [], type: rec.mimeType || "audio/webm", start: Date.now(), voiced: false, sentParts: 0, text: "", closed: false };
-    rec.ondataavailable = (e) => { if (e.data.size) seg.parts.push(e.data); };
-    rec.onstop = () => this.finalize(seg);
-    rec.start(250);
-    this.segments.push(seg);
+  /// 段边界之前的声音已经由实时接口识别：灰字从边界重新算
+  private commit(to: number) {
+    if (to <= this.committed) return;
+    this.committed = to;
+    this.liveGen++;
+    this.live = "";
+    this.voicedSince = false;
+    this.tail = this.tail.filter(([start, pcm]) => start + pcm.length > to);
+    this.refresh();
   }
 
-  private close(seg: Segment | undefined) {
-    if (!seg || seg.closed) return;
-    seg.closed = true;
-    if (seg.rec && seg.rec.state !== "inactive") seg.rec.stop();
-  }
-
-  /// 切到下一段：先开新的再停旧的
-  private rotate() {
-    const old = this.current();
-    this.begin();
-    this.close(old);
-  }
-
-  private level(): number {
-    const a = this.analyser;
-    if (!a) return 0;
-    const buf = new Float32Array(a.fftSize);
-    a.getFloatTimeDomainData(buf);
-    let sum = 0;
-    for (const v of buf) sum += v * v;
-    return Math.sqrt(sum / buf.length);
-  }
-
-  private tick() {
-    if (this.mode !== "segments") { this.streamTick(); if (Date.now() % 1000 < 100) this.refresh(); return; }
-    const seg = this.current();
-    if (!seg) return;
+  /// 实时识别期间：没说话的段推进边界、灰字回显
+  private streamTick() {
     const now = Date.now();
-    if (this.level() > VOICE_LEVEL) { seg.voiced = true; this.lastVoice = now; }
-    const age = now - seg.start;
-    // 一句说完（停顿）或者太长：切段
-    if (age >= MAX_SEGMENT_MS || (this.analyser && seg.voiced && age >= MIN_SEGMENT_MS && now - this.lastVoice >= PAUSE_MS)) {
-      this.rotate();
-    } else if (this.analyser && seg.voiced && !this.interimBusy && now - this.lastInterim >= INTERIM_EVERY_MS && seg.parts.length > seg.sentParts) {
-      void this.interim(seg);
-    }
-    if (now % 1000 < 100) this.refresh();
+    const boundary = Math.floor(this.captured / STREAM_SEGMENT) * STREAM_SEGMENT;
+    if (boundary > this.committed && now - this.boundaryAt >= STREAM_SEGMENT_GRACE_MS) this.commit(boundary);
+    if (this.mode === "stream" && !this.stopped && this.voicedSince && !this.interimBusy && now - this.lastInterim >= INTERIM_EVERY_MS
+      && this.captured - this.committed >= STREAM_INTERIM_MIN) void this.streamInterim();
   }
 
-  /// 回显：把这一段已经录到的送去识别（结果只显示，不插入）
-  private async interim(seg: Segment) {
+  private async streamInterim() {
     this.interimBusy = true;
     this.lastInterim = Date.now();
-    seg.sentParts = seg.parts.length;
+    const gen = this.liveGen;
+    const from = this.committed;
+    const chunks = this.tail.map(([start, pcm]) => (start < from ? pcm.subarray(from - start) : pcm));
     try {
-      const { wav, peak } = await toWavWithLevel(new Blob(seg.parts, { type: seg.type }));
-      if (peak < SILENCE || seg.closed) return;
-      const text = (await API.transcribe(wav)).text.trim();
-      // 定稿已经回来了就不用回显
-      if (!seg.closed && text) { seg.text = text; this.refresh(); }
+      const text = (await API.transcribe(pcmWav(chunks))).text.trim();
+      if (gen === this.liveGen && !this.ended) { this.live = text; this.refresh(); }
     } catch {
-      // 回显失败不提示（录到一半的音频有的浏览器解不开），等定稿
+      // 回显失败不提示，正式文字由实时接口给
     } finally {
       this.interimBusy = false;
       this.lastInterim = Date.now();
     }
   }
 
-  /// 一段停止录音：整段识别，按顺序插进笔记
+  // MARK: 整段识别
+
+  private begin() {
+    this.segments.push({ parts: [], samples: 0, voiced: false, sentSamples: 0, text: "", closed: false });
+  }
+
+  private close(seg: Segment | undefined) {
+    if (!seg || seg.closed) return;
+    seg.closed = true;
+    this.finalize(seg);
+  }
+
+  private segmentTick() {
+    const seg = this.current();
+    if (!seg) return;
+    const now = Date.now();
+    // 一句说完（停顿）或者太长：切段
+    if (seg.samples >= MAX_SEGMENT || (seg.voiced && seg.samples >= MIN_SEGMENT && now - this.lastVoice >= PAUSE_MS)) {
+      this.close(seg);
+      if (!this.stopped) this.begin();
+    } else if (seg.voiced && !this.interimBusy && now - this.lastInterim >= INTERIM_EVERY_MS && seg.samples > seg.sentSamples) {
+      void this.interim(seg);
+    }
+  }
+
+  /// 回显：把这一段已经录到的送去识别（结果只显示，不插入）
+  private async interim(seg: Segment) {
+    this.interimBusy = true;
+    this.lastInterim = Date.now();
+    seg.sentSamples = seg.samples;
+    const parts = seg.parts.slice();
+    try {
+      if (peak(parts) < SILENCE) return;
+      const text = (await API.transcribe(pcmWav(parts))).text.trim();
+      // 定稿已经回来了就不用回显
+      if (!seg.closed && text) { seg.text = text; this.refresh(); }
+    } catch {
+      // 回显失败不提示，等定稿
+    } finally {
+      this.interimBusy = false;
+      this.lastInterim = Date.now();
+    }
+  }
+
+  /// 一段结束：整段识别，按顺序插进笔记
   private finalize(seg: Segment) {
-    const blob = new Blob(seg.parts, { type: seg.type });
     const job = (async () => {
-      if (!seg.voiced && this.analyser) return "";
+      if (!seg.voiced || peak(seg.parts) < SILENCE) return "";
       try {
-        const { wav, peak } = await toWavWithLevel(blob);
-        if (peak < SILENCE) return "";
-        return (await API.transcribe(wav)).text.trim();
+        return (await API.transcribe(pcmWav(seg.parts))).text.trim();
       } catch (e) {
-        // 409：选中的识别服务只能在 iPhone 上用（Apple 系统识别），或者还没配置
+        // 409：选中的识别服务只在设备上识别（Apple 系统识别），或者还没配置
         this.onError(e instanceof APIError && e.status === 409
-          ? t("{error}。网页版需要服务器端的识别服务，请在 设置 > 外部服务 > 语音识别 里选一个", { error: e.message })
+          ? t("{error}。听写需要服务器端的识别服务，请在 设置 > 外部服务 > 语音识别 里选一个", { error: e.message })
           : e instanceof Error ? e.message : String(e));
         return "";
       }

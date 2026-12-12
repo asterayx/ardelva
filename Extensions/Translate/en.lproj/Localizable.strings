@@ -474,6 +474,9 @@
 "向量化服务地址无效" = "Invalid embedding service URL";
 "向量化返回为空" = "The embedding service returned nothing";
 "向量服务不可用，已退回关键词检索（%@）" = "The embedding service is unavailable; fell back to keyword search (%@)";
+"听写" = "Dictate";
+"听写被打断了" = "Dictation was interrupted";
+"听写要用云端的语音识别，连接云端后才能使用" = "Dictation uses speech recognition on the cloud server. Connect to the cloud to use it.";
 "启动失败" = "Failed to start";
 "启用" = "Enabled";
 "告诉模型你是做什么的、哪些邮件重要、哪些不用管，例如「我是做工业软件销售的；招聘和猎头邮件不用管；来自 @bigclient.com 的都算重要」。" = "Tell the model what you do, which emails matter and which to ignore, e.g. \"I sell industrial software; ignore recruiting and headhunter emails; everything from @bigclient.com is important\".";
@@ -890,6 +893,7 @@
 "无法开始朗读：%@" = "Couldn't start reading aloud: %@";
 "无法打开 PDF：%@" = "Couldn't open PDF: %@";
 "无法打开登录页面" = "Couldn't open the sign-in page";
+"无法打开麦克风" = "Couldn't open the microphone";
 "无法打开麦克风：%@" = "Couldn't open the microphone: %@";
 "无法播放朗读音频" = "Couldn't play read-aloud audio";
 "无法播放朗读音频：%@" = "Couldn't play read-aloud audio: %@";
@@ -1042,6 +1046,7 @@
 "正在导入 %lld/%lld：%@" = "Importing %lld/%lld: %@";
 "正在导入「%@」…" = "Importing “%@”…";
 "正在建立索引 %lld/%lld" = "Indexing %1$lld/%2$lld";
+"正在录会议，先结束会议录音再听写" = "A meeting is being recorded. Stop the meeting recording before dictating.";
 "正在把「%@」加入知识库" = "Adding \"%@\" to the knowledge base";
 "正在整理历史对话（%lld 段）" = "Processing past chats (%lld segments)";
 "正在整理旧记忆…" = "Organizing old memories…";
@@ -1272,6 +1277,7 @@
 "纪要" = "Notes";
 "纯文本" = "Plain text";
 "结束" = "End";
+"结束听写" = "Stop dictation";
 "结果" = "Result";
 "继续录音" = "Resume recording";
 "缓存命中" = "Cache hits";

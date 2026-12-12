@@ -20,6 +20,9 @@ import { applyLook, post, type Look } from "./bridge";
 import { apiReply, installFetchShim } from "./apiBridge";
 import { readingSelect } from "../ui/notes/readingSelect";
 import { tableHost, useTablesVersion } from "../lib/tables";
+import { Dictation, type PcmSource } from "../ui/notes/dictation";
+import { ToastHost, toast } from "../ui/common";
+import { t } from "../lib/i18n";
 
 installFetchShim();
 // 笔记里嵌入的表格（```table 块）：数据由 App 转给服务器取；点「打开表格」、关联的行交给 App
@@ -117,6 +120,7 @@ function App() {
   const target = layers[layers.length - 1];
   return (
     <MarkdownHost.Provider value={host}>
+      <ToastHost />
       {layers.map((o) => {
         const hidden = layers.length > 1 && o === next;
         const active = o === target;
@@ -154,16 +158,73 @@ function App() {
   );
 }
 
-/// 给 App 的按钮清单：名字（去掉快捷键）、SF Symbols 图标、分组；标题等有小菜单的带菜单项的名字
+// MARK: 听写（App 录音，见 Ardelva/Notes/DictationMic.swift；切句、识别、插入和网页同一份 ui/notes/dictation.ts）
+
+let mic: { onPcm: (pcm: Int16Array) => void; resolve: () => void; reject: (e: Error) => void } | null = null;
+let dictation: Dictation | null = null;
+
+const nativeMic: PcmSource = {
+  start: (onPcm) => new Promise<void>((resolve, reject) => {
+    mic = { onPcm, resolve, reject };
+    post("mic", { on: true });
+  }),
+  stop: () => {
+    if (!mic) return;
+    mic = null;
+    post("mic", { on: false });
+  },
+};
+
+function pcmOf(b64: string): Int16Array {
+  const bin = atob(b64);
+  const bytes = new Uint8Array(bin.length & ~1);
+  for (let i = 0; i < bytes.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new Int16Array(bytes.buffer);
+}
+
+async function toggleDictation() {
+  if (dictation) { dictation.stop(); return; }
+  const view = current()?.view;
+  if (!view) return;
+  const d: Dictation = new Dictation(view, (msg) => toast(msg), () => {
+    if (dictation === d) { dictation = null; post("dictating", { on: false }); }
+  }, { source: nativeMic, stream: false });
+  dictation = d;
+  post("dictating", { on: true });
+  try {
+    await d.start();
+  } catch (e) {
+    dictation = null;
+    post("dictating", { on: false });
+    toast(e instanceof Error ? e.message : String(e));
+  }
+}
+
+const dictationHooks = {
+  pcm: (b64: string) => mic?.onPcm(pcmOf(b64)),
+  micStarted: () => mic?.resolve(),
+  micError: (msg: string) => { const m = mic; mic = null; m?.reject(new Error(msg)); },
+  /// 原生那边停了（来电等打断）：已经录到的照样识别完
+  micEnded: (reason: string | null) => { mic = null; if (reason) toast(reason); dictation?.stop(); },
+  /// 离开这篇笔记：丢掉还没插进去的
+  dictationCancel: () => dictation?.cancel(),
+};
+
+/// 给 App 的按钮清单：名字（去掉快捷键）、SF Symbols 图标、分组；标题等有小菜单的带菜单项的名字。
+/// 听写按钮只有 App 的清单里有（网页的听写按钮在 Notes.tsx 的编辑栏里单独放）
 function tools() {
   return {
-    bar: formatTools().map((x) => ({ id: x.id, label: plainLabel(x.label), sf: x.sf, group: x.group, menu: x.menu?.map((m) => m.label) ?? null })),
+    bar: [
+      ...formatTools().map((x) => ({ id: x.id, label: plainLabel(x.label), sf: x.sf, group: x.group, menu: x.menu?.map((m) => m.label) ?? null })),
+      { id: "dictate", label: t("听写"), sf: "mic", group: "main", menu: null },
+    ],
     selection: selectionTools(() => undefined).map((x) => ({ id: x.id, label: plainLabel(x.label), sf: x.sf })),
   };
 }
 
 /// App 键盘上方工具栏的按钮：item 是小菜单里的第几项
 function tool(id: string, item?: number): boolean {
+  if (id === "dictate") { void toggleDictation(); return true; }
   const h = current();
   const x = formatTools().find((v) => v.id === id);
   if (!h?.view || !x) return false;
@@ -248,6 +309,7 @@ Object.assign(window, {
     /// 服务器上的表格变了：嵌入的表格重新取
     tablesChanged: (tableId: string | null) => useTablesVersion.getState().bump(tableId),
     apiReply,
+    ...dictationHooks,
     cmd,
     tools,
     tool,

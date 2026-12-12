@@ -1,0 +1,118 @@
+import AVFoundation
+
+// 笔记听写的麦克风：App 内置的编辑器网页拿不到麦克风（ardelva-embed:// 不算安全的地址），由这里录音，
+// 转成 16 kHz 单声道 PCM16 后（base64，约每 0.1 秒一块）交给网页。切句、灰字回显、识别、插入都在网页里（server/web/ui/notes/dictation.ts）。
+@MainActor
+final class DictationMic {
+    static let shared = DictationMic()
+
+    struct Failure: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    private var engine: AVAudioEngine?
+    private var observers: [NSObjectProtocol] = []
+    /// 被打断（来电等）或者出错停了：通知网页
+    private var onEnd: ((String?) -> Void)?
+
+    var running: Bool { engine != nil }
+
+    /// onPcm 在主线程调用，参数是 base64 的 PCM16；onEnd：不是自己 stop 而停了（打断），参数是给用户看的原因
+    func start(onPcm: @escaping (String) -> Void, onEnd: @escaping (String?) -> Void) async throws {
+        stop()
+        if MeetingRecorder.shared.state == .recording || MeetingRecorder.shared.state == .interrupted {
+            throw Failure(message: String(localized: "正在录会议，先结束会议录音再听写"))
+        }
+        guard await AVAudioApplication.requestRecordPermission() else {
+            throw Failure(message: String(localized: "没有麦克风权限：请在「设置 > Ardelva」里允许使用麦克风"))
+        }
+        let s = AVAudioSession.sharedInstance()
+        try s.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .allowBluetooth, .defaultToSpeaker])
+        try s.setActive(true)
+
+        let engine = AVAudioEngine()
+        let input = engine.inputNode
+        let format = input.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0,
+              let converter = PcmConverter(from: format) else {
+            try? s.setActive(false, options: .notifyOthersOnDeactivation)
+            throw Failure(message: String(localized: "无法打开麦克风"))
+        }
+        converter.tap(input, format: format) { data in
+            let b64 = data.base64EncodedString()
+            DispatchQueue.main.async { onPcm(b64) }
+        }
+        do {
+            engine.prepare()
+            try engine.start()
+        } catch {
+            input.removeTap(onBus: 0)
+            try? s.setActive(false, options: .notifyOthersOnDeactivation)
+            throw Failure(message: String(localized: "无法打开麦克风"))
+        }
+        self.engine = engine
+        self.onEnd = onEnd
+        observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
+            let type = (n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
+            guard type == .began else { return }
+            Task { @MainActor in self?.end(String(localized: "听写被打断了")) }
+        })
+    }
+
+    func stop() {
+        guard let engine else { return }
+        engine.inputNode.removeTap(onBus: 0)
+        engine.stop()
+        self.engine = nil
+        onEnd = nil
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+        observers = []
+        // 会议录音在用就别关
+        if MeetingRecorder.shared.state == .idle || MeetingRecorder.shared.state == .helper {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+    }
+
+    private func end(_ reason: String?) {
+        let cb = onEnd
+        stop()
+        cb?(reason)
+    }
+}
+
+/// 麦克风的格式 → 16 kHz 单声道 PCM16（在录音线程上调用）
+private final class PcmConverter: @unchecked Sendable {
+    private let converter: AVAudioConverter
+    private let out: AVAudioFormat
+
+    init?(from format: AVAudioFormat) {
+        guard let out = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true),
+              let c = AVAudioConverter(from: format, to: out) else { return nil }
+        converter = c
+        self.out = out
+    }
+
+    /// 在这里装 tap：回调在录音线程上，不能继承调用方（主线程）的隔离
+    func tap(_ input: AVAudioInputNode, format: AVAudioFormat, deliver: @escaping @Sendable (Data) -> Void) {
+        input.installTap(onBus: 0, bufferSize: 4096, format: format) { [self] buffer, _ in
+            guard let data = convert(buffer), !data.isEmpty else { return }
+            deliver(data)
+        }
+    }
+
+    func convert(_ buffer: AVAudioPCMBuffer) -> Data? {
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * out.sampleRate / buffer.format.sampleRate) + 32
+        guard let dst = AVAudioPCMBuffer(pcmFormat: out, frameCapacity: capacity) else { return nil }
+        var fed = false
+        var error: NSError?
+        let status = converter.convert(to: dst, error: &error) { _, outStatus in
+            if fed { outStatus.pointee = .noDataNow; return nil }
+            fed = true
+            outStatus.pointee = .haveData
+            return buffer
+        }
+        guard status != .error, let ch = dst.int16ChannelData, dst.frameLength > 0 else { return nil }
+        return Data(bytes: ch[0], count: Int(dst.frameLength) * MemoryLayout<Int16>.size)
+    }
+}

@@ -333,3 +333,11 @@
 "导入了 %lld 篇笔记、%lld 个文件，跳过 %lld 个" = "Imported %lld notes and %lld files, skipped %lld";
 "导入了 %lld 篇笔记、%lld 个文件" = "Imported %lld notes and %lld files";
 "录音助手在录：我 + 对方" = "Ardelva Recorder is recording: Me + Others";
+
+/* 笔记听写（DictationMic.swift、WebNoteEditor.swift） */
+"听写" = "Dictate";
+"结束听写" = "Stop dictation";
+"无法打开麦克风" = "Couldn't open the microphone";
+"正在录会议，先结束会议录音再听写" = "A meeting is being recorded. Stop the meeting recording before dictating.";
+"听写被打断了" = "Dictation was interrupted";
+"听写要用云端的语音识别，连接云端后才能使用" = "Dictation uses speech recognition on the cloud server. Connect to the cloud to use it.";
