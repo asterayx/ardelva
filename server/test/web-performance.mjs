@@ -1,0 +1,92 @@
+// npm run build 后运行。在生产资源上走真实的本地鉴权，固定两组大数据，输出实验室指标。
+// Web Vitals 数字只描述这次短交互，不能代替生产真实用户的分位数。
+import assert from "node:assert/strict";
+import { existsSync } from "node:fs";
+import { resolve } from "node:path";
+import { launchBrowser, startDevServer } from "./embed/host.mjs";
+
+const root = resolve(process.env.WEB_DIST || "dist/client");
+assert.ok(existsSync(root + "/index.html"), "请先运行 npm run build");
+const id = crypto.randomUUID().toUpperCase();
+const notes = Array.from({ length: 10000 }, (_, i) => ({
+  id: crypto.randomUUID().toUpperCase(), path: "资料" + (10000 - i) + ".md", kind: "md",
+  mtime: Date.now() + i, seq: i + 1, rev: 1, size: 30,
+}));
+const messages = Array.from({ length: 2000 }, (_, i) => ({
+  id: crypto.randomUUID().toUpperCase(), role: i % 2 ? "assistant" : "user", toolCalls: [],
+  text: "第 " + i + " 条消息" + (i % 2 ? "\n\n**进度** 已完成。" : ""), createdAt: Date.now() + i,
+}));
+const dev = await startDevServer(18773);
+let browser;
+try {
+  browser = await launchBrowser();
+  const page = await browser.newPage({ locale: "zh-CN", viewport: { width: 1366, height: 768 } });
+  const errors = [];
+  page.on("pageerror", e => errors.push(e.message));
+  await page.addInitScript(() => {
+    const metric = window.metric = { lcp: 0, cls: 0, maxInteraction: 0, maxTask: 0 };
+    let start = 0, last = 0, total = 0;
+    for (const type of ["largest-contentful-paint", "layout-shift", "event", "longtask"]) {
+      new PerformanceObserver(list => {
+        for (const e of list.getEntries()) {
+          if (type === "largest-contentful-paint") metric.lcp = e.startTime;
+          if (type === "event" && e.interactionId) metric.maxInteraction = Math.max(metric.maxInteraction, e.duration);
+          if (type === "longtask") metric.maxTask = Math.max(metric.maxTask, e.duration);
+          if (type === "layout-shift" && !e.hadRecentInput) {
+            if (e.startTime - last >= 1000 || e.startTime - start >= 5000) { total = 0; start = e.startTime; }
+            last = e.startTime;
+            total += e.value;
+            metric.cls = Math.max(metric.cls, total);
+          }
+        }
+      }).observe({ type, buffered: true, durationThreshold: 16 });
+    }
+  });
+  await page.route(dev.base + "/**", async route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const path = url.pathname;
+    if (req.isNavigationRequest()) return route.fulfill({ path: root + "/index.html" });
+    if (path.startsWith("/assets/")) return route.fulfill({ path: root + path });
+    if (path === "/api/notes") {
+      const since = Number(url.searchParams.get("since"));
+      const seq = Math.min(notes.length, since + Number(url.searchParams.get("limit") || 256));
+      return route.fulfill({ json: { changes: notes.slice(since, seq), more: seq < notes.length, seq } });
+    }
+    if (path === "/api/conversations/" + id) return route.fulfill({ json: {
+      conversation: { id, title: "历史对话", createdAt: Date.now(), updatedAt: Date.now() }, messages, run: null,
+    } });
+    return route.continue();
+  });
+  await page.goto(dev.base + "/chat");
+  await page.evaluate(token => localStorage.setItem("ardelva.token", token), dev.token);
+  const frame = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(() => r(performance.now())))));
+  const report = async (name, ready) => console.log(name, await page.evaluate(ready => ({
+    ...window.metric, ready: Math.round(ready), nodes: document.getElementsByTagName("*").length,
+    rows: document.querySelectorAll(".tree-row,.bubble").length, heapMB: Math.round(performance.memory.usedJSHeapSize / 1048576),
+  }), ready));
+  for (const [width, height] of [[390,844], [1366,768]]) {
+    await page.setViewportSize({ width, height });
+    await page.goto(dev.base + "/chat");
+    await page.locator(".starters button").first().waitFor();
+    const ready = await frame();
+    await page.evaluate(() => document.fonts.ready);
+    await page.waitForTimeout(500);
+    await page.locator(".starters button").first().click();
+    await page.locator(".composer textarea").fill("测试输入");
+    await page.waitForTimeout(300);
+    await report("chat-" + width, ready);
+  }
+  await page.goto(dev.base + "/notes");
+  await page.locator(".recent-doc").filter({ hasText: "资料1" }).first().waitFor({ timeout: 90000 });
+  const treeReady = await frame();
+  await report("10000 notes", treeReady);
+  const filter = page.getByPlaceholder("按名字筛选").first();
+  await filter.fill("资料9999");
+  await page.locator(".side-tree .tree-row").filter({ hasText: "资料9999" }).first().waitFor();
+  console.log("filter ms", Math.round(await frame() - treeReady));
+  await page.goto(dev.base + "/c/" + id);
+  await page.getByText("第 1999 条消息", { exact: false }).first().waitFor({ timeout: 60000 });
+  await report("2000 messages", await frame());
+  assert.deepEqual(errors, []);
+} finally { await browser?.close(); dev.stop(); }
