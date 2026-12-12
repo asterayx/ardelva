@@ -925,6 +925,9 @@ table.plain tr.clickable:hover td { background: rgba(127, 120, 105, 0.05); }
 .todo-path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 140px; }
 .todo-err { font-size: 12px; color: var(--danger); }
 .todo-hidden { font-size: 12px; color: var(--ink-3); padding: 0 8px; }
+/* 编辑器里的块（查询结果、嵌入的笔记）是普通排版：不能继承编辑器的 white-space（保留换行），
+   不然渲染出来的标签之间的换行都成了空行，列表每条之间隔得很开 */
+.note-editor .cm-content .md, .cm-tasks-query, .embed-query { white-space: normal; }
 .cm-tasks-query { margin: 4px 0; }
 .todo-query { border: 1px solid var(--hairline); border-radius: 10px; padding: 6px 6px 8px; background: var(--card); font-family: var(--sans); }
 .todo-query-head { font-size: 12px; font-weight: 600; color: var(--ink-2); padding: 2px 6px 4px; display: flex; gap: 8px; align-items: baseline; }
