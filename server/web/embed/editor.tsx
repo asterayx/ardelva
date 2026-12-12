@@ -1,6 +1,7 @@
 // iOS App 内置的笔记编辑器：就是网页端的 NoteEditor（CodeMirror 6 + 实时预览），排版和操作和网页完全一样。
 // 笔记的读写、附件、查询块由 App 用本机的笔记库回答（apiBridge.ts）。
-// 键盘上方的工具栏和选中文字的菜单由 App 画，按钮清单从这里要（window.ardelva.tools，和网页编辑栏、选中格式条同一份 ui/notes/tools.ts），点了按 id 调回来（tool / selTool）
+// 键盘上方的工具栏和选中文字的菜单由 App 画，按钮清单从这里要（window.ardelva.tools，和网页编辑栏、选中格式条同一份 ui/notes/tools.ts），点了按 id 调回来（tool / selTool）。
+// Mac 上没有屏幕键盘、键盘上方那一排出不来：App 调 window.ardelva.bar(true)，这里在顶上放网页同款的编辑栏（ui/notes/FormatBar.tsx）
 import "katex/dist/katex.min.css";
 import "../styles.css";
 import "./embed.css";
@@ -23,6 +24,7 @@ import { tableHost, useTablesVersion } from "../lib/tables";
 import { Dictation } from "../ui/notes/dictation";
 import { nativeDictation, speechHooks } from "./nativeSpeech";
 import { ToastHost, toast } from "../ui/common";
+import { FormatBar } from "../ui/notes/FormatBar";
 import { t } from "../lib/i18n";
 
 installFetchShim();
@@ -34,6 +36,14 @@ type Open = { note: NoteMeta; notes: NoteMeta[]; readOnly?: boolean; jump?: stri
 let setOpen: (o: Open) => void = () => undefined;
 let setReadOnly: (b: boolean) => void = () => undefined;
 let setJump: (sub: string) => void = () => undefined;
+let setBar: (b: boolean) => void = () => undefined;
+let barPending = false;
+/// 听写的状态（顶上编辑栏的按钮跟着变）；同时告诉 App（键盘上方那一排的按钮）
+let setDictState: (s: { on: boolean; busy: boolean }) => void = () => undefined;
+function dictating(on: boolean, busy = false) {
+  setDictState({ on, busy });
+  post("dictating", busy ? { on, busy } : { on });
+}
 // 每一层（正在显示的、换篇时在下面准备的）各有自己的编辑器；工具栏、保存、选区只对正在显示的那篇起作用
 const handles = new Map<string, EditorHandle>();
 let shownId: string | null = null;
@@ -85,6 +95,10 @@ function App() {
     else setNext(o);
   };
   setReadOnly = setRO;
+  const [bar, setB] = useState(barPending);
+  setBar = (b) => { barPending = b; setB(b); };
+  const [dict, setDict] = useState({ on: false, busy: false });
+  setDictState = setDict;
   setJump = (sub) => setJ((j) => ({ sub, n: (j?.n ?? 0) + 1 }));
 
   // 新的一篇迟迟读不出来（出错等）：也换过去，让它显示自己的错误
@@ -122,6 +136,14 @@ function App() {
   return (
     <MarkdownHost.Provider value={host}>
       <ToastHost />
+      {bar && !readOnly && (
+        <div className="embed-format-bar">
+          <FormatBar get={current} dictate dictation={{ ...dict, toggle: () => void toggleDictation() }}
+            onAttach={() => post("pickImage")}
+            onAI={() => { const v = current()?.view; if (v) { const r = v.state.selection.main; post("ai", { from: r.from, to: r.to, instruction: null }); } }}
+            onError={(msg) => { if (msg) toast(msg); }} />
+        </div>
+      )}
       {layers.map((o) => {
         const hidden = layers.length > 1 && o === next;
         const active = o === target;
@@ -168,20 +190,20 @@ async function toggleDictation() {
   const view = current()?.view;
   if (!view) return;
   const d: Dictation = new Dictation(view, (msg) => toast(msg), () => {
-    if (dictation === d) { dictation = null; post("dictating", { on: false }); }
+    if (dictation === d) { dictation = null; dictating(false); }
   }, {
     ...nativeDictation((reason) => { if (reason) toast(reason); dictation?.stop(); }),
     refreshMs: (window as { ardelvaTest?: { dictationRefreshMs?: number } }).ardelvaTest?.dictationRefreshMs,
     // 停了录音、还在识别整理：App 的听写按钮变灰、不能点，结束后（上面的 onEnd）恢复
-    onStopped: () => { if (dictation === d) post("dictating", { on: false, busy: true }); },
+    onStopped: () => { if (dictation === d) dictating(false, true); },
   });
   dictation = d;
-  post("dictating", { on: true });
+  dictating(true);
   try {
     await d.start();
   } catch (e) {
     dictation = null;
-    post("dictating", { on: false });
+    dictating(false);
     toast(e instanceof Error ? e.message : String(e));
   }
 }
@@ -279,6 +301,16 @@ document.addEventListener("click", (e) => {
 
 readingSelect(() => current()?.view ?? null, (p) => post("selected", p));
 
+// 页面上有没有选中的文字（右键菜单只在选中了文字时加格式项）：编辑器的选区有时和页面上看到的不一致（点在别处后没更新），以页面为准
+let domSelected = false;
+document.addEventListener("selectionchange", () => {
+  const sel = document.getSelection();
+  const on = !!sel && !sel.isCollapsed && sel.toString().length > 0;
+  if (on === domSelected) return;
+  domSelected = on;
+  post("domSelected", { on });
+});
+
 createRoot(document.getElementById("root")!).render(<App />);
 
 Object.assign(window, {
@@ -286,6 +318,8 @@ Object.assign(window, {
     open: (o: Open) => { setNotes(o.notes); pending = o; setOpen(o); },
     notes: (list: NoteMeta[]) => setNotes(list),
     readOnly: (b: boolean) => setReadOnly(b),
+    /// 顶上显示编辑栏（Mac）
+    bar: (b: boolean) => setBar(!!b),
     jump: (sub: string) => setJump(sub),
     look: (l: Look) => applyLook(l),
     /// 服务器上的表格变了：嵌入的表格重新取

@@ -78,7 +78,7 @@ struct TablesWebView: UIViewRepresentable {
         let c = context.coordinator
         c.parent = self
         let look = WebEmbed.look(dark: colorScheme == .dark, reading: readingFont, latin: latinSerif,
-                                 size: Typography.scaledSize(.body, dynamicType))
+                                 size: Typography.embedSize(dynamicType))
         let key = WebEmbed.js(look)
         if key != c.lookKey {
             c.lookKey = key

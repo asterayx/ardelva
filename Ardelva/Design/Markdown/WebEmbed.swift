@@ -512,7 +512,7 @@ struct WebMarkdownView: UIViewRepresentable {
     func updateUIView(_ host: Host, context: Context) {
         context.coordinator.parent = self
         let look = WebEmbed.look(dark: colorScheme == .dark, reading: readingFont, latin: latinSerif,
-                                 size: Typography.scaledSize(.body, dynamicType))
+                                 size: Typography.embedSize(dynamicType))
         let lookKey = WebEmbed.js(look)
         if lookKey != host.lookKey {
             host.lookKey = lookKey
