@@ -77,3 +77,23 @@ test("链接和邮箱邀请同样限制管理员和所有者", () => {
     }
   }
 });
+
+test("并行用量上报只投递一次，失败项排到批次尾，重新激活继续重试", async t => {
+  t.mock.method(console, "error", () => {});
+  const sql = fakeSql(), q = new UsageQueue(sql);
+  for (let i = 0; i <= 50; i++) q.enqueue({ id: String(i), stepDetails: [
+    { orgId: i < 50 ? "offline" : "online", inputTokens: 1, outputTokens: 2 },
+  ] } as RunLog);
+  let attempts = 0;
+  const fail = async () => { attempts++; throw new Error("offline"); };
+  await Promise.all([q.flush(fail), q.flush(fail)]);
+  assert.equal(attempts, 50);
+  const next = new UsageQueue(sql);
+  const ids = new Set<string>();
+  await next.flush(async row => { ids.add(row.logId); });
+  assert.ok(ids.has("50"));
+  assert.ok(next.pending());
+  await next.flush(async row => { ids.add(row.logId); });
+  assert.equal(ids.size, 51);
+  assert.equal(next.pending(), false);
+});

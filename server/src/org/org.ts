@@ -101,16 +101,17 @@ export class Org extends DurableObject<Env> {
     return this.dek;
   }
 
-  // 同时启动的对话共用一次解密。变更时清掉在途引用，完成后不留明文缓存。
-  private decrypting?: Promise<Record<string, string>>;
-  private readSecrets() {
-    if (this.decrypting) return this.decrypting;
-    const reading = this.box().then(async box => {
-      const values: Record<string, string> = {};
-      for (const r of this.sql.exec<{ key: string; value: string }>("SELECT key, value FROM secrets").toArray()) values[r.key] = await box.open(r.value);
-      return values;
-    }).finally(() => { if (this.decrypting === reading) this.decrypting = undefined; });
-    this.decrypting = reading;
+  // 同一密钥仅合并并发中的解密请求，完成后不缓存明文。
+  private decrypting = new Map<string, Promise<string>>();
+  private readSecret(key: string) {
+    const existing = this.decrypting.get(key);
+    if (existing) return existing;
+    const row = this.sql.exec<{ value: string }>("SELECT value FROM secrets WHERE key = ?", key).toArray()[0];
+    if (!row) return Promise.resolve("");
+    const reading = this.box().then(box => box.open(row.value)).finally(() => {
+      if (this.decrypting.get(key) === reading) this.decrypting.delete(key);
+    });
+    this.decrypting.set(key, reading);
     return reading;
   }
 
@@ -318,7 +319,7 @@ export class Org extends DurableObject<Env> {
         const entry: OrgOverlayEntry = {
           id: this.id, name: this.name, role: me.role,
           ownProviders: policy.membersOwnProviders === "on", invitePolicy: policy.invite,
-          config: this.config(),
+          config: this.config(), configRev: Number(this.kv("configRev") ?? 0),
           secretKeys: this.sql.exec<{ key: string }>("SELECT key FROM secrets ORDER BY key").toArray().map((r) => r.key),
         };
         return json({ entry });
@@ -326,9 +327,13 @@ export class Org extends DurableObject<Env> {
       case "/internal/secrets": {
         // 成员的 UserAgent 调用模型、服务时用（解密后只在服务器内部传递，不会返回给任何客户端）
         if (!this.member(String(b.userId ?? ""))) return fail("不是组织成员", 403);
-        const values = await this.readSecrets();
+        if (typeof b.key !== "string" || !SECRET_KEY.test(b.key)) return fail("组织密钥无效");
+        const current = () => Number(this.kv("configRev") ?? 0) === b.rev;
+        if (!current()) return fail("组织配置已更新，请刷新后重试", 409);
+        const value = await this.readSecret(b.key);
         if (!this.member(String(b.userId ?? ""))) return fail("不是组织成员", 403);
-        return json({ values });
+        if (!current()) return fail("组织配置已更新，请刷新后重试", 409);
+        return json({ value });
       }
       case "/internal/usage": {
         const uid = String(b.userId ?? "");
@@ -610,7 +615,7 @@ export class Org extends DurableObject<Env> {
             if (value) this.sql.exec("INSERT OR REPLACE INTO secrets(key, value) VALUES (?, ?)", k, value);
             else this.sql.exec("DELETE FROM secrets WHERE key = ?", k);
           }
-          this.decrypting = undefined;
+          this.decrypting.clear();
           this.setKV("configRev", String(rev + 1));
           this.audit(actor, "config.change", null, describeConfigChange(before, next, changes.map(([k]) => k)));
           this.notifyAll();

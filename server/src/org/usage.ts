@@ -27,12 +27,23 @@ export class UsageQueue {
     return this.sql.exec("SELECT 1 FROM org_usage_queue LIMIT 1").toArray().length > 0;
   }
 
-  async flush(send: (usage: Usage) => Promise<void>) {
-    for (const row of this.sql.exec<Usage>("SELECT * FROM org_usage_queue LIMIT 50").toArray()) {
+  private sending?: Promise<void>;
+
+  flush(send: (usage: Usage) => Promise<void>) {
+    return this.sending ??= this.sendBatch(send).finally(() => { this.sending = undefined; });
+  }
+
+  private async sendBatch(send: (usage: Usage) => Promise<void>) {
+    for (const row of this.sql.exec<Usage>("SELECT * FROM org_usage_queue ORDER BY rowid LIMIT 50").toArray()) {
       try {
         await send(row);
         this.sql.exec("DELETE FROM org_usage_queue WHERE logId = ? AND orgId = ?", row.logId, row.orgId);
-      } catch (e) { console.error("org usage", e); }
+      } catch (e) {
+        // 失败项排到队尾，防止故障组织占满一批，其他组织一直得不到上报。
+        this.sql.exec("INSERT OR REPLACE INTO org_usage_queue VALUES (?, ?, ?, ?, ?)",
+          row.logId, row.orgId, row.day, row.inputTokens, row.outputTokens);
+        console.error("org usage", e);
+      }
     }
   }
 }

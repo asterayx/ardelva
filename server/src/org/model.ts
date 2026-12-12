@@ -93,6 +93,7 @@ export interface OrgOverlayEntry {
   ownProviders: boolean;
   invitePolicy?: OrgPolicies["invite"];
   config: OrgConfig;
+  configRev?: number;
   /// 组织已经保存了哪些密钥（provider.<ID> 等），值不在这里
   secretKeys: string[];
   /// 仅 UserAgent 保存。客户端显示的密钥名 → 组织原始密钥名
