@@ -1,7 +1,7 @@
 import SwiftUI
 
 // iPad / 宽窗口（水平尺寸类为 regular，且不是手机）：和网页一样用左侧栏代替标签栏（见 server/web/ui/Sidebar.tsx），样子学 Claude 桌面版：
-// 标题栏上是后退 / 前进（⌘[ / ⌘]）；最上面三个图标切换知识库、助理、计划，切到哪块就去那块上次停的地方，下面的列表也换成那块的：
+// 侧栏顶上一行：左边是收起侧栏、后退 / 前进（⌘[ / ⌘]），右边三个图标切换知识库、助理、计划（Mac 上红绿灯在这一行最左边，窗口控件在最外层），切到哪块就去那块上次停的地方，下面的列表也换成那块的：
 // 知识库是新建页面、今日手帐、最近打开的笔记、文件树、表格、模板、技能；助理是新对话、全部对话和最近的对话；计划是今天、日历、待办。
 // 打开不属于三块的页面（翻译、记忆……）时停在原来那块。最下面是翻译、记忆、定时任务、运行统计，左下角是账号和设置。
 // 置顶的笔记、对话（按账号同步）列在那块的最上面。
@@ -215,13 +215,13 @@ struct SidebarRootView: View {
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columns) {
-            AppSidebar(selection: selection, navigate: navigate)
-                .navigationSplitViewColumnWidth(min: 220, ideal: 280, max: 420)
-                .toolbar {
-                    ToolbarItemGroup(placement: .topBarTrailing) {
-                        NavHistoryButtons(history: history, go: go)
-                    }
-                }
+            AppSidebar(selection: selection, navigate: navigate, history: history, go: go)
+                // 顶上一行要放得下：（Mac 的红绿灯）收起侧栏、后退、前进、三块的切换
+                #if targetEnvironment(macCatalyst)
+                .navigationSplitViewColumnWidth(min: 290, ideal: 300, max: 420)
+                #else
+                .navigationSplitViewColumnWidth(min: 250, ideal: 280, max: 420)
+                #endif
         } detail: {
             SidebarDetail(item: selection, navigate: navigate)
                 .id(selection)
@@ -306,6 +306,8 @@ struct SidebarDetail: View {
 struct AppSidebar: View {
     let selection: SidebarItem
     let navigate: (SidebarItem) -> Void
+    let history: NavHistory
+    let go: (Int) -> Void
     @Environment(AppStore.self) private var store
     @Environment(AgentRunner.self) private var runner
     @Environment(CloudSession.self) private var cloud
@@ -346,8 +348,14 @@ struct AppSidebar: View {
             }
         }
         .listStyle(.sidebar)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            SidebarModeSwitch(mode: mode, running: runner.busyConversationIDs.count, pick: pick)
+        // 顶上一行（同 Claude 桌面版）：左边是收起侧栏（系统给的，收起后挪到内容区左上角）、后退、前进，右边是三块的切换
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarLeading) {
+                NavHistoryButtons(history: history, go: go)
+            }
+            ToolbarItem(placement: .topBarTrailing) {
+                SidebarModeSwitch(mode: mode, running: runner.busyConversationIDs.count, pick: pick)
+            }
         }
         .confirmDeleteConversations($deletingConversations) { ids in
             // 删的是正在看的对话：换成新对话
@@ -361,7 +369,8 @@ struct AppSidebar: View {
             }
         }
         .environment(\.defaultMinListRowHeight, 28)
-        .navigationTitle("Ardelva")
+        .navigationTitle("")
+        .navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $newPage) {
             NewPageSheet(parent: nil, initialFolder: "", onDaily: openDaily) { p in openNote(p) }
         }
@@ -532,7 +541,6 @@ extension PlanTab {
 private struct SidebarModeSwitch: View {
     let mode: SidebarMode
     let running: Int
-    var height: CGFloat = 30
     let pick: (SidebarMode) -> Void
 
     var body: some View {
@@ -541,17 +549,17 @@ private struct SidebarModeSwitch: View {
                 let on = m == mode
                 Button { pick(m) } label: {
                     Image(systemName: m.icon)
-                        .font(.body)
+                        .font(.footnote.weight(.medium))
                         .foregroundStyle(on ? Theme.ink : Theme.secondaryInk)
                         .overlay(alignment: .topTrailing) {
                             if m == .chats, running > 0 {
                                 Circle().fill(Color.green).frame(width: 6, height: 6).offset(x: 5, y: -3)
                             }
                         }
-                        .frame(maxWidth: .infinity, minHeight: height)
+                        .frame(width: 30, height: 24)
                         .background {
                             if on {
-                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                RoundedRectangle(cornerRadius: 6, style: .continuous)
                                     .fill(Color(uiColor: .systemBackground))
                                     .shadow(color: .black.opacity(0.08), radius: 1, y: 1)
                             }
@@ -564,11 +572,9 @@ private struct SidebarModeSwitch: View {
                 .accessibilityAddTraits(on ? .isSelected : [])
             }
         }
-        .padding(3)
-        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.06)))
-        .padding(.horizontal, 12)
-        .padding(.top, 4)
-        .padding(.bottom, 6)
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.06)))
+        .fixedSize()
     }
 }
 
