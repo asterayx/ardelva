@@ -122,39 +122,76 @@ try {
   assert.ok(b.duration >= 15000 && b.duration < 19000);
   console.log("✓ Web 录音、停顿切段、跨场重试、离页提醒、字幕降级", first.format, b.format);
 
-  // 在真实的浏览器存储里留下一段，模拟上传请求被中断，随后关闭页面。
-  let interrupted;
-  await ctx.route("**/api/meetings/lost/chunks?*", route => {
-    interrupted = route.request().postDataBuffer();
-    return route.abort("internetdisconnected");
+  // 配额耗尽时，用本页内存补传，恢复网络事件打断退避等待。
+  const quota = await page.evaluate(async () => {
+    const { useRecorder, MeetingsAPI } = await import("/web/lib/meetings.ts");
+    const { recordings } = await import("/web/lib/recordingStore.ts");
+    const save = recordings.save;
+    recordings.save = async () => { throw new DOMException("full", "QuotaExceededError"); };
+    const original = AudioContext.prototype.createScriptProcessor;
+    let processor;
+    AudioContext.prototype.createScriptProcessor = function () { return processor = original.call(this); };
+    let attempts = 0;
+    MeetingsAPI.chunk = async () => {
+      if (++attempts === 1) throw new Error("offline");
+      return { status: "pending" };
+    };
+    const state = useRecorder.getState;
+    await state().start({ id: "quota", title: "空间不足" }, false);
+    processor.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array(16000).fill(0.2) } });
+    await state().stop();
+    const deadline = Date.now() + 3000;
+    while (!state().uploadError && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
+    const warned = state().storageWarning && !!state().queued;
+    window.dispatchEvent(new Event("online"));
+    while (state().queued && Date.now() < deadline) await new Promise(r => setTimeout(r, 10));
+    recordings.save = save;
+    AudioContext.prototype.createScriptProcessor = original;
+    return { attempts, warned, cleared: !state().queued && !state().storageWarning };
   });
-  await page.evaluate(async () => {
+  assert.deepEqual(quota, { attempts: 2, warned: true, cleared: true });
+  console.log("✓ 本地配额耗尽有警告，网络恢复后用内存副本补传");
+
+  // 在真实的浏览器存储里留下一段，模拟上传请求被中断，随后关闭页面。
+  const { meeting } = await dev.api("POST", "/meetings", { title: "断网恢复" });
+  let offline = true, interrupted;
+  const sent = [];
+  await ctx.route("**/api/meetings/" + meeting.id + "/chunks?*", async route => {
+    const r = route.request();
+    if (offline) {
+      interrupted = r.postDataBuffer();
+      return route.abort("internetdisconnected");
+    }
+    sent.push([r.headers()["x-ardelva-user"], r.postDataBuffer()]);
+    await new Promise(resolve => setTimeout(resolve, 250));
+    return route.continue();
+  });
+  await page.evaluate(async meeting => {
     const { useRecorder, MeetingsAPI } = await import("/web/lib/meetings.ts");
     MeetingsAPI.chunk = window.realUpload;
     const original = AudioContext.prototype.createScriptProcessor;
     let processor;
     AudioContext.prototype.createScriptProcessor = function () { return processor = original.call(this); };
-    await useRecorder.getState().start({ id: "lost", title: "断网" }, false);
+    await useRecorder.getState().start(meeting, false);
     processor.onaudioprocess({ inputBuffer: { getChannelData: () => new Float32Array(16000).fill(0.2) } });
     await useRecorder.getState().stop();
     window.recorder = useRecorder;
-  });
+  }, meeting);
   await page.waitForFunction(() => window.recorder.getState().uploadError);
   assert.ok(interrupted.length > 1000);
-  await ctx.unroute("**/api/meetings/lost/chunks?*");
+  const pending = p => p.evaluate(async () => {
+    const { recordings } = await import("/web/lib/recordingStore.ts");
+    return (await recordings.keys("tester")).length;
+  });
+  assert.equal(await pending(page), 1, "断网的分段尚未写入 IndexedDB");
   await page.evaluate(() => localStorage.setItem("ardelva.token", "bob-token"));
   await page.close();
-  const sent = [];
-  await ctx.route("**/api/meetings/lost/chunks?*", async route => {
-    const r = route.request();
-    sent.push([r.headers()["x-ardelva-user"], r.postDataBuffer()]);
-    await new Promise(resolve => setTimeout(resolve, 250));
-    await route.fulfill({ json: { status: "pending" } });
-  });
+  offline = false;
   const bob = await ctx.newPage();
   await bob.goto(dev.base + "/chat", { waitUntil: "networkidle" });
   assert.equal(await bob.evaluate(() => localStorage.getItem("ardelva.activeAccount")), "bob");
   assert.equal(sent.length, 0);
+  assert.equal(await pending(bob), 1, "换账号后保留原录音");
   await bob.evaluate(token => localStorage.setItem("ardelva.token", token), dev.token);
   await bob.close();
   const tabs = await Promise.all([ctx.newPage(), ctx.newPage()]);
@@ -163,7 +200,12 @@ try {
     const { recordings } = await import("/web/lib/recordingStore.ts");
     return (await recordings.keys("tester")).length === 0;
   });
-  assert.deepEqual(sent, [["tester", interrupted]]);
+  const { chunks } = (await dev.api("GET", "/meetings/" + meeting.id)).meeting;
+  assert.equal(chunks.done + chunks.failed + chunks.pending, 1);
+  assert.equal(chunks.recordedMs, 1000);
+  assert.equal(sent.length, 1, "双标签页只应补传一次");
+  assert.equal(sent[0][0], "tester");
+  assert.ok(sent[0][1]?.equals(interrupted), "重传的音频必须与原片段一致");
   console.log("✓ 断网关页、换账号不补传、原账号双标签恢复一次、音频一致、确认后清理");
 } finally {
   await browser?.close();

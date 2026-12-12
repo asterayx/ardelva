@@ -111,5 +111,23 @@ try {
     assert.equal(await chat.locator(".bubble").count(), 1000);
     await page.getByText("第 0 条消息", { exact: true }).waitFor();
   }
+  // 在同一标签页往返，采样每轮回到相同页面后的活动节点和回收后的 JS 堆。
+  const rounds = Number(process.env.WEB_NAV_ROUNDS || 0);
+  if (rounds > 0) {
+    const cdp = await page.context().newCDPSession(page);
+    for (let round = 1; round <= rounds; round++) {
+      for (const [route, selector] of [["memory", ".memory-tabs"], ["tasks", ".task-list"], ["settings", "#settings-appearance"]]) {
+        await page.locator('.sidebar a[href="/' + route + '"]').click();
+        await page.locator(selector).waitFor();
+      }
+      if (round === 1 || round % 5 === 0 || round === rounds) {
+        await page.waitForLoadState("networkidle");
+        await cdp.send("HeapProfiler.collectGarbage");
+        const { usedSize } = await cdp.send("Runtime.getHeapUsage");
+        console.log("navigation", round * 3, "heap MiB", (usedSize / 1048576).toFixed(1),
+          "nodes", await page.locator("*").count());
+      }
+    }
+  }
   assert.deepEqual(errors, []);
 } finally { await browser?.close(); dev.stop(); }

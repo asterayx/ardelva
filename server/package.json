@@ -24,7 +24,8 @@
     "test:web": "node test/web-matrix.mjs",
     "test:meeting-web": "node test/web-meeting.mjs",
     "test:concurrency-web": "node test/web-concurrency.mjs",
-    "test:perf-web": "node test/web-performance.mjs"
+    "test:perf-web": "node test/web-performance.mjs",
+    "test:workflows-web": "node test/web-workflows.mjs"
   },
   "devDependencies": {
     "@cloudflare/vite-plugin": "^1.72.0",

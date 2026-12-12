@@ -69,6 +69,7 @@ jobs:
           npm run test:web
           npm run test:meeting-web
           npm run test:concurrency-web
+          npm run test:workflows-web
 
   deploy:
     needs: test
