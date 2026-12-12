@@ -10,7 +10,7 @@ const provider = (p: Partial<ProviderPreset> & Pick<ProviderPreset, "name" | "fo
 });
 
 export const providerPresets: ProviderPreset[] = [
-  provider({ name: "Inkling 2 Small", format: "openai", baseURL: "https://tg.asteraix.com/v1", model: "inkling-2-small" }),
+  provider({ name: "Inkling 2 Small", format: "openai", baseURL: "https://tg.asteraix.com/v1", model: "inkling-2-small", maxTokens: 0 }),
   provider({ name: "Inkling 2 Small · Fireworks", format: "openai", baseURL: "https://api.fireworks.ai/inference/v1", model: "accounts/fireworks/models/inkling-2-small" }),
   provider({ name: "Inkling 2 Small · AI/ML API", format: "openai", baseURL: "https://api.aimlapi.com/v1", model: "thinkingmachines/inkling-2-small" }),
   provider({ name: "Anthropic Claude", format: "anthropic", baseURL: "https://api.anthropic.com/v1", model: "claude-opus-5-5", maxTokens: 32000, thinkingSummary: true, refusalFallback: true }),
