@@ -466,7 +466,8 @@ struct WebNoteEditor: UIViewRepresentable {
             let hist = UIStackView()
             hist.axis = .horizontal
             hist.spacing = 2
-            // 右边固定：撤销 / 重做（一个按钮，点了选）、助理、听写。不放收起键盘（键盘自己能收），省地方
+            // 右边固定：撤销 / 重做（一个按钮，点了选）、助理、听写、收起键盘
+            // （iPhone 的键盘没有收起键，编辑器在网页里自己滚动，往下拖也收不了）
             let row = UIStackView(arrangedSubviews: [toolScroll, hist])
             row.axis = .horizontal
             row.spacing = 4
@@ -497,7 +498,8 @@ struct WebNoteEditor: UIViewRepresentable {
             }
             b.accessibilityLabel = label
             b.tintColor = UIColor(Theme.ink)
-            b.widthAnchor.constraint(equalToConstant: 40).isActive = true
+            // 36 宽：右边固定的四个（撤销、助理、听写、收起键盘）加上以后，左边可以滑的那组仍然露出 6 个左右（以前 40 宽、右边三个时也是 6 个）
+            b.widthAnchor.constraint(equalToConstant: 36).isActive = true
             return b
         }
 
@@ -548,8 +550,13 @@ struct WebNoteEditor: UIViewRepresentable {
                 }
                 (t.group == "hist" ? histTools : mainTools).addArrangedSubview(b)
             }
-            // 听写固定在最右边
+            // 听写、收起键盘固定在最右边
             if let dictate { histTools.addArrangedSubview(dictate) }
+            histTools.addArrangedSubview(Self.button("keyboard.chevron.compact.down", String(localized: "收起键盘")) { [weak self] in
+                guard let web = self?.page.webView else { return }
+                web.evaluateJavaScript("document.activeElement && document.activeElement.blur()")
+                web.endEditing(true)
+            })
         }
 
         /// 编辑时选中文字后系统弹出的菜单（拷贝、粘贴那一排）：后面接上和网页选中格式条一样的几项
