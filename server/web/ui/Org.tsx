@@ -375,7 +375,7 @@ function InvitesTab({ info }: { info: OrgInfo }) {
             <div className="row" key={i.id} style={{ alignItems: "center" }}>
               <div className="row-main"><div className="row-title">{i.email}</div>
                 <div className="row-meta"><span>{roleLabel(i.role)}</span><span>{t("{time} 前有效", { time: new Date(i.expires).toLocaleDateString(locale) })}</span></div></div>
-              <button className="icon-btn" title={t("撤销邀请")} onClick={() => act(async () => { await Orgs.revokeInvite(info.id, i.id); load(); })}><X size={15} /></button>
+              {canInviteAs(info.role, i.role, info.policies.invite) && <button className="icon-btn" title={t("撤销邀请")} onClick={() => act(async () => { await Orgs.revokeInvite(info.id, i.id); load(); })}><X size={15} /></button>}
             </div>
           ))}
         </div>}
@@ -407,7 +407,7 @@ function InvitesTab({ info }: { info: OrgInfo }) {
               <div className="row" key={l.id} style={{ alignItems: "center", opacity: dead ? 0.6 : 1 }}>
                 <div className="row-main"><div className="row-title">{roleLabel(l.role)} · {t("已使用 {n} 次", { n: l.uses })}{l.maxUses ? ` / ${l.maxUses}` : ""}</div>
                   <div className="row-meta"><span>{dead ? t("已失效") : t("{time} 前有效", { time: new Date(l.expires).toLocaleDateString(locale) })}</span><span>{formatTime(l.created)}</span></div></div>
-                <button className="icon-btn" title={t("作废")} onClick={() => act(async () => { await Orgs.revokeLink(info.id, l.id); load(); })}><Trash2 size={15} /></button>
+                {canInviteAs(info.role, l.role, info.policies.invite, true) && <button className="icon-btn" title={t("作废")} onClick={() => act(async () => { await Orgs.revokeLink(info.id, l.id); load(); })}><Trash2 size={15} /></button>}
               </div>
             );
           })}

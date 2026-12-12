@@ -35,14 +35,14 @@ export const RetrievalHTTP = {
     return h;
   },
 
-  /// 服务自己没填 Key 时，借用同一主机上的模型服务商的 Key（例如都部署在同一台服务器上）
+  /// 服务自己没填 Key 时，借用同一来源和同一管理范围内的模型服务商的 Key（例如都部署在同一台服务器上）
   async key(cfg: ServiceConfig, config: UserConfig, secret: (k: string) => Promise<string>): Promise<string> {
     const own = await secret(`service.${cfg.id}`).catch(() => "");
     if (own) return own;
-    const host = hostOf(cfg.baseURL);
+    const host = originOf(cfg.baseURL);
     if (!host) return "";
     for (const p of config.providers ?? []) {
-      if (hostOf(rootBase(p.baseURL)) !== host) continue;
+      if (cfg.managedBy?.id !== p.managedBy?.id || originOf(rootBase(p.baseURL)) !== host) continue;
       const k = await secret(`provider.${p.id}`).catch(() => "");
       if (k) return k;
     }
@@ -50,9 +50,10 @@ export const RetrievalHTTP = {
   },
 };
 
-function hostOf(u: string): string | null {
+function originOf(u: string): string | null {
   try {
-    return new URL((u ?? "").trim()).hostname || null;
+    const url = new URL((u ?? "").trim());
+    return url.protocol === "https:" || url.protocol === "http:" ? url.origin : null;
   } catch {
     return null;
   }

@@ -40,4 +40,4 @@ export function serverTools(config: UserConfig, env?: Env): AgentToolDef[] {
   return tools;
 }
 
-export { loadMCPTools, clearMCPSessions } from "./mcp";
+export { loadMCPTools, type MCPSessions } from "./mcp";

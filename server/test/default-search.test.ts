@@ -11,7 +11,7 @@ import {
 import { applyOps } from "../src/configsync";
 import { Store } from "../src/store";
 import { emptyConfig, type MCPServer, type UserConfig } from "../src/types";
-import { clearMCPSessions, exposedName, loadMCPTools, tokenHeader } from "../src/tools/mcp";
+import { exposedName, loadMCPTools, tokenHeader } from "../src/tools/mcp";
 import { fakeSql } from "./memory-helpers";
 
 // 测试用本机的模拟服务器
@@ -151,7 +151,6 @@ before(async () => {
 after(() => { srv.close(); });
 
 test("预置搜索 MCP 只提供搜索工具；429 时提示换用另一个搜索工具", async () => {
-  clearMCPSessions();
   const p: MCPServer = { ...PARALLEL, url: `${base}/mcp` };
   const plain: MCPServer = { ...other, url: `${base}/mcp`, requiresApproval: false };
   const r = await loadMCPTools([p, plain], async () => "");

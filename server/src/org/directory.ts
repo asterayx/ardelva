@@ -73,12 +73,12 @@ export class Directory extends DurableObject<Env> {
   private saveUser(u: DirectoryUser): DirectoryUser {
     if (!u?.userId) throw Object.assign(new Error("缺少用户"), { status: 400 });
     const email = u.email ? normEmail(u.email) : null;
-    // 访问令牌登录的用户没有邮箱：不覆盖以前 OIDC 登录时记下的
+    // UserAgent 从持久化资料构造调用者。IdP 收回邮箱时，不再沿用旧地址的邀请权限。
     const old = this.sql.exec<{ email: string | null; email_verified: number; name: string | null }>("SELECT email, email_verified, name FROM users WHERE user_id = ?", u.userId).toArray()[0];
     const out: DirectoryUser = {
       userId: u.userId,
-      email: email ?? old?.email ?? null,
-      emailVerified: email ? !!u.emailVerified : !!old?.email_verified,
+      email,
+      emailVerified: !!email && !!u.emailVerified,
       name: u.name ?? old?.name ?? null,
     };
     if (old && old.email === out.email && !!old.email_verified === out.emailVerified && old.name === out.name) return out;

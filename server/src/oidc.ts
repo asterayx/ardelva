@@ -123,7 +123,7 @@ export async function verifyIdToken(env: Env, d: Discovery, token: string): Prom
   const aud = Array.isArray(c.aud) ? c.aud : [c.aud];
   if (!aud.includes(env.OIDC_CLIENT_ID!)) throw new Error("ID Token 受众不匹配");
   if (!c.exp || c.exp < now - 60) throw new Error("ID Token 已过期");
-  if (!c.sub) throw new Error("ID Token 缺少 sub");
+  if (typeof c.sub !== "string" || !c.sub.trim()) throw new Error("ID Token 缺少 sub");
   return c;
 }
 

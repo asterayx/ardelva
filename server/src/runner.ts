@@ -10,7 +10,8 @@ import type { Store } from "./store";
 import { type AttachmentCache, type LLMResult, completeText, llmClient, parseJSONObject } from "./llm";
 import { classifyEffort, resolveEffort } from "./llm/effort";
 import type { MemoryService } from "./memory";
-import { clearMCPSessions, loadMCPTools, serverTools } from "./tools";
+import { restricted } from "./org/overlay";
+import { type MCPSessions, loadMCPTools, serverTools } from "./tools";
 import { Profiler, mark, span, summaryLine, withProfiler } from "./profile";
 import { defaultSearchMCPEnabled, isDefaultSearchMCP, usesDefaultSearch } from "./defaults";
 import { defaultExaSearchTool } from "./tools/search";
@@ -71,10 +72,11 @@ export class Runner {
   private active = new Map<string, ActiveRun>();
   /// 工具列表、附件缓存、手机端调用的开始时间（只在内存里，重启后重新计算）
   private callStarted = new Map<string, number>();
+  private mcpSessions: MCPSessions = new Map();
   private toolCache = new Map<string, { tools: AgentToolDef[]; at: number }>();
   /// 配置或设备工具变化后调用：下一步重新组装工具列表
   /// 工具变了时重新组装；mcp：用户改了配置，MCP 连接（缓存的工具列表、最近的失败）也重新来
-  invalidateTools(mcp = false) { this.toolCache.clear(); if (mcp) clearMCPSessions(); }
+  invalidateTools(mcp = false) { this.toolCache.clear(); if (mcp) this.mcpSessions = new Map(); }
   private blobCache = new Map<string, { b64?: string; text?: string }>();
   /// 用户确认后正在执行的服务端工具调用（callId → 所属对话、取消用的信号）
   private inflight = new Map<string, { convId: string; abort: AbortController }>();
@@ -752,6 +754,7 @@ export class Runner {
   private async tools(convId: string, run: RunRecord): Promise<AgentToolDef[]> {
     const cached = this.toolCache.get(convId);
     if (cached && Date.now() - cached.at < 10 * 60_000) return cached.tools;
+    const sessions = this.mcpSessions;
     const cfg = this.config;
     const disabled = new Set(cfg.settings.disabledBuiltins ?? []);
     const list: AgentToolDef[] = [...serverTools(cfg, this.h.env)];
@@ -764,7 +767,7 @@ export class Runner {
       names.add(spec.name);
     }
     // 预置的免费搜索 MCP（Exa / Parallel）只在没有配置搜索服务时使用；能用时不再提供只会报「没有配置」的 search_web
-    const fallbackSearch = usesDefaultSearch(cfg);
+    const fallbackSearch = !restricted(this.store.overlay()) && usesDefaultSearch(cfg);
     // 服务器配了 Exa Key 时，没有搜索服务的账号用它走 Exa 搜索接口（search_web），不再连免 Key 的 Exa MCP
     const env = this.h.env;
     const exaKey = fallbackSearch && defaultSearchMCPEnabled(env) ? (env.DEFAULT_EXA_API_KEY ?? "").trim() : "";
@@ -776,7 +779,7 @@ export class Runner {
       && !(exaKey && isDefaultSearchMCP(s) && /^https:\/\/mcp\.exa\.ai\//i.test(s.url.trim())));
     if (servers.length) {
       this.setStatus(run, "连接 MCP 服务器…");
-      const { tools, errors, defaultSearchTools } = await loadMCPTools(servers, (k) => this.h.secret(k));
+      const { tools, errors, defaultSearchTools } = await loadMCPTools(servers, (k) => this.h.secret(k), undefined, this.mcpSessions);
       errors.forEach((e) => this.note(convId, e));
       if (defaultSearchTools > 0 && !exaKey) {
         const i = list.findIndex((t) => t.name === "search_web");
@@ -784,6 +787,7 @@ export class Runner {
       }
       for (const t of tools) if (!names.has(t.name)) { list.push(t); names.add(t.name); }
     }
+    if (sessions !== this.mcpSessions) throw new Error("配置已变更，请重试");
     this.toolCache.set(convId, { tools: list, at: Date.now() });
     return list;
   }

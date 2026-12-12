@@ -672,7 +672,7 @@ export class UserAgent extends DurableObject<Env> {
         let timeout: ReturnType<typeof setTimeout> | undefined;
         const timer = new Promise<void>((r) => { timeout = setTimeout(r, wait); });
         try { await Promise.race([Promise.allSettled(running), woken, timer]); }
-        finally { clearTimeout(timeout); this.wake = undefined; }
+        finally { if (timeout !== undefined) clearTimeout(timeout); this.wake = undefined; }
       }
     } finally {
       this.pumping = false;
@@ -878,7 +878,8 @@ export class UserAgent extends DurableObject<Env> {
 
   private async handleFetch(req: Request): Promise<Response> {
     const uid = req.headers.get("x-user-id") ?? "";
-    if (uid && uid !== this.userId) {
+    if (uid && this.userId && uid !== this.userId) return fail("用户身份不匹配", 403);
+    if (uid && !this.userId) {
       this.userId = uid;
       this.store.setKV("userId", uid);
     }
@@ -939,7 +940,9 @@ export class UserAgent extends DurableObject<Env> {
   private async internal(req: Request, path: string): Promise<Response> {
     const b = await req.json<any>().catch(() => ({}));
     const saveProfile = (p?: Profile) => {
-      if (!p?.sub) return;
+      // 历史 userId 会对 sub 作截断和字符替换，不能让不同身份覆盖同一账号。
+      const prior = JSON.parse(this.store.getKV("profile") ?? "null") as Profile | null;
+      if (!p?.sub || (prior?.sub && prior.sub !== p.sub)) throw new InternalError("登录身份不匹配", 403);
       this.store.setKV("profile", JSON.stringify(p));
       // 登录后：记到目录、加入默认组织、拉取组织配置
       this.orgCheckedAt = 0;
@@ -1031,7 +1034,7 @@ export class UserAgent extends DurableObject<Env> {
     const o = this.store.overlay();
     return {
       config: publicConfig(this.store.config()), rev: this.store.configRev(),
-      secretKeys: [...new Set([...this.store.secretKeys(), ...overlaySecretKeys(o)])].sort(),
+      secretKeys: [...new Set([...(restricted(o) ? [] : this.store.secretKeys()), ...overlaySecretKeys(o)])].sort(),
       org: configOrgInfo(o),
     };
   }

@@ -282,10 +282,11 @@ async function readSSE(resp: Response, id: number): Promise<Record<string, any>>
 
 // MARK: 会话缓存
 
-const sessions = new Map<string, MCPClient>();
+// 由每个用户的 Runner 持有，即使组织配置和令牌相同也不能共享会话。
+export type MCPSessions = Map<string, MCPClient>;
 
 /// 取缓存的客户端；令牌或请求头变了、或闲置超时就重建
-export function mcpClient(server: MCPServer, token: string): MCPClient {
+export function mcpClient(server: MCPServer, token: string, sessions: MCPSessions = new Map()): MCPClient {
   const now = Date.now();
   for (const [k, c] of sessions) if (now - c.lastUsed > MCP_SESSION_TTL) sessions.delete(k);
   const key = `${server.id}|${server.url.trim()}`;
@@ -299,9 +300,6 @@ export function mcpClient(server: MCPServer, token: string): MCPClient {
   return fresh;
 }
 
-/// 测试用：清空会话缓存
-export function clearMCPSessions() { sessions.clear(); }
-
 // MARK: 包装成 Agent 工具
 
 /// 工具名需符合 ^[a-zA-Z0-9_-]{1,64}$，并加上服务器前缀避免重名
@@ -314,7 +312,7 @@ export function exposedName(serverIndex: number, server: MCPServer, tool: string
   return `${prefix}__${clean(tool)}`.slice(0, 64);
 }
 
-function mcpTool(server: MCPServer, index: number, info: MCPToolInfo): AgentToolDef {
+function mcpTool(server: MCPServer, index: number, info: MCPToolInfo, sessions: MCPSessions): AgentToolDef {
   return {
     name: exposedName(index, server, info.name),
     description: `[MCP: ${server.name}] ${info.description}`,
@@ -325,7 +323,7 @@ function mcpTool(server: MCPServer, index: number, info: MCPToolInfo): AgentTool
     needsApproval: () => server.requiresApproval,
     async run(args, ctx) {
       const token = await getSecret(ctx, `mcp.${server.id}`);
-      const client = mcpClient(server, token);
+      const client = mcpClient(server, token, sessions);
       let res: { text: string; isError: boolean };
       try {
         res = await client.callTool(info.name, args, fetchSignal(ctx.signal, CALL_TIMEOUT));
@@ -351,18 +349,18 @@ export const exposesTool = (server: MCPServer, tool: string) => !isDefaultSearch
 /// 读取所有启用的 MCP 服务器的工具（并行，每台有超时）。单个服务器失败不影响其他服务器。
 /// defaultSearchTools：其中来自预置搜索 MCP 的工具数（有时不再提供未配置的 search_web）
 export async function loadMCPTools(servers: MCPServer[], secret: (key: string) => Promise<string>,
-  signal?: AbortSignal): Promise<{ tools: AgentToolDef[]; errors: string[]; defaultSearchTools: number }> {
+  signal?: AbortSignal, sessions: MCPSessions = new Map()): Promise<{ tools: AgentToolDef[]; errors: string[]; defaultSearchTools: number }> {
   let defaultSearchTools = 0;
   const defaultFailed: string[] = [];
   const jobs = servers.map(async (s, i): Promise<[AgentToolDef[], string | undefined]> => {
     if (!s.enabled || !s.url.trim()) return [[], undefined];
     try {
       const token = await getSecret({ secret }, `mcp.${s.id}`);
-      const client = mcpClient(s, token);
+      const client = mcpClient(s, token, sessions);
       const cached = client.hasToolList();
       const infos = await span(`MCP ${s.name || s.url}`, () => client.listTools(fetchSignal(signal, LIST_TIMEOUT)),
         (t) => `${cached ? "缓存" : "连接"}，${t.length} 个工具`);
-      const tools = infos.filter((info) => exposesTool(s, info.name)).map((info) => mcpTool(s, i, info));
+      const tools = infos.filter((info) => exposesTool(s, info.name)).map((info) => mcpTool(s, i, info, sessions));
       if (isDefaultSearchMCP(s)) defaultSearchTools += tools.length;
       return [tools, undefined];
     } catch (e) {

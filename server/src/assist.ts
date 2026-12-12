@@ -264,7 +264,7 @@ async function transcribeRaw(deps: AssistDeps, audio: Uint8Array, contentType: s
   if (audio.byteLength > 25 * 1024 * 1024) throw new AssistError("录音超过 25 MB", 413);
   const config = deps.config();
   const cfg = speechService(config, serviceId);
-  // 服务自己没填 Key 时，借用同一主机上的模型服务商的 Key（与 iOS 一致）
+  // 服务自己没填 Key 时，只借用同源且管理方一致的模型服务商的 Key
   const key = await RetrievalHTTP.key(cfg, config, deps.secret);
   const hints = deps.speechHints();
   const headers = new Headers();

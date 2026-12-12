@@ -235,8 +235,8 @@ export class Org extends DurableObject<Env> {
       const me = this.member(caller.userId);
       if (!me) return fail("组织不存在", 404);
       // 顺便更新成员资料（IdP 里改了名字、邮箱）
-      if ((caller.email && normEmail(caller.email) !== me.email) || (caller.name && caller.name !== me.name)) {
-        this.sql.exec("UPDATE members SET email = COALESCE(?, email), name = COALESCE(?, name) WHERE user_id = ?", caller.email ? normEmail(caller.email) : null, caller.name, caller.userId);
+      if ((normEmail(caller.email) || null) !== me.email || (caller.name && caller.name !== me.name)) {
+        this.sql.exec("UPDATE members SET email = ?, name = COALESCE(?, name) WHERE user_id = ?", caller.email ? normEmail(caller.email) : null, caller.name, caller.userId);
       }
       const res = await this.route(req, (m[2] ?? "/").replace(/\/+$/, "") || "/", url, caller, me, data);
       if (req.method !== "GET" && res.ok) await this.sync();
@@ -491,7 +491,7 @@ export class Org extends DurableObject<Env> {
       if (seg.length === 1 && m === "GET") {
         if (!canInvite) return fail("需要组织管理员权限", 403);
         this.sql.exec("DELETE FROM invites WHERE expires <= ?", Date.now());
-        return json(this.sql.exec<{ id: string; email: string; role: OrgRole; invited_by: string; created: number; expires: number }>("SELECT * FROM invites ORDER BY created DESC").toArray()
+        return json(this.sql.exec<{ id: string; email: string; role: OrgRole; invited_by: string; created: number; expires: number }>("SELECT * FROM invites WHERE ? OR invited_by = ? ORDER BY created DESC", admin ? 1 : 0, actor).toArray()
           .map((r): OrgInvite => ({ id: r.id, email: r.email, role: r.role, invitedBy: r.invited_by, created: r.created, expires: r.expires })));
       }
       if (seg.length === 1 && m === "POST") {
@@ -510,6 +510,11 @@ export class Org extends DurableObject<Env> {
         this.ctx.storage.transactionSync(() => {
           for (const email of emails) {
             if (memberEmails.has(email)) continue;
+            const prior = this.sql.exec<{ role: OrgRole; invited_by: string }>(
+              "SELECT role, invited_by FROM invites WHERE email = ? AND expires > ?", email, Date.now()).toArray()[0];
+            if (prior && ((!admin && prior.invited_by !== actor) || !canInviteAs(me.role, prior.role, this.policies().invite))) {
+              throw new HttpError("无权替换该邀请", 403);
+            }
             const id = randomId("i-", 16);
             const expires = Date.now() + INVITE_TTL;
             this.sql.exec("DELETE FROM invites WHERE email = ?", email);
@@ -522,9 +527,9 @@ export class Org extends DurableObject<Env> {
         return json({ invited: out, skipped: emails.filter(e => memberEmails.has(e)) });
       }
       if (seg.length === 2 && m === "DELETE") {
-        const inv = this.sql.exec<{ id: string; email: string; invited_by: string }>("SELECT * FROM invites WHERE id = ?", seg[1]).toArray()[0];
+        const inv = this.sql.exec<{ id: string; email: string; role: OrgRole; invited_by: string }>("SELECT * FROM invites WHERE id = ?", seg[1]).toArray()[0];
         if (!inv) return fail("邀请不存在", 404);
-        if (!admin && inv.invited_by !== actor) return fail("需要组织管理员权限", 403);
+        if ((!admin && inv.invited_by !== actor) || !canInviteAs(me.role, inv.role, this.policies().invite)) return fail("需要组织管理员权限", 403);
         this.ctx.storage.transactionSync(() => {
           this.deleteInvite(inv.id, inv.email);
           this.audit(actor, "invite.revoke", inv.email);
@@ -558,6 +563,9 @@ export class Org extends DurableObject<Env> {
         return json({ id, code: `${this.id}.${token}` });
       }
       if (seg.length === 2 && m === "DELETE") {
+        const link = this.sql.exec<{ role: OrgRole }>("SELECT role FROM invite_links WHERE id = ?", seg[1]).toArray()[0];
+        if (!link) return fail("邀请不存在", 404);
+        if (!canInviteAs(me.role, link.role, this.policies().invite, true)) return fail("无权邀请该角色", 403);
         this.sql.exec("DELETE FROM invite_links WHERE id = ?", seg[1]);
         this.audit(actor, "link.revoke", seg[1]);
         return json({ ok: true });

@@ -229,12 +229,13 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     const userId = userIdFor(env, claims.sub);
     const stub = userStub(env, userId);
     // 邮箱是否可信：IdP 确认过（email_verified），或者部署声明信任 IdP 给的邮箱（OIDC_TRUST_EMAIL=1，Azure AD 等不给这个字段）
-    const emailVerified = !!claims.email && (claims.email_verified === true || (claims.email_verified === undefined && env.OIDC_TRUST_EMAIL === "1"));
+    const email = typeof claims.email === "string" ? claims.email.trim() : "";
+    const emailVerified = /^[^@\s]+@[^@\s]+$/.test(email) && (claims.email_verified === true || (claims.email_verified === undefined && env.OIDC_TRUST_EMAIL === "1"));
     const domains = (env.ALLOWED_EMAIL_DOMAINS ?? "").split(",").map((d) => d.trim().toLowerCase().replace(/^@/, "")).filter(Boolean);
-    if (domains.length && !(emailVerified && domains.includes(claims.email!.toLowerCase().split("@").pop()!))) {
+    if (domains.length && !(emailVerified && domains.includes(email.toLowerCase().split("@")[1]))) {
       return authError(`这个部署只允许以下域名的邮箱登录：${domains.join("、")}`);
     }
-    const profile = { sub: claims.sub, email: claims.email ?? null, name: claims.name ?? claims.username ?? null, emailVerified };
+    const profile = { sub: claims.sub, email: email || null, name: claims.name ?? claims.username ?? null, emailVerified };
     const clear = setCookie(url, STATE_COOKIE, "", 0);
 
     if (st.client !== "web") {
@@ -243,6 +244,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
         method: "POST", headers: { "x-user-id": userId },
         body: JSON.stringify({ challenge: st.challenge, name: st.name, profile }),
       });
+      if (!r.ok) return authError("无法确认登录身份，请联系管理员。");
       const { code } = await r.json<{ code: string }>();
       const headers = new Headers({ location: `ardelva://auth?code=${encodeURIComponent(code)}` });
       headers.append("set-cookie", clear);
@@ -253,6 +255,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
       method: "POST", headers: { "x-user-id": userId },
       body: JSON.stringify({ platform: "web", name: browserName(req.headers.get("user-agent") ?? ""), profile }),
     });
+    if (!r.ok) return authError("无法确认登录身份，请联系管理员。");
     const { token } = await r.json<{ token: string }>();
     const headers = new Headers({ location: st.returnTo });
     headers.append("set-cookie", clear);

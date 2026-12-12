@@ -7,7 +7,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from "node:ht
 import type { AddressInfo } from "node:net";
 import { ToolError, type AgentToolDef, type ToolContext } from "../src/tool";
 import { emptyConfig, type CustomToolDef, type MCPServer, type ServiceConfig, type ServiceKind, type UserConfig } from "../src/types";
-import { serverTools, loadMCPTools, clearMCPSessions } from "../src/tools";
+import { serverTools, loadMCPTools } from "../src/tools";
 import { htmlToText, DateParse, encodeStrict } from "../src/tools/util";
 import { CoordConvert, mapsTools } from "../src/tools/maps";
 import { exposedName, mcpClient } from "../src/tools/mcp";
@@ -496,7 +496,6 @@ function mountMCP(path: string, m: MockMCP) {
 
 for (const mode of ["json", "sse"] as const) {
   test(`MCP（${mode} 响应）：会话、分页、调用、过期重连`, async () => {
-    clearMCPSessions();
     const m: MockMCP = { mode, sessions: new Set(), calls: [] };
     mountMCP(`/mcp-${mode}`, m);
     const servers: MCPServer[] = [
@@ -538,7 +537,6 @@ for (const mode of ["json", "sse"] as const) {
     assert.equal(lastTo(`/mcp-${mode}`).headers["mcp-session-id"], "sess-2");
 
     // 令牌错误
-    clearMCPSessions();
     const bad = await loadMCPTools([servers[0]], async () => "wrong");
     assert.equal(bad.tools.length, 0);
     assert.match(bad.errors[0], /认证失败/);
@@ -546,7 +544,6 @@ for (const mode of ["json", "sse"] as const) {
 }
 
 test("MCP：JSON-RPC 错误与工具名规则", async () => {
-  clearMCPSessions();
   const m: MockMCP = { mode: "json", sessions: new Set(), calls: [] };
   mountMCP("/mcp-err", m);
   const s: MCPServer = { id: "e", name: "中文", url: `${base}/mcp-err`, headers: "", enabled: true, requiresApproval: true };
@@ -561,4 +558,19 @@ test("MCP：JSON-RPC 错误与工具名规则", async () => {
 test("mdLink：转义标题方括号和 URL 括号", () => {
   assert.equal(mdLink("A [b] c", "https://x.org/wiki/Foo_(bar) q"), "[A \\[b\\] c](https://x.org/wiki/Foo_%28bar%29%20q)");
   assert.equal(mdLink("  ", "https://x.org"), "[https://x.org](https://x.org)");
+});
+
+test("MCP：相同的组织配置在两个用户间隔离，在同一用户内复用，令牌变更后重建", async () => {
+  const m: MockMCP = { mode: "json", sessions: new Set(), calls: [] };
+  mountMCP("/mcp-shared", m);
+  const s: MCPServer = { id: "shared", name: "shared", url: base + "/mcp-shared", headers: "", enabled: true, requiresApproval: false };
+  const a = new Map(), b = new Map();
+  for (const sessions of [a, a, b]) {
+    const result = await loadMCPTools([s], async () => "mcp-token", undefined, sessions);
+    assert.deepEqual(result.errors, []);
+  }
+  assert.equal(m.calls.filter(c => c === "initialize").length, 2);
+  const first = mcpClient(s, "mcp-token", a);
+  assert.notEqual(first, mcpClient(s, "mcp-token", b));
+  assert.notEqual(first, mcpClient(s, "rotated", a));
 });

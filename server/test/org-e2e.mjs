@@ -179,6 +179,10 @@ const DAVE = { sub: "dave", email: "dave@other.org", name: "Dave", verified: tru
 
 async function cloudRound() {
   const alice = new User("alice"), bob = new User("bob"), carol = new User("carol"), tester = tokenUser("tester", TOKEN), dave = new User("dave");
+  const firstId = new User("id-a"), secondId = new User("id-b");
+  assert.equal((await firstId.login({ ...ALICE, sub: "normalized:a" })).status, 302);
+  assert.equal((await secondId.login({ ...BOB, sub: "normalized_a" })).status, 400);
+  assert.equal((await firstId.ok("GET", "/me")).email, ALICE.email);
   await alice.login(ALICE);
   await bob.login(BOB);
   await carol.login(CAROL);
@@ -221,6 +225,24 @@ async function cloudRound() {
   // 用过的邀请失效
   assert.equal((await bob.no("POST", "/orgs/accept", { orgId: org.id, inviteId: inv.inviteId })).status, 404);
   log("email invite ok");
+
+  const same = uuid();
+  for (const user of [alice, bob]) {
+    await user.ok("POST", "/conversations", { id: same, title: user.label });
+    await user.ok("PUT", "/notes/file", { path: "private.md", content: user.label, baseRev: 0 });
+  }
+  for (const user of [alice, bob]) {
+    assert.equal((await user.ok("GET", "/conversations/" + same)).conversation.title, user.label);
+    assert.equal((await user.ok("GET", "/notes/file?path=private.md")).content, user.label);
+  }
+  await alice.ok("PUT", O + "/policies", { invite: "members" });
+  await bob.ok("POST", O + "/invites", { emails: ["own@example.org"] });
+  assert.deepEqual((await bob.ok("GET", O + "/invites")).map(i => i.email), ["own@example.org"]);
+  assert.equal((await bob.no("POST", O + "/invites", { emails: ["skip@example.org", carolInvite.email] })).status, 403);
+  assert.equal((await bob.ok("GET", O + "/invites")).length, 1);
+  assert.equal((await bob.no("DELETE", O + "/invites/" + carolInvite.id)).status, 403);
+  await alice.ok("PUT", O + "/policies", { invite: "admins" });
+  log("isolation ok");
 
   // 邀请链接：只有管理员能建；访问令牌用户（没有邮箱）也能用
   assert.equal((await bob.no("POST", `${O}/invite-links`, { days: 7 })).status, 403);
@@ -317,6 +339,7 @@ async function cloudRound() {
   });
   assert.deepEqual(bc.config.providers.map((p) => p.id), [PID]);
   assert.deepEqual(bc.config.mcpServers, []);
+  assert.ok(!bc.secretKeys.includes("provider." + own));
   assert.equal(bc.config.selectedProviderID, PID);
   r = await bob.no("POST", "/config/ops", { ops: [{ op: "put", coll: "providers", item: provider(uuid(), "又一个") }] });
   assert.equal(r.status, 403);
@@ -343,6 +366,14 @@ async function cloudRound() {
     assert.equal((await bob.no("POST", `${O}/${path}`, { emails: ["new@example.org"], role: "admin" })).status, 403);
     assert.equal((await alice.no("POST", `${O}/${path}`, { emails: ["new@example.org"], role: "owner" })).status, 403);
   }
+  await alice.ok("POST", O + "/invites", { emails: ["admin@example.org"], role: "admin" });
+  const elevated = (await alice.ok("GET", O + "/invites")).find(i => i.role === "admin");
+  const elevatedLink = await alice.ok("POST", O + "/invite-links", { role: "admin" });
+  assert.equal((await bob.no("POST", O + "/invites", { emails: [elevated.email] })).status, 403);
+  assert.equal((await bob.no("DELETE", O + "/invites/" + elevated.id)).status, 403);
+  assert.equal((await bob.no("DELETE", O + "/invite-links/" + elevatedLink.id)).status, 403);
+  await alice.ok("DELETE", O + "/invites/" + elevated.id);
+  await alice.ok("DELETE", O + "/invite-links/" + elevatedLink.id);
   // 组
   const g = await bob.ok("POST", `${O}/groups`, { name: "设计组" });
   assert.equal((await bob.no("POST", `${O}/groups`, { name: "设计组" })).status, 409);
@@ -417,6 +448,7 @@ async function selfhostRound() {
   await waitFor("首条对话", async () => (await first.ok("GET", `/runs?convId=${id}`))[0]?.status === "ok");
   assert.ok(llmAuth.includes("Bearer internal-key"));
   // 允许的域名才能登录
+  assert.equal((await dave.login({ ...DAVE, email: "a@b@example.com" })).status, 400);
   r = await dave.login(DAVE);
   assert.equal(r.status, 400);
   assert.match(await r.text(), /example\.com/);
