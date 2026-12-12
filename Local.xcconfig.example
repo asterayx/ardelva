@@ -1,0 +1,3 @@
+// 复制成 Local.xcconfig（不提交），填上自己的开发团队 ID，再 xcodegen generate。
+// Team ID 在 developer.apple.com → Membership details，或 Xcode → Settings → Accounts 里能看到（10 位字母数字）。
+DEVELOPMENT_TEAM = ABCDE12345

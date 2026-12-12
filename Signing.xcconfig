@@ -1,0 +1,6 @@
+// 本机签名设置（project.yml 的 configFiles 引用，Debug、Release 都用）。
+// 开发团队写在同目录的 Local.xcconfig 里（不提交，见 Local.xcconfig.example）：
+// 这样重新 xcodegen generate 后不用再在 Xcode 里选 Team，签名不变，
+// macOS 也就记得给过的麦克风、「仅系统录音」权限，不会每次编译后重新申请。
+// 没有 Local.xcconfig 时什么都不加（CI 不签名、TestFlight 由命令行传 Team）。
+#include? "Local.xcconfig"

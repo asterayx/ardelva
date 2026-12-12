@@ -153,7 +153,7 @@ App 和网页是同一套结构：iPad、Mac 和电脑上的网页是左侧栏�
 - **看不到菜单栏图标时**：刘海屏的 Mac 菜单栏图标太多时，录音助手的图标会被刘海挡住；新版 macOS 也可能在「系统设置 → 菜单栏」里没允许它显示。这时在访达、聚焦搜索或启动台里再打开一次录音助手，会弹出一个普通窗口，里面是同一个面板。
 - **登录**：和 iPhone 一样用系统的网页登录窗口（`/auth/login?client=mac`），网页「设置 → 账号」的设备列表里显示为这台 Mac，可以随时吊销；私有化部署用访问令牌的，可以直接填令牌。
 
-构建：`xcodegen generate` 后选 `ArdelvaRecorder` target（macOS），在 Signing & Capabilities 里选 Team。它不用 App Sandbox（系统音频旁路要建聚合设备），开了 Hardened Runtime（带麦克风权限），对外分发时用 Developer ID 签名并公证。
+构建：`xcodegen generate` 后选 `ArdelvaRecorder` target（macOS）；Team 写在 `Local.xcconfig` 里（见下面「签名时」），不然每次编译后都要重新允许麦克风和系统录音。它不用 App Sandbox（系统音频旁路要建聚合设备），开了 Hardened Runtime（带麦克风权限），对外分发时用 Developer ID 签名并公证。
 
 ## App 和服务器
 
@@ -201,7 +201,7 @@ open Ardelva.xcodeproj
 
 签名时：
 
-1. 每个 target 都在 Signing & Capabilities 里选择你的 Team。
+1. 把 `Local.xcconfig.example` 复制成 `Local.xcconfig`，填上你的 Team ID，再 `xcodegen generate`：所有 target 都用这个 Team 签名，重新生成工程后不用再选。签名每次都一样，macOS 才会记住给过的麦克风、「仅系统录音」权限；不填的话 Xcode 每次用临时签名，每次编译后都要重新允许。`Local.xcconfig` 不提交（在 `.gitignore` 里）。也可以不建这个文件，每次生成工程后在每个 target 的 Signing & Capabilities 里选 Team。
 2. 如果修改了 Bundle ID 前缀，把 `project.yml` 里的 `group.com.ardelva.app` 和 `Ardelva/Shared/AppGroup.swift` 里的 `AppGroup.id` 改成同一个新的 App Group，然后重新 `xcodegen generate`。
 3. App Group 配不上时主 App 仍能用（退回自己的 Documents 目录），但扩展会提示「还没有可用的模型服务」。
 
