@@ -93,3 +93,26 @@ test("zonedTime：夏令时跳过的时间顺延（UTC 以西和以东都一样�
   assert.equal(new Date(zonedTime(2026, 11, 1, 1, 30, "America/New_York")).toISOString(), "2026-11-01T05:30:00.000Z");
   assert.equal(new Date(zonedTime(2026, 6, 1, 9, 0, "Asia/Shanghai")).toISOString(), "2026-06-01T01:00:00.000Z");
 });
+
+test("一次性任务严格检查日期、时间和时区偏移", () => {
+  for (const input of ["2027-02-29 09:00", "2027-02-01 27:75", "2027-05-08 13:15xxx"]) {
+    assert.throws(() => parseLocalDateTime(input, SH));
+  }
+  assert.equal(iso(parseLocalDateTime("2027-06-01T09:00:00Z", SH)), "2027-06-01T09:00:00.000Z");
+});
+
+test("拒绝过去的时间不创建、不重命名对话，也不广播", async () => {
+  const { TaskService } = await import("../src/tasks");
+  const events: unknown[] = [];
+  const service = new TaskService({
+    timeZone: () => SH, fire: () => false, emit: e => events.push(e), reschedule: () => events.push("schedule"),
+    store: {
+      createConversation: () => events.push("create"), renameConversation: () => events.push("rename"),
+      saveTask: () => events.push("save"), task: () => ({ enabled: true }),
+    } as unknown as import("../src/store").Store,
+  });
+  const input = {title:"标题",prompt:"测试",schedule:{type:"once",at:1}};
+  assert.throws(() => service.create(input), /已经过去/);
+  assert.throws(() => service.update("task", input), /已经过去/);
+  assert.deepEqual(events, []);
+});

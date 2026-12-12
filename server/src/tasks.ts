@@ -57,13 +57,20 @@ function parseHM(s: string): { h: number; min: number } {
 
 /// 解析本地时间字符串，例如 "2026-12-05 08:00"、"2026-12-05T08:00"
 export function parseLocalDateTime(s: string, tz: string): number {
-  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})/.exec(s.trim());
-  if (!m) {
-    const t = Date.parse(s);
-    if (Number.isFinite(t)) return t;
-    throw new ToolError(`无法解析时间：${s}（应为 YYYY-MM-DD HH:MM）`);
+  const m = /^(\d{4})-(\d{1,2})-(\d{1,2})[ T](\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d{1,3}))?)?(Z|[+-]\d{2}:?\d{2})?$/i.exec(s.trim());
+  const invalid = () => new ToolError(`无法解析时间：${s}（应为 YYYY-MM-DD HH:MM）`);
+  if (!m) throw invalid();
+  const [y, month, d, h, min] = m.slice(1, 6).map(Number);
+  const seconds = Number(m[6] || 0), millis = Number((m[7] || "").padEnd(3, "0"));
+  const day = new Date(Date.UTC(y, month - 1, d));
+  if (day.getUTCFullYear() !== y || day.getUTCMonth() !== month - 1 || day.getUTCDate() !== d ||
+      h > 23 || min > 59 || seconds > 59) throw invalid();
+  if (m[8]) {
+    const t = Date.parse(s.trim());
+    if (!Number.isFinite(t)) throw invalid();
+    return t;
   }
-  return zonedTime(+m[1], +m[2], +m[3], +m[4], +m[5], tz);
+  return zonedTime(y, month, d, h, min, tz) + seconds * 1000 + millis;
 }
 
 export const MIN_INTERVAL = 30;
@@ -74,6 +81,7 @@ export function normalizeSchedule(raw: any, tz: string): Schedule {
   switch (raw.type) {
     case "once": {
       const at = typeof raw.at === "number" ? raw.at : parseLocalDateTime(String(raw.at ?? ""), tz);
+      if (!Number.isFinite(new Date(at).getTime())) throw new ToolError("时间格式应为 YYYY-MM-DD HH:MM");
       return { type: "once", at };
     }
     case "daily": {
@@ -179,15 +187,16 @@ export class TaskService {
     if (!prompt) throw new ToolError("缺少 prompt");
     const schedule = normalizeSchedule(input.schedule, tz);
     const now = Date.now();
+    const next = nextRun(schedule, now, tz);
+    if (next === null) throw new ToolError("指定的时间已经过去");
     const convId = crypto.randomUUID().toUpperCase();
     const conv = this.store.createConversation(convId, `⏰ ${title}`);
     this.h.emit({ type: "conversation", conversation: conv });
     const t: ScheduledTask = {
       id: crypto.randomUUID().toUpperCase(), title, prompt, schedule,
       enabled: input.enabled ?? true, convId, notify: input.notify ?? true, createdAt: now,
-      nextRunAt: nextRun(schedule, now, tz), lastRunAt: null, lastStatus: null,
+      nextRunAt: input.enabled === false ? null : next, lastRunAt: null, lastStatus: null,
     };
-    if (schedule.type === "once" && t.nextRunAt === null) throw new ToolError("指定的时间已经过去");
     this.store.saveTask(t);
     this.changed();
     return t;
@@ -197,6 +206,12 @@ export class TaskService {
     const t = this.store.task(id);
     if (!t) throw new ToolError("定时任务不存在");
     const tz = this.h.timeZone();
+    // 先验证所有输入，再修改关联对话或广播事件。
+    const schedule = input.schedule != null ? normalizeSchedule(input.schedule, tz) : t.schedule;
+    const enabled = input.enabled == null ? t.enabled : !!input.enabled;
+    const recompute = input.schedule != null || enabled !== t.enabled;
+    const next = recompute ? nextRun(schedule, Date.now(), tz) : t.nextRunAt;
+    if (recompute && enabled && next === null) throw new ToolError("指定的时间已经过去");
     if (input.title != null && input.title.trim()) {
       t.title = input.title.trim().slice(0, 60);
       this.store.renameConversation(t.convId, `⏰ ${t.title}`);
@@ -205,10 +220,9 @@ export class TaskService {
     }
     if (input.prompt != null && input.prompt.trim()) t.prompt = input.prompt.trim();
     if (input.notify != null) t.notify = !!input.notify;
-    let recompute = false;
-    if (input.schedule != null) { t.schedule = normalizeSchedule(input.schedule, tz); recompute = true; }
-    if (input.enabled != null && !!input.enabled !== t.enabled) { t.enabled = !!input.enabled; recompute = true; }
-    if (recompute) t.nextRunAt = t.enabled ? nextRun(t.schedule, Date.now(), tz) : null;
+    t.schedule = schedule;
+    t.enabled = enabled;
+    t.nextRunAt = enabled ? next : null;
     this.store.saveTask(t);
     this.changed();
     return t;
