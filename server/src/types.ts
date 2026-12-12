@@ -42,4 +42,5 @@ export interface Env {
   NOTE_CHAT_RETENTION_DAYS?: string;
   /// 可选：实时语音识别每多少毫秒出一段灰字（发给识别服务的 chunk_duration_ms，1000–5000），默认 2000；0 表示不发、用识别服务自己的默认
   SPEECH_REALTIME_CHUNK_MS?: string;
+  SPEECH_REALTIME_MAX_SEC?: string;
 }

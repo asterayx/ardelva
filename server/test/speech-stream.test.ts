@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FixFilter, StreamDisabled, TagFilter, relaySpeech, resetStreamCache, speechChunkMs, type SocketLike, type StreamDeps, type StreamTarget } from "../src/speech-stream";
+import { FixFilter, StreamDisabled, TagFilter, relaySpeech, resetStreamCache, speechChunkMs, speechMaxUtteranceBytes, type SocketLike, type StreamDeps, type StreamTarget } from "../src/speech-stream";
 
 class FakeSocket implements SocketLike {
   sent: unknown[] = [];
@@ -60,6 +60,56 @@ test("实时识别：握手、转发声音和文字、说完收尾", async () =>
   assert.ok(client.closed && up.closed);
 });
 
+test("实时识别：浏览器说一句说完（commit），马上 commit final；有新声音时才开始下一句，说完时没有开着的句子就直接结束", async () => {
+  const { client, up, runTimers } = setup();
+  const b64 = (...b: number[]) => Buffer.from(b).toString("base64");
+  await tick();
+  up.msg({ type: "session.created", id: "s" });
+  runTimers();
+  const from = up.sent.length;
+  const send = async (...b: number[]) => { client.fire("message", { data: new Uint8Array(b) }); await tick(); };
+  const say = async (obj: unknown) => { client.msg(obj); await tick(); };
+  await send(1, 0);
+  await say({ type: "commit" });
+  up.msg({ type: "transcription.delta", delta: "第一句。" });
+  up.msg({ type: "transcription.done", text: "第一句。" });
+  // 静音时什么都不送；再说话时才开始下一句
+  assert.deepEqual(up.json().slice(from), [
+    { type: "input_audio_buffer.append", audio: b64(1, 0) },
+    { type: "input_audio_buffer.commit", final: true },
+  ]);
+  await send(2, 0);
+  await say({ type: "commit" });
+  up.msg({ type: "transcription.delta", delta: "第二句。" });
+  up.msg({ type: "transcription.done", text: "第二句。" });
+  assert.deepEqual(up.json().slice(from + 2), [
+    { type: "input_audio_buffer.commit" },
+    { type: "input_audio_buffer.append", audio: b64(2, 0) },
+    { type: "input_audio_buffer.commit", final: true },
+  ]);
+  // 说完了：没有开着的句子，不再 commit，直接结束
+  const before = up.sent.length;
+  await say({ type: "end" });
+  assert.equal(up.sent.length, before);
+  assert.deepEqual(client.json().slice(1), [
+    { type: "delta", text: "第一句。" }, { type: "delta", text: "第二句。" }, { type: "done", text: "第一句。第二句。" },
+  ]);
+  assert.ok(client.closed);
+});
+
+test("实时识别：换句时（等 done）又发来 commit 不重复结束", async () => {
+  const { client, up, runTimers } = setup();
+  await tick();
+  up.msg({ type: "session.created", id: "s" });
+  runTimers();
+  client.fire("message", { data: new Uint8Array([1, 0]) });
+  await tick();
+  client.msg({ type: "commit" });
+  client.msg({ type: "commit" });
+  await tick();
+  assert.equal(up.json().filter((m) => m.type === "input_audio_buffer.commit" && m.final).length, 1);
+});
+
 test("实时识别：设置了分段时长就在 session.update 里带上 chunk_duration_ms", async () => {
   const { up } = setup(undefined, undefined, 2000);
   await tick();
@@ -111,7 +161,7 @@ test("实时识别：SPEECH_REALTIME_CHUNK_MS 默认 2000，0 不发，其他值
   assert.equal(speechChunkMs("9000"), 5000);
 });
 
-test("实时识别：一句送满就换下一句（有的部署限 60 秒一句），换句时的声音不丢，说完照常收尾", async () => {
+test("实时识别：设了一句最长（SPEECH_REALTIME_MAX_SEC）时送满就换下一句，换句时的声音不丢，说完照常收尾", async () => {
   const { client, up, runTimers } = setup(undefined, 4);
   const b64 = (...b: number[]) => Buffer.from(b).toString("base64");
   await tick();
@@ -233,4 +283,13 @@ test("实时识别：纠错用在转发的文字和全文上", async () => {
   up.msg({ type: "transcription.delta", delta: "尔瓦" });
   up.msg({ type: "transcription.done", text: "" });
   assert.deepEqual(client.json(), [{ type: "ready" }, { type: "delta", text: "打开" }, { type: "delta", text: "Ardelva" }, { type: "done", text: "打开Ardelva" }]);
+});
+
+test("实时识别：一句最长默认不限制，设了至少 10 秒", () => {
+  assert.equal(speechMaxUtteranceBytes(undefined), undefined);
+  assert.equal(speechMaxUtteranceBytes(""), undefined);
+  assert.equal(speechMaxUtteranceBytes("0"), undefined);
+  assert.equal(speechMaxUtteranceBytes("abc"), undefined);
+  assert.equal(speechMaxUtteranceBytes("50"), 16000 * 2 * 50);
+  assert.equal(speechMaxUtteranceBytes("3"), 16000 * 2 * 10);
 });
