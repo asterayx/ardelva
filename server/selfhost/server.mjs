@@ -1,7 +1,7 @@
 // 私有化部署的启动器：在本机运行和云端完全相同的 Worker（workerd + 本地持久化），
 // 对外只开放应用自己的路径。
 //
-// - 在 127.0.0.1 的内部端口启动 wrangler dev（数据库、文件都持久化到 DATA_DIR/state）
+// - 在 127.0.0.1 的内部端口启动 workerd（数据库、文件都持久化到 DATA_DIR/state）
 // - 对外端口做一层转发：挡掉 /cdn-cgi/（wrangler 的本地调试接口，可以不登录读写所有存储），
 //   其余请求和 WebSocket 原样转给 Worker
 // - Worker 异常退出时自动重启
@@ -11,10 +11,11 @@
 //   HOST       对外监听地址，默认 127.0.0.1（前面放 Caddy 等反向代理做 HTTPS）
 //   PORT       对外端口，默认 8787
 //   ENV_FILE   运行时配置文件，默认 DATA_DIR/ardelva.env
+//   SELFHOST_RUNTIME  无沙盒默认 miniflare，可切回 wrangler。容器依赖 Wrangler。
 import http from "node:http";
 import net from "node:net";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -39,16 +40,27 @@ mkdirSync(resolve(DATA_DIR, "state"), { recursive: true });
 
 // MARK: Worker 进程
 
+const cfg = JSON.parse(readFileSync(CONFIG, "utf8"));
+const containers = cfg.dev?.enable_containers !== false || !!cfg.containers?.length;
+const runtime = process.env.SELFHOST_RUNTIME || (containers || process.env.X_LOCAL_OBSERVABILITY === "true" ? "wrangler" : "miniflare");
+if (!["wrangler", "miniflare"].includes(runtime) || (containers && runtime !== "wrangler")) {
+  console.error("SELFHOST_RUNTIME 仅支持 wrangler 或 miniflare，启用 Docker 时必须使用 wrangler");
+  process.exit(1);
+}
 let worker = null;
 let stopping = false;
 let restarts = 0;
 
 function startWorker() {
-  const bin = resolve(root, "node_modules/.bin/wrangler");
-  worker = spawn(bin, [
+  const direct = runtime === "miniflare";
+  const bin = direct ? process.execPath : resolve(root, "node_modules/.bin/wrangler");
+  const state = resolve(DATA_DIR, "state");
+  worker = spawn(bin, direct ? [
+    resolve(root, "selfhost/runtime.mjs"), CONFIG, String(INTERNAL_PORT), state, ENV_FILE,
+  ] : [
     "dev", "-c", CONFIG,
     "--ip", "127.0.0.1", "--port", String(INTERNAL_PORT),
-    "--persist-to", resolve(DATA_DIR, "state"),
+    "--persist-to", state,
     "--env-file", ENV_FILE,
     "--show-interactive-dev-session=false", "--live-reload=false", "--log-level", process.env.LOG_LEVEL || "info",
   ], { cwd: root, stdio: ["ignore", "inherit", "inherit"], detached: true, env: {
@@ -57,7 +69,7 @@ function startWorker() {
     // 每个对话轮次约 160 KB，200 人一年能到几百 GB。私有化部署不用这个界面（/cdn-cgi 也不对外），关掉
     X_LOCAL_OBSERVABILITY: process.env.X_LOCAL_OBSERVABILITY ?? "false",
   } });
-  log(`Worker 启动中（pid ${worker.pid}，内部端口 ${INTERNAL_PORT}）`);
+  log(`Worker 启动中（${runtime}，pid ${worker.pid}，内部端口 ${INTERNAL_PORT}）`);
   worker.on("exit", (code, sig) => {
     worker = null;
     if (stopping) return;
@@ -88,7 +100,9 @@ function normalize(raw) {
 }
 
 /// 只放行应用自己的路径；wrangler / Miniflare 的调试接口一律不对外（解码后再判断，挡住 /%63dn-cgi/、//cdn-cgi/ 这类写法）
-function blocked(path) {
+function blocked(path, req) {
+  // MF-* 只供 Miniflare 进程内部使用，HTTP 与 WebSocket 采用相同规则。
+  if (Object.keys(req.headers).some(key => key.startsWith("mf-"))) return true;
   let p = path.split("?")[0];
   for (let i = 0; i < 3; i++) {
     try { const d = decodeURIComponent(p); if (d === p) break; p = d; } catch { return true; }
@@ -99,7 +113,7 @@ function blocked(path) {
 
 const server = http.createServer((req, res) => {
   const path = normalize(req.url);
-  if (path === null || blocked(path)) { res.writeHead(404).end("Not found"); return; }
+  if (path === null || blocked(path, req)) { res.writeHead(404).end("Not found"); return; }
   const up = http.request({
     host: "127.0.0.1", port: INTERNAL_PORT, method: req.method, path,
     headers: { ...req.headers, "x-forwarded-for": req.socket.remoteAddress ?? "" },
@@ -117,7 +131,7 @@ const server = http.createServer((req, res) => {
 // WebSocket：把升级请求原样转给 Worker，之后双向转发字节
 server.on("upgrade", (req, socket, head) => {
   const path = normalize(req.url);
-  if (path === null || blocked(path)) { socket.end("HTTP/1.1 404 Not Found\r\n\r\n"); return; }
+  if (path === null || blocked(path, req)) { socket.end("HTTP/1.1 404 Not Found\r\n\r\n"); return; }
   const up = net.connect(INTERNAL_PORT, "127.0.0.1", () => {
     const lines = [`${req.method} ${path} HTTP/1.1`];
     for (let i = 0; i < req.rawHeaders.length; i += 2) lines.push(`${req.rawHeaders[i]}: ${req.rawHeaders[i + 1]}`);

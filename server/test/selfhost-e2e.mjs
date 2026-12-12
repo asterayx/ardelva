@@ -43,6 +43,10 @@ const llm = http.createServer((req, res) => {
   req.setEncoding("utf8");
   req.on("data", (d) => (body += d));
   req.on("end", () => {
+    if (req.headers.authorization !== "Bearer sk-local") {
+      res.writeHead(401).end();
+      return;
+    }
     const j = JSON.parse(body);
     const sys = JSON.stringify(j.messages.filter((m) => m.role === "system"));
     if (sys.includes("帮用户筛选")) {
@@ -108,10 +112,10 @@ async function waitRunDone(convId, ms) {
   throw new Error("等待回复超时");
 }
 
-function startServer(dataDir) {
+function startServer(dataDir, runtime = "") {
   let out = "";
   const p = spawn("node", [join(root, "selfhost/server.mjs")], {
-    env: { ...process.env, DATA_DIR: dataDir, PORT: String(PORT), HOST: "127.0.0.1" }, stdio: ["ignore", "pipe", "pipe"], detached: true,
+    env: { ...process.env, SELFHOST_RUNTIME: runtime, X_LOCAL_OBSERVABILITY: "false", DATA_DIR: dataDir, PORT: String(PORT), HOST: "127.0.0.1" }, stdio: ["ignore", "pipe", "pipe"], detached: true,
   });
   p.stdout.on("data", (d) => (out += d));
   p.stderr.on("data", (d) => (out += d));
@@ -148,6 +152,7 @@ async function main() {
     for (const p of ["/cdn-cgi/local/explorer/api/r2/buckets", "/cdn-cgi/local/explorer/api/workers/durable_objects/namespaces"]) {
       assert.equal((await fetch(BASE + p)).status, 404, `${p} 不能对外`);
     }
+    assert.equal((await fetch(BASE + "/api/health", { headers: { "MF-Route-Override": "test" } })).status, 404);
     // 网页
     assert.match(await (await fetch(BASE + "/")).text(), /<div id="root">/);
     log("auth + web + debug endpoints blocked ok");
@@ -306,23 +311,40 @@ async function main() {
       log("note pdf ok:", `${pages} 页，${bytes.byteLength} 字节，${Date.now() - t0} ms`);
     }
 
-    // 重启后数据仍在（数据库、文件都在 DATA_DIR/state）
-    await stopServer(s);
-    s = startServer(dataDir);
-    await waitUp(s);
-    const again = (await api("GET", `/api/conversations/${conv1}`)).data;
-    assert.match(again.messages.at(-1).text, /私有化/, "重启后对话仍在");
-    assert.equal((await api("GET", "/api/config")).data.config.providers[0].name, "Mock", "重启后配置仍在");
-    const keys = (await api("GET", "/api/config")).data.secretKeys;
-    assert.ok(keys.includes(`provider.${pid}`) && keys.some((k) => k.startsWith("mail.")), "重启后密钥仍在：" + JSON.stringify(keys));
-    if (svgKey) {
-      const blob = await fetch(`${BASE}/api/blobs/${svgKey.split("/").map(encodeURIComponent).join("/")}`, { headers: { authorization: `Bearer ${TOKEN}` } });
-      assert.equal(blob.status, 200, "重启后文件仍在");
+    // 无沙盒时在同一份临时数据上双向切换启动器，验证 SQLite、R2 和密钥解密。
+    const image = makeNoisePNG(40);
+    const auth = { authorization: `Bearer ${TOKEN}` };
+    const uploaded = await fetch(`${BASE}/api/notes/blob?path=restart.png`, {
+      method: "PUT", headers: { ...auth, "content-type": "image/png" }, body: image,
+    });
+    assert.equal(uploaded.status, 200);
+    const noteId = (await uploaded.json()).note.id;
+    let previous = conv1;
+    for (const runtime of withSandbox ? ["wrangler"] : ["wrangler", "miniflare"]) {
+      await stopServer(s);
+      s = startServer(dataDir, runtime);
+      await waitUp(s);
+      const again = (await api("GET", `/api/conversations/${previous}`)).data;
+      assert.match(again.messages.at(-1).text, /私有化/, "重启后对话仍在");
+      assert.equal((await api("GET", "/api/config")).data.config.providers[0].name, "Mock", "重启后配置仍在");
+      const keys = (await api("GET", "/api/config")).data.secretKeys;
+      assert.ok(keys.includes(`provider.${pid}`) && keys.some((k) => k.startsWith("mail.")), "重启后密钥仍在：" + JSON.stringify(keys));
+      if (svgKey) {
+        const blob = await fetch(`${BASE}/api/blobs/${svgKey.split("/").map(encodeURIComponent).join("/")}`, { headers: { authorization: `Bearer ${TOKEN}` } });
+        assert.equal(blob.status, 200, "重启后文件仍在");
+      }
+      const orgAgain = (await api("GET", "/api/orgs")).data.orgs;
+      assert.equal(orgAgain[0]?.id, orgId, "重启后组织仍在");
+      assert.ok((await api("GET", `/api/o/${orgId}/groups`)).data.some((x) => x.name === "销售部"), "重启后分组仍在");
+      const file = await fetch(`${BASE}/api/notes/raw?id=${noteId}`, { headers: auth });
+      assert.equal(file.status, 200);
+      assert.deepEqual(Buffer.from(await file.arrayBuffer()), Buffer.from(image));
+      previous = uuid();
+      const sent = await api("POST", `/api/conversations/${previous}/send`, { message: userMsg("重启后测试") });
+      assert.equal(sent.status, 200);
+      assert.match((await waitRunDone(previous, 30_000)).messages.at(-1).text, /私有化/);
+      log("restart persistence ok", runtime);
     }
-    const orgAgain = (await api("GET", "/api/orgs")).data.orgs;
-    assert.equal(orgAgain[0]?.id, orgId, "重启后组织仍在");
-    assert.ok((await api("GET", `/api/o/${orgId}/groups`)).data.some((x) => x.name === "销售部"), "重启后分组仍在");
-    log("restart persistence ok");
     log("ALL PASSED");
   } catch (e) {
     console.error(s.output().slice(-4000));
