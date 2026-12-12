@@ -203,11 +203,13 @@ enum NoteSync {
 
     /// 同步一次。任何情况下都返回走到哪一步时的状态（出错、取消时也要存下来：已经传上去的不能忘）。
     /// 同一时间只能有一次在跑（调用方保证）
-    @MainActor static func run(files: Files, state: State, allowMassDelete: Bool, transport: Transport) async throws -> Outcome {
+    /// 不在主线程上跑（列出、核对整个笔记库很花时间），规则用单独的引擎 JSCore.background
+    static func run(files: Files, state: State, allowMassDelete: Bool, transport: Transport) async throws -> Outcome {
         install()
         current = files
         var underlying: (any Error)?
-        var step: Step? = try JSCore.tryCall("sync.start", Start(state: state, allowMassDelete: allowMassDelete))
+        let core = JSCore.background
+        var step: Step? = try core.tryInvoke("sync.start", Start(state: state, allowMassDelete: allowMassDelete))
         while true {
             guard let s = step else { throw EngineError(description: "sync: no reply") }
             if var done = s.done {
@@ -250,7 +252,7 @@ enum NoteSync {
                     reply = Reply(error: error.localizedDescription)
                 }
             }
-            step = try JSCore.tryCall("sync.resume", reply)
+            step = try core.tryInvoke("sync.resume", reply)
         }
     }
 

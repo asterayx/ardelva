@@ -52,6 +52,7 @@ struct ArdelvaApp: App {
                 .environment(tts)
                 .environment(notes)
                 .task {
+                    HangWatch.start()
                     cloud.start()
                     // 预先建好网页（第一次打开笔记、第一条回复不用等网页加载）。每个网页是一个单独的进程，
                     // 和首页一起同时启动会互相抢，每个都要好几秒：先让首页出来，再一个一个建

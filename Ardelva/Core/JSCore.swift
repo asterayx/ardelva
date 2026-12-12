@@ -14,6 +14,9 @@ import CJavaScriptCore
 /// 所以这一层和上面的规则可以在 Linux 上直接编译、测试（仓库根目录的 Package.swift），不需要 Mac。
 final class JSCore: @unchecked Sendable {
     static let shared = JSCore()
+    /// 第二个引擎，给笔记同步用：同步在后台线程上跑、每一步都要核对整个笔记库，用同一个引擎的话
+    /// 界面上的调用（待办、属性等）得排在它后面等，界面就卡了
+    static let background = JSCore()
 
     /// ArdelvaCore.js 的位置。默认在 App 包里；测试时（Linux、swift test）用环境变量或仓库里的文件
     nonisolated(unsafe) static var scriptURL: URL? = {
@@ -97,7 +100,20 @@ final class JSCore: @unchecked Sendable {
         var error: String?
     }
 
+    /// 在这个引擎上调用（JSCore.background 用）；出错时抛出
+    func tryInvoke<T: Decodable>(_ name: String, _ args: (any Encodable)?..., as type: T.Type = T.self) throws -> T? {
+        try invoke(name, args)
+    }
+
     private func invoke<T: Decodable>(_ name: String, _ args: [(any Encodable)?]) throws -> T? {
+        #if DEBUG
+        // 在主线程上慢的调用记下来（界面卡顿时看日志找原因）
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        defer {
+            let ms = (DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000
+            if ms >= 30, Thread.isMainThread { print("[Ardelva 慢] JSCore \(name) \(ms) ms（主线程）") }
+        }
+        #endif
         let data = try JSONEncoder().encode(args.map(Box.init))
         let out = try callRaw(name, argsJSON: String(decoding: data, as: UTF8.self))
         let reply = try JSONDecoder().decode(Reply<T>.self, from: Data(out.utf8))
