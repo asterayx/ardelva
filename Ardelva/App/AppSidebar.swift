@@ -1542,18 +1542,19 @@ private struct PhoneTabBar: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            tab("知识库", icon: SidebarMode.notes.icon, active: selection.inKnowledge && !onToday, action: openKnowledge)
-            tab("助理", icon: SidebarMode.chats.icon, active: selection == .chats, running: !runner.busyConversationIDs.isEmpty) {
+            // 实心图标（同 Claude 手机版的风格）：知识库是叠起来的几页，助理是两个对话气泡
+            tab("知识库", icon: "rectangle.stack.fill", active: selection.inKnowledge && !onToday, action: openKnowledge)
+            tab("助理", icon: "bubble.left.and.bubble.right.fill", active: selection == .chats, running: !runner.busyConversationIDs.isEmpty) {
                 if selection == .chats { store.showConversationList = true } else { navigate(.chats) }
             }
-            tab("计划", icon: SidebarMode.plan.icon, active: selection == .plan) { navigate(.plan) }
+            tab("计划", icon: "list.bullet.clipboard.fill", active: selection == .plan) { navigate(.plan) }
             tab("今日手帐", icon: nil, active: onToday, action: openDaily)
         }
-        .padding(.horizontal, 10)
-        .padding(.top, 4)
-        // 毛玻璃底、顶上一条极细的线（同网页 .mtabs）
-        .background(.bar)
-        .overlay(alignment: .top) { Rectangle().fill(Color.primary.opacity(0.08)).frame(height: 0.5) }
+        .padding(.horizontal, 12)
+        .padding(.top, 6)
+        .padding(.bottom, 2)
+        // 和页面同一个底色，不画分隔线：上面浮着的搜索框、输入框和四个图标连成一片（同 Claude 手机版）
+        .background(Color(.systemBackground))
         // 记下知识库停在哪篇（宽屏侧栏也用这个）
         .onChange(of: notes.visiblePath, initial: true) { _, p in
             if selection == .notes, let p, !onToday { lastNote = p }
@@ -1569,15 +1570,15 @@ private struct PhoneTabBar: View {
             // 只有图标（同 Claude 手机版），名字给读屏用；选中的后面衬一个浅色胶囊
             Group {
                 if let icon {
-                    Image(systemName: icon).font(.system(size: 19, weight: active ? .medium : .light))
+                    Image(systemName: icon).font(.system(size: 20, weight: .medium))
                 } else {
                     TodayGlyph(active: active)
                 }
             }
-            .frame(width: 56, height: 32)
-            .background(Capsule().fill(Color.primary.opacity(active ? 0.09 : 0)))
+            .frame(width: 64, height: 40)
+            .background(Capsule().fill(Color.primary.opacity(active ? 0.12 : 0)))
             .overlay(alignment: .topTrailing) {
-                if running { Circle().fill(Color.accentColor).frame(width: 7, height: 7).offset(x: -13, y: 5) }
+                if running { Circle().fill(Color.accentColor).frame(width: 7, height: 7).offset(x: -15, y: 7) }
             }
             .foregroundStyle(active ? Theme.ink : Theme.tertiaryInk)
             .animation(.easeOut(duration: 0.2), value: active)
@@ -1616,10 +1617,68 @@ private struct PhoneTabBar: View {
     }
 }
 
-extension SearchFieldPlacement {
-    /// 手机上搜索框放在标题下面：iOS 26 默认浮在屏幕底部，会被底部四个图标（PhoneTabBar）压住；iPad 照系统默认
-    @MainActor static var phoneTop: SearchFieldPlacement {
-        UIDevice.current.userInterfaceIdiom == .phone ? .navigationBarDrawer(displayMode: .always) : .automatic
+extension View {
+    /// 列表的搜索框。手机上自己画一个浮在底部四个图标上面（同 Claude 手机版输入框的位置）：
+    /// 系统的搜索框在 iOS 26 上浮在屏幕最底下，会被四个图标压住。iPad 照系统的
+    func phoneSearchable(text: Binding<String>, prompt: LocalizedStringKey) -> some View {
+        modifier(PhoneSearchable(text: text, prompt: prompt))
+    }
+}
+
+private struct PhoneSearchable: ViewModifier {
+    @Binding var text: String
+    let prompt: LocalizedStringKey
+    @FocusState private var focused: Bool
+
+    func body(content: Content) -> some View {
+        if UIDevice.current.userInterfaceIdiom == .phone {
+            content.safeAreaInset(edge: .bottom, spacing: 0) { field }
+        } else {
+            content.searchable(text: $text, prompt: prompt)
+        }
+    }
+
+    private var field: some View {
+        HStack(spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 17, weight: .medium))
+                    .foregroundStyle(Theme.secondaryInk)
+                TextField(prompt, text: $text)
+                    .appFont(.body)
+                    .focused($focused)
+                    .submitLabel(.search)
+                    .autocorrectionDisabled()
+                if !text.isEmpty {
+                    Button { text = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.tertiaryInk)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("清除")
+                }
+            }
+            .padding(.horizontal, 18)
+            .frame(height: 52)
+            .background(Capsule().fill(Color(.secondarySystemBackground)))
+            .overlay(Capsule().strokeBorder(Color.primary.opacity(0.1), lineWidth: 0.5))
+            .contentShape(Capsule())
+            .onTapGesture { focused = true }
+            if focused {
+                Button("取消") { text = ""; focused = false }
+                    .appFont(.body)
+                    .foregroundStyle(Theme.ink)
+                    .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+        }
+        .animation(.snappy(duration: 0.2), value: focused)
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .padding(.bottom, 6)
+        // 列表从下面滑过时渐隐，不和搜索框叠在一起
+        .background(alignment: .bottom) {
+            LinearGradient(colors: [Color(.systemBackground).opacity(0), Color(.systemBackground)], startPoint: .top, endPoint: .center)
+                .allowsHitTesting(false)
+        }
     }
 }
 
@@ -1632,28 +1691,29 @@ private struct PhoneTabPress: ButtonStyle {
     }
 }
 
-/// 「今日手帐」的图标：日历上写着今天几号（同网页 MobileTabs 的 TodayIcon）
+/// 「今日手帐」的图标：实心的日历，上面镂空写着今天几号（和其他三个实心图标一致）
 private struct TodayGlyph: View {
     let active: Bool
 
     var body: some View {
-        let line: CGFloat = active ? 1.6 : 1.2
         ZStack(alignment: .top) {
-            RoundedRectangle(cornerRadius: 4.5, style: .continuous)
-                .strokeBorder(lineWidth: line)
-                .frame(width: 19, height: 18)
+            RoundedRectangle(cornerRadius: 5, style: .continuous)
+                .frame(width: 20, height: 19)
                 .padding(.top, 2.5)
-            // 两个挂环和顶上一道
+            // 两个挂环
             HStack(spacing: 7) {
-                Capsule().frame(width: line, height: 4)
-                Capsule().frame(width: line, height: 4)
+                Capsule().frame(width: 2.2, height: 5)
+                Capsule().frame(width: 2.2, height: 5)
             }
-            Rectangle().frame(width: 19, height: line).padding(.top, 7.5)
+            // 顶上一道和日期镂空
+            Rectangle().frame(width: 20, height: 1.4).padding(.top, 7).blendMode(.destinationOut)
             Text(verbatim: "\(Calendar.current.component(.day, from: Date()))")
-                .font(.system(size: 9.5, weight: .semibold, design: .rounded))
+                .font(.system(size: 10, weight: .bold, design: .rounded))
                 .monospacedDigit()
-                .padding(.top, 9.5)
+                .padding(.top, 9)
+                .blendMode(.destinationOut)
         }
+        .compositingGroup()
         .frame(width: 22, height: 22)
     }
 }

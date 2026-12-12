@@ -282,7 +282,7 @@ struct NotesFolderView: View {
                 }
             }
         }
-        .searchable(text: $query, placement: .phoneTop, prompt: "搜索笔记")
+        .phoneSearchable(text: $query, prompt: "搜索笔记")
         .navigationTitle(folder.isEmpty ? String(localized: "知识库") : NotePaths.fileName(folder))
         .mainMenuButton(title: String(localized: "知识库"), folder.isEmpty)
         .refreshable {
