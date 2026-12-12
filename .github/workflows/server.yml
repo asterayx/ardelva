@@ -47,6 +47,8 @@ jobs:
       - run: npm ci
       - run: npm run typecheck
       - run: npm test
+      - name: 备份中断与快照恢复（临时目录和模拟 systemd）
+        run: bash test/backup.sh
       - name: 端到端测试（本地 workerd + 模拟模型服务 / 模拟 Logto）
         run: npm run test:e2e
       - run: npm run build
@@ -57,10 +59,14 @@ jobs:
           git diff --exit-code --stat -- ../Ardelva/Resources/WebEmbed ../Ardelva/Resources/ArdelvaCore.js || { echo "::error::App 里的构建产物过期了：在 server/ 下运行 npm run embed:build && npm run core:build 后提交 Ardelva/Resources"; exit 1; }
       - name: App 内置网页：端到端测试（浏览器 + 假的 App 一侧）
         run: |
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chromium firefox webkit
           npm run test:embed
           npm run test:recovery
           npm run test:org-web
+      - name: 独立 Web 账号隔离、跨浏览器布局和交互
+        run: |
+          npm run test:session
+          npm run test:web
 
   deploy:
     needs: test
