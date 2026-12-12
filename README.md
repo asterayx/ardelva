@@ -159,6 +159,8 @@ flowchart TB
 | [Windows](Windows/README.md) | Tauri 2 + WebView2，加载所选服务器的网页，提供系统登录、托盘、通知和设备工具 |
 | [Android](Android/README.md) | Capacitor + WebView，加载所选服务器的网页，提供系统登录、通知、返回键和设备工具 |
 
+网页录音会将已编码、尚未上传的音频段暂存在本站点的 IndexedDB。再次使用同一浏览器和账号登录时自动补传，上传成功后删除本地副本。退出账号不会删除待补传音频。共享设备请使用独立浏览器配置文件，离开前等上传完成。存储空间不足或浏览器禁止存储时，网页会提示并改用内存队列。清除站点数据、强制关闭页面或系统回收空间可能导致未保存的录音丢失。
+
 Apple 主 App 将编辑器和部分页面打包在应用内。笔记规则、离线接口和同步逻辑复用 TypeScript，详见[跨端代码复用](docs/architecture/app-shared-code.md)。
 
 ## 部署与数据边界
@@ -208,14 +210,21 @@ npm run test:e2e
 npm run build
 ```
 
-浏览器测试使用 Playwright。先安装 Chromium，再按需运行各套测试。
+浏览器测试使用 Playwright 和临时本地服务，不需要安装 Apple 客户端。布局测试覆盖 Chromium、Firefox 和 WebKit。业务流程默认使用 Chromium，也可通过 `WEB_ENGINE=firefox` 或 `WEB_ENGINE=webkit` 切换。
 
 ```bash
-npx playwright install chromium
+npx playwright install --with-deps chromium firefox webkit
+npm run test:web
+npm run test:session
+npm run test:meeting-web
+npm run test:concurrency-web
+npm run test:workflows-web
 npm run test:org-web
 npm run test:recovery
 npm run test:embed
 ```
+
+性能测试在 `npm run build` 后运行 `npm run test:perf-web`。脚本使用生产资源和固定的 10,000 篇笔记、2,000 条消息。设置 `WEB_NAV_ROUNDS=10` 可在同一标签页往返测试 30 次并采样堆内存。数据与测量边界见[第二轮 Web 验收](docs/web-round2.md)。
 
 改动共享页面或笔记规则后，运行 `npm run embed:build && npm run core:build`，将更新后的 `Ardelva/Resources/WebEmbed/` 和 `Ardelva/Resources/ArdelvaCore.js` 一起提交。CI 会检查这两份产物是否与源代码一致。
 
