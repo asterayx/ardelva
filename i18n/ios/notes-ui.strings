@@ -144,6 +144,7 @@
 "到期日" = "Due date";
 // 笔记键盘工具栏和选中菜单的按钮名字来自内置编辑器（server/web/ui/notes/tools.ts，用网页的词典），这里只有 App 自己的
 "收起键盘" = "Hide keyboard";
+"正在识别和整理…" = "Transcribing and tidying…";
 "撤销" = "Undo";
 
 // TableEditor.swift

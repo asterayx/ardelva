@@ -254,7 +254,11 @@ await test("编辑器：听写（App 录音，灰字回显，定时写正文，�
   const stopAt = e.messages.length;
   await e.call("tool", "dictate");
   await e.wait("mic", (m) => m.on === false, { from: stopAt });
-  await e.wait("dictating", (m) => m.on === false, { from: stopAt });
+  // 点了停止：按钮马上变成「识别整理中」（灰色、不能点），结束后才恢复
+  const busyAt = e.messages.findIndex((m, i) => i >= stopAt && m.type === "dictating");
+  await e.wait("dictating", (m) => m.on === false && !m.busy, { from: stopAt });
+  const states = e.messages.slice(stopAt).filter((m) => m.type === "dictating").map((m) => !!m.busy);
+  assert.deepEqual(states, [true, false], `停止后的按钮状态：${JSON.stringify(states)}（${busyAt}）`);
   const tail = heard[before];
   assert.ok(tail && tail.bytes < 44 + 16000 * 2 * 2, `只识别最后一段：${tail?.bytes} 字节`);
   assert.equal(tidied.length, 1);
@@ -266,7 +270,7 @@ await test("编辑器：听写（App 录音，灰字回显，定时写正文，�
   await e.call("tool", "dictate");
   await e.wait("mic", (m) => m.on === true, { from: failAt });
   await e.call("micError", "没有麦克风权限");
-  await e.wait("dictating", (m) => m.on === false, { from: failAt });
+  await e.wait("dictating", (m) => m.on === false && !m.busy, { from: failAt });
   await e.page.getByText("没有麦克风权限").waitFor();
   assert.deepEqual(e.errors, []);
   await e.close();
@@ -303,7 +307,7 @@ await test("编辑器：听写的灰字来自实时识别（App 转发），出�
   const stopAt = e.messages.length;
   await e.call("tool", "dictate");
   await e.wait("speechClose", (m) => m.id === open.id, { from: stopAt });
-  await e.wait("dictating", (m) => m.on === false, { from: stopAt });
+  await e.wait("dictating", (m) => m.on === false && !m.busy, { from: stopAt });
   assert.deepEqual(tidied, ["第1段全文"]);
   assert.match(await e.call("cmd", "text"), /^开头。整理：第1段全文结尾/);
   assert.deepEqual(e.errors, []);
@@ -322,7 +326,7 @@ await test("编辑器：听写期间改过正文，停止时不整段替换，�
   await speak(5);
   const stopAt = e.messages.length;
   await e.call("tool", "dictate");
-  await e.wait("dictating", (m) => m.on === false, { from: stopAt });
+  await e.wait("dictating", (m) => m.on === false && !m.busy, { from: stopAt });
   assert.equal(tidied.length, 0);
   const text = await e.call("cmd", "text");
   assert.match(text, /^开头。第\d+改段第\d+段结尾/, text);
@@ -351,7 +355,7 @@ await test("编辑器：听写的识别临时出错不提示、下次一起识�
   const before = heard.length;
   const stopAt = e.messages.length;
   await e.call("tool", "dictate");
-  await e.wait("dictating", (m) => m.on === false, { from: stopAt, timeout: 30000 });
+  await e.wait("dictating", (m) => m.on === false && !m.busy, { from: stopAt, timeout: 30000 });
   assert.ok(heard.length - before >= 3, `重试了：${heard.length - before} 次`);
   assert.equal(tidied.length, 0);
   assert.match(await e.call("cmd", "text"), /^开头。第2段最后几句结尾/, "灰字没有写进正文");

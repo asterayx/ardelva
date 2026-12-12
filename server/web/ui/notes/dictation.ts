@@ -188,6 +188,8 @@ export interface DictationOptions {
   openStream?: OpenSpeechStream;
   /// 隔多久写一次正文（测试用，默认 30 秒）
   refreshMs?: number;
+  /// 点了停止（录音停了，还在识别最后一段、整理）：按钮马上变成灰色、不能点，等结束（onEnd）再恢复
+  onStopped?: () => void;
 }
 
 export class Dictation {
@@ -236,7 +238,10 @@ export class Dictation {
     this.openStream = opts.openStream ?? openSpeechStream;
     this.tryStream = opts.stream ?? (opts.openStream ? !streamRecentlyUnavailable() : streamWorthTrying());
     this.refreshMs = opts.refreshMs ?? REFRESH_MS;
+    this.onStopped = opts.onStopped;
   }
+
+  private onStopped?: () => void;
 
   get active() { return !this.stopped; }
 
@@ -261,6 +266,7 @@ export class Dictation {
     if (this.stopped) return;
     this.stopped = true;
     this.halt();
+    this.onStopped?.();
     // 实时识别马上关掉，不和最后一段的识别、整理抢识别服务。已经出来的灰字留着：最后一段识别不了时用来补上
     // （只差最后不到一段、还没出字的那一点）
     this.dropSocket();
@@ -334,7 +340,8 @@ export class Dictation {
     if (!this.stopped && !this.writing && now - this.lastWrite >= this.refreshMs) {
       this.writing = this.writeNew().finally(() => { this.writing = null; });
     }
-    if (this.mode !== "stream" && !this.stopped && this.voicedSince && this.interimDue(now) && this.samples - this.written >= STREAM_RATE / 2) {
+    // 正在写正文时不回显：识别服务差不多是一个一个处理的，回显会把写正文（和停止后最后一段）往后挤
+    if (this.mode !== "stream" && !this.stopped && !this.writing && this.voicedSince && this.interimDue(now) && this.samples - this.written >= STREAM_RATE / 2) {
       void this.interim();
     }
     if (now % 1000 < 100) this.refresh();

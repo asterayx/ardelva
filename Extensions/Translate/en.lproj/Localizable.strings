@@ -1059,6 +1059,7 @@
 "正在结合转写稿整理你的笔记…" = "Tidying up your notes with the transcript…";
 "正在结合转写稿整理你的笔记（%lld 字）" = "Tidying up your notes with the transcript (%lld characters)";
 "正在解析 %lld 个文件" = "Parsing %lld files";
+"正在识别和整理…" = "Transcribing and tidying…";
 "正在说" = "Speaking";
 "正在读取…" = "Reading…";
 "正在运行" = "Running";
