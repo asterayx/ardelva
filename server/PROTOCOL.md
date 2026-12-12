@@ -294,7 +294,7 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 
 助理的待办工具：`note_tasks`（按 已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期 分组列出，或传 `query` 按上面的查询语法查）直接执行；`note_task_update`（勾选或改日期，行号从 1 开始）也直接执行。
 
-Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 `search_memory` 的 documents 范围都包含笔记。助理的笔记工具：`note_search`、`note_list`、`note_read`（路径后加 `#标题` / `#^块ID` 只读那一节 / 那一段）、`note_create` 直接执行；`note_daily_append` 记到今天的日记（没有就按日记模板新建）；`note_append`、`note_edit` 改已有笔记的内容，直接写入（笔记有历史版本，可以退回）；`note_move`、`note_delete` 需要用户确认。这一轮读过网页等外部内容时，所有有副作用的工具照旧先确认。
+Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 `search_memory` 的 documents 范围都包含笔记。助理的笔记工具：`note_search`、`note_list`、`note_read`（路径后加 `#标题` / `#^块ID` 只读那一节 / 那一段）、`note_create` 直接执行；`note_daily_append` 记到今天的日记（没有就按日记模板新建）；`note_append`、`note_edit` 改已有笔记的内容，直接写入（笔记有历史版本，可以退回）；`note_move`、`note_delete` 需要用户确认。改笔记内容、写表格行的工具标了 `reversible`：这一轮读过网页等外部内容时也直接执行（有历史版本和修改记录兜底），其他有副作用的工具照旧先确认。
 
 ## 表格
 

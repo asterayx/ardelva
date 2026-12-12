@@ -152,7 +152,7 @@ test("修改建议的目标页面：重新解析笔记 id", async () => {
   assert.equal(h.svc.noteSuggestions(b.id).suggestions.length, 1);
 });
 
-test("手机排队的页面修改建议（op = page）：进待确认，按 clientOpId 去重；直接写的设置；外部内容总是先确认", async () => {
+test("手机排队的页面修改建议（op = page）：进待确认，按 clientOpId 去重；直接写的设置（读过外部内容的也直接写）", async () => {
   const h = harness();
   const note = await save(h, "客户/华东机械.md", ORG);
   const op = { clientOpId: "P1", op: "page", page: "华东机械", anchor: "联系人", action: "append", text: "- 李经理负责售后", from: "本机对话", ts: Date.now() };
@@ -184,14 +184,14 @@ test("手机排队的页面修改建议（op = page）：进待确认，按 clie
     { ...op, clientOpId: "D2", text: "- 赵工负责技术", untrusted: true },
     { ...op, clientOpId: "D3", page: "不存在", text: "- 什么" },
   ] });
-  assert.deepEqual(r3.data.results.map((r) => r.status), ["applied", "pending", "pending"]);
+  assert.deepEqual(r3.data.results.map((r) => r.status), ["applied", "applied", "pending"]);
   assert.equal(r3.data.results[0].id, n2.id);
   assert.match(d.notes.find({ id: n2.id })!.content!, /- 李经理负责售后（/);
-  assert.doesNotMatch(d.notes.find({ id: n2.id })!.content!, /赵工/);
-  assert.equal(d.svc.noteSuggestions(n2.id).suggestions.length, 1);
+  assert.match(d.notes.find({ id: n2.id })!.content!, /赵工/);
+  assert.equal(d.svc.noteSuggestions(n2.id).suggestions.length, 0);
 });
 
-test("对话里该记进表格的事：默认直接写进表格（修改记录里能恢复）；读过外部内容或关掉直接写时留作建议；助理这一轮自己写过表格就不提", async () => {
+test("对话里该记进表格的事：默认直接写进表格（修改记录里能恢复）；读过外部内容也直接写；关掉直接写时留作建议；助理这一轮自己写过表格就不提", async () => {
   const mk = (direct: boolean | null) => {
     const h = harness({ config: (c) => { c.settings.notifyMemoryInChat = true; c.settings.memoryPageEditsDirect = direct; } });
     const tables = new TablesService({ sql: fakeSql(), changed: () => {}, timeZone: () => "Asia/Shanghai", note: () => null, findNote: () => null, searchNotes: () => [] });
@@ -215,12 +215,11 @@ test("对话里该记进表格的事：默认直接写进表格（修改记录�
   a.tables.restoreLog(a.t.id, log.n);
   assert.equal(a.tables.query(a.t.id, {}).total, 0);
 
-  // 这一轮读过外部内容：先留作建议
+  // 这一轮读过外部内容：一样直接写（修改记录兜底）
   const b = mk(null);
   await b.h.svc.afterTurn("CONV", turn, "午饭", { untrusted: true });
-  assert.equal(b.tables.query(b.t.id, {}).total, 0);
-  assert.equal(b.tables.suggestions(b.t.id).length, 1);
-  assert.ok(b.h.chat.some((c) => c.includes("表格「开销」有新的记录建议")));
+  assert.equal(b.tables.query(b.t.id, {}).total, 1);
+  assert.equal(b.tables.suggestions(b.t.id).length, 0);
 
   // 关掉直接写：留作建议，等用户在表格上确认
   const { h, tables, t } = mk(false);

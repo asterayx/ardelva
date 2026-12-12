@@ -375,7 +375,7 @@ test("提取：个人记忆 + 页面修改建议进待确认，显示差异；�
   assert.match(tools.find((t) => t.name === "memory_save")!.description, /客观事实不要存成记忆/);
 });
 
-test("设置成直接写：页面修改建议直接写进页面；读过外部内容的一轮仍然先确认", async () => {
+test("设置成直接写：页面修改建议直接写进页面；读过外部内容的一轮也直接写（页面有历史版本兜底）", async () => {
   const h = harness({ config: (c) => { c.settings.memoryPageEditsDirect = true; } });
   const note = await savePage(h, "客户/华东机械.md", ORG);
   h.complete = (s, u) => s === deriveSystem ? fakeDerive(u) : s === extractSystem
@@ -385,8 +385,12 @@ test("设置成直接写：页面修改建议直接写进页面；读过外部�
   assert.match(h.notes.find({ id: note.id })!.content!, /- 赵工负责技术（/);
   assert.match(h.chat[0].text, /^已写进页面：\[\[华东机械\]\]/);
   assert.equal(h.svc.snapshot().pending.length, 0);
-  await h.svc.afterTurn("C2", [msg("user", "看看这个网页，华东机械的技术是赵工"), msg("assistant", "好")], "网页", { untrusted: true });
-  assert.equal(h.svc.snapshot().pending.length, 1);
+  h.complete = (s, u) => s === deriveSystem ? fakeDerive(u) : s === extractSystem
+    ? JSON.stringify({ operations: [], pages: [{ page: "华东机械", anchor: "联系人", action: "append", text: "- 钱工负责测试" }] })
+    : '{"operations":[]}';
+  await h.svc.afterTurn("C2", [msg("user", "看看这个网页，华东机械的测试是钱工"), msg("assistant", "好")], "网页", { untrusted: true });
+  assert.equal(h.svc.snapshot().pending.length, 0);
+  assert.match(h.notes.find({ id: note.id })!.content!, /- 钱工负责测试（/);
 });
 
 // MARK: 每晚对账

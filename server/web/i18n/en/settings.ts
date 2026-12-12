@@ -412,5 +412,5 @@ export const settings: Record<string, string> = {
   "光标所在行": "Whole line",
   "只在光标处": "At the cursor",
   "对话里的事实直接写进页面和表格": "Write facts from conversations straight into pages and tables",
-  "关于人、组织、项目的事实写进知识库页面，该记进表格的事记进表格（页面有历史版本、表格有修改记录，都可以退回）。关掉后先放着，等你在页面或表格上确认。读过网页等外部内容的对话总是先确认。": "Facts about people, organizations and projects go into knowledge base pages, and things that belong in a table are recorded there (pages have version history and tables have change history, so both can be undone). When off, they wait for you to confirm on the page or table. Conversations that read web pages or other external content always ask first.",
+  "关于人、组织、项目的事实写进知识库页面，该记进表格的事记进表格（页面有历史版本、表格有修改记录，都可以退回）。关掉后先放着，等你在页面或表格上确认。": "Facts about people, organizations and projects go into knowledge base pages, and things that belong in a table are recorded there (pages have version history and tables have change history, so both can be undone). When off, they wait for you to confirm on the page or table.",
 };

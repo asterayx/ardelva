@@ -1835,7 +1835,7 @@ export class NotesService {
   }
 
   // MARK: 给助理用的工具：读、新建、修改都直接做（笔记有历史版本，可以退回）；删除、移动已有笔记需要用户确认。
-  // 这一轮读过网页等外部内容时，有副作用的工具一律先确认（runner 里统一处理）
+  // 改内容的工具标了 reversible：这一轮读过网页等外部内容时也直接执行（有历史版本兜底）；删除、移动照旧确认
 
   tools(): AgentToolDef[] {
     const need = (raw: unknown) => {
@@ -1952,6 +1952,7 @@ export class NotesService {
         schema: { type: "object", properties: { path: { type: "string" }, content: { type: "string", description: "追加的 Markdown" } }, required: ["path", "content"] },
         where: "server",
         sideEffect: true,
+        reversible: true,
         run: async (a, ctx) => {
           const r = need(argString(a, "path"));
           const cur = r.content ?? "";
@@ -1966,6 +1967,7 @@ export class NotesService {
         schema: { type: "object", properties: { text: { type: "string", description: "这一条的内容（Markdown，可以带 [[链接]]、#标签）" } }, required: ["text"] },
         where: "server",
         sideEffect: true,
+        reversible: true,
         run: async (a) => done(await this.jot(argString(a, "text") ?? "", "助理"), "已记到"),
       },
       {
@@ -1974,6 +1976,7 @@ export class NotesService {
         schema: { type: "object", properties: { content: { type: "string", description: "追加的 Markdown" } }, required: ["content"] },
         where: "server",
         sideEffect: true,
+        reversible: true,
         run: async (a, ctx) => {
           const p = this.dailyNotePath();
           if (!p) throw new ToolError("日记的文件夹或文件名格式设置不合法");
@@ -2034,6 +2037,7 @@ export class NotesService {
         },
         where: "server",
         sideEffect: true,
+        reversible: true,
         run: async (a) => {
           const r = need(argString(a, "path"));
           const line = Math.floor(Number(a.line)) - 1;
@@ -2062,6 +2066,7 @@ export class NotesService {
         },
         where: "server",
         sideEffect: true,
+        reversible: true,
         run: async (a, ctx) => {
           const r = need(argString(a, "path"));
           const cur = r.content ?? "";

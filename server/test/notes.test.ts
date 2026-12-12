@@ -290,6 +290,9 @@ test("HTTP 接口和助理工具", async () => {
   for (const n of ["note_append", "note_edit"]) assert.ok(!tools[n].needsApproval, n);
   for (const n of ["note_move", "note_delete"]) assert.equal(tools[n].needsApproval!({}), true, n);
   for (const n of ["note_append", "note_edit", "note_move", "note_delete"]) assert.equal(tools[n].sideEffect, true, n);
+  // 改内容的工具读过外部内容后也直接执行；移动、删除不是
+  for (const n of ["note_append", "note_edit"]) assert.equal(tools[n].reversible, true, n);
+  for (const n of ["note_move", "note_delete"]) assert.ok(!tools[n].reversible, n);
   const ctx = {} as never;
   const out = await tools.note_create.run!({ path: "旅行/清单", content: "- 护照" }, ctx);
   assert.match(out.text, /旅行\/清单\.md/);

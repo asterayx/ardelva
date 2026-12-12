@@ -713,7 +713,7 @@ export class MemoryService {
     return res(changed.length ? "applied" : "unchanged", id);
   }
 
-  /// 手机本机模式提取出的页面修改建议：进待确认列表（设置成直接写、这一轮没读过外部内容时直接写进页面，写不进去的仍然进待确认）
+  /// 手机本机模式提取出的页面修改建议：进待确认列表（设置成直接写时直接写进页面，写不进去的仍然进待确认）
   private async applyClientPage(op: ClientOp, res: (s: ClientOpResult["status"], id: string | null, error?: string) => ClientOpResult): Promise<ClientOpResult> {
     if (!this.notes) return res("rejected", null, "笔记库不可用");
     const np = op.newPage && typeof op.newPage === "object" ? op.newPage : null;
@@ -724,7 +724,7 @@ export class MemoryService {
     if (!p) return res("rejected", null, "page 或 text 为空");
     p.from = typeof op.from === "string" && op.from.trim() ? cpPrefix(op.from.trim(), 80) : null;
     const batch = newBatch();
-    if (this.settings.pageEditsDirect && op.untrusted !== true) {
+    if (this.settings.pageEditsDirect) {
       try {
         const saved = await this.applyPage(p, batch);
         return res("applied", saved.id);
@@ -1033,11 +1033,11 @@ export class MemoryService {
       if (!parsed) return;
       const batch = newBatch();
       const st = this.settings;
-      if (parsed.pages.length > 0 && this.notes) await this.suggestPages(convId, title, parsed.pages, batch, untrusted);
+      if (parsed.pages.length > 0 && this.notes) await this.suggestPages(convId, title, parsed.pages, batch);
       if (parsed.speech.length > 0) this.queueSpeechFixes(parsed.speech, batch, convId);
       if (parsed.rows.length > 0 && tables && tablesText) {
-        // 和页面修改一样：默认直接写（表格有修改记录，可以恢复）；读过外部内容的这一轮先确认
-        const r = tables.suggestRows(parsed.rows, { source: title, conv: convId, direct: st.pageEditsDirect && !untrusted });
+        // 和页面修改一样：默认直接写（表格有修改记录，可以恢复），读过外部内容的一轮也一样
+        const r = tables.suggestRows(parsed.rows, { source: title, conv: convId, direct: st.pageEditsDirect });
         const names = (l: { name: string }[]) => l.map((x) => `「${x.name}」`).join(this.lang === "en" ? ", " : "、");
         if (st.notifyMemoryInChat) {
           if (r.written.length) this.deps.note(convId, this.t("已记进表格{tables}（表格的「更多 → 修改记录」里可以恢复）", { tables: names(r.written) }));
@@ -1077,11 +1077,11 @@ export class MemoryService {
       .map((p) => `- ${p.path}（类型：${p.type}${p.headings.length ? `；小节：${p.headings.join("、")}` : ""}）`).join("\n");
   }
 
-  /// 对话后提取出的页面修改建议：默认进待确认列表；设置成直接写时写进页面（读过外部内容的这一轮仍然先确认）
-  private async suggestPages(convId: string, title: string, pages: PageSuggestion[], batch: string, untrusted: boolean): Promise<void> {
+  /// 对话后提取出的页面修改建议：默认进待确认列表；默认直接写进页面（页面有历史版本兜底，读过外部内容的一轮也一样）；设置里关掉时进待确认列表
+  private async suggestPages(convId: string, title: string, pages: PageSuggestion[], batch: string): Promise<void> {
     const st = this.settings;
     const list = pages.map((p) => ({ ...p, from: title }));
-    if (st.pageEditsDirect && !untrusted) {
+    if (st.pageEditsDirect) {
       const done: string[] = [];
       const failed: PageSuggestion[] = [];
       for (const p of list) {

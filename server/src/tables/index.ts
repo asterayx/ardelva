@@ -1880,6 +1880,7 @@ export class TablesService {
         },
         where: "server",
         sideEffect: true,
+        reversible: true,
         run: (a) => wrap(() => {
           const cols = Array.isArray(a.columns) ? (a.columns as unknown[]).map(toColumn) : [];
           const t = this.createTable({ name: argString(a, "name"), description: argString(a, "description"), columns: cols });
@@ -1934,6 +1935,7 @@ export class TablesService {
         schema: { type: "object", properties: { table: tableArg, rows: { type: "array", items: { type: "object" } } }, required: ["table", "rows"] },
         where: "server",
         sideEffect: true,
+        reversible: true,
         run: (a) => wrap(() => {
           const t = this.need(argString(a, "table") ?? "");
           const rows = Array.isArray(a.rows) ? (a.rows as Record<string, unknown>[]) : [];
@@ -1959,6 +1961,7 @@ export class TablesService {
         },
         where: "server",
         sideEffect: true,
+        reversible: true,
         run: (a) => wrap(() => {
           const t = this.need(argString(a, "table") ?? "");
           let list: { id: string; values: Record<string, unknown> }[] = [];
@@ -2023,6 +2026,7 @@ export class TablesService {
         },
         where: "server",
         sideEffect: true,
+        reversible: true,
         run: async (a, ctx: ToolContext) => {
           try {
             const want = argString(a, "attachment");
