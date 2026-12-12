@@ -1,3 +1,4 @@
+import { addMissingColumns } from "../schema";
 // 笔记库：用户的 Markdown 知识库，网页和 iOS 都能编辑，在服务器上汇总同步。
 //
 // - 每篇笔记有固定 id（改名、移动不变）和递增的 rev（内容版本）；每次变化分配一个全局 seq，
@@ -134,22 +135,18 @@ export class NotesService {
         rev INTEGER NOT NULL, seq INTEGER NOT NULL, content TEXT, blob_key TEXT, size INTEGER NOT NULL DEFAULT 0,
         hash TEXT NOT NULL DEFAULT '', mtime INTEGER NOT NULL, created INTEGER NOT NULL, deleted INTEGER NOT NULL DEFAULT 0,
         device TEXT, title TEXT NOT NULL DEFAULT '', tags TEXT NOT NULL DEFAULT '[]', links TEXT NOT NULL DEFAULT '[]',
-        indexed_rev INTEGER NOT NULL DEFAULT 0
+        indexed_rev INTEGER NOT NULL DEFAULT 0, derived TEXT, icon TEXT
       )`);
     this.d.sql.exec("CREATE INDEX IF NOT EXISTS notes_seq ON notes(seq)");
     this.d.sql.exec(`
       CREATE TABLE IF NOT EXISTS note_revs (
         note_id TEXT NOT NULL, rev INTEGER NOT NULL, content TEXT NOT NULL, hash TEXT NOT NULL,
-        mtime INTEGER NOT NULL, device TEXT, PRIMARY KEY (note_id, rev)
+        mtime INTEGER NOT NULL, device TEXT, client TEXT, sent TEXT, at INTEGER, PRIMARY KEY (note_id, rev)
       )`);
     // client：写这一版的客户端（登录会话，网页再加上标签页）；sent：服务器合并时，客户端交上来的原文（合并前）
     // at：服务器写入这一版的时间（精简历史版本用，见 saveRev；以前的版本为空，不参与精简）
-    for (const col of ["client TEXT", "sent TEXT", "at INTEGER"]) {
-      try { this.d.sql.exec(`ALTER TABLE note_revs ADD COLUMN ${col}`); } catch { /* 已经有了 */ }
-    }
-    try { this.d.sql.exec("ALTER TABLE notes ADD COLUMN derived TEXT"); } catch { /* 已经有了 */ }
-    // 文件夹图标（文件夹没有 frontmatter，图标存在它自己的那一行；改名、移动时跟着走）
-    try { this.d.sql.exec("ALTER TABLE notes ADD COLUMN icon TEXT"); } catch { /* 已经有了 */ }
+    addMissingColumns(this.d.sql, "note_revs", ["client TEXT", "sent TEXT", "at INTEGER"]);
+    addMissingColumns(this.d.sql, "notes", ["derived TEXT", "icon TEXT"]);
     this.d.sql.exec("CREATE TABLE IF NOT EXISTS notes_meta (k TEXT PRIMARY KEY, v TEXT NOT NULL)");
     // 回收站：删除时的内容和附件文件留在这里，到期或手动清空时才真正删掉
     this.d.sql.exec(`

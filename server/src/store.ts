@@ -1,3 +1,4 @@
+import { addMissingColumns } from "./schema";
 import type { ChatMessage, Conversation, ConversationSubject, RunLog, RunRecord, ScheduledTask, UserConfig } from "./types";
 import { emptyConfig } from "./types";
 import { defaultConfig, normalizeDefaultSearchMCP, type DefaultModels } from "./defaults";
@@ -18,7 +19,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS secrets (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS conversations (
         id TEXT PRIMARY KEY, title TEXT NOT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL,
-        summary TEXT, summary_upto INTEGER NOT NULL DEFAULT 0
+        summary TEXT, summary_upto INTEGER NOT NULL DEFAULT 0, subject TEXT, trashed INTEGER
       );
       CREATE TABLE IF NOT EXISTS messages (
         id TEXT PRIMARY KEY, conv_id TEXT NOT NULL, idx INTEGER NOT NULL, json TEXT NOT NULL
@@ -26,19 +27,15 @@ export class Store {
       CREATE INDEX IF NOT EXISTS messages_conv ON messages(conv_id, idx);
       CREATE TABLE IF NOT EXISTS runs (conv_id TEXT PRIMARY KEY, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS events (seq INTEGER PRIMARY KEY AUTOINCREMENT, json TEXT NOT NULL, created INTEGER NOT NULL);
-      CREATE TABLE IF NOT EXISTS devices (token TEXT PRIMARY KEY, environment TEXT NOT NULL, updated INTEGER NOT NULL);
+      CREATE TABLE IF NOT EXISTS devices (token TEXT PRIMARY KEY, environment TEXT NOT NULL, updated INTEGER NOT NULL, session_id TEXT);
       CREATE TABLE IF NOT EXISTS run_log (id TEXT PRIMARY KEY, conv_id TEXT NOT NULL, started INTEGER NOT NULL, json TEXT NOT NULL);
       CREATE INDEX IF NOT EXISTS run_log_started ON run_log(started);
       CREATE INDEX IF NOT EXISTS run_log_conversation ON run_log(conv_id, started);
       CREATE TABLE IF NOT EXISTS queued (id TEXT PRIMARY KEY, conv_id TEXT NOT NULL, created INTEGER NOT NULL, json TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, next_run INTEGER, json TEXT NOT NULL);
     `);
-    // 推送设备绑定到登录会话（会话被吊销时一起删除）
-    try { this.sql.exec("ALTER TABLE devices ADD COLUMN session_id TEXT"); } catch { /* 已有这一列 */ }
-    // 对话关联的对象（JSON：ConversationSubject）
-    try { this.sql.exec("ALTER TABLE conversations ADD COLUMN subject TEXT"); } catch { /* 已有这一列 */ }
-    // 放进回收站的时间（自动清理的笔记助理对话）：列表里不显示，内容都还在，可以恢复
-    try { this.sql.exec("ALTER TABLE conversations ADD COLUMN trashed INTEGER"); } catch { /* 已有这一列 */ }
+    addMissingColumns(this.sql, "devices", ["session_id TEXT"]);
+    addMissingColumns(this.sql, "conversations", ["subject TEXT", "trashed INTEGER"]);
   }
 
   // MARK: 键值

@@ -1,3 +1,4 @@
+import { addMissingColumns } from "../schema";
 import type { ClientOpResult, MemoryMirror, ChunkSource, DocumentSummary, KnowledgeChunk, MemoryItem, MemoryLogEntry, MemoryOp, MemorySource, PageSuggestion, PendingOp, SpeechFix } from "./model";
 import { VectorMath } from "./retrieval";
 
@@ -75,10 +76,8 @@ export class MemoryDB {
       // 助理用 note_read 读笔记的次数（按天），每晚补热数据用
       `CREATE TABLE IF NOT EXISTS memory_reads(note_id TEXT, day TEXT, n INTEGER, PRIMARY KEY(note_id, day))`,
     ]) this.run(q);
-    for (const [table, columns] of [["memories", memoryColumns], ["memory_pending", pendingColumns]] as const) {
-      const existing = new Set(this.rows(`PRAGMA table_info(${table})`).map(c => c.name));
-      for (const col of columns) if (!existing.has(col.split(" ")[0])) this.run(`ALTER TABLE ${table} ADD COLUMN ${col}`);
-    }
+    addMissingColumns(this.sql, "memories", memoryColumns);
+    addMissingColumns(this.sql, "memory_pending", pendingColumns);
     this.run("CREATE INDEX IF NOT EXISTS memories_source ON memories(source_note)");
     this.run("CREATE INDEX IF NOT EXISTS memory_pending_note ON memory_pending(note_id)");
     this.run("CREATE INDEX IF NOT EXISTS memories_mseq ON memories(mseq)");

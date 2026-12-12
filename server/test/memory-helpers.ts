@@ -20,6 +20,11 @@ export function fakeSql(): SqlStorage {
     return v as Value;
   };
   const exec = (query: string, ...bindings: unknown[]) => {
+    // SqlStorage.exec 支持一批建表语句，node:sqlite prepare 只执行第一条。
+    if (!bindings.length && /^\s*CREATE\s/i.test(query) && /;\s*CREATE\s/i.test(query)) {
+      db.exec(query);
+      query = "SELECT 1 WHERE 0";
+    }
     const stmt = db.prepare(query);
     const raw = stmt.all(...(bindings.map(toNode) as never[])) as Record<string, unknown>[];
     const rows = raw.map((r) => Object.fromEntries(Object.entries(r).map(([k, v]) => [k, fromNode(v)]))) as Record<string, Value>[];
