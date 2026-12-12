@@ -105,6 +105,7 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
 /// 上传文件，带上传进度（fetch 拿不到上传进度）。返回 JSON
 export function upload<T = unknown>(path: string, file: Blob, onProgress?: (loaded: number, total: number) => void, signal?: AbortSignal): Promise<T> {
   return new Promise<T>((resolve, reject) => {
+    if (signal?.aborted) return reject(new DOMException("已取消", "AbortError"));
     const xhr = new XMLHttpRequest();
     xhr.open("POST", `/api${path}`);
     const headers = new Headers({ "content-type": file.type || "application/octet-stream" });
@@ -120,7 +121,9 @@ export function upload<T = unknown>(path: string, file: Blob, onProgress?: (load
     };
     xhr.onerror = () => reject(new APIError(t("网络错误，上传失败"), 0));
     xhr.onabort = () => reject(new DOMException("已取消", "AbortError"));
-    signal?.addEventListener("abort", () => xhr.abort(), { once: true });
+    const abort = () => xhr.abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    xhr.onloadend = () => signal?.removeEventListener("abort", abort);
     xhr.send(file);
   });
 }
@@ -209,9 +212,10 @@ export const API = {
     return r.key;
   },
   /// 上传附件原文件，服务器解析后返回 Attachment（处理扫描件可能要几十秒）
-  attach: (file: Blob, filename: string): Promise<AttachmentT> => {
+  attach: (file: Blob, filename: string, signal?: AbortSignal, progress?: (percent: number) => void): Promise<AttachmentT> => {
     const name = encodeURIComponent(filename.replace(/[\/\\]/g, "_").slice(0, 200) || "file");
-    return api<AttachmentT>("POST", `/attachments?filename=${name}`, file, { headers: { "content-type": file.type || "application/octet-stream" } });
+    return upload<AttachmentT>(`/attachments?filename=${name}`, file,
+      (loaded, total) => { if (total) progress?.(Math.round(loaded * 100 / total)); }, signal);
   },
   /// 语音识别：服务器用当前的语音识别服务和热词
   /// 听写停止后整理整段文字（去口头语、改识别错误、标点、分段）

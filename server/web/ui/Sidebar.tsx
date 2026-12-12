@@ -108,7 +108,7 @@ export function Sidebar({ open }: { open: boolean }) {
         {MODE_ITEMS.map(({ mode: m, label, icon: Icon }) => (
           <button key={m} role="tab" aria-selected={mode === m} className={mode === m ? "on" : ""} title={label} aria-label={label}
             onClick={() => switchTo(m)}>
-            <Icon size={17} strokeWidth={1.75} />
+            <Icon size={17} strokeWidth={1.75} /><span>{label}</span>
             {m === "chats" && running > 0 && <i className="live-dot" title={t("{n} 个对话在运行", { n: running })} />}
           </button>
         ))}

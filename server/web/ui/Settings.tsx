@@ -22,11 +22,21 @@ export function SettingsPage({ menu, onLogout }: { menu: ReactNode; onLogout: ()
     <>
       <TopBar menu={menu} title="" capsule={t("设置")} />
       <div className="page">
-        <div className="page-inner">
+        <div className="page-inner settings-page">
           <h1 className="page-title">{t("设置")}</h1>
           <p className="page-sub">{t("外观只保存在这台浏览器上；模型、服务、工具和助理设置属于你的账号，在任何设备上修改都会同步到其他设备。")}</p>
 
-          <div className="section">
+          <nav className="settings-jump" aria-label={t("设置")}>
+            {[
+              ["appearance", t("外观")], ["account", t("账号")], ["org", t("组织")], ["providers", t("模型服务商")],
+            ].map(([key, label]) =>
+              <button key={key} onClick={() => {
+                const section = document.getElementById("settings-" + key);
+                section?.scrollIntoView({ block: "start" });
+                section?.focus({ preventScroll: true });
+              }}>{label}</button>)}
+          </nav>
+          <div id="settings-appearance" tabIndex={-1} className="section">
             <div className="section-head"><h2>{t("外观")}</h2></div>
             <div className="list">
               <LanguageRow />
@@ -34,21 +44,21 @@ export function SettingsPage({ menu, onLogout }: { menu: ReactNode; onLogout: ()
                 <div className="row-main">{t("主题")}</div>
                 <div className="segmented">
                   {([["system", t("跟随系统")], ["light", t("浅色")], ["dark", t("深色")]] as [ThemePref, string][]).map(([k, l]) =>
-                    <button key={k} className={prefs.theme === k ? "on" : ""} onClick={() => prefs.setTheme(k)}>{l}</button>)}
+                    <button key={k} aria-pressed={prefs.theme === k} className={prefs.theme === k ? "on" : ""} onClick={() => prefs.setTheme(k)}>{l}</button>)}
                 </div>
               </div>
               <div className="row" style={{ alignItems: "center" }}>
                 <div className="row-main">{t("回复正文")}<div className="row-meta">{t("衬线体更适合长文阅读")}</div></div>
                 <div className="segmented">
                   {([["serif", t("衬线")], ["sans", t("无衬线")]] as [ReadingFont, string][]).map(([k, l]) =>
-                    <button key={k} className={prefs.reading === k ? "on" : ""} onClick={() => prefs.setReading(k)}>{l}</button>)}
+                    <button key={k} aria-pressed={prefs.reading === k} className={prefs.reading === k ? "on" : ""} onClick={() => prefs.setReading(k)}>{l}</button>)}
                 </div>
               </div>
               <div className="row" style={{ alignItems: "center" }}>
                 <div className="row-main">{t("打开时显示")}<div className="row-meta">{t("打开 Ardelva 时先看到的页面")}</div></div>
                 <div className="segmented">
                   {([["journal", t("今日手帐")], ["chat", t("上次的对话")]] as [HomePref, string][]).map(([k, l]) =>
-                    <button key={k} className={prefs.home === k ? "on" : ""} onClick={() => prefs.setHome(k)}>{l}</button>)}
+                    <button key={k} aria-pressed={prefs.home === k} className={prefs.home === k ? "on" : ""} onClick={() => prefs.setHome(k)}>{l}</button>)}
                 </div>
               </div>
               <div className="row"><div className="row-main"><Markdown text={SAMPLE} /></div></div>
@@ -56,18 +66,18 @@ export function SettingsPage({ menu, onLogout }: { menu: ReactNode; onLogout: ()
                 <div className="row-main">{t("编辑笔记时显示 Markdown 标记")}<div className="row-meta">{t("「只在光标处」只露出光标碰到的那个标记（加粗、链接、标题的 #），文字跳动更少")}</div></div>
                 <div className="segmented">
                   {([["line", t("光标所在行")], ["element", t("只在光标处")]] as [RevealPref, string][]).map(([k, l]) =>
-                    <button key={k} className={prefs.reveal === k ? "on" : ""} onClick={() => prefs.setReveal(k)}>{l}</button>)}
+                    <button key={k} aria-pressed={prefs.reveal === k} className={prefs.reveal === k ? "on" : ""} onClick={() => prefs.setReveal(k)}>{l}</button>)}
                 </div>
               </div>
             </div>
           </div>
 
-          <AccountSection onLogout={onLogout} />
-          <OrgSection />
+          <div id="settings-account" tabIndex={-1}><AccountSection onLogout={onLogout} /></div>
+          <div id="settings-org" tabIndex={-1}><OrgSection /></div>
           <CalendarSection />
           <MailSection />
           <BrandSection />
-          <ConfigSections />
+          <div id="settings-providers" tabIndex={-1}><ConfigSections /></div>
         </div>
       </div>
     </>

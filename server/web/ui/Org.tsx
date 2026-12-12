@@ -181,7 +181,7 @@ export function OrgPage({ id, menu }: { id: string; menu: ReactNode }) {
         {status}
         {info?.id === id && <div key={info.role}>
           <div className="tabs" style={{ flexWrap: "wrap", rowGap: 0 }}>
-            {tabs.map(([k, l]) => <button key={k} className={tab === k ? "on" : ""} onClick={() => select({ id, role: info.role, tab: k })}>{l}</button>)}
+            {tabs.map(([k, l]) => <button key={k} aria-pressed={tab === k} className={tab === k ? "on" : ""} onClick={() => select({ id, role: info.role, tab: k })}>{l}</button>)}
           </div>
           {tab === "members" && <MembersTab info={info} onChanged={reload} />}
           {tab === "groups" && <GroupsTab info={info} />}
@@ -237,7 +237,7 @@ function MembersTab({ info, onChanged }: { info: OrgInfo; onChanged: () => void 
               </div>
             </div>
             {info.role === "owner" && m.userId !== me
-              ? <select className="select" style={{ width: "auto" }} value={m.role} onChange={(e) => act(async () => { await Orgs.setRole(info.id, m.userId, e.target.value as OrgRole); load(); })}>
+              ? <select aria-label={t("成员角色（{name}）", { name: m.name || m.email || m.userId })} className="select" style={{ width: "auto" }} value={m.role} onChange={(e) => act(async () => { await Orgs.setRole(info.id, m.userId, e.target.value as OrgRole); load(); })}>
                 {(["owner", "admin", "member"] as OrgRole[]).map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}
               </select>
               : <span className={`chip${m.role === "member" ? "" : " accent"}`}>{roleLabel(m.role)}</span>}

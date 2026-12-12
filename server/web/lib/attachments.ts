@@ -8,6 +8,7 @@ export interface Draft {
   kind: Attachment["kind"];
   previewURL?: string;
   status: "processing" | "ready" | "error";
+  progress?: number;
   error?: string;
   attachment?: Attachment;
 }
@@ -22,13 +23,13 @@ export function kindOf(file: File): Attachment["kind"] {
   return "text";
 }
 
-export async function process(d: Draft): Promise<Attachment> {
+export async function process(d: Draft, signal?: AbortSignal, progress?: (percent: number) => void): Promise<Attachment> {
   const f = d.file;
   if (d.kind === "image") {
     const img = await normalizeImage(f).catch(() => f); // 浏览器解不开的格式（HEIC 等）交给服务器转换
-    return API.attach(img, img === f ? f.name : f.name.replace(/\.\w+$/, "") + ".jpg");
+    return API.attach(img, img === f ? f.name : f.name.replace(/\.\w+$/, "") + ".jpg", signal, progress);
   }
-  return API.attach(f, f.name);
+  return API.attach(f, f.name, signal, progress);
 }
 
 async function normalizeImage(f: File): Promise<Blob> {
@@ -37,11 +38,12 @@ async function normalizeImage(f: File): Promise<Blob> {
   const okType = f.type === "image/jpeg" || f.type === "image/png";
   if (okType && bmp.width <= max && bmp.height <= max && f.size < 3_500_000) { bmp.close(); return f; }
   const s = Math.min(1, max / Math.max(bmp.width, bmp.height));
-  const canvas = new OffscreenCanvas(Math.round(bmp.width * s), Math.round(bmp.height * s));
-  const ctx = canvas.getContext("2d")!;
-  ctx.fillStyle = "#fff";
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
-  bmp.close();
-  return await canvas.convertToBlob({ type: "image/jpeg", quality: 0.85 });
+  try {
+    const canvas = new OffscreenCanvas(Math.round(bmp.width * s), Math.round(bmp.height * s));
+    const ctx = canvas.getContext("2d")!;
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+    return await canvas.convertToBlob({ type: "image/jpeg", quality: 0.85 });
+  } finally { bmp.close(); }
 }

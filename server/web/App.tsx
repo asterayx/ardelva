@@ -163,7 +163,7 @@ function Login({ mode, onDone }: { mode: "oidc" | "token"; onDone: (userId: stri
 
   const tokenForm = (
     <form onSubmit={submit}>
-      <input className="input" type="password" autoFocus autoComplete="current-password" placeholder={t("访问令牌")}
+      <input className="input" type="password" aria-label={t("访问令牌")} autoFocus autoComplete="current-password" placeholder={t("访问令牌")}
         value={token} onChange={(e) => setToken(e.target.value)} />
       <button className="btn primary" disabled={!token.trim() || busy} style={{ height: 38 }}>
         {busy ? t("正在验证…") : t("进入")}
@@ -179,12 +179,12 @@ function Login({ mode, onDone }: { mode: "oidc" | "token"; onDone: (userId: stri
         {mode === "oidc" && !useToken ? <>
           <p>{t("登录后，对话、记忆和设置会在你的所有设备间同步")}</p>
           <button className="btn primary" style={{ height: 40, width: "100%" }} onClick={() => auth.login(location.pathname)}>{t("登录 / 注册")}</button>
-          {error && <div className="error-text">{error}</div>}
+          {error && <div role="alert" className="error-text">{error}</div>}
           <button className="btn ghost sm" style={{ marginTop: 6 }} onClick={() => setUseToken(true)}>{t("使用访问令牌")}</button>
         </> : <>
           <p>{t("输入服务端 AUTH_TOKENS 里配置的访问令牌")}</p>
           {tokenForm}
-          {error && <div className="error-text">{error}</div>}
+          {error && <div role="alert" className="error-text">{error}</div>}
           {mode === "oidc" && <button className="btn ghost sm" style={{ marginTop: 6 }} onClick={() => setUseToken(false)}>{t("返回账号登录")}</button>}
         </>}
       </div>

@@ -5,7 +5,7 @@ import { accountKey } from "../lib/account";
 // 多个对话可以同时运行，切走不影响；别的对话跑完了会弹出「“标题”已完成」（见 lib/runWatch.ts）。
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "wouter";
-import { FileText, NotebookTabs, RotateCcw, Search, SquarePen, Table2, Trash2, X } from "lucide-react";
+import { ListChecks, PenLine, ScanText, FileText, NotebookTabs, RotateCcw, Search, SquarePen, Table2, Trash2, X } from "lucide-react";
 import { acknowledge, useOutbox } from "../lib/outbox";
 import { APIError, API, type Attachment, type ChatMessage, type ConversationSummary } from "../lib/api";
 import { useStore } from "../lib/store";
@@ -229,6 +229,7 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
   const run = useStore((s) => (id ? s.runs[id] ?? null : null));
   const conv = useStore((s) => s.conversations.find((c) => c.id === id));
   const [loadError, setLoadError] = useState<unknown>();
+  const starter = useRef<((text: string) => void) | null>(null);
   const [attempt, setAttempt] = useState(0);
   const unsent = useOutbox(s => s.items.some(e => e.convId === id && e.fresh));
   const [lightbox, setLightbox] = useState<string | null>(null);
@@ -295,19 +296,22 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
   }
 
   const empty = (
-    <div className="welcome home-welcome"><div>
+    <div className="welcome home-welcome"><div className="start-panel">
       <img src={symbol} alt="" />
       <h2>{t("有什么可以帮你？")}</h2>
-      {err ? <p className="error-text">{t("打不开今日手帐：{error}", { error: err })}</p>
-        : <p>{note
-          ? tx("说的每句话都会带上时间记进今天手帐的「随心聊」（{note}），{br}问题和要办的事交给助理。", {
-            note: <a className="nowrap" href={`/notes/${note.id}`} onClick={(e) => { e.preventDefault(); navigate(`/notes/${note.id}`); }}>{noteTitle(note.path)}</a>,
-            br: <br />,
-          })
-          : tx("说的每句话都会带上时间记进今天手帐的「随心聊」，{br}问题和要办的事交给助理。", { br: <br /> })}</p>}
-      <div className="notes-home-actions">
-        <Link className="btn sm" href="/notes"><FileText size={15} />{t("知识库")}</Link>
-        <Link className="btn sm" href="/plan"><NotebookTabs size={15} />{t("计划")}</Link>
+      {err ? <p role="alert" className="error-text">{t("打不开今日手帐：{error}", { error: err })}</p>
+        : <p>{tx("对话会记入{journal}的「随心聊」。", {
+            journal: note ? <Link href={`/notes/${note.id}`}>{t("今日手帐")}</Link> : t("今日手帐"),
+          })}</p>}
+      <div className="starters">
+        {[
+          { icon: ScanText, title: t("提炼要点"), prompt: t("请总结以下材料，列出关键结论和需要确认的问题。") },
+          { icon: ListChecks, title: t("安排今天"), prompt: t("帮我整理今天的任务，按优先级列出时间安排。") },
+          { icon: PenLine, title: t("润色文字"), prompt: t("请保留原意，把下面这段话改得更简洁自然。") },
+        ].map(({ icon: Icon, title, prompt }) =>
+          <button key={title} title={prompt} onClick={() => starter.current?.(prompt)}>
+            <Icon size={18} strokeWidth={1.7} />{title}
+          </button>)}
       </div>
     </div></div>
   );
@@ -322,7 +326,7 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
         {id && conv && <ConversationMenu id={id} title={conv.title} />}
       </TopBar>
       <MessageList id={id} messages={messages ?? EMPTY} run={run} loading={!!id && !messages && !unsent} onImage={setLightbox} empty={id ? undefined : empty} />
-      <Composer key={id ?? "new"} running={!!run} onSend={send} onStop={() => id && API.cancel(id)} placeholder={t("问点什么，或者记一笔…")} />
+      <Composer key={id ?? "new"} draftId={id ?? "new"} starter={starter} running={!!run} onSend={send} onStop={() => id && API.cancel(id)} placeholder={t("问点什么，或者记一笔…")} />
       {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
     </>
   );

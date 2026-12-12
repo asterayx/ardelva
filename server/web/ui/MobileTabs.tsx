@@ -44,9 +44,19 @@ function useKeyboardOpen() {
   useEffect(() => {
     const vv = window.visualViewport;
     if (!vv) return;
-    const on = () => setOpen(window.innerHeight - vv.height > 150);
+    const on = () => {
+      const active = vv.scale === 1 && window.innerHeight - vv.height > 130;
+      setOpen(active);
+      const style = document.documentElement.style;
+      if (active) style.setProperty("--keyboard-height", Math.round(vv.height) + "px");
+      else style.removeProperty("--keyboard-height");
+    };
+    on();
     vv.addEventListener("resize", on);
-    return () => vv.removeEventListener("resize", on);
+    return () => {
+      vv.removeEventListener("resize", on);
+      document.documentElement.style.removeProperty("--keyboard-height");
+    };
   }, []);
   return open;
 }

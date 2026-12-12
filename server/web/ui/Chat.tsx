@@ -1,4 +1,5 @@
-import { memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useImperativeHandle, type Ref, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { draftSlot } from "../lib/drafts";
 import { HtmlCard, isHtmlFile } from "./HtmlPreview";
 import { useLocation } from "wouter";
 import {
@@ -483,8 +484,10 @@ function ClientCallCard({ convId, p }: { convId: string; p: PendingCall }) {
 
 // MARK: 输入框
 
-export function Composer({ running, onSend, onStop, placeholder, top, bottom, autoFocus = true, sendLabel }: {
+export function Composer({ draftId, starter, running, onSend, onStop, placeholder, top, bottom, autoFocus = true, sendLabel }: {
   running: boolean; onSend: (text: string, atts: Attachment[], effort: ChatMessage["effort"]) => Promise<void>; onStop: () => void;
+  draftId?: string;
+  starter?: Ref<(prompt: string) => void>;
   placeholder?: string;
   /// 输入框上方（Agent 侧栏放带上的内容）
   top?: ReactNode;
@@ -496,7 +499,13 @@ export function Composer({ running, onSend, onStop, placeholder, top, bottom, au
 }) {
   const [effort, setEffort] = useEffortChoice();
   const effortOK = useEffortSupported();
-  const [text, setText] = useState("");
+  const [slot] = useState(() => draftId ? draftSlot<string>("composer", draftId) : null);
+  const [text, setText] = useState(() => slot?.read() ?? "");
+  useEffect(() => slot?.write(text || undefined), [text, slot]);
+  useImperativeHandle(starter, () => (prompt: string) => {
+    setText(old => (old ? old + "\n" : "") + prompt + "\n");
+    ta.current?.focus();
+  }, []);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [drag, setDrag] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
@@ -530,27 +539,47 @@ export function Composer({ running, onSend, onStop, placeholder, top, bottom, au
   // 有键盘的设备打开就能打字；触屏设备不自动聚焦，否则一打开就弹出键盘
   useEffect(() => { if (autoFocus && !matchMedia("(pointer: coarse)").matches) ta.current?.focus(); }, [autoFocus]);
 
+  const resources = useRef(new Map<string, { abort: AbortController; url?: string }>());
+  const release = (id: string) => {
+    const r = resources.current.get(id);
+    if (!r) return;
+    r.abort.abort();
+    if (r.url) URL.revokeObjectURL(r.url);
+    resources.current.delete(id);
+  };
+  useEffect(() => () => { for (const id of resources.current.keys()) release(id); }, []);
+
+  const uploadDraft = (d: Draft) => {
+    const abort = new AbortController();
+    resources.current.set(d.id, { abort, url: d.previewURL });
+    const update = (patch: Partial<Draft>) => {
+      if (!abort.signal.aborted) setDrafts(list => list.map(item => item.id === d.id ? { ...item, ...patch } : item));
+    };
+    process(d, abort.signal, progress => update({ progress }))
+      .then(attachment => update({ status: "ready", attachment }))
+      .catch(e => update({ status: "error", error: errorText(e) }));
+  };
   const add = (files: File[]) => {
-    for (const f of files) {
-      const kind = kindOf(f);
-      const d: Draft = { id: newID(), file: f, kind, status: "processing", previewURL: kind === "image" ? URL.createObjectURL(f) : undefined };
-      setDrafts((x) => [...x, d]);
-      process(d)
-        .then((a) => setDrafts((x) => x.map((y) => (y.id === d.id ? { ...y, status: "ready", attachment: a } : y))))
-        .catch((e) => setDrafts((x) => x.map((y) => (y.id === d.id ? { ...y, status: "error", error: errorText(e) } : y))));
+    for (const file of files) {
+      const kind = kindOf(file);
+      const d: Draft = { id: newID(), file, kind, status: "processing", previewURL: kind === "image" ? URL.createObjectURL(file) : undefined };
+      setDrafts(list => [...list, d]);
+      uploadDraft(d);
     }
   };
 
   const busy = drafts.some((d) => d.status === "processing");
   const ready = drafts.filter((d) => d.status === "ready");
-  const canSend = !busy && (!!sendLabel || text.trim().length > 0 || ready.length > 0);
+  const failed = drafts.find(d => d.status === "error");
+  const canSend = !busy && !failed && (!!sendLabel || text.trim().length > 0 || ready.length > 0);
 
   const submit = async () => {
     if (!canSend) return;
     const t = text.trim();
     const atts = ready.map((d) => d.attachment!);
     setText("");
-    drafts.forEach((d) => d.previewURL && URL.revokeObjectURL(d.previewURL));
+    slot?.write(undefined);
+    drafts.forEach(d => release(d.id));
     setDrafts([]);
     setNotice(null);
     await onSend(t, atts, effortOK && effort !== "auto" ? effort : null);
@@ -574,13 +603,19 @@ export function Composer({ running, onSend, onStop, placeholder, top, bottom, au
                 {d.previewURL ? <img src={d.previewURL} alt="" /> : <FileText size={15} />}
                 <span className="n">{d.file.name}</span>
                 {d.status === "processing" && <Loader2 size={13} className="spin" />}
-                <button className="icon-btn" style={{ width: 20, height: 20 }} onClick={() => setDrafts((x) => x.filter((y) => y.id !== d.id))} aria-label={t("移除")}><X size={12} /></button>
+                {d.status === "processing" && d.progress != null && <span>{d.progress < 100 ? d.progress + "%" : t("解析中")}</span>}
+                {d.status === "error" && <button className="btn sm" onClick={() => {
+                  setDrafts(list => list.map(x => x.id === d.id ? { ...d, status: "processing", progress: 0, error: undefined } : x));
+                  uploadDraft(d);
+                }}>{t("重试")}</button>}
+                <button className="icon-btn" onClick={() => { release(d.id); setDrafts(x => x.filter(y => y.id !== d.id)); }} aria-label={t("移除")}><X size={12} /></button>
               </span>
             ))}
           </div>
         )}
         <textarea
           ref={ta}
+          aria-label={placeholder ?? t("给 Ardelva 发消息")}
           rows={1}
           value={text}
           placeholder={running ? t("补充说明，助理会在下一步看到…") : placeholder ?? t("给 Ardelva 发消息")}
@@ -612,7 +647,9 @@ export function Composer({ running, onSend, onStop, placeholder, top, bottom, au
               : <button className="circle primary" onClick={submit} disabled={!canSend} aria-label={t("发送")} title={t("发送（Enter）")}><ArrowUp size={18} /></button>}
         </div>
       </div>
-      <div className={`composer-foot ${notice && voice === null ? "warn" : ""}`}>{voiceStatus(voice) ?? notice ?? (drag ? t("松开即可添加") : "")}</div>
+      <div role="status" className={`composer-foot ${(failed || notice) && voice === null ? "warn" : ""}`}>
+        {voiceStatus(voice) ?? failed?.error ?? notice ?? (drag ? t("松开即可添加") : null)}
+      </div>
     </div>
   );
 }

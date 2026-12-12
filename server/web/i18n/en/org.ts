@@ -1,5 +1,6 @@
 // English for organizations (web/ui/Org.tsx and the org notes in ConfigEditors). Key = the Chinese source string.
 export const org: Record<string, string> = {
+  "成员角色（{name}）": "Member role ({name})",
   "邀请链接格式无效": "Invalid invitation link",
   "复制失败，请手动复制链接": "Copy failed. Please copy the link manually.",
   "暂无待处理的邀请": "No pending invitations",
