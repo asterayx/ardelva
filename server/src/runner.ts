@@ -15,6 +15,7 @@ import { restricted } from "./org/overlay";
 import { type MCPSessions, loadMCPTools, serverTools } from "./tools";
 import { Profiler, mark, span, summaryLine, withProfiler } from "./profile";
 import { defaultSearchMCPEnabled, isDefaultSearchMCP, usesDefaultSearch } from "./defaults";
+import { finishPdfDraft } from "./tools/files";
 import { defaultExaSearchTool } from "./tools/search";
 import { bytesToBase64 } from "./secure";
 import { langOf, tr, trError } from "./i18n";
@@ -174,6 +175,11 @@ export class Runner {
     if (!run) return { error: "任务已经结束" };
     const p = run.pending.find((x) => x.callId === callId);
     if (!p) return { ok: true }; // 重复回传，忽略
+    if (p.kind !== "client_tool") return { error: "请先确认工具调用" };
+    if (!r.isError && p.name === "create_file" && run.drafts) {
+      const args = parseJSONObject(p.arguments);
+      if (args) finishPdfDraft(run.drafts, args);
+    }
     run.results[callId] = { text: truncate(r.text || ""), isError: !!r.isError, files: r.files ?? null };
     run.pending = run.pending.filter((x) => x.callId !== callId);
     this.logTool(run, p.name, "client", this.elapsed(callId), !!r.isError);

@@ -32,6 +32,18 @@ function dictArray(v: unknown): Record<string, unknown>[] | undefined {
   return v;
 }
 
+function fileStem(args: Record<string, unknown>, format: ExportFormat): string {
+  const name = argString(args, "filename") ?? "文件";
+  const dot = name.lastIndexOf(".");
+  return dot > 0 && name.slice(dot + 1).toLowerCase() === format ? name.slice(0, dot) : name;
+}
+
+/// 设备确认生成后才清理对应草稿。若等待期间又追加了内容，保留新版本。
+export function finishPdfDraft(drafts: Record<string, string>, args: Record<string, unknown>) {
+  const key = fileStem(args, "pdf") + ".pdf";
+  if (drafts[key] && argString(args, "content")?.startsWith(drafts[key])) delete drafts[key];
+}
+
 export const createFileTool: AgentToolDef = {
   name: "create_file",
   description: `生成文件给用户：Word (docx)、Excel (xlsx)、PowerPoint (pptx)、PDF、Markdown、HTML、CSV、TXT、JSON。文件会以文件卡片的形式显示在对话中，用户可以预览、分享或保存。
@@ -75,10 +87,7 @@ export const createFileTool: AgentToolDef = {
       throw new ToolError(`format 无效，可选：${exportFormats.join(", ")}`);
     }
     const format = fmt as ExportFormat;
-    let name = argString(args, "filename") ?? "文件";
-    // 去掉模型自己带上的同名扩展名
-    const dot = name.lastIndexOf(".");
-    if (dot > 0 && name.slice(dot + 1).toLowerCase() === format) name = name.slice(0, dot);
+    const name = fileStem(args, format);
     const title = argString(args, "title") ?? name;
     // 分段写的长内容：先存下，最后一段到了再拼起来（存取都在第一个 await 之前，同一步里的几段按顺序拼）
     const draftKey = `${name}.${format}`;
