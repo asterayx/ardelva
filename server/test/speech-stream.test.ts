@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FixFilter, StreamDisabled, TagFilter, relaySpeech, resetStreamCache, speechChunkMs, type SocketLike, type StreamDeps, type StreamTarget } from "../src/speech-stream";
+import { FixFilter, StreamDisabled, TagFilter, relaySpeech, resetStreamCache, speechChunkMs, speechMaxUtteranceBytes, type SocketLike, type StreamDeps, type StreamTarget } from "../src/speech-stream";
 
 class FakeSocket implements SocketLike {
   sent: unknown[] = [];
@@ -161,7 +161,7 @@ test("实时识别：SPEECH_REALTIME_CHUNK_MS 默认 2000，0 不发，其他值
   assert.equal(speechChunkMs("9000"), 5000);
 });
 
-test("实时识别：一句送满就换下一句（有的部署限 60 秒一句），换句时的声音不丢，说完照常收尾", async () => {
+test("实时识别：设了一句最长（SPEECH_REALTIME_MAX_SEC）时送满就换下一句，换句时的声音不丢，说完照常收尾", async () => {
   const { client, up, runTimers } = setup(undefined, 4);
   const b64 = (...b: number[]) => Buffer.from(b).toString("base64");
   await tick();
@@ -283,4 +283,13 @@ test("实时识别：纠错用在转发的文字和全文上", async () => {
   up.msg({ type: "transcription.delta", delta: "尔瓦" });
   up.msg({ type: "transcription.done", text: "" });
   assert.deepEqual(client.json(), [{ type: "ready" }, { type: "delta", text: "打开" }, { type: "delta", text: "Ardelva" }, { type: "done", text: "打开Ardelva" }]);
+});
+
+test("实时识别：一句最长默认不限制，设了至少 10 秒", () => {
+  assert.equal(speechMaxUtteranceBytes(undefined), undefined);
+  assert.equal(speechMaxUtteranceBytes(""), undefined);
+  assert.equal(speechMaxUtteranceBytes("0"), undefined);
+  assert.equal(speechMaxUtteranceBytes("abc"), undefined);
+  assert.equal(speechMaxUtteranceBytes("50"), 16000 * 2 * 50);
+  assert.equal(speechMaxUtteranceBytes("3"), 16000 * 2 * 10);
 });
