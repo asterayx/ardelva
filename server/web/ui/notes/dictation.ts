@@ -224,7 +224,6 @@ export class Dictation {
   private streamReady = false;
   private openStream: OpenSpeechStream;
   private outbox: ArrayBuffer[] = [];
-  private endPending = false;
   /// 对齐用：实时接口给的文字、已经写进正文的文字（前面对齐过的会去掉）；灰字
   private rt = "";
   private fin = "";
@@ -262,8 +261,9 @@ export class Dictation {
     if (this.stopped) return;
     this.stopped = true;
     this.halt();
-    // 实时接口把最后不满一段的识别完（灰字，最后一段识别不了时用来补上），正文等最后一段识别
-    if (this.mode !== "segments") this.sendEnd();
+    // 实时识别马上关掉，不和最后一段的识别、整理抢识别服务。已经出来的灰字留着：最后一段识别不了时用来补上
+    // （只差最后不到一段、还没出字的那一点）
+    this.dropSocket();
     this.refresh();
     void this.wrapUp().finally(() => this.finish());
   }
@@ -480,8 +480,6 @@ export class Dictation {
       // 正在写的那段失败了（或者用户改过正文、这段太长）：从没写进去的地方起分块识别
       ok = await this.writeRest();
     }
-    // 正文齐了：实时识别不用了，关掉，免得和整理抢识别服务
-    this.dropSocket();
     const m = this.mark();
     if (!ok || !m || m.edited) return;
     const text = this.view.state.sliceDoc(m.from, m.pos).trim();
@@ -587,15 +585,8 @@ export class Dictation {
     ws.onopen = () => {
       for (const b of this.outbox) ws.send(b);
       this.outbox = [];
-      if (this.endPending) ws.send(JSON.stringify({ type: "end" }));
     };
     this.ws = ws;
-  }
-
-  private sendEnd() {
-    const ws = this.ws;
-    if (ws?.readyState === 1) ws.send(JSON.stringify({ type: "end" }));
-    else this.endPending = true;
   }
 
   private dropSocket() {

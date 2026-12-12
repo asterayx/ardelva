@@ -298,11 +298,11 @@ await test("编辑器：听写的灰字来自实时识别（App 转发），出�
   assert.equal(heard.length, echoed + 1, "出字以后还在回显");
   // 写正文以后又说了几句：停止时这段还没写进去
   await speak(3);
-  // 停止：告诉实时接口说完了；最后一段识别完接上，整理后替换
+  // 停止：马上关掉实时识别（不等它把最后一点识别完）；最后一段识别完接上，整理后替换
   stopping = true;
   const stopAt = e.messages.length;
   await e.call("tool", "dictate");
-  await e.wait("speechSend", (m) => m.id === open.id && m.text === JSON.stringify({ type: "end" }), { from: stopAt });
+  await e.wait("speechClose", (m) => m.id === open.id, { from: stopAt });
   await e.wait("dictating", (m) => m.on === false, { from: stopAt });
   assert.deepEqual(tidied, ["第1段全文"]);
   assert.match(await e.call("cmd", "text"), /^开头。整理：第1段全文结尾/);
