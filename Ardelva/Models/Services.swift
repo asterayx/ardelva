@@ -136,6 +136,10 @@ struct ServiceConfig: Codable, Identifiable, Hashable {
     var qwenTemplate: Bool?
     /// 朗读（OpenAI 兼容）：声音名称，例如 alloy
     var voice: String?
+    /// 语音识别（OpenAI 兼容转写）：听写时用不用实时接口出灰字；false 是关掉（灰字改用整段识别回显），nil 是开
+    var realtime: Bool?
+    /// 实时接口多少秒出一段灰字（2–5）；nil 用服务器的默认（2 秒）
+    var realtimeChunkSec: Int?
 
     var keychainKey: String { "service.\(id.uuidString)" }
 

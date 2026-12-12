@@ -36,6 +36,7 @@
 "%lld 段失败" = "%lld segments failed";
 "%lld 段转写失败" = "%lld parts failed to transcribe";
 "%lld 毫秒" = "%lld ms";
+"%lld 秒" = "%lld s";
 "%lld 篇笔记" = "%lld notes";
 "**Ardelva** 会把回复排成适合阅读的样子：标题、列表、表格、`代码`和公式 $e^{i\\pi}+1=0$ 都能正确显示。" = "**Ardelva** lays out replies for comfortable reading: headings, lists, tables, `code` and formulas like $e^{i\\pi}+1=0$ all display properly.";
 "**待办查询** · %lld 条" = "**Task query** · %lld";
@@ -473,6 +474,7 @@
 "向量化返回为空" = "The embedding service returned nothing";
 "向量服务不可用，已退回关键词检索（%@）" = "The embedding service is unavailable; fell back to keyword search (%@)";
 "听写" = "Dictate";
+"听写时边说边出灰字，需要识别服务有实时接口（例如 vLLM 部署的 Qwen3-ASR）。关掉后灰字改用整段识别的回显" = "Show gray preview text while you dictate. Needs a speech service with a realtime endpoint (such as Qwen3-ASR on vLLM). When off, the preview comes from repeated whole-segment transcription";
 "听写被打断了" = "Dictation was interrupted";
 "听写要用云端的语音识别，连接云端后才能使用" = "Dictation uses speech recognition on the cloud server. Connect to the cloud to use it.";
 "启动失败" = "Failed to start";
@@ -561,6 +563,8 @@
 "定时推送一条通知" = "Schedule a notification";
 "定期整理" = "Scheduled consolidation";
 "实时显示识别结果，无需 API Key。语言填地区代码，如 zh-CN、en-US，留空跟随系统。" = "Shows results live, no API key needed. Enter a locale code for the language, such as zh-CN or en-US; leave empty to follow the system.";
+"实时识别" = "Live transcription";
+"实时识别每隔几秒出一段灰字。越短出字越快，但错字、漏字会多一些" = "How often live transcription shows a new piece of preview text. Shorter is faster but has more wrong or missing words";
 "容器准备 %@" = "container prep %@";
 "密码" = "Password";
 "密码加密保存在服务器上，只用来读取收件箱；邮件内容只发给你设置的模型服务商。第一次连接只看最近 3 天的邮件。" = "The password is stored encrypted on the server and only used to read your inbox; email content is only sent to the model provider you set up. The first check only looks at the last 3 days of email.";
@@ -1162,6 +1166,7 @@
 "清除" = "Clear";
 "清零" = "Reset";
 "源码" = "Source";
+"灰字间隔" = "Preview interval";
 "点一下查看" = "Tap to view";
 "点右上角 + 从模板添加" = "Tap + in the top-right corner to add one from a template";
 "点右上角 + 新建，或者让助理帮你安排" = "Tap + to create one, or ask the assistant to set it up";

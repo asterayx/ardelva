@@ -2,7 +2,7 @@
 //
 // 识别服务用 vLLM 的实时接口（`vllm serve` 部署的 Qwen3-ASR 等，WebSocket {Base URL}/realtime）：
 //   服务端先发 {"type":"session.created","id":…}；
-//   客户端发 session.update（model、language、prompt）→ input_audio_buffer.commit（开始）→ 一路 input_audio_buffer.append
+//   客户端发 session.update（model、language、prompt，打过补丁的还认 chunk_duration_ms）→ input_audio_buffer.commit（开始）→ 一路 input_audio_buffer.append
 //   （base64 的 16 kHz 单声道 PCM16）→ 说完发 input_audio_buffer.commit {"final":true}；
 //   服务端回 transcription.delta（追加的文字，不回改）、transcription.done（全文）、error。
 //   一个连接里可以一句接一句：上一句 commit final、等到 transcription.done 后再 commit 开始下一句。
@@ -36,7 +36,12 @@ export interface StreamTarget {
   prompt: string | null;
   /// 确认过的识别纠错：识别出的文字里直接替换
   fixes?: SpeechFixRef[];
+  /// 这个识别服务设置的分段时长（毫秒）；不写用 StreamDeps.chunkMs
+  chunkMs?: number;
 }
+
+/// 用户在识别服务里关掉了实时识别：告诉浏览器 unavailable（带 disabled），浏览器不记成「没有实时接口」，打开后马上就用
+export class StreamDisabled extends Error {}
 
 export interface StreamDeps {
   /// 准备连接参数（出错时抛出的消息作为 unavailable 的原因）
@@ -48,6 +53,20 @@ export interface StreamDeps {
   clearTimeout(h: unknown): void;
   /// 一句送满这么多字节的声音就换下一句（测试里改小）
   utteranceBytes?: number;
+  /// 识别服务多少毫秒的声音出一段结果（session.update 的 chunk_duration_ms）；不设置时用识别服务的默认（Qwen3-ASR 是 5 秒）
+  chunkMs?: number;
+}
+
+/// 实时识别分段时长的默认值：2 秒（第一段灰字约 2.7 秒出来；1 秒太短，错词、漏词明显多）
+export const DEFAULT_CHUNK_MS = 2000;
+
+/// 读 SPEECH_REALTIME_CHUNK_MS：没设置是 2000，0 是不发（用识别服务自己的默认），其他值限制在 1000–5000
+export function speechChunkMs(raw: string | undefined): number | undefined {
+  if (raw == null || raw.trim() === "") return DEFAULT_CHUNK_MS;
+  const n = Number(raw);
+  if (!Number.isFinite(n)) return DEFAULT_CHUNK_MS;
+  if (n <= 0) return undefined;
+  return Math.min(5000, Math.max(1000, Math.round(n)));
 }
 
 /// 等上游 session.created
@@ -187,6 +206,8 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
   };
 
   const utteranceBytes = deps.utteranceBytes ?? UTTERANCE_BYTES;
+  /// 请识别服务多少毫秒出一段（target 准备好后定）
+  let chunkMs: number | undefined;
   /// 这一句已经送了多少；正在换句（等上一句的 done）
   let sentBytes = 0;
   let switching = false;
@@ -264,10 +285,11 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
     try {
       t = await deps.target();
     } catch (e) {
-      close({ type: "unavailable", reason: e instanceof Error ? e.message : String(e) });
+      close({ type: "unavailable", reason: e instanceof Error ? e.message : String(e), ...(e instanceof StreamDisabled ? { disabled: true } : {}) });
       return;
     }
     key = t.key;
+    chunkMs = t.chunkMs ?? deps.chunkMs;
     fixer = new FixFilter(t.fixes ?? []);
     const cached = unavailableUntil.get(key);
     if (cached && cached.until > now()) { close({ type: "unavailable", reason: `cached: ${cached.reason}` }); return; }
@@ -287,7 +309,8 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
       phase = "streaming";
       if (timer != null) deps.clearTimeout(timer);
       timer = null;
-      sendClient({ type: "ready" });
+      // 带上请识别服务多久出一段，App 的调试日志里看得到
+      sendClient({ type: "ready", ...(chunkMs ? { chunkMs } : {}) });
       const waiting = pending;
       pending = [];
       for (const p of waiting) appendUp(p);
@@ -303,7 +326,8 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
         // vLLM：{"type":"session.created","id":…}；OpenAI Realtime 也叫 session.created，但带 session 对象、协议不同
         if (type !== "session.created" || msg.session !== undefined) { unavailable(String(type ?? "unknown")); return; }
         phase = "settling";
-        sendUp({ type: "session.update", model: t.model, ...(t.language ? { language: t.language } : {}), ...(t.prompt ? { prompt: t.prompt } : {}) });
+        // chunk_duration_ms：多久出一段灰字。没打这个补丁的 vLLM 不认识这个字段，会忽略它
+        sendUp({ type: "session.update", model: t.model, ...(t.language ? { language: t.language } : {}), ...(t.prompt ? { prompt: t.prompt } : {}), ...(chunkMs ? { chunk_duration_ms: chunkMs } : {}) });
         sendUp({ type: "input_audio_buffer.commit" });
         arm(SETTLE_MS, ready);
         return;

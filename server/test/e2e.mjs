@@ -409,10 +409,10 @@ async function main() {
       await until((e) => e.type === "delta");
       ws.send(JSON.stringify({ type: "end" }));
       await closed;
-      assert.deepEqual(got, [{ type: "ready" }, { type: "delta", text: "你好，" }, { type: "delta", text: "大家" }, { type: "done", text: "你好，大家" }]);
+      assert.deepEqual(got, [{ type: "ready", chunkMs: 2000 }, { type: "delta", text: "你好，" }, { type: "delta", text: "大家" }, { type: "done", text: "你好，大家" }]);
       assert.equal(realtimeEvents[0].auth, "Bearer sk-stt");
       assert.deepEqual(realtimeEvents.slice(1, 3), [
-        { type: "session.update", model: "whisper-1", prompt: "以下对话中可能出现这些词：听出来、大家、陆家嘴、Ardelva。" },
+        { type: "session.update", model: "whisper-1", prompt: "以下对话中可能出现这些词：听出来、大家、陆家嘴、Ardelva。", chunk_duration_ms: 2000 },
         { type: "input_audio_buffer.commit" },
       ]);
       assert.equal(realtimeEvents[3].audio, Buffer.from(new Int16Array([100, -100, 200]).buffer).toString("base64"));

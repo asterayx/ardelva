@@ -80,11 +80,12 @@ export class PcmCapture {
 }
 
 export type StreamEvent =
-  | { type: "ready" }
+  | { type: "ready"; chunkMs?: number }
   | { type: "delta"; text: string }
   | { type: "done"; text: string }
   | { type: "error"; message: string }
-  | { type: "unavailable"; reason: string };
+  /// disabled：用户在识别服务里关掉了实时识别（不记成没有实时接口，打开后马上就用）
+  | { type: "unavailable"; reason: string; disabled?: boolean };
 
 /// 实时识别的连接：浏览器里就是 WebSocket；App 里网页连不了服务器，由 App 转发（server/web/embed/editor.tsx）。
 /// readyState 和 WebSocket 一样：0 连接中、1 已连上、2/3 关了。onmessage / onclose 置空后不再回调
