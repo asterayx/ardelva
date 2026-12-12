@@ -76,14 +76,15 @@ export class Store {
   personalConfig(): UserConfig {
     if (!this.configCache) {
       const raw = this.getKV("config");
+      const migrationKey = "migrated.inklingMaxTokens";
+      const migrationDone = raw && this.getKV(migrationKey);
       if (raw) {
         const c: UserConfig = { ...emptyConfig(), ...JSON.parse(raw) };
         this.configCache = c;
         // 已有账号：补上预置的免费搜索 MCP（或者部署关掉了它们时移除），客户端按版本号重新拉取
         let changed = normalizeDefaultSearchMCP(c.mcpServers ?? [], this.searchMCP) !== c.mcpServers;
         // 已有账号（只做一次，之后用户自己再设成 16000 也不会被改回去）：默认服务上的 Inkling 不再发送 max_tokens
-        if (!this.getKV("migrated.inklingMaxTokens")) {
-          this.setKV("migrated.inklingMaxTokens", "1");
+        if (!migrationDone) {
           const providers = unlimitInklingOutput(c.providers ?? [], this.opts.defaultModels?.baseURL);
           if (providers !== c.providers) { c.providers = providers; changed = true; }
         }
@@ -94,6 +95,8 @@ export class Store {
       }
       // 新账号：带上默认的模型服务商和服务，并立即保存（条目 id 要固定下来，各设备才能对得上）
       else this.setConfig(defaultConfig(this.searchMCP, this.opts.defaultModels));
+      // 新账号也要标记完成，避免下次加载时覆盖用户主动设置的 16000。
+      if (!migrationDone) this.setKV(migrationKey, "1");
     }
     return this.configCache!;
   }

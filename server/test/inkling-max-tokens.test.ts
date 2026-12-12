@@ -2,7 +2,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { defaultConfig, unlimitInklingOutput } from "../src/defaults";
+import { Store } from "../src/store";
 import type { Provider } from "../src/types";
+import { fakeSql } from "./memory-helpers";
 
 const TG = "https://tg.example.com/v1";
 const base = defaultConfig(false, { baseURL: TG }).providers[0];
@@ -30,3 +32,24 @@ test("没有要改的、没有配置默认服务时原样返回", () => {
   const all = [p({})];
   assert.equal(unlimitInklingOutput(all, undefined), all);
 });
+
+for (const existing of [false, true]) {
+  test(`${existing ? "已有账号迁移" : "新账号初始化"}后手动设置 16000，重新加载时保留`, () => {
+    const sql = fakeSql();
+    const opts = { defaultSearchMCP: false, defaultModels: { baseURL: TG } };
+    const store = new Store(sql, opts);
+    store.init();
+    if (existing) {
+      const old = defaultConfig(false, opts.defaultModels);
+      old.providers[0].maxTokens = 16000;
+      store.setKV("config", JSON.stringify(old));
+    }
+    const config = store.config();
+    assert.equal(config.providers[0].maxTokens, 0);
+    assert.equal(store.configRev(), existing ? 1 : 0);
+    store.setConfig({ ...config, providers: [{ ...config.providers[0], maxTokens: 16000 }] });
+    const reopened = new Store(sql, opts);
+    assert.equal(reopened.config().providers[0].maxTokens, 16000);
+    assert.equal(reopened.configRev(), existing ? 1 : 0);
+  });
+}
