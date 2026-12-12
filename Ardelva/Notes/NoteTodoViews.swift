@@ -186,7 +186,8 @@ struct TodoRow: View {
             .accessibilityLabel(t.done ? String(localized: "取消完成") : String(localized: "完成"))
             VStack(alignment: .leading, spacing: 4) {
                 Text((t.priority.flatMap { NoteTodo.prioritySign[$0] }.map { $0 + " " } ?? "") + TodoRow.plain(t.text))
-                    .appFont(.body)
+                    // 比正文小一档（15），和内置网页的待办页一样大（embed.css）
+                    .appFont(.subheadline)
                     .foregroundStyle(finished ? Theme.tertiaryInk : Theme.ink)
                     .strikethrough(finished)
                 HStack(spacing: 8) {

@@ -1471,6 +1471,8 @@ struct PhoneMenuRoot: View {
     @State private var selection: SidebarItem
     @State private var open = false
     @State private var keyboard = false
+    /// 当前页面的搜索框（phoneSearchable 登记进来）：和底部四个图标画在同一块里
+    @State private var search = PhoneSearchHost()
     @GestureState private var drag: CGFloat = 0
 
     init(initial: AppTab) {
@@ -1499,10 +1501,18 @@ struct PhoneMenuRoot: View {
                 SidebarDetail(item: selection, navigate: navigate)
                     .id(selection)
                     .environment(\.mainMenu, MainMenuAction { withAnimation(.snappy) { open = true } })
-                    // 底部四个图标（同 Claude 手机版）：键盘弹出时让开
+                    .environment(search)
+                    // 底部四个图标（同 Claude 手机版）：键盘弹出时让开。
+                    // 列表的搜索框也画在这里、紧挨在四个图标上面：页面在自己的导航栈里再加一层底部安全区时，
+                    // 外面这一层的高度没有算进去，搜索框会被四个图标压住一截；放在同一个竖排里就不会叠在一起
                     .safeAreaInset(edge: .bottom, spacing: 0) {
-                        if !keyboard {
-                            PhoneTabBar(selection: selection, navigate: navigate)
+                        VStack(spacing: 0) {
+                            if let e = search.entry {
+                                PhoneSearchField(text: e.text, prompt: e.prompt).id(e.id)
+                            }
+                            if !keyboard {
+                                PhoneTabBar(selection: selection, navigate: navigate)
+                            }
                         }
                     }
                     .frame(width: geo.size.width, height: geo.size.height)
@@ -1665,20 +1675,45 @@ extension View {
     }
 }
 
+/// 手机上当前页面的搜索框：页面出现时登记，PhoneMenuRoot 把它画在底部四个图标的正上方
+@Observable
+final class PhoneSearchHost {
+    struct Entry {
+        let id: UUID
+        let text: Binding<String>
+        let prompt: LocalizedStringKey
+    }
+    var entry: Entry?
+}
+
 private struct PhoneSearchable: ViewModifier {
+    @Binding var text: String
+    let prompt: LocalizedStringKey
+    @Environment(PhoneSearchHost.self) private var host: PhoneSearchHost?
+    @State private var id = UUID()
+
+    func body(content: Content) -> some View {
+        if UIDevice.current.userInterfaceIdiom != .phone {
+            content.searchable(text: $text, prompt: prompt)
+        } else if let host {
+            // 推进下一页（打开一篇笔记、一个对话）时这一页消失，搜索框跟着收起；退回来时再登记。
+            // 退回来时这一页的 onAppear 可能比上一页的 onDisappear 先到，所以只撤掉自己登记的那个
+            content
+                .onAppear { host.entry = .init(id: id, text: $text, prompt: prompt) }
+                .onDisappear { if host.entry?.id == id { host.entry = nil } }
+        } else {
+            // 不在 PhoneMenuRoot 里（没有底部四个图标）：直接放在页面底部
+            content.safeAreaInset(edge: .bottom, spacing: 0) { PhoneSearchField(text: $text, prompt: prompt) }
+        }
+    }
+}
+
+struct PhoneSearchField: View {
     @Binding var text: String
     let prompt: LocalizedStringKey
     @FocusState private var focused: Bool
 
-    func body(content: Content) -> some View {
-        if UIDevice.current.userInterfaceIdiom == .phone {
-            content.safeAreaInset(edge: .bottom, spacing: 0) { field }
-        } else {
-            content.searchable(text: $text, prompt: prompt)
-        }
-    }
-
-    private var field: some View {
+    var body: some View {
         HStack(spacing: 10) {
             HStack(spacing: 10) {
                 Image(systemName: "magnifyingglass")

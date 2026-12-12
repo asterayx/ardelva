@@ -805,6 +805,7 @@
 "提醒" = "Reminder";
 "提醒事项" = "Reminders";
 "提问" = "Ask";
+"插入图片" = "Insert image";
 "插入图片失败：%@" = "Couldn't insert image: %@";
 "插入模板" = "Insert template";
 "插话（助理下一步会看到）" = "Interject (the assistant sees it at its next step)";

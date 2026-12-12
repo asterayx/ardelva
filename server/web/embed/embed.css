@@ -46,3 +46,12 @@ body.embed-screen { background: var(--bg); }
 body.embed-screen .topbar:not(:has(button, a, input)) { display: none; }
 body.embed-screen .topbar .tb-capsule { display: none; }
 body.embed-screen .page-title { display: none; }
+
+/* 待办页（/plan/todo）：网页端的字号是按桌面定的（13.5px），在手机上偏小。
+   和原生的「今天」页用同一档（比正文小一档，默认 15；输入框同正文），跟随「动态字体」 */
+body.embed-screen .todo-text { font-size: calc(var(--embed-size, 17px) - 2px); }
+body.embed-screen .todo-meta, body.embed-screen .todo-date { font-size: calc(var(--embed-size, 17px) - 5px); }
+body.embed-screen .todo-group-head, body.embed-screen .todo-hidden, body.embed-screen .todo-err { font-size: calc(var(--embed-size, 17px) - 4px); }
+body.embed-screen .todo-add-input { font-size: var(--embed-size, 17px); }
+body.embed-screen .todo-row { gap: 10px; padding: 7px 6px; }
+body.embed-screen .todo-row .cm-task { width: 18px; height: 18px; margin-top: 2px; }
