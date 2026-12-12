@@ -649,6 +649,19 @@ final class NotesStore {
         return path
     }
 
+    /// 用 Ardelva 打开外面的 Markdown 文件（「文件」、访达、别的 App 里选「用 Ardelva 打开」）：复制进笔记库的根目录，返回笔记路径。
+    /// 同名而且内容一样的笔记已经有了（同一个文件又打开一次）就直接用那一篇，不再多存一份
+    func importMarkdownFile(_ url: URL) throws -> String {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        let data = try Data(contentsOf: url)
+        guard let text = String(data: data, encoding: .utf8) ?? String(data: data, encoding: .utf16) else { throw CocoaError(.fileReadInapplicableStringEncoding) }
+        let title = url.deletingPathExtension().lastPathComponent
+        let same = NotePaths.join("", NotePaths.safeFileName(title) + ".md")
+        if exists(same), read(same) == text { return same }
+        return try create(in: "", title: title, content: text)
+    }
+
     func mkdir(_ path: String) throws {
         guard let p = NotePaths.normalize(path) else { throw NotesError.badPath }
         try fm.createDirectory(at: url(p), withIntermediateDirectories: true)

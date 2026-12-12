@@ -674,12 +674,28 @@ final class CloudSession {
             sending[convID] = hasAttachments ? String(localized: "上传附件…") : String(localized: "发送中…")
         }
         Task {
+            // 锁屏、切到别的 App 时接着发：附件由系统在后台传（BackgroundUpload），这里再要一段后台时间把不带附件的消息也发完
+            let bg = BackgroundTime("cloud.send")
+            defer { bg.end() }
             do {
                 guard let api = self.api else { throw CloudError.notConfigured }
                 var atts = message.attachments ?? []
-                for i in atts.indices {
-                    atts[i] = try await CloudUploader.upload(atts[i], api: api)
+                if atts.count > 1 {
+                    let total = atts.count
+                    atts = try await CloudUploader.uploadAll(atts, api: api) { done in
+                        let text = String(localized: "上传附件 \(done)/\(total)…")
+                        if steering {
+                            if self.queuedHints[msgID] != nil { self.queuedHints[msgID]?.text = text }
+                        } else {
+                            self.sending[convID] = text
+                        }
+                    }
+                } else if !atts.isEmpty {
+                    atts[0] = try await CloudUploader.upload(atts[0], api: api)
                 }
+                // 附件在后台传完、App 被系统唤醒时，上面那段后台时间早就到了：再要一段，把消息发出去
+                let bgPost = BackgroundTime("cloud.send.post")
+                defer { bgPost.end() }
                 var m = message
                 if hasAttachments {
                     m.attachments = atts
@@ -1105,9 +1121,9 @@ enum CloudUploader {
     /// 上传附件：把原文件交给服务器解析（POST /attachments），用服务器给出的文字、派生图片和说明。
     /// 服务器版本较旧（没有这个接口）时退回到旧做法：本机解析，再分别上传原文件、文字和派生图片。
     static func upload(_ a: Attachment, api: CloudAPI) async throws -> Attachment {
-        guard a.isLocal, a.fileKey == nil, let data = AttachmentStore.data(a) else { return try await legacyUpload(a, api: api) }
+        guard a.isLocal, a.fileKey == nil, FileManager.default.fileExists(atPath: AttachmentStore.url(a).path) else { return try await legacyUpload(a, api: api) }
         do {
-            let r = try await api.attach(data, filename: a.filename, mimeType: a.mimeType)
+            let r = try await api.attachFile(AttachmentStore.url(a), filename: a.filename, mimeType: a.mimeType)
             var out = a
             // 保留本机的 id 和文件（预览用），其余以服务器为准
             out.kind = Attachment.Kind(rawValue: r.kind) ?? a.kind
@@ -1121,6 +1137,29 @@ enum CloudUploader {
         } catch CloudError.http(404, _) {
             return try await legacyUpload(await parsedIfNeeded(a), api: api)
         }
+    }
+
+    /// 一条消息的全部附件：最多三个同时传（十几张照片一张一张传太慢），结果按原来的顺序；每传完一个报一次进度
+    @MainActor
+    static func uploadAll(_ atts: [Attachment], api: CloudAPI, progress: @MainActor (Int) -> Void) async throws -> [Attachment] {
+        var out = atts
+        var next = 0, done = 0
+        try await withThrowingTaskGroup(of: (Int, Attachment).self) { group in
+            func add() {
+                guard next < atts.count else { return }
+                let i = next, a = atts[i]
+                next += 1
+                group.addTask { (i, try await upload(a, api: api)) }
+            }
+            for _ in 0..<3 { add() }
+            while let (i, a) = try await group.next() {
+                out[i] = a
+                done += 1
+                progress(done)
+                add()
+            }
+        }
+        return out
     }
 
     /// 旧服务器需要本机解析好的文字：云端模式导入时没解析过的，这里补上
