@@ -1,5 +1,11 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const chat: Record<string, string> = {
+  "重新发送": "Resend",
+  "消息尚未确认": "Delivery unconfirmed",
+  "对话加载失败": "Couldn’t load the conversation",
+  "重试": "Retry",
+  "最近编辑": "Recently edited",
+  "待发送": "Unsent",
   "新对话": "New chat",
   "发送失败：{error}": "Couldn't send: {error}",
   "删除这个对话？": "Delete this chat?",

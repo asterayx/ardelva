@@ -11,7 +11,8 @@ import { PlanPage } from "./ui/Plan";
 import { StatsPage } from "./ui/Stats";
 import { EmbeddedSettings, SettingsPage } from "./ui/Settings";
 import { embedded } from "./lib/embed";
-import { TranslatePage } from "./ui/Translate";
+import { restoreOutbox } from "./lib/outbox";
+import { setDraftAccount } from "./lib/drafts";
 import { ConversationsPage, RunNotices } from "./ui/Conversations";
 import { watchRuns } from "./lib/runWatch";
 import { adoptLanguage, t } from "./lib/i18n";
@@ -38,6 +39,7 @@ const NotesPage = lazy(() => loadNotes().then((m) => ({ default: m.NotesPage }))
   throw e;
 }));
 
+const TranslatePage = lazy(() => import("./ui/Translate").then(m => ({ default: m.TranslatePage })));
 const TablesPage = lazy(() => import("./ui/Tables").then((m) => ({ default: m.TablesPage })));
 const TemplatesPage = lazy(() => import("./ui/KnowledgeAdmin").then((m) => ({ default: m.TemplatesPage })));
 const SkillsPage = lazy(() => import("./ui/KnowledgeAdmin").then((m) => ({ default: m.SkillsPage })));
@@ -59,14 +61,25 @@ class PageBoundary extends Component<{ children: ReactNode; label: string }, { f
 type AuthState = "checking" | "in" | "out";
 
 export function App() {
+  const signedInUser = useRef<string | null>(null);
   const [state, setState] = useState<AuthState>("checking");
   const [mode, setMode] = useState<"oidc" | "token">("oidc");
+
+  function signedIn(userId: string) {
+    auth.signedIn();
+    // 令牌过期后换账号登录，丢弃上一位用户的内存缓存。
+    if (signedInUser.current && signedInUser.current !== userId) { location.reload(); return; }
+    signedInUser.current = userId;
+    setDraftAccount(userId);
+    restoreOutbox();
+    setState("in");
+  }
 
   useEffect(() => {
     // 有 cookie 会话或旧版令牌时 /api/me 直接成功；否则看服务端支持哪种登录
     void API.health().then((h) => setMode(h.login)).catch(() => undefined);
-    API.me().then(() => { auth.signedIn(); setState("in"); }).catch(() => setState("out"));
-    const off = () => { auth.clear(); sync.stop(); setState("out"); };
+    API.me().then(me => signedIn(me.userId)).catch(() => setState("out"));
+    const off = () => { setDraftAccount(""); auth.clear(); sync.stop(); setState("out"); };
     unauthorized.addEventListener("401", off);
     return () => unauthorized.removeEventListener("401", off);
   }, []);
@@ -87,7 +100,7 @@ export function App() {
   }, [state]);
 
   if (state === "checking") return <div className="login" />;
-  if (state === "out") return <Login mode={mode} onDone={() => { auth.signedIn(); setState("in"); }} />;
+  if (state === "out") return <Login mode={mode} onDone={signedIn} />;
   // 导出 PDF：单独的 A4 排版页（不带侧栏），见 ui/PrintNote.tsx
   const print = /^\/print\/([0-9A-Fa-f-]{36})$/.exec(location.pathname);
   if (print) return <PageBoundary label={t("导出页")}><PrintNote id={print[1].toUpperCase()} /></PageBoundary>;
@@ -99,7 +112,7 @@ export function App() {
   }} />;
 }
 
-function Login({ mode, onDone }: { mode: "oidc" | "token"; onDone: () => void }) {
+function Login({ mode, onDone }: { mode: "oidc" | "token"; onDone: (userId: string) => void }) {
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [useToken, setUseToken] = useState(false);
@@ -111,8 +124,7 @@ function Login({ mode, onDone }: { mode: "oidc" | "token"; onDone: () => void })
     setError(null);
     auth.set(token.trim());
     try {
-      await API.me();
-      onDone();
+      onDone((await API.me()).userId);
     } catch (err) {
       auth.clear();
       setError(err instanceof Error ? err.message : String(err));
@@ -208,7 +220,7 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
           <Route path="/skills"><PageBoundary label={t("技能")}><SkillsPage menu={menu} /></PageBoundary></Route>
           <Route path="/chats"><ConversationsPage mode="list" menu={menu} /></Route>
           <Route path="/chat"><ConversationsPage mode="new" menu={menu} /></Route>
-          <Route path="/translate"><TranslatePage menu={menu} /></Route>
+          <Route path="/translate"><PageBoundary label={t("翻译")}><TranslatePage menu={menu} /></PageBoundary></Route>
           <Route path="/memory"><MemoryPage menu={menu} /></Route>
           <Route path="/plan"><PlanPage view="today" menu={menu} /></Route>
           <Route path="/plan/calendar"><PlanPage view="calendar" menu={menu} /></Route>

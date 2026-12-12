@@ -27,6 +27,7 @@ import { SuggestionsAPI, useSuggestions, type PendingOp } from "../../lib/sugges
 import type { OutlineItem } from "./Outline";
 import { findBlock, findHeading, headingLinkText, newBlockId, ensureBlockId, parseStructure, parseSubpath } from "../../../src/notes/structure";
 import { NotesAPI, baseName, cachedRaw, resolveLink, useNotes, type NoteMeta } from "../../lib/notes";
+import { draftSlot, type NoteDraft } from "../../lib/drafts";
 import { APIError } from "../../lib/api";
 import { errorText } from "../common";
 import { TASK_LINE, parseTaskLine, setTaskDate, todoSuggestions } from "../../../src/notes/todo";
@@ -157,6 +158,15 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
   const viewRef = useRef<EditorView | null>(null);
   const rev = useRef(0);          // 编辑器内容基于的版本
   const saved = useRef("");       // 最后一次和服务器一致的内容
+  const draft = draftSlot<NoteDraft>("note", note.id);
+  const checkpoint = useRef<number | null>(null);
+  const remember = (content: string) => {
+    if (checkpoint.current) clearTimeout(checkpoint.current);
+    checkpoint.current = null;
+    const snapshot = content === saved.current && !saving.current ? undefined : { content, baseRev: rev.current };
+    draft.write(snapshot);
+    return snapshot;
+  };
   const timer = useRef<number | null>(null);
   const saving = useRef<Promise<void> | null>(null);
   const sinceSave = useRef<ChangeSet | null>(null); // 保存请求发出后用户又做的修改
@@ -206,11 +216,12 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
 
   const save = async (opts?: { keepalive?: boolean }): Promise<void> => {
     const view = viewRef.current;
-    if (!view) return;
+    if (!view || !draft.currentAccount()) return;
     if (retry.current) { clearTimeout(retry.current); retry.current = null; }
     if (saving.current) { await saving.current; return save(opts); }
     const content = view.state.doc.toString();
-    if (content === saved.current) { cb.current.onState("saved"); return; }
+    const sent = remember(content);
+    if (!sent) { cb.current.onState("saved"); return; }
     const path = useNotes.getState().notes[note.id]?.path ?? note.path;
     cb.current.onState("saving");
     sinceSave.current = ChangeSet.empty(content.length);
@@ -218,6 +229,7 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
       try {
         const r = await NotesAPI.save({ id: note.id, path, baseRev: rev.current, content }, opts);
         rev.current = r.note.rev;
+        if (draft.read() === sent) draft.write(undefined);
         // 保存期间编辑器被关掉了（切换了笔记）：服务器的合并结果套到关掉时的最终内容上，不再碰已销毁的编辑器
         const apply = (server: string) => {
           const change = serverChange(content, server, sinceSave.current);
@@ -233,11 +245,17 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
         } else if (r.conflict) {
           saved.current = r.content ?? "";
           apply(saved.current);
-          cb.current.onState("error", tr("和别处的修改冲突：你刚才的内容已另存为「{name}」", { name: baseName(r.conflict.path) }));
+          if (viewRef.current === view) cb.current.onState("error", tr("和别处的修改冲突：你刚才的内容已另存为「{name}」", { name: baseName(r.conflict.path) }));
           return;
         } else saved.current = content;
-        cb.current.onState(view.state.doc.toString() === saved.current ? "saved" : "dirty");
+        if (viewRef.current === view) {
+          const now = view.state.doc.toString();
+          if (now !== saved.current) remember(now);
+          else draft.write(undefined);
+          cb.current.onState(now === saved.current ? "saved" : "dirty");
+        }
       } catch (e) {
+        if (viewRef.current !== view) return;
         cb.current.onState("error", tr("保存失败：{error}", { error: errorText(e) }));
         // 网络或服务器暂时的问题：过一会儿自动再试（编辑器还开着时；关掉后的保存由卸载逻辑处理）
         const status = e instanceof APIError ? e.status : 0;
@@ -258,8 +276,12 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
     setLoadError(null);
     NotesAPI.read(note.id).then(({ note: n, content }) => {
       if (disposed || !host.current) return;
-      rev.current = n.rev;
       saved.current = content ?? "";
+      const prior = draft.read();
+      const restored = prior && prior.content !== saved.current ? prior : undefined;
+      rev.current = restored?.baseRev ?? n.rev;
+      const initial = restored?.content ?? saved.current;
+      if (prior && !restored) draft.write(undefined);
       const notes = () => Object.values(useNotes.getState().notes);
       const mdPaths = () => notes().filter((x) => x.kind === "md").map((x) => x.path);
       const fileByTarget = (target: string) => {
@@ -459,6 +481,7 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
           if (u.docChanged || u.selectionSet) pushOutline(u.view);
           if (!u.docChanged) return;
           if (sinceSave.current) sinceSave.current = sinceSave.current.compose(u.changes);
+          if (!checkpoint.current) checkpoint.current = window.setTimeout(() => remember(u.view.state.doc.toString()), 200);
           cb.current.onState("dirty");
           if (timer.current) clearTimeout(timer.current);
           timer.current = window.setTimeout(() => void save(), 800);
@@ -483,7 +506,7 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
         EditorView.contentAttributes.of({ spellcheck: "false", autocapitalize: "sentences" }),
       ];
       // 起始光标放在属性（开头的 --- 块）之后，不落在属性里
-      const view: EditorView = new EditorView({ state: EditorState.create({ doc: saved.current, extensions, selection: { anchor: bodyStart(saved.current) } }), parent: host.current });
+      const view: EditorView = new EditorView({ state: EditorState.create({ doc: initial, extensions, selection: { anchor: bodyStart(initial) } }), parent: host.current });
       viewRef.current = view;
       if (suggestions.current.length) view.dispatch({ effects: setSuggestions.of(suggestions.current) });
       pushOutline(view);
@@ -571,23 +594,30 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
       if (pc !== undefined) { view.dispatch({ selection: { anchor: Math.min(Math.max(pc, bodyStart(view.state.doc.toString())), view.state.doc.length) }, scrollIntoView: true }); view.focus(); }
       // 新建的空笔记直接进入编辑
       if (!saved.current || saved.current.length < 40) view.focus();
-      cb.current.onState("saved");
+      cb.current.onState(restored ? "dirty" : "saved");
+      if (restored) timer.current = window.setTimeout(() => void save(), 800);
     }).catch((e) => setLoadError(errorText(e)));
 
     // 关页面、切到后台：有没保存的修改就立刻发出去（keepalive 让请求在页面关掉后还能发完）
     const flush = () => {
       if (timer.current) { clearTimeout(timer.current); timer.current = null; }
       const v = viewRef.current;
-      if (v && v.state.doc.toString() !== saved.current) void save({ keepalive: true });
+      if (v && (saving.current || v.state.doc.toString() !== saved.current)) {
+        remember(v.state.doc.toString());
+        void save({ keepalive: true });
+      }
     };
     const onHidden = () => { if (document.visibilityState === "hidden") flush(); };
     window.addEventListener("beforeunload", flush);
     window.addEventListener("pagehide", flush);
     document.addEventListener("visibilitychange", onHidden);
+    const online = () => { if (draft.read()) void save(); };
+    window.addEventListener("online", online);
     // 设置里改了「露出原文的方式」：重新排版
     const offPrefs = onPrefsChange(() => viewRef.current?.dispatch({ effects: refreshPreview.of(null) }));
     return () => {
       disposed = true;
+      window.removeEventListener("online", online);
       offPrefs();
       window.removeEventListener("beforeunload", flush);
       window.removeEventListener("pagehide", flush);
@@ -599,15 +629,22 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
       if (!v) return;
       // 切换笔记时把没保存的修改发出去：等正在进行的保存结束（它返回的合并结果会套到 detached 上），用它返回的版本号
       detached.current = v.state.doc.toString();
+      const leaving = remember(detached.current);
       v.destroy();
       void (async () => {
         if (saving.current) await saving.current.catch(() => undefined);
         const content = detached.current;
         detached.current = null;
-        if (content === null || content === saved.current) return;
+        if (content === null || !leaving || !draft.currentAccount()) return;
+        if (draft.enabled && draft.read() !== leaving) return;
+        const snapshot = remember(content);
+        if (!snapshot) return;
         const path = useNotes.getState().notes[note.id]?.path ?? note.path;
         const body = { id: note.id, path, baseRev: rev.current, content };
-        await NotesAPI.save(body).catch(() => NotesAPI.save(body)).catch(() => undefined);
+        try {
+          await NotesAPI.save(body);
+          if (draft.read() === snapshot) draft.write(undefined);
+        } catch { /* 草稿仍在，重新打开时从原 baseRev 合并 */ }
       })();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps

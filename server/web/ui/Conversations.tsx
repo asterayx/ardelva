@@ -5,7 +5,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "wouter";
 import { FileText, NotebookTabs, RotateCcw, Search, SquarePen, Table2, Trash2, X } from "lucide-react";
-import { API, type Attachment, type ChatMessage, type ConversationSummary } from "../lib/api";
+import { acknowledge, useOutbox } from "../lib/outbox";
+import { APIError, API, type Attachment, type ChatMessage, type ConversationSummary } from "../lib/api";
 import { useStore } from "../lib/store";
 import { sync } from "../lib/sync";
 import { useRunWatch } from "../lib/runWatch";
@@ -131,6 +132,7 @@ function ConversationList({ id, menu }: { id?: string; menu: ReactNode }) {
       (!k || `${c.title} ${c.preview ?? ""} ${c.subject?.path ?? ""}`.toLowerCase().includes(k)));
     return groupConversations(list);
   }, [conversations, q, filter]);
+  const unsent = useOutbox(s => s.items).filter(e => !e.sending && (!q || e.message.text.includes(q)));
   const running = conversations.filter((c) => runs[c.id]).length;
 
   return (
@@ -146,7 +148,10 @@ function ConversationList({ id, menu }: { id?: string; menu: ReactNode }) {
         {FILTERS.map((f) => <button key={f.key} className={filter === f.key ? "active" : ""} onClick={() => setFilter(f.key)}>{f.label}</button>)}
       </div>
       {filter === "trash" ? <TrashList q={q} activeId={id} /> : <div className="convs-list">
-        {loaded && conversations.length === 0 && <div className="notes-empty">{t("还没有对话")}</div>}
+        {filter === "all" && unsent.map(e => <Link key={e.message.id} className="conv-item" href={`/c/${e.convId}`}>
+          <div className="conv-title">{t("待发送")}</div><div className="conv-preview">{e.message.text}</div>
+        </Link>)}
+        {loaded && !unsent.length && conversations.length === 0 && <div className="notes-empty">{t("还没有对话")}</div>}
         {loaded && conversations.length > 0 && groups.length === 0 && <div className="notes-empty">{t("没有找到")}</div>}
         {groups.map((g) => (
           <section key={g.label}>
@@ -222,7 +227,9 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
   const messages = useStore((s) => (id ? s.messages[id] : undefined));
   const run = useStore((s) => (id ? s.runs[id] ?? null : null));
   const conv = useStore((s) => s.conversations.find((c) => c.id === id));
-  const [missing, setMissing] = useState(false);
+  const [loadError, setLoadError] = useState<unknown>();
+  const [attempt, setAttempt] = useState(0);
+  const unsent = useOutbox(s => s.items.some(e => e.convId === id && e.fresh));
   const [lightbox, setLightbox] = useState<string | null>(null);
   const { note, setNote, err } = useToday();
   const noteRef = useRef<NoteMeta | null>(null);
@@ -234,8 +241,13 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
     sync.openConversation = id;
     if (id) useRunWatch.getState().markRead(id);
     if (!id || useStore.getState().messages[id]) return;
-    useStore.getState().loadConversation(id).catch(() => setMissing(true));
-  }, [id]);
+    let live = true;
+    useStore.getState().loadConversation(id).then(() => {
+      const state = useStore.getState();
+      acknowledge(id, [...(state.messages[id] ?? []), ...(state.runs[id]?.queued ?? [])]);
+    }).catch(e => { if (live) setLoadError(e); });
+    return () => { live = false; };
+  }, [id, attempt]);
   // 正在看的对话跑完了不算未读
   useEffect(() => { if (id && !run) useRunWatch.getState().markRead(id); }, [id, run]);
 
@@ -271,10 +283,13 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
 
   // 手机上和 iOS 一样：对话页左上角是主菜单（全部对话在主菜单的「助理」里）
   const back = menu;
-  if (missing) {
+  if (loadError && !messages && !unsent) {
+    const missing = loadError instanceof APIError && loadError.status === 404;
     return <>
       <TopBar menu={back} title="" />
-      <div className="welcome"><div><h2>{t("对话不存在")}</h2><p>{t("它可能已经在其他设备上删除了。")}</p></div></div>
+      <div className="welcome"><div><h2>{missing ? t("对话不存在") : t("对话加载失败")}</h2>
+        <p>{missing ? t("它可能已经在其他设备上删除了。") : errorText(loadError)}</p>
+        <button className="btn" onClick={() => { setLoadError(undefined); setAttempt(x => x + 1); }}>{t("重试")}</button></div></div>
     </>;
   }
 
@@ -289,6 +304,10 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
             br: <br />,
           })
           : tx("说的每句话都会带上时间记进今天手帐的「随心聊」，{br}问题和要办的事交给助理。", { br: <br /> })}</p>}
+      <div className="notes-home-actions">
+        <Link className="btn sm" href="/notes"><FileText size={15} />{t("知识库")}</Link>
+        <Link className="btn sm" href="/plan"><NotebookTabs size={15} />{t("计划")}</Link>
+      </div>
     </div></div>
   );
 
@@ -301,7 +320,7 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
         {id && <button className="btn ghost sm" onClick={() => navigate("/chat")} title={t("新对话")}><SquarePen size={14} /><span className="hide-mobile">{t("新对话")}</span></button>}
         {id && conv && <ConversationMenu id={id} title={conv.title} />}
       </TopBar>
-      <MessageList id={id} messages={messages ?? EMPTY} run={run} loading={!!id && !messages} onImage={setLightbox} empty={id ? undefined : empty} />
+      <MessageList id={id} messages={messages ?? EMPTY} run={run} loading={!!id && !messages && !unsent} onImage={setLightbox} empty={id ? undefined : empty} />
       <Composer key={id ?? "new"} running={!!run} onSend={send} onStop={() => id && API.cancel(id)} placeholder={t("问点什么，或者记一笔…")} />
       {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
     </>

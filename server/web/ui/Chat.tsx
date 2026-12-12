@@ -22,7 +22,7 @@ import { ClipContext } from "../lib/clipContext";
 import { clipFile, clipLabel } from "../lib/clip";
 import { AuthImage, Lightbox, Modal, TopBar, errorText, formatSize, useConfirm } from "./common";
 import { t } from "../lib/i18n";
-import { sendAcked, sendFailed, sendStarted } from "../lib/timing";
+import { deliver, failedMessage, useOutbox } from "../lib/outbox";
 import symbol from "../symbol.svg";
 
 const EMPTY: ChatMessage[] = [];
@@ -88,13 +88,9 @@ export async function sendChat(o: {
         }
       }
     }
-    sendStarted(convId);
-    const r = await API.send(convId, msg).catch((e) => { sendFailed(convId); throw e; });
-    sendAcked(convId, !!r.queued);
+    await deliver({ convId, message: msg, fresh: shown === "new" });
   } catch (e) {
-    useStore.getState().upsertMessage(convId, {
-      ...msg, id: newID(), role: "assistant", text: t("发送失败：{error}", { error: errorText(e) }), isError: true, attachments: null, createdAt: Date.now(),
-    });
+    failedMessage({ convId, message: msg, fresh: shown === "new" }, e);
   }
   return convId;
 }
@@ -157,6 +153,7 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   /// 回答下面加「插入到笔记」（Agent 侧栏用）
   onInsert?: (text: string) => void;
 }) {
+  const outbox = useOutbox(s => s.items);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
 
@@ -213,6 +210,13 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
           <div key={q.id} className="msg-user">
             <div className="bubble" style={{ opacity: 0.7 }}>{q.text}</div>
             <div className="msg-label">{t("等助理这一步做完后插入")}</div>
+          </div>
+        ))}
+        {outbox.filter(e => e.convId === id && !e.sending).map(e => (
+          <div key={e.message.id + "-retry"} className="send-error" role="alert">
+            {!messages.some(m => m.id === e.message.id) && <p>{e.message.text || e.message.attachments?.map(a => a.filename).join(", ")}</p>}
+            <span>{e.error ? t("发送失败：{error}", { error: e.error }) : t("消息尚未确认")}</span>
+            <button className="btn sm" onClick={() => void deliver(e)}>{t("重新发送")}</button>
           </div>
         ))}
         {id && run && <RunFooter convId={id} run={run} />}

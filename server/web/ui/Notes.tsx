@@ -31,6 +31,7 @@ import { MeetingsAPI, meetingOfNote, useMeetings } from "../lib/meetings";
 import { useStore } from "../lib/store";
 import { useSuggestions } from "../lib/suggestions";
 import { HomeTree, RowMenu, revealFolder, treeActions } from "./notes/Tree";
+import { RecentDocuments } from "./notes/RecentDocuments";
 import { KnowledgeShortcuts } from "./notes/KnowledgeShortcuts";
 import { inFolder, useSpecialFolders } from "./notes/special";
 import { NoteIcon, registerIconEditor } from "./notes/NoteIcon";
@@ -141,6 +142,13 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const [outlinePop, setOutlinePop] = useState(false);
   const [palette, setPalette] = useState<null | "switch" | "command">(null);
   // 首页：文件 / 标签（和 iOS 一样记住上次选的）
+  const [compact, setCompact] = useState(() => matchMedia("(max-width: 820px)").matches);
+  useEffect(() => {
+    const media = matchMedia("(max-width: 820px)");
+    const change = () => setCompact(media.matches);
+    media.addEventListener("change", change);
+    return () => media.removeEventListener("change", change);
+  }, []);
   const [homeTab, setHomeTab] = useState<"files" | "tags">(() => localStorage.getItem("ardelva.notes.homeTab") === "tags" ? "tags" : "files");
   const pickHomeTab = (v: "files" | "tags") => { setHomeTab(v); localStorage.setItem("ardelva.notes.homeTab", v); };
   const searchBox = useRef<HTMLInputElement>(null);
@@ -509,12 +517,13 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
         </div>
       ) : (
         <>
-          <KnowledgeShortcuts />
+          {compact && <KnowledgeShortcuts />}
           <div className="segmented notes-home-tabs" role="tablist">
-            <button role="tab" aria-selected={homeTab === "files"} className={homeTab === "files" ? "on" : ""} onClick={() => pickHomeTab("files")}>{t("文件")}</button>
+            <button role="tab" aria-selected={homeTab === "files"} className={homeTab === "files" ? "on" : ""} onClick={() => pickHomeTab("files")}>{compact ? t("文件") : t("最近编辑")}</button>
             <button role="tab" aria-selected={homeTab === "tags"} className={homeTab === "tags" ? "on" : ""} onClick={() => pickHomeTab("tags")}>{t("标签")}</button>
           </div>
-          {homeTab === "tags" ? <TagsPanel notes={notes} active={tag} onTag={setTag} onOpen={open} activeId={id} /> : <HomeTree />}
+          {homeTab === "tags" ? <TagsPanel notes={notes} active={tag} onTag={setTag} onOpen={open} activeId={id} />
+            : compact ? <HomeTree /> : <RecentDocuments notes={notes} open={open} create={() => setNewPage({ name: "", dir: "" })} />}
         </>
       )}
     </div></div>
@@ -556,14 +565,15 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           </TopBar>
           <RecordingPill />
           {error && <div className="notes-error">{error}<button className="icon-btn sm" onClick={() => setError(null)}><X size={14} /></button></div>}
-          {saveState.s === "error" && saveState.msg && <div className="notes-error">{saveState.msg}</div>}
+          {saveState.s === "error" && saveState.msg && <div className="notes-error" role="alert">{saveState.msg}
+            <button className="btn sm" onClick={() => void editor.current?.saveNow()}>{t("重试")}</button></div>}
           {note && note.kind === "md" ? (
             <>
               {/* 听写只在不是会议的笔记上有（会议笔记用上面的录音条，录音转写进转写稿） */}
-              {!reading && <FormatBar key={note.id} get={() => editor.current} onAI={() => openAgent()} onAttach={() => pickFile((f) => editor.current?.upload([f]))}
+              {!reading && <FormatBar key={`format-${note.id}`} get={() => editor.current} onAI={() => openAgent()} onAttach={() => pickFile((f) => editor.current?.upload([f]))}
                 onError={setError} dictate={!isMeetingPage && !meetingOfNote(meetings, note.id)} />}
               <ConflictBar note={note} editor={() => editor.current} />
-              <MeetingBar key={note.id} note={note} editor={() => editor.current} onError={setError} meetingPage={isMeetingPage} />
+              <MeetingBar key={`meeting-${note.id}`} note={note} editor={() => editor.current} onError={setError} meetingPage={isMeetingPage} />
               <div className="notes-body">
               <div className="notes-scroll">
                 <div className="notes-page">
