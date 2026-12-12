@@ -152,6 +152,24 @@ targets:
         ITSAppUsesNonExemptEncryption: false
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
+        # Markdown 文件可以用 Ardelva 打开（「文件」里长按 → 打开方式；Mac 上「显示简介 → 打开方式 → 全部更改」设成默认）：
+        # 打开时导入笔记库，见 ArdelvaApp.openMarkdownFile
+        CFBundleDocumentTypes:
+          - CFBundleTypeName: Markdown
+            CFBundleTypeRole: Viewer
+            LSHandlerRank: Default
+            LSItemContentTypes:
+              - net.daringfireball.markdown
+        UTImportedTypeDeclarations:
+          - UTTypeIdentifier: net.daringfireball.markdown
+            UTTypeDescription: Markdown
+            UTTypeConformsTo:
+              - public.plain-text
+            UTTypeTagSpecification:
+              public.filename-extension:
+                - md
+                - markdown
+                - mdown
         CFBundleURLTypes:
           - CFBundleURLName: com.ardelva.app
             CFBundleURLSchemes:

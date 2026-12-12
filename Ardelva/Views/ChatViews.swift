@@ -147,7 +147,7 @@ struct ChatView: View {
                 .environment(tts)
                 .environment(notes)
         }
-        .photosPicker(isPresented: $showPhotoPicker, selection: $photoItems, maxSelectionCount: 5, matching: .images)
+        .photosPicker(isPresented: $showPhotoPicker, selection: $photoItems, maxSelectionCount: 12, matching: .images)
         .onChange(of: photoItems) { loadPhotos() }
         .fileImporter(isPresented: $showFileImporter,
                       allowedContentTypes: [.pdf, .image, .text, .json, .commaSeparatedText, .sourceCode,
@@ -625,6 +625,46 @@ struct AttachmentThumb: View {
     }
 }
 
+/// 从右往左对齐、放不下就换行的一排（用户消息里的附件）
+struct TrailingFlow: Layout {
+    var spacing: CGFloat = 6
+
+    private func rows(_ subviews: Subviews, width: CGFloat) -> [(items: [(Int, CGSize)], width: CGFloat, height: CGFloat)] {
+        var rows: [(items: [(Int, CGSize)], width: CGFloat, height: CGFloat)] = []
+        for (i, v) in subviews.enumerated() {
+            let s = v.sizeThatFits(.unspecified)
+            if var last = rows.last, last.width + spacing + s.width <= width {
+                last.items.append((i, s))
+                last.width += spacing + s.width
+                last.height = max(last.height, s.height)
+                rows[rows.count - 1] = last
+            } else {
+                rows.append(([(i, s)], s.width, s.height))
+            }
+        }
+        return rows
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let width = proposal.width ?? .infinity
+        let r = rows(subviews, width: width)
+        let height = r.reduce(0) { $0 + $1.height } + spacing * CGFloat(max(0, r.count - 1))
+        return CGSize(width: width.isFinite ? width : (r.map { $0.width }.max() ?? 0), height: height)
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        var y = bounds.minY
+        for row in rows(subviews, width: bounds.width) {
+            var x = bounds.maxX - row.width
+            for (i, s) in row.items {
+                subviews[i].place(at: CGPoint(x: x, y: y), proposal: ProposedViewSize(s))
+                x += s.width + spacing
+            }
+            y += row.height + spacing
+        }
+    }
+}
+
 // MARK: - 单条消息
 
 struct NoteDraft: Identifiable {
@@ -673,10 +713,11 @@ struct MessageRow: View {
                     .foregroundStyle(Theme.tertiaryInk)
             }
             if let atts = message.attachments, !atts.isEmpty {
-                HStack(spacing: 6) {
-                    Spacer(minLength: 48)
+                // 多个附件放不下一行时换行（靠右）；之前排成一行，照片一多就比屏幕宽，整页跟着变宽、右边被切掉
+                TrailingFlow(spacing: 6) {
                     ForEach(atts) { AttachmentThumb(attachment: $0, size: atts.count == 1 ? 168 : 92) }
                 }
+                .padding(.leading, 48)
             }
             if !message.text.isEmpty {
                 HStack {

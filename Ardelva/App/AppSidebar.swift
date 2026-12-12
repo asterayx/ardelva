@@ -1671,8 +1671,9 @@ private struct PhoneTabBar: View {
 extension View {
     /// 列表的搜索框。手机上自己画一个浮在底部四个图标上面（同 Claude 手机版输入框的位置）：
     /// 系统的搜索框在 iOS 26 上浮在屏幕最底下，会被四个图标压住。iPad 照系统的
-    func phoneSearchable(text: Binding<String>, prompt: LocalizedStringKey) -> some View {
-        modifier(PhoneSearchable(text: text, prompt: prompt))
+    /// active：这一页是不是导航栈最上面的一页（知道的话传进来；推进下一页后搜索框一定收起，不只靠 onDisappear）
+    func phoneSearchable(text: Binding<String>, prompt: LocalizedStringKey, active: Bool = true) -> some View {
+        modifier(PhoneSearchable(text: text, prompt: prompt, active: active))
     }
 }
 
@@ -1690,8 +1691,10 @@ final class PhoneSearchHost {
 private struct PhoneSearchable: ViewModifier {
     @Binding var text: String
     let prompt: LocalizedStringKey
+    var active = true
     @Environment(PhoneSearchHost.self) private var host: PhoneSearchHost?
     @State private var id = UUID()
+    @State private var visible = false
 
     func body(content: Content) -> some View {
         if UIDevice.current.userInterfaceIdiom != .phone {
@@ -1699,12 +1702,26 @@ private struct PhoneSearchable: ViewModifier {
         } else if let host {
             // 推进下一页（打开一篇笔记、一个对话）时这一页消失，搜索框跟着收起；退回来时再登记。
             // 退回来时这一页的 onAppear 可能比上一页的 onDisappear 先到，所以只撤掉自己登记的那个
+            // 只靠 onAppear / onDisappear 不够：从对话列表点进一个对话后，列表的 onDisappear 有时不来（或者 onAppear 又来一次），
+            // 搜索框留在对话页底部、把输入框盖住。知道自己是不是最上面一页的列表（active）按它为准
             content
-                .onAppear { host.entry = .init(id: id, text: $text, prompt: prompt) }
-                .onDisappear { if host.entry?.id == id { host.entry = nil } }
+                .onAppear { visible = true; sync(host) }
+                .onDisappear { visible = false; sync(host) }
+                .onChange(of: active) { sync(host) }
         } else {
             // 不在 PhoneMenuRoot 里（没有底部四个图标）：直接放在页面底部
             content.safeAreaInset(edge: .bottom, spacing: 0) { PhoneSearchField(text: $text, prompt: prompt) }
+        }
+    }
+}
+
+extension PhoneSearchable {
+    /// 这一页露在外面（出现了、而且是最上面一页）就登记搜索框，否则撤掉自己登记的那个
+    fileprivate func sync(_ host: PhoneSearchHost) {
+        if visible && active {
+            if host.entry?.id != id { host.entry = .init(id: id, text: $text, prompt: prompt) }
+        } else if host.entry?.id == id {
+            host.entry = nil
         }
     }
 }
