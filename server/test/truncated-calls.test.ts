@@ -19,7 +19,8 @@ test("被截断的 create_file：不执行，告诉模型分段写", () => {
 
 test("其他工具给一般的办法；不是截断时不处理", () => {
   const r = truncatedResults({ stopReason: "max_tokens", toolCalls: [{ ...cut, name: "note_create" }] });
-  assert.match(r.c1.text, /分成几次较短的调用/);
+  assert.match(r.c1.text, /note_append 依次追加/);
+  assert.match(truncatedResults({ stopReason: "length", toolCalls: [{ ...cut, name: "http_request" }] }).c1.text, /分成几次较短的调用/);
   assert.deepEqual(truncatedResults({ stopReason: "tool_use", toolCalls: [cut] }), {});
   assert.deepEqual(truncatedResults({ stopReason: "max_tokens", toolCalls: [whole] }), {});
 });

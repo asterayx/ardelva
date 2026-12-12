@@ -34,6 +34,7 @@ function dictArray(v: unknown): Record<string, unknown>[] | undefined {
 export const createFileTool: AgentToolDef = {
   name: "create_file",
   description: `生成文件给用户：Word (docx)、Excel (xlsx)、PowerPoint (pptx)、PDF、Markdown、HTML、CSV、TXT、JSON。文件会以文件卡片的形式显示在对话中，用户可以预览、分享或保存。
+- 生成的是对话里的附件，不进笔记库。用户只说要 Markdown、文字稿、文档而没有说要附件或下载时，有 note_create 就用 note_create 存成笔记，不要用这个工具生成 md / txt。
 - docx / pdf / html / md：content 写完整的 Markdown（标题、列表、表格、粗体、链接都会转换）。
 - xlsx：用 sheets 给出每个工作表的行（第一行是表头；以 = 开头的文本是公式，如 =SUM(B2:B10)）；也可以在 content 里写 Markdown 表格。
 - pptx：用 slides 给出每页的标题和要点（第一页只有标题和副标题时作为封面）；也可以在 content 里用 ## 分页。
