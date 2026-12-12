@@ -395,12 +395,13 @@ test("模板：每种类型一个；新加的默认模板补放一次；过时�
 test("待办：汇总、勾选（重复）、改日期、工具、日历订阅", async () => {
   const { s } = service({ objectId: () => "a".repeat(64) });
   const today = (s as any).today() as string;
-  const n = await s.saveMd({ path: "工作.md", baseRev: 0, content: "# 工作\n\n- [ ] 周报 🔁 every week 📅 2026-01-02\n- [ ] 报价 📅 2999-01-01\n- [x] 完成的\n" }, "Mac");
+  const n = await s.saveMd({ path: "工作.md", baseRev: 0, content: "# 工作\n\n- [ ] 周报 🔁 every week 📅 2026-01-02\n- [ ] 报价 📅 2999-01-01\n- [x] 完成的\n- [ ]\n- [ ]   \n- [ ] \n" }, "Mac");
   await s.saveMd({ path: "模板/待办.md", baseRev: 0, content: "- [ ] 模板里的不算 📅 2026-01-01" }, "Mac");
   const res = await s.handleHTTP(new Request("https://x.test/api/notes/tasks"), ["notes", "tasks"], new URL("https://x.test/api/notes/tasks"), "web");
   const list = await res.json() as { today: string; tasks: { text: string; line: number; raw: string }[] };
   assert.equal(list.today, today);
   assert.deepEqual(list.tasks.map((t) => t.text), ["周报", "报价"]);
+  assert.ok(!s.allTasks().some((t) => t.text === ""), "只有方括号、没写内容的不进汇总");
 
   // 勾选重复的：上面多出下一次，原来那条完成
   const r = await s.toggleTaskIn({ id: n.note.id, line: 2, raw: list.tasks[0].raw }, "web");

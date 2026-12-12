@@ -23,7 +23,7 @@ import { localName, type FolderKind, type NoteLang } from "./lang";
 import type { PropValue } from "./properties";
 import { extractSubpath, headingRename, parseSubpath, rewriteHeadingLinks } from "./structure";
 import type { NoteKind, NoteMeta, SaveResult, TrashEntry } from "./types";
-import { GROUP_LABEL, GROUP_ORDER, DUE_SYSTEM, compareTasks, dateFromWord, dueInText, dueUserMessage, looksTimed, parseDueReply, parseTaskLine, parseTasks, runTaskQuery, setTaskDateInNote, taskGroup, todoCalendar, toggleTask, type DateField, type NoteTask } from "./todo";
+import { GROUP_LABEL, GROUP_ORDER, DUE_SYSTEM, compareTasks, dateFromWord, dueInText, dueUserMessage, looksTimed, parseDueReply, parseTaskLine, listedTasks, runTaskQuery, setTaskDateInNote, taskGroup, todoCalendar, toggleTask, type DateField, type NoteTask } from "./todo";
 import { DEFAULT_TEMPLATES, DEFAULT_TEMPLATES_EN, OBSOLETE_TEMPLATES, dailyPath, defaultTemplates, noteSettings, nowParts, renderTemplate, templatePath, type NoteSettings } from "./template";
 import { ImportError, MAX_IMPORT_BYTES, importDocuments, type ImportResult } from "./importer";
 export type { NoteKind, NoteMeta, SaveResult, TrashEntry, TrashItem } from "./types";
@@ -668,14 +668,14 @@ export class NotesService {
 
   // MARK: 待办
 
-  /// 所有笔记里的待办（模板文件夹里的不算）
+  /// 所有笔记里的待办（模板文件夹里的不算，没写内容的空条目不算）
   allTasks(): NoteTaskItem[] {
     const tf = normalizePath(this.noteSettings().templateFolder);
     const out: NoteTaskItem[] = [];
     for (const r of this.live()) {
       if (r.kind !== "md" || !r.content || !r.content.includes("[")) continue;
       if (tf && pathKey(r.path).startsWith(pathKey(tf) + "/")) continue;
-      for (const t of parseTasks(r.content)) out.push({ ...t, noteId: r.id, path: r.path, rev: r.rev });
+      for (const t of listedTasks(r.content)) out.push({ ...t, noteId: r.id, path: r.path, rev: r.rev });
     }
     return out;
   }

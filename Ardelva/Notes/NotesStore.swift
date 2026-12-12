@@ -476,14 +476,14 @@ final class NotesStore {
 
     @ObservationIgnored private var taskCache: [String: (Date, [NoteTodo.Task])] = [:]
 
-    /// 全部笔记里的待办（模板文件夹除外），按修改时间缓存
+    /// 全部笔记里的待办（模板文件夹除外，没写内容的空条目不算），按修改时间缓存
     func allTasks(excluding templateFolder: String) -> [NoteTodo.Task] {
         let prefix = NotePaths.key(templateFolder) + "/"
         var out: [NoteTodo.Task] = []
         for it in items where it.isMarkdown && !NotePaths.key(it.path).hasPrefix(prefix) {
             let list: [NoteTodo.Task]
             if let c = taskCache[it.path], c.0 == it.modified { list = c.1 } else {
-                list = NoteTodo.parse(read(it.path)).map { var t = $0; t.path = it.path; return t }
+                list = NoteTodo.listed(read(it.path)).map { var t = $0; t.path = it.path; return t }
                 taskCache[it.path] = (it.modified, list)
             }
             out += list
