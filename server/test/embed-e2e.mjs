@@ -216,6 +216,9 @@ await test("编辑器：听写（App 录音交给网页，网页切句、识别�
   await e.wait("mic", (m) => m.on === true, { from });
   await e.wait("dictating", (m) => m.on === true, { from });
   await e.call("micStarted");
+  // 先试实时识别（App 转发 WebSocket）：这里 App 说连不上，改用整段识别
+  const open = await e.wait("speechOpen", () => true, { from });
+  await e.call("speechSocket", open.id, "close");
   // 1.5 秒「说话」（440 Hz）+ 1 秒安静，每 0.1 秒一块 16 kHz PCM16，和原生一样用 base64
   const chunk = (loud, k) => {
     const pcm = new Int16Array(1600);
@@ -243,6 +246,43 @@ await test("编辑器：听写（App 录音交给网页，网页切句、识别�
   await e.call("micError", "没有麦克风权限");
   await e.wait("dictating", (m) => m.on === false, { from: failAt });
   await e.page.getByText("没有麦克风权限").waitFor();
+  assert.deepEqual(e.errors, []);
+  await e.close();
+});
+
+await test("编辑器：听写的实时识别由 App 转发（网页连不了服务器）", async () => {
+  const v = vault({ "a.md": "开头。结尾\n" });
+  const api = (method, path, body, base64) => {
+    if (method === "POST" && path === "/speech/transcribe") return { body: { text: "灰字" } };
+    return v.api(method, path, body, base64);
+  };
+  const e = await openEmbed(browser, server.origin, "editor", { api });
+  await e.call("open", { note: noteMeta("a.md"), notes: v.metas() });
+  await e.wait("loaded");
+  await e.page.waitForSelector(".cm-content");
+  await e.call("cmd", "cursor", 3);
+  const from = e.messages.length;
+  await e.call("tool", "dictate");
+  await e.wait("mic", (m) => m.on === true, { from });
+  await e.call("micStarted");
+  const open = await e.wait("speechOpen", () => true, { from });
+  await e.call("speechSocket", open.id, "open");
+  await e.call("speechSocket", open.id, "message", JSON.stringify({ type: "ready" }));
+  const pcm = Buffer.from(new Int16Array(1600).map((_, i) => Math.round(10000 * Math.sin(i / 3))).buffer).toString("base64");
+  for (let k = 0; k < 5; k++) await e.call("pcm", pcm);
+  // 声音原样（PCM16）交给 App 发出去
+  const sent = await e.wait("speechSend", (m) => m.id === open.id && m.b64, { from });
+  assert.equal(Buffer.from(sent.b64, "base64").length, 3200);
+  await e.call("speechSocket", open.id, "message", JSON.stringify({ type: "delta", text: "实时" }));
+  await waitFor(async () => /开头。实时结尾/.test(await e.call("cmd", "text")), "实时识别的文字没有插到光标处");
+  // 结束：发 end，服务器给 done 后收起
+  const stopAt = e.messages.length;
+  await e.call("tool", "dictate");
+  await e.wait("speechSend", (m) => m.id === open.id && m.text === JSON.stringify({ type: "end" }), { from: stopAt });
+  await e.call("speechSocket", open.id, "message", JSON.stringify({ type: "delta", text: "文字" }));
+  await e.call("speechSocket", open.id, "message", JSON.stringify({ type: "done", text: "实时文字" }));
+  await e.wait("dictating", (m) => m.on === false, { from: stopAt });
+  assert.match(await e.call("cmd", "text"), /开头。实时文字结尾/);
   assert.deepEqual(e.errors, []);
   await e.close();
 });

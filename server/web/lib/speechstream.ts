@@ -12,6 +12,8 @@ export function streamWorthTrying(): boolean {
 }
 
 export function markStreamUnavailable() { unavailableUntil = Date.now() + UNAVAILABLE_TTL; }
+/// 最近试过、识别服务没有实时接口（App 里经 App 转发时也看这个）
+export function streamRecentlyUnavailable(): boolean { return Date.now() < unavailableUntil; }
 
 /// 抽样到 16 kHz（每个输出样本取对应输入的平均值），转成 16 位整数
 export class Downsampler {
@@ -84,7 +86,20 @@ export type StreamEvent =
   | { type: "error"; message: string }
   | { type: "unavailable"; reason: string };
 
-export function openSpeechStream(onEvent: (e: StreamEvent) => void, onClose: () => void): WebSocket {
+/// 实时识别的连接：浏览器里就是 WebSocket；App 里网页连不了服务器，由 App 转发（server/web/embed/editor.tsx）。
+/// readyState 和 WebSocket 一样：0 连接中、1 已连上、2/3 关了。onmessage / onclose 置空后不再回调
+export interface SpeechSocket {
+  readonly readyState: number;
+  send(data: ArrayBuffer | string): void;
+  close(): void;
+  onopen: ((ev?: any) => unknown) | null;
+  onmessage: ((ev: any) => unknown) | null;
+  onclose: ((ev?: any) => unknown) | null;
+}
+
+export type OpenSpeechStream = (onEvent: (e: StreamEvent) => void, onClose: () => void) => SpeechSocket;
+
+export function openSpeechStream(onEvent: (e: StreamEvent) => void, onClose: () => void): SpeechSocket {
   const proto = location.protocol === "https:" ? "wss" : "ws";
   const token = auth.token ? `?token=${encodeURIComponent(auth.token)}` : "";
   const ws = new WebSocket(`${proto}://${location.host}/api/speech/stream${token}`);

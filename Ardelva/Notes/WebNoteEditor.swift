@@ -123,6 +123,7 @@ struct WebNoteEditor: UIViewRepresentable {
         // 离开时把还没保存的修改存下来（等网页存完再放回池里给下一篇用）
         // 听写：离开这篇就停（还没插进去的不要了）
         if DictationMic.shared.running { DictationMic.shared.stop() }
+        coordinator.speech.closeAll()
         coordinator.page.call("dictationCancel")
         coordinator.page.callAsync("return await window.ardelva.saveNow()") { [coordinator] in
             coordinator.page.onMessage = nil
@@ -138,6 +139,8 @@ struct WebNoteEditor: UIViewRepresentable {
         var parent: WebNoteEditor
         /// 从池里拿一个已经加载好的编辑器网页：换一篇笔记时不用等网页加载（几百毫秒的空白、文字再跳出来）
         let page = EditorPool.take()
+        /// 听写的实时识别连接（App 转发）
+        let speech = SpeechSocketRelay()
         var opened: String?
         var lookKey = ""
         var notesSig = 0
@@ -288,6 +291,17 @@ struct WebNoteEditor: UIViewRepresentable {
                 parent.onOpenWeb(body["html"] as? String ?? "", body["title"] as? String ?? "")
             case "copy":
                 UIPasteboard.general.string = body["text"] as? String
+            case "speechOpen":
+                // 听写的实时识别：App 转发 WebSocket（网页连不了服务器）
+                guard let id = body["id"] as? Int else { return }
+                speech.onEvent = { [page] id, type, data in page.call("speechSocket", id, type, data.map { $0 as Any } ?? NSNull()) }
+                speech.open(id)
+            case "speechSend":
+                guard let id = body["id"] as? Int else { return }
+                speech.send(id, text: body["text"] as? String, base64: body["b64"] as? String)
+            case "speechClose":
+                guard let id = body["id"] as? Int else { return }
+                speech.close(id)
             case "mic":
                 // 听写：网页要开 / 关麦克风（PCM 一块块交回网页）
                 if body["on"] as? Bool == true {
