@@ -10,9 +10,11 @@ body.embed-editor .note-editor .cm-editor:not(.cm-focused) .cm-cursor { display:
 .embed-query .md { font-size: 0.94em; }
 :root { -webkit-touch-callout: default; }
 /* Mac：顶上的编辑栏（网页同款），随页面滚动时贴在顶上 */
-.embed-format-bar { position: sticky; top: 0; z-index: 20; margin: 0 -18px; background: var(--bg); }
-.embed-format-bar .format-bar { justify-content: flex-start; }
+.embed-format-bar { position: sticky; top: 0; z-index: 20; margin: 0 -18px; padding: 0 18px; background: var(--bg); border-bottom: 1px solid var(--hairline); }
+.embed-format-bar .format-bar { justify-content: flex-start; max-width: 704px; margin: 0 auto; padding-left: 0; padding-right: 0; }
 /* 窗口窄时网页把编辑栏挪到底部、菜单往上弹；这里始终在顶上 */
-.embed-format-bar .format-bar { border-top: 0; border-bottom: 1px solid var(--hairline); padding-bottom: 4px; }
+.embed-format-bar .format-bar { border-top: 0; border-bottom: 0; padding-bottom: 4px; }
 .embed-format-bar .format-bar .fb-menu { top: calc(100% + 4px); bottom: auto; }
 .embed-format-bar .format-bar .fb-menu-item kbd { display: inline; }
+/* 宽屏（Mac、iPad 横屏）正文不铺满：和网页的笔记页同宽（.notes-page 760 减去左右 28 的留白），两边自然留白，一行不至于太长 */
+body.embed-editor .note-editor { max-width: 704px; margin: 0 auto; }
