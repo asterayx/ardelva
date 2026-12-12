@@ -328,22 +328,38 @@ enum NotePages {
 
     // MARK: 摘要
 
+    /// 摘要只看开头这么多字（UTF-16 长度，和服务器 EXCERPT_SCAN 一样）：很长的笔记全文跑一遍正则太慢
+    static let excerptScan = 20_000
+    private static func rx(_ p: String, _ o: NSRegularExpression.Options = []) -> NSRegularExpression {
+        try! NSRegularExpression(pattern: p, options: o)
+    }
+    /// 摘要用的正则只编译一次（列子页面时每篇笔记都要算）
+    private static let excerptRules: [(NSRegularExpression, String)] = [
+        (rx("!\\[\\[[^\\]]*\\]\\]"), " "),
+        (rx("\\[\\[([^\\]|]*\\|)?([^\\]]*)\\]\\]"), "$2"),
+        (rx("\\[([^\\]]*)\\]\\([^)]*\\)"), "$1"),
+        (rx("^\\s{0,3}(?:(?:#{1,6}|>)\\s*|(?:[-*+](?: \\[.\\])?|\\d+\\.)\\s+)", .anchorsMatchLines), ""),
+        (rx("(\\*\\*|__|~~|==|`)"), ""),
+        (rx("%%[\\s\\S]*?%%"), ""),
+        (rx("\\s+"), " "),
+    ]
+    private static let excerptFence = rx("```[\\s\\S]*?(```|$)")
+    private static let excerptTitle = rx("^\\s*#\\s+.*$", .anchorsMatchLines)
+
     static func excerpt(_ md: String, _ n: Int = 140) -> String {
         var body = md
         if let (_, end) = NoteProperties.split(md) { body = (md as NSString).substring(from: end) }
-        func rep(_ p: String, _ t: String, _ o: NSRegularExpression.Options = []) {
-            guard let r = try? NSRegularExpression(pattern: p, options: o) else { return }
+        let ns = body as NSString
+        if ns.length > excerptScan { body = ns.substring(to: excerptScan) }
+        func rep(_ r: NSRegularExpression, _ t: String) {
             body = r.stringByReplacingMatches(in: body, range: NSRange(location: 0, length: (body as NSString).length), withTemplate: t)
         }
-        rep("```[\\s\\S]*?(```|$)", " ")
-        if let r = body.range(of: "(?m)^\\s*#\\s+.*$", options: .regularExpression) { body.replaceSubrange(r, with: "") }
-        rep("!\\[\\[[^\\]]*\\]\\]", " ")
-        rep("\\[\\[([^\\]|]*\\|)?([^\\]]*)\\]\\]", "$2")
-        rep("\\[([^\\]]*)\\]\\([^)]*\\)", "$1")
-        rep("^\\s{0,3}(?:(?:#{1,6}|>)\\s*|(?:[-*+](?: \\[.\\])?|\\d+\\.)\\s+)", "", .anchorsMatchLines)
-        rep("(\\*\\*|__|~~|==|`)", "")
-        rep("%%[\\s\\S]*?%%", "")
-        rep("\\s+", " ")
+        rep(excerptFence, " ")
+        // 只去掉第一个一级标题
+        if let m = excerptTitle.firstMatch(in: body, range: NSRange(location: 0, length: (body as NSString).length)) {
+            body = (body as NSString).replacingCharacters(in: m.range, with: "")
+        }
+        for (r, t) in excerptRules { rep(r, t) }
         let t = body.trimmingCharacters(in: .whitespaces)
         return t.count > n ? String(t.prefix(n)) + "…" : t
     }

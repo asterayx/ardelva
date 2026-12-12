@@ -102,6 +102,14 @@ final class DictationMic {
 final class SpeechSocketRelay {
     /// id → 连接（一般同时只有一个）
     private var tasks: [Int: URLSessionWebSocketTask] = [:]
+    #if DEBUG
+    /// 开始连接的时间（日志里看实时识别多久答应、多久出第一批字）
+    private var openedAt: [Int: Date] = [:]
+    private func since(_ id: Int) -> String {
+        guard let t = openedAt[id] else { return "" }
+        return String(format: "%.1f 秒 ", Date().timeIntervalSince(t))
+    }
+    #endif
     /// 通知网页：(id, open / message / close, 文字)
     var onEvent: ((Int, String, String?) -> Void)?
 
@@ -112,6 +120,9 @@ final class SpeechSocketRelay {
         }
         let task = URLSession.shared.webSocketTask(with: req)
         tasks[id] = task
+        #if DEBUG
+        openedAt[id] = Date()
+        #endif
         task.resume()
         // 连上之前发的会排队，所以直接当作已连上；连不上时 receive 失败，网页收到 close 后改用整段识别
         onEvent?(id, "open", nil)
@@ -125,7 +136,7 @@ final class SpeechSocketRelay {
                 switch result {
                 case .success(.string(let text)):
                     #if DEBUG
-                    print("[Ardelva 实时识别] 收到 \(text.prefix(120))")
+                    print("[Ardelva 实时识别] \(self.since(id))收到 \(text.prefix(120))")
                     #endif
                     self.onEvent?(id, "message", text)
                     self.receive(id, task)
@@ -133,7 +144,7 @@ final class SpeechSocketRelay {
                     self.receive(id, task)
                 case .failure(let error):
                     #if DEBUG
-                    print("[Ardelva 实时识别] 连接断了：\(error.localizedDescription)")
+                    print("[Ardelva 实时识别] \(self.since(id))连接断了：\(error.localizedDescription)")
                     #endif
                     self.tasks[id] = nil
                     self.onEvent?(id, "close", nil)

@@ -7,6 +7,7 @@ export const notes: Record<string, string> = {
   "听写中 {time}…": "Dictating {time}…",
   "正在整理…": "Tidying up…",
   "听写没有整理：{error}": "Dictation wasn't tidied up: {error}",
+  "识别服务出错，最后一段用了灰字：{error}": "Speech recognition failed, so the live preview was kept for the last part: {error}",
   "{error}。听写需要服务器端的识别服务，请在 设置 > 外部服务 > 语音识别 里选一个": "{error}. Dictation needs a server-side speech recognition service. Choose one in Settings > Services > Speech recognition.",
   "实时识别出错：{error}": "Real-time recognition failed: {error}",
   "识别服务断开了": "The speech recognition service disconnected",

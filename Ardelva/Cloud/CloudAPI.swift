@@ -86,7 +86,7 @@ struct CloudAPI: Sendable {
 
     /// 发出请求，返回响应体；非 2xx 时解析 {"error": "..."} 抛出
     func raw(_ method: String, _ path: String, body: Data? = nil, contentType: String = "application/json",
-             timeout: TimeInterval = 60) async throws -> Data {
+             timeout: TimeInterval = 60, delegate: URLSessionTaskDelegate? = nil) async throws -> Data {
         guard !base.isEmpty, !token.isEmpty else { throw CloudError.notConfigured }
         var req = URLRequest(url: try url(path))
         req.httpMethod = method
@@ -96,7 +96,7 @@ struct CloudAPI: Sendable {
             req.httpBody = body
             req.setValue(contentType, forHTTPHeaderField: "Content-Type")
         }
-        let (data, resp) = try await URLSession.shared.data(for: req)
+        let (data, resp) = try await URLSession.shared.data(for: req, delegate: delegate)
         let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
         guard (200..<300).contains(code) else {
             struct ErrorBody: Decodable { var error: String? }

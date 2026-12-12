@@ -10,6 +10,7 @@
 // 灰字：
 // - 识别服务有实时接口（vLLM 部署的 Qwen3-ASR 等，见 server/src/speech-stream.ts）时，声音同时一路送过去，实时接口的文字就是灰字；
 //   已经写进正文的部分按文字对齐去掉（lib/livealign.ts）。实时接口断了只是灰字改用下面的回显。
+//   实时接口要攒够一段声音才出第一批字（vLLM 的 Qwen3-ASR 是 5 秒一段），出字之前灰字先用下面的回显，不空着。
 // - 没有实时接口时，把还没写进正文的声音反复送去整段识别（同时只有一个请求，回来了再发下一个，至少隔 1.2 秒），结果作为灰字。
 // 不用浏览器自带的语音识别：Chrome 的会把声音发给 Google，数据要留在用户自己选的服务里。
 import { StateEffect, StateField, type Extension } from "@codemirror/state";
@@ -32,6 +33,8 @@ const INTERIM_EVERY_MS = 1200;
 const VOICE_LEVEL = 0.015;
 /// 整段最响处低于这个（约 -46 dB）不识别
 const SILENCE = 0.005;
+/// 识别出错时（网关 502、网络断了一下这类一会儿就好的）隔这么久再试
+const RETRY_MS = [1000, 3000];
 /// 实时接口这么久还没答应（连不上、转发的 App 没回话）：灰字改用整段识别回显
 const PROBE_MS = 10_000;
 
@@ -40,6 +43,11 @@ export interface PcmSource {
   /// 打不开时抛出给用户看的错误
   start(onPcm: (pcm: Int16Array) => void): Promise<void>;
   stop(): void;
+}
+
+/// 一会儿可能就好的错：网络断了（不是 APIError）、服务器或网关 5xx、超时、限流
+function transient(e: unknown): boolean {
+  return !(e instanceof APIError) || e.status >= 500 || e.status === 408 || e.status === 429;
 }
 
 /// 浏览器的麦克风
@@ -197,6 +205,8 @@ export class Dictation {
   /// 上一次回显识别用了多久：识别服务慢时回显跟着放慢
   private interimTook = 0;
   private voicedSince = false;
+  /// 定时写正文连续失败了几次（失败的那段下次一起识别，一次失败不提示）
+  private writeFails = 0;
   /// 已经提示过的错误（同一个错误一次听写只提示一次）
   private shownErrors = new Set<string>();
   private stopped = false;
@@ -206,6 +216,8 @@ export class Dictation {
   /// 灰字从哪来。probe：正在连实时接口；stream：实时接口；segments：整段识别回显
   private mode: "probe" | "stream" | "segments" = "segments";
   private ws: SpeechSocket | null = null;
+  /// 实时接口已经答应了（还没出字时灰字仍用回显）
+  private streamReady = false;
   private openStream: OpenSpeechStream;
   private outbox: ArrayBuffer[] = [];
   private endPending = false;
@@ -362,11 +374,19 @@ export class Dictation {
     return best;
   }
 
-  /// 识别一段声音（全是安静的不送）
-  private async recognize(from: number, to: number): Promise<string> {
+  /// 识别一段声音（全是安静的不送）。retry：临时的错误隔一会儿再试
+  private async recognize(from: number, to: number, retry = false): Promise<string> {
     const parts = this.slice(from, to);
     if (peak(parts) < SILENCE) return "";
-    return (await API.transcribe(pcmWav(parts))).text.trim();
+    const wav = pcmWav(parts);
+    for (let i = 0; ; i++) {
+      try {
+        return (await API.transcribe(wav)).text.trim();
+      } catch (e) {
+        if (!retry || i >= RETRY_MS.length || !transient(e)) throw e;
+        await new Promise((r) => setTimeout(r, RETRY_MS[i]));
+      }
+    }
   }
 
   private transcribeError(e: unknown) {
@@ -382,15 +402,18 @@ export class Dictation {
   private async writeNew() {
     this.lastWrite = Date.now();
     const from = this.written;
-    const to = this.quietCut(from, this.samples);
+    // 前几次失败了的声音这次一起识别，太长时先识别前面一块
+    const to = this.samples - from > MAX_CHUNK ? this.quietCut(from, from + MAX_CHUNK) : this.quietCut(from, this.samples);
     if (to <= from) return;
     let text: string;
     try {
       text = await this.recognize(from, to);
     } catch (e) {
-      this.transcribeError(e);
+      // 临时的错（网络断了一下）先不提示，下次连同这段一起识别；连着两次或者不是临时的才提示
+      if (!transient(e) || ++this.writeFails >= 2) this.transcribeError(e);
       return;
     }
+    this.writeFails = 0;
     if (this.ended || this.stopped) return;
     this.written = to;
     this.append(text);
@@ -435,21 +458,22 @@ export class Dictation {
     const m = this.mark();
     if (!m) return;
     if (m.edited || this.samples === 0) {
-      try { this.written < this.samples && this.append(await this.recognize(this.written, this.samples)); } catch (e) { this.transcribeError(e); }
+      await this.writeRest();
       return;
     }
     let full = "";
     try {
       for (let from = 0; from < this.samples;) {
         const to = this.samples - from > MAX_CHUNK ? this.quietCut(from, from + MAX_CHUNK) : this.samples;
-        const text = await this.recognize(from, to);
+        const text = await this.recognize(from, to, true);
         if (text) full += (full ? joiner(full, text) : "") + text;
         from = to;
       }
     } catch (e) {
-      // 整段识别不了：至少把最后没写进去的接上
-      this.transcribeError(e);
-      try { this.written < this.samples && this.append(await this.recognize(this.written, this.samples)); } catch { /* 已经提示过 */ }
+      // 整段识别不了：正文就是定时写进去的，把最后没写进去的接上（那里出错已经提示了的不再提示）
+      const shown = this.shownErrors.size;
+      await this.writeRest();
+      if (this.shownErrors.size === shown) this.report(t("听写没有整理：{error}", { error: e instanceof Error ? e.message : String(e) }));
       return;
     }
     if (!full) return;
@@ -462,6 +486,26 @@ export class Dictation {
       this.report(t("听写没有整理：{error}", { error: e instanceof Error ? e.message : String(e) }));
     }
     this.replaceBody(tidy);
+  }
+
+  /// 把还没写进正文的声音识别出来接上；识别服务还是不行就把灰字写进去（不丢字），并提示
+  private async writeRest() {
+    if (this.written >= this.samples) return;
+    try {
+      // 分块识别（定时写正文失败了很久时这段可能很长）
+      while (this.written < this.samples) {
+        const to = this.samples - this.written > MAX_CHUNK ? this.quietCut(this.written, this.written + MAX_CHUNK) : this.samples;
+        const text = await this.recognize(this.written, to, true);
+        this.written = to;
+        this.append(text);
+      }
+    } catch (e) {
+      const live = this.live;
+      if (!live) { this.transcribeError(e); return; }
+      this.written = this.samples;
+      this.append(live);
+      this.report(t("识别服务出错，最后一段用了灰字：{error}", { error: e instanceof Error ? e.message : String(e) }));
+    }
   }
 
   /// 整段替换这次听写写进去的正文（期间用户改过就不换）
@@ -523,7 +567,7 @@ export class Dictation {
 
   private probeStream() {
     const ws = this.openStream((e) => this.onStream(e), () => this.onStreamClose());
-    setTimeout(() => { if (!this.ended && this.mode === "probe") this.fallback(); }, PROBE_MS);
+    setTimeout(() => { if (!this.ended && this.mode === "probe" && !this.streamReady) this.fallback(); }, PROBE_MS);
     ws.onopen = () => {
       for (const b of this.outbox) ws.send(b);
       this.outbox = [];
@@ -553,7 +597,8 @@ export class Dictation {
     if (this.ended) return;
     switch (e.type) {
       case "ready":
-        this.streaming();
+        // 答应了，但要等出了字才改用它的灰字（之前继续回显）
+        this.streamReady = true;
         break;
       case "delta":
         this.streaming();
