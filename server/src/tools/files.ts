@@ -37,12 +37,14 @@ export const createFileTool: AgentToolDef = {
 - docx / pdf / html / md：content 写完整的 Markdown（标题、列表、表格、粗体、链接都会转换）。
 - xlsx：用 sheets 给出每个工作表的行（第一行是表头；以 = 开头的文本是公式，如 =SUM(B2:B10)）；也可以在 content 里写 Markdown 表格。
 - pptx：用 slides 给出每页的标题和要点（第一页只有标题和副标题时作为封面）；也可以在 content 里用 ## 分页。
-- csv / txt / json：content 原样写入（csv 也可以用 sheets）。`,
+- csv / txt / json：content 原样写入（csv 也可以用 sheets）。
+- 内容很长（大约超过 6000 字，例如整篇报告、中英对照的全文）时不要一次写完，否则会超出单次输出上限、调用失败：分几次调用，filename 和 format 相同，每次在 content 里写一段（在段落之间断开）并设 more: true；最后一次不带 more，这时才生成文件。`,
   schema: Schema.object({
     filename: Schema.string("文件名，不含扩展名，例如「2026 年度计划」"),
     format: Schema.enumString(exportFormats, "文件格式"),
     title: Schema.string("文档标题（写入文件属性），默认同文件名"),
     content: Schema.string("正文，通常是 Markdown"),
+    more: { type: "boolean", description: "内容太长、分几次写时设为 true：这一段 content 先存下，接着用同样的 filename 和 format 再调用写下一段；最后一段不带 more" },
     sheets: Schema.array({
       type: "object",
       properties: {
@@ -76,7 +78,19 @@ export const createFileTool: AgentToolDef = {
     const dot = name.lastIndexOf(".");
     if (dot > 0 && name.slice(dot + 1).toLowerCase() === format) name = name.slice(0, dot);
     const title = argString(args, "title") ?? name;
-    const content = argString(args, "content") ?? "";
+    // 分段写的长内容：先存下，最后一段到了再拼起来（存取都在第一个 await 之前，同一步里的几段按顺序拼）
+    const draftKey = `${name}.${format}`;
+    if (args.more === true || args.more === "true") {
+      const part = argString(args, "content") ?? "";
+      if (!part) throw new ToolError("more 为 true 时要在 content 里写这一段的内容。");
+      if (!ctx.draft) throw new ToolError("这里不能分段写，请把内容精简后一次写完。");
+      const all = joinParts(ctx.draft.get(draftKey), part);
+      ctx.draft.set(draftKey, all);
+      return { text: `已收到这一段（累计 ${all.length} 字），文件还没有生成。接着用同样的 filename 和 format 调用 create_file 写下一段；最后一段不带 more。` };
+    }
+    const earlier = ctx.draft?.get(draftKey) ?? "";
+    ctx.draft?.set(draftKey, null);
+    const content = joinParts(earlier, argString(args, "content") ?? "");
     const sheets: Sheet[] | undefined = dictArray(args.sheets)?.map((d) => {
       const rows = d.rows;
       return {
@@ -96,7 +110,7 @@ export const createFileTool: AgentToolDef = {
       throw new ToolError("没有内容：请提供 content，或者 sheets / slides。");
     }
     // PDF 在手机上用系统排版引擎生成
-    if (format === "pdf") throw new DelegateToClient("pdf");
+    if (format === "pdf") throw new DelegateToClient("pdf", earlier ? { ...args, content } : undefined);
 
     // 字体跟「设置 → 品牌」（和品牌技能一样，有资料就用，不看导出 PDF 的开关；没填的用默认字体规范）
     const { bytes, mimeType } = makeFile(format, { title, content, sheets, slides, fonts: brandFonts(ctx.config?.settings) });
@@ -107,6 +121,12 @@ export const createFileTool: AgentToolDef = {
     };
   },
 };
+
+/// 两段内容接起来：中间保证有一个换行（模型在段落之间断开，行尾的换行常被省掉）
+function joinParts(a: string, b: string): string {
+  if (!a || !b) return a + b;
+  return a.endsWith("\n") || b.startsWith("\n") ? a + b : `${a}\n${b}`;
+}
 
 /// 设置里的品牌字体 → Word / PPT 的字体；没填的格子用默认字体规范（标题 Georgia、正文 Calibri，中文 Noto Sans CJK SC）
 function brandFonts(settings: { brand?: unknown } | undefined): DocFonts {

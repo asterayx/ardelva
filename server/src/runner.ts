@@ -205,9 +205,9 @@ export class Runner {
       const tools = await this.tools(convId, run);
       tool = tools.find((t) => t.name === p.name);
       const call: ToolCall = { id: p.callId, name: p.name, arguments: p.arguments };
-      const out = tool ? await this.runServerTool(tool, call, convId, abort.signal)
+      const out = tool ? await this.runServerTool(tool, call, run, abort.signal)
                        : { text: `未知工具：${p.name}`, isError: true };
-      res = out === DELEGATE ? { text: "这个操作需要在手机上完成，请重试。", isError: true } : out;
+      res = out instanceof Delegated ? { text: "这个操作需要在手机上完成，请重试。", isError: true } : out;
     } catch (e) {
       res = { text: `工具执行出错：${(e as Error)?.message ?? e}`, isError: true };
     } finally {
@@ -215,6 +215,7 @@ export class Runner {
     }
     const fresh = this.store.run(convId);
     if (!fresh || abort.signal.aborted) return { ok: true };
+    if (run.drafts) fresh.drafts = run.drafts; // 工具存下的分段内容记在执行前读出的那份记录上
     fresh.results[callId] = { text: truncate(res.text), isError: !!res.isError, files: res.files ?? null };
     if (tool?.untrusted) fresh.tainted = true;
     this.logTool(fresh, p.name, "server", Date.now() - t0, !!res.isError);
@@ -459,7 +460,7 @@ export class Runner {
       if (!run) return;
       run.step += 1;
       run.calls = result.toolCalls;
-      run.results = {};
+      run.results = truncatedResults(result);
       run.pending = [];
       this.store.saveRun(run);
       await span(`第 ${stepNo} 步：工具`, () => this.executeCalls(run!, tools, signal));
@@ -494,6 +495,7 @@ export class Runner {
 
     for (const call of run.calls) {
       const tool = tools.find((t) => t.name === call.name);
+      if (run.results[call.id]) continue; // 参数被输出上限截断的调用，已经有结果了
       if (!tool) { run.results[call.id] = { text: `未知工具：${call.name}`, isError: true }; continue; }
       const args = parseJSONObject(call.arguments);
       if (!args) {
@@ -527,10 +529,11 @@ export class Runner {
       jobs.push((async () => {
         this.setStatus(run, `调用工具 ${call.name}…`);
         const t0 = Date.now();
-        const out = await span(`工具 ${call.name}`, () => this.runServerTool(tool, call, run.convId, signal));
-        if (out !== DELEGATE) this.logTool(run, call.name, "server", Date.now() - t0, !!out.isError, false);
-        if (out === DELEGATE) {
-          run.pending.push({ callId: call.id, name: call.name, arguments: call.arguments, kind: "client_tool", confirm: false, detail: prettyArgs(call.arguments), ...this.device(call.name, run.convId) });
+        const out = await span(`工具 ${call.name}`, () => this.runServerTool(tool, call, run, signal));
+        if (!(out instanceof Delegated)) this.logTool(run, call.name, "server", Date.now() - t0, !!out.isError, false);
+        if (out instanceof Delegated) {
+          const argText = out.args ? JSON.stringify(out.args) : call.arguments;
+          run.pending.push({ callId: call.id, name: call.name, arguments: argText, kind: "client_tool", confirm: false, detail: prettyArgs(argText), ...this.device(call.name, run.convId) });
           return;
         }
         run.results[call.id] = { text: truncate(out.text), isError: !!out.isError, files: out.files ?? null };
@@ -576,25 +579,26 @@ export class Runner {
     return { deviceId: d?.id ?? null, deviceName: d?.name ?? null };
   }
 
-  private async runServerTool(tool: AgentToolDef, call: ToolCall, convId: string, signal: AbortSignal): Promise<ToolOutput | typeof DELEGATE> {
+  private async runServerTool(tool: AgentToolDef, call: ToolCall, run: RunRecord, signal: AbortSignal): Promise<ToolOutput | Delegated> {
     const args = parseJSONObject(call.arguments) ?? {};
+    const convId = run.convId;
     try {
       if (!tool.run) return { text: `工具 ${call.name} 无法在服务端执行`, isError: true };
       // API 调用统计：记下是哪个工具发出的请求；自定义工具、http_request 按工具标注类别（搜索等工具内部会再细分）
       const custom = (this.config.customTools ?? []).some((d) => d.name === call.name);
       const label: ApiLabel = custom ? { kind: "custom", service: call.name, note: call.name }
         : call.name === "http_request" ? { kind: "http", note: call.name } : { note: call.name };
-      return await withApiLabel(label, () => tool.run!(args, this.toolContext(convId, signal)));
+      return await withApiLabel(label, () => tool.run!(args, this.toolContext(convId, signal, run)));
     } catch (e) {
       if (e instanceof DelegateToClient) {
         const canDelegate = (this.config.clientTools ?? []).some((t) => t.name === call.name);
-        return canDelegate ? DELEGATE : { text: `这个操作需要在用户的设备上完成，但没有设备提供 ${call.name}。`, isError: true };
+        return canDelegate ? new Delegated(e.args) : { text: `这个操作需要在用户的设备上完成，但没有设备提供 ${call.name}。`, isError: true };
       }
       return { text: `执行出错：${(e as Error)?.message ?? e}`, isError: true };
     }
   }
 
-  private toolContext(convId: string, signal: AbortSignal): ToolContext {
+  private toolContext(convId: string, signal: AbortSignal, run?: RunRecord): ToolContext {
     return {
       env: this.h.env, userId: this.h.userId(), convId, config: this.config,
       secret: (k) => this.h.secret(k),
@@ -604,6 +608,14 @@ export class Runner {
       readBlob: (k) => this.h.readBlob(k),
       docDeps: this.h.docDeps && (() => this.h.docDeps!()),
       attachments: () => this.store.messages(convId).flatMap((m) => m.attachments ?? []),
+      // 存在运行记录里（executeCalls 结束时保存），任务结束随记录一起清掉
+      draft: run && {
+        get: (k) => run.drafts?.[k] ?? "",
+        set: (k, text) => {
+          if (text === null) delete run.drafts?.[k];
+          else (run.drafts ??= {})[k] = text;
+        },
+      },
     };
   }
 
@@ -1000,7 +1012,26 @@ Time zone: ${this.timeZone()}`;
   }
 }
 
-const DELEGATE = Symbol("delegate");
+/// 工具要交给客户端执行；args 有值时换用这份参数
+class Delegated { constructor(public args?: Record<string, unknown>) {} }
+
+/// 输出达到长度上限时，没写完的工具调用（参数不是完整的 JSON）不执行，直接告诉模型原因和办法。
+/// 之前只说「不是合法的 JSON，请重新生成完整参数」，模型会原样再写一遍、再被截断，一直重复到步数用完
+export function truncatedResults(result: Pick<LLMResult, "stopReason" | "toolCalls">): Record<string, ToolResultRecord> {
+  const out: Record<string, ToolResultRecord> = {};
+  if (result.stopReason !== "max_tokens" && result.stopReason !== "length") return out;
+  for (const c of result.toolCalls) {
+    if (parseJSONObject(c.arguments)) continue;
+    out[c.id] = {
+      text: `TRUNCATED：这一步的输出达到了长度上限，${c.name} 的参数只写了 ${c.arguments.length} 个字符就被截断，调用没有执行。不要原样重试，同样长的内容还会被截断。`
+        + (c.name === "create_file"
+          ? "请分几次调用 create_file：filename 和 format 不变，每次在 content 里写一段（不超过大约 6000 字，在段落之间断开）并设 more: true，最后一段不带 more。"
+          : "请把内容分成几次较短的调用，或者先精简内容。"),
+      isError: true,
+    };
+  }
+  return out;
+}
 
 function clientTool(spec: ClientToolSpec): AgentToolDef {
   // 告诉模型在哪台设备上执行（例如只有 Mac 在线时定位不准、手机不在身边时要等用户打开）

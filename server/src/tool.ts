@@ -20,6 +20,8 @@ export interface ToolContext {
   attachments(): Attachment[];
   /// 解析文档（PDF 扫描页 OCR）用的沙盒；没有时只取文字层
   docDeps?(): Pick<AttachmentDeps, "sandbox" | "recordSandbox" | "newId">;
+  /// 分几次调用写完的长内容（create_file 的 more）：存在这一轮任务里，任务结束就清掉。
+  draft?: { get(key: string): string; set(key: string, text: string | null): void };
 }
 
 export interface ToolOutput {
@@ -31,7 +33,8 @@ export interface ToolOutput {
 /// 工具在服务端执行时，发现这次调用只能在手机上完成（例如生成 PDF），抛出这个错误，
 /// 运行器会把同一个调用转交给客户端
 export class DelegateToClient extends Error {
-  constructor(public reason = "") { super("delegate to client"); }
+  /// args：交给客户端时换用的参数（例如把分段写的内容拼成完整的一份）
+  constructor(public reason = "", public args?: Record<string, unknown>) { super("delegate to client"); }
 }
 
 export class ToolError extends Error {}
