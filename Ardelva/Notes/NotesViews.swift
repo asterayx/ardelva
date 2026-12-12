@@ -1917,7 +1917,7 @@ struct QuickOpenSheet: View {
             var best = fuzzyScore(q, f.displayName) * 2
             var alias: String?
             if f.isMarkdown {
-                for a in notes.aliases(f.path) { let s = fuzzyScore(q, a) * 2; if s > best { best = s; alias = a } }
+                for a in notes.aliases(f) { let s = fuzzyScore(q, a) * 2; if s > best { best = s; alias = a } }
             }
             best = max(best, fuzzyScore(q, f.path))
             guard best >= 0 else { continue }

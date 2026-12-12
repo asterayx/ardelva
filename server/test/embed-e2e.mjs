@@ -170,7 +170,7 @@ await test("编辑器：打字后自动保存到 App（带 baseRev），工具�
   assert.equal(await e.call("cmd", "text"), bold);
   // 按钮清单和网页编辑栏、选中格式条是同一份（ui/notes/tools.ts）；App 按 id 调回来
   const spec = await e.call("tools");
-  assert.deepEqual(spec.bar.map((x) => x.id), ["heading", "list", "todo", "due", "link", "attach", "outdent", "indent", "undo", "ai", "redo"]);
+  assert.deepEqual(spec.bar.map((x) => x.id), ["heading", "list", "todo", "due", "link", "attach", "outdent", "indent", "undo", "ai", "redo", "dictate"]);
   assert.equal(spec.bar[0].label, "标题");
   assert.deepEqual(spec.bar[0].menu, ["正文", "一级标题", "二级标题", "三级标题"]);
   assert.equal(spec.bar.find((x) => x.id === "undo").label, "撤销", "名字去掉快捷键");
@@ -193,6 +193,57 @@ await test("编辑器：打字后自动保存到 App（带 baseRev），工具�
   await e.call("cmd", "replaceAll", "全新内容\n", 0);
   assert.equal(await e.call("saveNow"), true);
   assert.equal(v.files["a.md"], "全新内容\n");
+  await e.close();
+});
+
+await test("编辑器：听写（App 录音交给网页，网页切句、识别、插到光标处）", async () => {
+  const v = vault({ "a.md": "开头。结尾\n" });
+  const heard = [];
+  const api = (method, path, body, base64, type) => {
+    if (method === "POST" && path === "/speech/transcribe") {
+      heard.push({ bytes: Buffer.from(base64, "base64").length, type });
+      return { body: { text: `[第${heard.length}次]` } };
+    }
+    return v.api(method, path, body, base64);
+  };
+  const e = await openEmbed(browser, server.origin, "editor", { api });
+  await e.call("open", { note: noteMeta("a.md"), notes: v.metas() });
+  await e.wait("loaded");
+  await e.page.waitForSelector(".cm-content");
+  await e.call("cmd", "cursor", 3);
+  const from = e.messages.length;
+  await e.call("tool", "dictate");
+  await e.wait("mic", (m) => m.on === true, { from });
+  await e.wait("dictating", (m) => m.on === true, { from });
+  await e.call("micStarted");
+  // 1.5 秒「说话」（440 Hz）+ 1 秒安静，每 0.1 秒一块 16 kHz PCM16，和原生一样用 base64
+  const chunk = (loud, k) => {
+    const pcm = new Int16Array(1600);
+    for (let i = 0; i < pcm.length; i++) pcm[i] = loud ? Math.round(10000 * Math.sin(2 * Math.PI * 440 * (k * 1600 + i) / 16000)) : 0;
+    return Buffer.from(pcm.buffer).toString("base64");
+  };
+  for (let k = 0; k < 25; k++) {
+    await e.call("pcm", chunk(k < 15, k));
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  await waitFor(async () => /开头。\[第\d次\]结尾/.test(await e.call("cmd", "text")), "停顿后这一句没有插到光标处");
+  assert.ok(heard.every((h) => h.type === "audio/wav"), "交给 App 转发的是 WAV");
+  const last = heard.at(-1);
+  assert.ok(last.bytes > 44 + 16000 * 2, `整句至少 1 秒：${last.bytes} 字节`);
+  // 再点一下结束：关麦克风，按钮恢复
+  const stopAt = e.messages.length;
+  await e.call("tool", "dictate");
+  await e.wait("mic", (m) => m.on === false, { from: stopAt });
+  await e.wait("dictating", (m) => m.on === false, { from: stopAt });
+  assert.equal(await e.page.locator(".cm-dictating").count(), 0);
+  // 原生打不开麦克风：提示原因
+  const failAt = e.messages.length;
+  await e.call("tool", "dictate");
+  await e.wait("mic", (m) => m.on === true, { from: failAt });
+  await e.call("micError", "没有麦克风权限");
+  await e.wait("dictating", (m) => m.on === false, { from: failAt });
+  await e.page.getByText("没有麦克风权限").waitFor();
+  assert.deepEqual(e.errors, []);
   await e.close();
 });
 

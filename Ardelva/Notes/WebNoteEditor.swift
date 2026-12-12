@@ -71,7 +71,10 @@ struct WebNoteEditor: UIViewRepresentable {
             c.lookKey = lookKey
             c.page.call("look", look, sticky: "look")
         }
-        let sig = notes.items.hashValue
+        var hasher = Hasher()
+        hasher.combine(notes.items)
+        hasher.combine(notes.aliasVersion)
+        let sig = hasher.finalize()
         if c.opened != path {
             // 打开（或换了一篇）
             let first = c.opened == nil
@@ -84,10 +87,11 @@ struct WebNoteEditor: UIViewRepresentable {
             c.lastJump = jump?.n
             // 第一次打开先藏起来，排好版（网页发来 loaded）再淡入；之后换篇时网页在后台排好新的一篇再换下旧的，不用藏
             if first { c.hideUntilLoaded() }
-            var o: [String: Any] = ["note": c.meta(path), "notes": c.metas(), "readOnly": readOnly]
+            let list = c.metas()
+            var o: [String: Any] = ["note": c.meta(path), "notes": list, "readOnly": readOnly]
             if let j = jump, case .sub(let sub) = j.target { o["jump"] = sub }
             c.page.call("open", o, sticky: "open")
-            c.page.call("notes", c.metas(), sticky: "notes")
+            c.page.call("notes", list, sticky: "notes")
             if let j = jump { if case .sub = j.target {} else { c.perform(j.target) } }
             return
         }
@@ -117,6 +121,9 @@ struct WebNoteEditor: UIViewRepresentable {
 
     static func dismantleUIView(_ webView: WKWebView, coordinator: Coordinator) {
         // 离开时把还没保存的修改存下来（等网页存完再放回池里给下一篇用）
+        // 听写：离开这篇就停（还没插进去的不要了）
+        if DictationMic.shared.running { DictationMic.shared.stop() }
+        coordinator.page.call("dictationCancel")
         coordinator.page.callAsync("return await window.ardelva.saveNow()") { [coordinator] in
             coordinator.page.onMessage = nil
             coordinator.page.setInputAccessory(nil)
@@ -181,9 +188,9 @@ struct WebNoteEditor: UIViewRepresentable {
                 "seq": 1, "hash": "", "size": item?.size ?? 0, "mtime": Int(mtime.timeIntervalSince1970 * 1000),
                 "deleted": false, "title": md ? NotePaths.baseName(path) : NotePaths.fileName(path), "tags": [String](),
             ]
-            if md {
-                let a = parent.notes.aliases(path)
-                if !a.isEmpty { m["aliases"] = a }
+            if md, let item {
+                // 只用缓存：没读过的在后台读，读完（aliasVersion 变了）再把清单交给网页一次
+                if let a = parent.notes.cachedAliases(item), !a.isEmpty { m["aliases"] = a }
             }
             return m
         }
@@ -225,6 +232,17 @@ struct WebNoteEditor: UIViewRepresentable {
             case "api":
                 guard let id = body["id"] as? Int else { return }
                 let path = body["path"] as? String ?? ""
+                if path.hasPrefix("/speech/transcribe") {
+                    // 听写：录音交给服务器识别（用设置里选的语音识别服务）
+                    let method = body["method"] as? String ?? "POST", text = body["body"] as? String
+                    let b64 = body["base64"] as? String, type = body["contentType"] as? String
+                    Task { [page] in
+                        let r = await CloudBridge.send(method: method, path: path, body: text, base64: b64, contentType: type,
+                                                       offline: String(localized: "听写要用云端的语音识别，连接云端后才能使用"))
+                        page.call("apiReply", id, r.status, r.body)
+                    }
+                    return
+                }
                 if TablesBridge.handles(path) {
                     // 嵌入的表格：转给服务器（表格只在服务器上）
                     let method = body["method"] as? String ?? "GET", text = body["body"] as? String
@@ -270,6 +288,24 @@ struct WebNoteEditor: UIViewRepresentable {
                 parent.onOpenWeb(body["html"] as? String ?? "", body["title"] as? String ?? "")
             case "copy":
                 UIPasteboard.general.string = body["text"] as? String
+            case "mic":
+                // 听写：网页要开 / 关麦克风（PCM 一块块交回网页）
+                if body["on"] as? Bool == true {
+                    Task { [page] in
+                        do {
+                            try await DictationMic.shared.start(
+                                onPcm: { page.call("pcm", $0) },
+                                onEnd: { page.call("micEnded", $0.map { $0 as Any } ?? NSNull()) })
+                            page.call("micStarted")
+                        } catch {
+                            page.call("micError", error.localizedDescription)
+                        }
+                    }
+                } else {
+                    DictationMic.shared.stop()
+                }
+            case "dictating":
+                setDictating(body["on"] as? Bool == true)
             case "selected":
                 // 连续双击扩选：在选区上方弹出原生菜单（编辑时第一次双击是系统自己选词，它会弹自己的菜单）
                 if body["readOnly"] as? Bool == false, (body["level"] as? Int ?? 0) == 0 { return }
@@ -407,6 +443,18 @@ struct WebNoteEditor: UIViewRepresentable {
         }
         static var toolSpec: ToolSpec?
 
+        /// 听写按钮：听写时换成红色的停止
+        private weak var dictateButton: UIButton?
+        private var dictating = false
+
+        func setDictating(_ on: Bool) {
+            dictating = on
+            guard let b = dictateButton else { return }
+            b.setImage(UIImage(systemName: on ? "stop.circle.fill" : "mic"), for: .normal)
+            b.tintColor = on ? .systemRed : UIColor(Theme.ink)
+            b.accessibilityLabel = on ? String(localized: "结束听写") : String(localized: "听写")
+        }
+
         /// 工具栏里放网页按钮的两组（左边可以左右滑，右边固定）
         private weak var mainTools: UIStackView?
         private weak var histTools: UIStackView?
@@ -502,6 +550,7 @@ struct WebNoteEditor: UIViewRepresentable {
                     b.tintColor = .tintColor
                 } else {
                     b = Self.button(t.sf, t.label) { [weak self] in self?.page.call("tool", t.id) }
+                    if t.id == "dictate" { dictateButton = b; setDictating(dictating) }
                 }
                 (t.group == "hist" ? histTools : mainTools).addArrangedSubview(b)
             }

@@ -126,17 +126,55 @@ final class NotesStore {
     /// 打开笔记后要跳到的「标题」或「^块ID」（按路径，打开时取走）
     @ObservationIgnored var pendingJump: [String: String] = [:]
 
+    /// 后台读完一批别名时加一（编辑器据此把新的笔记清单交给网页）
+    private(set) var aliasVersion = 0
+    @ObservationIgnored private var aliasWarming = false
+
     /// frontmatter 里的别名（按修改时间缓存，只读文件开头）
     func aliases(_ path: String) -> [String] {
-        guard let it = items.first(where: { $0.path == path }), it.isMarkdown else { return [] }
-        if let c = aliasCache[path], c.0 == it.modified { return c.1 }
-        var list: [String] = []
-        if let h = try? FileHandle(forReadingFrom: url(path)) {
-            defer { try? h.close() }
-            if let d = try? h.read(upToCount: 4096) { list = NotePaths.aliases(String(decoding: d, as: UTF8.self)) }
-        }
-        aliasCache[path] = (it.modified, list)
+        guard let it = items.first(where: { $0.path == path }) else { return [] }
+        return aliases(it)
+    }
+
+    func aliases(_ it: Item) -> [String] {
+        guard it.isMarkdown else { return [] }
+        if let c = cachedAliases(it) { return c }
+        let list = Self.readAliases(url(it.path))
+        aliasCache[it.path] = (it.modified, list)
         return list
+    }
+
+    /// 只看缓存，不读文件（每次打开笔记都要给网页全部笔记的清单，不能在主线程上挨个读文件）；
+    /// 缓存里没有的在后台读（warmAliases），读完 aliasVersion 加一
+    func cachedAliases(_ it: Item) -> [String]? {
+        guard it.isMarkdown else { return [] }
+        if let c = aliasCache[it.path], c.0 == it.modified { return c.1 }
+        warmAliases()
+        return nil
+    }
+
+    private func warmAliases() {
+        guard !aliasWarming else { return }
+        let todo = items.filter { $0.isMarkdown && aliasCache[$0.path]?.0 != $0.modified }.map { ($0.path, $0.modified) }
+        guard !todo.isEmpty else { return }
+        aliasWarming = true
+        let root = self.root
+        Task.detached(priority: .utility) {
+            let read = todo.map { ($0.0, $0.1, NotesStore.readAliases(root.appendingPathComponent($0.0))) }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                for (path, modified, list) in read { self.aliasCache[path] = (modified, list) }
+                self.aliasWarming = false
+                if read.contains(where: { !$0.2.isEmpty }) { self.aliasVersion += 1 }
+            }
+        }
+    }
+
+    nonisolated private static func readAliases(_ url: URL) -> [String] {
+        guard let h = try? FileHandle(forReadingFrom: url) else { return [] }
+        defer { try? h.close() }
+        guard let d = try? h.read(upToCount: 4096) else { return [] }
+        return NotePaths.aliases(String(decoding: d, as: UTF8.self))
     }
 
     @ObservationIgnored private var iconCache: [String: (Date, String?)] = [:]
