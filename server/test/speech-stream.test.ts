@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FixFilter, TagFilter, relaySpeech, resetStreamCache, type SocketLike, type StreamDeps, type StreamTarget } from "../src/speech-stream";
+import { FixFilter, TagFilter, relaySpeech, resetStreamCache, speechChunkMs, type SocketLike, type StreamDeps, type StreamTarget } from "../src/speech-stream";
 
 class FakeSocket implements SocketLike {
   sent: unknown[] = [];
@@ -16,7 +16,7 @@ class FakeSocket implements SocketLike {
 
 const target: StreamTarget = { key: "k", url: "https://asr.example/v1/realtime", headers: new Headers(), model: "Qwen3-ASR-1.7B", language: "zh", prompt: "以下对话中可能出现这些词：Ardelva。" };
 
-function setup(connect?: StreamDeps["connect"], utteranceBytes?: number) {
+function setup(connect?: StreamDeps["connect"], utteranceBytes?: number, chunkMs?: number) {
   resetStreamCache();
   const client = new FakeSocket();
   const up = new FakeSocket();
@@ -27,6 +27,7 @@ function setup(connect?: StreamDeps["connect"], utteranceBytes?: number) {
     setTimeout: (fn, ms) => { const t = { fn, ms, done: false }; timers.push(t); return t; },
     clearTimeout: (h) => { (h as { done: boolean }).done = true; },
     utteranceBytes,
+    chunkMs,
   };
   relaySpeech(client, deps);
   const runTimers = () => { for (const t of timers.splice(0)) if (!t.done) { t.done = true; t.fn(); } };
@@ -57,6 +58,23 @@ test("实时识别：握手、转发声音和文字、说完收尾", async () =>
   up.msg({ type: "transcription.done", text: "你好，世界", usage: {} });
   assert.deepEqual(client.json().slice(1), [{ type: "delta", text: "你好，" }, { type: "delta", text: "世界" }, { type: "done", text: "你好，世界" }]);
   assert.ok(client.closed && up.closed);
+});
+
+test("实时识别：设置了分段时长就在 session.update 里带上 chunk_duration_ms", async () => {
+  const { up } = setup(undefined, undefined, 2000);
+  await tick();
+  up.msg({ type: "session.created", id: "s" });
+  assert.deepEqual(up.json()[0], { type: "session.update", model: "Qwen3-ASR-1.7B", language: "zh", prompt: "以下对话中可能出现这些词：Ardelva。", chunk_duration_ms: 2000 });
+});
+
+test("实时识别：SPEECH_REALTIME_CHUNK_MS 默认 2000，0 不发，其他值限制在 1000–5000", () => {
+  assert.equal(speechChunkMs(undefined), 2000);
+  assert.equal(speechChunkMs(""), 2000);
+  assert.equal(speechChunkMs("abc"), 2000);
+  assert.equal(speechChunkMs("0"), undefined);
+  assert.equal(speechChunkMs("500"), 1000);
+  assert.equal(speechChunkMs("3000"), 3000);
+  assert.equal(speechChunkMs("9000"), 5000);
 });
 
 test("实时识别：一句送满就换下一句（有的部署限 60 秒一句），换句时的声音不丢，说完照常收尾", async () => {
