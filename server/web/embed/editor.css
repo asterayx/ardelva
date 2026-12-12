@@ -2,7 +2,8 @@
 html, body.embed-editor { overflow: visible; min-height: 100%; }
 body.embed-editor { background: var(--bg); padding: 0 18px env(safe-area-inset-bottom); }
 body.embed-editor .note-editor .cm-content { min-height: 70vh; padding-bottom: 40vh; }
-body.embed-editor .note-editor .cm-editor { font-size: var(--embed-size, 16px); }
+/* 无衬线时网页端的规则（15.5px）更具体，这里一起写上，App 里的编辑器始终用 App 的正文字号 */
+body.embed-editor .note-editor .cm-editor, :root[data-reading="sans"] body.embed-editor .note-editor .cm-editor { font-size: var(--embed-size, 17px); }
 /* 只读时不显示光标 */
 body.embed-editor .note-editor .cm-editor:not(.cm-focused) .cm-cursor { display: none; }
 .embed-query { margin: 4px 0; padding: 10px 12px; border: 1px solid var(--hairline); border-radius: 10px; background: var(--card); }

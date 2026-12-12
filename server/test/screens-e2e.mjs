@@ -27,7 +27,7 @@ async function test(name, fn) {
 
 async function open(path, opts = {}) {
   const e = await openEmbed(browser, server.origin, "screen", { api: forwardApi(dev.base, dev.token), ...opts });
-  await e.call("look", { theme: "light", reading: "serif", fontSize: 16 });
+  await e.call("look", { theme: "light", reading: "serif", fontSize: 17 });
   await e.call("go", path);
   return e;
 }
@@ -208,7 +208,7 @@ try {
     const fx = JSON.parse(readFileSync(new URL("./fixtures/local-vault.json", import.meta.url), "utf8"));
     const app = await localApp(fx.files, { now: fx.now, settings: fx.settings });
     const e = await openEmbed(browser, server.origin, "screen", { api: app.api });
-    await e.call("look", { theme: "light", reading: "serif", fontSize: 16 });
+    await e.call("look", { theme: "light", reading: "serif", fontSize: 17 });
     await e.call("go", "/plan/todo");
     await e.page.getByText("定稿首页").waitFor();
     await e.page.getByText("交报告").waitFor();

@@ -60,6 +60,8 @@ struct ConversationsView: View {
     @State private var query = ""
     @AppStorage("conversationFilter") private var filter = "all"
     @AppStorage("lastConversation") private var last = ""
+    /// 上次停在对话列表（而不是某个对话里）：再进来、重新打开 App 时还是列表
+    @AppStorage(LastPlace.chatListKey) private var atList = false
     @State private var openedRecent = false
     @State private var deleting: [UUID]?
 
@@ -95,11 +97,11 @@ struct ConversationsView: View {
                 list
             }
         }
-        // 打开 App：进上次打开的对话，没有就进最近的随心聊，再没有就是新对话
+        // 进来时回到上次停的地方：上次在列表就留在列表；不然进上次打开的对话，没有就进最近的随心聊，再没有就是新对话
         .task {
             guard !openedRecent else { return }
             openedRecent = true
-            guard path.isEmpty, root == nil, store.openConversationID == nil else { return }
+            guard path.isEmpty, root == nil, store.openConversationID == nil, !atList else { return }
             let pick = store.conversations.first { $0.id.uuidString == last }
                 ?? store.conversations.filter { !inNote($0) }.max { $0.updatedAt < $1.updatedAt }
             open(pick?.id ?? UUID())
@@ -112,6 +114,9 @@ struct ConversationsView: View {
                 open(id)
             }
         }
+        // 记下是停在列表还是对话里（进来时自动打开对话之前不算）
+        .onChange(of: path) { atList = path.isEmpty && root == nil }
+        .onChange(of: root) { atList = path.isEmpty && root == nil }
         // iPad 侧栏的「全部对话…」：回到对话列表
         .onChange(of: store.showConversationList, initial: true) {
             if store.showConversationList {
@@ -172,7 +177,7 @@ struct ConversationsView: View {
             }
             .listStyle(.plain)
             .confirmDeleteConversations($deleting)
-            .searchable(text: $query, placement: .phoneTop, prompt: "搜标题、内容或笔记名")
+            .phoneSearchable(text: $query, prompt: "搜标题、内容或笔记名")
             .overlay {
                 if filter == "trash" {
                     EmptyView()
@@ -383,13 +388,17 @@ private struct ConversationRow: View {
         }
     }
 
-    /// 今天显示时间，今年显示月日，更早显示年月日
-    static func shortDate(_ date: Date) -> String {
+    static func shortDate(_ date: Date) -> String { date.listShortText }
+}
+
+extension Date {
+    /// 列表右边的短日期（对话列表、文档列表）：今天显示时间，昨天显示「昨天」，今年显示月日，更早显示年月日
+    var listShortText: String {
         let cal = Calendar.current
-        if cal.isDateInToday(date) { return date.formatted(.dateTime.hour().minute()) }
-        if cal.isDateInYesterday(date) { return String(localized: "昨天") }
-        if cal.isDate(date, equalTo: .now, toGranularity: .year) { return date.formatted(.dateTime.month().day()) }
-        return date.formatted(.dateTime.year().month().day())
+        if cal.isDateInToday(self) { return formatted(.dateTime.hour().minute()) }
+        if cal.isDateInYesterday(self) { return String(localized: "昨天") }
+        if cal.isDate(self, equalTo: .now, toGranularity: .year) { return formatted(.dateTime.month().day()) }
+        return formatted(.dateTime.year().month().day())
     }
 }
 

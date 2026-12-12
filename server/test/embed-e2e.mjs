@@ -39,6 +39,8 @@ await test("阅读器：Markdown、公式、代码高亮、表格，高度告诉
   await e.page.waitForSelector("h1");
   assert.equal(await e.page.textContent("h1"), "标题");
   assert.equal(await e.page.textContent("strong"), "加粗");
+  // 字号用 App 给的正文字号（系统标准 17），无衬线也不缩小
+  assert.equal(await e.page.$eval(".md", (el) => getComputedStyle(el).fontSize), "17px");
   await e.page.waitForSelector(".katex");
   await e.page.waitForSelector("table td");
   // 代码高亮（Shiki）是异步的：出现带颜色的 span
@@ -352,6 +354,16 @@ await test("编辑器：听写的识别临时出错不提示、下次一起识�
   assert.match(await e.call("cmd", "text"), /^开头。第2段最后几句结尾/, "灰字没有写进正文");
   await e.page.getByText(/最后一段用了灰字/).waitFor();
   assert.deepEqual(e.errors, []);
+  await e.close();
+});
+
+await test("编辑器：字号用 App 给的正文字号（无衬线也一样）", async () => {
+  const v = vault({ "a.md": "正文\n" });
+  const e = await openNote(v, "a.md");
+  for (const reading of ["serif", "sans"]) {
+    await e.call("look", { theme: "light", reading, fontSize: 19 });
+    assert.equal(await e.page.$eval(".cm-editor", (el) => getComputedStyle(el).fontSize), "19px", reading);
+  }
   await e.close();
 });
 

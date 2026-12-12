@@ -26,8 +26,8 @@
 html, body, #root { height: auto; }
 html, body { background: transparent; overflow: hidden; }
 body { -webkit-tap-highlight-color: transparent; }
-.md { font-size: var(--embed-size, 16px); }
-:root[data-reading="sans"] .md { font-size: calc(var(--embed-size, 16px) - 0.5px); }
+/* 字号跟 App 的正文一样（系统标准，默认 17，跟随「动态字体」）；无衬线也不再小半号 */
+.md, :root[data-reading="sans"] .md { font-size: var(--embed-size, 17px); }
 /* 原生视图里不能横向滚动：代码、表格换行显示 */
 .md-code-body, .md-code-body pre, .md-code-body code { white-space: pre-wrap; overflow-wrap: anywhere; overflow-x: visible; }
 .md-table { overflow-x: visible; }

@@ -61,21 +61,23 @@ enum LatinSerif: String, CaseIterable, Identifiable, Sendable {
 enum Typography {
     // MARK: 字号
 
-    /// 默认字号档位下的字号。Noto 的 x 高度比苹方 / SF 大，整体比系统字号小一点，视觉大小相当
+    /// 默认字号档位下的字号：和苹果系统的标准字号一样（正文 17）。
+    /// 以前整体小一号，理由是 Noto 西文的 x 高度比 SF 大；量下来只大约 3%（0.536 对约 0.52），
+    /// 而中文（Noto Sans / Serif SC）和苹方一样撑满字框，小一号就是实打实比别的 App 小
     static func baseSize(_ style: Font.TextStyle) -> CGFloat {
         switch style {
-        case .largeTitle: return 32
-        case .title: return 26
-        case .title2: return 21
-        case .title3: return 18.5
-        case .headline: return 16
-        case .body: return 16
-        case .callout: return 15
-        case .subheadline: return 14
+        case .largeTitle: return 34
+        case .title: return 28
+        case .title2: return 22
+        case .title3: return 20
+        case .headline: return 17
+        case .body: return 17
+        case .callout: return 16
+        case .subheadline: return 15
         case .footnote: return 13
         case .caption: return 12
         case .caption2: return 11
-        @unknown default: return 16
+        @unknown default: return 17
         }
     }
 
@@ -230,10 +232,11 @@ enum Typography {
     @MainActor
     static func applyAppearance() {
         let metrics = UIFontMetrics.default
-        let title = metrics.scaledFont(for: uiFont(.sans, .semibold, size: 16.5))
-        let large = UIFontMetrics(forTextStyle: .largeTitle).scaledFont(for: uiFont(.serif, .semibold, size: 31))
-        let barButton = metrics.scaledFont(for: uiFont(.sans, .regular, size: 16))
-        let barDone = metrics.scaledFont(for: uiFont(.sans, .semibold, size: 16))
+        // 和系统一样：导航栏标题 17、大标题 34、按钮 17
+        let title = metrics.scaledFont(for: uiFont(.sans, .semibold, size: 17))
+        let large = UIFontMetrics(forTextStyle: .largeTitle).scaledFont(for: uiFont(.serif, .semibold, size: 34))
+        let barButton = metrics.scaledFont(for: uiFont(.sans, .regular, size: 17))
+        let barDone = metrics.scaledFont(for: uiFont(.sans, .semibold, size: 17))
 
         func navAppearance(_ configure: (UINavigationBarAppearance) -> Void) -> UINavigationBarAppearance {
             let a = UINavigationBarAppearance()

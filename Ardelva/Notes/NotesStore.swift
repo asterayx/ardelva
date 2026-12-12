@@ -569,6 +569,43 @@ final class NotesStore {
     @ObservationIgnored private var childIndex: [String: [Item]]?
     /// pageIndex 的缓存（NotePages.swift）
     @ObservationIgnored var pageCache: [String: (stamp: PageStamp, entry: NotePages.Entry)] = [:]
+    /// 文档列表第二行的摘要（按修改时间、大小缓存；没算过的在后台读文件，算好后刷新列表）
+    @ObservationIgnored private var excerptMemo: [String: (mtime: Date, size: Int64, text: String)] = [:]
+    @ObservationIgnored private var excerptPending = Set<String>()
+    @ObservationIgnored private var excerptBumpScheduled = false
+    /// 后台算好一批摘要后加一，读到它的列表行跟着刷新
+    private var excerptVersion = 0
+
+    /// 一篇笔记的摘要（正文开头）；还没算好时返回 nil 并在后台算
+    func excerpt(_ it: Item) -> String? {
+        _ = excerptVersion
+        let size = Int64(it.size)
+        if let hit = pageCache[it.path], hit.stamp.mtime == it.modified, hit.stamp.size == size { return hit.entry.excerpt }
+        if let m = excerptMemo[it.path], m.mtime == it.modified, m.size == size { return m.text }
+        guard !excerptPending.contains(it.path) else { return excerptMemo[it.path]?.text }
+        excerptPending.insert(it.path)
+        let path = it.path, file = url(it.path), mtime = it.modified
+        Task.detached(priority: .utility) { [weak self] in
+            let text = NotePages.excerpt((try? String(contentsOf: file, encoding: .utf8)) ?? "")
+            await self?.excerptReady(path, mtime: mtime, size: size, text: text)
+        }
+        // 改过的笔记先显示旧摘要，免得一闪
+        return excerptMemo[it.path]?.text
+    }
+
+    private func excerptReady(_ path: String, mtime: Date, size: Int64, text: String) {
+        excerptPending.remove(path)
+        excerptMemo[path] = (mtime, size, text)
+        // 一屏几十行几乎同时算好：合成一次刷新
+        guard !excerptBumpScheduled else { return }
+        excerptBumpScheduled = true
+        Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .milliseconds(50))
+            guard let self else { return }
+            self.excerptBumpScheduled = false
+            self.excerptVersion += 1
+        }
+    }
 
     var folders: [String] { items.filter(\.isDir).map(\.path) }
 
