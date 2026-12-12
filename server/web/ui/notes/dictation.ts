@@ -11,6 +11,7 @@
 //   听写期间改过这段正文的，停止时不整段替换（免得冲掉修改），只把最后没写进去的部分接上。
 // 灰字：
 // - 识别服务有实时接口（vLLM 部署的 Qwen3-ASR 等，见 server/src/speech-stream.ts）时，声音同时一路送过去，实时接口的文字就是灰字；
+//   只送说话的部分，一句说完（静音 500 ms）马上让它识别完这一句，不用等攒够一个分块（lib/vad.ts）。
 //   已经写进正文的部分按文字对齐去掉（lib/livealign.ts）。实时接口断了只是灰字改用下面的回显。
 //   实时接口要攒够一段声音才出第一批字（vLLM 的 Qwen3-ASR 是 5 秒一段），出字之前灰字先用下面的回显，不空着。
 // - 没有实时接口时，把还没写进正文的声音反复送去整段识别（同时只有一个请求，回来了再发下一个，至少隔 1.2 秒），结果作为灰字。
@@ -20,6 +21,7 @@ import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemir
 import { t } from "../../lib/i18n";
 import { API, APIError } from "../../lib/api";
 import { liveTail, trimAligned } from "../../lib/livealign";
+import { Vad } from "../../lib/vad";
 import { PcmCapture, STREAM_RATE, markStreamUnavailable, openSpeechStream, pcmWav, streamRecentlyUnavailable, streamWorthTrying,
   type OpenSpeechStream, type SpeechSocket, type StreamEvent } from "../../lib/speechstream";
 
@@ -225,7 +227,9 @@ export class Dictation {
   /// 实时接口已经答应了（还没出字时灰字仍用回显）
   private streamReady = false;
   private openStream: OpenSpeechStream;
-  private outbox: ArrayBuffer[] = [];
+  private outbox: (ArrayBuffer | string)[] = [];
+  /// 说话检测：实时接口只送说话的部分，一句说完（静音 500 ms）就让它马上识别完这一句（见 lib/vad.ts）
+  private vad = new Vad({ rate: STREAM_RATE });
   /// 对齐用：实时接口给的文字、已经写进正文的文字（前面对齐过的会去掉）；灰字
   private rt = "";
   private fin = "";
@@ -326,13 +330,16 @@ export class Dictation {
     if (rms(pcm) > VOICE_LEVEL) this.voicedSince = true;
     this.audio.push([this.samples, pcm]);
     this.samples += pcm.length;
-    // 灰字用的实时接口：声音原样发出去
+    // 灰字用的实时接口：只送说话的部分（开头补上前面 300 ms），一句说完告诉它马上识别完（commit）
     if (this.mode !== "segments") {
-      const ws = this.ws;
-      const buf = pcm.buffer.byteLength === pcm.byteLength ? pcm.buffer as ArrayBuffer : pcm.slice().buffer;
-      if (!ws || ws.readyState === 0) this.outbox.push(buf);
-      else if (ws.readyState === 1) ws.send(buf);
+      for (const e of this.vad.push(pcm)) this.sendStream(e.type === "audio" ? e.pcm.slice().buffer as ArrayBuffer : JSON.stringify({ type: "commit" }));
     }
+  }
+
+  private sendStream(data: ArrayBuffer | string) {
+    const ws = this.ws;
+    if (!ws || ws.readyState === 0) this.outbox.push(data);
+    else if (ws.readyState === 1) ws.send(data);
   }
 
   private tick() {

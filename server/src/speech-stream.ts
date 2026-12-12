@@ -8,9 +8,12 @@
 //   一个连接里可以一句接一句：上一句 commit final、等到 transcription.done 后再 commit 开始下一句。
 //   有的部署限制一句最长 60 秒（超过就报 "Maximum utterance duration is 60 seconds; commit and start another"），
 //   所以每送满 50 秒的声音就换一句；换句时（等 done 的那一会儿）收到的声音先存着，下一句开始后再送，一点不丢。
+//   浏览器的说话检测（web/lib/vad.ts）判断一句说完（静音 500 ms）时发 {"type":"commit"}，也这样换句：
+//   马上 commit final 让识别服务把这一句识别完（不用等攒够一个分块），下一句等再有声音时才开始。
 //
 // 浏览器这一侧（GET /api/speech/stream，WebSocket）：
-//   浏览器 → 服务器：二进制帧 = 16 kHz 单声道 PCM16（小端），文字帧 {"type":"end"} = 说完了；
+//   浏览器 → 服务器：二进制帧 = 16 kHz 单声道 PCM16（小端），文字帧 {"type":"commit"} = 这一句说完了（接着可能还有下一句），
+//   {"type":"end"} = 整个听写说完了；
 //   服务器 → 浏览器：{"type":"ready"}、{"type":"delta","text"}、{"type":"done","text"}、{"type":"error","message"}，
 //   以及 {"type":"unavailable","reason"}：这个识别服务没有实时接口（只能整段识别），浏览器改用整段识别。
 //
@@ -208,21 +211,26 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
   const utteranceBytes = deps.utteranceBytes ?? UTTERANCE_BYTES;
   /// 请识别服务多少毫秒出一段（target 准备好后定）
   let chunkMs: number | undefined;
-  /// 这一句已经送了多少；正在换句（等上一句的 done）
+  /// 这一句已经送了多少；正在换句（等上一句的 done）；有一句开着（发过开始的 commit、还没 commit final）
   let sentBytes = 0;
   let switching = false;
+  let open = false;
+  /// 结束这一句（送满了，或者浏览器说这一句说完了），等 done 再开始下一句
+  const endUtterance = () => {
+    switching = true;
+    open = false;
+    sendUp({ type: "input_audio_buffer.commit", final: true });
+    arm(FINISH_MS, () => fail("timeout"));
+  };
   const appendUp = (bytes: Uint8Array) => {
     if (!bytes.byteLength) return;
     if (switching) { pending.push(bytes.slice()); return; }
+    if (!open) { sendUp({ type: "input_audio_buffer.commit" }); open = true; }
     sendUp({ type: "input_audio_buffer.append", audio: base64(bytes) });
     sentBytes += bytes.byteLength;
-    if (sentBytes >= utteranceBytes && !ended) {
-      switching = true;
-      sendUp({ type: "input_audio_buffer.commit", final: true });
-      arm(FINISH_MS, () => fail("timeout"));
-    }
+    if (sentBytes >= utteranceBytes && !ended) endUtterance();
   };
-  /// 上一句的 done 到了：开始下一句，把这期间存着的声音送上去
+  /// 上一句的 done 到了：把这期间存着的声音送上去（有的话就开始下一句）
   const nextUtterance = () => {
     switching = false;
     sentBytes = 0;
@@ -230,17 +238,14 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
     timer = null;
     const waiting = pending;
     pending = [];
-    if (waiting.length) {
-      sendUp({ type: "input_audio_buffer.commit" });
-      for (const p of waiting) appendUp(p);
-    }
-    if (ended && !switching) {
-      if (waiting.length) finishUp();
-      else done();
-    }
+    for (const p of waiting) appendUp(p);
+    if (ended && !switching) finishUp();
   };
+  /// 整个说完：开着的这一句 commit final 等 done；没有开着的句子就直接结束
   const finishUp = () => {
+    if (!open) { done(); return; }
     phase = "finishing";
+    open = false;
     sendUp({ type: "input_audio_buffer.commit", final: true });
     arm(FINISH_MS, done);
   };
@@ -266,6 +271,8 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
       // 正在换句时等上一句的 done 再收尾（nextUtterance）
       if (phase === "streaming" && !switching) finishUp();
     }
+    // 一句说完（浏览器的说话检测）：马上让识别服务把这一句识别完。还在握手时就不管（声音存着，接着送就是）
+    if (msg?.type === "commit" && !ended && phase === "streaming" && open && !switching) endUtterance();
   };
   // 二进制帧有时是 Blob（经过开发服务器的代理时）：要异步读，所以按顺序排队处理，免得 end 跑到声音前面
   let queue: Promise<void> = Promise.resolve();
@@ -329,6 +336,7 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
         // chunk_duration_ms：多久出一段灰字。没打这个补丁的 vLLM 不认识这个字段，会忽略它
         sendUp({ type: "session.update", model: t.model, ...(t.language ? { language: t.language } : {}), ...(t.prompt ? { prompt: t.prompt } : {}), ...(chunkMs ? { chunk_duration_ms: chunkMs } : {}) });
         sendUp({ type: "input_audio_buffer.commit" });
+        open = true;
         arm(SETTLE_MS, ready);
         return;
       }

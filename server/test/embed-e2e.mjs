@@ -314,6 +314,27 @@ await test("编辑器：听写的灰字来自实时识别（App 转发），出�
   await e.close();
 });
 
+await test("编辑器：听写的实时识别只送说话的部分，一句说完（静音 500 ms）发 commit，再说话时接着送", async () => {
+  const { e, open, speak } = await startDictation({ refreshMs: 60000 });
+  await e.call("speechSocket", open.id, "open");
+  await e.call("speechSocket", open.id, "message", JSON.stringify({ type: "ready" }));
+  await speak(5);
+  await e.wait("speechSend", (m) => m.id === open.id && m.b64);
+  const quietAt = e.messages.length;
+  await speak(9, false);
+  await e.wait("speechSend", (m) => m.id === open.id && m.text === JSON.stringify({ type: "commit" }), { from: quietAt });
+  // 说完以后的静音不送
+  const afterCommit = e.messages.length;
+  await speak(5, false);
+  assert.equal(e.messages.slice(afterCommit).filter((m) => m.type === "speechSend").length, 0, "静音时还在送");
+  // 再说话：接着送（开头补上前面一点）
+  await speak(3);
+  const again = await e.wait("speechSend", (m) => m.id === open.id && m.b64, { from: afterCommit });
+  assert.ok(Buffer.from(again.b64, "base64").length >= 3200 * 3, "开头没有补上前面的声音");
+  assert.deepEqual(e.errors, []);
+  await e.close();
+});
+
 await test("编辑器：听写期间改过正文，停止时不整段替换，只接上没写进去的", async () => {
   const { e, tidied, open, speak } = await startDictation();
   await e.call("speechSocket", open.id, "close");

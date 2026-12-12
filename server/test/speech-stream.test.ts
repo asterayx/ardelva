@@ -60,6 +60,56 @@ test("实时识别：握手、转发声音和文字、说完收尾", async () =>
   assert.ok(client.closed && up.closed);
 });
 
+test("实时识别：浏览器说一句说完（commit），马上 commit final；有新声音时才开始下一句，说完时没有开着的句子就直接结束", async () => {
+  const { client, up, runTimers } = setup();
+  const b64 = (...b: number[]) => Buffer.from(b).toString("base64");
+  await tick();
+  up.msg({ type: "session.created", id: "s" });
+  runTimers();
+  const from = up.sent.length;
+  const send = async (...b: number[]) => { client.fire("message", { data: new Uint8Array(b) }); await tick(); };
+  const say = async (obj: unknown) => { client.msg(obj); await tick(); };
+  await send(1, 0);
+  await say({ type: "commit" });
+  up.msg({ type: "transcription.delta", delta: "第一句。" });
+  up.msg({ type: "transcription.done", text: "第一句。" });
+  // 静音时什么都不送；再说话时才开始下一句
+  assert.deepEqual(up.json().slice(from), [
+    { type: "input_audio_buffer.append", audio: b64(1, 0) },
+    { type: "input_audio_buffer.commit", final: true },
+  ]);
+  await send(2, 0);
+  await say({ type: "commit" });
+  up.msg({ type: "transcription.delta", delta: "第二句。" });
+  up.msg({ type: "transcription.done", text: "第二句。" });
+  assert.deepEqual(up.json().slice(from + 2), [
+    { type: "input_audio_buffer.commit" },
+    { type: "input_audio_buffer.append", audio: b64(2, 0) },
+    { type: "input_audio_buffer.commit", final: true },
+  ]);
+  // 说完了：没有开着的句子，不再 commit，直接结束
+  const before = up.sent.length;
+  await say({ type: "end" });
+  assert.equal(up.sent.length, before);
+  assert.deepEqual(client.json().slice(1), [
+    { type: "delta", text: "第一句。" }, { type: "delta", text: "第二句。" }, { type: "done", text: "第一句。第二句。" },
+  ]);
+  assert.ok(client.closed);
+});
+
+test("实时识别：换句时（等 done）又发来 commit 不重复结束", async () => {
+  const { client, up, runTimers } = setup();
+  await tick();
+  up.msg({ type: "session.created", id: "s" });
+  runTimers();
+  client.fire("message", { data: new Uint8Array([1, 0]) });
+  await tick();
+  client.msg({ type: "commit" });
+  client.msg({ type: "commit" });
+  await tick();
+  assert.equal(up.json().filter((m) => m.type === "input_audio_buffer.commit" && m.final).length, 1);
+});
+
 test("实时识别：设置了分段时长就在 session.update 里带上 chunk_duration_ms", async () => {
   const { up } = setup(undefined, undefined, 2000);
   await tick();
