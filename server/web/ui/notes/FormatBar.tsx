@@ -1,0 +1,108 @@
+// 编辑栏：网页在笔记上方（Notes.tsx），Mac App 在内置编辑器顶上（embed/editor.tsx；iPhone、iPad 是键盘上方原生的一排，按钮清单同一份 tools.ts）
+import { useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
+import { Mic, Square } from "lucide-react";
+import { t } from "../../lib/i18n";
+import { voiceSupported } from "../../lib/voice";
+import { errorText } from "../common";
+import { formatTools, plainLabel, type Tool, type ToolMenuItem } from "./tools";
+import { Dictation } from "./dictation";
+import type { EditorHandle } from "./NoteEditor";
+
+/// 听写由外面管（App 里录音在原生那边）：开没开、停了还在识别整理、点了做什么
+export interface DictationControl { on: boolean; busy: boolean; toggle: () => void }
+
+/// 左边一组，右边撤销 / 助理 / 重做；缩进两个只在触屏上有。听写可以按 ⇧⌘D 开始 / 结束，Esc 结束
+export function FormatBar({ get, onAttach, onAI, onError, dictate, dictation }: {
+  get: () => EditorHandle | null; onAttach: () => void; onAI: () => void;
+  onError: (msg: string | null) => void;
+  /// 显示听写按钮（不是会议的笔记）
+  dictate?: boolean;
+  /// 不给就用浏览器的麦克风自己听写
+  dictation?: DictationControl;
+}) {
+  const tools = useMemo(formatTools, []);
+  const [dict, setDict] = useState<Dictation | null>(null);
+  /// 点了停止、还在识别整理：按钮灰着不能点
+  const [stopping, setStopping] = useState(false);
+  // 换笔记、关掉编辑栏时停掉
+  useEffect(() => () => dict?.cancel(), [dict]);
+  const toggleOwn = async () => {
+    if (dict) { dict.stop(); return; }
+    const view = get()?.view;
+    if (!view) return;
+    onError(null);
+    const d: Dictation = new Dictation(view, (msg) => onError(msg), () => { setDict((cur) => (cur === d ? null : cur)); setStopping(false); },
+      { onStopped: () => setStopping(true) });
+    try { await d.start(); } catch (e) { onError(errorText(e)); return; }
+    view.focus();
+    setDict(d);
+  };
+  const on = dictation ? dictation.on : !!dict && !stopping;
+  const busy = dictation ? dictation.busy : stopping;
+  const toggle = () => { if (busy) return; if (dictation) dictation.toggle(); else void toggleOwn(); };
+  const show = !!dictate && (!!dictation || voiceSupported());
+  const toggleRef = useRef(toggle);
+  toggleRef.current = toggle;
+  useEffect(() => {
+    if (!show) return;
+    const key = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && !e.altKey && e.key.toLowerCase() === "d") { e.preventDefault(); toggleRef.current(); }
+      else if (e.key === "Escape" && on) toggleRef.current();
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [show, on]);
+  const run = (tool: Tool | ToolMenuItem, anchor?: HTMLElement) => { const h = get(); if (h) tool.run?.({ h, anchor, attach: onAttach, ai: onAI }); };
+  const group = (g: Tool["group"]) => {
+    const list = tools.filter((x) => x.group === g);
+    return (
+      <div className={`fb-group ${g === "hist" ? "fb-hist" : ""}`} style={{ "--n": list.length } as CSSProperties}>
+        {list.map((tool) => tool.menu
+          ? <ToolMenu key={tool.id} tool={tool} run={run} />
+          : <button key={tool.id} className={`icon-btn sm ${tool.id === "ai" ? "ai-btn" : ""} ${tool.id === "due" ? "due-btn" : ""} ${tool.touch ? "touch-only" : ""}`} title={tool.label} aria-label={plainLabel(tool.label)}
+              onMouseDown={(e) => e.preventDefault()} onClick={(e) => run(tool, e.currentTarget)}><tool.icon size={15} /></button>)}
+      </div>
+    );
+  };
+  const dictButton = show && (
+    <div className="fb-group" style={{ "--n": 1 } as CSSProperties}>
+      <button className={`icon-btn sm fb-dictate ${on ? "dictate-on" : ""}`} onMouseDown={(e) => e.preventDefault()} onClick={toggle}
+        disabled={busy}
+        title={busy ? t("正在识别和整理…") : on ? t("结束听写（Esc）") : t("听写（⇧⌘D）：从光标处开始，说的话转成文字插进来")}
+        aria-label={busy ? t("正在识别和整理…") : on ? t("结束听写") : t("听写")}>
+        {on ? <Square size={13} fill="currentColor" /> : <Mic size={15} />}
+      </button>
+    </div>
+  );
+  return <div className="format-bar">{group("main")}{dictButton}{group("hist")}</div>;
+}
+
+/// 编辑栏上点了弹出小菜单的按钮（标题：正文 / 一到三级标题）
+function ToolMenu({ tool, run }: { tool: Tool; run: (item: ToolMenuItem) => void }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const close = (e: MouseEvent) => { if (!box.current?.contains(e.target as Node)) setOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === "Escape") setOpen(false); };
+    document.addEventListener("mousedown", close);
+    document.addEventListener("keydown", esc);
+    return () => { document.removeEventListener("mousedown", close); document.removeEventListener("keydown", esc); };
+  }, [open]);
+  return (
+    <div className="fb-menu-wrap" ref={box}>
+      <button className={`icon-btn sm ${open ? "on" : ""}`} title={tool.label} aria-label={tool.label} aria-haspopup="menu" aria-expanded={open}
+        onMouseDown={(e) => e.preventDefault()} onClick={() => setOpen((v) => !v)}><tool.icon size={15} /></button>
+      {open && (
+        <div className="fb-menu" role="menu">
+          {tool.menu!.map((m) => (
+            <button key={m.label} role="menuitem" className={`fb-menu-item ${m.cls ?? ""}`} onMouseDown={(e) => e.preventDefault()}
+              onClick={() => { run(m); setOpen(false); }}>
+              <span>{m.label}</span>{m.keys && <kbd>{m.keys}</kbd>}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
