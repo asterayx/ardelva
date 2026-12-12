@@ -237,7 +237,7 @@ async function startDictation({ refreshMs = 1500, transcribe } = {}) {
   return { e, heard, tidied, open, speak, gray };
 }
 
-await test("编辑器：听写（App 录音，灰字回显，定时写正文，停止时整段识别、整理后替换）", async () => {
+await test("编辑器：听写（App 录音，灰字回显，定时写正文，停止时只识别最后没写进去的、整理后替换）", async () => {
   const { e, heard, tidied, open, speak, gray } = await startDictation();
   // 实时识别连不上：灰字用整段识别回显
   await e.call("speechSocket", open.id, "close");
@@ -248,17 +248,18 @@ await test("编辑器：听写（App 录音，灰字回显，定时写正文，�
   await speak(12);
   await waitFor(async () => /^开头。第\d+段结尾/.test(await e.call("cmd", "text")), "到时间没有写正文");
   assert.ok(heard.every((h) => h.type === "audio/wav"), "交给 App 转发的是 WAV");
-  // 停止：整段录音（2 秒）重新识别一次，整理后替换这次听写写进去的正文
+  // 停止：只识别最后没写进去的那段（不把 2 秒全部重新识别），接上以后把这次听写的正文整理后替换
+  const written = (await e.call("cmd", "text")).match(/^开头。(.*?)结尾/)[1];
   const before = heard.length;
   const stopAt = e.messages.length;
   await e.call("tool", "dictate");
   await e.wait("mic", (m) => m.on === false, { from: stopAt });
   await e.wait("dictating", (m) => m.on === false, { from: stopAt });
-  const full = heard[before];
-  assert.ok(full && full.bytes >= 44 + 16000 * 2 * 2, `整段录音：${full?.bytes} 字节`);
+  const tail = heard[before];
+  assert.ok(tail && tail.bytes < 44 + 16000 * 2 * 2, `只识别最后一段：${tail?.bytes} 字节`);
   assert.equal(tidied.length, 1);
-  assert.equal(tidied[0], `第${before + 1}段`);
-  assert.match(await e.call("cmd", "text"), new RegExp(`^开头。整理：第${before + 1}段结尾`));
+  assert.equal(tidied[0], `${written}第${before + 1}段`);
+  assert.match(await e.call("cmd", "text"), new RegExp(`^开头。整理：${written}第${before + 1}段结尾`));
   assert.equal(await e.page.locator(".cm-dictating").count(), 0);
   // 原生打不开麦克风：提示原因
   const failAt = e.messages.length;
@@ -295,14 +296,16 @@ await test("编辑器：听写的灰字来自实时识别（App 转发），出�
   await waitFor(async () => /^开头。第1段结尾/.test(await e.call("cmd", "text")), "到时间没有写正文");
   await waitFor(async () => (await gray()) === "后面", "写进正文的部分没有从灰字里去掉");
   assert.equal(heard.length, echoed + 1, "出字以后还在回显");
-  // 停止：告诉实时接口说完了；整段重新识别、整理后替换
+  // 写正文以后又说了几句：停止时这段还没写进去
+  await speak(3);
+  // 停止：告诉实时接口说完了；最后一段识别完接上，整理后替换
   stopping = true;
   const stopAt = e.messages.length;
   await e.call("tool", "dictate");
   await e.wait("speechSend", (m) => m.id === open.id && m.text === JSON.stringify({ type: "end" }), { from: stopAt });
   await e.wait("dictating", (m) => m.on === false, { from: stopAt });
-  assert.deepEqual(tidied, ["全文"]);
-  assert.match(await e.call("cmd", "text"), /^开头。整理：全文结尾/);
+  assert.deepEqual(tidied, ["第1段全文"]);
+  assert.match(await e.call("cmd", "text"), /^开头。整理：第1段全文结尾/);
   assert.deepEqual(e.errors, []);
   await e.close();
 });
@@ -349,7 +352,7 @@ await test("编辑器：听写的识别临时出错不提示、下次一起识�
   const stopAt = e.messages.length;
   await e.call("tool", "dictate");
   await e.wait("dictating", (m) => m.on === false, { from: stopAt, timeout: 30000 });
-  assert.ok(heard.length - before >= 6, `重试了：${heard.length - before} 次`);
+  assert.ok(heard.length - before >= 3, `重试了：${heard.length - before} 次`);
   assert.equal(tidied.length, 0);
   assert.match(await e.call("cmd", "text"), /^开头。第2段最后几句结尾/, "灰字没有写进正文");
   await e.page.getByText(/最后一段用了灰字/).waitFor();
