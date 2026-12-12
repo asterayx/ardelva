@@ -62,30 +62,34 @@ final class TableListStore {
 // MARK: - 知识库首页上方的入口（手机上没有侧栏，从这里进）
 
 struct KnowledgeShortcuts: View {
+    @Environment(\.dynamicTypeSize) private var typeSize
     let go: (NotesRoute) -> Void
     private var tables: TableListStore { .shared }
 
     var body: some View {
-        HStack(spacing: 8) {
-            tile(String(localized: "表格"), icon: "tablecells", count: tables.loaded ? tables.tables.count : nil) { go(.tables("/tables")) }
-            tile(String(localized: "模板"), icon: "square.on.square.dashed", count: nil) { go(.templates) }
-            tile(String(localized: "技能"), icon: "puzzlepiece.extension", count: nil) { go(.skills) }
+        let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
+        layout {
+            tile(String(localized: "表格"), icon: "tablecells", tone: Theme.lake, count: tables.loaded ? tables.tables.count : nil) { go(.tables("/tables")) }
+            tile(String(localized: "模板"), icon: "rectangle.3.group", tone: Theme.leaf, count: nil) { go(.templates) }
+            tile(String(localized: "技能"), icon: "puzzlepiece.extension", tone: Theme.clay, count: nil) { go(.skills) }
         }
         .task { await tables.refresh() }
     }
 
-    private func tile(_ title: String, icon: String, count: Int?, action: @escaping () -> Void) -> some View {
+    private func tile(_ title: String, icon: String, tone: Color, count: Int?, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 6) {
-                Image(systemName: icon).foregroundStyle(Theme.tertiaryInk)
-                Text(title).appFont(.subheadline).foregroundStyle(Theme.ink).lineLimit(1)
-                Spacer(minLength: 0)
-                if let count { Text("\(count)").appFont(.caption).monospacedDigit().foregroundStyle(Theme.tertiaryInk) }
+            VStack(spacing: 6) {
+                Image(systemName: icon).font(.system(size: 17)).shortcutIcon(tone)
+                    .accessibilityHidden(true)
+                HStack(spacing: 4) {
+                    Text(title).appFont(.footnote, weight: .medium).foregroundStyle(Theme.ink)
+                    if let count { Text("\(count)").appFont(.caption).monospacedDigit().foregroundStyle(Theme.secondaryInk) }
+                }
+                .fixedSize(horizontal: false, vertical: true)
             }
-            .padding(.horizontal, 10).padding(.vertical, 9)
-            .frame(maxWidth: .infinity)
-            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Color.primary.opacity(0.05)))
-            .contentShape(Rectangle())
+            .padding(.horizontal, 4).padding(.vertical, 10)
+            .frame(maxWidth: .infinity, minHeight: 72)
+            .shortcutTile()
         }
         .buttonStyle(.plain)
     }

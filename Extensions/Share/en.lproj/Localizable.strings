@@ -936,6 +936,8 @@
 "显示" = "Show";
 "显示思考摘要（adaptive thinking）" = "Show thinking summaries (adaptive thinking)";
 "显示更多（剩余 %lld 项）" = "Show more (%lld remaining)";
+"暂无待办。在笔记里写「- [ ] 交报价单」即可添加。" = "No open tasks. Type “- [ ] Send quote” in a note to add one.";
+"暂无近期待办。输入「交报价单 @明天」试试。" = "No upcoming tasks. Try typing “Send quote @tomorrow”.";
 "更多" = "More";
 "更多操作" = "More actions";
 "更换" = "Replace";
@@ -1131,7 +1133,6 @@
 "没有日历权限：在「工具 → 日历」里允许访问后，这里会显示手机上的日程。" = "No calendar access. Allow access in Tools → Calendar to see your phone's events here.";
 "没有日历权限：在「设置 > Ardelva > 日历」里允许「完全访问」后，这里会列出最近的日程。" = "No calendar access. Allow “Full Access” in Settings > Ardelva > Calendars to list upcoming events here.";
 "没有日程" = "No events";
-"没有未完成的待办。在笔记里写「- [ ] 事项 📅 2026-12-10」，或者在待办后面输入 @明天 选日期，就会出现在这里。" = "No open tasks. Write “- [ ] Something 📅 2026-12-10” in a note, or type @明天 after a task to pick a date, and it will show up here.";
 "没有登录云端" = "Not signed in to the cloud";
 "没有登录云端，录音先存在手机上" = "Not signed in to the cloud; recordings are kept on the phone for now";
 "没有登录，录音先存在这台 Mac 上" = "Not signed in; recordings are kept on this Mac for now";
@@ -1142,7 +1143,6 @@
 "没有设置类型" = "No type set";
 "没有识别到内容。" = "Nothing was recognized.";
 "没有读到可用的内容" = "Nothing usable was found";
-"没有近期的待办。在笔记里写「- [ ] 事项 📅 2026-12-10」，或者在待办后面输入 @明天 选日期，就会出现在这里。" = "No upcoming tasks. Write “- [ ] Something 📅 2026-12-10” in a note, or type @明天 after a task to pick a date, and it will show up here.";
 "没有麦克风权限：请在「系统设置 → 隐私与安全性 → 麦克风」里允许 Ardelva 录音助手" = "No microphone access: allow Ardelva Recorder in System Settings → Privacy & Security → Microphone";
 "没有麦克风权限：请在「设置 > Ardelva」里允许使用麦克风" = "No microphone access. Allow the microphone in Settings > Ardelva.";
 "没能记进手帐：%@" = "Couldn't save to the journal: %@";
@@ -1166,7 +1166,7 @@
 "添加一项" = "Add item";
 "添加参数" = "Add parameter";
 "添加属性（名字）" = "Add property (name)";
-"添加待办或日程：交报价单 @周五，明天下午 3 点评审" = "Add a to-do or event: \"Send quote @friday\", \"Review tomorrow at 3pm\"";
+"添加待办或日程…" = "Add a task or event…";
 "添加待办，末尾写 @明天 设到期日" = "Add a to-do; end with @tomorrow to set a due date";
 "添加提醒事项" = "Add reminder";
 "添加日程" = "Add event";

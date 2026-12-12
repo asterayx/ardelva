@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useLocation } from "wouter";
-import { Plus, Pencil, Trash2, Star, Undo2, Check, X, Search, RefreshCw, FileText, Sparkles } from "lucide-react";
+import { Plus, Pencil, Trash2, Star, Undo2, Check, X, Search, RefreshCw, FileText, Sparkles, Layers } from "lucide-react";
 import { api, type MemoryItem, type KnowledgeChunk } from "../lib/api";
 import type { PendingOp, PageSuggestion, SpeechFix } from "../../src/memory/model";
 import { useStore } from "../lib/store";
@@ -86,6 +86,10 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
   const personal = useMemo(() => state?.memories.filter((m) => !isKnowledge(m)) ?? [], [state]);
   const knowledge = useMemo(() => state?.memories.filter(isKnowledge) ?? [], [state]);
   const grouped = useMemo(() => ({ core: personal.filter((m) => m.core), rest: personal.filter((m) => !m.core) }), [personal]);
+  const indexed = state?.indexed && state.indexed !== "—" ? state.indexed : null;
+  const last = state?.lastConsolidation ? formatTime(state.lastConsolidation) : null;
+  const indexSummary = indexed && last ? t("已索引 {n}，上次整理 {time}。", { n: indexed, time: last })
+    : indexed ? t("已索引 {n}。", { n: indexed }) : last ? t("上次整理 {time}。", { time: last }) : null;
   const migration = state?.migration;
   const showMigration = !!migration && ((migration.state === "none" && personal.length > 0 && !migrationDismissed) || migration.state === "running");
 
@@ -93,13 +97,11 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
     <>
       <TopBar menu={menu} title="" capsule={t("记忆")} />
       <div className="page">
-        <div className="page-inner">
+        <div className="page-inner memory-page">
           <h1 className="page-title">{t("记忆")}</h1>
           <p className="page-sub">
-            {t("助理从对话里记下的关于你的事，以及从知识库里提炼的常用工作知识。核心资料每次对话都会带上，其余的按需召回。")}
-            {state && <> {state.lastConsolidation
-              ? t("已索引 {n}，上次整理 {time}。", { n: state.indexed, time: formatTime(state.lastConsolidation) })
-              : t("已索引 {n}。", { n: state.indexed })}</>}
+            {t("助理会在每次对话中参考核心资料，按需查找其他记忆和工作知识。")}
+            {indexSummary && <span className="memory-index">{indexSummary}</span>}
           </p>
           {error && <p className="error-text">{error}</p>}
           {state?.status && <p className="hint">{state.status}</p>}
@@ -119,14 +121,14 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
             </div>
           )}
 
-          <div style={{ display: "flex", gap: 8, margin: "4px 0 6px" }}>
+          <div className="memory-search">
             <div style={{ position: "relative", flex: 1 }}>
               <Search size={15} style={{ position: "absolute", left: 11, top: 11, color: "var(--ink-3)" }} />
               <input className="input" style={{ paddingLeft: 32 }} placeholder={t("搜索记忆和资料索引")} value={query}
                 onChange={(e) => { setQuery(e.target.value); if (!e.target.value) setHits(null); }}
                 onKeyDown={(e) => e.key === "Enter" && search()} />
             </div>
-            <button className="btn" onClick={() => { setTab("personal"); setEditing({ category: "其他", core: false, content: "" }); }}><Plus size={15} />{t("添加")}</button>
+            <button className="btn primary" onClick={() => { setTab("personal"); setEditing({ category: "其他", core: false, content: "" }); }}><Plus size={15} />{t("添加")}</button>
           </div>
 
           {hits && (
@@ -164,9 +166,9 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
           )}
 
           <div className="tabs memory-tabs">
-            <button aria-pressed={tab === "personal"} className={tab === "personal" ? "on" : ""} onClick={() => setTab("personal")}>{t("关于你")}{state ? ` ${personal.length}` : ""}</button>
-            <button aria-pressed={tab === "knowledge"} className={tab === "knowledge" ? "on" : ""} onClick={() => setTab("knowledge")}>{t("工作知识")}{state ? ` ${knowledge.length}` : ""}</button>
-            <button aria-pressed={tab === "speech"} className={tab === "speech" ? "on" : ""} onClick={() => setTab("speech")}>{t("语音纠错")}{state?.speechFixes ? ` ${state.speechFixes.length}` : ""}</button>
+            <button aria-pressed={tab === "personal"} className={tab === "personal" ? "on" : ""} onClick={() => setTab("personal")}>{t("关于你")}{state && <span>{personal.length}</span>}</button>
+            <button aria-pressed={tab === "knowledge"} className={tab === "knowledge" ? "on" : ""} onClick={() => setTab("knowledge")}>{t("工作知识")}{state && <span>{knowledge.length}</span>}</button>
+            <button aria-pressed={tab === "speech"} className={tab === "speech" ? "on" : ""} onClick={() => setTab("speech")}>{t("语音纠错")}{state?.speechFixes && <span>{state.speechFixes.length}</span>}</button>
             <button aria-pressed={tab === "log"} className={tab === "log" ? "on" : ""} onClick={() => setTab("log")}>{t("修改记录")}</button>
           </div>
 
@@ -177,7 +179,10 @@ export function MemoryPage({ menu }: { menu: ReactNode }) {
               )}
               {([["core", t("核心资料"), grouped.core], ["rest", t("其他记忆"), grouped.rest]] as const).map(([key, label, list]) => (
                 <div className="section" key={key}>
-                  <div className="section-head"><h2>{label}</h2></div>
+                  <div className="section-head memory-section">
+                    {key === "core" ? <Star size={16} aria-hidden="true" /> : <Layers size={16} aria-hidden="true" />}
+                    <h2>{label}</h2>
+                  </div>
                   <div className="list">
                     {list.length === 0 && <div className="empty">{key === "core" ? t("把最重要的几条设为核心资料，每次对话都会带上") : t("还没有记忆")}</div>}
                     {list.map((m) => (

@@ -5,7 +5,7 @@ import { accountKey } from "../lib/account";
 // 多个对话可以同时运行，切走不影响；别的对话跑完了会弹出「“标题”已完成」（见 lib/runWatch.ts）。
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "wouter";
-import { ListChecks, PenLine, ScanText, FileText, NotebookTabs, RotateCcw, Search, SquarePen, Table2, Trash2, X } from "lucide-react";
+import { ListChecks, PenLine, ScanText, MessagesSquare, FileText, NotebookTabs, RotateCcw, Search, SquarePen, Table2, Trash2, X } from "lucide-react";
 import { acknowledge, useOutbox } from "../lib/outbox";
 import { APIError, API, type Attachment, type ChatMessage, type ConversationSummary } from "../lib/api";
 import { useStore } from "../lib/store";
@@ -19,7 +19,7 @@ import { worthJotting } from "../../src/notes/journal";
 import { lang, locale, t, tx } from "../lib/i18n";
 import { prefs } from "../lib/prefs";
 import { rememberTodayJournal } from "./MobileTabs";
-import symbol from "../symbol.svg";
+import stillLake from "../Scenes.xcassets/StillLake.imageset/StillLake.svg";
 
 const EMPTY: ChatMessage[] = [];
 const LAST = "ardelva.lastConversation";
@@ -152,7 +152,11 @@ function ConversationList({ id, menu }: { id?: string; menu: ReactNode }) {
         {filter === "all" && unsent.map(e => <Link key={e.message.id} className="conv-item" href={`/c/${e.convId}`}>
           <div className="conv-title">{t("待发送")}</div><div className="conv-preview">{e.message.text}</div>
         </Link>)}
-        {loaded && !unsent.length && conversations.length === 0 && <div className="notes-empty">{t("还没有对话")}</div>}
+        {loaded && !unsent.length && conversations.length === 0 && <div className="empty chats-empty">
+          <MessagesSquare aria-hidden="true" size={30} strokeWidth={1.5} />
+          <strong>{t("还没有对话")}</strong>
+          <Link href="/chat" className="btn primary"><SquarePen size={16} />{t("新对话")}</Link>
+        </div>}
         {loaded && conversations.length > 0 && groups.length === 0 && <div className="notes-empty">{t("没有找到")}</div>}
         {groups.map((g) => (
           <section key={g.label}>
@@ -297,7 +301,7 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
 
   const empty = (
     <div className="welcome home-welcome"><div className="start-panel">
-      <img src={symbol} alt="" />
+      <img src={stillLake} alt="" width={540} height={158} />
       <h2>{t("有什么可以帮你？")}</h2>
       {err ? <p role="alert" className="error-text">{t("打不开今日手帐：{error}", { error: err })}</p>
         : <p>{tx("对话会记入{journal}的「随心聊」。", {
@@ -310,7 +314,7 @@ function ConversationPane({ id, menu }: { id?: string; menu: ReactNode }) {
           { icon: PenLine, title: t("润色文字"), prompt: t("请保留原意，把下面这段话改得更简洁自然。") },
         ].map(({ icon: Icon, title, prompt }) =>
           <button key={title} title={prompt} onClick={() => starter.current?.(prompt)}>
-            <Icon size={18} strokeWidth={1.7} />{title}
+            <span className="starter-icon"><Icon size={18} strokeWidth={1.75} /></span>{title}
           </button>)}
       </div>
     </div></div>

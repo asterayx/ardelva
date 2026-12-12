@@ -123,6 +123,7 @@ export const insights: Record<string, string> = {
   "助理从对话里记下的关于你的事。核心资料每次对话都会带上，其余的按需召回。":
     "Things the assistant has learned about you from your chats. Your core profile is included in every chat; the rest is recalled when relevant.",
   "已索引 {n}，上次整理 {time}。": "Indexed {n}, last consolidated {time}.",
+  "上次整理 {time}。": "Last consolidated {time}.",
   "已索引 {n}。": "Indexed {n}.",
   "搜索记忆和资料索引": "Search memory and the search index",
   "添加": "Add",
@@ -185,8 +186,7 @@ export const insights: Record<string, string> = {
   "近期状态": "Current status",
 
   // Memory: two tabs, work knowledge, page suggestions, migration
-  "助理从对话里记下的关于你的事，以及从知识库里提炼的常用工作知识。核心资料每次对话都会带上，其余的按需召回。":
-    "What the assistant has learned about you from your chats, plus frequently used work knowledge drawn from your knowledge base. Your core profile is included in every chat; the rest is recalled when relevant.",
+  "助理会在每次对话中参考核心资料，按需查找其他记忆和工作知识。": "The assistant uses your core profile in every chat and recalls other memories and work knowledge as needed.",
   "正在整理旧记忆（{done}/{total}）。关于人、组织、项目的事实会变成页面修改建议，出现在下面的待确认列表里。":
     "Organizing older memories ({done}/{total}). Facts about people, organizations and projects become page suggestions in the pending list below.",
   "关于人、组织、项目的事实现在写进知识库页面。可以把旧记忆整理一遍：关于你的留在记忆里，工作上的事实生成页面修改建议，确认后才写进页面。":
@@ -243,8 +243,9 @@ export const insights: Record<string, string> = {
   "每 {n} 小时": "Every {n} {n:hour:hours}",
   "每 {n} 分钟": "Every {n} {n:minute:minutes}",
   "定时任务": "Scheduled tasks",
-  "到点后服务端自动把内容发给助理，结果追加在任务自己的对话里。也可以直接在对话里说「每天早上 8 点……」。":
-    "At the scheduled time, the server sends the message to the assistant and adds the result to the task's own chat. You can also just say \"Every day at 8 am…\" in a chat.",
+  "助理会按时执行任务，把结果发到对应的对话里。": "The assistant runs each task on schedule and posts the results in its chat.",
+  "试着在对话里说{example}": "Try asking in a chat{example}",
+  "「每天早上 8 点，帮我整理新闻」": "“Summarize the news every day at 8 am.”",
   "新建": "New",
   "还没有定时任务": "No scheduled tasks yet",
   "下次 {time}": "Next {time}",

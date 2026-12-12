@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Link } from "wouter";
-import { Plus, Play, Pencil, Trash2 } from "lucide-react";
+import { Plus, Play, Pencil, Trash2, AlarmClock, Clock3, Pause } from "lucide-react";
 import { API, type ScheduledTask, type Schedule } from "../lib/api";
 import { useStore } from "../lib/store";
 import { Modal, TopBar, Toggle, errorText, formatTime, useConfirm } from "./common";
@@ -43,26 +43,35 @@ export function TasksPage({ menu }: { menu: ReactNode }) {
           <div className="task-heading">
             <div style={{ flex: 1 }}>
               <h1 className="page-title">{t("定时任务")}</h1>
-              <p className="page-sub">{t("到点后服务端自动把内容发给助理，结果追加在任务自己的对话里。也可以直接在对话里说「每天早上 8 点……」。")}</p>
+              <p className="page-sub">{t("助理会按时执行任务，把结果发到对应的对话里。")}</p>
             </div>
             <button className="btn primary" onClick={() => setEditing("new")}><Plus size={15} />{t("新建")}</button>
           </div>
           {error && <p className="error-text" role="alert">{error} <button className="btn sm" onClick={load}>{t("重试")}</button></p>}
           <div className="list">
             {!tasks && !error && <div className="empty" role="status">{t("正在加载…")}</div>}
-            {tasks && tasks.length === 0 && <div className="empty">{t("还没有定时任务")}</div>}
+            {tasks && tasks.length === 0 && <div className="empty tasks-empty">
+              <AlarmClock size={30} strokeWidth={1.5} aria-hidden="true" />
+              <strong>{t("还没有定时任务")}</strong>
+              <span>{tx("试着在对话里说{example}", { example: <span>{t("「每天早上 8 点，帮我整理新闻」")}</span> })}</span>
+            </div>}
             {tasks?.map((task) => (
               <div className="row" key={task.id}>
-                <div className="row-main">
-                  <div className="row-title" style={{ color: task.enabled ? undefined : "var(--ink-3)" }}>
-                    <Link href={`/c/${task.convId}`} style={{ color: "inherit" }}>{task.title}</Link>
-                  </div>
-                  <div className="row-meta">
-                    <span>{describe(task.schedule)}</span>
-                    {task.enabled && task.nextRunAt && <span>{t("下次 {time}", { time: formatTime(task.nextRunAt) })}</span>}
-                    {task.lastStatus && <span className={`chip ${task.lastStatus === "ok" ? "ok" : task.lastStatus === "error" ? "danger" : ""}`}>
-                      {task.lastStatus === "ok" ? t("上次成功") : task.lastStatus === "error" ? t("上次出错") : t("上次跳过")}
-                    </span>}
+                <div className="task-summary">
+                  <span className={task.enabled ? "task-status" : "task-status paused"} aria-hidden="true">
+                    {task.enabled ? <Clock3 size={19} /> : <Pause size={17} />}
+                  </span>
+                  <div className="row-main">
+                    <div className="row-title">
+                      <Link href={`/c/${task.convId}`} style={{ color: "inherit" }}>{task.title}</Link>
+                    </div>
+                    <div className="row-meta">
+                      <span>{describe(task.schedule)}</span>
+                      {task.enabled && task.nextRunAt && <span>{t("下次 {time}", { time: formatTime(task.nextRunAt) })}</span>}
+                      {task.lastStatus && <span className={`chip ${task.lastStatus === "ok" ? "ok" : task.lastStatus === "error" ? "danger" : ""}`}>
+                        {task.lastStatus === "ok" ? t("上次成功") : task.lastStatus === "error" ? t("上次出错") : t("上次跳过")}
+                      </span>}
+                    </div>
                   </div>
                 </div>
                 <div className="row-actions" style={{ alignItems: "center" }}>
@@ -71,7 +80,6 @@ export function TasksPage({ menu }: { menu: ReactNode }) {
                   <button className="icon-btn" title={t("删除")} onClick={async () => {
                     if (await confirm.ask(t("删除「{title}」？", { title: task.title }), { body: t("任务的对话会保留。"), confirm: t("删除"), danger: true })) act(() => API.deleteTask(task.id));
                   }}><Trash2 size={15} /></button>
-                  <span style={{ width: 6 }} />
                   <Toggle label={task.title} checked={task.enabled} onChange={(v) => act(() => API.updateTask(task.id, { enabled: v }))} />
                 </div>
               </div>

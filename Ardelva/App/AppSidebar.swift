@@ -773,7 +773,7 @@ private struct SidebarHighlight: ViewModifier {
             .onHover { hovering = $0 }
             .listRowBackground(
                 RoundedRectangle(cornerRadius: 8, style: .continuous)
-                    .fill(active ? Color.accentColor.opacity(0.13) : Color.primary.opacity(hovering ? 0.06 : 0))
+                    .fill(active ? Theme.actionBackground : Color.primary.opacity(hovering ? 0.06 : 0))
                     .padding(.horizontal, 8)
             )
     }
@@ -1558,7 +1558,7 @@ struct PhoneMenuRoot: View {
                     .id(selection)
                     .environment(\.mainMenu, MainMenuAction { showMenu() })
                     .environment(search)
-                    // 底部四个图标（同 Claude 手机版）：键盘弹出时让开。
+                    // 底部导航在键盘弹出时让开。
                     // 列表的搜索框也画在这里、紧挨在四个图标上面：页面在自己的导航栈里再加一层底部安全区时，
                     // 外面这一层的高度没有算进去，搜索框会被四个图标压住一截；放在同一个竖排里就不会叠在一起
                     .safeAreaInset(edge: .bottom, spacing: 0) {
@@ -1630,7 +1630,7 @@ struct PhoneMenuRoot: View {
     }
 }
 
-/// 手机底部四个图标（同 Claude 手机版、网页手机版 MobileTabs）：知识库、助理、计划、今日手帐。
+/// 手机底部导航（同网页手机版 MobileTabs）：知识库、助理、计划、今日手帐。
 /// 点一下回到那块上次停的地方，已经在那块时回到那块的首页（全部文档、全部对话）
 private struct PhoneTabBar: View {
     let selection: SidebarItem
@@ -1653,7 +1653,6 @@ private struct PhoneTabBar: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            // 实心图标（同 Claude 手机版的风格）：知识库是叠起来的几页，助理是两个对话气泡
             tab("知识库", icon: "rectangle.stack.fill", active: selection.inKnowledge && !onToday, action: openKnowledge)
             tab("助理", icon: "bubble.left.and.bubble.right.fill", active: selection == .chats, running: !runner.busyConversationIDs.isEmpty) {
                 if selection == .chats { store.showConversationList = true } else { navigate(.chats) }
@@ -1664,8 +1663,8 @@ private struct PhoneTabBar: View {
         .padding(.horizontal, 12)
         .padding(.top, 6)
         .padding(.bottom, 2)
-        // 和页面同一个底色，不画分隔线：上面浮着的搜索框、输入框和四个图标连成一片（同 Claude 手机版）
-        .background(Color(.systemBackground))
+        .background(Theme.surface)
+        .overlay(alignment: .top) { Divider() }
         // 记下知识库停在哪篇（宽屏侧栏也用这个）
         .onChange(of: notes.visiblePath, initial: true) { _, p in
             if selection == .notes, let p, !onToday { lastNote = p }
@@ -1678,20 +1677,25 @@ private struct PhoneTabBar: View {
     /// icon 为 nil 时是「今日手帐」：日历上写着今天几号
     private func tab(_ title: LocalizedStringKey, icon: String?, active: Bool, running: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            // 只有图标（同 Claude 手机版），名字给读屏用；选中的后面衬一个浅色胶囊
-            Group {
-                if let icon {
-                    Image(systemName: icon).font(.system(size: 20, weight: .medium))
-                } else {
-                    TodayGlyph(active: active)
+            VStack(spacing: 2) {
+                Group {
+                    if let icon {
+                        Image(systemName: icon).font(.system(size: 19, weight: .medium))
+                    } else {
+                        TodayGlyph()
+                    }
                 }
+                .frame(width: 48, height: 30)
+                .background(active ? Theme.actionBackground : Color.clear, in: Capsule())
+                .overlay(alignment: .topTrailing) {
+                    if running { Circle().fill(Theme.action).frame(width: 7, height: 7).offset(x: -5, y: 2) }
+                }
+                Text(title)
+                    .appFont(.caption2, weight: active ? .semibold : .medium)
+                    .lineLimit(1).minimumScaleFactor(0.75)
+                    .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
             }
-            .frame(width: 64, height: 40)
-            .background(Capsule().fill(Color.primary.opacity(active ? 0.12 : 0)))
-            .overlay(alignment: .topTrailing) {
-                if running { Circle().fill(Color.accentColor).frame(width: 7, height: 7).offset(x: -15, y: 7) }
-            }
-            .foregroundStyle(active ? Theme.ink : Theme.tertiaryInk)
+            .foregroundStyle(active ? Theme.action : Theme.secondaryInk)
             .animation(.easeOut(duration: 0.2), value: active)
             .frame(maxWidth: .infinity, minHeight: 46)
             .contentShape(Rectangle())
@@ -1846,8 +1850,6 @@ private struct PhoneTabPress: ButtonStyle {
 
 /// 「今日手帐」的图标：实心的日历，上面镂空写着今天几号（和其他三个实心图标一致）
 private struct TodayGlyph: View {
-    let active: Bool
-
     var body: some View {
         ZStack(alignment: .top) {
             RoundedRectangle(cornerRadius: 5, style: .continuous)

@@ -3,7 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { CalendarClock, CalendarDays, CalendarSearch, CalendarX, CheckCircle2, ChevronDown, ChevronRight, Circle, Copy, FileText, Loader2, Plus, Repeat, Sparkles } from "lucide-react";
 import { GROUP_LABEL, GROUP_ORDER, PRIORITY_SIGN, compareTasks, dateFromWord, dueInText, hasClockTime, looksTimed, runTaskQuery, taskGroup, type TaskGroup } from "../../../src/notes/todo";
 import { TASK_MIME, addTask, pickDate, plainTask, quickDates, relDateLabel, rescheduleTask, shortDateLabel, toggleTask, useTodoSync, useTodos, type TaskItem } from "../../lib/todo";
-import { t as tr, tx } from "../../lib/i18n";
+import { t as tr } from "../../lib/i18n";
 import { baseName } from "../../lib/notes";
 import { CalAPI, useEventFill } from "../../lib/calendar";
 import { errorText, toast, typingTarget, useContextMenu, type MenuItem } from "../common";
@@ -137,7 +137,7 @@ export function QuickAdd({ kind = "task", defaultToday }: { kind?: "task" | "eve
     } catch (e) { toast(errorText(e)); } finally { setBusy(false); }
   };
   const placeholder = kind === "event" ? tr("新建日程：例如「明天下午 3 点和张三评审，一小时」")
-    : kind === "any" ? tr("添加待办或日程：交报价单 @周五，明天下午 3 点评审")
+    : kind === "any" ? tr("添加待办或日程…")
     : tr("添加待办，末尾写 @明天 设到期日");
   return (
     <div className={`todo-add ${busy ? "busy" : ""}`}>
@@ -211,7 +211,7 @@ export function TodoPanel({ onOpen }: { onOpen: (t: TaskItem) => void }) {
   return (
     <div className="todo-panel" tabIndex={0} onKeyDown={keys.onKeyDown} aria-label={tr("待办")}>
       {error && <TodoRetry error={error} />}
-      {groups.size === 0 && <div className="empty">{tx("没有未完成的待办。在笔记里写 {example}，或者输入 {shortcut} 选日期，就会出现在这里。", { example: <code>{tr("- [ ] 事项 📅 2026-12-10")}</code>, shortcut: <code>@明天</code> })}</div>}
+      {groups.size === 0 && <div className="empty">{tr("暂无待办。在笔记里写「- [ ] 交报价单」即可添加。")}</div>}
       {GROUP_ORDER.filter((k) => groups.has(k)).map((k) => section(k, tr(GROUP_LABEL[k]), groups.get(k)!, k))}
       {doneToday.length > 0 && section("done", tr("今天完成"), doneToday, "done")}
       {hidden > 0 && <p className="todo-hidden">{tr("另有 {n} 条还没到开始日期（🛫）", { n: hidden })}</p>}

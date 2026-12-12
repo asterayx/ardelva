@@ -2,8 +2,8 @@
 
 // 待办汇总
 "到期提醒（上午 9 点）" = "Due reminders (9 AM)";
-"没有未完成的待办。在笔记里写「- [ ] 事项 📅 2026-12-10」，或者在待办后面输入 @明天 选日期，就会出现在这里。" = "No open tasks. Write “- [ ] Something 📅 2026-12-10” in a note, or type @明天 after a task to pick a date, and it will show up here.";
-"没有近期的待办。在笔记里写「- [ ] 事项 📅 2026-12-10」，或者在待办后面输入 @明天 选日期，就会出现在这里。" = "No upcoming tasks. Write “- [ ] Something 📅 2026-12-10” in a note, or type @明天 after a task to pick a date, and it will show up here.";
+"暂无待办。在笔记里写「- [ ] 交报价单」即可添加。" = "No open tasks. Type “- [ ] Send quote” in a note to add one.";
+"暂无近期待办。输入「交报价单 @明天」试试。" = "No upcoming tasks. Try typing “Send quote @tomorrow”.";
 "今天和明天没有要办的事。之后还有 %lld 条，见「待办」。" = "Nothing due today or tomorrow. %lld more later — see Tasks.";
 "待办 · %@" = "Tasks · %@";
 "今天完成" = "Done today";

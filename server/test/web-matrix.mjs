@@ -50,6 +50,7 @@ try {
       const input = page.locator(".composer textarea");
       await input.waitFor();
       await page.locator(".starters button").first().waitFor();
+      await page.locator(".start-panel > img").evaluate(image => image.decode());
       await page.evaluate(async () => {
         await document.fonts.load('500 13px "Noto Sans SC Variable"', document.body.innerText);
         await document.fonts.ready;
@@ -69,12 +70,17 @@ try {
           await page.waitForFunction(theme => document.documentElement.dataset.theme === theme, colorScheme);
           await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
           const clipping = await page.evaluate(() => {
-            const selectors = ".composer,.starters button,.composer-bar button,.mtabs button";
+            const selectors = ".start-panel > img,.composer,.starters button,.composer-bar button,.mtabs button";
             const bad = [...document.querySelectorAll(selectors)].filter(el => {
               const box = el.getBoundingClientRect();
               return box.width && (box.x < -1 || box.right > innerWidth + 1 || box.y < -1 || box.bottom > innerHeight + 1);
             }).map(el => el.className || el.textContent);
             if (document.documentElement.scrollWidth > innerWidth + 1) bad.push("viewport");
+            const image = document.querySelector(".start-panel > img").getBoundingClientRect();
+            if (innerHeight >= 768 && (!image.width || !image.height)) bad.push("welcome image");
+            const gap = document.querySelector(".composer").getBoundingClientRect().top
+              - document.querySelector(".starters").getBoundingClientRect().bottom;
+            if (innerWidth > 820 && (gap < 0 || gap > 96)) bad.push("composer gap: " + gap);
             return bad;
           });
           assert.deepEqual(clipping, [], label);

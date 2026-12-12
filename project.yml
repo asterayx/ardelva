@@ -78,6 +78,8 @@ targets:
           - "Resources/WebEmbed/**"
       # 会议录音的分段写入（和 Mac 录音助手同一份）
       - path: Mac/TrackWriter.swift
+      # 助理首页与 Web 共用的矢量插画
+      - path: server/web/Scenes.xcassets
       # 笔记 / 聊天里的 Mermaid 图（本地渲染，不联网）
       - path: Ardelva/Resources/mermaid.min.js
         buildPhase: resources

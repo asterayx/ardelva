@@ -162,8 +162,7 @@ export const editor: Record<string, string> = {
   "无日期": "No date",
   "今天完成": "Done today",
   "正在载入待办…": "Loading tasks…",
-  "没有未完成的待办。在笔记里写 {example}，或者输入 {shortcut} 选日期，就会出现在这里。": "No open tasks. Write {example} in a note, or type {shortcut} to pick a date, and it will show up here.",
-  "- [ ] 事项 📅 2026-12-10": "- [ ] Task 📅 2026-12-10",
+  "暂无待办。在笔记里写「- [ ] 交报价单」即可添加。": "No open tasks. Type “- [ ] Send quote” in a note to add one.",
   "另有 {n} 条还没到开始日期（🛫）": "{n} more {n:task hasn't:tasks haven't} reached the start date (🛫)",
 
   // 导出 PDF

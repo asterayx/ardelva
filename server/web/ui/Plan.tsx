@@ -4,7 +4,7 @@
 // 待办和日程以前在笔记页侧栏，现在都在这里；笔记里的 ```tasks / ```calendar 查询块照旧。
 import { useMemo, type ReactNode } from "react";
 import { Link, useLocation } from "wouter";
-import { CalendarDays, ChevronRight, ListTodo, Sun } from "lucide-react";
+import { CalendarDays, CircleCheck, ChevronRight, ListTodo, Sun } from "lucide-react";
 import { GROUP_LABEL, compareTasks, taskGroup, type TaskGroup } from "../../src/notes/todo";
 import { useTodoSync, type TaskItem } from "../lib/todo";
 import { AgendaPanel } from "./notes/Meeting";
@@ -13,7 +13,7 @@ import { setPendingLine } from "./notes/Templates";
 import { parseLinks, resolveLink, useNotes } from "../lib/notes";
 import { CalendarPage } from "./Calendar";
 import { TopBar } from "./common";
-import { t, tx } from "../lib/i18n";
+import { t } from "../lib/i18n";
 
 export type PlanView = "today" | "calendar" | "todo";
 const VIEWS: { key: PlanView; href: string; label: string; icon: typeof Sun }[] = [
@@ -116,7 +116,13 @@ function SoonTodos({ onOpen }: { onOpen: (t: TaskItem) => void }) {
   return (
     <div className="todo-panel" tabIndex={0} onKeyDown={keys.onKeyDown} aria-label={t("待办")}>
       {error && <TodoRetry error={error} />}
-      {groups.size === 0 && <div className="empty">{later > 0 ? t("今天和明天没有要办的事。之后还有 {n} 条，见「全部待办」。", { n: later }) : tx("今天和明天没有要办的事。在笔记里写 {example}，或者输入 {at} 选日期，就会出现在这里。", { example: <code>{t("- [ ] 事项 📅 2026-12-10")}</code>, at: <code>@明天</code> })}</div>}
+      {groups.size === 0 && !error && <div className="plan-clear">
+        <CircleCheck size={21} aria-hidden="true" />
+        <div>
+          <strong>{t("今天和明天暂无待办")}</strong>
+          <p>{later > 0 ? t("之后还有 {n} 条", { n: later }) : t("在上方输入「交报价单」添加今天的待办。")}</p>
+        </div>
+      </div>}
       {order.map((k) => section(k, t(GROUP_LABEL[k]), groups.get(k)!))}
       {doneToday.length > 0 && section("done", t("今天完成"), doneToday)}
       {groups.size > 0 && later > 0 && <p className="todo-hidden">{t("之后还有 {n} 条", { n: later })}</p>}

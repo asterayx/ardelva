@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="540" height="158" viewBox="0 0 540 158">
+  <defs>
+    <linearGradient id="haze" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#80B3C2" stop-opacity=".57"/>
+      <stop offset="1" stop-color="#9FC7C8" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="west" x1="0" y1="0" x2=".85" y2=".5">
+      <stop stop-color="#598DA9" stop-opacity="0"/>
+      <stop offset=".39" stop-color="#518FA8" stop-opacity=".42"/>
+      <stop offset="1" stop-color="#76B5BB" stop-opacity=".14"/>
+    </linearGradient>
+    <linearGradient id="east" x1="1" y1=".1" x2="0" y2=".5">
+      <stop stop-color="#A0CFD2" stop-opacity="0"/>
+      <stop offset=".38" stop-color="#538CA0" stop-opacity=".62"/>
+      <stop offset="1" stop-color="#418197" stop-opacity=".08"/>
+    </linearGradient>
+    <linearGradient id="pine" x1="0" y1="0" x2=".85" y2=".55">
+      <stop stop-color="#176485" stop-opacity="0"/>
+      <stop offset=".56" stop-color="#236584" stop-opacity=".77"/>
+      <stop offset="1" stop-color="#116979" stop-opacity=".47"/>
+    </linearGradient>
+    <linearGradient id="water" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#57A8AB" stop-opacity=".21"/>
+      <stop offset="1" stop-color="#6CB5BC" stop-opacity="0"/>
+    </linearGradient>
+    <linearGradient id="sun" x1="0" y1="0" x2="0" y2="1">
+      <stop stop-color="#E5985B"/>
+      <stop offset="1" stop-color="#F6B878" stop-opacity=".66"/>
+    </linearGradient>
+  </defs>
+  <circle cx="306" cy="50" r="24" fill="url(#sun)"/>
+  <path fill="url(#haze)" d="M115 96l45-27 23 4 26-16 9 1 32-21 10 4 11-6 28 18 16 1 18 9 26-19 19 8 8-2 59 42z"/>
+  <path fill="url(#west)" d="M9 102l44-26 17 2 26-10 22 3 24-13 10-1 19-14 13 4 14 13 28 8 18 12 17-1 35 14 21 1 23 10z"/>
+  <path fill="url(#east)" d="M175 104l30-9 18-1 32-14 18 1 32-11 14 1 26-10 20-2 26-15 7 2 18-12 10 9 12 4 12 11 24 7 12 10 52 25z"/>
+  <path fill="url(#haze)" d="M47 103l66-29 11 5 34-16 20 7 21 4 24 11 13-1 42 14 49 7z"/>
+  <path fill="url(#east)" d="M258 108l37-10 33-6 21-9 14-1 27-13 21 1 20-9 14-1 55 23 37 22z"/>
+  <path fill="url(#pine)" d="M5 107l22-16 28-8 22-11 13 3 10-7 24 10 17 3 26 13 23 6 14 7z"/>
+  <path fill="url(#water)" d="M81 108h387l-57 5-17 8-49 4-14 13-61 12-49-10-36-15-61-7z"/>
+  <path fill="url(#water)" d="M119 111l62 3 52 13 74-10 99-6-108 23-43 17-61-23z"/>
+  <g fill="#246079">
+    <path d="M114 109l45-5 20-1 18 3 18 1 7 3-36 1-33-1z"/>
+    <path d="M142 105l6-10-3 1 5-9-2 1 5-12 4 11-2-1 5 10-3-2 6 11zm14-1 6-9-3 1 5-8-2 1 4-12 5 12-3-1 6 9-3-1 5 8z"/>
+    <path d="M127 106l5-8-2 1 5-11 4 10-2-1 6 9zm46-1 4-7-2 1 5-12 5 12-2-1 5 8zm15 1 4-6-1 1 3-8 4 8-2-1 5 7z"/>
+  </g>
+  <g fill="#448996">
+    <path d="M340 102l12-3 15-1 16-3 24 1 20 5 18 2z"/>
+    <path d="M364 99l5-8-2 1 4-10 4 10-2-1 5 8zm11-2 6-9-3 1 5-11 5 11-3-1 6 9zm12 0 5-7-2 1 5-13 4 13-2-1 5 7zm12 0 6-11 6 12z"/>
+  </g>
+  <g fill="none" stroke-linecap="round">
+    <path d="M106 113h36m10 1h43m-22 5h36m-23 4h18m18-8h37m75-8h80m-69 6h38m-56 10h26m-109 9h18m3 8h13" stroke="#57999F" opacity=".48" stroke-width="1.5"/>
+    <path d="M286 108h36m-30 5h22m-12 5h12m-21 4h14m-5 6h4" stroke="#EBA567" opacity=".8" stroke-width="2"/>
+    <path d="M205 29q6-1 10 4 1-6 8-8m-27 15q4-1 7 2 1-4 5-5m21-20q4-1 7 2 2-4 6-5" stroke="#37738B" stroke-width="1.8"/>
+    <path d="M278 115l-1-20" stroke="#27556A" stroke-width="1.5"/>
+  </g>
+  <path fill="#28576B" d="M264 115q13 2 26-1l-5 5h-16zM275 98l-9 15 10-1z"/>
+  <path fill="#BF754B" d="M280 101l7 11h-7z"/>
+</svg>

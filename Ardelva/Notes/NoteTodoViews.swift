@@ -59,9 +59,9 @@ struct TodoSections: View {
             if shown.isEmpty {
                 Section {
                     Text(only == nil
-                         ? String(localized: "没有未完成的待办。在笔记里写「- [ ] 事项 📅 2026-12-10」，或者在待办后面输入 @明天 选日期，就会出现在这里。")
+                         ? String(localized: "暂无待办。在笔记里写「- [ ] 交报价单」即可添加。")
                          : rest == 0
-                         ? String(localized: "没有近期的待办。在笔记里写「- [ ] 事项 📅 2026-12-10」，或者在待办后面输入 @明天 选日期，就会出现在这里。")
+                         ? String(localized: "暂无近期待办。输入「交报价单 @明天」试试。")
                          : String(localized: "今天和明天没有要办的事。之后还有 \(rest) 条，见「待办」。"))
                         .appFont(.subheadline).foregroundStyle(Theme.secondaryInk)
                 } header: {
@@ -387,7 +387,7 @@ struct TaskQuickAdd: View {
         switch kind {
         case .task: return "添加待办，末尾写 @明天 设到期日"
         case .event: return "新建日程：例如「明天下午 3 点和张三评审」"
-        case .any: return "添加待办或日程：交报价单 @周五，明天下午 3 点评审"
+        case .any: return "添加待办或日程…"
         }
     }
 

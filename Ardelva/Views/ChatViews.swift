@@ -59,6 +59,7 @@ struct ChatView: View {
     @State private var showVoice = false
     @FocusState private var inputFocused: Bool
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.colorScheme) private var colorScheme
 
     private var conversation: Conversation? { store.conversation(conversationID) }
     private var isRunningHere: Bool { runner.isBusy(in: conversationID) }
@@ -79,7 +80,7 @@ struct ChatView: View {
             transcript
             composer
         }
-        .background(Color(.systemBackground))
+        .background(Theme.canvas)
         .chatChrome(embedded: host?.embedded == true, title: host?.title ?? conversation?.title ?? String(localized: "对话")) {
             if tts.isSpeaking && !showVoice {
                 ToolbarItem(placement: .topBarTrailing) {
@@ -145,6 +146,7 @@ struct ChatView: View {
                 LazyVStack(alignment: .leading, spacing: 22) {
                     if let host, messages.isEmpty, !isRunningHere {
                         hostWelcome(host)
+                            .frame(minHeight: host.welcome == nil ? max(0, (viewport?.visibleHeight ?? 0) - 64) : nil)
                     }
                     if first > 0 {
                         Button {
@@ -269,17 +271,19 @@ struct ChatView: View {
             }
             .padding(.horizontal, 5)
             .padding(.bottom, 3)
-            .background(Theme.composer, in: RoundedRectangle(cornerRadius: 20, style: .continuous))
+            .background(Theme.surface, in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .shadow(color: Theme.lake.opacity(0.08), radius: 12, y: 4)
             .overlay {
-                RoundedRectangle(cornerRadius: 20, style: .continuous)
-                    .strokeBorder(inputFocused ? Color.accentColor : Theme.hairline, lineWidth: inputFocused ? 1.5 : 0.75)
+                RoundedRectangle(cornerRadius: 22, style: .continuous)
+                    .strokeBorder(inputFocused ? Theme.action.opacity(0.72) : Theme.hairline, lineWidth: 1)
                     .allowsHitTesting(false)
             }
         }
+        .frame(maxWidth: 760)
         .padding(.horizontal, 12)
-        .padding(.top, 8)
-        .padding(.bottom, 8)
-        .background(Color(.systemBackground))
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity)
+        .background(Theme.canvas)
     }
 
     private var attachMenu: some View {
@@ -469,28 +473,30 @@ struct ChatView: View {
 
     private func defaultWelcome(_ host: ChatHost) -> some View {
         VStack(spacing: 12) {
-            Image("ArdelvaSymbol").resizable().scaledToFit().frame(width: 52, height: 52)
+            Image("StillLake").resizable().scaledToFit()
+                .frame(maxWidth: 434, maxHeight: 127)
+                .brightness(colorScheme == .dark ? 0.14 : 0)
                 .accessibilityHidden(true)
-            Text(host.welcomeTitle).appFont(.title3, .serif, weight: .semibold).foregroundStyle(Theme.ink)
+            Text(host.welcomeTitle).appFont(.title, .serif, weight: .semibold).foregroundStyle(Theme.ink)
             Text(host.welcomeText)
                 .appFont(.subheadline)
                 .foregroundStyle(Theme.secondaryInk)
                 .multilineTextAlignment(.center)
             let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
             layout {
-                starter("提炼要点", icon: "text.viewfinder", prompt: String(localized: "请总结以下材料，列出关键结论和需要确认的问题。"))
-                starter("安排今天", icon: "checklist", prompt: String(localized: "帮我整理今天的任务，按优先级列出时间安排。"))
-                starter("润色文字", icon: "pencil.line", prompt: String(localized: "请保留原意，把下面这段话改得更简洁自然。"))
+                starter("提炼要点", icon: "text.viewfinder", tone: Theme.lake, prompt: String(localized: "请总结以下材料，列出关键结论和需要确认的问题。"))
+                starter("安排今天", icon: "checklist", tone: Theme.leaf, prompt: String(localized: "帮我整理今天的任务，按优先级列出时间安排。"))
+                starter("润色文字", icon: "pencil.line", tone: Theme.clay, prompt: String(localized: "请保留原意，把下面这段话改得更简洁自然。"))
             }
             .padding(.top, 10)
             .frame(maxWidth: 480)
         }
         .frame(maxWidth: .infinity)
-        .padding(.top, 48)
+        .padding(.vertical, 12)
     }
 
     /// 快捷指令只追加到草稿，保留用户的文字和附件，等待确认发送。
-    private func starter(_ title: LocalizedStringKey, icon: String, prompt: String) -> some View {
+    private func starter(_ title: LocalizedStringKey, icon: String, tone: Color, prompt: String) -> some View {
         Button {
             if !input.isEmpty && !input.hasSuffix("\n") { input += "\n" }
             input += prompt + "\n"
@@ -498,7 +504,7 @@ struct ChatView: View {
         } label: {
             VStack(spacing: 6) {
                 Image(systemName: icon)
-                    .font(.body).foregroundStyle(Color.accentColor)
+                    .font(.system(size: 17, weight: .medium)).shortcutIcon(tone)
                     .accessibilityHidden(true)
                 Text(title)
                     .appFont(.footnote, weight: .medium)
@@ -508,8 +514,7 @@ struct ChatView: View {
             .padding(.horizontal, 4)
             .padding(.vertical, 10)
             .frame(maxWidth: .infinity, minHeight: 72)
-            .cardBackground()
-            .contentShape(Rectangle())
+            .shortcutTile()
         }
         .buttonStyle(.plain)
         .disabled(speech.isRecording || speech.isTranscribing)
