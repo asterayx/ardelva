@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { FixFilter, SeamFilter, StreamDisabled, TagFilter, relaySpeech, resetStreamCache, speechChunkMs, speechMaxUtteranceBytes, type SocketLike, type StreamDeps, type StreamTarget } from "../src/speech-stream";
+import { FixFilter, SeamFilter, StreamDisabled, TagFilter, relaySpeech, resetStreamCache, speechChunkMs, speechMaxUtteranceBytes, speechRealtimeMode, stripTags, type SocketLike, type StreamDeps, type StreamTarget } from "../src/speech-stream";
 
 class FakeSocket implements SocketLike {
   sent: unknown[] = [];
@@ -16,7 +16,7 @@ class FakeSocket implements SocketLike {
 
 const target: StreamTarget = { key: "k", url: "https://asr.example/v1/realtime", headers: new Headers(), model: "Qwen3-ASR-1.7B", language: "zh", prompt: "以下对话中可能出现这些词：Ardelva。" };
 
-function setup(connect?: StreamDeps["connect"], utteranceBytes?: number, chunkMs?: number) {
+function setup(connect?: StreamDeps["connect"], utteranceBytes?: number, chunkMs?: number, mode?: string) {
   resetStreamCache();
   const client = new FakeSocket();
   const up = new FakeSocket();
@@ -28,6 +28,7 @@ function setup(connect?: StreamDeps["connect"], utteranceBytes?: number, chunkMs
     clearTimeout: (h) => { (h as { done: boolean }).done = true; },
     utteranceBytes,
     chunkMs,
+    mode,
   };
   relaySpeech(client, deps);
   const runTimers = () => { for (const t of timers.splice(0)) if (!t.done) { t.done = true; t.fn(); } };
@@ -347,4 +348,88 @@ test("灰字清理：转发时一句里的块尾「。」不发，换句时发�
   const sent = client.json().slice(1);
   assert.equal(sent.filter((m: any) => m.type === "delta").map((m: any) => m.text).join(""), "卷起千堆雪。");
   assert.deepEqual(sent.at(-1), { type: "done", text: "卷起千堆雪。" });
+});
+
+/// 握手完、开始送声音（rolling 模式的识别服务）
+async function rollingSetup(hello: boolean) {
+  const r = setup(undefined, undefined, undefined, "rolling");
+  if (hello) client(r).msg({ type: "hello", partial: true });
+  await tick();
+  r.up.msg({ type: "session.created", id: "s" });
+  assert.deepEqual(r.up.json()[0], { type: "session.update", model: "Qwen3-ASR-1.7B", language: "zh", prompt: "以下对话中可能出现这些词：Ardelva。", transcription_mode: "rolling" });
+  r.up.msg({ type: "session.updated", transcription_mode: "rolling" });
+  assert.deepEqual(r.client.json()[0], { type: "ready", mode: "rolling" });
+  r.client.fire("message", { data: new Uint8Array([1, 0]) });
+  await tick();
+  return r;
+}
+const client = (r: { client: FakeSocket }) => r.client;
+
+test("实时识别 rolling：认 partial 的浏览器收每句的最新全文，旧的 revision 不要，换句从头算", async () => {
+  const r = await rollingSetup(true);
+  const { up } = r;
+  up.msg({ type: "transcription.partial", revision: 1, text: "language Chinese<asr_text>大江东去，浪淘尽，千古。" });
+  up.msg({ type: "transcription.delta", delta: "不该用" }); // rolling 时以 partial 为准
+  up.msg({ type: "transcription.partial", revision: 3, text: "大江东去，浪淘尽，千古风流人物。" });
+  up.msg({ type: "transcription.partial", revision: 2, text: "过时的" });
+  r.client.msg({ type: "commit" });
+  await tick();
+  up.msg({ type: "transcription.done", text: "大江东去，浪淘尽，千古风流人物。" });
+  r.client.fire("message", { data: new Uint8Array([2, 0]) });
+  await tick();
+  up.msg({ type: "transcription.partial", revision: 1, text: "故垒西边" });
+  r.client.msg({ type: "end" });
+  await tick();
+  up.msg({ type: "transcription.done", text: "故垒西边，人道是。" });
+  assert.deepEqual(r.client.json().slice(1), [
+    { type: "partial", sentence: 0, text: "大江东去，浪淘尽，千古。" },
+    { type: "partial", sentence: 0, text: "大江东去，浪淘尽，千古风流人物。" },
+    { type: "partial", sentence: 1, text: "故垒西边" },
+    { type: "partial", sentence: 1, text: "故垒西边，人道是。" },
+    { type: "done", text: "大江东去，浪淘尽，千古风流人物。故垒西边，人道是。" },
+  ]);
+});
+
+test("实时识别 rolling：旧版浏览器（没说认 partial）只收接得上的追加部分", async () => {
+  const r = await rollingSetup(false);
+  const { up } = r;
+  up.msg({ type: "transcription.partial", revision: 1, text: "大江东去，浪淘尽" });
+  up.msg({ type: "transcription.partial", revision: 2, text: "大江东去，浪淘尽，千古。" });
+  up.msg({ type: "transcription.partial", revision: 3, text: "大江东去，浪淘尽，千古风流人物。" }); // 改了前面（去掉句号）：接不上，先不发
+  r.client.msg({ type: "end" });
+  await tick();
+  up.msg({ type: "transcription.done", text: "大江东去，浪淘尽，千古风流人物。" });
+  assert.deepEqual(r.client.json().slice(1), [
+    { type: "delta", text: "大江东去，浪淘尽" },
+    { type: "delta", text: "，千古。" },
+    { type: "done", text: "大江东去，浪淘尽，千古风流人物。" },
+  ]);
+});
+
+test("实时识别：认 partial 的浏览器遇到只会追加的识别服务，也按句收全文（分块处的毛病照样清理）", async () => {
+  const { client: c, up, runTimers } = setup();
+  c.msg({ type: "hello", partial: true });
+  await tick();
+  up.msg({ type: "session.created", id: "s" });
+  assert.equal(up.json()[0].transcription_mode, undefined, "没设置 SPEECH_REALTIME_MODE 时不发");
+  runTimers();
+  c.fire("message", { data: new Uint8Array([1, 0]) });
+  await tick();
+  for (const d of chars("卷起千。千堆雪。")) up.msg({ type: "transcription.delta", delta: d });
+  c.msg({ type: "end" });
+  await tick();
+  up.msg({ type: "transcription.done", text: "卷起千。千堆雪。" });
+  const got = c.json().slice(1);
+  assert.deepEqual(got.at(-2), { type: "partial", sentence: 0, text: "卷起千堆雪。" });
+  assert.deepEqual(got.at(-1), { type: "done", text: "卷起千堆雪。" });
+  assert.ok(got.every((m: any) => m.type !== "delta"));
+});
+
+test("实时识别：SPEECH_REALTIME_MODE、去掉语言标记", () => {
+  assert.equal(speechRealtimeMode(undefined), undefined);
+  assert.equal(speechRealtimeMode(" Rolling "), "rolling");
+  assert.equal(speechRealtimeMode("x;y"), undefined);
+  assert.equal(stripTags("language Chinese<asr_text>你好language English<asr_text>hi", true), "你好hi");
+  assert.equal(stripTags("你好language Chi", false), "你好");
+  assert.equal(stripTags("你好language Chi", true), "你好language Chi");
 });

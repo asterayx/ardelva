@@ -247,7 +247,9 @@ await test("编辑器：听写（App 录音，灰字回显，定时写正文，�
   // 不按停顿切句：到了时间才把新说的写成正文
   await speak(12);
   await waitFor(async () => /^开头。第\d+段结尾/.test(await e.call("cmd", "text")), "到时间没有写正文");
-  assert.ok(heard.every((h) => h.type === "audio/wav"), "交给 App 转发的是 WAV");
+  // 浏览器能编 Opus 时送 Ogg Opus（小十几倍），不能时送 WAV
+  const opus = await e.page.evaluate(() => typeof AudioEncoder !== "undefined");
+  assert.ok(heard.every((h) => h.type === (opus ? "audio/ogg" : "audio/wav")), `交给 App 转发的是 ${opus ? "Ogg Opus" : "WAV"}：${heard.map((h) => h.type)}`);
   // 停止：只识别最后没写进去的那段（不把 2 秒全部重新识别），接上以后把这次听写的正文整理后替换
   const written = (await e.call("cmd", "text")).match(/^开头。(.*?)结尾/)[1];
   const before = heard.length;
@@ -331,6 +333,29 @@ await test("编辑器：听写的实时识别只送说话的部分，一句说�
   await speak(3);
   const again = await e.wait("speechSend", (m) => m.id === open.id && m.b64, { from: afterCommit });
   assert.ok(Buffer.from(again.b64, "base64").length >= 3200 * 3, "开头没有补上前面的声音");
+  assert.deepEqual(e.errors, []);
+  await e.close();
+});
+
+await test("编辑器：听写的实时识别开头说认 partial；partial 按句覆盖灰字（识别服务回头改字、改标点）", async () => {
+  const { e, open, speak, gray } = await startDictation({ refreshMs: 60000 });
+  const openedAt = e.messages.length;
+  await e.call("speechSocket", open.id, "open");
+  const hello = await e.wait("speechSend", (m) => m.id === open.id && m.text, { from: openedAt });
+  assert.equal(hello.text, JSON.stringify({ type: "hello", partial: true }), "连上后第一条不是 hello");
+  await e.call("speechSocket", open.id, "message", JSON.stringify({ type: "ready", mode: "rolling" }));
+  await speak(3);
+  const part = (sentence, text) => e.call("speechSocket", open.id, "message", JSON.stringify({ type: "partial", sentence, text }));
+  await part(0, "大江东去，浪淘尽，千古。");
+  await waitFor(async () => (await gray()) === "大江东去，浪淘尽，千古。", "partial 没有显示成灰字");
+  // 同一句的新全文：整句覆盖（去掉了块尾的句号）
+  await part(0, "大江东去，浪淘尽，千古风流人物。");
+  await waitFor(async () => (await gray()) === "大江东去，浪淘尽，千古风流人物。", "partial 没有覆盖这一句");
+  // 下一句接在后面；前一句再改也跟着变
+  await part(1, "故垒西边。");
+  await waitFor(async () => (await gray()) === "大江东去，浪淘尽，千古风流人物。故垒西边。", "下一句没有接上");
+  await part(1, "故垒西边，人道是。");
+  await waitFor(async () => (await gray()) === "大江东去，浪淘尽，千古风流人物。故垒西边，人道是。", "下一句没有覆盖");
   assert.deepEqual(e.errors, []);
   await e.close();
 });

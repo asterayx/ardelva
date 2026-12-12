@@ -2,6 +2,7 @@
 //
 // 声音来源是 16 kHz 单声道 PCM（PcmSource）：网页用浏览器的麦克风（micSource），App 由原生录音后交给内置网页（embed/editor.tsx）。
 //
+// 送去识别的声音编成 Ogg Opus（lib/oggopus.ts，浏览器不支持时用 WAV）。
 // 正文（POST /api/speech/transcribe，设置里选的识别服务）不按停顿切句（想事情时停很久也是一句）：
 // - 每 30 秒把上次之后新录的声音整段识别一次，接在这次听写的正文后面；切点放在 30 秒附近最安静的一刻，免得把一个字切成两半；
 // - 停止时只识别最后还没写进正文的那段（正在识别的那段不等，同时开始），接上以后把这次听写的正文交给模型整理
@@ -12,6 +13,7 @@
 // 灰字：
 // - 识别服务有实时接口（vLLM 部署的 Qwen3-ASR 等，见 server/src/speech-stream.ts）时，声音同时一路送过去，实时接口的文字就是灰字；
 //   只送说话的部分，一句说完（静音 500 ms）马上让它识别完这一句，不用等攒够一个分块（lib/vad.ts）。
+//   识别服务能回头修正时（rolling 模式）服务器按句发最新全文（partial），灰字整句覆盖；不能时只追加（delta）。
 //   已经写进正文的部分按文字对齐去掉（lib/livealign.ts）。实时接口断了只是灰字改用下面的回显。
 //   实时接口要攒够一段声音才出第一批字（vLLM 的 Qwen3-ASR 是 5 秒一段），出字之前灰字先用下面的回显，不空着。
 // - 没有实时接口时，把还没写进正文的声音反复送去整段识别（同时只有一个请求，回来了再发下一个，至少隔 1.2 秒），结果作为灰字。
@@ -22,6 +24,7 @@ import { t } from "../../lib/i18n";
 import { API, APIError } from "../../lib/api";
 import { liveTail, trimAligned } from "../../lib/livealign";
 import { Vad } from "../../lib/vad";
+import { encodeOggOpus } from "../../lib/oggopus";
 import { PcmCapture, STREAM_RATE, markStreamUnavailable, openSpeechStream, pcmWav, streamRecentlyUnavailable, streamWorthTrying,
   type OpenSpeechStream, type SpeechSocket, type StreamEvent } from "../../lib/speechstream";
 
@@ -234,6 +237,9 @@ export class Dictation {
   private rt = "";
   private fin = "";
   private live = "";
+  /// 实时接口按句给的全文（partial，覆盖显示），和全文开头已经对齐掉、不在 rt 里的长度
+  private sentences: string[] = [];
+  private rtCut = 0;
   /// 回显的灰字是哪段声音的（写了正文以后作废）
   private liveGen = 0;
 
@@ -396,10 +402,11 @@ export class Dictation {
   private async recognize(from: number, to: number, retry = false): Promise<string> {
     const parts = this.slice(from, to);
     if (peak(parts) < SILENCE) return "";
-    const wav = pcmWav(parts);
+    // Ogg Opus 比 WAV 小十几倍，识别服务收得快得多；浏览器编不了时送 WAV
+    const audio = (await encodeOggOpus(parts, STREAM_RATE)) ?? pcmWav(parts);
     for (let i = 0; ; i++) {
       try {
-        return (await API.transcribe(wav)).text.trim();
+        return (await API.transcribe(audio)).text.trim();
       } catch (e) {
         if (!retry || i >= RETRY_MS.length || !transient(e)) throw e;
         await new Promise((r) => setTimeout(r, RETRY_MS[i]));
@@ -589,6 +596,7 @@ export class Dictation {
   private updateLive() {
     const t2 = trimAligned(this.fin, this.rt);
     this.fin = t2.fin;
+    this.rtCut += this.rt.length - t2.rt.length;
     this.rt = t2.rt;
     this.setLive(liveTail(this.fin, this.rt));
   }
@@ -597,6 +605,8 @@ export class Dictation {
     const ws = this.openStream((e) => this.onStream(e), () => this.onStreamClose());
     setTimeout(() => { if (!this.ended && this.mode === "probe" && !this.streamReady) this.fallback(); }, PROBE_MS);
     ws.onopen = () => {
+      // 认 partial：服务器发每一句的最新全文（识别服务能回头修正时，灰字整句覆盖），不发只能追加的 delta
+      ws.send(JSON.stringify({ type: "hello", partial: true }));
       for (const b of this.outbox) ws.send(b);
       this.outbox = [];
     };
@@ -624,6 +634,15 @@ export class Dictation {
       case "delta":
         this.streaming();
         if (this.mode === "stream" && !this.tidying) { this.rt += e.text; this.updateLive(); }
+        break;
+      case "partial":
+        this.streaming();
+        this.sentences[e.sentence] = e.text;
+        if (this.mode === "stream" && !this.tidying) {
+          // 全文里已经对齐掉（trimAligned）的前面那段不再算
+          this.rt = this.sentences.join("").slice(this.rtCut);
+          this.updateLive();
+        }
         break;
       case "done":
         break;

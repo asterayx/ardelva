@@ -80,8 +80,10 @@ export class PcmCapture {
 }
 
 export type StreamEvent =
-  | { type: "ready"; chunkMs?: number }
+  | { type: "ready"; chunkMs?: number; mode?: string }
   | { type: "delta"; text: string }
+  /// 第 sentence 句（从 0 数）现在的全文：覆盖显示（识别服务会回头改字、改标点）。开头发了 hello {partial:true} 才有
+  | { type: "partial"; sentence: number; text: string }
   | { type: "done"; text: string }
   | { type: "error"; message: string }
   /// disabled：用户在识别服务里关掉了实时识别（不记成没有实时接口，打开后马上就用）

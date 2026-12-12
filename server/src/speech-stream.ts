@@ -5,6 +5,8 @@
 //   客户端发 session.update（model、language、prompt，打过补丁的还认 chunk_duration_ms）→ input_audio_buffer.commit（开始）→ 一路 input_audio_buffer.append
 //   （base64 的 16 kHz 单声道 PCM16）→ 说完发 input_audio_buffer.commit {"final":true}；
 //   服务端回 transcription.delta（追加的文字，不回改）、transcription.done（全文）、error。
+//   识别服务的增强版（session.update 带 transcription_mode:"rolling"，见 SPEECH_REALTIME_MODE）回 session.updated 确认，
+//   之后发 transcription.partial {revision, text}：这一句到目前为止的全文，会回头改字、改标点，revision 只增不减、每句从头算。
 //   一个连接里可以一句接一句：上一句 commit final、等到 transcription.done 后再 commit 开始下一句。
 //   浏览器的说话检测（web/lib/vad.ts）判断一句说完（静音 500 ms）时发 {"type":"commit"}，这里就换句：
 //   马上 commit final 让识别服务把这一句识别完（不用等攒够一个分块），下一句等再有声音时才开始；
@@ -15,7 +17,9 @@
 // 浏览器这一侧（GET /api/speech/stream，WebSocket）：
 //   浏览器 → 服务器：二进制帧 = 16 kHz 单声道 PCM16（小端），文字帧 {"type":"commit"} = 这一句说完了（接着可能还有下一句），
 //   {"type":"end"} = 整个听写说完了；
-//   服务器 → 浏览器：{"type":"ready"}、{"type":"delta","text"}、{"type":"done","text"}、{"type":"error","message"}，
+//   浏览器开头可以发 {"type":"hello","partial":true}：认 partial，服务器就改发 {"type":"partial","sentence","text"}
+//   （第 sentence 句现在的全文，覆盖显示；句子从 0 数），不再发 delta；没说的（旧版）照旧收 delta。
+//   服务器 → 浏览器：{"type":"ready","chunkMs"?,"mode"?}、{"type":"delta","text"}、{"type":"done","text"}、{"type":"error","message"}，
 //   以及 {"type":"unavailable","reason"}：这个识别服务没有实时接口（只能整段识别），浏览器改用整段识别。
 //
 // 不是 vLLM 的实时接口（没有这个地址、OpenAI 的 Realtime 等别的协议、模型不支持）一律算 unavailable，
@@ -57,6 +61,8 @@ export interface StreamDeps {
   clearTimeout(h: unknown): void;
   /// 一句送满这么多字节的声音就换下一句；不设置是不限制（见 speechMaxUtteranceBytes）
   utteranceBytes?: number;
+  /// 请识别服务用哪种识别模式（session.update 的 transcription_mode，例如 rolling）；不设置不发
+  mode?: string;
   /// 识别服务多少毫秒的声音出一段结果（session.update 的 chunk_duration_ms）；不设置时用识别服务的默认（Qwen3-ASR 是 5 秒）
   chunkMs?: number;
 }
@@ -201,6 +207,22 @@ export class SeamFilter {
   }
 }
 
+/// 全文（rolling 模式的 partial / done）去掉语言标记；不是最终结果时，结尾像是标记开头的也先去掉
+export function stripTags(text: string, final: boolean): string {
+  let s = text.replace(TAG, "");
+  if (!final) {
+    const i = s.lastIndexOf("language");
+    if (i >= 0 && tagStart(s.slice(i))) s = s.slice(0, i);
+  }
+  return s;
+}
+
+/// 读 SPEECH_REALTIME_MODE：请识别服务用的识别模式（rolling），没设置不发
+export function speechRealtimeMode(raw: string | undefined): string | undefined {
+  const m = raw?.trim().toLowerCase();
+  return m && /^[a-z_]+$/.test(m) ? m : undefined;
+}
+
 export class TagFilter {
   private raw = "";
   private sent = 0;
@@ -272,15 +294,55 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
     close({ type: "unavailable", reason });
   };
   const fail = (message: string) => close({ type: "error", message });
-  const done = () => {
-    const rest = fixer.push(seam.push(filter.flush()) + seam.end()) + fixer.flush();
-    if (rest) sendClient({ type: "delta", text: rest });
-    close({ type: "done", text: fixer.fix(seam.all).trim() });
+
+  /// 浏览器认 partial（开头发过 {"type":"hello","partial":true}）：每次发这一句的全文，前面的字可以改；
+  /// 不认的（旧版）发 delta，只追加
+  let partialClient = false;
+  let sentText = false;
+  /// 识别服务发 transcription.partial（rolling 模式：这一句的最新全文，会回头改字、改标点）；revision 只增不减，每句从头算
+  let rolling = false;
+  let revision = 0;
+  /// 第几句、这一句现在的文字、旧版浏览器已经收到的这一句的文字、说完了的句子
+  let sentence = 0;
+  let cur = "";
+  let curSent = "";
+  const sentences: string[] = [];
+  /// 这一句的文字变了
+  const showSentence = (text: string) => {
+    if (text === cur && (partialClient || text === curSent)) return;
+    cur = text;
+    if (partialClient) { sentText = true; sendClient({ type: "partial", sentence, text }); return; }
+    // 旧版浏览器只能追加：接着前面的才发，改了前面的字就等它再接上（灰字而已，正文另外识别）
+    if (text.length > curSent.length && text.startsWith(curSent)) {
+      sendClient({ type: "delta", text: text.slice(curSent.length) });
+      sentText = true;
+      curSent = text;
+    }
+  };
+  /// 逐字追加的识别服务来了新字（先去掉语言标记、分块处的毛病，再按纠错替换）
+  const appendText = (out: string) => { if (out) showSentence(cur + out); };
+  /// rolling 模式的全文：去掉语言标记，按纠错替换
+  const cleanFull = (text: string, final: boolean) => fixer.fix(stripTags(text, final));
+  /// 一句结束。text：识别服务给的这一句的最终文字（rolling 模式）
+  const closeSentence = (text?: unknown) => {
+    if (rolling) { if (typeof text === "string") showSentence(cleanFull(text, true)); }
+    else appendText(fixer.push(seam.push(filter.flush()) + seam.end()) + fixer.flush());
+    sentences.push(cur);
+    sentence++;
+    cur = "";
+    curSent = "";
+    revision = 0;
+  };
+  const done = (text?: unknown) => {
+    closeSentence(text);
+    close({ type: "done", text: sentences.join("").trim() });
   };
 
   const utteranceBytes = deps.utteranceBytes ?? Infinity;
   /// 请识别服务多少毫秒出一段（target 准备好后定）
   let chunkMs: number | undefined;
+  /// 识别服务确认接受的识别模式（session.updated）
+  let acceptedMode: string | undefined;
   /// 这一句已经送了多少；正在换句（等上一句的 done）；有一句开着（发过开始的 commit、还没 commit final）
   let sentBytes = 0;
   let switching = false;
@@ -336,6 +398,8 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
     }
     let msg: any;
     try { msg = JSON.parse(String(data)); } catch { return; }
+    // 新版浏览器开头说一声认 partial（已经发过字的就不换了，免得两种混着）
+    if (msg?.type === "hello") { if (!sentText) partialClient = msg.partial === true; return; }
     if (msg?.type === "end" && !ended) {
       ended = true;
       // 正在换句时等上一句的 done 再收尾（nextUtterance）
@@ -387,7 +451,7 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
       if (timer != null) deps.clearTimeout(timer);
       timer = null;
       // 带上请识别服务多久出一段，App 的调试日志里看得到
-      sendClient({ type: "ready", ...(chunkMs ? { chunkMs } : {}) });
+      sendClient({ type: "ready", ...(chunkMs ? { chunkMs } : {}), ...(acceptedMode ? { mode: acceptedMode } : {}) });
       const waiting = pending;
       pending = [];
       for (const p of waiting) appendUp(p);
@@ -404,7 +468,9 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
         if (type !== "session.created" || msg.session !== undefined) { unavailable(String(type ?? "unknown")); return; }
         phase = "settling";
         // chunk_duration_ms：多久出一段灰字。没打这个补丁的 vLLM 不认识这个字段，会忽略它
-        sendUp({ type: "session.update", model: t.model, ...(t.language ? { language: t.language } : {}), ...(t.prompt ? { prompt: t.prompt } : {}), ...(chunkMs ? { chunk_duration_ms: chunkMs } : {}) });
+        // transcription_mode：请识别服务用 rolling 模式（发可以回改的 transcription.partial），见 SPEECH_REALTIME_MODE
+        sendUp({ type: "session.update", model: t.model, ...(t.language ? { language: t.language } : {}), ...(t.prompt ? { prompt: t.prompt } : {}), ...(chunkMs ? { chunk_duration_ms: chunkMs } : {}),
+          ...(deps.mode ? { transcription_mode: deps.mode } : {}) });
         sendUp({ type: "input_audio_buffer.commit" });
         open = true;
         arm(SETTLE_MS, ready);
@@ -417,20 +483,35 @@ export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Da
         else fail(message);
         return;
       }
+      // 识别服务确认了设置（新版才有）：记下它接受的识别模式，带在 ready 里
+      if (type === "session.updated") {
+        const m = msg.transcription_mode ?? msg.session?.transcription_mode;
+        if (typeof m === "string") acceptedMode = m;
+        if (acceptedMode === "rolling") rolling = true;
+        ready();
+        return;
+      }
+      if (type === "transcription.partial" && typeof msg.text === "string") {
+        ready();
+        rolling = true;
+        const r = Number(msg.revision);
+        if (Number.isFinite(r)) { if (r <= revision) return; revision = r; }
+        showSentence(cleanFull(msg.text, false));
+        return;
+      }
       if (type === "transcription.delta" && typeof msg.delta === "string" && msg.delta) {
         ready();
-        const out = fixer.push(seam.push(filter.push(msg.delta)));
-        if (out) sendClient({ type: "delta", text: out });
+        // rolling 模式以 partial 为准（识别服务可能同时还发 delta）
+        if (!rolling) appendText(fixer.push(seam.push(filter.push(msg.delta))));
         return;
       }
       if (type === "transcription.done") {
         ready();
         if (switching) {
-          // 一句结束：留着的句尾标点发出去（整个结束时 done() 里发）
-          const out = fixer.push(seam.push(filter.flush()) + seam.end());
-          if (out) sendClient({ type: "delta", text: out });
+          // 一句结束（整个结束时 done() 里结束最后一句）
+          closeSentence(msg.text);
           nextUtterance();
-        } else done();
+        } else done(msg.text);
       }
     });
     upstream.addEventListener("close", () => {
