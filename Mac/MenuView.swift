@@ -82,6 +82,11 @@ private struct StartView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            // 这台 Mac 上已经在用 App 或网页录：还能在这里开始（比如想分出「我 / 对方」），但先说清楚会重复
+            if let here = MeetingWatcher.recordingHere() {
+                Label(String(localized: "这台 Mac 上的\(here)正在录音，再在这里录一份，转写稿里会出现重复的内容。"), systemImage: "exclamationmark.circle")
+                    .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
             if !store.events.isEmpty {
                 Text("日程").font(.caption).foregroundStyle(.secondary)
                 ForEach(store.events.prefix(6)) { e in

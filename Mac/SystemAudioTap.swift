@@ -138,6 +138,29 @@ final class SystemAudioTap: @unchecked Sendable {
         return running != 0
     }
 
+    /// 正在用麦克风（录音输入）的进程的 bundle id（macOS 14.2+ 的 Core Audio 进程对象；浏览器、Electron 多半是它们的 helper 进程）
+    static func appsUsingMicrophone() -> [String] {
+        var addr = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyProcessObjectList, mScope: kAudioObjectPropertyScopeGlobal,
+                                              mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        let system = AudioObjectID(kAudioObjectSystemObject)
+        guard AudioObjectGetPropertyDataSize(system, &addr, 0, nil, &size) == noErr, size > 0 else { return [] }
+        var ids = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(system, &addr, 0, nil, &size, &ids) == noErr else { return [] }
+        return ids.compactMap { p in
+            var running: UInt32 = 0
+            var sz = UInt32(MemoryLayout<UInt32>.size)
+            var a = AudioObjectPropertyAddress(mSelector: kAudioProcessPropertyIsRunningInput, mScope: kAudioObjectPropertyScopeGlobal,
+                                               mElement: kAudioObjectPropertyElementMain)
+            guard AudioObjectGetPropertyData(p, &a, 0, nil, &sz, &running) == noErr, running != 0 else { return nil }
+            var bid: Unmanaged<CFString>?
+            sz = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+            a.mSelector = kAudioProcessPropertyBundleID
+            guard AudioObjectGetPropertyData(p, &a, 0, nil, &sz, &bid) == noErr, let id = bid?.takeRetainedValue() else { return nil }
+            return id as String
+        }
+    }
+
     // MARK: 诊断
 
     /// 当前的麦克风和声音输出设备：名字、采样率、声道、连接方式。回声消除或麦克风起不来时显示出来，方便定位

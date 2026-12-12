@@ -66,6 +66,7 @@
 "Apple 系统识别" = "Apple speech recognition";
 "Apple 系统识别免费且边说边出字；云端服务录完后上传，通常更准，尤其是中英混说和专业词汇。" = "Apple's built-in recognition is free and shows text as you speak; cloud services upload the recording when you finish and are usually more accurate, especially with mixed languages and technical terms.";
 "Apple 系统识别（免费）" = "Apple speech recognition (free)";
+"Ardelva App" = "the Ardelva app";
 "Ardelva 录音助手" = "Ardelva Recorder";
 "Base URL 无效：%@" = "Invalid base URL: %@";
 "Deutsch" = "German";
@@ -1289,6 +1290,7 @@
 "网页 HTML" = "Web page (HTML)";
 "网页提取" = "Web extraction";
 "网页搜索" = "Web search";
+"网页版" = "the web app";
 "网页预览" = "Web preview";
 "置顶" = "Pin";
 "翻译" = "Translate";
@@ -1487,6 +1489,8 @@
 "这个文件夹里已经有同名页面，会自动加上编号。" = "A page with this name already exists in this folder; a number will be added.";
 "这个页面开头还标着是模板，读到的可能是示例值。" = "The page is still marked as a template, so these may be example values.";
 "这些属性用了表单不支持的写法（嵌套、多行文本等），直接改 YAML。" = "These properties use syntax the form doesn't support (nesting, multi-line text, etc.). Edit the YAML directly.";
+"这台 Mac 上的%@正在录音" = "Already recording in %@ on this Mac";
+"这台 Mac 上的%@正在录音，再在这里录一份，转写稿里会出现重复的内容。" = "Already recording in %@ on this Mac. Recording here too will duplicate the transcript.";
 "这台服务器没有配置账号登录，请使用访问令牌。" = "This server doesn't have account sign-in set up. Please use an access token.";
 "这台设备上的云端对话缓存会删除，笔记和设置留在服务器上，重新登录就回来。" = "Cached cloud conversations on this device are removed. Notes and settings stay on the server and come back when you sign in again.";
 "这张表的对话" = "Chats about this table";
@@ -1499,6 +1503,7 @@
 "这篇笔记还没同步到这台设备，稍后再试" = "This note hasn't synced to this device yet. Try again in a moment.";
 "这篇还没有标题。用 # 开头的行写标题，就会出现在这里。" = "No headings yet. Start a line with # to add a heading and it will show up here.";
 "这篇里没有「%@」" = "\"%@\" isn't in this note";
+"这里就不再录一份了，免得转写稿重复。要改用录音助手录，先在那边停止，再从菜单栏开始。" = "Not recording a second copy here, so the transcript isn't duplicated. To use Ardelva Recorder instead, stop recording there first, then start from the menu bar.";
 "这里显示不了这种文件" = "This kind of file can't be shown here";
 "这里的内容会以明文同步到各设备，密钥请填在上面的 API Key 里" = "This is synced to your devices in plain text. Put keys in the API Key field above";
 "进行中" = "Running";
