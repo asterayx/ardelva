@@ -73,7 +73,7 @@ final class Recorder {
             let c = UNMutableNotificationContent()
             c.title = String(localized: "这台 Mac 上的\(here)正在录音")
             c.body = String(localized: "这里就不再录一份了，免得转写稿重复。要改用录音助手录，先在那边停止，再从菜单栏开始。")
-            UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "meeting-busy", content: c, trigger: nil))
+            try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "meeting-busy", content: c, trigger: nil))
             return
         }
         await MeetingStore.shared.refresh()
