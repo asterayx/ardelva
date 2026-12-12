@@ -177,7 +177,7 @@ struct ConversationsView: View {
             }
             .listStyle(.plain)
             .confirmDeleteConversations($deleting)
-            .phoneSearchable(text: $query, prompt: "搜标题、内容或笔记名")
+            .phoneSearchable(text: $query, prompt: "搜标题、内容或笔记名", active: path.isEmpty)
             .overlay {
                 if filter == "trash" {
                     EmptyView()

@@ -24,6 +24,7 @@
 "加载对话失败：%@" = "Couldn't load chat: %@";
 "删除云端对话失败：%@" = "Couldn't delete cloud chat: %@";
 "上传附件…" = "Uploading attachments…";
+"上传附件 %lld/%lld…" = "Uploading attachments %lld/%lld…";
 "发送中…" = "Sending…";
 "这个对话已有任务在云端进行，请等它完成或先停止。" = "This chat already has a task running in the cloud. Wait for it to finish or stop it first.";
 "发送到云端失败：%@" = "Couldn't send to the cloud: %@";

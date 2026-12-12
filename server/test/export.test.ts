@@ -270,6 +270,28 @@ test("create_file 工具", async () => {
   assert.equal(saved[3].name, "说明.md");
 
   await assert.rejects(run({ filename: "x", format: "pdf", content: "# hi" }, ctx), DelegateToClient);
+
+  // 长内容分几次写：带 more 的只存下，最后一段才生成文件，内容按顺序接起来
+  const drafts: Record<string, string> = {};
+  const dctx = {
+    ...ctx,
+    draft: { get: (k: string) => drafts[k] ?? "", set: (k: string, v: string | null) => { if (v === null) delete drafts[k]; else drafts[k] = v; } },
+  } as unknown as ToolContext;
+  const n = saved.length;
+  const p1 = await run({ filename: "长文", format: "md", content: "# 第一节\n\n正文一", more: true }, dctx);
+  assert.match(p1.text, /文件还没有生成/);
+  assert.equal(p1.files, undefined);
+  await run({ filename: "长文.md", format: "md", content: "## 第二节", more: true }, dctx);
+  assert.equal(saved.length, n);
+  const last = await run({ filename: "长文", format: "md", content: "## 第三节\n" }, dctx);
+  assert.equal(last.files?.length, 1);
+  assert.equal(saved[n].size, new TextEncoder().encode("# 第一节\n\n正文一\n## 第二节\n## 第三节\n").length);
+  assert.deepEqual(drafts, {});
+  // PDF 交给设备生成时带上拼好的全文
+  await run({ filename: "长文", format: "pdf", content: "# 一", more: true }, dctx);
+  await assert.rejects(run({ filename: "长文", format: "pdf", content: "# 二" }, dctx),
+    (e: unknown) => e instanceof DelegateToClient && e.args?.content === "# 一\n# 二" && e.args?.filename === "长文");
+  await assert.rejects(run({ filename: "x", format: "md", more: true }, dctx), ToolError);
   await assert.rejects(run({ filename: "x", format: "doc", content: "# hi" }, ctx), ToolError);
   await assert.rejects(run({ filename: "x", format: "docx" }, ctx), ToolError);
   assert.equal(formatSize(512), "512 字节");

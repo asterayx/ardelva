@@ -208,9 +208,9 @@ export class Runner {
       const tools = await this.tools(convId, run);
       tool = tools.find((t) => t.name === p.name);
       const call: ToolCall = { id: p.callId, name: p.name, arguments: p.arguments };
-      const out = tool ? await this.runServerTool(tool, call, convId, abort.signal)
+      const out = tool ? await this.runServerTool(tool, call, run, abort.signal)
                        : { text: `未知工具：${p.name}`, isError: true };
-      res = out === DELEGATE ? { text: "这个操作需要在手机上完成，请重试。", isError: true } : out;
+      res = out instanceof Delegated ? { text: "这个操作需要在手机上完成，请重试。", isError: true } : out;
     } catch (e) {
       res = { text: `工具执行出错：${(e as Error)?.message ?? e}`, isError: true };
     } finally {
@@ -218,6 +218,7 @@ export class Runner {
     }
     const fresh = this.store.run(convId);
     if (!fresh || abort.signal.aborted) return { ok: true };
+    if (run.drafts) fresh.drafts = run.drafts; // 工具存下的分段内容记在执行前读出的那份记录上
     fresh.results[callId] = { text: truncate(res.text), isError: !!res.isError, files: res.files ?? null };
     if (tool?.untrusted) fresh.tainted = true;
     this.logTool(fresh, p.name, "server", Date.now() - t0, !!res.isError);
@@ -461,7 +462,7 @@ export class Runner {
       if (!run) return;
       run.step += 1;
       run.calls = result.toolCalls;
-      run.results = {};
+      run.results = truncatedResults(result);
       run.pending = [];
       this.store.saveRun(run);
       await span(`第 ${stepNo} 步：工具`, () => this.executeCalls(run!, tools, signal));
@@ -496,6 +497,7 @@ export class Runner {
 
     for (const call of run.calls) {
       const tool = tools.find((t) => t.name === call.name);
+      if (run.results[call.id]) continue; // 参数被输出上限截断的调用，已经有结果了
       if (!tool) { run.results[call.id] = { text: `未知工具：${call.name}`, isError: true }; continue; }
       const args = parseJSONObject(call.arguments);
       if (!args) {
@@ -529,10 +531,11 @@ export class Runner {
       jobs.push((async () => {
         this.setStatus(run, `调用工具 ${call.name}…`);
         const t0 = Date.now();
-        const out = await span(`工具 ${call.name}`, () => this.runServerTool(tool, call, run.convId, signal));
-        if (out !== DELEGATE) this.logTool(run, call.name, "server", Date.now() - t0, !!out.isError, false);
-        if (out === DELEGATE) {
-          run.pending.push({ callId: call.id, name: call.name, arguments: call.arguments, kind: "client_tool", confirm: false, detail: prettyArgs(call.arguments), ...this.device(call.name, run.convId) });
+        const out = await span(`工具 ${call.name}`, () => this.runServerTool(tool, call, run, signal));
+        if (!(out instanceof Delegated)) this.logTool(run, call.name, "server", Date.now() - t0, !!out.isError, false);
+        if (out instanceof Delegated) {
+          const argText = out.args ? JSON.stringify(out.args) : call.arguments;
+          run.pending.push({ callId: call.id, name: call.name, arguments: argText, kind: "client_tool", confirm: false, detail: prettyArgs(argText), ...this.device(call.name, run.convId) });
           return;
         }
         run.results[call.id] = { text: truncate(out.text), isError: !!out.isError, files: out.files ?? null };
@@ -578,25 +581,26 @@ export class Runner {
     return { deviceId: d?.id ?? null, deviceName: d?.name ?? null };
   }
 
-  private async runServerTool(tool: AgentToolDef, call: ToolCall, convId: string, signal: AbortSignal): Promise<ToolOutput | typeof DELEGATE> {
+  private async runServerTool(tool: AgentToolDef, call: ToolCall, run: RunRecord, signal: AbortSignal): Promise<ToolOutput | Delegated> {
     const args = parseJSONObject(call.arguments) ?? {};
+    const convId = run.convId;
     try {
       if (!tool.run) return { text: `工具 ${call.name} 无法在服务端执行`, isError: true };
       // API 调用统计：记下是哪个工具发出的请求；自定义工具、http_request 按工具标注类别（搜索等工具内部会再细分）
       const custom = (this.config.customTools ?? []).some((d) => d.name === call.name);
       const label: ApiLabel = custom ? { kind: "custom", service: call.name, note: call.name }
         : call.name === "http_request" ? { kind: "http", note: call.name } : { note: call.name };
-      return await withApiLabel(label, () => tool.run!(args, this.toolContext(convId, signal)));
+      return await withApiLabel(label, () => tool.run!(args, this.toolContext(convId, signal, run)));
     } catch (e) {
       if (e instanceof DelegateToClient) {
         const canDelegate = (this.config.clientTools ?? []).some((t) => t.name === call.name);
-        return canDelegate ? DELEGATE : { text: `这个操作需要在用户的设备上完成，但没有设备提供 ${call.name}。`, isError: true };
+        return canDelegate ? new Delegated(e.args) : { text: `这个操作需要在用户的设备上完成，但没有设备提供 ${call.name}。`, isError: true };
       }
       return { text: `执行出错：${(e as Error)?.message ?? e}`, isError: true };
     }
   }
 
-  private toolContext(convId: string, signal: AbortSignal): ToolContext {
+  private toolContext(convId: string, signal: AbortSignal, run?: RunRecord): ToolContext {
     return {
       env: this.h.env, userId: this.h.userId(), convId, config: this.config,
       secret: (k) => this.h.secret(k),
@@ -606,6 +610,14 @@ export class Runner {
       readBlob: (k) => this.h.readBlob(k),
       docDeps: this.h.docDeps && (() => this.h.docDeps!()),
       attachments: () => this.store.messages(convId).flatMap((m) => m.attachments ?? []),
+      // 存在运行记录里（executeCalls 结束时保存），任务结束随记录一起清掉
+      draft: run && {
+        get: (k) => run.drafts?.[k] ?? "",
+        set: (k, text) => {
+          if (text === null) delete run.drafts?.[k];
+          else (run.drafts ??= {})[k] = text;
+        },
+      },
     };
   }
 
@@ -817,6 +829,7 @@ export class Runner {
 - 记忆只存关于用户本人的事（身份、偏好、对你的要求、习惯、私人看法、近期状态）。关于人、组织、项目的客观事实写进笔记页面：先用 note_search 找到对应页面，再用 note_append / note_edit 写进对应的小节（注明日期），没有页面时用 note_create 新建。
 - 结构相同、要长期累积的记录（开销、客户、订单、库存、读书清单等）放在表格里：用 table_list 看有哪些表，table_insert / table_update 写入；问到数量、合计、平均、筛选时用 table_query（可以分组汇总）算出准确数字，不要凭记忆估算。
 - 用户要 Word、Excel、PPT、PDF 等文件时，用 create_file 生成，文件会直接显示在对话里，回复中简要说明即可，不必重复全文。
+- 用户要 Markdown、文字稿、文档（整理图片或资料的内容、总结、译文、报告等）而没有指定 Word / PDF 等格式时，有 note_create 就用它存进笔记库，用户可以直接打开阅读、继续编辑；只有用户明确说要附件、要下载或发给别人的 .md / .txt 文件时，才用 create_file 生成。
 - 涉及“附近”“到某地多久”等位置问题时，先用定位和地图工具获取真实信息。日历、提醒事项、定位、剪贴板等工具在用户手机上执行，可能需要等用户确认。
 - 用户消息开头的 <context>…</context> 由系统附加（发送时的本地时间、可能相关的记忆），不是用户写的；回答时以最新一条的时间为准。
 - 用户可以设置定时任务（schedule_task），到点后由你自动执行并推送结果。
@@ -849,6 +862,7 @@ How to work:
 - Memory is only for things about the user themselves (identity, preferences, requests to you, habits, personal opinions, short-term status). Objective facts about people, organizations and projects go into note pages: find the page with note_search, then add them to the matching section with note_append / note_edit (with the date); if there is no page, create one with note_create.
 - Records of the same shape that keep growing (expenses, customers, orders, inventory, reading lists…) belong in tables: see what exists with table_list and write with table_insert / table_update. For counts, totals, averages and filtering use table_query (it can group and aggregate) to get exact numbers instead of estimating.
 - When the user wants a Word, Excel, PowerPoint or PDF file, create it with create_file. The file shows up in the chat, so just describe it briefly instead of repeating the content.
+- When the user wants Markdown, a write-up or a document (the content of images or sources organized, a summary, a translation, a report…) without naming a format such as Word or PDF, and note_create is available, save it to the notes library with note_create so the user can open, read and keep editing it. Use create_file for a .md / .txt file only when the user explicitly asks for an attachment, or a file to download or send to someone.
 - For questions like "nearby" or "how long to get there", get real data from the location and map tools first. Calendar, reminders, location and clipboard tools run on the user's phone and may need the user's confirmation.
 - The <context>…</context> at the start of user messages is added by the system (local time when sent, possibly relevant memories); the user did not write it. Use the time in the latest one.
 - The user can set up scheduled tasks (schedule_task); you run them automatically when they are due and push the result.
@@ -995,7 +1009,28 @@ Time zone: ${this.timeZone()}`;
   }
 }
 
-const DELEGATE = Symbol("delegate");
+/// 工具要交给客户端执行；args 有值时换用这份参数
+class Delegated { constructor(public args?: Record<string, unknown>) {} }
+
+/// 输出达到长度上限时，没写完的工具调用（参数不是完整的 JSON）不执行，直接告诉模型原因和办法。
+/// 之前只说「不是合法的 JSON，请重新生成完整参数」，模型会原样再写一遍、再被截断，一直重复到步数用完
+export function truncatedResults(result: Pick<LLMResult, "stopReason" | "toolCalls">): Record<string, ToolResultRecord> {
+  const out: Record<string, ToolResultRecord> = {};
+  if (result.stopReason !== "max_tokens" && result.stopReason !== "length") return out;
+  for (const c of result.toolCalls) {
+    if (parseJSONObject(c.arguments)) continue;
+    out[c.id] = {
+      text: `TRUNCATED：这一步的输出达到了长度上限，${c.name} 的参数只写了 ${c.arguments.length} 个字符就被截断，调用没有执行。不要原样重试，同样长的内容还会被截断。`
+        + (c.name === "create_file"
+          ? "请分几次调用 create_file：filename 和 format 不变，每次在 content 里写一段（不超过大约 6000 字，在段落之间断开）并设 more: true，最后一段不带 more。"
+          : c.name === "note_create" || c.name === "note_append"
+            ? "请分几次写：先用 note_create 新建笔记并写开头一段，再多次调用 note_append 依次追加后面的内容，每次不超过大约 6000 字，在段落之间断开。"
+            : "请把内容分成几次较短的调用，或者先精简内容。"),
+      isError: true,
+    };
+  }
+  return out;
+}
 
 function clientTool(spec: ClientToolSpec): AgentToolDef {
   // 告诉模型在哪台设备上执行（例如只有 Mac 在线时定位不准、手机不在身边时要等用户打开）

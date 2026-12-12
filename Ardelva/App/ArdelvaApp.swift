@@ -78,6 +78,8 @@ struct ArdelvaApp: App {
                 }
                 // ardelva://inbox （分享扩展的通知、快捷指令会打开这个地址）
                 .onOpenURL { url in
+                    // 在「文件」、访达、别的 App 里用 Ardelva 打开 Markdown 文件：导入笔记库并打开
+                    if url.isFileURL { openMarkdownFile(url); return }
                     if url.host == "inbox" { runner.importInbox() }
                     if url.host == "translate" { store.selectedTab = .translate }
                     // Mac：录音助手回话（交给它录音开始了、开始不了、停了）
@@ -87,6 +89,18 @@ struct ArdelvaApp: App {
                         CloudPush.shared.openNote(p)
                     }
                 }
+        }
+    }
+}
+
+extension ArdelvaApp {
+    /// 外面的 Markdown 文件导入笔记库后打开那篇笔记
+    @MainActor func openMarkdownFile(_ url: URL) {
+        guard ["md", "markdown", "mdown", "txt"].contains(url.pathExtension.lowercased()) else { return }
+        do {
+            CloudPush.shared.openNote(try notes.importMarkdownFile(url))
+        } catch {
+            cloud.lastError = String(localized: "「\(url.lastPathComponent)」没能导入：\(error.localizedDescription)")
         }
     }
 }
@@ -191,6 +205,8 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
     /// 会议录音在后台传完了（App 被系统唤醒）：交给上传队列处理
     func application(_ application: UIApplication, handleEventsForBackgroundURLSession identifier: String,
                      completionHandler: @escaping () -> Void) {
+        // 对话附件在后台传完：等着结果的那次发送会接着把消息发出去
+        if identifier == BackgroundUpload.sessionID { BackgroundUpload.shared.handleBackgroundEvents(completionHandler); return }
         guard identifier == MeetingUploader.sessionID else { completionHandler(); return }
         Task { @MainActor in MeetingUploader.shared.handleBackgroundEvents(completionHandler) }
     }

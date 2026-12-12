@@ -397,6 +397,8 @@ export interface RunRecord {
   /// 当前这一步模型发出的全部工具调用，以及已经拿到的结果（全部到齐后按顺序写入对话）
   calls: ToolCall[];
   results: Record<string, ToolResultRecord>;
+  /// 分几次调用写的长内容（create_file 的 more），还没生成文件的部分
+  drafts?: Record<string, string>;
   updatedAt: number;
 }
 
