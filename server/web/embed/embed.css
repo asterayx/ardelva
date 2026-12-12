@@ -40,6 +40,8 @@ body.embed-tables { background: var(--bg); }
 
 /* 整屏的页面（screen.html）：标题在原生导航栏上，网页自己的顶栏和大标题不显示 */
 html:has(body.embed-screen) { background: var(--bg); }
+/* 整页随内容变高，由 App 的 WKWebView 滚动（原生的回弹、键盘收起）；外面的 overflow: hidden 会让长页面滑不动 */
+html:has(body.embed-screen), body.embed-screen { overflow: visible; }
 body.embed-screen { background: var(--bg); }
 body.embed-screen .topbar:not(:has(button, a, input)) { display: none; }
 body.embed-screen .topbar .tb-capsule { display: none; }

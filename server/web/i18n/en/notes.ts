@@ -5,6 +5,8 @@ export const notes: Record<string, string> = {
   "结束听写（Esc）": "Stop dictation (Esc)",
   "听写：从光标处开始，说的话转成文字插进来": "Dictate: speech is transcribed and inserted at the cursor",
   "听写中 {time}…": "Dictating {time}…",
+  "正在整理…": "Tidying up…",
+  "听写没有整理：{error}": "Dictation wasn't tidied up: {error}",
   "{error}。听写需要服务器端的识别服务，请在 设置 > 外部服务 > 语音识别 里选一个": "{error}. Dictation needs a server-side speech recognition service. Choose one in Settings > Services > Speech recognition.",
   "实时识别出错：{error}": "Real-time recognition failed: {error}",
   "识别服务断开了": "The speech recognition service disconnected",
