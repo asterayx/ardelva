@@ -86,9 +86,14 @@ try {
   });
 
   await test("记忆：内容比屏幕长时整页能往下滑（由 App 的 WKWebView 滚动）", async () => {
-    for (let i = 0; i < 25; i++) await dev.api("POST", "/memory", { content: `第 ${i} 条记忆，写得长一点，好把页面撑得比手机屏幕还高。`.repeat(2) });
+    // 每条内容都不一样（几乎相同的记忆服务器会当成重复，不保存）
+    const facts = ["住在上海浦东", "喜欢喝美式咖啡不加糖", "每周三下午打羽毛球", "女儿在读小学三年级", "正在学习 Rust 语言", "开一辆白色的电动车", "对花生过敏",
+      "养了一只橘猫叫团子", "周末常去爬山", "在做数据中心网络相关的工作", "写周报用 Markdown", "最喜欢的作家是村上春树", "早上六点半起床", "用 iPhone 和 Mac 办公",
+      "每年春节回湖南老家", "不吃香菜", "在学弹吉他", "习惯用番茄钟工作", "收藏黑胶唱片", "计划明年去冰岛旅行", "大学读的是电子工程", "会说一点日语",
+      "喜欢看科幻电影", "每天走一万步", "订阅了三份科技周刊"];
+    for (const [i, f] of facts.entries()) await dev.api("POST", "/memory", { content: `${f}。这一条写得长一点，好把页面撑得比手机屏幕还高（第 ${i} 条）。` });
     const e = await open("/memory");
-    await e.page.getByText("第 24 条记忆").first().waitFor();
+    await e.page.getByText("订阅了三份科技周刊").first().waitFor();
     assert.ok(await e.page.evaluate(() => document.documentElement.scrollHeight > innerHeight * 2), "页面应该比屏幕高");
     await e.page.mouse.move(200, 500);
     await e.page.mouse.wheel(0, 1500);
