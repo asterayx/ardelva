@@ -88,7 +88,7 @@ const SILENCE = 0.006;
 /// 切段时看音量的一帧：20 ms（16 kHz）
 const FRAME = 320;
 
-interface Pending { meetingId: string; track: Track; seq: number; at: number; duration: number; blob: Blob; tries: number }
+interface Pending { session: string; start: number; meetingId: string; track: Track; seq: number; at: number; duration: number; blob: Promise<Blob>; tries: number }
 
 interface RecorderState {
   meetingId: string | null;
@@ -160,7 +160,7 @@ class TrackRecorder {
     this.peak = 0;
   }
 
-  async stop() {
+  stop() {
     this.cap?.stop();
     this.cap = null;
     if (this.rest.length) { this.add(this.rest); this.rest = new Int16Array(0); }
@@ -177,8 +177,7 @@ function concat(a: Int16Array, b: Int16Array): Int16Array {
 
 let streams: MediaStream[] = [];
 let tracks: TrackRecorder[] = [];
-let session = "";
-let sessionStart = 0;
+let starting = false;
 let ctx: AudioContext | null = null;
 let captions: LiveCaptions | null = null;
 const queue: Pending[] = [];
@@ -196,41 +195,71 @@ export const useRecorder = create<RecorderState>((set, get) => ({
   caption: "",
 
   start: async (m, withSystem, opts) => {
-    if (get().meetingId) return;
-    set({ error: null });
-    if (!navigator.mediaDevices?.getUserMedia || typeof AudioContext === "undefined") throw new Error(t("这个浏览器不能录音"));
-    let mic: MediaStream;
+    if (get().meetingId || starting) return;
+    starting = true;
     try {
-      mic = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
-    } catch (e) {
-      const name = (e as DOMException)?.name;
-      if (name === "NotAllowedError" || name === "SecurityError") throw new Error(t("没有麦克风权限：请在浏览器地址栏旁允许本网站使用麦克风"));
-      if (name === "NotFoundError") throw new Error(t("没有找到麦克风"));
-      throw new Error(window.isSecureContext ? t("无法打开麦克风") : t("无法打开麦克风（需要 HTTPS 访问）"));
+      await startRecording(m, withSystem, opts?.captions ?? false);
+    } finally {
+      starting = false;
     }
-    let sys: MediaStream | null = null;
-    let warning: string | null = null;
-    if (withSystem) {
-      try {
-        sys = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, systemAudio: "include" } as DisplayMediaStreamOptions);
-      } catch {
-        mic.getTracks().forEach((t) => t.stop());
-        throw new Error(t("没有共享会议声音（取消了共享）"));
-      }
-      // 共享里没有声音（共享了窗口或整个屏幕，或者没勾「分享标签页音频」）：不停下，只录麦克风，同时提示
-      if (!sys.getAudioTracks().length) {
-        sys.getTracks().forEach((t) => t.stop());
-        sys = null;
-        warning = t("共享里没有声音，这次只录麦克风：要录会议声音，请选择会议所在的标签页，并打开「同时分享标签页音频」。Mac 上的 Chrome 只能分享标签页的声音；用桌面版飞书、腾讯会议、Zoom 开会时请用 Mac 录音助手");
-      }
+  },
+
+  stop: async () => {
+    if (!get().meetingId) return;
+    // 停止采集会同步登记尾段，排队中的编码和重传继续使用原会话。
+    stopCapture();
+    set({ meetingId: null, level: 0, mixed: false, caption: "" });
+    if (!queue.length) window.removeEventListener("beforeunload", warnUnload);
+  },
+}));
+
+function stopCapture() {
+  captions?.stop();
+  captions = null;
+  tracks.forEach(t => t.stop());
+  tracks = [];
+  streams.forEach(s => s.getTracks().forEach(x => x.stop()));
+  streams = [];
+  if (ctx) { void ctx.close(); ctx = null; }
+}
+
+async function startRecording(m: Meeting, withSystem: boolean, showCaptions: boolean) {
+  const set = useRecorder.setState;
+  set({ error: null });
+  if (!navigator.mediaDevices?.getUserMedia || typeof AudioContext === "undefined") throw new Error(t("这个浏览器不能录音"));
+  let mic: MediaStream;
+  try {
+    mic = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+  } catch (e) {
+    const name = (e as DOMException)?.name;
+    if (name === "NotAllowedError" || name === "SecurityError") throw new Error(t("没有麦克风权限：请在浏览器地址栏旁允许本网站使用麦克风"));
+    if (name === "NotFoundError") throw new Error(t("没有找到麦克风"));
+    throw new Error(window.isSecureContext ? t("无法打开麦克风") : t("无法打开麦克风（需要 HTTPS 访问）"));
+  }
+  let sys: MediaStream | null = null;
+  let warning: string | null = null;
+  if (withSystem) {
+    try {
+      sys = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false }, systemAudio: "include" } as DisplayMediaStreamOptions);
+    } catch {
+      mic.getTracks().forEach((t) => t.stop());
+      throw new Error(t("没有共享会议声音（取消了共享）"));
     }
-    session = Math.random().toString(36).slice(2, 10);
-    sessionStart = Date.now();
-    streams = sys ? [mic, sys] : [mic];
-    const emit = (track: Track) => (chunks: Int16Array[], at: number, duration: number, seq: number, peak: number) => {
-      if (peak < SILENCE || duration < 500) return;
-      void enqueue({ meetingId: m.id, track, seq, at, duration, chunks, tries: 0 });
-    };
+    // 共享里没有声音（共享了窗口或整个屏幕，或者没勾「分享标签页音频」）：不停下，只录麦克风，同时提示
+    if (!sys.getAudioTracks().length) {
+      sys.getTracks().forEach((t) => t.stop());
+      sys = null;
+      warning = t("共享里没有声音，这次只录麦克风：要录会议声音，请选择会议所在的标签页，并打开「同时分享标签页音频」。Mac 上的 Chrome 只能分享标签页的声音；用桌面版飞书、腾讯会议、Zoom 开会时请用 Mac 录音助手");
+    }
+  }
+  const session = crypto.randomUUID();
+  const sessionStart = Date.now();
+  streams = sys ? [mic, sys] : [mic];
+  const emit = (track: Track) => (chunks: Int16Array[], at: number, duration: number, seq: number, peak: number) => {
+    if (peak < SILENCE || duration < 500) return;
+    enqueue({ session, start: sessionStart, meetingId: m.id, track, seq, at, duration, chunks, tries: 0 });
+  };
+  try {
     ctx = new AudioContext();
     const c = ctx;
     const level = (v: number) => set({ level: v });
@@ -240,38 +269,41 @@ export const useRecorder = create<RecorderState>((set, get) => ({
       : [new TrackRecorder(c, mic, "room", emit("room"), level)];
     tracks.forEach((t) => t.start());
     // 实时字幕：两轨时把两路声音混在一起送
-    if (opts?.captions) {
-      let src = mic;
-      if (sysAudio) {
-        const dest = c.createMediaStreamDestination();
-        c.createMediaStreamSource(mic).connect(dest);
-        c.createMediaStreamSource(sysAudio).connect(dest);
-        src = dest.stream;
+    if (showCaptions) {
+      try {
+        let src = mic;
+        if (sysAudio) {
+          const dest = c.createMediaStreamDestination();
+          c.createMediaStreamSource(mic).connect(dest);
+          c.createMediaStreamSource(sysAudio).connect(dest);
+          src = dest.stream;
+        }
+        captions = new LiveCaptions(c, src, (text) => set({ caption: text }));
+        captions.start();
+      } catch {
+        // 字幕是可选项，浏览器拒绝建立识别连接时仍要继续录音。
+        captions?.stop();
+        captions = null;
       }
-      captions = new LiveCaptions(c, src, (text) => set({ caption: text }));
-      captions.start();
     }
     // 停止共享（浏览器的「停止共享」按钮）：只停对方那一轨
-    sys?.getAudioTracks()[0]?.addEventListener("ended", () => { void tracks.find((t) => t.track === "others")?.stop(); set({ mixed: false }); });
-    mic.getAudioTracks()[0]?.addEventListener("ended", () => { void get().stop(); set({ error: t("麦克风断开了，录音已停止") }); });
+    sys?.getAudioTracks()[0]?.addEventListener("ended", () => {
+      if (ctx !== c) return;
+      tracks.find(t => t.track === "others")?.stop();
+      set({ mixed: false });
+    });
+    mic.getAudioTracks()[0]?.addEventListener("ended", () => {
+      if (ctx !== c) return;
+      void useRecorder.getState().stop();
+      set({ error: t("麦克风断开了，录音已停止") });
+    });
     set({ meetingId: m.id, title: m.title, startedAt: sessionStart, mixed: !!sys, level: 0, error: warning, caption: "" });
     window.addEventListener("beforeunload", warnUnload);
-  },
-
-  stop: async () => {
-    if (!get().meetingId) return;
-    const t = tracks;
-    tracks = [];
-    captions?.stop();
-    captions = null;
-    await Promise.all(t.map((x) => x.stop()));
-    streams.forEach((s) => s.getTracks().forEach((x) => x.stop()));
-    streams = [];
-    if (ctx) { void ctx.close(); ctx = null; }
-    set({ meetingId: null, level: 0, mixed: false, caption: "" });
-    if (!queue.length) window.removeEventListener("beforeunload", warnUnload);
-  },
-}));
+  } catch (error) {
+    stopCapture();
+    throw error;
+  }
+}
 
 function warnUnload(e: BeforeUnloadEvent) {
   if (!useRecorder.getState().meetingId && !queue.length) return;
@@ -279,10 +311,11 @@ function warnUnload(e: BeforeUnloadEvent) {
   e.returnValue = "";
 }
 
-async function enqueue(c: Omit<Pending, "blob"> & { chunks: Int16Array[] }) {
+function enqueue(c: Omit<Pending, "blob"> & { chunks: Int16Array[] }) {
   // Ogg Opus（30 秒约 120 KB，WAV 要 960 KB）；浏览器编不了时用 WAV（各家识别服务都认）
   const { chunks, ...rest } = c;
-  const blob = (await encodeOggOpus(chunks).catch(() => null)) ?? pcmWav(chunks);
+  // 先按采集顺序进入队列，防止停止后异步编码尚未完成就撤销离页提示。
+  const blob = encodeOggOpus(chunks).catch(() => null).then(encoded => encoded ?? pcmWav(chunks));
   const p: Pending = { ...rest, blob };
   queue.push(p);
   useRecorder.setState({ queued: queue.length });
@@ -296,7 +329,7 @@ async function pump() {
     while (queue.length) {
       const p = queue[0];
       try {
-        await MeetingsAPI.chunk(p.meetingId, { session, track: p.track, seq: p.seq, at: p.at, start: sessionStart, duration: p.duration }, p.blob);
+        await MeetingsAPI.chunk(p.meetingId, { session: p.session, track: p.track, seq: p.seq, at: p.at, start: p.start, duration: p.duration }, await p.blob);
         queue.shift();
         useRecorder.setState({ queued: queue.length, uploadError: null });
       } catch (e) {

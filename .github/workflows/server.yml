@@ -67,6 +67,7 @@ jobs:
         run: |
           npm run test:session
           npm run test:web
+          npm run test:meeting-web
 
   deploy:
     needs: test
