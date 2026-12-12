@@ -15,6 +15,20 @@ final class NoteSyncTests: XCTestCase {
         files = .folder(root, sha256: sha256Hex)
     }
 
+    func testAccountChangeRequiresEmptyFolder() throws {
+        let backup = root.appendingPathExtension("backup")
+        defer { try? FileManager.default.removeItem(at: backup) }
+        try put("old.md", Data("old".utf8))
+        let failure = CocoaError(.fileWriteNoPermission)
+        XCTAssertThrowsError(try NoteSync.prepareFolder(root, backup: backup, list: { _ in throw failure }))
+        XCTAssertThrowsError(try NoteSync.prepareFolder(root, backup: backup, move: { _, _ in throw failure }))
+        XCTAssertThrowsError(try NoteSync.prepareFolder(root, backup: backup, create: { _ in throw failure }))
+        XCTAssertEqual(files.data("old.md"), Data("old".utf8))
+        XCTAssertTrue(try NoteSync.prepareFolder(root, backup: backup))
+        XCTAssertTrue(files.list().isEmpty)
+        XCTAssertEqual(try Data(contentsOf: backup.appendingPathComponent("old.md")), Data("old".utf8))
+    }
+
     override func tearDown() {
         try? FileManager.default.removeItem(at: root)
         XCTAssertNil(JSCore.lastError)

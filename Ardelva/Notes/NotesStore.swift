@@ -32,6 +32,8 @@ final class NotesStore {
         var entries: [String: Entry] = [:]
         /// 同步状态属于哪个服务器 / 账号（换了就从头同步）
         var account = ""
+        /// 已开始隔离旧目录，未完成前禁止使用旧清单同步。
+        var switching: Bool? = nil
     }
 
     @ObservationIgnored weak var cloud: CloudSession?
@@ -75,7 +77,7 @@ final class NotesStore {
 
     let root: URL
     /// 同步用的文件读写（规则在 server/core/sync.ts，见 NoteSync）
-    private let syncFiles: NoteSync.Files
+    @ObservationIgnored private var syncFiles: NoteSync.Files
     private let stateURL: URL
     private let fm = FileManager.default
 
@@ -874,10 +876,36 @@ final class NotesStore {
         // 换了服务器或账号：从头同步。上一个账号的笔记不能传到新账号里：整个文件夹挪到一边留作备份，
         // 新账号的笔记重新下载。第一次同步（以前没登录过）时本机已有的笔记照常上传
         let account = api.base + "|" + (cloud.token.split(separator: "~").first.map(String.init) ?? "")
-        if state.account != account {
-            if !state.account.isEmpty { setAsidePreviousAccount() }
-            state = SyncState(seq: 0, entries: [:], account: account)
-            pendingMassDelete = nil
+        if state.account != account || state.switching == true {
+            do {
+                // 旧状态损坏或临时不可读时，不能把整库当成首次登录时的待上传文件。
+                if state.account.isEmpty && fm.fileExists(atPath: stateURL.path) {
+                    state = try JSONDecoder().decode(SyncState.self, from: Data(contentsOf: stateURL))
+                }
+                if state.account != account || state.switching == true {
+                    let next = SyncState(seq: 0, entries: [:], account: account)
+                    if !state.account.isEmpty {
+                        // 若在移开目录之后、写入新状态之前崩溃，下次无论登录哪个账号都先隔离目录。
+                        // 不能让旧的同步清单把空目录当成用户删除了全部笔记。
+                        var switching = state
+                        switching.switching = true
+                        try JSONEncoder().encode(switching).write(to: stateURL, options: .atomic)
+                        state = switching
+                        try setAsidePreviousAccount()
+                    }
+                    try JSONEncoder().encode(next).write(to: stateURL, options: .atomic)
+                    state = next
+                    syncFiles = NoteSync.Files.folder(root, sha256: NotesStore.sha256)
+                    movedPaths.removeAll()
+                    refreshFolderIcons()
+                    pendingMassDelete = nil
+                    allowMassDelete = false
+                }
+            } catch {
+                syncError = String(localized: "换了账号，但没能把上一个账号的笔记移开：\(error.localizedDescription)")
+                SyncFailures.shared.record(.notes, error)
+                return
+            }
         }
         repeat {
             again = false
@@ -945,8 +973,7 @@ final class NotesStore {
     }
 
     /// 上一个账号的笔记挪到「文稿/笔记（上一个账号 日期）」，不同步、不删除
-    private func setAsidePreviousAccount() {
-        guard let names = try? fm.contentsOfDirectory(atPath: root.path), !names.filter({ !$0.hasPrefix(".") }).isEmpty else { return }
+    private func setAsidePreviousAccount() throws {
         let stamp = Date().formatted(.iso8601.year().month().day().dateSeparator(.dash))
         let base = root.deletingLastPathComponent()
         var dest = base.appendingPathComponent(String(localized: "笔记（上一个账号 \(stamp)）"), isDirectory: true)
@@ -955,12 +982,8 @@ final class NotesStore {
             dest = base.appendingPathComponent(String(localized: "笔记（上一个账号 \(stamp)）") + " \(n)", isDirectory: true)
             n += 1
         }
-        do {
-            try fm.moveItem(at: root, to: dest)
-            try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        if try NoteSync.prepareFolder(root, backup: dest) {
             syncError = String(localized: "换了账号：上一个账号的笔记已移到「文件」App 里的「\(dest.lastPathComponent)」")
-        } catch {
-            syncError = String(localized: "换了账号，但没能把上一个账号的笔记移开：\(error.localizedDescription)")
         }
         reload()
     }

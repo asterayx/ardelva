@@ -4,6 +4,25 @@ import Foundation
 ///（server/core/sync.ts，在 ArdelvaCore.js 里，测试 server/test/note-sync.test.ts 对着真正的服务器逻辑跑）；
 /// 这个文件只做两件事：读写笔记库里的文件、把规则要发的请求发出去。只用 Foundation：Linux 上也能编译、测试。
 enum NoteSync {
+    /// 切换账号前，先确保旧目录已移开，新目录确实为空。失败时调用方不能推进账号或发请求。
+    @discardableResult
+    static func prepareFolder(_ root: URL, backup: URL,
+                              list: (URL) throws -> [String] = { try FileManager.default.contentsOfDirectory(atPath: $0.path) },
+                              move: (URL, URL) throws -> Void = { try FileManager.default.moveItem(at: $0, to: $1) },
+                              create: (URL) throws -> Void = { try FileManager.default.createDirectory(at: $0, withIntermediateDirectories: false) }) throws -> Bool {
+        guard try !list(root).isEmpty else { return false }
+        try move(root, backup)
+        do {
+            try create(root)
+            guard try list(root).isEmpty else { throw CocoaError(.fileWriteFileExists) }
+        } catch {
+            // 新建失败且原路径仍为空缺时，尽量还原。还原失败也保留备份。
+            if !FileManager.default.fileExists(atPath: root.path) { try? move(backup, root) }
+            throw error
+        }
+        return true
+    }
+
     /// 同步状态里的一项：上次和服务器一致时的样子
     struct Entry: Codable, Hashable {
         var id: String
