@@ -14,6 +14,9 @@ import CJavaScriptCore
 /// 所以这一层和上面的规则可以在 Linux 上直接编译、测试（仓库根目录的 Package.swift），不需要 Mac。
 final class JSCore: @unchecked Sendable {
     static let shared = JSCore()
+    /// 第二个引擎，给笔记同步用：同步在后台线程上跑、每一步都要核对整个笔记库，用同一个引擎的话
+    /// 界面上的调用（待办、属性等）得排在它后面等，界面就卡了
+    static let background = JSCore()
 
     /// ArdelvaCore.js 的位置。默认在 App 包里；测试时（Linux、swift test）用环境变量或仓库里的文件
     nonisolated(unsafe) static var scriptURL: URL? = {
@@ -97,7 +100,20 @@ final class JSCore: @unchecked Sendable {
         var error: String?
     }
 
+    /// 在这个引擎上调用（JSCore.background 用）；出错时抛出
+    func tryInvoke<T: Decodable>(_ name: String, _ args: (any Encodable)?..., as type: T.Type = T.self) throws -> T? {
+        try invoke(name, args)
+    }
+
     private func invoke<T: Decodable>(_ name: String, _ args: [(any Encodable)?]) throws -> T? {
+        #if DEBUG
+        // 在主线程上慢的调用记下来（界面卡顿时看日志找原因）
+        let t0 = DispatchTime.now().uptimeNanoseconds
+        defer {
+            let ms = (DispatchTime.now().uptimeNanoseconds - t0) / 1_000_000
+            if ms >= 30, Thread.isMainThread { print("[Ardelva 慢] JSCore \(name) \(ms) ms（主线程）") }
+        }
+        #endif
         let data = try JSONEncoder().encode(args.map(Box.init))
         let out = try callRaw(name, argsJSON: String(decoding: data, as: UTF8.self))
         let reply = try JSONDecoder().decode(Reply<T>.self, from: Data(out.utf8))
@@ -113,7 +129,17 @@ final class JSCore: @unchecked Sendable {
         guard let context, let callFunction else { throw loadError ?? Failure.missingScript }
         let a = Self.jsString(name), b = Self.jsString(argsJSON)
         defer { JSStringRelease(a); JSStringRelease(b) }
-        var argv: [JSValueRef?] = [JSValueMakeString(context, a), JSValueMakeString(context, b)]
+        // 两个参数在交给引擎之前要先「保护」起来：垃圾回收只看得到栈上的值，看不到 Swift 数组（在堆上）里的。
+        // 不保护的话，建第二个字符串（参数 JSON 可能很大）时触发回收，就会把刚建好的方法名收走，
+        // 之后 ArdelvaCore.call 里的 hasOwnProperty(name) 读到的是已经释放的内存，App 崩溃
+        // （EXC_BAD_ACCESS，JSRopeString::resolveToBuffer）
+        guard let nameValue = JSValueMakeString(context, a) else { throw Failure.method(name, "no memory") }
+        JSValueProtect(context, nameValue)
+        defer { JSValueUnprotect(context, nameValue) }
+        guard let argsValue = JSValueMakeString(context, b) else { throw Failure.method(name, "no memory") }
+        JSValueProtect(context, argsValue)
+        defer { JSValueUnprotect(context, argsValue) }
+        var argv: [JSValueRef?] = [nameValue, argsValue]
         var exception: JSValueRef?
         let result = JSObjectCallAsFunction(context, callFunction, nil, argv.count, &argv, &exception)
         if let exception { throw Failure.method(name, Self.string(context, exception)) }

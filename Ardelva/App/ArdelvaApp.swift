@@ -12,6 +12,10 @@ struct ArdelvaApp: App {
     @State private var notes: NotesStore
 
     init() {
+        // 第一次建 WebSocket 时系统要加载网络组件，在主线程上会卡一两秒（启动时连云端）：先在后台建一个不用的，让它在后台加载
+        DispatchQueue.global(qos: .userInitiated).async {
+            if let u = URL(string: "wss://localhost/") { _ = URLSession.shared.webSocketTask(with: u) }
+        }
         // 导航栏、标签栏等 UIKit 部分的字体（Noto Sans / Noto Serif + 中文 CJK）
         Typography.applyAppearance()
         let s = AppStore()
@@ -52,11 +56,14 @@ struct ArdelvaApp: App {
                 .environment(tts)
                 .environment(notes)
                 .task {
-                    // 对话回复的排版网页先建好（第一条回复不用等网页加载）
-                    ReaderPool.warm()
-                    // 笔记编辑器的网页也先建好一个（第一次打开笔记、侧栏换笔记时不用等）
-                    EditorPool.warm()
+                    HangWatch.start()
                     cloud.start()
+                    // 预先建好网页（第一次打开笔记、第一条回复不用等网页加载）。每个网页是一个单独的进程，
+                    // 和首页一起同时启动会互相抢，每个都要好几秒：先让首页出来，再一个一个建
+                    try? await Task.sleep(for: .milliseconds(800))
+                    EditorPool.warm()
+                    try? await Task.sleep(for: .seconds(1))
+                    ReaderPool.warm()
                 }
                 // 登录后：拉记忆；旧版本「本机模式」的对话和记忆存成笔记（只做一次，见 LocalModeMigration）
                 .task(id: cloud.isSignedIn) {
@@ -68,6 +75,12 @@ struct ArdelvaApp: App {
                 .onOpenURL { url in
                     if url.host == "inbox" { runner.importInbox() }
                     if url.host == "translate" { store.selectedTab = .translate }
+                    // Mac：录音助手回话（交给它录音开始了、开始不了、停了）
+                    if url.host == "recorder" { MeetingRecorder.shared.handleHelperURL(url) }
+                    // ardelva://note?path=… （Mac 录音助手里点「会议笔记」）
+                    if url.host == "note", let p = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "path" })?.value {
+                        CloudPush.shared.openNote(p)
+                    }
                 }
         }
     }

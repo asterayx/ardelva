@@ -126,6 +126,7 @@ const assist: Record<string, string> = {
   "AI 没有给出修改": "The AI didn't suggest any changes",
   "AI 给出的修改对不上笔记原文，换个说法再试一次": "The AI's edits didn't match the note text. Rephrase and try again",
   "还没有配置语音识别服务": "No speech recognition service is set up yet",
+  "这个识别服务没有实时接口": "This speech recognition service has no real-time API",
   "「{name}」在设备上识别，不经过服务器": "\"{name}\" runs on the device, not through the server",
   "录音是空的": "The recording is empty",
   "录音超过 25 MB": "The recording is over 25 MB",
@@ -527,6 +528,18 @@ const tables: Record<string, string> = {
   "Excel 文件里没有工作表": "The Excel file has no sheets",
   "这一列不是关联列": "This isn't a link column",
   "views 要是数组": "views must be an array",
+  "（已删除）": "(deleted)",
+  "（已删除的列）": "(deleted column)",
+  "已经恢复过了": "Already restored",
+  "这一行已经在表里了": "This row is already in the table",
+  "这一行已经不在了": "This row no longer exists",
+  "这些列已经不在了": "These columns no longer exist",
+  "这条修改记录不存在": "Change record not found",
+  "这一条已经恢复过了": "This change was already restored",
+  "这条建议不存在": "Suggestion not found",
+  "要改的那一行已经不在了": "The row to update no longer exists",
+  "已记进表格{tables}（表格的「更多 → 修改记录」里可以恢复）": "Recorded in {tables} (you can undo it under More → Change history in the table)",
+  "表格{tables}有新的记录建议，打开表格确认后才会写入。": "New row suggestions for {tables}. Nothing is written until you confirm them in the table.",
 };
 
 export const en: Record<string, string> = { ...general, ...run, ...tasks, ...assist, ...attach, ...notes, ...meetings, ...calendar, ...mail, ...skills, ...memory, ...tables };

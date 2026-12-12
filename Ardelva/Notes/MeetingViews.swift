@@ -216,6 +216,15 @@ struct MeetingBar: View {
                 }
                 Capsule().fill(Theme.hairline).frame(width: 44, height: 5)
                     .overlay(alignment: .leading) { Capsule().fill(.green).frame(width: 44 * CGFloat(rec.level), height: 5) }
+            } else if mine && rec.state == .helper {
+                // Mac：录音助手在录（菜单栏里也能停）
+                Button { rec.stop() } label: { Label("停止", systemImage: "stop.fill") }
+                    .buttonStyle(.bordered).tint(.red).controlSize(.small)
+                Circle().fill(.red).frame(width: 8, height: 8)
+                TimelineView(.periodic(from: .now, by: 1)) { _ in
+                    Text(meetingElapsed(Date().timeIntervalSince(rec.startedAt))).monospacedDigit().appFont(.subheadline, weight: .semibold)
+                }
+                Text("录音助手在录：我 + 对方").appFont(.caption).foregroundStyle(Theme.secondaryInk).lineLimit(1)
             } else if mine && rec.state == .interrupted {
                 Button { Task { await rec.resume() } } label: { Label("继续录音", systemImage: "mic.fill") }
                     .buttonStyle(.borderedProminent).controlSize(.small)
@@ -316,7 +325,7 @@ struct MeetingBar: View {
 
     private func start() {
         Task {
-            do { try await rec.start(meeting) } catch { errorText = error.localizedDescription }
+            do { try await rec.start(meeting, from: path) } catch { errorText = error.localizedDescription }
         }
     }
 

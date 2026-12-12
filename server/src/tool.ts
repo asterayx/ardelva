@@ -45,6 +45,8 @@ export interface AgentToolDef {
   where: "server" | "client";
   /// 会改变外部状态（写日历、发请求、打开链接等）。本轮读过不可信内容后，这类工具一律需要确认
   sideEffect?: boolean;
+  /// 改的是用户自己知识库里能退回的东西（笔记有历史版本、表格有修改记录）：读过不可信内容后也直接执行，不用确认
+  reversible?: boolean;
   /// 结果包含外部不可信内容（网页、搜索结果、MCP 返回），执行后本轮标记为 tainted
   untrusted?: boolean;
   needsApproval?(args: Record<string, unknown>): boolean;

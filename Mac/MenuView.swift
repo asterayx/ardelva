@@ -82,6 +82,11 @@ private struct StartView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            // 这台 Mac 上已经在用 App 或网页录：还能在这里开始（比如想分出「我 / 对方」），但先说清楚会重复
+            if let here = MeetingWatcher.recordingHere() {
+                Label(String(localized: "这台 Mac 上的\(here)正在录音，再在这里录一份，转写稿里会出现重复的内容。"), systemImage: "exclamationmark.circle")
+                    .font(.caption).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+            }
             if !store.events.isEmpty {
                 Text("日程").font(.caption).foregroundStyle(.secondary)
                 ForEach(store.events.prefix(6)) { e in
@@ -109,7 +114,6 @@ private struct StartView: View {
 private struct RecentMeetingRow: View {
     let meeting: Meeting
     @Environment(Recorder.self) private var recorder
-    @Environment(Account.self) private var account
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
@@ -122,8 +126,8 @@ private struct RecentMeetingRow: View {
                 NoteLink(meeting: meeting)
                 Button("接着录") { resume() }.disabled(recorder.busy)
             } else {
-                if let u = noteURL {
-                    Button("纪要") { NSWorkspace.shared.open(u) }.help("在网页里打开会议笔记")
+                if meeting.notePath != nil {
+                    Button("纪要") { AppHandoff.openNote(meeting) }.help("打开会议笔记")
                 }
                 Menu {
                     Button("接着录这场会议", systemImage: "record.circle") { resume() }.disabled(recorder.busy)
@@ -136,10 +140,6 @@ private struct RecentMeetingRow: View {
     }
 
     private func resume() { Task { await recorder.start(meeting: meeting) } }
-
-    private var noteURL: URL? {
-        meeting.notePath == nil ? nil : account.webURL("/notes/\(API.segment(meeting.noteId))")
-    }
 
     /// 「今天 17:22 · 32 分钟」「12月8日 · 1 小时 5 分钟 · 转写中」
     private var detail: String {
@@ -187,15 +187,14 @@ private struct EventRow: View {
     }
 }
 
-/// 在网页里打开会议笔记
+/// 打开会议笔记（App 交过来录的回到那篇；装了 App 在 App 里开；否则网页）
 private struct NoteLink: View {
     let meeting: Meeting
-    @Environment(Account.self) private var account
 
     var body: some View {
-        if meeting.notePath != nil, let u = account.webURL("/notes/\(API.segment(meeting.noteId))") {
-            Button { NSWorkspace.shared.open(u) } label: { Image(systemName: "doc.text") }
-                .buttonStyle(.borderless).help("在网页里打开会议笔记")
+        if meeting.notePath != nil {
+            Button { AppHandoff.openNote(meeting) } label: { Image(systemName: "doc.text") }
+                .buttonStyle(.borderless).help("打开会议笔记")
         }
     }
 }

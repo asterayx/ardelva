@@ -31,7 +31,7 @@ export interface AgentSubject {
 
 const OUTPUTS: { v: AgentOutput; label: string; hint: string }[] = [
   { v: "answer", label: t("回答"), hint: t("只在这里回答，不改笔记") },
-  { v: "note", label: t("写进这篇"), hint: t("让助理写进这篇笔记（点了 ✨ 就写到选中处或光标处；写入前都会请你确认）") },
+  { v: "note", label: t("写进这篇"), hint: t("让助理写进这篇笔记（点了 ✨ 就写到选中处或光标处；直接写入，可以撤销）") },
   { v: "new_note", label: t("新建笔记"), hint: t("结果存成一篇新笔记，注明来源") },
 ];
 
@@ -60,7 +60,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   anchor?: NoteAnchor | null;
   anchorLabel?: string;
   onClearAnchor?: () => void;
-  /// 写到这里的回答出来了：显示改动让用户确认
+  /// 写到这里的回答出来了：写进笔记
   onAnswer?: (text: string) => void;
   /// 点了 ✨：输入框拿到焦点（text 是「@ai 指令」带来的、直接发送的指令）
   ask?: { seq: number; text?: string } | null;

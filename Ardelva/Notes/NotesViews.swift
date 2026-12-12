@@ -400,9 +400,9 @@ struct NotesFolderView: View {
     private var treeRows: [(item: NotesStore.Item, depth: Int)] {
         let open = SidebarNoteTree.decode(openFolders)
         var out: [(item: NotesStore.Item, depth: Int)] = []
-        let s = NoteTemplates.settings(store.settings)
+        let special = folder.isEmpty ? notes.specialKeys(NoteTemplates.settings(store.settings)) : []
         func walk(_ dir: String, _ depth: Int) {
-            for it in notes.children(of: dir) where !notes.isSpecial(it.path, s) || !folder.isEmpty {
+            for it in notes.children(of: dir) where !notes.isSpecial(it.path, keys: special) {
                 out.append((it, depth))
                 if it.isDir, open.contains(NotePaths.key(it.path)) { walk(it.path, depth + 1) }
             }
@@ -649,12 +649,8 @@ struct NoteDetailView: View {
     @State private var pickTemplate = false
     @State private var cursor = 0
     @State private var selection = NSRange(location: 0, length: 0)
-    /// 助理写回来的内容：确认改动
-    @State private var change: NoteChange?
-    /// 面板关掉后再弹改动确认（两个弹框不能同时出现）
-    @State private var pendingChange: NoteChange?
-    /// 改动确认里点了「接着调整」：关掉后再打开助理
-    @State private var pendingAgent: AgentRequest?
+    /// 助理刚写进笔记的内容：底部提示几秒，可以撤销
+    @State private var aiEdit: NoteChange?
     struct NoteChange: Identifiable {
         let id = UUID()
         let before: String
@@ -709,7 +705,7 @@ struct NoteDetailView: View {
 
     /// 点 ✨（选中文字的菜单、键盘上方的工具条，或单独一行写「@ai 指令」回车）：打开助理，记下选区 / 光标，回答写回这里
     /// 和网页一样：点 ✨（anchored）才记下选中的文字或光标位置，回答写回那里；
-    /// 从工具栏打开（网页的「打开助理侧栏」）不记位置，结果按页面类型默认（只回答，或用 note_edit 改这篇，改前请你确认）
+    /// 从工具栏打开（网页的「打开助理侧栏」）不记位置，结果按页面类型默认（只回答，或用 note_edit 直接改这篇）
     private func openAgent(_ range: NSRange? = nil, instruction: String? = nil, anchored: Bool = true) {
         save()
         let ns = text as NSString
@@ -718,7 +714,7 @@ struct NoteDetailView: View {
         agent = AgentRequest(selection: reading || r.length == 0 ? "" : ns.substring(with: r), text: text, prompt: instruction, anchor: a)
     }
 
-    /// 助理的内容写到记下的位置：先显示改动，确认后才写进笔记
+    /// 助理的内容写到记下的位置：直接写进笔记，底部提示里可以撤销（笔记也有历史版本）
     private func answered(_ raw: String, anchor: NoteAnchor?) {
         save()
         let doc = text
@@ -729,7 +725,9 @@ struct NoteDetailView: View {
         let after = NoteAnchor.place(doc, at: at, text: NoteAnchor.unwrap(raw))
         guard after != doc else { return }
         let line = (doc as NSString).substring(to: at.location).components(separatedBy: "\n").count
-        pendingChange = NoteChange(before: doc, after: after, summary: at.length > 0 ? String(localized: "替换选中的 \(at.length) 个字") : String(localized: "写到第 \(line) 行"), anchor: anchor)
+        reading = false
+        jump = NoteJump(target: .apply(after), n: (jump?.n ?? 0) + 1)
+        aiEdit = NoteChange(before: doc, after: after, summary: at.length > 0 ? String(localized: "助理替换了选中的 \(at.length) 个字") : String(localized: "助理写到了第 \(line) 行"), anchor: anchor)
         agent = nil
     }
 
@@ -762,8 +760,6 @@ struct NoteDetailView: View {
         }
         .onChange(of: agent?.id) { _, id in
             syncSidePanel()
-            // 侧栏关掉（写到这里的回答出来时也会关掉）：显示待确认的改动（弹出面板时由 sheet 的 onDismiss 做）
-            if sideAgent, id == nil, let c = pendingChange { pendingChange = nil; change = c }
         }
         .onChange(of: sideAgent) { syncSidePanel() }
         // 推入下一页时收起，回来时再放出来（agent 还在）
@@ -890,7 +886,8 @@ struct NoteDetailView: View {
                     }
                     Button(childCount > 0 ? String(localized: "子页面（\(childCount)）") : String(localized: "子页面"), systemImage: "list.bullet.below.rectangle") { save(); showChildren = true }
                     Button("助理", systemImage: "sparkles") { openAgent(anchored: false) }
-                    if MeetingStore.shared.meeting(forPath: path) == nil, MeetingStore.shared.api != nil {
+                    // 只在会议类型的页面上开会议记录：普通笔记录音会被整理成会议纪要（普通笔记用键盘上的听写）
+                    if isMeetingPage, MeetingStore.shared.meeting(forPath: path) == nil, MeetingStore.shared.api != nil {
                         Button("开始会议记录", systemImage: "waveform") { startMeeting() }
                     }
                     Button("属性", systemImage: "list.bullet.rectangle") { save(); showProps = true }
@@ -939,29 +936,13 @@ struct NoteDetailView: View {
             ChildPagesSheet(path: path) { p in showChildren = false; nav.append(.note(p)) }
                 .presentationDetents([.medium, .large])
         }
-        .sheet(item: agentSheet, onDismiss: {
-            if let c = pendingChange { pendingChange = nil; change = c }
-        }) { a in
+        .sheet(item: agentSheet) { a in
             agentView(a, onClose: nil)
                 .presentationDetents([.medium, .large])
                 .presentationBackgroundInteraction(.enabled(upThrough: .medium))
         }
         .fullScreenCover(item: $webPage) { p in WebPreviewScreen(html: p.html, title: p.title) }
         .sheet(item: $tablePage) { p in TablesSheet(start: p.path) }
-        .sheet(item: $change, onDismiss: {
-            if let a = pendingAgent { pendingAgent = nil; agent = a }
-        }) { c in
-            NoteChangeSheet(before: c.before, after: c.after, summary: c.summary,
-                            onAccept: {
-                                guard text == c.before else { errorText = String(localized: "笔记在这期间变了，请回助理再写一次"); return }
-                                reading = false
-                                jump = NoteJump(target: .apply(c.after), n: (jump?.n ?? 0) + 1)
-                            },
-                            onAdjust: {
-                                // 回助理接着说（同一个对话、同一个位置）
-                                pendingAgent = AgentRequest(selection: c.anchor?.text ?? "", text: text, anchor: c.anchor)
-                            })
-        }
         .sheet(isPresented: $showIconPicker) {
             NoteIconPicker(name: NotePaths.baseName(path), current: NotePaths.iconProp(text)) { setIcon($0) }
         }
@@ -1109,9 +1090,7 @@ struct NoteDetailView: View {
             jump = nil
             // 上一篇的弹框、提示、助理面板、待确认的改动都不能带到新的一篇上
             agent = nil
-            change = nil
-            pendingChange = nil
-            pendingAgent = nil
+            aiEdit = nil
             errorText = nil
             pdfNotice = nil
             pdf = nil
@@ -1154,7 +1133,7 @@ struct NoteDetailView: View {
                 let r = try await MeetingAPI.open(api, .init(notePath: path))
                 if let tmp, let audio { try await MeetingAPI.importAudio(api, r.meeting.id, file: tmp, name: audio.lastPathComponent) }
                 MeetingStore.shared.upsert(r.meeting)
-                if record { try await MeetingRecorder.shared.start(r.meeting) }
+                if record { try await MeetingRecorder.shared.start(r.meeting, from: path) }
                 await notes.sync()
             } catch { errorText = error.localizedDescription }
         }
@@ -1302,6 +1281,25 @@ struct NoteDetailView: View {
             .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
             .padding(.horizontal, 16).padding(.bottom, 12)
             .transition(.move(edge: .bottom).combined(with: .opacity))
+        } else if let e = aiEdit {
+            HStack(spacing: 12) {
+                Text(e.summary).appFont(.subheadline).lineLimit(2)
+                Spacer(minLength: 4)
+                Button("撤销") {
+                    aiEdit = nil
+                    // 之后又改过的不动（用编辑器的撤销或历史版本）
+                    guard text == e.after else { return }
+                    jump = NoteJump(target: .apply(e.before), n: (jump?.n ?? 0) + 1)
+                }.bold()
+            }
+            .padding(.horizontal, 16).padding(.vertical, 12)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
+            .padding(.horizontal, 16).padding(.bottom, 12)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+            .task(id: e.id) {
+                try? await Task.sleep(for: .seconds(6))
+                if aiEdit?.id == e.id { aiEdit = nil }
+            }
         } else if let pdfNotice {
             Text(pdfNotice)
                 .appFont(.subheadline)
@@ -1919,7 +1917,7 @@ struct QuickOpenSheet: View {
             var best = fuzzyScore(q, f.displayName) * 2
             var alias: String?
             if f.isMarkdown {
-                for a in notes.aliases(f.path) { let s = fuzzyScore(q, a) * 2; if s > best { best = s; alias = a } }
+                for a in notes.aliases(f) { let s = fuzzyScore(q, a) * 2; if s > best { best = s; alias = a } }
             }
             best = max(best, fuzzyScore(q, f.path))
             guard best >= 0 else { continue }

@@ -47,7 +47,7 @@
 "（无标题）" = "(Untitled)";
 "明天 %@" = "Tomorrow %@";
 "正在进行 · %@" = "Now · %@";
-"在网页里打开会议笔记" = "Open meeting notes on the web";
+"打开会议笔记" = "Open meeting notes";
 "我" = "Me";
 "现场" = "Room";
 "对方" = "Others";
@@ -76,6 +76,14 @@
 "录不了电脑播放的声音，这次只录麦克风：%@" = "Can't record your computer's audio, recording the microphone only this time: %@";
 "没有找到麦克风" = "No microphone found";
 "无法开始录音（麦克风可能正被其他 App 独占）：%@" = "Couldn't start recording (another app may be using the microphone exclusively): %@";
+"Ardelva App" = "the Ardelva app";
+"网页版" = "the web app";
+"这台 Mac 上的%@正在录音" = "Already recording in %@ on this Mac";
+"这台 Mac 上的%@正在录音，再在这里录一份，转写稿里会出现重复的内容。" = "Already recording in %@ on this Mac. Recording here too will duplicate the transcript.";
+"这里就不再录一份了，免得转写稿重复。要改用录音助手录，先在那边停止，再从菜单栏开始。" = "Not recording a second copy here, so the transcript isn't duplicated. To use Ardelva Recorder instead, stop recording there first, then start from the menu bar.";
+"录音助手没有登录" = "Ardelva Recorder isn't signed in";
+"录音助手正在录另一场会议" = "Ardelva Recorder is recording another meeting";
+"录音助手登录的账号里找不到这场会议" = "This meeting isn't in the account Ardelva Recorder is signed in to";
 "会议软件在用回声消除，这里就不开了；外放时漏进麦克风的对方说话会在转写时去掉" = "The meeting app is using echo cancellation, so it's off here. On speakers, the other side's voice picked up by the mic will be removed when transcribing";
 "错误 %@；%@" = "Error %1$@; %2$@";
 "麦克风：%@；输出：%@" = "Microphone: %1$@; output: %2$@";

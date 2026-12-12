@@ -177,3 +177,49 @@ export interface ChartResult {
   /// 没有图形时显示的 Markdown（标题和数据表）
   markdown: string;
 }
+
+/// 谁改的：user 用户在表格页改的；assistant 助理用工具改的；suggestion 用户接受了助理的记录建议；import 从文件追加；restore 从修改记录恢复
+export type RowActor = "user" | "assistant" | "suggestion" | "import" | "restore";
+
+/// 修改记录或记录建议里的一格：列名、原来的值、新的值（都是显示用的文字）
+export interface ChangeField {
+  /// 列 id；列已经删掉时为空串
+  id: string;
+  name: string;
+  old: string;
+  value: string;
+}
+
+/// 行的修改记录（GET /api/tables/:id/history）
+export interface RowLogEntry {
+  /// 记录的编号（越大越新；翻页、恢复时用）
+  n: number;
+  rowId: string;
+  ts: number;
+  action: "add" | "update" | "delete";
+  actor: RowActor;
+  /// 当时这一行的名字（第一列）
+  title: string;
+  /// update：改了哪些列；delete：删掉时各列的值；add 没有
+  fields: ChangeField[];
+  /// 已经恢复过
+  undone: boolean;
+  /// 现在还能不能恢复（行或表的情况变了就不能了），不能时 reason 说明原因
+  restorable: boolean;
+  reason?: string;
+}
+
+/// 助理建议的一条记录（GET /api/tables/:id/suggestions）
+export interface RowSuggestionView {
+  id: string;
+  action: "add" | "update";
+  /// update：要改的那一行；行已经不在时 missing = true（不能接受，只能忽略）
+  rowId: string | null;
+  rowTitle: string;
+  missing: boolean;
+  fields: ChangeField[];
+  reason: string;
+  /// 来自哪次对话（标题）
+  source: string;
+  ts: number;
+}

@@ -249,7 +249,7 @@ sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com
 |---|---|---|---|
 | 模型服务（对话、标题、记忆整理） | 服务器 | 是 | 在「模型服务商」里只配置内部模型（vLLM、Ollama 等兼容 OpenAI 的接口），删除外部服务商 |
 | 向量、重排 | 服务器 | 是（记忆和对话片段） | 新账号默认用 `DEFAULT_LLM_BASE_URL` 上的服务（私有化部署默认不设置），配置成内部服务 |
-| 语音识别、朗读、翻译、快捷问答 | 服务器（手机把录音、文字交给服务器，`/api/speech/transcribe`、`/api/tts`、`/api/translate`、`/api/ask`） | 是（录音、文字） | 语音识别默认用 `DEFAULT_LLM_BASE_URL` 上的 Qwen3-ASR（私有化部署默认不设置）。改成内部服务，或用 Apple 系统识别（在手机上完成）；朗读默认是 Apple 系统朗读，在手机上完成 |
+| 语音识别、朗读、翻译、快捷问答 | 服务器（手机把录音、文字交给服务器，`/api/speech/transcribe`、网页听写的实时识别 `/api/speech/stream`（转发到识别服务的 vLLM 实时接口 `{Base URL}/realtime`，没有就整段识别）、`/api/tts`、`/api/translate`、`/api/ask`） | 是（录音、文字） | 语音识别默认用 `DEFAULT_LLM_BASE_URL` 上的 Qwen3-ASR（私有化部署默认不设置）。改成内部服务，或用 Apple 系统识别（在手机上完成）；朗读默认是 Apple 系统朗读，在手机上完成 |
 | 搜索、网页读取、HTTP 请求、地图 | 服务器 | 搜索词、网址 | 需要上网能力时才开；不需要就在「工具」里关闭搜索、网页、HTTP 请求 |
 | MCP、自定义 API | 服务器 | 是 | 只配置内部服务 |
 | 从 GitHub 导入技能 | 服务器（用户点「从 GitHub 导入」时） | 否（只下载仓库的 zip） | 不用这个功能，或改用上传 zip |

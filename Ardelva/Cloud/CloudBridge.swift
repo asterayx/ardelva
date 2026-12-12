@@ -34,6 +34,15 @@ enum CloudBridge {
         } else if let body {
             data = Data(body.utf8)
         }
+        #if DEBUG
+        // 听写的识别请求记下用了多久（灰字出不来时看是识别服务慢还是网络慢）
+        let t0 = Date()
+        defer {
+            if path.hasPrefix("/speech/") {
+                print("[Ardelva 识别] \(path) \(data?.count ?? 0) 字节，用了 \(String(format: "%.1f", Date().timeIntervalSince(t0))) 秒")
+            }
+        }
+        #endif
         do {
             let out = try await api.raw(method, path, body: data, contentType: type, timeout: 120)
             if let text = String(data: out, encoding: .utf8) { return Reply(status: 200, body: text) }

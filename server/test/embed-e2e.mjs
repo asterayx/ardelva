@@ -170,7 +170,7 @@ await test("编辑器：打字后自动保存到 App（带 baseRev），工具�
   assert.equal(await e.call("cmd", "text"), bold);
   // 按钮清单和网页编辑栏、选中格式条是同一份（ui/notes/tools.ts）；App 按 id 调回来
   const spec = await e.call("tools");
-  assert.deepEqual(spec.bar.map((x) => x.id), ["heading", "list", "todo", "due", "link", "attach", "outdent", "indent", "undo", "ai", "redo"]);
+  assert.deepEqual(spec.bar.map((x) => x.id), ["heading", "list", "todo", "due", "link", "attach", "outdent", "indent", "undo", "ai", "redo", "dictate"]);
   assert.equal(spec.bar[0].label, "标题");
   assert.deepEqual(spec.bar[0].menu, ["正文", "一级标题", "二级标题", "三级标题"]);
   assert.equal(spec.bar.find((x) => x.id === "undo").label, "撤销", "名字去掉快捷键");
@@ -193,6 +193,97 @@ await test("编辑器：打字后自动保存到 App（带 baseRev），工具�
   await e.call("cmd", "replaceAll", "全新内容\n", 0);
   assert.equal(await e.call("saveNow"), true);
   assert.equal(v.files["a.md"], "全新内容\n");
+  await e.close();
+});
+
+await test("编辑器：听写（App 录音交给网页，网页切句、识别、插到光标处）", async () => {
+  const v = vault({ "a.md": "开头。结尾\n" });
+  const heard = [];
+  const api = (method, path, body, base64, type) => {
+    if (method === "POST" && path === "/speech/transcribe") {
+      heard.push({ bytes: Buffer.from(base64, "base64").length, type });
+      return { body: { text: `[第${heard.length}次]` } };
+    }
+    return v.api(method, path, body, base64);
+  };
+  const e = await openEmbed(browser, server.origin, "editor", { api });
+  await e.call("open", { note: noteMeta("a.md"), notes: v.metas() });
+  await e.wait("loaded");
+  await e.page.waitForSelector(".cm-content");
+  await e.call("cmd", "cursor", 3);
+  const from = e.messages.length;
+  await e.call("tool", "dictate");
+  await e.wait("mic", (m) => m.on === true, { from });
+  await e.wait("dictating", (m) => m.on === true, { from });
+  await e.call("micStarted");
+  // 先试实时识别（App 转发 WebSocket）：这里 App 说连不上，改用整段识别
+  const open = await e.wait("speechOpen", () => true, { from });
+  await e.call("speechSocket", open.id, "close");
+  // 1.5 秒「说话」（440 Hz）+ 1 秒安静，每 0.1 秒一块 16 kHz PCM16，和原生一样用 base64
+  const chunk = (loud, k) => {
+    const pcm = new Int16Array(1600);
+    for (let i = 0; i < pcm.length; i++) pcm[i] = loud ? Math.round(10000 * Math.sin(2 * Math.PI * 440 * (k * 1600 + i) / 16000)) : 0;
+    return Buffer.from(pcm.buffer).toString("base64");
+  };
+  for (let k = 0; k < 25; k++) {
+    await e.call("pcm", chunk(k < 15, k));
+    await new Promise((r) => setTimeout(r, 100));
+  }
+  await waitFor(async () => /开头。\[第\d次\]结尾/.test(await e.call("cmd", "text")), "停顿后这一句没有插到光标处");
+  assert.ok(heard.every((h) => h.type === "audio/wav"), "交给 App 转发的是 WAV");
+  const last = heard.at(-1);
+  assert.ok(last.bytes > 44 + 16000 * 2, `整句至少 1 秒：${last.bytes} 字节`);
+  // 再点一下结束：关麦克风，按钮恢复
+  const stopAt = e.messages.length;
+  await e.call("tool", "dictate");
+  await e.wait("mic", (m) => m.on === false, { from: stopAt });
+  await e.wait("dictating", (m) => m.on === false, { from: stopAt });
+  assert.equal(await e.page.locator(".cm-dictating").count(), 0);
+  // 原生打不开麦克风：提示原因
+  const failAt = e.messages.length;
+  await e.call("tool", "dictate");
+  await e.wait("mic", (m) => m.on === true, { from: failAt });
+  await e.call("micError", "没有麦克风权限");
+  await e.wait("dictating", (m) => m.on === false, { from: failAt });
+  await e.page.getByText("没有麦克风权限").waitFor();
+  assert.deepEqual(e.errors, []);
+  await e.close();
+});
+
+await test("编辑器：听写的实时识别由 App 转发（网页连不了服务器）", async () => {
+  const v = vault({ "a.md": "开头。结尾\n" });
+  const api = (method, path, body, base64) => {
+    if (method === "POST" && path === "/speech/transcribe") return { body: { text: "灰字" } };
+    return v.api(method, path, body, base64);
+  };
+  const e = await openEmbed(browser, server.origin, "editor", { api });
+  await e.call("open", { note: noteMeta("a.md"), notes: v.metas() });
+  await e.wait("loaded");
+  await e.page.waitForSelector(".cm-content");
+  await e.call("cmd", "cursor", 3);
+  const from = e.messages.length;
+  await e.call("tool", "dictate");
+  await e.wait("mic", (m) => m.on === true, { from });
+  await e.call("micStarted");
+  const open = await e.wait("speechOpen", () => true, { from });
+  await e.call("speechSocket", open.id, "open");
+  await e.call("speechSocket", open.id, "message", JSON.stringify({ type: "ready" }));
+  const pcm = Buffer.from(new Int16Array(1600).map((_, i) => Math.round(10000 * Math.sin(i / 3))).buffer).toString("base64");
+  for (let k = 0; k < 5; k++) await e.call("pcm", pcm);
+  // 声音原样（PCM16）交给 App 发出去
+  const sent = await e.wait("speechSend", (m) => m.id === open.id && m.b64, { from });
+  assert.equal(Buffer.from(sent.b64, "base64").length, 3200);
+  await e.call("speechSocket", open.id, "message", JSON.stringify({ type: "delta", text: "实时" }));
+  await waitFor(async () => /开头。实时结尾/.test(await e.call("cmd", "text")), "实时识别的文字没有插到光标处");
+  // 结束：发 end，服务器给 done 后收起
+  const stopAt = e.messages.length;
+  await e.call("tool", "dictate");
+  await e.wait("speechSend", (m) => m.id === open.id && m.text === JSON.stringify({ type: "end" }), { from: stopAt });
+  await e.call("speechSocket", open.id, "message", JSON.stringify({ type: "delta", text: "文字" }));
+  await e.call("speechSocket", open.id, "message", JSON.stringify({ type: "done", text: "实时文字" }));
+  await e.wait("dictating", (m) => m.on === false, { from: stopAt });
+  assert.match(await e.call("cmd", "text"), /开头。实时文字结尾/);
+  assert.deepEqual(e.errors, []);
   await e.close();
 });
 
@@ -243,11 +334,26 @@ await test("表格页：列表和表格内容都向 App 要（App 转给服务�
     views: [{ id: "v1", name: "全部", filters: [], sorts: [], hidden: [] }],
   };
   const asked = [];
+  let sug = [
+    { id: "s1", action: "add", rowId: null, rowTitle: "", missing: false, fields: [{ id: "c1", name: "名称", old: "", value: "丙公司" }, { id: "c2", name: "金额", old: "", value: "320" }], reason: "用户说新签了丙公司", source: "周会", ts: Date.now() - 60_000 },
+    { id: "s2", action: "update", rowId: "r1", rowTitle: "甲公司", missing: false, fields: [{ id: "c2", name: "金额", old: "100", value: "180" }], reason: "合同金额改了", source: "周会", ts: Date.now() - 60_000 },
+  ];
+  let logs = [
+    { n: 3, rowId: "r1", ts: Date.now() - 3_600_000, action: "update", actor: "assistant", title: "甲公司", fields: [{ id: "c2", name: "金额", old: "80", value: "100" }], undone: false, restorable: true },
+    { n: 2, rowId: "r9", ts: Date.now() - 7_200_000, action: "delete", actor: "user", title: "丁公司", fields: [{ id: "c1", name: "名称", old: "丁公司", value: "" }, { id: "c2", name: "金额", old: "40", value: "" }], undone: false, restorable: true },
+    { n: 1, rowId: "r1", ts: Date.now() - 86_400_000, action: "add", actor: "import", title: "甲公司", fields: [{ id: "c1", name: "名称", old: "", value: "甲公司" }], undone: false, restorable: true },
+  ];
+  const shot = async (page, name) => { if (process.env.EMBED_SHOTS) await page.screenshot({ path: `${process.env.EMBED_SHOTS}/${name}.png` }); };
   const e = await openEmbed(browser, server.origin, "tables", {
     viewport: { width: 1024, height: 768 },
     api: (method, path, body) => {
       asked.push(`${method} ${path.split("?")[0]}`);
-      if (method === "GET" && path === "/tables") return { body: { tables: [table], trash: [], seq: 1 } };
+      if (method === "GET" && path === "/tables") return { body: { tables: [table], trash: [], seq: 1, suggestions: sug.length ? { t1: sug.length } : {} } };
+      if (method === "GET" && path === "/tables/t1/suggestions") return { body: { suggestions: sug } };
+      if (method === "POST" && path === "/tables/t1/suggestions/s1/accept") { sug = sug.filter((x) => x.id !== "s1"); return { body: { row: {} } }; }
+      if (method === "POST" && path === "/tables/t1/suggestions/s2/reject") { sug = sug.filter((x) => x.id !== "s2"); return { body: { ok: true } }; }
+      if (method === "GET" && path.startsWith("/tables/t1/history")) return { body: { entries: logs, more: false } };
+      if (method === "POST" && path === "/tables/t1/history/3/restore") { logs = logs.map((l) => (l.n === 3 ? { ...l, undone: true, restorable: false } : l)); return { body: { ok: true, rowId: "r1" } }; }
       if (method === "GET" && path === "/tables/t1") return { body: table };
       if (method === "POST" && path === "/tables/t1/query") {
         const row = (id, c1, c2) => ({ id, rev: 1, seq: 1, created: 1, mtime: 1, values: { c1, c2 }, links: {} });
@@ -260,6 +366,25 @@ await test("表格页：列表和表格内容都向 App 要（App 转给服务�
   await e.call("go", "/tables/t1");
   await e.wait("api", (m) => m.path.startsWith("/tables/t1"));
   await e.page.waitForFunction(() => document.body.innerText.includes("甲公司") && document.body.innerText.includes("250"), null, { timeout: 10_000 });
+  // 助理的记录建议：显示在表格上方，接受 / 忽略后消失
+  await e.page.getByText("助理建议 2 条记录").waitFor();
+  assert.match(await e.page.locator(".dt-sug").innerText(), /丙公司[\s\S]*320[\s\S]*100[\s\S]*→[\s\S]*180/);
+  await shot(e.page, "suggestions");
+  await e.page.locator(".dt-sug-item").first().getByRole("button", { name: "接受" }).click();
+  await e.wait("api", (m) => m.path === "/tables/t1/suggestions/s1/accept");
+  await e.page.getByText("助理建议 1 条记录").waitFor();
+  await e.page.locator(".dt-sug-item").first().getByRole("button", { name: "忽略" }).click();
+  await e.page.locator(".dt-sug").waitFor({ state: "detached" });
+  // 修改记录：更多 → 修改记录；恢复一条
+  await e.page.getByRole("button", { name: "更多" }).click();
+  await e.page.getByText("修改记录", { exact: true }).click();
+  await e.page.locator(".dt-log-item").nth(2).waitFor();
+  assert.match(await e.page.locator(".dt-log-item").first().innerText(), /修改[\s\S]*甲公司[\s\S]*助理[\s\S]*80[\s\S]*→[\s\S]*100/);
+  assert.match(await e.page.locator(".dt-log-item").nth(1).innerText(), /删除[\s\S]*丁公司/);
+  await shot(e.page, "history");
+  await e.page.locator(".dt-log-item").first().getByRole("button", { name: "恢复" }).click();
+  await e.wait("api", (m) => m.path === "/tables/t1/history/3/restore");
+  await e.page.locator(".dt-log-item.undone").waitFor();
   assert.deepEqual(e.errors, []);
   await e.close();
 });

@@ -66,6 +66,7 @@
 "Apple 系统识别" = "Apple speech recognition";
 "Apple 系统识别免费且边说边出字；云端服务录完后上传，通常更准，尤其是中英混说和专业词汇。" = "Apple's built-in recognition is free and shows text as you speak; cloud services upload the recording when you finish and are usually more accurate, especially with mixed languages and technical terms.";
 "Apple 系统识别（免费）" = "Apple speech recognition (free)";
+"Ardelva App" = "the Ardelva app";
 "Ardelva 录音助手" = "Ardelva Recorder";
 "Base URL 无效：%@" = "Invalid base URL: %@";
 "Deutsch" = "German";
@@ -334,7 +335,6 @@
 "写入方式" = "How to write";
 "写入时会在后面注明日期和来源对话。" = "The date and source chat are noted after the text when it's written.";
 "写到%@" = "Write to %@";
-"写到第 %lld 行" = "Write at line %lld";
 "写到这里" = "Write here";
 "写成博客" = "Write a blog post";
 "写进这篇" = "Write into this note";
@@ -409,11 +409,13 @@
 "助理 · %@" = "Assistant · %@";
 "助理 · %lld 个在运行" = "Assistant · %lld running";
 "助理会看到这张表的列和数据，可以查询、统计、画图，改表之前会先问你。" = "The assistant sees this table's columns and data. It can query, total and chart it, and asks before changing the table.";
+"助理写到了第 %lld 行" = "The assistant wrote at line %lld";
 "助理判断中…" = "Assistant deciding…";
 "助理判断待办或日程" = "Assistant decides: task or event";
 "助理判断日期" = "Assistant will read the date";
 "助理判断日期…" = "Assistant reading the date…";
 "助理填写中…" = "Assistant is filling it in…";
+"助理替换了选中的 %lld 个字" = "The assistant replaced %lld selected characters";
 "助理看得到这篇笔记%@，可以回答问题%@。" = "The assistant can see this note%@ and can answer questions%@.";
 "助理看得到这篇笔记%@，可以回答问题、写到选中处或光标处、写进这篇或存成新笔记（写入前都会请你确认）。" = "The assistant can see this note%@. It can answer questions, write at the selection or cursor, write into this note or save a new note (it always asks you to confirm before writing).";
 "助理通过 fetch_webpage 读取网页。本机提取免费；遇到需要 JavaScript 的页面或反爬网站时，换用 Jina、Firecrawl 等服务效果更好。" = "The assistant reads web pages with fetch_webpage. On-device extraction is free; for pages that need JavaScript or block scrapers, services like Jina or Firecrawl work better.";
@@ -472,6 +474,9 @@
 "向量化服务地址无效" = "Invalid embedding service URL";
 "向量化返回为空" = "The embedding service returned nothing";
 "向量服务不可用，已退回关键词检索（%@）" = "The embedding service is unavailable; fell back to keyword search (%@)";
+"听写" = "Dictate";
+"听写被打断了" = "Dictation was interrupted";
+"听写要用云端的语音识别，连接云端后才能使用" = "Dictation uses speech recognition on the cloud server. Connect to the cloud to use it.";
 "启动失败" = "Failed to start";
 "启用" = "Enabled";
 "告诉模型你是做什么的、哪些邮件重要、哪些不用管，例如「我是做工业软件销售的；招聘和猎头邮件不用管；来自 @bigclient.com 的都算重要」。" = "Tell the model what you do, which emails matter and which to ignore, e.g. \"I sell industrial software; ignore recruiting and headhunter emails; everything from @bigclient.com is important\".";
@@ -512,7 +517,6 @@
 "在手机上录的是现场的声音。用手机开线上会议时，iOS 不允许别的 App 同时录会议声音，请用电脑上的网页录，或会后导入会议软件的转写。" = "Recording on the phone captures the sound in the room. iOS doesn't let other apps record an online meeting held on the phone — record from the web app on a computer, or import the meeting app's transcript afterwards.";
 "在手机上直接下载网页并去掉标签。不需要密钥，但读不了需要 JavaScript 渲染的页面。" = "Downloads the page on your phone and strips the markup. No key needed, but can't read pages that need JavaScript to render.";
 "在浏览器里完成 Google 授权后回到这里，账户会出现在上面（下拉刷新）。" = "Finish Google authorization in the browser and come back here. The account will appear above (pull to refresh).";
-"在网页里打开会议笔记" = "Open meeting notes on the web";
 "在这一列右边加一列" = "Add a column to the right of this one";
 "在这一行下面加一行" = "Add a row below this one";
 "在这里回答" = "Answer here";
@@ -574,6 +578,7 @@
 "对话交给服务器上的 Agent 处理：手机锁屏或切到其他 App 时任务也会继续运行，完成后推送通知。日历、提醒事项、定位、剪贴板等只有手机能做的操作，会在需要时交给手机执行（打开 App 时自动处理，需要确认的会弹出确认框）。密钥加密保存在服务器上，任何设备都读不回来。" = "Chats are handled by the agent on the server: tasks keep running when your phone is locked or you switch to another app, and you get a notification when they finish. Things only the phone can do, like calendar, reminders, location and clipboard, are handed to the phone when needed (handled automatically when you open the app; anything that needs confirmation shows a prompt). Keys are stored encrypted on the server and can't be read back by any device.";
 "对话列表" = "Chat list";
 "对话片段" = "Chat passages";
+"对话里的事实直接写进页面和表格" = "Write facts from conversations straight into pages and tables";
 "对话里的附件和生成的文件也会一起删除，无法恢复。" = "Attachments and generated files in this chat will be deleted too. This can't be undone.";
 "导入" = "Import";
 "导入了 %lld 篇笔记、%lld 个文件" = "Imported %lld notes and %lld files";
@@ -683,6 +688,10 @@
 "录音、导入转写后可以「整理笔记」" = "Record or import a transcript, then \"Tidy up notes\"";
 "录音中 · %@" = "Recording · %@";
 "录音保留" = "Keep recordings";
+"录音助手在录：我 + 对方" = "Ardelva Recorder is recording: Me + Others";
+"录音助手正在录另一场会议" = "Ardelva Recorder is recording another meeting";
+"录音助手没有登录" = "Ardelva Recorder isn't signed in";
+"录音助手登录的账号里找不到这场会议" = "This meeting isn't in the account Ardelva Recorder is signed in to";
 "录音启动失败" = "Couldn't start recording";
 "录音被打断了" = "Recording was interrupted";
 "录音被打断了 · %@" = "Recording interrupted · %@";
@@ -736,6 +745,7 @@
 "打开「%@」" = "Open “%@”";
 "打开上次的 PDF（%@，之后改过）" = "Open previous PDF (%@, changed since)";
 "打开今天的手帐" = "Open today's journal";
+"打开会议笔记" = "Open meeting notes";
 "打开后，正在查看的对话里助理的回复会边生成边读出来。声音在「外部服务 > 朗读」中选择；长按任意回复也可以选「朗读」。" = "When on, the assistant's replies in the chat you're viewing are read aloud as they're written. Choose the voice in Services > Read aloud; you can also long-press any reply and choose Read aloud.";
 "打开对话" = "Open chat";
 "打开所在笔记" = "Open note";
@@ -784,7 +794,6 @@
 "接收系统声音" = "Receiving system audio";
 "接着录" = "Resume";
 "接着录这场会议" = "Resume recording";
-"接着调整" = "Keep refining";
 "推送" = "Push";
 "描述：告诉模型这个工具做什么、何时使用" = "Description: tell the model what this tool does and when to use it";
 "提取" = "Extraction";
@@ -884,6 +893,7 @@
 "无法开始朗读：%@" = "Couldn't start reading aloud: %@";
 "无法打开 PDF：%@" = "Couldn't open PDF: %@";
 "无法打开登录页面" = "Couldn't open the sign-in page";
+"无法打开麦克风" = "Couldn't open the microphone";
 "无法打开麦克风：%@" = "Couldn't open the microphone: %@";
 "无法播放朗读音频" = "Couldn't play read-aloud audio";
 "无法播放朗读音频：%@" = "Couldn't play read-aloud audio: %@";
@@ -922,7 +932,6 @@
 "更新记忆" = "Update memory";
 "更早" = "Earlier";
 "替换原文" = "Replace original";
-"替换选中的 %lld 个字" = "Replace %lld selected characters";
 "最后修改 %@" = "Last modified %@";
 "最外层" = "Top level";
 "最近" = "Recent";
@@ -1037,6 +1046,7 @@
 "正在导入 %lld/%lld：%@" = "Importing %lld/%lld: %@";
 "正在导入「%@」…" = "Importing “%@”…";
 "正在建立索引 %lld/%lld" = "Indexing %1$lld/%2$lld";
+"正在录会议，先结束会议录音再听写" = "A meeting is being recorded. Stop the meeting recording before dictating.";
 "正在把「%@」加入知识库" = "Adding \"%@\" to the knowledge base";
 "正在整理历史对话（%lld 段）" = "Processing past chats (%lld segments)";
 "正在整理旧记忆…" = "Organizing old memories…";
@@ -1220,7 +1230,6 @@
 "确定" = "OK";
 "确定清空吗？此操作无法撤销。" = "Erase everything? This can't be undone.";
 "确认后保存" = "Saved after review";
-"确认后写进笔记，可以撤销" = "Written to the note after you confirm; you can undo it";
 "示例" = "Example";
 "私有化部署：用访问令牌登录" = "Self-hosted: sign in with an access token";
 "秒" = "Seconds";
@@ -1239,7 +1248,6 @@
 "笔记会和网页、其他设备同步。" = "Notes sync with the web and your other devices.";
 "笔记助理栏里 %lld 天没动过的对话会自动放到这里，内容都还在。点「恢复」回到对话列表，打开后再说话也会自动恢复。" = "Chats from a note's assistant panel that haven't been used for %lld days are moved here automatically. Nothing is lost: restore one to put it back in your chats, or just send a new message in it.";
 "笔记同步失败：%@" = "Notes sync failed: %@";
-"笔记在这期间变了，请回助理再写一次" = "The note changed in the meantime. Go back to the assistant and write it again.";
 "笔记设置" = "Notes settings";
 "笔记里" = "In notes";
 "笔记（上一个账号 %@）" = "Notes (previous account %@)";
@@ -1269,6 +1277,7 @@
 "纪要" = "Notes";
 "纯文本" = "Plain text";
 "结束" = "End";
+"结束听写" = "Stop dictation";
 "结果" = "Result";
 "继续录音" = "Resume recording";
 "缓存命中" = "Cache hits";
@@ -1289,6 +1298,7 @@
 "网页 HTML" = "Web page (HTML)";
 "网页提取" = "Web extraction";
 "网页搜索" = "Web search";
+"网页版" = "the web app";
 "网页预览" = "Web preview";
 "置顶" = "Pin";
 "翻译" = "Translate";
@@ -1487,6 +1497,8 @@
 "这个文件夹里已经有同名页面，会自动加上编号。" = "A page with this name already exists in this folder; a number will be added.";
 "这个页面开头还标着是模板，读到的可能是示例值。" = "The page is still marked as a template, so these may be example values.";
 "这些属性用了表单不支持的写法（嵌套、多行文本等），直接改 YAML。" = "These properties use syntax the form doesn't support (nesting, multi-line text, etc.). Edit the YAML directly.";
+"这台 Mac 上的%@正在录音" = "Already recording in %@ on this Mac";
+"这台 Mac 上的%@正在录音，再在这里录一份，转写稿里会出现重复的内容。" = "Already recording in %@ on this Mac. Recording here too will duplicate the transcript.";
 "这台服务器没有配置账号登录，请使用访问令牌。" = "This server doesn't have account sign-in set up. Please use an access token.";
 "这台设备上的云端对话缓存会删除，笔记和设置留在服务器上，重新登录就回来。" = "Cached cloud conversations on this device are removed. Notes and settings stay on the server and come back when you sign in again.";
 "这张表的对话" = "Chats about this table";
@@ -1499,6 +1511,7 @@
 "这篇笔记还没同步到这台设备，稍后再试" = "This note hasn't synced to this device yet. Try again in a moment.";
 "这篇还没有标题。用 # 开头的行写标题，就会出现在这里。" = "No headings yet. Start a line with # to add a heading and it will show up here.";
 "这篇里没有「%@」" = "\"%@\" isn't in this note";
+"这里就不再录一份了，免得转写稿重复。要改用录音助手录，先在那边停止，再从菜单栏开始。" = "Not recording a second copy here, so the transcript isn't duplicated. To use Ardelva Recorder instead, stop recording there first, then start from the menu bar.";
 "这里显示不了这种文件" = "This kind of file can't be shown here";
 "这里的内容会以明文同步到各设备，密钥请填在上面的 API Key 里" = "This is synced to your devices in plain text. Put keys in the API Key field above";
 "进行中" = "Running";
@@ -1592,7 +1605,6 @@
 "页脚文字" = "footer text";
 "页脚文字（页脚中间）" = "Footer text (center)";
 "页面" = "Page";
-"页面修改建议直接写入" = "Write page suggestions directly";
 "页面名字" = "Page name";
 "预览" = "Preview";
 "预览文件" = "Preview file";

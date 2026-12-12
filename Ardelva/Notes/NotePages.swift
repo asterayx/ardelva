@@ -419,17 +419,32 @@ enum NotePages {
 
 extension NotesStore {
     /// 页面查询用的索引：全部 Markdown 笔记的类型、属性、链接、日期、开头一段
+    /// 每篇按文件的修改时间、大小缓存：没改过的不再读文件、解析（打开笔记时算子页面要过一遍全部笔记）
     func pageIndex(_ s: NoteTemplates.Settings) -> [NotePages.Entry] {
-        items.filter(\.isMarkdown).map { it in pageEntry(it, read(it.path), s) }
+        let fm = FileManager.default
+        var seen = Set<String>()
+        let out = items.filter(\.isMarkdown).map { it -> NotePages.Entry in
+            seen.insert(it.path)
+            let attrs = try? fm.attributesOfItem(atPath: url(it.path).path)
+            let stamp = PageStamp(mtime: attrs?[.modificationDate] as? Date, size: (attrs?[.size] as? NSNumber)?.int64Value ?? -1, dailyFolder: s.dailyFolder)
+            if let hit = pageCache[it.path], hit.stamp == stamp { return hit.entry }
+            let e = pageEntry(it, read(it.path), s, created: attrs?[.creationDate] as? Date)
+            pageCache[it.path] = (stamp, e)
+            return e
+        }
+        if pageCache.count > seen.count { pageCache = pageCache.filter { seen.contains($0.key) } }
+        return out
     }
 
-    func pageEntry(_ it: Item, _ content: String, _ s: NoteTemplates.Settings) -> NotePages.Entry {
+    struct PageStamp: Equatable { var mtime: Date?; var size: Int64; var dailyFolder: String }
+
+    func pageEntry(_ it: Item, _ content: String, _ s: NoteTemplates.Settings, created knownCreated: Date? = nil) -> NotePages.Entry {
         let props = NotePages.props(content)
         let pd = ["date", "日期", "start"].compactMap { k -> String? in
             if case .s(let v)? = props[k], v.range(of: "^\\d{4}-\\d{2}-\\d{2}", options: .regularExpression) != nil { return String(v.prefix(10)) }
             return nil
         }.first
-        let created = (try? FileManager.default.attributesOfItem(atPath: url(it.path).path)[.creationDate] as? Date) ?? it.modified
+        let created = knownCreated ?? (try? FileManager.default.attributesOfItem(atPath: url(it.path).path)[.creationDate] as? Date) ?? it.modified
         let c = Calendar.current.dateComponents([.year, .month, .day], from: created)
         var type = ""
         if case .s(let t)? = props["type"] { type = NotePageType.canonicalType(t) }

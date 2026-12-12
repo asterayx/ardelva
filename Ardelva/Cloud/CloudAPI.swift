@@ -60,9 +60,9 @@ struct CloudAPI: Sendable {
         return u
     }
 
-    /// wss://<worker>/api/ws，带 Authorization 头
-    func webSocketRequest() throws -> URLRequest {
-        var s = base + "/api/ws"
+    /// wss://<worker>/api/ws（或别的 WebSocket 接口，例如 /speech/stream），带 Authorization 头
+    func webSocketRequest(_ path: String = "/ws") throws -> URLRequest {
+        var s = base + "/api" + path
         if s.hasPrefix("https://") { s = "wss://" + String(s.dropFirst(8)) }
         else if s.hasPrefix("http://") { s = "ws://" + String(s.dropFirst(7)) }
         guard let u = URL(string: s) else { throw CloudError.badURL(s) }

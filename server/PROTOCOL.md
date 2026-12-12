@@ -192,7 +192,8 @@ iOS 的做法：记住上次和服务端一致的配置，本机保存后与之�
 
 两者都返回 NDJSON 流（`application/x-ndjson`），每行一个事件：`{"delta":"…"}`（文字增量）、`{"progress":[已完成,总数]}`（只有 document），最后一行是 `{"done":true,"text":"完整结果"}` 或 `{"error":"说明"}`。客户端断开连接即取消。
 
-- `POST /api/speech/transcribe?serviceId=<可选>`：请求体是录音（`Content-Type` 如 `audio/m4a`、`audio/webm`，最大 25 MB），返回 `{ "text" }`。用指定的或当前选中的语音识别服务（OpenAI 兼容转写、Deepgram）；热词（自定义热词 + 记忆里的人名地名）由服务器加上。
+- `POST /api/speech/transcribe?serviceId=<可选>`：请求体是录音（`Content-Type` 如 `audio/m4a`、`audio/webm`，最大 25 MB），返回 `{ "text" }`。用指定的或当前选中的语音识别服务（OpenAI 兼容转写、Deepgram）；热词（自定义热词 + 记忆里的人名地名）由服务器加上，识别结果按确认过的语音识别纠错替换（和会议转写一样）。
+- `GET /api/speech/stream?serviceId=<可选>`（WebSocket，网页听写用）：实时识别。浏览器发二进制帧（16 kHz 单声道 PCM16，小端）和 `{"type":"end"}`（说完了）；服务器回 `{"type":"ready"}`、`{"type":"delta","text"}`（追加的文字，不回改；同样按识别纠错替换）、`{"type":"done","text"}`、`{"type":"error","message"}`，或者 `{"type":"unavailable","reason"}`（这个识别服务没有实时接口，客户端改用上面的整段识别）。服务器把声音转发给 OpenAI 兼容转写服务的 `{Base URL}/realtime`（vLLM 的实时接口，比如 `vllm serve` 部署的 Qwen3-ASR），只认 vLLM 的协议；连不上、协议不对、模型不支持都算 unavailable，记 10 分钟。令牌可以放在查询参数 `token` 里（同 `/api/ws`）。
 - `POST /api/tts`：`{ "text", "serviceId"? }`（最多 4000 字），返回音频（`audio/mpeg`）。用指定的或当前选中的朗读服务（OpenAI 兼容）。
 
 Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（服务器返回 409）。语音和朗读服务自己没填 Key 时，借用同一主机上的模型服务商的 Key。没有配置对应服务时返回 409，`{ "error" }` 是给用户看的说明。
@@ -292,9 +293,9 @@ Apple 语音识别、Apple 系统朗读是设备能力，仍在设备上做（�
 
 页面查询块：笔记里的 ` ```pages ` 代码块列出符合条件的页面，每行一个条件（中英文键都可以）：`type|类型`（多个是「或」）、`folder|文件夹`、`tag|标签`、`links|链接到`（`this` = 这篇）、`where|条件`（`属性 = 值`，运算 `= != > < >= <= 包含`，可多行）、`from|从` / `to|到`（日期，值可以写 `this.属性`）、`days|最近`、`sort|排序`（`date` / `updated` / `created` / `title` / 属性名，`asc` / `desc`）、`limit|数量`（默认 50）、`view|显示`（`list|cards|timeline|table`）、`fields|列`（表格的列）。页面的日期是属性 `date` / `日期` / `start`，没有就用创建日期；模板文件夹不参与查询，也不列出查询块所在的这篇。`GET /api/notes/pages` → `{today, exclude, pages: PageEntry[]}`（id、path、title、type、props、tags、links、date、mtime、created、excerpt），网页拉一次在本地算（`src/notes/pages.ts` 的 `parsePageQuery` / `runPageQuery`，服务器给助理用同一套）；助理工具 `note_pages` 按同样的写法查询。
 
-助理的待办工具：`note_tasks`（按 已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期 分组列出，或传 `query` 按上面的查询语法查）直接执行；`note_task_update`（勾选或改日期，行号从 1 开始）需要用户确认。
+助理的待办工具：`note_tasks`（按 已过期 / 今天 / 明天 / 7 天内 / 以后 / 无日期 分组列出，或传 `query` 按上面的查询语法查）直接执行；`note_task_update`（勾选或改日期，行号从 1 开始）也直接执行。
 
-Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 `search_memory` 的 documents 范围都包含笔记。助理的笔记工具：`note_search`、`note_list`、`note_read`（路径后加 `#标题` / `#^块ID` 只读那一节 / 那一段）、`note_create` 直接执行；`note_daily_append` 记到今天的日记（没有就按日记模板新建，已存在时需要确认）；`note_append`、`note_edit`、`note_move`、`note_delete` 改动已有笔记，需要用户确认。
+Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 `search_memory` 的 documents 范围都包含笔记。助理的笔记工具：`note_search`、`note_list`、`note_read`（路径后加 `#标题` / `#^块ID` 只读那一节 / 那一段）、`note_create` 直接执行；`note_daily_append` 记到今天的日记（没有就按日记模板新建）；`note_append`、`note_edit` 改已有笔记的内容，直接写入（笔记有历史版本，可以退回）；`note_move`、`note_delete` 需要用户确认。改笔记内容、写表格行的工具标了 `reversible`：这一轮读过网页等外部内容时也直接执行（有历史版本和修改记录兜底），其他有副作用的工具照旧先确认。
 
 ## 表格
 
@@ -309,7 +310,7 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 
 | 接口 | 说明 |
 |---|---|
-| `GET /api/tables` | `{ tables: TableMeta[], trash, seq }`。`TableMeta`：`{ id, name, description, columns, views, rev, seq, created, mtime, rows }`（`rows` 是行数）；`trash` 是回收站里的表（`mtime` 是删除时间，30 天后彻底删除） |
+| `GET /api/tables` | `{ tables: TableMeta[], trash, seq, suggestions }`（`suggestions`：`{ 表 id: 待确认的记录建议条数 }`）。`TableMeta`：`{ id, name, description, columns, views, rev, seq, created, mtime, rows }`（`rows` 是行数）；`trash` 是回收站里的表（`mtime` 是删除时间，30 天后彻底删除） |
 | `POST /api/tables` | `{ name, description?, columns?: Column[] }`（列不带 id）→ `TableMeta`。同名时自动加编号 |
 | `GET /api/tables/:id` | `TableMeta` |
 | `PATCH /api/tables/:id` | `{ name?, description?, views? }`（`views` 整份替换，没有 id 的视图新建）→ `TableMeta` |
@@ -325,6 +326,11 @@ Markdown 笔记进知识库（修改后约 30 秒建索引），记忆召回和 
 | `GET /api/tables/:id/rows/:row` | `RowOut` |
 | `PATCH /api/tables/:id/rows/:row` | `{ values: { 列: 值 } }` → `RowOut` |
 | `POST /api/tables/:id/rows/delete` | `{ ids }` → `{ deleted }`。关联到这些行的地方一起断开 |
+| `GET /api/tables/:id/history?row=&before=&limit=` | 行的修改记录，新的在前 → `{ entries: RowLogEntry[], more }`。`RowLogEntry`：`{ n, rowId, ts, action: add\|update\|delete, actor: user\|assistant\|suggestion\|import\|restore, title, fields: [{ id, name, old, value }]（显示用的文字）, undone, restorable, reason? }`。`row` 只看一行；`before` 是上一页最后一条的 `n`；`limit` 默认 50、最多 200。新增、修改、删除行都记（因为关联跟着变的对方那一行、导入整张新表不记），保留 90 天、最多 5 万条 |
+| `POST /api/tables/:id/history/:n/restore` | 把那一次改动撤回去：新增的删掉，修改的改回去，删除的放回来（行 id 不变，关联两边都恢复）→ `{ ok, rowId }`。恢复本身也记一条（`actor: restore`）。已经恢复过、行或列已经不在时返回 400 |
+| `GET /api/tables/:id/suggestions` | 助理从对话里提的记录建议（等用户确认）→ `{ suggestions: RowSuggestionView[] }`：`{ id, action: add\|update, rowId, rowTitle, missing（要改的行已经不在）, fields: [{ id, name, old, value }], reason, source（对话标题）, ts }`。`GET /api/tables` 的 `suggestions` 是各表的条数 |
+| `POST /api/tables/:id/suggestions/:sid/accept` | 接受：写进表格（修改记录里 `actor: suggestion`）→ `{ row }` |
+| `POST /api/tables/:id/suggestions/:sid/reject` | 忽略这条建议 |
 | `POST /api/tables/:id/rows/move` | `{ ids, before }`：拖动排序，放到 `before` 这一行前面（null 放最后） |
 | `GET /api/tables/:id/export?format=csv\|xlsx&view=` | 下载（按视图的筛选、排序和显示的列）。CSV 带 BOM |
 | `POST /api/tables/import?filename=&name=&sheet=&plan=` | 请求体是 CSV / TSV / .xlsx 文件，新建一张表导入 → `TableMeta`。不带 `plan` 时第一行是列名，类型按内容推断；带 `plan`（`ImportPlan` 的 JSON）时按方案导入 |

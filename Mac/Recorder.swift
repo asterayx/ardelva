@@ -2,6 +2,7 @@ import AVFoundation
 import AppKit
 import Foundation
 import os
+import UserNotifications
 
 // 录音：麦克风（「我」）和系统声音（「对方」）各一路，各自 30 秒一段上传。
 // 系统声音录不了（系统太旧、没给权限）时只录麦克风，这一路记成「现场」（不分说话人）。
@@ -67,6 +68,14 @@ final class Recorder {
     /// 「检测到会议」通知里点了开始：正在进行的日程优先，否则建一场临时会议
     func startDetected(appName: String?) async {
         guard !isRecording else { return }
+        // 这台 Mac 上已经在用 App 或网页录：不再录一份（转写稿会重复）
+        if let here = MeetingWatcher.recordingHere() {
+            let c = UNMutableNotificationContent()
+            c.title = String(localized: "这台 Mac 上的\(here)正在录音")
+            c.body = String(localized: "这里就不再录一份了，免得转写稿重复。要改用录音助手录，先在那边停止，再从菜单栏开始。")
+            try? await UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "meeting-busy", content: c, trigger: nil))
+            return
+        }
         await MeetingStore.shared.refresh()
         if let e = MeetingStore.shared.current { await start(event: e) } else { await start(title: Self.defaultTitle(appName)) }
     }
@@ -144,6 +153,7 @@ final class Recorder {
     }
 
     private func stopCapture() {
+        AppHandoff.stopped(meeting?.id)
         timer?.invalidate(); timer = nil
         if let o = sleepObserver { NSWorkspace.shared.notificationCenter.removeObserver(o) }
         sleepObserver = nil

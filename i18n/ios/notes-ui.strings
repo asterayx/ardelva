@@ -42,8 +42,8 @@
 "正在生成 PDF…" = "Creating PDF…";
 "导出完成前不能编辑这篇笔记" = "You can't edit this note until the export finishes";
 "找不到当时选中的位置了（那段文字可能被改过），请重新选中再点 ✨" = "Couldn't find the selected position anymore (the text may have changed). Select it again and tap ✨.";
-"替换选中的 %lld 个字" = "Replace %lld selected characters";
-"写到第 %lld 行" = "Write at line %lld";
+"助理替换了选中的 %lld 个字" = "The assistant replaced %lld selected characters";
+"助理写到了第 %lld 行" = "The assistant wrote at line %lld";
 "整理期间笔记又改过了，请重新生成" = "The note changed while it was being tidied up. Please generate again.";
 "录音" = "Record";
 "录音、导入转写后可以「整理笔记」" = "Record or import a transcript, then \"Tidy up notes\"";
@@ -62,7 +62,6 @@
 "导出 PDF" = "Export PDF";
 "分享文字" = "Share text";
 "分享文件" = "Share file";
-"笔记在这期间变了，请回助理再写一次" = "The note changed in the meantime. Go back to the assistant and write it again.";
 "其他笔记里指向它的 [[链接]] 会自动更新。" = "[[Links]] to it in other notes will be updated automatically.";
 "保存失败：%@" = "Couldn't save: %@";
 "导出 PDF 失败：%@" = "Couldn't export PDF: %@";
@@ -195,10 +194,8 @@
 "读不了附件：%@" = "Couldn't read attachment: %@";
 
 // NoteChangeSheet.swift
-"确认后写进笔记，可以撤销" = "Written to the note after you confirm; you can undo it";
 "效果" = "Preview";
 "源码" = "Source";
-"接着调整" = "Keep refining";
 "放弃" = "Discard";
 "接受" = "Accept";
 "⋯ %lld 段没变" = "⋯ %lld unchanged paragraphs";
@@ -335,3 +332,12 @@
 "正在导入「%@」…" = "Importing “%@”…";
 "导入了 %lld 篇笔记、%lld 个文件，跳过 %lld 个" = "Imported %lld notes and %lld files, skipped %lld";
 "导入了 %lld 篇笔记、%lld 个文件" = "Imported %lld notes and %lld files";
+"录音助手在录：我 + 对方" = "Ardelva Recorder is recording: Me + Others";
+
+/* 笔记听写（DictationMic.swift、WebNoteEditor.swift） */
+"听写" = "Dictate";
+"结束听写" = "Stop dictation";
+"无法打开麦克风" = "Couldn't open the microphone";
+"正在录会议，先结束会议录音再听写" = "A meeting is being recorded. Stop the meeting recording before dictating.";
+"听写被打断了" = "Dictation was interrupted";
+"听写要用云端的语音识别，连接云端后才能使用" = "Dictation uses speech recognition on the cloud server. Connect to the cloud to use it.";

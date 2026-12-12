@@ -1,0 +1,242 @@
+import AVFoundation
+
+// 笔记听写的麦克风：App 内置的编辑器网页拿不到麦克风（ardelva-embed:// 不算安全的地址），由这里录音，
+// 转成 16 kHz 单声道 PCM16 后（base64，约每 0.1 秒一块）交给网页。切句、灰字回显、识别、插入都在网页里（server/web/ui/notes/dictation.ts）。
+@MainActor
+final class DictationMic {
+    static let shared = DictationMic()
+
+    struct Failure: LocalizedError {
+        let message: String
+        var errorDescription: String? { message }
+    }
+
+    private var engine: AVAudioEngine?
+    private var observers: [NSObjectProtocol] = []
+    /// 被打断（来电等）或者出错停了：通知网页
+    private var onEnd: ((String?) -> Void)?
+    /// 每次 start / stop 加一：start 等权限、等录音会话时用户已经停了（或又开了一次），就不再接着开
+    private var generation = 0
+
+    var running: Bool { engine != nil }
+
+    /// onPcm 在主线程调用，参数是 base64 的 PCM16；onEnd：不是自己 stop 而停了（打断），参数是给用户看的原因
+    func start(onPcm: @escaping (String) -> Void, onEnd: @escaping (String?) -> Void) async throws {
+        stop()
+        let gen = generation
+        if MeetingRecorder.shared.state == .recording || MeetingRecorder.shared.state == .interrupted {
+            throw Failure(message: String(localized: "正在录会议，先结束会议录音再听写"))
+        }
+        guard await AVAudioApplication.requestRecordPermission() else {
+            throw Failure(message: String(localized: "没有麦克风权限：请在「设置 > Ardelva」里允许使用麦克风"))
+        }
+        guard gen == generation else { throw CancellationError() }
+        try await AudioSessionQueue.activate()
+        guard gen == generation else { AudioSessionQueue.deactivate(); throw CancellationError() }
+
+        // 建录音引擎、第一次取麦克风要加载音频组件，在主线程上会卡一两秒：放到录音会话的队列上做
+        let box: EngineBox
+        do {
+            box = try await AudioSessionQueue.perform { () throws -> EngineBox in
+                let engine = AVAudioEngine()
+                let input = engine.inputNode
+                let format = input.outputFormat(forBus: 0)
+                guard format.sampleRate > 0, format.channelCount > 0,
+                      let converter = PcmConverter(from: format) else { throw Failure(message: "") }
+                converter.tap(input, format: format) { data in
+                    let b64 = data.base64EncodedString()
+                    DispatchQueue.main.async { onPcm(b64) }
+                }
+                do {
+                    engine.prepare()
+                    try engine.start()
+                } catch {
+                    input.removeTap(onBus: 0)
+                    throw error
+                }
+                return EngineBox(engine: engine)
+            }
+        } catch {
+            AudioSessionQueue.deactivate()
+            throw Failure(message: String(localized: "无法打开麦克风"))
+        }
+        let engine = box.engine
+        guard gen == generation else {
+            AudioSessionQueue.later { engine.inputNode.removeTap(onBus: 0); engine.stop() }
+            AudioSessionQueue.deactivate()
+            throw CancellationError()
+        }
+        self.engine = engine
+        self.onEnd = onEnd
+        observers.append(NotificationCenter.default.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] n in
+            let type = (n.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
+            guard type == .began else { return }
+            Task { @MainActor in self?.end(String(localized: "听写被打断了")) }
+        })
+    }
+
+    func stop() {
+        generation += 1
+        guard let engine else { return }
+        AudioSessionQueue.later { engine.inputNode.removeTap(onBus: 0); engine.stop() }
+        self.engine = nil
+        onEnd = nil
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+        observers = []
+        // 会议录音在用就别关
+        if MeetingRecorder.shared.state == .idle || MeetingRecorder.shared.state == .helper {
+            AudioSessionQueue.deactivate()
+        }
+    }
+
+    private func end(_ reason: String?) {
+        let cb = onEnd
+        stop()
+        cb?(reason)
+    }
+}
+
+/// 听写的实时识别：内置网页（ardelva-embed://）连不了服务器，由这里转发 WebSocket /api/speech/stream。
+/// 只开、发、收、关；协议和切句、灰字都在网页里（server/web/embed/editor.tsx 的 nativeStream、ui/notes/dictation.ts）
+@MainActor
+final class SpeechSocketRelay {
+    /// id → 连接（一般同时只有一个）
+    private var tasks: [Int: URLSessionWebSocketTask] = [:]
+    /// 通知网页：(id, open / message / close, 文字)
+    var onEvent: ((Int, String, String?) -> Void)?
+
+    func open(_ id: Int) {
+        guard let api = CloudBridge.api, let req = try? api.webSocketRequest("/speech/stream") else {
+            onEvent?(id, "close", nil)
+            return
+        }
+        let task = URLSession.shared.webSocketTask(with: req)
+        tasks[id] = task
+        task.resume()
+        // 连上之前发的会排队，所以直接当作已连上；连不上时 receive 失败，网页收到 close 后改用整段识别
+        onEvent?(id, "open", nil)
+        receive(id, task)
+    }
+
+    private func receive(_ id: Int, _ task: URLSessionWebSocketTask) {
+        task.receive { [weak self] result in
+            Task { @MainActor in
+                guard let self, self.tasks[id] === task else { return }
+                switch result {
+                case .success(.string(let text)):
+                    #if DEBUG
+                    print("[Ardelva 实时识别] 收到 \(text.prefix(120))")
+                    #endif
+                    self.onEvent?(id, "message", text)
+                    self.receive(id, task)
+                case .success:
+                    self.receive(id, task)
+                case .failure(let error):
+                    #if DEBUG
+                    print("[Ardelva 实时识别] 连接断了：\(error.localizedDescription)")
+                    #endif
+                    self.tasks[id] = nil
+                    self.onEvent?(id, "close", nil)
+                }
+            }
+        }
+    }
+
+    func send(_ id: Int, text: String?, base64: String?) {
+        guard let task = tasks[id] else { return }
+        let message: URLSessionWebSocketTask.Message
+        if let base64, let d = Data(base64Encoded: base64) { message = .data(d) }
+        else if let text { message = .string(text) }
+        else { return }
+        task.send(message) { _ in }
+    }
+
+    func close(_ id: Int) {
+        tasks.removeValue(forKey: id)?.cancel(with: .normalClosure, reason: nil)
+    }
+
+    func closeAll() {
+        for t in tasks.values { t.cancel(with: .normalClosure, reason: nil) }
+        tasks = [:]
+    }
+}
+
+/// 打开、关闭录音会话（AVAudioSession）会卡住线程，系统提示不要在主线程上做：放到一个队列上按顺序执行。
+/// 听写和会议录音共用，先后顺序不会乱（例如刚关掉又马上打开）
+enum AudioSessionQueue {
+    private static let queue = DispatchQueue(label: "ardelva.audio-session", qos: .userInitiated)
+
+    static func activate() async throws {
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<Void, Error>) in
+            queue.async {
+                do {
+                    let s = AVAudioSession.sharedInstance()
+                    try s.setCategory(.playAndRecord, mode: .default, options: [.mixWithOthers, .allowBluetooth, .defaultToSpeaker])
+                    try s.setActive(true)
+                    c.resume()
+                } catch {
+                    c.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    /// 在这个队列上做一件事，等它做完
+    static func perform<T>(_ work: @escaping () throws -> T) async throws -> T {
+        try await withCheckedThrowingContinuation { (c: CheckedContinuation<T, Error>) in
+            queue.async {
+                do { c.resume(returning: try work()) } catch { c.resume(throwing: error) }
+            }
+        }
+    }
+
+    /// 在这个队列上做一件事，不等
+    static func later(_ work: @escaping () -> Void) {
+        queue.async(execute: work)
+    }
+
+    static func deactivate() {
+        queue.async {
+            try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        }
+    }
+}
+
+/// 录音引擎从录音会话的队列交回主线程
+private struct EngineBox: @unchecked Sendable { let engine: AVAudioEngine }
+
+/// 麦克风的格式 → 16 kHz 单声道 PCM16（在录音线程上调用）
+private final class PcmConverter: @unchecked Sendable {
+    private let converter: AVAudioConverter
+    private let out: AVAudioFormat
+
+    init?(from format: AVAudioFormat) {
+        guard let out = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16000, channels: 1, interleaved: true),
+              let c = AVAudioConverter(from: format, to: out) else { return nil }
+        converter = c
+        self.out = out
+    }
+
+    /// 在这里装 tap：回调在录音线程上，不能继承调用方（主线程）的隔离
+    func tap(_ input: AVAudioInputNode, format: AVAudioFormat, deliver: @escaping @Sendable (Data) -> Void) {
+        input.installTap(onBus: 0, bufferSize: 4096, format: format) { [self] buffer, _ in
+            guard let data = convert(buffer), !data.isEmpty else { return }
+            deliver(data)
+        }
+    }
+
+    func convert(_ buffer: AVAudioPCMBuffer) -> Data? {
+        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * out.sampleRate / buffer.format.sampleRate) + 32
+        guard let dst = AVAudioPCMBuffer(pcmFormat: out, frameCapacity: capacity) else { return nil }
+        var fed = false
+        var error: NSError?
+        let status = converter.convert(to: dst, error: &error) { _, outStatus in
+            if fed { outStatus.pointee = .noDataNow; return nil }
+            fed = true
+            outStatus.pointee = .haveData
+            return buffer
+        }
+        guard status != .error, let ch = dst.int16ChannelData, dst.frameLength > 0 else { return nil }
+        return Data(bytes: ch[0], count: Int(dst.frameLength) * MemoryLayout<Int16>.size)
+    }
+}

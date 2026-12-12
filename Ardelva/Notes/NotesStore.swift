@@ -98,11 +98,29 @@ final class NotesStore {
 
     /// 重新扫描文件夹
     func reload() {
-        items = scan().values.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        scanGeneration += 1
+        setItems(Self.scan(root))
+    }
+
+    /// 同上，在后台扫描（同步完以后用：笔记多时扫一遍要一会儿，不卡界面）。
+    /// 扫描期间主线程上又重新扫过（新建、改名了笔记）就不用这次的结果，免得盖掉更新的
+    func reloadInBackground() async {
+        scanGeneration += 1
+        let gen = scanGeneration, root = self.root
+        let found = await Task.detached(priority: .userInitiated) { Self.scan(root) }.value
+        guard gen == scanGeneration else { return }
+        setItems(found)
+    }
+    @ObservationIgnored private var scanGeneration = 0
+
+    private func setItems(_ found: [String: Item]) {
+        items = found.values.sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
+        childIndex = nil
         NotificationCenter.default.post(name: .localNotesChanged, object: nil)
     }
 
-    private func scan() -> [String: Item] {
+    nonisolated private static func scan(_ root: URL) -> [String: Item] {
+        let fm = FileManager.default
         var out: [String: Item] = [:]
         let keys: [URLResourceKey] = [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]
         guard let e = fm.enumerator(at: root, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return out }
@@ -126,17 +144,55 @@ final class NotesStore {
     /// 打开笔记后要跳到的「标题」或「^块ID」（按路径，打开时取走）
     @ObservationIgnored var pendingJump: [String: String] = [:]
 
+    /// 后台读完一批别名时加一（编辑器据此把新的笔记清单交给网页）
+    private(set) var aliasVersion = 0
+    @ObservationIgnored private var aliasWarming = false
+
     /// frontmatter 里的别名（按修改时间缓存，只读文件开头）
     func aliases(_ path: String) -> [String] {
-        guard let it = items.first(where: { $0.path == path }), it.isMarkdown else { return [] }
-        if let c = aliasCache[path], c.0 == it.modified { return c.1 }
-        var list: [String] = []
-        if let h = try? FileHandle(forReadingFrom: url(path)) {
-            defer { try? h.close() }
-            if let d = try? h.read(upToCount: 4096) { list = NotePaths.aliases(String(decoding: d, as: UTF8.self)) }
-        }
-        aliasCache[path] = (it.modified, list)
+        guard let it = items.first(where: { $0.path == path }) else { return [] }
+        return aliases(it)
+    }
+
+    func aliases(_ it: Item) -> [String] {
+        guard it.isMarkdown else { return [] }
+        if let c = cachedAliases(it) { return c }
+        let list = Self.readAliases(url(it.path))
+        aliasCache[it.path] = (it.modified, list)
         return list
+    }
+
+    /// 只看缓存，不读文件（每次打开笔记都要给网页全部笔记的清单，不能在主线程上挨个读文件）；
+    /// 缓存里没有的在后台读（warmAliases），读完 aliasVersion 加一
+    func cachedAliases(_ it: Item) -> [String]? {
+        guard it.isMarkdown else { return [] }
+        if let c = aliasCache[it.path], c.0 == it.modified { return c.1 }
+        warmAliases()
+        return nil
+    }
+
+    private func warmAliases() {
+        guard !aliasWarming else { return }
+        let todo = items.filter { $0.isMarkdown && aliasCache[$0.path]?.0 != $0.modified }.map { ($0.path, $0.modified) }
+        guard !todo.isEmpty else { return }
+        aliasWarming = true
+        let root = self.root
+        Task.detached(priority: .utility) {
+            let read = todo.map { ($0.0, $0.1, NotesStore.readAliases(root.appendingPathComponent($0.0))) }
+            await MainActor.run { [weak self] in
+                guard let self else { return }
+                for (path, modified, list) in read { self.aliasCache[path] = (modified, list) }
+                self.aliasWarming = false
+                if read.contains(where: { !$0.2.isEmpty }) { self.aliasVersion += 1 }
+            }
+        }
+    }
+
+    nonisolated private static func readAliases(_ url: URL) -> [String] {
+        guard let h = try? FileHandle(forReadingFrom: url) else { return [] }
+        defer { try? h.close() }
+        guard let d = try? h.read(upToCount: 4096) else { return [] }
+        return NotePaths.aliases(String(decoding: d, as: UTF8.self))
     }
 
     @ObservationIgnored private var iconCache: [String: (Date, String?)] = [:]
@@ -500,10 +556,19 @@ final class NotesStore {
         bump(path)
     }
 
+    /// 一个文件夹下的（文件夹在前，按名字排）。按上级文件夹分好组缓存起来，笔记列表变了才重算
     func children(of folder: String) -> [Item] {
-        items.filter { NotePaths.parent($0.path) == folder }
-            .sorted { a, b in a.isDir != b.isDir ? a.isDir : a.name.localizedStandardCompare(b.name) == .orderedAscending }
+        let all = items   // 读一下，界面才会在列表变了时刷新
+        if childIndex == nil {
+            childIndex = Dictionary(grouping: all) { NotePaths.parent($0.path) }.mapValues {
+                $0.sorted { a, b in a.isDir != b.isDir ? a.isDir : a.name.localizedStandardCompare(b.name) == .orderedAscending }
+            }
+        }
+        return childIndex?[folder] ?? []
     }
+    @ObservationIgnored private var childIndex: [String: [Item]]?
+    /// pageIndex 的缓存（NotePages.swift）
+    @ObservationIgnored var pageCache: [String: (stamp: PageStamp, entry: NotePages.Entry)] = [:]
 
     var folders: [String] { items.filter(\.isDir).map(\.path) }
 
@@ -803,7 +868,7 @@ final class NotesStore {
             failStreak = 0
             lastSync = Date()
         } while again
-        reload()
+        await reloadInBackground()
     }
 
     /// 一次同步的结果记到界面上：新的同步状态、改写了哪些文件、要提示用户的事

@@ -1,0 +1,301 @@
+// 实时语音识别（听写边说边出字）：浏览器 ⇄ 服务器 ⇄ 识别服务的 WebSocket 转发。
+//
+// 识别服务用 vLLM 的实时接口（`vllm serve` 部署的 Qwen3-ASR 等，WebSocket {Base URL}/realtime）：
+//   服务端先发 {"type":"session.created","id":…}；
+//   客户端发 session.update（model、language、prompt）→ input_audio_buffer.commit（开始）→ 一路 input_audio_buffer.append
+//   （base64 的 16 kHz 单声道 PCM16）→ 说完发 input_audio_buffer.commit {"final":true}；
+//   服务端回 transcription.delta（追加的文字，不回改）、transcription.done（全文）、error。
+//
+// 浏览器这一侧（GET /api/speech/stream，WebSocket）：
+//   浏览器 → 服务器：二进制帧 = 16 kHz 单声道 PCM16（小端），文字帧 {"type":"end"} = 说完了；
+//   服务器 → 浏览器：{"type":"ready"}、{"type":"delta","text"}、{"type":"done","text"}、{"type":"error","message"}，
+//   以及 {"type":"unavailable","reason"}：这个识别服务没有实时接口（只能整段识别），浏览器改用整段识别。
+//
+// 不是 vLLM 的实时接口（没有这个地址、OpenAI 的 Realtime 等别的协议、模型不支持）一律算 unavailable，
+// 结果在这个对象里记 10 分钟，免得每次听写都先试一次。
+
+import { applySpeechFixes, type SpeechFixRef } from "./meetings/transcript";
+
+export interface SocketLike {
+  send(data: string): void;
+  close(code?: number, reason?: string): void;
+  addEventListener(type: "message", fn: (e: { data: unknown }) => void): void;
+  addEventListener(type: "close" | "error", fn: () => void): void;
+}
+
+export interface StreamTarget {
+  /// 缓存「没有实时接口」用的键
+  key: string;
+  url: string;
+  headers: Headers;
+  model: string;
+  language: string | null;
+  prompt: string | null;
+  /// 确认过的识别纠错：识别出的文字里直接替换
+  fixes?: SpeechFixRef[];
+}
+
+export interface StreamDeps {
+  /// 准备连接参数（出错时抛出的消息作为 unavailable 的原因）
+  target(): Promise<StreamTarget>;
+  /// 连上游；连不上返回 null 和原因（HTTP 状态码等）
+  connect(t: StreamTarget): Promise<{ ws: SocketLike } | { error: string }>;
+  /// 计时器（测试里换掉）
+  setTimeout(fn: () => void, ms: number): unknown;
+  clearTimeout(h: unknown): void;
+}
+
+/// 等上游 session.created
+const HANDSHAKE_MS = 8000;
+/// 发完 session.update 后等一下，看模型名、语言有没有被拒绝（vLLM 接受时不回消息）
+const SETTLE_MS = 400;
+/// 说完后等 transcription.done
+const FINISH_MS = 30_000;
+/// 握手期间先存着的声音（16 kHz × 2 字节 × 30 秒）
+const MAX_PENDING_BYTES = 16000 * 2 * 30;
+/// 一次听写最长
+const MAX_SESSION_MS = 30 * 60_000;
+/// 「没有实时接口」记多久
+const UNAVAILABLE_TTL = 10 * 60_000;
+
+/// 识别服务 → 到什么时候之前不再试、上次为什么不行（之后的回答里带上原因，方便排查）
+const unavailableUntil = new Map<string, { until: number; reason: string }>();
+
+/// Qwen3-ASR 每段输出前面是「language Chinese<asr_text>」（没指定语言时；静音段是「language None<asr_text>」）。
+/// vLLM 的整段接口会去掉，实时接口原样发出来，这里去掉；标记可能被拆在两次 delta 里，可能是标记开头的尾巴先留着
+const TAG = /language [A-Za-z]+(?: [A-Za-z]+)?<asr_text>/g;
+const TAG_PREFIX = /^language(?: [A-Za-z]*(?: [A-Za-z]*)?(?:<[a-z_]*)?)?$/;
+function tagStart(tail: string): boolean {
+  if (tail.length > 40) return false;
+  if ("language".startsWith(tail)) return true;
+  if (!TAG_PREFIX.test(tail)) return false;
+  const lt = tail.indexOf("<");
+  return lt < 0 || "<asr_text>".startsWith(tail.slice(lt));
+}
+
+/// 按识别纠错替换。错误写法可能被拆在两次 delta 里：可能是某个错误写法开头的尾巴先留着，
+/// 发出去的是「留下的尾巴之前的全部文字替换后」比上次多出来的部分
+export class FixFilter {
+  private text = "";
+  private sent = 0;
+  private readonly longest: number;
+  constructor(private readonly fixes: SpeechFixRef[]) {
+    this.longest = Math.max(0, ...fixes.map((f) => f.wrong.length));
+  }
+  push(delta: string): string {
+    if (!this.fixes.length) return delta;
+    this.text += delta;
+    let keep = this.text.length;
+    for (let i = Math.max(0, this.text.length - this.longest + 1); i < this.text.length; i++) {
+      const tail = this.text.slice(i);
+      if (this.fixes.some((f) => f.wrong.length > tail.length && f.wrong.startsWith(tail))) { keep = i; break; }
+    }
+    return this.emit(this.text.slice(0, keep));
+  }
+  flush(): string { return this.fixes.length ? this.emit(this.text) : ""; }
+  private emit(upTo: string): string {
+    const out = applySpeechFixes(upTo, this.fixes);
+    if (out.length <= this.sent) return "";
+    const d = out.slice(this.sent);
+    this.sent = out.length;
+    return d;
+  }
+  fix(text: string): string { return this.fixes.length ? applySpeechFixes(text, this.fixes) : text; }
+}
+
+export class TagFilter {
+  private raw = "";
+  private sent = 0;
+  push(delta: string): string {
+    this.raw += delta;
+    const clean = this.raw.replace(TAG, "");
+    let keep = clean.length;
+    for (let i = Math.max(this.sent, clean.length - 40); i < clean.length; i++) {
+      if (clean[i] === "l" && tagStart(clean.slice(i))) { keep = i; break; }
+    }
+    const out = clean.slice(this.sent, keep);
+    this.sent = Math.max(this.sent, keep);
+    return out;
+  }
+  flush(): string {
+    const clean = this.raw.replace(TAG, "");
+    const out = clean.slice(this.sent);
+    this.sent = clean.length;
+    return out;
+  }
+  get text(): string { return this.raw.replace(TAG, ""); }
+}
+
+/// 测试用
+export function resetStreamCache() { unavailableUntil.clear(); }
+
+function base64(bytes: Uint8Array): string {
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+
+function bytesOf(data: unknown): Uint8Array | null {
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  return null;
+}
+
+/// 转发一次听写。client 是已经 accept 的浏览器连接
+export function relaySpeech(client: SocketLike, deps: StreamDeps, now = () => Date.now()): void {
+  type Phase = "connecting" | "settling" | "streaming" | "finishing" | "closed";
+  let phase: Phase = "connecting";
+  let upstream: SocketLike | null = null;
+  let pending: Uint8Array[] = [];
+  let pendingBytes = 0;
+  let ended = false;
+  const filter = new TagFilter();
+  let fixer = new FixFilter([]);
+  let timer: unknown = null;
+  let key = "";
+  const started = now();
+
+  const sendClient = (msg: Record<string, unknown>) => { try { client.send(JSON.stringify(msg)); } catch { /* 浏览器已经断开 */ } };
+  const sendUp = (msg: Record<string, unknown>) => { try { upstream?.send(JSON.stringify(msg)); } catch { /* 上游已经断开 */ } };
+  const arm = (ms: number, fn: () => void) => { if (timer != null) deps.clearTimeout(timer); timer = deps.setTimeout(fn, ms); };
+
+  const close = (msg: Record<string, unknown> | null) => {
+    if (phase === "closed") return;
+    phase = "closed";
+    if (timer != null) deps.clearTimeout(timer);
+    if (msg) sendClient(msg);
+    try { upstream?.close(1000); } catch { /* 忽略 */ }
+    try { client.close(1000); } catch { /* 忽略 */ }
+    pending = [];
+  };
+  const unavailable = (reason: string) => {
+    if (key) unavailableUntil.set(key, { until: now() + UNAVAILABLE_TTL, reason });
+    close({ type: "unavailable", reason });
+  };
+  const fail = (message: string) => close({ type: "error", message });
+  const done = () => {
+    const rest = fixer.push(filter.flush()) + fixer.flush();
+    if (rest) sendClient({ type: "delta", text: rest });
+    close({ type: "done", text: fixer.fix(filter.text).trim() });
+  };
+
+  const appendUp = (bytes: Uint8Array) => {
+    if (bytes.byteLength) sendUp({ type: "input_audio_buffer.append", audio: base64(bytes) });
+  };
+  const finishUp = () => {
+    phase = "finishing";
+    sendUp({ type: "input_audio_buffer.commit", final: true });
+    arm(FINISH_MS, done);
+  };
+
+  const onClientData = (data: unknown) => {
+    if (phase === "closed") return;
+    const bytes = bytesOf(data);
+    if (bytes) {
+      if (ended) return;
+      if (now() - started > MAX_SESSION_MS) { ended = true; if (phase === "streaming") finishUp(); return; }
+      if (phase === "streaming") appendUp(bytes);
+      else if (pendingBytes + bytes.byteLength <= MAX_PENDING_BYTES) {
+        // 先复制：底层缓冲区可能被复用
+        pending.push(bytes.slice());
+        pendingBytes += bytes.byteLength;
+      }
+      return;
+    }
+    let msg: any;
+    try { msg = JSON.parse(String(data)); } catch { return; }
+    if (msg?.type === "end" && !ended) {
+      ended = true;
+      if (phase === "streaming") finishUp();
+    }
+  };
+  // 二进制帧有时是 Blob（经过开发服务器的代理时）：要异步读，所以按顺序排队处理，免得 end 跑到声音前面
+  let queue: Promise<void> = Promise.resolve();
+  client.addEventListener("message", (e) => {
+    const data = e.data;
+    if (typeof Blob !== "undefined" && data instanceof Blob) {
+      queue = queue.then(async () => onClientData(await data.arrayBuffer())).catch(() => undefined);
+    } else {
+      queue = queue.then(() => onClientData(data));
+    }
+  });
+  client.addEventListener("close", () => close(null));
+  client.addEventListener("error", () => close(null));
+
+  void (async () => {
+    let t: StreamTarget;
+    try {
+      t = await deps.target();
+    } catch (e) {
+      close({ type: "unavailable", reason: e instanceof Error ? e.message : String(e) });
+      return;
+    }
+    key = t.key;
+    fixer = new FixFilter(t.fixes ?? []);
+    const cached = unavailableUntil.get(key);
+    if (cached && cached.until > now()) { close({ type: "unavailable", reason: `cached: ${cached.reason}` }); return; }
+    arm(HANDSHAKE_MS, () => unavailable("timeout"));
+    let r: Awaited<ReturnType<StreamDeps["connect"]>>;
+    try {
+      r = await deps.connect(t);
+    } catch (e) {
+      r = { error: e instanceof Error ? e.message : String(e) };
+    }
+    if ((phase as Phase) === "closed") { if ("ws" in r) try { r.ws.close(1000); } catch { /* 忽略 */ } return; }
+    if ("error" in r) { unavailable(r.error); return; }
+    upstream = r.ws;
+
+    const ready = () => {
+      if (phase !== "settling") return;
+      phase = "streaming";
+      if (timer != null) deps.clearTimeout(timer);
+      timer = null;
+      sendClient({ type: "ready" });
+      for (const p of pending) appendUp(p);
+      pending = [];
+      if (ended) finishUp();
+    };
+
+    upstream.addEventListener("message", (e) => {
+      if (phase === "closed") return;
+      let msg: any;
+      try { msg = JSON.parse(String(e.data)); } catch { return; }
+      const type = msg?.type;
+      if (phase === "connecting") {
+        // vLLM：{"type":"session.created","id":…}；OpenAI Realtime 也叫 session.created，但带 session 对象、协议不同
+        if (type !== "session.created" || msg.session !== undefined) { unavailable(String(type ?? "unknown")); return; }
+        phase = "settling";
+        sendUp({ type: "session.update", model: t.model, ...(t.language ? { language: t.language } : {}), ...(t.prompt ? { prompt: t.prompt } : {}) });
+        sendUp({ type: "input_audio_buffer.commit" });
+        arm(SETTLE_MS, ready);
+        return;
+      }
+      if (type === "error") {
+        const message = typeof msg.error === "string" ? msg.error : String(msg.error?.message ?? msg.message ?? "error");
+        // 还没开始：模型名不对、不支持实时识别等，当作没有实时接口
+        if (phase === "settling") unavailable(message);
+        else fail(message);
+        return;
+      }
+      if (type === "transcription.delta" && typeof msg.delta === "string" && msg.delta) {
+        ready();
+        const out = fixer.push(filter.push(msg.delta));
+        if (out) sendClient({ type: "delta", text: out });
+        return;
+      }
+      if (type === "transcription.done") {
+        ready();
+        done();
+      }
+    });
+    upstream.addEventListener("close", () => {
+      if (phase === "connecting" || phase === "settling") unavailable("closed");
+      else if (phase === "finishing") done();
+      else fail("closed");
+    });
+    upstream.addEventListener("error", () => {
+      if (phase === "connecting" || phase === "settling") unavailable("error");
+      else fail("error");
+    });
+  })();
+}
