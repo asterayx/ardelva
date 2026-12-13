@@ -1,0 +1,68 @@
+import { parser } from "@lezer/markdown";
+import type { ChatMessage } from "./protocol";
+import { splitFrontmatterBlock } from "./notes/properties";
+
+export type ShareMode = "live" | "fixed" | "publish";
+export type ShareKind = "note" | "chat";
+export interface ShareContent {
+  title: string;
+  blocks: { role: "note" | "user" | "assistant"; text: string }[];
+}
+export interface ShareMeta {
+  id: string; kind: ShareKind; source: string; mode: ShareMode; title: string;
+  inactive?: boolean; org: string | null; public: boolean; version: number; updated: number;
+}
+export interface ShareView extends Pick<ShareMeta, "mode" | "version" | "updated"> { content: ShareContent }
+export interface ShareOptions {
+  links: ShareMeta[];
+  orgs: { id: string; name: string }[];
+  publicAllowed: boolean;
+}
+
+// 在服务端剔除预览里看不到的目标地址、原始 HTML 和查询，避免只在 UI 隐藏它们。
+// 保留普通代码块的字面内容，链接只保留可见标签，图片仅显示占位符。
+export function shareText(text: string): string {
+  if (!/[\[`~<]/.test(text)) return text;
+  const out: string[] = [];
+  let pos = 0;
+  parser.parse(text).iterate({ enter(node) {
+    const { name, from, to } = node;
+    const replace = (value: string) => {
+      out.push(text.slice(pos, from), value);
+      pos = to;
+      return false;
+    };
+    if (name === "FencedCode") {
+      const info = node.node.getChild("CodeInfo");
+      if (info && /^(tasks?|calendar|pages?|dataview(?:js)?|query|chart|table)\b/i.test(text.slice(info.from, info.to).trim())) {
+        return replace("［动态内容已隐藏］");
+      }
+      return false;
+    }
+    if (name === "Image") return replace("［图片］");
+    if (name === "LinkReference" || name === "LinkLabel" || name === "HTMLTag" || name === "HTMLBlock" ||
+        name === "Comment" || name === "CommentBlock" || name === "LinkTitle") return replace("");
+    if (name === "URL" && node.node.parent?.name === "Link") return replace("");
+  } });
+  out.push(text.slice(pos));
+  return out.join("");
+}
+
+export function noteContent(title: string, body: string): ShareContent {
+  const end = splitFrontmatterBlock(body)?.end ?? 0;
+  return { title, blocks: [{ role: "note", text: shareText(body.slice(end)) }] };
+}
+
+export function chatContent(title: string, messages: ChatMessage[]): ShareContent {
+  const blocks: ShareContent["blocks"] = [];
+  for (const { role, isError, isNote, text } of messages) {
+    if ((role === "user" || role === "assistant") && !isError && !isNote && text.trim()) {
+      blocks.push({ role, text: shareText(text) });
+    }
+  }
+  return { title, blocks };
+}
+
+export function validMode(kind: ShareKind, mode: unknown): mode is ShareMode {
+  return mode === "fixed" || mode === "publish" || (mode === "live" && kind === "note");
+}

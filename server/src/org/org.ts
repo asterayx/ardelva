@@ -49,6 +49,8 @@ export class Org extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS group_members (group_id TEXT NOT NULL, user_id TEXT NOT NULL, PRIMARY KEY (group_id, user_id));
       CREATE TABLE IF NOT EXISTS invites (id TEXT PRIMARY KEY, email TEXT NOT NULL, role TEXT NOT NULL, invited_by TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL);
       CREATE TABLE IF NOT EXISTS invite_links (id TEXT PRIMARY KEY, token_hash TEXT NOT NULL UNIQUE, role TEXT NOT NULL, created_by TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, max_uses INTEGER NOT NULL, uses INTEGER NOT NULL DEFAULT 0);
+      CREATE TABLE IF NOT EXISTS shared_content (id TEXT PRIMARY KEY, owner TEXT NOT NULL, title TEXT NOT NULL, public INTEGER NOT NULL, created INTEGER NOT NULL);
+      CREATE INDEX IF NOT EXISTS shared_owner ON shared_content(owner);
       CREATE TABLE IF NOT EXISTS secrets (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS audit (seq INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, actor TEXT NOT NULL, action TEXT NOT NULL, target TEXT, detail TEXT);
       CREATE INDEX IF NOT EXISTS audit_at ON audit(at);
@@ -78,6 +80,7 @@ export class Org extends DurableObject<Env> {
       // 私有化部署的默认组织：默认只能用组织配置的服务（数据只发到组织指定的服务）
       membersOwnProviders: p.membersOwnProviders ?? (this.isDefault ? "off" : "on"),
       invite: p.invite ?? "members",
+      publicLinks: p.publicLinks ?? "off",
     };
   }
 
@@ -242,6 +245,35 @@ export class Org extends DurableObject<Env> {
 
   private async internal(path: string, b: any): Promise<Response> {
     switch (path) {
+      case "/internal/share": {
+        const { action, owner, id, viewer } = b;
+        const allowed = (value: boolean) => json({ allowed: value });
+        if (action === "revoke") {
+          if (this.sql.exec("DELETE FROM shared_content WHERE id=? AND owner=?", id, owner).rowsWritten) this.audit(owner, "share.revoke", id);
+          return allowed(true);
+        }
+        if (!this.member(owner)) return allowed(false);
+        const external = this.policies().publicLinks === "on";
+        if (action === "policy") return allowed(external);
+        if (action === "owned") {
+          const ids = this.sql.exec<{ id: string }>("SELECT id FROM shared_content WHERE owner=?", owner).toArray().map(r => r.id);
+          return json({ allowed: external, ids });
+        }
+        if (action === "create") {
+          if (b.public && !external) return allowed(false);
+          this.sql.exec("INSERT INTO shared_content VALUES (?, ?, ?, ?, ?)", id, owner, b.title, +b.public, Date.now());
+          this.audit(owner, "share.create", id, b.public ? "public" : "organization");
+          return allowed(true);
+        }
+        const row = this.sql.exec<{ public: number }>("SELECT public FROM shared_content WHERE id=? AND owner=?", id, owner).toArray()[0];
+        if (!row || (row.public && !external)) return allowed(false);
+        if (action === "published") {
+          this.sql.exec("UPDATE shared_content SET title=? WHERE id=?", b.title, id);
+          this.audit(owner, "share.publish", id);
+          return allowed(true);
+        }
+        return allowed(action === "check" && (!!row.public || (!!viewer && !!this.member(viewer))));
+      }
       case "/internal/init": {
         if (this.id) return fail("组织已存在", 409);
         if (!ORG_ID.test(String(b.orgId ?? ""))) return fail("组织 ID 无效");
@@ -427,6 +459,7 @@ export class Org extends DurableObject<Env> {
         this.ctx.storage.transactionSync(() => {
           this.sql.exec("UPDATE members SET status = 'removed' WHERE user_id = ?", uid);
           this.sql.exec("DELETE FROM group_members WHERE user_id = ?", uid);
+          this.sql.exec("DELETE FROM shared_content WHERE owner=?", uid);
           this.audit(actor, self ? "member.leave" : "member.remove", uid, target.email);
           this.queue.add({ kind: "member", userId: uid, role: null });
           this.notify([uid]);
@@ -626,6 +659,7 @@ export class Org extends DurableObject<Env> {
       const cur = this.policies();
       const next: OrgPolicies = {
         membersOwnProviders: b.membersOwnProviders === "off" || b.membersOwnProviders === "on" ? b.membersOwnProviders : cur.membersOwnProviders,
+        publicLinks: b.publicLinks === "on" || b.publicLinks === "off" ? b.publicLinks : cur.publicLinks,
         invite: b.invite === "admins" || b.invite === "members" ? b.invite : cur.invite,
       };
       this.ctx.storage.transactionSync(() => {
@@ -639,6 +673,14 @@ export class Org extends DurableObject<Env> {
       return json(this.info(me));
     }
 
+    if (seg[0] === "shares") {
+      needAdmin();
+      if (seg.length === 1 && m === "GET") return json(this.sql.exec("SELECT * FROM shared_content ORDER BY created DESC").toArray());
+      if (seg.length === 2 && m === "DELETE") {
+        if (this.sql.exec("DELETE FROM shared_content WHERE id=?", seg[1]).rowsWritten) this.audit(actor, "share.revoke", seg[1]);
+        return json({ ok: true });
+      }
+    }
     if (path === "/audit" && m === "GET") {
       needAdmin();
       const before = Number(url.searchParams.get("before")) || Number.MAX_SAFE_INTEGER;

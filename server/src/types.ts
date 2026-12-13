@@ -51,6 +51,8 @@ export interface Env {
   DEFAULT_ORG_OWNER?: string;
   /// 可选：谁能建新组织：anyone / off。默认 anyone；设置了 DEFAULT_ORG 时默认 off
   ORG_CREATE?: string;
+  ALLOW_PUBLIC_LINKS?: string;
+  SELFHOSTED?: string;
   /// 可选：只允许这些域名的邮箱用 OIDC 登录（逗号分隔，例如 example.com,example.cn）
   ALLOWED_EMAIL_DOMAINS?: string;
   /// 可选：1 = IdP 没有给出 email_verified 时也认为邮箱可信（Azure AD 等不提供这个字段）。用于按邮箱邀请、ALLOWED_EMAIL_DOMAINS

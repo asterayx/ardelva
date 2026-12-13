@@ -1,3 +1,4 @@
+import { openShare } from "./shares";
 import { LegacyTokens } from "./legacyTokens";
 import type { Env } from "./types";
 import { configureNetGuard } from "./netguard";
@@ -20,6 +21,10 @@ export default {
     if (url.pathname === "/auth/google/callback") return googleCallback(env, url);
     if (url.pathname.startsWith("/auth/")) return handleAuth(req, env, url).catch((e) => authError((e as Error).message));
     if (!url.pathname.startsWith("/api/")) return new Response("Ardelva agent", { status: 404 });
+    if (url.pathname === "/api/link/read" && req.method === "POST") {
+      const body = await req.json<{ key?: string }>().catch(() => null);
+      return openShare(env, body?.key);
+    }
     if (url.pathname === "/api/preview" && req.method === "GET") return previewShell();
 
     // 待办的日历订阅地址：/api/cal/<用户的 Durable Object ID>/<令牌>.ics（日历 App 订阅时带不了登录信息，凭令牌）

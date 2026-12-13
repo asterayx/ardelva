@@ -1,3 +1,6 @@
+import type { ShareView } from "./shareContent";
+import { sha256 } from "./oidc";
+import { Shares, openShare, validShareKey } from "./shares";
 import { localClock } from "./localClock";
 import { lazyService, lazyToolService } from "./lazyService";
 import { DurableObject } from "cloudflare:workers";
@@ -58,6 +61,10 @@ const fail = (error: string, status = 400) => json({ error }, status);
 
 /// 每个用户一个 Durable Object：保存全部数据，运行 agent 任务，维护 WebSocket 连接
 export class UserAgent extends DurableObject<Env> {
+  private shareService?: Shares;
+  private get shares() {
+    return this.shareService ??= new Shares(this.ctx.storage.sql, this.env, this.userId, this.ctx.id.toString(), this.store, () => this.notes);
+  }
   private store: Store;
   private apiLog: ApiLog;
   private sessions: Sessions;
@@ -178,7 +185,12 @@ export class UserAgent extends DurableObject<Env> {
       blobPrefix: () => `u/${this.userId}/notes/`,
       changed: (seq) => this.emit({ type: "notes_changed", notesSeq: seq }, false),
       index: (id, path, text) => this.memory.indexNote(id, path, text),
-      unindex: (id) => this.memory.deleteNote(id),
+      unindex: (id) => {
+        this.memory.deleteNote(id);
+        for (const revoke of this.shares.removeLive(id)) {
+          this.ctx.waitUntil(revoke.catch(e => console.error("share index", e)));
+        }
+      },
       // 知识缓存：保存后马上核对引用的小节，变了的作废（不交给模型），2 分钟后重新提炼
       saved: (id, path, content) => { this.ctx.waitUntil(this.memory.sourceChanged(id, content, path).catch((e) => console.error("memory source", e))); },
       read: (id) => this.memory.noteRead(id),
@@ -869,6 +881,9 @@ export class UserAgent extends DurableObject<Env> {
       this.ctx.waitUntil(this.membership.refresh().catch(() => undefined));
     };
     switch (path) {
+      case "/internal/open-link":
+        if (!this.userId || typeof b.digest !== "string") return fail("分享链接不存在或已失效", 404);
+        return this.shares.open(b.digest, b.viewer);
       case "/internal/org-changed": {
         await this.membership.refresh(String(b.orgId ?? ""));
         return json({ ok: true });
@@ -993,6 +1008,29 @@ export class UserAgent extends DurableObject<Env> {
       }
     }
 
+    if (seg[0] === "links") {
+      if ((path === "/links/read" || path === "/links/continue") && m === "POST") {
+        const { key, version: expected } = await req.json<{ key?: string; version?: number }>();
+        const res = typeof key === "string" && key.startsWith(this.ctx.id.toString() + ".") && validShareKey(key)
+          ? await this.shares.open(await sha256(key.split(".")[1]), this.userId)
+          : await openShare(this.env, key, this.userId);
+        if (path === "/links/read" || !res.ok) return res;
+        const { content, version } = await res.json<ShareView>();
+        if (version !== expected) return fail("分享版本已变化，请刷新", 409);
+        if (!content.blocks.length || content.blocks.some(b => b.role === "note")) return fail("无效请求");
+        const id = crypto.randomUUID().toUpperCase();
+        const conversation = this.ctx.storage.transactionSync(() => {
+          const c = this.store.createConversation(id, content.title, null, true);
+          for (const b of content.blocks) {
+            if (b.role !== "note") this.store.upsertMessage(id, newMessage(b.role, { text: b.text }));
+          }
+          return c;
+        });
+        this.emit({ type: "conversation", conversation });
+        return json({ id, version });
+      }
+      return this.shares.route(req, seg, url.origin);
+    }
     if (seg[0] === "orgs") return this.orgsRoute(req, seg, url);
 
     if (path === "/config") {

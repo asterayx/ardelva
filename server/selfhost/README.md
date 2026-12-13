@@ -80,6 +80,12 @@ ALLOWED_EMAIL_DOMAINS=example.com   # 可选：只允许公司邮箱登录（OID
 
 依据是下面在 4 核 16 GB 的机器上做的初步压测。注意 Worker 本身（所有用户的对话、记忆、组织）跑在一个 workerd 进程里，主要用一个 CPU 核；更多的核给沙盒容器、Caddy 和系统用。
 
+### 链接分享
+
+私有化部署默认只允许组织成员之间分享。公开分享需要在 `ardelva.env` 设置 `ALLOW_PUBLIC_LINKS=1` 并重启服务，再到网页「组织 → 设置」打开「允许公开分享」。作者加入多个组织时，所有组织都要开启。没有组织的个人账号只能在部署允许公开分享时创建公开链接。设置 `PUBLIC_URL` 为收件人可访问的 HTTPS 地址。
+
+关闭策略会暂停现有公开链接。若需永久停止某条分享，请在「我的分享」或组织的「链接分享」页撤销。更新方式与可见内容见[使用说明](../../README.md#链接分享)。
+
 ### 初步压测（200 人）
 
 `test/loadtest-org.mjs`：用和客户机器相同的启动方式（`selfhost/server.mjs`）跑 200 个用户的默认组织，模拟模型按真实速度流式输出（每个回复约 2 秒），不含沙盒。在本机运行：`npm run build && SANDBOX=off node selfhost/prepare.mjs && npm run loadtest:org`，不需要 Cloudflare 账号。

@@ -746,6 +746,7 @@
 "成功：" = "Success:";
 "成功：%lld KB 音频，用时 %lld 毫秒，正在播放" = "Success: %1$lld KB of audio in %2$lld ms, now playing";
 "我" = "Me";
+"我的分享" = "My shared links";
 "手动修改" = "Edited manually";
 "手动删除" = "Deleted manually";
 "手动添加" = "Added manually";
@@ -1412,6 +1413,7 @@
 "语音输入" = "Voice input";
 "说吧，说完停一下就会发送" = "Go ahead. Pause when you're done and it'll be sent";
 "请保留原意，把下面这段话改得更简洁自然。" = "Make the following text concise and natural while preserving its meaning.";
+"请先同步笔记再分享" = "Sync the note before sharing it.";
 "请先在 设置 > 模型服务 中添加服务商。" = "Add a model provider first in Settings > Model providers.";
 "请先开启云端模式" = "Turn on cloud mode first";
 "请先打开 Ardelva App 登录服务器。" = "Open the Ardelva app and sign in to your server first.";
@@ -1581,6 +1583,7 @@
 "重要" = "Important";
 "重试" = "Retry";
 "钉钉" = "DingTalk";
+"链接分享" = "Share a link";
 "链接颜色" = "Links";
 "错误" = "Error";
 "错误 %@；%@" = "Error %1$@; %2$@";

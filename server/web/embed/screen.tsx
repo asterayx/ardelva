@@ -1,3 +1,4 @@
+import { SharePanel } from "../ui/LinkSharing";
 // iPhone / iPad / Mac App 里整屏用网页的页面：记忆、定时任务、运行统计、技能、品牌设置、待办。
 // 就是网页端的同一个页面（web/ui/*.tsx），原生只留导航栏。待办离线可用（App 用设备上的笔记库回答，见 TodoScreen）；其余的数据都在服务器上：
 // /api/… 的请求交给 App（apiBridge.ts），App 带上登录信息转给服务器（Ardelva/Cloud/CloudBridge.swift）；
@@ -7,7 +8,7 @@ import "../styles.css";
 import "./embed.css";
 import type { ReactNode } from "react";
 import { createRoot } from "react-dom/client";
-import { Router } from "wouter";
+import { Router, useSearch } from "wouter";
 import { memoryLocation } from "wouter/memory-location";
 import { MemoryPage } from "../ui/Memory";
 import { TasksPage } from "../ui/Tasks";
@@ -39,6 +40,16 @@ function TodoScreen() {
   );
 }
 
+function LinkScreen() {
+  const q = new URLSearchParams(useSearch());
+  const kind = q.get("kind");
+  const source = q.get("source");
+  return <div className="page"><div className="page-inner">
+    <SharePanel key={kind + "/" + source} nativeCopy={nativeClipboard.copy}
+      target={source && (kind === "note" || kind === "chat") ? { kind, source } : undefined} />
+  </div></div>;
+}
+
 export const SCREENS: Record<string, () => ReactNode> = {
   "/memory": () => <MemoryPage menu={null} />,
   "/tasks": () => <TasksPage menu={null} />,
@@ -47,6 +58,7 @@ export const SCREENS: Record<string, () => ReactNode> = {
   // 设置里的一节（网页设置页的同一个组件）
   "/plan/todo": () => <TodoScreen />,
   // 翻译：听写用 App 的录音、转发实时识别，剪贴板由 App 读写；译文由 App 流式转发
+  "/links": () => <LinkScreen />,
   "/translate": () => <TranslatePage menu={null} app={{ dictation: nativeDictation, ...nativeClipboard }} />,
   "/settings/brand": () => <div className="page"><div className="page-inner"><BrandSection /></div></div>,
 };

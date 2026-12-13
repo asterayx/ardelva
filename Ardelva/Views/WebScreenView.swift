@@ -233,3 +233,52 @@ struct MemoryView: View {
             }
     }
 }
+
+/// 只把已同步的云端标识交给分享页，笔记路径和未同步的草稿留在设备上。
+struct ShareNoteSheet: View {
+    let path: String
+    let savedText: String
+    @State private var source: String?
+    @Environment(NotesStore.self) private var notes
+    @State private var ready = false
+
+    var body: some View {
+        Group {
+            if ready {
+                ShareLinksSheet(kind: "note", source: source)
+            } else {
+                ProgressView().task {
+                    await notes.sync()
+                    while notes.isSyncing {
+                        do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                    }
+                    source = notes.shareSource(for: path, savedText: savedText)
+                    ready = true
+                }
+            }
+        }
+    }
+}
+
+struct ShareLinksSheet: View {
+    let kind: String
+    let source: String?
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if let source, let id = UUID(uuidString: source) {
+                    WebScreenView(path: "/links?kind=\(kind)&source=\(id.uuidString)")
+                } else {
+                    Text("请先同步笔记再分享").padding()
+                }
+            }
+            .navigationTitle("链接分享")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
+        }
+    }
+}

@@ -1,0 +1,91 @@
+// 三种分享方式和独立阅读页。测试只使用本地账号。
+import assert from "node:assert/strict";
+import { firefox, webkit } from "playwright";
+import { launchBrowser, startDevServer } from "./embed/host.mjs";
+
+const dev = await startDevServer(18834);
+let browser;
+try {
+  const { note } = await dev.api("PUT", "/notes/file", {
+    path: "周末的城市漫步.md", baseRev: 0,
+    content: "---\nprivate: 保密\n---\n## 沿河去书店\n\n周六早上九点，在老桥南边的咖啡馆碰面。\n\n- 沿河走到旧码头\n- 去书店挑一本想读的书\n\n> 傍晚一起坐轮渡回来。\n\n![照片](https://invalid.example/private.png)",
+  });
+  const chat = await dev.api("POST", "/conversations", { title: "准备清单" });
+  await dev.api("POST", "/conversations/" + chat.id + "/send", { message: { text: "需要准备什么？" } });
+  for (const engine of (process.env.WEB_ENGINES ?? "chromium,firefox,webkit").split(",")) {
+    browser = engine === "chromium" ? await launchBrowser() : await ({ webkit, firefox })[engine].launch();
+    const ctx = await browser.newContext({ locale: "zh-CN", viewport: { width: 390, height: 844 } });
+    const page = await ctx.newPage();
+    const anon = await browser.newPage({ locale: "zh-CN", viewport: { width: 320, height: 640 } });
+    const errors = [];
+    for (const p of [page, anon]) {
+      p.setDefaultTimeout(15000);
+      p.on("pageerror", e => errors.push([new URL(p.url()).pathname, e.message, e.stack?.split("\n").slice(0, 3)]));
+      // 作者自己的编辑器会预加载原图。分享预览和读者页面均不得加载。
+      await p.route("https://invalid.example/**", async route => {
+        if (p === anon || await p.locator(".link-preview").count()) errors.push("外部请求");
+        await route.fulfill({ status: 204 });
+      });
+    }
+    const button = (name, p = page) => p.getByRole("button", { name, exact: true });
+    const click = name => button(name).click();
+    const fits = async (p, selector) => assert.ok(await p.locator(selector).evaluate(el => el.scrollWidth <= el.clientWidth + 1 && el.getBoundingClientRect().right <= innerWidth + 1));
+    await page.goto(dev.base + "/notes/" + note.id);
+    await page.getByPlaceholder("访问令牌").fill(dev.token);
+    await click("进入");
+    await page.locator(".notes-main .topbar .row-menu > button").click();
+    await click("链接分享");
+    const modes = page.locator(".link-modes button");
+    await modes.first().waitFor();
+    assert.equal(await modes.count(), 3);
+    assert.match(await page.locator('.link-modes [aria-pressed="true"]').innerText(), /可更新快照/);
+    await fits(page, ".modal");
+    await click("预览分享内容");
+    await page.locator(".link-preview article").getByText("沿河去书店", { exact: true }).waitFor();
+    await click("创建链接");
+    const url = await page.getByLabel("分享地址").inputValue();
+    await anon.goto(url);
+    await anon.locator(".link-document").waitFor();
+    assert.doesNotMatch(await anon.locator("body").innerText(), /保密|访问令牌/);
+    await fits(anon, ".link-reader");
+    await click("更新快照");
+    await click("发布新版本");
+    await page.getByText("已更新，原链接不变").waitFor();
+    await anon.reload();
+    await anon.getByText(/v2/).waitFor();
+    await page.setViewportSize({ width: 1200, height: 800 });
+    await page.waitForLoadState("networkidle");
+    await page.goto(dev.base + "/settings");
+    await click("我的分享");
+    await click("撤销链接");
+    await click("确认撤销");
+    await page.getByText("链接已撤销").waitFor();
+    await anon.reload();
+    await anon.getByText(/链接可能已撤销/).waitFor();
+    await page.waitForLoadState("networkidle");
+    await page.goto(dev.base + "/c/" + chat.id);
+    await button("更多", page.locator(".main .topbar")).click();
+    await click("链接分享");
+    await modes.first().waitFor();
+    assert.equal(await modes.count(), 2);
+    assert.match(await page.locator('.link-modes [aria-pressed="true"]').innerText(), /固定快照/);
+    await click("预览分享内容");
+    await click("创建链接");
+    const chatUrl = await page.getByLabel("分享地址").inputValue();
+    await page.waitForLoadState("networkidle");
+    await page.goto(chatUrl);
+    await click("复制到我的对话并继续");
+    await page.waitForURL("**/c/*");
+    assert.ok(!page.url().endsWith(chat.id));
+    await page.getByText("需要准备什么？").first().waitFor();
+    await page.waitForLoadState("networkidle");
+    await page.goto(dev.base + "/settings");
+    await click("我的分享");
+    await click("撤销链接");
+    await click("确认撤销");
+    await page.getByText("链接已撤销").waitFor();
+    assert.deepEqual(errors, []);
+    console.log("✓", engine, "手机分享与预览、匿名阅读、更新、撤销、桌面对话复制");
+    await browser.close();
+  }
+} finally { await browser?.close(); dev.stop(); }

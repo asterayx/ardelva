@@ -1,3 +1,4 @@
+import { SharedReader } from "./ui/LinkSharing";
 import { Component, Suspense, lazy, useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { Redirect, Route, Switch, useLocation } from "wouter";
 import { API, auth, unauthorized } from "./lib/api";
@@ -67,6 +68,15 @@ class PageBoundary extends Component<{ children: ReactNode; label: string }, { f
 
 type AuthState = "checking" | "in" | "out";
 
+const readingLink = location.pathname === "/l/";
+if (readingLink) {
+  try {
+    const pending = sessionStorage.getItem("link.return");
+    sessionStorage.removeItem("link.return");
+    if (!location.hash && pending) history.replaceState(null, "", "/l/" + pending);
+  } catch { /* 浏览器禁用了会话存储 */ }
+}
+
 export function App() {
   const signedInUser = useRef<string | null>(null);
   const [state, setState] = useState<AuthState>("checking");
@@ -79,6 +89,7 @@ export function App() {
     signedInUser.current = userId;
     auth.signedIn(userId);
     bindAccount(userId);
+    if (readingLink) { setState("in"); return; }
     restoreSidebar();
     restoreRecent();
     restorePins();
@@ -118,7 +129,7 @@ export function App() {
 
   // 登录后空闲时先把笔记页的代码下载好（省流量模式不下），点「笔记」时直接显示
   useEffect(() => {
-    if (state !== "in" || (navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return;
+    if (readingLink || state !== "in" || (navigator as { connection?: { saveData?: boolean } }).connection?.saveData) return;
     const connection = (navigator as Navigator & { connection?: { effectiveType?: string } }).connection;
     if (connection?.effectiveType?.includes("2g")) return;
     const run = () => { if (document.visibilityState === "visible") void loadNotes().catch(() => undefined); };
@@ -128,12 +139,13 @@ export function App() {
   }, [state]);
 
   useEffect(() => {
-    if (state !== "in") return;
+    if (readingLink || state !== "in") return;
     sync.start();
     return () => sync.stop();
   }, [state]);
 
   if (state === "checking") return <div className="login" />;
+  if (readingLink) return <SharedReader signedIn={state === "in"} login={<Login mode={mode} onDone={signedIn} />} />;
   if (state === "out") return <Login mode={mode} onDone={signedIn} />;
   // 导出 PDF：单独的 A4 排版页（不带侧栏），见 ui/PrintNote.tsx
   const print = /^\/print\/([0-9A-Fa-f-]{36})$/.exec(location.pathname);
@@ -186,7 +198,12 @@ function Login({ mode, onDone }: { mode: "oidc" | "token"; onDone: (userId: stri
         <h1>Ardelva</h1>
         {mode === "oidc" && !useToken ? <>
           <p>{t("登录后，对话、记忆和设置会在你的所有设备间同步")}</p>
-          <button className="btn primary" style={{ height: 40, width: "100%" }} onClick={() => auth.login(location.pathname)}>{t("登录 / 注册")}</button>
+          <button className="btn primary" style={{ height: 40, width: "100%" }} onClick={() => {
+            if (readingLink) {
+              try { sessionStorage.setItem("link.return", location.hash); } catch { /* 登录后可重新打开原链接 */ }
+            }
+            auth.login(location.pathname);
+          }}>{t("登录 / 注册")}</button>
           {error && <div role="alert" className="error-text">{error}</div>}
           <button className="btn ghost sm" style={{ marginTop: 6 }} onClick={() => setUseToken(true)}>{t("使用访问令牌")}</button>
         </> : <>

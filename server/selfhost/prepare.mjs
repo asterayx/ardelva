@@ -31,7 +31,7 @@ cfg.main = resolve(built, cfg.main);
 cfg.assets = { ...cfg.assets, directory: resolve(built, cfg.assets.directory) };
 // 运行时变量全部来自启动器指定的环境文件（见 selfhost/ardelva.env.example）；这里清空云端的默认值，
 // 避免私有化部署时不知不觉连到云端版的 Logto
-cfg.vars = {};
+cfg.vars = { SELFHOSTED: "1" };
 
 const sandboxOff = process.env.SANDBOX === "off";
 if (sandboxOff) {

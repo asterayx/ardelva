@@ -534,6 +534,21 @@ async function main() {
     await c2.wait((e) => e.type === "run" && e.convId === conv11 && e.run === null);
     log("taint guard ok");
 
+    // 从分享复制的文字每轮都属于外部输入，即使本轮没有读取网页。
+    const shareSource = { kind: "chat", source: conv2 };
+    const preview = (await api("POST", "/api/links/preview", shareSource)).data;
+    const shared = (await api("POST", "/api/links", { ...shareSource, revision: preview.revision, public: true, mode: "fixed" })).data;
+    const imported = (await api("POST", "/api/links/continue", { key: new URL(shared.url).hash.slice(1), version: 1 })).data.id;
+    await api("DELETE", "/api/links/" + shared.link.id);
+    await api("POST", "/api/conversations/" + imported + "/send", { message: userMsg("帮我在日历上加个会") });
+    const prompted = await c2.wait(e => e.type === "client_call" && e.convId === imported);
+    assert.equal(prompted.call.name, "calendar_create_event");
+    assert.equal(prompted.call.confirm, true);
+    assert.match(prompted.call.detail, /外部内容/);
+    await api("POST", "/api/conversations/" + imported + "/tool-results", { callId: prompted.call.callId, text: "拒绝", isError: true });
+    await c2.wait(e => e.type === "run" && e.convId === imported && e.run === null);
+    log("imported chat confirmation ok");
+
     // 12. 确认后执行服务端工具
     const conv12 = uuid();
     await api("POST", `/api/conversations/${conv12}/send`, { message: userMsg("发个请求吧") });

@@ -1,3 +1,4 @@
+import { links } from "./links";
 // English dictionary (web UI). One file per area so that areas can be translated independently.
 import { chat } from "./chat";
 import { editor } from "./editor";
@@ -8,4 +9,4 @@ import { settings } from "./settings";
 import { org } from "./org";
 import { tables } from "./tables";
 
-export const en: Record<string, string> = { ...settings, ...org, ...notes, ...editor, ...plan, ...chat, ...insights, ...tables };
+export const en: Record<string, string> = { ...links, ...settings, ...org, ...notes, ...editor, ...plan, ...chat, ...insights, ...tables };

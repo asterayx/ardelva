@@ -647,6 +647,7 @@ struct NoteDetailView: View {
     @State private var lastSaved = ""
     @State private var reloadToken = 0
     @State private var showHistory = false
+    @State private var showLinks = false
     @State private var photoItem: PhotosPickerItem?
     @State private var showPhotoPicker = false
     @State private var deleted = false
@@ -909,6 +910,11 @@ struct NoteDetailView: View {
                     if notes.cloudAPI != nil { PinButton(note: path) }
                     Button("复制全文", systemImage: "doc.on.clipboard") { save(); copyAll() }
                     if notes.cloudAPI != nil {
+                        Button("链接分享", systemImage: "square.and.arrow.up") {
+                            save()
+                            guard text == lastSaved else { return }
+                            showLinks = true
+                        }
                         Button("历史版本", systemImage: "clock.arrow.circlepath") { save(); showHistory = true }
                     }
                     if defaultTemplate != nil {
@@ -980,6 +986,9 @@ struct NoteDetailView: View {
                 save()
                 jump = NoteJump(target: .cursor(r.cursor), n: (jump?.n ?? 0) + 1)
             }
+        }
+        .sheet(isPresented: $showLinks) {
+            ShareNoteSheet(path: path, savedText: lastSaved)
         }
         .sheet(isPresented: $showHistory) {
             NoteHistorySheet(path: path) { content in
@@ -1112,6 +1121,7 @@ struct NoteDetailView: View {
             showChildren = false
             showProps = false
             showOutline = false
+            showLinks = false
             showHistory = false
             showIconPicker = false
             pickTemplate = false

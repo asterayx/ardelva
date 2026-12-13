@@ -19,7 +19,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS secrets (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS conversations (
         id TEXT PRIMARY KEY, title TEXT NOT NULL, created INTEGER NOT NULL, updated INTEGER NOT NULL,
-        summary TEXT, summary_upto INTEGER NOT NULL DEFAULT 0, subject TEXT, trashed INTEGER
+        summary TEXT, summary_upto INTEGER NOT NULL DEFAULT 0, subject TEXT, trashed INTEGER, imported INTEGER
       );
       CREATE TABLE IF NOT EXISTS messages (
         id TEXT PRIMARY KEY, conv_id TEXT NOT NULL, idx INTEGER NOT NULL, json TEXT NOT NULL
@@ -35,7 +35,7 @@ export class Store {
       CREATE TABLE IF NOT EXISTS tasks (id TEXT PRIMARY KEY, next_run INTEGER, json TEXT NOT NULL);
     `);
     addMissingColumns(this.sql, "devices", ["session_id TEXT"]);
-    addMissingColumns(this.sql, "conversations", ["subject TEXT", "trashed INTEGER"]);
+    addMissingColumns(this.sql, "conversations", ["subject TEXT", "trashed INTEGER", "imported INTEGER"]);
   }
 
   // MARK: 键值
@@ -142,26 +142,27 @@ export class Store {
   private convRow(r: any): Conversation {
     const c: Conversation = { id: r.id, title: r.title, createdAt: r.created, updatedAt: r.updated };
     if (r.subject) { try { c.subject = JSON.parse(r.subject); } catch { /* 坏数据忽略 */ } }
+    if (r.imported) c.imported = true;
     if (r.trashed != null) c.trashedAt = r.trashed;
     return c;
   }
   /// 对话列表：默认不含回收站里的；trashed = true 只列回收站里的
   conversations(opts: { trashed?: boolean } = {}): Conversation[] {
     const where = opts.trashed ? "WHERE trashed IS NOT NULL" : "WHERE trashed IS NULL";
-    return this.sql.exec<any>(`SELECT id, title, created, updated, subject, trashed FROM conversations ${where} ORDER BY updated DESC`).toArray().map((r) => this.convRow(r));
+    return this.sql.exec<any>(`SELECT id, title, created, updated, subject, trashed, imported FROM conversations ${where} ORDER BY updated DESC`).toArray().map((r) => this.convRow(r));
   }
   /// 单个对话（在不在回收站都能取到：链接、关联笔记等照常能打开）
   conversation(id: string): Conversation | null {
-    const rows = this.sql.exec<any>("SELECT id, title, created, updated, subject, trashed FROM conversations WHERE id = ?", id).toArray();
+    const rows = this.sql.exec<any>("SELECT id, title, created, updated, subject, trashed, imported FROM conversations WHERE id = ?", id).toArray();
     return rows.length ? this.convRow(rows[0]) : null;
   }
   /// 放进回收站（at）或拿出来（null）
   setConversationTrashed(id: string, at: number | null) {
     this.sql.exec("UPDATE conversations SET trashed = ? WHERE id = ?", at, id);
   }
-  createConversation(id: string, title = "新对话", subject?: ConversationSubject | null): Conversation {
+  createConversation(id: string, title = "新对话", subject?: ConversationSubject | null, imported = false): Conversation {
     const now = Date.now();
-    this.sql.exec("INSERT OR IGNORE INTO conversations (id, title, created, updated, subject) VALUES (?, ?, ?, ?, ?)", id, title, now, now, subject ? JSON.stringify(subject) : null);
+    this.sql.exec("INSERT OR IGNORE INTO conversations (id, title, created, updated, subject, imported) VALUES (?, ?, ?, ?, ?, ?)", id, title, now, now, subject ? JSON.stringify(subject) : null, +imported);
     return this.conversation(id)!;
   }
   /// 关联的笔记改名 / 移动后更新路径

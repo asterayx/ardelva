@@ -155,6 +155,7 @@ async function main() {
     assert.equal((await fetch(BASE + "/api/health", { headers: { "MF-Route-Override": "test" } })).status, 404);
     // 网页
     assert.match(await (await fetch(BASE + "/")).text(), /<div id="root">/);
+    assert.equal((await api("GET", "/api/links")).data.publicAllowed, false);
     log("auth + web + debug endpoints blocked ok");
 
     // 默认组织：第一个登录的人自动加入并成为所有者；设了 DEFAULT_ORG 时不能另建组织

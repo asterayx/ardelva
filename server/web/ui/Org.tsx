@@ -154,7 +154,7 @@ export function JoinPage({ code, menu }: { code: string; menu: ReactNode }) {
 
 // MARK: 组织管理页
 
-type Tab = "members" | "groups" | "invites" | "config" | "policies" | "usage" | "audit";
+type Tab = "members" | "groups" | "invites" | "config" | "policies" | "usage" | "shares" | "audit";
 
 export function OrgPage({ id, menu }: { id: string; menu: ReactNode }) {
   const configVersion = useStore(s => s.configVersion);
@@ -167,7 +167,7 @@ export function OrgPage({ id, menu }: { id: string; menu: ReactNode }) {
     ["members", t("成员")],
     ...(admin ? [["groups", t("组")]] as [Tab, string][] : []),
     ...(canInvite ? [["invites", t("邀请")]] as [Tab, string][] : []),
-    ...(admin ? [["config", t("模型和服务")], ["policies", t("设置")], ["usage", t("用量")], ["audit", t("审计日志")]] as [Tab, string][] : []),
+    ...(admin ? [["config", t("模型和服务")], ["policies", t("设置")], ["usage", t("用量")], ["shares", t("链接分享")], ["audit", t("审计日志")]] as [Tab, string][] : []),
   ];
   const tab = selection?.id === id && selection.role === info?.role && tabs.some(([key]) => key === selection.tab)
     ? selection.tab : "members";
@@ -189,6 +189,7 @@ export function OrgPage({ id, menu }: { id: string; menu: ReactNode }) {
           {tab === "config" && <ConfigTab info={info} />}
           {tab === "policies" && <PoliciesTab info={info} onChanged={setInfo} />}
           {tab === "usage" && <UsageTab info={info} />}
+          {tab === "shares" && admin && <OrgShares info={info} />}
           {tab === "audit" && <AuditTab info={info} />}
         </div>}
       </div></div>
@@ -437,6 +438,28 @@ function ConfigTab({ info }: { info: OrgInfo }) {
   );
 }
 
+function OrgShares({ info }: { info: OrgInfo }) {
+  const path = "/o/" + encodeURIComponent(info.id) + "/shares";
+  const { ask, node } = useConfirm();
+  const { error, act, busy } = useAct();
+  const { data, status, load } = useLoad(useCallback((signal: AbortSignal) =>
+    api<{ id: string; owner: string; title: string; created: number; public: number }[]>("GET", path, undefined, { signal }), [path]));
+  return <section className="section">
+    {node}{status}
+    {error && <p className="error-text">{error}</p>}
+    {!data?.length && data && <p className="hint">{t("还没有分享链接")}</p>}
+    {data?.map(x => <div className="link-row" key={x.id}>
+      <strong>{x.title}</strong>
+      <small>{x.owner} · {x.public ? t("任何持有链接的人") : t("仅组织成员")} · {formatTime(x.created)}</small>
+      <button className="btn sm danger" disabled={busy} onClick={async () => {
+        if (await ask(t("撤销链接"), { body: x.title, confirm: t("确认撤销"), danger: true })) {
+          await act(async () => { await api("DELETE", path + "/" + x.id); load(); });
+        }
+      }}>{t("撤销链接")}</button>
+    </div>)}
+  </section>;
+}
+
 function PoliciesTab({ info, onChanged }: { info: OrgInfo; onChanged: (i: OrgInfo) => void }) {
   const [renaming, setRenaming] = useState(false);
   const { error, act } = useAct();
@@ -461,6 +484,13 @@ function PoliciesTab({ info, onChanged }: { info: OrgInfo; onChanged: (i: OrgInf
             <div className="hint">{t("打开时，成员可以按邮箱邀请普通成员；邀请管理员、生成邀请链接始终只有管理员能做。")}</div>
           </div>
           <Toggle checked={info.policies.invite === "members"} onChange={(v) => set({ invite: v ? "members" : "admins" })} />
+        </div>
+        <div className="row" style={{ alignItems: "center" }}>
+          <div className="row-main">
+            <div className="row-title">{t("允许公开分享")}</div>
+            <div className="hint">{t("还需服务器和成员所属的所有组织允许。关闭后，已有的公开链接也会暂停访问。")}</div>
+          </div>
+          <Toggle label={t("允许公开分享")} checked={info.policies.publicLinks === "on"} onChange={v => set({ publicLinks: v ? "on" : "off" })} />
         </div>
       </div>
       {error && <p className="error-text">{error}</p>}
@@ -510,6 +540,7 @@ const ACTIONS: Record<string, string> = {
   "org.create": "建立组织", "org.rename": "组织改名", "member.join": "加入组织", "member.role": "修改角色", "member.remove": "移出成员", "member.leave": "退出组织",
   "group.create": "新建组", "group.rename": "组改名", "group.delete": "删除组", "group.members": "修改组成员",
   "invite.create": "邀请", "invite.revoke": "撤销邀请", "invite.decline": "拒绝邀请", "link.create": "生成邀请链接", "link.revoke": "作废邀请链接",
+  "share.create": "创建分享链接", "share.publish": "发布新版本", "share.revoke": "撤销链接",
   "config.change": "修改组织配置", "policy.change": "修改组织设置", "audit.export": "导出审计日志",
 };
 

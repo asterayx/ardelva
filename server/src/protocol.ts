@@ -246,6 +246,8 @@ export interface MessageContext {
 }
 
 export interface Conversation {
+  /// 来自分享链接的副本。每轮都把已有上下文视作外部输入。
+  imported?: boolean;
   id: string; title: string; createdAt: number; updatedAt: number; subject?: ConversationSubject | null;
   /// 放进回收站的时间（自动清理的笔记助理对话）；不在回收站时没有
   trashedAt?: number | null;

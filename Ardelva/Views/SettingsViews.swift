@@ -116,6 +116,11 @@ struct SettingsView: View {
                 // 账户类配置在网页上改（只维护一套界面）：免登录打开网页设置的那一节
                 WebSettingsRow(title: "邮件", systemImage: "envelope", section: "mail")
                 WebSettingsRow(title: "日历", systemImage: "calendar", section: "calendar")
+                if cloud.api != nil {
+                    NavigationLink { WebScreenView(path: "/links", title: String(localized: "我的分享")) } label: {
+                        Label("我的分享", systemImage: "link")
+                    }
+                }
                 NavigationLink { BrandSettingsView() } label: {
                     Label("品牌", systemImage: "paintpalette")
                 }

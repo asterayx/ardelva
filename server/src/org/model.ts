@@ -15,6 +15,7 @@ export function canInviteAs(actor: OrgRole, target: OrgRole, policy: OrgPolicies
 export interface OrgPolicies {
   /// 成员的私人对话能否用自己配置的模型服务商和外部服务。off：只能用组织配置的（数据只发到组织指定的服务）
   membersOwnProviders: "on" | "off";
+  publicLinks?: "on" | "off";
   /// 谁能邀请成员：members（所有成员，只能邀请普通成员）/ admins
   invite: "members" | "admins";
 }

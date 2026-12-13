@@ -1,3 +1,4 @@
+import { ShareDialog } from "./LinkSharing";
 import { accountKey } from "../lib/account";
 // 笔记页：实时预览编辑器 + 反向链接、大纲、助理侧栏。文件树在侧栏「知识库」下面（ui/notes/Tree.tsx）。
 // 没打开笔记时（/notes）是知识库首页：全文搜索、标签、空库说明；手机上文件树在侧栏抽屉里。
@@ -554,7 +555,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
               { label: t("笔记设置"), icon: Settings2, run: treeActions.settings },
             ]} />}
             <button className="icon-btn hide-mobile" title={t("命令（⌘P）")} aria-label={t("命令")} onClick={() => setPalette("command")}><CommandIcon size={15} /></button>
-            {note && <NoteMenu note={note} pdf={pdfJob} onExport={(force) => void runExport(note, force)}
+            {note && <NoteMenu key={note.id} note={note} save={() => editor.current?.saveNow() ?? Promise.resolve(true)} pdf={pdfJob} onExport={(force) => void runExport(note, force)}
               onRename={() => treeActions.rename(note)}
               onHistory={() => setHistory(note)}
               onCopyAll={() => void copyAll()}
@@ -636,15 +637,22 @@ function PdfBadge({ job }: { job: PdfExport }) {
   return null;
 }
 
-function NoteMenu({ note, pdf, onExport, onRename, onHistory, onCopyAll, onMove, onReset, onDelete }: { note: NoteMeta; pdf?: PdfExport; onExport: (force?: boolean) => void; onRename: () => void; onHistory: () => void; onCopyAll: () => void; onMove: () => void; onReset?: () => void; onDelete: () => void }) {
+function NoteMenu({ note, save, pdf, onExport, onRename, onHistory, onCopyAll, onMove, onReset, onDelete }: { note: NoteMeta; save: () => Promise<boolean>; pdf?: PdfExport; onExport: (force?: boolean) => void; onRename: () => void; onHistory: () => void; onCopyAll: () => void; onMove: () => void; onReset?: () => void; onDelete: () => void }) {
   const md = note.kind === "md";
   const pinned = usePins((s) => s.items.some((x) => x.kind === "note" && x.id === note.id));
-  return <RowMenu items={[
+  const [sharing, setSharing] = useState(false);
+  return <><RowMenu items={[
     ...(md ? [pinMenuItem({ kind: "note", id: note.id }, pinned)] : []),
     { label: t("重命名"), icon: Pencil, run: onRename },
     ...(md ? [{ label: t("图标…"), icon: Smile, run: () => treeActions.setIcon(note) }] : []),
     { label: t("移动到…"), icon: FolderInput, run: onMove },
     ...(md ? [
+      { label: t("链接分享"), icon: Link2, run: async () => {
+        try {
+          if (await save()) setSharing(true);
+          else toast(t("请先保存笔记再分享"));
+        } catch (e) { toast(errorText(e)); }
+      } },
       { label: t("复制全文"), icon: Copy, run: onCopyAll },
       { label: t("历史版本"), icon: History, run: onHistory },
       ...(onReset ? [{ label: t("恢复成默认模板"), icon: RotateCcw, run: onReset }] : []),
@@ -654,7 +662,9 @@ function NoteMenu({ note, pdf, onExport, onRename, onHistory, onCopyAll, onMove,
       { label: t("下载"), icon: Download, run: () => downloadFile(note) },
     ]),
     { label: md ? t("删除") : t("删除附件"), icon: Trash2, run: onDelete, danger: true },
-  ]} />;
+  ]} />
+    {sharing && <ShareDialog target={{ kind: "note", source: note.id }} close={() => setSharing(false)} />}
+  </>;
 }
 
 /// 菜单里的导出项：生成中；生成好且没改过就是下载；改过了是重新导出，旁边留着下载上次那份

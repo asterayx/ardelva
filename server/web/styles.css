@@ -2539,3 +2539,50 @@ button.dt-chip { cursor: pointer; }
   .memory-page .page-sub { margin-bottom: 16px; }
   .modal:has(.schedule-choice) .modal-actions { margin-top: 0; }
 }
+
+/* 链接分享和独立的只读页 */
+.link-panel, .link-rows { display: grid; grid-template-columns: minmax(0, 1fr); gap: 14px; }
+.link-panel p { margin: 0; line-height: 1.65; }
+.link-panel > [role=status] { color: var(--ok); font-size: 14px; }
+.link-summary, .link-output, .link-actions, .link-reader :is(header,footer) {
+  display: flex; align-items: center; gap: 9px; flex-wrap: wrap;
+}
+.link-summary { color: var(--ink-2); font-size: 14px; font-weight: 600; }
+.link-summary svg { color: var(--action); }
+.link-output .input { flex: 1 1 120px; min-width: 0; }
+.link-modes { display: grid; gap: 8px; }
+.link-modes button {
+  padding: 13px 15px; display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 4px;
+  background: var(--bg); color: var(--ink); font-size: 15px; text-align: start;
+  border: 1px solid var(--hairline); border-radius: 13px;
+}
+.link-modes button:hover { border-color: var(--action); }
+.link-modes button[aria-pressed=true] { background: var(--action-bg); color: var(--action); border-color: currentColor; }
+.link-modes small, .link-row small { grid-column: 1/-1; line-height: 1.55; font-size: 13px; color: var(--ink-2); }
+.link-row { display: grid; gap: 6px; border-top: 1px solid var(--hairline); padding: 14px 0 4px; overflow-wrap: anywhere; }
+.link-row > button { justify-self: start; }
+.link-row .link-actions { margin-top: 5px; }
+.link-rows h3 { margin: 10px 0 0; font-size: 16px; }
+.link-rows:empty { display: none; }
+.link-panel .btn { min-height: 40px; }
+.link-preview { overflow: auto; max-height: 43dvh; background: var(--bg); border: 1px solid var(--hairline); border-radius: 14px; padding: 18px; }
+.link-preview details { margin-top: 18px; font-size: 13px; color: var(--ink-2); }
+.link-preview summary { cursor: pointer; color: var(--action); }
+.link-preview details pre { white-space: pre-wrap; overflow-wrap: anywhere; }
+.link-preview + .link-actions { justify-content: flex-end; }
+.link-reader { height: 100%; overflow: auto; }
+.link-reader > div { max-width: 776px; margin: auto; padding: max(20px,env(safe-area-inset-top)) clamp(18px,5vw,44px) 64px; }
+.link-reader :is(header,footer) { justify-content: space-between; color: var(--ink-3); font-size: 13px; }
+.link-reader header { padding: 12px 0 20px; border-bottom: 1px solid var(--hairline); margin-bottom: clamp(25px,6vw,54px); }
+.link-reader header strong { font: 600 20px var(--serif); color: var(--ink); }
+.link-reader header span { border-radius: 16px; background: var(--action-bg); color: var(--action); padding: 5px 12px; }
+.link-reader footer { padding-top: 20px; border-top: 1px solid var(--hairline); margin-top: 44px; }
+.link-document { overflow-wrap: anywhere; }
+.link-document > h1 { font: 600 clamp(26px,5vw,36px)/1.35 var(--serif); margin: 0 0 1em; }
+.link-preview h1 { font-size: 22px; }
+.link-block + .link-block { margin-top: 24px; }
+.link-block > strong { display: block; font-size: 13px; color: var(--action); margin-bottom: 8px; }
+.link-block.user { background: var(--user-bubble); border-radius: 16px; padding: 16px 20px; }
+.link-block pre { overflow: auto; background: var(--code-bg); padding: 14px; border-radius: 10px; }
+.link-block pre code { padding: 0; background: none; white-space: pre; }
+.link-block .md-table { overflow-x: auto; }

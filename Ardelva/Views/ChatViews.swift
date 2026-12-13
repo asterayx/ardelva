@@ -42,6 +42,7 @@ struct ChatView: View {
     /// 思考强度选择，记在本机，下次沿用
     @AppStorage("effortChoice") private var effortRaw = EffortChoice.auto.rawValue
     @State private var pending: [Attachment] = []
+    @State private var showLinks = false
     @State private var savingNote: NoteDraft?
     /// 单个代码块 / 文件「存到笔记」
     @State private var clipping: NoteClip?
@@ -82,6 +83,11 @@ struct ChatView: View {
         }
         .background(Theme.canvas)
         .chatChrome(embedded: host?.embedded == true, title: host?.title ?? conversation?.title ?? String(localized: "对话")) {
+            if cloud.api != nil, conversation != nil {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("链接分享", systemImage: "square.and.arrow.up") { showLinks = true }
+                }
+            }
             if tts.isSpeaking && !showVoice {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { tts.stop() } label: { Image(systemName: "speaker.slash") }
@@ -95,6 +101,9 @@ struct ChatView: View {
                         .accessibilityLabel("打开「\(NotePaths.baseName(p))」")
                 }
             }
+        }
+        .sheet(isPresented: $showLinks) {
+            ShareLinksSheet(kind: "chat", source: conversationID.uuidString)
         }
         .sheet(item: $translating) { TranslateSheet(text: $0.text) }
         .sheet(item: $savingNote) { d in

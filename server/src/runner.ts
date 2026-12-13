@@ -138,7 +138,7 @@ export class Runner {
     }
     const logId = crypto.randomUUID().toUpperCase();
     const run: RunRecord = {
-      convId, state: "running", step: 0, tainted: false, status: this.t("准备中…"),
+      convId, state: "running", step: 0, tainted: !!conv.imported, status: this.t("准备中…"),
       pending: [], calls: [], results: {}, updatedAt: Date.now(), logId, trigger,
     };
     this.store.saveRun(run);

@@ -1,3 +1,5 @@
+import { ShareDialog } from "./LinkSharing";
+import { Link2 } from "lucide-react";
 import { useImperativeHandle, type Ref, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useCopyFeedback } from "../lib/useCopyFeedback";
 import { draftSlot } from "../lib/drafts";
@@ -99,6 +101,7 @@ export async function sendChat(o: {
 
 export function ConversationMenu({ id, title }: { id: string; title: string }) {
   const [open, setOpen] = useState(false);
+  const [sharing, setSharing] = useState(false);
   const [renaming, setRenaming] = useState<string | null>(null);
   const [exporting, setExporting] = useState(false);
   const [, navigate] = useLocation();
@@ -129,6 +132,7 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
           <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); pin.run(); }}><pin.icon size={14} />{pin.label}</button>
           <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); setRenaming(title); }}><Pencil size={14} />{t("重命名")}</button>
           <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); setExporting(true); }}><NotebookPen size={14} />{t("存为笔记")}</button>
+          <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start" }} onClick={() => { setOpen(false); setSharing(true); }}><Link2 size={14} />{t("链接分享")}</button>
           <button className="btn ghost sm" style={{ width: "100%", justifyContent: "flex-start", color: "var(--danger)" }} onClick={remove}><Trash2 size={14} />{t("删除")}</button>
         </div>
       )}
@@ -140,6 +144,7 @@ export function ConversationMenu({ id, title }: { id: string; title: string }) {
           <input className="input" autoFocus value={renaming} onChange={(e) => setRenaming(e.target.value)} />
         </Modal>
       )}
+      {sharing && <ShareDialog key={id} target={{ kind: "chat", source: id }} close={() => setSharing(false)} />}
       {exporting && <SaveToNote convId={id} defaultTitle={title} onClose={() => setExporting(false)} />}
       {confirm.node}
     </div>

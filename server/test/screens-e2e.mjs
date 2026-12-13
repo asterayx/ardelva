@@ -33,6 +33,38 @@ async function open(path, opts = {}) {
 }
 
 try {
+  await test("分享面板：同步笔记、预览、复制到 App、管理和撤销", async () => {
+    const { note } = await dev.api("PUT", "/notes/file", { path: "旅行.md", content: "出发时间", baseRev: 0 });
+    const e = await open("/links?kind=note&source=" + note.id, { viewport: { width: 375, height: 760 } });
+    const click = name => e.page.getByRole("button", { name, exact: true }).click();
+    await click("预览分享内容");
+    await e.page.getByRole("article").getByText("出发时间").waitFor();
+    await click("创建链接");
+    const url = await e.page.getByLabel("分享地址").inputValue();
+    const from = e.messages.length;
+    await e.page.locator(".link-output button").click();
+    assert.equal((await e.wait("copy", () => true, { from })).text, url);
+    await e.call("go", "/links");
+    await click("撤销链接");
+    await click("确认撤销");
+    await e.page.getByText("还没有分享链接").waitFor();
+    await e.close();
+  });
+
+  await test("宽屏对话分享：固定快照为默认，可手动发布，不能自动跟随", async () => {
+    const chat = await dev.api("POST", "/conversations", { title: "出发前" });
+    await dev.api("POST", "/conversations/" + chat.id + "/send", { message: { text: "用哪条路线？" } });
+    const e = await open("/links?kind=chat&source=" + chat.id, { viewport: { width: 1140, height: 760 } });
+    await e.page.locator('.link-modes [aria-pressed="true"]', { hasText: "固定快照" }).waitFor();
+    assert.equal(await e.page.locator(".link-modes button").count(), 2);
+    await e.page.getByText("可更新快照", { exact: true }).click();
+    await e.page.getByText("预览分享内容").click();
+    await e.page.getByRole("article").getByText("用哪条路线？").waitFor();
+    await e.page.getByText("创建链接").click();
+    await e.page.getByText("更新快照").waitFor();
+    await e.close();
+  });
+
   await test("定时任务：新建、停用、服务器上的变化、点标题打开对话", async () => {
     const e = await open("/tasks");
     await e.page.getByText("还没有定时任务").waitFor();

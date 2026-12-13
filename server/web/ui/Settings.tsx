@@ -1,3 +1,4 @@
+import { ShareDialog } from "./LinkSharing";
 import { useEffect, useState, type ReactNode } from "react";
 import { Laptop, LogOut, Monitor, Smartphone, X } from "lucide-react";
 import { API, type Me, type Session } from "../lib/api";
@@ -16,6 +17,7 @@ import { TopBar, errorText, formatTime, useConfirm } from "./common";
 const SAMPLE = t("**Ardelva** 会把回复排成适合阅读的样子。欧拉恒等式 $e^{i\\pi}+1=0$ 也能正常显示。\n\n- 中文使用思源宋体或思源黑体\n- 代码使用等宽字体：`const x = 1`");
 
 export function SettingsPage({ menu, onLogout }: { menu: ReactNode; onLogout: () => void }) {
+  const [sharing, setSharing] = useState(false);
   usePrefs();
 
   return (
@@ -35,7 +37,9 @@ export function SettingsPage({ menu, onLogout }: { menu: ReactNode; onLogout: ()
                 section?.scrollIntoView({ block: "start" });
                 section?.focus({ preventScroll: true });
               }}>{label}</button>)}
+            <button onClick={() => setSharing(true)}>{t("我的分享")}</button>
           </nav>
+          {sharing && <ShareDialog close={() => setSharing(false)} />}
           <div id="settings-appearance" tabIndex={-1} className="section">
             <div className="section-head"><h2>{t("外观")}</h2></div>
             <div className="list">

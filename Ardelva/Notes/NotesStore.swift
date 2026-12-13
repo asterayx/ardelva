@@ -704,6 +704,13 @@ final class NotesStore {
         return state.entries.first { NotePaths.key($0.value.path) == k }?.key
     }
 
+    /// 分享前核对用户刚刚保存的版本。同步失败或产生冲突时，不能用旧版本代替。
+    func shareSource(for path: String, savedText: String) -> String? {
+        guard let id = serverId(for: path), let entry = state.entries[id],
+              entry.hash == Self.sha256(Data(savedText.utf8)) else { return nil }
+        return id
+    }
+
     /// 服务器 id 对应的本机路径（同步过、文件还在才有）。记忆镜像核对工作知识的来源用
     func localPath(serverId id: String) -> String? {
         guard let e = state.entries[id] ?? state.entries[id.uppercased()], exists(e.path) else { return nil }
