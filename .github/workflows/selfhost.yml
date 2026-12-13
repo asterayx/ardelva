@@ -12,7 +12,7 @@ defaults:
 jobs:
   selfhost:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -22,8 +22,12 @@ jobs:
           cache-dependency-path: server/package-lock.json
       - run: npm ci
       - run: npm run build
+      - run: npm run check:cloud
+      - name: 原版 Dockerfile 与 Worker 预检（不部署）
+        run: npx wrangler deploy --dry-run --config dist/ardelva_agent/wrangler.json --outdir "$RUNNER_TEMP/dry-run"
       - run: npm run selfhost:prepare
+      - run: npm run test:deployment
       - name: 私有化部署端到端测试（本机 workerd + 本地存储 + Docker 沙盒）
         run: npm run test:selfhost
       - name: 安装脚本语法检查
-        run: bash -n selfhost/install.sh && bash -n selfhost/backup.sh
+        run: bash -n selfhost/install.sh && bash -n selfhost/backup.sh && bash -n selfhost/restore.sh

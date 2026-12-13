@@ -1,4 +1,4 @@
-# 服务端（Worker + 网页版）：PR 和推送时测试；推送到 master 且测试通过后自动部署到 Cloudflare。
+# 服务端（Worker + 网页版）：PR 和推送时只测试。发布需要从 master 手动触发并明确选择部署。
 # 私有化部署的测试在 selfhost.yml，需要时手动运行。
 # iOS 的协议结构（CloudModels.swift）改动时也跑：test/protocol.test.ts 检查它与 src/protocol.ts 一致。
 # App 内置网页（server/web/embed → Ardelva/Resources/WebEmbed）：检查提交的构建产物没过期，并用浏览器加假的 App 一侧跑一遍（test/embed-e2e.mjs）。
@@ -17,6 +17,15 @@ on:
   pull_request:
     paths: ["server/**", "Ardelva/Cloud/CloudModels.swift", "i18n/**", "Ardelva/Resources/en.lproj/**", "Extensions/*/en.lproj/**", "Mac/en.lproj/**", "Ardelva/Resources/WebEmbed/**", "Ardelva/Resources/ArdelvaCore.js", ".github/workflows/server.yml"]
   workflow_dispatch:
+    inputs:
+      deploy_production:
+        description: "确认将 master 发布到 agent.ardelva.ai（已核对备份、白名单和回退方案）"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
 
 concurrency:
   group: server-${{ github.ref }}
@@ -29,7 +38,7 @@ defaults:
 jobs:
   test:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -52,6 +61,12 @@ jobs:
       - name: 端到端测试（本地 workerd + 模拟模型服务 / 模拟 Logto）
         run: npm run test:e2e
       - run: npm run build
+      - name: 域名、对象迁移、个人服务与本地存储配置
+        run: |
+          npm run check:cloud
+          SANDBOX=off npm run selfhost:prepare
+          npm run test:deployment
+          TEAM_HOST=selfhost npm run test:company
       - name: App 内置网页和共用规则：构建产物和源码一致
         run: |
           npm run embed:build
@@ -73,9 +88,34 @@ jobs:
           npm run test:concurrency-web
           npm run test:workflows-web
 
+  upgrade:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      # 保留首次合并个人与团队前的版本，master 前移后仍能验证旧数据。
+      - uses: actions/checkout@v5
+        with:
+          ref: 93e4320f766d5fc606f1206b709fc16f64c7e750
+          path: previous
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - name: 分别构建两个版本
+        run: |
+          set -e
+          for dir in ../previous/server .; do
+            (cd "$dir" && npm ci && npm run build && SANDBOX=off npm run selfhost:prepare)
+          done
+      - name: 从旧版数据升级、关闭及恢复空间、用旧版恢复快照
+        run: PREVIOUS_SERVER="$GITHUB_WORKSPACE/previous/server" npm run test:upgrade
+
   deploy:
-    needs: test
-    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/master'
+    needs: [test, upgrade]
+    if: github.event_name == 'workflow_dispatch' && inputs.deploy_production && github.ref == 'refs/heads/master'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     # 同一时间只跑一次部署，后来的排队等前一个完成
@@ -102,4 +142,4 @@ jobs:
             exit 1
           fi
       # vite build 生成网页和 Worker；wrangler deploy 同时构建 Python 沙箱的容器镜像（runner 自带 Docker）
-      - run: npm run deploy
+      - run: npm run build && npm run check:cloud && npx wrangler deploy

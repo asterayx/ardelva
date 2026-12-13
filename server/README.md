@@ -93,9 +93,9 @@ npm run deploy                     # = vite build（网页 + Worker）&& wrangle
 
 生成随机字符串：`openssl rand -base64 32`。
 
-### 自动部署（GitHub Actions）
+### 测试与手动发布（GitHub Actions）
 
-`.github/workflows/server.yml`：PR 和推送时跑类型检查、单元测试、两套端到端测试和构建；**推送到 master 且测试通过后自动 `npm run deploy`**。第一次使用前：
+`.github/workflows/server.yml`：PR 和推送只执行检查、构建和升级回退演练。发布前先核对 [统一部署清单](../docs/unified-deployment.md)，在 Actions → server → Run workflow 选择 master 并勾选 `deploy_production`。完成以下准备后再执行发布。
 
 0. 正式地址是 `wrangler.jsonc` 里 `routes` 配置的自定义域名 `agent.ardelva.ai`：`ardelva.ai` 要先添加到同一个 Cloudflare 账号（NS 指向 Cloudflare），部署时自动创建 DNS 记录和证书。API 令牌需要再加「区域 → Workers 路由 → 编辑」（区域资源选 ardelva.ai）。
 1. 在本机按上面的步骤 `wrangler login`、建 R2 桶、`wrangler secret put` 设置好运行时密钥（只需一次，之后部署不会覆盖）。
@@ -103,7 +103,7 @@ npm run deploy                     # = vite build（网页 + Worker）&& wrangle
 3. GitHub 仓库 Settings > Secrets and variables > Actions，添加 `CLOUDFLARE_API_TOKEN` 和 `CLOUDFLARE_ACCOUNT_ID`。
 4. 可以在 Settings > Environments > production 里加上「需要审批」，部署前先人工确认。
 
-部署后打开 App，在登录页填 `https://agent.ardelva.ai`，点「登录 / 注册」。第一次登录时，手机上已有的服务商、外部服务、自定义工具、MCP 和 API Key 会合并到账号里。
+部署后打开 App，在登录页填 `https://agent.ardelva.ai`，点「登录 / 注册」。重新登录或切换服务器时以该账号的服务器配置为准，旧账号的 API Key 不会自动提交。
 
 ### 在 Logto 里创建应用
 

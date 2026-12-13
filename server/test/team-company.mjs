@@ -1,8 +1,8 @@
 // 28 employees + two contractors. Contractors have tokens but never join the organization.
 import assert from "node:assert/strict";
-import { startDevServer } from "./embed/host.mjs";
+import { teamHost } from "./team-host.mjs";
 const people = Array.from({ length: 30 }, (_, i) => "acct" + i);
-const dev = await startDevServer(18877, "owner", Object.fromEntries(people.slice(1).map((id) => [id, id])));
+const dev = await teamHost(18877, "owner", Object.fromEntries(people.slice(1).map((id) => [id, id])));
 const { api } = dev;
 const as = async (i, path, body, expected = 200) => {
   const r = await fetch(dev.base + "/api" + path, {

@@ -1,6 +1,6 @@
 // Both builds must be prepared with SANDBOX=off. No production account or data directory is used.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { once } from "node:events";
 import { mkdirSync, mkdtempSync, rmSync, cpSync, writeFileSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
@@ -174,6 +174,13 @@ try {
   cpSync(data, snapshot, { recursive: true });
   console.log("PASS old data seeded and stopped snapshot created");
   await start(root, data);
+  const report = execFileSync(process.execPath, ["selfhost/check.mjs", "--health"], {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...process.env, DATA_DIR: data, ENV_FILE: join(data, "ardelva.env"), PORT: String(port) },
+  });
+  assert.match(report, /本机服务可用/);
+  assert.ok(!report.includes(token));
   await check();
   await chat("after");
   const { org } = await post("/orgs", { name: "升级演练" });

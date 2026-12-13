@@ -18,6 +18,9 @@ DOMAIN=""
 PORT=8787
 NO_CADDY=0
 NO_SANDBOX=0
+PERSONAL_DEFAULTS=0
+ORGANIZATION=""
+CHECK_ARGS=0
 
 usage() {
   cat <<EOF
@@ -25,8 +28,12 @@ usage() {
   --domain     对外域名（DNS 已指向这台服务器）。会用 Caddy 自动申请 HTTPS 证书
   --data       数据目录，默认 /var/lib/ardelva
   --port       应用在本机监听的端口，默认 8787（只监听 127.0.0.1）
+  --check-args 仅检查安装参数，不修改系统
   --no-caddy   不装 Caddy（已经有 Nginx 等反向代理时）
   --no-sandbox 不装 Docker，不提供 run_python 代码沙盒
+  --personal-defaults  新安装时为个人账号启用 tg.asteraix.com 的默认模型和服务
+  --organization 名称  新安装时所有用户自动加入指定组织，owner 为所有者
+  已有 ardelva.env 会保留原值，后两项请改为编辑现有文件
 EOF
 }
 
@@ -35,14 +42,26 @@ while [[ $# -gt 0 ]]; do
     --domain) DOMAIN="$2"; shift 2 ;;
     --data) DATA_DIR="$2"; shift 2 ;;
     --port) PORT="$2"; shift 2 ;;
+    --check-args) CHECK_ARGS=1; shift ;;
     --no-caddy) NO_CADDY=1; shift ;;
     --no-sandbox) NO_SANDBOX=1; shift ;;
+    --personal-defaults) PERSONAL_DEFAULTS=1; shift ;;
+    --organization) ORGANIZATION="${2:?请指定组织名称}"; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) echo "未知参数：$1"; usage; exit 1 ;;
   esac
 done
 
 say() { echo -e "\033[1;34m==>\033[0m $*"; }
+[[ "$PORT" =~ ^[1-9][0-9]{0,4}$ && "$PORT" -lt 65535 ]] || { echo "端口必须在 1 至 65534 之间"; exit 1; }
+[[ -z "$DOMAIN" || "$DOMAIN" =~ ^[a-zA-Z0-9][.a-zA-Z0-9-]*$ ]] || { echo "请填写不带协议和端口的域名"; exit 1; }
+[[ "$DATA_DIR" =~ ^/[[:alnum:]_./-]+$ && "$DATA_DIR" != *..* ]] || { echo "请使用不含空格的绝对数据路径"; exit 1; }
+[[ -z "$ORGANIZATION" || "$ORGANIZATION" =~ ^[[:alnum:]_.-][[:alnum:]_.\ -]{0,63}$ ]] || { echo "请使用不超过 64 个字的组织名称，可含空格、点、短横线和下划线"; exit 1; }
+if [[ -e "$DATA_DIR/ardelva.env" && ( -n "$ORGANIZATION" || "$PERSONAL_DEFAULTS" == 1 ) ]]; then
+  echo "已存在运行时配置。请直接编辑 ardelva.env，保留主密钥和原登录信息。"
+  exit 1
+fi
+if [[ $CHECK_ARGS -eq 1 ]]; then echo "安装参数有效"; exit 0; fi
 [[ $EUID -eq 0 ]] || { echo "请用 root 运行（sudo）"; exit 1; }
 [[ -f "$APP_DIR/package.json" && -f "$APP_DIR/wrangler.jsonc" ]] || { echo "$APP_DIR 不是 Ardelva 的 server 目录"; exit 1; }
 . /etc/os-release
@@ -101,16 +120,30 @@ if [[ ! -f "$ENV_FILE" ]]; then
   TOKEN="$(openssl rand -hex 24)"
   PUBLIC_URL="http://127.0.0.1:$PORT"
   [[ -n "$DOMAIN" ]] && PUBLIC_URL="https://$DOMAIN"
-  cat > "$ENV_FILE" <<EOF
+  ( umask 077; set -o noclobber
+    cat > "$ENV_FILE" <<EOF
 # Ardelva 运行时配置（说明见 selfhost/ardelva.env.example）。修改后：systemctl restart ardelva
 # MASTER_KEY 加密服务器上保存的 API Key，不要修改，并且要和数据一起备份
 MASTER_KEY=$(openssl rand -base64 32)
 PUBLIC_URL=$PUBLIC_URL
 AUTH_TOKENS={"$TOKEN":"owner"}
+ORG_SERVICE_MODE=separate
+ORG_CREATE=allowlist
+ORG_CREATORS=owner
 EOF
+    if [[ -n "$ORGANIZATION" ]]; then
+      printf 'DEFAULT_ORG=%s\nDEFAULT_ORG_OWNER=owner\n' "$ORGANIZATION" >> "$ENV_FILE"
+    fi
+    if [[ $PERSONAL_DEFAULTS -eq 1 ]]; then
+      echo "DEFAULT_LLM_BASE_URL=https://tg.asteraix.com/v1" >> "$ENV_FILE"
+    fi
+  )
   chown ardelva:ardelva "$ENV_FILE"
   chmod 600 "$ENV_FILE"
 fi
+
+say "检查私有服务配置"
+sudo -u ardelva -H env DATA_DIR="$DATA_DIR" node selfhost/check.mjs
 
 say "注册 systemd 服务"
 cat > /etc/systemd/system/ardelva.service <<EOF
@@ -180,9 +213,11 @@ for _ in $(seq 1 300); do
   sleep 2
 done
 if curl -fs "http://127.0.0.1:$PORT/api/health" >/dev/null; then
+  sudo -u ardelva -H env DATA_DIR="$DATA_DIR" PORT="$PORT" node selfhost/check.mjs --health
   say "完成"
 else
   echo "服务还没起来，查看日志：journalctl -u ardelva -f"
+  exit 1
 fi
 
 URL="http://127.0.0.1:$PORT"
