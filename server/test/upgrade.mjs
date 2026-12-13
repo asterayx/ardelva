@@ -79,10 +79,10 @@ async function start(dir, folder, disabled = false) {
 }
 const token = crypto.randomUUID();
 const headers = { authorization: "Bearer " + token };
-async function api(method, path, body, status = 200) {
+async function api(method, path, body, status = 200, auth = headers) {
   const r = await fetch(base + "/api" + path, {
     method,
-    headers: { ...headers, "content-type": "application/json" },
+    headers: { ...auth, "content-type": "application/json" },
     body: JSON.stringify(body),
   });
   assert.equal(r.status, status, path + " HTTP " + r.status);
@@ -206,6 +206,52 @@ try {
   await check();
   await chat("restored");
   console.log("PASS old build on restored pre-upgrade snapshot");
+
+  // A new enterprise may mandate membership without taking over personal services.
+  const clean = join(parent, "first-install");
+  mkdirSync(clean);
+  const employee = crypto.randomUUID();
+  const gateway = "https://gateway.example.test/v1";
+  env = [
+    "AUTH_TOKENS=" + JSON.stringify({ [token]: "owner", [employee]: "employee" }),
+    "MASTER_KEY=" + Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64"),
+    "PUBLIC_URL=https://private.example.test",
+    "ORG_SERVICE_MODE=separate",
+    "ORG_CREATE=allowlist",
+    "ORG_CREATORS=owner",
+    "DEFAULT_ORG=云杉工作室",
+    "DEFAULT_ORG_OWNER=owner",
+    "DEFAULT_LLM_BASE_URL=" + gateway,
+    "",
+  ].join("\n");
+  await start(root, clean);
+  const staff = (path, status = 200) =>
+    api("GET", path, undefined, status, { authorization: "Bearer " + employee });
+  const first = await staff("/orgs");
+  assert.equal(first.orgs.length, 1);
+  assert.equal(first.orgs[0].role, "member");
+  assert.equal(first.canCreate, false);
+  const team = "/o/" + first.orgs[0].id;
+  await staff(team + "/config", 403);
+  const owner = await get("/orgs");
+  assert.equal(owner.orgs[0].role, "owner");
+  assert.equal(owner.orgs[0].id, first.orgs[0].id);
+  assert.equal(owner.canCreate, true);
+  assert.equal((await get(team)).managedServices, false);
+  const personal = await staff("/config");
+  assert.equal(personal.org, null);
+  assert.ok(personal.config.providers.some((p) => p.baseURL === gateway));
+  assert.equal(personal.config.mcpServers.filter((m) => m.defaultSearch).length, 2);
+  const shared = team + "/spaces/" + (await post(team + "/spaces", { name: "成员项目" })).id;
+  await post(shared + "/access", { subject: "*", role: "reader", version: 1 });
+  const item = await post(shared + "/create", { title: "内部.txt", kind: "file", bytes: btoa("ok") });
+  const resource = shared + "/file/" + item.id;
+  assert.equal((await staff(resource)).bytes, btoa("ok"));
+  await api("DELETE", team + "/members/employee");
+  await staff(resource, 404);
+  assert.equal((await staff("/orgs")).orgs.length, 0);
+  assert.deepEqual((await staff("/config")).config.providers, personal.config.providers);
+  console.log("PASS designated owner joins second, removal revokes attachment without touching personal services");
 } finally {
   await stop();
   model.close();
