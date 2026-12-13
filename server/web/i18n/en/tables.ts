@@ -1,5 +1,11 @@
 // 表格页（ui/Tables.tsx、ui/TableLinks.tsx）
 export const tables: Record<string, string> = {
+  "用表格管理客户、订单和开销，也可以直接让助理记录或统计。": "Track customers, orders and expenses. Ask the assistant to add records or summarize your data.",
+  "选择行": "Select rows",
+  "完成选择": "Done selecting",
+  "切换紧凑行高": "Use compact rows",
+  "切换宽松行高": "Use spacious rows",
+  "没有匹配的记录": "No matching records",
   "表格": "Tables",
   "单选": "Single select",
   "多选": "Multi select",

@@ -1,10 +1,9 @@
-import {TablePage} from "./TableGrid";
-import {TableGrid} from "./TableGrid";
+import {TablePage, TableGrid, useGridDensity} from "./TableGrid";
 // 表格页：/tables 列出全部表格（新建、导入、回收站）；/tables/<id> 是一张表的网格。
 // 网格里点格子直接改（文字、数字、日期就地输入；单选、多选、关联弹出选择框；勾选点一下）；公式列只读。
 // 每张表可以有几个视图（筛选、排序、隐藏的列、列宽），改了自动保存。点行首的展开按钮在弹框里看整行（手机上主要用它）。
 // 数据和计算都在服务器上（src/tables），这里只负责显示和编辑。
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode, type MouseEvent as ReactMouseEvent } from "react";
 import { createPortal } from "react-dom";
 import { Link, useLocation, useSearch } from "wouter";
 import {
@@ -81,7 +80,7 @@ function TablesHome({ menu }: { menu: ReactNode }) {
           <div className="dt-home-head">
             <div style={{ flex: 1 }}>
               <h1 className="page-title">{t("表格")}</h1>
-              <p className="page-sub">{t("结构相同、要长期累积的记录放在这里：客户、订单、开销、库存、读书清单……列有类型，可以关联别的表或知识库的页面，也可以写公式。助理会用它查询和统计，在对话里说「记一笔开销」「上个月花了多少」就行。")}</p>
+              <p className="page-sub">{t("用表格管理客户、订单和开销，也可以直接让助理记录或统计。")}</p>
             </div>
           </div>
           <div className="dt-home-actions">
@@ -173,11 +172,14 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
   const urlSearch = useSearch();
   const [viewId, setViewId] = useState<string | null>(() => new URLSearchParams(urlSearch).get("view"));
   const [search, setSearch] = useState("");
+  const density=useGridDensity();
+  const [loaded, setLoaded] = useState(false);
   const [rows, setRows] = useState<RowOut[]>([]);
   const [total, setTotal] = useState(0);
   const [pages, setPages] = useState(1);
   const [error, setError] = useState<string | null>(null);
   const [missing, setMissing] = useState(false);
+  const [selecting,setSelecting]=useState(false);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [rowDialog, setRowDialog] = useState<string | null>(() => new URLSearchParams(urlSearch).get("row"));
   const [colDialog, setColDialog] = useState<{ column?: Column; after?: string } | null>(null);
@@ -220,15 +222,17 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     try {
       const r = await Tables.query(id, { filters: view.filters, match: view.match, sorts: view.sorts, search: search.trim() || undefined, limit: PAGE * pages });
       if (req !== reqRef.current) return;
+      setLoaded(true);
       setRows(r.rows);
       setTotal(r.total);
-    } catch (e) { setError(errorText(e)); }
+    } catch (e) { if(req===reqRef.current)toast(errorText(e)); }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [id, viewKey, search, pages]);
   useEffect(() => {
     const h = setTimeout(() => void loadRows(), search ? 250 : 0);
-    return () => clearTimeout(h);
+    return () => { clearTimeout(h);reqRef.current++; };
   }, [loadRows, version, search]);
+  useEffect(()=>setSelected(new Set()),[view?.id,viewKey,search]);
 
   // 视图改了：先在本地生效，停一会儿再存到服务器
   const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
@@ -352,12 +356,18 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
       <TablePage agent={agentOpen && <TableAgentPanel table={meta} view={view} selected={[...selected]} onClearSelected={() => setSelected(new Set())}
         onClose={() => setAgentOpen(false)} request={agentReq} />}>
         <div className="dt-views">
+          <button className="btn ghost sm dt-select-mode" aria-pressed={selecting||!!selected.size}
+            onClick={()=>{setSelecting(!selecting&&!selected.size);setSelected(new Set());}}>
+            {selecting||selected.size?t("完成选择"):t("选择行")}
+          </button>
           {meta.views.map((v) => (
-            <button key={v.id} className={`dt-view ${v.id === view.id ? "on" : ""}`} onClick={() => { setViewId(v.id); setPages(1); }}
+            <div key={v.id} className="dt-view-group">
+            <button aria-pressed={v.id===view.id} className={`dt-view ${v.id === view.id ? "on" : ""}`} onClick={() => { setViewId(v.id); setPages(1); }}
               onContextMenu={(e) => { e.preventDefault(); viewMenu(e.currentTarget, v); }}>
               {v.name}
-              {v.id === view.id && <span className="dt-view-more" role="button" aria-label={t("视图选项")} onClick={(e) => { e.stopPropagation(); viewMenu(e.currentTarget.parentElement as HTMLElement, v); }}><Ellipsis size={13} /></span>}
             </button>
+            {v.id === view.id && <button className="dt-view-more" aria-label={t("视图选项")} onClick={e=>viewMenu(e.currentTarget,v)}><Ellipsis size={14}/></button>}
+            </div>
           ))}
           <button className="icon-btn xs" title={t("新建视图")} aria-label={t("新建视图")} onClick={() => void setViews([...meta.views, { id: "", name: t("视图 {n}", { n: meta.views.length + 1 }), filters: [], sorts: [], hidden: [] }], "")}><Plus size={14} /></button>
         </div>
@@ -367,12 +377,13 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           <button className={`btn sm ${hiddenCount ? "dt-active" : "ghost"}`} onClick={(e) => setPop({ kind: "fields", anchor: e.currentTarget })}><EyeOff size={14} />{hiddenCount ? t("隐藏了 {n} 列", { n: hiddenCount }) : t("列")}</button>
           <div className="dt-search">
             <Search size={14} />
-            <input value={search} onChange={(e) => { setSearch(e.target.value); setPages(1); }} placeholder={t("搜索")} />
+            <input aria-label={t("搜索")} value={search} onChange={(e) => { setSearch(e.target.value); setPages(1); }} placeholder={t("搜索")} />
             {search && <button className="icon-btn xs" onClick={() => setSearch("")} aria-label={t("清除")}><X size={12} /></button>}
           </div>
-          <span style={{ flex: 1 }} />
+          <span className="dt-space" />
+          {density.control}
           {selected.size > 0 && <button className="btn sm danger" onClick={deleteSelected}><Trash2 size={14} />{t("删除 {n} 行", { n: selected.size })}</button>}
-          <button className="btn sm" onClick={addRow}><Plus size={14} />{t("新建行")}</button>
+          <button className="btn sm primary dt-add-row" onClick={addRow}><Plus size={14} />{t("新建行")}</button>
           <button className="icon-btn" onClick={() => setChartOpen(true)} aria-label={t("图表")} title={t("图表")}><BarChart3 size={16} /></button>
           {tableHost.agent && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title={t("问助理")} aria-label={t("问助理")} aria-pressed={agentOpen} onClick={() => setAgentOpen(!agentOpen)}><Sparkles size={16} /></button>}
           {!tableHost.agent && tableHost.askAgent && <button className="icon-btn ai-btn" title={t("问助理")} aria-label={t("问助理")}
@@ -390,7 +401,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
         </div>
         {meta.description && <p className="dt-desc">{meta.description}</p>}
         {suggestions.length > 0 && <SuggestionBar tableId={id} list={suggestions} onDone={(sid) => setSuggestions((l) => l.filter((x) => x.id !== sid))} onOpenRow={setRowDialog} />}
-        <Grid table={meta} tables={allTables} view={view} columns={columns} rows={rows} selected={selected} setSelected={setSelected}
+        <Grid selecting={selecting} rowHeight={density.height} loaded={loaded} filtered={!!(filterCount || search)} table={meta} tables={allTables} view={view} columns={columns} rows={rows} selected={selected} setSelected={setSelected}
           onSave={save} onOpenRow={setRowDialog} onAddRow={addRow}
           onColumnMenu={(el, c) => ctx.open(el, [
             { label: t("编辑列"), icon: Pencil, run: () => setColDialog({ column: c }) },
@@ -409,7 +420,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           ])}
           onAddColumn={() => setColDialog({})}
           onResize={(colId, w) => setView({ widths: { ...(view.widths ?? {}), [colId]: w } })} />
-        <div className="dt-foot">
+        <div className="dt-foot" role="status">
           <span>{search || filterCount ? t("{n} 行符合条件（共 {all} 行）", { n: total, all: meta.rows }) : t("共 {n} 行", { n: total })}</span>
           {rows.length < total && <button className="btn sm ghost" onClick={() => setPages(pages + 1)}>{t("再显示 {n} 行", { n: Math.min(PAGE, total - rows.length) })}</button>}
         </div>
@@ -435,7 +446,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
 
 // MARK: 网格
 
-function Grid({ table, tables, view, columns, rows, selected, setSelected, onSave, onOpenRow, onAddRow, onColumnMenu, onAddColumn, onResize }: {
+function Grid({ selecting, rowHeight, loaded, filtered, table, tables, view, columns, rows, selected, setSelected, onSave, onOpenRow, onAddRow, onColumnMenu, onAddColumn, onResize }: {
+  selecting:boolean; rowHeight:number; loaded:boolean; filtered:boolean;
   table: TableMeta; tables: TableMeta[]; view: TableView; columns: Column[]; rows: RowOut[];
   selected: Set<string>; setSelected: (s: Set<string>) => void;
   onSave: (rowId: string, colId: string, v: unknown) => Promise<void>;
@@ -447,6 +459,24 @@ function Grid({ table, tables, view, columns, rows, selected, setSelected, onSav
   const [picker, setPicker] = useState<{ row: RowOut; col: Column; anchor: HTMLElement } | null>(null);
   const allSelected = rows.length > 0 && rows.every((r) => selected.has(r.id));
 
+  const box=useRef<HTMLDivElement>(null);
+  const [first,setFirst]=useState(0);
+  const [height,setHeight]=useState(900);
+  useEffect(()=>{
+    const observer=new ResizeObserver(([entry])=>setHeight(entry.contentRect.height));
+    observer.observe(box.current!);
+    return ()=>observer.disconnect();
+  },[]);
+  const windowSize=Math.ceil(height/rowHeight)+24;
+  const start=Math.max(0,Math.min(rows.length-windowSize,first-10));
+  const end=Math.min(rows.length,start+windowSize);
+  const count=columns.length+2;
+  useEffect(()=>{
+    if(box.current)box.current.scrollTop=0;
+    setFirst(0);
+  },[view.id,table.id]);
+  const [keyboard,setKeyboard]=useState({row:0,col:0});
+  const focusIndex=keyboard.row>=start && keyboard.row<end?keyboard.row:start;
   const clickCell = (e: ReactMouseEvent<HTMLTableCellElement>, r: RowOut, c: Column) => {
     if (c.type === "formula") return;
     if (c.type === "checkbox") { void onSave(r.id, c.id, !(r.values[c.id] === true)); return; }
@@ -462,16 +492,25 @@ function Grid({ table, tables, view, columns, rows, selected, setSelected, onSav
   };
 
   return (
-    <div className="dt-wrap">
-      <TableGrid {...{view,columns,rows,onColumnMenu,onResize}}
+    <div className="dt-wrap" data-selecting={selecting||!!selected.size} ref={box} style={{"--pinned":44+(view.widths?.[columns[0]?.id]??188)+"px","--dt-height":rowHeight+"px"} as React.CSSProperties}
+      onScroll={e=>{
+        const line=Math.floor(e.currentTarget.scrollTop/rowHeight);
+        if(Math.abs(line-first)<6)return;
+        if(editing && e.currentTarget.contains(document.activeElement))
+          (document.activeElement as HTMLElement).blur();
+        if(picker)setPicker(null);
+        setFirst(line);
+      }}>
+      <TableGrid {...{view,columns,onColumnMenu,onResize}} rows={rows.slice(start,end)}
+        before={start>0?<tr aria-hidden="true" style={{height:start*rowHeight}}/>:undefined}
         selected={selected}
         indexHeader={<th className="dt-idx">
-              <input type="checkbox" aria-label={t("全选")} checked={allSelected} onChange={() => setSelected(allSelected ? new Set() : new Set(rows.map((r) => r.id)))} />
+              <input type="checkbox" ref={el=>{if(el)el.indeterminate=!allSelected&&selected.size>0;}} aria-label={t("全选")} checked={allSelected} onChange={() => setSelected(allSelected ? new Set() : new Set(rows.map((r) => r.id)))} />
             </th>}
         endHeader={<th className="dt-add"><button className="icon-btn xs" onClick={onAddColumn} title={t("加一列")} aria-label={t("加一列")}><Plus size={14} /></button></th>}
         row={(r,ri)=><>
               <td className="dt-idx">
-                <span className="dt-num">{ri + 1}</span>
+                <span className="dt-num">{start + ri + 1}</span>
                 <input type="checkbox" className="dt-check" aria-label={t("选中这一行")} checked={selected.has(r.id)}
                   onChange={() => { const s = new Set(selected); if (s.has(r.id)) s.delete(r.id); else s.add(r.id); setSelected(s); }} />
                 <button className="dt-expand" onClick={() => onOpenRow(r.id)} title={t("展开")} aria-label={t("展开这一行")}><Maximize2 size={12} /></button>
@@ -480,12 +519,30 @@ function Grid({ table, tables, view, columns, rows, selected, setSelected, onSav
                 const isEditing = editing?.row === r.id && editing.col === c.id;
                 return (
                   <td key={c.id} className={`dt-cell t-${c.type} ${i === 0 ? "dt-first" : ""} ${isEditing ? "editing" : ""}`}
+                    tabIndex={focusIndex===start+ri && Math.min(keyboard.col,columns.length-1)===i?0:-1}
+                    onFocus={()=>setKeyboard({row:start+ri,col:i})}
+                    onKeyDown={e=>{
+                      if(e.target!==e.currentTarget || e.nativeEvent.isComposing)return;
+                      const cell=e.currentTarget;
+                      if(["Enter"," ","F2"].includes(e.key)){e.preventDefault();cell.click();return;}
+                      const delta:Record<string,number[]>={ArrowUp:[-1,0],ArrowDown:[1,0],ArrowLeft:[0,-1],ArrowRight:[0,1]};
+                      if(!delta[e.key])return;
+                      e.preventDefault();
+                      const [dy,dx]=delta[e.key];
+                      const row=cell.parentElement as HTMLTableRowElement;
+                      const next=(row.parentElement?.children[row.sectionRowIndex+dy] as HTMLTableRowElement)?.cells[i+1+dx];
+                      if(next?.classList.contains("dt-cell"))next.focus();
+                    }}
                     onClick={(e) => { if (!isEditing) clickCell(e, r, c); }}>
                     {isEditing
                       ? <InlineEditor col={c} value={r.values[c.id] ?? null}
                         onDone={(v, move) => {
                           if (v !== undefined) void onSave(r.id, c.id, v);
-                          if (move) moveEdit(r, c, move); else setEditing(null);
+                          if (move) moveEdit(r, c, move); else {
+                            const cell=box.current?.querySelector<HTMLElement>(".dt-cell.editing");
+                            if(cell?.contains(document.activeElement))cell.focus({preventScroll:true});
+                            setEditing(null);
+                          }
                         }} />
                       : <CellView table={table} col={c} row={r} />}
                   </td>
@@ -493,10 +550,13 @@ function Grid({ table, tables, view, columns, rows, selected, setSelected, onSav
               })}
               <td/>
         </>}
-        footer={<tr className="dt-new">
+        footer={<>
+          {end<rows.length && <tr aria-hidden="true" style={{height:(rows.length-end)*rowHeight}}/>}
+          {(!loaded || (!rows.length && filtered)) && <tr><td colSpan={count} className="dt-empty">{loaded?t("没有匹配的记录"):t("正在载入…")}</td></tr>}
+          <tr className="dt-new">
             <td className="dt-idx"><button className="icon-btn xs" onClick={onAddRow} aria-label={t("新建行")}><Plus size={14} /></button></td>
             <td colSpan={columns.length + 1}><button className="dt-new-btn" onClick={onAddRow}>{t("新建行")}</button></td>
-          </tr>}/>
+          </tr></>}/>
       {picker && (
         <Popover anchor={picker.anchor} onClose={() => setPicker(null)} width={picker.col.type === "relation" ? 320 : 260}>
           {picker.col.type === "relation"
@@ -526,6 +586,7 @@ function InlineEditor({ col, value, onDone }: { col: Column; value: CellValue; o
       onChange={(e) => setText(e.target.value)}
       onBlur={() => finish()}
       onKeyDown={(e) => {
+        if(e.nativeEvent.isComposing)return;
         if (e.key === "Enter") { e.preventDefault(); finish(); }
         else if (e.key === "Escape") { e.preventDefault(); finish(undefined, true); }
         else if (e.key === "Tab") { e.preventDefault(); finish(e.shiftKey ? -1 : 1); }

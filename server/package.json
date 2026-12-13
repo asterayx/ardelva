@@ -29,6 +29,7 @@
     "test:company": "node test/team-company.mjs",
     "test:crm-load": "CRM_LOAD=1 node test/team-crm.mjs",
     "test:team-web": "node test/team-web.mjs",
+    "test:grid-web": "node test/web-grid.mjs",
     "test:links-web": "node test/links-web.mjs",
     "test:org-example": "node test/org-example.mjs",
     "test:org-web": "node test/org-web-e2e.mjs",

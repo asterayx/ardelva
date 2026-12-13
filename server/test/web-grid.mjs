@@ -1,0 +1,88 @@
+import assert from "node:assert/strict";
+import { launchBrowser, startDevServer } from "./embed/host.mjs";
+
+const dev = await startDevServer(19259, "grid-tester", {}, "PERSONAL_STORAGE=local\n");
+const browser = await launchBrowser();
+try {
+  const page = await browser.newPage({ viewport: { width: 1366, height: 768 }, locale: "zh-CN" });
+  page.setDefaultTimeout(12000);
+  await page.goto(dev.base + "/tables");
+  await page.getByPlaceholder("访问令牌").fill(dev.token);
+  const button = name => page.getByRole("button", { name, exact: true });
+  await button("进入").click();
+  await page.locator(".main").waitFor();
+  const id = await page.evaluate(async () => {
+    const { api } = await import("/web/lib/api.ts");
+    const table = await api("POST", "/tables", {
+      name: "迭代计划",
+      columns: [{ name: "需求", type: "text" }, { name: "费用", type: "number" },
+        ...Array.from({ length: 9 }, (_, i) => ({ name: "说明" + i, type: "text" }))],
+    });
+    await api("POST", "/tables/" + table.id + "/rows", {
+      rows: Array.from({ length: 86 }, (_, i) => ({ 需求: "记录 " + (i+1), 费用: i * 10 })),
+    });
+    return table.id;
+  });
+  await page.goto(dev.base + "/tables/" + id);
+  const grid = page.locator(".dt-wrap");
+  const first = grid.locator("td.dt-first").first();
+  const checkHeight = async height => {
+    await first.waitFor();
+    assert.equal((await first.boundingBox()).height, height);
+  };
+  await checkHeight(34);
+  assert.ok(await grid.locator("tbody tr").count() < 55);
+  await first.focus();
+  await page.keyboard.press("ArrowRight");
+  assert.equal(await page.locator("td.t-number:focus").count(), 1);
+  await page.keyboard.press("ArrowLeft");
+  await page.keyboard.press("F2");
+  const input = grid.locator(".dt-input");
+  await input.fill("拼音");
+  await input.dispatchEvent("keydown", { key: "Enter", isComposing: true });
+  assert.equal(await input.count(), 1);
+  await input.press("Escape");
+  assert.equal(await first.textContent(), "记录 1");
+  await first.click();
+  await input.fill("改名");
+  await input.press("Enter");
+  await grid.getByText("改名", { exact: true }).waitFor();
+
+  const resize = grid.getByRole("separator").first();
+  const width = async () => Number(await resize.getAttribute("aria-valuenow"));
+  const old = await width();
+  await resize.press("ArrowRight");
+  assert.equal(await width(), old + 10);
+  const { x, y } = await resize.boundingBox();
+  await page.mouse.move(x + 4, y + 8);
+  await page.mouse.down();
+  await page.mouse.move(x + 34, y + 8, { steps: 8 });
+  await page.mouse.up();
+  assert.equal(await width(), old + 40);
+  await button("切换宽松行高").click();
+  await checkHeight(44);
+  await page.setViewportSize({ width: 390, height: 844 });
+  await button("选择行").click();
+  await first.waitFor();
+  await checkHeight(50);
+  await grid.locator(".dt-check").first().check();
+  assert.ok(await grid.locator("thead input").evaluate(el => el.indeterminate));
+  await page.locator(".dt-search input").fill("不存在的值");
+  await grid.getByText("没有匹配的记录").waitFor();
+  assert.equal(await button("删除 1 行").count(), 0);
+  await page.locator(".dt-search input").fill("");
+  await checkHeight(50);
+  await page.reload();
+  await checkHeight(50);
+  assert.equal(await width(), old + 40);
+  await button("切换紧凑行高").click();
+  await checkHeight(40);
+  await grid.evaluate(el => { el.scrollTop = el.scrollHeight; el.scrollLeft = 80; });
+  await grid.getByText("记录 86", { exact: true }).waitFor();
+  assert.ok(Math.abs((await grid.locator("th.dt-first").boundingBox()).y - (await grid.boundingBox()).y) < 2);
+  assert.ok(await grid.evaluate(el => el.scrollLeft > 0 && el.scrollTop > 0));
+  console.log("✓ grid window, row metrics, IME, navigation, resize, mobile selection and sticky header");
+} finally {
+  await browser.close();
+  dev.stop();
+}

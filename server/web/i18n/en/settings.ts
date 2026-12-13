@@ -1,5 +1,7 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const settings: Record<string, string> = {
+  "为助理提供操作步骤和参考文件，处理相关任务时自动调用。": "Give the assistant instructions and reference files to use automatically on relevant tasks.",
+  "技能使用说明": "Using skills",
   "语言": "Language",
   "界面、新建笔记用的模板和助理的回答都用这种语言，在所有设备上生效": "Used for the interface, new-note templates and the assistant's replies, on all your devices",
 

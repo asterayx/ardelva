@@ -1,4 +1,4 @@
-import {TableGrid} from "./TableGrid";
+import {TableGrid, useGridDensity} from "./TableGrid";
 import { SlidersHorizontal } from "lucide-react";
 import { post } from "../embed/bridge";
 import { TeamBatch } from "./TeamBatch";
@@ -194,7 +194,8 @@ function SheetEditor({
   const [tools, expand] = useState(false);
   const [threshold, thresholdAt] = useState(""),
     [highlight, mark] = useState("");
-  const [scroll, scrolled] = useState(0);
+  const density=useGridDensity();
+  const [firstRow, scrolled]=useState(0);
   const grid = useRef<HTMLDivElement>(null);
   const dragged = useRef<Draft | null>(null);
   const [menu, context] = useState<Draft>();
@@ -230,8 +231,13 @@ function SheetEditor({
     scrolled(0);
     if (grid.current) grid.current.scrollTop = 0;
   }, [sheet.offset, layout, params.query, params.sort, params.desc, params.view]);
-  const windowStart = Math.max(0, Math.min(rows.length - 30, Math.floor(scroll / 62) - 5));
-  const windowEnd = Math.min(rows.length, windowStart + 30);
+  // Enough rows for the tallest allowed viewport (1050px) plus overscan.
+  const windowSize=Math.ceil(1050/density.height)+10;
+  const windowStart=Math.max(0,Math.min(rows.length-windowSize,firstRow-5));
+  const windowEnd=Math.min(rows.length,windowStart+windowSize);
+  useEffect(()=>{
+    if(grid.current)grid.current.scrollTop=firstRow*density.height;
+  },[density.height]);
   const [group, groupBy] = useState(sheet.presentation?.groupBy??"");
   const presentation={layout,groupBy:group,widths};
   const groupField =
@@ -275,7 +281,7 @@ function SheetEditor({
           <TeamActivity {...{ base, item, s, row: selected, fields: visibleFields }} />
         </div>
       </Modal>}
-      <div className="team-line">
+      <div className="team-line sheet-views">
         <strong>{t("共 {n} 行", { n: sheet.total })}</strong>
         {item.directory && <small>{t("由组织通讯录自动更新")}</small>}
         <TeamActivity base={base} s={s} item={{ ...item, tableVersion: sheet.cursor.tableVersion }} />
@@ -328,6 +334,7 @@ function SheetEditor({
           placeholder={t("筛选记录")}
           onChange={(e) => filter(e.target.value)}
         />
+        {layout==="grid" && density.control}
         <button type="button" className="btn sm team-tool-toggle" aria-expanded={tools}
           aria-label={t("表格工具")} title={t("表格工具")} onClick={() => expand(!tools)}>
           <SlidersHorizontal size={16} />
@@ -563,7 +570,8 @@ function SheetEditor({
         <div
           className="team-table"
           ref={grid}
-          onScroll={(e) => scrolled(e.currentTarget.scrollTop)}
+          style={{"--dt-height":density.height+"px"} as React.CSSProperties}
+          onScroll={(e) => scrolled(Math.floor(e.currentTarget.scrollTop/density.height))}
           onKeyDown={(e) => {
             if (!e.key.startsWith("Arrow")) return;
             const cell = (e.target as HTMLElement).closest("td");
@@ -582,11 +590,11 @@ function SheetEditor({
         >
           <TableGrid columns={visibleFields} rows={rows.slice(windowStart,windowEnd)}
             view={{id:params.view,name:"",hidden:[],filters:[],sorts:params.sort?[{column:params.sort,desc:params.desc}]:selectedView?.sorts??[],widths:displayWidths}}
-            indexWidth={compact||item.directory?48:138} endWidth={admin?100:0} indexHeader={<th aria-label={compact||item.directory?t("行记录"):t("行归属")}>{compact||item.directory?"#":t("行归属")}</th>} endHeader={admin?<th/>:undefined}
+            indexWidth={compact||item.directory?48:138} endWidth={admin?78:0} indexHeader={<th aria-label={compact||item.directory?t("行记录"):t("行归属")}>{compact||item.directory?"#":t("行归属")}</th>} endHeader={admin?<th/>:undefined}
             onColumnMenu={(_,f)=>patch({sort:f.id,desc:params.sort===f.id&&!params.desc})}
             onResize={(id,w)=>resize(old=>({...old,[id]:w}))}
-            before={!!windowStart && <tr aria-hidden="true" style={{height:windowStart*62}}/>}
-            footer={windowEnd<rows.length&&<tr aria-hidden="true" style={{height:(rows.length-windowEnd)*62}}/>}
+            before={!!windowStart && <tr aria-hidden="true" style={{height:windowStart*density.height}}/>}
+            footer={windowEnd<rows.length&&<tr aria-hidden="true" style={{height:(rows.length-windowEnd)*density.height}}/>}
             row={(r,index)=>{
               const i=index+windowStart;
               return <>
@@ -595,9 +603,9 @@ function SheetEditor({
                       {!item.directory && !r.deleted && <TeamActivity {...{ base, item, s, row: r, fields: visibleFields }} />}
                     </td>
                     {visibleFields.map((f) => (
-                      <td key={f.id}>
+                      <td key={f.id} data-kind={f.type}>
                         <button
-                          aria-label={f.name + " " + (i + 1)}
+                          aria-label={f.name + " " + (sheet.offset+i + 1)}
                           disabled={!!r.deleted || (!item.directory && !editable(f))}
                           title={cell(r, f)}
                           onContextMenu={(e) => {

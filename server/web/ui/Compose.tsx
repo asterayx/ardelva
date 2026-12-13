@@ -86,9 +86,9 @@ export function ComposePage({menu}:{menu:ReactNode}){
         onClick={()=>{if(mode!==i)clear(i);}}><Icon size={17}/>{name}</button>)}</div>
       <p className="page-sub">{current.hint}</p>
       <fieldset disabled={!!busy}>
-        <input className="compose-title" value={title} onChange={e=>setTitle(e.target.value)} placeholder="文档标题（可选）" aria-label="文档标题"/>
-        {mode===0?<input type="url" aria-label="文章网址" value={input} onChange={e=>setInput(e.target.value)} placeholder="https://…"/>:
-          mode===1?<><input type="file" aria-label="文章截图" multiple accept="image/*" onChange={e=>setFiles(Array.from(e.target.files??[]).sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true})))}/>
+        <label>文档标题（可选）<input className="compose-title" value={title} onChange={e=>setTitle(e.target.value)} placeholder="留空自动生成" aria-label="文档标题"/></label>
+        {mode===0?<label>文章网址<input type="url" aria-label="文章网址" value={input} onChange={e=>setInput(e.target.value)} placeholder="https://…"/></label>:
+          mode===1?<><label>文章截图<input type="file" aria-label="文章截图" multiple accept="image/*" onChange={e=>setFiles(Array.from(e.target.files??[]).sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true})))}/></label>
             {!!files.length&&<details><summary>已选 {files.length} 张 · 按文件名排序</summary>
               {files.map((f,i)=><div key={i}>{i+1}. {f.name}</div>)}</details>}</>:
           <>{mode===2&&turns.length>0&&<div className="compose-chat" ref={panel}>{turns.map((t,i)=><div key={i}><strong>{t.user}</strong><p>{t.answer}</p></div>)}</div>}

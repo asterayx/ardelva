@@ -1,5 +1,7 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const notes: Record<string, string> = {
+  "新建页面时选择模板，自动填入常用内容。": "Choose a template to prefill a new page.",
+  "模板使用说明": "Using templates",
   "个人模板": "Personal templates",
   "组织模板": "Organization templates",
   "选择模板": "Choose a template",

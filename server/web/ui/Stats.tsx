@@ -43,7 +43,7 @@ export function StatsPage({ menu }: { menu: ReactNode }) {
       <TopBar menu={menu} title="" capsule={t("运行统计")} />
       <div className="page">
         <div className="page-inner">
-          <div style={{ display: "flex", alignItems: "flex-end", gap: 12 }}>
+          <div className="stats-heading">
             <div style={{ flex: 1 }}><h1 className="page-title">{t("运行统计")}</h1><p className="page-sub">{t("按本账号的任务统计，包含任务中调用组织模型的步骤。独立的空间助理请求计入组织用量。")}</p></div>
             <div className="segmented" style={{ marginBottom: 22 }}>
               {[7, 30].map((d) => <button key={d} className={days === d ? "on" : ""} onClick={() => setDays(d)}>{t("{n} 天", { n: d })}</button>)}

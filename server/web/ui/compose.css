@@ -1,18 +1,23 @@
 .page-inner.compose { max-width: 840px; padding-bottom: 90px; }
-.compose-tabs { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; padding:5px; background:var(--accent-soft); border-radius:15px; margin:20px 0 14px; }
+.compose-tabs { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; padding:5px; background:var(--panel); border-radius:15px; margin:20px 0 14px; }
 .compose-tabs button,.compose-row [role=status] { display:flex; gap:7px; align-items:center; justify-content:center; }
 .compose-tabs button { color:var(--ink-2); background:none; min-height:44px; border:0; border-radius:11px; font-weight:500; cursor:pointer; }
-.compose [aria-pressed=true] { color:var(--accent); background:var(--bg); box-shadow:0 1px 5px #182b3a18; }
-.compose fieldset { border:1px solid var(--hairline); border-radius:16px; padding:6px 18px 16px; min-width:0; margin:18px 0 12px; }
+.compose [aria-pressed=true] { color:var(--action); background:var(--card); box-shadow:0 1px 5px #182b3a18; }
+.compose fieldset { border:1px solid var(--hairline); border-radius:16px; background:var(--card);box-shadow:var(--soft-shadow);padding:16px; min-width:0; margin:18px 0 12px; }
 .compose input,.compose textarea { font:inherit; color:var(--ink); background:transparent; padding:14px 0; width:100%; min-width:0; border:0; box-sizing:border-box; }
-.compose .compose-title { font-weight:600; border-bottom:1px solid var(--hairline); margin-bottom:6px; }
+.compose fieldset>label {display:block;color:var(--ink-2);font-size:13px;font-weight:550}
+.compose fieldset>label+label {margin-top:12px}
+.compose fieldset>label input {margin-top:6px;height:var(--control-h);border:1px solid var(--hairline-strong);border-radius:var(--field-radius);padding:0 12px;font-size:16px;font-weight:400}
+.compose fieldset input[type=file] {padding:0;border:1px dashed var(--hairline-strong);height:auto;font-size:14px}
+.compose input::file-selector-button {min-height:var(--control-h);background:var(--action-bg);color:var(--action);border:0;padding:0 14px;margin-right:10px;cursor:pointer}
+.compose fieldset :is(input,textarea):focus-visible {outline:2px solid var(--action);outline-offset:1px;border-radius:var(--field-radius)}
 .compose textarea { resize:vertical; line-height:1.75; }
 .compose input[type=number] { width:75px; padding:8px; border:1px solid var(--hairline); border-radius:8px; }
 .compose-row { display:flex; align-items:center; flex-wrap:wrap; gap:10px; color:var(--ink-2); }
 .compose-row .select { max-width:100%; }
 .compose details,.compose-chat { overflow:auto; max-height:38vh; font-size:14px; overflow-wrap:anywhere; }
 .compose-chat { padding:16px 0; white-space:pre-wrap; line-height:1.7; border-bottom:1px solid var(--hairline); }
-.compose-chat strong { color:var(--accent); }
+.compose-chat strong { color:var(--action); }
 .compose [role=alert] { color:var(--danger,#c35039); overflow-wrap:anywhere; }
 .compose section { border-top:1px solid var(--hairline); padding-top:18px; margin-top:24px; }
 .compose section textarea { padding:16px; border-radius:12px; border:1px solid var(--hairline); margin:12px 0; }
