@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Sparkles, Square } from "lucide-react";
+import { Square } from "lucide-react";
 import { writingSettings } from "../../src/notes/writing";
 import { splitFrontmatterBlock } from "../../src/notes/properties";
 import { Composition, saveEditions } from "../lib/composeRun";
@@ -37,7 +37,9 @@ export function WritingAssistant({path,settings,team,current,apply,close,standar
   useEffect(()=>{job.current?.cancel();job.current=null;},[team?.rev]);
   const log=useRef<HTMLDivElement>(null);
   useEffect(()=>{active.current=true;return ()=>{active.current=false;job.current?.cancel();};},[]);
-  useEffect(()=>{if(log.current)log.current.scrollTop=log.current.scrollHeight;},[turns,result]);
+  useEffect(()=>{
+    if(log.current)log.current.scrollTop=result?0:log.current.scrollHeight;
+  },[turns,result,index]);
   const leave=(fn:()=>void)=>{
     if(!saved&&(busy||result||turns.length)&&!confirm("关闭后将丢弃未写入的内容，继续吗？"))return;
     job.current?.cancel();fn();
@@ -82,13 +84,18 @@ export function WritingAssistant({path,settings,team,current,apply,close,standar
   const panel=<div className="writing-assistant">
     <div className="writing-log" ref={log}>
       <p className="hint">{hint}</p>
+      {team&&<small>组织模型 · 当前文档</small>}
       {settings.skill&&<small>推荐技能 · {settings.skill}</small>}
       {turns.map((t,i)=><div key={i}><strong>{t.user}</strong><p>{t.answer}</p></div>)}
       {partial&&!progress.includes("核对")&&!progress.includes("梳理")&&<p>{partial}</p>}
       {result&&<>
         {result.docs.length>1&&<div className="writing-actions">{result.docs.map((d,i)=>
           <button key={i} className="btn sm" aria-pressed={index===i} onClick={()=>select(i)}>{d.name}</button>)}</div>}
-        <p>{result.docs[index].body}</p>
+        {result.docs[index].body.split(/(!\[[^\n]*?\]\(figures\/[\w-]+\.svg\))/g).map((part,i)=>{
+          const file=/^!\[([^\n]*)\]\(figures\/([\w-]+\.svg)\)$/.exec(part);
+          const figure=file&&result.figures.find(f=>f.name===file[2]);
+          return figure?<img key={i} loading="lazy" alt={file![1]} src={"data:image/svg+xml;charset=utf-8,"+encodeURIComponent(figure.body)}/>:<span key={i}>{part}</span>;
+        })}
       </>}
     </div>
     <div className="composer-wrap">
@@ -120,5 +127,5 @@ export function WritingAssistant({path,settings,team,current,apply,close,standar
       {standard&&<button className="btn sm ghost" onClick={()=>leave(standard)}>切换到文档问答</button>}
     </div>
   </div>;
-  return native?panel:<AgentFrame title={<span className="agent-title"><Sparkles size={16}/>助理 · {name}</span>} onClose={()=>leave(close)}>{panel}</AgentFrame>;
+  return native?panel:<AgentFrame title={<span className="agent-title">助理 · {name}</span>} onClose={()=>leave(close)}>{panel}</AgentFrame>;
 }

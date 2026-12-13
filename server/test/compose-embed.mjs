@@ -51,7 +51,10 @@ try{
       await click("读取并翻译");await save();
       await open("images");
       await p.getByLabel("文章截图").setInputFiles(Array.from({length:12},(_,i)=>({name:i+".png",mimeType:"image/png",buffer:Buffer.from("fake")})));
-      await click("识别并翻译");await save();
+      await click("识别并翻译");
+      await p.locator(".writing-log img").first().waitFor();
+      assert.equal(await p.locator(".writing-log img").count(),12);
+      await save();
       assert.equal(index,12);
       assert.equal([...local.files.keys()].filter(s=>s.endsWith(".svg")).length,36);
       await open("minutes");

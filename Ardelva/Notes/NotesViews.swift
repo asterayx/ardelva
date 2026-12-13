@@ -714,6 +714,7 @@ struct NoteDetailView: View {
         var anchor: NoteAnchor? = nil
         /// 手帐里一条的「转成页面 / 并入… / 写成博客」：助理面板先让你挑素材再发出
         var jot: JotAction? = nil
+        var ordinary = false
     }
 
     /// 点 ✨（选中文字的菜单、键盘上方的工具条，或单独一行写「@ai 指令」回车）：打开助理，记下选区 / 光标，回答写回这里
@@ -812,11 +813,15 @@ struct NoteDetailView: View {
     }
 
     @ViewBuilder private func agentView(_ a: AgentRequest, onClose: (() -> Void)?) -> some View {
-        if a.prompt == nil, a.selection.isEmpty, let route = writingPath(a.text) {
+        if !a.ordinary, a.prompt == nil, a.selection.isEmpty, let route = writingPath(a.text) {
             VStack(spacing: 0) {
                 HStack {
                     Label("助理", systemImage: "sparkles")
                     Spacer()
+                    Button("文档问答") {
+                        save()
+                        agent = AgentRequest(selection: "", text: text, ordinary: true)
+                    }
                     Button("关闭") { agent = nil }
                 }.padding()
                 WebScreenView(path: route, local: true)

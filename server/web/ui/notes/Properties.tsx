@@ -24,6 +24,8 @@ const readOpen = () => { try { return localStorage.getItem(OPEN_KEY) === "1"; } 
 /// 收起时的一行摘要：属性值连起来（标签带 #）
 const summary = (props: Prop[]) =>
   props.flatMap((p) => {
+    if (["writing","openAssistant","scope","writingPrompt","suggestedSkill","outputFormat"].includes(p.key)
+        && props.some(x=>x.key==="writing")) return [];
     const v = p.value;
     if (v === null || v === "" || (Array.isArray(v) && !v.length)) return [];
     if (Array.isArray(v)) return v.map((x) => (/^tags$/i.test(p.key) ? `#${x}` : String(x)));

@@ -10,3 +10,4 @@
 .writing-assistant [role=alert] {color:var(--danger)}
 .writing-actions button[aria-pressed=true] {background:var(--action-bg);color:var(--action)}
 @media(max-width:820px){.writing-assistant textarea,.writing-actions input{font-size:16px}}
+.writing-log img {display:block;max-width:100%;height:auto;background:white;border-radius:8px}
