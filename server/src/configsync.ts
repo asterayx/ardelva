@@ -39,6 +39,12 @@ export function applyOps(current: UserConfig, ops: ConfigOp[]): ApplyResult {
         const { managedBy: _managedBy, ...values } = item;
         const next = { ...values, id };
         const at = list.findIndex((x) => x.id.toUpperCase() === id);
+        // A stored model key may not silently follow an endpoint change.
+        // An explicitly supplied replacement is written after removing the old one.
+        if (at >= 0 && op.coll === "providers") {
+          const address = (url: unknown) => String(url ?? "").trim().replace(/\/+$/, "");
+          if (address(c.providers[at].baseURL) !== address(item.baseURL)) deletedSecrets.push("provider." + id);
+        }
         if (at >= 0) list[at] = next; else list.push(next);
         break;
       }

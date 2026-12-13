@@ -38,7 +38,7 @@ struct CloudSettingsView: View {
                 if signedIn {
                     Text("如需切换服务器，请先退出登录。").appFont(.footnote)
                 } else {
-                    Text("部署好的 Worker 地址。网页版也在这个地址上。").appFont(.footnote)
+                    Text("个人和团队使用同一入口，也可以填写私有服务器地址。").appFont(.footnote)
                 }
             }
 

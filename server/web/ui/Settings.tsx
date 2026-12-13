@@ -30,7 +30,7 @@ export function SettingsPage({ menu, onLogout }: { menu: ReactNode; onLogout: ()
 
           <nav className="settings-jump" aria-label={t("设置")}>
             {[
-              ["appearance", t("外观")], ["account", t("账号")], ["org", t("组织")], ["providers", t("模型服务商")],
+              ["appearance", t("外观")], ["account", t("账号")], ["org", t("组织与邀请")], ["providers", t("模型服务商")],
             ].map(([key, label]) =>
               <button key={key} onClick={() => {
                 const section = document.getElementById("settings-" + key);
@@ -90,6 +90,7 @@ export function SettingsPage({ menu, onLogout }: { menu: ReactNode; onLogout: ()
 
 /// 从 App 打开（/settings?embed=1#mail）：只显示 # 指定的那一节；没指定或不认识就显示全部（没有主菜单）
 const SECTIONS: Record<string, () => ReactNode> = {
+  org: () => <OrgSection />,
   calendar: () => <CalendarSection />,
   mail: () => <MailSection />,
   skills: () => <SkillsSection />,

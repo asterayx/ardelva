@@ -398,3 +398,6 @@
 "每轮对话结束后由服务端自动存入，删除对话时一并删除。" = "Saved automatically by the server after each turn, and deleted along with the chat.";
 "用 Markdown 记录想法，[[双链]] 连接笔记。\n对话里的回答长按可以「存为笔记」，助理也能读写你的笔记。\n笔记会和网页、其他设备同步。" = "Capture ideas in Markdown and connect notes with [[links]].\nLong-press a reply in a chat to \"Save to notes\"; the assistant can read and write your notes too.\nNotes sync with the web and your other devices.";
 "如需切换服务器，请先退出登录。" = "Sign out before switching servers.";
+"组织与邀请" = "Organizations & invitations";
+"个人和团队使用同一入口，也可以填写私有服务器地址。" = "Personal and team spaces share one address. You can also enter a private server address.";
+"更改地址会清除旧密钥。如需继续使用，请重新填写。" = "Changing the address removes the old key. Re-enter it to keep using it.";

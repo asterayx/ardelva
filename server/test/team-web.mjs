@@ -29,6 +29,10 @@ try {
     await p.goto(dev.base + "/spaces");
     await p.getByPlaceholder("访问令牌").fill(dev.token);
     await click("进入");
+    await p.getByLabel("所属组织").waitFor();
+    await p.getByPlaceholder("空间名称").waitFor();
+    await fit();
+    await shot("mobile-spaces");
     await click("组织通讯录");
     await dialog.getByPlaceholder("搜索成员或部门").waitFor();
     await click("关闭", dialog);
@@ -66,7 +70,12 @@ try {
     assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 2));
 
     await shot("mobile-review");
+    await dialog.getByLabel("全部操作").selectOption("pending-change");
+    await dialog.locator("article[data-action=change]").waitFor();
+    assert.equal(await dialog.locator("article[data-action=version]").count(), 0);
     await click("标记已解决", dialog);
+    await dialog.locator("article[data-action=change]").waitFor({state:"detached"});
+    await dialog.getByLabel("全部操作").selectOption("");
     await dialog.locator("article[data-action=resolved]").waitFor();
     await click("查看变更", dialog);
     await dialog.getByText(/− 初稿/).waitFor();

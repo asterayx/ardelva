@@ -2,7 +2,7 @@
 // 每次修改只把「改动」发给服务端（POST /api/config/ops），其他设备收到 config_changed 后自己拉取。
 import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, ChevronUp, Pencil, Plus, Trash2 } from "lucide-react";
-import { API, newID, type ConfigState } from "../lib/api";
+import { api, API, newID, type ConfigState } from "../lib/api";
 import type { AppSettings, CustomToolDef, CustomToolParam, MCPServer, Provider, ServiceCategory, ServiceConfig, ServiceKind } from "../../src/protocol";
 import { isDefaultSearchMCP } from "../../src/defaults";
 import { useStore } from "../lib/store";
@@ -49,10 +49,10 @@ export function ConfigSections() {
 }
 
 /// 组织配置（组织管理页用）：和个人的一样的编辑方式；「当前」就是组织的默认
-export function OrgConfigSections({ state, apply }: { state: ConfigState; apply: Apply }) {
+export function OrgConfigSections({ state, apply, orgId }: { state: ConfigState; apply: Apply; orgId: string }) {
   return (
     <>
-      <ProvidersSection state={state} apply={apply} />
+      <ProvidersSection state={state} apply={apply} orgId={orgId} />
       <ServicesSection state={state} apply={apply} />
       <ToolsSection state={state} apply={apply} />
       <MCPSection state={state} apply={apply} />
@@ -171,7 +171,7 @@ const secretsOf = (key: string, v: string | null): Record<string, string> | unde
 
 // MARK: - 模型服务商
 
-function ProvidersSection({ state, apply }: { state: ConfigState; apply: Apply }) {
+function ProvidersSection({ state, apply, orgId }: { state: ConfigState; apply: Apply; orgId?: string }) {
   const { config, secretKeys } = state;
   const [editing, setEditing] = useState<Provider | null>(null);
   const [picking, setPicking] = useState(false);
@@ -213,7 +213,7 @@ function ProvidersSection({ state, apply }: { state: ConfigState; apply: Apply }
       {error && <p className="error-text">{error}</p>}
       {picking && <PresetPicker title={t("添加模型服务商")} presets={providerPresets} describe={(p) => p.baseURL === "https://" ? t("填写自己的地址") : `${p.baseURL}${p.model ? " · " + p.model : ""}`}
         onClose={() => setPicking(false)} onPick={(p) => { setPicking(false); setEditing({ ...p, id: "" }); }} />}
-      {editing && <ProviderModal provider={editing} hasKey={secretKeys.includes(`provider.${editing.id}`)} onClose={() => setEditing(null)}
+      {editing && <ProviderModal provider={editing} orgId={orgId} rev={state.rev} hasKey={secretKeys.includes(`provider.${editing.id}`)} onClose={() => setEditing(null)}
         onSave={async (p, key) => {
           const id = p.id || newID();
           const ops: Op[] = [{ op: "put", coll: "providers", item: { ...p, id } }];
@@ -225,11 +225,48 @@ function ProvidersSection({ state, apply }: { state: ConfigState; apply: Apply }
   );
 }
 
-function ProviderModal({ provider, hasKey, onClose, onSave }: { provider: Provider; hasKey: boolean; onClose: () => void; onSave: (p: Provider, key: string | null) => Promise<void> }) {
+function ModelCatalog({ provider, orgId, rev, choose }: {
+  provider: Provider; orgId?: string; rev: number; choose: (model: string) => void;
+}) {
+  const [models, setModels] = useState<string[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [error, fail] = useState("");
+  const load = async () => {
+    fail("");
+    setBusy(true);
+    try {
+      const path = (orgId ? "/o/" + encodeURIComponent(orgId) : "") + "/config/models";
+      const result = await api<{ models: string[] }>("POST", path, {
+        id: provider.id, baseURL: provider.baseURL, baseRev: rev,
+      });
+      setModels(result.models);
+    } catch (e) {
+      setModels([]);
+      fail(errorText(e));
+    } finally { setBusy(false); }
+  };
+  return <div className="field">
+    <button className="btn sm" type="button" disabled={busy} onClick={load}>
+      {busy ? t("正在加载…") : t("从服务器获取模型列表")}
+    </button>
+    {error && <span className="error-text" role="alert">{error}</span>}
+    {!!models.length && <select className="select" aria-label={t("选择模型")}
+      value={models.includes(provider.model) ? provider.model : ""} onChange={(e) => choose(e.target.value)}>
+      <option disabled value="">{t("选择模型")}</option>
+      {models.map((model) => <option key={model} value={model}>{model}</option>)}
+    </select>}
+  </div>;
+}
+
+function ProviderModal({ provider, hasKey, onClose, onSave, orgId, rev }: { orgId?: string; rev: number; provider: Provider; hasKey: boolean; onClose: () => void; onSave: (p: Provider, key: string | null) => Promise<void> }) {
   const [p, setP] = useState(provider);
   const [key, setKey] = useState<string | null>(null);
   const set = <K extends keyof Provider>(k: K, v: Provider[K]) => setP((x) => ({ ...x, [k]: v }));
   const anthropic = p.format === "anthropic";
+  const addressChanged = provider.baseURL.trim().replace(/\/+$/, "") !== p.baseURL.trim().replace(/\/+$/, "");
+  const saved = !!provider.id && key == null && provider.baseURL === p.baseURL &&
+    provider.format === p.format && provider.extraHeaders === p.extraHeaders &&
+    provider.authStyle === p.authStyle && provider.anthropicVersion === p.anthropicVersion;
   return (
     <EditModal title={provider.id ? t("编辑服务商") : t("添加服务商")} onClose={onClose} onSave={() => onSave(p, key)} disabled={!p.name.trim() || !p.baseURL.trim()}>
       <Text label={t("名称")} value={p.name} onChange={(v) => set("name", v)} />
@@ -241,6 +278,8 @@ function ProviderModal({ provider, hasKey, onClose, onSave }: { provider: Provid
       </div>
       <Text label="Base URL" mono value={p.baseURL} onChange={(v) => set("baseURL", v)} placeholder="https://api.example.com/v1" hint={t("也可以直接填完整的 …/chat/completions 或 …/messages 地址")} />
       <Text label={t("模型")} mono value={p.model} onChange={(v) => set("model", v)} />
+      {saved && <ModelCatalog key={rev} provider={p} orgId={orgId} rev={rev} choose={(id) => set("model", id)} />}
+      {addressChanged && hasKey && key == null && <p className="notice">{t("更改地址会清除旧密钥。如需继续使用，请重新填写。")}</p>}
       <SecretField label="API Key" saved={hasKey} value={key} onChange={setKey} hint={t("密钥加密保存在服务端，任何设备都读不回明文。")} />
       <Text label={t("最大输出 tokens")} type="number" value={p.maxTokens} onChange={(v) => set("maxTokens", Number(v) || 0)} hint={t("填 0 表示不发送 max_tokens，由模型服务决定（Anthropic 格式按 16000）")} />
       <Switch label={t("流式输出")} checked={p.stream} onChange={(v) => set("stream", v)} />

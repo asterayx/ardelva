@@ -46,7 +46,7 @@ export function TeamActivity(props: Props) {
 }
 function Timeline({ s, item, base, row, fields, close }: Props & { close: () => void }) {
   const [pinned, pin] = useState({ rev: item.rev, tableVersion: item.tableVersion, versions: row?.versions });
-  const [query, filter] = useState({ field: "", author: "", action: "", since: 0, offset: 0 });
+  const [query, filter] = useState({ field: "", author: "", action: "", open: false, since: 0, offset: 0 });
   const [data, set] = useState<{ events: Activity[]; more: boolean }>();
   const [error, fail] = useState(""),
     [busy, wait] = useState(false);
@@ -132,7 +132,8 @@ function Timeline({ s, item, base, row, fields, close }: Props & { close: () => 
         respond(undefined);
         tag("");
       }
-      update({ action: "", author: "" });
+      if (r) update({});
+      else update({ action: "", open: false, author: "" });
     });
   const compare = (e: Activity) =>
     act(async () => {
@@ -261,10 +262,14 @@ function Timeline({ s, item, base, row, fields, close }: Props & { close: () => 
         <select
           className="select"
           aria-label={t("全部操作")}
-          value={query.action}
-          onChange={(e) => update({ action: e.target.value })}
+          value={query.open ? "pending-change" : query.action}
+          onChange={(e) => {
+            const open = e.target.value === "pending-change";
+            update({ action: open ? "change" : e.target.value, open });
+          }}
         >
           <option value="">{t("全部操作")}</option>
+          <option value="pending-change">{t("待处理的修改建议")}</option>
           {Object.entries(title).map(([k, v]) => (
             <option key={k} value={k}>
               {v}

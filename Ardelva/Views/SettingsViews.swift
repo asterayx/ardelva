@@ -117,6 +117,7 @@ struct SettingsView: View {
                 WebSettingsRow(title: "邮件", systemImage: "envelope", section: "mail")
                 WebSettingsRow(title: "日历", systemImage: "calendar", section: "calendar")
                 if cloud.api != nil {
+                    WebSettingsRow(title: "组织与邀请", systemImage: "building.2", section: "org")
                     NavigationLink { WebScreenView(path: "/spaces", title: String(localized: "团队空间")) } label: {
                         Label("团队空间", systemImage: "person.3")
                     }
@@ -406,6 +407,8 @@ struct ProviderListView: View {
 // MARK: - 编辑服务商
 
 struct ProviderEditView: View {
+    @Environment(CloudSession.self) private var cloud
+    private let savedProvider: Provider
     @Environment(AppStore.self) private var store
     @Environment(\.dismiss) private var dismiss
     @State private var draft: Provider
@@ -415,6 +418,7 @@ struct ProviderEditView: View {
     @State private var message: String?
 
     init(original: Provider) {
+        savedProvider = original
         _draft = State(initialValue: original)
         _apiKey = State(initialValue: Keychain.get(original.keychainKey) ?? "")
     }
@@ -431,6 +435,9 @@ struct ProviderEditView: View {
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                 SecureField("API Key", text: $apiKey)
+                if savedProvider.baseURL != draft.baseURL && store.providers.contains(where: { $0.id == draft.id }) {
+                    Text("更改地址会清除旧密钥。如需继续使用，请重新填写。").appFont(.footnote).foregroundStyle(.secondary)
+                }
             } header: {
                 Text("基本").appFont(.footnote)
             }
@@ -507,6 +514,11 @@ struct ProviderEditView: View {
                 }
             }
         }
+        .onChange(of: draft.baseURL) { _, _ in
+            models = []
+            apiKey = ""
+            message = nil
+        }
         .navigationTitle(draft.name.isEmpty ? String(localized: "服务商") : draft.name)
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
@@ -524,7 +536,25 @@ struct ProviderEditView: View {
         loadingModels = true
         defer { loadingModels = false }
         do {
-            models = try await ModelLister.list(draft, key: apiKey.trimmingCharacters(in: .whitespacesAndNewlines))
+            let target = draft
+            let key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            let found: [String]
+            if let api = cloud.api, store.providers.contains(where: { $0.id == target.id }),
+               target.baseURL == savedProvider.baseURL, target.extraHeaders == savedProvider.extraHeaders,
+               target.format == savedProvider.format, target.authStyle == savedProvider.authStyle,
+               target.anthropicVersion == savedProvider.anthropicVersion,
+               key == (Keychain.get(target.keychainKey) ?? "") {
+                struct Query: Encodable { let id: UUID; let baseURL: String }
+                struct Result: Decodable { let models: [String] }
+                let result = try await api.request("POST", "/config/models",
+                    body: Query(id: target.id, baseURL: target.baseURL), as: Result.self)
+                guard cloud.api?.token == api.token, cloud.api?.base == api.base else { return }
+                found = result.models
+            } else {
+                found = try await ModelLister.list(target, key: key)
+            }
+            guard target == draft else { return }
+            models = found
             message = String(localized: "获取到 \(models.count) 个模型（连接正常）")
             if draft.model.isEmpty, let first = models.first { draft.model = first }
         } catch {

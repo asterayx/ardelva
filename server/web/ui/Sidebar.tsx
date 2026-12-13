@@ -1,3 +1,4 @@
+import { Orgs } from "../lib/orgs";
 // 侧栏（同 Claude 桌面版）：最上面一行是 Ardelva 和后退 / 前进；下面三个图标切换知识库、助理、计划，
 // 切到哪块就去那块上次停的页面，下面的列表也换成那块的：知识库是新建页面、今日手帐、最近打开的笔记、文件树、表格、模板、技能；
 // 助理是新对话和最近的对话；计划是今天、日历、待办。打开不属于三块的页面（翻译、记忆、设置……）时侧栏停在原来那块。
@@ -75,8 +76,17 @@ export function Sidebar({ open }: { open: boolean }) {
   const running = useStore((s) => Object.values(s.runs).filter(Boolean).length);
   const activeNote = /^\/notes\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
   const activeConv = /^\/c\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
+  const configVersion = useStore((s) => s.configVersion);
+  const [showSpaces, setShowSpaces] = useState(false);
+  useEffect(() => {
+    const c = new AbortController();
+    Orgs.mine(c.signal).then((d) => {
+      if (!c.signal.aborted) setShowSpaces(d.spacesEnabled !== false && !!(d.orgs.length || d.invites.length));
+    }).catch(() => { /* 旧服务器没有组织接口，仍可用个人功能 */ });
+    return () => c.abort();
+  }, [configVersion]);
   const tools = [
-    { href: "/spaces", label: t("团队空间"), icon: Users, active: location.startsWith("/spaces") },
+    ...(showSpaces || location === "/spaces" ? [{ href: "/spaces", label: t("团队空间"), icon: Users, active: location === "/spaces" }] : []),
     { href: "/translate", label: t("翻译"), icon: Languages, active: location.startsWith("/translate") },
     { href: "/memory", label: t("记忆"), icon: Brain, active: location.startsWith("/memory") },
     { href: "/tasks", label: t("定时任务"), icon: AlarmClock, active: location.startsWith("/tasks") },

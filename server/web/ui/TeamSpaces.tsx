@@ -1,3 +1,5 @@
+import { Link, useSearch } from "wouter";
+import { useStore } from "../lib/store";
 import { TeamAssistant } from "./TeamAssistant";
 import { TeamDirectory, SpaceStructure, pathName } from "./TeamDirectory";
 import { TeamActivity } from "./TeamActivity";
@@ -65,7 +67,7 @@ const permissions = () => ({
   owner: t("所有者"),
 });
 const person = (list: Member[], id: string) => list.find((p) => p.id === id)?.name ?? id;
-function useData<T>(read: (s: AbortSignal) => Promise<T>) {
+function useData<T>(read: (s: AbortSignal) => Promise<T>, version = 0) {
   const [data, update] = useState<T>();
   const [error, setError] = useState("");
   const [count, bump] = useState(0);
@@ -86,7 +88,7 @@ function useData<T>(read: (s: AbortSignal) => Promise<T>) {
         }
       });
     return () => c.abort();
-  }, [count]);
+  }, [count, version]);
   const status = error ? (
     <div className="error-text" role="alert">
       {error}{" "}
@@ -125,9 +127,23 @@ function useAction() {
   };
 }
 export function TeamSpaces({ menu, native = false }: { menu: ReactNode; native?: boolean }) {
-  const { data, status } = useData<MyOrgs>((s) => Orgs.mine(s));
-  const [chosen, select] = useState("");
-  const org = chosen || data?.orgs[0]?.id;
+  const version = useStore((s) => s.configVersion);
+  const { data, status, refresh } = useData<MyOrgs>((s) => Orgs.mine(s), version);
+  const search = useSearch();
+  const [chosen, select] = useState(() => new URLSearchParams(search).get("org") ?? "");
+  const { run, busy, failure } = useAction();
+  const paused = data?.spacesEnabled === false;
+  // Pin the first selection. A removed membership must never redirect edits to a different organization.
+  useEffect(() => {
+    if (!chosen && data?.orgs.length) select(data.orgs[0].id);
+  }, [chosen, data]);
+  useEffect(() => {
+    const onVisible = () => { if (!document.hidden) refresh(); };
+    document.addEventListener("visibilitychange", onVisible);
+    return () => document.removeEventListener("visibilitychange", onVisible);
+  }, []);
+  const current = data?.orgs.find((o) => o.id === chosen);
+  const org = paused ? undefined : current?.id;
   return (
     <>
       <TopBar menu={menu} title="" capsule={t("团队空间")} />
@@ -138,14 +154,15 @@ export function TeamSpaces({ menu, native = false }: { menu: ReactNode; native?:
               <Users size={24} />
               {t("团队空间")}
             </h1>
-            {org && (
+            {!!data?.orgs.length && !paused && (
               <select
                 className="select"
                 aria-label={t("所属组织")}
-                value={org}
+                value={org ?? ""}
                 onChange={(e) => select(e.target.value)}
               >
-                {data?.orgs.map((o) => (
+                {!org && <option disabled value="">{t("选择组织")}</option>}
+                {data.orgs.map((o) => (
                   <option key={o.id} value={o.id}>
                     {o.name}
                   </option>
@@ -154,7 +171,31 @@ export function TeamSpaces({ menu, native = false }: { menu: ReactNode; native?:
             )}
           </div>
           {status}
-          {data && !org && <p className="hint">{t("请先在网页设置中创建或加入组织。")}</p>}
+          {failure}
+          {data && !paused && data.invites.map((i) => (
+            <section className="team-card team-line" key={i.inviteId}>
+              <strong>{i.orgName} · {t("邀请你加入")}</strong>
+              <button className="btn primary" disabled={busy} onClick={() => run(async () => {
+                const r = await Orgs.accept(i.orgId, i.inviteId);
+                select(r.org.id);
+                refresh();
+              })}>{t("接受")}</button>
+            </section>
+          ))}
+          {data && !org && (
+            <section className="team-card" role="status">
+              <h2>{paused ? t("团队空间已暂停") : chosen ? t("当前组织已不可用") : t("与团队共享工作")}</h2>
+              <p className="hint">{paused ? t("个人空间仍可使用，请联系管理员了解恢复时间。") :
+                chosen && data.orgs.length ? t("请选择其他组织继续。") : t("在设置中打开「组织与邀请」，创建组织或通过邀请加入。")}</p>
+              {!native && !paused && <Link className="btn" href="/settings#org">{t("组织与邀请")}</Link>}
+            </section>
+          )}
+          {org && current && (
+            <div className="team-scope">
+              <div><strong>{current.name}</strong><small>{current.role === "owner" ? t("所有者") : current.role === "admin" ? t("管理员") : t("普通成员")}</small></div>
+              {!native && <Link className="btn sm" href={"/org/" + encodeURIComponent(org)}>{t("组织与邀请")}</Link>}
+            </div>
+          )}
           {org && <Library key={org} base={"/o/" + encodeURIComponent(org) + "/spaces"} native={native} />}
         </div>
       </div>
@@ -172,7 +213,9 @@ function Library({ base, native }: { base: string; native: boolean }) {
   const [initial, selectItem] = useState("");
   const [query, setQuery] = useState("");
   const [hits, result] = useState<{ space: string; name: string; item: Item }[]>();
+  const searchID = useRef(0);
   const clear = () => {
+    searchID.current++;
     result(undefined);
     setQuery("");
   };
@@ -211,7 +254,11 @@ function Library({ base, native }: { base: string; native: boolean }) {
           className="team-line"
           onSubmit={(e) => {
             e.preventDefault();
-            void run(async () => result(await api("POST", base + "/search", { query })));
+            const id = ++searchID.current;
+            void run(async () => {
+              const found = await api<NonNullable<typeof hits>>("POST", base + "/search", { query });
+              if (id === searchID.current) result(found);
+            });
           }}
         >
           <input

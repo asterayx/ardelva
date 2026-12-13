@@ -1,3 +1,5 @@
+import { modelCatalog } from "../llm/catalog";
+import { configureNetGuard } from "../netguard";
 import { managedServices, spacesEnabled } from "./deployment";
 import { Spaces, spaceJSON } from "./spaces";
 import { SpaceError, type Form } from "./spaceTables";
@@ -44,6 +46,7 @@ export class Org extends DurableObject<Env> {
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
+    configureNetGuard(env);
     this.sql = ctx.storage.sql;
     this.queue = new DirectoryQueue(this.sql);
     this.sql.exec(`
@@ -639,6 +642,20 @@ export class Org extends DurableObject<Env> {
         secretKeys: this.sql.exec<{ key: string }>("SELECT key FROM secrets ORDER BY key").toArray().map((r) => r.key),
       });
       if (seg.length === 1 && m === "GET") { needAdmin(); return json(state()); }
+      if (seg.length === 2 && seg[1] === "models" && m === "POST") {
+        needAdmin();
+        const { id, baseURL, baseRev } = body<{ id: string; baseURL: string; baseRev: number }>();
+        const p = this.config().providers.find(item => item.id === id);
+        if (!p || p.baseURL !== baseURL || baseRev !== Number(this.kv("configRev") ?? 0))
+          return fail("组织配置已更新，请刷新后重试", 409);
+        const key = await this.readSecret("provider." + p.id);
+        const check = () => {
+          if (!isAdmin(this.member(actor)?.role)) return fail("需要组织管理员权限", 403);
+          if (baseRev !== Number(this.kv("configRev") ?? 0)) return fail("组织配置已更新，请刷新后重试", 409);
+        };
+        const response = check() ?? await modelCatalog(p, key);
+        return check() ?? response;
+      }
       if (seg.length === 2 && seg[1] === "ops" && m === "POST") {
         needAdmin();
         const b = body<{ ops?: ConfigOp[]; secrets?: Record<string, string>; baseRev?: number }>();

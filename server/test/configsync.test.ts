@@ -41,3 +41,12 @@ test("非法操作报错，不改原配置；publicConfig 去掉设备工具", (
   assert.equal(base.providers.length, 0);
   assert.equal(publicConfig(base).clientTools, undefined);
 });
+
+test("更换模型服务地址清除旧密钥，同一地址更换模型保留密钥", () => {
+  const baseURL = "https://service.example/v1";
+  const base = { ...emptyConfig(), providers: [{ ...p("A","A"), baseURL }] };
+  const change = (url: string) => applyOps(base, [{ op:"put", coll:"providers", item: { id:"A", model:"new", baseURL:url } }]).deletedSecrets;
+  assert.deepEqual(change(baseURL + "/"), []);
+  assert.deepEqual(change(baseURL + "/different"), ["provider.A"]);
+  assert.deepEqual(change("https://other.example/v1"), ["provider.A"]);
+});

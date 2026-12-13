@@ -195,6 +195,7 @@
 "专为 AI 设计的搜索，会附带答案摘要。" = "Search built for AI, includes an answer summary.";
 "丢弃" = "Discard";
 "个人信息" = "Personal info";
+"个人和团队使用同一入口，也可以填写私有服务器地址。" = "Personal and team spaces share one address. You can also enter a private server address.";
 "中优先级" = "Medium priority";
 "临时会议" = "Ad-hoc meeting";
 "临时会议（不在日历里）" = "Ad-hoc meeting (not in calendar)";
@@ -945,6 +946,7 @@
 "更多操作" = "More actions";
 "更换" = "Replace";
 "更换向量模型或维度后需要重建索引。服务器暂时连不上时，会自动退回关键词检索。" = "Rebuild the index after changing the embedding model or dimensions. If the server can't be reached, search falls back to keywords automatically.";
+"更改地址会清除旧密钥。如需继续使用，请重新填写。" = "Changing the address removes the old key. Re-enter it to keep using it.";
 "更新" = "Updated";
 "更新中" = "Updating";
 "更新记忆" = "Update memory";
@@ -1295,6 +1297,7 @@
 "繁體中文" = "Traditional Chinese";
 "纪要" = "Notes";
 "纯文本" = "Plain text";
+"组织与邀请" = "Organizations & invitations";
 "结束" = "End";
 "结束听写" = "Stop dictation";
 "结果" = "Result";

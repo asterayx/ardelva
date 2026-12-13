@@ -94,7 +94,7 @@ export function OrgSection() {
             <ChevronRight size={16} className="muted" />
           </Link>
         ))}
-        {!mine.orgs.length && !mine.invites.length && <div className="empty">{t("还没有加入组织。组织里的成员共用管理员配置的模型和服务。")}</div>}
+        {!mine.orgs.length && !mine.invites.length && <div className="empty">{t("还没有加入组织。加入后才会显示团队空间。")}</div>}
       </div>
       <div style={{ display: "flex", gap: 8, marginTop: 10 }}>
         <input className="input" style={{ flex: 1 }} placeholder={t("粘贴邀请链接加入组织")} value={code} onChange={(e) => setCode(e.target.value)}
@@ -139,7 +139,7 @@ export function JoinPage({ code, menu }: { code: string; menu: ReactNode }) {
         {status}
         {info && (info.member
           ? <p className="page-sub">{t("你已经是这个组织的成员。")}</p>
-          : <p className="page-sub">{t("你受邀以「{role}」身份加入这个组织。加入后，你的私人对话可以使用组织配置的模型和服务；你的个人数据（对话、记忆、笔记）仍然只有你自己能看到，管理员也看不到。", { role: roleLabel(info.role) })}</p>)}
+          : <p className="page-sub">{t("你受邀以「{role}」身份加入这个组织。个人对话、记忆和笔记不会自动共享。", { role: roleLabel(info.role) })}</p>)}
         {info && <div style={{ display: "flex", gap: 8 }}>
           {info.member
             ? <button className="btn primary" onClick={() => go(`/org/${info.orgId}`)}>{t("打开组织")}</button>
@@ -178,6 +178,7 @@ export function OrgPage({ id, menu }: { id: string; menu: ReactNode }) {
       <div className="page"><div className="page-inner">
         <h1 className="page-title">{info?.name ?? "…"}</h1>
         {info && <p className="page-sub">{t("{n} 位成员", { n: info.memberCount })} · {t("你是{role}", { role: roleLabel(info.role) })}{info.isDefault ? ` · ${t("部署的默认组织")}` : ""}</p>}
+        {info && info.spacesEnabled !== false && <Link className="btn sm" href={"/spaces?org=" + encodeURIComponent(info.id)}>{t("团队空间")}</Link>}
         {status}
         {info?.id === id && <div key={info.role}>
           <div className="tabs" style={{ flexWrap: "wrap", rowGap: 0 }}>
@@ -281,7 +282,7 @@ function GroupsTab({ info }: { info: OrgInfo }) {
   return (
     <div className="section">
       <div className="section-head"><h2>{t("组")}</h2><button className="btn sm" onClick={() => setCreating(true)}><Plus size={14} />{t("新建组")}</button></div>
-      <p className="hint" style={{ marginBottom: 10 }}>{t("组用来批量授权，比如「设计组」「销售部」。团队空间上线后，可以把整个组加进空间。")}</p>
+      <p className="hint" style={{ marginBottom: 10 }}>{t("可以将设计组、销售部等整个组加入空间，统一授予权限。")}</p>
       <div className="list">
         {groups?.length === 0 && <div className="empty">{t("还没有组")}</div>}
         {groups?.map((g) => (
@@ -431,9 +432,9 @@ function ConfigTab({ info }: { info: OrgInfo }) {
   }, [info.id, state, load, setData]);
   return (
     <>
-      <p className="hint">{t("这里配置的模型服务商、外部服务、工具和 MCP 会出现在每个成员的设置里：成员可以选用，不能修改，也看不到 Key。打勾的是组织的默认。")}</p>
+      <p className="hint">{info.managedServices === false ? t("这里的模型仅用于本组织的团队助理。个人服务、密钥和用量独立，团队助理不会使用个人密钥。") : t("这里配置的模型服务商、外部服务、工具和 MCP 会出现在每个成员的设置里：成员可以选用，不能修改，也看不到 Key。打勾的是组织的默认。")}</p>
       {status}
-      {state && <OrgConfigSections state={state} apply={apply} />}
+      {state && <OrgConfigSections orgId={info.id} state={state} apply={apply} />}
     </>
   );
 }
@@ -471,13 +472,13 @@ function PoliciesTab({ info, onChanged }: { info: OrgInfo; onChanged: (i: OrgInf
           <div className="row-main"><div className="row-title">{t("组织名称")}</div><div className="row-meta"><span>{info.name}</span></div></div>
           <button className="btn sm" onClick={() => setRenaming(true)}><Pencil size={14} />{t("改名")}</button>
         </div>
-        <div className="row" style={{ alignItems: "center" }}>
+        {info.managedServices !== false && <div className="row" style={{ alignItems: "center" }}>
           <div className="row-main">
             <div className="row-title">{t("成员可以用自己的模型和服务")}</div>
             <div className="hint">{t("关闭后，成员的私人对话只能用组织配置的模型、外部服务、工具和 MCP，数据只发到组织指定的服务。成员自己添加的会保留，重新打开后恢复。")}</div>
           </div>
           <Toggle checked={info.policies.membersOwnProviders === "on"} onChange={(v) => set({ membersOwnProviders: v ? "on" : "off" })} />
-        </div>
+        </div>}
         <div className="row" style={{ alignItems: "center" }}>
           <div className="row-main">
             <div className="row-title">{t("普通成员可以邀请别人")}</div>
@@ -510,7 +511,7 @@ function UsageTab({ info }: { info: OrgInfo }) {
         <h2>{t("组织模型的用量")}</h2>
         <div className="segmented">{[7, 30, 90].map((d) => <button key={d} className={days === d ? "on" : ""} onClick={() => setDays(d)}>{t("{n} 天", { n: d })}</button>)}</div>
       </div>
-      <p className="hint" style={{ marginBottom: 10 }}>{t("只统计成员用组织配置的模型完成的对话：次数和 tokens 数，不含内容。")}</p>
+      <p className="hint" style={{ marginBottom: 10 }}>{t("按成员统计组织模型的调用次数和令牌数，不包含对话内容。")}</p>
       {status}
       {u && <>
         <div className="list">

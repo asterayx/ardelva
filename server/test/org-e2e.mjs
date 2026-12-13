@@ -62,11 +62,17 @@ const idp = http.createServer((req, res) => {
 // MARK: 模拟模型：记下收到的 Key
 
 const llmAuth = [];
+const probes = [];
 let pauseReply;
 const llm = http.createServer((req, res) => {
   let body = "";
   req.on("data", (d) => (body += d));
   req.on("end", async () => {
+    if (req.url === "/v1/models" && req.method === "GET") {
+      probes.push(req.headers.authorization);
+      res.writeHead(200, { "content-type": "application/json" });
+      return res.end(JSON.stringify({ data: [{ id: "alpha" }, { id: "alpha" }, { id: "<html>" }, { id: "beta" }] }));
+    }
     llmAuth.push(req.headers.authorization ?? "");
     const j = JSON.parse(body || "{}");
     if (!j.stream) {
@@ -493,6 +499,9 @@ async function separateRound() {
     assert.deepEqual(state.config.mcpServers, before.config.mcpServers);
     assert.deepEqual(state.secretKeys, before.secretKeys);
   };
+  const query = { id, baseURL: provider(id, "").baseURL };
+  assert.deepEqual((await bob.ok("POST", "/config/models", query)).models, ["alpha", "beta"]);
+  assert.equal((await bob.no("POST", "/config/models", { ...query, baseURL: "https://invalid.test" })).status, 409);
   const rooms = [];
   llmAuth.length = 0;
   for (const key of ["company-a", "company-b"]) {
@@ -508,10 +517,15 @@ async function separateRound() {
     const ask = path + "/ask/" + chat.id;
     assert.equal((await bob.no("POST", ask, { text: "no fallback" })).status, 409);
     assert.equal(llmAuth.length, 0);
-    await alice.ok("POST", O + "/config/ops", { baseRev: 0, ...setProvider(key) });
+    const cfg = await alice.ok("POST", O + "/config/ops", { baseRev: 0, ...setProvider(key) });
+    const params = { ...query, baseRev: cfg.rev };
+    assert.equal((await bob.no("POST", O + "/config/models", params)).status, 403);
+    assert.equal((await alice.no("POST", O + "/config/models", { ...params, baseRev: -1 })).status, 409);
+    assert.deepEqual((await alice.ok("POST", O + "/config/models", params)).models, ["alpha", "beta"]);
     await checkPersonal();
     rooms.push({ O, ask, key });
   }
+  assert.deepEqual(probes, ["Bearer personal", "Bearer company-a", "Bearer company-b"]);
   await Promise.all(rooms.map(({ ask }) => bob.ok("POST", ask, { text: "team" })));
   assert.deepEqual(llmAuth.sort(), ["Bearer company-a", "Bearer company-b"]);
   for (const { O } of rooms) {

@@ -1,3 +1,4 @@
+import { modelCatalog } from "./llm/catalog";
 import { managedServices } from "./org/deployment";
 import type { ShareView } from "./shareContent";
 import { sha256 } from "./oidc";
@@ -1136,6 +1137,16 @@ export class UserAgent extends DurableObject<Env> {
         this.configChanged();
         return json({ ok: true });
       }
+    }
+    if (path === "/config/models" && m === "POST") {
+      const { id, baseURL } = await req.json<{ id: string; baseURL: string }>();
+      const p = this.store.config().providers.find(item => item.id === id && !item.managedBy);
+      if (!p || restricted(this.store.overlay())) return fail("无法使用该服务商", 403);
+      if (p.baseURL !== baseURL) return fail("请先保存服务商设置", 409);
+      const rev = this.store.configRev();
+      const key = await this.box.open(this.store.secretRaw("provider." + p.id));
+      if (this.store.configRev() !== rev) return fail("请先保存服务商设置", 409);
+      return modelCatalog(p, key);
     }
     if (path === "/config/ops" && m === "POST") {
       const body = await req.json<{ ops?: ConfigOp[]; secrets?: Record<string, string> }>();

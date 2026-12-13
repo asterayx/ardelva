@@ -2606,6 +2606,11 @@ button.dt-chip { cursor: pointer; }
 /* 共享空间，Web 与 App 共用 */
 .team,.team-card { display:grid; gap:18px; grid-template-columns:minmax(0,1fr); min-width:0; overflow-wrap:anywhere; }
 .team { max-width:980px; }
+.team-scope { display:flex; gap:12px; flex-wrap:wrap; align-items:center; justify-content:space-between;
+  padding:12px 16px; background:var(--action-bg); border-radius:14px; }
+.team-scope>div { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; min-width:0; }
+.team-scope strong { font:600 17px/1.5 var(--serif); color:var(--action); }
+.team a.btn { text-decoration:none; }
 .team h1,.team h2,.team h3,.team-card h3 { font:600 24px/1.45 var(--serif); margin:0; }
 .team h1 { display:flex; gap:12px; align-items:center; font-size:28px; }
 .team h3,.team-card h3 { font-size:18px; }
