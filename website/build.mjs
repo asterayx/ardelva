@@ -2,7 +2,7 @@
 import { copyFileSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 process.chdir(fileURLToPath(new URL(".", import.meta.url)));
-mkdirSync("dist/en", { recursive: true });
+mkdirSync("dist", { recursive: true });
 for (const file of ["site.css", "site.js", "hills.svg", "_headers", "../server/web/symbol.svg"])
   copyFileSync(file, "dist/" + file.split("/").pop());
 
@@ -20,14 +20,31 @@ const icons = {
   cloud: '<path d="M7 19a5 5 0 0 1-1-10 7 7 0 0 1 13 2 4 4 0 0 1-1 8Z"/>',
   server: '<rect x="3" y="3" width="18" height="7" rx="2"/><rect x="3" y="14" width="18" height="7" rx="2"/><path d="M7 6.5h2M7 17.5h2"/>',
 };
-const template = readFileSync("index.html", "utf8");
+const read = file => readFileSync(file, "utf8").trim();
+const footer = read("footer.html");
+const legal = read("legal.html");
+const pages = [["", read("index.html")]];
+for (const [slug, title, description] of [
+  ["privacy", "⟦隐私政策¦Privacy Policy⟧", "⟦了解 Ardelva 如何处理个人信息、Google 用户数据和 AI 请求，以及如何撤销授权和删除数据。¦How Ardelva handles personal information, Google user data and AI requests, and how to revoke access or delete data.⟧"],
+  ["terms", "⟦服务条款¦Terms of Service⟧", "⟦使用 Ardelva 账号、知识库、AI 助理及 Google 连接时适用的条款。¦Terms for using your Ardelva account, knowledge base, AI assistant and Google connections.⟧"],
+]) {
+  const body = read(slug + ".html");
+  const contents = Array.from(body.matchAll(/<h2 id="([a-z-]+)">([^<]+)<\/h2>/g),
+    ([, id, label]) => `<a href="#${id}">${label}</a>`).join("\n");
+  if (!contents) throw new Error("Missing sections in " + slug);
+  pages.push([slug + "/", legal.replaceAll("{slug}", slug).replaceAll("{title}", title)
+    .replace("{description}", description).replace("{contents}", contents).replace("{body}", body)]);
+}
 for (const [path, lang] of [["", "zh-CN"], ["en/", "en"]]) {
-  const page = template.replaceAll("{lang}", lang).replaceAll("{path}", path)
-    .replace(/⟦([^¦⟧]*)¦([^⟦⟧]*)⟧/g, (_, zh, en) => path ? en : zh)
-    .replace(/\{(\w+)\}/g, (_, name) => {
-      if (!Object.hasOwn(icons, name)) throw new Error("Unknown icon " + name);
-      return `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24">${icons[name]}</svg>`;
-    });
-  if (/[⟦⟧¦]/.test(page)) throw new Error("Incomplete translation");
-  writeFileSync("dist/" + path + "index.html", page);
+  for (const [route, template] of pages) {
+    const page = template.replace("{footer}", footer).replaceAll("{lang}", lang).replaceAll("{path}", path)
+      .replace(/⟦([^¦⟧]*)¦([^⟦⟧]*)⟧/g, (_, zh, en) => path ? en : zh)
+      .replace(/\{(\w+)\}/g, (_, name) => {
+        if (!Object.hasOwn(icons, name)) throw new Error("Unknown icon " + name);
+        return `<svg class="icon" aria-hidden="true" viewBox="0 0 24 24">${icons[name]}</svg>`;
+      });
+    if (/[⟦⟧¦]/.test(page)) throw new Error("Incomplete translation");
+    mkdirSync("dist/" + path + route, { recursive: true });
+    writeFileSync("dist/" + path + route + "index.html", page);
+  }
 }

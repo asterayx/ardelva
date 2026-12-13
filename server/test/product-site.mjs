@@ -19,7 +19,7 @@ for (const engine of ["chromium", "firefox", "webkit"]) {
     page.setDefaultNavigationTimeout(30000);
     const failures = [];
     page.on("pageerror", e => failures.push(e.message));
-    await page.route("**/*", route => {
+    const serveSite = target => target.route("**/*", route => {
       const url = new URL(route.request().url());
       if (url.origin !== root) {
         failures.push(url.host);
@@ -28,6 +28,7 @@ for (const engine of ["chromium", "firefox", "webkit"]) {
       const path = url.pathname + (url.pathname.endsWith("/") ? "index.html" : "");
       return route.fulfill({ path: "../website/dist" + path, headers: { "Content-Security-Policy": policy } });
     });
+    await serveSite(page);
     const checkLayout = async () => {
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
         Array.from(document.images).every(img => img.complete && img.naturalWidth > 0) &&
@@ -72,6 +73,33 @@ for (const engine of ["chromium", "firefox", "webkit"]) {
         assert.ok(await page.locator('[data-task="list"]').isChecked());
       }
     }
+    // OAuth reviewers must be able to reach both documents without a session or scripts.
+    const legal = await browser.newPage({ javaScriptEnabled: false });
+    await serveSite(legal);
+    for (const width of [320, 1440]) {
+      await legal.setViewportSize({ width, height: 900 });
+      for (const path of ["/", "/en/"]) {
+        for (const slug of ["privacy/", "terms/"]) {
+          const url = path + slug;
+          await legal.goto(root + path);
+          await legal.locator('footer a[href="' + url + '"]').click();
+          await legal.waitForURL(root + url);
+          assert.equal(await legal.locator("link[rel=canonical]").getAttribute("href"), root + url);
+          assert.equal(await legal.locator("#language").getAttribute("href"), (path === "/" ? "/en/" : "/") + slug);
+          assert.equal(await legal.locator('article a[href="mailto:hello@ardelva.com"]').count(), 1);
+          assert.ok(await legal.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
+            [...document.querySelectorAll("nav a")].every(link => document.getElementById(link.hash.slice(1)))));
+          if (path === "/en/") assert.doesNotMatch(await legal.locator("main").textContent(), /\p{Script=Han}/u);
+          if (slug === "privacy/") {
+            const body = await legal.locator("article").innerText();
+            for (const text of ["Limited Use", "gmail.readonly", "calendar"]) assert.ok(body.includes(text));
+          }
+          if (process.env.SITE_SHOTS && engine === "chromium")
+            await legal.screenshot({ path: process.env.SITE_SHOTS + "/" + width + (path === "/" ? "zh-" : "en-") + slug.slice(0, -1) + ".png" });
+        }
+      }
+    }
+    await legal.close();
     await page.goto(root + "/#demo");
     await page.locator("#source summary").click();
     assert.ok(await page.locator("#source p").isVisible());
