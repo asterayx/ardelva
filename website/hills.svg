@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1600 680" preserveAspectRatio="none">
+  <defs>
+    <linearGradient id="mist" x2="0" y2="1">
+      <stop stop-color="#fcfcf9" stop-opacity="0"/>
+      <stop offset=".38" stop-color="#eaf5f2"/>
+      <stop offset=".6" stop-color="#ffecd1"/>
+      <stop offset="1" stop-color="#f5faf8"/>
+    </linearGradient>
+    <radialGradient id="light">
+      <stop stop-color="#ffe5bb"/>
+      <stop offset="1" stop-color="#fff3d9" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="sun" x2="0" y2="1">
+      <stop stop-color="#f6ad69"/><stop offset="1" stop-color="#ffe1a8"/>
+    </linearGradient>
+    <linearGradient id="far" x2="0" y2="1">
+      <stop stop-color="#b2cfd0"/><stop offset=".8" stop-color="#fff9ec"/>
+    </linearGradient>
+    <linearGradient id="middle" x2="0" y2="1">
+      <stop stop-color="#85b7b8"/><stop offset="1" stop-color="#d8e8df"/>
+    </linearGradient>
+    <linearGradient id="ridge" x2="0" y2="1">
+      <stop stop-color="#498d98"/><stop offset="1" stop-color="#b3d9d2"/>
+    </linearGradient>
+    <linearGradient id="close" x2="0" y2="1">
+      <stop stop-color="#126275"/><stop offset="1" stop-color="#508e96"/>
+    </linearGradient>
+    <linearGradient id="air" x2="0" y2="1">
+      <stop stop-color="#fcfcf9" stop-opacity="0"/>
+      <stop offset=".99" stop-color="#fcfcf9"/>
+    </linearGradient>
+    <path id="bird" stroke="#204c58" stroke-width="2.2" stroke-linecap="round" fill="none" d="M-12-5Q-3-4 0 1Q3-5 11-7"/>
+    <path id="pine" d="M0 0-4 10-2 9-7 18-3 17-9 27-5 26-11 36-6 34-13 45H13L6 34 11 36 5 26 9 27 3 17 7 18 2 9 4 10Z"/>
+    <g id="copse">
+      <use href="#pine" transform="translate(0 9) scale(.6 1)"/>
+      <use href="#pine" transform="translate(8 0) scale(.7 1.45)"/>
+      <use href="#pine" transform="translate(17 18) scale(.6 .85)"/>
+      <use href="#pine" transform="translate(27 12) scale(.65 1.1)"/>
+      <use href="#pine" transform="translate(33 20) scale(.42 .8)"/>
+      <use href="#pine" transform="translate(41 7) scale(.67 1.3)"/>
+    </g>
+  </defs>
+  <path fill="url(#mist)" d="M0 0h1600v680H0z"/>
+  <ellipse cx="1310" cy="277" rx="520" ry="268" fill="url(#light)"/>
+  <circle cx="1310" cy="255" r="58" fill="url(#sun)"/>
+  <g opacity=".75">
+    <use href="#bird" transform="translate(291 228) rotate(-13)"/>
+    <use href="#bird" transform="translate(328 207) scale(.7) rotate(9)"/>
+    <use href="#bird" transform="translate(349 236) scale(.5)"/>
+    <use href="#bird" transform="translate(245 245) scale(.65) rotate(-12)"/>
+  </g>
+  <path fill="url(#far)" d="M0 287Q60 267 125 284T285 305C372 297 392 268 454 284S572 349 765 352Q960 363 1079 306T1240 296C1315 321 1361 256 1410 248S1530 287 1600 218V680H0Z"/>
+  <path fill="url(#middle)" d="M0 205Q59 213 106 252C144 286 183 268 248 315S430 371 551 403L933 462C1050 408 1100 333 1215 349S1394 308 1445 286Q1540 234 1600 253V680H0Z"/>
+  <path fill="url(#ridge)" d="M0 285C46 303 75 279 132 328S267 354 381 415L787 571Q1018 516 1167 406C1272 352 1335 411 1444 359S1540 312 1600 309V680H0Z"/>
+  <g fill="url(#close)">
+    <path d="M0 365C62 351 114 387 160 414S255 425 349 483L793 625Q1246 493 1320 466C1455 466 1534 351 1600 366V680H0Z"/>
+  </g>
+  <g fill="#135c6b">
+    <use href="#copse" transform="translate(-10 381) scale(1.35 1.28)"/>
+    <use href="#copse" transform="translate(48 405) scale(1.1 .9)"/>
+    <use href="#copse" transform="translate(88 433) scale(.9 .8)"/>
+    <use href="#copse" transform="translate(129 449) scale(.7 .58)"/>
+    <use href="#copse" transform="translate(1555 392) scale(1.4 1.6)"/>
+    <use href="#copse" transform="translate(1506 417) scale(1.15 1.15)"/>
+    <use href="#copse" transform="translate(1473 442) scale(.85 .8)"/>
+    <path d="M0 413Q88 435 146 460T477 566L1255 541Q1455 485 1600 435V680H0Z"/>
+  </g>
+  <path fill="url(#air)" d="M0 358h1600v322H0z"/>
+</svg>

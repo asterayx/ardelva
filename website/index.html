@@ -3,70 +3,136 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Ardelva · ⟦个人与团队的 AI 工作空间¦Your AI workspace for notes and teamwork⟧</title>
+  <title>Ardelva · ⟦个人与团队的 AI 工作空间¦An AI workspace for individuals and teams⟧</title>
   <meta name="description" content="⟦用 Ardelva 整理会议、笔记和待办。在团队空间跟踪进展、审阅修改，也可以在自己的服务器部署。¦Turn meetings into notes and tasks. Track progress and review changes together in Ardelva, in the cloud or on your own server.⟧">
   <link rel="canonical" href="https://ardelva.com/{path}">
   <link rel="alternate" hreflang="zh-CN" href="https://ardelva.com/">
   <link rel="alternate" hreflang="en" href="https://ardelva.com/en/">
+  <link rel="alternate" hreflang="x-default" href="https://ardelva.com/">
   <link rel="icon" href="/symbol.svg">
   <link rel="stylesheet" href="/site.css">
+  <script src="/site.js" defer></script>
 </head>
 <body>
-  <header class="wrap">
-    <a class="brand" href="/{path}"><img src="/symbol.svg" width="32" height="32" alt="">Ardelva</a>
-    <nav>
-      <a href="#product">⟦功能¦Features⟧</a>
-      <a href="#deploy">⟦部署方式¦Deployment⟧</a>
-      <a href="⟦/en/¦/⟧" lang="⟦en¦zh-CN⟧">⟦English¦中文⟧</a>
-      <a class="login" href="https://app.ardelva.com/">⟦登录¦Sign in⟧ <span aria-hidden="true">↗</span></a>
-    </nav>
+  <header>
+    <div class="wrap">
+      <a class="brand" href="/{path}"><img src="/symbol.svg" width="34" height="34" alt="">Ardelva</a>
+      <nav aria-label="⟦主导航¦Main navigation⟧">
+        <a href="#demo">⟦产品体验¦Explore⟧</a>
+        <a href="#product">⟦功能介绍¦Features⟧</a>
+        <a href="#deploy">⟦部署方式¦Deployment⟧</a>
+        <a href="#faq">⟦常见问题¦FAQ⟧</a>
+      </nav>
+      <div class="actions">
+        <a id="language" href="⟦/en/¦/⟧" lang="⟦en¦zh-CN⟧" hreflang="⟦en¦zh-CN⟧">{globe}⟦English¦中文⟧</a>
+        <a class="login" href="https://app.ardelva.com/">⟦登录¦Sign in⟧ {external}</a>
+      </div>
+    </div>
   </header>
   <main>
     <section class="hero">
-      <h1>⟦从个人笔记，<wbr>到<em>团队行动</em>¦From your notes<br>to <em>team action</em>⟧</h1>
-      <p>⟦让 AI 把会议整理成笔记和待办，<wbr>在共享看板上跟进每一项进展。¦Turn meetings into notes and tasks with AI.<br>Follow the work together on a shared board.⟧</p>
-      <a class="cta" href="https://app.ardelva.com/">⟦打开 Ardelva¦Open Ardelva⟧ <span aria-hidden="true">→</span></a>
-      <div class="showcase">
-        <div class="desktop">
-          <div class="bar" aria-hidden="true"><i></i>app.ardelva.com</div>
-          <img src="/board.png" width="1366" height="768" alt="⟦桌面端按订单状态分组的团队看板¦Desktop board with orders grouped by status⟧">
+      <div class="intro">
+        <h1>⟦从个人笔记，<wbr>到<em>团队行动</em>¦Turn your notes <wbr>into <em>teamwork.</em>⟧</h1>
+        <p>⟦在同一个工作空间里，让 AI 整理会议、提取待办，<br>和团队一起跟进每个决定。¦Let AI turn conversations into notes and tasks. <br>Track decisions with your team in one workspace.⟧</p>
+        <a class="cta" href="https://app.ardelva.com/">⟦打开 Ardelva¦Open Ardelva⟧ {arrow}</a>
+      </div>
+      <div id="demo">
+        <div class="window">
+          <div class="bar"><i aria-hidden="true"></i>⟦交互示例¦Interactive preview⟧</div>
+          <div class="workspace">
+            <div class="sidebar">
+              <strong><img src="/symbol.svg" alt="" width="24" height="24">⟦设计工作室¦Design studio⟧</strong>
+              <fieldset>
+                <legend>⟦切换视图¦Switch view⟧</legend>
+                <label><input type="radio" name="view" value="notes" checked>{notes}⟦会议笔记¦Notes⟧</label>
+                <label><input type="radio" name="view" value="board">{board}⟦项目看板¦Board⟧</label>
+                <label><input type="radio" name="view" value="review">{review}⟦评审记录¦Reviews⟧</label>
+              </fieldset>
+            </div>
+            <article class="notes panel">
+              <div>
+                <div class="meta">{calendar} ⟦6 月 12 日 · 10:00¦June 12 · 10:00 AM⟧</div>
+                <h2>⟦夏季新品发布会¦Summer collection launch⟧</h2>
+                <p>⟦团队决定在 6 月 21 日发布新系列。首批邀请函发给老客户，周五前完成活动页面的移动端评审。¦We’ll launch on June 21. Returning customers get the first invitations. The mobile page needs a final review by Friday.⟧</p>
+                <h3>⟦会后待办¦Action items⟧</h3>
+                <label><input type="checkbox" data-task="date" checked><span>⟦确定发布日程¦Confirm the launch date⟧</span></label>
+                <label><input type="checkbox" data-task="list"><span>⟦整理首批邀请名单¦Prepare the first guest list⟧</span></label>
+                <label><input type="checkbox" data-task="page"><span>⟦评审活动页面手机版¦Review the mobile page⟧</span></label>
+              </div>
+              <aside>
+                <h3>{sparkle}⟦AI 助理¦AI assistant⟧</h3>
+                <p class="prompt">⟦会上怎么分工的？¦Who took on each task?⟧</p>
+                <p>⟦林夏负责整理邀请名单，陈宇负责移动端评审。两项工作都要在周五前完成。¦Lin will prepare the guest list and Chen will review the mobile page. Both are due by Friday.⟧</p>
+                <div class="source">{notes}⟦来源 · 会议笔记¦Source · Meeting notes⟧</div>
+              </aside>
+            </article>
+            <article class="board panel">
+              <div class="meta">{board} ⟦项目看板¦Project board⟧</div>
+              <h2>⟦夏季新品发布会¦Summer collection launch⟧</h2>
+              <div class="columns">
+                <section><h3>⟦待开始¦To do⟧</h3><div data-card="list">⟦整理首批邀请名单¦Prepare the first guest list⟧<small>⟦林夏 · 周五¦Lin · Friday⟧</small></div></section>
+                <section><h3>⟦进行中¦In progress⟧</h3><div data-card="page">⟦评审活动页面手机版¦Review the mobile page⟧<small>⟦陈宇 · 周五¦Chen · Friday⟧</small></div></section>
+                <section><h3>⟦已完成¦Done⟧</h3><div data-card="date">⟦确定发布日程¦Confirm the launch date⟧<small>⟦6 月 12 日¦June 12⟧</small></div></section>
+              </div>
+            </article>
+            <article class="review panel">
+              <div class="meta">{review} ⟦协作记录¦Activity history⟧</div>
+              <h2>⟦评审活动页面手机版¦Review the mobile page⟧</h2>
+              <ol>
+                <li><b>⟦林夏¦Lin⟧</b> · 10:24<p>⟦上传了第二版页面，更新了报名表单。¦Uploaded the second draft with a revised registration form.⟧</p></li>
+                <li><b>⟦陈宇¦Chen⟧</b> · 10:38<p>⟦建议修改 · 在报名按钮旁加上活动日期，方便手机用户确认。¦Changes requested · Put the date next to the sign-up button so it’s easy to check on a phone.⟧</p></li>
+                <li><b>⟦林夏¦Lin⟧</b> · 10:52<p>⟦已补充 6 月 21 日的活动日期，等待复核。¦Added June 21 to the form. Ready for another review.⟧</p></li>
+              </ol>
+            </article>
+          </div>
         </div>
-        <img class="phone" src="/mobile-review.png" width="360" height="780" alt="⟦手机端查看协作记录并提交评审意见¦Reviewing changes and leaving feedback on a phone⟧">
       </div>
     </section>
-    <section id="product" class="wrap">
-      <h2>⟦一场会议结束后¦After the meeting⟧</h2>
+    <section id="product" class="wrap section">
+      <h2>⟦讨论之后，接着做什么？¦Pick up where the conversation left off⟧</h2>
       <div class="steps">
-        <article><small>01</small>
-          <h3>⟦留下关键决定¦Capture decisions⟧</h3>
-          <p>⟦把录音转成文字，请 AI 提取决定和待办。下次写方案时，选中一段笔记就能接着问。¦Transcribe the recording and ask AI for decisions and tasks. Select a passage to ask a follow-up as you write.⟧</p>
+        <article>{notes}
+          <h3>⟦让笔记留住上下文¦Keep the context⟧</h3>
+          <p>⟦把录音转成文字，请 AI 提炼决定和待办。下次写方案时，选中一段笔记就能接着问。¦Transcribe a meeting and ask AI to pull out decisions and tasks. Select a passage later to ask a follow-up as you write.⟧</p>
         </article>
-        <article><small>02</small>
-          <h3>⟦选择分享范围¦Choose what to share⟧</h3>
-          <p>⟦给客户发送定稿快照，给同事分享持续更新的内容。按需设置密码、有效期和附件访问权限。¦Send clients a snapshot and give colleagues a link that stays up to date. Set a password, an expiry date and attachment permissions.⟧</p>
+        <article>{board}
+          <h3>⟦用不同视图跟进项目¦See the work your way⟧</h3>
+          <p>⟦在表格里核对每一项任务，切到看板按进展分组，再从日历查看即将到期的事项。¦Check the details in a table, group the same records by status on a board, or see upcoming deadlines on a calendar.⟧</p>
         </article>
-        <article><small>03</small>
-          <h3>⟦跟进每一次修改¦Review changes⟧</h3>
-          <p>⟦把订单放进团队表格，在看板上查看进展。打开协作记录，查看谁改了金额，留下评审意见。¦Track orders on a team board. Open the history to see who changed an amount and leave a review for the next person.⟧</p>
+        <article>{review}
+          <h3>⟦把反馈留在原处¦Review in context⟧</h3>
+          <p>⟦在记录旁查看谁改了哪些内容，留下意见或提出修改建议。等同事上线，就能从这里继续。¦See who changed a record and leave a comment or request revisions alongside it. Teammates can respond on their own schedule.⟧</p>
         </article>
       </div>
     </section>
-    <section id="deploy"><div class="wrap">
+    <section id="deploy" class="section"><div class="wrap">
       <h2>⟦选择数据存放的位置¦Choose where your data lives⟧</h2>
       <div class="options">
-        <article><h3>⟦使用云端版¦Use the cloud⟧</h3>
+        <article><h3>{cloud}⟦使用云端版¦Use the cloud⟧</h3>
           <p>⟦个人和团队从同一入口登录。个人账号预置模型和搜索服务，也可以接入自己的 API。团队服务由组织单独配置。¦One sign-in for personal and team spaces. Use the included personal model and search tools or connect your own APIs. Organizations configure team services separately.⟧</p>
-          <a href="https://app.ardelva.com/">app.ardelva.com ↗</a>
+          <a href="https://app.ardelva.com/">app.ardelva.com {external}</a>
         </article>
-        <article><h3>⟦部署在自己的服务器¦Host on your own server⟧</h3>
-          <p>⟦笔记、对话和附件保存在本地磁盘。管理员可指定模型、语音和搜索服务。使用外部 API 时，相关内容会发送给所选服务。¦Notes, conversations and files stay on local disk. Configure model, speech and search services. External APIs receive the content needed to process requests.⟧</p>
-          <details><summary>⟦如何连接私有服务器？¦How do I connect?⟧</summary>
-            <p>⟦向管理员获取服务器地址。在浏览器中直接打开，或在客户端登录页将默认地址替换为该地址。¦Ask your administrator for the server URL. Open it in your browser or replace the default address on the app’s sign-in screen.⟧</p>
-          </details>
+        <article><h3>{server}⟦部署在自己的服务器¦Host on your own server⟧</h3>
+          <p>⟦笔记、对话和附件保存在本地磁盘。管理员可指定模型、语音和搜索服务。使用外部 API 时，相关内容会发送给所选服务。¦Store notes, conversations and files on local disk. Configure model, speech and search services. External APIs receive the content needed to process requests.⟧</p>
+          <a href="#private">⟦如何连接私有服务器？¦How do I connect?⟧ {arrow}</a>
         </article>
       </div>
     </div></section>
+    <section id="faq" class="wrap section">
+      <h2>⟦常见问题¦Common questions⟧</h2>
+      <div>
+        <details id="platforms"><summary>⟦需要安装客户端吗？¦Do I need to install an app?⟧</summary>
+          <p>⟦在电脑或手机浏览器打开网页版即可使用。也可以在 iPhone、iPad 和 Mac 客户端登录同一台服务器，继续处理你的笔记和对话。¦Open the web app in a desktop or mobile browser. You can also sign in to the same server on iPhone, iPad or Mac to continue your notes and conversations.⟧</p>
+        </details>
+        <details id="sharing"><summary>⟦分享后，对方会看到后续修改吗？¦Will people see later edits to a shared note?⟧</summary>
+          <p>⟦固定快照保留分享时的版本。手动发布由你决定何时更新。自动跟随会展示最新内容。还可以设置密码、有效期和附件访问权限。¦A snapshot keeps the original version. Manual publishing lets you decide when to update the link. A live link shows the latest content. You can set a password, an expiry date and attachment permissions.⟧</p>
+        </details>
+        <details id="private"><summary>⟦如何连接私有服务器？¦How do I connect to a private server?⟧</summary>
+          <p>⟦向管理员获取服务器地址。在浏览器中直接打开，或在客户端登录页将默认地址替换为该地址。¦Ask your administrator for the server URL. Open it in your browser or replace the default address on the app’s sign-in screen.⟧</p>
+        </details>
+      </div>
+    </section>
   </main>
-  <footer class="wrap">Ardelva <a href="https://ardelva.ai/">⟦模型部署与基础设施¦Model infrastructure⟧ ↗</a></footer>
+  <footer class="wrap"><a class="brand" href="/{path}"><img src="/symbol.svg" width="26" height="26" alt="">Ardelva</a><a href="https://ardelva.ai/⟦zh/¦⟧">⟦模型部署与基础设施¦Model infrastructure⟧ {external}</a></footer>
 </body>
 </html>

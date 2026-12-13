@@ -9,7 +9,10 @@
 | 个人模型、语音、向量、重排 | `https://tg.ardelva.ai/v1` | `https://tg.asteraix.com/v1` 继续绑定原 t-reasoning-gw |
 | 身份提供方 | `https://auth.asteraix.com/oidc` | 继续使用同一个 Logto 应用、用户 ID 及别名 |
 
-[查看桌面产品页](images/product-desktop.png) · [查看手机产品页](images/product-mobile.png)
+| 产品页预览 | 桌面 | 手机 |
+| --- | --- | --- |
+| 中文 `/` | [中文桌面版](images/product-desktop.png) | [中文手机版](images/product-mobile.png) |
+| English `/en/` | [Desktop](images/product-desktop-en.png) | [Mobile](images/product-mobile-en.png) |
 
 应用与模型网关都直接响应新旧域名。不要用 HTTP 跳转转发 API、WebSocket、带令牌的请求或登录回调。两个应用入口共用原有用户对象、组织对象及文件桶。浏览器会话和本地草稿仍按域名隔离。切换前先同步未保存内容，在新入口重新登录。不会复制旧域名下的 Cookie、设备令牌或本地缓存。
 
@@ -31,7 +34,9 @@
 
 ## 产品站
 
-在仓库根目录执行。浏览器测试使用 server 的 Playwright 依赖。构建仅复制公开的产品截图、标志和样式，不包含应用运行时、用户数据或密钥。
+访客可用右上角的 English 或中文链接切换语言。两种语言分别生成静态 HTML。会议笔记、项目看板和评审记录使用同一组本地示例。勾选待办会更新看板，切换语言时链接会携带当前视图和示例待办的勾选状态。示例不读取账号，不调用模型，也不会修改实际工作空间。
+
+编辑 `website/index.html` 时，用 `⟦中文¦English⟧` 成对维护文案。以下命令从仓库根目录开始执行。浏览器测试使用 server 的 Playwright 依赖，覆盖 Chromium、Firefox、WebKit 的 320、390、820、1440 像素宽度。
 
 ```sh
 node website/build.mjs
