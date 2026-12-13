@@ -60,15 +60,35 @@ sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com
 
 ## 组织和多人使用
 
-公司内多人使用时，在 `ardelva.env` 里设置默认组织（设计见 [docs/architecture/organizations.md](../../docs/architecture/organizations.md)）：
+同一台服务器可以同时服务个人账号和多个团队。新安装默认 `ORG_SERVICE_MODE=separate`，只有初始用户 `owner` 可以创建组织。个人通过 API 配置模型、语音、向量和重排。新账号会保留内置搜索，禁止外发时请先配置 `DEFAULT_SEARCH_MCP=off`。已有实例不会因重新安装而自动修改这些设置。
 
-```
-DEFAULT_ORG=示例公司           # 每个登录的人自动加入这个组织
-DEFAULT_ORG_OWNER=zhangsan     # 所有者的用户 ID（令牌映射的 ID，或 OIDC 登录后 /api/me 的 userId，通常为 lt- 加规范化的 sub，USER_ALIASES 优先）；不填时第一个登录的人是所有者
-ALLOWED_EMAIL_DOMAINS=example.com   # 可选：只允许公司邮箱登录（OIDC）
+以下两项仅适用于新安装。第一项启用 tg.asteraix.com 的个人预置模型与相关服务。第二项让所有登录者自动加入同一个组织，所有者为安装时固定令牌对应的 owner。只想使用邀请加入时省略第二项。可以先用 `--check-args` 校验参数。
+
+```bash
+sudo bash selfhost/install.sh --domain agent.example.com --personal-defaults --organization "示例公司"
 ```
 
-所有者和管理员在网页「设置 → 组织」里管理成员、分组、邀请，统一配置模型和外部服务（API Key 由组织保管，成员看不到），查看用量和审计日志。默认组织默认「只能用组织配置的模型和服务」，保证数据只发到公司指定的服务；需要时在组织设置里放开。管理员看不到成员的对话、记忆和文件。
+已有部署请先备份，在 `ardelva.env` 中按需配置。使用 OIDC 时，用户 ID 以登录后 `/api/me` 返回的 userId 为准。切换到 OIDC 后要同时核对所有者、创建白名单和备用固定令牌。
+
+```dotenv
+ORG_SERVICE_MODE=separate
+ORG_CREATE=allowlist
+ORG_CREATORS=owner
+# 仅在需要自动加入时启用下列两行
+# DEFAULT_ORG=示例公司
+# DEFAULT_ORG_OWNER=owner
+```
+
+旧实例已设置 DEFAULT_ORG 且未指定 ORG_SERVICE_MODE 时，继续使用 managed 受管模式。切换到 separate 可能恢复原先被隐藏的个人服务，管理员应先确认允许成员使用外部服务。不要修改 MASTER_KEY。重启后从 Web、iOS 或 Mac 的「设置 → 组织与邀请」核对成员、邀请和服务配置。
+
+从 server 目录运行只读检查。默认验证构建、配置和存储绑定，加上 `--health` 后还会访问回环地址并检查登录方式。若使用其他数据目录或端口，请同步更改参数。
+
+```bash
+sudo -u ardelva env DATA_DIR=/var/lib/ardelva node selfhost/check.mjs
+sudo -u ardelva env DATA_DIR=/var/lib/ardelva PORT=8787 node selfhost/check.mjs --health
+```
+
+详见[个人与团队部署清单](../../docs/unified-deployment.md)。外部 S3 尚未接入。
 
 ### 推荐配置
 

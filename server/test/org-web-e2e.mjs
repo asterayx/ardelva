@@ -17,6 +17,8 @@ try {
   await page.goto(dev.base + "/settings");
   await page.getByPlaceholder("访问令牌").fill(dev.token);
   await click("进入");
+  await page.getByText("还没有加入组织。加入后才会显示团队空间。").waitFor();
+  assert.equal(await page.locator('a[href="/spaces"]').count(), 0);
   await click("新建组织");
   await failOnce("**/api/o/*/members");
   const name = page.getByLabel("组织名称", { exact: true });
@@ -75,8 +77,25 @@ try {
   await page.locator(".row", { hasText: "允许公开分享" }).locator("label").click();
   await page.locator('input[aria-label="允许公开分享"]:checked').waitFor({ state: "attached" });
   assert.equal((await dev.api("GET", "/links")).publicAllowed, true);
+  const configPath = new URL(orgUrl).pathname.replace("/org/", "/o/") + "/config";
+  const saved = await dev.api("GET", configPath);
+  const provider = {
+    id: crypto.randomUUID().toUpperCase(), name:"目录验证", model:"demo", baseURL:"https://gateway.invalid/v1",
+    format:"openai", stream:true, maxTokens:1000, extraHeaders:"", authStyle:"bearer", effort:"",
+  };
+  await dev.api("POST",configPath + "/ops", { baseRev:saved.rev, ops:[{op:"put",coll:"providers",item:provider}] });
   await tab("模型和服务");
   await page.locator("h2", { hasText: "模型服务商" }).first().waitFor();
+  await page.getByText(/这里的模型仅用于本组织/).waitFor();
+  await page.locator(".row").filter({hasText:"目录验证"}).getByTitle("编辑").click();
+  const dialog = page.getByRole("dialog");
+  await page.route("**/api"+configPath+"/models", route=>route.fulfill({json:{models:["demo","next"]}}));
+  await click("从服务器获取模型列表");
+  await dialog.getByLabel("选择模型").selectOption("next");
+  assert.equal(await dialog.getByLabel("模型",{exact:true}).inputValue(),"next");
+  await dialog.getByLabel(/Base URL/).fill("https://other.invalid/v1");
+  assert.equal(await dialog.getByText("从服务器获取模型列表").count(),0);
+  await click("取消");
   await tab("用量");
   await page.getByText("0 次对话", { exact: true }).waitFor();
   await page.evaluate(() => localStorage.setItem("ardelva.lang", "en"));
@@ -93,6 +112,24 @@ try {
   await page.locator(".tabs button.on", { hasText: "Members" }).waitFor();
   assert.equal(await page.getByText("0 runs", { exact: true }).count(), 0);
   assert.equal(await page.locator(".tabs button", { hasText: "Usage" }).count(), 0);
+  // The page must not silently switch to another organization after revocation.
+  const second = await dev.api("POST", "/orgs", {name:"North"});
+  await page.goto(dev.base + "/spaces?org=" + info.id);
+  await page.locator(".team-scope select").waitFor();
+  assert.equal(await page.locator(".team-scope select").inputValue(),info.id);
+  let enabled = true;
+  await page.route("**/api/orgs", route => route.fulfill({
+    json:{orgs:[second.org],invites:[],canCreate:false,spacesEnabled:enabled},
+  }));
+  await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  await page.getByText("This organization is no longer available").waitFor();
+  assert.equal(await page.locator(".team-grid").count(),0);
+  await page.locator(".team-scope select").selectOption(second.org.id);
+  await page.locator(".team-grid").waitFor({state:"attached"});
+  enabled = false;
+  await page.evaluate(()=>document.dispatchEvent(new Event("visibilitychange")));
+  await page.getByText("Team spaces are paused").waitFor();
+  assert.equal(await page.locator(".team-grid").count(),0);
   assert.deepEqual(errors, []);
   console.log("[org-web] ALL PASSED");
 } finally {

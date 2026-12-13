@@ -4,8 +4,9 @@ import { launchBrowser, startDevServer } from "./embed/host.mjs";
 const dev = await startDevServer(18874);
 let browser;
 try {
-  const { org } = await dev.api("POST", "/orgs", { name: "Studio" });
+  const { org } = await dev.api("POST", "/orgs", { name: "云杉工作室" });
   for (const engine of (process.env.WEB_ENGINES ?? "chromium,firefox,webkit").split(",")) {
+    const project = engine === "chromium" ? "华东销售" : engine;
     browser = engine === "chromium" ? await launchBrowser() : await { firefox, webkit }[engine].launch();
     const p = await browser.newPage({ locale: "zh-CN", viewport: { width: 360, height: 780 } });
     p.setDefaultTimeout(15000);
@@ -29,14 +30,14 @@ try {
     await p.goto(dev.base + "/spaces");
     await p.getByPlaceholder("访问令牌").fill(dev.token);
     await click("进入");
-    await p.locator(".team-scope").getByText("Studio", {exact:true}).waitFor();
+    await p.locator(".team-scope").getByText("云杉工作室", {exact:true}).waitFor();
     await p.getByPlaceholder("空间名称").waitFor();
     await fit();
     await shot("mobile-spaces");
     await click("组织通讯录");
     await dialog.getByPlaceholder("搜索成员或部门").waitFor();
     await click("关闭", dialog);
-    await p.getByPlaceholder("空间名称").fill(engine);
+    await p.getByPlaceholder("空间名称").fill(project);
     await click("创建空间");
     await btn("新建内容").waitFor();
     await fit();
@@ -51,7 +52,7 @@ try {
     await click("保存");
     await p.locator(".team [role=alert]").first().waitFor();
     await p.context().setOffline(false);
-    await click(engine);
+    await click(project);
     await p.locator(".team-row").filter({ hasText: "秋季计划" }).click();
     assert.equal(await p.getByLabel("正文").inputValue(), "更新稿");
     await click("保存");
@@ -84,7 +85,7 @@ try {
     await click("发表评论");
     await p.getByText("第一条评论", { exact: true }).waitFor();
     await fit();
-    await click(engine);
+    await click(project);
     await click("新建内容");
     await click("表格", dialog);
     await dialog.getByLabel("标题").fill("工作分工");
@@ -92,7 +93,7 @@ try {
     await click("添加记录");
     await click("名称 1");
     const root = "/o/" + org.id + "/spaces";
-    const room = (await dev.api("GET", root)).spaces.find((s) => s.name === engine);
+    const room = (await dev.api("GET", root)).spaces.find((s) => s.name === project);
     const base = root + "/" + room.id;
     const table = (await dev.api("GET", base)).items.find((i) => i.kind === "table");
     const { sheet } = await dev.api("GET", base + "/item/" + table.id);
@@ -111,7 +112,7 @@ try {
     await fit();
     await p.setViewportSize({ width: 1366, height: 768 });
     await fit();
-    await click(engine);
+    await click(project);
     await click("新建内容");
     await click("表格", dialog);
     await dialog.getByLabel("标题").fill("新订单");
@@ -192,13 +193,13 @@ try {
       await btn("订单号 7").getByText("单据54").waitFor();
     }
     await fit();
-    await click(engine);
+    await click(project);
     await click("成员");
     await p.getByLabel("空间编号").waitFor();
     await click("全部空间");
     await p.getByPlaceholder("搜索所有可访问的空间").fill("更新稿");
     await click("搜索");
-    await click(engine + " 秋季计划");
+    await click(project + " 秋季计划");
     await p.getByText("更新稿", { exact: true }).waitFor();
     if (engine === "chromium") {
       const personal = await dev.api("POST", "/tables", {
@@ -210,7 +211,7 @@ try {
         ],
       });
       await dev.api("POST", "/tables/" + personal.id + "/rows", { rows: [{ 货品: "杯子", 数量: 6 }] });
-      await click(engine);
+      await click(project);
       await click("新建内容");
       await click("表格", dialog);
       await dialog.getByText("从个人表格复制", { exact: true }).click();
@@ -218,10 +219,10 @@ try {
       await dialog.getByRole("checkbox", { name: /库存/ }).check();
       await click("确认复制到空间", dialog);
       await btn("两箱 1").getByText("12").waitFor();
-      await click(engine);
+      await click(project);
       await p.locator(".team-row").filter({ hasText: "秋季计划" }).click();
       await dev.api("PUT", "/notes/file", { path: "internal.md", content: "会议讨论稿", baseRev: 0 });
-      await click(engine);
+      await click(project);
       await click("新建内容");
       await click("会议纪要", dialog);
       await click("从个人笔记复制", dialog);

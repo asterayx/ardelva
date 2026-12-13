@@ -38,7 +38,7 @@ Web、iOS 和 Mac Catalyst 复用 TeamSheet 编辑器。个人表格和团队表
 ### 本机构建版与长测
 
 - 在 server 运行 `npm run build && SANDBOX=off npm run selfhost:prepare`，再执行 `npm run test:team-host`。此命令通过私有部署 HTTP 入口访问独立的临时数据库，运行同一 CRM 场景。Linux 额外采样 workerd 进程的 RSS、累计 CPU 秒数和临时数据目录用量。传输量计数仅覆盖埋点请求的正文，不含 HTTP 头、建库辅助调用和同格竞争。
-- `npm run test:team-soak` 使用本地开发服务。也可在构建后运行 `TEAM_HOST=selfhost npm run test:team-soak`。200 个身份、12 个部门、50 个空间和 100 张表共 50 万行。2 张表各 10,000 行，96 张表各 5,000 行，另有 2 张空表。每轮 200 个并发读页，40 个账号写入并检查增量计算值，轮间暂停 15 秒。默认跑 30 分钟，建数时间另计。可用 SOAK_SECONDS 调节时长。账号按部门获得继承编辑权限，差异化授权和离职由 test:company 单独覆盖。
+- `npm run test:team-soak` 使用本地开发服务。也可在构建后运行 `TEAM_HOST=selfhost npm run test:team-soak`。200 个身份、2 个组织、12 个部门、50 个空间和 100 张表共 50 万行。2 张表各 10,000 行，96 张表各 5,000 行，另有 2 张空表。每轮 200 个并发读页，40 个账号写入并检查增量计算值，轮间暂停 15 秒。默认跑 30 分钟，建数时间另计。可用 SOAK_SECONDS 调节时长。账号按部门获得继承编辑权限，差异化授权和离职由 test:company 单独覆盖。
 - CRM 按请求发出到 JSON 解析完成计时，包含服务端排队。测试使用独立本地账号和 HTTP 客户端，不启动 200 个浏览器，结果受机器负载影响，不能直接推算生产吞吐或公网延迟。
 
 ### 本轮验收

@@ -4,7 +4,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, writeFileSync, readFileSync, existsSync } from "node:fs";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
 import { makeFile, PdfNotSupported, exportFormats, type Sheet, type Slide } from "../src/export";
 import { crc32 } from "../src/export/zip";
 import { parse, runs } from "../src/export/markdown";
@@ -299,7 +299,7 @@ test("create_file 工具", async () => {
   assert.equal(formatSize(1_234_567), "1.2 MB");
 });
 
-test("LibreOffice 渲染（可选）", { skip: !existsSync("/usr/bin/soffice") }, () => {
+test("LibreOffice 渲染（可选）", { skip: !process.env.PATH?.split(delimiter).some(dir => dir && existsSync(join(dir, "soffice"))) }, () => {
   const dir = join(OUT, "render");
   mkdirSync(dir, { recursive: true });
   for (const k of ["docx", "xlsx", "pptx", "pptxmd"]) {
