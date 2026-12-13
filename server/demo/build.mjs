@@ -1,0 +1,27 @@
+// Derive an isolated site from the same Vite output. No production bindings.
+import {readFileSync,writeFileSync,mkdirSync} from 'node:fs';
+import {resolve} from 'node:path';
+import assert from 'node:assert/strict';
+const base=resolve('dist/ardelva_agent');
+const cfg=JSON.parse(readFileSync(base+'/wrangler.json'));
+const out=resolve('dist/demo');
+mkdirSync(out,{recursive:true});
+const {compatibility_flags,compatibility_date,assets,main,limits,rules,no_bundle}=cfg;
+const config={
+  name:'ardelva-demo', compatibility_flags, compatibility_date, main:resolve(base,main), limits,rules,no_bundle,
+  workers_dev:false, preview_urls:false,
+  observability:{enabled:false},
+  routes:[{pattern:'demo.ardelva.com',custom_domain:true}],
+  assets:{...assets,directory:resolve(base,assets.directory)},
+  vars:{
+    ORG_CREATE:'allowlist', ORG_CREATORS:'demo-owner', ORG_SERVICE_MODE:'separate',
+    DEFAULT_SEARCH_MCP:'off',ALLOW_PUBLIC_LINKS:'0',DEFAULT_LLM_BASE_URL:'https://tg.ardelva.ai/v1',
+  },
+  durable_objects:{bindings:cfg.durable_objects.bindings.filter(b=>['USER','DIRECTORY','ORG'].includes(b.name))},
+  migrations:[{tag:'demo-v1',new_sqlite_classes:['UserAgent','Directory','Org']}],
+  r2_buckets:[{binding:'FILES',bucket_name:'ardelva-demo-files'}],
+};
+assert.deepEqual(config.durable_objects.bindings.map(b=>b.class_name),['UserAgent','Directory','Org']);
+assert.ok(config.durable_objects.bindings.every(b=>!b.script_name));
+assert.equal(config.no_bundle,true);
+writeFileSync(out+'/wrangler.json',JSON.stringify(config,null,2));

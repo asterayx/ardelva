@@ -9,6 +9,8 @@ export interface Env {
   MAX_AUDIO_IMPORT_MB?: string;
   /// 可选（旧版 / 管理用）：JSON {"令牌": "用户ID"}，用 wrangler secret put AUTH_TOKENS 设置
   AUTH_TOKENS?: string;
+  /** SHA-256 base64url verifiers for independently generated 256-bit access tokens. */
+  AUTH_TOKEN_DIGESTS?: string;
   /// OIDC 登录（Logto 等）：签发者，例如 https://auth.example.com/oidc
   OIDC_ISSUER?: string;
   OIDC_CLIENT_ID?: string;

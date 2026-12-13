@@ -146,7 +146,7 @@ async function authenticate(req: Request, env: Env, url: URL): Promise<Auth> {
     const t = parseToken(bearer);
     if (t) return t;
     // 旧版：AUTH_TOKENS 里配置的固定令牌
-    const legacy = await legacyTokens.resolve(env.AUTH_TOKENS, bearer);
+    const legacy = await legacyTokens.resolve(env.AUTH_TOKENS, bearer) ?? await LegacyTokens.verified(env.AUTH_TOKEN_DIGESTS, bearer);
     if (legacy) return { userId: legacy, sessionId: LEGACY_SESSION, secret: "" };
     return { error: "未授权：令牌无效", status: 401 };
   }
