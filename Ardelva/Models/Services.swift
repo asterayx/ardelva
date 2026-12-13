@@ -32,9 +32,9 @@ enum ServiceKind: String, Codable, CaseIterable, Identifiable {
     // 语音识别
     case appleSpeech, openaiTranscription, deepgram
     // 网页搜索
-    case tavily, brave, serper, exa, searxng
+    case parallelSearch, tavily, brave, serper, exa, searxng
     // 网页提取
-    case localExtract, jinaReader, firecrawl, tavilyExtract
+    case parallelExtract, localExtract, jinaReader, firecrawl, tavilyExtract
     // 地图与位置
     case appleMaps, amap, googleMaps
     // 记忆检索
@@ -47,8 +47,8 @@ enum ServiceKind: String, Codable, CaseIterable, Identifiable {
     var category: ServiceCategory {
         switch self {
         case .appleSpeech, .openaiTranscription, .deepgram: return .speech
-        case .tavily, .brave, .serper, .exa, .searxng: return .search
-        case .localExtract, .jinaReader, .firecrawl, .tavilyExtract: return .extract
+        case .parallelSearch, .tavily, .brave, .serper, .exa, .searxng: return .search
+        case .parallelExtract, .localExtract, .jinaReader, .firecrawl, .tavilyExtract: return .extract
         case .appleMaps, .amap, .googleMaps: return .maps
         case .openaiEmbedding: return .embedding
         case .rerankAPI: return .rerank
@@ -67,6 +67,8 @@ enum ServiceKind: String, Codable, CaseIterable, Identifiable {
         case .exa: return "Exa"
         case .searxng: return String(localized: "SearXNG（自建）")
         case .localExtract: return String(localized: "本机提取（免费）")
+        case .parallelSearch: return "Parallel.ai Search"
+        case .parallelExtract: return "Parallel.ai Extract"
         case .jinaReader: return "Jina Reader"
         case .firecrawl: return "Firecrawl"
         case .tavilyExtract: return "Tavily Extract"
@@ -83,7 +85,7 @@ enum ServiceKind: String, Codable, CaseIterable, Identifiable {
     /// 免费服务不需要密钥；SearXNG、Jina 的密钥可选
     var needsKey: Bool {
         // 自建的 OpenAI 兼容服务（转写、向量、重排）可以不要 Key；留空时借用同一主机上的模型服务商的 Key
-        ![.appleSpeech, .openaiTranscription, .searxng, .localExtract, .jinaReader, .appleMaps, .openaiEmbedding, .rerankAPI, .appleTTS].contains(self)
+        ![.appleSpeech, .openaiTranscription, .searxng, .parallelSearch, .parallelExtract, .localExtract, .jinaReader, .appleMaps, .openaiEmbedding, .rerankAPI, .appleTTS].contains(self)
     }
     var acceptsKey: Bool { ![.appleSpeech, .localExtract, .appleMaps, .appleTTS].contains(self) }
     var usesBaseURL: Bool {
@@ -106,6 +108,8 @@ enum ServiceKind: String, Codable, CaseIterable, Identifiable {
         case .exa: return String(localized: "语义搜索，会返回网页正文片段。")
         case .searxng: return String(localized: "自建的元搜索引擎，需要在 settings.yml 中开启 json 格式。密钥可选（作为 Bearer 发送）。")
         case .localExtract: return String(localized: "在手机上直接下载网页并去掉标签。不需要密钥，但读不了需要 JavaScript 渲染的页面。")
+        case .parallelSearch: return String(localized: "通过 Parallel.ai 搜索网页。密钥可选。")
+        case .parallelExtract: return String(localized: "通过 Parallel.ai 读取网页全文。密钥可选。")
         case .jinaReader: return String(localized: "把网页转成干净的 Markdown，能处理 JavaScript 页面和 PDF。密钥可选，有密钥额度更高。")
         case .firecrawl: return String(localized: "抓取并渲染网页，输出 Markdown。Base URL 可改成自建实例。")
         case .tavilyExtract: return String(localized: "Tavily 的正文提取接口，可以和 Tavily 搜索共用同一个 API Key。")
@@ -161,6 +165,7 @@ struct ServiceConfig: Codable, Identifiable, Hashable {
             ]
         case .search:
             return [
+                ServiceConfig(name: "Parallel.ai Search", kind: .parallelSearch),
                 ServiceConfig(name: "Tavily", kind: .tavily),
                 ServiceConfig(name: "Brave Search", kind: .brave),
                 ServiceConfig(name: "Serper", kind: .serper),
@@ -169,8 +174,9 @@ struct ServiceConfig: Codable, Identifiable, Hashable {
             ]
         case .extract:
             return [
-                ServiceConfig(name: String(localized: "本机提取"), kind: .localExtract),
+                ServiceConfig(name: "Parallel.ai Extract", kind: .parallelExtract),
                 ServiceConfig(name: "Jina Reader", kind: .jinaReader, baseURL: "https://r.jina.ai"),
+                ServiceConfig(name: String(localized: "本机提取"), kind: .localExtract),
                 ServiceConfig(name: "Firecrawl", kind: .firecrawl, baseURL: "https://api.firecrawl.dev/v2"),
                 ServiceConfig(name: "Tavily Extract", kind: .tavilyExtract),
             ]

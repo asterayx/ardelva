@@ -243,10 +243,10 @@ extension MCPServer {
     /// 预置的免费搜索 MCP。与服务端 defaults.ts 的 DEFAULT_SEARCH_MCP 完全一致（固定 id），登录时不会重复添加。
     /// 不能删除、不能改名称和地址，只能填 Key、开关
     static let defaultSearchPresets: [MCPServer] = [
-        MCPServer(id: UUID(uuidString: "5EA4C400-0000-4000-8000-0000000000A1")!, name: "Exa 搜索（免费）",
-                  url: "https://mcp.exa.ai/mcp?tools=web_search_exa", headers: "", enabled: true, requiresApproval: false, defaultSearch: true),
         MCPServer(id: UUID(uuidString: "5EA4C400-0000-4000-8000-0000000000A2")!, name: "Parallel 搜索（免费）",
                   url: "https://search.parallel.ai/mcp", headers: "", enabled: true, requiresApproval: false, defaultSearch: true),
+        MCPServer(id: UUID(uuidString: "5EA4C400-0000-4000-8000-0000000000A1")!, name: "Exa 搜索（免费）",
+                  url: "https://mcp.exa.ai/mcp?tools=web_search_exa", headers: "", enabled: true, requiresApproval: false, defaultSearch: true),
     ]
 
     var isDefaultSearch: Bool { defaultSearch == true || Self.defaultSearchPresets.contains { $0.id == id } }

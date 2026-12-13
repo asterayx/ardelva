@@ -42,5 +42,6 @@ export async function completeText(p: Provider, apiKey: string, system: string, 
     signal,
     effort: autoEffort(p) ? effort : undefined,
   });
+  if (r.notice) throw new Error(r.notice);
   return r.text;
 }

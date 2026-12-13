@@ -137,6 +137,7 @@ test("解析提取输出：个人记忆 + 页面修改建议，旧格式也认�
   assert.deepEqual(parseExtraction('{"operations":[]}', "UTC"), { ops: [], pages: [], speech: [], rows: [] });
   assert.equal(expiresAt("2026-01-01", "UTC"), Date.parse("2026-01-02T00:00:00Z"));
   assert.equal(expiresAt("明天", "UTC"), null);
+  assert.equal(expiresAt("2026-02-29", "UTC"), null);
 });
 
 // MARK: 作废 → 不用 → 重新提炼
@@ -379,7 +380,7 @@ test("提取：个人记忆 + 页面修改建议进待确认，显示差异；�
   assert.match(tools.find((t) => t.name === "memory_save")!.description, /客观事实不要存成记忆/);
 });
 
-test("设置成直接写：页面修改建议直接写进页面；读过外部内容的一轮也直接写（页面有历史版本兜底）", async () => {
+test("设置成直接写：页面修改建议直接写进页面；读过外部内容的一轮先确认", async () => {
   const h = harness({ config: (c) => { c.settings.memoryPageEditsDirect = true; } });
   const note = await savePage(h, "客户/华东机械.md", ORG);
   h.complete = (s, u) => s === deriveSystem ? fakeDerive(u) : s === extractSystem
@@ -393,7 +394,10 @@ test("设置成直接写：页面修改建议直接写进页面；读过外部�
     ? JSON.stringify({ operations: [], pages: [{ page: "华东机械", anchor: "联系人", action: "append", text: "- 钱工负责测试" }] })
     : '{"operations":[]}';
   await h.svc.afterTurn("C2", [msg("user", "看看这个网页，华东机械的测试是钱工"), msg("assistant", "好")], "网页", { untrusted: true });
-  assert.equal(h.svc.snapshot().pending.length, 0);
+  const pending = h.svc.snapshot().pending;
+  assert.equal(pending.length, 1);
+  assert.doesNotMatch(h.notes.find({ id: note.id })!.content!, /钱工负责测试/);
+  await h.svc.approve(pending[0].id);
   assert.match(h.notes.find({ id: note.id })!.content!, /- 钱工负责测试（/);
 });
 

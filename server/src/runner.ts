@@ -1,3 +1,5 @@
+import { preferredSearch } from "./tools/parallel";
+import { completeAnswer } from "./llm/ending";
 import { localClock } from "./localClock";
 import type { AgentToolDef, ToolContext, ToolOutput } from "./tool";
 import { withApiLabel, type ApiLabel } from "./apilog";
@@ -445,7 +447,7 @@ export class Runner {
       const t0 = Date.now();
       let firstToken: number | null = null;
       try {
-        result = await span(`第 ${stepNo} 步：模型`, () => client.complete({
+        result = await span(`第 ${stepNo} 步：模型`, () => completeAnswer(client, {
           system, messages: history, tools: specs, attachments, signal, effort,
           onDelta: (d) => {
             if (firstToken === null) firstToken = Date.now() - t0;
@@ -455,7 +457,7 @@ export class Runner {
             else thought += d.text.length;
             this.h.emit({ type: "delta", convId, messageId: placeholder.id, [d.kind === "text" ? "text" : "reasoning"]: d.text, at }, false);
           },
-        }), (r) => `首字 ${firstToken ?? "—"}ms，输出 ${r.usage?.output ?? "?"} tokens${r.toolCalls.length ? `，调用 ${r.toolCalls.length} 个工具` : ""}`);
+        }, trig?.context?.output && trig.context.output !== "answer" ? "" : trig?.text), (r) => `首字 ${firstToken ?? "—"}ms，输出 ${r.usage?.output ?? "?"} tokens${r.toolCalls.length ? `，调用 ${r.toolCalls.length} 个工具` : ""}`);
       } catch (e) {
         // 对话已经被删掉（删除时会中断任务）：什么都不写，免得留下没有对话的消息
         if (signal.aborted && !this.store.conversation(convId)) return;
@@ -845,11 +847,22 @@ export class Runner {
       && !(exaKey && isDefaultSearchMCP(s) && /^https:\/\/mcp\.exa\.ai\//i.test(s.url.trim())));
     if (servers.length) {
       this.setStatus(run, "连接 MCP 服务器…");
-      const { tools, errors, defaultSearchTools } = await loadMCPTools(servers, (k) => this.h.secret(k), undefined, this.mcpSessions);
+      const { tools, errors, defaultSearchTools, defaults } = await loadMCPTools(servers, (k) => this.h.secret(k), undefined, this.mcpSessions);
       errors.forEach((e) => this.note(convId, e));
       if (defaultSearchTools > 0 && !exaKey) {
         const i = list.findIndex((t) => t.name === "search_web");
         if (i >= 0) { list.splice(i, 1); names.delete("search_web"); }
+      }
+      const primary = tools.find((t) => defaults.has(t) && t.name === "Parallel__web_search");
+      const backup = exaKey ? list.find((t) => t.name === "search_web")
+        : tools.find((t) => defaults.has(t) && t.name === "Exa__web_search_exa");
+      if (primary && backup && !names.has(primary.name)) {
+        // Keep a separately approved fallback visible for explicit use only.
+        if (!backup.needsApproval?.({}) && !backup.sideEffect) {
+          if (exaKey) list.splice(list.indexOf(backup), 1);
+          else tools.splice(tools.indexOf(backup), 1);
+          tools[tools.indexOf(primary)] = preferredSearch(primary, backup);
+        }
       }
       for (const t of tools) if (!names.has(t.name)) { list.push(t); names.add(t.name); }
     }

@@ -29,3 +29,9 @@ test("拒绝无效或互相冲突的替换规则", () => {
   }
   assert.equal(vocabulary({ terms: ["a\nb"], fixes: [] }, 1), null);
 });
+test("转写只替换一次，最长词优先，保留英文单词边界和字面量", () => {
+  assert.equal(applySpeechFixes("青兰项目，青兰，A+B，XA+B", [
+    {wrong:"青兰",right:"青岚"}, {wrong:"青岚",right:"其他"}, {wrong:"青兰项目",right:"青岚计划"},
+    {wrong:"A+B",right:"$1"},
+  ]), "青岚计划，青岚，$1，XA+B");
+});

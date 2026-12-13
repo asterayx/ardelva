@@ -1,7 +1,7 @@
 import { addMissingColumns } from "./schema";
 import type { ChatMessage, Conversation, ConversationSubject, RunLog, RunRecord, ScheduledTask, UserConfig } from "./types";
-import { emptyConfig } from "./types";
-import { defaultConfig, normalizeDefaultSearchMCP, unlimitInklingOutput, type DefaultModels } from "./defaults";
+import { emptyConfig, serviceCategory } from "./types";
+import { hostedModel, hostedReaders, defaultConfig, normalizeDefaultSearchMCP, unlimitInklingOutput, type DefaultModels } from "./defaults";
 import type { OrgOverlay } from "./org/model";
 import { collections } from "./configsync";
 import { mergeOverlay, stripOverlay } from "./org/overlay";
@@ -88,6 +88,19 @@ export class Store {
           const providers = unlimitInklingOutput(c.providers ?? [], this.opts.defaultModels?.baseURL);
           if (providers !== c.providers) { c.providers = providers; changed = true; }
         }
+        if (!this.getKV("migrated.parallelReaders") && this.searchMCP && hostedModel(this.opts.defaultModels?.baseURL)) {
+          const readers = c.services.filter((s) => serviceCategory[s.kind] === "extract");
+          // Only migrate the unmodified hosted defaults. Keep explicit local/private selections.
+          if (readers.length && readers.every((s) => s.kind === "localExtract" ||
+            (s.kind === "jinaReader" && s.baseURL === "https://r.jina.ai" && s.name === "Jina Reader")) &&
+            (!c.activeServiceIDs.extract || readers.some((s) => s.kind === "jinaReader" && c.activeServiceIDs.extract === s.id))) {
+            const [primary, backup] = hostedReaders();
+            const jina = readers.find((s) => s.kind === "jinaReader") ?? backup;
+            c.services = [primary, jina, ...c.services.filter((s) => s !== jina)];
+            c.activeServiceIDs = { ...c.activeServiceIDs, extract: primary.id };
+            changed = true;
+          }
+        }
         if (changed) {
           this.setConfig(c);
           this.bumpConfigRev();
@@ -96,6 +109,7 @@ export class Store {
       // 新账号：带上默认的模型服务商和服务，并立即保存（条目 id 要固定下来，各设备才能对得上）
       else this.setConfig(defaultConfig(this.searchMCP, this.opts.defaultModels));
       // 新账号也要标记完成，避免下次加载时覆盖用户主动设置的 16000。
+      if (!this.getKV("migrated.parallelReaders")) this.setKV("migrated.parallelReaders", "1");
       if (!migrationDone) this.setKV(migrationKey, "1");
     }
     return this.configCache!;

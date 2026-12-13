@@ -297,15 +297,17 @@ export interface SpeechFixRef { wrong: string; right: string; confirmed?: boolea
 /// 转写出来的文字按确认过的识别纠错替换：长的错误写法先换（免得短的先换掉一部分）；
 /// 错误写法是英文字母、数字时只换整个词（「AI」不换掉「MAIL」里的 AI），中文按原样匹配
 export function applySpeechFixes(text: string, fixes: SpeechFixRef[]): string {
-  let out = text;
-  for (const f of [...fixes].filter((x) => x.wrong && x.right && x.wrong !== x.right).sort((a, b) => b.wrong.length - a.wrong.length)) {
-    if (!out.includes(f.wrong)) continue;
-    const esc = f.wrong.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-    out = /^[\x20-\x7e]+$/.test(f.wrong)
-      ? out.replace(new RegExp(`(?<![A-Za-z0-9])${esc}(?![A-Za-z0-9])`, "g"), () => f.right)
-      : out.split(f.wrong).join(f.right);
+  const rules = new Map<string, string>();
+  for (const { wrong, right } of fixes) {
+    if (wrong && right && wrong !== right && !rules.has(wrong)) rules.set(wrong, right);
   }
-  return out;
+  if (!rules.size) return text;
+  const patterns = [...rules.keys()].sort((a, b) => b.length - a.length).map((wrong) => {
+    const esc = wrong.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return /^[\x20-\x7e]+$/.test(wrong) ? `(?<![A-Za-z0-9])${esc}(?![A-Za-z0-9])` : esc;
+  });
+  // Match only the original transcript. A replacement must never trigger another rule.
+  return text.replace(new RegExp(patterns.join("|"), "g"), (match) => rules.get(match)!);
 }
 
 /// 整理纪要时交给模型的识别纠错（确认过的和待确认的都给，让它把谐音、近似的错误也按正确写法写）

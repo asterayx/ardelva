@@ -1,3 +1,4 @@
+import { completeAnswer } from "./llm/ending";
 // 不经过 Agent 循环的单次能力：翻译、快捷问答、语音识别、朗读。
 // 客户端不再自己拿 API Key 调第三方服务，统一由服务器用保存在服务器上的密钥调用（统计、私有化也都在这里）。
 // 逻辑与 iOS 本机模式一致：Translator / QuickAsk / Transcriber / TTSClient。
@@ -116,7 +117,7 @@ export async function translate(
       effort: autoEffort(p) ? "low" : undefined,
       onDelta: (d) => { if (d.kind === "text") emit({ delta: d.text }); },
     });
-    if (!r.text && r.notice) throw new AssistError(r.notice, 502);
+    if (r.notice) throw new AssistError(r.notice, 502);
     out.push(r.text.trim());
     if (body.document && i < chunks.length - 1) emit({ delta: "\n\n" });
   }
@@ -140,12 +141,12 @@ export async function ask(
   const system = cfg.settings.language === "en"
     ? `You are Ardelva, the user's assistant. Answer concisely in English (or in the language the user writes in). Markdown is fine. Current time: ${now}`
     : `你是 Ardelva，用户的助理。用简洁的中文回答，可以使用 Markdown。当前时间：${now}`;
-  const r = await client.complete({
+  const r = await completeAnswer(client, {
     system, messages: [userMessage(prompt, atts)], tools: [], signal,
     effort: resolveEffort(p, () => classifyEffort({ text: prompt, attachments: atts })),
     attachments: await attachmentCache(deps, atts),
     onDelta: (d) => { if (d.kind === "text") emit({ delta: d.text }); },
-  });
+  }, prompt);
   if (r.notice) throw new AssistError(r.notice, 502);
   if (!r.text.trim()) throw new AssistError("模型未返回正文，请重试", 502);
   return r.text;
@@ -182,16 +183,16 @@ export async function noteEdit(
 
 /// 一次简单的文字生成（会议纪要等）：流式输出，返回全文
 export async function complete(
-  deps: AssistDeps, req: { system: string; user: string; label: string; effort?: "low" | "medium" | "high"; providerId?: string },
+  deps: AssistDeps, req: { system: string; instruction?: string; user: string; label: string; effort?: "low" | "medium" | "high"; providerId?: string },
   emit: (e: StreamEvent) => void, signal: AbortSignal,
 ): Promise<string> {
   const p = providerFor(deps.config(), req.providerId);
   const client = llmClient(p, await deps.secret(`provider.${p.id}`), req.label);
-  const r = await client.complete({
+  const r = await completeAnswer(client, {
     system: req.system, messages: [userMessage(req.user)], tools: [], signal,
     effort: resolveEffort(p, () => req.effort ?? "medium"),
     onDelta: (d) => { if (d.kind === "text") emit({ delta: d.text }); },
-  });
+  }, req.instruction);
   if (r.notice) throw new AssistError(r.notice, 502);
   if (!r.text.trim()) throw new AssistError("模型未返回正文，请重试", 502);
   return r.text;
@@ -247,10 +248,11 @@ export function hintPrompt(hints: string[]): string | null {
   const words: string[] = [];
   let length = 0;
   for (const h of hints) {
-    if (length + [...h].length + 1 > 300) break;
+    if (!h.trim() || /[\x00-\x1f\x7f]/.test(h) || length + [...h].length + 1 > 300) continue;
     words.push(h);
     length += [...h].length + 1;
   }
+  if (!words.length) return null;
   return "以下对话中可能出现这些词：" + words.join("、") + "。";
 }
 

@@ -1,3 +1,5 @@
+import { MCPClient } from "../src/tools/mcp";
+import { preferredSearch } from "../src/tools/parallel";
 // 服务端工具测试：用本地 node:http 模拟各个第三方接口和 MCP 服务器。
 // 运行：npx tsx --test test/tools.test.ts
 import { test, before, after } from "node:test";
@@ -573,4 +575,40 @@ test("MCP：相同的组织配置在两个用户间隔离，在同一用户内�
   const first = mcpClient(s, "mcp-token", a);
   assert.notEqual(first, mcpClient(s, "mcp-token", b));
   assert.notEqual(first, mcpClient(s, "rotated", a));
+});
+
+test("默认 Parallel 读全文，摘要不冒充全文，回退到同范围 Jina，手选不切换", async (t) => {
+  const cfg = configWith({ services: [
+    svc("p", "parallelExtract", "Parallel.ai Extract"), svc("j", "jinaReader", "Jina Reader", base),
+  ] });
+  const calls: string[] = [];
+  t.mock.method(MCPClient.prototype, "callTool", async function(this: MCPClient, name: string, args: Record<string, unknown>) {
+    calls.push(this.token + ":" + name + ":" + args.full_content);
+    const url = String(args.urls);
+    const page = url.endsWith("ok") ? { full_content:"全文" } : { excerpts:["摘要"] };
+    return { text: JSON.stringify({results:[page]}), isError: false };
+  });
+  const web = tool(serverTools(cfg), "fetch_webpage");
+  const context = ctx(cfg, { "service.p":"parallel-key", "service.j":"jina-key" });
+  const url = "https://example.com/parallel";
+  routes.set("/" + url, (req, res) => json(res, { data:{content:"备用正文"} }));
+  assert.match((await web.run!({url:url+"ok"}, context)).text, /全文/);
+  assert.match((await web.run!({url}, context)).text, /备用正文/);
+  assert.equal(lastTo("/" + url).headers.authorization, "Bearer jina-key");
+  await assert.rejects(web.run!({url, engine:"Parallel.ai Extract"}, context), /未返回网页全文/);
+  assert.deepEqual(calls, Array(3).fill("parallel-key:web_fetch:true"));
+});
+
+test("Parallel 搜索成功不触发 Exa，限流后才发送备用查询", async () => {
+  const cfg = configWith({});
+  const calls: string[] = [];
+  const primary: AgentToolDef = { name:"Parallel", schema:{}, description:"", where:"server", run: async () => {
+    calls.push("Parallel");
+    if (calls.length > 1) throw new ToolError("429");
+    return { text:"结果" };
+  } };
+  const backup: AgentToolDef = { ...primary, name:"Exa", run: async args => { calls.push("Exa " + args.query); return {text:"备用"}; } };
+  const q = preferredSearch(primary, backup);
+  for (let i = 0; i < 2; i++) await q.run!({objective:"查询"}, ctx(cfg));
+  assert.deepEqual(calls, ["Parallel", "Parallel", "Exa 查询"]);
 });

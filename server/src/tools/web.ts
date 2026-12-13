@@ -1,3 +1,4 @@
+import { parallelResults } from "./parallel";
 // fetch_webpage：本机提取 / Jina Reader / Firecrawl v2 / Tavily Extract（对应 iOS WebExtractClient）
 import { Schema, ToolError, argNumber, argString, type AgentToolDef, type ToolContext } from "../tool";
 import { MAX_ATTACHMENT_BYTES, pdfText, type AttachmentDeps } from "../attach";
@@ -13,6 +14,11 @@ export async function extractPage(url: URL, cfg: ServiceConfig | undefined, key:
   // 网上的 PDF 一律在服务器上解析（和附件同一套：文字层 + 扫描页 OCR），不交给第三方服务
   if (url.pathname.toLowerCase().endsWith(".pdf")) return localExtract(url, signal, docs);
   switch (cfg?.kind) {
+    case "parallelExtract": {
+      const [page] = await parallelResults(cfg, key, "web_fetch", { urls: [url.href], full_content: true }, signal);
+      if (typeof page?.full_content !== "string" || !page.full_content.trim()) throw new ToolError("Parallel.ai 未返回网页全文");
+      return { source: cfg.name, content: page.full_content, title: typeof page.title === "string" ? page.title : undefined };
+    }
     case "jinaReader": return jina(url, cfg, key, signal);
     case "firecrawl": return firecrawl(url, cfg, key, signal);
     case "tavilyExtract": return tavily(url, cfg, key, signal);
@@ -206,10 +212,20 @@ export function webTool(config: UserConfig): AgentToolDef {
       } catch {
         throw new ToolError("需要有效的 http(s) url");
       }
-      const cfg = pickService(config, "extract", argString(args, "engine"));
-      const page = await cachedPage(`${ctx.userId}|${cfg?.id ?? "local"}|${url}`, async () => {
-        const key = cfg ? await getSecret(ctx, `service.${cfg.id}`) : "";
-        return withApiLabel({ kind: "extract", service: cfg?.name ?? "本机提取" }, () => extractPage(url, cfg, key, ctx.signal, ctx.docDeps?.()));
+      const engine = argString(args, "engine");
+      const cfg = pickService(config, "extract", engine);
+      const backup = !engine && cfg?.kind === "parallelExtract" && !url.pathname.toLowerCase().endsWith(".pdf")
+        ? servicesOf(config, "extract").find((s) => s.kind === "jinaReader" && s.managedBy?.id === cfg.managedBy?.id) : undefined;
+      const page = await cachedPage(`${ctx.userId}|${cfg?.id ?? "local"}|${backup?.id ?? ""}|${url}`, async () => {
+        const read = async (s: ServiceConfig | undefined) => {
+          const key = s ? await getSecret(ctx, `service.${s.id}`) : "";
+          return withApiLabel({ kind: "extract", service: s?.name ?? "本机提取" }, () => extractPage(url, s, key, ctx.signal, ctx.docDeps?.()));
+        };
+        try { return await read(cfg); }
+        catch (err) {
+          if (!backup || ctx.signal?.aborted) throw err;
+          return read(backup);
+        }
       });
       const limit = Math.max(1000, Math.min(Math.trunc(argNumber(args, "max_chars") ?? PAGE_CHUNK), PAGE_CHUNK));
       let out = `来源：${url.toString()}（${page.source}）\n`;

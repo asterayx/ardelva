@@ -506,6 +506,7 @@ test("backfillConversations 把历史对话逐轮入库", async () => {
   assert.equal(h.svc.needsConversationBackfill(), true);
   await h.svc.backfillConversations([{ id: "H1", title: "旧对话", messages: [
     msg("user", "第一问"), msg("assistant", "第一答"), msg("user", "第二问"), msg("assistant", "第二答"),
+    msg("user", "不要记住这次测试"), msg("assistant", "好的"),
   ] }]);
   assert.equal(snapshot(h).conversationChunks, 2);
   assert.equal(h.svc.needsConversationBackfill(), false);
@@ -519,7 +520,7 @@ test("每日整理：合并重复、20 小时内不重复整理；顺便生成�
   const h = harness();
   const items = Array.from({ length: 11 }, (_, i) => `用户的第${i}个习惯：${String.fromCodePoint(0x4e00 + i * 211)}${String.fromCodePoint(0x4e80 + i * 131)}${String.fromCodePoint(0x5000 + i * 71)}`);
   for (const c of items) await h.svc.add(c, "习惯");
-  await h.svc.add("用户喜欢咖啡", "偏好");
+  await h.svc.add("李雷喜欢使用 Ardelva", "偏好");
   const mems = snapshot(h).memories;
   const a = mems.find((m) => m.content === items[0])!;
   const b = mems.find((m) => m.content === items[1])!;
@@ -563,6 +564,7 @@ test("语音热词：解析、合并自定义词、5 条变化后刷新", async 
   const h = harness({ config: (c) => { c.settings.speechCustomWords = "OpenAI，张三; Qwen\n"; } });
   h.complete = (s) => s === vocabSystem ? '```json\n{"terms":["张三","Ardelva","小米"]}\n```' : '{"operations":[]}';
   await seed(h);
+  await h.svc.add("张三在小米使用 Ardelva", "人际关系");
   await h.svc.refreshVocabularyIfNeeded();
   assert.deepEqual(h.svc.vocabulary(), ["张三", "Ardelva", "小米"]);
   assert.deepEqual(h.svc.speechHints(), ["OpenAI", "张三", "Qwen", "Ardelva", "小米"]);
@@ -590,7 +592,7 @@ test("语音热词：解析、合并自定义词、5 条变化后刷新", async 
   });
   svc2.init();
   assert.deepEqual(svc2.vocabulary(), ["张三", "Ardelva", "小米"]);
-  assert.equal(svc2.snapshot().memories.length, 12);
+  assert.equal(svc2.snapshot().memories.length, 13);
 });
 
 // MARK: 工具
@@ -760,4 +762,30 @@ test("语音识别纠错：对话里说的「错 → 对」进待确认，正确
   assert.equal((await h.svc.handleHTTP(new Request("https://x", { method: "DELETE" }), `/speech-fixes/${encodeURIComponent("安德瓦")}`)).status, 200);
   assert.deepEqual(h.svc.speechFixes().map((f) => f.wrong), ["K8"]);
   assert.equal((await h.svc.handleHTTP(new Request("https://x", { method: "DELETE" }), "/speech-fixes/nope")).status, 404);
+});
+
+test("抽取遵守不记忆指令，忽略过期、错日期、敏感内容和批内重复", async () => {
+  const h = harness();
+  h.complete = () => JSON.stringify({ operations: [
+    { op:"add", content:"用户住在苏州" }, { op:"add", content:"用户住在苏州。" },
+    { op:"add", content:"用户密码是 abc" }, { op:"add", content:"已过期", expires:"2020-01-01" },
+    { op:"add", content:"时间不明", expires:"not-a-date" },
+  ] });
+  await h.svc.afterTurn("T", [msg("user","不要记住这次对话"), msg("assistant","好的")]);
+  assert.equal(h.calls.length, 0);
+  await h.svc.afterTurn("T", [msg("user","我住在苏州"), msg("assistant","好的")]);
+  assert.deepEqual(snapshot(h).memories.map(m => m.content), ["用户住在苏州"]);
+});
+test("热词必须有有效来源，删除后立即消失；普通打字修正、臆造的纠错和外部输入不进入热词", async () => {
+  const h = harness();
+  h.complete = s => s === vocabSystem ? '{"terms":["青岚","虚构词"]}' :
+    JSON.stringify({operations:[], speech:[{ wrong:"青兰", right:"青岚" },{wrong:"错词",right:"臆造"}]});
+  await h.svc.add("项目叫青岚", "其他");
+  await h.svc.refreshVocabulary();
+  assert.deepEqual(h.svc.vocabulary(), ["青岚"]);
+  await h.svc.delete(memByContent(h, "青岚")!.id);
+  assert.deepEqual(h.svc.speechHints(), []);
+  for (const [q, untrusted] of [["打字把青岚写成青兰", false], ["转写青兰改成青岚", true], ["语音里有别的错字", false]] as const)
+    await h.svc.afterTurn("T", [msg("user", q), msg("assistant", "青兰 → 青岚")], undefined, { untrusted });
+  assert.equal(snapshot(h).pending.length, 0);
 });
