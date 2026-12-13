@@ -1,0 +1,19 @@
+.ent-center,.ent-form{display:grid;gap:14px;margin:20px 0;min-width:0;overflow-wrap:anywhere}
+.ent-form .input,.ent-center .input{display:block;width:100%;margin-top:6px}
+.ent-form textarea.input{height:auto;min-height:80px}
+.ent-form small,.ent-metrics small,.ent-room small{opacity:.7}
+.ent-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px}
+.ent-metrics>div{background:color-mix(in srgb,currentColor 4%,transparent);border-radius:14px;padding:16px}
+.ent-metrics>div:first-child{background:#154844;color:#edfffc}
+.ent-metrics strong{display:block;font:600 23px/1.7 Georgia,serif;font-variant-numeric:tabular-nums}
+.ent-center h3{margin:14px 0 0;font-size:16px}
+.ent-room{display:flex;justify-content:space-between;gap:10px;text-decoration:none;color:inherit;padding:8px 0;border-bottom:1px solid color-mix(in srgb,currentColor 10%,transparent)}
+.ent-room:hover{color:#358c86}.ent-room small{flex-shrink:0}
+@media(max-width:620px){.ent-metrics{grid-template-columns:1fr 1fr}.ent-room{flex-wrap:wrap}}
+.ent-tree{font-size:14px;min-width:0;overflow-wrap:anywhere;padding:4px 6px}
+.ent-tree small{display:block;opacity:.6;margin:13px 4px 3px}
+.ent-tree summary,.ent-tree a,.ent-tree button{display:block;color:inherit;text-decoration:none;cursor:pointer;padding:6px;border-radius:7px;text-align:left}
+.ent-tree summary{display:list-item}.ent-tree details>*:not(summary){margin-left:12px;border-left:1px solid color-mix(in srgb,currentColor 12%,transparent);padding-left:8px}
+.ent-tree summary:hover,.ent-tree a:hover,.ent-tree button:hover{background:color-mix(in srgb,currentColor 7%,transparent)}
+.ent-ask summary{cursor:pointer;font-weight:600}.ent-ask small{opacity:.6;font-weight:400}
+.ent-ask button{white-space:normal;height:auto;min-height:36px;overflow-wrap:anywhere;max-width:100%}

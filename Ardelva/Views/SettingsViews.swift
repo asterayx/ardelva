@@ -117,7 +117,9 @@ struct SettingsView: View {
                 WebSettingsRow(title: "邮件", systemImage: "envelope", section: "mail")
                 WebSettingsRow(title: "日历", systemImage: "calendar", section: "calendar")
                 if cloud.api != nil {
-                    WebSettingsRow(title: "组织与邀请", systemImage: "building.2", section: "org")
+                    NavigationLink { WebScreenView(path: "/enterprise", title: String(localized: "组织管理中心")) } label: {
+                        Label("组织管理中心", systemImage: "building.2")
+                    }
                     NavigationLink { WebScreenView(path: "/spaces", title: String(localized: "团队空间")) } label: {
                         Label("团队空间", systemImage: "person.3")
                     }

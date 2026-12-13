@@ -1,3 +1,4 @@
+import { OrgPage, OrgSection } from "../ui/Org";
 import { TeamSpaces } from "../ui/TeamSpaces";
 import { SharePanel } from "../ui/LinkSharing";
 // iPhone / iPad / Mac App 里整屏用网页的页面：记忆、定时任务、运行统计、技能、品牌设置、待办。
@@ -59,6 +60,7 @@ export const SCREENS: Record<string, () => ReactNode> = {
   // 设置里的一节（网页设置页的同一个组件）
   "/plan/todo": () => <TodoScreen />,
   // 翻译：听写用 App 的录音、转发实时识别，剪贴板由 App 读写；译文由 App 流式转发
+  "/enterprise": () => <div className="page"><div className="page-inner"><OrgSection /></div></div>,
   "/spaces": () => <TeamSpaces menu={null} native/>,
   "/links": () => <LinkScreen />,
   "/translate": () => <TranslatePage menu={null} app={{ dictation: nativeDictation, ...nativeClipboard }} />,
@@ -70,7 +72,7 @@ const bare = (path: string) => path.split(/[?#]/)[0];
 
 /// 这一屏以内的地址在这里切换；别的（/c/<id>、/notes/<id> 等）交给 App
 function go(to: string, opts?: { replace?: boolean }) {
-  if (SCREENS[bare(to)]) mem.navigate(to, opts);
+  if (SCREENS[bare(to)] || /^\/org\/o-[a-z0-9]+$/.test(bare(to))) mem.navigate(to, opts);
   else post("nav", { href: to });
 }
 
@@ -84,7 +86,7 @@ function App() {
   const screen = SCREENS[bare(path)];
   return (
     <Router hook={useLocation} searchHook={mem.searchHook}>
-      {screen?.()}
+      {bare(path).startsWith("/org/") ? <OrgPage id={bare(path).slice(5)} menu={null}/> : screen?.()}
       <ToastHost />
     </Router>
   );

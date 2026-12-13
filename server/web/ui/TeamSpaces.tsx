@@ -1,5 +1,6 @@
 import { Link, useLocation, useSearch } from "wouter";
 import { useStore } from "../lib/store";
+import { CompanyTree, KnowledgeAsk } from "./Enterprise";
 import { TeamAssistant } from "./TeamAssistant";
 import { TeamDirectory, SpaceStructure, pathName } from "./TeamDirectory";
 import { TeamActivity } from "./TeamActivity";
@@ -194,7 +195,7 @@ export function TeamSpaces({ menu, native = false }: { menu: ReactNode; native?:
               ) : <h1>{current?.name ?? t("团队空间")}</h1>}
               {org && current && <small>{current.role === "owner" ? t("所有者") : current.role === "admin" ? t("管理员") : t("普通成员")}</small>}
             </div>
-            {org && !native && <Link className="btn sm" href={"/org/" + encodeURIComponent(org)}>{current?.role === "owner" || current?.role === "admin" ? t("组织概览") : t("组织与邀请")}</Link>}
+            {org && <Link className="btn sm" href={"/org/" + encodeURIComponent(org)}>{current?.role === "owner" || current?.role === "admin" ? t("组织概览") : t("组织与邀请")}</Link>}
           </header>
           {status}
           {failure}
@@ -213,30 +214,31 @@ export function TeamSpaces({ menu, native = false }: { menu: ReactNode; native?:
               <h2>{paused ? t("团队空间已暂停") : chosen ? t("当前组织已不可用") : t("与团队共享工作")}</h2>
               <p className="hint">{paused ? t("个人空间仍可使用，请联系管理员了解恢复时间。") :
                 chosen && data.orgs.length ? t("请选择其他组织继续。") : t("在设置中打开「组织与邀请」，创建组织或通过邀请加入。")}</p>
-              {!native && !paused && <Link className="btn" href="/settings#org">{t("组织与邀请")}</Link>}
+              {!paused && <Link className="btn" href={native?"/enterprise":"/settings#org"}>{t("组织与邀请")}</Link>}
             </section>
           )}
-          {org && <Library key={org} org={org} base={"/o/" + encodeURIComponent(org) + "/spaces"} native={native} />}
+          {org && <Library enterprise={!!data?.single} key={org} org={org} base={"/o/" + encodeURIComponent(org) + "/spaces"} native={native} />}
         </div>
       </div>
     </>
   );
 }
 
-function Library({ org, base, native }: { org: string; base: string; native: boolean }) {
+function Library({ org, base, native,enterprise }: {enterprise:boolean; org: string; base: string; native: boolean }) {
   const { data, status, refresh } = useData<SpaceHome>((signal) => api("GET", base, undefined, { signal }));
   const route = useSpaceRoute(native);
-  const [localSpace, setSpace] = useState("");
+  const [localSpace, setSpace] = useState(route.space);
   const space = native ? localSpace : route.space;
   const open = (id: string, item = "") => {
     if (native) { setSpace(id); selectItem(item); }
     else route.go(org, id, item);
   };
   const [name, rename] = useState("");
+  const [category, setCategory] = useState("department");
   const [all, setAll] = useState(false);
   const [code, setCode] = useState("");
   const { run, busy, failure } = useAction();
-  const [initial, selectItem] = useState("");
+  const [initial, selectItem] = useState(route.item);
   const [query, setQuery] = useState("");
   const [hits, result] = useState<{ space: string; name: string; item: Item }[]>();
   const searchID = useRef(0);
@@ -258,6 +260,7 @@ function Library({ org, base, native }: { org: string; base: string; native: boo
   if (space)
     return (
       <Room
+        rooms={enterprise?data?.spaces:undefined} navigate={open}
         initial={native ? initial : route.item}
         key={space}
         base={base + "/" + space}
@@ -274,6 +277,7 @@ function Library({ org, base, native }: { org: string; base: string; native: boo
     <>
       {status}
       {failure}
+      {enterprise && data && <details className="team-card"><summary>浏览空间与文件夹</summary><CompanyTree org={org} rooms={data.spaces} open={open}/></details>}
       <TeamDirectory {...{ base, refresh }} />
       {!!data?.spaces.length && (
         <form
@@ -350,7 +354,7 @@ function Library({ org, base, native }: { org: string; base: string; native: boo
         onSubmit={(e) => {
           e.preventDefault();
           void run(async () => {
-            const s = await api<{ id: string }>("POST", base, { name, all });
+            const s = await api<{ id: string }>("POST", base, { name, all, category });
             rename("");
             setAll(false);
             open(s.id);
@@ -358,6 +362,9 @@ function Library({ org, base, native }: { org: string; base: string; native: boo
         }}
       >
         <h3>{t("新建空间")}</h3>
+        <select className="select" aria-label="空间类型" value={category} onChange={e=>setCategory(e.target.value)}>
+          <option value="department">部门空间</option><option value="project">项目空间</option><option value="topic">专题空间</option>
+        </select>
         <div className="team-line">
           <input
             className="input"
@@ -407,11 +414,14 @@ function Library({ org, base, native }: { org: string; base: string; native: boo
 
 export type Send = (op: string, data?: object) => Promise<void>;
 function Room({
+  rooms, navigate,
   initial,
   base,
   back,
   native,
 }: {
+  rooms?: SpaceHome["spaces"];
+  navigate:(id:string,item?:string)=>void;
   initial: string;
   base: string;
   back: () => void;
@@ -559,6 +569,14 @@ function Room({
                 </button>
               )}
             </div>
+            {rooms && tab==="items" && <>
+              <KnowledgeAsk base={base.slice(0,base.lastIndexOf("/"))} room={s} rooms={rooms}
+                open={(sid,item)=>sid===s.id?go(item??""):navigate(sid,item)}/>
+              <div className="team-line">{kinds.map(k=>{
+                const count=s.items.filter(i=>i.kind===k&&!i.deleted).length;
+                return count?<button key={k} className="btn sm" aria-pressed={kind===k} onClick={()=>{setKind(kind===k?"":k);setFound(undefined);setQuery("");chooseFolder("")}}>{names()[k]} · {count}</button>:null;
+              })}</div>
+            </>}
             <div className="team-tabs">
               {[
                 ["items", t("内容")],
@@ -586,7 +604,7 @@ function Room({
             {tab === "members" ? (
               <>
                 {s.role === "owner" && <SpaceStructure key={s.version} {...{ base, s, send }} />}
-                <Access {...{ s, send, back, admin }} />
+                <Access {...{ s, send, back, admin: admin || !!s.manager }} />
               </>
             ) : tab === "inbox" ? (
               <>
@@ -807,7 +825,7 @@ function Access({ s, send, back, admin }: { s: SpaceData; send: Send; back: () =
                 .filter(
                   (r, i) =>
                     i < 3 ||
-                    (s.role === "owner" && subject !== "*" && (r !== "owner" || (subject.startsWith("u:") && !s.members.find(m => m.id === subject.slice(2))?.sample))),
+                    ((s.manager || s.role === "owner") && subject !== "*" && (r !== "owner" || (subject.startsWith("u:") && !s.members.find(m => m.id === subject.slice(2))?.sample))),
                 )
                 .map((r) => (
                   <option key={r} value={r}>
@@ -828,7 +846,7 @@ function Access({ s, send, back, admin }: { s: SpaceData; send: Send; back: () =
               </button>
             </div>
           ))}
-          {s.role === "owner" && (
+          {s.category !== "common" && (s.manager || s.role === "owner") && (
             <button
               className="btn danger"
               onClick={() =>

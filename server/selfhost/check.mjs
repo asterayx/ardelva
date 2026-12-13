@@ -99,6 +99,7 @@ export function checkEnv(v) {
   }
   check(login.every(Boolean) || Object.keys(tokens).length, "至少配置一种登录方式");
   for (const [k, values] of Object.entries({
+    ORG_SINGLE: ["on", "off"],
     ORG_CREATE: ["anyone", "off", "allowlist"],
     ORG_SERVICE_MODE: ["managed", "separate"],
     TEAM_SPACES: ["on", "off"],
@@ -114,6 +115,7 @@ export function checkEnv(v) {
         "DEFAULT_ORG_OWNER 无法通过当前配置登录",
       );
   }
+  if (v.ORG_SINGLE === "on" && !v.DEFAULT_ORG) check(v.ORG_CREATE === "allowlist" && !!v.ORG_CREATORS?.trim(), "企业向导需要指定允许初始化的用户");
   if (v.ORG_CREATE === "allowlist" && !v.ORG_CREATORS?.trim()) notes.push("创建白名单为空，暂时无人可以创建组织");
   if (v.ORG_CREATORS)
     check(

@@ -52,6 +52,8 @@ export interface Env {
   /// 可选：默认组织的所有者（用户 ID）；不设置时第一个加入的人是所有者
   DEFAULT_ORG_OWNER?: string;
   /// 可选：谁能建新组织：anyone / allowlist / off。白名单按服务端 userId 精确匹配
+  ORG_SINGLE?: string;
+  DEMO_VISITORS?: string;
   ORG_CREATE?: string;
   ORG_CREATORS?: string;
   ORG_SERVICE_MODE?: string;

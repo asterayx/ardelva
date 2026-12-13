@@ -33,6 +33,17 @@ export class Directory extends DurableObject<Env> {
     `);
   }
 
+  // Only an explicitly authorized founder may reserve the instance. Persist the
+  // reservation before the first RPC so retries after interruption reuse the same Org.
+  private canStart(uid: string) {
+    if (!canCreateOrg(this.env, uid)) return false;
+    if (this.env.ORG_SINGLE !== "on") return true;
+    if (this.env.DEFAULT_ORG?.trim() || this.env.ORG_CREATE !== "allowlist") return false;
+    const r = this.sql.exec<{value:string}>("SELECT value FROM kv WHERE key='founder'").toArray()[0];
+    if (r) return JSON.parse(r.value).uid === uid;
+    return !this.sql.exec("SELECT 1 FROM orgs LIMIT 1").toArray().length;
+  }
+
   async fetch(req: Request): Promise<Response> {
     const path = new URL(req.url).pathname;
     const b = await req.json<any>().catch(() => ({}));
@@ -42,15 +53,17 @@ export class Directory extends DurableObject<Env> {
         case "/internal/me": {
           const u = this.saveUser(b.user as DirectoryUser);
           await this.ensureDefault(u);
-          return json({ orgs: this.orgsOf(u.userId), invites: this.invitesFor(u), canCreate: canCreateOrg(this.env, u.userId), spacesEnabled: spacesEnabled(this.env) });
+          return json({ orgs: this.orgsOf(u.userId), invites: this.invitesFor(u), single: this.env.ORG_SINGLE === "on", canCreate: this.canStart(u.userId), spacesEnabled: spacesEnabled(this.env) });
         }
         case "/internal/orgs-of":
           return json({ orgs: this.orgsOf(String(b.userId ?? ""), true) });
         case "/internal/create-org": {
-          if (!canCreateOrg(this.env, b.user?.userId)) return json({ error: "这个部署不允许新建组织" }, 403);
+          if (!this.canStart(b.user?.userId)) return json({ error: "这个部署不允许新建组织" }, 403);
           const name = String(b.name ?? "").trim().slice(0, 80);
           if (!name) return json({ error: "请填写组织名称" }, 400);
           const example = b.example === true;
+          const single = this.env.ORG_SINGLE === "on";
+          if (single && example) return json({error:"企业实例只能创建正式组织"},409);
           if (example && !spacesEnabled(this.env)) return json({error:"团队空间已暂停"}, 409);
           const signature = JSON.stringify([name, example]);
           const u = this.saveUser(b.user as DirectoryUser);
@@ -60,13 +73,22 @@ export class Directory extends DurableObject<Env> {
           const prior = requestId ? this.sql.exec<{name: string; org_id: string}>(
             "SELECT name, org_id FROM creations WHERE user_id=? AND request_id=?", u.userId, requestId).toArray()[0] : undefined;
           if (prior && prior.name !== signature) return json({error:"无效请求"},409);
-          const id = prior?.org_id ?? randomId("o-");
+          let id = prior?.org_id ?? randomId("o-");
+          if (single) {
+            const r = this.sql.exec<{value:string}>("SELECT value FROM kv WHERE key='founder'").toArray()[0];
+            if (r) {
+              const lock = JSON.parse(r.value);
+              if (lock.uid !== u.userId || lock.name !== name) return json({error:"组织正在初始化，请使用原名称重试"},409);
+              id = lock.id;
+            } else this.sql.exec("INSERT INTO kv VALUES('founder',?)",JSON.stringify({id,name,uid:u.userId}));
+          }
           if (requestId && !prior) this.sql.exec("INSERT INTO creations VALUES(?,?,?,?,?)", u.userId, requestId, signature, id, Date.now());
           if (!this.sql.exec("SELECT 1 FROM orgs WHERE id=?", id).toArray().length) await this.createOrg(name, false, id);
 
           // Never offer a sample organization as a destination for personal links.
           if (example) this.sql.exec("INSERT OR IGNORE INTO example_orgs VALUES(?)", id);
           await call(orgStub(this.env, id), "/internal/join", { user: u, role: "owner", via: "create", example });
+          if (single) this.sql.exec("DELETE FROM kv WHERE key='founder'");
           return json({ org: { id, name, role: "owner" } satisfies OrgSummary });
         }
         // 以下由 Org 调用

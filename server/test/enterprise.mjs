@@ -1,0 +1,82 @@
+import assert from "node:assert/strict";
+import { startDevServer } from "./embed/host.mjs";
+import { createServer } from "node:http";
+const mock=createServer(async(req,res)=>{
+ let raw="";for await(const c of req) raw+=c;
+ const b=JSON.parse(raw);
+ res.setHeader("content-type","application/json");
+ if(req.url.endsWith("/embeddings"))return res.end(JSON.stringify({data:b.input.map((_,index)=>({index,embedding:[1,0]}))}));
+ if(req.url.endsWith("/rerank"))return res.end(JSON.stringify({results:b.documents.map((_,index)=>({index,relevance_score:1}))}));
+ res.end(JSON.stringify({choices:[{message:{role:"assistant",content:"基于授权资料"}}],usage:{prompt_tokens:15,completion_tokens:5}}));
+});
+await new Promise(resolve=>mock.listen(0,"127.0.0.1",resolve));
+const baseURL="http://127.0.0.1:"+mock.address().port+"/v1";
+const dev=await startDevServer(18991,"boss",{lead:"lead",staff:"staff",other:"other"},"ORG_SINGLE=on\nORG_CREATE=allowlist\nORG_CREATORS=tester,other\n");
+const req=async (token,m,path,data,status=200)=>{
+  const r=await fetch(dev.base+"/api"+path,{method:m,headers:{Authorization:"Bearer "+token,"Content-Type":"application/json"},body:JSON.stringify(data)});
+  const body=await r.text();
+  if(status) assert.equal(r.status,status,path+" "+body.slice(0,180));
+  return JSON.parse(body);
+};
+const get=(token,path,status)=>req(token,"GET",path,undefined,status);
+const post=(token,path,b,status)=>req(token,"POST",path,b,status);
+try{
+  assert.equal((await get("staff","/orgs")).canCreate,false);
+  await post("staff","/orgs",{name:"No"},403);
+  const results=await Promise.all(["boss","other"].map(token=>post(token,"/orgs",{name:token},0)));
+  assert.equal(results.filter(r=>r.org).length,1,JSON.stringify(results));
+  const i=results.findIndex(r=>r.org);
+  const owner=["boss","other"][i],o="/o/"+results[i].org.id;
+  assert.equal((await get(owner,"/orgs")).canCreate,false);
+  await post(owner,"/orgs",{name:"again"},403);
+  const services=["MODEL","EMBED","RERANK"];
+  await post(owner,"/config/ops",{ops:[
+    {op:"put",coll:"providers",item:{id:"MODEL",name:"model",format:"openai",baseURL,model:"mock",maxTokens:512,stream:false,extraHeaders:"",authStyle:"bearer"}},
+    ...["openaiEmbedding","rerankAPI"].map((kind,i)=>({op:"put",coll:"services",item:{kind,id:services[i+1],name:kind,model:"mock",baseURL,extraHeaders:""}}))
+  ]});
+  const setup={groups:["产品","研发"],about:"company",services,docs:[{title:"入职",kind:"note",text:"流程"}]};
+  await post(owner,o+"/initialize",setup);
+  await post(owner,o+"/initialize",setup,403);
+  const {code}=await post(owner,o+"/invite-links",{role:"member",maxUses:2,days:1});
+  for(const user of ["lead","staff"])await post(user,"/orgs/join",{code});
+  await req(owner,"PATCH",o+"/members/lead",{role:"admin"});
+  const root=o+"/spaces";
+  const list=async who=>(await get(who,root)).spaces;
+  assert.equal((await list("lead")).length,3);
+  const [common]=await list("staff");
+  assert.equal(common.category,"common");
+  assert.equal((await list("staff")).length,1);
+  await post(owner,root+"/"+common.id+"/archive",{version:common.version},403);
+  await post(owner,root+"/"+common.id+"/access",{subject:"*",role:"remove",version:common.version},403);
+  const room=(await list("lead")).find(x=>x.category==="department");
+  const p=root+"/"+room.id;
+  assert.equal((await get("lead",p)).role,"reader");
+  await post("lead",p+"/create",{kind:"note",title:"forbidden"},403);
+  await get("staff",p,404);
+  await post("lead",p+"/access",{subject:"u:staff",role:"editor",version:room.version});
+  assert.equal((await get("staff",p)).role,"editor");
+  await req(owner,"PATCH",o+"/members/lead",{role:"member"});
+  await get("lead",p,404);
+  const center=await get(owner,o+"/dashboard?days=7");
+  assert.equal(center.rooms.length,3);
+  await get("staff",o+"/dashboard",403);
+  const question={text:"入职和研发",scope:"all"};
+  const q=root+"/"+common.id+"/knowledge/"+common.id;
+  const draft=await post("staff",p+"/create",{kind:"memory",title:"草案",text:"不应引用"});
+  const doc=await post("staff",p+"/create",{kind:"note",title:"研发文档",text:"研发"});
+  const answer=await post("staff",q,question);
+  assert.equal(answer.sources.length,2);
+  assert.ok(!answer.sources.some(s=>s.id===draft.id));
+  assert.ok(answer.sources.some(s=>s.id===doc.id));
+  assert.deepEqual(answer.methods,["全文","向量","重排"]);
+  const limited=await post("lead",q,question);
+  assert.equal(limited.sources.length,1);
+  const v=(await get(owner,p)).version;
+  await post(owner,p+"/access",{subject:"u:staff",role:"remove",version:v});
+  assert.equal((await post("staff",q,question)).sources.length,1);
+  await req(owner,"PUT",o+"/dashboard",{limit:3});
+  await post("staff",q,question,429);
+  await post("staff",o+"/reindex",{},403);
+  await post(owner,o+"/reindex",{});
+  console.log("enterprise OK");
+}finally{dev.stop();mock.close()}

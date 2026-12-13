@@ -38,6 +38,9 @@ export const emptyOrgConfig = (): OrgConfig => ({ providers: [], services: [], c
 export interface OrgSummary { id: string; name: string; role: OrgRole }
 
 export interface OrgInfo {
+  single?: boolean;
+  about?: string;
+  setupPending?: boolean;
   sampleCount?: number;
   overview?: { groups: number; pending: number; models: number; runs: number };
   managedServices?: boolean;
@@ -113,3 +116,11 @@ export interface ConfigOrgInfo { restricted: boolean; orgs: { id: string; name: 
 
 /// 组织 ID：o- 加 20 位小写字母和数字
 export const ORG_ID = /^o-[a-z0-9]{20}$/;
+
+export interface CenterReport {
+  rooms:{id:string;name:string;items:number;changed:number}[];
+  kinds:{kind:string;n:number}[];
+  month:string; active:number; shares:number; files:number; pending:number; comments:number;
+  overdue:number; quota:number; used:number;
+  health:{model:string;attempts:number;failed:number;completed:number;ms:number}[];
+}

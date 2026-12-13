@@ -1,5 +1,6 @@
 // 组织：设置页里的「组织」一节（我的组织、邀请、新建、用链接加入）、组织管理页（/org/<ID>）、邀请链接页（/join/<code>）。
 // 权限由服务端检查；这里只按角色决定显示哪些页签。设计见 docs/architecture/organizations.md
+import { Center, EnterpriseSetup } from "./Enterprise";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "wouter";
 import { Building2, ChevronRight, Copy, Download, LogOut, Pencil, Plus, Trash2, Undo2, Users, X } from "lucide-react";
@@ -102,12 +103,13 @@ export function OrgSection() {
         <button className="btn" disabled={!code.trim()} onClick={joinCode}>{t("加入")}</button>
       </div>
       {error && <p className="error-text">{error}</p>}
-      {mine.canCreate && mine.spacesEnabled !== false && <div className="org-example">
+      {!mine.single && mine.canCreate && mine.spacesEnabled !== false && <div className="org-example">
         <div><strong>{t("体验团队协作")}</strong>
           <p className="hint">{t("用示例成员、会议纪要和表格了解团队空间。")}</p></div>
         <button className="btn sm" onClick={() => setCreating("example")}>{t("创建示例组织")}</button>
       </div>}
-      {creating && <NameModal title={creating === "example" ? t("创建示例组织") : t("新建组织")}
+      {creating && mine.single && <EnterpriseSetup close={()=>setCreating(null)} done={id=>{setCreating(null);load();go("/org/"+id)}} />}
+      {creating && !mine.single && <NameModal title={creating === "example" ? t("创建示例组织") : t("新建组织")}
         label={t("组织名称")} onClose={() => setCreating(null)}
         initial={creating === "example" ? t("海棠项目 · 示例组织") : ""}
         description={creating === "example"
@@ -165,9 +167,10 @@ export function JoinPage({ code, menu }: { code: string; menu: ReactNode }) {
 
 // MARK: 组织管理页
 
-type Tab = "members" | "groups" | "invites" | "config" | "policies" | "usage" | "shares" | "audit";
+type Tab = "overview" | "members" | "groups" | "invites" | "config" | "policies" | "usage" | "shares" | "audit";
 
 export function OrgPage({ id, menu }: { id: string; menu: ReactNode }) {
+  const [setup, openSetup]=useState(false);
   const configVersion = useStore(s => s.configVersion);
   const { data: info, setData: setInfo, load: reload, status } = useLoad(
     useCallback((signal: AbortSignal) => Orgs.info(id, signal), [id, configVersion]));
@@ -175,19 +178,23 @@ export function OrgPage({ id, menu }: { id: string; menu: ReactNode }) {
   const admin = isAdmin(info?.role);
   const canInvite = info && canInviteAs(info.role, "member", info.policies.invite);
   const tabs: [Tab, string][] = [
+    ...(admin && info?.single ? [["overview", "管理中心"]] as [Tab,string][] : []),
     ["members", t("成员")],
     ...(admin ? [["groups", t("组")]] as [Tab, string][] : []),
     ...(canInvite ? [["invites", t("邀请")]] as [Tab, string][] : []),
     ...(admin ? [["config", t("模型和服务")], ["policies", t("设置")], ["usage", t("用量")], ...(info.sampleCount ? [] : [["shares", t("链接分享")]]), ["audit", t("审计日志")]] as [Tab, string][] : []),
   ];
   const tab = selection?.id === id && selection.role === info?.role && tabs.some(([key]) => key === selection.tab)
-    ? selection.tab : "members";
+    ? selection.tab : tabs[0][0];
 
   return (
     <>
       <TopBar menu={menu} title="" capsule={t("组织")} />
       <div className="page"><div className="page-inner">
         <h1 className="page-title org-title">{info?.name ?? "…"}</h1>
+        {info?.about&&<p className="hint">{info.about}</p>}
+        {info?.setupPending&&<button className="btn" onClick={()=>openSetup(true)}>继续企业初始化</button>}
+        {setup&&info?.setupPending&&<EnterpriseSetup info={info} close={()=>openSetup(false)} done={()=>{openSetup(false);reload()}}/>}
         {info && <p className="page-sub">{t("{n} 位成员", { n: info.memberCount + (info.sampleCount ?? 0) })} · {t("你是{role}", { role: roleLabel(info.role) })}{info.isDefault ? ` · ${t("部署的默认组织")}` : ""}</p>}
         {!!info?.sampleCount && <p className="notice">{t("其中 {n} 名为示例成员，仅供演示，无法登录。", { n: info.sampleCount })}</p>}
         {admin && info?.id === id && info.overview && <section className="org-summary" aria-label={t("组织概览")}>
@@ -208,6 +215,7 @@ export function OrgPage({ id, menu }: { id: string; menu: ReactNode }) {
           <div className="tabs" style={{ flexWrap: "wrap", rowGap: 0 }}>
             {tabs.map(([k, l]) => <button key={k} aria-pressed={tab === k} className={tab === k ? "on" : ""} onClick={() => { if (admin && k !== tab) reload(); select({ id, role: info.role, tab: k }); }}>{l}</button>)}
           </div>
+          {tab === "overview" && admin && <Center info={info}/>}
           {tab === "members" && <MembersTab info={info} onChanged={reload} />}
           {tab === "groups" && <GroupsTab info={info} />}
           {tab === "invites" && <InvitesTab info={info} />}

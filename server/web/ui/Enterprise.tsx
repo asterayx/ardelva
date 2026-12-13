@@ -1,0 +1,189 @@
+import { useEffect, useState } from "react";
+import { Link, useLocation } from "wouter";
+import { api, API } from "../lib/api";
+import { Orgs, type OrgInfo } from "../lib/orgs";
+import { Modal, errorText } from "./common";
+import type { Item, Space, SpaceHome } from "../../src/org/spaceTypes";
+import type { CenterReport } from "../../src/org/model";
+import "./enterprise.css";
+
+type Choice={id:string; label:string; kind:"service"|"table"|"note"|"meeting"|"memory"|"chat"; text?:string};
+type Draft={kind:string; title:string; text:string};
+const get=<T,>(path:string)=>api<T>("GET",path);
+const post=<T,>(path:string,b:unknown)=>api<T>("POST",path,b);
+export function EnterpriseSetup({info,close,done}:{info?:OrgInfo;close:()=>void;done:(id:string)=>void}) {
+  const [step,move]=useState(0),[name,setName]=useState(info?.name??""),[about,setAbout]=useState("");
+  const [groups,teams]=useState(""),[options,list]=useState<Choice[]>([]),[selected,pick]=useState<string[]>([]);
+  const [docs,review]=useState<Draft[]>([]),[keys,copy]=useState(false),[busy,wait]=useState(false),[error,warn]=useState("");
+  const [seq,version]=useState(0),[created,commit]=useState("");
+  const chosen=options.filter(x=>selected.includes(x.id));
+  const names=[...new Set(groups.split(/[，,\n]/).map(x=>x.trim()).filter(Boolean))];
+  const act=async(fn:()=>Promise<void>)=>{wait(true);warn("");try{await fn()}catch(e){warn(errorText(e))}finally{wait(false)}};
+  async function load(){
+    const [cfg,notes,tables,meetings,memory,chats]=await Promise.all([API.config(),get<{changes:{path:string;id:string;deleted:boolean}[]}>("/notes?since=0&limit=512"),
+      get<{tables:{id:string;name:string}[];seq:number}>("/tables"),get<{meetings:{noteId:string;title:string}[]}>("/meetings"),
+      get<{memories:{id:string;content:string}[]}>("/memory"),API.conversations()]);
+    version(tables.seq);
+    const c=cfg.config;
+    list([
+      ...[...c.providers,...c.services,...c.mcpServers].filter(x=>!x.managedBy).map(x=>({kind:"service" as const,id:x.id,label:x.name})),
+      ...notes.changes.filter(n=>!n.deleted&&/\.md$/i.test(n.path)).map(n=>({kind:meetings.meetings.some(m=>m.noteId===n.id)?"meeting" as const:"note" as const,id:n.id,label:n.path})),
+      ...tables.tables.map(x=>({kind:"table" as const,id:x.id,label:x.name})),
+      ...memory.memories.map(x=>({kind:"memory" as const,id:x.id,label:x.content.slice(0,48),text:x.content})),
+      ...chats.map(x=>({kind:"chat" as const,id:x.id,label:x.title||"个人对话"})),
+    ]);
+  }
+  async function preview(){
+    const drafts:Draft[]=[];
+    for(const x of chosen){
+      if(x.kind==="service"||x.kind==="table") continue;
+      const text=x.kind==="chat"?(await API.conversation(x.id)).messages.filter(m=>m.role==="assistant").map(m=>m.text).join("\n\n"):
+        x.text??(await get<{content:string}>("/notes/file?id="+encodeURIComponent(x.id))).content;
+      if(!text?.trim())throw Error("无法读取 "+x.label);
+      drafts.push({title:x.label,text,kind:x.kind==="chat"?"note":x.kind});
+    }
+    review(drafts);move(2);
+  }
+  async function submit(){
+    const id=created||info?.id||(await Orgs.create(name.trim())).org.id;
+    const path="/o/"+id;
+    if(!created){
+      await post(path+"/initialize",{groups:names,about,docs,copyKeys:keys,services:chosen.filter(x=>x.kind==="service").map(x=>x.id)});
+      commit(id);
+    }
+    const ids=chosen.filter(x=>x.kind==="table").map(x=>x.id);
+    if(ids.length){
+      const space=(await get<SpaceHome>(path+"/spaces")).spaces.find(x=>x.category==="common");
+      if(!space)throw Error("找不到全员空间");
+      await post(path+"/spaces/"+space.id+"/copyTables",{ids,seq});
+    }
+    done(id);
+  }
+  const labels={service:"服务",note:"文档",meeting:"会议",memory:"待审记忆",chat:"对话摘录",table:"表格"};
+  return <Modal title={["建立企业组织","选择个人资料","确认发布范围"][step]} protect onClose={()=>{if(!busy)close()}} actions={<>
+    {step>0&&!created&&<button className="btn" disabled={busy} onClick={()=>move(step-1)}>上一步</button>}
+    {created&&<button className="btn" onClick={()=>done(created)}>稍后导入表格</button>}
+    <button className="btn primary" disabled={busy||!name.trim()||names.length>50||names.some(n=>n.length>80)}
+      onClick={()=>step===0?move(1):act(step===1?preview:submit)}>{busy?"处理中…":created?"重试表格导入":step===2?"确认创建并发布":"下一步"}</button></>}>
+    <div className="ent-form"><small>步骤 {step+1} / 3　·　你将成为组织所有者</small>
+    {step===0&&<>
+      <label>企业名称<input autoFocus className="input" disabled={!!info} maxLength={80} value={name} onChange={e=>setName(e.target.value)}/></label>
+      <label>企业简介<textarea className="input" maxLength={500} value={about} onChange={e=>setAbout(e.target.value)}/></label>
+      <label>部门与团队<textarea className="input" placeholder="每行一个，自动建立对应的部门空间" value={groups} onChange={e=>teams(e.target.value)}/></label>
+      <p className="hint">每个组织最多 200 人。创建后可在管理中心配置准入、分享及管理员权限。</p></>}
+    {step===1&&<>
+      <p>可跳过此步骤。只复制你勾选的资料，原件继续保留。对话只读取助理回答，下一步可删改。</p>
+      <button className="btn" disabled={busy} onClick={()=>act(load)}>查看我的可导入资料</button>
+      {options.map(x=><label key={x.kind+x.id}><input type="checkbox" checked={selected.includes(x.id)} onChange={e=>pick(e.target.checked?[...selected,x.id]:selected.filter(v=>v!==x.id))}/> {labels[x.kind]} · {x.label}</label>)}
+      {chosen.some(x=>x.kind==="service")&&<label><input type="checkbox" checked={keys} onChange={e=>copy(e.target.checked)}/> 同时复制已选服务的个人密钥，供组织使用并独立加密。自定义请求头不会复制。</label>}</>}
+    {step===2&&<><strong>{name} · 全员空间 + {names.length} 个部门空间</strong>
+      <p>{names.join("、")}</p><p className="notice">以下内容将对全部组织成员开放。表格将复制全部行列和公式，请核对敏感数据。记忆需批准后才用于问答。</p>
+      {chosen.filter(x=>x.kind==="service"||x.kind==="table").map(x=><span key={x.id}>{labels[x.kind]} · {x.label}{x.kind==="service"&&keys?"（含密钥）":""}</span>)}
+      {docs.map((d,i)=><label key={i}>{d.title}<textarea className="input" rows={5} value={d.text} onChange={e=>review(docs.map((doc,j)=>i===j?{...doc,text:e.target.value}:doc))}/></label>)}</>}
+    {error&&<p role="alert" className="error-text">{created?"组织已创建，表格导入失败。":""}{error}</p>}</div>
+  </Modal>
+}
+
+export function Center({info}:{info:OrgInfo}) {
+  const [days,period]=useState(7),[report,show]=useState<CenterReport>(),[limit,set]=useState(""),[failure,warn]=useState("");
+  const path="/o/"+info.id+"/dashboard?days="+days;
+  useEffect(()=>{let active=true;show(undefined);warn("");
+    get<CenterReport>(path).then(r=>{if(active){show(r);set(String(r.quota))}}).catch(e=>{if(active)warn(errorText(e))});
+    return ()=>{active=false}},[path]);
+  if(!report)return <p>{failure||"加载组织概览…"}</p>;
+  const labels:Record<string,string>={note:"文档",meeting:"会议",file:"附件",chat:"讨论",table:"表格",task:"任务",memory:"团队记忆"};
+  return <div className="ent-center">
+    <div className="section-head"><h2>组织运行概览</h2><select className="select" aria-label="统计周期" value={days} onChange={e=>period(Number(e.target.value))}>{[1,7,30,90,365].map(n=><option key={n} value={n}>近 {n} 天</option>)}</select></div>
+    <div className="ent-metrics">{[["已用名额",info.memberCount+"/200"],["活跃操作人",report.active],["知识空间",report.rooms.length],["逾期任务",report.overdue],
+      ["表格待审",report.pending],["讨论消息",report.comments],["分享记录",report.shares],["附件 MB",(report.files/1048576).toFixed(1)]].map(([title,n])=><div key={title}><small>{title}</small><strong>{n}</strong></div>)}</div>
+    <h3>知识资产</h3><p className="hint">{report.kinds.map(x=>labels[String(x.kind)]+" "+x.n).join("　")}</p>
+    {report.rooms.map(s=><Link className="ent-room" key={String(s.id)} href={"/spaces?org="+info.id+"&space="+s.id}><b>{String(s.name)}</b><small>{Number(s.items)} 项 · 近期更新 {Number(s.changed)} 项　›</small></Link>)}
+    <h3>团队助理 · 服务健康</h3>
+    {report.health.map(m=><p key={String(m.model)}>{String(m.model)}　{Number(m.attempts)} 次请求 · {Number(m.failed)} 次失败 · 平均 {Number(m.ms)} ms</p>)}
+    {!report.health.length&&<p className="hint">暂无监测数据</p>}
+    <label>本月调用上限 · 已用 {report.used} 次 <input className="input" type="number" min="0" placeholder="0 表示不限" value={limit} onChange={e=>set(e.target.value)}/></label>
+    <p className="hint">按 UTC 自然月恢复，0 表示不限。仅统计启用监控后的团队助理请求，包含失败尝试。不会清空历史用量。</p>
+    <button className="btn" disabled={!limit||Number(limit)===report.quota} onClick={()=>api<typeof report>("PUT",path,{limit:Number(limit)}).then(show).catch(e=>warn(errorText(e)))}>更新额度</button>
+    <button className="btn" onClick={async()=>{if(confirm("清除知识索引缓存？原文将保留，后续提问时分批重建。"))try{await post("/o/"+info.id+"/reindex",{});warn("索引缓存已清除")}catch(e){warn(errorText(e))}}}>重建知识索引</button>
+    {failure&&<p role="alert">{failure}</p>}
+  </div>;
+}
+
+const sections={common:"全员空间",department:"部门空间",project:"项目空间",topic:"专题空间"};
+function RoomTree({s,rooms,org,open}:{s:Space;rooms:Space[];org:string;open?:(id:string,item?:string)=>void}){
+  const [items,list]=useState<Item[]>([]),[error,warn]=useState("");
+  const children=rooms.filter(r=>r.parent===s.id);
+  const href="/spaces?org="+org+"&space="+s.id;
+  const link=(name:string,item?:string)=>open?<button onClick={()=>open(s.id,item)}>{name}</button>:<Link href={href+(item?"&item="+item:"")}>{name}</Link>;
+  function folders(prefix:string){
+    const group=items.filter(x=>x.title.startsWith(prefix));
+    const names=new Set(group.map(x=>x.title.slice(prefix.length)).filter(t=>t.includes("/")).map(t=>t.split("/")[0]));
+    return <>{[...names].sort().map(f=><details key={f}><summary>{f}</summary>{folders(prefix+f+"/")}</details>)}
+      {group.filter(x=>!x.title.slice(prefix.length).includes("/")).map(x=><div key={x.id}>{link(x.title.slice(prefix.length),x.id)}</div>)}</>;
+  }
+  return <details onToggle={e=>{
+    if(!e.currentTarget.open){list([]);return}
+    warn("");
+    get<{items:Item[]}>("/o/"+org+"/spaces/"+s.id).then(r=>list(r.items.filter(x=>!x.deleted))).catch(e=>{list([]);warn(errorText(e))});
+  }}><summary>{s.name}</summary>
+    {link("空间首页")} {children.map(x=><RoomTree key={x.id} {...{rooms,org,open}} s={x}/>)}
+    {error||folders("")}</details>
+}
+export function CompanyTree({org,rooms,open}:{org:string;rooms:Space[];open?:(id:string,item?:string)=>void}){
+  const visible=rooms.filter(s=>!s.archived);
+  return <div className="ent-tree">{Object.entries(sections).map(([key,label])=>{
+    const roots=visible.filter(s=>(s.category??"department")===key&&!visible.some(p=>p.id===s.parent));
+    return roots.length?<div key={key}>{key!=="common"&&<small>{label}</small>}{roots.map(s=><RoomTree key={s.id} s={s} rooms={visible} org={org} open={open}/>)}</div>:null;
+  })}</div>
+}
+export function CompanyNav(){
+  const [state,show]=useState<{org:string;admin:boolean;rooms:Space[]}>();
+  const [location]=useLocation();
+  useEffect(()=>{
+    const c=new AbortController();
+    async function load(){
+      const d=await Orgs.mine(c.signal);
+      const o=d.orgs[0];
+      if(!d.single||!o){show(undefined);return}
+      const rooms=d.spacesEnabled===false?[]:(await api<SpaceHome>("GET","/o/"+o.id+"/spaces",undefined,{signal:c.signal})).spaces;
+      if(!c.signal.aborted)show({org:o.id,admin:o.role!=="member",rooms});
+    }
+    const reload=()=>{if(!document.hidden)load().catch(()=>{if(!c.signal.aborted)show(undefined)})};
+    reload(); document.addEventListener("visibilitychange",reload);
+    return ()=>{c.abort();document.removeEventListener("visibilitychange",reload)};
+  },[location]);
+  if(!state)return null;
+  return <nav className="ent-tree">
+    {state.admin&&<Link className="nav-item" href={"/org/"+state.org}>组织管理中心</Link>}
+    <CompanyTree key={state.org} {...state}/>
+  </nav>
+}
+
+type Answer={answer:string;methods:string[];partial:boolean;sources:{space:string;id:string;room:string;title:string;rev:number}[]};
+export function KnowledgeAsk({base,room,rooms,open}:{base:string;room:Space;rooms:Space[];open:(id:string,item?:string)=>void}){
+  const [scope,set]=useState("common"),[chosen,pick]=useState([room.id]),[question,edit]=useState("");
+  const [result,show]=useState<Answer>(),[status,say]=useState(""),[busy,wait]=useState(false);
+  const [publishing,share]=useState(false);
+  return <details className="team-card ent-ask"><summary>询问企业知识库　<small>仅自己可见</small></summary>
+    <form className="ent-form" onSubmit={async e=>{
+      e.preventDefault();wait(true);show(undefined);say("");
+      try{show(await post<Answer>(base+"/"+room.id+"/knowledge/"+room.id,{text:question,scope,rooms:chosen}))}
+      catch(e){say(errorText(e))}finally{wait(false)}
+    }}>
+    <select className="select" value={scope} disabled={busy} aria-label="知识范围" onChange={e=>{set(e.target.value);show(undefined)}}>
+      <option value="common">当前空间与全员空间</option><option value="current">仅当前空间</option>
+      <option value="all">所有我能访问的空间</option><option value="custom">自选范围</option></select>
+    {scope==="custom"&&rooms.filter(s=>!s.archived).map(s=><label key={s.id}><input type="checkbox" checked={chosen.includes(s.id)} disabled={busy} onChange={e=>{show(undefined);pick(e.target.checked?[...chosen,s.id]:chosen.filter(id=>id!==s.id))}}/>{s.name}</label>)}
+    <input className="input" required maxLength={500} disabled={busy} value={question} onChange={e=>{edit(e.target.value);show(undefined)}} placeholder="基于文档、会议、任务和已批准记忆提问"/>
+    <button className="btn primary" disabled={busy||!question.trim()||scope==="custom"&&!chosen.length}>{busy?"查找资料中…":"提问"}</button>
+    </form>
+    {result&&<><p style={{whiteSpace:"pre-wrap"}}>{result.answer}</p>
+      <p className="hint">{result.methods.join(" · ")}{result.partial?" · 部分资料仍待索引":""}</p>
+      {result.sources.map((s,i)=><button className="btn sm" key={i} onClick={()=>open(s.space,s.id)}>{s.room} / {s.title} · v{s.rev}</button>)}
+      {result.sources.every(s=>s.space===room.id)&&["owner","admin","editor"].includes(room.role)&&<button className="btn" onClick={()=>share(true)}>保存为当前空间文档</button>}
+      {publishing&&<Modal title="向整个空间发布回答" onClose={()=>share(false)} actions={<button className="btn primary" disabled={busy} onClick={async()=>{
+        wait(true);try{const r=await post<{id:string}>(base+"/"+room.id+"/create",{kind:"note",title:question.slice(0,200),text:result.answer+"\n\n"+result.sources.map(s=>s.title+" v"+s.rev).join("\n")});open(room.id,r.id)}
+        catch(e){say(errorText(e))}finally{share(false);wait(false)}
+      }}>确认发布</button>}>{result.answer}</Modal>}</>}
+    {status&&<p role="alert">{status}</p>}</details>
+}

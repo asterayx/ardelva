@@ -1,10 +1,12 @@
 import type { Column, TableView } from "../tables/types";
-// 空间的 HTTP 数据契约。角色按权限递增，组织管理员没有隐含的空间权限。
+// 空间的 HTTP 数据契约。角色按权限递增，单组织模式的管理权限与内容编辑权限分开。
 export const roles = ["reader", "commenter", "editor", "admin", "owner"] as const;
 export type SpaceRole = (typeof roles)[number];
 export const kinds = ["note", "file", "table", "chat", "memory", "task", "meeting"] as const;
 export type ItemKind = (typeof kinds)[number];
 export interface Space {
+  category?: "common" | "department" | "project" | "topic";
+  manager?: boolean;
   parent?: string;
   inherit?: number;
   id: string;

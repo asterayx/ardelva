@@ -6,7 +6,7 @@ import type {
 
 export type { AuditEntry, OrgGroup, OrgInfo, OrgInvite, OrgInviteLink, OrgMember, OrgPolicies, OrgRole, OrgSummary, PendingInvite, UsageReport };
 
-export interface MyOrgs { orgs: OrgSummary[]; invites: PendingInvite[]; canCreate: boolean; spacesEnabled?: boolean }
+export interface MyOrgs { single?: boolean; orgs: OrgSummary[]; invites: PendingInvite[]; canCreate: boolean; spacesEnabled?: boolean }
 
 const o = (id: string, path = "") => `/o/${encodeURIComponent(id)}${path}`;
 

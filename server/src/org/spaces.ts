@@ -50,8 +50,11 @@ export class Spaces {
   constructor(
     private db: SqlStorage,
     private audit: (actor: string, action: string, id: string) => void,
+    private enterprise = false,
   ) {
     db.exec(`CREATE TABLE IF NOT EXISTS spaces(id TEXT PRIMARY KEY,name TEXT,owner TEXT,archived INTEGER,version INTEGER);
+      CREATE TABLE IF NOT EXISTS space_categories(space TEXT PRIMARY KEY,category TEXT);
+      CREATE UNIQUE INDEX IF NOT EXISTS one_common_space ON space_categories(category) WHERE category='common';
       CREATE TABLE IF NOT EXISTS space_grants(space TEXT,subject TEXT,role TEXT,PRIMARY KEY(space,subject));
       CREATE TABLE IF NOT EXISTS space_requests(space TEXT,actor TEXT,PRIMARY KEY(space,actor));
       CREATE TABLE IF NOT EXISTS space_items(space TEXT,id TEXT PRIMARY KEY,title TEXT,kind TEXT,rev INTEGER,author TEXT,modified INTEGER,deleted INTEGER,extra TEXT);
@@ -82,6 +85,15 @@ export class Spaces {
     SpaceTables.init(db);
     initActivity(db);
   }
+  ensureCommon(owner: string) {
+    if (!this.enterprise || this.db.exec("SELECT 1 FROM space_categories WHERE category='common'").toArray().length) return;
+    const {id} = this.run(owner,"POST",["spaces"],{name:"全员空间",all:true}) as {id:string};
+    this.db.exec("UPDATE space_categories SET category='common' WHERE space=?",id);
+  }
+  private category(space: string) {
+    return this.db.exec<{category:string}>("SELECT category FROM space_categories WHERE space=?",space).toArray()[0]?.category ?? "department";
+  }
+
   remove(uid: string) {
     this.db.exec("DELETE FROM space_grants WHERE subject=?", "u:" + uid);
     this.db.exec("DELETE FROM space_requests WHERE actor=?", uid);
@@ -162,6 +174,15 @@ export class Spaces {
       )
       .toArray()
       .map((r) => r.id);
+  }
+  knowledgeRooms(actor:string, manager:boolean, current:string, scope:string, chosen:unknown) {
+    const rooms = this.db.exec<SpaceRow>("SELECT * FROM spaces WHERE archived=0").toArray()
+      .filter(s=>manager || this.rank(s,actor)>=0);
+    check(rooms.some(x=>x.id===current),"空间不存在或无权访问",404);
+    const selected=rooms.filter(s=>scope==="all" || (scope==="custom" ? Array.isArray(chosen)&&chosen.includes(s.id) :
+        s.id===current || (scope==="common" && this.category(s.id)==="common")));
+    check(selected.length>0,"请选择可访问的知识空间",400);
+    return selected.map(s=>s.id);
   }
   private rank(s: Pick<SpaceRow, "id" | "owner">, uid: string) {
     if (s.owner === uid) return 4;
@@ -267,6 +288,7 @@ export class Spaces {
       db = this.db;
     check(get || method === "POST", "无效请求", 405);
     const now = Date.now();
+    const manager = this.enterprise && orgAdmin;
     if (space === "directory") {
       if (get)
         return {
@@ -293,6 +315,12 @@ export class Spaces {
       if (!get) {
         const key = crypto.randomUUID();
         db.exec("INSERT INTO spaces VALUES(?,?,?,0,1)", key, short(b.name), actor);
+        const category = b.category === "project" || b.category === "topic" ? b.category : "department";
+        db.exec("INSERT INTO space_categories VALUES(?,?)",key,category);
+        if(b.group) {
+          check(orgAdmin && db.exec("SELECT 1 FROM groups WHERE id=?",short(b.group)).toArray().length);
+          db.exec("INSERT INTO space_grants VALUES(?,?,'editor')",key,"g:"+b.group);
+        }
         if (b.all === true) db.exec("INSERT INTO space_grants VALUES(?, '*','reader')", key);
         this.audit(actor, "space.create", key);
         return { id: key };
@@ -301,8 +329,8 @@ export class Spaces {
         .exec<SpaceRow>("SELECT * FROM spaces ORDER BY rowid DESC")
         .toArray()
         .flatMap((s) => {
-          const r = this.rank(s, actor);
-          return r < 0 || (s.archived && r < 4) ? [] : [{ ...s, role: roles[r] }];
+          const r = Math.max(manager ? 0 : -1, this.rank(s, actor));
+          return r < 0 || (s.archived && r < 4 && !manager) ? [] : [{ ...s, category:this.category(s.id), role: roles[r] }];
         });
       return {
         actor,
@@ -320,7 +348,7 @@ export class Spaces {
       const q = short(b.query).toLowerCase();
       const hits: { space: string; name: string; item: Item }[] = [];
       for (const room of db.exec<SpaceRow>("SELECT * FROM spaces WHERE archived=0 ORDER BY rowid DESC")) {
-        const level = this.rank(room, actor);
+        const level = Math.max(manager ? 0 : -1, this.rank(room, actor));
         if (level < 0) continue;
         for (const item of this.search(room.id, actor, level >= 3, q, 50 - hits.length))
           hits.push({ space: room.id, name: room.name, item });
@@ -330,16 +358,21 @@ export class Spaces {
     }
     const s = db.exec<SpaceRow>("SELECT * FROM spaces WHERE id=?", space).toArray()[0];
     check(s, "空间不存在或无权访问", 404);
-    const rank = this.rank(s, actor),
+    const direct = this.rank(s, actor);
+    const category = this.category(space);
+    if(manager && direct < 0 && (get || op === "page" || op === "summary"))
+      this.audit(actor, "space.admin.read", id || space);
+    const rank = Math.max(manager ? 0 : -1, direct),
       admin = rank >= 3,
       editor = rank >= 2;
     if (op === "request" && !get && rank < 0 && !s.archived) {
       db.exec("INSERT OR IGNORE INTO space_requests VALUES (?,?)", space, actor);
       return { ok: true };
     }
-    check(rank >= 0 && (!s.archived || admin), "空间不存在或无权访问", 404);
+    check(rank >= 0 && (!s.archived || admin || manager), "空间不存在或无权访问", 404);
     if (op !== "archive") check(!s.archived, "空间已归档", 403);
     if (op === "parent" && !get) {
+      check(category !== "common");
       check(rank === 4 && b.version === s.version);
       if (b.parent)
         check(
@@ -396,7 +429,7 @@ export class Spaces {
       return { count };
     }
     if (op === "access" && !get) {
-      check(admin);
+      check(admin || manager);
       check(s.version === b.version, "成员权限已变化，请刷新", 409);
       const sub = short(b.subject, 300),
         user = sub.slice(2);
@@ -410,16 +443,17 @@ export class Spaces {
           "用户组不存在",
           400,
         );
+      if(category === "common" && sub === "*") check(b.role === "reader" || b.role === "commenter", "全员空间必须对所有成员开放阅读");
       const prev = db
         .exec<{ role: string }>("SELECT role FROM space_grants WHERE space=? AND subject=?", space, sub)
         .toArray()[0];
-      check(rank === 4 || (prev?.role !== "admin" && b.role !== "admin" && b.role !== "owner"));
+      check(manager || rank === 4 || (prev?.role !== "admin" && b.role !== "admin" && b.role !== "owner"));
       db.exec("DELETE FROM space_grants WHERE space=? AND subject=?", space, sub);
       if (b.role === "owner") {
-        check(rank === 4 && sub.startsWith("u:") &&
+        check((manager || rank === 4) && sub.startsWith("u:") &&
           db.exec("SELECT 1 FROM members WHERE user_id=? AND status='active'",user).toArray().length);
         db.exec("UPDATE spaces SET owner=? WHERE id=?", user, space);
-        db.exec("INSERT OR REPLACE INTO space_grants VALUES(?,?,'admin')", space, "u:" + actor);
+        db.exec("INSERT OR REPLACE INTO space_grants VALUES(?,?,'admin')", space, "u:" + s.owner);
       } else if (b.role !== "remove") {
         const next = role(b.role);
         check(sub !== "*" || next !== "admin");
@@ -430,7 +464,7 @@ export class Spaces {
       return { ok: true };
     }
     if (op === "archive" && !get) {
-      check(rank === 4 && b.version === s.version);
+      check(category !== "common" && (manager || rank === 4) && b.version === s.version);
       db.exec("UPDATE spaces SET archived=?,version=version+1 WHERE id=?", s.archived ? 0 : now, space);
       this.audit(actor, s.archived ? "space.reopen" : "space.archive", space);
       return { ok: true };
@@ -448,7 +482,7 @@ export class Spaces {
         : this.list(space).filter(i => !i.deleted || editor);
       const more = paged && items.length > 100;
       if (more) items.pop();
-      const members = admin ? this.members() : [];
+      const members = admin || manager ? this.members() : [];
       const people = this.people(s);
       const requests = new Set(
         db
@@ -457,16 +491,16 @@ export class Spaces {
           .map((r) => r.actor),
       );
       return {
-        ...s,
+        ...s, category, manager,
         ...(rank === 4 ? this.linkInfo(space) : {}),
         actor,
         role: roles[rank],
         people,
         items, ...(paged ? { itemCursor, unchanged, more } : {}),
-        members: admin ? members : [],
-        groups: admin ? db.exec("SELECT id,name FROM groups ORDER BY name").toArray() : [],
-        grants: admin ? db.exec("SELECT subject,role FROM space_grants WHERE space=?", space).toArray() : [],
-        pending: admin ? members.filter((m) => requests.has(m.id)) : [],
+        members: admin || manager ? members : [],
+        groups: admin || manager ? db.exec("SELECT id,name FROM groups ORDER BY name").toArray() : [],
+        grants: admin || manager ? db.exec("SELECT subject,role FROM space_grants WHERE space=?", space).toArray() : [],
+        pending: admin || manager ? members.filter((m) => requests.has(m.id)) : [],
         notices: db
           .exec(
             "SELECT seq,author,item,created,seen,action FROM space_notices WHERE space=? AND user=? ORDER BY seq DESC LIMIT 60",

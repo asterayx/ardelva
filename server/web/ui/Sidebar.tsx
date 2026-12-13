@@ -1,3 +1,4 @@
+import { CompanyNav } from "./Enterprise";
 import { Orgs } from "../lib/orgs";
 // 侧栏（同 Claude 桌面版）：最上面一行是 Ardelva 和后退 / 前进；下面三个图标切换知识库、助理、计划，
 // 切到哪块就去那块上次停的页面，下面的列表也换成那块的：知识库是新建页面、今日手帐、最近打开的笔记、文件树、表格、模板、技能；
@@ -129,6 +130,7 @@ export function Sidebar({ open, showSpaces }: { open: boolean; showSpaces: boole
         ))}
       </div>
       <div className="sidebar-scroll">
+        {showSpaces && <CompanyNav/>}
         {mode === "notes" ? <>
           <nav className="sidebar-main">
             <div className="nav-row">
