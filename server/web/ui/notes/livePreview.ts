@@ -16,6 +16,7 @@ import { lang, t as tr } from "../../lib/i18n";
 import { bulletGlyph, hierarchicalLabel } from "../../../src/notes/lists";
 
 export interface LiveOptions {
+  nativeCopy?: (text: string) => void;
   /// 点了 [[双链]] 或指向笔记的链接
   openLink(target: string): void;
   /// 链接目标是否存在（不存在的显示成虚线，点了新建）
@@ -47,8 +48,8 @@ const FENCE = /^(\s*)(`{3,}|~{3,})[ \t]*([^\s`]*)/;
 
 /// 代码块的顶栏（光标不在开头那行 ``` 时代替它显示）：选语言（改的是 ``` 后面的语言名）、复制代码
 class CodeHeaderWidget extends WidgetType {
-  constructor(readonly lang: string) { super(); }
-  eq(o: CodeHeaderWidget) { return o.lang === this.lang; }
+  constructor(readonly lang: string, readonly nativeCopy?: (text: string) => void) { super(); }
+  eq(o: CodeHeaderWidget) { return o.lang === this.lang && o.nativeCopy === this.nativeCopy; }
   toDOM(view: EditorView) {
     const d = document.createElement("span");
     d.className = "cm-code-head";
@@ -76,7 +77,9 @@ class CodeHeaderWidget extends WidgetType {
     copy.textContent = tr("复制");
     copy.title = tr("复制这段代码");
     copy.addEventListener("mousedown", (e) => { e.preventDefault(); e.stopPropagation(); });
-    copy.addEventListener("click", (e) => {
+    let reset: number | undefined;
+    copy.setAttribute("aria-live", "polite");
+    copy.addEventListener("click", async (e) => {
       e.preventDefault(); e.stopPropagation();
       const l = fenceLine();
       const m = l && FENCE.exec(l.text);
@@ -88,7 +91,16 @@ class CodeHeaderWidget extends WidgetType {
         if (t.trimStart().startsWith(m[2])) break;
         lines.push(t);
       }
-      void navigator.clipboard?.writeText(lines.join("\n")).then(() => { copy.textContent = tr("已复制"); setTimeout(() => { copy.textContent = tr("复制"); }, 1500); });
+      window.clearTimeout(reset);
+      try {
+        const code = lines.join("\n");
+        if (this.nativeCopy) this.nativeCopy(code);
+        else await navigator.clipboard.writeText(code);
+        copy.textContent = tr("已复制");
+      } catch {
+        copy.textContent = tr("复制失败，请手动复制");
+      }
+      reset = window.setTimeout(() => { copy.textContent = tr("复制"); }, 2000);
     });
     d.append(sel, copy);
     return d;
@@ -418,7 +430,7 @@ function build(view: EditorView, o: LiveOptions): DecorationSet {
               // 光标不在 ``` 那两行时：开头一行换成顶栏（语言、复制），结尾一行隐藏
               const first = doc.lineAt(n.from), lastL = doc.lineAt(n.to);
               const m = FENCE.exec(first.text);
-              if (m && !isActive(first.from)) decos.push(Decoration.replace({ widget: new CodeHeaderWidget(m[3]) }).range(first.from, first.to));
+              if (m && !isActive(first.from)) decos.push(Decoration.replace({ widget: new CodeHeaderWidget(m[3], o.nativeCopy) }).range(first.from, first.to));
               if (lastL.number > first.number && FENCE.test(lastL.text) && !isActive(lastL.from) && lastL.to > lastL.from) decos.push(hidden.range(lastL.from, lastL.to));
             }
             for (let p = n.from; p <= n.to;) {

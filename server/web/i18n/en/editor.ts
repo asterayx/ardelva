@@ -7,6 +7,8 @@ export const editor: Record<string, string> = {
   "复制": "Copy",
   "复制这段代码": "Copy this code",
   "已复制": "Copied",
+  "代码自动换行": "Wrap code lines",
+  "复制失败，请手动复制": "Copy failed. Select and copy the text manually.",
   "复制代码": "Copy code",
   "代码": "Code",
   "文本": "Text",

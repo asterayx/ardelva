@@ -10,7 +10,7 @@ export function Outline({ items, active, onJump, compact }: { items: OutlineItem
     <nav className={`outline ${compact ? "compact" : ""}`}>
       {!compact && <h3><ListTree size={14} />{t("大纲")}</h3>}
       {items.length === 0 ? <p className="muted">{t("这篇还没有标题。用 # 开头的行写标题，就会出现在这里。")}</p> : items.map((h, i) => (
-        <button key={`${h.from}-${i}`} className={i === active ? "active" : ""} style={{ paddingLeft: 8 + (h.level - min) * 14 }}
+        <button key={`${h.from}-${i}`} className={i === active ? "active" : ""} aria-current={i === active ? "location" : undefined} style={{ paddingLeft: 8 + (h.level - min) * 14 }}
           onMouseDown={(e) => e.preventDefault()} onClick={() => onJump(h.from)} title={h.text}>
           {h.text.replace(/\*\*|__|`|\[\[|\]\]/g, "") || t("（空标题）")}
         </button>

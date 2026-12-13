@@ -149,6 +149,17 @@ await test("编辑器：打开笔记，内容来自 App 的笔记库，排版成
   await e.close();
 });
 
+await test("编辑器：复制代码块交给 App，保持换行与缩进", async () => {
+  const code = "if (ready) {\n  start();\n}";
+  const v = vault({ "示例.md": "示例\n\n~~~js\n" + code + "\n~~~\n" });
+  const e = await openNote(v, "示例.md");
+  await e.page.locator(".cm-code-head button").click();
+  assert.equal((await e.wait("copy")).text, code);
+  assert.equal(await e.call("cmd", "text"), v.files["示例.md"]);
+  assert.deepEqual(e.errors, []);
+  await e.close();
+});
+
 await test("编辑器：打字后自动保存到 App（带 baseRev），工具栏命令能用", async () => {
   const v = vault({ "a.md": "第一行\n" });
   const e = await openNote(v, "a.md");

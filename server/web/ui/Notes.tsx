@@ -11,7 +11,7 @@ import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, FileUp, FolderPlus, History, FolderTree,
   Link2, Pencil, BookOpen, Search, Trash2, Download, Hash, X,
   ListTree, Command as CommandIcon, SquarePen, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput, RotateCcw, FileDown, Loader2,
-  RefreshCw, Smile,
+  CloudCheck, RefreshCw, Smile,
 } from "lucide-react";
 import { pinMenuItem, usePins } from "../lib/pins";
 import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, openAttachment, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
@@ -673,7 +673,9 @@ const downloadFile = (note: NoteMeta) => void cachedRaw(note).then((u) => { cons
 
 function SaveBadge({ state }: { state: { s: SaveState; msg?: string } }) {
   const text = { saved: t("已同步"), dirty: t("编辑中"), saving: t("正在保存…"), error: t("未保存") }[state.s];
-  return <span className={`save-badge ${state.s}`} title={state.msg}>{text}</span>;
+  return <span className={`save-badge ${state.s}`} role="status" title={state.msg || text}>
+    {state.s === "saved" && <CloudCheck size={15} aria-hidden="true" />}<span>{text}</span>
+  </span>;
 }
 
 function pickFile(cb: (f: File) => void) {

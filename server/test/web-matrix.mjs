@@ -135,6 +135,30 @@ try {
         assert.ok(pdf.length > 1000);
         console.log("✓ Web print preview + PDF", pdf.length);
       }
+      // 窄屏笔记仍能看见标题和保存状态，工具栏不压住右侧按钮。切换大纲不修改正文。
+      const { note: draft } = await dev.api("PUT", "/notes/file", {
+        path: engine + "-春季阅读计划.md", baseRev: 0, content: "## 活动安排\n\n> 五月读书会\n\n## 书单\n\n- [ ] 准备书单",
+      });
+      await page.setViewportSize({ width: 320, height: 568 });
+      await page.goto(dev.base + "/notes/" + draft.id);
+      await page.locator(".note-editor .cm-quote").waitFor();
+      await page.locator(".save-badge.saved").waitFor();
+      assert.ok(await page.locator(".notes-crumb").evaluate(el => el.clientWidth > 55));
+      const buttons = await page.locator(".format-bar .icon-btn:visible").evaluateAll(els => els.map(el => {
+        const { left, right, width } = el.getBoundingClientRect();
+        return { left, right, width, title: el.title };
+      }));
+      assert.ok(buttons.length >= 6);
+      for (const [i, button] of buttons.entries()) {
+        assert.ok(button.width >= 24 && button.left >= (buttons[i - 1]?.right ?? 0) - 0.5 && button.right <= 320,
+          "工具栏按钮重叠或溢出 " + button.title);
+      }
+      await page.setViewportSize({ width: 1366, height: 768 });
+      const heading = page.locator(".notes-outline").getByRole("button", { name: "书单" });
+      await heading.click();
+      await page.locator('.notes-outline button[aria-current="location"]').filter({ hasText: "书单" }).waitFor();
+      assert.equal(await page.locator(".cm-content input[type=checkbox]").count(), 1);
+      console.log("✓", engine, "compact save status, editor toolbar, outline");
       // 会话列表使用固定数据，附件通过真实的本地对象存储上传、下载。
       const id = crypto.randomUUID().toUpperCase();
       const content = Buffer.from("web file roundtrip");
@@ -156,6 +180,30 @@ try {
       await page.locator(".md-table").waitFor();
       assert.equal(await page.locator(".bubble").count(), 80);
       assert.ok(await page.locator(".convs-main .chat").evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+      const chat = page.locator(".convs-main .chat");
+      const jump = chat.getByRole("button", { name: "回到最新消息" });
+      await chat.evaluate(el => { el.scrollTop = 0; });
+      await jump.click();
+      await jump.waitFor({ state: "hidden" });
+      assert.ok(await chat.evaluate(el => el.scrollHeight - el.clientHeight - el.scrollTop < 2));
+      const wrap = chat.getByRole("button", { name: "代码自动换行" });
+      const code = chat.locator(".md-code-body");
+      const source = await code.textContent();
+      await wrap.click();
+      assert.equal(await wrap.getAttribute("aria-pressed"), "true");
+      assert.ok(await code.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+      assert.equal(await code.textContent(), source);
+      await wrap.click();
+      assert.equal(await wrap.getAttribute("aria-pressed"), "false");
+      // 模拟剪贴板权限被拒，页面须显示手动复制提示，不能抛出未捕获的异常。
+      await page.evaluate(() => Object.defineProperty(navigator, "clipboard", {
+        configurable: true, value: { writeText: () => Promise.reject(new Error("denied")) },
+      }));
+      await chat.getByRole("button", { name: "复制代码" }).click();
+      await chat.locator(".md-code .copy-status.failed").waitFor();
+      await chat.locator(".msg-tools").last().getByRole("button", { name: "复制", exact: true }).click();
+      await chat.locator(".msg-tools .copy-status.failed").waitFor();
+      console.log("✓", engine, "jump to latest, wrap code, denied clipboard");
       const downloaded = page.waitForEvent("download");
       await page.locator(".file-card").click();
       const download = await downloaded;

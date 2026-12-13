@@ -1,9 +1,10 @@
 import { useImperativeHandle, type Ref, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useCopyFeedback } from "../lib/useCopyFeedback";
 import { draftSlot } from "../lib/drafts";
 import { HtmlCard, isHtmlFile } from "./HtmlPreview";
 import { useLocation } from "wouter";
 import {
-  ArrowUp, Square, Plus, ChevronRight, ChevronDown, Info, AlarmClock, FileText, Download, X, Loader2,
+  ArrowDown, ArrowUp, Square, Plus, ChevronRight, ChevronDown, Info, AlarmClock, FileText, Download, X, Loader2,
   MoreHorizontal, Pencil, Trash2, ShieldCheck, Smartphone, NotebookPen, Copy, Check, TextCursorInput,
 } from "lucide-react";
 import { MicButton, voiceStatus } from "./Voice";
@@ -159,6 +160,13 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   const outbox = useOutbox(s => s.items);
   const scroller = useRef<HTMLDivElement>(null);
   const stick = useRef(true);
+  const jump = useRef<HTMLButtonElement>(null);
+  const latest = () => {
+    stick.current = true;
+    const el = scroller.current;
+    if (el) el.scrollTop = el.scrollHeight;
+    if (jump.current) jump.current.hidden = true;
+  };
   // 仅限制渲染，完整消息仍留在 store 中供工具结果、搜索和导出使用。
   const [history, setHistory] = useState<{ id?: string; first: string }>();
   const offset = history && history.id === id ? messages.findIndex(m => m.id === history.first) : -1;
@@ -192,7 +200,10 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
   // 在底部附近时跟随新内容滚动；用户往上翻时不打扰
   const onScroll = () => {
     const el = scroller.current!;
-    stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    stick.current = distance < 80;
+    // 滚动时只更新按钮，避免重新渲染长消息列表。
+    if (jump.current && jump.current.hidden !== stick.current) jump.current.hidden = stick.current;
   };
   useLayoutEffect(() => {
     const el = scroller.current;
@@ -202,16 +213,11 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
     } else if (el && stick.current) el.scrollTop = el.scrollHeight;
     anchor.current = null;
   });
-  useEffect(() => { stick.current = true; }, [id]);
   // 自己刚发出的消息：无论翻到哪里都回到底部
   const lastUser = useMemo(() => {
     for (let i = messages.length - 1; i >= 0; i--) if (messages[i].role === "user") return messages[i].id;
   }, [messages]) ?? queued[queued.length - 1]?.id;
-  useLayoutEffect(() => {
-    stick.current = true;
-    const el = scroller.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [lastUser]);
+  useLayoutEffect(latest, [id, lastUser]);
 
   if (!id && !messages.length) {
     if (empty) return <div className="chat">{empty}</div>;
@@ -245,6 +251,9 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
           </div>
         ))}
         {id && run && <RunFooter convId={id} run={run} />}
+      </div>
+      <div className="chat-jump">
+        <button hidden ref={jump} type="button" onClick={latest} title={t("回到最新消息")} aria-label={t("回到最新消息")}><ArrowDown size={18} /></button>
       </div>
     </div>
   );
@@ -289,7 +298,7 @@ const MessageRow = memo(function MessageRow({ m, convId, results, onImage, onIns
 /// 回答下面的小工具：复制、存为笔记
 function MessageTools({ convId, m, onInsert }: { convId: string; m: ChatMessage; onInsert?: (text: string) => void }) {
   const [saving, setSaving] = useState(false);
-  const [copied, setCopied] = useState(false);
+  const { result, copy } = useCopyFeedback();
   const title = m.text.replace(/^#+\s*/gm, "").split("\n").map((l) => l.trim()).find(Boolean)?.slice(0, 40) ?? "";
   // 插入到笔记：这一轮生成的文件（图表、网页…）先复制进笔记附件，一起插入
   const insert = async () => {
@@ -298,11 +307,12 @@ function MessageTools({ convId, m, onInsert }: { convId: string; m: ChatMessage;
   };
   return (
     <div className="msg-tools">
-      <button className="icon-btn" title={t("复制 Markdown")} aria-label={t("复制")} onClick={() => { void navigator.clipboard.writeText(m.text).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); }); }}>
-        {copied ? <Check size={14} /> : <Copy size={14} />}
+      <button className="icon-btn" title={t("复制 Markdown")} aria-label={t("复制")} onClick={() => void copy(m.text)}>
+        {result === "copied" ? <Check size={14} /> : <Copy size={14} />}
       </button>
       {onInsert && <button className="icon-btn" title={t("写到笔记（选中处或光标处，先显示改动）")} aria-label={t("写到笔记")} onClick={() => void insert()}><TextCursorInput size={14} /></button>}
       <button className="icon-btn" title={t("存为笔记")} aria-label={t("存为笔记")} onClick={() => setSaving(true)}><NotebookPen size={14} /></button>
+      <span className={`copy-status ${result}`} role="status">{result === "copied" ? t("已复制") : result === "failed" ? t("复制失败，请手动复制") : ""}</span>
       {saving && <SaveToNote convId={convId} messageIds={[m.id]} defaultTitle={title} onClose={() => setSaving(false)} />}
     </div>
   );

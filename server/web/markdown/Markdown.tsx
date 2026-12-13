@@ -3,7 +3,8 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
-import { Check, Copy, Maximize2, NotebookPen } from "lucide-react";
+import { useCopyFeedback } from "../lib/useCopyFeedback";
+import { Check, Copy, Maximize2, NotebookPen, WrapText } from "lucide-react";
 import { HtmlFrame, HtmlViewer, SvgImage, looksLikeHtml, looksLikeSvg, svgPage } from "../ui/HtmlPreview";
 import { ClipContext } from "../lib/clipContext";
 import { clipCode, clipLabel, defaultClipName } from "../lib/clip";
@@ -89,7 +90,8 @@ function MdImage({ src, alt }: { src: string; alt: string }) {
 
 function CodeBlock({ code, lang }: { code: string; lang?: string }) {
   const [html, setHtml] = useState<string | null>(() => cachedHighlight(code, lang));
-  const [copied, setCopied] = useState(false);
+  const { result, copy } = useCopyFeedback();
+  const [wrap, setWrap] = useState(false);
   // 网页 / SVG 代码：可以切到「预览」直接看效果，也可以全屏
   const svg = !looksLikeHtml(code, lang) && looksLikeSvg(code, lang);
   const page = svg || looksLikeHtml(code, lang);
@@ -112,15 +114,8 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
     return () => { live = false; clearTimeout(t); };
   }, [code, lang]);
 
-  const copy = async () => {
-    if (host?.copy) host.copy(code);
-    else await navigator.clipboard.writeText(code);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 1500);
-  };
-
   return (
-    <div className="md-code">
+    <div className={wrap ? "md-code wrap" : "md-code"}>
       <div className="md-code-head">
         {page
           ? <span className="md-code-tabs">
@@ -128,14 +123,17 @@ function CodeBlock({ code, lang }: { code: string; lang?: string }) {
               <button type="button" className={view === "preview" ? "on" : ""} onClick={() => setView("preview")}>{t("预览")}</button>
             </span>
           : <span>{lang ? displayLang(lang) : t("代码")}</span>}
-        <span>
+        <span className="md-code-actions">
+          {!host && view === "code" && <button type="button" className="md-code-copy" aria-pressed={wrap}
+            onClick={() => setWrap(!wrap)} title={t("代码自动换行")} aria-label={t("代码自动换行")}><WrapText size={15} /></button>}
           {page && <button type="button" className="md-code-copy" onClick={() => host?.fullscreen ? host.fullscreen(svg ? svgPage(code) : code, svg ? t("SVG 预览") : t("网页预览")) : setFull(true)} aria-label={t("全屏预览")}><Maximize2 size={13} /> {t("全屏")}</button>}
           {convId && <button type="button" className="md-code-copy" onClick={() => setClipping(true)} aria-label={t("存到笔记")}><NotebookPen size={13} /> {t("存到笔记")}</button>}
-          <button type="button" className="md-code-copy" onClick={copy} aria-label={t("复制代码")}>
-            {copied ? <><Check size={13} /> {t("已复制")}</> : <><Copy size={13} /> {t("复制")}</>}
+          <button type="button" className="md-code-copy" onClick={() => void copy(code, host?.copy)} aria-label={t("复制代码")}>
+            {result === "copied" ? <><Check size={13} /> {t("已复制")}</> : <><Copy size={13} /> {t("复制")}</>}
           </button>
         </span>
       </div>
+      {result === "failed" && <div role="status" className="copy-status failed">{t("复制失败，请手动复制")}</div>}
       {page && view === "preview"
         ? svg ? <SvgImage svg={code} title={t("SVG 预览")} /> : <HtmlFrame html={code} title={t("网页预览")} />
         : html

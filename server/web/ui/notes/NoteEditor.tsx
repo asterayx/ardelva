@@ -133,7 +133,8 @@ export interface EditorHandle {
 /// 服务器那边来的修改（保存时合并、别处改了这篇）
 const fromServer = Annotation.define<boolean>();
 
-export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline, jump, onTag, onAI, readOnly, selectionToolbar, onTemplate }: {
+export function NoteEditor({ note, nativeCopy, onOpen, onState, handle, onUpload, onOutline, jump, onTag, onAI, readOnly, selectionToolbar, onTemplate }: {
+  nativeCopy?: (text: string) => void;
   /// 只读（App 的阅读模式）：照常排版、能点链接，不能编辑
   readOnly?: boolean;
   /// 选中文字后浮出格式条（网页用；App 里有系统的选择菜单和键盘工具栏）
@@ -202,12 +203,12 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
   const cb = useRef({ onOpen, onState, onUpload, onOutline, onTag, onAI, onTemplate });
   cb.current = { onOpen, onState, onUpload, onOutline, onTag, onAI, onTemplate };
   const outlineTimer = useRef<number | null>(null);
-  const pushOutline = (view: EditorView) => {
+  const pushOutline = (view: EditorView, target?: number) => {
     if (outlineTimer.current) clearTimeout(outlineTimer.current);
     outlineTimer.current = window.setTimeout(() => {
       if (!cb.current.onOutline || !view.dom.isConnected) return;
       const items = parseStructure(view.state.doc.toString()).headings.map((h) => ({ level: h.level, text: h.text, from: h.from }));
-      const head = view.state.selection.main.head;
+      const head = target ?? view.state.selection.main.head;
       let active = -1;
       items.forEach((h, i) => { if (h.from <= head) active = i; });
       cb.current.onOutline(items, active);
@@ -442,6 +443,7 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
         dictationField,
         ...(selectionToolbar ? [selectionBar((v) => cb.current.onAI?.(v))] : []),
         livePreview({
+          nativeCopy,
           reveal: () => prefs.reveal,
           openLink: (target) => cb.current.onOpen(target),
           exists: (target) => !!resolveLink(target, mdPaths(), note.path) || !!fileByTarget(target),
@@ -536,7 +538,12 @@ export function NoteEditor({ note, onOpen, onState, handle, onUpload, onOutline,
           await save();
           return !!viewRef.current && view.state.doc.toString() === saved.current;
         },
-        jumpTo: (pos) => scrollToPos(view, Math.min(pos, view.state.doc.length)),
+        jumpTo: (pos) => {
+          // 大纲跟随跳转，保留选区，也不唤起手机键盘。继续编辑时再跟随光标。
+          const target = Math.max(0, Math.min(pos, view.state.doc.length));
+          scrollToPos(view, target);
+          pushOutline(view, target);
+        },
         jumpToSub,
         insert: (text) => { view.dispatch(view.state.replaceSelection(text)); view.focus(); },
         wrap: (a, b) => {
