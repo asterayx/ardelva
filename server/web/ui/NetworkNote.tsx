@@ -267,7 +267,7 @@ export function NetworkNote({
         ...(editing ? { draft: current.original } : {}),
       });
       ask((prev) => (prev === pending ? { ...current, question:"", result: answer, error: undefined,
-        history:[...(current.history??[]),{question,answer:answer.slice(0,4000)}].slice(-5) } : prev));
+        history:[...(current.history??[]),{question,answer:answer.slice(0,4000)}].slice(-12) } : prev));
     } catch (e) {
       ask((prev) => (prev === pending ? { ...current, busy: false, error: errorText(e) } : prev));
     }
@@ -491,7 +491,7 @@ export function NetworkNote({
             onClose={() => ask(undefined)}
           >
             <div className="chat">
-              {assistant.original.length>64000 && <small>{t("长文仅发送选区，请先选择需要处理的段落")}</small>}
+              {assistant.original.length>128000 && <small>{t("长文仅发送选区，请先选择需要处理的段落")}</small>}
               {!!assistant.history?.length && <details><summary>{t("最近对话")} · {assistant.history.length}</summary>
                 {assistant.history.map((h,i)=><div key={i}><strong>{h.question}</strong><p>{h.answer}</p></div>)}
               </details>}

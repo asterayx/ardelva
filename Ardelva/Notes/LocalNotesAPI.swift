@@ -109,7 +109,7 @@ enum LocalNotesAPI {
     static func handles(method: String, path: String) -> Bool {
         let route = String(path.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
         switch (method.uppercased(), route) {
-        case ("GET", "/notes"), ("GET", "/notes/file"), ("PUT", "/notes/file"), ("POST", "/notes/today"), ("POST", "/notes/journal"),
+        case ("GET", "/notes"), ("GET", "/notes/_evidence"), ("GET", "/notes/file"), ("PUT", "/notes/file"), ("POST", "/notes/today"), ("POST", "/notes/journal"),
              ("GET", "/notes/pages"), ("GET", "/notes/types"), ("POST", "/notes/pages/query"),
              ("GET", "/notes/tasks"), ("POST", "/notes/tasks/add"), ("POST", "/notes/tasks/toggle"), ("POST", "/notes/tasks/date"):
             return true

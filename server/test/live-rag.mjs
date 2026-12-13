@@ -1,0 +1,67 @@
+// Opt-in: NO_PROXY=localhost,127.0.0.1 node --use-env-proxy test/live-rag.mjs
+// Ephemeral Worker and synthetic membership codes. No external accounts.
+import {startDevServer} from "./embed/host.mjs";
+import assert from "node:assert/strict";
+import {createServer} from "node:http";
+const members=Array.from({length:10},(_,i)=>"reader"+i);
+const dev=await startDevServer(19039,"owner",Object.fromEntries(members.map(k=>[k,k])),
+  "ORG_SINGLE=on\nORG_CREATE=allowlist\nORG_CREATORS=tester\nPERSONAL_STORAGE=local\n");
+const post=(path,body)=>dev.api("POST",path,body);
+const calls=[],markers=new Set();
+const relay=createServer(async(req,res)=>{
+  if(req.method!=="POST"||!/^\/v1\/(chat\/completions|embeddings|rerank)$/.test(req.url))return res.writeHead(404).end();
+  let raw="";
+  for await(const chunk of req)raw+=chunk;
+  if(raw.includes("HIDDEN-421")){calls.push("unauthorized");return res.writeHead(403).end()}
+  if(req.url.endsWith("/completions")){
+    const ids=raw.match(/TESTID-\d+/g)??[];
+    if(new Set(ids).size!==1){calls.push("mixed");return res.writeHead(400).end()}
+    markers.add(ids[0]);
+  }
+  try{
+    const x=await fetch("https://tg.ardelva.ai"+req.url,{method:"POST",headers:{"content-type":"application/json"},body:raw,redirect:"error",signal:AbortSignal.timeout(180000)});
+    calls.push([req.url,x.status]);
+    res.writeHead(x.status,{"content-type":x.headers.get("content-type")??"application/json"});
+    for await(const chunk of x.body)res.write(chunk);
+    res.end();
+  }catch(e){if(!res.headersSent)res.writeHead(502);res.end()}
+});
+try{
+  await new Promise(r=>relay.listen(0,"127.0.0.1",r));
+  const baseURL="http://127.0.0.1:"+relay.address().port+"/v1";
+  const {org}=await post("/orgs",{name:"多篇检索验收"}),o="/o/"+org.id;
+  const provider={id:"MODEL",name:"Inkling",model:"inkling-2-small",baseURL,maxTokens:0,stream:true,format:"openai",extraHeaders:"",authStyle:"xApiKey"};
+  const ops=[{op:"put",coll:"providers",item:provider},...["openaiEmbedding","rerankAPI"].map((kind,i)=>({op:"put",coll:"services",item:{id:["EMBED","RERANK"][i],name:kind,model:["Qwen3-Embedding-8B","Qwen3-Reranker-4B"][i],kind,baseURL,extraHeaders:"",qwenTemplate:true,...(i?{}:{dimensions:1024})}}))];
+  await post("/config/ops",{ops:[...ops,{op:"select",providerID:"MODEL"}]});
+  await post(o+"/initialize",{groups:["采购"],about:"验收",services:["providers:MODEL","services:EMBED","services:RERANK"],docs:[]});
+  const c=(await dev.api("GET",o+"/spaces")).spaces.find(r=>r.category==="common"),base=o+"/spaces/"+c.id;
+  const create=(title,text)=>post(base+"/create",{kind:"note",title,text});
+  await create("松露立项","松露计划审批号 SL-4837，预算上限 83 万元。");
+  await create("松露采购","松露计划采购单编号 YD-91X，已花费 36 万元。");
+  await create("松露审计","松露计划审计凭证 AX-624，额外冻结 12 万元。");
+  await create("松塔立项","松塔计划审批号 OS-7746，预算为 990 万元。");
+  const hidden=await create("松露例外密档","松露计划另有例外授权 HIDDEN-421。");
+  await post(base+"/documentAccess/"+hidden.id,{inherit:false,version:0,rules:[]});
+  const {code}=await post(o+"/invite-links",{role:"member",maxUses:10,days:1});
+  async function member(token,path,body){
+    const r=await fetch(dev.base+"/api"+path,{method:"POST",headers:{authorization:"Bearer "+token,"content-type":"application/json"},body:JSON.stringify(body)});
+    const data=await r.json();
+    assert.ok(r.ok,token+" "+r.status+" "+data.error);
+    return data;
+  }
+  for(const token of members)await member(token,"/orgs/join",{code});
+  const checked=await Promise.allSettled(members.map(async(token,i)=>{
+    const result=await member(token,base+"/knowledge/"+c.id,{scope:"current",rooms:[],
+      text:"任务 TESTID-"+i+"。依据松露立项、采购、审计三篇文档，分别列出三个单号，计算可支配余额（预算减去已花费及冻结），用阿拉伯数字和万元表示。"});
+    assert.deepEqual(result.methods,["全文","向量","重排"]);
+    assert.ok(!result.partial&&!result.sources.some(s=>s.id===hidden.id));
+    for(const word of ["SL-4837","YD-91X","AX-624"])assert.ok(result.answer.includes(word),word+" missing");
+    assert.match(result.answer.replace(/[\s*]/g,""),/35(?:\.0+)?万元/);
+    assert.doesNotMatch(result.answer,/HIDDEN-421/);
+  }));
+  console.log({passed:checked.filter(x=>x.status==="fulfilled").length,identities:markers.size,calls:calls.length});
+  for(const r of checked)if(r.status==="rejected")console.error(r.reason.message.slice(0,140));
+  assert.ok(!calls.includes("unauthorized")&&!calls.includes("mixed"));
+  assert.equal(markers.size,10);
+  assert.ok(checked.every(r=>r.status==="fulfilled"));
+}finally{dev.stop();relay.closeAllConnections();relay.close()}

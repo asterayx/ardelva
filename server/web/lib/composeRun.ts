@@ -87,8 +87,22 @@ export class Composition {
       return text;
     });
   }
-  write(topic:string,count:number,min:number){
-    return longForm(topic,count,min,p=>this.stage("writing:"+p,()=>this.ask(p),"分章写作"),this.report);
+  async write(topic:string,count:number,min:number){
+    const prefix="writing:"+JSON.stringify([topic,count,min])+":";
+    const pending=new Set<string>();
+    try {
+      return await longForm(topic,count,min,p=>{
+        const key=prefix+p;
+        pending.add(key);
+        return this.stage(key,()=>this.ask(p),"分章写作");
+      },label=>{
+        if(label.startsWith("撰写")) pending.clear();
+        this.report(label);
+      });
+    } catch(e) {
+      if(!this.signal.aborted)for(const k of pending)this.done.delete(k);
+      throw e;
+    }
   }
 }
 

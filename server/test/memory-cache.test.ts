@@ -320,7 +320,7 @@ test("提取：个人记忆 + 页面修改建议进待确认，显示差异；�
     if (s !== extractSystem) return '{"operations":[]}';
     assert.match(u, /## 知识库里的相关页面\n- 客户\/华东机械\.md（类型：组织；小节：基本情况、联系人）/);
     return JSON.stringify({
-      operations: [{ op: "add", content: "用户和王总沟通前要先寒暄", category: "人际关系" }],
+      operations: [{ op: "add", evidence: "和王总沟通前要先寒暄", content: "用户和王总沟通前要先寒暄", category: "人际关系" }],
       pages: [
         { page: "客户/华东机械.md", anchor: "联系人", action: "append", text: "- 李经理负责售后" },
         { page: "韩梅梅", anchor: "基本情况", action: "append", text: "- 在华东机械做售后经理", newPage: { type: "人", title: "韩梅梅" } },
@@ -328,7 +328,7 @@ test("提取：个人记忆 + 页面修改建议进待确认，显示差异；�
       ],
     });
   };
-  await h.svc.afterTurn("CONV", [msg("user", "华东机械的售后现在是李经理，韩梅梅是售后经理"), msg("assistant", "好的")], "华东机械售后");
+  await h.svc.afterTurn("CONV", [msg("user", "华东机械的售后现在是李经理，韩梅梅是售后经理。和王总沟通前要先寒暄"), msg("assistant", "好的")], "华东机械售后");
   const snap = h.svc.snapshot();
   assert.deepEqual(snap.memories.filter((m) => m.kind === "personal").map((m) => m.content), ["用户和王总沟通前要先寒暄"]);
   const pending = snap.pending.filter((p) => p.kind === "page");

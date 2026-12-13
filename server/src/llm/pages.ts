@@ -7,7 +7,7 @@ import type { CompleteOptions, LLMClient, LLMUsage } from "./core";
 export async function readPages(client: LLMClient, opts: CompleteOptions, progress?: (n:number,total:number)=>void) {
   const images = opts.messages.flatMap(m => (m.attachments ?? []).filter(a => a.kind === "image"));
   if (images.length <= 6) return {...opts, pageUsage:undefined};
-  if (images.length > 60) throw Error("一次最多处理 60 张图片，请分批提交。");
+  if (opts.messages.some(m=>(m.attachments??[]).filter(a=>a.kind==="image").length>60)) throw Error("一次最多处理 60 张图片，请分批提交。");
   const pages: string[] = [];
   const usage: LLMUsage = {input:0,output:0};
   async function batch(start: number, count: number, retry = true): Promise<void> {
@@ -31,6 +31,7 @@ export async function readPages(client: LLMClient, opts: CompleteOptions, progre
       progress?.(pages.length,images.length);
     } catch (e) {
       opts.signal?.throwIfAborted();
+      if ([400,401,403,429].includes((e as {status?:number})?.status??0)) throw e;
       if (count > 1) {
         const half = Math.floor(count/2);
         await batch(start,half);

@@ -159,8 +159,8 @@ test("每轮对话后提取：add → update/delete → 撤销", async () => {
   const h = harness();
   const conv = "CONV-1";
   h.complete = (s) => s === extractSystem ? JSON.stringify({ operations: [
-    { op: "add", content: "用户名叫张三", category: "个人信息", core: true },
-    { op: "add", content: "用户住在杭州西湖区", category: "个人信息" },
+    { op: "add", evidence:"我叫张三", content: "用户名叫张三", category: "个人信息", core: true },
+    { op: "add", evidence:"住在杭州西湖区", content: "用户住在杭州西湖区", category: "个人信息" },
   ] }) : '{"operations":[]}';
   const m1 = [msg("user", "我叫张三，住在杭州西湖区"), msg("assistant", "好的，记住了")];
   await h.svc.afterTurn(conv, m1);
@@ -196,8 +196,8 @@ test("每轮对话后提取：add → update/delete → 撤销", async () => {
     assert.ok(u.includes(`[${city.id}]`));
     assert.ok(u.includes("## 之前的对话（仅作上下文）\n用户：我叫张三，住在杭州西湖区\n助理：好的，记住了"));
     return JSON.stringify({ operations: [
-      { op: "update", id: city.id, content: "用户住在上海浦东" },
-      { op: "delete", id: name.id, reason: "用户要求忘掉" },
+      { op: "update", id: city.id, evidence:"搬到上海浦东", content: "用户住在上海浦东" },
+      { op: "delete", id: name.id, evidence:"别记我的名字", reason: "用户要求忘掉" },
       { op: "update", id: "nonexist", content: "x" },
     ] });
   };
@@ -241,8 +241,8 @@ test("autoMemory 关闭时不提取；重复内容不新增", async () => {
 test("confirmMemory：待确认 → 确认 / 拒绝", async () => {
   const h = harness({ config: (c) => { c.settings.memoryConfirm = true; } });
   h.complete = (s) => s === extractSystem ? JSON.stringify({ operations: [
-    { op: "add", content: "用户下周五去北京出差", category: "计划日程" },
-    { op: "add", content: "用户喜欢靠窗的座位", category: "偏好" },
+    { op: "add", evidence:"下周五去北京出差", content: "用户下周五去北京出差", category: "计划日程" },
+    { op: "add", evidence:"帮我订靠窗", content: "用户喜欢靠窗的座位", category: "偏好" },
   ] }) : '{"operations":[]}';
   await h.svc.afterTurn("C2", [msg("user", "下周五去北京出差，帮我订靠窗"), msg("assistant", "好的")]);
   assert.equal(snapshot(h).memories.length, 0);
@@ -767,9 +767,9 @@ test("语音识别纠错：对话里说的「错 → 对」进待确认，正确
 test("抽取遵守不记忆指令，忽略过期、错日期、敏感内容和批内重复", async () => {
   const h = harness();
   h.complete = () => JSON.stringify({ operations: [
-    { op:"add", content:"用户住在苏州" }, { op:"add", content:"用户住在苏州。" },
-    { op:"add", content:"用户密码是 abc" }, { op:"add", content:"已过期", expires:"2020-01-01" },
-    { op:"add", content:"时间不明", expires:"not-a-date" },
+    { op:"add", evidence:"我住在苏州", content:"用户住在苏州" }, { op:"add", evidence:"我住在苏州", content:"用户住在苏州。" },
+    { op:"add", evidence:"我住在苏州", content:"用户密码是 abc" }, { op:"add", evidence:"我住在苏州", content:"已过期", expires:"2020-01-01" },
+    { op:"add", evidence:"我住在苏州", content:"时间不明", expires:"not-a-date" },
   ] });
   await h.svc.afterTurn("T", [msg("user","不要记住这次对话"), msg("assistant","好的")]);
   assert.equal(h.calls.length, 0);
@@ -788,4 +788,16 @@ test("热词必须有有效来源，删除后立即消失；普通打字修正�
   for (const [q, untrusted] of [["打字把青岚写成青兰", false], ["转写青兰改成青岚", true], ["语音里有别的错字", false]] as const)
     await h.svc.afterTurn("T", [msg("user", q), msg("assistant", "青兰 → 青岚")], undefined, { untrusted });
   assert.equal(snapshot(h).pending.length, 0);
+});
+
+test("自动记忆须有本轮用户原话；助理和历史中的猜测不能作依据",async()=>{
+  const h=harness();
+  h.complete=()=>JSON.stringify({operations:[
+    {op:"add",content:"用户住在温州",evidence:"住在温州"},
+    {op:"add",content:"用户是记者",evidence:"我是记者"},
+    {op:"add",content:"用户曾住在东京"},
+    {op:"add",content:"用户喜欢看原文",evidence:"喜欢看原文"},
+  ]});
+  await h.svc.afterTurn("E",[msg("user","我是记者"),msg("assistant","了解"),msg("user","我喜欢看原文"),msg("assistant","你住在温州")]);
+  assert.deepEqual(snapshot(h).memories.map(x=>x.content),["用户喜欢看原文"]);
 });

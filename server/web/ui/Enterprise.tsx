@@ -312,7 +312,8 @@ export function KnowledgeAsk({base,room,rooms,open}:{base:string;room:Space;room
         text: question.trim(), scope, rooms: scope === "custom" ? selected : [], previous:turns.at(-1)?.previous,
       });
       show(response);
-      remember([...turns,{question:question.trim(),answer:response.answer,previous:response.previous}].slice(-5));
+      if(!response.previous)say(t("本轮已结束，下一条问题将开启新对话"));
+      remember([...turns,{question:question.trim(),answer:response.answer,previous:response.previous}].slice(-12));
       edit("");
     } catch (e) { say(errorText(e)); }
     finally { wait(false); }
@@ -385,7 +386,7 @@ export function KnowledgeAsk({base,room,rooms,open}:{base:string;room:Space;room
       }}>
         <Markdown text={result.answer}/>
       </MarkdownHost.Provider>
-      <p className="hint">{[...result.methods, ...(result.partial ? [t("部分资料仍待索引")] : [])].join(" · ")}</p>
+      <p className="hint">{[...result.methods, ...(result.partial ? [t("检索不完整，部分资料待索引或服务不可用")] : [])].join(" · ")}</p>
       <div className="team-line">
         {result.sources.map((s,i) => <button className="btn sm" key={i}
           onClick={()=>open(s.space,s.id)}>{s.room} / {s.title} · v{s.rev}</button>)}

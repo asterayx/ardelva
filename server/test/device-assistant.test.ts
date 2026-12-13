@@ -8,7 +8,7 @@ test("local retrieval is scoped, bounded and can reach the tail of a note",()=>{
   assert.equal(asksForLibrary("从个人知识库检索松露计划"),true);
   const rows=Array.from({length:12},(_,i)=>({path:i+".md",content:"无".repeat(2000)+"松露计划 AX-624"}));
   const hits=localHits(rows,localTerms("从个人知识库检索松露计划"));
-  assert.equal(hits.length,6);
+  assert.equal(hits.length,12);
   assert.ok(hits.every(d=>d.text.includes("AX-624")&&d.text.length<=1500));
 });
 
@@ -26,4 +26,13 @@ test("only restore case for unambiguous identifier extractions",()=>{
   assert.equal(restore("TAIL-663 或 Tail-663"),"tail-663");
   assert.equal(restore("TAIL-663","请把编号转成小写"),"tail-663");
   assert.equal(restore("TAIL-663-X"),"tail-663");
+});
+
+test("retrieve bilingual terms and two separated facts from a single local source",()=>{
+  const terms=localTerms("预算 审计");
+  const hits=localHits([{path:"file.md",content:"Budget REF-123"+".".repeat(7000)+"Audit Z-98"}],terms);
+  assert.equal(hits.length,1);
+  assert.match(hits[0].text,/REF-123/);
+  assert.match(hits[0].text,/Z-98/);
+  assert.ok(hits[0].text.length<3100);
 });

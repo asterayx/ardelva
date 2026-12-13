@@ -59,8 +59,8 @@ export function ComposePage({menu}:{menu:ReactNode}){
         const {orgs}=await Orgs.mine();
         const lists=await Promise.all(orgs.map(async o=>{
           const path="/o/"+encodeURIComponent(o.id)+"/spaces";
-          const {spaces}=await api<{spaces:{name:string;id:string}[]}>("GET",path);
-          return spaces.map(s=>({path:path+"/"+s.id,name:o.name+" / "+s.name}));
+          const {spaces}=await api<{spaces:{name:string;id:string;role:string}[]}>("GET",path);
+          return spaces.filter(s=>["owner","admin","editor"].includes(s.role)).map(s=>({path:path+"/"+s.id,name:o.name+" / "+s.name}));
         }));
         setRooms(lists.flat());
         if(!lists.flat().length)throw Error("没有可用的企业空间");

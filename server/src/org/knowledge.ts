@@ -27,11 +27,14 @@ export function candidates(db:SqlStorage, rooms:string[], question:string, denie
     for(let i=0;i<Math.max(1,d.body.length);i+=1100)chunks.push(d.body.slice(i,i+1250));
     db.exec("INSERT OR REPLACE INTO team_passages(id,rev,part,text) SELECT ?,?,key,value FROM json_each(?)",d.id,d.rev,JSON.stringify(chunks));
   }
-  const docs=db.exec<Passage>(`SELECT i.space,s.name room,i.id,i.rev,i.title,p.part,p.text
+  const docs=db.exec<Passage>(`WITH matches AS (
+      SELECT i.space,s.name room,i.id,i.rev,i.title,p.part,p.text,i.modified,
+      (SELECT count(*) FROM json_each(?) w WHERE instr(lower(i.title||' '||p.text),w.value)>0) AS hits
       FROM team_passages p JOIN space_items i ON i.id=p.id AND i.rev=p.rev JOIN spaces s ON i.space=s.id
       WHERE s.archived=0 AND i.space IN (SELECT value FROM json_each(?)) AND i.id NOT IN (SELECT value FROM json_each(?)) AND ${eligible}
-      ORDER BY (SELECT count(*) FROM json_each(?) w WHERE instr(lower(i.title||' '||p.text),w.value)>0) DESC,
-      i.modified DESC,i.id,p.part LIMIT 24`,ids,JSON.stringify(denied),words).toArray();
+    ), ranked AS (SELECT *,row_number() OVER(PARTITION BY id ORDER BY hits DESC,part) AS n FROM matches)
+      SELECT space,room,id,rev,title,part,text FROM ranked
+      ORDER BY (hits>0) DESC,(n<=2) DESC,hits DESC,modified DESC,id,part LIMIT 24`,words,ids,JSON.stringify(denied)).toArray();
   return {docs,partial:dirty.length>25};
 }
 
@@ -82,23 +85,35 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
         (SELECT json_extract(value,'$.id'),json_extract(value,'$.part') FROM json_each(?))`,
         ...args,JSON.stringify(nearest)).toArray());
       methods.push("向量");
-    } catch { valid(docs); methods.push("向量不可用"); }
+    } catch { valid(docs); partial=true; methods.push("向量不可用"); }
   }
   const scores=KeywordScorer.scores(question,docs.map(d=>d.title+"\n"+d.text));
   for(const [i,d] of docs.entries())scores[i]+=0.7*(semantic.get(key(d))??0);
-  let best=docs.map((d,i)=>({d,score:scores[i]})).sort((a,b)=>b.score-a.score).slice(0,10);
+  let best=docs.map((d,i)=>({d,score:scores[i]})).sort((a,b)=>b.score-a.score).slice(0,16);
   if(rerank && best.length>1) {
     try{
       const client=new RerankClient(rerank,await read("service."+rerank.id));
       valid(docs);
-      const result=await client.rerank(question,best.map(({d})=>d.title+"\n"+d.text),5);
-      const sorted=result.map(x=>best[x.index]).filter(Boolean);
-      if(sorted.length){best=sorted;methods.push("重排")}
-    }catch{valid(docs);methods.push("重排不可用")}
+      const result=await client.rerank(question,best.map(({d})=>d.title+"\n"+d.text),best.length);
+      const order=[...new Set(result.map(x=>x.index))];
+      if(order.length!==best.length||order.some(i=>!best[i])) throw Error("重排结果不完整");
+      best=order.map(i=>best[i]);
+      methods.push("重排");
+    }catch{valid(docs);partial=true;methods.push("重排不可用")}
   }
   valid(docs);
   check(best.length,"当前范围没有可用知识",404);
-  return {partial,sources:best.slice(0,5).map(x=>x.d),methods};
+  // Keep the top two passages, then make room for other files on multi-note questions.
+  if(/多篇|多份|[两二三四五六七八九十]篇|分别|跨文档|综合|对比|compare|across/i.test(question)){
+    const seen=new Set(best.slice(0,2).map(x=>x.d.id));
+    const unique:typeof best=[],others:typeof best=[];
+    for(const x of best.slice(2)){
+      (seen.has(x.d.id)?others:unique).push(x);
+      seen.add(x.d.id);
+    }
+    best=[...best.slice(0,2),...unique,...others];
+  }
+  return {partial,sources:best.slice(0,8).map(x=>x.d),methods};
 }
 
 // Exact extraction only. Do not "correct" prose, intentional case conversion,

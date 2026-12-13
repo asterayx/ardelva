@@ -136,12 +136,14 @@ try{
   const request={mode:"document",rev:1,question:"校验码？",draft:"甲".repeat(32000)+"TAIL-663"};
   await post(owner,target,request);
   assert.match(lastPrompt,/TAIL-663/);
+  await post(owner,target,{...request,draft:"甲".repeat(100000)+"TAIL-918",history:Array(12).fill({question:"线索",answer:"依据"})});
+  assert.match(lastPrompt,/TAIL-918/);
   truncate=true;
   const incomplete=await post(owner,target,request,502);
   assert.match(incomplete.error,/截断/);
   truncate=false;
-  await post(owner,target,{...request,draft:"甲".repeat(64001)},400);
-  await post(owner,target,{...request,draft:"甲".repeat(64001),selection:"一个选区"});
+  await post(owner,target,{...request,draft:"甲".repeat(128001)},400);
+  await post(owner,target,{...request,draft:"甲".repeat(128001),selection:"一个选区"});
   assert.ok(lastPrompt.includes("一个选区")&&!lastPrompt.includes("甲"));
   await req(owner,"PUT",o+"/dashboard",{limit:4});
   await post("staff",q,question,429);

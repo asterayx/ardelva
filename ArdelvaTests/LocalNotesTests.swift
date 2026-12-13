@@ -33,6 +33,19 @@ final class LocalNotesTests: XCTestCase {
 
     private func read(_ path: String) -> String { (try? String(contentsOf: root.appendingPathComponent(path), encoding: .utf8)) ?? "" }
 
+    func testLocalEvidenceUsesVaultAndExcludesCurrentFile() throws {
+        let path = "/notes/_evidence?q=Budget&exclude=current.md"
+        XCTAssertTrue(LocalNotesAPI.handles(method: "GET", path: path))
+        for name in ["current.md", "source.md", "other.txt"] {
+            try "Budget XK-941".write(to: root.appendingPathComponent(name), atomically: true, encoding: .utf8)
+        }
+        let result = LocalNotesAPI.request(method: "GET", path: path, body: nil, settings: settings, now: now)
+        XCTAssertEqual(result.status, 200)
+        let rows = try JSONDecoder().decode([[String: String]].self, from: Data(result.body.utf8))
+        XCTAssertTrue(rows.contains { $0["path"] == "source.md" && $0["text"] == "Budget XK-941" })
+        XCTAssertFalse(rows.contains { $0["path"] == "current.md" || $0["path"] == "other.txt" })
+    }
+
     func testTasksFromFilesAndToggle() throws {
         let r = try call("GET", "/notes/tasks?all=1")
         XCTAssertEqual(r.status, 200)

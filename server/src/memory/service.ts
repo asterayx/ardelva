@@ -149,7 +149,7 @@ const errText = (e: unknown) => (e instanceof Error ? e.message : String(e));
 const DAY_H = 3600 * 1000;
 
 const memoryKey = (s: string) => s.normalize("NFKC").trim().replace(/\s+/g, " ").replace(/[。.]$/, "");
-const privateTurn = (s: string) => /(?:不要|请勿|别)(?:记住|记下|保存到记忆|写入记忆|存入记忆)|仅限本轮|\b(?:do not|don't|never) (?:remember|memorize|save this)\b/i.test(s);
+const privateTurn = (s: string) => /(?:不要|请勿|别|禁止)\s*(?:记住|记下|记录|保存|写入记忆|存入记忆)|仅限本轮|本轮不(?:记录|保存|记忆)|\b(?:do not|don['’]t|never) (?:remember|memorize|save this|store this|record this)\b/i.test(s);
 const spokenCorrection = (s: string) => /转写|听写|识别|听错|语音|录音|字幕|\b(?:ASR|transcri(?:pt|ption|bed)|dictation|misheard)\b/i.test(s)
   && !/打字|笔误|typo/i.test(s);
 
@@ -1049,7 +1049,7 @@ export class MemoryService {
 
     try {
       const out = await this.complete(extractSystem + this.contentLanguage(), input);
-      const parsed = parseExtraction(out, tz);
+      const parsed = parseExtraction(out, tz, u);
       if (!parsed) throw new Error("模型输出无法解析");
       const batch = newBatch();
       const st = this.settings;

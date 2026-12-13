@@ -1,3 +1,4 @@
+import {localHits,localTerms} from "../src/notes/deviceEvidence";
 // 本机的 /api/notes/…：App 里离线可用的页面（待办等）用的是网页端的同一份界面，它照常请求 /api/notes/…，
 // 这里用设备上的笔记库（一个文件夹）回答，接口的样子和服务器（src/notes/index.ts 的 handleHTTP）一样，规则用的是同一份代码。
 // 笔记库通过 Vault 读写：App 里是 JSCore 提供的本机文件（hostVault），测试里是内存里的假文件夹。
@@ -319,6 +320,12 @@ export class LocalNotes {
     };
     const ref = () => ({ id: q.get("id"), path: q.get("path") });
 
+    if (route === "/notes/_evidence" && m === "GET") {
+      const terms=localTerms(q.get("q")??"");
+      if(!terms.length)return [];
+      const files=this.live().filter(c=>this.kind(c.file)==="md" && c.file.path!==q.get("exclude"));
+      return localHits(files.map(c=>({path:c.file.path,content:this.content(c)})),terms);
+    }
     if (route === "/notes" && m === "GET") {
       const since = Number(q.get("since")) || 0;
       const changes: NoteMeta[] = this.live().filter((c) => c.seq > since).map((c) => this.meta(c));
