@@ -96,8 +96,8 @@ export const Tables = {
   /// 往已有的表里追加
   importInto: (id: string, file: File) => upload<{ added: number; skippedCells: number; unknownColumns: string[] }>(`/tables/${enc(id)}/import?filename=${enc(file.name)}`, file),
   /// 下载导出的文件（要带登录信息，所以先取回来再存）
-  download: async (id: string, format: "csv" | "xlsx", view?: string, title?: string) => {
-    const path = `/tables/${enc(id)}/export?format=${format}${view ? `&view=${enc(view)}` : ""}`;
+  download: async (id: string, format: "csv" | "xlsx" | "table.json", view?: string, title?: string) => {
+    const path = format==="table.json"?`/tables/${enc(id)}/descriptor`:`/tables/${enc(id)}/export?format=${format}${view ? `&view=${enc(view)}` : ""}`;
     if (tableHost.save) { await tableHost.save(path, `${(title || "table").replace(/[\\/:*?"<>|]/g, "_")}.${format}`); return; }
     const h = new Headers();
     auth.headers(h);
@@ -107,7 +107,7 @@ export const Tables = {
     const url = URL.createObjectURL(await res.blob());
     const a = document.createElement("a");
     a.href = url;
-    a.download = name;
+    a.download = format==="table.json"?`${(title||"table").replace(/[\\/:*?"<>|]/g,"_")}.table.json`:name;
     a.click();
     setTimeout(() => URL.revokeObjectURL(url), 10_000);
   },

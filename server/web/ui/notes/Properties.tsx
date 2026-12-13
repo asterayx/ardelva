@@ -31,7 +31,7 @@ const summary = (props: Prop[]) =>
     return [String(v)];
   }).join(" · ");
 
-export function PropertiesPanel({ props, onChange, onRaw }: { props: Prop[]; onChange: (props: Prop[]) => void; onRaw: () => void }) {
+export function PropertiesPanel({ props, onChange, onRaw, tags }: { tags?:string[];props: Prop[]; onChange: (props: Prop[]) => void; onRaw: () => void }) {
   const [open, setOpenState] = useState(() => props.length === 0 || readOpen());
   const setOpen = (v: boolean) => { setOpenState(v); try { localStorage.setItem(OPEN_KEY, v ? "1" : "0"); } catch { /* 无痕模式 */ } };
   const [adding, setAdding] = useState(props.length === 0);
@@ -41,8 +41,8 @@ export function PropertiesPanel({ props, onChange, onRaw }: { props: Prop[]; onC
     window.addEventListener(OPEN_EVENT, h);
     return () => window.removeEventListener(OPEN_EVENT, h);
   });
-  const notes = useNotes((s) => s.notes);
-  const allTags = useMemo(() => [...new Set(Object.values(notes).flatMap((n) => n.tags ?? []))].sort(), [notes]);
+  const notes = useNotes((s) => tags ? undefined : s.notes);
+  const allTags = useMemo(() => [...new Set(Object.values(notes??{}).flatMap((n) => n.tags ?? []))].sort(), [notes]);
   const set = (i: number, p: Prop | null) => {
     const next = [...props];
     if (p) next[i] = p; else next.splice(i, 1);
@@ -67,7 +67,7 @@ export function PropertiesPanel({ props, onChange, onRaw }: { props: Prop[]; onC
         <button className="icon-btn sm" title={t("编辑 YAML 原文")} aria-label={t("编辑 YAML 原文")} onClick={onRaw}><Code2 size={13} /></button>
       </div>
       {props.map((p, i) => (
-        <PropRow key={`${p.key}-${i}`} prop={p} tags={allTags} onChange={(np) => set(i, np)} taken={(k) => props.some((x, j) => j !== i && x.key === k)} />
+        <PropRow key={`${p.key}-${i}`} prop={p} tags={tags??allTags} onChange={(np) => set(i, np)} taken={(k) => props.some((x, j) => j !== i && x.key === k)} />
       ))}
       {adding ? (
         <NewProp onCancel={() => setAdding(false)} taken={(k) => props.some((x) => x.key === k)}

@@ -1,3 +1,4 @@
+import "katex/dist/katex.min.css";
 import { OrgPage, OrgSection } from "../ui/Org";
 import { TeamSpaces } from "../ui/TeamSpaces";
 import { SharePanel } from "../ui/LinkSharing";

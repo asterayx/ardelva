@@ -43,18 +43,23 @@ try {
     await fit();
     await click("新建内容");
     await dialog.getByLabel("标题").fill("秋季计划");
-    await dialog.getByPlaceholder("正文").fill("初稿");
+    await dialog.locator(".cm-content").fill("初稿");
     await click("保存", dialog);
     await p.getByText("初稿", { exact: true }).waitFor();
     await click("编辑");
-    await p.getByLabel("正文").fill("更新稿");
+    await p.locator(".library-note .cm-content[contenteditable=true]").fill("更新稿");
     await p.context().setOffline(true);
     await click("保存");
     await p.locator(".team [role=alert]").first().waitFor();
+    // Block only the write while navigating. The online handler otherwise
+    // successfully recovers the draft before the editor is reopened.
+    const saveURL="**/spaces/*/save/*";
+    await p.route(saveURL,route=>route.abort());
     await p.context().setOffline(false);
     await click(project);
     await p.locator(".team-row").filter({ hasText: "秋季计划" }).click();
-    assert.equal(await p.getByLabel("正文").inputValue(), "更新稿");
+    await p.locator(".library-note .cm-content[contenteditable=true]").filter({hasText:"更新稿"}).waitFor();
+    await p.unroute(saveURL);
     await click("保存");
     await p.getByText("更新稿", { exact: true }).waitFor();
     await click("协作记录");

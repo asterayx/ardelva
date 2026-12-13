@@ -46,6 +46,7 @@ export function TeamActivity(props: Props) {
   );
 }
 function Timeline({ s, item, base, row, fields, close }: Props & { close: () => void }) {
+  const canReview = s.role !== "reader" && item.documentRole !== "commenter";
   const [pinned, pin] = useState({ rev: item.rev, tableVersion: item.tableVersion, versions: row?.versions });
   const [query, filter] = useState({ field: "", author: "", action: "", open: false, since: 0, offset: 0 });
   const [data, set] = useState<{ events: Activity[]; more: boolean }>();
@@ -206,7 +207,7 @@ function Timeline({ s, item, base, row, fields, close }: Props & { close: () => 
             ))}
         </select>
       )}
-      {s.role !== "reader" && (
+      {canReview && (
         <div className="team-compose">
           {(pinned.rev !== item.rev ||
             (!row && pinned.tableVersion !== item.tableVersion) ||
@@ -338,7 +339,7 @@ function Timeline({ s, item, base, row, fields, close }: Props & { close: () => 
               </button>
             )}
             {diff?.id === e.id && <pre>{diff.lines}</pre>}
-            {(!e.target || row) && ["review", "agree", "change"].includes(e.action) && s.role !== "reader" && (
+            {(!e.target || row) && ["review", "agree", "change"].includes(e.action) && canReview && (
               <div className="team-line">
                 <button
                   className="btn sm"

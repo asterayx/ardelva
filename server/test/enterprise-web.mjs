@@ -29,9 +29,9 @@ try{
    await e.page.getByText("询问企业知识库",{exact:false}).first().waitFor();
    await e.page.locator(".ent-home").getByText("README.md").click();
    await e.page.getByRole("button",{name:"编辑",exact:true}).click();
-   await e.page.locator("textarea").first().fill("# 欢迎加入 "+width);
+   await e.page.locator(".library-note .cm-content[contenteditable=true]").fill("# 欢迎加入 "+width);
    await e.page.getByRole("button",{name:"保存",exact:true}).click();
-   await e.page.getByRole("heading",{name:"欢迎加入 "+width}).waitFor();
+   await e.page.locator(".library-note .cm-h1").filter({hasText:"欢迎加入 "+width}).waitFor();
    await e.page.getByRole("button",{name:"下载 Markdown",exact:true}).waitFor();
    assert.equal(await e.page.getByRole("button",{name:"移入回收站"}).count(),0);
    assert.deepEqual(e.errors,[]); await e.close();

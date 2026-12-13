@@ -36,10 +36,10 @@ async function nativeTables(path:string,init:RequestInit){
   if(state.remote)return null;
   return (await import("../lib/device")).executeLocal({
     read:async key=>key==="sqlite"&&state.sqlite?Uint8Array.from(atob(state.sqlite),x=>x.charCodeAt(0)):undefined,
-    write:async (changes,catalog)=>{
+    write:async (changes,catalog,definitions)=>{
       const db=changes.get("sqlite") as Uint8Array<ArrayBuffer>;
       if(!db||!catalog)throw Error("表格更新失败");
-      await library({revision:state.revision,sqlite:await blobBase64(new Blob([db])),catalog});
+      await library({revision:state.revision,sqlite:await blobBase64(new Blob([db])),catalog,definitions:JSON.stringify(definitions??{})});
     },
   },path,init);
 }

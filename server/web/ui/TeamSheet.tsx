@@ -1,3 +1,4 @@
+import {TableGrid} from "./TableGrid";
 import { SlidersHorizontal } from "lucide-react";
 import { post } from "../embed/bridge";
 import { TeamBatch } from "./TeamBatch";
@@ -195,7 +196,9 @@ function SheetEditor({
   const grid = useRef<HTMLDivElement>(null);
   const dragged = useRef<Draft | null>(null);
   const [menu, context] = useState<Draft>();
-  const [layout, mode] = useState("grid");
+  const selectedView=sheet.views.find(v=>v.id===params.view);
+  const [widths,resize]=useState<Record<string,number>>(sheet.presentation?.widths??{});
+  const [layout, mode] = useState<string>(sheet.presentation?.layout??"grid");
   const bulkFields = visibleFields.filter((f) => editable(f) && f.type !== "relation");
   const selectFields = visibleFields.filter((f) => ["number", "formula"].includes(f.type));
   const low = (r: Sheet["rows"][number], f: Field) =>
@@ -215,7 +218,8 @@ function SheetEditor({
   }, [sheet.offset, layout, params.query, params.sort, params.desc, params.view]);
   const windowStart = Math.max(0, Math.min(rows.length - 30, Math.floor(scroll / 62) - 5));
   const windowEnd = Math.min(rows.length, windowStart + 30);
-  const [group, groupBy] = useState("");
+  const [group, groupBy] = useState(sheet.presentation?.groupBy??"");
+  const presentation={layout,groupBy:group,widths};
   const groupField =
     visibleFields.find((f) => f.id === group) ??
     visibleFields.find((f) => (layout === "calendar" ? f.type === "date" : f.type === "select")) ??
@@ -277,7 +281,11 @@ function SheetEditor({
             className="select"
             value={params.view}
             aria-label={t("视图")}
-            onChange={(e) => patch({ view: e.target.value })}
+            onChange={(e)=>{
+              const v=sheet.views.find(x=>x.id===e.target.value);
+              mode(v?.layout??"grid");groupBy(v?.groupBy??"");resize(v?.widths??{});
+              patch({view:e.target.value});
+            }}
           >
             <option value="">{t("全部")}</option>
             {sheet.views.map((v) => (
@@ -312,11 +320,11 @@ function SheetEditor({
         )}
       </div>
       <div className="team-line team-tools" data-open={tools}>
-        <button className="btn sm" onClick={() => run("view", { query: q })}>
+        <button className="btn sm" onClick={() => run("view", { query: q,presentation })}>
           {t("保存个人筛选")}
         </button>
         {admin && (
-          <button className="btn sm" onClick={() => run("view", { query: q, shared: true, rev: item.rev })}>
+          <button className="btn sm" onClick={() => run("view", { query: q,presentation, shared: true, rev: item.rev })}>
             {t("设为共享筛选")}
           </button>
         )}
@@ -546,31 +554,16 @@ function SheetEditor({
             }
           }}
         >
-          <table>
-            <thead>
-              <tr>
-                <th>{t("行归属")}</th>
-                {visibleFields.map((f) => {
-                  const Icon = TYPE_ICON[f.type];
-                  return (
-                    <th key={f.id}>
-                      <button onClick={() => patch({ sort: f.id, desc: params.sort === f.id && !params.desc })}>
-                        <Icon size={14} /> {f.name}
-                        {params.sort === f.id ? (params.desc ? " ↓" : " ↑") : ""}
-                        {f.approval ? " ◇" : ""}
-                      </button>
-                    </th>
-                  );
-                })}
-                {admin && <th />}
-              </tr>
-            </thead>
-            <tbody>
-              {!!windowStart && <tr aria-hidden="true" style={{ height: windowStart * 62 }} />}
-              {rows.slice(windowStart, windowEnd).map((r, index) => {
-                const i = index + windowStart;
-                return (
-                  <tr key={r.id}>
+          <TableGrid columns={visibleFields} rows={rows.slice(windowStart,windowEnd)}
+            view={{id:params.view,name:"",hidden:[],filters:[],sorts:params.sort?[{column:params.sort,desc:params.desc}]:selectedView?.sorts??[],widths}}
+            indexWidth={138} endWidth={admin?100:0} indexHeader={<th>{t("行归属")}</th>} endHeader={admin?<th/>:undefined}
+            onColumnMenu={(_,f)=>patch({sort:f.id,desc:params.sort===f.id&&!params.desc})}
+            onResize={(id,w)=>resize(old=>({...old,[id]:w}))}
+            before={!!windowStart && <tr aria-hidden="true" style={{height:windowStart*62}}/>}
+            footer={windowEnd<rows.length&&<tr aria-hidden="true" style={{height:(rows.length-windowEnd)*62}}/>}
+            row={(r,index)=>{
+              const i=index+windowStart;
+              return <>
                     <td>
                       {who(r.owner)}{" "}
                       {!r.deleted && <TeamActivity {...{ base, item, s, row: r, fields: visibleFields }} />}
@@ -637,14 +630,9 @@ function SheetEditor({
                         </button>
                       </td>
                     )}
-                  </tr>
-                );
-              })}
-              {windowEnd < rows.length && (
-                <tr aria-hidden="true" style={{ height: (rows.length - windowEnd) * 62 }} />
-              )}
-            </tbody>
-          </table>
+              </>;
+            }}/>
+
         </div>
       )}
       {layout !== "stats" && sheet.total > sheet.limit && (

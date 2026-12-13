@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Building2, ChevronRight, FileText, Folder, FolderOpen, Paperclip, Table2 } from "lucide-react";
+import { Cloud,HardDrive,Building2, ChevronRight, FileText, Folder, FolderOpen, Paperclip, Table2 } from "lucide-react";
 import { Link, useLocation, useSearch } from "wouter";
 import { api, API } from "../lib/api";
 import { Orgs, type OrgInfo } from "../lib/orgs";
@@ -120,8 +120,10 @@ export function LibraryFolder({name,storage,children,initial=false,onExpand}:{
     <button className={"tree-row dir"+(expanded?" open":"")} aria-expanded={expanded}
       onClick={()=>{if(!expanded)onExpand?.();set(!expanded)}}>
       <ChevronRight size={13} className="chev"/>
-      {expanded?<FolderOpen className="folder-ico" size={15}/>:<Folder className="folder-ico" size={15}/>}
-      <span className="name">{name}</span>{storage&&<small>{storage}</small>}
+      <span className="folder-source" title={storage}>{expanded?<FolderOpen className="folder-ico" size={15}/>:<Folder className="folder-ico" size={15}/>}
+        {storage&&(storage==="网络"?<Cloud aria-label={storage}/>:<HardDrive aria-label={storage}/>)}
+      </span>
+      <span className="name">{name}</span>
     </button>
     {expanded&&<div className="library-children">{children}</div>}
   </div>;

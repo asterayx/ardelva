@@ -114,5 +114,54 @@ try{
   }
   const summary=await get(owner,o+"/dashboard");
   assert.ok(summary.kinds.every(x=>["markdown","attachment","table"].includes(x.kind)));
-  console.log("enterprise OK");
+  const acl=p+"/documentAccess/"+doc.id;
+  await post(owner,acl,{inherit:true,version:0,rules:[{subject:"u:staff",role:"reviewer"}]});
+  await get("staff",p,404);
+  assert.equal((await get("staff",p+"/detail/"+doc.id)).documentRole,"reviewer");
+  assert.equal((await get("staff",root+"/shared"))[0].item.id,doc.id);
+  await get("staff",p+"/detail/"+draft.id,404);
+  await post("staff",p+"/save/"+doc.id,{rev:1,text:"denied"},403);
+  await post("staff",p+"/review/"+doc.id,{rev:1,text:"请补充",action:"change"});
+  const descriptor=await get(owner,p+"/descriptor/"+doc.id);
+  assert.ok(descriptor.content.includes("请补充")&&descriptor.content.endsWith("研发"));
+  await post(owner,acl,{inherit:true,version:0,rules:[]},409);
+  await post(owner,acl,{inherit:true,version:1,rules:[{subject:"u:staff",role:"commenter"}]});
+  await post("staff",p+"/comment/"+doc.id,{text:"仅评论"});
+  await post("staff",p+"/review/"+doc.id,{rev:1,text:"无权审阅",action:"agree"},403);
+  await post(owner,acl,{inherit:true,version:2,rules:[]});
+  await get("staff",p+"/detail/"+doc.id,404);
+  const restricted=await post(owner,homePath+"/create",{title:"保密资料",kind:"note",text:"#机密/财务"});
+  const old=await get("staff",homePath+"?page=1");
+  await post(owner,homePath+"/documentAccess/"+restricted.id,{inherit:false,version:0,rules:[]});
+  await get("staff",homePath+"/version/"+restricted.id+"/1",404);
+  const updated=await get("staff",homePath+"?page=1&since="+encodeURIComponent(old.itemCursor));
+  assert.ok(!updated.unchanged&&!JSON.stringify(updated).includes(restricted.id));
+  assert.deepEqual(await post("staff",root+"/search",{query:"保密资料"}),[]);
+  const td=JSON.parse((await get(owner,homePath+"/descriptor/"+table.id)).content);
+  assert.equal(td.id,table.id);assert.equal(td.ardelva.comments.length,1);
+  assert.equal(td.rows,undefined);
+  // A row visible through a relation and its derived value both disappear
+  // when the target is restricted. The old page cursor must also be invalid.
+  const personal=async (name,cols)=>post(owner,"/tables",{name,columns:cols});
+  const clients=await personal("客户",[{name:"公司",type:"text"},{name:"金额",type:"number"}]);
+  await post(owner,"/tables/"+clients.id+"/rows",{rows:[{公司:"受限公司",金额:27183}]});
+  const orders=await personal("订单",[{name:"编号",type:"text"}]);
+  const addColumn=column=>post(owner,"/tables/"+orders.id+"/columns",{column});
+  await addColumn({name:"客户",type:"relation",single:true,target:{table:clients.id}});
+  await addColumn({name:"合计",type:"formula",formula:"SUM({客户.金额})"});
+  await post(owner,"/tables/"+orders.id+"/rows",{rows:[{编号:"A",客户:"受限公司"}]});
+  const {seq}=await get(owner,"/tables");
+  const {tables:[order,client]}=await post(owner,homePath+"/copyTables",{seq,ids:[orders.id,clients.id]});
+  const page=homePath+"/page/"+order;
+  const before=await post("staff",page,{});
+  assert.ok(JSON.stringify(before).includes("27183"));
+  await post(owner,homePath+"/documentAccess/"+client,{inherit:false,version:0,rules:[]});
+  const redacted=await post("staff",page,{cursor:before.cursor});
+  assert.deepEqual(redacted.fields.map(f=>f.name),["编号"]);
+  assert.doesNotMatch(JSON.stringify(redacted),/受限公司|27183/);
+  assert.doesNotMatch((await get("staff",homePath+"/descriptor/"+order)).content,/合计|客户/);
+  assert.ok(JSON.stringify(await post(owner,page,{})).includes("27183"));
+  await post(owner,homePath+"/documentAccess/"+client,{inherit:false,version:1,rules:[{subject:"u:staff",role:"reader"}]});
+  assert.ok(JSON.stringify(await post("staff",page,{cursor:redacted.cursor})).includes("27183"));
+  console.log("enterprise OK, document ACL + descriptors");
 }finally{dev.stop();mock.close()}

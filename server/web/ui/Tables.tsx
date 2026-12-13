@@ -1,3 +1,4 @@
+import {TableGrid} from "./TableGrid";
 // 表格页：/tables 列出全部表格（新建、导入、回收站）；/tables/<id> 是一张表的网格。
 // 网格里点格子直接改（文字、数字、日期就地输入；单选、多选、关联弹出选择框；勾选点一下）；公式列只读。
 // 每张表可以有几个视图（筛选、排序、隐藏的列、列宽），改了自动保存。点行首的展开按钮在弹框里看整行（手机上主要用它）。
@@ -38,18 +39,6 @@ function opsFor(c: Column): FilterOp[] {
     case "multi": case "relation": return ["eq", "ne", "contains", "empty", "not_empty"];
     case "formula": return ["eq", "ne", "gt", "gte", "lt", "lte", "contains", "not_contains", "empty", "not_empty"];
     default: return ["contains", "not_contains", "eq", "ne", "empty", "not_empty"];
-  }
-}
-
-function defaultWidth(c: Column): number {
-  switch (c.type) {
-    case "checkbox": return 76;
-    case "number": return 120;
-    case "date": return c.time ? 160 : 128;
-    case "select": return 140;
-    case "multi": case "relation": return 200;
-    case "formula": return 150;
-    default: return 200;
   }
 }
 
@@ -308,6 +297,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
     if (!meta) return;
     ctx.open(el, [
       { label: t("嵌入到笔记"), icon: FileText, run: () => copyEmbed(view ?? undefined) },
+      { label:t("导出表格定义（不含记录）"),icon:Download,run:()=>void Tables.download(id,"table.json",undefined,meta.name).catch(e=>toast(errorText(e))) },
       { label: t("导出 Excel"), icon: Download, run: () => void Tables.download(id, "xlsx", view?.id, meta.name).catch((e) => toast(errorText(e))) },
       { label: t("导出 CSV"), icon: Download, run: () => void Tables.download(id, "csv", view?.id, meta.name).catch((e) => toast(errorText(e))) },
       { label: t("从 CSV / Excel 追加行"), icon: Upload, run: () => file.current?.click() },
@@ -457,21 +447,7 @@ function Grid({ table, tables, view, columns, rows, selected, setSelected, onSav
 }) {
   const [editing, setEditing] = useState<{ row: string; col: string } | null>(null);
   const [picker, setPicker] = useState<{ row: RowOut; col: Column; anchor: HTMLElement } | null>(null);
-  const [widths, setWidths] = useState<Record<string, number>>({});
-  useEffect(() => setWidths({}), [view.id]);
-  const width = (c: Column) => widths[c.id] ?? view.widths?.[c.id] ?? defaultWidth(c);
   const allSelected = rows.length > 0 && rows.every((r) => selected.has(r.id));
-
-  const startResize = (e: ReactPointerEvent, c: Column) => {
-    e.preventDefault();
-    e.stopPropagation();
-    const x0 = e.clientX, w0 = width(c);
-    let w = w0;
-    const move = (ev: PointerEvent) => { w = Math.max(60, Math.min(800, w0 + ev.clientX - x0)); setWidths((m) => ({ ...m, [c.id]: w })); };
-    const up = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", up); if (w !== w0) onResize(c.id, Math.round(w)); };
-    window.addEventListener("pointermove", move);
-    window.addEventListener("pointerup", up);
-  };
 
   const clickCell = (e: ReactMouseEvent<HTMLTableCellElement>, r: RowOut, c: Column) => {
     if (c.type === "formula") return;
@@ -489,36 +465,13 @@ function Grid({ table, tables, view, columns, rows, selected, setSelected, onSav
 
   return (
     <div className="dt-wrap">
-      <table className="dt" style={{ width: 44 + columns.reduce((s, c) => s + width(c), 0) + 44 }}>
-        <colgroup>
-          <col style={{ width: 44 }} />
-          {columns.map((c) => <col key={c.id} style={{ width: width(c) }} />)}
-          <col style={{ width: 44 }} />
-        </colgroup>
-        <thead>
-          <tr>
-            <th className="dt-idx">
+      <TableGrid {...{view,columns,rows,onColumnMenu,onResize}}
+        selected={selected}
+        indexHeader={<th className="dt-idx">
               <input type="checkbox" aria-label={t("全选")} checked={allSelected} onChange={() => setSelected(allSelected ? new Set() : new Set(rows.map((r) => r.id)))} />
-            </th>
-            {columns.map((c, i) => {
-              const Icon = TYPE_ICON[c.type];
-              const sorted = view.sorts.find((s) => s.column === c.id);
-              return (
-                <th key={c.id} className={i === 0 ? "dt-first" : ""} title={c.description || c.formula || ""}>
-                  <button className="dt-th" onClick={(e) => onColumnMenu(e.currentTarget, c)} onContextMenu={(e) => { e.preventDefault(); onColumnMenu(e.currentTarget, c); }}>
-                    <Icon size={13} className="dt-th-icon" /><span className="dt-th-name">{c.name}</span>
-                    {sorted && (sorted.desc ? <ArrowDown size={12} /> : <ArrowUp size={12} />)}
-                  </button>
-                  <span className="dt-resize" onPointerDown={(e) => startResize(e, c)} />
-                </th>
-              );
-            })}
-            <th className="dt-add"><button className="icon-btn xs" onClick={onAddColumn} title={t("加一列")} aria-label={t("加一列")}><Plus size={14} /></button></th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((r, ri) => (
-            <tr key={r.id} className={selected.has(r.id) ? "sel" : ""}>
+            </th>}
+        endHeader={<th className="dt-add"><button className="icon-btn xs" onClick={onAddColumn} title={t("加一列")} aria-label={t("加一列")}><Plus size={14} /></button></th>}
+        row={(r,ri)=><>
               <td className="dt-idx">
                 <span className="dt-num">{ri + 1}</span>
                 <input type="checkbox" className="dt-check" aria-label={t("选中这一行")} checked={selected.has(r.id)}
@@ -540,15 +493,12 @@ function Grid({ table, tables, view, columns, rows, selected, setSelected, onSav
                   </td>
                 );
               })}
-              <td />
-            </tr>
-          ))}
-          <tr className="dt-new">
+              <td/>
+        </>}
+        footer={<tr className="dt-new">
             <td className="dt-idx"><button className="icon-btn xs" onClick={onAddRow} aria-label={t("新建行")}><Plus size={14} /></button></td>
             <td colSpan={columns.length + 1}><button className="dt-new-btn" onClick={onAddRow}>{t("新建行")}</button></td>
-          </tr>
-        </tbody>
-      </table>
+          </tr>}/>
       {picker && (
         <Popover anchor={picker.anchor} onClose={() => setPicker(null)} width={picker.col.type === "relation" ? 320 : 260}>
           {picker.col.type === "relation"

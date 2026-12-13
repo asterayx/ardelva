@@ -1,3 +1,5 @@
+import {presentation} from "./presentation";
+import {tableDocument} from "../library";
 // 表格服务：用户的结构化数据（客户、订单、开销、库存……），和笔记库（知识库）并行。
 //
 // - 每张表有带类型的列（文本、数字、日期、单选、多选、勾选、关联、公式），一行是一条记录，存在本用户的 SQLite：
@@ -2101,6 +2103,7 @@ export class TablesService {
       if (m === "DELETE") { this.deleteTable(id); return json({ ok: true }); }
     }
     if (seg[2] === "restore" && m === "POST") return json(this.restoreTable(id));
+    if (m==="GET" && seg[2]==="descriptor") return json(tableDocument(this.need(id)));
     if (seg[2] === "history") {
       if (seg.length === 3 && m === "GET") {
         return json(this.history(id, { row: url.searchParams.get("row"), before: Number(url.searchParams.get("before")) || null, limit: Number(url.searchParams.get("limit")) || undefined }));
@@ -2217,7 +2220,7 @@ function cleanViews(views: TableView[], t: TableMeta): TableView[] {
     match: v.match === "any" ? "any" as const : "all" as const,
     sorts: (Array.isArray(v.sorts) ? v.sorts : []).filter((s) => ids.has(s.column)).slice(0, 5).map((s) => ({ column: s.column, desc: !!s.desc })),
     hidden: (Array.isArray(v.hidden) ? v.hidden : []).filter((h) => ids.has(h)),
-    ...(v.widths && typeof v.widths === "object" ? { widths: Object.fromEntries(Object.entries(v.widths).filter(([k, w]) => ids.has(k) && typeof w === "number").map(([k, w]) => [k, Math.max(60, Math.min(800, Math.round(w)))])) } : {}),
+    ...presentation(v,t.columns),
   }));
   return out.length ? out : [defaultView()];
 }

@@ -2755,3 +2755,22 @@ button.dt-chip { cursor: pointer; }
 .org-summary button:hover { background: var(--accent-soft); border-color: var(--accent); }
 .org-summary strong { font: 600 24px/1.3 var(--sans); color: var(--ink); font-variant-numeric: tabular-nums; }
 @media (max-width: 650px) { .org-summary { grid-template-columns: repeat(2,minmax(0,1fr)); } }
+
+/* One editor canvas for network notes and the folder home. */
+.library-note { min-width:0; display:flex; flex-direction:column; gap:8px; }
+.library-note .notes-body,.library-note .notes-page { min-width:0; }
+.library-note .notes-scroll { overflow:visible; }
+.library-note .notes-page { min-height:0; width:100%; padding-block:8px; }
+.library-note .note-editor .cm-content { min-height:3em; }
+.library-note .cm-content[contenteditable=true] { min-height:34vh; }
+.library-note pre,.team-card pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+.library-note .cm-editor[aria-readonly=true] .cm-table-bar {display:none}
+.library-note .team-line {gap:6px;flex-wrap:wrap}
+.library-note .team-line small {margin-inline-start:auto}
+@media (max-width:600px) {
+  .library-note .notes-page {padding-inline:2px}
+  .library-note .cm-editor {font-size:16px}
+}
+.team-table .dt {border-collapse:separate;border-spacing:0}
+.team-table .dt th {padding:0}
+.team-table .dt td {height:62px}

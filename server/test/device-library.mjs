@@ -31,8 +31,8 @@ try{
  }
  await signIn(dev.token);
  await page.goto(dev.base+"/notes");
- await page.locator(".sidebar").getByText("本机",{exact:true}).first().waitFor();
- await page.locator(".sidebar").getByText("网络",{exact:true}).first().waitFor();
+ await page.locator('.sidebar .folder-source[title="本机"] svg[aria-label="本机"]').first().waitFor();
+ await page.locator('.sidebar .folder-source[title="网络"] svg[aria-label="网络"]').first().waitFor();
  await page.setViewportSize({width:390,height:844});
  const roots=page.locator(".notes-home .library-folder > button");
  await roots.first().waitFor();
@@ -56,9 +56,23 @@ try{
   const blob=await (await apiResponse("GET","/notes/raw?id="+file)).text();
   const {tables,seq}=await api("GET","/tables");
   const selected=await api("POST","/tables/_selected",{ids:[tid],seq});
-  return [note.content,blob,tables[0].name,selected.snapshots[0].rows.length];
+  const descriptor=await api("GET","/tables/"+tid+"/descriptor");
+  const stored=await new Promise((resolve,reject)=>{
+    const open=indexedDB.open("ardelva.library."+window.vault.userId);
+    open.onerror=()=>reject(open.error);
+    open.onsuccess=()=>{
+      const db=open.result;
+      const r=db.transaction("vault").objectStore("vault").get(tid+".table.json");
+      r.onerror=()=>reject(r.error);
+      r.onsuccess=()=>{db.close();resolve(JSON.parse(r.result))};
+    };
+  });
+  return [note.content,blob,tables[0].name,selected.snapshots[0].rows.length,descriptor,stored];
  },ids);
- assert.deepEqual(actual,["# private-only","map","预算",1]);
+ assert.deepEqual(actual.slice(0,4),["# private-only","map","预算",1]);
+ assert.deepEqual(actual[4],actual[5]);
+ assert.equal(actual[4].title,"预算");
+ assert.ok(!("rows" in actual[4])&&!JSON.stringify(actual[4]).includes("住宿"));
  assert.deepEqual(leaks,[]);
  await page.evaluate(async([path,id])=>{
   const {api}=await import("/web/lib/api.ts");

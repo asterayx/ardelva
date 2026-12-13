@@ -1,3 +1,4 @@
+import type {Presentation} from "../tables/presentation";
 import type { Column, TableView } from "../tables/types";
 // 空间的 HTTP 数据契约。角色按权限递增，单组织模式的管理权限与内容编辑权限分开。
 export const roles = ["reader", "commenter", "editor", "admin", "owner"] as const;
@@ -36,6 +37,8 @@ export interface Grant {
   role: SpaceRole;
 }
 export interface Item {
+  tags?: string[];
+  documentRole?:SpaceRole|"reviewer";
   format?: SpaceFormat;
   filename?: string;
   home?: boolean;
@@ -100,6 +103,7 @@ export interface SheetCursor {
   seq: number;
 }
 export interface Sheet {
+  presentation?:Presentation;
   cursor: SheetCursor;
   total: number;
   offset: number;
@@ -152,3 +156,8 @@ export interface Activity {
   resolved: number;
   stale?: boolean;
 }
+
+export const documentRoles=["reader","commenter","reviewer","editor"] as const;
+export type DocumentRole=typeof documentRoles[number];
+export type AccessRule={subject:string;role:DocumentRole};
+export type Policy={version:number;inherit:boolean;rules:AccessRule[]};

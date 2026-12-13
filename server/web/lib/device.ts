@@ -1,8 +1,11 @@
+import {tableDocument} from "../../src/library";
+import type {TableMeta} from "../../src/tables/types";
+import {changedPages,joinPages,pageSize} from "./sqlitePages";
 import type { Database, SqlValue } from "sql.js";
 import { deviceRequest, sqlite } from "./deviceService";
 
 const engine=sqlite();
-type Store = {read:(key:string)=>Promise<unknown>; write:(changes:Map<string,unknown>,catalog?:string)=>Promise<void>};
+type Store = {read:(key:string)=>Promise<unknown>; write:(changes:Map<string,unknown>,catalog?:string,definitions?:Record<string,string>)=>Promise<void>};
 function sqlAdapter(db:Database) {
   return {exec(query:string,...values:SqlValue[]){
     const output=db.exec(query,values.length?values:undefined).at(-1);
@@ -23,12 +26,26 @@ async function openStore(name:string):Promise<IDBDatabase> {
   });
 }
 function browserStore(database:IDBDatabase):Store {
-  return {
-    read(key){return new Promise((resolve,reject)=>{
+  let previous:Uint8Array|undefined;
+  const read=(key:string)=>new Promise<unknown>((resolve,reject)=>{
       const r=database.transaction("vault").objectStore("vault").get(key);
       r.onsuccess=()=>resolve(r.result);r.onerror=()=>reject(r.error);
-    })},
-    write(changes){return new Promise<void>((resolve,reject)=>{
+    });
+  return {
+    async read(key){
+      const value=await read(key);
+      if(key!=="sqlite"||typeof value!=="number")return value;
+      const parts=await Promise.all(Array.from({length:Math.ceil(value/pageSize)},(_,i)=>read("sqlite:"+i)));
+      previous=joinPages(parts,value);
+      return previous;
+    },
+    write(changes){
+      const bytes=changes.get("sqlite");
+      if(bytes instanceof Uint8Array){
+        for(const [i,page] of changedPages(previous,bytes))changes.set("sqlite:"+i,page);
+        changes.set("sqlite",bytes.length);
+      }
+      return new Promise<void>((resolve,reject)=>{
       const tx=database.transaction("vault","readwrite");
       tx.oncomplete=()=>resolve();tx.onabort=()=>reject(tx.error??Error("本机存储不可用"));
       const store=tx.objectStore("vault");
@@ -63,7 +80,21 @@ export async function executeLocal(store:Store,path:string,init:RequestInit) {
       writes.set("sqlite",db.export());
       const catalog=path.startsWith("/tables")?await (await deviceRequest(
         new Request("https://device.invalid/tables"),sqlAdapter(db),bucket,()=>{},"UTC")).text():undefined;
-      await store.write(writes,catalog);
+      let definitions:Record<string,string>|undefined;
+      if(catalog){
+        const {tables}=JSON.parse(catalog) as {tables:TableMeta[]};
+        const before=(await store.read("definitions") as string[]|undefined)??[];
+        const keys=tables.map(t=>t.id+".table.json");
+        const keep=new Set(keys);
+        for(const key of before)if(!keep.has(key))writes.set(key,null);
+        definitions=Object.fromEntries(tables.map(t=>[t.id,JSON.stringify(tableDocument(t))]));
+        for(const [id,description] of Object.entries(definitions)){
+          const key=id+".table.json";
+          if(await store.read(key)!==description)writes.set(key,description);
+        }
+        writes.set("definitions",keys);
+      }
+      await store.write(writes,catalog,definitions);
       for(const [kind,id] of changes) window.dispatchEvent(new CustomEvent("device-library",{detail:{kind,id}}));
     }
     return response;

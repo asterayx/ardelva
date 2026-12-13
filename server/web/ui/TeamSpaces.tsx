@@ -1,3 +1,4 @@
+import {DocumentAccess} from "./DocumentAccess";
 import { Link, useLocation, useSearch } from "wouter";
 import { useStore } from "../lib/store";
 import { CompanyTree, KnowledgeAsk } from "./Enterprise";
@@ -41,7 +42,7 @@ import {
 } from "../../src/org/spaceTypes";
 import { CopyTables, crmFields } from "./TeamColumns";
 import { TeamSheet } from "./TeamSheet";
-import { Document } from "./LinkSharing";
+import {NetworkNote,pendingDraft} from "./NetworkNote";
 
 const names = () => ({
   note: t("笔记"),
@@ -53,7 +54,7 @@ const names = () => ({
   meeting: t("会议纪要"),
 });
 const formatNames = () => ({markdown:"Markdown",table:t("表格"),attachment:t("附件")});
-function Homepage({base,item,open,editor}:{base:string;item:Item;open:()=>void;editor:boolean}) {
+function Homepage({base,item,open,editor,s,go}:{s:SpaceData;go:(id:string)=>void;base:string;item:Item;open:()=>void;editor:boolean}) {
   const {data,status}=useData<{text:string}>(signal=>api("GET",base+"/version/"+item.id+"/"+item.rev,undefined,{signal}),item.rev);
   return <section className="team-card team-doc ent-home">
     <div className="team-line">
@@ -62,7 +63,7 @@ function Homepage({base,item,open,editor}:{base:string;item:Item;open:()=>void;e
       <button className="btn sm" onClick={open}>{editor?"编辑与评论":"查看评论"}</button>
     </div>
     {status}
-    {data && (data.text ? <Document content={{title:"",blocks:[{role:"note",text:data.text}]}}/> :
+    {data && (data.text ? <NetworkNote preview item={{...item,text:data.text}} {...{s,go,base}}/> :
       <p className="hint">{editor?"在首页写下空间用途、协作约定和阅读建议。":"空间首页尚未填写。"}</p>)}
   </section>;
 }
@@ -242,6 +243,7 @@ export function TeamSpaces({ menu, native = false }: { menu: ReactNode; native?:
 function Library({ org, base, native,enterprise }: {enterprise:boolean; org: string; base: string; native: boolean }) {
   const { data, status, refresh } = useData<SpaceHome>((signal) => api("GET", base, undefined, { signal }));
   const route = useSpaceRoute(native);
+  const shared=useData<{space:string;item:Item}[]>(signal=>enterprise?api("GET",base+"/shared",undefined,{signal}):Promise.resolve([]),data?.spaces.length);
   const [localSpace, setSpace] = useState(route.space);
   const space = native ? localSpace : route.space;
   const open = (id: string, item = "") => {
@@ -267,11 +269,24 @@ function Library({ org, base, native,enterprise }: {enterprise:boolean; org: str
       if (!document.hidden) {
         clear();
         refresh();
+        shared.refresh();
       }
     };
     document.addEventListener("visibilitychange", reset);
     return () => document.removeEventListener("visibilitychange", reset);
   }, []);
+  const direct=native?initial:route.item;
+  if(enterprise && space && direct && data && !data.spaces.some(r=>r.id===space)){
+    // A direct grant gives no access to the directory, siblings or member list.
+    const scoped:SpaceData={id:space,name:"",actor:data.actor,role:"reader",owner:"",archived:0,version:0,items:[],groups:[],members:[],people:[],pending:[],notices:[],grants:[]};
+    const path=base+"/"+space;
+    const exit=()=>{open("");refresh();shared.refresh()};
+    return <>
+      <button className="btn sm" onClick={exit}>{t("与我共享")}</button>
+      <Detail key={direct} base={path} s={scoped} entry={direct} native={native} counter={0} onFiles={()=>{}}
+        go={()=>{}} exit={exit} send={async(op,b)=>{await api("POST",path+"/"+op,b)}}/>
+    </>;
+  }
   if (space)
     return (
       <Room
@@ -293,6 +308,9 @@ function Library({ org, base, native,enterprise }: {enterprise:boolean; org: str
       {status}
       {failure}
       {enterprise && data && <details className="team-card"><summary>浏览空间与文件夹</summary><CompanyTree org={org} rooms={data.spaces} open={open}/></details>}
+      {enterprise&&!!shared.data?.length&&<details className="team-card"><summary>{t("与我共享")} · {shared.data.length}</summary>
+        {shared.data.map(({space,item})=><button key={item.id} className="team-row" onClick={()=>open(space,item.id)}>{item.title}</button>)}
+      </details>}
       <TeamDirectory {...{ base, refresh }} />
       {!!data?.spaces.length && (
         <form
@@ -377,9 +395,9 @@ function Library({ org, base, native,enterprise }: {enterprise:boolean; org: str
         }}
       >
         <h3>{t("新建空间")}</h3>
-        <select className="select" aria-label="空间类型" value={category} onChange={e=>setCategory(e.target.value)}>
+        {!enterprise&&<select className="select" aria-label="空间类型" value={category} onChange={e=>setCategory(e.target.value)}>
           <option value="department">部门空间</option><option value="project">项目空间</option><option value="topic">专题空间</option>
-        </select>
+        </select>}
         <div className="team-line">
           <input
             className="input"
@@ -536,11 +554,14 @@ function Room({
   ].sort();
   const [shown, showMore] = useState(50);
   useEffect(() => showMore(50), [tab, kind, folder, found]);
+  const [tag,pickTag]=useState("");
+  const tags=[...new Set(s?.items.filter(i=>!i.deleted).flatMap(i=>i.tags??[]))].sort();
   const home=s?.items.find(i=>i.home&&!i.deleted);
   const list = (s?.items ?? []).filter((i) =>
     tab === "trash"
       ? !!i.deleted
       : !i.deleted &&
+        (!tag||!tags.includes(tag)||i.tags?.some(value=>value===tag||value.startsWith(tag+"/"))) &&
         (!kind || kind === formatOf(i.kind)) &&
         (!i.home || !!found || !!kind) &&
         (!folder || !folders.includes(folder) || dir(i) === folder) &&
@@ -571,7 +592,7 @@ function Room({
       {failure}
       {s &&
         (entry ? (
-          <Detail key={entry} {...{ base, s, entry, native, counter, send, exit, go }} />
+          <Detail onFiles={refresh} key={entry} {...{ base, s, entry, native, counter, send, exit, go }} />
         ) : (
           <>
             <div className="team-line">
@@ -586,8 +607,12 @@ function Room({
                 </button>
               )}
             </div>
-            {home && tab==="items" && !found && !kind && !folder &&
-              <Homepage base={base} key={home.id} item={home} editor={editor} open={()=>go(home.id)}/>}
+            {tags.length>0&&tab==="items"&&<div className="team-tabs">
+              <button aria-pressed={!tag} onClick={()=>pickTag("")}>{t("全部标签")}</button>
+              {tags.map(value=><button key={value} aria-pressed={tag===value} onClick={()=>pickTag(value)}>#{value}</button>)}
+            </div>}
+            {home && tab==="items" && !found && !kind && !folder && !tag &&
+              <Homepage s={s} go={go} base={base} key={home.id} item={home} editor={editor} open={()=>go(home.id)}/>}
             {rooms && tab==="items" && <>
               <KnowledgeAsk base={base.slice(0,base.lastIndexOf("/"))} room={s} rooms={rooms}
                 open={(sid,item)=>sid===s.id?go(item??""):navigate(sid,item)}/>
@@ -966,6 +991,7 @@ function NewItem({
   const [kind, setKind] = useState<ItemKind>(meeting ? "task" : "note");
   const [title, setTitle] = useState("");
   const [path, move] = useState(folder);
+  const [textKey,resetText]=useState(0);
   const [text, setText] = useState(meeting ? t("会议纪要") + " · " + meeting.title : "");
   const [crm, template] = useState(false);
   const [columns, setColumns] = useState(t("名称,负责人,状态"));
@@ -995,7 +1021,7 @@ function NewItem({
           <CopyNote
             onSelect={(name, body) => {
               setTitle(name);
-              setText(body);
+              resetText(n=>n+1);setText(body);
             }}
           />
         )}
@@ -1044,13 +1070,8 @@ function NewItem({
           </>
         ) : (
           kind !== "file" && (
-            <textarea
-              rows={6}
-              className="textarea"
-              placeholder={t("正文")}
-              value={text}
-              onChange={(e) => setText(e.target.value)}
-            />
+            <NetworkNote key={kind+":"+textKey} item={{id:"new",text,kind,rev:0,title:title||"新文档",author:s.actor,modified:0,deleted:0}}
+              go={()=>{}} {...{s,base}} change={setText} editing/>
           )
         )}
         {kind === "task" && <TaskFields {...{ s, assignee, assign, due, date }} />}
@@ -1124,6 +1145,7 @@ function Detail({
   base,
   s,
   entry,
+  onFiles,
   native,
   counter,
   send,
@@ -1134,6 +1156,7 @@ function Detail({
   base: string;
   s: SpaceData;
   entry: string;
+  onFiles:()=>void;
   native: boolean;
   counter: number;
   send: Send;
@@ -1141,54 +1164,42 @@ function Detail({
 }) {
   const {
     data: item,
-    update,
     status,
     refresh,
   } = useData<Entry>((signal) => api("GET", base + "/detail/" + entry, undefined, { signal }));
   const [task, createTask] = useState(false);
   const [title, rename] = useState<string>();
-  const draftKey = "space-draft:" + s.actor + ":" + base + "/" + entry;
-  const [edit, setEdit] = useState<{ text: string; rev: number }>();
-  const ready = useRef(false);
-  const [conflict, compare] = useState<{ text: string; rev: number }>();
-  const [message, notice] = useState("");
+  const [edit,setEdit]=useState(false);
+  const [initial,restore]=useState<string>();
+  const ready=useRef(false);
   const { run, busy, failure } = useAction();
   const { ask, node } = useConfirm();
   useEffect(() => {
     if (counter) refresh();
   }, [counter]);
-  const rank = roles.indexOf(s.role),
+  // Direct grants have no parent room cursor. Recheck after tab switches
+  // and while a shared document is open, including read-only previews.
+  useEffect(()=>{
+    const check=()=>{ if(!document.hidden) refresh(); };
+    document.addEventListener("visibilitychange",check);
+    const poll=!s.name ? window.setInterval(check,15000) : undefined;
+    return ()=>{document.removeEventListener("visibilitychange",check);window.clearInterval(poll)};
+  },[s.name,entry]);
+  const [access,manage]=useState(false);
+  const [draftTags,changeTags]=useState<string>();
+  const effective=item?.documentRole??s.role;
+  const rank = effective==="reviewer"?1.5:roles.indexOf(effective),
     editor = rank >= 2,
     admin = rank >= 3;
-  useEffect(() => {
-    if (!item || !editor || ready.current || !["note", "meeting"].includes(item.kind)) return;
-    ready.current = true;
-    try {
-      const stored = sessionStorage.getItem(draftKey);
-      if (!stored) return;
-      const draft = JSON.parse(stored);
-      if (typeof draft.text === "string" && Number.isInteger(draft.rev) && draft.text !== item.text) {
-        setEdit(draft);
-        notice(t("已恢复本次会话的草稿"));
-      }
-    } catch {
-      /* 部分内嵌浏览器不提供存储 */
-    }
-  }, [item, editor]);
-  useEffect(() => {
-    if (!editor) {
-      setEdit(undefined);
-      compare(undefined);
-    }
-    if (!ready.current) return;
-    try {
-      if (editor && edit) sessionStorage.setItem(draftKey, JSON.stringify(edit));
-      else sessionStorage.removeItem(draftKey);
-    } catch {
-      /* 仍可在当前页面编辑 */
-    }
-  }, [edit, editor]);
+  useEffect(()=>{
+    if(!editor){setEdit(false);restore(undefined);return;}
+    if(!item||ready.current)return;
+    ready.current=true;
+    if(pendingDraft(s,base,item))setEdit(true);
+  },[editor,item]);
   if (!item) return status;
+  const folderRole=s.role;
+  s={...s,role:effective==="reviewer"?"commenter":effective};
   const submit: Send = async (op, b = {}) => {
     await send(op + "/" + entry, b);
     refresh();
@@ -1200,25 +1211,12 @@ function Detail({
       if (native) post("spaceFile", { bytes, name: filename });
       else saveBlob(new Blob([Uint8Array.from(atob(bytes), (c) => c.charCodeAt(0))]), filename);
     });
-  const save = () =>
-    run(async () => {
-      try {
-        if (!edit) return;
-        await submit("save", edit);
-        // Until the server returns the merged text, the previous revision is not
-        // a valid target for a new review or another edit.
-        update(undefined);
-        notice(t("已保存"));
-        setEdit(undefined);
-        compare(undefined);
-      } catch (e) {
-        if (e instanceof APIError && e.conflict?.rev) compare({ text: e.conflict.current, rev: e.conflict.rev });
-        else if (e instanceof APIError && e.status === 409) {
-          const latest = await api<Entry>("GET", base + "/item/" + entry);
-          compare({ text: latest.text, rev: latest.rev });
-        } else throw e;
-      }
-    });
+  const upload=async(file:File)=>{
+    const name=file.name.replace(/[\/\[\]#|]/g,"_");
+    await api<{id:string}>("POST",base+"/create",{kind:"file",title:name,bytes:await encode(file),text:""});
+    onFiles();
+    return name;
+  };
   return (
     <>
       {status}
@@ -1230,7 +1228,25 @@ function Detail({
           {names()[item.kind]} · {person(s.people, item.author)} · v{item.rev}
         </small>
       </div>
-      {editor && !edit && !item.home && (
+      {!edit&&item.documentRole&&<details className="team-card">
+        <summary>{t("属性")} · {effective==="reviewer"?t("审阅"):permissions()[effective]} {(item.tags??[]).map(x=>" #"+x)}</summary>
+        <div className="team-line">
+          {(admin||s.manager)&&!item.home&&<button className="btn sm" onClick={()=>manage(true)}>{t("文档访问权限")}</button>}
+          {item.kind!=="file"&&<button className="btn sm" disabled={busy} onClick={()=>run(async()=>{
+            const r=await api<{name:string;content:string}>("GET",base+"/descriptor/"+entry);
+            const name=r.name.split("/").at(-1)!;
+            const file=new File([r.content],name,{type:item.kind==="table"?"application/json":"text/markdown"});
+            if(native)post("spaceFile",{name,bytes:await encode(file)});else saveBlob(file,name);
+          })}>{item.kind==="table"?t("导出表格定义（不含记录）"):t("导出含协作记录的 Markdown")}</button>}
+        </div>
+        {editor&&roles.indexOf(folderRole)>=2&&item.kind==="table"&&<div className="team-line">
+          <input className="input" aria-label={t("标签")} value={draftTags??item.tags?.join(", ")??""} onChange={e=>changeTags(e.target.value)}/>
+          <button className="btn sm" disabled={draftTags===undefined||busy} onClick={()=>run(async()=>{await submit("tags",{rev:item.rev,tags:draftTags?.split(/[,，]/).map(x=>x.trim()).filter(Boolean)});changeTags(undefined)})}>{t("保存标签")}</button>
+        </div>}
+        {item.home&&(admin||s.manager)&&<Access s={s} admin={admin} send={async(op,b)=>{await send(op,b);refresh()}} back={exit}/>}
+      </details>}
+      {access&&<DocumentAccess s={s} path={base+"/documentAccess/"+entry} close={()=>manage(false)} done={()=>{refresh();onFiles()}}/>}
+      {editor && roles.indexOf(folderRole)>=2 && !edit && !item.home && (
         <div className="team-line">
           {title === undefined ? (
             <button className="btn sm" onClick={() => rename(item.title)}>
@@ -1286,73 +1302,18 @@ function Detail({
         </button>
       ) : item.kind === "table" ? (
         <TeamSheet {...{ base, s, item, editor, admin, submit, counter, native }} />
-      ) : edit && editor ? (
-        <div className="team-card">
-          {message && <small>{message}</small>}
-          {conflict && (
-            <>
-              <strong>{t("检测到冲突，请对照最新内容修改下方草稿。")}</strong>
-              <pre>{conflict.text}</pre>
-              <button
-                className="btn"
-                onClick={() => {
-                  setEdit({ ...edit, rev: conflict.rev });
-                  compare(undefined);
-                }}
-              >
-                {t("已核对，以此版本为基准")}
-              </button>
-            </>
-          )}
-          <textarea
-            className="textarea"
-            rows={13}
-            aria-label={t("正文")}
-            value={edit.text}
-            onChange={(e) => setEdit({ ...edit, text: e.target.value })}
-          />
-          <div className="team-line">
-            <button
-              className="btn"
-              onClick={() => {
-                if (edit.text !== item.text && !window.confirm(t("放弃未保存的修改？"))) return;
-                setEdit(undefined);
-                compare(undefined);
-                refresh();
-              }}
-            >
-              {t("取消")}
-            </button>
-            <button className="btn primary" disabled={busy || !!conflict} onClick={save}>
-              {t("保存")}
-            </button>
-          </div>
-        </div>
       ) : (
         <>
-          {item.text && (
-            <div className="team-card team-doc">
-              <Document content={{ title: "", blocks: [{ role: "note", text: item.text }] }} />
-            </div>
-          )}
+          <NetworkNote key={edit&&editor?"edit":"read"} {...{s,base,item,go,refresh,initial}} upload={roles.indexOf(folderRole)>=2?upload:undefined}
+            editing={edit&&editor} setEditing={editor?value=>{restore(undefined);setEdit(value)}:undefined}/>
+          {!edit&&<>
           <div className="team-line">
-            {editor && (
-              <button
-                className="btn"
-                onClick={() => {
-                  setEdit({ text: item.text, rev: item.rev });
-                  notice("");
-                }}
-              >
-                {t("编辑")}
-              </button>
-            )}
             <button className="btn" disabled={busy||!item.text} onClick={()=>run(async()=>{
               const name=documentName(item.title,item.kind).split("/").at(-1)||"document.md";
               const md=new File([item.text],name,{type:"text/markdown;charset=utf-8"});
               if(native)post("spaceFile",{name,bytes:await encode(md)});
               else saveBlob(md,name);
-            })}>下载 Markdown</button>
+            })}>{t("下载 Markdown")}</button>
             {item.kind === "memory" && (
               <>
                 <span className="team-tag">{item.approved ? t("已批准") : t("待审核")}</span>
@@ -1363,7 +1324,7 @@ function Detail({
                 )}
               </>
             )}
-            {message && <span role="status">{message}</span>}
+
           </div>
           {item.kind === "task" && <Task key={item.rev} {...{ item, s, editor, submit }} />}
           {item.history.length > 1 && (
@@ -1378,7 +1339,7 @@ function Detail({
                       onClick={() =>
                         run(async () => {
                           const r = await api<{ text: string }>("GET", base + "/version/" + entry + "/" + v.rev);
-                          setEdit({ rev: item.rev, text: r.text });
+                          restore(r.text);setEdit(true);
                         })
                       }
                     >
@@ -1389,11 +1350,12 @@ function Detail({
               ))}
             </details>
           )}
+          </>}
         </>
       )}
       {failure}
       {!edit && <Discussion {...{ s, item, submit }} canPost={rank >= 1} editor={editor} />}
-      {editor && !item.home && (admin || s.actor === item.author) && !edit && (
+      {editor && roles.indexOf(folderRole)>=2 && !item.home && (admin || s.actor === item.author) && !edit && (
         <button
           className="btn danger"
           onClick={() =>

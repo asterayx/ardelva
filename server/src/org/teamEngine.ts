@@ -1,3 +1,5 @@
+import {folderRank,grant} from "./documentAccess";
+import {presentation,type Presentation} from "../tables/presentation";
 // A request-local data source. Never let a personal note or a table from another room
 // enter the engine, including during formula resolution, search, export and aggregation.
 import { Engine, normalizeValue, TableError, findColumn } from "../tables/engine";
@@ -10,6 +12,7 @@ export type Config = {
   fields: Field[];
   ownOnly: boolean;
   sharedView: string;
+  presentation?:Presentation;
   remind?: string;
   views?: TableView[];
 };
@@ -91,8 +94,27 @@ export class TeamEngine {
       now: this.today,
     });
   }
+  private folderRole?: number;
+  private denied = new Set<string>();
   private load(id: string): Model | null {
     if (this.models.has(id)) return this.models.get(id)!;
+    if (this.denied.has(id)) return null;
+    if (id !== this.root) {
+      // An editor grant on the root never implies access to its dependencies.
+      // A folder admin must not bypass an explicit restriction on a second table.
+      const room = this.db.exec<{id:string;owner:string;inherit:number}>(
+        `SELECT s.id,s.owner,coalesce(a.inherit,1) AS inherit FROM space_items i
+         JOIN spaces s ON s.id=i.space LEFT JOIN document_access a ON a.item=i.id
+         WHERE i.id=? AND i.space=(SELECT space FROM space_items WHERE id=?)`, id, this.root
+      ).toArray()[0];
+      if (!room) return null;
+      this.folderRole ??= folderRank(this.db,room,this.actor);
+      const inherited = room.inherit || room.owner===this.actor ? this.folderRole : -1;
+      if (inherited < 0 && (this.admin || grant(this.db,id,this.actor)<0)) {
+        this.denied.add(id);
+        return null;
+      }
+    }
     const row = this.db
       .exec<Definition>(
         `SELECT i.id,i.title,i.rev,t.config,t.generation,
@@ -194,7 +216,7 @@ export class TeamEngine {
     const ids = new Set(columns.map((f) => f.id));
     const views = m.views
       .filter((v) => [...v.filters, ...v.sorts].every((f) => ids.has(f.column)))
-      .map((v) => ({ ...v, hidden: v.hidden.filter((k) => ids.has(k)), widths: undefined }));
+      .map((v) => ({ ...v, groupBy:undefined, widths:undefined,...presentation(v,columns),hidden: v.hidden.filter((k) => ids.has(k)) }));
     const result = { ...m, columns, views };
     this.safe.set(id, result);
     return result;

@@ -530,12 +530,13 @@ export class Org extends DurableObject<Env> {
           const rooms=allowed();
           const validate=(docs:Passage[])=>{
             const now=allowed();
-            for(const d of docs) if(!now.includes(d.space) || !this.sql.exec(
+            const denied=this.spaces.hidden(actor,isAdmin(this.member(actor)!.role));
+            for(const d of docs) if(denied.includes(d.id)||!now.includes(d.space) || !this.sql.exec(
               "SELECT 1 FROM space_items WHERE id=? AND space=? AND rev=? AND deleted=0 AND (kind!='memory' OR json_extract(extra,'$.approved')=1)",
               d.id,d.space,d.rev).toArray().length)throw new SpaceError("知识或权限已更改，请重新提问",409);
           };
           if(seg[2]==="verify"){validate(b.sources??[]);return json({ok:true})}
-          const {docs,partial}=this.ctx.storage.transactionSync(()=>candidates(this.sql,rooms,b.text));
+          const {docs,partial}=this.ctx.storage.transactionSync(()=>candidates(this.sql,rooms,b.text,this.spaces.hidden(actor,admin)));
           const result=await rankPassages(this.sql,docs,b.text,this.asUserConfig(this.config()),k=>this.readSecret(k),()=>validate(docs));
           this.audit(actor,"space.knowledge",seg[1],result.sources.map(d=>d.id).join(","));
           return spaceJSON({question:b.text,...result,partial});

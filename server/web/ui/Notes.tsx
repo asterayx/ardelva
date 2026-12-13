@@ -6,7 +6,7 @@ import { keys, lang, t } from "../lib/i18n";
 import { EditorView } from "@codemirror/view";
 import { OPEN_EVENT as PROPS_OPEN_EVENT } from "./notes/Properties";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { FormatBar } from "./notes/FormatBar";
+
 import { useLocation } from "wouter";
 import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, FileUp, FolderPlus, History, FolderTree,
@@ -21,7 +21,8 @@ import { auth, saveBlob } from "../lib/api";
 import { CompanyNav, LibraryFolder } from "./Enterprise";
 import { PdfExportsAPI, floatTip, usePdfExports, type PdfExport } from "../lib/pdfExports";
 import { Modal, TopBar, errorText, formatSize, formatTime, toast, useConfirm } from "./common";
-import { NoteEditor, type EditorHandle, type SaveState } from "./notes/NoteEditor";
+import { NoteSurface } from "./notes/NoteSurface";
+import { type EditorHandle, type SaveState } from "./notes/NoteEditor";
 import { bodyRange, readingSelect } from "./notes/readingSelect";
 import { undo } from "@codemirror/commands";
 import { anchorLabel, captureAnchor, placeText, resolveAnchor, unwrapAnswer, type NoteAnchor } from "../lib/noteAnchor";
@@ -582,30 +583,27 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             <button className="btn sm" onClick={() => void editor.current?.saveNow()}>{t("重试")}</button></div>}
           {note && note.kind === "md" ? (
             <>
-              {/* 听写只在不是会议的笔记上有（会议笔记用上面的录音条，录音转写进转写稿） */}
-              {!reading && <FormatBar key={`format-${note.id}`} get={() => editor.current} onAI={() => openAgent()} onAttach={() => pickFile((f) => editor.current?.upload([f]))}
-                onError={setError} dictate={!isMeetingPage && !meetingOfNote(meetings, note.id)} />}
-              <ConflictBar note={note} editor={() => editor.current} />
-              <MeetingBar key={`meeting-${note.id}`} note={note} editor={() => editor.current} onError={setError} meetingPage={isMeetingPage} />
-              <div className="notes-body">
-              <div className="notes-scroll">
-                <div className="notes-page">
-                  <NoteEditor key={note.id} note={note} onOpen={openLink} onUpload={upload} readOnly={reading} selectionToolbar onTemplate={() => setPicker(true)}
+              <NoteSurface
+                toolbar={{get:()=>editor.current,onAI:()=>openAgent(),onAttach:()=>pickFile(f=>editor.current?.upload([f])),
+                  onError:setError,dictate:!isMeetingPage && !meetingOfNote(meetings,note.id)}}
+                before={<>
+                  <ConflictBar note={note} editor={() => editor.current} />
+                  <MeetingBar key={`meeting-${note.id}`} note={note} editor={() => editor.current} onError={setError} meetingPage={isMeetingPage} />
+                </>}
+                outline={showOutline && !agentOpen && <aside className="notes-outline"><Outline items={outline.items} active={outline.active} onJump={(p) => editor.current?.jumpTo(p)} /></aside>}
+                note={note} onOpen={openLink} onUpload={upload} readOnly={reading} selectionToolbar onTemplate={() => setPicker(true)}
                     onTag={(t) => { setQuery(""); setTag(t); navigate("/notes"); }}
                     onAI={(_view, instruction) => openAgent(instruction)}
                     jump={jump?.id === note.id ? jump : undefined}
                     onOutline={(items, active) => setOutline({ items, active })}
-                    onState={(s, msg) => setSaveState({ s, msg })} handle={(h) => { editor.current = h; }} />
+                    onState={(s, msg) => setSaveState({ s, msg })} handle={(h) => { editor.current = h; }}>
                   <div className="note-foot">
                     <ChildPages note={note} list={children} onOpen={(p) => { const n = notes.find((x) => x.id === p.id); if (n) open(n); }}
                       onNew={() => setNewPage({ name: "", dir: parentDir(note.path), parent: note })} />
                     <Backlinks note={note} onOpen={open} />
                     {note.kind === "md" && <NoteTableLinks noteId={note.id} />}
                   </div>
-                </div>
-              </div>
-              {showOutline && !agentOpen && <aside className="notes-outline"><Outline items={outline.items} active={outline.active} onJump={(p) => editor.current?.jumpTo(p)} /></aside>}
-              </div>
+              </NoteSurface>
               {outlinePop && (
                 <Modal title={t("大纲")} onClose={() => setOutlinePop(false)}>
                   <Outline compact items={outline.items} active={outline.active} onJump={(p) => { setOutlinePop(false); editor.current?.jumpTo(p); }} />

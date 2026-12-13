@@ -2,13 +2,16 @@ import Foundation
 import CryptoKit
 
 /// Local tables are shared by the embedded editor, reader, and table views.
-/// A single atomic file stores both SQLite and the Swift sidebar's catalogue.
+/// The atomic manifest commits a consistent set of immutable pages and table
+/// definitions. Interrupted writes leave the previous revision readable.
 @MainActor
 enum DeviceLibrary {
     private struct Identity: Decodable { let userId: String; let personalStorage: String? }
     private struct State: Codable {
         var revision = UUID().uuidString
         var sqlite = ""
+        var pages: [String]?
+        var definitions: [String: String]?
         var catalog = #"{"tables":[]}"#
     }
     private static var cached: (key: String, scope: String?, expires: Date)?
@@ -54,6 +57,47 @@ enum DeviceLibrary {
         return try JSONDecoder().decode(State.self, from: Data(contentsOf: url))
     }
 
+    private static func objects(_ account: String) throws -> URL {
+        let root = try location(account).appendingPathExtension("objects")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        return root
+    }
+
+    private static func persist(_ data: Data, suffix: String, in root: URL) throws -> String {
+        let key = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined() + suffix
+        let url = root.appendingPathComponent(key)
+        if !FileManager.default.fileExists(atPath: url.path) {
+            try data.write(to: url, options: .atomic)
+        }
+        return key
+    }
+
+    private static func commit(_ data: Data, catalog: String, definitions: String,
+                               state: inout State, account: String) throws {
+        let root = try objects(account)
+        let old = Set((state.pages ?? []) + Array((state.definitions ?? [:]).values))
+        var pages: [String] = []
+        for start in stride(from: 0, to: data.count, by: 16384) {
+            let bytes = data.subdata(in: start..<min(data.count, start + 16384))
+            pages.append(try persist(bytes, suffix: ".page", in: root))
+        }
+        let tables = try JSONDecoder().decode([String: String].self, from: Data(definitions.utf8))
+        var documents: [String: String] = [:]
+        for (id, text) in tables {
+            documents[id] = try persist(Data(text.utf8), suffix: ".table.json", in: root)
+        }
+        state.pages = pages
+        state.definitions = documents
+        state.revision = UUID().uuidString
+        state.sqlite = ""
+        state.catalog = catalog
+        try JSONEncoder().encode(state).write(to: location(account), options: .atomic)
+        let current = Set(pages + Array(documents.values))
+        for key in old.subtracting(current) where key.range(of: #"^[a-f0-9]{64}\.(page|table\.json)$"#, options: .regularExpression) != nil {
+            try? FileManager.default.removeItem(at: root.appendingPathComponent(key))
+        }
+    }
+
     static func catalog(_ account: String) throws -> String { try read(account).catalog }
 
     static func bridge(_ input: [String: Any]) async throws -> String {
@@ -67,12 +111,27 @@ enum DeviceLibrary {
                   let catalog = input["catalog"] as? String else {
                 throw CloudError.http(409, String(localized: "表格已更新，请刷新后重试"))
             }
-            state.revision = UUID().uuidString
-            state.sqlite = bytes
-            state.catalog = catalog
-            try JSONEncoder().encode(state).write(to: location(account), options: .atomic)
+            try commit(data, catalog: catalog, definitions: input["definitions"] as? String ?? "{}",
+                       state: &state, account: account)
             NotificationCenter.default.post(name: .tablesChanged, object: nil)
             return "{}"
+        }
+        if let pages = state.pages {
+            let root = try objects(account)
+            var data = Data()
+            for key in pages {
+                guard key.range(of: #"^[a-f0-9]{64}\.page$"#, options: .regularExpression) != nil else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                let bytes = try Data(contentsOf: root.appendingPathComponent(key))
+                guard SHA256.hash(data: bytes).map({ String(format: "%02x", $0) }).joined() + ".page" == key else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                data.append(bytes)
+            }
+            state.sqlite = data.base64EncodedString()
+            state.pages = nil
+            state.definitions = nil
         }
         return String(decoding: try JSONEncoder().encode(state), as: UTF8.self)
     }

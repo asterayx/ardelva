@@ -42,3 +42,5 @@
 .ent-home .team-line small{opacity:.66;margin-right:auto}
 .ent-home .link-document{max-height:min(42vh,420px);overflow:auto;overscroll-behavior:contain}
 .ent-home .link-document .md>:first-child{margin-top:0}
+.folder-source { position:relative; display:inline-flex; margin-right:3px; }
+.folder-source svg+svg { width:11px;height:11px;position:absolute;bottom:-3px;right:-4px;stroke-width:2; background:var(--panel);border-radius:4px;color:var(--muted); }

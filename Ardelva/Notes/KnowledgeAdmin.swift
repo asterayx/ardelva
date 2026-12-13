@@ -250,10 +250,19 @@ struct LibraryFolderLabel: View {
             Image(systemName: "chevron.right").font(.caption2)
                 .rotationEffect(.degrees(expanded ? 90 : 0)).foregroundStyle(.secondary)
             Image(systemName: expanded ? "folder.fill" : "folder").foregroundStyle(.secondary)
+                .overlay(alignment: .bottomTrailing) {
+                    if !source.isEmpty {
+                        Image(systemName: source == "网络" ? "cloud.fill" : "internaldrive.fill")
+                            .font(.system(size: 9, weight: .medium))
+                            .padding(1).background(.background, in: Capsule())
+                            .offset(x: 4, y: 3)
+                    }
+                }
             Text(name).lineLimit(1)
             Spacer(minLength: 4)
-            Text(source).font(.caption2).foregroundStyle(.secondary)
         }.contentShape(Rectangle())
+            .accessibilityElement(children: .combine)
+            .accessibilityValue(Text(source))
     }
 }
 

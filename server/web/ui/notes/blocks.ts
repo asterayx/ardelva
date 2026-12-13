@@ -233,11 +233,24 @@ class EmbedWidget extends WidgetType {
 
     let lastRev = -1;
     const load = () => {
-      embedContent(this.link, this.host, 0).then((r) => {
+      const library=this.o.library;
+      const scoped=async()=>{
+        if(!library)return embedContent(this.link,this.host,0);
+        const [target,sub]=this.link.split("#");
+        const notes=library.list().filter(n=>n.kind==="md");
+        const path=resolveLink(target,notes.map(n=>n.path),this.host?.path);
+        const hit=notes.find(n=>n.path===path);
+        if(!hit)return null;
+        const {note,content}=await library.read(hit.id);
+        const text=extractSubpath(content??"",sub);
+        return text===null?null:{note,text};
+      };
+      scoped().then((r) => {
         if (!wrap.isConnected && lastRev !== -1) return;
         if (!r) { body.textContent = tl("找不到「{name}」", { name: this.link }); body.classList.add("missing"); return; }
         lastRev = r.note.rev;
         body.textContent = "";
+        if(library){body.textContent=r.text;return;}
         this.root ??= createRoot(body);
         this.root.render(createElement(Markdown, { text: r.text, className: "embed-md" }));
         setTimeout(() => view.requestMeasure(), 50);
@@ -245,7 +258,7 @@ class EmbedWidget extends WidgetType {
     };
     load();
     // 被嵌入的笔记改了：重新载入
-    this.unsub = useNotes.subscribe((s, prev) => {
+    if(!this.o.library)this.unsub = useNotes.subscribe((s, prev) => {
       if (s.notes === prev.notes || lastRev < 0) return;
       const target = this.link.split("#")[0].trim();
       const all = Object.values(s.notes);
@@ -496,7 +509,7 @@ class TableWidget extends WidgetType {
     sep2.className = "sep";
     bar.append(sep2);
     btn(tl("原文"), tl("编辑表格的 Markdown 原文"), () => { finish(); commit(); let from: number; try { from = view.posAtDOM(wrap); } catch { return; } view.dispatch({ selection: { anchor: from } }); view.focus(); });
-    btn(tl("转成表格…"), tl("升级成正式的表格：列有类型，可以筛选、统计、画图，助理也能查询和记录"), () => convert(), "convert");
+    if(!o.library && !view.state.readOnly) btn(tl("转成表格…"), tl("升级成正式的表格：列有类型，可以筛选、统计、画图，助理也能查询和记录"), () => convert(), "convert");
     // 转成表格：表名默认用表格上面最近的标题，没有就用笔记名；成功后这里换成 ```table 嵌入（可以撤销）
     const convert = () => {
       finish();
@@ -617,14 +630,14 @@ class CalendarQueryWidget extends WidgetType {
 /// ```table 块：嵌入一张表格（只读）
 class TableEmbedWidget extends WidgetType {
   private root: Root | null = null;
-  constructor(readonly query: string) { super(); }
+  constructor(readonly query: string,readonly source?:import("./TableEmbed").EmbedSource) { super(); }
   eq(o: TableEmbedWidget) { return o.query === this.query; }
   toDOM(view: EditorView) {
     const dom = document.createElement("div");
     dom.className = "cm-tasks-query";
     dom.addEventListener("mousedown", (e) => e.stopPropagation());
     this.root = createRoot(dom);
-    this.root.render(createElement(TableEmbedView, { query: this.query }));
+    this.root.render(createElement(TableEmbedView, { query: this.query,source:this.source }));
     setTimeout(() => view.requestMeasure(), 50);
     return dom;
   }
@@ -672,7 +685,7 @@ class PagesQueryWidget extends WidgetType {
 
 class PropertiesWidget extends WidgetType {
   private root: Root | null = null;
-  constructor(readonly fm: string, readonly props: Prop[]) { super(); }
+  constructor(readonly fm: string, readonly props: Prop[],readonly tags?:string[]) { super(); }
   eq(other: PropertiesWidget) { return other.fm === this.fm; }
   toDOM(view: EditorView) {
     const dom = document.createElement("div");
@@ -692,7 +705,7 @@ class PropertiesWidget extends WidgetType {
       try { apply(props); } catch { setTimeout(() => apply(props), 0); }
     };
     this.root.render(createElement(PropertiesPanel, {
-      props: this.props,
+      props: this.props,tags:this.tags,
       onChange: commit,
       onRaw: () => { view.dispatch({ selection: { anchor: 4 } }); view.focus(); },
     }));
@@ -751,7 +764,8 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
     const props = block ? parseProperties(block.fm) : null;
     const inside = sel.some((r) => r.from > 0 && r.from < to);
     if (props) pageProps = Object.fromEntries(props.map((p) => [p.key, p.value]));
-    if (block && props && !inside) decos.push(Decoration.replace({ widget: new PropertiesWidget(block.fm, props), block: true }).range(0, to));
+    if (block && ro) decos.push(Decoration.replace({block:true}).range(0,to));
+    else if (block && props && !inside) decos.push(Decoration.replace({ widget: new PropertiesWidget(block.fm, props,o.library?[...new Set(o.library.list().flatMap(n=>n.tags))]:undefined), block: true }).range(0, to));
   }
   while (ln <= doc.lines) {
     const line = doc.line(ln);
@@ -766,6 +780,11 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
         if (code.trim()) decos.push(Decoration.replace({ widget: new MermaidWidget(code), block: true }).range(line.from, last.to));
       }
       const flang = fence[2].toLowerCase();
+      // These widgets use personal stores. Never invoke them for a network note.
+      if (o.library && ["tasks","pages","calendar","chart","html","htm","svg"].includes(flang)) {
+        ln=end+1;
+        continue;
+      }
       if ((flang === "html" || flang === "htm" || flang === "svg") && end <= doc.lines && end > ln + 1 && !touched(line.from, last.to)) {
         const code = doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to);
         if (code.trim()) decos.push(Decoration.replace({ widget: new CodePreviewWidget(code, flang === "svg"), block: true }).range(line.from, last.to));
@@ -782,7 +801,7 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
       }
       if (fence[2].toLowerCase() === "table" && end <= doc.lines && !touched(line.from, last.to)) {
         const code = end > ln + 1 ? doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to) : "";
-        decos.push(Decoration.replace({ widget: new TableEmbedWidget(code), block: true }).range(line.from, last.to));
+        decos.push(Decoration.replace({ widget: new TableEmbedWidget(code,o.library?.table), block: true }).range(line.from, last.to));
       }
       if (fence[2].toLowerCase() === "chart" && end <= doc.lines && !touched(line.from, last.to)) {
         const code = end > ln + 1 ? doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to) : "";
@@ -827,7 +846,7 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
     }
     // 整行的嵌入 ![[笔记]]（图片由行内处理）
     const em = /^\s*!\[\[([^\[\]\n|]+?)(?:\|[^\[\]\n]*)?\]\]\s*$/.exec(t);
-    const emFile = em && isHtmlFile(em[1].split("#")[0].trim()) ? fileByName(em[1].split("#")[0].trim(), host()?.path) : undefined;
+    const emFile = !o.library && em && isHtmlFile(em[1].split("#")[0].trim()) ? fileByName(em[1].split("#")[0].trim(), host()?.path) : undefined;
     if (emFile && !touched(line.from, line.to)) {
       decos.push(Decoration.replace({ widget: new HtmlEmbedWidget(emFile), block: true }).range(line.from, line.to));
       ln++;
@@ -855,7 +874,7 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
   }
   // 「## 随手记」「## 随心聊」里的每一条：行末（鼠标移上去时）显示 转成页面 / 并入… / 写成博客
   const hostNote = host();
-  if (hostNote) {
+  if (hostNote && !o.library) {
     let level = 0;
     for (let i = 1; i <= doc.lines; i++) {
       const line = doc.line(i);

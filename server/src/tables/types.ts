@@ -1,3 +1,4 @@
+import type {Presentation} from "./presentation";
 // 表格（结构化数据）：和知识库并行的一项功能。每张表有若干带类型的列，一行是一条记录。
 // 数据存在用户自己的 SQLite（tbl_tables、tbl_rows），网页和服务器共用这里的类型。
 
@@ -66,7 +67,7 @@ export const FILTER_OPS: FilterOp[] = ["eq", "ne", "gt", "gte", "lt", "lte", "co
 
 export interface ViewSort { column: string; desc?: boolean }
 
-export interface TableView {
+export interface TableView extends Presentation {
   id: string;
   name: string;
   filters: ViewFilter[];
