@@ -3,6 +3,6 @@
   "compatibility_date": "2026-11-01",
   "workers_dev": false,
   "preview_urls": false,
-  "routes": [{ "pattern": "ardelva.com", "custom_domain": true }],
+  "routes": [{ "pattern": "ardelva.com/*", "zone_name": "ardelva.com" }],
   "assets": { "directory": "./dist" }
 }

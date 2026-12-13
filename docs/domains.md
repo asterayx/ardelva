@@ -45,7 +45,9 @@ node test/product-site.mjs
 npx wrangler deploy --config ../website/wrangler.json --dry-run
 ```
 
-切换窗口内，核对产物和目标账号后，在 `server/` 执行 `npx wrangler deploy --config ../website/wrangler.json`。产品站 Worker 为 `ardelva-product`，仅绑定根域。它与应用 Worker 分开发版。
+产品站 Worker 为 `ardelva-product`。根域已有经 Cloudflare 代理的 DNS 记录，使用 Worker 路由 `ardelva.com/*`。保留根域的代理记录及邮件记录。不要将路由扩展到子域名，也不要用 Custom Domain 覆盖既有 DNS 记录（Cloudflare 100117）。
+
+产品站与应用独立发布。核对产物和目标账号后，从 master 手动运行 GitHub Actions 的 `product` 工作流。默认只读检查应用绑定。选中 `publish` 时会检查新旧网关、应用及登录跳转，验证通过后才部署官网。部署后核对根域的 `/`、`/en/` 以及样式、脚本和插画。
 
 ## 回退
 

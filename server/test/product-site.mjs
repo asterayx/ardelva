@@ -7,7 +7,9 @@ import { readFileSync } from "node:fs";
 const root = "https://ardelva.com";
 const config = JSON.parse(readFileSync("../website/wrangler.json"));
 const policy = readFileSync("../website/dist/_headers", "utf8").match(/Content-Security-Policy: (.+)/)[1];
-assert.deepEqual(config.routes, [{pattern: "ardelva.com", custom_domain: true}]);
+assert.deepEqual(config.routes, [{ pattern: "ardelva.com/*", zone_name: "ardelva.com" }]);
+assert.equal(config.workers_dev, false);
+assert.equal(config.preview_urls, false);
 for (const engine of ["chromium", "firefox", "webkit"]) {
   const browser = await (engine === "chromium" ? launchBrowser() : { firefox, webkit }[engine].launch());
   try {
