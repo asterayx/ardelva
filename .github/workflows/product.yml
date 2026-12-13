@@ -1,0 +1,76 @@
+name: product
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: "验证新旧应用入口后发布 ardelva.com 官网。未勾选时仅核对现有应用的生产绑定。"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    if: github.ref == 'refs/heads/master'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: production
+    steps:
+      - name: 核对当前 Worker 版本、数据绑定和域名归属，不输出变量值
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          api() {
+            curl --silent --show-error --fail --max-time 30 --retry 2 \
+              -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" \
+              "https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/$1"
+          }
+          api scripts/ardelva-agent/deployments | jq -er '.result.deployments[0].versions[] | [.version_id, .percentage] | @tsv'
+          api scripts/ardelva-agent/settings | jq -e '
+            .result.bindings as $b |
+            def bound($name; $type): any($b[]; .name == $name and .type == $type);
+            (any($b[]; .name == "USER" and .class_name == "UserAgent") and
+             any($b[]; .name == "SANDBOX" and .class_name == "Sandbox") and
+             any($b[]; .name == "FILES" and .bucket_name == "ardelva-files") and
+             bound("MASTER_KEY"; "secret_text") and bound("OIDC_CLIENT_SECRET"; "secret_text")) as $ok |
+            if $ok then {personal: true, directory: bound("DIRECTORY"; "durable_object_namespace"),
+              team: bound("ORG"; "durable_object_namespace"), creatorsConfigured: bound("ORG_CREATORS"; "secret_text")}
+            else error("Check existing storage and login bindings before release") end'
+          api domains | jq -e '
+            .result | map(select(.hostname == "ardelva.com" or .hostname == "app.ardelva.com" or
+              .hostname == "agent.ardelva.ai" or .hostname == "tg.ardelva.ai" or .hostname == "tg.asteraix.com"))
+            | map({hostname,service}) | if all(.[];
+              if .hostname == "ardelva.com" then .service == "ardelva-product"
+              elif (.hostname | startswith("tg.")) then .service == "t-reasoning-gw"
+              else .service == "ardelva-agent" end) then . else error("Unexpected existing Worker domain") end'
+
+  publish:
+    needs: check
+    if: github.ref == 'refs/heads/master' && inputs.publish
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    concurrency: deploy-production
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+      - run: npm ci --prefix server --ignore-scripts
+      - name: 核对应用登录及官网构建
+        run: |
+          node server/scripts/check-domains.mjs
+          node website/build.mjs
+          server/node_modules/.bin/wrangler deploy --dry-run --config website/wrangler.json
+      - name: 仅发布根域静态资源
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: server/node_modules/.bin/wrangler deploy --config website/wrangler.json
