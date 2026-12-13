@@ -1,5 +1,5 @@
 import { LibraryTabs } from "./notes/LibraryTabs";
-import { useLibraryTab } from "../lib/libraryNavigation";
+import { useLibraryFolder, useLibraryTab } from "../lib/libraryNavigation";
 import {SpaceTemplatePicker} from "./notes/OrganizationTemplates";
 import { directoryOrder } from "../../src/org/spaceTypes";
 import {TablePage} from "./TableGrid";
@@ -13,7 +13,7 @@ import { TeamDirectory, SpaceStructure, pathName } from "./TeamDirectory";
 import { TeamActivity } from "./TeamActivity";
 import { useState, useEffect, useRef, type ReactNode } from "react";
 import {
-  Ellipsis, MessageSquare, Users, Trash2, LayoutTemplate, Puzzle,
+  Ellipsis, MessageSquare, Users, Trash2, LayoutTemplate, Puzzle, Eye, EyeOff, Search,
   ChevronRight,
   ChevronLeft,
   Plus,
@@ -60,18 +60,29 @@ const names = () => ({
   meeting: t("会议纪要"),
 });
 const formatNames = () => ({markdown:"Markdown",table:t("表格"),attachment:t("附件")});
-function Homepage({base,item,open,editor,s,go}:{s:SpaceData;go:(id:string)=>void;base:string;item:Item;open:()=>void;editor:boolean}) {
-  const {data,status}=useData<{text:string}>(signal=>api("GET",base+"/version/"+item.id+"/"+item.rev,undefined,{signal}),item.rev);
-  return <section className="ent-home">
-    <div className="team-line">
-      <button className="btn sm ghost" onClick={open}><FileText size={15}/> README.md</button>
-      <small>v{item.rev}</small>
-      <button className="btn sm" onClick={open}>{editor?t("编辑与评论"):t("查看评论")}</button>
+type HomeProps={s:SpaceData;go:(id:string)=>void;base:string;item:Item};
+function Homepage(props:HomeProps & {org:string}){
+  const {s,go,org,item}=props;
+  const [preview,setPreview]=useLibraryFolder("space/"+org+"/"+s.id+"/preview");
+  return <section className="ent-home library-folder">
+    <div className="room-readme">
+      <button className="tree-row" onClick={()=>go(item.id)}>
+        <span className="chev-space"/><FileText size={16}/><span className="name">README.md</span>
+      </button>
+      <button className="icon-btn" aria-expanded={preview} aria-label={t("预览 README.md")} title={t("预览 README.md")} onClick={()=>setPreview(!preview)}>
+        {preview?<EyeOff size={16}/>:<Eye size={16}/>}
+      </button>
     </div>
+    {preview&&<HomePreview {...props}/>}
+  </section>;
+}
+function HomePreview({s,base,go,item}:HomeProps){
+  const {data,status}=useData<{text:string}>(signal=>api("GET",base+"/version/"+item.id+"/"+item.rev,undefined,{signal}),item.rev);
+  return <>
     {status}
     {data && (data.text ? <NetworkNote preview item={{...item,text:data.text}} {...{s,go,base}}/> :
-      <p className="hint">{editor?t("在首页写下空间用途、协作约定和阅读建议。"):t("空间首页尚未填写。")}</p>)}
-  </section>;
+      <p className="hint">{t("空间首页尚未填写。")}</p>)}
+  </>;
 }
 const icons = {
   note: FileText,
@@ -198,7 +209,7 @@ export function TeamSpaces({ menu, native = false }: { menu: ReactNode; native?:
     <>
       <TopBar menu={menu} title="" capsule={data?.single?t("企业知识库"):t("团队空间")} />
       <div className="page">
-        <div className="page-inner team">
+        <div className={"page-inner team"+(data?.single?" company-library":"")}>
           {(!data?.single || !current) && <header className="team-scope">
             <Users size={20} aria-hidden />
             <div>
@@ -697,12 +708,6 @@ function Room({
               <button aria-pressed={!tag} onClick={()=>pickTag("")}>{t("全部标签")}</button>
               {tags.map(value=><button key={value} aria-pressed={tag===value} onClick={()=>pickTag(value)}>#{value}</button>)}
             </div>}
-            {home && tab==="items" && !found && !kind && !folder && !tag &&
-              <Homepage s={s} go={go} base={base} key={home.id} item={home} editor={editor} open={()=>go(home.id)}/>}
-            {rooms && tab==="items" && <>
-              <KnowledgeAsk base={base.slice(0,base.lastIndexOf("/"))} room={s} rooms={rooms}
-                open={(sid,item)=>sid===s.id?go(item??""):navigate(sid,item)}/>
-            </>}
             <div className="team-tabs">
               {[
                 ["items", t("内容")],
@@ -763,10 +768,11 @@ function Room({
               <>
                 {tab === "items" && rooms ? (
                   <div className="notes-home library-nav room-tree">
-                    <form className="team-line" onSubmit={e=>{e.preventDefault();void run(search)}}>
-                      <input type="search" className="input" placeholder={t("搜索标题、正文与讨论")} maxLength={100}
+                    <form className="notes-search notes-home-search" onSubmit={e=>{e.preventDefault();void run(search)}}>
+                      <Search size={15}/>
+                      <input type="search" placeholder={t("搜索标题、正文与讨论")} maxLength={100}
                         value={query} onChange={e=>{setQuery(e.target.value);setFound(undefined)}}/>
-                      <button className="btn sm" disabled={busy}>{t("搜索")}</button>
+                      {query.trim()&&<button className="btn sm ghost" disabled={busy}>{t("搜索")}</button>}
                     </form>
                     <LibraryTabs/>
                     {tag && <button className="btn sm" onClick={()=>pickTag("")}>#{tag} ×</button>}
@@ -774,6 +780,7 @@ function Room({
                       {tags.map(value=><button key={value} onClick={()=>pickTag(value)}>#{value}</button>)}
                       {!tags.length&&<span>{t("暂无标签")}</span>}
                     </div>}
+                    {home && !found && !tag && libraryTab==="files" && <Homepage {...{s,go,org,base}} key={home.id} item={home}/>}
                     {!found && !tag && rooms.filter(r=>r.parent===s.id&&!r.archived).map(r=>
                       <RoomTree key={r.id} s={r} {...{rooms,org}} open={navigate} tab={libraryTab}/>)}
                     {(libraryTab!=="tags"||tag||found) && <div className="library-folder">
@@ -790,8 +797,10 @@ function Room({
                             <small>{formatTime(i.modified)}</small>
                           </button>;
                         }}/>
-                      {!list.length && <p className="hint">{t("这里暂无内容")}</p>}
+                      {!list.length && (found || tag || libraryTab==="tables" || !home) && <p className="hint">{t("这里暂无内容")}</p>}
                     </div>}
+                    <KnowledgeAsk base={base.slice(0,base.lastIndexOf("/"))} room={s} rooms={rooms}
+                      open={(sid,item)=>sid===s.id?go(item??""):navigate(sid,item)}/>
                   </div>
                 ) : <>
                 {tab === "items" && (

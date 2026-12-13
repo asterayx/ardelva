@@ -79,6 +79,7 @@ try{
    await e.call("go","/enterprise");
    await e.page.getByText("北辰",{exact:true}).click();
    await e.page.locator(".ent-room").first().click();
+   await e.page.getByRole("button",{name:"预览 README.md"}).click();
    await e.page.locator(".ent-home .cm-h1").filter({hasText:"欢迎加入 "+width}).waitFor();
    await e.call("go","/spaces?org="+org.id+"&space="+common.id+"&item="+people.id);
    await e.page.locator(".network-grid").filter({hasText:"未分配部门"}).waitFor();

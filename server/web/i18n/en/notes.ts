@@ -16,6 +16,7 @@ export const notes: Record<string, string> = {
   "按本账号的任务统计，包含任务中调用组织模型的步骤。独立的空间助理请求计入组织用量。": "Includes this account’s runs, even steps using organization models. Separate space assistant requests appear in organization usage.",
   "个人知识库": "Personal library",
   "文件夹里有你无权删除的内容，未作更改": "Some items cannot be deleted with your permissions. Nothing was changed.",
+  "预览 README.md": "Preview README.md",
   "企业模板": "Enterprise templates",
   "企业技能": "Enterprise skills",
   "新建文档时可选择有权访问的企业模板。": "Choose from enterprise templates you can access when creating a document.",
