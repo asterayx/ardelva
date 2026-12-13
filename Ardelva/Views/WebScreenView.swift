@@ -129,6 +129,13 @@ struct WebScreenWebView: UIViewRepresentable {
             c.lookKey = key
             c.page.call("look", look, sticky: "look")
         }
+        if path.hasPrefix("/spaces") || path.hasPrefix("/enterprise") || path.hasPrefix("/org/") {
+            let preferences = notes.library.spaceNavigation
+            if c.libraryPreferences != preferences {
+                c.libraryPreferences = preferences
+                c.page.call("libraryPreferences", preferences, sticky: "libraryPreferences")
+            }
+        }
         if c.started != path {
             c.started = path
             c.page.call("go", path, sticky: "go")
@@ -139,6 +146,7 @@ struct WebScreenWebView: UIViewRepresentable {
         var parent: WebScreenWebView
         let page = EmbedPage(page: "screen.html", scrolls: true)
         var lookKey = ""
+        var libraryPreferences: [String: String]?
         var started: String?
         private var observer: NSObjectProtocol?
         /// 翻译页的听写：开关麦克风、转发实时识别
@@ -217,6 +225,10 @@ struct WebScreenWebView: UIViewRepresentable {
                 page.call("clipboardText", UIPasteboard.general.string ?? "")
             case "apiCancel":
                 if let id = body["id"] as? Int { streams.removeValue(forKey: id)?.cancel() }
+            case "libraryPreference":
+                guard libraryPreferences != nil, let key = body["key"] as? String,
+                      let value = body["value"] as? String else { return }
+                parent.notes.library.updateSpaceNavigation(key, value: value)
             case "nav":
                 if let href = body["href"] as? String { parent.onNav(href, (body["line"] as? NSNumber)?.intValue) }
             default:

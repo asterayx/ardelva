@@ -244,7 +244,7 @@ struct NotesFolderView: View {
                     LibraryTabPicker()
                         .listRowSeparator(.hidden)
                     PersonalLibraryButton()
-                    if personalExpanded && sideTab == "files" {
+                    if personalExpanded {
                         KnowledgeShortcuts { path.append($0) }
                             .listRowSeparator(.hidden)
                     }

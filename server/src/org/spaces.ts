@@ -334,7 +334,6 @@ export class Spaces {
       const templates=space==="templates";
       const result=[];
       for(const room of db.exec<SpaceRow>("SELECT * FROM spaces WHERE archived=0")){
-        if(templates && this.category(room.id)!=="common")continue;
         if(!manager && this.rank(room,actor)<0)continue;
         const hidden=new Set(this.hidden(actor,manager,room.id));
         const rows=db.exec<ItemRow>("SELECT * FROM space_items WHERE space=? AND deleted=0"+
@@ -572,7 +571,7 @@ export class Spaces {
         actor,
         role: roles[rank],
         people,
-        items, ...(paged ? { itemCursor, unchanged, more } : {}),
+        items, ...(paged ? { itemCursor, revision, unchanged, more } : {}),
         members: admin || manager ? members : [],
         groups: admin || manager ? db.exec("SELECT id,name FROM groups ORDER BY name").toArray() : [],
         grants: admin || manager ? db.exec("SELECT subject,role FROM space_grants WHERE space=?", space).toArray() : [],
@@ -593,6 +592,25 @@ export class Spaces {
     if (op === "search" && !get) {
       const q = short(b.query).toLowerCase();
       return this.search(space, actor, admin, q,50,manager);
+    }
+    // Folders are path prefixes. Reuse the per-document deletion policy and
+    // version history inside the same transaction as the membership check.
+    if (op === "trashFolder" && !get && this.enterprise) {
+      check(!id && editor);
+      const folder = short(b.folder, 240);
+      check(folder === b.folder && folder.split("/").every(part => part.trim() && part !== "." && part !== "..") &&
+        !["模板","技能"].includes(folder.split("/")[0]), "无效的文件夹", 400);
+      const revision = db.exec<{rev:number}>("SELECT rev FROM space_list_rev WHERE space=?",space).one().rev;
+      check(b.revision === revision, "目录已更新，请刷新后重试", 409);
+      const rows = db.exec<{id:string;rev:number}>(
+        "SELECT id,rev FROM space_items WHERE space=? AND deleted=0 AND instr(title,?)=1",
+        space, folder + "/").toArray();
+      const denied = new Set(this.hidden(actor,manager,space));
+      check(!rows.some(row=>denied.has(row.id)), "没有权限删除整个文件夹");
+      check(rows.length>0 && rows.length===b.count, "目录已更新，请刷新后重试", 409);
+      for (const row of rows)
+        this.run(actor, "POST", ["spaces",space,"delete",row.id], {rev:row.rev}, false, false, orgAdmin);
+      return {count:rows.length};
     }
     if (op === "copyTables" && !get) {
       check(internalCopy && editor);

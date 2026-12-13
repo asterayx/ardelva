@@ -81,7 +81,7 @@ try{
    await e.page.locator(".ent-room").first().click();
    await e.page.locator(".ent-home .cm-h1").filter({hasText:"欢迎加入 "+width}).waitFor();
    await e.call("go","/spaces?org="+org.id+"&space="+common.id+"&item="+people.id);
-   await e.page.locator(".notes.has-note .cm-content").filter({hasText:"未分配部门"}).waitFor();
+   await e.page.locator(".network-grid").filter({hasText:"未分配部门"}).waitFor();
    assert.deepEqual(e.errors,[]); await e.close();
    console.log("WebEmbed",width,"ok");
  }

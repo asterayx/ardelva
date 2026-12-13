@@ -2,7 +2,7 @@ import type { SpaceData, FolderIndex } from "../../src/org/spaceTypes";
 import { api } from "./api";
 import { t } from "./i18n";
 
-export type Page = SpaceData & { itemCursor: string; more: boolean; unchanged: boolean };
+export type Page = SpaceData & { revision:number; itemCursor: string; more: boolean; unchanged: boolean };
 export async function readFolder(base: string, signal: AbortSignal, prev?: Page) {
   const read = (query: string) => api<Page>("GET", base + "?page=1&" + query, undefined, { signal });
 

@@ -470,6 +470,13 @@ struct AppSidebar: View {
             LibraryTabPicker()
             PersonalLibraryButton()
             if notes.library.expanded("personal", initial: true) {
+                KnowledgeShortcuts { route in
+                    switch route {
+                    case .templates: navigate(.templates)
+                    case .skills: navigate(.skills)
+                    default: break
+                    }
+                }
                 switch notes.library.tab {
                 case "tables":
                     SidebarTables(active: selection == .tables, navigate: navigate)
@@ -483,8 +490,6 @@ struct AppSidebar: View {
                     }
                 default:
                     SidebarNoteTree(activePath: activeNote, open: openNote)
-                    SidebarSubRow(String(localized: "模板"), icon: "square.on.square.dashed", active: selection == .templates) { navigate(.templates) }
-                    SidebarSubRow(String(localized: "技能"), icon: "puzzlepiece.extension", active: selection == .skills) { navigate(.skills) }
                 }
             }
             OrganizationFolders()

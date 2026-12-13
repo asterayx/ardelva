@@ -1,3 +1,4 @@
+import { KnowledgeShortcuts } from "./notes/KnowledgeShortcuts";
 import { useLibraryFolder, type LibraryTab } from "../lib/libraryNavigation";
 import { t } from "../lib/i18n";
 import {readFolder,type Page} from "../lib/networkFolder";
@@ -115,11 +116,11 @@ export function Center({info}:{info:OrgInfo}) {
   </div>;
 }
 
-export function LibraryFolder({name,storage,children,initial=false,folderKey,overview}:{
-  name:string;storage?:"本机"|"网络";children:React.ReactNode;initial?:boolean;folderKey:string;overview?:string
+export function LibraryFolder({name,storage,children,initial=false,folderKey,overview,action}:{
+  name:string;storage?:"本机"|"网络";children:React.ReactNode;initial?:boolean;folderKey:string;overview?:string;action?:React.ReactNode
 }){
   const [expanded,set]=useLibraryFolder(folderKey,initial);
-  return <div className={"library-folder"+(overview?" with-overview":"")}>
+  return <div className={"library-folder"+(overview||action?" with-overview":"")}>
     <button className={"tree-row dir"+(expanded?" open":"")} aria-expanded={expanded}
       onClick={()=>set(!expanded)}>
       <ChevronRight size={13} className="chev"/>
@@ -128,14 +129,52 @@ export function LibraryFolder({name,storage,children,initial=false,folderKey,ove
       </span>
       <span className="name">{name}</span>
     </button>
+    {action}
     {overview&&<Link className="folder-overview" href={overview} aria-label={name+" · "+t("空间概览")} title={t("空间概览")}><ArrowUpRight size={15}/></Link>}
     {expanded&&<div className="library-children">{children}</div>}
   </div>;
 }
+export const isResource=(title:string)=>/^(模板|技能)\//.test(title);
+type FolderItemsProps = {
+  items:Item[];
+  folderKey:string;
+  render:(label:string, item:Item)=>React.ReactNode;
+  action?:(folder:string)=>React.ReactNode;
+  prefix?:string;
+  reveal?:boolean;
+};
+
+// The sidebar and the content pane use identical keys, including the space.
+// Showing search matches never changes the user's folder preferences.
+export function FolderItems({items,folderKey,render,action,prefix="",reveal}:FolderItemsProps){
+  const [limit, more]=useState(100);
+  const files:Item[]=[];
+  const groups=new Map<string,Item[]>();
+  for(const item of items){
+    const slash=item.title.indexOf("/",prefix.length);
+    if(slash<0){files.push(item);continue}
+    const path=item.title.slice(0,slash);
+    const children=groups.get(path)??[];
+    children.push(item);
+    groups.set(path,children);
+  }
+  return <>
+    {[...groups.keys()].sort((a,b)=>a.localeCompare(b,"zh")).map(path=>{
+      const next=path+"/";
+      const nested=<FolderItems {...{folderKey,render,action,reveal}} items={groups.get(path)!} prefix={next}/>;
+      const name=path.slice(prefix.length);
+      return reveal?<div key={path}><strong className="tree-row"><FolderOpen size={15}/>{name}</strong><div className="library-children">{nested}</div></div>:
+        <LibraryFolder key={path} folderKey={folderKey+"/dir/"+next} name={name} action={action?.(path)}>{nested}</LibraryFolder>;
+    })}
+    {files.slice(0,limit).map(item=><div key={item.id}>{render((item.filename??item.title).slice(prefix.length),item)}</div>)}
+    {files.length>limit&&<button className="btn ghost sm" onClick={()=>more(limit+100)}>{t("显示更多（剩余 {n} 项）",{n:files.length-limit})}</button>}
+  </>;
+}
+
 const sections={common:"全员空间",department:"部门空间"};
-function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Space[];org:string;open?:(id:string,item?:string)=>void}){
+export function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Space[];org:string;open?:(id:string,item?:string)=>void}){
   const [items,list]=useState<Item[]>([]),[error,warn]=useState("");
-  const children=rooms.filter(r=>r.parent===s.id);
+  const children=rooms.filter(r=>r.parent===s.id&&!r.archived);
   const href="/spaces?org="+org+"&space="+s.id;
   const query=new URLSearchParams(useSearch());
   const current=query.get("space")===s.id;
@@ -148,7 +187,7 @@ function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Space[];o
     let previous:Page|undefined;
     const accept=(page:Page)=>{
       previous=page;
-      list(page.items.filter(x=>!x.deleted).sort(directoryOrder));
+      list(page.items.filter(x=>!x.deleted&&!isResource(x.title)).sort(directoryOrder));
       warn("");
     };
     const sync=(event:Event)=>{
@@ -183,12 +222,6 @@ function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Space[];o
     return open?<button className={cls} onClick={()=>open(s.id,item?.id)}>{icon}</button>:
       <Link className={cls} href={href+(item?"&item="+item.id:"")}>{icon}</Link>;
   };
-  function folders(prefix:string){
-    const group=items.filter(x=>!x.home&&!x.directory&&(x.kind==="table")===(tab==="tables")&&x.title.startsWith(prefix));
-    const names=new Set(group.map(x=>x.title.slice(prefix.length)).filter(t=>t.includes("/")).map(t=>t.split("/")[0]));
-    return <>{[...names].sort().map(f=><LibraryFolder key={f} name={f} folderKey={folderKey+"/dir/"+prefix+f}>{folders(prefix+f+"/")}</LibraryFolder>)}
-      {group.filter(x=>!x.title.slice(prefix.length).includes("/")).map(x=><div key={x.id}>{link((x.filename??x.title).slice(prefix.length),x)}</div>)}</>;
-  }
   function tags(){
     const groups=new Map<string,Item[]>();
     for(const item of items)for(const tag of new Set(item.tags??[])){
@@ -200,12 +233,12 @@ function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Space[];o
         {docs.map(doc=><div key={doc.id}>{link(doc.filename??doc.title,doc)}</div>)}
       </TagFolder>):null;
   }
-  return <LibraryFolder folderKey={folderKey} overview={open?undefined:href} name={s.name} storage="网络" initial={current}>
+  return <LibraryFolder folderKey={folderKey} action={open?<button className="folder-overview" aria-label={s.name+" · "+t("空间概览")} onClick={()=>open(s.id)}><ArrowUpRight size={15}/></button>:undefined} overview={open?undefined:href} name={s.name} storage="网络" initial={current}>
     {tab==="files" && link("README.md",items.find(x=>x.home))}
     {tab!=="tags" && items.filter(x=>x.directory && (x.kind==="table")===(tab==="tables"))
       .map(x=><div key={x.id}>{link(x.filename??x.title,x)}</div>)}
     {children.map(x=><RoomTree key={x.id} {...{rooms,org,open,tab}} s={x}/>)}
-    {error || (tab==="tags"?tags():folders(""))}
+    {error || (tab==="tags"?tags():<FolderItems items={items.filter(x=>!x.home&&!x.directory&&(x.kind==="table")===(tab==="tables"))} folderKey={folderKey} render={link}/>)}
     {!error && !children.length && tab!=="files" && !items.some(x=>tab==="tags"?x.tags?.length:x.kind==="table") &&
       <div className="side-empty">{tab==="tags"?t("暂无标签"):t("还没有表格")}</div>}
   </LibraryFolder>
@@ -246,7 +279,8 @@ export function CompanyNav({tab}:{tab:LibraryTab}){
   },[location]);
   if(!state)return null;
   return <nav className="ent-nav">
-    <LibraryFolder name={t("组织知识库")} folderKey={"org/"+state.org} storage="网络" initial overview={state.org?"/spaces?org="+state.org:"/spaces"}>
+    <LibraryFolder name={t("企业知识库")} folderKey={"org/"+state.org} storage="网络" initial overview={state.org?"/spaces?org="+state.org:"/spaces"}>
+    {state.org&&<KnowledgeShortcuts org={state.org}/>}
     <CompanyTree key={state.org} {...state} tab={tab}/>
     </LibraryFolder>
   </nav>

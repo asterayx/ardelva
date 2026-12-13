@@ -411,14 +411,23 @@ struct OrganizationFolders: View {
                 let expanded = notes.library.expanded(root, initial: true)
                 HStack {
                     Button { notes.library.toggle(root, initial: true) } label: {
-                        LibraryFolderLabel(name: String(localized: "组织知识库"), source: "网络", expanded: expanded)
+                        LibraryFolderLabel(name: String(localized: "企业知识库"), source: "网络", expanded: expanded)
                     }
-                    Button { target = Destination(id: "/spaces?org="+org.id, title: "组织空间") } label: {
-                        Image(systemName: "arrow.up.right").accessibilityLabel("组织空间")
+                    Button { target = Destination(id: "/spaces?org="+org.id, title: "企业知识库") } label: {
+                        Image(systemName: "arrow.up.right").accessibilityLabel("企业知识库")
                     }
                 }
                 if expanded {
                     VStack(alignment: .leading, spacing: 10) {
+                        KnowledgeShortcuts { route in
+                            switch route {
+                            case .templates:
+                                target = Destination(id: "/spaces?org="+org.id+"&tab=templates", title: "企业模板")
+                            case .skills:
+                                target = Destination(id: "/spaces?org="+org.id+"&tab=skills", title: "企业技能")
+                            default: break
+                            }
+                        }
                         ForEach(rooms.filter { room in !rooms.contains { $0.id == room.parent } }) { room in
                             branch(room, org: org.id)
                         }
@@ -431,7 +440,7 @@ struct OrganizationFolders: View {
         .onChange(of: phase) { _, phase in
             if phase == .active { Task { await load() } }
         }
-        .sheet(item: $target) { item in
+        .sheet(item: $target, onDismiss: { Task { await load() } }) { item in
             NavigationStack {
                 WebScreenView(path: item.id, title: item.title)
                     .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { target = nil } } }
@@ -443,7 +452,7 @@ struct OrganizationFolders: View {
         let key = "space/" + org + "/" + room.id
         let path = "/spaces?org=" + org + "&space=" + room.id
         let expanded = notes.library.expanded(key)
-        let items = contents[room.id] ?? []
+        let items = (contents[room.id] ?? []).filter { !$0.title.hasPrefix("模板/") && !$0.title.hasPrefix("技能/") }
         return AnyView(VStack(alignment: .leading, spacing: 8) {
             HStack {
                 Button { notes.library.toggle(key) } label: {

@@ -7,7 +7,13 @@ export type LibraryTab = "files" | "tables" | "tags";
 // across views, independent of which tab or document happens to be visible.
 const fallback = new Map<string, string>();
 const listeners = new Map<string, Set<() => void>>();
+let native: { values:Record<string,string>; save:(key:string,value:string)=>void } | undefined;
+export function setLibraryPreferences(values:Record<string,string>,save:(key:string,value:string)=>void){
+  native={values,save};
+  listeners.forEach(set=>set.forEach(fn=>fn()));
+}
 function read(key: string) {
+  if(native)return native.values[key];
   if (fallback.has(key)) return fallback.get(key);
   try {
     return localStorage.getItem(key);
@@ -16,7 +22,10 @@ function read(key: string) {
   }
 }
 function write(key: string, value: string) {
-  try {
+  if(native){
+    native.values[key]=value;
+    native.save(key,value);
+  } else try {
     localStorage.setItem(key, value);
     fallback.delete(key);
   } catch {
@@ -39,7 +48,7 @@ function usePreference(key: string) {
   );
 }
 
-const tabKey = () => accountKey("library.tab");
+const tabKey = () => native?"tab":accountKey("library.tab");
 export function useLibraryTab(): LibraryTab {
   const tab = usePreference(tabKey());
   return tab === "tables" || tab === "tags" ? tab : "files";
@@ -47,7 +56,7 @@ export function useLibraryTab(): LibraryTab {
 export function chooseLibraryTab(tab: LibraryTab) {
   write(tabKey(), tab);
 }
-const folderKey = (id: string) => accountKey("library.folder." + id);
+const folderKey = (id: string) => native?id:accountKey("library.folder." + id);
 export function showPersonal(tab: LibraryTab) {
   chooseLibraryTab(tab);
   write(folderKey("personal"), "1");

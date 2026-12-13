@@ -23,6 +23,15 @@ final class LibraryNavigation {
         get { values["personal.folders"] ?? "" }
         set { values["personal.folders"] = newValue }
     }
+    // Share only enterprise expansion state with the embedded library view.
+    var spaceNavigation: [String: String] {
+        values.filter { $0.key == "tab" || $0.key.hasPrefix("space/") }
+    }
+    func updateSpaceNavigation(_ id: String, value: String) {
+        guard (id == "tab" && ["files", "tables", "tags"].contains(value)) ||
+              (id.hasPrefix("space/") && id.count <= 600 && ["0", "1"].contains(value)) else { return }
+        if values[id] != value { values[id] = value }
+    }
     func expanded(_ id: String, initial: Bool = false) -> Bool {
         values[id].map { $0 == "1" } ?? initial
     }

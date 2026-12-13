@@ -1,3 +1,5 @@
+import { LibraryTabs } from "./notes/LibraryTabs";
+import { useLibraryTab } from "../lib/libraryNavigation";
 import {SpaceTemplatePicker} from "./notes/OrganizationTemplates";
 import { directoryOrder } from "../../src/org/spaceTypes";
 import {TablePage} from "./TableGrid";
@@ -5,13 +7,13 @@ import {readFolder,type Page} from "../lib/networkFolder";
 import {DocumentAccess} from "./DocumentAccess";
 import { Link, useLocation, useSearch } from "wouter";
 import { useStore } from "../lib/store";
-import { CompanyTree, KnowledgeAsk } from "./Enterprise";
+import { CompanyTree, FolderItems, isResource, RoomTree, KnowledgeAsk } from "./Enterprise";
 import { TeamAssistant } from "./TeamAssistant";
 import { TeamDirectory, SpaceStructure, pathName } from "./TeamDirectory";
 import { TeamActivity } from "./TeamActivity";
 import { useState, useEffect, useRef, type ReactNode } from "react";
 import {
-  Ellipsis, MessageSquare, Users,
+  Ellipsis, MessageSquare, Users, Trash2, LayoutTemplate, Puzzle,
   ChevronRight,
   ChevronLeft,
   Plus,
@@ -194,10 +196,10 @@ export function TeamSpaces({ menu, native = false }: { menu: ReactNode; native?:
   const org = paused ? undefined : current?.id;
   const directory:Directory = children => (
     <>
-      <TopBar menu={menu} title="" capsule={t("团队空间")} />
+      <TopBar menu={menu} title="" capsule={data?.single?t("企业知识库"):t("团队空间")} />
       <div className="page">
         <div className="page-inner team">
-          <header className="team-scope">
+          {(!data?.single || !current) && <header className="team-scope">
             <Users size={20} aria-hidden />
             <div>
               {data && (data.orgs.length > 1 || (!current && data.orgs.length > 0)) && !paused ? (
@@ -216,7 +218,7 @@ export function TeamSpaces({ menu, native = false }: { menu: ReactNode; native?:
               {org && current && <small>{current.role === "owner" ? t("所有者") : current.role === "admin" ? t("管理员") : t("普通成员")}</small>}
             </div>
             {org && <Link className="btn sm" href={"/org/" + encodeURIComponent(org)}>{current?.role === "owner" || current?.role === "admin" ? t("组织概览") : t("组织与邀请")}</Link>}
-          </header>
+          </header>}
           {status}
           {failure}
           {data && !paused && data.invites.map((i) => (
@@ -282,6 +284,11 @@ function Library({ org, base, native,enterprise,directory }: {directory:Director
     return () => document.removeEventListener("visibilitychange", reset);
   }, []);
   const direct=native?initial:route.item;
+  const resource=enterprise && (route.tab==="templates" || route.tab==="skills") ? route.tab : "";
+  if(resource && !space) return directory(
+    <CompanyResources key={resource} base={base} rooms={data?.spaces??[]} resource={resource}
+      open={(room,id)=>native?open(room,id):route.go(org,room,id,resource)} />
+  );
   if(enterprise && space && direct && data && !data.spaces.some(r=>r.id===space)){
     // A direct grant gives no access to the directory, siblings or member list.
     const scoped:SpaceData={id:space,name:"",actor:data.actor,role:"reader",owner:"",archived:0,version:0,items:[],groups:[],members:[],people:[],pending:[],notices:[],grants:[]};
@@ -295,7 +302,7 @@ function Library({ org, base, native,enterprise,directory }: {directory:Director
   }
   if (space)
     return (
-      <Room directory={directory}
+      <Room directory={directory} org={org} resource={resource}
         rooms={enterprise?data?.spaces:undefined} navigate={open}
         initial={native ? initial : route.item}
         key={space}
@@ -303,7 +310,8 @@ function Library({ org, base, native,enterprise,directory }: {directory:Director
         native={native}
         back={() => {
           selectItem("");
-          open("");
+          if(resource&&!native) route.go(org,"","",resource);
+          else open("");
           clear();
           refresh();
         }}
@@ -313,7 +321,7 @@ function Library({ org, base, native,enterprise,directory }: {directory:Director
     <>
       {status}
       {failure}
-      {enterprise && data && <details className="team-card"><summary>浏览空间与文件夹</summary><CompanyTree org={org} rooms={data.spaces} open={open}/></details>}
+      {enterprise && data && <CompanyOverview org={org} rooms={data.spaces} open={open}/>}
       {enterprise&&!!shared.data?.length&&<details className="team-card"><summary>{t("与我共享")} · {shared.data.length}</summary>
         {shared.data.map(({space,item})=><button key={item.id} className="team-row" onClick={()=>open(space,item.id)}>{item.title}</button>)}
       </details>}
@@ -367,7 +375,7 @@ function Library({ org, base, native,enterprise,directory }: {directory:Director
         </button>
       ))}
       <div className="team-grid">
-        {data?.spaces.map((s) => (
+        {data?.spaces.filter(s=>!enterprise||s.archived).map((s) => (
           <button
             key={s.id}
             className="team-cover"
@@ -449,15 +457,71 @@ function Library({ org, base, native,enterprise,directory }: {directory:Director
   );
 }
 
+function CompanyOverview({org,rooms,open}:{org:string;rooms:SpaceHome["spaces"];open:(id:string,item?:string)=>void}){
+  const tab=useLibraryTab();
+  return <div className="notes-home library-nav room-tree">
+    <h1 className="page-title">{t("企业知识库")}</h1>
+    <LibraryTabs/>
+    <CompanyTree {...{org,rooms,open,tab}}/>
+  </div>;
+}
+
+type ResourceItem = {id:string;title:string;space:string;room:string};
+function CompanyResources({base,rooms,resource,open}:{
+  base:string;rooms:SpaceHome["spaces"];resource:"templates"|"skills";open:(space:string,item:string)=>void;
+}){
+  const templates=resource==="templates";
+  const name=templates?"模板":"技能";
+  const Icon=templates?LayoutTemplate:Puzzle;
+  const {data,status,refresh}=useData<ResourceItem[]>(signal=>api("GET",base+"/names",undefined,{signal}));
+  const [filter,search]=useState("");
+  const [selected,select]=useState("");
+  const [creating,create]=useState<Page>();
+  const {busy,failure,run}=useAction();
+  const available=rooms.filter(r=>!r.archived&&roles.indexOf(r.role)>=2);
+  const current=available.find(r=>r.id===selected)??available.find(r=>r.category==="common")??available[0];
+  const list=data?.filter(row=>row.title.startsWith(name+"/") &&
+    (row.room+"/"+row.title).toLowerCase().includes(filter.trim().toLowerCase()));
+  return <div className="notes-home room-tree">
+    <h1 className="page-title">{templates?t("企业模板"):t("企业技能")}</h1>
+    <p className="page-sub">{templates?t("新建文档时可选择有权访问的企业模板。"):t("这里保存各空间的技能说明，供成员查阅，不会自动启用。")}</p>
+    <div className="team-line">
+      <input type="search" className="input" placeholder={t("按名字筛选")} value={filter} onChange={e=>search(e.target.value)}/>
+      {current && <>
+        <select className="select" value={current.id} aria-label={t("保存到空间")} onChange={e=>select(e.target.value)}>
+          {available.map(r=><option key={r.id} value={r.id}>{r.name}</option>)}
+        </select>
+        <button className="btn primary sm" disabled={busy} onClick={()=>run(async()=>{
+          create(await readFolder(base+"/"+current.id,new AbortController().signal));
+        })}><Plus size={15}/>{templates?t("新建模板"):t("新建技能")}</button>
+      </>}
+    </div>
+    {failure}{status}
+    {creating&&<NewItem resource base={base+"/"+creating.id} s={creating} folder={name}
+      close={()=>create(undefined)} saved={id=>{create(undefined);refresh();open(creating.id,id)}}/>}
+    <div className="kb-cards">
+      {list?.map(row=><div key={row.id} className="kb-card">
+        <button className="kb-card-main" onClick={()=>open(row.space,row.id)}>
+          <Icon size={20}/><span className="kb-card-text"><b>{row.title.slice(name.length+1).replace(/\.md$/i,"")}</b><small>{row.room}</small></span>
+          <ChevronRight size={15}/>
+        </button>
+      </div>)}
+      {list?.length===0&&<p className="kb-cards-empty">{t("这里暂无内容")}</p>}
+    </div>
+  </div>;
+}
+
 export type Send = (op: string, data?: object) => Promise<void>;
 function Room({
-  rooms, navigate,directory,
+  rooms, navigate,directory,org,resource,
   initial,
   base,
   back,
   native,
 }: {
   directory:Directory;
+  org:string;
+  resource:string;
   rooms?: SpaceHome["spaces"];
   navigate:(id:string,item?:string)=>void;
   initial: string;
@@ -466,7 +530,7 @@ function Room({
   native: boolean;
 }) {
   const cached = useRef<Page | undefined>(undefined);
-  const { data: s, status, refresh } = useData<SpaceData>(async signal => {
+  const { data: s, status, refresh } = useData<Page>(async signal => {
     const prev = cached.current;
     try {
       const page=await readFolder(base,signal,prev);
@@ -525,11 +589,12 @@ function Room({
     setQuery("");
   };
   const go = (id: string) => {
-    route.go(route.org, route.space, id);
+    route.go(org, route.space, id,resource||"items");
     open(id);
     setTab("items");
   };
   const exit = () => {
+    if(resource){back();return}
     go("");
     refresh();
   };
@@ -548,6 +613,8 @@ function Room({
   const [shown, showMore] = useState(50);
   useEffect(() => showMore(50), [tab, kind, folder, found]);
   const [tag,pickTag]=useState("");
+  const libraryTab=useLibraryTab();
+  useEffect(()=>{pickTag("");setFound(undefined);setQuery("")},[libraryTab]);
   function filterTag(value:string){
     pickTag(value);
     showMore(50);
@@ -557,7 +624,7 @@ function Room({
     setFound(undefined);
     exit();
   }
-  const tags=[...new Set(s?.items.filter(i=>!i.deleted).flatMap(i=>i.tags??[]).flatMap(t=>{
+  const tags=[...new Set(s?.items.filter(i=>!i.deleted&&(!rooms||!isResource(i.title))).flatMap(i=>i.tags??[]).flatMap(t=>{
     const parts=t.split("/");
     return parts.map((_,i)=>parts.slice(0,i+1).join("/"));
   }))].sort();
@@ -567,6 +634,7 @@ function Room({
       ? !!i.deleted
       : !i.deleted &&
         (!tag||!tags.includes(tag)||i.tags?.some(value=>value===tag||value.startsWith(tag+"/"))) &&
+        (!rooms || (!isResource(i.title) && (found || tag || libraryTab==="tags" || (i.kind==="table")===(libraryTab==="tables")))) &&
         (!kind || kind === formatOf(i.kind)) &&
         (!i.home || !!found || !!kind) &&
         (!folder || !folders.includes(folder) || dir(i) === folder) &&
@@ -576,13 +644,25 @@ function Room({
     {node}{failure}{status}
     <Detail onTag={filterTag} onFiles={refresh} key={entry} {...{base,s,entry,native,counter,send,exit,go}}/>
   </>;
+  const trash = (path:string) => run(async()=>{
+    if (!s) return;
+    // Count all nested files, including tables hidden by the current tab.
+    const children=s.items.filter(i=>!i.deleted && i.title.startsWith(path+"/"));
+    if(!admin&&children.some(i=>i.author!==s.actor))throw Error(t("文件夹里有你无权删除的内容，未作更改"));
+    const count=children.length;
+    const tables=children.filter(i=>i.kind==="table").length;
+    if(!await ask(t("将文件夹移入回收站？"),{confirm:t("移入回收站"),
+      body:t("「{path}」及其子目录共 {count} 项，含 {tables} 张表格。可从回收站逐项恢复。",{path,count,tables}),danger:true
+    }))return;
+    await send("trashFolder",{folder:path,count,revision:s.revision});
+  });
   return directory(
     <>
       {node}
       <div className="team-line">
         <button className="btn sm ghost" onClick={entry ? exit : back}>
           <ChevronLeft size={16} />
-          {entry ? s?.name : t("全部空间")}
+          {entry ? s?.name : rooms ? t("企业知识库") : t("全部空间")}
         </button>
         <button
           className="btn sm"
@@ -613,7 +693,7 @@ function Room({
                 </button>
               )}
             </div>
-            {tags.length>0&&tab==="items"&&<div className="team-tabs">
+            {!rooms&&tags.length>0&&tab==="items"&&<div className="team-tabs">
               <button aria-pressed={!tag} onClick={()=>pickTag("")}>{t("全部标签")}</button>
               {tags.map(value=><button key={value} aria-pressed={tag===value} onClick={()=>pickTag(value)}>#{value}</button>)}
             </div>}
@@ -622,10 +702,6 @@ function Room({
             {rooms && tab==="items" && <>
               <KnowledgeAsk base={base.slice(0,base.lastIndexOf("/"))} room={s} rooms={rooms}
                 open={(sid,item)=>sid===s.id?go(item??""):navigate(sid,item)}/>
-              <div className="team-line">{formats.map(k=>{
-                const count=s.items.filter(i=>formatOf(i.kind)===k&&!i.deleted).length;
-                return count?<button key={k} className="btn sm" aria-pressed={kind===k} onClick={()=>{setKind(kind===k?"":k);setFound(undefined);setQuery("");chooseFolder("")}}>{formatNames()[k]} · {count}</button>:null;
-              })}</div>
             </>}
             <div className="team-tabs">
               {[
@@ -685,6 +761,39 @@ function Room({
               </>
             ) : (
               <>
+                {tab === "items" && rooms ? (
+                  <div className="notes-home library-nav room-tree">
+                    <form className="team-line" onSubmit={e=>{e.preventDefault();void run(search)}}>
+                      <input type="search" className="input" placeholder={t("搜索标题、正文与讨论")} maxLength={100}
+                        value={query} onChange={e=>{setQuery(e.target.value);setFound(undefined)}}/>
+                      <button className="btn sm" disabled={busy}>{t("搜索")}</button>
+                    </form>
+                    <LibraryTabs/>
+                    {tag && <button className="btn sm" onClick={()=>pickTag("")}>#{tag} ×</button>}
+                    {!tag && libraryTab==="tags" && <div className="team-tabs">
+                      {tags.map(value=><button key={value} onClick={()=>pickTag(value)}>#{value}</button>)}
+                      {!tags.length&&<span>{t("暂无标签")}</span>}
+                    </div>}
+                    {!found && !tag && rooms.filter(r=>r.parent===s.id&&!r.archived).map(r=>
+                      <RoomTree key={r.id} s={r} {...{rooms,org}} open={navigate} tab={libraryTab}/>)}
+                    {(libraryTab!=="tags"||tag||found) && <div className="library-folder">
+                      <FolderItems key={libraryTab} items={list} folderKey={"space/"+org+"/"+s.id}
+                        reveal={!!found||!!tag}
+                        action={editor&&!found&&!tag?path=><button className="folder-overview folder-trash"
+                          disabled={busy} onClick={()=>void trash(path)}
+                          title={t("移入回收站")} aria-label={t("删除文件夹「{name}」",{name:path})}><Trash2 size={15}/></button>:undefined}
+                        render={(name,i)=>{
+                          const Icon=icons[i.kind];
+                          return <button className="tree-row" onClick={()=>go(i.id)}>
+                            <span className="chev-space"/><Icon size={16}/><span className="name">{name}</span>
+                            {i.kind==="task"&&<small>{i.done?"✓":"○"} {person(s.people,i.assignee??"")} {i.due}</small>}
+                            <small>{formatTime(i.modified)}</small>
+                          </button>;
+                        }}/>
+                      {!list.length && <p className="hint">{t("这里暂无内容")}</p>}
+                    </div>}
+                  </div>
+                ) : <>
                 {tab === "items" && (
                   <form
                     className="team-line"
@@ -770,6 +879,7 @@ function Room({
                   );
                 })}
                 {shown < list.length && <button className="btn ghost" onClick={() => showMore(n => n + 50)}>{t("更多")} · {shown} / {list.length}</button>}
+              </>}
               </>
             )}
             {creating && editor && (
@@ -985,9 +1095,11 @@ function NewItem({
   close,
   saved,
   folder = "",
+  resource = false,
   meeting,
 }: {
   folder?: string;
+  resource?:boolean;
   meeting?: Entry;
   base: string;
   s: SpaceData;
@@ -1008,7 +1120,7 @@ function NewItem({
   return (
     <Modal protect title={t("新建内容")} onClose={close}>
       <div className="team-card">
-        {!meeting && (
+        {!meeting && !resource && (
           <>
             <div className="team-tabs">
               {formats.map(f=><button key={f} aria-pressed={formatOf(kind)===f}
@@ -1044,6 +1156,7 @@ function NewItem({
         <input
           className="input"
           value={path}
+          disabled={resource}
           placeholder={t("文件夹路径（可选）")}
           onChange={(e) => move(e.target.value)}
         />
@@ -1054,7 +1167,7 @@ function NewItem({
           value={title}
           onChange={(e) => setTitle(e.target.value)}
         />
-        {!meeting && formatOf(kind)==="markdown" && !text.trim() &&
+        {!resource && !meeting && formatOf(kind)==="markdown" && !text.trim() &&
           <SpaceTemplatePicker {...{base,title}} apply={body=>{setText(body);resetText(n=>n+1)}}/>}
         {kind === "table" ? (
           <>

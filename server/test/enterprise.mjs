@@ -269,5 +269,13 @@ try{
   assert.ok((await readDirectory(departments)).text.includes(g1.name+" / "+g2.name+" · 1 人"));
   assert.equal((await readDirectory(people)).rev,changed.rev);
   assert.equal(changed.rev,people.rev+1);
+  await post(owner,p+"/access",{subject:"u:staff",role:"editor",version:(await get(owner,p)).version});
+  const mine=await post("staff",p+"/create",{kind:"note",title:"存档/自己"});
+  const previousFolder=await get("staff",p+"?page=1");
+  await post(owner,p+"/create",{kind:"note",title:"存档/其他人"});
+  await post("staff",p+"/trashFolder",{folder:"存档",revision:previousFolder.revision,count:1},409);
+  const latest=await get("staff",p+"?page=1");
+  await post("staff",p+"/trashFolder",{folder:"存档",revision:latest.revision,count:2},403);
+  assert.equal((await get(owner,p+"/item/"+mine.id)).rev,1);
   console.log("enterprise OK, document ACL + descriptors + synchronized directories");
 }finally{dev.stop();mock.close()}

@@ -79,3 +79,13 @@
  .ent-home>.team-line,.ent-home>.hint{margin-inline:0}
  .ent-home .library-note .notes-page{padding-inline:0}
 }
+.team .room-tree{width:100%;box-sizing:border-box;padding:8px 0 20px;min-width:0}
+.room-tree .tree-row{min-height:40px;font-size:14px}
+.room-tree .folder-overview{border:0;background:transparent;cursor:pointer;height:40px;width:40px}
+.room-tree .folder-trash:hover,.room-tree .folder-trash:focus-visible{color:var(--danger);background:var(--action-bg)}
+.room-tree .library-folder.with-overview>button.tree-row.dir{padding-right:44px}
+.room-tree .kb-card-main{border:0;text-align:left;background:none;cursor:pointer;overflow-wrap:anywhere}
+.room-tree .team-line{margin-block:6px}
+.room-tree>.team-line :is(input,select){min-width:0;max-width:100%}
+.room-tree .tree-row small{margin-right:6px}
+@media(max-width:600px){.room-tree .tree-row small{display:none}.room-tree>.team-line input{flex-basis:100%}}

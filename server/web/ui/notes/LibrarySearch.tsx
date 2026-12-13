@@ -47,7 +47,7 @@ export function LibraryMatches({ query }: { query: string }) {
           <span className="name">{x.name}</span>
         </Link>
       ))}
-      {hits.length > 0 && <div className="side-group-label">{t("组织知识库")}</div>}
+      {hits.length > 0 && <div className="side-group-label">{t("企业知识库")}</div>}
       {hits.slice(0, limit).map((x) => (
         <Link
           key={x.id}

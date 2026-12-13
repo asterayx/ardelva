@@ -46,6 +46,13 @@ try {
   await side.locator(".library-matches").getByText("模板/工作周报.md").waitFor();
   await side.getByPlaceholder("按名字筛选").fill("");
   await side.getByText("全员空间", { exact: true }).click();
+  await side.getByText("README.md", { exact: true }).waitFor();
+  assert.equal(await side.locator(".ent-tree").getByText("模板", {exact:true}).count(),0);
+  assert.equal(await side.locator(".kb-shortcuts").count(),2);
+  await side.locator(".ent-nav .kb-shortcut").first().click();
+  await page.locator(".room-tree").getByText("工作周报",{exact:true}).waitFor();
+  await side.locator(".ent-nav .kb-shortcut").last().click();
+  await page.getByRole("heading",{name:"企业技能"}).waitFor();
   await side.getByText("README.md", { exact: true }).click();
   await page.locator(".notes.has-note .cm-content[contenteditable=false]").waitFor();
   await page.goto(dev.base + "/notes");
@@ -65,6 +72,24 @@ try {
   await dlg.locator(".cm-content").filter({ hasText: "组织周会" }).waitFor();
   await dlg.getByRole("button", { name: "保存", exact: true }).click();
   await page.locator(".notes.has-note .cm-content").filter({ hasText: "组织周会" }).waitFor();
+  await dev.api("POST",dest+"/create",{kind:"note",title:"资料/培训/指南"});
+  await dev.api("POST",dest+"/create",{kind:"table",title:"资料/预算",fields:["内容"]});
+  await dev.api("POST",dest+"/create",{kind:"note",title:"资料库/保留"});
+  await page.goto(dev.base + "/spaces?org=" + org.id + "&space=" + spaces[0].id);
+  const tree=page.locator(".team .room-tree");
+  await tree.getByText("资料",{exact:true}).click();
+  await tree.getByText("培训",{exact:true}).click();
+  await page.reload();
+  await tree.getByText("指南.md",{exact:true}).waitFor();
+  await side.getByText("指南.md",{exact:true}).waitFor();
+  await tree.getByRole("button",{name:"删除文件夹「资料」",exact:true}).click();
+  await dlg.getByText(/共 2 项，含 1 张表格/).waitFor();
+  await dlg.getByRole("button",{name:"移入回收站"}).click();
+  await tree.getByText("资料",{exact:true}).waitFor({state:"detached"});
+  await tree.getByText("资料库",{exact:true}).waitFor();
+  await button("回收站").click();
+  await page.locator(".team-row").filter({hasText:"资料/预算"}).waitFor();
+  await page.locator(".team-row").filter({hasText:"资料/培训/指南"}).waitFor();
   assert.deepEqual(leaks, []);
   console.log("Template applied to organization note, no device API traffic");
 } catch (e) {

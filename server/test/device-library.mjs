@@ -37,7 +37,7 @@ try{
  const roots=page.locator(".notes-home .library-folder > button");
  await roots.first().waitFor();
  assert.match(await roots.first().innerText(),/个人知识库/);
- assert.match(await roots.nth(1).innerText(),/组织知识库/);
+ assert.match(await roots.nth(1).innerText(),/企业知识库/);
  assert.match(await roots.nth(2).innerText(),/全员空间/);
  assert.equal(await roots.first().evaluate(b=>getComputedStyle(b).borderTopWidth),"0px");
  await roots.nth(2).click();

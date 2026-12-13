@@ -1,3 +1,4 @@
+import { setLibraryPreferences } from "../lib/libraryNavigation";
 import "katex/dist/katex.min.css";
 import { OrgPage, OrgSection } from "../ui/Org";
 import { TeamSpaces } from "../ui/TeamSpaces";
@@ -116,6 +117,8 @@ const CHANGED: Record<string, () => void> = {
 Object.assign(window, {
   ardelva: {
     /// 显示哪一屏（/memory、/tasks…）
+    libraryPreferences: (values:Record<string,string>) => setLibraryPreferences(values,
+      (key,value)=>post("libraryPreference",{key,value})),
     go: (path: string) => mem.navigate(path, { replace: true }),
     look: (l: Look) => applyLook(l),
     changed: (kind: string) => CHANGED[kind]?.(),
