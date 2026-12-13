@@ -7,6 +7,8 @@ for (const file of ["site.css", "site.js", "hills.svg", "_headers", "../server/w
   copyFileSync(file, "dist/" + file.split("/").pop());
 
 const icons = {
+  shield: '<path d="M12 2 3.5 5.5V12Q4 18 12 22Q20 18 20.5 12V5.5ZM8.5 12l2.5 2.5 5-5"/>',
+  connections: '<circle cx="5" cy="12" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="18" cy="19" r="3"/><path d="m8 10.5 7-4m-7 7 7 4"/>',
   globe: '<circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4" ry="9.5"/><path d="M3 12h18"/>',
   external: '<path d="M5 19 19 5M6 5h13v13"/>',
   arrow: '<path d="M3 12h18m-7-7 7 7-7 7"/>',

@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Ardelva · ⟦个人与团队的 AI 工作空间¦An AI workspace for individuals and teams⟧</title>
-  <meta name="description" content="⟦用 Ardelva 整理会议、笔记和待办。在团队空间跟踪进展、审阅修改，也可以在自己的服务器部署。¦Turn meetings into notes and tasks. Track progress and review changes together in Ardelva, in the cloud or on your own server.⟧">
+  <title>Ardelva · ⟦个人与团队的 AI 第二大脑¦An AI second brain for you and your team⟧</title>
+  <meta name="description" content="⟦把笔记、会议和 AI 对话中的灵感汇成团队知识。用 Ardelva 从云端开始，也可以把知识库与 AI 推理一起部署在企业内网。¦Connect ideas from notes, meetings and AI conversations. Start in the cloud or host Ardelva and your AI models on your own infrastructure.⟧">
   <link rel="canonical" href="https://ardelva.com/{path}">
   <link rel="alternate" hreflang="zh-CN" href="https://ardelva.com/">
   <link rel="alternate" hreflang="en" href="https://ardelva.com/en/">
@@ -19,8 +19,8 @@
       <a class="brand" href="/{path}"><img src="/symbol.svg" width="34" height="34" alt="">Ardelva</a>
       <nav aria-label="⟦主导航¦Main navigation⟧">
         <a href="#demo">⟦产品体验¦Explore⟧</a>
-        <a href="#product">⟦功能介绍¦Features⟧</a>
-        <a href="#deploy">⟦部署方式¦Deployment⟧</a>
+        <a href="#product">⟦知识库¦Knowledge⟧</a>
+        <a href="#deploy">⟦私有化部署¦Self-hosting⟧</a>
         <a href="#faq">⟦常见问题¦FAQ⟧</a>
       </nav>
       <div class="actions">
@@ -32,56 +32,62 @@
   <main>
     <section class="hero">
       <div class="intro">
-        <h1>⟦从个人笔记，<wbr>到<em>团队行动</em>¦Turn your notes <wbr>into <em>teamwork.</em>⟧</h1>
-        <p>⟦在同一个工作空间里，让 AI 整理会议、提取待办，<br>和团队一起跟进每个决定。¦Let AI turn conversations into notes and tasks. <br>Track decisions with your team in one workspace.⟧</p>
-        <a class="cta" href="https://app.ardelva.com/">⟦打开 Ardelva¦Open Ardelva⟧ {arrow}</a>
+        <h1>⟦让知识不断生长，<wbr><em>让数据扎根本地。</em>¦Let knowledge grow. <em>Keep your data close.</em>⟧</h1>
+        <p>⟦让 AI 把对话中的灵感与已有知识相连，构建你和团队的第二大脑。<br>从云端开始，也可将知识库与 AI 推理一起部署在企业内网。¦Connect notes and conversations in an AI second brain for you and your team. <br>Start in the cloud or host Ardelva and your models on your own servers.⟧</p>
+        <div class="choices">
+          <a class="cta" href="https://app.ardelva.com/">⟦体验云端版¦Try Ardelva⟧ {arrow}</a>
+          <a class="cta secondary" href="#deploy">{shield}⟦了解私有化部署¦Self-hosting⟧</a>
+        </div>
       </div>
       <div id="demo">
         <div class="window">
           <div class="bar"><i aria-hidden="true"></i>⟦交互示例¦Interactive preview⟧</div>
           <div class="workspace">
             <div class="sidebar">
-              <strong><img src="/symbol.svg" alt="" width="24" height="24">⟦设计工作室¦Design studio⟧</strong>
+              <strong><img src="/symbol.svg" alt="" width="24" height="24">⟦产品研究¦Research⟧</strong>
               <fieldset>
                 <legend>⟦切换视图¦Switch view⟧</legend>
-                <label><input type="radio" name="view" value="notes" checked>{notes}⟦会议笔记¦Notes⟧</label>
-                <label><input type="radio" name="view" value="board">{board}⟦项目看板¦Board⟧</label>
-                <label><input type="radio" name="view" value="review">{review}⟦评审记录¦Reviews⟧</label>
+                <label><input type="radio" name="view" value="notes" checked>{notes}⟦访谈笔记¦Notes⟧</label>
+                <label><input type="radio" name="view" value="board">{board}⟦验证看板¦Board⟧</label>
+                <label><input type="radio" name="view" value="review">{review}⟦团队评审¦Reviews⟧</label>
               </fieldset>
             </div>
             <article class="notes panel">
               <div>
-                <div class="meta">{calendar} ⟦6 月 12 日 · 10:00¦June 12 · 10:00 AM⟧</div>
-                <h2>⟦夏季新品发布会¦Summer collection launch⟧</h2>
-                <p>⟦团队决定在 6 月 21 日发布新系列。首批邀请函发给老客户，周五前完成活动页面的移动端评审。¦We’ll launch on June 21. Returning customers get the first invitations. The mobile page needs a final review by Friday.⟧</p>
-                <h3>⟦会后待办¦Action items⟧</h3>
-                <label><input type="checkbox" data-task="date" checked><span>⟦确定发布日程¦Confirm the launch date⟧</span></label>
-                <label><input type="checkbox" data-task="list"><span>⟦整理首批邀请名单¦Prepare the first guest list⟧</span></label>
-                <label><input type="checkbox" data-task="page"><span>⟦评审活动页面手机版¦Review the mobile page⟧</span></label>
+                <div class="meta">{calendar} ⟦6 月 12 日 · 客户回访¦June 12 · Customer interview⟧</div>
+                <h2>⟦为什么试用只持续了一天？¦Why did the trial end after one day?⟧</h2>
+                <p>⟦“同事们都注册了，可一进来就看到一张空白页。大家不知道第一条该写什么，后来又回到群里讨论了。”¦“Everyone signed up, but we all landed on a blank page. Nobody knew what to write first, so we went back to the group chat.”⟧</p>
+                <h3>⟦下一步验证¦What to test⟧</h3>
+                <label><input type="checkbox" data-task="date" checked><span>⟦对照上月访谈¦Compare last month’s interviews⟧</span></label>
+                <label><input type="checkbox" data-task="list"><span>⟦准备一份可编辑的示例笔记¦Write an editable sample note⟧</span></label>
+                <label><input type="checkbox" data-task="page"><span>⟦观察新团队的首次协作¦Watch a new team try it⟧</span></label>
               </div>
               <aside>
                 <h3>{sparkle}⟦AI 助理¦AI assistant⟧</h3>
-                <p class="prompt">⟦会上怎么分工的？¦Who took on each task?⟧</p>
-                <p>⟦林夏负责整理邀请名单，陈宇负责移动端评审。两项工作都要在周五前完成。¦Lin will prepare the guest list and Chen will review the mobile page. Both are due by Friday.⟧</p>
-                <div class="source">{notes}⟦来源 · 会议笔记¦Source · Meeting notes⟧</div>
+                <p class="prompt">⟦上个月的访谈里有类似线索吗？¦Did we hear this last month?⟧</p>
+                <p>⟦有。另一个团队直到有人贴出周会纪要，才开始一起写。也许大家需要一份能接着写的内容。¦Yes. Another team only started writing together after someone shared meeting notes. A draft might make it easier to join in.⟧</p>
+                <details id="source" class="source">
+                  <summary>{notes}⟦查看原文 · 5 月 8 日¦Read source · May 8⟧</summary>
+                  <p>⟦“周会结束后我贴了纪要。那天下午，三位同事在上面补了细节。”¦“I posted the minutes after our weekly meeting. Three colleagues added details that afternoon.”⟧</p>
+                </details>
               </aside>
             </article>
             <article class="board panel">
-              <div class="meta">{board} ⟦项目看板¦Project board⟧</div>
-              <h2>⟦夏季新品发布会¦Summer collection launch⟧</h2>
+              <div class="meta">{board} ⟦验证看板¦Experiment board⟧</div>
+              <h2>⟦示例笔记能让团队更快动笔吗？¦Can a sample note help teams get started?⟧</h2>
               <div class="columns">
-                <section><h3>⟦待开始¦To do⟧</h3><div data-card="list">⟦整理首批邀请名单¦Prepare the first guest list⟧<small>⟦林夏 · 周五¦Lin · Friday⟧</small></div></section>
-                <section><h3>⟦进行中¦In progress⟧</h3><div data-card="page">⟦评审活动页面手机版¦Review the mobile page⟧<small>⟦陈宇 · 周五¦Chen · Friday⟧</small></div></section>
-                <section><h3>⟦已完成¦Done⟧</h3><div data-card="date">⟦确定发布日程¦Confirm the launch date⟧<small>⟦6 月 12 日¦June 12⟧</small></div></section>
+                <section><h3>⟦待开始¦To do⟧</h3><div data-card="page">⟦观察新团队的首次协作¦Watch a new team try it⟧<small>⟦陈宇 · 周五¦Chen · Friday⟧</small></div></section>
+                <section><h3>⟦进行中¦In progress⟧</h3><div data-card="list">⟦准备一份可编辑的示例笔记¦Write an editable sample note⟧<small>⟦林夏 · 周三¦Lin · Wednesday⟧</small></div></section>
+                <section><h3>⟦已完成¦Done⟧</h3><div data-card="date">⟦对照上月访谈¦Compare last month’s interviews⟧<small>⟦林夏 · 6 月 12 日¦Lin · June 12⟧</small></div></section>
               </div>
             </article>
             <article class="review panel">
-              <div class="meta">{review} ⟦协作记录¦Activity history⟧</div>
-              <h2>⟦评审活动页面手机版¦Review the mobile page⟧</h2>
+              <div class="meta">{review} ⟦团队知识库 · 评审记录¦Team knowledge base · Review history⟧</div>
+              <h2>⟦新团队的第一篇笔记¦A team’s first note⟧</h2>
               <ol>
-                <li><b>⟦林夏¦Lin⟧</b> · 10:24<p>⟦上传了第二版页面，更新了报名表单。¦Uploaded the second draft with a revised registration form.⟧</p></li>
-                <li><b>⟦陈宇¦Chen⟧</b> · 10:38<p>⟦建议修改 · 在报名按钮旁加上活动日期，方便手机用户确认。¦Changes requested · Put the date next to the sign-up button so it’s easy to check on a phone.⟧</p></li>
-                <li><b>⟦林夏¦Lin⟧</b> · 10:52<p>⟦已补充 6 月 21 日的活动日期，等待复核。¦Added June 21 to the form. Ready for another review.⟧</p></li>
+                <li><b>⟦林夏¦Lin⟧</b> · 10:24<p>⟦两次访谈都提到了第一篇笔记。建议给新团队一份可以一起补充的周会纪要。¦Both interviews point to the first note. Let’s give new teams a draft meeting note to edit together.⟧</p></li>
+                <li><b>⟦陈宇¦Chen⟧</b> · 10:38<p>⟦也可能是周会本身促成了协作。能否比较同样开周会、有无示例的两组团队？¦The meeting itself may have prompted people to contribute. Can we compare teams that all hold weekly meetings, with and without a draft?⟧</p></li>
+                <li><b>⟦林夏¦Lin⟧</b> · 10:52<p>⟦已将这个想法标为待验证，并把两组的比较方法补进研究笔记。¦I marked this as a hypothesis and added the comparison to our research notes.⟧</p></li>
               </ol>
             </article>
           </div>
@@ -89,34 +95,38 @@
       </div>
     </section>
     <section id="product" class="wrap section">
-      <h2>⟦讨论之后，接着做什么？¦Pick up where the conversation left off⟧</h2>
+      <h2>⟦一个人的灵感，一群人的积累。¦One person’s idea becomes shared knowledge.⟧</h2>
       <div class="steps">
         <article>{notes}
-          <h3>⟦让笔记留住上下文¦Keep the context⟧</h3>
-          <p>⟦把录音转成文字，请 AI 提炼决定和待办。下次写方案时，选中一段笔记就能接着问。¦Transcribe a meeting and ask AI to pull out decisions and tasks. Select a passage later to ask a follow-up as you write.⟧</p>
+          <h3>⟦留住一闪而过的念头¦Capture a passing thought⟧</h3>
+          <p>⟦把一段 AI 对话存进笔记，或让 AI 从会议录音里整理出关键决定。下次打开项目页，还能找到当时的来龙去脉。¦Save part of an AI conversation to a note, or turn a meeting recording into a record of decisions. When you revisit a project, the reasoning is still there.⟧</p>
         </article>
-        <article>{board}
-          <h3>⟦用不同视图跟进项目¦See the work your way⟧</h3>
-          <p>⟦在表格里核对每一项任务，切到看板按进展分组，再从日历查看即将到期的事项。¦Check the details in a table, group the same records by status on a board, or see upcoming deadlines on a calendar.⟧</p>
+        <article>{connections}
+          <h3>⟦从旧资料里发现新线索¦Find connections across notes⟧</h3>
+          <p>⟦带着今天的问题，让 AI 对照过去的访谈、文档和项目记录。回到原文核对细节，把值得追问的线索写下来。¦Ask AI to compare a new question with earlier interviews, documents and project notes. Check the sources and keep the leads worth pursuing.⟧</p>
         </article>
         <article>{review}
-          <h3>⟦把反馈留在原处¦Review in context⟧</h3>
-          <p>⟦在记录旁查看谁改了哪些内容，留下意见或提出修改建议。等同事上线，就能从这里继续。¦See who changed a record and leave a comment or request revisions alongside it. Teammates can respond on their own schedule.⟧</p>
+          <h3>⟦把想法交给团队打磨¦Refine ideas together⟧</h3>
+          <p>⟦私人笔记由你决定分享哪些。把选好的内容放进团队空间，让同事补充证据、提出不同看法，留下每次修改的记录。¦Choose what to share from your private notes. In a team space, colleagues can add evidence, challenge an assumption and trace how a decision changed.⟧</p>
         </article>
       </div>
     </section>
     <section id="deploy" class="section"><div class="wrap">
-      <h2>⟦选择数据存放的位置¦Choose where your data lives⟧</h2>
+      <h2>⟦从云端体验，到企业私有化部署。¦Start in the cloud. Bring AI in-house.⟧</h2>
       <div class="options">
-        <article><h3>{cloud}⟦使用云端版¦Use the cloud⟧</h3>
-          <p>⟦个人和团队从同一入口登录。个人账号预置模型和搜索服务，也可以接入自己的 API。团队服务由组织单独配置。¦One sign-in for personal and team spaces. Use the included personal model and search tools or connect your own APIs. Organizations configure team services separately.⟧</p>
-          <a href="https://app.ardelva.com/">app.ardelva.com {external}</a>
+        <article><h3>{cloud}⟦云端体验¦Ardelva Cloud⟧</h3>
+          <p>⟦打开浏览器就能开始。个人账号内置模型和搜索服务，也可填写自己的 API。组织可以单独为团队配置模型。¦Get started in a browser. Personal accounts include a model and search tools, with the option to use your own APIs. Organizations configure team models separately.⟧</p>
+          <a href="https://app.ardelva.com/">⟦打开云端版¦Open Ardelva Cloud⟧ {external}</a>
         </article>
-        <article><h3>{server}⟦部署在自己的服务器¦Host on your own server⟧</h3>
-          <p>⟦笔记、对话和附件保存在本地磁盘。管理员可指定模型、语音和搜索服务。使用外部 API 时，相关内容会发送给所选服务。¦Store notes, conversations and files on local disk. Configure model, speech and search services. External APIs receive the content needed to process requests.⟧</p>
+        <article><h3>{server}⟦企业私有化部署¦Self-hosted Ardelva⟧</h3>
+          <p>⟦把应用、知识库和附件部署在自己的服务器上。通过内部 API 接入本地大模型、向量检索、重排和语音识别服务。¦Run the app and store notes and files on your own servers. Connect to local models for chat, embeddings, reranking and speech recognition through internal APIs.⟧</p>
           <a href="#private">⟦如何连接私有服务器？¦How do I connect?⟧ {arrow}</a>
         </article>
       </div>
+      <div class="boundary">{shield}<div>
+        <h3>⟦怎样才能让数据不出域？¦What keeps data inside your network?⟧</h3>
+        <p>⟦让存储和 AI 推理都在企业内网运行，关闭外部搜索、第三方工具等外发服务，并用企业网络策略限制出站访问。若启用外部 API，相关内容会发送给所选服务商。¦Keep storage and AI inference on your network. Disable external search, third-party tools and other outbound services, and restrict outbound traffic at the network level. If you enable external APIs, they receive the content needed to process requests.⟧</p>
+      </div></div>
     </div></section>
     <section id="faq" class="wrap section">
       <h2>⟦常见问题¦Common questions⟧</h2>
@@ -124,8 +134,14 @@
         <details id="platforms"><summary>⟦需要安装客户端吗？¦Do I need to install an app?⟧</summary>
           <p>⟦在电脑或手机浏览器打开网页版即可使用。也可以在 iPhone、iPad 和 Mac 客户端登录同一台服务器，继续处理你的笔记和对话。¦Open the web app in a desktop or mobile browser. You can also sign in to the same server on iPhone, iPad or Mac to continue your notes and conversations.⟧</p>
         </details>
+        <details id="personal"><summary>⟦加入团队后，同事能看到我的私人对话吗？¦Can my team read my private chats?⟧</summary>
+          <p>⟦加入组织不会自动公开你的对话、记忆和笔记。你可以单独整理适合共享的内容，放进指定团队空间，再按权限邀请同事查看或评审。¦Joining an organization keeps your chats, memories and notes private. You choose which material to add to a team space and who can view or review it.⟧</p>
+        </details>
         <details id="sharing"><summary>⟦分享后，对方会看到后续修改吗？¦Will people see later edits to a shared note?⟧</summary>
           <p>⟦固定快照保留分享时的版本。手动发布由你决定何时更新。自动跟随会展示最新内容。还可以设置密码、有效期和附件访问权限。¦A snapshot keeps the original version. Manual publishing lets you decide when to update the link. A live link shows the latest content. You can set a password, an expiry date and attachment permissions.⟧</p>
+        </details>
+        <details id="models"><summary>⟦私有化部署后，AI 模型会自动在本地运行吗？¦Does self-hosting automatically run the models locally?⟧</summary>
+          <p>⟦不会。应用和模型可以分开部署。企业需要先在内网提供模型服务，再把对应的 API 地址和凭据配置到 Ardelva 中。¦No. Ardelva and the models can run separately. Your organization needs to provide internal model services and configure their API endpoints and credentials in Ardelva.⟧</p>
         </details>
         <details id="private"><summary>⟦如何连接私有服务器？¦How do I connect to a private server?⟧</summary>
           <p>⟦向管理员获取服务器地址。在浏览器中直接打开，或在客户端登录页将默认地址替换为该地址。¦Ask your administrator for the server URL. Open it in your browser or replace the default address on the app’s sign-in screen.⟧</p>

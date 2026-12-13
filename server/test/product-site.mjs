@@ -42,6 +42,8 @@ for (const engine of ["chromium", "firefox", "webkit"]) {
         assert.equal(await page.locator("html").getAttribute("lang"), path === "/" ? "zh-CN" : "en");
         assert.equal(await page.locator('a[href="https://app.ardelva.com/"]').count(), 3);
         if (path === "/en/") assert.doesNotMatch(await page.locator("main").textContent(), /\p{Script=Han}/u);
+        assert.equal(await page.locator(".intro .secondary").getAttribute("href"), "#deploy");
+        assert.match(await page.locator(".boundary").innerText(), path === "/" ? /外部 API/ : /external APIs/);
         await checkLayout();
         if (process.env.SITE_SHOTS && engine === "chromium")
           await page.screenshot({ path: process.env.SITE_SHOTS + "/" + width + (path === "/" ? "zh" : "en") + ".png", fullPage: true });
@@ -65,6 +67,16 @@ for (const engine of ["chromium", "firefox", "webkit"]) {
         assert.ok(await page.locator('[data-task="list"]').isChecked());
       }
     }
+    await page.goto(root + "/#demo");
+    await page.locator("#source summary").click();
+    assert.ok(await page.locator("#source p").isVisible());
+    await switchLanguage("/en/");
+    assert.ok(await page.locator("#source p").isVisible());
+    assert.match(await page.locator("#source p").innerText(), /Three colleagues/);
+    await page.locator(".secondary").click();
+    await page.waitForURL(root + "/en/#deploy");
+    await page.locator("#models summary").click();
+    assert.ok(await page.locator("#models p").isVisible());
     await page.goto(root + "/?view=invalid&done=999#demo");
     assert.ok(await page.locator(".notes").isVisible());
     assert.equal(await page.locator("[data-task]:checked").count(), 1);
