@@ -4,7 +4,7 @@ import { draftSlot } from "./drafts";
 import { useStore } from "./store";
 import { sendAcked, sendFailed, sendStarted } from "./timing";
 
-type Entry = { convId: string; message: ChatMessage; fresh: boolean; error?: string; sending?: boolean };
+type Entry = { localEvidence?: string; convId: string; message: ChatMessage; fresh: boolean; error?: string; sending?: boolean };
 export const useOutbox = create<{ items: Entry[] }>(() => ({ items: [] }));
 const slot = () => draftSlot<Entry[]>("chat", "outbox");
 
@@ -47,7 +47,7 @@ export async function deliver(entry: Entry) {
   update(message.id, { ...entry, sending: true });
   sendStarted(convId);
   try {
-    const r = await API.send(convId, message);
+    const r = await API.send(convId, message, entry.localEvidence);
     sendAcked(convId, !!r.queued);
     update(message.id);
     if (!useStore.getState().messages[convId] || entry.error !== undefined) {

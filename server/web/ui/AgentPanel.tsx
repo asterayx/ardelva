@@ -4,11 +4,12 @@ import {AgentFrame} from "./AgentFrame";
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "wouter";
 import { FileText, History, Paperclip, Plus, Sparkles, Table2, TextCursorInput, TextSelect, Trash2, X } from "lucide-react";
-import { API, type Attachment, type ChatMessage } from "../lib/api";
+import { asksForLibrary, localEvidence, applyLocalEdits } from "../lib/localAssistant";
+import { API, auth, type Attachment, type ChatMessage } from "../lib/api";
 import type { MessageContext } from "../../src/protocol";
 import { useStore } from "../lib/store";
 import { Composer, MessageList, selectionLabel, sendChat } from "./Chat";
-import { Lightbox, useConfirm } from "./common";
+import { Lightbox, useConfirm, toast, errorText } from "./common";
 import type { PageType } from "../lib/pages";
 import { jotPromptMany, useAgentRequest, type AgentRequest, type JotAction } from "../lib/agentRequest";
 import { NotesAPI, type JotChat } from "../lib/notes";
@@ -46,7 +47,7 @@ export interface AgentFile { id: string; path: string; size: number }
 
 const fileName = (p: string) => p.split("/").pop() ?? p;
 
-export function AgentPanel({ subject, selection, onClose, onInsert, pageType, files = [], anchor = null, anchorLabel = "", onClearAnchor, onAnswer, ask }: {
+export function AgentPanel({ subject, selection, onClose, onInsert, pageType, files = [], anchor = null, anchorLabel = "", onClearAnchor, onAnswer, currentText, ask }: {
   subject: AgentSubject;
   /// 编辑器里当前选中的文字（没有为空）
   selection: string;
@@ -62,7 +63,8 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   anchorLabel?: string;
   onClearAnchor?: () => void;
   /// 写到这里的回答出来了：写进笔记
-  onAnswer?: (text: string) => void;
+  currentText?:()=>string|undefined;
+  onAnswer?: (text: string,before?:string) => void;
   /// 点了 ✨：输入框拿到焦点（text 是「@ai 指令」带来的、直接发送的指令）
   ask?: { seq: number; text?: string } | null;
 }) {
@@ -77,6 +79,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   const [showList, setShowList] = useState(false);
   /// 「加进表格…」的表格清单（null = 没打开）
   const [tablePick, setTablePick] = useState<TableMeta[] | null>(null);
+  const [searchLocal,search]=useState<boolean>();
   const [withNote, setWithNote] = useState(true);
   const [withSel, setWithSel] = useState(true);
   const [output, setOutput] = useState<AgentOutput>(defaultOutput);
@@ -95,6 +98,8 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   useEffect(() => {
     setConvId(undefined);
     setShowList(false);
+    pending.current=null;
+    search(undefined);
     setWithNote(true);
     setOutput(defaultOutput);
     setPicked(new Set(subject.kind === "file" ? [subject.id] : []));
@@ -109,7 +114,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
 
   const sel = withSel ? selection.trim() : "";
   /// 写到这里：等这次回答结束，把最后的回答交给 onAnswer
-  const pending = useRef<{ after: number; sawRun: boolean } | null>(null);
+  const pending = useRef<{ message:string; before?:string; create?:boolean; sawRun: boolean; anchor?:NoteAnchor|null } | null>(null);
   const send = async (text: string, attachments: Attachment[], effort: ChatMessage["effort"], over?: { selection?: string; output?: AgentOutput; chats?: string[] }) => {
     const out = over?.output ?? output;
     const here = !over && !isFile && out === "note" && anchor && onAnswer ? anchor : null;
@@ -123,9 +128,22 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
       anchor: here ? { selected: !!here.text, before: here.before, after: here.after } : null,
       ...(over?.chats ? { chats: over.chats } : {}),
     };
-    if (here) pending.current = { after: useStore.getState().messages[convId ?? ""]?.length ?? 0, sawRun: false };
+    let evidence:string|undefined, before:string|undefined;
+    if(auth.localLibrary && context.note && !isFile){
+      try {
+        const body=currentText?.()??(await NotesAPI.read(subject.id)).content;
+        if(body==null)throw new Error(t("无法读取当前笔记"));
+        context.local=true;
+        evidence=await localEvidence(context,body,text,searchLocal??asksForLibrary(text));
+        if(context.output==="note"&&!here)before=body;
+      } catch(e){toast(errorText(e));return}
+    }
+    const create=context.local && context.output==="new_note";
     const id = await sendChat({
-      id: convId, text, attachments, effort, context,
+      id: convId, text, attachments, effort, context, localEvidence:evidence,
+      onMessage:message=>{
+        if (here || before!==undefined || create) pending.current={message,before,create,sawRun:false,anchor:here};
+      },
       subject: { kind: "note", id: subject.id, path: subject.path },
       onCreated: (newId) => setConvId(newId),
     });
@@ -166,8 +184,19 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
     if (run) { p.sawRun = true; return; }
     if (!p.sawRun) return;
     pending.current = null;
-    const last = (messages ?? []).slice(p.after).filter((m) => m.role === "assistant" && m.text.trim()).pop();
-    if (last && !last.isError) onAnswer?.(last.text);
+    const index=messages?.findIndex(m=>m.id===p.message)??-1;
+    if(!messages || index<0 || messages.slice(index+1).some(m=>m.role==="user"))return;
+    const last=messages.slice(index+1).filter(m=>m.role==="assistant"&&!m.isNote).pop();
+    if(!last?.text.trim() || last.isError || last.toolCalls?.length)return;
+    if(p.create){
+      const path=subject.path.replace(/[^/]+$/,"")+t("新笔记")+"-"+Date.now()+".md";
+      void NotesAPI.save({path,content:last.text,baseRev:0}).then(()=>toast(path)).catch(e=>toast(errorText(e)));
+    } else if(p.before!==undefined){
+      const after=applyLocalEdits(p.before,last.text);
+      if(after===null)toast(t("无法唯一匹配原文，未修改笔记"));
+      else onAnswer?.(after,p.before);
+    } else if(p.anchor===anchor)onAnswer?.(last.text);
+    else toast(t("选区已改变，未修改笔记"));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [run, messages]);
 
@@ -206,7 +235,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
     void send(prompt, attachments, effort, { selection: st.req.selection, output: st.req.output, chats: st.picked });
   };
 
-  const newChat = () => { setConvId(undefined); setShowList(false); setStaged(null); };
+  const newChat = () => { pending.current=null; setConvId(undefined); setShowList(false); setStaged(null); };
 
   // 从笔记里开的对话多半是一次性的：列表里可以一条条删，也可以把这篇的全部删掉
   const confirm = useConfirm();
@@ -234,6 +263,12 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   ));
   const chips: ReactNode = isFile ? <div className="agent-chips">{fileChips}</div> : (withNote || sel || anchor) ? (
     <div className="agent-chips">
+      {auth.localLibrary && withNote && <select className="agent-chip" aria-label={t("本机检索范围")}
+        title={t("当前正文和命中的片段将发送给模型")} value={searchLocal===undefined?"auto":searchLocal?"library":"note"}
+        onChange={e=>search(e.target.value==="auto"?undefined:e.target.value==="library")}>
+        <option value="auto">{t("按提问检索")}</option><option value="note">{t("仅当前笔记")}</option>
+        <option value="library">{t("个人知识库")}</option>
+      </select>}
       {withNote && <span className="agent-chip" title={subject.path}><FileText size={13} />{subject.title}<button onClick={() => setWithNote(false)} aria-label={t("不带这篇笔记")}><X size={11} /></button></span>}
       {anchor && output === "note" && <span className="agent-chip here" title={t("回答写到这里，确认后才写进笔记")}><TextCursorInput size={13} />{t("写到{place}", { place: anchorLabel })}<button onClick={onClearAnchor} aria-label={t("不写到这里，让助理自己决定改哪里")}><X size={11} /></button></span>}
       {sel && !(anchor && output === "note" && anchor.text.trim() === sel) && <span className="agent-chip" title={sel}><TextSelect size={13} />{t("选中的「{text}」", { text: selectionLabel(sel, 18) })}<button onClick={() => setWithSel(false)} aria-label={t("不带选中的文字")}><X size={11} /></button></span>}

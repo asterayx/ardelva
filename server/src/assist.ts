@@ -146,7 +146,8 @@ export async function ask(
     attachments: await attachmentCache(deps, atts),
     onDelta: (d) => { if (d.kind === "text") emit({ delta: d.text }); },
   });
-  if (!r.text && r.notice) throw new AssistError(r.notice, 502);
+  if (r.notice) throw new AssistError(r.notice, 502);
+  if (!r.text.trim()) throw new AssistError("模型未返回正文，请重试", 502);
   return r.text;
 }
 
@@ -171,7 +172,7 @@ export async function noteEdit(
     effort: resolveEffort(p, () => classifyEffort({ text: instruction, attachments: [] })),
     onDelta: (d) => { if (d.kind === "text") emit({ delta: d.text }); },
   });
-  if (!r.text && r.notice) throw new AssistError(r.notice, 502);
+  if (r.notice) throw new AssistError(r.notice, 502);
   const { edits, summary } = parseAIEdits(r.text);
   if (!edits.length) throw new AssistError(summary ? `没有改动：${summary}` : "AI 没有给出修改", 422);
   const res = applyAIEdits(marked, edits);
@@ -191,7 +192,8 @@ export async function complete(
     effort: resolveEffort(p, () => req.effort ?? "medium"),
     onDelta: (d) => { if (d.kind === "text") emit({ delta: d.text }); },
   });
-  if (!r.text && r.notice) throw new AssistError(r.notice, 502);
+  if (r.notice) throw new AssistError(r.notice, 502);
+  if (!r.text.trim()) throw new AssistError("模型未返回正文，请重试", 502);
   return r.text;
 }
 

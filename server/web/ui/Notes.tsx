@@ -349,20 +349,21 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const openAgentRef = useRef(openAgent);
   openAgentRef.current = openAgent;
   /// 助理的内容写到记下的位置（没记就写到光标处）：直接写进编辑器，选中写进去的那段，提示里可以撤销（⌘Z 也行）
-  const applyText = (raw: string, auto = false) => {
+  const applyText = (raw: string, auto = false,before?:string) => {
     const v = editor.current?.view;
     if (!v) return;
     const doc = v.state.doc.toString();
-    const text = auto ? unwrapAnswer(raw) : raw;
+    if(before!==undefined && before!==doc){toast(t("正文已经改变，未覆盖你的修改"));return}
+    const text = auto && before===undefined ? unwrapAnswer(raw) : raw;
     let at = anchor ? resolveAnchor(doc, anchor) : null;
     if (!at) {
       if (anchor && auto) { setError(t("找不到当时选中的位置了（那段文字可能被改过），请重新选中再点 ✨")); return; }
       const m = v.state.selection.main;
       at = { from: m.from, to: m.to };
     }
-    const after = placeText(doc, at.from, at.to, text);
+    const after = before!==undefined ? text : placeText(doc, at.from, at.to, text);
     if (after === doc) return;
-    const done = at.to > at.from ? t("助理替换了选中的 {n} 个字", { n: at.to - at.from }) : t("助理写到了第 {n} 行", { n: v.state.doc.lineAt(at.from).number });
+    const done = before!==undefined ? t("助理已更新当前笔记") : at.to > at.from ? t("助理替换了选中的 {n} 个字", { n: at.to - at.from }) : t("助理写到了第 {n} 行", { n: v.state.doc.lineAt(at.from).number });
     // 只换掉变了的那一段
     let a = 0;
     while (a < doc.length && a < after.length && doc[a] === after[a]) a++;
@@ -499,7 +500,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           <AgentPanel subject={{ kind: note.kind === "file" ? "file" : "note", id: note.id, path: note.path, title: baseName(note.path) }} selection={note.kind === "md" ? selection : ""}
             onClose={toggleAgent} onInsert={note.kind === "md" ? (t) => applyText(t) : undefined} pageType={note.kind === "md" ? pageType : null} files={noteFiles}
             anchor={note.kind === "md" ? anchor : null} anchorLabel={anchor ? anchorLabel(anchor) : ""} onClearAnchor={() => setAnchor(null)}
-            onAnswer={note.kind === "md" ? (t) => applyText(t, true) : undefined} ask={ask} />
+            currentText={()=>editor.current?.view?.state.doc.toString()}
+            onAnswer={note.kind === "md" ? (t,before) => applyText(t, true,before) : undefined} ask={ask} />
         )} header={
           <TopBar menu={<>{/* 打开了笔记（二级页面）：手机上和 iOS 一样只有返回 */}{!note && menu}{note && <button className="icon-btn mobile-only" onClick={() => navigate("/notes")} aria-label={t("全部笔记")}><ChevronLeft size={19} /></button>}</>} title={note ? <span className="notes-crumb" title={note.path}>{parents.length ? parents.map((p) => {
             const n = notes.find((x) => x.path === p);

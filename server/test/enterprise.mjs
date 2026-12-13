@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { startDevServer } from "./embed/host.mjs";
 import { createServer } from "node:http";
-let recorded=[],duringVoice;
+let recorded=[],duringVoice,lastPrompt,truncate=false;
 const mock=createServer(async(req,res)=>{
  let raw="";for await(const c of req) raw+=c;
  if(req.url.endsWith("/audio/transcriptions")){
@@ -12,9 +12,10 @@ const mock=createServer(async(req,res)=>{
  }
  const b=JSON.parse(raw);
  res.setHeader("content-type","application/json");
- if(req.url.endsWith("/embeddings"))return res.end(JSON.stringify({data:b.input.map((_,index)=>({index,embedding:[1,0]}))}));
+ if(req.url.endsWith("/embeddings"))return res.end(JSON.stringify({data:b.input.map((text,index)=>({index,embedding:/极光|BACK-907/.test(text)?[0,1]:[1,0]}))}));
  if(req.url.endsWith("/rerank"))return res.end(JSON.stringify({results:b.documents.map((_,index)=>({index,relevance_score:1}))}));
- res.end(JSON.stringify({choices:[{message:{role:"assistant",content:"基于授权资料"}}],usage:{prompt_tokens:15,completion_tokens:5}}));
+ lastPrompt=b.messages.at(-1).content;
+ res.end(JSON.stringify({choices:[{message:{role:"assistant",content:"基于授权资料"},finish_reason:truncate?"length":"stop"}],usage:{prompt_tokens:15,completion_tokens:5}}));
 });
 await new Promise(resolve=>mock.listen(0,"127.0.0.1",resolve));
 const baseURL="http://127.0.0.1:"+mock.address().port+"/v1";
@@ -104,19 +105,44 @@ try{
   assert.ok(!answer.sources.some(s=>s.id===draft.id));
   assert.ok(answer.sources.some(s=>s.id===doc.id));
   assert.deepEqual(answer.methods,["全文","向量","重排"]);
+  assert.ok(answer.previous);
+  await post("staff",q,{...question,previous:answer.previous,text:"刚才的结论？"});
+  assert.match(lastPrompt,/入职和研发/);
+  assert.match(lastPrompt,/基于授权资料/);
+  await post("lead",q,{...question,previous:answer.previous},409);
+  await post("staff",q,{...question,scope:"current",previous:answer.previous},409);
   const limited=await post("lead",q,question);
   assert.equal(limited.sources.length,3);
   assert.ok(!limited.sources.some(s=>s.id===doc.id));
   const v=(await get(owner,p)).version;
   await post(owner,p+"/access",{subject:"u:staff",role:"remove",version:v});
+  await post("staff",q,{...question,previous:answer.previous},409);
   assert.deepEqual((await post("staff",q,question)).sources.map(s=>s.id).sort(),limited.sources.map(s=>s.id).sort());
   await post(owner,p+"/create",{kind:"task",title:"过期",text:"检查",due:"2021-01-01"});
   await post(owner,p+"/create",{kind:"task",title:"无期限",text:"检查"});
   assert.equal((await get(owner,o+"/dashboard")).overdue,1);
+  await post(owner,root+"/"+common.id+"/create",{kind:"note",title:"Northern lights",text:"Aurora return code BACK-907"});
   for(let n=0;n<26;n++)await post(owner,root+"/"+common.id+"/create",{kind:"note",title:"示例"+n,text:"内部资料"});
   await post(owner,o+"/reindex",{});
   const first=await post("staff",q,{text:"入职",scope:"current"});
   assert.ok(first.partial && first.sources.some(s=>s.title==="入职"));
+  const semantic=await post("staff",q,{text:"极光",scope:"current"});
+  assert.ok(!semantic.partial && semantic.sources.some(s=>s.title==="Northern lights"));
+  assert.match(lastPrompt,/BACK-907/);
+  const assist=root+"/"+common.id+"/synthesize/"+directories[0].id;
+  await post("staff",assist,{mode:"document",rev:1,question:"越界"},409);
+  const longNote=await post(owner,root+"/"+common.id+"/create",{kind:"note",title:"测试长文",text:"第一版"});
+  const target=root+"/"+common.id+"/synthesize/"+longNote.id;
+  const request={mode:"document",rev:1,question:"校验码？",draft:"甲".repeat(32000)+"TAIL-663"};
+  await post(owner,target,request);
+  assert.match(lastPrompt,/TAIL-663/);
+  truncate=true;
+  const incomplete=await post(owner,target,request,502);
+  assert.match(incomplete.error,/截断/);
+  truncate=false;
+  await post(owner,target,{...request,draft:"甲".repeat(64001)},400);
+  await post(owner,target,{...request,draft:"甲".repeat(64001),selection:"一个选区"});
+  assert.ok(lastPrompt.includes("一个选区")&&!lastPrompt.includes("甲"));
   await req(owner,"PUT",o+"/dashboard",{limit:4});
   await post("staff",q,question,429);
   await post("staff",o+"/reindex",{},403);

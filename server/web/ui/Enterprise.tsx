@@ -288,7 +288,7 @@ export function CompanyNav({tab}:{tab:LibraryTab}){
   </nav>
 }
 
-type Answer={answer:string;methods:string[];partial:boolean;sources:{space:string;id:string;room:string;title:string;rev:number}[]};
+type Answer={previous?:string;answer:string;methods:string[];partial:boolean;sources:{space:string;id:string;room:string;title:string;rev:number}[]};
 export function KnowledgeAsk({base,room,rooms,open}:{base:string;room:Space;rooms:Space[];open:(id:string,item?:string)=>void}){
   const [scope,set]=useState("common"),[chosen,pick]=useState([room.id]),[question,edit]=useState("");
   const [result,show]=useState<Answer>(),[status,say]=useState(""),[busy,wait]=useState(false);
@@ -296,18 +296,24 @@ export function KnowledgeAsk({base,room,rooms,open}:{base:string;room:Space;room
   const available = rooms.filter(s => !s.archived);
   const selected = available.filter(s => chosen.includes(s.id)).map(s => s.id);
   const canSend = !busy && !!question.trim() && (scope !== "custom" || !!selected.length);
+  const [turns,remember]=useState<{question:string;answer:string;previous?:string}[]>([]);
   function resetAnswer() {
+    remember([]);
     show(undefined);
     say("");
   }
   async function send() {
     if (!canSend) return;
     wait(true);
-    resetAnswer();
+    show(undefined);
+    say("");
     try {
-      show(await post<Answer>(base+"/"+room.id+"/knowledge/"+room.id, {
-        text: question.trim(), scope, rooms: scope === "custom" ? selected : [],
-      }));
+      const response=await post<Answer>(base+"/"+room.id+"/knowledge/"+room.id, {
+        text: question.trim(), scope, rooms: scope === "custom" ? selected : [], previous:turns.at(-1)?.previous,
+      });
+      show(response);
+      remember([...turns,{question:question.trim(),answer:response.answer,previous:response.previous}].slice(-5));
+      edit("");
     } catch (e) { say(errorText(e)); }
     finally { wait(false); }
   }
@@ -316,7 +322,7 @@ export function KnowledgeAsk({base,room,rooms,open}:{base:string;room:Space;room
     say("");
     try {
       const r = await post<{id:string}>(base+"/"+room.id+"/create", {
-        kind: "note", title: question.trim().slice(0,200),
+        kind: "note", title: turns.at(-1)!.question.slice(0,200),
         text: answer.answer+"\n\n"+answer.sources.map(s=>s.title+" v"+s.rev).join("\n"),
       });
       open(room.id,r.id);
@@ -324,6 +330,12 @@ export function KnowledgeAsk({base,room,rooms,open}:{base:string;room:Space;room
     finally { share(false); wait(false); }
   }
   return <section className="ent-ask" aria-label={t("AI 助理")}>
+    {!!turns.length && <div className="team-line">
+      <details><summary>{t("最近对话")} · {turns.length}</summary>
+        {turns.map((turn,i)=><div key={i}><strong>{turn.question}</strong><p>{turn.answer}</p></div>)}
+      </details>
+      <button className="btn sm" disabled={busy} onClick={resetAnswer}>{t("新建对话")}</button>
+    </div>}
     <div className="composer-wrap">
       <div className="composer">
         {scope === "custom" && <div className="ent-choices" role="group" aria-label={t("选择空间")}>
@@ -336,7 +348,7 @@ export function KnowledgeAsk({base,room,rooms,open}:{base:string;room:Space;room
         </div>}
         <ComposerInput placeholder={t("问助理，查找企业知识库中的资料…")}
           value={question} maxLength={500} disabled={busy} onSubmit={send}
-          onChange={value => { edit(value); resetAnswer(); }}/>
+          onChange={value => { edit(value); say(""); }}/>
         <div className="composer-bar">
           <label className="agent-chip ent-scope">
             <BookOpen size={14} aria-hidden="true"/>

@@ -226,10 +226,10 @@ export const API = {
   restore: (id: string) => api("PATCH", `/conversations/${id}`, { trashed: false }),
   /// 发消息：网络出错（手机 Safari 复用了已经断开的连接时报「Load failed」、回应在路上丢了、20 秒没回应）自动重发两次。
   /// 消息 id 不变，服务器已经收到过的同一条不会重复处理
-  send: async (id: string, message: ChatMessage) => {
+  send: async (id: string, message: ChatMessage, localEvidence?: string) => {
     for (let attempt = 0; ; attempt++) {
       try {
-        return await api<{ ok: true; queued?: boolean }>("POST", `/conversations/${id}/send`, { message }, { signal: AbortSignal.timeout(20_000) });
+        return await api<{ ok: true; queued?: boolean }>("POST", `/conversations/${id}/send`, { message, localEvidence }, { signal: AbortSignal.timeout(20_000) });
       } catch (e) {
         if (e instanceof APIError || attempt >= 2) throw e;
         await new Promise((r) => setTimeout(r, attempt === 0 ? 800 : 2500));

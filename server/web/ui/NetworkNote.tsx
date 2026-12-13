@@ -111,6 +111,8 @@ export function NetworkNote({
   const accepted = useRef<number | undefined>(undefined);
   const [assistant, ask] = useState<{
     question: string;
+    history?: {question:string;answer:string}[];
+    revision?: number;
     selection: string;
     result?: string;
     error?: string;
@@ -248,18 +250,24 @@ export function NetworkNote({
   };
   async function request(question = assistant?.question) {
     if (!assistant || assistant.busy || !question?.trim()) return;
-    const current = { ...assistant, question, result: undefined };
+    if(assistant.revision!==undefined && assistant.revision!==item.rev){
+      ask({...assistant,error:t("文档已更新，请重新打开助理"),result:undefined});
+      return;
+    }
+    const current = { ...assistant, question, result: undefined, revision:item.rev };
     const pending = { ...current, busy: true, error: undefined };
     ask(pending);
     try {
       const { answer } = await api<{ answer: string }>("POST", base + "/synthesize/" + note.id, {
         mode: "document",
         question: current.question,
+        history:current.history,
         selection: current.selection,
         rev: item.rev,
         ...(editing ? { draft: current.original } : {}),
       });
-      ask((prev) => (prev === pending ? { ...current, result: answer, error: undefined } : prev));
+      ask((prev) => (prev === pending ? { ...current, question:"", result: answer, error: undefined,
+        history:[...(current.history??[]),{question,answer:answer.slice(0,4000)}].slice(-5) } : prev));
     } catch (e) {
       ask((prev) => (prev === pending ? { ...current, busy: false, error: errorText(e) } : prev));
     }
@@ -483,7 +491,11 @@ export function NetworkNote({
             onClose={() => ask(undefined)}
           >
             <div className="chat">
-              {!assistant.result && !assistant.busy && !assistant.error && (
+              {assistant.original.length>64000 && <small>{t("长文仅发送选区，请先选择需要处理的段落")}</small>}
+              {!!assistant.history?.length && <details><summary>{t("最近对话")} · {assistant.history.length}</summary>
+                {assistant.history.map((h,i)=><div key={i}><strong>{h.question}</strong><p>{h.answer}</p></div>)}
+              </details>}
+              {!assistant.history?.length && !assistant.result && !assistant.busy && !assistant.error && (
                 <div className="agent-empty">
                   <Sparkles size={22} strokeWidth={1.5} />
                   <p>

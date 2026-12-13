@@ -1,3 +1,4 @@
+import {localTerms,localHits} from "./notes/deviceEvidence";
 import {noteSettings} from "./notes/template";
 // Shared personal library engine. The browser supplies a device-only database
 // and object store. Never instantiate an Agent or enable network tools here.
@@ -15,6 +16,15 @@ export async function deviceRequest(req:Request, sql:SqlStorage, bucket:R2Bucket
     changed:()=>changed("notes"),index:async()=>{},unindex:()=>{},conversation:()=>null});
   notes.init();
   if(prefs)sql.exec("INSERT OR REPLACE INTO notes_meta VALUES('directory.prefs',?)",JSON.stringify(prefs));
+  if(seg[0]==="notes" && seg[1]==="_evidence" && req.method==="GET"){
+    const terms=localTerms(url.searchParams.get("q")??"");
+    if(!terms.length)return Response.json([]);
+    const rows=sql.exec<{path:string;content:string}>(`SELECT path,content FROM notes
+      WHERE kind='md' AND deleted=0 AND id<>? AND content IS NOT NULL
+      AND EXISTS (SELECT 1 FROM json_each(?) w WHERE instr(lower(path||' '||content),w.value)>0)`,
+      url.searchParams.get("exclude")??"", JSON.stringify(terms));
+    return Response.json(localHits(rows,terms));
+  }
   if(seg[0]==="notes")return notes.handleHTTP(req,seg,url,"device","device");
   if(seg[0]!=="tables")return Response.json({error:"本机知识库没有这个接口"},{status:404});
   const lookup=(ref:string)=>{

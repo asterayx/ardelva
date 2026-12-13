@@ -41,6 +41,7 @@ export function selectionLabel(t: string, n: number): string {
 /// 发一条用户消息（对话页、首页和 Agent 侧栏共用）。id 为空时新建对话，onCreated 收到新对话的 id。
 /// 消息先显示出来，再做 prepare（首页要先记进手帐，拿到最新的手帐）和发送，用户按下发送马上能看到自己的话
 export async function sendChat(o: {
+  localEvidence?: string; onMessage?:(id:string)=>void;
   id?: string; text: string; attachments: Attachment[]; effort: ChatMessage["effort"];
   context?: MessageContext | null; subject?: ConversationSubject | null; onCreated?: (id: string) => void;
   prepare?: () => Promise<{ context?: MessageContext | null; subject?: ConversationSubject | null; newConversation?: boolean } | void>;
@@ -50,6 +51,7 @@ export async function sendChat(o: {
     id: newID(), role: "user", text: o.text, toolCalls: [], isError: false, isNote: false, createdAt: Date.now(),
     attachments: o.attachments.length ? o.attachments : null, effort: o.effort ?? null, context: o.context ?? null,
   };
+  o.onMessage?.(msg.id);
   const st = useStore.getState();
   let shown: "new" | "direct" | "queued";
   const showNew = (subject: ConversationSubject | null) => {
@@ -93,7 +95,7 @@ export async function sendChat(o: {
         }
       }
     }
-    await deliver({ convId, message: msg, fresh: shown === "new" });
+    await deliver({ convId, message: msg, localEvidence:o.localEvidence, fresh: shown === "new" });
   } catch (e) {
     failedMessage({ convId, message: msg, fresh: shown === "new" }, e);
   }

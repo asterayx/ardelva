@@ -781,7 +781,7 @@ function Room({
                       {!tags.length&&<span>{t("暂无标签")}</span>}
                     </div>}
                     {home && !found && !tag && libraryTab==="files" && <Homepage {...{s,go,base}} key={home.id} item={home}/>}
-                    <KnowledgeAsk base={base.slice(0,base.lastIndexOf("/"))} room={s} rooms={rooms}
+                    <KnowledgeAsk key={base} base={base.slice(0,base.lastIndexOf("/"))} room={s} rooms={rooms}
                       open={(sid,item)=>sid===s.id?go(item??""):navigate(sid,item)}/>
                     {!found && !tag && rooms.filter(r=>r.parent===s.id&&!r.archived).map(r=>
                       <RoomTree key={r.id} s={r} {...{rooms,org}} open={navigate} tab={libraryTab}/>)}

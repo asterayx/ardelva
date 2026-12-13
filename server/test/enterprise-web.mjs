@@ -42,7 +42,7 @@ try{
      if(path.startsWith(o+"/spaces/")&&path.includes("/transcribe/"))return {body:{text:"会议试音"}};
      if(path.startsWith(o+"/spaces/")&&path.includes("/knowledge/")){
        asked=args[0];
-       return {body:{answer:"**检索结果**",methods:["全文"],partial:false,sources:[]}};
+       return {body:{answer:"**检索结果**",previous:"thread",methods:["全文"],partial:false,sources:[]}};
      }
      return forward(method,path,...args);
    },viewport:{width,height:900}});
@@ -65,7 +65,12 @@ try{
    await input.press("Enter");
    await ask.locator("strong").filter({hasText:"检索结果"}).waitFor();
    assert.deepEqual(asked,{text:"项目进度",scope:"custom",rooms:[department.id]});
+   await input.fill("继续");
+   await input.press("Enter");
+   await ask.locator(".ent-answer strong").waitFor();
+   assert.equal(asked.previous,"thread");
    await scope.selectOption("current");
+   assert.equal(await ask.locator("details").count(),0);
    assert.equal(await ask.locator(".ent-answer").count(),0);
    await e.page.locator(".ent-home").getByText("README.md").click();
    await e.page.locator(".notes.has-note .cm-content[contenteditable=false]").waitFor();

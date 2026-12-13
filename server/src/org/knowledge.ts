@@ -35,41 +35,82 @@ export function candidates(db:SqlStorage, rooms:string[], question:string, denie
   return {docs,partial:dirty.length>25};
 }
 
+// Keep semantic recall independent of the 24 lexical hits. Backfill one
+// bounded batch per request, scan only authorized vectors and hydrate winners.
+const searchable = `FROM team_passages p JOIN space_items i ON i.id=p.id AND i.rev=p.rev
+  JOIN spaces s ON s.id=i.space WHERE s.archived=0 AND ${eligible}
+  AND i.space IN (SELECT value FROM json_each(?)) AND i.id NOT IN (SELECT value FROM json_each(?))`;
+
 export async function rankPassages(db:SqlStorage, docs:Passage[], question:string, config:UserConfig,
-    read:(key:string)=>Promise<string>, valid:()=>void) {
-  const texts=docs.map(d=>d.title+"\n"+d.text);
-  const scores=KeywordScorer.scores(question,texts);
+    read:(key:string)=>Promise<string>, valid:(checked:Passage[])=>void, rooms:string[], denied:string[]) {
   const embed=activeService(config,"embedding"),rerank=activeService(config,"rerank");
   const methods=["全文"];
+  const semantic=new Map<string,number>();
+  const key=(d:{id:string;part:number})=>d.id+":"+d.part;
+  let partial=false;
   if(embed && docs.length) {
     try {
       const signature=JSON.stringify([embed.id,embed.baseURL,embed.model,embed.dimensions]);
+      const args=[JSON.stringify(rooms),JSON.stringify(denied),signature];
+      const missing=db.exec<Passage>(`SELECT i.space,s.name room,i.id,i.rev,i.title,p.part,p.text
+        ${searchable} AND (p.signature IS NOT ? OR p.vector IS NULL)
+        ORDER BY i.modified DESC,i.id,p.part LIMIT 33`,...args).toArray();
+      partial=missing.length>32;
+      const batch=missing.slice(0,32);
       const embeddings=new EmbeddingClient(embed,await read("service."+embed.id));
-      valid();
-      const vectors=docs.map(d=>db.exec<{vector:ArrayBuffer}>("SELECT vector FROM team_passages WHERE id=? AND rev=? AND part=? AND signature=?",d.id,d.rev,d.part,signature).toArray()[0]?.vector);
-      const missing=docs.map((_,i)=>i).filter(i=>!vectors[i]);
-      const [q,vs]=await Promise.all([embeddings.embedOne(question,true),embeddings.embed(missing.map(i=>texts[i]))]);
-      valid();
-      missing.forEach((idx,n)=>{
-        const d=docs[idx],v=VectorMath.toBlob(vs[n]);
-        vectors[idx]=v;
-        db.exec("UPDATE team_passages SET signature=?,vector=? WHERE id=? AND rev=? AND part=?",signature,v,d.id,d.rev,d.part);
+      valid([...docs,...batch]);
+      const [q,vs]=await Promise.all([embeddings.embedOne(question,true),embeddings.embed(batch.map(d=>d.title+"\n"+d.text))]);
+      valid([...docs,...batch]);
+      batch.forEach((d,n)=>{
+        db.exec("UPDATE team_passages SET signature=?,vector=? WHERE id=? AND rev=? AND part=?",signature,VectorMath.toBlob(vs[n]),d.id,d.rev,d.part);
       });
-      for(const [i,v] of vectors.entries())if(v)scores[i]+=0.7*VectorMath.dot(q,new Float32Array(v));
+      const lexical=new Set(docs.map(key));
+      const nearest:{id:string;part:number;score:number}[]=[];
+      for(const row of db.exec<{id:string;part:number;vector:ArrayBuffer}>(`SELECT i.id,p.part,p.vector
+        ${searchable} AND p.signature=? AND p.vector IS NOT NULL`,...args)) {
+        const score=VectorMath.dot(q,new Float32Array(row.vector));
+        if(lexical.has(key(row)))semantic.set(key(row),score);
+        else if(nearest.length<12 || score>nearest[11].score) {
+          nearest.push({id:row.id,part:row.part,score});
+          nearest.sort((a,b)=>b.score-a.score);
+          if(nearest.length>12)nearest.pop();
+        }
+      }
+      for(const d of nearest)semantic.set(key(d),d.score);
+      if(nearest.length)docs.push(...db.exec<Passage>(`SELECT i.space,s.name room,i.id,i.rev,i.title,p.part,p.text
+        ${searchable} AND p.signature=? AND (p.id,p.part) IN
+        (SELECT json_extract(value,'$.id'),json_extract(value,'$.part') FROM json_each(?))`,
+        ...args,JSON.stringify(nearest)).toArray());
       methods.push("向量");
-    } catch { valid(); methods.push("向量不可用"); }
+    } catch { valid(docs); methods.push("向量不可用"); }
   }
+  const scores=KeywordScorer.scores(question,docs.map(d=>d.title+"\n"+d.text));
+  for(const [i,d] of docs.entries())scores[i]+=0.7*(semantic.get(key(d))??0);
   let best=docs.map((d,i)=>({d,score:scores[i]})).sort((a,b)=>b.score-a.score).slice(0,10);
   if(rerank && best.length>1) {
     try{
       const client=new RerankClient(rerank,await read("service."+rerank.id));
-      valid();
+      valid(docs);
       const result=await client.rerank(question,best.map(({d})=>d.title+"\n"+d.text),5);
       const sorted=result.map(x=>best[x.index]).filter(Boolean);
       if(sorted.length){best=sorted;methods.push("重排")}
-    }catch{valid();methods.push("重排不可用")}
+    }catch{valid(docs);methods.push("重排不可用")}
   }
-  valid();
+  valid(docs);
   check(best.length,"当前范围没有可用知识",404);
-  return {sources:best.slice(0,5).map(x=>x.d),methods};
+  return {partial,sources:best.slice(0,5).map(x=>x.d),methods};
+}
+
+// Exact extraction only. Do not "correct" prose, intentional case conversion,
+// identifiers not in the source or values with ambiguous spelling.
+export function verbatimIdentifier(question:string, source:string, answer:string) {
+  if (!/校验码|编号|凭证|授权码|序列号|identifier|code|serial number/i.test(question) ||
+      /小写|大写|转换|upper.?case|lower.?case/i.test(question)) return answer;
+  const token=answer.trim();
+  if(!/^[a-z0-9_-]{3,128}$/i.test(token) || !/\d/.test(token) || !/[a-z]/i.test(token))return answer;
+  const spellings=new Set<string>();
+  for(const [word] of source.matchAll(/[a-z0-9_-]+/gi)) {
+    if(word.toLowerCase()===token.toLowerCase())spellings.add(word);
+  }
+  return spellings.size===1 ? [...spellings][0] : answer;
 }

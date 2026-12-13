@@ -226,6 +226,8 @@ export interface ConversationSubject {
 
 /// Agent 侧栏随消息带上的上下文
 export interface MessageContext {
+  /// Current device supplied a transient snapshot. Never look this ID up in the remote vault.
+  local?: boolean;
   /// 当前打开的笔记（服务端读最新内容附上，列出它引用的附件）
   note?: { id: string; path: string } | null;
   /// 用户选中的文字

@@ -542,7 +542,7 @@ export class Org extends DurableObject<Env> {
       try {
         if (this.env.ORG_SINGLE==="on" && req.headers.get("x-space-ai")==="1" && m==="POST" &&
             (seg[2]==="retrieve" || seg[2]==="verify")) {
-          const b=body<{text:string;scope:string;rooms?:string[];sources?:Passage[];configRev:number}>();
+          const b=body<{text:string;scope:string;rooms?:string[];sources?:Passage[];historySources?:Passage[];previousQuestion?:string;configRev:number}>();
           if(typeof b.text!=="string"||!b.text.trim()||b.text.length>500)return fail("问题需要 1 至 500 个字");
           const allowed=()=>{
             const current=this.member(actor);
@@ -552,16 +552,26 @@ export class Org extends DurableObject<Env> {
           const rooms=allowed();
           const validate=(docs:Passage[])=>{
             const now=allowed();
-            const denied=this.spaces.hidden(actor,isAdmin(this.member(actor)!.role));
-            for(const d of docs) if(denied.includes(d.id)||!now.includes(d.space) || !this.sql.exec(
-              "SELECT 1 FROM space_items WHERE id=? AND space=? AND rev=? AND deleted=0 AND (kind!='memory' OR json_extract(extra,'$.approved')=1)",
-              d.id,d.space,d.rev).toArray().length)throw new SpaceError("知识或权限已更改，请重新提问",409);
+            const denied=new Set(this.spaces.hidden(actor,isAdmin(this.member(actor)!.role)));
+            const refs=docs.map(d=>[d.id,d.space,d.rev]);
+            if(docs.some(d=>denied.has(d.id)||!now.includes(d.space)) || this.sql.exec(
+              `SELECT 1 FROM json_each(?) r WHERE NOT EXISTS (
+                SELECT 1 FROM space_items WHERE id=json_extract(r.value,'$[0]')
+                AND space=json_extract(r.value,'$[1]') AND rev=json_extract(r.value,'$[2]')
+                AND deleted=0 AND (kind!='memory' OR json_extract(extra,'$.approved')=1)
+              ) LIMIT 1`, JSON.stringify(refs)).toArray().length)
+              throw new SpaceError("知识或权限已更改，请重新提问",409);
           };
           if(seg[2]==="verify"){validate(b.sources??[]);return json({ok:true})}
-          const {docs,partial}=this.ctx.storage.transactionSync(()=>candidates(this.sql,rooms,b.text,this.spaces.hidden(actor,admin)));
-          const result=await rankPassages(this.sql,docs,b.text,this.asUserConfig(this.config()),k=>this.readSecret(k),()=>validate(docs));
+          const history=b.historySources??[];
+          validate(history);
+          const search=b.previousQuestion ? b.text+"\n"+b.previousQuestion : b.text;
+          const denied=this.spaces.hidden(actor,admin);
+          const {docs,partial}=this.ctx.storage.transactionSync(()=>candidates(this.sql,rooms,search,denied));
+          const result=await rankPassages(this.sql,docs,search,this.asUserConfig(this.config()),k=>this.readSecret(k),
+            checked=>validate([...history,...checked]),rooms,denied);
           this.audit(actor,"space.knowledge",seg[1],result.sources.map(d=>d.id).join(","));
-          return spaceJSON({question:b.text,...result,partial});
+          return spaceJSON({question:b.text,...result,partial:partial||result.partial});
         }
         const args = m === "GET" && (seg.length === 2 || seg[2]==="index") && url.searchParams.has("page")
           ? {page:true, since:url.searchParams.get("since"), start:url.searchParams.get("start")}
