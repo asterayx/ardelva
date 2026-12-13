@@ -91,7 +91,9 @@ function publicURL(req: Request, env: Env): URL {
     try {
       const pub = new URL(env.PUBLIC_URL);
       url.protocol = pub.protocol;
-      url.host = pub.host;
+      // 只赋 host 时，省略端口的公网地址会保留反向代理的内部端口。
+      url.hostname = pub.hostname;
+      url.port = pub.port;
     } catch { /* 配置错误：按原地址处理 */ }
   }
   return url;

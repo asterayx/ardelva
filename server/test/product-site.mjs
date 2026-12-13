@@ -13,6 +13,8 @@ for (const engine of ["chromium", "firefox", "webkit"]) {
   try {
     const page = await browser.newPage();
     page.setDefaultTimeout(6000);
+    // Firefox can take longer on a cold CI runner. Keep the shorter limit for UI actions.
+    page.setDefaultNavigationTimeout(30000);
     const failures = [];
     page.on("pageerror", e => failures.push(e.message));
     await page.route("**/*", route => {
@@ -37,6 +39,7 @@ for (const engine of ["chromium", "firefox", "webkit"]) {
     for (const width of [320, 390, 820, 1440]) {
       await page.setViewportSize({ width, height: 900 });
       for (const path of ["/", "/en/"]) {
+        console.log(engine, width, path);
         await page.goto(root + path);
         assert.equal(await page.locator("link[rel=canonical]").getAttribute("href"), root + path);
         assert.equal(await page.locator("html").getAttribute("lang"), path === "/" ? "zh-CN" : "en");

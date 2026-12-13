@@ -114,7 +114,7 @@ try {
     JSON.stringify({ [token]: "tester" }) +
     "\nMASTER_KEY=" +
     crypto.randomUUID() +
-    "\nPUBLIC_URL=https://agent.example.test\nALLOW_PRIVATE_HOSTS=127.0.0.1\nORG_CREATE=allowlist\nORG_CREATORS=tester\nORG_SERVICE_MODE=separate\n";
+    "\nPUBLIC_URL=https://agent.example.test:8443\nALLOW_PRIVATE_HOSTS=127.0.0.1\nORG_CREATE=allowlist\nORG_CREATORS=tester\nORG_SERVICE_MODE=separate\n";
   await start(old, data);
   const id = crypto.randomUUID().toUpperCase();
   const provider = {
@@ -156,6 +156,8 @@ try {
   const table = await post("/tables", { name: "跟进", columns: [{ name: "订单", type: "text" }] });
   await post("/tables/" + table.id + "/rows", { rows: [{ 订单: "A001" }] });
   await post("/memory", { content: "出行偏好高铁", category: "偏好" });
+  const feed = (await post("/notes/tasks/feed", {})).url;
+  assert.equal(new URL(feed).origin, "https://agent.example.test:8443");
   async function check() {
     assert.equal((await get("/me")).userId, "tester");
     const config = await get("/config");
@@ -167,6 +169,11 @@ try {
     const saved = await get("/notes/file?path=private.md");
     assert.equal(saved.content, "old note");
     assert.equal(saved.note.id, note.id);
+    assert.equal((await get("/notes/tasks/feed")).url, feed);
+    // Calendar clients keep their original URL and do not send a session cookie.
+    const subscription = await fetch(base + new URL(feed).pathname, { redirect: "manual" });
+    assert.equal(subscription.status, 200);
+    assert.match(await subscription.text(), /BEGIN:VCALENDAR/);
     const raw = await fetch(base + "/api/notes/raw?id=" + file.id, { headers });
     assert.equal(raw.status, 200);
     assert.deepEqual(new Uint8Array(await raw.arrayBuffer()), buf);
@@ -198,7 +205,7 @@ try {
   const download = spaces + "/" + room.id + "/file/" + sharedFile.id;
   await check();
   console.log(
-    "PASS in-place personal account, encrypted API key, model, MCP, note, file, table, memory and conversation",
+    "PASS in-place personal account, encrypted API key, model, MCP, note, calendar feed, file, table, memory and conversation",
   );
   await start(root, data, true);
   await api("GET", spaces, undefined, 404);
@@ -245,6 +252,8 @@ try {
   assert.equal(owner.orgs[0].role, "owner");
   assert.equal(owner.orgs[0].id, first.orgs[0].id);
   assert.equal(owner.canCreate, true);
+  const freshFeed = (await post("/notes/tasks/feed", {})).url;
+  assert.equal(new URL(freshFeed).origin, "https://private.example.test");
   assert.equal((await get(team)).managedServices, false);
   const personal = await staff("/config");
   assert.equal(personal.org, null);
