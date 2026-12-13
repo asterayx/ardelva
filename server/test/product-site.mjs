@@ -10,7 +10,9 @@ const policy = readFileSync("../website/dist/_headers", "utf8").match(/Content-S
 assert.deepEqual(config.routes, [{ pattern: "ardelva.com/*", zone_name: "ardelva.com" }]);
 assert.equal(config.workers_dev, false);
 assert.equal(config.preview_urls, false);
-for (const engine of ["chromium", "firefox", "webkit"]) {
+const engines = process.env.SITE_BROWSERS?.split(",") ?? ["chromium", "firefox", "webkit"];
+assert.ok(engines.length && engines.every(engine => ["chromium", "firefox", "webkit"].includes(engine)));
+for (const engine of engines) {
   const browser = await (engine === "chromium" ? launchBrowser() : { firefox, webkit }[engine].launch());
   try {
     const page = await browser.newPage();
@@ -32,9 +34,9 @@ for (const engine of ["chromium", "firefox", "webkit"]) {
     const checkLayout = async () => {
       assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth &&
         Array.from(document.images).every(img => img.complete && img.naturalWidth > 0) &&
-        document.querySelector(".workspace").scrollWidth <= document.querySelector(".workspace").clientWidth));
+        document.querySelector(".demo-shell").scrollWidth <= document.querySelector(".demo-shell").clientWidth));
     };
-    const select = value => page.locator('label:has([value="' + value + '"])').click();
+    const select = value => page.locator(`[data-scenario="${value}"]`).click();
     const switchLanguage = async dest => {
       await Promise.all([page.waitForURL(url => url.pathname === dest), page.locator("#language").click()]);
       await page.waitForLoadState("load");
@@ -53,24 +55,71 @@ for (const engine of ["chromium", "firefox", "webkit"]) {
         await checkLayout();
         if (process.env.SITE_SHOTS && engine === "chromium")
           await page.screenshot({ path: process.env.SITE_SHOTS + "/" + width + (path === "/" ? "zh" : "en") + ".png", fullPage: true });
-        await page.locator('[data-task="list"]').check();
-        await select("board");
-        assert.equal(await page.locator(".columns section:last-child [data-card]").count(), 2);
-        await checkLayout();
+        assert.equal(await page.locator(".story-steps, #next-step, #previous-step").count(), 0);
+        // Meeting: create → record + type → template → todos → Plan.
+        await select("meeting");
+        await page.locator("#new-meeting").click();
+        assert.ok(await page.locator("#generate-minutes").isDisabled());
+        await page.locator("#meeting-template").click();
+        assert.match(await page.locator("#inline-card").innerText(), path === "/" ? /议题.*讨论/s : /Agenda.*Discussion/s);
+        await page.locator("#inline-card button").last().click();
+        await page.locator("#record-button").click();
+        const customPoints = path === "/" ? "首版只服务项目负责人；不做自动合并。<script>window.bad=1</script>" : "Project leads only; no automatic merging. <script>window.bad=1</script>";
+        await page.locator("#manual-points").fill(customPoints);
+        await page.waitForFunction(() => document.querySelector('#record-button').getAttribute('aria-pressed') === 'false');
+        assert.equal(await page.locator("#manual-points").inputValue(), customPoints);
+        await page.locator("#generate-minutes").click();
+        assert.match(await page.locator("#note-content").innerText(), path === "/" ? /议题.*讨论.*手输重点.*结论/s : /Agenda.*Discussion.*Typed key points.*Conclusions/s);
+        assert.ok((await page.locator("#note-content").innerText()).includes(customPoints));
+        assert.deepEqual(await page.locator("#note-content h3").allTextContents(), path === "/" ? ["议题","讨论","结论"] : ["Agenda","Discussion","Conclusions"]);
+        assert.equal(await page.evaluate(() => window.bad), undefined);
+        assert.equal(await page.locator("#task-list input").count(), 2);
+        await page.locator('[data-mode="plan"]').click();
+        assert.equal(await page.locator("#plan-tasks input").count(), 0);
+        await page.locator('[data-mode="notes"]').click();
+        await page.locator("#add-to-plan").click();
+        await page.locator("#add-to-plan").click();
+        await page.locator("#view-plan").click();
+        assert.equal(await page.locator("#plan-tasks input").count(), 2);
+        await page.locator('#plan-tasks [data-task="0"]').check();
         await switchLanguage(path === "/" ? "/en/" : "/");
-        assert.ok(await page.locator(".board").isVisible());
-        assert.ok(await page.locator(".columns section:last-child [data-card=list]").isVisible());
-        await select("review");
-        assert.ok(await page.locator(".review").isVisible());
-        await checkLayout();
-        await select("notes");
-        assert.ok(await page.locator('[data-task="list"]').isChecked());
-        await page.locator('a[href="#private"]').click();
-        assert.ok(await page.locator("#private p").isVisible());
+        assert.ok(await page.locator('#plan-tasks [data-task="0"]').isChecked());
+        assert.ok(!page.url().includes("script"));
+        await page.locator('[data-mode="notes"]').click();
+        assert.ok((await page.locator("#note-content").innerText()).includes(customPoints));
+        const meetingDownload = page.waitForEvent("download");
+        await page.locator("#export-demo").click();
+        const minutes = readFileSync(await (await meetingDownload).path(), "utf8");
+        assert.ok(minutes.includes(customPoints));
+        assert.match(minutes, /- \[x\]/);
         await switchLanguage(path);
+        await checkLayout();
+        // Idea: recording opens assistant → external → internal → four-section concept.
+        await select("research");
+        assert.ok(await page.locator(".demo-agent").isHidden());
+        await page.locator("#record-button").click();
+        await page.waitForFunction(() => document.querySelector('#record-button').getAttribute('aria-pressed') === 'false');
+        assert.ok(await page.locator(".demo-agent").isVisible());
+        assert.ok(await page.locator('[data-action="internal"]').isDisabled());
+        assert.ok(await page.locator('[data-action="concept"]').isDisabled());
+        await page.locator('[data-action="web"]').click();
+        await page.locator('[data-source="external"]').click();
+        assert.match(await page.locator("#inline-card").innerText(), path === "/" ? /市场观察/ : /Market observation/);
+        await page.locator("#inline-card button").last().click();
+        assert.ok(await page.locator('[data-action="concept"]').isDisabled());
+        await page.locator('[data-action="internal"]').click();
+        await page.locator('[data-action="concept"]').click();
+        assert.deepEqual(await page.locator("#note-content h3").allTextContents(), path === "/" ? ["产品概念","市场现状","MVP计划","任务分解"] : ["Product concept","Market landscape","MVP plan","Task breakdown"]);
+        await checkLayout();
+        const productDownload = page.waitForEvent("download");
+        await page.locator("#export-demo").click();
+        const concept = readFileSync(await (await productDownload).path(), "utf8");
+        for (const heading of path === "/" ? ["产品概念","市场现状","MVP计划","任务分解"] : ["Product concept","Market landscape","MVP plan","Task breakdown"]) assert.ok(concept.includes("## " + heading));
+        await page.locator("#reset-demo").click();
+        assert.equal(await page.locator("#note-content h3").count(), 0);
+        await page.locator('a[href="#private"]').click();
+        await switchLanguage(path === "/" ? "/en/" : "/");
         assert.ok(await page.locator("#private p").isVisible());
-        assert.ok(await page.locator(".notes").isVisible());
-        assert.ok(await page.locator('[data-task="list"]').isChecked());
       }
     }
     // OAuth reviewers must be able to reach both documents without a session or scripts.
@@ -100,25 +149,29 @@ for (const engine of ["chromium", "firefox", "webkit"]) {
       }
     }
     await legal.close();
-    await page.goto(root + "/#demo");
-    await page.locator("#source summary").click();
-    assert.ok(await page.locator("#source p").isVisible());
-    await switchLanguage("/en/");
-    assert.ok(await page.locator("#source p").isVisible());
-    assert.match(await page.locator("#source p").innerText(), /Three colleagues/);
-    await page.locator(".secondary").click();
-    await page.waitForURL(root + "/en/#deploy");
-    await page.locator("#models summary").click();
-    assert.ok(await page.locator("#models p").isVisible());
-    await page.goto(root + "/?view=invalid&done=999#demo");
-    assert.ok(await page.locator(".notes").isVisible());
-    assert.equal(await page.locator("[data-task]:checked").count(), 1);
-    await select("review");
-    await switchLanguage("/en/");
-    assert.ok(await page.locator(".review").isVisible());
+    await page.goto(root + "/?scenario=invalid&mode=bad&done=xx&minutes=1&inPlan=1#demo");
+    assert.equal(await page.locator('[data-scenario="meeting"]').getAttribute("aria-pressed"), "true");
+    assert.ok(await page.locator("#new-meeting").isVisible());
+    assert.equal(await page.locator("#task-list input").count(), 0);
+    // Pausing and switching does not generate an unrecorded meeting or overwrite typed points.
+    await page.locator("#new-meeting").click();
+    await page.locator("#record-button").click();
+    await page.locator("#manual-points").fill("保留手输草稿");
+    await page.locator("#record-button").click();
+    assert.ok(await page.locator("#generate-minutes").isDisabled());
+    await select("research");
+    await select("meeting");
+    assert.equal(await page.locator("#manual-points").inputValue(), "保留手输草稿");
+    await page.locator("#record-button").click();
+    await page.waitForFunction(() => document.querySelector('#record-button').getAttribute('aria-pressed') === 'false');
+    await page.locator("#generate-minutes").click();
+    await page.locator("#edit-points").click();
+    await page.locator("#manual-points").fill("更新的手输约束");
+    assert.ok(await page.locator("#add-to-plan").isDisabled());
+    await page.locator("#generate-minutes").click();
+    assert.match(await page.locator("#note-content").innerText(), /更新的手输约束/);
     await page.locator("#sharing summary").click();
-    assert.ok(await page.locator("#sharing p").isVisible());
-    await switchLanguage("/");
+    await switchLanguage("/en/");
     assert.ok(await page.locator("#sharing p").isVisible());
     assert.deepEqual(failures, []);
     console.log(engine, "中英文产品页、交互示例、语言切换及 4 种宽度通过");
