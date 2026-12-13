@@ -9,6 +9,8 @@ import { startDevServer } from "./embed/host.mjs";
 
 export async function teamHost(port, token, users) {
   if (process.env.TEAM_HOST !== "selfhost") return startDevServer(port, token, users);
+  // Keep the production build and Vite fixtures independent when both suites run.
+  port += 1000;
   const data = mkdtempSync(join(tmpdir(), "ardelva-team-"));
   const base = "http://127.0.0.1:" + port;
   writeFileSync(

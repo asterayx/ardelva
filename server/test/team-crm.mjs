@@ -280,6 +280,30 @@ try {
     assert.equal(results.filter((v) => v === 409).length, n - 1);
     console.log("✓ verified", n, "writes and", n - 1, "expected conflicts");
     all[1] = (await call(path, {})).rows[1];
+    // Run controls after all measured writes. Rotate the order to spread warm-up effects.
+    if (n === 200 && process.env.TEAM_CONTROLS === "1") {
+      const { cursor } = await request(active[0], url + path, { offset: 1, limit: 50 });
+      const controls = [
+        async () => {
+          const health = await batch("health", (u) => request(u, "/health"));
+          assert.ok(health.every((r) => r.ok));
+        },
+        async () => {
+          const lists = await batch("spaceList", (u) => request(u, root));
+          lists.forEach((r, i) => {
+            assert.equal(r.actor, active[i]);
+            assert.deepEqual(r.spaces.map((s) => s.id), [room]);
+          });
+        },
+        async () => {
+          const pages = await batch("samePage", (u) => request(u, url + path, { cursor, offset: 1, limit: 50 }));
+          assert.ok(pages.every((r) => r.unchanged));
+        },
+      ];
+      for (let round = 0; round < controls.length; round++) {
+        for (let i = 0; i < controls.length; i++) await controls[(i + round) % controls.length]();
+      }
+    }
   }
 } finally {
   await dev.stop();
