@@ -2606,10 +2606,20 @@ button.dt-chip { cursor: pointer; }
 /* 共享空间，Web 与 App 共用 */
 .team,.team-card { display:grid; gap:18px; grid-template-columns:minmax(0,1fr); min-width:0; overflow-wrap:anywhere; }
 .team { max-width:980px; }
-.team-scope { display:flex; gap:12px; flex-wrap:wrap; align-items:center; justify-content:space-between;
-  padding:12px 16px; background:var(--action-bg); border-radius:14px; }
-.team-scope>div { display:flex; flex-wrap:wrap; align-items:center; gap:4px 12px; min-width:0; }
-.team-scope strong { font:600 17px/1.5 var(--serif); color:var(--action); }
+.team-scope { display:flex; gap:10px; align-items:center; padding:12px 14px;
+  background:linear-gradient(110deg,var(--action-bg),var(--card)); border-radius:14px; border:1px solid var(--hairline); }
+.team-scope>svg { flex:none; color:var(--action); }
+.team-scope>div { display:flex; flex:1; flex-wrap:wrap; align-items:center; gap:2px 10px; min-width:0; }
+.team .team-scope h1 { display:block; font:600 20px/1.4 var(--serif); color:var(--ink); }
+.team-scope .select { max-width:100%; width:auto; min-width:0; }
+.team-scope a { flex:none; }
+.team .btn.team-tool-toggle { display:none; }
+@media(max-width:650px) {
+  .team .btn.team-tool-toggle { display:inline-flex; }
+  .team .team-tools[data-open="false"] { display:none; }
+  .team .team-tools { padding:10px; border-radius:12px; background:var(--panel); }
+  .team .team-filter .input { min-width:80px; flex-basis:80px; }
+}
 .team a.btn { text-decoration:none; }
 .team h1,.team h2,.team h3,.team-card h3 { font:600 24px/1.45 var(--serif); margin:0; }
 .team h1 { display:flex; gap:12px; align-items:center; font-size:28px; }

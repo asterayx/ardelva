@@ -142,34 +142,33 @@ export function TeamSpaces({ menu, native = false }: { menu: ReactNode; native?:
     document.addEventListener("visibilitychange", onVisible);
     return () => document.removeEventListener("visibilitychange", onVisible);
   }, []);
-  const current = data?.orgs.find((o) => o.id === chosen);
+  const current = chosen ? data?.orgs.find((o) => o.id === chosen) : data?.orgs[0];
   const org = paused ? undefined : current?.id;
   return (
     <>
       <TopBar menu={menu} title="" capsule={t("团队空间")} />
       <div className="page">
         <div className="page-inner team">
-          <div className="team-line">
-            <h1>
-              <Users size={24} />
-              {t("团队空间")}
-            </h1>
-            {!!data?.orgs.length && !paused && (
-              <select
-                className="select"
-                aria-label={t("所属组织")}
-                value={org ?? ""}
-                onChange={(e) => select(e.target.value)}
-              >
-                {!org && <option disabled value="">{t("选择组织")}</option>}
-                {data.orgs.map((o) => (
-                  <option key={o.id} value={o.id}>
-                    {o.name}
-                  </option>
-                ))}
-              </select>
-            )}
-          </div>
+          <header className="team-scope">
+            <Users size={20} aria-hidden />
+            <div>
+              {data && (data.orgs.length > 1 || (!current && data.orgs.length > 0)) && !paused ? (
+                <select
+                  className="select"
+                  aria-label={t("所属组织")}
+                  value={org ?? ""}
+                  onChange={(e) => select(e.target.value)}
+                >
+                  {!org && <option disabled value="">{t("选择组织")}</option>}
+                  {data.orgs.map((o) => (
+                    <option key={o.id} value={o.id}>{o.name}</option>
+                  ))}
+                </select>
+              ) : <h1>{current?.name ?? t("团队空间")}</h1>}
+              {org && current && <small>{current.role === "owner" ? t("所有者") : current.role === "admin" ? t("管理员") : t("普通成员")}</small>}
+            </div>
+            {org && !native && <Link className="btn sm" href={"/org/" + encodeURIComponent(org)}>{t("组织与邀请")}</Link>}
+          </header>
           {status}
           {failure}
           {data && !paused && data.invites.map((i) => (
@@ -189,12 +188,6 @@ export function TeamSpaces({ menu, native = false }: { menu: ReactNode; native?:
                 chosen && data.orgs.length ? t("请选择其他组织继续。") : t("在设置中打开「组织与邀请」，创建组织或通过邀请加入。")}</p>
               {!native && !paused && <Link className="btn" href="/settings#org">{t("组织与邀请")}</Link>}
             </section>
-          )}
-          {org && current && (
-            <div className="team-scope">
-              <div><strong>{current.name}</strong><small>{current.role === "owner" ? t("所有者") : current.role === "admin" ? t("管理员") : t("普通成员")}</small></div>
-              {!native && <Link className="btn sm" href={"/org/" + encodeURIComponent(org)}>{t("组织与邀请")}</Link>}
-            </div>
           )}
           {org && <Library key={org} base={"/o/" + encodeURIComponent(org) + "/spaces"} native={native} />}
         </div>

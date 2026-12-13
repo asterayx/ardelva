@@ -29,7 +29,7 @@ try {
     await p.goto(dev.base + "/spaces");
     await p.getByPlaceholder("访问令牌").fill(dev.token);
     await click("进入");
-    await p.getByLabel("所属组织").waitFor();
+    await p.locator(".team-scope").getByText("Studio", {exact:true}).waitFor();
     await p.getByPlaceholder("空间名称").waitFor();
     await fit();
     await shot("mobile-spaces");
@@ -143,6 +143,11 @@ try {
     await p.setViewportSize({ width: 390, height: 844 });
     await fit();
     await shot("mobile-cards");
+    assert.equal(await btn("批量粘贴").isVisible(), false);
+    await click("表格工具");
+    await btn("批量粘贴").waitFor();
+    await fit();
+    await click("表格工具");
     await p.setViewportSize({ width: 1366, height: 768 });
     await fit();
     await click("仪表盘");

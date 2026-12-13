@@ -1,3 +1,4 @@
+import { SlidersHorizontal } from "lucide-react";
 import { post } from "../embed/bridge";
 import { TeamBatch } from "./TeamBatch";
 import { TeamActivity } from "./TeamActivity";
@@ -184,6 +185,7 @@ function SheetEditor({
   const cell = (r: Sheet["rows"][number], f: Field) => r.display?.[f.id] ?? r.cells[f.id];
   const editable = (f: Field) => editor && f.type !== "formula" && !f.reverse && (admin || f.access === "edit");
   const [batch, paste] = useState(false);
+  const [tools, expand] = useState(false);
   const [threshold, thresholdAt] = useState(""),
     [highlight, mark] = useState("");
   const [scroll, scrolled] = useState(0);
@@ -266,7 +268,7 @@ function SheetEditor({
           ))}
         </div>
       </div>
-      <div className="team-line">
+      <div className="team-line team-filter">
         {!!sheet.views.length && (
           <select
             className="select"
@@ -289,14 +291,10 @@ function SheetEditor({
           placeholder={t("筛选记录")}
           onChange={(e) => filter(e.target.value)}
         />
-        <button className="btn sm" onClick={() => run("view", { query: q })}>
-          {t("保存个人筛选")}
+        <button type="button" className="btn sm team-tool-toggle" aria-expanded={tools}
+          aria-label={t("表格工具")} title={t("表格工具")} onClick={() => expand(!tools)}>
+          <SlidersHorizontal size={16} />
         </button>
-        {admin && (
-          <button className="btn sm" onClick={() => run("view", { query: q, shared: true, rev: item.rev })}>
-            {t("设为共享筛选")}
-          </button>
-        )}
         {editor && (
           <button
             className="btn primary"
@@ -310,7 +308,15 @@ function SheetEditor({
           </button>
         )}
       </div>
-      <div className="team-line team-tools">
+      <div className="team-line team-tools" data-open={tools}>
+        <button className="btn sm" onClick={() => run("view", { query: q })}>
+          {t("保存个人筛选")}
+        </button>
+        {admin && (
+          <button className="btn sm" onClick={() => run("view", { query: q, shared: true, rev: item.rev })}>
+            {t("设为共享筛选")}
+          </button>
+        )}
         {!!bulkFields.length && (
           <>
             <button className="btn sm" onClick={() => paste(true)}>
@@ -338,7 +344,7 @@ function SheetEditor({
         )}
         {!!selectFields.length && (
           <>
-            <select className="select" value={highlight} onChange={(e) => mark(e.target.value)}>
+            <select className="select" aria-label={t("条件格式")} value={highlight} onChange={(e) => mark(e.target.value)}>
               <option value="">{t("条件格式")}</option>
               {selectFields.map((f) => (
                 <option key={f.id} value={f.id}>
