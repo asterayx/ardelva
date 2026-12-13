@@ -181,6 +181,10 @@ async function main() {
     const cell = { row: rows[0].id, field: fields[0].id };
     assert.equal((await api("POST", room + "/cell/" + table.id, { ...cell, value: "待提交", version: 0 })).status, 200);
     const version = (await getTable()).rows[0].versions[cell.field];
+    const change = (await api("POST", room + "/review/" + table.id, { ...cell, version, rev: 1, action: "change", text: "请补充验收单" })).data;
+    assert.ok(change.id);
+    const child = (await api("POST",spaces,{name:"验收"})).data;
+    assert.equal((await api("POST", spaces+"/"+child.id+"/parent",{parent:savedSpace.id,version:1,inherit:true})).status,200);
     assert.equal((await api("POST", room + "/cell/" + table.id, { ...cell, value: "完成", version })).status, 200);
     const personal = (await api("PUT", "/api/notes/file", { path: "policy.md", content: "成员资料", baseRev: 0 })).data.note;
     const ref = { kind: "note", source: personal.id };
@@ -363,6 +367,9 @@ async function main() {
       assert.equal(sent.status, 200);
       assert.match((await waitRunDone(previous, 30_000)).messages.at(-1).text, /私有化/);
       assert.equal((await getTable()).rows[0].cells[cell.field], "完成");
+      const logEvents = (await api("POST",room+"/activity/"+table.id,cell)).data.events;
+      assert.ok(logEvents.some(e=>e.id===change.id && e.stale && e.body==="请补充验收单"));
+      assert.equal((await api("GET",spaces+"/"+child.id)).data.parent,savedSpace.id);
       const opened = await api("POST", "/api/links/read", { key, password });
       assert.equal(opened.data.content.blocks[0].text, "成员资料");
       log("restart persistence ok", runtime);

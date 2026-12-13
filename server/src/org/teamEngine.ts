@@ -69,6 +69,7 @@ export class TeamEngine {
   private configs = new Map<string, Config>();
   private revisions = new Map<string, string>();
   private records = new Map<string, RecordData[]>();
+  private generation = 0;
   private today = new Date().toISOString().slice(0, 16).replace("T", " ");
   private dynamic = false;
   private referencesRoot = false;
@@ -103,6 +104,7 @@ export class TeamEngine {
       )
       .toArray()[0];
     if (!row) return null;
+    if (id === this.root) this.generation = row.generation;
     const c = JSON.parse(row.config) as Config;
     c.fields = c.fields.map((f) => ({ ...f, type: f.type ?? "text" }));
     const model: Model = {
@@ -145,7 +147,7 @@ export class TeamEngine {
       const t = target(f);
       if (!t || (!this.admin && this.configs.get(t.id)?.ownOnly)) return false;
       // Self-links and lookups returning to this table can change other rows.
-      if(t.id===this.root)this.referencesRoot=true;
+      if (t.id === this.root) this.referencesRoot = true;
       const pair = f.inverse ? t.columns.find((x) => x.id === f.inverse) : null;
       if (!this.admin && pair?.access === "hidden") return false;
       return !!t.columns[0] && t.columns[0].type !== "relation" && this.allowed(t, t.columns[0], next, strict);
@@ -201,6 +203,14 @@ export class TeamEngine {
     const m = this.load(this.root)!;
     check(m.columns[0].type !== "relation", "无效的关联或公式", 400);
     for (const f of m.columns) check(this.allowed(m, f, new Set(), true), "无效的关联或公式", 400);
+  }
+  reviewVersion() {
+    const model = this.load(this.root)!;
+    return [model.rev, this.generation, model.seq].join(":");
+  }
+  config() {
+    this.load(this.root);
+    return this.configs.get(this.root)!;
   }
   stamp() {
     this.visible();

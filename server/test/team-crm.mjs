@@ -1,9 +1,9 @@
 // Isolated local org. No production credentials, model calls or shared test databases.
 import assert from "node:assert/strict";
-import { startDevServer } from "./embed/host.mjs";
+import { teamHost } from "./team-host.mjs";
 const sizes = process.env.CRM_LOAD ? [30, 100, 200] : [5];
 const users = Array.from({ length: sizes.at(-1) }, (_, i) => "employee" + i);
-const dev = await startDevServer(18876, "director", Object.fromEntries(users.map((u) => ["key-" + u, u])));
+const dev = await teamHost(18876, "director", Object.fromEntries(users.map((u) => ["key-" + u, u])));
 const { api } = dev;
 async function request(user, path, data, code = 200) {
   const r = await fetch(dev.base + "/api" + path, {
@@ -12,6 +12,7 @@ async function request(user, path, data, code = 200) {
     body: JSON.stringify(data),
   });
   const text = await r.text();
+  dev.track?.(data,text)
   assert.equal(r.status, code, path + " " + text.slice(0, 180));
   return JSON.parse(text);
 }
@@ -281,5 +282,5 @@ try {
     all[1] = (await call(path, {})).rows[1];
   }
 } finally {
-  dev.stop();
+  await dev.stop();
 }

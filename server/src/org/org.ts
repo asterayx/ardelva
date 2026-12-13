@@ -229,7 +229,7 @@ export class Org extends DurableObject<Env> {
         return res;
       }
       const m = /^\/api\/o\/([^/]+)(\/.*)?$/.exec(url.pathname);
-      if (!m || !this.id || m[1] !== this.id) return fail("组织不存在", 404);
+      if (!m || m[1] !== this.id) return fail("组织不存在", 404);
       // 读完请求体再验证角色，后续同步完成权限检查与写入。
       const data = req.method === "GET" ? {} : await req.json<any>().catch(() => ({}));
       const caller = callerFrom(req);
@@ -240,7 +240,9 @@ export class Org extends DurableObject<Env> {
         this.sql.exec("UPDATE members SET email = ?, name = COALESCE(?, name) WHERE user_id = ?", caller.email ? normEmail(caller.email) : null, caller.name, caller.userId);
       }
       const res = await this.route(req, (m[2] ?? "/").replace(/\/+$/, "") || "/", url, caller, me, data);
-      if (req.method !== "GET" && res.ok) await this.sync();
+      // Space mutations only write local rows, audit and inbox. The organization
+      // queue is for directory and membership changes and has its own alarm.
+      if (req.method !== "GET" && res.ok && !m[2]?.startsWith("/spaces/")) await this.sync();
       return res;
     } catch (e) {
       if (!(e instanceof HttpError)) console.error("org", e);
@@ -403,8 +405,10 @@ export class Org extends DurableObject<Env> {
 
     if (seg[0]==="spaces") {
       try {
-        const run=()=>this.spaces.run(actor,m,seg,body<Form>(),req.headers.get("x-space-ai")==="1",req.headers.get("x-space-copy")==="1");
-        return spaceJSON(m==="GET"?run():this.ctx.storage.transactionSync(run));
+        const run=()=>this.spaces.run(actor,m,seg,body<Form>(),req.headers.get("x-space-ai")==="1",req.headers.get("x-space-copy")==="1",admin);
+        const readOnly=m==="GET" || (seg.length===4 && ["page","summary","activity"].includes(seg[2]) && seg[1]!=="directory");
+        const result=readOnly?run():this.ctx.storage.transactionSync(run);
+        return seg[2]==="page" && readOnly ? this.spaces.pageResponse(result) : spaceJSON(result);
       } catch (e) {
         if (e instanceof SpaceError) return spaceJSON({error:e.message,...e.extra},e.status);
         throw e;
@@ -520,6 +524,7 @@ export class Org extends DurableObject<Env> {
         return json({ ok: true });
       }
       if (seg.length === 2 && m === "DELETE") {
+        this.sql.exec("DELETE FROM team_tree WHERE child=? OR parent=?",g.id,g.id);
         this.sql.exec("DELETE FROM groups WHERE id = ?", g.id);
         this.sql.exec("DELETE FROM group_members WHERE group_id = ?", g.id);
         this.audit(actor, "group.delete", g.id, g.name);

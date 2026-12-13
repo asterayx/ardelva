@@ -99,9 +99,85 @@ try {
   assert.equal((await crm(16, "summary/" + id, { field: price, fn: "sum" })).total, 100000);
   await crm(17, cell, { row: inbox.rows[0].id, field: name, version: 0, value: "越权" }, 404);
   await crm(2, "addRow/" + id, {}, 403);
+  const review = "review/" + id,
+    history = "activity/" + id,
+    row = inbox.rows[0].id;
+  const msg = await crm(16, review, {
+    rev: 2,
+    row,
+    field: name,
+    action: "change",
+    text: "请更名",
+    version: inbox.rows[0].versions[name],
+  });
+  await crm(17, history, { row }, 404);
+  await crm(22, review, { rev: 2, row, field: cost, action: "change", text: "机密审核", version: 0 });
+  assert.ok(!JSON.stringify(await crm(16, history, { row })).includes("机密审核"));
+  await crm(22, "resolveReview/" + id, { row, field: name, reply: msg.id });
+  await crm(22, cell, { row, field: name, version: inbox.rows[0].versions[name], value: "新客户" });
+  const changes = await crm(16, history, { row, action: "change" });
+  assert.equal(changes.events[0].resolved, 1);
+  assert.equal(changes.events[0].stale, true);
+  await crm(16, review, { row, field: name, rev: 2, action: "agree", version: 0 }, 409);
+  const r = await delivery(3, "review/" + meeting.id, {
+    rev: 3,
+    text: "更新预算",
+    action: "change",
+    mention: people[4],
+  });
+  await delivery(4, "review/" + meeting.id, { rev: 3, reply: r.id, text: "收到", action: "review" });
+  await delivery(1, "review/" + meeting.id, { rev: 3, action: "agree" }, 403);
+  assert.equal(
+    (await delivery(4, "activity/" + meeting.id, { author: people[3], action: "change" })).events[0].id,
+    r.id,
+  );
+  await crm(22, "batch/" + id, { edits: [{ row, field: name, version: 0, value: "旧值" }] }, 409);
+  assert.ok(!(await crm(16, history, {})).events.some((e) => e.body === "机密审核"));
+  assert.ok(!(await crm(17, history, {})).events.some((e) => e.target === row));
+  const teamSheet = await crm(22, "detail/" + id);
+  const endorsement = await crm(22, review, { action: "agree", rev: 2, tableVersion: teamSheet.tableVersion });
+  await crm(22, "append/" + id, { rows: [{ [name]: "新增一" }, { [name]: "新增二" }] });
+  await crm(22, review, { action: "agree", rev: 2, tableVersion: teamSheet.tableVersion }, 409);
+  assert.ok((await crm(22, history, {})).events.find((r) => r.id === endorsement.id).stale);
+  const more = (await crm(22, page, {})).rows.slice(-2);
+  const updates = more.map((r, i) => ({ row: r.id, field: name, version: 0, value: "更新" + i }));
+  await crm(22, "batch/" + id, { edits: [updates[0], { ...updates[1], version: 7 }] }, 409);
+  assert.equal((await crm(22, page, {})).rows.at(-2).cells[name], "新增一");
+  await crm(22, "batch/" + id, { edits: updates });
+  assert.equal((await crm(22, page, {})).rows.at(-2).cells[name], "更新0");
+  await crm(16, "append/" + id, { rows: [{ [price]: "1000" }] }, 403);
+  const source = await setup("跨部门项目", { 产品: "admin" });
+  const child = await setup("交付项目", {});
+  const link = await child(0, "");
+  const upper = (await source(0, "")).id;
+  await child(3, "parent", { parent: upper, version: 1, inherit: true }, 404);
+  await child(0, "parent", { parent: upper, version: 1, inherit: true });
+  assert.equal((await child(3, "")).role, "editor");
+  await source(0, "parent", { parent: link.id, version: (await source(0, "")).version, inherit: true }, 400);
+  const directory = root + "/directory";
+  const parent = groups["产品"].slice(2),
+    group = groups["研发"].slice(2);
+  await as(8, directory, { group, parent }, 403);
+  await as(0, directory, { group, parent });
+  assert.equal((await child(8, "")).role, "editor");
+  await as(0, directory, { group: parent, parent: group }, 400);
+  await as(0, directory, { user: people[8], from: group, group: groups["财务"].slice(2) });
+  await child(8, "", undefined, 404);
+  await child(0, "parent", { parent: upper, version: (await child(0, "")).version, inherit: false });
+  await child(3, "", undefined, 404);
+  const pending = await crm(16, "create", { kind: "task", title: "跟进", assignee: people[16] });
+  await crm(0, "handover", { from: people[16], to: people[17], version: (await crm(0, "")).version });
+  assert.equal((await crm(17, "detail/" + pending.id)).assignee, people[17]);
+  assert.equal((await crm(16, page, {})).total, 0);
+  assert.equal((await crm(17, page, {})).total, 2);
+  assert.equal((await crm(17, history, { action: "handover" })).events.length, 1);
+  assert.equal((await crm(18, history, { action: "handover" })).events.length, 0);
+  await crm(16, history, { row }, 404);
+  await crm(17, history, { row });
+  console.log("✓ review history, stale versions, atomic batch, department/space inheritance, transfer");
   await api("DELETE", orgPath + "/members/" + people[16]);
   await crm(16, page, {}, 404);
-  assert.equal((await crm(22, page, {})).total, 6);
+  assert.equal((await crm(22, page, {})).total, 8);
   for (const i of [28, 29]) {
     await crm(i, page, {}, 404);
     await as(i, root + "/search", { query: "报价" }, 404);

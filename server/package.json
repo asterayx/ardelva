@@ -17,6 +17,8 @@
     "test:selfhost": "node test/selfhost-e2e.mjs",
     "embed:build": "vite build -c vite.embed.config.ts",
     "test:recovery": "node test/recovery-e2e.mjs",
+    "test:team-soak": "node test/team-soak.mjs",
+    "test:team-host": "TEAM_HOST=selfhost CRM_LOAD=1 node test/team-crm.mjs",
     "test:company": "node test/team-company.mjs",
     "test:crm-load": "CRM_LOAD=1 node test/team-crm.mjs",
     "test:team-web": "node test/team-web.mjs",

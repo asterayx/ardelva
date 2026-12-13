@@ -5,6 +5,8 @@ export type SpaceRole = (typeof roles)[number];
 export const kinds = ["note", "file", "table", "chat", "memory", "task", "meeting"] as const;
 export type ItemKind = (typeof kinds)[number];
 export interface Space {
+  parent?: string;
+  inherit?: number;
   id: string;
   name: string;
   owner: string;
@@ -77,6 +79,7 @@ export interface PendingCell {
   version: number;
 }
 export interface SheetCursor {
+  tableVersion?: string;
   stamp: string;
   seq: number;
 }
@@ -96,6 +99,7 @@ export interface Sheet {
   changes: EditLog[];
 }
 export interface Entry extends Item {
+  tableVersion?: string;
   text: string;
   comments: Comment[];
   sheet?: Sheet;
@@ -115,4 +119,20 @@ export interface SpaceData extends Space {
   items: Item[];
   pending: Member[];
   notices: { seq: number; author: string; item: string; created: number; seen: number; action: string }[];
+}
+export interface Activity {
+  target: string;
+  column?: string;
+  rowName?: string;
+  id: string;
+  author: string;
+  created: number;
+  action: string;
+  body: string;
+  rev: number;
+  field: string;
+  reply: string;
+  mention: string;
+  resolved: number;
+  stale?: boolean;
 }

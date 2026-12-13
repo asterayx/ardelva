@@ -110,7 +110,7 @@ try {
   await create("meeting", { text: "private meeting" });
   const memory = await create("memory", { text: "agreed policy" });
   await owner("approve/" + memory, { rev: 1 });
-  await create("memory", { text: "not yet approved" });
+  const unapproved=await create("memory", { text: "not yet approved" });
   const chat = await create("chat");
   await user("ask/" + chat, { text: "help" }, 409);
   await user("answer/" + chat, { text: "query", answer: "fake" }, 403);
@@ -152,6 +152,23 @@ try {
   await user("analyze/" + table, { fn: "sum", field: b }, 400);
   assert.equal(input, sent);
   assert.equal((await user("item/" + chat)).comments.length, 2);
+  await user("review/"+note,{rev:3,text:"review-one",action:"change"})
+  await user("synthesize/"+unapproved,{mode:"log"},403)
+  await guest("synthesize/"+note,{mode:"log"},403)
+  await user("evidence/"+note,{mode:"log"},403)
+  const summary=await user("synthesize/"+note,{mode:"open"})
+  assert.equal(summary.answer,"团队答复")
+  assert.match(input,/review-one/)
+  await user("synthesize/"+note,{mode:"diff"})
+  assert.match(input,/previous/)
+  const kb=await api("POST",base,{name:"知识共享"})
+  const source=await api("POST",base+"/"+kb.id+"/create",{kind:"note",title:"文档",text:"selected-evidence"})
+  const knowledge={mode:"knowledge",sources:[{space:kb.id,id:source.id},{space:id,id:note}],question:"提炼要点"}
+  await owner("synthesize/"+note,knowledge,403)
+  await user("synthesize/"+note,knowledge)
+  assert.match(input,/selected-evidence/)
+  assert.doesNotMatch(input,/sensitive|private meeting|not yet approved/)
+  assert.equal((await user("item/"+note)).comments.filter(c=>c.ai).length,0)
   const group = await api("POST", prefix + "/groups", { name: "Design" });
   const groupPath = prefix + "/groups/" + group.id + "/members";
   await api("PUT", groupPath, { userIds: ["guest"] });

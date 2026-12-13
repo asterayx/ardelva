@@ -11,7 +11,7 @@ export function copyTables(db: SqlStorage, actor: string, space: string, snapsho
   const now = Date.now();
   for (const { meta, rows } of snapshots) {
     const id = keys.get(meta.id)!;
-    check(rows.length <= 1000 && meta.columns.length > 0 && meta.columns.length <= 40, "表格已满", 400);
+    check(rows.length <= 10000 && meta.columns.length > 0 && meta.columns.length <= 40, "表格已满", 400);
     const fields = meta.columns.map((c) => {
       if (c.type === "relation")
         check(

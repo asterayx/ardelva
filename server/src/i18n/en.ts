@@ -30,6 +30,7 @@ const general: Record<string, string> = {
   "空间不存在或无权访问": "Space not found or access denied",
   "空间已归档": "Space archived",
   "表格不存在": "Table not found",
+  "不能循环嵌套": "A parent cannot be its own descendant.",
   "表格已满": "Table is full",
   "表格设置已变化，请刷新": "Table settings changed. Refresh to continue.",
   "记录已删除": "Record deleted",

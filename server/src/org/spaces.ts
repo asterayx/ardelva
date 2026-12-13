@@ -1,3 +1,4 @@
+import { activity, initActivity, record, tableVersion } from "./activity";
 import { copyTables } from "./tableCopy";
 import { TeamEngine } from "./teamEngine";
 // 空间数据只在所属 Org 内访问。调用前已检查当前组织成员身份，写入和空间授权在同一事务中完成。
@@ -31,7 +32,20 @@ function role(value: unknown): SpaceRole {
 export const spaceJSON = (data: unknown, status = 200) =>
   Response.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
 export class Spaces {
-  private pages = new Map<string, import("./spaceTypes").RecordData[]>();
+  private pages = new Map<string, import("./spaceTables").CachedPage>();
+  // Reuse encoded bodies only when the authorized page cache returned the same object.
+  private encoded = new WeakMap<object, string>();
+  pageResponse(result: unknown) {
+    if (!result || typeof result !== "object" || "unchanged" in result) return spaceJSON(result);
+    let data = this.encoded.get(result);
+    if (data === undefined) {
+      data = JSON.stringify(result);
+      if (data.length < 128000) this.encoded.set(result, data);
+    }
+    return new Response(data, {
+      headers: { "Content-Type": "application/json", "Cache-Control": "private, no-store" },
+    });
+  }
   constructor(
     private db: SqlStorage,
     private audit: (actor: string, action: string, id: string) => void,
@@ -47,7 +61,15 @@ export class Spaces {
       CREATE INDEX IF NOT EXISTS space_thread ON space_comments(item,created);
       CREATE TABLE IF NOT EXISTS space_notices(seq INTEGER PRIMARY KEY AUTOINCREMENT,space TEXT,user TEXT,author TEXT,item TEXT,created INTEGER,seen INTEGER,action TEXT);
       CREATE INDEX IF NOT EXISTS space_inbox ON space_notices(space,user,seq);`);
+    db.exec(`CREATE TABLE IF NOT EXISTS team_tree(child TEXT PRIMARY KEY,parent TEXT,inherit INTEGER);
+      CREATE INDEX IF NOT EXISTS direct_membership ON group_members(user_id,group_id);
+      CREATE INDEX IF NOT EXISTS team_tree_parent ON team_tree(parent);
+      CREATE VIEW IF NOT EXISTS team_groups AS WITH RECURSIVE memberships(user_id,group_id) AS (
+        SELECT user_id,group_id FROM group_members UNION
+        SELECT m.user_id,t.parent FROM memberships m JOIN team_tree t ON t.child=m.group_id JOIN groups g ON g.id=t.parent
+      ) SELECT * FROM memberships;`);
     SpaceTables.init(db);
+    initActivity(db);
   }
   remove(uid: string) {
     this.db.exec("DELETE FROM space_grants WHERE subject=?", "u:" + uid);
@@ -95,11 +117,52 @@ export class Spaces {
       this.db.exec("UPDATE space_deadlines SET sent=1 WHERE item=? AND rowId=?", r.item, r.rowId);
     }
   }
+  private linkInfo(child: string) {
+    return this.db
+      .exec<{ parent: string; inherit: number }>("SELECT parent,inherit FROM team_tree WHERE child=?", child)
+      .toArray()[0];
+  }
+  private link(child: string, value: unknown, inherit: boolean, group: boolean) {
+    if (value) {
+      const parent = short(value);
+      if (group) check(this.db.exec("SELECT id FROM groups WHERE id=?", parent).toArray().length);
+      let p: string | undefined = parent;
+      while (p) {
+        check(p !== child, "不能循环嵌套", 400);
+        p = this.linkInfo(p)?.parent;
+      }
+      this.db.exec("INSERT OR REPLACE INTO team_tree VALUES(?,?,?)", child, parent, Number(inherit));
+    } else this.db.exec("DELETE FROM team_tree WHERE child=?", child);
+    if (!group)
+      this.db.exec(
+        `WITH RECURSIVE descendants(id) AS (SELECT ? UNION
+      SELECT child FROM team_tree t JOIN descendants d ON d.id=t.parent WHERE t.inherit=1)
+      UPDATE spaces SET version=version+1 WHERE id IN (SELECT id FROM descendants)`,
+        child,
+      );
+  }
+  private ancestors(space: string) {
+    return this.db
+      .exec<{ id: string }>(
+        `WITH RECURSIVE chain(id) AS (SELECT ? UNION SELECT t.parent FROM team_tree t
+     JOIN chain c ON t.child=c.id JOIN spaces s ON s.id=t.parent WHERE t.inherit=1 AND s.archived=0)
+     SELECT id FROM chain`,
+        space,
+      )
+      .toArray()
+      .map((r) => r.id);
+  }
   private rank(s: Pick<SpaceRow, "id" | "owner">, uid: string) {
     if (s.owner === uid) return 4;
     const grants = this.db.exec<{ role: SpaceRole }>(
-      `SELECT role FROM space_grants WHERE space=? AND
-      (subject='*' OR subject=? OR subject IN (SELECT 'g:'||group_id FROM group_members WHERE user_id=?))`,
+      `WITH RECURSIVE chain(id) AS (SELECT ? UNION SELECT t.parent FROM team_tree t
+        JOIN chain c ON t.child=c.id JOIN spaces parent ON parent.id=t.parent WHERE t.inherit=1 AND parent.archived=0)
+       SELECT CASE WHEN space<>? AND role='admin' THEN 'editor' ELSE role END role FROM space_grants WHERE space IN (SELECT id FROM chain) AND
+      (subject='*' OR subject=? OR subject IN (
+        WITH RECURSIVE mine(id) AS (SELECT group_id FROM group_members WHERE user_id=?
+        UNION SELECT parent FROM team_tree JOIN mine ON child=mine.id)
+        SELECT 'g:'||id FROM mine))`,
+      s.id,
       s.id,
       "u:" + uid,
       uid,
@@ -121,12 +184,12 @@ export class Spaces {
       .exec<{ id: string; name: string; canEdit: number }>(
         `SELECT m.user_id id,coalesce(nullif(m.name,''),m.user_id) name,
         MAX(m.user_id=? OR g.role IN ('editor','admin')) canEdit
-      FROM members m LEFT JOIN group_members gm ON gm.user_id=m.user_id
-      LEFT JOIN space_grants g ON g.space=? AND g.subject IN ('*','u:'||m.user_id,'g:'||gm.group_id)
+      FROM members m LEFT JOIN team_groups gm ON gm.user_id=m.user_id
+      LEFT JOIN space_grants g ON g.space IN (SELECT value FROM json_each(?)) AND g.subject IN ('*','u:'||m.user_id,'g:'||gm.group_id)
       WHERE m.status='active' AND (m.user_id=? OR g.role IS NOT NULL)
       GROUP BY m.user_id ORDER BY name`,
         s.owner,
-        s.id,
+        JSON.stringify(this.ancestors(s.id)),
         s.owner,
       )
       .toArray()
@@ -177,12 +240,42 @@ export class Spaces {
         action,
       );
   }
-  run(actor: string, method: string, seg: string[], b: Form, internalAI = false, internalCopy = false): unknown {
+  run(
+    actor: string,
+    method: string,
+    seg: string[],
+    b: Form,
+    internalAI = false,
+    internalCopy = false,
+    orgAdmin = false,
+  ): unknown {
     const [, space, op, id] = seg;
     const get = method === "GET",
       db = this.db;
     check(get || method === "POST", "无效请求", 405);
     const now = Date.now();
+    if (space === "directory") {
+      if (get)
+        return {
+          admin: orgAdmin,
+          members: this.members(),
+          groups: db
+            .exec("SELECT id,name,parent FROM groups LEFT JOIN team_tree ON child=id ORDER BY name")
+            .toArray(),
+          assignments: db.exec("SELECT user_id user,group_id department FROM group_members").toArray(),
+        };
+      check(orgAdmin);
+      const group = short(b.group);
+      check(db.exec("SELECT id FROM groups WHERE id=?", group).toArray().length);
+      if (b.user) {
+        const user = short(b.user, 256);
+        check(this.members().some((m) => m.id === user));
+        if (b.from) db.exec("DELETE FROM group_members WHERE user_id=? AND group_id=?", user, short(b.from));
+        db.exec("INSERT OR IGNORE INTO group_members(group_id,user_id) VALUES(?,?)", group, user);
+      } else this.link(group, b.parent, false, true);
+      this.audit(actor, "group.organize", group);
+      return { ok: true };
+    }
     if (!space) {
       if (!get) {
         const key = crypto.randomUUID();
@@ -200,7 +293,10 @@ export class Spaces {
         });
       return {
         actor,
-        spaces,
+        spaces: spaces.map((room) => {
+          const link = this.linkInfo(room.id);
+          return link && spaces.some((p) => p.id === link.parent) ? { ...room, ...link } : room;
+        }),
         requests: db
           .exec<{ space: string }>("SELECT space FROM space_requests WHERE actor=?", actor)
           .toArray()
@@ -230,6 +326,62 @@ export class Spaces {
     }
     check(rank >= 0 && (!s.archived || admin), "空间不存在或无权访问", 404);
     if (op !== "archive") check(!s.archived, "空间已归档", 403);
+    if (op === "parent" && !get) {
+      check(rank === 4 && b.version === s.version);
+      if (b.parent)
+        check(
+          db.exec("SELECT id FROM spaces WHERE id=? AND owner=? AND archived=0", short(b.parent), actor).toArray()
+            .length,
+        );
+      this.link(space, b.parent, b.inherit === true, false);
+      this.audit(actor, "space.parent", space);
+      return { ok: true };
+    }
+    if (op === "handover" && !get) {
+      check(rank === 4 && b.version === s.version);
+      const from = short(b.from, 256),
+        to = short(b.to, 256);
+      check(from !== to && this.rank(s, to) >= 2 && this.members().some((m) => m.id === to));
+      // Keep original authorship in the timeline, while row visibility and future
+      // reminders follow the new owner. Invalidate only the tables actually moved.
+      const moved = db
+        .exec<{ item: string; n: number }>(
+          `SELECT item,count(*) n FROM space_rows WHERE owner=?
+        AND item IN (SELECT id FROM space_items WHERE space=?) GROUP BY item`,
+          from,
+          space,
+        )
+        .toArray();
+      for (const { item, n } of moved) {
+        record(db, item, actor, "handover", JSON.stringify([from, to, n]), 0, { restrictedTo: to });
+        db.exec("UPDATE space_tables SET generation=generation+1 WHERE item=?", item);
+      }
+      const result = db.exec(
+        "UPDATE space_rows SET owner=? WHERE owner=? AND item IN (SELECT id FROM space_items WHERE space=?)",
+        to,
+        from,
+        space,
+      );
+      const count = result.rowsWritten;
+      db.exec(
+        "UPDATE space_deadlines SET owner=? WHERE owner=? AND item IN (SELECT id FROM space_items WHERE space=?)",
+        to,
+        from,
+        space,
+      );
+
+      for (const task of this.list(space).filter(
+        (i) => i.kind === "task" && !i.deleted && !i.done && i.assignee === from,
+      ))
+        this.run(actor, "POST", ["spaces", space, "task", task.id], {
+          rev: task.rev,
+          assignee: to,
+          due: task.due,
+        });
+      db.exec("UPDATE spaces SET version=version+1 WHERE id=?", space);
+      this.audit(actor, "space.handover", space);
+      return { count };
+    }
     if (op === "access" && !get) {
       check(admin);
       check(s.version === b.version, "成员权限已变化，请刷新", 409);
@@ -280,6 +432,7 @@ export class Spaces {
       );
       return {
         ...s,
+        ...(rank === 4 ? this.linkInfo(space) : {}),
         actor,
         role: roles[rank],
         people,
@@ -348,7 +501,9 @@ export class Spaces {
     check(row && (!row.deleted || (op === "restore" && editor)), "内容不存在", 404);
     const item = meta(row);
     const sheet = new SpaceTables(db, id, actor, admin, this.pages);
-    const text = ["page", "summary", "cell"].includes(op) ? "" : this.version(id, item.rev);
+    const text = ["page", "summary", "cell", "append", "batch", "activity", "review", "resolveReview"].includes(op)
+      ? ""
+      : this.version(id, item.rev);
     if (get) {
       if (op === "file" && item.kind === "file")
         return {
@@ -363,12 +518,90 @@ export class Spaces {
       return {
         ...item,
         text,
+        tableVersion: item.kind === "table" ? tableVersion(new TeamEngine(db, id, actor, admin)) : undefined,
         sheet: op === "item" && item.kind === "table" ? sheet.read() : undefined,
         history: db
           .exec("SELECT rev,author,modified FROM space_versions WHERE item=? ORDER BY rev DESC LIMIT 100", id)
           .toArray(),
         comments: db.exec("SELECT * FROM space_comments WHERE item=? ORDER BY rowid", id).toArray(),
       };
+    }
+    if (op === "evidence") {
+      check(internalAI && rank >= 1 && (item.kind !== "memory" || item.approved));
+      const mode = short(b.mode);
+      if (mode === "knowledge") {
+        check(Array.isArray(b.sources) && b.sources.length > 0 && b.sources.length <= 5, "无效请求", 400);
+        const sources = b.sources.map((source) => {
+          check(source && typeof source === "object", "无效请求", 400);
+          const room = db
+            .exec<SpaceRow>("SELECT * FROM spaces WHERE id=? AND archived=0", short(source.space))
+            .toArray()[0];
+          check(room && this.rank(room, actor) >= 1);
+          const doc = db
+            .exec<ItemRow>(
+              `SELECT ${itemCols} FROM space_items WHERE space=? AND id=? AND deleted=0`,
+              room.id,
+              short(source.id),
+            )
+            .toArray()[0];
+          check(doc && (["note", "meeting"].includes(doc.kind) || (doc.kind === "memory" && meta(doc).approved)));
+          return {
+            space: room.name,
+            title: doc.title,
+            version: doc.rev,
+            text: this.version(doc.id, doc.rev).slice(0, 3000),
+          };
+        });
+        return { task: "根据勾选的资料回答问题并引用空间和标题", question: short(b.question, 500), sources };
+      }
+      if (mode === "diff") {
+        check(["note", "meeting", "task"].includes(item.kind) && item.rev > 1);
+        return {
+          task: "总结最近两个版本的变化",
+          title: item.title,
+          rev: item.rev,
+          previous: this.version(item.id, item.rev - 1),
+          current: text,
+        };
+      }
+      const tasks: Record<string, string> = {
+        log: "总结操作时间线",
+        open: "汇总仍未解决的建议修改，注明旧版本意见",
+        todos: "从讨论和评审中提取待办、负责人和期限",
+      };
+      check(Object.hasOwn(tasks, mode), "无效请求", 400);
+      const source = activity(
+        db,
+        item,
+        actor,
+        rank,
+        "activity",
+        { row: b.row, field: b.field, open: mode === "open", action: mode === "open" ? "change" : undefined },
+        () => {},
+      );
+      check(source.events);
+      return {
+        title: item.title,
+        task: tasks[mode],
+        more: source.more || source.events.length > 20,
+        events: source.events.slice(0, 20).map((e) => ({
+          author: e.author,
+          action: e.action,
+          created: e.created,
+          text: e.body.slice(0, 800),
+          rev: e.rev,
+          resolved: e.resolved,
+          stale: e.stale,
+        })),
+      };
+    }
+    if (["activity", "review", "resolveReview"].includes(op)) {
+      const result = activity(db, item, actor, rank, op, b, (uid) => {
+        if (this.rank(s, uid) >= 0 && this.members().some((m) => m.id === uid))
+          this.notify(space, uid, actor, id, uid === b.mention ? "mention" : "comment");
+      });
+      if (op !== "activity") this.audit(actor, "space." + op, id);
+      return result;
     }
     if (op === "page" || op === "summary") {
       check(item.kind === "table", "表格不存在", 404);
@@ -438,6 +671,13 @@ export class Spaces {
         if (this.rank(s, who) >= 0) this.notify(space, who, actor, id, who === mention ? "mention" : "comment");
     } else if (op === "resolve") {
       check(editor);
+      const prior = db
+        .exec<{
+          resolved: number;
+        }>("SELECT resolved FROM space_comments WHERE item=? AND id=?", id, short(b.comment))
+        .toArray()[0];
+      if (prior)
+        record(db, id, actor, prior.resolved ? "reopen" : "resolved", "", item.rev, { reply: short(b.comment) });
       check(
         db.exec("UPDATE space_comments SET resolved=1-resolved WHERE item=? AND id=?", id, short(b.comment))
           .rowsWritten,
@@ -446,6 +686,8 @@ export class Spaces {
       );
     } else if (
       [
+        "batch",
+        "append",
         "addField",
         "acceptCell",
         "rejectCell",
@@ -468,7 +710,15 @@ export class Spaces {
         check(applicant && this.rank(s, applicant.author) >= 2);
       }
       const result = sheet.change(op, b, editor);
-      if (op === "columns" || op === "acceptCell" || op === "restoreRow" || result?.scheduled) this.deadlines(id);
+      if (
+        op === "columns" ||
+        op === "acceptCell" ||
+        op === "restoreRow" ||
+        op === "batch" ||
+        op === "append" ||
+        result?.scheduled
+      )
+        this.deadlines(id);
       if (op === "view" && !b.shared) return { ok: true };
       db.exec("UPDATE space_items SET modified=? WHERE id=?", now, id);
       if (op === "addField" || op === "columns" || op === "view") {
@@ -523,6 +773,19 @@ export class Spaces {
         deleted,
         id,
       );
+      if (op !== "save")
+        record(
+          db,
+          id,
+          actor,
+          op,
+          op === "task"
+            ? JSON.stringify([item.assignee, extra.assignee, extra.due, extra.done])
+            : op === "rename"
+              ? JSON.stringify([item.title, title])
+              : "",
+          item.rev + 1,
+        );
       this.audit(actor, "space." + op, id);
       return { ok: true, merged, rev: item.rev + 1 };
     }
