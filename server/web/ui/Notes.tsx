@@ -19,7 +19,8 @@ import { pinMenuItem, usePins } from "../lib/pins";
 import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, openAttachment, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
 import { HtmlCard, HtmlViewer, isHtmlFile } from "./HtmlPreview";
 import { auth, saveBlob } from "../lib/api";
-import { CompanyNav, LibraryFolder } from "./Enterprise";
+import { LibraryNav, LibraryTabs, PersonalTags, SideTables } from "./notes/LibraryNav";
+import { useLibraryTab,showPersonal } from "../lib/libraryNavigation";
 import { PdfExportsAPI, floatTip, usePdfExports, type PdfExport } from "../lib/pdfExports";
 import { Modal, TopBar, errorText, formatSize, formatTime, toast, useConfirm } from "./common";
 import { NoteSurface } from "./notes/NoteSurface";
@@ -33,9 +34,9 @@ import { compactDiff, lineDiff } from "../lib/linediff";
 import { MeetingsAPI, meetingOfNote, useMeetings } from "../lib/meetings";
 import { useStore } from "../lib/store";
 import { useSuggestions } from "../lib/suggestions";
-import { HomeTree, RowMenu, revealFolder, treeActions } from "./notes/Tree";
+import { RowMenu, revealFolder, treeActions } from "./notes/Tree";
 import { RecentDocuments } from "./notes/RecentDocuments";
-import { KnowledgeShortcuts } from "./notes/KnowledgeShortcuts";
+
 import { inFolder, useSpecialFolders } from "./notes/special";
 import { NoteIcon, registerIconEditor } from "./notes/NoteIcon";
 import { useSidebar } from "../lib/sidebar";
@@ -53,7 +54,7 @@ import { DEFAULT_TEMPLATES, DEFAULT_TEMPLATES_EN } from "../../src/notes/templat
 import { existsIn, localName } from "../../src/notes/lang";
 import { NoteTableLinks } from "./TableLinks";
 import {
-  TagsPanel, TemplatePicker, insertFromTemplate, notesWithTag, renderFromTemplate, setPendingCursor, setPendingLine,
+  TemplatePicker, insertFromTemplate, notesWithTag, renderFromTemplate, setPendingCursor, setPendingLine,
   templatesIn, todayPath, useNoteSettings,
 } from "./notes/Templates";
 
@@ -129,8 +130,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     media.addEventListener("change", change);
     return () => media.removeEventListener("change", change);
   }, []);
-  const [homeTab, setHomeTab] = useState<"files" | "tags">(() => localStorage.getItem("ardelva.notes.homeTab") === "tags" ? "tags" : "files");
-  const pickHomeTab = (v: "files" | "tags") => { setHomeTab(v); localStorage.setItem("ardelva.notes.homeTab", v); };
+  const homeTab=useLibraryTab();
   const searchBox = useRef<HTMLInputElement>(null);
 
   useEffect(() => { if (id) touchRecent(id); }, [id]);
@@ -416,7 +416,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       { id: "daily", label: t("打开今日手帐"), icon: <CalendarDays size={15} />, run: () => void openDaily() },
       { id: "todo", label: t("查看待办"), icon: <ListTodo size={15} />, run: () => navigate("/plan/todo") },
       { id: "agenda", label: t("查看日程（会议记笔记）"), icon: <CalendarDays size={15} />, run: () => navigate("/plan") },
-      { id: "tags", label: t("浏览标签"), icon: <Tags size={15} />, run: () => { setQuery(""); setTag(null); if (id) navigate("/notes"); } },
+      { id: "tags", label: t("浏览标签"), icon: <Tags size={15} />, run: () => { setQuery(""); showPersonal("tags"); setTag(null); if (id) navigate("/notes"); } },
       { id: "settings", label: t("笔记设置（模板、日记）"), icon: <Settings2 size={15} />, run: treeActions.settings },
       { id: "trash", label: t("回收站（恢复删掉的笔记）"), icon: <Trash2 size={15} />, run: treeActions.trash },
     ];
@@ -464,18 +464,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       </div>
       {!loaded && !loadError && <div className="empty">{t("正在加载…")}</div>}
       {loadError && <div className="empty">{loadError}</div>}
-      {compact && auth.localLibrary && !tagQuery && !query.trim() && <>
-        <LibraryFolder name="个人知识库" storage="本机">
-          <KnowledgeShortcuts/>
-          <div className="segmented notes-home-tabs" role="tablist">
-            <button role="tab" aria-selected={homeTab==="files"} className={homeTab==="files"?"on":""} onClick={()=>pickHomeTab("files")}>{t("文件")}</button>
-            <button role="tab" aria-selected={homeTab==="tags"} className={homeTab==="tags"?"on":""} onClick={()=>pickHomeTab("tags")}>{t("标签")}</button>
-          </div>
-          {homeTab==="tags"?<TagsPanel notes={notes} active={tag} onTag={setTag} onOpen={open} activeId={id}/>:<HomeTree/>}
-          <p className="hint">保存在此浏览器。清除网站数据前请导出重要文件。</p>
-        </LibraryFolder>
-      </>}
-      {compact && !tagQuery && !query.trim() && <CompanyNav/>}
+      {!query.trim() && (compact ? <LibraryNav tag={tag} onTag={setTag}/> : <LibraryTabs/>)}
       {tagQuery ? (
         notesWithTag(notes, tagQuery).length === 0 ? <div className="empty">{t("没有带 #{tag} 的笔记", { tag: tagQuery })}</div> : notesWithTag(notes, tagQuery).map((n) => (
           <button key={n.id} className="notes-hit" onClick={() => open(n)}>
@@ -492,7 +481,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             <span>{h.snippet}</span>
           </button>
         ))
-      ) : query.trim() || !loaded || (compact && auth.localLibrary) ? null : notes.length === 0 ? (
+      ) : query.trim() || !loaded || compact ? null : homeTab==="tables"?<SideTables location="/notes"/>:homeTab==="tags"?
+        <PersonalTags tag={tag} onTag={setTag}/>: notes.length === 0 ? (
         <div className="notes-home-intro">
           <FileText size={30} strokeWidth={1.4} />
           <h2>{t("还没有笔记")}</h2>
@@ -502,15 +492,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           </div>
         </div>
       ) : (
-        <>
-          {compact && <KnowledgeShortcuts />}
-          <div className="segmented notes-home-tabs" role="tablist">
-            <button role="tab" aria-selected={homeTab === "files"} className={homeTab === "files" ? "on" : ""} onClick={() => pickHomeTab("files")}>{compact ? t("文件") : t("最近编辑")}</button>
-            <button role="tab" aria-selected={homeTab === "tags"} className={homeTab === "tags" ? "on" : ""} onClick={() => pickHomeTab("tags")}>{t("标签")}</button>
-          </div>
-          {homeTab === "tags" ? <TagsPanel notes={notes} active={tag} onTag={setTag} onOpen={open} activeId={id} />
-            : compact ? <HomeTree /> : <RecentDocuments notes={notes} open={open} create={() => setNewPage({ name: "", dir: "" })} />}
-        </>
+        <RecentDocuments notes={notes} open={open} create={() => setNewPage({ name: "", dir: "" })} />
       )}
     </div></div>
   );
@@ -568,7 +550,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
                 </>}
                 outline={showOutline && !agentOpen && <aside className="notes-outline"><Outline items={outline.items} active={outline.active} onJump={(p) => editor.current?.jumpTo(p)} /></aside>}
                 note={note} onOpen={openLink} onUpload={upload} readOnly={reading} selectionToolbar onTemplate={() => setPicker(true)}
-                    onTag={(t) => { setQuery(""); setTag(t); navigate("/notes"); }}
+                    onTag={(t) => { setQuery(""); showPersonal("tags"); setTag(t); navigate("/notes"); }}
                     onAI={(_view, instruction) => openAgent(instruction)}
                     jump={jump?.id === note.id ? jump : undefined}
                     onOutline={(items, active) => setOutline({ items, active })}

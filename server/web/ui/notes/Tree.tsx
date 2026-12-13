@@ -1,8 +1,9 @@
+import { showPersonal } from "../../lib/libraryNavigation";
 import type { ShareMeta, ShareOptions } from "../../../src/shareContent";
 import { api } from "../../lib/api";
 import { accountKey } from "../../lib/account";
 // 知识库文件树：放在侧栏「知识库」下面（展开时），哪个页面都能用。
-// 按名字筛选；文件夹展开状态记在 localStorage；拖动移动；右键或「⋯」菜单（新建、重命名、移动、删除）；打开的笔记高亮并自动展开到它。
+// 按名字筛选；文件夹展开状态记在 localStorage；拖动移动；右键或「⋯」菜单（新建、重命名、移动、删除）；打开的笔记高亮，面包屑可定位到目录。
 // 重命名、新建文件夹、移动、删除确认、回收站、笔记设置这些对话框由 TreeDialogs（侧栏里一直挂着）统一显示，
 // 笔记页的菜单和命令面板也通过 treeActions 打开同一套。新建页面发给笔记页（useNewPageRequest），那里有模板和类型。
 // 这个文件跟着侧栏一起加载，不要引入编辑器（CodeMirror）等大的模块。
@@ -284,7 +285,18 @@ function ImportResultModal({ r, onClose }: { r: NonNullable<TreeUI["imported"]>;
 const OPEN_KEY = "ardelva.notes.open";
 const OPEN_EVENT = "ardelva:notes-open-dirs";
 let revealTarget: string | null = null;
-const readOpen = () => { try { return new Set(JSON.parse(localStorage.getItem(accountKey(OPEN_KEY)) ?? "[]") as string[]); } catch { return new Set<string>(); } };
+const temporary = new Map<string,Set<string>>();
+const readOpen = () => {
+  const key=accountKey(OPEN_KEY);
+  if(temporary.has(key))return new Set(temporary.get(key));
+  try { return new Set(JSON.parse(localStorage.getItem(key) ?? "[]") as string[]); } catch { return new Set<string>(); }
+};
+function saveOpen(value:Set<string>){
+  const key=accountKey(OPEN_KEY);
+  try { localStorage.setItem(key,JSON.stringify([...value]));temporary.delete(key); }
+  catch { temporary.set(key,value); }
+  window.dispatchEvent(new Event(OPEN_EVENT));
+}
 
 /// 展开 dir 和上面各层（返回是否有变化）
 function openDirs(dir: string): boolean {
@@ -293,13 +305,13 @@ function openDirs(dir: string): boolean {
   const parts = dir.split("/");
   parts.forEach((_, i) => n.add(parts.slice(0, i + 1).join("/").toLowerCase()));
   if (n.size === before) return false;
-  localStorage.setItem(accountKey(OPEN_KEY), JSON.stringify([...n]));
-  window.dispatchEvent(new Event(OPEN_EVENT));
+  saveOpen(n);
   return true;
 }
 
 /// 面包屑里点文件夹：展开侧栏的知识库和这个文件夹（连同上面各层），滚到它那里并闪一下；手机上打开侧栏
 export function revealFolder(dir: string) {
+  showPersonal("files");
   revealTarget = dir.toLowerCase();
   openDirs(dir);
   const sb = useSidebar.getState();
@@ -318,8 +330,7 @@ function useOpenDirs(): [Set<string>, (p: string) => void] {
   return [s, (p) => {
     const n = new Set(s);
     if (n.has(p)) n.delete(p); else n.add(p);
-    localStorage.setItem(accountKey(OPEN_KEY), JSON.stringify([...n]));
-    set(n);
+    saveOpen(n);
   }];
 }
 
@@ -351,16 +362,7 @@ export function KnowledgeTree({ activeId }: { activeId?: string }) {
   const filter = query.trim().toLowerCase();
   useEffect(() => { if (!useSuggestions.getState().loaded) void useSuggestions.getState().refresh(); }, []);
 
-  // 打开了一篇笔记：展开到它所在的文件夹（只在换笔记时，之后手动收起不再打开）
-  const activePath = activeId ? notesMap[activeId]?.path : undefined;
-  const revealed = useRef<string | null>(null);
-  useEffect(() => {
-    if (!activeId || !activePath || revealed.current === activeId) return;
-    revealed.current = activeId;
-    const dir = parentDir(activePath);
-    if (dir) openDirs(dir);
-  }, [activeId, activePath]);
-
+  // Only an explicit breadcrumb reveal overrides a manually closed folder.
   const open = (n: NoteMeta | string) => {
     useSidebar.getState().setDrawer(false);
     navigate(`/notes/${typeof n === "string" ? n : n.id}`);
@@ -400,13 +402,22 @@ export function HomeTree() {
   );
 }
 
-type TreeProps = { node: TreeNode; depth: number; activeId?: string; filter: string; notes: NoteMeta[]; onOpen: (n: NoteMeta) => void };
+export function UnfiledTree({notes,activeId}:{notes:NoteMeta[];activeId?:string}){
+  const node=useMemo(()=>buildTree(notes),[notes]);
+  return <TreeView node={node} notes={notes} activeId={activeId} depth={0} unfiled filter="" onOpen={n=>{
+    useSidebar.getState().setDrawer(false);
+    navigate("/notes/"+n.id);
+  }}/>;
+}
+
+type TreeProps = { unfiled?:boolean; node: TreeNode; depth: number; activeId?: string; filter: string; notes: NoteMeta[]; onOpen: (n: NoteMeta) => void };
 
 function TreeView(p: TreeProps) {
   const [openSet, toggle] = useOpenDirs();
   const [page, setPage] = useState({ filter: "", limit: TREE_PAGE });
   const limit = p.filter === page.filter ? page.limit : TREE_PAGE;
-  const children = p.filter ? p.node.children.filter(c => matches(c, p.filter)) : p.node.children;
+  const children = p.filter ? p.node.children.filter(c => matches(c, p.filter))
+    : p.depth===0 && !p.unfiled ? p.node.children.filter(c=>c.dir) : p.node.children;
   // 只渲染前几批，但筛选仍查全量。深链接和面包屑定位的目标即使在后面也要挂载。
   const active = useNotes(s => p.activeId ? s.notes[p.activeId]?.path.toLowerCase() : undefined);
   const visible = children.slice(0, limit);

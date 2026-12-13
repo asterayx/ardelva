@@ -1,3 +1,4 @@
+import {useLibraryFolder} from "../../lib/libraryNavigation";
 // 模板、日记、标签浏览、笔记设置。
 import { lang, t } from "../../lib/i18n";
 import { FOLDER_NAMES, existsIn, localName } from "../../../src/notes/lang";
@@ -197,7 +198,8 @@ export function notesWithTag(notes: NoteMeta[], tag: string): NoteMeta[] {
     .sort((a, b) => b.mtime - a.mtime);
 }
 
-export function TagsPanel({ notes, active, onTag, onOpen, activeId }: {
+export function TagsPanel({ notes, active, onTag, onOpen, activeId, hideEmpty }: {
+  hideEmpty?:boolean;
   notes: NoteMeta[]; active: string | null; onTag: (t: string | null) => void; onOpen: (n: NoteMeta) => void; activeId?: string;
 }) {
   const tree = useMemo(() => tagTree(notes), [notes]);
@@ -219,12 +221,12 @@ export function TagsPanel({ notes, active, onTag, onOpen, activeId }: {
       </div>
     );
   }
-  if (!tree.length) return <div className="empty">{t("还没有标签。在笔记里写 #标签，或在属性里加 tags，就会出现在这里；用「项目/甲」这样的写法可以分层。")}</div>;
+  if (!tree.length) return hideEmpty?null:<div className="empty">{t("还没有标签。在笔记里写 #标签，或在属性里加 tags，就会出现在这里；用「项目/甲」这样的写法可以分层。")}</div>;
   return <div className="tag-tree">{tree.map((t) => <TagRow key={t.full} node={t} depth={0} onTag={onTag} />)}</div>;
 }
 
 function TagRow({ node, depth, onTag }: { node: TagNode; depth: number; onTag: (t: string) => void }) {
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useLibraryFolder("personal/tag/"+node.full);
   return (
     <div>
       <div className="tree-row" style={{ paddingLeft: 8 + depth * 14 }} onClick={() => onTag(node.full)}>

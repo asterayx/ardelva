@@ -374,8 +374,6 @@ struct AppSidebar: View {
     /// 知识库上次停在的笔记：点顶上的「知识库」回到它
     @AppStorage("sidebar.lastNote") private var lastNote = ""
     @AppStorage("sidebar.recentOpen") private var recentOpen = true
-    @State private var personalExpanded = true
-    @AppStorage(SidebarNoteTree.openFoldersKey) private var openFolders = ""
     @AppStorage("planTab") private var planTab = PlanTab.today
     @State private var newPage = false
     @State private var errorText: String?
@@ -427,9 +425,8 @@ struct AppSidebar: View {
         .alert("出错了", isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
             Button("好", role: .cancel) {}
         } message: { Text(errorText ?? "") }
-        // 打开了一篇笔记（侧栏、链接、推送、别的页面）：文件树展开到它所在的文件夹，记下知识库停在这篇
+        // 记下位置，不覆盖用户手动收起的文件夹。
         .onChange(of: notes.visiblePath, initial: true) { _, p in
-            reveal(p)
             if selection == .notes, let p { lastNote = p }
         }
         // 打开了哪块的页面（链接、推送、后退……）：侧栏停在那块
@@ -460,17 +457,27 @@ struct AppSidebar: View {
         SidebarRecentSection(isExpanded: $recentOpen, activePath: activeNote,
                              hidden: Set(pinnedNotes.map(NotePaths.key)), open: openNote)
         Section {
-            // 文档（文件树）、表格；最下面固定模板、技能
-            Button { personalExpanded.toggle() } label: {
-                LibraryFolderLabel(name: "个人知识库", source: notes.deviceOnly ? "本机" : "", expanded: personalExpanded)
-            }.buttonStyle(.plain)
-            if personalExpanded {
-                SidebarNoteTree(activePath: activeNote, open: openNote)
-                SidebarTables(active: selection == .tables, navigate: navigate)
+            LibraryTabPicker()
+            PersonalLibraryButton()
+            if notes.library.expanded("personal", initial: true) {
+                switch notes.library.tab {
+                case "tables":
+                    SidebarTables(active: selection == .tables, navigate: navigate)
+                case "tags":
+                    PersonalLibraryTags(open: openNote) { item in
+                        if item.isMarkdown {
+                            SidebarNoteLink(path: item.path, active: activeNote == item.path) { openNote(item.path) }
+                        } else {
+                            ShareLink(item: notes.url(item.path)) { Label(item.name, systemImage: "paperclip") }
+                        }
+                    }
+                default:
+                    SidebarNoteTree(activePath: activeNote, open: openNote)
+                    SidebarSubRow(String(localized: "模板"), icon: "square.on.square.dashed", active: selection == .templates) { navigate(.templates) }
+                    SidebarSubRow(String(localized: "技能"), icon: "puzzlepiece.extension", active: selection == .skills) { navigate(.skills) }
+                }
             }
             OrganizationFolders()
-            SidebarSubRow(String(localized: "模板"), icon: "square.on.square.dashed", active: selection == .templates) { navigate(.templates) }
-            SidebarSubRow(String(localized: "技能"), icon: "puzzlepiece.extension", active: selection == .skills) { navigate(.skills) }
         } header: {
             Text("知识库")
         }
@@ -570,17 +577,7 @@ struct AppSidebar: View {
         }
     }
 
-    private func reveal(_ path: String?) {
-        guard let path else { return }
-        var open = SidebarNoteTree.decode(openFolders)
-        var dir = NotePaths.parent(path)
-        var changed = false
-        while !dir.isEmpty {
-            if open.insert(NotePaths.key(dir)).inserted { changed = true }
-            dir = NotePaths.parent(dir)
-        }
-        if changed { openFolders = SidebarNoteTree.encode(open) }
-    }
+
 }
 
 extension PlanTab {
@@ -1028,9 +1025,7 @@ struct SidebarNoteTree: View {
     @Environment(AppStore.self) private var store
     @State private var query = ""
     /// 展开的文件夹（NotePaths.key，换行分隔）
-    @AppStorage(Self.openFoldersKey) private var openFolders = ""
 
-    static let openFoldersKey = "sidebar.openFolders"
     static func decode(_ raw: String) -> Set<String> { Set(raw.split(separator: "\n").map(String.init)) }
     static func encode(_ set: Set<String>) -> String { set.sorted().joined(separator: "\n") }
 
@@ -1064,7 +1059,7 @@ struct SidebarNoteTree: View {
             }
             keep = s
         }
-        let opened = Self.decode(openFolders)
+        let opened = Self.decode(notes.library.openFolders)
         var reveal: Set<String> = []
         var path = activePath ?? ""
         while !path.isEmpty {
@@ -1073,7 +1068,7 @@ struct SidebarNoteTree: View {
         }
         var out: [Row] = []
         func walk(_ folder: String, _ depth: Int) {
-            let kids = (byParent[folder] ?? []).filter { keep?.contains($0.path) ?? true }.sorted { a, b in
+            let kids = (byParent[folder] ?? []).filter { keep?.contains($0.path) ?? (!folder.isEmpty || $0.isDir) }.sorted { a, b in
                 a.isDir != b.isDir ? a.isDir : a.name.localizedStandardCompare(b.name) == .orderedAscending
             }
             let page = pages.page(kids, in: folder) { !reveal.isEmpty && reveal.contains(NotePaths.key($0.path)) }
@@ -1093,7 +1088,7 @@ struct SidebarNoteTree: View {
             .onChange(of: query) { pages = SidebarPages() }
         let list = rows
         if list.isEmpty {
-            Text(query.isEmpty ? String(localized: "还没有笔记") : String(localized: "没有找到"))
+            Text(query.isEmpty ? String(localized: "未归档的文件可在「标签」中查看") : String(localized: "没有找到"))
                 .appFont(.footnote)
                 .foregroundStyle(Theme.tertiaryInk)
                 .padding(.leading, 32)
@@ -1124,10 +1119,10 @@ struct SidebarNoteTree: View {
 
     private func toggle(_ path: String) {
         guard query.trimmingCharacters(in: .whitespaces).isEmpty else { return }
-        var s = Self.decode(openFolders)
+        var s = Self.decode(notes.library.openFolders)
         let k = NotePaths.key(path)
         if s.contains(k) { s.remove(k) } else { s.insert(k) }
-        openFolders = Self.encode(s)
+        notes.library.openFolders = Self.encode(s)
     }
 }
 

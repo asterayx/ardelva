@@ -169,10 +169,8 @@ struct NotesFolderView: View {
     /// 选图标的文件夹
     @State private var folderIconFor: String?
     @Environment(AppStore.self) private var store
-    /// 笔记页最上层：文件 / 标签（和网页一致）
-    @AppStorage("notes.sideTab") private var sideTab = "files"
-    @State private var personalExpanded = true
-
+    private var sideTab: String { notes.library.tab }
+    private var personalExpanded: Bool { notes.library.expanded("personal", initial: true) }
     struct NamePrompt: Identifiable {
         enum Kind { case note(template: String?), folder, rename(NotesStore.Item) }
         let id = UUID()
@@ -242,28 +240,23 @@ struct NotesFolderView: View {
                     }
                 }
                 if folder.isEmpty {
-                    OrganizationFolders()
-                    Button { personalExpanded.toggle() } label: {
-                        LibraryFolderLabel(name: "个人知识库", source: notes.deviceOnly ? "本机" : "", expanded: personalExpanded)
-                    }.buttonStyle(.plain)
-                    if personalExpanded {
-                    KnowledgeShortcuts { path.append($0) }
+                    LibraryTabPicker()
                         .listRowSeparator(.hidden)
-                        .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 2, trailing: 16))
-                    Picker("显示", selection: $sideTab) {
-                        Text("文件").tag("files")
-                        Text("标签").tag("tags")
-                    }
-                    .pickerStyle(.segmented)
-                    .listRowSeparator(.hidden)
-                    .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 6, trailing: 16))
+                    PersonalLibraryButton()
+                    if personalExpanded && sideTab == "files" {
+                        KnowledgeShortcuts { path.append($0) }
+                            .listRowSeparator(.hidden)
                     }
                 }
                 if folder.isEmpty && personalExpanded && sideTab == "files" {
                     NewPageSuggestionsSection(onOpen: open)
                 }
                 if folder.isEmpty && !personalExpanded { EmptyView() } else if folder.isEmpty && sideTab == "tags" {
-                    TopTagRows()
+                    PersonalLibraryTags(open: open) { item in
+                        row(item, depth: 1).contextMenu { itemMenu(item) }
+                    }
+                } else if folder.isEmpty && sideTab == "tables" {
+                    LibraryTables { path.append(.tables($0)) }
                 } else {
                 ForEach(treeRows, id: \.item.id) { r in
                     let it = r.item
@@ -276,6 +269,7 @@ struct NotesFolderView: View {
                         .contextMenu { itemMenu(it) }
                 }
                 }
+                if folder.isEmpty { OrganizationFolders() }
             }
         }
         .listStyle(.plain)
@@ -402,15 +396,16 @@ struct NotesFolderView: View {
     }
 
     /// 文件夹树：打开的文件夹（按 NotePaths.key 记，和 iPad 侧栏的文件树共用，重新打开 App 也保持）
-    @AppStorage(SidebarNoteTree.openFoldersKey) private var openFolders = ""
+
 
     /// 当前文件夹下的内容按树展开成一行一行：打开的文件夹下面接着列出它的内容
     private var treeRows: [(item: NotesStore.Item, depth: Int)] {
-        let open = SidebarNoteTree.decode(openFolders)
+        let open = SidebarNoteTree.decode(notes.library.openFolders)
         var out: [(item: NotesStore.Item, depth: Int)] = []
         let special = folder.isEmpty ? notes.specialKeys(NoteTemplates.settings(store.settings)) : []
         func walk(_ dir: String, _ depth: Int) {
             for it in notes.children(of: dir) where !notes.isSpecial(it.path, keys: special) {
+                if dir.isEmpty && !it.isDir { continue }
                 out.append((it, depth))
                 if it.isDir, open.contains(NotePaths.key(it.path)) { walk(it.path, depth + 1) }
             }
@@ -420,17 +415,17 @@ struct NotesFolderView: View {
     }
 
     private func toggleFolder(_ dir: String) {
-        var open = SidebarNoteTree.decode(openFolders)
+        var open = SidebarNoteTree.decode(notes.library.openFolders)
         let k = NotePaths.key(dir)
         if open.contains(k) { open.remove(k) } else { open.insert(k) }
-        withAnimation(.snappy) { openFolders = SidebarNoteTree.encode(open) }
+        withAnimation(.snappy) { notes.library.openFolders = SidebarNoteTree.encode(open) }
     }
 
     /// 一行：文件夹点了展开 / 收起（打开和关着的图标不同），笔记点了直接打开；右边没有「>」
     @ViewBuilder private func row(_ it: NotesStore.Item, depth: Int) -> some View {
         let indent = CGFloat(depth) * 22
         if it.isDir {
-            let isOpen = SidebarNoteTree.decode(openFolders).contains(NotePaths.key(it.path))
+            let isOpen = SidebarNoteTree.decode(notes.library.openFolders).contains(NotePaths.key(it.path))
             Button { toggleFolder(it.path) } label: {
                 HStack(spacing: 12) {
                     // 打开的：翻开的样子、强调色、名字加粗；收起的：灰色（同网页）。自己设了图标的显示图标

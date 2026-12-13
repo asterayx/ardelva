@@ -46,3 +46,17 @@
 .folder-source svg+svg { width:11px;height:11px;position:absolute;bottom:-3px;right:-4px;stroke-width:2; background:var(--panel);border-radius:4px;color:var(--muted); }
 
 .ent-organization .ent-spaces { display:inline-flex; align-items:center; gap:4px; color:inherit; font-size:inherit; min-height:28px; }
+.segmented.library-tabs{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:2px;margin:8px 0 12px}
+.segmented.library-tabs button{min-width:0;padding:6px 2px;white-space:nowrap}
+.side-kb .library-tabs{margin-inline:12px}
+.library-nav>.library-folder,.library-nav>.ent-nav{margin-block:5px}
+.library-nav .ent-organization{border:0;margin:2px 6px;padding:4px 0}
+.library-nav .library-children{border-left:1px solid var(--hairline);padding-left:4px}
+.library-nav .library-folder .tree-row.dir{padding-inline:6px}
+.library-nav .kb-shortcuts{grid-template-columns:repeat(2,minmax(0,1fr));margin:8px 4px}
+.library-nav .kb-shortcut{padding:6px;flex-direction:row;gap:5px;border:none;background:none;box-shadow:none}
+.library-nav .kb-shortcut>svg{width:15px;height:15px;padding:0;background:none;color:var(--ink-3)}
+.library-nav .kb-shortcut span{flex:initial;font-size:13px}
+.library-nav .tree-row[aria-expanded=true]>.chev{transform:rotate(90deg)}
+.library-nav .notes-hit{max-width:100%;overflow-wrap:anywhere}
+.notes-home .library-tabs button{min-height:34px}

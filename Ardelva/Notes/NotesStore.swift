@@ -2,6 +2,35 @@ import CryptoKit
 import Foundation
 import Observation
 
+/// Both library surfaces use the same local preferences, scoped to the signed-in account.
+@MainActor @Observable
+final class LibraryNavigation {
+    private let key: String
+    private var values: [String: String] {
+        didSet { UserDefaults.standard.set(values, forKey: key) }
+    }
+    init(account: String) {
+        let digest = Data(SHA256.hash(data: Data(account.utf8))).base64EncodedString()
+        let storageKey = "library.navigation." + digest
+        key = storageKey
+        values = UserDefaults.standard.dictionary(forKey: storageKey) as? [String: String] ?? [:]
+    }
+    var tab: String {
+        get { values["tab"] ?? "files" }
+        set { values["tab"] = newValue }
+    }
+    var openFolders: String {
+        get { values["personal.folders"] ?? "" }
+        set { values["personal.folders"] = newValue }
+    }
+    func expanded(_ id: String, initial: Bool = false) -> Bool {
+        values[id].map { $0 == "1" } ?? initial
+    }
+    func toggle(_ id: String, initial: Bool = false) {
+        values[id] = expanded(id, initial: initial) ? "0" : "1"
+    }
+}
+
 /// 本地笔记库：App 文稿目录下的「笔记」文件夹（「文件」App > 我的 iPhone > Ardelva > 笔记 可见，也可以用别的编辑器改）。
 ///
 /// 云端模式下和服务器双向同步（网页、其他设备）：
@@ -62,6 +91,7 @@ final class NotesStore {
     var pendingMassDelete: Int?
     @ObservationIgnored private var allowMassDelete = false
 
+    private(set) var library = LibraryNavigation(account: "")
     @ObservationIgnored private var state = SyncState()
     /// 最近改名 / 移动过的路径（旧 → 新）：打开着的页面据此跟到新位置，不退回列表
     @ObservationIgnored private(set) var movedPaths: [String: String] = [:]
@@ -91,6 +121,7 @@ final class NotesStore {
         stateURL = support.appendingPathComponent("notes-sync.json")
         try? fm.createDirectory(at: root, withIntermediateDirectories: true)
         if let d = try? Data(contentsOf: stateURL), let s = try? JSONDecoder().decode(SyncState.self, from: d) { state = s }
+        library = LibraryNavigation(account: state.account)
         refreshFolderIcons()
         reload()
     }
@@ -920,6 +951,7 @@ final class NotesStore {
         let digest = Data(SHA256.hash(data: Data(api.token.utf8))).base64EncodedString()
         let (account, fixedToken) = CloudAccount.noteIdentity(server: api.base, token: api.token, userID: userID, digest: digest)
         if state.account != account || state.switching == true {
+            defer { library = LibraryNavigation(account: state.account) }
             // 旧状态损坏或临时不可读时，不能把整库当成首次登录时的待上传文件。
             if state.account.isEmpty && fm.fileExists(atPath: stateURL.path) {
                 state = try JSONDecoder().decode(SyncState.self, from: Data(contentsOf: stateURL))

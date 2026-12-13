@@ -61,37 +61,75 @@ final class TableListStore {
 
 // MARK: - 知识库首页上方的入口（手机上没有侧栏，从这里进）
 
-struct KnowledgeShortcuts: View {
-    @Environment(\.dynamicTypeSize) private var typeSize
-    let go: (NotesRoute) -> Void
-    private var tables: TableListStore { .shared }
+struct LibraryTabPicker: View {
+    @Environment(NotesStore.self) private var notes
+    var body: some View {
+        Picker("显示", selection: Binding(get: { notes.library.tab }, set: { notes.library.tab = $0 })) {
+            Text("文件").tag("files")
+            Text("表格").tag("tables")
+            Text("标签").tag("tags")
+        }.pickerStyle(.segmented)
+    }
+}
+
+struct PersonalLibraryButton: View {
+    @Environment(NotesStore.self) private var notes
+    var body: some View {
+        Button { notes.library.toggle("personal", initial: true) } label: {
+            LibraryFolderLabel(name: String(localized: "个人知识库"), source: notes.deviceOnly ? "本机" : "网络",
+                               expanded: notes.library.expanded("personal", initial: true))
+        }.buttonStyle(.plain)
+    }
+}
+
+struct PersonalLibraryTags<LooseRow: View>: View {
+    @Environment(NotesStore.self) private var notes
+    let open: (String) -> Void
+    @ViewBuilder var looseRow: (NotesStore.Item) -> LooseRow
 
     var body: some View {
-        let layout = typeSize >= .xxLarge ? AnyLayout(VStackLayout(spacing: 8)) : AnyLayout(HStackLayout(spacing: 8))
-        layout {
-            tile(String(localized: "表格"), icon: "tablecells", tone: Theme.lake, count: tables.loaded ? tables.tables.count : nil) { go(.tables("/tables")) }
-            tile(String(localized: "模板"), icon: "rectangle.3.group", tone: Theme.leaf, count: nil) { go(.templates) }
-            tile(String(localized: "技能"), icon: "puzzlepiece.extension", tone: Theme.clay, count: nil) { go(.skills) }
+        let loose = notes.children(of: "").filter { !$0.isDir }
+        if !loose.isEmpty {
+            Button { notes.library.toggle("personal/unfiled") } label: {
+                Label("未归档", systemImage: "number")
+            }.buttonStyle(.plain)
+            if notes.library.expanded("personal/unfiled") { ForEach(loose) { item in looseRow(item) } }
         }
-        .task { await tables.refresh() }
+        ForEach(notes.allTags().keys.sorted(), id: \.self) { name in
+            let key = "personal/tag/" + name
+            Button { notes.library.toggle(key) } label: { Label(name, systemImage: "number") }
+                .buttonStyle(.plain)
+            if notes.library.expanded(key) { links(notes.notes(withTag: name)) }
+        }
     }
 
-    private func tile(_ title: String, icon: String, tone: Color, count: Int?, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            VStack(spacing: 6) {
-                Image(systemName: icon).font(.system(size: 17)).shortcutIcon(tone)
-                    .accessibilityHidden(true)
-                HStack(spacing: 4) {
-                    Text(title).appFont(.footnote, weight: .medium).foregroundStyle(Theme.ink)
-                    if let count { Text("\(count)").appFont(.caption).monospacedDigit().foregroundStyle(Theme.secondaryInk) }
-                }
-                .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.horizontal, 4).padding(.vertical, 10)
-            .frame(maxWidth: .infinity, minHeight: 72)
-            .shortcutTile()
+    private func links(_ items: [NotesStore.Item]) -> some View {
+        ForEach(items.filter { $0.isMarkdown }) { item in
+            Button { open(item.path) } label: { Label(item.displayName, systemImage: "doc.text").lineLimit(1) }
+                .padding(.leading, 16).buttonStyle(.plain)
         }
-        .buttonStyle(.plain)
+    }
+}
+
+struct LibraryTables: View {
+    let open: (String) -> Void
+    private var tables: TableListStore { .shared }
+    var body: some View {
+        Button { open("/tables") } label: { Label("表格", systemImage: "tablecells") }
+            .task { await tables.refresh() }
+        ForEach(tables.tables) { table in
+            Button { open("/tables/" + table.id) } label: { Label(table.name, systemImage: "tablecells") }
+        }
+    }
+}
+
+struct KnowledgeShortcuts: View {
+    let go: (NotesRoute) -> Void
+    var body: some View {
+        HStack(spacing: 20) {
+            Button { go(.templates) } label: { Label("模板", systemImage: "rectangle.3.group") }
+            Button { go(.skills) } label: { Label("技能", systemImage: "puzzlepiece.extension") }
+        }.buttonStyle(.borderless).font(.subheadline)
     }
 }
 
@@ -273,7 +311,7 @@ struct OrganizationFolders: View {
         let orgs: [Org]
     }
     private struct SpaceList: Decodable {
-        struct Space: Decodable, Identifiable { let id: String; let name: String; let archived: Int; let category: String? }
+        struct Space: Decodable, Identifiable { let id: String; let name: String; let archived: Int; let category: String?; let parent: String? }
         let spaces: [Space]
     }
     private struct Contents: Decodable {
@@ -285,6 +323,7 @@ struct OrganizationFolders: View {
             let deleted: Int
             let home: Bool?
             let directory: String?
+            let tags: [String]?
             var order: Int { directory == "departments" ? 0 : directory == "people" ? 1 : 2 }
             var symbol: String {
                 if directory == "departments" { return "building.2" }
@@ -299,43 +338,33 @@ struct OrganizationFolders: View {
     @Environment(\.scenePhase) private var phase
     @State private var org: Membership.Org?
     @State private var rooms: [SpaceList.Space] = []
-    @State private var opened: Set<String> = []
+    @Environment(NotesStore.self) private var notes
     @State private var contents: [String: [Contents.Entry]] = [:]
     @State private var target: Destination?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             if let org {
-                if org.role != "member" {
-                    Button { target = Destination(id: "/org/"+org.id, title: "组织管理中心") } label: { Label("组织管理中心", systemImage: "building.2") }
+                let root = "org/" + org.id
+                let expanded = notes.library.expanded(root, initial: true)
+                Button { notes.library.toggle(root, initial: true) } label: {
+                    LibraryFolderLabel(name: String(localized: "组织知识库"), source: "网络", expanded: expanded)
                 }
-                ForEach(rooms) { room in
-                    let path = "/spaces?org="+org.id+"&space="+room.id
-                    Button {
-                        if !opened.insert(room.id).inserted {
-                            opened.remove(room.id)
-                            contents[room.id] = nil
-                        }
-                    } label: {
-                        LibraryFolderLabel(name: room.name, source: "网络", expanded: opened.contains(room.id))
-                    }
-                    if opened.contains(room.id) {
-                        VStack(alignment: .leading, spacing: 7) {
-                            Button { target = Destination(id: path, title: room.name) } label: { Label("README.md", systemImage: "doc.text") }
-                            ForEach(contents[room.id] ?? []) { entry in
-                                Button { target = Destination(id: path+"&item="+entry.id, title: entry.title) } label: {
-                                        Label(entry.filename ?? entry.title,
-                                              systemImage: entry.symbol)
-                                            .lineLimit(1)
-                                    }
+                if expanded {
+                    VStack(alignment: .leading, spacing: 10) {
+                        HStack {
+                            Button { target = Destination(id: "/spaces?org="+org.id, title: "组织空间") } label: {
+                                Label("组织空间", systemImage: "building.2")
                             }
-                        }.padding(.leading, 20).task {
-                            guard let api = cloud.api else { return }
-                            let items = try? await api.request("GET", "/o/"+org.id+"/spaces/"+room.id, as: Contents.self)
-                            guard !Task.isCancelled, api.token == cloud.api?.token else { return }
-                            contents[room.id] = items?.items.filter { $0.deleted == 0 && $0.home != true }.sorted { $0.order < $1.order }
+                            Spacer()
+                            if org.role != "member" {
+                                Button("管理中心") { target = Destination(id: "/org/"+org.id, title: "组织管理中心") }
+                            }
+                        }.font(.caption)
+                        ForEach(rooms.filter { room in !rooms.contains { $0.id == room.parent } }) { room in
+                            branch(room, org: org.id)
                         }
-                    }
+                    }.padding(.leading, 16)
                 }
             }
         }
@@ -352,9 +381,80 @@ struct OrganizationFolders: View {
         }
     }
 
+    private func branch(_ room: SpaceList.Space, org: String) -> AnyView {
+        let key = "space/" + org + "/" + room.id
+        let path = "/spaces?org=" + org + "&space=" + room.id
+        let expanded = notes.library.expanded(key)
+        let items = contents[room.id] ?? []
+        return AnyView(VStack(alignment: .leading, spacing: 8) {
+            Button { notes.library.toggle(key) } label: {
+                LibraryFolderLabel(name: room.name, source: "网络", expanded: expanded)
+            }
+            if expanded {
+                VStack(alignment: .leading, spacing: 8) {
+                    if notes.library.tab == "files" {
+                        Button { target = Destination(id: path, title: room.name) } label: {
+                            Label("README.md", systemImage: "doc.text")
+                        }
+                        entries(items.filter { $0.directory != nil }, path: path)
+                    }
+                    ForEach(rooms.filter { $0.parent == room.id }) { child in
+                        branch(child, org: org)
+                    }
+                    if notes.library.tab == "tags" {
+                        ForEach(Set(items.flatMap { $0.tags ?? [] }).sorted(), id: \.self) { tag in
+                            let id = key + "/tag/" + tag
+                            Button { notes.library.toggle(id) } label: { Label(tag, systemImage: "number") }
+                            if notes.library.expanded(id) {
+                                entries(items.filter { $0.tags?.contains(tag) == true }, path: path).padding(.leading, 16)
+                            }
+                        }
+                    } else {
+                        folders(items.filter { $0.directory == nil && ($0.format == "table") == (notes.library.tab == "tables") },
+                                path: path, key: key, prefix: "")
+                    }
+                }.padding(.leading, 16).task(id: key) {
+                    guard let api = cloud.api else { return }
+                    let result = try? await api.request("GET", "/o/"+org+"/spaces/"+room.id, as: Contents.self)
+                    guard !Task.isCancelled, api.token == cloud.api?.token else { return }
+                    contents[room.id] = result?.items.filter { $0.deleted == 0 && $0.home != true }.sorted { $0.order < $1.order }
+                }
+            }
+        })
+    }
+
+    private func folders(_ items: [Contents.Entry], path: String, key: String, prefix: String) -> AnyView {
+        let names = items.compactMap { entry -> String? in
+            let tail = entry.title.dropFirst(prefix.count)
+            guard let slash = tail.firstIndex(of: "/") else { return nil }
+            return String(tail[..<slash])
+        }
+        return AnyView(VStack(alignment: .leading, spacing: 8) {
+            ForEach(Set(names).sorted(), id: \.self) { name in
+                let next = prefix + name + "/"
+                let id = key + "/dir/" + next
+                Button { notes.library.toggle(id) } label: {
+                    LibraryFolderLabel(name: name, source: "", expanded: notes.library.expanded(id))
+                }
+                if notes.library.expanded(id) {
+                    folders(items.filter { $0.title.hasPrefix(next) }, path: path, key: key, prefix: next)
+                        .padding(.leading, 16)
+                }
+            }
+            entries(items.filter { !$0.title.dropFirst(prefix.count).contains("/") }, path: path)
+        })
+    }
+
+    private func entries(_ items: [Contents.Entry], path: String) -> some View {
+        ForEach(items) { entry in
+            Button { target = Destination(id: path+"&item="+entry.id, title: entry.title) } label: {
+                Label(((entry.filename ?? entry.title) as NSString).lastPathComponent, systemImage: entry.symbol).lineLimit(1)
+            }
+        }
+    }
+
     private func load() async {
         org = nil
-        opened.removeAll()
         contents.removeAll()
         rooms.removeAll()
         guard let api = cloud.api,

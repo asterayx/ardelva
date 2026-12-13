@@ -1,5 +1,14 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const notes: Record<string, string> = {
+  "个人知识库": "Personal library",
+  "组织知识库": "Organization library",
+  "组织空间": "Spaces",
+  "管理中心": "Admin center",
+  "本机": "This device",
+  "网络": "Network",
+  "未归档": "Unfiled",
+  "暂无标签": "No tags yet",
+  "保存在此浏览器。清除网站数据前请导出重要文件。": "Stored in this browser. Export important files before clearing site data.",
   "暂时无法检查分享链接。删除原文不会撤销快照，请在「我的分享」中核对。": "Couldn’t check shared links. Snapshots will remain available after deletion. Review them in My shares.",
   "以下快照在删除原文后仍可访问。勾选要同时撤销的链接。": "These snapshots will remain available after deletion. Select the links you also want to revoke.",
   "公开": "Public",

@@ -82,10 +82,14 @@ try {
   const treeReady = await frame();
   await report("10000 notes", treeReady);
   if (!process.env.WEB_DIST) {
-    const tree = page.locator(".side-tree");
+    const library = page.locator(".sidebar .library-nav");
+    await library.getByRole("tab",{name:"标签"}).click();
+    await library.getByText("未归档",{exact:true}).click();
+    const tree = library.locator(".library-children .library-children");
     assert.ok(await tree.locator(".tree-row").count() <= 150);
     await tree.locator(".more-rows").click();
     assert.equal(await tree.locator(".tree-row").count(), 300);
+    await library.getByRole("tab",{name:"文件"}).click();
   }
   const filterStart = await frame();
   const filter = page.getByPlaceholder("按名字筛选").first();

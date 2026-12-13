@@ -37,9 +37,10 @@ try{
  const roots=page.locator(".notes-home .library-folder > button");
  await roots.first().waitFor();
  assert.match(await roots.first().innerText(),/个人知识库/);
- assert.match(await roots.nth(1).innerText(),/全员空间/);
+ assert.match(await roots.nth(1).innerText(),/组织知识库/);
+ assert.match(await roots.nth(2).innerText(),/全员空间/);
  assert.equal(await roots.first().evaluate(b=>getComputedStyle(b).borderTopWidth),"0px");
- await roots.nth(1).click();
+ await roots.nth(2).click();
  const tree=page.locator(".notes-home .ent-tree .library-children");
  await tree.getByText("成员名录.md",{exact:true}).waitFor();
  assert.deepEqual((await tree.locator(".tree-row .name").allTextContents()).slice(0,3),["README.md","部门名录.md","成员名录.md"]);
@@ -48,6 +49,13 @@ try{
  assert.equal(await page.locator(".mtabs [aria-label=团队]").count(),0);
  await page.locator(".mtabs [aria-label=知识库]").click();
  await roots.first().waitFor();
+ await tree.getByText("成员名录.md",{exact:true}).waitFor();
+ await roots.nth(1).click();
+ await page.reload();
+ await roots.nth(1).waitFor();
+ assert.equal(await roots.nth(1).getAttribute("aria-expanded"),"false");
+ await roots.nth(1).click();
+ await tree.getByText("部门名录.md",{exact:true}).waitFor();
  await page.setViewportSize({width:1440,height:900});
  const ids=await page.evaluate(async()=>{
    const {api}=await import("/web/lib/api.ts");
@@ -100,6 +108,39 @@ try{
   "# 本月工作","","![[团队任务]]","", "```pages","tag: 培训","```","","```tasks","","```","",
   "```table","预算","```","","```chart","预算","x: 项目","y: count","```"
  ].join("\n")});
+ await dev.api("POST",dest+"/create",{kind:"note",title:"培训资料/入门",text:"#培训"});
+ await page.goto(dev.base+"/notes");
+ const side=page.locator(".sidebar .library-nav");
+ const tabs=side.getByRole("tab");
+ const folder=(name)=>side.getByRole("button",{name,exact:true});
+ await folder("旅行").click();
+ await side.getByText("培训资料",{exact:true}).click();
+ await side.getByText("入门.md",{exact:true}).waitFor();
+ assert.equal(await side.getByText("map.txt",{exact:true}).count(),0);
+ assert.equal(await side.getByText("预算",{exact:true}).count(),0);
+ await tabs.nth(1).click();
+ await side.locator(".side-tables").getByText("预算",{exact:true}).waitFor();
+ await side.locator(".ent-tree").getByText("预算",{exact:true}).waitFor();
+ assert.equal(await side.getByText("README.md").count(),0);
+ await tabs.nth(2).click();
+ await side.getByText("未归档",{exact:true}).click();
+ await side.getByText("map.txt",{exact:true}).waitFor();
+ await side.locator(".ent-tree").getByText("培训",{exact:true}).click();
+ await side.getByText("团队任务.md",{exact:true}).waitFor();
+ await page.reload();
+ await side.getByText("团队任务.md",{exact:true}).waitFor();
+ await side.getByText("map.txt",{exact:true}).waitFor();
+ assert.equal(await tabs.nth(2).getAttribute("aria-selected"),"true");
+ await tabs.nth(0).click();
+ await side.getByText("入门.md",{exact:true}).waitFor();
+ assert.equal(await folder("旅行").getAttribute("aria-expanded"),"true");
+ await side.getByText("培训资料",{exact:true}).click();
+ await folder("旅行").click();
+ await page.reload();
+ await side.getByText("培训资料",{exact:true}).waitFor();
+ assert.equal(await folder("旅行").getAttribute("aria-expanded"),"false");
+ assert.equal(await side.getByText("入门.md",{exact:true}).count(),0);
+ console.log("Three tabs, tags, and nested folder preferences passed");
  await page.goto(dev.base+"/spaces?org="+org.id+"&space="+spaces[0].id+"&item="+dashboard.id);
  const doc=page.locator(".notes.has-note");
  await doc.locator(".dt-embed td").filter({hasText:"团队培训"}).first().waitFor();

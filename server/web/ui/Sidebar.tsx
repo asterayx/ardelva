@@ -1,5 +1,5 @@
 import { auth } from "../lib/api";
-import { CompanyNav, LibraryFolder } from "./Enterprise";
+import { LibraryNav } from "./notes/LibraryNav";
 import { Orgs } from "../lib/orgs";
 // 侧栏（同 Claude 桌面版）：最上面一行是 Ardelva 和后退 / 前进；下面三个图标切换知识库、助理、计划，
 // 切到哪块就去那块上次停的页面，下面的列表也换成那块的：知识库是新建页面、今日手帐、最近打开的笔记、文件树、表格、模板、技能；
@@ -10,7 +10,7 @@ import { useCallback, useEffect, useMemo, useState, type PointerEvent as ReactPo
 import { Link, useLocation } from "wouter";
 import {
   Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarCheck, CalendarDays, FileText, MessagesSquare, MessageSquare,
-  ChevronDown, ChevronLeft, ChevronRight, Plus, FileUp, FolderPlus, Trash2, Settings2, Table2, LayoutTemplate, Puzzle, SquarePen, Sun, ListTodo,
+  ChevronDown, ChevronLeft, ChevronRight, Plus, FileUp, FolderPlus, Trash2, Settings2, Table2, SquarePen, Sun, ListTodo,
   type LucideIcon,
 } from "lucide-react";
 import { NoteIcon } from "./notes/NoteIcon";
@@ -22,9 +22,9 @@ import { openTodayJournal } from "./MobileTabs";
 import { useRunWatch } from "../lib/runWatch";
 import { DEFAULT_WIDTH, useSidebar, type Mode } from "../lib/sidebar";
 import { t } from "../lib/i18n";
-import { KnowledgeTree, RowMenu, TreeDialogs, treeActions } from "./notes/Tree";
+import { RowMenu, TreeDialogs, treeActions } from "./notes/Tree";
 import { inNote, lastConversationHref, noteTitle } from "./Conversations";
-import { Tables, useTablesVersion, type TableMeta } from "../lib/tables";
+
 import symbol from "../symbol.svg";
 import { useBuildVersion } from "../lib/version";
 
@@ -164,17 +164,7 @@ export function Sidebar({ open, showSpaces }: { open: boolean; showSpaces: boole
               </Link>
             ))}
           </div>}
-          <div className="side-kb">
-            <LibraryFolder name="个人知识库" storage={auth.localLibrary?"本机":"网络"} initial={!auth.localLibrary||!!activeNote||location.startsWith("/tables")||!showSpaces}>
-              <KnowledgeTree activeId={activeNote} />
-              <SideTables location={location} />
-            </LibraryFolder>
-            {showSpaces && <CompanyNav/>}
-            <div className="kb-fixed">
-              <Link href="/templates" className={`kb-link ${location.startsWith("/templates") ? "active" : ""}`}><LayoutTemplate size={14} />{t("模板")}</Link>
-              <Link href="/skills" className={`kb-link ${location.startsWith("/skills") ? "active" : ""}`}><Puzzle size={14} />{t("技能")}</Link>
-            </div>
-          </div>
+          <LibraryNav sidebar activeId={activeNote} showSpaces={showSpaces}/>
         </> : mode === "chats" ? <>
           <nav className="sidebar-main">
             <Link href="/chat" className={`nav-item ${location === "/chat" ? "active" : ""}`}><SquarePen size={16} strokeWidth={1.75} />{t("新对话")}</Link>
@@ -226,28 +216,6 @@ function HistoryButtons() {
 export const KB_PATHS = ["/notes", "/tables", "/templates", "/skills"];
 
 /// 知识库下面的「表格」分组：列出全部表格，标题点进表格首页，＋ 新建
-function SideTables({ location }: { location: string }) {
-  const version = useTablesVersion((s) => s.list);
-  const [list, setList] = useState<TableMeta[] | null>(null);
-  const [, navigate] = useLocation();
-  useEffect(() => { Tables.list().then((r) => setList(r.tables)).catch(() => setList([])); }, [version]);
-  const go = (href: string) => { useSidebar.getState().setDrawer(false); navigate(href); };
-  return (
-    <div className="side-tables">
-      <div className="side-group kb-group kb-group-row">
-        <Link href="/tables" className={location === "/tables" ? "active" : ""}>{t("表格")}</Link>
-        <button className="icon-btn xs" title={t("新建表格")} aria-label={t("新建表格")} onClick={() => go("/tables?new=1")}><Plus size={13} /></button>
-      </div>
-      {list && list.length === 0 && <button className="side-empty kb-empty" onClick={() => go("/tables")}>{t("还没有表格")}</button>}
-      {list?.map((tb) => (
-        <Link key={tb.id} href={`/tables/${tb.id}`} className={`kb-link ${location.startsWith(`/tables/${tb.id}`) ? "active" : ""}`} title={tb.description || tb.name}>
-          <Table2 size={14} /><span>{tb.name}</span>
-        </Link>
-      ))}
-    </div>
-  );
-}
-
 /// 按天分组：今天 / 昨天 / 更早
 function dayGroup(ts: number): string {
   const today = new Date();
