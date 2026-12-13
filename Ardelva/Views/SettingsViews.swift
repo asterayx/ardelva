@@ -548,7 +548,7 @@ struct ProviderEditView: View {
                 struct Result: Decodable { let models: [String] }
                 let result = try await api.request("POST", "/config/models",
                     body: Query(id: target.id, baseURL: target.baseURL), as: Result.self)
-                guard cloud.api?.token == api.token, cloud.api?.base == api.base else { return }
+                guard cloud.isCurrent(api) else { return }
                 found = result.models
             } else {
                 found = try await ModelLister.list(target, key: key)

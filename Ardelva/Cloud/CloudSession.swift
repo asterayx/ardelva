@@ -118,6 +118,12 @@ final class CloudSession {
         return CloudAPI(base: url, token: t)
     }
 
+    /// Even a failed response belongs only to the server and session that issued it.
+    func isCurrent(_ request: CloudAPI) -> Bool {
+        guard !signedOut, let active = api else { return false }
+        return request.base == active.base && request.token == active.token
+    }
+
     func isRunning(_ convID: UUID) -> Bool { sending[convID] != nil || runs[convID] != nil }
     /// 第一条消息还在上传 / 交给服务端（这时不能再发，避免顺序错乱）
     func isSending(_ convID: UUID) -> Bool { sending[convID] != nil }
@@ -177,6 +183,11 @@ final class CloudSession {
         disconnect()
         configTask?.cancel()
         convRetry?.cancel()
+        convFailStreak = 0
+        sessionID = nil
+        deltaFlush?.cancel()
+        deltaFlush = nil
+        deltaBuffer.removeAll()
         saveTask?.cancel()
         inflightSends.removeAll()
         serverSeen.removeAll()
@@ -598,8 +609,10 @@ final class CloudSession {
                 }
             }
             if let open = store.visibleConversationID { await loadConversation(open) }
+            guard epoch == accountEpoch else { return }
             convFailStreak = 0
         } catch {
+            guard isCurrent(api) else { return }
             // 网络同步失败：不在界面上提示，记进统计，过一会儿自动再试
             if error is CancellationError { return }
             SyncFailures.shared.record(.conversations, error)
@@ -670,6 +683,7 @@ final class CloudSession {
         } catch CloudError.http(404, _) {
             // 刚新建、还没发过消息的对话服务端还没有
         } catch {
+            guard isCurrent(api) else { return }
             lastError = String(localized: "加载对话失败：\(error.localizedDescription)")
         }
     }
@@ -1047,12 +1061,12 @@ final class CloudSession {
         store.activeServiceIDs = d.activeServiceIDs
         store.customTools = d.customTools
         store.mcpServers = d.mcpServers
-        if var s = d.settings {
+        if var s = d.settings ?? (switching ? AppSettings() : nil) {
             let mine = store.settings
             s.cloudURL = mine.cloudURL
             s.timeZone = mine.timeZone
             s.ttsAutoRead = mine.ttsAutoRead
-            s.memoryLastConsolidation = mine.memoryLastConsolidation
+            s.memoryLastConsolidation = switching ? nil : mine.memoryLastConsolidation
             store.settings = s
         }
         let gone = before.subtracting(CloudSecrets.keys(store))
@@ -1144,7 +1158,7 @@ final class CloudSession {
     func refreshSpeechHints() async {
         guard let api = self.api else { return }
         if let h = try? await api.request("GET", "/speech-hints", as: CloudSpeechHints.self) {
-            guard self.api?.token == api.token, self.api?.base == api.base else { return }
+            guard isCurrent(api) else { return }
             speechHints = h.hints
         }
     }

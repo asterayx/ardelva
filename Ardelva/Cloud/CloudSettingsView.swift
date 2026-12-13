@@ -52,9 +52,12 @@ struct CloudSettingsView: View {
                     }
                     Button("退出登录", role: .destructive) {
                         Task {
-                            await cloud.signOut()
+                            busy = true
+                            defer { busy = false }
                             me = nil
                             sessions = []
+                            message = nil
+                            await cloud.signOut()
                         }
                     }
                     .disabled(busy)
@@ -182,9 +185,14 @@ struct CloudSettingsView: View {
         await checkServer()
         guard signedIn, let api = cloud.api else { return }
         do {
-            me = try await api.request("GET", "/me", as: CloudMe.self, timeout: 15)
-            sessions = (try? await api.request("GET", "/sessions", as: [CloudDeviceSession].self, timeout: 15)) ?? []
+            let profile = try await api.request("GET", "/me", as: CloudMe.self, timeout: 15)
+            guard cloud.isCurrent(api) else { return }
+            me = profile
+            let devices = (try? await api.request("GET", "/sessions", as: [CloudDeviceSession].self, timeout: 15)) ?? []
+            guard cloud.isCurrent(api) else { return }
+            sessions = devices
         } catch {
+            guard cloud.isCurrent(api) else { return }
             if (error as? CloudError)?.statusCode == 401 { cloud.sessionExpired() }
             else { show(error.localizedDescription, ok: false) }
         }
@@ -225,8 +233,10 @@ struct CloudSettingsView: View {
         guard let api = cloud.api else { return }
         do {
             try await api.perform("DELETE", "/sessions/" + CloudAPI.segment(s.id))
+            guard cloud.isCurrent(api) else { return }
             sessions.removeAll { $0.id == s.id }
         } catch {
+            guard cloud.isCurrent(api) else { return }
             show(error.localizedDescription, ok: false)
         }
     }
