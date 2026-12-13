@@ -3,6 +3,10 @@
 // 写法要和代码里的中文一字不差（包括全角标点）。
 
 const general: Record<string, string> = {
+  "表格不存在或超过团队容量": "Table not found or team table capacity exceeded",
+  "无效的关联或公式": "Invalid relation or formula",
+  "请先缩小汇总范围": "Narrow the summary first",
+  "请一并选择关联表，个人笔记关联不能复制": "Select all linked tables. Personal note links cannot be copied.",
   // 团队空间和链接分享
   "内容不存在": "Item not found",
   "内容为空或过长": "Content is empty or too long",

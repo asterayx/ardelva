@@ -77,6 +77,30 @@ try {
     await p.setViewportSize({ width: 1366, height: 768 });
     await fit();
     await click(engine);
+    await click("新建内容");
+    await click("表格", dialog);
+    await dialog.getByLabel("标题").fill("新订单");
+    await dialog.getByLabel("使用销售订单模板").check();
+    await click("保存", dialog);
+    await click("添加记录");
+    for (const [name, value] of [
+      ["合同金额", "1000000"],
+      ["已回款", "600000"],
+    ]) {
+      await click(name + " 1");
+      await dialog.getByLabel("单元格内容").fill(value);
+      await click("保存", dialog);
+      await dialog.waitFor({ state: "hidden" });
+    }
+    await btn("回款率 1").getByText("60.0%").waitFor();
+    assert.equal(await btn("未回款 1").isDisabled(), true);
+    await click("仪表盘");
+    await p.getByRole("heading", { name: "1,000,000", exact: true }).waitFor();
+    await click("看板");
+    await p.locator(".team-lane").waitFor();
+    await click("日历");
+    await p.locator(".team-lanes.calendar").waitFor();
+    await click(engine);
     await click("成员");
     await p.getByLabel("空间编号").waitFor();
     await click("全部空间");
@@ -85,6 +109,18 @@ try {
     await click(engine + " 秋季计划");
     await p.getByText("更新稿", { exact: true }).waitFor();
     if (engine === "chromium") {
+      const personal=await dev.api("POST","/tables",{name:"库存",columns:[{name:"货品",type:"text"},{name:"数量",type:"number"},{name:"两箱",type:"formula",formula:"{数量}*2"}]});
+      await dev.api("POST","/tables/"+personal.id+"/rows",{rows:[{"货品":"杯子","数量":6}]});
+      await click(engine);
+      await click("新建内容");
+      await click("表格",dialog);
+      await dialog.getByText("从个人表格复制",{exact:true}).click();
+      await click("选择个人表格",dialog);
+      await dialog.getByRole("checkbox",{name:/库存/}).check();
+      await click("确认复制到空间",dialog);
+      await btn("两箱 1").getByText("12").waitFor();
+      await click(engine);
+      await p.locator(".team-row").filter({hasText:"秋季计划"}).click();
       await dev.api("PUT", "/notes/file", { path: "internal.md", content: "会议讨论稿", baseRev: 0 });
       await click(engine);
       await click("新建内容");

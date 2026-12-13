@@ -1,3 +1,5 @@
+import { copyTables } from "./tableCopy";
+import { TeamEngine } from "./teamEngine";
 // 空间数据只在所属 Org 内访问。调用前已检查当前组织成员身份，写入和空间授权在同一事务中完成。
 import { merge3 } from "../notes/merge";
 import { SpaceError, SpaceTables, check, short, type Form } from "./spaceTables";
@@ -29,6 +31,7 @@ function role(value: unknown): SpaceRole {
 export const spaceJSON = (data: unknown, status = 200) =>
   Response.json(data, { status, headers: { "Cache-Control": "private, no-store" } });
 export class Spaces {
+  private pages = new Map<string, import("./spaceTypes").RecordData[]>();
   constructor(
     private db: SqlStorage,
     private audit: (actor: string, action: string, id: string) => void,
@@ -51,11 +54,48 @@ export class Spaces {
     this.db.exec("DELETE FROM space_requests WHERE actor=?", uid);
     this.db.exec("DELETE FROM space_notices WHERE user=?", uid);
     this.db.exec("DELETE FROM space_views WHERE user=?", uid);
+    this.db.exec("DELETE FROM space_pending WHERE author=?", uid);
   }
   owns(uid: string) {
     return this.db.exec("SELECT 1 FROM spaces WHERE owner=? LIMIT 1", uid).toArray().length > 0;
   }
-  private rank(s: SpaceRow, uid: string) {
+  // Daily org alarm, plus immediate evaluation when a due date is entered.
+  // Send one table-level notice per owner per batch, never copy the row into the inbox.
+  deadlines(item?: string) {
+    const now = Date.now();
+    const day = (plus: number) => new Date(now + plus * 86400000).toISOString().slice(0, 10);
+    const rows = this.db
+      .exec<{ item: string; rowId: string; owner: string; space: string; manager: string }>(
+        `SELECT d.item,d.rowId,d.owner,i.space,s.owner manager FROM space_deadlines d
+       JOIN space_rows r ON r.item=d.item AND r.id=d.rowId
+       JOIN space_items i ON i.id=d.item JOIN spaces s ON i.space=s.id
+       JOIN members m ON m.user_id=d.owner AND m.status='active'
+       WHERE d.sent=0 AND d.due BETWEEN ? AND ? AND r.deleted=0 AND i.deleted=0 AND s.archived=0` +
+          (item ? " AND d.item=?" : ""),
+        day(0),
+        day(7),
+        ...(item ? [item] : []),
+      )
+      .toArray();
+    const notified = new Set<string>();
+    for (const r of rows) {
+      const key = r.item + ":" + r.owner;
+      if (!notified.has(key)) {
+        if (this.rank({ id: r.space, owner: r.manager }, r.owner) < 0) continue;
+        this.db.exec(
+          "INSERT INTO space_notices(space,user,author,item,created,seen,action) VALUES(?,?,?,?,?,0,'due')",
+          r.space,
+          r.owner,
+          r.owner,
+          r.item,
+          now,
+        );
+        notified.add(key);
+      }
+      this.db.exec("UPDATE space_deadlines SET sent=1 WHERE item=? AND rowId=?", r.item, r.rowId);
+    }
+  }
+  private rank(s: Pick<SpaceRow, "id" | "owner">, uid: string) {
     if (s.owner === uid) return 4;
     const grants = this.db.exec<{ role: SpaceRole }>(
       `SELECT role FROM space_grants WHERE space=? AND
@@ -71,7 +111,9 @@ export class Spaces {
       .exec<{
         id: string;
         name: string;
-      }>("SELECT user_id id,coalesce(nullif(name,''),user_id) name FROM members WHERE status='active' ORDER BY name")
+      }>(
+        "SELECT user_id id,coalesce(nullif(name,''),user_id) name FROM members WHERE status='active' ORDER BY name",
+      )
       .toArray();
   }
   private people(s: SpaceRow) {
@@ -135,7 +177,7 @@ export class Spaces {
         action,
       );
   }
-  run(actor: string, method: string, seg: string[], b: Form, internalAI = false): unknown {
+  run(actor: string, method: string, seg: string[], b: Form, internalAI = false, internalCopy = false): unknown {
     const [, space, op, id] = seg;
     const get = method === "GET",
       db = this.db;
@@ -263,6 +305,12 @@ export class Spaces {
       const q = short(b.query).toLowerCase();
       return this.search(space, actor, admin, q);
     }
+    if (op === "copyTables" && !get) {
+      check(internalCopy && editor);
+      const tables = copyTables(db, actor, space, b.snapshots as Parameters<typeof copyTables>[3]);
+      for (const key of tables) this.audit(actor, "space.copyTable", key);
+      return { id: tables[0], tables };
+    }
     if (op === "create" && !get) {
       check(editor);
       const kind = b.kind as ItemKind;
@@ -289,6 +337,7 @@ export class Spaces {
         JSON.stringify(extra),
       );
       db.exec("INSERT INTO space_versions VALUES (?,1,?,?,?)", key, text, actor, now);
+      if (kind === "table") new TeamEngine(db, key, actor, true).validate();
       this.audit(actor, "space.create." + kind, key);
       return { id: key };
     }
@@ -298,8 +347,8 @@ export class Spaces {
       .toArray()[0];
     check(row && (!row.deleted || (op === "restore" && editor)), "内容不存在", 404);
     const item = meta(row);
-    const sheet = new SpaceTables(db, id, actor, admin);
-    const text = this.version(id, item.rev);
+    const sheet = new SpaceTables(db, id, actor, admin, this.pages);
+    const text = ["page", "summary", "cell"].includes(op) ? "" : this.version(id, item.rev);
     if (get) {
       if (op === "file" && item.kind === "file")
         return {
@@ -310,16 +359,21 @@ export class Spaces {
             .join(""),
         };
       if (op === "version") return { text: this.version(id, Number(seg[4])) };
-      check(op === "item", "内容不存在", 404);
+      check(op === "item" || op === "detail", "内容不存在", 404);
       return {
         ...item,
         text,
-        sheet: item.kind === "table" ? sheet.read() : undefined,
+        sheet: op === "item" && item.kind === "table" ? sheet.read() : undefined,
         history: db
           .exec("SELECT rev,author,modified FROM space_versions WHERE item=? ORDER BY rev DESC LIMIT 100", id)
           .toArray(),
         comments: db.exec("SELECT * FROM space_comments WHERE item=? ORDER BY rowid", id).toArray(),
       };
+    }
+    if (op === "page" || op === "summary") {
+      check(item.kind === "table", "表格不存在", 404);
+      if (internalAI) check(rank >= 1);
+      return op === "page" ? sheet.read(b) : sheet.summary(b);
     }
     if (op === "context") {
       check(rank >= 1 && item.kind === "chat" && internalAI);
@@ -390,19 +444,39 @@ export class Spaces {
         "评论不存在",
         404,
       );
-    } else if (["columns", "view", "addRow", "cell", "deleteRow", "restoreRow"].includes(op)) {
+    } else if (
+      [
+        "addField",
+        "acceptCell",
+        "rejectCell",
+        "columns",
+        "view",
+        "addRow",
+        "cell",
+        "deleteRow",
+        "restoreRow",
+      ].includes(op)
+    ) {
       check(item.kind === "table", "表格不存在", 404);
-      if (op === "columns" || (op === "view" && b.shared === true))
+      if (op === "addField" || op === "columns" || (op === "view" && b.shared === true))
         check(item.rev === b.rev, "表格设置已变化，请刷新", 409);
-      sheet.change(op, b, editor);
+      if (op === "acceptCell") {
+        check(admin);
+        const applicant = db
+          .exec<{ author: string }>("SELECT author FROM space_pending WHERE id=? AND item=?", short(b.id), id)
+          .toArray()[0];
+        check(applicant && this.rank(s, applicant.author) >= 2);
+      }
+      const result = sheet.change(op, b, editor);
+      if (op === "columns" || op === "acceptCell" || op === "restoreRow" || result?.scheduled) this.deadlines(id);
       if (op === "view" && !b.shared) return { ok: true };
       db.exec("UPDATE space_items SET modified=? WHERE id=?", now, id);
-      if (op === "columns" || op === "view") {
+      if (op === "addField" || op === "columns" || op === "view") {
         db.exec("UPDATE space_items SET rev=rev+1 WHERE id=?", id);
         db.exec("INSERT INTO space_versions VALUES(?,?,?,?,?)", id, item.rev + 1, text, actor, now);
       }
-      this.audit(actor, "space." + op, id);
-      return { ok: true };
+      this.audit(actor, result?.pending ? "space.propose" : "space." + op, id);
+      return { ok: true, ...result };
     } else {
       check(editor);
       let next = text,

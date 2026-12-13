@@ -309,6 +309,20 @@ try {
     const msg=await e.wait("spaceFile",()=>true,{from});
     assert.equal(msg.bytes,Buffer.from("hello").toString("base64"));
     assert.equal(msg.name,"example.txt");
+    await click("项目");
+    await click("新建内容");
+    await click("表格");
+    await e.page.getByRole("dialog").getByLabel("标题").fill("销售进度");
+    await e.page.getByLabel("使用销售订单模板").check();
+    await click("保存");
+    await click("添加记录");
+    await click("合同金额 1");
+    await e.page.getByLabel("单元格内容").fill("1000");
+    await click("保存");
+    await e.page.getByRole("button",{name:"未回款 1",exact:true}).getByText(/1,000/).waitFor();
+    await e.page.setViewportSize({width:1280,height:800});
+    await click("仪表盘");
+    await e.page.getByRole("heading",{name:"1,000",exact:true}).waitFor();
     await e.close();
   });
 

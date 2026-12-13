@@ -184,6 +184,7 @@ export class Org extends DurableObject<Env> {
 
   async alarm() {
     try {
+      this.ctx.storage.transactionSync(()=>this.spaces.deadlines());
       this.sql.exec("DELETE FROM audit WHERE at < ?", Date.now() - AUDIT_KEEP);
       this.sql.exec("DELETE FROM invites WHERE expires <= ?", Date.now());
       // 每天核对成员，包括升级前可能漏写的移除记录。
@@ -402,7 +403,7 @@ export class Org extends DurableObject<Env> {
 
     if (seg[0]==="spaces") {
       try {
-        const run=()=>this.spaces.run(actor,m,seg,body<Form>(),req.headers.get("x-space-ai")==="1");
+        const run=()=>this.spaces.run(actor,m,seg,body<Form>(),req.headers.get("x-space-ai")==="1",req.headers.get("x-space-copy")==="1");
         return spaceJSON(m==="GET"?run():this.ctx.storage.transactionSync(run));
       } catch (e) {
         if (e instanceof SpaceError) return spaceJSON({error:e.message,...e.extra},e.status);

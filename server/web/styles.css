@@ -2651,3 +2651,20 @@ button.dt-chip { cursor: pointer; }
   .team h1 { font-size:23px; }
   .team-row small:last-of-type { display:none; }
 }
+
+/* Shared table views */
+.team-picks { display:grid; gap:8px; max-height:38vh; overflow:auto; }
+.team-picks label { padding:8px; }
+.team-lanes { display:flex; overflow:auto; gap:14px; align-items:flex-start; padding-bottom:10px; }
+.team-lane { background:var(--panel); padding:14px; border-radius:16px; display:grid; gap:10px; flex:1 0 220px; min-width:0; overflow-wrap:anywhere; }
+.team-lane-row { display:grid; text-align:left; gap:6px; font:inherit; padding:14px; color:var(--ink); border:1px solid var(--hairline); border-radius:12px; background:var(--card); }
+.team-metric { display:grid; grid-template-columns:minmax(70px,1fr) 2fr auto; gap:12px; align-items:center; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.team-metric meter { width:100%; accent-color:var(--action); }
+.team-table th button { display:flex; gap:6px; align-items:center; font-weight:600; }
+.team-table td button.team-low { color:var(--danger); background:color-mix(in srgb,var(--danger) 7%,transparent); }
+.team-card :is(input,select,textarea) { min-width:0; max-width:100%; }
+.team-lanes.calendar { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:4px; align-items:stretch; }
+.team-day { min-height:76px; background:var(--panel); padding:6px; border-radius:8px; }
+.team-event { display:block; text-align:left; background:var(--action-bg); color:var(--action); border:none; margin:4px 0; padding:5px; border-radius:6px; overflow-wrap:anywhere; max-width:100%; }
+.team-event:enabled:hover { outline:1px solid currentColor; }
+@media(max-width:600px){.team-day { min-height:50px; padding:2px; }.team-event { font-size:12px; padding:3px; }.team-lanes.calendar { gap:2px; }}

@@ -144,6 +144,14 @@ try {
   assert.match(input, /agreed policy/);
   assert.doesNotMatch(input, /not yet approved|private meeting|sensitive/);
   assert.equal((await user("item/" + chat)).comments.at(-1).text, "团队答复");
+  // A private summary never enters team chat, and hidden fields cannot be submitted to the provider.
+  const stats = await user("analyze/" + table, { fn: "count" });
+  assert.equal(stats.answer, "团队答复");
+  assert.doesNotMatch(input, /sensitive|agreed policy|private meeting/);
+  const sent = input;
+  await user("analyze/" + table, { fn: "sum", field: b }, 400);
+  assert.equal(input, sent);
+  assert.equal((await user("item/" + chat)).comments.length, 2);
   const group = await api("POST", prefix + "/groups", { name: "Design" });
   const groupPath = prefix + "/groups/" + group.id + "/members";
   await api("PUT", groupPath, { userIds: ["guest"] });

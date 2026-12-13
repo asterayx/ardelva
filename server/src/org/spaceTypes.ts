@@ -1,3 +1,4 @@
+import type { Column, TableView } from "../tables/types";
 // 空间的 HTTP 数据契约。角色按权限递增，组织管理员没有隐含的空间权限。
 export const roles = ["reader", "commenter", "editor", "admin", "owner"] as const;
 export type SpaceRole = (typeof roles)[number];
@@ -42,7 +43,9 @@ export interface Comment {
   resolved: number;
   ai: number;
 }
-export interface Field {
+export interface Field extends Column {
+  approval?: boolean;
+  reverse?: boolean;
   id: string;
   name: string;
   access: "edit" | "read" | "hidden";
@@ -51,6 +54,7 @@ export interface RecordData {
   id: string;
   owner: string;
   cells: Record<string, string>;
+  display?: Record<string, string>;
   versions: Record<string, number>;
   deleted: number;
 }
@@ -63,7 +67,27 @@ export interface EditLog {
   old: string;
   value: string;
 }
+export interface PendingCell {
+  id: string;
+  rowId: string;
+  field: string;
+  value: string;
+  author: string;
+  created: number;
+  version: number;
+}
+export interface SheetCursor {
+  stamp: string;
+  seq: number;
+}
 export interface Sheet {
+  cursor: SheetCursor;
+  total: number;
+  offset: number;
+  limit: number;
+  remind?: string;
+  pending: PendingCell[];
+  views: TableView[];
   fields: Field[];
   rows: RecordData[];
   ownOnly: boolean;

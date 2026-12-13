@@ -1,0 +1,332 @@
+// A request-local data source. Never let a personal note or a table from another room
+// enter the engine, including during formula resolution, search, export and aggregation.
+import { Engine, normalizeValue, TableError, findColumn } from "../tables/engine";
+import { parseFormula, type Node } from "../tables/formula";
+import { COLUMN_TYPES, type TableMeta, type TableRow, type TableView, type CellValue } from "../tables/types";
+import type { Field, RecordData } from "./spaceTypes";
+import { check, short, SpaceError, type Form } from "./spaceError";
+
+export type Config = {
+  fields: Field[];
+  ownOnly: boolean;
+  sharedView: string;
+  remind?: string;
+  views?: TableView[];
+};
+type Definition = { id: string; title: string; config: string; generation: number; seq: number; rev: number };
+type Model = Omit<TableMeta, "columns"> & { columns: Field[] };
+type Raw = { id: string; owner: string; data: string; deleted: number };
+const asList = (v: string) => {
+  if (!v) return [];
+  if (v.startsWith("[")) {
+    try {
+      const list = JSON.parse(v);
+      if (Array.isArray(list)) return list.map(String);
+    } catch {}
+  }
+  return v
+    .split(/[,，]/)
+    .map((s) => s.trim())
+    .filter(Boolean);
+};
+export function fieldSpec(input: unknown, id = crypto.randomUUID() as string): Field {
+  const b = (typeof input === "string" ? { name: input } : input) as Form;
+  const type = (b?.type ?? "text") as Field["type"];
+  check(COLUMN_TYPES.includes(type), "列权限无效", 400);
+  const f: Field = { id, name: short(b.name, 100), type, access: "edit" };
+  if (type === "formula") f.formula = short(b.formula, 2000);
+  if (type === "relation") {
+    f.target = { table: short((b.target as Form)?.table, 100) };
+    f.single = !!b.single;
+  }
+  if (type === "date") f.time = !!b.time;
+  if (type === "select" || type === "multi") {
+    check(Array.isArray(b.choices) && b.choices.length <= 100, "内容类型无效", 400);
+    f.choices = b.choices.map((v) => ({
+      name: short(typeof v === "string" ? v : v?.name),
+      color: typeof v?.color === "string" ? v.color.slice(0, 15) : "blue",
+    }));
+  }
+  const fmt = b.format as Form;
+  if (
+    (type === "number" || type === "formula") &&
+    fmt &&
+    ["plain", "percent", "currency"].includes(String(fmt.style ?? "plain"))
+  ) {
+    f.format = {
+      style: fmt.style as "plain" | "currency" | "percent",
+      symbol: String(fmt.symbol ?? "¥").slice(0, 8),
+      decimals: typeof fmt.decimals === "number" ? Math.min(12, Math.max(0, Math.trunc(fmt.decimals))) : undefined,
+    };
+  }
+  return f;
+}
+export function serialize(v: CellValue | undefined) {
+  return v == null ? "" : Array.isArray(v) ? JSON.stringify(v) : String(v);
+}
+export class TeamEngine {
+  private models = new Map<string, Model>();
+  private configs = new Map<string, Config>();
+  private revisions = new Map<string, string>();
+  private records = new Map<string, RecordData[]>();
+  private today = new Date().toISOString().slice(0, 16).replace("T", " ");
+  private dynamic = false;
+  private referencesRoot = false;
+  readonly engine: Engine;
+  constructor(
+    private db: SqlStorage,
+    private root: string,
+    private actor: string,
+    private admin: boolean,
+  ) {
+    this.engine = new Engine({
+      table: (id) => this.visible(id),
+      rows: (id) =>
+        this.all(id)
+          .filter((r) => !r.deleted)
+          .map((r) => this.typed(id, r)),
+      note: () => null,
+      today: this.today.slice(0, 10),
+      now: this.today,
+    });
+  }
+  private load(id: string): Model | null {
+    if (this.models.has(id)) return this.models.get(id)!;
+    const row = this.db
+      .exec<Definition>(
+        `SELECT i.id,i.title,i.rev,t.config,t.generation,
+    coalesce((select max(seq) from space_edits where item=i.id),0) seq
+    FROM space_tables t JOIN space_items i ON i.id=t.item WHERE i.id=? AND i.deleted=0
+    AND i.space=(SELECT space FROM space_items WHERE id=?)`,
+        id,
+        this.root,
+      )
+      .toArray()[0];
+    if (!row) return null;
+    const c = JSON.parse(row.config) as Config;
+    c.fields = c.fields.map((f) => ({ ...f, type: f.type ?? "text" }));
+    const model: Model = {
+      id,
+      name: row.title,
+      description: "",
+      columns: c.fields,
+      views: c.views ?? [],
+      rev: row.rev,
+      seq: row.seq,
+      created: 0,
+      mtime: 0,
+      rows: 0,
+    };
+    this.models.set(id, model);
+    this.configs.set(id, c);
+    this.revisions.set(id, [id, row.rev, row.generation, id === this.root ? 0 : row.seq].join(":"));
+    return model;
+  }
+  // Walk even indirect dependencies. Suppress entire derived columns on restricted
+  // sources rather than showing a partial total or disclosing a hidden column name.
+  private resolved = new Map<string, boolean>();
+  private allowed(m: Model, f: Field, stack = new Set<string>(), strict = false): boolean {
+    const id = m.id + ":" + f.id;
+    if (this.resolved.has(id)) return this.resolved.get(id)!;
+    const ok = this.checkDependencies(m, f, stack, strict);
+    this.resolved.set(id, ok);
+    return ok;
+  }
+  private checkDependencies(m: Model, f: Field, stack: Set<string>, strict: boolean): boolean {
+    const key = m.id + ":" + f.id;
+    if (stack.has(key) || stack.size >= 32) {
+      if (strict) throw new SpaceError("公式循环引用");
+      return false;
+    }
+    if (!this.admin && f.access === "hidden") return false;
+    const next = new Set(stack).add(key);
+    const target = (rel: Field) => (rel.target && "table" in rel.target ? this.load(rel.target.table) : null);
+    if (f.type === "relation") {
+      const t = target(f);
+      if (!t || (!this.admin && this.configs.get(t.id)?.ownOnly)) return false;
+      // Self-links and lookups returning to this table can change other rows.
+      if(t.id===this.root)this.referencesRoot=true;
+      const pair = f.inverse ? t.columns.find((x) => x.id === f.inverse) : null;
+      if (!this.admin && pair?.access === "hidden") return false;
+      return !!t.columns[0] && t.columns[0].type !== "relation" && this.allowed(t, t.columns[0], next, strict);
+    }
+    if (f.type !== "formula") return true;
+    if (/\b(NOW|TODAY)\s*\(/i.test(f.formula ?? "")) this.dynamic = true;
+    const find = (t: Model, name: string) => findColumn(t, name);
+    const walk = (n: Node): boolean => {
+      if (n.k === "col") return this.allowed(m, m.columns.find((x) => x.id === n.id)!, next, strict);
+      if (n.k === "lookup") {
+        const rel = m.columns.find((x) => x.id === n.rel)!;
+        const t = target(rel);
+        return (
+          !!t &&
+          this.allowed(m, rel, next, strict) &&
+          this.allowed(t, t.columns.find((x) => x.id === n.target)!, next, strict)
+        );
+      }
+      if (n.k === "un") return walk(n.a);
+      if (n.k === "bin") return walk(n.a) && walk(n.b);
+      return n.k !== "call" || n.args.every(walk);
+    };
+    try {
+      return walk(
+        parseFormula(f.formula!, {
+          column: (name) => find(m, name),
+          targetColumn: (r, name) => {
+            const t = target(r as Field);
+            return t ? find(t, name) : null;
+          },
+        }),
+      );
+    } catch (e) {
+      if (strict) throw new SpaceError(e instanceof Error ? e.message : "内容类型无效");
+      return false;
+    }
+  }
+  private safe = new Map<string, Model>();
+  visible(id = this.root): Model | null {
+    if (this.safe.has(id)) return this.safe.get(id)!;
+    const m = this.load(id);
+    if (!m) return null;
+    const columns = m.columns.filter((f) => this.allowed(m, f));
+    const ids = new Set(columns.map((f) => f.id));
+    const views = m.views
+      .filter((v) => [...v.filters, ...v.sorts].every((f) => ids.has(f.column)))
+      .map((v) => ({ ...v, hidden: v.hidden.filter((k) => ids.has(k)), widths: undefined }));
+    const result = { ...m, columns, views };
+    this.safe.set(id, result);
+    return result;
+  }
+  validate() {
+    const m = this.load(this.root)!;
+    check(m.columns[0].type !== "relation", "无效的关联或公式", 400);
+    for (const f of m.columns) check(this.allowed(m, f, new Set(), true), "无效的关联或公式", 400);
+  }
+  stamp() {
+    this.visible();
+    return JSON.stringify([
+      this.admin,
+      this.configs.get(this.root)?.ownOnly ? this.actor : "",
+      ...this.revisions.values(),
+      this.dynamic ? this.today : "",
+      this.referencesRoot ? this.models.get(this.root)?.seq : 0,
+    ]);
+  }
+  normalize(f: Field, input: unknown): string {
+    check(f.type !== "formula" && !f.reverse, "没有操作权限");
+    check(typeof input === "string" && input.length <= 4000, "内容过长", 400);
+    const val = f.type === "relation" || f.type === "multi" ? asList(input) : input;
+    try {
+      const normalized = normalizeValue(f, val, {
+        resolveLink: (col, ref) => {
+          const id = col.target && "table" in col.target ? col.target.table : "";
+          return this.visible(id) && this.engine.rowsOf(id).has(ref) ? ref : null;
+        },
+      });
+      const result = serialize(normalized);
+      check(result.length <= 4000, "内容过长", 400);
+      return result;
+    } catch (e) {
+      if (e instanceof TableError) throw new SpaceError(e.message);
+      throw e;
+    }
+  }
+  scope(id = this.root) {
+    this.load(id);
+    const mine = !this.admin && this.configs.get(id)?.ownOnly;
+    return {
+      where: "item=?" + (!this.admin ? " AND deleted=0" : "") + (mine ? " AND owner=?" : ""),
+      args: mine ? [id, this.actor] : [id],
+    };
+  }
+  raw(id: string, tail = "", args: (string | number)[] = []): RecordData[] {
+    const scope = this.scope(id);
+    const fields = this.visible(id)!.columns;
+    const ids = new Set(fields.map((f) => f.id));
+    return this.db
+      .exec<Raw>(
+        "SELECT id,owner,data,deleted FROM space_rows WHERE " + scope.where + " " + tail,
+        ...scope.args,
+        ...args,
+      )
+      .toArray()
+      .map(({ data, ...r }) => {
+        const row: RecordData = { ...r, ...JSON.parse(data) };
+        for (const k of Object.keys(row.cells))
+          if (!ids.has(k)) {
+            delete row.cells[k];
+            delete row.versions[k];
+          }
+        return row;
+      });
+  }
+  all(id = this.root) {
+    if (!this.records.has(id)) this.records.set(id, this.raw(id, "ORDER BY rowid"));
+    return this.records.get(id)!;
+  }
+  private reverse = new Map<string, Map<string, string[]>>();
+  private backlinks(f: Field, row: string) {
+    const table = (f.target as { table: string }).table;
+    const key = table + ":" + f.inverse;
+    if (!this.reverse.has(key)) {
+      const pairs = new Map<string, string[]>();
+      for (const r of this.all(table))
+        if (!r.deleted)
+          for (const id of asList(r.cells[f.inverse!] ?? "")) {
+            if (!pairs.has(id)) pairs.set(id, []);
+            pairs.get(id)!.push(r.id);
+          }
+      this.reverse.set(key, pairs);
+    }
+    return this.reverse.get(key)!.get(row) ?? [];
+  }
+  private typed(id: string, r: RecordData): TableRow {
+    const values: TableRow["values"] = {};
+    for (const f of this.visible(id)!.columns) {
+      const v = r.cells[f.id];
+      if (f.reverse) {
+        values[f.id] = this.backlinks(f, r.id);
+        continue;
+      }
+      if (!v || f.type === "formula") continue;
+      values[f.id] =
+        f.type === "number"
+          ? Number(v)
+          : f.type === "checkbox"
+            ? v === "true"
+            : f.type === "relation" || f.type === "multi"
+              ? asList(v)
+              : v;
+    }
+    return { id: r.id, values, rev: 0, seq: 0, mtime: 0, created: 0 };
+  }
+  output(row: RecordData) {
+    const t = this.visible()!;
+    const out = this.engine.out(t, this.typed(this.root, row));
+    const cells = { ...row.cells },
+      display: Record<string, string> = {};
+    for (const f of t.columns) {
+      const value = out.values[f.id];
+      if (f.type === "formula" || f.reverse) cells[f.id] = serialize(value);
+      if (f.type === "relation")
+        display[f.id] = (out.links[f.id] ?? [])
+          .filter((l) => !l.missing)
+          .map((l) => l.title)
+          .join("、");
+      else if (f.type !== "text") display[f.id] = out.errors?.[f.id] ?? this.engine.display(t, f, value ?? null);
+    }
+    return { ...row, cells, display };
+  }
+  select(query: string, sort: string, desc: boolean, view: string) {
+    const t = this.visible()!;
+    const v = t.views.find((x) => x.id === view);
+    const selected = this.engine.select(t, {
+      search: query,
+      sorts: sort ? [{ column: sort, desc }] : v?.sorts,
+      filters: v?.filters,
+      match: v?.match,
+    });
+    const byId = new Map(this.all().map((r) => [r.id, r]));
+    return selected.map((r) => byId.get(r.id)!);
+  }
+}

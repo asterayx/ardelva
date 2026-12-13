@@ -32,6 +32,7 @@ import {
   type Entry,
   type Member,
 } from "../../src/org/spaceTypes";
+import { CopyTables, crmFields } from "./TeamColumns";
 import { TeamSheet } from "./TeamSheet";
 import { Document } from "./LinkSharing";
 
@@ -483,11 +484,13 @@ function Room({
                       <strong>
                         {!n.seen ? "• " : ""}
                         {person(s.people, n.author)} ·{" "}
-                        {n.action === "mention"
-                          ? t("提到了你")
-                          : n.action === "task"
-                            ? t("分派了任务")
-                            : t("发表了评论")}
+                        {n.action === "due"
+                          ? t("有记录即将到期")
+                          : n.action === "mention"
+                            ? t("提到了你")
+                            : n.action === "task"
+                              ? t("分派了任务")
+                              : t("发表了评论")}
                       </strong>
                       <span>{item?.title ?? t("内容不可用")}</span>
                       <small>{formatTime(n.created)}</small>
@@ -809,6 +812,7 @@ function NewItem({
   const [title, setTitle] = useState("");
   const [path, move] = useState(folder);
   const [text, setText] = useState(meeting ? t("会议纪要") + " · " + meeting.title : "");
+  const [crm, template] = useState(false);
   const [columns, setColumns] = useState(t("名称,负责人,状态"));
   const [assignee, assign] = useState(s.actor);
   const [due, date] = useState("");
@@ -858,10 +862,25 @@ function NewItem({
           onChange={(e) => setTitle(e.target.value)}
         />
         {kind === "table" ? (
-          <label>
-            {t("列名，用逗号分隔")}
-            <input className="input" value={columns} onChange={(e) => setColumns(e.target.value)} />
-          </label>
+          <>
+            <CopyTables base={base} saved={saved} />
+            <label>
+              <input type="checkbox" checked={crm} onChange={(e) => template(e.target.checked)} />{" "}
+              {t("使用销售订单模板")}
+            </label>
+            {!crm ? (
+              <label>
+                {t("列名，用逗号分隔")}
+                <input className="input" value={columns} onChange={(e) => setColumns(e.target.value)} />
+              </label>
+            ) : (
+              <small>
+                {crmFields()
+                  .map((f) => f.name)
+                  .join(" · ")}
+              </small>
+            )}
+          </>
         ) : (
           kind !== "file" && (
             <textarea
@@ -885,7 +904,7 @@ function NewItem({
                 kind,
                 title: [path.trim().replace(/\/+$/, ""), title.trim()].filter(Boolean).join("/"),
                 text: kind === "table" || kind === "file" ? "" : text,
-                fields: columns.split(/[,，]/),
+                fields: crm ? crmFields() : columns.split(/[,，]/),
                 assignee,
                 due,
                 bytes: kind === "file" && file ? await encode(file) : undefined,
@@ -963,7 +982,7 @@ function Detail({
     data: item,
     status,
     refresh,
-  } = useData<Entry>((signal) => api("GET", base + "/item/" + entry, undefined, { signal }));
+  } = useData<Entry>((signal) => api("GET", base + "/detail/" + entry, undefined, { signal }));
   const [task, createTask] = useState(false);
   const [title, rename] = useState<string>();
   const draftKey = "space-draft:" + s.actor + ":" + base + "/" + entry;
@@ -1099,8 +1118,8 @@ function Detail({
         <button className="btn" onClick={download}>
           {t("下载")}
         </button>
-      ) : item.sheet ? (
-        <TeamSheet {...{ s, item, editor, admin, submit }} sheet={item.sheet} />
+      ) : item.kind === "table" ? (
+        <TeamSheet {...{ base, s, item, editor, admin, submit, counter }} />
       ) : edit && editor ? (
         <div className="team-card">
           {message && <small>{message}</small>}
