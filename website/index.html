@@ -140,6 +140,9 @@
         <details id="sharing"><summary>⟦分享后，对方会看到后续修改吗？¦Will people see later edits to a shared note?⟧</summary>
           <p>⟦固定快照保留分享时的版本。手动发布由你决定何时更新。自动跟随会展示最新内容。还可以设置密码、有效期和附件访问权限。¦A snapshot keeps the original version. Manual publishing lets you decide when to update the link. A live link shows the latest content. You can set a password, an expiry date and attachment permissions.⟧</p>
         </details>
+        <details id="google"><summary>⟦连接 Google 后，Ardelva 能做什么？¦What happens when I connect Google?⟧</summary>
+          <p>⟦使用 Google 登录不会自动开放邮箱或日历。你可以另行授权 Ardelva 只读访问 Gmail，查找邮件、整理待办，或授权读写 Google 日历，查询空档、安排和修改日程。<a href="/privacy/#google">了解 Google 数据的使用与撤权方式</a>。¦Signing in with Google does not grant access to your inbox or calendar. You can separately allow Ardelva to read Gmail to find messages and track follow-ups, or to read and write Google Calendar events so you can find free time and manage your schedule. <a href="/en/privacy/#google">How we use Google data and how to revoke access</a>.⟧</p>
+        </details>
         <details id="models"><summary>⟦私有化部署后，AI 模型会自动在本地运行吗？¦Does self-hosting automatically run the models locally?⟧</summary>
           <p>⟦不会。应用和模型可以分开部署。企业需要先在内网提供模型服务，再把对应的 API 地址和凭据配置到 Ardelva 中。¦No. Ardelva and the models can run separately. Your organization needs to provide internal model services and configure their API endpoints and credentials in Ardelva.⟧</p>
         </details>
@@ -149,6 +152,6 @@
       </div>
     </section>
   </main>
-  <footer class="wrap"><a class="brand" href="/{path}"><img src="/symbol.svg" width="26" height="26" alt="">Ardelva</a><a href="https://ardelva.ai/⟦zh/¦⟧">⟦模型部署与基础设施¦Model infrastructure⟧ {external}</a></footer>
+  {footer}
 </body>
 </html>
