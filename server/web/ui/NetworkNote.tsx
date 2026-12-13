@@ -1,18 +1,22 @@
-import {readIndex} from "../lib/networkFolder";
+import { NotePage, NoteControls, SaveBadge, useNoteLayout } from "./notes/NotePage";
+import { Markdown, MarkdownHost } from "../markdown/Markdown";
+import { ChartBlock } from "./Chart";
+import { AgentFrame } from "./AgentFrame";
+import { readIndex } from "../lib/networkFolder";
 import { parseTableEmbed } from "../../src/tables/embed";
 import { parseChart } from "../../src/tables/chart";
 import { setFrontmatter, parseProperties, splitFrontmatterBlock } from "../../src/notes/properties";
 import { PropertiesPanel } from "./notes/Properties";
-import { useEffect, useRef, useState } from "react";
-import { ListTree, Sparkles } from "lucide-react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { ArrowUp, ChevronLeft, Cloud, Sparkles } from "lucide-react";
 import { NoteSurface } from "./notes/NoteSurface";
 import type { EditorHandle, NoteSource, SaveState } from "./notes/NoteEditor";
 import { Outline, type OutlineItem } from "./notes/Outline";
 import { api, APIError } from "../lib/api";
 import { draftSlot, type NoteDraft } from "../lib/drafts";
-import { resolveLink, type NoteMeta } from "../lib/notes";
+import { baseName, resolveLink, type NoteMeta } from "../lib/notes";
 import { lang, t } from "../lib/i18n";
-import { Modal, errorText } from "./common";
+import { TopBar, Modal, errorText } from "./common";
 import { documentName, formatOf, type Entry, type Item, type SpaceData } from "../../src/org/spaceTypes";
 
 function metadata(item: Item): NoteMeta {
@@ -30,15 +34,33 @@ function metadata(item: Item): NoteMeta {
     hash: "",
   };
 }
-type Document = Item & { text: string };
+type Document = Item & { text: string; canDictate?: boolean };
+export function NetworkTitle({ parent, title, exit }: { parent: string; title: string; exit: () => void }) {
+  return (
+    <span className="notes-crumb network-crumb" title={title}>
+      <button className="crumb-link" aria-label={parent} onClick={exit}>
+        <ChevronLeft className="mobile-only" size={19} />
+        <span className="hide-mobile">{parent} / </span>
+      </button>
+      <Cloud size={15} aria-label={t("网络文件夹")} />
+      {title}
+    </span>
+  );
+}
 type Props = {
+  native?: boolean;
+  properties?: boolean;
+  closeProperties?: () => void;
+  exit?: () => void;
+  actions?: (flush: () => Promise<boolean>) => ReactNode;
+  footer?: ReactNode;
   item: Document;
   s: SpaceData;
   base: string;
   go: (id: string) => void;
   upload?: (file: File) => Promise<string | null>;
   refresh?: () => void;
-  saved?: (rev:number,text:string)=>void;
+  saved?: (rev: number, text: string) => void;
   editing?: boolean;
   setEditing?: (value: boolean) => void;
   preview?: boolean;
@@ -54,6 +76,12 @@ export function pendingDraft(s: SpaceData, base: string, item: Item) {
 
 export function NetworkNote({
   item,
+  exit,
+  actions,
+  native,
+  properties,
+  closeProperties,
+  footer,
   s,
   base,
   go,
@@ -68,8 +96,9 @@ export function NetworkNote({
   onTag,
 }: Props) {
   const editor = useRef<EditorHandle | null>(null);
-  const [props, inspect] = useState(false);
-  const [outline, show] = useState(false);
+
+  const standalone = !preview && !change;
+  const { showOutline, toggleOutline, outlinePop, setOutlinePop } = useNoteLayout(editor, standalone);
   const [headings, structure] = useState<{ items: OutlineItem[]; active: number }>({ items: [], active: -1 });
   const [state, status] = useState<SaveState>("saved");
   const [error, fail] = useState<string | null>(null);
@@ -158,7 +187,7 @@ export function NetworkNote({
         // Pin a review opened immediately after saving to the acknowledged
         // revision, even when the background detail request is still in flight.
         if (mounted.current) {
-          saved?.(result.rev,result.content??body.content);
+          saved?.(result.rev, result.content ?? body.content);
           refresh?.();
         }
         return { note: { ...note, rev: result.rev }, content: result.content };
@@ -217,9 +246,9 @@ export function NetworkNote({
       original: view.state.doc.toString(),
     });
   };
-  async function request() {
-    if (!assistant || !assistant.question.trim()) return;
-    const current = assistant;
+  async function request(question = assistant?.question) {
+    if (!assistant || assistant.busy || !question?.trim()) return;
+    const current = { ...assistant, question, result: undefined };
     const pending = { ...current, busy: true, error: undefined };
     ask(pending);
     try {
@@ -247,58 +276,28 @@ export function NetworkNote({
     view.dispatch({ changes: { from, to: assistant.to, insert: assistant.result }, userEvent: "input" });
     ask(undefined);
   };
-  const text = props ? (editor.current?.view?.state.doc.toString() ?? item.text) : "";
+  const text = properties ? (editor.current?.view?.state.doc.toString() ?? item.text) : "";
   const fields = parseProperties(splitFrontmatterBlock(text)?.fm ?? "");
-  return (
-    <section className="library-note" data-location="network">
-      {!preview && !change && (
-        <div className="team-line document-tools">
-          {setEditing && (
-            <button
-              className="btn sm"
-              disabled={!!conflict}
-              onClick={async () => {
-                if (editing) {
-                  if (restoring) {
-                    barrier.current = false;
-                    setRestoring(false);
-                  }
-                  if (!(await editor.current?.saveNow())) return;
-                  refresh?.();
-                }
-                setEditing(!editing);
-              }}
-            >
-              {editing ? t("保存") : t("编辑")}
-            </button>
-          )}
-          {editing && (
-            <button className="btn sm ghost" onClick={() => inspect(!props)}>
-              {t("文档属性")}
-            </button>
-          )}
-          <button className="btn sm ghost" onClick={() => show(true)}>
-            <ListTree size={15} />
-            {t("大纲")}
-          </button>
-          <button className="btn sm ghost" onClick={() => openAI()}>
-            <Sparkles size={15} />
-            {t("AI 助理")}
-          </button>
-          {editing && (
-            <small role="status">
-              {state === "saved"
-                ? t("已保存")
-                : state === "saving"
-                  ? t("正在保存…")
-                  : state === "dirty"
-                    ? t("未保存")
-                    : t("保存失败")}
-            </small>
-          )}
-        </div>
-      )}
-      {props &&
+  const flush = async () => !editing || (!barrier.current && !!(await editor.current?.saveNow()));
+  const toggleMode = async () => {
+    if (await flush()) setEditing?.(!editing);
+  };
+  const toggleAI = () => (assistant ? ask(undefined) : openAI());
+  useEffect(() => {
+    if (!standalone) return;
+    const key = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || document.querySelector('[role="dialog"]')) return;
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "l") {
+        e.preventDefault();
+        toggleAI();
+      } else if (e.key === "Escape" && assistant) ask(undefined);
+    };
+    document.addEventListener("keydown", key);
+    return () => document.removeEventListener("keydown", key);
+  }, [standalone, !!assistant]);
+  const body = (
+    <>
+      {properties &&
         editing &&
         (fields ? (
           <PropertiesPanel
@@ -309,10 +308,10 @@ export function NetworkNote({
               if (!h?.view || h.view.state.doc.toString() !== text) return;
               const next = setFrontmatter(text, values);
               h.replaceAll(next, splitFrontmatterBlock(next)?.end ?? 0);
-              inspect(false);
+              closeProperties?.();
             }}
             onRaw={() => {
-              inspect(false);
+              closeProperties?.();
               editor.current?.jumpTo(4);
             }}
           />
@@ -322,6 +321,17 @@ export function NetworkNote({
       {restoring && (
         <div role="status" className="hint">
           {t("正在预览历史版本，点击保存后才会更新正文。")}
+          <button
+            className="btn sm"
+            disabled={!!conflict}
+            onClick={async () => {
+              barrier.current = false;
+              setRestoring(false);
+              if (await flush()) setEditing?.(false);
+            }}
+          >
+            {t("保存")}
+          </button>
         </div>
       )}
       {error && (
@@ -366,6 +376,15 @@ export function NetworkNote({
       <NoteSurface
         note={note}
         source={io}
+        outline={
+          standalone &&
+          showOutline &&
+          !assistant && (
+            <aside className="notes-outline">
+              <Outline {...headings} onJump={(pos) => editor.current?.jumpTo(pos)} />
+            </aside>
+          )
+        }
         readOnly={!editing}
         selectionToolbar={!!editing && !change}
         onTag={onTag}
@@ -390,69 +409,180 @@ export function NetworkNote({
             : {
                 get: () => editor.current,
                 onAI: () => openAI(),
+                dictate: true,
+                speech: {
+                  native: !!native,
+                  configured: !!item.canDictate,
+                  service: {
+                    transcribe: (audio) =>
+                      api("POST", base + "/transcribe/" + item.id, audio, {
+                        headers: { "content-type": audio.type || "audio/wav" },
+                      }),
+                    tidyDictation: (text) => api("POST", base + "/tidy/" + item.id, { text }),
+                  },
+                },
                 onAttach: () => files.current?.click(),
                 onError: fail,
               }
         }
-      />
-      {outline && (
-        <Modal title={t("大纲")} onClose={() => show(false)}>
+      >
+        {footer && <div className="note-foot">{footer}</div>}
+      </NoteSurface>
+      {outlinePop && (
+        <Modal title={t("大纲")} onClose={() => setOutlinePop(false)}>
           <Outline
             compact
             {...headings}
             onJump={(pos) => {
               editor.current?.jumpTo(pos);
-              show(false);
+              setOutlinePop(false);
             }}
           />
         </Modal>
       )}
-      {assistant && (
-        <Modal title={t("AI 助理")} onClose={() => ask(undefined)}>
-          <div className="team-card">
-            <small>
-              {t("组织模型")} · {note.title}
-            </small>
-            {assistant.selection && <blockquote>{assistant.selection}</blockquote>}
-            <textarea
-              className="textarea"
-              aria-label={t("询问当前文档")}
-              maxLength={2000}
-              value={assistant.question}
-              disabled={assistant.busy}
-              onChange={(e) => ask({ ...assistant, question: e.target.value, result: undefined })}
-            />
+    </>
+  );
+  if (!standalone) return <section className="library-note">{body}</section>;
+  return (
+    <NotePage
+      outline={showOutline}
+      header={
+        <TopBar
+          menu={null}
+          bordered
+          title={<NetworkTitle parent={s.name || t("与我共享")} title={baseName(note.path)} exit={exit!} />}
+        >
+          {editing && <SaveBadge state={{ s: state, msg: error ?? undefined }} />}
+          <NoteControls
+            reading={!editing}
+            toggleMode={setEditing && !restoring ? toggleMode : undefined}
+            toggleOutline={toggleOutline}
+          />
+          {!editing && (
             <button
-              className="btn"
-              disabled={assistant.busy || !assistant.question.trim()}
-              onClick={() => void request()}
+              className={`icon-btn ai-btn ${assistant ? "on" : ""}`}
+              title={t("问助理（⌘L）")}
+              aria-label={t("问助理")}
+              aria-pressed={!!assistant}
+              onClick={toggleAI}
             >
-              {t("发送")}
+              <Sparkles size={16} />
             </button>
-            {assistant.error && <p role="alert">{assistant.error}</p>}
-            {assistant.result && (
-              <>
-                <pre>{assistant.result}</pre>
-                {editing && (
-                  <div className="team-line">
-                    {assistant.selection && (
-                      <button className="btn" onClick={() => insert(true)}>
-                        {t("替换选区")}
-                      </button>
+          )}
+          {actions?.(flush)}
+        </TopBar>
+      }
+      agent={
+        assistant && (
+          <AgentFrame
+            title={
+              <span className="agent-title">
+                <span>{t("AI 助理")}</span>
+              </span>
+            }
+            onClose={() => ask(undefined)}
+          >
+            <div className="chat">
+              {!assistant.result && !assistant.busy && !assistant.error && (
+                <div className="agent-empty">
+                  <Sparkles size={22} strokeWidth={1.5} />
+                  <p>
+                    {t(
+                      "问关于「{title}」的任何事，或者让助理帮你改写、补充、整理。选中一段文字再问，就只针对那一段。",
+                      { title: note.title },
                     )}
-                    <button className="btn" onClick={() => insert(false)}>
-                      {t("插入正文")}
-                    </button>
-                    <button className="btn" onClick={() => ask(undefined)}>
-                      {t("拒绝")}
-                    </button>
+                  </p>
+                  <div className="agent-examples">
+                    {[t("总结这篇的要点"), t("这篇还缺什么？列出要补充的问题")].map((q) => (
+                      <button key={q} onClick={() => void request(q)}>
+                        {q}
+                      </button>
+                    ))}
                   </div>
+                </div>
+              )}
+              <div className="chat-inner">
+                {assistant.busy && <p role="status">{t("思考中…")}</p>}
+                {assistant.error && <p role="alert">{assistant.error}</p>}
+                {assistant.result && (
+                  <>
+                    <MarkdownHost.Provider
+                      value={{
+                        openNote: open,
+                        chart: (source) => <ChartBlock source={source} network={io.table} />,
+                        image: (alt) => <span>{alt}</span>,
+                      }}
+                    >
+                      <Markdown text={assistant.result} />
+                    </MarkdownHost.Provider>
+                    {editing && (
+                      <div className="team-line">
+                        {assistant.selection && (
+                          <button className="btn" onClick={() => insert(true)}>
+                            {t("替换选区")}
+                          </button>
+                        )}
+                        <button className="btn" onClick={() => insert(false)}>
+                          {t("插入正文")}
+                        </button>
+                        <button className="btn" onClick={() => ask(undefined)}>
+                          {t("拒绝")}
+                        </button>
+                      </div>
+                    )}
+                  </>
                 )}
-              </>
-            )}
-          </div>
-        </Modal>
-      )}
-    </section>
+              </div>
+            </div>
+            <div className="composer-wrap">
+              <div className="composer">
+                <div className="agent-chips">
+                  <span className="agent-chip" title={note.title}>
+                    {note.title}
+                  </span>
+                  {assistant.selection && (
+                    <span className="agent-chip" title={assistant.selection}>
+                      {assistant.selection.slice(0, 40)}
+                    </span>
+                  )}
+                </div>
+                <textarea
+                  aria-label={t("询问当前文档")}
+                  placeholder={t("询问当前文档")}
+                  rows={2}
+                  maxLength={2000}
+                  value={assistant.question}
+                  disabled={assistant.busy}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                      e.preventDefault();
+                      void request();
+                    }
+                  }}
+                  onChange={(e) =>
+                    ask({ ...assistant, question: e.target.value, result: undefined, error: undefined })
+                  }
+                />
+                <div className="composer-bar">
+                  <small>{t("组织模型")}</small>
+                  <span className="spacer" />
+                  <button
+                    className="circle primary"
+                    aria-label={t("发送")}
+                    title={t("发送")}
+                    disabled={assistant.busy || !assistant.question.trim()}
+                    onClick={() => void request()}
+                  >
+                    <ArrowUp size={17} />
+                  </button>
+                </div>
+              </div>
+            </div>
+          </AgentFrame>
+        )
+      }
+    >
+      {body}
+    </NotePage>
   );
 }

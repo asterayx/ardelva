@@ -2613,12 +2613,12 @@ button.dt-chip { cursor: pointer; }
 .team .team-scope h1 { display:block; font:600 20px/1.4 var(--serif); color:var(--ink); }
 .team-scope .select { max-width:100%; width:auto; min-width:0; }
 .team-scope a { flex:none; }
-.team .btn.team-tool-toggle { display:none; }
+.network-grid .btn.team-tool-toggle { display:none; }
 @media(max-width:650px) {
-  .team .btn.team-tool-toggle { display:inline-flex; }
-  .team .team-tools[data-open="false"] { display:none; }
-  .team .team-tools { padding:10px; border-radius:12px; background:var(--panel); }
-  .team .team-filter .input { min-width:80px; flex-basis:80px; }
+  .network-grid .btn.team-tool-toggle { display:inline-flex; }
+  .network-grid .team-tools[data-open="false"] { display:none; }
+  .network-grid .team-tools { padding:10px; border-radius:12px; background:var(--panel); }
+  .network-grid .team-filter .input { min-width:80px; flex-basis:80px; }
 }
 .team a.btn { text-decoration:none; }
 .team h1,.team h2,.team h3,.team-card h3 { font:600 24px/1.45 var(--serif); margin:0; }
@@ -2775,34 +2775,23 @@ button.dt-chip { cursor: pointer; }
 .team-table .dt th {padding:0}
 .team-table .dt td {height:62px}
 
-/* Keep the document in the same reading column as a personal note. */
-.team:has(.document-heading) { gap:12px; }
-.team:has(.document-heading) .team-scope {
-  background:transparent; border:0; padding:0 0 10px; border-radius:0;
-  border-bottom:1px solid var(--hairline);
-}
-.team:has(.document-heading) .team-scope h1 { font-family:inherit; font-weight:500; font-size:14px; line-height:1.4; }
-.team .document-heading h2 { display:flex; gap:8px; align-items:center; min-width:0; }
-.document-heading h2 svg { flex:none; color:var(--ink-3); }
-.team .document-heading small { font-size:12px; }
-.team .document-properties,.team .document-versions,.team .document-thread {
-  box-shadow:none; background:none; padding:10px 0; border-radius:0;
-  border-width:1px 0 0;
-}
-.team .document-properties:not([open]) { margin-bottom:0; padding-bottom:0; }
-.team .document-properties summary,.team .document-versions summary { font-size:13px; }
-.team .document-tools { padding:4px 0; border-bottom:1px solid var(--hairline); justify-content:flex-start; }
-.team .document-tools>:first-child { margin-right:0; }
-.team .document-tools .btn { display:inline-flex; align-items:center; gap:5px; }
-.team .document-thread h3 {font-size:16px}
-@media(max-width:600px) {
-  .team:has(.document-heading) {gap:7px}
-  .team .document-heading { gap:4px 10px; }
-  .team .document-heading h2 {font-size:21px}
-  .team .document-heading small {width:100%}
-  .team .document-tools .btn {padding-inline:6px}
-}
 
+.document-properties .narrow-discussion {display:none}
+@media(max-width:359px) {
+  .topbar .network-discussion {display:none}
+  .document-properties .narrow-discussion {display:inline-flex}
+}
+.network-crumb .crumb-link { display:inline-flex; align-items:center; vertical-align:middle; }
+.network-crumb>svg { margin:0 6px; vertical-align:middle; color:var(--ink-3); }
+.network-grid { display:flex; flex-direction:column; min-height:0; overflow:auto; gap:12px; }
+.network-grid>* { flex:none; }
+.network-grid .dt-views { order:-1; max-width:100%; }
+.network-grid .team-line { flex-wrap:wrap; }
+.document-versions summary { font-size:13px; }
+@media(max-width:820px) {
+  .topbar:has(.network-crumb) { gap:0; padding-inline:6px; }
+  .network-crumb .crumb-link { min-height:40px; min-width:32px; }
+}
 @media(max-width:600px) {
   .team-table .dt :is(td,th) { min-width:0; }
   .team-table .dt :is(td,th):first-child { width:48px; max-width:48px; padding:0; text-align:center; }

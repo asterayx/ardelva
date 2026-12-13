@@ -7,9 +7,10 @@ import { Modal, formatTime, errorText } from "./common";
 import { t } from "../lib/i18n";
 import { diffLines } from "../../src/notes/merge";
 import type { Activity, Entry, SpaceData, Field, RecordData } from "../../src/org/spaceTypes";
-type Props = { s: SpaceData; item: Entry; base: string; row?: RecordData; fields?: Field[] };
+type Props = { compact?:boolean; beforeOpen?:()=>Promise<boolean>; s: SpaceData; item: Entry; base: string; row?: RecordData; fields?: Field[] };
 export function TeamActivity(props: Props) {
   const [open, set] = useState(false);
+  const launch=async()=>{if(!props.beforeOpen||await props.beforeOpen())set(true)};
   useEffect(() => {
     if (props.row) return;
     const key = (e: KeyboardEvent) => {
@@ -20,22 +21,22 @@ export function TeamActivity(props: Props) {
         !document.querySelector("[role=dialog]")
       ) {
         e.preventDefault();
-        set(true);
+        void launch();
       }
     };
     document.addEventListener("keydown", key);
     return () => document.removeEventListener("keydown", key);
-  }, [props.row]);
+  }, [props.row,props.beforeOpen]);
   return (
     <>
       <button
-        className="btn sm"
+        className={props.compact?"icon-btn":"btn sm"}
         title={t("协作记录")}
         aria-label={props.row ? t("行记录") : t("协作记录")}
-        onClick={() => set(true)}
+        onClick={launch}
       >
         <History size={15} />
-        {!props.row && t("协作记录")}
+        {!props.row && !props.compact && t("协作记录")}
       </button>
       {open && (
         <Modal protect title={props.row ? t("行记录") : t("协作记录")} onClose={() => set(false)}>

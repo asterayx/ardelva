@@ -22,7 +22,7 @@ try {
     const fit = async () =>
       assert.ok(
         await p
-          .locator(".team")
+          .locator(".team,.notes.has-note,.dt-body").first()
           .evaluate(
             (el) => el.scrollWidth <= el.clientWidth + 2 && el.getBoundingClientRect().right <= innerWidth + 1,
           ),
@@ -48,11 +48,12 @@ try {
     await dialog.locator(".cm-content").fill("初稿");
     await click("保存", dialog);
     await p.getByText("初稿", { exact: true }).waitFor();
+    await click("阅读");
     await click("编辑");
-    await p.locator(".library-note .cm-content[contenteditable=true]").fill("更新稿");
+    await p.locator(".notes.has-note .cm-content[contenteditable=true]").fill("更新稿");
     await p.context().setOffline(true);
-    await click("保存");
-    await p.locator(".team [role=alert]").first().waitFor();
+    await click("阅读");
+    await p.locator(".notes [role=alert]").first().waitFor();
     // Block only the write while navigating. The online handler otherwise
     // successfully recovers the draft before the editor is reopened.
     const saveURL="**/spaces/*/save/*";
@@ -60,7 +61,7 @@ try {
     await p.context().setOffline(false);
     await click(project);
     await p.locator(".team-row").filter({ hasText: "秋季计划" }).click();
-    await p.locator(".library-note .cm-content[contenteditable=true]").filter({hasText:"更新稿"}).waitFor();
+    await p.locator(".notes.has-note .cm-content[contenteditable=true]").filter({hasText:"更新稿"}).waitFor();
     // The save response must be sufficient to open a review. Hold all
     // background detail reads until the review is pinned to that revision.
     const detailURL="**/spaces/*/detail/*";
@@ -68,9 +69,9 @@ try {
     const gate=new Promise(done=>{release=done});
     await p.route(detailURL,async route=>{await gate;await route.continue().catch(()=>{})});
     await p.unroute(saveURL);
-    await click("保存");
+    await click("阅读");
     await p.getByText("更新稿", { exact: true }).waitFor();
-    await p.locator(".document-heading small").filter({hasText:"v2"}).waitFor();
+    await p.locator(".notes .cm-content[contenteditable=false]").waitFor();
     await click("协作记录");
     release();
     await p.unroute(detailURL);
@@ -97,9 +98,12 @@ try {
     await click("查看变更", dialog);
     await dialog.getByText(/− 初稿/).waitFor();
     await click("关闭", dialog);
+    await click("讨论");
     await p.getByPlaceholder("写下评论或问题").fill("第一条评论");
     await click("发表评论");
-    await p.getByText("第一条评论", { exact: true }).waitFor();
+    await dialog.locator(".team-message").getByText("第一条评论", { exact: true }).waitFor();
+    await click("关闭", dialog);
+    await dialog.waitFor({state:"hidden"});
     await fit();
     await click(project);
     await click("新建内容");
@@ -252,6 +256,7 @@ try {
       await dialog.getByPlaceholder("文件夹路径（可选）").fill("项目");
       await click("保存", dialog);
       await p.getByText("会议讨论稿", { exact: true }).waitFor();
+      await click("更多",p.locator(".notes .topbar"));
       await click("从纪要创建任务");
       await dialog.getByLabel("标题").fill("发出会议纪要");
       await click("保存", dialog);

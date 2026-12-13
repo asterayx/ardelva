@@ -55,3 +55,8 @@ body.embed-screen .todo-group-head, body.embed-screen .todo-hidden, body.embed-s
 body.embed-screen .todo-add-input { font-size: var(--embed-size, 17px); }
 body.embed-screen .todo-row { gap: 10px; padding: 7px 6px; }
 body.embed-screen .todo-row .cm-task { width: 18px; height: 18px; margin-top: 2px; }
+
+/* Documents own their scroll area, keeping the shared toolbar in view. */
+body.embed-screen #root:has(> .notes.has-note, > .dt-body) {
+  height:100dvh; display:flex; flex-direction:column; overflow:hidden;
+}

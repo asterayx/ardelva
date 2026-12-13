@@ -1,3 +1,4 @@
+import { dictationVocabulary, type Vocabulary } from "./org/vocabulary";
 import { limitedBody } from "./requestLimit";
 import { modelCatalog } from "./llm/catalog";
 import { managedServices } from "./org/deployment";
@@ -13,6 +14,7 @@ import { assertPublicHost, configureNetGuard } from "./netguard";
 /// 会话闲置多少天后失效（SESSION_IDLE_DAYS，默认 90；0 表示不过期）
 const sessionIdleDays = (env: Env) => { const n = Number(env.SESSION_IDLE_DAYS ?? 90); return Number.isFinite(n) && n >= 0 ? n : 90; };
 import type { ChatMessage, DeviceRef, Env, OutputFile, Provider, RunLog, ScheduledTask, UserConfig } from "./types";
+import { activeService } from "./tools/util";
 import { emptyConfig, newMessage } from "./types";
 import { Store } from "./store";
 import { noteChatRetentionDays, staleNoteChats } from "./noteChats";
@@ -466,6 +468,71 @@ export class UserAgent extends DurableObject<Env> {
       return orgStub(this.env, orgId).fetch("https://do" + url.pathname, {
         method: "POST", headers, body: JSON.stringify({ snapshots }),
       });
+    }
+    // Only vocabulary is combined. The provider, secrets and usage belong to this organization.
+    const voice = /^\/api\/o\/[^/]+\/spaces\/([0-9a-f-]+)\/(transcribe|tidy)\/([0-9a-f-]+)$/.exec(url.pathname);
+    if (voice && req.method === "POST" && body) {
+      const stub = orgStub(this.env, orgId);
+      const { entry } = await call<{ entry: OrgOverlayEntry | null }>(stub, "/internal/overlay", { userId: this.userId });
+      if (!entry || entry.id !== orgId) return fail("不是组织成员", 403);
+      const rev = entry.configRev;
+      const config = { ...emptyConfig(), ...entry.config };
+      headers.set("content-type", "application/json");
+      headers.set("x-space-ai", "1");
+      const authorize = (wordRev?:number) => stub.fetch(`https://do/api/o/${orgId}/spaces/${voice[1]}/dictation/${voice[3]}`, {
+        method:"POST", headers, body:JSON.stringify({configRev:rev,wordRev}),
+      });
+      const allowed = await authorize();
+      if (!allowed.ok) return allowed;
+      const words=await allowed.json<Vocabulary>();
+      const {hints,fixes}=dictationVocabulary(words,this.memory.speechHints(100),this.memory.speechFixes());
+      const speech = activeService(config, "speech");
+      if (!speech || !["openaiTranscription", "deepgram"].includes(speech.kind))
+        return fail("请先配置组织语音识别服务", 409);
+      const provider = config.providers.find(p => p.model && p.id === config.selectedProviderID)
+        ?? config.providers.find(p => p.model);
+      const recognize = voice[2] === "transcribe";
+      const raw = recognize ? null : await new Response(body).json<{text?:string}>().catch(()=>null);
+      if (recognize && (!body.byteLength || !type?.startsWith("audio/"))) return fail("录音是空的",400);
+      if (!recognize && typeof raw?.text !== "string") return fail("无效请求",400);
+      // An ASR-only deployment still supports dictation without a cleanup model.
+      const result = (text:string) => Response.json({text},{headers:{"Cache-Control":"private, no-store"}});
+      if (!recognize && !provider) return result(raw!.text!);
+      const model = recognize ? (speech.model || speech.name) : provider!.model;
+      const deps: AssistDeps = {
+        config: () => config,
+        secret: async key => {
+          if (key !== "service."+speech.id && !config.providers.some(p => key === "provider."+p.id))
+            throw new InternalError("组织密钥无效",403);
+          return (await call<{value:string}>(stub,"/internal/secrets",{userId:this.userId,key,rev})).value;
+        },
+        readBlob: async () => null, speechHints: () => hints, speechFixes: () => fixes, timeZone: () => "UTC",
+      };
+      const ticket = this.env.ORG_SINGLE === "on" ? await call<{day:string}>(stub, "/internal/start-team", {
+        userId:this.userId,model,rev,
+      }) : null;
+      const began = Date.now();
+      let ok = false;
+      try {
+        const text = recognize
+          ? await transcribe(deps, new Uint8Array(body), type!.split(";")[0], speech.id, req.signal)
+          : await withApiSink({record:c=>{
+              if(c.kind==="llm" && c.ok) {
+                this.usageQueue.enqueueTeam(orgId,c.inputTokens??0,c.outputTokens??0);
+                this.ctx.waitUntil(this.flushUsage());
+              }
+            }},()=>tidyDictation(deps,{text:raw!.text,providerId:provider!.id},req.signal));
+        const checked = await authorize(words.rev);
+        if (!checked.ok) return checked;
+        ok = true;
+        return result(text);
+      } catch(e) {
+        if(e instanceof AssistError) return fail(e.message,e.status);
+        if(e instanceof InternalError) throw e;
+        return fail("语音服务暂时不可用",502);
+      } finally {
+        if(ticket)this.ctx.waitUntil(call(stub,"/internal/finish-team",{day:ticket.day,model,ok,ms:Date.now()-began}));
+      }
     }
     // 只有本服务构造内部身份标头。团队提问不进入个人 Agent、记忆、工具或私人模型。
     const ask = /^\/api\/o\/[^/]+\/spaces\/([0-9a-f-]+)\/(?:ask|analyze|synthesize|knowledge)\/([0-9a-f-]+)$/.exec(url.pathname);

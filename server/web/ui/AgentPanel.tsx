@@ -1,8 +1,9 @@
+import {AgentFrame} from "./AgentFrame";
 // Agent 侧栏：每个页面都可以带的同一个助理输入框。自动带上「当前在看的内容」（现在是笔记和选中的文字），
 // 可以选结果放哪（只回答 / 写进这篇 / 新建笔记）；在这里开始的对话关联到这篇笔记，下次打开接着聊。
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Link } from "wouter";
-import { FileText, History, Maximize2, Minimize2, Paperclip, Plus, Sparkles, Table2, TextCursorInput, TextSelect, Trash2, X } from "lucide-react";
+import { FileText, History, Paperclip, Plus, Sparkles, Table2, TextCursorInput, TextSelect, Trash2, X } from "lucide-react";
 import { API, type Attachment, type ChatMessage } from "../lib/api";
 import type { MessageContext } from "../../src/protocol";
 import { useStore } from "../lib/store";
@@ -82,8 +83,6 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   /// 勾选为输入的附件；看的就是附件时默认带上它
   const [picked, setPicked] = useState<Set<string>>(() => new Set(isFile ? [subject.id] : []));
   const [lightbox, setLightbox] = useState<string | null>(null);
-  /// 手机上：半屏（默认）或全屏
-  const [full, setFull] = useState(false);
   /// 手帐里一条的「写成博客」等：先挑素材，点「开始」才发出
   const [staged, setStaged] = useState<{ req: AgentRequest; kind: JotAction; items: JotChat[] | null; picked: string[]; target: string | null } | null>(null);
   /// 正在挑素材的是哪个请求（取消、换笔记后，晚到的结果不再用）
@@ -271,18 +270,14 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
   );
 
   return (
-    <aside className={`agent-panel ${full ? "full" : ""}`}>
-      <div className="agent-head">
-        <Sparkles size={15} strokeWidth={1.75} />
+    <AgentFrame onClose={onClose} title={<>
         <button className="agent-title" onClick={() => setShowList((v) => !v)} title={t("这篇笔记的对话")}>
           <span>{conv ? conv.title : pageType?.type ? t("{type}助理", { type: t(pageType.type) }) : t("助理")}</span>
           {related.length > 0 && <small>{t("{n} 个对话", { n: related.length })}<History size={12} /></small>}
         </button>
         {convId && <Link className="icon-btn sm" href={`/c/${convId}`} title={t("在对话页打开")} aria-label={t("在对话页打开")}><FileText size={14} /></Link>}
         <button className="icon-btn sm" onClick={newChat} title={t("新对话")} aria-label={t("新对话")}><Plus size={15} /></button>
-        <button className="icon-btn sm mobile-only" onClick={() => setFull((v) => !v)} title={full ? t("收成半屏") : t("展开")} aria-label={full ? t("收成半屏") : t("展开")}>{full ? <Minimize2 size={14} /> : <Maximize2 size={14} />}</button>
-        <button className="icon-btn sm" onClick={onClose} title={t("关闭（⌘L）")} aria-label={t("关闭助理")}><X size={15} /></button>
-      </div>
+    </>}>
       {tablePick && (
         <div className="agent-list">
           {tablePick.length === 0 && <div className="agent-list-empty">{t("还没有表格，先在「表格」里建一张")}</div>}
@@ -317,7 +312,7 @@ export function AgentPanel({ subject, selection, onClose, onInsert, pageType, fi
       <Composer key={`${subject.id}:${convId ?? "new"}`} running={!!run} onSend={staged?.items ? async (text, att, effort) => startStaged(text, att, effort) : send} onStop={() => convId && void API.cancel(convId)}
         placeholder={staged?.items ? t("可以补充要求（选填），或者直接点「开始」") : anchor && output === "note" ? (anchor.text ? t("要怎么改这段？例如：改成正式语气、变成表格") : t("要在这里写什么？例如：续写一段、插入预算表、把刚才的方案写进来")) : sel ? t("针对选中的文字提问或下指令") : t("问问关于这篇的…")} top={<>{quick}{staged?.items ? null : chips}</>} bottom={staged?.items ? null : outputPicker} autoFocus={false} sendLabel={staged?.items ? t("开始") : undefined} />
       {lightbox && <Lightbox url={lightbox} onClose={() => setLightbox(null)} />}
-    </aside>
+    </AgentFrame>
   );
 }
 

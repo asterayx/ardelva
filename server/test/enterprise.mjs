@@ -1,8 +1,15 @@
 import assert from "node:assert/strict";
 import { startDevServer } from "./embed/host.mjs";
 import { createServer } from "node:http";
+let recorded=[],duringVoice;
 const mock=createServer(async(req,res)=>{
  let raw="";for await(const c of req) raw+=c;
+ if(req.url.endsWith("/audio/transcriptions")){
+   recorded.push({raw,key:req.headers.authorization});
+   if(duringVoice)await duringVoice();
+   res.setHeader("content-type","application/json");
+   return res.end(JSON.stringify({text:"青兰与 MAIL AI，蓝图"}));
+ }
  const b=JSON.parse(raw);
  res.setHeader("content-type","application/json");
  if(req.url.endsWith("/embeddings"))return res.end(JSON.stringify({data:b.input.map((_,index)=>({index,embedding:[1,0]}))}));
@@ -175,5 +182,53 @@ try{
   assert.ok(JSON.stringify(await post(owner,page,{})).includes("27183"));
   await post(owner,homePath+"/documentAccess/"+client,{inherit:false,version:1,rules:[{subject:"u:staff",role:"reader"}]});
   assert.ok(JSON.stringify(await post("staff",page,{cursor:redacted.cursor})).includes("27183"));
+  // Speech must remain scoped even with an identically named personal service.
+  await req(owner,"PUT",o+"/dashboard",{limit:0});
+  const words=o+"/vocabulary";
+  const corrections={rev:0,terms:["交付中心"],fixes:[{wrong:"青兰",right:"青岚"},{wrong:"AI",right:"智能"}]};
+  await get("staff",words,403);
+  await req("staff","PUT",words,corrections,403);
+  await req(owner,"PUT",words,{...corrections,fixes:[...corrections.fixes,...corrections.fixes]},400);
+  const savedWords=await req(owner,"PUT",words,corrections);
+  assert.equal(savedWords.rev,1);
+  await req(owner,"PUT",words,corrections,409);
+  const speech=async(user,status)=>{
+    const r=await fetch(dev.base+"/api"+p+"/transcribe/"+doc.id,{method:"POST",headers:{authorization:"Bearer "+user,"content-type":"audio/wav"},body:new Uint8Array([1,2,3])});
+    const result=await r.json();
+    assert.equal(r.status,status,JSON.stringify(result));
+    return result;
+  };
+  const mic={op:"put",coll:"services",item:{kind:"openaiTranscription",id:"SPEECH",name:"Org speech",model:"org-asr",baseURL,extraHeaders:""}};
+  await post(owner,"/config/ops",{ops:[mic],secrets:{"service.SPEECH":"personal"}});
+  await speech(owner,409);
+  await post(owner,o+"/config/ops",{baseRev:(await get(owner,o+"/config")).rev,ops:[mic],secrets:{"service.SPEECH":"org-only"}});
+  await speech("staff",404);
+  await post("staff",homePath+"/tidy/"+home.id,{text:"只读"},403);
+  await post(owner,p+"/dictation/"+doc.id,{configRev:(await get(owner,o+"/config")).rev},403);
+  assert.equal(recorded.length,0);
+  await post(owner,acl,{inherit:true,version:3,rules:[{subject:"u:staff",role:"editor"}]});
+  await post("staff","/memory/speech-fixes",{wrong:"青兰",right:"个人同音词"});
+  await post("staff","/memory/speech-fixes",{wrong:"蓝图",right:"个人蓝图"});
+  assert.equal((await speech("staff",200)).text,"青岚与 MAIL 智能，个人蓝图");
+  assert.ok(!recorded[0].raw.includes("个人同音词"));
+  assert.doesNotMatch(JSON.stringify(await get(owner,words)),/个人蓝图|个人同音词/);
+  const personalHints=(await get("staff","/speech-hints")).hints;
+  assert.ok(!personalHints.includes("青岚")&&!personalHints.includes("交付中心"));
+  assert.equal(recorded[0].key,"Bearer org-only");
+  for(const term of ["org-asr","交付中心","青岚"])assert.ok(recorded[0].raw.includes(term));
+  assert.equal((await post("staff",p+"/tidy/"+doc.id,{text:"青岚"})).text,"基于授权资料");
+  duringVoice=()=>post(owner,acl,{inherit:true,version:4,rules:[]});
+  await speech("staff",404);
+  await speech("staff",404);
+  assert.equal(recorded.length,2);
+  duringVoice=undefined;
+  await post("staff","/config/ops",{ops:[{...mic,item:{...mic.item,id:"MYASR",model:"private-asr"}},{op:"active",category:"speech",serviceID:"MYASR"}]});
+  const personalSpeech=await fetch(dev.base+"/api/speech/transcribe",{method:"POST",headers:{authorization:"Bearer staff","content-type":"audio/wav"},body:new Uint8Array([1,2,3])});
+  assert.equal((await personalSpeech.json()).text,"个人同音词与 MAIL AI，个人蓝图");
+  assert.doesNotMatch(recorded.at(-1).raw,/青岚|交付中心/);
+  assert.ok(recorded[0].raw.indexOf("青岚")<recorded[0].raw.indexOf("个人蓝图"));
+  await speech(owner,200);
+  assert.doesNotMatch(recorded.at(-1).raw,/个人同音词|个人蓝图/);
+  console.log("org voice, vocabulary, direct grant, revocation and endpoint isolation OK");
   console.log("enterprise OK, document ACL + descriptors");
 }finally{dev.stop();mock.close()}

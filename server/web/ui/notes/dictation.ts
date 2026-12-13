@@ -185,7 +185,10 @@ function diffRange(a: string, b: string): { start: number; endA: number; endB: n
   return { start, endA, endB };
 }
 
+export type DictationService = Pick<typeof API, "transcribe" | "tidyDictation">;
 export interface DictationOptions {
+  /// Scoped services cannot use the personal speech socket, including via the native relay.
+  service?: DictationService;
   /// 声音来源（默认浏览器麦克风）
   source?: PcmSource;
   /// 先试实时识别（默认：网页里试，见 streamWorthTrying）
@@ -200,6 +203,7 @@ export interface DictationOptions {
 
 export class Dictation {
   private source: PcmSource;
+  private service: DictationService;
   private tryStream: boolean;
   private refreshMs: number;
   private loop: ReturnType<typeof setInterval> | null = null;
@@ -252,7 +256,8 @@ export class Dictation {
   constructor(private view: EditorView, private onError: (msg: string) => void, private onEnd: () => void, opts: DictationOptions = {}) {
     this.source = opts.source ?? micSource();
     this.openStream = opts.openStream ?? openSpeechStream;
-    this.tryStream = opts.stream ?? (opts.openStream ? !streamRecentlyUnavailable() : streamWorthTrying());
+    this.service = opts.service ?? API;
+    this.tryStream = !opts.service && (opts.stream ?? (opts.openStream ? !streamRecentlyUnavailable() : streamWorthTrying()));
     this.refreshMs = opts.refreshMs ?? REFRESH_MS;
     this.onStopped = opts.onStopped;
   }
@@ -419,7 +424,7 @@ export class Dictation {
     const audio = (await encodeOggOpus(parts, STREAM_RATE)) ?? pcmWav(parts);
     for (let i = 0; ; i++) {
       try {
-        return (await API.transcribe(audio)).text.trim();
+        return (await this.service.transcribe(audio)).text.trim();
       } catch (e) {
         if (!retry || i >= RETRY_MS.length || !transient(e)) throw e;
         await new Promise((r) => setTimeout(r, RETRY_MS[i]));
@@ -429,7 +434,7 @@ export class Dictation {
 
   private transcribeError(e: unknown) {
     // 409：选中的识别服务只在设备上识别（Apple 系统识别），或者还没配置
-    this.report(e instanceof APIError && e.status === 409
+    this.report(this.service === API && e instanceof APIError && e.status === 409
       ? t("{error}。听写需要服务器端的识别服务，请在 设置 > 外部服务 > 语音识别 里选一个", { error: e.message })
       : e instanceof Error ? e.message : String(e));
   }
@@ -538,7 +543,7 @@ export class Dictation {
     this.refresh();
     let tidy = text;
     try {
-      tidy = (await API.tidyDictation(text)).text.trim() || text;
+      tidy = (await this.service.tidyDictation(text)).text.trim() || text;
     } catch (e) {
       this.report(t("听写没有整理：{error}", { error: e instanceof Error ? e.message : String(e) }));
     }

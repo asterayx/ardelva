@@ -616,6 +616,10 @@ export class Spaces {
       this.audit(actor,"space.access",id);
       return result;
     }
+    if (!get && op === "dictation") {
+      check(internalAI && editor && formatOf(item.kind) === "markdown");
+      return { ok: true };
+    }
     const sheet = new SpaceTables(db, id, actor, admin, this.pages);
     if (!get && (op==="embed" || op==="chart")) {
       check(item.kind==="table","表格不存在",404);

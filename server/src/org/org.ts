@@ -1,3 +1,5 @@
+import { vocabulary, type Vocabulary } from "./vocabulary";
+import { activeService } from "../tools/util";
 import { candidates, initKnowledge, rankPassages, type Passage } from "./knowledge";
 import { dashboard } from "./center";
 import { seedExample } from "./example";
@@ -498,6 +500,22 @@ export class Org extends DurableObject<Env> {
     const needAdmin = () => { if (!admin) throw new HttpError("需要组织管理员权限", 403); };
     const body = <T>() => (data ?? {}) as T;
     const actor = caller.userId;
+    const words = ():Vocabulary => JSON.parse(this.kv("speech.vocabulary") ?? '{"rev":0,"terms":[],"fixes":[]}');
+    if (path === "/vocabulary") {
+      needAdmin();
+      const current=words();
+      if(m==="GET")return spaceJSON(current);
+      if(m!=="PUT")return fail("无效请求",405);
+      const input=body<Vocabulary>();
+      if(input.rev!==current.rev)return fail("组织配置已更新，请刷新后重试",409);
+      const next=vocabulary(input,current.rev+1);
+      if(!next)return fail("请检查热词和替换规则，避免重复或连续替换",400);
+      this.ctx.storage.transactionSync(()=>{
+        this.setKV("speech.vocabulary",JSON.stringify(next));
+        this.audit(actor,"speech.vocabulary",null,JSON.stringify({rev:next.rev,terms:next.terms.length,fixes:next.fixes.length}));
+      });
+      return spaceJSON(next);
+    }
 
     if (path==="/reindex" && this.env.ORG_SINGLE==="on" && m==="POST") {
       needAdmin();
@@ -544,14 +562,25 @@ export class Org extends DurableObject<Env> {
         const args = m === "GET" && (seg.length === 2 || seg[2]==="index") && url.searchParams.has("page")
           ? {page:true, since:url.searchParams.get("since"), start:url.searchParams.get("start")}
           : body<Form>();
+        if (seg[2] === "dictation" && args.configRev !== Number(this.kv("configRev") ?? 0))
+          return fail("组织配置已更新，请刷新后重试",409);
         const run = (file?: ObjectFile) => this.spaces.run(actor, m, seg, args,
           req.headers.get("x-space-ai") === "1", req.headers.get("x-space-copy") === "1", admin, file);
         const afterIO = (file?: ObjectFile) => {
           if (!this.member(actor)) throw new SpaceError("空间不存在或无权访问", 404);
           return run(file);
         };
-        const readOnly=m==="GET" || (seg.length===4 && ["page","summary","activity"].includes(seg[2]) && seg[1]!=="directory");
+        const readOnly=m==="GET" || (seg.length===4 && ["page","summary","activity","dictation"].includes(seg[2]) && seg[1]!=="directory");
         const result = readOnly ? run() : this.ctx.storage.transactionSync(() => run());
+        if (seg[2]==="dictation" && req.headers.get("x-space-ai")==="1" && m==="POST") {
+          const current=words();
+          if(args.wordRev!==undefined && current.rev!==args.wordRev)return fail("组织配置已更新，请刷新后重试",409);
+          return spaceJSON(current);
+        }
+        if (m === "GET" && seg.length===4 && seg[2] === "detail" && result && typeof result==="object") {
+          const speech = activeService(this.asUserConfig(this.config()), "speech");
+          return spaceJSON({...result, canDictate:speech?.kind==="openaiTranscription" || speech?.kind==="deepgram"});
+        }
         if (result instanceof FileUpload)
           return spaceJSON(await this.spaceFiles.upload(result, file =>
             this.ctx.storage.transactionSync(() => afterIO(file))));

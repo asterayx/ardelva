@@ -1,3 +1,4 @@
+import {TablePage} from "./TableGrid";
 import {TableGrid} from "./TableGrid";
 // 表格页：/tables 列出全部表格（新建、导入、回收站）；/tables/<id> 是一张表的网格。
 // 网格里点格子直接改（文字、数字、日期就地输入；单选、多选、关联弹出选择框；勾选点一下）；公式列只读。
@@ -348,8 +349,8 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
             : <span className="dt-name" onDoubleClick={() => setEditingName(true)} title={t("双击改名")}>{meta.name}</span>}
         </span>
       } />
-      <div className="dt-body">
-      <div className="dt-screen">
+      <TablePage agent={agentOpen && <TableAgentPanel table={meta} view={view} selected={[...selected]} onClearSelected={() => setSelected(new Set())}
+        onClose={() => setAgentOpen(false)} request={agentReq} />}>
         <div className="dt-views">
           {meta.views.map((v) => (
             <button key={v.id} className={`dt-view ${v.id === view.id ? "on" : ""}`} onClick={() => { setViewId(v.id); setPages(1); }}
@@ -412,10 +413,7 @@ function TableScreen({ id, menu }: { id: string; menu: ReactNode }) {
           <span>{search || filterCount ? t("{n} 行符合条件（共 {all} 行）", { n: total, all: meta.rows }) : t("共 {n} 行", { n: total })}</span>
           {rows.length < total && <button className="btn sm ghost" onClick={() => setPages(pages + 1)}>{t("再显示 {n} 行", { n: Math.min(PAGE, total - rows.length) })}</button>}
         </div>
-      </div>
-      {agentOpen && <TableAgentPanel table={meta} view={view} selected={[...selected]} onClearSelected={() => setSelected(new Set())}
-        onClose={() => setAgentOpen(false)} request={agentReq} />}
-      </div>
+      </TablePage>
       {chartOpen && <ChartDialog table={meta} view={view} onClose={() => setChartOpen(false)} />}
       {history && <HistoryDialog table={meta} rowId={history.row} onClose={() => setHistory(null)} />}
       {addRows && <AddRowsDialog table={meta} onClose={() => setAddRows(false)}

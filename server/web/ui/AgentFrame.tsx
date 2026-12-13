@@ -1,0 +1,35 @@
+import { useState, type ReactNode } from "react";
+import { Sparkles, Maximize2, Minimize2, X } from "lucide-react";
+import { t } from "../lib/i18n";
+
+export function AgentFrame({
+  title,
+  children,
+  onClose,
+}: {
+  title: ReactNode;
+  children: ReactNode;
+  onClose: () => void;
+}) {
+  const [full, setFull] = useState(false);
+  return (
+    <aside className={`agent-panel ${full ? "full" : ""}`}>
+      <div className="agent-head">
+        <Sparkles size={15} strokeWidth={1.75} />
+        {title}
+        <button
+          className="icon-btn sm mobile-only"
+          onClick={() => setFull((v) => !v)}
+          title={full ? t("收成半屏") : t("展开")}
+          aria-label={full ? t("收成半屏") : t("展开")}
+        >
+          {full ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+        </button>
+        <button className="icon-btn sm" onClick={onClose} title={t("关闭（⌘L）")} aria-label={t("关闭助理")}>
+          <X size={15} />
+        </button>
+      </div>
+      {children}
+    </aside>
+  );
+}

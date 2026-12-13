@@ -119,6 +119,7 @@ export interface Sheet {
   changes: EditLog[];
 }
 export interface Entry extends Item {
+  canDictate?: boolean;
   tableVersion?: string;
   text: string;
   comments: Comment[];

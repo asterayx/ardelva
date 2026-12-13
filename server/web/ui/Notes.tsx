@@ -1,3 +1,4 @@
+import {NotePage,NoteControls,SaveBadge,useNoteLayout} from "./notes/NotePage";
 import { ShareDialog } from "./LinkSharing";
 import { accountKey } from "../lib/account";
 // 笔记页：实时预览编辑器 + 反向链接、大纲、助理侧栏。文件树在侧栏「知识库」下面（ui/notes/Tree.tsx）。
@@ -12,7 +13,7 @@ import {
   ChevronDown, ChevronLeft, ChevronRight, FilePlus, FileText, FileUp, FolderPlus, History, FolderTree,
   Link2, Pencil, BookOpen, Search, Trash2, Download, Hash, X,
   ListTree, Command as CommandIcon, SquarePen, Copy, CalendarDays, Tags, LayoutTemplate, Settings2, Sparkles, ListTodo, CalendarClock, NotebookPen, CornerDownRight, Plus, FolderInput, RotateCcw, FileDown, Loader2,
-  CloudCheck, RefreshCw, Smile,
+  RefreshCw, Smile,
 } from "lucide-react";
 import { pinMenuItem, usePins } from "../lib/pins";
 import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, openAttachment, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
@@ -23,7 +24,7 @@ import { PdfExportsAPI, floatTip, usePdfExports, type PdfExport } from "../lib/p
 import { Modal, TopBar, errorText, formatSize, formatTime, toast, useConfirm } from "./common";
 import { NoteSurface } from "./notes/NoteSurface";
 import { type EditorHandle, type SaveState } from "./notes/NoteEditor";
-import { bodyRange, readingSelect } from "./notes/readingSelect";
+import { bodyRange } from "./notes/readingSelect";
 import { undo } from "@codemirror/commands";
 import { anchorLabel, captureAnchor, placeText, resolveAnchor, unwrapAnswer, type NoteAnchor } from "../lib/noteAnchor";
 import { MeetingBar, RecordingPill } from "./notes/Meeting";
@@ -56,7 +57,7 @@ import {
   templatesIn, todayPath, useNoteSettings,
 } from "./notes/Templates";
 
-const OUTLINE_KEY = "ardelva.notes.outline";
+
 const AGENT_KEY = "ardelva.notes.agent";
 
 export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
@@ -115,33 +116,10 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const confirm = useConfirm();
   const [jump, setJump] = useState<{ id: string; sub: string; n: number } | null>(null);
   const [outline, setOutline] = useState<{ items: OutlineItem[]; active: number }>({ items: [], active: -1 });
-  const [showOutline, setShowOutline] = useState(() => localStorage.getItem(OUTLINE_KEY) !== "0");
+
   // 阅读模式：同一个编辑器，只是不能改（点到哪里都不露出原文）。两种模式都可以连续双击扩大选区：词 → 段 → 全文
+  const {showOutline,outlinePop,setOutlinePop,toggleOutline}=useNoteLayout(editor);
   const [reading, setReading] = useState(false);
-  useEffect(() => {
-    const off = readingSelect(() => editor.current?.view ?? null);
-    // 只读时编辑器拿不到焦点：⌘A 选正文，⌘C 自己复制选中的部分
-    const onKey = (e: KeyboardEvent) => {
-      const view = editor.current?.view;
-      const key = e.key.toLowerCase();
-      if (!view || !view.state.readOnly || !(e.metaKey || e.ctrlKey) || (key !== "c" && key !== "a")) return;
-      const active = document.activeElement as HTMLElement | null;
-      if ((active && /^(INPUT|TEXTAREA)$/.test(active.tagName)) || (active?.isContentEditable && !view.dom.contains(active))) return;
-      if (key === "a") {
-        e.preventDefault();
-        const r = bodyRange(view);
-        view.dispatch({ selection: { anchor: r.from, head: r.to } });
-        return;
-      }
-      const r = view.state.selection.main;
-      if (r.empty) return;
-      e.preventDefault();
-      void navigator.clipboard.writeText(view.state.sliceDoc(r.from, r.to));
-    };
-    document.addEventListener("keydown", onKey);
-    return () => { off(); document.removeEventListener("keydown", onKey); };
-  }, []);
-  const [outlinePop, setOutlinePop] = useState(false);
   const [palette, setPalette] = useState<null | "switch" | "command">(null);
   // 首页：文件 / 标签（和 iOS 一样记住上次选的）
   const [compact, setCompact] = useState(() => matchMedia("(max-width: 820px)").matches);
@@ -156,12 +134,6 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const searchBox = useRef<HTMLInputElement>(null);
 
   useEffect(() => { if (id) touchRecent(id); }, [id]);
-  const toggleOutline = () => {
-    // 宽屏切换右侧栏，窄屏弹出
-    if (window.matchMedia("(max-width: 1180px)").matches) { setOutlinePop((v) => !v); return; }
-    setShowOutline((v) => { localStorage.setItem(OUTLINE_KEY, v ? "0" : "1"); return !v; });
-  };
-
   // 右侧的助理侧栏（记住开关）；选中的文字跟着编辑器的选区走
   const [agentOpen, setAgentOpen] = useState(() => localStorage.getItem(AGENT_KEY) === "1");
   const pagesIdx = usePagesSync();
@@ -545,8 +517,12 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
 
   return (
     <>
-      <div className={`notes ${note ? "has-note" : ""} ${note?.kind === "md" && showOutline ? "with-outline" : ""} ${canAgent && agentOpen ? "with-agent" : ""}`}>
-        <div className="notes-main">
+      <NotePage active={!!note} outline={note?.kind==="md"&&showOutline} agent={note && canAgent && agentOpen && (
+          <AgentPanel subject={{ kind: note.kind === "file" ? "file" : "note", id: note.id, path: note.path, title: baseName(note.path) }} selection={note.kind === "md" ? selection : ""}
+            onClose={toggleAgent} onInsert={note.kind === "md" ? (t) => applyText(t) : undefined} pageType={note.kind === "md" ? pageType : null} files={noteFiles}
+            anchor={note.kind === "md" ? anchor : null} anchorLabel={anchor ? anchorLabel(anchor) : ""} onClearAnchor={() => setAnchor(null)}
+            onAnswer={note.kind === "md" ? (t) => applyText(t, true) : undefined} ask={ask} />
+        )} header={
           <TopBar menu={<>{/* 打开了笔记（二级页面）：手机上和 iOS 一样只有返回 */}{!note && menu}{note && <button className="icon-btn mobile-only" onClick={() => navigate("/notes")} aria-label={t("全部笔记")}><ChevronLeft size={19} /></button>}</>} title={note ? <span className="notes-crumb" title={note.path}>{parents.length ? parents.map((p) => {
             const n = notes.find((x) => x.path === p);
             return <span key={p}><button className="crumb-link" onClick={() => n && open(n)}>{baseName(p)}</button> › </span>;
@@ -554,10 +530,9 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
             const dir = all.slice(0, i + 1).join("/");
             return <span key={dir}><button className="crumb-link" title={t("在文件树里打开「{name}」", { name: dir })} onClick={() => openFolder(dir)}>{seg}</button> / </span>;
           })}{note.kind === "md" && <button className="crumb-icon" title={t("图标…")} aria-label={t("图标…")} onClick={() => treeActions.setIcon(note)}><NoteIcon icon={note.icon} size={15} /></button>}{baseName(note.path)}</span> : <span className="hide-mobile">{t("知识库")}</span>} capsule={note ? undefined : t("知识库")} bordered>
-            {note && <SaveBadge state={saveState} />}
+            {note && <SaveBadge state={saveState} local={auth.localLibrary} />}
             {note && pdfJob && <PdfBadge job={pdfJob} />}
-            {note?.kind === "md" && <button className={`icon-btn ${reading ? "on" : ""}`} title={reading ? t("编辑") : t("阅读")} aria-label={reading ? t("编辑") : t("阅读")} aria-pressed={reading} onClick={() => setReading((r) => !r)}>{reading ? <Pencil size={16} /> : <BookOpen size={16} />}</button>}
-            {note?.kind === "md" && <button className="icon-btn" title={t("大纲")} aria-label={t("大纲")} onClick={toggleOutline}><ListTree size={16} /></button>}
+            {note?.kind==="md" && <NoteControls reading={reading} toggleMode={()=>setReading(r=>!r)} toggleOutline={toggleOutline}/>}
             {note?.kind === "file" && <button className={`icon-btn ai-btn ${agentOpen ? "on" : ""}`} title={t("问助理（⌘L）")} aria-label={t("问助理")} aria-pressed={agentOpen} onClick={toggleAgent}><Sparkles size={16} /></button>}
             {!note && <button className="icon-btn" title={t("新建页面")} aria-label={t("新建页面")} onClick={() => setNewPage({ name: "", dir: "" })}><SquarePen size={16} /></button>}
             {!note && <RowMenu label={t("更多")} items={[
@@ -577,6 +552,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
               onReset={defaultTemplateOf(note) ? () => void resetTemplate(note) : undefined}
               onDelete={() => treeActions.remove(note)} />}
           </TopBar>
+      }>
           <RecordingPill />
           {error && <div className="notes-error">{error}<button className="icon-btn sm" onClick={() => setError(null)}><X size={14} /></button></div>}
           {saveState.s === "error" && saveState.msg && <div className="notes-error" role="alert">{saveState.msg}
@@ -615,14 +591,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           ) : id && loaded ? (
             <div className="welcome"><div><h2>{t("笔记不存在")}</h2><p>{t("它可能已经在其他设备上删除或改名了。")}</p></div></div>
           ) : home}
-        </div>
-        {note && canAgent && agentOpen && (
-          <AgentPanel subject={{ kind: note.kind === "file" ? "file" : "note", id: note.id, path: note.path, title: baseName(note.path) }} selection={note.kind === "md" ? selection : ""}
-            onClose={toggleAgent} onInsert={note.kind === "md" ? (t) => applyText(t) : undefined} pageType={note.kind === "md" ? pageType : null} files={noteFiles}
-            anchor={note.kind === "md" ? anchor : null} anchorLabel={anchor ? anchorLabel(anchor) : ""} onClearAnchor={() => setAnchor(null)}
-            onAnswer={note.kind === "md" ? (t) => applyText(t, true) : undefined} ask={ask} />
-        )}
-      </div>
+      </NotePage>
       {newPage && <NewPageDialog init={newPage} notes={notes} settings={nset} types={pagesIdx.types} onClose={() => setNewPage(null)}
         onDaily={() => { setNewPage(null); void openDaily(); }}
         onCreate={(r) => act(async () => { await createNote(r.dir, r.name, r.template ? undefined : `# ${r.name}\n\n`, r.template, r.parent); setNewPage(null); })} />}
@@ -691,13 +660,6 @@ function pdfItems(job: PdfExport | undefined, onExport: (force?: boolean) => voi
 }
 
 const downloadFile = (note: NoteMeta) => void cachedRaw(note).then((u) => { const a = document.createElement("a"); a.href = u; a.download = note.path.split("/").pop()!; a.click(); });
-
-function SaveBadge({ state }: { state: { s: SaveState; msg?: string } }) {
-  const text = { saved: auth.localLibrary?"已存至本机":t("已同步"), dirty: t("编辑中"), saving: t("正在保存…"), error: t("未保存") }[state.s];
-  return <span className={`save-badge ${state.s}`} role="status" title={state.msg || text}>
-    {state.s === "saved" && <CloudCheck size={15} aria-hidden="true" />}<span>{text}</span>
-  </span>;
-}
 
 function pickFile(cb: (f: File) => void) {
   const input = document.createElement("input");

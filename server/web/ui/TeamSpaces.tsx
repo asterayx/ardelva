@@ -1,4 +1,4 @@
-import {Cloud} from "lucide-react";
+import {TablePage} from "./TableGrid";
 import {readFolder,type Page} from "../lib/networkFolder";
 import {DocumentAccess} from "./DocumentAccess";
 import { Link, useLocation, useSearch } from "wouter";
@@ -9,7 +9,7 @@ import { TeamDirectory, SpaceStructure, pathName } from "./TeamDirectory";
 import { TeamActivity } from "./TeamActivity";
 import { useState, useEffect, useRef, type ReactNode } from "react";
 import {
-  Users,
+  Ellipsis, MessageSquare, Users,
   ChevronRight,
   ChevronLeft,
   Plus,
@@ -44,7 +44,7 @@ import {
 } from "../../src/org/spaceTypes";
 import { CopyTables, crmFields } from "./TeamColumns";
 import { TeamSheet } from "./TeamSheet";
-import {NetworkNote,pendingDraft} from "./NetworkNote";
+import {NetworkNote,NetworkTitle} from "./NetworkNote";
 
 const names = () => ({
   note: t("笔记"),
@@ -190,7 +190,7 @@ export function TeamSpaces({ menu, native = false }: { menu: ReactNode; native?:
   }, []);
   const current = chosen ? data?.orgs.find((o) => o.id === chosen) : data?.orgs[0];
   const org = paused ? undefined : current?.id;
-  return (
+  const directory:Directory = children => (
     <>
       <TopBar menu={menu} title="" capsule={t("团队空间")} />
       <div className="page">
@@ -235,14 +235,16 @@ export function TeamSpaces({ menu, native = false }: { menu: ReactNode; native?:
               {!paused && <Link className="btn" href={native?"/enterprise":"/settings#org"}>{t("组织与邀请")}</Link>}
             </section>
           )}
-          {org && <Library enterprise={!!data?.single} key={org} org={org} base={"/o/" + encodeURIComponent(org) + "/spaces"} native={native} />}
+          {children}
         </div>
       </div>
     </>
   );
+  return org ? <Library directory={directory} enterprise={!!data?.single} key={org} org={org} base={"/o/" + encodeURIComponent(org) + "/spaces"} native={native} /> : directory(null);
 }
 
-function Library({ org, base, native,enterprise }: {enterprise:boolean; org: string; base: string; native: boolean }) {
+type Directory=(children:ReactNode)=>ReactNode;
+function Library({ org, base, native,enterprise,directory }: {directory:Directory;enterprise:boolean; org: string; base: string; native: boolean }) {
   const { data, status, refresh } = useData<SpaceHome>((signal) => api("GET", base, undefined, { signal }));
   const route = useSpaceRoute(native);
   const shared=useData<{space:string;item:Item}[]>(signal=>enterprise?api("GET",base+"/shared",undefined,{signal}):Promise.resolve([]),data?.spaces.length);
@@ -284,14 +286,14 @@ function Library({ org, base, native,enterprise }: {enterprise:boolean; org: str
     const path=base+"/"+space;
     const exit=()=>{open("");refresh();shared.refresh()};
     return <>
-      <button className="btn sm" onClick={exit}>{t("与我共享")}</button>
+
       <Detail key={direct} base={path} s={scoped} entry={direct} native={native} counter={0} onFiles={()=>{}}
         go={()=>{}} exit={exit} send={async(op,b)=>{await api("POST",path+"/"+op,b)}}/>
     </>;
   }
   if (space)
     return (
-      <Room
+      <Room directory={directory}
         rooms={enterprise?data?.spaces:undefined} navigate={open}
         initial={native ? initial : route.item}
         key={space}
@@ -305,7 +307,7 @@ function Library({ org, base, native,enterprise }: {enterprise:boolean; org: str
         }}
       />
     );
-  return (
+  return directory(
     <>
       {status}
       {failure}
@@ -449,12 +451,13 @@ function Library({ org, base, native,enterprise }: {enterprise:boolean; org: str
 
 export type Send = (op: string, data?: object) => Promise<void>;
 function Room({
-  rooms, navigate,
+  rooms, navigate,directory,
   initial,
   base,
   back,
   native,
 }: {
+  directory:Directory;
   rooms?: SpaceHome["spaces"];
   navigate:(id:string,item?:string)=>void;
   initial: string;
@@ -569,7 +572,11 @@ function Room({
         (!folder || !folders.includes(folder) || dir(i) === folder) &&
         (!found || found.some((f) => f.id === i.id)),
   );
-  return (
+  if (s && entry) return <>
+    {node}{failure}{status}
+    <Detail onTag={filterTag} onFiles={refresh} key={entry} {...{base,s,entry,native,counter,send,exit,go}}/>
+  </>;
+  return directory(
     <>
       {node}
       <div className="team-line">
@@ -592,10 +599,7 @@ function Room({
       </div>
       {status}
       {failure}
-      {s &&
-        (entry ? (
-          <Detail onTag={filterTag} onFiles={refresh} key={entry} {...{ base, s, entry, native, counter, send, exit, go }} />
-        ) : (
+      {s && (
           <>
             <div className="team-line">
               <h2>{s.name}</h2>
@@ -782,7 +786,7 @@ function Room({
               />
             )}
           </>
-        ))}
+        )}
     </>
   );
 }
@@ -1174,9 +1178,11 @@ function Detail({
   } = useData<Entry>((signal) => api("GET", base + "/detail/" + entry, undefined, { signal }));
   const [task, createTask] = useState(false);
   const [title, rename] = useState<string>();
-  const [edit,setEdit]=useState(false);
+  const [edit,setEdit]=useState(true);
+  const [properties,inspect]=useState(false);
+  const [panel,showPanel]=useState<"details"|"discussion">();
   const [initial,restore]=useState<string>();
-  const ready=useRef(false);
+
   const { run, busy, failure } = useAction();
   const { ask, node } = useConfirm();
   useEffect(() => {
@@ -1196,13 +1202,9 @@ function Detail({
   const rank = effective==="reviewer"?1.5:roles.indexOf(effective),
     editor = rank >= 2,
     admin = rank >= 3;
-  useEffect(()=>{
-    if(!editor){setEdit(false);restore(undefined);return;}
-    if(!item||ready.current)return;
-    ready.current=true;
-    if(pendingDraft(s,base,item))setEdit(true);
-  },[editor,item]);
-  if (!item) return status;
+  useEffect(()=>{ if(item&&!editor)restore(undefined) },[editor,item]);
+  const parent=s.name||t("与我共享");
+  if(!item)return <><TopBar menu={<button className="icon-btn" aria-label={parent} onClick={exit}><ChevronLeft size={16}/></button>} title={parent}/>{status}</>;
   const folderRole=s.role;
   s={...s,role:effective==="reviewer"?"commenter":effective};
   const submit: Send = async (op, b = {}) => {
@@ -1222,7 +1224,7 @@ function Detail({
     onFiles();
     return name;
   };
-  const fileActions=editor && roles.indexOf(folderRole)>=2 && !edit && !item.home && (
+  const fileActions=editor && roles.indexOf(folderRole)>=2 && !item.home && (
         <div className="team-line">
           {title === undefined ? (
             <button className="btn sm" onClick={() => rename(item.title)}>
@@ -1255,27 +1257,30 @@ function Detail({
             </>
           )}
           {item.kind === "meeting" && (
-            <button className="btn" onClick={() => createTask(true)}>
+            <button className="btn" onClick={() => {showPanel(undefined);createTask(true)}}>
               {t("从纪要创建任务")}
             </button>
           )}
         </div>
       );
-  return (
-    <>
-      {status}
-      {node}
-      <div className="team-line document-heading">
-        <h2><Cloud size={15} aria-label={t("网络文件夹")}/> {item.title}</h2>
-        {!edit && item.kind !== "table" && <TeamActivity {...{ base, item, s }} />}
-        <small>
-          {names()[item.kind]} · {person(s.people, item.author)} · v{item.rev}
-        </small>
-      </div>
-      {!edit&&item.documentRole&&<details className="team-card document-properties">
-        <summary>{t("属性")} · {effective==="reviewer"?t("审阅"):permissions()[effective]} {(item.tags??[]).map(x=>" #"+x)}</summary>
+  const markdown=item.kind!=="file" && item.kind!=="table";
+  const actions=(flush?:()=>Promise<boolean>)=><>
+    {item.kind!=="table"&&<TeamActivity compact beforeOpen={flush} {...{base,item,s}}/>}
+    <button className="icon-btn network-discussion" title={t("讨论")} aria-label={t("讨论")} onClick={()=>showPanel("discussion")}><MessageSquare size={16}/></button>
+    <button className="icon-btn" title={t("更多")} aria-label={t("更多")} onClick={async()=>{if(!flush||await flush())showPanel("details")}}><Ellipsis size={17}/></button>
+  </>;
+  const footer=item.kind === "task" && <Task key={item.rev} {...{ item, s, editor, submit }} />;
+  const heading=<NetworkTitle parent={parent} title={item.title} exit={exit}/>;
+  return <>
+    {status}{node}
+    {panel==="details"&&<Modal title={t("文档属性")} onClose={()=>showPanel(undefined)} actions={<button className="btn ghost" onClick={()=>showPanel(undefined)}>{t("关闭")}</button>}>
+      <section className="team-card document-properties">
+        <strong>{item.title}</strong>
+        <button className="btn sm narrow-discussion" onClick={()=>showPanel("discussion")}>{t("讨论")}</button>
+        <small>{names()[item.kind]} · {person(s.people,item.author)} · v{item.rev} · {effective==="reviewer"?t("审阅"):permissions()[effective]}</small>
+        {!!item.tags?.length&&<div>{item.tags.map(tag=>"#"+tag).join("  ")}</div>}
         <div className="team-line">
-          {(admin||s.manager)&&!item.home&&<button className="btn sm" onClick={()=>manage(true)}>{t("文档访问权限")}</button>}
+          {(admin||s.manager)&&!item.home&&<button className="btn sm" onClick={()=>{showPanel(undefined);manage(true)}}>{t("文档访问权限")}</button>}
           {item.kind!=="file"&&<button className="btn sm" disabled={busy} onClick={()=>run(async()=>{
             const r=await api<{name:string;content:string}>("GET",base+"/descriptor/"+entry);
             const name=r.name.split("/").at(-1)!;
@@ -1287,34 +1292,10 @@ function Detail({
           <input className="input" aria-label={t("标签")} value={draftTags??item.tags?.join(", ")??""} onChange={e=>changeTags(e.target.value)}/>
           <button className="btn sm" disabled={draftTags===undefined||busy} onClick={()=>run(async()=>{await submit("tags",{rev:item.rev,tags:draftTags?.split(/[,，]/).map(x=>x.trim()).filter(Boolean)});changeTags(undefined)})}>{t("保存标签")}</button>
         </div>}
+        {markdown&&editor&&edit&&<button className="btn sm" onClick={()=>{inspect(!properties);showPanel(undefined)}}>{t("属性")}</button>}
         {fileActions}
         {item.home&&(admin||s.manager)&&<Access s={s} admin={admin} send={async(op,b)=>{await send(op,b);refresh()}} back={exit}/>}
-      </details>}
-      {access&&<DocumentAccess s={s} path={base+"/documentAccess/"+entry} close={()=>manage(false)} done={()=>{refresh();onFiles()}}/>}
-      {!item.documentRole&&fileActions}
-      {task && editor && (
-        <NewItem
-          base={base}
-          s={s}
-          meeting={item}
-          close={() => createTask(false)}
-          saved={(id) => {
-            go(id);
-          }}
-        />
-      )}
-      {item.kind === "file" ? (
-        <button className="btn" onClick={download}>
-          {t("下载")}
-        </button>
-      ) : item.kind === "table" ? (
-        <TeamSheet {...{ base, s, item, editor, admin, submit, counter, native }} />
-      ) : (
-        <>
-          <NetworkNote key={edit&&editor?"edit":"read"} {...{s,base,item,go,refresh,initial,onTag}} upload={roles.indexOf(folderRole)>=2?upload:undefined}
-            saved={(rev,text)=>update(previous=>previous && previous.rev<rev?{...previous,rev,text}:previous)}
-            editing={edit&&editor} setEditing={editor?value=>{restore(undefined);setEdit(value)}:undefined}/>
-          {!edit&&<>
+        {markdown&&<>
           <div className="team-line">
             <button className="btn" disabled={busy||!item.text} onClick={()=>run(async()=>{
               const name=documentName(item.title,item.kind).split("/").at(-1)||"document.md";
@@ -1334,7 +1315,6 @@ function Detail({
             )}
 
           </div>
-          {item.kind === "task" && <Task key={item.rev} {...{ item, s, editor, submit }} />}
           {item.history.length > 1 && (
             <details className="team-card document-versions">
               <summary>{t("历史版本")}</summary>
@@ -1347,7 +1327,7 @@ function Detail({
                       onClick={() =>
                         run(async () => {
                           const r = await api<{ text: string }>("GET", base + "/version/" + entry + "/" + v.rev);
-                          restore(r.text);setEdit(true);
+                          showPanel(undefined);restore(r.text);setEdit(true);
                         })
                       }
                     >
@@ -1358,12 +1338,8 @@ function Detail({
               ))}
             </details>
           )}
-          </>}
-        </>
-      )}
-      {failure}
-      {!edit && <Discussion {...{ s, item, submit }} canPost={rank >= 1} editor={editor} />}
-      {editor && roles.indexOf(folderRole)>=2 && !item.home && (admin || s.actor === item.author) && !edit && (
+        </>}
+      {editor && roles.indexOf(folderRole)>=2 && !item.home && (admin || s.actor === item.author) && (
         <button
           className="btn danger"
           onClick={() =>
@@ -1378,8 +1354,36 @@ function Detail({
           {t("移入回收站")}
         </button>
       )}
-    </>
-  );
+        {failure}
+      </section>
+    </Modal>}
+    {panel==="discussion"&&<Discussion {...{s,item,submit}} canPost={rank>=1} editor={editor} close={()=>showPanel(undefined)}/>}
+      {access&&<DocumentAccess s={s} path={base+"/documentAccess/"+entry} close={()=>manage(false)} done={()=>{refresh();onFiles()}}/>}
+      {task && editor && (
+        <NewItem
+          base={base}
+          s={s}
+          meeting={item}
+          close={() => createTask(false)}
+          saved={(id) => {
+            go(id);
+          }}
+        />
+      )}
+    {!panel&&failure}
+    {markdown?(
+          <NetworkNote key={initial!==undefined?"restoring":editor?"editable":"readonly"} exit={exit} actions={actions} footer={footer} native={native} properties={properties} closeProperties={()=>inspect(false)} {...{s,base,item,go,refresh,initial,onTag}} upload={roles.indexOf(folderRole)>=2?upload:undefined}
+            saved={(rev,text)=>update(previous=>previous && previous.rev<rev?{...previous,rev,text}:previous)}
+            editing={edit&&editor} setEditing={editor?value=>{restore(undefined);setEdit(value)}:undefined}/>
+    ):<>
+      <TopBar bordered menu={null} title={heading}>{actions()}</TopBar>
+      {item.kind==="table"?<TablePage>
+        <TeamSheet {...{base,s,item,editor,admin,submit,counter,native}}/>
+      </TablePage>:<div className="notes-page file-preview">
+        <button className="btn" onClick={download}>{t("下载")}</button>
+      </div>}
+    </>}
+  </>;
 }
 
 function Task({ item, s, editor, submit }: { item: Entry; s: SpaceData; editor: boolean; submit: Send }) {
@@ -1418,12 +1422,13 @@ function Task({ item, s, editor, submit }: { item: Entry; s: SpaceData; editor: 
 }
 
 function Discussion({
-  item,
+  close,item,
   s,
   submit,
   canPost,
   editor,
 }: {
+  close:()=>void;
   item: Entry;
   s: SpaceData;
   submit: Send;
@@ -1443,11 +1448,10 @@ function Discussion({
       notify("");
     });
   const quoted = (id: string) => item.comments.find((c) => c.id === id)?.text.slice(0, 120);
+  const dismiss=()=>{if(!busy&&(!text||window.confirm(t("放弃未保存的修改？"))))close()};
   return (
+    <Modal title={t("讨论")+" · "+item.comments.length} onClose={dismiss} actions={<button className="btn ghost" disabled={busy} onClick={dismiss}>{t("关闭")}</button>}>
     <section className="team-card document-thread">
-      <h3>
-        {t("讨论")} · {item.comments.length}
-      </h3>
       {item.comments.map((c) => (
         <div className="team-message" key={c.id}>
           <div className="team-line">
@@ -1500,6 +1504,7 @@ function Discussion({
             className="textarea"
             rows={3}
             value={text}
+            disabled={busy}
             placeholder={t("写下评论或问题")}
             onChange={(e) => change(e.target.value)}
           />
@@ -1551,5 +1556,6 @@ function Discussion({
         </>
       )}
     </section>
+    </Modal>
   );
 }

@@ -1,3 +1,4 @@
+import type { Vocabulary } from "../../src/org/vocabulary";
 // 组织：设置页里的「组织」一节（我的组织、邀请、新建、用链接加入）、组织管理页（/org/<ID>）、邀请链接页（/join/<code>）。
 // 权限由服务端检查；这里只按角色决定显示哪些页签。设计见 docs/architecture/organizations.md
 import { Center, EnterpriseSetup } from "./Enterprise";
@@ -167,7 +168,7 @@ export function JoinPage({ code, menu }: { code: string; menu: ReactNode }) {
 
 // MARK: 组织管理页
 
-type Tab = "overview" | "members" | "groups" | "invites" | "config" | "policies" | "usage" | "shares" | "audit";
+type Tab = "vocabulary" | "overview" | "members" | "groups" | "invites" | "config" | "policies" | "usage" | "shares" | "audit";
 
 export function OrgPage({ id, menu }: { id: string; menu: ReactNode }) {
   const [setup, openSetup]=useState(false);
@@ -182,7 +183,7 @@ export function OrgPage({ id, menu }: { id: string; menu: ReactNode }) {
     ["members", t("成员")],
     ...(admin ? [["groups", t("组")]] as [Tab, string][] : []),
     ...(canInvite ? [["invites", t("邀请")]] as [Tab, string][] : []),
-    ...(admin ? [["config", t("模型和服务")], ["policies", t("设置")], ["usage", t("用量")], ...(info.sampleCount ? [] : [["shares", t("链接分享")]]), ["audit", t("审计日志")]] as [Tab, string][] : []),
+    ...(admin ? [["config", t("模型和服务")], ["vocabulary", t("语音词库")], ["policies", t("设置")], ["usage", t("用量")], ...(info.sampleCount ? [] : [["shares", t("链接分享")]]), ["audit", t("审计日志")]] as [Tab, string][] : []),
   ];
   const tab = selection?.id === id && selection.role === info?.role && tabs.some(([key]) => key === selection.tab)
     ? selection.tab : tabs[0][0];
@@ -219,6 +220,7 @@ export function OrgPage({ id, menu }: { id: string; menu: ReactNode }) {
           {tab === "members" && <MembersTab info={info} onChanged={reload} />}
           {tab === "groups" && <GroupsTab info={info} />}
           {tab === "invites" && <InvitesTab info={info} />}
+          {tab === "vocabulary" && admin && <VocabularyTab key={id} id={id}/>}
           {tab === "config" && <ConfigTab info={info} />}
           {tab === "policies" && <PoliciesTab info={info} onChanged={setInfo} />}
           {tab === "usage" && <UsageTab info={info} />}
@@ -637,4 +639,39 @@ function AuditTab({ info }: { info: OrgInfo }) {
       {error && <p className="error-text">{error}</p>}
     </div>
   );
+}
+
+function VocabularyTab({id}:{id:string}){
+  const path="/o/"+encodeURIComponent(id)+"/vocabulary";
+  const {data,setData,status}=useLoad(useCallback((signal:AbortSignal)=>api<Vocabulary>("GET",path,undefined,{signal}),[path]));
+  const {busy,error,act}=useAct();
+  if(!data)return status;
+  const save=()=>act(async()=>{
+    const next=await api<Vocabulary>("PUT",path,{...data,terms:data.terms.filter(t=>t.trim())});
+    setData(next);
+    toast(t("已保存"));
+  });
+  return <section className="team-card">
+    <p className="hint">{t("组织文档合并使用组织词库和当前成员的个人词库，组织优先。个人文档只用个人词库。")}</p>
+    <label className="field"><span>{t("热词")}</span>
+      <textarea className="textarea" rows={5} placeholder={t("每行一个，例如产品名或缩写")} disabled={busy}
+        value={data.terms.join("\n")} onChange={e=>setData({...data,terms:e.target.value.split("\n")})}/>
+    </label>
+    <strong>{t("替换词")}</strong>
+    <small>{t("识别后直接替换，正确写法也会用作热词。")}</small>
+    {data.fixes.map((fix,i)=><div className="team-line" key={i}>
+      {(["wrong","right"] as const).map(key=>{
+        const label=key==="wrong"?t("识别结果"):t("正确写法");
+        return <input key={key} className="input" disabled={busy} maxLength={80} aria-label={label+" "+(i+1)} placeholder={label}
+          value={fix[key]} onChange={e=>setData({...data,fixes:data.fixes.map((f,n)=>n===i?{...f,[key]:e.target.value}:f)})}/>;
+      })}
+      <button className="icon-btn" disabled={busy} aria-label={t("删除")+" "+(i+1)}
+        onClick={()=>setData({...data,fixes:data.fixes.filter((_,n)=>n!==i)})}><Trash2 size={15}/></button>
+    </div>)}
+    {error&&<p className="error-text" role="alert">{error}</p>}
+    <div className="team-line">
+      <button className="btn" disabled={busy||data.fixes.length>=100} onClick={()=>setData({...data,fixes:[...data.fixes,{wrong:"",right:""}]})}>{t("添加替换词")}</button>
+      <button className="btn primary" disabled={busy} onClick={save}>{t("保存")}</button>
+    </div>
+  </section>;
 }

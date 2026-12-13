@@ -92,7 +92,7 @@ try{
   "```table","预算","```","","```chart","预算","x: 项目","y: count","```"
  ].join("\n")});
  await page.goto(dev.base+"/spaces?org="+org.id+"&space="+spaces[0].id+"&item="+dashboard.id);
- const doc=page.locator(".library-note");
+ const doc=page.locator(".notes.has-note");
  await doc.locator(".dt-embed td").filter({hasText:"团队培训"}).first().waitFor();
  await doc.locator(".chart-block").filter({hasText:"团队培训"}).waitFor();
  await doc.locator(".todo-row").filter({hasText:"核对培训账单"}).waitFor();
@@ -102,6 +102,71 @@ try{
  assert.ok((await doc.innerText()).includes("团队任务"));
  assert.deepEqual(leaks,[]);
  console.log("scoped pages, tasks, table and chart passed");
+ // Compare actual layout, including ancestors above the editor, for the same Markdown.
+ const sample="# 青岚试点周报\n\n本周完成首批客户访谈，梳理了三个团队共同关注的问题。\n\n## 进展\n\n- 项目资料已归档\n- 确认了下一轮访谈时间\n\n## 下周计划\n\n整理反馈，完善交付清单。";
+ const localId=await page.evaluate(async content=>{
+   const {api}=await import("/web/lib/api.ts");
+   return (await api("PUT","/notes/file",{path:"青岚试点周报.md",baseRev:0,content})).note.id;
+ },sample);
+ const shared=await dev.api("POST",dest+"/create",{kind:"note",title:"青岚试点周报",text:sample});
+ const paths={local:"/notes/"+localId,network:"/spaces?org="+org.id+"&space="+spaces[0].id+"&item="+shared.id};
+ const button=name=>doc.getByRole("button",{name,exact:true});
+ for(const width of [1440,390,320]){
+   await page.setViewportSize({width,height:width>820?900:844});
+   const layouts=[];
+   for(const [source,path] of Object.entries(paths)){
+     await page.goto(dev.base+path);
+     await doc.locator(".cm-content[contenteditable=true]").filter({hasText:"访谈"}).waitFor();
+     assert.equal(await page.locator(".team-scope").count(),0);
+     const sizes=[];
+     for(const mode of ["edit","read"]){
+       if(mode==="read"){
+         await button("阅读").click();
+         await doc.locator(".cm-content[contenteditable=false]").waitFor();
+       }
+       await page.evaluate(()=>document.fonts.ready);
+       sizes.push(await doc.evaluate(el=>{
+         const rect=selector=>{
+           const n=el.querySelector(selector);
+           if(!n)return null;
+           const {x,y,width,height}=n.getBoundingClientRect();
+           const {fontSize,fontFamily,lineHeight}=getComputedStyle(n);
+           return {x,y,width,height,fontSize,fontFamily,lineHeight};
+         };
+         return [".topbar",".format-bar",".notes-scroll",".notes-page",".cm-content",".notes-outline"].map(rect);
+       }));
+       assert.ok(await doc.locator(".topbar").evaluate(el=>el.scrollWidth<=el.clientWidth+1&&el.querySelector("h1").clientWidth>=30));
+       if(process.env.DOC_SHOTS)await page.screenshot({path:process.env.DOC_SHOTS+"/"+source+"-"+width+"-"+mode+".png",animations:"disabled"});
+     }
+     layouts.push(sizes);
+   }
+   assert.deepEqual(layouts[0],layouts[1]);
+   if(width<=820){
+     await button("大纲").click();
+     await page.getByRole("dialog").getByText("下周计划",{exact:true}).waitFor();
+     await page.keyboard.press("Escape");
+   }
+   await button("问助理").click();
+   await doc.locator(".agent-panel").getByLabel("询问当前文档").waitFor();
+   if(width===1440){
+     // Only the current organisation is allowed to answer, even for rendered charts.
+     const endpoint="**"+dest+"/synthesize/"+shared.id;
+     let query;
+     await page.route(endpoint,async route=>{
+       query=route.request().postDataJSON();
+       await route.fulfill({json:{answer:"**团队答复**\n\n```chart\n预算\nx: 项目\ny: count\n```"}});
+     });
+     await button("总结这篇的要点").click();
+     await doc.locator(".agent-panel .md strong").filter({hasText:"团队答复"}).waitFor();
+     await doc.locator(".agent-panel .chart-block").filter({hasText:"团队培训"}).waitFor();
+     assert.equal(query.mode,"document");
+     assert.equal(query.draft,undefined);
+     assert.equal(await button("插入正文").count(),0);
+     await page.unroute(endpoint);
+   }
+   await button("关闭助理").click();
+   console.log("Matching document layout",width);
+ }
  await page.evaluate(()=>localStorage.removeItem("ardelva.token"));
  await page.goto("about:blank");
  await signIn("member");

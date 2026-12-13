@@ -261,12 +261,12 @@ function SheetEditor({
   const column = (id: string) => sheet.fields.find((f) => f.id === id)!;
   const who = (id: string) => s.people.find((p) => p.id === id)?.name ?? id;
   return (
-    <section className="team-card">
+    <section className="network-grid">
       {node}
       <div className="team-line">
         <strong>{t("共 {n} 行", { n: sheet.total })}</strong>
         <TeamActivity base={base} s={s} item={{ ...item, tableVersion: sheet.cursor.tableVersion }} />
-        <div className="team-tabs">
+        <div className="dt-views">
           {[
             ["grid", t("表格")],
             ["cards", t("卡片")],
@@ -276,6 +276,7 @@ function SheetEditor({
           ].map(([k, n]) => (
             <button
               key={k}
+              className={layout===k?"dt-view on":"dt-view"}
               aria-pressed={layout === k}
               onClick={() => {
                 mode(k);

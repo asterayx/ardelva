@@ -21,7 +21,7 @@ import { t } from "../lib/i18n";
 export const chartBlock: { render: ((source: string) => ReactNode) | null } = { render: null };
 
 /// openNote：点了回复里的 [[笔记]]（App 里交给 App 打开；不给就由网页自己打开）
-export const MarkdownHost = createContext<{ chart?:(source:string)=>ReactNode; copy?: (text: string) => void; fullscreen?: (html: string, title: string) => void; openNote?: (target: string) => void } | null>(null);
+export const MarkdownHost = createContext<{ image?:(alt:string)=>ReactNode; chart?:(source:string)=>ReactNode; copy?: (text: string) => void; fullscreen?: (html: string, title: string) => void; openNote?: (target: string) => void } | null>(null);
 
 /// Markdown 渲染：GFM（表格、任务列表、删除线、自动链接）+ 公式（KaTeX）+ 代码高亮（Shiki，按需加载）+ [[笔记]] 链接。
 /// 不渲染原始 HTML（react-markdown 默认行为），链接只允许 http(s)/mailto 等安全协议。
@@ -81,6 +81,8 @@ function NoteLink({ target, children }: { target: string; children?: ReactNode }
 /// 外站图片地址能把对话内容带出去（![](https://x/?q=…) 一显示就发出请求）
 function MdImage({ src, alt }: { src: string; alt: string }) {
   const [show, setShow] = useState(false);
+  const image=useContext(MarkdownHost)?.image;
+  if(image)return image(alt);
   let host = "";
   try {
     const u = new URL(src, location.href);

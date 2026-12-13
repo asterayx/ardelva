@@ -131,3 +131,7 @@ export function TableGrid<R extends { id: string }, C extends Column>({
     </table>
   );
 }
+
+export function TablePage({children,agent}:{children:ReactNode;agent?:ReactNode}){
+  return <div className="dt-body"><div className="dt-screen">{children}</div>{agent}</div>;
+}

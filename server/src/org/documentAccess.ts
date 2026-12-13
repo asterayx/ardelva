@@ -108,6 +108,7 @@ export const directOps = new Set([
   "cell",
   "save",
   "evidence",
+  "dictation",
   "descriptor",
 ]);
 
