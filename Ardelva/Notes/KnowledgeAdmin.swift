@@ -291,8 +291,7 @@ struct OrganizationFolders: View {
         VStack(alignment: .leading, spacing: 6) {
             if let org {
                 if org.role != "member" {
-                    Button { target = Destination(id: "/org/"+org.id, title: "组织管理中心") }
-                        label: { Label("组织管理中心", systemImage: "building.2") }
+                    Button { target = Destination(id: "/org/"+org.id, title: "组织管理中心") } label: { Label("组织管理中心", systemImage: "building.2") }
                 }
                 ForEach(rooms) { room in
                     let path = "/spaces?org="+org.id+"&space="+room.id
@@ -306,11 +305,9 @@ struct OrganizationFolders: View {
                     }
                     if opened.contains(room.id) {
                         VStack(alignment: .leading, spacing: 7) {
-                            Button { target = Destination(id: path, title: room.name) }
-                                label: { Label("README.md", systemImage: "doc.text") }
+                            Button { target = Destination(id: path, title: room.name) } label: { Label("README.md", systemImage: "doc.text") }
                             ForEach(contents[room.id] ?? []) { entry in
-                                Button { target = Destination(id: path+"&item="+entry.id, title: room.name) }
-                                    label: {
+                                Button { target = Destination(id: path+"&item="+entry.id, title: room.name) } label: {
                                         Label(entry.filename ?? entry.title,
                                               systemImage: entry.format == "table" ? "tablecells" : entry.format == "attachment" ? "paperclip" : "doc.text")
                                             .lineLimit(1)
