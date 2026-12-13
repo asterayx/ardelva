@@ -109,6 +109,16 @@ try{
   await post("staff",q,{...question,previous:answer.previous,text:"刚才的结论？"});
   assert.match(lastPrompt,/入职和研发/);
   assert.match(lastPrompt,/基于授权资料/);
+  let chain=answer;
+  for(let n=2;n<=6;n++)chain=await post("staff",q,{...question,previous:chain.previous,text:"第"+n+"项的情况？"});
+  const recall={...question,previous:chain.previous,text:"请复述第一轮我提的问题"};
+  assert.deepEqual((await post("staff",q,recall)).methods,["对话记录"]);
+  const prompt=JSON.parse(lastPrompt);
+  assert.equal(prompt.history[0].round,1);
+  assert.equal(prompt.history[0].question,question.text);
+  assert.equal(prompt.history.length,6);
+  assert.deepEqual(prompt.sources,[]);
+  assert.doesNotMatch(lastPrompt,/基于授权资料/);
   await post("lead",q,{...question,previous:answer.previous},409);
   await post("staff",q,{...question,scope:"current",previous:answer.previous},409);
   const limited=await post("lead",q,question);
@@ -117,6 +127,7 @@ try{
   const v=(await get(owner,p)).version;
   await post(owner,p+"/access",{subject:"u:staff",role:"remove",version:v});
   await post("staff",q,{...question,previous:answer.previous},409);
+  await post("staff",q,recall,409);
   assert.deepEqual((await post("staff",q,question)).sources.map(s=>s.id).sort(),limited.sources.map(s=>s.id).sort());
   await post(owner,p+"/create",{kind:"task",title:"过期",text:"检查",due:"2021-01-01"});
   await post(owner,p+"/create",{kind:"task",title:"无期限",text:"检查"});

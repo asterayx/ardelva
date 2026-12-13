@@ -36,3 +36,11 @@ test("retrieve bilingual terms and two separated facts from a single local sourc
   assert.match(hits[0].text,/Z-98/);
   assert.ok(hits[0].text.length<3100);
 });
+
+import {recallsConversation} from "../src/org/knowledge";
+test("an explicit history recall cannot replace an independent document query",()=>{
+  assert.ok(recallsConversation("请只复述第一轮我给该项目起的别名。"));
+  assert.ok(recallsConversation("What did I call the project earlier?"));
+  assert.equal(recallsConversation("合同中我之前用的别名是什么？"),false);
+  assert.equal(recallsConversation("刚才的项目，保洁费是多少？"),false);
+});

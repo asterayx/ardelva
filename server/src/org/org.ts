@@ -1,7 +1,7 @@
 import { initDirectoryNotes, syncDirectoryNotes } from "./directoryNotes";
 import { vocabulary, type Vocabulary } from "./vocabulary";
 import { activeService } from "../tools/util";
-import { candidates, initKnowledge, rankPassages, type Passage } from "./knowledge";
+import { recallsConversation, candidates, initKnowledge, rankPassages, type Passage } from "./knowledge";
 import { dashboard } from "./center";
 import { seedExample } from "./example";
 import { TableError } from "../tables/engine";
@@ -565,6 +565,10 @@ export class Org extends DurableObject<Env> {
           if(seg[2]==="verify"){validate(b.sources??[]);return json({ok:true})}
           const history=b.historySources??[];
           validate(history);
+          if(history.length && recallsConversation(b.text)){
+            this.audit(actor,"space.knowledge",seg[1],"history");
+            return spaceJSON({question:b.text,mode:"history",sources:[],methods:["对话记录"],partial:false});
+          }
           const search=b.previousQuestion ? b.text+"\n"+b.previousQuestion : b.text;
           const denied=this.spaces.hidden(actor,admin);
           const {docs,partial}=this.ctx.storage.transactionSync(()=>candidates(this.sql,rooms,search,denied));

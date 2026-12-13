@@ -25,7 +25,7 @@ try{
         const q=body.prompt;
         let text="周五开放，仍待审批";
         if(body.attachments.length)text=JSON.stringify({title:"Wait "+index,before:["One"],after:["Two"],figure:{title:"Bus",unit:"minutes",rows:[["Pier","6"]]}});
-        else if(q.includes("JSON 数组逐项"))text=JSON.stringify(JSON.parse(q.split("\n").at(-1)).map(x=>x==="6"?x:"译文"+x));
+        else if(q.includes("JSON 数组逐项"))text=JSON.stringify(JSON.parse(q.split("\n").at(-1)).map(x=>x==="6"?x:"译文"+x.replace("Wait","等待")));
         else if(q.startsWith("为主题规划"))text='["概览","方案"]';
         else if(q.startsWith("按提纲"))text="实践".repeat(120);
         return {chunks:[JSON.stringify({done:true,text})+"\n"],gap:0};
@@ -64,6 +64,13 @@ try{
       await p.getByLabel("每节最少汉字").fill("200");
       await click("开始写作");await save();
       assert.equal([...local.files.keys()].filter(s=>s.endsWith(".md")).length,6);
+      const localDocs=await local.api("GET","/notes/_evidence?q=Wait");
+      assert.equal(localDocs.status,200);
+      assert.equal(localDocs.body.length,2);
+      const en=localDocs.body.find(d=>d.path.endsWith("English.md"));
+      assert.ok(en?.text.includes("Wait 12"));
+      const exclude=await local.api("GET","/notes/_evidence?q=Wait&exclude="+encodeURIComponent(en.path));
+      assert.equal(exclude.body.length,1);
       assert.deepEqual(e.errors,[]);
       console.log(width,askCount,"calls, 6 documents read back, 36 SVG, navigation OK");
     } catch(err) { console.log((await e.page.locator("body").innerText()).slice(-320),e.errors); throw err; }

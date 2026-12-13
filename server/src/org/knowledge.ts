@@ -129,3 +129,10 @@ export function verbatimIdentifier(question:string, source:string, answer:string
   }
   return spellings.size===1 ? [...spellings][0] : answer;
 }
+
+// Only route explicit references to this conversation. "What does the
+// contract say about my alias?" still needs document evidence.
+export function recallsConversation(text:string):boolean {
+  if(/文档|知识库|合同|文件|资料|document|source|contract|knowledge base/i.test(text))return false;
+  return /(?:第[一二三四五六七八九十\d]+轮|上[一几]?轮|刚才|之前|此前|本次对话|这次对话|开头|最初).{0,30}(?:我(?:说|提|问|起|给|设|定)|别名|口令|暗号|代号|问题|原话)|(?:复述|重复|回忆).{0,18}(?:我说|我问|我提|上次的对话)|(?:what did I (?:say|ask|call|name)|(?:alias|nickname|code word).{0,36}(?:earlier|first turn|previous turn))/i.test(text);
+}
