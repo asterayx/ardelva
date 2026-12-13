@@ -1,0 +1,94 @@
+// 空间的 HTTP 数据契约。角色按权限递增，组织管理员没有隐含的空间权限。
+export const roles = ["reader", "commenter", "editor", "admin", "owner"] as const;
+export type SpaceRole = (typeof roles)[number];
+export const kinds = ["note", "file", "table", "chat", "memory", "task", "meeting"] as const;
+export type ItemKind = (typeof kinds)[number];
+export interface Space {
+  id: string;
+  name: string;
+  owner: string;
+  archived: number;
+  role: SpaceRole;
+  version: number;
+}
+export interface Member {
+  id: string;
+  name: string;
+}
+export interface Grant {
+  subject: string;
+  role: SpaceRole;
+}
+export interface Item {
+  id: string;
+  title: string;
+  kind: ItemKind;
+  rev: number;
+  author: string;
+  modified: number;
+  deleted: number;
+  assignee?: string;
+  done?: boolean;
+  due?: string;
+  approved?: boolean;
+}
+export interface Comment {
+  id: string;
+  author: string;
+  text: string;
+  created: number;
+  reply: string;
+  mention: string;
+  resolved: number;
+  ai: number;
+}
+export interface Field {
+  id: string;
+  name: string;
+  access: "edit" | "read" | "hidden";
+}
+export interface RecordData {
+  id: string;
+  owner: string;
+  cells: Record<string, string>;
+  versions: Record<string, number>;
+  deleted: number;
+}
+export interface EditLog {
+  seq: number;
+  author: string;
+  created: number;
+  rowId: string;
+  field: string;
+  old: string;
+  value: string;
+}
+export interface Sheet {
+  fields: Field[];
+  rows: RecordData[];
+  ownOnly: boolean;
+  view: string;
+  sharedView: string;
+  changes: EditLog[];
+}
+export interface Entry extends Item {
+  text: string;
+  comments: Comment[];
+  sheet?: Sheet;
+  history: { rev: number; author: string; modified: number }[];
+}
+export interface SpaceHome {
+  actor: string;
+  spaces: Space[];
+  requests: string[];
+}
+export interface SpaceData extends Space {
+  actor: string;
+  members: Member[];
+  groups: Member[];
+  grants: Grant[];
+  people: (Member & { canEdit: boolean })[];
+  items: Item[];
+  pending: Member[];
+  notices: { seq: number; author: string; item: string; created: number; seen: number; action: string }[];
+}

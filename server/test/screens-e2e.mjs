@@ -42,7 +42,9 @@ try {
     await click("创建链接");
     const url = await e.page.getByLabel("分享地址").inputValue();
     const from = e.messages.length;
-    await e.page.locator(".link-output button").click();
+    await click("系统分享");
+    assert.equal((await e.wait("shareURL", () => true, { from })).url, url);
+    await e.page.locator(".link-output").getByRole("button",{name:"复制链接"}).click();
     assert.equal((await e.wait("copy", () => true, { from })).text, url);
     await e.call("go", "/links");
     await click("撤销链接");
@@ -289,6 +291,24 @@ try {
   await test("连不上服务器：页面上显示 App 给的原因", async () => {
     const e = await open("/tasks", { api: () => ({ status: 503, body: { error: "连接云端后才能使用" } }) });
     await e.page.getByText("连接云端后才能使用").waitFor();
+    await e.close();
+  });
+
+  await test("团队空间：窄屏创建、上传和原生文件分享",async()=>{
+    await dev.api("POST","/orgs",{name:"移动团队"});
+    const e=await open("/spaces",{viewport:{width:390,height:844}});
+    const click=name=>e.page.getByRole("button",{name,exact:true}).click();
+    await e.page.getByPlaceholder("空间名称").fill("项目");
+    await click("创建空间");
+    await click("新建内容");
+    await click("文件");
+    await e.page.locator('input[type="file"]').setInputFiles({name:"example.txt",mimeType:"text/plain",buffer:Buffer.from("hello")});
+    await click("保存");
+    const from=e.messages.length;
+    await click("下载");
+    const msg=await e.wait("spaceFile",()=>true,{from});
+    assert.equal(msg.bytes,Buffer.from("hello").toString("base64"));
+    assert.equal(msg.name,"example.txt");
     await e.close();
   });
 

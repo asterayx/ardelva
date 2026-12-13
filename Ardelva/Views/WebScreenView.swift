@@ -19,9 +19,31 @@ struct WebScreenView: View {
     @Environment(AppStore.self) private var store
     @Environment(NotesStore.self) private var notes
     @State private var errorText: String?
+    private struct SharedURL: Identifiable { let url: URL; var id: URL { url } }
+    @State private var sharedURL: SharedURL?
+    @State private var temporaryFolder: URL?
+
+    private func shareFile(_ data: Data, _ name: String) {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let filename = (name as NSString).lastPathComponent
+        guard !filename.isEmpty, ![".", "..", "/"].contains(filename) else { return }
+        do {
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appendingPathComponent(filename)
+            try data.write(to: file, options: .atomic)
+            temporaryFolder = folder
+            sharedURL = SharedURL(url: file)
+        } catch { errorText = error.localizedDescription }
+    }
 
     var body: some View {
-        WebScreenWebView(path: path, local: local, onNav: open)
+        WebScreenWebView(path: path, local: local, onNav: open, onShare: { sharedURL = SharedURL(url: $0) }, onFile: shareFile)
+            .sheet(item: $sharedURL, onDismiss: {
+                if let folder = temporaryFolder {
+                    try? FileManager.default.removeItem(at: folder)
+                    temporaryFolder = nil
+                }
+            }) { ShareFileSheet(url: $0.url) }
             .ignoresSafeArea(.container, edges: .bottom)
             .modifier(ScreenTitle(title: title))
             .alert(String(localized: "打不开"), isPresented: Binding(get: { errorText != nil }, set: { if !$0 { errorText = nil } })) {
@@ -74,6 +96,8 @@ struct WebScreenWebView: UIViewRepresentable {
     let path: String
     var local = false
     var onNav: (String, Int?) -> Void
+    var onShare: (URL) -> Void
+    var onFile: (Data, String) -> Void
 
     @Environment(AppStore.self) fileprivate var store
     @Environment(NotesStore.self) fileprivate var notes
@@ -178,6 +202,14 @@ struct WebScreenWebView: UIViewRepresentable {
                         ? await LocalNotesAPI.answer(method: method, path: path, body: text, base64: base64, contentType: contentType, settings: settings, notes: notes)
                         : await CloudBridge.send(method: method, path: path, body: text, base64: base64, contentType: contentType)
                     page.call("apiReply", id, r.status, r.body, r.base64)
+                }
+            case "spaceFile":
+                if parent.path == "/spaces", let raw = body["bytes"] as? String, let data = Data(base64Encoded: raw),
+                   let name = body["name"] as? String { parent.onFile(data, name) }
+            case "shareURL":
+                if let raw = body["url"] as? String, let url = URL(string: raw),
+                   url.scheme == "https" || url.scheme == "http", ["/l", "/l/"].contains(url.path), url.fragment != nil {
+                    parent.onShare(url)
                 }
             case "copy":
                 UIPasteboard.general.string = body["text"] as? String

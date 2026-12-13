@@ -1,3 +1,4 @@
+import type { Proof } from "./linkAccess";
 import { openShare } from "./shares";
 import { LegacyTokens } from "./legacyTokens";
 import type { Env } from "./types";
@@ -22,8 +23,8 @@ export default {
     if (url.pathname.startsWith("/auth/")) return handleAuth(req, env, url).catch((e) => authError((e as Error).message));
     if (!url.pathname.startsWith("/api/")) return new Response("Ardelva agent", { status: 404 });
     if (url.pathname === "/api/link/read" && req.method === "POST") {
-      const body = await req.json<{ key?: string }>().catch(() => null);
-      return openShare(env, body?.key);
+      const body = await req.json<Proof & { key?: string }>().catch(() => null);
+      return openShare(env, body?.key, undefined, body ?? {});
     }
     if (url.pathname === "/api/preview" && req.method === "GET") return previewShell();
 

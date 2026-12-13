@@ -1,3 +1,5 @@
+import { Spaces, spaceJSON } from "./spaces";
+import { SpaceError, type Form } from "./spaceTables";
 // 组织（Durable Object，每个组织一个）：成员、组、角色、邀请、策略、组织配置和加密的 Key、审计日志、用量汇总。
 // 成员关系以这里为准，变化时回写 Directory 并通知相关成员的 UserAgent。设计见 docs/architecture/organizations.md
 //
@@ -36,6 +38,7 @@ class HttpError extends Error {
 
 export class Org extends DurableObject<Env> {
   private sql: SqlStorage;
+  private spaces: Spaces;
   private dek?: Promise<SecretBox>;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -59,6 +62,7 @@ export class Org extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS notifications (seq INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT UNIQUE);
       CREATE TABLE IF NOT EXISTS usage_daily (day TEXT NOT NULL, user_id TEXT NOT NULL, runs INTEGER NOT NULL, tokens_in INTEGER NOT NULL, tokens_out INTEGER NOT NULL, PRIMARY KEY (day, user_id));
     `);
+    this.spaces = new Spaces(this.sql, (user,action,id)=>this.audit(user,action,id));
     if (this.id) this.ctx.waitUntil(this.scheduleMaintenance());
   }
 
@@ -396,6 +400,16 @@ export class Org extends DurableObject<Env> {
     const body = <T>() => (data ?? {}) as T;
     const actor = caller.userId;
 
+    if (seg[0]==="spaces") {
+      try {
+        const run=()=>this.spaces.run(actor,m,seg,body<Form>(),req.headers.get("x-space-ai")==="1");
+        return spaceJSON(m==="GET"?run():this.ctx.storage.transactionSync(run));
+      } catch (e) {
+        if (e instanceof SpaceError) return spaceJSON({error:e.message,...e.extra},e.status);
+        throw e;
+      }
+    }
+
     if (path === "/") {
       if (m === "GET") return json(this.info(me));
       if (m === "PATCH") {
@@ -456,7 +470,9 @@ export class Org extends DurableObject<Env> {
           if (roleRank[target.role] >= roleRank.admin && me.role !== "owner") return fail("只有组织所有者能移除管理员", 403);
         }
         if (target.role === "owner" && this.ownerCount() <= 1) return fail("组织至少要有一个所有者，请先把所有者转给别人", 409);
+        if (this.spaces.owns(uid)) return fail("请先转移团队空间的所有权",409);
         this.ctx.storage.transactionSync(() => {
+          this.spaces.remove(uid);
           this.sql.exec("UPDATE members SET status = 'removed' WHERE user_id = ?", uid);
           this.sql.exec("DELETE FROM group_members WHERE user_id = ?", uid);
           this.sql.exec("DELETE FROM shared_content WHERE owner=?", uid);

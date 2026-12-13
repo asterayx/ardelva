@@ -64,6 +64,7 @@ jobs:
           npm run test:recovery
           npm run test:org-web
           npm run test:links-web
+          npm run test:team-web
       - name: 独立 Web 账号隔离、跨浏览器布局和交互
         run: |
           npm run test:session

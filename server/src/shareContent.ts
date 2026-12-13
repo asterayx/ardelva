@@ -8,11 +8,13 @@ export interface ShareContent {
   title: string;
   blocks: { role: "note" | "user" | "assistant"; text: string }[];
 }
+export interface ShareFile { id: string; name: string; size?: number }
 export interface ShareMeta {
+  expires: number; locked: number; visits: number; lastVisit: number; policyRev: number;
   id: string; kind: ShareKind; source: string; mode: ShareMode; title: string;
   inactive?: boolean; org: string | null; public: boolean; version: number; updated: number;
 }
-export interface ShareView extends Pick<ShareMeta, "mode" | "version" | "updated"> { content: ShareContent }
+export interface ShareView extends Pick<ShareMeta, "mode" | "version" | "updated"> { content: ShareContent; files?: ShareFile[]; ticket?: string }
 export interface ShareOptions {
   links: ShareMeta[];
   orgs: { id: string; name: string }[];

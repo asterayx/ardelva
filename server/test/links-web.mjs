@@ -57,6 +57,14 @@ try {
     await page.waitForLoadState("networkidle");
     await page.goto(dev.base + "/settings");
     await click("我的分享");
+    await click("访问设置");
+    await page.getByLabel("访问密码").fill("a-valid-password");
+    await click("保存");
+    await page.getByText("已更新，原链接不变").waitFor();
+    await anon.reload();
+    await anon.getByLabel("访问密码").fill("a-valid-password");
+    await button("查看内容",anon).click();
+    await anon.getByText(/v2/).waitFor();
     await click("撤销链接");
     await click("确认撤销");
     await page.getByText("链接已撤销").waitFor();

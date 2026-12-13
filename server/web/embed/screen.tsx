@@ -1,3 +1,4 @@
+import { TeamSpaces } from "../ui/TeamSpaces";
 import { SharePanel } from "../ui/LinkSharing";
 // iPhone / iPad / Mac App 里整屏用网页的页面：记忆、定时任务、运行统计、技能、品牌设置、待办。
 // 就是网页端的同一个页面（web/ui/*.tsx），原生只留导航栏。待办离线可用（App 用设备上的笔记库回答，见 TodoScreen）；其余的数据都在服务器上：
@@ -58,6 +59,7 @@ export const SCREENS: Record<string, () => ReactNode> = {
   // 设置里的一节（网页设置页的同一个组件）
   "/plan/todo": () => <TodoScreen />,
   // 翻译：听写用 App 的录音、转发实时识别，剪贴板由 App 读写；译文由 App 流式转发
+  "/spaces": () => <TeamSpaces menu={null} native/>,
   "/links": () => <LinkScreen />,
   "/translate": () => <TranslatePage menu={null} app={{ dictation: nativeDictation, ...nativeClipboard }} />,
   "/settings/brand": () => <div className="page"><div className="page-inner"><BrandSection /></div></div>,

@@ -43,6 +43,11 @@ export const auth = {
   set(token: string) { localStorage.setItem(TOKEN_KEY, token); },
   clear() {
     if (this.changed()) return;
+    try {
+      for (const key of Object.keys(sessionStorage)) {
+        if (key.startsWith("space-draft:")) sessionStorage.removeItem(key);
+      }
+    } catch { /* 浏览器禁用存储 */ }
     localStorage.removeItem(TOKEN_KEY);
     if (identity) localStorage.removeItem(OWNER_KEY);
   },
@@ -75,7 +80,20 @@ export const auth = {
 };
 
 export class APIError extends Error {
-  constructor(message: string, public status: number) { super(message); }
+  constructor(message: string, public status: number, public conflict?: {current:string;rev?:number;version?:number}) { super(message); }
+}
+
+async function responseError(res: Response): Promise<never> {
+  let msg = `${res.status} ${res.statusText}`;
+  let conflict: APIError["conflict"];
+  try {
+    const j = await res.json() as { error?: string; current?: string; rev?: number; version?: number };
+    if (j.error) msg = j.error;
+    if (res.status === 409 && typeof j.current === "string") {
+      conflict = { current: j.current, rev: j.rev, version: j.version };
+    }
+  } catch { /* 不是 JSON */ }
+  throw new APIError(msg, res.status, conflict);
 }
 
 /// 401 时通知界面回到登录页
@@ -90,9 +108,7 @@ export async function apiResponse(method: string, path: string, body?: unknown, 
   const res = await fetch(`/api${path}`, { ...init, method, headers, body: payload });
   if (res.status === 401) unauthorized.dispatchEvent(new Event("401"));
   if (!res.ok) {
-    let msg = `${res.status} ${res.statusText}`;
-    try { const j = await res.json() as { error?: string }; if (j.error) msg = j.error; } catch { /* 不是 JSON */ }
-    throw new APIError(msg, res.status);
+    return responseError(res);
   }
   return res;
 }
@@ -143,9 +159,7 @@ export async function ndjson(path: string, body: unknown, h: StreamHandlers): Pr
   const res = await fetch(`/api${path}`, { method: "POST", headers, body: JSON.stringify(body), signal: h.signal });
   if (res.status === 401) unauthorized.dispatchEvent(new Event("401"));
   if (!res.ok || !res.body) {
-    let msg = `${res.status} ${res.statusText}`;
-    try { const j = await res.json() as { error?: string }; if (j.error) msg = j.error; } catch { /* 不是 JSON */ }
-    throw new APIError(msg, res.status);
+    return responseError(res);
   }
   const reader = res.body.pipeThrough(new TextDecoderStream()).getReader();
   let buf = "";

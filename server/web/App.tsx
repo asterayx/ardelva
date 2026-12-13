@@ -40,6 +40,7 @@ const NotesPage = lazy(() => loadNotes().then((m) => ({ default: m.NotesPage }))
 }));
 
 const TranslatePage = lazy(() => import("./ui/Translate").then(m => ({ default: m.TranslatePage })));
+const TeamSpaces = lazy(() => import("./ui/TeamSpaces").then(m=>({default:m.TeamSpaces})));
 const TablesPage = lazy(() => import("./ui/Tables").then((m) => ({ default: m.TablesPage })));
 const TemplatesPage = lazy(() => import("./ui/KnowledgeAdmin").then((m) => ({ default: m.TemplatesPage })));
 const SkillsPage = lazy(() => import("./ui/KnowledgeAdmin").then((m) => ({ default: m.SkillsPage })));
@@ -268,6 +269,7 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
           role="button" aria-label={t("关闭主菜单")} />}
         <Switch>
           <Route path="/notes/:id?">{(p) => <PageBoundary label={t("知识库")}><NotesPage id={p.id?.toUpperCase()} menu={menu} /></PageBoundary>}</Route>
+          <Route path="/spaces"><PageBoundary label={t("团队空间")}><TeamSpaces menu={menu}/></PageBoundary></Route>
           <Route path="/tables/:id?">{(p) => <PageBoundary label={t("表格")}><TablesPage id={p.id} menu={menu} /></PageBoundary>}</Route>
           <Route path="/templates"><PageBoundary label={t("模板")}><TemplatesPage menu={menu} /></PageBoundary></Route>
           <Route path="/skills"><PageBoundary label={t("技能")}><SkillsPage menu={menu} /></PageBoundary></Route>

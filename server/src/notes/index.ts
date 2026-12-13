@@ -435,6 +435,12 @@ export class NotesService {
     return [...seen.values()];
   }
 
+  shareFiles(id: string) {
+    const r = this.find({ id });
+    return r && !r.deleted && r.kind === "md" ? this.attachmentsOf(r).flatMap(f =>
+      f.blob_key ? [{ key: f.blob_key, name: f.path.split("/").pop()! }] : []) : [];
+  }
+
   // MARK: 附件解析
 
   /// 附件的解析结果（同一内容只解析一次）

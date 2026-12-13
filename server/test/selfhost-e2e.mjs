@@ -171,6 +171,24 @@ async function main() {
     assert.equal((await api("GET", "/api/config")).data.org?.restricted, true, "默认组织默认只用组织配置");
     assert.equal((await api("PUT", `/api/o/${orgId}/policies`, { membersOwnProviders: "on" })).status, 200);
     log("default org ok:", orgId);
+    const spaces = "/api/o/" + orgId + "/spaces";
+    const savedSpace = (await api("POST", spaces, { name: "交付" })).data;
+    const room = spaces + "/" + savedSpace.id;
+    const table = (await api("POST", room + "/create", { title: "进度", kind: "table", fields: ["进度"] })).data;
+    assert.equal((await api("POST", room + "/addRow/" + table.id, {})).status, 200);
+    const getTable = async () => (await api("GET", room + "/item/" + table.id)).data.sheet;
+    const { fields, rows } = await getTable();
+    const cell = { row: rows[0].id, field: fields[0].id };
+    assert.equal((await api("POST", room + "/cell/" + table.id, { ...cell, value: "待提交", version: 0 })).status, 200);
+    const version = (await getTable()).rows[0].versions[cell.field];
+    assert.equal((await api("POST", room + "/cell/" + table.id, { ...cell, value: "完成", version })).status, 200);
+    const personal = (await api("PUT", "/api/notes/file", { path: "policy.md", content: "成员资料", baseRev: 0 })).data.note;
+    const ref = { kind: "note", source: personal.id };
+    const { revision } = (await api("POST", "/api/links/preview", ref)).data;
+    const password = "test-password";
+    const issued = (await api("POST", "/api/links", { ...ref, revision, mode: "fixed", org: orgId, password })).data;
+    const key = new URL(issued.url).hash.slice(1);
+    assert.equal((await api("POST", "/api/links/read", { key })).status, 423);
 
     // 默认配置 + 换成模拟模型
     const cfg = (await api("GET", "/api/config")).data;
@@ -344,6 +362,9 @@ async function main() {
       const sent = await api("POST", `/api/conversations/${previous}/send`, { message: userMsg("重启后测试") });
       assert.equal(sent.status, 200);
       assert.match((await waitRunDone(previous, 30_000)).messages.at(-1).text, /私有化/);
+      assert.equal((await getTable()).rows[0].cells[cell.field], "完成");
+      const opened = await api("POST", "/api/links/read", { key, password });
+      assert.equal(opened.data.content.blocks[0].text, "成员资料");
       log("restart persistence ok", runtime);
     }
     log("ALL PASSED");
