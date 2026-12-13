@@ -10,7 +10,7 @@ import SwiftUI
 
 /// 侧栏里的去处（详情栏显示哪个页面）
 enum SidebarItem: String, Hashable {
-    case chats, notes, plan, translate, tables, templates, skills, memory, tasks, stats, tools, settings
+    case chats, notes, plan, compose, translate, tables, templates, skills, memory, tasks, stats, tools, settings
 
     /// 对应的标签页（「更多」里的几项都算 .more；表格、模板、技能在知识库下面）
     var tab: AppTab {
@@ -19,7 +19,7 @@ enum SidebarItem: String, Hashable {
         case .notes, .tables, .templates, .skills: return .notes
         case .plan: return .plan
         case .translate: return .translate
-        case .memory, .tasks, .stats, .tools, .settings: return .more
+        case .compose, .memory, .tasks, .stats, .tools, .settings: return .more
         }
     }
 
@@ -342,6 +342,7 @@ struct SidebarDetail: View {
         case .chats: ConversationsView()
         case .notes: NotesHomeView()
         case .plan: PlanView()
+        case .compose: NavigationStack { WebScreenView(path: "/compose", local: true).mainMenuButton(title: String(localized: "知识创作")) }
         case .translate: NavigationStack { TranslateScreen().mainMenuButton(title: String(localized: "翻译")) }
         case .tables: NavigationStack { TablesView(start: tablesPath).mainMenuButton(title: String(localized: "表格")) }
         case .templates:
@@ -393,6 +394,7 @@ struct AppSidebar: View {
             case .plan: planList
             }
             Section {
+                SidebarNavRow(String(localized: "知识创作"), icon: "square.and.pencil", active: selection == .compose, action: { navigate(.compose) })
                 SidebarNavRow(String(localized: "翻译"), icon: "character.bubble", active: selection == .translate,
                               action: { navigate(.translate) })
                 SidebarNavRow(String(localized: "记忆"), icon: "brain.head.profile", active: selection == .memory,
@@ -2030,6 +2032,7 @@ private struct PhoneMainMenu: View {
     /// 翻译、记忆、定时任务、运行统计：自适应网格，不被很长的「最近」挤到底下
     private var toolStrip: some View {
         LazyVGrid(columns: [GridItem(.adaptive(minimum: 96), spacing: 6)], spacing: 6) {
+            tool("知识创作", icon: "square.and.pencil", item: .compose)
             tool("翻译", icon: "character.bubble", item: .translate)
             tool("记忆", icon: "brain.head.profile", item: .memory)
             tool("定时任务", icon: "alarm", item: .tasks)

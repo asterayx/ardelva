@@ -56,6 +56,7 @@ export function MobileMenu({ open }: { open: boolean }) {
   const activeConv = /^\/c\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
   const activeNote = /^\/notes\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
   const tools: { href: string; label: string; icon: LucideIcon }[] = [
+    { href: "/compose", label: "知识创作", icon: SquarePen },
     { href: "/translate", label: t("翻译"), icon: Languages },
     { href: "/memory", label: t("记忆"), icon: Brain },
     { href: "/tasks", label: t("定时任务"), icon: AlarmClock },

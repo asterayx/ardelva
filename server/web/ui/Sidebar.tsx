@@ -102,6 +102,7 @@ export function Sidebar({ open, showSpaces }: { open: boolean; showSpaces: boole
   const activeNote = /^\/notes\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
   const activeConv = /^\/c\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
   const tools = [
+    { href: "/compose", label: "知识创作", icon: NotebookPen, active: location.startsWith("/compose") },
     { href: "/translate", label: t("翻译"), icon: Languages, active: location.startsWith("/translate") },
     { href: "/memory", label: t("记忆"), icon: Brain, active: location.startsWith("/memory") },
     { href: "/tasks", label: t("定时任务"), icon: AlarmClock, active: location.startsWith("/tasks") },

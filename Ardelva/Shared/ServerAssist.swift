@@ -53,7 +53,7 @@ struct ServerAssist: Sendable {
     func ask(_ prompt: String, attachments: [Attachment], onDelta: @escaping (String) async -> Void) async throws -> String {
         var atts: [Any] = []
         for a in attachments {
-            guard let data = AttachmentStore.data(a) else { continue }
+            guard let data = AttachmentStore.data(a) else { throw Failure(message: String(localized: "附件不可用，请重新选择文件")) }
             atts.append(try await attach(data, filename: a.filename, mimeType: a.mimeType))
         }
         return try await stream("/ask", body: ["prompt": prompt, "attachments": atts], progress: { _, _ in }, onDelta: onDelta)

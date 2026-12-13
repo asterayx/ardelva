@@ -40,6 +40,7 @@ const NotesPage = lazy(() => loadNotes().then((m) => ({ default: m.NotesPage }))
   throw e;
 }));
 
+const ComposePage = lazy(() => import("./ui/Compose").then(m => ({ default:m.ComposePage })));
 const TranslatePage = lazy(() => import("./ui/Translate").then(m => ({ default: m.TranslatePage })));
 const TeamSpaces = lazy(() => import("./ui/TeamSpaces").then(m=>({default:m.TeamSpaces})));
 const TablesPage = lazy(() => import("./ui/Tables").then((m) => ({ default: m.TablesPage })));
@@ -287,6 +288,7 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
           <Route path="/skills"><PageBoundary label={t("技能")}><SkillsPage menu={menu} /></PageBoundary></Route>
           <Route path="/chats"><ConversationsPage mode="list" menu={menu} /></Route>
           <Route path="/chat"><ConversationsPage mode="new" menu={menu} /></Route>
+          <Route path="/compose"><PageBoundary label="知识创作"><ComposePage menu={menu}/></PageBoundary></Route>
           <Route path="/translate"><PageBoundary label={t("翻译")}><TranslatePage menu={menu} /></PageBoundary></Route>
           <Route path="/memory"><PageBoundary label={t("记忆")}><MemoryPage menu={menu} /></PageBoundary></Route>
           <Route path="/plan"><PageBoundary label={t("计划")}><PlanPage view="today" menu={menu} /></PageBoundary></Route>

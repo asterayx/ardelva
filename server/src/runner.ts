@@ -449,6 +449,7 @@ export class Runner {
       try {
         result = await span(`第 ${stepNo} 步：模型`, () => completeAnswer(client, {
           system, messages: history, tools: specs, attachments, signal, effort,
+          onPages:(n,total)=>run && this.setStatus(run, `识别图片 ${n}/${total}…`),
           onDelta: (d) => {
             if (firstToken === null) firstToken = Date.now() - t0;
             // at：这段文字之前已经输出了多少（客户端中途连上或漏了一段时据此判断能不能接上）

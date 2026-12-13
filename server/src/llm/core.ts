@@ -38,6 +38,7 @@ export interface CompleteOptions {
   messages: ChatMessage[];
   tools: LLMToolSpec[];
   attachments?: AttachmentCache;
+  onPages?: (done:number,total:number) => void;
   onDelta?: (d: LLMDelta) => void;
   signal?: AbortSignal;
   /// 不要流式（例如记忆整理），即使服务商开了流式

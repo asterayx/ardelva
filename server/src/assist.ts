@@ -132,7 +132,9 @@ export async function ask(
   emit: (e: StreamEvent) => void, signal: AbortSignal,
 ): Promise<string> {
   const prompt = body.prompt ?? "";
-  const atts = (body.attachments ?? []).slice(0, 10);
+  const atts = body.attachments ?? [];
+  if (!Array.isArray(atts) || atts.length > 60 || atts.filter(a=>a.kind !== "image").length > 10)
+    throw new AssistError("一次最多处理 60 个附件，其中非图片附件不超过 10 个，请分批提交。");
   if (!prompt.trim() && !atts.length) throw new AssistError("问题是空的");
   const cfg = deps.config();
   const p = providerFor(cfg, body.providerId);
@@ -145,6 +147,7 @@ export async function ask(
     system, messages: [userMessage(prompt, atts)], tools: [], signal,
     effort: resolveEffort(p, () => classifyEffort({ text: prompt, attachments: atts })),
     attachments: await attachmentCache(deps, atts),
+    onPages: (n,total) => emit({progress:[n,total]}),
     onDelta: (d) => { if (d.kind === "text") emit({ delta: d.text }); },
   }, prompt);
   if (r.notice) throw new AssistError(r.notice, 502);

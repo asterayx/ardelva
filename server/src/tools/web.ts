@@ -213,24 +213,28 @@ export function webTool(config: UserConfig): AgentToolDef {
         throw new ToolError("需要有效的 http(s) url");
       }
       const engine = argString(args, "engine");
-      const cfg = pickService(config, "extract", engine);
-      const backup = !engine && cfg?.kind === "parallelExtract" && !url.pathname.toLowerCase().endsWith(".pdf")
-        ? servicesOf(config, "extract").find((s) => s.kind === "jinaReader" && s.managedBy?.id === cfg.managedBy?.id) : undefined;
-      const page = await cachedPage(`${ctx.userId}|${cfg?.id ?? "local"}|${backup?.id ?? ""}|${url}`, async () => {
-        const read = async (s: ServiceConfig | undefined) => {
-          const key = s ? await getSecret(ctx, `service.${s.id}`) : "";
-          return withApiLabel({ kind: "extract", service: s?.name ?? "本机提取" }, () => extractPage(url, s, key, ctx.signal, ctx.docDeps?.()));
-        };
-        try { return await read(cfg); }
-        catch (err) {
-          if (!backup || ctx.signal?.aborted) throw err;
-          return read(backup);
-        }
-      });
+      const page = await readWebPage(url,config,ctx,engine);
       const limit = Math.max(1000, Math.min(Math.trunc(argNumber(args, "max_chars") ?? PAGE_CHUNK), PAGE_CHUNK));
       let out = `来源：${url.toString()}（${page.source}）\n`;
       if (page.title) out += `标题：${page.title}\n`;
       return { text: out + pageSlice(page.content, argNumber(args, "offset") ?? 0, limit) };
     },
   };
+}
+
+export async function readWebPage(url:URL, config:UserConfig, ctx:Pick<ToolContext,"userId"|"signal"|"secret"|"docDeps">, engine?:string):Promise<Page> {
+  const cfg = pickService(config, "extract", engine);
+  const backup = !engine && cfg?.kind === "parallelExtract" && !url.pathname.toLowerCase().endsWith(".pdf")
+    ? servicesOf(config, "extract").find((s) => s.kind === "jinaReader" && s.managedBy?.id === cfg.managedBy?.id) : undefined;
+  return cachedPage(`${ctx.userId}|${cfg?.id ?? "local"}|${backup?.id ?? ""}|${url}`, async () => {
+    const read = async (s: ServiceConfig | undefined) => {
+      const key = s ? await getSecret(ctx, `service.${s.id}`) : "";
+      return withApiLabel({ kind: "extract", service: s?.name ?? "本机提取" }, () => extractPage(url, s, key, ctx.signal, ctx.docDeps?.()));
+    };
+    try { return await read(cfg); }
+    catch (err) {
+      if (!backup || ctx.signal?.aborted) throw err;
+      return read(backup);
+    }
+  });
 }

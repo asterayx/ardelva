@@ -1,3 +1,4 @@
+import { readPages } from "./pages";
 import type { CompleteOptions, LLMClient, LLMResult } from "./core";
 import { newMessage } from "../types";
 
@@ -11,6 +12,17 @@ export function endingMarker(request: string): string | undefined {
 // Ask the model to verify completion once. Never manufacture a success
 // sentinel on a truncated answer, an interrupted stream, or a tool step.
 export async function completeAnswer(client: LLMClient, opts: CompleteOptions, request = ""): Promise<LLMResult> {
+  const prepared = await readPages(client, opts, opts.onPages);
+  const result = await answer(client, prepared, request);
+  if ("pageUsage" in prepared && prepared.pageUsage) {
+    result.usage = { ...result.usage,
+      input:(result.usage?.input??0)+prepared.pageUsage.input,
+      output:(result.usage?.output??0)+prepared.pageUsage.output };
+  }
+  return result;
+}
+
+async function answer(client: LLMClient, opts: CompleteOptions, request: string): Promise<LLMResult> {
   const marker = endingMarker(request);
   if (!marker) return client.complete(opts);
   const r = await client.complete({ ...opts, system: opts.system +

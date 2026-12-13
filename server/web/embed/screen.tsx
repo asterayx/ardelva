@@ -1,3 +1,4 @@
+import { ComposePage } from "../ui/Compose";
 import { setLibraryPreferences } from "../lib/libraryNavigation";
 import "katex/dist/katex.min.css";
 import { OrgPage, OrgSection } from "../ui/Org";
@@ -70,6 +71,7 @@ export const SCREENS: Record<string, () => ReactNode> = {
   "/enterprise": () => <div className="page"><div className="page-inner"><OrgSection /></div></div>,
   "/spaces": () => <SpaceScreen/>,
   "/links": () => <LinkScreen />,
+  "/compose": () => <ComposePage menu={null}/>,
   "/translate": () => <TranslatePage menu={null} app={{ dictation: nativeDictation, ...nativeClipboard }} />,
   "/settings/brand": () => <div className="page"><div className="page-inner"><BrandSection /></div></div>,
 };

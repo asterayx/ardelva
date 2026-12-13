@@ -36,7 +36,8 @@ import { splitAudioInSandbox } from "./meetings/audio";
 import { verbatimIdentifier } from "./org/knowledge";
 import { AssistError, ask, complete, ndjsonStream, noteEdit, speak, speechStreamTarget, tidyDictation, transcribe, translate, type AssistDeps } from "./assist";
 import { relaySpeech, speechChunkMs, speechMaxUtteranceBytes, speechRealtimeMode, type SocketLike } from "./speech-stream";
-import { safeFetch } from "./netguard";
+import { assertPublicURL, safeFetch } from "./netguard";
+import { readWebPage } from "./tools/web";
 import { defaultSandboxGetter } from "./tools/sandbox";
 import { pickDevice } from "./devicetools";
 import { noteSettings } from "./notes/template";
@@ -1415,6 +1416,22 @@ export class UserAgent extends DurableObject<Env> {
       }
     }
 
+    if (m === "POST" && path === "/compose/web") {
+      const config = this.store.config();
+      if (config.settings.disabledBuiltins?.includes("web")) return fail("网页提取已停用",403);
+      const body = await req.json<{url?:string}>();
+      if (typeof body.url !== "string" || body.url.length>4096) return fail("请提供有效的网址");
+      let target: URL;
+      try { target = assertPublicURL(body.url); } catch { return fail("请提供公开的 HTTP 或 HTTPS 网址"); }
+      if (target.username || target.password) return fail("请移除网址中的登录信息");
+      try {
+        const page = await readWebPage(target, config, {
+          userId:this.userId, signal:req.signal, secret:key=>this.secret(key), docDeps:()=>this.attachmentDeps(),
+        });
+        if (page.content.length > 250000) return fail("网页过长，请按章节提供网址",413);
+        return json(page);
+      } catch (e) { return fail((e as Error).message,502); }
+    }
     // 翻译、快捷问答（NDJSON 流）、语音识别、朗读：用服务器上保存的密钥调用，客户端不需要 API Key
     if (m === "POST" && (path === "/translate" || path === "/ask")) {
       const body = await req.json<Record<string, any>>().catch(() => ({}));

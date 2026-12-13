@@ -193,8 +193,24 @@ struct WebScreenWebView: UIViewRepresentable {
                 let method = body["method"] as? String ?? "GET", path = body["path"] as? String ?? ""
                 let text = body["body"] as? String, base64 = body["base64"] as? String
                 let contentType = body["contentType"] as? String
+                if parent.path == "/compose", method == "PUT", path.hasPrefix("/notes/blob?") {
+                    guard let file = URLComponents(string: path)?.queryItems?.first(where: { $0.name == "path" })?.value,
+                          file.range(of: #"^知识创作/[^/\\]+-[a-f0-9]{8}/figures/(en|zh|parallel)-[0-9]{2}\.svg$"#, options: .regularExpression) != nil,
+                          !parent.notes.exists(file), let base64, let data = Data(base64Encoded: base64),
+                          let svg = String(data: data, encoding: .utf8), svg.hasPrefix("<svg "), svg.hasSuffix("</svg>"),
+                          !svg.contains("<script"), !svg.contains("href=") else {
+                        page.call("apiReply", id, 400, "{}", false)
+                        return
+                    }
+                    do {
+                        try parent.notes.writeFromPage(file, svg)
+                        let reply = try JSONSerialization.data(withJSONObject: ["note": ["id":file,"path":file,"kind":"file"]])
+                        page.call("apiReply", id, 200, String(decoding: reply, as: UTF8.self), false)
+                    } catch { page.call("apiReply", id, 500, "{}", false) }
+                    return
+                }
                 let local = parent.local, settings = parent.store.settings, notes = parent.notes
-                if body["stream"] as? Bool == true, !local {
+                if body["stream"] as? Bool == true, !local || (parent.path == "/compose" && path == "/ask") {
                     // 一行一个 JSON 的接口（翻译）：边收边交给网页
                     streams[id] = Task { [weak self, page] in
                         let r = await CloudBridge.stream(method: method, path: path, body: text,
