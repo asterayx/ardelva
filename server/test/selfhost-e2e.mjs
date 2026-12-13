@@ -174,6 +174,11 @@ async function main() {
     const spaces = "/api/o/" + orgId + "/spaces";
     const savedSpace = (await api("POST", spaces, { name: "交付" })).data;
     const room = spaces + "/" + savedSpace.id;
+    const attachment = btoa("team file on local disk");
+    const stored = await api("POST", room + "/create", { kind: "file", title: "交付记录", bytes: attachment });
+    assert.equal(stored.status, 200);
+    const readFile = async () => (await api("GET", room + "/file/" + stored.data.id)).data.bytes;
+    assert.equal(await readFile(), attachment);
     const table = (await api("POST", room + "/create", { title: "进度", kind: "table", fields: ["进度"] })).data;
     assert.equal((await api("POST", room + "/addRow/" + table.id, {})).status, 200);
     const getTable = async () => (await api("GET", room + "/item/" + table.id)).data.sheet;
@@ -372,6 +377,7 @@ async function main() {
       assert.equal((await api("GET",spaces+"/"+child.id)).data.parent,savedSpace.id);
       const opened = await api("POST", "/api/links/read", { key, password });
       assert.equal(opened.data.content.blocks[0].text, "成员资料");
+      assert.equal(await readFile(), attachment);
       log("restart persistence ok", runtime);
     }
     log("ALL PASSED");

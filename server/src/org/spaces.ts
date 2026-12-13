@@ -1,3 +1,4 @@
+import { FileUpload, fileSource, type ObjectFile } from "./spaceFiles";
 import { activity, initActivity, record, tableVersion } from "./activity";
 import { copyTables } from "./tableCopy";
 import { TeamEngine } from "./teamEngine";
@@ -248,6 +249,7 @@ export class Spaces {
     internalAI = false,
     internalCopy = false,
     orgAdmin = false,
+    uploaded?: ObjectFile,
   ): unknown {
     const [, space, op, id] = seg;
     const get = method === "GET",
@@ -469,14 +471,17 @@ export class Spaces {
       const kind = b.kind as ItemKind;
       check(kinds.includes(kind), "内容类型无效", 400);
       const title = short(b.title, 240),
-        key = crypto.randomUUID();
+        key = uploaded?.id ?? crypto.randomUUID();
       const text = content(b.text ?? "");
       if (kind === "table") new SpaceTables(db, key, actor, admin).create(b.fields);
       if (kind === "file") {
-        const data = content(b.bytes, 8 * 1024 * 1024);
-        check(data && data.length % 4 === 0 && /^[a-zA-Z0-9+/]+={0,2}$/.test(data), "文件无效", 400);
-        for (let i = 0; i < data.length; i += 500000)
-          db.exec("INSERT INTO space_files VALUES(?,?,?)", key, i, data.slice(i, i + 500000));
+        if (!uploaded) {
+          const data = content(b.bytes, 8 * 1024 * 1024);
+          check(data && data.length % 4 === 0 && /^[a-zA-Z0-9+/]+={0,2}$/.test(data), "文件无效", 400);
+          return new FileUpload(data);
+        }
+        db.exec("INSERT INTO space_files VALUES(?,-1,?)", key, String(uploaded.size));
+        db.exec("DELETE FROM pending_space_files WHERE id=?", key);
       }
       const extra = kind === "task" ? this.task(s, actor, key, b) : kind === "memory" ? { approved: false } : {};
       db.exec(
@@ -505,14 +510,7 @@ export class Spaces {
       ? ""
       : this.version(id, item.rev);
     if (get) {
-      if (op === "file" && item.kind === "file")
-        return {
-          bytes: db
-            .exec<{ data: string }>("SELECT data FROM space_files WHERE item=? ORDER BY part", id)
-            .toArray()
-            .map((r) => r.data)
-            .join(""),
-        };
+      if (op === "file" && item.kind === "file") return fileSource(db, id);
       if (op === "version") return { text: this.version(id, Number(seg[4])) };
       check(op === "item" || op === "detail", "内容不存在", 404);
       return {

@@ -1,3 +1,4 @@
+import { FileUpload, ObjectFile, SpaceFiles } from "./spaceFiles";
 import { modelCatalog } from "../llm/catalog";
 import { configureNetGuard } from "../netguard";
 import { managedServices, spacesEnabled } from "./deployment";
@@ -42,6 +43,7 @@ class HttpError extends Error {
 export class Org extends DurableObject<Env> {
   private sql: SqlStorage;
   private spaces: Spaces;
+  private spaceFiles: SpaceFiles;
   private dek?: Promise<SecretBox>;
 
   constructor(ctx: DurableObjectState, env: Env) {
@@ -66,6 +68,7 @@ export class Org extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS notifications (seq INTEGER PRIMARY KEY AUTOINCREMENT, uid TEXT UNIQUE);
       CREATE TABLE IF NOT EXISTS usage_daily (day TEXT NOT NULL, user_id TEXT NOT NULL, runs INTEGER NOT NULL, tokens_in INTEGER NOT NULL, tokens_out INTEGER NOT NULL, PRIMARY KEY (day, user_id));
     `);
+    this.spaceFiles = new SpaceFiles(this.sql, env.FILES, () => this.id);
     this.spaces = new Spaces(this.sql, (user,action,id)=>this.audit(user,action,id));
     if (this.id) this.ctx.waitUntil(this.scheduleMaintenance());
   }
@@ -203,6 +206,7 @@ export class Org extends DurableObject<Env> {
       }
       await this.sync();
       await this.notifying;
+      await this.spaceFiles.cleanup();
     } finally { await this.scheduleMaintenance(); }
   }
 
@@ -244,7 +248,7 @@ export class Org extends DurableObject<Env> {
         this.sql.exec("UPDATE members SET email = ?, name = COALESCE(?, name) WHERE user_id = ?", caller.email ? normEmail(caller.email) : null, caller.name, caller.userId);
       }
       const res = await this.route(req, (m[2] ?? "/").replace(/\/+$/, "") || "/", url, caller, me, data);
-      // Space mutations only write local rows, audit and inbox. The organization
+      // File storage has its own commit protocol. The organization
       // queue is for directory and membership changes and has its own alarm.
       if (req.method !== "GET" && res.ok && !m[2]?.startsWith("/spaces/")) await this.sync();
       return res;
@@ -411,9 +415,19 @@ export class Org extends DurableObject<Env> {
     if (seg[0]==="spaces") {
       if (!spacesEnabled(this.env)) return fail("接口不存在", 404);
       try {
-        const run=()=>this.spaces.run(actor,m,seg,body<Form>(),req.headers.get("x-space-ai")==="1",req.headers.get("x-space-copy")==="1",admin);
+        const run = (file?: ObjectFile) => this.spaces.run(actor, m, seg, body<Form>(),
+          req.headers.get("x-space-ai") === "1", req.headers.get("x-space-copy") === "1", admin, file);
+        const afterIO = (file?: ObjectFile) => {
+          if (!this.member(actor)) throw new SpaceError("空间不存在或无权访问", 404);
+          return run(file);
+        };
         const readOnly=m==="GET" || (seg.length===4 && ["page","summary","activity"].includes(seg[2]) && seg[1]!=="directory");
-        const result=readOnly?run():this.ctx.storage.transactionSync(run);
+        const result = readOnly ? run() : this.ctx.storage.transactionSync(() => run());
+        if (result instanceof FileUpload)
+          return spaceJSON(await this.spaceFiles.upload(result, file =>
+            this.ctx.storage.transactionSync(() => afterIO(file))));
+        if (result instanceof ObjectFile)
+          return spaceJSON(await this.spaceFiles.read(result, () => afterIO()));
         return seg[2]==="page" && readOnly ? this.spaces.pageResponse(result) : spaceJSON(result);
       } catch (e) {
         if (e instanceof SpaceError) return spaceJSON({error:e.message,...e.extra},e.status);

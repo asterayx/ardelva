@@ -59,11 +59,17 @@ try {
   assert.equal((await user("item/" + note)).text, "D\nB\nE");
   await user("save/" + note, { rev: 1, text: "X\nB\nC" }, 409);
   assert.equal((await user("version/" + note + "/1")).text, "A\nB\nC");
+  await guest("create", { kind: "file", title: "denied", bytes: btoa("not permitted") }, 403);
+  await owner("create", { kind: "file", title: "invalid", bytes: "bad" }, 400);
   const file = await create("file", { bytes: btoa("file bytes") });
+  const binary = btoa(String.fromCharCode(0, 255, 32, 1).repeat(120001));
+  const large = await create("file", { bytes: binary, key: "u/other/att" });
+  assert.equal((await guest("file/" + large)).bytes, binary);
   assert.equal(atob((await user("file/" + file)).bytes), "file bytes");
   await owner("delete/" + file, { rev: 1 });
   await user("file/" + file, undefined, 404);
   await owner("restore/" + file, { rev: 2 });
+  assert.equal(atob((await user("file/" + file)).bytes), "file bytes");
   console.log("✓ three-way merge, overlapping edit, file, trash and restore");
   const table = await create("table", { fields: ["项目", "金额"] });
   await owner("addRow/" + table, {});

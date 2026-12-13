@@ -186,15 +186,20 @@ try {
   const { org } = await post("/orgs", { name: "升级演练" });
   const spaces = "/o/" + org.id + "/spaces";
   const room = await post(spaces, { name: "测试空间" });
+  const bytes = btoa("shared attachment");
+  const sharedFile = await post(spaces + "/" + room.id + "/create", { kind: "file", title: "record", bytes });
+  const download = spaces + "/" + room.id + "/file/" + sharedFile.id;
   await check();
   console.log(
     "PASS in-place personal account, encrypted API key, model, MCP, note, file, table, memory and conversation",
   );
   await start(root, data, true);
   await api("GET", spaces, undefined, 404);
+  await api("GET", download, undefined, 404);
   await check();
   await start(root, data);
   assert.equal((await get(spaces)).spaces[0].id, room.id);
+  assert.equal((await get(download)).bytes, bytes);
   await check();
   console.log("PASS team spaces disabled and re-enabled without losing data");
   await start(old, snapshot);
