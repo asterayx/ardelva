@@ -29,15 +29,21 @@ try{
  await click("管理中心");
  await page.getByText("组织运行概览").waitFor();
  await dev.api("POST",o+"/config/ops",{baseRev:(await dev.api("GET",o+"/config")).rev,ops:[{op:"put",coll:"services",item:{id:"VOICE",kind:"openaiTranscription",model:"test-asr",baseURL:"http://127.0.0.1:18998/v1",name:"Test ASR",extraHeaders:""}}]});
- const common=(await dev.api("GET",o+"/spaces")).spaces.find(s=>s.category==="common");
+ const rooms=(await dev.api("GET",o+"/spaces")).spaces;
+ const common=rooms.find(s=>s.category==="common"),department=rooms.find(s=>s.id!==common.id&&!s.archived);
  const base=o+"/spaces/"+common.id;
  const people=(await dev.api("GET",base)).items.find(i=>i.directory==="people");
  for(const width of [390,1440]){
    await page.setViewportSize({width,height:900});
    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
    const forward=forwardApi(dev.base,dev.token);
+   let asked;
    const e=await openEmbed(browser,server.origin,"screen",{api:(method,path,...args)=>{
      if(path.startsWith(o+"/spaces/")&&path.includes("/transcribe/"))return {body:{text:"会议试音"}};
+     if(path.startsWith(o+"/spaces/")&&path.includes("/knowledge/")){
+       asked=args[0];
+       return {body:{answer:"**检索结果**",methods:["全文"],partial:false,sources:[]}};
+     }
      return forward(method,path,...args);
    },viewport:{width,height:900}});
    await e.call("go","/enterprise");
@@ -45,7 +51,22 @@ try{
    await e.page.getByText("组织运行概览").waitFor();
    for(const view of [page,e.page])assert.ok(await view.locator(".ent-center .section-head h2").evaluate(h=>h.offsetHeight<50),"center heading must fit a line");
    await e.page.locator(".ent-room").first().click();
-   await e.page.getByText("询问企业知识库",{exact:false}).first().waitFor();
+   const ask=e.page.locator(".ent-ask");
+   const input=ask.getByRole("textbox"),scope=ask.getByLabel("知识范围");
+   await input.waitFor();
+   assert.equal(await scope.inputValue(),"common");
+   await scope.selectOption("custom");
+   const selected=ask.getByRole("checkbox",{checked:true}).first();
+   await selected.uncheck();
+   await input.fill("项目进度");
+   assert.ok(await ask.getByRole("button",{name:"发送"}).isDisabled());
+   await ask.getByRole("checkbox",{name:department.name,exact:true}).check();
+   await input.press("Shift+Enter");
+   await input.press("Enter");
+   await ask.locator("strong").filter({hasText:"检索结果"}).waitFor();
+   assert.deepEqual(asked,{text:"项目进度",scope:"custom",rooms:[department.id]});
+   await scope.selectOption("current");
+   assert.equal(await ask.locator(".ent-answer").count(),0);
    await e.page.locator(".ent-home").getByText("README.md").click();
    await e.page.locator(".notes.has-note .cm-content[contenteditable=false]").waitFor();
    await e.page.getByRole("button",{name:"编辑",exact:true}).click();
@@ -79,7 +100,6 @@ try{
    await e.call("go","/enterprise");
    await e.page.getByText("北辰",{exact:true}).click();
    await e.page.locator(".ent-room").first().click();
-   await e.page.getByRole("button",{name:"预览 README.md"}).click();
    await e.page.locator(".ent-home .cm-h1").filter({hasText:"欢迎加入 "+width}).waitFor();
    await e.call("go","/spaces?org="+org.id+"&space="+common.id+"&item="+people.id);
    await e.page.locator(".network-grid").filter({hasText:"未分配部门"}).waitFor();

@@ -1,3 +1,4 @@
+import { ComposerInput, ComposerSend } from "./ComposerInput";
 import { ShareDialog } from "./LinkSharing";
 import { Link2 } from "lucide-react";
 import { useImperativeHandle, type Ref, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
@@ -6,7 +7,7 @@ import { draftSlot } from "../lib/drafts";
 import { HtmlCard, isHtmlFile } from "./HtmlPreview";
 import { useLocation } from "wouter";
 import {
-  ArrowDown, ArrowUp, Square, Plus, ChevronRight, ChevronDown, Info, AlarmClock, FileText, Download, X, Loader2,
+  ArrowDown, Square, Plus, ChevronRight, ChevronDown, Info, AlarmClock, FileText, Download, X, Loader2,
   MoreHorizontal, Pencil, Trash2, ShieldCheck, Smartphone, NotebookPen, Copy, Check, TextCursorInput,
 } from "lucide-react";
 import { MicButton, voiceStatus } from "./Voice";
@@ -554,7 +555,6 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
   const [voice, setVoice] = useState<number | null>(null);
   const ta = useRef<HTMLTextAreaElement>(null);
   const file = useRef<HTMLInputElement>(null);
-  const composing = useRef(false);
 
   /// 识别出的文字插到光标处（没有焦点时接在末尾），不直接发送，方便先改一改
   const insertText = (t: string) => {
@@ -573,11 +573,6 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
     });
   };
 
-  useLayoutEffect(() => {
-    const el = ta.current!;
-    el.style.height = "auto";
-    el.style.height = Math.min(el.scrollHeight, 240) + "px";
-  }, [text]);
   // 有键盘的设备打开就能打字；触屏设备不自动聚焦，否则一打开就弹出键盘
   useEffect(() => { if (autoFocus && !matchMedia("(pointer: coarse)").matches) ta.current?.focus(); }, [autoFocus]);
 
@@ -655,21 +650,13 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
             ))}
           </div>
         )}
-        <textarea
-          ref={ta}
-          aria-label={placeholder ?? t("给 Ardelva 发消息")}
-          rows={1}
+        <ComposerInput
+          inputRef={ta}
+          label={placeholder ?? t("给 Ardelva 发消息")}
           value={text}
           placeholder={running ? t("补充说明，助理会在下一步看到…") : placeholder ?? t("给 Ardelva 发消息")}
-          onChange={(e) => setText(e.target.value)}
-          onCompositionStart={() => (composing.current = true)}
-          onCompositionEnd={() => (composing.current = false)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey && !composing.current && !e.nativeEvent.isComposing) {
-              e.preventDefault();
-              void submit();
-            }
-          }}
+          onChange={setText}
+          onSubmit={submit}
           onPaste={(e) => {
             const files = [...e.clipboardData.files];
             if (files.length) { e.preventDefault(); add(files); }
@@ -686,7 +673,7 @@ export function Composer({ draftId, starter, running, onSend, onStop, placeholde
             ? <button className="circle primary" onClick={onStop} aria-label={t("停止")} title={t("停止")}><Square size={13} fill="currentColor" /></button>
             : sendLabel
               ? <button className="btn sm primary composer-send-label" onClick={submit} disabled={!canSend} title={t("{label}（Enter）", { label: sendLabel })}>{sendLabel}</button>
-              : <button className="circle primary" onClick={submit} disabled={!canSend} aria-label={t("发送")} title={t("发送（Enter）")}><ArrowUp size={18} /></button>}
+              : <ComposerSend onSend={submit} disabled={!canSend} />}
         </div>
       </div>
       <div role="status" className={`composer-foot ${(failed || notice) && voice === null ? "warn" : ""}`}>

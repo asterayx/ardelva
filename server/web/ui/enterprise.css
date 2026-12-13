@@ -32,8 +32,24 @@
 .library-folder>.tree-row.open .chev{transform:rotate(90deg)}
 .library-children{margin-left:13px;min-width:0}
 .library-children .side-tree .tree-row{margin-left:0}
-.ent-ask summary{cursor:pointer;font-weight:600}.ent-ask small{opacity:.6;font-weight:400}
-.ent-ask button{white-space:normal;height:auto;min-height:36px;overflow-wrap:anywhere;max-width:100%}
+.ent-ask{margin:14px 0 20px;min-width:0;container-type:inline-size}
+.ent-ask .composer-wrap{padding:0}
+.ent-ask .composer:focus-within{border-color:var(--action);box-shadow:0 0 0 3px var(--tint)}
+.ent-ask .composer-bar{margin-top:6px}
+.ent-ask .ent-scope{position:relative;height:32px;min-width:0;padding:0 8px}
+.ent-scope svg{position:absolute;pointer-events:none}
+.ent-scope svg:last-child{right:8px}
+.ent-scope select{appearance:none;cursor:pointer;border:0;background:transparent;color:inherit;font:inherit;padding:0 20px;height:100%;min-width:0;text-overflow:ellipsis}
+.ent-scope:focus-within{outline:2px solid var(--action);outline-offset:1px}
+.ent-scope option{background:var(--card);color:var(--ink)}
+.ent-private{display:inline-flex;align-items:center;gap:4px;color:var(--ink-3);font-size:12px;margin-right:6px;white-space:nowrap}
+.ent-choices{display:flex;flex-wrap:wrap;gap:4px 12px;max-height:150px;overflow:auto;padding:4px 0 8px;border-bottom:1px solid var(--hairline)}
+.ent-choices label{display:flex;gap:6px;align-items:center;cursor:pointer;font-size:13px;min-height:32px;overflow-wrap:anywhere}
+.ent-choices input{accent-color:var(--action)}
+.ent-answer{padding:10px 6px 0;overflow-wrap:anywhere}
+.ent-answer .btn{white-space:normal;height:auto;min-height:36px;max-width:100%}
+@container (max-width:330px){.ent-private span{display:none}}
+@media(max-width:600px){.ent-ask .circle{height:42px;width:42px}.ent-ask .composer textarea{font-size:16px}.ent-ask .ent-scope{height:38px}}
 
 .ent-center .section-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px}
 .ent-center .section-head h2{flex:none;margin:0}
@@ -76,7 +92,6 @@
 .room-readme .tree-row{flex:1;min-width:0}
 .room-readme .icon-btn{flex:none;width:40px;height:40px;color:var(--ink-3)}
 .room-tree .ent-home .library-note .notes-page{padding:10px 18px 18px}
-.room-tree .ent-ask{margin-top:18px}
 .room-tree .notes-search input{min-width:0}
 .room-tree .notes-search button{flex:none}
 .team .room-tree{width:100%;box-sizing:border-box;padding:8px 0 20px;min-width:0}

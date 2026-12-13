@@ -1,5 +1,5 @@
 import { LibraryTabs } from "./notes/LibraryTabs";
-import { useLibraryFolder, useLibraryTab } from "../lib/libraryNavigation";
+import { useLibraryTab } from "../lib/libraryNavigation";
 import {SpaceTemplatePicker} from "./notes/OrganizationTemplates";
 import { directoryOrder } from "../../src/org/spaceTypes";
 import {TablePage} from "./TableGrid";
@@ -61,15 +61,15 @@ const names = () => ({
 });
 const formatNames = () => ({markdown:"Markdown",table:t("表格"),attachment:t("附件")});
 type HomeProps={s:SpaceData;go:(id:string)=>void;base:string;item:Item};
-function Homepage(props:HomeProps & {org:string}){
-  const {s,go,org,item}=props;
-  const [preview,setPreview]=useLibraryFolder("space/"+org+"/"+s.id+"/preview");
+function Homepage(props:HomeProps){
+  const {go,item}=props;
+  const [preview,setPreview]=useState(true);
   return <section className="ent-home library-folder">
     <div className="room-readme">
       <button className="tree-row" onClick={()=>go(item.id)}>
         <span className="chev-space"/><FileText size={16}/><span className="name">README.md</span>
       </button>
-      <button className="icon-btn" aria-expanded={preview} aria-label={t("预览 README.md")} title={t("预览 README.md")} onClick={()=>setPreview(!preview)}>
+      <button className="icon-btn" aria-expanded={preview} aria-label={preview?t("收起 README.md"):t("预览 README.md")} title={preview?t("收起 README.md"):t("预览 README.md")} onClick={()=>setPreview(!preview)}>
         {preview?<EyeOff size={16}/>:<Eye size={16}/>}
       </button>
     </div>
@@ -780,7 +780,9 @@ function Room({
                       {tags.map(value=><button key={value} onClick={()=>pickTag(value)}>#{value}</button>)}
                       {!tags.length&&<span>{t("暂无标签")}</span>}
                     </div>}
-                    {home && !found && !tag && libraryTab==="files" && <Homepage {...{s,go,org,base}} key={home.id} item={home}/>}
+                    {home && !found && !tag && libraryTab==="files" && <Homepage {...{s,go,base}} key={home.id} item={home}/>}
+                    <KnowledgeAsk base={base.slice(0,base.lastIndexOf("/"))} room={s} rooms={rooms}
+                      open={(sid,item)=>sid===s.id?go(item??""):navigate(sid,item)}/>
                     {!found && !tag && rooms.filter(r=>r.parent===s.id&&!r.archived).map(r=>
                       <RoomTree key={r.id} s={r} {...{rooms,org}} open={navigate} tab={libraryTab}/>)}
                     {(libraryTab!=="tags"||tag||found) && <div className="library-folder">
@@ -799,8 +801,6 @@ function Room({
                         }}/>
                       {!list.length && (found || tag || libraryTab==="tables" || !home) && <p className="hint">{t("这里暂无内容")}</p>}
                     </div>}
-                    <KnowledgeAsk base={base.slice(0,base.lastIndexOf("/"))} room={s} rooms={rooms}
-                      open={(sid,item)=>sid===s.id?go(item??""):navigate(sid,item)}/>
                   </div>
                 ) : <>
                 {tab === "items" && (

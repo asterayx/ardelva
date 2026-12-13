@@ -1,9 +1,11 @@
+import { ComposerInput, ComposerSend } from "./ComposerInput";
+import { Markdown, MarkdownHost } from "../markdown/Markdown";
 import { KnowledgeShortcuts } from "./notes/KnowledgeShortcuts";
 import { useLibraryFolder, type LibraryTab } from "../lib/libraryNavigation";
 import { t } from "../lib/i18n";
 import {readFolder,type Page} from "../lib/networkFolder";
 import { useEffect, useState } from "react";
-import { ArrowUpRight,Cloud,HardDrive,Hash,Building2,Users, ChevronRight, FileText, Folder, FolderOpen, Paperclip, Table2 } from "lucide-react";
+import { LockKeyhole, BookOpen, ChevronDown, ArrowUpRight,Cloud,HardDrive,Hash,Building2,Users, ChevronRight, FileText, Folder, FolderOpen, Paperclip, Table2 } from "lucide-react";
 import { Link, useLocation, useSearch } from "wouter";
 import { api, API } from "../lib/api";
 import { Orgs, type OrgInfo } from "../lib/orgs";
@@ -291,26 +293,97 @@ export function KnowledgeAsk({base,room,rooms,open}:{base:string;room:Space;room
   const [scope,set]=useState("common"),[chosen,pick]=useState([room.id]),[question,edit]=useState("");
   const [result,show]=useState<Answer>(),[status,say]=useState(""),[busy,wait]=useState(false);
   const [publishing,share]=useState(false);
-  return <details className="team-card ent-ask"><summary>询问企业知识库　<small>仅自己可见</small></summary>
-    <form className="ent-form" onSubmit={async e=>{
-      e.preventDefault();wait(true);show(undefined);say("");
-      try{show(await post<Answer>(base+"/"+room.id+"/knowledge/"+room.id,{text:question,scope,rooms:chosen}))}
-      catch(e){say(errorText(e))}finally{wait(false)}
-    }}>
-    <select className="select" value={scope} disabled={busy} aria-label="知识范围" onChange={e=>{set(e.target.value);show(undefined)}}>
-      <option value="common">当前空间与全员空间</option><option value="current">仅当前空间</option>
-      <option value="all">所有我能访问的空间</option><option value="custom">自选范围</option></select>
-    {scope==="custom"&&rooms.filter(s=>!s.archived).map(s=><label key={s.id}><input type="checkbox" checked={chosen.includes(s.id)} disabled={busy} onChange={e=>{show(undefined);pick(e.target.checked?[...chosen,s.id]:chosen.filter(id=>id!==s.id))}}/>{s.name}</label>)}
-    <input className="input" required maxLength={500} disabled={busy} value={question} onChange={e=>{edit(e.target.value);show(undefined)}} placeholder="基于文档、会议、任务和已批准记忆提问"/>
-    <button className="btn primary" disabled={busy||!question.trim()||scope==="custom"&&!chosen.length}>{busy?"查找资料中…":"提问"}</button>
-    </form>
-    {result&&<><p style={{whiteSpace:"pre-wrap"}}>{result.answer}</p>
-      <p className="hint">{result.methods.join(" · ")}{result.partial?" · 部分资料仍待索引":""}</p>
-      {result.sources.map((s,i)=><button className="btn sm" key={i} onClick={()=>open(s.space,s.id)}>{s.room} / {s.title} · v{s.rev}</button>)}
-      {result.sources.every(s=>s.space===room.id)&&["owner","admin","editor"].includes(room.role)&&<button className="btn" onClick={()=>share(true)}>保存为当前空间文档</button>}
-      {publishing&&<Modal title="向整个空间发布回答" onClose={()=>share(false)} actions={<button className="btn primary" disabled={busy} onClick={async()=>{
-        wait(true);try{const r=await post<{id:string}>(base+"/"+room.id+"/create",{kind:"note",title:question.slice(0,200),text:result.answer+"\n\n"+result.sources.map(s=>s.title+" v"+s.rev).join("\n")});open(room.id,r.id)}
-        catch(e){say(errorText(e))}finally{share(false);wait(false)}
-      }}>确认发布</button>}>{result.answer}</Modal>}</>}
-    {status&&<p role="alert">{status}</p>}</details>
+  const available = rooms.filter(s => !s.archived);
+  const selected = available.filter(s => chosen.includes(s.id)).map(s => s.id);
+  const canSend = !busy && !!question.trim() && (scope !== "custom" || !!selected.length);
+  function resetAnswer() {
+    show(undefined);
+    say("");
+  }
+  async function send() {
+    if (!canSend) return;
+    wait(true);
+    resetAnswer();
+    try {
+      show(await post<Answer>(base+"/"+room.id+"/knowledge/"+room.id, {
+        text: question.trim(), scope, rooms: scope === "custom" ? selected : [],
+      }));
+    } catch (e) { say(errorText(e)); }
+    finally { wait(false); }
+  }
+  async function publish(answer: Answer) {
+    wait(true);
+    say("");
+    try {
+      const r = await post<{id:string}>(base+"/"+room.id+"/create", {
+        kind: "note", title: question.trim().slice(0,200),
+        text: answer.answer+"\n\n"+answer.sources.map(s=>s.title+" v"+s.rev).join("\n"),
+      });
+      open(room.id,r.id);
+    } catch (e) { say(errorText(e)); }
+    finally { share(false); wait(false); }
+  }
+  return <section className="ent-ask" aria-label={t("AI 助理")}>
+    <div className="composer-wrap">
+      <div className="composer">
+        {scope === "custom" && <div className="ent-choices" role="group" aria-label={t("选择空间")}>
+          {available.map(s => <label key={s.id}>
+            <input type="checkbox" checked={chosen.includes(s.id)} disabled={busy} onChange={e => {
+              resetAnswer();
+              pick(e.target.checked ? [...chosen,s.id] : chosen.filter(id => id !== s.id));
+            }}/>{s.name}
+          </label>)}
+        </div>}
+        <ComposerInput placeholder={t("问助理，查找企业知识库中的资料…")}
+          value={question} maxLength={500} disabled={busy} onSubmit={send}
+          onChange={value => { edit(value); resetAnswer(); }}/>
+        <div className="composer-bar">
+          <label className="agent-chip ent-scope">
+            <BookOpen size={14} aria-hidden="true"/>
+            <select value={scope} disabled={busy} aria-label={t("知识范围")} onChange={e => {
+              set(e.target.value);
+              resetAnswer();
+            }}>
+              <option value="common">{t("当前空间与全员空间")}</option>
+              <option value="current">{t("仅当前空间")}</option>
+              <option value="all">{t("所有我能访问的空间")}</option>
+              <option value="custom">{t("自选范围")} · {selected.length}</option>
+            </select>
+            <ChevronDown size={14} aria-hidden="true"/>
+          </label>
+          <span className="spacer"/>
+          <small className="ent-private" title={t("仅自己可见")}>
+            <LockKeyhole size={13}/><span>{t("仅自己可见")}</span>
+          </small>
+          <ComposerSend onSend={send} disabled={!canSend}/>
+        </div>
+      </div>
+    </div>
+    {busy && !publishing && <p role="status" className="hint">{t("查找资料中…")}</p>}
+    {status && <p role="alert">{status}</p>}
+    {result && <div className="ent-answer">
+      <MarkdownHost.Provider value={{
+        image: alt => <span>{alt}</span>,
+        chart: source => <pre>{source}</pre>,
+        openNote: title => {
+          const matches = result.sources.filter(s => s.title === title);
+          if (matches.length === 1) open(matches[0].space, matches[0].id);
+          else say(t("请从下方引用中打开文档"));
+        },
+      }}>
+        <Markdown text={result.answer}/>
+      </MarkdownHost.Provider>
+      <p className="hint">{[...result.methods, ...(result.partial ? [t("部分资料仍待索引")] : [])].join(" · ")}</p>
+      <div className="team-line">
+        {result.sources.map((s,i) => <button className="btn sm" key={i}
+          onClick={()=>open(s.space,s.id)}>{s.room} / {s.title} · v{s.rev}</button>)}
+        {result.sources.every(s=>s.space===room.id) && ["owner","admin","editor"].includes(room.role) &&
+          <button className="btn sm" onClick={()=>share(true)}>{t("保存为当前空间文档")}</button>}
+      </div>
+      {publishing && <Modal title={t("向整个空间发布回答")} onClose={()=>share(false)}
+        actions={<button className="btn primary" disabled={busy} onClick={()=>void publish(result)}>
+          {t("确认发布")}
+        </button>}>{result.answer}</Modal>}
+    </div>}
+  </section>;
 }
