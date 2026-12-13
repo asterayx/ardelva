@@ -270,6 +270,10 @@ struct TemplatesManagerView: View {
             do {
                 struct R: Decodable { var seeded: [String] }
                 await notes.sync()
+                if try await DeviceLibrary.scope(api) != nil {
+                    await notes.seedTemplatesIfNeeded(settings)
+                    return
+                }
                 let r = try await api.request("POST", "/notes/seed-templates", as: R.self)
                 await notes.sync()
                 notice = r.seeded.isEmpty ? String(localized: "默认模板都在，没有要补的") : String(localized: "已补回 \(r.seeded.count) 个默认模板")
@@ -301,6 +305,64 @@ struct LibraryFolderLabel: View {
         }.contentShape(Rectangle())
             .accessibilityElement(children: .combine)
             .accessibilityValue(Text(source))
+    }
+}
+
+struct OrganizationDocument: Decodable, Identifiable {
+    let id: String
+    let title: String
+    let room: String
+    let space: String
+    let filename: String
+    let kind: String
+    let tags: [String]?
+    var templateName: String { String(title.dropFirst(3)).replacingOccurrences(of: ".md", with: "") }
+
+    static func load(_ api: CloudAPI, templates: Bool) async throws -> (String, [OrganizationDocument]) {
+        struct Membership: Decodable {
+            struct Organization: Decodable { let id: String }
+            let single: Bool?
+            let orgs: [Organization]
+        }
+        let mine = try await api.request("GET", "/orgs", as: Membership.self)
+        guard mine.single == true, let org = mine.orgs.first else { return ("", []) }
+        let path = "/o/" + org.id + "/spaces/" + (templates ? "templates" : "names")
+        return (org.id, try await api.request("GET", path, as: [OrganizationDocument].self))
+    }
+}
+
+struct LibrarySearchMatches: View {
+    let query: String
+    let openTable: (String) -> Void
+    @Environment(CloudSession.self) private var cloud
+    @State private var org = ""
+    @State private var entries: [OrganizationDocument] = []
+    @State private var selected: OrganizationDocument?
+    var body: some View {
+        let q = query.trimmingCharacters(in: .whitespaces)
+        VStack(alignment: .leading, spacing: 10) {
+        ForEach(TableListStore.shared.tables.filter { $0.name.localizedCaseInsensitiveContains(q) }) { table in
+            Button { openTable("/tables/"+table.id) } label: { Label(table.name, systemImage: "tablecells") }
+        }
+        ForEach(entries.filter { ($0.room + "/" + $0.filename).localizedCaseInsensitiveContains(q) }) { entry in
+            Button { selected = entry } label: {
+                Label(entry.room + " / " + entry.filename, systemImage: entry.kind == "table" ? "tablecells" : "doc.text")
+            }
+        }
+        }
+        .task(id: cloud.api?.token) {
+            entries = []
+            await TableListStore.shared.refresh()
+            guard let api = cloud.api, let result = try? await OrganizationDocument.load(api, templates: false),
+                  !Task.isCancelled, api.token == cloud.api?.token else { return }
+            (org, entries) = result
+        }
+        .sheet(item: $selected) { doc in
+            NavigationStack {
+                WebScreenView(path: "/spaces?org="+org+"&space="+doc.space+"&item="+doc.id, title: doc.title)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { selected = nil } } }
+            }
+        }
     }
 }
 
@@ -347,20 +409,16 @@ struct OrganizationFolders: View {
             if let org {
                 let root = "org/" + org.id
                 let expanded = notes.library.expanded(root, initial: true)
-                Button { notes.library.toggle(root, initial: true) } label: {
-                    LibraryFolderLabel(name: String(localized: "组织知识库"), source: "网络", expanded: expanded)
+                HStack {
+                    Button { notes.library.toggle(root, initial: true) } label: {
+                        LibraryFolderLabel(name: String(localized: "组织知识库"), source: "网络", expanded: expanded)
+                    }
+                    Button { target = Destination(id: "/spaces?org="+org.id, title: "组织空间") } label: {
+                        Image(systemName: "arrow.up.right").accessibilityLabel("组织空间")
+                    }
                 }
                 if expanded {
                     VStack(alignment: .leading, spacing: 10) {
-                        HStack {
-                            Button { target = Destination(id: "/spaces?org="+org.id, title: "组织空间") } label: {
-                                Label("组织空间", systemImage: "building.2")
-                            }
-                            Spacer()
-                            if org.role != "member" {
-                                Button("管理中心") { target = Destination(id: "/org/"+org.id, title: "组织管理中心") }
-                            }
-                        }.font(.caption)
                         ForEach(rooms.filter { room in !rooms.contains { $0.id == room.parent } }) { room in
                             branch(room, org: org.id)
                         }
@@ -387,15 +445,18 @@ struct OrganizationFolders: View {
         let expanded = notes.library.expanded(key)
         let items = contents[room.id] ?? []
         return AnyView(VStack(alignment: .leading, spacing: 8) {
-            Button { notes.library.toggle(key) } label: {
-                LibraryFolderLabel(name: room.name, source: "网络", expanded: expanded)
+            HStack {
+                Button { notes.library.toggle(key) } label: {
+                    LibraryFolderLabel(name: room.name, source: "网络", expanded: expanded)
+                }
+                Button { target = Destination(id: path, title: room.name) } label: {
+                    Image(systemName: "arrow.up.right").accessibilityLabel("空间概览")
+                }
             }
             if expanded {
                 VStack(alignment: .leading, spacing: 8) {
                     if notes.library.tab == "files" {
-                        Button { target = Destination(id: path, title: room.name) } label: {
-                            Label("README.md", systemImage: "doc.text")
-                        }
+                        entries(items.filter { $0.home == true }, path: path)
                         entries(items.filter { $0.directory != nil }, path: path)
                     }
                     ForEach(rooms.filter { $0.parent == room.id }) { child in
@@ -410,14 +471,14 @@ struct OrganizationFolders: View {
                             }
                         }
                     } else {
-                        folders(items.filter { $0.directory == nil && ($0.format == "table") == (notes.library.tab == "tables") },
+                        folders(items.filter { $0.home != true && $0.directory == nil && ($0.format == "table") == (notes.library.tab == "tables") },
                                 path: path, key: key, prefix: "")
                     }
                 }.padding(.leading, 16).task(id: key) {
                     guard let api = cloud.api else { return }
                     let result = try? await api.request("GET", "/o/"+org+"/spaces/"+room.id, as: Contents.self)
                     guard !Task.isCancelled, api.token == cloud.api?.token else { return }
-                    contents[room.id] = result?.items.filter { $0.deleted == 0 && $0.home != true }.sorted { $0.order < $1.order }
+                    contents[room.id] = result?.items.filter { $0.deleted == 0 }.sorted { $0.order < $1.order }
                 }
             }
         })
@@ -463,7 +524,7 @@ struct OrganizationFolders: View {
               let library = try? await api.request("GET", "/o/"+first.id+"/spaces", as: SpaceList.self),
               !Task.isCancelled, api.token == cloud.api?.token else { return }
         org = first
-        let order = ["common","department","project","topic"]
+        let order = ["common","department"]
         rooms = library.spaces.filter { $0.archived == 0 }.sorted {
             (order.firstIndex(of: $0.category ?? "") ?? 4) < (order.firstIndex(of: $1.category ?? "") ?? 4)
         }

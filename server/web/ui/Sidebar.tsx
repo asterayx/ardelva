@@ -9,13 +9,14 @@ import { Orgs } from "../lib/orgs";
 import { useCallback, useEffect, useMemo, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Link, useLocation } from "wouter";
 import {
-  Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarCheck, CalendarDays, FileText, MessagesSquare, MessageSquare,
+  Building2, Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarCheck, CalendarDays, FileText, MessagesSquare, MessageSquare,
   ChevronDown, ChevronLeft, ChevronRight, Plus, FileUp, FolderPlus, Trash2, Settings2, Table2, SquarePen, Sun, ListTodo,
   type LucideIcon,
 } from "lucide-react";
 import { NoteIcon } from "./notes/NoteIcon";
 import { useStore } from "../lib/store";
 import { useRecent } from "../lib/recent";
+import {populateTemplates} from "./notes/Templates";
 import { useNotes } from "../lib/notes";
 import { usePins } from "../lib/pins";
 import { openTodayJournal } from "./MobileTabs";
@@ -40,18 +41,18 @@ const MODE_ITEMS: { mode: Mode; label: string; icon: LucideIcon }[] = [
 
 export function useShowSpaces() {
   const configVersion = useStore((s) => s.configVersion);
-  const [showSpaces, setShowSpaces] = useState(false);
+  const [showSpaces, setShowSpaces] = useState<string|boolean>(false);
   useEffect(() => {
     const c = new AbortController();
     Orgs.mine(c.signal).then((d) => {
-      if (!c.signal.aborted) setShowSpaces(d.spacesEnabled !== false && !!(d.orgs.length || d.invites.length));
+      if (!c.signal.aborted) setShowSpaces(d.single&&d.orgs[0]&&d.orgs[0].role!=="member"?d.orgs[0].id:d.spacesEnabled !== false && !!(d.orgs.length || d.invites.length));
     }).catch(() => { /* 旧服务器没有组织接口，仍可用个人功能 */ });
     return () => c.abort();
   }, [configVersion]);
   return showSpaces;
 }
 
-export function Sidebar({ open, showSpaces }: { open: boolean; showSpaces: boolean }) {
+export function Sidebar({ open, showSpaces }: { open: boolean; showSpaces: boolean|string }) {
   const connection = useStore((s) => s.connection);
   const version = useBuildVersion();
   const [location, navigate] = useLocation();
@@ -62,6 +63,15 @@ export function Sidebar({ open, showSpaces }: { open: boolean; showSpaces: boole
   const recentOpen = useSidebar((s) => s.recentOpen);
   const width = useSidebar((s) => s.width);
   useEffect(() => { if (!useNotes.getState().loaded) void useNotes.getState().refresh(); }, []);
+  // Seed on library startup, even when the first URL is /templates or a shared document.
+  useEffect(()=>{
+    if(!notesLoaded)return;
+    let live=true;
+    populateTemplates().then(r=>{
+      if(live&&r.seeded.length)void useNotes.getState().refresh();
+    }).catch(()=>{ /* Retry the next time the library starts. */ });
+    return ()=>{live=false};
+  },[notesLoaded]);
   // 打开了哪块的页面（链接、推送、后退……）：侧栏跟着切到那块，并记下那块停在哪
   useEffect(() => { useSidebar.getState().visit(location); }, [location]);
   // 最近打开的笔记（对话在「助理」下面按时间列着）；删掉的不显示
@@ -96,6 +106,7 @@ export function Sidebar({ open, showSpaces }: { open: boolean; showSpaces: boole
     { href: "/memory", label: t("记忆"), icon: Brain, active: location.startsWith("/memory") },
     { href: "/tasks", label: t("定时任务"), icon: AlarmClock, active: location.startsWith("/tasks") },
     { href: "/stats", label: t("运行统计"), icon: BarChart3, active: location.startsWith("/stats") },
+    ...(typeof showSpaces==="string"?[{href:"/org/"+showSpaces,label:t("组织管理中心"),icon:Building2,active:location==="/org/"+showSpaces}]:[]),
     { href: "/settings", label: t("设置"), icon: Settings, active: location.startsWith("/settings") },
   ];
 
@@ -164,7 +175,7 @@ export function Sidebar({ open, showSpaces }: { open: boolean; showSpaces: boole
               </Link>
             ))}
           </div>}
-          <LibraryNav sidebar activeId={activeNote} showSpaces={showSpaces}/>
+          <LibraryNav sidebar activeId={activeNote} showSpaces={!!showSpaces}/>
         </> : mode === "chats" ? <>
           <nav className="sidebar-main">
             <Link href="/chat" className={`nav-item ${location === "/chat" ? "active" : ""}`}><SquarePen size={16} strokeWidth={1.75} />{t("新对话")}</Link>

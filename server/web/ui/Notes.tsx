@@ -1,6 +1,7 @@
+import {LibraryMatches} from "./notes/LibrarySearch";
 import {NotePage,NoteControls,SaveBadge,useNoteLayout} from "./notes/NotePage";
 import { ShareDialog } from "./LinkSharing";
-import { accountKey } from "../lib/account";
+import {renderOrganizationTemplate,type OrganizationTemplate} from "./notes/OrganizationTemplates";
 // 笔记页：实时预览编辑器 + 反向链接、大纲、助理侧栏。文件树在侧栏「知识库」下面（ui/notes/Tree.tsx）。
 // 没打开笔记时（/notes）是知识库首页：全文搜索、标签、空库说明；手机上文件树在侧栏抽屉里。
 import { keys, lang, t } from "../lib/i18n";
@@ -236,19 +237,12 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     useNewPageRequest.getState().take();
     setNewPage(where ? { name: "", dir: where.dir, linkDir: where.linkDir } : { name: "", dir: note ? parentDir(note.path) : "" });
   }, [newRequest]);
-  // 第一次用时放进默认模板（服务器记着只放一次）
-  useEffect(() => {
-    if (!loaded || sessionStorage.getItem(accountKey("ardelva.notes.seeded"))) return;
-    sessionStorage.setItem(accountKey("ardelva.notes.seeded"), "1");
-    void NotesAPI.seedTemplates().catch(() => undefined);
-  }, [loaded]);
-
   // 全文搜索（打字停 300 毫秒后）；「tag:xx」或「#xx」按标签筛选
   const tagQuery = /^(?:tag:|#)(\S+)$/i.exec(query.trim())?.[1] ?? null;
   useEffect(() => {
     const q = query.trim();
     if (tagQuery) { setHits(null); return; }
-    if (q.length < 2) { setHits(null); return; }
+    if (!q) { setHits(null); return; }
     const t = setTimeout(() => NotesAPI.search(q).then(setHits).catch(() => setHits([])), 300);
     return () => clearTimeout(t);
   }, [query, tagQuery]);
@@ -261,12 +255,12 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     try { await f(); } catch (e) { setError(errorText(e)); }
   };
 
-  const createNote = async (dir: string, title: string, content?: string, template?: NoteMeta, parent?: string) => {
+  const createNote = async (dir: string, title: string, content?: string, template?: NoteMeta, parent?: string, shared?:OrganizationTemplate) => {
     const name = safeFileName(title || t("未命名"));
     let path = dir ? `${dir}/${name}.md` : `${name}.md`;
     for (let i = 2; notes.some((n) => n.path.toLowerCase() === path.toLowerCase()); i++) path = dir ? `${dir}/${name} ${i}.md` : `${name} ${i}.md`;
     let cursor: number | null = null;
-    if (template) { const r = await renderFromTemplate(template, title); content = r.text; cursor = r.cursor; }
+    if (template||shared) { const r = shared?await renderOrganizationTemplate(shared,title):await renderFromTemplate(template!, title); content = r.text; cursor = r.cursor; }
     if (parent) {
       const before = content ?? "";
       content = withParent(before, parent, lang);
@@ -459,12 +453,13 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
     <div className="notes-scroll"><div className="notes-home">
       <div className="notes-search notes-home-search">
         <Search size={15} />
-        <input ref={searchBox} placeholder={t("搜索笔记全文，或输入 #标签")} value={query} onChange={(e) => setQuery(e.target.value)} />
+        <input ref={searchBox} placeholder={t("搜索名称、笔记全文或 #标签")} value={query} onChange={(e) => setQuery(e.target.value)} />
         {query && <button className="icon-btn sm" onClick={() => setQuery("")} aria-label={t("清除")}><X size={14} /></button>}
       </div>
       {!loaded && !loadError && <div className="empty">{t("正在加载…")}</div>}
       {loadError && <div className="empty">{loadError}</div>}
       {!query.trim() && (compact ? <LibraryNav tag={tag} onTag={setTag}/> : <LibraryTabs/>)}
+      {!!query.trim()&&<LibraryMatches query={query.trim()}/>}
       {tagQuery ? (
         notesWithTag(notes, tagQuery).length === 0 ? <div className="empty">{t("没有带 #{tag} 的笔记", { tag: tagQuery })}</div> : notesWithTag(notes, tagQuery).map((n) => (
           <button key={n.id} className="notes-hit" onClick={() => open(n)}>
@@ -474,7 +469,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           </button>
         ))
       ) : hits ? (
-        hits.length === 0 ? <div className="empty">{t("没有找到")}</div> : hits.map((h) => (
+        hits.length === 0 ? <div className="empty">{t("个人笔记中没有匹配项")}</div> : hits.map((h) => (
           <button key={h.note.id} className="notes-hit" onClick={() => open(h.note)}>
             <b>{h.note.title || baseName(h.note.path)}</b>
             <small>{h.note.path}</small>
@@ -576,7 +571,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       </NotePage>
       {newPage && <NewPageDialog init={newPage} notes={notes} settings={nset} types={pagesIdx.types} onClose={() => setNewPage(null)}
         onDaily={() => { setNewPage(null); void openDaily(); }}
-        onCreate={(r) => act(async () => { await createNote(r.dir, r.name, r.template ? undefined : `# ${r.name}\n\n`, r.template, r.parent); setNewPage(null); })} />}
+        onCreate={(r) => act(async () => { await createNote(r.dir, r.name, r.template ? undefined : `# ${r.name}\n\n`, r.template, r.parent,r.shared); setNewPage(null); })} />}
       {history && <HistoryModal note={history} onClose={() => setHistory(null)} />}
       {picker && <TemplatePicker notes={notes} settings={nset} onPick={applyTemplate} onClose={() => setPicker(false)} />}
       {palette === "switch" && <QuickSwitcher notes={notes} onOpen={open} onClose={() => setPalette(null)}

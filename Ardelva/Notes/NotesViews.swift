@@ -182,7 +182,8 @@ struct NotesFolderView: View {
         List {
             if !query.trimmingCharacters(in: .whitespaces).isEmpty {
                 let hits = notes.search(query)
-                if hits.isEmpty { Text("没有找到").foregroundStyle(Theme.tertiaryInk) }
+                LibrarySearchMatches(query: query) { path.append(.tables($0)) }
+                if hits.isEmpty { Text("个人笔记中没有匹配项").foregroundStyle(Theme.tertiaryInk) }
                 ForEach(hits) { h in
                     Button { open(h.path) } label: {
                         VStack(alignment: .leading, spacing: 3) {

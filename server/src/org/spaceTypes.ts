@@ -16,7 +16,7 @@ export function documentName(title:string,kind:ItemKind) {
   return formatOf(kind)==="markdown" && !/\.md$/i.test(title) ? title+".md" : title;
 }
 export interface Space {
-  category?: "common" | "department" | "project" | "topic";
+  category?: "common" | "department";
   manager?: boolean;
   parent?: string;
   inherit?: number;

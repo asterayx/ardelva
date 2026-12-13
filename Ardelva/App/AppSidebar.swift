@@ -373,6 +373,7 @@ struct AppSidebar: View {
     @AppStorage("sidebar.mode") private var storedMode = SidebarMode.notes
     /// 知识库上次停在的笔记：点顶上的「知识库」回到它
     @AppStorage("sidebar.lastNote") private var lastNote = ""
+    @State private var libraryQuery = ""
     @AppStorage("sidebar.recentOpen") private var recentOpen = true
     @AppStorage("planTab") private var planTab = PlanTab.today
     @State private var newPage = false
@@ -419,6 +420,7 @@ struct AppSidebar: View {
         }
         .environment(\.defaultMinListRowHeight, 28)
         .navigationTitle("Ardelva")
+        .task(id: cloud.api?.token) { await notes.seedTemplatesIfNeeded(NoteTemplates.settings(store.settings)) }
         .sheet(isPresented: $newPage) {
             NewPageSheet(parent: nil, initialFolder: "", onDaily: openDaily) { p in openNote(p) }
         }
@@ -457,6 +459,14 @@ struct AppSidebar: View {
         SidebarRecentSection(isExpanded: $recentOpen, activePath: activeNote,
                              hidden: Set(pinnedNotes.map(NotePaths.key)), open: openNote)
         Section {
+            SidebarFilterField(text: $libraryQuery)
+            if !libraryQuery.trimmingCharacters(in: .whitespaces).isEmpty {
+                SidebarNoteTree(activePath: activeNote, open: openNote, query: libraryQuery)
+                LibrarySearchMatches(query: libraryQuery) { path in
+                    UserDefaults.standard.set(path, forKey: SidebarTables.pathKey)
+                    navigate(.tables)
+                }
+            } else {
             LibraryTabPicker()
             PersonalLibraryButton()
             if notes.library.expanded("personal", initial: true) {
@@ -478,6 +488,7 @@ struct AppSidebar: View {
                 }
             }
             OrganizationFolders()
+            }
         } header: {
             Text("知识库")
         }
@@ -1023,7 +1034,7 @@ struct SidebarNoteTree: View {
     let open: (String) -> Void
     @Environment(NotesStore.self) private var notes
     @Environment(AppStore.self) private var store
-    @State private var query = ""
+    var query = ""
     /// 展开的文件夹（NotePaths.key，换行分隔）
 
     static func decode(_ raw: String) -> Set<String> { Set(raw.split(separator: "\n").map(String.init)) }
@@ -1084,8 +1095,7 @@ struct SidebarNoteTree: View {
     }
 
     var body: some View {
-        SidebarFilterField(text: $query)
-            .onChange(of: query) { pages = SidebarPages() }
+
         let list = rows
         if list.isEmpty {
             Text(query.isEmpty ? String(localized: "未归档的文件可在「标签」中查看") : String(localized: "没有找到"))

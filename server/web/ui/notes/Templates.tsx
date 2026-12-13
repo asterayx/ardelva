@@ -4,7 +4,7 @@ import { lang, t } from "../../lib/i18n";
 import { FOLDER_NAMES, existsIn, localName } from "../../../src/notes/lang";
 import { useEffect, useMemo, useState } from "react";
 import { ChevronDown, ChevronRight, FileText, Hash } from "lucide-react";
-import { API } from "../../lib/api";
+import { API, auth } from "../../lib/api";
 import { NotesAPI, baseName, useNotes, type NoteMeta } from "../../lib/notes";
 import { Modal, errorText } from "../common";
 import {
@@ -20,6 +20,13 @@ export const today = () => nowParts(localTZ());
 let cached: NoteSettings | null = null;
 let loading: Promise<void> | undefined;
 const listeners = new Set<(s: NoteSettings) => void>();
+
+export async function populateTemplates(){
+  if(!auth.localLibrary)return NotesAPI.seedTemplates();
+  await loading;
+  const s=cached??noteSettings((await API.config()).config.settings);
+  return NotesAPI.seedTemplates({notesTemplateFolder:s.templateFolder,language:s.lang,notesDailyTemplate:s.dailyTemplate});
+}
 
 /// 笔记设置（存在用户配置里，各设备同步）
 export function useNoteSettings(): [NoteSettings, (patch: Partial<NoteSettings>) => Promise<void>] {

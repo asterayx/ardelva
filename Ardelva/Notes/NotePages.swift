@@ -611,6 +611,12 @@ struct NewPageSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var name = ""
     @State private var template = ""
+    @State private var organization = ""
+    @State private var sharedTemplates: [OrganizationDocument] = []
+    @State private var saving = false
+    @State private var savingTask: Task<Void, Never>?
+    private struct TemplateBody: Decodable { let text: String; let title: String; let deleted: Int }
+
     @State private var folder = ""
     @State private var folderTouched = false
     /// 最近一次按模板自动填的「放在」：手动改成别的才算 folderTouched
@@ -619,7 +625,7 @@ struct NewPageSheet: View {
     @State private var errorText: String?
     @FocusState private var nameFocused: Bool
 
-    private var canCreate: Bool { !name.trimmingCharacters(in: .whitespaces).isEmpty }
+    private var canCreate: Bool { !saving && !name.trimmingCharacters(in: .whitespaces).isEmpty }
 
     var body: some View {
         let s = NoteTemplates.settings(store.settings)
@@ -638,6 +644,16 @@ struct NewPageSheet: View {
                         typeCard(String(localized: "空白页"), icon: "doc", on: template.isEmpty) { template = "" }
                     }
                     .padding(.vertical, 4)
+                }
+                if !sharedTemplates.isEmpty {
+                    Section("组织模板") {
+                        Picker("组织模板", selection: Binding(get: {
+                            template.hasPrefix("org:") ? template : ""
+                        }, set: { template = $0 })) {
+                            Text("选择模板").tag("")
+                            ForEach(sharedTemplates) { doc in Text(doc.templateName).tag("org:" + doc.id) }
+                        }
+                    }
                 }
                 Section("名字") {
                     TextField("页面名字", text: $name)
@@ -690,9 +706,18 @@ struct NewPageSheet: View {
                 folderTouched = lockFolder
                 nameFocused = initialName.isEmpty
             }
+            .task(id: notes.cloudAPI?.token) {
+                sharedTemplates = []
+                guard let api = notes.cloudAPI else { return }
+                await notes.seedTemplatesIfNeeded(s)
+                guard let result = try? await OrganizationDocument.load(api, templates: true),
+                      !Task.isCancelled, api.token == notes.cloudAPI?.token else { return }
+                (organization, sharedTemplates) = result
+            }
+            .onDisappear { savingTask?.cancel() }
             .onChange(of: template) {
                 guard !folderTouched else { return }
-                let f = template.isEmpty ? nil : NotePages.defaultFolder(templateContent: notes.read(template), lang: NoteLang(store.settings),
+                let f = template.isEmpty || template.hasPrefix("org:") ? nil : NotePages.defaultFolder(templateContent: notes.read(template), lang: NoteLang(store.settings),
                                                                          exists: { notes.existsUnder($0) })
                 autoFolder = f ?? initialFolder
                 folder = autoFolder
@@ -743,10 +768,32 @@ struct NewPageSheet: View {
     private var cleanFolder: String { folder.trimmingCharacters(in: CharacterSet(charactersIn: " /")) }
 
     private func create(_ s: NoteTemplates.Settings) {
+        guard canCreate else { return }
+        if template.hasPrefix("org:") {
+            guard let doc = sharedTemplates.first(where: { "org:" + $0.id == template }),
+                  let api = notes.cloudAPI else { return }
+            saving = true
+            savingTask = Task { @MainActor in
+                defer { saving = false }
+                do {
+                    let path = "/o/" + organization + "/spaces/" + doc.space + "/item/" + doc.id
+                    let body = try await api.request("GET", path, as: TemplateBody.self)
+                    guard !Task.isCancelled, notes.cloudAPI?.token == api.token, template == "org:" + doc.id else { return }
+                    guard body.deleted == 0, body.title.hasPrefix("模板/") else { throw CloudError.http(404, "文档不存在") }
+                    save(s, source: body.text)
+                } catch { errorText = error.localizedDescription }
+            }
+        } else {
+            save(s, source: template.isEmpty ? nil : notes.read(template))
+        }
+    }
+
+    private func save(_ s: NoteTemplates.Settings, source: String?) {
         let title = name.trimmingCharacters(in: .whitespaces)
+        guard !title.isEmpty else { return }
         do {
             var text = "", cursor: Int?
-            if !template.isEmpty { (text, cursor) = NoteTemplates.render(notes.read(template), title: title, date: NoteTemplates.now()) }
+            if let source { (text, cursor) = NoteTemplates.render(source, title: title, date: NoteTemplates.now()) }
             if let parent, withParent {
                 let before = (text as NSString).length
                 text = NotePages.withParent(text, name: NotePaths.baseName(parent), lang: s.lang)

@@ -3,7 +3,7 @@ import type { Vocabulary } from "../../src/org/vocabulary";
 // 权限由服务端检查；这里只按角色决定显示哪些页签。设计见 docs/architecture/organizations.md
 import { Center, EnterpriseSetup } from "./Enterprise";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { Link, useLocation } from "wouter";
+import { Link, useLocation, useSearch } from "wouter";
 import { Building2, ChevronRight, Copy, Download, LogOut, Pencil, Plus, Trash2, Undo2, Users, X } from "lucide-react";
 import { APIError, api, apiResponse } from "../lib/api";
 import { Orgs, joinURL, type AuditEntry, type OrgGroup, type OrgInfo, type OrgMember, type OrgRole } from "../lib/orgs";
@@ -92,7 +92,7 @@ export function OrgSection() {
         {mine.orgs.map((o) => (
           <Link key={o.id} href={`/org/${o.id}`} className="row row-button" style={{ alignItems: "center", textDecoration: "none", color: "inherit" }}>
             <span className="muted" style={{ display: "flex" }}><Building2 size={17} /></span>
-            <div className="row-main"><div className="row-title">{o.name}</div><div className="row-meta"><span>{roleLabel(o.role)}</span></div></div>
+            <div className="row-main"><div className="row-title">{o.name}</div><div className="row-meta"><span>{roleLabel(o.role)}</span>{isAdmin(o.role)&&<span>{t("组织管理中心")}</span>}</div></div>
             <ChevronRight size={16} className="muted" />
           </Link>
         ))}
@@ -185,8 +185,9 @@ export function OrgPage({ id, menu }: { id: string; menu: ReactNode }) {
     ...(canInvite ? [["invites", t("邀请")]] as [Tab, string][] : []),
     ...(admin ? [["config", t("模型和服务")], ["vocabulary", t("语音词库")], ["policies", t("设置")], ["usage", t("用量")], ...(info.sampleCount ? [] : [["shares", t("链接分享")]]), ["audit", t("审计日志")]] as [Tab, string][] : []),
   ];
+  const requested=new URLSearchParams(useSearch()).get("tab");
   const tab = selection?.id === id && selection.role === info?.role && tabs.some(([key]) => key === selection.tab)
-    ? selection.tab : tabs[0][0];
+    ? selection.tab : tabs.find(([key])=>key===requested)?.[0]??tabs[0][0];
 
   return (
     <>
@@ -551,7 +552,7 @@ function UsageTab({ info }: { info: OrgInfo }) {
         <h2>{t("组织模型的用量")}</h2>
         <div className="segmented">{[7, 30, 90].map((d) => <button key={d} className={days === d ? "on" : ""} onClick={() => setDays(d)}>{t("{n} 天", { n: d })}</button>)}</div>
       </div>
-      <p className="hint" style={{ marginBottom: 10 }}>{t("按成员统计组织模型的调用次数和令牌数，不包含对话内容。")}</p>
+      <p className="hint" style={{ marginBottom: 10 }}>{t("按成员汇总组织模型调用和令牌用量，包括个人任务中使用组织模型的步骤。与个人运行统计有重叠。")}</p>
       {status}
       {u && <>
         <div className="list">

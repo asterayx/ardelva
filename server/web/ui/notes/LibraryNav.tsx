@@ -1,6 +1,7 @@
+import { LibraryMatches } from "./LibrarySearch";
 import { useState, useEffect, useMemo } from "react";
 import { Link, useLocation } from "wouter";
-import { Plus, Table2 } from "lucide-react";
+import { Plus, Table2, Search, X } from "lucide-react";
 import { auth } from "../../lib/api";
 import { t } from "../../lib/i18n";
 import { useNotes, type NoteMeta } from "../../lib/notes";
@@ -68,30 +69,60 @@ export function LibraryNav({
 }) {
   const tab = useLibraryTab();
   const [location] = useLocation();
+  const [query, search] = useState("");
+  const filter = query.trim();
   return (
     <div className={(sidebar ? "side-kb " : "") + "library-nav"}>
-      <LibraryTabs />
-      <LibraryFolder
-        folderKey="personal"
-        name={t("个人知识库")}
-        storage={auth.localLibrary ? "本机" : "网络"}
-        initial
-      >
-        {tab === "files" ? (
-          <>
-            {sidebar ? <KnowledgeTree activeId={activeId} /> : <HomeTree />}
-            <KnowledgeShortcuts />
-            {!sidebar && auth.localLibrary && (
-              <p className="hint">{t("保存在此浏览器。清除网站数据前请导出重要文件。")}</p>
+      {sidebar && (
+        <label className="side-filter">
+          <Search size={14} />
+          <input
+            value={query}
+            onChange={(e) => search(e.target.value)}
+            placeholder={t("按名字筛选")}
+            aria-label={t("按名字筛选")}
+            onKeyDown={(e) => {
+              if (e.key === "Escape") search("");
+            }}
+          />
+          {query && (
+            <button className="icon-btn xs" onClick={() => search("")} aria-label={t("清除")}>
+              <X size={13} />
+            </button>
+          )}
+        </label>
+      )}
+      {filter ? (
+        <>
+          <KnowledgeTree activeId={activeId} query={filter} />
+          <LibraryMatches query={filter} />
+        </>
+      ) : (
+        <>
+          <LibraryTabs />
+          <LibraryFolder
+            folderKey="personal"
+            name={t("个人知识库")}
+            storage={auth.localLibrary ? "本机" : "网络"}
+            initial
+          >
+            {tab === "files" ? (
+              <>
+                {sidebar ? <KnowledgeTree activeId={activeId} /> : <HomeTree />}
+                <KnowledgeShortcuts />
+                {!sidebar && auth.localLibrary && (
+                  <p className="hint">{t("保存在此浏览器。清除网站数据前请导出重要文件。")}</p>
+                )}
+              </>
+            ) : tab === "tables" ? (
+              <SideTables location={location} />
+            ) : (
+              <PersonalTags {...{ activeId, tag, onTag }} />
             )}
-          </>
-        ) : tab === "tables" ? (
-          <SideTables location={location} />
-        ) : (
-          <PersonalTags {...{ activeId, tag, onTag }} />
-        )}
-      </LibraryFolder>
-      {showSpaces && <CompanyNav tab={tab} />}
+          </LibraryFolder>
+          {showSpaces && <CompanyNav tab={tab} />}
+        </>
+      )}
     </div>
   );
 }

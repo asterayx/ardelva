@@ -2,7 +2,7 @@ import { useLibraryFolder, type LibraryTab } from "../lib/libraryNavigation";
 import { t } from "../lib/i18n";
 import {readFolder,type Page} from "../lib/networkFolder";
 import { useEffect, useState } from "react";
-import { Cloud,HardDrive,Hash,Building2,Users, ChevronRight, FileText, Folder, FolderOpen, Paperclip, Table2 } from "lucide-react";
+import { ArrowUpRight,Cloud,HardDrive,Hash,Building2,Users, ChevronRight, FileText, Folder, FolderOpen, Paperclip, Table2 } from "lucide-react";
 import { Link, useLocation, useSearch } from "wouter";
 import { api, API } from "../lib/api";
 import { Orgs, type OrgInfo } from "../lib/orgs";
@@ -115,11 +115,11 @@ export function Center({info}:{info:OrgInfo}) {
   </div>;
 }
 
-export function LibraryFolder({name,storage,children,initial=false,folderKey}:{
-  name:string;storage?:"本机"|"网络";children:React.ReactNode;initial?:boolean;folderKey:string
+export function LibraryFolder({name,storage,children,initial=false,folderKey,overview}:{
+  name:string;storage?:"本机"|"网络";children:React.ReactNode;initial?:boolean;folderKey:string;overview?:string
 }){
   const [expanded,set]=useLibraryFolder(folderKey,initial);
-  return <div className="library-folder">
+  return <div className={"library-folder"+(overview?" with-overview":"")}>
     <button className={"tree-row dir"+(expanded?" open":"")} aria-expanded={expanded}
       onClick={()=>set(!expanded)}>
       <ChevronRight size={13} className="chev"/>
@@ -128,10 +128,11 @@ export function LibraryFolder({name,storage,children,initial=false,folderKey}:{
       </span>
       <span className="name">{name}</span>
     </button>
+    {overview&&<Link className="folder-overview" href={overview} aria-label={name+" · "+t("空间概览")} title={t("空间概览")}><ArrowUpRight size={15}/></Link>}
     {expanded&&<div className="library-children">{children}</div>}
   </div>;
 }
-const sections={common:"全员空间",department:"部门空间",project:"项目空间",topic:"专题空间"};
+const sections={common:"全员空间",department:"部门空间"};
 function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Space[];org:string;open?:(id:string,item?:string)=>void}){
   const [items,list]=useState<Item[]>([]),[error,warn]=useState("");
   const children=rooms.filter(r=>r.parent===s.id);
@@ -147,7 +148,7 @@ function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Space[];o
     let previous:Page|undefined;
     const accept=(page:Page)=>{
       previous=page;
-      list(page.items.filter(x=>!x.deleted&&!x.home).sort(directoryOrder));
+      list(page.items.filter(x=>!x.deleted).sort(directoryOrder));
       warn("");
     };
     const sync=(event:Event)=>{
@@ -183,7 +184,7 @@ function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Space[];o
       <Link className={cls} href={href+(item?"&item="+item.id:"")}>{icon}</Link>;
   };
   function folders(prefix:string){
-    const group=items.filter(x=>!x.directory&&(x.kind==="table")===(tab==="tables")&&x.title.startsWith(prefix));
+    const group=items.filter(x=>!x.home&&!x.directory&&(x.kind==="table")===(tab==="tables")&&x.title.startsWith(prefix));
     const names=new Set(group.map(x=>x.title.slice(prefix.length)).filter(t=>t.includes("/")).map(t=>t.split("/")[0]));
     return <>{[...names].sort().map(f=><LibraryFolder key={f} name={f} folderKey={folderKey+"/dir/"+prefix+f}>{folders(prefix+f+"/")}</LibraryFolder>)}
       {group.filter(x=>!x.title.slice(prefix.length).includes("/")).map(x=><div key={x.id}>{link((x.filename??x.title).slice(prefix.length),x)}</div>)}</>;
@@ -199,8 +200,8 @@ function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Space[];o
         {docs.map(doc=><div key={doc.id}>{link(doc.filename??doc.title,doc)}</div>)}
       </TagFolder>):null;
   }
-  return <LibraryFolder folderKey={folderKey} name={s.name} storage="网络" initial={current}>
-    {tab==="files" && <>{link("README.md")}
+  return <LibraryFolder folderKey={folderKey} overview={open?undefined:href} name={s.name} storage="网络" initial={current}>
+    {tab==="files" && <>{link("README.md",items.find(x=>x.home))}
       {items.filter(x=>x.directory).map(x=><div key={x.id}>{link(x.filename??x.title,x)}</div>)}</>}
     {children.map(x=><RoomTree key={x.id} {...{rooms,org,open,tab}} s={x}/>)}
     {error || (tab==="tags"?tags():folders(""))}
@@ -225,7 +226,7 @@ export function CompanyTree({org,rooms,open,tab="files"}:{tab?:LibraryTab;org:st
   })}</div>
 }
 export function CompanyNav({tab}:{tab:LibraryTab}){
-  const [state,show]=useState<{org:string;admin:boolean;rooms:Space[]}>();
+  const [state,show]=useState<{org:string;rooms:Space[]}>();
   const [location]=useLocation();
   useEffect(()=>{
     const c=new AbortController();
@@ -234,9 +235,9 @@ export function CompanyNav({tab}:{tab:LibraryTab}){
       const o=d.orgs[0];
       if(c.signal.aborted)return;
       if(d.spacesEnabled===false||(!o&&!d.invites.length)){show(undefined);return}
-      if(!d.single||!o){show({org:"",admin:false,rooms:[]});return}
+      if(!d.single||!o){show({org:"",rooms:[]});return}
       const rooms=(await api<SpaceHome>("GET","/o/"+o.id+"/spaces",undefined,{signal:c.signal})).spaces;
-      if(!c.signal.aborted)show({org:o.id,admin:o.role!=="member",rooms});
+      if(!c.signal.aborted)show({org:o.id,rooms});
     }
     const reload=()=>{if(!document.hidden)load().catch(()=>{if(!c.signal.aborted)show(undefined)})};
     reload(); document.addEventListener("visibilitychange",reload);
@@ -244,11 +245,7 @@ export function CompanyNav({tab}:{tab:LibraryTab}){
   },[location]);
   if(!state)return null;
   return <nav className="ent-nav">
-    <LibraryFolder name={t("组织知识库")} folderKey={"org/"+state.org} storage="网络" initial>
-    <div className="ent-organization">
-      <Building2 size={14}/><span><Link className="ent-spaces" href={state.org?"/spaces?org="+state.org:"/spaces"}>{t("组织空间")}<ChevronRight size={12}/></Link></span>
-      {state.admin&&<Link href={"/org/"+state.org}>{t("管理中心")}</Link>}
-    </div>
+    <LibraryFolder name={t("组织知识库")} folderKey={"org/"+state.org} storage="网络" initial overview={state.org?"/spaces?org="+state.org:"/spaces"}>
     <CompanyTree key={state.org} {...state} tab={tab}/>
     </LibraryFolder>
   </nav>

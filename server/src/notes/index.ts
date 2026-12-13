@@ -523,12 +523,11 @@ export class NotesService {
       : seededNames.some((n) => DEFAULT_TEMPLATES_EN.some((t) => t.name === n)) ? DEFAULT_TEMPLATES_EN : defaultTemplates(this.lang());
     const names = set.map((t) => t.name);
     if (done && names.every((n) => seededNames.includes(n))) return { seeded: [] };
-    this.d.sql.exec("INSERT OR REPLACE INTO notes_meta (k, v) VALUES ('templates_seeded', ?)", JSON.stringify([...new Set([...seededNames, ...names])]));
     const s = this.noteSettings();
     const folder = normalizePath(s.templateFolder);
     if (!folder) return { seeded: [] };
-    // 第一次：模板文件夹已经存在（用户自己建的）就不放
-    if (!done && (this.byPath(folder) && !this.byPath(folder)!.deleted || this.liveMeta().some((r) => pathKey(r.path).startsWith(pathKey(folder) + "/")))) return { seeded: [] };
+    // A custom template should not suppress the other built-ins. Record
+    // completion only after all writes succeed so interrupted seeds can retry.
     const out: string[] = [];
     for (const t of set) {
       if (seededNames.includes(t.name)) continue;
@@ -537,6 +536,7 @@ export class NotesService {
       await this.saveMd({ path: p, baseRev: 0, content: t.content }, device);
       out.push(p);
     }
+    this.d.sql.exec("INSERT OR REPLACE INTO notes_meta (k, v) VALUES ('templates_seeded', ?)", JSON.stringify([...new Set([...seededNames, ...names])]));
     if (out.length) this.notify();
     return { seeded: out };
   }

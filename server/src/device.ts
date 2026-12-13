@@ -1,3 +1,4 @@
+import {noteSettings} from "./notes/template";
 // Shared personal library engine. The browser supplies a device-only database
 // and object store. Never instantiate an Agent or enable network tools here.
 import { NotesService } from "./notes";
@@ -8,7 +9,8 @@ export async function deviceRequest(req:Request, sql:SqlStorage, bucket:R2Bucket
   const url=new URL(req.url);
   const seg=url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
   const timeZone=()=>zone;
-  const notes=new NotesService({sql,bucket,timeZone,blobPrefix:()=>"device/",
+  const prefs=seg[1]==="seed-templates" && req.body ? noteSettings(await req.json<Parameters<typeof noteSettings>[0]>()) : undefined;
+  const notes=new NotesService({sql,bucket,timeZone,settings:prefs?()=>prefs:undefined,blobPrefix:()=>"device/",
     changed:()=>changed("notes"),index:async()=>{},unindex:()=>{},conversation:()=>null});
   notes.init();
   if(seg[0]==="notes")return notes.handleHTTP(req,seg,url,"device","device");

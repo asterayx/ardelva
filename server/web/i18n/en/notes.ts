@@ -1,5 +1,18 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const notes: Record<string, string> = {
+  "个人模板": "Personal templates",
+  "组织模板": "Organization templates",
+  "选择模板": "Choose a template",
+  "应用模板": "Apply template",
+  "请先填写标题": "Enter a title first",
+  "组织管理中心": "Organization admin center",
+  "空间概览": "Space overview",
+  "搜索名称、笔记全文或 #标签": "Search names, notes or #tags",
+  "个人笔记中没有匹配项": "No matching personal notes",
+  "无法加载组织目录": "Could not load the organization directory",
+  "未归档的文件可在「标签」中查看": "Find unfiled documents under Tags",
+  "按成员汇总组织模型调用和令牌用量，包括个人任务中使用组织模型的步骤。与个人运行统计有重叠。": "Organization calls and tokens by member, including steps in personal runs that used organization models. The two reports overlap.",
+  "按本账号的任务统计，包含任务中调用组织模型的步骤。独立的空间助理请求计入组织用量。": "Includes this account’s runs, even steps using organization models. Separate space assistant requests appear in organization usage.",
   "个人知识库": "Personal library",
   "组织知识库": "Organization library",
   "组织空间": "Spaces",

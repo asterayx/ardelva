@@ -1,3 +1,4 @@
+import { organizationTemplates } from "./templates";
 import { generatedSection } from "./directoryTypes";
 import {presentation} from "../tables/presentation";
 import { folderRank, initAccess, policy, grant, excluded, directOps, setAccess } from "./documentAccess";
@@ -113,9 +114,24 @@ export class Spaces {
     for (const s of this.db.exec<SpaceRow>(`SELECT * FROM spaces s WHERE NOT EXISTS
         (SELECT 1 FROM space_items i WHERE i.space=s.id AND json_extract(i.extra,'$.home')=1)`).toArray())
         this.createHome(s.id,s.owner);
-    if (this.db.exec("SELECT 1 FROM space_categories WHERE category='common'").toArray().length) return;
-    const {id} = this.run(owner,"POST",["spaces"],{name:"全员空间",all:true}) as {id:string};
-    this.db.exec("UPDATE space_categories SET category='common' WHERE space=?",id);
+    const db = this.db;
+    db.exec("UPDATE space_categories SET category='department' WHERE category IN ('project','topic')");
+    let common = db.exec<{space:string}>("SELECT space FROM space_categories WHERE category='common'").toArray()[0]?.space;
+    if (!common) {
+      const {id} = this.run(owner,"POST",["spaces"],{name:"全员空间",all:true}) as {id:string};
+      db.exec("UPDATE space_categories SET category='common' WHERE space=?",id);
+      common=id;
+    }
+    for (const {title,text} of organizationTemplates) {
+      const key="template.seeded."+title;
+      if(db.exec("SELECT 1 FROM kv WHERE key=?",key).toArray().length) continue;
+      if(!db.exec("SELECT 1 FROM space_items WHERE space=? AND title IN (?,?)",common,title,title+".md").toArray().length){
+        const id=crypto.randomUUID(), now=Date.now();
+        db.exec("INSERT INTO space_items VALUES(?,?,?,'note',1,?,?,0,'{}')",common,id,title,owner,now);
+        db.exec("INSERT INTO space_versions VALUES(?,1,?,?,?)",id,text,owner,now);
+      }
+      db.exec("INSERT INTO kv VALUES(?, '1')", key);
+    }
   }
   private category(space: string) {
     return this.db.exec<{category:string}>("SELECT category FROM space_categories WHERE space=?",space).toArray()[0]?.category ?? "department";
@@ -313,6 +329,25 @@ export class Spaces {
     check(get || method === "POST", "无效请求", 405);
     const now = Date.now();
     const manager = this.enterprise && orgAdmin;
+    if (this.enterprise && get && !op && (space==="templates" || space==="names")) {
+      // Name filtering happens on the device. Never send personal search terms
+      // to the organization. Document content is authorized again when opened.
+      const templates=space==="templates";
+      const result=[];
+      for(const room of db.exec<SpaceRow>("SELECT * FROM spaces WHERE archived=0")){
+        if(templates && this.category(room.id)!=="common")continue;
+        if(!manager && this.rank(room,actor)<0)continue;
+        const hidden=new Set(this.hidden(actor,manager,room.id));
+        const rows=db.exec<ItemRow>("SELECT * FROM space_items WHERE space=? AND deleted=0"+
+          (templates?" AND kind='note' AND title LIKE '模板/%'":"")+" ORDER BY title",room.id);
+        for(const row of rows){
+          if(hidden.has(row.id))continue;
+          const {title,id,filename,kind,tags}=meta(row);
+          result.push({space:room.id,room:room.name,title,id,filename,kind,tags});
+        }
+      }
+      return result;
+    }
     if (space==="shared" && get && this.enterprise) {
       const docs=db.exec<ItemRow & {space:string}>(`SELECT DISTINCT i.* FROM space_items i JOIN spaces s ON i.space=s.id
         JOIN document_grants g ON g.item=i.id WHERE i.deleted=0 AND s.archived=0 AND
@@ -347,7 +382,7 @@ export class Spaces {
         const key = crypto.randomUUID();
         db.exec("INSERT INTO spaces VALUES(?,?,?,0,1)", key, short(b.name), actor);
         if(this.enterprise)this.createHome(key,actor);
-        const category = b.category === "project" || b.category === "topic" ? b.category : "department";
+        const category = "department";
         db.exec("INSERT INTO space_categories VALUES(?,?)",key,category);
         if(b.group) {
           check(orgAdmin && db.exec("SELECT 1 FROM groups WHERE id=?",short(b.group)).toArray().length);

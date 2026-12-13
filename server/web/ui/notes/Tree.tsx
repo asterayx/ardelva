@@ -11,7 +11,7 @@ import { useEffect, useMemo, useRef, useState, type DragEvent } from "react";
 import { create } from "zustand";
 import { navigate } from "wouter/use-browser-location";
 import {
-  ChevronDown, ChevronRight, FilePlus, FileText, FileUp, Loader2, Folder, FolderInput, FolderOpen, FolderPlus, Image as ImageIcon, MoreHorizontal, Paperclip, Pencil, Search, Smile, Trash2, X,
+  ChevronDown, ChevronRight, FilePlus, FileText, FileUp, Loader2, Folder, FolderInput, FolderOpen, FolderPlus, Image as ImageIcon, MoreHorizontal, Paperclip, Pencil, Smile, Trash2,
 } from "lucide-react";
 import { lang, t } from "../../lib/i18n";
 import { NotesAPI, baseName, normalizePath, parentDir, safeFileName, useNotes, type ImportResult, type NoteMeta } from "../../lib/notes";
@@ -351,14 +351,13 @@ function matches(n: TreeNode, f: string): boolean {
 // MARK: 树
 
 /// 侧栏「知识库」下面的内容：筛选框、建议新建的页面、文件树
-export function KnowledgeTree({ activeId }: { activeId?: string }) {
+export function KnowledgeTree({ activeId, query="" }: { activeId?: string;query?:string }) {
   const notesMap = useNotes((s) => s.notes);
   const loaded = useNotes((s) => s.loaded);
   const loadError = useNotes((s) => s.error);
   const special = useSpecialFolders();
   const notes = useMemo(() => documentsOnly(Object.values(notesMap), special), [notesMap, special]);
   const tree = useMemo(() => buildTree(notes), [notes]);
-  const [query, setQuery] = useState("");
   const filter = query.trim().toLowerCase();
   useEffect(() => { if (!useSuggestions.getState().loaded) void useSuggestions.getState().refresh(); }, []);
 
@@ -370,17 +369,11 @@ export function KnowledgeTree({ activeId }: { activeId?: string }) {
 
   return (
     <div className="side-tree" onDragOver={(e) => e.preventDefault()} onDrop={(e) => onDropTo(e, "", notes, treeActions.move)}>
-      <label className="side-filter">
-        <Search size={13} />
-        <input value={query} onChange={(e) => setQuery(e.target.value)} placeholder={t("按名字筛选")} aria-label={t("按名字筛选")}
-          onKeyDown={(e) => { if (e.key === "Escape") setQuery(""); }} />
-        {query && <button className="icon-btn xs" onClick={() => setQuery("")} aria-label={t("清除")}><X size={12} /></button>}
-      </label>
       {!loaded && !loadError && <div className="side-empty">{t("正在加载…")}</div>}
       {loadError && <div className="side-empty">{loadError}</div>}
       {loaded && notes.length === 0 && <div className="side-empty">{t("笔记库还是空的。")}</div>}
       {!filter && <NewPageSuggestions onOpen={open} />}
-      {filter && loaded && !tree.children.some((c) => matches(c, filter)) && <div className="side-empty">{t("没有找到")}</div>}
+      {!filter && loaded && notes.length>0 && !tree.children.some(c=>c.dir) && <div className="side-empty">{t("未归档的文件可在「标签」中查看")}</div>}
       <TreeView node={tree} depth={0} activeId={activeId} filter={filter} notes={notes} onOpen={open} />
     </div>
   );

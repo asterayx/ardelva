@@ -47,6 +47,8 @@ try{
    await e.page.locator(".ent-room").first().click();
    await e.page.getByText("询问企业知识库",{exact:false}).first().waitFor();
    await e.page.locator(".ent-home").getByText("README.md").click();
+   await e.page.locator(".notes.has-note .cm-content[contenteditable=false]").waitFor();
+   await e.page.getByRole("button",{name:"编辑",exact:true}).click();
    await e.page.locator(".notes.has-note .cm-content[contenteditable=true]").waitFor();
    const start=e.messages.length;
    await e.page.getByRole("button",{name:"听写",exact:true}).click();

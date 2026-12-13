@@ -9,7 +9,7 @@ import { lang, t } from "../lib/i18n";
 import { TopBar, errorText, formatTime } from "./common";
 import { RowMenu, treeActions } from "./notes/Tree";
 import { NoteIcon } from "./notes/NoteIcon";
-import { templatesIn, useNoteSettings } from "./notes/Templates";
+import { populateTemplates,templatesIn, useNoteSettings } from "./notes/Templates";
 import { SkillsSection } from "./SkillsSettings";
 import { CATEGORY_NAMES_EN, typeName } from "../../src/notes/pagetypes";
 
@@ -45,7 +45,7 @@ export function TemplatesPage({ menu }: { menu: ReactNode }) {
   const restore = async () => {
     setBusy(true); setError(null); setNotice(null);
     try {
-      const r = await NotesAPI.seedTemplates();
+      const r = await populateTemplates();
       await useNotes.getState().refresh();
       setNotice(r.seeded.length ? t("已补回 {n} 个默认模板", { n: r.seeded.length }) : t("默认模板都在，没有要补的"));
     } catch (e) { setError(errorText(e)); } finally { setBusy(false); }

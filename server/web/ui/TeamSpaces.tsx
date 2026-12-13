@@ -1,3 +1,4 @@
+import {SpaceTemplatePicker} from "./notes/OrganizationTemplates";
 import { directoryOrder } from "../../src/org/spaceTypes";
 import {TablePage} from "./TableGrid";
 import {readFolder,type Page} from "../lib/networkFolder";
@@ -59,7 +60,7 @@ const names = () => ({
 const formatNames = () => ({markdown:"Markdown",table:t("表格"),attachment:t("附件")});
 function Homepage({base,item,open,editor,s,go}:{s:SpaceData;go:(id:string)=>void;base:string;item:Item;open:()=>void;editor:boolean}) {
   const {data,status}=useData<{text:string}>(signal=>api("GET",base+"/version/"+item.id+"/"+item.rev,undefined,{signal}),item.rev);
-  return <section className="team-card team-doc ent-home">
+  return <section className="ent-home">
     <div className="team-line">
       <button className="btn sm ghost" onClick={open}><FileText size={15}/> README.md</button>
       <small>v{item.rev}</small>
@@ -256,7 +257,7 @@ function Library({ org, base, native,enterprise,directory }: {directory:Director
     else route.go(org, id, item);
   };
   const [name, rename] = useState("");
-  const [category, setCategory] = useState("department");
+
   const [all, setAll] = useState(false);
   const [code, setCode] = useState("");
   const { run, busy, failure } = useAction();
@@ -392,7 +393,7 @@ function Library({ org, base, native,enterprise,directory }: {directory:Director
         onSubmit={(e) => {
           e.preventDefault();
           void run(async () => {
-            const s = await api<{ id: string }>("POST", base, { name, all, category });
+            const s = await api<{ id: string }>("POST", base, { name, all });
             rename("");
             setAll(false);
             open(s.id);
@@ -400,9 +401,7 @@ function Library({ org, base, native,enterprise,directory }: {directory:Director
         }}
       >
         <h3>{t("新建空间")}</h3>
-        {!enterprise&&<select className="select" aria-label="空间类型" value={category} onChange={e=>setCategory(e.target.value)}>
-          <option value="department">部门空间</option><option value="project">项目空间</option><option value="topic">专题空间</option>
-        </select>}
+
         <div className="team-line">
           <input
             className="input"
@@ -1055,6 +1054,8 @@ function NewItem({
           value={title}
           onChange={(e) => setTitle(e.target.value)}
         />
+        {!meeting && formatOf(kind)==="markdown" && !text.trim() &&
+          <SpaceTemplatePicker {...{base,title}} apply={body=>{setText(body);resetText(n=>n+1)}}/>}
         {kind === "table" ? (
           <>
             <CopyTables base={base} saved={saved} />
@@ -1179,7 +1180,7 @@ function Detail({
   } = useData<Entry>((signal) => api("GET", base + "/detail/" + entry, undefined, { signal }));
   const [task, createTask] = useState(false);
   const [title, rename] = useState<string>();
-  const [edit,setEdit]=useState(true);
+  const [edit,setEdit]=useState<boolean>();
   const [properties,inspect]=useState(false);
   const [panel,showPanel]=useState<"details"|"discussion">();
   const [initial,restore]=useState<string>();
@@ -1293,7 +1294,7 @@ function Detail({
           <input className="input" aria-label={t("标签")} value={draftTags??item.tags?.join(", ")??""} onChange={e=>changeTags(e.target.value)}/>
           <button className="btn sm" disabled={draftTags===undefined||busy} onClick={()=>run(async()=>{await submit("tags",{rev:item.rev,tags:draftTags?.split(/[,，]/).map(x=>x.trim()).filter(Boolean)});changeTags(undefined)})}>{t("保存标签")}</button>
         </div>}
-        {markdown&&editor&&edit&&<button className="btn sm" onClick={()=>{inspect(!properties);showPanel(undefined)}}>{t("属性")}</button>}
+        {markdown&&editor&&(edit??!item.home)&&<button className="btn sm" onClick={()=>{inspect(!properties);showPanel(undefined)}}>{t("属性")}</button>}
         {fileActions}
         {item.home&&(admin||s.manager)&&<Access s={s} admin={admin} send={async(op,b)=>{await send(op,b);refresh()}} back={exit}/>}
         {markdown&&<>
@@ -1375,7 +1376,7 @@ function Detail({
     {markdown?(
           <NetworkNote key={initial!==undefined?"restoring":editor?"editable":"readonly"} exit={exit} actions={actions} footer={footer} native={native} properties={properties} closeProperties={()=>inspect(false)} {...{s,base,item,go,refresh,initial,onTag}} upload={roles.indexOf(folderRole)>=2?upload:undefined}
             saved={(rev,text)=>update(previous=>previous && previous.rev<rev?{...previous,rev,text}:previous)}
-            editing={edit&&editor} setEditing={editor?value=>{restore(undefined);setEdit(value)}:undefined}/>
+            editing={(edit??!item.home)&&editor} setEditing={editor?value=>{restore(undefined);setEdit(value)}:undefined}/>
     ):<>
       <TopBar bordered menu={null} title={heading}>{actions()}</TopBar>
       {item.kind==="table"?<TablePage>

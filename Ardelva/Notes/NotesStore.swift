@@ -505,19 +505,34 @@ final class NotesStore {
     /// 打开后滚到哪里（UTF-16 偏移；从待办列表打开时用）
     @ObservationIgnored var pendingOffset: [String: Int] = [:]
 
-    /// 放进默认模板：由服务器放（服务器记着放过哪些，新加的默认模板会补上一次）
+    // A device-only library never sends personal templates to the organization.
     func seedTemplatesIfNeeded(_ s: NoteTemplates.Settings) async {
         guard let api = cloud?.api else { return }
-        // v6：服务器把过时的默认模板（待办、会议记录、读书笔记、周回顾、文章）移进回收站，补上新的默认模板，
-        // 日记模板补上「随心聊」一节，再调用一次
-        let key = "notes.templatesSeeded.v6." + api.base
-        guard !UserDefaults.standard.bool(forKey: key) else { return }
-        await sync()
         do {
-            try await api.perform("POST", "/notes/seed-templates")
-            UserDefaults.standard.set(true, forKey: key)
-            await sync()
-        } catch {}
+            let scope = try await DeviceLibrary.scope(api)
+            guard api.token == cloud?.api?.token else { return }
+            if let scope {
+                let key = "library.templates." + scope
+                let previous = UserDefaults.standard.stringArray(forKey: key) ?? []
+                var done = Set(previous)
+                for entry in NoteTemplates.defaultSet(s.lang) where !done.contains(entry.name) {
+                    let path = NoteTemplates.templatePath(s, entry.name)
+                    if !exists(path) && !fm.fileExists(atPath: url(path).path) {
+                        try write(path, entry.content, sync: false)
+                    }
+                    done.insert(entry.name)
+                }
+                if done.count != previous.count { UserDefaults.standard.set(Array(done), forKey: key) }
+            } else {
+                let digest = Data(SHA256.hash(data: Data(state.account.utf8))).base64EncodedString()
+                let key = "notes.templatesSeeded.v7." + digest
+                guard !UserDefaults.standard.bool(forKey: key) else { return }
+                try await api.perform("POST", "/notes/seed-templates")
+                guard api.token == cloud?.api?.token else { return }
+                UserDefaults.standard.set(true, forKey: key)
+                await sync()
+            }
+        } catch { syncError = error.localizedDescription }
     }
 
     // MARK: 待办
