@@ -1,0 +1,57 @@
+import assert from "node:assert/strict";
+import {startDevServer,launchBrowser} from "./embed/host.mjs";
+const dev=await startDevServer(18975,"boss",{member:"member"},"ORG_SINGLE=on\nORG_CREATE=allowlist\nORG_CREATORS=tester\nPERSONAL_STORAGE=local\n");
+const browser=await launchBrowser();
+const page=await browser.newPage({locale:"zh-CN"});
+const leaks=[];
+page.on("request",req=>{
+  if(/\/api\/(notes|tables)(?:\/|\?|$)/.test(req.url())||req.postData()?.includes("private-only"))leaks.push(new URL(req.url()).pathname);
+});
+page.on("pageerror",e=>console.log("Page error",e.message.slice(0,140)));
+const signIn=async token=>{
+ await page.goto(dev.base+"/settings#org");
+ await page.getByPlaceholder("访问令牌").fill(token);
+ await page.getByRole("button",{name:"进入",exact:true}).click();
+ await page.getByText("用链接加入",{exact:false}).first().waitFor({timeout:2000}).catch(()=>{});
+ await page.evaluate(async()=>{window.vault=(await import("/web/lib/api.ts")).auth});await page.waitForFunction(()=>window.vault.localLibrary);
+};
+try{
+ const {org}=await dev.api("POST","/orgs",{name:"示例机构"});
+ const {spaces}=await dev.api("GET","/o/"+org.id+"/spaces");
+ const dest="/o/"+org.id+"/spaces/"+spaces[0].id;
+ assert.equal((await fetch(dev.base+"/api/notes",{headers:{Authorization:"Bearer "+dev.token}})).status,403);
+ await signIn(dev.token);
+ const ids=await page.evaluate(async()=>{
+   const {api}=await import("/web/lib/api.ts");
+   const note=(await api("PUT","/notes/file",{path:"旅行/行程.md",baseRev:0,content:"# private-only"})).note;
+   const file=(await api("PUT","/notes/blob?path=map.txt",new Blob(["map"]))).note;
+   const table=await api("POST","/tables",{name:"预算",columns:[{name:"项目",type:"text"}]});
+   await api("POST","/tables/"+table.id+"/rows",{rows:[{"项目":"住宿"}]});
+   return [note.id,file.id,table.id];
+ });
+ await page.reload();
+ await page.evaluate(async()=>{window.vault=(await import("/web/lib/api.ts")).auth});await page.waitForFunction(()=>window.vault.localLibrary);
+ const actual=await page.evaluate(async([id,file,tid])=>{
+  const {api,apiResponse}=await import("/web/lib/api.ts");
+  const note=await api("GET","/notes/file?id="+id);
+  const blob=await (await apiResponse("GET","/notes/raw?id="+file)).text();
+  const {tables,seq}=await api("GET","/tables");
+  const selected=await api("POST","/tables/_selected",{ids:[tid],seq});
+  return [note.content,blob,tables[0].name,selected.snapshots[0].rows.length];
+ },ids);
+ assert.deepEqual(actual,["# private-only","map","预算",1]);
+ assert.deepEqual(leaks,[]);
+ await page.evaluate(async([path,id])=>{
+  const {api}=await import("/web/lib/api.ts");
+  await api("POST",path+"/copyTables",{ids:[id],seq:(await api("GET","/tables")).seq});
+ },[dest,ids[2]]);
+ const room=await dev.api("GET",dest);
+ assert.ok(room.items.some(x=>x.kind==="table"&&x.title==="预算"));
+ assert.ok(!room.items.some(x=>x.title.includes("行程")));
+ await page.evaluate(()=>localStorage.removeItem("ardelva.token"));
+ await page.goto("about:blank");
+ await signIn("member");
+ assert.equal(await page.evaluate(async()=> (await (await import("/web/lib/api.ts")).api("GET","/tables")).tables.length),0);
+ assert.deepEqual(leaks,[]);
+ console.log("device OK: markdown + attachment + table reload, no library HTTP; explicit copy, two accounts");
+}finally{await browser.close();dev.stop()}

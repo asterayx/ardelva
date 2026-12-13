@@ -20,7 +20,7 @@ export const clampWidth = (w: number) => Math.round(Math.min(MAX_WIDTH, Math.max
 
 /// 地址属于哪一块；翻译、记忆、设置等不属于任何一块（侧栏停在上次那块）
 export function modeOf(path: string): Mode | null {
-  if (/^\/(notes|tables|templates|skills)(\/|$)/.test(path)) return "notes";
+  if (/^\/(notes|tables|templates|skills|spaces|org)(\/|$)/.test(path)) return "notes";
   if (path === "/" || path === "/chat" || path === "/chats" || path.startsWith("/c/")) return "chats";
   if (/^\/(plan|calendar)(\/|$)/.test(path)) return "plan";
   return null;

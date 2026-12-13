@@ -60,7 +60,7 @@ sudo bash /opt/ardelva-source/selfhost/install.sh --domain agent.example.com
 
 ## 组织和多人使用
 
-同一台服务器可以同时服务个人账号和多个团队。新安装默认 `ORG_SERVICE_MODE=separate`，只有初始用户 `owner` 可以创建组织。个人通过 API 配置模型、语音、向量和重排。新账号会保留内置搜索，禁止外发时请先配置 `DEFAULT_SEARCH_MCP=off`。已有实例不会因重新安装而自动修改这些设置。
+同一台服务器可以同时服务个人账号和多个团队。新安装默认启用单组织模式和个人服务隔离。初始用户 `owner` 可在「设置 → 组织与邀请 → 新建组织」完成向导，一个实例最多建立一个组织，组织可有多个团队，最多 200 名在籍成员。个人通过 API 配置模型、语音、向量和重排。新账号会保留内置搜索，禁止外发时请先配置 `DEFAULT_SEARCH_MCP=off`。已有实例不会因重新安装而自动修改这些设置。
 
 以下两项仅适用于新安装。第一项启用 tg.ardelva.ai 的个人预置模型与相关服务。第二项让所有登录者自动加入同一个组织，所有者为安装时固定令牌对应的 owner。只想使用邀请加入时省略第二项。可以先用 `--check-args` 校验参数。
 
@@ -72,12 +72,16 @@ sudo bash selfhost/install.sh --domain agent.example.com --personal-defaults --o
 
 ```dotenv
 ORG_SERVICE_MODE=separate
+ORG_SINGLE=on
+PERSONAL_STORAGE=local
 ORG_CREATE=allowlist
 ORG_CREATORS=owner
 # 仅在需要自动加入时启用下列两行
 # DEFAULT_ORG=示例公司
 # DEFAULT_ORG_OWNER=owner
 ```
+
+启用向导前，将 `ORG_CREATORS` 设为首位负责初始化的个人账号 ID，并留空 `DEFAULT_ORG`。该用户可以选择导入个人资料，默认不复制密钥。中断时使用同一账号和组织名重试，组织已建立时进入管理中心继续初始化。启用单组织模式不会合并已有组织。已有多个组织的服务器请先分开部署。
 
 旧实例已设置 DEFAULT_ORG 且未指定 ORG_SERVICE_MODE 时，继续使用 managed 受管模式。切换到 separate 可能恢复原先被隐藏的个人服务，管理员应先确认允许成员使用外部服务。不要修改 MASTER_KEY。重启后从 Web、iOS 或 Mac 的「设置 → 组织与邀请」核对成员、邀请和服务配置。
 
@@ -224,3 +228,5 @@ docker ps                         # 正在运行的沙盒容器（每个对话�
 - 新的配置一律通过环境变量（`env.X`）读取，并补充到 `selfhost/ardelva.env.example`。
 - 不要依赖 `request.cf`、Cloudflare 专有的请求头或自定义域名；需要对外地址时用 `PUBLIC_URL`（见 `src/index.ts` 的 `publicURL`）。
 - 私有化部署的端到端测试（包括真实的 Docker 沙盒）不随每次推送运行，以节省 CI 和部署时间。改动了运行环境相关的代码、或者给客户部署前，在 GitHub Actions 里手动运行 `selfhost` 工作流；本地运行：`npm run build && npm run selfhost:prepare && npm run test:selfhost`。
+
+新安装使用 `PERSONAL_STORAGE=local`。组织资料保存在服务器本地磁盘，个人知识库只在当前客户端读写。Web 端请使用 HTTPS 或 localhost，清理站点数据前先导出个人文件。详见[文件与存储边界](../demo/README.md#文件与存储边界)。在已有实例启用前请先导出个人资料，新策略不会自动迁移历史文件。

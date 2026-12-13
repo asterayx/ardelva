@@ -140,7 +140,7 @@ async function main() {
   const dataDir = mkdtempSync(join(tmpdir(), "ardelva-selfhost-"));
   writeFileSync(join(dataDir, "ardelva.env"),
     `MASTER_KEY=${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64")}\n` +
-    `PUBLIC_URL=https://agent.example.test\nAUTH_TOKENS={"${TOKEN}":"owner"}\nDEFAULT_SEARCH_MCP=off\nALLOW_PRIVATE_HOSTS=127.0.0.1\nDEFAULT_ORG=示例公司\n`);
+    `PUBLIC_URL=https://agent.example.test\nAUTH_TOKENS={"${TOKEN}":"owner"}\nDEFAULT_SEARCH_MCP=off\nALLOW_PRIVATE_HOSTS=127.0.0.1\nDEFAULT_ORG=示例公司\nORG_SINGLE=on\n`);
   let s = startServer(dataDir);
   try {
     await waitUp(s);
@@ -172,6 +172,9 @@ async function main() {
     assert.equal((await api("PUT", `/api/o/${orgId}/policies`, { membersOwnProviders: "on" })).status, 200);
     log("default org ok:", orgId);
     const spaces = "/api/o/" + orgId + "/spaces";
+    assert.equal(mine.single,true);
+    assert.equal((await api("GET",spaces)).data.spaces.filter(s=>s.category==="common").length,1);
+    assert.equal((await api("GET","/api/o/"+orgId+"/dashboard")).status,200);
     const savedSpace = (await api("POST", spaces, { name: "交付" })).data;
     const room = spaces + "/" + savedSpace.id;
     const attachment = btoa("team file on local disk");

@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { fileURLToPath } from "node:url";
@@ -27,6 +28,7 @@ export default defineConfig({
     // 回答里 HTML 代码块的「预览」：iframe 加载 /api/preview，App 从这个文件返回（和服务器的外壳页一样）
     generateBundle() {
       this.emitFile({ type: "asset", fileName: "preview.html", source: PREVIEW_SHELL });
+      this.emitFile({ type: "asset", fileName: "sqljs-license.txt", source: readFileSync(dir("./public/sqljs-license.txt"),"utf8") });
     },
   }],
   build: {

@@ -85,12 +85,12 @@ export function App() {
   const [state, setState] = useState<AuthState>("checking");
   const [mode, setMode] = useState<"oidc" | "token">("oidc");
 
-  function signedIn(userId: string) {
+  function signedIn(userId: string, personalStorage?:string) {
 
     // 令牌过期后换账号登录，丢弃上一位用户的内存缓存。
     if (signedInUser.current && signedInUser.current !== userId) { location.reload(); return; }
     signedInUser.current = userId;
-    auth.signedIn(userId);
+    auth.signedIn(userId,personalStorage);
     bindAccount(userId);
     if (readingLink) { setState("in"); return; }
     restoreSidebar();
@@ -120,7 +120,7 @@ export function App() {
     const resume = (e: PageTransitionEvent) => { if (e.persisted && auth.changed()) reset(); };
     window.addEventListener("pageshow", resume);
     const token = auth.token;
-    API.me().then(me => token === auth.token ? signedIn(me.userId) : reset()).catch(e => {
+    API.me().then(me => token === auth.token ? signedIn(me.userId,me.personalStorage) : reset()).catch(e => {
       if (e instanceof APIError && e.status === 409) setLoginFailure(e.message);
       setState("out");
     });
@@ -170,7 +170,7 @@ export function App() {
   }} />;
 }
 
-function Login({ mode, onDone, initialError }: { initialError?: string | null; mode: "oidc" | "token"; onDone: (userId: string) => void }) {
+function Login({ mode, onDone, initialError }: { initialError?: string | null; mode: "oidc" | "token"; onDone: (userId: string,personalStorage?:string) => void }) {
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [useToken, setUseToken] = useState(false);
@@ -185,7 +185,7 @@ function Login({ mode, onDone, initialError }: { initialError?: string | null; m
       if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || String(res.status));
       const me = await res.json();
       auth.set(token.trim());
-      onDone(me.userId);
+      onDone(me.userId,me.personalStorage);
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {

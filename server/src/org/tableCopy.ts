@@ -3,9 +3,26 @@ import { check, short } from "./spaceError";
 import { fieldSpec, serialize, TeamEngine } from "./teamEngine";
 
 type Snapshot = { meta: TableMeta; rows: TableRow[] };
-// Only invoked with a snapshot assembled by the authenticated UserAgent. Never
+// Treat local snapshots as untrusted input even after authentication. Never
 // resolve a personal ID on behalf of another user. All inserts share one transaction.
 export function copyTables(db: SqlStorage, actor: string, space: string, snapshots: Snapshot[]) {
+  check(Array.isArray(snapshots)&&snapshots.length>0&&snapshots.length<=10,"请选择表格",400);
+  const idsSeen=new Set<string>();
+  const unique=(id:string)=>{
+    check(typeof id==="string" && /^[a-zA-Z0-9_-]{1,100}$/.test(id) && !idsSeen.has(id),"表格标识无效",400);
+    idsSeen.add(id);
+  };
+  for(const s of snapshots) {
+    check(s?.meta && Array.isArray(s.meta.columns) && Array.isArray(s.meta.views) &&
+      Array.isArray(s.rows)&&s.rows.length<=10000 && s.meta.columns.length<=40,"表格结构无效",400);
+    unique(s.meta.id);
+    for(const r of s.rows) {
+      check(r?.values&&typeof r.values==="object"&&!Array.isArray(r.values),"记录无效",400);
+      unique(r.id);
+    }
+    for(const c of s.meta.columns)check(c&&typeof c.id==="string"&&c.id.length<=100&&!Object.hasOwn(Object.prototype,c.id)
+        && (!c.target||typeof c.target==="object"),"字段无效",400);
+  }
   const keys = new Map(snapshots.map(({ meta }) => [meta.id, crypto.randomUUID()]));
   const ids = new Map(snapshots.flatMap(({ rows }) => rows.map((r) => [r.id, crypto.randomUUID()] as const)));
   const now = Date.now();

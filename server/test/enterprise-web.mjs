@@ -24,8 +24,16 @@ try{
    await e.call("go","/enterprise");
    await e.page.getByText("北辰",{exact:true}).click();
    await e.page.getByText("组织运行概览").waitFor();
+   for(const view of [page,e.page])assert.ok(await view.locator(".ent-center .section-head h2").evaluate(h=>h.offsetHeight<50),"center heading must fit a line");
    await e.page.locator(".ent-room").first().click();
    await e.page.getByText("询问企业知识库",{exact:false}).first().waitFor();
+   await e.page.locator(".ent-home").getByText("README.md").click();
+   await e.page.getByRole("button",{name:"编辑",exact:true}).click();
+   await e.page.locator("textarea").first().fill("# 欢迎加入 "+width);
+   await e.page.getByRole("button",{name:"保存",exact:true}).click();
+   await e.page.getByRole("heading",{name:"欢迎加入 "+width}).waitFor();
+   await e.page.getByRole("button",{name:"下载 Markdown",exact:true}).waitFor();
+   assert.equal(await e.page.getByRole("button",{name:"移入回收站"}).count(),0);
    assert.deepEqual(e.errors,[]); await e.close();
    console.log("WebEmbed",width,"ok");
  }

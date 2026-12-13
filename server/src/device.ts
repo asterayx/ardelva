@@ -1,0 +1,32 @@
+// Shared personal library engine. The browser supplies a device-only database
+// and object store. Never instantiate an Agent or enable network tools here.
+import { NotesService } from "./notes";
+import { TablesService } from "./tables";
+
+export async function deviceRequest(req:Request, sql:SqlStorage, bucket:R2Bucket,
+    changed:(kind:string,id?:string|null)=>void,zone:string) {
+  const url=new URL(req.url);
+  const seg=url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
+  const timeZone=()=>zone;
+  const notes=new NotesService({sql,bucket,timeZone,blobPrefix:()=>"device/",
+    changed:()=>changed("notes"),index:async()=>{},unindex:()=>{},conversation:()=>null});
+  notes.init();
+  if(seg[0]==="notes")return notes.handleHTTP(req,seg,url,"device","device");
+  if(seg[0]!=="tables")return Response.json({error:"本机知识库没有这个接口"},{status:404});
+  const lookup=(ref:string)=>{
+    const r=notes.find({id:ref})??notes.find({path:ref});
+    return r&&!r.deleted&&r.kind==="md"?{id:r.id,title:r.title||r.path,path:r.path}:null;
+  };
+  const tables=new TablesService({sql,timeZone,note:lookup,findNote:lookup,
+    searchNotes:(q,max)=>(q?notes.search(q,max).map(x=>x.note):notes.changes(0).changes)
+      .filter(x=>!x.deleted&&x.kind==="md").slice(0,max).map(x=>({id:x.id,title:x.title||x.path,path:x.path})),
+    changed:id=>changed("tables",id)});
+  tables.init();
+  if(seg[1]==="_selected"&&req.method==="POST"){
+    const {ids,seq}=await req.json<{ids:string[];seq:number}>();
+    if(seq!==tables.seq())return Response.json({error:"本地表格已改变，请重新选择"},{status:409});
+    if(!Array.isArray(ids)||!ids.length||ids.length>10||ids.some(id=>!tables.get(id)))return Response.json({error:"请选择本地表格"},{status:400});
+    return Response.json({snapshots:ids.map(id=>({meta:tables.get(id),rows:tables.rowsOf(id)}))});
+  }
+  return tables.handleHTTP(req,seg,url);
+}

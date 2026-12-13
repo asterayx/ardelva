@@ -171,6 +171,7 @@ struct NotesFolderView: View {
     @Environment(AppStore.self) private var store
     /// 笔记页最上层：文件 / 标签（和网页一致）
     @AppStorage("notes.sideTab") private var sideTab = "files"
+    @State private var personalExpanded = true
 
     struct NamePrompt: Identifiable {
         enum Kind { case note(template: String?), folder, rename(NotesStore.Item) }
@@ -241,6 +242,11 @@ struct NotesFolderView: View {
                     }
                 }
                 if folder.isEmpty {
+                    OrganizationFolders()
+                    Button { personalExpanded.toggle() } label: {
+                        LibraryFolderLabel(name: "个人知识库", source: notes.deviceOnly ? "本机" : "", expanded: personalExpanded)
+                    }.buttonStyle(.plain)
+                    if personalExpanded {
                     KnowledgeShortcuts { path.append($0) }
                         .listRowSeparator(.hidden)
                         .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 2, trailing: 16))
@@ -251,11 +257,12 @@ struct NotesFolderView: View {
                     .pickerStyle(.segmented)
                     .listRowSeparator(.hidden)
                     .listRowInsets(EdgeInsets(top: 4, leading: 16, bottom: 6, trailing: 16))
+                    }
                 }
-                if folder.isEmpty && sideTab == "files" {
+                if folder.isEmpty && personalExpanded && sideTab == "files" {
                     NewPageSuggestionsSection(onOpen: open)
                 }
-                if folder.isEmpty && sideTab == "tags" {
+                if folder.isEmpty && !personalExpanded { EmptyView() } else if folder.isEmpty && sideTab == "tags" {
                     TopTagRows()
                 } else {
                 ForEach(treeRows, id: \.item.id) { r in
@@ -273,11 +280,11 @@ struct NotesFolderView: View {
         }
         .listStyle(.plain)
         .overlay {
-            if folder.isEmpty && notes.items.isEmpty && query.isEmpty {
+            if folder.isEmpty && notes.items.isEmpty && query.isEmpty && cloud.api == nil {
                 ContentUnavailableView {
                     Label("还没有笔记", systemImage: "note.text")
                 } description: {
-                    Text("用 Markdown 记录想法，[[双链]] 连接笔记。\n对话里的回答长按可以「存为笔记」，助理也能读写你的笔记。\n笔记会和网页、其他设备同步。")
+                    Text("用 Markdown 记录想法，[[双链]] 连接笔记。")
                         .appFont(.subheadline)
                 }
             }

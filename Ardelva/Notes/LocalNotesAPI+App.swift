@@ -42,7 +42,7 @@ extension LocalNotesAPI {
         guard handles(method: method, path: path) else {
             return await CloudBridge.send(method: method, path: path, body: body, base64: base64, contentType: contentType)
         }
-        if prefersServer(method: method, path: path), CloudBridge.api != nil {
+        if prefersServer(method: method, path: path), let api = CloudBridge.api, (try? await DeviceLibrary.scope(api)) == nil {
             let r = await CloudBridge.send(method: method, path: path, body: body, base64: nil)
             // 502：没连上（断网、超时）。别的都是服务器的回答（包括「内容是空的」这类错误），原样给网页
             if r.status != 502 {

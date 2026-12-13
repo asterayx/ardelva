@@ -301,7 +301,7 @@ try {
     await e.page.getByPlaceholder("空间名称").fill("项目");
     await click("创建空间");
     await click("新建内容");
-    await click("文件");
+    await click("附件");
     await e.page.locator('input[type="file"]').setInputFiles({name:"example.txt",mimeType:"text/plain",buffer:Buffer.from("hello")});
     await click("保存");
     const from=e.messages.length;

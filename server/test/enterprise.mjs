@@ -34,7 +34,7 @@ try{
     {op:"put",coll:"providers",item:{id:"MODEL",name:"model",format:"openai",baseURL,model:"mock",maxTokens:512,stream:false,extraHeaders:"",authStyle:"bearer"}},
     ...["openaiEmbedding","rerankAPI"].map((kind,i)=>({op:"put",coll:"services",item:{kind,id:services[i+1],name:kind,model:"mock",baseURL,extraHeaders:""}}))
   ]});
-  const setup={groups:["产品","研发"],about:"company",services,docs:[{title:"入职",kind:"note",text:"流程"}]};
+  const setup={groups:["产品","研发"],about:"company",services:["providers:MODEL","services:EMBED","services:RERANK"],docs:[{title:"入职",kind:"note",text:"流程"}]};
   await post(owner,o+"/initialize",setup);
   await post(owner,o+"/initialize",setup,403);
   const {code}=await post(owner,o+"/invite-links",{role:"member",maxUses:2,days:1});
@@ -64,6 +64,10 @@ try{
   const q=root+"/"+common.id+"/knowledge/"+common.id;
   const draft=await post("staff",p+"/create",{kind:"memory",title:"草案",text:"不应引用"});
   const doc=await post("staff",p+"/create",{kind:"note",title:"研发文档",text:"研发"});
+  await post("lead",q,{...question,scope:"custom",rooms:[room.id]},400);
+  await post("staff",q,{...question,scope:"unknown"},400);
+  await post("staff",q,{...question,text:"   "},400);
+  assert.equal((await get(owner,o+"/dashboard")).used,0);
   const answer=await post("staff",q,question);
   assert.equal(answer.sources.length,2);
   assert.ok(!answer.sources.some(s=>s.id===draft.id));
@@ -74,9 +78,41 @@ try{
   const v=(await get(owner,p)).version;
   await post(owner,p+"/access",{subject:"u:staff",role:"remove",version:v});
   assert.equal((await post("staff",q,question)).sources.length,1);
-  await req(owner,"PUT",o+"/dashboard",{limit:3});
+  await post(owner,p+"/create",{kind:"task",title:"过期",text:"检查",due:"2021-01-01"});
+  await post(owner,p+"/create",{kind:"task",title:"无期限",text:"检查"});
+  assert.equal((await get(owner,o+"/dashboard")).overdue,1);
+  for(let n=0;n<26;n++)await post(owner,root+"/"+common.id+"/create",{kind:"note",title:"示例"+n,text:"内部资料"});
+  await post(owner,o+"/reindex",{});
+  const first=await post("staff",q,{text:"入职",scope:"current"});
+  assert.ok(first.partial && first.sources.some(s=>s.title==="入职"));
+  await req(owner,"PUT",o+"/dashboard",{limit:4});
   await post("staff",q,question,429);
   await post("staff",o+"/reindex",{},403);
   await post(owner,o+"/reindex",{});
+  const homePath=root+"/"+common.id;
+  const homes=(await get("staff",homePath)).items.filter(x=>x.home);
+  assert.equal(homes.length,1);
+  const home=homes[0];
+  assert.equal(home.filename,"README.md");
+  assert.equal(home.format,"markdown");
+  await post("staff",homePath+"/save/"+home.id,{rev:1,text:"替换"},403);
+  await post(owner,homePath+"/delete/"+home.id,{rev:1},403);
+  await post(owner,homePath+"/rename/"+home.id,{rev:1,title:"别名"},403);
+  await post(owner,homePath+"/create",{kind:"meeting",title:"ReadMe"},409);
+  await post(owner,homePath+"/save/"+home.id,{rev:1,text:"# 协作指南"});
+  const table=await post(owner,homePath+"/create",{kind:"table",title:"里程碑",fields:["进度"]});
+  for(const [target,format,body] of [[home,"markdown","# 协作指南"],[table,"table",""]]){
+    const detail=()=>get("staff",homePath+"/item/"+target.id);
+    const before=await detail();
+    await post(owner,homePath+"/comment/"+target.id,{text:"评论不要进入正文"});
+    const after=await detail();
+    assert.equal(after.format,format);
+    assert.equal(after.text,body);
+    assert.equal(after.rev,before.rev);
+    assert.equal(after.comments.length,1);
+    assert.equal(after.comments[0].text,"评论不要进入正文");
+  }
+  const summary=await get(owner,o+"/dashboard");
+  assert.ok(summary.kinds.every(x=>["markdown","attachment","table"].includes(x.kind)));
   console.log("enterprise OK");
 }finally{dev.stop();mock.close()}

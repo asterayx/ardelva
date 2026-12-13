@@ -11,7 +11,7 @@ export type { ChatMessage, Conversation, RunRecord, UserConfig, ScheduledTask, S
 export type { PendingCall, Attachment, ToolCall, RunStepLog } from "../../src/protocol";
 
 const OWNER_KEY = "ardelva.activeAccount";
-let identity: { userId: string; token: string } | undefined;
+let identity: { userId: string; token: string; local:boolean } | undefined;
 const storedToken = () => localStorage.getItem(TOKEN_KEY) ?? "";
 const TOKEN_KEY = "ardelva.token";
 /// 用户主动退出过：下次登录让 Logto 重新询问账号，而不是沿用浏览器里还在的 Logto 登录状态
@@ -69,8 +69,9 @@ export const auth = {
     location.href = `/auth/login?return=${encodeURIComponent(returnTo)}${fresh}`;
   },
   /// 登录成功后调用：之后的登录恢复默认（沿用 Logto 登录状态）
-  signedIn(userId: string) {
-    identity = { userId, token: storedToken() };
+  get localLibrary() { return identity?.local===true; },
+  signedIn(userId: string, storage?:string) {
+    identity = { userId, token: storedToken(),local:storage==="local" };
     localStorage.setItem(OWNER_KEY, userId);
     localStorage.removeItem(SIGNED_OUT_KEY);
   },
@@ -104,13 +105,26 @@ async function responseError(res: Response): Promise<never> {
 /// 401 时通知界面回到登录页
 export const unauthorized = new EventTarget();
 
+export const personalPath=(path:string)=>/^\/(notes|tables)(?:[/?]|$)/.test(path);
+export async function libraryFetch(path:string,init:RequestInit) {
+  if(!auth.localLibrary||!personalPath(path))return fetch("/api"+path,init);
+  if(auth.changed())throw new Error("登录身份已更新");
+  const user=auth.userId;
+  return (await import("./device")).localRequest(user,path,init);
+}
+
 export async function apiResponse(method: string, path: string, body?: unknown, init?: RequestInit): Promise<Response> {
   const headers = new Headers(init?.headers);
   auth.headers(headers);
   let payload: BodyInit | undefined;
   if (body instanceof Blob || body instanceof ArrayBuffer) payload = body as BodyInit;
   else if (body !== undefined) { headers.set("content-type", "application/json"); payload = JSON.stringify(body); }
-  const res = await fetch(`/api${path}`, { ...init, method, headers, body: payload });
+  if(auth.localLibrary&&method==="POST"&&/^\/o\/[^/]+\/spaces\/[0-9a-f-]+\/copyTables$/.test(path)){
+    const selected=await apiResponse("POST","/tables/_selected",body);
+    payload=await selected.text();
+    if(auth.changed())throw Error("登录身份已更新");
+  }
+  const res = await libraryFetch(path, { ...init, method, headers, body: payload });
   if (res.status === 401) unauthorized.dispatchEvent(new Event("401"));
   if (!res.ok) {
     return responseError(res);
@@ -126,6 +140,7 @@ export async function api<T = unknown>(method: string, path: string, body?: unkn
 
 /// 上传文件，带上传进度（fetch 拿不到上传进度）。返回 JSON
 export function upload<T = unknown>(path: string, file: Blob, onProgress?: (loaded: number, total: number) => void, signal?: AbortSignal): Promise<T> {
+  if(auth.localLibrary&&personalPath(path))return api<T>("POST",path,file,{signal}).then(r=>{onProgress?.(file.size,file.size);return r});
   return new Promise<T>((resolve, reject) => {
     if (signal?.aborted) return reject(new DOMException("已取消", "AbortError"));
     const xhr = new XMLHttpRequest();
@@ -190,7 +205,7 @@ export async function ndjson(path: string, body: unknown, h: StreamHandlers): Pr
 
 export type ConversationSummary = Conversation & { preview: string; run: RunRecord | null };
 
-export interface Me { userId: string; sessionId: string; email: string | null; name: string | null }
+export interface Me { personalStorage?:string; userId: string; sessionId: string; email: string | null; name: string | null }
 export interface Session { id: string; platform: string; name: string; created: number; lastSeen: number; timeZone: string | null; tools: string[]; current: boolean }
 export interface ConfigState { config: UserConfig; rev: number; secretKeys: string[]; org?: ConfigOrgInfo | null }
 

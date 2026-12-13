@@ -17,7 +17,8 @@ import {
 import { pinMenuItem, usePins } from "../lib/pins";
 import { NotesAPI, baseName, cachedRaw, cachedText, normalizePath, openAttachment, parentDir, resolveLink, safeFileName, useNotes, type NoteMeta } from "../lib/notes";
 import { HtmlCard, HtmlViewer, isHtmlFile } from "./HtmlPreview";
-import { saveBlob } from "../lib/api";
+import { auth, saveBlob } from "../lib/api";
+import { CompanyNav, LibraryFolder } from "./Enterprise";
 import { PdfExportsAPI, floatTip, usePdfExports, type PdfExport } from "../lib/pdfExports";
 import { Modal, TopBar, errorText, formatSize, formatTime, toast, useConfirm } from "./common";
 import { NoteEditor, type EditorHandle, type SaveState } from "./notes/NoteEditor";
@@ -490,6 +491,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
       </div>
       {!loaded && !loadError && <div className="empty">{t("正在加载…")}</div>}
       {loadError && <div className="empty">{loadError}</div>}
+      {compact && !tagQuery && !query.trim() && <CompanyNav/>}
+      {compact && auth.localLibrary && !notes.length && <LibraryFolder name="个人知识库" storage="本机" initial><KnowledgeShortcuts/></LibraryFolder>}
       {tagQuery ? (
         notesWithTag(notes, tagQuery).length === 0 ? <div className="empty">{t("没有带 #{tag} 的笔记", { tag: tagQuery })}</div> : notesWithTag(notes, tagQuery).map((n) => (
           <button key={n.id} className="notes-hit" onClick={() => open(n)}>
@@ -510,20 +513,20 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
         <div className="notes-home-intro">
           <FileText size={30} strokeWidth={1.4} />
           <h2>{t("还没有笔记")}</h2>
-          <p>{t("在这里写的 Markdown 笔记会同步到 iOS，也会成为助理的知识库：对话里可以说「记到笔记里」，消息上也可以点「存为笔记」。")}</p>
+          <p>{auth.localLibrary?"个人知识库仅保存在此浏览器。清除网站数据会删除本机副本，请及时导出重要内容。":t("在这里写的 Markdown 笔记会同步到 iOS，也会成为助理的知识库：对话里可以说「记到笔记里」，消息上也可以点「存为笔记」。")}</p>
           <div className="notes-home-actions">
             <button className="btn primary sm" onClick={() => setNewPage({ name: "", dir: "" })}><FilePlus size={14} />{t("新建页面")}</button>
           </div>
         </div>
       ) : (
         <>
-          {compact && <KnowledgeShortcuts />}
+          {compact && !auth.localLibrary && <KnowledgeShortcuts />}
           <div className="segmented notes-home-tabs" role="tablist">
             <button role="tab" aria-selected={homeTab === "files"} className={homeTab === "files" ? "on" : ""} onClick={() => pickHomeTab("files")}>{compact ? t("文件") : t("最近编辑")}</button>
             <button role="tab" aria-selected={homeTab === "tags"} className={homeTab === "tags" ? "on" : ""} onClick={() => pickHomeTab("tags")}>{t("标签")}</button>
           </div>
           {homeTab === "tags" ? <TagsPanel notes={notes} active={tag} onTag={setTag} onOpen={open} activeId={id} />
-            : compact ? <HomeTree /> : <RecentDocuments notes={notes} open={open} create={() => setNewPage({ name: "", dir: "" })} />}
+            : compact ? <LibraryFolder name="个人知识库" storage={auth.localLibrary?"本机":"网络"} initial>{auth.localLibrary&&<KnowledgeShortcuts/>}<HomeTree /></LibraryFolder> : <RecentDocuments notes={notes} open={open} create={() => setNewPage({ name: "", dir: "" })} />}
         </>
       )}
     </div></div>
@@ -682,7 +685,7 @@ function pdfItems(job: PdfExport | undefined, onExport: (force?: boolean) => voi
 const downloadFile = (note: NoteMeta) => void cachedRaw(note).then((u) => { const a = document.createElement("a"); a.href = u; a.download = note.path.split("/").pop()!; a.click(); });
 
 function SaveBadge({ state }: { state: { s: SaveState; msg?: string } }) {
-  const text = { saved: t("已同步"), dirty: t("编辑中"), saving: t("正在保存…"), error: t("未保存") }[state.s];
+  const text = { saved: auth.localLibrary?"已存至本机":t("已同步"), dirty: t("编辑中"), saving: t("正在保存…"), error: t("未保存") }[state.s];
   return <span className={`save-badge ${state.s}`} role="status" title={state.msg || text}>
     {state.s === "saved" && <CloudCheck size={15} aria-hidden="true" />}<span>{text}</span>
   </span>;

@@ -3,7 +3,7 @@ import { accountKey } from "./account";
 // 本机 localStorage 存一份缓存：启动时先显示；点置顶时先改本机，服务器返回后以它为准。
 import { create } from "zustand";
 import { Pin, PinOff } from "lucide-react";
-import { api } from "./api";
+import { auth, api } from "./api";
 import { t } from "./i18n";
 import { floatTip } from "./pdfExports";
 import { errorText } from "../ui/common";
@@ -34,6 +34,7 @@ export const usePins = create<PinsState>((set, get) => {
     async set(item, pinned) {
       const before = get().items;
       setItems(pinned ? (before.some((x) => same(x, item)) ? before : [...before, item]) : before.filter((x) => !same(x, item)));
+      if(auth.localLibrary)return;
       try {
         const r = await api<{ items: ServerItem[] }>("POST", "/pins", { kind: item.kind, id: item.id, pinned });
         get().apply(r.items);
@@ -43,6 +44,7 @@ export const usePins = create<PinsState>((set, get) => {
       }
     },
     async refresh() {
+      if(auth.localLibrary)return;
       try { get().apply((await api<{ items: ServerItem[] }>("GET", "/pins")).items); } catch { /* 离线：先用缓存 */ }
     },
     apply(items) {

@@ -45,6 +45,7 @@ final class NotesStore {
     /// 笔记内容被同步改写时加一（打开的编辑器据此重新载入）
     private(set) var contentVersion: [String: Int] = [:]
     private(set) var isSyncing = false
+    private(set) var deviceOnly = false
     /// 要打开的笔记（存为笔记后点「打开」）
     var openPath: String?
     /// 设置后知识库回到最外层（iPad 侧栏点「知识库」）
@@ -887,6 +888,12 @@ final class NotesStore {
     /// 导入文档（.md、.docx 或装着它们的 .zip）到 folder：服务器转成笔记，导入完同步下来
     func importDocument(_ file: URL, name: String, into folder: String) async throws -> ImportResult {
         guard let api = cloudAPI else { throw CloudError.notConfigured }
+        if try await DeviceLibrary.scope(api) != nil {
+            guard name.lowercased().hasSuffix(".md"), let path = NotePaths.normalize(folder.isEmpty ? name : folder + "/" + name),
+                  !exists(path) else { throw CloudError.http(409, String(localized: "请导入名称不重复的 Markdown 文件")) }
+            try write(path, String(contentsOf: file, encoding: .utf8))
+            return ImportResult(notes: [path], files: [], root: folder, skipped: [])
+        }
         var q = URLComponents()
         q.queryItems = [URLQueryItem(name: "name", value: name), URLQueryItem(name: "folder", value: folder)]
         var req = try api.authorizedRequest("POST", "/notes/import?" + (q.percentEncodedQuery ?? ""), contentType: "application/octet-stream")
@@ -957,8 +964,15 @@ final class NotesStore {
         do {
             let bound = Keychain.account
             try prepareAccount(api, userID: bound?.token(for: api.base) == api.token ? bound?.userID : nil)
+            // Discover policy before constructing the sync transport, including
+            // on a fresh install. An unavailable policy must never trigger uploads.
+            deviceOnly = try await DeviceLibrary.scope(api) != nil
+            if deviceOnly {
+                syncError = nil
+                return
+            }
         } catch {
-            syncError = String(localized: "换了账号，但没能把上一个账号的笔记移开：\(error.localizedDescription)")
+            syncError = String(localized: "个人知识库暂不可同步：\(error.localizedDescription)")
             SyncFailures.shared.record(.notes, error)
             return
         }

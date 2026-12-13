@@ -1,7 +1,7 @@
 // 网页端的笔记库：清单按 seq 增量同步（收到 notes_changed 就拉一次），内容按需读取。
 import { t } from "./i18n";
 import { create } from "zustand";
-import { api, auth, APIError, upload } from "./api";
+import { api, auth, libraryFetch, APIError, upload } from "./api";
 import type { NoteMeta, SaveResult, TrashEntry } from "../../src/notes/types";
 
 export type { NoteMeta, SaveResult, TrashEntry };
@@ -171,7 +171,7 @@ export const NotesAPI = {
   rawURL: async (id: string): Promise<string> => {
     const h = new Headers();
     auth.headers(h);
-    const res = await fetch(`/api/notes/raw?${q({ id })}`, { headers: h });
+    const res = await libraryFetch(`/notes/raw?${q({ id })}`, { headers: h });
     if (!res.ok) throw new APIError(t("读取失败（{status}）", { status: res.status }), res.status);
     return URL.createObjectURL(await res.blob());
   },
@@ -185,7 +185,7 @@ export function cachedText(n: NoteMeta): Promise<string> {
   if (!p) {
     const h = new Headers();
     auth.headers(h);
-    p = fetch(`/api/notes/raw?${q({ id: n.id })}`, { headers: h }).then((r) => {
+    p = libraryFetch(`/notes/raw?${q({ id: n.id })}`, { headers: h }).then((r) => {
       if (!r.ok) throw new APIError(t("读取失败（{status}）", { status: r.status }), r.status);
       return r.text();
     });
@@ -225,7 +225,7 @@ const PASSIVE = /^(image\/(png|jpe?g|gif|webp|avif|bmp)|application\/pdf|audio\/
 export async function openAttachment(n: NoteMeta): Promise<void> {
   const h = new Headers();
   auth.headers(h);
-  const res = await fetch(`/api/notes/raw?${q({ id: n.id })}`, { headers: h });
+  const res = await libraryFetch(`/notes/raw?${q({ id: n.id })}`, { headers: h });
   if (!res.ok) throw new APIError(t("读取失败（{status}）", { status: res.status }), res.status);
   const blob = await res.blob();
   const url = URL.createObjectURL(PASSIVE.test(blob.type) ? blob : new Blob([blob], { type: "application/octet-stream" }));

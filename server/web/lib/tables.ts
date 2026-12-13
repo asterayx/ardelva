@@ -1,7 +1,7 @@
 // 网页端的表格：REST 调用（/api/tables/...）和变化通知（WebSocket 的 tables_changed）
 import { create } from "zustand";
 import { navigate } from "wouter/use-browser-location";
-import { api, auth, APIError } from "./api";
+import { api, auth, libraryFetch, APIError } from "./api";
 import { t } from "./i18n";
 import type { ImportPlan, ImportPreview } from "../../src/tables/importPlan";
 import type { ChartResult, Column, FormulaSuggestion, QueryResult, RowLogEntry, RowOut, RowSuggestionView, TableEmbedResult, TableMeta, TableView, ViewFilter, ViewSort } from "../../src/tables/types";
@@ -25,7 +25,7 @@ const enc = encodeURIComponent;
 export const tableHost: {
   open: (href: string) => void;
   /// 设了就由它下载（path 是 /api 后面的部分）
-  save: ((path: string, filename: string) => void) | null;
+  save: ((path: string, filename: string) => void|Promise<void>) | null;
   /// 表格页带不带助理侧栏（App 里的内置表格页不带，助理在 App 自己的界面里）
   agent: boolean;
   /// App 里：点 ✨ 交给 App 打开它自己的助理面板，带上这张表、当前视图和勾选的行
@@ -40,7 +40,7 @@ export const tableHost: {
 async function upload<T>(path: string, file: File): Promise<T> {
   const headers = new Headers({ "content-type": file.type || "application/octet-stream" });
   auth.headers(headers);
-  const res = await fetch(`/api${path}`, { method: "POST", headers, body: file });
+  const res = await libraryFetch(`${path}`, { method: "POST", headers, body: file });
   if (!res.ok) {
     let msg = `${res.status} ${res.statusText}`;
     try { const j = await res.json() as { error?: string }; if (j.error) msg = j.error; } catch { /* 不是 JSON */ }
@@ -98,10 +98,10 @@ export const Tables = {
   /// 下载导出的文件（要带登录信息，所以先取回来再存）
   download: async (id: string, format: "csv" | "xlsx", view?: string, title?: string) => {
     const path = `/tables/${enc(id)}/export?format=${format}${view ? `&view=${enc(view)}` : ""}`;
-    if (tableHost.save) { tableHost.save(path, `${(title || "table").replace(/[\\/:*?"<>|]/g, "_")}.${format}`); return; }
+    if (tableHost.save) { await tableHost.save(path, `${(title || "table").replace(/[\\/:*?"<>|]/g, "_")}.${format}`); return; }
     const h = new Headers();
     auth.headers(h);
-    const res = await fetch(`/api${path}`, { headers: h });
+    const res = await libraryFetch(`${path}`, { headers: h });
     if (!res.ok) throw new APIError(t("下载失败（{status}）", { status: res.status }), res.status);
     const name = decodeURIComponent(/filename\*=UTF-8''([^;]+)/.exec(res.headers.get("content-disposition") ?? "")?.[1] ?? `table.${format}`);
     const url = URL.createObjectURL(await res.blob());

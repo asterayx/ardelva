@@ -228,7 +228,7 @@ try {
       await dev.api("PUT", "/notes/file", { path: "internal.md", content: "会议讨论稿", baseRev: 0 });
       await click(project);
       await click("新建内容");
-      await click("会议纪要", dialog);
+      await dialog.getByLabel("文档用途").selectOption("meeting");
       await click("从个人笔记复制", dialog);
       await dialog.getByLabel("选择个人笔记").selectOption({ label: "internal.md" });
       await dialog.getByPlaceholder("文件夹路径（可选）").fill("项目");

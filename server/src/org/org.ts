@@ -435,7 +435,16 @@ export class Org extends DurableObject<Env> {
         return json({ value });
       }
       case "/internal/start-team": {
-        if (!this.member(b.userId) || Number(this.kv("configRev")??0)!==b.rev) return fail("组织权限或配置已更新",403);
+        const member=this.member(b.userId);
+        if (!member || Number(this.kv("configRev")??0)!==b.rev) return fail("组织权限或配置已更新",403);
+        if (b.room) {
+          try {
+            this.spaces.knowledgeRooms(b.userId,isAdmin(member.role),b.room,b.scope,b.rooms);
+          } catch(e) {
+            if(e instanceof SpaceError) return fail(e.message,e.status);
+            throw e;
+          }
+        }
         const day=new Date().toISOString().slice(0,10);
         const limit=Number(this.kv("monthlyLimit")??0);
         if(limit && this.sql.exec<{n:number}>("SELECT coalesce(sum(attempts),0) n FROM team_metrics WHERE day LIKE ?",day.slice(0,7)+"%").one().n>=limit)

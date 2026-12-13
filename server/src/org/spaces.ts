@@ -5,7 +5,7 @@ import { TeamEngine } from "./teamEngine";
 // 空间数据只在所属 Org 内访问。调用前已检查当前组织成员身份，写入和空间授权在同一事务中完成。
 import { merge3 } from "../notes/merge";
 import { SpaceError, SpaceTables, check, short, type Form } from "./spaceTables";
-import { roles, kinds, type SpaceRole, type ItemKind, type Member, type Item } from "./spaceTypes";
+import { documentName, formatOf, roles, kinds, type SpaceRole, type ItemKind, type Member, type Item } from "./spaceTypes";
 
 type SpaceRow = { id: string; name: string; owner: string; archived: number; version: number };
 type ItemRow = {
@@ -20,7 +20,7 @@ type ItemRow = {
 };
 const itemCols = "id,title,kind,rev,author,modified,deleted,extra";
 function meta({ extra, ...row }: ItemRow): Item {
-  return { ...row, ...JSON.parse(extra) };
+  return { ...row, ...JSON.parse(extra), format:formatOf(row.kind), filename:documentName(row.title,row.kind) };
 }
 function content(value: unknown, max = 250000) {
   check(typeof value === "string" && value.length <= max, "内容过长", 400);
@@ -84,9 +84,25 @@ export class Spaces {
       ) SELECT * FROM memberships;`);
     SpaceTables.init(db);
     initActivity(db);
+    if (this.enterprise) {
+      db.exec("CREATE UNIQUE INDEX IF NOT EXISTS space_home ON space_items(space) WHERE json_extract(extra,'$.home')=1");
+    }
+  }
+  private createHome(space:string, owner:string) {
+    const id=crypto.randomUUID(),now=Date.now();
+    this.db.exec("INSERT INTO space_items VALUES(?,?,'README.md','note',1,?,?,0,?)",space,id,owner,now,JSON.stringify({home:true}));
+    this.db.exec("INSERT INTO space_versions VALUES(?,1,'',?,?)",id,owner,now);
+  }
+  private checkName(title:string,kind:ItemKind) {
+    if(this.enterprise)check(documentName(title,kind).toLowerCase()!=="readme.md","README.md 是空间首页，请从首页编辑",409);
   }
   ensureCommon(owner: string) {
-    if (!this.enterprise || this.db.exec("SELECT 1 FROM space_categories WHERE category='common'").toArray().length) return;
+    if (!this.enterprise) return;
+    // Existing spaces get one versioned homepage without replacing user content.
+    for (const s of this.db.exec<SpaceRow>(`SELECT * FROM spaces s WHERE NOT EXISTS
+        (SELECT 1 FROM space_items i WHERE i.space=s.id AND json_extract(i.extra,'$.home')=1)`).toArray())
+        this.createHome(s.id,s.owner);
+    if (this.db.exec("SELECT 1 FROM space_categories WHERE category='common'").toArray().length) return;
     const {id} = this.run(owner,"POST",["spaces"],{name:"全员空间",all:true}) as {id:string};
     this.db.exec("UPDATE space_categories SET category='common' WHERE space=?",id);
   }
@@ -176,6 +192,8 @@ export class Spaces {
       .map((r) => r.id);
   }
   knowledgeRooms(actor:string, manager:boolean, current:string, scope:string, chosen:unknown) {
+    check(["current","common","custom","all"].includes(scope),"无效的知识范围",400);
+    if(scope==="custom") check(Array.isArray(chosen) && chosen.length<=500 && chosen.every(x=>typeof x==="string" && x.length<=64),"无效的空间选择",400);
     const rooms = this.db.exec<SpaceRow>("SELECT * FROM spaces WHERE archived=0").toArray()
       .filter(s=>manager || this.rank(s,actor)>=0);
     check(rooms.some(x=>x.id===current),"空间不存在或无权访问",404);
@@ -315,6 +333,7 @@ export class Spaces {
       if (!get) {
         const key = crypto.randomUUID();
         db.exec("INSERT INTO spaces VALUES(?,?,?,0,1)", key, short(b.name), actor);
+        if(this.enterprise)this.createHome(key,actor);
         const category = b.category === "project" || b.category === "topic" ? b.category : "department";
         db.exec("INSERT INTO space_categories VALUES(?,?)",key,category);
         if(b.group) {
@@ -520,6 +539,7 @@ export class Spaces {
     }
     if (op === "copyTables" && !get) {
       check(internalCopy && editor);
+      if(this.enterprise && Array.isArray(b.snapshots))for(const t of b.snapshots)this.checkName(short(t?.meta?.name,240),"table");
       const tables = copyTables(db, actor, space, b.snapshots as Parameters<typeof copyTables>[3]);
       for (const key of tables) this.audit(actor, "space.copyTable", key);
       return { id: tables[0], tables };
@@ -530,6 +550,7 @@ export class Spaces {
       check(kinds.includes(kind), "内容类型无效", 400);
       const title = short(b.title, 240),
         key = uploaded?.id ?? crypto.randomUUID();
+      this.checkName(title,kind);
       const text = content(b.text ?? "");
       if (kind === "table") new SpaceTables(db, key, actor, admin).create(b.fields);
       if (kind === "file") {
@@ -785,6 +806,7 @@ export class Spaces {
       return { ok: true, ...result };
     } else {
       check(editor);
+      if(item.home)check(op==="save","空间首页不能移动、重命名或删除",403);
       let next = text,
         extra = JSON.parse(row.extra),
         title = item.title;
@@ -809,7 +831,10 @@ export class Spaces {
         if (op === "delete" || op === "restore") {
           check(admin || item.author === actor);
           deleted = op === "delete" ? now : 0;
-        } else if (op === "rename") title = short(b.title, 240);
+        } else if (op === "rename") {
+          title=short(b.title,240);
+          this.checkName(title,item.kind);
+        }
         else if (op === "task" && item.kind === "task") extra = this.task(s, actor, id, b);
         else if (op === "approve" && item.kind === "memory") {
           check(admin);

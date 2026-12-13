@@ -5,7 +5,7 @@ import type { UserConfig } from "../types";
 import { check } from "./spaceError";
 
 export type Passage = {space:string; room:string; id:string; rev:number; title:string; part:number; text:string};
-const eligible = "i.deleted=0 AND (i.kind IN ('note','meeting','task') OR (i.kind='memory' AND json_extract(i.extra,'$.approved')=1))";
+const eligible = "i.deleted=0 AND (i.rev>1 OR coalesce(json_extract(i.extra,'$.home'),0)=0) AND (i.kind IN ('note','meeting','task') OR (i.kind='memory' AND json_extract(i.extra,'$.approved')=1))";
 
 export function initKnowledge(db: SqlStorage) {
   db.exec(`CREATE TABLE IF NOT EXISTS team_passages(id TEXT,rev INTEGER,part INTEGER,text TEXT,signature TEXT,vector BLOB,PRIMARY KEY(id,part));
@@ -15,22 +15,24 @@ export function initKnowledge(db: SqlStorage) {
 
 export function candidates(db:SqlStorage, rooms:string[], question:string) {
   const ids=JSON.stringify(rooms);
+  const words=JSON.stringify([...new Set(KeywordScorer.tokens(question))].slice(0,16));
+  // Prioritize title hits even when a large import is still being indexed.
   const dirty=db.exec<{id:string;rev:number;body:string}>(`SELECT i.id,i.rev,v.text body FROM space_items i
     JOIN space_versions v ON v.item=i.id AND v.rev=i.rev WHERE i.space IN (SELECT value FROM json_each(?)) AND ${eligible}
     AND NOT EXISTS (SELECT 1 FROM team_passages p WHERE p.id=i.id AND p.rev=i.rev)
-    ORDER BY i.modified DESC LIMIT 25`,ids).toArray();
-  for(const d of dirty) {
+    ORDER BY (SELECT count(*) FROM json_each(?) w WHERE instr(lower(i.title),w.value)>0) DESC,
+      i.modified DESC,i.id LIMIT 26`,ids,words).toArray();
+  for(const d of dirty.slice(0,25)) {
     const chunks=[];
     for(let i=0;i<Math.max(1,d.body.length);i+=1100)chunks.push(d.body.slice(i,i+1250));
     db.exec("INSERT OR REPLACE INTO team_passages(id,rev,part,text) SELECT ?,?,key,value FROM json_each(?)",d.id,d.rev,JSON.stringify(chunks));
   }
-  const words=[...new Set(KeywordScorer.tokens(question))].slice(0,16);
   const docs=db.exec<Passage>(`SELECT i.space,s.name room,i.id,i.rev,i.title,p.part,p.text
       FROM team_passages p JOIN space_items i ON i.id=p.id AND i.rev=p.rev JOIN spaces s ON i.space=s.id
       WHERE s.archived=0 AND i.space IN (SELECT value FROM json_each(?)) AND ${eligible}
       ORDER BY (SELECT count(*) FROM json_each(?) w WHERE instr(lower(i.title||' '||p.text),w.value)>0) DESC,
-      i.modified DESC,i.id,p.part LIMIT 24`,ids,JSON.stringify(words)).toArray();
-  return {docs,partial:dirty.length===25};
+      i.modified DESC,i.id,p.part LIMIT 24`,ids,words).toArray();
+  return {docs,partial:dirty.length>25};
 }
 
 export async function rankPassages(db:SqlStorage, docs:Passage[], question:string, config:UserConfig,

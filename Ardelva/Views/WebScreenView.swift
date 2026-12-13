@@ -204,7 +204,7 @@ struct WebScreenWebView: UIViewRepresentable {
                     page.call("apiReply", id, r.status, r.body, r.base64)
                 }
             case "spaceFile":
-                if parent.path == "/spaces", let raw = body["bytes"] as? String, let data = Data(base64Encoded: raw),
+                if (parent.path.hasPrefix("/spaces") || parent.path.hasPrefix("/org/") || parent.path == "/enterprise"), let raw = body["bytes"] as? String, let data = Data(base64Encoded: raw),
                    let name = body["name"] as? String { parent.onFile(data, name) }
             case "shareURL":
                 if let raw = body["url"] as? String, let url = URL(string: raw),

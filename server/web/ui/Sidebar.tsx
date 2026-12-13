@@ -1,4 +1,5 @@
-import { CompanyNav } from "./Enterprise";
+import { auth } from "../lib/api";
+import { CompanyNav, LibraryFolder } from "./Enterprise";
 import { Orgs } from "../lib/orgs";
 // 侧栏（同 Claude 桌面版）：最上面一行是 Ardelva 和后退 / 前进；下面三个图标切换知识库、助理、计划，
 // 切到哪块就去那块上次停的页面，下面的列表也换成那块的：知识库是新建页面、今日手帐、最近打开的笔记、文件树、表格、模板、技能；
@@ -130,7 +131,6 @@ export function Sidebar({ open, showSpaces }: { open: boolean; showSpaces: boole
         ))}
       </div>
       <div className="sidebar-scroll">
-        {showSpaces && <CompanyNav/>}
         {mode === "notes" ? <>
           <nav className="sidebar-main">
             <div className="nav-row">
@@ -166,9 +166,11 @@ export function Sidebar({ open, showSpaces }: { open: boolean; showSpaces: boole
             ))}
           </div>
           <div className="side-kb">
-            <div className="side-group kb-group">{t("文档")}</div>
-            <KnowledgeTree activeId={activeNote} />
-            <SideTables location={location} />
+            <LibraryFolder name="个人知识库" storage={auth.localLibrary?"本机":"网络"} initial>
+              <KnowledgeTree activeId={activeNote} />
+              <SideTables location={location} />
+            </LibraryFolder>
+            {showSpaces && <CompanyNav/>}
             <div className="kb-fixed">
               <Link href="/templates" className={`kb-link ${location.startsWith("/templates") ? "active" : ""}`}><LayoutTemplate size={14} />{t("模板")}</Link>
               <Link href="/skills" className={`kb-link ${location.startsWith("/skills") ? "active" : ""}`}><Puzzle size={14} />{t("技能")}</Link>

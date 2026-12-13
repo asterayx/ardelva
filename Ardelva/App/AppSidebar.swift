@@ -374,6 +374,7 @@ struct AppSidebar: View {
     /// 知识库上次停在的笔记：点顶上的「知识库」回到它
     @AppStorage("sidebar.lastNote") private var lastNote = ""
     @AppStorage("sidebar.recentOpen") private var recentOpen = true
+    @State private var personalExpanded = true
     @AppStorage(SidebarNoteTree.openFoldersKey) private var openFolders = ""
     @AppStorage("planTab") private var planTab = PlanTab.today
     @State private var newPage = false
@@ -460,12 +461,18 @@ struct AppSidebar: View {
                              hidden: Set(pinnedNotes.map(NotePaths.key)), open: openNote)
         Section {
             // 文档（文件树）、表格；最下面固定模板、技能
-            SidebarNoteTree(activePath: activeNote, open: openNote)
-            SidebarTables(active: selection == .tables, navigate: navigate)
+            Button { personalExpanded.toggle() } label: {
+                LibraryFolderLabel(name: "个人知识库", source: notes.deviceOnly ? "本机" : "", expanded: personalExpanded)
+            }.buttonStyle(.plain)
+            if personalExpanded {
+                SidebarNoteTree(activePath: activeNote, open: openNote)
+                SidebarTables(active: selection == .tables, navigate: navigate)
+            }
+            OrganizationFolders()
             SidebarSubRow(String(localized: "模板"), icon: "square.on.square.dashed", active: selection == .templates) { navigate(.templates) }
             SidebarSubRow(String(localized: "技能"), icon: "puzzlepiece.extension", active: selection == .skills) { navigate(.skills) }
         } header: {
-            Text("文档")
+            Text("知识库")
         }
     }
 

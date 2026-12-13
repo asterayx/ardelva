@@ -14,6 +14,11 @@ import { textShown } from "./timing";
 import { useTablesVersion } from "./tables";
 
 const SEQ_KEY = "ardelva.lastSeq";
+if(typeof window!=="undefined")window.addEventListener("device-library",event=>{
+  const {kind,id}=(event as CustomEvent).detail;
+  if(kind==="tables")useTablesVersion.getState().bump(id);
+  if(kind==="notes")void useNotes.getState().refresh();
+});
 
 class Sync {
   private ws?: WebSocket;
@@ -219,10 +224,10 @@ class Sync {
       case "note_suggestions_changed":
         useSuggestions.getState().changed(ev.noteIds ?? [], ev.counts, ev.newPages);
         break;
-      case "recent_changed":
+      case "recent_changed": if(auth.localLibrary)break;
         useRecent.getState().apply(ev.items);
         break;
-      case "pins_changed":
+      case "pins_changed": if(auth.localLibrary)break;
         usePins.getState().apply(ev.items);
         break;
       case "meeting_changed":

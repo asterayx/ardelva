@@ -17,6 +17,42 @@ async function blobBase64(b: Blob): Promise<string> {
   return btoa(s);
 }
 
+type LocalState={remote?:boolean;sqlite:string;revision:string};
+async function library(data:Record<string,string>={}):Promise<LocalState>{
+  const id=++seq;
+  return new Promise<LocalState>((resolve,reject)=>{
+    const timer=setTimeout(()=>{waiting.delete(id);reject(Error("本地表格读取超时"))},TIMEOUT);
+    waiting.set(id,r=>{
+      clearTimeout(timer);
+      if(r.status!==200||!("body" in r))return reject(Error("本地表格已更新或不可用，请重新打开"));
+      try{resolve(JSON.parse(r.body))}catch(e){reject(e)}
+    });
+    post("library",{id,...data});
+  });
+}
+let pending:Promise<unknown>=Promise.resolve();
+async function nativeTables(path:string,init:RequestInit){
+  const state=await library();
+  if(state.remote)return null;
+  return (await import("../lib/device")).executeLocal({
+    read:async key=>key==="sqlite"&&state.sqlite?Uint8Array.from(atob(state.sqlite),x=>x.charCodeAt(0)):undefined,
+    write:async (changes,catalog)=>{
+      const db=changes.get("sqlite") as Uint8Array<ArrayBuffer>;
+      if(!db||!catalog)throw Error("表格更新失败");
+      await library({revision:state.revision,sqlite:await blobBase64(new Blob([db])),catalog});
+    },
+  },path,init);
+}
+export async function saveTable(path:string,filename:string){
+  if(location.protocol==="ardelva-embed:"){
+    const result=await nativeTables(path,{method:"GET"});
+    if(result){
+      if(!result.ok)throw Error("导出失败");
+      path="device:"+await blobBase64(await result.blob());
+    }
+  }
+  post("download",{path,filename});
+}
 export function installFetchShim() {
   const original = window.fetch.bind(window);
   window.fetch = async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -30,7 +66,21 @@ export function installFetchShim() {
     const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
     const contentType = headers.get("content-type") ?? undefined;
     const stream = /application\/x-ndjson/.test(headers.get("accept") ?? "") || undefined;
-    const raw = init?.body;
+    let raw = init?.body;
+    if(location.protocol==="ardelva-embed:"){
+      const path=url.pathname.slice(4)+url.search;
+      if(/^\/tables(?:[/?]|$)/.test(path)||path.endsWith("/copyTables")){
+        const copy=path.endsWith("/copyTables");
+        const run=()=>nativeTables(copy?"/tables/_selected":path,{...init,method});
+        const result=pending.then(run,run);
+        pending=result.then(()=>{},()=>{});
+        const local=await result;
+        if(local){
+          if(!copy||!local.ok)return local;
+          raw=await local.text();
+        }
+      }
+    }
     let body: string | undefined;
     let base64: string | undefined;
     if (typeof raw === "string") body = raw;

@@ -4,6 +4,16 @@ export const roles = ["reader", "commenter", "editor", "admin", "owner"] as cons
 export type SpaceRole = (typeof roles)[number];
 export const kinds = ["note", "file", "table", "chat", "memory", "task", "meeting"] as const;
 export type ItemKind = (typeof kinds)[number];
+// kind describes behavior, not another document format. Tables retain their
+// structured rows and permissions. Only Markdown bodies have a .md file name.
+export const formats = ["markdown","table","attachment"] as const;
+export type SpaceFormat = (typeof formats)[number];
+export function formatOf(kind:ItemKind):SpaceFormat {
+  return kind==="file" ? "attachment" : kind==="table" ? "table" : "markdown";
+}
+export function documentName(title:string,kind:ItemKind) {
+  return formatOf(kind)==="markdown" && !/\.md$/i.test(title) ? title+".md" : title;
+}
 export interface Space {
   category?: "common" | "department" | "project" | "topic";
   manager?: boolean;
@@ -26,6 +36,9 @@ export interface Grant {
   role: SpaceRole;
 }
 export interface Item {
+  format?: SpaceFormat;
+  filename?: string;
+  home?: boolean;
   id: string;
   title: string;
   kind: ItemKind;

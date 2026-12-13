@@ -29,6 +29,7 @@ import { TopBar, Modal, formatTime, errorText, useConfirm } from "./common";
 import { post } from "../embed/bridge";
 import {
   kinds,
+  formats, formatOf, documentName,
   roles,
   type SpaceRole,
   type ItemKind,
@@ -44,13 +45,27 @@ import { Document } from "./LinkSharing";
 
 const names = () => ({
   note: t("笔记"),
-  file: t("文件"),
+  file: t("附件"),
   table: t("表格"),
   chat: t("团队对话"),
   memory: t("团队记忆"),
   task: t("任务"),
   meeting: t("会议纪要"),
 });
+const formatNames = () => ({markdown:"Markdown",table:t("表格"),attachment:t("附件")});
+function Homepage({base,item,open,editor}:{base:string;item:Item;open:()=>void;editor:boolean}) {
+  const {data,status}=useData<{text:string}>(signal=>api("GET",base+"/version/"+item.id+"/"+item.rev,undefined,{signal}),item.rev);
+  return <section className="team-card team-doc ent-home">
+    <div className="team-line">
+      <button className="btn sm ghost" onClick={open}><FileText size={15}/> README.md</button>
+      <small>v{item.rev}</small>
+      <button className="btn sm" onClick={open}>{editor?"编辑与评论":"查看评论"}</button>
+    </div>
+    {status}
+    {data && (data.text ? <Document content={{title:"",blocks:[{role:"note",text:data.text}]}}/> :
+      <p className="hint">{editor?"在首页写下空间用途、协作约定和阅读建议。":"空间首页尚未填写。"}</p>)}
+  </section>;
+}
 const icons = {
   note: FileText,
   file: Paperclip,
@@ -521,11 +536,13 @@ function Room({
   ].sort();
   const [shown, showMore] = useState(50);
   useEffect(() => showMore(50), [tab, kind, folder, found]);
+  const home=s?.items.find(i=>i.home&&!i.deleted);
   const list = (s?.items ?? []).filter((i) =>
     tab === "trash"
       ? !!i.deleted
       : !i.deleted &&
-        (!kind || kind === i.kind) &&
+        (!kind || kind === formatOf(i.kind)) &&
+        (!i.home || !!found || !!kind) &&
         (!folder || !folders.includes(folder) || dir(i) === folder) &&
         (!found || found.some((f) => f.id === i.id)),
   );
@@ -569,12 +586,14 @@ function Room({
                 </button>
               )}
             </div>
+            {home && tab==="items" && !found && !kind && !folder &&
+              <Homepage base={base} key={home.id} item={home} editor={editor} open={()=>go(home.id)}/>}
             {rooms && tab==="items" && <>
               <KnowledgeAsk base={base.slice(0,base.lastIndexOf("/"))} room={s} rooms={rooms}
                 open={(sid,item)=>sid===s.id?go(item??""):navigate(sid,item)}/>
-              <div className="team-line">{kinds.map(k=>{
-                const count=s.items.filter(i=>i.kind===k&&!i.deleted).length;
-                return count?<button key={k} className="btn sm" aria-pressed={kind===k} onClick={()=>{setKind(kind===k?"":k);setFound(undefined);setQuery("");chooseFolder("")}}>{names()[k]} · {count}</button>:null;
+              <div className="team-line">{formats.map(k=>{
+                const count=s.items.filter(i=>formatOf(i.kind)===k&&!i.deleted).length;
+                return count?<button key={k} className="btn sm" aria-pressed={kind===k} onClick={()=>{setKind(kind===k?"":k);setFound(undefined);setQuery("");chooseFolder("")}}>{formatNames()[k]} · {count}</button>:null;
               })}</div>
             </>}
             <div className="team-tabs">
@@ -650,9 +669,9 @@ function Room({
                       onChange={(e) => setKind(e.target.value)}
                     >
                       <option value="">{t("全部")}</option>
-                      {kinds.map((k) => (
+                      {formats.map((k) => (
                         <option key={k} value={k}>
-                          {names()[k]}
+                          {formatNames()[k]}
                         </option>
                       ))}
                     </select>
@@ -706,7 +725,7 @@ function Room({
                       }
                     >
                       <Icon size={18} />
-                      <strong>{i.title}</strong>
+                      <strong>{i.filename??i.title}</strong>
                       <small>
                         {i.deleted
                           ? t("恢复")
@@ -958,13 +977,19 @@ function NewItem({
     <Modal protect title={t("新建内容")} onClose={close}>
       <div className="team-card">
         {!meeting && (
-          <div className="team-tabs">
-            {kinds.map((k) => (
-              <button key={k} onClick={() => setKind(k)} aria-pressed={kind === k}>
-                {names()[k]}
-              </button>
-            ))}
-          </div>
+          <>
+            <div className="team-tabs">
+              {formats.map(f=><button key={f} aria-pressed={formatOf(kind)===f}
+                onClick={()=>setKind(f==="markdown"?"note":f==="attachment"?"file":"table")}>
+                {formatNames()[f]}
+              </button>)}
+            </div>
+            {formatOf(kind)==="markdown"&&<label>文档用途
+              <select className="select" value={kind} onChange={e=>setKind(e.target.value as ItemKind)}>
+                {kinds.filter(k=>formatOf(k)==="markdown").map(k=><option key={k} value={k}>{names()[k]}</option>)}
+              </select>
+            </label>}
+          </>
         )}
         {(kind === "note" || kind === "meeting") && !text && !title && (
           <CopyNote
@@ -1205,7 +1230,7 @@ function Detail({
           {names()[item.kind]} · {person(s.people, item.author)} · v{item.rev}
         </small>
       </div>
-      {editor && !edit && (
+      {editor && !edit && !item.home && (
         <div className="team-line">
           {title === undefined ? (
             <button className="btn sm" onClick={() => rename(item.title)}>
@@ -1322,6 +1347,12 @@ function Detail({
                 {t("编辑")}
               </button>
             )}
+            <button className="btn" disabled={busy||!item.text} onClick={()=>run(async()=>{
+              const name=documentName(item.title,item.kind).split("/").at(-1)||"document.md";
+              const md=new File([item.text],name,{type:"text/markdown;charset=utf-8"});
+              if(native)post("spaceFile",{name,bytes:await encode(md)});
+              else saveBlob(md,name);
+            })}>下载 Markdown</button>
             {item.kind === "memory" && (
               <>
                 <span className="team-tag">{item.approved ? t("已批准") : t("待审核")}</span>
@@ -1362,7 +1393,7 @@ function Detail({
       )}
       {failure}
       {!edit && <Discussion {...{ s, item, submit }} canPost={rank >= 1} editor={editor} />}
-      {editor && (admin || s.actor === item.author) && !edit && (
+      {editor && !item.home && (admin || s.actor === item.author) && !edit && (
         <button
           className="btn danger"
           onClick={() =>

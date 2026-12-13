@@ -78,6 +78,7 @@ jobs:
           node ../website/build.mjs
           node test/product-site.mjs
           npm run test:embed
+          npm run test:enterprise
           npm run test:recovery
           npm run test:org-example
           npm run test:org-web

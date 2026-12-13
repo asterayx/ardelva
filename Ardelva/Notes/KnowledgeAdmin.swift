@@ -239,3 +239,120 @@ struct TemplatesManagerView: View {
         }
     }
 }
+
+/// Device and network folders use the same disclosure control on iOS and Mac.
+struct LibraryFolderLabel: View {
+    let name: String
+    let source: String
+    let expanded: Bool
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "chevron.right").font(.caption2)
+                .rotationEffect(.degrees(expanded ? 90 : 0)).foregroundStyle(.secondary)
+            Image(systemName: expanded ? "folder.fill" : "folder").foregroundStyle(.secondary)
+            Text(name).lineLimit(1)
+            Spacer(minLength: 4)
+            Text(source).font(.caption2).foregroundStyle(.secondary)
+        }.contentShape(Rectangle())
+    }
+}
+
+struct OrganizationFolders: View {
+    private struct Membership: Decodable {
+        struct Org: Decodable { let id: String; let role: String }
+        let single: Bool?
+        let orgs: [Org]
+    }
+    private struct SpaceList: Decodable {
+        struct Space: Decodable, Identifiable { let id: String; let name: String; let archived: Int; let category: String? }
+        let spaces: [Space]
+    }
+    private struct Contents: Decodable {
+        struct Entry: Decodable, Identifiable {
+            let id: String
+            let filename: String?
+            let title: String
+            let format: String?
+            let deleted: Int
+            let home: Bool?
+        }
+        let items: [Entry]
+    }
+    private struct Destination: Identifiable { let id: String; let title: String }
+    @Environment(CloudSession.self) private var cloud
+    @Environment(\.scenePhase) private var phase
+    @State private var org: Membership.Org?
+    @State private var rooms: [SpaceList.Space] = []
+    @State private var opened: Set<String> = []
+    @State private var contents: [String: [Contents.Entry]] = [:]
+    @State private var target: Destination?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if let org {
+                if org.role != "member" {
+                    Button { target = Destination(id: "/org/"+org.id, title: "组织管理中心") }
+                        label: { Label("组织管理中心", systemImage: "building.2") }
+                }
+                ForEach(rooms) { room in
+                    let path = "/spaces?org="+org.id+"&space="+room.id
+                    Button {
+                        if !opened.insert(room.id).inserted {
+                            opened.remove(room.id)
+                            contents[room.id] = nil
+                        }
+                    } label: {
+                        LibraryFolderLabel(name: room.name, source: "网络", expanded: opened.contains(room.id))
+                    }
+                    if opened.contains(room.id) {
+                        VStack(alignment: .leading, spacing: 7) {
+                            Button { target = Destination(id: path, title: room.name) }
+                                label: { Label("README.md", systemImage: "doc.text") }
+                            ForEach(contents[room.id] ?? []) { entry in
+                                Button { target = Destination(id: path+"&item="+entry.id, title: room.name) }
+                                    label: {
+                                        Label(entry.filename ?? entry.title,
+                                              systemImage: entry.format == "table" ? "tablecells" : entry.format == "attachment" ? "paperclip" : "doc.text")
+                                            .lineLimit(1)
+                                    }
+                            }
+                        }.padding(.leading, 20).task {
+                            guard let api = cloud.api else { return }
+                            let items = try? await api.request("GET", "/o/"+org.id+"/spaces/"+room.id, as: Contents.self)
+                            guard !Task.isCancelled, api.token == cloud.api?.token else { return }
+                            contents[room.id] = items?.items.filter { $0.deleted == 0 && $0.home != true }
+                        }
+                    }
+                }
+            }
+        }
+        .font(.subheadline).buttonStyle(.plain)
+        .task(id: cloud.api?.token) { await load() }
+        .onChange(of: phase) { _, phase in
+            if phase == .active { Task { await load() } }
+        }
+        .sheet(item: $target) { item in
+            NavigationStack {
+                WebScreenView(path: item.id, title: item.title)
+                    .toolbar { ToolbarItem(placement: .cancellationAction) { Button("关闭") { target = nil } } }
+            }
+        }
+    }
+
+    private func load() async {
+        org = nil
+        opened.removeAll()
+        contents.removeAll()
+        rooms.removeAll()
+        guard let api = cloud.api,
+              let mine = try? await api.request("GET", "/orgs", as: Membership.self), mine.single == true,
+              let first = mine.orgs.first,
+              let library = try? await api.request("GET", "/o/"+first.id+"/spaces", as: SpaceList.self),
+              !Task.isCancelled, api.token == cloud.api?.token else { return }
+        org = first
+        let order = ["common","department","project","topic"]
+        rooms = library.spaces.filter { $0.archived == 0 }.sorted {
+            (order.firstIndex(of: $0.category ?? "") ?? 4) < (order.firstIndex(of: $1.category ?? "") ?? 4)
+        }
+    }
+}

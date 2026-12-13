@@ -195,6 +195,19 @@ final class EmbedPage: NSObject, WKNavigationDelegate, WKUIDelegate {
             ready = true
             for s in sticky { webView.evaluateJavaScript(s.js, completionHandler: nil) }
         }
+        if type == "library" {
+            guard message.frameInfo.isMainFrame, message.frameInfo.request.url?.scheme == WebEmbed.scheme,
+                  let id = body["id"] as? Int else { return }
+            Task { @MainActor [weak self] in
+                do {
+                    let result = try await DeviceLibrary.bridge(body)
+                    self?.call("apiReply", id, 200, result)
+                } catch {
+                    self?.call("apiReply", id, 409, #"{"error":"本地表格不可用或已在其他窗口更新，请重新打开"}"#)
+                }
+            }
+            return
+        }
         onMessage?(type, body)
     }
 

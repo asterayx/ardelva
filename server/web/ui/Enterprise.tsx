@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
-import { Link, useLocation } from "wouter";
+import { ChevronRight, FileText, Folder, FolderOpen, Paperclip, Table2 } from "lucide-react";
+import { Link, useLocation, useSearch } from "wouter";
 import { api, API } from "../lib/api";
 import { Orgs, type OrgInfo } from "../lib/orgs";
 import { Modal, errorText } from "./common";
@@ -8,6 +9,7 @@ import type { CenterReport } from "../../src/org/model";
 import "./enterprise.css";
 
 type Choice={id:string; label:string; kind:"service"|"table"|"note"|"meeting"|"memory"|"chat"; text?:string};
+const choiceKey=(x:Choice)=>x.kind+":"+x.id;
 type Draft={kind:string; title:string; text:string};
 const get=<T,>(path:string)=>api<T>("GET",path);
 const post=<T,>(path:string,b:unknown)=>api<T>("POST",path,b);
@@ -16,7 +18,7 @@ export function EnterpriseSetup({info,close,done}:{info?:OrgInfo;close:()=>void;
   const [groups,teams]=useState(""),[options,list]=useState<Choice[]>([]),[selected,pick]=useState<string[]>([]);
   const [docs,review]=useState<Draft[]>([]),[keys,copy]=useState(false),[busy,wait]=useState(false),[error,warn]=useState("");
   const [seq,version]=useState(0),[created,commit]=useState("");
-  const chosen=options.filter(x=>selected.includes(x.id));
+  const chosen=options.filter(x=>selected.includes(choiceKey(x)));
   const names=[...new Set(groups.split(/[，,\n]/).map(x=>x.trim()).filter(Boolean))];
   const act=async(fn:()=>Promise<void>)=>{wait(true);warn("");try{await fn()}catch(e){warn(errorText(e))}finally{wait(false)}};
   async function load(){
@@ -26,7 +28,8 @@ export function EnterpriseSetup({info,close,done}:{info?:OrgInfo;close:()=>void;
     version(tables.seq);
     const c=cfg.config;
     list([
-      ...[...c.providers,...c.services,...c.mcpServers].filter(x=>!x.managedBy).map(x=>({kind:"service" as const,id:x.id,label:x.name})),
+      ...(["providers","services","mcpServers"] as const).flatMap(coll=>c[coll].filter(x=>!x.managedBy).map(x=>({
+        kind:"service" as const,id:coll+":"+x.id,label:({providers:"模型",services:"辅助服务",mcpServers:"MCP"})[coll]+" · "+x.name}))),
       ...notes.changes.filter(n=>!n.deleted&&/\.md$/i.test(n.path)).map(n=>({kind:meetings.meetings.some(m=>m.noteId===n.id)?"meeting" as const:"note" as const,id:n.id,label:n.path})),
       ...tables.tables.map(x=>({kind:"table" as const,id:x.id,label:x.name})),
       ...memory.memories.map(x=>({kind:"memory" as const,id:x.id,label:x.content.slice(0,48),text:x.content})),
@@ -74,11 +77,11 @@ export function EnterpriseSetup({info,close,done}:{info?:OrgInfo;close:()=>void;
     {step===1&&<>
       <p>可跳过此步骤。只复制你勾选的资料，原件继续保留。对话只读取助理回答，下一步可删改。</p>
       <button className="btn" disabled={busy} onClick={()=>act(load)}>查看我的可导入资料</button>
-      {options.map(x=><label key={x.kind+x.id}><input type="checkbox" checked={selected.includes(x.id)} onChange={e=>pick(e.target.checked?[...selected,x.id]:selected.filter(v=>v!==x.id))}/> {labels[x.kind]} · {x.label}</label>)}
+      {options.map(x=><label key={x.kind+x.id}><input type="checkbox" checked={selected.includes(choiceKey(x))} onChange={e=>pick(e.target.checked?[...selected,choiceKey(x)]:selected.filter(v=>v!==choiceKey(x)))}/> {labels[x.kind]} · {x.label}</label>)}
       {chosen.some(x=>x.kind==="service")&&<label><input type="checkbox" checked={keys} onChange={e=>copy(e.target.checked)}/> 同时复制已选服务的个人密钥，供组织使用并独立加密。自定义请求头不会复制。</label>}</>}
     {step===2&&<><strong>{name} · 全员空间 + {names.length} 个部门空间</strong>
       <p>{names.join("、")}</p><p className="notice">以下内容将对全部组织成员开放。表格将复制全部行列和公式，请核对敏感数据。记忆需批准后才用于问答。</p>
-      {chosen.filter(x=>x.kind==="service"||x.kind==="table").map(x=><span key={x.id}>{labels[x.kind]} · {x.label}{x.kind==="service"&&keys?"（含密钥）":""}</span>)}
+      {chosen.filter(x=>x.kind==="service"||x.kind==="table").map(x=><span key={choiceKey(x)}>{labels[x.kind]} · {x.label}{x.kind==="service"&&keys?"（含密钥）":""}</span>)}
       {docs.map((d,i)=><label key={i}>{d.title}<textarea className="input" rows={5} value={d.text} onChange={e=>review(docs.map((doc,j)=>i===j?{...doc,text:e.target.value}:doc))}/></label>)}</>}
     {error&&<p role="alert" className="error-text">{created?"组织已创建，表格导入失败。":""}{error}</p>}</div>
   </Modal>
@@ -91,7 +94,7 @@ export function Center({info}:{info:OrgInfo}) {
     get<CenterReport>(path).then(r=>{if(active){show(r);set(String(r.quota))}}).catch(e=>{if(active)warn(errorText(e))});
     return ()=>{active=false}},[path]);
   if(!report)return <p>{failure||"加载组织概览…"}</p>;
-  const labels:Record<string,string>={note:"文档",meeting:"会议",file:"附件",chat:"讨论",table:"表格",task:"任务",memory:"团队记忆"};
+  const labels:Record<string,string>={markdown:"Markdown",attachment:"附件",table:"表格"};
   return <div className="ent-center">
     <div className="section-head"><h2>组织运行概览</h2><select className="select" aria-label="统计周期" value={days} onChange={e=>period(Number(e.target.value))}>{[1,7,30,90,365].map(n=><option key={n} value={n}>近 {n} 天</option>)}</select></div>
     <div className="ent-metrics">{[["已用名额",info.memberCount+"/200"],["活跃操作人",report.active],["知识空间",report.rooms.length],["逾期任务",report.overdue],
@@ -109,25 +112,46 @@ export function Center({info}:{info:OrgInfo}) {
   </div>;
 }
 
+export function LibraryFolder({name,storage,children,initial=false,onExpand}:{
+  name:string;storage?:"本机"|"网络";children:React.ReactNode;initial?:boolean;onExpand?:()=>void
+}){
+  const [expanded,set]=useState(initial);
+  return <div className="library-folder">
+    <button className={"tree-row dir"+(expanded?" open":"")} aria-expanded={expanded}
+      onClick={()=>{if(!expanded)onExpand?.();set(!expanded)}}>
+      <ChevronRight size={13} className="chev"/>
+      {expanded?<FolderOpen className="folder-ico" size={15}/>:<Folder className="folder-ico" size={15}/>}
+      <span className="name">{name}</span>{storage&&<small>{storage}</small>}
+    </button>
+    {expanded&&<div className="library-children">{children}</div>}
+  </div>;
+}
 const sections={common:"全员空间",department:"部门空间",project:"项目空间",topic:"专题空间"};
 function RoomTree({s,rooms,org,open}:{s:Space;rooms:Space[];org:string;open?:(id:string,item?:string)=>void}){
   const [items,list]=useState<Item[]>([]),[error,warn]=useState("");
   const children=rooms.filter(r=>r.parent===s.id);
   const href="/spaces?org="+org+"&space="+s.id;
-  const link=(name:string,item?:string)=>open?<button onClick={()=>open(s.id,item)}>{name}</button>:<Link href={href+(item?"&item="+item:"")}>{name}</Link>;
+  const query=new URLSearchParams(useSearch());
+  const link=(name:string,item?:Item)=>{
+    const Icon=item?.kind==="table"?Table2:item?.kind==="file"?Paperclip:FileText;
+    const icon=<><span className="chev-space"/><Icon size={15}/><span className="name">{name}</span></>;
+    const active=query.get("space")===s.id&&(query.get("item")||undefined)===item?.id;
+    const cls="tree-row"+(active?" active":"");
+    return open?<button className={cls} onClick={()=>open(s.id,item?.id)}>{icon}</button>:
+      <Link className={cls} href={href+(item?"&item="+item.id:"")}>{icon}</Link>;
+  };
   function folders(prefix:string){
     const group=items.filter(x=>x.title.startsWith(prefix));
     const names=new Set(group.map(x=>x.title.slice(prefix.length)).filter(t=>t.includes("/")).map(t=>t.split("/")[0]));
-    return <>{[...names].sort().map(f=><details key={f}><summary>{f}</summary>{folders(prefix+f+"/")}</details>)}
-      {group.filter(x=>!x.title.slice(prefix.length).includes("/")).map(x=><div key={x.id}>{link(x.title.slice(prefix.length),x.id)}</div>)}</>;
+    return <>{[...names].sort().map(f=><LibraryFolder key={f} name={f}>{folders(prefix+f+"/")}</LibraryFolder>)}
+      {group.filter(x=>!x.title.slice(prefix.length).includes("/")).map(x=><div key={x.id}>{link((x.filename??x.title).slice(prefix.length),x)}</div>)}</>;
   }
-  return <details onToggle={e=>{
-    if(!e.currentTarget.open){list([]);return}
-    warn("");
-    get<{items:Item[]}>("/o/"+org+"/spaces/"+s.id).then(r=>list(r.items.filter(x=>!x.deleted))).catch(e=>{list([]);warn(errorText(e))});
-  }}><summary>{s.name}</summary>
-    {link("空间首页")} {children.map(x=><RoomTree key={x.id} {...{rooms,org,open}} s={x}/>)}
-    {error||folders("")}</details>
+  return <LibraryFolder name={s.name} storage="网络" onExpand={()=>{
+    warn("");list([]);
+    get<{items:Item[]}>("/o/"+org+"/spaces/"+s.id).then(r=>list(r.items.filter(x=>!x.deleted&&!x.home))).catch(e=>{list([]);warn(errorText(e))});
+  }}>
+    {link("README.md")} {children.map(x=><RoomTree key={x.id} {...{rooms,org,open}} s={x}/>)}
+    {error||folders("")}</LibraryFolder>
 }
 export function CompanyTree({org,rooms,open}:{org:string;rooms:Space[];open?:(id:string,item?:string)=>void}){
   const visible=rooms.filter(s=>!s.archived);
@@ -153,7 +177,7 @@ export function CompanyNav(){
     return ()=>{c.abort();document.removeEventListener("visibilitychange",reload)};
   },[location]);
   if(!state)return null;
-  return <nav className="ent-tree">
+  return <nav className="ent-nav">
     {state.admin&&<Link className="nav-item" href={"/org/"+state.org}>组织管理中心</Link>}
     <CompanyTree key={state.org} {...state}/>
   </nav>

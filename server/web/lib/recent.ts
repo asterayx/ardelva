@@ -3,7 +3,7 @@ import { accountKey } from "./account";
 // 以服务器为准（GET /api/recent，按账号同步，别的设备打开的也在里面；变化时推送 recent_changed），
 // 本机 localStorage 存一份缓存：启动时先显示，离线时照常记录。
 import { create } from "zustand";
-import { api, APIError } from "./api";
+import { auth, api, APIError } from "./api";
 import type { RecentItem as ServerRecentItem } from "../../src/protocol";
 
 const MIXED = "ardelva.recent";
@@ -39,6 +39,7 @@ export const useRecent = create<RecentState>((set, get) => {
   // 刚新建的笔记可能还没保存到服务器：404 时过一会儿再试一次
   let pending = 0;
   const post = (item: RecentItem, retry = true) => {
+    if(auth.localLibrary)return;
     pending++;
     api<{ items: ServerRecentItem[] }>("POST", "/recent", { kind: item.kind, id: item.id })
       .then((r) => { if (--pending === 0) apply(r.items); })
@@ -69,6 +70,7 @@ export const useRecent = create<RecentState>((set, get) => {
       post(item);
     },
     async refresh() {
+      if(auth.localLibrary)return;
       try {
         const r = await api<{ items: ServerRecentItem[] }>("GET", "/recent");
         if (pending === 0) apply(r.items);

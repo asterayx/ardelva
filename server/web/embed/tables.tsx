@@ -10,7 +10,7 @@ import { TablesPage } from "../ui/Tables";
 import { ToastHost } from "../ui/common";
 import { tableHost, useTablesVersion } from "../lib/tables";
 import { applyLook, post, type Look } from "./bridge";
-import { apiReply, installFetchShim } from "./apiBridge";
+import { apiReply, installFetchShim, saveTable } from "./apiBridge";
 
 installFetchShim();
 
@@ -28,7 +28,7 @@ const useLocation = (): [string, (to: string, opts?: { replace?: boolean }) => v
 };
 
 tableHost.open = (href) => go(href);
-tableHost.save = (path, filename) => post("download", { path, filename });
+tableHost.save = saveTable;
 tableHost.agent = false;
 // 助理在 App 自己的界面里：点 ✨ 告诉 App 是哪张表、哪个视图、勾选了哪些行
 tableHost.askAgent = (ctx) => post("agent", ctx);
