@@ -4,6 +4,22 @@ import XCTest
 final class CloudAccountTests: XCTestCase {
     private let a = CloudAccount(server: "agent.example/Team/api/", userID: "alice", token: "new-auth-secret")
 
+    func testCloudDomainChangePreservesSavedServerAndIsolatesCredentials() {
+        let old = "https://agent.ardelva.ai"
+        let app = "https://app.ardelva.com"
+        XCTAssertEqual(CloudAccount.loginAddress(nil), app)
+        XCTAssertEqual(CloudAccount.loginAddress("  "), app)
+        XCTAssertEqual(CloudAccount.modelGateway, "https://tg.ardelva.ai/v1")
+        for saved in [old, "https://private.example/team", "http://localhost:8787"] {
+            XCTAssertEqual(CloudAccount.loginAddress(saved), saved)
+            let previous = CloudAccount(server: saved, userID: "alice", token: "old")
+            let current = CloudAccount(server: app, userID: "alice", token: "new")
+            XCTAssertNil(previous.token(for: app))
+            XCTAssertNil(current.token(for: saved))
+            XCTAssertNotEqual(previous.scopedKey("provider.id"), current.scopedKey("provider.id"))
+        }
+    }
+
     func testTokenIsBoundToExactServerAndPath() {
         XCTAssertEqual(a.token(for: "https://agent.example/Team/"), a.token)
         for other in ["http://agent.example/Team", "agent.example/Team2", "agent.example/team",

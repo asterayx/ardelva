@@ -62,7 +62,7 @@ sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com
 
 同一台服务器可以同时服务个人账号和多个团队。新安装默认 `ORG_SERVICE_MODE=separate`，只有初始用户 `owner` 可以创建组织。个人通过 API 配置模型、语音、向量和重排。新账号会保留内置搜索，禁止外发时请先配置 `DEFAULT_SEARCH_MCP=off`。已有实例不会因重新安装而自动修改这些设置。
 
-以下两项仅适用于新安装。第一项启用 tg.asteraix.com 的个人预置模型与相关服务。第二项让所有登录者自动加入同一个组织，所有者为安装时固定令牌对应的 owner。只想使用邀请加入时省略第二项。可以先用 `--check-args` 校验参数。
+以下两项仅适用于新安装。第一项启用 tg.ardelva.ai 的个人预置模型与相关服务。第二项让所有登录者自动加入同一个组织，所有者为安装时固定令牌对应的 owner。只想使用邀请加入时省略第二项。可以先用 `--check-args` 校验参数。
 
 ```bash
 sudo bash selfhost/install.sh --domain agent.example.com --personal-defaults --organization "示例公司"

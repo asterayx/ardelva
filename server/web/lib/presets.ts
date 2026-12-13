@@ -2,6 +2,8 @@
 import { t } from "./i18n";
 import type { Provider, ServiceCategory, ServiceConfig, ServiceKind } from "../../src/protocol";
 
+const modelGateway = "https://tg.ardelva.ai/v1";
+
 type ProviderPreset = Omit<Provider, "id">;
 
 const provider = (p: Partial<ProviderPreset> & Pick<ProviderPreset, "name" | "format" | "baseURL" | "model">): ProviderPreset => ({
@@ -10,7 +12,7 @@ const provider = (p: Partial<ProviderPreset> & Pick<ProviderPreset, "name" | "fo
 });
 
 export const providerPresets: ProviderPreset[] = [
-  provider({ name: "Inkling 2 Small", format: "openai", baseURL: "https://tg.asteraix.com/v1", model: "inkling-2-small", maxTokens: 0 }),
+  provider({ name: "Inkling 2 Small", format: "openai", baseURL: modelGateway, model: "inkling-2-small", maxTokens: 0 }),
   provider({ name: "Inkling 2 Small · Fireworks", format: "openai", baseURL: "https://api.fireworks.ai/inference/v1", model: "accounts/fireworks/models/inkling-2-small" }),
   provider({ name: "Inkling 2 Small · AI/ML API", format: "openai", baseURL: "https://api.aimlapi.com/v1", model: "thinkingmachines/inkling-2-small" }),
   provider({ name: "Anthropic Claude", format: "anthropic", baseURL: "https://api.anthropic.com/v1", model: "claude-opus-5-5", maxTokens: 32000, thinkingSummary: true, refusalFallback: true }),
@@ -73,7 +75,7 @@ const svc = (name: string, kind: ServiceKind, p: Partial<ServicePreset> = {}): S
 
 export const servicePresets: Record<ServiceCategory, ServicePreset[]> = {
   speech: [
-    svc("Qwen3-ASR", "openaiTranscription", { baseURL: "https://tg.asteraix.com/v1", model: "Qwen3-ASR-1.7B" }),
+    svc("Qwen3-ASR", "openaiTranscription", { baseURL: modelGateway, model: "Qwen3-ASR-1.7B" }),
     svc(t("Apple 系统识别"), "appleSpeech"),
     svc(t("OpenAI 转写"), "openaiTranscription", { baseURL: "https://api.openai.com/v1", model: "whisper-1" }),
     svc("Groq Whisper", "openaiTranscription", { baseURL: "https://api.groq.com/openai/v1", model: "whisper-large-v3-turbo" }),
@@ -89,11 +91,11 @@ export const servicePresets: Record<ServiceCategory, ServicePreset[]> = {
   ],
   maps: [svc(t("Apple 地图"), "appleMaps"), svc(t("高德地图"), "amap"), svc("Google Maps", "googleMaps")],
   embedding: [
-    svc("Qwen3-Embedding-8B", "openaiEmbedding", { baseURL: "https://tg.asteraix.com/v1", model: "Qwen3-Embedding-8B", dimensions: 1024, qwenTemplate: true }),
+    svc("Qwen3-Embedding-8B", "openaiEmbedding", { baseURL: modelGateway, model: "Qwen3-Embedding-8B", dimensions: 1024, qwenTemplate: true }),
     svc(t("自定义向量模型"), "openaiEmbedding", { baseURL: "https://" }),
   ],
   rerank: [
-    svc("Qwen3-Reranker-4B", "rerankAPI", { baseURL: "https://tg.asteraix.com/v1", model: "Qwen3-Reranker-4B", qwenTemplate: true }),
+    svc("Qwen3-Reranker-4B", "rerankAPI", { baseURL: modelGateway, model: "Qwen3-Reranker-4B", qwenTemplate: true }),
     svc(t("自定义重排模型"), "rerankAPI", { baseURL: "https://" }),
   ],
   tts: [

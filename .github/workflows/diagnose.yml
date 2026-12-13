@@ -23,7 +23,7 @@ jobs:
       CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
       CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
       SCRIPT: ardelva-agent
-      SITE: https://agent.ardelva.ai
+      SITE: https://app.ardelva.com
     defaults:
       run:
         working-directory: server
@@ -35,6 +35,10 @@ jobs:
           cache: npm
           cache-dependency-path: server/package-lock.json
       - run: npm ci
+
+      - name: 检查新旧应用和模型入口
+        continue-on-error: true
+        run: npm run check:domains
 
       - name: 从外面访问的耗时
         run: |

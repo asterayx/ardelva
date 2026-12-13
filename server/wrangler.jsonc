@@ -10,9 +10,13 @@
 	"observability": {
 		"enabled": true
 	},
-	// 正式地址 https://agent.ardelva.ai（ardelva.ai 需要托管在这个 Cloudflare 账号下，部署时自动建 DNS 记录和证书）。
-	// 只用这一个地址：登录 cookie、Logto 回调、网页和 App 都对着它；关掉 *.workers.dev 和预览地址
+	// 两个域名绑定同一个 Worker。旧客户端和分享链接保持可用，各自使用同源 Cookie 和登录回调。
+	// ardelva.com 根域由独立的产品站使用。云端不设置 PUBLIC_URL。
 	"routes": [
+		{
+			"pattern": "app.ardelva.com",
+			"custom_domain": true
+		},
 		{
 			"pattern": "agent.ardelva.ai",
 			"custom_domain": true
@@ -93,7 +97,7 @@
 	"dev": {
 		"enable_containers": false
 	},
-	// 登录用的 OIDC（Logto）：在 Logto 里新建「传统网页应用」，回调地址填 https://agent.ardelva.ai/auth/callback，
+	// 登录用的 OIDC（Logto）：在 Logto 里新建「传统网页应用」，给两个应用域名分别登记 /auth/callback，
 	// 把应用 ID 填到 OIDC_CLIENT_ID，应用密钥用 wrangler secret put OIDC_CLIENT_SECRET 设置
 	"vars": {
 		// 首次发布只允许 ORG_CREATORS (Worker Secret, 逗号分隔的用户 ID) 中的账号创建组织。
@@ -102,7 +106,7 @@
 		"OIDC_ISSUER": "https://auth.asteraix.com/oidc",
 		"OIDC_CLIENT_ID": "3cpixoxvn0346364z0rc5",
 		// 新账号默认的模型服务（私有化部署不带这一项，见 selfhost/ardelva.env.example）
-		"DEFAULT_LLM_BASE_URL": "https://tg.asteraix.com/v1"
+		"DEFAULT_LLM_BASE_URL": "https://tg.ardelva.ai/v1"
 	},
 	"r2_buckets": [
 		{

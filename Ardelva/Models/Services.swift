@@ -149,7 +149,7 @@ struct ServiceConfig: Codable, Identifiable, Hashable {
             return [
                 // 默认：和默认模型服务商同一台服务器
                 ServiceConfig(name: "Qwen3-ASR", kind: .openaiTranscription,
-                              baseURL: "https://tg.asteraix.com/v1", model: "Qwen3-ASR-1.7B"),
+                              baseURL: CloudAccount.modelGateway, model: "Qwen3-ASR-1.7B"),
                 ServiceConfig(name: String(localized: "Apple 系统识别"), kind: .appleSpeech),
                 ServiceConfig(name: String(localized: "OpenAI 转写"), kind: .openaiTranscription,
                               baseURL: "https://api.openai.com/v1", model: "whisper-1"),
@@ -183,14 +183,14 @@ struct ServiceConfig: Codable, Identifiable, Hashable {
         case .embedding:
             return [
                 ServiceConfig(name: "Qwen3-Embedding-8B", kind: .openaiEmbedding,
-                              baseURL: "https://tg.asteraix.com/v1", model: "Qwen3-Embedding-8B",
+                              baseURL: CloudAccount.modelGateway, model: "Qwen3-Embedding-8B",
                               dimensions: 1024, qwenTemplate: true),
                 ServiceConfig(name: String(localized: "自定义向量模型"), kind: .openaiEmbedding, baseURL: "https://", model: ""),
             ]
         case .rerank:
             return [
                 ServiceConfig(name: "Qwen3-Reranker-4B", kind: .rerankAPI,
-                              baseURL: "https://tg.asteraix.com/v1", model: "Qwen3-Reranker-4B", qwenTemplate: true),
+                              baseURL: CloudAccount.modelGateway, model: "Qwen3-Reranker-4B", qwenTemplate: true),
                 ServiceConfig(name: String(localized: "自定义重排模型"), kind: .rerankAPI, baseURL: "https://", model: ""),
             ]
         case .tts:

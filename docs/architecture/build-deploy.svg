@@ -29,7 +29,7 @@
 <text x="924" y="167.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="13.5" fill="#B45309" font-weight="700" text-anchor="start">Cloudflare</text>
 <text x="924" y="192.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="start">Worker · Durable Object</text>
 <text x="924" y="211.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="start">R2 · Containers</text>
-<text x="924" y="230.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="start">agent.ardelva.ai</text>
+<text x="924" y="230.5" font-family="'PingFang SC','Hiragino Sans GB','Noto Sans CJK SC','Noto Sans SC','Microsoft YaHei','WenQuanYi Zen Hei',sans-serif" font-size="12" fill="#4B5563" font-weight="400" text-anchor="start">app.ardelva.com</text>
 <path d="M880,190 L910,190" fill="none" stroke="#6B7280" stroke-width="1.5" marker-end="url(#arr)"/>
 <path d="M560,230 L600,230 L600,190 L660,190" fill="none" stroke="#6B7280" stroke-width="1.5" marker-end="url(#arr)"/>
 <rect x="640" y="290" width="520" height="200" rx="18" fill="#F5FBF7" stroke="#2E8B57" stroke-width="1.6" stroke-dasharray="7 5"/>

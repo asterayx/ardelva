@@ -129,7 +129,7 @@ def cloud_overview():
 
     # Cloudflare
     s.region(300, 110, 600, 620, "Cloudflare", "#F38020", "#FFFBF7", "你的账号 · 按用量计费")
-    s.box(325, 160, 550, 128, "worker", "Worker  ·  agent.ardelva.ai", [
+    s.box(325, 160, 550, 128, "worker", "Worker  ·  app.ardelva.com", [
         "静态资源：网页（Vite 构建的 React 应用）",
         "/auth/*：Logto 登录回调、iOS 一次性兑换码换设备令牌、退出",
         "/api/*：校验会话（Cookie / Bearer 令牌）后转给该用户的 Durable Object",
@@ -163,8 +163,8 @@ def cloud_overview():
     s.region(940, 110, 270, 620, "外部服务", "#9CA3AF", "#FAFAFB", "")
     ext = [
         ("Logto 账号登录", ["auth.asteraix.com（OIDC）"]),
-        ("模型服务商", ["tg.asteraix.com（默认）", "Anthropic、OpenAI 等"]),
-        ("向量 · 重排 · 语音识别", ["tg.asteraix.com（默认）"]),
+        ("模型服务商", ["tg.ardelva.ai（默认）", "Anthropic、OpenAI 等"]),
+        ("向量 · 重排 · 语音识别", ["tg.ardelva.ai（默认）"]),
         ("搜索 · 网页提取 · 地图", ["Tavily、Jina、高德…（可选）"]),
         ("MCP 服务 · 自定义 API", ["用户自己配置"]),
         ("Apple 推送（APNs）", ["任务完成通知"]),
@@ -324,7 +324,7 @@ def build_deploy():
     # 云端分支
     s.region(640, 100, 520, 160, "云端版", "#F38020", "#FFFBF7")
     s.box(660, 140, 220, 100, "ci", "wrangler deploy", ["GitHub Actions", "推送到 master 自动部署", "同时构建并上传沙盒镜像"], tsize=13.5, lsize=12)
-    s.box(910, 140, 230, 100, "do", "Cloudflare", ["Worker · Durable Object", "R2 · Containers", "agent.ardelva.ai"], tsize=13.5, lsize=12)
+    s.box(910, 140, 230, 100, "do", "Cloudflare", ["Worker · Durable Object", "R2 · Containers", "app.ardelva.com"], tsize=13.5, lsize=12)
     s.arrow([(880, 190), (910, 190)])
     s.arrow([(560, 230), (600, 230), (600, 190), (660, 190)])
 

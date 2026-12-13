@@ -27,8 +27,10 @@ final class Account: NSObject, ASWebAuthenticationPresentationContextProviding {
     private static let tokenKey = "server.token"
 
     override init() {
-        base = UserDefaults.standard.string(forKey: Self.baseKey) ?? "https://agent.ardelva.ai"
-        token = Secrets.get(Self.tokenKey) ?? ""
+        let saved = UserDefaults.standard.string(forKey: Self.baseKey)
+        base = CloudAccount.loginAddress(saved)
+        // 重装后钥匙串可能仍有旧令牌。服务器记录丢失时必须重新登录。
+        token = CloudAccount.endpoint(saved ?? "").isEmpty ? "" : (Secrets.get(Self.tokenKey) ?? "")
         super.init()
         if signedIn { Task { await loadMe() } }
     }
@@ -177,7 +179,7 @@ struct API: Sendable {
         var statusCode: Int? { if case .http(let c, _) = self { return c } else { return nil } }
     }
 
-    /// 例如 https://agent.ardelva.ai（不带结尾的 / 和 /api）
+    /// 例如 https://app.ardelva.com（不带结尾的 / 和 /api）
     let base: String
     let token: String
 

@@ -4,7 +4,7 @@ import Foundation
 /// 服务器用保存在服务器上的 API Key 调用第三方服务，手机上不需要 Key，调用也计入服务器的统计。
 /// 放在 Shared 里：主 App、快捷指令、分享扩展、翻译扩展都能用。
 struct ServerAssist: Sendable {
-    /// 例如 https://agent.ardelva.ai（不带 /api）
+    /// 例如 https://app.ardelva.com（不带 /api）
     let base: String
     let token: String
 

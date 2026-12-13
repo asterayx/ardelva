@@ -2,7 +2,7 @@
 
 Ardelva 的服务端有两种部署方式，用的是**同一份代码、同一份构建产物**：
 
-- **云端版**：部署在 Cloudflare（Workers、Durable Objects、R2、Containers），地址是 `agent.ardelva.ai`。客户直接注册使用，适合试用和个人用户。
+- **云端版**：部署在 Cloudflare（Workers、Durable Objects、R2、Containers），计划使用 `app.ardelva.com`，兼容 `agent.ardelva.ai`。个人和团队使用同一套应用。[产品站和模型网关](../domains.md)独立部署。
 - **私有化版**：整套装在客户自己的服务器上（内网机器或自己的 VPS）。网页、Agent、记忆、对话、文件、代码沙盒全部在客户的域内，数据不出域。
 
 客户可以先在云端版试用，需要时再私有化部署，迁移不需要改代码。
@@ -43,7 +43,7 @@ Ardelva 的服务端有两种部署方式，用的是**同一份代码、同一�
 
 ### 2.1 各组件的职责
 
-**Worker（`agent.ardelva.ai`）** 是唯一的入口，同时提供：
+**Worker（`app.ardelva.com`）** 处理两个应用域名的请求，同时提供：
 
 - **网页**：Vite 构建的 React 应用，作为 Workers 静态资源发布。不以 `/api/`、`/auth/` 开头的路径都返回网页。
 - **登录 `/auth/*`**：用 OIDC 对接 Logto（`auth.asteraix.com`），首次登录自动注册。
@@ -275,7 +275,7 @@ sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com
 | `https://workers.cloudflare.com/cf.json` | wrangler 启动时 | 否（只下载请求元数据的默认值） | 拿不到时自动用默认值，可以在防火墙上拦掉 |
 | 软件源、npm、Docker 镜像 | 安装和升级时 | 否 | 内网环境可以改用内部镜像源，或做离线安装包 |
 
-> 新账号默认的模型、向量、重排、语音识别服务由 `DEFAULT_LLM_BASE_URL` 决定（云端版是 `tg.asteraix.com`）。私有化部署不设置时新账号不带这些服务，由用户自己添加；也可以设成客户的内部服务（加进 `ALLOW_PRIVATE_HOSTS`）。
+> 新账号默认的模型、向量、重排、语音识别服务由 `DEFAULT_LLM_BASE_URL` 决定（云端版是 `tg.ardelva.ai`）。私有化部署不设置时新账号不带这些服务，由用户自己添加；也可以设成客户的内部服务（加进 `ALLOW_PRIVATE_HOSTS`）。
 
 ---
 

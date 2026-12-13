@@ -29,10 +29,10 @@
     <img src="symbol.svg" alt="" />
     <h1>Ardelva</h1>
     <p>连接到你的 Ardelva 服务器</p>
-    <input id="url" type="text" inputmode="url" autocomplete="url" spellcheck="false" placeholder="agent.ardelva.ai" autofocus />
+    <input id="url" type="text" inputmode="url" autocomplete="url" spellcheck="false" placeholder="app.ardelva.com" autofocus />
     <button id="go" type="submit">连接</button>
     <div class="error" id="error"></div>
-    <div class="hint">云端版填 <a href="#" id="cloud">agent.ardelva.ai</a>；私有化部署填你们公司的服务器地址（ardelva.env 里的 PUBLIC_URL）。</div>
+    <div class="hint">云端版填 <a href="#" id="cloud">app.ardelva.com</a>；私有化部署填你们公司的服务器地址（ardelva.env 里的 PUBLIC_URL）。</div>
   </form>
   <script>
     const invoke = (cmd, args) => window.__TAURI_INTERNALS__.invoke(cmd, args);
@@ -43,7 +43,7 @@
       // 已经设置过、又不是从托盘「更换服务器」进来的：直接打开
       if (s && !change) location.replace(s);
     });
-    $("cloud").onclick = (e) => { e.preventDefault(); $("url").value = "agent.ardelva.ai"; $("url").focus(); };
+    $("cloud").onclick = (e) => { e.preventDefault(); $("url").value = "app.ardelva.com"; $("url").focus(); };
     $("form").onsubmit = async (e) => {
       e.preventDefault();
       const url = $("url").value.trim();

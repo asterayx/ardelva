@@ -1,15 +1,15 @@
 # 个人和团队共用一个入口
 
-本分支的发布目标是让已有个人用户继续从 `https://agent.ardelva.ai` 登录，加入组织的用户从同一个地址打开团队空间。合并代码和发布到这个域名是两次独立操作。这里描述的是待发布版本，不能据此推断生产环境已升级。
+本分支计划将个人和团队的默认入口设为 `https://app.ardelva.com`，并保留 `https://agent.ardelva.ai`。发布前先完成[域名和回调配置](domains.md)。这里描述的是待发布版本，不能据此推断生产环境已升级。
 
 ## 两种部署
 
 | 能力 | Cloudflare | 私有服务器 |
 | --- | --- | --- |
-| Web、iPhone、iPad、Mac Catalyst | 同一个自定义域名、同一套登录 | 统一填写企业自己的 HTTPS 地址 |
+| Web、iPhone、iPad、Mac Catalyst | 新旧入口共用账号，按域名独立登录 | 统一填写企业自己的 HTTPS 地址 |
 | 应用和数据 | Worker、UserAgent、Directory、Org 及其 SQLite | 同一 Worker 构建，在本机 workerd 运行。对象和 SQLite 持久化到数据目录 |
 | 附件 | 原有 FILES 绑定及 ardelva-files 存储桶 | 同一文件接口写到本机磁盘，随 state 备份 |
-| 个人服务 | 新账号预置 tg.asteraix.com，保留个人自配 API 和默认搜索 | 可选用同样的默认端点、内部网关或留给个人填写 |
+| 个人服务 | 新账号预置 tg.ardelva.ai，保留个人自配 API 和默认搜索 | 可选用同样的默认端点、内部网关或留给个人填写 |
 | 团队服务 | 每个组织单独管理 | 新安装使用相同的分离模式，原有受管企业可继续统一配置 |
 | 代码执行与 PDF | Cloudflare Containers | 本机 Docker，可按需关闭，关闭会影响依赖容器的工具 |
 

@@ -107,8 +107,10 @@ let env;
 try {
   mkdirSync(data);
   await new Promise((r) => model.listen(0, "127.0.0.1", r));
+  const legacyGateway = "http://127.0.0.1:" + model.address().port + "/legacy/v1";
+  const newGateway = "http://127.0.0.1:" + model.address().port + "/current/v1";
   env =
-    "AUTH_TOKENS=" +
+    "DEFAULT_LLM_BASE_URL=" + legacyGateway + "\nAUTH_TOKENS=" +
     JSON.stringify({ [token]: "tester" }) +
     "\nMASTER_KEY=" +
     crypto.randomUUID() +
@@ -138,6 +140,8 @@ try {
     ],
     secrets: { ["provider." + id]: key },
   });
+  assert.ok(before.config.providers.some(p => p.baseURL === legacyGateway));
+  assert.equal(before.config.services.filter(s => s.baseURL === legacyGateway).length, 3);
   await post("/conversations", { id: cid });
   await chat("before");
   const note = (await api("PUT", "/notes/file", { path: "private.md", baseRev: 0, content: "old note" })).note;
@@ -156,6 +160,7 @@ try {
     assert.equal((await get("/me")).userId, "tester");
     const config = await get("/config");
     assert.deepEqual(config.config.providers, before.config.providers);
+    assert.deepEqual(config.config.services, before.config.services);
     assert.equal(config.config.selectedProviderID, id);
     assert.deepEqual(config.secretKeys, before.secretKeys);
     assert.deepEqual(config.config.mcpServers, before.config.mcpServers);
@@ -173,6 +178,8 @@ try {
   await stop();
   cpSync(data, snapshot, { recursive: true });
   console.log("PASS old data seeded and stopped snapshot created");
+  const previousEnv = env;
+  env = env.replace(legacyGateway, newGateway);
   await start(root, data);
   const report = execFileSync(process.execPath, ["selfhost/check.mjs", "--health"], {
     cwd: root,
@@ -202,6 +209,7 @@ try {
   assert.equal((await get(download)).bytes, bytes);
   await check();
   console.log("PASS team spaces disabled and re-enabled without losing data");
+  env = previousEnv;
   await start(old, snapshot);
   await check();
   await chat("restored");

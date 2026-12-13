@@ -1,0 +1,8 @@
+{
+  "name": "ardelva-product",
+  "compatibility_date": "2026-11-01",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [{ "pattern": "ardelva.com", "custom_domain": true }],
+  "assets": { "directory": "./dist" }
+}

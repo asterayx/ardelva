@@ -13,13 +13,13 @@ name: server
 on:
   push:
     branches: [master]
-    paths: ["server/**", "Ardelva/Cloud/CloudModels.swift", "i18n/**", "Ardelva/Resources/en.lproj/**", "Extensions/*/en.lproj/**", "Mac/en.lproj/**", "Ardelva/Resources/WebEmbed/**", "Ardelva/Resources/ArdelvaCore.js", ".github/workflows/server.yml"]
+    paths: ["website/**", "docs/images/**", "server/**", "Ardelva/Cloud/CloudModels.swift", "i18n/**", "Ardelva/Resources/en.lproj/**", "Extensions/*/en.lproj/**", "Mac/en.lproj/**", "Ardelva/Resources/WebEmbed/**", "Ardelva/Resources/ArdelvaCore.js", ".github/workflows/server.yml"]
   pull_request:
-    paths: ["server/**", "Ardelva/Cloud/CloudModels.swift", "i18n/**", "Ardelva/Resources/en.lproj/**", "Extensions/*/en.lproj/**", "Mac/en.lproj/**", "Ardelva/Resources/WebEmbed/**", "Ardelva/Resources/ArdelvaCore.js", ".github/workflows/server.yml"]
+    paths: ["website/**", "docs/images/**", "server/**", "Ardelva/Cloud/CloudModels.swift", "i18n/**", "Ardelva/Resources/en.lproj/**", "Extensions/*/en.lproj/**", "Mac/en.lproj/**", "Ardelva/Resources/WebEmbed/**", "Ardelva/Resources/ArdelvaCore.js", ".github/workflows/server.yml"]
   workflow_dispatch:
     inputs:
       deploy_production:
-        description: "确认将 master 发布到 agent.ardelva.ai（已核对备份、白名单和回退方案）"
+        description: "确认将 master 发布到 app.ardelva.com 和 agent.ardelva.ai（已核对回调、备份、白名单和回退方案）"
         required: true
         type: boolean
         default: false
@@ -75,6 +75,8 @@ jobs:
       - name: App 内置网页：端到端测试（浏览器 + 假的 App 一侧）
         run: |
           npx playwright install --with-deps chromium firefox webkit
+          node ../website/build.mjs
+          node test/product-site.mjs
           npm run test:embed
           npm run test:recovery
           npm run test:org-web
@@ -142,4 +144,4 @@ jobs:
             exit 1
           fi
       # vite build 生成网页和 Worker；wrangler deploy 同时构建 Python 沙箱的容器镜像（runner 自带 Docker）
-      - run: npm run build && npm run check:cloud && npx wrangler deploy
+      - run: npm run deploy

@@ -29,16 +29,16 @@
     <img src="symbol.svg" alt="" />
     <h1>Ardelva</h1>
     <p>连接到你的 Ardelva 服务器</p>
-    <input id="url" type="text" inputmode="url" autocomplete="url" spellcheck="false" placeholder="agent.ardelva.ai" autocapitalize="off" />
+    <input id="url" type="text" inputmode="url" autocomplete="url" spellcheck="false" placeholder="app.ardelva.com" autocapitalize="off" />
     <button id="go" type="submit">连接</button>
     <div class="error" id="error"></div>
-    <div class="hint">云端版填 <a href="#" id="cloud">agent.ardelva.ai</a>；私有化部署填你们公司的服务器地址（ardelva.env 里的 PUBLIC_URL）。</div>
+    <div class="hint">云端版填 <a href="#" id="cloud">app.ardelva.com</a>；私有化部署填你们公司的服务器地址（ardelva.env 里的 PUBLIC_URL）。</div>
   </form>
   <script>
     const shell = window.Capacitor.Plugins.ArdelvaShell;
     const $ = (id) => document.getElementById(id);
     shell.getServer().then((r) => { if (r.server) $("url").value = r.server; });
-    $("cloud").onclick = (e) => { e.preventDefault(); $("url").value = "agent.ardelva.ai"; $("url").focus(); };
+    $("cloud").onclick = (e) => { e.preventDefault(); $("url").value = "app.ardelva.com"; $("url").focus(); };
     $("form").onsubmit = async (e) => {
       e.preventDefault();
       const url = $("url").value.trim();

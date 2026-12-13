@@ -26,7 +26,7 @@ struct CloudSettingsView: View {
         Form {
             if gate { introSection }
             Section {
-                TextField("https://agent.ardelva.ai", text: $url)
+                TextField(CloudAccount.defaultServer, text: $url)
                     .disabled(signedIn || busy)
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
@@ -129,7 +129,7 @@ struct CloudSettingsView: View {
         }
         .navigationTitle(gate ? String(localized: "登录 Ardelva") : String(localized: "服务器与账号"))
         .onAppear {
-            url = store.settings.cloudURL ?? ""
+            url = CloudAccount.loginAddress(store.settings.cloudURL)
         }
         .onChange(of: url) { _, _ in
             legacyToken = ""

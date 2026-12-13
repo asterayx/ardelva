@@ -276,6 +276,7 @@ targets:
     scheme: {}
     sources:
       - Mac
+      - path: Ardelva/Shared/CloudAccount.swift
       # 会议录音在停顿处切段（和 App、网页同一套规则）
       - path: Ardelva/Notes/SpeechCutter.swift
     entitlements:

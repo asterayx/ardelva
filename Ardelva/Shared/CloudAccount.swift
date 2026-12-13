@@ -3,6 +3,15 @@ import Foundation
 /// A credential belongs to one endpoint (including its path) and the user verified by /me.
 /// Store this record only in Keychain. The cache key never contains the bearer token.
 struct CloudAccount: Codable, Equatable {
+    static let defaultServer = "https://app.ardelva.com"
+    static let modelGateway = "https://tg.ardelva.ai/v1"
+
+    /// 只在未配置服务器时预填。已有账号的地址和钥匙串作用域保持不变。
+    static func loginAddress(_ saved: String?) -> String {
+        guard let saved, !saved.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return defaultServer }
+        return saved
+    }
+
     let server: String
     let userID: String
     let token: String

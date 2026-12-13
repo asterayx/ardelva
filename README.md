@@ -6,9 +6,9 @@
 
 **把 AI 助理、Markdown 知识库和日程放在一起。** 你可以从日历里的一场会议开始，录音转写、整理纪要，把行动项写成待办，再从「计划」里跟进。下次打开这篇笔记时，助理可以结合正文和你选中的段落继续工作。
 
-[打开网页版](https://agent.ardelva.ai) · [本地运行](#本地运行) · [私有化部署](server/selfhost/README.md) · [组织与权限](#组织与权限) · [团队空间](#团队空间) · [链接分享](#链接分享) · [系统架构](#系统架构) · [开发与测试](#开发与测试)
+[产品页预览](docs/domains.md) · [网页版新入口](https://app.ardelva.com) · [原入口](https://agent.ardelva.ai) · [本地运行](#本地运行) · [私有化部署](server/selfhost/README.md) · [组织与权限](#组织与权限) · [团队空间](#团队空间) · [链接分享](#链接分享) · [系统架构](#系统架构) · [开发与测试](#开发与测试)
 
-本分支支持同一部署内的个人账号和团队空间。Cloudflare 发布目标沿用 `agent.ardelva.ai`，私有化版本在一台服务器上运行，默认使用本地磁盘。线上是否已启用团队入口取决于实际发布和邀请状态。参见[统一部署与升级清单](docs/unified-deployment.md)。
+本分支支持同一部署内的个人账号和团队空间。计划将 `ardelva.com` 用作产品站，`app.ardelva.com` 用作统一入口，保留 `agent.ardelva.ai`。域名切换前请使用原入口。私有化版本在一台服务器上运行，默认使用本地磁盘。线上是否已启用团队入口取决于实际发布和邀请状态。参见[统一部署与升级清单](docs/unified-deployment.md)。
 
 ## 从哪里开始
 
@@ -223,7 +223,7 @@ Apple 主 App 将编辑器和部分页面打包在应用内。笔记规则、离
 
 - **登录**　支持固定令牌和 OIDC。OIDC 回调地址为 `<PUBLIC_URL>/auth/callback`。`ALLOWED_EMAIL_DOMAINS` 只限制 OIDC 登录，另行配置的固定令牌仍然有效。
 - **密钥**　部署前生成并妥善备份 `MASTER_KEY`。服务器使用它加密保存 API Key，丢失或直接更换可能导致已有密钥无法解密。恢复时同时需要数据目录和对应配置。
-- **外部服务**　私有化部署默认不预置模型。新安装时传入 `--personal-defaults` 可选用与云端相同的 `https://tg.asteraix.com/v1`。用 `DEFAULT_LLM_BASE_URL` 和 `DEFAULT_LLM_MODEL` 设置新账号的模型，用 `DEFAULT_SEARCH_MCP=off` 关闭预置搜索。单独检查语音、向量、重排、地图、邮件、日历、自定义 API 和 MCP 的目标地址。
+- **外部服务**　私有化部署默认不预置模型。新安装时传入 `--personal-defaults` 可选用与云端相同的 `https://tg.ardelva.ai/v1`。用 `DEFAULT_LLM_BASE_URL` 和 `DEFAULT_LLM_MODEL` 设置新账号的模型，用 `DEFAULT_SEARCH_MCP=off` 关闭预置搜索。单独检查语音、向量、重排、地图、邮件、日历、自定义 API 和 MCP 的目标地址。
 - **沙盒与设备**　Python、扫描件 OCR 和服务端笔记 PDF 导出依赖沙盒。本地开发默认关闭容器。未启用时，网页版笔记可改用浏览器打印。设备日历、剪贴板等操作需要支持该能力的设备在线并获得权限。
 
 ### 性能参考

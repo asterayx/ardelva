@@ -49,7 +49,7 @@ struct Provider: Codable, Identifiable, Hashable {
         [
             // 默认服务：第一次启动时自动添加这一项。模型 ID 可用「从服务器获取模型列表」核对
             Provider(name: "Inkling 2 Small", format: .openai,
-                     baseURL: "https://tg.asteraix.com/v1",
+                     baseURL: CloudAccount.modelGateway,
                      model: "inkling-2-small",
                      // 0：不发送 max_tokens，输出长度由模型服务决定
                      maxTokens: 0),

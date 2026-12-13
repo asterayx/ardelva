@@ -37,13 +37,17 @@ export function checkBuild(c, cloud) {
   );
   if (cloud) {
     check(
-      c.routes?.length === 1 && c.routes[0].custom_domain && c.routes[0].pattern === "agent.ardelva.ai",
-      "原域名与构建配置不一致",
+      !c.route && c.routes?.length === 2 &&
+        ["app.ardelva.com", "agent.ardelva.ai"].every((host) =>
+          c.routes.some((route) => route.custom_domain === true && route.pattern === host)),
+      "请将新旧应用域名同时绑定到原 Worker",
     );
     const v = c.vars ?? {};
+    check(c.workers_dev === false && c.preview_urls === false, "云端仅开放已登记的应用域名");
+    check(!v.PUBLIC_URL, "云端必须按请求域名生成回调地址");
     check(v.OIDC_ISSUER && v.OIDC_CLIENT_ID && !v.DEFAULT_ORG, "个人账号登录或默认组织配置不正确");
     check(
-      v.DEFAULT_LLM_BASE_URL === "https://tg.asteraix.com/v1" && v.DEFAULT_SEARCH_MCP !== "off",
+      v.DEFAULT_LLM_BASE_URL === "https://tg.ardelva.ai/v1" && v.DEFAULT_SEARCH_MCP !== "off",
       "个人内置服务发生变化",
     );
     check(v.ORG_CREATE === "allowlist" && v.ORG_SERVICE_MODE === "separate", "云端组织创建或服务隔离策略不正确");

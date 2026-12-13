@@ -88,7 +88,7 @@ npx wrangler secret put APNS_TOPIC         # 即 App 的 Bundle ID：com.ardelva
 npx wrangler secret put GOOGLE_CLIENT_ID
 npx wrangler secret put GOOGLE_CLIENT_SECRET
 
-npm run deploy                     # = vite build（网页 + Worker）&& wrangler deploy
+npm run deploy                     # 构建、检查云端配置与两个模型网关，成功后执行 wrangler deploy
 ```
 
 生成随机字符串：`openssl rand -base64 32`。
@@ -97,18 +97,18 @@ npm run deploy                     # = vite build（网页 + Worker）&& wrangle
 
 `.github/workflows/server.yml`：PR 和推送只执行检查、构建和升级回退演练。发布前先核对 [统一部署清单](../docs/unified-deployment.md)，在 Actions → server → Run workflow 选择 master 并勾选 `deploy_production`。完成以下准备后再执行发布。
 
-0. 正式地址是 `wrangler.jsonc` 里 `routes` 配置的自定义域名 `agent.ardelva.ai`：`ardelva.ai` 要先添加到同一个 Cloudflare 账号（NS 指向 Cloudflare），部署时自动创建 DNS 记录和证书。API 令牌需要再加「区域 → Workers 路由 → 编辑」（区域资源选 ardelva.ai）。
+0. 按[域名切换清单](../docs/domains.md)准备两个区域、网关和登录回调。`wrangler.jsonc` 把 `app.ardelva.com` 和 `agent.ardelva.ai` 绑定到同一个 Worker。API 令牌的「区域 → Workers 路由 → 编辑」权限应覆盖两个区域。
 1. 在本机按上面的步骤 `wrangler login`、建 R2 桶、`wrangler secret put` 设置好运行时密钥（只需一次，之后部署不会覆盖）。
 2. Cloudflare 控制台 > 我的个人资料 > API 令牌，用模板「编辑 Cloudflare Workers」创建令牌，并加上 R2 存储编辑、Containers 编辑权限（用到 Python 沙箱时）。
 3. GitHub 仓库 Settings > Secrets and variables > Actions，添加 `CLOUDFLARE_API_TOKEN` 和 `CLOUDFLARE_ACCOUNT_ID`。
 4. 可以在 Settings > Environments > production 里加上「需要审批」，部署前先人工确认。
 
-部署后打开 App，在登录页填 `https://agent.ardelva.ai`，点「登录 / 注册」。重新登录或切换服务器时以该账号的服务器配置为准，旧账号的 API Key 不会自动提交。
+部署后打开 App，在登录页填 `https://app.ardelva.com`，点「登录 / 注册」。重新登录或切换服务器时以该账号的服务器配置为准，旧账号的 API Key 不会自动提交。
 
 ### 在 Logto 里创建应用
 
 1. Logto 控制台 > 应用 > 创建应用，类型选 **传统网页应用**（Traditional Web，有 client secret）。
-2. **重定向 URI** 填 `https://agent.ardelva.ai/auth/callback`（本地开发再加一条 `http://localhost:5173/auth/callback`）；**退出登录后重定向 URI** 可以不填（退出只清除 Ardelva 自己的会话）。
+2. **重定向 URI** 添加 `https://app.ardelva.com/auth/callback` 并保留 `https://agent.ardelva.ai/auth/callback`（本地开发再加一条 `http://localhost:5173/auth/callback`）；**退出登录后重定向 URI** 可以不填（退出只清除 Ardelva 自己的会话）。
 3. 把 App ID 填到 `wrangler.jsonc` 的 `vars.OIDC_CLIENT_ID`，App Secret 用 `wrangler secret put OIDC_CLIENT_SECRET` 保存。`OIDC_ISSUER` 是 `https://auth.asteraix.com/oidc`（Logto 的 issuer 带 `/oidc`）。
 4. 需要邮箱和昵称显示在账号信息里时，确认应用的 scope 里有 `email`、`profile`（Worker 默认请求 `openid profile email`）。
 
@@ -124,7 +124,7 @@ npm run deploy                     # = vite build（网页 + Worker）&& wrangle
 - **对话、记忆、定时任务**：本来就保存在账号的 Durable Object 里，所有设备通过 WebSocket 实时看到同一份。
 - **配置**（服务商、外部服务、自定义工具、MCP、助理设置）：以服务端为准，各设备只提交改动（`POST /api/config/ops`）。改动按条目合并：两台设备分别改了不同的服务商互不影响，同一条目以后到的为准，助理设置按字段合并。服务端广播 `config_changed`，其他设备拉取最新配置。
 - **密钥**：只写不读。任何设备都能设置或清除，但读不回明文，所以在网页上填的 Key 只在服务端使用；语音识别、朗读、翻译扩展等在手机上直接调用的服务需要在手机上也填一次。删除条目时密钥一起删除。
-- **新账号的默认配置**（`src/defaults.ts`）：模型服务的地址来自 `DEFAULT_LLM_BASE_URL`（云端版在 `wrangler.jsonc` 里设为 `tg.asteraix.com/v1`）：模型 Inkling 2 Small（`DEFAULT_LLM_MODEL` 可改），语音识别 Qwen3-ASR-1.7B、向量化 Qwen3-Embedding-8B、重排 Qwen3-Reranker-4B；不设置时新账号不带模型服务商。网页提取用服务端直接抓取，地图和朗读用手机系统自带的，搜索默认用 Exa / Parallel 的免 Key MCP（`DEFAULT_SEARCH_MCP=off` 关闭）。
+- **新账号的默认配置**（`src/defaults.ts`）：模型服务的地址来自 `DEFAULT_LLM_BASE_URL`（云端版在 `wrangler.jsonc` 里设为 `tg.ardelva.ai/v1`）：模型 Inkling 2 Small（`DEFAULT_LLM_MODEL` 可改），语音识别 Qwen3-ASR-1.7B、向量化 Qwen3-Embedding-8B、重排 Qwen3-Reranker-4B；不设置时新账号不带模型服务商。网页提取用服务端直接抓取，地图和朗读用手机系统自带的，搜索默认用 Exa / Parallel 的免 Key MCP（`DEFAULT_SEARCH_MCP=off` 关闭）。
 - **出站地址检查**（`src/netguard.ts`）：服务器替用户或助理发出的请求不能访问本机、内网和云元数据地址，重定向每一跳都检查，跨站重定向时去掉 `Authorization` / `Cookie`。私有化部署用 `ALLOW_PRIVATE_HOSTS` 放行内网服务。
 - **登录会话**：`SESSION_IDLE_DAYS`（默认 90）天没用过就失效。`?token=` 只在 `/api/ws` 上接受。从 App 跳到网页（`/auth/handoff`）时，浏览器没登录同一账号会先显示确认页。App 登录一律要求在 IdP 上重新输入。
 - **只属于设备的**：时区（由设备在 WebSocket hello 里上报，定时任务按最近上报的时区）、手机端工具列表（每台设备各自上报，服务端取最近 90 天活跃设备的并集）、外观、自动朗读、云端模式开关。
@@ -167,7 +167,7 @@ npm run deploy                     # = vite build（网页 + Worker）&& wrangle
 
 ## 网页版
 
-`web/` 是网页客户端，构建后作为 Workers 静态资源和 Agent 放在同一个 Worker 里：同一个域名、同一份 wrangler 配置、一次部署，没有跨域问题。部署后直接打开 `https://agent.ardelva.ai`，登录即可。
+`web/` 是网页客户端，构建后作为 Workers 静态资源和 Agent 放在同一个 Worker 里：新旧入口各自同源访问 API，共用一份 wrangler 配置。部署后直接打开 `https://app.ardelva.com`，登录即可。
 
 - **对话**：流式输出、思考过程、工具调用（点开看结果）、生成文件下载、任务进行中插话、停止；需要确认的操作在网页上直接允许 / 拒绝。
 - **附件**：图片、PDF、Word / Excel / PowerPoint、各种文本和代码文件，上传后由服务器解析（`POST /api/attachments`，扫描页在沙盒里 OCR）。支持拖放和粘贴。

@@ -27,7 +27,7 @@
 - 一个 Workspace **超级管理员**账号（第 6 步要用）。
 - 登录 Google Cloud 控制台时用**公司 Workspace 账号**，不要用个人 Gmail。
 - 回调地址：
-  - 云端版：`https://agent.ardelva.ai/auth/google/callback`
+  - 云端版在同一 OAuth 客户端登记 `https://app.ardelva.com/auth/google/callback` 和 `https://agent.ardelva.ai/auth/google/callback`
   - 私有化部署：`<PUBLIC_URL>/auth/google/callback`（`PUBLIC_URL` 在服务器的 `/var/lib/ardelva/ardelva.env` 里）
 
 ## 第 1 步：在公司组织下建 Google Cloud 项目

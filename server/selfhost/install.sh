@@ -31,7 +31,7 @@ usage() {
   --check-args 仅检查安装参数，不修改系统
   --no-caddy   不装 Caddy（已经有 Nginx 等反向代理时）
   --no-sandbox 不装 Docker，不提供 run_python 代码沙盒
-  --personal-defaults  新安装时为个人账号启用 tg.asteraix.com 的默认模型和服务
+  --personal-defaults  新安装时为个人账号启用 tg.ardelva.ai 的默认模型和服务
   --organization 名称  新安装时所有用户自动加入指定组织，owner 为所有者
   已有 ardelva.env 会保留原值，后两项请改为编辑现有文件
 EOF
@@ -135,7 +135,7 @@ EOF
       printf 'DEFAULT_ORG=%s\nDEFAULT_ORG_OWNER=owner\n' "$ORGANIZATION" >> "$ENV_FILE"
     fi
     if [[ $PERSONAL_DEFAULTS -eq 1 ]]; then
-      echo "DEFAULT_LLM_BASE_URL=https://tg.asteraix.com/v1" >> "$ENV_FILE"
+      echo "DEFAULT_LLM_BASE_URL=https://tg.ardelva.ai/v1" >> "$ENV_FILE"
     fi
   )
   chown ardelva:ardelva "$ENV_FILE"
