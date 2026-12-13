@@ -242,7 +242,7 @@ table.plain .num { text-align: right; }
 .login-card { width: min(380px, 100%); text-align: center; }
 .login-card img { width: 56px; height: 56px; }
 .login-card h1 { font-family: var(--serif); font-weight: 600; font-size: 28px; margin: 14px 0 4px; }
-.login-card p { color: var(--ink-3); font-size: 13.5px; margin: 0 0 26px; }
+.login-card p { color: var(--ink-3); font-size: 13.5px; text-wrap: balance; margin: 0 0 26px; }
 .login-card form { display: grid; gap: 10px; text-align: left; }
 
 /* ---------- 对话 ---------- */

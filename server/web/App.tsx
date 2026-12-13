@@ -198,7 +198,7 @@ function Login({ mode, onDone }: { mode: "oidc" | "token"; onDone: (userId: stri
         <img src={symbol} alt="" />
         <h1>Ardelva</h1>
         {mode === "oidc" && !useToken ? <>
-          <p>{t("登录后，对话、记忆和设置会在你的所有设备间同步")}</p>
+          <p>{t("登录后，在所有设备上同步对话、记忆和设置")}</p>
           <button className="btn primary" style={{ height: 40, width: "100%" }} onClick={() => {
             if (readingLink) {
               try { sessionStorage.setItem("link.return", location.hash); } catch { /* 登录后可重新打开原链接 */ }

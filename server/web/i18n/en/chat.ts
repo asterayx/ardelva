@@ -209,7 +209,7 @@ export const chat: Record<string, string> = {
   "访问令牌": "Access token",
   "正在验证…": "Verifying…",
   "进入": "Continue",
-  "登录后，对话、记忆和设置会在你的所有设备间同步": "Sign in to sync your chats, memory, and settings across all your devices",
+  "登录后，在所有设备上同步对话、记忆和设置": "Sign in to sync your chats, memory, and settings across all your devices",
   "登录 / 注册": "Sign in / Sign up",
   "使用访问令牌": "Use an access token",
   "输入服务端 AUTH_TOKENS 里配置的访问令牌": "Enter an access token configured in the server's AUTH_TOKENS",

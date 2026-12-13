@@ -44,7 +44,23 @@ try {
       const page = await browser.newPage({ locale: "zh-CN", reducedMotion: "reduce", hasTouch: true });
       const errors = [];
       page.on("pageerror", e => errors.push(e.message));
+      // 先走与云端相同的账号登录卡片，再切回本地测试令牌。
+      await page.route("**/api/health", route => route.fulfill({ json: { ok: true, login: "oidc" } }), { times: 1 });
       await page.goto(dev.base + "/chat");
+      const intro = page.locator(".login-card p");
+      await intro.waitFor();
+      await page.evaluate(() => document.fonts.ready);
+      for (const width of [1366, 320]) {
+        await page.setViewportSize({ width, height: 768 });
+        const lines = await intro.evaluate(el => {
+          const range = document.createRange();
+          range.selectNodeContents(el);
+          return Array.from(range.getClientRects(), rect => rect.width);
+        });
+        assert.equal(lines.length, width === 1366 ? 1 : 2, engine + " 登录提示行数 " + width);
+        assert.ok(Math.min(...lines) >= Math.max(...lines) * 0.7, engine + " 登录提示末行过短");
+      }
+      await page.getByRole("button", { name: "使用访问令牌" }).click();
       await page.getByPlaceholder("访问令牌").fill(dev.token);
       await page.getByRole("button", { name: "进入" }).click();
       const input = page.locator(".composer textarea");
