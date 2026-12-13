@@ -397,3 +397,4 @@
 "「按问题自动」由服务器根据每个问题选择：简单的问题少想、复杂的任务多想，回答更快。推理模型不指定时通常按 high 思考。不支持该参数的服务可能报 400，改回默认即可。" = "\"Auto per question\" lets the server choose for each question: less thinking for simple questions, more for complex tasks, so answers come faster. Reasoning models usually think at high when unspecified. Services that don't support this parameter may return 400; switch back to Default if so.";
 "每轮对话结束后由服务端自动存入，删除对话时一并删除。" = "Saved automatically by the server after each turn, and deleted along with the chat.";
 "用 Markdown 记录想法，[[双链]] 连接笔记。\n对话里的回答长按可以「存为笔记」，助理也能读写你的笔记。\n笔记会和网页、其他设备同步。" = "Capture ideas in Markdown and connect notes with [[links]].\nLong-press a reply in a chat to \"Save to notes\"; the assistant can read and write your notes too.\nNotes sync with the web and your other devices.";
+"如需切换服务器，请先退出登录。" = "Sign out before switching servers.";

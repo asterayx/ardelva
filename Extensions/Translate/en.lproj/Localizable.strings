@@ -551,6 +551,7 @@
 "失败：%@" = "Failed: %@";
 "套用 Qwen3 检索指令模板" = "Use the Qwen3 retrieval instruction template";
 "好" = "OK";
+"如需切换服务器，请先退出登录。" = "Sign out before switching servers.";
 "子页面" = "Subpages";
 "子页面（%lld）" = "Subpages (%lld)";
 "字体" = "Fonts";

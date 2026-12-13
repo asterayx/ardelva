@@ -27,6 +27,7 @@ struct CloudSettingsView: View {
             if gate { introSection }
             Section {
                 TextField("https://agent.ardelva.ai", text: $url)
+                    .disabled(signedIn || busy)
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
@@ -34,7 +35,11 @@ struct CloudSettingsView: View {
             } header: {
                 Text("服务器").appFont(.footnote)
             } footer: {
-                Text("部署好的 Worker 地址。网页版也在这个地址上。").appFont(.footnote)
+                if signedIn {
+                    Text("如需切换服务器，请先退出登录。").appFont(.footnote)
+                } else {
+                    Text("部署好的 Worker 地址。网页版也在这个地址上。").appFont(.footnote)
+                }
             }
 
             Section {
@@ -123,10 +128,11 @@ struct CloudSettingsView: View {
         .onAppear {
             url = store.settings.cloudURL ?? ""
         }
-        .task { await refresh() }
-        .onDisappear {
-            if urlFilled && url != (store.settings.cloudURL ?? "") { cloud.updateCredentials(url: url, token: cloud.token) }
+        .onChange(of: url) { _, _ in
+            legacyToken = ""
+            loginMode = nil
         }
+        .task { await refresh() }
     }
 
     private var introSection: some View {
@@ -150,7 +156,6 @@ struct CloudSettingsView: View {
                 Text(e).appFont(.footnote).foregroundStyle(.red)
             }
             Button("重新连接") {
-                cloud.updateCredentials(url: url, token: cloud.token)
                 cloud.reconnectNow()
             }
         } header: {
@@ -168,7 +173,9 @@ struct CloudSettingsView: View {
 
     private func checkServer() async {
         guard urlFilled else { return }
-        loginMode = try? await CloudAPI(base: url, token: "").health().login
+        let target = url
+        let mode = try? await CloudAPI(base: target, token: "").health().login
+        if target == url { loginMode = mode }
     }
 
     private func refresh() async {
@@ -188,8 +195,9 @@ struct CloudSettingsView: View {
         defer { busy = false }
         message = nil
         do {
-            let token = try await login.login(base: url, fresh: cloud.signedOut || CloudSession.explicitlySignedOut(from: url))
-            cloud.updateCredentials(url: url, token: token)
+            let endpoint = url
+            let token = try await login.login(base: endpoint, fresh: cloud.signedOut || CloudSession.explicitlySignedOut(from: endpoint))
+            try await cloud.signIn(server: endpoint, token: token)
             await refresh()
             show(me?.email.map { String(localized: "已登录：\($0)") } ?? String(localized: "已登录"), ok: true)
         } catch is CancellationError {
@@ -202,10 +210,8 @@ struct CloudSettingsView: View {
     private func useLegacyToken() async {
         busy = true
         defer { busy = false }
-        let api = CloudAPI(base: url, token: legacyToken)
         do {
-            _ = try await api.request("GET", "/me", as: CloudMe.self, timeout: 15)
-            cloud.updateCredentials(url: url, token: legacyToken)
+            try await cloud.signIn(server: url, token: legacyToken)
             legacyToken = ""
             showLegacy = false
             await refresh()

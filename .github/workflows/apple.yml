@@ -26,6 +26,9 @@ jobs:
           - name: iOS（Ardelva + 扩展）
             scheme: Ardelva
             destination: generic/platform=iOS Simulator
+          - name: Mac Catalyst（Ardelva）
+            scheme: Ardelva
+            destination: generic/platform=macOS,variant=Mac Catalyst
           - name: Mac 录音助手
             scheme: ArdelvaRecorder
             destination: generic/platform=macOS

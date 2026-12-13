@@ -909,12 +909,28 @@ final class NotesStore {
         defer { isSyncing = false }
         // 换了服务器或账号：从头同步。上一个账号的笔记不能传到新账号里：整个文件夹挪到一边留作备份，
         // 新账号的笔记重新下载。第一次同步（以前没登录过）时本机已有的笔记照常上传
-        let account = api.base + "|" + (cloud.token.split(separator: "~").first.map(String.init) ?? "")
+        // 固定令牌没有用户前缀。旧版曾把整个固定令牌当作账号标识，原地迁移匹配的记录。
+        let parts = api.token.components(separatedBy: "~")
+        let account: String
+        if let bound = Keychain.account, bound.token(for: api.base) == api.token {
+            account = api.base + "|" + bound.userID
+        } else if parts.count == 3 {
+            account = api.base + "|" + parts[0]
+        } else {
+            let digest = Data(SHA256.hash(data: Data(api.token.utf8))).base64EncodedString()
+            account = api.base + "|legacy:" + digest
+        }
         if state.account != account || state.switching == true {
             do {
                 // 旧状态损坏或临时不可读时，不能把整库当成首次登录时的待上传文件。
                 if state.account.isEmpty && fm.fileExists(atPath: stateURL.path) {
                     state = try JSONDecoder().decode(SyncState.self, from: Data(contentsOf: stateURL))
+                }
+                if parts.count == 1 && state.account == api.base + "|" + api.token && state.switching != true {
+                    var migrated = state
+                    migrated.account = account
+                    try JSONEncoder().encode(migrated).write(to: stateURL, options: .atomic)
+                    state = migrated
                 }
                 if state.account != account || state.switching == true {
                     let next = SyncState(seq: 0, entries: [:], account: account)
@@ -953,6 +969,10 @@ final class NotesStore {
                 failStreak += 1
                 scheduleSync(after: SyncFailures.backoff(failStreak))
                 break
+            }
+            guard cloud.api?.base == api.base, cloud.api?.token == api.token else {
+                scheduleSync(after: 0.2)
+                return
             }
             apply(r)
             saveState()

@@ -17,7 +17,7 @@ struct ServerAssist: Sendable {
     static func current(_ settings: AppSettings? = SharedConfig.load()?.settings) -> ServerAssist? {
         guard let s = settings,
               let url = s.cloudURL?.trimmingCharacters(in: .whitespacesAndNewlines), !url.isEmpty,
-              let t = Keychain.get("cloud.token"), !t.isEmpty else { return nil }
+              let t = Keychain.token(for: url), !t.isEmpty else { return nil }
         return ServerAssist(base: url, token: t)
     }
 

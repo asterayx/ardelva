@@ -19,6 +19,7 @@ let package = Package(
             dependencies: [.target(name: "CJavaScriptCore", condition: .when(platforms: [.linux]))],
             path: "Ardelva",
             sources: [
+                "Shared/CloudAccount.swift",
                 "App/SidebarPages.swift",
                 "Views/ChatHistory.swift",
                 "Core/JSCore.swift",
@@ -43,6 +44,7 @@ let package = Package(
             dependencies: ["Ardelva"],
             path: "ArdelvaTests",
             sources: [
+                "CloudAccountTests.swift",
                 "ChatHistoryTests.swift",
                 "SidebarPagesTests.swift",
                 "FixtureSupport.swift",

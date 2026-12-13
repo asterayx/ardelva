@@ -26,12 +26,7 @@ struct CloudAPI: Sendable {
     let token: String
 
     init(base: String, token: String) {
-        var b = base.trimmingCharacters(in: .whitespacesAndNewlines)
-        while b.hasSuffix("/") { b.removeLast() }
-        if b.hasSuffix("/api") { b.removeLast(4) }
-        while b.hasSuffix("/") { b.removeLast() }
-        if !b.isEmpty && !b.contains("://") { b = "https://" + b }
-        self.base = b
+        self.base = CloudAccount.endpoint(base)
         self.token = token.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 

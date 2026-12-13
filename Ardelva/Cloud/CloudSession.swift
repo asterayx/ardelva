@@ -25,7 +25,7 @@ final class CloudSession {
         }
     }
 
-    static let tokenKey = "cloud.token"
+    @ObservationIgnored private var accountEpoch = 0
 
     let store: AppStore
     @ObservationIgnored weak var runner: AgentRunner?
@@ -79,6 +79,7 @@ final class CloudSession {
     @ObservationIgnored private var unsent: [String: (convID: UUID, body: CallResult)] = [:]
     @ObservationIgnored private var saveTask: Task<Void, Never>?
     @ObservationIgnored private var cachedToken: String?
+    @ObservationIgnored private var cachedServer: String?
     /// 正在发送的消息 id；发送期间服务端已经推送过的（已插入对话）记在 echoed 里
     @ObservationIgnored private var inflightSends: Set<UUID> = []
     @ObservationIgnored private var echoed: Set<UUID> = []
@@ -102,8 +103,10 @@ final class CloudSession {
     var isSignedIn: Bool { api != nil && !signedOut }
 
     var token: String {
-        if let t = cachedToken { return t }
-        let t = Keychain.get(Self.tokenKey) ?? ""
+        let server = CloudAccount.endpoint(store.settings.cloudURL ?? "")
+        if let t = cachedToken { return cachedServer == server ? t : "" }
+        let t = Keychain.token(for: server) ?? ""
+        cachedServer = server
         cachedToken = t
         return t
     }
@@ -137,30 +140,57 @@ final class CloudSession {
 
     // MARK: 设置
 
-    /// 保存服务器地址和令牌；地址或令牌变了时重新连接
-    func updateCredentials(url: String, token newToken: String) {
-        let u = url.trimmingCharacters(in: .whitespacesAndNewlines)
-        let t = newToken.trimmingCharacters(in: .whitespacesAndNewlines)
-        let changed = u != (store.settings.cloudURL ?? "") || t != token
-        guard changed else { return }
-        Keychain.set(t, for: Self.tokenKey)
-        cachedToken = t
-        store.settings.cloudURL = u.isEmpty ? nil : u
-        // 换了服务器或账号：重新和服务端的配置对齐
+    /// 先向目标服务器验证身份、读取配置，再绑定登录。旧账号的配置不提交给新账号。
+    func signIn(server: String, token newToken: String) async throws {
+        let endpoint = CloudAPI(base: server, token: newToken)
+        guard !isSignedIn, !endpoint.token.isEmpty else { throw CloudError.notConfigured }
+        let epoch = accountEpoch
+        let me = try await endpoint.request("GET", "/me", as: CloudMe.self, timeout: 15)
+        let state = try await endpoint.request("GET", "/config", as: CloudConfigResponse.self)
+        try Task.checkCancellation()
+        guard epoch == accountEpoch, !isSignedIn, !me.userId.isEmpty, state.config != nil else { throw CancellationError() }
+        let identity = CloudAccount(server: endpoint.base, userID: me.userId, token: endpoint.token)
+        try Keychain.bind(identity)
+        resetAccountTasks()
+        store.clearCloudConversations()
+        store.settings.cloudURL = identity.server
+        cachedToken = identity.token
+        cachedServer = identity.server
+        lastSeq = 0
         configBase = nil
         sentSecretHashes = [:]
-        lastDeviceTools = nil
+        applyServerConfig(state, unlessChangedFrom: SyncedConfig.local(store), switching: true)
+        // Already-saved API keys on this device predate the new session. Only future edits are uploaded.
+        recordSent(changedSecrets())
+        Self.setExplicitlySignedOut(false, from: identity.server)
+        lastConfigSync = Date()
         signedOut = false
-        store.save()
-        if api != nil {
-            CloudPush.shared.requestAuthorizationAndRegister()
-            reconnectNow()
-        } else {
-            disconnect()
-        }
-        // 换了账号或刚登录：重新加载记忆
+        store.save(wait: true)
+        CloudPush.shared.requestAuthorizationAndRegister()
+        reconnectNow()
         let m = memory
         Task { await m?.accountChanged() }
+    }
+
+    private func resetAccountTasks() {
+        accountEpoch += 1
+        disconnect()
+        configTask?.cancel()
+        convRetry?.cancel()
+        saveTask?.cancel()
+        inflightSends.removeAll()
+        serverSeen.removeAll()
+        echoed.removeAll()
+        configAgain = false
+        lastDeviceTools = nil
+        unsent.removeAll()
+        inFlight.removeAll()
+        for id in Array(askingApproval.keys) { dismissApproval(for: id) }
+        runs = [:]
+        sending = [:]
+        queuedHints = [:]
+        speechHints = []
+        lastError = nil
     }
 
     /// App 启动时调用
@@ -187,7 +217,7 @@ final class CloudSession {
 
     // MARK: WebSocket
 
-    private var lastSeqKey: String { "cloud.lastSeq." + (store.settings.cloudURL ?? "") }
+    private var lastSeqKey: String { "cloud.lastSeq." + syncKey }
     private var lastSeq: Int {
         get { UserDefaults.standard.integer(forKey: lastSeqKey) }
         set { UserDefaults.standard.set(newValue, forKey: lastSeqKey) }
@@ -552,7 +582,9 @@ final class CloudSession {
     func syncConversations() async {
         guard let api = self.api else { return }
         do {
+            let epoch = accountEpoch
             let list = try await api.request("GET", "/conversations", as: [CloudConversationSummary].self)
+            guard epoch == accountEpoch else { return }
             let ids = Set(list.map(\.id))
             let recent = Date().addingTimeInterval(-60)
             store.conversations.removeAll { c in
@@ -603,7 +635,9 @@ final class CloudSession {
     func loadConversation(_ id: UUID) async {
         guard let api = self.api else { return }
         do {
+            let epoch = accountEpoch
             let d = try await api.request("GET", "/conversations/" + id.uuidString, as: CloudConversationDetail.self)
+            guard epoch == accountEpoch else { return }
             if store.conversation(id) == nil {
                 var conv = Conversation()
                 conv.id = id
@@ -669,6 +703,7 @@ final class CloudSession {
         let hasAttachments = !(message.attachments ?? []).isEmpty
         let steering = runs[convID] != nil
         let msgID = message.id
+        let epoch = accountEpoch
         inflightSends.insert(msgID)
         if steering {
             queuedHints[msgID] = QueuedHint(convID: convID, text: hasAttachments ? String(localized: "上传附件…") : String(localized: "发送中…"))
@@ -676,6 +711,7 @@ final class CloudSession {
             sending[convID] = hasAttachments ? String(localized: "上传附件…") : String(localized: "发送中…")
         }
         Task {
+            guard self.accountEpoch == epoch else { return }
             // 锁屏、切到别的 App 时接着发：附件由系统在后台传（BackgroundUpload），这里再要一段后台时间把不带附件的消息也发完
             let bg = BackgroundTime("cloud.send")
             defer { bg.end() }
@@ -685,6 +721,7 @@ final class CloudSession {
                 if atts.count > 1 {
                     let total = atts.count
                     atts = try await CloudUploader.uploadAll(atts, api: api) { done in
+                        guard self.accountEpoch == epoch else { return }
                         let text = String(localized: "上传附件 \(done)/\(total)…")
                         if steering {
                             if self.queuedHints[msgID] != nil { self.queuedHints[msgID]?.text = text }
@@ -695,6 +732,7 @@ final class CloudSession {
                 } else if !atts.isEmpty {
                     atts[0] = try await CloudUploader.upload(atts[0], api: api)
                 }
+                guard self.accountEpoch == epoch else { return }
                 // 附件在后台传完、App 被系统唤醒时，上面那段后台时间早就到了：再要一段，把消息发出去
                 let bgPost = BackgroundTime("cloud.send.post")
                 defer { bgPost.end() }
@@ -723,6 +761,7 @@ final class CloudSession {
                     }
                 }
                 let data = try await post()
+                guard self.accountEpoch == epoch else { return }
                 let resp = try? CloudAPI.decoder().decode(CloudSendResponse.self, from: data)
                 if resp?.queued == true {
                     // 已经插入对话（收到过 message 事件）就不再显示
@@ -737,6 +776,7 @@ final class CloudSession {
                     }
                 }
             } catch {
+                guard self.accountEpoch == epoch else { return }
                 self.queuedHints[msgID] = nil
                 let text: String
                 if (error as? CloudError)?.statusCode == 409 {
@@ -801,7 +841,9 @@ final class CloudSession {
         }
         guard !isHandled(call.callId) else { return }
         inFlight.insert(call.callId)
+        let epoch = accountEpoch
         Task {
+            guard self.accountEpoch == epoch else { return }
             let result: CallResult
             if call.isApproval {
                 self.askingApproval[convID] = call.callId
@@ -814,6 +856,7 @@ final class CloudSession {
             } else {
                 result = .tool(await self.execute(call, convID: convID))
             }
+            guard self.accountEpoch == epoch else { return }
             self.markHandled(call.callId)
             self.unsent[call.callId] = (convID, result)
             await self.deliver(call.callId)
@@ -885,8 +928,8 @@ final class CloudSession {
         }
     }
 
-    // 上次和服务端一致的配置、上次上传的各密钥的哈希：按服务器地址分开保存
-    private var syncKey: String { (store.settings.cloudURL ?? "") }
+    // 新登录按服务器和账号保存；已登录的升级用户沿用原缓存，直到下次登录。
+    private var syncKey: String { Keychain.account?.scope ?? store.settings.cloudURL ?? "" }
 
     private var configBase: SyncedConfig? {
         get {
@@ -932,6 +975,7 @@ final class CloudSession {
         guard !signedOut, let api = self.api else { return }
         // 正在同步时又有改动：这一轮结束后再来一轮
         if configSyncing { configAgain = true; return }
+        let epoch = accountEpoch
         configSyncing = true
         defer {
             configSyncing = false
@@ -947,11 +991,12 @@ final class CloudSession {
             if let base = configBase {
                 ops = local.ops(since: base)
                 if force && ops.isEmpty { state = try await api.request("GET", "/config", as: CloudConfigResponse.self) }
-            } else if Self.explicitlySignedOut(from: syncKey) {
+            } else if Self.explicitlySignedOut(from: api.base) {
                 // 退出后重新登录（可能是另一个账号）：直接采用服务端的配置，不上传本机的配置和密钥
                 let s = try await api.request("GET", "/config", as: CloudConfigResponse.self)
+                guard epoch == accountEpoch else { return }
                 applyServerConfig(s, unlessChangedFrom: local)
-                Self.setExplicitlySignedOut(false, from: syncKey)
+                Self.setExplicitlySignedOut(false, from: api.base)
                 lastConfigSync = Date()
                 sendDeviceIfChanged()
                 return
@@ -962,10 +1007,12 @@ final class CloudSession {
                 ops = server.isEmpty ? local.ops(since: SyncedConfig()) : local.mergeOps(into: server)
                 state = s
             }
+            guard epoch == accountEpoch else { return }
             let secrets = changedSecrets()
             if !ops.isEmpty || !secrets.isEmpty {
                 struct Body: Encodable { var ops: [JSONValue]; var secrets: [String: String] }
                 state = try await api.request("POST", "/config/ops", body: Body(ops: ops, secrets: secrets), as: CloudConfigResponse.self)
+                guard epoch == accountEpoch else { return }
                 recordSent(secrets)
             }
             if let state { applyServerConfig(state, unlessChangedFrom: local) }
@@ -974,6 +1021,7 @@ final class CloudSession {
             let brand = store.settings.brand
             Task { await BrandLogos.sync(brand, api: api) }
         } catch {
+            guard epoch == accountEpoch else { return }
             let code = (error as? CloudError)?.statusCode
             if code == 401 { sessionExpired(); return }
             // 改动被服务端拒绝（比如条目格式不对）：下次重新和服务端对齐，不再反复提交同一批
@@ -985,14 +1033,14 @@ final class CloudSession {
 
     /// 套用服务端的配置（只替换可同步的部分，设备自己的设置保留）。
     /// 等待服务端期间本机又改了配置时不覆盖，只更新 base：下一轮会把新的改动提交上去
-    private func applyServerConfig(_ state: CloudConfigResponse, unlessChangedFrom before: SyncedConfig) {
+    private func applyServerConfig(_ state: CloudConfigResponse, unlessChangedFrom before: SyncedConfig, switching: Bool = false) {
         let d = SyncedConfig.decodeServer(state.config)
         let server = d.canonical
         configBase = server
         let now = SyncedConfig.local(store)
         guard now != server, now == before else { return }
         // 别的设备删掉的条目：本机钥匙串里的密钥也删掉
-        let before = Set(CloudSecrets.keys(store))
+        let before = Set(switching ? [] : CloudSecrets.keys(store))
         store.providers = d.providers
         store.selectedProviderID = d.selectedProviderID
         store.services = d.services
@@ -1035,7 +1083,7 @@ final class CloudSession {
     /// 令牌失效：断开并提示重新登录
     func sessionExpired() {
         signedOut = true
-        disconnect()
+        resetAccountTasks()
         connection = .failed(String(localized: "登录已失效，请重新登录"))
     }
 
@@ -1043,30 +1091,25 @@ final class CloudSession {
     /// 下次登录时让 IdP 重新询问账号（不沿用浏览器里的登录状态），并直接采用那个账号的配置，
     /// 不把本机现有的配置和密钥合并上传（否则换账号登录时，上一个账号的配置和密钥会被传到新账号）
     func signOut() async {
-        if let api { await api.logout() }
-        disconnect()
-        Keychain.set("", for: Self.tokenKey)
-        cachedToken = ""
+        let old = api
+        resetAccountTasks()
         configBase = nil
         sentSecretHashes = [:]
-        lastDeviceTools = nil
-        speechHints = []
+        Self.setExplicitlySignedOut(true, from: store.settings.cloudURL)
+        Keychain.clearSession()
+        cachedToken = ""
         lastConfigSync = nil
-        lastError = nil
         signedOut = false
-        Self.setExplicitlySignedOut(true, from: syncKey)
         store.clearCloudConversations()
         try? FileManager.default.removeItem(at: ExportStore.dir.appendingPathComponent("云端", isDirectory: true))
-        runs = [:]
-        sending = [:]
-        queuedHints = [:]
         connection = .off
         let m = memory
         Task { await m?.accountChanged() }
+        await old?.logout()
     }
 
     /// 用户在这台服务器上主动退出过：再登录这台服务器时要求重新输入账号，第一次同步配置时以服务端为准。
-    /// 按服务器地址分开记：换到另一台服务器（例如从云端版换到私有化部署）时照常把本机配置合并上去
+    /// 重新登录时始终采用已验证账号的配置。
     static func explicitlySignedOut(from server: String?) -> Bool {
         UserDefaults.standard.bool(forKey: "cloud.explicitlySignedOut." + normalizedServer(server))
     }
@@ -1101,6 +1144,7 @@ final class CloudSession {
     func refreshSpeechHints() async {
         guard let api = self.api else { return }
         if let h = try? await api.request("GET", "/speech-hints", as: CloudSpeechHints.self) {
+            guard self.api?.token == api.token, self.api?.base == api.base else { return }
             speechHints = h.hints
         }
     }

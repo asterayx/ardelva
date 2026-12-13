@@ -1,0 +1,38 @@
+import Foundation
+
+/// A credential belongs to one endpoint (including its path) and the user verified by /me.
+/// Store this record only in Keychain. The cache key never contains the bearer token.
+struct CloudAccount: Codable, Equatable {
+    let server: String
+    let userID: String
+    let token: String
+
+    static func endpoint(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        while s.hasSuffix("/") { s.removeLast() }
+        if s.hasSuffix("/api") { s.removeLast(4) }
+        while s.hasSuffix("/") { s.removeLast() }
+        if !s.isEmpty && !s.contains("://") { s = "https://" + s }
+        return s
+    }
+
+    init(server: String, userID: String, token: String) {
+        self.server = Self.endpoint(server)
+        self.userID = userID
+        self.token = token.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    func token(for address: String) -> String? {
+        guard !server.isEmpty, !userID.isEmpty, !token.isEmpty, server == Self.endpoint(address) else { return nil }
+        return token
+    }
+
+    var scope: String {
+        Data(server.utf8).base64EncodedString() + "." + Data(userID.utf8).base64EncodedString()
+    }
+
+    func scopedKey(_ key: String) -> String {
+        guard ["provider.", "service.", "tool.", "mcp."].contains(where: { key.hasPrefix($0) }) else { return key }
+        return "cloud.api." + scope + "." + key
+    }
+}

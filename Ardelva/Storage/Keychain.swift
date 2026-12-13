@@ -6,13 +6,44 @@ import Security
 enum Keychain {
     private static let service = "com.ardelva.app"
 
+    private static let accountKey = "cloud.account.v1"
+    static var account: CloudAccount? {
+        guard let value = get(accountKey) else { return nil }
+        return try? JSONDecoder().decode(CloudAccount.self, from: Data(value.utf8))
+    }
+
+    static func token(for server: String) -> String? {
+        if let value = get(accountKey) {
+            return (try? JSONDecoder().decode(CloudAccount.self, from: Data(value.utf8)))?.token(for: server)
+        }
+        return get("cloud.token") // Existing signed-in installations keep their session.
+    }
+
+    static func bind(_ identity: CloudAccount) throws {
+        let encoded = try JSONEncoder().encode(identity)
+        set(String(decoding: encoded, as: UTF8.self), for: accountKey)
+        guard account == identity else { throw CocoaError(.fileWriteUnknown) }
+        delete("cloud.token")
+    }
+
+    static func clearSession() {
+        delete("cloud.token")
+        delete(accountKey)
+    }
+
+    private static func scoped(_ key: String) -> String {
+        // Reading the account record itself must not recurse.
+        if key == accountKey || key == "cloud.token" { return key }
+        return account?.scopedKey(key) ?? key
+    }
+
     static func set(_ value: String, for key: String) {
         delete(key)
         guard !value.isEmpty, let data = value.data(using: .utf8) else { return }
         var query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: key,
+            kSecAttrAccount as String: scoped(key),
             kSecValueData as String: data,
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
         ]
@@ -29,7 +60,7 @@ enum Keychain {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: key,
+            kSecAttrAccount as String: scoped(key),
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne,
         ]
@@ -43,7 +74,7 @@ enum Keychain {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
-            kSecAttrAccount as String: key,
+            kSecAttrAccount as String: scoped(key),
         ]
         SecItemDelete(query as CFDictionary)
     }
