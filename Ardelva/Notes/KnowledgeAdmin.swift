@@ -457,7 +457,9 @@ struct OrganizationFolders: View {
                 VStack(alignment: .leading, spacing: 8) {
                     if notes.library.tab == "files" {
                         entries(items.filter { $0.home == true }, path: path)
-                        entries(items.filter { $0.directory != nil }, path: path)
+                    }
+                    if notes.library.tab != "tags" {
+                        entries(items.filter { $0.directory != nil && ($0.format == "table") == (notes.library.tab == "tables") }, path: path)
                     }
                     ForEach(rooms.filter { $0.parent == room.id }) { child in
                         branch(child, org: org)

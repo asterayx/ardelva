@@ -201,8 +201,9 @@ function RoomTree({s,rooms,org,open,tab}:{tab:LibraryTab;s:Space;rooms:Space[];o
       </TagFolder>):null;
   }
   return <LibraryFolder folderKey={folderKey} overview={open?undefined:href} name={s.name} storage="网络" initial={current}>
-    {tab==="files" && <>{link("README.md",items.find(x=>x.home))}
-      {items.filter(x=>x.directory).map(x=><div key={x.id}>{link(x.filename??x.title,x)}</div>)}</>}
+    {tab==="files" && link("README.md",items.find(x=>x.home))}
+    {tab!=="tags" && items.filter(x=>x.directory && (x.kind==="table")===(tab==="tables"))
+      .map(x=><div key={x.id}>{link(x.filename??x.title,x)}</div>)}
     {children.map(x=><RoomTree key={x.id} {...{rooms,org,open,tab}} s={x}/>)}
     {error || (tab==="tags"?tags():folders(""))}
     {!error && !children.length && tab!=="files" && !items.some(x=>tab==="tags"?x.tags?.length:x.kind==="table") &&

@@ -47,6 +47,7 @@ import { BrandLogos } from "./brandlogo";
 import { brandOf, findBrandPage, importBrandPage, normalizeBrand } from "./notes/brand";
 import { DEFAULT_AUDIO_IMPORT_MB, MeetingService } from "./meetings";
 import { TablesService } from "./tables";
+import { needsDirectories, seedDirectories } from "./tables/personalDirectory";
 import { officeToMarkdown } from "./attach/office";
 import { CalendarService } from "./calendar";
 import { MailService } from "./mail";
@@ -1534,7 +1535,17 @@ export class UserAgent extends DurableObject<Env> {
     if (seg[0] === "notes" && m === "GET" && seg.length === 3 && seg[2] === "suggestions") return this.memory.handleHTTP(req, `/suggestions/${encodeURIComponent(seg[1])}`);
     if (seg[0] === "notes") return this.notes.handleHTTP(req, seg, url, this.sessions.get(sid)?.name ?? null, sid);
 
-    if (seg[0] === "tables") return this.tables.handleHTTP(req, seg, url);
+    if (seg[0] === "tables") {
+      const tables = this.tables;
+      const sql = this.ctx.storage.sql;
+      if (m === "GET" && seg.length === 1 && needsDirectories(sql)) {
+        const notes = this.notes;
+        this.ctx.storage.transactionSync(() => seedDirectories(sql, tables, {
+          pages: notes.pageIndex(), exclude: [notes.noteSettings().templateFolder, notes.folder("skills")],
+        }, this.lang === "en"));
+      }
+      return tables.handleHTTP(req, seg, url);
+    }
     if (seg[0] === "memory") return this.memory.handleHTTP(req, path.replace(/^\/memory/, ""));
 
     return fail("接口不存在", 404);

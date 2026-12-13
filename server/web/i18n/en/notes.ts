@@ -9,6 +9,7 @@ export const notes: Record<string, string> = {
   "空间概览": "Space overview",
   "搜索名称、笔记全文或 #标签": "Search names, notes or #tags",
   "个人笔记中没有匹配项": "No matching personal notes",
+  "由组织通讯录自动更新": "Synced from the organization directory",
   "无法加载组织目录": "Could not load the organization directory",
   "未归档的文件可在「标签」中查看": "Find unfiled documents under Tags",
   "按成员汇总组织模型调用和令牌用量，包括个人任务中使用组织模型的步骤。与个人运行统计有重叠。": "Organization calls and tokens by member, including steps in personal runs that used organization models. The two reports overlap.",

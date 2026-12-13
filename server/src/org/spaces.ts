@@ -1,5 +1,4 @@
 import { organizationTemplates } from "./templates";
-import { generatedSection } from "./directoryTypes";
 import {presentation} from "../tables/presentation";
 import { folderRank, initAccess, policy, grant, excluded, directOps, setAccess } from "./documentAccess";
 import { extensions, markdownDocument, tableDocument, splitDocument } from "../library";
@@ -104,7 +103,7 @@ export class Spaces {
   private checkName(title:string,kind:ItemKind,space:string) {
     if(this.enterprise && /^(成员|部门)名录/.test(title)){
       const reserved=this.db.exec<{title:string}>("SELECT title FROM space_items WHERE space=? AND json_extract(extra,'$.directory') IS NOT NULL",space).toArray();
-      check(!reserved.some(n=>documentName(title,kind).toLowerCase()===n.title+".md"),"名录已存在",409);
+      check(!reserved.some(n=>documentName(title,kind).replace(/\.md$/i,"").toLowerCase()===n.title.toLowerCase()),"名录已存在",409);
     }
     if(this.enterprise)check(documentName(title,kind).toLowerCase()!=="readme.md","README.md 是空间首页，请从首页编辑",409);
   }
@@ -465,7 +464,7 @@ export class Spaces {
       const moved = db
         .exec<{ item: string; n: number }>(
           `SELECT item,count(*) n FROM space_rows WHERE owner=?
-        AND item IN (SELECT id FROM space_items WHERE space=?) GROUP BY item`,
+        AND item IN (SELECT id FROM space_items WHERE space=? AND json_extract(extra,'$.directory') IS NULL) GROUP BY item`,
           from,
           space,
         )
@@ -475,7 +474,7 @@ export class Spaces {
         db.exec("UPDATE space_tables SET generation=generation+1 WHERE item=?", item);
       }
       const result = db.exec(
-        "UPDATE space_rows SET owner=? WHERE owner=? AND item IN (SELECT id FROM space_items WHERE space=?)",
+        "UPDATE space_rows SET owner=? WHERE owner=? AND item IN (SELECT id FROM space_items WHERE space=? AND json_extract(extra,'$.directory') IS NULL)",
         to,
         from,
         space,
@@ -898,6 +897,7 @@ export class Spaces {
       ].includes(op)
     ) {
       check(item.kind === "table", "表格不存在", 404);
+      if (item.directory) check(op === "view" && !b.shared, "请在组织管理中心维护名录", 403);
       if (op === "addField" || op === "columns" || (op === "view" && b.shared === true))
         check(item.rev === b.rev, "表格设置已变化，请刷新", 409);
       if (op === "acceptCell") {
@@ -927,7 +927,7 @@ export class Spaces {
       return { ok: true, ...result };
     } else {
       check(editor);
-      if(item.directory)check(op==="save","组织名录不能移动、重命名或删除",403);
+      check(!item.directory, "请在组织管理中心维护名录", 403);
       if(item.home)check(op==="save","空间首页不能移动、重命名或删除",403);
       let next = text,
         extra = JSON.parse(row.extra),
@@ -969,8 +969,6 @@ export class Spaces {
           if (item.kind === "memory") extra.approved = false;
         } else throw new SpaceError("无效请求");
       }
-      if(item.directory)check(generatedSection(item.directory,next)===generatedSection(item.directory,text),
-        "名录由组织通讯录自动更新，请在基本情况中补充说明",400);
       if(formatOf(item.kind)==="markdown")extra.tags=parseTags(next);
       if (item.kind === "memory" && op === "rename") extra.approved = false;
       db.exec("INSERT INTO space_versions VALUES(?,?,?,?,?)", id, item.rev + 1, next, actor, now);

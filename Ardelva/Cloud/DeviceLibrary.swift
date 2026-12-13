@@ -104,6 +104,10 @@ enum DeviceLibrary {
         guard let api = CloudBridge.api else { throw CloudError.notConfigured }
         guard let account = try await scope(api) else { return #"{"remote":true}"# }
         guard CloudBridge.api?.token == api.token, CloudBridge.api?.base == api.base else { throw CancellationError() }
+        if input["directory"] as? String == "personal" {
+            let pages = try notes("GET", "/notes/pages", body: nil)
+            return String(decoding: pages, as: UTF8.self)
+        }
         var state = try read(account)
         if let revision = input["revision"] as? String {
             guard state.revision == revision, let bytes = input["sqlite"] as? String,

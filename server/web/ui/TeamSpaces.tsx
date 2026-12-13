@@ -1290,7 +1290,7 @@ function Detail({
             if(native)post("spaceFile",{name,bytes:await encode(file)});else saveBlob(file,name);
           })}>{item.kind==="table"?t("导出表格定义（不含记录）"):t("导出含协作记录的 Markdown")}</button>}
         </div>
-        {editor&&roles.indexOf(folderRole)>=2&&item.kind==="table"&&<div className="team-line">
+        {editor&&!item.directory&&roles.indexOf(folderRole)>=2&&item.kind==="table"&&<div className="team-line">
           <input className="input" aria-label={t("标签")} value={draftTags??item.tags?.join(", ")??""} onChange={e=>changeTags(e.target.value)}/>
           <button className="btn sm" disabled={draftTags===undefined||busy} onClick={()=>run(async()=>{await submit("tags",{rev:item.rev,tags:draftTags?.split(/[,，]/).map(x=>x.trim()).filter(Boolean)});changeTags(undefined)})}>{t("保存标签")}</button>
         </div>}
@@ -1380,7 +1380,7 @@ function Detail({
     ):<>
       <TopBar bordered menu={null} title={heading}>{actions()}</TopBar>
       {item.kind==="table"?<TablePage>
-        <TeamSheet {...{base,s,item,editor,admin,submit,counter,native}}/>
+        <TeamSheet {...{base,s,item,submit,counter,native}} editor={editor&&!item.directory} admin={admin&&!item.directory}/>
       </TablePage>:<div className="notes-page file-preview">
         <button className="btn" onClick={download}>{t("下载")}</button>
       </div>}

@@ -5,7 +5,7 @@ import type { UserConfig } from "../types";
 import { check } from "./spaceError";
 
 export type Passage = {space:string; room:string; id:string; rev:number; title:string; part:number; text:string};
-const eligible = "i.deleted=0 AND i.title NOT LIKE '模板/%' AND (i.rev>1 OR coalesce(json_extract(i.extra,'$.home'),0)=0) AND (i.kind IN ('note','meeting','task') OR (i.kind='memory' AND json_extract(i.extra,'$.approved')=1))";
+const eligible = "i.deleted=0 AND i.title NOT LIKE '模板/%' AND (i.rev>1 OR coalesce(json_extract(i.extra,'$.home'),0)=0) AND (i.kind IN ('note','meeting','task') OR (i.kind='table' AND json_extract(i.extra,'$.directory') IN ('people','departments')) OR (i.kind='memory' AND json_extract(i.extra,'$.approved')=1))";
 
 export function initKnowledge(db: SqlStorage) {
   db.exec(`CREATE TABLE IF NOT EXISTS team_passages(id TEXT,rev INTEGER,part INTEGER,text TEXT,signature TEXT,vector BLOB,PRIMARY KEY(id,part));

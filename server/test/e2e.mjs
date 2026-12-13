@@ -877,7 +877,7 @@ async function main() {
       // 删除进回收站、恢复
       assert.equal((await api("DELETE", `/api/tables/${impData.id}`)).status, 200);
       const list = await api("GET", "/api/tables");
-      assert.equal(list.data.tables.length, 2);
+      assert.deepEqual(list.data.tables.map(t=>t.name).sort(), ["人","组织","客户","订单"].sort());
       assert.equal(list.data.trash.length, 1);
       assert.equal((await api("POST", `/api/tables/${impData.id}/restore`)).status, 200);
       assert.equal((await api("GET", "/api/tables/nope")).status, 404);

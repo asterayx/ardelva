@@ -5,7 +5,7 @@ import type { Database, SqlValue } from "sql.js";
 import { deviceRequest, sqlite } from "./deviceService";
 
 const engine=sqlite();
-type Store = {read:(key:string)=>Promise<unknown>; write:(changes:Map<string,unknown>,catalog?:string,definitions?:Record<string,string>)=>Promise<void>};
+type Store = {nativePages?:Parameters<typeof deviceRequest>[5];read:(key:string)=>Promise<unknown>; write:(changes:Map<string,unknown>,catalog?:string,definitions?:Record<string,string>)=>Promise<void>};
 function sqlAdapter(db:Database) {
   return {exec(query:string,...values:SqlValue[]){
     const output=db.exec(query,values.length?values:undefined).at(-1);
@@ -75,7 +75,7 @@ export async function executeLocal(store:Store,path:string,init:RequestInit) {
   const changes=new Map<string,string|null>();
   try {
     const request=new Request("https://device.invalid"+path,{method:init.method,body:init.body,signal:init.signal,headers:{"content-type":new Headers(init.headers).get("content-type")??"application/json"}});
-    const response=await deviceRequest(request,sqlAdapter(db),bucket,(kind,id)=>changes.set(kind,id??null),Intl.DateTimeFormat().resolvedOptions().timeZone);
+    const response=await deviceRequest(request,sqlAdapter(db),bucket,(kind,id)=>changes.set(kind,id??null),Intl.DateTimeFormat().resolvedOptions().timeZone,store.nativePages);
     if(response.ok&&(changes.size||writes.size||(!["GET","HEAD"].includes(request.method)&&path!=="/tables/_selected"))){
       writes.set("sqlite",db.export());
       const catalog=path.startsWith("/tables")?await (await deviceRequest(

@@ -18,9 +18,9 @@ async function blobBase64(b: Blob): Promise<string> {
 }
 
 type LocalState={remote?:boolean;sqlite:string;revision:string};
-async function library(data:Record<string,string>={}):Promise<LocalState>{
+async function library<T=LocalState>(data:Record<string,string>={}):Promise<T>{
   const id=++seq;
-  return new Promise<LocalState>((resolve,reject)=>{
+  return new Promise<T>((resolve,reject)=>{
     const timer=setTimeout(()=>{waiting.delete(id);reject(Error("本地表格读取超时"))},TIMEOUT);
     waiting.set(id,r=>{
       clearTimeout(timer);
@@ -35,6 +35,7 @@ async function nativeTables(path:string,init:RequestInit){
   const state=await library();
   if(state.remote)return null;
   return (await import("../lib/device")).executeLocal({
+    nativePages:()=>library<{pages:import("../../src/notes/pages").PageEntry[];exclude:string[]}>({directory:"personal"}),
     read:async key=>key==="sqlite"&&state.sqlite?Uint8Array.from(atob(state.sqlite),x=>x.charCodeAt(0)):undefined,
     write:async (changes,catalog,definitions)=>{
       const db=changes.get("sqlite") as Uint8Array<ArrayBuffer>;

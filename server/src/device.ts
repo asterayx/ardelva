@@ -3,9 +3,10 @@ import {noteSettings} from "./notes/template";
 // and object store. Never instantiate an Agent or enable network tools here.
 import { NotesService } from "./notes";
 import { TablesService } from "./tables";
+import { needsDirectories, seedDirectories, type DirectorySource } from "./tables/personalDirectory";
 
 export async function deviceRequest(req:Request, sql:SqlStorage, bucket:R2Bucket,
-    changed:(kind:string,id?:string|null)=>void,zone:string) {
+    changed:(kind:string,id?:string|null)=>void,zone:string,nativePages?:()=>Promise<DirectorySource>) {
   const url=new URL(req.url);
   const seg=url.pathname.split("/").filter(Boolean).map(decodeURIComponent);
   const timeZone=()=>zone;
@@ -13,6 +14,7 @@ export async function deviceRequest(req:Request, sql:SqlStorage, bucket:R2Bucket
   const notes=new NotesService({sql,bucket,timeZone,settings:prefs?()=>prefs:undefined,blobPrefix:()=>"device/",
     changed:()=>changed("notes"),index:async()=>{},unindex:()=>{},conversation:()=>null});
   notes.init();
+  if(prefs)sql.exec("INSERT OR REPLACE INTO notes_meta VALUES('directory.prefs',?)",JSON.stringify(prefs));
   if(seg[0]==="notes")return notes.handleHTTP(req,seg,url,"device","device");
   if(seg[0]!=="tables")return Response.json({error:"本机知识库没有这个接口"},{status:404});
   const lookup=(ref:string)=>{
@@ -24,6 +26,12 @@ export async function deviceRequest(req:Request, sql:SqlStorage, bucket:R2Bucket
       .filter(x=>!x.deleted&&x.kind==="md").slice(0,max).map(x=>({id:x.id,title:x.title||x.path,path:x.path})),
     changed:id=>changed("tables",id)});
   tables.init();
+  if(needsDirectories(sql)){
+    const saved=sql.exec<{v:string}>("SELECT v FROM notes_meta WHERE k='directory.prefs'").toArray()[0];
+    const settings=saved?JSON.parse(saved.v):notes.noteSettings();
+    const source=nativePages?await nativePages():{pages:notes.pageIndex(),exclude:[settings.templateFolder]};
+    seedDirectories(sql,tables,source,settings.lang==="en");
+  }
   if(seg[1]==="_selected"&&req.method==="POST"){
     const {ids,seq}=await req.json<{ids:string[];seq:number}>();
     if(seq!==tables.seq())return Response.json({error:"本地表格已改变，请重新选择"},{status:409});

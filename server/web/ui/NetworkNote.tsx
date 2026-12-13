@@ -1,4 +1,3 @@
-import { generatedSection } from "../../src/org/directoryTypes";
 import { NotePage, NoteControls, SaveBadge, useNoteLayout } from "./notes/NotePage";
 import { Markdown, MarkdownHost } from "../markdown/Markdown";
 import { ChartBlock } from "./Chart";
@@ -17,7 +16,7 @@ import { api, APIError } from "../lib/api";
 import { draftSlot, type NoteDraft } from "../lib/drafts";
 import { baseName, resolveLink, type NoteMeta } from "../lib/notes";
 import { lang, t } from "../lib/i18n";
-import { TopBar, Modal, errorText, toast } from "./common";
+import { TopBar, Modal, errorText } from "./common";
 import { documentName, formatOf, type Entry, type Item, type SpaceData } from "../../src/org/spaceTypes";
 
 function metadata(item: Item): NoteMeta {
@@ -155,11 +154,6 @@ export function NetworkNote({
     transient: !!change,
     changed: change,
     blocked: () => barrier.current,
-    allowChange: item.directory ? (before,after) => {
-      const ok=generatedSection(item.directory!,before)===generatedSection(item.directory!,after);
-      if(!ok) queueMicrotask(()=>toast(t("名录由组织通讯录自动更新，请在基本情况中补充说明")));
-      return ok;
-    }:undefined,
     table: {
       open: go,
       index: () => (index.current ??= readIndex(base)),

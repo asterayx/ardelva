@@ -1,13 +1,16 @@
 import { definitions, generatedSection, type DirectoryKind } from "./directoryTypes";
 import { DEFAULT_TEMPLATES, nowParts, renderTemplate } from "../notes/template";
 import { parseTags } from "../notes/paths";
-import { documentName, type ItemKind } from "./spaceTypes";
+import { documentName, type Field, type ItemKind } from "./spaceTypes";
 
 const keys = Object.keys(definitions) as DirectoryKind[];
 
 // Coalesce bulk imports and group membership changes. No directory scan on normal reads.
 export function initDirectoryNotes(db: SqlStorage) {
   db.exec(`INSERT OR IGNORE INTO kv VALUES('directory.dirty','1');
+    UPDATE kv SET value='1' WHERE key='directory.dirty' AND EXISTS (
+      SELECT 1 FROM space_items WHERE kind='note' AND json_extract(extra,'$.directory') IS NOT NULL
+    );
     CREATE UNIQUE INDEX IF NOT EXISTS directory_note ON space_items(space,json_extract(extra,'$.directory'))
       WHERE json_extract(extra,'$.directory') IS NOT NULL;`);
   for (const table of ["members", "groups", "group_members", "team_tree"]) {
@@ -41,6 +44,7 @@ export function directoryLists(
   const names = new Map(people.map((p) => [p.id, label(p.name || "") || label(p.id)]));
   const members = new Map(groups.map((g) => [g.id, [] as string[]]));
   const teams = new Map(people.map((p) => [p.id, [] as string[]]));
+  const memberships = new Map(people.map(p => [p.id, [] as string[]]));
   const paths = new Map(
     groups.map((g) => {
       const parts: string[] = [];
@@ -58,6 +62,7 @@ export function directoryLists(
     if (member && path) {
       members.get(a.department)!.push(member);
       teams.get(a.user)!.push(path);
+      memberships.get(a.user)!.push("d:" + a.department);
     }
   }
   const departments = [...paths]
@@ -70,6 +75,24 @@ export function directoryLists(
     people: people
       .map((p) => "- **" + names.get(p.id) + "**　" + (teams.get(p.id)!.sort().join("、") || "未分配部门"))
       .join("\n"),
+    rows: {
+      people: people.map(p => ({
+        id: "p:" + p.id,
+        cells: {
+          name: names.get(p.id)!,
+          teams: JSON.stringify(memberships.get(p.id)!.sort()),
+          path: teams.get(p.id)!.sort().join("、") || "未分配部门",
+        },
+      })),
+      departments: groups.map(g => ({
+        id: "d:" + g.id,
+        cells: {
+          name: label(g.name),
+          path: paths.get(g.id)!,
+          count: String(members.get(g.id)!.length),
+        },
+      })),
+    },
     departments: departments.join("\n\n") || "暂无部门",
   };
 }
@@ -89,7 +112,47 @@ function intro(kind: DirectoryKind, title: string) {
   return renderTemplate(prefix, { title, date: nowParts("UTC") }).text + summary + "\n";
 }
 
-type Note = { id: string; rev: number; title: string; text: string; directory: DirectoryKind };
+function directoryFields(kind: DirectoryKind, sibling: string): Field[] {
+  const field = (id: string, name: string, type: Field["type"] = "text"): Field =>
+    ({ id, name, type, access: "read" });
+  return kind === "people" ? [
+    field("name", "姓名"),
+    { ...field("teams", "所属部门", "relation"), target: { table: sibling }, inverse: "members" },
+    field("path", "部门路径"),
+  ] : [
+    field("name", "部门名称"),
+    field("path", "部门路径"),
+    field("count", "直属人数", "number"),
+    { ...field("members", "直属成员", "relation"), target: { table: sibling }, inverse: "teams", reverse: true },
+  ];
+}
+
+// Keep item and row IDs stable for reviews, references and personal views.
+// The version text is a searchable projection, never an editable second directory.
+function syncRows(db: SqlStorage, item: string, owner: string, fields: Field[],
+                  rows: { id: string; cells: Record<string, string> }[]) {
+  const previous = new Map(db.exec<{id:string;data:string}>(
+    "SELECT id,data FROM space_rows WHERE item=?", item).toArray().map(r => [r.id,r.data]));
+  const config = JSON.stringify({ fields, ownOnly: false, sharedView: "" });
+  db.exec("INSERT OR IGNORE INTO space_tables(item,config) VALUES(?,?)", item, config);
+  let changed = false;
+  for (const row of rows) {
+    const data = JSON.stringify({ cells: row.cells, versions: {} });
+    if (previous.get(row.id) !== data) {
+      db.exec(`INSERT INTO space_rows VALUES(?,?,?,?,0)
+        ON CONFLICT(item,id) DO UPDATE SET data=excluded.data`, item, row.id, owner, data);
+      changed = true;
+    }
+    previous.delete(row.id);
+  }
+  for (const id of previous.keys()) db.exec("DELETE FROM space_rows WHERE item=? AND id=?", item, id);
+  if (changed || previous.size)
+    db.exec(`UPDATE space_tables SET generation=generation+1,
+      bytes=(SELECT coalesce(sum(length(cast(data AS BLOB))),0) FROM space_rows WHERE item=?) WHERE item=?`, item, item);
+  return changed || previous.size > 0;
+}
+
+type Note = { kind: ItemKind; id: string; rev: number; title: string; text: string; directory: DirectoryKind };
 export function syncDirectoryNotes(db: SqlStorage) {
   const room = db
     .exec<{
@@ -100,7 +163,7 @@ export function syncDirectoryNotes(db: SqlStorage) {
   if (!room) return;
   const existing = db
     .exec<Note>(
-      `SELECT i.id,i.rev,i.title,v.text,json_extract(i.extra,'$.directory') directory
+      `SELECT i.kind,i.id,i.rev,i.title,v.text,json_extract(i.extra,'$.directory') directory
     FROM space_items i JOIN space_versions v ON v.item=i.id AND v.rev=i.rev
     WHERE i.space=? AND json_extract(i.extra,'$.directory') IS NOT NULL`,
       room.space,
@@ -136,12 +199,12 @@ export function syncDirectoryNotes(db: SqlStorage) {
   const docs = keys.map((kind) => {
     const prior = existing.find((item) => item.directory === kind);
     let title: string = definitions[kind].title;
-    for (let n = 2; !prior && titles.has((title + ".md").toLowerCase()); n++)
+    for (let n = 2; !prior && (titles.has(title.toLowerCase()) || titles.has((title + ".md").toLowerCase())); n++)
       title = definitions[kind].title + " (" + n + ")";
-    return { kind, prior, title: prior?.title ?? title };
+    return { kind, id: prior?.id ?? crypto.randomUUID(), prior, title: prior?.title ?? title };
   });
   const now = Date.now();
-  for (const { kind, prior, title } of docs) {
+  for (const { kind, id, prior, title } of docs) {
     const sibling = docs.find((d) => d.kind !== kind)!;
     const prefix = prior
       ? prior.text.slice(0, prior.text.length - generatedSection(kind, prior.text).length)
@@ -156,12 +219,12 @@ export function syncDirectoryNotes(db: SqlStorage) {
       "]]\n\n" +
       lists[kind] +
       "\n";
-    if (prior?.text === text) continue;
-    const id = prior?.id ?? crypto.randomUUID(),
-      rev = (prior?.rev ?? 0) + 1;
+    const changed = syncRows(db, id, room.owner, directoryFields(kind, sibling.id), lists.rows[kind]);
+    if (prior?.kind === "table" && prior.text === text && !changed) continue;
+    const rev = (prior?.rev ?? 0) + 1;
     if (!prior)
       db.exec(
-        "INSERT INTO space_items VALUES(?,?,?,'note',1,?,?,0,?)",
+        "INSERT INTO space_items VALUES(?,?,?,'table',1,?,?,0,?)",
         room.space,
         id,
         title,
@@ -169,7 +232,7 @@ export function syncDirectoryNotes(db: SqlStorage) {
         now,
         JSON.stringify({ directory: kind, tags: parseTags(text) }),
       );
-    else db.exec("UPDATE space_items SET rev=?,modified=? WHERE id=?", rev, now, id);
+    else db.exec("UPDATE space_items SET kind='table',rev=?,modified=? WHERE id=?", rev, now, id);
     db.exec("INSERT INTO space_versions VALUES(?,?,?,?,?)", id, rev, text, "组织通讯录", now);
   }
   db.exec("UPDATE kv SET value='0' WHERE key='directory.dirty'");

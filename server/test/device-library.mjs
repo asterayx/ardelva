@@ -42,20 +42,23 @@ try{
  assert.equal(await roots.first().evaluate(b=>getComputedStyle(b).borderTopWidth),"0px");
  await roots.nth(2).click();
  const tree=page.locator(".notes-home .ent-tree .library-children");
- await tree.getByText("成员名录.md",{exact:true}).waitFor();
- assert.deepEqual((await tree.locator(".tree-row .name").allTextContents()).slice(0,3),["README.md","部门名录.md","成员名录.md"]);
- await tree.getByText("成员名录.md",{exact:true}).click();
- await page.locator(".notes.has-note .cm-content").filter({hasText:"未分配部门"}).waitFor();
+ await tree.getByText("README.md",{exact:true}).waitFor();
+ await page.locator(".notes-home .library-tabs").getByRole("tab",{name:"表格"}).click();
+ await tree.getByText("成员名录",{exact:true}).waitFor();
+ assert.deepEqual((await tree.locator(".tree-row .name").allTextContents()).slice(0,2),["部门名录","成员名录"]);
+ await tree.getByText("成员名录",{exact:true}).click();
+ await page.locator(".network-grid").filter({hasText:"未分配部门"}).waitFor();
  assert.equal(await page.locator(".mtabs [aria-label=团队]").count(),0);
  await page.locator(".mtabs [aria-label=知识库]").click();
  await roots.first().waitFor();
- await tree.getByText("成员名录.md",{exact:true}).waitFor();
+ await tree.getByText("成员名录",{exact:true}).waitFor();
  await roots.nth(1).click();
  await page.reload();
  await roots.nth(1).waitFor();
  assert.equal(await roots.nth(1).getAttribute("aria-expanded"),"false");
  await roots.nth(1).click();
- await tree.getByText("部门名录.md",{exact:true}).waitFor();
+ await tree.getByText("部门名录",{exact:true}).waitFor();
+ await page.locator(".notes-home .library-tabs").getByRole("tab",{name:"文件"}).click();
  await page.setViewportSize({width:1440,height:900});
  const ids=await page.evaluate(async()=>{
    const {api}=await import("/web/lib/api.ts");
@@ -84,7 +87,7 @@ try{
       r.onsuccess=()=>{db.close();resolve(JSON.parse(r.result))};
     };
   });
-  return [note.content,blob,tables[0].name,selected.snapshots[0].rows.length,descriptor,stored];
+  return [note.content,blob,tables.find(t=>t.id===tid).name,selected.snapshots[0].rows.length,descriptor,stored];
  },ids);
  assert.deepEqual(actual.slice(0,4),["# private-only","map","预算",1]);
  assert.deepEqual(actual[4],actual[5]);
@@ -220,7 +223,7 @@ try{
  await page.evaluate(()=>localStorage.removeItem("ardelva.token"));
  await page.goto("about:blank");
  await signIn("member");
- assert.equal(await page.evaluate(async()=> (await (await import("/web/lib/api.ts")).api("GET","/tables")).tables.length),0);
+ assert.deepEqual(await page.evaluate(async()=> (await (await import("/web/lib/api.ts")).api("GET","/tables")).tables.map(t=>t.name).sort()),["人","组织"]);
  assert.deepEqual(leaks,[]);
  console.log("device OK: markdown + attachment + table reload, no library HTTP; explicit copy, two accounts");
 }finally{await browser.close();dev.stop()}

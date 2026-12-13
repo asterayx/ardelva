@@ -183,6 +183,8 @@ function SheetEditor({
     </p>
   );
   const rows = sheet.rows;
+  const [selectedId, selectRow] = useState<string>();
+  const selected = item.directory && selectedId ? rows.find(row=>row.id===selectedId) : undefined;
   const visibleFields = sheet.fields.filter(
     (f) => !sheet.views.find((v) => v.id === params.view)?.hidden.includes(f.id),
   );
@@ -257,14 +259,25 @@ function SheetEditor({
     if (d && !busy && d.field === groupField?.id && value !== d.value) void run("cell", { ...d, value });
   };
   const edit = (r: Sheet["rows"][number], f: Field) =>
-    setDraft({ row: r.id, field: f.id, value: r.cells[f.id] ?? "", version: r.versions[f.id] ?? 0 });
+    item.directory ? selectRow(r.id) :
+      setDraft({ row: r.id, field: f.id, value: r.cells[f.id] ?? "", version: r.versions[f.id] ?? 0 });
   const column = (id: string) => sheet.fields.find((f) => f.id === id)!;
   const who = (id: string) => s.people.find((p) => p.id === id)?.name ?? id;
   return (
     <section className="network-grid">
       {node}
+      {selected && <Modal title={cell(selected, sheet.fields[0])} onClose={()=>selectRow(undefined)}>
+        <div className="team-card">
+          {visibleFields.slice(1).map(f=><div key={f.id}>
+            <small>{f.name}</small>
+            <div style={{overflowWrap:"anywhere"}}>{cell(selected,f)||"—"}</div>
+          </div>)}
+          <TeamActivity {...{ base, item, s, row: selected, fields: visibleFields }} />
+        </div>
+      </Modal>}
       <div className="team-line">
         <strong>{t("共 {n} 行", { n: sheet.total })}</strong>
+        {item.directory && <small>{t("由组织通讯录自动更新")}</small>}
         <TeamActivity base={base} s={s} item={{ ...item, tableVersion: sheet.cursor.tableVersion }} />
         <div className="dt-views">
           {[
@@ -438,14 +451,14 @@ function SheetEditor({
             .map((r) => (
               <article key={r.id} className="team-card team-record">
                 <div className="team-line">
-                  <b>{who(r.owner)}</b>
+                  {!item.directory&&<b>{who(r.owner)}</b>}
                   <TeamActivity {...{ base, item, s, row: r, fields: visibleFields }} />
                 </div>
                 {visibleFields.map((f) => (
                   <button
                     className={low(r, f) ? "team-low" : ""}
                     key={f.id}
-                    disabled={!editable(f)}
+                    disabled={!item.directory && !editable(f)}
                     onClick={() => edit(r, f)}
                   >
                     <small>{f.name}</small>
@@ -538,7 +551,7 @@ function SheetEditor({
                             {caption.name} · {cell(r, caption)}
                           </span>
                         )}
-                        <small>{who(r.owner)}</small>
+                        {!item.directory&&<small>{who(r.owner)}</small>}
                       </button>
                     ))}
                   </div>
@@ -569,7 +582,7 @@ function SheetEditor({
         >
           <TableGrid columns={visibleFields} rows={rows.slice(windowStart,windowEnd)}
             view={{id:params.view,name:"",hidden:[],filters:[],sorts:params.sort?[{column:params.sort,desc:params.desc}]:selectedView?.sorts??[],widths:displayWidths}}
-            indexWidth={compact?48:138} endWidth={admin?100:0} indexHeader={<th aria-label={compact?t("行记录"):t("行归属")}>{compact?"#":t("行归属")}</th>} endHeader={admin?<th/>:undefined}
+            indexWidth={compact||item.directory?48:138} endWidth={admin?100:0} indexHeader={<th aria-label={compact||item.directory?t("行记录"):t("行归属")}>{compact||item.directory?"#":t("行归属")}</th>} endHeader={admin?<th/>:undefined}
             onColumnMenu={(_,f)=>patch({sort:f.id,desc:params.sort===f.id&&!params.desc})}
             onResize={(id,w)=>resize(old=>({...old,[id]:w}))}
             before={!!windowStart && <tr aria-hidden="true" style={{height:windowStart*62}}/>}
@@ -577,17 +590,18 @@ function SheetEditor({
             row={(r,index)=>{
               const i=index+windowStart;
               return <>
-                    <td title={t("行归属")+" · "+who(r.owner)}>
-                      {!compact&&who(r.owner)}{" "}
-                      {!r.deleted && <TeamActivity {...{ base, item, s, row: r, fields: visibleFields }} />}
+                    <td title={item.directory?undefined:t("行归属")+" · "+who(r.owner)}>
+                      {item.directory?sheet.offset+i+1:!compact&&who(r.owner)}{" "}
+                      {!item.directory && !r.deleted && <TeamActivity {...{ base, item, s, row: r, fields: visibleFields }} />}
                     </td>
                     {visibleFields.map((f) => (
                       <td key={f.id}>
                         <button
                           aria-label={f.name + " " + (i + 1)}
-                          disabled={!!r.deleted || !editable(f)}
+                          disabled={!!r.deleted || (!item.directory && !editable(f))}
                           title={cell(r, f)}
                           onContextMenu={(e) => {
+                            if(item.directory)return;
                             e.preventDefault();
                             context({
                               row: r.id,
