@@ -221,7 +221,7 @@ export const chat: Record<string, string> = {
   "登录后，在所有设备上同步对话、记忆和设置": "Sign in to sync your chats, memory, and settings across all your devices",
   "登录 / 注册": "Sign in / Sign up",
   "使用访问令牌": "Use an access token",
-  "输入服务端 AUTH_TOKENS 里配置的访问令牌": "Enter an access token configured in the server's AUTH_TOKENS",
+  "请输入你的访问令牌": "Enter your access token",
   "返回账号登录": "Back to account sign-in",
   "打开侧边栏": "Open sidebar",
   "确定": "OK",

@@ -187,6 +187,8 @@ export const settings: Record<string, string> = {
   "服务端网页搜索 web_search": "Server-side web search (web_search)",
   "第三方 Anthropic 兼容服务或旧模型可能不支持思考摘要、web_search 等参数，若报 400 错误请关闭。": "Third-party Anthropic-compatible services or older models may not support thinking summaries, web_search and similar parameters. Turn them off if you get a 400 error.",
   "外部服务": "Services",
+  "免费搜索由 MCP 提供，可在下方管理。搜索词会发送给相应服务商。": "Manage free search under MCP below. Queries are sent to the corresponding providers.",
+  "需在 Apple 设备上使用，网页端不支持": "Requires an Apple device. Unavailable on the web.",
   "这一类还没有配置": "Nothing set up in this category yet",
   "停用": "Turn off",
   "设为当前使用": "Use this service",

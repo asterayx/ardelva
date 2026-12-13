@@ -4,7 +4,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { Check, ChevronDown, ChevronRight, ChevronUp, Pencil, Plus, Trash2 } from "lucide-react";
 import { api, API, newID, type ConfigState } from "../lib/api";
 import type { AppSettings, CustomToolDef, CustomToolParam, MCPServer, Provider, ServiceCategory, ServiceConfig, ServiceKind } from "../../src/protocol";
-import { isDefaultSearchMCP } from "../../src/defaults";
+import { isDefaultSearchMCP, usesDefaultSearch } from "../../src/defaults";
 import { useStore } from "../lib/store";
 import { builtinCatalog, categories, kindCategory, kindFlags, kinds, providerPresets, servicePresets } from "../lib/presets";
 import { Modal, Toggle, errorText, useConfirm } from "./common";
@@ -321,6 +321,9 @@ function ServicesSection({ state, apply }: { state: ConfigState; apply: Apply })
   const { error, act } = useAct();
   const list = config.services.filter((s) => kindCategory[s.kind as ServiceKind] === cat);
   const active = config.activeServiceIDs[cat];
+  const searchDefaults = cat === "search" && usesDefaultSearch(config)
+    ? config.mcpServers.filter(s => isDefaultSearchMCP(s) && s.enabled)
+    : [];
 
   return (
     <div className="section">
@@ -329,7 +332,14 @@ function ServicesSection({ state, apply }: { state: ConfigState; apply: Apply })
         {categories.map((c) => <button key={c.id} className={cat === c.id ? "on" : ""} onClick={() => setCat(c.id)}>{c.title}</button>)}
       </div>
       <div className="list">
-        {list.length === 0 && <div className="empty">{t("这一类还没有配置")}</div>}
+        {list.length === 0 && (searchDefaults.length ? (
+          <div className="row">
+            <div className="row-main">
+              <div className="row-title">{searchDefaults.map(s => s.name).join(" · ")}</div>
+              <div className="hint">{t("免费搜索由 MCP 提供，可在下方管理。搜索词会发送给相应服务商。")}</div>
+            </div>
+          </div>
+        ) : <div className="empty">{t("这一类还没有配置")}</div>)}
         {list.map((s) => (
           <div className="row" key={s.id} style={{ alignItems: "center" }}>
             <button className={`radio${s.id === active ? " on" : ""}`} title={s.id === active ? t("停用") : t("设为当前使用")} aria-label={t("设为当前使用")}
@@ -338,6 +348,7 @@ function ServicesSection({ state, apply }: { state: ConfigState; apply: Apply })
               <div className="row-title">{s.name}</div>
               <div className="row-meta">
                 <span>{kinds[s.kind as ServiceKind]?.label ?? s.kind}</span>
+                {s.kind === "appleMaps" && <span>{t("需在 Apple 设备上使用，网页端不支持")}</span>}
                 {s.model && <span className="mono">{s.model}</span>}
                 <ManagedChip by={s.managedBy} />
                 {kindFlags.needsKey(s.kind as ServiceKind) && !secretKeys.includes(`service.${s.id}`) && <span className="chip danger">{t("缺少 API Key")}</span>}

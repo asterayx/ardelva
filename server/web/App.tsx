@@ -216,7 +216,7 @@ function Login({ mode, onDone, initialError }: { initialError?: string | null; m
           {error && <div role="alert" className="error-text">{error}</div>}
           <button className="btn ghost sm" style={{ marginTop: 6 }} onClick={() => setUseToken(true)}>{t("使用访问令牌")}</button>
         </> : <>
-          <p>{t("输入服务端 AUTH_TOKENS 里配置的访问令牌")}</p>
+          <p>{t("请输入你的访问令牌")}</p>
           {tokenForm}
           {error && <div role="alert" className="error-text">{error}</div>}
           {mode === "oidc" && <button className="btn ghost sm" style={{ marginTop: 6 }} onClick={() => setUseToken(false)}>{t("返回账号登录")}</button>}

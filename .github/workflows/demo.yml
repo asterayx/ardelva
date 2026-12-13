@@ -30,7 +30,7 @@ jobs:
           cache: npm
           cache-dependency-path: server/package-lock.json
       - run: npm ci --no-audit --no-fund
-      - run: node --import tsx --test test/legacy-tokens.test.ts && npm run build && node demo/build.mjs
+      - run: node --import tsx --test test/legacy-tokens.test.ts test/default-search.test.ts demo/services.test.mjs && npm run build && node demo/build.mjs
       - run: node_modules/.bin/wrangler deploy --config dist/demo/wrangler.json --dry-run
       - name: Publish isolated demo only
         env:
