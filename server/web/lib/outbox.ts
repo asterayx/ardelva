@@ -20,6 +20,16 @@ function update(id: string, entry?: Entry) {
   useOutbox.setState({ items });
 }
 
+export function discardMessage(id: string) {
+  if (useOutbox.getState().items.some(e => e.message.id === id && !e.sending)) update(id);
+}
+
+if (typeof window !== "undefined") window.addEventListener("beforeunload", e => {
+  if (!useOutbox.getState().items.length) return;
+  e.preventDefault();
+  e.returnValue = "";
+});
+
 export function failedMessage(entry: Entry, error: unknown) {
   const { convId, message } = entry;
   const s = useStore.getState();

@@ -9,7 +9,10 @@ import type { ApiCall, ApiKind } from "./protocol";
 import { currentFrame, recordApiPhase } from "./profile";
 export type { ApiCall, ApiKind };
 
-export interface ApiSink { record(c: ApiCall): void }
+export interface ApiSink {
+  record(c: ApiCall): void;
+  auxiliaryUsage?(org: string, input: number, output: number): void;
+}
 
 export interface ApiLabel {
   kind?: ApiKind;
@@ -146,7 +149,7 @@ export function installApiTracking() {
 
 export class ApiLog implements ApiSink {
   private inserts = 0;
-  constructor(private sql: SqlStorage) {}
+  constructor(private sql: SqlStorage, readonly auxiliaryUsage?: ApiSink["auxiliaryUsage"]) {}
 
   init() {
     this.sql.exec(`

@@ -3,7 +3,7 @@ import { accountKey } from "../lib/account";
 // 放在页面最下面（和页面一起被主菜单推开），键盘弹出时收起。桌面上不显示（用左侧栏）。
 import { useEffect, useState } from "react";
 import { useLocation } from "wouter";
-import { CalendarCheck, MessagesSquare, NotebookPen, type LucideIcon, type LucideProps } from "lucide-react";
+import { Users, CalendarCheck, MessagesSquare, NotebookPen, type LucideIcon, type LucideProps } from "lucide-react";
 import { NotesAPI } from "../lib/notes";
 import { useStore } from "../lib/store";
 import { modeOf, useSidebar, type Mode } from "../lib/sidebar";
@@ -61,7 +61,7 @@ function useKeyboardOpen() {
   return open;
 }
 
-export function MobileTabs() {
+export function MobileTabs({showSpaces}: {showSpaces: boolean}) {
   const [location, navigate] = useLocation();
   const running = useStore((s) => Object.values(s.runs).filter(Boolean).length);
   const keyboard = useKeyboardOpen();
@@ -87,7 +87,8 @@ export function MobileTabs() {
   };
   const tabs: { key: string; label: string; icon: LucideIcon | typeof TodayIcon; active: boolean; run: () => void; dot?: boolean }[] = [
     { key: "notes", label: t("知识库"), icon: NotebookPen, active: here === "notes" && !onToday, run: () => go("notes") },
-    { key: "chats", label: t("助理"), icon: MessagesSquare, active: here === "chats", run: () => go("chats"), dot: running > 0 },
+    { key: "chats", label: t("助理"), icon: MessagesSquare, active: location !== "/spaces" && here === "chats", run: () => go("chats"), dot: running > 0 },
+    ...(showSpaces ? [{key: "spaces", label: t("团队"), icon: Users, active: location === "/spaces", run: () => navigate("/spaces")}] : []),
     { key: "plan", label: t("计划"), icon: CalendarCheck, active: here === "plan", run: () => go("plan") },
     { key: "today", label: t("今日手帐"), icon: TodayIcon, active: onToday, run: () => openTodayJournal(navigate) },
   ];

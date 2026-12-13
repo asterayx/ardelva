@@ -19,6 +19,11 @@ const SIGNED_OUT_KEY = "ardelva.signedOut";
 
 /// 登录方式：通常是 Logto 登录后的 cookie 会话（脚本读不到）；
 /// 服务端没配 OIDC 时退回旧版访问令牌（存在 localStorage，用 Bearer 发送）
+// The recorder is lazy loaded. Session teardown must not depend on another network fetch.
+let beforeReset: (() => Promise<void>) | undefined;
+export function onSessionEnd(fn: () => Promise<void>) { beforeReset = fn; }
+export async function finishSession() { await beforeReset?.(); }
+
 export const auth = {
   // 已加载的页面始终使用登录时的身份，不能在旧任务里读到另一标签页的新令牌。
   get userId(): string { return identity?.userId ?? ""; },

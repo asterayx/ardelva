@@ -92,6 +92,30 @@ try {
     await click("撤销链接");
     await click("确认撤销");
     await page.getByText("链接已撤销").waitFor();
+    const sample = await dev.api("PUT", "/notes/file", {
+      path: "撤销快照-" + engine + ".md", baseRev: 0, content: "测试删除时撤销快照",
+    });
+    const ref = { kind: "note", source: sample.note.id };
+    const { revision } = await dev.api("POST", "/links/preview", ref);
+    const { link } = await dev.api("POST", "/links", { ...ref, mode: "fixed", revision, public: true });
+    await page.goto(dev.base + "/notes/" + ref.source);
+    const requestDelete = async () => {
+      await page.locator(".notes-main .topbar .row-menu > button").click();
+      await button("删除", page.locator(".notes-main .pop-menu")).click();
+      const box = page.getByRole("dialog").getByRole("checkbox");
+      await box.waitFor();
+      assert.equal(await box.isChecked(), false);
+      await box.check();
+    };
+    await requestDelete();
+    await button("取消", page.getByRole("dialog")).click();
+    const hasSnapshot = async () => (await dev.api("GET", "/links")).links.some(row => row.id === link.id);
+    assert.equal(await hasSnapshot(), true);
+    await requestDelete();
+    await button("删除", page.getByRole("dialog")).click();
+    await page.waitForURL(dev.base + "/notes");
+    assert.equal(await hasSnapshot(), false);
+    console.log("✓", engine, "删除笔记时可选择撤销快照，取消后原链接保留");
     assert.deepEqual(errors, []);
     console.log("✓", engine, "手机分享与预览、匿名阅读、更新、撤销、桌面对话复制");
     await browser.close();

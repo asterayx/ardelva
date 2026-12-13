@@ -1,3 +1,5 @@
+import type { ShareMeta, ShareOptions } from "../../../src/shareContent";
+import { api } from "../../lib/api";
 import { accountKey } from "../../lib/account";
 // 知识库文件树：放在侧栏「知识库」下面（展开时），哪个页面都能用。
 // 按名字筛选；文件夹展开状态记在 localStorage；拖动移动；右键或「⋯」菜单（新建、重命名、移动、删除）；打开的笔记高亮并自动展开到它。
@@ -149,10 +151,37 @@ export function TreeDialogs() {
       const question = typeof target === "string" ? t("删除文件夹「{name}」和里面的全部内容？", { name: target }) : t("删除「{name}」？", { name: baseName(target.path) });
       const refNote = typeof target !== "string" && target.kind === "file" ? t("引用它的笔记里会显示成找不到。") : "";
       const body = nset.trashDays < 0 ? t("各设备上都会删除。删掉的内容放进回收站，随时可以恢复。") : t("各设备上都会删除。删掉的内容放进回收站，{n} 天内可以恢复。", { n: nset.trashDays });
-      if (!(await confirm.ask(question, { body: [refNote, body].filter(Boolean).join(lang === "en" ? " " : ""), confirm: t("删除"), danger: true }))) return;
+      const ids = new Set(typeof target === "string"
+        ? notes.filter(n => n.kind === "md" && n.path.toLowerCase().startsWith(target.toLowerCase() + "/")).map(n => n.id)
+        : target.kind === "md" ? [target.id] : []);
+      let snapshots: ShareMeta[] = [];
+      let unavailable = false;
+      if (ids.size) {
+        try {
+          const { links } = await api<ShareOptions>("GET", "/links", undefined, { signal: AbortSignal.timeout(3000) });
+          snapshots = links.filter(l => l.kind === "note" && ids.has(l.source) && l.mode !== "live" &&
+            !l.inactive && (!l.expires || l.expires > Date.now()));
+        } catch { unavailable = true; }
+      }
+      const revoke = new Set<string>();
+      const details = <>
+        {[refNote, body].filter(Boolean).join(lang === "en" ? " " : "")}
+        {unavailable && <p>{t("暂时无法检查分享链接。删除原文不会撤销快照，请在「我的分享」中核对。")}</p>}
+        {snapshots.length > 0 && <>
+          <p>{t("以下快照在删除原文后仍可访问。勾选要同时撤销的链接。")}</p>
+          {snapshots.map(link => <label key={link.id} style={{ display: "block", overflowWrap: "anywhere" }}>
+            <input type="checkbox" onChange={e => {
+              if (e.target.checked) revoke.add(link.id); else revoke.delete(link.id);
+            }} /> {link.title} · {link.public ? t("公开") : t("组织内")} · {new Date(link.updated).toLocaleString(lang)}
+          </label>)}
+        </>}
+      </>;
+      if (!(await confirm.ask(question, { body: details, confirm: t("删除"), danger: true }))) return;
       const cur = currentNoteId();
       const curNote = cur ? useNotes.getState().notes[cur] : undefined;
       try {
+        // Stop before deleting the source if a requested revocation fails.
+        for (const id of revoke) await api("DELETE", "/links/" + id);
         await NotesAPI.remove(typeof target === "string" ? { path: target } : { id: target.id });
         const gone = typeof target !== "string" ? target.id === cur : !!curNote && curNote.path.toLowerCase().startsWith(target.toLowerCase() + "/");
         if (gone) navigate("/notes", { replace: true });

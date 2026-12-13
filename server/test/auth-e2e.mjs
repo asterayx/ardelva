@@ -195,8 +195,15 @@ async function main() {
     log("web login ok", me.userId);
 
     // 开放重定向被拦住
-    r = await new Browser().login("/auth/login?return=//evil.example");
-    assert.equal(r.headers.get("location"), "/");
+    for (const target of ["//other.example", "/\\other.example", "/a/..//other.example", "/\t/other.example"]) {
+      const probe = new Browser();
+      r = await probe.login("/auth/login?return=" + encodeURIComponent(target));
+      assert.equal(r.headers.get("location"), "/");
+      assert.equal((await fetch(BASE + "/auth/logout", { method: "POST", headers: { cookie: probe.cookieHeader(), "x-ardelva": "1" } })).status, 200);
+    }
+    const deepLink = "/spaces?org=o-demo&space=s-demo&item=i-demo#activity";
+    r = await new Browser().login("/auth/login?return=" + encodeURIComponent(deepLink));
+    assert.equal(r.headers.get("location"), deepLink);
     // state 不对
     r = await new Browser().get(BASE + "/auth/callback?code=x&state=y");
     assert.equal(r.status, 400);
@@ -216,7 +223,7 @@ async function main() {
     const phone = bearer(ios.body.token);
     assert.equal((await (await phone.api("GET", "/me")).json()).userId, "lt-alice01");
     const sessions = await (await phone.api("GET", "/sessions")).json();
-    // 网页登录了两次（另一次是上面测开放重定向的），iPhone 一次；兑换失败的那次不产生会话
+    // 网页登录了两次（另一次是上面测站内深链的），iPhone 一次；兑换失败的那次不产生会话
     assert.deepEqual(sessions.map((s) => s.platform).sort(), ["ios", "web", "web"]);
     assert.ok(sessions.find((s) => s.platform === "ios").current);
     log("ios login ok");

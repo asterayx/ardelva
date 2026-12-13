@@ -166,6 +166,10 @@ try {
     await dialog.getByPlaceholder("粘贴表格数据").fill("新增订单\t50000\t6000");
     await click("批量新增", dialog);
     await btn("订单号 2").getByText("新增订单").waitFor();
+    const deepLink = new URL(p.url());
+    for (const key of ["org", "space", "item"]) assert.ok(deepLink.searchParams.get(key), key);
+    await p.reload();
+    await btn("订单号 2").getByText("新增订单").waitFor();
     if (engine === "chromium") {
       await click("看板");
       const card = p.locator(".team-lane-row").filter({ hasText: "新增订单" });

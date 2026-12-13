@@ -382,7 +382,31 @@ function addMonths(s: string, months: number): string | null {
   return p.time ? `${base} ${pad(p.h)}:${pad(p.min)}` : base;
 }
 
+// Bound intermediate strings as well as final cells. Test sizes before materializing results.
+const maxFormulaText = 16384;
+function boundedJoin(parts: string[], separator: string): string | Err {
+  let size = Math.max(0, parts.length - 1) * separator.length;
+  for (const p of parts) {
+    size += p.length;
+    if (size > maxFormulaText) return E("#VALUE!");
+  }
+  return parts.join(separator);
+}
+
 export function evaluate(n: Node, env: EvalEnv): Val {
+  const result = compute(n, env);
+  if (typeof result === "string" && result.length > maxFormulaText) return E("#VALUE!");
+  if (Array.isArray(result)) {
+    let remaining = maxFormulaText;
+    for (const part of flat(result)) {
+      remaining -= toText(part).length + 2;
+      if (remaining < 0) return E("#VALUE!");
+    }
+  }
+  return result;
+}
+
+function compute(n: Node, env: EvalEnv): Val {
   switch (n.k) {
     case "lit": return n.v;
     case "col": return env.get(n.id);
@@ -400,7 +424,7 @@ export function evaluate(n: Node, env: EvalEnv): Val {
 function binary(op: string, a: Val, b: Val): Val {
   if (op === "&") {
     const e = [a, b].flatMap(flat).find(isErr);
-    return e ?? toText(a) + toText(b);
+    return e ?? boundedJoin([toText(a), toText(b)], "");
   }
   a = scalar(a); b = scalar(b);
   if (isErr(a)) return a;
@@ -526,13 +550,13 @@ function call(name: string, argNodes: Node[], env: EvalEnv): Val {
       return binary("^", s(0), s(1));
     }
     case "SQRT": { if (!argc(1)) return E("#VALUE!"); const x = num(0); return isErr(x) ? x : x < 0 ? E("#VALUE!") : Math.sqrt(x); }
-    case "CONCAT": { const e = firstErr(); return e ?? args.map(toText).join(""); }
+    case "CONCAT": { const e = firstErr(); return e ?? boundedJoin(args.map(toText), ""); }
     case "JOIN": {
       if (!argc(1, 2)) return E("#VALUE!");
       const e = firstErr();
       if (e) return e;
       const sep = args.length > 1 ? toText(s(1)) : ", ";
-      return flat(args[0]).filter((v) => v !== null && v !== "").map(toText).join(sep);
+      return boundedJoin(flat(args[0]).filter((v) => v !== null && v !== "").map(toText), sep);
     }
     case "LEN": { if (!argc(1)) return E("#VALUE!"); const t = text(0); return isErr(t) ? t : [...t].length; }
     case "UPPER": case "LOWER": case "TRIM": {
@@ -572,7 +596,7 @@ function call(name: string, argNodes: Node[], env: EvalEnv): Val {
       if (isErr(t)) return t;
       if (isErr(a)) return a;
       if (isErr(b)) return b;
-      return a ? t.split(a).join(b) : t;
+      return a ? boundedJoin(t.split(a), b) : t;
     }
     case "CONTAINS": {
       if (!argc(2)) return E("#VALUE!");

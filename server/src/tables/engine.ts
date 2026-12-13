@@ -170,6 +170,7 @@ export class Engine {
   private rowCache = new Map<string, Map<string, TableRow>>();
   private compiled = new Map<string, Compiled>();
   private memo = new Map<string, Val>();
+  private remainingText = 2_000_000;
   private busy = new Set<string>();
 
   constructor(public src: DataSource) {}
@@ -267,11 +268,15 @@ export class Engine {
       });
     } catch (e) {
       v = { err: "#ERROR!" };
+      if (e instanceof TableError) throw e;
       console.error("formula", e);
     } finally {
       this.busy.delete(key);
     }
     if (typeof v === "number" && !Number.isFinite(v)) v = { err: "#VALUE!" };
+    const size = typeof v === "string" ? v.length : Array.isArray(v) ? toText(v).length : 0;
+    if (size > this.remainingText) throw new TableError("表格计算结果过大，请缩小范围");
+    this.remainingText -= size;
     this.memo.set(key, v);
     return v;
   }

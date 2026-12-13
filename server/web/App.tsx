@@ -1,9 +1,9 @@
 import { SharedReader } from "./ui/LinkSharing";
 import { Component, Suspense, lazy, useEffect, useRef, useState, type FormEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { Redirect, Route, Switch, useLocation } from "wouter";
-import { API, auth, unauthorized } from "./lib/api";
+import { API, APIError, auth, finishSession, unauthorized } from "./lib/api";
 import { sync } from "./lib/sync";
-import { Sidebar } from "./ui/Sidebar";
+import { Sidebar, useShowSpaces } from "./ui/Sidebar";
 import { MobileMenu } from "./ui/MobileMenu";
 import { MobileTabs } from "./ui/MobileTabs";
 import { embedded } from "./lib/embed";
@@ -80,6 +80,7 @@ if (readingLink) {
 
 export function App() {
   const signedInUser = useRef<string | null>(null);
+  const [loginFailure, setLoginFailure] = useState<string | null>(null);
   const [state, setState] = useState<AuthState>("checking");
   const [mode, setMode] = useState<"oidc" | "token">("oidc");
 
@@ -105,17 +106,23 @@ export function App() {
   useEffect(() => {
     // 有 cookie 会话或旧版令牌时 /api/me 直接成功；否则看服务端支持哪种登录
     void API.health().then((h) => setMode(h.login)).catch(() => undefined);
+    let resetting = false;
     const reset = () => {
+      if (resetting) return;
+      resetting = true;
       sync.stop();
       setDraftAccount("");
       setState("checking");
-      location.replace("/");
+      void finishSession().finally(() => location.replace("/"));
     };
     const unwatch = auth.watch(reset);
     const resume = (e: PageTransitionEvent) => { if (e.persisted && auth.changed()) reset(); };
     window.addEventListener("pageshow", resume);
     const token = auth.token;
-    API.me().then(me => token === auth.token ? signedIn(me.userId) : reset()).catch(() => setState("out"));
+    API.me().then(me => token === auth.token ? signedIn(me.userId) : reset()).catch(e => {
+      if (e instanceof APIError && e.status === 409) setLoginFailure(e.message);
+      setState("out");
+    });
     const off = () => {
       if (signedInUser.current) { auth.clear(); reset(); }
       else if (auth.token === token) auth.clear();
@@ -146,12 +153,13 @@ export function App() {
   }, [state]);
 
   if (state === "checking") return <div className="login" />;
-  if (readingLink) return <SharedReader signedIn={state === "in"} login={<Login mode={mode} onDone={signedIn} />} />;
-  if (state === "out") return <Login mode={mode} onDone={signedIn} />;
+  if (readingLink) return <SharedReader signedIn={state === "in"} login={<Login mode={mode} initialError={loginFailure} onDone={signedIn} />} />;
+  if (state === "out") return <Login mode={mode} initialError={loginFailure} onDone={signedIn} />;
   // 导出 PDF：单独的 A4 排版页（不带侧栏），见 ui/PrintNote.tsx
   const print = /^\/print\/([0-9A-Fa-f-]{36})$/.exec(location.pathname);
   if (print) return <PageBoundary label={t("导出页")}><PrintNote id={print[1].toUpperCase()} /></PageBoundary>;
   return <Shell onLogout={async () => {
+    await finishSession();
     await auth.logout();
     sync.stop();
     // 整页重新载入：清掉内存里上一个账号的对话、配置、记忆和图片缓存
@@ -159,11 +167,11 @@ export function App() {
   }} />;
 }
 
-function Login({ mode, onDone }: { mode: "oidc" | "token"; onDone: (userId: string) => void }) {
+function Login({ mode, onDone, initialError }: { initialError?: string | null; mode: "oidc" | "token"; onDone: (userId: string) => void }) {
   const [token, setToken] = useState("");
   const [busy, setBusy] = useState(false);
   const [useToken, setUseToken] = useState(false);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(initialError ?? null);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
@@ -203,7 +211,7 @@ function Login({ mode, onDone }: { mode: "oidc" | "token"; onDone: (userId: stri
             if (readingLink) {
               try { sessionStorage.setItem("link.return", location.hash); } catch { /* 登录后可重新打开原链接 */ }
             }
-            auth.login(location.pathname);
+            auth.login(location.pathname + location.search);
           }}>{t("登录 / 注册")}</button>
           {error && <div role="alert" className="error-text">{error}</div>}
           <button className="btn ghost sm" style={{ marginTop: 6 }} onClick={() => setUseToken(true)}>{t("使用访问令牌")}</button>
@@ -223,6 +231,7 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
   const open = useSidebar((s) => s.drawer);
   const setOpen = useSidebar((s) => s.setDrawer);
   const [location] = useLocation();
+  const showSpaces = useShowSpaces();
   const tree = useSidebar((s) => s.tree);
   useEffect(() => { setOpen(false); useSidebar.getState().setTree(false); }, [location, setOpen]);
   useEffect(() => watchRuns(), []);
@@ -261,7 +270,7 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
   return (
     <div className={`shell ${open ? "menu-open" : ""} ${drag ? "dragging" : ""}`} style={drag ? { ["--menu-drag" as string]: `${drag}px` } : undefined}>
       {/* 桌面：左侧栏；手机：只在看知识库文件树时从左边滑出 */}
-      <Sidebar open={tree} />
+      <Sidebar open={tree} showSpaces={showSpaces} />
       {tree && <div className="scrim mobile-only" onClick={() => useSidebar.getState().setTree(false)} />}
       <MobileMenu open={open} />
       <main className="main">
@@ -289,7 +298,7 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
           <Route path="/c/:id">{(p) => <ConversationsPage mode="open" id={p.id.toUpperCase()} menu={menu} />}</Route>
           <Route><ConversationsPage mode="home" menu={menu} /></Route>
         </Switch>
-        <MobileTabs />
+        <MobileTabs showSpaces={showSpaces} />
       </main>
       <RunNotices />
       <ToastHost />

@@ -1,5 +1,9 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const notes: Record<string, string> = {
+  "暂时无法检查分享链接。删除原文不会撤销快照，请在「我的分享」中核对。": "Couldn’t check shared links. Snapshots will remain available after deletion. Review them in My shares.",
+  "以下快照在删除原文后仍可访问。勾选要同时撤销的链接。": "These snapshots will remain available after deletion. Select the links you also want to revoke.",
+  "公开": "Public",
+  "组织内": "Organization only",
   "加载失败": "Could not load",
   "显示更多（剩余 {n} 项）": "Show more ({n} remaining)",
   "正在识别和整理…": "Transcribing and tidying…",

@@ -595,7 +595,8 @@ const tables: Record<string, string> = {
 
 // 组织（src/org/）
 const org: Record<string, string> = {
-  "组织成员已达上限": "The organization has reached its member limit",
+  "表格计算结果过大，请缩小范围": "The calculation is too large. Narrow the range.",
+  "组织已满（上限 200 人），请联系管理员": "This organization has reached its 200-member limit. Contact your administrator.",
   "组织不存在": "Organization not found",
   "组织已存在": "The organization already exists",
   "组织 ID 无效": "Invalid organization ID",

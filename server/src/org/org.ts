@@ -1,3 +1,4 @@
+import { TableError } from "../tables/engine";
 import { FileUpload, ObjectFile, SpaceFiles } from "./spaceFiles";
 import { modelCatalog } from "../llm/catalog";
 import { configureNetGuard } from "../netguard";
@@ -18,7 +19,7 @@ import { applyOps, collections, publicConfig, secretPrefix, type ConfigOp } from
 import { SecretBox } from "../secure";
 import { randomToken, sha256 } from "../oidc";
 import {
-  canInviteAs, emptyOrgConfig, isAdmin, ORG_ID, ORG_ROLES, roleRank,
+  canInviteAs, emptyOrgConfig, isAdmin, MAX_MEMBERS, ORG_ID, ORG_ROLES, roleRank,
   type AuditEntry, type OrgConfig, type OrgGroup, type OrgInfo, type OrgInvite, type OrgInviteLink, type OrgMember,
   type OrgOverlayEntry, type OrgPolicies, type OrgRole, type UsageReport,
 } from "./model";
@@ -30,7 +31,6 @@ const fail = (error: string, status = 400) => json({ error }, status);
 
 const INVITE_TTL = 14 * 86400_000;
 const AUDIT_KEEP = 365 * 86400_000;
-const MAX_MEMBERS = 500;
 const SECRET_KEY = /^(provider|service|tool|mcp)\.[A-Za-z0-9-]+$/;
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -189,6 +189,16 @@ export class Org extends DurableObject<Env> {
     this.ctx.waitUntil(this.notifying);
   }
 
+  // The mutation and its directory outbox have already committed. A failed
+  // acknowledgement is retried by the alarm, never by repeating the mutation.
+  private async syncCommitted() {
+    try { await this.sync(); }
+    catch (e) {
+      console.error("directory update pending", e);
+      this.ctx.waitUntil(this.scheduleMaintenance());
+    }
+  }
+
   async alarm() {
     try {
       this.ctx.storage.transactionSync(()=>this.spaces.deadlines());
@@ -212,10 +222,21 @@ export class Org extends DurableObject<Env> {
 
   // MARK: 加入
 
+  private revokeInvitations(uid: string) {
+    this.sql.exec("DELETE FROM invite_links WHERE created_by = ?", uid);
+    for (const i of this.sql.exec<{id:string; email:string}>("SELECT id,email FROM invites WHERE invited_by = ?", uid).toArray())
+      this.deleteInvite(i.id, i.email);
+  }
+
   private addMember(u: DirectoryUser, role: OrgRole, via: string, actor?: string): boolean {
     const cur = this.sql.exec<MemberRow>("SELECT * FROM members WHERE user_id = ?", u.userId).toArray()[0];
     if (cur?.status === "active") return false;
-    if (this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM members WHERE status = 'active'").one().n >= MAX_MEMBERS) throw new HttpError("组织成员已达上限", 409);
+    if (cur?.status === "removed" && via !== "restore") throw new HttpError("邀请链接无效或已过期", 404);
+    // The configured owner may sign in after the rest of the organization.
+    const reserveOwner = this.isDefault && this.env.DEFAULT_ORG_OWNER && role !== "owner" && this.ownerCount() === 0;
+    const active = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM members WHERE status = 'active'").one().n;
+    if (active >= MAX_MEMBERS - (reserveOwner ? 1 : 0))
+      throw new HttpError("组织已满（上限 200 人），请联系管理员", 409);
     this.sql.exec(`INSERT INTO members (user_id, email, name, role, joined, status) VALUES (?, ?, ?, ?, ?, 'active')
       ON CONFLICT(user_id) DO UPDATE SET email = excluded.email, name = excluded.name, role = excluded.role, joined = excluded.joined, status = 'active'`,
     u.userId, u.email ? normEmail(u.email) : null, u.name, role, Date.now());
@@ -233,11 +254,15 @@ export class Org extends DurableObject<Env> {
     try {
       if (url.pathname.startsWith("/internal/")) {
         const res = await this.internal(url.pathname, await req.json<any>().catch(() => ({})));
-        if (res.ok && ["/internal/join", "/internal/join-default", "/internal/accept", "/internal/join-link"].includes(url.pathname)) await this.sync();
+        if (res.ok && ["/internal/join", "/internal/join-default", "/internal/accept", "/internal/join-link"].includes(url.pathname)) {
+          if (url.pathname === "/internal/join-default") await this.sync();
+          else await this.syncCommitted();
+        }
         return res;
       }
       const m = /^\/api\/o\/([^/]+)(\/.*)?$/.exec(url.pathname);
       if (!m || m[1] !== this.id) return fail("组织不存在", 404);
+      if (!this.member(callerFrom(req).userId)) return fail("组织不存在", 404);
       // 读完请求体再验证角色，后续同步完成权限检查与写入。
       const data = req.method === "GET" ? {} : await req.json<any>().catch(() => ({}));
       const caller = callerFrom(req);
@@ -250,9 +275,10 @@ export class Org extends DurableObject<Env> {
       const res = await this.route(req, (m[2] ?? "/").replace(/\/+$/, "") || "/", url, caller, me, data);
       // File storage has its own commit protocol. The organization
       // queue is for directory and membership changes and has its own alarm.
-      if (req.method !== "GET" && res.ok && !m[2]?.startsWith("/spaces/")) await this.sync();
+      if (req.method !== "GET" && res.ok && !m[2]?.startsWith("/spaces/")) await this.syncCommitted();
       return res;
     } catch (e) {
+      if (e instanceof TableError) return fail(e.message, 400);
       if (!(e instanceof HttpError)) console.error("org", e);
       return fail((e as Error).message, e instanceof HttpError ? e.status : 500);
     }
@@ -290,7 +316,8 @@ export class Org extends DurableObject<Env> {
         return allowed(action === "check" && (!!row.public || (!!viewer && !!this.member(viewer))));
       }
       case "/internal/init": {
-        if (this.id) return fail("组织已存在", 409);
+        if (this.id) return this.id === b.orgId && this.name === b.name && this.isDefault === !!b.isDefault
+          ? json({ok:true}) : fail("组织已存在", 409);
         if (!ORG_ID.test(String(b.orgId ?? ""))) return fail("组织 ID 无效");
         this.setKV("id", b.orgId);
         this.setKV("name", String(b.name ?? "").slice(0, 80));
@@ -304,6 +331,7 @@ export class Org extends DurableObject<Env> {
         // 建组织的人成为 owner（Directory 调用）
         if (!this.id) return fail("组织不存在", 404);
         const role = ORG_ROLES.includes(b.role) ? b.role as OrgRole : "member";
+        if (b.via === "create" && this.member(b.user.userId)?.role === "owner") return json({ ok: true });
         if (this.activeMembers().length && role === "owner") return fail("组织已有成员", 409);
         this.ctx.storage.transactionSync(() => {
           this.addMember(b.user, role, b.via ?? "create");
@@ -319,7 +347,15 @@ export class Org extends DurableObject<Env> {
         if (row?.status === "removed") return json({ joined: false });
         const owner = this.env.DEFAULT_ORG_OWNER ? this.env.DEFAULT_ORG_OWNER === u.userId : this.ownerCount() === 0;
         const joined = this.ctx.storage.transactionSync(() => {
-          if (row) this.queue.add({ kind: "member", userId: u.userId, role: row.role });
+          if (row) {
+            if (owner && this.ownerCount() === 0 && row.role !== "owner") {
+              this.sql.exec("UPDATE members SET role='owner' WHERE user_id=?", u.userId);
+              this.audit(u.userId, "member.role", u.userId, row.role + " → owner");
+              this.notify([u.userId]);
+              row.role = "owner";
+            }
+            this.queue.add({ kind: "member", userId: u.userId, role: row.role });
+          }
           return this.addMember(u, owner ? "owner" : "member", "default");
         });
         // 返回现在的角色（同一个人的两个请求同时进来时，另一个可能已经把他加进来了）
@@ -345,6 +381,8 @@ export class Org extends DurableObject<Env> {
           const l = this.sql.exec<{ id: string; role: OrgRole; expires: number; max_uses: number; uses: number }>("SELECT * FROM invite_links WHERE token_hash = ?", hash).toArray()[0];
           const joining = path === "/internal/join-link";
           const member = this.member(joining ? b.user.userId : String(b.userId ?? ""));
+          if (!member && this.sql.exec("SELECT 1 FROM members WHERE user_id=? AND status='removed'", joining ? b.user.userId : b.userId).toArray().length)
+            return fail("邀请链接无效或已过期", 404);
           if (!l || l.expires <= Date.now() || (!member && l.max_uses > 0 && l.uses >= l.max_uses)) return fail("邀请链接无效或已过期", 404);
           if (!joining) return json({ orgId: this.id, orgName: this.name, role: l.role, member: !!member });
           if (!member && this.addMember(b.user, l.role, "link")) this.sql.exec("UPDATE invite_links SET uses = uses + 1 WHERE id = ?", l.id);
@@ -415,7 +453,10 @@ export class Org extends DurableObject<Env> {
     if (seg[0]==="spaces") {
       if (!spacesEnabled(this.env)) return fail("接口不存在", 404);
       try {
-        const run = (file?: ObjectFile) => this.spaces.run(actor, m, seg, body<Form>(),
+        const args = m === "GET" && seg.length === 2 && url.searchParams.has("page")
+          ? {page:true, since:url.searchParams.get("since"), start:url.searchParams.get("start")}
+          : body<Form>();
+        const run = (file?: ObjectFile) => this.spaces.run(actor, m, seg, args,
           req.headers.get("x-space-ai") === "1", req.headers.get("x-space-copy") === "1", admin, file);
         const afterIO = (file?: ObjectFile) => {
           if (!this.member(actor)) throw new SpaceError("空间不存在或无权访问", 404);
@@ -477,6 +518,7 @@ export class Org extends DurableObject<Env> {
         if (target.role === "owner" && b.role !== "owner" && this.ownerCount() <= 1) return fail("组织至少要有一个所有者", 409);
         if (b.role !== target.role) {
           this.ctx.storage.transactionSync(() => {
+            if (roleRank[b.role!] < roleRank[target.role]) this.revokeInvitations(uid);
             this.sql.exec("UPDATE members SET role = ? WHERE user_id = ?", b.role!, uid);
             this.audit(actor, "member.role", uid, `${target.role} → ${b.role}`);
             this.queue.add({ kind: "member", userId: uid, role: b.role! });
@@ -498,6 +540,7 @@ export class Org extends DurableObject<Env> {
         if (this.spaces.owns(uid)) return fail("请先转移团队空间的所有权",409);
         this.ctx.storage.transactionSync(() => {
           this.spaces.remove(uid);
+          this.revokeInvitations(uid);
           this.sql.exec("UPDATE members SET status = 'removed' WHERE user_id = ?", uid);
           this.sql.exec("DELETE FROM group_members WHERE user_id = ?", uid);
           this.sql.exec("DELETE FROM shared_content WHERE owner=?", uid);

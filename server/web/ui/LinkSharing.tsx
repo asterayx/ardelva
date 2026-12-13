@@ -638,6 +638,7 @@ export function SharedReader({ signedIn, login }: { signedIn: boolean; login: Re
 
 function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean; login: ReactNode }) {
   const [view, setView] = useState<ShareView>();
+  const [fileError, setFileError] = useState("");
   const [status, setStatus] = useState(0);
   const [password, setPassword] = useState("");
   const [attempt, submit] = useState({ password: "" });
@@ -687,11 +688,16 @@ function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean
     const heads = document.querySelectorAll(".link-block :is(h1,h2,h3)");
     setOutline(Array.from(heads, (h) => h.textContent ?? ""));
   }, [view]);
-  const act = async (fn: () => Promise<void>) => {
+  const act = async (fn: () => Promise<void>, file = false) => {
     setBusy(true);
+    setFileError("");
     try {
       await fn();
     } catch (e) {
+      if (file && (!(e instanceof APIError) || ![401,403,404,410].includes(e.status))) {
+        setFileError(errorText(e));
+        return;
+      }
       setStatus(e instanceof APIError ? e.status : 500);
       setView(undefined);
     } finally {
@@ -801,6 +807,7 @@ function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean
             {!!view.files?.length && (
               <section className="link-files">
                 <h3>{t("附件")}</h3>
+                {fileError && <p role="alert" className="error-text">{fileError}</p>}
                 {view.files.map((f) => {
                   const type = /\.(png|jpeg|jpg|gif|webp)$/i.exec(f.name)?.[1]?.toLowerCase();
                   const load = (preview: boolean) =>
@@ -814,7 +821,7 @@ function ReadLink({ token, signedIn, login }: { token: string; signedIn: boolean
                           ),
                         );
                       else saveBlob(blob, f.name);
-                    });
+                    }, true);
                   return (
                     <div key={f.id} className="link-actions">
                       <span>{f.name}</span>

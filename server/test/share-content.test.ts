@@ -5,6 +5,12 @@ import type { Env } from "../src/types";
 import { newMessage } from "../src/protocol";
 import { chatContent, noteContent, shareText } from "../src/shareContent";
 
+test("笔记公开正文隐藏内部批注和双链路径，代码保留原文", () => {
+  assert.equal(noteContent("文档", "可见 %%批注含 `代码` 与内容%% 结尾").blocks[0].text, "可见  结尾");
+  const body = "计划 %%内部\n评语%% [[资料/方案|摘要]] [[资料/手册]]\n\n`%%字面%%`";
+  assert.equal(noteContent("文档", body).blocks[0].text, "计划  摘要 手册\n\n`%%字面%%`");
+});
+
 test("分享只保留可见正文，删除隐藏的地址、引用、属性和查询", () => {
   const body = [
     "---", "secret: 1", "---", "[正文](https://secret.example \"secret\")", "![图](secret.png)",

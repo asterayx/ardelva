@@ -1,3 +1,4 @@
+import { limitedBody } from "./requestLimit";
 import type { Proof } from "./linkAccess";
 import { openShare } from "./shares";
 import { LegacyTokens } from "./legacyTokens";
@@ -23,7 +24,9 @@ export default {
     if (url.pathname.startsWith("/auth/")) return handleAuth(req, env, url).catch((e) => authError((e as Error).message));
     if (!url.pathname.startsWith("/api/")) return new Response("Ardelva agent", { status: 404 });
     if (url.pathname === "/api/link/read" && req.method === "POST") {
-      const body = await req.json<Proof & { key?: string }>().catch(() => null);
+      const bytes = await limitedBody(req, 64 * 1024);
+      if (!bytes) return new Response(null, { status: 413 });
+      const body = await new Response(bytes).json<Proof & { key?: string }>().catch(() => null);
       return openShare(env, body?.key, undefined, body ?? {});
     }
     if (url.pathname === "/api/preview" && req.method === "GET") return previewShell();
@@ -194,6 +197,14 @@ type AppClient = typeof APP_CLIENTS[number];
 const isAppClient = (c: unknown): c is AppClient => (APP_CLIENTS as readonly unknown[]).includes(c);
 const DEFAULT_DEVICE_NAME: Record<AppClient, string> = { ios: "iPhone", mac: "Mac", windows: "Windows", android: "Android" };
 
+function returnPath(origin: string, value: string): string {
+  if (!value.startsWith("/") || /[\\\x00-\x1f\x7f]/.test(value)) return "/";
+  try {
+    const url = new URL(value, origin);
+    return url.origin === origin && !url.pathname.startsWith("//") ? url.pathname + url.search + url.hash : "/";
+  } catch { return "/"; }
+}
+
 interface LoginState { state: string; verifier: string; nonce: string; client: "web" | AppClient; returnTo: string; challenge?: string; name?: string }
 
 async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
@@ -209,7 +220,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     const st: LoginState = {
       state: randomToken(16), verifier: randomToken(32), nonce: randomToken(16), client,
       // 只允许站内路径，防止开放重定向
-      returnTo: /^\/(?!\/)/.test(ret) ? ret : "/",
+      returnTo: returnPath(url.origin, ret),
     };
     if (client !== "web") {
       const challenge = url.searchParams.get("challenge") ?? "";
@@ -271,7 +282,7 @@ async function handleAuth(req: Request, env: Env, url: URL): Promise<Response> {
     });
     if (!r.ok) return authError("无法确认登录身份，请联系管理员。");
     const { token } = await r.json<{ token: string }>();
-    const headers = new Headers({ location: st.returnTo });
+    const headers = new Headers({ location: returnPath(url.origin, st.returnTo) });
     headers.append("set-cookie", clear);
     headers.append("set-cookie", setCookie(url, COOKIE, token, 180 * 86400));
     return new Response(null, { status: 302, headers });

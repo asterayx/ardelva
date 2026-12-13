@@ -88,7 +88,7 @@ export class SpaceTables {
       .map(({ id, owner, data, deleted }): RecordData => ({ id, owner, deleted, ...JSON.parse(data) }));
   }
   matches(query: string) {
-    return this.engine().select(query, "", false, "").length > 0;
+    return this.engine().hasMatch(query);
   }
   private personal() {
     return this.db
@@ -149,7 +149,13 @@ export class SpaceTables {
             [...scope.args, limit, offset, this.item, since],
           )
         : e.raw(this.item, "ORDER BY rowid LIMIT ? OFFSET ?", [limit, offset]);
-    const rows = page.map((r) => e.output(r));
+    let remaining = 4_000_000;
+    const rows = page.map((r) => {
+      const row = e.output(r);
+      remaining -= JSON.stringify(row).length;
+      check(remaining >= 0, "内容过长", 413);
+      return row;
+    });
     const ids = new Set(fields.filter((f) => f.type !== "relation").map((f) => f.id));
     const visible = new Set(rows.map((r) => r.id));
     const changes = this.db
@@ -233,14 +239,13 @@ export class SpaceTables {
       groups: [...groups].map(([label, rs]) => ({ label, count: rs.length, value: sum(rs) })),
     };
   }
-  change(op: string, b: Form, editor: boolean) {
-    const engine = this.engine();
+  change(op: string, b: Form, editor: boolean, engine = this.engine()) {
     const c = engine.config();
     if (op === "batch") {
       check(editor && Array.isArray(b.edits) && b.edits.length > 0 && b.edits.length <= 100, "无效请求", 400);
       for (const edit of b.edits) {
         check(edit && typeof edit === "object");
-        this.change("cell", edit, editor);
+        this.change("cell", edit, editor, engine);
       }
       return;
     }
@@ -309,6 +314,9 @@ export class SpaceTables {
       check(this.admin);
       c.ownOnly = b.ownOnly === true;
       for (const f of c.fields) {
+        // A trashed target can temporarily hide relation and dependent columns.
+        // Keep their stored permissions, never default them to a more permissive value.
+        if (!engine.visible()!.columns.some(field => field.id === f.id)) continue;
         const a = (b.access as Form)?.[f.id];
         check(a === "read" || a === "edit" || a === "hidden", "列权限无效", 400);
         f.access = a;

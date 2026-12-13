@@ -910,7 +910,7 @@ Time zone: ${this.timeZone()}`;
   private knownHosts(convId: string): Set<string> {
     const hosts = new Set<string>();
     for (const m of this.store.messages(convId)) {
-      if (m.isNote) continue;
+      if (m.isNote || m.fromShare) continue;
       // 搜索结果：search_web 或预置搜索 MCP 的 Exa__web_search_exa、Parallel__web_search
       const searchTool = m.toolName === "search_web" || /^(Exa|Parallel)__\w*search/.test(m.toolName ?? "");
       if (!(m.role === "user" || (m.role === "tool" && searchTool))) continue;

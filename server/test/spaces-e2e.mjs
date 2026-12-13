@@ -43,6 +43,13 @@ try {
   await user("", undefined, 404);
   const across = (query, token = "team-owner") => call(token, base + "/search", { query });
   await owner("create", { title: "ownerOnly", kind: "note" });
+  const first = await call("member-token", base + "/" + id + "?page=1");
+  assert.equal(first.items.length, 1);
+  const poll = "?page=1&since=" + encodeURIComponent(first.itemCursor);
+  const unchanged = await call("member-token", base + "/" + id + poll);
+  assert.equal(unchanged.unchanged, true);
+  assert.deepEqual(unchanged.items, []);
+  await call("guest-token", base + "/" + id + poll, undefined, 404);
   assert.deepEqual(await across("ownerOnly"), []);
   await user("request", {});
   assert.equal((await owner("")).pending.length, 1);

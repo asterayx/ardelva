@@ -1,3 +1,4 @@
+import { limitedBody } from "./requestLimit";
 import { modelCatalog } from "./llm/catalog";
 import { managedServices } from "./org/deployment";
 import type { ShareView } from "./shareContent";
@@ -22,7 +23,7 @@ import { completeText } from "./llm";
 import { MemoryService, notesBridge, type MemoryNotes } from "./memory";
 import { TaskService, localParts } from "./tasks";
 import { Sessions, type Profile } from "./sessions";
-import { applyOps, publicConfig, type ConfigOp } from "./configsync";
+import { applyOps, obsoleteSecrets, publicConfig, type ConfigOp } from "./configsync";
 import type { ClientToolSpec } from "./types";
 import { ApiLog, installApiTracking, withApiLabel, withApiSink } from "./apilog";
 import type { ApprovalBody, DeviceInfo, HelloAck, SandboxStats, ToolResultBody } from "./protocol";
@@ -109,7 +110,10 @@ export class UserAgent extends DurableObject<Env> {
     }
     this.membership = new Membership(env, this.store, () => this.userId, () => this.caller(), () => this.configChanged());
     this.usageQueue = new UsageQueue(ctx.storage.sql);
-    this.apiLog = new ApiLog(ctx.storage.sql);
+    this.apiLog = new ApiLog(ctx.storage.sql, (org, input, output) => {
+      this.usageQueue.enqueueTeam(org, input, output);
+      this.ctx.waitUntil(this.flushUsage());
+    });
     this.apiLog.init();
     this.userId = this.store.getKV("userId") ?? "";
     this.freshAccount = !this.userId;
@@ -367,7 +371,9 @@ export class UserAgent extends DurableObject<Env> {
     if (!orgsEnabled(this.env)) return fail("这个部署没有启用组织功能", 404);
     const m = req.method;
     const user = this.caller();
-    const b = m === "POST" ? await req.json<any>().catch(() => ({})) : {};
+    const bytes = m === "POST" ? await limitedBody(req, 64 * 1024) : undefined;
+    if (bytes === null) return fail("内容过长", 413);
+    const b = bytes ? await new Response(bytes).json<any>().catch(() => ({})) : {};
     const done = async (r: { org?: OrgSummary }) => {
       if (r.org && !this.store.overlay()?.orgs.some(o => o.id === r.org!.id)) await this.membership.refresh(r.org.id);
       return json(r);
@@ -379,7 +385,7 @@ export class UserAgent extends DurableObject<Env> {
         !cached.some(x => x.id === o.id && x.role === o.role && x.name === o.name))) await this.membership.refresh();
       return json(r);
     }
-    if (seg.length === 1 && m === "POST") return done(await call(directoryStub(this.env), "/internal/create-org", { user, name: b.name }));
+    if (seg.length === 1 && m === "POST") return done(await call(directoryStub(this.env), "/internal/create-org", { user, name: b.name, requestId: b.requestId }));
     if (seg.length === 2 && (seg[1] === "accept" || seg[1] === "decline") && m === "POST") {
       if (!ORG_ID.test(String(b.orgId ?? ""))) return fail("组织 ID 无效");
       return done(await call(orgStub(this.env, b.orgId), "/internal/accept", { user, inviteId: b.inviteId, decline: seg[1] === "decline" }));
@@ -402,7 +408,8 @@ export class UserAgent extends DurableObject<Env> {
     const headers = new Headers(callerHeaders(this.caller()));
     const type = req.headers.get("content-type");
     if (type) headers.set("content-type", type);
-    const body = req.method === "GET" || req.method === "HEAD" ? undefined : await req.arrayBuffer();
+    const body = req.method === "GET" || req.method === "HEAD" ? undefined : await limitedBody(req, 12 * 1024 * 1024);
+    if (body === null) return fail("内容过长", 413);
     if (/^\/api\/o\/[^/]+\/spaces\/[0-9a-f-]+\/copyTables$/.test(url.pathname) && req.method === "POST" && body) {
       const input = await new Response(body).json<{seq?:number;ids?:unknown}>().catch(()=>null);
       if (input?.seq !== this.tables.seq()) return fail("内容已更改，请刷新", 409);
@@ -1090,7 +1097,9 @@ export class UserAgent extends DurableObject<Env> {
 
     if (seg[0] === "links") {
       if ((path === "/links/read" || path === "/links/continue") && m === "POST") {
-        const proof = await req.json<{ key?: string; version?: number; file?: string }>();
+        const bytes = await limitedBody(req, 64 * 1024);
+        if (!bytes) return fail("内容过长", 413);
+        const proof = await new Response(bytes).json<{ key?: string; version?: number; file?: string }>().catch(() => null);
         if (!proof || (path === "/links/continue" && proof.file !== undefined)) return fail("无效请求");
         const { key, version: expected } = proof;
         const res = typeof key === "string" && key.startsWith(this.ctx.id.toString() + ".") && validShareKey(key)
@@ -1104,7 +1113,7 @@ export class UserAgent extends DurableObject<Env> {
         const conversation = this.ctx.storage.transactionSync(() => {
           const c = this.store.createConversation(id, content.title, null, true);
           for (const b of content.blocks) {
-            if (b.role !== "note") this.store.upsertMessage(id, newMessage(b.role, { text: b.text }));
+            if (b.role !== "note") this.store.upsertMessage(id, newMessage(b.role, { text: b.text, fromShare: true }));
           }
           return c;
         });
@@ -1129,6 +1138,7 @@ export class UserAgent extends DurableObject<Env> {
           // 旧版 iOS 不认识品牌设置：没带上时保留原来的
           if (rest.settings?.brand) settings.brand = normalizeBrand(rest.settings.brand);
           else if (cur.settings.brand) settings.brand = cur.settings.brand;
+          for (const key of obsoleteSecrets(cur, { ...emptyConfig(), ...rest })) this.store.setSecretRaw(key, null);
           this.store.setConfig({ ...emptyConfig(), ...rest, settings: { ...settings, ...pinFolderSettings(cur.settings, settings, (p) => this.notes.exists(p)) }, clientTools: cur.clientTools });
           this.setTimeZone(tz);
           this.refreshDeviceTools();

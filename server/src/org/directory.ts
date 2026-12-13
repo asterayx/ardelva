@@ -26,6 +26,8 @@ export class Directory extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS user_orgs (user_id TEXT NOT NULL, org_id TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (user_id, org_id));
       CREATE INDEX IF NOT EXISTS user_orgs_org ON user_orgs(org_id);
       CREATE TABLE IF NOT EXISTS invites (email TEXT NOT NULL, org_id TEXT NOT NULL, invite_id TEXT NOT NULL, role TEXT NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY (email, org_id));
+      CREATE TABLE IF NOT EXISTS creations(user_id TEXT, request_id TEXT, name TEXT, org_id TEXT, created INTEGER,
+        PRIMARY KEY(user_id, request_id));
       CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
     `);
   }
@@ -48,7 +50,16 @@ export class Directory extends DurableObject<Env> {
           const name = String(b.name ?? "").trim().slice(0, 80);
           if (!name) return json({ error: "请填写组织名称" }, 400);
           const u = this.saveUser(b.user as DirectoryUser);
-          const id = await this.createOrg(name, false);
+          const requestId = String(b.requestId ?? "");
+          if (requestId && !/^[a-f0-9-]{36}$/i.test(requestId)) return json({ error: "无效请求" }, 400);
+          this.sql.exec("DELETE FROM creations WHERE created < ?", Date.now() - 86400_000);
+          const prior = requestId ? this.sql.exec<{name: string; org_id: string}>(
+            "SELECT name, org_id FROM creations WHERE user_id=? AND request_id=?", u.userId, requestId).toArray()[0] : undefined;
+          if (prior && prior.name !== name) return json({error:"无效请求"},409);
+          const id = prior?.org_id ?? randomId("o-");
+          if (requestId && !prior) this.sql.exec("INSERT INTO creations VALUES(?,?,?,?,?)", u.userId, requestId, name, id, Date.now());
+          if (!this.sql.exec("SELECT 1 FROM orgs WHERE id=?", id).toArray().length) await this.createOrg(name, false, id);
+
           await call(orgStub(this.env, id), "/internal/join", { user: u, role: "owner", via: "create" });
           return json({ org: { id, name, role: "owner" } satisfies OrgSummary });
         }
@@ -96,10 +107,9 @@ export class Directory extends DurableObject<Env> {
     ).toArray().map((r) => ({ orgId: r.org_id, orgName: r.name, inviteId: r.invite_id, role: r.role, expires: r.expires }));
   }
 
-  private async createOrg(name: string, isDefault: boolean): Promise<string> {
-    const id = randomId("o-");
+  private async createOrg(name: string, isDefault: boolean, id = randomId("o-")): Promise<string> {
     await call(orgStub(this.env, id), "/internal/init", { orgId: id, name, isDefault });
-    this.sql.exec("INSERT INTO orgs (id, name, created) VALUES (?, ?, ?)", id, name, Date.now());
+    this.sql.exec("INSERT OR IGNORE INTO orgs (id, name, created) VALUES (?, ?, ?)", id, name, Date.now());
     return id;
   }
 
@@ -116,7 +126,8 @@ export class Directory extends DurableObject<Env> {
       }).finally(() => { this.creatingDefault = undefined; });
       id = await this.creatingDefault;
     }
-    if (this.sql.exec("SELECT 1 FROM user_orgs WHERE user_id = ? AND org_id = ?", u.userId, id).toArray().length) return;
+    const existing = this.sql.exec<{role: string}>("SELECT role FROM user_orgs WHERE user_id = ? AND org_id = ?", u.userId, id).toArray()[0];
+    if (existing && (existing.role === "owner" || u.userId !== this.env.DEFAULT_ORG_OWNER)) return;
     await call(orgStub(this.env, id), "/internal/join-default", { user: u });
   }
 }

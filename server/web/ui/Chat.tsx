@@ -26,7 +26,7 @@ import { ClipContext } from "../lib/clipContext";
 import { clipFile, clipLabel } from "../lib/clip";
 import { AuthImage, Lightbox, Modal, TopBar, errorText, formatSize, useConfirm } from "./common";
 import { t } from "../lib/i18n";
-import { deliver, failedMessage, useOutbox } from "../lib/outbox";
+import { deliver, discardMessage, failedMessage, useOutbox } from "../lib/outbox";
 import symbol from "../symbol.svg";
 
 const EMPTY: ChatMessage[] = [];
@@ -253,6 +253,9 @@ export function MessageList({ id, messages, run, loading, onImage, empty, onInse
             {!messages.some(m => m.id === e.message.id) && <p>{e.message.text || e.message.attachments?.map(a => a.filename).join(", ")}</p>}
             <span>{e.error ? t("发送失败：{error}", { error: e.error }) : t("消息尚未确认")}</span>
             <button className="btn sm" onClick={() => void deliver(e)}>{t("重新发送")}</button>
+            <button className="btn sm ghost" onClick={() => {
+              if (window.confirm(t("放弃这条未确认的消息？"))) discardMessage(e.message.id);
+            }}>{t("放弃发送")}</button>
           </div>
         ))}
         {id && run && <RunFooter convId={id} run={run} />}

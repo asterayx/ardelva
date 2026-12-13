@@ -23,6 +23,20 @@ const ID = /^[A-Za-z0-9-]{1,64}$/;
 
 export interface ApplyResult { config: UserConfig; deletedSecrets: string[]; errors: string[] }
 
+function destination(coll: Collection, item: object) {
+  const value = item as Record<string, unknown>;
+  const url = String(value[coll === "customTools" ? "urlTemplate" : coll === "mcpServers" ? "url" : "baseURL"] ?? "").trim();
+  return JSON.stringify([coll === "services" ? value.kind : null, url.replace(/\/+$/, "")]);
+}
+
+export function obsoleteSecrets(current: UserConfig, next: UserConfig) {
+  return collections.flatMap(coll => {
+    const updated = new Map(next[coll].map(item => [item.id.toUpperCase(), destination(coll, item)]));
+    return current[coll].filter(item => !item.managedBy && updated.get(item.id.toUpperCase()) !== destination(coll, item))
+      .map(item => secretPrefix[coll] + "." + item.id.toUpperCase());
+  });
+}
+
 export function applyOps(current: UserConfig, ops: ConfigOp[]): ApplyResult {
   const c: UserConfig = structuredClone(current);
   const deletedSecrets: string[] = [];
@@ -39,12 +53,8 @@ export function applyOps(current: UserConfig, ops: ConfigOp[]): ApplyResult {
         const { managedBy: _managedBy, ...values } = item;
         const next = { ...values, id };
         const at = list.findIndex((x) => x.id.toUpperCase() === id);
-        // A stored model key may not silently follow an endpoint change.
-        // An explicitly supplied replacement is written after removing the old one.
-        if (at >= 0 && op.coll === "providers") {
-          const address = (url: unknown) => String(url ?? "").trim().replace(/\/+$/, "");
-          if (address(c.providers[at].baseURL) !== address(item.baseURL)) deletedSecrets.push("provider." + id);
-        }
+        if (at >= 0 && destination(op.coll, list[at]) !== destination(op.coll, item))
+          deletedSecrets.push(secretPrefix[op.coll] + "." + id);
         if (at >= 0) list[at] = next; else list.push(next);
         break;
       }
@@ -101,5 +111,10 @@ export function applyOps(current: UserConfig, ops: ConfigOp[]): ApplyResult {
 /// 返回给客户端的配置：不含设备工具（那是设备的属性，不是用户配置）
 export function publicConfig(c: UserConfig): UserConfig {
   const { clientTools: _t, ...rest } = c;
-  return rest as UserConfig;
+  const result = { ...rest } as UserConfig;
+  for (const coll of collections) {
+    const field = coll === "services" || coll === "providers" ? "extraHeaders" : "headers";
+    Object.assign(result, { [coll]: c[coll].map(item => item.managedBy ? { ...item, [field]: "" } : item) });
+  }
+  return result;
 }

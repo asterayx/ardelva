@@ -1,6 +1,7 @@
 // 组织的数据结构（服务端和网页共用，不能依赖 Workers 运行时类型）。设计见 docs/architecture/organizations.md
 import type { CustomToolDef, MCPServer, Provider, ServiceConfig } from "../protocol";
 
+export const MAX_MEMBERS = 200;
 export type OrgRole = "owner" | "admin" | "member";
 export const ORG_ROLES: OrgRole[] = ["owner", "admin", "member"];
 export const roleRank: Record<OrgRole, number> = { owner: 3, admin: 2, member: 1 };

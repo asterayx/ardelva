@@ -1,5 +1,14 @@
 // English for the web UI: key = the Chinese source string, value = English. See web/lib/i18n.ts.
 export const chat: Record<string, string> = {
+  "将「{name}」的角色改为「{role}」？": "Change the role of {name} to {role}?",
+  "确认作废此邀请？": "Revoke this invitation?",
+  "邀请角色": "Invitation role",
+  "录音未能全部保存，请检查浏览器存储空间。": "Some audio could not be saved. Check your browser storage.",
+  "录音已保存在本机，恢复权限后请重新登录补传。": "Audio saved on this device. Sign in again after access is restored to upload it.",
+  "放弃这条未确认的消息？": "Discard this unconfirmed message?",
+  "放弃发送": "Discard message",
+  "放弃未保存的修改？": "Discard unsaved changes?",
+
   "回到最新消息": "Jump to latest message",
   "查看更早的消息": "Show earlier messages",
   "对话会记入{journal}的「随心聊」。": "Messages are saved to Quick chat in {journal}.",

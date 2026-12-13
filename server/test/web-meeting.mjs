@@ -184,6 +184,20 @@ try {
     return (await recordings.keys("tester")).length;
   });
   assert.equal(await pending(page), 1, "断网的分段尚未写入 IndexedDB");
+  // Account reset while a second track is still capturing. Before ending the
+  // session its PCM has not reached the normal 15–30 s cut point.
+  await page.evaluate(async meeting => {
+    const { useRecorder } = await import("/web/lib/meetings.ts");
+    const { finishSession } = await import("/web/lib/api.ts");
+    const orig = AudioContext.prototype.createScriptProcessor;
+    let node;
+    AudioContext.prototype.createScriptProcessor = function () { return node = orig.call(this); };
+    await useRecorder.getState().start(meeting, false);
+    node.onaudioprocess({inputBuffer:{getChannelData:() => new Float32Array(16000).fill(0.15)}});
+    await finishSession();
+    if (useRecorder.getState().meetingId) throw new Error("Account reset left microphone active");
+  }, meeting);
+  assert.equal(await pending(page), 2, "账号切换前必须保存录音尾段");
   await page.evaluate(() => localStorage.setItem("ardelva.token", "bob-token"));
   await page.close();
   offline = false;
@@ -191,7 +205,7 @@ try {
   await bob.goto(dev.base + "/chat", { waitUntil: "networkidle" });
   assert.equal(await bob.evaluate(() => localStorage.getItem("ardelva.activeAccount")), "bob");
   assert.equal(sent.length, 0);
-  assert.equal(await pending(bob), 1, "换账号后保留原录音");
+  assert.equal(await pending(bob), 2, "换账号后保留原录音");
   await bob.evaluate(token => localStorage.setItem("ardelva.token", token), dev.token);
   await bob.close();
   const tabs = await Promise.all([ctx.newPage(), ctx.newPage()]);
@@ -201,11 +215,11 @@ try {
     return (await recordings.keys("tester")).length === 0;
   });
   const { chunks } = (await dev.api("GET", "/meetings/" + meeting.id)).meeting;
-  assert.equal(chunks.done + chunks.failed + chunks.pending, 1);
-  assert.equal(chunks.recordedMs, 1000);
-  assert.equal(sent.length, 1, "双标签页只应补传一次");
-  assert.equal(sent[0][0], "tester");
-  assert.ok(sent[0][1]?.equals(interrupted), "重传的音频必须与原片段一致");
+  assert.equal(chunks.done + chunks.failed + chunks.pending, 2);
+  assert.equal(chunks.recordedMs, 2000);
+  assert.equal(sent.length, 2, "双标签页每段只应补传一次");
+  assert.ok(sent.every(([user]) => user === "tester"));
+  assert.ok(sent.some(([,blob]) => blob?.equals(interrupted)), "重传的音频必须与原片段一致");
   console.log("✓ 断网关页、换账号不补传、原账号双标签恢复一次、音频一致、确认后清理");
 } finally {
   await browser?.close();

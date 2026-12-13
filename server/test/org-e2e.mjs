@@ -198,7 +198,10 @@ async function cloudRound() {
   let r = await alice.ok("GET", "/orgs");
   assert.deepEqual(r.orgs, []);
   assert.equal(r.canCreate, true);
-  const { org } = await alice.ok("POST", "/orgs", { name: "Acme" });
+  const create = { name: "Acme", requestId: crypto.randomUUID() };
+  const { org } = await alice.ok("POST", "/orgs", create);
+  assert.equal((await alice.ok("POST", "/orgs", create)).org.id, org.id);
+  assert.equal((await alice.no("POST", "/orgs", { ...create, name: "Other" })).status, 409);
   assert.match(org.id, /^o-[a-z0-9]{20}$/);
   assert.equal(org.role, "owner");
   const O = `/o/${org.id}`;
@@ -414,7 +417,8 @@ async function cloudRound() {
   assert.match(cfg.detail, /Acme 模型/);
   assert.ok(!JSON.stringify(audit).includes("org-secret-key"), "审计日志不能记 Key");
   const once = await alice.ok("POST", `${O}/invite-links`, { maxUses: 1 });
-  const attempts = await Promise.all([tester, dave].map(u => u.raw("POST", "/orgs/join", { code: once.code })));
+  assert.equal((await tester.no("POST", "/orgs/join", { code: once.code })).status, 404);
+  const attempts = await Promise.all([carol, dave].map(u => u.raw("POST", "/orgs/join", { code: once.code })));
   assert.deepEqual(attempts.map(x => x.status).sort(), [200, 404]);
   const emails = Array.from({ length: 200 }, (_, i) => `batch${i}@example.com`);
   const start = Date.now();

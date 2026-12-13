@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { applyOps, publicConfig } from "../src/configsync";
+import { applyOps, obsoleteSecrets, publicConfig } from "../src/configsync";
 import { emptyConfig } from "../src/protocol";
 
 const p = (id: string, name: string) => ({ id, name } as any);
@@ -49,4 +49,27 @@ test("更换模型服务地址清除旧密钥，同一地址更换模型保留�
   assert.deepEqual(change(baseURL + "/"), []);
   assert.deepEqual(change(baseURL + "/different"), ["provider.A"]);
   assert.deepEqual(change("https://other.example/v1"), ["provider.A"]);
+});
+
+test("组织配置隐藏请求头，改址清理服务、工具和 MCP 密钥", () => {
+  const next = emptyConfig();
+  const base = emptyConfig();
+  const keys = [];
+  for (const [coll, field, prefix] of [
+    ["services", "baseURL", "service"], ["providers", "baseURL", "provider"],
+    ["mcpServers", "url", "mcp"], ["customTools", "urlTemplate", "tool"],
+  ] as const) {
+    const header = field === "baseURL" ? "extraHeaders" : "headers";
+    const item = { ...p("A","test"), [field]: "https://old.invalid", [header]: "X-Test: placeholder" };
+    base[coll].push(item);
+    next[coll].push({ ...item, [field]: "https://new.invalid" });
+    const key = prefix + ".A";
+    keys.push(key);
+    assert.deepEqual(applyOps(base, [{op:"put",coll,item:next[coll][0] as any}]).deletedSecrets, [key]);
+    next[coll][0].managedBy = {id:"org",name:"example"};
+  }
+  assert.deepEqual(obsoleteSecrets(base,next).sort(),keys.sort());
+  assert.ok(!JSON.stringify(publicConfig(next)).includes("placeholder"));
+  assert.ok(JSON.stringify(next).includes("placeholder"));
+  assert.ok(JSON.stringify(publicConfig(base)).includes("placeholder"));
 });

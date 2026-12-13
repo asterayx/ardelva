@@ -41,10 +41,10 @@ Cloudflare Workers 的运行时 workerd 是开源的，wrangler 能在本机完�
 
 ```bash
 # 在你的电脑上：把 server 目录传到服务器
-rsync -a --exclude node_modules --exclude dist --exclude .wrangler server/ root@服务器:/opt/ardelva/
+rsync -a --exclude node_modules --exclude dist --exclude .wrangler server/ root@服务器:/opt/ardelva-source/
 
 # 在服务器上
-sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com
+sudo bash /opt/ardelva-source/selfhost/install.sh --domain agent.example.com
 ```
 
 安装完会显示访问地址和访问令牌（只显示一次）。网页登录页选「使用访问令牌」；iPhone 在「设置 > 云端 Agent」里填服务器地址，再用访问令牌登录。
@@ -187,18 +187,20 @@ sudo -u ardelva env DATA_DIR=/var/lib/ardelva PORT=8787 node selfhost/check.mjs 
 ## 升级
 
 ```bash
-rsync -a --exclude node_modules --exclude dist --exclude .wrangler server/ root@服务器:/opt/ardelva/
-sudo bash /opt/ardelva/selfhost/install.sh --domain agent.example.com   # 重复运行就是升级，数据和配置保留
+rsync -a --exclude node_modules --exclude dist --exclude .wrangler server/ root@服务器:/opt/ardelva-source/
+sudo bash /opt/ardelva-source/selfhost/install.sh --domain agent.example.com   # 重复运行就是升级，数据和配置保留
 ```
 
-数据库结构的变化和云端版一样，在代码里自动迁移。
+将新版本上传到管理员持有的独立源码目录。不要覆盖正在运行的程序目录。安装脚本在 `/opt/ardelva-releases/` 下新建目录构建，先检查配置，再为已有的 systemd 部署备份数据并保存原服务定义。保持原有的 `--data`、端口和代理选项。
+
+若切换服务或健康检查失败，脚本会尝试恢复上一个 `ardelva.service` 并重启。此操作仅回退服务定义。数据、代理和系统软件包需要单独核对。若新程序已修改数据库，请按下节从升级前的快照恢复。成功后用 `systemctl cat ardelva` 核对当前目录，保留上一版和升级前快照，旧构建目录需要按磁盘容量自行清理。
 
 ## 备份和恢复
 
 - 每天 03:30 自动备份到 `/var/lib/ardelva/backups`（保留 14 份），包括所有数据和 `ardelva.env`。手动备份：`sudo systemctl start ardelva-backup`
-- 备份时服务会停几秒，保证数据库一致
+- 备份脚本由管理员持有，位于 `/usr/local/lib/ardelva/backup.sh`。服务在复制一致性快照时暂停，复制完成就重启，随后压缩并校验。支持 reflink 的文件系统可共享数据块。其他文件系统会完整复制，需额外预留一份未压缩数据的空间，停机时长取决于数据量和磁盘速度。
 - **`ardelva.env` 里的 `MASTER_KEY` 一定要和数据一起保存**：服务器上保存的 API Key 是用它加密的，丢了就解不开
-- 使用本机生成、来源可信的快照执行 `sudo bash /opt/ardelva/selfhost/restore.sh /var/lib/ardelva/backups/快照.tar.gz`。脚本先在空目录解包，校验后停服切换整套数据和配置，原数据保留在输出的私有目录中。恢复后检查登录、对话、附件和加密配置，再按保留策略处理旧副本。请预留足够空间，避免原地覆盖解包。
+- 使用本机生成、来源可信的快照执行 `sudo bash /usr/local/lib/ardelva/restore.sh /var/lib/ardelva/backups/快照.tar.gz`。脚本先在空目录解包，校验后停服切换整套数据和配置，原数据保留在输出的私有目录中。恢复后检查登录、对话、附件和加密配置，再按保留策略处理旧副本。请预留足够空间，避免原地覆盖解包。
 
 ## 运维
 

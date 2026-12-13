@@ -1,6 +1,6 @@
 import { autoEffort } from "./effort";
 import type { Provider } from "../types";
-import { flushDeferred, withApiLabel, type ApiLabel } from "../apilog";
+import { currentSink, flushDeferred, withApiLabel, type ApiLabel } from "../apilog";
 import { AnthropicClient } from "./anthropic";
 import type { LLMClient } from "./core";
 import { OpenAIClient } from "./openai";
@@ -8,16 +8,20 @@ import { OpenAIClient } from "./openai";
 export * from "./core";
 
 /// note：用途，记在 API 调用统计里（「对话」「辅助」）
-export function llmClient(p: Provider, apiKey: string, note = "对话"): LLMClient {
+export function llmClient(p: Provider, apiKey: string, note?: string): LLMClient {
   const inner: LLMClient = p.format === "anthropic" ? new AnthropicClient(p, apiKey) : new OpenAIClient(p, apiKey);
   return {
     // 统计：重试产生的每次请求都记一条，成功的那条补上 tokens
     async complete(opts) {
-      const label: ApiLabel = { kind: "llm", service: p.name, model: p.model, note, defer: [] };
+      const label: ApiLabel = { kind: "llm", service: p.name, model: p.model, note: note ?? "对话", defer: [] };
       let usage: Parameters<typeof flushDeferred>[1];
       try {
         const r = await withApiLabel(label, () => inner.complete(opts));
         usage = r.usage;
+        // Main chat usage is already accounted for by the completed run log.
+        // Team completions have a separate sink. Attribute auxiliary requests by provider ownership.
+        if (note !== undefined && p.managedBy?.id && usage)
+          currentSink()?.auxiliaryUsage?.(p.managedBy.id, usage.input ?? 0, usage.output ?? 0);
         return r;
       } finally {
         flushDeferred(label, usage);

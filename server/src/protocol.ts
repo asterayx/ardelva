@@ -197,6 +197,7 @@ export interface ChatMessage {
   toolName?: string | null;
   isError: boolean;
   isNote: boolean;
+  fromShare?: boolean;
   anthropicContent?: unknown;
   sourceFormat?: APIFormat | null;
   createdAt: number;

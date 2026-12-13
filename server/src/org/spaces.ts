@@ -56,6 +56,16 @@ export class Spaces {
       CREATE TABLE IF NOT EXISTS space_requests(space TEXT,actor TEXT,PRIMARY KEY(space,actor));
       CREATE TABLE IF NOT EXISTS space_items(space TEXT,id TEXT PRIMARY KEY,title TEXT,kind TEXT,rev INTEGER,author TEXT,modified INTEGER,deleted INTEGER,extra TEXT);
       CREATE INDEX IF NOT EXISTS space_items_list ON space_items(space,modified);
+      CREATE TABLE IF NOT EXISTS space_list_rev(space TEXT PRIMARY KEY, rev INTEGER NOT NULL);
+      CREATE TRIGGER IF NOT EXISTS space_list_new AFTER INSERT ON space_items BEGIN
+        INSERT INTO space_list_rev VALUES(NEW.space,1) ON CONFLICT(space) DO UPDATE SET rev=rev+1;
+      END;
+      CREATE TRIGGER IF NOT EXISTS space_list_update AFTER UPDATE ON space_items BEGIN
+        INSERT INTO space_list_rev VALUES(NEW.space,1) ON CONFLICT(space) DO UPDATE SET rev=rev+1;
+      END;
+      CREATE TRIGGER IF NOT EXISTS space_list_delete AFTER DELETE ON space_items BEGIN
+        INSERT INTO space_list_rev VALUES(OLD.space,1) ON CONFLICT(space) DO UPDATE SET rev=rev+1;
+      END;
       CREATE TABLE IF NOT EXISTS space_versions(item TEXT,rev INTEGER,text TEXT,author TEXT,modified INTEGER,PRIMARY KEY(item,rev));
       CREATE TABLE IF NOT EXISTS space_files(item TEXT,part INTEGER,data TEXT,PRIMARY KEY(item,part));
       CREATE TABLE IF NOT EXISTS space_comments(item TEXT,id TEXT PRIMARY KEY,author TEXT,text TEXT,created INTEGER,reply TEXT,mention TEXT,resolved INTEGER,ai INTEGER);
@@ -424,6 +434,18 @@ export class Spaces {
       return { ok: true };
     }
     if (!op && get) {
+      const revision = db.exec<{rev:number}>("SELECT rev FROM space_list_rev WHERE space=?", space).toArray()[0]?.rev ?? 0;
+      // Only item metadata is reusable. Always return current grants, roles and notices.
+      const itemCursor = [space, rank, revision].join(":");
+      const paged = b.page === true;
+      const start = Math.max(0, Math.trunc(Number(b.start) || 0));
+      const unchanged = paged && start === 0 && b.since === itemCursor;
+      const items = unchanged ? [] : paged
+        ? db.exec<ItemRow>(`SELECT ${itemCols} FROM space_items WHERE space=? AND (? OR deleted=0)
+            ORDER BY modified DESC,id LIMIT 101 OFFSET ?`, space, editor ? 1 : 0, start).toArray().map(meta)
+        : this.list(space).filter(i => !i.deleted || editor);
+      const more = paged && items.length > 100;
+      if (more) items.pop();
       const members = admin ? this.members() : [];
       const people = this.people(s);
       const requests = new Set(
@@ -438,7 +460,7 @@ export class Spaces {
         actor,
         role: roles[rank],
         people,
-        items: this.list(space).filter((i) => !i.deleted || editor),
+        items, ...(paged ? { itemCursor, unchanged, more } : {}),
         members: admin ? members : [],
         groups: admin ? db.exec("SELECT id,name FROM groups ORDER BY name").toArray() : [],
         grants: admin ? db.exec("SELECT subject,role FROM space_grants WHERE space=?", space).toArray() : [],

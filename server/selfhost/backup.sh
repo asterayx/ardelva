@@ -12,9 +12,11 @@ flock -n 9 || { echo "备份或恢复正在进行" >&2; exit 1; }
 [[ -d "$DATA_DIR/state" && ! -L "$DATA_DIR/state" && -f "$DATA_DIR/ardelva.env" && ! -L "$DATA_DIR/ardelva.env" ]]
 grep -Eq '^MASTER_KEY=[^[:space:]]+' "$DATA_DIR/ardelva.env" || { echo "缺少 MASTER_KEY" >&2; exit 1; }
 tmp=$(mktemp "$OUT/.partial.XXXXXXXX")
+snapshot=$(mktemp -d "$OUT/.snapshot.XXXXXXXX")
 running=0
 cleanup() {
   rm -f -- "$tmp"
+  rm -rf -- "$snapshot"
   if ((running)); then systemctl start ardelva; fi
 }
 trap cleanup EXIT
@@ -23,8 +25,10 @@ if systemctl is-active --quiet ardelva; then
   running=1
   systemctl stop ardelva
 fi
-tar -czf "$tmp" -C "$DATA_DIR" state ardelva.env
+# Reflink when available. Move compression outside the downtime window.
+cp -a --reflink=auto -- "$DATA_DIR/state" "$DATA_DIR/ardelva.env" "$snapshot/"
 if ((running)); then systemctl start ardelva; running=0; fi
+tar -czf "$tmp" -C "$snapshot" state ardelva.env
 tar -tzf "$tmp" state/ ardelva.env >/dev/null
 file="$OUT/ardelva-$(date +%Y%m%d-%H%M%S-%N).tar.gz"
 mv -- "$tmp" "$file"

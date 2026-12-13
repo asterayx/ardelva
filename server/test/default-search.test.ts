@@ -75,12 +75,12 @@ test("Store：新账号、已有账号补上、删除后恢复、关掉时移除
   s.init();
   assert.deepEqual(s.config().mcpServers.map((x) => x.id), [EXA.id, PARALLEL.id]);
 
-  // 删除、改地址：保存时纠正回来，密钥照常随删除清掉
+  // 删除、改地址：保存时纠正回来，删除和改址都清理密钥
   const r = applyOps(s.config(), [
     { op: "delete", coll: "mcpServers", id: EXA.id },
     { op: "put", coll: "mcpServers", item: { ...PARALLEL, url: "https://x.example/mcp", headers: "H: 1" } },
   ]);
-  assert.deepEqual(r.deletedSecrets, [`mcp.${EXA.id}`]);
+  assert.deepEqual(r.deletedSecrets, [`mcp.${EXA.id}`, `mcp.${PARALLEL.id}`]);
   s.setConfig(r.config);
   const after = s.config().mcpServers;
   assert.deepEqual(after.map((x) => x.id), [PARALLEL.id, EXA.id]);

@@ -49,6 +49,7 @@ function reconcile(prev: Sheet | undefined, d: Change): Sheet {
 }
 export function TeamSheet(props: Props) {
   const { base, item, s, counter } = props;
+  const [draft, setDraft] = useState<Draft>();
   const [page, show] = useState<Sheet>();
   const [params, change] = useState<PageOptions>({ query: "", offset: 0, sort: "", desc: false, view: "" });
   const [refresh, reload] = useState(0);
@@ -69,13 +70,15 @@ export function TeamSheet(props: Props) {
         show(next);
         remember(identity);
         fail("");
-        if (!prev && next.view && !params.query) change({ ...params, query: next.view });
+        if (params.offset === 20000) change({ ...params, offset: next.offset });
+        else if (!prev && next.view && !params.query) change({ ...params, query: next.view });
       })
       .catch((e) => {
         if (!c.signal.aborted) {
           fail(errorText(e));
           if (e instanceof APIError && [403, 404].includes(e.status)) {
             last.current = undefined;
+            setDraft(undefined);
             show(undefined);
           }
         }
@@ -90,7 +93,7 @@ export function TeamSheet(props: Props) {
     if (["columns", "addField", "view"].includes(op)) await props.submit(op, data);
     else await api("POST", base + "/" + op + "/" + item.id, data);
     if (op === "addRow")
-      patch({ query: "", view: "", sort: "", offset: Math.floor((page?.total ?? 0) / 50) * 50 });
+      patch({ query: "", view: "", sort: "", offset: params.query || params.view ? 20000 : Math.floor((page?.total ?? 0) / 50) * 50 });
     reload((r) => r + 1);
   };
   return (
@@ -104,7 +107,7 @@ export function TeamSheet(props: Props) {
         </p>
       )}
       {page && rev === identity ? (
-        <SheetEditor {...props} sheet={page} {...{ params, patch, loading, submit }} />
+        <SheetEditor {...props} sheet={page} {...{ params, patch, loading, submit, draft, setDraft }} />
       ) : (
         !error && <small>{t("正在加载…")}</small>
       )}
@@ -122,10 +125,9 @@ function SheetEditor({
   submit,
   params,
   patch,
-  loading,
-}: Props & { sheet: Sheet; params: PageOptions; patch: (p: Partial<PageOptions>) => void; loading: boolean }) {
+  loading, draft, setDraft,
+}: Props & { draft?: Draft; setDraft: (next?: Draft) => void; sheet: Sheet; params: PageOptions; patch: (p: Partial<PageOptions>) => void; loading: boolean }) {
   const [reasons, reason] = useState<Record<string, string>>({});
-  const [draft, setDraft] = useState<Draft>();
   useEffect(() => {
     if (
       draft &&
@@ -138,6 +140,7 @@ function SheetEditor({
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [q, filter] = useState(params.query);
+  useEffect(() => filter(params.query), [params.query]);
   useEffect(() => {
     if (q !== params.query) {
       const timer = setTimeout(() => patch({ query: q }), 300);
@@ -365,7 +368,7 @@ function SheetEditor({
         )}
       </div>
       {menu && (
-        <Modal title={column(menu.field)?.name ?? t("单元格内容")} onClose={() => context(undefined)}>
+        <Modal protect title={column(menu.field)?.name ?? t("单元格内容")} onClose={() => context(undefined)}>
           <div className="team-card">
             <pre>{menu.value}</pre>
             <div className="team-line">
@@ -804,7 +807,7 @@ function SheetEditor({
         })}
       </details>
       {draft && column(draft.field) && editable(column(draft.field)) && (
-        <Modal title={column(draft.field)?.name ?? t("编辑")} onClose={() => setDraft(undefined)}>
+        <Modal protect title={column(draft.field)?.name ?? t("编辑")} onClose={() => setDraft(undefined)}>
           <div className="team-card">
             {draft.latest !== undefined && (
               <>

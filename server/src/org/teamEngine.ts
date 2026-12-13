@@ -327,6 +327,24 @@ export class TeamEngine {
     }
     return { ...row, cells, display };
   }
+  // Existence search only. Avoid retaining every row and stop at the first visible match.
+  hasMatch(query: string) {
+    const t = this.visible()!;
+    const words = query.trim().toLowerCase().split(/\s+/);
+    const scope = this.scope();
+    const rows = this.db.exec<Raw>(
+      "SELECT id,owner,data,deleted FROM space_rows WHERE " + scope.where + " AND deleted=0", ...scope.args);
+    for (const { data, ...r } of rows) {
+      const row = this.typed(this.root, { ...r, ...JSON.parse(data) });
+      const pending = new Set(words);
+      for (const c of t.columns) {
+        const v = this.engine.display(t, c, this.engine.value(t, row, c)).toLowerCase();
+        for (const w of pending) if (v.includes(w)) pending.delete(w);
+        if (!pending.size) return true;
+      }
+    }
+    return false;
+  }
   select(query: string, sort: string, desc: boolean, view: string) {
     const t = this.visible()!;
     const v = t.views.find((x) => x.id === view);

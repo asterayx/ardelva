@@ -36,7 +36,20 @@ const MODE_ITEMS: { mode: Mode; label: string; icon: LucideIcon }[] = [
   { mode: "plan", label: t("计划"), icon: CalendarCheck },
 ];
 
-export function Sidebar({ open }: { open: boolean }) {
+export function useShowSpaces() {
+  const configVersion = useStore((s) => s.configVersion);
+  const [showSpaces, setShowSpaces] = useState(false);
+  useEffect(() => {
+    const c = new AbortController();
+    Orgs.mine(c.signal).then((d) => {
+      if (!c.signal.aborted) setShowSpaces(d.spacesEnabled !== false && !!(d.orgs.length || d.invites.length));
+    }).catch(() => { /* 旧服务器没有组织接口，仍可用个人功能 */ });
+    return () => c.abort();
+  }, [configVersion]);
+  return showSpaces;
+}
+
+export function Sidebar({ open, showSpaces }: { open: boolean; showSpaces: boolean }) {
   const connection = useStore((s) => s.connection);
   const version = useBuildVersion();
   const [location, navigate] = useLocation();
@@ -76,15 +89,6 @@ export function Sidebar({ open }: { open: boolean }) {
   const running = useStore((s) => Object.values(s.runs).filter(Boolean).length);
   const activeNote = /^\/notes\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
   const activeConv = /^\/c\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
-  const configVersion = useStore((s) => s.configVersion);
-  const [showSpaces, setShowSpaces] = useState(false);
-  useEffect(() => {
-    const c = new AbortController();
-    Orgs.mine(c.signal).then((d) => {
-      if (!c.signal.aborted) setShowSpaces(d.spacesEnabled !== false && !!(d.orgs.length || d.invites.length));
-    }).catch(() => { /* 旧服务器没有组织接口，仍可用个人功能 */ });
-    return () => c.abort();
-  }, [configVersion]);
   const tools = [
     ...(showSpaces || location === "/spaces" ? [{ href: "/spaces", label: t("团队空间"), icon: Users, active: location === "/spaces" }] : []),
     { href: "/translate", label: t("翻译"), icon: Languages, active: location.startsWith("/translate") },

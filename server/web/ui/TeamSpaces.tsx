@@ -1,4 +1,4 @@
-import { Link, useSearch } from "wouter";
+import { Link, useLocation, useSearch } from "wouter";
 import { useStore } from "../lib/store";
 import { TeamAssistant } from "./TeamAssistant";
 import { TeamDirectory, SpaceStructure, pathName } from "./TeamDirectory";
@@ -126,16 +126,43 @@ function useAction() {
     ) : null,
   };
 }
+// IDs only. The server still checks membership, space access and item permissions.
+function useSpaceRoute(native: boolean) {
+  const [, navigate] = useLocation();
+  const search = useSearch();
+  const params = new URLSearchParams(search);
+  const id = (k: string) => {
+    const value = params.get(k) ?? "";
+    return /^[a-zA-Z0-9-]{1,80}$/.test(value) ? value : "";
+  };
+  return {
+    org: id("org"), space: id("space"), item: id("item"), tab: id("tab"),
+    go(org: string, space = "", item = "", tab = "items", replace = false) {
+      if (native) return;
+      const next = new URLSearchParams({ org });
+      if (space) next.set("space", space);
+      if (item) next.set("item", item);
+      if (tab !== "items") next.set("tab", tab);
+      navigate("/spaces?" + next, { replace });
+    },
+  };
+}
+
 export function TeamSpaces({ menu, native = false }: { menu: ReactNode; native?: boolean }) {
   const version = useStore((s) => s.configVersion);
   const { data, status, refresh } = useData<MyOrgs>((s) => Orgs.mine(s), version);
-  const search = useSearch();
-  const [chosen, select] = useState(() => new URLSearchParams(search).get("org") ?? "");
+  const route = useSpaceRoute(native);
+  const [local, setLocal] = useState(route.org);
+  const chosen = native ? local : route.org;
+  const select = (org: string, replace = false) => {
+    if (native) setLocal(org);
+    else route.go(org, "", "", "items", replace);
+  };
   const { run, busy, failure } = useAction();
   const paused = data?.spacesEnabled === false;
   // Pin the first selection. A removed membership must never redirect edits to a different organization.
   useEffect(() => {
-    if (!chosen && data?.orgs.length) select(data.orgs[0].id);
+    if (!chosen && data?.orgs.length) select(data.orgs[0].id, true);
   }, [chosen, data]);
   useEffect(() => {
     const onVisible = () => { if (!document.hidden) refresh(); };
@@ -189,16 +216,22 @@ export function TeamSpaces({ menu, native = false }: { menu: ReactNode; native?:
               {!native && !paused && <Link className="btn" href="/settings#org">{t("组织与邀请")}</Link>}
             </section>
           )}
-          {org && <Library key={org} base={"/o/" + encodeURIComponent(org) + "/spaces"} native={native} />}
+          {org && <Library key={org} org={org} base={"/o/" + encodeURIComponent(org) + "/spaces"} native={native} />}
         </div>
       </div>
     </>
   );
 }
 
-function Library({ base, native }: { base: string; native: boolean }) {
+function Library({ org, base, native }: { org: string; base: string; native: boolean }) {
   const { data, status, refresh } = useData<SpaceHome>((signal) => api("GET", base, undefined, { signal }));
-  const [space, open] = useState("");
+  const route = useSpaceRoute(native);
+  const [localSpace, setSpace] = useState("");
+  const space = native ? localSpace : route.space;
+  const open = (id: string, item = "") => {
+    if (native) { setSpace(id); selectItem(item); }
+    else route.go(org, id, item);
+  };
   const [name, rename] = useState("");
   const [all, setAll] = useState(false);
   const [code, setCode] = useState("");
@@ -225,7 +258,7 @@ function Library({ base, native }: { base: string; native: boolean }) {
   if (space)
     return (
       <Room
-        initial={initial}
+        initial={native ? initial : route.item}
         key={space}
         base={base + "/" + space}
         native={native}
@@ -282,8 +315,7 @@ function Library({ base, native }: { base: string; native: boolean }) {
           className="team-row"
           key={hit.item.id}
           onClick={() => {
-            selectItem(hit.item.id);
-            open(hit.space);
+            open(hit.space, hit.item.id);
           }}
         >
           <small>{hit.name}</small>
@@ -385,10 +417,38 @@ function Room({
   back: () => void;
   native: boolean;
 }) {
-  const { data: s, status, refresh } = useData<SpaceData>((signal) => api("GET", base, undefined, { signal }));
-  const [entry, open] = useState(initial);
+  type Page = SpaceData & { itemCursor: string; more: boolean; unchanged: boolean };
+  const cached = useRef<Page | undefined>(undefined);
+  const { data: s, status, refresh } = useData<SpaceData>(async signal => {
+    const prev = cached.current;
+    const read = (query: string) => api<Page>("GET", base + "?page=1&" + query, undefined, {signal});
+    try {
+      let page = await read(prev ? "since=" + encodeURIComponent(prev.itemCursor) : "");
+      if (page.unchanged && prev && prev.itemCursor === page.itemCursor) page.items = prev.items;
+      // Never combine pages from different permission or content revisions.
+      for (let retries = 0; page.more;) {
+        const next = await read("start=" + page.items.length);
+        if (next.itemCursor !== page.itemCursor) {
+          if (++retries > 2) throw new Error(t("空间内容已更新，请刷新重试"));
+          page = await read("");
+        } else {
+          page.items.push(...next.items);
+          page.more = next.more;
+        }
+      }
+      if (!signal.aborted) cached.current = page;
+      return page;
+    } catch (e) {
+      if (!signal.aborted) cached.current = undefined;
+      throw e;
+    }
+  });
+  const route = useSpaceRoute(native);
+  const [localEntry, open] = useState(initial);
+  const entry = native ? localEntry : route.item;
   const [folder, chooseFolder] = useState("");
-  const [tab, setTab] = useState("items");
+  const [localTab, setTab] = useState("items");
+  const tab = native ? localTab : ["members","inbox","trash"].includes(route.tab) ? route.tab : "items";
   const [kind, setKind] = useState("");
   const [query, setQuery] = useState("");
   const [found, setFound] = useState<Item[]>();
@@ -429,6 +489,7 @@ function Room({
     setQuery("");
   };
   const go = (id: string) => {
+    route.go(route.org, route.space, id);
     open(id);
     setTab("items");
   };
@@ -448,6 +509,8 @@ function Room({
         .filter(Boolean),
     ),
   ].sort();
+  const [shown, showMore] = useState(50);
+  useEffect(() => showMore(50), [tab, kind, folder, found]);
   const list = (s?.items ?? []).filter((i) =>
     tab === "trash"
       ? !!i.deleted
@@ -507,6 +570,7 @@ function Room({
                   key={id}
                   aria-pressed={tab === id}
                   onClick={() => {
+                    route.go(route.org, route.space, "", id);
                     setTab(id);
                     setQuery("");
                     setFound(undefined);
@@ -608,7 +672,7 @@ function Room({
                     {t("这里暂无内容")}
                   </div>
                 )}
-                {list.map((i) => {
+                {list.slice(0, shown).map((i) => {
                   const Icon = icons[i.kind];
                   return (
                     <button
@@ -637,6 +701,7 @@ function Room({
                     </button>
                   );
                 })}
+                {shown < list.length && <button className="btn ghost" onClick={() => showMore(n => n + 50)}>{t("更多")} · {shown} / {list.length}</button>}
               </>
             )}
             {creating && editor && (
@@ -872,7 +937,7 @@ function NewItem({
   const [file, select] = useState<File>();
   const { run, busy, failure } = useAction();
   return (
-    <Modal title={t("新建内容")} onClose={close}>
+    <Modal protect title={t("新建内容")} onClose={close}>
       <div className="team-card">
         {!meeting && (
           <div className="team-tabs">
@@ -1207,6 +1272,7 @@ function Detail({
             <button
               className="btn"
               onClick={() => {
+                if (edit.text !== item.text && !window.confirm(t("放弃未保存的修改？"))) return;
                 setEdit(undefined);
                 compare(undefined);
                 refresh();

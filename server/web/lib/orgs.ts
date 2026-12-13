@@ -1,5 +1,5 @@
 // 组织：我的组织和邀请（/api/orgs），组织管理（/api/o/<组织ID>/…，由服务端检查权限）
-import { api, type ConfigState } from "./api";
+import { api, auth, type ConfigState } from "./api";
 import type {
   AuditEntry, OrgGroup, OrgInfo, OrgInvite, OrgInviteLink, OrgMember, OrgPolicies, OrgRole, OrgSummary, PendingInvite, UsageReport,
 } from "../../src/org/model";
@@ -12,7 +12,15 @@ const o = (id: string, path = "") => `/o/${encodeURIComponent(id)}${path}`;
 
 export const Orgs = {
   mine: (signal?: AbortSignal) => api<MyOrgs>("GET", "/orgs", undefined, { signal }),
-  create: (name: string) => api<{ org: OrgSummary }>("POST", "/orgs", { name }),
+  create: async (name: string) => {
+    const key = "org.create:" + auth.userId;
+    const pending = sessionStorage.getItem(key);
+    const requestId = pending?.slice(36) === name ? pending.slice(0,36) : crypto.randomUUID();
+    sessionStorage.setItem(key, requestId + name);
+    const result = await api<{org: OrgSummary}>("POST", "/orgs", {name, requestId});
+    sessionStorage.removeItem(key);
+    return result;
+  },
   accept: (orgId: string, inviteId: string) => api<{ org: OrgSummary }>("POST", "/orgs/accept", { orgId, inviteId }),
   decline: (orgId: string, inviteId: string) => api("POST", "/orgs/decline", { orgId, inviteId }),
   linkInfo: (code: string, signal?: AbortSignal) => api<{ orgId: string; orgName: string; role: OrgRole; member: boolean }>("GET", `/orgs/link?code=${encodeURIComponent(code)}`, undefined, { signal }),

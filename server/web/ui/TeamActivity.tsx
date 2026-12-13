@@ -1,3 +1,4 @@
+import { formatNumber } from "../../src/tables/engine";
 import { TeamAssistant } from "./TeamAssistant";
 import { useState, useEffect } from "react";
 import { History, X } from "lucide-react";
@@ -37,7 +38,7 @@ export function TeamActivity(props: Props) {
         {!props.row && t("协作记录")}
       </button>
       {open && (
-        <Modal title={props.row ? t("行记录") : t("协作记录")} onClose={() => set(false)}>
+        <Modal protect title={props.row ? t("行记录") : t("协作记录")} onClose={() => set(false)}>
           <Timeline {...props} close={() => set(false)} />
         </Modal>
       )}
@@ -154,13 +155,16 @@ function Timeline({ s, item, base, row, fields, close }: Props & { close: () => 
       });
     });
   const body = (e: Activity) => {
+    const field = fields?.find(f => f.id === e.field);
+    const display = (v: string) => !v ? "—" : field?.type === "number" && Number.isFinite(Number(v))
+      ? formatNumber(Number(v), field.format) : v;
     if (["cell", "rename"].includes(e.action))
       return JSON.parse(e.body)
-        .map((v: string) => v || "—")
+        .map(display)
         .join(" → ");
     if (["acceptCell", "rejectCell", "propose"].includes(e.action)) {
       const [author, value, reason] = JSON.parse(e.body);
-      return [who(author), value, reason].filter(Boolean).join(" · ");
+      return [who(author), display(value), reason].filter(Boolean).join(" · ");
     }
     if (e.action === "handover") {
       const [from, to, n] = JSON.parse(e.body);
@@ -179,7 +183,7 @@ function Timeline({ s, item, base, row, fields, close }: Props & { close: () => 
   ));
   return (
     <section className="team-card team-log">
-      <button className="btn ghost log-close" aria-label={t("关闭")} onClick={close}>
+      <button className="btn ghost log-close" aria-label={t("关闭")} onClick={() => { if (!text || window.confirm(t("放弃未保存的修改？"))) close(); }}>
         <X size={17} />
       </button>
       <strong>

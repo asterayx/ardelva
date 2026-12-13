@@ -56,7 +56,7 @@ export function TeamBatch(props: Props) {
     }
   };
   return (
-    <Modal title={t("批量粘贴")} onClose={props.close}>
+    <Modal protect title={t("批量粘贴")} onClose={props.close}>
       <div className="team-card">
         <small>
           {t("粘贴制表符分隔的数据。按可编辑列依次填写，跳过公式和关联列。新增最多 500 行，覆盖最多 100 格。")}

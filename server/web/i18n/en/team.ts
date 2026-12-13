@@ -1,4 +1,11 @@
 export const team: Record<string, string> = {
+  "团队": "Team",
+  "空间内容已更新，请刷新重试": "The space has changed. Refresh and try again.",
+  "修改单元格": "Edit cell",
+  "批量修改": "Bulk edit",
+  "访问权限": "Access",
+  "列设置": "Column settings",
+  "新增字段": "Add field",
   "表格工具": "Table tools",
   "更改地址会清除旧密钥。如需继续使用，请重新填写。": "Changing the address removes the old key. Re-enter it to keep using it.",
   "从服务器获取模型列表": "Fetch model list from server",

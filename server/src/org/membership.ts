@@ -101,6 +101,10 @@ export class Membership {
         return directory;
       }
     } catch (e) {
+      if (e instanceof InternalError && e.status === 409) {
+        this.checkedAt = 0;
+        throw e;
+      }
       console.error("refresh orgs", e);
       this.checkedAt = 0;
       throw new InternalError("无法确认组织配置，请稍后重试", 503);

@@ -36,6 +36,15 @@ function calc(src: string, values: Record<string, Val> = {}, cols: Column[] = []
   return evaluate(node, { get: (id) => values[id] ?? null, lookup: () => [], today: "2026-12-09", now: "2026-12-09 10:30" });
 }
 
+test("公式文本上限适用于计算中间值和最终值", () => {
+  const full = "好".repeat(16384);
+  assert.equal(calc('CONCAT({a}, "")', { a: full }), full);
+  for (const expr of ['{a} & "x"', 'CONCAT({a},"x")', 'SUBSTITUTE({a},"好","多字")', 'JOIN({a},"xy")']) {
+    const a = expr.startsWith("JOIN") ? Array(5000).fill("xx") : full;
+    assert.deepEqual(calc(expr, { a }), {err:"#VALUE!"});
+  }
+});
+
 test("公式：运算、函数、文字、比较", () => {
   assert.equal(calc("{单价}*{数量}", { 单价: 12.5, 数量: 4 }), 50);
   assert.equal(calc("{a} & \"-\" & {b}", { a: "x", b: 3 }), "x-3");

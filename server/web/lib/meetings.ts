@@ -5,7 +5,7 @@
 // 已登录网页把未上传的段存入 IndexedDB，重登同一账号后恢复（关掉页面前会提醒）。
 import { create } from "zustand";
 import { recordings, type RecordingKey, type Segment } from "./recordingStore";
-import { api, auth, APIError, ndjson, upload, type StreamHandlers } from "./api";
+import { api, auth, onSessionEnd, APIError, ndjson, upload, type StreamHandlers } from "./api";
 import { PcmCapture, pcmWav } from "./speechstream";
 import { encodeOggOpus } from "./oggopus";
 import { LiveCaptions } from "./meetingCaptions";
@@ -184,6 +184,19 @@ let ctx: AudioContext | null = null;
 let captions: LiveCaptions | null = null;
 const queue: Pending[] = [];
 let pumping = false;
+let ending = false;
+// Flush PCM synchronously under the original account, then await IndexedDB, never the network.
+onSessionEnd(async () => {
+  ending = true;
+  window.clearTimeout(retryTimer);
+  await useRecorder.getState().stop();
+  const pending = await Promise.allSettled(queue.map(p => p.ready));
+  if (pending.some(p => p.status === "rejected" || p.value)) {
+    window.alert(t("录音未能全部保存，请检查浏览器存储空间。"));
+  }
+  window.removeEventListener("beforeunload", warnUnload);
+});
+
 
 export const useRecorder = create<RecorderState>((set, get) => ({
   meetingId: null,
@@ -198,7 +211,7 @@ export const useRecorder = create<RecorderState>((set, get) => ({
   caption: "",
 
   start: async (m, withSystem, opts) => {
-    if (get().meetingId || starting) return;
+    if (ending || get().meetingId || starting) return;
     starting = true;
     try {
       await startRecording(m, withSystem, opts?.captions ?? false);
@@ -254,6 +267,10 @@ async function startRecording(m: Meeting, withSystem: boolean, showCaptions: boo
       sys = null;
       warning = t("共享里没有声音，这次只录麦克风：要录会议声音，请选择会议所在的标签页，并打开「同时分享标签页音频」。Mac 上的 Chrome 只能分享标签页的声音；用桌面版飞书、腾讯会议、Zoom 开会时请用 Mac 录音助手");
     }
+  }
+  if (ending) {
+    for (const track of [...mic.getTracks(), ...(sys?.getTracks() ?? [])]) track.stop();
+    return;
   }
   const session = crypto.randomUUID();
   const sessionStart = Date.now();
@@ -350,6 +367,7 @@ async function deliver(p: Pending) {
   const send = async () => {
     const segment = memory ?? await recordings.read(p.key);
     if (!segment) return; // 另一个标签页已完成
+    if (ending) throw new APIError("Account changed", 401);
     if (owner && (auth.changed() || owner !== auth.userId)) throw new APIError("Account changed", 401);
     const { meetingId, at, duration, blob } = segment;
     try {
@@ -370,11 +388,11 @@ async function deliver(p: Pending) {
 
 let retryTimer: number | undefined;
 async function pump() {
-  if (pumping) return;
+  if (ending || pumping) return;
   window.clearTimeout(retryTimer);
   pumping = true;
   try {
-    while (queue.length) {
+    while (queue.length && !ending) {
       const p = queue[0];
       try {
         const failure = await deliver(p);
@@ -383,6 +401,12 @@ async function pump() {
           ...(queue.length ? {} : { storageWarning: false }) });
       } catch (e) {
         if (e instanceof APIError && e.status === 401) return;
+        if (e instanceof APIError && e.status === 403 && !(await p.ready)) {
+          // Retain in IndexedDB for this owner, without blocking other meetings.
+          queue.shift();
+          useRecorder.setState({ queued: queue.length, uploadError: t("录音已保存在本机，恢复权限后请重新登录补传。") });
+          continue;
+        }
         useRecorder.setState({ uploadError: navigator.onLine ? t("上传失败，正在重试") : t("网络断了，恢复后自动补传") });
         retryTimer = window.setTimeout(() => void pump(), Math.min(30_000, 2000 * 2 ** Math.min(++p.tries, 4)));
         return;

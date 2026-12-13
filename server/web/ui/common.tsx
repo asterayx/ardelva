@@ -58,13 +58,17 @@ export function useFocusTrap(ref: { current: HTMLElement | null }) {
   }, [ref]);
 }
 
-export function Modal({ title, children, onClose, actions }: { title: string; children: ReactNode; onClose: () => void; actions?: ReactNode }) {
-  useEscape(onClose);
+export function Modal({ title, children, onClose, actions, protect = false }: { protect?: boolean; title: string; children: ReactNode; onClose: () => void; actions?: ReactNode }) {
+  const dirty = useRef(false);
+  const dismiss = () => {
+    if (!protect || !dirty.current || window.confirm(t("放弃未保存的修改？"))) onClose();
+  };
+  useEscape(dismiss);
   const box = useRef<HTMLDivElement>(null);
   useFocusTrap(box);
   return createPortal(
-    <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && onClose()}>
-      <div className="modal" role="dialog" aria-modal="true" aria-label={title} ref={box} tabIndex={-1}>
+    <div className="modal-scrim" onMouseDown={(e) => e.target === e.currentTarget && dismiss()}>
+      <div className="modal" onInputCapture={() => { dirty.current = true; }} role="dialog" aria-modal="true" aria-label={title} ref={box} tabIndex={-1}>
         <h3>{title}</h3>
         {children}
         {actions && <div className="modal-actions">{actions}</div>}
