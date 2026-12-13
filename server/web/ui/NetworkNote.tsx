@@ -1,3 +1,5 @@
+import { writingSettings } from "../../src/notes/writing";
+import { WritingAssistant } from "./WritingAssistant";
 import { NotePage, NoteControls, SaveBadge, useNoteLayout } from "./notes/NotePage";
 import { Markdown, MarkdownHost } from "../markdown/Markdown";
 import { ChartBlock } from "./Chart";
@@ -121,6 +123,8 @@ export function NetworkNote({
     from: number;
     to: number;
   }>();
+  const [ordinary,setOrdinary]=useState(false);
+  const writing=standalone&&editing&&!restoring&&!item.title.startsWith("模板/")?writingSettings(item.text):undefined;
   const files = useRef<HTMLInputElement>(null);
   const images = useRef(new Map<string, Promise<string | null>>());
   const mounted = useRef(true);
@@ -240,6 +244,7 @@ export function NetworkNote({
     const view = editor.current?.view;
     if (!view) return;
     const { from, to } = view.state.selection.main;
+    if(question||from!==to)setOrdinary(true);
     ask({
       question,
       from,
@@ -406,6 +411,7 @@ export function NetworkNote({
         onOutline={(items, active) => structure({ items, active })}
         handle={(h) => {
           editor.current = h;
+          if(writing?.open&&h.view)openAI();
           if (initial !== undefined && editing)
             queueMicrotask(() => {
               if (h.view?.dom.isConnected) h.replaceAll(initial, 0);
@@ -482,7 +488,16 @@ export function NetworkNote({
       }
       agent={
         assistant && (
-          <AgentFrame
+          writing&&!ordinary ? <WritingAssistant key={item.id} path={item.title} settings={writing}
+            close={()=>ask(undefined)} standard={()=>setOrdinary(true)}
+            team={{base,id:item.id,path:base+"/synthesize/"+item.id,rev:item.rev,canCreate:!!upload}}
+            current={()=>editor.current?.view?.state.doc.toString()}
+            apply={async(before,after)=>{
+              const handle=editor.current;
+              if(!handle?.view||barrier.current||handle.view.state.doc.toString()!==before)throw Error("文档已更新，请重新打开助理");
+              handle.view.dispatch({changes:{from:before.trimEnd().length,to:before.length,insert:after.slice(before.trimEnd().length)},userEvent:"input"});
+              if(!await handle.saveNow())throw Error("已插入编辑器，请检查保存状态");
+            }}/> : <AgentFrame
             title={
               <span className="agent-title">
                 <span>{t("AI 助理")}</span>

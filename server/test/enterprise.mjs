@@ -144,6 +144,17 @@ try{
   await post("staff",assist,{mode:"document",rev:1,question:"越界"},409);
   const longNote=await post(owner,root+"/"+common.id+"/create",{kind:"note",title:"测试长文",text:"第一版"});
   const target=root+"/"+common.id+"/synthesize/"+longNote.id;
+  const writing={mode:"writing",rev:1,prompt:"核对文章草稿",attachments:[]};
+  assert.equal((await post(owner,target,writing)).answer,"基于授权资料");
+  assert.equal(lastPrompt,writing.prompt);
+  await post(owner,target,{...writing,rev:2},409);
+  await post(owner,target,{...writing,attachments:[{fileKey:"u/other/private",kind:"image"}]},400);
+  const privateDoc=await post(owner,p+"/create",{kind:"note",title:"受限原文"});
+  await post(owner,p+"/documentAccess/"+privateDoc.id,{inherit:false,version:0,rules:[]});
+  const copy={kind:"note",title:"英文副本",writingSource:privateDoc.id,writingRev:1};
+  const sibling=await post(owner,p+"/create",copy);
+  assert.equal((await get(owner,p+"/documentAccess/"+sibling.id)).inherit,false);
+  await post(owner,p+"/create",{...copy,title:"副本2",writingRev:2},409);
   const request={mode:"document",rev:1,question:"校验码？",draft:"甲".repeat(32000)+"TAIL-663"};
   await post(owner,target,request);
   assert.match(lastPrompt,/TAIL-663/);

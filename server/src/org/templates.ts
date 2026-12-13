@@ -1,3 +1,4 @@
+import { writingTemplates } from "../notes/writing";
 // Templates are ordinary, editable Markdown documents in the all-hands space.
 // Only add a new default once. A rename, edit or deletion is a user choice.
 export const organizationTemplates = [
@@ -13,4 +14,4 @@ export const organizationTemplates = [
 ].map(([name, body]) => ({
   title: "模板/" + name,
   text: "---\ntype: " + name + "\n---\n\n# {{title}}\n\n{{date}}\n\n" + body + "\n",
-}));
+})).concat(writingTemplates("zh").map(({name,content})=>({title:"模板/"+name,text:content})));

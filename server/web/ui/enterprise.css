@@ -104,3 +104,4 @@
 .room-tree>.team-line :is(input,select){min-width:0;max-width:100%}
 .room-tree .tree-row small{margin-right:6px}
 @media(max-width:600px){.room-tree .tree-row small{display:none}.room-tree>.team-line input{flex-basis:100%}}
+.ent-stream {max-height:48dvh;overflow:auto;white-space:pre-wrap;line-height:1.75;overflow-anchor:none;scrollbar-width:thin}

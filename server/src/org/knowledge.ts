@@ -70,6 +70,24 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
   const methods=["全文"];
   const semantic=new Map<string,number>();
   const key=(d:{id:string;part:number})=>d.id+":"+d.part;
+  // candidates() returns *every* eligible indexed passage when there are
+  // fewer than 24. Up to 16, the shortlist cannot change by scoring alone.
+  // Rank these in parallel, key by passage (not by eventual sort position),
+  // and fall back to the normal shortlist if concurrent indexing added hits.
+  async function scorePassages(batch: Passage[]) {
+    const client=new RerankClient(rerank!,await read("service."+rerank!.id));
+    valid(batch);
+    const scores=await client.rerank(question,batch.map(d=>d.title+"\\n"+d.text),batch.length);
+    const byPassage=new Map<string,number>();
+    for(const {index,score} of scores) {
+      if(!batch[index]||!Number.isFinite(score))throw Error("重排结果无效");
+      byPassage.set(key(batch[index]),score);
+    }
+    if(byPassage.size!==batch.length)throw Error("重排结果不完整");
+    return byPassage;
+  }
+  const early=rerank && embed && docs.length>1 && docs.length<=16
+    ? scorePassages([...docs]).catch(()=>null) : undefined;
   let partial=false;
   if(embed && docs.length) {
     try {
@@ -120,12 +138,12 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
   let best=docs.map((d,i)=>({d,score:scores[i]})).sort((a,b)=>b.score-a.score).slice(0,16);
   if(rerank && best.length>1) {
     try{
-      const client=new RerankClient(rerank,await read("service."+rerank.id));
+      let ranks=await early;
       valid(docs);
-      const result=await client.rerank(question,best.map(({d})=>d.title+"\n"+d.text),best.length);
-      const order=[...new Set(result.map(x=>x.index))];
-      if(order.length!==best.length||order.some(i=>!best[i])) throw Error("重排结果不完整");
-      best=order.map(i=>best[i]);
+      if(ranks===null)throw Error("重排服务不可用");
+      if(!ranks || best.some(({d})=>!ranks?.has(key(d))))ranks=await scorePassages(best.map(x=>x.d));
+      const relevance=ranks;
+      best.sort((a,b)=>relevance.get(key(b.d))!-relevance.get(key(a.d))!);
       methods.push("重排");
     }catch{valid(docs);partial=true;methods.push("重排不可用")}
   }
@@ -163,4 +181,13 @@ export function verbatimIdentifier(question:string, source:string, answer:string
 export function recallsConversation(text:string):boolean {
   if(/文档|知识库|合同|文件|资料|document|source|contract|knowledge base/i.test(text))return false;
   return /(?:第[一二三四五六七八九十\d]+轮|上[一几]?轮|刚才|之前|此前|本次对话|这次对话|开头|最初).{0,30}(?:我(?:说|提|问|起|给|设|定)|别名|口令|暗号|代号|问题|原话)|(?:复述|重复|回忆).{0,18}(?:我说|我问|我提|上次的对话)|(?:what did I (?:say|ask|call|name)|(?:alias|nickname|code word).{0,36}(?:earlier|first turn|previous turn))/i.test(text);
+}
+
+// Use a lower automatic reasoning budget only for short fact lookups.
+// Explicit model settings are still authoritative in resolveEffort().
+export function knowledgeEffort(text:string) {
+  if(text.length>160 || /分析|对比|推导|评估|解释|为什么|复杂|逐步|仔细|详细|深[入度]|方案|撰写|总结|推理|比较|证明|步骤|analy[sz]|compare|explain|why|step.by.step|in detail|reasoning/i.test(text))
+    return "medium";
+  return /列出|单号|余额|编号|多少|几[个天晚次]|哪[一几天]|日期|谁|何时|原文|复述|what (?:is|was)|how (?:much|many)|when|who|list the/i.test(text)
+    ? "low" : "medium";
 }

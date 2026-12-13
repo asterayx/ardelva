@@ -4,10 +4,10 @@ import { KnowledgeShortcuts } from "./notes/KnowledgeShortcuts";
 import { useLibraryFolder, type LibraryTab } from "../lib/libraryNavigation";
 import { t } from "../lib/i18n";
 import {readFolder,type Page} from "../lib/networkFolder";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { LockKeyhole, BookOpen, ChevronDown, ArrowUpRight,Cloud,HardDrive,Hash,Building2,Users, ChevronRight, FileText, Folder, FolderOpen, Paperclip, Table2 } from "lucide-react";
 import { Link, useLocation, useSearch } from "wouter";
-import { api, API } from "../lib/api";
+import { api, API, ndjson } from "../lib/api";
 import { Orgs, type OrgInfo } from "../lib/orgs";
 import { Modal, errorText } from "./common";
 import { directoryOrder, type Item, type Space, type SpaceHome } from "../../src/org/spaceTypes";
@@ -293,6 +293,14 @@ export function KnowledgeAsk({base,room,rooms,open}:{base:string;room:Space;room
   const [scope,set]=useState("common"),[chosen,pick]=useState([room.id]),[question,edit]=useState("");
   const [result,show]=useState<Answer>(),[status,say]=useState(""),[busy,wait]=useState(false);
   const [publishing,share]=useState(false);
+  const [partial,preview]=useState("");
+  const active=useRef<AbortController|null>(null);
+  const live=useRef<HTMLDivElement>(null), follow=useRef(true);
+  useEffect(()=>()=>{active.current?.abort();active.current=null;},[]);
+  useEffect(()=>{
+    const el=live.current;
+    if(el&&follow.current)el.scrollTop=el.scrollHeight;
+  },[partial]);
   const available = rooms.filter(s => !s.archived);
   const selected = available.filter(s => chosen.includes(s.id)).map(s => s.id);
   const canSend = !busy && !!question.trim() && (scope !== "custom" || !!selected.length);
@@ -303,20 +311,38 @@ export function KnowledgeAsk({base,room,rooms,open}:{base:string;room:Space;room
     say("");
   }
   async function send() {
-    if (!canSend) return;
+    if (!canSend||active.current) return;
+    const job=active.current=new AbortController();
+    follow.current=true;
+    let draft="", frame=0, meta:Omit<Answer,"answer">|undefined;
     wait(true);
     show(undefined);
     say("");
     try {
-      const response=await post<Answer>(base+"/"+room.id+"/knowledge/"+room.id, {
+      const answer=await ndjson(base+"/"+room.id+"/knowledge/"+room.id, {
         text: question.trim(), scope, rooms: scope === "custom" ? selected : [], previous:turns.at(-1)?.previous,
+      },{
+        signal:job.signal,
+        onMeta:data=>{meta=data as Omit<Answer,"answer">;},
+        onDelta:delta=>{
+          if(job.signal.aborted)return;
+          draft+=delta;
+          if(!frame)frame=requestAnimationFrame(()=>{frame=0;if(!job.signal.aborted)preview(draft);});
+        },
       });
+      job.signal.throwIfAborted();
+      if(!meta||!Array.isArray(meta.sources)||!Array.isArray(meta.methods)||!answer.trim())
+        throw Error(t("和服务器的连接中断了"));
+      const response={...meta,answer};
       show(response);
       if(!response.previous)say(t("本轮已结束，下一条问题将开启新对话"));
       remember([...turns,{question:question.trim(),answer:response.answer,previous:response.previous}].slice(-12));
       edit("");
-    } catch (e) { say(errorText(e)); }
-    finally { wait(false); }
+    } catch (e) { if(!job.signal.aborted)say(errorText(e)); }
+    finally {
+      cancelAnimationFrame(frame);
+      if(active.current===job){active.current=null;preview("");wait(false);}
+    }
   }
   async function publish(answer: Answer) {
     wait(true);
@@ -368,11 +394,14 @@ export function KnowledgeAsk({base,room,rooms,open}:{base:string;room:Space;room
           <small className="ent-private" title={t("仅自己可见")}>
             <LockKeyhole size={13}/><span>{t("仅自己可见")}</span>
           </small>
-          <ComposerSend onSend={send} disabled={!canSend}/>
+          {busy&&!publishing?<button className="btn sm" onClick={()=>active.current?.abort()}>{t("停止")}</button>
+            :<ComposerSend onSend={send} disabled={!canSend}/>}
         </div>
       </div>
     </div>
-    {busy && !publishing && <p role="status" className="hint">{t("查找资料中…")}</p>}
+    {partial&&<div className="ent-answer ent-stream" ref={live} aria-busy="true" tabIndex={0}
+      onScroll={({currentTarget:el})=>{follow.current=el.scrollHeight-el.clientHeight-el.scrollTop<32;}}>{partial}</div>}
+    {busy && !publishing && !partial && <p role="status" className="hint">{t("查找资料中…")}</p>}
     {status && <p role="alert">{status}</p>}
     {result && <div className="ent-answer">
       <MarkdownHost.Provider value={{

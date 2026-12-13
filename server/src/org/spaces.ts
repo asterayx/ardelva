@@ -626,6 +626,19 @@ export class Spaces {
       const title = short(b.title, 240),
         key = uploaded?.id ?? crypto.randomUUID();
       this.checkName(title,kind,space);
+      // A translation or figure must not silently widen the source audience.
+      // File uploads re-enter this check after object storage I/O.
+      let originalAccess;
+      if(b.writingSource!==undefined){
+        const origin=short(b.writingSource);
+        const from=db.exec<{rev:number;title:string}>(
+          "SELECT rev,title FROM space_items WHERE space=? AND id=? AND deleted=0 AND kind='note'",space,origin
+        ).toArray()[0];
+        check(from && from.rev===b.writingRev && (kind==="note"||kind==="file"),"源文档已变更",409);
+        check(from.title.slice(0,from.title.lastIndexOf("/")+1)===title.slice(0,title.lastIndexOf("/")+1));
+        originalAccess=policy(db,origin);
+        check(originalAccess.inherit||s.owner===actor||manager||grant(db,origin,actor)>=2);
+      }
       const text = splitDocument(content(b.text ?? "")).content;
       if (kind === "table") new SpaceTables(db, key, actor, admin).create(b.fields);
       if (kind === "file") {
@@ -650,6 +663,7 @@ export class Spaces {
         JSON.stringify(extra),
       );
       db.exec("INSERT INTO space_versions VALUES (?,1,?,?,?)", key, text, actor, now);
+      if(originalAccess?.version)setAccess(db,key,{...originalAccess,version:0});
       if (kind === "table") new TeamEngine(db, key, actor, true).validate();
       this.audit(actor, "space.create." + kind, key);
       return { id: key };
@@ -731,6 +745,11 @@ export class Spaces {
     }
     if (op === "evidence") {
       check(internalAI && (item.kind !== "memory" || item.approved));
+      if(b.mode==="writing"){
+        check(editor && formatOf(item.kind)==="markdown","需要文档编辑权限",403);
+        check(b.rev===item.rev,"文档已更新，请刷新",409);
+        return {mode:"writing",rev:item.rev};
+      }
       if(b.mode==="document"){
         check(formatOf(item.kind)==="markdown" && b.rev===item.rev,"文档已更新，请刷新",409);
         check(b.draft===undefined || editor);

@@ -1,3 +1,4 @@
+import { writingTemplates } from "./writing";
 // 模板和日记：模板是普通笔记（默认放在「模板/」），新建笔记或插入时替换里面的变量。
 // 网页和服务器共用，iOS 的 NoteTemplates.swift 按同样的规则实现，用例见 test/fixtures/note-template.json。
 //
@@ -489,6 +490,7 @@ view: cards
 \`\`\`
 `,
   },
+  ...writingTemplates("zh"),
 ];
 
 /// 英文账号的默认模板（和中文的一一对应；属性名、类型名、小节标题用英文，读的时候两种语言都认）
@@ -771,6 +773,7 @@ view: cards
 \`\`\`
 `,
   },
+  ...writingTemplates("en"),
 ];
 
 /// 某种语言的默认模板

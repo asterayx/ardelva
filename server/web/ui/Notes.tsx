@@ -1,3 +1,5 @@
+import { writingSettings } from "../../src/notes/writing";
+import { WritingAssistant } from "./WritingAssistant";
 import {LibraryMatches} from "./notes/LibrarySearch";
 import {NotePage,NoteControls,SaveBadge,useNoteLayout} from "./notes/NotePage";
 import { ShareDialog } from "./LinkSharing";
@@ -137,6 +139,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
 
   useEffect(() => { if (id) touchRecent(id); }, [id]);
   // 右侧的助理侧栏（记住开关）；选中的文字跟着编辑器的选区走
+  const [writer,setWriter]=useState<{id:string;settings:NonNullable<ReturnType<typeof writingSettings>>}>();
   const [agentOpen, setAgentOpen] = useState(() => localStorage.getItem(AGENT_KEY) === "1");
   const pagesIdx = usePagesSync();
   const pageType = useMemo(() => {
@@ -150,6 +153,7 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   const [anchor, setAnchor] = useState<NoteAnchor | null>(null);
   const [ask, setAsk] = useState<{ seq: number; text?: string } | null>(null);
   const openAgent = (instruction?: string) => {
+    if (instruction || editor.current?.view?.state.selection.main.empty===false) setWriter(undefined);
     const v = editor.current?.view;
     if (v) {
       const a = captureAnchor(v); setAnchor(a); setSelection(a.text);
@@ -497,7 +501,14 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
   return (
     <>
       <NotePage active={!!note} outline={note?.kind==="md"&&showOutline} agent={note && canAgent && agentOpen && (
-          <AgentPanel subject={{ kind: note.kind === "file" ? "file" : "note", id: note.id, path: note.path, title: baseName(note.path) }} selection={note.kind === "md" ? selection : ""}
+          writer?.id===note.id ? <WritingAssistant key={note.id} path={note.path} settings={writer.settings}
+            close={toggleAgent} standard={()=>setWriter(undefined)} current={()=>editor.current?.view?.state.doc.toString()}
+            apply={async(before,after)=>{
+              const handle=editor.current;
+              if(!handle?.view || handle.view.state.doc.toString()!==before)throw Error("正文已经改变，未覆盖你的修改");
+              applyText(after,true,before);
+              if(!await handle.saveNow())throw Error("已插入编辑器，请检查保存状态");
+            }}/> : <AgentPanel subject={{ kind: note.kind === "file" ? "file" : "note", id: note.id, path: note.path, title: baseName(note.path) }} selection={note.kind === "md" ? selection : ""}
             onClose={toggleAgent} onInsert={note.kind === "md" ? (t) => applyText(t) : undefined} pageType={note.kind === "md" ? pageType : null} files={noteFiles}
             anchor={note.kind === "md" ? anchor : null} anchorLabel={anchor ? anchorLabel(anchor) : ""} onClearAnchor={() => setAnchor(null)}
             currentText={()=>editor.current?.view?.state.doc.toString()}
@@ -552,7 +563,14 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
                     onAI={(_view, instruction) => openAgent(instruction)}
                     jump={jump?.id === note.id ? jump : undefined}
                     onOutline={(items, active) => setOutline({ items, active })}
-                    onState={(s, msg) => setSaveState({ s, msg })} handle={(h) => { editor.current = h; }}>
+                    onState={(s, msg) => setSaveState({ s, msg })} handle={(h) => {
+                      editor.current = h;
+                      const settings=writingSettings(h.view?.state.doc.toString()??"");
+                      if(settings&&!inFolder(note.path,nset.templateFolder)){
+                        setWriter({id:note.id,settings});
+                        if(settings.open)setAgentOpen(true);
+                      }else setWriter(undefined);
+                    }}>
                   <div className="note-foot">
                     <ChildPages note={note} list={children} onOpen={(p) => { const n = notes.find((x) => x.id === p.id); if (n) open(n); }}
                       onNew={() => setNewPage({ name: "", dir: parentDir(note.path), parent: note })} />

@@ -8,7 +8,8 @@ export class Composition {
   private done=new Map<string,unknown>();
   private files=new WeakMap<File,Attachment>();
   private control=new AbortController();
-  constructor(private report:(text:string)=>void) {}
+  constructor(private report:(text:string)=>void, private team?:{path:string;rev:number},
+    private delta?:(text:string)=>void) {}
   cancel(){this.control.abort();}
   resume(){this.control=new AbortController();}
   private get signal(){return this.control.signal;}
@@ -30,13 +31,16 @@ export class Composition {
     }
   }
   private ask=async(prompt:string,image?:Attachment)=>{
-    const text=await ndjson("/ask",{prompt,attachments:image?[image]:[]},{signal:this.signal});
+    const payload={prompt,attachments:image?[image]:[]};
+    const text=this.team
+      ? (await api<{answer:string}>("POST",this.team.path,{...payload,rev:this.team.rev,mode:"writing"},{signal:this.signal})).answer
+      : await ndjson("/ask",payload,{signal:this.signal,onDelta:this.delta});
     if(!text.trim()) throw Error("模型没有返回正文");
     return text.trim();
   };
   async web(url:string):Promise<Bundle>{
     this.report("读取网页全文");
-    const page=await this.stage("url:"+url,()=>api<{content:string;source:string;title?:string}>("POST","/compose/web",{url},{signal:this.signal}),"网页提取");
+    const page=await this.stage("url:"+url,()=>api<{content:string;source:string;title?:string}>("POST",this.team?.path??"/compose/web",this.team?{mode:"writing",rev:this.team.rev,url}:{url},{signal:this.signal}),"网页提取");
     const parts=chunks(article(page.content));
     if (!parts.length) throw Error("没有读到正文");
     const translated:string[]=[];
@@ -110,20 +114,36 @@ export function cleanTitle(title:string) {
   return title.replace(/[\\/:*?"<>|#\[\]\x00-\x1f]/g," ").replace(/^\.+/,"").trim().slice(0,80);
 }
 
-export async function archive(bundle:Bundle,title:string,folder:string,step:(s:string)=>void) {
-  const saved=[];
-  for(const [i,f] of bundle.figures.entries()){
-    step("保存插图 "+(i+1)+" / "+bundle.figures.length);
-    await NotesAPI.upload(folder+"/figures/"+f.name,new Blob([f.body],{type:"image/svg+xml"}));
+// The primary document always goes through the open editor. Generated siblings
+// are placed next to it, with unique filenames and no overwrite permission.
+export async function saveEditions(bundle:Bundle,path:string,team?:{base:string;id:string;rev:number;canCreate:boolean},suffix=crypto.randomUUID().slice(0,8)) {
+  if(!bundle.figures.length && bundle.docs.length===1)return bundle.docs[0].body;
+  if(team&&!team.canCreate)throw Error("需要目录写入权限才能保存配图和单语文档");
+  const origin=team?{writingSource:team.id,writingRev:team.rev}:{};
+  const dir=path.slice(0,path.lastIndexOf("/")+1);
+  const title=cleanTitle(path.slice(dir.length).replace(/\.md$/i,""));
+  const prefix="fig-"+suffix+"-";
+  for(const f of bundle.figures){
+    const name=dir+prefix+f.name;
+    if(team) {
+      const raw=new TextEncoder().encode(f.body);
+      let data="";
+      for(const byte of raw)data+=String.fromCharCode(byte);
+      await api("POST",team.base+"/create",{...origin,kind:"file",title:name,text:"",bytes:btoa(data)});
+    } else await NotesAPI.upload(name,new Blob([f.body],{type:"image/svg+xml"}));
   }
-  for(const doc of bundle.docs){
-    step("保存并读回 · "+doc.name);
-    const path=folder+"/"+title+(bundle.docs.length>1?" · "+doc.name:"")+".md";
-    const result=await NotesAPI.save({path,content:doc.body,baseRev:0});
-    if(result.conflict) throw Error("存在同名文件，未覆盖");
-    const {content}=await NotesAPI.read(result.note.id);
-    if(content!==doc.body) throw Error("保存后正文不一致，请检查 "+path);
-    saved.push({name:doc.name,id:result.note.id});
+  const markdown=(body:string)=>body.replaceAll("](figures/","]("+prefix);
+  for(const doc of bundle.docs.slice(1)) {
+    const name=dir+title+" · "+doc.name+"-"+suffix;
+    const content=markdown(doc.body);
+    if(team) {
+      const r=await api<{id:string}>("POST",team.base+"/create",{...origin,kind:"note",title:name,text:content});
+      const read=await api<{text:string}>("GET",team.base+"/version/"+r.id+"/1");
+      if(read.text!==content)throw Error("保存后正文不一致，请检查 "+name);
+    } else {
+      const r=await NotesAPI.save({path:name+".md",content,baseRev:0});
+      if(r.conflict || (await NotesAPI.read(r.note.id)).content!==content)throw Error("请检查同名文件 "+name);
+    }
   }
-  return saved;
+  return markdown(bundle.docs[0].body);
 }

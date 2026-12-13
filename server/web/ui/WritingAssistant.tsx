@@ -1,0 +1,124 @@
+import { useEffect, useRef, useState } from "react";
+import { Sparkles, Square } from "lucide-react";
+import { writingSettings } from "../../src/notes/writing";
+import { splitFrontmatterBlock } from "../../src/notes/properties";
+import { Composition, saveEditions } from "../lib/composeRun";
+import type { Bundle, Turn } from "../lib/compose";
+import { AgentFrame } from "./AgentFrame";
+import "./writing.css";
+
+const modes = {
+  web: ["网页翻译","粘贴英文文章网址，逐段翻译并保留来源。","读取并翻译"],
+  images: ["图文对照","按文件名顺序识别截图。写入时在同目录创建两份单语文档和 SVG 插图。","识别并翻译"],
+  minutes: ["讨论纪要","与助理讨论后，整理决定、建议和待确认事项。","生成并复核纪要"],
+  long: ["分章长文","说明主题、读者和写作要求，助理会逐章撰写并检查字数。","开始写作"],
+};
+
+type Props = {
+  path:string;
+  settings:NonNullable<ReturnType<typeof writingSettings>>;
+  team?:{base:string;id:string;path:string;rev:number;canCreate:boolean};
+  current:()=>string|undefined;
+  apply:(before:string,after:string)=>Promise<void>;
+  close:()=>void;
+  standard?:()=>void;
+  native?:boolean;
+};
+
+export function WritingAssistant({path,settings,team,current,apply,close,standard,native}:Props){
+  const {mode}=settings;
+  const [name,hint,action]=modes[mode];
+  const [input,edit]=useState(settings.prompt), [files,choose]=useState<File[]>([]);
+  const [turns,remember]=useState<Turn[]>([]), [count,chapters]=useState(6), [min,words]=useState(300);
+  const [busy,wait]=useState(false),[progress,report]=useState(""),[error,fail]=useState("");
+  const [result,preview]=useState<Bundle>(),[saved,mark]=useState(false);
+  const [index,select]=useState(0),[partial,stream]=useState("");
+  const job=useRef<Composition|null>(null), snapshot=useRef(""), active=useRef(true);
+  useEffect(()=>{job.current?.cancel();job.current=null;},[team?.rev]);
+  const log=useRef<HTMLDivElement>(null);
+  useEffect(()=>{active.current=true;return ()=>{active.current=false;job.current?.cancel();};},[]);
+  useEffect(()=>{if(log.current)log.current.scrollTop=log.current.scrollHeight;},[turns,result]);
+  const leave=(fn:()=>void)=>{
+    if(!saved&&(busy||result||turns.length)&&!confirm("关闭后将丢弃未写入的内容，继续吗？"))return;
+    job.current?.cancel();fn();
+  };
+  async function run(chat=false){
+    if(busy)return;
+    wait(true);fail("");mark(false);preview(undefined);select(0);stream("");
+    const task=job.current??=new Composition(report,team,mode==="minutes"?(s)=>stream(p=>p+s):undefined);
+    task.resume();
+    try {
+      const doc=current();
+      if(doc===undefined)throw Error("请等待文档加载完成");
+      snapshot.current=doc;
+      const body=doc.slice(splitFrontmatterBlock(doc)?.end??0).trim();
+      const context=settings.scope==="document"&&body?"\n当前文档（仅供参考）\n"+body.slice(0,16000):"";
+      const q=input.trim()+(settings.format?"\n输出格式："+settings.format:"");
+      if(chat){
+        const answer=await task.chat(turns,q+context);
+        remember([...turns,{user:input.trim(),answer}]);edit("");
+      } else {
+        const bundle=mode==="web"?await task.web(input.trim()):mode==="images"?await task.pictures(files):
+          mode==="minutes"?await task.summarize(turns):await task.write(q+context,count,min);
+        preview(bundle);
+      }
+    } catch(e){fail((e as Error).name==="AbortError"?"已停止，可继续重试":(e as Error).message);}
+    finally{wait(false);report("");stream("");}
+  }
+  async function write(){
+    if(!result||busy)return;
+    wait(true);report("正在写入文档");fail("");
+    try{
+      const before=snapshot.current;
+      if(current()!==before)throw Error("文档已修改，请重新生成后再写入");
+      const text=await saveEditions(result,path,team);
+      if(!active.current||current()!==before)throw Error("文档已修改，未覆盖正文");
+      await apply(before,before.trimEnd()+"\n\n"+text+"\n");
+      mark(true);
+    }catch(e){fail((e as Error).message);}
+    finally{wait(false);report("");}
+  }
+  const disabled=busy||(mode==="images"?!files.length:mode==="minutes"?(!turns.length||!!input.trim()):!input.trim());
+  const panel=<div className="writing-assistant">
+    <div className="writing-log" ref={log}>
+      <p className="hint">{hint}</p>
+      {settings.skill&&<small>推荐技能 · {settings.skill}</small>}
+      {turns.map((t,i)=><div key={i}><strong>{t.user}</strong><p>{t.answer}</p></div>)}
+      {partial&&!progress.includes("核对")&&!progress.includes("梳理")&&<p>{partial}</p>}
+      {result&&<>
+        {result.docs.length>1&&<div className="writing-actions">{result.docs.map((d,i)=>
+          <button key={i} className="btn sm" aria-pressed={index===i} onClick={()=>select(i)}>{d.name}</button>)}</div>}
+        <p>{result.docs[index].body}</p>
+      </>}
+    </div>
+    <div className="composer-wrap">
+      {progress&&<p role="status">{progress}</p>}
+      {error&&<p role="alert">{error}</p>}
+      {saved&&<p role="status">已写入当前文档</p>}
+      {result&&!saved&&<button className="btn primary" disabled={busy} onClick={()=>void write()}>追加到当前文档</button>}
+      <div className="composer">
+        {mode==="images"?<input aria-label="文章截图" type="file" disabled={busy} multiple accept="image/*" onChange={e=>{
+          choose(Array.from(e.target.files??[]).sort((a,b)=>a.name.localeCompare(b.name,undefined,{numeric:true})));preview(undefined);
+        }}/>:<textarea rows={3} disabled={busy} aria-label={mode==="web"?"文章网址":"写作内容"} value={input}
+          placeholder={mode==="web"?"https://…":mode==="minutes"?"输入话题或补充意见…":"主题、读者、写作要求…"}
+          onChange={e=>edit(e.target.value)} onKeyDown={e=>{
+            if(e.key==="Enter"&&!e.shiftKey&&!e.nativeEvent.isComposing&&mode==="minutes"&&input.trim()){
+              e.preventDefault();void run(true);
+            }
+          }}/>}
+        {mode==="long"&&<div className="writing-actions">
+          <label>章节数 <input disabled={busy} type="number" min="2" max="24" value={count} onChange={e=>chapters(+e.target.value)}/></label>
+          <label>每节最少汉字 <input disabled={busy} type="number" min="50" max="3000" value={min} onChange={e=>words(+e.target.value)}/></label>
+        </div>}
+        <div className="writing-actions">
+          {busy?progress!=="正在写入文档"&&<button className="btn sm" onClick={()=>job.current?.cancel()}><Square size={14}/>停止</button>:<>
+            {mode==="minutes"&&<button className="btn sm primary" disabled={!input.trim()} onClick={()=>void run(true)}>发送</button>}
+            <button className="btn sm" disabled={disabled} onClick={()=>void run()}>{action}</button>
+          </>}
+        </div>
+      </div>
+      {standard&&<button className="btn sm ghost" onClick={()=>leave(standard)}>切换到文档问答</button>}
+    </div>
+  </div>;
+  return native?panel:<AgentFrame title={<span className="agent-title"><Sparkles size={16}/>助理 · {name}</span>} onClose={()=>leave(close)}>{panel}</AgentFrame>;
+}

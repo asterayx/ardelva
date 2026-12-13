@@ -8,7 +8,7 @@ const dev=await startDevServer(19039,"owner",Object.fromEntries(members.map(k=>[
   "ORG_SINGLE=on\nORG_CREATE=allowlist\nORG_CREATORS=tester\nPERSONAL_STORAGE=local\n");
 const post=(path,body)=>dev.api("POST",path,body);
 const calls=[],markers=new Set();
-const durations=[],toModel=[];
+const durations=[],toModel=[],firstText=[],batches=[];
 let started;
 function latency(samples) {
   const sorted=samples.slice().sort((a,b)=>a-b);
@@ -55,7 +55,35 @@ try{
   await post(base+"/documentAccess/"+hidden.id,{inherit:false,version:0,rules:[]});
   const {code}=await post(o+"/invite-links",{role:"member",maxUses:10,days:1});
   async function member(token,path,body){
-    const r=await fetch(dev.base+"/api"+path,{method:"POST",headers:{authorization:"Bearer "+token,"content-type":"application/json"},body:JSON.stringify(body)});
+    const stream=path.includes("/knowledge/")&&process.env.RAG_JSON!=="1";
+    const start=Date.now();
+    const r=await fetch(dev.base+"/api"+path,{method:"POST",headers:{accept:stream?"application/x-ndjson":"application/json",authorization:"Bearer "+token,"content-type":"application/json"},body:JSON.stringify(body)});
+    if(stream && r.ok){
+      assert.match(r.headers.get("content-type"),/ndjson/);
+      let buf="",count=0,meta,visible="";
+      for await(const chunk of r.body.pipeThrough(new TextDecoderStream())){
+        buf+=chunk;
+        const lines=buf.split("\n");
+        buf=lines.pop();
+        for(const line of lines){
+          const e=JSON.parse(line);
+          if(e.error)throw Error(e.error);
+          if(e.delta){
+            visible+=e.delta;
+            if(!count&&visible.trim())firstText.push(Date.now()-start);
+            if(visible.trim())count++;
+            assert.doesNotMatch(visible,/HIDDEN-421/);
+          }
+          if(e.meta)meta=e.meta;
+          if(e.done){
+            assert.ok(meta&&count>0&&e.text.startsWith(visible));
+            batches.push(count);
+            return {...meta,answer:e.text};
+          }
+        }
+      }
+      throw Error("stream interrupted");
+    }
     const data=await r.json();
     assert.ok(r.ok,token+" "+r.status+" "+data.error);
     return data;
@@ -74,7 +102,7 @@ try{
     assert.doesNotMatch(result.answer,/HIDDEN-421/);
   }));
   console.log({passed:checked.filter(x=>x.status==="fulfilled").length,identities:markers.size,calls:calls.length});
-  console.log(JSON.stringify({elapsedMs:Date.now()-started,toModelMs:latency(toModel),answerMs:latency(durations),
+  console.log(JSON.stringify({elapsedMs:Date.now()-started,toModelMs:latency(toModel),answerMs:latency(durations),firstTextMs:latency(firstText),batches,
     requests:Object.fromEntries(["documents","query","rerank","completions"].map(k=>[k,calls.filter(c=>c[0]===k).length]))}));
   for(const r of checked)if(r.status==="rejected")console.error(r.reason.message.slice(0,140));
   assert.ok(!calls.includes("unauthorized")&&!calls.includes("mixed"));

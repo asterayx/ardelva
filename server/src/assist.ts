@@ -78,6 +78,7 @@ export function splitForTranslation(text: string): string[] {
 }
 
 export type StreamEvent =
+  | { meta: unknown }
   | { delta: string }
   | { progress: [number, number] }
   | { done: true; text: string }

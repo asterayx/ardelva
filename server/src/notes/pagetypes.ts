@@ -100,7 +100,7 @@ export const BUILTIN_FOLDERS: Record<string, string> = { 会议: "会议", 人: 
 export const BUILTIN_FOLDERS_EN: Record<string, string> = { 会议: "Meetings", 人: "People", 组织: "Organizations", 项目: "Projects", 文档: "Docs", 博客: "Blog", 视图: "Views", 回顾: "Reviews" };
 
 /// 类型名的英文写法 → 中文规范名（不分大小写）。英文账号新写的笔记用 TYPE_NAMES_EN 里的名字
-export const TYPE_NAMES_EN: Record<string, string> = { 手帐: "Journal", 会议: "Meeting", 邮件: "Email", 人: "Person", 组织: "Organization", 项目: "Project", 文档: "Doc", 博客: "Blog", 视图: "View", 回顾: "Review" };
+export const TYPE_NAMES_EN: Record<string, string> = { 手帐: "Journal", 会议: "Meeting", 邮件: "Email", 人: "Person", 组织: "Organization", 项目: "Project", 文档: "Doc", 博客: "Blog", 视图: "View", 回顾: "Review", 网页翻译: "Web translation", 图文对照: "Bilingual article", 讨论纪要: "Discussion notes", 分章长文: "Long-form article" };
 const TYPE_ALIASES: Record<string, string> = {
   ...Object.fromEntries(Object.entries(TYPE_NAMES_EN).map(([zh, en]) => [en.toLowerCase(), zh])),
   mail: "邮件", "e-mail": "邮件", people: "人", org: "组织", document: "文档", post: "博客", 日记: "手帐",

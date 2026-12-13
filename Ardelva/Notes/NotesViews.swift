@@ -795,10 +795,37 @@ struct NoteDetailView: View {
         Binding(get: { sideAgent ? nil : agent }, set: { agent = $0 })
     }
 
-    private func agentView(_ a: AgentRequest, onClose: (() -> Void)?) -> NoteAgentSheet {
+    private func writingPath(_ source: String) -> String? {
+        let fm = String(Self.frontmatter(source))
+        guard !path.hasPrefix(NoteTemplates.settings(store.settings).templateFolder + "/"),
+              fm.range(of: #"(?m)^writing: *(web|images|minutes|long) *$"#, options: .regularExpression) != nil else { return nil }
+        var parts = URLComponents()
+        parts.path = "/note-writing"
+        parts.queryItems = [URLQueryItem(name: "path", value: path)]
+        return parts.string
+    }
+
+    private func openWritingTemplate() {
+        if writingPath(text) != nil, Self.frontmatter(text).contains("openAssistant: true") {
+            openAgent(anchored: false)
+        }
+    }
+
+    @ViewBuilder private func agentView(_ a: AgentRequest, onClose: (() -> Void)?) -> some View {
+        if a.prompt == nil, a.selection.isEmpty, let route = writingPath(a.text) {
+            VStack(spacing: 0) {
+                HStack {
+                    Label("助理", systemImage: "sparkles")
+                    Spacer()
+                    Button("关闭") { agent = nil }
+                }.padding()
+                WebScreenView(path: route, local: true)
+            }
+        } else {
         NoteAgentSheet(path: path, selection: a.selection, text: a.text, initialPrompt: a.prompt, initialOutput: a.output,
                        jot: a.jot, anchor: a.anchor, onAnswer: a.anchor == nil ? nil : { t in answered(t, anchor: a.anchor) },
                        onClose: onClose)
+        }
     }
 
     private var page: some View {
@@ -1055,6 +1082,7 @@ struct NoteDetailView: View {
             text = notes.read(path)
             lastSaved = text
             loaded = true
+            openWritingTemplate()
         }
         .onChange(of: switchTo) { _, p in if let p { switchNote(to: p) } }
         .onChange(of: text) { scheduleSave() }
@@ -1133,6 +1161,7 @@ struct NoteDetailView: View {
         notes.touchRecent(p)
         takePending()
         refreshTree()
+        openWritingTemplate()
     }
 
     /// 给这篇笔记开会议记录（录音、转写稿、整理笔记）：先同步到服务器，再建会议
