@@ -323,11 +323,13 @@ try {
     await click("行记录")
     await e.page.getByPlaceholder("填写评审意见").fill("请确认金额")
     await click("建议修改")
-    await e.page.getByText("请确认金额",{exact:true}).waitFor()
+    // A matching textarea can still contain the unsaved draft. Wait for the review event.
+    const review=e.page.getByRole("dialog").locator('article[data-action="change"]').getByText("请确认金额",{exact:true});
+    await review.waitFor()
     await e.page.getByRole("dialog").getByRole("button",{name:"关闭",exact:true}).click()
     await e.page.setViewportSize({width:1280,height:800});
     await click("协作记录")
-    await e.page.getByText("请确认金额",{exact:true}).waitFor()
+    await review.waitFor()
     await e.page.getByRole("dialog").getByRole("button",{name:"关闭",exact:true}).click()
     const beforeCopy=e.messages.length;
     await e.page.getByRole("button",{name:"合同金额 1",exact:true}).click({button:"right"});
