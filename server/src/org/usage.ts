@@ -23,6 +23,12 @@ export class UsageQueue {
     return totals.size;
   }
 
+  // A team completion runs outside the personal conversation runner.
+  enqueueTeam(orgId: string, input: number, output: number) {
+    this.sql.exec("INSERT INTO org_usage_queue VALUES (?, ?, ?, ?, ?)",
+      crypto.randomUUID(), orgId, new Date().toISOString().slice(0, 10), input, output);
+  }
+
   pending() {
     return this.sql.exec("SELECT 1 FROM org_usage_queue LIMIT 1").toArray().length > 0;
   }

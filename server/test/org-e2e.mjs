@@ -470,20 +470,90 @@ async function selfhostRound() {
   log("default org ok");
 }
 
+// The new cloud deployment uses separate personal and team service credentials.
+async function separateRound() {
+  const alice = new User("owner"), bob = new User("member");
+  await alice.login(ALICE);
+  await bob.login(BOB);
+  assert.equal((await alice.ok("GET", "/orgs")).canCreate, true);
+  assert.equal((await bob.ok("GET", "/orgs")).canCreate, false);
+  assert.equal((await bob.no("POST", "/orgs", { name: "blocked", userId: "lt-alice" })).status, 403);
+  const id = uuid();
+  const setProvider = (key) => ({
+    ops: [{ op: "put", coll: "providers", item: provider(id, key + " model") }, { op: "select", providerID: id }],
+    secrets: { ["provider." + id]: key },
+  });
+  const before = await bob.ok("POST", "/config/ops", setProvider("personal"));
+  assert.equal(before.config.mcpServers.filter(s => s.defaultSearch).length, 2);
+  const checkPersonal = async () => {
+    const state = await bob.ok("GET", "/config");
+    assert.equal(state.org, null);
+    assert.deepEqual(state.config.providers, before.config.providers);
+    assert.deepEqual(state.config.services, before.config.services);
+    assert.deepEqual(state.config.mcpServers, before.config.mcpServers);
+    assert.deepEqual(state.secretKeys, before.secretKeys);
+  };
+  const rooms = [];
+  llmAuth.length = 0;
+  for (const key of ["company-a", "company-b"]) {
+    const { org } = await alice.ok("POST", "/orgs", { name: key });
+    const O = "/o/" + org.id;
+    const { code } = await alice.ok("POST", O + "/invite-links", { role: "member", days: 1, maxUses: 1 });
+    await bob.ok("POST", "/orgs/join", { code });
+    await alice.ok("PUT", O + "/policies", { membersOwnProviders: "off" });
+    const space = await alice.ok("POST", O + "/spaces", { name: "room" });
+    const path = O + "/spaces/" + space.id;
+    await alice.ok("POST", path + "/access", { version: 1, subject: "*", role: "editor" });
+    const chat = await alice.ok("POST", path + "/create", { kind: "chat", title: "chat" });
+    const ask = path + "/ask/" + chat.id;
+    assert.equal((await bob.no("POST", ask, { text: "no fallback" })).status, 409);
+    assert.equal(llmAuth.length, 0);
+    await alice.ok("POST", O + "/config/ops", { baseRev: 0, ...setProvider(key) });
+    await checkPersonal();
+    rooms.push({ O, ask, key });
+  }
+  await Promise.all(rooms.map(({ ask }) => bob.ok("POST", ask, { text: "team" })));
+  assert.deepEqual(llmAuth.sort(), ["Bearer company-a", "Bearer company-b"]);
+  for (const { O } of rooms) {
+    const report = await waitFor("team usage", async () => {
+      const usage = await alice.ok("GET", O + "/usage");
+      return usage.total.runs && usage;
+    });
+    assert.deepEqual(report.total, { runs: 1, inputTokens: 120, outputTokens: 7 });
+    assert.equal(report.byUser[0].userId, "lt-bob");
+  }
+  const conv = uuid();
+  await bob.ok("POST", "/conversations", { id: conv });
+  await bob.ok("POST", "/conversations/" + conv + "/send", { message: { id: uuid(), role: "user", text: "个人", createdAt: Date.now() } });
+  await waitFor("personal key", () => llmAuth.includes("Bearer personal"));
+  for (const { O, ask } of rooms) {
+    assert.equal((await alice.ok("GET", O + "/usage")).total.runs, 1);
+    await bob.ok("DELETE", O + "/members/me");
+    assert.equal((await bob.no("POST", ask, { text: "revoked" })).status, 404);
+    await checkPersonal();
+  }
+  log("separate providers, same UUID, allowlist, usage, search defaults and departure ok");
+}
+
 async function main() {
   await new Promise((r) => idp.listen(IDP_PORT, r));
   await new Promise((r) => llm.listen(LLM_PORT, r));
   // 云端模拟部署显式指定个人默认模型，私有化部署仍不预置模型。
-  let st = await startServer([`DEFAULT_LLM_BASE_URL=http://127.0.0.1:${LLM_PORT}/v1`]);
+  let st = await startServer(["ORG_SERVICE_MODE=managed", `DEFAULT_LLM_BASE_URL=http://127.0.0.1:${LLM_PORT}/v1`]);
   try {
-    log("round 1: cloud");
+    log("round 1: legacy managed accounts");
     await cloudRound();
   } catch (e) { console.error(st.out.slice(-4000)); throw e; } finally { await stop(st); }
-  st = await startServer(["DEFAULT_ORG=示例公司", "DEFAULT_ORG_OWNER=tester", "ALLOWED_EMAIL_DOMAINS=example.com"]);
+  st = await startServer(["ORG_SERVICE_MODE=managed", "DEFAULT_ORG=示例公司", "DEFAULT_ORG_OWNER=tester", "ALLOWED_EMAIL_DOMAINS=example.com"]);
   try {
     log("round 2: selfhost default org");
     await selfhostRound();
   } catch (e) { console.error(st.out.slice(-4000)); throw e; } finally { await stop(st); }
+  st = await startServer(["ORG_CREATE=allowlist", "ORG_CREATORS=lt-alice,lt-bobby", "ORG_SERVICE_MODE=separate",
+    "DEFAULT_SEARCH_MCP=on", `DEFAULT_LLM_BASE_URL=http://127.0.0.1:${LLM_PORT}/v1`]);
+  try {
+    await separateRound();
+  } catch (e) { console.error(st.out.slice(-2000)); throw e; } finally { await stop(st); }
   log("ALL PASSED");
 }
 

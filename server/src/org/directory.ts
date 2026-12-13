@@ -1,5 +1,6 @@
 // 全局目录（Durable Object，全局一个）：用户属于哪些组织、发给某个邮箱的邀请、组织名称。
 // 只是索引：成员关系以各组织的 Org 为准（Org 增删成员后回写这里）。只在登录、打开组织列表、建组织时访问
+import { canCreateOrg, spacesEnabled } from "./deployment";
 import { applyChanges } from "./sync";
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "../types";
@@ -9,13 +10,6 @@ import { call, normEmail, orgStub, randomId } from "./stubs";
 const json = (data: unknown, status = 200) => Response.json(data, { status });
 
 export interface DirectoryUser { userId: string; email: string | null; emailVerified: boolean; name: string | null }
-
-/// 部署设置：谁能建新组织
-export function orgCreatePolicy(env: Env): "anyone" | "off" {
-  const v = (env.ORG_CREATE ?? "").trim().toLowerCase();
-  if (v === "anyone" || v === "off") return v;
-  return env.DEFAULT_ORG ? "off" : "anyone";
-}
 
 export class Directory extends DurableObject<Env> {
   private sql: SqlStorage;
@@ -45,12 +39,12 @@ export class Directory extends DurableObject<Env> {
         case "/internal/me": {
           const u = this.saveUser(b.user as DirectoryUser);
           await this.ensureDefault(u);
-          return json({ orgs: this.orgsOf(u.userId), invites: this.invitesFor(u), canCreate: orgCreatePolicy(this.env) === "anyone" });
+          return json({ orgs: this.orgsOf(u.userId), invites: this.invitesFor(u), canCreate: canCreateOrg(this.env, u.userId), spacesEnabled: spacesEnabled(this.env) });
         }
         case "/internal/orgs-of":
           return json({ orgs: this.orgsOf(String(b.userId ?? "")) });
         case "/internal/create-org": {
-          if (orgCreatePolicy(this.env) !== "anyone") return json({ error: "这个部署不允许新建组织" }, 403);
+          if (!canCreateOrg(this.env, b.user?.userId)) return json({ error: "这个部署不允许新建组织" }, 403);
           const name = String(b.name ?? "").trim().slice(0, 80);
           if (!name) return json({ error: "请填写组织名称" }, 400);
           const u = this.saveUser(b.user as DirectoryUser);

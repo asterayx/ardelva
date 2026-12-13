@@ -1,3 +1,4 @@
+import { managedServices, spacesEnabled } from "./deployment";
 import { Spaces, spaceJSON } from "./spaces";
 import { SpaceError, type Form } from "./spaceTables";
 // 组织（Durable Object，每个组织一个）：成员、组、角色、邀请、策略、组织配置和加密的 Key、审计日志、用量汇总。
@@ -391,6 +392,7 @@ export class Org extends DurableObject<Env> {
   private info(me: MemberRow): OrgInfo {
     return {
       id: this.id, name: this.name, created: Number(this.kv("created") ?? 0), role: me.role,
+      managedServices: managedServices(this.env), spacesEnabled: spacesEnabled(this.env),
       policies: this.policies(), memberCount: this.activeMembers().length, isDefault: this.isDefault,
     };
   }
@@ -404,6 +406,7 @@ export class Org extends DurableObject<Env> {
     const actor = caller.userId;
 
     if (seg[0]==="spaces") {
+      if (!spacesEnabled(this.env)) return fail("接口不存在", 404);
       try {
         const run=()=>this.spaces.run(actor,m,seg,body<Form>(),req.headers.get("x-space-ai")==="1",req.headers.get("x-space-copy")==="1",admin);
         const readOnly=m==="GET" || (seg.length===4 && ["page","summary","activity"].includes(seg[2]) && seg[1]!=="directory");

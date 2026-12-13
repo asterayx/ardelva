@@ -49,8 +49,11 @@ export interface Env {
   DEFAULT_ORG?: string;
   /// 可选：默认组织的所有者（用户 ID）；不设置时第一个加入的人是所有者
   DEFAULT_ORG_OWNER?: string;
-  /// 可选：谁能建新组织：anyone / off。默认 anyone；设置了 DEFAULT_ORG 时默认 off
+  /// 可选：谁能建新组织：anyone / allowlist / off。白名单按服务端 userId 精确匹配
   ORG_CREATE?: string;
+  ORG_CREATORS?: string;
+  ORG_SERVICE_MODE?: string;
+  TEAM_SPACES?: string;
   ALLOW_PUBLIC_LINKS?: string;
   SELFHOSTED?: string;
   /// 可选：只允许这些域名的邮箱用 OIDC 登录（逗号分隔，例如 example.com,example.cn）

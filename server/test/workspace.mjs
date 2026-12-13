@@ -17,6 +17,9 @@ export function testWorkspace(vars) {
   writeFileSync(join(cwd, "vite.config.ts"),
     'import config from "./vite.base";\nexport default { ...config, cacheDir: ".vite" };\n');
   symlinkSync(join(root, "node_modules"), join(cwd, "node_modules"), "junction");
-  writeFileSync(join(cwd, ".dev.vars"), vars);
+  // Local test accounts do not use the production creator allowlist.
+  const defaults = /^ORG_CREATE=/m.test(vars) ? "" :
+    /^DEFAULT_ORG=.+/m.test(vars) ? "ORG_CREATE=off\n" : "ORG_CREATE=anyone\n";
+  writeFileSync(join(cwd, ".dev.vars"), defaults + vars);
   return cwd;
 }

@@ -123,7 +123,7 @@ async function main() {
   const tokens = Object.fromEntries(Array.from({ length: USERS }, (_, i) => [token(i), userId(i)]));
   writeFileSync(join(dataDir, "ardelva.env"),
     `MASTER_KEY=${Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64")}\n` +
-    `PUBLIC_URL=https://agent.example.test\nAUTH_TOKENS=${JSON.stringify(tokens)}\nDEFAULT_SEARCH_MCP=off\nALLOW_PRIVATE_HOSTS=127.0.0.1\n` +
+    `ORG_SERVICE_MODE=managed\nPUBLIC_URL=https://agent.example.test\nAUTH_TOKENS=${JSON.stringify(tokens)}\nDEFAULT_SEARCH_MCP=off\nALLOW_PRIVATE_HOSTS=127.0.0.1\n` +
     `DEFAULT_ORG=压测公司\nDEFAULT_ORG_OWNER=${userId(0)}\n`);
   server = startServer(dataDir);
   const report = [];

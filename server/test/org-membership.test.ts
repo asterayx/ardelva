@@ -31,7 +31,7 @@ function fixture() {
       },
     }),
   };
-  const membership = new Membership({ ORG: stub, DIRECTORY: stub } as unknown as Env,
+  const membership = new Membership({ ORG: stub, DIRECTORY: stub, ORG_SERVICE_MODE: "managed" } as unknown as Env,
     { overlay: () => overlay, setOverlay: o => { overlay = o; }, personalConfig: emptyConfig },
     () => user.userId, () => user, () => { writes++; });
   return { membership, source, entry, overlay: () => overlay, writes: () => writes };

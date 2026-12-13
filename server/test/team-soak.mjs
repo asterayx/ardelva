@@ -31,7 +31,13 @@ try {
     });
     if (i) await as(0, root + "/directory", { group: id, parent: groups[Math.floor((i - 1) / 3)] });
   }
-  console.log("200 accounts, 12 departments");
+  // The same person can have a private notebook and a second company.
+  const second = await as(1, "/orgs", { name: "海棠公司" });
+  const other = "/o/" + second.org.id + "/spaces";
+  const privateRoom = await as(1, other, { name: "独立项目" });
+  const foreign = other + "/" + privateRoom.id;
+  const marker = await as(1, foreign + "/create", { kind: "note", title: "隔离标记", text: "restricted" });
+  console.log("200 accounts, 2 organizations, 12 departments");
   const tables = [],
     rooms = [];
   for (let i = 0; i < 50; i++) {
@@ -93,6 +99,10 @@ try {
         }
       }),
     );
+    const outsider = 2 + (rounds % 198);
+    await as(outsider, foreign + "/item/" + marker.id, undefined, 404);
+    assert.equal((await as(1, foreign)).items[0].id, marker.id);
+    assert.equal((await as(outsider, "/orgs")).orgs.length, 1);
     rounds++;
     console.log({ rounds, checks, ms: Date.now() - before, elapsed: Date.now() - started });
     await new Promise((r) => setTimeout(r, Math.max(0, Math.min(15000, duration - (Date.now() - started)))));

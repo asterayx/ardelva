@@ -14,6 +14,7 @@
     "loadtest:org": "node test/loadtest-org.mjs",
     "selfhost:prepare": "node selfhost/prepare.mjs",
     "selfhost:start": "node selfhost/server.mjs",
+    "test:upgrade": "node test/upgrade.mjs",
     "test:selfhost": "node test/selfhost-e2e.mjs",
     "embed:build": "vite build -c vite.embed.config.ts",
     "test:recovery": "node test/recovery-e2e.mjs",

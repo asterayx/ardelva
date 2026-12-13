@@ -96,6 +96,9 @@
 	// 登录用的 OIDC（Logto）：在 Logto 里新建「传统网页应用」，回调地址填 https://agent.ardelva.ai/auth/callback，
 	// 把应用 ID 填到 OIDC_CLIENT_ID，应用密钥用 wrangler secret put OIDC_CLIENT_SECRET 设置
 	"vars": {
+		// 首次发布只允许 ORG_CREATORS (Worker Secret, 逗号分隔的用户 ID) 中的账号创建组织。
+		"ORG_CREATE": "allowlist",
+		"ORG_SERVICE_MODE": "separate",
 		"OIDC_ISSUER": "https://auth.asteraix.com/oidc",
 		"OIDC_CLIENT_ID": "3cpixoxvn0346364z0rc5",
 		// 新账号默认的模型服务（私有化部署不带这一项，见 selfhost/ardelva.env.example）
