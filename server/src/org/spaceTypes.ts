@@ -42,6 +42,7 @@ export interface Item {
   format?: SpaceFormat;
   filename?: string;
   home?: boolean;
+  directory?: import("./directoryTypes").DirectoryKind;
   id: string;
   title: string;
   kind: ItemKind;
@@ -166,4 +167,10 @@ export type Policy={version:number;inherit:boolean;rules:AccessRule[]};
 export interface FolderIndex {
   pages: import("../notes/pages").PageEntry[];
   tasks: (import("../notes/todo").NoteTask & { noteId: string; path: string; rev: number })[];
+}
+
+/** Pin the common directory notes directly below README, ahead of normal documents. */
+export function directoryOrder(a:Item,b:Item) {
+  const priority=(i:Item)=>i.directory==="departments"?0:i.directory==="people"?1:2;
+  return priority(a)-priority(b);
 }

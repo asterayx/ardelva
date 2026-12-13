@@ -12,6 +12,7 @@ export const team: Record<string, string> = {
   "无法保存": "Unable to save",
   "文档已变化，请重新生成建议": "This document changed. Generate a new suggestion.",
   "请先配置组织语音识别服务": "Configure speech recognition for this organization first.",
+  "名录由组织通讯录自动更新，请在基本情况中补充说明": "The directory updates automatically. Add notes in the overview section.",
   "语音词库": "Speech vocabulary",
   "组织文档合并使用组织词库和当前成员的个人词库，组织优先。个人文档只用个人词库。": "Organization documents use both vocabularies, with organization terms taking priority. Personal documents use only your own vocabulary.",
   "热词": "Recognition hints",

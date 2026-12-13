@@ -44,3 +44,5 @@
 .ent-home .link-document .md>:first-child{margin-top:0}
 .folder-source { position:relative; display:inline-flex; margin-right:3px; }
 .folder-source svg+svg { width:11px;height:11px;position:absolute;bottom:-3px;right:-4px;stroke-width:2; background:var(--panel);border-radius:4px;color:var(--muted); }
+
+.ent-organization .ent-spaces { display:inline-flex; align-items:center; gap:4px; color:inherit; font-size:inherit; min-height:28px; }

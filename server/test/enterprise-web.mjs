@@ -29,6 +29,9 @@ try{
  await click("管理中心");
  await page.getByText("组织运行概览").waitFor();
  await dev.api("POST",o+"/config/ops",{baseRev:(await dev.api("GET",o+"/config")).rev,ops:[{op:"put",coll:"services",item:{id:"VOICE",kind:"openaiTranscription",model:"test-asr",baseURL:"http://127.0.0.1:18998/v1",name:"Test ASR",extraHeaders:""}}]});
+ const common=(await dev.api("GET",o+"/spaces")).spaces.find(s=>s.category==="common");
+ const base=o+"/spaces/"+common.id;
+ const people=(await dev.api("GET",base)).items.find(i=>i.directory==="people");
  for(const width of [390,1440]){
    await page.setViewportSize({width,height:900});
    assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
@@ -75,6 +78,8 @@ try{
    await e.page.getByText("北辰",{exact:true}).click();
    await e.page.locator(".ent-room").first().click();
    await e.page.locator(".ent-home .cm-h1").filter({hasText:"欢迎加入 "+width}).waitFor();
+   await e.call("go","/spaces?org="+org.id+"&space="+common.id+"&item="+people.id);
+   await e.page.locator(".notes.has-note .cm-content").filter({hasText:"未分配部门"}).waitFor();
    assert.deepEqual(e.errors,[]); await e.close();
    console.log("WebEmbed",width,"ok");
  }
@@ -86,6 +91,8 @@ try{
    else assert.equal(responses.filter(x=>x.ok).length,9);
  }
  assert.equal((await dev.api("GET",o+"/members")).length,200);
- console.log("200 active, overflow refused");
+ const roster=await dev.api("GET",base+"/item/"+people.id);
+ assert.equal(roster.text.match(/^- \*\*/gm).length,200);
+ console.log("200 active and listed, overflow refused");
 } catch(e){console.error((await page.locator("body").innerText()).slice(-430));throw e}
 finally{await browser.close();await server.close();dev.stop()}

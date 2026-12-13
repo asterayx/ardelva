@@ -141,6 +141,7 @@ export type NoteSource = Pick<typeof NotesAPI, "read"|"save"> & {
   changed?(content:string):void;
   transient?:boolean;
   blocked?():boolean;
+  allowChange?(before:string,after:string):boolean;
 };
 
 export function NoteEditor({ source, note, nativeCopy, onOpen, onState, handle, onUpload, onOutline, jump, onTag, onAI, readOnly, selectionToolbar, onTemplate }: {
@@ -435,7 +436,11 @@ export function NoteEditor({ source, note, nativeCopy, onOpen, onState, handle, 
       const extensions: Extension[] = [
         editable.current.of(editableExt(readOnlyRef.current)),
         flashField,
-        EditorState.changeFilter.of(tr=>!source || !tr.docChanged || !tr.startState.readOnly || !!tr.annotation(fromServer)),
+        EditorState.changeFilter.of(tr=>{
+          if(!source || !tr.docChanged || tr.annotation(fromServer)) return true;
+          if(tr.startState.readOnly) return false;
+          return current.current?.allowChange?.(tr.startState.doc.toString(),tr.newDoc.toString()) ?? true;
+        }),
         suggestionsExtension({
           accept: (id) => suggestActions.current.accept(id),
           reject: (id) => suggestActions.current.reject(id),

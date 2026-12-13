@@ -284,6 +284,13 @@ struct OrganizationFolders: View {
             let format: String?
             let deleted: Int
             let home: Bool?
+            let directory: String?
+            var order: Int { directory == "departments" ? 0 : directory == "people" ? 1 : 2 }
+            var symbol: String {
+                if directory == "departments" { return "building.2" }
+                if directory == "people" { return "person.2" }
+                return format == "table" ? "tablecells" : format == "attachment" ? "paperclip" : "doc.text"
+            }
         }
         let items: [Entry]
     }
@@ -316,9 +323,9 @@ struct OrganizationFolders: View {
                         VStack(alignment: .leading, spacing: 7) {
                             Button { target = Destination(id: path, title: room.name) } label: { Label("README.md", systemImage: "doc.text") }
                             ForEach(contents[room.id] ?? []) { entry in
-                                Button { target = Destination(id: path+"&item="+entry.id, title: room.name) } label: {
+                                Button { target = Destination(id: path+"&item="+entry.id, title: entry.title) } label: {
                                         Label(entry.filename ?? entry.title,
-                                              systemImage: entry.format == "table" ? "tablecells" : entry.format == "attachment" ? "paperclip" : "doc.text")
+                                              systemImage: entry.symbol)
                                             .lineLimit(1)
                                     }
                             }
@@ -326,7 +333,7 @@ struct OrganizationFolders: View {
                             guard let api = cloud.api else { return }
                             let items = try? await api.request("GET", "/o/"+org.id+"/spaces/"+room.id, as: Contents.self)
                             guard !Task.isCancelled, api.token == cloud.api?.token else { return }
-                            contents[room.id] = items?.items.filter { $0.deleted == 0 && $0.home != true }
+                            contents[room.id] = items?.items.filter { $0.deleted == 0 && $0.home != true }.sorted { $0.order < $1.order }
                         }
                     }
                 }

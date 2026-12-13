@@ -1,3 +1,4 @@
+import { directoryOrder } from "../../src/org/spaceTypes";
 import {TablePage} from "./TableGrid";
 import {readFolder,type Page} from "../lib/networkFolder";
 import {DocumentAccess} from "./DocumentAccess";
@@ -571,7 +572,7 @@ function Room({
         (!i.home || !!found || !!kind) &&
         (!folder || !folders.includes(folder) || dir(i) === folder) &&
         (!found || found.some((f) => f.id === i.id)),
-  );
+  ).sort(directoryOrder);
   if (s && entry) return <>
     {node}{failure}{status}
     <Detail onTag={filterTag} onFiles={refresh} key={entry} {...{base,s,entry,native,counter,send,exit,go}}/>
@@ -1224,7 +1225,7 @@ function Detail({
     onFiles();
     return name;
   };
-  const fileActions=editor && roles.indexOf(folderRole)>=2 && !item.home && (
+  const fileActions=editor && roles.indexOf(folderRole)>=2 && !item.home && !item.directory && (
         <div className="team-line">
           {title === undefined ? (
             <button className="btn sm" onClick={() => rename(item.title)}>
@@ -1280,7 +1281,7 @@ function Detail({
         <small>{names()[item.kind]} · {person(s.people,item.author)} · v{item.rev} · {effective==="reviewer"?t("审阅"):permissions()[effective]}</small>
         {!!item.tags?.length&&<div>{item.tags.map(tag=>"#"+tag).join("  ")}</div>}
         <div className="team-line">
-          {(admin||s.manager)&&!item.home&&<button className="btn sm" onClick={()=>{showPanel(undefined);manage(true)}}>{t("文档访问权限")}</button>}
+          {(admin||s.manager)&&!item.home&&!item.directory&&<button className="btn sm" onClick={()=>{showPanel(undefined);manage(true)}}>{t("文档访问权限")}</button>}
           {item.kind!=="file"&&<button className="btn sm" disabled={busy} onClick={()=>run(async()=>{
             const r=await api<{name:string;content:string}>("GET",base+"/descriptor/"+entry);
             const name=r.name.split("/").at(-1)!;
@@ -1321,7 +1322,7 @@ function Detail({
               {item.history.map((v) => (
                 <div key={v.rev} className="team-line">
                   v{v.rev} · {person(s.people, v.author)} · {formatTime(v.modified)}
-                  {editor && (
+                  {editor && !item.directory && (
                     <button
                       className="btn sm"
                       onClick={() =>
@@ -1339,7 +1340,7 @@ function Detail({
             </details>
           )}
         </>}
-      {editor && roles.indexOf(folderRole)>=2 && !item.home && (admin || s.actor === item.author) && (
+      {editor && roles.indexOf(folderRole)>=2 && !item.home && !item.directory && (admin || s.actor === item.author) && (
         <button
           className="btn danger"
           onClick={() =>

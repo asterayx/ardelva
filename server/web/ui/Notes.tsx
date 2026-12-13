@@ -474,8 +474,8 @@ export function NotesPage({ menu, id }: { menu: ReactNode; id?: string }) {
           {homeTab==="tags"?<TagsPanel notes={notes} active={tag} onTag={setTag} onOpen={open} activeId={id}/>:<HomeTree/>}
           <p className="hint">保存在此浏览器。清除网站数据前请导出重要文件。</p>
         </LibraryFolder>
-        <CompanyNav/>
       </>}
+      {compact && !tagQuery && !query.trim() && <CompanyNav/>}
       {tagQuery ? (
         notesWithTag(notes, tagQuery).length === 0 ? <div className="empty">{t("没有带 #{tag} 的笔记", { tag: tagQuery })}</div> : notesWithTag(notes, tagQuery).map((n) => (
           <button key={n.id} className="notes-hit" onClick={() => open(n)}>

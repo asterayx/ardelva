@@ -9,7 +9,7 @@ import { Orgs } from "../lib/orgs";
 import { useCallback, useEffect, useMemo, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { Link, useLocation } from "wouter";
 import {
-  Users, Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarCheck, CalendarDays, FileText, MessagesSquare, MessageSquare,
+  Brain, AlarmClock, BarChart3, Settings, Languages, NotebookPen, CalendarCheck, CalendarDays, FileText, MessagesSquare, MessageSquare,
   ChevronDown, ChevronLeft, ChevronRight, Plus, FileUp, FolderPlus, Trash2, Settings2, Table2, LayoutTemplate, Puzzle, SquarePen, Sun, ListTodo,
   type LucideIcon,
 } from "lucide-react";
@@ -92,7 +92,6 @@ export function Sidebar({ open, showSpaces }: { open: boolean; showSpaces: boole
   const activeNote = /^\/notes\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
   const activeConv = /^\/c\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
   const tools = [
-    ...(showSpaces || location === "/spaces" ? [{ href: "/spaces", label: t("团队空间"), icon: Users, active: location === "/spaces" }] : []),
     { href: "/translate", label: t("翻译"), icon: Languages, active: location.startsWith("/translate") },
     { href: "/memory", label: t("记忆"), icon: Brain, active: location.startsWith("/memory") },
     { href: "/tasks", label: t("定时任务"), icon: AlarmClock, active: location.startsWith("/tasks") },

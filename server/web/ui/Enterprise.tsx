@@ -1,11 +1,11 @@
 import {readFolder,type Page} from "../lib/networkFolder";
 import { useEffect, useState } from "react";
-import { Cloud,HardDrive,Building2, ChevronRight, FileText, Folder, FolderOpen, Paperclip, Table2 } from "lucide-react";
+import { Cloud,HardDrive,Building2,Users, ChevronRight, FileText, Folder, FolderOpen, Paperclip, Table2 } from "lucide-react";
 import { Link, useLocation, useSearch } from "wouter";
 import { api, API } from "../lib/api";
 import { Orgs, type OrgInfo } from "../lib/orgs";
 import { Modal, errorText } from "./common";
-import type { Item, Space, SpaceHome } from "../../src/org/spaceTypes";
+import { directoryOrder, type Item, type Space, type SpaceHome } from "../../src/org/spaceTypes";
 import type { CenterReport } from "../../src/org/model";
 import "./enterprise.css";
 
@@ -144,7 +144,7 @@ function RoomTree({s,rooms,org,open}:{s:Space;rooms:Space[];org:string;open?:(id
     let previous:Page|undefined;
     const accept=(page:Page)=>{
       previous=page;
-      list(page.items.filter(x=>!x.deleted&&!x.home));
+      list(page.items.filter(x=>!x.deleted&&!x.home).sort(directoryOrder));
       warn("");
     };
     const sync=(event:Event)=>{
@@ -172,7 +172,7 @@ function RoomTree({s,rooms,org,open}:{s:Space;rooms:Space[];org:string;open?:(id
     return ()=>{controller?.abort();clearInterval(poll);window.removeEventListener("folder-items",sync);document.removeEventListener("visibilitychange",load)};
   },[base,expanded]);
   const link=(name:string,item?:Item)=>{
-    const Icon=item?.kind==="table"?Table2:item?.kind==="file"?Paperclip:FileText;
+    const Icon=item?.directory==="departments"?Building2:item?.directory==="people"?Users:item?.kind==="table"?Table2:item?.kind==="file"?Paperclip:FileText;
     const icon=<><span className="chev-space"/><Icon size={15}/><span className="name">{name}</span></>;
     const active=query.get("space")===s.id&&(query.get("item")||undefined)===item?.id;
     const cls="tree-row"+(active?" active":"");
@@ -180,13 +180,15 @@ function RoomTree({s,rooms,org,open}:{s:Space;rooms:Space[];org:string;open?:(id
       <Link className={cls} href={href+(item?"&item="+item.id:"")}>{icon}</Link>;
   };
   function folders(prefix:string){
-    const group=items.filter(x=>x.title.startsWith(prefix));
+    const group=items.filter(x=>!x.directory&&x.title.startsWith(prefix));
     const names=new Set(group.map(x=>x.title.slice(prefix.length)).filter(t=>t.includes("/")).map(t=>t.split("/")[0]));
     return <>{[...names].sort().map(f=><LibraryFolder key={f} name={f}>{folders(prefix+f+"/")}</LibraryFolder>)}
       {group.filter(x=>!x.title.slice(prefix.length).includes("/")).map(x=><div key={x.id}>{link((x.filename??x.title).slice(prefix.length),x)}</div>)}</>;
   }
   return <LibraryFolder name={s.name} storage="网络" initial={current} onToggle={show=>{expand(show);if(!show)list([])}}>
-    {link("README.md")} {children.map(x=><RoomTree key={x.id} {...{rooms,org,open}} s={x}/>)}
+    {link("README.md")}
+    {items.filter(x=>x.directory).map(x=><div key={x.id}>{link(x.filename??x.title,x)}</div>)}
+    {children.map(x=><RoomTree key={x.id} {...{rooms,org,open}} s={x}/>)}
     {error||folders("")}</LibraryFolder>
 }
 export function CompanyTree({org,rooms,open}:{org:string;rooms:Space[];open?:(id:string,item?:string)=>void}){
@@ -204,8 +206,10 @@ export function CompanyNav(){
     async function load(){
       const d=await Orgs.mine(c.signal);
       const o=d.orgs[0];
-      if(!d.single||!o){show(undefined);return}
-      const rooms=d.spacesEnabled===false?[]:(await api<SpaceHome>("GET","/o/"+o.id+"/spaces",undefined,{signal:c.signal})).spaces;
+      if(c.signal.aborted)return;
+      if(d.spacesEnabled===false||(!o&&!d.invites.length)){show(undefined);return}
+      if(!d.single||!o){show({org:"",admin:false,rooms:[]});return}
+      const rooms=(await api<SpaceHome>("GET","/o/"+o.id+"/spaces",undefined,{signal:c.signal})).spaces;
       if(!c.signal.aborted)show({org:o.id,admin:o.role!=="member",rooms});
     }
     const reload=()=>{if(!document.hidden)load().catch(()=>{if(!c.signal.aborted)show(undefined)})};
@@ -215,7 +219,7 @@ export function CompanyNav(){
   if(!state)return null;
   return <nav className="ent-nav">
     <div className="ent-organization">
-      <Building2 size={14}/><span>组织空间</span>
+      <Building2 size={14}/><span><Link className="ent-spaces" href={state.org?"/spaces?org="+state.org:"/spaces"}>组织空间<ChevronRight size={12}/></Link></span>
       {state.admin&&<Link href={"/org/"+state.org}>管理中心</Link>}
     </div>
     <CompanyTree key={state.org} {...state}/>

@@ -1,3 +1,4 @@
+import { initDirectoryNotes, syncDirectoryNotes } from "./directoryNotes";
 import { vocabulary, type Vocabulary } from "./vocabulary";
 import { activeService } from "../tools/util";
 import { candidates, initKnowledge, rankPassages, type Passage } from "./knowledge";
@@ -76,7 +77,7 @@ export class Org extends DurableObject<Env> {
     `);
     this.spaceFiles = new SpaceFiles(this.sql, env.FILES, () => this.id);
     this.spaces = new Spaces(this.sql, (user,action,id)=>this.audit(user,action,id), env.ORG_SINGLE === "on");
-    if(env.ORG_SINGLE === "on") initKnowledge(this.sql);
+    if(env.ORG_SINGLE === "on") { initKnowledge(this.sql); initDirectoryNotes(this.sql); }
     if (this.id) this.ctx.waitUntil(this.scheduleMaintenance());
     if (this.id && env.ORG_SINGLE === "on") {
       const owner = this.sql.exec<{user_id:string}>("SELECT user_id FROM members WHERE role='owner' AND status='active' LIMIT 1").toArray()[0];
@@ -500,6 +501,9 @@ export class Org extends DurableObject<Env> {
     const needAdmin = () => { if (!admin) throw new HttpError("需要组织管理员权限", 403); };
     const body = <T>() => (data ?? {}) as T;
     const actor = caller.userId;
+    if (this.env.ORG_SINGLE==="on" && ["spaces","dashboard"].includes(seg[0]) && this.kv("directory.dirty")==="1") {
+      this.ctx.storage.transactionSync(()=>syncDirectoryNotes(this.sql));
+    }
     const words = ():Vocabulary => JSON.parse(this.kv("speech.vocabulary") ?? '{"rev":0,"terms":[],"fixes":[]}');
     if (path === "/vocabulary") {
       needAdmin();

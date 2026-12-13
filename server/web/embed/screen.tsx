@@ -43,6 +43,11 @@ function TodoScreen() {
   );
 }
 
+function SpaceScreen() {
+  // The native host can open another document in the same WebView.
+  return <TeamSpaces key={useSearch()} menu={null} native/>;
+}
+
 function LinkScreen() {
   const q = new URLSearchParams(useSearch());
   const kind = q.get("kind");
@@ -62,7 +67,7 @@ export const SCREENS: Record<string, () => ReactNode> = {
   "/plan/todo": () => <TodoScreen />,
   // 翻译：听写用 App 的录音、转发实时识别，剪贴板由 App 读写；译文由 App 流式转发
   "/enterprise": () => <div className="page"><div className="page-inner"><OrgSection /></div></div>,
-  "/spaces": () => <TeamSpaces menu={null} native/>,
+  "/spaces": () => <SpaceScreen/>,
   "/links": () => <LinkScreen />,
   "/translate": () => <TranslatePage menu={null} app={{ dictation: nativeDictation, ...nativeClipboard }} />,
   "/settings/brand": () => <div className="page"><div className="page-inner"><BrandSection /></div></div>,

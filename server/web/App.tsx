@@ -301,7 +301,7 @@ function Shell({ onLogout }: { onLogout: () => void | Promise<void> }) {
           <Route path="/c/:id">{(p) => <ConversationsPage mode="open" id={p.id.toUpperCase()} menu={menu} />}</Route>
           <Route><ConversationsPage mode="home" menu={menu} /></Route>
         </Switch>
-        <MobileTabs showSpaces={showSpaces} />
+        <MobileTabs />
       </main>
       <RunNotices />
       <ToastHost />

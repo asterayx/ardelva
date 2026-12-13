@@ -1,3 +1,4 @@
+import { generatedSection } from "./directoryTypes";
 import {presentation} from "../tables/presentation";
 import { folderRank, initAccess, policy, grant, excluded, directOps, setAccess } from "./documentAccess";
 import { extensions, markdownDocument, tableDocument, splitDocument } from "../library";
@@ -99,7 +100,11 @@ export class Spaces {
     this.db.exec("INSERT INTO space_items VALUES(?,?,'README.md','note',1,?,?,0,?)",space,id,owner,now,JSON.stringify({home:true}));
     this.db.exec("INSERT INTO space_versions VALUES(?,1,'',?,?)",id,owner,now);
   }
-  private checkName(title:string,kind:ItemKind) {
+  private checkName(title:string,kind:ItemKind,space:string) {
+    if(this.enterprise && /^(成员|部门)名录/.test(title)){
+      const reserved=this.db.exec<{title:string}>("SELECT title FROM space_items WHERE space=? AND json_extract(extra,'$.directory') IS NOT NULL",space).toArray();
+      check(!reserved.some(n=>documentName(title,kind).toLowerCase()===n.title+".md"),"名录已存在",409);
+    }
     if(this.enterprise)check(documentName(title,kind).toLowerCase()!=="readme.md","README.md 是空间首页，请从首页编辑",409);
   }
   ensureCommon(owner: string) {
@@ -557,7 +562,7 @@ export class Spaces {
     }
     if (op === "copyTables" && !get) {
       check(internalCopy && editor);
-      if(this.enterprise && Array.isArray(b.snapshots))for(const t of b.snapshots)this.checkName(short(t?.meta?.name,240),"table");
+      if(this.enterprise && Array.isArray(b.snapshots))for(const t of b.snapshots)this.checkName(short(t?.meta?.name,240),"table",space);
       const tables = copyTables(db, actor, space, b.snapshots as Parameters<typeof copyTables>[3]);
       for (const key of tables) this.audit(actor, "space.copyTable", key);
       return { id: tables[0], tables };
@@ -568,7 +573,7 @@ export class Spaces {
       check(kinds.includes(kind), "内容类型无效", 400);
       const title = short(b.title, 240),
         key = uploaded?.id ?? crypto.randomUUID();
-      this.checkName(title,kind);
+      this.checkName(title,kind,space);
       const text = splitDocument(content(b.text ?? "")).content;
       if (kind === "table") new SpaceTables(db, key, actor, admin).create(b.fields);
       if (kind === "file") {
@@ -608,7 +613,7 @@ export class Spaces {
       item.filename=documentName(item.title,item.kind);
     }
     if(this.enterprise && op==="documentAccess"){
-      check(!item.home && (admin || manager));
+      check(!item.home && !item.directory && (admin || manager));
       if(get)return scope;
       const result=setAccess(db,id,b);
       db.exec("UPDATE space_list_rev SET rev=rev+1 WHERE space=?",space);
@@ -887,6 +892,7 @@ export class Spaces {
       return { ok: true, ...result };
     } else {
       check(editor);
+      if(item.directory)check(op==="save","组织名录不能移动、重命名或删除",403);
       if(item.home)check(op==="save","空间首页不能移动、重命名或删除",403);
       let next = text,
         extra = JSON.parse(row.extra),
@@ -917,7 +923,7 @@ export class Spaces {
           deleted = op === "delete" ? now : 0;
         } else if (op === "rename") {
           title=short(b.title,240);
-          this.checkName(title,item.kind);
+          this.checkName(title,item.kind,space);
         }
         else if (op === "task" && item.kind === "task") extra = this.task(s, actor, id, b);
         else if (op === "approve" && item.kind === "memory") {
@@ -928,6 +934,8 @@ export class Spaces {
           if (item.kind === "memory") extra.approved = false;
         } else throw new SpaceError("无效请求");
       }
+      if(item.directory)check(generatedSection(item.directory,next)===generatedSection(item.directory,text),
+        "名录由组织通讯录自动更新，请在基本情况中补充说明",400);
       if(formatOf(item.kind)==="markdown")extra.tags=parseTags(next);
       if (item.kind === "memory" && op === "rename") extra.approved = false;
       db.exec("INSERT INTO space_versions VALUES(?,?,?,?,?)", id, item.rev + 1, next, actor, now);

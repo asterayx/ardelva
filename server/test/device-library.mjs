@@ -39,6 +39,15 @@ try{
  assert.match(await roots.first().innerText(),/个人知识库/);
  assert.match(await roots.nth(1).innerText(),/全员空间/);
  assert.equal(await roots.first().evaluate(b=>getComputedStyle(b).borderTopWidth),"0px");
+ await roots.nth(1).click();
+ const tree=page.locator(".notes-home .ent-tree .library-children");
+ await tree.getByText("成员名录.md",{exact:true}).waitFor();
+ assert.deepEqual((await tree.locator(".tree-row .name").allTextContents()).slice(0,3),["README.md","部门名录.md","成员名录.md"]);
+ await tree.getByText("成员名录.md",{exact:true}).click();
+ await page.locator(".notes.has-note .cm-content").filter({hasText:"未分配部门"}).waitFor();
+ assert.equal(await page.locator(".mtabs [aria-label=团队]").count(),0);
+ await page.locator(".mtabs [aria-label=知识库]").click();
+ await roots.first().waitFor();
  await page.setViewportSize({width:1440,height:900});
  const ids=await page.evaluate(async()=>{
    const {api}=await import("/web/lib/api.ts");
