@@ -8,6 +8,13 @@ const dev=await startDevServer(19039,"owner",Object.fromEntries(members.map(k=>[
   "ORG_SINGLE=on\nORG_CREATE=allowlist\nORG_CREATORS=tester\nPERSONAL_STORAGE=local\n");
 const post=(path,body)=>dev.api("POST",path,body);
 const calls=[],markers=new Set();
+const durations=[],toModel=[];
+let started;
+function latency(samples) {
+  const sorted=samples.slice().sort((a,b)=>a-b);
+  const percentile=p=>sorted[Math.ceil(p*sorted.length)-1];
+  return {count:samples.length,p50:percentile(.5),p95:percentile(.95)};
+}
 const relay=createServer(async(req,res)=>{
   if(req.method!=="POST"||!/^\/v1\/(chat\/completions|embeddings|rerank)$/.test(req.url))return res.writeHead(404).end();
   let raw="";
@@ -17,10 +24,14 @@ const relay=createServer(async(req,res)=>{
     const ids=raw.match(/TESTID-\d+/g)??[];
     if(new Set(ids).size!==1){calls.push("mixed");return res.writeHead(400).end()}
     markers.add(ids[0]);
+    toModel.push(Date.now()-started);
   }
   try{
     const x=await fetch("https://tg.ardelva.ai"+req.url,{method:"POST",headers:{"content-type":"application/json"},body:raw,redirect:"error",signal:AbortSignal.timeout(180000)});
-    calls.push([req.url,x.status]);
+    const payload=JSON.parse(raw);
+    calls.push([req.url.endsWith("/embeddings")
+      ? (JSON.stringify(payload.input).includes("TESTID-")?"query":"documents")
+      : req.url.split("/").pop(),x.status]);
     res.writeHead(x.status,{"content-type":x.headers.get("content-type")??"application/json"});
     for await(const chunk of x.body)res.write(chunk);
     res.end();
@@ -50,9 +61,12 @@ try{
     return data;
   }
   for(const token of members)await member(token,"/orgs/join",{code});
+  started=Date.now();
   const checked=await Promise.allSettled(members.map(async(token,i)=>{
+    const requestStart=Date.now();
     const result=await member(token,base+"/knowledge/"+c.id,{scope:"current",rooms:[],
       text:"任务 TESTID-"+i+"。依据松露立项、采购、审计三篇文档，分别列出三个单号，计算可支配余额（预算减去已花费及冻结），用阿拉伯数字和万元表示。"});
+    durations.push(Date.now()-requestStart);
     assert.deepEqual(result.methods,["全文","向量","重排"]);
     assert.ok(!result.partial&&!result.sources.some(s=>s.id===hidden.id));
     for(const word of ["SL-4837","YD-91X","AX-624"])assert.ok(result.answer.includes(word),word+" missing");
@@ -60,6 +74,8 @@ try{
     assert.doesNotMatch(result.answer,/HIDDEN-421/);
   }));
   console.log({passed:checked.filter(x=>x.status==="fulfilled").length,identities:markers.size,calls:calls.length});
+  console.log(JSON.stringify({elapsedMs:Date.now()-started,toModelMs:latency(toModel),answerMs:latency(durations),
+    requests:Object.fromEntries(["documents","query","rerank","completions"].map(k=>[k,calls.filter(c=>c[0]===k).length]))}));
   for(const r of checked)if(r.status==="rejected")console.error(r.reason.message.slice(0,140));
   assert.ok(!calls.includes("unauthorized")&&!calls.includes("mixed"));
   assert.equal(markers.size,10);

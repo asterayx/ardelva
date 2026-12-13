@@ -1,7 +1,7 @@
 import { initDirectoryNotes, syncDirectoryNotes } from "./directoryNotes";
 import { vocabulary, type Vocabulary } from "./vocabulary";
 import { activeService } from "../tools/util";
-import { recallsConversation, candidates, initKnowledge, rankPassages, type Passage } from "./knowledge";
+import { recallsConversation, candidates, DocumentEmbeddings, initKnowledge, rankPassages, type Passage } from "./knowledge";
 import { dashboard } from "./center";
 import { seedExample } from "./example";
 import { TableError } from "../tables/engine";
@@ -49,6 +49,7 @@ class HttpError extends Error {
 export class Org extends DurableObject<Env> {
   private sql: SqlStorage;
   private spaces: Spaces;
+  private readonly documentEmbeddings = new DocumentEmbeddings();
   private spaceFiles: SpaceFiles;
   private dek?: Promise<SecretBox>;
 
@@ -573,7 +574,7 @@ export class Org extends DurableObject<Env> {
           const denied=this.spaces.hidden(actor,admin);
           const {docs,partial}=this.ctx.storage.transactionSync(()=>candidates(this.sql,rooms,search,denied));
           const result=await rankPassages(this.sql,docs,search,this.asUserConfig(this.config()),k=>this.readSecret(k),
-            checked=>validate([...history,...checked]),rooms,denied);
+            checked=>validate([...history,...checked]),rooms,denied,this.documentEmbeddings,b.configRev);
           this.audit(actor,"space.knowledge",seg[1],result.sources.map(d=>d.id).join(","));
           return spaceJSON({question:b.text,...result,partial:partial||result.partial});
         }

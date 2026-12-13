@@ -44,8 +44,28 @@ const searchable = `FROM team_passages p JOIN space_items i ON i.id=p.id AND i.r
   JOIN spaces s ON s.id=i.space WHERE s.archived=0 AND ${eligible}
   AND i.space IN (SELECT value FROM json_each(?)) AND i.id NOT IN (SELECT value FROM json_each(?))`;
 
+// One instance per organization. Only immutable document inputs are shared,
+// never a question, permission decision, ranking, answer or request context.
+type Backfill = { vectors: Float32Array[]; stored: boolean };
+export class DocumentEmbeddings {
+  private readonly pending = new Map<string, Promise<Backfill>>();
+
+  run(revision: number, signature: string, batch: Passage[], client: Pick<EmbeddingClient, "embed">): Promise<Backfill> {
+    if (!batch.length) return Promise.resolve({vectors: [], stored: true});
+    const key = JSON.stringify([revision, signature, batch.map(d => [d.space, d.id, d.rev, d.part, d.title])]);
+    const shared = this.pending.get(key);
+    if (shared) return shared;
+    const result = client.embed(batch.map(d => d.title + "\n" + d.text))
+      .then(vectors => ({vectors, stored: false}))
+      .finally(() => this.pending.delete(key));
+    this.pending.set(key, result);
+    return result;
+  }
+}
+
 export async function rankPassages(db:SqlStorage, docs:Passage[], question:string, config:UserConfig,
-    read:(key:string)=>Promise<string>, valid:(checked:Passage[])=>void, rooms:string[], denied:string[]) {
+    read:(key:string)=>Promise<string>, valid:(checked:Passage[])=>void, rooms:string[], denied:string[],
+    documents:DocumentEmbeddings, configRev:number) {
   const embed=activeService(config,"embedding"),rerank=activeService(config,"rerank");
   const methods=["全文"];
   const semantic=new Map<string,number>();
@@ -62,11 +82,19 @@ export async function rankPassages(db:SqlStorage, docs:Passage[], question:strin
       const batch=missing.slice(0,32);
       const embeddings=new EmbeddingClient(embed,await read("service."+embed.id));
       valid([...docs,...batch]);
-      const [q,vs]=await Promise.all([embeddings.embedOne(question,true),embeddings.embed(batch.map(d=>d.title+"\n"+d.text))]);
+      const [q,backfill]=await Promise.all([
+        embeddings.embedOne(question,true),
+        documents.run(configRev, signature, batch, embeddings),
+      ]);
+      // Every waiter rechecks its own permissions, even if a peer wrote first.
       valid([...docs,...batch]);
-      batch.forEach((d,n)=>{
-        db.exec("UPDATE team_passages SET signature=?,vector=? WHERE id=? AND rev=? AND part=?",signature,VectorMath.toBlob(vs[n]),d.id,d.rev,d.part);
-      });
+      if (!backfill.stored) {
+        batch.forEach((d,n)=>{
+          db.exec("UPDATE team_passages SET signature=?,vector=? WHERE id=? AND rev=? AND part=?",
+            signature,VectorMath.toBlob(backfill.vectors[n]),d.id,d.rev,d.part);
+        });
+        backfill.stored = true;
+      }
       const lexical=new Set(docs.map(key));
       const nearest:{id:string;part:number;score:number}[]=[];
       for(const row of db.exec<{id:string;part:number;vector:ArrayBuffer}>(`SELECT i.id,p.part,p.vector
