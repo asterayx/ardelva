@@ -68,9 +68,11 @@ jobs:
         run: |
           node server/scripts/check-domains.mjs
           node website/build.mjs
-          server/node_modules/.bin/wrangler deploy --dry-run --config website/wrangler.json
+          # The root route already exists. Publish assets without writing DNS or zone routes.
+          jq -e 'select(.name == "ardelva-product" and .workers_dev == false and .preview_urls == false and .routes == [{"pattern":"ardelva.com/*","zone_name":"ardelva.com"}]) | del(.routes)' website/wrangler.json > website/wrangler.assets.json
+          server/node_modules/.bin/wrangler deploy --dry-run --config website/wrangler.assets.json
       - name: 仅发布根域静态资源
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: server/node_modules/.bin/wrangler deploy --config website/wrangler.json
+        run: server/node_modules/.bin/wrangler deploy --config website/wrangler.assets.json
