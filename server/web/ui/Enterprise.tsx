@@ -1,3 +1,4 @@
+import {readFolder,type Page} from "../lib/networkFolder";
 import { useEffect, useState } from "react";
 import { Cloud,HardDrive,Building2, ChevronRight, FileText, Folder, FolderOpen, Paperclip, Table2 } from "lucide-react";
 import { Link, useLocation, useSearch } from "wouter";
@@ -112,13 +113,13 @@ export function Center({info}:{info:OrgInfo}) {
   </div>;
 }
 
-export function LibraryFolder({name,storage,children,initial=false,onExpand}:{
-  name:string;storage?:"本机"|"网络";children:React.ReactNode;initial?:boolean;onExpand?:()=>void
+export function LibraryFolder({name,storage,children,initial=false,onExpand,onToggle}:{
+  name:string;storage?:"本机"|"网络";children:React.ReactNode;initial?:boolean;onExpand?:()=>void;onToggle?:(open:boolean)=>void
 }){
   const [expanded,set]=useState(initial);
   return <div className="library-folder">
     <button className={"tree-row dir"+(expanded?" open":"")} aria-expanded={expanded}
-      onClick={()=>{if(!expanded)onExpand?.();set(!expanded)}}>
+      onClick={()=>{if(!expanded)onExpand?.();onToggle?.(!expanded);set(!expanded)}}>
       <ChevronRight size={13} className="chev"/>
       <span className="folder-source" title={storage}>{expanded?<FolderOpen className="folder-ico" size={15}/>:<Folder className="folder-ico" size={15}/>}
         {storage&&(storage==="网络"?<Cloud aria-label={storage}/>:<HardDrive aria-label={storage}/>)}
@@ -134,6 +135,42 @@ function RoomTree({s,rooms,org,open}:{s:Space;rooms:Space[];org:string;open?:(id
   const children=rooms.filter(r=>r.parent===s.id);
   const href="/spaces?org="+org+"&space="+s.id;
   const query=new URLSearchParams(useSearch());
+  const current=query.get("space")===s.id;
+  const [expanded,expand]=useState(current);
+  const base="/o/"+org+"/spaces/"+s.id;
+  useEffect(()=>{
+    if(!expanded)return;
+    let controller:AbortController|undefined;
+    let previous:Page|undefined;
+    const accept=(page:Page)=>{
+      previous=page;
+      list(page.items.filter(x=>!x.deleted&&!x.home));
+      warn("");
+    };
+    const sync=(event:Event)=>{
+      const detail=(event as CustomEvent<{base:string;page:Page}>).detail;
+      if(detail.base!==base)return;
+      controller?.abort();
+      accept(detail.page);
+    };
+    const load=async()=>{
+      if(document.hidden)return;
+      controller?.abort();
+      const c=controller=new AbortController();
+      try{
+        const page=await readFolder(base,c.signal,previous);
+        if(!c.signal.aborted)accept(page);
+      }catch(e){
+        if(c.signal.aborted)return;
+        previous=undefined;list([]);warn(errorText(e));
+      }
+    };
+    void load();
+    const poll=window.setInterval(load,60000+Math.random()*10000);
+    window.addEventListener("folder-items",sync);
+    document.addEventListener("visibilitychange",load);
+    return ()=>{controller?.abort();clearInterval(poll);window.removeEventListener("folder-items",sync);document.removeEventListener("visibilitychange",load)};
+  },[base,expanded]);
   const link=(name:string,item?:Item)=>{
     const Icon=item?.kind==="table"?Table2:item?.kind==="file"?Paperclip:FileText;
     const icon=<><span className="chev-space"/><Icon size={15}/><span className="name">{name}</span></>;
@@ -148,10 +185,7 @@ function RoomTree({s,rooms,org,open}:{s:Space;rooms:Space[];org:string;open?:(id
     return <>{[...names].sort().map(f=><LibraryFolder key={f} name={f}>{folders(prefix+f+"/")}</LibraryFolder>)}
       {group.filter(x=>!x.title.slice(prefix.length).includes("/")).map(x=><div key={x.id}>{link((x.filename??x.title).slice(prefix.length),x)}</div>)}</>;
   }
-  return <LibraryFolder name={s.name} storage="网络" onExpand={()=>{
-    warn("");list([]);
-    get<{items:Item[]}>("/o/"+org+"/spaces/"+s.id).then(r=>list(r.items.filter(x=>!x.deleted&&!x.home))).catch(e=>{list([]);warn(errorText(e))});
-  }}>
+  return <LibraryFolder name={s.name} storage="网络" initial={current} onToggle={show=>{expand(show);if(!show)list([])}}>
     {link("README.md")} {children.map(x=><RoomTree key={x.id} {...{rooms,org,open}} s={x}/>)}
     {error||folders("")}</LibraryFolder>
 }

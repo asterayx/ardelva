@@ -541,7 +541,7 @@ export class Org extends DurableObject<Env> {
           this.audit(actor,"space.knowledge",seg[1],result.sources.map(d=>d.id).join(","));
           return spaceJSON({question:b.text,...result,partial});
         }
-        const args = m === "GET" && seg.length === 2 && url.searchParams.has("page")
+        const args = m === "GET" && (seg.length === 2 || seg[2]==="index") && url.searchParams.has("page")
           ? {page:true, since:url.searchParams.get("since"), start:url.searchParams.get("start")}
           : body<Form>();
         const run = (file?: ObjectFile) => this.spaces.run(actor, m, seg, args,

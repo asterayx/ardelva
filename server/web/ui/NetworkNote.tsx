@@ -1,16 +1,17 @@
+import {readIndex} from "../lib/networkFolder";
 import { parseTableEmbed } from "../../src/tables/embed";
-import type { Sheet } from "../../src/org/spaceTypes";
+import { parseChart } from "../../src/tables/chart";
 import { setFrontmatter, parseProperties, splitFrontmatterBlock } from "../../src/notes/properties";
 import { PropertiesPanel } from "./notes/Properties";
 import { useEffect, useRef, useState } from "react";
-import { Cloud, ListTree, Sparkles } from "lucide-react";
+import { ListTree, Sparkles } from "lucide-react";
 import { NoteSurface } from "./notes/NoteSurface";
 import type { EditorHandle, NoteSource, SaveState } from "./notes/NoteEditor";
 import { Outline, type OutlineItem } from "./notes/Outline";
 import { api, APIError } from "../lib/api";
 import { draftSlot, type NoteDraft } from "../lib/drafts";
 import { resolveLink, type NoteMeta } from "../lib/notes";
-import { t } from "../lib/i18n";
+import { lang, t } from "../lib/i18n";
 import { Modal, errorText } from "./common";
 import { documentName, formatOf, type Entry, type Item, type SpaceData } from "../../src/org/spaceTypes";
 
@@ -71,7 +72,11 @@ export function NetworkNote({
   const [state, status] = useState<SaveState>("saved");
   const [error, fail] = useState<string | null>(null);
   const [conflict, compare] = useState<{ text: string; rev: number }>();
-  const barrier = useRef(false);
+  // A historical version is only a preview until the editor explicitly saves it.
+  const [restoring, setRestoring] = useState(
+    () => initial !== undefined || !!(editing && !change && pendingDraft(s, base, item)?.manual),
+  );
+  const barrier = useRef(restoring);
   const accepted = useRef<number | undefined>(undefined);
   const [assistant, ask] = useState<{
     question: string;
@@ -98,6 +103,20 @@ export function NetworkNote({
   const list = () => s.items.filter((x) => !x.deleted && x.kind !== "table").map(metadata);
   const note = metadata(item);
   const path = base + "/save/" + item.id;
+  const index = useRef<Promise<import("../../src/org/spaceTypes").FolderIndex> | undefined>(undefined);
+  const subscribers = useRef(new Set<() => void>());
+  useEffect(() => {
+    index.current = undefined;
+    for (const fn of subscribers.current) fn();
+  }, [s.items, s.role, base]);
+  const endpoint = (op: string, ref: string) => {
+    const target = s.items.find(
+      (x) =>
+        !x.deleted && x.kind === "table" && (x.id === ref || x.title.toLowerCase() === ref.toLowerCase()),
+    );
+    if (!target) throw Error(t("找不到文档或无权访问"));
+    return base + "/" + op + "/" + target.id;
+  };
   const io: NoteSource = {
     key: roomKey(s, base),
     list,
@@ -106,46 +125,15 @@ export function NetworkNote({
     blocked: () => barrier.current,
     table: {
       open: go,
-      async load(source) {
-        const q = parseTableEmbed(source);
-        const target = s.items.find(
-          (x) => x.kind === "table" && !x.deleted && (x.id === q.table || x.title === q.table),
-        );
-        if (!target) throw Error(t("找不到文档或无权访问"));
-        const page = (view = "") =>
-          api<Sheet>("POST", base + "/page/" + target.id, { view, limit: Math.min(100, q.limit) });
-        let result = await page();
-        const view = result.views.find((v) => v.name === q.view || v.id === q.view);
-        if (q.view && !view) throw Error(t("找不到视图"));
-        if (view) result = await page(view.id);
-        const fields = result.fields.filter((c) => !view?.hidden.includes(c.id));
-        const selected = q.columns.length
-          ? q.columns.flatMap((k) => fields.filter((f) => f.id === k || f.name === k))
-          : fields;
-        // Resolved relation labels come from the authorized network engine.
-        // Never pass organization ids into the personal link picker.
-        const columns = selected.map((f) => ({ ...f, type: "text" as const }));
-        const rows = result.rows
-          .filter((r) => !r.deleted)
-          .map((r) => ({
-            id: r.id,
-            rev: 0,
-            seq: 0,
-            created: 0,
-            mtime: 0,
-            links: {},
-            values: Object.fromEntries(columns.map((c) => [c.id, r.display?.[c.id] ?? r.cells[c.id] ?? ""])),
-          }));
-        return {
-          table: { id: target.id, name: target.title },
-          view: view ?? null,
-          columns,
-          rows,
-          total: result.total,
-          errors: q.errors,
-          markdown: "",
+      index: () => (index.current ??= readIndex(base)),
+      subscribe: (fn) => {
+        subscribers.current.add(fn);
+        return () => {
+          subscribers.current.delete(fn);
         };
       },
+      load: async (source) => api("POST", endpoint("embed", parseTableEmbed(source).table), { source, lang }),
+      chart: async (source) => api("POST", endpoint("chart", parseChart(source).table), { source, lang }),
     },
     async read(id) {
       if (id === item.id) return { note, content: item.text };
@@ -257,14 +245,17 @@ export function NetworkNote({
   return (
     <section className="library-note" data-location="network">
       {!preview && !change && (
-        <div className="team-line">
-          <Cloud size={15} aria-label={t("网络文件夹")} />
+        <div className="team-line document-tools">
           {setEditing && (
             <button
               className="btn sm"
               disabled={!!conflict}
               onClick={async () => {
                 if (editing) {
+                  if (restoring) {
+                    barrier.current = false;
+                    setRestoring(false);
+                  }
                   if (!(await editor.current?.saveNow())) return;
                   refresh?.();
                 }
@@ -321,6 +312,11 @@ export function NetworkNote({
         ) : (
           <small>{t("请在原文中修改复杂属性")}</small>
         ))}
+      {restoring && (
+        <div role="status" className="hint">
+          {t("正在预览历史版本，点击保存后才会更新正文。")}
+        </div>
+      )}
       {error && (
         <div role="alert" className="notes-error">
           {error}

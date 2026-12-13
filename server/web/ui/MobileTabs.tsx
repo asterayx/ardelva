@@ -66,12 +66,13 @@ export function MobileTabs({showSpaces}: {showSpaces: boolean}) {
   const running = useStore((s) => Object.values(s.runs).filter(Boolean).length);
   const keyboard = useKeyboardOpen();
   const here = modeOf(location);
+  const team = showSpaces && location === "/spaces";
   const noteId = /^\/notes\/([^/]+)/.exec(location)?.[1]?.toUpperCase();
   const onToday = !!noteId && noteId === todayJournalId()?.toUpperCase();
   // 记下知识库停在哪（今日手帐不算）
   useEffect(() => {
-    if (here === "notes" && !onToday) try { localStorage.setItem(accountKey(LAST_NOTES), location); } catch { /* 存储已满 */ }
-  }, [here, onToday, location]);
+    if (here === "notes" && !team && !onToday) try { localStorage.setItem(accountKey(LAST_NOTES), location); } catch { /* 存储已满 */ }
+  }, [here, onToday, location, team]);
   if (keyboard) return null;
 
   const home: Record<Mode, () => string> = {
@@ -82,13 +83,13 @@ export function MobileTabs({showSpaces}: {showSpaces: boolean}) {
   const go = (m: Mode) => {
     const last = m === "notes" ? localStorage.getItem(accountKey(LAST_NOTES)) : useSidebar.getState().lastHref[m];
     // 已经在这块（不是在今日手帐）：回到这块的首页；否则回到上次停的页面（知识库上次停的就是现在这页时也回首页）
-    if ((here === m && !onToday) || (last && last === location)) navigate(home[m]());
+    if ((!team && here === m && !onToday) || (last && last === location)) navigate(home[m]());
     else navigate(last ? last : m === "chats" ? lastConversationHref(useStore.getState().conversations) : home[m]());
   };
   const tabs: { key: string; label: string; icon: LucideIcon | typeof TodayIcon; active: boolean; run: () => void; dot?: boolean }[] = [
-    { key: "notes", label: t("知识库"), icon: NotebookPen, active: here === "notes" && !onToday, run: () => go("notes") },
+    { key: "notes", label: t("知识库"), icon: NotebookPen, active: here === "notes" && !team && !onToday, run: () => go("notes") },
     { key: "chats", label: t("助理"), icon: MessagesSquare, active: location !== "/spaces" && here === "chats", run: () => go("chats"), dot: running > 0 },
-    ...(showSpaces ? [{key: "spaces", label: t("团队"), icon: Users, active: location === "/spaces", run: () => navigate("/spaces")}] : []),
+    ...(showSpaces ? [{key: "spaces", label: t("团队"), icon: Users, active: team, run: () => navigate("/spaces")}] : []),
     { key: "plan", label: t("计划"), icon: CalendarCheck, active: here === "plan", run: () => go("plan") },
     { key: "today", label: t("今日手帐"), icon: TodayIcon, active: onToday, run: () => openTodayJournal(navigate) },
   ];

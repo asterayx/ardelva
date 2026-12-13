@@ -2774,3 +2774,31 @@ button.dt-chip { cursor: pointer; }
 .team-table .dt {border-collapse:separate;border-spacing:0}
 .team-table .dt th {padding:0}
 .team-table .dt td {height:62px}
+
+/* Keep the document in the same reading column as a personal note. */
+.team:has(.document-heading) { gap:12px; }
+.team:has(.document-heading) .team-scope {
+  background:transparent; border:0; padding:0 0 10px; border-radius:0;
+  border-bottom:1px solid var(--hairline);
+}
+.team:has(.document-heading) .team-scope h1 { font-family:inherit; font-weight:500; font-size:14px; line-height:1.4; }
+.team .document-heading h2 { display:flex; gap:8px; align-items:center; min-width:0; }
+.document-heading h2 svg { flex:none; color:var(--ink-3); }
+.team .document-heading small { font-size:12px; }
+.team .document-properties,.team .document-versions,.team .document-thread {
+  box-shadow:none; background:none; padding:10px 0; border-radius:0;
+  border-width:1px 0 0;
+}
+.team .document-properties:not([open]) { margin-bottom:0; padding-bottom:0; }
+.team .document-properties summary,.team .document-versions summary { font-size:13px; }
+.team .document-tools { padding:4px 0; border-bottom:1px solid var(--hairline); justify-content:flex-start; }
+.team .document-tools>:first-child { margin-right:0; }
+.team .document-tools .btn { display:inline-flex; align-items:center; gap:5px; }
+.team .document-thread h3 {font-size:16px}
+@media(max-width:600px) {
+  .team:has(.document-heading) {gap:7px}
+  .team .document-heading { gap:4px 10px; }
+  .team .document-heading h2 {font-size:21px}
+  .team .document-heading small {width:100%}
+  .team .document-tools .btn {padding-inline:6px}
+}

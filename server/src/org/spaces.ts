@@ -5,7 +5,8 @@ import { parseTags } from "../notes/paths";
 import { FileUpload, fileSource, type ObjectFile } from "./spaceFiles";
 import { activity, initActivity, record, tableVersion } from "./activity";
 import { copyTables } from "./tableCopy";
-import { TeamEngine } from "./teamEngine";
+import {folderIndex} from "./folderIndex";
+import { AuthorizedTable,TeamEngine } from "./teamEngine";
 // 空间数据只在所属 Org 内访问。调用前已检查当前组织成员身份，写入和空间授权在同一事务中完成。
 import { merge3 } from "../notes/merge";
 import { SpaceError, SpaceTables, check, short, type Form } from "./spaceTables";
@@ -500,7 +501,7 @@ export class Spaces {
       this.audit(actor, s.archived ? "space.reopen" : "space.archive", space);
       return { ok: true };
     }
-    if (!op && get) {
+    if ((!op || op==="index") && get) {
       const revision = db.exec<{rev:number}>("SELECT rev FROM space_list_rev WHERE space=?", space).toArray()[0]?.rev ?? 0;
       // Only item metadata is reusable. Always return current grants, roles and notices.
       const denied=this.hidden(actor,manager,space);
@@ -510,6 +511,7 @@ export class Spaces {
       const itemCursor = JSON.stringify([space,rank,revision,actor,manager,grants]);
       const paged = b.page === true;
       const start = Math.max(0, Math.trunc(Number(b.start) || 0));
+      if(op==="index")return {...folderIndex(db,space,denied,start),itemCursor};
       const unchanged = paged && start === 0 && b.since === itemCursor;
       const items = unchanged ? [] : paged
         ? db.exec<ItemRow>(`SELECT ${itemCols} FROM space_items WHERE space=? AND (? OR deleted=0) AND id NOT IN (SELECT value FROM json_each(?))
@@ -615,6 +617,12 @@ export class Spaces {
       return result;
     }
     const sheet = new SpaceTables(db, id, actor, admin, this.pages);
+    if (!get && (op==="embed" || op==="chart")) {
+      check(item.kind==="table","表格不存在",404);
+      const reader=new AuthorizedTable(new TeamEngine(db,id,actor,admin),b.lang==="en"?"en":"zh");
+      const source=short(b.source,8000);
+      return op==="chart"?reader.chart(source):reader.embed(source);
+    }
     const text = ["page", "summary", "cell", "append", "batch", "activity", "review", "resolveReview"].includes(op)
       ? ""
       : this.version(id, item.rev);

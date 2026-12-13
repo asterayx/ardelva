@@ -2,6 +2,7 @@
 // 形式按数据的用途选：类别比大小 → 横向条形（名字放得下）；日期、数字横轴 → 竖向柱子或折线；占比 → 一条分段的占比条。
 // 颜色按固定顺序分给各组（不循环、不按大小重排），「其他」用灰色；悬停显示这一处所有组的数值；随时可以切到数据表。
 import { useContext, useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
+import {useNetworkRevision} from "./notes/TableEmbed";
 import { BarChart3, Copy, Table2 } from "lucide-react";
 import { Tables, tableHost, useTablesVersion, type ChartResult, type TableMeta, type TableView } from "../lib/tables";
 import { chartSource, type ChartMetric, type ChartType } from "../../src/tables/chart";
@@ -247,19 +248,21 @@ function XYChart({ data }: { data: ChartResult }) {
 }
 
 /// ```chart 块：向服务器要数据再画（表格有变化时重新取）。对话里流式输出时等代码稳定一会儿再取
-export function ChartBlock({ source, delay = 0, copy = false }: { source: string; delay?: number; copy?: boolean }) {
-  const version = useTablesVersion((s) => s.list);
+export function ChartBlock({ source, delay = 0, copy = false,network }: { network?:import("./notes/TableEmbed").EmbedSource; source: string; delay?: number; copy?: boolean }) {
+  const revision=useNetworkRevision(network);
+  const version = useTablesVersion((s) => network?0:s.list);
   const [data, setData] = useState<ChartResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   useEffect(() => {
     let live = true;
+    if(network)setData(null);
     const h = setTimeout(() => {
-      Tables.chart(source)
+      (network?network.chart(source):Tables.chart(source))
         .then((r) => { if (live) { setData(r); setError(null); } })
         .catch((e) => { if (live) setError(errorText(e)); });
     }, delay);
     return () => { live = false; clearTimeout(h); };
-  }, [source, version, delay]);
+  }, [source, version, delay,network,revision]);
   const href = data?.table ? `/tables/${data.table.id}${data.view ? `?view=${encodeURIComponent(data.view.id)}` : ""}` : "/tables";
   // App 的阅读页里剪贴板由 App 写（网页里没有权限）
   const host = useContext(MarkdownHost);
@@ -275,7 +278,7 @@ export function ChartBlock({ source, delay = 0, copy = false }: { source: string
         {data?.table && <small>{data.table.name}{data.view ? ` · ${data.view.name}` : ""}</small>}
         <span className="spacer" />
         {copy && <button className="chart-link" title={t("复制这个图表块，粘贴到笔记里就会显示这张图")} onClick={copyBlock}><Copy size={12} />{t("复制到笔记")}</button>}
-        {data?.table && <button className="chart-link chart-open" onClick={() => tableHost.open(href)}>{t("打开表格")}</button>}
+        {data?.table && <button className="chart-link chart-open" onClick={() => network?network.open(data.table!.id):tableHost.open(href)}>{t("打开表格")}</button>}
       </div>
       {error ? <div className="todo-query-err">{error}</div> : data ? <ChartView data={data} /> : <div className="chart-empty">{t("正在载入…")}</div>}
     </div>

@@ -81,6 +81,27 @@ try{
  const room=await dev.api("GET",dest);
  assert.ok(room.items.some(x=>x.kind==="table"&&x.title==="预算"));
  assert.ok(!room.items.some(x=>x.title.includes("行程")));
+ const budget=room.items.find(x=>x.kind==="table"&&x.title==="预算");
+ const path=dest+"/page/"+budget.id;
+ const record=await dev.api("POST",path,{});
+ const field=record.fields[0].id;
+ await dev.api("POST",dest+"/cell/"+budget.id,{row:record.rows[0].id,field,value:"团队培训",version:record.rows[0].versions[field]??0});
+ await dev.api("POST",dest+"/create",{kind:"note",title:"团队任务",text:"---\nsecret: 属性不要显示\n---\n**任务说明**\n#培训\n- [ ] 核对培训账单"});
+ const dashboard=await dev.api("POST",dest+"/create",{kind:"note",title:"团队总览",text:[
+  "# 本月工作","","![[团队任务]]","", "```pages","tag: 培训","```","","```tasks","","```","",
+  "```table","预算","```","","```chart","预算","x: 项目","y: count","```"
+ ].join("\n")});
+ await page.goto(dev.base+"/spaces?org="+org.id+"&space="+spaces[0].id+"&item="+dashboard.id);
+ const doc=page.locator(".library-note");
+ await doc.locator(".dt-embed td").filter({hasText:"团队培训"}).first().waitFor();
+ await doc.locator(".chart-block").filter({hasText:"团队培训"}).waitFor();
+ await doc.locator(".todo-row").filter({hasText:"核对培训账单"}).waitFor();
+ assert.ok(await doc.locator(".todo-row .cm-task").isDisabled());
+ await doc.locator(".cm-embed strong").filter({hasText:"任务说明"}).waitFor();
+ assert.doesNotMatch(await doc.innerText(),/住宿|private-only|属性不要显示/);
+ assert.ok((await doc.innerText()).includes("团队任务"));
+ assert.deepEqual(leaks,[]);
+ console.log("scoped pages, tasks, table and chart passed");
  await page.evaluate(()=>localStorage.removeItem("ardelva.token"));
  await page.goto("about:blank");
  await signIn("member");

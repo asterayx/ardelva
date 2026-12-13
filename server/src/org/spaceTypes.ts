@@ -161,3 +161,8 @@ export const documentRoles=["reader","commenter","reviewer","editor"] as const;
 export type DocumentRole=typeof documentRoles[number];
 export type AccessRule={subject:string;role:DocumentRole};
 export type Policy={version:number;inherit:boolean;rules:AccessRule[]};
+
+export interface FolderIndex {
+  pages: import("../notes/pages").PageEntry[];
+  tasks: (import("../notes/todo").NoteTask & { noteId: string; path: string; rev: number })[];
+}

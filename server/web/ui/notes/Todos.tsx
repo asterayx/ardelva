@@ -21,7 +21,8 @@ export const taskKey = (t: TaskItem) => `${t.noteId}:${t.line}`;
 
 /// 一条待办：勾选框、文字、日期标签。右键（或鼠标移上去出现的日历按钮）改期；可以拖到日历的时间格里排时间；
 /// selected 时是键盘选中的那一条
-export function TaskRow({ t, today, onOpen, showPath = true, selected, onSelect }: {
+export function TaskRow({ t, today, onOpen, showPath = true, selected, onSelect, readOnly }: {
+  readOnly?: boolean;
   t: TaskItem; today: string; onOpen?: (t: TaskItem) => void; showPath?: boolean; selected?: boolean; onSelect?: () => void;
 }) {
   const [err, setErr] = useState<string | null>(null);
@@ -46,16 +47,16 @@ export function TaskRow({ t, today, onOpen, showPath = true, selected, onSelect 
     { label: tr("拷贝"), icon: Copy, run: () => void navigator.clipboard?.writeText(plainTask(t.text)) },
   ];
   return (
-    <div ref={ref} className={`todo-row ${done ? "done" : ""} ${selected ? "selected" : ""}`} draggable={!done}
-      onDragStart={(e) => { e.dataTransfer.setData(TASK_MIME, JSON.stringify({ noteId: t.noteId, line: t.line, text: plainTask(t.text) })); e.dataTransfer.setData("text/plain", plainTask(t.text)); e.dataTransfer.effectAllowed = "copy"; }}
+    <div ref={ref} className={`todo-row ${done ? "done" : ""} ${selected ? "selected" : ""}`} draggable={!done&&!readOnly}
+      onDragStart={readOnly?undefined:(e) => { e.dataTransfer.setData(TASK_MIME, JSON.stringify({ noteId: t.noteId, line: t.line, text: plainTask(t.text) })); e.dataTransfer.setData("text/plain", plainTask(t.text)); e.dataTransfer.effectAllowed = "copy"; }}
       onMouseDown={() => onSelect?.()}
-      onContextMenu={(e) => menu.open(e, items(e.currentTarget))}>
-      <input type="checkbox" className="cm-task" aria-label={plainTask(t.text)} checked={t.done} onChange={() => { setErr(null); void toggleTask(t, toast).catch(fail); }} />
+      onContextMenu={readOnly?undefined:(e) => menu.open(e, items(e.currentTarget))}>
+      <input type="checkbox" className="cm-task" aria-label={plainTask(t.text)} checked={t.done} disabled={readOnly} onChange={() => { setErr(null); void toggleTask(t, toast).catch(fail); }} />
       <div className="todo-main" onClick={() => onOpen?.(t)} role={onOpen ? "button" : undefined}>
         <span className="todo-text">{t.priority && <span className="todo-prio">{PRIORITY_SIGN[t.priority]}</span>}<TaskText text={t.text} /></span>
         <span className="todo-meta">
           {t.due && (
-            <button className={`todo-date ${late ? "late" : ""} ${!done && t.due === today ? "now" : ""}`} title={tr("修改到期日")}
+            <button disabled={readOnly} className={`todo-date ${late ? "late" : ""} ${!done && t.due === today ? "now" : ""}`} title={tr("修改到期日")}
               onClick={(e) => { e.stopPropagation(); pickDate(e.currentTarget, t.due, (v) => void rescheduleTask(t, v, toast).catch(fail)); }}>
               📅 {relDate(t.due, today)}
             </button>
@@ -66,7 +67,7 @@ export function TaskRow({ t, today, onOpen, showPath = true, selected, onSelect 
         </span>
         {err && <span className="todo-err">{err}</span>}
       </div>
-      {!done && (
+      {!done && !readOnly && (
         <button className="icon-btn sm todo-resched" title={tr("改期")} aria-label={tr("改期")}
           onClick={(e) => { e.stopPropagation(); menu.open(e.currentTarget, resched(e.currentTarget)); }}>
           <CalendarClock size={14} />
@@ -223,12 +224,15 @@ export function TodoPanel({ onOpen }: { onOpen: (t: TaskItem) => void }) {
 
 export function TaskQueryView({ query, onOpen }: { query: string; onOpen?: (t: TaskItem) => void }) {
   const { tasks, today, loaded, error } = useTodoSync();
+  return <TaskResults {...{query,onOpen,tasks,today,loaded,error}}/>;
+}
+export function TaskResults({query,onOpen,tasks,today,loaded,error,readOnly}:{query:string;onOpen?:(t:TaskItem)=>void;tasks:TaskItem[];today:string;loaded:boolean;error?:string|null;readOnly?:boolean}){
   const r = useMemo(() => runTaskQuery(tasks, query, today), [tasks, query, today]);
   return (
     <div className="todo-query">
       <div className="todo-query-head">{tr("待办查询")}{loaded && <small>{r.tasks.length < r.total ? tr("{total} 条，显示 {n} 条", { total: r.total, n: r.tasks.length }) : tr("{total} 条", { total: r.total })}</small>}</div>
       {error ? <TodoRetry error={error} /> : !loaded ? <div className="muted">{tr("正在载入…")}</div>
-        : r.tasks.length ? r.tasks.map((t) => <TaskRow key={`${t.noteId}:${t.line}`} t={t} today={today} onOpen={onOpen} />)
+        : r.tasks.length ? r.tasks.map((t) => <TaskRow key={`${t.noteId}:${t.line}`} t={t} today={today} readOnly={readOnly} onOpen={onOpen} />)
         : <div className="muted">{tr("没有符合条件的待办")}</div>}
       {r.errors.length > 0 && <div className="todo-err">{tr("看不懂的条件（已忽略）：{list}", { list: r.errors.join(tr("；")) })}</div>}
     </div>

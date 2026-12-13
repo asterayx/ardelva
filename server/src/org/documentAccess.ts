@@ -102,6 +102,8 @@ export const directOps = new Set([
   "comment",
   "resolve",
   "page",
+  "embed",
+  "chart",
   "summary",
   "cell",
   "save",

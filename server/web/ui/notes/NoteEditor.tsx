@@ -180,7 +180,7 @@ export function NoteEditor({ source, note, nativeCopy, onOpen, onState, handle, 
     if (checkpoint.current) clearTimeout(checkpoint.current);
     checkpoint.current = null;
     if(source && readOnlyRef.current) return;
-    const snapshot = content === saved.current && !saving.current ? undefined : { content, baseRev: rev.current };
+    const snapshot = content === saved.current && !saving.current ? undefined : { content, baseRev: rev.current, ...(current.current?.blocked?.() ? {manual:true} : {}) };
     draft.write(snapshot);
     return snapshot;
   };
@@ -467,7 +467,7 @@ export function NoteEditor({ source, note, nativeCopy, onOpen, onState, handle, 
           exists: (target) => !!resolveLink(target, mdPaths(), note.path) || !!fileByTarget(target),
           host: () => source ? note : useNotes.getState().notes[note.id] ?? note,
           library:source ? {
-            table:{load:query=>current.current!.table.load(query),open:id=>current.current!.table.open(id)},
+            table:{index:()=>current.current!.table.index(),subscribe:fn=>current.current!.table.subscribe(fn),load:query=>current.current!.table.load(query),chart:query=>current.current!.table.chart(query),open:id=>current.current!.table.open(id)},
             list:()=>current.current!.list(),
             read:id=>current.current!.read(id),
           } : undefined,

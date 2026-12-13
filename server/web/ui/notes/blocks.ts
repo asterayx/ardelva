@@ -8,7 +8,8 @@ import { Decoration, type DecorationSet, EditorView, WidgetType } from "@codemir
 import katex from "katex";
 import { createRoot, type Root } from "react-dom/client";
 import { createElement } from "react";
-import { Markdown } from "../../markdown/Markdown";
+import { Markdown,MarkdownHost } from "../../markdown/Markdown";
+import {NetworkQuery} from "./NetworkQuery";
 import { TaskQueryView } from "./Todos";
 import { CalendarQueryView } from "./CalendarQuery";
 import { PagesQueryView } from "./PagesQuery";
@@ -231,8 +232,9 @@ class EmbedWidget extends WidgetType {
     }, true);
     body.addEventListener("mousedown", (e) => e.stopPropagation());
 
-    let lastRev = -1;
+    let lastRev = -1, generation=0;
     const load = () => {
+      const request=++generation;
       const library=this.o.library;
       const scoped=async()=>{
         if(!library)return embedContent(this.link,this.host,0);
@@ -242,21 +244,33 @@ class EmbedWidget extends WidgetType {
         const hit=notes.find(n=>n.path===path);
         if(!hit)return null;
         const {note,content}=await library.read(hit.id);
-        const text=extractSubpath(content??"",sub);
+        const md=content??"";
+        const text=extractSubpath(md.slice(splitFrontmatterBlock(md)?.end??0),sub);
         return text===null?null:{note,text};
       };
       scoped().then((r) => {
-        if (!wrap.isConnected && lastRev !== -1) return;
-        if (!r) { body.textContent = tl("找不到「{name}」", { name: this.link }); body.classList.add("missing"); return; }
-        lastRev = r.note.rev;
-        body.textContent = "";
-        if(library){body.textContent=r.text;return;}
-        this.root ??= createRoot(body);
-        this.root.render(createElement(Markdown, { text: r.text, className: "embed-md" }));
-        setTimeout(() => view.requestMeasure(), 50);
-      }).catch(() => { body.textContent = tl("载入失败"); });
+        if(request!==generation||!wrap.isConnected)return;
+        this.root??=createRoot(body);
+        body.classList.toggle("missing",!r);
+        if(!r){this.root.render(tl("找不到「{name}」",{name:this.link}));return}
+        lastRev=r.note.rev;
+        const markdown=createElement(Markdown,{text:r.text,className:"embed-md"});
+        this.root.render(library?createElement(MarkdownHost.Provider,{value:{
+          openNote:this.o.openLink,
+          chart:source=>createElement(ChartBlock,{source,network:library.table})
+        }},markdown):markdown);
+        setTimeout(()=>view.requestMeasure(),50);
+      }).catch(()=>{
+        if(request!==generation||!wrap.isConnected)return;
+        this.root??=createRoot(body);
+        this.root.render(tl("载入失败"));
+      });
     };
     load();
+    if(this.o.library)this.unsub=this.o.library.table.subscribe(()=>{
+      this.root?.render(null);
+      load();
+    });
     // 被嵌入的笔记改了：重新载入
     if(!this.o.library)this.unsub = useNotes.subscribe((s, prev) => {
       if (s.notes === prev.notes || lastRev < 0) return;
@@ -594,14 +608,14 @@ class TableWidget extends WidgetType {
 /// ```tasks 查询块：列出符合条件的待办（可以直接勾选、改到期日，点一条打开它所在的笔记）
 class TasksQueryWidget extends WidgetType {
   private root: Root | null = null;
-  constructor(readonly query: string, readonly open: (target: string) => void) { super(); }
+  constructor(readonly query: string, readonly open: (target: string) => void,readonly source?:import("./TableEmbed").EmbedSource) { super(); }
   eq(o: TasksQueryWidget) { return o.query === this.query; }
   toDOM(view: EditorView) {
     const dom = document.createElement("div");
     dom.className = "cm-tasks-query";
     dom.addEventListener("mousedown", (e) => e.stopPropagation());
     this.root = createRoot(dom);
-    this.root.render(createElement(TaskQueryView, { query: this.query, onOpen: (t: TaskItem) => this.open(t.path.replace(/\.md$/i, "")) }));
+    this.root.render(this.source ? createElement(NetworkQuery,{source:this.source,query:this.query,open:this.open}):createElement(TaskQueryView, { query: this.query, onOpen: (t: TaskItem) => this.open(t.path.replace(/\.md$/i, "")) }));
     setTimeout(() => view.requestMeasure(), 50);
     return dom;
   }
@@ -648,14 +662,14 @@ class TableEmbedWidget extends WidgetType {
 /// ```chart 块：用表格的数据画图（src/tables/chart.ts 是写法）
 class ChartWidget extends WidgetType {
   private root: Root | null = null;
-  constructor(readonly source: string) { super(); }
+  constructor(readonly source: string,readonly network?:import("./TableEmbed").EmbedSource) { super(); }
   eq(o: ChartWidget) { return o.source === this.source; }
   toDOM(view: EditorView) {
     const dom = document.createElement("div");
     dom.className = "cm-tasks-query";
     dom.addEventListener("mousedown", (e) => e.stopPropagation());
     this.root = createRoot(dom);
-    this.root.render(createElement(ChartBlock, { source: this.source }));
+    this.root.render(createElement(ChartBlock, { source: this.source, network:this.network }));
     setTimeout(() => view.requestMeasure(), 50);
     return dom;
   }
@@ -668,14 +682,14 @@ type PageSelf = { path: string; props: Record<string, PropValue> } | null;
 class PagesQueryWidget extends WidgetType {
   private root: Root | null = null;
   private readonly selfKey: string;
-  constructor(readonly query: string, readonly self: PageSelf, readonly open: (target: string) => void) { super(); this.selfKey = JSON.stringify(self); }
+  constructor(readonly query: string, readonly self: PageSelf, readonly open: (target: string) => void,readonly source?:import("./TableEmbed").EmbedSource) { super(); this.selfKey = JSON.stringify(self); }
   eq(o: PagesQueryWidget) { return o.query === this.query && o.selfKey === this.selfKey; }
   toDOM(view: EditorView) {
     const dom = document.createElement("div");
     dom.className = "cm-tasks-query";
     dom.addEventListener("mousedown", (e) => e.stopPropagation());
     this.root = createRoot(dom);
-    this.root.render(createElement(PagesQueryView, { query: this.query, self: this.self, onOpen: this.open }));
+    this.root.render(this.source ? createElement(NetworkQuery,{source:this.source,query:this.query,open:this.open,self:this.self}):createElement(PagesQueryView, { query: this.query, self: this.self, onOpen: this.open }));
     setTimeout(() => view.requestMeasure(), 50);
     return dom;
   }
@@ -781,7 +795,7 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
       }
       const flang = fence[2].toLowerCase();
       // These widgets use personal stores. Never invoke them for a network note.
-      if (o.library && ["tasks","pages","calendar","chart","html","htm","svg"].includes(flang)) {
+      if (o.library && ["calendar","html","htm","svg"].includes(flang)) {
         ln=end+1;
         continue;
       }
@@ -791,13 +805,13 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
       }
       if (fence[2].toLowerCase() === "tasks" && end <= doc.lines && !touched(line.from, last.to)) {
         const code = end > ln + 1 ? doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to) : "";
-        decos.push(Decoration.replace({ widget: new TasksQueryWidget(code, o.openLink), block: true }).range(line.from, last.to));
+        decos.push(Decoration.replace({ widget: new TasksQueryWidget(code, o.openLink,o.library?.table), block: true }).range(line.from, last.to));
       }
       if (fence[2].toLowerCase() === "pages" && end <= doc.lines && !touched(line.from, last.to)) {
         const code = end > ln + 1 ? doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to) : "";
         const host = o.host?.();
         const self = host ? { path: host.path, props: pageProps } : null;
-        decos.push(Decoration.replace({ widget: new PagesQueryWidget(code, self, o.openLink), block: true }).range(line.from, last.to));
+        decos.push(Decoration.replace({ widget: new PagesQueryWidget(code, self, o.openLink,o.library?.table), block: true }).range(line.from, last.to));
       }
       if (fence[2].toLowerCase() === "table" && end <= doc.lines && !touched(line.from, last.to)) {
         const code = end > ln + 1 ? doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to) : "";
@@ -805,7 +819,7 @@ function build(state: EditorState, o: LiveOptions, host: () => NoteMeta | null):
       }
       if (fence[2].toLowerCase() === "chart" && end <= doc.lines && !touched(line.from, last.to)) {
         const code = end > ln + 1 ? doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to) : "";
-        decos.push(Decoration.replace({ widget: new ChartWidget(code), block: true }).range(line.from, last.to));
+        decos.push(Decoration.replace({ widget: new ChartWidget(code,o.library?.table), block: true }).range(line.from, last.to));
       }
       if (fence[2].toLowerCase() === "calendar" && end <= doc.lines && !touched(line.from, last.to)) {
         const code = end > ln + 1 ? doc.sliceString(doc.line(ln + 1).from, doc.line(end - 1).to) : "";

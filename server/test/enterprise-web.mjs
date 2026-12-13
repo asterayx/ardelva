@@ -34,6 +34,17 @@ try{
    await e.page.locator(".library-note .cm-h1").filter({hasText:"欢迎加入 "+width}).waitFor();
    await e.page.getByRole("button",{name:"下载 Markdown",exact:true}).waitFor();
    assert.equal(await e.page.getByRole("button",{name:"移入回收站"}).count(),0);
+   const history=e.page.locator(".document-versions");
+   await history.locator("summary").click();
+   await history.getByRole("button",{name:"载入为草稿"}).last().click();
+   await e.page.getByText("正在预览历史版本",{exact:false}).waitFor();
+   // Wait beyond the debounce interval, then leave the editor. No version
+   // should be published merely by viewing a historical draft.
+   await e.page.waitForTimeout(1400);
+   await e.call("go","/enterprise");
+   await e.page.getByText("北辰",{exact:true}).click();
+   await e.page.locator(".ent-room").first().click();
+   await e.page.locator(".ent-home .cm-h1").filter({hasText:"欢迎加入 "+width}).waitFor();
    assert.deepEqual(e.errors,[]); await e.close();
    console.log("WebEmbed",width,"ok");
  }

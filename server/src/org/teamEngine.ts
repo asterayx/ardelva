@@ -1,3 +1,4 @@
+import {TableReader} from "../tables";
 import {folderRank,grant} from "./documentAccess";
 import {presentation,type Presentation} from "../tables/presentation";
 // A request-local data source. Never let a personal note or a table from another room
@@ -378,5 +379,22 @@ export class TeamEngine {
     });
     const byId = new Map(this.all().map((r) => [r.id, r]));
     return selected.map((r) => byId.get(r.id)!);
+  }
+}
+
+// The route checks the requested table before this reader is constructed.
+// A name in a block cannot switch the source to another table or library.
+export class AuthorizedTable extends TableReader {
+  constructor(private team:TeamEngine,private lang:string){ super(); }
+  protected language(){return this.lang;}
+  engine(){return this.team.engine;}
+  find(ref:string){
+    const t=this.team.visible();
+    return t && (t.id===ref || t.name.toLowerCase()===ref.toLowerCase()) ? t : null;
+  }
+  need(ref:string){
+    const table=this.find(ref);
+    check(table,"表格不存在",404);
+    return table;
   }
 }

@@ -1,3 +1,5 @@
+import {Cloud} from "lucide-react";
+import {readFolder,type Page} from "../lib/networkFolder";
 import {DocumentAccess} from "./DocumentAccess";
 import { Link, useLocation, useSearch } from "wouter";
 import { useStore } from "../lib/store";
@@ -60,11 +62,11 @@ function Homepage({base,item,open,editor,s,go}:{s:SpaceData;go:(id:string)=>void
     <div className="team-line">
       <button className="btn sm ghost" onClick={open}><FileText size={15}/> README.md</button>
       <small>v{item.rev}</small>
-      <button className="btn sm" onClick={open}>{editor?"编辑与评论":"查看评论"}</button>
+      <button className="btn sm" onClick={open}>{editor?t("编辑与评论"):t("查看评论")}</button>
     </div>
     {status}
     {data && (data.text ? <NetworkNote preview item={{...item,text:data.text}} {...{s,go,base}}/> :
-      <p className="hint">{editor?"在首页写下空间用途、协作约定和阅读建议。":"空间首页尚未填写。"}</p>)}
+      <p className="hint">{editor?t("在首页写下空间用途、协作约定和阅读建议。"):t("空间首页尚未填写。")}</p>)}
   </section>;
 }
 const icons = {
@@ -460,25 +462,13 @@ function Room({
   back: () => void;
   native: boolean;
 }) {
-  type Page = SpaceData & { itemCursor: string; more: boolean; unchanged: boolean };
   const cached = useRef<Page | undefined>(undefined);
   const { data: s, status, refresh } = useData<SpaceData>(async signal => {
     const prev = cached.current;
-    const read = (query: string) => api<Page>("GET", base + "?page=1&" + query, undefined, {signal});
     try {
-      let page = await read(prev ? "since=" + encodeURIComponent(prev.itemCursor) : "");
-      if (page.unchanged && prev && prev.itemCursor === page.itemCursor) page.items = prev.items;
-      // Never combine pages from different permission or content revisions.
-      for (let retries = 0; page.more;) {
-        const next = await read("start=" + page.items.length);
-        if (next.itemCursor !== page.itemCursor) {
-          if (++retries > 2) throw new Error(t("空间内容已更新，请刷新重试"));
-          page = await read("");
-        } else {
-          page.items.push(...next.items);
-          page.more = next.more;
-        }
-      }
+      const page=await readFolder(base,signal,prev);
+      if(!signal.aborted && !page.unchanged)
+        window.dispatchEvent(new CustomEvent("folder-items",{detail:{base,page}}));
       if (!signal.aborted) cached.current = page;
       return page;
     } catch (e) {
@@ -555,7 +545,19 @@ function Room({
   const [shown, showMore] = useState(50);
   useEffect(() => showMore(50), [tab, kind, folder, found]);
   const [tag,pickTag]=useState("");
-  const tags=[...new Set(s?.items.filter(i=>!i.deleted).flatMap(i=>i.tags??[]))].sort();
+  function filterTag(value:string){
+    pickTag(value);
+    showMore(50);
+    chooseFolder("");
+    setKind("");
+    setQuery("");
+    setFound(undefined);
+    exit();
+  }
+  const tags=[...new Set(s?.items.filter(i=>!i.deleted).flatMap(i=>i.tags??[]).flatMap(t=>{
+    const parts=t.split("/");
+    return parts.map((_,i)=>parts.slice(0,i+1).join("/"));
+  }))].sort();
   const home=s?.items.find(i=>i.home&&!i.deleted);
   const list = (s?.items ?? []).filter((i) =>
     tab === "trash"
@@ -592,7 +594,7 @@ function Room({
       {failure}
       {s &&
         (entry ? (
-          <Detail onFiles={refresh} key={entry} {...{ base, s, entry, native, counter, send, exit, go }} />
+          <Detail onTag={filterTag} onFiles={refresh} key={entry} {...{ base, s, entry, native, counter, send, exit, go }} />
         ) : (
           <>
             <div className="team-line">
@@ -1142,6 +1144,7 @@ function TaskFields({
 }
 
 function Detail({
+  onTag,
   base,
   s,
   entry,
@@ -1157,6 +1160,7 @@ function Detail({
   s: SpaceData;
   entry: string;
   onFiles:()=>void;
+  onTag?:(tag:string)=>void;
   native: boolean;
   counter: number;
   send: Send;
@@ -1221,14 +1225,14 @@ function Detail({
     <>
       {status}
       {node}
-      <div className="team-line">
-        <h2>{item.title}</h2>
+      <div className="team-line document-heading">
+        <h2><Cloud size={15} aria-label={t("网络文件夹")}/> {item.title}</h2>
         {!edit && item.kind !== "table" && <TeamActivity {...{ base, item, s }} />}
         <small>
           {names()[item.kind]} · {person(s.people, item.author)} · v{item.rev}
         </small>
       </div>
-      {!edit&&item.documentRole&&<details className="team-card">
+      {!edit&&item.documentRole&&<details className="team-card document-properties">
         <summary>{t("属性")} · {effective==="reviewer"?t("审阅"):permissions()[effective]} {(item.tags??[]).map(x=>" #"+x)}</summary>
         <div className="team-line">
           {(admin||s.manager)&&!item.home&&<button className="btn sm" onClick={()=>manage(true)}>{t("文档访问权限")}</button>}
@@ -1304,7 +1308,7 @@ function Detail({
         <TeamSheet {...{ base, s, item, editor, admin, submit, counter, native }} />
       ) : (
         <>
-          <NetworkNote key={edit&&editor?"edit":"read"} {...{s,base,item,go,refresh,initial}} upload={roles.indexOf(folderRole)>=2?upload:undefined}
+          <NetworkNote key={edit&&editor?"edit":"read"} {...{s,base,item,go,refresh,initial,onTag}} upload={roles.indexOf(folderRole)>=2?upload:undefined}
             editing={edit&&editor} setEditing={editor?value=>{restore(undefined);setEdit(value)}:undefined}/>
           {!edit&&<>
           <div className="team-line">
@@ -1328,7 +1332,7 @@ function Detail({
           </div>
           {item.kind === "task" && <Task key={item.rev} {...{ item, s, editor, submit }} />}
           {item.history.length > 1 && (
-            <details className="team-card">
+            <details className="team-card document-versions">
               <summary>{t("历史版本")}</summary>
               {item.history.map((v) => (
                 <div key={v.rev} className="team-line">
@@ -1436,7 +1440,7 @@ function Discussion({
     });
   const quoted = (id: string) => item.comments.find((c) => c.id === id)?.text.slice(0, 120);
   return (
-    <section className="team-card">
+    <section className="team-card document-thread">
       <h3>
         {t("讨论")} · {item.comments.length}
       </h3>

@@ -21,7 +21,7 @@ import { t } from "../lib/i18n";
 export const chartBlock: { render: ((source: string) => ReactNode) | null } = { render: null };
 
 /// openNote：点了回复里的 [[笔记]]（App 里交给 App 打开；不给就由网页自己打开）
-export const MarkdownHost = createContext<{ copy?: (text: string) => void; fullscreen?: (html: string, title: string) => void; openNote?: (target: string) => void } | null>(null);
+export const MarkdownHost = createContext<{ chart?:(source:string)=>ReactNode; copy?: (text: string) => void; fullscreen?: (html: string, title: string) => void; openNote?: (target: string) => void } | null>(null);
 
 /// Markdown 渲染：GFM（表格、任务列表、删除线、自动链接）+ 公式（KaTeX）+ 代码高亮（Shiki，按需加载）+ [[笔记]] 链接。
 /// 不渲染原始 HTML（react-markdown 默认行为），链接只允许 http(s)/mailto 等安全协议。
@@ -54,13 +54,19 @@ const components: Components = {
     if (!isValidElement(el)) return <pre>{children}</pre>;
     const lang = /language-([\w+#.-]+)/.exec(el.props.className ?? "")?.[1];
     // 助理画的图（table_chart）：```chart 块由服务器按表格算数据，这里画出来
-    if (lang === "chart" && chartBlock.render) return chartBlock.render(String(el.props.children ?? ""));
+    if (lang === "chart") return <MarkdownChart source={String(el.props.children ?? "")}/>;
     return <CodeBlock code={String(el.props.children ?? "").replace(/\n$/, "")} lang={lang} />;
   },
   code: ({ children }) => <code className="md-inline-code">{children}</code>,
 };
 
 /// [[笔记]]：点了打开那篇（App 里交给 App）
+function MarkdownChart({source}:{source:string}){
+  const host=useContext(MarkdownHost);
+  const render=host?.chart??chartBlock.render;
+  return render?render(source):<CodeBlock code={source} lang="chart"/>;
+}
+
 function NoteLink({ target, children }: { target: string; children?: ReactNode }) {
   const host = useContext(MarkdownHost);
   return (
