@@ -190,6 +190,7 @@ function Timeline({ s, item, base, row, fields, close }: Props & { close: () => 
       <strong>
         {item.title} {row && " · " + (row.cells[fields?.[0]?.id ?? ""] || row.id.slice(0, 8))}
       </strong>
+      {row&&<small>{t("行归属")} · {who(row.owner)}</small>}
       {row && (
         <select
           className="select"

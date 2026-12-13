@@ -38,6 +38,7 @@ type Props = {
   go: (id: string) => void;
   upload?: (file: File) => Promise<string | null>;
   refresh?: () => void;
+  saved?: (rev:number,text:string)=>void;
   editing?: boolean;
   setEditing?: (value: boolean) => void;
   preview?: boolean;
@@ -58,6 +59,7 @@ export function NetworkNote({
   go,
   upload,
   refresh,
+  saved,
   editing,
   setEditing,
   preview,
@@ -153,7 +155,12 @@ export function NetworkNote({
           opts?.keepalive && new Blob([body.content]).size < 60000 ? { keepalive: true } : undefined,
         );
         accepted.current = undefined;
-        if (mounted.current) refresh?.();
+        // Pin a review opened immediately after saving to the acknowledged
+        // revision, even when the background detail request is still in flight.
+        if (mounted.current) {
+          saved?.(result.rev,result.content??body.content);
+          refresh?.();
+        }
         return { note: { ...note, rev: result.rev }, content: result.content };
       } catch (e) {
         if (e instanceof APIError && [403, 404, 409].includes(e.status)) {

@@ -35,3 +35,5 @@
 本地回归使用 `npm run test:enterprise`、`npm run test:team-web` 和 `npm run test:embed`。私有化负载测试在构建后运行 `npm run test:team-host`，总人数含所有者，上限为 200。演示站只做授权账号验收，不运行压力测试。
 
 [青岚试点样例](library-sample.mjs)使用虚构数据。全员空间内的「青岚试点周报」通过 `chart` 和 `table` 块引用「青岚试点交付进度」。正文是周报写作时的快照，图表与明细按访问者当前权限读取。两名模拟成员分别审阅和编辑周报。打开属性可以核对授权，打开协作记录可以对照版本。详细边界见 [V3 验收说明](../../docs/library-v3.md)。
+
+在登录模拟成员后可直接打开 [周报](https://demo.ardelva.com/spaces?org=o-3km0zd39qgzpuo6cy82u&space=c6098e21-d562-4708-8a3c-64874362056b&item=dbe3f394-7d48-431c-bedc-14807646bb1f) 和 [进度表](https://demo.ardelva.com/spaces?org=o-3km0zd39qgzpuo6cy82u&space=c6098e21-d562-4708-8a3c-64874362056b&item=415b4c34-2d7c-4f81-9c0b-fefb3f6b433f)。手机上点行首的历史图标查看归属人和该行的协作记录。窄屏默认列宽只影响当前设备显示。重命名和移动文件位于「属性」中。

@@ -61,10 +61,19 @@ try {
     await click(project);
     await p.locator(".team-row").filter({ hasText: "秋季计划" }).click();
     await p.locator(".library-note .cm-content[contenteditable=true]").filter({hasText:"更新稿"}).waitFor();
+    // The save response must be sufficient to open a review. Hold all
+    // background detail reads until the review is pinned to that revision.
+    const detailURL="**/spaces/*/detail/*";
+    let release;
+    const gate=new Promise(done=>{release=done});
+    await p.route(detailURL,async route=>{await gate;await route.continue().catch(()=>{})});
     await p.unroute(saveURL);
     await click("保存");
     await p.getByText("更新稿", { exact: true }).waitFor();
+    await p.locator(".document-heading small").filter({hasText:"v2"}).waitFor();
     await click("协作记录");
+    release();
+    await p.unroute(detailURL);
     await dialog.getByPlaceholder("填写评审意见").fill("请加上预算");
     await click("建议修改", dialog);
     await dialog
@@ -98,6 +107,8 @@ try {
     await dialog.getByLabel("标题").fill("工作分工");
     await click("保存", dialog);
     await click("添加记录");
+    if((await p.viewportSize()).width<=600)
+      assert.ok(await p.locator(".team-table tbody tr td").first().evaluate(cell=>cell.offsetWidth<=52));
     await click("名称 1");
     const root = "/o/" + org.id + "/spaces";
     const room = (await dev.api("GET", root)).spaces.find((s) => s.name === project);

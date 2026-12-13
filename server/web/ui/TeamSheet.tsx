@@ -196,8 +196,20 @@ function SheetEditor({
   const grid = useRef<HTMLDivElement>(null);
   const dragged = useRef<Draft | null>(null);
   const [menu, context] = useState<Draft>();
+  const [compact,setCompact]=useState(()=>window.matchMedia("(max-width:600px)").matches);
+  useEffect(()=>{
+    const query=window.matchMedia("(max-width:600px)");
+    const resize=()=>setCompact(query.matches);
+    query.addEventListener("change",resize);
+    return ()=>query.removeEventListener("change",resize);
+  },[]);
   const selectedView=sheet.views.find(v=>v.id===params.view);
   const [widths,resize]=useState<Record<string,number>>(sheet.presentation?.widths??{});
+  // Compact defaults are display-only. Never save device widths into a shared view.
+  const displayWidths=compact?{
+    ...Object.fromEntries(visibleFields.map(f=>[f.id,["number","formula"].includes(f.type)?94:118])),
+    ...widths
+  }:widths;
   const [layout, mode] = useState<string>(sheet.presentation?.layout??"grid");
   const bulkFields = visibleFields.filter((f) => editable(f) && f.type !== "relation");
   const selectFields = visibleFields.filter((f) => ["number", "formula"].includes(f.type));
@@ -555,8 +567,8 @@ function SheetEditor({
           }}
         >
           <TableGrid columns={visibleFields} rows={rows.slice(windowStart,windowEnd)}
-            view={{id:params.view,name:"",hidden:[],filters:[],sorts:params.sort?[{column:params.sort,desc:params.desc}]:selectedView?.sorts??[],widths}}
-            indexWidth={138} endWidth={admin?100:0} indexHeader={<th>{t("行归属")}</th>} endHeader={admin?<th/>:undefined}
+            view={{id:params.view,name:"",hidden:[],filters:[],sorts:params.sort?[{column:params.sort,desc:params.desc}]:selectedView?.sorts??[],widths:displayWidths}}
+            indexWidth={compact?48:138} endWidth={admin?100:0} indexHeader={<th aria-label={compact?t("行记录"):t("行归属")}>{compact?"#":t("行归属")}</th>} endHeader={admin?<th/>:undefined}
             onColumnMenu={(_,f)=>patch({sort:f.id,desc:params.sort===f.id&&!params.desc})}
             onResize={(id,w)=>resize(old=>({...old,[id]:w}))}
             before={!!windowStart && <tr aria-hidden="true" style={{height:windowStart*62}}/>}
@@ -564,8 +576,8 @@ function SheetEditor({
             row={(r,index)=>{
               const i=index+windowStart;
               return <>
-                    <td>
-                      {who(r.owner)}{" "}
+                    <td title={t("行归属")+" · "+who(r.owner)}>
+                      {!compact&&who(r.owner)}{" "}
                       {!r.deleted && <TeamActivity {...{ base, item, s, row: r, fields: visibleFields }} />}
                     </td>
                     {visibleFields.map((f) => (

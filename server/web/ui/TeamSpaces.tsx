@@ -1170,6 +1170,7 @@ function Detail({
     data: item,
     status,
     refresh,
+    update,
   } = useData<Entry>((signal) => api("GET", base + "/detail/" + entry, undefined, { signal }));
   const [task, createTask] = useState(false);
   const [title, rename] = useState<string>();
@@ -1221,36 +1222,7 @@ function Detail({
     onFiles();
     return name;
   };
-  return (
-    <>
-      {status}
-      {node}
-      <div className="team-line document-heading">
-        <h2><Cloud size={15} aria-label={t("网络文件夹")}/> {item.title}</h2>
-        {!edit && item.kind !== "table" && <TeamActivity {...{ base, item, s }} />}
-        <small>
-          {names()[item.kind]} · {person(s.people, item.author)} · v{item.rev}
-        </small>
-      </div>
-      {!edit&&item.documentRole&&<details className="team-card document-properties">
-        <summary>{t("属性")} · {effective==="reviewer"?t("审阅"):permissions()[effective]} {(item.tags??[]).map(x=>" #"+x)}</summary>
-        <div className="team-line">
-          {(admin||s.manager)&&!item.home&&<button className="btn sm" onClick={()=>manage(true)}>{t("文档访问权限")}</button>}
-          {item.kind!=="file"&&<button className="btn sm" disabled={busy} onClick={()=>run(async()=>{
-            const r=await api<{name:string;content:string}>("GET",base+"/descriptor/"+entry);
-            const name=r.name.split("/").at(-1)!;
-            const file=new File([r.content],name,{type:item.kind==="table"?"application/json":"text/markdown"});
-            if(native)post("spaceFile",{name,bytes:await encode(file)});else saveBlob(file,name);
-          })}>{item.kind==="table"?t("导出表格定义（不含记录）"):t("导出含协作记录的 Markdown")}</button>}
-        </div>
-        {editor&&roles.indexOf(folderRole)>=2&&item.kind==="table"&&<div className="team-line">
-          <input className="input" aria-label={t("标签")} value={draftTags??item.tags?.join(", ")??""} onChange={e=>changeTags(e.target.value)}/>
-          <button className="btn sm" disabled={draftTags===undefined||busy} onClick={()=>run(async()=>{await submit("tags",{rev:item.rev,tags:draftTags?.split(/[,，]/).map(x=>x.trim()).filter(Boolean)});changeTags(undefined)})}>{t("保存标签")}</button>
-        </div>}
-        {item.home&&(admin||s.manager)&&<Access s={s} admin={admin} send={async(op,b)=>{await send(op,b);refresh()}} back={exit}/>}
-      </details>}
-      {access&&<DocumentAccess s={s} path={base+"/documentAccess/"+entry} close={()=>manage(false)} done={()=>{refresh();onFiles()}}/>}
-      {editor && roles.indexOf(folderRole)>=2 && !edit && !item.home && (
+  const fileActions=editor && roles.indexOf(folderRole)>=2 && !edit && !item.home && (
         <div className="team-line">
           {title === undefined ? (
             <button className="btn sm" onClick={() => rename(item.title)}>
@@ -1288,7 +1260,38 @@ function Detail({
             </button>
           )}
         </div>
-      )}
+      );
+  return (
+    <>
+      {status}
+      {node}
+      <div className="team-line document-heading">
+        <h2><Cloud size={15} aria-label={t("网络文件夹")}/> {item.title}</h2>
+        {!edit && item.kind !== "table" && <TeamActivity {...{ base, item, s }} />}
+        <small>
+          {names()[item.kind]} · {person(s.people, item.author)} · v{item.rev}
+        </small>
+      </div>
+      {!edit&&item.documentRole&&<details className="team-card document-properties">
+        <summary>{t("属性")} · {effective==="reviewer"?t("审阅"):permissions()[effective]} {(item.tags??[]).map(x=>" #"+x)}</summary>
+        <div className="team-line">
+          {(admin||s.manager)&&!item.home&&<button className="btn sm" onClick={()=>manage(true)}>{t("文档访问权限")}</button>}
+          {item.kind!=="file"&&<button className="btn sm" disabled={busy} onClick={()=>run(async()=>{
+            const r=await api<{name:string;content:string}>("GET",base+"/descriptor/"+entry);
+            const name=r.name.split("/").at(-1)!;
+            const file=new File([r.content],name,{type:item.kind==="table"?"application/json":"text/markdown"});
+            if(native)post("spaceFile",{name,bytes:await encode(file)});else saveBlob(file,name);
+          })}>{item.kind==="table"?t("导出表格定义（不含记录）"):t("导出含协作记录的 Markdown")}</button>}
+        </div>
+        {editor&&roles.indexOf(folderRole)>=2&&item.kind==="table"&&<div className="team-line">
+          <input className="input" aria-label={t("标签")} value={draftTags??item.tags?.join(", ")??""} onChange={e=>changeTags(e.target.value)}/>
+          <button className="btn sm" disabled={draftTags===undefined||busy} onClick={()=>run(async()=>{await submit("tags",{rev:item.rev,tags:draftTags?.split(/[,，]/).map(x=>x.trim()).filter(Boolean)});changeTags(undefined)})}>{t("保存标签")}</button>
+        </div>}
+        {fileActions}
+        {item.home&&(admin||s.manager)&&<Access s={s} admin={admin} send={async(op,b)=>{await send(op,b);refresh()}} back={exit}/>}
+      </details>}
+      {access&&<DocumentAccess s={s} path={base+"/documentAccess/"+entry} close={()=>manage(false)} done={()=>{refresh();onFiles()}}/>}
+      {!item.documentRole&&fileActions}
       {task && editor && (
         <NewItem
           base={base}
@@ -1309,6 +1312,7 @@ function Detail({
       ) : (
         <>
           <NetworkNote key={edit&&editor?"edit":"read"} {...{s,base,item,go,refresh,initial,onTag}} upload={roles.indexOf(folderRole)>=2?upload:undefined}
+            saved={(rev,text)=>update(previous=>previous && previous.rev<rev?{...previous,rev,text}:previous)}
             editing={edit&&editor} setEditing={editor?value=>{restore(undefined);setEdit(value)}:undefined}/>
           {!edit&&<>
           <div className="team-line">
