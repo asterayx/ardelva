@@ -907,18 +907,11 @@ final class NotesStore {
         try prepareAccount(api, userID: userID)
     }
 
-    nonisolated static func noteIdentity(server: String, token: String, userID: String?) -> (current: String, fixedToken: String?) {
-        let parts = token.components(separatedBy: "~")
-        let digest = Data(SHA256.hash(data: Data(token.utf8))).base64EncodedString()
-        let legacy = server + "|legacy:" + digest
-        let current = userID.map { server + "|" + $0 } ?? (parts.count == 3 ? server + "|" + parts[0] : legacy)
-        return (current, parts.count == 1 ? legacy : nil)
-    }
-
     private func prepareAccount(_ api: CloudAPI, userID: String?) throws {
         // 换了服务器或账号：从头同步。上一个账号的笔记不能传到新账号里：整个文件夹挪到一边留作备份，
         // 新账号的笔记重新下载。第一次同步（以前没登录过）时本机已有的笔记照常上传
-        let (account, fixedToken) = Self.noteIdentity(server: api.base, token: api.token, userID: userID)
+        let digest = Data(SHA256.hash(data: Data(api.token.utf8))).base64EncodedString()
+        let (account, fixedToken) = CloudAccount.noteIdentity(server: api.base, token: api.token, userID: userID, digest: digest)
         if state.account != account || state.switching == true {
             // 旧状态损坏或临时不可读时，不能把整库当成首次登录时的待上传文件。
             if state.account.isEmpty && fm.fileExists(atPath: stateURL.path) {

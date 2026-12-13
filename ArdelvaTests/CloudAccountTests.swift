@@ -21,14 +21,14 @@ final class CloudAccountTests: XCTestCase {
     }
 
     func testNotesBindOnlyTheSameFixedTokenAndServer() {
-        let prior = NotesStore.noteIdentity(server: a.server, token: a.token, userID: nil)
-        let bound = NotesStore.noteIdentity(server: a.server, token: a.token, userID: a.userID)
+        let prior = CloudAccount.noteIdentity(server: a.server, token: a.token, userID: nil, digest: "hash-A")
+        let bound = CloudAccount.noteIdentity(server: a.server, token: a.token, userID: a.userID, digest: "hash-A")
         XCTAssertEqual(bound.current, a.server + "|alice")
         XCTAssertEqual(bound.fixedToken, prior.current)
         XCTAssertFalse(prior.current.contains(a.token))
-        XCTAssertNotEqual(bound.fixedToken, NotesStore.noteIdentity(server: "https://other.example", token: a.token, userID: nil).current)
-        XCTAssertNotEqual(bound.fixedToken, NotesStore.noteIdentity(server: a.server, token: "other", userID: nil).current)
-        XCTAssertNil(NotesStore.noteIdentity(server: a.server, token: "alice~id~proof", userID: a.userID).fixedToken)
+        XCTAssertNotEqual(bound.fixedToken, CloudAccount.noteIdentity(server: "https://other.example", token: a.token, userID: nil, digest: "hash-A").current)
+        XCTAssertNotEqual(bound.fixedToken, CloudAccount.noteIdentity(server: a.server, token: "other", userID: nil, digest: "hash-B").current)
+        XCTAssertNil(CloudAccount.noteIdentity(server: a.server, token: "alice~id~proof", userID: a.userID, digest: "hash-C").fixedToken)
     }
 
     func testTokenIsBoundToExactServerAndPath() {

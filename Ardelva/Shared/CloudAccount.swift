@@ -36,6 +36,15 @@ struct CloudAccount: Codable, Equatable {
         return token
     }
 
+    /// The digest is the base64 SHA-256 of the exact credential. Only a fixed token
+    /// can bind a pre-login notebook to a verified account at the same endpoint.
+    static func noteIdentity(server: String, token: String, userID: String?, digest: String) -> (current: String, fixedToken: String?) {
+        let parts = token.components(separatedBy: "~")
+        let legacy = server + "|legacy:" + digest
+        let current = userID.map { server + "|" + $0 } ?? (parts.count == 3 ? server + "|" + parts[0] : legacy)
+        return (current, parts.count == 1 ? legacy : nil)
+    }
+
     var scope: String {
         Data(server.utf8).base64EncodedString() + "." + Data(userID.utf8).base64EncodedString()
     }
