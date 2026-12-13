@@ -20,6 +20,15 @@ try{
  const {spaces}=await dev.api("GET","/o/"+org.id+"/spaces");
  const dest="/o/"+org.id+"/spaces/"+spaces[0].id;
  assert.equal((await fetch(dev.base+"/api/notes",{headers:{Authorization:"Bearer "+dev.token}})).status,403);
+ const headers={Authorization:"Bearer "+dev.token};
+ const identity=await fetch(dev.base+"/api/me",{headers});
+ assert.equal((await identity.json()).personalStorage,"local");
+ assert.match(identity.headers.get("cache-control"),/no-store/);
+ for(const path of ["notes/file","notes/blob","tables","tables/import"]){
+   const refused=await fetch(dev.base+"/api/"+path,{headers,method:"POST",body:"{}"});
+   assert.equal(refused.status,403);
+   assert.match(refused.headers.get("cache-control"),/no-store/);
+ }
  await signIn(dev.token);
  const ids=await page.evaluate(async()=>{
    const {api}=await import("/web/lib/api.ts");

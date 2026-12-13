@@ -64,7 +64,20 @@ export default {
     headers.set("x-session-id", auth.sessionId);
     headers.set("x-session-secret", auth.secret);
     url.searchParams.delete("token");
-    return userStub(env, auth.userId).fetch(new Request(url.toString(), { method: req.method, headers, body: req.body, redirect: "manual" }));
+    // During a rolling deployment an active user object can still serve the old
+    // build. Enforce the storage boundary before forwarding any private body.
+    const local = env.PERSONAL_STORAGE === "local";
+    if (local && /^\/api\/(notes|tables)(?:\/|$)/.test(url.pathname)) {
+      return Response.json({error:"请使用本机个人知识库"}, {
+        status:403, headers:{"cache-control":"private, no-store"},
+      });
+    }
+    const response = await userStub(env, auth.userId).fetch(new Request(url.toString(), { method: req.method, headers, body: req.body, redirect: "manual" }));
+    if (local && url.pathname === "/api/me" && req.method === "GET" && response.ok) {
+      const me = await response.json<Record<string,unknown>>();
+      return Response.json({...me,personalStorage:"local"}, {headers:{"cache-control":"private, no-store"}});
+    }
+    return response;
   },
 } satisfies ExportedHandler<Env>;
 
