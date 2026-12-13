@@ -11,6 +11,7 @@
   <link rel="alternate" hreflang="x-default" href="https://ardelva.com/">
   <link rel="icon" href="/symbol.svg">
   <link rel="stylesheet" href="/site.css">
+  <script src="/scenarios.js" defer></script>
   <script src="/site.js" defer></script>
 </head>
 <body>
@@ -42,55 +43,41 @@
       <div id="demo">
         <div class="window">
           <div class="bar"><i aria-hidden="true"></i>⟦交互示例¦Interactive preview⟧</div>
-          <div class="workspace">
-            <div class="sidebar">
-              <strong><img src="/symbol.svg" alt="" width="24" height="24">⟦产品研究¦Research⟧</strong>
-              <fieldset>
-                <legend>⟦切换视图¦Switch view⟧</legend>
-                <label><input type="radio" name="view" value="notes" checked>{notes}⟦访谈笔记¦Notes⟧</label>
-                <label><input type="radio" name="view" value="board">{board}⟦验证看板¦Board⟧</label>
-                <label><input type="radio" name="view" value="review">{review}⟦团队评审¦Reviews⟧</label>
-              </fieldset>
+          <div class="demo-shell">
+            <div class="demo-sidebar">
+              <div class="demo-brand"><img src="/symbol.svg" alt="" width="22" height="22">Ardelva</div>
+              <div class="demo-modes" aria-label="⟦主菜单¦Main menu⟧">
+                <button type="button" data-mode="notes" aria-pressed="true">{notes}<span>⟦知识库¦Knowledge⟧</span></button>
+                <button type="button" data-mode="assistant" aria-pressed="false">{review}<span>⟦助理¦Assistant⟧</span></button>
+                <button type="button" data-mode="plan" aria-pressed="false">{calendar}<span>⟦计划¦Plan⟧</span></button>
+              </div>
+              <div class="demo-file-label">⟦最近打开 · 点选体验¦Recent · Click to explore⟧</div>
+              <button type="button" class="demo-file" data-scenario="research">{notes}<span>⟦灵感随记¦Voice ideas⟧<small>⟦录音、搜索与产品构想¦Voice, research & product concepts⟧</small></span></button>
+              <button type="button" class="demo-file" data-scenario="meeting">{notes}<span>⟦项目周会¦Project meeting⟧<small>⟦纪要、日程与行动项¦Minutes, calendar & actions⟧</small></span></button>
+              <div class="demo-sidebar-bottom"><span>⟦示例工作区¦Sample workspace⟧</span><button type="button" id="reset-demo">⟦重置演示¦Reset demo⟧</button></div>
             </div>
-            <article class="notes panel">
-              <div>
-                <div class="meta">{calendar} ⟦6 月 12 日 · 客户回访¦June 12 · Customer interview⟧</div>
-                <h2>⟦为什么试用只持续了一天？¦Why did the trial end after one day?⟧</h2>
-                <p>⟦“同事们都注册了，可一进来就看到一张空白页。大家不知道第一条该写什么，后来又回到群里讨论了。”¦“Everyone signed up, but we all landed on a blank page. Nobody knew what to write first, so we went back to the group chat.”⟧</p>
-                <h3>⟦下一步验证¦What to test⟧</h3>
-                <label><input type="checkbox" data-task="date" checked><span>⟦对照上月访谈¦Compare last month’s interviews⟧</span></label>
-                <label><input type="checkbox" data-task="list"><span>⟦准备一份可编辑的示例笔记¦Write an editable sample note⟧</span></label>
-                <label><input type="checkbox" data-task="page"><span>⟦观察新团队的首次协作¦Watch a new team try it⟧</span></label>
+            <div class="demo-main">
+              <div class="demo-toolbar"><span id="demo-breadcrumb"></span><div><button type="button" id="share-demo">⟦分享¦Share⟧</button><button type="button" id="export-demo" aria-label="⟦下载 Markdown¦Download Markdown⟧">↓ .md</button><button type="button" id="toggle-assistant" aria-pressed="true">{sparkle}⟦助理¦Assistant⟧</button></div></div>
+              <div class="demo-body">
+                <section class="demo-editor" aria-label="⟦笔记与计划¦Notes and plan⟧" tabindex="-1">
+                  <div id="note-view"><div class="demo-note-meta" id="note-meta"></div><h2 id="note-title"></h2>
+                    <div id="capture-controls"></div>
+                    <div id="meeting-input" hidden><div class="demo-input-label"><label for="manual-points">⟦手输关键要点¦Type key points⟧</label><button type="button" id="fill-points">⟦填入示例要点¦Use sample points⟧</button></div><textarea id="manual-points" rows="3" maxlength="1200" placeholder="⟦录音时也能记下重点，例如：首版不做自动跨项目合并…¦Add points while recording, e.g. no cross-project merging in version one…⟧"></textarea><small>⟦仅用于本页演示；生成纪要会保留你输入的内容。¦Local demo only; your points will be included in the minutes.⟧</small></div>
+                    <div id="recording-view" hidden><span class="demo-record-status"></span><p id="live-transcript"></p></div>
+                    <div id="note-content"></div><div id="task-list"></div><div id="note-actions"></div></div>
+                  <div id="plan-view" hidden><div class="demo-note-meta">⟦计划 / 待办¦Plan / Tasks⟧</div><h2>⟦项目跟进¦Project follow-up⟧</h2><div id="calendar-content"></div><h3>⟦待办¦Todos⟧</h3><div id="plan-tasks"></div></div>
+                  <div id="inline-card" hidden></div>
+                </section>
+                <section class="demo-agent" aria-label="⟦笔记助理¦Note assistant⟧">
+                  <div class="demo-agent-head">{sparkle}<strong>⟦笔记助理¦Note assistant⟧</strong><span>⟦带上当前笔记¦With this note⟧</span></div>
+                  <div id="demo-chat" role="log" aria-live="polite"></div>
+                  <div class="demo-composer"><div id="demo-suggestions"></div><div class="demo-compose-line"><button type="button" id="demo-mic" aria-label="⟦模拟语音输入¦Simulate voice input⟧">{mic}</button><span id="compose-hint">⟦点选上方问题，看看助理如何工作¦Try a suggestion above⟧</span></div></div>
+                </section>
               </div>
-              <aside>
-                <h3>{sparkle}⟦AI 助理¦AI assistant⟧</h3>
-                <p class="prompt">⟦上个月的访谈里有类似线索吗？¦Did we hear this last month?⟧</p>
-                <p>⟦有。另一个团队直到有人贴出周会纪要，才开始一起写。也许大家需要一份能接着写的内容。¦Yes. Another team only started writing together after someone shared meeting notes. A draft might make it easier to join in.⟧</p>
-                <details id="source" class="source">
-                  <summary>{notes}⟦查看原文 · 5 月 8 日¦Read source · May 8⟧</summary>
-                  <p>⟦“周会结束后我贴了纪要。那天下午，三位同事在上面补了细节。”¦“I posted the minutes after our weekly meeting. Three colleagues added details that afternoon.”⟧</p>
-                </details>
-              </aside>
-            </article>
-            <article class="board panel">
-              <div class="meta">{board} ⟦验证看板¦Experiment board⟧</div>
-              <h2>⟦示例笔记能让团队更快动笔吗？¦Can a sample note help teams get started?⟧</h2>
-              <div class="columns">
-                <section><h3>⟦待开始¦To do⟧</h3><div data-card="page">⟦观察新团队的首次协作¦Watch a new team try it⟧<small>⟦陈宇 · 周五¦Chen · Friday⟧</small></div></section>
-                <section><h3>⟦进行中¦In progress⟧</h3><div data-card="list">⟦准备一份可编辑的示例笔记¦Write an editable sample note⟧<small>⟦林夏 · 周三¦Lin · Wednesday⟧</small></div></section>
-                <section><h3>⟦已完成¦Done⟧</h3><div data-card="date">⟦对照上月访谈¦Compare last month’s interviews⟧<small>⟦林夏 · 6 月 12 日¦Lin · June 12⟧</small></div></section>
-              </div>
-            </article>
-            <article class="review panel">
-              <div class="meta">{review} ⟦团队知识库 · 评审记录¦Team knowledge base · Review history⟧</div>
-              <h2>⟦新团队的第一篇笔记¦A team’s first note⟧</h2>
-              <ol>
-                <li><b>⟦林夏¦Lin⟧</b> · 10:24<p>⟦两次访谈都提到了第一篇笔记。建议给新团队一份可以一起补充的周会纪要。¦Both interviews point to the first note. Let’s give new teams a draft meeting note to edit together.⟧</p></li>
-                <li><b>⟦陈宇¦Chen⟧</b> · 10:38<p>⟦也可能是周会本身促成了协作。能否比较同样开周会、有无示例的两组团队？¦The meeting itself may have prompted people to contribute. Can we compare teams that all hold weekly meetings, with and without a draft?⟧</p></li>
-                <li><b>⟦林夏¦Lin⟧</b> · 10:52<p>⟦已将这个想法标为待验证，并把两组的比较方法补进研究笔记。¦I marked this as a hypothesis and added the comparison to our research notes.⟧</p></li>
-              </ol>
-            </article>
+            </div>
           </div>
+          <div class="demo-caption"><span id="demo-status" role="status"></span><small>⟦可点击的模拟工作区 · 示例数据，无真实录音、联网或账号写入¦Clickable sample workspace · No live recording, search or account changes⟧</small></div>
+          <noscript><p>⟦启用 JavaScript 可体验笔记助理、会议纪要和任务跟踪。¦Enable JavaScript to try the note assistant, meeting notes and task tracking.⟧</p></noscript>
         </div>
       </div>
     </section>
