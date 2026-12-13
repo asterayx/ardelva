@@ -15,6 +15,7 @@ export interface Space {
   version: number;
 }
 export interface Member {
+  sample?: boolean;
   id: string;
   name: string;
 }

@@ -194,7 +194,7 @@ export function TeamSpaces({ menu, native = false }: { menu: ReactNode; native?:
               ) : <h1>{current?.name ?? t("团队空间")}</h1>}
               {org && current && <small>{current.role === "owner" ? t("所有者") : current.role === "admin" ? t("管理员") : t("普通成员")}</small>}
             </div>
-            {org && !native && <Link className="btn sm" href={"/org/" + encodeURIComponent(org)}>{t("组织与邀请")}</Link>}
+            {org && !native && <Link className="btn sm" href={"/org/" + encodeURIComponent(org)}>{current?.role === "owner" || current?.role === "admin" ? t("组织概览") : t("组织与邀请")}</Link>}
           </header>
           {status}
           {failure}
@@ -807,7 +807,7 @@ function Access({ s, send, back, admin }: { s: SpaceData; send: Send; back: () =
                 .filter(
                   (r, i) =>
                     i < 3 ||
-                    (s.role === "owner" && subject !== "*" && (r !== "owner" || subject.startsWith("u:"))),
+                    (s.role === "owner" && subject !== "*" && (r !== "owner" || (subject.startsWith("u:") && !s.members.find(m => m.id === subject.slice(2))?.sample))),
                 )
                 .map((r) => (
                   <option key={r} value={r}>

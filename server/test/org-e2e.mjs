@@ -488,6 +488,7 @@ async function separateRound() {
   assert.equal((await alice.ok("GET", "/orgs")).canCreate, true);
   assert.equal((await bob.ok("GET", "/orgs")).canCreate, false);
   assert.equal((await bob.no("POST", "/orgs", { name: "blocked", userId: "lt-alice" })).status, 403);
+  assert.equal((await bob.no("POST", "/orgs", { name: "blocked", example: true })).status, 403);
   const id = uuid();
   const setProvider = (key) => ({
     ops: [{ op: "put", coll: "providers", item: provider(id, key + " model") }, { op: "select", providerID: id }],

@@ -185,10 +185,11 @@ export class Spaces {
       .exec<{
         id: string;
         name: string;
+        sample: number;
       }>(
-        "SELECT user_id id,coalesce(nullif(name,''),user_id) name FROM members WHERE status='active' ORDER BY name",
+        "SELECT user_id id,coalesce(nullif(name,''),user_id) name,status='sample' sample FROM members WHERE status IN ('active','sample') ORDER BY name",
       )
-      .toArray();
+      .toArray().map(({id, name, sample}) => sample ? {id, name, sample:true} : {id, name});
   }
   private people(s: SpaceRow) {
     return this.db
@@ -197,7 +198,7 @@ export class Spaces {
         MAX(m.user_id=? OR g.role IN ('editor','admin')) canEdit
       FROM members m LEFT JOIN team_groups gm ON gm.user_id=m.user_id
       LEFT JOIN space_grants g ON g.space IN (SELECT value FROM json_each(?)) AND g.subject IN ('*','u:'||m.user_id,'g:'||gm.group_id)
-      WHERE m.status='active' AND (m.user_id=? OR g.role IS NOT NULL)
+      WHERE m.status IN ('active','sample') AND (m.user_id=? OR g.role IS NOT NULL)
       GROUP BY m.user_id ORDER BY name`,
         s.owner,
         JSON.stringify(this.ancestors(s.id)),
@@ -415,7 +416,8 @@ export class Spaces {
       check(rank === 4 || (prev?.role !== "admin" && b.role !== "admin" && b.role !== "owner"));
       db.exec("DELETE FROM space_grants WHERE space=? AND subject=?", space, sub);
       if (b.role === "owner") {
-        check(rank === 4 && sub.startsWith("u:"));
+        check(rank === 4 && sub.startsWith("u:") &&
+          db.exec("SELECT 1 FROM members WHERE user_id=? AND status='active'",user).toArray().length);
         db.exec("UPDATE spaces SET owner=? WHERE id=?", user, space);
         db.exec("INSERT OR REPLACE INTO space_grants VALUES(?,?,'admin')", space, "u:" + actor);
       } else if (b.role !== "remove") {

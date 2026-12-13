@@ -29,6 +29,7 @@
     "test:crm-load": "CRM_LOAD=1 node test/team-crm.mjs",
     "test:team-web": "node test/team-web.mjs",
     "test:links-web": "node test/links-web.mjs",
+    "test:org-example": "node test/org-example.mjs",
     "test:org-web": "node test/org-web-e2e.mjs",
     "test:embed": "node test/embed-e2e.mjs && node test/screens-e2e.mjs",
     "core:build": "vite build -c vite.core.config.ts",

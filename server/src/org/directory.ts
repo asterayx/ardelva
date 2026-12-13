@@ -26,6 +26,7 @@ export class Directory extends DurableObject<Env> {
       CREATE TABLE IF NOT EXISTS user_orgs (user_id TEXT NOT NULL, org_id TEXT NOT NULL, role TEXT NOT NULL, PRIMARY KEY (user_id, org_id));
       CREATE INDEX IF NOT EXISTS user_orgs_org ON user_orgs(org_id);
       CREATE TABLE IF NOT EXISTS invites (email TEXT NOT NULL, org_id TEXT NOT NULL, invite_id TEXT NOT NULL, role TEXT NOT NULL, expires INTEGER NOT NULL, PRIMARY KEY (email, org_id));
+      CREATE TABLE IF NOT EXISTS example_orgs(org_id TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS creations(user_id TEXT, request_id TEXT, name TEXT, org_id TEXT, created INTEGER,
         PRIMARY KEY(user_id, request_id));
       CREATE TABLE IF NOT EXISTS kv (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -44,23 +45,28 @@ export class Directory extends DurableObject<Env> {
           return json({ orgs: this.orgsOf(u.userId), invites: this.invitesFor(u), canCreate: canCreateOrg(this.env, u.userId), spacesEnabled: spacesEnabled(this.env) });
         }
         case "/internal/orgs-of":
-          return json({ orgs: this.orgsOf(String(b.userId ?? "")) });
+          return json({ orgs: this.orgsOf(String(b.userId ?? ""), true) });
         case "/internal/create-org": {
           if (!canCreateOrg(this.env, b.user?.userId)) return json({ error: "这个部署不允许新建组织" }, 403);
           const name = String(b.name ?? "").trim().slice(0, 80);
           if (!name) return json({ error: "请填写组织名称" }, 400);
+          const example = b.example === true;
+          if (example && !spacesEnabled(this.env)) return json({error:"团队空间已暂停"}, 409);
+          const signature = JSON.stringify([name, example]);
           const u = this.saveUser(b.user as DirectoryUser);
           const requestId = String(b.requestId ?? "");
           if (requestId && !/^[a-f0-9-]{36}$/i.test(requestId)) return json({ error: "无效请求" }, 400);
           this.sql.exec("DELETE FROM creations WHERE created < ?", Date.now() - 86400_000);
           const prior = requestId ? this.sql.exec<{name: string; org_id: string}>(
             "SELECT name, org_id FROM creations WHERE user_id=? AND request_id=?", u.userId, requestId).toArray()[0] : undefined;
-          if (prior && prior.name !== name) return json({error:"无效请求"},409);
+          if (prior && prior.name !== signature) return json({error:"无效请求"},409);
           const id = prior?.org_id ?? randomId("o-");
-          if (requestId && !prior) this.sql.exec("INSERT INTO creations VALUES(?,?,?,?,?)", u.userId, requestId, name, id, Date.now());
+          if (requestId && !prior) this.sql.exec("INSERT INTO creations VALUES(?,?,?,?,?)", u.userId, requestId, signature, id, Date.now());
           if (!this.sql.exec("SELECT 1 FROM orgs WHERE id=?", id).toArray().length) await this.createOrg(name, false, id);
 
-          await call(orgStub(this.env, id), "/internal/join", { user: u, role: "owner", via: "create" });
+          // Never offer a sample organization as a destination for personal links.
+          if (example) this.sql.exec("INSERT OR IGNORE INTO example_orgs VALUES(?)", id);
+          await call(orgStub(this.env, id), "/internal/join", { user: u, role: "owner", via: "create", example });
           return json({ org: { id, name, role: "owner" } satisfies OrgSummary });
         }
         // 以下由 Org 调用
@@ -92,9 +98,9 @@ export class Directory extends DurableObject<Env> {
     return out;
   }
 
-  private orgsOf(userId: string): OrgSummary[] {
+  private orgsOf(userId: string, forSharing = false): OrgSummary[] {
     return this.sql.exec<{ id: string; name: string; role: OrgRole }>(
-      "SELECT o.id, o.name, u.role FROM user_orgs u JOIN orgs o ON o.id = u.org_id WHERE u.user_id = ? ORDER BY o.created", userId,
+      "SELECT o.id, o.name, u.role FROM user_orgs u JOIN orgs o ON o.id = u.org_id WHERE u.user_id = ? AND (?=0 OR NOT EXISTS (SELECT 1 FROM example_orgs WHERE org_id=o.id)) ORDER BY o.created", userId, +forSharing,
     ).toArray().map((r) => ({ id: r.id, name: r.name, role: r.role }));
   }
 

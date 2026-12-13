@@ -1,3 +1,4 @@
+import { seedExample } from "./example";
 import { TableError } from "../tables/engine";
 import { FileUpload, ObjectFile, SpaceFiles } from "./spaceFiles";
 import { modelCatalog } from "../llm/catalog";
@@ -208,7 +209,7 @@ export class Org extends DurableObject<Env> {
       if (Number(this.kv("reconciled")) < Date.now() - 86400_000) {
         this.ctx.storage.transactionSync(() => {
           this.queue.add({ kind: "name", name: this.name });
-          for (const r of this.sql.exec<MemberRow>("SELECT * FROM members").toArray()) {
+          for (const r of this.sql.exec<MemberRow>("SELECT * FROM members WHERE status != 'sample'").toArray()) {
             this.queue.add({ kind: "member", userId: r.user_id, role: r.status === "active" ? r.role : null });
           }
           this.setKV("reconciled", String(Date.now()));
@@ -231,10 +232,11 @@ export class Org extends DurableObject<Env> {
   private addMember(u: DirectoryUser, role: OrgRole, via: string, actor?: string): boolean {
     const cur = this.sql.exec<MemberRow>("SELECT * FROM members WHERE user_id = ?", u.userId).toArray()[0];
     if (cur?.status === "active") return false;
+    if (cur?.status === "sample") throw new HttpError("成员不存在", 404);
     if (cur?.status === "removed" && via !== "restore") throw new HttpError("邀请链接无效或已过期", 404);
     // The configured owner may sign in after the rest of the organization.
     const reserveOwner = this.isDefault && this.env.DEFAULT_ORG_OWNER && role !== "owner" && this.ownerCount() === 0;
-    const active = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM members WHERE status = 'active'").one().n;
+    const active = this.sql.exec<{ n: number }>("SELECT COUNT(*) AS n FROM members WHERE status IN ('active','sample')").one().n;
     if (active >= MAX_MEMBERS - (reserveOwner ? 1 : 0))
       throw new HttpError("组织已满（上限 200 人），请联系管理员", 409);
     this.sql.exec(`INSERT INTO members (user_id, email, name, role, joined, status) VALUES (?, ?, ?, ?, ?, 'active')
@@ -336,6 +338,11 @@ export class Org extends DurableObject<Env> {
         this.ctx.storage.transactionSync(() => {
           this.addMember(b.user, role, b.via ?? "create");
           if (b.via === "create") this.audit(b.user.userId, "org.create", null, this.name);
+          if (b.via === "create" && b.example === true && role === "owner") {
+            seedExample(this.sql, this.spaces, b.user.userId, this.id);
+            this.setKV("example", "1");
+            this.audit(b.user.userId, "org.example", null, this.name);
+          }
         });
         return json({ ok: true });
       }
@@ -439,6 +446,15 @@ export class Org extends DurableObject<Env> {
       id: this.id, name: this.name, created: Number(this.kv("created") ?? 0), role: me.role,
       managedServices: managedServices(this.env), spacesEnabled: spacesEnabled(this.env),
       policies: this.policies(), memberCount: this.activeMembers().length, isDefault: this.isDefault,
+      ...(this.kv("example") === "1" ? { sampleCount: this.sql.exec<{n:number}>(
+        "SELECT COUNT(*) n FROM members WHERE status='sample'").one().n } : {}),
+      ...(isAdmin(me.role) ? { overview: {
+        groups: this.sql.exec<{n:number}>("SELECT COUNT(*) n FROM groups").one().n,
+        pending: this.sql.exec<{n:number}>("SELECT COUNT(*) n FROM invites WHERE expires>?",Date.now()).one().n,
+        models: this.config().providers.filter(p => !!p.model).length,
+        runs: this.sql.exec<{n:number}>("SELECT COALESCE(SUM(runs),0) n FROM usage_daily WHERE day>=?",
+          new Date(Date.now()-6*86400_000).toISOString().slice(0,10)).one().n,
+      } } : {}),
     };
   }
 
@@ -504,8 +520,8 @@ export class Org extends DurableObject<Env> {
         }
         const removed = url.searchParams.get("removed") === "1";
         if (removed) needAdmin();
-        const rows = this.sql.exec<MemberRow>("SELECT * FROM members WHERE status = ? ORDER BY joined", removed ? "removed" : "active").toArray();
-        return json(rows.map((r): OrgMember => ({ userId: r.user_id, email: r.email, name: r.name, role: r.role, joined: r.joined, groups: groups.get(r.user_id) ?? [] })));
+        const rows = this.sql.exec<MemberRow>("SELECT * FROM members WHERE status IN (?,?) ORDER BY joined", removed ? "removed" : "active", removed ? "removed" : "sample").toArray();
+        return json(rows.map((r): OrgMember => ({ userId: r.user_id, email: r.email, name: r.name, role: r.role, joined: r.joined, ...(r.status === "sample" ? { sample: true } : {}), groups: groups.get(r.user_id) ?? [] })));
       }
       const uid = seg[1] === "me" ? actor : seg[1];
       const target = this.sql.exec<MemberRow>("SELECT * FROM members WHERE user_id = ?", uid ?? "").toArray()[0];
@@ -596,7 +612,9 @@ export class Org extends DurableObject<Env> {
       if (seg.length === 3 && seg[2] === "members" && m === "PUT") {
         const ids = (body<{ userIds?: string[] }>()).userIds;
         if (!Array.isArray(ids)) return fail("缺少 userIds");
-        const valid = [...new Set(ids.map(String))].filter((u) => this.member(u));
+        const roster = new Set(this.sql.exec<{user_id:string}>(
+          "SELECT user_id FROM members WHERE status IN ('active','sample')").toArray().map(r=>r.user_id));
+        const valid = [...new Set(ids.map(String))].filter((u) => roster.has(u));
         this.sql.exec("DELETE FROM group_members WHERE group_id = ?", g.id);
         for (const u of valid) this.sql.exec("INSERT INTO group_members (group_id, user_id) VALUES (?, ?)", g.id, u);
         this.audit(actor, "group.members", g.id, `${g.name}：${valid.length}`);

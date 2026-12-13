@@ -1726,7 +1726,7 @@ body.sidebar-resizing { cursor: col-resize; user-select: none; }
     background: color-mix(in srgb, var(--panel) 80%, transparent); backdrop-filter: blur(14px); -webkit-backdrop-filter: blur(14px);
     box-shadow: 0 1px 6px rgba(0, 0, 0, 0.08); border: 1px solid var(--hairline);
   }
-  .topbar.has-capsule + .page .page-title { display: none; }
+  .topbar.has-capsule + .page .page-title:not(.org-title) { display: none; }
 }
 @media (min-width: 821px) { .topbar .tb-capsule { display: none; } }
 
@@ -2745,3 +2745,13 @@ button.dt-chip { cursor: pointer; }
 .team-lane-row { gap:9px; min-width:0; }
 .team-lane-row span { font-size:13px; line-height:1.5; font-variant-numeric:tabular-nums; color:var(--ink-2); }
 .team-lane-row small { border-top:1px solid var(--hairline); padding-top:6px; }
+
+.org-title { overflow-wrap: anywhere; text-wrap: balance; }
+.org-example { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 14px; padding: 16px; border-radius: var(--radius); background: var(--accent-soft); }
+.org-example > div { flex: 1 1 210px; }
+.org-example .hint { margin: 4px 0 0; }
+.org-summary { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 10px; margin: 16px 0; }
+.org-summary button { display: flex; flex-direction: column; justify-content: space-between; gap: 6px; padding: 14px; border-radius: var(--radius); border: 1px solid var(--hairline); background: var(--card); color: var(--ink-2); font-size: 13px; text-align: start; }
+.org-summary button:hover { background: var(--accent-soft); border-color: var(--accent); }
+.org-summary strong { font: 600 24px/1.3 var(--sans); color: var(--ink); font-variant-numeric: tabular-nums; }
+@media (max-width: 650px) { .org-summary { grid-template-columns: repeat(2,minmax(0,1fr)); } }

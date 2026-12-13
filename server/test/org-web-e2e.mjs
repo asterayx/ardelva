@@ -19,6 +19,24 @@ try {
   await click("进入");
   await page.getByText("还没有加入组织。加入后才会显示团队空间。").waitFor();
   assert.equal(await page.locator('a[href="/spaces"]').count(), 0);
+  await page.setViewportSize({width:390,height:844});
+  await click("创建示例组织");
+  const example = page.getByRole("dialog");
+  await example.getByText(/29 名无法登录/).waitFor();
+  await example.getByRole("button",{name:"创建示例组织"}).click();
+  await page.getByText("海棠项目 · 示例组织", {exact:true}).waitFor();
+  await page.getByText(/其中 29 名为示例成员/).waitFor();
+  await page.getByText(/30 \/ 200/).waitFor();
+  assert.equal(await page.getByTitle("移出组织").count(),0);
+  assert.equal(await page.getByLabel(/成员角色/).count(),0);
+  assert.equal(await page.getByLabel("组织概览").locator("strong").first().innerText(),"6");
+  assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth + 1));
+  if(process.env.ORG_CAPTURE) await page.screenshot({path:process.env.ORG_CAPTURE+"-mobile.png"});
+  await page.setViewportSize({width:1280,height:860});
+  if(process.env.ORG_CAPTURE) await page.screenshot({path:process.env.ORG_CAPTURE+"-desktop.png"});
+  await page.getByLabel("组织概览").getByText("部门与组").click();
+  await page.getByText("财务",{exact:true}).first().waitFor();
+  await page.goto(dev.base + "/settings");
   await click("新建组织");
   await failOnce("**/api/o/*/members");
   const name = page.getByLabel("组织名称", { exact: true });
@@ -101,6 +119,7 @@ try {
   await page.evaluate(() => localStorage.setItem("ardelva.lang", "en"));
   await page.reload();
   await page.getByText("1 member", { exact: false }).waitFor();
+  await page.getByLabel("Organization overview").waitFor();
   await tab("Usage");
   await page.getByText("0 runs", { exact: true }).waitFor();
   await page.getByText("30 days", { exact: true }).waitFor();
@@ -110,6 +129,7 @@ try {
   await page.route("**/api" + path, route => route.fulfill({ json: { ...info, role: "member" } }));
   await dev.api("POST", "/config/ops", { ops: [] });
   await page.locator(".tabs button.on", { hasText: "Members" }).waitFor();
+  assert.equal(await page.locator(".org-summary").count(),0);
   assert.equal(await page.getByText("0 runs", { exact: true }).count(), 0);
   assert.equal(await page.locator(".tabs button", { hasText: "Usage" }).count(), 0);
   // The page must not silently switch to another organization after revocation.
@@ -117,6 +137,9 @@ try {
   await page.goto(dev.base + "/spaces?org=" + info.id);
   await page.locator(".team-scope select").waitFor();
   assert.equal(await page.locator(".team-scope select").inputValue(),info.id);
+  const overview = page.getByRole("link",{name:"Organization overview"});
+  await overview.waitFor();
+  assert.equal(await overview.getAttribute("href"), "/org/"+info.id);
   let enabled = true;
   await page.route("**/api/orgs", route => route.fulfill({
     json:{orgs:[second.org],invites:[],canCreate:false,spacesEnabled:enabled},

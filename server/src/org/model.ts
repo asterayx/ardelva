@@ -38,6 +38,8 @@ export const emptyOrgConfig = (): OrgConfig => ({ providers: [], services: [], c
 export interface OrgSummary { id: string; name: string; role: OrgRole }
 
 export interface OrgInfo {
+  sampleCount?: number;
+  overview?: { groups: number; pending: number; models: number; runs: number };
   managedServices?: boolean;
   spacesEnabled?: boolean;
   id: string;
@@ -52,6 +54,7 @@ export interface OrgInfo {
 }
 
 export interface OrgMember {
+  sample?: boolean;
   userId: string;
   email: string | null;
   name: string | null;

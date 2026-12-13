@@ -53,7 +53,7 @@ function useLoad<T>(request: (signal: AbortSignal) => Promise<T>) {
 // MARK: 设置页的一节
 
 export function OrgSection() {
-  const [creating, setCreating] = useState(false);
+  const [creating, setCreating] = useState<"blank" | "example" | null>(null);
   const [code, setCode] = useState("");
   const [, go] = useLocation();
   const configVersion = useStore((s) => s.configVersion);
@@ -73,7 +73,7 @@ export function OrgSection() {
     <div className="section">
       <div className="section-head">
         <h2>{t("组织")}</h2>
-        {mine.canCreate && <button className="btn sm" onClick={() => setCreating(true)}><Plus size={14} />{t("新建组织")}</button>}
+        {mine.canCreate && <button className="btn sm" onClick={() => setCreating("blank")}><Plus size={14} />{t("新建组织")}</button>}
       </div>
       <div className="list">
         {mine.invites.map((inv) => (
@@ -102,24 +102,35 @@ export function OrgSection() {
         <button className="btn" disabled={!code.trim()} onClick={joinCode}>{t("加入")}</button>
       </div>
       {error && <p className="error-text">{error}</p>}
-      {creating && <NameModal title={t("新建组织")} label={t("组织名称")} onClose={() => setCreating(false)}
-        onSave={async (name) => { const r = await Orgs.create(name); go(`/org/${r.org.id}`); }} />}
+      {mine.canCreate && mine.spacesEnabled !== false && <div className="org-example">
+        <div><strong>{t("体验团队协作")}</strong>
+          <p className="hint">{t("用示例成员、会议纪要和表格了解团队空间。")}</p></div>
+        <button className="btn sm" onClick={() => setCreating("example")}>{t("创建示例组织")}</button>
+      </div>}
+      {creating && <NameModal title={creating === "example" ? t("创建示例组织") : t("新建组织")}
+        label={t("组织名称")} onClose={() => setCreating(null)}
+        initial={creating === "example" ? t("海棠项目 · 示例组织") : ""}
+        description={creating === "example"
+          ? t("你将成为所有者。系统会生成 29 名无法登录的示例成员、6 个部门和 6 个团队空间，内含示例文档、纪要和工时表。不会发送邮件或调用模型。")
+          : t("你将成为所有者。创建后可邀请成员、分组、配置组织模型和建立团队空间。个人笔记不会自动共享。")}
+        onSave={async (name) => { const r = await Orgs.create(name, creating === "example"); go(`/org/${r.org.id}`); }} />}
     </div>
   );
 }
 
-function NameModal({ title, label, initial = "", onClose, onSave }: { title: string; label: string; initial?: string; onClose: () => void; onSave: (name: string) => Promise<void> }) {
+function NameModal({ title, label, initial = "", description, onClose, onSave }: { description?: string; title: string; label: string; initial?: string; onClose: () => void; onSave: (name: string) => Promise<void> }) {
   const [name, setName] = useState(initial);
   const { error, busy, act } = useAct();
-  const save = () => act(async () => { await onSave(name.trim()); onClose(); });
+  const save = () => !busy && act(async () => { await onSave(name.trim()); onClose(); });
   return (
-    <Modal title={title} onClose={onClose} actions={<>
+    <Modal title={title} onClose={() => { if (!busy) onClose(); }} actions={<>
       {error && <span className="error-text" style={{ marginRight: "auto" }}>{error}</span>}
-      <button className="btn ghost" onClick={onClose}>{t("取消")}</button>
-      <button className="btn primary" disabled={busy || !name.trim()} onClick={save}>{t("保存")}</button>
+      <button className="btn ghost" disabled={busy} onClick={onClose}>{t("取消")}</button>
+      <button className="btn primary" disabled={busy || !name.trim()} onClick={save}>{description ? title : t("保存")}</button>
     </>}>
+      {description && <p className="hint">{description}</p>}
       <label className="field"><span>{label}</span>
-        <input className="input" autoFocus value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && name.trim()) void save(); }} />
+        <input className="input" autoFocus disabled={busy} maxLength={description ? 80 : undefined} value={name} onChange={(e) => setName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing && name.trim()) void save(); }} />
       </label>
     </Modal>
   );
@@ -167,7 +178,7 @@ export function OrgPage({ id, menu }: { id: string; menu: ReactNode }) {
     ["members", t("成员")],
     ...(admin ? [["groups", t("组")]] as [Tab, string][] : []),
     ...(canInvite ? [["invites", t("邀请")]] as [Tab, string][] : []),
-    ...(admin ? [["config", t("模型和服务")], ["policies", t("设置")], ["usage", t("用量")], ["shares", t("链接分享")], ["audit", t("审计日志")]] as [Tab, string][] : []),
+    ...(admin ? [["config", t("模型和服务")], ["policies", t("设置")], ["usage", t("用量")], ...(info.sampleCount ? [] : [["shares", t("链接分享")]]), ["audit", t("审计日志")]] as [Tab, string][] : []),
   ];
   const tab = selection?.id === id && selection.role === info?.role && tabs.some(([key]) => key === selection.tab)
     ? selection.tab : "members";
@@ -176,13 +187,26 @@ export function OrgPage({ id, menu }: { id: string; menu: ReactNode }) {
     <>
       <TopBar menu={menu} title="" capsule={t("组织")} />
       <div className="page"><div className="page-inner">
-        <h1 className="page-title">{info?.name ?? "…"}</h1>
-        {info && <p className="page-sub">{t("{n} 位成员", { n: info.memberCount })} · {t("你是{role}", { role: roleLabel(info.role) })}{info.isDefault ? ` · ${t("部署的默认组织")}` : ""}</p>}
+        <h1 className="page-title org-title">{info?.name ?? "…"}</h1>
+        {info && <p className="page-sub">{t("{n} 位成员", { n: info.memberCount + (info.sampleCount ?? 0) })} · {t("你是{role}", { role: roleLabel(info.role) })}{info.isDefault ? ` · ${t("部署的默认组织")}` : ""}</p>}
+        {!!info?.sampleCount && <p className="notice">{t("其中 {n} 名为示例成员，仅供演示，无法登录。", { n: info.sampleCount })}</p>}
+        {admin && info?.id === id && info.overview && <section className="org-summary" aria-label={t("组织概览")}>
+          {([
+            ["groups", t("部门与组"), info.overview.groups],
+            ["invites", t("待接受邀请"), info.overview.pending],
+            ["config", t("已配置模型"), info.overview.models],
+            ["usage", t("近 7 天调用"), info.overview.runs],
+          ] as [Tab,string,number][]).map(([key,title,value]) => (
+            <button key={key} onClick={() => select({id,role:info.role,tab:key})}>
+              <span>{title}</span><strong>{num(value)}</strong>
+            </button>
+          ))}
+        </section>}
         {info && info.spacesEnabled !== false && <Link className="btn sm" href={"/spaces?org=" + encodeURIComponent(info.id)}>{t("团队空间")}</Link>}
         {status}
         {info?.id === id && <div key={info.role}>
           <div className="tabs" style={{ flexWrap: "wrap", rowGap: 0 }}>
-            {tabs.map(([k, l]) => <button key={k} aria-pressed={tab === k} className={tab === k ? "on" : ""} onClick={() => select({ id, role: info.role, tab: k })}>{l}</button>)}
+            {tabs.map(([k, l]) => <button key={k} aria-pressed={tab === k} className={tab === k ? "on" : ""} onClick={() => { if (admin && k !== tab) reload(); select({ id, role: info.role, tab: k }); }}>{l}</button>)}
           </div>
           {tab === "members" && <MembersTab info={info} onChanged={reload} />}
           {tab === "groups" && <GroupsTab info={info} />}
@@ -226,7 +250,7 @@ function MembersTab({ info, onChanged }: { info: OrgInfo; onChanged: () => void 
 
   return (
     <div className="section">
-      {members && <p className="muted">{t("成员")} · {members.length} / {MAX_MEMBERS}</p>}
+      {members && <p className="muted">{info.sampleCount ? t("名册（含示例成员）") : t("成员")} · {members.length} / {MAX_MEMBERS}</p>}
       {(members?.length ?? 0) > 8 && <input className="input" style={{ marginBottom: 10 }} placeholder={t("搜索成员")} value={filter} onChange={(e) => setFilter(e.target.value)} />}
       <div className="list">
         {shown.map((m) => (
@@ -239,7 +263,7 @@ function MembersTab({ info, onChanged }: { info: OrgInfo; onChanged: () => void 
                 <span>{t("{time} 加入", { time: formatTime(m.joined) })}</span>
               </div>
             </div>
-            {info.role === "owner" && m.userId !== me
+            {info.role === "owner" && !m.sample && m.userId !== me
               ? <select aria-label={t("成员角色（{name}）", { name: m.name || m.email || m.userId })} className="select" style={{ width: "auto" }} value={m.role} onChange={async (e) => {
                   const role = e.target.value as OrgRole;
                   const label = e.target.selectedOptions[0].text;
@@ -249,7 +273,7 @@ function MembersTab({ info, onChanged }: { info: OrgInfo; onChanged: () => void 
                 {(["owner", "admin", "member"] as OrgRole[]).map((r) => <option key={r} value={r}>{roleLabel(r)}</option>)}
               </select>
               : <span className={`chip${m.role === "member" ? "" : " accent"}`}>{roleLabel(m.role)}</span>}
-            {admin && m.userId !== me && (info.role === "owner" || m.role === "member") &&
+            {admin && !m.sample && m.userId !== me && (info.role === "owner" || m.role === "member") &&
               <button className="icon-btn" title={t("移出组织")} onClick={() => remove(m)}><X size={15} /></button>}
           </div>
         ))}
@@ -492,13 +516,13 @@ function PoliciesTab({ info, onChanged }: { info: OrgInfo; onChanged: (i: OrgInf
           </div>
           <Toggle checked={info.policies.invite === "members"} onChange={(v) => set({ invite: v ? "members" : "admins" })} />
         </div>
-        <div className="row" style={{ alignItems: "center" }}>
+        {!info.sampleCount && <div className="row" style={{ alignItems: "center" }}>
           <div className="row-main">
             <div className="row-title">{t("允许公开分享")}</div>
             <div className="hint">{t("还需服务器和成员所属的所有组织允许。关闭后，已有的公开链接也会暂停访问。")}</div>
           </div>
           <Toggle label={t("允许公开分享")} checked={info.policies.publicLinks === "on"} onChange={v => set({ publicLinks: v ? "on" : "off" })} />
-        </div>
+        </div>}
       </div>
       {error && <p className="error-text">{error}</p>}
       {renaming && <NameModal title={t("改名")} label={t("组织名称")} initial={info.name} onClose={() => setRenaming(false)} onSave={async (n) => onChanged(await Orgs.rename(info.id, n))} />}
@@ -551,7 +575,7 @@ const ACTIONS: Record<string, string> = {
   "space.restore": "恢复", "space.delete": "删除", "space.rename": "重命名或移动",
   "space.columns": "列设置", "space.addField": "新增字段", "space.comment": "讨论",
 
-  "org.create": "建立组织", "org.rename": "组织改名", "member.join": "加入组织", "member.role": "修改角色", "member.remove": "移出成员", "member.leave": "退出组织",
+  "org.example": "生成示例组织", "org.create": "建立组织", "org.rename": "组织改名", "member.join": "加入组织", "member.role": "修改角色", "member.remove": "移出成员", "member.leave": "退出组织",
   "group.create": "新建组", "group.rename": "组改名", "group.delete": "删除组", "group.members": "修改组成员",
   "invite.create": "邀请", "invite.revoke": "撤销邀请", "invite.decline": "拒绝邀请", "link.create": "生成邀请链接", "link.revoke": "作废邀请链接",
   "share.create": "创建分享链接", "share.publish": "发布新版本", "share.revoke": "撤销链接",

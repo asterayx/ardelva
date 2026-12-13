@@ -385,7 +385,7 @@ export class UserAgent extends DurableObject<Env> {
         !cached.some(x => x.id === o.id && x.role === o.role && x.name === o.name))) await this.membership.refresh();
       return json(r);
     }
-    if (seg.length === 1 && m === "POST") return done(await call(directoryStub(this.env), "/internal/create-org", { user, name: b.name, requestId: b.requestId }));
+    if (seg.length === 1 && m === "POST") return done(await call(directoryStub(this.env), "/internal/create-org", { user, name: b.name, requestId: b.requestId, example: b.example }));
     if (seg.length === 2 && (seg[1] === "accept" || seg[1] === "decline") && m === "POST") {
       if (!ORG_ID.test(String(b.orgId ?? ""))) return fail("组织 ID 无效");
       return done(await call(orgStub(this.env, b.orgId), "/internal/accept", { user, inviteId: b.inviteId, decline: seg[1] === "decline" }));

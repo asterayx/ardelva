@@ -12,12 +12,12 @@ const o = (id: string, path = "") => `/o/${encodeURIComponent(id)}${path}`;
 
 export const Orgs = {
   mine: (signal?: AbortSignal) => api<MyOrgs>("GET", "/orgs", undefined, { signal }),
-  create: async (name: string) => {
-    const key = "org.create:" + auth.userId;
+  create: async (name: string, example = false) => {
+    const key = (example ? "org.example:" : "org.create:") + auth.userId;
     const pending = sessionStorage.getItem(key);
     const requestId = pending?.slice(36) === name ? pending.slice(0,36) : crypto.randomUUID();
     sessionStorage.setItem(key, requestId + name);
-    const result = await api<{org: OrgSummary}>("POST", "/orgs", {name, requestId});
+    const result = await api<{org: OrgSummary}>("POST", "/orgs", {name, requestId, example});
     sessionStorage.removeItem(key);
     return result;
   },
