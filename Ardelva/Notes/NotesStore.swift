@@ -902,60 +902,72 @@ final class NotesStore {
         return r
     }
 
+    /// 登录之前完成本机目录切换，避免新账号短暂看到旧笔记。
+    func prepareSignIn(_ api: CloudAPI, userID: String) throws {
+        try prepareAccount(api, userID: userID)
+    }
+
+    nonisolated static func noteIdentity(server: String, token: String, userID: String?) -> (current: String, fixedToken: String?) {
+        let parts = token.components(separatedBy: "~")
+        let digest = Data(SHA256.hash(data: Data(token.utf8))).base64EncodedString()
+        let legacy = server + "|legacy:" + digest
+        let current = userID.map { server + "|" + $0 } ?? (parts.count == 3 ? server + "|" + parts[0] : legacy)
+        return (current, parts.count == 1 ? legacy : nil)
+    }
+
+    private func prepareAccount(_ api: CloudAPI, userID: String?) throws {
+        // 换了服务器或账号：从头同步。上一个账号的笔记不能传到新账号里：整个文件夹挪到一边留作备份，
+        // 新账号的笔记重新下载。第一次同步（以前没登录过）时本机已有的笔记照常上传
+        let (account, fixedToken) = Self.noteIdentity(server: api.base, token: api.token, userID: userID)
+        if state.account != account || state.switching == true {
+            // 旧状态损坏或临时不可读时，不能把整库当成首次登录时的待上传文件。
+            if state.account.isEmpty && fm.fileExists(atPath: stateURL.path) {
+                state = try JSONDecoder().decode(SyncState.self, from: Data(contentsOf: stateURL))
+            }
+            if let fixedToken, state.account == fixedToken && state.switching != true {
+                var migrated = state
+                migrated.account = account
+                try JSONEncoder().encode(migrated).write(to: stateURL, options: .atomic)
+                state = migrated
+            }
+            if state.account != account || state.switching == true {
+                let next = SyncState(seq: 0, entries: [:], account: account)
+                if !state.account.isEmpty {
+                    // 若在移开目录之后、写入新状态之前崩溃，下次无论登录哪个账号都先隔离目录。
+                    // 不能让旧的同步清单把空目录当成用户删除了全部笔记。
+                    var switching = state
+                    switching.switching = true
+                    try JSONEncoder().encode(switching).write(to: stateURL, options: .atomic)
+                    state = switching
+                    try setAsidePreviousAccount()
+                    openPath = nil
+                    visiblePath = nil
+                    contentVersion.removeAll()
+                    showRoot = true
+                }
+                try JSONEncoder().encode(next).write(to: stateURL, options: .atomic)
+                state = next
+                syncFiles = NoteSync.Files.folder(root, sha256: NotesStore.sha256)
+                movedPaths.removeAll()
+                refreshFolderIcons()
+                pendingMassDelete = nil
+                allowMassDelete = false
+            }
+        }
+    }
+
     func sync() async {
         guard let cloud, let api = cloud.api else { return }
         if isSyncing { again = true; return }
         isSyncing = true
         defer { isSyncing = false }
-        // 换了服务器或账号：从头同步。上一个账号的笔记不能传到新账号里：整个文件夹挪到一边留作备份，
-        // 新账号的笔记重新下载。第一次同步（以前没登录过）时本机已有的笔记照常上传
-        // 固定令牌没有用户前缀。旧版曾把整个固定令牌当作账号标识，原地迁移匹配的记录。
-        let parts = api.token.components(separatedBy: "~")
-        let account: String
-        if let bound = Keychain.account, bound.token(for: api.base) == api.token {
-            account = api.base + "|" + bound.userID
-        } else if parts.count == 3 {
-            account = api.base + "|" + parts[0]
-        } else {
-            let digest = Data(SHA256.hash(data: Data(api.token.utf8))).base64EncodedString()
-            account = api.base + "|legacy:" + digest
-        }
-        if state.account != account || state.switching == true {
-            do {
-                // 旧状态损坏或临时不可读时，不能把整库当成首次登录时的待上传文件。
-                if state.account.isEmpty && fm.fileExists(atPath: stateURL.path) {
-                    state = try JSONDecoder().decode(SyncState.self, from: Data(contentsOf: stateURL))
-                }
-                if parts.count == 1 && state.account == api.base + "|" + api.token && state.switching != true {
-                    var migrated = state
-                    migrated.account = account
-                    try JSONEncoder().encode(migrated).write(to: stateURL, options: .atomic)
-                    state = migrated
-                }
-                if state.account != account || state.switching == true {
-                    let next = SyncState(seq: 0, entries: [:], account: account)
-                    if !state.account.isEmpty {
-                        // 若在移开目录之后、写入新状态之前崩溃，下次无论登录哪个账号都先隔离目录。
-                        // 不能让旧的同步清单把空目录当成用户删除了全部笔记。
-                        var switching = state
-                        switching.switching = true
-                        try JSONEncoder().encode(switching).write(to: stateURL, options: .atomic)
-                        state = switching
-                        try setAsidePreviousAccount()
-                    }
-                    try JSONEncoder().encode(next).write(to: stateURL, options: .atomic)
-                    state = next
-                    syncFiles = NoteSync.Files.folder(root, sha256: NotesStore.sha256)
-                    movedPaths.removeAll()
-                    refreshFolderIcons()
-                    pendingMassDelete = nil
-                    allowMassDelete = false
-                }
-            } catch {
-                syncError = String(localized: "换了账号，但没能把上一个账号的笔记移开：\(error.localizedDescription)")
-                SyncFailures.shared.record(.notes, error)
-                return
-            }
+        do {
+            let bound = Keychain.account
+            try prepareAccount(api, userID: bound?.token(for: api.base) == api.token ? bound?.userID : nil)
+        } catch {
+            syncError = String(localized: "换了账号，但没能把上一个账号的笔记移开：\(error.localizedDescription)")
+            SyncFailures.shared.record(.notes, error)
+            return
         }
         repeat {
             again = false

@@ -514,9 +514,13 @@ struct ProviderEditView: View {
                 }
             }
         }
-        .onChange(of: draft.baseURL) { _, _ in
+        .onChange(of: draft.baseURL) { previous, _ in
             models = []
-            apiKey = ""
+            if previous == savedProvider.baseURL,
+               store.providers.contains(where: { $0.id == draft.id }),
+               apiKey == Keychain.get(savedProvider.keychainKey) {
+                apiKey = ""
+            }
             message = nil
         }
         .navigationTitle(draft.name.isEmpty ? String(localized: "服务商") : draft.name)

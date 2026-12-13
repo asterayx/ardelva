@@ -153,10 +153,20 @@ final class CloudSession {
         let epoch = accountEpoch
         let me = try await endpoint.request("GET", "/me", as: CloudMe.self, timeout: 15)
         let state = try await endpoint.request("GET", "/config", as: CloudConfigResponse.self)
+        // Wait for the old local file operation to finish before switching its directory.
+        while notes?.isSyncing == true && epoch == accountEpoch {
+            try await Task.sleep(nanoseconds: 100_000_000)
+        }
         try Task.checkCancellation()
         guard epoch == accountEpoch, !isSignedIn, !me.userId.isEmpty, state.config != nil else { throw CancellationError() }
         let identity = CloudAccount(server: endpoint.base, userID: me.userId, token: endpoint.token)
         try Keychain.bind(identity)
+        do {
+            try notes?.prepareSignIn(endpoint, userID: me.userId)
+        } catch {
+            Keychain.clearSession()
+            throw error
+        }
         resetAccountTasks()
         store.clearCloudConversations()
         store.settings.cloudURL = identity.server
