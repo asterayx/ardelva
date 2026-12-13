@@ -19,6 +19,15 @@ export default {
   async fetch(req: Request, env: Env): Promise<Response> {
     configureNetGuard(env);
     const url = publicURL(req, env);
+    if (url.pathname === "/api/demo" && env.DEMO_VISITORS==="on" && url.hostname==="demo.ardelva.com" && env.DIRECTORY) {
+      if (req.method!=="POST" || req.headers.get("origin")!==url.origin || req.headers.get("x-ardelva")!=="1") return new Response(null,{status:403});
+      const bytes=await limitedBody(req,1024);
+      const b=bytes&&await new Response(bytes).json<any>().catch(()=>null);
+      if(!b||typeof b!=="object")return new Response(null,{status:400});
+      const ip=await sha256([env.MASTER_KEY,Math.floor(Date.now()/86400000),req.headers.get("CF-Connecting-IP")??"unknown"].join("/"));
+      const directory=env.DIRECTORY.get(env.DIRECTORY.idFromName("public-demo-visits"));
+      return directory.fetch("https://do/internal/visitor",{method:"POST",body:JSON.stringify({...b,ip})});
+    }
     if (url.pathname === "/api/health") return Response.json({ ok: true, service: "ardelva-agent", login: oidcEnabled(env) ? "oidc" : "token" });
     if (url.pathname === "/auth/google/callback") return googleCallback(env, url);
     if (url.pathname.startsWith("/auth/")) return handleAuth(req, env, url).catch((e) => authError((e as Error).message));

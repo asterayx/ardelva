@@ -1,0 +1,34 @@
+.demo-shell{height:100dvh;overflow:auto;background:#f7f8f5;color:#193c39;font:15px/1.65 system-ui,sans-serif;text-align:left}
+.demo-wrap{width:min(1160px,92%);margin:auto;padding-bottom:40px}
+.demo-wrap header,.demo-heading{display:flex;align-items:center;gap:14px;justify-content:space-between;padding:24px 0}
+.demo-wrap header b{display:flex;align-items:center;font:bold 25px Georgia;gap:10px}
+.demo-wrap header img{width:34px}
+.demo-wrap header span{font-size:12px;background:#dcebe4;border-radius:6px;padding:3px 8px;margin-right:auto}
+.demo-wrap button,.demo-wrap a{color:inherit;font:inherit;text-decoration:none;cursor:pointer;display:flex;gap:6px;align-items:center}
+.demo-wrap button:disabled{opacity:.55;cursor:wait}
+.demo-intro{position:relative;isolation:isolate;overflow:hidden;padding:46px 6%;background:radial-gradient(ellipse at 90% 0,#317570,transparent 60%),#113838;border-radius:26px;color:#fff}
+.demo-intro h1{font:600 clamp(30px,4.5vw,55px)/1.28 "Songti SC",serif;letter-spacing:-.035em;margin:18px 0}
+.demo-intro p,.demo-intro small{color:#cbe7df}
+.demo-art{position:absolute;right:14%;top:50%;transform:translateY(-50%) rotate(-10deg);z-index:-1;width:132px;aspect-ratio:1;display:grid;place-items:center;border-radius:35%;color:#c2f3de;border:1px solid #a7e8da88;background:#ffffff10;box-shadow:0 0 0 32px #a7e8da14,0 0 0 70px #a7e8da12,0 0 0 115px #a7e8da10,0 0 0 170px #a7e8da0d}
+.demo-heading h2,.demo-work h2{font-size:22px;margin:8px 0}
+.demo-wrap small,.demo-note{font-size:13px;opacity:.74}
+.demo-roles,.demo-metrics{display:grid;grid-template-columns:repeat(4,1fr);gap:14px}
+.demo-roles button,.demo-metrics>div,.demo-work>*{display:flex;flex-direction:column;align-items:flex-start;padding:24px;border:1px solid #dce4dd;border-radius:18px;background:white;position:relative;min-width:0}
+.demo-roles button{transition:transform .18s ease}.demo-roles button:hover{border-color:#51847a;transform:translateY(-2px)}
+.demo-roles button:first-child{grid-column:span 2;background:#e0efe7}
+.demo-roles strong{font-size:18px;margin-top:13px}.demo-roles span{font-size:14px;color:#526c68}.demo-roles svg:last-child{position:absolute;right:18px;top:23px}.demo-note{margin:24px 0}
+.demo-work{display:grid;grid-template-columns:230px minmax(0,1fr) 285px;gap:16px;align-items:start}
+.demo-metrics{grid-template-columns:repeat(6,1fr)}.demo-metrics strong{font:34px Georgia}
+.demo-tabs{display:flex;gap:6px;flex-wrap:wrap;margin:20px 0}
+.demo-wrap h3{font-size:16px;margin:16px 0 10px}.demo-wrap p{margin:8px 0 14px;white-space:pre-wrap;overflow-wrap:anywhere}
+.demo-work button,.demo-tabs button{padding:10px;border-radius:9px;font-size:14px;text-align:left;background:transparent}
+.demo-work button{width:100%;justify-content:space-between}
+.demo-work button:hover,.demo-tabs button:hover,.demo-work button[aria-pressed=true],.demo-tabs button[aria-pressed=true]{background:#d7eee4}
+.demo-work aside{padding:12px}.demo-work aside h3{margin-left:10px}
+.demo-work .demo-ai{background:#e9f0ed}.demo-work .demo-ai button{background:white;margin-bottom:8px}
+.demo-work table,.demo-work textarea,.demo-work details{width:100%;font:inherit}
+.demo-work th,.demo-work td{text-align:left;padding:6px;border-bottom:1px solid #dce4dd}
+.demo-work textarea{border:1px solid #ccdcd6;border-radius:10px;padding:10px;color:inherit;background:white}
+.demo-work details{margin:16px 0}.demo-work summary{cursor:pointer}
+@media(max-width:960px){.demo-work{grid-template-columns:1fr 1fr}.demo-work aside{grid-column:1/-1;flex-direction:row;overflow:auto;white-space:nowrap;gap:6px}.demo-work aside h3,.demo-work aside small{display:none}.demo-roles{grid-template-columns:repeat(2,1fr)}.demo-art{right:6%;opacity:.4}.demo-metrics{grid-template-columns:repeat(3,1fr)}}
+@media(max-width:650px){.demo-work{grid-template-columns:1fr}.demo-wrap header span{display:none}.demo-art{display:none}.demo-roles button,.demo-metrics>div{padding:15px}.demo-roles,.demo-metrics{gap:9px}.demo-heading{flex-wrap:wrap;gap:0}.demo-intro{padding:28px 22px}.demo-wrap .demo-ai{grid-row:2}.demo-work article{padding:18px}}

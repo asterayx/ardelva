@@ -33,6 +33,7 @@ function reloadForNewVersion(): boolean {
   return true;
 }
 window.addEventListener("vite:preloadError", (e) => { if (reloadForNewVersion()) e.preventDefault(); });
+const PublicDemo = lazy(()=>import("./ui/PublicDemo"));
 const loadNotes = () => import("./ui/Notes");
 const NotesPage = lazy(() => loadNotes().then((m) => ({ default: m.NotesPage })).catch((e) => {
   if (reloadForNewVersion()) return new Promise<never>(() => undefined); // 等刷新
@@ -154,6 +155,8 @@ export function App() {
 
   if (state === "checking") return <div className="login" />;
   if (readingLink) return <SharedReader signedIn={state === "in"} login={<Login mode={mode} initialError={loginFailure} onDone={signedIn} />} />;
+  if (state==="out" && location.hostname==="demo.ardelva.com" && location.pathname==="/" && !location.search.includes("login"))
+    return <Suspense fallback={<div className="login"/>}><PublicDemo/></Suspense>;
   if (state === "out") return <Login mode={mode} initialError={loginFailure} onDone={signedIn} />;
   // 导出 PDF：单独的 A4 排版页（不带侧栏），见 ui/PrintNote.tsx
   const print = /^\/print\/([0-9A-Fa-f-]{36})$/.exec(location.pathname);
