@@ -1,3 +1,6 @@
+import { TeamAssistant } from "./TeamAssistant";
+import { TeamDirectory, SpaceStructure, pathName } from "./TeamDirectory";
+import { TeamActivity } from "./TeamActivity";
 import { useState, useEffect, useRef, type ReactNode } from "react";
 import {
   Users,
@@ -202,6 +205,7 @@ function Library({ base, native }: { base: string; native: boolean }) {
     <>
       {status}
       {failure}
+      <TeamDirectory {...{ base, refresh }} />
       {!!data?.spaces.length && (
         <form
           className="team-line"
@@ -226,6 +230,11 @@ function Library({ base, native }: { base: string; native: boolean }) {
             {t("搜索")}
           </button>
         </form>
+      )}
+      {hits && (
+        <div className="team-card">
+          <TeamAssistant {...{ base, hits }} />
+        </div>
       )}
       {hits && !hits.length && <p>{t("这里暂无内容")}</p>}
       {hits?.map((hit) => (
@@ -258,7 +267,7 @@ function Library({ base, native }: { base: string; native: boolean }) {
             }}
           >
             <Folder />
-            <strong>{s.name}</strong>
+            <strong>{pathName(s.id, data.spaces)}</strong>
             <small>{s.archived ? t("恢复空间") : permissions()[s.role]}</small>
             <ChevronRight size={17} />
           </button>
@@ -356,7 +365,8 @@ function Room({
       refresh();
       reload((n) => n + 1);
     };
-    const timer = window.setInterval(focus, 60000);
+    // Spread periodic refreshes when an entire team opens a space together.
+    const timer = window.setInterval(focus, 55000 + Math.random() * 10000);
     window.addEventListener("focus", focus);
     document.addEventListener("visibilitychange", focus);
     return () => {
@@ -470,7 +480,10 @@ function Room({
               ))}
             </div>
             {tab === "members" ? (
-              <Access {...{ s, send, back, admin }} />
+              <>
+                {s.role === "owner" && <SpaceStructure key={s.version} {...{ base, s, send }} />}
+                <Access {...{ s, send, back, admin }} />
+              </>
             ) : tab === "inbox" ? (
               <>
                 <button className="btn sm" onClick={() => run(() => send("seen"))}>
@@ -980,6 +993,7 @@ function Detail({
 }) {
   const {
     data: item,
+    update,
     status,
     refresh,
   } = useData<Entry>((signal) => api("GET", base + "/detail/" + entry, undefined, { signal }));
@@ -1043,6 +1057,9 @@ function Detail({
       try {
         if (!edit) return;
         await submit("save", edit);
+        // Until the server returns the merged text, the previous revision is not
+        // a valid target for a new review or another edit.
+        update(undefined);
         notice(t("已保存"));
         setEdit(undefined);
         compare(undefined);
@@ -1060,6 +1077,7 @@ function Detail({
       {node}
       <div className="team-line">
         <h2>{item.title}</h2>
+        {!edit && item.kind !== "table" && <TeamActivity {...{ base, item, s }} />}
         <small>
           {names()[item.kind]} · {person(s.people, item.author)} · v{item.rev}
         </small>
@@ -1119,7 +1137,7 @@ function Detail({
           {t("下载")}
         </button>
       ) : item.kind === "table" ? (
-        <TeamSheet {...{ base, s, item, editor, admin, submit, counter }} />
+        <TeamSheet {...{ base, s, item, editor, admin, submit, counter, native }} />
       ) : edit && editor ? (
         <div className="team-card">
           {message && <small>{message}</small>}

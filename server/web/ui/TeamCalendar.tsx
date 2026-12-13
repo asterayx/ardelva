@@ -2,8 +2,17 @@ import { useState } from "react";
 import { ChevronLeft, ChevronRight } from "lucide-react";
 import type { RecordData, Field } from "../../src/org/spaceTypes";
 import { t } from "../lib/i18n";
-type Props = { rows: RecordData[]; date: Field; title: Field; editable: boolean; edit: (r: RecordData) => void };
-export function TeamCalendar({ rows, date, title, editable, edit }: Props) {
+type Props = {
+  drag: (r: RecordData) => void;
+  drop: (value: string) => void;
+  end: () => void;
+  rows: RecordData[];
+  date: Field;
+  title: Field;
+  editable: boolean;
+  edit: (r: RecordData) => void;
+};
+export function TeamCalendar({ rows, date, title, editable, edit, drag, drop, end }: Props) {
   const dates = rows.filter((r) => !r.deleted);
   const first = dates
     .map((r) => r.cells[date.id])
@@ -21,7 +30,18 @@ export function TeamCalendar({ rows, date, title, editable, edit }: Props) {
     group.get(key)!.push(r);
   }
   const card = (r: RecordData) => (
-    <button className="team-event" key={r.id} disabled={!editable} onClick={() => edit(r)}>
+    <button
+      draggable={editable && !date.time}
+      onDragStart={(e) => {
+        e.dataTransfer.setData("text/plain", r.id);
+        drag(r);
+      }}
+      onDragEnd={end}
+      className="team-event"
+      key={r.id}
+      disabled={!editable}
+      onClick={() => edit(r)}
+    >
       {r.display?.[title.id] || r.cells[title.id] || "—"}
     </button>
   );
@@ -45,7 +65,16 @@ export function TeamCalendar({ rows, date, title, editable, edit }: Props) {
           </small>
         ))}
         {Array.from({ length: days }, (_, i) => (
-          <div className="team-day" key={i} style={i ? undefined : { gridColumnStart: offset + 1 }}>
+          <div
+            className="team-day"
+            onDragOver={(e) => e.preventDefault()}
+            onDrop={(e) => {
+              e.preventDefault();
+              drop(month + "-" + String(i + 1).padStart(2, "0"));
+            }}
+            key={i}
+            style={i ? undefined : { gridColumnStart: offset + 1 }}
+          >
             <small>{i + 1}</small>
             {group.get(month + "-" + String(i + 1).padStart(2, "0"))?.map(card)}
           </div>

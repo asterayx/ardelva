@@ -14,6 +14,10 @@ try {
     const btn = (name, scope = p) => scope.getByRole("button", { name, exact: true });
     const click = (...args) => btn(...args).click();
     const dialog = p.getByRole("dialog");
+    const shot = async (name) => {
+      if (engine === "chromium" && process.env.TEAM_SHOTS)
+        await p.screenshot({ path: process.env.TEAM_SHOTS + "/" + name + ".png", animations: "disabled" });
+    };
     const fit = async () =>
       assert.ok(
         await p
@@ -25,6 +29,9 @@ try {
     await p.goto(dev.base + "/spaces");
     await p.getByPlaceholder("访问令牌").fill(dev.token);
     await click("进入");
+    await click("组织通讯录");
+    await dialog.getByPlaceholder("搜索成员或部门").waitFor();
+    await click("关闭", dialog);
     await p.getByPlaceholder("空间名称").fill(engine);
     await click("创建空间");
     await btn("新建内容").waitFor();
@@ -45,6 +52,25 @@ try {
     assert.equal(await p.getByLabel("正文").inputValue(), "更新稿");
     await click("保存");
     await p.getByText("更新稿", { exact: true }).waitFor();
+    await click("协作记录");
+    await dialog.getByPlaceholder("填写评审意见").fill("请加上预算");
+    await click("建议修改", dialog);
+    await dialog
+      .locator("article[data-action=change]")
+      .getByText("请加上预算", { exact: true })
+      .waitFor()
+      .catch(async (error) => {
+        console.error(await dialog.innerText());
+        throw error;
+      });
+    assert.ok(await dialog.evaluate((el) => el.scrollWidth <= el.clientWidth + 2));
+
+    await shot("mobile-review");
+    await click("标记已解决", dialog);
+    await dialog.locator("article[data-action=resolved]").waitFor();
+    await click("查看变更", dialog);
+    await dialog.getByText(/− 初稿/).waitFor();
+    await click("关闭", dialog);
     await p.getByPlaceholder("写下评论或问题").fill("第一条评论");
     await click("发表评论");
     await p.getByText("第一条评论", { exact: true }).waitFor();
@@ -84,6 +110,7 @@ try {
     await click("保存", dialog);
     await click("添加记录");
     for (const [name, value] of [
+      ["订单号", "SO-1024"],
       ["合同金额", "1000000"],
       ["已回款", "600000"],
     ]) {
@@ -94,12 +121,63 @@ try {
     }
     await btn("回款率 1").getByText("60.0%").waitFor();
     assert.equal(await btn("未回款 1").isDisabled(), true);
+    await click("行记录");
+    await click("同意", dialog);
+    await dialog.locator("[data-action=agree]").waitFor();
+    await click("关闭", dialog);
+    await click("协作记录");
+    await dialog.locator("[data-action=agree]").waitFor();
+    await shot("desktop-review");
+    await click("关闭", dialog);
+    await click("卡片");
+    await p.locator(".team-record").waitFor();
+    await p.setViewportSize({ width: 390, height: 844 });
+    await fit();
+    await shot("mobile-cards");
+    await p.setViewportSize({ width: 1366, height: 768 });
+    await fit();
     await click("仪表盘");
     await p.getByRole("heading", { name: "1,000,000", exact: true }).waitFor();
     await click("看板");
-    await p.locator(".team-lane").waitFor();
+    await p.locator(".team-lane").first().waitFor();
+    const titles = await p
+      .locator(".team-lane > strong")
+      .evaluateAll((heads) => heads.map((head) => head.getBoundingClientRect().top));
+    assert.ok(titles.length > 1 && Math.max(...titles) - Math.min(...titles) < 1, "各列标题顶端对齐");
     await click("日历");
     await p.locator(".team-lanes.calendar").waitFor();
+    await click("表格");
+    await click("批量粘贴");
+    await dialog.getByPlaceholder("粘贴表格数据").fill("新增订单\t50000\t6000");
+    await click("批量新增", dialog);
+    await btn("订单号 2").getByText("新增订单").waitFor();
+    if (engine === "chromium") {
+      await click("看板");
+      const card = p.locator(".team-lane-row").filter({ hasText: "新增订单" });
+      const lane = p.locator(".team-lane").filter({ hasText: "进行中" });
+      await card.dragTo(lane);
+      await lane.getByText("新增订单").waitFor();
+      await shot("board");
+      await click("表格");
+      await btn("状态 2").getByText("进行中").waitFor();
+      await click("撤销修改");
+      await click("撤销修改", dialog);
+      await btn("状态 2").getByText("进行中").waitFor({ state: "hidden" });
+      await click("批量粘贴");
+      await dialog
+        .getByPlaceholder("粘贴表格数据")
+        .fill(Array.from({ length: 55 }, (_, i) => "单据" + i + "\t" + i).join("\n"));
+      await click("批量新增", dialog);
+      await btn("下一页").waitFor();
+      assert.ok((await p.locator(".team-table tbody tr").count()) < 50);
+      await p.locator(".team-table").evaluate((el) => {
+        el.scrollTop = el.scrollHeight;
+      });
+      await btn("订单号 50").waitFor();
+      await click("下一页");
+      await btn("订单号 7").getByText("单据54").waitFor();
+    }
+    await fit();
     await click(engine);
     await click("成员");
     await p.getByLabel("空间编号").waitFor();
@@ -109,18 +187,25 @@ try {
     await click(engine + " 秋季计划");
     await p.getByText("更新稿", { exact: true }).waitFor();
     if (engine === "chromium") {
-      const personal=await dev.api("POST","/tables",{name:"库存",columns:[{name:"货品",type:"text"},{name:"数量",type:"number"},{name:"两箱",type:"formula",formula:"{数量}*2"}]});
-      await dev.api("POST","/tables/"+personal.id+"/rows",{rows:[{"货品":"杯子","数量":6}]});
+      const personal = await dev.api("POST", "/tables", {
+        name: "库存",
+        columns: [
+          { name: "货品", type: "text" },
+          { name: "数量", type: "number" },
+          { name: "两箱", type: "formula", formula: "{数量}*2" },
+        ],
+      });
+      await dev.api("POST", "/tables/" + personal.id + "/rows", { rows: [{ 货品: "杯子", 数量: 6 }] });
       await click(engine);
       await click("新建内容");
-      await click("表格",dialog);
-      await dialog.getByText("从个人表格复制",{exact:true}).click();
-      await click("选择个人表格",dialog);
-      await dialog.getByRole("checkbox",{name:/库存/}).check();
-      await click("确认复制到空间",dialog);
+      await click("表格", dialog);
+      await dialog.getByText("从个人表格复制", { exact: true }).click();
+      await click("选择个人表格", dialog);
+      await dialog.getByRole("checkbox", { name: /库存/ }).check();
+      await click("确认复制到空间", dialog);
       await btn("两箱 1").getByText("12").waitFor();
       await click(engine);
-      await p.locator(".team-row").filter({hasText:"秋季计划"}).click();
+      await p.locator(".team-row").filter({ hasText: "秋季计划" }).click();
       await dev.api("PUT", "/notes/file", { path: "internal.md", content: "会议讨论稿", baseRev: 0 });
       await click(engine);
       await click("新建内容");
